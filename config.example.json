@@ -28,7 +28,7 @@
   },
   "role": {
     "maxInjectChars": 8000,
-    "injectEveryNWakes": 4,
+    "injectEveryNWakes": 12,
     "injectDedupeWindowMs": 8000
   },
   "ownerQQ": null,

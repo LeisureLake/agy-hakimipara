@@ -5310,9 +5310,10 @@ button:active:not(:disabled) {
       <div class="row">
         <label style="flex:1">默认模式</label>
         <select id="v2WakeDefaultMode" style="width:120px"><option value="diving">潜水</option><option value="active">活跃</option></select>
-        <label style="flex:1">默认下一次唤醒：无限期（永久）</label><input type="checkbox" id="v2RecDefaultInfinite" style="width:auto">
+        <span class="meta" style="flex:2">已移除有限定时潜水闹钟：始终采用无限潜水 + 条件触发，杜绝无人说话时每 5 分钟空转。</span>
+        <input type="checkbox" id="v2RecDefaultInfinite" checked style="display:none">
       </div>
-      <div class="row">
+      <div class="row" style="display:none">
         <label style="flex:1">推荐潜水时长（分）</label>
         <input type="number" id="v2RecSleepMin" min="1" style="width:80px"> ~
         <input type="number" id="v2RecSleepMax" min="1" style="width:80px">
@@ -5334,7 +5335,7 @@ button:active:not(:disabled) {
 
       </div></details>
 <details class="settings-group"><summary>唤醒硬限制</summary><div class="settings-content">
-      <div class="row">
+      <div class="row" style="display:none">
         <label style="flex:1">最小潜水（秒）</label><input type="number" id="v2SleepMinMs" min="0" style="width:90px">
         <label style="flex:1">最大潜水（秒，0=不限）</label><input type="number" id="v2SleepMaxMs" min="0" style="width:90px">
       </div>

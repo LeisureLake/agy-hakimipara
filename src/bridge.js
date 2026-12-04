@@ -1085,12 +1085,16 @@ function loadConfig() {
   cfg.role = {
     maxInjectChars: ROLE_INJECT_MAX_CHARS_DEFAULT,
     // 每 N 次唤醒注入一次完整角色卡；其余唤醒只给一行提醒（省 token）。
-    // 0/1 = 每次都注入（旧行为）；默认 4。
-    injectEveryNWakes: 4,
+    // 新会话/自动轮换瘦身/修改角色卡时都会强制全量注入，同一会话内无需每 4 轮重复塞几千字，默认 12。
+    injectEveryNWakes: 12,
     // 同一次唤醒内 buildWakePromptV2 会跑两次，这个窗口内的重复构建沿用上次判定（0 = 关闭去重）
     injectDedupeWindowMs: 8000,
     ...(file.role ?? {})
   };
+  // 平滑迁移旧版默认值为 4 的配置至 12（不改动用户显式自定义的其他数值）
+  if (Number(cfg.role.injectEveryNWakes) === 4) {
+    cfg.role.injectEveryNWakes = 12;
+  }
   roleInjectMaxChars = applyRoleInjectLimit(cfg.role.maxInjectChars);
   if (roleInjectMaxChars !== cfg.role.maxInjectChars) {
     log(`人格注入上限已按范围校正为 ${roleInjectMaxChars} 字符（配置值 ${cfg.role.maxInjectChars}，允许 1000~20000）`);
@@ -3249,7 +3253,7 @@ async function main() {
       const count = (genericWakeCounter.get(sessionId) || 0) + 1;
       genericWakeCounter.set(sessionId, count);
 
-      const injectEvery = Math.max(1, Number(cfg.role?.injectEveryNWakes ?? 4) || 4);
+      const injectEvery = Math.max(1, Number(cfg.role?.injectEveryNWakes ?? 12) || 12);
       const needRole = isFreshConv || rot.rotated || count === 1 || (count - 1) % injectEvery === 0;
       const roleHint = needRole ? currentRoleHintV2() : '';
       const sharedMemBlock = gCfg.injectSharedMemoryPublic !== false
@@ -3461,7 +3465,7 @@ async function main() {
     const count = (biliRuntime.wakeCounter.get(sessionId) || 0) + 1;
     biliRuntime.wakeCounter.set(sessionId, count);
 
-    const injectEvery = Math.max(1, Number(cfg.role?.injectEveryNWakes ?? 4) || 4);
+    const injectEvery = Math.max(1, Number(cfg.role?.injectEveryNWakes ?? 12) || 12);
     const needRole = isFreshConv || rot.rotated || Boolean(manualCarry) || count === 1 || (count - 1) % injectEvery === 0;
     const roleHint = needRole ? currentRoleHintV2() : '';
     const sharedMemBlock = sharedMemory.buildPromptInjection({
@@ -7021,37 +7025,10 @@ async function main() {
             next.sleepUntil = null;
             next.triggers.anyMessage = true;
           }
-          if (typeof input.infinite === 'boolean' && next.mode !== 'active') next.infinite = input.infinite;
-          if (next.infinite) {
-            next.sleepUntil = null;
-          } else if (input.sleepUntil) {
-            const d = new Date(String(input.sleepUntil));
-            if (!Number.isNaN(d.getTime())) next.sleepUntil = d.toISOString();
-          } else if (Number.isFinite(Number(input.sleepMs))) {
-            let ms = Math.max(0, Math.round(Number(input.sleepMs)));
-            const minMs = Math.max(0, Number(cfg.socialV2?.wake?.sleepMinMs) || 0);
-            const maxMs = Number(cfg.socialV2?.wake?.sleepMaxMs) || 0;
-            if (ms < minMs) ms = minMs;
-            if (maxMs > 0 && ms > maxMs) ms = maxMs;
-            next.sleepUntil = new Date(Date.now() + ms).toISOString();
-          } else if (!next.sleepUntil && !next.infinite) {
-            // 既没有无限也没有时间：使用推荐默认有限时长
-            const recMin = Number(cfg.socialV2?.wake?.recommendedSleepMinMs) || 300000;
-            const recMax = Number(cfg.socialV2?.wake?.recommendedSleepMaxMs) || 7200000;
-            const ms = recMin + Math.random() * Math.max(0, recMax - recMin);
-            next.sleepUntil = new Date(Date.now() + Math.round(ms)).toISOString();
-          }
-          // 对有限 sleepUntil 也做 min/max clamp，防止绕过 sleepMaxMs
-          if (!next.infinite && next.sleepUntil) {
-            const maxMs = Number(cfg.socialV2?.wake?.sleepMaxMs) || 0;
-            const minMs = Math.max(0, Number(cfg.socialV2?.wake?.sleepMinMs) || 0);
-            let until = Date.parse(next.sleepUntil);
-            if (Number.isFinite(until)) {
-              if (minMs > 0 && until < Date.now() + minMs) until = Date.now() + minMs;
-              if (maxMs > 0 && until > Date.now() + maxMs) until = Date.now() + maxMs;
-              next.sleepUntil = new Date(until).toISOString();
-            }
-          }
+          // 已移除有限定时潜水闹钟：无论调用方是否传 infinite: false / sleepMs / sleepUntil，
+          // 一律收敛为无限潜水 + 条件触发，彻底杜绝无人说话时每 5 分钟定时空转烧额度。
+          next.infinite = true;
+          next.sleepUntil = null;
           // 归一化概率
           if (next.triggers.probability !== undefined) {
             next.triggers.probability = Math.min(1, Math.max(0, Number(next.triggers.probability) || 0));
@@ -7067,10 +7044,15 @@ async function main() {
           if (key.startsWith('private:')) {
             next.triggers.speakerIds = [];
           }
-          // 防止 AI 永眠：无限期潜水必须至少有一个可触发条件
-          if (next.infinite) {
+          // 防止 AI 永眠：无限期潜水必须至少有一个可触发条件；
+          // 若旧调用方传了 infinite: false 且未传触发条件，则自动保留 atMention 防止拒绝报错。
+          {
             const tr = next.triggers ?? {};
-            const hasTrigger = tr.atMention || tr.nameMention || tr.poke || (Array.isArray(tr.keywords) && tr.keywords.length > 0) || tr.question || tr.anyMessage || (Number(tr.probability) > 0) || (Array.isArray(tr.speakerIds) && tr.speakerIds.length > 0);
+            let hasTrigger = tr.atMention || tr.nameMention || tr.poke || (Array.isArray(tr.keywords) && tr.keywords.length > 0) || tr.question || tr.anyMessage || (Number(tr.probability) > 0) || (Array.isArray(tr.speakerIds) && tr.speakerIds.length > 0);
+            if (!hasTrigger && input.infinite === false) {
+              next.triggers.atMention = true;
+              hasTrigger = true;
+            }
             if (!hasTrigger) {
               sendJson({ ok: false, error: '无限期潜水必须至少保留一个唤醒条件（@/名字/拍一拍/关键词/提问/anyMessage/概率>0），否则 AI 可能永眠' }, 400);
               return;
@@ -11575,18 +11557,10 @@ async function main() {
   function defaultWakeConfigV2() {
     const w = cfg.socialV2?.wake ?? {};
     const defaultMode = w.defaultMode === 'active' ? 'active' : 'diving';
-    const defaultInfinite = w.recommendedDefaultInfinite !== false;
-    const recMin = Number(w.recommendedSleepMinMs) || 300000;
-    const recMax = Number(w.recommendedSleepMaxMs) || 7200000;
-    let finiteMs = recMin + Math.random() * Math.max(0, recMax - recMin);
-    const hardMin = Math.max(0, Number(w.sleepMinMs) || 0);
-    const hardMax = Number(w.sleepMaxMs) || 0;
-    if (hardMin > 0 && finiteMs < hardMin) finiteMs = hardMin;
-    if (hardMax > 0 && finiteMs > hardMax) finiteMs = hardMax;
     return {
       mode: defaultMode,
-      infinite: defaultInfinite,
-      sleepUntil: defaultInfinite ? null : new Date(Date.now() + Math.round(finiteMs)).toISOString(),
+      infinite: true,
+      sleepUntil: null,
       triggers: {
         atMention: w.recommendedAtMention !== false,
         nameMention: w.recommendedNameMention !== false,
@@ -11858,6 +11832,11 @@ async function main() {
               }
             }
             if (rebuilt.size) seenForwardIds.set(key, rebuilt);
+          }
+          // 已移除有限定时潜水闹钟：恢复旧状态时统一收敛为无限潜水，清理历史残留的 5 分钟定时唤醒
+          if (st.wakeConfig && (!st.wakeConfig.infinite || st.wakeConfig.sleepUntil)) {
+            st.wakeConfig.infinite = true;
+            st.wakeConfig.sleepUntil = null;
           }
           if (
             st.wakeConfig?.triggers?.probability === 0.08
@@ -13013,7 +12992,7 @@ async function main() {
   function roleForWake(key, { allowStub = true, forceFull = false } = {}) {
     const rs = readRoleState();
     if (!rs.role) return { text: '', full: false };
-    const every = Math.max(1, Number(cfg.role?.injectEveryNWakes) || 4);
+    const every = Math.max(1, Number(cfg.role?.injectEveryNWakes) || 12);
     // 签名里带上**当前 DSH 会话 id**：/reset、换模式、换 preset 都会重建会话，
     // 新会话的上下文是空的，必须立刻重新全量注入 —— 只按角色卡文件签名的话，
     // 计数器会跨会话延续，重置后前几轮只有一行提醒、人格等于没注入。
@@ -14415,48 +14394,16 @@ async function main() {
     if (cfg.socialV2?.enabled === false) return;
     if (!isSessionAllowedInCurrentMode(key)) return;
     const st = getSocialV2State(key);
-    cancelReplyCheckV2(key); // 有限睡眠配置已接管，取消回复检查
+    cancelReplyCheckV2(key);
     if (st.sleepTimer) {
       clearTimeout(st.sleepTimer);
       st.sleepTimer = null;
     }
-    // 私聊每条新消息都会 100% 触发唤醒，禁止对私聊挂载有限睡眠到期空唤醒（彻底杜绝无人说话时定时唤醒私聊）
-    if (key.startsWith('private:')) {
-      if (st.wakeConfig && (!st.wakeConfig.infinite || st.wakeConfig.sleepUntil)) {
-        st.wakeConfig.infinite = true;
-        st.wakeConfig.sleepUntil = null;
-      }
-      return;
+    // 有限定时潜水闹钟已移除：统一保持无限潜水 + 条件触发，不再挂载定时空唤醒。
+    if (st.wakeConfig && (!st.wakeConfig.infinite || st.wakeConfig.sleepUntil)) {
+      st.wakeConfig.infinite = true;
+      st.wakeConfig.sleepUntil = null;
     }
-    if (socialV2.paused) return;
-    const wc = st.wakeConfig;
-    if (!wc || wc.infinite || !wc.sleepUntil) return;
-    const until = Date.parse(wc.sleepUntil);
-    if (!Number.isFinite(until)) return;
-    const delay = until - Date.now();
-    if (delay <= 0) {
-      void sendWakePromptV2(key, 'timeout').catch((error) => log(`[reserved2] 睡眠到期唤醒异常 ${key}:`, error?.message ?? error));
-      return;
-    }
-    // Node setTimeout 超过 2^31-1ms 会按 1ms 触发；远未来定时器先等一小段后重新续期，
-    // 而不是提前唤醒。这里刻意用 100 秒级的小步长（而不是 24 天的上限）：
-    // 每次续期都会用 Date.now() 重新算剩余时间，系统时钟被校正/跳变时能很快纠正过来。
-    const MAX_TIMEOUT_MS = 100009;
-    if (delay > MAX_TIMEOUT_MS) {
-      st.sleepTimer = setTimeout(() => {
-        st.sleepTimer = null;
-        setupSleepTimerV2(key);
-      }, MAX_TIMEOUT_MS);
-      st.sleepTimer.unref?.();
-      log(`[reserved2] 设置远未来有限潜水定时器 ${key}，首段 ${Math.round(MAX_TIMEOUT_MS / 1000)} 秒后续期`);
-      return;
-    }
-    st.sleepTimer = setTimeout(() => {
-      st.sleepTimer = null;
-      void sendWakePromptV2(key, 'timeout').catch((error) => log(`[reserved2] 睡眠到期唤醒异常 ${key}:`, error?.message ?? error));
-    }, delay);
-    st.sleepTimer.unref?.();
-    log(`[reserved2] 设置有限潜水定时器 ${key}，剩余 ${Math.round(delay / 1000)}s`);
   }
 
   function cancelProactiveCheckV2(key) {
