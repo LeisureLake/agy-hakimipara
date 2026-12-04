@@ -4349,6 +4349,255 @@ button:active:not(:disabled) {
     border: 1px solid var(--card-border);
     background: rgba(127, 127, 127, 0.05);
   }
+  .wake-slider-bar {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: 14px;
+    margin: 8px 0;
+    padding: 13px 15px;
+    border-radius: 16px;
+    border: 1px solid var(--card-border);
+    background: var(--surface-chip);
+    backdrop-filter: blur(20px) saturate(180%);
+    -webkit-backdrop-filter: blur(20px) saturate(180%);
+    box-shadow: var(--jelly-well);
+  }
+  .wake-slider-item {
+    flex: 1 1 240px;
+    min-width: 220px;
+    display: flex;
+    flex-direction: column;
+    gap: 8px;
+  }
+  .wake-slider-head {
+    display: flex;
+    align-items: baseline;
+    justify-content: space-between;
+    gap: 8px;
+    font-size: 12.5px;
+  }
+  /* ── Apple Liquid Glass 液态玻璃果冻折射透镜滑块 ─────────────────────────── */
+  .lg-lens-slider {
+    position: relative;
+    display: flex;
+    align-items: center;
+    width: 100%;
+    height: 32px;
+    user-select: none;
+    touch-action: none;
+    --pct: 0%;
+    --thumb-sx: 1;
+    --thumb-sy: 1;
+    --thumb-skew: 0deg;
+    --track-sy: 1;
+  }
+  .lg-lens-slider > input[type="range"].lg-slider {
+    position: absolute;
+    inset: 0;
+    width: 100%;
+    height: 100%;
+    margin: 0;
+    padding: 0;
+    opacity: 0;
+    z-index: 4;
+    cursor: grab;
+    -webkit-appearance: none;
+    appearance: none;
+  }
+  .lg-lens-slider.is-active > input[type="range"].lg-slider {
+    cursor: grabbing;
+  }
+  .lg-lens-track {
+    position: relative;
+    width: 100%;
+    height: 8px;
+    border-radius: 999px;
+    background: rgba(148, 163, 184, 0.20);
+    border: 1px solid rgba(255, 255, 255, 0.16);
+    box-shadow:
+      inset 0 1.5px 4px rgba(0, 0, 0, 0.36),
+      0 1px 0 rgba(255, 255, 255, 0.14);
+    overflow: hidden;
+    transform: scaleY(var(--track-sy, 1));
+    pointer-events: none;
+  }
+  .lg-lens-fill {
+    position: absolute;
+    inset: 0 auto 0 0;
+    width: var(--pct, 0%);
+    border-radius: 999px;
+    background: linear-gradient(90deg, #38bdf8 0%, #6366f1 62%, #a855f7 100%);
+    box-shadow:
+      0 0 12px rgba(99, 102, 241, 0.55),
+      inset 0 1px 1px rgba(255, 255, 255, 0.55);
+  }
+  .lg-lens-thumb {
+    position: absolute;
+    top: 50%;
+    left: var(--pct, 0%);
+    width: 42px;
+    height: 24px;
+    margin-left: -21px;
+    margin-top: -12px;
+    border-radius: 999px;
+    pointer-events: none;
+    z-index: 2;
+    /* 晶莹清澈的液态水滴玻璃体：极低白雾，透视底层彩色轨道并产生真实弯曲放大折射 */
+    background: radial-gradient(
+      120% 90% at 50% 18%,
+      rgba(255, 255, 255, 0.42) 0%,
+      rgba(255, 255, 255, 0.10) 48%,
+      rgba(186, 230, 253, 0.14) 82%,
+      rgba(255, 255, 255, 0.30) 100%
+    );
+    backdrop-filter: blur(3px) saturate(240%) contrast(1.14) brightness(1.12);
+    -webkit-backdrop-filter: blur(3px) saturate(240%) contrast(1.14) brightness(1.12);
+    border: 1px solid rgba(255, 255, 255, 0.58);
+    box-shadow:
+      inset 0 1.5px 2px rgba(255, 255, 255, 0.92),
+      inset 0 -2px 3px rgba(56, 189, 248, 0.28),
+      inset 1.5px 0 2px rgba(56, 189, 248, 0.32),
+      inset -1.5px 0 2px rgba(232, 121, 249, 0.30),
+      0 6px 18px -2px rgba(15, 23, 42, 0.48),
+      0 2px 6px rgba(15, 23, 42, 0.28);
+    transform: scale(var(--thumb-sx, 1), var(--thumb-sy, 1)) skewX(var(--thumb-skew, 0deg));
+    will-change: transform, left;
+    transition: box-shadow 0.22s ease, border-color 0.22s ease;
+  }
+  @supports (backdrop-filter: url(#lg-disp-capsule) blur(2px)) {
+    .lg-lens-thumb {
+      backdrop-filter: url(#lg-disp-capsule) blur(2px) saturate(240%) contrast(1.15) brightness(1.12);
+      -webkit-backdrop-filter: url(#lg-disp-capsule) blur(2px) saturate(240%) contrast(1.15) brightness(1.12);
+    }
+  }
+  /* 顶部弯月镜面高光弧（Specular Reflection） */
+  .lg-lens-thumb::before {
+    content: "";
+    position: absolute;
+    left: 6px;
+    right: 6px;
+    top: 2px;
+    height: 7px;
+    border-radius: 999px;
+    background: linear-gradient(180deg, rgba(255, 255, 255, 0.88) 0%, rgba(255, 255, 255, 0.0) 100%);
+    opacity: 0.85;
+  }
+  /* 底部折射焦散亮线（Caustic Bounce Light） */
+  .lg-lens-thumb::after {
+    content: "";
+    position: absolute;
+    left: 10px;
+    right: 10px;
+    bottom: 2px;
+    height: 4px;
+    border-radius: 999px;
+    background: linear-gradient(90deg, rgba(56, 189, 248, 0.55), rgba(255, 255, 255, 0.85), rgba(232, 121, 249, 0.55));
+    filter: blur(1px);
+    opacity: 0.72;
+  }
+  .lg-lens-slider.is-hovered .lg-lens-thumb {
+    border-color: rgba(255, 255, 255, 0.82);
+    box-shadow:
+      inset 0 1.5px 2.5px rgba(255, 255, 255, 0.98),
+      inset 0 -2px 4px rgba(56, 189, 248, 0.42),
+      inset 2px 0 3px rgba(56, 189, 248, 0.45),
+      inset -2px 0 3px rgba(232, 121, 249, 0.42),
+      0 8px 22px -2px rgba(59, 130, 246, 0.45),
+      0 0 0 2px rgba(255, 255, 255, 0.14);
+  }
+  .lg-lens-slider.is-active .lg-lens-thumb {
+    border-color: rgba(255, 255, 255, 0.95);
+    box-shadow:
+      inset 0 2px 3px rgba(255, 255, 255, 1),
+      inset 0 -2.5px 5px rgba(99, 102, 241, 0.55),
+      inset 2.5px 0 4px rgba(56, 189, 248, 0.65),
+      inset -2.5px 0 4px rgba(232, 121, 249, 0.65),
+      0 10px 26px -2px rgba(99, 102, 241, 0.58),
+      0 0 0 3px rgba(129, 140, 248, 0.24);
+  }
+  html.light .lg-lens-track {
+    background: rgba(15, 23, 42, 0.10);
+    border-color: rgba(15, 23, 42, 0.10);
+    box-shadow: inset 0 1.5px 3px rgba(15, 23, 42, 0.16);
+  }
+  html.light .lg-lens-thumb {
+    background: radial-gradient(
+      120% 90% at 50% 18%,
+      rgba(255, 255, 255, 0.72) 0%,
+      rgba(255, 255, 255, 0.24) 52%,
+      rgba(224, 231, 255, 0.44) 100%
+    );
+    border-color: rgba(255, 255, 255, 0.92);
+    box-shadow:
+      inset 0 1.5px 2px rgba(255, 255, 255, 1),
+      inset 0 -1.5px 3px rgba(59, 130, 246, 0.24),
+      0 6px 16px -2px rgba(37, 99, 235, 0.26),
+      0 2px 5px rgba(15, 23, 42, 0.16);
+  }
+  html.spring-reduced-motion .lg-lens-slider.is-hovered .lg-lens-thumb {
+    transform: scale(1.08);
+    transition: transform 0.16s ease, box-shadow 0.2s ease;
+  }
+  .wake-group-tune {
+    margin-top: 4px;
+    padding: 8px 10px;
+    border-radius: 10px;
+    background: var(--surface-sunken);
+    border: 1px solid var(--border-subtle);
+    display: flex;
+    flex-direction: column;
+    gap: 7px;
+  }
+  .wake-group-tune-row {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    flex-wrap: wrap;
+    font-size: 12px;
+  }
+  .wake-monitor-panel {
+    margin: 8px 0 14px;
+    padding: 12px 14px;
+    border-radius: 14px;
+    border: 1px solid var(--card-border);
+    background: var(--surface-sunken);
+  }
+  .wake-monitor-head {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 10px;
+    flex-wrap: wrap;
+    margin-bottom: 10px;
+  }
+  .wake-monitor-list {
+    display: grid;
+    grid-template-columns: repeat(auto-fill, minmax(310px, 1fr));
+    gap: 10px;
+  }
+  .wake-monitor-item {
+    padding: 10px 12px;
+    border-radius: 12px;
+    border: 1px solid var(--border-subtle);
+    background: var(--surface);
+    display: flex;
+    flex-direction: column;
+    gap: 6px;
+  }
+  .wake-monitor-top {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 8px;
+    flex-wrap: wrap;
+  }
+  .wake-monitor-actions {
+    display: flex;
+    gap: 6px;
+    flex-wrap: wrap;
+    margin-top: 2px;
+  }
   .sm-entry-list {
     display: flex;
     flex-direction: column;
@@ -4384,6 +4633,7 @@ button:active:not(:disabled) {
     <div class="nav-label">工作空间</div>
     <nav id="mainNav">
       <button data-view="onboarding" class="nav-item"><span class="nav-icon" aria-hidden="true">🔌</span>机器人接入<span class="nav-note" id="navOnebotBadge">向导</span></button>
+      <button data-view="whitelist" class="nav-item"><span class="nav-icon" aria-hidden="true">🛡️</span>群与白名单</button>
       <button data-view="bilibili" class="nav-item"><span class="nav-icon" aria-hidden="true">📺</span>B站接入<span class="nav-note" id="navBiliBadge">扫码</span></button>
       <button data-view="overview" class="nav-item active" aria-current="page"><span class="nav-icon" aria-hidden="true">◫</span>运行总览</button>
       <button data-view="live" class="nav-item"><span class="nav-icon" aria-hidden="true">◎</span>实时围观<span class="nav-count" id="liveActiveCount">0</span></button>
@@ -4416,7 +4666,7 @@ button:active:not(:disabled) {
           <strong id="onboardingBannerTitle">✨ 欢迎在反重力客户端养猫！还差一步即可开始聊天</strong>
           <p id="onboardingBannerDesc">前往「机器人接入」页面，选择 NapCat / OpenQQ / SnowLuma / LLOneBot / Lagrange 一键连接并勾选允许发言的 QQ 群。</p>
         </div>
-        <button type="button" class="primary" data-view="onboarding">打开接入向导 →</button>
+        <button type="button" class="primary" id="onboardingBannerBtn" data-view="onboarding">打开接入向导 →</button>
       </div>
       <div id="overviewSummary" class="overview-summary span-all" data-page="overview">
         <div class="metric"><span id="metricDshLabel">AGY CLI (Ultra)</span><strong id="metricDsh">连接中</strong><small id="metricDshHint">等待服务响应</small></div>
@@ -4509,7 +4759,7 @@ button:active:not(:disabled) {
         </section>
 
         <section id="section-onboarding-step3" data-page="onboarding" class="card span-all">
-          <h2 data-note="支持纯客户端免 CLI 运行，一键勾选群号与管理员"><span class="ob-step-pill">3</span>选择 AI 推理引擎、勾选白名单群聊与管理员 QQ</h2>
+          <h2 data-note="支持纯客户端免 CLI 运行"><span class="ob-step-pill">3</span>选择 AI 推理引擎</h2>
           <div class="row" style="flex-wrap:wrap;gap:10px;margin-bottom:8px;align-items:center">
             <label for="obAgyBackendMode" style="flex:0 0 auto;margin:0">🧠 AI 推理引擎</label>
             <select id="obAgyBackendMode" style="flex:1;min-width:250px;max-width:420px">
@@ -4524,9 +4774,15 @@ button:active:not(:disabled) {
             <label for="obAgyBinInput" style="flex:0 0 auto;margin:0">agy CLI 可执行路径（可选）</label>
             <input type="text" id="obAgyBinInput" placeholder="留空自动探测本机 agy / agy.exe" style="flex:1;min-width:220px">
           </div>
+          <div class="row" style="margin-top:12px;gap:10px;flex-wrap:wrap;align-items:center">
+            <button type="button" class="primary" data-view="whitelist">🛡️ 前往勾选群与好友白名单 →</button>
+            <span class="meta">日常增删群聊、私聊白名单或更改管理员 QQ，可直接从左侧「群与白名单」进入。</span>
+          </div>
+        </section>
 
-          <div class="divider"></div>
-          <div class="row" style="justify-content:space-between;flex-wrap:wrap;gap:8px;margin-top:10px">
+        <section id="section-whitelist-hub" data-page="whitelist" class="card span-all">
+          <h2 data-note="只有勾选的群聊或私聊好友，猫猫才会接收和回复"><span class="ob-step-pill">🛡️</span>QQ 群聊、私聊白名单与管理员设置</h2>
+          <div class="row" style="justify-content:space-between;flex-wrap:wrap;gap:8px;margin-top:6px">
             <div>
               <strong>快速点选群聊与好友白名单</strong>
               <div class="meta">默认启用安全白名单机制：只有勾选的 QQ 群或私聊好友，猫猫才会接收和回复。</div>
@@ -5245,9 +5501,47 @@ button:active:not(:disabled) {
       <div class="quota-preset-bar">
         <strong style="font-size:13px">⚡ 唤醒能耗快捷档（立即同步至所有现有群会话）：</strong>
         <button type="button" class="small primary" data-v2-eco-preset="eco">🛡️ 极致省流档（推荐 · 仅 @/叫名字唤醒）</button>
-        <button type="button" class="small" data-v2-eco-preset="balanced">⚖️ 均衡群友档（5% 概率自然接话）</button>
-        <button type="button" class="small" data-v2-eco-preset="lively">🔥 活跃热聊档（8% 概率 · 较耗额度）</button>
-        <span class="meta" id="v2EcoPresetMsg"></span>
+        <button type="button" class="small" data-v2-eco-preset="balanced">⚖️ 均衡群友档（3% 概率自然接话）</button>
+        <button type="button" class="small" data-v2-eco-preset="lively">🔥 活跃热聊档（5% 概率 · 较耗额度）</button>
+        <label style="display:inline-flex;align-items:center;gap:6px;margin-left:auto;font-size:12.5px;cursor:pointer">
+          <input type="checkbox" id="v2LockAgentWakeOverride" checked style="width:auto">
+          <span>🔒 锁定档位：禁止猫猫自己切回「活跃(每条必回)」或调高概率</span>
+        </label>
+        <span class="meta" id="v2EcoPresetMsg" style="flex-basis:100%"></span>
+      </div>
+
+      <div class="wake-slider-bar">
+        <div class="wake-slider-item">
+          <div class="wake-slider-head">
+            <label for="v2ProbSlider" style="margin:0;font-weight:600">🎚️ 群聊随机接话概率</label>
+            <strong id="v2ProbSliderVal" style="color:var(--accent)">5%（约每 20 句接 1 次）</strong>
+          </div>
+          <input type="range" id="v2ProbSlider" class="lg-slider" min="0" max="30" step="1" value="5">
+        </div>
+        <div class="wake-slider-item">
+          <div class="wake-slider-head">
+            <label for="v2HourLimitSlider" style="margin:0;font-weight:600">⏱️ 每小时常规唤醒上限</label>
+            <strong id="v2HourLimitSliderVal" style="color:var(--accent)">12 次/时（@ 独立保底 60 次）</strong>
+          </div>
+          <input type="range" id="v2HourLimitSlider" class="lg-slider" min="5" max="60" step="1" value="12">
+        </div>
+        <div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap">
+          <button type="button" class="small primary" id="v2ApplyWakeSlidersBtn">应用并同步到所有群</button>
+          <span class="meta" id="v2SliderMsg" role="status"></span>
+        </div>
+      </div>
+
+      <div id="v2WakeMonitorPanel" class="wake-monitor-panel">
+        <div class="wake-monitor-head">
+          <div>
+            <strong style="font-size:13px">📊 各群实时唤醒状态与本小时限频监控</strong>
+            <span class="meta" id="v2WakeMonitorSummary" style="margin-left:8px">点击刷新查看各群实际生效状态</span>
+          </div>
+          <button type="button" class="small" id="v2WakeMonitorRefresh">↻ 刷新监控</button>
+        </div>
+        <div id="v2WakeMonitorList" class="wake-monitor-list">
+          <div class="meta">加载各群唤醒状态中…</div>
+        </div>
       </div>
 
       <details class="settings-group"><summary>工具开关（关闭后 AI 不再调用该工具；即时拦截生效）</summary><div class="settings-content">
@@ -5340,8 +5634,9 @@ button:active:not(:disabled) {
         <label style="flex:1">最大潜水（秒，0=不限）</label><input type="number" id="v2SleepMaxMs" min="0" style="width:90px">
       </div>
       <div class="row">
-        <label style="flex:1">每分钟最多唤醒</label><input type="number" id="v2MaxWakeMin" min="0" style="width:90px">
-        <label style="flex:1">每小时最多唤醒</label><input type="number" id="v2MaxWakeHour" min="0" style="width:90px">
+        <label style="flex:1">每分钟常规上限</label><input type="number" id="v2MaxWakeMin" min="0" style="width:90px">
+        <label style="flex:1">每小时常规上限</label><input type="number" id="v2MaxWakeHour" min="0" style="width:90px">
+        <span class="meta" style="flex:2">常规自动唤醒上限（直接 @ / 引用 / 拍一拍 / 私聊独立放宽至至少 3 倍与保底 60 次/小时，不会跟着哑火）。</span>
       </div>
       <div class="row">
         <label style="flex:1">合并窗口（毫秒）</label><input type="number" id="v2BatchWindowMs" min="1000" step="500" style="width:100px">
@@ -7854,6 +8149,12 @@ async function loadV2Config() {
     document.getElementById('v2MaxWakeConfigReminders').value = w.maxWakeConfigReminders ?? 2;
     document.getElementById('v2PreSleepWaitEnabled').checked = w.preSleepWaitEnabled === true;
     document.getElementById('v2PreSleepWaitMin').value = Number.isFinite(Number(w.preSleepWaitMs)) ? Math.round(Number(w.preSleepWaitMs) / 60000) : 5;
+    document.getElementById('v2LockAgentWakeOverride').checked = w.lockAgentWakeOverride !== false;
+    const probSlider = document.getElementById('v2ProbSlider');
+    const hourSlider = document.getElementById('v2HourLimitSlider');
+    if (probSlider) probSlider.value = String(Math.min(30, Math.max(0, Math.round(Number(w.recommendedProbability ?? 0.05) * 100))));
+    if (hourSlider) hourSlider.value = String(Math.min(60, Math.max(5, Math.round(Number(w.maxWakePerHour ?? 12)))));
+    if (typeof syncWakeSliderLabels === 'function') syncWakeSliderLabels();
     const s = c.send || {};
     document.getElementById('v2BurstEnabled').checked = s.burstEnabled !== false;
     document.getElementById('v2BurstMax').value = s.burstMaxMessages ?? 8;
@@ -7937,7 +8238,8 @@ async function saveV2Config() {
       maxWakePerHour: Math.round(Number(document.getElementById('v2MaxWakeHour').value) || 0),
       batchWindowMs: Math.round(Number(document.getElementById('v2BatchWindowMs').value) || 8000),
       noActionLimit: Math.round(Number(document.getElementById('v2NoActionLimit').value) || 3),
-      maxWakeConfigReminders: Math.round(Number(document.getElementById('v2MaxWakeConfigReminders').value) || 2)
+      maxWakeConfigReminders: Math.round(Number(document.getElementById('v2MaxWakeConfigReminders').value) || 2),
+      lockAgentWakeOverride: document.getElementById('v2LockAgentWakeOverride').checked
     },
     send: {
       burstEnabled: document.getElementById('v2BurstEnabled').checked,
@@ -9003,7 +9305,8 @@ document.getElementById('consoleTokenRandom').addEventListener('click', () => ch
 
 // Presentation layer: keep every existing control mounted so drafts and API contracts survive navigation.
 const consolePages = {
-  onboarding: ['机器人接入', '三步接入 OneBot，在反重力里开始养猫。', '支持 NapCatQQ、LLOneBot、Lagrange 等任意标准 OneBot v11 协议端，可视化测试并勾选群聊白名单。'],
+  onboarding: ['机器人接入', '三步接入 OneBot，在反重力里开始养猫。', '支持 NapCatQQ、LLOneBot、Lagrange 等任意标准 OneBot v11 协议端，可视化配置连接与推理引擎。'],
+  whitelist: ['群与白名单', '一键勾选允许发言的 QQ 群、私聊好友与管理员 QQ。', '默认启用安全白名单机制：只有勾选的群聊或好友才会触发猫猫接收与回复，日常增删白名单随时直达。'],
   bilibili: ['B站接入', '扫码连上哔哩哔哩，陪你一起看片聊天。', '零依赖扫码接入 B 站账号，支持群聊直接读懂 BV 视频字幕与热评，以及私信与评论安全互动。'],
   overview: ['运行总览', '让每一次连接，都自然发生。', '掌握 OneBot 机器人与 Antigravity 猫猫的实时状态。'],
   live: ['实时围观', '所思所行，尽收眼底。', '实时观看 AGY CLI 的流式思考、工具调用与回复，并随时向任意会话插话或中止回合。'],
@@ -9259,9 +9562,12 @@ function setConsolePage(page, { updateHash = true, focus = false, target = '' } 
   }
   if (page === 'bilibili' && typeof refreshBiliAdmin === 'function') void refreshBiliAdmin({ fillForm: !biliFormLoaded });
   if (page !== 'bilibili' && typeof stopBiliQrPollLoop === 'function') stopBiliQrPollLoop();
-  // 语音库按需加载：进入二代仿真页时才探测（避免每次开控制台都压网关）。
-  if (page === 'social-v2' && typeof loadVoiceLibrary === 'function') loadVoiceLibrary();
-  if (page === 'onboarding' && typeof loadOnboardingConfig === 'function') loadOnboardingConfig();
+  // 语音库与唤醒监控按需加载：进入二代仿真页时才探测。
+  if (page === 'social-v2') {
+    if (typeof loadVoiceLibrary === 'function') loadVoiceLibrary();
+    if (typeof renderV2WakeMonitor === 'function') void renderV2WakeMonitor();
+  }
+  if ((page === 'onboarding' || page === 'whitelist') && typeof loadOnboardingConfig === 'function') loadOnboardingConfig();
   // 实时围观仅在 live 页且前台可见时建立 SSE 流，切离页面立即释放连接，杜绝占满 Chromium 同源 6 连接上限。
   if (page === 'live' && !document.hidden && typeof ensureLiveStream === 'function') {
     ensureLiveStream();
@@ -9350,14 +9656,23 @@ function updateOverview(status, modeLabel) {
     const hasAllow = ((status.allowGroups || []).length > 0) || ((status.allowPrivate || []).length > 0) || Boolean(status.ownerQQ);
     const obConn = Boolean(obStatus && obStatus.connected);
     banner.hidden = obConn && hasAllow;
+    const bannerBtn = document.getElementById('onboardingBannerBtn');
     if (!obConn) {
       document.getElementById('onboardingBannerTitle').textContent = '🔌 第一步：接入你的 OneBot v11 机器人（NapCat / LLOneBot / Lagrange）';
       document.getElementById('onboardingBannerDesc').textContent = status.reverseWsUrl
         ? `推荐直接在机器人客户端添加反向 WebSocket 地址：${status.reverseWsUrl}，或点击右侧按钮进入向导配置。`
         : '点击右侧按钮打开可视化接入向导，支持反向/正向 WebSocket 热切换与一键测试。';
+      if (bannerBtn) {
+        bannerBtn.dataset.view = 'onboarding';
+        bannerBtn.textContent = '打开接入向导 →';
+      }
     } else if (!hasAllow) {
       document.getElementById('onboardingBannerTitle').textContent = '✅ OneBot 机器人已连上！还差最后一步：勾选白名单群或管理员 QQ';
       document.getElementById('onboardingBannerDesc').textContent = '为安全起见默认不响应未授权群聊，点击右侧按钮直接勾选要让猫猫进驻的 QQ 群。';
+      if (bannerBtn) {
+        bannerBtn.dataset.view = 'whitelist';
+        bannerBtn.textContent = '前往勾选白名单 →';
+      }
     }
   }
   document.getElementById('metricMode').textContent = modeLabel.replace('模式', '');
@@ -10911,7 +11226,7 @@ async function loadOnboardingConfig() {
       badge.className = ob.hasToken ? 'meta ok' : 'meta';
       syncObModeVisibility(ob.mode || 'ws-reverse');
       renderObPresets();
-      if (currentConsolePage === 'onboarding' && typeof window.staggerRevealCards === 'function') {
+      if ((currentConsolePage === 'onboarding' || currentConsolePage === 'whitelist') && typeof window.staggerRevealCards === 'function') {
         window.staggerRevealCards(document.querySelectorAll('#obPresetGrid .ob-preset-card'), { baseDelay: 40, stepMs: 32, maxDelay: 380 });
       }
 
@@ -11351,6 +11666,7 @@ async function applyV2WakeEcoPreset(presetId) {
     });
     if (r && r.ok) {
       if (typeof loadV2Config === 'function') await loadV2Config();
+      if (typeof renderV2WakeMonitor === 'function') void renderV2WakeMonitor();
       if (typeof refreshSlang === 'function') try { await refreshSlang(); } catch {}
       await refresh();
       document.querySelectorAll('[data-v2-eco-preset]').forEach((btn) => {
@@ -11377,6 +11693,424 @@ async function applyV2WakeEcoPreset(presetId) {
 document.getElementById('obApplyEcoPresetBtn')?.addEventListener('click', () => applyV2WakeEcoPreset('eco'));
 document.querySelectorAll('[data-v2-eco-preset]').forEach((btn) => {
   btn.addEventListener('click', () => applyV2WakeEcoPreset(btn.dataset.v2EcoPreset));
+});
+
+async function renderV2WakeMonitor() {
+  const listEl = document.getElementById('v2WakeMonitorList');
+  const sumEl = document.getElementById('v2WakeMonitorSummary');
+  if (!listEl) return;
+  try {
+    const r = await api('/api/socialV2/states');
+    if (!r || !r.ok) {
+      listEl.innerHTML = `<div class="meta err">读取失败：${esc(r?.error || '未知错误')}</div>`;
+      return;
+    }
+    const convs = Array.isArray(r.conversations) ? r.conversations : [];
+    const lim = r.limits || {};
+    const maxHour = Number(lim.maxWakePerHour) || 0;
+    const recProb = Number(lim.recommendedProbability ?? 0.05);
+    if (sumEl) {
+      sumEl.textContent = `共 ${convs.length} 个会话 · 常规上限 ${maxHour ? `${maxHour} 次/小时` : '不限'}（直接 @ 保底 ${maxHour ? Math.max(maxHour * 3, 60) : '不限'} 次/小时）· ${lim.lockAgentWakeOverride !== false ? '🔒 档位已锁定' : '🔓 允许猫自调'}`;
+    }
+    if (!convs.length) {
+      listEl.innerHTML = '<div class="meta">暂无群聊/私聊唤醒状态记录，群里发一条消息后即在此实时显示。</div>';
+      return;
+    }
+    // 群聊排前面，按本小时唤醒数倒序
+    convs.sort((a, b) => {
+      const ag = String(a.key).startsWith('group:') ? 0 : 1;
+      const bg = String(b.key).startsWith('group:') ? 0 : 1;
+      if (ag !== bg) return ag - bg;
+      return (Number(b.wakesLastHour) || 0) - (Number(a.wakesLastHour) || 0);
+    });
+    listEl.innerHTML = convs.map((c) => {
+      const wc = c.wakeConfig || {};
+      const tr = wc.triggers || {};
+      const isGroup = String(c.key).startsWith('group:');
+      const isActiveAll = wc.mode === 'active' || tr.anyMessage === true;
+      const modePill = isActiveAll
+        ? '<span class="pill r">🔥 活跃(100%参团)</span>'
+        : '<span class="pill g">🌙 潜水省流</span>';
+      const customGroupHour = Number(wc.maxWakePerHour) || 0;
+      const effMaxHour = customGroupHour > 0 ? customGroupHour : maxHour;
+      const usedHr = Number(c.wakesLastHour) || 0;
+      const hitLimit = effMaxHour > 0 && usedHr >= effMaxHour;
+      const quotaPill = effMaxHour > 0
+        ? `<span class="pill ${hitLimit ? 'r' : 'b'}">${usedHr} / ${effMaxHour} 次·时${customGroupHour > 0 ? ' (单群)' : ''}${hitLimit ? ' · 常规已满(@仍可用)' : ''}</span>`
+        : `<span class="pill b">本小时 ${usedHr} 次</span>`;
+      const triggers = [];
+      if (tr.atMention) triggers.push('@/引用');
+      if (tr.nameMention) triggers.push('名字');
+      if (tr.poke) triggers.push('拍一拍');
+      if (Array.isArray(tr.keywords) && tr.keywords.length) triggers.push(`词×${tr.keywords.length}`);
+      if (Number(tr.probability) > 0) triggers.push(`随机 ${Math.round(Number(tr.probability) * 100)}%`);
+      if (tr.anyMessage) triggers.push('全部消息');
+      const probPct = Math.min(30, Math.max(0, Math.round((Number(tr.probability) || 0) * 100)));
+      const probZeroHint = isGroup ? `接话概率: ${Math.round((Number(tr.probability) || 0) * 100)}%` : '私聊每条必醒';
+      const customTuneHtml = isGroup
+        ? `<div class="wake-group-tune">`
+          + `<div class="wake-group-tune-row"><span style="flex:1">本群随机概率：<b data-group-prob-label="${esc(c.key)}" style="color:var(--accent)">${probPct}%</b></span><span class="meta">0%=仅@与叫名字</span></div>`
+          + `<input type="range" class="lg-slider" data-group-prob-slider="${esc(c.key)}" min="0" max="30" step="1" value="${probPct}" style="--pct:${(probPct / 30 * 100).toFixed(1)}%">`
+          + `<div class="wake-group-tune-row"><label style="margin:0;flex:0 0 auto">本群小时上限</label><input type="number" data-group-hour-input="${esc(c.key)}" min="0" max="200" value="${customGroupHour || ''}" placeholder="跟随全局(${maxHour || '不限'})" style="width:118px;padding:4px 8px;font-size:12px"><button type="button" class="small primary" data-group-save-wake="${esc(c.key)}">💾 保存本群频率</button></div>`
+          + `</div>`
+        : '';
+      return `<div class="wake-monitor-item">`
+        + `<div class="wake-monitor-top"><strong>${esc(c.key)}</strong><div style="display:flex;gap:4px;flex-wrap:wrap">${modePill}${quotaPill}</div></div>`
+        + `<div class="meta">触发：${esc(triggers.join(' / ') || '无')} · ${esc(probZeroHint)} · 上次唤醒：${esc(c.lastWakeReason || '无')}</div>`
+        + customTuneHtml
+        + `<div class="wake-monitor-actions">`
+        + (isGroup ? `<button type="button" class="small" data-wake-reset-diving="${esc(c.key)}" data-wake-prob="${recProb}">🌙 强制切回潜水</button>` : '')
+        + `<button type="button" class="small" data-wake-reset-quota="${esc(c.key)}">↻ 清零本小时计数</button>`
+        + `</div></div>`;
+    }).join('');
+
+    upgradeLgGlassSliders(listEl);
+    listEl.querySelectorAll('[data-group-prob-slider]').forEach((sl) => {
+      setLgSliderPct(sl);
+      sl.addEventListener('input', () => {
+        setLgSliderPct(sl);
+        const lbl = [...listEl.querySelectorAll('[data-group-prob-label]')].find((el) => el.dataset.groupProbLabel === sl.dataset.groupProbSlider);
+        if (lbl) lbl.textContent = `${sl.value}%`;
+      });
+    });
+
+    listEl.querySelectorAll('[data-group-save-wake]').forEach((btn) => {
+      btn.addEventListener('click', async () => {
+        const key = btn.dataset.groupSaveWake;
+        const sl = [...listEl.querySelectorAll('[data-group-prob-slider]')].find((el) => el.dataset.groupProbSlider === key);
+        const hrInp = [...listEl.querySelectorAll('[data-group-hour-input]')].find((el) => el.dataset.groupHourInput === key);
+        const prob = Number((Math.max(0, Math.min(30, Number(sl?.value) || 0)) / 100).toFixed(2));
+        const rawHr = hrInp?.value?.trim() || '';
+        const customHr = rawHr === '' ? 0 : Math.min(200, Math.max(0, Math.round(Number(rawHr) || 0)));
+        btn.disabled = true;
+        try {
+          const res = await api('/api/socialV2/wake-config', 'POST', {
+            key,
+            config: {
+              mode: 'diving',
+              maxWakePerHour: customHr,
+              triggers: { anyMessage: false, probability: prob, atMention: true, nameMention: true, poke: true, question: false },
+            },
+          });
+          if (res && res.ok) {
+            showConsoleToast(`✅ 已保存 ${key} 独立频率（${Math.round(prob * 100)}%${customHr > 0 ? `，上限 ${customHr} 次/时` : '，上限跟随全局'}）`);
+            void renderV2WakeMonitor();
+          } else {
+            showConsoleToast('❌ 保存失败：' + (res?.error || '未知错误'));
+          }
+        } finally {
+          btn.disabled = false;
+        }
+      });
+    });
+
+    listEl.querySelectorAll('[data-wake-reset-diving]').forEach((btn) => {
+      btn.addEventListener('click', async () => {
+        const key = btn.dataset.wakeResetDiving;
+        const prob = Number(btn.dataset.wakeProb ?? 0.05) || 0;
+        const res = await api('/api/socialV2/wake-config', 'POST', {
+          key,
+          config: { mode: 'diving', triggers: { anyMessage: false, probability: prob, atMention: true, nameMention: true, poke: true, question: false } },
+        });
+        if (res && res.ok) {
+          showConsoleToast(`🌙 已将 ${key} 强制切回省流潜水（概率 ${Math.round(prob * 100)}%）`);
+          void renderV2WakeMonitor();
+        } else {
+          showConsoleToast('❌ 操作失败：' + (res?.error || '未知错误'));
+        }
+      });
+    });
+
+    listEl.querySelectorAll('[data-wake-reset-quota]').forEach((btn) => {
+      btn.addEventListener('click', async () => {
+        const key = btn.dataset.wakeResetQuota;
+        const res = await api('/api/socialV2/wake-quota-reset', 'POST', { key });
+        if (res && res.ok) {
+          showConsoleToast(`↻ 已清零 ${key} 本小时唤醒计数`);
+          void renderV2WakeMonitor();
+        } else {
+          showConsoleToast('❌ 清零失败：' + (res?.error || '未知错误'));
+        }
+      });
+    });
+  } catch (err) {
+    listEl.innerHTML = `<div class="meta err">监控读取失败：${esc(err?.message ?? err)}</div>`;
+  }
+}
+
+document.getElementById('v2WakeMonitorRefresh')?.addEventListener('click', () => void renderV2WakeMonitor());
+document.getElementById('v2LockAgentWakeOverride')?.addEventListener('change', async function () {
+  const locked = this.checked;
+  const r = await api('/api/socialV2/config', 'POST', { wake: { lockAgentWakeOverride: locked } });
+  if (r && r.ok) {
+    showConsoleToast(locked ? '🔒 已锁定控制台档位：禁止猫自行切活跃或调高概率' : '🔓 已解除档位锁定：允许猫自主调整唤醒模式');
+    void renderV2WakeMonitor();
+  }
+});
+
+function upgradeLgGlassSliders(root = document) {
+  const inputs = root.querySelectorAll('input[type="range"].lg-slider');
+  inputs.forEach((input) => {
+    if (input.parentElement?.classList?.contains('lg-lens-slider')) {
+      setLgSliderPct(input);
+      return;
+    }
+    const wrap = document.createElement('div');
+    wrap.className = 'lg-lens-slider';
+    const track = document.createElement('div');
+    track.className = 'lg-lens-track';
+    const fill = document.createElement('div');
+    fill.className = 'lg-lens-fill';
+    track.appendChild(fill);
+    const thumb = document.createElement('div');
+    thumb.className = 'lg-lens-thumb';
+    input.parentNode.insertBefore(wrap, input);
+    wrap.append(track, thumb, input);
+    setLgSliderPct(input);
+  });
+}
+
+function setLgSliderPct(el) {
+  if (!el) return;
+  const min = Number(el.min) || 0;
+  const max = Number(el.max) || 100;
+  const val = Number(el.value) || 0;
+  const pct = max > min ? Math.min(100, Math.max(0, ((val - min) / (max - min)) * 100)) : 0;
+  const pctStr = pct.toFixed(2) + '%';
+  el.style.setProperty('--pct', pctStr);
+  const wrap = el.closest?.('.lg-lens-slider');
+  if (wrap) wrap.style.setProperty('--pct', pctStr);
+}
+
+// ── Apple Liquid Glass 果冻折射透镜滑块 60fps Hooke 物理引擎（含方向性惯性倾斜）──
+(() => {
+  const states = new WeakMap();
+  const activeSet = new Set();
+  let rafId = 0;
+  let lastTs = 0;
+  const K = 290;
+  const D = 14.5;
+
+  function getHost(target) {
+    const input = target?.closest?.('input[type="range"].lg-slider');
+    if (!input) return null;
+    const wrap = input.closest?.('.lg-lens-slider') || input;
+    return { input, wrap };
+  }
+
+  function getState(wrap, input) {
+    let st = states.get(wrap);
+    if (!st) {
+      st = {
+        sx: 1, sy: 1, vx: 0, vy: 0,
+        tx: 1, ty: 1,
+        skew: 0, vSkew: 0,
+        track: 1, vTrack: 0, tTrack: 1,
+        hovered: false, active: false,
+        lastVal: Number(input?.value) || 0,
+      };
+      states.set(wrap, st);
+    }
+    return st;
+  }
+
+  function kick(wrap) {
+    if (document.documentElement.classList.contains('spring-reduced-motion')) return;
+    activeSet.add(wrap);
+    if (!rafId) {
+      lastTs = performance.now();
+      rafId = requestAnimationFrame(step);
+    }
+  }
+
+  function step(now) {
+    const dt = Math.min(0.032, Math.max(0.004, (now - lastTs) / 1000));
+    lastTs = now;
+    for (const wrap of [...activeSet]) {
+      if (!wrap.isConnected) { activeSet.delete(wrap); continue; }
+      const st = states.get(wrap);
+      if (!st) { activeSet.delete(wrap); continue; }
+      const ax = (st.tx - st.sx) * K - st.vx * D;
+      const ay = (st.ty - st.sy) * K - st.vy * D;
+      const aSkew = (0 - st.skew) * 240 - st.vSkew * 13.5;
+      const at = (st.tTrack - st.track) * K - st.vTrack * D;
+      st.vx += ax * dt;
+      st.vy += ay * dt;
+      st.vSkew += aSkew * dt;
+      st.vTrack += at * dt;
+      st.sx += st.vx * dt;
+      st.sy += st.vy * dt;
+      st.skew += st.vSkew * dt;
+      st.track += st.vTrack * dt;
+      wrap.style.setProperty('--thumb-sx', Math.max(0.76, Math.min(1.52, st.sx)).toFixed(4));
+      wrap.style.setProperty('--thumb-sy', Math.max(0.72, Math.min(1.42, st.sy)).toFixed(4));
+      wrap.style.setProperty('--thumb-skew', Math.max(-18, Math.min(18, st.skew)).toFixed(2) + 'deg');
+      wrap.style.setProperty('--track-sy', Math.max(0.92, Math.min(1.36, st.track)).toFixed(4));
+      const settled = Math.abs(st.tx - st.sx) < 0.002 && Math.abs(st.vx) < 0.01
+        && Math.abs(st.ty - st.sy) < 0.002 && Math.abs(st.vy) < 0.01
+        && Math.abs(st.skew) < 0.05 && Math.abs(st.vSkew) < 0.1
+        && Math.abs(st.tTrack - st.track) < 0.002 && Math.abs(st.vTrack) < 0.01;
+      if (settled) {
+        st.sx = st.tx; st.sy = st.ty; st.skew = 0; st.track = st.tTrack;
+        st.vx = 0; st.vy = 0; st.vSkew = 0; st.vTrack = 0;
+        wrap.style.setProperty('--thumb-sx', st.tx.toFixed(4));
+        wrap.style.setProperty('--thumb-sy', st.ty.toFixed(4));
+        wrap.style.setProperty('--thumb-skew', '0deg');
+        wrap.style.setProperty('--track-sy', st.tTrack.toFixed(4));
+        activeSet.delete(wrap);
+      }
+    }
+    rafId = activeSet.size > 0 ? requestAnimationFrame(step) : 0;
+  }
+
+  document.addEventListener('mouseover', (e) => {
+    const host = getHost(e.target);
+    if (!host || host.wrap.contains(e.relatedTarget)) return;
+    const st = getState(host.wrap, host.input);
+    st.hovered = true;
+    host.wrap.classList.add('is-hovered');
+    if (!st.active) {
+      st.tx = 1.15; st.ty = 1.13; st.tTrack = 1.18;
+      st.vx += 3.2; st.vy += 2.8; st.vTrack += 2.0;
+    }
+    kick(host.wrap);
+  });
+
+  document.addEventListener('mouseout', (e) => {
+    const host = getHost(e.target);
+    if (!host || host.wrap.contains(e.relatedTarget)) return;
+    const st = getState(host.wrap, host.input);
+    st.hovered = false;
+    host.wrap.classList.remove('is-hovered');
+    if (!st.active) {
+      st.tx = 1; st.ty = 1; st.tTrack = 1;
+      st.vx -= 1.8; st.vy -= 1.4; st.vTrack -= 1.1;
+    }
+    kick(host.wrap);
+  });
+
+  document.addEventListener('pointerdown', (e) => {
+    const host = getHost(e.target);
+    if (!host) return;
+    const st = getState(host.wrap, host.input);
+    st.active = true;
+    st.lastVal = Number(host.input.value) || 0;
+    host.wrap.classList.add('is-active');
+    st.tx = 1.28; st.ty = 0.88; st.tTrack = 1.26;
+    st.vx += 2.6; st.vy -= 3.0; st.vTrack += 1.8;
+    kick(host.wrap);
+  });
+
+  const releaseAllActive = () => {
+    for (const wrap of document.querySelectorAll('.lg-lens-slider.is-active')) {
+      const st = states.get(wrap);
+      wrap.classList.remove('is-active');
+      if (!st) continue;
+      st.active = false;
+      st.tx = st.hovered ? 1.14 : 1;
+      st.ty = st.hovered ? 1.12 : 1;
+      st.tTrack = st.hovered ? 1.15 : 1;
+      st.vx -= 2.8; st.vy += 3.4; st.vTrack -= 1.6;
+      kick(wrap);
+    }
+  };
+  window.addEventListener('pointerup', releaseAllActive);
+  window.addEventListener('pointercancel', releaseAllActive);
+
+  document.addEventListener('input', (e) => {
+    const host = getHost(e.target);
+    if (!host) return;
+    setLgSliderPct(host.input);
+    const st = getState(host.wrap, host.input);
+    const cur = Number(host.input.value) || 0;
+    const signedDelta = cur - st.lastVal;
+    const delta = Math.abs(signedDelta);
+    st.lastVal = cur;
+    if (delta > 0) {
+      const dir = signedDelta > 0 ? -1 : 1;
+      st.vx += Math.min(4.2, 0.9 + delta * 0.5);
+      st.vy -= Math.min(2.6, 0.6 + delta * 0.3);
+      st.vSkew += dir * Math.min(115, 38 + delta * 16);
+      kick(host.wrap);
+    }
+  });
+
+  upgradeLgGlassSliders(document);
+})();
+
+function syncWakeSliderLabels() {
+  const probSlider = document.getElementById('v2ProbSlider');
+  const probLabel = document.getElementById('v2ProbSliderVal');
+  if (probSlider && probLabel) {
+    setLgSliderPct(probSlider);
+    const pct = Math.max(0, Math.min(30, Math.round(Number(probSlider.value) || 0)));
+    probLabel.textContent = pct === 0 ? '0%（仅点名唤醒）' : `${pct}%（约每 ${Math.max(1, Math.round(100 / pct))} 句接 1 次）`;
+  }
+  const hourSlider = document.getElementById('v2HourLimitSlider');
+  const hourLabel = document.getElementById('v2HourLimitSliderVal');
+  if (hourSlider && hourLabel) {
+    setLgSliderPct(hourSlider);
+    const lim = Math.max(5, Math.min(60, Math.round(Number(hourSlider.value) || 12)));
+    const directFloor = Math.max(lim * 3, 60);
+    hourLabel.textContent = `${lim} 次/时（@ 独立保底 ${directFloor} 次）`;
+  }
+}
+
+document.getElementById('v2ProbSlider')?.addEventListener('input', function () {
+  const recInput = document.getElementById('v2RecProb');
+  if (recInput) recInput.value = (Number(this.value) / 100).toFixed(2);
+  syncWakeSliderLabels();
+});
+
+document.getElementById('v2HourLimitSlider')?.addEventListener('input', function () {
+  const hourInput = document.getElementById('v2MaxWakeHour');
+  if (hourInput) hourInput.value = String(this.value);
+  syncWakeSliderLabels();
+});
+
+document.getElementById('v2ApplyWakeSlidersBtn')?.addEventListener('click', async function () {
+  const probSlider = document.getElementById('v2ProbSlider');
+  const hourSlider = document.getElementById('v2HourLimitSlider');
+  const msgEl = document.getElementById('v2SliderMsg');
+  if (!probSlider || !hourSlider) return;
+  const prob = Number((Number(probSlider.value) / 100).toFixed(2));
+  const hourLimit = Math.max(5, Math.min(60, Math.round(Number(hourSlider.value) || 12)));
+  this.disabled = true;
+  if (msgEl) {
+    msgEl.textContent = '保存并同步中…';
+    msgEl.className = 'meta';
+  }
+  try {
+    const r = await api('/api/socialV2/config', 'POST', {
+      wake: {
+        recommendedProbability: prob,
+        maxWakePerHour: hourLimit,
+      },
+      forceSyncSessions: true,
+    });
+    if (r && r.ok) {
+      if (typeof loadV2Config === 'function') await loadV2Config();
+      if (typeof renderV2WakeMonitor === 'function') void renderV2WakeMonitor();
+      const countText = r.forceSyncedCount ? `，已刷新 ${r.forceSyncedCount} 个存量会话` : '';
+      if (msgEl) {
+        msgEl.textContent = `✅ 已设为 ${Math.round(prob * 100)}% / 每小时 ${hourLimit} 次${countText}`;
+        msgEl.className = 'meta ok';
+      }
+      showConsoleToast(`✅ 唤醒频率已更新（${Math.round(prob * 100)}%，每小时上限 ${hourLimit} 次${countText}）`);
+    } else {
+      if (msgEl) {
+        msgEl.textContent = '❌ ' + (r?.error || '保存失败');
+        msgEl.className = 'meta err';
+      }
+    }
+  } catch (err) {
+    if (msgEl) {
+      msgEl.textContent = '❌ ' + (err?.message ?? err);
+      msgEl.className = 'meta err';
+    }
+  } finally {
+    this.disabled = false;
+  }
 });
 
 document.getElementById('obLoadContactsBtn').addEventListener('click', async function () {

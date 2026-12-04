@@ -865,6 +865,7 @@ function loadConfig() {
         batchWindowMs: 8000,
         maxWakePerMinute: 1,
         maxWakePerHour: 12,
+        lockAgentWakeOverride: true,
         noActionLimit: 3,
         maxWakeConfigReminders: 1
       },
@@ -4735,7 +4736,7 @@ async function main() {
         // 管理端专用 v2 接口：带 agent token 的请求一律拒绝，防止 MCP 工具越权访问控制台功能
         // /api/socialV2/initial-prompt 也在这里：它是操作者写给 AI 的"环境背景"，
         // 让 AI 自己读/改等于把控制台的管理输入（以及未来可能写入的其它群信息）交给会话主体。
-        const adminOnlyV2Paths = ['/api/socialV2/config', '/api/socialV2/activity', '/api/socialV2/reset', '/api/socialV2/states', '/api/socialV2/wake', '/api/socialV2/initial-prompt'];
+        const adminOnlyV2Paths = ['/api/socialV2/config', '/api/socialV2/activity', '/api/socialV2/reset', '/api/socialV2/states', '/api/socialV2/wake', '/api/socialV2/wake-quota-reset', '/api/socialV2/initial-prompt'];
         if (req.headers['x-agent-token'] && (adminOnlyV2Paths.includes(url.pathname) || (url.pathname === '/api/socialV2/feedback' && req.method === 'GET') || (url.pathname === '/api/socialV2/tool-log' && req.method === 'GET'))) {
           sendJson({ ok: false, error: '该接口仅控制台可用' }, 403);
           return;
@@ -6553,6 +6554,7 @@ async function main() {
             }
             if (merged.wake.recommendedProbability !== undefined) merged.wake.recommendedProbability = Math.min(1, Math.max(0, Number(merged.wake.recommendedProbability) || 0));
             if (merged.wake.preSleepWaitEnabled !== undefined) merged.wake.preSleepWaitEnabled = merged.wake.preSleepWaitEnabled === true;
+            if (merged.wake.lockAgentWakeOverride !== undefined) merged.wake.lockAgentWakeOverride = merged.wake.lockAgentWakeOverride !== false;
             if (merged.wake.recommendedDefaultInfinite !== undefined) merged.wake.recommendedDefaultInfinite = merged.wake.recommendedDefaultInfinite === true;
             if (merged.wake.recommendedPoke !== undefined) merged.wake.recommendedPoke = merged.wake.recommendedPoke === true;
             if (merged.wake.recommendedKeywords !== undefined) {
@@ -6969,7 +6971,7 @@ async function main() {
           const input = body.config && typeof body.config === 'object' && !Array.isArray(body.config) ? body.config : {};
           const current = st.wakeConfig;
           const inputTriggers = input.triggers && typeof input.triggers === 'object' && !Array.isArray(input.triggers) ? input.triggers : {};
-          const configFields = ['mode', 'infinite', 'sleepUntil', 'sleepMs', 'triggers', 'batchWindowMs'];
+          const configFields = ['mode', 'infinite', 'sleepUntil', 'sleepMs', 'triggers', 'batchWindowMs', 'maxWakePerHour'];
           const unknownFields = [
             ...Object.keys(input).filter((name) => !configFields.includes(name)).map((name) => `config.${name}`),
             ...Object.keys(inputTriggers).filter((name) => !WAKE_TRIGGER_KEYS.includes(name)).map((name) => `triggers.${name}`)
@@ -7025,6 +7027,26 @@ async function main() {
             next.sleepUntil = null;
             next.triggers.anyMessage = true;
           }
+          // 单群独立每小时常规唤醒上限（仅控制台管理员请求可写；0 表示跟随全局，AI 调用无权自行抬高或取消单群限频）
+          if (!req.headers['x-agent-token'] && 'maxWakePerHour' in input) {
+            const rawH = input.maxWakePerHour;
+            if (rawH === null || rawH === '' || Number(rawH) <= 0) {
+              next.maxWakePerHour = 0;
+            } else if (Number.isFinite(Number(rawH))) {
+              next.maxWakePerHour = Math.min(200, Math.max(1, Math.round(Number(rawH))));
+            }
+          } else if (Number(current.maxWakePerHour) > 0) {
+            next.maxWakePerHour = Math.min(200, Math.round(Number(current.maxWakePerHour)));
+          }
+          // 控制台档位锁定：禁止智能体在群聊里自己切回 active / anyMessage=true 或擅自调高随机概率导致 100% 参团刷屏。
+          if (req.headers['x-agent-token'] && cfg.socialV2?.wake?.lockAgentWakeOverride !== false && !key.startsWith('private:')) {
+            if (next.mode === 'active') next.mode = 'diving';
+            next.triggers.anyMessage = false;
+            const recProb = Math.min(1, Math.max(0, Number(cfg.socialV2?.wake?.recommendedProbability ?? 0.05) || 0));
+            const curProb = Math.min(1, Math.max(0, Number(current.triggers?.probability) || 0));
+            const capProb = current.confirmedBy === 'set_wake_config_admin' ? curProb : Math.max(curProb, recProb);
+            if (Number(next.triggers.probability) > capProb) next.triggers.probability = capProb;
+          }
           // 已移除有限定时潜水闹钟：无论调用方是否传 infinite: false / sleepMs / sleepUntil，
           // 一律收敛为无限潜水 + 条件触发，彻底杜绝无人说话时每 5 分钟定时空转烧额度。
           next.infinite = true;
@@ -7077,7 +7099,7 @@ async function main() {
           st.wakeConfig.wakeCount = st.wakeConfig.wakeCount || 0;
           st.wakeConfig.noActionCount = 0;
           st.wakeConfig.confirmedAt = Date.now();
-          st.wakeConfig.confirmedBy = 'set_wake_config';
+          st.wakeConfig.confirmedBy = req.headers['x-agent-token'] ? 'set_wake_config' : 'set_wake_config_admin';
           st.lastActionAt = Date.now();
           // 已成功设置下一次唤醒：本轮沉睡前观察标记作废，下次想再睡需重新走 5 分钟观察。
           st.preSleepWaitSatisfiedAt = 0;
@@ -7098,7 +7120,11 @@ async function main() {
         }
         if (req.method === 'GET' && url.pathname === '/api/socialV2/states') {
           const list = [];
+          const nowTs = Date.now();
           for (const [key, st] of socialV2.conversations) {
+            const wakeTimes = Array.isArray(st.wakeTimes) ? st.wakeTimes : [];
+            const wakesLastMinute = wakeTimes.filter((t) => nowTs - t < 60000).length;
+            const wakesLastHour = wakeTimes.filter((t) => nowTs - t < 3600000).length;
             list.push({
               key,
               wakeConfig: st.wakeConfig,
@@ -7107,11 +7133,40 @@ async function main() {
               lastWakeReason: st.lastWakeReason,
               lastAiReplyAt: st.lastAiReplyAt,
               noActionCount: st.wakeConfig.noActionCount || 0,
-              mutedUntil: st.mutedUntil > Date.now() ? st.mutedUntil : 0,
+              wakesLastMinute,
+              wakesLastHour,
+              mutedUntil: st.mutedUntil > nowTs ? st.mutedUntil : 0,
               postMuteWaitExplicitAt: Boolean(st.postMuteWaitExplicitAt),
             });
           }
-          sendJson({ ok: true, conversations: list });
+          sendJson({
+            ok: true,
+            conversations: list,
+            limits: {
+              maxWakePerMinute: Number(cfg.socialV2?.wake?.maxWakePerMinute) || 0,
+              maxWakePerHour: Number(cfg.socialV2?.wake?.maxWakePerHour) || 0,
+              recommendedProbability: Number(cfg.socialV2?.wake?.recommendedProbability ?? 0.05) || 0,
+              lockAgentWakeOverride: cfg.socialV2?.wake?.lockAgentWakeOverride !== false,
+            },
+          });
+          return;
+        }
+        if (req.method === 'POST' && url.pathname === '/api/socialV2/wake-quota-reset') {
+          const body = await readBody();
+          const key = String(body?.key ?? '').trim();
+          const st = socialV2.conversations.get(key);
+          if (!st) {
+            sendJson({ ok: false, error: `未找到会话 ${key}` }, 404);
+            return;
+          }
+          st.wakeTimes = [];
+          if (st.rateLimitRetryTimer) {
+            clearTimeout(st.rateLimitRetryTimer);
+            st.rateLimitRetryTimer = null;
+          }
+          saveSocialV2State();
+          log(`[reserved2] 控制台已清零 ${key} 本小时唤醒频率计数`);
+          sendJson({ ok: true, key });
           return;
         }
         if (req.method === 'POST' && url.pathname === '/api/socialV2/wake') {
@@ -14101,16 +14156,28 @@ async function main() {
     // 重试仍然遵守限频（等到窗口腾出位置），只是把「这一枪」补回来。
     const now = Date.now();
     const maxPerMinute = Number(cfg.socialV2?.wake?.maxWakePerMinute) || 0;
-    const maxPerHour = Number(cfg.socialV2?.wake?.maxWakePerHour) || 0;
+    const groupMaxHour = Number(st.wakeConfig?.maxWakePerHour) || 0;
+    const maxPerHour = groupMaxHour > 0 ? groupMaxHour : (Number(cfg.socialV2?.wake?.maxWakePerHour) || 0);
+    // 区分常规自动唤醒（随机插嘴/关键词/主动搭话）与直接点名唤醒（@/引用/叫名字/拍一拍/私聊）：
+    // 即使常规自动唤醒用满了小时限额，被群友直接 @ 或叫名字时仍单独放宽通道，避免“连 @ 都哑火”。
+    const isDirectWake = key.startsWith('private:')
+      || isDirectedWakeReason(reason)
+      || /^(?:quote|bootstrap)\b/i.test(String(reason || ''));
+    const effMaxPerMinute = isDirectWake
+      ? (maxPerMinute > 0 ? Math.max(maxPerMinute, 2) : 0)
+      : maxPerMinute;
+    const effMaxPerHour = isDirectWake
+      ? (maxPerHour > 0 ? Math.max(maxPerHour * 3, 60) : 0)
+      : maxPerHour;
     const recentMinute = (st.wakeTimes || []).filter((t) => now - t < 60000).length;
     const recentHour = (st.wakeTimes || []).filter((t) => now - t < 3600000).length;
-    if ((maxPerMinute > 0 && recentMinute >= maxPerMinute) || (maxPerHour > 0 && recentHour >= maxPerHour)) {
+    if ((effMaxPerMinute > 0 && recentMinute >= effMaxPerMinute) || (effMaxPerHour > 0 && recentHour >= effMaxPerHour)) {
       let retryAfterMs = 0;
-      if (maxPerMinute > 0 && recentMinute >= maxPerMinute) {
+      if (effMaxPerMinute > 0 && recentMinute >= effMaxPerMinute) {
         const times = (st.wakeTimes || []).filter((t) => now - t < 60000).sort((a, b) => a - b);
         if (times.length) retryAfterMs = Math.max(retryAfterMs, 60000 - (now - times[0]) + 500);
       }
-      if (maxPerHour > 0 && recentHour >= maxPerHour) {
+      if (effMaxPerHour > 0 && recentHour >= effMaxPerHour) {
         const times = (st.wakeTimes || []).filter((t) => now - t < 3600000).sort((a, b) => a - b);
         if (times.length) retryAfterMs = Math.max(retryAfterMs, 3600000 - (now - times[0]) + 500);
       }
@@ -14129,7 +14196,7 @@ async function main() {
         }, waitMs);
         st.rateLimitRetryTimer.unref?.();
       }
-      log(`[reserved2] 唤醒频率超限，${Math.round(waitMs / 1000)}s 后重试 ${key}（${reason}）`);
+      log(`[reserved2] ${isDirectWake ? '直接点名唤醒触发防轰炸上限' : '常规唤醒频率超限（直接 @/引用仍可唤醒）'}，${Math.round(waitMs / 1000)}s 后重试 ${key}（${reason}）`);
       return;
     }
     // Only a real new wake resets observation; skipped/busy candidates must

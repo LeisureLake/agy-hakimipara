@@ -175,6 +175,7 @@
       "batchWindowMs": 8000,
       "maxWakePerMinute": 1,
       "maxWakePerHour": 12,
+      "lockAgentWakeOverride": true,
       "noActionLimit": 3,
       "maxWakeConfigReminders": 1
     },
