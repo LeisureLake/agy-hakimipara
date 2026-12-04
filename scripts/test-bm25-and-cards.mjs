@@ -10,7 +10,7 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import zlib from 'node:zlib';
-import { rankByBm25, selectHybridMemories, tokenizeMultilingual } from '../src/bm25-search.js';
+import { buildPrivateCrossGroupMemory, rankByBm25, selectHybridMemories, tokenizeMultilingual } from '../src/bm25-search.js';
 import { parseQqJsonCard, parseQqXmlCard } from '../src/qq-card-parser.js';
 import { extractForwardIds } from '../src/forward.js';
 import { createSharedMemoryStore, normalizeSharedMemoryConfig } from '../src/shared-memory.js';
@@ -215,4 +215,83 @@ try {
   fs.rmSync(tmpDir, { recursive: true, force: true });
 }
 
-console.log('✅ test-bm25-and-cards: BM25 混合召回、QQ JSON/XML 卡片解析与纯 Node UTF-8 TarGz 解包测试全部通过');
+// ── 4. 私聊跨群记忆摘要（主人全群视野 vs 普通群友共同群强隔离） ──────────────
+{
+  const now = Date.now();
+  const groupEntries = [
+    {
+      key: 'group:10001',
+      state: {
+        activeTopics: [{ text: '讨论周末去吃火锅还是烤肉', lastMentionAt: now - 3 * 60000 }],
+        memberImpressions: { 小明: { note: '爱吃辣，喜欢熬夜打游戏' } },
+        recentMessages: [
+          { senderId: '20001', sender: '小明', plain: '今晚打排位吗', isSelf: false, time: now - 5 * 60000 },
+          { senderId: null, sender: '猫猫', plain: '打啊，别又连跪就行', isSelf: true, time: now - 4 * 60000 },
+          { senderId: '20002', sender: '路人甲', plain: '我明天出差去上海', isSelf: false, time: now - 2 * 60000 },
+        ],
+      },
+    },
+    {
+      key: 'group:10002',
+      state: {
+        activeTopics: [{ text: '绝密B群内部策划方案', lastMentionAt: now - 1 * 60000 }],
+        memberImpressions: { 老板: { note: 'B群群主' } },
+        recentMessages: [
+          { senderId: '30001', sender: '老板', plain: 'B群内部暗号是苹果派', isSelf: false, time: now - 60000 },
+        ],
+      },
+    },
+  ];
+
+  // 主人私聊：可跨读所有白名单群的近期对话与话题
+  const ownerSummary = buildPrivateCrossGroupMemory({
+    privateKey: 'private:99999',
+    isOwner: true,
+    groupEntries,
+    contextQuery: '群里刚才聊了啥',
+    nowMs: now,
+  });
+  assert.ok(ownerSummary.includes('跨群近期记忆（主人视野'));
+  assert.ok(ownerSummary.includes('群 10001') && ownerSummary.includes('群 10002'));
+  assert.ok(ownerSummary.includes('打啊，别又连跪就行'));
+  assert.ok(ownerSummary.includes('B群内部暗号是苹果派'));
+
+  // 普通群友（小明 20001）：只能看到自己发过言的 10001 群（含自身印象与和猫猫的互动），绝对隔离 10002 群及无关路人对话
+  const friendSummary = buildPrivateCrossGroupMemory({
+    privateKey: 'private:20001',
+    isOwner: false,
+    groupEntries,
+    contextQuery: '排位',
+    nowMs: now,
+  });
+  assert.ok(friendSummary.includes('共同群聊记忆'));
+  assert.ok(friendSummary.includes('群 10001'));
+  assert.ok(friendSummary.includes('爱吃辣'));
+  assert.ok(friendSummary.includes('今晚打排位吗'));
+  assert.ok(friendSummary.includes('打啊，别又连跪就行'));
+  assert.ok(!friendSummary.includes('10002'), '普通群友绝不能看到不在其中的其他群');
+  assert.ok(!friendSummary.includes('苹果派'), '普通群友绝不能泄露其他群聊天内容');
+  assert.ok(!friendSummary.includes('路人甲'), '普通群友仅取自身互动，不搬运群内其他无关路人发言');
+
+  // 不在任何群里的陌生好友：返回空串
+  const strangerSummary = buildPrivateCrossGroupMemory({
+    privateKey: 'private:88888',
+    isOwner: false,
+    groupEntries,
+    contextQuery: '你好',
+    nowMs: now,
+  });
+  assert.equal(strangerSummary, '');
+
+  // 硬字数护栏截断验证
+  const capped = buildPrivateCrossGroupMemory({
+    privateKey: 'private:99999',
+    isOwner: true,
+    groupEntries,
+    maxChars: 200,
+    nowMs: now,
+  });
+  assert.ok(capped.length <= 200);
+}
+
+console.log('✅ test-bm25-and-cards: BM25 混合召回、私聊跨群记忆隔离、QQ JSON/XML 卡片解析与纯 Node UTF-8 TarGz 解包测试全部通过');

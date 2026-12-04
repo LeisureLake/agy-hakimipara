@@ -203,3 +203,181 @@ export function selectHybridMemories(allItems, opts = {}) {
 
   return chosen;
 }
+
+function compactOneLine(text, maxLen = 64) {
+  const s = String(text ?? '').replace(/[\r\n]+/g, ' ').replace(/\s+/g, ' ').trim();
+  if (!s) return '';
+  return s.length > maxLen ? `${s.slice(0, maxLen)}…` : s;
+}
+
+function formatAgeBrief(ts, nowMs) {
+  const n = Number(ts) || 0;
+  if (!n || n <= 0) return '';
+  const diffMin = Math.max(0, Math.round((nowMs - n) / 60000));
+  if (diffMin < 1) return '刚刚';
+  if (diffMin < 60) return `${diffMin}分钟前`;
+  const diffHr = Math.round(diffMin / 60);
+  if (diffHr < 48) return `${diffHr}小时前`;
+  return `${Math.round(diffHr / 24)}天前`;
+}
+
+/**
+ * 为二代私聊构建「跨群近期记忆摘要」，解决私聊与群聊“两个脑子不互通”的问题，
+ * 同时按身份严格分级防跨群泄密：
+ * - 主人私聊（isOwner=true）：可跨读所有白名单活跃群的近期对话与进行中话题；
+ * - 普通好友私聊（isOwner=false）：仅允许读取该用户本人实际发过言的共同群中，
+ *   猫猫对他的群内印象、他本人与猫猫的近期互动、以及相关话题，绝不泄露其他群的内容。
+ */
+export function buildPrivateCrossGroupMemory({
+  privateKey = '',
+  isOwner = false,
+  groupEntries = [],
+  contextQuery = '',
+  sanitize = (s) => String(s ?? ''),
+  maxGroups = 3,
+  maxMessages = 4,
+  maxChars = 900,
+  nowMs = Date.now(),
+} = {}) {
+  const m = /^private:(\d+)$/.exec(String(privateKey ?? '').trim());
+  if (!m) return '';
+  const targetUid = m[1];
+  const groupLimit = Math.max(1, Math.min(8, Number(maxGroups) || 3));
+  const msgLimit = Math.max(1, Math.min(8, Number(maxMessages) || 4));
+  const charBudget = Math.max(200, Math.min(2500, Number(maxChars) || 900));
+
+  const candidates = [];
+  for (const entry of (Array.isArray(groupEntries) ? groupEntries : [])) {
+    const key = String(entry?.key ?? '');
+    const gm = /^group:(\d+)$/.exec(key);
+    const st = entry?.state;
+    if (!gm || !st || typeof st !== 'object') continue;
+    const groupId = gm[1];
+
+    const recent = Array.isArray(st.recentMessages) ? st.recentMessages.filter((x) => x && (x.plain || x.text)) : [];
+    const topics = Array.isArray(st.activeTopics) ? st.activeTopics.filter((t) => t && t.text) : [];
+    const impressions = st.memberImpressions && typeof st.memberImpressions === 'object' ? st.memberImpressions : {};
+
+    let userMessages = [];
+    let userNames = new Set();
+    if (!isOwner) {
+      userMessages = recent.filter((x) => !x.isSelf && String(x.senderId ?? '') === targetUid);
+      if (userMessages.length === 0) continue; // 强隔离：非主人只能看自己发过言的共同群
+      for (const um of userMessages) {
+        const nm = String(um.sender ?? '').trim();
+        if (nm) userNames.add(nm);
+      }
+    } else if (recent.length === 0 && topics.length === 0) {
+      continue;
+    }
+
+    const lastMsgTs = recent.length ? (Number(recent[recent.length - 1]?.time) || 0) : 0;
+    const lastTopicTs = topics.reduce((mx, t) => Math.max(mx, Number(t.lastMentionAt) || 0), 0);
+    const lastActiveAt = Math.max(lastMsgTs, lastTopicTs, Number(st.lastAiReplyAt) || 0, Number(st.lastIncomingAt) || 0);
+    const searchCorpus = [
+      `群${groupId}`,
+      ...topics.map((t) => t.text),
+      ...recent.slice(-8).map((x) => String(x.plain || x.text || '')),
+    ].join(' ');
+
+    candidates.push({
+      groupId,
+      st,
+      recent,
+      topics,
+      impressions,
+      userNames,
+      lastActiveAt,
+      searchCorpus,
+    });
+  }
+
+  if (candidates.length === 0) return '';
+
+  // 结合 BM25 话题相关度与最近活跃时间筛选出最相关的前 N 个群
+  const pickedGroups = selectHybridMemories(candidates, {
+    queryText: String(contextQuery || '').trim(),
+    limit: groupLimit,
+    getText: (g) => g.searchCorpus,
+    isPinned: () => false,
+    getTime: (g) => g.lastActiveAt,
+  });
+
+  const blocks = [];
+  for (const g of pickedGroups) {
+    const age = formatAgeBrief(g.lastActiveAt, nowMs);
+    const subLines = [`[群 ${g.groupId}${age ? ` · 最近活跃 ${age}` : ''}]`];
+
+    // 1. 话题摘要（最多 2 条）
+    if (g.topics.length > 0) {
+      const topTopics = selectHybridMemories(g.topics, {
+        queryText: String(contextQuery || '').trim(),
+        limit: 2,
+        getText: (t) => `${t.text} ${t.pendingQuestion || ''}`,
+        isPinned: () => false,
+        getTime: (t) => Number(t.lastMentionAt) || 0,
+      });
+      const topicStr = topTopics
+        .map((t) => compactOneLine(sanitize(t.text), 48))
+        .filter(Boolean)
+        .join('；');
+      if (topicStr) subLines.push(`  话题：${topicStr}`);
+    }
+
+    // 2. 非主人时附加猫猫对该用户本人在该群的印象
+    if (!isOwner) {
+      const impHits = [];
+      for (const [name, rec] of Object.entries(g.impressions)) {
+        if (name === targetUid || g.userNames.has(name)) {
+          const note = compactOneLine(sanitize(typeof rec === 'string' ? rec : (rec?.note || '')), 60);
+          if (note) impHits.push(`${sanitize(name)}(${note})`);
+        }
+      }
+      if (impHits.length > 0) {
+        subLines.push(`  群内印象：${impHits.slice(0, 2).join('；')}`);
+      }
+    }
+
+    // 3. 近期消息精简摘录
+    let pickedMsgs = [];
+    if (isOwner) {
+      pickedMsgs = g.recent.slice(-msgLimit);
+    } else {
+      // 普通群友：只取他自己说的话，以及紧接在他之后的猫猫回复（防泄露群内其他路人对话）
+      const rel = [];
+      for (let i = 0; i < g.recent.length; i += 1) {
+        const cur = g.recent[i];
+        const isTargetUser = !cur.isSelf && String(cur.senderId ?? '') === targetUid;
+        if (isTargetUser) {
+          rel.push(cur);
+          const next = g.recent[i + 1];
+          if (next && next.isSelf) {
+            rel.push(next);
+            i += 1;
+          }
+        }
+      }
+      pickedMsgs = rel.slice(-msgLimit);
+    }
+
+    for (const msg of pickedMsgs) {
+      const who = msg.isSelf ? '你(群里)' : compactOneLine(sanitize(msg.sender || '群友'), 18);
+      const body = compactOneLine(sanitize(msg.plain || msg.text || ''), 64);
+      if (body) subLines.push(`  - ${who}：${body}`);
+    }
+
+    if (subLines.length > 1) {
+      blocks.push(subLines.join('\n'));
+    }
+  }
+
+  if (blocks.length === 0) return '';
+
+  const header = isOwner
+    ? '【跨群近期记忆（主人视野 · 以下是你在各群刚聊过的内容与话题，和私聊共用同一颗脑子）】'
+    : '【共同群聊记忆（你与对方在共同群里的近期互动与印象；绝不提及对方不在的其他群）】';
+
+  const joined = `${header}\n${blocks.join('\n')}`;
+  if (joined.length <= charBudget) return joined;
+  return `${joined.slice(0, charBudget - 1)}…`;
+}

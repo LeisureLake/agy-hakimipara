@@ -245,7 +245,11 @@
       "inlineWakeMessages": true,
       "wakeMessageLimit": 12,
       "wakeRecentLimit": 4,
-      "wakeMaxChars": 6000
+      "wakeMaxChars": 6000,
+      "privateReadGroupMemory": true,
+      "privateReadGroupMaxGroups": 3,
+      "privateReadGroupMaxMessages": 4,
+      "privateReadGroupMaxChars": 900
     },
     "initialPromptMaxChars": 2000,
     "media": {

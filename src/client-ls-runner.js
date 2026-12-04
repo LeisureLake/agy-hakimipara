@@ -818,6 +818,8 @@ function buildFirstTurnSystemEnvelope(_workspaceDir, userPrompt, { onebotServerN
     '  2) 不发言直接潜水已读收尾：`ToolName: "qq_mark_read"`, `Arguments: { key: "会话key", token: "会话令牌", throughSeq: 快照readThroughSeq数字 }`',
     '  3) 调整唤醒条件并收尾：`ToolName: "qq_set_wake_config"`, `Arguments: { key: "会话key", token: "会话令牌", throughSeq: 快照readThroughSeq数字, config: { mode: "diving", infinite: true, triggers: { atMention: true, nameMention: true, poke: true, probability: 0.05 } } }`',
     '  4) 单独发表情包：`ToolName: "qq_send_sticker"`, `Arguments: { key: "会话key", token: "会话令牌", stickerId: "表情ID" }`',
+    '  5) 看消息里的图片：`ToolName: "qq_get_message_images"`, `Arguments: { key: "会话key", token: "会话令牌", messageId: "消息ID" }`',
+    '  6) 查未读消息：`ToolName: "qq_get_unread_messages"`, `Arguments: { key: "会话key", token: "会话令牌", limit?: 20 }`',
     '- 严禁在完成收尾后输出任何类似“本轮已唤醒 / 已调用工具 / 保持不打扰”的内部行动总结文字，收尾工具返回成功后立即直接结束回复！',
   ].join('\n');
 
@@ -828,8 +830,15 @@ function buildFirstTurnSystemEnvelope(_workspaceDir, userPrompt, { onebotServerN
   ].filter(Boolean).join('\n\n');
 }
 
-function buildFollowUpEnvelope(userPrompt) {
-  return `${SANDBOX_PROMPT_MARKER}\n${userPrompt}`;
+function buildFollowUpEnvelope(userPrompt, { onebotServerName = 'agy-hakimipara_onebot' } = {}) {
+  const text = String(userPrompt ?? '');
+  const isQqV2Turn = text.includes('【会话令牌】') || text.includes('qq_mark_read') || text.includes('qq_send_message');
+  if (!isQqV2Turn) {
+    return `${SANDBOX_PROMPT_MARKER}\n${text}`;
+  }
+  const safeServer = String(onebotServerName || 'agy-hakimipara_onebot').trim() || 'agy-hakimipara_onebot';
+  const inlineQuickRef = `【省流铁律：ServerName="${safeServer}"，参数已知严禁调 read_file 查 schema！发言必用 qq_send_message({ key, token, messages, throughSeq, stickerId?, replyToMessageId? }) 带 throughSeq 一步收尾（勿再单独调 qq_mark_read）；不发言直接 qq_mark_read({ key, token, throughSeq }) 立即结束；看图 qq_get_message_images({ key, token, messageId })】`;
+  return `${SANDBOX_PROMPT_MARKER}\n${inlineQuickRef}\n\n${text}`;
 }
 
 /**
@@ -1043,12 +1052,15 @@ export async function executeClientLsTurn({
       }
     } catch {}
     try {
+      const activeServerName = cachedOnebotMcp.address === endpoint.address && cachedOnebotMcp.serverName
+        ? cachedOnebotMcp.serverName
+        : 'agy-hakimipara_onebot';
       await callClientLsRpc(
         endpoint,
         'exa.language_server_pb.LanguageServerService/SendUserCascadeMessage',
         {
           cascadeId: convId,
-          items: [{ text: buildFollowUpEnvelope(promptText) }],
+          items: [{ text: buildFollowUpEnvelope(promptText, { onebotServerName: activeServerName }) }],
         },
         20_000,
         fetchImpl

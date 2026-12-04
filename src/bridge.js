@@ -18,7 +18,7 @@ import { resolveCodexBinary, generateImageWithCodex } from './codex-imagegen.js'
 import { BiliAuthError, createBiliClient, normalizeBiliConfig } from './bili-client.js';
 import { createSharedMemoryStore, normalizeSharedMemoryConfig } from './shared-memory.js';
 import { createGenericChannelAdapter, normalizeGenericChannelConfig } from './generic-adapter.js';
-import { selectHybridMemories } from './bm25-search.js';
+import { buildPrivateCrossGroupMemory, selectHybridMemories } from './bm25-search.js';
 import { parseQqJsonCard, parseQqXmlCard } from './qq-card-parser.js';
 import { checkPluginUpdate, getInstalledPluginDir, getLocalVersionInfo, performOnlineUpdate } from './self-updater.js';
 import { callClientLsRpc, discoverClientLanguageServer } from './client-ls-runner.js';
@@ -922,7 +922,11 @@ function loadConfig() {
         inlineWakeMessages: true,
         wakeMessageLimit: 12,
         wakeRecentLimit: 4,
-        wakeMaxChars: 6000
+        wakeMaxChars: 6000,
+        privateReadGroupMemory: true,
+        privateReadGroupMaxGroups: 3,
+        privateReadGroupMaxMessages: 4,
+        privateReadGroupMaxChars: 900
       },
       // 操作者在控制台为单个会话预写的「初始提示词」的字数上限（只在首次唤醒时注入一次）。
       // 它不是安全边界，只是防止误粘贴一篇长文把首次唤醒的 prompt 撑爆。
@@ -975,6 +979,11 @@ function loadConfig() {
     sendGeneratedImage: true,
     ...(cfg.socialV2.tools ?? {})
   };
+
+  // 平滑迁移旧版默认的 0.08 随机唤醒概率至更省流的 0.05（不改动用户显式自定义的其他概率值）
+  if (cfg.socialV2?.wake && Number(cfg.socialV2.wake.recommendedProbability) === 0.08) {
+    cfg.socialV2.wake.recommendedProbability = 0.05;
+  }
 
   // socialV2.voice：语音发送（把准备好的音频文件当 QQ 语音发出去）。
   // dir 为相对仓库根目录的语音库路径；AI 的 qq_send_voice 默认只能从这个目录取文件，
@@ -2526,12 +2535,18 @@ async function main() {
     if (slangLearnerSessionId) {
       learnerSessions.add(slangLearnerSessionId);
       api.events.follow(slangLearnerSessionId);
+      if (isAgyBackend) {
+        try { api.rotateSessionConversation?.(slangLearnerSessionId, 'slang_stateless_reset'); } catch {}
+      }
       return slangLearnerSessionId;
     }
     if (saved?.sessionId && saved.preset === preset && saved.scope === learnerScope) {
       slangLearnerSessionId = String(saved.sessionId);
       learnerSessions.add(slangLearnerSessionId);
       api.events.follow(slangLearnerSessionId);
+      if (isAgyBackend) {
+        try { api.rotateSessionConversation?.(slangLearnerSessionId, 'slang_stateless_reset'); } catch {}
+      }
       await ensureChatModel(slangLearnerSessionId);
       return slangLearnerSessionId;
     }
@@ -11844,6 +11859,12 @@ async function main() {
             }
             if (rebuilt.size) seenForwardIds.set(key, rebuilt);
           }
+          if (
+            st.wakeConfig?.triggers?.probability === 0.08
+            && Number(cfg.socialV2?.wake?.recommendedProbability ?? 0.05) === 0.05
+          ) {
+            st.wakeConfig.triggers.probability = 0.05;
+          }
           ensureWakeableV2(st, { skipSave: true, key });
           scheduleProactiveCheckV2(key);
         }
@@ -13930,6 +13951,28 @@ async function main() {
     const contextQuery = extractContextQueryV2(st);
     const memoryText = formatMemoryV2(st, contextQuery);
     const memoryLine = memoryText ? `${memoryText}\n\n` : '';
+    const ctxCfg = cfg.socialV2?.context ?? {};
+    let crossGroupLine = '';
+    if (key.startsWith('private:') && ctxCfg.privateReadGroupMemory !== false) {
+      const groupEntries = [];
+      for (const [gKey, gState] of socialV2.conversations.entries()) {
+        if (!gKey.startsWith('group:') || !gState) continue;
+        const gid = gKey.slice('group:'.length);
+        if (!allowed('group', gid, cfg)) continue;
+        groupEntries.push({ key: gKey, state: gState });
+      }
+      const crossText = buildPrivateCrossGroupMemory({
+        privateKey: key,
+        isOwner: isOwnerQqSessionKey(key),
+        groupEntries,
+        contextQuery,
+        sanitize: sanitizeUntrustedText,
+        maxGroups: Number(ctxCfg.privateReadGroupMaxGroups) || 3,
+        maxMessages: Number(ctxCfg.privateReadGroupMaxMessages) || 4,
+        maxChars: Number(ctxCfg.privateReadGroupMaxChars) || 900,
+      });
+      if (crossText) crossGroupLine = `${crossText}\n\n`;
+    }
     const sharedMemLine = sharedMemory.buildPromptInjection({
       isOwnerSession: isOwnerQqSessionKey(key),
       isGroupSession: key.startsWith('group:'),
@@ -13950,21 +13993,22 @@ async function main() {
     const preSleepEnabled = cfg.socialV2?.wake?.preSleepWaitEnabled === true && !key.startsWith('private:');
     const preSleepMs = Math.max(0, Number(cfg.socialV2?.wake?.preSleepWaitMs) || 300000);
     const proactiveLine = '【积极性】群里有你能接的话题就自然接一句；群友互聊、没你插嘴余地或没话可说时直接标已读潜水。\n\n';
+    const lastMsg = [...(Array.isArray(st.recentMessages) ? st.recentMessages : [])].reverse().find((m) => m && !m.isSelf);
+    const lastMsgUnfinished = Boolean(lastMsg && looksLikeUnfinished(String(lastMsg.tail || lastMsg.plain || lastMsg.text || '')));
     const replyTiming = replyTimingV2(st);
-    const replyLine = replyTiming.remainingQuietMs > 2000
-      ? `【首回复节奏】如需确认对方是否继续补充，可调 qq_wait_for_messages(purpose="reply", quietMs=${replyTiming.quietMs})（还差约 ${Math.ceil(replyTiming.remainingQuietMs / 1000)} 秒）；若句子已完整可直接回复。\n\n`
-      : '【首回复节奏】对方最后来信已静默足够，无需调用 qq_wait_for_messages 等待，请直接处理消息！\n\n';
+    const replyLine = (replyTiming.remainingQuietMs > 2000 && (preSleepEnabled || lastMsgUnfinished))
+      ? `【首回复节奏】对方话似乎没说完，如需等对方补完可调 qq_wait_for_messages(purpose="reply", quietMs=${replyTiming.quietMs})；若意思已清楚请直接处理。\n\n`
+      : '【首回复节奏】无需调用 qq_wait_for_messages 等待，请直接处理消息并一步收尾！\n\n';
     const preSleepLine = preSleepEnabled
       ? `【沉睡前强制等待】这是决定潜水收尾时的步骤，不是首回复的前置条件。除非对方明确说“不聊了/晚安/下了/拜拜”等结束语，否则每次设置潜水/下一次唤醒前，必须先调用 qq_wait_for_messages(timeoutMs=${preSleepMs}) 完成一次沉睡前观察；回复前 purpose="reply" 的短静默不能代替这次完整观察。若 ${Math.round(preSleepMs / 60000)} 分钟内没人说话，返回 preSleepWaitSatisfied=true，可以设置下一次唤醒并沉睡；若期间有人发新消息，先查看返回的 newMessages——判断不需要你参与就可以直接沉睡，若你选择参与回复，则下次想睡时需要重新等待观察窗口。\n\n`
-      : '【一步极速省流协议】① 发言时强烈推荐在 `qq_send_message` 中直接传入 `throughSeq`（取下方快照的 `readThroughSeq`）与可选 `stickerId`（取常用表情 ID），1 次调用同步完成「发文字 + 配表情 + 标已读收尾」，无需再单独调 `qq_send_sticker` 或 `qq_mark_read`！② 决定不发言潜水时，直接调 1 次 `qq_mark_read(throughSeq)` 即可结束回合，**严禁调用 `qq_wait_for_messages` 长等待蹲守**！③ 工具收尾完成后立即停止输出，**严禁在普通文本中输出任何行动总结或状态汇报**！\n\n';
-    const lastMsg = [...(Array.isArray(st.recentMessages) ? st.recentMessages : [])].reverse().find((m) => m && !m.isSelf);
+      : '【一步极速省流协议】① 发言时必须在 `qq_send_message` 中直接传入 `throughSeq`（取下方快照的 `readThroughSeq`）与可选 `stickerId`，1 次调用同步完成「发文字 + 配表情 + 标已读收尾」，严禁发完后再单独调 `qq_mark_read`！② 决定不发言潜水时，直接调 1 次 `qq_mark_read(throughSeq)` 即可结束回合，**严禁调用 `qq_wait_for_messages` 长等待蹲守**！③ 工具收尾完成后立即停止输出，**严禁在普通文本中输出任何行动总结或状态汇报**！\n\n';
     const lastAiMin = st.lastAiReplyAt ? Math.max(0, Math.round((Date.now() - Number(st.lastAiReplyAt)) / 60000)) : null;
     const statusBits = [`未读 ${(st.unread || []).length} 条`];
     if (lastMsg) {
       const lastAgo = describeAge(lastMsg.time, Date.now());
       statusBits.push(`最近一条来自 ${sanitizeUntrustedText(lastMsg.sender || '未知')}${lastAgo ? `（${lastAgo} 前）` : ''}：${sanitizeUntrustedText(String(lastMsg.text || lastMsg.plain || '')).slice(0, 30)}`);
     }
-    if (lastMsg && looksLikeUnfinished(String(lastMsg.tail || lastMsg.plain || lastMsg.text || ''))) statusBits.push('对方可能没说完');
+    if (lastMsgUnfinished) statusBits.push('对方可能没说完');
     if (lastAiMin != null) statusBits.push(`你上次发言 ${lastAiMin} 分钟前`);
     const statusLine = `【此刻状态】${statusBits.join('；')}\n\n`;
     const wc = st.wakeConfig || {};
@@ -13991,13 +14035,16 @@ async function main() {
       : '';
     // 时间感放在 base 的最末尾：紧接着就是【唤醒】原因与行动指令，位置最显眼。
     const timeSenseLine = buildTimeSenseLine(st);
-    const base = roleLine + identityLine + tokenLine + initialPromptLine + antiAiLine + proactiveLine + stickerLine + imageGenLine + replyLine + statusLine + wakeLine + sharedMemLine + memoryLine + carryoverLine + participationLine + preSleepLine + timeSenseLine;
+    const base = roleLine + identityLine + tokenLine + initialPromptLine + antiAiLine + proactiveLine + stickerLine + imageGenLine + replyLine + statusLine + wakeLine + sharedMemLine + memoryLine + crossGroupLine + carryoverLine + participationLine + preSleepLine + timeSenseLine;
     // 唤醒原因里的那条消息本身多旧：`atMention@seq194` 这种形态能反查到原消息。
     const triggeredSeq = wakeReasonSeq(reason);
     const triggeredMsg = triggeredSeq ? findV2MessageBySeq(st, triggeredSeq) : null;
     const triggeredAgo = triggeredMsg ? describeAge(triggeredMsg.time, Date.now()) : '';
     const triggeredLine = triggeredAgo ? `（触发这条是 ${triggeredAgo} 前发的${triggeredMsg?.sender ? `，来自「${triggeredMsg.sender}」` : ''}，不是刚刚）` : '';
     if (reason === 'bootstrap') {
+      if (!preSleepEnabled) {
+        return `${base}【引导唤醒】你已接入 QQ 会话 ${key}（二代仿真模式，文本不会自动转发，所有发言与标读均通过工具一步完成）。\n上方已给出你的角色设定与状态，下方已附带【本次消息快照】：若需要回应，直接调用 qq_send_message 并带上 throughSeq 一步完成回复与收尾；若无需回应，直接调用 qq_mark_read(throughSeq) 结束回合（无需额外调用 qq_get_prompt 或 qq_set_wake_config）。`;
+      }
       return `${base}【引导唤醒】你已接入 QQ 会话 ${key}。\n当前是二代仿真模式：你的文本输出不会自动发送到 QQ，所有发言必须通过工具完成。\n请先调用 qq_get_prompt 查看角色、推荐值、可用工具和状态；有待回应的消息先按首回复节奏处理，最后才用 qq_set_wake_config 设置你希望如何被唤醒。`;
     }
     if (reason === 'timeout') {

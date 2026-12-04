@@ -1512,6 +1512,34 @@ process.stdin.on('end', () => {
     assert.equal(res.serverName, 'my-cat_onebot');
     assert.equal(res.refreshed, true);
     assert.deepEqual(refreshedServers, ['my-cat_onebot']);
+
+    // rotateSessionConversation called while session.running=true queues and executes immediately after turn exits
+    const rotClient = new AgyApiClient({
+      stateDir: path.join(tmpDir, 'rot-queue-state'),
+      backendMode: 'cli',
+      binaryPath: process.execPath,
+      spawnImpl: () => { throw new Error('unused'); },
+    });
+    const createdRot = await rotClient.sessions.create({ workspaceId: 'ws-rot' });
+    const rotSid = createdRot.result.value.sessionId;
+    const internalSess = rotClient._sessions.get(rotSid);
+    internalSess.conversationId = 'conv-snowball-218k';
+    internalSess.lastPromptTokens = 218255;
+    internalSess.convTurns = 59;
+    internalSess.running = true;
+
+    const queuedRes = rotClient.rotateSessionConversation(rotSid, 'slang_stateless_reset');
+    assert.equal(queuedRes.queued, true, 'Must queue rotation instead of dropping when running=true');
+    assert.equal(internalSess._pendingRotateReason, 'slang_stateless_reset');
+
+    // Simulate _drainSessionQueue .finally() cleanup
+    internalSess.running = false;
+    const pendingReason = internalSess._pendingRotateReason;
+    internalSess._pendingRotateReason = '';
+    const execRes = rotClient.rotateSessionConversation(rotSid, pendingReason);
+    assert.equal(execRes.rotated, true);
+    assert.equal(internalSess.conversationId, null);
+    assert.equal(internalSess.lastPromptTokens, 0);
   });
 
   console.log(`\nAll ${passed} agy-client tests passed!`);

@@ -640,7 +640,13 @@ export class AgyApiClient {
   rotateSessionConversation(sessionId, reason = 'manual_compact') {
     const s = this._sessions.get(String(sessionId || ''));
     if (!s) return { rotated: false, reason: 'session_not_found' };
-    if (s.running) return { rotated: false, reason: 'session_busy' };
+    if (s.running) {
+      // turn/end 事件在 _runTurn.finally(session.running=false) 之前同步发出；
+      // 挂起重置原因，待当前回合退出微任务后立即补执行，彻底消除无状态会话（如黑话提取）漏轮换雪球。
+      s._pendingRotateReason = reason;
+      return { rotated: false, queued: true, reason: 'session_busy_queued' };
+    }
+    s._pendingRotateReason = '';
     const oldConvId = s.conversationId || null;
     if (!oldConvId && !s.convTurns && !s.lastPromptTokens) {
       return { rotated: false, reason: 'already_clean' };
@@ -1628,6 +1634,11 @@ export class AgyApiClient {
         session.activeTurn = null;
         session.currentTool = null;
         session.updatedAt = Date.now();
+        if (session._pendingRotateReason) {
+          const pendingReason = session._pendingRotateReason;
+          session._pendingRotateReason = '';
+          try { this.rotateSessionConversation(sessionId, pendingReason); } catch {}
+        }
         if (this._sessions.has(sessionId) && session.queue.length > 0) {
           queueMicrotask(() => this._drainSessionQueue(sessionId));
         }
