@@ -3166,6 +3166,9 @@ button:active:not(:disabled) {
       rgba(16, 22, 38, 0.18);
   }
   .overview-summary .metric {
+    --lx: 50%;
+    --ly: 50%;
+    --lit-o: 0;
     border-radius: 26px;
     padding: 20px 22px;
     overflow: hidden;
@@ -3179,8 +3182,21 @@ button:active:not(:disabled) {
   }
 
   .card {
+    --lx: 50%;
+    --ly: 50%;
+    --lit-o: 0;
     border-radius: var(--radius);
     padding: 26px 28px;
+  }
+  /* 嵌套在大卡片内的指标卡（如令牌与花费页 4 宫格）不再叠加嵌套 backdrop-filter 与 will-change，避免 Skia GPU 瓦片接缝竖线 */
+  .card .overview-summary .metric,
+  html.lg-webgl-on .card .overview-summary .metric {
+    backdrop-filter: none !important;
+    -webkit-backdrop-filter: none !important;
+    will-change: auto;
+    background:
+      radial-gradient(280px circle at var(--lx, 50%) var(--ly, 50%), rgba(255, 255, 255, calc(var(--lit-o, 0) * 1)), transparent 65%),
+      rgba(255, 255, 255, 0.42);
   }
   .modal {
     background: var(--modal-bg, rgba(255, 255, 255, 0.96)) !important;
@@ -3958,6 +3974,12 @@ button:active:not(:disabled) {
       radial-gradient(280px circle at var(--lx, 50%) var(--ly, 0%), rgba(255, 255, 255, calc(var(--lit-o, 0.12) * 1)), transparent 65%),
       rgba(14, 20, 38, 0.38);
   }
+  [data-theme="dark"] .card .overview-summary .metric,
+  html.lg-webgl-on[data-theme="dark"] .card .overview-summary .metric {
+    background:
+      radial-gradient(280px circle at var(--lx, 50%) var(--ly, 50%), rgba(255, 255, 255, calc(var(--lit-o, 0) * 1)), transparent 65%),
+      rgba(14, 20, 38, 0.24);
+  }
   [data-theme="dark"] .meta,
   [data-theme="dark"] small,
   [data-theme="dark"] .nav-label,
@@ -4620,6 +4642,1035 @@ button:active:not(:disabled) {
     background: linear-gradient(135deg, rgba(59, 130, 246, 0.09) 0%, rgba(139, 92, 246, 0.05) 100%);
   }
 
+  /* ── 长期记忆 · 液态玻璃双栏工作台 (.mem-*) ────────────────────────────── */
+  .mem-shell {
+    display: flex;
+    flex-direction: column;
+    gap: 14px;
+    padding: 20px 22px !important;
+  }
+  .mem-topbar {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 12px;
+    flex-wrap: wrap;
+    padding: 10px 14px;
+    border-radius: 20px;
+    background: rgba(255, 255, 255, 0.56);
+    border: 1px solid var(--card-border);
+    backdrop-filter: blur(20px) saturate(185%);
+    -webkit-backdrop-filter: blur(20px) saturate(185%);
+    box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.42), 0 8px 24px rgba(15, 23, 42, 0.06);
+  }
+  [data-theme="dark"] .mem-topbar {
+    background: rgba(18, 26, 46, 0.54);
+    box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.14), 0 10px 28px rgba(4, 8, 20, 0.28);
+  }
+  html.lg-webgl-on .mem-topbar {
+    background: rgba(255, 255, 255, 0.26);
+  }
+  html.lg-webgl-on[data-theme="dark"] .mem-topbar {
+    background: rgba(14, 20, 38, 0.28);
+  }
+  .mem-top-tabs {
+    display: inline-flex;
+    align-items: center;
+    gap: 4px;
+    padding: 4px;
+    border-radius: 999px;
+    background: rgba(127, 138, 168, 0.10);
+    border: 1px solid rgba(148, 163, 184, 0.22);
+    flex-wrap: wrap;
+  }
+  .mem-top-tab {
+    display: inline-flex;
+    align-items: center;
+    gap: 6px;
+    border: 1px solid transparent;
+    background: transparent;
+    color: var(--text-secondary);
+    padding: 6px 14px;
+    border-radius: 999px;
+    font-size: 13px;
+    font-weight: 560;
+    transition: background .18s ease, color .18s ease, border-color .18s ease, box-shadow .18s ease;
+  }
+  .mem-top-tab:hover {
+    background: rgba(255, 255, 255, 0.22);
+    color: var(--text-strong);
+    border-color: transparent;
+  }
+  [data-theme="dark"] .mem-top-tab:hover {
+    background: rgba(255, 255, 255, 0.08);
+  }
+  .mem-top-tab.is-active {
+    background: linear-gradient(135deg, rgba(77, 107, 254, 0.20), rgba(124, 92, 255, 0.16));
+    border-color: rgba(124, 146, 255, 0.55);
+    color: var(--text-strong);
+    box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.32), 0 4px 14px rgba(77, 107, 254, 0.16);
+  }
+  [data-theme="dark"] .mem-top-tab.is-active {
+    color: #f8fafc;
+  }
+  .mem-tab-badge {
+    font-size: 11px;
+    font-weight: 650;
+    padding: 1px 7px;
+    border-radius: 999px;
+    background: rgba(127, 138, 168, 0.16);
+    color: var(--muted);
+  }
+  .mem-top-tab.is-active .mem-tab-badge {
+    background: rgba(77, 107, 254, 0.25);
+    color: var(--accent-soft-fg);
+  }
+  [data-theme="dark"] .mem-top-tab.is-active .mem-tab-badge {
+    color: #dbeafe;
+  }
+  .mem-top-metrics {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    flex-wrap: wrap;
+  }
+  .mem-metric-pill {
+    display: inline-flex;
+    align-items: center;
+    gap: 5px;
+    padding: 5px 11px;
+    border-radius: 999px;
+    font-size: 12px;
+    color: var(--text-secondary);
+    background: rgba(255, 255, 255, 0.42);
+    border: 1px solid var(--card-border);
+    backdrop-filter: blur(12px);
+    -webkit-backdrop-filter: blur(12px);
+  }
+  [data-theme="dark"] .mem-metric-pill {
+    background: rgba(255, 255, 255, 0.06);
+  }
+  .mem-metric-pill b {
+    color: var(--text-strong);
+    font-weight: 700;
+  }
+  .mem-metric-pill.is-green b { color: var(--ok); }
+  .mem-metric-pill.is-blue b { color: var(--accent); }
+  .mem-icon-btn {
+    width: 32px;
+    height: 30px;
+    padding: 0 !important;
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    border-radius: 999px !important;
+  }
+  .mem-sleep-strip {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    padding: 0 6px;
+  }
+  .mem-dot-pulse {
+    width: 7px;
+    height: 7px;
+    border-radius: 50%;
+    background: var(--ok);
+    box-shadow: 0 0 0 3px rgba(22, 132, 103, 0.16);
+    flex-shrink: 0;
+  }
+  .mem-split {
+    display: grid;
+    grid-template-columns: 318px minmax(0, 1fr);
+    gap: 16px;
+    align-items: stretch;
+    min-height: 540px;
+  }
+  @media (max-width: 980px) {
+    .mem-split {
+      grid-template-columns: 1fr;
+      min-height: 0;
+    }
+    .mem-sidebar-pane {
+      height: auto;
+      min-height: 0;
+      max-height: 460px;
+      overflow: visible;
+    }
+  }
+  .mem-sidebar-pane,
+  .mem-detail-pane,
+  .mem-glass-card {
+    position: relative;
+    border-radius: 22px;
+    background: rgba(255, 255, 255, 0.58);
+    border: 1px solid var(--card-border);
+    backdrop-filter: blur(22px) saturate(185%);
+    -webkit-backdrop-filter: blur(22px) saturate(185%);
+    box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.44), 0 12px 32px rgba(15, 23, 42, 0.06);
+  }
+  [data-theme="dark"] .mem-sidebar-pane,
+  [data-theme="dark"] .mem-detail-pane,
+  [data-theme="dark"] .mem-glass-card {
+    background: rgba(16, 23, 42, 0.52);
+    box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.12), 0 14px 36px rgba(2, 6, 18, 0.34);
+  }
+  html.lg-webgl-on .mem-sidebar-pane,
+  html.lg-webgl-on .mem-detail-pane,
+  html.lg-webgl-on .mem-glass-card {
+    background: rgba(255, 255, 255, 0.25);
+  }
+  html.lg-webgl-on[data-theme="dark"] .mem-sidebar-pane,
+  html.lg-webgl-on[data-theme="dark"] .mem-detail-pane,
+  html.lg-webgl-on[data-theme="dark"] .mem-glass-card {
+    background: rgba(14, 20, 38, 0.28);
+  }
+  .mem-sidebar-pane {
+    padding: 14px;
+    display: flex;
+    flex-direction: column;
+    gap: 10px;
+    height: 0;
+    min-height: 100%;
+    overflow: hidden;
+  }
+  .mem-search-box {
+    position: relative;
+    display: flex;
+    align-items: center;
+  }
+  .mem-search-ico {
+    position: absolute;
+    left: 11px;
+    font-size: 13px;
+    opacity: .68;
+    pointer-events: none;
+  }
+  .mem-search-box input {
+    width: 100%;
+    padding: 8px 12px 8px 32px;
+    border-radius: 12px;
+    border: 1px solid var(--border-input);
+    background: rgba(255, 255, 255, 0.48);
+    color: var(--text-input);
+  }
+  [data-theme="dark"] .mem-search-box input {
+    background: rgba(10, 15, 28, 0.45);
+  }
+  .mem-filter-pills {
+    display: flex;
+    gap: 6px;
+    flex-wrap: wrap;
+  }
+  .mem-filter-pill {
+    padding: 4px 10px;
+    font-size: 12px;
+    border-radius: 999px;
+    border: 1px solid var(--border-chip);
+    background: rgba(127, 138, 168, 0.08);
+    color: var(--text-secondary);
+  }
+  .mem-filter-pill.is-active {
+    background: var(--accent);
+    border-color: var(--accent);
+    color: #fff;
+    box-shadow: 0 4px 12px rgba(77, 107, 254, 0.26);
+  }
+  .mem-select-row {
+    display: grid;
+    grid-template-columns: 1fr 1fr;
+    gap: 8px;
+  }
+  .mem-select-row select {
+    width: 100%;
+    padding: 6px 10px;
+    border-radius: 10px;
+    font-size: 12px;
+    border: 1px solid var(--border-input);
+    background: rgba(255, 255, 255, 0.45);
+    color: var(--text-input);
+  }
+  [data-theme="dark"] .mem-select-row select {
+    background: rgba(10, 15, 28, 0.48);
+  }
+  .mem-member-list {
+    flex: 1;
+    overflow-y: auto;
+    overflow-x: hidden;
+    display: flex;
+    flex-direction: column;
+    gap: 8px;
+    padding: 8px 10px 12px 10px;
+    min-height: 0;
+  }
+  .mem-member-item {
+    display: flex;
+    align-items: flex-start;
+    gap: 11px;
+    width: 100%;
+    max-width: 100%;
+    box-sizing: border-box;
+    text-align: left;
+    padding: 11px 12px;
+    border-radius: 16px;
+    border: 1px solid rgba(148, 163, 184, 0.22);
+    background: rgba(255, 255, 255, 0.36);
+    transition: background .18s ease, border-color .18s ease, box-shadow .18s ease;
+    will-change: transform;
+  }
+  [data-theme="dark"] .mem-member-item {
+    background: rgba(255, 255, 255, 0.04);
+  }
+  .mem-member-item:hover {
+    border-color: rgba(124, 146, 255, 0.46);
+    background: rgba(255, 255, 255, 0.56);
+    box-shadow: 0 6px 18px rgba(77, 107, 254, 0.12);
+  }
+  [data-theme="dark"] .mem-member-item:hover {
+    background: rgba(255, 255, 255, 0.09);
+  }
+  .mem-member-item.is-selected {
+    background: linear-gradient(135deg, rgba(77, 107, 254, 0.16), rgba(124, 92, 255, 0.10));
+    border-color: rgba(77, 107, 254, 0.65);
+    box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.30), 0 8px 20px rgba(77, 107, 254, 0.14);
+  }
+  .mem-avatar-wrap {
+    width: 40px;
+    height: 40px;
+    border-radius: 50%;
+    flex-shrink: 0;
+    position: relative;
+    overflow: hidden;
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    background: linear-gradient(135deg, rgba(77, 107, 254, 0.25), rgba(168, 85, 247, 0.24));
+    border: 1px solid rgba(255, 255, 255, 0.36);
+    font-weight: 700;
+    color: var(--text-strong);
+    font-size: 15px;
+  }
+  .mem-avatar-wrap.is-lg {
+    width: 52px;
+    height: 52px;
+    font-size: 19px;
+  }
+  .mem-avatar-img {
+    width: 100%;
+    height: 100%;
+    object-fit: cover;
+    display: block;
+  }
+  .mem-member-body {
+    flex: 1;
+    min-width: 0;
+    display: flex;
+    flex-direction: column;
+    gap: 3px;
+  }
+  .mem-member-top {
+    display: flex;
+    align-items: baseline;
+    justify-content: space-between;
+    gap: 8px;
+  }
+  .mem-member-name-row {
+    display: flex;
+    align-items: center;
+    gap: 6px;
+    min-width: 0;
+    flex: 1;
+  }
+  .mem-member-name {
+    font-weight: 650;
+    color: var(--text-strong);
+    white-space: nowrap;
+    overflow: hidden;
+    text-overflow: ellipsis;
+  }
+  .mem-remark-badge,
+  .mem-friend-badge {
+    font-size: 10.5px;
+    font-weight: 600;
+    padding: 1px 6px;
+    border-radius: 999px;
+    flex-shrink: 0;
+    line-height: 1.45;
+  }
+  .mem-remark-badge {
+    background: rgba(77, 107, 254, 0.16);
+    border: 1px solid rgba(124, 146, 255, 0.40);
+    color: var(--accent-soft-fg);
+  }
+  [data-theme="dark"] .mem-remark-badge {
+    color: #dbeafe;
+  }
+  .mem-friend-badge {
+    background: rgba(22, 132, 103, 0.14);
+    border: 1px solid rgba(22, 132, 103, 0.36);
+    color: var(--ok);
+  }
+  .mem-member-msgcnt {
+    font-size: 11px;
+    color: var(--muted);
+    flex-shrink: 0;
+  }
+  .mem-member-sub {
+    font-size: 11.5px;
+    color: var(--muted);
+    white-space: nowrap;
+    overflow: hidden;
+    text-overflow: ellipsis;
+  }
+  .mem-member-snippet {
+    font-size: 12px;
+    color: var(--text-secondary);
+    display: -webkit-box;
+    -webkit-line-clamp: 2;
+    -webkit-box-orient: vertical;
+    overflow: hidden;
+    line-height: 1.45;
+  }
+  .mem-detail-pane {
+    padding: 20px;
+    display: flex;
+    flex-direction: column;
+    gap: 16px;
+    min-width: 0;
+  }
+  .mem-empty-detail {
+    margin: auto;
+    text-align: center;
+    padding: 48px 20px;
+    max-width: 360px;
+    display: flex;
+    flex-direction: column;
+    align-items: center;
+    gap: 10px;
+  }
+  .mem-empty-orb {
+    width: 60px;
+    height: 60px;
+    border-radius: 20px;
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    font-size: 28px;
+    background: linear-gradient(135deg, rgba(77, 107, 254, 0.22), rgba(168, 85, 247, 0.22));
+    border: 1px solid rgba(255, 255, 255, 0.28);
+  }
+  .mem-empty-title {
+    font-size: 16px;
+    font-weight: 650;
+    color: var(--text-strong);
+  }
+  .mem-detail-header {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 14px;
+    flex-wrap: wrap;
+    padding-bottom: 14px;
+    border-bottom: 1px solid var(--border-subtle);
+  }
+  .mem-detail-ident {
+    display: flex;
+    align-items: center;
+    gap: 14px;
+    min-width: 0;
+  }
+  .mem-detail-title-row {
+    display: flex;
+    align-items: baseline;
+    gap: 10px;
+    flex-wrap: wrap;
+  }
+  .mem-detail-title-row h3 {
+    margin: 0;
+    font-size: 18px;
+    font-weight: 700;
+    color: var(--text-strong);
+  }
+  .mem-detail-uid {
+    font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+    font-size: 12.5px;
+    color: var(--muted);
+  }
+  .mem-sub-tabs {
+    display: inline-flex;
+    align-items: center;
+    gap: 6px;
+    padding: 4px;
+    border-radius: 14px;
+    background: rgba(127, 138, 168, 0.09);
+    border: 1px solid rgba(148, 163, 184, 0.18);
+    align-self: flex-start;
+  }
+  .mem-sub-tab {
+    border: 1px solid transparent;
+    background: transparent;
+    padding: 6px 13px;
+    border-radius: 10px;
+    font-size: 12.5px;
+    font-weight: 560;
+    color: var(--text-secondary);
+  }
+  .mem-sub-tab.is-active {
+    background: rgba(255, 255, 255, 0.72);
+    border-color: var(--card-border);
+    color: var(--text-strong);
+    box-shadow: 0 2px 10px rgba(15, 23, 42, 0.08);
+  }
+  [data-theme="dark"] .mem-sub-tab.is-active {
+    background: rgba(77, 107, 254, 0.24);
+    border-color: rgba(124, 146, 255, 0.45);
+    color: #f8fafc;
+  }
+  .mem-sub-section {
+    border-radius: 18px;
+    padding: 16px;
+    background: rgba(255, 255, 255, 0.34);
+    border: 1px solid rgba(148, 163, 184, 0.20);
+    display: flex;
+    flex-direction: column;
+    gap: 14px;
+  }
+  [data-theme="dark"] .mem-sub-section {
+    background: rgba(255, 255, 255, 0.03);
+  }
+  .mem-field-grid {
+    display: grid;
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    gap: 12px;
+  }
+  @media (max-width: 720px) {
+    .mem-field-grid { grid-template-columns: 1fr; }
+  }
+  .mem-field {
+    display: flex;
+    flex-direction: column;
+    gap: 6px;
+  }
+  .mem-field label {
+    font-size: 12px;
+    font-weight: 600;
+    color: var(--label);
+  }
+  .mem-field input,
+  .mem-field textarea {
+    width: 100%;
+    padding: 9px 12px;
+    border-radius: 12px;
+    border: 1px solid var(--border-input);
+    background: rgba(255, 255, 255, 0.56);
+    color: var(--text-input);
+  }
+  [data-theme="dark"] .mem-field input,
+  [data-theme="dark"] .mem-field textarea {
+    background: rgba(10, 15, 28, 0.46);
+  }
+  .mem-tag-editor {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: 6px;
+    padding: 7px 10px;
+    border-radius: 12px;
+    border: 1px solid var(--border-input);
+    background: rgba(255, 255, 255, 0.52);
+  }
+  [data-theme="dark"] .mem-tag-editor {
+    background: rgba(10, 15, 28, 0.46);
+  }
+  .mem-tag-chip {
+    display: inline-flex;
+    align-items: center;
+    gap: 5px;
+    padding: 3px 9px;
+    border-radius: 999px;
+    font-size: 12px;
+    background: rgba(77, 107, 254, 0.14);
+    border: 1px solid rgba(124, 146, 255, 0.36);
+    color: var(--text-strong);
+  }
+  .mem-tag-chip button {
+    border: 0;
+    background: transparent;
+    padding: 0 2px;
+    font-size: 13px;
+    line-height: 1;
+    color: var(--muted);
+  }
+  .mem-tag-chip button:hover {
+    color: var(--err);
+    background: transparent;
+  }
+  .mem-tag-input {
+    border: 0 !important;
+    background: transparent !important;
+    padding: 3px 4px !important;
+    min-width: 120px;
+    flex: 1;
+    outline: none;
+  }
+  .mem-glass-card {
+    padding: 16px 18px;
+    display: flex;
+    flex-direction: column;
+    gap: 12px;
+  }
+  .mem-card-head {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 12px;
+    flex-wrap: wrap;
+  }
+  .mem-fact-compose,
+  .mem-fact-tools {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    flex-wrap: wrap;
+  }
+  .mem-fact-list,
+  .mem-event-timeline {
+    display: flex;
+    flex-direction: column;
+    gap: 8px;
+    max-height: 380px;
+    overflow-y: auto;
+    overflow-x: hidden;
+  }
+  .mem-fact-card,
+  .mem-event-row {
+    display: flex;
+    align-items: flex-start;
+    justify-content: space-between;
+    gap: 12px;
+    padding: 11px 14px;
+    border-radius: 14px;
+    border: 1px solid rgba(148, 163, 184, 0.22);
+    background: rgba(255, 255, 255, 0.36);
+  }
+  [data-theme="dark"] .mem-fact-card,
+  [data-theme="dark"] .mem-event-row {
+    background: rgba(255, 255, 255, 0.04);
+  }
+  .mem-event-row.is-self {
+    border-color: rgba(77, 107, 254, 0.38);
+    background: rgba(77, 107, 254, 0.08);
+  }
+  .mem-preview-pre {
+    margin: 0;
+    padding: 14px 16px;
+    border-radius: 14px;
+    border: 1px solid rgba(148, 163, 184, 0.26);
+    background: rgba(15, 23, 42, 0.06);
+    color: var(--text);
+    font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+    font-size: 12.5px;
+    line-height: 1.6;
+    white-space: pre-wrap;
+    word-break: break-word;
+    min-height: 120px;
+  }
+  [data-theme="dark"] .mem-preview-pre {
+    background: rgba(6, 10, 22, 0.56);
+    color: #e2e8f0;
+  }
+  .mem-empty-hint {
+    text-align: center;
+    padding: 28px 12px;
+    color: var(--muted);
+    font-size: 13px;
+  }
+  .mem-tab-badge.is-warn {
+    background: rgba(239, 68, 68, 0.22);
+    color: #f87171;
+    border: 1px solid rgba(239, 68, 68, 0.42);
+  }
+  .mem-sub-section.mem-public-section {
+    border-color: rgba(77, 107, 254, 0.28);
+    background: linear-gradient(145deg, rgba(77, 107, 254, 0.08), rgba(255, 255, 255, 0.28));
+  }
+  [data-theme="dark"] .mem-sub-section.mem-public-section {
+    background: linear-gradient(145deg, rgba(77, 107, 254, 0.11), rgba(16, 23, 42, 0.34));
+  }
+  .mem-sub-section.mem-dm-section {
+    border-color: rgba(168, 85, 247, 0.32);
+    background: linear-gradient(145deg, rgba(168, 85, 247, 0.09), rgba(255, 255, 255, 0.28));
+  }
+  [data-theme="dark"] .mem-sub-section.mem-dm-section {
+    background: linear-gradient(145deg, rgba(168, 85, 247, 0.12), rgba(16, 23, 42, 0.34));
+  }
+  .mem-sec-badge {
+    font-size: 11px;
+    padding: 2px 8px;
+    border-radius: 999px;
+    background: rgba(148, 163, 184, 0.16);
+    color: var(--muted);
+    font-weight: 560;
+  }
+  .mem-fact-item {
+    display: flex;
+    flex-direction: column;
+    gap: 8px;
+    padding: 10px 12px;
+    border-radius: 14px;
+    border: 1px solid rgba(148, 163, 184, 0.22);
+    background: rgba(255, 255, 255, 0.36);
+  }
+  [data-theme="dark"] .mem-fact-item {
+    background: rgba(255, 255, 255, 0.04);
+  }
+  .mem-fact-main {
+    display: flex;
+    align-items: flex-start;
+    justify-content: space-between;
+    gap: 10px;
+  }
+  .mem-cat-pill {
+    display: inline-flex;
+    align-items: center;
+    padding: 1px 7px;
+    border-radius: 999px;
+    font-size: 11px;
+    font-weight: 600;
+    background: rgba(77, 107, 254, 0.14);
+    border: 1px solid rgba(124, 146, 255, 0.32);
+    color: var(--accent-soft-fg);
+    margin-right: 6px;
+  }
+  [data-theme="dark"] .mem-cat-pill {
+    color: #dbeafe;
+  }
+  .mem-fact-meta-box {
+    display: grid;
+    grid-template-columns: repeat(4, minmax(0, 1fr));
+    gap: 8px;
+    padding-top: 8px;
+    border-top: 1px dashed rgba(148, 163, 184, 0.28);
+  }
+  @media (max-width: 760px) {
+    .mem-fact-meta-box { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+  }
+  .mem-fact-meta-box input,
+  .mem-fact-meta-box select {
+    padding: 5px 8px;
+    border-radius: 9px;
+    font-size: 12px;
+    border: 1px solid var(--border-input);
+    background: rgba(255, 255, 255, 0.56);
+    color: var(--text-input);
+  }
+  [data-theme="dark"] .mem-fact-meta-box input,
+  [data-theme="dark"] .mem-fact-meta-box select {
+    background: rgba(10, 15, 28, 0.50);
+  }
+  .mem-preview-dual {
+    display: grid;
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    gap: 12px;
+  }
+  @media (max-width: 820px) {
+    .mem-preview-dual { grid-template-columns: 1fr; }
+  }
+  .mem-conflict-card {
+    padding: 14px 16px;
+    border-radius: 18px;
+    border: 1px solid rgba(245, 158, 11, 0.36);
+    background: rgba(255, 255, 255, 0.42);
+    display: flex;
+    flex-direction: column;
+    gap: 10px;
+  }
+  [data-theme="dark"] .mem-conflict-card {
+    background: rgba(20, 26, 44, 0.52);
+  }
+  .mem-conflict-grid {
+    display: grid;
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    gap: 10px;
+  }
+  @media (max-width: 780px) {
+    .mem-conflict-grid { grid-template-columns: 1fr; }
+  }
+  .mem-conflict-side {
+    padding: 10px 12px;
+    border-radius: 12px;
+    border: 1px solid rgba(148, 163, 184, 0.24);
+    background: rgba(127, 138, 168, 0.08);
+  }
+  .mem-joke-row {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 8px;
+    padding: 7px 11px;
+    border-radius: 11px;
+    border: 1px solid rgba(148, 163, 184, 0.22);
+    background: rgba(255, 255, 255, 0.32);
+  }
+  [data-theme="dark"] .mem-joke-row {
+    background: rgba(255, 255, 255, 0.04);
+  }
+
+  /* ── Auroraqua-UI 冰态果冻 (Iced Jelly) 液态玻璃滚轮 + 自定义下拉框 ──── */
+  /* 仅在不支持 ::-webkit-scrollbar 的浏览器启用标准属性，防止 Chromium 121+ 屏蔽液态玻璃 ::-webkit-scrollbar */
+  @supports not selector(::-webkit-scrollbar) {
+    * {
+      scrollbar-width: thin;
+      scrollbar-color: rgba(124, 146, 255, 0.36) transparent;
+    }
+  }
+  *::-webkit-scrollbar {
+    width: 10px;
+    height: 10px;
+  }
+  *::-webkit-scrollbar-button {
+    display: none;
+    width: 0;
+    height: 0;
+  }
+  *::-webkit-scrollbar-track {
+    margin: 4px 0;
+    border-radius: 9999px;
+    background: rgba(148, 163, 184, 0.08);
+  }
+  [data-theme="dark"] *::-webkit-scrollbar-track {
+    background: rgba(10, 15, 30, 0.22);
+  }
+  *::-webkit-scrollbar-corner {
+    background: transparent;
+  }
+  *::-webkit-scrollbar-thumb {
+    border-radius: 9999px;
+    border: 2px solid transparent;
+    background-clip: padding-box;
+    background-color: rgba(124, 146, 255, 0.32);
+    background-image: linear-gradient(145deg, rgba(255, 255, 255, 0.72) 0%, rgba(165, 180, 252, 0.45) 48%, rgba(124, 146, 255, 0.38) 100%);
+    box-shadow:
+      inset 0 1px 1px rgba(255, 255, 255, 0.72),
+      0 2px 8px rgba(77, 107, 254, 0.16);
+  }
+  *::-webkit-scrollbar-thumb:hover {
+    background-color: rgba(77, 107, 254, 0.52);
+    background-image: linear-gradient(145deg, rgba(255, 255, 255, 0.86) 0%, rgba(124, 146, 255, 0.62) 50%, rgba(168, 85, 247, 0.52) 100%);
+    box-shadow:
+      inset 0 1px 1px rgba(255, 255, 255, 0.85),
+      0 2px 12px rgba(77, 107, 254, 0.28);
+  }
+  *::-webkit-scrollbar-thumb:active {
+    background-color: rgba(77, 107, 254, 0.68);
+    background-image: linear-gradient(145deg, rgba(255, 255, 255, 0.92) 0%, rgba(96, 165, 250, 0.76) 50%, rgba(168, 85, 247, 0.68) 100%);
+  }
+  [data-theme="dark"] *::-webkit-scrollbar-thumb {
+    background-color: rgba(148, 163, 184, 0.26);
+    background-image: linear-gradient(145deg, rgba(255, 255, 255, 0.42) 0%, rgba(124, 146, 255, 0.32) 48%, rgba(168, 85, 247, 0.28) 100%);
+    box-shadow:
+      inset 0 1px 1px rgba(255, 255, 255, 0.42),
+      0 2px 10px rgba(4, 8, 22, 0.36);
+  }
+  [data-theme="dark"] *::-webkit-scrollbar-thumb:hover {
+    background-color: rgba(124, 146, 255, 0.46);
+    background-image: linear-gradient(145deg, rgba(255, 255, 255, 0.62) 0%, rgba(124, 146, 255, 0.56) 48%, rgba(192, 132, 252, 0.48) 100%);
+    box-shadow:
+      inset 0 1px 1px rgba(255, 255, 255, 0.62),
+      0 0 12px rgba(124, 146, 255, 0.34);
+  }
+  [data-theme="dark"] *::-webkit-scrollbar-thumb:active {
+    background-color: rgba(124, 146, 255, 0.64);
+    background-image: linear-gradient(145deg, rgba(255, 255, 255, 0.74) 0%, rgba(96, 165, 250, 0.68) 48%, rgba(192, 132, 252, 0.60) 100%);
+  }
+  .sidebar {
+    scrollbar-width: none;
+  }
+  .sidebar::-webkit-scrollbar {
+    display: none;
+    width: 0;
+    height: 0;
+  }
+
+  .aq-select {
+    position: relative;
+    display: inline-flex;
+    align-items: center;
+    width: 100%;
+    max-width: 100%;
+    min-width: 0;
+  }
+  .row > .aq-select {
+    width: auto;
+    min-width: 130px;
+    flex-shrink: 1;
+  }
+  #section-usage .aq-select { max-width: 260px; }
+  .mem-select-row .aq-select { width: 100%; min-width: 0; }
+  .aq-native-select {
+    position: absolute !important;
+    opacity: 0 !important;
+    pointer-events: none !important;
+    width: 0 !important;
+    height: 0 !important;
+    margin: 0 !important;
+    padding: 0 !important;
+    border: 0 !important;
+    overflow: hidden !important;
+  }
+  .aq-select-trigger {
+    width: 100%;
+    display: inline-flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 8px;
+    padding: 7px 11px;
+    border-radius: 12px;
+    border: 1px solid rgba(148, 163, 184, 0.28);
+    background: rgba(255, 255, 255, 0.52);
+    backdrop-filter: blur(14px) saturate(180%);
+    -webkit-backdrop-filter: blur(14px) saturate(180%);
+    color: var(--text-input);
+    font-size: 12.5px;
+    font-weight: 520;
+    line-height: 1.4;
+    text-align: left;
+    box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.55), 0 2px 8px rgba(15, 23, 42, 0.05);
+    transition: background .18s ease, border-color .18s ease, box-shadow .18s ease;
+    cursor: pointer;
+    min-width: 0;
+  }
+  [data-theme="dark"] .aq-select-trigger {
+    background: rgba(16, 23, 44, 0.52);
+    border-color: rgba(148, 163, 184, 0.22);
+    color: #eef2ff;
+    box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.14), 0 4px 12px rgba(2, 6, 18, 0.24);
+  }
+  .aq-select-trigger:hover:not(:disabled) {
+    background: rgba(255, 255, 255, 0.68);
+    border-color: rgba(124, 146, 255, 0.50);
+  }
+  [data-theme="dark"] .aq-select-trigger:hover:not(:disabled) {
+    background: rgba(26, 36, 66, 0.66);
+    border-color: rgba(124, 146, 255, 0.48);
+  }
+  .aq-select-trigger:focus-visible,
+  .aq-select-trigger.is-open {
+    outline: none !important;
+    border-color: rgba(124, 146, 255, 0.72);
+    box-shadow:
+      inset 0 1px 0 rgba(255, 255, 255, 0.35),
+      0 0 0 3px rgba(77, 107, 254, 0.18),
+      0 6px 18px rgba(77, 107, 254, 0.16);
+  }
+  .aq-select-label {
+    flex: 1;
+    min-width: 0;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+  }
+  .aq-select-chevron {
+    width: 14px;
+    height: 14px;
+    flex-shrink: 0;
+    opacity: .74;
+    transition: transform .2s cubic-bezier(0.22, 1, 0.36, 1), opacity .18s ease;
+  }
+  .aq-select-trigger.is-open .aq-select-chevron {
+    transform: rotate(180deg);
+    opacity: 1;
+  }
+  .aq-select-menu {
+    position: fixed;
+    z-index: 9999;
+    padding: 8px 10px;
+    border-radius: 16px;
+    background: rgba(255, 255, 255, 0.84);
+    border: 1px solid rgba(255, 255, 255, 0.75);
+    backdrop-filter: blur(26px) saturate(195%);
+    -webkit-backdrop-filter: blur(26px) saturate(195%);
+    box-shadow:
+      inset 0 1px 0 rgba(255, 255, 255, 0.78),
+      0 18px 46px rgba(15, 23, 42, 0.18),
+      0 4px 14px rgba(77, 107, 254, 0.10);
+    max-height: 276px;
+    overflow-y: auto;
+    overflow-x: hidden;
+    animation: aqMenuPop .24s cubic-bezier(0.22, 1, 0.36, 1) forwards;
+    transform-origin: top center;
+  }
+  [data-theme="dark"] .aq-select-menu {
+    background: rgba(15, 22, 42, 0.82);
+    border-color: rgba(148, 163, 184, 0.24);
+    box-shadow:
+      inset 0 1px 0 rgba(255, 255, 255, 0.16),
+      0 20px 52px rgba(2, 6, 20, 0.56),
+      0 0 24px rgba(77, 107, 254, 0.14);
+  }
+  @keyframes aqMenuPop {
+    0% { opacity: 0; transform: translateY(-6px) scale(0.95); }
+    62% { opacity: 1; transform: translateY(1.5px) scale(1.015); }
+    100% { opacity: 1; transform: translateY(0) scale(1); }
+  }
+  .aq-select-group-label {
+    padding: 6px 10px 3px;
+    font-size: 11px;
+    font-weight: 650;
+    color: var(--muted);
+    letter-spacing: .3px;
+  }
+  .aq-select-option {
+    width: 100%;
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 8px;
+    padding: 7px 10px;
+    border-radius: 10px;
+    border: 1px solid transparent;
+    background: transparent;
+    color: var(--text);
+    font-size: 12.5px;
+    line-height: 1.4;
+    text-align: left;
+    cursor: pointer;
+    transition: background .14s ease, border-color .14s ease, color .14s ease;
+    will-change: transform;
+  }
+  .aq-select-option + .aq-select-option {
+    margin-top: 2px;
+  }
+  .aq-select-option:hover:not(:disabled),
+  .aq-select-option.is-focused:not(:disabled) {
+    background: rgba(77, 107, 254, 0.11);
+    border-color: rgba(124, 146, 255, 0.24);
+  }
+  [data-theme="dark"] .aq-select-option:hover:not(:disabled),
+  [data-theme="dark"] .aq-select-option.is-focused:not(:disabled) {
+    background: rgba(124, 146, 255, 0.16);
+    color: #f8fafc;
+  }
+  .aq-select-option.is-selected {
+    background: linear-gradient(135deg, rgba(77, 107, 254, 0.22), rgba(124, 92, 255, 0.16));
+    border-color: rgba(124, 146, 255, 0.48);
+    color: var(--accent-soft-fg);
+    font-weight: 620;
+    box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.26);
+  }
+  [data-theme="dark"] .aq-select-option.is-selected {
+    color: #eff6ff;
+  }
+  .aq-select-check {
+    width: 14px;
+    height: 14px;
+    flex-shrink: 0;
+    color: var(--accent);
+  }
+  [data-theme="dark"] .aq-select-check {
+    color: #93c5fd;
+  }
+
 </style>
 </head>
 <body>
@@ -4639,6 +5690,7 @@ button:active:not(:disabled) {
       <button data-view="live" class="nav-item"><span class="nav-icon" aria-hidden="true">◎</span>实时围观<span class="nav-count" id="liveActiveCount">0</span></button>
       <button data-view="sessions" class="nav-item"><span class="nav-icon" aria-hidden="true">☷</span>会话与审批<span class="nav-count" id="pendingCount">—</span></button>
       <button data-view="persona" class="nav-item"><span class="nav-icon" aria-hidden="true">◉</span>人格与角色</button>
+      <button data-view="memory" class="nav-item"><span class="nav-icon" aria-hidden="true">🧠</span>长期记忆<span class="nav-count" id="navMemoryCount">—</span></button>
       <div class="nav-label">聊天行为</div>
       <button data-view="social-v2" class="nav-item"><span class="nav-icon" aria-hidden="true">◈</span>二代仿真<span class="nav-note">V2</span></button>
       <button data-view="social-v1" class="nav-item" style="display:none"><span class="nav-icon" aria-hidden="true">◇</span>一代仿真<span class="nav-note">V1</span></button>
@@ -5391,6 +6443,175 @@ button:active:not(:disabled) {
       </div>
       <div id="smEntryList" class="sm-entry-list"><span class="meta">加载共享记忆中…</span></div>
     </section>
+
+    <section id="section-sqlite-memory" data-page="memory" class="card span-all mem-shell" hidden>
+      <div class="mem-topbar">
+        <div class="mem-top-tabs" role="tablist" aria-label="长期记忆视图切换">
+          <button type="button" class="mem-top-tab is-active" data-mem-top="users" id="memTabUsers" role="tab" aria-selected="true">群友记忆 <span class="mem-tab-badge" id="memTabUsersCnt">0</span></button>
+          <button type="button" class="mem-top-tab" data-mem-top="groups" id="memTabGroups" role="tab" aria-selected="false">群共享记忆 <span class="mem-tab-badge" id="memTabFactsCnt">0</span></button>
+          <button type="button" class="mem-top-tab" data-mem-top="conflicts" id="memTabConflicts" role="tab" aria-selected="false">冲突裁决 <span class="mem-tab-badge" id="memTabConflictsCnt">0</span></button>
+          <button type="button" class="mem-top-tab" data-mem-top="events" id="memTabEvents" role="tab" aria-selected="false">原始流 <span class="mem-tab-badge" id="memTabEventsCnt">0</span></button>
+        </div>
+        <div class="mem-top-metrics">
+          <span class="mem-metric-pill" id="memV2CountL2">画像 <b>—</b></span>
+          <span class="mem-metric-pill" id="memV2CountDm">私聊 <b>—</b></span>
+          <span class="mem-metric-pill is-green" id="memV2CountL1">事实 <b>—</b></span>
+          <span class="mem-metric-pill" id="memV2CountArch">归档 <b>—</b></span>
+          <span class="mem-metric-pill is-blue" id="memV2CountL0">事件 <b>—</b></span>
+          <button type="button" class="small" id="memV2FlushBtn" title="全量提取标签并扫描冲突">⚡ 消化积压</button>
+          <button type="button" class="small primary" id="memV2SleepNowBtn">🌙 Sleep 整理</button>
+          <button type="button" class="small mem-icon-btn" id="memV2RefreshBtn" title="刷新记忆档案" aria-label="刷新记忆档案">↻</button>
+        </div>
+      </div>
+      <div class="mem-sleep-strip">
+        <span class="mem-dot-pulse" aria-hidden="true"></span>
+        <span class="meta" id="memV2SleepInfo">尚未运行过夜间整理（默认凌晨 03:30 自动整理）</span>
+      </div>
+
+      <!-- Tab 1：群友记忆 -->
+      <div class="mem-panel" id="memPaneUsers">
+        <div class="mem-split">
+          <aside class="mem-sidebar-pane">
+            <div class="mem-search-box">
+              <span class="mem-search-ico" aria-hidden="true">🔍</span>
+              <input type="search" id="memSearchInput" placeholder="搜索 QQ 号、备注、昵称、标签或印象…" autocomplete="off">
+            </div>
+            <div class="mem-filter-pills" id="memFilterPills">
+              <button type="button" class="mem-filter-pill is-active" data-mem-filter="all">全部</button>
+              <button type="button" class="mem-filter-pill" data-mem-filter="friends">QQ 好友</button>
+              <button type="button" class="mem-filter-pill" data-mem-filter="summary">有画像</button>
+              <button type="button" class="mem-filter-pill" data-mem-filter="dm">有私聊</button>
+              <button type="button" class="mem-filter-pill" data-mem-filter="tags">有标签</button>
+            </div>
+            <div class="mem-select-row">
+              <select id="memGroupFilter" aria-label="按群聊筛选">
+                <option value="">全部范围</option>
+              </select>
+              <select id="memSortOrder" aria-label="成员排序方式">
+                <option value="affinity">按好感排序</option>
+                <option value="recent">最近活跃</option>
+                <option value="messages">发言最多</option>
+              </select>
+            </div>
+            <div class="mem-member-list" id="memV2ProfileList">
+              <div class="mem-empty-hint">加载群友画像中…</div>
+            </div>
+          </aside>
+
+          <div class="mem-detail-pane" id="memDetailPane">
+            <div class="mem-empty-detail">
+              <div class="mem-empty-orb" aria-hidden="true">🧠</div>
+              <div class="mem-empty-title">在左侧选择一位群友或 QQ 好友</div>
+              <div class="meta">查看与编辑群聊公开档案、私聊隔离记忆、人物关系图谱、历史归档、召回与变更审计及双栏注入预览。</div>
+            </div>
+          </div>
+        </div>
+      </div>
+
+      <!-- Tab 2：群共享记忆（双栏工作台） -->
+      <div class="mem-panel" id="memPaneGroups" hidden>
+        <div class="mem-split">
+          <aside class="mem-sidebar-pane">
+            <div class="mem-card-head" style="padding:2px 4px">
+              <strong>🏘️ 群聊与全局作用域</strong>
+              <button type="button" class="small" id="memGroupsRefreshBtn">↻</button>
+            </div>
+            <div class="mem-member-list" id="memGroupScopeList">
+              <div class="mem-empty-hint">加载群共享作用域中…</div>
+            </div>
+          </aside>
+          <div class="mem-detail-pane" id="memGroupDetailPane">
+            <div class="mem-glass-card" style="padding:14px">
+              <div class="mem-card-head">
+                <div>
+                  <strong id="memGroupTitleLabel">🌐 全局记忆 (global)</strong>
+                  <div class="meta">群聊画像摘要 + 群共享事实 + 历史归档。自动通过质量门控、属性键去重与冲突检测。</div>
+                </div>
+                <button type="button" class="small primary" id="memSaveGroupSumBtn">💾 保存群画像摘要</button>
+              </div>
+              <div class="mem-field">
+                <label for="memGroupSummaryInput">群聊画像摘要 / 群氛围定调</label>
+                <textarea id="memGroupSummaryInput" rows="2" placeholder="描述这个群的氛围、常用梗或主要交流话题…"></textarea>
+              </div>
+            </div>
+
+            <div class="mem-sub-section mem-public-section">
+              <div class="mem-card-head">
+                <strong>📌 群共享事实与共识</strong>
+                <div class="mem-fact-tools">
+                  <select id="memFactCatFilter" aria-label="按分类筛选">
+                    <option value="">全部分类</option>
+                    <option value="喜好">喜好</option><option value="生活">生活</option><option value="事件">事件</option>
+                    <option value="性格">性格</option><option value="技术">技术</option><option value="身份">身份</option>
+                    <option value="关系">关系</option><option value="共识">共识</option><option value="群规">群规</option>
+                    <option value="梗">梗</option><option value="其他">其他</option>
+                  </select>
+                  <input type="search" id="memFactQueryInput" placeholder="FTS5+BM25 检索事实…" style="width:180px">
+                  <button type="button" class="small" id="memFactSearchBtn">检索</button>
+                </div>
+              </div>
+              <div class="mem-fact-compose">
+                <input type="text" id="memV2FactScope" value="global" style="max-width:145px" aria-label="事实作用域">
+                <select id="memV2FactCat" aria-label="事实分类" style="max-width:95px">
+                  <option value="事件">事件</option><option value="共识">共识</option><option value="群规">群规</option>
+                  <option value="梗">梗</option><option value="喜好">喜好</option><option value="技术">技术</option>
+                  <option value="其他" selected>其他</option>
+                </select>
+                <select id="memV2FactImportance" aria-label="事实重要度" style="max-width:105px">
+                  <option value="5">★5 核心</option><option value="4" selected>★4 高优</option>
+                  <option value="3">★3 普通</option><option value="2">★2 备忘</option>
+                </select>
+                <input type="text" id="memV2FactKey" placeholder="属性键(可选)" style="max-width:120px">
+                <input type="text" id="memV2FactContent" placeholder="输入群共享事实或共识（如：本群每晚九点开黑）" style="flex:1;min-width:180px">
+                <button type="button" class="small primary" id="memV2AddFactBtn">➕ 添加</button>
+              </div>
+              <div id="memV2FactList" class="mem-fact-list"><span class="meta">加载中…</span></div>
+            </div>
+
+            <div class="mem-sub-section">
+              <div class="mem-card-head">
+                <strong>📦 本群历史归档记录</strong>
+                <span class="meta" id="memGroupArchCnt">0 条</span>
+              </div>
+              <div id="memGroupArchivedList" class="mem-fact-list" style="max-height:190px"><span class="meta">暂无归档记录</span></div>
+            </div>
+          </div>
+        </div>
+      </div>
+
+      <!-- Tab 3：冲突裁决 -->
+      <div class="mem-panel" id="memPaneConflicts" hidden>
+        <div class="mem-glass-card">
+          <div class="mem-card-head">
+            <div>
+              <strong>⚖️ 记忆冲突检测与裁决队列</strong>
+              <div class="meta">同属性键矛盾或同作用域高度疑似改写的状态变更会自动进入此列表，由你决定保留哪一条或并存。</div>
+            </div>
+            <button type="button" class="small" id="memConflictsReloadBtn">↻ 重新检查</button>
+          </div>
+          <div id="memConflictsList" class="mem-fact-list" style="max-height:540px"><div class="mem-empty-hint">加载冲突队列中…</div></div>
+        </div>
+      </div>
+
+      <!-- Tab 4：原始流 -->
+      <div class="mem-panel" id="memPaneEvents" hidden>
+        <div class="mem-glass-card">
+          <div class="mem-card-head">
+            <div>
+              <strong>🌙 L0 原始消息流与夜间 Sleep 维护</strong>
+              <div class="meta">零外网 Embedding 依赖；每天凌晨 03:30 自动合并重复事实、清理陈旧噪声、提炼兴趣标签并裁剪超窗事件。</div>
+            </div>
+            <div class="mem-fact-tools">
+              <select id="memEventsGroupFilter" aria-label="按群查看原始消息流">
+                <option value="">全部范围</option>
+              </select>
+              <button type="button" class="small" id="memEventsRefreshBtn">↻ 刷新事件流</button>
+            </div>
+          </div>
+          <div id="memRawEventsList" class="mem-event-timeline" style="max-height:520px"><span class="meta">切换到此页签后加载最近 L0 原始消息流…</span></div>
+        </div>
+      </div>
+    </section>
 <section id="section-social-v1" data-page="social-v1" class="card span-all">
       <h2>一代仿真模式（reserved）</h2>
       <div class="meta" id="socialStatus">加载中…</div>
@@ -5574,6 +6795,33 @@ button:active:not(:disabled) {
             <div class="meta">回复超过 280 字或 8 行时自动打包为 QQ 合并转发卡片发出，避免长文刷屏；网关不支持时自动回落普通分条。</div>
           </div>
         </label>
+      </div>
+
+      <div id="v2SilenceJudgePanel" class="wake-monitor-panel">
+        <div class="wake-monitor-head">
+          <div>
+            <strong style="font-size:13px">⚖️ 沉默轮旁路判官（Silence Judge · 非点名消息零成本预审）</strong>
+            <span class="meta" id="sjStatsSummary" style="margin-left:8px">统计读取中…</span>
+          </div>
+          <div style="display:flex;gap:8px;align-items:center;flex-wrap:wrap">
+            <select id="sjModeSelect" style="width:auto;min-width:170px;padding:5px 10px">
+              <option value="shadow">👁️ 影子统计（只算命中率，不拦截）</option>
+              <option value="active">🛡️ 正式省流拦截（低价值水话 0 Token 跳过）</option>
+              <option value="off">⏸️ 关闭旁路判官</option>
+            </select>
+            <button type="button" class="small" id="sjResetStatsBtn">清空统计</button>
+          </div>
+        </div>
+        <div class="wake-slider-bar" style="margin:6px 0 0">
+          <div class="wake-slider-item">
+            <div class="wake-slider-head">
+              <label for="sjThresholdSlider" style="margin:0;font-weight:600">🎚️ 沉默拦截阈值</label>
+              <strong id="sjThresholdVal" style="color:var(--accent)">0.45</strong>
+            </div>
+            <input type="range" id="sjThresholdSlider" class="lg-slider" min="15" max="85" step="5" value="45">
+          </div>
+          <div class="meta" style="flex:1.4;min-width:220px">铁律保护：私聊、被 <code>@</code>、引用猫猫、叫名字与拍一拍 100% 旁路直放，绝不误拦；仅过滤纯表情/短叹词/无信息水聊。</div>
+        </div>
       </div>
 
       <details class="settings-group"><summary>工具开关（关闭后 AI 不再调用该工具；即时拦截生效）</summary><div class="settings-content">
@@ -6006,6 +7254,34 @@ button:active:not(:disabled) {
       </table>
       <div class="meta" style="margin-top:10px">二代仿真模式工具：qq_get_prompt / qq_get_unread_messages / qq_get_recent_messages / qq_social_state / qq_send_burst / qq_send_message / qq_wait_for_messages / qq_set_wake_config / qq_mark_read / qq_memory_* / qq_slang_query / qq_slang_submit 等。</div>
     </section>
+<section id="section-bot-permissions" data-page="access" class="card span-all">
+      <h2>⚖️ 三维 QQ 动作权限矩阵（全局 × 身份 × 单群热控）</h2>
+      <div class="meta">优先级：<b>单群独立覆写 &gt; 触发者身份（管理员/群友/AI 自主）&gt; 全局开关</b>；高危权限如 <code>@全体成员</code> 默认全关闭，保存后即时热生效。</div>
+      <div class="row" style="margin-top:10px;gap:14px;flex-wrap:wrap;align-items:center">
+        <div style="flex:1;min-width:140px">
+          <label for="permLimitImages">单轮发图上限（张）</label>
+          <input type="number" id="permLimitImages" min="0" max="20" value="2">
+        </div>
+        <div style="flex:1;min-width:140px">
+          <label for="permLimitAts">单条 @ 上限（人）</label>
+          <input type="number" id="permLimitAts" min="0" max="20" value="3">
+        </div>
+        <div style="flex:1;min-width:140px">
+          <label for="permLimitPokeSec">拍一拍冷却（秒）</label>
+          <input type="number" id="permLimitPokeSec" min="0" max="3600" value="60">
+        </div>
+      </div>
+      <div id="permMatrixTable" style="margin-top:10px;overflow-x:auto">加载权限矩阵中…</div>
+      <div class="row" style="margin-top:10px;gap:8px;flex-wrap:wrap;align-items:center">
+        <input type="text" id="permGroupOverrideId" placeholder="可选：输入群号做单群独立覆写，如 1018120664" style="max-width:260px">
+        <label style="display:inline-flex;align-items:center;gap:4px;width:auto"><input type="checkbox" id="permGroupSendImage" checked style="width:auto">允许发图</label>
+        <label style="display:inline-flex;align-items:center;gap:4px;width:auto"><input type="checkbox" id="permGroupSendPoke" checked style="width:auto">允许拍一拍</label>
+        <label style="display:inline-flex;align-items:center;gap:4px;width:auto"><input type="checkbox" id="permGroupAtAll" style="width:auto">允许 @全体</label>
+        <button type="button" class="small primary" id="permSaveBtn">💾 保存权限矩阵</button>
+        <span class="meta" id="permSaveMsg" role="status"></span>
+      </div>
+    </section>
+
 <section id="section-whitelist" data-page="access" class="card span-all">
       <h2>白名单 / 管理员</h2>
       <label>允许的群号（逗号分隔）</label>
@@ -9356,6 +10632,7 @@ const consolePages = {
   live: ['实时围观', '所思所行，尽收眼底。', '实时观看 AGY CLI 的流式思考、工具调用与回复，并随时向任意会话插话或中止回合。'],
   sessions: ['会话与审批', '让每一段对话，都有迹可循。', '查看 QQ 与 Antigravity 引擎的会话映射，以及待处理的请求。'],
   persona: ['人格与角色', '给你的伙伴，一点独特个性。', '选择已有角色，或用自己的语言写下新的性格与表达方式。'],
+  memory: ['长期记忆', '记住每一份默契，也守住边界。', '群友立体画像、客观事实与偏好沉淀、原始消息流与夜间 Sleep 整理。'],
   'social-v2': ['二代仿真', '自主参与，恰到好处。', '管理 AI 的工具、唤醒与发言节奏。展开需要调整的分组，修改后保存参数。'],
   'social-v1': ['一代仿真', '为自然对话，设定合适的节奏。', '调整参与概率、活跃周期和分条发送；所有配置项完整保留。'],
   slang: ['黑话词库', '读懂群聊里的，言外之意。', '从候选到确认，让 AI 逐渐熟悉大家的表达习惯。'],
@@ -9569,6 +10846,7 @@ document.addEventListener('click', (ev) => {
 const consolePageAliases = {
   roles: 'persona',
   role: 'persona',
+  mem: 'memory',
   v2: 'social-v2',
   v1: 'social-v1',
   bili: 'bilibili',
@@ -9604,12 +10882,19 @@ function setConsolePage(page, { updateHash = true, focus = false, target = '' } 
     void refreshRoles({ force: true });
     if (typeof refreshSharedMemory === 'function') void refreshSharedMemory({ fillForm: !smFormInitialized });
   }
+  if (page === 'memory' && typeof refreshSqliteMemoryOverview === 'function') {
+    void refreshSqliteMemoryOverview();
+  }
+  if (page === 'access' && typeof loadBotPermissions === 'function') {
+    void loadBotPermissions();
+  }
   if (page === 'bilibili' && typeof refreshBiliAdmin === 'function') void refreshBiliAdmin({ fillForm: !biliFormLoaded });
   if (page !== 'bilibili' && typeof stopBiliQrPollLoop === 'function') stopBiliQrPollLoop();
   // 语音库与唤醒监控按需加载：进入二代仿真页时才探测。
   if (page === 'social-v2') {
     if (typeof loadVoiceLibrary === 'function') loadVoiceLibrary();
     if (typeof renderV2WakeMonitor === 'function') void renderV2WakeMonitor();
+    if (typeof loadSilenceJudge === 'function') void loadSilenceJudge();
   }
   if ((page === 'onboarding' || page === 'whitelist') && typeof loadOnboardingConfig === 'function') loadOnboardingConfig();
   // 实时围观仅在 live 页且前台可见时建立 SSE 流，切离页面立即释放连接，杜绝占满 Chromium 同源 6 连接上限。
@@ -9754,6 +11039,9 @@ document.getElementById('refreshConsole').addEventListener('click', async functi
   if (currentConsolePage === 'persona') {
     tasks.push(refreshRoles({ force: true }));
     if (typeof refreshSharedMemory === 'function') tasks.push(refreshSharedMemory({ fillForm: false }));
+  }
+  if (currentConsolePage === 'memory' && typeof refreshSqliteMemoryOverview === 'function') {
+    tasks.push(refreshSqliteMemoryOverview());
   }
   if (currentConsolePage === 'bilibili' && typeof refreshBiliAdmin === 'function') tasks.push(refreshBiliAdmin({ verify: true, fillForm: false }));
   if (currentConsolePage === 'live' && typeof refreshLiveStatus === 'function') tasks.push(refreshLiveStatus());
@@ -11942,6 +13230,1292 @@ async function runConsoleDoctor({ manual = false } = {}) {
 document.getElementById('runDoctorBtn')?.addEventListener('click', () => void runConsoleDoctor({ manual: true }));
 void runConsoleDoctor({ manual: false });
 
+// ── 第二批 UI 控制逻辑：三维权限矩阵 / 沉默轮判官 / SQLite 分层记忆 ────────────
+const PERM_UI_ACTIONS = [
+  ['sendText', '发送文本'],
+  ['atMention', '@ 提及群友'],
+  ['atAll', '@ 全体成员'],
+  ['sendSticker', '收藏表情'],
+  ['sendImage', '发图 / 生图'],
+  ['sendPoke', '拍一拍'],
+  ['sendForward', '合并转发'],
+  ['webSearch', '联网搜索'],
+];
+let botPermCache = null;
+
+async function loadBotPermissions() {
+  const box = document.getElementById('permMatrixTable');
+  if (!box) return;
+  try {
+    const r = await api('/api/permissions');
+    if (!r || !r.ok || !r.config) return;
+    botPermCache = r.config;
+    const lim = r.config.limits || {};
+    document.getElementById('permLimitImages').value = lim.maxImagesPerTurn ?? 2;
+    document.getElementById('permLimitAts').value = lim.maxAtsPerMessage ?? 3;
+    document.getElementById('permLimitPokeSec').value = lim.pokeCooldownSec ?? 60;
+
+    const g = r.config.global || {};
+    const rowsHtml = PERM_UI_ACTIONS.map(([act, label]) => {
+      const checked = g[act] !== false ? 'checked' : '';
+      const autoOff = r.config.roles?.autonomous?.[act] === false ? '' : (g[act] === false ? '' : 'checked');
+      return `<tr><td><b>${esc(label)}</b> <code style="font-size:11px">${act}</code></td>`
+        + `<td><label><input type="checkbox" data-perm-global="${act}" ${checked}> 全局放行</label></td>`
+        + `<td><label><input type="checkbox" data-perm-auto="${act}" ${autoOff}> AI 自主可用</label></td></tr>`;
+    }).join('');
+    box.innerHTML = `<table class="table"><thead><tr><th>QQ 动作</th><th>全局开关</th><th>AI 自主触发</th></tr></thead><tbody>${rowsHtml}</tbody></table>`;
+  } catch {}
+}
+
+document.getElementById('permSaveBtn')?.addEventListener('click', async () => {
+  const msgEl = document.getElementById('permSaveMsg');
+  const globalPatch = {};
+  const autoPatch = {};
+  document.querySelectorAll('[data-perm-global]').forEach((el) => { globalPatch[el.dataset.permGlobal] = el.checked; });
+  document.querySelectorAll('[data-perm-auto]').forEach((el) => { autoPatch[el.dataset.permAuto] = el.checked; });
+  const gid = document.getElementById('permGroupOverrideId')?.value?.replace(/\D/g, '') || '';
+  const groupsPatch = {};
+  if (gid) {
+    groupsPatch[gid] = {
+      sendImage: document.getElementById('permGroupSendImage')?.checked !== false,
+      sendPoke: document.getElementById('permGroupSendPoke')?.checked !== false,
+      atAll: document.getElementById('permGroupAtAll')?.checked === true,
+    };
+  }
+  const r = await api('/api/permissions', 'POST', {
+    global: globalPatch,
+    roles: { autonomous: autoPatch },
+    groups: groupsPatch,
+    limits: {
+      maxImagesPerTurn: Math.max(0, Number(document.getElementById('permLimitImages')?.value) || 0),
+      maxAtsPerMessage: Math.max(0, Number(document.getElementById('permLimitAts')?.value) || 0),
+      pokeCooldownSec: Math.max(0, Number(document.getElementById('permLimitPokeSec')?.value) || 0),
+    },
+  });
+  if (r && r.ok) {
+    if (msgEl) { msgEl.textContent = gid ? `✅ 已保存全局矩阵并覆写群 ${gid}` : '✅ 三维权限矩阵已保存生效'; msgEl.className = 'meta ok'; }
+    showConsoleToast('✅ 三维 QQ 动作权限矩阵已保存');
+    void loadBotPermissions();
+  } else if (msgEl) {
+    msgEl.textContent = '❌ ' + (r?.error || '保存失败'); msgEl.className = 'meta err';
+  }
+});
+
+async function loadSilenceJudge() {
+  try {
+    const r = await api('/api/silence-judge');
+    if (!r || !r.ok) return;
+    const cfg = r.config || {};
+    const st = r.stats || {};
+    const sel = document.getElementById('sjModeSelect');
+    const sl = document.getElementById('sjThresholdSlider');
+    const lbl = document.getElementById('sjThresholdVal');
+    const sum = document.getElementById('sjStatsSummary');
+    if (sel) sel.value = cfg.mode || 'shadow';
+    if (sl) {
+      sl.value = String(Math.round((Number(cfg.threshold) || 0.45) * 100));
+      if (typeof setLgSliderPct === 'function') setLgSliderPct(sl);
+    }
+    if (lbl) lbl.textContent = (Number(cfg.threshold) || 0.45).toFixed(2);
+    if (sum) {
+      sum.textContent = `已预审 ${st.totalEvaluated || 0} 次 · 建议跳过 ${st.wouldSkip || 0} 次 (${st.skipRatePct || 0}%) · 实际拦截 ${st.actuallyBlocked || 0} 次（约省 ${(Math.round((st.estimatedSavedTokens || 0) / 1000))}k tokens）`;
+    }
+  } catch {}
+}
+
+document.getElementById('sjThresholdSlider')?.addEventListener('input', function () {
+  const lbl = document.getElementById('sjThresholdVal');
+  if (lbl) lbl.textContent = (Number(this.value) / 100).toFixed(2);
+  if (typeof setLgSliderPct === 'function') setLgSliderPct(this);
+});
+document.getElementById('sjModeSelect')?.addEventListener('change', async function () {
+  const th = Number(document.getElementById('sjThresholdSlider')?.value || 45) / 100;
+  const r = await api('/api/silence-judge', 'POST', { mode: this.value, threshold: th });
+  if (r && r.ok) {
+    showConsoleToast(`⚖️ 沉默轮判官已切换为「${this.value}」`);
+    void loadSilenceJudge();
+  }
+});
+document.getElementById('sjThresholdSlider')?.addEventListener('change', async function () {
+  const mode = document.getElementById('sjModeSelect')?.value || 'shadow';
+  const r = await api('/api/silence-judge', 'POST', { mode, threshold: Number(this.value) / 100 });
+  if (r && r.ok) void loadSilenceJudge();
+});
+document.getElementById('sjResetStatsBtn')?.addEventListener('click', async () => {
+  await api('/api/silence-judge', 'POST', { resetStats: true });
+  showConsoleToast('已清空沉默轮判官统计');
+  void loadSilenceJudge();
+});
+
+const MEM_CATS = ['喜好', '生活', '事件', '性格', '技术', '身份', '关系', '共识', '群规', '梗', '其他'];
+
+const memUiState = {
+  topTab: 'users',
+  filter: 'all',
+  search: '',
+  groupId: '',
+  sort: 'affinity',
+  selectedKey: '',
+  innerTab: 'profile',
+  tracesSubTab: 'recall',
+  previewMode: 'both',
+  factsQuery: '',
+  factsCat: '',
+  selectedGroupScope: 'global',
+  eventsGroup: '',
+  draftTags: [],
+  draftAliases: [],
+  draftJokes: [],
+  memberDetail: null,
+  groupDetail: null,
+  conflicts: [],
+  overview: null,
+  animateNextDetail: false,
+  animateSubOnly: false,
+  animateNextGroup: false,
+  detailReqSeq: 0,
+  groupReqSeq: 0,
+};
+
+function animateMemPane(paneEl, subOnly = false) {
+  if (!paneEl || typeof staggerRevealCards !== 'function') return;
+  const subCards = Array.from(paneEl.querySelectorAll('.mem-sub-section, .mem-glass-card'));
+  const targets = subOnly ? subCards : [paneEl, ...subCards];
+  staggerRevealCards(targets, { baseDelay: 0, stepMs: 50, maxDelay: 250, sortVisual: false });
+}
+
+const memAvatarDataUriCache = new Map();
+
+function loadAvatarViaMcpProxy(img, uid) {
+  if (!uid || !img || !img.isConnected) return;
+  const cached = memAvatarDataUriCache.get(uid);
+  if (cached) {
+    if (cached === 'ERR') {
+      img.style.display = 'none';
+      if (img.nextElementSibling) img.nextElementSibling.style.display = '';
+    } else {
+      img.src = cached;
+      img.style.display = 'block';
+      if (img.nextElementSibling) img.nextElementSibling.style.display = 'none';
+    }
+    return;
+  }
+  api(`/api/memory-v2/avatar?uid=${encodeURIComponent(uid)}&format=json`)
+    .then((r) => {
+      if (r?.ok && r.dataUri) {
+        memAvatarDataUriCache.set(uid, r.dataUri);
+        if (img.isConnected) {
+          img.src = r.dataUri;
+          img.style.display = 'block';
+          if (img.nextElementSibling) img.nextElementSibling.style.display = 'none';
+        }
+      } else {
+        memAvatarDataUriCache.set(uid, 'ERR');
+        if (img.isConnected) {
+          img.style.display = 'none';
+          if (img.nextElementSibling) img.nextElementSibling.style.display = '';
+        }
+      }
+    })
+    .catch(() => {
+      memAvatarDataUriCache.set(uid, 'ERR');
+      if (img.isConnected) {
+        img.style.display = 'none';
+        if (img.nextElementSibling) img.nextElementSibling.style.display = '';
+      }
+    });
+}
+
+function bindAvatarFallbacks(root) {
+  if (!root) return;
+  const isMcp = Boolean(window.__CAT_SIDECAR__?.mcpApp);
+  root.querySelectorAll('img[data-avatar-fb]').forEach((img) => {
+    const uid = String(img.dataset.avatarUid || '').trim();
+    if (isMcp && uid) {
+      loadAvatarViaMcpProxy(img, uid);
+      return;
+    }
+    img.addEventListener('error', () => {
+      if (uid && !img.dataset.mcpTried) {
+        img.dataset.mcpTried = '1';
+        loadAvatarViaMcpProxy(img, uid);
+        return;
+      }
+      img.style.display = 'none';
+      if (img.nextElementSibling) img.nextElementSibling.style.display = '';
+    });
+  });
+}
+
+function renderMemAvatarHtml(uid, nickname, large = false) {
+  const initial = String(nickname || uid || '?').trim().slice(0, 1).toUpperCase() || '?';
+  const rawUid = String(uid || '').trim();
+  const cls = large ? 'mem-avatar-wrap is-lg' : 'mem-avatar-wrap';
+  if (/^\d{5,12}$/.test(rawUid)) {
+    const cached = memAvatarDataUriCache.get(rawUid);
+    if (cached && cached !== 'ERR') {
+      return `<div class="${cls}"><img class="mem-avatar-img" src="${cached}" alt="" data-avatar-fb data-avatar-uid="${esc(rawUid)}"><span style="display:none">${esc(initial)}</span></div>`;
+    }
+    if (window.__CAT_SIDECAR__?.mcpApp) {
+      return `<div class="${cls}"><img class="mem-avatar-img" src="" alt="" data-avatar-fb data-avatar-uid="${esc(rawUid)}" style="display:none"><span>${esc(initial)}</span></div>`;
+    }
+    const src = `/api/memory-v2/avatar?uid=${encodeURIComponent(rawUid)}`;
+    return `<div class="${cls}"><img class="mem-avatar-img" src="${src}" alt="" data-avatar-fb data-avatar-uid="${esc(rawUid)}"><span style="display:none">${esc(initial)}</span></div>`;
+  }
+  return `<div class="${cls}"><span>${esc(initial)}</span></div>`;
+}
+
+function memDisplayTitle(p) {
+  return String(p?.remark || p?.nickname || p?.qqNickname || p?.userId || '').trim();
+}
+
+function memScopeKey(p) {
+  return p?.groupId === 'private' ? `private:${p.userId}` : `group:${p.groupId}`;
+}
+
+function memScopeLabel(p) {
+  if (p?.groupId === 'private') return '私聊好友';
+  return p?.groupName ? `${p.groupName} (${p.groupId})` : `群 ${p?.groupId || ''}`;
+}
+
+function formatMemTime(ms) {
+  const n = Number(ms) || 0;
+  if (!n) return '未知';
+  try {
+    return new Date(n).toLocaleString('zh-CN', { month: '2-digit', day: '2-digit', hour: '2-digit', minute: '2-digit', hour12: false });
+  } catch {
+    return '未知';
+  }
+}
+
+function profileKey(p) {
+  return `${String(p?.groupId || '')}:${String(p?.userId || '')}`;
+}
+
+function getFilteredMemProfiles() {
+  const profs = Array.isArray(memUiState.overview?.profiles) ? [...memUiState.overview.profiles] : [];
+  const q = memUiState.search.trim().toLowerCase();
+  const filtered = profs.filter((p) => {
+    if (memUiState.groupId && String(p.groupId) !== memUiState.groupId) return false;
+    if (memUiState.filter === 'friends' && !(p.isFriend || p.groupId === 'private')) return false;
+    if (memUiState.filter === 'summary' && !String(p.summary || '').trim()) return false;
+    if (memUiState.filter === 'dm' && !p.hasDm) return false;
+    if (memUiState.filter === 'tags' && !(Array.isArray(p.tags) && p.tags.length > 0)) return false;
+    if (q) {
+      const hay = `${p.remark || ''} ${p.nickname || ''} ${p.qqNickname || ''} ${p.userId || ''} ${p.groupId || ''} ${p.groupName || ''} ${p.summary || ''} ${(p.tags || []).join(' ')} ${(p.aliases || []).join(' ')}`.toLowerCase();
+      if (!hay.includes(q)) return false;
+    }
+    return true;
+  });
+  filtered.sort((a, b) => {
+    if (memUiState.sort === 'recent') return (Number(b.lastSeenAt) || 0) - (Number(a.lastSeenAt) || 0);
+    if (memUiState.sort === 'messages') return (Number(b.msgCount) || 0) - (Number(a.msgCount) || 0);
+    return (Number(b.affinity) || 0) - (Number(a.affinity) || 0) || (Number(b.msgCount) || 0) - (Number(a.msgCount) || 0);
+  });
+  return filtered;
+}
+
+function setMemTopTab(tab) {
+  memUiState.topTab = tab;
+  document.querySelectorAll('[data-mem-top]').forEach((btn) => {
+    const active = btn.dataset.memTop === tab;
+    btn.classList.toggle('is-active', active);
+    btn.setAttribute('aria-selected', active ? 'true' : 'false');
+  });
+  const panes = { users: 'memPaneUsers', groups: 'memPaneGroups', conflicts: 'memPaneConflicts', events: 'memPaneEvents' };
+  for (const [k, id] of Object.entries(panes)) {
+    const el = document.getElementById(id);
+    if (el) el.hidden = k !== tab;
+  }
+  if (tab === 'groups') void loadMemGroupTab();
+  if (tab === 'conflicts') void loadMemConflictsTab();
+  if (tab === 'events') void loadRawEventsTimeline();
+}
+
+function renderChipEditor(editorId, arr, placeholder, onChange) {
+  const editor = document.getElementById(editorId);
+  if (!editor) return;
+  const chips = arr.map((val, idx) =>
+    `<span class="mem-tag-chip">${esc(val)}<button type="button" data-chip-rm="${idx}" aria-label="移除 ${esc(val)}">×</button></span>`,
+  ).join('');
+  editor.innerHTML = `${chips}<input type="text" class="mem-tag-input" placeholder="${esc(placeholder)}" maxlength="24">`;
+  editor.querySelectorAll('[data-chip-rm]').forEach((btn) => {
+    btn.addEventListener('click', () => {
+      arr.splice(Number(btn.dataset.chipRm), 1);
+      renderChipEditor(editorId, arr, placeholder, onChange);
+      onChange?.();
+    });
+  });
+  const inp = editor.querySelector('.mem-tag-input');
+  inp?.addEventListener('keydown', (ev) => {
+    if (ev.key === 'Enter') {
+      ev.preventDefault();
+      const v = inp.value.trim().slice(0, 24);
+      if (v && !arr.includes(v) && arr.length < 8) {
+        arr.push(v);
+        renderChipEditor(editorId, arr, placeholder, onChange);
+        editor.querySelector('.mem-tag-input')?.focus();
+        onChange?.();
+      } else {
+        inp.value = '';
+      }
+    }
+  });
+}
+
+function renderFactRowHtml(f, { allowArchive = true } = {}) {
+  const catOpts = MEM_CATS.map((c) => `<option value="${esc(c)}"${(f.category || '其他') === c ? ' selected' : ''}>${esc(c)}</option>`).join('');
+  const impOpts = [5, 4, 3, 2, 1].map((n) => `<option value="${n}"${Number(f.importance) === n ? ' selected' : ''}>★${n}</option>`).join('');
+  return `<div class="mem-fact-item" data-fact-id="${f.id}">
+    <div class="mem-fact-main">
+      <div style="flex:1;min-width:0">
+        <div><span class="mem-cat-pill">${esc(f.category || '其他')}</span>${f.visibility === 'dm' ? '<span class="mem-remark-badge">私聊</span> ' : ''}<b>[${esc(f.scope)}]</b> ${esc(f.content)}</div>
+        <div class="meta">★${f.importance || 3} · 印证 ×${f.hits || 1}${f.fact_key ? ` · 键:${esc(f.fact_key)}` : ''}${f.event_date ? ` · 日期:${esc(f.event_date)}` : ''} · 更新 ${formatMemTime(f.updated_at)}</div>
+      </div>
+      <div class="row" style="gap:4px;flex-shrink:0">
+        <button type="button" class="small" data-fact-meta-toggle="${f.id}">元信息</button>
+        ${allowArchive ? `<button type="button" class="small danger" data-fact-archive="${f.id}">归档</button>` : ''}
+      </div>
+    </div>
+    <div class="mem-fact-meta-box" data-fact-meta-box="${f.id}" hidden>
+      <select data-fedit-cat="${f.id}" aria-label="分类">${catOpts}</select>
+      <select data-fedit-imp="${f.id}" aria-label="重要度">${impOpts}</select>
+      <input type="text" data-fedit-key="${f.id}" value="${esc(f.fact_key || '')}" placeholder="属性键 (fact_key)">
+      <input type="text" data-fedit-date="${f.id}" value="${esc(f.event_date || '')}" placeholder="发生日期 (如 2026-12)">
+      <input type="text" data-fedit-content="${f.id}" value="${esc(f.content)}" style="grid-column:span 3">
+      <button type="button" class="small primary" data-fact-save="${f.id}">保存条目</button>
+    </div>
+  </div>`;
+}
+
+function bindFactRowActions(root, onReload) {
+  if (!root) return;
+  root.querySelectorAll('[data-fact-meta-toggle]').forEach((btn) => {
+    btn.addEventListener('click', () => {
+      const box = root.querySelector(`[data-fact-meta-box="${btn.dataset.factMetaToggle}"]`);
+      if (box) box.hidden = !box.hidden;
+    });
+  });
+  root.querySelectorAll('[data-fact-save]').forEach((btn) => {
+    btn.addEventListener('click', async () => {
+      const fid = Number(btn.dataset.factSave);
+      const r = await api('/api/memory-v2/fact-update', 'POST', {
+        id: fid,
+        category: root.querySelector(`[data-fedit-cat="${fid}"]`)?.value,
+        importance: Number(root.querySelector(`[data-fedit-imp="${fid}"]`)?.value) || 3,
+        factKey: root.querySelector(`[data-fedit-key="${fid}"]`)?.value?.trim() || '',
+        eventDate: root.querySelector(`[data-fedit-date="${fid}"]`)?.value?.trim() || '',
+        content: root.querySelector(`[data-fedit-content="${fid}"]`)?.value?.trim() || '',
+      });
+      if (r?.ok) {
+        showConsoleToast('✅ 已更新记忆条目');
+        onReload?.();
+      } else {
+        showConsoleToast('⚠️ 更新失败：请检查内容长度 (4~500 字)');
+      }
+    });
+  });
+  root.querySelectorAll('[data-fact-archive]').forEach((btn) => {
+    btn.addEventListener('click', async () => {
+      await api('/api/memory-v2/fact-archive', 'POST', { id: Number(btn.dataset.factArchive) });
+      showConsoleToast('📦 已归档，可在「关系与归档 / 历史归档」中恢复');
+      onReload?.();
+    });
+  });
+  root.querySelectorAll('[data-fact-restore]').forEach((btn) => {
+    btn.addEventListener('click', async () => {
+      await api('/api/memory-v2/fact-restore', 'POST', { id: Number(btn.dataset.factRestore) });
+      showConsoleToast('↺ 已恢复记忆条目');
+      onReload?.();
+    });
+  });
+  root.querySelectorAll('[data-mem-del-fact]').forEach((btn) => {
+    btn.addEventListener('click', async () => {
+      await api('/api/memory-v2/fact-delete', 'POST', { id: Number(btn.dataset.memDelFact) });
+      showConsoleToast('🗑 已永久删除');
+      onReload?.();
+    });
+  });
+}
+
+async function fetchSelectedMemberDetail(p) {
+  if (!p) return;
+  const seq = ++memUiState.detailReqSeq;
+  try {
+    const qs = new URLSearchParams({ groupId: p.groupId, userId: p.userId });
+    const r = await api('/api/memory-v2/member-detail?' + qs.toString());
+    if (seq !== memUiState.detailReqSeq) return;
+    if (r?.ok) memUiState.memberDetail = r;
+  } catch {}
+  if (seq === memUiState.detailReqSeq) {
+    renderMemDetailPane(p, false);
+  }
+}
+
+async function runSelectedMemberPreview(p) {
+  const wrap = document.getElementById('memPreviewResultBox');
+  const qEl = document.getElementById('memPreviewQuery');
+  if (!wrap || !p) return;
+  wrap.innerHTML = '<div class="mem-empty-hint">正在执行双通道召回预览…</div>';
+  try {
+    const qs = new URLSearchParams({
+      scope: memScopeKey(p),
+      speakerId: p.userId,
+      query: qEl?.value?.trim() || '',
+      mode: memUiState.previewMode,
+    });
+    const r = await api('/api/memory-v2/preview?' + qs.toString());
+    const emptyTip = '（当前未命中高于阈值且可注入的记忆，可先补充摘要、提升好感>=10或写入事实后再试）';
+    if (memUiState.previewMode === 'both') {
+      wrap.innerHTML = `<div class="mem-preview-dual">
+        <div><div class="meta" style="margin-bottom:6px">👥 群聊上下文注入预览（严格屏蔽私聊记忆）</div><pre class="mem-preview-pre">${esc(r?.groupPrompt || emptyTip)}</pre></div>
+        <div><div class="meta" style="margin-bottom:6px">🔒 私聊上下文注入预览（含私聊专属与公开记忆）</div><pre class="mem-preview-pre">${esc(r?.dmPrompt || emptyTip)}</pre></div>
+      </div>`;
+    } else if (memUiState.previewMode === 'dm') {
+      wrap.innerHTML = `<pre class="mem-preview-pre">${esc(r?.dmPrompt || emptyTip)}</pre>`;
+    } else {
+      wrap.innerHTML = `<pre class="mem-preview-pre">${esc(r?.groupPrompt || emptyTip)}</pre>`;
+    }
+  } catch {
+    wrap.innerHTML = '<div class="mem-empty-hint">预览失败，请检查桥接连接。</div>';
+  }
+}
+
+function renderMemDetailPane(overrideProfile = null, fetchDetail = true) {
+  const pane = document.getElementById('memDetailPane');
+  if (!pane) return;
+  const allProfs = Array.isArray(memUiState.overview?.profiles) ? memUiState.overview.profiles : [];
+  const p = overrideProfile || allProfs.find((item) => profileKey(item) === memUiState.selectedKey);
+  if (!p) {
+    pane.innerHTML = `<div class="mem-empty-detail"><div class="mem-empty-orb" aria-hidden="true">🧠</div><div class="mem-empty-title">在左侧选择一位群友或 QQ 好友</div><div class="meta">查看与编辑群聊公开档案、私聊隔离记忆、人物关系图谱、历史归档、召回与变更审计及双栏注入预览。</div></div>`;
+    return;
+  }
+
+  const det = memUiState.memberDetail;
+  const detMatches = det && det.profile
+    ? (String(det.profile.groupId) === String(p.groupId) && String(det.profile.userId) === String(p.userId))
+    : false;
+  const prof = detMatches ? { ...p, ...det.profile } : p;
+  const publicFacts = detMatches && Array.isArray(det.publicFacts) ? det.publicFacts : [];
+  const dmFacts = detMatches && Array.isArray(det.dmFacts) ? det.dmFacts : [];
+  const archivedFacts = detMatches && Array.isArray(det.archivedFacts) ? det.archivedFacts : [];
+  const relations = detMatches && Array.isArray(det.relations) ? det.relations : [];
+  const recalls = detMatches && Array.isArray(det.recalls) ? det.recalls : [];
+  const audits = detMatches && Array.isArray(det.audits) ? det.audits : [];
+  const events = detMatches && Array.isArray(det.events) ? det.events : [];
+
+  memUiState.draftTags = Array.isArray(prof.tags) ? [...prof.tags] : [];
+  memUiState.draftAliases = Array.isArray(prof.aliases) ? [...prof.aliases] : [];
+  memUiState.draftJokes = Array.isArray(prof.jokes) ? [...prof.jokes] : [];
+
+  const uidDisplay = String(prof.userId || '').startsWith('name:') ? '仅昵称索引' : prof.userId;
+  const scopeKey = memScopeKey(prof);
+  const scopeLabel = memScopeLabel(prof);
+  const titleName = memDisplayTitle(prof);
+  const origNick = prof.qqNickname || prof.nickname || '';
+  const showOrigNick = Boolean(prof.remark && origNick && prof.remark !== origNick);
+
+  let innerHtml = '';
+  if (memUiState.innerTab === 'profile') {
+    const pubFactRows = publicFacts.length
+      ? publicFacts.map((f) => renderFactRowHtml(f)).join('')
+      : '<div class="meta">暂无公开事实条目，可在下方直接添加。</div>';
+    const dmFactRows = dmFacts.length
+      ? dmFacts.map((f) => renderFactRowHtml(f)).join('')
+      : '<div class="meta">暂无私聊专属事实，仅私聊场景会写入与召回。</div>';
+    const jokeRows = memUiState.draftJokes.length
+      ? memUiState.draftJokes.map((j, idx) => `<div class="mem-joke-row"><span>${esc(j)}</span><button type="button" class="small danger" data-joke-rm="${idx}">移除</button></div>`).join('')
+      : '<div class="meta">暂无共同梗记录</div>';
+
+    innerHtml = `
+      <div class="mem-sub-section mem-public-section">
+        <div class="mem-card-head">
+          <strong>👥 群聊公开记忆 <span class="mem-sec-badge">${publicFacts.length} 条事实 · ${memUiState.draftJokes.length} 个梗</span></strong>
+        </div>
+        <div class="mem-field-grid">
+          <div class="mem-field">
+            <label for="memEditNickname">公开昵称</label>
+            <input type="text" id="memEditNickname" value="${esc(prof.nickname || prof.qqNickname || '')}" placeholder="输入公开昵称">
+          </div>
+          <div class="mem-field">
+            <label for="memEditRelation">与哈基米的关系</label>
+            <input type="text" id="memEditRelation" value="${esc(prof.relation || '')}" placeholder="如：熟识群友 / 经常斗嘴损友">
+          </div>
+        </div>
+        <div class="mem-field-grid">
+          <div class="mem-field">
+            <label>公开称呼 / 别名（回车添加）</label>
+            <div class="mem-tag-editor" id="memAliasEditor"></div>
+          </div>
+          <div class="mem-field">
+            <label>兴趣标签（回车添加）</label>
+            <div class="mem-tag-editor" id="memTagEditor"></div>
+          </div>
+        </div>
+        <div class="mem-field">
+          <label for="memEditSummary">一句话公开画像摘要</label>
+          <textarea id="memEditSummary" rows="2" placeholder="如：群里常聊后端与游戏的朋友，习惯晚上写代码…">${esc(prof.summary || '')}</textarea>
+        </div>
+        <div>
+          <strong style="font-size:12.5px">📌 客观事实与偏好（点「元信息」可编辑分类/属性键/日期或归档）</strong>
+          <div class="mem-fact-compose" style="margin:8px 0">
+            <select id="memPubFactCat" style="max-width:95px">${MEM_CATS.slice(0, 8).map((c) => `<option value="${c}">${c}</option>`).join('')}</select>
+            <input type="text" id="memQuickGroupFactInput" placeholder="为 TA 添加公开事实条目…" style="flex:1;min-width:180px">
+            <button type="button" class="small primary" id="memQuickGroupFactBtn">➕ 添加</button>
+          </div>
+          <div class="mem-fact-list" style="max-height:240px">${pubFactRows}</div>
+        </div>
+        <div>
+          <strong style="font-size:12.5px">🤣 共同梗 / 笑点</strong>
+          <div class="mem-fact-compose" style="margin:8px 0">
+            <input type="text" id="memNewJokeInput" placeholder="输入一起玩过的梗或黑话…" style="flex:1;min-width:180px">
+            <button type="button" class="small" id="memAddJokeBtn">➕ 添加梗</button>
+          </div>
+          <div id="memJokesList" class="mem-fact-list" style="max-height:140px">${jokeRows}</div>
+        </div>
+      </div>
+
+      <div class="mem-sub-section mem-dm-section">
+        <div class="mem-card-head">
+          <strong>🔒 私聊专属记忆 <span class="mem-sec-badge">仅私聊可见 · 绝不泄露至群聊</span></strong>
+        </div>
+        <div class="mem-field-grid">
+          <div class="mem-field">
+            <label for="memEditDmNickname">私聊称呼</label>
+            <input type="text" id="memEditDmNickname" value="${esc(prof.dmNickname || '')}" placeholder="私下里的独特称呼（可选）">
+          </div>
+          <div class="mem-field">
+            <label for="memEditDmRelation">私聊关系定位</label>
+            <input type="text" id="memEditDmRelation" value="${esc(prof.dmRelation || '')}" placeholder="如：深夜树洞朋友 / 专属搭子">
+          </div>
+        </div>
+        <div class="mem-field">
+          <label for="memEditDmSummary">私聊专属摘要</label>
+          <textarea id="memEditDmSummary" rows="2" placeholder="仅在私聊对话中才会读取的个人背景或偏好…">${esc(prof.dmSummary || '')}</textarea>
+        </div>
+        <div class="mem-fact-compose">
+          <input type="text" id="memDmFactInput" placeholder="添加私聊专属事实条目 (visibility=dm)…" style="flex:1;min-width:200px">
+          <button type="button" class="small primary" id="memAddDmFactBtn">🔒 添加私聊事实</button>
+        </div>
+        <div class="mem-fact-list" style="max-height:180px">${dmFactRows}</div>
+      </div>
+
+      <div class="row" style="justify-content:flex-end;gap:10px">
+        <button type="button" class="primary" id="memSaveProfileBtn">💾 保存画像全部修改</button>
+      </div>`;
+  } else if (memUiState.innerTab === 'archive') {
+    const relRows = relations.length
+      ? relations.map((r) => `<div class="mem-joke-row"><div style="min-width:0"><b>${esc(r.relation)}</b> → ${esc(r.target_name || r.target_uid)} ${r.target_uid ? `<span class="meta">(${esc(r.target_uid)})</span>` : ''}${r.note ? `<div class="meta">${esc(r.note)}</div>` : ''}</div><button type="button" class="small danger" data-rel-del="${r.id}">删除</button></div>`).join('')
+      : '<div class="meta">暂无人物关系图谱记录，可在上方添加 TA 与其他群友的关系。</div>';
+    const archRows = archivedFacts.length
+      ? archivedFacts.map((f) => `<div class="mem-fact-item"><div class="mem-fact-main"><div style="flex:1;min-width:0"><div><span class="mem-cat-pill">${esc(f.category || '其他')}</span>${esc(f.content)}</div><div class="meta">已归档 · 更新于 ${formatMemTime(f.updated_at)}</div></div><div class="row" style="gap:4px"><button type="button" class="small" data-fact-restore="${f.id}">↺ 恢复</button><button type="button" class="small danger" data-mem-del-fact="${f.id}">彻底删除</button></div></div></div>`).join('')
+      : '<div class="meta">暂无已归档历史条目。</div>';
+
+    innerHtml = `
+      <div class="mem-sub-section">
+        <strong>🕸️ 人物关系图谱（${relations.length} 条）</strong>
+        <div class="mem-fact-compose">
+          <input type="text" id="memRelType" placeholder="关系（如：室友/师徒/队友）" style="max-width:150px">
+          <input type="text" id="memRelTargetName" placeholder="对方昵称" style="max-width:130px">
+          <input type="text" id="memRelTargetUid" placeholder="对方 QQ(可选)" style="max-width:130px">
+          <input type="text" id="memRelNote" placeholder="补充说明(可选)" style="flex:1;min-width:140px">
+          <button type="button" class="small primary" id="memRelAddBtn">➕ 添加关系</button>
+        </div>
+        <div class="mem-fact-list" style="max-height:200px">${relRows}</div>
+      </div>
+      <div class="mem-sub-section">
+        <strong>📦 记忆历史与归档（${archivedFacts.length} 条）</strong>
+        <div class="mem-fact-list" style="max-height:240px">${archRows}</div>
+      </div>`;
+  } else if (memUiState.innerTab === 'traces') {
+    const recallRows = recalls.length
+      ? recalls.map((rc) => `<div class="mem-event-row"><div style="flex:1;min-width:0"><div><b>命中 ${rc.hit_count} 条</b> · 触发词：${esc(rc.query || '（无关键词）')}</div><div class="meta">${formatMemTime(rc.created_at)} · ${esc(rc.scope)}</div><div class="meta" style="margin-top:4px;white-space:pre-wrap">${esc(rc.preview)}</div></div></div>`).join('')
+      : '<div class="mem-empty-hint">暂无召回轨迹，对话触发一次记忆注入后自动记录。</div>';
+    const auditRows = audits.length
+      ? audits.map((au) => `<div class="mem-event-row"><div style="flex:1;min-width:0"><div><span class="mem-cat-pill">${esc(au.action)}</span> <b>${esc(au.target_type)}</b> · ${esc(au.detail)}</div><div class="meta">${formatMemTime(au.created_at)} · ${esc(au.scope)}</div></div></div>`).join('')
+      : '<div class="mem-empty-hint">暂无变更审计日志。</div>';
+    const rawRows = events.length
+      ? events.map((ev) => `<div class="mem-event-row${ev.isSelf ? ' is-self' : ''}"><div style="flex:1;min-width:0"><div>${esc(ev.text)}</div><div class="meta">${formatMemTime(ev.createdAt)} · ${esc(ev.scope)}</div></div></div>`).join('')
+      : '<div class="mem-empty-hint">暂无近期 L0 原始消息记录。</div>';
+    const activeBox = memUiState.tracesSubTab === 'audit' ? auditRows : (memUiState.tracesSubTab === 'raw' ? rawRows : recallRows);
+    innerHtml = `
+      <div class="mem-sub-section">
+        <div class="mem-card-head">
+          <div class="mem-sub-tabs">
+            <button type="button" class="mem-sub-tab${memUiState.tracesSubTab === 'recall' ? ' is-active' : ''}" data-trace-sub="recall">召回轨迹 (${recalls.length})</button>
+            <button type="button" class="mem-sub-tab${memUiState.tracesSubTab === 'audit' ? ' is-active' : ''}" data-trace-sub="audit">变更审计 (${audits.length})</button>
+            <button type="button" class="mem-sub-tab${memUiState.tracesSubTab === 'raw' ? ' is-active' : ''}" data-trace-sub="raw">近期发言 (${events.length})</button>
+          </div>
+          <button type="button" class="small" id="memRefreshDetailBtn">↻ 刷新记录</button>
+        </div>
+        <div class="mem-event-timeline" style="max-height:380px">${activeBox}</div>
+      </div>`;
+  } else {
+    innerHtml = `
+      <div class="mem-sub-section">
+        <div class="mem-card-head">
+          <div>
+            <strong>🧪 群聊 / 私聊注入隔离对比预览</strong>
+            <div class="meta">左侧验证群聊发言时绝对屏蔽私聊记忆；右侧验证私聊时同时融合公开与私聊专属记忆。</div>
+          </div>
+          <div class="mem-sub-tabs">
+            <button type="button" class="mem-sub-tab${memUiState.previewMode === 'both' ? ' is-active' : ''}" data-prev-mode="both">双栏对比</button>
+            <button type="button" class="mem-sub-tab${memUiState.previewMode === 'group' ? ' is-active' : ''}" data-prev-mode="group">仅群聊</button>
+            <button type="button" class="mem-sub-tab${memUiState.previewMode === 'dm' ? ' is-active' : ''}" data-prev-mode="dm">仅私聊</button>
+          </div>
+        </div>
+        <div class="mem-fact-compose">
+          <input type="text" id="memPreviewQuery" placeholder="输入测试话题词（如：咖啡、游戏、加班…）" style="flex:1;min-width:220px">
+          <button type="button" class="small primary" id="memPreviewRunBtn">⚡ 运行召回预览</button>
+        </div>
+        <div id="memPreviewResultBox"><div class="mem-empty-hint">点击「运行召回预览」查看注入结果…</div></div>
+      </div>`;
+  }
+
+  pane.innerHTML = `
+    <div class="mem-detail-header">
+      <div class="mem-detail-ident">
+        ${renderMemAvatarHtml(prof.userId, titleName, true)}
+        <div style="min-width:0">
+          <div class="mem-detail-title-row">
+            <h3>${esc(titleName)}</h3>
+            ${prof.remark ? '<span class="mem-remark-badge">QQ 备注</span>' : ''}
+            ${prof.isFriend ? '<span class="mem-friend-badge">QQ 好友</span>' : ''}
+            <span class="mem-detail-uid">${showOrigNick ? `QQ 昵称: ${esc(origNick)} · ` : ''}${esc(uidDisplay)} · ${esc(scopeLabel)}</span>
+          </div>
+          <div class="meta">累计 ${prof.msgCount || 0} 消息 · 互动 ${prof.interactionCount || 0} 次 · 好感 ${prof.affinity || 0} · 最近活跃 ${formatMemTime(prof.lastSeenAt)}</div>
+        </div>
+      </div>
+      <div class="row" style="gap:6px">
+        <button type="button" class="small" id="memConsolidateBtn">⚡ 整理画像</button>
+        <button type="button" class="small danger" id="memDeleteProfileBtn">🗑 删除档案</button>
+      </div>
+    </div>
+    <div class="mem-sub-tabs" role="tablist">
+      <button type="button" class="mem-sub-tab${memUiState.innerTab === 'profile' ? ' is-active' : ''}" data-mem-inner="profile">记忆档案</button>
+      <button type="button" class="mem-sub-tab${memUiState.innerTab === 'archive' ? ' is-active' : ''}" data-mem-inner="archive">关系与归档 (${relations.length + archivedFacts.length})</button>
+      <button type="button" class="mem-sub-tab${memUiState.innerTab === 'traces' ? ' is-active' : ''}" data-mem-inner="traces">召回与审计 (${recalls.length + audits.length})</button>
+      <button type="button" class="mem-sub-tab${memUiState.innerTab === 'preview' ? ' is-active' : ''}" data-mem-inner="preview">注入预览</button>
+    </div>
+    ${innerHtml}`;
+
+  bindAvatarFallbacks(pane);
+  pane.querySelectorAll('[data-mem-inner]').forEach((btn) => {
+    btn.addEventListener('click', () => {
+      memUiState.innerTab = btn.dataset.memInner;
+      memUiState.animateNextDetail = true;
+      memUiState.animateSubOnly = true;
+      renderMemDetailPane(prof, false);
+    });
+  });
+  if (memUiState.animateNextDetail) {
+    const subOnly = Boolean(memUiState.animateSubOnly);
+    memUiState.animateNextDetail = false;
+    memUiState.animateSubOnly = false;
+    animateMemPane(pane, subOnly);
+  }
+
+  document.getElementById('memConsolidateBtn')?.addEventListener('click', async () => {
+    const r = await api('/api/memory-v2/member-consolidate', 'POST', { groupId: prof.groupId, userId: prof.userId });
+    if (r?.ok) {
+      showConsoleToast(`⚡ 单人画像整理完成：新增标签 ${r.tagsAdded || 0} 个`);
+      void refreshSqliteMemoryOverview();
+    } else {
+      showConsoleToast('⚠️ 请先保存一次该成员档案后再执行整理');
+    }
+  });
+
+  const delBtn = document.getElementById('memDeleteProfileBtn');
+  delBtn?.addEventListener('click', async () => {
+    if (delBtn.dataset.armed !== '1') {
+      delBtn.dataset.armed = '1';
+      delBtn.textContent = '⚠ 再次点击确认删除';
+      setTimeout(() => {
+        if (delBtn.isConnected) {
+          delBtn.dataset.armed = '';
+          delBtn.textContent = '🗑 删除档案';
+        }
+      }, 3000);
+      return;
+    }
+    const r = await api('/api/memory-v2/profile-delete', 'POST', { groupId: prof.groupId, userId: prof.userId });
+    if (r?.ok) {
+      showConsoleToast('🗑 已删除该群友画像档案');
+      memUiState.selectedKey = '';
+      memUiState.memberDetail = null;
+      void refreshSqliteMemoryOverview();
+    } else {
+      showConsoleToast('⚠️ 删除未生效或档案已不存在');
+    }
+  });
+
+  const reloadMember = () => {
+    void fetchSelectedMemberDetail(prof);
+    void refreshSqliteMemoryOverview();
+  };
+
+  if (memUiState.innerTab === 'profile') {
+    renderChipEditor('memAliasEditor', memUiState.draftAliases, '添加称呼后回车…');
+    renderChipEditor('memTagEditor', memUiState.draftTags, '输入兴趣标签后回车…');
+    bindFactRowActions(pane, reloadMember);
+
+    pane.querySelectorAll('[data-joke-rm]').forEach((btn) => {
+      btn.addEventListener('click', () => {
+        memUiState.draftJokes.splice(Number(btn.dataset.jokeRm), 1);
+        renderMemDetailPane(prof, false);
+      });
+    });
+    document.getElementById('memAddJokeBtn')?.addEventListener('click', () => {
+      const inp = document.getElementById('memNewJokeInput');
+      const v = inp?.value?.trim().slice(0, 60);
+      if (!v) return;
+      if (!memUiState.draftJokes.includes(v)) memUiState.draftJokes.push(v);
+      inp.value = '';
+      renderMemDetailPane(prof, false);
+    });
+    document.getElementById('memSaveProfileBtn')?.addEventListener('click', async () => {
+      const r = await api('/api/memory-v2/profile', 'POST', {
+        groupId: prof.groupId,
+        userId: prof.userId,
+        nickname: document.getElementById('memEditNickname')?.value?.trim() || prof.nickname,
+        relation: document.getElementById('memEditRelation')?.value?.trim() || '',
+        summary: document.getElementById('memEditSummary')?.value?.trim() || '',
+        aliases: memUiState.draftAliases,
+        tags: memUiState.draftTags,
+        jokes: memUiState.draftJokes,
+        dmNickname: document.getElementById('memEditDmNickname')?.value?.trim() || '',
+        dmRelation: document.getElementById('memEditDmRelation')?.value?.trim() || '',
+        dmSummary: document.getElementById('memEditDmSummary')?.value?.trim() || '',
+      });
+      if (r?.ok) {
+        showConsoleToast('✅ 已保存公开与私聊立体画像档案');
+        reloadMember();
+      } else {
+        showConsoleToast('⚠️ 保存失败');
+      }
+    });
+    document.getElementById('memQuickGroupFactBtn')?.addEventListener('click', async () => {
+      const inp = document.getElementById('memQuickGroupFactInput');
+      const content = inp?.value?.trim() || '';
+      const category = document.getElementById('memPubFactCat')?.value || '其他';
+      if (!content) return;
+      const r = await api('/api/memory-v2/fact', 'POST', {
+        scope: scopeKey,
+        category,
+        ownerUid: prof.userId,
+        visibility: 'public',
+        content,
+        importance: 4,
+      });
+      if (r?.ok) {
+        inp.value = '';
+        showConsoleToast(r.conflictCreated ? '⚠ 已写入公开事实（检测到潜在冲突，请到冲突裁决查看）' : '✅ 已写入公开事实');
+        reloadMember();
+      } else {
+        showConsoleToast('⚠️ 未写入：' + (r?.reason || '未通过质量门控（4~500 字）'));
+      }
+    });
+    document.getElementById('memAddDmFactBtn')?.addEventListener('click', async () => {
+      const inp = document.getElementById('memDmFactInput');
+      const content = inp?.value?.trim() || '';
+      if (!content) return;
+      const r = await api('/api/memory-v2/fact', 'POST', {
+        scope: `private:${prof.userId}`,
+        category: '隐私',
+        ownerUid: prof.userId,
+        visibility: 'dm',
+        content,
+        importance: 4,
+      });
+      if (r?.ok) {
+        inp.value = '';
+        showConsoleToast('🔒 已写入私聊专属事实（群聊严格不可见）');
+        reloadMember();
+      } else {
+        showConsoleToast('⚠️ 未写入：' + (r?.reason || '未通过质量门控（4~500 字）'));
+      }
+    });
+  } else if (memUiState.innerTab === 'archive') {
+    bindFactRowActions(pane, reloadMember);
+    document.getElementById('memRelAddBtn')?.addEventListener('click', async () => {
+      const relation = document.getElementById('memRelType')?.value?.trim() || '';
+      const targetName = document.getElementById('memRelTargetName')?.value?.trim() || '';
+      const targetUid = document.getElementById('memRelTargetUid')?.value?.trim() || '';
+      const note = document.getElementById('memRelNote')?.value?.trim() || '';
+      if (!relation || (!targetName && !targetUid)) {
+        showConsoleToast('⚠️ 请填写关系类型和对方昵称/QQ号');
+        return;
+      }
+      const r = await api('/api/memory-v2/relation', 'POST', { scope: scopeKey, ownerUid: prof.userId, targetUid, targetName, relation, note });
+      if (r?.ok) {
+        showConsoleToast('✅ 已添加人物关系边');
+        void fetchSelectedMemberDetail(prof);
+      }
+    });
+    pane.querySelectorAll('[data-rel-del]').forEach((btn) => {
+      btn.addEventListener('click', async () => {
+        await api('/api/memory-v2/relation-delete', 'POST', { id: Number(btn.dataset.relDel) });
+        showConsoleToast('🗑 已移除关系');
+        void fetchSelectedMemberDetail(prof);
+      });
+    });
+  } else if (memUiState.innerTab === 'traces') {
+    pane.querySelectorAll('[data-trace-sub]').forEach((btn) => {
+      btn.addEventListener('click', () => {
+        memUiState.tracesSubTab = btn.dataset.traceSub;
+        renderMemDetailPane(prof, false);
+      });
+    });
+    document.getElementById('memRefreshDetailBtn')?.addEventListener('click', () => void fetchSelectedMemberDetail(prof));
+  } else {
+    pane.querySelectorAll('[data-prev-mode]').forEach((btn) => {
+      btn.addEventListener('click', () => {
+        memUiState.previewMode = btn.dataset.prevMode;
+        renderMemDetailPane(prof, false);
+      });
+    });
+    document.getElementById('memPreviewRunBtn')?.addEventListener('click', () => void runSelectedMemberPreview(prof));
+    void runSelectedMemberPreview(prof);
+  }
+
+  if (fetchDetail && !detMatches) {
+    void fetchSelectedMemberDetail(prof);
+  }
+}
+
+function renderMemMemberList() {
+  const profList = document.getElementById('memV2ProfileList');
+  if (!profList) return;
+  const visible = getFilteredMemProfiles();
+  if (!visible.length) {
+    profList.innerHTML = '<div class="mem-empty-hint">当前筛选条件下暂无匹配的群友画像。</div>';
+    renderMemDetailPane(null, false);
+    return;
+  }
+  if (!visible.some((p) => profileKey(p) === memUiState.selectedKey)) {
+    memUiState.selectedKey = profileKey(visible[0]);
+    memUiState.memberDetail = null;
+  }
+  profList.innerHTML = visible.map((p) => {
+    const key = profileKey(p);
+    const active = key === memUiState.selectedKey;
+    const titleName = memDisplayTitle(p);
+    const origNick = p.qqNickname || p.nickname || '';
+    const uidText = String(p.userId || '').startsWith('name:') ? '仅昵称' : p.userId;
+    const tagStr = p.tags?.length ? p.tags.slice(0, 3).map((t) => `#${t}`).join(' ') : '';
+    const snippet = p.summary || tagStr || (p.isFriend && !p.msgCount ? 'QQ 好友（可点击补充公开/私聊印象）' : '暂无摘要与标签，点击右侧可编辑');
+    const subParts = [
+      p.remark && origNick && p.remark !== origNick ? `昵称:${origNick}` : '',
+      uidText,
+      memScopeLabel(p),
+      p.factCount ? `${p.factCount} 事实` : '',
+      `好感 ${p.affinity || 0}`,
+    ].filter(Boolean);
+    return `<button type="button" class="mem-member-item${active ? ' is-selected' : ''}" data-mem-select="${esc(key)}">
+      ${renderMemAvatarHtml(p.userId, titleName, false)}
+      <div class="mem-member-body">
+        <div class="mem-member-top">
+          <div class="mem-member-name-row">
+            <span class="mem-member-name">${esc(titleName)}</span>
+            ${p.remark ? '<span class="mem-remark-badge">备注</span>' : ''}
+            ${p.isFriend && !p.remark ? '<span class="mem-friend-badge">好友</span>' : ''}
+            ${p.hasDm ? '<span class="mem-remark-badge">私聊</span>' : ''}
+          </div>
+          <span class="mem-member-msgcnt">${p.msgCount || 0} 条</span>
+        </div>
+        <div class="mem-member-sub">${esc(subParts.join(' · '))}</div>
+        <div class="mem-member-snippet">${esc(snippet)}</div>
+      </div>
+    </button>`;
+  }).join('');
+  bindAvatarFallbacks(profList);
+  profList.querySelectorAll('[data-mem-select]').forEach((btn) => {
+    btn.addEventListener('click', () => {
+      const nextKey = btn.dataset.memSelect;
+      memUiState.selectedKey = nextKey;
+      memUiState.memberDetail = null;
+      memUiState.animateNextDetail = true;
+      memUiState.animateSubOnly = false;
+      profList.querySelectorAll('[data-mem-select]').forEach((itemBtn) => {
+        itemBtn.classList.toggle('is-selected', itemBtn.dataset.memSelect === nextKey);
+      });
+      const allProfs = Array.isArray(memUiState.overview?.profiles) ? memUiState.overview.profiles : [];
+      const targetProf = allProfs.find((item) => profileKey(item) === nextKey);
+      if (targetProf) {
+        void fetchSelectedMemberDetail(targetProf);
+      } else {
+        renderMemDetailPane(null, false);
+      }
+    });
+  });
+  renderMemDetailPane(null, true);
+}
+
+async function loadMemGroupTab() {
+  const scopeListEl = document.getElementById('memGroupScopeList');
+  if (!scopeListEl) return;
+  const r = memUiState.overview;
+  const groupNames = r?.groupNames || {};
+  const scopeSet = new Set(['global']);
+  for (const g of (Array.isArray(r?.groups) ? r.groups : [])) {
+    const clean = String(g || '').replace(/\D/g, '');
+    if (clean) scopeSet.add(`group:${clean}`);
+  }
+  for (const p of (Array.isArray(r?.profiles) ? r.profiles : [])) {
+    if (p?.groupId && p.groupId !== 'private') scopeSet.add(`group:${p.groupId}`);
+  }
+  for (const f of (Array.isArray(r?.facts) ? r.facts : [])) {
+    if (f?.scope && !String(f.scope).startsWith('private:')) scopeSet.add(String(f.scope));
+  }
+  const scopes = [...scopeSet];
+  if (!scopes.includes(memUiState.selectedGroupScope)) memUiState.selectedGroupScope = 'global';
+  scopeListEl.innerHTML = scopes.map((sc) => {
+    const gid = sc.startsWith('group:') ? sc.slice(6) : '';
+    const title = sc === 'global' ? '全局共享记忆' : (groupNames[gid] || `群 ${gid}`);
+    const active = sc === memUiState.selectedGroupScope;
+    return `<button type="button" class="mem-member-item${active ? ' is-selected' : ''}" data-gscope-select="${esc(sc)}">
+      <div class="mem-avatar-wrap"><span>${sc === 'global' ? '🌐' : '群'}</span></div>
+      <div class="mem-member-body">
+        <div class="mem-member-name">${esc(title)}</div>
+        <div class="mem-member-sub">${esc(sc)}</div>
+      </div>
+    </button>`;
+  }).join('');
+  scopeListEl.querySelectorAll('[data-gscope-select]').forEach((btn) => {
+    btn.addEventListener('click', () => {
+      const nextScope = btn.dataset.gscopeSelect;
+      memUiState.selectedGroupScope = nextScope;
+      memUiState.animateNextGroup = true;
+      scopeListEl.querySelectorAll('[data-gscope-select]').forEach((b) => {
+        b.classList.toggle('is-selected', b.dataset.gscopeSelect === nextScope);
+      });
+      const scopeInp = document.getElementById('memV2FactScope');
+      if (scopeInp) scopeInp.value = nextScope;
+      void fetchMemGroupDetail(nextScope);
+    });
+  });
+  await fetchMemGroupDetail(memUiState.selectedGroupScope);
+}
+
+async function fetchMemGroupDetail(targetScope) {
+  const seq = ++memUiState.groupReqSeq;
+  const r = memUiState.overview;
+  const groupNames = r?.groupNames || {};
+  const scopeInp = document.getElementById('memV2FactScope');
+  if (scopeInp) scopeInp.value = targetScope;
+  const gid = targetScope.startsWith('group:') ? targetScope.slice(6) : '';
+  const titleLabel = document.getElementById('memGroupTitleLabel');
+  if (titleLabel) {
+    titleLabel.textContent = targetScope === 'global'
+      ? '🌐 全局共享记忆 (global)'
+      : `👥 ${groupNames[gid] ? `${groupNames[gid]} (${gid})` : `群 ${gid}`}`;
+  }
+  try {
+    const det = await api('/api/memory-v2/group-detail?scope=' + encodeURIComponent(targetScope));
+    if (seq !== memUiState.groupReqSeq) return;
+    if (det?.ok) {
+      memUiState.groupDetail = det;
+      const sumEl = document.getElementById('memGroupSummaryInput');
+      if (sumEl) sumEl.value = det.summary || '';
+      renderMemFactsList();
+    }
+  } catch {}
+  if (seq === memUiState.groupReqSeq && memUiState.animateNextGroup) {
+    memUiState.animateNextGroup = false;
+    animateMemPane(document.getElementById('memGroupDetailPane'), false);
+  }
+}
+
+function renderMemFactsList() {
+  const factList = document.getElementById('memV2FactList');
+  const archList = document.getElementById('memGroupArchivedList');
+  const archCnt = document.getElementById('memGroupArchCnt');
+  if (!factList) return;
+  const det = memUiState.groupDetail;
+  let facts = Array.isArray(det?.facts) && !memUiState.factsQuery
+    ? det.facts
+    : (Array.isArray(memUiState.overview?.facts) ? memUiState.overview.facts : []).filter((f) => !memUiState.selectedGroupScope || f.scope === memUiState.selectedGroupScope || memUiState.factsQuery);
+  if (memUiState.factsCat) {
+    facts = facts.filter((f) => (f.category || '其他') === memUiState.factsCat);
+  }
+  factList.innerHTML = facts.length
+    ? facts.map((f) => renderFactRowHtml(f)).join('')
+    : '<div class="mem-empty-hint">该作用域暂无匹配事实条目，可在上方写入或取消筛选查看。</div>';
+  bindFactRowActions(factList, () => {
+    void loadMemGroupTab();
+    void refreshSqliteMemoryOverview();
+  });
+
+  if (archList) {
+    const arch = Array.isArray(det?.archivedFacts) ? det.archivedFacts : [];
+    if (archCnt) archCnt.textContent = `${arch.length} 条`;
+    archList.innerHTML = arch.length
+      ? arch.map((f) => `<div class="mem-fact-item"><div class="mem-fact-main"><div style="flex:1;min-width:0"><span class="mem-cat-pill">${esc(f.category || '其他')}</span>${esc(f.content)}<div class="meta">归档于 ${formatMemTime(f.updated_at)}</div></div><div class="row" style="gap:4px"><button type="button" class="small" data-fact-restore="${f.id}">↺ 恢复</button><button type="button" class="small danger" data-mem-del-fact="${f.id}">彻底删除</button></div></div></div>`).join('')
+      : '<div class="meta">该作用域暂无历史归档记录。</div>';
+    bindFactRowActions(archList, () => {
+      void loadMemGroupTab();
+      void refreshSqliteMemoryOverview();
+    });
+  }
+}
+
+async function loadMemConflictsTab() {
+  const listEl = document.getElementById('memConflictsList');
+  if (!listEl) return;
+  listEl.innerHTML = '<div class="mem-empty-hint">加载冲突队列中…</div>';
+  try {
+    const r = await api('/api/memory-v2/conflicts?status=pending');
+    const items = Array.isArray(r?.conflicts) ? r.conflicts : [];
+    memUiState.conflicts = items;
+    if (!items.length) {
+      listEl.innerHTML = '<div class="mem-empty-hint">✅ 当前暂无待裁决的记忆冲突。</div>';
+      return;
+    }
+    listEl.innerHTML = items.map((c) => {
+      const L = c.leftFact;
+      const R = c.rightFact;
+      return `<div class="mem-conflict-card">
+        <div class="mem-card-head">
+          <div><b>[${esc(c.scope)}]</b> ${esc(c.reason)} ${c.factKey ? `<span class="mem-cat-pill">键:${esc(c.factKey)}</span>` : ''}</div>
+          <span class="meta">发现于 ${formatMemTime(c.createdAt)}</span>
+        </div>
+        <div class="mem-conflict-grid">
+          <div class="mem-conflict-side">
+            <div class="meta">左侧条目 #${L?.id || '?'} · ★${L?.importance || 3} · 印证×${L?.hits || 1}</div>
+            <div style="margin-top:4px">${esc(L?.content || '（已删除）')}</div>
+          </div>
+          <div class="mem-conflict-side">
+            <div class="meta">右侧条目 #${R?.id || '?'} · ★${R?.importance || 3} · 印证×${R?.hits || 1}</div>
+            <div style="margin-top:4px">${esc(R?.content || '（已删除）')}</div>
+          </div>
+        </div>
+        <div class="row" style="justify-content:flex-end;gap:8px;flex-wrap:wrap">
+          <button type="button" class="small" data-conf-id="${c.id}" data-conf-res="keep_left">保留左侧</button>
+          <button type="button" class="small" data-conf-id="${c.id}" data-conf-res="keep_right">保留右侧</button>
+          <button type="button" class="small primary" data-conf-id="${c.id}" data-conf-res="keep_both">两者并存</button>
+          <button type="button" class="small danger" data-conf-id="${c.id}" data-conf-res="archive_both">全部归档</button>
+        </div>
+      </div>`;
+    }).join('');
+    listEl.querySelectorAll('[data-conf-id]').forEach((btn) => {
+      btn.addEventListener('click', async () => {
+        const res = await api('/api/memory-v2/conflict-resolve', 'POST', {
+          id: Number(btn.dataset.confId),
+          resolution: btn.dataset.confRes,
+        });
+        if (res?.ok) {
+          showConsoleToast('✅ 已完成冲突裁决');
+          void loadMemConflictsTab();
+          void refreshSqliteMemoryOverview();
+        }
+      });
+    });
+  } catch {
+    listEl.innerHTML = '<div class="mem-empty-hint">加载冲突队列失败。</div>';
+  }
+}
+
+async function loadRawEventsTimeline() {
+  const listEl = document.getElementById('memRawEventsList');
+  if (!listEl) return;
+  listEl.innerHTML = '<div class="mem-empty-hint">加载 L0 原始消息流中…</div>';
+  try {
+    const qs = new URLSearchParams({ limit: '50' });
+    if (memUiState.eventsGroup) qs.set('groupId', memUiState.eventsGroup);
+    const r = await api('/api/memory-v2/events?' + qs.toString());
+    const rows = Array.isArray(r?.events) ? r.events : [];
+    listEl.innerHTML = rows.length
+      ? rows.map((ev) => `<div class="mem-event-row${ev.isSelf ? ' is-self' : ''}"><div style="flex:1;min-width:0"><div><b>${esc(ev.nickname || ev.userId || '未知')}</b> <span class="meta">(${esc(ev.scope)})</span>：${esc(ev.text)}</div><div class="meta">${formatMemTime(ev.createdAt)}</div></div></div>`).join('')
+      : '<div class="mem-empty-hint">当前筛选条件下暂无 L0 原始消息记录。</div>';
+  } catch {
+    listEl.innerHTML = '<div class="mem-empty-hint">加载 L0 消息流失败。</div>';
+  }
+}
+
+function syncMemGroupDropdowns(r) {
+  const groupNames = r?.groupNames || {};
+  const groupSet = new Set();
+  for (const g of (Array.isArray(r?.groups) ? r.groups : [])) {
+    const clean = String(g || '').replace(/\D/g, '');
+    if (clean) groupSet.add(clean);
+  }
+  for (const p of (Array.isArray(r?.profiles) ? r.profiles : [])) {
+    if (p?.groupId) groupSet.add(String(p.groupId));
+  }
+  const groups = [...groupSet];
+  const labelForGroup = (g) => {
+    if (g === 'private') return '私聊好友';
+    return groupNames[g] ? `${groupNames[g]} (${g})` : `群 ${g}`;
+  };
+
+  const gSel = document.getElementById('memGroupFilter');
+  if (gSel) {
+    const cur = memUiState.groupId;
+    gSel.innerHTML = `<option value="">全部范围 (${groups.length})</option>` + groups.map((g) => `<option value="${esc(g)}">${esc(labelForGroup(g))}</option>`).join('');
+    gSel.value = groups.includes(cur) ? cur : '';
+    memUiState.groupId = gSel.value;
+  }
+
+  const eSel = document.getElementById('memEventsGroupFilter');
+  if (eSel) {
+    const curE = memUiState.eventsGroup;
+    eSel.innerHTML = `<option value="">全部范围</option>` + groups.map((g) => `<option value="${esc(g)}">${esc(labelForGroup(g))}</option>`).join('');
+    eSel.value = groups.includes(curE) ? curE : '';
+    memUiState.eventsGroup = eSel.value;
+  }
+}
+
+async function refreshSqliteMemoryOverview() {
+  const profList = document.getElementById('memV2ProfileList');
+  const factList = document.getElementById('memV2FactList');
+  if (!profList && !factList) return;
+  try {
+    const qs = new URLSearchParams();
+    if (memUiState.factsQuery) qs.set('q', memUiState.factsQuery);
+    const url = '/api/memory-v2/overview' + (qs.toString() ? `?${qs.toString()}` : '');
+    const r = await api(url);
+    if (!r || !r.ok) return;
+    memUiState.overview = r;
+    const c = r.counts || {};
+    const totalVisibleProfiles = Array.isArray(r.profiles) ? r.profiles.length : (c.l2 || 0);
+    const setBold = (id, label, val) => {
+      const el = document.getElementById(id);
+      if (el) el.innerHTML = `${label} <b>${val}</b>`;
+    };
+    setBold('memV2CountL0', '事件', c.l0 || 0);
+    setBold('memV2CountL1', '事实', c.l1 || 0);
+    setBold('memV2CountL2', '画像', c.l2 || 0);
+    setBold('memV2CountDm', '私聊', c.dmProfiles || 0);
+    setBold('memV2CountArch', '归档', c.archived || 0);
+
+    const navCnt = document.getElementById('navMemoryCount');
+    if (navCnt) navCnt.textContent = String(totalVisibleProfiles);
+    const uCnt = document.getElementById('memTabUsersCnt');
+    const fCnt = document.getElementById('memTabFactsCnt');
+    const cCnt = document.getElementById('memTabConflictsCnt');
+    const eCnt = document.getElementById('memTabEventsCnt');
+    if (uCnt) uCnt.textContent = String(totalVisibleProfiles);
+    if (fCnt) fCnt.textContent = String(c.l1 || 0);
+    if (cCnt) {
+      cCnt.textContent = String(c.conflicts || 0);
+      cCnt.classList.toggle('is-warn', (c.conflicts || 0) > 0);
+    }
+    if (eCnt) eCnt.textContent = String(c.l0 || 0);
+
+    const sleepEl = document.getElementById('memV2SleepInfo');
+    if (sleepEl) {
+      sleepEl.textContent = r.lastSleep
+        ? `上次 Sleep 整理：${new Date(r.lastSleep.ran_at).toLocaleString('zh-CN', { hour12: false })}（合并 ${r.lastSleep.merged_facts} · 清理 ${r.lastSleep.pruned_facts} · 画像 ${r.lastSleep.updated_profiles}）`
+        : '尚未运行过夜间整理（默认凌晨 03:30 自动整理）';
+    }
+    syncMemGroupDropdowns(r);
+    renderMemMemberList();
+    if (memUiState.topTab === 'groups') void loadMemGroupTab();
+    if (memUiState.topTab === 'conflicts') void loadMemConflictsTab();
+    if (memUiState.topTab === 'events') void loadRawEventsTimeline();
+  } catch {}
+}
+
+document.querySelectorAll('[data-mem-top]').forEach((btn) => {
+  btn.addEventListener('click', () => setMemTopTab(btn.dataset.memTop));
+});
+document.getElementById('memSearchInput')?.addEventListener('input', (ev) => {
+  memUiState.search = ev.target.value || '';
+  renderMemMemberList();
+});
+document.querySelectorAll('[data-mem-filter]').forEach((btn) => {
+  btn.addEventListener('click', () => {
+    memUiState.filter = btn.dataset.memFilter;
+    document.querySelectorAll('[data-mem-filter]').forEach((b) => b.classList.toggle('is-active', b === btn));
+    renderMemMemberList();
+  });
+});
+document.getElementById('memGroupFilter')?.addEventListener('change', (ev) => {
+  memUiState.groupId = ev.target.value || '';
+  renderMemMemberList();
+});
+document.getElementById('memSortOrder')?.addEventListener('change', (ev) => {
+  memUiState.sort = ev.target.value || 'affinity';
+  renderMemMemberList();
+});
+document.getElementById('memFactCatFilter')?.addEventListener('change', (ev) => {
+  memUiState.factsCat = ev.target.value || '';
+  renderMemFactsList();
+});
+document.getElementById('memFactSearchBtn')?.addEventListener('click', () => {
+  memUiState.factsQuery = document.getElementById('memFactQueryInput')?.value?.trim() || '';
+  void refreshSqliteMemoryOverview();
+});
+document.getElementById('memFactQueryInput')?.addEventListener('keydown', (ev) => {
+  if (ev.key === 'Enter') {
+    ev.preventDefault();
+    memUiState.factsQuery = ev.target.value?.trim() || '';
+    void refreshSqliteMemoryOverview();
+  }
+});
+document.getElementById('memGroupsRefreshBtn')?.addEventListener('click', () => void loadMemGroupTab());
+document.getElementById('memSaveGroupSumBtn')?.addEventListener('click', async () => {
+  const summary = document.getElementById('memGroupSummaryInput')?.value?.trim() || '';
+  const r = await api('/api/memory-v2/group-summary', 'POST', { scope: memUiState.selectedGroupScope, summary });
+  if (r?.ok) {
+    showConsoleToast('✅ 已保存群画像摘要');
+    void loadMemGroupTab();
+  }
+});
+document.getElementById('memConflictsReloadBtn')?.addEventListener('click', () => void loadMemConflictsTab());
+document.getElementById('memEventsGroupFilter')?.addEventListener('change', (ev) => {
+  memUiState.eventsGroup = ev.target.value || '';
+  void loadRawEventsTimeline();
+});
+document.getElementById('memEventsRefreshBtn')?.addEventListener('click', () => void loadRawEventsTimeline());
+document.getElementById('memV2RefreshBtn')?.addEventListener('click', () => void refreshSqliteMemoryOverview());
+document.getElementById('memV2AddFactBtn')?.addEventListener('click', async () => {
+  const scope = document.getElementById('memV2FactScope')?.value?.trim() || 'global';
+  const category = document.getElementById('memV2FactCat')?.value || '其他';
+  const importance = Number(document.getElementById('memV2FactImportance')?.value) || 4;
+  const factKey = document.getElementById('memV2FactKey')?.value?.trim() || '';
+  const content = document.getElementById('memV2FactContent')?.value?.trim() || '';
+  if (!content) return;
+  const r = await api('/api/memory-v2/fact', 'POST', { scope, category, factKey, content, importance });
+  if (r && r.ok) {
+    document.getElementById('memV2FactContent').value = '';
+    const keyEl = document.getElementById('memV2FactKey');
+    if (keyEl) keyEl.value = '';
+    showConsoleToast(r.conflictCreated ? '⚠ 已写入事实（检测到疑似冲突，已加入冲突裁决队列）' : (r.merged ? '✅ 已与相似事实自动合并去重' : '✅ 已写入客观事实库'));
+    void refreshSqliteMemoryOverview();
+    if (memUiState.topTab === 'groups') void loadMemGroupTab();
+  } else {
+    showConsoleToast('⚠️ 未写入：' + (r?.reason || '未通过质量门控（请写 4~500 字有效内容）'));
+  }
+});
+document.getElementById('memV2FlushBtn')?.addEventListener('click', async () => {
+  const btn = document.getElementById('memV2FlushBtn');
+  if (btn) btn.disabled = true;
+  try {
+    const r = await api('/api/memory-v2/flush', 'POST', {});
+    if (r?.ok) {
+      showConsoleToast(`⚡ 消化积压完成：更新画像 ${r.sleep?.updatedProfiles || 0} 位，新发现冲突 ${r.newConflicts || 0} 条`);
+      void refreshSqliteMemoryOverview();
+    }
+  } finally {
+    if (btn) btn.disabled = false;
+  }
+});
+document.getElementById('memV2SleepNowBtn')?.addEventListener('click', async () => {
+  const btn = document.getElementById('memV2SleepNowBtn');
+  if (btn) btn.disabled = true;
+  try {
+    const r = await api('/api/memory-v2/sleep', 'POST', {});
+    if (r && r.ok) {
+      const res = r.result || {};
+      showConsoleToast(`🌙 Sleep 整理完成：合并 ${res.mergedFacts || 0} 条，更新画像 ${res.updatedProfiles || 0} 位`);
+      void refreshSqliteMemoryOverview();
+    }
+  } finally {
+    if (btn) btn.disabled = false;
+  }
+});
+
 document.getElementById('v2WakeMonitorRefresh')?.addEventListener('click', () => void renderV2WakeMonitor());
 document.getElementById('v2LockAgentWakeOverride')?.addEventListener('change', async function () {
   const locked = this.checked;
@@ -13248,7 +15822,7 @@ document.getElementById('biliPreviewBtn')?.addEventListener('click', async funct
     this.disabled = false;
   }
 });
-refresh(); refreshRoles(); refreshSharedMemory({ fillForm: true }); refreshBiliAdmin({ fillForm: true }); refreshWhitelist(); refreshSessions(); refreshPending(); refreshPresets(); loadSocialForm(); loadV2Config(); refreshV2Activity(); loadV2ToolLog(); loadV2SessionOptions(); refreshSocialStatus(); refreshSlang(); loadSlangConfig(); loadSecurity(); refreshSimPrompt(); refreshDshModel(); refreshUsage(); refreshUsageChart(); refreshUsageRecent();
+refresh(); refreshRoles(); refreshSharedMemory({ fillForm: true }); refreshSqliteMemoryOverview(); refreshBiliAdmin({ fillForm: true }); refreshWhitelist(); refreshSessions(); refreshPending(); refreshPresets(); loadSocialForm(); loadV2Config(); refreshV2Activity(); loadV2ToolLog(); loadV2SessionOptions(); refreshSocialStatus(); refreshSlang(); loadSlangConfig(); loadSecurity(); refreshSimPrompt(); refreshDshModel(); refreshUsage(); refreshUsageChart(); refreshUsageRecent();
 setInterval(runPeriodicConsolePoll, 4000);
 // 用量看板只在本页可见且面板处于前台时轮询，防止隐藏 iframe 耗尽 Electron 连接池
 setInterval(() => { if (document.hidden || currentConsolePage !== 'usage') return; refreshUsage(); refreshUsageChart(); refreshUsageRecent(); }, 4000);
@@ -13428,6 +16002,36 @@ window.addEventListener('beforeunload', teardownLiveStream);
         press: { tx: 2.0, ty: 1.0, sx: 0.962, sy: 0.930 },
         downVel: { vx: -22, vy: 26, vsx: -0.95, vsy: -1.35 },
         upVel: { vx: 78, vy: -28, vsx: 1.65, vsy: 2.05 }
+      };
+    }
+    if (el.classList && el.classList.contains('aq-select-option')) {
+      return {
+        k: 520, c: 14.8,
+        hover: { tx: 2.0, ty: -0.6, sx: 1.022, sy: 1.036, magX: 1.4, magY: 1.2 },
+        hoverKick: { vy: -18, vsx: 0.24, vsy: 0.38 },
+        press: { tx: 1.0, ty: 1.4, sx: 1.032, sy: 0.925 },
+        downVel: { vx: 0, vy: 46, vsx: 0.72, vsy: -1.95 },
+        upVel: { vx: 24, vy: -96, vsx: -0.82, vsy: 2.75 }
+      };
+    }
+    if (el.classList && el.classList.contains('aq-select-trigger')) {
+      return {
+        k: 510, c: 15.6,
+        hover: { tx: 0, ty: -1.2, sx: 1.018, sy: 1.024, magX: 1.5, magY: 1.2 },
+        hoverKick: { vy: -20, vsx: 0.22, vsy: 0.30 },
+        press: { tx: 0, ty: 1.6, sx: 1.030, sy: 0.928 },
+        downVel: { vx: 0, vy: 52, vsx: 0.85, vsy: -1.85 },
+        upVel: { vx: 0, vy: -102, vsx: -0.95, vsy: 2.55 }
+      };
+    }
+    if (el.classList && el.classList.contains('mem-member-item')) {
+      return {
+        k: 490, c: 15.2,
+        hover: { tx: 0, ty: -2.0, sx: 1.018, sy: 1.028, magX: 1.6, magY: 1.6 },
+        hoverKick: { vy: -26, vsx: 0.22, vsy: 0.34 },
+        press: { tx: 0, ty: 1.8, sx: 1.022, sy: 0.938 },
+        downVel: { vx: 0, vy: 58, vsx: 0.55, vsy: -1.85 },
+        upVel: { vx: 0, vy: -115, vsx: -0.65, vsy: 2.65 }
       };
     }
     if (el.matches && el.matches(SPRING_CARD_BTN_SEL)) {
@@ -13676,11 +16280,27 @@ window.addEventListener('beforeunload', teardownLiveStream);
   });
 
   var ptrClient = { x: window.innerWidth * 0.4, y: window.innerHeight * 0.3, active: 0 };
+  var ptrTarget = null;
+  var lastLitMetric = null;
+  var lastLitCard = null;
   var moveRaf = 0;
+  function clearLitHighlights() {
+    if (lastLitMetric) {
+      lastLitMetric.style.setProperty('--lit-o', '0');
+      lastLitMetric = null;
+    }
+    if (lastLitCard) {
+      lastLitCard.style.setProperty('--lit-o', '0');
+      lastLitCard = null;
+    }
+  }
+  document.addEventListener('pointerleave', clearLitHighlights);
+  window.addEventListener('blur', clearLitHighlights);
   document.addEventListener('pointermove', function (ev) {
     ptrClient.x = ev.clientX;
     ptrClient.y = ev.clientY;
     ptrClient.active = 1;
+    ptrTarget = ev.target;
     if (!reducedMotion && hoveredSpringEl && hoveredSpringEl.isConnected) {
       var hst = springStates.get(hoveredSpringEl);
       if (hst && hst.hovered && (hst.prof.hover.magX || hst.prof.hover.magY)) {
@@ -13698,27 +16318,32 @@ window.addEventListener('beforeunload', teardownLiveStream);
     if (reducedMotion || moveRaf) return;
     moveRaf = requestAnimationFrame(function () {
       moveRaf = 0;
-      // 邻板互照系统：更新视口内指标卡与当前悬停卡片的光源朝向与衰减强度
-      var targets = document.querySelectorAll('#overviewSummary .metric');
-      for (var i = 0; i < targets.length; i++) {
-        var g = targets[i];
-        if (g.offsetParent === null) continue;
-        var r = g.getBoundingClientRect();
-        var cx = r.left + r.width * 0.5, cy = r.top + r.height * 0.5;
-        var dist = Math.hypot(cx - ptrClient.x, cy - ptrClient.y);
-        var atten = Math.max(0.12, Math.min(0.68, (1 - dist / 520) * 0.68));
-        g.style.setProperty('--lx', Math.round(ptrClient.x - r.left) + 'px');
-        g.style.setProperty('--ly', Math.round(ptrClient.y - r.top) + 'px');
-        g.style.setProperty('--lit-o', atten.toFixed(3));
+      var curMetric = ptrTarget && ptrTarget.closest ? ptrTarget.closest('.overview-summary .metric') : null;
+      if (lastLitMetric && lastLitMetric !== curMetric) {
+        lastLitMetric.style.setProperty('--lit-o', '0');
       }
-      if (ev.target && ev.target.closest) {
-        var card = ev.target.closest('.card, .modal');
-        if (card) {
-          var cr = card.getBoundingClientRect();
-          card.style.setProperty('--lx', Math.round(ptrClient.x - cr.left) + 'px');
-          card.style.setProperty('--ly', Math.round(ptrClient.y - cr.top) + 'px');
-          card.style.setProperty('--lit-o', '0.38');
-        }
+      if (curMetric) {
+        var mr = curMetric.getBoundingClientRect();
+        curMetric.style.setProperty('--lx', Math.round(ptrClient.x - mr.left) + 'px');
+        curMetric.style.setProperty('--ly', Math.round(ptrClient.y - mr.top) + 'px');
+        curMetric.style.setProperty('--lit-o', '0.36');
+        lastLitMetric = curMetric;
+      } else {
+        lastLitMetric = null;
+      }
+
+      var curCard = !curMetric && ptrTarget && ptrTarget.closest ? ptrTarget.closest('.card, .modal') : null;
+      if (lastLitCard && lastLitCard !== curCard) {
+        lastLitCard.style.setProperty('--lit-o', '0');
+      }
+      if (curCard) {
+        var cr = curCard.getBoundingClientRect();
+        curCard.style.setProperty('--lx', Math.round(ptrClient.x - cr.left) + 'px');
+        curCard.style.setProperty('--ly', Math.round(ptrClient.y - cr.top) + 'px');
+        curCard.style.setProperty('--lit-o', '0.18');
+        lastLitCard = curCard;
+      } else {
+        lastLitCard = null;
       }
     });
   }, { passive: true });
@@ -14042,6 +16667,240 @@ window.addEventListener('beforeunload', teardownLiveStream);
     }
   }
   requestAnimationFrame(renderFrame);
+})();
+</script>
+<script>
+// ── Auroraqua-UI 冰态果冻自定义下拉升级引擎 (无侵入兼容所有动态/静态 <select>) ──
+(function () {
+  var activeMenu = null;
+  var activeTrigger = null;
+  var activeSelect = null;
+  var selectValueDesc = Object.getOwnPropertyDescriptor(HTMLSelectElement.prototype, 'value');
+
+  function closeAuroraSelectMenu() {
+    if (activeMenu && activeMenu.parentNode) activeMenu.parentNode.removeChild(activeMenu);
+    if (activeTrigger) activeTrigger.classList.remove('is-open');
+    if (activeTrigger) activeTrigger.setAttribute('aria-expanded', 'false');
+    activeMenu = null;
+    activeTrigger = null;
+    activeSelect = null;
+  }
+
+  function syncTriggerFromSelect(selectEl, wrapper, trigger, labelEl) {
+    if (!selectEl || !wrapper || !trigger || !labelEl) return;
+    var idx = selectEl.selectedIndex;
+    var opt = idx >= 0 ? selectEl.options[idx] : selectEl.options[0];
+    labelEl.textContent = opt ? opt.textContent : '请选择…';
+    trigger.disabled = Boolean(selectEl.disabled);
+    wrapper.hidden = Boolean(selectEl.hidden);
+    wrapper.style.display = selectEl.style.display === 'none' ? 'none' : '';
+  }
+
+  function positionMenu(trigger, menu) {
+    var r = trigger.getBoundingClientRect();
+    var vw = window.innerWidth;
+    var vh = window.innerHeight;
+    var w = Math.max(r.width, 164);
+    if (w > vw - 16) w = vw - 16;
+    var left = Math.min(Math.max(8, r.left), Math.max(8, vw - w - 8));
+    menu.style.width = Math.round(w) + 'px';
+    menu.style.left = Math.round(left) + 'px';
+    var spaceBelow = vh - r.bottom - 10;
+    var spaceAbove = r.top - 10;
+    var menuH = Math.min(276, menu.scrollHeight || 200);
+    if (spaceBelow < Math.min(menuH, 170) && spaceAbove > spaceBelow) {
+      menu.style.maxHeight = Math.max(120, Math.min(276, spaceAbove)) + 'px';
+      menu.style.top = 'auto';
+      menu.style.bottom = Math.round(vh - r.top + 6) + 'px';
+      menu.style.transformOrigin = 'bottom center';
+    } else {
+      menu.style.maxHeight = Math.max(120, Math.min(276, spaceBelow)) + 'px';
+      menu.style.bottom = 'auto';
+      menu.style.top = Math.round(r.bottom + 6) + 'px';
+      menu.style.transformOrigin = 'top center';
+    }
+  }
+
+  function openAuroraSelectMenu(selectEl, trigger, labelEl, wrapper) {
+    if (activeTrigger === trigger) {
+      closeAuroraSelectMenu();
+      return;
+    }
+    closeAuroraSelectMenu();
+    if (selectEl.disabled) return;
+
+    var menu = document.createElement('div');
+    menu.className = 'aq-select-menu';
+    menu.setAttribute('role', 'listbox');
+
+    function appendOptionBtn(opt) {
+      var b = document.createElement('button');
+      b.type = 'button';
+      b.className = 'aq-select-option' + (opt.selected ? ' is-selected' : '');
+      b.disabled = Boolean(opt.disabled);
+      b.setAttribute('role', 'option');
+      b.setAttribute('aria-selected', opt.selected ? 'true' : 'false');
+      b.dataset.optIdx = String(opt.index);
+      var txt = document.createElement('span');
+      txt.textContent = opt.textContent;
+      b.appendChild(txt);
+      if (opt.selected) {
+        b.insertAdjacentHTML('beforeend', '<svg class="aq-select-check" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M3.5 8.5L6.5 11.5L12.5 4.5"/></svg>');
+      }
+      b.addEventListener('click', function () {
+        if (opt.disabled) return;
+        selectEl.selectedIndex = opt.index;
+        syncTriggerFromSelect(selectEl, wrapper, trigger, labelEl);
+        closeAuroraSelectMenu();
+        selectEl.dispatchEvent(new Event('input', { bubbles: true }));
+        selectEl.dispatchEvent(new Event('change', { bubbles: true }));
+        trigger.focus();
+      });
+      menu.appendChild(b);
+    }
+
+    Array.from(selectEl.children).forEach(function (child) {
+      if (child.tagName === 'OPTGROUP') {
+        var gl = document.createElement('div');
+        gl.className = 'aq-select-group-label';
+        gl.textContent = child.label || '';
+        menu.appendChild(gl);
+        Array.from(child.children).forEach(function (sub) {
+          if (sub.tagName === 'OPTION') appendOptionBtn(sub);
+        });
+      } else if (child.tagName === 'OPTION') {
+        appendOptionBtn(child);
+      }
+    });
+
+    document.body.appendChild(menu);
+    positionMenu(trigger, menu);
+    trigger.classList.add('is-open');
+    trigger.setAttribute('aria-expanded', 'true');
+    activeMenu = menu;
+    activeTrigger = trigger;
+    activeSelect = selectEl;
+
+    var selBtn = menu.querySelector('.aq-select-option.is-selected');
+    if (selBtn && selBtn.scrollIntoView) selBtn.scrollIntoView({ block: 'nearest' });
+  }
+
+  function upgradeAuroraSelect(selectEl) {
+    if (!selectEl || selectEl.tagName !== 'SELECT' || selectEl.multiple || selectEl.dataset.aqSkip === '1') return;
+    if (selectEl.dataset.aqUpgraded === '1') {
+      if (typeof selectEl.__aqSync === 'function') selectEl.__aqSync();
+      return;
+    }
+    if (!selectEl.parentNode) return;
+    selectEl.dataset.aqUpgraded = '1';
+
+    var wrapper = document.createElement('div');
+    wrapper.className = 'aq-select';
+    ['width', 'minWidth', 'maxWidth', 'flex', 'flexGrow', 'flexShrink', 'flexBasis'].forEach(function (k) {
+      if (selectEl.style[k]) wrapper.style[k] = selectEl.style[k];
+    });
+    if (selectEl.style.fontSize) {
+      // keep trigger readable
+    }
+
+    var trigger = document.createElement('button');
+    trigger.type = 'button';
+    trigger.className = 'aq-select-trigger';
+    trigger.setAttribute('aria-haspopup', 'listbox');
+    trigger.setAttribute('aria-expanded', 'false');
+    var ariaLbl = selectEl.getAttribute('aria-label');
+    if (ariaLbl) trigger.setAttribute('aria-label', ariaLbl);
+
+    var labelEl = document.createElement('span');
+    labelEl.className = 'aq-select-label';
+    trigger.appendChild(labelEl);
+    trigger.insertAdjacentHTML('beforeend', '<svg class="aq-select-chevron" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M4 6l4 4 4-4"/></svg>');
+
+    selectEl.parentNode.insertBefore(wrapper, selectEl);
+    wrapper.appendChild(trigger);
+    wrapper.appendChild(selectEl);
+    selectEl.classList.add('aq-native-select');
+    selectEl.tabIndex = -1;
+
+    var syncFn = function () {
+      syncTriggerFromSelect(selectEl, wrapper, trigger, labelEl);
+    };
+    selectEl.__aqSync = syncFn;
+    syncFn();
+
+    if (selectValueDesc && selectValueDesc.configurable) {
+      try {
+        Object.defineProperty(selectEl, 'value', {
+          configurable: true,
+          get: function () { return selectValueDesc.get.call(this); },
+          set: function (v) {
+            selectValueDesc.set.call(this, v);
+            syncFn();
+          },
+        });
+      } catch {}
+    }
+
+    selectEl.addEventListener('change', syncFn);
+    trigger.addEventListener('click', function (ev) {
+      ev.stopPropagation();
+      openAuroraSelectMenu(selectEl, trigger, labelEl, wrapper);
+    });
+    trigger.addEventListener('keydown', function (ev) {
+      if (ev.key === 'ArrowDown' || ev.key === 'ArrowUp' || ev.key === 'Enter' || ev.key === ' ') {
+        ev.preventDefault();
+        if (activeTrigger !== trigger) openAuroraSelectMenu(selectEl, trigger, labelEl, wrapper);
+        else if (activeMenu) {
+          var first = activeMenu.querySelector('.aq-select-option:not(:disabled)');
+          if (first) first.focus();
+        }
+      }
+    });
+
+    var selObs = new MutationObserver(function () {
+      syncFn();
+      if (activeSelect === selectEl && activeMenu) closeAuroraSelectMenu();
+    });
+    selObs.observe(selectEl, { childList: true, subtree: true, attributes: true, attributeFilter: ['disabled', 'hidden', 'style'] });
+  }
+
+  function scanAuroraSelects(root) {
+    var scope = root || document;
+    if (!scope.querySelectorAll) return;
+    scope.querySelectorAll('select').forEach(upgradeAuroraSelect);
+  }
+
+  document.addEventListener('pointerdown', function (ev) {
+    if (!activeMenu) return;
+    if (activeMenu.contains(ev.target) || (activeTrigger && activeTrigger.contains(ev.target))) return;
+    closeAuroraSelectMenu();
+  });
+  document.addEventListener('keydown', function (ev) {
+    if (ev.key === 'Escape' && activeMenu) {
+      var tr = activeTrigger;
+      closeAuroraSelectMenu();
+      if (tr) tr.focus();
+    }
+  });
+  window.addEventListener('resize', closeAuroraSelectMenu, { passive: true });
+  document.addEventListener('scroll', function (ev) {
+    if (!activeMenu) return;
+    if (ev.target && activeMenu.contains(ev.target)) return;
+    closeAuroraSelectMenu();
+  }, { capture: true, passive: true });
+
+  scanAuroraSelects(document);
+  var scanRaf = 0;
+  var rootObs = new MutationObserver(function () {
+    if (scanRaf) return;
+    scanRaf = requestAnimationFrame(function () {
+      scanRaf = 0;
+      scanAuroraSelects(document);
+    });
+  });
+  rootObs.observe(document.body, { childList: true, subtree: true });
+  window.upgradeAuroraSelect = upgradeAuroraSelect;
+  window.scanAuroraSelects = scanAuroraSelects;
 })();
 </script>
 </body>

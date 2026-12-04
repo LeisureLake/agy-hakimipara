@@ -29,6 +29,9 @@ import {
   normalizeRepeatChainConfig,
   shouldPackLongForward,
 } from './group-enhancements.js';
+import { createBotPermissionsManager } from './bot-permissions.js';
+import { createSilenceJudge, normalizeSilenceJudgeConfig } from './silence-judge.js';
+import { createSqliteMemoryEngine } from './memory-sqlite.js';
 import { parseQqJsonCard, parseQqXmlCard } from './qq-card-parser.js';
 import { checkPluginUpdate, getInstalledPluginDir, getLocalVersionInfo, performOnlineUpdate } from './self-updater.js';
 import { callClientLsRpc, discoverClientLanguageServer } from './client-ls-runner.js';
@@ -924,6 +927,8 @@ function loadConfig() {
       },
       repeatChain: { ...DEFAULT_REPEAT_CHAIN_CONFIG },
       longForward: { ...DEFAULT_LONG_FORWARD_CONFIG },
+      silenceJudge: { mode: 'shadow', threshold: 0.45 },
+      memoryV2: { enabled: true, sleepHour: 3, sleepMinute: 30, injectMaxChars: 420 },
       feedback: {
         maxLength: 500,
         notifyOwnerOnError: false
@@ -2222,6 +2227,10 @@ async function main() {
     const url = entry.url;
     if (!url) throw new Error(`表情 ${entry.id} 没有可发送的图片地址`);
     const [kind, id] = key.split(':');
+    if (kind === 'group') {
+      const perm = botPermissions.evaluate({ action: 'sendSticker', actorRole: 'autonomous', groupId: id, sessionKey: key, commit: true });
+      if (!perm.allowed) throw new Error(perm.reason || '权限矩阵禁止发送表情');
+    }
     const segments = [];
     const replyToMessageId = options.replyToMessageId;
     const atUserId = options.atUserId;
@@ -3336,6 +3345,27 @@ async function main() {
   cfg.bilibili = normalizeBiliConfig(cfg.bilibili);
   const biliClient = createBiliClient({ dataDir: ROOT });
   const repeatChain = createRepeatChainTracker();
+  const botPermissions = createBotPermissionsManager({ stateDir: STATE_DIR, atomicWriteJson });
+  const silenceJudge = createSilenceJudge(cfg.socialV2?.silenceJudge);
+  const sqliteMemory = createSqliteMemoryEngine({ stateDir: STATE_DIR, log });
+  globalThis.__sqliteMemoryClose = () => sqliteMemory.close();
+
+  // 凌晨离线 Sleep 记忆整理调度（每 30 分钟检查一次，到点每天最多执行一次）
+  let lastAutoSleepDay = '';
+  const sleepTimer = setInterval(() => {
+    try {
+      const memCfg = cfg.socialV2?.memoryV2 ?? {};
+      if (memCfg.enabled === false) return;
+      const d = new Date();
+      const targetHour = Number.isFinite(Number(memCfg.sleepHour)) ? Number(memCfg.sleepHour) : 3;
+      const dayKey = `${d.getFullYear()}-${d.getMonth() + 1}-${d.getDate()}`;
+      if (d.getHours() === targetHour && lastAutoSleepDay !== dayKey) {
+        lastAutoSleepDay = dayKey;
+        sqliteMemory.runSleepConsolidation();
+      }
+    } catch {}
+  }, 30 * 60 * 1000);
+  sleepTimer.unref?.();
   const biliRuntime = {
     running: false,
     busy: false,
@@ -4385,6 +4415,49 @@ async function main() {
       );
     };
 
+    const qqAvatarCache = new Map();
+    const memContactsCache = { at: 0, friends: [], friendMap: new Map(), groupMap: new Map() };
+    async function getMemContactsCached(force = false) {
+      const now = Date.now();
+      if (!force && memContactsCache.at > 0 && now - memContactsCache.at < 180_000) {
+        return memContactsCache;
+      }
+      const friendMap = new Map();
+      const groupMap = new Map();
+      const friends = [];
+      if (bot?.isConnected || cfg.onebot?.httpUrl) {
+        const [fRes, gRes] = await Promise.allSettled([
+          bot.getFriendList({ timeoutMs: 2500 }),
+          bot.getGroupList({ timeoutMs: 2500 }),
+        ]);
+        if (fRes.status === 'fulfilled' && Array.isArray(fRes.value)) {
+          for (const f of fRes.value) {
+            const uid = String(f.user_id ?? '').trim();
+            if (!uid) continue;
+            const info = {
+              user_id: uid,
+              nickname: String(f.nickname ?? '').trim(),
+              remark: String(f.remark ?? '').trim(),
+            };
+            friends.push(info);
+            friendMap.set(uid, info);
+          }
+        }
+        if (gRes.status === 'fulfilled' && Array.isArray(gRes.value)) {
+          for (const g of gRes.value) {
+            const gid = String(g.group_id ?? '').trim();
+            if (!gid) continue;
+            groupMap.set(gid, String(g.group_name ?? '').trim());
+          }
+        }
+      }
+      memContactsCache.at = now;
+      memContactsCache.friends = friends;
+      memContactsCache.friendMap = friendMap;
+      memContactsCache.groupMap = groupMap;
+      return memContactsCache;
+    }
+
     const server = http.createServer(async (req, res) => {
       let url;
       try { url = new URL(req.url ?? '/', `http://127.0.0.1:${port}`); }
@@ -4527,6 +4600,59 @@ async function main() {
         } catch {
           res.writeHead(404);
           res.end();
+        }
+        return;
+      }
+      if (req.method === 'GET' && url.pathname === '/api/memory-v2/avatar') {
+        const uid = String(url.searchParams.get('uid') ?? '').trim();
+        const asJson = url.searchParams.get('format') === 'json';
+        if (!/^\d{5,12}$/.test(uid)) {
+          if (asJson) sendJson({ ok: false, error: '无效 QQ 号' }, 404);
+          else { res.writeHead(404); res.end(); }
+          return;
+        }
+        const sendAvatarHit = (buf, ct) => {
+          if (asJson) {
+            sendJson({ ok: true, dataUri: `data:${ct};base64,${buf.toString('base64')}` });
+            return;
+          }
+          res.writeHead(200, {
+            'content-type': ct,
+            'cache-control': 'public, max-age=21600',
+            'x-content-type-options': 'nosniff',
+          });
+          res.end(buf);
+        };
+        const now = Date.now();
+        const cached = qqAvatarCache.get(uid);
+        if (cached && now - cached.at < 6 * 3600_000) {
+          sendAvatarHit(cached.buf, cached.ct);
+          return;
+        }
+        try {
+          const upstream = await fetch(`https://q1.qlogo.cn/g?b=qq&nk=${uid}&s=100`, {
+            signal: AbortSignal.timeout(5000),
+          });
+          const ct = String(upstream.headers.get('content-type') || 'image/jpeg').split(';')[0].trim().toLowerCase();
+          if (!upstream.ok || !ct.startsWith('image/')) {
+            if (asJson) sendJson({ ok: false, error: '头像拉取失败' }, 404);
+            else { res.writeHead(404); res.end(); }
+            return;
+          }
+          const buf = Buffer.from(await upstream.arrayBuffer());
+          if (!buf.length || buf.length > 256 * 1024) {
+            if (asJson) sendJson({ ok: false, error: '头像大小异常' }, 404);
+            else { res.writeHead(404); res.end(); }
+            return;
+          }
+          if (qqAvatarCache.size >= 256) {
+            qqAvatarCache.delete(qqAvatarCache.keys().next().value);
+          }
+          qqAvatarCache.set(uid, { buf, ct, at: now });
+          sendAvatarHit(buf, ct);
+        } catch {
+          if (asJson) sendJson({ ok: false, error: '头像拉取超时' }, 404);
+          else { res.writeHead(404); res.end(); }
         }
         return;
       }
@@ -4749,8 +4875,8 @@ async function main() {
         // 管理端专用 v2 接口：带 agent token 的请求一律拒绝，防止 MCP 工具越权访问控制台功能
         // /api/socialV2/initial-prompt 也在这里：它是操作者写给 AI 的"环境背景"，
         // 让 AI 自己读/改等于把控制台的管理输入（以及未来可能写入的其它群信息）交给会话主体。
-        const adminOnlyV2Paths = ['/api/socialV2/config', '/api/socialV2/activity', '/api/socialV2/reset', '/api/socialV2/states', '/api/socialV2/wake', '/api/socialV2/wake-quota-reset', '/api/socialV2/initial-prompt'];
-        if (req.headers['x-agent-token'] && (adminOnlyV2Paths.includes(url.pathname) || (url.pathname === '/api/socialV2/feedback' && req.method === 'GET') || (url.pathname === '/api/socialV2/tool-log' && req.method === 'GET'))) {
+        const adminOnlyV2Paths = ['/api/socialV2/config', '/api/socialV2/activity', '/api/socialV2/reset', '/api/socialV2/states', '/api/socialV2/wake', '/api/socialV2/wake-quota-reset', '/api/socialV2/initial-prompt', '/api/permissions', '/api/silence-judge'];
+        if (req.headers['x-agent-token'] && (adminOnlyV2Paths.includes(url.pathname) || url.pathname.startsWith('/api/memory-v2/') || (url.pathname === '/api/socialV2/feedback' && req.method === 'GET') || (url.pathname === '/api/socialV2/tool-log' && req.method === 'GET'))) {
           sendJson({ ok: false, error: '该接口仅控制台可用' }, 403);
           return;
         }
@@ -4959,6 +5085,299 @@ async function main() {
             checks,
           });
           return;
+        }
+        // ── 三维权限矩阵 / 沉默轮判官 / SQLite 分层记忆控制台专用接口 ─────────
+        if (url.pathname === '/api/permissions') {
+          if (req.headers['x-agent-token'] || req.headers['x-agent-call'] !== undefined) {
+            sendJson({ ok: false, error: '该接口仅控制台可用' }, 403);
+            return;
+          }
+          if (req.method === 'GET') {
+            sendJson({ ok: true, config: botPermissions.getConfig(), allowGroups: cfg.allow?.groups || [] });
+            return;
+          }
+          if (req.method === 'POST') {
+            const body = await readBody();
+            const next = botPermissions.updateConfig(body && typeof body === 'object' ? body : {});
+            log('控制台：三维 QQ 动作权限矩阵已更新并热生效');
+            sendJson({ ok: true, config: next });
+            return;
+          }
+        }
+        if (url.pathname === '/api/silence-judge') {
+          if (req.headers['x-agent-token'] || req.headers['x-agent-call'] !== undefined) {
+            sendJson({ ok: false, error: '该接口仅控制台可用' }, 403);
+            return;
+          }
+          if (req.method === 'GET') {
+            sendJson({ ok: true, stats: silenceJudge.getStats(), config: silenceJudge.getConfig() });
+            return;
+          }
+          if (req.method === 'POST') {
+            const body = await readBody();
+            if (body?.resetStats === true) silenceJudge.resetStats();
+            const next = silenceJudge.updateConfig(body && typeof body === 'object' ? body : {});
+            const configFile = path.join(ROOT, 'config.json');
+            const file = readConfigObject(configFile);
+            file.socialV2 = { ...(file.socialV2 ?? {}), silenceJudge: next };
+            atomicWriteJson(configFile, file);
+            cfg.socialV2.silenceJudge = next;
+            log(`控制台：沉默轮旁路判官已更新 (mode=${next.mode}, threshold=${next.threshold})`);
+            sendJson({ ok: true, config: next, stats: silenceJudge.getStats() });
+            return;
+          }
+        }
+        if (url.pathname.startsWith('/api/memory-v2/')) {
+          if (req.headers['x-agent-token'] || req.headers['x-agent-call'] !== undefined) {
+            sendJson({ ok: false, error: '该接口仅控制台可用' }, 403);
+            return;
+          }
+          if (req.method === 'GET' && url.pathname === '/api/memory-v2/overview') {
+            const groupId = String(url.searchParams.get('groupId') ?? '').trim();
+            const query = String(url.searchParams.get('q') ?? '').trim();
+            const forceContacts = url.searchParams.get('refresh') === '1';
+            const ov = sqliteMemory.getOverview({ groupId, factQuery: query });
+            const { friends, friendMap, groupMap } = await getMemContactsCached(forceContacts);
+            const enriched = (Array.isArray(ov.profiles) ? ov.profiles : []).map((p) => {
+              const fInfo = friendMap.get(String(p.userId || ''));
+              const gName = p.groupId === 'private' ? '私聊好友' : (groupMap.get(String(p.groupId || '')) || '');
+              return {
+                ...p,
+                isFriend: Boolean(fInfo),
+                remark: fInfo?.remark || '',
+                qqNickname: fInfo?.nickname || '',
+                groupName: gName,
+              };
+            });
+            if (!groupId || groupId === 'private') {
+              const existingPrivUids = new Set(
+                enriched.filter((p) => p.groupId === 'private').map((p) => String(p.userId || '')),
+              );
+              for (const f of friends) {
+                if (existingPrivUids.has(f.user_id)) continue;
+                enriched.push({
+                  groupId: 'private',
+                  userId: f.user_id,
+                  nickname: f.nickname || f.user_id,
+                  summary: '',
+                  tags: [],
+                  msgCount: 0,
+                  interactionCount: 0,
+                  affinity: 0,
+                  lastSeenAt: 0,
+                  updatedAt: 0,
+                  isFriend: true,
+                  remark: f.remark || '',
+                  qqNickname: f.nickname || '',
+                  groupName: '私聊好友',
+                });
+              }
+            }
+            sendJson({
+              ...ov,
+              profiles: enriched,
+              groups: cfg.allow?.groups || [],
+              groupNames: Object.fromEntries(groupMap.entries()),
+              friendsCount: friends.length,
+            });
+            return;
+          }
+          if (req.method === 'POST' && url.pathname === '/api/memory-v2/fact') {
+            const body = await readBody();
+            const res = sqliteMemory.addFact({
+              scope: String(body?.scope || 'global').trim(),
+              kind: String(body?.kind || 'fact').trim(),
+              category: String(body?.category || '其他').trim(),
+              factKey: String(body?.factKey || '').trim(),
+              eventDate: String(body?.eventDate || '').trim(),
+              ownerUid: String(body?.ownerUid || '').trim(),
+              visibility: String(body?.visibility || 'public').trim(),
+              content: String(body?.content || '').trim(),
+              importance: Number(body?.importance) || 3,
+            });
+            sendJson(res, res.ok ? 200 : 400);
+            return;
+          }
+          if (req.method === 'POST' && url.pathname === '/api/memory-v2/fact-update') {
+            const body = await readBody();
+            const res = sqliteMemory.updateFact({
+              id: body?.id,
+              content: body?.content,
+              category: body?.category,
+              kind: body?.kind,
+              importance: body?.importance,
+              factKey: body?.factKey,
+              eventDate: body?.eventDate,
+              visibility: body?.visibility,
+            });
+            sendJson(res, res.ok ? 200 : 400);
+            return;
+          }
+          if (req.method === 'POST' && url.pathname === '/api/memory-v2/fact-archive') {
+            const body = await readBody();
+            const ok = sqliteMemory.archiveFact(body?.id);
+            sendJson({ ok });
+            return;
+          }
+          if (req.method === 'POST' && url.pathname === '/api/memory-v2/fact-restore') {
+            const body = await readBody();
+            const ok = sqliteMemory.restoreFact(body?.id);
+            sendJson({ ok });
+            return;
+          }
+          if (req.method === 'POST' && url.pathname === '/api/memory-v2/fact-delete') {
+            const body = await readBody();
+            const deleted = sqliteMemory.deleteFact(body?.id);
+            sendJson({ ok: deleted });
+            return;
+          }
+          if (req.method === 'POST' && url.pathname === '/api/memory-v2/sleep') {
+            const result = sqliteMemory.runSleepConsolidation();
+            sendJson({ ok: true, result });
+            return;
+          }
+          if (req.method === 'POST' && url.pathname === '/api/memory-v2/flush') {
+            const result = sqliteMemory.flushBacklog();
+            sendJson(result);
+            return;
+          }
+          if (req.method === 'POST' && url.pathname === '/api/memory-v2/profile') {
+            const body = await readBody();
+            const tags = Array.isArray(body?.tags) ? body.tags : null;
+            const aliases = Array.isArray(body?.aliases) ? body.aliases : null;
+            const jokes = Array.isArray(body?.jokes) ? body.jokes : null;
+            const ok = sqliteMemory.upsertProfile({
+              groupId: String(body?.groupId || '').trim(),
+              userId: String(body?.userId || '').trim(),
+              nickname: String(body?.nickname || '').trim(),
+              summary: body?.summary !== undefined ? String(body.summary || '').trim() : '',
+              tags,
+              aliases,
+              relation: body?.relation,
+              dmNickname: body?.dmNickname,
+              dmRelation: body?.dmRelation,
+              dmSummary: body?.dmSummary,
+              jokes,
+            });
+            sendJson({ ok }, ok ? 200 : 400);
+            return;
+          }
+          if (req.method === 'POST' && url.pathname === '/api/memory-v2/profile-delete') {
+            const body = await readBody();
+            const ok = sqliteMemory.deleteProfile({
+              groupId: String(body?.groupId || '').trim(),
+              userId: String(body?.userId || '').trim(),
+            });
+            sendJson({ ok });
+            return;
+          }
+          if (req.method === 'POST' && url.pathname === '/api/memory-v2/member-consolidate') {
+            const body = await readBody();
+            const res = sqliteMemory.consolidateMember({
+              groupId: String(body?.groupId || '').trim(),
+              userId: String(body?.userId || '').trim(),
+            });
+            sendJson(res, res.ok ? 200 : 400);
+            return;
+          }
+          if (req.method === 'GET' && url.pathname === '/api/memory-v2/member-detail') {
+            const groupId = String(url.searchParams.get('groupId') ?? '').trim();
+            const userId = String(url.searchParams.get('userId') ?? '').trim();
+            const detail = sqliteMemory.getMemberDetail({ groupId, userId });
+            const { friendMap, groupMap } = await getMemContactsCached();
+            const fInfo = friendMap.get(userId);
+            const gName = groupId === 'private' ? '私聊好友' : (groupMap.get(groupId) || '');
+            sendJson({
+              ...detail,
+              friendMeta: {
+                isFriend: Boolean(fInfo),
+                remark: fInfo?.remark || '',
+                qqNickname: fInfo?.nickname || '',
+                groupName: gName,
+              },
+            });
+            return;
+          }
+          if (req.method === 'POST' && url.pathname === '/api/memory-v2/relation') {
+            const body = await readBody();
+            const res = sqliteMemory.upsertRelation({
+              scope: String(body?.scope || '').trim(),
+              ownerUid: String(body?.ownerUid || '').trim(),
+              targetUid: String(body?.targetUid || '').trim(),
+              targetName: String(body?.targetName || '').trim(),
+              relation: String(body?.relation || '').trim(),
+              note: String(body?.note || '').trim(),
+            });
+            sendJson(res, res.ok ? 200 : 400);
+            return;
+          }
+          if (req.method === 'POST' && url.pathname === '/api/memory-v2/relation-delete') {
+            const body = await readBody();
+            const ok = sqliteMemory.deleteRelation(body?.id);
+            sendJson({ ok });
+            return;
+          }
+          if (req.method === 'GET' && url.pathname === '/api/memory-v2/group-detail') {
+            const scope = String(url.searchParams.get('scope') ?? 'global').trim();
+            const detail = sqliteMemory.getGroupDetail(scope);
+            sendJson(detail);
+            return;
+          }
+          if (req.method === 'POST' && url.pathname === '/api/memory-v2/group-summary') {
+            const body = await readBody();
+            const ok = sqliteMemory.saveGroupMemory({
+              scope: String(body?.scope || 'global').trim(),
+              summary: String(body?.summary || '').trim(),
+            });
+            sendJson({ ok }, ok ? 200 : 400);
+            return;
+          }
+          if (req.method === 'GET' && url.pathname === '/api/memory-v2/conflicts') {
+            const status = String(url.searchParams.get('status') ?? 'pending').trim();
+            const conflicts = sqliteMemory.listConflicts({ status });
+            sendJson({ ok: true, conflicts });
+            return;
+          }
+          if (req.method === 'POST' && url.pathname === '/api/memory-v2/conflict-resolve') {
+            const body = await readBody();
+            const res = sqliteMemory.resolveConflict({
+              id: body?.id,
+              resolution: String(body?.resolution || 'keep_left').trim(),
+            });
+            sendJson(res, res.ok ? 200 : 400);
+            return;
+          }
+          if (req.method === 'GET' && url.pathname === '/api/memory-v2/events') {
+            const groupId = String(url.searchParams.get('groupId') ?? '').trim();
+            const userId = String(url.searchParams.get('userId') ?? '').trim();
+            const limit = Number(url.searchParams.get('limit') ?? 30) || 30;
+            const events = sqliteMemory.listMemberEvents({ groupId, userId, limit });
+            sendJson({ ok: true, events });
+            return;
+          }
+          if (req.method === 'GET' && url.pathname === '/api/memory-v2/preview') {
+            const scope = String(url.searchParams.get('scope') ?? 'global').trim();
+            const query = String(url.searchParams.get('query') ?? '').trim();
+            const speakerId = String(url.searchParams.get('speakerId') ?? '').trim();
+            const mode = String(url.searchParams.get('mode') ?? '').trim();
+            if (mode === 'both' || mode === 'group' || mode === 'dm') {
+              const uid = speakerId || (scope.startsWith('private:') ? scope.slice(8) : '');
+              const groupScope = scope.startsWith('group:') ? scope : 'global';
+              const dmScope = uid ? `private:${uid}` : scope;
+              const groupPrompt = sqliteMemory.buildPromptInjection({ scope: groupScope, query, speakerId: uid });
+              const dmPrompt = sqliteMemory.buildPromptInjection({ scope: dmScope, query, speakerId: uid });
+              sendJson({
+                ok: true,
+                groupPrompt,
+                dmPrompt,
+                prompt: mode === 'dm' ? dmPrompt : groupPrompt,
+              });
+            } else {
+              const prompt = sqliteMemory.buildPromptInjection({ scope, query, speakerId });
+              sendJson({ ok: true, prompt });
+            }
+            return;
+          }
         }
         // ── OneBot v11 可视化接入配置、在线测试、联系人拉取与内部只读代理 ─────
         if (req.method === 'GET' && url.pathname === '/api/onebot/config') {
@@ -6753,6 +7172,9 @@ async function main() {
           if (body.longForward && typeof body.longForward === 'object') {
             merged.longForward = normalizeLongForwardConfig({ ...(current.longForward ?? {}), ...body.longForward });
           }
+          if (body.silenceJudge && typeof body.silenceJudge === 'object') {
+            merged.silenceJudge = silenceJudge.updateConfig({ ...(current.silenceJudge ?? {}), ...body.silenceJudge });
+          }
           if (merged.enabled !== undefined) merged.enabled = merged.enabled === true;
           if (merged.provideRecommendations !== undefined) merged.provideRecommendations = merged.provideRecommendations === true;
           if (merged.agentPreset !== undefined) merged.agentPreset = String(merged.agentPreset ?? '');
@@ -7586,6 +8008,14 @@ async function main() {
           // 先预占发送额度，避免并发绕过限频
           for (let i = 0; i < messages.length; i++) st.sendTimes.push(now);
           if (st.sendTimes.length > 500) st.sendTimes = st.sendTimes.slice(-500);
+          if (kind === 'group') {
+            const pText = botPermissions.evaluate({ action: 'sendText', actorRole: 'autonomous', groupId: String(id), sessionKey: key, commit: true });
+            if (!pText.allowed) { sendJson({ ok: false, error: pText.reason }, 403); return; }
+            if (atUserId) {
+              const pAt = botPermissions.evaluate({ action: 'atMention', actorRole: 'autonomous', groupId: String(id), atCount: 1, sessionKey: key, commit: true });
+              if (!pAt.allowed) { sendJson({ ok: false, error: pAt.reason }, 403); return; }
+            }
+          }
           let quotedInfo = null;
           let actualReplyToMessageId = replyToMessageId;
           if (replyToMessageId !== undefined && replyToMessageId !== null && String(replyToMessageId).trim() !== '') {
@@ -7743,6 +8173,10 @@ async function main() {
           if (kind === 'group') {
             const memberError = await assertGroupMember(id, targetUserId);
             if (memberError) { sendJson({ ok: false, error: memberError }, 403); return; }
+          }
+          if (kind === 'group') {
+            const pPoke = botPermissions.evaluate({ action: 'sendPoke', actorRole: 'autonomous', groupId: String(id), sessionKey: key, commit: true });
+            if (!pPoke.allowed) { sendJson({ ok: false, error: pPoke.reason }, 403); return; }
           }
           const st = getSocialV2State(key);
           const sendCfg = cfg.socialV2?.send ?? {};
@@ -7918,6 +8352,10 @@ async function main() {
             return;
           }
           if (shouldBlockSilentReply(key)) { sendJson({ ok: false, error: '静默模式已开启，当前不允许发送' }, 403); return; }
+          if (kind === 'group') {
+            const pImg = botPermissions.evaluate({ action: 'sendImage', actorRole: 'autonomous', groupId: String(id), sessionKey: key, commit: true });
+            if (!pImg.allowed) { sendJson({ ok: false, error: pImg.reason }, 403); return; }
+          }
           try {
             const result = await sendGeneratedImageV2(key, imagePath, {
               replyToMessageId: body.replyToMessageId,
@@ -7950,6 +8388,10 @@ async function main() {
             return;
           }
           if (shouldBlockSilentReply(key)) { sendJson({ ok: false, error: '静默模式已开启，当前不允许发送' }, 403); return; }
+          if (kind === 'group') {
+            const pImg = botPermissions.evaluate({ action: 'sendImage', actorRole: 'autonomous', groupId: String(id), sessionKey: key, commit: true });
+            if (!pImg.allowed) { sendJson({ ok: false, error: pImg.reason }, 403); return; }
+          }
 
           let outFile = '';
           try {
@@ -8271,7 +8713,7 @@ async function main() {
           const sendCfg = cfg.socialV2?.send ?? {};
           const now = Date.now();
           try {
-            const st = getSocialV2State(key);
+          const st = getSocialV2State(key);
             const maxPerMinute = Number(sendCfg.maxSendPerMinute) || 0;
             const maxPerHour = Number(sendCfg.maxSendPerHour) || 0;
             const recentMinute = (st.sendTimes || []).filter((t) => now - t < 60000).length;
@@ -8319,7 +8761,7 @@ async function main() {
             appendActivity(`${key} [sticker] 工具发送表情：${label}`);
             sendJson({ ok: true, key, sticker: sent.entry, sent: 1, failed: 0, quoted: quotedInfo });
           } catch (error) {
-            const st = getSocialV2State(key);
+          const st = getSocialV2State(key);
             const idx = st.sendTimes.indexOf(now);
             if (idx >= 0) st.sendTimes.splice(idx, 1);
             if (st.sendTimes.length > 500) st.sendTimes = st.sendTimes.slice(-500);
@@ -8533,7 +8975,7 @@ async function main() {
           if (req.headers['x-agent-token'] && !v2SessionAllowed(key)) { sendJson({ ok: false, error: '目标不在当前模式允许范围内' }, 403); return; }
           if (req.headers['x-agent-token'] && !v2ToolEnabled('waitMessages')) { sendJson({ ok: false, error: '工具未启用：qq_wait_for_messages' }, 403); return; }
           if (socialV2.paused) {
-            const st = getSocialV2State(key);
+          const st = getSocialV2State(key);
             sendJson({ ok: true, key, paused: true, arrived: false, timeout: false, waitedMs: 0, newMessages: [], readThroughSeq: readThroughSeqV2(st), unreadCount: st.unread.length });
             return;
           }
@@ -8908,7 +9350,7 @@ async function main() {
           const kind = keyMatch[1];
           const id = Number(keyMatch[2]);
           try {
-            const st = getSocialV2State(key);
+          const st = getSocialV2State(key);
             const found = (st.recentMessages || []).find((m) => m && (String(m.seq) === messageId || (m.messageId && String(m.messageId) === messageId)));
             const forwardFields = found ? {
               forwardIds: Array.isArray(found.forwardIds) ? found.forwardIds : [],
@@ -9181,6 +9623,13 @@ async function main() {
           if (req.headers['x-agent-token'] && !v2ToolEnabled('memory')) { sendJson({ ok: false, error: '工具未启用：qq_memory_append' }, 403); return; }
           const st = getSocialV2State(key);
           appendMemoryV2(st, category, content, extra);
+          if (cfg.socialV2?.memoryV2?.enabled !== false) {
+            if (category === 'memberImpression' && key.startsWith('group:')) {
+              sqliteMemory.upsertProfile({ groupId: key.slice(6), userId: String(extra.target || ''), nickname: String(extra.target || ''), summary: content });
+            } else {
+              sqliteMemory.addFact({ scope: key, kind: category, content, importance: 3 });
+            }
+          }
           sendJson({ ok: true, key, category, content, memory: formatMemoryV2(st) });
           return;
         }
@@ -10525,6 +10974,8 @@ async function main() {
   const lastSendFailed = new Map(); // key -> true（下一次成功即清除）
 
   async function trySendGroupForward(groupId, rawText) {
+    const pFwd = botPermissions.evaluate({ action: 'sendForward', actorRole: 'autonomous', groupId: String(groupId), sessionKey: `group:${groupId}`, commit: true });
+    if (!pFwd.allowed) return false;
     try {
       const nodes = buildLongForwardNodes(rawText, {
         selfUserId: selfUserId || '10000',
@@ -12472,6 +12923,16 @@ async function main() {
   }
 
   loadSocialV2State();
+  if (cfg.socialV2?.memoryV2?.enabled !== false) {
+    try {
+      const bf = sqliteMemory.backfillFromSocialV2(socialV2.conversations);
+      if (!bf.skipped && (bf.eventsAdded || bf.profilesAdded || bf.factsAdded)) {
+        log(`[memory-sqlite] 已从存量 social-v2 自动回填历史记忆: 事件=${bf.eventsAdded}, 事实=${bf.factsAdded}, 画像=${bf.profilesAdded}`);
+      }
+    } catch (bfErr) {
+      log(`[memory-sqlite] 历史记忆回填异常: ${bfErr?.message ?? bfErr}`);
+    }
+  }
   // 操作者预写的会话初始提示词（与控制台入口同样在 main() 里；损坏时只读降级，不阻塞启动）。
   loadInitialPrompts();
 
@@ -13631,6 +14092,18 @@ async function main() {
     st.unread.push(msg);
     if (st.unread.length > unreadLimit) st.unread.splice(0, st.unread.length - unreadLimit);
     saveSocialV2State();
+    if (cfg.socialV2?.memoryV2?.enabled !== false) {
+      sqliteMemory.recordEvent({
+        scope: key,
+        groupId: key.startsWith('group:') ? key.slice(6) : '',
+        userId: userId != null ? String(userId) : '',
+        nickname: sender,
+        text: plainContent || textContent,
+        isSelf: false,
+        isDirectToBot: Boolean(quoteTargetIsSelf),
+        ts: msg.time,
+      });
+    }
     return msg;
   }
 
@@ -13658,6 +14131,18 @@ async function main() {
     st.preSleepWaitObservedAt = 0;
     st.preSleepWaitAccumMs = 0;
     saveSocialV2State();
+    if (cfg.socialV2?.memoryV2?.enabled !== false) {
+      for (const m of list) {
+        sqliteMemory.recordEvent({
+          scope: key,
+          groupId: key.startsWith('group:') ? key.slice(6) : '',
+          userId: selfUserId || '',
+          nickname: selfDisplayName || '我',
+          text: String(m ?? ''),
+          isSelf: true,
+        });
+      }
+    }
   }
 
   function readFeedbackEntries() {
@@ -14182,6 +14667,17 @@ async function main() {
       isGroupSession: key.startsWith('group:'),
       contextQuery,
     });
+    const lastIncomingMsg = [...(Array.isArray(st.recentMessages) ? st.recentMessages : [])].reverse().find((m) => m && !m.isSelf);
+    const sqliteMemText = (cfg.socialV2?.memoryV2?.enabled !== false)
+      ? sqliteMemory.buildPromptInjection({
+        scope: key,
+        query: contextQuery,
+        speakerId: lastIncomingMsg ? String(lastIncomingMsg.userId ?? lastIncomingMsg.senderId ?? '') : '',
+        maxChars: Number(cfg.socialV2?.memoryV2?.injectMaxChars) || 420,
+        recordTrace: true,
+      })
+      : '';
+    const sqliteMemLine = sqliteMemText ? `${sqliteMemText}\n\n` : '';
     // 注意：黑话表不在这里注入，deliverPromptNow 的 withSlangContext 会统一注入，
     // 避免唤醒 prompt 出现两份黑话表。
     const participationText = formatParticipationV2(st);
@@ -14239,7 +14735,7 @@ async function main() {
       : '';
     // 时间感放在 base 的最末尾：紧接着就是【唤醒】原因与行动指令，位置最显眼。
     const timeSenseLine = buildTimeSenseLine(st);
-    const base = roleLine + identityLine + tokenLine + initialPromptLine + antiAiLine + proactiveLine + stickerLine + imageGenLine + replyLine + statusLine + wakeLine + sharedMemLine + memoryLine + crossGroupLine + carryoverLine + participationLine + preSleepLine + timeSenseLine;
+    const base = roleLine + identityLine + tokenLine + initialPromptLine + antiAiLine + proactiveLine + stickerLine + imageGenLine + replyLine + statusLine + wakeLine + sharedMemLine + sqliteMemLine + memoryLine + crossGroupLine + carryoverLine + participationLine + preSleepLine + timeSenseLine;
     // 唤醒原因里的那条消息本身多旧：`atMention@seq194` 这种形态能反查到原消息。
     const triggeredSeq = wakeReasonSeq(reason);
     const triggeredMsg = triggeredSeq ? findV2MessageBySeq(st, triggeredSeq) : null;
@@ -14978,7 +15474,23 @@ async function main() {
       } else {
         const reason = evaluateWakeTriggerV2(key, st, event, kind, textContent, plainContent, quoteTargetIsSelf);
         if (reason) {
-          scheduleWakeV2(key, reason);
+          const isDirect = key.startsWith('private:')
+            || explicitAtSelfForRepeat
+            || Boolean(quoteTargetIsSelf)
+            || isDirectedWakeReason(reason);
+          const judge = silenceJudge.evaluate({
+            key,
+            reason,
+            text: plainContent,
+            recentMessages: st.recentMessages,
+            isDirect,
+          });
+          if (judge.blocked) {
+            appendActivity(`${key} [silence_judge] 旁路拦截低价值唤醒 (score=${judge.score}, ${judge.reason})`);
+            log(`[silence_judge] ${key} 0 Token 拦截唤醒 (${reason}, score=${judge.score}, ${judge.reason})`);
+          } else {
+            scheduleWakeV2(key, reason);
+          }
         }
       }
       appendActivity(`${key} [reserved2] 消息已入未读：${textContent.slice(0, 80)}`);
@@ -15513,7 +16025,7 @@ async function main() {
               const silentQueueNow = social.silentTurns.get(frame.sessionId) ?? [];
               const isSilentTurn = silentQueueNow.length > 0;
               if (currentMode === 'reserved2' && key && !isSilentTurn) {
-                const st = getSocialV2State(key);
+          const st = getSocialV2State(key);
                 const turnStart = v2TurnStartAt.get(frame.sessionId) ?? 0;
                 const sendToolHit = sendToolSucceededSessions.has(frame.sessionId);
                 // turn/start 丢了（重连后由快照补发的回合）就无从判断「这一轮有没有行动」：
@@ -15540,6 +16052,7 @@ async function main() {
               v2TurnStartAt.delete(frame.sessionId);
               collectors.delete(frame.sessionId);
               turnLeaseNoted.delete(frame.sessionId);
+              if (key) botPermissions.resetTurnCounters(key);
               const sendToolSucceeded = sendToolSucceededSessions.has(frame.sessionId);
               sendToolSucceededSessions.delete(frame.sessionId);
               pendingSendToolCalls.delete(frame.sessionId);
@@ -15604,7 +16117,7 @@ async function main() {
                     });
                     log(`[reserved2] ${key} 未设置唤醒条件，发送提醒 (${currentMiss}/${maxReminders})`);
                   } else {
-                    const st = getSocialV2State(key);
+          const st = getSocialV2State(key);
                     acknowledgeMessagesV2(st, readThroughSeqV2(st));
                     st.wakeConfig = defaultWakeConfigV2();
                     wakeConfigMissCount.delete(key);
@@ -16004,12 +16517,14 @@ async function main() {
 process.on('SIGINT', () => {
   log('退出中…');
   try { globalThis.__agyApiInstance?.closeAllWarmProcesses?.(); } catch {}
+  try { globalThis.__sqliteMemoryClose?.(); } catch {}
   saveState();
   releaseLock();
   process.exit(0);
 });
 process.on('SIGTERM', () => {
   try { globalThis.__agyApiInstance?.closeAllWarmProcesses?.(); } catch {}
+  try { globalThis.__sqliteMemoryClose?.(); } catch {}
   saveState();
   releaseLock();
   process.exit(0);

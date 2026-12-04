@@ -248,6 +248,16 @@
       "minLines": 8,
       "chunkMaxChars": 450
     },
+    "silenceJudge": {
+      "mode": "shadow",
+      "threshold": 0.45
+    },
+    "memoryV2": {
+      "enabled": true,
+      "sleepHour": 3,
+      "sleepMinute": 30,
+      "injectMaxChars": 420
+    },
     "feedback": {
       "maxLength": 500,
       "notifyOwnerOnError": false

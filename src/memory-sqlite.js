@@ -1,0 +1,1337 @@
+/**
+ * SQLite 分层长期记忆 + 群友立体画像 + 夜间 Sleep 离线整理 (src/memory-sqlite.js)
+ *
+ * 基于 Node 22+ 原生内置 `node:sqlite`（零外部 C++ 编译依赖）：
+ * - L0 `raw_events`：实时写入群聊与私聊消息流，自动保留最近窗口并在 Sleep 时裁剪；
+ * - L1 `memory_facts` + `memory_facts_fts` (FTS5)：经质量门控过滤的客观事实与偏好，支持自动去重合并；
+ * - L2 `member_profiles`：结合活跃度/互动亲密度/兴趣标签与印象文本的群友立体画像；
+ * - 混合召回：SQLite FTS5 初筛 + `bm25-search.js` 中文二元分词 + 时间衰减重排；
+ * - 夜间 Sleep 整理 (`runSleepConsolidation`)：凌晨离线合并重复事实、清除陈旧低权重噪音并从 L0 提取高频标签充实画像。
+ */
+import fs from 'node:fs';
+import path from 'node:path';
+import { DatabaseSync } from 'node:sqlite';
+import { selectHybridMemories, tokenizeMultilingual } from './bm25-search.js';
+import { SENSITIVE_RE } from './sensitive.js';
+
+const TRIVIAL_NOISE_RE = /^(?:[哈啊哦嗯哼啧呃额呵嘿嘻呀哇草艹卧槽牛批6？?！!。.、,~～]+|好的|收到|行吧|可以|确实|谢谢|晚安|早安|哈哈+|111+|[\d\s\p{P}]+)$/iu;
+
+/**
+ * 写入质量门控：拒绝过短水词、纯标点与含敏感凭据/路径的内容。
+ */
+export function passesMemoryQualityGate(text) {
+  const s = String(text ?? '').trim();
+  if (s.length < 4 || s.length > 500) return false;
+  if (TRIVIAL_NOISE_RE.test(s)) return false;
+  if (SENSITIVE_RE.test(s)) return false;
+  return true;
+}
+
+function jaccardBigram(a, b) {
+  const ta = new Set(tokenizeMultilingual(a));
+  const tb = new Set(tokenizeMultilingual(b));
+  if (ta.size === 0 || tb.size === 0) return 0;
+  let inter = 0;
+  for (const x of ta) if (tb.has(x)) inter += 1;
+  return inter / (ta.size + tb.size - inter);
+}
+
+const STOP_TAGS = new Set([
+  '你们', '我们', '他们', '这个', '那个', '怎么', '什么', '这么', '那么', '是不是',
+  '没有', '还是', '可以', '真的', '感觉', '觉得', '已经', '现在', '时候', '今天',
+  '明天', '昨天', '哈哈', '哈哈哈', '确实', '不过', '就是', '因为', '所以', '然后',
+  '一下', '一点', '一个', '这样', '那样', '知道', '看到', '东西', '出来', '起来',
+]);
+
+function extractInterestTagsFromTexts(texts = [], limit = 6) {
+  const freq = new Map();
+  for (const raw of texts) {
+    const s = String(raw || '').replace(/\[[^\]]+\]/g, ' ');
+    // 提取 2~5 字高频中文词段或 3+ 字符英文技术词
+    const matches = s.match(/[\u4e00-\u9fff]{2,5}|[a-zA-Z][a-zA-Z0-9_-]{2,14}/g) || [];
+    for (const m of matches) {
+      const w = m.toLowerCase();
+      if (STOP_TAGS.has(w)) continue;
+      freq.set(w, (freq.get(w) || 0) + 1);
+    }
+  }
+  return [...freq.entries()]
+    .filter(([, cnt]) => cnt >= 2)
+    .sort((a, b) => b[1] - a[1])
+    .slice(0, limit)
+    .map(([w]) => w);
+}
+
+function normalizeProfileGroupId(v) {
+  const s = String(v || '').trim();
+  if (s === 'private') return 'private';
+  return s.replace(/\D/g, '');
+}
+
+export function createSqliteMemoryEngine({ stateDir = '', log = () => {} } = {}) {
+  fs.mkdirSync(stateDir, { recursive: true });
+  const dbPath = path.join(stateDir, 'memory-v2.sqlite');
+  const db = new DatabaseSync(dbPath);
+  let closed = false;
+
+  db.exec(`
+    PRAGMA journal_mode = WAL;
+    PRAGMA synchronous = NORMAL;
+
+    CREATE TABLE IF NOT EXISTS raw_events (
+      id INTEGER PRIMARY KEY AUTOINCREMENT,
+      scope TEXT NOT NULL,
+      group_id TEXT NOT NULL DEFAULT '',
+      user_id TEXT NOT NULL DEFAULT '',
+      nickname TEXT NOT NULL DEFAULT '',
+      text TEXT NOT NULL,
+      is_self INTEGER NOT NULL DEFAULT 0,
+      created_at INTEGER NOT NULL
+    );
+    CREATE INDEX IF NOT EXISTS idx_raw_scope_time ON raw_events(scope, created_at DESC);
+    CREATE INDEX IF NOT EXISTS idx_raw_group_user ON raw_events(group_id, user_id, created_at DESC);
+
+    CREATE TABLE IF NOT EXISTS memory_facts (
+      id INTEGER PRIMARY KEY AUTOINCREMENT,
+      scope TEXT NOT NULL DEFAULT 'global',
+      kind TEXT NOT NULL DEFAULT 'fact',
+      content TEXT NOT NULL,
+      importance INTEGER NOT NULL DEFAULT 3,
+      hits INTEGER NOT NULL DEFAULT 1,
+      created_at INTEGER NOT NULL,
+      updated_at INTEGER NOT NULL
+    );
+    CREATE INDEX IF NOT EXISTS idx_facts_scope_time ON memory_facts(scope, updated_at DESC);
+
+    CREATE VIRTUAL TABLE IF NOT EXISTS memory_facts_fts USING fts5(
+      content,
+      scope UNINDEXED,
+      content='memory_facts',
+      content_rowid='id',
+      tokenize='unicode61'
+    );
+
+    CREATE TRIGGER IF NOT EXISTS trg_facts_ai AFTER INSERT ON memory_facts BEGIN
+      INSERT INTO memory_facts_fts(rowid, content, scope) VALUES (new.id, new.content, new.scope);
+    END;
+    CREATE TRIGGER IF NOT EXISTS trg_facts_ad AFTER DELETE ON memory_facts BEGIN
+      INSERT INTO memory_facts_fts(memory_facts_fts, rowid, content, scope) VALUES ('delete', old.id, old.content, old.scope);
+    END;
+    CREATE TRIGGER IF NOT EXISTS trg_facts_au AFTER UPDATE ON memory_facts BEGIN
+      INSERT INTO memory_facts_fts(memory_facts_fts, rowid, content, scope) VALUES ('delete', old.id, old.content, old.scope);
+      INSERT INTO memory_facts_fts(rowid, content, scope) VALUES (new.id, new.content, new.scope);
+    END;
+
+    CREATE TABLE IF NOT EXISTS member_profiles (
+      group_id TEXT NOT NULL,
+      user_id TEXT NOT NULL,
+      nickname TEXT NOT NULL DEFAULT '',
+      summary TEXT NOT NULL DEFAULT '',
+      tags_json TEXT NOT NULL DEFAULT '[]',
+      msg_count INTEGER NOT NULL DEFAULT 0,
+      interaction_count INTEGER NOT NULL DEFAULT 0,
+      affinity INTEGER NOT NULL DEFAULT 0,
+      last_seen_at INTEGER NOT NULL DEFAULT 0,
+      updated_at INTEGER NOT NULL DEFAULT 0,
+      PRIMARY KEY (group_id, user_id)
+    );
+    CREATE INDEX IF NOT EXISTS idx_profiles_group_aff ON member_profiles(group_id, affinity DESC, last_seen_at DESC);
+
+    CREATE TABLE IF NOT EXISTS sleep_runs (
+      id INTEGER PRIMARY KEY AUTOINCREMENT,
+      ran_at INTEGER NOT NULL,
+      merged_facts INTEGER NOT NULL DEFAULT 0,
+      pruned_facts INTEGER NOT NULL DEFAULT 0,
+      updated_profiles INTEGER NOT NULL DEFAULT 0,
+      trimmed_events INTEGER NOT NULL DEFAULT 0
+    );
+
+    CREATE TABLE IF NOT EXISTS group_memories (
+      scope TEXT PRIMARY KEY,
+      summary TEXT NOT NULL DEFAULT '',
+      updated_at INTEGER NOT NULL DEFAULT 0
+    );
+
+    CREATE TABLE IF NOT EXISTS member_relations (
+      id INTEGER PRIMARY KEY AUTOINCREMENT,
+      scope TEXT NOT NULL DEFAULT '',
+      owner_uid TEXT NOT NULL DEFAULT '',
+      target_uid TEXT NOT NULL DEFAULT '',
+      target_name TEXT NOT NULL DEFAULT '',
+      relation TEXT NOT NULL DEFAULT '',
+      note TEXT NOT NULL DEFAULT '',
+      created_at INTEGER NOT NULL DEFAULT 0,
+      updated_at INTEGER NOT NULL DEFAULT 0
+    );
+    CREATE INDEX IF NOT EXISTS idx_relations_owner ON member_relations(owner_uid, scope);
+
+    CREATE TABLE IF NOT EXISTS memory_audits (
+      id INTEGER PRIMARY KEY AUTOINCREMENT,
+      action TEXT NOT NULL,
+      target_type TEXT NOT NULL,
+      scope TEXT NOT NULL DEFAULT '',
+      target_id TEXT NOT NULL DEFAULT '',
+      detail TEXT NOT NULL DEFAULT '',
+      created_at INTEGER NOT NULL
+    );
+    CREATE INDEX IF NOT EXISTS idx_audits_time ON memory_audits(created_at DESC, id DESC);
+
+    CREATE TABLE IF NOT EXISTS memory_recalls (
+      id INTEGER PRIMARY KEY AUTOINCREMENT,
+      scope TEXT NOT NULL DEFAULT '',
+      speaker_id TEXT NOT NULL DEFAULT '',
+      query TEXT NOT NULL DEFAULT '',
+      hit_count INTEGER NOT NULL DEFAULT 0,
+      preview TEXT NOT NULL DEFAULT '',
+      created_at INTEGER NOT NULL
+    );
+    CREATE INDEX IF NOT EXISTS idx_recalls_time ON memory_recalls(created_at DESC, id DESC);
+
+    CREATE TABLE IF NOT EXISTS memory_conflicts (
+      id INTEGER PRIMARY KEY AUTOINCREMENT,
+      scope TEXT NOT NULL DEFAULT '',
+      owner_uid TEXT NOT NULL DEFAULT '',
+      fact_key TEXT NOT NULL DEFAULT '',
+      left_fact_id INTEGER NOT NULL,
+      right_fact_id INTEGER NOT NULL,
+      reason TEXT NOT NULL DEFAULT '',
+      status TEXT NOT NULL DEFAULT 'pending',
+      resolution TEXT NOT NULL DEFAULT '',
+      created_at INTEGER NOT NULL,
+      resolved_at INTEGER NOT NULL DEFAULT 0
+    );
+    CREATE INDEX IF NOT EXISTS idx_conflicts_status ON memory_conflicts(status, created_at DESC);
+  `);
+
+  function ensureColumns(table, columnDefs) {
+    const cols = new Set(db.prepare(`PRAGMA table_info(${table})`).all().map((r) => r.name));
+    for (const [col, def] of columnDefs) {
+      if (!cols.has(col)) {
+        db.exec(`ALTER TABLE ${table} ADD COLUMN ${col} ${def}`);
+      }
+    }
+  }
+
+  ensureColumns('memory_facts', [
+    ['category', "TEXT NOT NULL DEFAULT '其他'"],
+    ['fact_key', "TEXT NOT NULL DEFAULT ''"],
+    ['event_date', "TEXT NOT NULL DEFAULT ''"],
+    ['owner_uid', "TEXT NOT NULL DEFAULT ''"],
+    ['visibility', "TEXT NOT NULL DEFAULT 'public'"],
+    ['archived', 'INTEGER NOT NULL DEFAULT 0'],
+  ]);
+
+  ensureColumns('member_profiles', [
+    ['aliases_json', "TEXT NOT NULL DEFAULT '[]'"],
+    ['relation', "TEXT NOT NULL DEFAULT ''"],
+    ['dm_nickname', "TEXT NOT NULL DEFAULT ''"],
+    ['dm_relation', "TEXT NOT NULL DEFAULT ''"],
+    ['dm_summary', "TEXT NOT NULL DEFAULT ''"],
+    ['jokes_json', "TEXT NOT NULL DEFAULT '[]'"],
+  ]);
+
+  db.exec(`
+    CREATE INDEX IF NOT EXISTS idx_facts_active_vis ON memory_facts(archived, scope, visibility, owner_uid);
+  `);
+
+  function safeParseJsonArray(raw, maxLen = 12) {
+    try {
+      const parsed = JSON.parse(raw || '[]');
+      return Array.isArray(parsed) ? parsed.slice(0, maxLen) : [];
+    } catch {
+      return [];
+    }
+  }
+
+  function writeAudit(action, targetType, scope = '', targetId = '', detail = '', nowMs = Date.now()) {
+    if (closed) return;
+    try {
+      db.prepare(`
+        INSERT INTO memory_audits(action, target_type, scope, target_id, detail, created_at)
+        VALUES (?, ?, ?, ?, ?, ?)
+      `).run(
+        String(action || '').slice(0, 32),
+        String(targetType || '').slice(0, 24),
+        String(scope || '').slice(0, 64),
+        String(targetId || '').slice(0, 64),
+        String(detail || '').slice(0, 240),
+        Number(nowMs) || Date.now(),
+      );
+      const cnt = Number(db.prepare(`SELECT COUNT(*) AS c FROM memory_audits`).get()?.c) || 0;
+      if (cnt > 500) {
+        const cut = db.prepare(`SELECT id FROM memory_audits ORDER BY id DESC LIMIT 1 OFFSET 499`).get();
+        if (cut?.id) db.prepare(`DELETE FROM memory_audits WHERE id < ?`).run(cut.id);
+      }
+    } catch {}
+  }
+
+  const stmtInsertEvent = db.prepare(`
+    INSERT INTO raw_events(scope, group_id, user_id, nickname, text, is_self, created_at)
+    VALUES (?, ?, ?, ?, ?, ?, ?)
+  `);
+  const stmtUpsertActivity = db.prepare(`
+    INSERT INTO member_profiles(group_id, user_id, nickname, summary, tags_json, msg_count, interaction_count, affinity, last_seen_at, updated_at)
+    VALUES (?, ?, ?, '', '[]', 1, ?, ?, ?, ?)
+    ON CONFLICT(group_id, user_id) DO UPDATE SET
+      nickname = CASE WHEN excluded.nickname <> '' THEN excluded.nickname ELSE member_profiles.nickname END,
+      msg_count = member_profiles.msg_count + 1,
+      interaction_count = member_profiles.interaction_count + excluded.interaction_count,
+      affinity = MIN(100, member_profiles.affinity + excluded.affinity),
+      last_seen_at = MAX(member_profiles.last_seen_at, excluded.last_seen_at),
+      updated_at = excluded.updated_at
+  `);
+  const stmtSelectScopeFacts = db.prepare(`
+    SELECT id, scope, kind, category, fact_key, event_date, owner_uid, visibility, content, importance, hits, created_at, updated_at
+    FROM memory_facts WHERE scope = ? AND COALESCE(archived, 0) = 0 ORDER BY updated_at DESC LIMIT 150
+  `);
+  const stmtInsertFact = db.prepare(`
+    INSERT INTO memory_facts(scope, kind, category, fact_key, event_date, owner_uid, visibility, archived, content, importance, hits, created_at, updated_at)
+    VALUES (?, ?, ?, ?, ?, ?, ?, 0, ?, ?, 1, ?, ?)
+  `);
+  const stmtBumpFact = db.prepare(`
+    UPDATE memory_facts SET hits = hits + 1, importance = MAX(importance, ?), updated_at = ? WHERE id = ?
+  `);
+  const stmtDeleteFact = db.prepare(`DELETE FROM memory_facts WHERE id = ?`);
+
+  function recordEvent({
+    scope = '',
+    groupId = '',
+    userId = '',
+    nickname = '',
+    text = '',
+    isSelf = false,
+    isDirectToBot = false,
+    ts = Date.now(),
+  } = {}) {
+    if (closed) return;
+    const cleanText = String(text ?? '').trim().slice(0, 600);
+    if (!cleanText) return;
+    const gid = String(groupId || '').replace(/\D/g, '') || (String(scope).startsWith('group:') ? String(scope).slice(6).replace(/\D/g, '') : '');
+    let uid = String(userId || '').replace(/\D/g, '');
+    const cleanName = String(nickname || '').trim().slice(0, 40);
+    if (!uid && cleanName) uid = `name:${cleanName}`;
+    const now = Number(ts) || Date.now();
+    const sc = String(scope || (gid ? `group:${gid}` : (uid ? `private:${uid}` : 'global')));
+    const profileGid = gid || (sc.startsWith('private:') ? 'private' : '');
+    try {
+      stmtInsertEvent.run(sc, profileGid, uid, cleanName, cleanText, isSelf ? 1 : 0, now);
+      if (!isSelf && profileGid && uid) {
+        const interDelta = isDirectToBot ? 1 : 0;
+        const affDelta = isDirectToBot ? 3 : 1;
+        stmtUpsertActivity.run(profileGid, uid, cleanName, interDelta, affDelta, now, now);
+      }
+    } catch (err) {
+      log(`[memory-sqlite] 写入 L0 事件失败: ${err?.message ?? err}`);
+    }
+  }
+
+  function maybeRecordConflict(newRow, candidates, nowMs = Date.now()) {
+    let created = 0;
+    for (const row of candidates) {
+      if (row.id === newRow.id) continue;
+      if ((row.visibility || 'public') !== (newRow.visibility || 'public')) continue;
+      let reason = '';
+      if (newRow.fact_key && row.fact_key && row.fact_key === newRow.fact_key && row.content !== newRow.content) {
+        reason = `同属性键「${newRow.fact_key}」存在不同表述`;
+      } else if (
+        (!newRow.owner_uid || !row.owner_uid || row.owner_uid === newRow.owner_uid)
+        && (() => {
+          const sim = jaccardBigram(row.content, newRow.content);
+          return sim >= 0.38 && sim < 0.78;
+        })()
+      ) {
+        reason = '同范围内表述部分重叠，疑似状态变更或冲突';
+      }
+      if (!reason) continue;
+      const a = Math.min(row.id, newRow.id);
+      const b = Math.max(row.id, newRow.id);
+      const dupConf = db.prepare(`
+        SELECT 1 FROM memory_conflicts
+        WHERE ((left_fact_id = ? AND right_fact_id = ?) OR (left_fact_id = ? AND right_fact_id = ?))
+        LIMIT 1
+      `).get(a, b, b, a);
+      if (dupConf) continue;
+      db.prepare(`
+        INSERT INTO memory_conflicts(scope, owner_uid, fact_key, left_fact_id, right_fact_id, reason, status, created_at)
+        VALUES (?, ?, ?, ?, ?, ?, 'pending', ?)
+      `).run(newRow.scope, newRow.owner_uid || row.owner_uid || '', newRow.fact_key || row.fact_key || '', a, b, reason, nowMs);
+      created += 1;
+      break;
+    }
+    return created;
+  }
+
+  function addFact({
+    scope = 'global',
+    kind = 'fact',
+    category = '其他',
+    factKey = '',
+    eventDate = '',
+    ownerUid = '',
+    visibility = 'public',
+    content = '',
+    importance = 3,
+    nowMs = Date.now(),
+  } = {}) {
+    if (closed) return { ok: false, reason: 'closed' };
+    const clean = String(content ?? '').trim();
+    if (!passesMemoryQualityGate(clean)) {
+      return { ok: false, reason: 'rejected_by_quality_gate' };
+    }
+    const sc = String(scope || 'global').trim() || 'global';
+    const vis = String(visibility || 'public').trim() === 'dm' ? 'dm' : 'public';
+    const cleanKind = String(kind || 'fact').slice(0, 24);
+    const cleanCat = String(category || '其他').trim().slice(0, 16) || '其他';
+    const cleanKey = String(factKey || '').trim().slice(0, 48);
+    const cleanDate = String(eventDate || '').trim().slice(0, 24);
+    const cleanOwner = String(ownerUid || '').trim().slice(0, 48);
+    const imp = Math.min(5, Math.max(1, Math.round(Number(importance) || 3)));
+    const existing = stmtSelectScopeFacts.all(sc).filter((r) => (r.visibility || 'public') === vis);
+    for (const row of existing) {
+      if (row.content === clean || jaccardBigram(row.content, clean) >= 0.78) {
+        stmtBumpFact.run(imp, nowMs, row.id);
+        return { ok: true, id: row.id, merged: true };
+      }
+    }
+    const res = stmtInsertFact.run(sc, cleanKind, cleanCat, cleanKey, cleanDate, cleanOwner, vis, clean, imp, nowMs, nowMs);
+    const newId = Number(res.lastInsertRowid);
+    const conflictCount = maybeRecordConflict({
+      id: newId,
+      scope: sc,
+      owner_uid: cleanOwner,
+      fact_key: cleanKey,
+      visibility: vis,
+      content: clean,
+    }, existing, nowMs);
+    writeAudit('add', 'fact', sc, String(newId), `${vis === 'dm' ? '[私聊]' : ''}[${cleanCat}] ${clean.slice(0, 80)}`, nowMs);
+    return { ok: true, id: newId, merged: false, conflictCreated: conflictCount > 0 };
+  }
+
+  function updateFact({
+    id,
+    content,
+    category,
+    kind,
+    importance,
+    factKey,
+    eventDate,
+    visibility,
+    nowMs = Date.now(),
+  } = {}) {
+    if (closed) return { ok: false, reason: 'closed' };
+    const numId = Number(id);
+    if (!Number.isSafeInteger(numId) || numId <= 0) return { ok: false, reason: 'invalid_id' };
+    const cur = db.prepare(`SELECT * FROM memory_facts WHERE id = ?`).get(numId);
+    if (!cur) return { ok: false, reason: 'not_found' };
+    const nextContent = content !== undefined ? String(content).trim() : cur.content;
+    if (!passesMemoryQualityGate(nextContent)) return { ok: false, reason: 'rejected_by_quality_gate' };
+    const nextCat = category !== undefined ? (String(category).trim().slice(0, 16) || '其他') : (cur.category || '其他');
+    const nextKind = kind !== undefined ? (String(kind).trim().slice(0, 24) || 'fact') : (cur.kind || 'fact');
+    const nextImp = importance !== undefined ? Math.min(5, Math.max(1, Math.round(Number(importance) || 3))) : cur.importance;
+    const nextKey = factKey !== undefined ? String(factKey).trim().slice(0, 48) : (cur.fact_key || '');
+    const nextDate = eventDate !== undefined ? String(eventDate).trim().slice(0, 24) : (cur.event_date || '');
+    const nextVis = visibility !== undefined ? (String(visibility) === 'dm' ? 'dm' : 'public') : (cur.visibility || 'public');
+    db.prepare(`
+      UPDATE memory_facts SET content = ?, category = ?, kind = ?, importance = ?, fact_key = ?, event_date = ?, visibility = ?, updated_at = ?
+      WHERE id = ?
+    `).run(nextContent, nextCat, nextKind, nextImp, nextKey, nextDate, nextVis, nowMs, numId);
+    writeAudit('update', 'fact', cur.scope, String(numId), `[${nextCat}] ${nextContent.slice(0, 80)}`, nowMs);
+    return { ok: true, id: numId };
+  }
+
+  function archiveFact(id, nowMs = Date.now()) {
+    if (closed) return false;
+    const numId = Number(id);
+    if (!Number.isSafeInteger(numId) || numId <= 0) return false;
+    const cur = db.prepare(`SELECT scope, content FROM memory_facts WHERE id = ?`).get(numId);
+    const res = db.prepare(`UPDATE memory_facts SET archived = 1, updated_at = ? WHERE id = ? AND COALESCE(archived, 0) = 0`).run(nowMs, numId);
+    if (res.changes > 0 && cur) writeAudit('archive', 'fact', cur.scope, String(numId), cur.content.slice(0, 80), nowMs);
+    return res.changes > 0;
+  }
+
+  function restoreFact(id, nowMs = Date.now()) {
+    if (closed) return false;
+    const numId = Number(id);
+    if (!Number.isSafeInteger(numId) || numId <= 0) return false;
+    const cur = db.prepare(`SELECT scope, content FROM memory_facts WHERE id = ?`).get(numId);
+    const res = db.prepare(`UPDATE memory_facts SET archived = 0, updated_at = ? WHERE id = ? AND COALESCE(archived, 0) = 1`).run(nowMs, numId);
+    if (res.changes > 0 && cur) writeAudit('restore', 'fact', cur.scope, String(numId), cur.content.slice(0, 80), nowMs);
+    return res.changes > 0;
+  }
+
+  function deleteFact(id) {
+    if (closed) return false;
+    const numId = Number(id);
+    if (!Number.isSafeInteger(numId) || numId <= 0) return false;
+    const cur = db.prepare(`SELECT scope, content FROM memory_facts WHERE id = ?`).get(numId);
+    const res = stmtDeleteFact.run(numId);
+    if (res.changes > 0 && cur) writeAudit('delete', 'fact', cur.scope, String(numId), cur.content.slice(0, 80));
+    return res.changes > 0;
+  }
+
+  function upsertProfile({
+    groupId = '',
+    userId = '',
+    nickname = '',
+    summary = '',
+    tags = null,
+    aliases = null,
+    relation = undefined,
+    dmNickname = undefined,
+    dmRelation = undefined,
+    dmSummary = undefined,
+    jokes = null,
+    nowMs = Date.now(),
+  } = {}) {
+    if (closed) return false;
+    const gid = normalizeProfileGroupId(groupId);
+    const cleanName = String(nickname || '').trim().slice(0, 40);
+    let uid = String(userId || '').replace(/\D/g, '');
+    if (!gid) return false;
+    if (!uid && cleanName) {
+      const byName = db.prepare(`SELECT user_id FROM member_profiles WHERE group_id = ? AND nickname = ? LIMIT 1`).get(gid, cleanName);
+      uid = byName?.user_id || `name:${cleanName}`;
+    }
+    if (!uid) return false;
+    const cleanSum = String(summary || '').trim().slice(0, 240);
+    const tagsJson = JSON.stringify(
+      Array.isArray(tags) ? tags.map((t) => String(t || '').trim()).filter(Boolean).slice(0, 8) : [],
+    );
+    const aliasesJson = JSON.stringify(
+      Array.isArray(aliases) ? aliases.map((t) => String(t || '').trim()).filter(Boolean).slice(0, 8) : [],
+    );
+    const jokesJson = JSON.stringify(
+      Array.isArray(jokes) ? jokes.map((t) => String(t || '').trim()).filter(Boolean).slice(0, 12) : [],
+    );
+    const cleanRel = relation !== undefined ? String(relation || '').trim().slice(0, 60) : null;
+    const cleanDmNick = dmNickname !== undefined ? String(dmNickname || '').trim().slice(0, 40) : null;
+    const cleanDmRel = dmRelation !== undefined ? String(dmRelation || '').trim().slice(0, 60) : null;
+    const cleanDmSum = dmSummary !== undefined ? String(dmSummary || '').trim().slice(0, 240) : null;
+
+    const cur = db.prepare(`SELECT * FROM member_profiles WHERE group_id = ? AND user_id = ?`).get(gid, uid);
+    if (!cur) {
+      db.prepare(`
+        INSERT INTO member_profiles(
+          group_id, user_id, nickname, summary, tags_json,
+          aliases_json, relation, dm_nickname, dm_relation, dm_summary, jokes_json,
+          msg_count, interaction_count, affinity, last_seen_at, updated_at
+        )
+        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 0, 0, 0, ?, ?)
+      `).run(
+        gid, uid, cleanName, cleanSum, tagsJson,
+        aliasesJson, cleanRel || '', cleanDmNick || '', cleanDmRel || '', cleanDmSum || '', jokesJson,
+        nowMs, nowMs,
+      );
+    } else {
+      const nextSum = summary !== '' ? cleanSum : cur.summary;
+      const nextTags = tags !== null ? tagsJson : cur.tags_json;
+      const nextAliases = aliases !== null ? aliasesJson : (cur.aliases_json || '[]');
+      const nextJokes = jokes !== null ? jokesJson : (cur.jokes_json || '[]');
+      const nextRel = cleanRel !== null ? cleanRel : (cur.relation || '');
+      const nextDmNick = cleanDmNick !== null ? cleanDmNick : (cur.dm_nickname || '');
+      const nextDmRel = cleanDmRel !== null ? cleanDmRel : (cur.dm_relation || '');
+      const nextDmSum = cleanDmSum !== null ? cleanDmSum : (cur.dm_summary || '');
+      db.prepare(`
+        UPDATE member_profiles SET
+          nickname = CASE WHEN ? <> '' THEN ? ELSE nickname END,
+          summary = ?,
+          tags_json = ?,
+          aliases_json = ?,
+          relation = ?,
+          dm_nickname = ?,
+          dm_relation = ?,
+          dm_summary = ?,
+          jokes_json = ?,
+          updated_at = ?
+        WHERE group_id = ? AND user_id = ?
+      `).run(
+        cleanName, cleanName, nextSum, nextTags,
+        nextAliases, nextRel, nextDmNick, nextDmRel, nextDmSum, nextJokes,
+        nowMs, gid, uid,
+      );
+    }
+    writeAudit('update', 'profile', gid === 'private' ? `private:${uid}` : `group:${gid}`, uid, `更新画像 ${cleanName || uid}`, nowMs);
+    return true;
+  }
+
+  function deleteProfile({ groupId = '', userId = '' } = {}) {
+    if (closed) return false;
+    const gid = normalizeProfileGroupId(groupId);
+    const rawUid = String(userId || '').trim();
+    const digitUid = rawUid.replace(/\D/g, '');
+    const uid = rawUid.startsWith('name:') ? rawUid : (digitUid || rawUid);
+    if (!gid || !uid) return false;
+    const res = db.prepare(`DELETE FROM member_profiles WHERE group_id = ? AND user_id = ?`).run(gid, uid);
+    return Number(res.changes) > 0;
+  }
+
+  function listMemberEvents({ groupId = '', userId = '', limit = 30 } = {}) {
+    if (closed) return [];
+    const lim = Math.min(100, Math.max(1, Number(limit) || 30));
+    const gid = normalizeProfileGroupId(groupId);
+    const rawUid = String(userId || '').trim();
+    const uid = rawUid.startsWith('name:') ? rawUid : (rawUid.replace(/\D/g, '') || rawUid);
+    const clauses = [];
+    const params = [];
+    if (gid === 'private') {
+      clauses.push("(group_id = 'private' OR scope LIKE 'private:%')");
+    } else if (gid) {
+      clauses.push('group_id = ?');
+      params.push(gid);
+    }
+    if (uid) {
+      clauses.push('user_id = ?');
+      params.push(uid);
+    }
+    const whereSql = clauses.length ? `WHERE ${clauses.join(' AND ')}` : '';
+    const rows = db.prepare(`
+      SELECT id, scope, group_id, user_id, nickname, text, is_self, created_at
+      FROM raw_events
+      ${whereSql}
+      ORDER BY created_at DESC, id DESC
+      LIMIT ?
+    `).all(...params, lim);
+    return rows.map((r) => ({
+      id: r.id,
+      scope: r.scope,
+      groupId: r.group_id,
+      userId: r.user_id,
+      nickname: r.nickname,
+      text: r.text,
+      isSelf: Boolean(r.is_self),
+      createdAt: r.created_at,
+    }));
+  }
+
+  function listProfiles({ groupId = '', limit = 40 } = {}) {
+    if (closed) return [];
+    const lim = Math.min(100, Math.max(1, Number(limit) || 40));
+    const gid = normalizeProfileGroupId(groupId);
+    const rows = gid
+      ? db.prepare(`SELECT * FROM member_profiles WHERE group_id = ? ORDER BY affinity DESC, msg_count DESC, last_seen_at DESC LIMIT ?`).all(gid, lim)
+      : db.prepare(`SELECT * FROM member_profiles ORDER BY affinity DESC, msg_count DESC, last_seen_at DESC LIMIT ?`).all(lim);
+    return rows.map((r) => {
+      const dmFactsRow = db.prepare(`
+        SELECT COUNT(*) AS c FROM memory_facts
+        WHERE COALESCE(archived, 0) = 0 AND visibility = 'dm' AND (owner_uid = ? OR scope = ?)
+      `).get(r.user_id, `private:${r.user_id}`);
+      const factCntRow = db.prepare(`
+        SELECT COUNT(*) AS c FROM memory_facts
+        WHERE COALESCE(archived, 0) = 0 AND (owner_uid = ? OR scope = ?)
+      `).get(r.user_id, `private:${r.user_id}`);
+      return {
+        groupId: r.group_id,
+        userId: r.user_id,
+        nickname: r.nickname,
+        summary: r.summary,
+        tags: safeParseJsonArray(r.tags_json, 8),
+        aliases: safeParseJsonArray(r.aliases_json, 8),
+        relation: r.relation || '',
+        dmNickname: r.dm_nickname || '',
+        dmRelation: r.dm_relation || '',
+        dmSummary: r.dm_summary || '',
+        jokes: safeParseJsonArray(r.jokes_json, 12),
+        hasDm: Boolean(r.dm_summary || r.dm_nickname || r.dm_relation || (Number(dmFactsRow?.c) || 0) > 0),
+        factCount: Number(factCntRow?.c) || 0,
+        msgCount: r.msg_count,
+        interactionCount: r.interaction_count,
+        affinity: r.affinity,
+        lastSeenAt: r.last_seen_at,
+        updatedAt: r.updated_at,
+      };
+    });
+  }
+
+  function recall({ scope = '', query = '', limit = 6, includeDm = false, ownerUid = '' } = {}) {
+    if (closed) return [];
+    const lim = Math.min(20, Math.max(1, Number(limit) || 6));
+    const q = String(query ?? '').trim();
+    const isPrivate = String(scope || '').startsWith('private:');
+    const allowDm = Boolean(includeDm || isPrivate);
+    const scopes = scope && scope !== 'global' ? [scope, 'global'] : ['global'];
+    const placeholders = scopes.map(() => '?').join(', ');
+    const visClause = allowDm ? '1 = 1' : "COALESCE(f.visibility, 'public') <> 'dm'";
+    const visClausePlain = allowDm ? '1 = 1' : "COALESCE(visibility, 'public') <> 'dm'";
+    const ownerClause = ownerUid ? `OR (owner_uid = ? AND COALESCE(archived, 0) = 0 AND ${visClausePlain})` : '';
+    const ownerArgs = ownerUid ? [String(ownerUid)] : [];
+
+    const pool = new Map();
+    if (q) {
+      const tokens = tokenizeMultilingual(q).filter((t) => t.length >= 2).slice(0, 6);
+      if (tokens.length > 0) {
+        const matchExpr = tokens.map((t) => `"${t.replace(/"/g, '')}"`).join(' OR ');
+        try {
+          const ftsRows = db.prepare(`
+            SELECT f.* FROM memory_facts f
+            JOIN memory_facts_fts fts ON f.id = fts.rowid
+            WHERE memory_facts_fts MATCH ? AND COALESCE(f.archived, 0) = 0 AND ${visClause}
+              AND (f.scope IN (${placeholders})${ownerUid ? ' OR f.owner_uid = ?' : ''})
+            LIMIT 40
+          `).all(matchExpr, ...scopes, ...ownerArgs);
+          for (const r of ftsRows) pool.set(r.id, r);
+        } catch {}
+      }
+    }
+
+    const recentRows = db.prepare(`
+      SELECT * FROM memory_facts
+      WHERE COALESCE(archived, 0) = 0 AND ${visClausePlain}
+        AND (scope IN (${placeholders}) ${ownerClause})
+      ORDER BY importance DESC, updated_at DESC LIMIT 60
+    `).all(...scopes, ...ownerArgs);
+    for (const r of recentRows) {
+      if (!pool.has(r.id)) pool.set(r.id, r);
+    }
+
+    const allCandidates = [...pool.values()];
+    if (!allCandidates.length) return [];
+
+    return selectHybridMemories(allCandidates, {
+      queryText: q,
+      limit: lim,
+      getText: (r) => r.content,
+      isPinned: (r) => Number(r.importance) >= 5,
+      getTime: (r) => Number(r.updated_at) || Number(r.created_at) || 0,
+    });
+  }
+
+  function buildPromptInjection({ scope = '', query = '', speakerId = '', maxChars = 420, recordTrace = false } = {}) {
+    if (closed) return '';
+    const sc = String(scope || '');
+    const gm = /^(group|private):(\d+)$/.exec(sc);
+    const isPrivate = Boolean(gm && gm[1] === 'private');
+    const cleanSpeaker = String(speakerId || '').replace(/\D/g, '');
+    const facts = recall({
+      scope: sc,
+      query,
+      limit: 4,
+      includeDm: isPrivate,
+      ownerUid: cleanSpeaker || (isPrivate ? gm[2] : ''),
+    });
+    const lines = [];
+    for (const f of facts) {
+      const tagPrefix = f.visibility === 'dm' ? '[私聊] ' : '';
+      lines.push(`- ${tagPrefix}${f.content}`);
+    }
+    if (gm && (speakerId || isPrivate)) {
+      const profGid = isPrivate ? 'private' : gm[2];
+      const uid = cleanSpeaker || (isPrivate ? gm[2] : '');
+      let prof = uid ? db.prepare(`SELECT * FROM member_profiles WHERE group_id = ? AND user_id = ?`).get(profGid, uid) : null;
+      if (isPrivate && uid && (!prof || (!prof.dm_nickname && !prof.dm_relation && !prof.dm_summary))) {
+        const crossProf = db.prepare(`
+          SELECT * FROM member_profiles WHERE user_id = ?
+          ORDER BY (CASE WHEN dm_summary <> '' OR dm_nickname <> '' OR dm_relation <> '' THEN 0 ELSE 1 END), updated_at DESC
+          LIMIT 1
+        `).get(uid);
+        if (crossProf) prof = crossProf;
+      }
+      if (prof) {
+        const tags = safeParseJsonArray(prof.tags_json, 8);
+        const jokes = safeParseJsonArray(prof.jokes_json, 4);
+        if (isPrivate) {
+          const nick = prof.dm_nickname || prof.nickname || uid;
+          const rel = prof.dm_relation || prof.relation;
+          const sum = prof.dm_summary || prof.summary;
+          if (sum || rel || prof.affinity >= 10 || tags.length) {
+            const desc = [
+              nick,
+              rel ? `关系:${rel}` : '',
+              `互动好感=${prof.affinity}`,
+              tags.length ? `兴趣:${tags.slice(0, 3).join('/')}` : '',
+              sum || '',
+            ].filter(Boolean).join(' · ');
+            lines.push(`- [私聊画像] ${desc}`);
+          }
+        } else if (prof.summary || prof.relation || prof.affinity >= 10 || tags.length || jokes.length) {
+          const desc = [
+            prof.nickname || uid,
+            prof.relation ? `关系:${prof.relation}` : '',
+            `互动好感=${prof.affinity}`,
+            tags.length ? `兴趣:${tags.slice(0, 3).join('/')}` : '',
+            prof.summary || '',
+            jokes.length ? `梗:${jokes.slice(0, 2).join('/')}` : '',
+          ].filter(Boolean).join(' · ');
+          lines.push(`- [画像] ${desc}`);
+        }
+      }
+    }
+    if (!lines.length) return '';
+    const header = isPrivate ? '【L1/L2 私聊与跨场景记忆召回】' : '【L1/L2 分层长期记忆召回】';
+    const rawText = `${header}\n${lines.join('\n')}`;
+    const cap = Math.max(150, Math.min(1200, Number(maxChars) || 420));
+    const finalText = rawText.length <= cap ? rawText : `${rawText.slice(0, cap - 1)}…`;
+    if (recordTrace) {
+      try {
+        db.prepare(`
+          INSERT INTO memory_recalls(scope, speaker_id, query, hit_count, preview, created_at)
+          VALUES (?, ?, ?, ?, ?, ?)
+        `).run(sc.slice(0, 64), String(speakerId || '').slice(0, 48), String(query || '').slice(0, 120), lines.length, finalText.slice(0, 240), Date.now());
+        const rCnt = Number(db.prepare(`SELECT COUNT(*) AS c FROM memory_recalls`).get()?.c) || 0;
+        if (rCnt > 300) {
+          const cut = db.prepare(`SELECT id FROM memory_recalls ORDER BY id DESC LIMIT 1 OFFSET 299`).get();
+          if (cut?.id) db.prepare(`DELETE FROM memory_recalls WHERE id < ?`).run(cut.id);
+        }
+      } catch {}
+    }
+    return finalText;
+  }
+
+  function runSleepConsolidation({ nowMs = Date.now(), maxRawEvents = 3000 } = {}) {
+    if (closed) return { mergedFacts: 0, prunedFacts: 0, updatedProfiles: 0, trimmedEvents: 0 };
+    let mergedFacts = 0;
+    let prunedFacts = 0;
+    let updatedProfiles = 0;
+    let trimmedEvents = 0;
+
+    // 1. 清理 30 天以上且重要性 <= 2、命中仅 1 次的低价值事实
+    const staleCutoff = nowMs - 30 * 24 * 60 * 60 * 1000;
+    const delRes = db.prepare(`
+      DELETE FROM memory_facts WHERE importance <= 2 AND hits <= 1 AND updated_at < ? AND COALESCE(archived, 0) = 0
+    `).run(staleCutoff);
+    prunedFacts += Number(delRes.changes) || 0;
+
+    // 2. 合并同一 scope + visibility 下高相似度重复事实
+    const scopes = db.prepare(`SELECT DISTINCT scope FROM memory_facts WHERE COALESCE(archived, 0) = 0`).all().map((r) => r.scope);
+    for (const sc of scopes) {
+      const rows = db.prepare(`
+        SELECT * FROM memory_facts WHERE scope = ? AND COALESCE(archived, 0) = 0
+        ORDER BY importance DESC, hits DESC, updated_at DESC
+      `).all(sc);
+      const kept = [];
+      for (const r of rows) {
+        const dup = kept.find((k) => (k.visibility || 'public') === (r.visibility || 'public') && jaccardBigram(k.content, r.content) >= 0.78);
+        if (dup) {
+          db.prepare(`UPDATE memory_facts SET hits = hits + ?, updated_at = MAX(updated_at, ?) WHERE id = ?`).run(r.hits, r.updated_at, dup.id);
+          db.prepare(`DELETE FROM memory_facts WHERE id = ?`).run(r.id);
+          mergedFacts += 1;
+        } else {
+          kept.push(r);
+        }
+      }
+    }
+
+    // 3. 根据 L0 最近对话提炼群友高频兴趣标签补充到 L2 画像
+    const activeMembers = db.prepare(`
+      SELECT DISTINCT group_id, user_id FROM raw_events
+      WHERE is_self = 0 AND group_id <> '' AND user_id <> ''
+      ORDER BY created_at DESC LIMIT 80
+    `).all();
+    for (const pair of activeMembers) {
+      const msgs = db.prepare(`
+        SELECT text FROM raw_events WHERE group_id = ? AND user_id = ? AND is_self = 0
+        ORDER BY created_at DESC LIMIT 60
+      `).all(pair.group_id, pair.user_id).map((m) => m.text);
+      const tags = extractInterestTagsFromTexts(msgs, 5);
+      if (tags.length > 0) {
+        const cur = db.prepare(`SELECT tags_json FROM member_profiles WHERE group_id = ? AND user_id = ?`).get(pair.group_id, pair.user_id);
+        let mergedTags = tags;
+        if (cur) {
+          try {
+            const old = JSON.parse(cur.tags_json || '[]');
+            mergedTags = [...new Set([...old, ...tags])].slice(0, 6);
+          } catch {}
+          db.prepare(`UPDATE member_profiles SET tags_json = ?, updated_at = ? WHERE group_id = ? AND user_id = ?`)
+            .run(JSON.stringify(mergedTags), nowMs, pair.group_id, pair.user_id);
+          updatedProfiles += 1;
+        }
+      }
+    }
+
+    // 4. 裁剪过旧的 L0 原始流，保留最近 maxRawEvents 条
+    const cntRow = db.prepare(`SELECT COUNT(*) AS cnt FROM raw_events`).get();
+    const total = Number(cntRow?.cnt) || 0;
+    const keepLimit = Math.max(200, Number(maxRawEvents) || 3000);
+    if (total > keepLimit) {
+      const cutoffRow = db.prepare(`
+        SELECT id FROM raw_events ORDER BY id DESC LIMIT 1 OFFSET ?
+      `).get(keepLimit - 1);
+      if (cutoffRow?.id) {
+        const trimRes = db.prepare(`DELETE FROM raw_events WHERE id < ?`).run(cutoffRow.id);
+        trimmedEvents += Number(trimRes.changes) || 0;
+      }
+    }
+
+    db.prepare(`
+      INSERT INTO sleep_runs(ran_at, merged_facts, pruned_facts, updated_profiles, trimmed_events)
+      VALUES (?, ?, ?, ?, ?)
+    `).run(nowMs, mergedFacts, prunedFacts, updatedProfiles, trimmedEvents);
+
+    log(`[memory-sqlite] 夜间 Sleep 整理完成: 合并=${mergedFacts}, 清理=${prunedFacts}, 更新画像=${updatedProfiles}, 裁剪L0=${trimmedEvents}`);
+    return { ranAt: nowMs, mergedFacts, prunedFacts, updatedProfiles, trimmedEvents };
+  }
+
+  function upsertRelation({
+    scope = '',
+    ownerUid = '',
+    targetUid = '',
+    targetName = '',
+    relation = '',
+    note = '',
+    nowMs = Date.now(),
+  } = {}) {
+    if (closed) return { ok: false };
+    const cleanOwner = String(ownerUid || '').trim().slice(0, 48);
+    const cleanRel = String(relation || '').trim().slice(0, 40);
+    const cleanTargetName = String(targetName || '').trim().slice(0, 40);
+    const cleanTargetUid = String(targetUid || '').trim().slice(0, 48);
+    if (!cleanOwner || !cleanRel || (!cleanTargetName && !cleanTargetUid)) return { ok: false };
+    const sc = String(scope || '').trim().slice(0, 64);
+    const cleanNote = String(note || '').trim().slice(0, 160);
+    const res = db.prepare(`
+      INSERT INTO member_relations(scope, owner_uid, target_uid, target_name, relation, note, created_at, updated_at)
+      VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+    `).run(sc, cleanOwner, cleanTargetUid, cleanTargetName, cleanRel, cleanNote, nowMs, nowMs);
+    writeAudit('add', 'relation', sc, cleanOwner, `${cleanRel} -> ${cleanTargetName || cleanTargetUid}`, nowMs);
+    return { ok: true, id: Number(res.lastInsertRowid) };
+  }
+
+  function deleteRelation(id) {
+    if (closed) return false;
+    const numId = Number(id);
+    if (!Number.isSafeInteger(numId) || numId <= 0) return false;
+    const res = db.prepare(`DELETE FROM member_relations WHERE id = ?`).run(numId);
+    if (res.changes > 0) writeAudit('delete', 'relation', '', String(numId), '移除人物关系边');
+    return res.changes > 0;
+  }
+
+  function getGroupMemory(scope = 'global') {
+    if (closed) return { scope, summary: '', updatedAt: 0 };
+    const sc = String(scope || 'global').trim() || 'global';
+    const row = db.prepare(`SELECT scope, summary, updated_at FROM group_memories WHERE scope = ?`).get(sc);
+    return row ? { scope: row.scope, summary: row.summary || '', updatedAt: row.updated_at || 0 } : { scope: sc, summary: '', updatedAt: 0 };
+  }
+
+  function saveGroupMemory({ scope = 'global', summary = '', nowMs = Date.now() } = {}) {
+    if (closed) return false;
+    const sc = String(scope || 'global').trim() || 'global';
+    const clean = String(summary || '').trim().slice(0, 400);
+    db.prepare(`
+      INSERT INTO group_memories(scope, summary, updated_at) VALUES (?, ?, ?)
+      ON CONFLICT(scope) DO UPDATE SET summary = excluded.summary, updated_at = excluded.updated_at
+    `).run(sc, clean, nowMs);
+    writeAudit('update', 'group', sc, sc, `更新群画像摘要（${clean.length} 字）`, nowMs);
+    return true;
+  }
+
+  function getGroupDetail(scope = 'global') {
+    if (closed) return { ok: false };
+    const sc = String(scope || 'global').trim() || 'global';
+    const meta = getGroupMemory(sc);
+    const facts = db.prepare(`
+      SELECT * FROM memory_facts WHERE scope = ? AND COALESCE(archived, 0) = 0 AND COALESCE(visibility, 'public') <> 'dm'
+      ORDER BY importance DESC, updated_at DESC LIMIT 120
+    `).all(sc);
+    const archivedFacts = db.prepare(`
+      SELECT * FROM memory_facts WHERE scope = ? AND COALESCE(archived, 0) = 1
+      ORDER BY updated_at DESC LIMIT 80
+    `).all(sc);
+    return {
+      ok: true,
+      scope: sc,
+      summary: meta.summary,
+      updatedAt: meta.updatedAt,
+      facts,
+      archivedFacts,
+    };
+  }
+
+  function getMemberDetail({ groupId = '', userId = '' } = {}) {
+    if (closed) return { ok: false };
+    const gid = normalizeProfileGroupId(groupId);
+    const rawUid = String(userId || '').trim();
+    const uid = rawUid.startsWith('name:') ? rawUid : (rawUid.replace(/\D/g, '') || rawUid);
+    if (!gid || !uid) return { ok: false };
+    const scopeKey = gid === 'private' ? `private:${uid}` : `group:${gid}`;
+    const profRow = db.prepare(`SELECT * FROM member_profiles WHERE group_id = ? AND user_id = ?`).get(gid, uid);
+    const profile = profRow
+      ? {
+          groupId: profRow.group_id,
+          userId: profRow.user_id,
+          nickname: profRow.nickname,
+          summary: profRow.summary,
+          tags: safeParseJsonArray(profRow.tags_json, 8),
+          aliases: safeParseJsonArray(profRow.aliases_json, 8),
+          relation: profRow.relation || '',
+          dmNickname: profRow.dm_nickname || '',
+          dmRelation: profRow.dm_relation || '',
+          dmSummary: profRow.dm_summary || '',
+          jokes: safeParseJsonArray(profRow.jokes_json, 12),
+          msgCount: profRow.msg_count,
+          interactionCount: profRow.interaction_count,
+          affinity: profRow.affinity,
+          lastSeenAt: profRow.last_seen_at,
+          updatedAt: profRow.updated_at,
+        }
+      : null;
+
+    const publicFacts = db.prepare(`
+      SELECT * FROM memory_facts
+      WHERE COALESCE(archived, 0) = 0 AND COALESCE(visibility, 'public') <> 'dm'
+        AND (owner_uid = ? OR (scope = ? AND (owner_uid = '' OR owner_uid = ?)) OR scope = 'global')
+      ORDER BY CASE WHEN owner_uid = ? THEN 0 WHEN scope = ? THEN 1 ELSE 2 END, importance DESC, updated_at DESC
+      LIMIT 80
+    `).all(uid, scopeKey, uid, uid, scopeKey);
+
+    const dmFacts = db.prepare(`
+      SELECT * FROM memory_facts
+      WHERE COALESCE(archived, 0) = 0 AND visibility = 'dm'
+        AND (owner_uid = ? OR scope = ?)
+      ORDER BY importance DESC, updated_at DESC
+      LIMIT 80
+    `).all(uid, `private:${uid}`);
+
+    const archivedFacts = db.prepare(`
+      SELECT * FROM memory_facts
+      WHERE COALESCE(archived, 0) = 1
+        AND (owner_uid = ? OR scope = ? OR scope = ?)
+      ORDER BY updated_at DESC LIMIT 60
+    `).all(uid, scopeKey, `private:${uid}`);
+
+    const relations = db.prepare(`
+      SELECT * FROM member_relations WHERE owner_uid = ? ORDER BY updated_at DESC, id DESC LIMIT 40
+    `).all(uid);
+
+    const recalls = db.prepare(`
+      SELECT * FROM memory_recalls WHERE speaker_id = ? OR scope = ? OR scope = ?
+      ORDER BY created_at DESC, id DESC LIMIT 30
+    `).all(uid, scopeKey, `private:${uid}`);
+
+    const audits = db.prepare(`
+      SELECT * FROM memory_audits WHERE target_id = ? OR scope = ? OR scope = ?
+      ORDER BY created_at DESC, id DESC LIMIT 40
+    `).all(uid, scopeKey, `private:${uid}`);
+
+    const events = listMemberEvents({ groupId: gid, userId: uid, limit: 30 });
+    return {
+      ok: true,
+      profile,
+      publicFacts,
+      dmFacts,
+      archivedFacts,
+      relations,
+      recalls,
+      audits,
+      events,
+    };
+  }
+
+  function listConflicts({ status = 'pending', limit = 40 } = {}) {
+    if (closed) return [];
+    const lim = Math.min(100, Math.max(1, Number(limit) || 40));
+    const st = String(status || 'pending').trim();
+    const rows = st === 'all'
+      ? db.prepare(`SELECT * FROM memory_conflicts ORDER BY created_at DESC, id DESC LIMIT ?`).all(lim)
+      : db.prepare(`SELECT * FROM memory_conflicts WHERE status = ? ORDER BY created_at DESC, id DESC LIMIT ?`).all(st, lim);
+    const getFact = db.prepare(`SELECT * FROM memory_facts WHERE id = ?`);
+    return rows.map((c) => ({
+      id: c.id,
+      scope: c.scope,
+      ownerUid: c.owner_uid,
+      factKey: c.fact_key,
+      reason: c.reason,
+      status: c.status,
+      resolution: c.resolution,
+      createdAt: c.created_at,
+      resolvedAt: c.resolved_at,
+      leftFact: getFact.get(c.left_fact_id) || null,
+      rightFact: getFact.get(c.right_fact_id) || null,
+    }));
+  }
+
+  function resolveConflict({ id, resolution = 'keep_left', nowMs = Date.now() } = {}) {
+    if (closed) return { ok: false };
+    const numId = Number(id);
+    if (!Number.isSafeInteger(numId) || numId <= 0) return { ok: false };
+    const c = db.prepare(`SELECT * FROM memory_conflicts WHERE id = ?`).get(numId);
+    if (!c) return { ok: false };
+    const resMode = String(resolution || '').trim();
+    if (resMode === 'keep_left') {
+      archiveFact(c.right_fact_id, nowMs);
+    } else if (resMode === 'keep_right') {
+      archiveFact(c.left_fact_id, nowMs);
+    } else if (resMode === 'archive_both') {
+      archiveFact(c.left_fact_id, nowMs);
+      archiveFact(c.right_fact_id, nowMs);
+    } else if (resMode !== 'keep_both') {
+      return { ok: false };
+    }
+    db.prepare(`
+      UPDATE memory_conflicts SET status = 'resolved', resolution = ?, resolved_at = ? WHERE id = ?
+    `).run(resMode, nowMs, numId);
+    writeAudit('resolve', 'conflict', c.scope, String(numId), `冲突裁决: ${resMode}`, nowMs);
+    return { ok: true, id: numId, resolution: resMode };
+  }
+
+  function consolidateMember({ groupId = '', userId = '', nowMs = Date.now() } = {}) {
+    if (closed) return { ok: false, tagsAdded: 0 };
+    const gid = normalizeProfileGroupId(groupId);
+    const rawUid = String(userId || '').trim();
+    const uid = rawUid.startsWith('name:') ? rawUid : (rawUid.replace(/\D/g, '') || rawUid);
+    if (!gid || !uid) return { ok: false, tagsAdded: 0 };
+    const msgs = listMemberEvents({ groupId: gid, userId: uid, limit: 80 }).filter((m) => !m.isSelf).map((m) => m.text);
+    const tags = extractInterestTagsFromTexts(msgs, 5);
+    const cur = db.prepare(`SELECT tags_json FROM member_profiles WHERE group_id = ? AND user_id = ?`).get(gid, uid);
+    if (!cur) return { ok: false, tagsAdded: 0 };
+    const old = safeParseJsonArray(cur.tags_json, 8);
+    const merged = [...new Set([...old, ...tags])].slice(0, 8);
+    const tagsAdded = Math.max(0, merged.length - old.length);
+    db.prepare(`UPDATE member_profiles SET tags_json = ?, updated_at = ? WHERE group_id = ? AND user_id = ?`)
+      .run(JSON.stringify(merged), nowMs, gid, uid);
+    writeAudit('consolidate', 'profile', gid === 'private' ? `private:${uid}` : `group:${gid}`, uid, `单人画像整理，新增标签 ${tagsAdded} 个`, nowMs);
+    return { ok: true, tagsAdded, tags: merged };
+  }
+
+  function flushBacklog({ nowMs = Date.now() } = {}) {
+    if (closed) return { ok: false };
+    const sleep = runSleepConsolidation({ nowMs });
+    let newConflicts = 0;
+    const scopes = db.prepare(`SELECT DISTINCT scope FROM memory_facts WHERE COALESCE(archived, 0) = 0`).all().map((r) => r.scope);
+    for (const sc of scopes) {
+      const rows = db.prepare(`
+        SELECT * FROM memory_facts WHERE scope = ? AND COALESCE(archived, 0) = 0
+        ORDER BY updated_at DESC LIMIT 120
+      `).all(sc);
+      for (let i = 0; i < rows.length; i += 1) {
+        newConflicts += maybeRecordConflict(rows[i], rows.slice(i + 1), nowMs);
+      }
+    }
+    writeAudit('flush', 'system', 'global', 'all', `消化积压：更新画像 ${sleep.updatedProfiles}，新发现冲突 ${newConflicts}`, nowMs);
+    return { ok: true, sleep, newConflicts };
+  }
+
+  function getOverview({ groupId = '', factQuery = '' } = {}) {
+    if (closed) return { ok: false };
+    const l0Count = Number(db.prepare(`SELECT COUNT(*) AS c FROM raw_events`).get()?.c) || 0;
+    const l1Count = Number(db.prepare(`SELECT COUNT(*) AS c FROM memory_facts WHERE COALESCE(archived, 0) = 0`).get()?.c) || 0;
+    const l2Count = Number(db.prepare(`SELECT COUNT(*) AS c FROM member_profiles`).get()?.c) || 0;
+    const conflictCount = Number(db.prepare(`SELECT COUNT(*) AS c FROM memory_conflicts WHERE status = 'pending'`).get()?.c) || 0;
+    const archivedCount = Number(db.prepare(`SELECT COUNT(*) AS c FROM memory_facts WHERE COALESCE(archived, 0) = 1`).get()?.c) || 0;
+    const dmProfCount = Number(db.prepare(`SELECT COUNT(*) AS c FROM member_profiles WHERE dm_summary <> '' OR dm_nickname <> '' OR dm_relation <> ''`).get()?.c) || 0;
+    const lastSleep = db.prepare(`SELECT * FROM sleep_runs ORDER BY id DESC LIMIT 1`).get() || null;
+    const facts = factQuery
+      ? recall({ scope: groupId ? `group:${groupId}` : 'global', query: factQuery, limit: 35, includeDm: true })
+      : db.prepare(`SELECT * FROM memory_facts WHERE COALESCE(archived, 0) = 0 ORDER BY updated_at DESC LIMIT 50`).all();
+    const profiles = listProfiles({ groupId, limit: 60 });
+    return {
+      ok: true,
+      dbPath,
+      counts: {
+        l0: l0Count,
+        l1: l1Count,
+        l2: l2Count,
+        conflicts: conflictCount,
+        archived: archivedCount,
+        dmProfiles: dmProfCount,
+      },
+      lastSleep,
+      facts,
+      profiles,
+    };
+  }
+
+  /**
+   * 冷启动回填：当 SQLite 记忆库尚为空时，将存量 social-v2.json 中的近期对话、群友印象与活跃话题导入 L0/L1/L2，
+   * 并立即执行一次轻量整理提炼兴趣标签，避免升级后“群友画像”为空白。
+   */
+  function backfillFromSocialV2(conversations) {
+    if (closed || !conversations) {
+      return { skipped: true, eventsAdded: 0, factsAdded: 0, profilesAdded: 0, ranSleep: false };
+    }
+    // 兼容旧版私聊事件行：将早期 group_id='' 且 scope LIKE 'private:%' 的 L0 记录归位为 'private'
+    try {
+      db.prepare(`UPDATE raw_events SET group_id = 'private' WHERE group_id = '' AND scope LIKE 'private:%'`).run();
+    } catch {}
+
+    const entries = conversations instanceof Map
+      ? [...conversations.entries()]
+      : Object.entries(conversations || {});
+    const rawCnt = Number(db.prepare(`SELECT COUNT(*) AS c FROM raw_events`).get()?.c) || 0;
+    const profCnt = Number(db.prepare(`SELECT COUNT(*) AS c FROM member_profiles`).get()?.c) || 0;
+    if (rawCnt > 0 || profCnt > 0) {
+      // 已完成过冷启动导入：仍幂等检查并补录尚未建档的 private:* 私聊好友画像与缺失的 L0 消息
+      let privateAdded = 0;
+      for (const [rawKey, st] of entries) {
+        if (!st || typeof st !== 'object') continue;
+        const scope = String(rawKey || '').trim();
+        if (!scope.startsWith('private:')) continue;
+        const uid = scope.slice(8).replace(/\D/g, '');
+        if (!uid) continue;
+        const exists = db.prepare(`SELECT 1 FROM member_profiles WHERE group_id = 'private' AND user_id = ? LIMIT 1`).get(uid);
+        if (exists) continue;
+        const hasRaw = Boolean(db.prepare(`SELECT 1 FROM raw_events WHERE scope = ? LIMIT 1`).get(scope));
+        const msgs = Array.isArray(st.recentMessages) ? st.recentMessages : [];
+        let msgCount = 0;
+        let interCount = 0;
+        let lastSeenAt = 0;
+        let lastNick = '';
+        for (const m of msgs) {
+          if (!m || typeof m !== 'object') continue;
+          const txt = String(m.plain || m.text || '').trim();
+          const sender = String(m.sender || '').trim();
+          if (!hasRaw && txt) {
+            recordEvent({
+              scope,
+              groupId: 'private',
+              userId: m.userId != null ? String(m.userId) : uid,
+              nickname: sender,
+              text: txt,
+              isSelf: Boolean(m.isSelf),
+              isDirectToBot: Boolean(m.quoteTargetIsSelf),
+              ts: Number(m.time) || Date.now(),
+            });
+          }
+          if (!m.isSelf) {
+            msgCount += 1;
+            if (m.quoteTargetIsSelf) interCount += 1;
+            const t = Number(m.time) || 0;
+            if (t > lastSeenAt) lastSeenAt = t;
+            if (sender) lastNick = sender;
+          }
+        }
+        const affinity = msgCount + interCount * 2;
+        if (msgCount > 0 || lastNick) {
+          if (hasRaw) {
+            const nowTs = Date.now();
+            stmtUpsertActivity.run('private', uid, lastNick, interCount, affinity, lastSeenAt || nowTs, nowTs);
+            if (msgCount > 1) {
+              db.prepare(`UPDATE member_profiles SET msg_count = MAX(msg_count, ?) WHERE group_id = 'private' AND user_id = ?`)
+                .run(msgCount, uid);
+            }
+          }
+          privateAdded += 1;
+        }
+      }
+      if (privateAdded > 0) {
+        runSleepConsolidation();
+        return { skipped: false, eventsAdded: 0, factsAdded: 0, profilesAdded: privateAdded, ranSleep: true };
+      }
+      return { skipped: true, eventsAdded: 0, factsAdded: 0, profilesAdded: 0, ranSleep: false };
+    }
+
+    let eventsAdded = 0;
+    let factsAdded = 0;
+
+    db.exec('BEGIN');
+    try {
+      for (const [rawKey, st] of entries) {
+        if (!st || typeof st !== 'object') continue;
+        const scope = String(rawKey || '').trim();
+        if (!scope) continue;
+        const groupId = scope.startsWith('group:')
+          ? scope.slice(6).replace(/\D/g, '')
+          : (scope.startsWith('private:') ? 'private' : '');
+        const nameToUid = new Map();
+
+        const msgs = Array.isArray(st.recentMessages) ? st.recentMessages : [];
+        for (const m of msgs) {
+          if (!m || typeof m !== 'object') continue;
+          const sender = String(m.sender || '').trim();
+          const rawUid = m.userId != null ? String(m.userId) : (m.senderId != null ? String(m.senderId) : '');
+          const digitsUid = rawUid.replace(/\D/g, '');
+          if (sender && digitsUid) nameToUid.set(sender, digitsUid);
+          const txt = String(m.plain || m.text || '').trim();
+          if (!txt) continue;
+          recordEvent({
+            scope,
+            groupId,
+            userId: rawUid,
+            nickname: sender,
+            text: txt,
+            isSelf: Boolean(m.isSelf),
+            isDirectToBot: Boolean(m.quoteTargetIsSelf),
+            ts: Number(m.time) || Date.now(),
+          });
+          eventsAdded += 1;
+        }
+
+        if (groupId && st.memberImpressions && typeof st.memberImpressions === 'object') {
+          for (const [targetKey, imp] of Object.entries(st.memberImpressions)) {
+            const targetName = String(targetKey || '').trim();
+            if (!targetName || !imp || typeof imp !== 'object') continue;
+            const resolvedUid = nameToUid.get(targetName) || targetName;
+            const summary = Array.isArray(imp.traits)
+              ? imp.traits.filter(Boolean).join('；')
+              : String(imp.summary || imp.note || '').trim();
+            const ok = upsertProfile({
+              groupId,
+              userId: resolvedUid,
+              nickname: targetName,
+              summary,
+              nowMs: Number(imp.lastSeenAt) || Date.now(),
+            });
+            if (ok && Number(imp.interactionCount) > 0) {
+              const uidResolved = String(resolvedUid).replace(/\D/g, '')
+                || db.prepare(`SELECT user_id FROM member_profiles WHERE group_id = ? AND nickname = ? LIMIT 1`).get(groupId, targetName)?.user_id;
+              if (uidResolved) {
+                db.prepare(`UPDATE member_profiles SET interaction_count = MAX(interaction_count, ?) WHERE group_id = ? AND user_id = ?`)
+                  .run(Number(imp.interactionCount) || 0, groupId, uidResolved);
+              }
+            }
+          }
+        }
+
+        const topics = Array.isArray(st.activeTopics) ? st.activeTopics : [];
+        for (const t of topics) {
+          const textVal = typeof t === 'string' ? t.trim() : String(t?.text || '').trim();
+          if (!textVal) continue;
+          const res = addFact({
+            scope,
+            kind: 'topic',
+            content: textVal,
+            importance: 3,
+            nowMs: Number(t?.lastMentionAt) || Date.now(),
+          });
+          if (res.ok && !res.merged) factsAdded += 1;
+        }
+      }
+      db.exec('COMMIT');
+    } catch (err) {
+      try { db.exec('ROLLBACK'); } catch {}
+      throw err;
+    }
+
+    const profilesAdded = Number(db.prepare(`SELECT COUNT(*) AS c FROM member_profiles`).get()?.c) || 0;
+    let ranSleep = false;
+    if (eventsAdded > 0 || factsAdded > 0 || profilesAdded > 0) {
+      runSleepConsolidation();
+      ranSleep = true;
+    }
+    return { skipped: false, eventsAdded, factsAdded, profilesAdded, ranSleep };
+  }
+
+  function close() {
+    if (closed) return;
+    closed = true;
+    try { db.close(); } catch {}
+  }
+
+  return {
+    dbPath,
+    recordEvent,
+    addFact,
+    updateFact,
+    archiveFact,
+    restoreFact,
+    deleteFact,
+    upsertProfile,
+    deleteProfile,
+    listProfiles,
+    listMemberEvents,
+    upsertRelation,
+    deleteRelation,
+    getGroupMemory,
+    saveGroupMemory,
+    getGroupDetail,
+    getMemberDetail,
+    listConflicts,
+    resolveConflict,
+    consolidateMember,
+    flushBacklog,
+    recall,
+    buildPromptInjection,
+    runSleepConsolidation,
+    backfillFromSocialV2,
+    getOverview,
+    close,
+  };
+}
