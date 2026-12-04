@@ -235,6 +235,19 @@
       "idleThresholdMs": 900000,
       "probability": 0.2
     },
+    "repeatChain": {
+      "enabled": true,
+      "threshold": 3,
+      "minDistinctUsers": 2,
+      "cooldownMs": 180000,
+      "maxChars": 40
+    },
+    "longForward": {
+      "enabled": true,
+      "minChars": 280,
+      "minLines": 8,
+      "chunkMaxChars": 450
+    },
     "feedback": {
       "maxLength": 500,
       "notifyOwnerOnError": false

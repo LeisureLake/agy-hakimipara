@@ -19,6 +19,16 @@ import { BiliAuthError, createBiliClient, normalizeBiliConfig } from './bili-cli
 import { createSharedMemoryStore, normalizeSharedMemoryConfig } from './shared-memory.js';
 import { createGenericChannelAdapter, normalizeGenericChannelConfig } from './generic-adapter.js';
 import { buildPrivateCrossGroupMemory, selectHybridMemories } from './bm25-search.js';
+import {
+  DEFAULT_LONG_FORWARD_CONFIG,
+  DEFAULT_REPEAT_CHAIN_CONFIG,
+  buildLongForwardNodes,
+  createRepeatChainTracker,
+  isUpstreamQuotaOrAuthError,
+  normalizeLongForwardConfig,
+  normalizeRepeatChainConfig,
+  shouldPackLongForward,
+} from './group-enhancements.js';
 import { parseQqJsonCard, parseQqXmlCard } from './qq-card-parser.js';
 import { checkPluginUpdate, getInstalledPluginDir, getLocalVersionInfo, performOnlineUpdate } from './self-updater.js';
 import { callClientLsRpc, discoverClientLanguageServer } from './client-ls-runner.js';
@@ -912,6 +922,8 @@ function loadConfig() {
         idleThresholdMs: 15 * 60 * 1000,
         probability: 0.2
       },
+      repeatChain: { ...DEFAULT_REPEAT_CHAIN_CONFIG },
+      longForward: { ...DEFAULT_LONG_FORWARD_CONFIG },
       feedback: {
         maxLength: 500,
         notifyOwnerOnError: false
@@ -3323,6 +3335,7 @@ async function main() {
   // ── Bilibili 连接与增量监听运行时状态 ────────────────────────────────────
   cfg.bilibili = normalizeBiliConfig(cfg.bilibili);
   const biliClient = createBiliClient({ dataDir: ROOT });
+  const repeatChain = createRepeatChainTracker();
   const biliRuntime = {
     running: false,
     busy: false,
@@ -4860,6 +4873,90 @@ async function main() {
             dataDir: ROOT,
             pluginVersion: getLocalVersionInfo(CODE_ROOT),
             activity: readActivityTail(100)
+          });
+          return;
+        }
+        if (req.method === 'GET' && url.pathname === '/api/doctor') {
+          if (req.headers['x-agent-token'] || req.headers['x-agent-call'] !== undefined) {
+            sendJson({ ok: false, error: '该体检接口仅控制台可用' }, 403);
+            return;
+          }
+          const checks = [];
+          const hasConfig = fs.existsSync(path.join(ROOT, 'config.json'));
+          checks.push({
+            name: '数据目录与持久化',
+            status: hasConfig && stateWritable ? 'ok' : (hasConfig ? 'warn' : 'fail'),
+            summary: `${ROOT}（配置${hasConfig ? '已就绪' : '缺失'}，账本与状态${stateWritable ? '可写' : '只读降级'}）`,
+            advice: (!hasConfig || !stateWritable) ? '检查数据目录读写权限或磁盘剩余空间，必要时修复 state/ 下受损 JSON。' : '',
+          });
+
+          const ob = onebotHealthSnapshot();
+          checks.push({
+            name: 'OneBot 协议端连通',
+            status: ob.connected ? (ob.accountOnline === false ? 'warn' : 'ok') : 'fail',
+            summary: ob.connected
+              ? `已连接（${cfg.onebot?.mode || 'ws-reverse'}，QQ=${selfUserId || ob.selfId || '未知'}，账号${ob.accountOnline === false ? '离线' : '在线'}）`
+              : `未连接（模式=${cfg.onebot?.mode || 'ws-reverse'}，等待机器人连入）`,
+            advice: ob.connected ? '' : `请在 NapCat/OpenQQ/SnowLuma 添加反向 WS 地址 ws://127.0.0.1:${boundBridgePort}${cfg.onebot?.reversePath || '/onebot/v11/ws'}。`,
+          });
+
+          const gCnt = (cfg.allow?.groups || []).length;
+          const pCnt = (cfg.allow?.private || []).length;
+          checks.push({
+            name: '白名单与管理员',
+            status: (gCnt > 0 || pCnt > 0 || cfg.ownerQQ) ? 'ok' : 'warn',
+            summary: `管理员=${cfg.ownerQQ || '未设'} · 白名单群 ${gCnt} 个 · 好友 ${pCnt} 位`,
+            advice: (gCnt === 0 && pCnt === 0) ? '当前白名单为空，请到左侧「🛡️ 群与白名单」勾选至少一个群聊或好友。' : '',
+          });
+
+          if (isAgyBackend) {
+            try { await api.refreshClientLsStatus?.({ force: false }); } catch {}
+          }
+          const agyLive = isAgyBackend ? (api.getLiveStatus?.() || {}) : {};
+          const engineReady = isAgyBackend ? (dshReady || isAgyEngineReady(agyLive)) : dshReady;
+          const cbOpen = Boolean(agyLive.circuitBreaker?.open);
+          checks.push({
+            name: 'AI 推理引擎',
+            status: !engineReady ? 'fail' : (cbOpen ? 'warn' : 'ok'),
+            summary: engineReady
+              ? `${agyLive.backend || 'client-ls'} 已就绪（模型=${agyLive.model || cfg.agy?.model || AGY_DEFAULT_MODEL}${cbOpen ? '，⚠️ 429 熔断冷却中' : ''}）`
+              : '未检测到运行中的 Antigravity 客户端或 CLI',
+            advice: !engineReady ? '保持 Antigravity 客户端窗口开启，或前往「机器人接入 → 第 3 步」配置 agy CLI。' : (cbOpen ? '上游触发 429 限流熔断保护，请稍等冷却结束后自动恢复。' : ''),
+          });
+
+          let mcpCheck = { name: '客户端 OneBot MCP', status: 'warn', summary: '尚未探测到客户端 MCP 状态', advice: '如群聊报 call_mcp_tool 无法执行，请在客户端插件页点一次「刷新 MCP」。' };
+          try {
+            const ep = await discoverClientLanguageServer({ force: false });
+            if (ep) {
+              const statesRes = await callClientLsRpc(ep, 'exa.language_server_pb.LanguageServerService/GetMcpServerStates', {}, 4000);
+              const list = Array.isArray(statesRes?.states) ? statesRes.states : [];
+              const onebotMcp = list.find((s) => String(s?.spec?.originalServerName || '').toLowerCase() === 'onebot' || /(?:^|[_:/-])onebot$/i.test(String(s?.spec?.serverName || '')));
+              const toolCnt = Array.isArray(onebotMcp?.tools) ? onebotMcp.tools.length : 0;
+              if (onebotMcp && onebotMcp.status === 'MCP_SERVER_STATUS_READY' && toolCnt > 0) {
+                mcpCheck = { name: '客户端 OneBot MCP', status: 'ok', summary: `${onebotMcp.spec.serverName} READY（${toolCnt} 个工具）`, advice: '' };
+              } else {
+                mcpCheck = { name: '客户端 OneBot MCP', status: 'fail', summary: `${onebotMcp?.spec?.serverName || 'onebot'} 未就绪（status=${onebotMcp?.status || 'missing'}, tools=${toolCnt}）`, advice: '点击下方重新体检或重启插件宿主以拉起 onebot MCP。' };
+              }
+            }
+          } catch {}
+          checks.push(mcpCheck);
+
+          const lockWake = cfg.socialV2?.wake?.lockAgentWakeOverride !== false;
+          const preWait = cfg.socialV2?.wake?.preSleepWaitEnabled === true;
+          const slangOn = cfg.slang?.enabled === true;
+          checks.push({
+            name: '省流与安全护栏',
+            status: (!preWait && lockWake) ? 'ok' : 'warn',
+            summary: `档位锁定=${lockWake ? '开' : '关'} · 5分钟蹲守=${preWait ? '开(较耗额度)' : '关'} · 后台黑话=${slangOn ? '开' : '关'} · 轮换线=${cfg.agy?.contextGuard?.maxContextTokens || 65000}/${cfg.agy?.contextGuard?.maxTurnsPerConv || 15}轮`,
+            advice: preWait ? '建议在「二代仿真」关闭沉睡前强制等待，可立省 40% 以上步数。' : '',
+          });
+
+          sendJson({
+            ok: true,
+            checkedAt: new Date().toISOString(),
+            nodeVersion: process.version,
+            dataDir: ROOT,
+            checks,
           });
           return;
         }
@@ -6649,6 +6746,12 @@ async function main() {
               merged.context[name] = Number.isFinite(n) ? Math.min(max, Math.max(min, Math.round(n))) : fallback;
             }
             if (merged.context.inlineWakeMessages !== undefined) merged.context.inlineWakeMessages = merged.context.inlineWakeMessages === true;
+          }
+          if (body.repeatChain && typeof body.repeatChain === 'object') {
+            merged.repeatChain = normalizeRepeatChainConfig({ ...(current.repeatChain ?? {}), ...body.repeatChain });
+          }
+          if (body.longForward && typeof body.longForward === 'object') {
+            merged.longForward = normalizeLongForwardConfig({ ...(current.longForward ?? {}), ...body.longForward });
           }
           if (merged.enabled !== undefined) merged.enabled = merged.enabled === true;
           if (merged.provideRecommendations !== undefined) merged.provideRecommendations = merged.provideRecommendations === true;
@@ -10421,13 +10524,63 @@ async function main() {
   // 更新 lastAiReplyAt / 活跃调度，实际群里什么都没收到，而且只有一行滚动日志能看出问题。
   const lastSendFailed = new Map(); // key -> true（下一次成功即清除）
 
+  async function trySendGroupForward(groupId, rawText) {
+    try {
+      const nodes = buildLongForwardNodes(rawText, {
+        selfUserId: selfUserId || '10000',
+        selfNickname: selfDisplayName || '哈基米',
+        chunkMaxChars: cfg.socialV2?.longForward?.chunkMaxChars,
+      });
+      if (!nodes.length) return false;
+      await withTimeout(
+        bot.call('send_group_forward_msg', { group_id: Number(groupId), messages: nodes }, { timeoutMs: SEND_TIMEOUT_MS }),
+        SEND_TIMEOUT_MS,
+        `QQ合并转发 group:${groupId}`,
+      );
+      log(`[long_forward] 群 ${groupId} 超长回复（${String(rawText || '').length} 字）已打包为合并转发卡片发送`);
+      return true;
+    } catch (err) {
+      log(`[long_forward] 群 ${groupId} 合并转发失败，回落普通分条：${err?.message ?? err}`);
+      return false;
+    }
+  }
+
   function sendToQQ(key, msg, { ai = false } = {}) {
     let sendChain = sendChainFor(key);
     const assertSendAllowed = captureSendGuard(key, { ai });
     const safeMsg = redactKnownTokensOnly(msg);
     const [kind, id] = key.split(':');
+    // 上游报错终极屏蔽护栏（quota_error_hidden）：绝不让以 ❌/⚠️/Error: 开头且命中 429/鉴权/熔断特征的文案落进群聊
+    if (kind === 'group' && ai && /^\s*(?:❌|⚠️|Error[:\s]|\[(?:error|429|403|401)\])/i.test(safeMsg) && isUpstreamQuotaOrAuthError(safeMsg)) {
+      log(`[quota_error_hidden] 拦截向群 ${key} 输出疑似上游故障文案: ${safeMsg.slice(0, 120)}`);
+      return Promise.resolve();
+    }
+    const useForward = kind === 'group' && shouldPackLongForward(safeMsg, cfg.socialV2?.longForward);
     const parts = splitForQQ(safeMsg);
     lastSendFailed.delete(key);
+    if (useForward) {
+      sendChain = sendChain
+        .then(async () => {
+          assertSendAllowed();
+          const packed = await trySendGroupForward(id, safeMsg);
+          if (!packed) {
+            for (const part of parts) {
+              await withTimeout(bot.sendGroupMessage(Number(id), text(escapeCqText(part))), SEND_TIMEOUT_MS, `QQ发送 ${kind}:${id}`);
+              await sleep(cfg.sendDelayMs);
+            }
+          }
+        })
+        .catch((error) => {
+          lastSendFailed.set(key, true);
+          const errMsg = String(error?.message ?? error);
+          log(`QQ 发送失败 (${key}):`, errMsg);
+          if (/禁言|shut\s*up|muted|retcode[=:\s]*120\b|result[=:\s]*120\b/i.test(errMsg)) {
+            markGroupMuted(key, 600, '发送触发禁言错误码');
+          }
+        })
+        .then(() => sleep(cfg.sendDelayMs));
+      return rememberSendChain(key, sendChain);
+    }
     for (const part of parts) {
       sendChain = sendChain
         .then(async () => {
@@ -11206,6 +11359,19 @@ async function main() {
       sendChain = sendChain
         .then(async () => {
           assertSendAllowed();
+          if (
+            kind === 'group'
+            && !useReply
+            && !useAt
+            && messages.length === 1
+            && shouldPackLongForward(msg, cfg.socialV2?.longForward)
+          ) {
+            const packed = await trySendGroupForward(id, redactKnownTokensOnly(msg));
+            if (packed) {
+              sent.push(msg);
+              return;
+            }
+          }
           await onebotSend(kind, id, msg, useReply, useAt);
           sent.push(msg);
         })
@@ -11281,6 +11447,10 @@ async function main() {
     } else {
       log(`⏹️ 回合被中止 (${key})`);
     }
+    // 报错屏蔽护栏（quota_error_hidden）：上游 429 / 额度 / 鉴权 / 熔断 / 引擎异常报错，
+    // 以及群聊场景下任何内部故障，一律只写日志与面板告警，绝对不往 QQ 群里吐报错文案。
+    const detailStr = String(error?.message ?? error ?? '');
+    if (key.startsWith('group:') || isUpstreamQuotaOrAuthError(detailStr)) return false;
     // 二代内部回合不自动转发；其他模式只发固定提示，原始 provider 错误留在管理端。
     if (!notify || currentMode === 'reserved2' || shouldBlockSilentReply(key)) return false;
     const now = Date.now();
@@ -14778,6 +14948,25 @@ async function main() {
         return;
       }
       const st = getSocialV2State(key);
+      // 0 Token 网关层跟风复读（repeat_chain）：群友连续刷相同短句时直接复读，零大模型开销
+      const effectiveSelfIdForRepeat = String(event?.self_id ?? selfUserId ?? '').trim();
+      const explicitAtSelfForRepeat = Array.isArray(event?.message)
+        && event.message.some((seg) => seg?.type === 'at' && String(seg.data?.qq) === effectiveSelfIdForRepeat);
+      if (
+        kind === 'group'
+        && !quoteTargetIsSelf
+        && !explicitAtSelfForRepeat
+        && !hasAtAllWithoutExplicitSelf(event?.message, event?.self_id ?? selfUserId)
+      ) {
+        const hit = repeatChain.observe(key, event.user_id, plainContent, cfg.socialV2?.repeatChain);
+        if (hit.shouldRepeat && hit.text) {
+          void sendToQQ(key, hit.text, { ai: false }).catch(() => {});
+          recordSentMessagesV2(key, [hit.text]);
+          appendActivity(`${key} [repeat_chain] 0 Token 跟风复读：${hit.text}`);
+          log(`[repeat_chain] ${key} 触发 0 Token 跟风复读: ${hit.text}`);
+          return;
+        }
+      }
       if (!st.bootstrapSent) {
         if (kind === 'group' && hasAtAllWithoutExplicitSelf(event?.message, event?.self_id ?? selfUserId)) {
           appendActivity(`${key} [reserved2] 忽略 @全体成员 群公告首次唤醒`);

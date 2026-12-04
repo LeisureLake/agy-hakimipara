@@ -4641,7 +4641,7 @@ button:active:not(:disabled) {
       <button data-view="persona" class="nav-item"><span class="nav-icon" aria-hidden="true">◉</span>人格与角色</button>
       <div class="nav-label">聊天行为</div>
       <button data-view="social-v2" class="nav-item"><span class="nav-icon" aria-hidden="true">◈</span>二代仿真<span class="nav-note">V2</span></button>
-      <button data-view="social-v1" class="nav-item"><span class="nav-icon" aria-hidden="true">◇</span>一代仿真<span class="nav-note">V1</span></button>
+      <button data-view="social-v1" class="nav-item" style="display:none"><span class="nav-icon" aria-hidden="true">◇</span>一代仿真<span class="nav-note">V1</span></button>
       <button data-view="slang" class="nav-item"><span class="nav-icon" aria-hidden="true">▤</span>黑话词库</button>
       <div class="nav-label">管理</div>
       <button data-view="usage" class="nav-item"><span class="nav-icon" aria-hidden="true">◧</span>令牌与花费</button>
@@ -4676,6 +4676,21 @@ button:active:not(:disabled) {
         <button class="metric metric-link" data-view="sessions" data-target="section-pending"><span>待处理请求</span><strong id="metricPending">—</strong><small>提问与工具审批 <span aria-hidden="true">↗</span></small></button>
       </div>
       <div class="grid">
+        <section id="section-doctor" data-page="overview" class="card span-all">
+          <div class="wake-monitor-head" style="margin-bottom:6px">
+            <div>
+              <h2 style="margin:0 0 2px">🩺 一键环境体检（Doctor）</h2>
+              <span class="meta">自动检查数据目录、OneBot 连通、白名单、AI 引擎、MCP 服务就绪态与省流护栏</span>
+            </div>
+            <div style="display:flex;align-items:center;gap:10px;flex-wrap:wrap">
+              <span class="meta" id="doctorCheckedAt"></span>
+              <button type="button" class="small primary" id="runDoctorBtn">🩺 立即全面体检</button>
+            </div>
+          </div>
+          <div id="doctorReportBox" class="wake-monitor-list">
+            <div class="meta">点击右侧「立即全面体检」或控制台加载后自动完成 6 项诊断（命令行等价：<code>npm run doctor</code>）。</div>
+          </div>
+        </section>
                 <section id="section-onboarding-step1" data-page="onboarding" class="card span-all">
           <h2 data-note="支持任意标准 OneBot v11 框架"><span class="ob-step-pill">1</span>选择你的 OneBot 机器人框架</h2>
           <div class="meta">本插件不包含任何私有注入组件，通过公开标准的 <b>OneBot v11 协议</b> 与你自己运行的机器人客户端通信。点选下方卡片即可自动套用推荐配置与操作指引：</div>
@@ -5114,19 +5129,19 @@ button:active:not(:disabled) {
           <div id="biliPreviewOutput" class="bili-preview-box" hidden></div>
         </section>
 
-        <section id="section-mode" data-page="overview" class="card span-all">
+        <section id="section-mode" data-page="overview" class="card span-all" style="display:none">
       <h2>运行模式</h2>
       <div class="mode-row" id="modeRow">
-        <button data-mode="chat" aria-pressed="false"><span class="mode-indicator" aria-hidden="true"></span><strong>聊天模式</strong><small>白名单内，随时对话</small></button>
-        <button data-mode="closed-agent" aria-pressed="false"><span class="mode-indicator" aria-hidden="true"></span><strong>封闭 Agent</strong><small>仅管理员，完整工具</small></button>
-        <button data-mode="reserved" aria-pressed="false"><span class="mode-indicator" aria-hidden="true"></span><strong>一代仿真</strong><small>按策略自然参与群聊</small></button>
-        <button data-mode="reserved2" aria-pressed="false"><span class="mode-indicator" aria-hidden="true"></span><strong>二代仿真</strong><small>自主阅读、发言与潜水</small></button>
+        <button data-mode="chat" aria-pressed="false" style="display:none"><span class="mode-indicator" aria-hidden="true"></span><strong>聊天模式</strong><small>白名单内，随时对话</small></button>
+        <button data-mode="closed-agent" aria-pressed="false" style="display:none"><span class="mode-indicator" aria-hidden="true"></span><strong>封闭 Agent</strong><small>仅管理员，完整工具</small></button>
+        <button data-mode="reserved" aria-pressed="false" style="display:none"><span class="mode-indicator" aria-hidden="true"></span><strong>一代仿真</strong><small>按策略自然参与群聊</small></button>
+        <button data-mode="reserved2" aria-pressed="false"><span class="mode-indicator" aria-hidden="true"></span><strong>二代仿真（主力引擎）</strong><small>自主阅读、发言、表情包、跨群记忆与省流潜水</small></button>
       </div>
-      <div class="row" style="margin-top:12px">
+      <div class="row" style="margin-top:12px;display:none">
         <label style="flex:1;margin:0">封闭 Agent 预设</label>
         <select id="closedPreset" style="max-width:260px"><option value="">（引擎默认预设）</option></select>
       </div>
-      <div class="meta">切换后即时保存。仿真参数可在左侧对应页面调整；封闭 Agent 仅允许管理员私聊。</div>
+      <div class="meta">当前统一采用「二代仿真」主力引擎（已隐藏旧版历史模式）；详细参数与工具开关可在左侧「二代仿真」页调整。</div>
     </section>
 <section id="section-live" data-page="live" class="card span-all">
       <h2 data-note="流式直播 · 随时插话">AGY CLI 实时围观</h2>
@@ -5542,6 +5557,23 @@ button:active:not(:disabled) {
         <div id="v2WakeMonitorList" class="wake-monitor-list">
           <div class="meta">加载各群唤醒状态中…</div>
         </div>
+      </div>
+
+      <div class="bili-switch-grid" style="margin:8px 0 12px">
+        <label class="bili-switch-item">
+          <input type="checkbox" id="v2RepeatChainEnabled" checked>
+          <div>
+            <strong>🦜 0 Token 跟风复读（人类本质）</strong>
+            <div class="meta">群里连续 3 位以上不同群友发相同短句时，网关直接 0 Token 跟风复读一句（单群带 3 分钟冷却防刷屏）。</div>
+          </div>
+        </label>
+        <label class="bili-switch-item">
+          <input type="checkbox" id="v2LongForwardEnabled" checked>
+          <div>
+            <strong>📦 超长群回复自动合并转发</strong>
+            <div class="meta">回复超过 280 字或 8 行时自动打包为 QQ 合并转发卡片发出，避免长文刷屏；网关不支持时自动回落普通分条。</div>
+          </div>
+        </label>
       </div>
 
       <details class="settings-group"><summary>工具开关（关闭后 AI 不再调用该工具；即时拦截生效）</summary><div class="settings-content">
@@ -8206,6 +8238,12 @@ async function loadV2Config() {
     const fb = c.feedback || {};
     document.getElementById('v2FeedbackMaxLength').value = fb.maxLength ?? 500;
     document.getElementById('v2FeedbackNotifyOwner').checked = fb.notifyOwnerOnError === true;
+    const rc = c.repeatChain || {};
+    const lf = c.longForward || {};
+    const rcEl = document.getElementById('v2RepeatChainEnabled');
+    const lfEl = document.getElementById('v2LongForwardEnabled');
+    if (rcEl) rcEl.checked = rc.enabled !== false;
+    if (lfEl) lfEl.checked = lf.enabled !== false;
   } catch {}
 }
 
@@ -8292,6 +8330,12 @@ async function saveV2Config() {
     feedback: {
       maxLength: Math.round(Number(document.getElementById('v2FeedbackMaxLength').value) || 500),
       notifyOwnerOnError: document.getElementById('v2FeedbackNotifyOwner').checked
+    },
+    repeatChain: {
+      enabled: document.getElementById('v2RepeatChainEnabled')?.checked !== false
+    },
+    longForward: {
+      enabled: document.getElementById('v2LongForwardEnabled')?.checked !== false
     }
   };
   const r = await api('/api/socialV2/config', 'POST', body);
@@ -9747,7 +9791,8 @@ const searchResults = document.getElementById('searchResults');
 const featureIndex = [];
 document.querySelectorAll('section[data-page]').forEach(section => {
   const page = section.dataset.page;
-  featureIndex.push({ page, label: section.querySelector('h2').textContent, target: section });
+  const secTitle = section.querySelector('h2')?.textContent || section.querySelector('strong')?.textContent || page;
+  featureIndex.push({ page, label: secTitle, target: section });
   section.querySelectorAll('details.settings-group>summary,input,textarea,select').forEach(el => {
     let label = el.tagName === 'SUMMARY' ? el.textContent : (el.getAttribute('aria-label') || el.labels?.[0]?.textContent || el.placeholder);
     if (label) featureIndex.push({ page, label: label.trim(), target: el });
@@ -11837,6 +11882,65 @@ async function renderV2WakeMonitor() {
     listEl.innerHTML = `<div class="meta err">监控读取失败：${esc(err?.message ?? err)}</div>`;
   }
 }
+
+async function runConsoleDoctor({ manual = false } = {}) {
+  const box = document.getElementById('doctorReportBox');
+  const btn = document.getElementById('runDoctorBtn');
+  const timeEl = document.getElementById('doctorCheckedAt');
+  if (!box) return;
+  const origLabel = btn ? btn.textContent : '🩺 立即全面体检';
+  if (btn) {
+    btn.disabled = true;
+    btn.textContent = '🩺 正在体检…';
+  }
+  if (manual) {
+    box.innerHTML = '<div class="meta">🩺 正在逐项检测本机链路与客户端 MCP 状态…</div>';
+  }
+  try {
+    const minSpin = manual ? new Promise((resolve) => setTimeout(resolve, 260)) : Promise.resolve();
+    const [r] = await Promise.all([api('/api/doctor'), minSpin]);
+    if (!r || !r.ok || !Array.isArray(r.checks)) {
+      box.innerHTML = `<div class="meta err">体检接口异常：${esc(r?.error || '未知错误')}</div>`;
+      if (manual) showConsoleToast('❌ 体检失败：' + (r?.error || '未知错误'));
+      return;
+    }
+    let okCount = 0;
+    let warnCount = 0;
+    let failCount = 0;
+    box.innerHTML = r.checks.map((c) => {
+      if (c.status === 'ok') okCount += 1;
+      else if (c.status === 'warn') warnCount += 1;
+      else failCount += 1;
+      const pillCls = c.status === 'ok' ? 'g' : (c.status === 'warn' ? 'b' : 'r');
+      const pillText = c.status === 'ok' ? '正常' : (c.status === 'warn' ? '注意' : '异常');
+      return `<div class="wake-monitor-item">`
+        + `<div class="wake-monitor-top"><strong>${esc(c.name)}</strong><span class="pill ${pillCls}">${pillText}</span></div>`
+        + `<div class="meta">${esc(c.summary || '')}</div>`
+        + (c.advice ? `<div class="meta" style="color:var(--accent)">建议：${esc(c.advice)}</div>` : '')
+        + `</div>`;
+    }).join('');
+    if (timeEl) {
+      const nowStr = new Date().toLocaleTimeString('zh-CN', { hour12: false });
+      timeEl.textContent = `更新于 ${nowStr}（${okCount} 正常${warnCount ? ` · ${warnCount} 注意` : ''}${failCount ? ` · ${failCount} 异常` : ''}）`;
+    }
+    if (typeof window.staggerRevealCards === 'function') {
+      window.staggerRevealCards(box.querySelectorAll('.wake-monitor-item'), { baseDelay: 15, stepMs: 32, maxDelay: 240 });
+    }
+    if (manual) {
+      showConsoleToast(`${failCount ? '⚠️' : '✅'} 体检完成：${okCount} 项正常，${warnCount} 项注意，${failCount} 项异常`);
+    }
+  } catch (err) {
+    box.innerHTML = `<div class="meta err">体检请求失败：${esc(err?.message ?? err)}</div>`;
+    if (manual) showConsoleToast('❌ 体检请求失败：' + (err?.message ?? err));
+  } finally {
+    if (btn) {
+      btn.disabled = false;
+      btn.textContent = origLabel || '🩺 立即全面体检';
+    }
+  }
+}
+document.getElementById('runDoctorBtn')?.addEventListener('click', () => void runConsoleDoctor({ manual: true }));
+void runConsoleDoctor({ manual: false });
 
 document.getElementById('v2WakeMonitorRefresh')?.addEventListener('click', () => void renderV2WakeMonitor());
 document.getElementById('v2LockAgentWakeOverride')?.addEventListener('change', async function () {

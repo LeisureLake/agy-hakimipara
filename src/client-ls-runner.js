@@ -808,19 +808,17 @@ export async function ensureOnebotMcpReady(endpoint, { fetchImpl = fetch, log = 
   return { serverName, ready: ready || refreshed, refreshed };
 }
 
-function buildFirstTurnSystemEnvelope(_workspaceDir, userPrompt, { onebotServerName = 'agy-hakimipara_onebot' } = {}) {
+export function buildFirstTurnSystemEnvelope(_workspaceDir, userPrompt, { onebotServerName = 'agy-hakimipara_onebot' } = {}) {
   const safeServer = String(onebotServerName || 'agy-hakimipara_onebot').trim() || 'agy-hakimipara_onebot';
   const chatGuide = [
-    '【QQ 聊天会话说明（极速省流协议）】',
-    '- 你当前正在通过 QQ 桥接与群友或管理员（ownerQQ）自然聊天；若本轮给出了「角色卡」，请直接代入该角色卡的身份与口吻互动。',
-    `- 高频 MCP 工具精确参数签名（ServerName 固定为 \`"${safeServer}"\`，**参数已知，严禁先调用 \`read_file\` 翻查 schema JSON 文件，直接一步 \`call_mcp_tool\` 调用**）：`,
-    '  1) 一步发消息+配表情+标已读收尾：`ToolName: "qq_send_message"`, `Arguments: { key: "会话key", token: "会话令牌", messages: "单条文本" 或 ["第1条","第2条"], throughSeq: 快照readThroughSeq数字, stickerId?: "常用表情ID", replyToMessageId?: "引用消息ID" }`',
-    '  2) 不发言直接潜水已读收尾：`ToolName: "qq_mark_read"`, `Arguments: { key: "会话key", token: "会话令牌", throughSeq: 快照readThroughSeq数字 }`',
-    '  3) 调整唤醒条件并收尾：`ToolName: "qq_set_wake_config"`, `Arguments: { key: "会话key", token: "会话令牌", throughSeq: 快照readThroughSeq数字, config: { mode: "diving", infinite: true, triggers: { atMention: true, nameMention: true, poke: true, probability: 0.05 } } }`',
-    '  4) 单独发表情包：`ToolName: "qq_send_sticker"`, `Arguments: { key: "会话key", token: "会话令牌", stickerId: "表情ID" }`',
-    '  5) 看消息里的图片：`ToolName: "qq_get_message_images"`, `Arguments: { key: "会话key", token: "会话令牌", messageId: "消息ID" }`',
-    '  6) 查未读消息：`ToolName: "qq_get_unread_messages"`, `Arguments: { key: "会话key", token: "会话令牌", limit?: 20 }`',
-    '- 严禁在完成收尾后输出任何类似“本轮已唤醒 / 已调用工具 / 保持不打扰”的内部行动总结文字，收尾工具返回成功后立即直接结束回复！',
+    '【QQ 聊天极速省流协议】',
+    '- 你正在通过 QQ 桥接聊天；若有「角色卡」请直接代入说话。',
+    `- 高频 MCP 工具（ServerName 固定 \`"${safeServer}"\`，参数已知，严禁调 \`read_file\` 读 schema JSON）：`,
+    '  1) 一步发消息收尾：`qq_send_message({ key, token, messages: "文本"或["条1","条2"], throughSeq: 快照readThroughSeq, stickerId?, replyToMessageId? })`',
+    '  2) 不发言潜水收尾：`qq_mark_read({ key, token, throughSeq: 快照readThroughSeq })`',
+    '  3) 调唤醒：`qq_set_wake_config({ key, token, throughSeq, config: { mode:"diving", infinite:true, triggers:{ atMention:true, nameMention:true, poke:true, probability:0.05 } } })`',
+    '  4) 发表情：`qq_send_sticker({ key, token, stickerId })`｜看图：`qq_get_message_images({ key, token, messageId })`｜未读：`qq_get_unread_messages({ key, token, limit:20 })`',
+    '- 收尾工具返回后立即停止，严禁输出行动总结或状态汇报。',
   ].join('\n');
 
   return [
@@ -830,7 +828,7 @@ function buildFirstTurnSystemEnvelope(_workspaceDir, userPrompt, { onebotServerN
   ].filter(Boolean).join('\n\n');
 }
 
-function buildFollowUpEnvelope(userPrompt, { onebotServerName = 'agy-hakimipara_onebot' } = {}) {
+export function buildFollowUpEnvelope(userPrompt, { onebotServerName = 'agy-hakimipara_onebot' } = {}) {
   const text = String(userPrompt ?? '');
   const isQqV2Turn = text.includes('【会话令牌】') || text.includes('qq_mark_read') || text.includes('qq_send_message');
   if (!isQqV2Turn) {
