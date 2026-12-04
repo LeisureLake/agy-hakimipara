@@ -6422,6 +6422,23 @@ function renderModelStudioUI({ reason = 'init' } = {}) {
   syncResolvedModelInputs();
   const curFam = msFamilies.find((f) => f.baseId === msSelectedBaseId) || null;
 
+  // 自动隐藏当前账号根本没有可用模型的厂商筛选胶囊（例如仅开放 4h 的学生账号直接隐藏 Claude / 其他胶囊）
+  const presentVendors = new Set(msFamilies.map((f) => f.vendor));
+  document.querySelectorAll('#msVendorTabs [data-ms-vendor]').forEach((tabBtn) => {
+    const v = tabBtn.dataset.msVendor || 'all';
+    if (v === 'all') {
+      tabBtn.hidden = false;
+    } else {
+      tabBtn.hidden = !presentVendors.has(v);
+    }
+  });
+  if (msVendorFilter !== 'all' && !presentVendors.has(msVendorFilter)) {
+    msVendorFilter = 'all';
+    document.querySelectorAll('#msVendorTabs [data-ms-vendor]').forEach((b) => {
+      b.classList.toggle('active', b.dataset.msVendor === 'all');
+    });
+  }
+
   // 1. 原地复用或渲染基座模型卡片（点选模型时绝不销毁 DOM 节点，保留完整过渡与流光动效）
   const visibleFams = msFamilies.filter((f) => msVendorFilter === 'all' || f.vendor === msVendorFilter);
   const existingCards = Array.from(grid.querySelectorAll('button.ms-model-card'));

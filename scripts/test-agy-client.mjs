@@ -21,6 +21,7 @@ import {
   discoverClientLanguageServer,
   executeClientLsTurn,
   extractConversationId,
+  filterAccessibleClientModels,
   formatCascadeErrorMessage,
   parseAvailableModelsFromError,
   probeTranscriptLastPromptTokens,
@@ -1002,6 +1003,17 @@ process.stdin.on('end', () => {
       false,
       'Retired gemini-3.8-flash models must not appear in FALLBACK_AGY_MODELS',
     );
+    // Account tier & availability filtering: student/free account with only 4h must hide unauthorized Neon/Claude models
+    const accessibleForStudent = filterAccessibleClientModels(
+      [
+        { modelId: 'gemini-4-hydrogen-medium', label: 'Gemini 4 Hydrogen (Medium)', allowedTiers: ['TEAMS_TIER_FREE', 'TEAMS_TIER_PRO'], quotaInfo: { remainingFraction: 0.9 } },
+        { modelId: 'gemini-4-neon-high', label: 'Gemini 4 Neon (High)', allowedTiers: ['TEAMS_TIER_PRO'], quotaInfo: { remainingFraction: 0.8 } },
+        { modelId: 'claude-opus-5-5-high', label: 'Claude Opus 5.5 (High)', disabled: true, allowedTiers: ['TEAMS_TIER_FREE', 'TEAMS_TIER_PRO'], quotaInfo: { remainingFraction: 1 } },
+        { modelId: 'gemini-4-carbon-medium', label: 'Gemini 4 Carbon (Medium)', allowedTiers: ['TEAMS_TIER_FREE', 'TEAMS_TIER_PRO'] },
+      ],
+      { userTeamsTier: 'TEAMS_TIER_FREE', allowedSortLabels: new Set(['Gemini 4 Hydrogen (Medium)', 'Gemini 4 Neon (High)', 'Claude Opus 5.5 (High)']) },
+    );
+    assert.deepEqual(accessibleForStudent.map((x) => x.modelId), ['gemini-4-hydrogen-medium']);
     assert.deepEqual(
       parseAvailableModelsFromError('invalid_argument: unknown model "foo"; available models: gemini-3-flash, gemini-3.1-pro-high, gemini-pro-orchestrator-argon (error ID: 123)'),
       ['gemini-3-flash', 'gemini-3.1-pro-high']

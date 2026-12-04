@@ -263,7 +263,53 @@ function slugifyModelLabel(label) {
 }
 
 /**
+ * 按当前登录账号的真实订阅权限与客户端可见配置，剔除无权使用/被锁定的模型条目
+ * （例如学生认证或免费档账号仅开放 4h / Gemini 4 Hydrogen 时，直接隐藏无权限的 Neon/Carbon/Claude 卡片）。
+ */
+export function filterAccessibleClientModels(rawConfigs = [], { userTeamsTier = '', allowedSortLabels = null } = {}) {
+  const list = Array.isArray(rawConfigs) ? rawConfigs.filter((x) => x && typeof x === 'object') : [];
+  if (list.length === 0) return [];
+
+  const tier = String(userTeamsTier || '').trim();
+  const sortSet = (allowedSortLabels instanceof Set && allowedSortLabels.size > 0) ? allowedSortLabels : null;
+  const anyHasQuota = list.some((x) => x?.quotaInfo && typeof x.quotaInfo === 'object');
+
+  const filtered = list.filter((item) => {
+    // 1. 显式禁用、不可用、锁定或需要升级标记
+    if (
+      item.disabled === true
+      || item.isDisabled === true
+      || item.isUnavailable === true
+      || item.hidden === true
+      || item.locked === true
+      || item.requiresUpgrade === true
+      || item.isLocked === true
+    ) {
+      return false;
+    }
+    // 2. 账号订阅档位 (teamsTier) 严格匹配 allowedTiers
+    if (tier && Array.isArray(item.allowedTiers) && item.allowedTiers.length > 0) {
+      if (!item.allowedTiers.includes(tier)) return false;
+    }
+    // 3. 客户端推荐/可见菜单白名单 (clientModelSorts) 交叉核验
+    const label = String(item.label || '').trim();
+    if (sortSet && label && !sortSet.has(label)) {
+      return false;
+    }
+    // 4. 若当前客户端下发了配额信息 (quotaInfo)，彻底缺失配额对象的条目视为未授权/隐藏模型
+    if (anyHasQuota && (!item.quotaInfo || typeof item.quotaInfo !== 'object')) {
+      return false;
+    }
+    return true;
+  });
+
+  // 安全兜底：极端旧版客户端若字段结构不同导致全部被滤空，则回退原列表防白屏
+  return filtered.length > 0 ? filtered : list;
+}
+
+/**
  * 纯只读获取并缓存运行中客户端的模型配置表（含底层 SendUserCascadeMessage 必需的 modelOrAlias）。
+ * 自动结合 GetUserStatus 的订阅档位与 clientModelSorts / disabled / quotaInfo 过滤掉当前账号无权使用的模型。
  */
 async function fetchClientCascadeModelCatalog(endpoint, { force = false, fetchImpl = fetch } = {}) {
   if (!endpoint) return { models: [], defaultModelOrAlias: null };
@@ -276,14 +322,46 @@ async function fetchClientCascadeModelCatalog(endpoint, { force = false, fetchIm
   }
 
   try {
-    const cfg = await callClientLsRpc(
-      endpoint,
-      'exa.language_server_pb.LanguageServerService/GetCascadeModelConfigData',
-      {},
-      4000,
-      fetchImpl
-    );
-    const list = Array.isArray(cfg?.clientModelConfigs) ? cfg.clientModelConfigs : [];
+    const [cfg, userRes] = await Promise.all([
+      callClientLsRpc(
+        endpoint,
+        'exa.language_server_pb.LanguageServerService/GetCascadeModelConfigData',
+        {},
+        4000,
+        fetchImpl
+      ),
+      callClientLsRpc(
+        endpoint,
+        'exa.language_server_pb.LanguageServerService/GetUserStatus',
+        {},
+        2500,
+        fetchImpl
+      ).catch(() => null),
+    ]);
+
+    const rawList = Array.isArray(cfg?.clientModelConfigs) ? cfg.clientModelConfigs : [];
+    const userTeamsTier = String(
+      userRes?.userStatus?.planStatus?.planInfo?.teamsTier
+      || userRes?.planStatus?.planInfo?.teamsTier
+      || ''
+    ).trim();
+
+    const sortLabels = new Set();
+    if (Array.isArray(cfg?.clientModelSorts)) {
+      for (const s of cfg.clientModelSorts) {
+        for (const g of (Array.isArray(s?.groups) ? s.groups : [])) {
+          for (const lbl of (Array.isArray(g?.modelLabels) ? g.modelLabels : [])) {
+            const cleanLbl = String(lbl || '').trim();
+            if (cleanLbl) sortLabels.add(cleanLbl);
+          }
+        }
+      }
+    }
+
+    const list = filterAccessibleClientModels(rawList, {
+      userTeamsTier,
+      allowedSortLabels: sortLabels.size > 0 ? sortLabels : null,
+    });
     const defaultMoa = (cfg?.defaultOverrideModelConfig?.modelOrAlias && typeof cfg.defaultOverrideModelConfig.modelOrAlias === 'object')
       ? cfg.defaultOverrideModelConfig.modelOrAlias
       : null;
