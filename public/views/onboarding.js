@@ -1,0 +1,782 @@
+// ── OneBot v11 可视化接入向导逻辑 ──────────────────────────────────────────
+let obPresetsCache = [];
+let obCurrentPresetId = 'napcat-reverse';
+let obCurrentMode = 'ws-reverse';
+let obBridgePort = 3120;
+let obAutoRedirectDone = false;
+
+function syncObModeVisibility(mode, { animate = false } = {}) {
+  obCurrentMode = mode || 'ws-reverse';
+  document.querySelectorAll('#obModeTabs [data-ob-mode]').forEach((btn) => {
+    btn.classList.toggle('active', btn.dataset.obMode === obCurrentMode);
+  });
+  const revBox = document.getElementById('obReverseBox');
+  const fwdBox = document.getElementById('obForwardBox');
+  const httpBox = document.getElementById('obHttpBox');
+  revBox.hidden = obCurrentMode !== 'ws-reverse';
+  fwdBox.hidden = obCurrentMode === 'ws-reverse';
+  httpBox.hidden = obCurrentMode !== 'hybrid';
+  const copyOqqBtn = document.getElementById('obCopyOpenqqJsonBtn');
+  if (copyOqqBtn) copyOqqBtn.hidden = !(obCurrentMode === 'ws-reverse' && String(obCurrentPresetId).startsWith('openqq'));
+  updateObReverseUrlPreview();
+  if (animate && typeof window.staggerRevealCards === 'function') {
+    window.staggerRevealCards([revBox, fwdBox, httpBox].filter((b) => b && !b.hidden), { baseDelay: 0, stepMs: 45, sortVisual: false });
+  }
+}
+
+function updateObReverseUrlPreview() {
+  const rawPath = (document.getElementById('obReversePath').value || '/onebot/v11/ws').trim();
+  const normPath = (rawPath.startsWith('/') ? rawPath : '/' + rawPath).replace(/\/+$/, '') || '/onebot/v11/ws';
+  document.getElementById('obReverseUrlText').textContent = `ws://127.0.0.1:${obBridgePort}${normPath}`;
+}
+
+function renderObGuide(preset, { animate = false } = {}) {
+  if (!preset) return;
+  document.getElementById('obGuideTitle').textContent = `📖 ${preset.title} · 配置步骤`;
+  const ol = document.getElementById('obGuideSteps');
+  ol.replaceChildren();
+  const revUrl = document.getElementById('obReverseUrlText').textContent;
+  for (const step of (preset.steps || [])) {
+    const li = document.createElement('li');
+    li.textContent = String(step).replaceAll('ws://127.0.0.1:3100/onebot/v11/ws', revUrl).replaceAll('ws://127.0.0.1:3120/onebot/v11/ws', revUrl).replaceAll('Port 设为 3100', `Port 设为 ${obBridgePort}`);
+    ol.appendChild(li);
+  }
+  if (animate && typeof window.staggerRevealCards === 'function') {
+    if (typeof window.animateSubPanel === 'function') window.animateSubPanel(document.getElementById('obGuideBox'));
+    window.staggerRevealCards(ol.querySelectorAll('li'), { baseDelay: 25, stepMs: 36, sortVisual: false });
+  }
+}
+
+function renderObPresets() {
+  const grid = document.getElementById('obPresetGrid');
+  if (!grid) return;
+  grid.replaceChildren();
+  for (const p of obPresetsCache) {
+    const btn = document.createElement('button');
+    btn.type = 'button';
+    btn.className = 'ob-preset-card' + (p.id === obCurrentPresetId ? ' active' : '');
+    btn.innerHTML = `<div class="ob-preset-head"><span class="ob-preset-fw">${esc(p.title)}</span><span class="ob-preset-badge">${esc(p.badge || p.mode)}</span></div><div class="ob-preset-desc">${esc(p.summary || '')}</div>`;
+    btn.addEventListener('click', () => {
+      obCurrentPresetId = p.id;
+      document.getElementById('obWsUrl').value = p.wsUrl || 'ws://127.0.0.1:3001';
+      document.getElementById('obHttpUrl').value = p.httpUrl || '';
+      document.getElementById('obReversePath').value = p.reversePath || '/onebot/v11/ws';
+      syncObModeVisibility(p.mode, { animate: true });
+      renderObPresets();
+      renderObGuide(p, { animate: true });
+    });
+    grid.appendChild(btn);
+  }
+  const active = obPresetsCache.find((x) => x.id === obCurrentPresetId) || obPresetsCache[0];
+  if (active) renderObGuide(active);
+}
+
+let obImportedHttpToken = '';
+
+function collectObFormPayload() {
+  return {
+    preset: obCurrentPresetId,
+    mode: obCurrentMode,
+    wsUrl: document.getElementById('obWsUrl').value.trim(),
+    httpUrl: document.getElementById('obHttpUrl').value.trim(),
+    reversePath: document.getElementById('obReversePath').value.trim() || '/onebot/v11/ws',
+    accessToken: document.getElementById('obAccessToken').value.trim(),
+    httpAccessToken: obImportedHttpToken,
+    clearToken: document.getElementById('obClearToken').checked,
+    tokenInQuery: document.getElementById('obTokenInQuery').checked,
+  };
+}
+
+async function loadOnboardingConfig() {
+  try {
+    const [r, w] = await Promise.all([api('/api/onebot/config'), api('/api/whitelist')]);
+    if (r && r.ok) {
+      obBridgePort = Number(r.consolePort) || 3120;
+      obPresetsCache = Array.isArray(r.presets) ? r.presets : [];
+      const ob = r.onebot || {};
+      obCurrentPresetId = ob.preset || 'napcat-reverse';
+      document.getElementById('obWsUrl').value = ob.wsUrl || 'ws://127.0.0.1:3001';
+      document.getElementById('obHttpUrl').value = ob.httpUrl || '';
+      document.getElementById('obReversePath').value = ob.reversePath || '/onebot/v11/ws';
+      document.getElementById('obTokenInQuery').checked = Boolean(ob.tokenInQuery);
+      document.getElementById('obClearToken').checked = false;
+      document.getElementById('obAccessToken').value = '';
+      obImportedHttpToken = '';
+      const badge = document.getElementById('obTokenSavedBadge');
+      badge.textContent = ob.hasToken
+        ? (ob.hasHttpToken ? '🔒 当前已配置 WS + HTTP 双安全令牌（不修改请留空）' : '🔒 当前已配置安全令牌（不修改请留空）')
+        : '（当前未设密码，本机直连可用）';
+      badge.className = ob.hasToken ? 'meta ok' : 'meta';
+      syncObModeVisibility(ob.mode || 'ws-reverse');
+      renderObPresets();
+      if ((currentConsolePage === 'onboarding' || currentConsolePage === 'whitelist') && typeof window.staggerRevealCards === 'function') {
+        window.staggerRevealCards(document.querySelectorAll('#obPresetGrid .ob-preset-card'), { baseDelay: 40, stepMs: 32, maxDelay: 380 });
+      }
+
+      if (r.agy) {
+        const modeSel = document.getElementById('obAgyBackendMode');
+        const bMode = r.agy.backendMode || 'auto';
+        if (modeSel) modeSel.value = bMode;
+        const cliRow = document.getElementById('obCliPathRow');
+        if (cliRow) cliRow.hidden = bMode !== 'agy-cli';
+        document.getElementById('obAgyBinInput').value = r.agy.binaryPath || '';
+        renderAgyEngineBadge(r.agy);
+      }
+    }
+    if (w) {
+      document.getElementById('obOwnerQQ').value = w.ownerQQ != null ? String(w.ownerQQ) : '';
+      document.getElementById('obAllowGroups').value = (w.allow?.groups || []).join(', ');
+      document.getElementById('obAllowPrivate').value = (w.allow?.private || []).join(', ');
+      if (typeof evaluateObQuotaRisk === 'function') evaluateObQuotaRisk();
+    }
+    if (typeof loadGenericChannelConfig === 'function') void loadGenericChannelConfig();
+  } catch (err) {
+    // ignore transient load failure
+  }
+}
+
+async function loadGenericChannelConfig() {
+  try {
+    const r = await api('/api/generic/admin/config');
+    if (!r || !r.ok || !r.config) return;
+    const c = r.config;
+    document.getElementById('gcEnabled').checked = c.enabled === true;
+    document.getElementById('gcInjectPublicMem').checked = c.injectSharedMemoryPublic !== false;
+    document.getElementById('gcRateLimit').value = String(c.maxRequestsPerMinute ?? 20);
+    document.getElementById('gcAllowChannels').value = Array.isArray(c.allowChannels) ? c.allowChannels.join(', ') : '';
+    const tokInput = document.getElementById('gcTokenInput');
+    if (tokInput && !tokInput.value) {
+      tokInput.placeholder = c.hasToken ? `已配置（${c.tokenPreview}），留空保持不变` : '留空开启时自动生成，或填写 16~128 位自定义令牌';
+    }
+    if (r.httpEndpoint) document.getElementById('gcHttpEndpoint').textContent = r.httpEndpoint;
+    if (r.wsEndpoint) document.getElementById('gcWsEndpoint').textContent = r.wsEndpoint;
+    const badge = document.getElementById('gcStatusBadge');
+    if (badge) {
+      badge.className = 'pill ' + (c.enabled ? 'g' : 'b');
+      badge.textContent = `${c.enabled ? '已启用' : '未启用'} · WS 在线 ${Number(r.onlineClients) || 0}`;
+    }
+  } catch {}
+}
+
+async function saveGenericChannelConfig({ regenerateToken = false } = {}) {
+  const msgEl = document.getElementById('gcSaveMsg');
+  msgEl.textContent = '保存中…';
+  msgEl.className = 'meta';
+  const allowRaw = document.getElementById('gcAllowChannels').value.trim();
+  const allowChannels = allowRaw ? allowRaw.split(/[,，\n\s]+/).map((s) => s.trim()).filter(Boolean) : [];
+  const payload = {
+    enabled: document.getElementById('gcEnabled').checked,
+    injectSharedMemoryPublic: document.getElementById('gcInjectPublicMem').checked,
+    maxRequestsPerMinute: Math.max(1, Number(document.getElementById('gcRateLimit').value) || 20),
+    allowChannels,
+    allowAllChannels: allowChannels.length === 0,
+    ...(regenerateToken ? { regenerateToken: true } : {}),
+  };
+  const explicitTok = document.getElementById('gcTokenInput').value.trim();
+  if (!regenerateToken && explicitTok) payload.token = explicitTok;
+
+  const r = await api('/api/generic/admin/config', 'POST', payload);
+  if (r && r.ok) {
+    if (r.generatedToken) {
+      document.getElementById('gcTokenInput').value = r.generatedToken;
+      msgEl.textContent = '✅ 已保存并生成新独立令牌（请复制上方输入框中的令牌）';
+      showConsoleToast('已生成新的通用桥接 Bearer Token');
+    } else {
+      msgEl.textContent = '✅ 通用标准桥接接口配置已保存';
+      showConsoleToast('已保存通用标准桥接接口配置');
+    }
+    msgEl.className = 'meta ok';
+    await loadGenericChannelConfig();
+  } else {
+    msgEl.textContent = '❌ ' + (r?.error || '保存失败');
+    msgEl.className = 'meta err';
+  }
+}
+
+document.getElementById('gcSaveBtn')?.addEventListener('click', () => void saveGenericChannelConfig({ regenerateToken: false }));
+document.getElementById('gcRegenTokenBtn')?.addEventListener('click', () => void saveGenericChannelConfig({ regenerateToken: true }));
+document.getElementById('gcCopyHttpBtn')?.addEventListener('click', async () => {
+  const txt = document.getElementById('gcHttpEndpoint')?.textContent || '';
+  try { await navigator.clipboard.writeText(txt); showConsoleToast('已复制 HTTP Webhook 地址'); } catch {}
+});
+document.getElementById('gcCopyWsBtn')?.addEventListener('click', async () => {
+  const txt = document.getElementById('gcWsEndpoint')?.textContent || '';
+  try { await navigator.clipboard.writeText(txt); showConsoleToast('已复制 WebSocket 地址'); } catch {}
+});
+
+document.querySelectorAll('#obModeTabs [data-ob-mode]').forEach((btn) => {
+  btn.addEventListener('click', () => syncObModeVisibility(btn.dataset.obMode, { animate: true }));
+});
+document.getElementById('obReversePath').addEventListener('input', () => {
+  updateObReverseUrlPreview();
+  const active = obPresetsCache.find((x) => x.id === obCurrentPresetId);
+  if (active) renderObGuide(active);
+});
+document.getElementById('obCopyReverseBtn').addEventListener('click', async () => {
+  const urlText = document.getElementById('obReverseUrlText').textContent;
+  try {
+    await navigator.clipboard.writeText(urlText);
+    showConsoleToast('已复制反向 WebSocket 地址：' + urlText);
+  } catch {
+    showConsoleToast('请直接选中框内地址按 Ctrl+C 复制');
+  }
+});
+document.getElementById('obCopyOpenqqJsonBtn').addEventListener('click', async () => {
+  const urlText = document.getElementById('obReverseUrlText').textContent;
+  const tok = document.getElementById('obAccessToken').value.trim();
+  const snippet = JSON.stringify({ enabled: true, url: urlText, token: tok }, null, 2);
+  try {
+    await navigator.clipboard.writeText(snippet);
+    showConsoleToast('已复制 OpenQQ reverseWs 配置项 JSON，可粘贴至 openqq.json 的 reverseWs 数组中');
+  } catch {
+    showConsoleToast('复制失败，请手动复制反向 WS 地址');
+  }
+});
+document.getElementById('obAccessToken').addEventListener('input', () => {
+  // 手动编辑输入框时重置导入缓存的独立 HTTP 令牌，保持手动输入一致
+  obImportedHttpToken = '';
+});
+document.getElementById('obImportLocalBtn').addEventListener('click', async function () {
+  this.disabled = true;
+  const msgEl = document.getElementById('obImportMsg');
+  const customPath = document.getElementById('obImportPathInput').value.trim();
+  msgEl.textContent = '正在扫描配置文件…';
+  msgEl.className = 'meta';
+  try {
+    const r = await api('/api/onebot/import-local', 'POST', { path: customPath, preset: obCurrentPresetId });
+    if (r.ok) {
+      if (r.preset) obCurrentPresetId = r.preset;
+      if (r.wsUrl) document.getElementById('obWsUrl').value = r.wsUrl;
+      if (r.httpUrl !== undefined) document.getElementById('obHttpUrl').value = r.httpUrl;
+      if (r.reversePath) document.getElementById('obReversePath').value = r.reversePath;
+      obImportedHttpToken = r.httpAccessToken || '';
+      if (r.accessToken) {
+        document.getElementById('obAccessToken').value = r.accessToken;
+        document.getElementById('obClearToken').checked = false;
+      }
+      syncObModeVisibility(r.mode || obCurrentMode);
+      renderObPresets();
+      const dualNote = obImportedHttpToken ? '（已同时读取独立的 WS 与 HTTP 双令牌）' : '';
+      msgEl.textContent = `✅ 已从 ${r.framework} (${r.fileName}) 读取端口与令牌${dualNote}！请点下方「保存并立即重连」。`;
+      msgEl.className = 'meta ok';
+      showConsoleToast(`✅ 已导入 ${r.framework} 配置`);
+    } else {
+      msgEl.textContent = '⚠️ ' + (r.error || '未找到配置文件');
+      msgEl.className = 'meta err';
+    }
+  } catch (err) {
+    msgEl.textContent = '❌ ' + (err?.message ?? err);
+    msgEl.className = 'meta err';
+  } finally {
+    this.disabled = false;
+  }
+});
+document.getElementById('obToggleTokenVis').addEventListener('click', function () {
+  const inp = document.getElementById('obAccessToken');
+  const show = inp.type === 'password';
+  inp.type = show ? 'text' : 'password';
+  this.textContent = show ? '隐藏' : '显示';
+});
+document.getElementById('obGenTokenBtn').addEventListener('click', () => {
+  const bytes = new Uint8Array(18);
+  crypto.getRandomValues(bytes);
+  const tok = Array.from(bytes, (b) => b.toString(16).padStart(2, '0')).join('');
+  const inp = document.getElementById('obAccessToken');
+  inp.type = 'text';
+  document.getElementById('obToggleTokenVis').textContent = '隐藏';
+  inp.value = tok;
+  document.getElementById('obClearToken').checked = false;
+  showConsoleToast('已生成随机 Token，请同步粘贴到机器人网络配置并点击「保存并立即重连」');
+});
+
+function showObProbeBox(ok, htmlContent) {
+  const box = document.getElementById('obProbeResult');
+  box.hidden = false;
+  box.className = 'ob-probe-result ' + (ok ? 'ok' : 'err');
+  box.innerHTML = htmlContent;
+}
+
+document.getElementById('obTestConnBtn').addEventListener('click', async function () {
+  this.disabled = true;
+  const msg = document.getElementById('obSaveMsg');
+  msg.textContent = '正在探测 OneBot 连接…';
+  msg.className = 'meta';
+  try {
+    const r = await api('/api/onebot/test', 'POST', collectObFormPayload());
+    if (r.ok) {
+      const nick = r.self?.nickname ? `${esc(r.self.nickname)} (${esc(r.self.user_id)})` : esc(r.self?.user_id || '已响应');
+      const ver = r.version?.app_name ? `${esc(r.version.app_name)} ${esc(r.version.app_version || '')}` : 'OneBot v11';
+      const warnHtml = r.partialWarning ? `<div style="margin-top:6px;color:var(--warn,#d08700)">⚠️ ${esc(r.partialWarning)}</div>` : '';
+      showObProbeBox(true, `<b>✅ 连接测试成功！</b> 延迟 ${Number(r.latencyMs) || 0}ms · 登录账号：<b>${nick}</b> · 协议端：<code>${ver}</code>${warnHtml}`);
+      msg.textContent = '✅ 测试通过';
+      msg.className = 'meta ok';
+    } else {
+      showObProbeBox(false, `<b>⏳ 尚未连通：</b>${esc(r.hint || r.error || '请检查机器人客户端是否已启动并开启对应网络服务')}`);
+      msg.textContent = '';
+    }
+  } catch (err) {
+    showObProbeBox(false, `<b>❌ 测试出错：</b>${esc(err?.message ?? err)}`);
+    msg.textContent = '';
+  } finally {
+    this.disabled = false;
+  }
+});
+
+document.getElementById('obSaveConnectBtn').addEventListener('click', async function () {
+  this.disabled = true;
+  const msg = document.getElementById('obSaveMsg');
+  msg.textContent = '正在保存并热切换连接…';
+  msg.className = 'meta';
+  try {
+    const r = await api('/api/onebot/config', 'POST', collectObFormPayload());
+    if (r.ok) {
+      const tr = r.transport || {};
+      const isRev = (r.onebot && r.onebot.mode) === 'ws-reverse';
+      if (tr.connected) {
+        const nick = r.self?.nickname ? `${esc(r.self.nickname)} (${esc(r.self.user_id)})` : esc(r.self?.user_id || '在线');
+        const ver = r.implementation?.app_name ? `${esc(r.implementation.app_name)} ${esc(r.implementation.app_version || '')}` : 'OneBot v11';
+        const autoTip = r.autoImportedFrom ? ` · 已自动从本机 <code>${esc(r.autoImportedFrom)}</code> 同步令牌` : '';
+        showObProbeBox(true, `<b>✅ 已保存并成功连上机器人！</b> 登录账号：<b>${nick}</b> · 协议端：<code>${ver}</code>${autoTip}`);
+        msg.textContent = '✅ 已连接成功！现在可以往下拉取群列表了';
+        msg.className = 'meta ok';
+        showConsoleToast('✅ 已成功连上 OneBot 机器人');
+      } else if (isRev) {
+        showObProbeBox(true, `<b>📡 已保存反向 WebSocket 配置：</b>正在监听 <code>${esc(r.reverseWsUrl || '')}</code>，等待机器人主动连入…`);
+        msg.textContent = '✅ 配置已保存，等待反向连入';
+        msg.className = 'meta ok';
+        showConsoleToast('反向 WebSocket 配置已生效');
+      } else {
+        const errDetail = esc(tr.lastError || '目标端口未响应或鉴权不匹配');
+        showObProbeBox(false, `<b>⚠️ 配置已保存，但尚未连上机器人：</b>${errDetail}<div style="margin-top:6px">提示：请确认对应机器人已启动，或点击上方「📂 从本机配置文件导入」一键读取正确令牌后再保存。</div>`);
+        msg.textContent = '⚠️ 已保存，但连接未成功（见上方原因）';
+        msg.className = 'meta err';
+        showConsoleToast('⚠️ 配置已保存，但连接未成功，请查看提示');
+      }
+      await loadOnboardingConfig();
+      await refresh();
+    } else {
+      msg.textContent = '❌ ' + (r.error || '保存失败');
+      msg.className = 'meta err';
+    }
+  } catch (err) {
+    msg.textContent = '❌ ' + (err?.message ?? err);
+    msg.className = 'meta err';
+  } finally {
+    this.disabled = false;
+  }
+});
+
+function renderAgyEngineBadge(agyInfo) {
+  const statusEl = document.getElementById('obAgyBinStatus');
+  if (!statusEl || !agyInfo) return;
+  const mode = agyInfo.backendMode || 'auto';
+  if (mode === 'client-ls' || (mode === 'auto' && agyInfo.clientLsConnected)) {
+    if (agyInfo.clientLsConnected) {
+      statusEl.textContent = `✅ 客户端内置引擎已就绪 (${agyInfo.clientLsAddress || '本地连接'}) · 无需安装 CLI`;
+      statusEl.className = 'meta ok';
+    } else {
+      statusEl.textContent = '⚠️ 未检测到运行中的反重力客户端窗口，请保持客户端开启';
+      statusEl.className = 'meta err';
+    }
+    return;
+  }
+  statusEl.textContent = agyInfo.binaryExists
+    ? `✅ agy CLI 已就绪 (${agyInfo.resolvedBinaryPath || agyInfo.binaryPath})`
+    : `⚠️ 未检测到 agy CLI（推荐切换为「使用客户端内置引擎 · 免装 CLI」）`;
+  statusEl.className = agyInfo.binaryExists ? 'meta ok' : 'meta err';
+}
+
+document.getElementById('obAgyBackendMode').addEventListener('change', function () {
+  const cliRow = document.getElementById('obCliPathRow');
+  if (cliRow) {
+    const show = this.value === 'agy-cli';
+    cliRow.hidden = !show;
+    if (show && typeof window.animateSubPanel === 'function') window.animateSubPanel(cliRow);
+  }
+});
+
+document.getElementById('obSaveAgyBinBtn').addEventListener('click', async function () {
+  this.disabled = true;
+  const statusEl = document.getElementById('obAgyBinStatus');
+  try {
+    const backendMode = document.getElementById('obAgyBackendMode').value;
+    const binaryPath = document.getElementById('obAgyBinInput').value.trim();
+    const r = await api('/api/agy/config', 'POST', { backendMode, binaryPath });
+    if (r.ok) {
+      renderAgyEngineBadge(r);
+      showConsoleToast('✅ AI 推理引擎设置已保存生效');
+      await refresh();
+    } else {
+      statusEl.textContent = '❌ ' + (r.error || '保存失败');
+      statusEl.className = 'meta err';
+    }
+  } catch (err) {
+    statusEl.textContent = '❌ ' + (err?.message ?? err);
+    statusEl.className = 'meta err';
+  } finally {
+    this.disabled = false;
+  }
+});
+
+function parseCsvIdSet(inputId) {
+  return new Set(
+    String(document.getElementById(inputId).value || '')
+      .split(/[,，\s]+/)
+      .map((s) => s.trim())
+      .filter((s) => /^\d+$/.test(s))
+  );
+}
+
+function writeCsvIdSet(inputId, idSet) {
+  document.getElementById(inputId).value = [...idSet].join(', ');
+  if (inputId === 'obAllowGroups' && typeof evaluateObQuotaRisk === 'function') evaluateObQuotaRisk();
+}
+
+function evaluateObQuotaRisk() {
+  const banner = document.getElementById('obQuotaGuardBanner');
+  const titleEl = document.getElementById('obQuotaGuardTitle');
+  const descEl = document.getElementById('obQuotaGuardDesc');
+  const grpInput = document.getElementById('obAllowGroups');
+  if (!banner || !titleEl || !descEl || !grpInput) return;
+
+  const ids = [...parseCsvIdSet('obAllowGroups')];
+  const bigGroups = [];
+  for (const gid of ids) {
+    const meta = obLoadedGroupsMeta.get(gid);
+    if (meta && meta.member_count >= 80) {
+      bigGroups.push(`${meta.group_name || gid} (${meta.member_count}人)`);
+    }
+  }
+  const activeMode = lastKnownStatus?.mode || 'reserved2';
+  const isChatAllMode = activeMode === 'chat';
+
+  if (isChatAllMode && ids.length > 0) {
+    banner.classList.add('is-warn');
+    titleEl.textContent = '⚠️ 高频耗额预警：当前处于「聊天模式（每条必回）」，群聊极易吸干周额度！';
+    descEl.textContent = `你已勾选 ${ids.length} 个群聊，在「聊天模式」下群友每发一句话都会唤醒模型。强烈建议点击右侧按钮切回「二代仿真 + 大群省流保护」！`;
+  } else if (bigGroups.length > 0 || ids.length >= 3) {
+    banner.classList.add('is-warn');
+    const detail = bigGroups.length > 0
+      ? `检测到已勾选热闹大群：${bigGroups.slice(0, 3).join('、')}${bigGroups.length > 3 ? ' 等' : ''}`
+      : `当前已同时开启 ${ids.length} 个白名单群聊`;
+    titleEl.textContent = `⚠️ 周额度防吸干提醒：${detail}`;
+    descEl.textContent = '百人活跃群刷屏极快，强烈建议点击右侧「一键开启大群省流保护」，关闭普通消息随机插话与冷场开话题，仅在被 @、叫名字或拍一拍时才唤醒！';
+  } else {
+    banner.classList.remove('is-warn');
+    titleEl.textContent = '🛡️ 群聊额度保护贴士：热闹大群建议开启「大群省流档」';
+    descEl.textContent = '百人以上活跃水群消息密集，若同时勾选多个大群可能快速消耗周额度；点击右侧按钮可一键设为「仅 @提及 / 叫名字 / 拍一拍才唤醒」，省流 80% 以上。';
+  }
+}
+
+document.getElementById('obAllowGroups')?.addEventListener('input', evaluateObQuotaRisk);
+
+async function applyV2WakeEcoPreset(presetId) {
+  const presets = {
+    eco: {
+      label: '🛡️ 极致省流档（推荐）',
+      disableSlang: true,
+      wake: {
+        defaultMode: 'diving',
+        preSleepWaitEnabled: false,
+        recommendedDefaultInfinite: true,
+        recommendedProbability: 0,
+        recommendedAtMention: true,
+        recommendedNameMention: true,
+        recommendedQuestion: false,
+        recommendedPoke: true,
+        maxWakePerMinute: 1,
+        maxWakePerHour: 10,
+      },
+      proactive: {
+        enabled: false,
+      },
+    },
+    balanced: {
+      label: '⚖️ 均衡群友档',
+      disableSlang: true,
+      wake: {
+        defaultMode: 'diving',
+        preSleepWaitEnabled: false,
+        recommendedDefaultInfinite: true,
+        recommendedProbability: 0.03,
+        recommendedAtMention: true,
+        recommendedNameMention: true,
+        recommendedQuestion: false,
+        recommendedPoke: true,
+        maxWakePerMinute: 1,
+        maxWakePerHour: 15,
+      },
+      proactive: {
+        enabled: false,
+      },
+    },
+    lively: {
+      label: '🔥 活跃热聊档（较耗额度）',
+      disableSlang: false,
+      wake: {
+        defaultMode: 'diving',
+        preSleepWaitEnabled: false,
+        recommendedDefaultInfinite: true,
+        recommendedProbability: 0.05,
+        recommendedAtMention: true,
+        recommendedNameMention: true,
+        recommendedQuestion: false,
+        recommendedPoke: true,
+        maxWakePerMinute: 2,
+        maxWakePerHour: 20,
+      },
+      proactive: {
+        enabled: true,
+        probability: 0.2,
+      },
+    },
+  };
+  const chosen = presets[presetId];
+  if (!chosen) return;
+  try {
+    if (lastKnownStatus && lastKnownStatus.mode !== 'reserved2' && presetId === 'eco') {
+      await api('/api/mode', 'POST', { mode: 'reserved2' });
+    }
+    if (chosen.disableSlang) {
+      try { await api('/api/slang', 'POST', { enabled: false, autoResearch: false }); } catch {}
+    }
+    const ecoHintText = '推荐一步省流收尾：发言时在 qq_send_message 中直接传入 throughSeq（及可选 stickerId）一步完成回复与已读收尾；不发言则直接调用 qq_mark_read(throughSeq) 结束回合。潜水建议设 infinite: true，保留 @/名字/关键词/拍一拍唤醒。';
+    const r = await api('/api/socialV2/config', 'POST', {
+      enabled: true,
+      wake: { ...chosen.wake, recommendedHint: ecoHintText },
+      proactive: chosen.proactive,
+      forceSyncSessions: true,
+    });
+    if (r && r.ok) {
+      if (typeof loadV2Config === 'function') await loadV2Config();
+      if (typeof renderV2WakeMonitor === 'function') void renderV2WakeMonitor();
+      if (typeof refreshSlang === 'function') try { await refreshSlang(); } catch {}
+      await refresh();
+      document.querySelectorAll('[data-v2-eco-preset]').forEach((btn) => {
+        btn.classList.toggle('primary', btn.dataset.v2EcoPreset === presetId);
+      });
+      const extraClosed = chosen.disableSlang ? '5 分钟蹲守、后台黑话' : '5 分钟蹲守';
+      const syncHint = r.forceSyncedCount
+        ? `（已同步关闭${extraClosed}，并刷新 ${r.forceSyncedCount} 个存量会话）`
+        : `（已同步关闭${extraClosed}）`;
+      const v2Msg = document.getElementById('v2EcoPresetMsg');
+      if (v2Msg) {
+        v2Msg.textContent = `✅ 已切换至 ${chosen.label}${syncHint}`;
+        v2Msg.className = 'meta ok';
+      }
+      showConsoleToast(`✅ 已启用 ${chosen.label}${syncHint}`);
+    } else {
+      showConsoleToast('❌ 应用预设失败：' + (r?.error || '未知错误'));
+    }
+  } catch (err) {
+    showConsoleToast('❌ 应用预设失败：' + (err?.message ?? err));
+  }
+}
+
+document.getElementById('obApplyEcoPresetBtn')?.addEventListener('click', () => applyV2WakeEcoPreset('eco'));
+document.querySelectorAll('[data-v2-eco-preset]').forEach((btn) => {
+  btn.addEventListener('click', () => applyV2WakeEcoPreset(btn.dataset.v2EcoPreset));
+});
+
+async function renderV2WakeMonitor() {
+  const listEl = document.getElementById('v2WakeMonitorList');
+  const sumEl = document.getElementById('v2WakeMonitorSummary');
+  if (!listEl) return;
+  try {
+    const r = await api('/api/socialV2/states');
+    if (!r || !r.ok) {
+      listEl.innerHTML = `<div class="meta err">读取失败：${esc(r?.error || '未知错误')}</div>`;
+      return;
+    }
+    const convs = Array.isArray(r.conversations) ? r.conversations : [];
+    const lim = r.limits || {};
+    const maxHour = Number(lim.maxWakePerHour) || 0;
+    const recProb = Number(lim.recommendedProbability ?? 0.05);
+    if (sumEl) {
+      sumEl.textContent = `共 ${convs.length} 个会话 · 常规上限 ${maxHour ? `${maxHour} 次/小时` : '不限'}（直接 @ 保底 ${maxHour ? Math.max(maxHour * 3, 60) : '不限'} 次/小时）· ${lim.lockAgentWakeOverride !== false ? '🔒 档位已锁定' : '🔓 允许猫自调'}`;
+    }
+    if (!convs.length) {
+      listEl.innerHTML = '<div class="meta">暂无群聊/私聊唤醒状态记录，群里发一条消息后即在此实时显示。</div>';
+      return;
+    }
+    // 群聊排前面，按本小时唤醒数倒序
+    convs.sort((a, b) => {
+      const ag = String(a.key).startsWith('group:') ? 0 : 1;
+      const bg = String(b.key).startsWith('group:') ? 0 : 1;
+      if (ag !== bg) return ag - bg;
+      return (Number(b.wakesLastHour) || 0) - (Number(a.wakesLastHour) || 0);
+    });
+    listEl.innerHTML = convs.map((c) => {
+      const wc = c.wakeConfig || {};
+      const tr = wc.triggers || {};
+      const isGroup = String(c.key).startsWith('group:');
+      const isActiveAll = wc.mode === 'active' || tr.anyMessage === true;
+      const modePill = isActiveAll
+        ? '<span class="pill r">🔥 活跃(100%参团)</span>'
+        : '<span class="pill g">🌙 潜水省流</span>';
+      const customGroupHour = Number(wc.maxWakePerHour) || 0;
+      const effMaxHour = customGroupHour > 0 ? customGroupHour : maxHour;
+      const usedHr = Number(c.wakesLastHour) || 0;
+      const hitLimit = effMaxHour > 0 && usedHr >= effMaxHour;
+      const quotaPill = effMaxHour > 0
+        ? `<span class="pill ${hitLimit ? 'r' : 'b'}">${usedHr} / ${effMaxHour} 次·时${customGroupHour > 0 ? ' (单群)' : ''}${hitLimit ? ' · 常规已满(@仍可用)' : ''}</span>`
+        : `<span class="pill b">本小时 ${usedHr} 次</span>`;
+      const triggers = [];
+      if (tr.atMention) triggers.push('@/引用');
+      if (tr.nameMention) triggers.push('名字');
+      if (tr.poke) triggers.push('拍一拍');
+      if (Array.isArray(tr.keywords) && tr.keywords.length) triggers.push(`词×${tr.keywords.length}`);
+      if (Number(tr.probability) > 0) triggers.push(`随机 ${Math.round(Number(tr.probability) * 100)}%`);
+      if (tr.anyMessage) triggers.push('全部消息');
+      const probPct = Math.min(30, Math.max(0, Math.round((Number(tr.probability) || 0) * 100)));
+      const probZeroHint = isGroup ? `接话概率: ${Math.round((Number(tr.probability) || 0) * 100)}%` : '私聊每条必醒';
+      const customTuneHtml = isGroup
+        ? `<div class="wake-group-tune">`
+          + `<div class="wake-group-tune-row"><span style="flex:1">本群随机概率：<b data-group-prob-label="${esc(c.key)}" style="color:var(--accent)">${probPct}%</b></span><span class="meta">0%=仅@与叫名字</span></div>`
+          + `<input type="range" class="lg-slider" data-group-prob-slider="${esc(c.key)}" min="0" max="30" step="1" value="${probPct}" style="--pct:${(probPct / 30 * 100).toFixed(1)}%">`
+          + `<div class="wake-group-tune-row"><label style="margin:0;flex:0 0 auto">本群小时上限</label><input type="number" data-group-hour-input="${esc(c.key)}" min="0" max="200" value="${customGroupHour || ''}" placeholder="跟随全局(${maxHour || '不限'})" style="width:118px;padding:4px 8px;font-size:12px"><button type="button" class="small primary" data-group-save-wake="${esc(c.key)}">💾 保存本群频率</button></div>`
+          + `</div>`
+        : '';
+      return `<div class="wake-monitor-item">`
+        + `<div class="wake-monitor-top"><strong>${esc(c.key)}</strong><div style="display:flex;gap:4px;flex-wrap:wrap">${modePill}${quotaPill}</div></div>`
+        + `<div class="meta">触发：${esc(triggers.join(' / ') || '无')} · ${esc(probZeroHint)} · 上次唤醒：${esc(c.lastWakeReason || '无')}</div>`
+        + customTuneHtml
+        + `<div class="wake-monitor-actions">`
+        + (isGroup ? `<button type="button" class="small" data-wake-reset-diving="${esc(c.key)}" data-wake-prob="${recProb}">🌙 强制切回潜水</button>` : '')
+        + `<button type="button" class="small" data-wake-reset-quota="${esc(c.key)}">↻ 清零本小时计数</button>`
+        + `</div></div>`;
+    }).join('');
+
+    upgradeLgGlassSliders(listEl);
+    listEl.querySelectorAll('[data-group-prob-slider]').forEach((sl) => {
+      setLgSliderPct(sl);
+      sl.addEventListener('input', () => {
+        setLgSliderPct(sl);
+        const lbl = [...listEl.querySelectorAll('[data-group-prob-label]')].find((el) => el.dataset.groupProbLabel === sl.dataset.groupProbSlider);
+        if (lbl) lbl.textContent = `${sl.value}%`;
+      });
+    });
+
+    listEl.querySelectorAll('[data-group-save-wake]').forEach((btn) => {
+      btn.addEventListener('click', async () => {
+        const key = btn.dataset.groupSaveWake;
+        const sl = [...listEl.querySelectorAll('[data-group-prob-slider]')].find((el) => el.dataset.groupProbSlider === key);
+        const hrInp = [...listEl.querySelectorAll('[data-group-hour-input]')].find((el) => el.dataset.groupHourInput === key);
+        const prob = Number((Math.max(0, Math.min(30, Number(sl?.value) || 0)) / 100).toFixed(2));
+        const rawHr = hrInp?.value?.trim() || '';
+        const customHr = rawHr === '' ? 0 : Math.min(200, Math.max(0, Math.round(Number(rawHr) || 0)));
+        btn.disabled = true;
+        try {
+          const res = await api('/api/socialV2/wake-config', 'POST', {
+            key,
+            config: {
+              mode: 'diving',
+              maxWakePerHour: customHr,
+              triggers: { anyMessage: false, probability: prob, atMention: true, nameMention: true, poke: true, question: false },
+            },
+          });
+          if (res && res.ok) {
+            showConsoleToast(`✅ 已保存 ${key} 独立频率（${Math.round(prob * 100)}%${customHr > 0 ? `，上限 ${customHr} 次/时` : '，上限跟随全局'}）`);
+            void renderV2WakeMonitor();
+          } else {
+            showConsoleToast('❌ 保存失败：' + (res?.error || '未知错误'));
+          }
+        } finally {
+          btn.disabled = false;
+        }
+      });
+    });
+
+    listEl.querySelectorAll('[data-wake-reset-diving]').forEach((btn) => {
+      btn.addEventListener('click', async () => {
+        const key = btn.dataset.wakeResetDiving;
+        const prob = Number(btn.dataset.wakeProb ?? 0.05) || 0;
+        const res = await api('/api/socialV2/wake-config', 'POST', {
+          key,
+          config: { mode: 'diving', triggers: { anyMessage: false, probability: prob, atMention: true, nameMention: true, poke: true, question: false } },
+        });
+        if (res && res.ok) {
+          showConsoleToast(`🌙 已将 ${key} 强制切回省流潜水（概率 ${Math.round(prob * 100)}%）`);
+          void renderV2WakeMonitor();
+        } else {
+          showConsoleToast('❌ 操作失败：' + (res?.error || '未知错误'));
+        }
+      });
+    });
+
+    listEl.querySelectorAll('[data-wake-reset-quota]').forEach((btn) => {
+      btn.addEventListener('click', async () => {
+        const key = btn.dataset.wakeResetQuota;
+        const res = await api('/api/socialV2/wake-quota-reset', 'POST', { key });
+        if (res && res.ok) {
+          showConsoleToast(`↻ 已清零 ${key} 本小时唤醒计数`);
+          void renderV2WakeMonitor();
+        } else {
+          showConsoleToast('❌ 清零失败：' + (res?.error || '未知错误'));
+        }
+      });
+    });
+  } catch (err) {
+    listEl.innerHTML = `<div class="meta err">监控读取失败：${esc(err?.message ?? err)}</div>`;
+  }
+}
+
+async function runConsoleDoctor({ manual = false } = {}) {
+  const box = document.getElementById('doctorReportBox');
+  const btn = document.getElementById('runDoctorBtn');
+  const timeEl = document.getElementById('doctorCheckedAt');
+  if (!box) return;
+  const origLabel = btn ? btn.textContent : '🩺 立即全面体检';
+  if (btn) {
+    btn.disabled = true;
+    btn.textContent = '🩺 正在体检…';
+  }
+  if (manual) {
+    box.innerHTML = '<div class="meta">🩺 正在逐项检测本机链路与客户端 MCP 状态…</div>';
+  }
+  try {
+    const minSpin = manual ? new Promise((resolve) => setTimeout(resolve, 260)) : Promise.resolve();
+    const [r] = await Promise.all([api('/api/doctor'), minSpin]);
+    if (!r || !r.ok || !Array.isArray(r.checks)) {
+      box.innerHTML = `<div class="meta err">体检接口异常：${esc(r?.error || '未知错误')}</div>`;
+      if (manual) showConsoleToast('❌ 体检失败：' + (r?.error || '未知错误'));
+      return;
+    }
+    let okCount = 0;
+    let warnCount = 0;
+    let failCount = 0;
+    box.innerHTML = r.checks.map((c) => {
+      if (c.status === 'ok') okCount += 1;
+      else if (c.status === 'warn') warnCount += 1;
+      else failCount += 1;
+      const pillCls = c.status === 'ok' ? 'g' : (c.status === 'warn' ? 'b' : 'r');
+      const pillText = c.status === 'ok' ? '正常' : (c.status === 'warn' ? '注意' : '异常');
+      return `<div class="wake-monitor-item">`
+        + `<div class="wake-monitor-top"><strong>${esc(c.name)}</strong><span class="pill ${pillCls}">${pillText}</span></div>`
+        + `<div class="meta">${esc(c.summary || '')}</div>`
+        + (c.advice ? `<div class="meta" style="color:var(--accent)">建议：${esc(c.advice)}</div>` : '')
+        + `</div>`;
+    }).join('');
+    if (timeEl) {
+      const nowStr = new Date().toLocaleTimeString('zh-CN', { hour12: false });
+      timeEl.textContent = `更新于 ${nowStr}（${okCount} 正常${warnCount ? ` · ${warnCount} 注意` : ''}${failCount ? ` · ${failCount} 异常` : ''}）`;
+    }
+    if (typeof window.staggerRevealCards === 'function') {
+      window.staggerRevealCards(box.querySelectorAll('.wake-monitor-item'), { baseDelay: 15, stepMs: 32, maxDelay: 240 });
+    }
+    if (manual) {
+      showConsoleToast(`${failCount ? '⚠️' : '✅'} 体检完成：${okCount} 项正常，${warnCount} 项注意，${failCount} 项异常`);
+    }
+  } catch (err) {
+    box.innerHTML = `<div class="meta err">体检请求失败：${esc(err?.message ?? err)}</div>`;
+    if (manual) showConsoleToast('❌ 体检请求失败：' + (err?.message ?? err));
+  } finally {
+    if (btn) {
+      btn.disabled = false;
+      btn.textContent = origLabel || '🩺 立即全面体检';
+    }
+  }
+}
+document.getElementById('runDoctorBtn')?.addEventListener('click', () => void runConsoleDoctor({ manual: true }));
+void runConsoleDoctor({ manual: false });
+

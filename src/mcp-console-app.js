@@ -267,6 +267,15 @@ export function buildMcpConsoleHtml() {
 </script>`;
 
   let outHtml = rawHtml.replace('<head>', () => `<head>\n${adapterScript}`);
+  // 单文件内联打包兼容：将拆分后的 <script src="/views/*.js"></script> 全部内联进单文件 HTML，保证 MCP App 零外链自包含。
+  outHtml = outHtml.replace(/<script\s+src="\/views\/([a-z0-9-]+\.js)"><\/script>/gi, (_m, fileName) => {
+    try {
+      const viewSrc = fs.readFileSync(path.join(CODE_ROOT, 'public', 'views', fileName), 'utf8');
+      return `<script>\n${viewSrc}\n</script>`;
+    } catch {
+      return '';
+    }
+  });
   try {
     const avatarBuf = fs.readFileSync(path.join(CODE_ROOT, 'assets', 'author-avatar.jpg'));
     const dataUri = `data:image/jpeg;base64,${avatarBuf.toString('base64')}`;
@@ -367,9 +376,16 @@ async function openExternalBrowserConsole({ clientHandlesOpen = false } = {}) {
 
 export function getConsoleUiHash() {
   try {
+    const h = crypto.createHash('sha256');
     const htmlPath = path.join(CODE_ROOT, 'public', 'console.html');
-    const buf = fs.readFileSync(htmlPath);
-    return crypto.createHash('sha256').update(buf).digest('hex').slice(0, 8);
+    h.update(fs.readFileSync(htmlPath));
+    const viewsDir = path.join(CODE_ROOT, 'public', 'views');
+    if (fs.existsSync(viewsDir)) {
+      for (const name of fs.readdirSync(viewsDir).filter((f) => f.endsWith('.js')).sort()) {
+        h.update(fs.readFileSync(path.join(viewsDir, name)));
+      }
+    }
+    return h.digest('hex').slice(0, 8);
   } catch {
     return 'v1';
   }

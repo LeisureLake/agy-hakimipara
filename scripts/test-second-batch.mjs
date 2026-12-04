@@ -3,10 +3,12 @@ import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
+import vm from 'node:vm';
 import { test } from 'node:test';
 import { createBotPermissionsManager } from '../src/bot-permissions.js';
 import { createSilenceJudge } from '../src/silence-judge.js';
 import { createSqliteMemoryEngine, passesMemoryQualityGate } from '../src/memory-sqlite.js';
+import { buildMcpConsoleHtml, getConsoleUiHash } from '../src/mcp-console-app.js';
 
 test('bot-permissions: 三维优先级（单群覆写 > 身份 > 全局）与频次/数量硬护栏', () => {
   const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'hakimi-perm-'));
@@ -315,8 +317,40 @@ test('memory-sqlite 高级记忆：私聊严格隔离、归档恢复、冲突检
     const gDet = mem.getGroupDetail('group:4001');
     assert.equal(gDet.summary, '技术闲聊与深夜开黑主力群');
     assert.equal(mem.deleteRelation(rel.id), true);
+
+    // 4. 协议端 NTQQ Protobuf 群名片控制字节与 $²/$® 扩展后缀精准解码
+    const pbFull = Buffer.from('0a081206e88d86e6a3980a050a0324c2b21000', 'hex').toString('utf8');
+    const pbTrimmed = Buffer.from('17121550534e3a4d61676e6530313130efbc884a4aefbc890a050a0324c2ae1000', 'hex').toString('utf8');
+    assert.equal(mem.upsertProfile({ groupId: '4001', userId: '77009', nickname: pbFull }), true);
+    assert.equal(mem.upsertProfile({ groupId: '4001', userId: '77010', nickname: pbTrimmed }), true);
+    const profsCleaned = mem.listProfiles({ groupId: '4001' });
+    assert.equal(profsCleaned.find((p) => p.userId === '77009')?.nickname, '荆棘');
+    assert.equal(profsCleaned.find((p) => p.userId === '77010')?.nickname, 'PSN:Magne0110（JJ）');
   } finally {
     mem.close();
     fs.rmSync(tmpDir, { recursive: true, force: true });
   }
+});
+
+test('Web UI 模块化拆分：14 个 public/views/*.js 语法完整、console.html 引用齐全且 MCP 单文件内联打包兼容', () => {
+  const rootDir = path.resolve(import.meta.dirname, '..');
+  const expectedViews = [
+    'core.js', 'persona.js', 'models.js', 'sessions.js', 'social-v2.js',
+    'slang-security.js', 'router.js', 'usage.js', 'live.js', 'onboarding.js',
+    'memory.js', 'updater-shared.js', 'bilibili.js', 'liquid-glass.js',
+  ];
+  const html = fs.readFileSync(path.join(rootDir, 'public', 'console.html'), 'utf8');
+  for (const name of expectedViews) {
+    const viewPath = path.join(rootDir, 'public', 'views', name);
+    assert.equal(fs.existsSync(viewPath), true, `缺少视图文件 public/views/${name}`);
+    const src = fs.readFileSync(viewPath, 'utf8');
+    new vm.Script(src, { filename: `public/views/${name}` });
+    assert.ok(html.includes(`<script src="/views/${name}"></script>`), `console.html 缺少对 ${name} 的引用`);
+  }
+
+  const bundled = buildMcpConsoleHtml();
+  assert.doesNotMatch(bundled, /<script\s+src="\/views\//i, 'MCP App 单文件打包结果不得残留外链 /views/ 脚本');
+  assert.match(bundled, /function refreshSqliteMemoryOverview/, 'MCP App 内联结果必须包含记忆视图函数');
+  assert.match(bundled, /upgradeAuroraSelect/, 'MCP App 内联结果必须包含液态玻璃下拉升级引擎');
+  assert.match(getConsoleUiHash(), /^[0-9a-f]{8}$/, 'UI 哈希指纹格式应为 8 位十六进制');
 });

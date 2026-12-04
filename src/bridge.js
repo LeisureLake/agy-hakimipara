@@ -31,7 +31,7 @@ import {
 } from './group-enhancements.js';
 import { createBotPermissionsManager } from './bot-permissions.js';
 import { createSilenceJudge, normalizeSilenceJudgeConfig } from './silence-judge.js';
-import { createSqliteMemoryEngine } from './memory-sqlite.js';
+import { createSqliteMemoryEngine, sanitizeDisplayName } from './memory-sqlite.js';
 import { parseQqJsonCard, parseQqXmlCard } from './qq-card-parser.js';
 import { checkPluginUpdate, getInstalledPluginDir, getLocalVersionInfo, performOnlineUpdate } from './self-updater.js';
 import { callClientLsRpc, discoverClientLanguageServer } from './client-ls-runner.js';
@@ -4599,6 +4599,23 @@ async function main() {
           res.end(buf);
         } catch {
           res.writeHead(404);
+          res.end();
+        }
+        return;
+      }
+      if (req.method === 'GET' && url.pathname.startsWith('/views/')) {
+        const fileName = url.pathname.slice(7);
+        if (!/^[a-z0-9-]+\.js$/i.test(fileName)) {
+          res.writeHead(404, SECURITY_HEADERS);
+          res.end();
+          return;
+        }
+        try {
+          const jsBuf = fs.readFileSync(path.join(CODE_ROOT, 'public', 'views', fileName));
+          res.writeHead(200, { 'content-type': 'application/javascript; charset=utf-8', ...SECURITY_HEADERS });
+          res.end(jsBuf);
+        } catch {
+          res.writeHead(404, SECURITY_HEADERS);
           res.end();
         }
         return;
@@ -13804,7 +13821,7 @@ async function main() {
       let name = null;
       try {
         const info = await bot.getGroupMemberInfo(Number(groupId), Number(userId));
-        name = info?.card || info?.nickname || null;
+        name = sanitizeDisplayName(info?.card || info?.nickname) || null;
       } catch {}
       if (name) {
         groupMemberNameCache.set(key, { name, ts: Date.now() });
@@ -13816,7 +13833,7 @@ async function main() {
       const members = Array.isArray(list) ? list : (list?.data ?? []);
       const now = Date.now();
       for (const m of members) {
-        const n = m?.card || m?.nickname || null;
+        const n = sanitizeDisplayName(m?.card || m?.nickname) || null;
         if (n) groupMemberNameCache.set(`${String(groupId)}:${String(m.user_id)}`, { name: n, ts: now });
       }
       pruneGroupMemberNameCache();
@@ -13888,7 +13905,7 @@ async function main() {
           return null;
         }
       }
-      const sender = raw.sender?.card || raw.sender?.nickname || String(raw.sender?.user_id ?? raw.user_id ?? '未知');
+      const sender = sanitizeDisplayName(raw.sender?.card || raw.sender?.nickname) || String(raw.sender?.user_id ?? raw.user_id ?? '未知');
       const text = await segmentsToText(raw.message ?? [], {
         resolveAtName: kind === 'group' ? (qq) => resolveGroupMemberName(convId, qq) : null,
         includeReply: false
@@ -13968,6 +13985,7 @@ async function main() {
 
   // ── 二代仿真模式（reserved2）唤醒调度 ──────────────────────────────────
   function appendSocialV2Message(key, sender, textContent, plainContent, quoteTargetIsSelf, isOwner, messageId, media = [], userId = null, forwardIds = []) {
+    sender = sanitizeDisplayName(sender) || String(userId ?? '未知');
     const st = getSocialV2State(key);
     const recentLimit = Number(cfg.socialV2?.context?.recentLimit) || 100;
     const unreadLimit = Number(cfg.socialV2?.context?.unreadLimit) || 30;
@@ -14377,7 +14395,7 @@ async function main() {
     if (Array.isArray(tr.speakerIds) && tr.speakerIds.length) {
       const speakerId = String(event?.user_id ?? event?.sender?.user_id ?? '');
       if (speakerId && tr.speakerIds.some((id) => String(id) === speakerId)) {
-        const senderLabel = event?.sender?.card || event?.sender?.nickname || speakerId;
+        const senderLabel = sanitizeDisplayName(event?.sender?.card || event?.sender?.nickname) || speakerId;
         return `speaker:${senderLabel}`;
       }
     }
@@ -15430,7 +15448,7 @@ async function main() {
 
     // 二代仿真模式（reserved2）：唤醒调度
     if (currentMode === 'reserved2') {
-      const sender = kind === 'group' ? (event.sender?.card || event.sender?.nickname || String(event.user_id)) : '私聊';
+      const sender = kind === 'group' ? (sanitizeDisplayName(event.sender?.card || event.sender?.nickname) || String(event.user_id)) : '私聊';
       const allForwardIds = [...new Set([...extractForwardIds(event.message ?? []), ...quotedForwardIds])];
       appendSocialV2Message(key, sender, textContent, plainContent, quoteTargetIsSelf, isOwner, event.message_id ?? event.msg_id ?? null, mediaList, event.user_id ?? null, allForwardIds);
       // 二代同样收集群聊黑话学习素材（AI 自主提交之外，桥接仍自动提取高频陌生词）
@@ -15499,7 +15517,7 @@ async function main() {
 
     // 黑话学习素材：只从群聊普通消息进入滚动窗口（命令/角色控制语不学；只学当前消息自己的文字，不学引用原文）
     if (kind === 'group') {
-      feedSlangWindow(key, event.sender?.card || event.sender?.nickname || String(event.user_id), plainContent);
+      feedSlangWindow(key, sanitizeDisplayName(event.sender?.card || event.sender?.nickname) || String(event.user_id), plainContent);
     }
 
     // 角色扮演提示注入（仅注入给 agent，不影响群友之间的正常对话语义）
@@ -15508,14 +15526,15 @@ async function main() {
     // 群聊里带发送者信息，私聊不用；角色提示注入到消息开头（agent 可见）；
     // 管理员消息带身份标记（供 agent 识别，但其权限仍受工具面硬限制）
     const modelContent = currentMode === 'closed-agent' && isOwner ? textContent : sanitizeUntrustedText(textContent);
+    const senderDisplay = sanitizeDisplayName(event.sender?.card || event.sender?.nickname) || String(event.user_id);
     const promptText = (roleHint ? roleHint + '\n\n' : '')
       + (isOwner ? '【管理员】' : '')
       + (kind === 'group'
-        ? `${sanitizeUntrustedText(event.sender?.card || event.sender?.nickname || String(event.user_id))}：${modelContent}`
+        ? `${sanitizeUntrustedText(senderDisplay)}：${modelContent}`
         : modelContent)
       + mediaHintFor(key, messageRef, mediaList);
 
-    appendActivity(`${key} ${isOwner ? '管理员' : '群友'} ${event.sender?.nickname || event.user_id}：${textContent.slice(0, 80)}`);
+    appendActivity(`${key} ${isOwner ? '管理员' : '群友'} ${sanitizeDisplayName(event.sender?.nickname) || event.user_id}：${textContent.slice(0, 80)}`);
 
     if (kind === 'group' && isGroupMutedNow(key)) {
       log(`[mute-guard] ${key} 处于禁言退避期，跳过非二代模式投递`);
@@ -15528,7 +15547,7 @@ async function main() {
 
     // 仿真群友模式：reserved 走状态机（观望/活跃/试探/退场）
     if (isSocialEnabled()) {
-      const sender = kind === 'group' ? (event.sender?.card || event.sender?.nickname || String(event.user_id)) : '私聊';
+      const sender = kind === 'group' ? senderDisplay : '私聊';
       appendRecentMessage(key, sender, textContent, plainContent, quoteTargetIsSelf, isOwner, mediaList, messageRef); // AI 始终感知
       const st = socialState(key);
 

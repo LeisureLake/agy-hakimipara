@@ -48,6 +48,7 @@ const DEFAULT_RULES = {
     { path: 'src/web-search.js', rules: ['疑似凭据赋值（有实际值）'] },
     { path: 'src/bili-client.js', rules: ['疑似凭据赋值（有实际值）'] },
     { path: 'public/console.html', rules: ['疑似凭据赋值（有实际值）'] },
+    { path: 'public/views/onboarding.js', rules: ['疑似凭据赋值（有实际值）'] },
     { path: 'scripts/test-onebot-client.mjs', rules: ['疑似凭据赋值（有实际值）'] },
     { path: 'scripts/test-agy-client.mjs', rules: ['疑似凭据赋值（有实际值）'] },
     { path: 'scripts/test-qq-model-view.mjs', rules: ['疑似凭据赋值（有实际值）'] },

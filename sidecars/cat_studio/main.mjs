@@ -196,6 +196,24 @@ function startImmortalSidecarProxy() {
       return;
     }
 
+    if (req.method === 'GET' && pathname.startsWith('/views/')) {
+      const fileName = pathname.slice(7);
+      if (!/^[a-z0-9-]+\.js$/i.test(fileName)) {
+        res.writeHead(404);
+        res.end();
+        return;
+      }
+      try {
+        const jsBuf = fs.readFileSync(path.join(CODE_ROOT, 'public', 'views', fileName));
+        res.writeHead(200, { 'content-type': 'application/javascript; charset=utf-8', 'cache-control': 'no-store' });
+        res.end(jsBuf);
+      } catch {
+        res.writeHead(404);
+        res.end();
+      }
+      return;
+    }
+
     // 校验宿主 Sidecar Token（GET 静态首页允许加载并由服务端注入令牌，API 调用核验 X-Sidecar-Token / query token / X-Console-Token）
     const bridgePort = await ensureBackendAlive();
     const consoleToken = readConsoleToken();
@@ -227,7 +245,8 @@ function startImmortalSidecarProxy() {
       return;
     }
 
-    if (sidecarToken) {
+    const isPublicAvatarImg = req.method === 'GET' && pathname === '/api/memory-v2/avatar' && urlObj.searchParams.get('format') !== 'json';
+    if (sidecarToken && !isPublicAvatarImg) {
       const authPass = safeTokenEq(sidecarToken, providedSidecarTok)
         || (consoleToken && safeTokenEq(consoleToken, providedConsoleTok));
       if (!authPass) {

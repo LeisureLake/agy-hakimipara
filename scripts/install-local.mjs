@@ -124,6 +124,10 @@ export function installLocalPlugin({ destRoot = '' } = {}) {
     ['src', 'mcp-console-app.js'],
     ['sidecars', 'cat_studio', 'main.mjs'],
     ['public', 'console.html'],
+    ['public', 'views', 'core.js'],
+    ['public', 'views', 'router.js'],
+    ['public', 'views', 'memory.js'],
+    ['public', 'views', 'liquid-glass.js'],
   ];
   for (const segs of requiredFiles) {
     const f = path.join(dstDir, ...segs);

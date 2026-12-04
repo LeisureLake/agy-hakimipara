@@ -62,6 +62,48 @@ function extractInterestTagsFromTexts(texts = [], limit = 6) {
     .map(([w]) => w);
 }
 
+function readProtoVarint(buf, offset) {
+  let val = 0;
+  let shift = 0;
+  let pos = offset;
+  while (pos < buf.length && shift < 28) {
+    const b = buf[pos++];
+    val |= (b & 0x7f) << shift;
+    if ((b & 0x80) === 0) return { val, next: pos };
+    shift += 7;
+  }
+  return null;
+}
+
+function extractNtqqProtobufCardName(buf) {
+  const candidates = buf[0] === 0x0a ? [1, 0] : [0];
+  for (const start of candidates) {
+    const outer = readProtoVarint(buf, start);
+    if (!outer || outer.val <= 0 || outer.next >= buf.length) continue;
+    if (buf[outer.next] !== 0x12) continue;
+    const inner = readProtoVarint(buf, outer.next + 1);
+    if (!inner || inner.val <= 0) continue;
+    const end = inner.next + inner.val;
+    if (end > buf.length || outer.next + outer.val < end) continue;
+    const decoded = buf.subarray(inner.next, end).toString('utf8');
+    if (decoded && !decoded.includes('\uFFFD')) return decoded;
+  }
+  return '';
+}
+
+export function sanitizeDisplayName(raw = '', maxLen = 40) {
+  let str = String(raw ?? '');
+  if (/[\u0000-\u001F]/.test(str)) {
+    const extracted = extractNtqqProtobufCardName(Buffer.from(str, 'utf8'));
+    if (extracted) str = extracted;
+  }
+  return str
+    .replace(/[\u0000-\u001F\u007F-\u009F\u200B-\u200F\u202A-\u202E\u2060-\u206F\uFEFF\uFFFD]/g, '')
+    .replace(/\s+/g, ' ')
+    .trim()
+    .slice(0, maxLen);
+}
+
 function normalizeProfileGroupId(v) {
   const s = String(v || '').trim();
   if (s === 'private') return 'private';
@@ -234,6 +276,38 @@ export function createSqliteMemoryEngine({ stateDir = '', log = () => {} } = {})
     CREATE INDEX IF NOT EXISTS idx_facts_active_vis ON memory_facts(archived, scope, visibility, owner_uid);
   `);
 
+  // 清洗早期从协议端带入的 NTQQ 群名片 Protobuf 扩展字节与控制字符（如 □□□、$²、$®）
+  try {
+    const dirtyEvents = db.prepare(`SELECT id, group_id, user_id, nickname FROM raw_events WHERE nickname <> ''`).all();
+    const stmtFixEventNick = db.prepare(`UPDATE raw_events SET nickname = ? WHERE id = ?`);
+    const fixedByMember = new Map();
+    for (const r of dirtyEvents) {
+      if (/[\u0000-\u001F\u007F-\u009F\uFFFD]/.test(String(r.nickname || ''))) {
+        const cn = sanitizeDisplayName(r.nickname, 40);
+        if (cn !== r.nickname) {
+          stmtFixEventNick.run(cn, r.id);
+          if (cn && r.group_id && r.user_id) {
+            fixedByMember.set(`${r.group_id}:${r.user_id}`, { gid: r.group_id, uid: r.user_id, nick: cn });
+          }
+        }
+      }
+    }
+    const stmtSetCleanNick = db.prepare(`UPDATE member_profiles SET nickname = ? WHERE group_id = ? AND user_id = ?`);
+    for (const item of fixedByMember.values()) {
+      stmtSetCleanNick.run(item.nick, item.gid, item.uid);
+    }
+    const dirtyProfs = db.prepare(`SELECT group_id, user_id, nickname, dm_nickname FROM member_profiles`).all();
+    const stmtFixNick = db.prepare(`UPDATE member_profiles SET nickname = ?, dm_nickname = ? WHERE group_id = ? AND user_id = ?`);
+    for (const r of dirtyProfs) {
+      const stripLegacyTail = (s) => sanitizeDisplayName(String(s || '').replace(/\$[\u00A0-\u00FF]+$/g, ''), 40);
+      const cn = stripLegacyTail(r.nickname);
+      const cdn = stripLegacyTail(r.dm_nickname);
+      if (cn !== (r.nickname || '') || cdn !== (r.dm_nickname || '')) {
+        stmtFixNick.run(cn, cdn, r.group_id, r.user_id);
+      }
+    }
+  } catch {}
+
   function safeParseJsonArray(raw, maxLen = 12) {
     try {
       const parsed = JSON.parse(raw || '[]');
@@ -308,7 +382,7 @@ export function createSqliteMemoryEngine({ stateDir = '', log = () => {} } = {})
     if (!cleanText) return;
     const gid = String(groupId || '').replace(/\D/g, '') || (String(scope).startsWith('group:') ? String(scope).slice(6).replace(/\D/g, '') : '');
     let uid = String(userId || '').replace(/\D/g, '');
-    const cleanName = String(nickname || '').trim().slice(0, 40);
+    const cleanName = sanitizeDisplayName(nickname, 40);
     if (!uid && cleanName) uid = `name:${cleanName}`;
     const now = Number(ts) || Date.now();
     const sc = String(scope || (gid ? `group:${gid}` : (uid ? `private:${uid}` : 'global')));
@@ -485,7 +559,7 @@ export function createSqliteMemoryEngine({ stateDir = '', log = () => {} } = {})
   } = {}) {
     if (closed) return false;
     const gid = normalizeProfileGroupId(groupId);
-    const cleanName = String(nickname || '').trim().slice(0, 40);
+    const cleanName = sanitizeDisplayName(nickname, 40);
     let uid = String(userId || '').replace(/\D/g, '');
     if (!gid) return false;
     if (!uid && cleanName) {
@@ -498,13 +572,13 @@ export function createSqliteMemoryEngine({ stateDir = '', log = () => {} } = {})
       Array.isArray(tags) ? tags.map((t) => String(t || '').trim()).filter(Boolean).slice(0, 8) : [],
     );
     const aliasesJson = JSON.stringify(
-      Array.isArray(aliases) ? aliases.map((t) => String(t || '').trim()).filter(Boolean).slice(0, 8) : [],
+      Array.isArray(aliases) ? aliases.map((t) => sanitizeDisplayName(t, 30)).filter(Boolean).slice(0, 8) : [],
     );
     const jokesJson = JSON.stringify(
       Array.isArray(jokes) ? jokes.map((t) => String(t || '').trim()).filter(Boolean).slice(0, 12) : [],
     );
     const cleanRel = relation !== undefined ? String(relation || '').trim().slice(0, 60) : null;
-    const cleanDmNick = dmNickname !== undefined ? String(dmNickname || '').trim().slice(0, 40) : null;
+    const cleanDmNick = dmNickname !== undefined ? sanitizeDisplayName(dmNickname, 40) : null;
     const cleanDmRel = dmRelation !== undefined ? String(dmRelation || '').trim().slice(0, 60) : null;
     const cleanDmSum = dmSummary !== undefined ? String(dmSummary || '').trim().slice(0, 240) : null;
 
@@ -596,7 +670,7 @@ export function createSqliteMemoryEngine({ stateDir = '', log = () => {} } = {})
       scope: r.scope,
       groupId: r.group_id,
       userId: r.user_id,
-      nickname: r.nickname,
+      nickname: sanitizeDisplayName(r.nickname, 40),
       text: r.text,
       isSelf: Boolean(r.is_self),
       createdAt: r.created_at,
@@ -622,12 +696,12 @@ export function createSqliteMemoryEngine({ stateDir = '', log = () => {} } = {})
       return {
         groupId: r.group_id,
         userId: r.user_id,
-        nickname: r.nickname,
+        nickname: sanitizeDisplayName(r.nickname, 40),
         summary: r.summary,
         tags: safeParseJsonArray(r.tags_json, 8),
         aliases: safeParseJsonArray(r.aliases_json, 8),
         relation: r.relation || '',
-        dmNickname: r.dm_nickname || '',
+        dmNickname: sanitizeDisplayName(r.dm_nickname, 40),
         dmRelation: r.dm_relation || '',
         dmSummary: r.dm_summary || '',
         jokes: safeParseJsonArray(r.jokes_json, 12),
@@ -947,12 +1021,12 @@ export function createSqliteMemoryEngine({ stateDir = '', log = () => {} } = {})
       ? {
           groupId: profRow.group_id,
           userId: profRow.user_id,
-          nickname: profRow.nickname,
+          nickname: sanitizeDisplayName(profRow.nickname, 40),
           summary: profRow.summary,
           tags: safeParseJsonArray(profRow.tags_json, 8),
           aliases: safeParseJsonArray(profRow.aliases_json, 8),
           relation: profRow.relation || '',
-          dmNickname: profRow.dm_nickname || '',
+          dmNickname: sanitizeDisplayName(profRow.dm_nickname, 40),
           dmRelation: profRow.dm_relation || '',
           dmSummary: profRow.dm_summary || '',
           jokes: safeParseJsonArray(profRow.jokes_json, 12),

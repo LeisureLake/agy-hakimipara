@@ -1,0 +1,840 @@
+// ── AGY CLI 实时围观与管理员插话（fetch ReadableStream SSE，带 x-console-token）──
+const LIVE_MAX_NODES = 200;
+let liveStreamStarted = false;
+let liveStreamAbort = null;
+let liveReconnectTimer = null;
+let liveReconnectDelay = 1500;
+let liveLastSeq = 0;
+let liveFilterKey = '';
+let liveScrollRaf = 0;
+let liveWhitelistKeys = [];
+const liveSessionsMap = new Map(); // key -> { sessionId, key, conversationId, model, effort, running, queued, currentTool, updatedAt }
+const liveTurnViews = new Map();   // turnKey -> { el, bodyEl, statusPill, modelEl, timeEl, footerEl, lastBlockType, activeTextEl, activeThinkingEl, openTools: [], hasTextDelta: false }
+
+function setLiveConnState(state, text) {
+  const badge = document.getElementById('liveConnBadge');
+  if (!badge) return;
+  badge.className = 'live-conn-badge' + (state ? ' ' + state : '');
+  badge.textContent = text;
+}
+
+function liveFormatClock(ts) {
+  const d = ts ? new Date(ts) : new Date();
+  if (Number.isNaN(d.getTime())) return '';
+  return d.toLocaleTimeString('zh-CN', { hour12: false });
+}
+
+function liveFormatJson(value) {
+  if (value === undefined || value === null || value === '') return '';
+  if (typeof value === 'string') {
+    try { return JSON.stringify(JSON.parse(value), null, 2); } catch { return value; }
+  }
+  try { return JSON.stringify(value, null, 2); } catch { return String(value); }
+}
+
+function liveSummarizeArgs(toolName, args) {
+  if (args === undefined || args === null || args === '') return '';
+  try {
+    const s = typeof summarizeToolArgs === 'function' ? summarizeToolArgs(toolName, args) : '';
+    if (s) return s.length > 90 ? s.slice(0, 90) + '…' : s;
+  } catch {}
+  const raw = typeof args === 'string' ? args : (() => { try { return JSON.stringify(args); } catch { return String(args); } })();
+  return raw.length > 90 ? raw.slice(0, 90) + '…' : raw;
+}
+
+function scheduleLiveAutoScroll() {
+  const auto = document.getElementById('liveAutoScroll');
+  const box = document.getElementById('liveTimeline');
+  if (!auto || !auto.checked || !box || liveScrollRaf) return;
+  liveScrollRaf = requestAnimationFrame(() => {
+    liveScrollRaf = 0;
+    if (auto.checked) box.scrollTop = box.scrollHeight;
+  });
+}
+
+function updateLiveEmptyVisibility() {
+  const box = document.getElementById('liveTimeline');
+  const empty = document.getElementById('liveEmptyState');
+  if (!box || !empty) return;
+  let visibleCount = 0;
+  for (const child of box.children) {
+    if (child === empty) continue;
+    if (!child.hidden) visibleCount += 1;
+  }
+  empty.hidden = visibleCount > 0;
+}
+
+function applyLiveFilter() {
+  const box = document.getElementById('liveTimeline');
+  if (box) {
+    for (const child of box.children) {
+      if (child.id === 'liveEmptyState') continue;
+      const k = child.dataset.sessionKey || '';
+      child.hidden = Boolean(liveFilterKey && k !== '*' && k !== liveFilterKey);
+    }
+  }
+  updateLiveEmptyVisibility();
+  renderLiveSessionChips();
+  scheduleLiveAutoScroll();
+}
+
+function pruneLiveTimelineIfNeeded() {
+  const box = document.getElementById('liveTimeline');
+  if (!box) return;
+  const items = [...box.children].filter((el) => el.id !== 'liveEmptyState');
+  while (items.length > LIVE_MAX_NODES) {
+    const oldest = items.shift();
+    if (oldest?.dataset?.turnKey) liveTurnViews.delete(oldest.dataset.turnKey);
+    oldest?.remove();
+  }
+}
+
+function syncLiveInjectWhitelist(groups, privates) {
+  const list = [];
+  for (const g of (Array.isArray(groups) ? groups : [])) list.push('group:' + g);
+  for (const p of (Array.isArray(privates) ? privates : [])) list.push('private:' + p);
+  liveWhitelistKeys = list;
+  syncLiveSessionSelects();
+}
+
+function syncLiveSessionSelects() {
+  const filterSel = document.getElementById('liveSessionFilter');
+  const injectSel = document.getElementById('liveInjectSelect');
+  const sessionKeys = [...liveSessionsMap.keys()].filter(Boolean).sort();
+  if (filterSel) {
+    const sig = sessionKeys.join('\u0000');
+    if (filterSel.dataset.sig !== sig) {
+      filterSel.dataset.sig = sig;
+      const prev = liveFilterKey;
+      filterSel.replaceChildren();
+      const allOpt = document.createElement('option');
+      allOpt.value = '';
+      allOpt.textContent = '全部会话';
+      filterSel.appendChild(allOpt);
+      for (const key of sessionKeys) {
+        const opt = document.createElement('option');
+        opt.value = key;
+        opt.textContent = key;
+        filterSel.appendChild(opt);
+      }
+      if (prev && !sessionKeys.includes(prev)) {
+        const extra = document.createElement('option');
+        extra.value = prev;
+        extra.textContent = prev;
+        filterSel.appendChild(extra);
+      }
+      if (document.activeElement !== filterSel) filterSel.value = prev;
+    }
+  }
+  if (injectSel) {
+    const combined = [...new Set([...sessionKeys, ...liveWhitelistKeys])];
+    const sig2 = combined.join('\u0000');
+    if (injectSel.dataset.sig !== sig2) {
+      injectSel.dataset.sig = sig2;
+      const prev = injectSel.value;
+      injectSel.replaceChildren();
+      const ph = document.createElement('option');
+      ph.value = '';
+      ph.textContent = '选择已有或白名单会话…';
+      injectSel.appendChild(ph);
+      for (const key of combined) {
+        const opt = document.createElement('option');
+        opt.value = key;
+        const active = liveSessionsMap.has(key);
+        opt.textContent = active ? `${key}（活跃）` : key;
+        injectSel.appendChild(opt);
+      }
+      if (prev && combined.includes(prev) && document.activeElement !== injectSel) injectSel.value = prev;
+    }
+    const keyInput = document.getElementById('liveInjectKey');
+    if (keyInput && !keyInput.value.trim() && document.activeElement !== keyInput && combined.length) {
+      keyInput.value = liveFilterKey || combined[0];
+    }
+  }
+}
+
+function renderLiveSessionChips() {
+  const bar = document.getElementById('liveSessionChips');
+  if (!bar) return;
+  const sessions = [...liveSessionsMap.values()].sort((a, b) => (Number(b.running) - Number(a.running)) || ((b.updatedAt || 0) - (a.updatedAt || 0)));
+  bar.replaceChildren();
+  if (!sessions.length) {
+    const hint = document.createElement('span');
+    hint.className = 'meta';
+    hint.textContent = '暂无活跃会话，等待 QQ 消息或下方管理员插话…';
+    bar.appendChild(hint);
+    return;
+  }
+  const allBtn = document.createElement('button');
+  allBtn.type = 'button';
+  allBtn.className = 'live-session-chip' + (liveFilterKey === '' ? ' active' : '');
+  allBtn.textContent = `全部 (${sessions.length})`;
+  allBtn.addEventListener('click', () => {
+    liveFilterKey = '';
+    const sel = document.getElementById('liveSessionFilter');
+    if (sel) sel.value = '';
+    applyLiveFilter();
+    if (typeof window.staggerRevealCards === 'function') {
+      window.staggerRevealCards(
+        Array.from(document.querySelectorAll('#liveTimeline .live-turn:not([hidden])')).slice(-10),
+        { baseDelay: 0, stepMs: 28, maxDelay: 240, sortVisual: false }
+      );
+    }
+  });
+  bar.appendChild(allBtn);
+  for (const s of sessions) {
+    const key = String(s.key || s.sessionId || '');
+    if (!key) continue;
+    const btn = document.createElement('button');
+    btn.type = 'button';
+    btn.className = 'live-session-chip' + (s.running ? ' running' : '') + (liveFilterKey === key ? ' active' : '');
+    const dot = document.createElement('span');
+    dot.className = 'live-chip-dot';
+    const keyEl = document.createElement('strong');
+    keyEl.textContent = key;
+    const stateEl = document.createElement('span');
+    stateEl.className = 'pill ' + (s.running ? 'g' : 'b');
+    if (s.running && s.currentTool) stateEl.textContent = `工具: ${s.currentTool}`;
+    else if (s.running) stateEl.textContent = '思考中';
+    else if (Number(s.queued) > 0) stateEl.textContent = `排队 ${s.queued}`;
+    else stateEl.textContent = '空闲';
+    const modelEl = document.createElement('span');
+    modelEl.className = 'live-chip-meta';
+    modelEl.textContent = s.model || currentLiveModel || '';
+    btn.append(dot, keyEl, stateEl, modelEl);
+    btn.addEventListener('click', () => {
+      liveFilterKey = liveFilterKey === key ? '' : key;
+      const sel = document.getElementById('liveSessionFilter');
+      if (sel) sel.value = liveFilterKey;
+      if (liveFilterKey) {
+        const injectKey = document.getElementById('liveInjectKey');
+        if (injectKey) injectKey.value = liveFilterKey;
+      }
+      applyLiveFilter();
+      if (typeof window.staggerRevealCards === 'function') {
+        window.staggerRevealCards(
+          Array.from(document.querySelectorAll('#liveTimeline .live-turn:not([hidden])')).slice(-10),
+          { baseDelay: 0, stepMs: 28, maxDelay: 240, sortVisual: false }
+        );
+      }
+    });
+    bar.appendChild(btn);
+  }
+}
+
+function applyLiveStatusSnapshot(status) {
+  if (!status || typeof status !== 'object') return;
+  if (status.backend) currentBackend = String(status.backend);
+  if (status.defaultModel || status.defaultEffort) {
+    updateLiveModelChip(status.defaultModel || currentLiveModel, status.defaultEffort !== undefined ? status.defaultEffort : currentLiveEffort);
+  }
+  const sessions = Array.isArray(status.sessions) ? status.sessions : [];
+  let runningCount = 0;
+  for (const s of sessions) {
+    const key = String(s.key || s.sessionId || '');
+    if (!key) continue;
+    if (s.running) runningCount += 1;
+    liveSessionsMap.set(key, {
+      sessionId: s.sessionId || '',
+      key,
+      conversationId: s.conversationId || '',
+      model: s.model || status.defaultModel || '',
+      effort: s.effort || status.defaultEffort || '',
+      running: Boolean(s.running),
+      queued: Number(s.queued) || 0,
+      currentTool: s.currentTool || '',
+      updatedAt: Number(s.updatedAt) || Date.now(),
+    });
+  }
+  const activeTurns = Number.isFinite(Number(status.activeTurns)) ? Number(status.activeTurns) : runningCount;
+  updateLiveActiveBadge(activeTurns);
+  syncLiveSessionSelects();
+  renderLiveSessionChips();
+}
+
+function clearLiveStreamingMarkers(view) {
+  if (!view) return;
+  if (view.activeTextEl) view.activeTextEl.classList.remove('live-streaming');
+  if (view.activeThinkingEl) view.activeThinkingEl.classList.remove('live-streaming');
+}
+
+function getOrCreateLiveTurn(ev) {
+  const sessionKey = String(ev.key || ev.sessionId || 'unknown');
+  const turnKey = ev.turnId ? String(ev.turnId) : `${sessionKey}:turn`;
+  let view = liveTurnViews.get(turnKey);
+  if (view) return view;
+
+  const box = document.getElementById('liveTimeline');
+  const card = document.createElement('article');
+  card.className = 'live-turn is-running';
+  card.dataset.sessionKey = sessionKey;
+  card.dataset.turnKey = turnKey;
+  if (liveFilterKey && sessionKey !== liveFilterKey) card.hidden = true;
+
+  const head = document.createElement('div');
+  head.className = 'live-turn-head';
+
+  const keyPill = document.createElement('span');
+  keyPill.className = 'pill ' + ((sessionKey.startsWith('private:') || sessionKey.startsWith('bili-')) ? 'b' : 'g');
+  keyPill.textContent = sessionKey;
+
+  const statusPill = document.createElement('span');
+  statusPill.className = 'pill b';
+  statusPill.textContent = '思考中';
+
+  const modelEl = document.createElement('code');
+  modelEl.textContent = formatModelBadge(ev.model || currentLiveModel, ev.effort || currentLiveEffort);
+
+  const convEl = document.createElement('span');
+  convEl.className = 'meta';
+  convEl.style.margin = '0';
+  if (ev.conversationId) convEl.textContent = 'conv:' + String(ev.conversationId).slice(0, 8);
+
+  const timeEl = document.createElement('span');
+  timeEl.className = 'live-turn-time';
+  timeEl.textContent = liveFormatClock(ev.ts);
+
+  head.append(keyPill, statusPill, modelEl, convEl, timeEl);
+
+  const promptEl = document.createElement('div');
+  promptEl.className = 'live-prompt-preview';
+  promptEl.hidden = true;
+
+  const bodyEl = document.createElement('div');
+  bodyEl.className = 'live-turn-body';
+
+  const footerEl = document.createElement('div');
+  footerEl.className = 'live-turn-footer';
+  footerEl.hidden = true;
+
+  card.append(head, promptEl, bodyEl, footerEl);
+  box.appendChild(card);
+  pruneLiveTimelineIfNeeded();
+  updateLiveEmptyVisibility();
+
+  view = {
+    el: card,
+    statusPill,
+    modelEl,
+    convEl,
+    timeEl,
+    promptEl,
+    bodyEl,
+    footerEl,
+    lastBlockType: '',
+    activeTextEl: null,
+    activeThinkingEl: null,
+    openTools: [],
+    hasTextDelta: false,
+  };
+  liveTurnViews.set(turnKey, view);
+  return view;
+}
+
+function appendLiveSystemNotice(text, ts) {
+  const box = document.getElementById('liveTimeline');
+  if (!box) return;
+  const row = document.createElement('div');
+  row.className = 'live-system-event';
+  row.dataset.sessionKey = '*';
+  const clock = liveFormatClock(ts);
+  row.textContent = (clock ? `[${clock}] ` : '') + text;
+  box.appendChild(row);
+  pruneLiveTimelineIfNeeded();
+  updateLiveEmptyVisibility();
+  scheduleLiveAutoScroll();
+}
+
+function formatUsageSummary(usage) {
+  if (!usage || typeof usage !== 'object') return [];
+  const inTok = usage.input_tokens ?? usage.inputTokens ?? usage.prompt_tokens;
+  const outTok = usage.output_tokens ?? usage.outputTokens ?? usage.completion_tokens;
+  const cacheTok = usage.cache_read_tokens ?? usage.cacheReadTokens;
+  const thinkTok = usage.thinking_tokens ?? usage.thinkingTokens ?? usage.reasoning_tokens;
+  const totalTok = usage.total_tokens ?? usage.totalTokens;
+  const parts = [];
+  if (Number.isFinite(Number(inTok))) parts.push(`输入 ${usageNum(inTok)}`);
+  if (Number.isFinite(Number(outTok))) parts.push(`输出 ${usageNum(outTok)}`);
+  if (Number.isFinite(Number(cacheTok)) && Number(cacheTok) > 0) parts.push(`缓存 ${usageNum(cacheTok)}`);
+  if (Number.isFinite(Number(thinkTok)) && Number(thinkTok) > 0) parts.push(`思考 ${usageNum(thinkTok)}`);
+  if (!parts.length && Number.isFinite(Number(totalTok))) parts.push(`总计 ${usageNum(totalTok)}`);
+  return parts;
+}
+
+function updateLiveSessionFromEvent(ev) {
+  const key = String(ev.key || ev.sessionId || '');
+  if (!key) return;
+  const prev = liveSessionsMap.get(key) || {
+    sessionId: ev.sessionId || '',
+    key,
+    conversationId: '',
+    model: currentLiveModel || '',
+    effort: currentLiveEffort || '',
+    running: false,
+    queued: 0,
+    currentTool: '',
+    updatedAt: Date.now(),
+  };
+  if (ev.sessionId) prev.sessionId = ev.sessionId;
+  if (ev.conversationId) prev.conversationId = ev.conversationId;
+  if (ev.model) prev.model = ev.model;
+  if (ev.effort) prev.effort = ev.effort;
+  prev.updatedAt = Number(ev.ts) || Date.now();
+  if (ev.type === 'turn_start' || ev.type === 'init' || ev.type === 'text_delta' || ev.type === 'thinking_delta') {
+    prev.running = true;
+  } else if (ev.type === 'tool_call') {
+    prev.running = true;
+    prev.currentTool = ev.toolName || 'tool';
+  } else if (ev.type === 'tool_result') {
+    prev.currentTool = '';
+  } else if (ev.type === 'turn_end' || ev.type === 'turn_error' || ev.type === 'turn_aborted') {
+    prev.running = false;
+    prev.currentTool = '';
+  }
+  liveSessionsMap.set(key, prev);
+  let active = 0;
+  for (const s of liveSessionsMap.values()) if (s.running) active += 1;
+  updateLiveActiveBadge(active);
+  syncLiveSessionSelects();
+  renderLiveSessionChips();
+}
+
+function handleLiveEvent(ev) {
+  if (!ev || typeof ev !== 'object') return;
+  const seq = Number(ev.seq);
+  if (Number.isFinite(seq) && seq > 0) {
+    if (seq <= liveLastSeq) return;
+    liveLastSeq = seq;
+  }
+  const type = String(ev.type || '');
+  if (type === 'model_changed') {
+    const m = ev.model || currentLiveModel;
+    const ef = ev.effort || currentLiveEffort;
+    updateLiveModelChip(m, ef);
+    const modelText = document.getElementById('dshModelText');
+    if (modelText && m) modelText.textContent = m;
+    appendLiveSystemNotice(`模型已切换：${formatModelBadge(m, ef)}`, ev.ts);
+    return;
+  }
+
+  updateLiveSessionFromEvent(ev);
+  const view = getOrCreateLiveTurn(ev);
+  if (ev.model) view.modelEl.textContent = formatModelBadge(ev.model, ev.effort || currentLiveEffort);
+  if (ev.conversationId) view.convEl.textContent = 'conv:' + String(ev.conversationId).slice(0, 8);
+
+  if (type === 'turn_start') {
+    view.el.className = 'live-turn is-running';
+    view.statusPill.className = 'pill b';
+    view.statusPill.textContent = '思考中';
+    if (ev.promptPreview) {
+      view.promptEl.textContent = '触发：' + String(ev.promptPreview);
+      view.promptEl.hidden = false;
+    }
+  } else if (type === 'init') {
+    // 已更新 modelEl / convEl，避免重复刷屏行
+  } else if (type === 'thinking_delta') {
+    const delta = String(ev.delta ?? '');
+    if (!delta) return;
+    if (view.lastBlockType !== 'thinking' || !view.activeThinkingEl) {
+      clearLiveStreamingMarkers(view);
+      const details = document.createElement('details');
+      details.className = 'live-block-thinking';
+      details.open = true;
+      const summary = document.createElement('summary');
+      summary.textContent = '思考过程';
+      const body = document.createElement('div');
+      body.className = 'live-block-thinking-body live-streaming';
+      details.append(summary, body);
+      view.bodyEl.appendChild(details);
+      view.activeThinkingEl = body;
+      view.activeTextEl = null;
+      view.lastBlockType = 'thinking';
+    }
+    view.activeThinkingEl.textContent += delta;
+  } else if (type === 'text_delta') {
+    const delta = String(ev.delta ?? '');
+    if (!delta) return;
+    view.hasTextDelta = true;
+    if (view.lastBlockType !== 'text' || !view.activeTextEl) {
+      clearLiveStreamingMarkers(view);
+      const bubble = document.createElement('div');
+      bubble.className = 'live-block-text live-streaming';
+      view.bodyEl.appendChild(bubble);
+      view.activeTextEl = bubble;
+      view.activeThinkingEl = null;
+      view.lastBlockType = 'text';
+    }
+    view.activeTextEl.textContent += delta;
+  } else if (type === 'tool_call') {
+    clearLiveStreamingMarkers(view);
+    view.lastBlockType = 'tool';
+    view.activeTextEl = null;
+    view.activeThinkingEl = null;
+    const card = document.createElement('details');
+    card.className = 'live-tool-card';
+    const summary = document.createElement('summary');
+    const pill = document.createElement('span');
+    pill.className = 'pill b';
+    pill.textContent = '调用中';
+    const nameEl = document.createElement('code');
+    nameEl.textContent = String(ev.toolName || 'tool');
+    const argPreview = document.createElement('span');
+    argPreview.className = 'live-tool-summary-arg';
+    argPreview.textContent = liveSummarizeArgs(ev.toolName, ev.args);
+    const durEl = document.createElement('span');
+    durEl.className = 'live-tool-dur';
+    summary.append(pill, nameEl, argPreview, durEl);
+
+    const detail = document.createElement('div');
+    detail.className = 'live-tool-detail';
+    const argLabel = document.createElement('div');
+    argLabel.className = 'live-tool-detail-label';
+    argLabel.textContent = '调用参数';
+    const argPre = document.createElement('pre');
+    argPre.textContent = liveFormatJson(ev.args) || '{}';
+    detail.append(argLabel, argPre);
+
+    card.append(summary, detail);
+    view.bodyEl.appendChild(card);
+    view.openTools.push({ toolName: String(ev.toolName || ''), card, pill, durEl, detail, done: false });
+  } else if (type === 'tool_result') {
+    const tName = String(ev.toolName || '');
+    let entry = [...view.openTools].reverse().find((x) => !x.done && (!tName || x.toolName === tName));
+    if (!entry) entry = [...view.openTools].reverse().find((x) => !x.done);
+    const isErr = Boolean(ev.isError || ev.error);
+    const durText = Number.isFinite(Number(ev.durationSeconds)) ? `${Number(ev.durationSeconds).toFixed(2)}s` : '';
+    const outText = ev.error ? (typeof ev.error === 'string' ? ev.error : liveFormatJson(ev.error)) : liveFormatJson(ev.output);
+    if (entry) {
+      entry.done = true;
+      entry.pill.className = 'pill ' + (isErr ? 'r' : 'g');
+      entry.pill.textContent = isErr ? '失败/拦截' : '成功';
+      if (durText) entry.durEl.textContent = durText;
+      if (isErr) {
+        entry.card.classList.add('is-error');
+        entry.card.open = true;
+      }
+      const resLabel = document.createElement('div');
+      resLabel.className = 'live-tool-detail-label';
+      resLabel.textContent = isErr ? '错误 / 拦截输出' : '返回结果';
+      const resPre = document.createElement('pre');
+      resPre.textContent = outText || '（空）';
+      entry.detail.append(resLabel, resPre);
+    } else {
+      const card = document.createElement('details');
+      card.className = 'live-tool-card' + (isErr ? ' is-error' : '');
+      if (isErr) card.open = true;
+      const summary = document.createElement('summary');
+      const pill = document.createElement('span');
+      pill.className = 'pill ' + (isErr ? 'r' : 'g');
+      pill.textContent = isErr ? '失败/拦截' : '返回';
+      const nameEl = document.createElement('code');
+      nameEl.textContent = tName || 'tool';
+      const durEl = document.createElement('span');
+      durEl.className = 'live-tool-dur';
+      durEl.textContent = durText;
+      summary.append(pill, nameEl, durEl);
+      const detail = document.createElement('div');
+      detail.className = 'live-tool-detail';
+      const resPre = document.createElement('pre');
+      resPre.textContent = outText || '（空）';
+      detail.appendChild(resPre);
+      card.append(summary, detail);
+      view.bodyEl.appendChild(card);
+    }
+  } else if (type === 'turn_end') {
+    clearLiveStreamingMarkers(view);
+    view.el.className = 'live-turn is-done';
+    view.statusPill.className = 'pill g';
+    view.statusPill.textContent = ev.status === 'ABORTED' ? '已中止' : '已完成';
+    if (!view.hasTextDelta && ev.response) {
+      const bubble = document.createElement('div');
+      bubble.className = 'live-block-text';
+      bubble.textContent = String(ev.response);
+      view.bodyEl.appendChild(bubble);
+    }
+    const metaParts = [];
+    if (Number.isFinite(Number(ev.durationSeconds))) metaParts.push(`耗时 ${Number(ev.durationSeconds).toFixed(2)}s`);
+    metaParts.push(...formatUsageSummary(ev.usage));
+    if (metaParts.length) {
+      view.footerEl.textContent = metaParts.join(' · ');
+      view.footerEl.hidden = false;
+    }
+  } else if (type === 'turn_error') {
+    clearLiveStreamingMarkers(view);
+    view.el.className = 'live-turn is-error';
+    view.statusPill.className = 'pill r';
+    view.statusPill.textContent = '出错';
+    const errBox = document.createElement('div');
+    errBox.className = 'live-turn-error';
+    errBox.textContent = String(ev.error || '回合执行出错');
+    view.bodyEl.appendChild(errBox);
+  } else if (type === 'turn_aborted') {
+    clearLiveStreamingMarkers(view);
+    view.el.className = 'live-turn is-aborted';
+    view.statusPill.className = 'pill r';
+    view.statusPill.textContent = '已中止';
+    const abortBox = document.createElement('div');
+    abortBox.className = 'live-turn-error';
+    abortBox.textContent = String(ev.error || '回合已被中止');
+    view.bodyEl.appendChild(abortBox);
+  }
+  scheduleLiveAutoScroll();
+}
+
+function clearLiveTimelineDom() {
+  const box = document.getElementById('liveTimeline');
+  const empty = document.getElementById('liveEmptyState');
+  liveTurnViews.clear();
+  if (box) {
+    for (const child of [...box.children]) {
+      if (child !== empty) child.remove();
+    }
+  }
+  updateLiveEmptyVisibility();
+}
+
+function dispatchLiveSseFrame(eventName, dataStr) {
+  if (!dataStr) return;
+  let payload;
+  try { payload = JSON.parse(dataStr); } catch { return; }
+  if (eventName === 'init') {
+    if (payload.status) applyLiveStatusSnapshot(payload.status);
+    const history = Array.isArray(payload.history) ? payload.history : [];
+    const maxHistorySeq = history.reduce((m, item) => Math.max(m, Number(item?.seq) || 0), 0);
+    if (maxHistorySeq > 0 && maxHistorySeq < liveLastSeq) {
+      // 桥接重启导致 seq 归零：清空旧视图后全量回放
+      clearLiveTimelineDom();
+      liveLastSeq = 0;
+    }
+    for (const item of history) handleLiveEvent(item);
+  } else if (eventName === 'live') {
+    handleLiveEvent(payload);
+  }
+}
+
+async function refreshLiveStatus() {
+  try {
+    const r = await api('/api/live/status');
+    if (r?.status) applyLiveStatusSnapshot(r.status);
+    if (Array.isArray(r?.history)) {
+      for (const item of r.history) handleLiveEvent(item);
+    }
+  } catch {}
+}
+
+function scheduleLiveReconnect() {
+  clearTimeout(liveReconnectTimer);
+  const wait = liveReconnectDelay;
+  liveReconnectDelay = Math.min(5000, Math.round(liveReconnectDelay * 1.5));
+  setLiveConnState('connecting', `重连中 (${(wait / 1000).toFixed(1)}s)…`);
+  liveReconnectTimer = setTimeout(() => {
+    if (liveStreamStarted) connectLiveStream();
+  }, wait);
+}
+
+let mcpLivePollTimer = null;
+
+async function connectLiveStream() {
+  // 客户端内嵌模式（MCP App / Sidecar 面板）统一采用零长连接的轻量轮询，彻底规避 Chromium 同源 6 连接池耗尽风险！
+  if (window.__CAT_MCP_APP__ || (window.__CAT_SIDECAR__ && window.__CAT_SIDECAR__.embedded)) {
+    setLiveConnState('online', window.__CAT_MCP_APP__ ? '已连接 · MCP 实时流' : '已连接 · 内嵌实时流');
+    await refreshLiveStatus();
+    if (!mcpLivePollTimer) {
+      mcpLivePollTimer = setInterval(() => {
+        if (document.hidden) return;
+        if (currentConsolePage === 'live' || currentActiveTurns > 0) {
+          void refreshLiveStatus();
+        }
+      }, 1500);
+    }
+    return;
+  }
+  if (liveStreamAbort) {
+    try { liveStreamAbort.abort(); } catch {}
+    liveStreamAbort = null;
+  }
+  clearTimeout(liveReconnectTimer);
+  const controller = new AbortController();
+  liveStreamAbort = controller;
+  setLiveConnState('connecting', '连接中…');
+  try {
+    const headers = { accept: 'text/event-stream' };
+    const sidecarBoot = window.__CAT_SIDECAR__ || null;
+    const token = (sidecarBoot && sidecarBoot.consoleToken) || safeStorageGet('consoleToken');
+    if (token) headers['x-console-token'] = token;
+    const qsSidecarToken = (sidecarBoot && sidecarBoot.embedded) ? (new URLSearchParams(location.search).get('token') || '') : '';
+    const sTok = (sidecarBoot && sidecarBoot.sidecarToken) || qsSidecarToken;
+    if (sTok) headers['x-sidecar-token'] = sTok;
+    const fetchFn = (window.sidecar && typeof window.sidecar.fetch === 'function')
+      ? window.sidecar.fetch.bind(window.sidecar)
+      : window.fetch.bind(window);
+    const res = await fetchFn('api/live/stream?v=2', { method: 'GET', headers, signal: controller.signal, cache: 'no-store' });
+    if (res.status === 401) {
+      setLiveConnState('offline', '未授权（请检查令牌）');
+      return;
+    }
+    if (!res.ok || !res.body) {
+      throw new Error(`HTTP ${res.status}`);
+    }
+    liveReconnectDelay = 1500;
+    setLiveConnState('online', '已连接 · 实时流');
+    const reader = res.body.getReader();
+    const decoder = new TextDecoder('utf-8');
+    let buffer = '';
+    while (true) {
+      const { value, done } = await reader.read();
+      if (done) break;
+      buffer += decoder.decode(value, { stream: true });
+      const frames = buffer.split(/\r?\n\r?\n/);
+      buffer = frames.pop() ?? '';
+      for (const frame of frames) {
+        let eventName = 'message';
+        const dataLines = [];
+        for (const rawLine of frame.split(/\r?\n/)) {
+          if (!rawLine || rawLine.startsWith(':')) continue;
+          const idx = rawLine.indexOf(':');
+          const field = idx >= 0 ? rawLine.slice(0, idx) : rawLine;
+          let val = idx >= 0 ? rawLine.slice(idx + 1) : '';
+          if (val.startsWith(' ')) val = val.slice(1);
+          if (field === 'event') eventName = val;
+          else if (field === 'data') dataLines.push(val);
+        }
+        if (dataLines.length) dispatchLiveSseFrame(eventName, dataLines.join('\n'));
+      }
+    }
+    if (liveStreamAbort === controller && liveStreamStarted) scheduleLiveReconnect();
+  } catch (error) {
+    if (controller.signal.aborted) return;
+    if (liveStreamAbort === controller && liveStreamStarted) scheduleLiveReconnect();
+  }
+}
+
+function ensureLiveStream() {
+  if (document.hidden || currentConsolePage !== 'live') return;
+  if (liveStreamStarted) return;
+  liveStreamStarted = true;
+  connectLiveStream();
+}
+
+function teardownLiveStream() {
+  liveStreamStarted = false;
+  clearTimeout(liveReconnectTimer);
+  if (liveStreamAbort) {
+    try { liveStreamAbort.abort(); } catch {}
+    liveStreamAbort = null;
+  }
+  if (mcpLivePollTimer) {
+    clearInterval(mcpLivePollTimer);
+    mcpLivePollTimer = null;
+  }
+}
+
+function reconnectLiveStreamNow() {
+  if (!liveStreamStarted || document.hidden || currentConsolePage !== 'live') return;
+  liveReconnectDelay = 1500;
+  connectLiveStream();
+}
+
+document.getElementById('liveSessionFilter').addEventListener('change', (ev) => {
+  liveFilterKey = ev.target.value;
+  if (liveFilterKey) {
+    const injectKey = document.getElementById('liveInjectKey');
+    if (injectKey) injectKey.value = liveFilterKey;
+  }
+  applyLiveFilter();
+});
+
+document.getElementById('liveAutoScroll').addEventListener('change', () => {
+  scheduleLiveAutoScroll();
+});
+
+document.getElementById('liveClearBtn').addEventListener('click', () => {
+  clearLiveTimelineDom();
+  showConsoleToast('已清空实时时间线');
+});
+
+document.getElementById('liveAbortBtn').addEventListener('click', async function () {
+  let targetKey = liveFilterKey;
+  if (!targetKey) {
+    const running = [...liveSessionsMap.values()].find((s) => s.running);
+    targetKey = running ? running.key : document.getElementById('liveInjectKey').value.trim();
+  }
+  const msg = document.getElementById('liveInjectMsg');
+  if (!targetKey) {
+    msg.textContent = '请先筛选或选择一个会话再中止回合';
+    msg.className = 'meta err';
+    showConsoleToast('没有可中止的会话');
+    return;
+  }
+  this.disabled = true;
+  try {
+    const r = await api('/api/live/abort', 'POST', { key: targetKey });
+    if (r.ok) {
+      const tip = r.stopped ? `✅ 已中止 ${targetKey} 当前回合` : `${targetKey} 当前没有正在运行的回合`;
+      msg.textContent = tip;
+      msg.className = 'meta ok';
+      showConsoleToast(tip);
+    } else {
+      msg.textContent = '❌ ' + (r.error || '中止失败');
+      msg.className = 'meta err';
+    }
+  } catch (error) {
+    msg.textContent = '❌ ' + (error?.message ?? error);
+    msg.className = 'meta err';
+  } finally {
+    this.disabled = false;
+  }
+});
+
+document.getElementById('liveInjectSelect').addEventListener('change', (ev) => {
+  const key = ev.target.value;
+  if (key) document.getElementById('liveInjectKey').value = key;
+});
+
+async function sendLiveInject() {
+  const key = document.getElementById('liveInjectKey').value.trim();
+  const textEl = document.getElementById('liveInjectText');
+  const text = textEl.value.trim();
+  const msg = document.getElementById('liveInjectMsg');
+  const btn = document.getElementById('liveInjectSend');
+  if (!key) {
+    msg.textContent = '❌ 请先选择或输入目标会话 key（如 group:123456）';
+    msg.className = 'meta err';
+    return;
+  }
+  if (!text) {
+    msg.textContent = '❌ 请输入插话指令内容';
+    msg.className = 'meta err';
+    return;
+  }
+  btn.disabled = true;
+  msg.textContent = '发送中…';
+  msg.className = 'meta';
+  try {
+    const r = await api('/api/live/inject', 'POST', { key, text });
+    if (r.ok) {
+      textEl.value = '';
+      msg.textContent = `✅ 已向 ${r.key || key} 投递管理员插话`;
+      msg.className = 'meta ok';
+      showConsoleToast(`已插话到 ${r.key || key}`);
+    } else {
+      msg.textContent = '❌ ' + (r.error || '发送失败');
+      msg.className = 'meta err';
+    }
+  } catch (error) {
+    msg.textContent = '❌ ' + (error?.message ?? error);
+    msg.className = 'meta err';
+  } finally {
+    btn.disabled = false;
+  }
+}
+
+document.getElementById('liveInjectSend').addEventListener('click', sendLiveInject);
+document.getElementById('liveInjectText').addEventListener('keydown', (ev) => {
+  if ((ev.ctrlKey || ev.metaKey) && ev.key === 'Enter') {
+    ev.preventDefault();
+    sendLiveInject();
+  }
+});
+
+

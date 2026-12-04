@@ -84,6 +84,10 @@ const REQUIRED_VERIFY_FILES = [
   ['src', 'mcp-console-app.js'],
   ['sidecars', 'cat_studio', 'main.mjs'],
   ['public', 'console.html'],
+  ['public', 'views', 'core.js'],
+  ['public', 'views', 'router.js'],
+  ['public', 'views', 'memory.js'],
+  ['public', 'views', 'liquid-glass.js'],
 ];
 
 /** 从 package.json 或显式配置解析 owner/repo */
@@ -346,6 +350,7 @@ function verifyStagingIntegrity(stagingDir) {
   for (const segs of REQUIRED_VERIFY_FILES) {
     const f = path.join(stagingDir, ...segs);
     // 兼容远端早期分支或离线模拟更新测试目录尚无新增模块时的回退校验：核心至少 bridge.js / console.html 必须非空
+    if (segs[1] === 'views') continue;
     if (['self-updater.js', 'bili-client.js', 'bili-qr.js', 'shared-memory.js', 'bm25-search.js', 'qq-card-parser.js', 'generic-adapter.js', 'group-enhancements.js', 'bot-permissions.js', 'silence-judge.js', 'memory-sqlite.js'].includes(segs[1])) continue;
     if (!fs.existsSync(f) || fs.statSync(f).size === 0) {
       throw new Error(`下载的更新包不完整：缺失或空文件 ${segs.join('/')}`);
