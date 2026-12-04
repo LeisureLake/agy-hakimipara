@@ -7363,7 +7363,7 @@ async function loadV2Config() {
     document.getElementById('v2BatchWindowMs').value = w.batchWindowMs ?? 8000;
     document.getElementById('v2NoActionLimit').value = w.noActionLimit ?? 3;
     document.getElementById('v2MaxWakeConfigReminders').value = w.maxWakeConfigReminders ?? 2;
-    document.getElementById('v2PreSleepWaitEnabled').checked = w.preSleepWaitEnabled !== false;
+    document.getElementById('v2PreSleepWaitEnabled').checked = w.preSleepWaitEnabled === true;
     document.getElementById('v2PreSleepWaitMin').value = Number.isFinite(Number(w.preSleepWaitMs)) ? Math.round(Number(w.preSleepWaitMs) / 60000) : 5;
     const s = c.send || {};
     document.getElementById('v2BurstEnabled').checked = s.burstEnabled !== false;
@@ -7388,7 +7388,7 @@ async function loadV2Config() {
     document.getElementById('v2MinQuietAfterNewMs').value = wt.minQuietAfterNewMs ?? 10000;
     document.getElementById('v2AutoReplyCheckSec').value = Math.round((c.autoReplyCheckMs || 30000) / 1000);
     const pa = c.proactive || {};
-    document.getElementById('v2ProactiveEnabled').checked = pa.enabled !== false;
+    document.getElementById('v2ProactiveEnabled').checked = pa.enabled === true;
     document.getElementById('v2ProactiveIntervalMin').value = Math.round((pa.checkIntervalMinMs || 1800000) / 60000);
     document.getElementById('v2ProactiveIntervalMax').value = Math.round((pa.checkIntervalMaxMs || 5400000) / 60000);
     document.getElementById('v2ProactiveIdleThreshold').value = Math.round((pa.idleThresholdMs || 900000) / 60000);
@@ -8005,7 +8005,7 @@ async function loadSocialForm() {
     document.getElementById('sLongGapMin').value = c.longGapMinMs ?? 2500;
     document.getElementById('sLongGapMax').value = c.longGapMaxMs ?? 5000;
     document.getElementById('sKeywords').value = (c.mustReplyKeywords || []).join(', ');
-    document.getElementById('sProactiveEnabled').checked = c.proactiveEnabled !== false;
+    document.getElementById('sProactiveEnabled').checked = c.proactiveEnabled === true;
     document.getElementById('sProactiveIdle').value = Math.round((c.proactiveIdleThresholdMs || 0) / 60000);
     document.getElementById('sProactiveCheckMin').value = Math.round((c.proactiveCheckMinMs || 0) / 60000);
     document.getElementById('sProactiveCheckMax').value = Math.round((c.proactiveCheckMaxMs || 0) / 60000);
@@ -10711,9 +10711,12 @@ document.getElementById('obAllowGroups')?.addEventListener('input', evaluateObQu
 async function applyV2WakeEcoPreset(presetId) {
   const presets = {
     eco: {
-      label: '🛡️ 大群省流档',
+      label: '🛡️ 极致省流档（推荐）',
+      disableSlang: true,
       wake: {
         defaultMode: 'diving',
+        preSleepWaitEnabled: false,
+        recommendedDefaultInfinite: true,
         recommendedProbability: 0,
         recommendedAtMention: true,
         recommendedNameMention: true,
@@ -10728,36 +10731,41 @@ async function applyV2WakeEcoPreset(presetId) {
     },
     balanced: {
       label: '⚖️ 均衡群友档',
+      disableSlang: true,
       wake: {
         defaultMode: 'diving',
-        recommendedProbability: 0.06,
+        preSleepWaitEnabled: false,
+        recommendedDefaultInfinite: true,
+        recommendedProbability: 0.05,
+        recommendedAtMention: true,
+        recommendedNameMention: true,
+        recommendedQuestion: false,
+        recommendedPoke: true,
+        maxWakePerMinute: 1,
+        maxWakePerHour: 15,
+      },
+      proactive: {
+        enabled: false,
+      },
+    },
+    lively: {
+      label: '🔥 活跃热聊档（较耗额度）',
+      disableSlang: false,
+      wake: {
+        defaultMode: 'diving',
+        preSleepWaitEnabled: false,
+        recommendedDefaultInfinite: true,
+        recommendedProbability: 0.08,
         recommendedAtMention: true,
         recommendedNameMention: true,
         recommendedQuestion: false,
         recommendedPoke: true,
         maxWakePerMinute: 2,
-        maxWakePerHour: 24,
+        maxWakePerHour: 20,
       },
       proactive: {
         enabled: true,
-        probability: 0.25,
-      },
-    },
-    lively: {
-      label: '🔥 活跃热聊档',
-      wake: {
-        defaultMode: 'diving',
-        recommendedProbability: 0.15,
-        recommendedAtMention: true,
-        recommendedNameMention: true,
-        recommendedQuestion: false,
-        recommendedPoke: true,
-        maxWakePerMinute: 3,
-        maxWakePerHour: 40,
-      },
-      proactive: {
-        enabled: true,
-        probability: 0.35,
+        probability: 0.2,
       },
     },
   };
@@ -10767,6 +10775,9 @@ async function applyV2WakeEcoPreset(presetId) {
     if (lastKnownStatus && lastKnownStatus.mode !== 'reserved2' && presetId === 'eco') {
       await api('/api/mode', 'POST', { mode: 'reserved2' });
     }
+    if (chosen.disableSlang) {
+      try { await api('/api/slang', 'POST', { enabled: false, autoResearch: false }); } catch {}
+    }
     const r = await api('/api/socialV2/config', 'POST', {
       enabled: true,
       wake: chosen.wake,
@@ -10775,8 +10786,9 @@ async function applyV2WakeEcoPreset(presetId) {
     });
     if (r && r.ok) {
       if (typeof loadV2Config === 'function') await loadV2Config();
+      if (typeof refreshSlang === 'function') try { await refreshSlang(); } catch {}
       await refresh();
-      const syncHint = r.forceSyncedCount ? `（已同步刷新 ${r.forceSyncedCount} 个存量会话）` : '';
+      const syncHint = r.forceSyncedCount ? `（已同步关闭 5 分钟蹲守、后台黑话与 ${r.forceSyncedCount} 个存量会话空转）` : '（已关闭 5 分钟蹲守与后台黑话偷跑）';
       const v2Msg = document.getElementById('v2EcoPresetMsg');
       if (v2Msg) {
         v2Msg.textContent = `✅ 已切换至 ${chosen.label}${syncHint}`;

@@ -976,7 +976,7 @@ process.stdin.on('end', () => {
     assert.equal(resolveCompatibleClientLsModel('gemini-3.8-flash-medium', []), 'flash');
     assert.equal(resolveCompatibleClientLsModel('gemini-3.8-flash-medium', ['gemini-3.8-flash-tiered', 'gemini-4-neon-high']), 'gemini-3.8-flash-tiered');
     assert.equal(resolveCompatibleClientLsModel('gemini-4-neon-high', ['gemini-3.1-pro-high', 'gemini-3-flash']), 'pro');
-    assert.equal(DEFAULT_AGY_MODEL, 'gemini-4-hydrogen-medium');
+    assert.equal(DEFAULT_AGY_MODEL, 'gemini-4-hydrogen-low');
     assert.equal(
       resolveCompatibleClientLsModel('gemini-3.8-flash-medium', ['gemini-4-hydrogen-high']),
       'gemini-4-hydrogen-high',

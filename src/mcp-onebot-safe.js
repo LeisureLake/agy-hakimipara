@@ -906,18 +906,20 @@ server.tool(
 
 server.tool(
   'qq_send_message',
-  '统一发送工具：可发一条或多条，可引用某条消息，可自定义/按字数计算条间时间差。二代仿真模式专用。注意：字符串=一条消息，数组=多条消息；每个字符串内部不要用空格分隔中文短句，需要多条请用数组元素；每条消息要读起来完整，不要把同一句话拆到两条里。只有以下情况才需要传 replyToMessageId 引用：① 你这条消息指向的人或消息并非最新一条别人的消息（也就是你在回更早的某条）；② 你连续几句话里不同消息指代的是不同的消息或不同的人。其他情况（上下文唯一、刚在接同一条最新消息）不要引用，别让对方猜，也别为了用工具而用。',
+  '统一发送工具（强烈推荐一步到位用法）：可发一条或多条文字，同时可顺带传 stickerId 配发一张独立气泡表情包，并传 throughSeq（快照里的 readThroughSeq）一步完成已读收尾（无需再额外调用 qq_send_sticker 与 qq_mark_read，大幅节省回合步数）。二代仿真模式专用。注意：字符串=一条消息，数组=多条消息；每个字符串内部不要用空格分隔中文短句；只有指向非最新消息时才需传 replyToMessageId 引用。',
   {
     key: z.string().describe('会话 key，格式 group:群号 或 private:QQ号'),
     token: z.string().describe('会话令牌（见唤醒提示中的【会话令牌】）'),
     messages: z.union([z.string(), z.array(z.string()).min(1)]).describe('要发送的内容：字符串=一条；数组=分多条'),
+    throughSeq: z.union([z.number(), z.string()]).optional().describe('推荐必传：顺带确认已读的水位 readThroughSeq（见唤醒快照），发完即自动完成本轮已读收尾，免去再调 qq_mark_read'),
+    stickerId: z.string().optional().describe('可选：发完文字后顺带作为单独气泡发出的表情包 ID（见唤醒提示中的常用表情列表），免去再调 qq_send_sticker'),
     replyToMessageId: z.union([z.number(), z.string()]).optional().describe('要引用/回复的消息 id（非零整数，可为负数，可选）'),
     atUserId: z.union([z.number(), z.string()]).optional().describe('要 @ 的群成员 QQ 号（群聊中用于点名某个人；与引用二选一即可，不要滥用）'),
     gapMode: z.enum(['auto', 'fixed', 'byLength']).optional().describe('auto=桥接随机；fixed=固定间隔；byLength=按字数计算'),
     gapMs: z.number().optional().describe('fixed 模式下的统一间隔（毫秒）'),
     gaps: z.array(z.number()).optional().describe('fixed 模式下逐条间隔（长度=条数-1）')
   },
-  async ({ key, token, messages, replyToMessageId, atUserId, gapMode, gapMs, gaps }) => {
+  async ({ key, token, messages, throughSeq, stickerId, replyToMessageId, atUserId, gapMode, gapMs, gaps }) => {
     try {
       let finalMessages = messages;
       if (typeof finalMessages === 'string') {
@@ -939,7 +941,19 @@ server.tool(
       }
       const data = await agentApi('/api/socialV2/send-message', {
         method: 'POST',
-        body: JSON.stringify({ key, messages: finalMessages, replyToMessageId, atUserId: atUserId ?? null, gapMode, gapMs, gaps }),
+        body: JSON.stringify({
+          key,
+          messages: finalMessages,
+          ...(throughSeq !== undefined && throughSeq !== null && String(throughSeq).trim() !== ''
+            ? { throughSeq: Number.isFinite(Number(throughSeq)) ? Number(throughSeq) : throughSeq }
+            : {}),
+          ...(stickerId ? { stickerId: String(stickerId).trim() } : {}),
+          replyToMessageId,
+          atUserId: atUserId ?? null,
+          gapMode,
+          gapMs,
+          gaps,
+        }),
         headers: { 'x-agent-token': token },
         timeoutMs: 300000
       });

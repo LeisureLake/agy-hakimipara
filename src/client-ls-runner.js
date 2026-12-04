@@ -218,7 +218,7 @@ export function resolveCompatibleClientLsModel(requestedModel, availableIds = []
 
   const lowReq = req.toLowerCase();
   const effMatch = lowReq.match(/-(low|medium|high|xhigh|max)$/);
-  const wantEff = effMatch ? effMatch[1] : 'medium';
+  const wantEff = effMatch ? effMatch[1] : 'low';
   const nonOrch = availableIds.filter((id) => !/orchestrator/i.test(id));
   const pool = nonOrch.length > 0 ? nonOrch : availableIds;
 
@@ -232,6 +232,7 @@ export function resolveCompatibleClientLsModel(requestedModel, availableIds = []
   // 针对仅开放单一模型家族（例如仅开放 4h / gemini-4-hydrogen-*）或已下架 3.8 的账号：
   // 严格从当前账号真实拥有的 pool 中挑选最匹配的真实模型 ID，绝不盲目返回不存在的 'flash' 别名！
   const pickWithEffort = (re) => pool.find((id) => re.test(id) && id.toLowerCase().endsWith(`-${wantEff}`))
+    || pool.find((id) => re.test(id) && id.toLowerCase().endsWith('-low'))
     || pool.find((id) => re.test(id) && id.toLowerCase().endsWith('-medium'))
     || pool.find((id) => re.test(id));
 
@@ -650,13 +651,14 @@ function mapCascadeRunStatus(cascadeStatus) {
 
 function buildFirstTurnSystemEnvelope(_workspaceDir, userPrompt) {
   const chatGuide = [
-    '【QQ 聊天会话说明】',
+    '【QQ 聊天会话说明（极速省流协议）】',
     '- 你当前正在通过 QQ 桥接与群友或管理员（ownerQQ）自然聊天；若本轮给出了「角色卡」，请直接代入该角色卡的身份与口吻互动。',
-    '- 调用 MCP 工具时请通过 `call_mcp_tool` 使用以下服务名：',
-    '  · 聊天动作：`ServerName: "agy-hakimipara_onebot"`（如 `qq_send_message`、`qq_reply`、`qq_send_burst`、`qq_send_sticker`、`qq_get_unread_messages`、`qq_mark_read`、`qq_set_wake_config`、`qq_wait_for_messages` 等）；',
-    '  · 网关状态：`ServerName: "agy-hakimipara_onebot-host"`；',
-    '  · 联网搜索：`ServerName: "agy-hakimipara_web-search-safe"`（或 `search_web`）；画图可使用内置 `image-generator` 配合 `qq_send_generated_image`，若对方点名要求用 Codex / GPT 画图或按群友参考图重绘则直接调用 `qq_codex_generate_image`（一步生图并发群）。',
-    '- 在二代仿真模式下，请务必调用 `qq_send_message` / `qq_reply` 把要说的话真正发到 QQ，不要只写在普通回复里。',
+    '- 高频 MCP 工具精确参数签名（ServerName 固定为 `"agy-hakimipara_onebot"`，**参数已知，严禁先调用 `read_file` 翻查 schema JSON 文件，直接一步 `call_mcp_tool` 调用**）：',
+    '  1) 一步发消息+配表情+标已读收尾：`ToolName: "qq_send_message"`, `Arguments: { key: "会话key", token: "会话令牌", messages: "单条文本" 或 ["第1条","第2条"], throughSeq: 快照readThroughSeq数字, stickerId?: "常用表情ID", replyToMessageId?: "引用消息ID" }`',
+    '  2) 不发言直接潜水已读收尾：`ToolName: "qq_mark_read"`, `Arguments: { key: "会话key", token: "会话令牌", throughSeq: 快照readThroughSeq数字 }`',
+    '  3) 调整唤醒条件并收尾：`ToolName: "qq_set_wake_config"`, `Arguments: { key: "会话key", token: "会话令牌", throughSeq: 快照readThroughSeq数字, config: { mode: "diving", infinite: true, triggers: { atMention: true, nameMention: true, poke: true, probability: 0.05 } } }`',
+    '  4) 单独发表情包：`ToolName: "qq_send_sticker"`, `Arguments: { key: "会话key", token: "会话令牌", stickerId: "表情ID" }`',
+    '- 严禁在完成收尾后输出任何类似“本轮已唤醒 / 已调用工具 / 保持不打扰”的内部行动总结文字，收尾工具返回成功后立即直接结束回复！',
   ].join('\n');
 
   return [

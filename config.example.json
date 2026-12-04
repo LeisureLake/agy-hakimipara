@@ -4,13 +4,13 @@
     "backendMode": "auto",
     "binaryPath": "",
     "workspaceDir": "cat-workspace",
-    "model": "gemini-4-hydrogen-medium",
-    "effort": "medium",
+    "model": "gemini-4-hydrogen-low",
+    "effort": "low",
     "turnTimeoutMs": 600000,
     "contextGuard": {
       "enabled": true,
-      "maxContextTokens": 80000,
-      "maxTurnsPerConv": 25,
+      "maxContextTokens": 65000,
+      "maxTurnsPerConv": 15,
       "idleResetMinutes": 55,
       "idleMinTokens": 25000,
       "carryoverMessages": 14
@@ -57,18 +57,18 @@
     "interceptNotify": true
   },
   "slang": {
-    "enabled": true,
-    "extractMinMessages": 10,
-    "extractCooldownMs": 300000,
+    "enabled": false,
+    "extractMinMessages": 30,
+    "extractCooldownMs": 1800000,
     "inferenceThresholds": [
-      2,
-      4,
-      8
+      3,
+      6,
+      12
     ],
     "injectMax": 8,
     "learnerPreset": "qq-chat",
     "workspaceTitle": "QQ 黑话学习",
-    "autoResearch": true
+    "autoResearch": false
   },
   "social": {
     "enabled": true,
@@ -87,7 +87,7 @@
     "activeCheckMaxMs": 30000,
     "idleWindowMs": 360000,
     "idleRetryProbability": 0.3,
-    "proactiveEnabled": true,
+    "proactiveEnabled": false,
     "proactiveIdleThresholdMs": 1800000,
     "proactiveCheckMinMs": 2700000,
     "proactiveCheckMaxMs": 5400000,
@@ -149,7 +149,7 @@
     },
     "wake": {
       "defaultMode": "diving",
-      "preSleepWaitEnabled": true,
+      "preSleepWaitEnabled": false,
       "preSleepWaitMs": 300000,
       "staleChatMinutes": 10,
       "staleSilentMinutes": 120,
@@ -158,7 +158,7 @@
       "sleepMaxMs": 0,
       "recommendedSleepMinMs": 300000,
       "recommendedSleepMaxMs": 7200000,
-      "recommendedProbability": 0.06,
+      "recommendedProbability": 0.05,
       "recommendedKeywords": [
         "小猫",
         "猫猫",
@@ -171,12 +171,12 @@
       "recommendedNameMention": true,
       "recommendedQuestion": false,
       "recommendedPoke": true,
-      "recommendedHint": "如果你要潜水，推荐先调用 qq_wait_for_messages(timeoutMs=300000) 完成一次沉睡前观察：5 分钟内没人说话就可以设置下一次唤醒并沉睡；若期间有人发新消息，先查看 newMessages，判断不需要你参与可直接沉睡。潜水时长推荐 5~120 分钟，普通消息概率 0.06；@/名字/关键词/拍一拍唤醒建议保持开启。",
+      "recommendedHint": "推荐一步省流收尾：发言时在 qq_send_message 中直接传入 throughSeq（及可选 stickerId）一步完成回复与已读收尾；不发言则直接调用 qq_mark_read(throughSeq) 结束回合。潜水建议设 infinite: true，普通消息概率 0.05，保留 @/名字/关键词/拍一拍唤醒。",
       "batchWindowMs": 8000,
-      "maxWakePerMinute": 2,
-      "maxWakePerHour": 24,
+      "maxWakePerMinute": 1,
+      "maxWakePerHour": 12,
       "noActionLimit": 3,
-      "maxWakeConfigReminders": 2
+      "maxWakeConfigReminders": 1
     },
     "send": {
       "burstEnabled": true,
@@ -228,11 +228,11 @@
       "autoReadback": true
     },
     "proactive": {
-      "enabled": true,
+      "enabled": false,
       "checkIntervalMinMs": 1800000,
       "checkIntervalMaxMs": 5400000,
       "idleThresholdMs": 900000,
-      "probability": 0.25
+      "probability": 0.2
     },
     "feedback": {
       "maxLength": 500,

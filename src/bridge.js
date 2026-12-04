@@ -571,7 +571,7 @@ const REASONING_EFFORT_OPTIONS = ['low', 'high', 'max'];
 const REASONING_EFFORT_DEFAULT = 'max';
 const REASONING_EFFORT_NONE = 'none';
 const AGY_DEFAULT_MODEL = DEFAULT_AGY_MODEL;
-const AGY_DEFAULT_EFFORT = 'medium';
+const AGY_DEFAULT_EFFORT = 'low';
 const AGY_FALLBACK_EFFORT_OPTIONS = ['low', 'medium', 'high', 'xhigh', 'max'];
 function agyEffortOptions() {
   return (typeof AGY_EFFORT_OPTIONS !== 'undefined' && Array.isArray(AGY_EFFORT_OPTIONS) && AGY_EFFORT_OPTIONS.length > 0)
@@ -757,14 +757,15 @@ function loadConfig() {
       ...(file.security ?? {})
     },
     slang: {
-      enabled: true,
-      extractMinMessages: 10,
-      extractCooldownMs: 5 * 60 * 1000,
-      inferenceThresholds: [2, 4, 8],
+      // 反重力桌面客户端默认关闭后台静默黑话提取（避免每满 10 句话在后台消耗宝贵周额度），可在控制台手动开启
+      enabled: false,
+      extractMinMessages: 30,
+      extractCooldownMs: 30 * 60 * 1000,
+      inferenceThresholds: [3, 6, 12],
       injectMax: 8,
       learnerPreset: 'qq-chat',
       workspaceTitle: 'QQ 黑话学习',
-      autoResearch: true,
+      autoResearch: false,
       ...(file.slang ?? {})
     },
     social: {
@@ -785,8 +786,8 @@ function loadConfig() {
       idleWindowMs: 6 * 60 * 1000,    // 活跃期多久没人说话算冷场
       idleRetryProbability: 0.25,     // 冷场时 AI 继续说一句（试探群友意愿）的概率
       idleRetryWaitMs: 2 * 60 * 1000, // 试探后等待回应的窗口，仍无人说话则 100% 回观望
-      // 二期：观望阶段主动开话题（第三种触发）
-      proactiveEnabled: true,         // 总开关
+      // 二期：观望阶段主动开话题（反重力省流默认关闭，避免无人说话时定时唤醒空烧额度）
+      proactiveEnabled: false,        // 总开关
       proactiveIdleThresholdMs: 30 * 60 * 1000, // 群安静多久才进入可判定状态
       proactiveCheckMinMs: 45 * 60 * 1000,      // 判定间隔范围
       proactiveCheckMaxMs: 90 * 60 * 1000,
@@ -844,8 +845,8 @@ function loadConfig() {
       },
       wake: {
         defaultMode: 'diving',
-        preSleepWaitEnabled: true,      // 沉睡前强制观察窗口开关：防止 AI 聊两句就潜水
-        preSleepWaitMs: 300000,          // 默认沉睡前至少等待/观察 5 分钟（后台可调）
+        preSleepWaitEnabled: false,     // 反重力省流默认关闭 5 分钟强制蹲守（避免单轮无限续杯跑 20+ 步烧额度）
+        preSleepWaitMs: 300000,          // 若手动开启沉睡前观察窗口时的时长（毫秒）
         recommendedDefaultInfinite: true, // 默认下一次唤醒是否无限期（true=永久潜水等条件；false=有限时长）
         sleepMinMs: 60000,
         sleepMaxMs: 0,
@@ -855,14 +856,14 @@ function loadConfig() {
         recommendedKeywords: ['哈基米', '小猫', '猫猫', '咪', 'Gemini', 'gemini'],
         recommendedAtMention: true,
         recommendedNameMention: true,
-        recommendedQuestion: true,
+        recommendedQuestion: false,
         recommendedPoke: true,
-        recommendedHint: '如果你要潜水，推荐先调用 qq_wait_for_messages(timeoutMs=300000) 完成一次沉睡前观察：5 分钟内没人说话就可以设置下一次唤醒并沉睡；若期间有人发新消息，先查看 newMessages，判断不需要你参与可直接沉睡，若参与了则下次想睡需再等观察窗口。潜水时长推荐 5~120 分钟，普通消息概率 0.05；@/名字/关键词/提问唤醒建议保持开启。需要等特定某人/某几人时，可额外设置 triggers.speakerIds。',
+        recommendedHint: '推荐一步省流收尾：发言时在 qq_send_message 中直接传入 throughSeq（及可选 stickerId）一步完成回复与已读收尾；不发言则直接调用 qq_mark_read(throughSeq) 结束回合。潜水建议设 infinite: true，普通消息概率 0.05，保留 @/名字/关键词/拍一拍唤醒。',
         batchWindowMs: 8000,
         maxWakePerMinute: 1,
         maxWakePerHour: 12,
         noActionLimit: 3,
-        maxWakeConfigReminders: 2
+        maxWakeConfigReminders: 1
       },
       send: {
         burstEnabled: true,
@@ -901,11 +902,11 @@ function loadConfig() {
         }
       },
       proactive: {
-        enabled: true,
+        enabled: false,
         checkIntervalMinMs: 30 * 60 * 1000,
         checkIntervalMaxMs: 90 * 60 * 1000,
         idleThresholdMs: 15 * 60 * 1000,
-        probability: 0.3
+        probability: 0.2
       },
       feedback: {
         maxLength: 500,
@@ -2641,6 +2642,11 @@ async function main() {
         invalidateSlangLearnerSession();
       }
       log(`黑话提取失败 (${key}):`, errMsg);
+    } finally {
+      // 无状态提取：每次跑完立即归档重置底层会话，防止黑话学习会话累积 20 万+ 历史上下文白烧额度
+      if (isAgyBackend && sessionId) {
+        try { api.rotateSessionConversation?.(sessionId, 'slang_stateless_reset'); } catch {}
+      }
     }
   }
 
@@ -2710,6 +2716,9 @@ async function main() {
       log('黑话研究失败:', error?.message ?? error);
     } finally {
       for (const e of targets) slangResearchingIds.delete(e.id);
+      if (isAgyBackend && sessionId) {
+        try { api.rotateSessionConversation?.(sessionId, 'slang_stateless_reset'); } catch {}
+      }
     }
   }
 
@@ -6808,6 +6817,7 @@ async function main() {
           ensureWakeableV2(st, { key });
           st.wakeConfig.confirmedAt = Date.now();
           st.wakeConfig.confirmedBy = 'mark_read';
+          cancelReplyCheckV2(key);
           markReadCalledKeys.add(key);
           saveSocialV2State();
           log(`[reserved2] 控制台/工具标记 ${key} 未读已读：${markedCount} 条，已确认下一次唤醒配置`);
@@ -7327,17 +7337,92 @@ async function main() {
           try {
             const sentMessages = await sendMessagesV2(key, messages, delays, actualReplyToMessageId, atUserId);
             recordSentMessagesV2(key, sentMessages);
+            let sentStickerEntry = null;
+            const optStickerId = typeof body.stickerId === 'string' ? body.stickerId.trim() : '';
+            if (optStickerId && sentMessages.length > 0 && cfg.socialV2?.sticker?.enabled !== false && v2ToolEnabled('sendSticker')) {
+              try {
+                await new Promise((r) => setTimeout(r, 900));
+                const sRes = await sendStickerV2(key, optStickerId, {});
+                sentStickerEntry = sRes.entry || { id: optStickerId };
+                const sLabel = sentStickerEntry?.desc || sentStickerEntry?.localNote || '表情包';
+                st.recentMessages.push({
+                  messageId: sRes.messageId ? String(sRes.messageId) : null,
+                  sender: '我',
+                  text: truncateText(`[表情包:${sLabel}]`, 200),
+                  plain: truncateText(`[表情包:${sLabel}]`, 200),
+                  quoteTargetIsSelf: false,
+                  isOwner: false,
+                  ownerLabel: '',
+                  isSelf: true,
+                  media: [],
+                  hasMedia: false,
+                  forwardIds: [],
+                  hasForward: false,
+                  sticker: { id: sentStickerEntry?.id || optStickerId, desc: sentStickerEntry?.desc || '', localNote: sentStickerEntry?.localNote || '' },
+                  time: Date.now(),
+                });
+                const rLim = Number(cfg.socialV2?.context?.recentLimit) || 100;
+                if (st.recentMessages.length > rLim) st.recentMessages.splice(0, st.recentMessages.length - rLim);
+                st.sendTimes.push(Date.now());
+              } catch (sErr) {
+                log(`[reserved2] qq_send_message 附带表情 ${optStickerId} 发送失败: ${sErr?.message ?? sErr}`);
+              }
+            }
+
+            let autoMarkedRead = false;
+            let markedCount = 0;
+            let markReadNote = '';
+            if (body.throughSeq !== undefined && body.throughSeq !== null && sentMessages.length > 0) {
+              try {
+                const canAutoFinish = !(isSleepingConfigV2(st.wakeConfig) && preSleepWaitBlockedV2(st));
+                if (canAutoFinish) {
+                  const reqSeq = requestedReadThroughSeqV2(st, body, !!req.headers['x-agent-token']);
+                  markedCount = acknowledgeMessagesV2(st, reqSeq);
+                  if (!st.wakeConfig.infinite && !st.wakeConfig.sleepUntil) st.wakeConfig.infinite = true;
+                  ensureWakeableV2(st, { key });
+                  st.wakeConfig.confirmedAt = Date.now();
+                  st.wakeConfig.confirmedBy = 'send_message_through_seq';
+                  cancelReplyCheckV2(key);
+                  markReadCalledKeys.add(key);
+                  autoMarkedRead = true;
+                }
+              } catch (markErr) {
+                // 隔离保护：文字消息已成功发出，绝不能因 throughSeq 传错（如误传 QQ messageId）返回 500 导致模型重发复读！
+                markReadNote = String(markErr?.message ?? markErr);
+                log(`[reserved2] qq_send_message 消息已发出，但顺带 throughSeq 校验未通过（不阻断发送）: ${markReadNote}`);
+              }
+            }
+
             st.lastAiReplyAt = now;
             st.lastActionAt = now;
             st.wakeConfig.noActionCount = 0;
             saveSocialV2State();
-            log(`[reserved2] 工具统一发送 ${key}: 成功 ${sentMessages.length}/${messages.length} 条`);
-            appendActivity(`${key} [reserved2] 工具统一发送：成功 ${sentMessages.length}/${messages.length} 条`);
-            if (sentMessages.length > 0) scheduleReplyCheckV2(key);
+            log(`[reserved2] 工具统一发送 ${key}: 成功 ${sentMessages.length}/${messages.length} 条${sentStickerEntry ? ' (+1表情)' : ''}${autoMarkedRead ? ` (一步标已读 ${markedCount} 条)` : ''}`);
+            appendActivity(`${key} [reserved2] 工具统一发送：成功 ${sentMessages.length}/${messages.length} 条${sentStickerEntry ? ' +表情' : ''}`);
+            if (sentMessages.length > 0 && !autoMarkedRead) scheduleReplyCheckV2(key);
             const burstHint = messages.length >= 3 ? '你已经连发了多条，确认是必要的吗？真人很少一口气补完。' : undefined;
             const spaceWarn = findCjkSpaceWarning(messages);
             const splitWarn = findSplitBoundaryWarning(messages);
-            sendJson({ ok: true, key, sent: sentMessages.length, failed: messages.length - sentMessages.length, delays, quoted: quotedInfo, ...(burstHint ? { hint: burstHint } : {}), ...(spaceWarn ? { warn: spaceWarn } : {}), ...(splitWarn ? { splitWarn } : {}) });
+            sendJson({
+              ok: true,
+              key,
+              sent: sentMessages.length,
+              failed: messages.length - sentMessages.length,
+              delays,
+              quoted: quotedInfo,
+              ...(sentStickerEntry ? { sticker: sentStickerEntry } : {}),
+              ...(autoMarkedRead ? {
+                markedRead: true,
+                markedCount,
+                unreadCount: st.unread.length,
+                turnCompleted: true,
+                nextAction: '消息已发出且本轮已读收尾已一步完成，无需再调用 qq_mark_read，请立即直接结束回复（不要输出任何总结文字）。',
+              } : {}),
+              ...(markReadNote ? { markReadSkipped: markReadNote } : {}),
+              ...(burstHint ? { hint: burstHint } : {}),
+              ...(spaceWarn ? { warn: spaceWarn } : {}),
+              ...(splitWarn ? { splitWarn } : {}),
+            });
           } catch (error) {
             if (error?.sent?.length) {
               recordSentMessagesV2(key, error.sent);
@@ -13500,11 +13585,16 @@ async function main() {
     const imageGenLine = (v2ToolEnabled('codexGenerateImage') && resolveCodexBinary())
       ? '【AI 画图与改图】当有人让你用 Codex / GPT 画图、生图，或参考群内某张图改图/二创时，直接调用 qq_codex_generate_image(key, prompt, token, referenceMessageIds?, shape?, replyToMessageId?) 即可一步生成并发出（无需再调 qq_send_generated_image）；普通生图也可用 image-generator 子代理配合 qq_send_generated_image。\n\n'
       : '';
+    const preSleepEnabled = cfg.socialV2?.wake?.preSleepWaitEnabled === true && !key.startsWith('private:');
     const preSleepMs = Math.max(0, Number(cfg.socialV2?.wake?.preSleepWaitMs) || 300000);
-    const proactiveLine = '【积极性】不要习惯性潜水：群里有你能接的话题就主动参与，偶尔插一句别人的话题也很正常；只有确实没话可说、对方已明确结束、或长时间没人说话时才潜水。\n\n';
+    const proactiveLine = '【积极性】群里有你能接的话题就自然接一句；群友互聊、没你插嘴余地或没话可说时直接标已读潜水。\n\n';
     const replyTiming = replyTimingV2(st);
-    const replyLine = `【首回复节奏】先处理已有消息，完整的问题及时回答。需要确认对方是否继续补充时，用 qq_wait_for_messages(purpose="reply", quietMs=${replyTiming.quietMs})；从最后来信计时，合批和读提示词的耗时也算，目前还差约 ${Math.ceil(replyTiming.remainingQuietMs / 1000)} 秒静默。已安静够久可直接回，工具也会立即返回并补上思考期间的新消息。只有明确没说完、你确实要等下文时，才用普通 messages 长等待。\n\n`;
-    const preSleepLine = `【沉睡前强制等待】这是决定潜水收尾时的步骤，不是首回复的前置条件。除非对方明确说“不聊了/晚安/下了/拜拜”等结束语，否则每次设置潜水/下一次唤醒前，必须先调用 qq_wait_for_messages(timeoutMs=${preSleepMs}) 完成一次沉睡前观察；回复前 purpose="reply" 的短静默不能代替这次完整观察。若 ${Math.round(preSleepMs / 60000)} 分钟内没人说话，返回 preSleepWaitSatisfied=true，可以设置下一次唤醒并沉睡；若期间有人发新消息，先查看返回的 newMessages——判断不需要你参与就可以直接沉睡，若你选择参与回复，则下次想睡时需要重新等待观察窗口。【不要靠猜】：等待返回里的 canSleepNow/hint 就是闸门的判断结果——canSleepNow=true 立刻收尾（mark_read 或 set_wake_config）；false 时按 hint 给出的 timeoutMs 一次等满，别用更短的 timeoutMs 去凑（更短的等待不算观察，只会白等一轮）。\n\n`;
+    const replyLine = replyTiming.remainingQuietMs > 2000
+      ? `【首回复节奏】如需确认对方是否继续补充，可调 qq_wait_for_messages(purpose="reply", quietMs=${replyTiming.quietMs})（还差约 ${Math.ceil(replyTiming.remainingQuietMs / 1000)} 秒）；若句子已完整可直接回复。\n\n`
+      : '【首回复节奏】对方最后来信已静默足够，无需调用 qq_wait_for_messages 等待，请直接处理消息！\n\n';
+    const preSleepLine = preSleepEnabled
+      ? `【沉睡前强制等待】这是决定潜水收尾时的步骤，不是首回复的前置条件。除非对方明确说“不聊了/晚安/下了/拜拜”等结束语，否则每次设置潜水/下一次唤醒前，必须先调用 qq_wait_for_messages(timeoutMs=${preSleepMs}) 完成一次沉睡前观察；回复前 purpose="reply" 的短静默不能代替这次完整观察。若 ${Math.round(preSleepMs / 60000)} 分钟内没人说话，返回 preSleepWaitSatisfied=true，可以设置下一次唤醒并沉睡；若期间有人发新消息，先查看返回的 newMessages——判断不需要你参与就可以直接沉睡，若你选择参与回复，则下次想睡时需要重新等待观察窗口。\n\n`
+      : '【一步极速省流协议】① 发言时强烈推荐在 `qq_send_message` 中直接传入 `throughSeq`（取下方快照的 `readThroughSeq`）与可选 `stickerId`（取常用表情 ID），1 次调用同步完成「发文字 + 配表情 + 标已读收尾」，无需再单独调 `qq_send_sticker` 或 `qq_mark_read`！② 决定不发言潜水时，直接调 1 次 `qq_mark_read(throughSeq)` 即可结束回合，**严禁调用 `qq_wait_for_messages` 长等待蹲守**！③ 工具收尾完成后立即停止输出，**严禁在普通文本中输出任何行动总结或状态汇报**！\n\n';
     const lastMsg = [...(Array.isArray(st.recentMessages) ? st.recentMessages : [])].reverse().find((m) => m && !m.isSelf);
     const lastAiMin = st.lastAiReplyAt ? Math.max(0, Math.round((Date.now() - Number(st.lastAiReplyAt)) / 60000)) : null;
     const statusBits = [`未读 ${(st.unread || []).length} 条`];
@@ -13552,7 +13642,10 @@ async function main() {
       return `${base}【唤醒】${key}\n原因：你设置的有限潜水时间已到；在你规定的时间内没有任何一项条件被触发，只是因为时间到了所以你被唤醒。\n你可以查看消息，或继续设置新的唤醒条件。`;
     }
     if (reason === 'replyCheck') {
-      return `${base}【回复检查】${key}\n原因：你刚刚发送过消息，现在回来检查是否有人回复。\n已有回复时先看消息，需要短静默就用 qq_wait_for_messages(purpose="reply") 判断对方是否说完；如果没人回你，不用硬补一句，但也不要立刻潜水——先调用 qq_wait_for_messages(timeoutMs=${preSleepMs}) 完成沉睡前观察：没人说话可收尾；有人说话则查看 newMessages，不需要你参与也可直接收尾（qq_mark_read 或 qq_set_wake_config）。`;
+      const checkTail = preSleepEnabled
+        ? `先调用 qq_wait_for_messages(timeoutMs=${preSleepMs}) 完成沉睡前观察后再收尾。`
+        : '直接调用 qq_mark_read(throughSeq) 一步收尾结束回合（严禁输出总结文字）。';
+      return `${base}【回复检查】${key}\n原因：你刚刚发送过消息，现在回来检查是否有人回复。\n已有回复时直接处理；如果没人回你，不用硬补一句，${checkTail}`;
     }
     if (reason === 'proactiveCheck') {
       return `${base}【主动机会】${key}\n原因：群里已经安静了一段时间，这是一次你可以主动冒泡的机会。\n优先主动开个话题、追问上次没聊完的事、分享一个刚想到的想法；如果一时想不到，可以用 mcp__web-search-safe__web_search 搜一下当前热点/时事/网络热梗，再结合记忆里的群友兴趣挑一个自然角度。只要内容自然，就大胆开口；如果实在没话想说，再安静收尾（qq_mark_read 或 qq_set_wake_config）。`;
@@ -13560,20 +13653,26 @@ async function main() {
     if (reason === 'poke') {
       return `${base}【唤醒】${key}\n原因：有人拍了一拍（可能拍了你，也可能拍了别人）。\n先看未读/最近消息里的 [拍一拍] 事件：如果是拍你，可以自然回应一句，也可以用 qq_send_poke 回一个拍一拍；如果是拍别人，觉得有趣也可以接梗。除了回应，偶尔也可以主动戳一下正在聊的人/熟人，像真人手贱/提醒/逗一下，但别频繁。不想接就安静收尾（qq_mark_read 或 qq_set_wake_config）。`;
     }
-    return `${base}【唤醒】${key}\n原因：${reason}${triggeredLine}\n【行动前】先判断：群里在聊什么？热闹还是冷清？有没有人直接找你？对方说完了吗？你有没有真正想说的？\n如果群聊正热但没人叫你，可以插一句有趣的/相关的，插不上再看情况潜水；不要一上来就划走。\n【引用：只在必要时用】只有你这条消息指向的人或消息并非最新一条别人的消息，或者你连续的几句话中不同消息指代的是不同的消息或人时，才用 qq_reply 或 qq_send_message 的 replyToMessageId 指向具体那条；其他情况不要引用，别让对方猜。\n你可以调用工具查看未读消息、人设、状态，自行决定是否发言；决定潜水前必须按上面的【沉睡前强制等待】先等够观察窗口。`;
+    const finishGuide = preSleepEnabled
+      ? '决定潜水前必须按上面的【沉睡前强制等待】先等够观察窗口。'
+      : '发言请优先用 qq_send_message 带上 throughSeq 一步完成收尾；不发言直接调 qq_mark_read(throughSeq) 结束回合，结束后不要输出任何文字总结。';
+    return `${base}【唤醒】${key}\n原因：${reason}${triggeredLine}\n【行动前】先看下方【本次消息快照】：有没有人直接找你？你有没有真正想说的？\n【引用：只在必要时用】只有指向非最新消息时才传 replyToMessageId，其他情况不要引用。\n${finishGuide}`;
   }
 
   function buildWakeReminderPromptV2(key) {
     const roleState = readRoleState();
-    // 同一回合内的收尾提醒：刚看过的卡不必再来一遍。
     const roleLine = roleState.role
       ? `【当前角色】${roleState.role}（继续按角色卡说话）\n\n`
       : '';
     const identityLine = selfIdentityTextV2();
     const st = getSocialV2State(key);
     const tokenLine = `【会话令牌】${st.agentToken}（调用二代状态工具时请在参数中带上此令牌）\n\n`;
+    const preSleepEnabled = cfg.socialV2?.wake?.preSleepWaitEnabled === true && !key.startsWith('private:');
     const preSleepMs = Math.max(0, Number(cfg.socialV2?.wake?.preSleepWaitMs) || 300000);
-    return `${roleLine}${identityLine}${tokenLine}【提醒】你还没有完成回合收尾。请调用 qq_set_wake_config 设置下一次唤醒条件（例如继续潜水多久、@/名字/关键词/提问/概率/指定成员等），或者调用 qq_mark_read 表示你看过且决定不接。这是为了防止你忘记收尾后进入“永眠”。注意：设置潜水前先用 qq_wait_for_messages(timeoutMs=${preSleepMs}) 完成沉睡前观察；等待期间有人说话时查看 newMessages，判断不需要你参与即可收尾。`;
+    const waitNote = preSleepEnabled
+      ? `注意：设置潜水前先用 qq_wait_for_messages(timeoutMs=${preSleepMs}) 完成沉睡前观察。`
+      : '收尾工具调用成功后请直接停止，不要输出任何总结文字。';
+    return `${roleLine}${identityLine}${tokenLine}【提醒】你还没有完成回合收尾。请直接调用 qq_mark_read（传入已读水位 throughSeq）或 qq_set_wake_config 完成收尾。${waitNote}`;
   }
 
   async function sendWakePromptV2(key, reason) {
@@ -13584,6 +13683,11 @@ async function main() {
       return;
     }
     const st = getSocialV2State(key);
+    // 防空转闸门：非定时器、非拍一拍的普通/点名消息唤醒，若此时未读列表已被上一轮顺手读空处理，直接跳过，避免 unreadCount=0 空唤醒白烧额度！
+    if (!isTimerWakeReason(reason) && String(reason ?? '').split(':')[0] !== 'poke' && !(Array.isArray(st.unread) && st.unread.length > 0)) {
+      log(`[reserved2] 跳过空唤醒 ${key}（${reason}）：当前无未读消息 (unreadCount=0)`);
+      return;
+    }
     // 防重入：如果该会话已经有一个 DSH turn 在进行中（AI 正在思考/调用工具），
     // 或已有排队/在途 prompt，则不再投递新的候选唤醒，避免“思维链进行中又塞入一个 question 唤醒”。
     if (isConversationBusyV2(key, st)) {
@@ -13715,6 +13819,10 @@ async function main() {
   function scheduleReplyCheckV2(key) {
     if (cfg.socialV2?.enabled === false) return;
     if (socialV2.paused || currentMode !== 'reserved2') return;
+    // 省流默认（preSleepWaitEnabled=false）或私聊会话下不挂 30 秒后的空检查唤醒：有人回复自然会触发新消息唤醒，避免没人回还空跑一轮大模型！
+    if (cfg.socialV2?.wake?.preSleepWaitEnabled !== true || key.startsWith('private:')) return;
+    const rawCheckMs = Number(cfg.socialV2?.autoReplyCheckMs);
+    if (Number.isFinite(rawCheckMs) && rawCheckMs <= 0) return;
     const st = getSocialV2State(key);
     // 已有真实唤醒/有限睡眠/回复检查在排队时不再重复安排，避免 AI 被连环唤醒。
     if (st.pendingWakeTimer || st.sleepTimer || st.replyCheckTimer) return;
@@ -13880,13 +13988,12 @@ async function main() {
       return { reason: item.reason, action: 'timer' };
     }
     const stillRelevant = Array.isArray(st.unread) && st.unread.some((m) => m && Number(m.seq) >= Number(item.seq));
-    const directed = isDirectedWakeReason(item.reason);
-    if (stillRelevant || directed) {
-      log(`[reserved2] ${key} 补发繁忙期间积压的唤醒：${item.reason}@seq${item.seq}`);
+    if (stillRelevant) {
+      log(`[reserved2] ${key} 补发繁忙期间积压的未读唤醒：${item.reason}@seq${item.seq}`);
       scheduleWakeV2(key, item.reason);
       return { reason: item.reason, action: 'replayed' };
     }
-    log(`[reserved2] ${key} 繁忙期间唤醒 ${item.reason}@seq${item.seq} 已被当前回合处理，跳过补发`);
+    log(`[reserved2] ${key} 繁忙期间唤醒 ${item.reason}@seq${item.seq} 已被当前回合处理清空，跳过重复空转补发`);
     if (st.pendingWakeReasons.length) return replayPendingWakeReasonsV2(key);
     return { reason: item.reason, action: 'skipped' };
   }
@@ -13899,6 +14006,14 @@ async function main() {
     if (st.sleepTimer) {
       clearTimeout(st.sleepTimer);
       st.sleepTimer = null;
+    }
+    // 私聊每条新消息都会 100% 触发唤醒，禁止对私聊挂载有限睡眠到期空唤醒（彻底杜绝无人说话时定时唤醒私聊）
+    if (key.startsWith('private:')) {
+      if (st.wakeConfig && (!st.wakeConfig.infinite || st.wakeConfig.sleepUntil)) {
+        st.wakeConfig.infinite = true;
+        st.wakeConfig.sleepUntil = null;
+      }
+      return;
     }
     if (socialV2.paused) return;
     const wc = st.wakeConfig;
@@ -13939,7 +14054,8 @@ async function main() {
   }
 
   function scheduleProactiveCheckV2(key) {
-    if (cfg.socialV2?.proactive?.enabled === false) return;
+    if (cfg.socialV2?.proactive?.enabled !== true) return;
+    if (key.startsWith('private:')) return;
     if (socialV2.paused || currentMode !== 'reserved2') return;
     if (!isSessionAllowedInCurrentMode(key)) return;
     const st = getSocialV2State(key);
@@ -14800,6 +14916,7 @@ async function main() {
               // reserved2 防遗忘：每次唤醒回合结束时，若 AI 没有调用 qq_set_wake_config 设置下一次唤醒条件，
               // 则发送提醒；连续未设置达到上限后重置为默认唤醒配置。静默/后台提醒回合已在上方 continue，不触发。
               const hadExplicitMarkRead = markReadCalledKeys.has(key);
+              const hadExplicitWakeConfig = wakeConfigUpdatedKeys.has(key);
               if (pendingWakeKeys.has(key)) {
                 pendingWakeKeys.delete(key);
                 disarmPendingWakeLease(key);
@@ -14808,14 +14925,23 @@ async function main() {
                   wakeConfigUpdatedKeys.delete(key);
                   markReadCalledKeys.delete(key);
                   wakeConfigMissCount.delete(key);
-                } else if (wakeConfigUpdatedKeys.has(key) || markReadCalledKeys.has(key)) {
+                } else if (hadExplicitWakeConfig || hadExplicitMarkRead) {
                   ensureWakeableV2(getSocialV2State(key), { key });
                   wakeConfigUpdatedKeys.delete(key);
                   markReadCalledKeys.delete(key);
                   wakeConfigMissCount.delete(key);
+                } else if (sendToolSucceeded && cfg.socialV2?.wake?.preSleepWaitEnabled !== true) {
+                  // 省流模式自动收尾：模型本轮已成功发出消息但漏传 throughSeq / 漏调 mark_read 时，
+                  // 自动将已展示快照推进标读并完成收尾，绝不再额外补发一轮提醒 Turn 白烧额度！
+                  const stAuto = getSocialV2State(key);
+                  acknowledgeMessagesV2(stAuto, readThroughSeqV2(stAuto));
+                  ensureWakeableV2(stAuto, { key });
+                  wakeConfigMissCount.delete(key);
+                  saveSocialV2State();
+                  log(`[reserved2] ${key} 本轮已发送消息，省流模式自动确认已读收尾（免除追问提醒）`);
                 } else {
                   const currentMiss = (wakeConfigMissCount.get(key) ?? 0) + 1;
-                  const maxReminders = Number(cfg.socialV2?.wake?.maxWakeConfigReminders) || 2;
+                  const maxReminders = Number(cfg.socialV2?.wake?.maxWakeConfigReminders) || 1;
                   if (currentMiss < maxReminders) {
                     wakeConfigMissCount.set(key, currentMiss);
                     pendingWakeKeys.add(key);
@@ -14833,9 +14959,11 @@ async function main() {
                     log(`[reserved2] ${key} 未设置唤醒条件，发送提醒 (${currentMiss}/${maxReminders})`);
                   } else {
                     const st = getSocialV2State(key);
+                    acknowledgeMessagesV2(st, readThroughSeqV2(st));
                     st.wakeConfig = defaultWakeConfigV2();
+                    wakeConfigMissCount.delete(key);
                     saveSocialV2State();
-                    log(`[reserved2] ${key} 连续未设置唤醒条件，已重置为默认唤醒配置`);
+                    log(`[reserved2] ${key} 未显式收尾，已自动标读并重置为默认潜水唤醒配置`);
                   }
                 }
               }
@@ -14955,12 +15083,21 @@ async function main() {
                   }
                 } else if (currentMode === 'reserved2') {
                   const cleanedPrivate = plain.replace(/^\[abuse\|gpt\]\s*/i, '').trim();
-                  if (key.startsWith('private:') && !hadExplicitMarkRead && cleanedPrivate && !/^(?:已收尾|进入潜水)/.test(cleanedPrivate)) {
+                  const pst = key.startsWith('private:') ? getSocialV2State(key) : null;
+                  const looksLikeInternalSummary = /(?:^(?:已收尾|进入潜水|本轮唤醒)|unreadCount|throughSeq|preSleepWait|qq_wait_for_messages|qq_set_wake_config|qq_mark_read|qq_send_message|私聊会话\s*private:|保持不打扰|无需回复)/i.test(cleanedPrivate);
+                  if (
+                    key.startsWith('private:')
+                    && !hadExplicitMarkRead
+                    && !hadExplicitWakeConfig
+                    && !isTimerWakeReason(pst?.lastWakeReason)
+                    && (Array.isArray(pst?.unread) && pst.unread.length > 0)
+                    && cleanedPrivate
+                    && !looksLikeInternalSummary
+                  ) {
                     if (!shouldBlockSilentReply(key)) {
                       log(`[reserved2] 私聊未调发送工具，自动兜底转发文本回复 (${key}) ${cleanedPrivate.length} 字`);
                       appendActivity(`${key} [reserved2] 私聊兜底回复：${cleanedPrivate.slice(0, 80)}${cleanedPrivate.length > 80 ? '…' : ''}`);
                       await sendToQQ(key, cleanedPrivate, { ai: true });
-                      const pst = getSocialV2State(key);
                       pst.unread = [];
                       saveSocialV2State();
                     }

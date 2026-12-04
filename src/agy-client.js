@@ -17,8 +17,8 @@ export const AGY_EFFORT_OPTIONS = ['low', 'medium', 'high', 'xhigh'];
 
 export const DEFAULT_CONTEXT_GUARD = Object.freeze({
   enabled: true,
-  maxContextTokens: 80000,
-  maxTurnsPerConv: 25,
+  maxContextTokens: 65000,
+  maxTurnsPerConv: 15,
   idleResetMinutes: 55,
   idleMinTokens: 25000,
   carryoverMessages: 14,
@@ -69,11 +69,11 @@ export function classifyAgyModelGroup(id, name = '') {
   return '其他模型';
 }
 
-export const DEFAULT_AGY_MODEL = 'gemini-4-hydrogen-medium';
+export const DEFAULT_AGY_MODEL = 'gemini-4-hydrogen-low';
 
 export const FALLBACK_AGY_MODELS = [
-  { id: 'gemini-4-hydrogen-medium', name: 'Gemini 4 Hydrogen (Medium)', group: 'Gemini 4 Hydrogen' },
   { id: 'gemini-4-hydrogen-low', name: 'Gemini 4 Hydrogen (Low)', group: 'Gemini 4 Hydrogen' },
+  { id: 'gemini-4-hydrogen-medium', name: 'Gemini 4 Hydrogen (Medium)', group: 'Gemini 4 Hydrogen' },
   { id: 'gemini-4-hydrogen-high', name: 'Gemini 4 Hydrogen (High)', group: 'Gemini 4 Hydrogen' },
   { id: 'gemini-4-hydrogen-xhigh', name: 'Gemini 4 Hydrogen (XHigh)', group: 'Gemini 4 Hydrogen' },
   { id: 'gemini-4-neon-medium', name: 'Gemini 4 Neon (Medium)', group: 'Gemini 4 Neon' },
@@ -115,11 +115,11 @@ export function pickBestAvailableAgyModel(requestedModel, availableModels = []) 
   const chatPool = ids.filter((id) => !/orchestrator/i.test(id));
   const pool = chatPool.length > 0 ? chatPool : ids;
   const effMatch = req.toLowerCase().match(/-(low|medium|high|xhigh|max)$/);
-  const wantEff = effMatch ? effMatch[1] : 'medium';
+  const wantEff = effMatch ? effMatch[1] : 'low';
 
   const findFamily = (re) => pool.find((id) => re.test(id) && id.toLowerCase().endsWith(`-${wantEff}`))
-    || pool.find((id) => re.test(id) && id.toLowerCase().endsWith('-medium'))
     || pool.find((id) => re.test(id) && id.toLowerCase().endsWith('-low'))
+    || pool.find((id) => re.test(id) && id.toLowerCase().endsWith('-medium'))
     || pool.find((id) => re.test(id));
 
   return findFamily(/hydrogen/i)
@@ -343,7 +343,7 @@ export class AgyApiClient {
     workspaceDir = process.cwd(),
     stateFile = '',
     defaultModel = DEFAULT_AGY_MODEL,
-    defaultEffort = 'medium',
+    defaultEffort = 'low',
     turnTimeoutMs = 600000,
     contextGuard = undefined,
     log = () => {},
@@ -362,7 +362,7 @@ export class AgyApiClient {
     this.workspaceDir = path.resolve(String(workspaceDir || process.cwd()));
     this.stateFile = stateFile ? path.resolve(String(stateFile)) : '';
     this.defaultModel = String(defaultModel || DEFAULT_AGY_MODEL).trim();
-    this.defaultEffort = normalizeEffortValue(defaultEffort, 'medium');
+    this.defaultEffort = normalizeEffortValue(defaultEffort, 'low');
     this.turnTimeoutMs = Number.isFinite(Number(turnTimeoutMs)) && Number(turnTimeoutMs) > 0
       ? Number(turnTimeoutMs)
       : 600000;
