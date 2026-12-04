@@ -112,6 +112,8 @@ export function installLocalPlugin({ destRoot = '' } = {}) {
     ['src', 'bili-client.js'],
     ['src', 'bili-qr.js'],
     ['src', 'shared-memory.js'],
+    ['src', 'bm25-search.js'],
+    ['src', 'qq-card-parser.js'],
     ['src', 'codex-imagegen.js'],
     ['src', 'mcp-onebot-safe.js'],
     ['src', 'mcp-console-app.js'],

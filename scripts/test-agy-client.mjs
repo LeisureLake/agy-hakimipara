@@ -8,6 +8,7 @@ import {
   AgyApiClient,
   AGY_BACKEND_MODES,
   AGY_EFFORT_OPTIONS,
+  classifyUpstreamError,
   DEFAULT_AGY_MODEL,
   FALLBACK_AGY_MODELS,
   pickBestAvailableAgyModel,
@@ -1307,6 +1308,135 @@ process.stdin.on('end', () => {
     const r3 = client.checkAndRotateIfNeeded('qqb-g-1');
     assert.equal(r3.rotated, true, 'Medium/large context (>=25k) after 55m+ idle must rotate to prevent full-price cache miss');
     assert.ok(r3.reason.includes('防缓存过期'));
+  });
+
+  await test('warm stream-json process pool, cumulative usage diffing, global concurrency semaphore & 429 circuit breaker', async () => {
+    // 1. Upstream error classifier
+    assert.deepEqual(classifyUpstreamError('HTTP 429: RESOURCE_EXHAUSTED quota exceeded'), { isRateLimit: true, isFatalAuth: false });
+    assert.deepEqual(classifyUpstreamError('403 PERMISSION_DENIED: terms of service'), { isRateLimit: false, isFatalAuth: true });
+    assert.deepEqual(classifyUpstreamError('B站接口返回 -403 评论受限'), { isRateLimit: false, isFatalAuth: false });
+
+    // 2. Warm stream-json process reuse across multiple turns + cumulative usage delta calculation
+    const { PassThrough } = await import('node:stream');
+    const { EventEmitter } = await import('node:events');
+    let warmSpawnCount = 0;
+    const stdinLinesReceived = [];
+
+    const mockWarmSpawn = (_bin, args) => {
+      warmSpawnCount += 1;
+      assert.ok(args.includes('--input-format') && args.includes('stream-json'), 'Warm pool must use --input-format stream-json');
+      const stdin = new PassThrough();
+      const stdout = new PassThrough();
+      const stderr = new PassThrough();
+      const proc = new EventEmitter();
+      proc.stdin = stdin;
+      proc.stdout = stdout;
+      proc.stderr = stderr;
+      proc.exitCode = null;
+      proc.signalCode = null;
+      proc.killed = false;
+      proc.kill = () => {
+        proc.killed = true;
+        proc.exitCode = 0;
+        proc.emit('close', 0);
+      };
+
+      let turnIdx = 0;
+      let buf = '';
+      stdin.on('data', (chunk) => {
+        buf += chunk.toString('utf8');
+        let nl;
+        while ((nl = buf.indexOf('\n')) !== -1) {
+          const line = buf.slice(0, nl).trim();
+          buf = buf.slice(nl + 1);
+          if (!line) continue;
+          const parsed = JSON.parse(line);
+          stdinLinesReceived.push(parsed);
+          turnIdx += 1;
+          setTimeout(() => {
+            if (turnIdx === 1) {
+              stdout.write(JSON.stringify({ event: 'init', conversation_id: 'warm-conv-1', init: { model: 'gemini-4-hydrogen-low' } }) + '\n');
+            }
+            // Cumulative usage in result (turn 1: 1000 in, 50 out; turn 2 cumulative: 1300 in, 90 out => delta should be 300 in, 40 out!)
+            stdout.write(JSON.stringify({
+              event: 'result',
+              result: {
+                conversation_id: 'warm-conv-1',
+                status: 'SUCCESS',
+                response: `warm-reply-${turnIdx}`,
+                duration_seconds: turnIdx * 1.5,
+                num_turns: turnIdx,
+                usage: {
+                  input_tokens: turnIdx === 1 ? 1000 : 1300,
+                  output_tokens: turnIdx === 1 ? 50 : 90,
+                  thinking_tokens: 0,
+                  cache_read_tokens: turnIdx === 1 ? 800 : 1000,
+                  total_tokens: turnIdx === 1 ? 1050 : 1390,
+                },
+              },
+            }) + '\n');
+          }, 15);
+        }
+      });
+      return proc;
+    };
+
+    const warmClient = new AgyApiClient({
+      backendMode: 'agy-cli',
+      binaryPath: process.execPath,
+      workspaceDir: tmpDir,
+      warmPoolEnabled: true,
+      maxConcurrentTurns: 1,
+      rateLimitCooldownMs: 2000,
+      spawnImpl: mockWarmSpawn,
+    });
+
+    const sid = 'warm-sess-1';
+    await warmClient.sessions.create({ sessionId: sid });
+    warmClient.events.follow(sid);
+
+    const runWarmTurn = async (text) => {
+      const col = createTurnCollector();
+      const ac = new AbortController();
+      const usages = [];
+      const waitP = (async () => {
+        for await (const env of warmClient.events.mux({}, ac.signal)) {
+          if (env.payload?.sessionId === sid && env.payload?.type === 'session/event') {
+            if (env.payload.event.type === 'assistant/message' && env.payload.event.data?.usage) {
+              usages.push(env.payload.event.data.usage);
+            }
+            const end = col.push(env.payload.event);
+            if (end) {
+              ac.abort();
+              return { end, usages };
+            }
+          }
+        }
+      })();
+      await warmClient.sessions.prompt({ sessionId: sid, content: [{ type: 'text', text }] });
+      return waitP;
+    };
+
+    const t1 = await runWarmTurn('第一句');
+    const t2 = await runWarmTurn('第二句');
+    assert.equal(warmSpawnCount, 1, 'Second turn must reuse the same warm stream-json process without respawning');
+    assert.equal(stdinLinesReceived.length, 2);
+    assert.equal(stdinLinesReceived[0].event, 'user');
+    assert.equal(t1.end.text.trim(), 'warm-reply-1');
+    assert.equal(t2.end.text.trim(), 'warm-reply-2');
+    // Turn 2 delta: total input diff = 1300 - 1000 = 300; cacheRead diff = 1000 - 800 = 200 => uncached inputTokens = 100, outputTokens = 40!
+    assert.equal(t2.usages[0]?.cacheReadTokens, 200);
+    assert.equal(t2.usages[0]?.outputTokens, 40);
+
+    // 3. Test 429 Circuit Breaker tripping and blocking subsequent calls during cooldown
+    warmClient._tripCircuitIfMatched('Error 429: RESOURCE_EXHAUSTED rate limit');
+    assert.equal(warmClient.getCircuitStatus().open, true);
+    const tBlocked = await runWarmTurn('熔断期间请求');
+    assert.equal(tBlocked.end.reason.kind, 'error');
+    assert.ok(tBlocked.end.reason.error.message.includes('熔断保护冷却中'));
+    assert.equal(stdinLinesReceived.length, 2, 'Circuit breaker must short-circuit before hitting subprocess');
+
+    warmClient.closeAllWarmProcesses();
   });
 
   console.log(`\nAll ${passed} agy-client tests passed!`);

@@ -8,6 +8,7 @@
 // - 只格式化，不访问网络；调用方负责“id 必须来自当前会话已见消息”的校验
 
 import { truncateText } from './md-to-plain.js';
+import { parseQqJsonCard, parseQqXmlCard } from './qq-card-parser.js';
 
 export function sanitizeForwardId(value) {
   const s = String(value ?? '').trim();
@@ -27,8 +28,17 @@ export function extractForwardIds(segments) {
   if (!Array.isArray(segments)) return [];
   const out = [];
   for (const seg of segments) {
-    if (!seg || typeof seg !== 'object' || seg.type !== 'forward') continue;
-    const id = forwardIdFromData(seg.data);
+    if (!seg || typeof seg !== 'object') continue;
+    let id = '';
+    if (seg.type === 'forward') {
+      id = forwardIdFromData(seg.data);
+    } else if (seg.type === 'json') {
+      const parsed = parseQqJsonCard(seg.data);
+      if (parsed.isMultiMsg && parsed.forwardId) id = sanitizeForwardId(parsed.forwardId);
+    } else if (seg.type === 'xml') {
+      const parsed = parseQqXmlCard(seg.data);
+      if (parsed.isMultiMsg && parsed.forwardId) id = sanitizeForwardId(parsed.forwardId);
+    }
     if (id && !out.includes(id)) out.push(id);
   }
   return out;
@@ -48,7 +58,8 @@ function segmentText(seg) {
     case 'file': return `[文件${d.name ?? ''}]`;
     case 'reply': return '[引用]';
     case 'forward': return '[转发]';
-    case 'json': return '[卡片消息]';
+    case 'json': return parseQqJsonCard(d).text;
+    case 'xml': return parseQqXmlCard(d).text;
     default: return `[${seg.type ?? '未知'}]`;
   }
 }

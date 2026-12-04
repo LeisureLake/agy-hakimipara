@@ -16,6 +16,7 @@ import crypto from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
 import { SENSITIVE_RE } from './sensitive.js';
+import { rankByBm25, selectHybridMemories } from './bm25-search.js';
 
 export const SHARED_MEMORY_VISIBILITY = Object.freeze(['owner', 'public']);
 export const SHARED_MEMORY_CATEGORIES = Object.freeze(['preference', 'event', 'note', 'group_fun']);
@@ -163,23 +164,48 @@ export function createSharedMemoryStore({ filePath, getConfig = () => DEFAULT_SH
    */
   function query({ canReadOwner = false, visibility = 'all', category = 'all', keyword = '', limit = 50 } = {}) {
     const all = loadAll();
-    const kw = String(keyword || '').trim().toLowerCase();
+    const rawKw = String(keyword || '').trim();
+    const kw = rawKw.toLowerCase();
     const maxOut = Math.min(200, Math.max(1, Number(limit) || 50));
 
-    const filtered = all.filter((item) => {
+    const scopeFiltered = all.filter((item) => {
       if (!canReadOwner && item.visibility !== 'public') return false;
       if (visibility === 'owner' || visibility === 'public') {
         if (item.visibility !== visibility) return false;
       }
       if (category && category !== 'all' && item.category !== category) return false;
-      if (kw && !(`${item.content} ${item.source} ${item.category}`).toLowerCase().includes(kw)) return false;
       return true;
     });
 
-    filtered.sort((a, b) => (Number(b.pinned) - Number(a.pinned)) || (b.updatedAt - a.updatedAt));
+    if (!kw) {
+      scopeFiltered.sort((a, b) => (Number(b.pinned) - Number(a.pinned)) || (b.updatedAt - a.updatedAt));
+      return {
+        totalVisible: scopeFiltered.length,
+        items: scopeFiltered.slice(0, maxOut),
+      };
+    }
+
+    // 混合检索：精确子串匹配排最前，同时通过 BM25 二元分词召回多词/近义相关记忆
+    const exactHits = [];
+    const exactIds = new Set();
+    for (const item of scopeFiltered) {
+      if ((`${item.content} ${item.source} ${item.category}`).toLowerCase().includes(kw)) {
+        exactHits.push(item);
+        exactIds.add(item.id);
+      }
+    }
+    exactHits.sort((a, b) => (Number(b.pinned) - Number(a.pinned)) || (b.updatedAt - a.updatedAt));
+
+    const bm25Candidates = scopeFiltered.filter((item) => !exactIds.has(item.id));
+    const bm25Hits = rankByBm25(bm25Candidates, rawKw, {
+      getText: (it) => `${it.content} ${it.category} ${it.source}`,
+      minScore: 0.12,
+    }).map((r) => r.item);
+
+    const combined = [...exactHits, ...bm25Hits];
     return {
-      totalVisible: filtered.length,
-      items: filtered.slice(0, maxOut),
+      totalVisible: combined.length,
+      items: combined.slice(0, maxOut),
     };
   }
 
@@ -345,17 +371,25 @@ export function createSharedMemoryStore({ filePath, getConfig = () => DEFAULT_SH
    * 生成唤醒注入提示词片段（严格按目标会话身份过滤可见性）
    * @param {{ isOwnerSession: boolean, isGroupSession: boolean }} ctx
    */
-  function buildPromptInjection({ isOwnerSession = false, isGroupSession = false } = {}) {
+  function buildPromptInjection({ isOwnerSession = false, isGroupSession = false, contextQuery = '' } = {}) {
     const cfg = normalizeSharedMemoryConfig(getConfig());
     if (!cfg.enabled || cfg.promptInjectMax <= 0) return '';
     if (isOwnerSession && !cfg.injectOwnerPrivate) return '';
     if (isGroupSession && !cfg.injectGroupPublic) return '';
     if (!isOwnerSession && !isGroupSession) return '';
 
-    const { items } = query({
-      canReadOwner: isOwnerSession,
-      visibility: isOwnerSession ? 'all' : 'public',
+    const visiblePool = loadAll().filter((item) => {
+      if (!isOwnerSession && item.visibility !== 'public') return false;
+      return true;
+    });
+    if (!visiblePool.length) return '';
+
+    const items = selectHybridMemories(visiblePool, {
+      queryText: contextQuery,
       limit: cfg.promptInjectMax,
+      getText: (it) => it.content,
+      isPinned: (it) => Boolean(it.pinned),
+      getTime: (it) => Number(it.updatedAt) || 0,
     });
     if (!items.length) return '';
 

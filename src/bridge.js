@@ -17,6 +17,8 @@ import { CODE_ROOT, ensureRuntimeInitialized } from './runtime-paths.js';
 import { resolveCodexBinary, generateImageWithCodex } from './codex-imagegen.js';
 import { BiliAuthError, createBiliClient, normalizeBiliConfig } from './bili-client.js';
 import { createSharedMemoryStore, normalizeSharedMemoryConfig } from './shared-memory.js';
+import { selectHybridMemories } from './bm25-search.js';
+import { parseQqJsonCard, parseQqXmlCard } from './qq-card-parser.js';
 import { checkPluginUpdate, getInstalledPluginDir, getLocalVersionInfo, performOnlineUpdate } from './self-updater.js';
 import { callClientLsRpc, discoverClientLanguageServer } from './client-ls-runner.js';
 import { mdToPlain, splitForQQ, truncateText, truncateTextTail } from './md-to-plain.js';
@@ -1366,7 +1368,8 @@ async function segmentsToText(segments, options = {}) {
         out.push(replyText || '[引用消息]');
         break;
       }
-      case 'json': out.push('[卡片消息]'); break;
+      case 'json': out.push(parseQqJsonCard(d).text); break;
+      case 'xml': out.push(parseQqXmlCard(d).text); break;
       // markdown：OneBot 网关 1.14.9 的线上段落是 `{type:'markdown',data:{content}}`。
       // 上游 1.14.17+（commit 1934e4e7「include text alongside received markdown」）
       // 起还会带上 `data.text`。两个形状都读，这样将来升级 OneBot 网关 运行时不会退化成
@@ -6996,7 +6999,9 @@ async function main() {
               recentCount: st.recentMessages.length,
               lastWakeReason: st.lastWakeReason,
               lastAiReplyAt: st.lastAiReplyAt,
-              noActionCount: st.wakeConfig.noActionCount || 0
+              noActionCount: st.wakeConfig.noActionCount || 0,
+              mutedUntil: st.mutedUntil > Date.now() ? st.mutedUntil : 0,
+              postMuteWaitExplicitAt: Boolean(st.postMuteWaitExplicitAt),
             });
           }
           sendJson({ ok: true, conversations: list });
@@ -10188,7 +10193,11 @@ async function main() {
         })
         .catch((error) => {
           lastSendFailed.set(key, true);
-          log(`QQ 发送失败 (${key}):`, error?.message ?? error);
+          const errMsg = String(error?.message ?? error);
+          log(`QQ 发送失败 (${key}):`, errMsg);
+          if (kind === 'group' && /禁言|shut\s*up|muted|retcode[=:\s]*120\b|result[=:\s]*120\b/i.test(errMsg)) {
+            markGroupMuted(key, 600, '发送触发禁言错误码');
+          }
         })
         .then(() => sleep(cfg.sendDelayMs));
     }
@@ -10966,6 +10975,8 @@ async function main() {
               cancelProactiveCheckV2(key);
               log(`[reserved2] 检测到机器人已不在 ${key} 内，已暂停该群主动冒泡定时器（重新入群收到消息后自动恢复）`);
             }
+          } else if (kind === 'group' && /禁言|shut\s*up|muted|retcode[=:\s]*120\b|result[=:\s]*120\b/i.test(errMsg)) {
+            markGroupMuted(key, 600, '发送触发禁言错误码');
           }
           failed.push(error);
         });
@@ -11528,7 +11539,9 @@ async function main() {
         modelSeenSeqs: new Set(),
         activeTopics: [],
         pendingThoughts: [],
-        memberImpressions: {}
+        memberImpressions: {},
+        mutedUntil: 0,
+        postMuteWaitExplicitAt: false,
       };
       rememberAgentToken(key, st.agentToken);
       socialV2.conversations.set(key, st);
@@ -11599,6 +11612,8 @@ async function main() {
             modelSeenSeqs: new Set(),
             activeTopics: Array.isArray(val.activeTopics) ? val.activeTopics : [],
             pendingThoughts: Array.isArray(val.pendingThoughts) ? val.pendingThoughts : [],
+            mutedUntil: Number(val.mutedUntil) > Date.now() ? Number(val.mutedUntil) : 0,
+            postMuteWaitExplicitAt: Boolean(val.postMuteWaitExplicitAt),
             memberImpressions: (() => {
               const rawImp = (val.memberImpressions && typeof val.memberImpressions === 'object') ? val.memberImpressions : {};
               const clean = {};
@@ -11686,6 +11701,8 @@ async function main() {
           lastReadThroughSeq: st.lastReadThroughSeq || 0,
           activeTopics: Array.isArray(st.activeTopics) ? st.activeTopics.slice(-50) : [],
           pendingThoughts: Array.isArray(st.pendingThoughts) ? st.pendingThoughts.slice(-50) : [],
+          mutedUntil: st.mutedUntil > Date.now() ? st.mutedUntil : 0,
+          postMuteWaitExplicitAt: Boolean(st.postMuteWaitExplicitAt),
           memberImpressions: st.memberImpressions && typeof st.memberImpressions === 'object' ? st.memberImpressions : {},
           seenForwardIds: Array.from(seenForwardIds.get(key) || []).slice(-1000)
         };
@@ -11889,13 +11906,32 @@ async function main() {
     return defaultMs;
   }
 
-  function formatMemoryV2(st) {
+  function extractContextQueryV2(st) {
     if (!st) return '';
+    const unreadTexts = (Array.isArray(st.unread) ? st.unread : [])
+      .slice(-8)
+      .map((m) => `${m?.sender || ''} ${m?.plain || m?.text || ''}`);
+    const recentTexts = (Array.isArray(st.recentMessages) ? st.recentMessages : [])
+      .slice(-4)
+      .map((m) => `${m?.sender || ''} ${m?.plain || m?.text || ''}`);
+    return [...unreadTexts, ...recentTexts].join(' ').slice(0, 600);
+  }
+
+  function formatMemoryV2(st, contextQuery = '') {
+    if (!st) return '';
+    const queryStr = String(contextQuery || extractContextQueryV2(st) || '').trim();
     const lines = [];
     const topics = Array.isArray(st.activeTopics) ? st.activeTopics.filter((t) => t && t.text) : [];
     if (topics.length) {
+      const pickedTopics = selectHybridMemories(topics, {
+        queryText: queryStr,
+        limit: 8,
+        getText: (t) => `${t.text} ${t.pendingQuestion || ''}`,
+        isPinned: () => false,
+        getTime: (t) => Number(t.lastMentionAt) || 0,
+      });
       lines.push('【进行中的话题】');
-      for (const t of topics.slice(-10)) {
+      for (const t of pickedTopics) {
         const ago = t.lastMentionAt ? Math.round((Date.now() - t.lastMentionAt) / 60000) : 0;
         const stale = t.lastMentionAt && Date.now() - Number(t.lastMentionAt) > 2 * 60 * 60 * 1000 ? '（已搁置）' : '';
         lines.push(`- ${sanitizeUntrustedText(t.text)}${stale}（${ago > 0 ? ago + '分钟前' : '刚刚'}）${t.pendingQuestion ? `；待追问：${sanitizeUntrustedText(t.pendingQuestion)}` : ''}`);
@@ -11903,19 +11939,47 @@ async function main() {
     }
     const thoughts = Array.isArray(st.pendingThoughts) ? st.pendingThoughts.filter((t) => t && t.text && (!t.expiresAt || Date.now() < t.expiresAt)) : [];
     if (thoughts.length) {
+      const pickedThoughts = selectHybridMemories(thoughts, {
+        queryText: queryStr,
+        limit: 8,
+        getText: (t) => `${t.text} ${t.motivation || ''}`,
+        isPinned: () => false,
+        getTime: (t) => Number(t.createdAt || 0),
+      });
       lines.push('【你想说但还没说的】');
-      for (const t of thoughts.slice(-10)) {
+      for (const t of pickedThoughts) {
         lines.push(`- ${sanitizeUntrustedText(t.text)}${t.motivation ? `（${sanitizeUntrustedText(t.motivation)}）` : ''}`);
       }
     }
     const impressions = st.memberImpressions && typeof st.memberImpressions === 'object' ? st.memberImpressions : {};
     const names = Object.keys(impressions);
     if (names.length) {
-      lines.push('【对群友的印象】');
-      for (const name of names.slice(-10)) {
+      const activeSenders = new Set(
+        [...(Array.isArray(st.unread) ? st.unread : []), ...(Array.isArray(st.recentMessages) ? st.recentMessages.slice(-6) : [])]
+          .map((m) => String(m?.sender || '').trim())
+          .filter(Boolean),
+      );
+      const impItems = names.map((name) => {
         const im = impressions[name] || {};
         const traits = Array.isArray(im.traits) ? im.traits : [];
-        lines.push(`- ${sanitizeUntrustedText(name)}：${traits.length ? sanitizeUntrustedText(traits.join('、')) : '暂无记录'}（互动 ${Number(im.interactionCount) || 0} 次）`);
+        return {
+          name,
+          im,
+          traits,
+          activeNow: activeSenders.has(name),
+          updatedAt: Number(im.updatedAt || im.interactionCount || 0),
+        };
+      });
+      const pickedImps = selectHybridMemories(impItems, {
+        queryText: queryStr,
+        limit: 10,
+        getText: (it) => `${it.name} ${it.traits.join(' ')}`,
+        isPinned: (it) => it.activeNow,
+        getTime: (it) => it.updatedAt,
+      });
+      lines.push('【对群友的印象】');
+      for (const it of pickedImps) {
+        lines.push(`- ${sanitizeUntrustedText(it.name)}：${it.traits.length ? sanitizeUntrustedText(it.traits.join('、')) : '暂无记录'}（互动 ${Number(it.im.interactionCount) || 0} 次）`);
       }
     }
     return lines.join('\n');
@@ -12263,9 +12327,14 @@ async function main() {
       }
     } else if (!opts.silent) {
       const isOwnerNow = isOwnerQqSessionKey(key);
+      const recentPlainQuery = (social.recentMessages.get(key) || [])
+        .slice(-5)
+        .map((m) => m?.plain || m?.text || '')
+        .join(' ');
       const sharedMemBlock = sharedMemory.buildPromptInjection({
         isOwnerSession: isOwnerNow,
         isGroupSession: key.startsWith('group:'),
+        contextQuery: `${promptText.slice(0, 300)} ${recentPlainQuery}`.trim(),
       });
       const closedAgentTokLine = (currentMode === 'closed-agent' && isOwnerNow)
         ? `【会话身份与令牌】key="${key}"，token="${getSocialV2State(key).agentToken}"（如需调用 qq_shared_memory_add / qq_shared_memory_list 跨端记录约定，请传入此 key 与 token）\n\n`
@@ -13275,13 +13344,113 @@ async function main() {
     return text;
   }
 
+  /**
+   * 检测是否为管理员/群成员发送的 `@全体成员` 群公告（且未显式单独 @ 猫猫本人）：
+   * 命中时禁止触发一代/二代的关键词、提问或随机插话唤醒，避免猫猫乱接群通知被禁言。
+   */
+  function hasAtAllWithoutExplicitSelf(segments, selfId) {
+    if (!Array.isArray(segments) || !segments.length) return false;
+    const sid = String(selfId || selfUserId || '').trim();
+    let hasAll = false;
+    let hasExplicitSelf = false;
+    for (const seg of segments) {
+      if (!seg || seg.type !== 'at') continue;
+      const qq = String(seg.data?.qq ?? '').trim().toLowerCase();
+      if (qq === 'all') hasAll = true;
+      else if (sid && qq === sid) hasExplicitSelf = true;
+    }
+    return hasAll && !hasExplicitSelf;
+  }
+
+  const groupMutedFallback = new Map(); // groupKey -> mutedUntil timestamp (用于非 v2 模式兜底)
+
+  function isGroupMutedNow(key) {
+    if (!String(key || '').startsWith('group:')) return false;
+    const now = Date.now();
+    const stV2 = socialV2.conversations.get(key);
+    if (stV2 && stV2.mutedUntil > 0) {
+      if (stV2.mutedUntil > now) return true;
+      stV2.mutedUntil = 0;
+      saveSocialV2State();
+    }
+    const fb = groupMutedFallback.get(key) || 0;
+    if (fb > now) return true;
+    if (fb > 0) groupMutedFallback.delete(key);
+    return false;
+  }
+
+  function markGroupMuted(key, durationSec, reason = 'group_ban') {
+    const cKey = canonicalV2Key(key);
+    if (!cKey || !cKey.startsWith('group:')) return;
+    const durMs = Math.max(0, Number(durationSec) || 0) * 1000;
+    const stV2 = getSocialV2State(cKey);
+    if (durMs <= 0) {
+      // 解除禁言：清除禁言倒计时，但保留 postMuteWaitExplicitAt，直到有人主动显式 @ 猫猫再恢复正常插话
+      stV2.mutedUntil = 0;
+      groupMutedFallback.delete(cKey);
+      saveSocialV2State();
+      log(`[mute-guard] 🔓 ${cKey} 已解除禁言（进入礼貌静默退避态，等待群内显式 @ 激活）`);
+      appendActivity(`${cKey} 已解除禁言（等待显式 @ 激活）`);
+      return;
+    }
+    const until = Date.now() + durMs;
+    stV2.mutedUntil = until;
+    stV2.postMuteWaitExplicitAt = true;
+    groupMutedFallback.set(cKey, until);
+    clearSocialV2Timers(cKey);
+    cancelSocialTimers(cKey);
+    drainPromptQueue(cKey, '群聊处于禁言期，已自动取消排队唤醒');
+    saveSocialV2State();
+    const mins = Math.max(1, Math.round(durMs / 60000));
+    log(`[mute-guard] 🔇 ${cKey} 触发禁言自动退避（约 ${mins} 分钟，原因=${reason}），已挂起该群一切唤醒防空耗额度`);
+    appendActivity(`${cKey} 禁言自动退避 ${mins} 分钟（暂停唤醒）`);
+  }
+
+  function handleGroupBanNotice(event) {
+    if (!event || event.notice_type !== 'group_ban') return;
+    const gid = event.group_id ?? event.groupId;
+    if (gid == null) return;
+    const key = convKey('group', String(gid));
+    if (!allowed('group', gid, cfg)) return;
+    const targetUid = String(event.user_id ?? '');
+    const selfId = String(event.self_id ?? selfUserId ?? '');
+    // user_id === '0' 为全员禁言；user_id === selfId 为机器人自身被禁言/解禁
+    if (targetUid !== '0' && (!selfId || targetUid !== selfId)) return;
+    const sub = String(event.sub_type || '').toLowerCase();
+    const duration = Number(event.duration) || 0;
+    if (sub === 'lift_ban' || duration <= 0) {
+      markGroupMuted(key, 0, 'OneBot lift_ban');
+    } else {
+      // 全员禁言时 OneBot 部分实现传 duration=-1 或极大值，默认先挂起 12 小时或按实际秒数
+      const effectiveSec = duration > 0 ? duration : 12 * 3600;
+      markGroupMuted(key, effectiveSec, targetUid === '0' ? '全员禁言' : '机器人被禁言');
+    }
+  }
+
   function evaluateWakeTriggerV2(key, st, event, kind, textContent, plainContent, quoteTargetIsSelf) {
     if (kind === 'private') return 'private';
+    if (isGroupMutedNow(key)) return null;
+    const effectiveSelfId = String(event?.self_id ?? selfUserId ?? '');
+    // 拦截 @全体成员 群公告（除非同时显式单独 @ 了猫猫）
+    if (hasAtAllWithoutExplicitSelf(event?.message, effectiveSelfId)) {
+      return null;
+    }
+    const explicitAtSelf = Array.isArray(event?.message)
+      && event.message.some((seg) => seg?.type === 'at' && String(seg.data?.qq) === effectiveSelfId);
+    // 解禁后礼貌静默期：仅响应显式 @ 猫猫本人（不响应纯引用、随机概率或泛关键词），被显式 @ 一次后恢复正常
+    if (st.postMuteWaitExplicitAt) {
+      if (explicitAtSelf) {
+        st.postMuteWaitExplicitAt = false;
+        saveSocialV2State();
+        log(`[mute-guard] ✨ ${key} 收到显式 @ 提及，解除解禁静默退避态`);
+        return 'atMention';
+      }
+      return null;
+    }
     const tr = st.wakeConfig?.triggers ?? {};
     if (tr.anyMessage) return 'anyMessage';
     if (tr.atMention) {
-      const atSelf = Array.isArray(event?.message) && event.message.some((seg) => seg?.type === 'at' && String(seg.data?.qq) === String(event?.self_id ?? ''));
-      if (atSelf || quoteTargetIsSelf) return 'atMention';
+      if (explicitAtSelf || quoteTargetIsSelf) return 'atMention';
     }
     if (tr.nameMention && selfNickname) {
       // 用 plainContent（当前消息自己的文字）：textContent 含 `[引用 某人：原文]`，
@@ -13566,11 +13735,13 @@ async function main() {
     const identityLine = selfIdentityTextV2();
     const st = getSocialV2State(key);
     const tokenLine = `【会话令牌】${st.agentToken}（调用二代状态工具时请在参数中带上此令牌）\n\n`;
-    const memoryText = formatMemoryV2(st);
+    const contextQuery = extractContextQueryV2(st);
+    const memoryText = formatMemoryV2(st, contextQuery);
     const memoryLine = memoryText ? `${memoryText}\n\n` : '';
     const sharedMemLine = sharedMemory.buildPromptInjection({
       isOwnerSession: isOwnerQqSessionKey(key),
       isGroupSession: key.startsWith('group:'),
+      contextQuery,
     });
     // 注意：黑话表不在这里注入，deliverPromptNow 的 withSlangContext 会统一注入，
     // 避免唤醒 prompt 出现两份黑话表。
@@ -13679,6 +13850,10 @@ async function main() {
     if (currentMode !== 'reserved2' || socialV2.paused) return;
     if (!isSessionAllowedInCurrentMode(key)) {
       log(`[reserved2] 跳过唤醒 ${key}（${reason}）：会话已不在当前模式允许范围内`);
+      return;
+    }
+    if (isGroupMutedNow(key)) {
+      log(`[reserved2] 跳过唤醒 ${key}（${reason}）：该群当前处于禁言退避期`);
       return;
     }
     const st = getSocialV2State(key);
@@ -14141,6 +14316,16 @@ async function main() {
   // QQ 消息 → DSH prompt
   async function handleIncoming(kind, id, event, cfg) {
     const key = convKey(kind, id);
+    const isOwnerPre = cfg.ownerQQ != null && String(cfg.ownerQQ).trim() !== '' && String(event?.user_id ?? '') === String(cfg.ownerQQ).trim();
+    // 拦截非好友的群临时会话 / 陌生人私聊试探（管理员 ownerQQ 与显式列入 allow.private 的好友除外）
+    if (kind === 'private' && !isOwnerPre) {
+      const subType = String(event?.sub_type ?? '').trim().toLowerCase();
+      const explicitAllowPriv = (cfg.allow?.private ?? cfg.allow?.privates ?? []).map(String);
+      if (['group', 'group_self', 'stranger', 'other'].includes(subType) && !explicitAllowPriv.includes(String(id))) {
+        log(`[guard] 忽略非好友临时会话私聊 ${key} (sub_type=${subType})`);
+        return;
+      }
+    }
     if (!modeAllowed(key, kind, id, cfg, currentMode)) {
       log(`忽略未授权会话 ${key}（当前模式 ${currentMode}，来自 ${event.user_id}）`);
       return;
@@ -14150,8 +14335,11 @@ async function main() {
       return;
     }
     const resolveAtName = async (qq) => {
-      // 只有群聊才需要把 @QQ号 解析成群名片/昵称；私聊没有群成员概念
+      // 只有群聊才需要把 @QQ号 解析成群名片/昵称；若 @ 的就是机器人自己且昵称已知，直接返回零延迟免 RPC
       if (kind !== 'group') return null;
+      if (selfDisplayName && String(qq) === String(event.self_id ?? selfUserId ?? '')) {
+        return selfDisplayName;
+      }
       return resolveGroupMemberName(event.group_id, qq);
     };
     const quotedForwardIds = [];
@@ -14328,12 +14516,20 @@ async function main() {
       appendSocialV2Message(key, sender, textContent, plainContent, quoteTargetIsSelf, isOwner, event.message_id ?? event.msg_id ?? null, mediaList, event.user_id ?? null, allForwardIds);
       // 二代同样收集群聊黑话学习素材（AI 自主提交之外，桥接仍自动提取高频陌生词）
       if (kind === 'group') feedSlangWindow(key, sender, plainContent);
+      if (isGroupMutedNow(key)) {
+        appendActivity(`${key} [reserved2] 群禁言退避中，消息仅记录不唤醒：${textContent.slice(0, 60)}`);
+        return;
+      }
       if (socialV2.paused) {
         appendActivity(`${key} [reserved2] AI 已暂停，消息仅入库不唤醒：${textContent.slice(0, 80)}`);
         return;
       }
       const st = getSocialV2State(key);
       if (!st.bootstrapSent) {
+        if (kind === 'group' && hasAtAllWithoutExplicitSelf(event?.message, event?.self_id ?? selfUserId)) {
+          appendActivity(`${key} [reserved2] 忽略 @全体成员 群公告首次唤醒`);
+          return;
+        }
         st.bootstrapSent = true;
         saveSocialV2State();
         scheduleWakeV2(key, 'bootstrap');
@@ -14366,6 +14562,15 @@ async function main() {
       + mediaHintFor(key, messageRef, mediaList);
 
     appendActivity(`${key} ${isOwner ? '管理员' : '群友'} ${event.sender?.nickname || event.user_id}：${textContent.slice(0, 80)}`);
+
+    if (kind === 'group' && isGroupMutedNow(key)) {
+      log(`[mute-guard] ${key} 处于禁言退避期，跳过非二代模式投递`);
+      return;
+    }
+    if (kind === 'group' && hasAtAllWithoutExplicitSelf(event?.message, event?.self_id ?? selfUserId)) {
+      log(`[guard] ${key} 忽略 @全体成员 群公告`);
+      return;
+    }
 
     // 仿真群友模式：reserved 走状态机（观望/活跃/试探/退场）
     if (isSocialEnabled()) {
@@ -15269,6 +15474,9 @@ async function main() {
   bot.onNotice('notify', async (event) => {
     try { await handlePokeNotice(event); } catch (error) { log('处理拍一拍事件出错:', error?.message ?? error); }
   });
+  bot.onNotice('group_ban', (event) => {
+    try { handleGroupBanNotice(event); } catch (error) { log('处理群禁言事件出错:', error?.message ?? error); }
+  });
   for (const noticeType of ['group_recall', 'friend_recall']) {
     bot.onNotice(noticeType, async (event) => {
       try { handleRecallNotice({ ...event, notice_type: noticeType }); }
@@ -15353,11 +15561,13 @@ async function main() {
 
 process.on('SIGINT', () => {
   log('退出中…');
+  try { globalThis.__agyApiInstance?.closeAllWarmProcesses?.(); } catch {}
   saveState();
   releaseLock();
   process.exit(0);
 });
 process.on('SIGTERM', () => {
+  try { globalThis.__agyApiInstance?.closeAllWarmProcesses?.(); } catch {}
   saveState();
   releaseLock();
   process.exit(0);

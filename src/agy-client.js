@@ -51,6 +51,22 @@ const EFFORT_LABELS = {
 const SENSITIVE_ARG_KEY_RE = /(?:^|[_-])(token|secret|password|passwd|apikey|api_key|authorization|cookie|credential)$/i;
 const MODEL_HAS_EFFORT_SUFFIX_RE = /-(low|medium|high|xhigh|max)$/i;
 
+const RATE_LIMIT_ERR_RE = /(?<![-\w])429\b|rate[\s_-]?limit|resource_exhausted|too many requests|quota\s+exceeded|insufficient_quota/i;
+const FATAL_AUTH_TOS_ERR_RE = /(?<![-\w])403\b|permission_denied|terms of service|account\s+(?:suspended|disabled)|authentication\s+(?:required|failed)|not\s+(?:authenticated|logged\s+into\s+antigravity)/i;
+
+export function classifyUpstreamError(errorText) {
+  const s = String(errorText || '').trim();
+  if (!s) return { isRateLimit: false, isFatalAuth: false };
+  // 排除工具内部自身业务报错（如 B站 -403 评论风控），仅识别上游模型/CLI 鉴权与配额限流
+  if (/(?:b站|bili|bilibili|onebot|群聊|禁言|会话令牌|白名单|评论受限|-403)/i.test(s) && !/antigravity|resource_exhausted|rate[\s_-]?limit/i.test(s)) {
+    return { isRateLimit: false, isFatalAuth: false };
+  }
+  return {
+    isRateLimit: RATE_LIMIT_ERR_RE.test(s),
+    isFatalAuth: FATAL_AUTH_TOS_ERR_RE.test(s),
+  };
+}
+
 export function classifyAgyModelGroup(id, name = '') {
   const s = String(id || '').toLowerCase();
   const n = String(name || '').toLowerCase();
@@ -346,6 +362,12 @@ export class AgyApiClient {
     defaultEffort = 'low',
     turnTimeoutMs = 600000,
     contextGuard = undefined,
+    maxConcurrentTurns = 2,
+    warmPoolEnabled = undefined,
+    maxWarmProcesses = 4,
+    warmIdleTtlMs = 15 * 60 * 1000,
+    rateLimitCooldownMs = 45 * 1000,
+    fatalAuthCooldownMs = 180 * 1000,
     log = () => {},
     resolveKey = () => '',
     spawnImpl = nodeSpawn,
@@ -375,6 +397,19 @@ export class AgyApiClient {
     this._homeDir = homeDir;
     this._hasCustomSpawn = spawnImpl !== nodeSpawn;
     this._hasCustomExecFile = execFileImpl !== nodeExecFile;
+    this.warmPoolEnabled = warmPoolEnabled !== undefined ? Boolean(warmPoolEnabled) : !this._hasCustomSpawn;
+    this.maxWarmProcesses = Math.max(1, Math.min(12, Math.round(Number(maxWarmProcesses) || 4)));
+    this.warmIdleTtlMs = Math.max(10_000, Number(warmIdleTtlMs) || 15 * 60_000);
+    this.maxConcurrentTurns = Math.max(1, Math.min(8, Math.round(Number(maxConcurrentTurns) || 2)));
+    this.rateLimitCooldownMs = Math.max(1000, Number(rateLimitCooldownMs) || 45_000);
+    this.fatalAuthCooldownMs = Math.max(5000, Number(fatalAuthCooldownMs) || 180_000);
+
+    this._warmPool = new Map(); // sessionId -> WarmProcEntry
+    this._globalRunningSlots = 0;
+    this._globalSlotWaiters = [];
+    this._circuitUntil = 0;
+    this._circuitReason = '';
+    this._circuitKind = '';
     this._clientLsStatus = { connected: false, address: '', lsVersion: '', checkedAt: 0 };
     this._maxLiveHistory = Math.max(50, Number(maxLiveHistory) || 500);
     this._modelsCacheTtlMs = Math.max(1000, Number(modelsCacheTtlMs) || 300000);
@@ -619,6 +654,7 @@ export class AgyApiClient {
     s.lastRotationReason = String(reason || 'manual_compact');
     s.updatedAt = Date.now();
     this._saveState();
+    this._closeWarmProcess(sessionId);
 
     if (oldConvId && !this._hasCustomSpawn) {
       void archiveClientConversationQuietly(oldConvId, {
@@ -683,6 +719,10 @@ export class AgyApiClient {
     if (active && !active.finished) {
       active.aborted = true;
       stopped = true;
+      if (typeof active.cancelSlotWait === 'function') {
+        active.cancelSlotWait();
+      }
+      this._closeWarmProcess(sessionId, { forceKill: true });
       this._killProcess(active.child);
       if (typeof active.cancelClientLs === 'function') {
         void active.cancelClientLs().catch(() => {});
@@ -697,6 +737,8 @@ export class AgyApiClient {
           // ignore
         }
       }
+    } else {
+      this._closeWarmProcess(sessionId);
     }
     session.updatedAt = Date.now();
     return { removed, stopped };
@@ -845,6 +887,11 @@ export class AgyApiClient {
       this.defaultEffort = normalizeEffortValue(effort, this.defaultEffort);
     }
     const now = Date.now();
+    this.resetCircuitBreaker();
+    for (const sid of [...this._warmPool.keys()]) {
+      const entry = this._warmPool.get(sid);
+      if (entry && !entry.busy) this._closeWarmProcess(sid);
+    }
     for (const session of this._sessions.values()) {
       session.model = this.defaultModel;
       session.effort = this.defaultEffort;
@@ -957,8 +1004,238 @@ export class AgyApiClient {
       defaultEffort: this.defaultEffort,
       modelsSource: this._modelsSource,
       activeTurns,
+      warmPoolSize: this._warmPool.size,
+      maxConcurrentTurns: this.maxConcurrentTurns,
+      circuitBreaker: this.getCircuitStatus(),
       sessions,
     };
+  }
+
+  // ── 跨会话全局并发信号量 + 429/403 上游熔断器 + stream-json 常驻热进程池 ─────────
+
+  getCircuitStatus(nowMs = Date.now()) {
+    const remainingMs = Math.max(0, this._circuitUntil - nowMs);
+    if (remainingMs <= 0) {
+      return { open: false, remainingMs: 0, kind: '', reason: '' };
+    }
+    return {
+      open: true,
+      remainingMs,
+      kind: this._circuitKind || 'rate_limit',
+      reason: this._circuitReason || '上游限流保护冷却中',
+    };
+  }
+
+  resetCircuitBreaker() {
+    this._circuitUntil = 0;
+    this._circuitReason = '';
+    this._circuitKind = '';
+  }
+
+  _tripCircuitIfMatched(errText) {
+    const cls = classifyUpstreamError(errText);
+    if (!cls.isRateLimit && !cls.isFatalAuth) return false;
+    const dur = cls.isFatalAuth ? this.fatalAuthCooldownMs : this.rateLimitCooldownMs;
+    this._circuitUntil = Math.max(this._circuitUntil, Date.now() + dur);
+    this._circuitKind = cls.isFatalAuth ? 'fatal_auth' : 'rate_limit';
+    this._circuitReason = String(errText || '').slice(0, 180);
+    this.log(
+      `[circuit-breaker] 🛡️ 触发 Antigravity 上游熔断保护 (${this._circuitKind}, 冷却 ${Math.round(dur / 1000)}s): ${this._circuitReason}`,
+    );
+    return true;
+  }
+
+  _acquireGlobalSlot(onCancelHook) {
+    if (this._globalRunningSlots < this.maxConcurrentTurns) {
+      this._globalRunningSlots += 1;
+      return Promise.resolve(true);
+    }
+    return new Promise((resolve) => {
+      const waiter = {
+        settled: false,
+        grant: () => {
+          if (waiter.settled) return;
+          waiter.settled = true;
+          resolve(true);
+        },
+        cancel: () => {
+          if (waiter.settled) return;
+          waiter.settled = true;
+          const idx = this._globalSlotWaiters.indexOf(waiter);
+          if (idx >= 0) this._globalSlotWaiters.splice(idx, 1);
+          resolve(false);
+        },
+      };
+      this._globalSlotWaiters.push(waiter);
+      if (typeof onCancelHook === 'function') onCancelHook(waiter.cancel);
+    });
+  }
+
+  _releaseGlobalSlot() {
+    while (this._globalSlotWaiters.length > 0) {
+      const next = this._globalSlotWaiters.shift();
+      if (next && !next.settled) {
+        next.grant();
+        return;
+      }
+    }
+    this._globalRunningSlots = Math.max(0, this._globalRunningSlots - 1);
+  }
+
+  _closeWarmProcess(sessionId, { forceKill = false } = {}) {
+    const sid = String(sessionId || '');
+    const entry = this._warmPool.get(sid);
+    if (!entry) return;
+    this._warmPool.delete(sid);
+    entry.closed = true;
+    if (entry.idleTimer) {
+      clearTimeout(entry.idleTimer);
+      entry.idleTimer = null;
+    }
+    const child = entry.child;
+    if (!child) return;
+    try { child.stdin?.end(); } catch {}
+    if (forceKill) {
+      this._killProcess(child);
+      return;
+    }
+    const grace = setTimeout(() => {
+      if (child.exitCode === null && child.signalCode === null) {
+        this._killProcess(child);
+      }
+    }, 1500);
+    grace.unref?.();
+  }
+
+  closeAllWarmProcesses() {
+    for (const sid of [...this._warmPool.keys()]) {
+      this._closeWarmProcess(sid, { forceKill: true });
+    }
+  }
+
+  _touchWarmIdleTimer(sessionId, entry) {
+    if (entry.idleTimer) clearTimeout(entry.idleTimer);
+    entry.idleTimer = setTimeout(() => {
+      if (!entry.busy) {
+        this.log(`[warm-pool] 💤 会话 ${this._resolveSessionKey(sessionId) || sessionId} 常驻 CLI 空闲满 ${Math.round(this.warmIdleTtlMs / 60000)}m，自动回收进程释放内存`);
+        this._closeWarmProcess(sessionId);
+      }
+    }, this.warmIdleTtlMs);
+    entry.idleTimer.unref?.();
+  }
+
+  _getOrSpawnWarmProcess(sessionId, { turnModel, turnEffort, usedConversationId }) {
+    const boundKey = this._resolveSessionKey(sessionId);
+    const configSig = `${turnModel}|${turnEffort || ''}|${boundKey || ''}`;
+    const existing = this._warmPool.get(sessionId);
+    if (
+      existing
+      && !existing.closed
+      && !existing.busy
+      && existing.child
+      && existing.child.exitCode === null
+      && existing.child.signalCode === null
+      && existing.configSig === configSig
+      && (!usedConversationId || !existing.conversationId || existing.conversationId === usedConversationId)
+    ) {
+      // Refresh LRU order
+      this._warmPool.delete(sessionId);
+      this._warmPool.set(sessionId, existing);
+      return existing;
+    }
+    if (existing) {
+      this._closeWarmProcess(sessionId);
+    }
+
+    // Evict oldest idle warm process if pool is full
+    while (this._warmPool.size >= this.maxWarmProcesses) {
+      const oldestFree = [...this._warmPool.entries()].find(([, v]) => !v.busy);
+      if (!oldestFree) break;
+      this._closeWarmProcess(oldestFree[0]);
+    }
+
+    const cliArgs = [
+      '--input-format', 'stream-json',
+      '--output-format', 'stream-json',
+      '--model', turnModel,
+    ];
+    if (!MODEL_HAS_EFFORT_SUFFIX_RE.test(turnModel) && turnEffort && AGY_EFFORT_OPTIONS.includes(turnEffort)) {
+      cliArgs.push('--effort', turnEffort);
+    }
+    if (usedConversationId) {
+      cliArgs.push('--conversation', usedConversationId);
+    }
+    cliArgs.push('--dangerously-skip-permissions', '--disable-slash-commands');
+
+    const child = this._spawn(this.binaryPath, cliArgs, {
+      cwd: this.workspaceDir,
+      stdio: ['pipe', 'pipe', 'pipe'],
+      windowsHide: true,
+      env: {
+        ...process.env,
+        ...(boundKey ? { QQ_BRIDGE_SELF_KEY: boundKey } : {}),
+      },
+    });
+
+    const entry = {
+      sessionId,
+      child,
+      configSig,
+      conversationId: usedConversationId || '',
+      busy: false,
+      closed: false,
+      idleTimer: null,
+      stdoutBuf: '',
+      stderrRing: [],
+      lineListener: null,
+      closeListener: null,
+      prevCumUsage: { input: 0, output: 0, thinking: 0, cacheRead: 0, total: 0 },
+      prevCumDuration: 0,
+    };
+
+    child.stdout?.setEncoding('utf8');
+    child.stdout?.on('data', (chunk) => {
+      entry.stdoutBuf += chunk;
+      let idx;
+      while ((idx = entry.stdoutBuf.indexOf('\n')) !== -1) {
+        const line = entry.stdoutBuf.slice(0, idx);
+        entry.stdoutBuf = entry.stdoutBuf.slice(idx + 1);
+        if (typeof entry.lineListener === 'function') {
+          entry.lineListener(line);
+        }
+      }
+    });
+
+    child.stderr?.setEncoding('utf8');
+    child.stderr?.on('data', (chunk) => {
+      const s = String(chunk || '').trim();
+      if (s) {
+        entry.stderrRing.push(s.slice(0, 1024));
+        if (entry.stderrRing.length > 20) entry.stderrRing.shift();
+      }
+    });
+
+    child.stdin?.on('error', () => {});
+    child.on('error', (err) => {
+      entry.closed = true;
+      this._warmPool.delete(sessionId);
+      if (typeof entry.closeListener === 'function') entry.closeListener(-1, err);
+    });
+    child.on('close', (code) => {
+      entry.closed = true;
+      if (entry.idleTimer) {
+        clearTimeout(entry.idleTimer);
+        entry.idleTimer = null;
+      }
+      if (this._warmPool.get(sessionId) === entry) {
+        this._warmPool.delete(sessionId);
+      }
+      if (typeof entry.closeListener === 'function') entry.closeListener(typeof code === 'number' ? code : -1, null);
+    });
+
+    this._warmPool.set(sessionId, entry);
+    this._touchWarmIdleTimer(sessionId, entry);
+    return entry;
   }
 
   _emitLive(fields) {
@@ -1362,6 +1639,50 @@ export class AgyApiClient {
   }
 
   async _runTurn(session, job, isRetryWithoutConversation = false) {
+    // 1. 熔断器前置快速拦截（防止遇到 429 / 403 时多群并发重试撞击风控墙）
+    const cb = this.getCircuitStatus();
+    if (cb.open) {
+      const waitSec = Math.max(1, Math.ceil(cb.remainingMs / 1000));
+      const turnNum = (session.turnSeq = (session.turnSeq || 0) + 1);
+      const msg = `Antigravity 熔断保护冷却中（剩余 ${waitSec}s）：${cb.reason}`;
+      this._emitSessionEvent(session.sessionId, 'turn/start', { turn: turnNum });
+      this._emitLive({
+        type: 'turn_error',
+        sessionId: session.sessionId,
+        turnId: `t-cb-${turnNum}`,
+        model: session.model || this.defaultModel,
+        effort: session.effort ?? this.defaultEffort,
+        status: 'CIRCUIT_OPEN',
+        durationSeconds: 0,
+        error: msg,
+      });
+      this._emitSessionEvent(session.sessionId, 'turn/end', {
+        turn: turnNum,
+        reason: { kind: 'error', message: msg, error: { message: msg } },
+      });
+      return;
+    }
+
+    // 2. 跨群全局并发信号量控制（仅首次进入时申请槽位，递归重试沿用当前已持有的槽位防死锁）
+    if (!isRetryWithoutConversation) {
+      let cancelWaitFn = null;
+      const waitTurnStub = { aborted: false, finished: false, cancelSlotWait: ( () => { if (cancelWaitFn) cancelWaitFn(); } ) };
+      session.activeTurn = waitTurnStub;
+      const granted = await this._acquireGlobalSlot((cancelFn) => { cancelWaitFn = cancelFn; });
+      if (!granted || waitTurnStub.aborted) {
+        waitTurnStub.finished = true;
+        return;
+      }
+      try {
+        return await this._runTurnWithSlot(session, job, false);
+      } finally {
+        this._releaseGlobalSlot();
+      }
+    }
+    return this._runTurnWithSlot(session, job, true);
+  }
+
+  async _runTurnWithSlot(session, job, isRetryWithoutConversation = false) {
     if (!isRetryWithoutConversation) {
       const autoRot = this.checkAndRotateIfNeeded(session.sessionId);
       if (autoRot.rotated) {
@@ -1372,6 +1693,7 @@ export class AgyApiClient {
     if (session.lastBackend && session.lastBackend !== chosenBackend && session.conversationId) {
       this.log(`[agy-client] 会话 ${session.sessionId} 推理引擎从 ${session.lastBackend} 切换至 ${chosenBackend}，已重置会话绑定`);
       session.conversationId = null;
+      this._closeWarmProcess(session.sessionId);
       this._saveState();
     }
     session.lastBackend = chosenBackend;
@@ -1655,97 +1977,212 @@ export class AgyApiClient {
       }
     };
 
-    const exitCode = await new Promise((resolve) => {
-      let child;
-      try {
-        const boundKey = this._resolveSessionKey(sessionId);
-        child = this._spawn(this.binaryPath, cliArgs, {
-          cwd: this.workspaceDir,
-          stdio: ['pipe', 'pipe', 'pipe'],
-          windowsHide: true,
-          env: {
-            ...process.env,
-            ...(boundKey ? { QQ_BRIDGE_SELF_KEY: boundKey } : {}),
-          },
+    let turnDurationOverride = null;
+    const exitCode = this.warmPoolEnabled
+      ? await (async () => {
+        let entry;
+        try {
+          entry = this._getOrSpawnWarmProcess(sessionId, { turnModel, turnEffort, usedConversationId });
+        } catch (err) {
+          spawnError = err;
+          return -1;
+        }
+        entry.busy = true;
+        entry.stderrRing.length = 0;
+        turnState.child = entry.child;
+        if (entry.idleTimer) {
+          clearTimeout(entry.idleTimer);
+          entry.idleTimer = null;
+        }
+
+        return new Promise((resolve) => {
+          const idleTimeoutMs = (this.turnTimeoutMs >= 300_000 ? this.turnTimeoutMs + 45_000 : this.turnTimeoutMs) + 15_000;
+          const maxWallMs = Math.max(idleTimeoutMs, 45 * 60_000);
+          let settled = false;
+          let idleTimer = null;
+
+          const finishWarmTurn = (code, killBroken = false) => {
+            if (settled) return;
+            settled = true;
+            if (idleTimer) clearTimeout(idleTimer);
+            clearTimeout(absWallTimer);
+            entry.lineListener = null;
+            entry.closeListener = null;
+            entry.busy = false;
+            if (killBroken || entry.closed) {
+              stderrText = entry.stderrRing.join('\n');
+              this._closeWarmProcess(sessionId, { forceKill: true });
+            } else {
+              if (session.conversationId) entry.conversationId = session.conversationId;
+              this._touchWarmIdleTimer(sessionId, entry);
+            }
+            resolve(code);
+          };
+
+          const resetIdleTimer = () => {
+            if (idleTimer) clearTimeout(idleTimer);
+            idleTimer = setTimeout(() => {
+              timedOut = true;
+              finishWarmTurn(-1, true);
+            }, idleTimeoutMs);
+            idleTimer.unref?.();
+          };
+          resetIdleTimer();
+          const absWallTimer = setTimeout(() => {
+            timedOut = true;
+            finishWarmTurn(-1, true);
+          }, maxWallMs);
+          absWallTimer.unref?.();
+
+          entry.lineListener = (line) => {
+            resetIdleTimer();
+            handleNdjsonLine(line);
+            if (finalResult) {
+              // 对常驻 stream-json 进程的累计 usage / duration_seconds 计算精确单轮差分（参考官方 headless.md 规范）
+              if (finalResult.usage && typeof finalResult.usage === 'object') {
+                const u = finalResult.usage;
+                const curIn = Number(u.input_tokens ?? u.inputTokens ?? 0) || 0;
+                const curOut = Number(u.output_tokens ?? u.outputTokens ?? 0) || 0;
+                const curTh = Number(u.thinking_tokens ?? u.thinkingTokens ?? 0) || 0;
+                const curCr = Number(u.cache_read_tokens ?? u.cacheReadTokens ?? 0) || 0;
+                const curTot = Number(u.total_tokens ?? u.totalTokens ?? 0) || 0;
+                finalResult = {
+                  ...finalResult,
+                  usage: {
+                    input_tokens: Math.max(0, curIn - entry.prevCumUsage.input),
+                    output_tokens: Math.max(0, curOut - entry.prevCumUsage.output),
+                    thinking_tokens: Math.max(0, curTh - entry.prevCumUsage.thinking),
+                    cache_read_tokens: Math.max(0, curCr - entry.prevCumUsage.cacheRead),
+                    total_tokens: Math.max(0, curTot - entry.prevCumUsage.total),
+                  },
+                };
+                entry.prevCumUsage = { input: curIn, output: curOut, thinking: curTh, cacheRead: curCr, total: curTot };
+              }
+              if (Number.isFinite(Number(finalResult.duration_seconds))) {
+                const curDur = Number(finalResult.duration_seconds);
+                turnDurationOverride = Math.max(0, Number((curDur - entry.prevCumDuration).toFixed(3)));
+                entry.prevCumDuration = curDur;
+              }
+              const stCode = String(finalResult.status || 'SUCCESS').toUpperCase();
+              const failedTurn = stCode !== 'SUCCESS';
+              if (failedTurn) stderrText = entry.stderrRing.join('\n');
+              finishWarmTurn(failedTurn ? 1 : 0, failedTurn);
+            }
+          };
+
+          entry.closeListener = (code, err) => {
+            if (err) spawnError = err;
+            stderrText = entry.stderrRing.join('\n');
+            if (entry.stdoutBuf.trim()) {
+              const tail = entry.stdoutBuf;
+              entry.stdoutBuf = '';
+              handleNdjsonLine(tail);
+            }
+            finishWarmTurn(finalResult && String(finalResult.status || '').toUpperCase() === 'SUCCESS' ? 0 : (code || -1), true);
+          };
+
+          try {
+            const payloadLine = JSON.stringify({ event: 'user', message: { content: promptForCli } }) + '\n';
+            entry.child.stdin.write(payloadLine, 'utf8');
+          } catch (writeErr) {
+            spawnError = writeErr;
+            finishWarmTurn(-1, true);
+          }
         });
-      } catch (error) {
-        spawnError = error;
-        resolve(-1);
-        return;
-      }
+      })()
+      : await new Promise((resolve) => {
+        let child;
+        try {
+          const boundKey = this._resolveSessionKey(sessionId);
+          child = this._spawn(this.binaryPath, cliArgs, {
+            cwd: this.workspaceDir,
+            stdio: ['pipe', 'pipe', 'pipe'],
+            windowsHide: true,
+            env: {
+              ...process.env,
+              ...(boundKey ? { QQ_BRIDGE_SELF_KEY: boundKey } : {}),
+            },
+          });
+        } catch (error) {
+          spawnError = error;
+          resolve(-1);
+          return;
+        }
 
-      turnState.child = child;
-      let stdoutBuf = '';
+        turnState.child = child;
+        let stdoutBuf = '';
 
-      const idleTimeoutMs = (this.turnTimeoutMs >= 300_000 ? this.turnTimeoutMs + 45_000 : this.turnTimeoutMs) + 15_000;
-      const maxWallMs = Math.max(idleTimeoutMs, 45 * 60_000);
-      let idleTimer = null;
-      const resetIdleTimer = () => {
-        if (idleTimer) clearTimeout(idleTimer);
-        idleTimer = setTimeout(() => {
+        const idleTimeoutMs = (this.turnTimeoutMs >= 300_000 ? this.turnTimeoutMs + 45_000 : this.turnTimeoutMs) + 15_000;
+        const maxWallMs = Math.max(idleTimeoutMs, 45 * 60_000);
+        let idleTimer = null;
+        const resetIdleTimer = () => {
+          if (idleTimer) clearTimeout(idleTimer);
+          idleTimer = setTimeout(() => {
+            timedOut = true;
+            this._killProcess(child);
+          }, idleTimeoutMs);
+          idleTimer.unref?.();
+        };
+        resetIdleTimer();
+        const absWallTimer = setTimeout(() => {
           timedOut = true;
           this._killProcess(child);
-        }, idleTimeoutMs);
-        idleTimer.unref?.();
-      };
-      resetIdleTimer();
-      const absWallTimer = setTimeout(() => {
-        timedOut = true;
-        this._killProcess(child);
-      }, maxWallMs);
-      absWallTimer.unref?.();
+        }, maxWallMs);
+        absWallTimer.unref?.();
 
-      child.stdout?.setEncoding('utf8');
-      child.stdout?.on('data', (chunk) => {
-        resetIdleTimer();
-        stdoutBuf += chunk;
-        let idx;
-        while ((idx = stdoutBuf.indexOf('\n')) !== -1) {
-          const line = stdoutBuf.slice(0, idx);
-          stdoutBuf = stdoutBuf.slice(idx + 1);
-          handleNdjsonLine(line);
+        child.stdout?.setEncoding('utf8');
+        child.stdout?.on('data', (chunk) => {
+          resetIdleTimer();
+          stdoutBuf += chunk;
+          let idx;
+          while ((idx = stdoutBuf.indexOf('\n')) !== -1) {
+            const line = stdoutBuf.slice(0, idx);
+            stdoutBuf = stdoutBuf.slice(idx + 1);
+            handleNdjsonLine(line);
+          }
+        });
+
+        child.stderr?.setEncoding('utf8');
+        child.stderr?.on('data', (chunk) => {
+          if (stderrText.length < 8192) stderrText += chunk;
+        });
+
+        child.stdin?.on('error', () => {
+          // ignore EPIPE if child exits before consuming stdin
+        });
+        try {
+          child.stdin?.end();
+        } catch {
+          // ignore
         }
+
+        let settled = false;
+        const finish = (code) => {
+          if (settled) return;
+          settled = true;
+          if (idleTimer) clearTimeout(idleTimer);
+          clearTimeout(absWallTimer);
+          if (stdoutBuf.trim()) {
+            handleNdjsonLine(stdoutBuf);
+            stdoutBuf = '';
+          }
+          resolve(code);
+        };
+
+        child.on('error', (error) => {
+          spawnError = error;
+          finish(-1);
+        });
+        child.on('close', (code) => {
+          finish(typeof code === 'number' ? code : -1);
+        });
       });
 
-      child.stderr?.setEncoding('utf8');
-      child.stderr?.on('data', (chunk) => {
-        if (stderrText.length < 8192) stderrText += chunk;
-      });
-
-      child.stdin?.on('error', () => {
-        // ignore EPIPE if child exits before consuming stdin
-      });
-      try {
-        child.stdin?.end();
-      } catch {
-        // ignore
-      }
-
-      let settled = false;
-      const finish = (code) => {
-        if (settled) return;
-        settled = true;
-        if (idleTimer) clearTimeout(idleTimer);
-        clearTimeout(absWallTimer);
-        if (stdoutBuf.trim()) {
-          handleNdjsonLine(stdoutBuf);
-          stdoutBuf = '';
-        }
-        resolve(code);
-      };
-
-      child.on('error', (error) => {
-        spawnError = error;
-        finish(-1);
-      });
-      child.on('close', (code) => {
-        finish(typeof code === 'number' ? code : -1);
-      });
-    });
-
-    const durationSeconds = Number.isFinite(Number(finalResult?.duration_seconds))
-      ? Number(finalResult.duration_seconds)
-      : Number(((Date.now() - startedAt) / 1000).toFixed(3));
+    const durationSeconds = turnDurationOverride !== null
+      ? turnDurationOverride
+      : (Number.isFinite(Number(finalResult?.duration_seconds))
+        ? Number(finalResult.duration_seconds)
+        : Number(((Date.now() - startedAt) / 1000).toFixed(3)));
 
     const resultStatus = String(finalResult?.status || '').toUpperCase();
     const resultErrorText = String(finalResult?.error?.message || finalResult?.error || stderrText.trim() || '');
@@ -1768,8 +2205,9 @@ export class AgyApiClient {
           this.defaultModel = nextModel;
           session.model = nextModel;
           session.conversationId = null;
+          this._closeWarmProcess(sessionId);
           this._saveState();
-          return this._runTurn(session, job, true);
+          return this._runTurnWithSlot(session, job, true);
         }
       } catch {}
     }
@@ -1785,8 +2223,9 @@ export class AgyApiClient {
     ) {
       this.log(`[agy-client] 会话 ${sessionId} 的 conversationId (${usedConversationId}) 已失效，自动新建对话重试`);
       session.conversationId = null;
+      this._closeWarmProcess(sessionId);
       this._saveState();
-      return this._runTurn(session, job, true);
+      return this._runTurnWithSlot(session, job, true);
     }
 
     turnState.finished = true;
@@ -1862,6 +2301,7 @@ export class AgyApiClient {
         : timedOut
           ? `agy 回合超时 (${Math.ceil(this.turnTimeoutMs / 1000)}s)`
           : (resultErrorText || `agy 进程异常退出 (exit=${exitCode}, status=${resultStatus || 'ERROR'})`);
+      this._tripCircuitIfMatched(errMsg);
       this._emitLive({
         type: 'turn_error',
         sessionId,
@@ -2116,6 +2556,7 @@ export class AgyApiClient {
       turnState.finished = true;
       const durationSeconds = Number(((Date.now() - startedAt) / 1000).toFixed(3));
       const errMsg = error?.message || String(error);
+      this._tripCircuitIfMatched(errMsg);
       this._emitLive({
         type: 'turn_error',
         sessionId,
