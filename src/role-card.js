@@ -107,3 +107,117 @@ export function roleCharStats(text) {
 // 一代仿真遗留指令：未加模式标记时，这些行在二代下会被兜底过滤。
 // 正确做法是给所在小节加上 〔一代〕 标记。
 export const GEN1_ROLE_LINE_RE = /\[SILENT\]|空格分隔|按空格|用空格|空格分句|空格代表|自动转发|回复会自动|输出\s*\[SILENT\]/i;
+const GEN1_ROLE_LINE_MATCH_RE = /\[SILENT\]|空格分隔|按空格|用空格|空格分句|空格代表|自动转发|回复会自动|输出\s*\[SILENT\]/gi;
+
+/**
+ * 逐行分析人格卡在二代仿真（v2）下哪些行会被跳过、兜底过滤或超上限截断。
+ * 与 bridge.js 的 currentRoleHintV2() 保持完全同源规则，供控制台实时标红展示。
+ * @param {string} text
+ * @param {{ maxChars?: number }} [opts]
+ */
+export function inspectRoleV2Filter(text, { maxChars = Infinity } = {}) {
+  const normalized = String(text ?? '').replace(/\r\n?/g, '\n');
+  const rawLines = normalized.split('\n');
+  const limit = Number.isFinite(Number(maxChars)) && Number(maxChars) > 0 ? Number(maxChars) : Infinity;
+
+  let currentMode = 'all';
+  let currentHeading = '(开头部分)';
+  let inExampleSection = false;
+  let keptChars = 0;
+
+  const lines = [];
+  const filteredLines = [];
+  let gen1DirectiveCount = 0;
+  let v1SectionLineCount = 0;
+  let overLimitLineCount = 0;
+
+  for (let i = 0; i < rawLines.length; i += 1) {
+    const line = rawLines[i];
+    const lineNumber = i + 1;
+    const heading = /^(#{1,6})\s+(.*)$/.exec(line);
+    if (heading) {
+      currentMode = detectMode(heading[2]);
+      currentHeading = stripModeTags(heading[2]) || '(未命名小节)';
+      if (currentMode === 'v1') {
+        inExampleSection = false;
+      } else if (/^##\s*.*回复示例/.test(`${heading[1]} ${currentHeading}`)) {
+        inExampleSection = true;
+      } else if (inExampleSection && /^#{1,2}\s/.test(line)) {
+        inExampleSection = false;
+      }
+    }
+
+    if (currentMode === 'v1') {
+      const entry = {
+        lineNumber,
+        line,
+        status: 'v1_section',
+        reason: 'v1_section',
+        matches: [],
+        sectionHeading: currentHeading,
+      };
+      lines.push(entry);
+      if (line.trim()) {
+        v1SectionLineCount += 1;
+        filteredLines.push(entry);
+      }
+      continue;
+    }
+
+    // 与 selectRoleText('v2') + roleHintForMode('v2') 同步：先累计会进入二代文本的字符预算
+    const effectiveLine = heading ? `${heading[1]} ${currentHeading}` : line;
+    const nextChars = keptChars + effectiveLine.length + (keptChars > 0 ? 1 : 0);
+    if (keptChars >= limit) {
+      const entry = {
+        lineNumber,
+        line,
+        status: 'over_limit',
+        reason: 'over_limit',
+        matches: [],
+        sectionHeading: currentHeading,
+      };
+      lines.push(entry);
+      if (line.trim()) {
+        overLimitLineCount += 1;
+        filteredLines.push(entry);
+      }
+      continue;
+    }
+
+    const matches = !inExampleSection ? [...line.matchAll(GEN1_ROLE_LINE_MATCH_RE)].map((m) => m[0]) : [];
+    if (matches.length > 0) {
+      const entry = {
+        lineNumber,
+        line,
+        status: 'gen1_directive',
+        reason: 'gen1_directive',
+        matches,
+        sectionHeading: currentHeading,
+      };
+      lines.push(entry);
+      gen1DirectiveCount += 1;
+      filteredLines.push(entry);
+      keptChars = nextChars;
+      continue;
+    }
+
+    keptChars = nextChars;
+    lines.push({
+      lineNumber,
+      line,
+      status: 'keep',
+      reason: null,
+      matches: [],
+      sectionHeading: currentHeading,
+    });
+  }
+
+  return {
+    lines,
+    filteredLines,
+    gen1DirectiveCount,
+    v1SectionLineCount,
+    overLimitLineCount,
+    totalFilteredCount: filteredLines.length,
+  };
+}

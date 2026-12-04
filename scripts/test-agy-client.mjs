@@ -1451,6 +1451,69 @@ process.stdin.on('end', () => {
     warmClient.closeAllWarmProcesses();
   });
 
+  await test('guard-hook JSON-string args & custom plugin onebot suffix + ensureOnebotMcpReady auto-refresh', async () => {
+    const { decide } = await import('../cat-workspace/.agents/plugins/qq-cat-runtime/guard-hook.mjs');
+    const { ensureOnebotMcpReady } = await import('../src/client-ls-runner.js');
+
+    // JSON string args + 自定义目录插件名后缀 *_onebot 放行
+    assert.equal(
+      decide({
+        toolCall: {
+          name: 'call_mcp_tool',
+          arguments: JSON.stringify({ ServerName: 'antigravity-qq-cat_onebot', ToolName: 'qq_send_message', Arguments: {} }),
+        },
+      }).decision,
+      'allow',
+    );
+    // 非白名单服务与 console / desktop_* 依然严格拒绝
+    assert.equal(
+      decide({
+        toolCall: {
+          name: 'call_mcp_tool',
+          arguments: JSON.stringify({ ServerName: 'agy-hakimipara_console', ToolName: 'open_qq_cat_console' }),
+        },
+      }).decision,
+      'deny',
+    );
+    assert.equal(
+      decide({
+        toolCall: {
+          name: 'call_mcp_tool',
+          args: { ServerName: 'antigravity-qq-cat_onebot', ToolName: 'desktop_hakimi_memory_add' },
+        },
+      }).decision,
+      'deny',
+    );
+
+    // ensureOnebotMcpReady：检测到 MCP 未就绪时自动触发 RefreshMcpServers 并返回真实 serverName
+    const refreshedServers = [];
+    const mockFetch = async (url, init = {}) => {
+      const body = init.body ? JSON.parse(init.body) : {};
+      const method = String(url).split('/').slice(-2).join('/');
+      const jsonRes = (obj) => ({ ok: true, status: 200, headers: new Map([['content-type', 'application/json']]), text: async () => JSON.stringify(obj) });
+      if (method.endsWith('GetMcpServerStates')) {
+        return jsonRes({
+          states: [
+            { spec: { serverName: 'my-cat_onebot', originalServerName: 'onebot' }, status: 'MCP_SERVER_STATUS_ERROR', tools: [] },
+          ],
+        });
+      }
+      if (method.endsWith('RefreshMcpServers')) {
+        refreshedServers.push(body.serverName);
+        return jsonRes({});
+      }
+      return jsonRes({});
+    };
+
+    const res = await ensureOnebotMcpReady(
+      { address: '127.0.0.1:59123', csrfToken: 't', scheme: 'http' },
+      { fetchImpl: mockFetch, forceRefresh: false },
+    );
+    assert.equal(res.serverName, 'my-cat_onebot');
+    assert.equal(res.refreshed, true);
+    assert.deepEqual(refreshedServers, ['my-cat_onebot']);
+  });
+
   console.log(`\nAll ${passed} agy-client tests passed!`);
 } finally {
   fs.rmSync(tmpDir, { recursive: true, force: true });

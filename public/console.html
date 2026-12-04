@@ -1623,10 +1623,198 @@ tr:last-child td {
   flex-wrap:wrap;
   margin:30px 0 6px
 }
+.role-editor-wrap {
+  position:relative;
+  border-radius:15px;
+  background:var(--surface-sunken);
+  backdrop-filter:blur(14px);
+  -webkit-backdrop-filter:blur(14px);
+  box-shadow:var(--jelly-well);
+  overflow:hidden
+}
+.role-editor-backdrop {
+  position:absolute;
+  inset:0;
+  margin:0;
+  padding:9px 11px;
+  border:1px solid transparent;
+  border-radius:15px;
+  font-family:Consolas,"Microsoft YaHei",monospace;
+  font-size:12.5px;
+  line-height:1.7;
+  white-space:pre-wrap;
+  word-wrap:break-word;
+  overflow-wrap:break-word;
+  overflow-y:scroll;
+  overflow-x:hidden;
+  color:transparent;
+  pointer-events:none;
+  user-select:none;
+  box-sizing:border-box;
+  scrollbar-color:transparent transparent;
+  z-index:1
+}
+.role-editor-backdrop::-webkit-scrollbar {
+  width:10px
+}
+.role-editor-backdrop::-webkit-scrollbar-thumb,
+.role-editor-backdrop::-webkit-scrollbar-track {
+  background:transparent
+}
 .role-editor {
+  position:relative;
+  z-index:2;
+  display:block;
   min-height:320px;
   font-family:Consolas,"Microsoft YaHei",monospace;
-  font-size:12.5px
+  font-size:12.5px;
+  line-height:1.7;
+  padding:9px 11px;
+  overflow-y:scroll;
+  background:transparent !important;
+  backdrop-filter:none !important;
+  -webkit-backdrop-filter:none !important;
+  box-shadow:none !important;
+  caret-color:var(--text-input)
+}
+.role-hl-line {
+  display:inline
+}
+.role-hl-filtered {
+  background:rgba(239,68,68,.24);
+  box-shadow:inset 3px 0 0 rgba(239,68,68,.85);
+  border-radius:3px
+}
+.role-hl-match {
+  background:rgba(239,68,68,.48);
+  border-bottom:1.5px solid rgba(248,113,113,.95);
+  border-radius:2px
+}
+.role-hl-v1sec {
+  background:rgba(244,63,94,.13);
+  box-shadow:inset 3px 0 0 rgba(244,63,94,.55);
+  border-radius:3px
+}
+.role-hl-overlimit {
+  background:rgba(245,158,11,.18);
+  box-shadow:inset 3px 0 0 rgba(245,158,11,.75);
+  border-radius:3px
+}
+.role-filter-panel {
+  margin-top:10px;
+  padding:10px 12px;
+  border-radius:12px;
+  border:1px solid rgba(239,68,68,.38);
+  background:rgba(239,68,68,.09)
+}
+.role-filter-head {
+  display:flex;
+  align-items:center;
+  justify-content:space-between;
+  gap:10px;
+  flex-wrap:wrap;
+  margin-bottom:8px;
+  font-size:12px;
+  color:#fca5a5
+}
+.role-filter-list {
+  display:flex;
+  flex-direction:column;
+  gap:5px;
+  max-height:190px;
+  overflow-y:auto
+}
+.role-filter-item {
+  display:flex;
+  align-items:baseline;
+  gap:8px;
+  width:100%;
+  text-align:left;
+  padding:6px 9px;
+  border-radius:8px;
+  border:1px solid rgba(239,68,68,.25);
+  background:rgba(239,68,68,.11);
+  color:var(--text-primary);
+  font-family:Consolas,"Microsoft YaHei",monospace;
+  font-size:12px;
+  line-height:1.5;
+  cursor:pointer
+}
+.role-filter-item:hover {
+  border-color:rgba(239,68,68,.55);
+  background:rgba(239,68,68,.19)
+}
+.role-filter-lineno {
+  flex:0 0 auto;
+  font-size:11px;
+  font-weight:700;
+  color:#f87171;
+  min-width:44px
+}
+.role-filter-badge {
+  flex:0 0 auto;
+  font-size:10.5px;
+  padding:1px 6px;
+  border-radius:999px;
+  background:rgba(239,68,68,.24);
+  color:#fecaca
+}
+.role-filter-badge.v1sec {
+  background:rgba(244,63,94,.18);
+  color:#fda4af
+}
+.role-filter-badge.overlimit {
+  background:rgba(245,158,11,.22);
+  color:#fde68a
+}
+.role-filter-text {
+  flex:1 1 auto;
+  min-width:0;
+  word-break:break-all;
+  color:#fecaca
+}
+.role-filter-kw {
+  display:inline;
+  padding:0 3px;
+  border-radius:3px;
+  background:rgba(239,68,68,.42);
+  color:#fff;
+  font-weight:700
+}
+html.light .role-hl-filtered {
+  background:rgba(220,38,38,.16);
+  box-shadow:inset 3px 0 0 rgba(220,38,38,.8)
+}
+html.light .role-hl-match {
+  background:rgba(220,38,38,.32);
+  border-bottom-color:rgba(185,28,28,.9)
+}
+html.light .role-filter-panel {
+  border-color:rgba(220,38,38,.32);
+  background:rgba(254,226,226,.65)
+}
+html.light .role-filter-head,
+html.light .role-filter-lineno {
+  color:#b91c1c
+}
+html.light .role-filter-item {
+  background:rgba(255,255,255,.78);
+  border-color:rgba(220,38,38,.24)
+}
+html.light .role-filter-text {
+  color:#991b1b
+}
+html.light .role-filter-badge {
+  background:rgba(220,38,38,.16);
+  color:#991b1b
+}
+html.light .role-filter-badge.overlimit {
+  background:rgba(217,119,6,.16);
+  color:#92400e
+}
+html.light .role-filter-kw {
+  background:rgba(220,38,38,.26);
+  color:#7f1d1d
 }
 .code-area {
   width:100%;
@@ -4389,6 +4577,77 @@ button:active:not(:disabled) {
           </div>
         </section>
 
+        <section id="section-generic-channel" data-page="onboarding" class="card span-all">
+          <h2 data-note="平台中立标准 JSON 协议 · 独立 Bearer Token 隔离 · 零私有协议依赖"><span class="ob-step-pill">扩展</span>通用标准桥接接口（Webhook / WebSocket）</h2>
+          <div class="meta">面向自建前端、官方开放平台适配器或任意自定义脚本的标准中立接口：按通用 JSON 字段（<code>channelId</code>、<code>threadId</code>、<code>senderName</code>、<code>text</code>、<code>replyTo</code>）推送消息，直接复用当前角色卡、跨端共享记忆（仅脱敏公开层）、BM25 召回、安全沙箱与并发熔断器，返回纯文本与分段数组由调用方自行发送。</div>
+
+          <div class="bili-switch-grid" style="margin-top:12px">
+            <label class="bili-switch-item">
+              <input type="checkbox" id="gcEnabled">
+              <div>
+                <strong>启用通用标准桥接接口</strong>
+                <div class="meta">默认关闭；开启后将开放本机 HTTP Webhook 与双向 WebSocket 通道（首次开启自动生成独立安全令牌）。</div>
+              </div>
+            </label>
+            <label class="bili-switch-item">
+              <input type="checkbox" id="gcInjectPublicMem" checked>
+              <div>
+                <strong>注入脱敏公开共享记忆（BM25 召回）</strong>
+                <div class="meta">仅允许读取 <code>🌐公开日常</code> 层，物理隔离 <code>🔒主人私密</code> 记忆，绝不泄露桌面工作隐私。</div>
+              </div>
+            </label>
+          </div>
+
+          <div class="row" style="margin-top:12px;gap:12px;flex-wrap:wrap;align-items:flex-end">
+            <div style="flex:2;min-width:240px">
+              <label for="gcTokenInput">独立接入令牌（Bearer Token，与控制台令牌隔离）</label>
+              <input type="text" id="gcTokenInput" placeholder="留空开启时自动生成，或填写 16~128 位自定义令牌" autocomplete="off">
+            </div>
+            <div style="min-width:130px">
+              <label for="gcRateLimit">单频道限频（次/分）</label>
+              <input type="number" id="gcRateLimit" min="1" max="120" value="20">
+            </div>
+            <div style="flex:1.5;min-width:200px">
+              <label for="gcAllowChannels">允许的频道白名单（留空表示放行已鉴权频道）</label>
+              <input type="text" id="gcAllowChannels" placeholder="如：room-1, web-chat">
+            </div>
+          </div>
+
+          <div class="row" style="margin-top:10px;gap:8px;flex-wrap:wrap;align-items:center">
+            <button type="button" class="primary" id="gcSaveBtn">💾 保存通用接口设置</button>
+            <button type="button" class="small" id="gcRegenTokenBtn">🔑 重新生成随机令牌</button>
+            <span class="pill b" id="gcStatusBadge">未启用 · 在线 0</span>
+            <span class="meta" id="gcSaveMsg" role="status"></span>
+          </div>
+
+          <div class="row" style="margin-top:12px;gap:12px;flex-wrap:wrap">
+            <div style="flex:1;min-width:260px">
+              <label>HTTP Webhook 地址（POST · JSON）</label>
+              <div class="row" style="gap:6px">
+                <code id="gcHttpEndpoint" style="flex:1;padding:6px 10px;border-radius:10px;background:var(--surface-sunken);border:1px solid var(--border-subtle);font-size:12px;word-break:break-all">http://127.0.0.1:3120/api/generic/v1/message</code>
+                <button type="button" class="small" id="gcCopyHttpBtn">复制</button>
+              </div>
+            </div>
+            <div style="flex:1;min-width:260px">
+              <label>双向 WebSocket 地址（标准 RFC 6455）</label>
+              <div class="row" style="gap:6px">
+                <code id="gcWsEndpoint" style="flex:1;padding:6px 10px;border-radius:10px;background:var(--surface-sunken);border:1px solid var(--border-subtle);font-size:12px;word-break:break-all">ws://127.0.0.1:3120/generic/v1/ws</code>
+                <button type="button" class="small" id="gcCopyWsBtn">复制</button>
+              </div>
+            </div>
+          </div>
+
+          <details class="settings-group" style="margin-top:12px">
+            <summary>📖 标准 JSON 接入协议与 curl 示例</summary>
+            <div class="settings-content">
+              <pre id="gcCurlExample" style="margin:0;padding:10px 12px;border-radius:12px;background:var(--surface-sunken);border:1px solid var(--border-subtle);font-size:11.5px;overflow:auto;line-height:1.55">curl -X POST http://127.0.0.1:3120/api/generic/v1/message \
+  -H "Content-Type: application/json" \
+  -H "Authorization: Bearer &lt;你的独立接入令牌&gt;" \
+  -d '{"channelId":"demo-room","threadId":"t1","senderName":"小明","text":"晚上吃啥？","isGroup":true}'</pre>
+            </div>
+          </details>
+        </section>
+
         <section id="section-bili-auth" data-page="bilibili" class="card span-all">
           <h2 data-note="凭据仅加密存放在本机独立数据目录，绝不上传"><span class="ob-step-pill">1</span>连接你的 Bilibili 账号（App 扫码 / Cookie 导入）</h2>
           <div class="meta">连接后，哈基米既能在 QQ 群聊中直接读懂大家发的 B 站视频（自动拉取 AI/CC 字幕与热评），也能在后台接收并回复你的 B 站私信与评论通知。建议使用哈基米专属小号扫码登录。</div>
@@ -4729,7 +4988,10 @@ button:active:not(:disabled) {
           <label>人格名（中文 / 字母 / 数字 / 横线）</label>
           <input type="text" id="newRoleName" placeholder="如：猫娘">
           <label>人格提示词（Markdown）</label>
-          <textarea id="newRoleContent" class="role-editor" placeholder="- 性格：…&#10;- 说话风格：…&#10;- 背景设定：…"></textarea>
+          <div class="role-editor-wrap">
+            <div id="newRoleBackdrop" class="role-editor-backdrop" aria-hidden="true"></div>
+            <textarea id="newRoleContent" class="role-editor" placeholder="- 性格：…&#10;- 说话风格：…&#10;- 背景设定：…"></textarea>
+          </div>
           <div class="row" style="margin-top:8px;flex-wrap:wrap;gap:8px">
             <button id="roleSaveAndApply" class="primary">保存并设为当前人格</button>
             <button id="roleCreate">新建人格</button>
@@ -4739,6 +5001,7 @@ button:active:not(:disabled) {
             <span class="meta" id="roleCreateMsg"></span>
           </div>
           <div class="meta err" id="roleEditorWarnings"></div>
+          <div class="role-filter-panel" id="roleFilterDetail" hidden></div>
         </div>
       </details>
 
@@ -5981,19 +6244,243 @@ function renderRoleEditor() {
   document.getElementById('roleCreate').textContent = editing ? '保存修改' : '新建人格';
 }
 
-function roleEditorWarnings(text) {
+const ROLE_MODE_TAG_V2_RE = /[\[〔（(]\s*(?:二代|2\s*代|v2|reserved2)\s*[\]〕）)]/gi;
+const ROLE_MODE_TAG_V1_RE = /[\[〔（(]\s*(?:一代|1\s*代|v1|reserved)\s*[\]〕）)]/gi;
+const GEN1_ROLE_MATCH_RE = /\[SILENT\]|空格分隔|按空格|用空格|空格分句|空格代表|自动转发|回复会自动|输出\s*\[SILENT\]/gi;
+
+function detectRoleHeadingModeClient(heading) {
+  ROLE_MODE_TAG_V2_RE.lastIndex = 0;
+  if (ROLE_MODE_TAG_V2_RE.test(heading)) return 'v2';
+  ROLE_MODE_TAG_V1_RE.lastIndex = 0;
+  if (ROLE_MODE_TAG_V1_RE.test(heading)) return 'v1';
+  return 'all';
+}
+
+function stripRoleHeadingTagsClient(heading) {
+  return String(heading)
+    .replace(ROLE_MODE_TAG_V2_RE, '')
+    .replace(ROLE_MODE_TAG_V1_RE, '')
+    .replace(/[ \t]+$/, '')
+    .replace(/[ \t]{2,}/g, ' ')
+    .trim();
+}
+
+function inspectRoleV2FilterClient(text, maxChars) {
+  const normalized = String(text ?? '').replace(/\r\n?/g, '\n');
+  const rawLines = normalized.split('\n');
+  const limit = Number.isFinite(Number(maxChars)) && Number(maxChars) > 0 ? Number(maxChars) : Infinity;
+
+  let currentMode = 'all';
+  let currentHeading = '(开头部分)';
+  let inExampleSection = false;
+  let keptChars = 0;
+  let offset = 0;
+
+  const lines = [];
+  const filteredLines = [];
+  let gen1DirectiveCount = 0;
+  let v1SectionLineCount = 0;
+  let overLimitLineCount = 0;
+
+  for (let i = 0; i < rawLines.length; i += 1) {
+    const line = rawLines[i];
+    const lineStart = offset;
+    const lineEnd = offset + line.length;
+    offset = lineEnd + 1;
+    const lineNumber = i + 1;
+
+    const heading = /^(#{1,6})\s+(.*)$/.exec(line);
+    if (heading) {
+      currentMode = detectRoleHeadingModeClient(heading[2]);
+      currentHeading = stripRoleHeadingTagsClient(heading[2]) || '(未命名小节)';
+      if (currentMode === 'v1') {
+        inExampleSection = false;
+      } else if (/^##\s*.*回复示例/.test(`${heading[1]} ${currentHeading}`)) {
+        inExampleSection = true;
+      } else if (inExampleSection && /^#{1,2}\s/.test(line)) {
+        inExampleSection = false;
+      }
+    }
+
+    if (currentMode === 'v1') {
+      const entry = { lineNumber, line, lineStart, lineEnd, status: 'v1_section', matches: [], sectionHeading: currentHeading };
+      lines.push(entry);
+      if (line.trim()) {
+        v1SectionLineCount += 1;
+        filteredLines.push(entry);
+      }
+      continue;
+    }
+
+    const effectiveLine = heading ? `${heading[1]} ${currentHeading}` : line;
+    const nextChars = keptChars + effectiveLine.length + (keptChars > 0 ? 1 : 0);
+    if (keptChars >= limit) {
+      const entry = { lineNumber, line, lineStart, lineEnd, status: 'over_limit', matches: [], sectionHeading: currentHeading };
+      lines.push(entry);
+      if (line.trim()) {
+        overLimitLineCount += 1;
+        filteredLines.push(entry);
+      }
+      continue;
+    }
+
+    const matches = !inExampleSection ? [...line.matchAll(GEN1_ROLE_MATCH_RE)].map((m) => m[0]) : [];
+    if (matches.length > 0) {
+      const entry = { lineNumber, line, lineStart, lineEnd, status: 'gen1_directive', matches, sectionHeading: currentHeading };
+      lines.push(entry);
+      gen1DirectiveCount += 1;
+      filteredLines.push(entry);
+      keptChars = nextChars;
+      continue;
+    }
+
+    keptChars = nextChars;
+    lines.push({ lineNumber, line, lineStart, lineEnd, status: 'keep', matches: [], sectionHeading: currentHeading });
+  }
+
+  return { lines, filteredLines, gen1DirectiveCount, v1SectionLineCount, overLimitLineCount };
+}
+
+function highlightRoleLineMatchesHtml(line, cls) {
+  const src = String(line ?? '');
+  let out = '';
+  let last = 0;
+  GEN1_ROLE_MATCH_RE.lastIndex = 0;
+  for (const m of src.matchAll(GEN1_ROLE_MATCH_RE)) {
+    const idx = m.index ?? 0;
+    if (idx > last) out += esc(src.slice(last, idx));
+    out += `<span class="${cls}">${esc(m[0])}</span>`;
+    last = idx + m[0].length;
+  }
+  if (last < src.length) out += esc(src.slice(last));
+  return out;
+}
+
+function syncRoleEditorBackdropScroll() {
+  const ta = document.getElementById('newRoleContent');
+  const bd = document.getElementById('newRoleBackdrop');
+  if (!ta || !bd) return;
+  bd.scrollTop = ta.scrollTop;
+  bd.scrollLeft = ta.scrollLeft;
+}
+
+function jumpToRoleEditorLine(lineStart, lineEnd) {
+  const ta = document.getElementById('newRoleContent');
+  if (!ta) return;
+  ta.focus({ preventScroll: false });
+  ta.setSelectionRange(lineStart, lineEnd);
+  const beforeText = ta.value.slice(0, lineStart);
+  const lineIndex = beforeText.split('\n').length - 1;
+  const approxLineHeight = parseFloat(getComputedStyle(ta).lineHeight) || 21.25;
+  ta.scrollTop = Math.max(0, lineIndex * approxLineHeight - ta.clientHeight * 0.35);
+  syncRoleEditorBackdropScroll();
+}
+
+function renderRoleEditorBackdrop(report) {
+  const bd = document.getElementById('newRoleBackdrop');
+  if (!bd) return;
+  const html = report.lines.map((item) => {
+    if (item.status === 'gen1_directive') {
+      return `<span class="role-hl-filtered">${highlightRoleLineMatchesHtml(item.line, 'role-hl-match')}</span>`;
+    }
+    if (item.status === 'v1_section') {
+      return item.line ? `<span class="role-hl-v1sec">${esc(item.line)}</span>` : '';
+    }
+    if (item.status === 'over_limit') {
+      return item.line ? `<span class="role-hl-overlimit">${esc(item.line)}</span>` : '';
+    }
+    return esc(item.line);
+  }).join('\n') + '\n';
+  bd.innerHTML = html;
+  syncRoleEditorBackdropScroll();
+}
+
+function renderRoleFilterDetail(report) {
+  const panel = document.getElementById('roleFilterDetail');
+  if (!panel) return;
+  if (!report.filteredLines.length) {
+    panel.hidden = true;
+    panel.innerHTML = '';
+    return;
+  }
+  panel.hidden = false;
+  const summaryParts = [];
+  if (report.gen1DirectiveCount) summaryParts.push(`${report.gen1DirectiveCount} 行一代指令将被自动过滤`);
+  if (report.v1SectionLineCount) summaryParts.push(`${report.v1SectionLineCount} 行属于〔一代〕小节（二代不注入）`);
+  if (report.overLimitLineCount) summaryParts.push(`${report.overLimitLineCount} 行超出上限被截断`);
+
+  const removeBtnHtml = report.gen1DirectiveCount
+    ? `<button type="button" class="small danger" id="roleRemoveGen1LinesBtn">🧹 一键移除 ${report.gen1DirectiveCount} 行一代指令</button>`
+    : '';
+
+  const listHtml = report.filteredLines.map((item) => {
+    let badgeText = '一代指令过滤';
+    let badgeCls = '';
+    let contentHtml = highlightRoleLineMatchesHtml(item.line.trim(), 'role-filter-kw');
+    if (item.status === 'v1_section') {
+      badgeText = '〔一代〕不注入';
+      badgeCls = ' v1sec';
+      contentHtml = esc(item.line.trim());
+    } else if (item.status === 'over_limit') {
+      badgeText = '超上限截断';
+      badgeCls = ' overlimit';
+      contentHtml = esc(item.line.trim());
+    }
+    return `<button type="button" class="role-filter-item" data-line-start="${item.lineStart}" data-line-end="${item.lineEnd}">`
+      + `<span class="role-filter-lineno">第 ${item.lineNumber} 行</span>`
+      + `<span class="role-filter-badge${badgeCls}">${badgeText}</span>`
+      + `<span class="role-filter-text">${contentHtml}</span>`
+      + `</button>`;
+  }).join('');
+
+  panel.innerHTML = `<div class="role-filter-head">`
+    + `<span>🔴 二代仿真下不生效/被过滤内容已标红（${esc(summaryParts.join('，'))}）——点击任意条目可定位修改</span>`
+    + removeBtnHtml
+    + `</div><div class="role-filter-list">${listHtml}</div>`;
+
+  panel.querySelectorAll('.role-filter-item').forEach((btn) => {
+    btn.addEventListener('click', () => {
+      jumpToRoleEditorLine(Number(btn.dataset.lineStart) || 0, Number(btn.dataset.lineEnd) || 0);
+    });
+  });
+
+  const removeBtn = document.getElementById('roleRemoveGen1LinesBtn');
+  if (removeBtn) {
+    removeBtn.addEventListener('click', () => {
+      const ta = document.getElementById('newRoleContent');
+      if (!ta) return;
+      const latest = inspectRoleV2FilterClient(ta.value, roleInjectMax);
+      const nextText = latest.lines
+        .filter((item) => item.status !== 'gen1_directive')
+        .map((item) => item.line)
+        .join('\n')
+        .replace(/\n{3,}/g, '\n\n');
+      ta.value = nextText;
+      updateRoleEditorWarnings();
+      setRoleMsg(`🧹 已移除 ${latest.gen1DirectiveCount} 行一代指令，记得点「保存」生效`, true);
+    });
+  }
+}
+
+function roleEditorWarnings(text, report = null) {
   const value = String(text ?? '');
+  const r = report || inspectRoleV2FilterClient(value, roleInjectMax);
   const warns = [];
   if (value.length > roleInjectMax) warns.push(`超出注入上限：当前 ${value.length} 字符，只有前 ${roleInjectMax} 字符会进入提示词（多余 ${value.length - roleInjectMax} 字符不会生效）`);
-  if (/\[SILENT\]|空格分隔|按空格|用空格|空格分句|空格代表|自动转发|回复会自动|输出\s*\[SILENT\]/i.test(value)) {
-    warns.push('含一代仿真专用指令（[SILENT] / 空格分句 / 自动转发），二代仿真下这些行会被自动过滤');
+  if (r.gen1DirectiveCount > 0) {
+    warns.push(`含 ${r.gen1DirectiveCount} 行一代仿真专用指令（[SILENT] / 空格分句 / 自动转发），二代仿真下这些行会被自动过滤（已在上方编辑器及下方清单中标红）`);
   }
   return warns;
 }
 
 function updateRoleEditorWarnings() {
-  const warns = roleEditorWarnings(document.getElementById('newRoleContent').value);
+  const ta = document.getElementById('newRoleContent');
+  if (!ta) return;
+  const report = inspectRoleV2FilterClient(ta.value, roleInjectMax);
+  const warns = roleEditorWarnings(ta.value, report);
   document.getElementById('roleEditorWarnings').textContent = warns.length ? '⚠️ ' + warns.join('；') : '';
+  renderRoleEditorBackdrop(report);
+  renderRoleFilterDetail(report);
 }
 
 async function openRoleForEdit(name, { scrollToEditor = false } = {}) {
@@ -7061,7 +7548,11 @@ async function saveRoleEditorForm({ applyAfterSave = false } = {}) {
     return;
   }
   roleEditorState = { mode: 'edit', name };
-  document.getElementById('roleEditorWarnings').textContent = (r.warnings || []).length ? '⚠️ ' + r.warnings.join('；') : '';
+  updateRoleEditorWarnings();
+  if ((r.warnings || []).length) {
+    const warnEl = document.getElementById('roleEditorWarnings');
+    if (warnEl && !warnEl.textContent) warnEl.textContent = '⚠️ ' + r.warnings.join('；');
+  }
   if (applyAfterSave) {
     await applyActiveRole(name);
     setRoleMsg(`✅ 已保存并启用「${name}」`, true);
@@ -7104,6 +7595,7 @@ document.getElementById('roleDelete').addEventListener('click', async () => {
 });
 document.getElementById('roleFormReset').addEventListener('click', () => resetRoleForm());
 document.getElementById('newRoleContent').addEventListener('input', updateRoleEditorWarnings);
+document.getElementById('newRoleContent').addEventListener('scroll', syncRoleEditorBackdropScroll);
 
 // ── 仿真提示词 ──────────────────────────────────────────────────────────────
 document.getElementById('simPromptEdit').addEventListener('click', () => {
@@ -7157,7 +7649,11 @@ document.getElementById('roleInjectMaxSave').addEventListener('click', async () 
   const r = await api('/api/roles/limit', 'POST', { maxInjectChars: value });
   msg.textContent = r.ok ? `✅ 已设为 ${r.maxInjectChars} 字符，下一条消息生效` : ('❌ ' + (r.error || '保存失败'));
   msg.className = r.ok ? 'meta ok' : 'meta err';
-  if (r.ok) refreshRoles();
+  if (r.ok) {
+    roleInjectMax = r.maxInjectChars;
+    updateRoleEditorWarnings();
+    refreshRoles();
+  }
 });
 
 // ── 模型与思考强度保存 / 刷新 ───────────────────────────────────────────────
@@ -10434,10 +10930,80 @@ async function loadOnboardingConfig() {
       document.getElementById('obAllowPrivate').value = (w.allow?.private || []).join(', ');
       if (typeof evaluateObQuotaRisk === 'function') evaluateObQuotaRisk();
     }
+    if (typeof loadGenericChannelConfig === 'function') void loadGenericChannelConfig();
   } catch (err) {
     // ignore transient load failure
   }
 }
+
+async function loadGenericChannelConfig() {
+  try {
+    const r = await api('/api/generic/admin/config');
+    if (!r || !r.ok || !r.config) return;
+    const c = r.config;
+    document.getElementById('gcEnabled').checked = c.enabled === true;
+    document.getElementById('gcInjectPublicMem').checked = c.injectSharedMemoryPublic !== false;
+    document.getElementById('gcRateLimit').value = String(c.maxRequestsPerMinute ?? 20);
+    document.getElementById('gcAllowChannels').value = Array.isArray(c.allowChannels) ? c.allowChannels.join(', ') : '';
+    const tokInput = document.getElementById('gcTokenInput');
+    if (tokInput && !tokInput.value) {
+      tokInput.placeholder = c.hasToken ? `已配置（${c.tokenPreview}），留空保持不变` : '留空开启时自动生成，或填写 16~128 位自定义令牌';
+    }
+    if (r.httpEndpoint) document.getElementById('gcHttpEndpoint').textContent = r.httpEndpoint;
+    if (r.wsEndpoint) document.getElementById('gcWsEndpoint').textContent = r.wsEndpoint;
+    const badge = document.getElementById('gcStatusBadge');
+    if (badge) {
+      badge.className = 'pill ' + (c.enabled ? 'g' : 'b');
+      badge.textContent = `${c.enabled ? '已启用' : '未启用'} · WS 在线 ${Number(r.onlineClients) || 0}`;
+    }
+  } catch {}
+}
+
+async function saveGenericChannelConfig({ regenerateToken = false } = {}) {
+  const msgEl = document.getElementById('gcSaveMsg');
+  msgEl.textContent = '保存中…';
+  msgEl.className = 'meta';
+  const allowRaw = document.getElementById('gcAllowChannels').value.trim();
+  const allowChannels = allowRaw ? allowRaw.split(/[,，\n\s]+/).map((s) => s.trim()).filter(Boolean) : [];
+  const payload = {
+    enabled: document.getElementById('gcEnabled').checked,
+    injectSharedMemoryPublic: document.getElementById('gcInjectPublicMem').checked,
+    maxRequestsPerMinute: Math.max(1, Number(document.getElementById('gcRateLimit').value) || 20),
+    allowChannels,
+    allowAllChannels: allowChannels.length === 0,
+    ...(regenerateToken ? { regenerateToken: true } : {}),
+  };
+  const explicitTok = document.getElementById('gcTokenInput').value.trim();
+  if (!regenerateToken && explicitTok) payload.token = explicitTok;
+
+  const r = await api('/api/generic/admin/config', 'POST', payload);
+  if (r && r.ok) {
+    if (r.generatedToken) {
+      document.getElementById('gcTokenInput').value = r.generatedToken;
+      msgEl.textContent = '✅ 已保存并生成新独立令牌（请复制上方输入框中的令牌）';
+      showConsoleToast('已生成新的通用桥接 Bearer Token');
+    } else {
+      msgEl.textContent = '✅ 通用标准桥接接口配置已保存';
+      showConsoleToast('已保存通用标准桥接接口配置');
+    }
+    msgEl.className = 'meta ok';
+    await loadGenericChannelConfig();
+  } else {
+    msgEl.textContent = '❌ ' + (r?.error || '保存失败');
+    msgEl.className = 'meta err';
+  }
+}
+
+document.getElementById('gcSaveBtn')?.addEventListener('click', () => void saveGenericChannelConfig({ regenerateToken: false }));
+document.getElementById('gcRegenTokenBtn')?.addEventListener('click', () => void saveGenericChannelConfig({ regenerateToken: true }));
+document.getElementById('gcCopyHttpBtn')?.addEventListener('click', async () => {
+  const txt = document.getElementById('gcHttpEndpoint')?.textContent || '';
+  try { await navigator.clipboard.writeText(txt); showConsoleToast('已复制 HTTP Webhook 地址'); } catch {}
+});
+document.getElementById('gcCopyWsBtn')?.addEventListener('click', async () => {
+  const txt = document.getElementById('gcWsEndpoint')?.textContent || '';
+  try { await navigator.clipboard.writeText(txt); showConsoleToast('已复制 WebSocket 地址'); } catch {}
+});
 
 document.querySelectorAll('#obModeTabs [data-ob-mode]').forEach((btn) => {
   btn.addEventListener('click', () => syncObModeVisibility(btn.dataset.obMode, { animate: true }));

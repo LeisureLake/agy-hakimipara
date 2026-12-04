@@ -727,11 +727,93 @@ function mapCascadeRunStatus(cascadeStatus) {
   return '';
 }
 
-function buildFirstTurnSystemEnvelope(_workspaceDir, userPrompt) {
+let cachedOnebotMcp = {
+  address: '',
+  serverName: 'agy-hakimipara_onebot',
+  ready: false,
+  checkedAt: 0,
+};
+
+const ONEBOT_MCP_CHECK_TTL_MS = 3 * 60 * 1000;
+
+/**
+ * 探测并确保客户端 Language Server 上的 OneBot MCP 服务已就绪。
+ * 解决初次安装/配置插件后客户端尚未刷新 MCP 列表，导致群聊会话中 call_mcp_tool 无法执行的问题。
+ */
+export async function ensureOnebotMcpReady(endpoint, { fetchImpl = fetch, log = () => {}, forceRefresh = false } = {}) {
+  const defaultName = 'agy-hakimipara_onebot';
+  if (!endpoint?.address) {
+    return { serverName: defaultName, ready: false, refreshed: false };
+  }
+  const now = Date.now();
+  if (
+    !forceRefresh
+    && cachedOnebotMcp.address === endpoint.address
+    && cachedOnebotMcp.ready
+    && (now - cachedOnebotMcp.checkedAt) < ONEBOT_MCP_CHECK_TTL_MS
+  ) {
+    return { serverName: cachedOnebotMcp.serverName, ready: true, refreshed: false };
+  }
+
+  let serverName = cachedOnebotMcp.address === endpoint.address ? cachedOnebotMcp.serverName : defaultName;
+  let ready = false;
+  let refreshed = false;
+
+  try {
+    const res = await callClientLsRpc(
+      endpoint,
+      'exa.language_server_pb.LanguageServerService/GetMcpServerStates',
+      {},
+      4000,
+      fetchImpl
+    );
+    const states = Array.isArray(res?.states) ? res.states : [];
+    const match = states.find((s) => {
+      const orig = String(s?.spec?.originalServerName || '').trim().toLowerCase();
+      const name = String(s?.spec?.serverName || '').trim();
+      return orig === 'onebot' || /(?:^|[_:/-])onebot$/i.test(name);
+    });
+    if (match?.spec?.serverName) {
+      serverName = String(match.spec.serverName).trim();
+    }
+    const status = String(match?.status || '');
+    const toolCount = Array.isArray(match?.tools) ? match.tools.length : 0;
+    ready = Boolean(match) && status === 'MCP_SERVER_STATUS_READY' && toolCount > 0;
+
+    if (!ready || forceRefresh) {
+      log(`[client-ls] 检测到 OneBot MCP (${serverName}) ${forceRefresh ? '需要刷新' : `未就绪 (${status || 'missing'}, tools=${toolCount})`}，正在自动刷新客户端 MCP…`);
+      try {
+        await callClientLsRpc(
+          endpoint,
+          'exa.language_server_pb.LanguageServerService/RefreshMcpServers',
+          { serverName },
+          6000,
+          fetchImpl
+        );
+        refreshed = true;
+      } catch (refErr) {
+        log(`[client-ls] 自动刷新 MCP (${serverName}) 失败: ${refErr?.message ?? refErr}`);
+      }
+    }
+  } catch {
+    // 兼容旧版或不支持 GetMcpServerStates 的测试/客户端环境，静默回退默认服务名
+  }
+
+  cachedOnebotMcp = {
+    address: endpoint.address,
+    serverName,
+    ready: ready || refreshed,
+    checkedAt: Date.now(),
+  };
+  return { serverName, ready: ready || refreshed, refreshed };
+}
+
+function buildFirstTurnSystemEnvelope(_workspaceDir, userPrompt, { onebotServerName = 'agy-hakimipara_onebot' } = {}) {
+  const safeServer = String(onebotServerName || 'agy-hakimipara_onebot').trim() || 'agy-hakimipara_onebot';
   const chatGuide = [
     '【QQ 聊天会话说明（极速省流协议）】',
     '- 你当前正在通过 QQ 桥接与群友或管理员（ownerQQ）自然聊天；若本轮给出了「角色卡」，请直接代入该角色卡的身份与口吻互动。',
-    '- 高频 MCP 工具精确参数签名（ServerName 固定为 `"agy-hakimipara_onebot"`，**参数已知，严禁先调用 `read_file` 翻查 schema JSON 文件，直接一步 `call_mcp_tool` 调用**）：',
+    `- 高频 MCP 工具精确参数签名（ServerName 固定为 \`"${safeServer}"\`，**参数已知，严禁先调用 \`read_file\` 翻查 schema JSON 文件，直接一步 \`call_mcp_tool\` 调用**）：`,
     '  1) 一步发消息+配表情+标已读收尾：`ToolName: "qq_send_message"`, `Arguments: { key: "会话key", token: "会话令牌", messages: "单条文本" 或 ["第1条","第2条"], throughSeq: 快照readThroughSeq数字, stickerId?: "常用表情ID", replyToMessageId?: "引用消息ID" }`',
     '  2) 不发言直接潜水已读收尾：`ToolName: "qq_mark_read"`, `Arguments: { key: "会话key", token: "会话令牌", throughSeq: 快照readThroughSeq数字 }`',
     '  3) 调整唤醒条件并收尾：`ToolName: "qq_set_wake_config"`, `Arguments: { key: "会话key", token: "会话令牌", throughSeq: 快照readThroughSeq数字, config: { mode: "diving", infinite: true, triggers: { atMention: true, nameMention: true, poke: true, probability: 0.05 } } }`',
@@ -986,8 +1068,11 @@ export async function executeClientLsTurn({
   // 首次会话（或旧会话失效重建）
   if (!convId) {
     wasCreatedFresh = true;
+    const mcpState = await ensureOnebotMcpReady(endpoint, { fetchImpl, log });
     const title = sessionKey ? `[QQ猫猫] ${sessionKey}` : '[QQ猫猫] 会话';
-    const firstTurnText = buildFirstTurnSystemEnvelope(workspaceDir, promptText);
+    const firstTurnText = buildFirstTurnSystemEnvelope(workspaceDir, promptText, {
+      onebotServerName: mcpState.serverName,
+    });
     const bootstrap = await createClientConversationWithFallback({
       endpoint,
       title,
@@ -1120,9 +1205,14 @@ export async function executeClientLsTurn({
       } else if (type === 'GENERIC') {
         const outputText = typeof entry?.content === 'string' ? entry.content : '';
         const isError = String(entry?.status || '').toUpperCase() === 'ERROR'
-          || /Encountered error|permission_denied|blocked by hook/i.test(outputText);
+          || /Encountered error|permission_denied|blocked by hook|not found|无法执行/i.test(outputText);
         if (pendingToolBatch.length > 0) {
           const item = pendingToolBatch.shift();
+          if (isError && item.rawName === 'call_mcp_tool' && !mcpRefreshTriggeredInTurn) {
+            mcpRefreshTriggeredInTurn = true;
+            log(`[client-ls] 本轮 call_mcp_tool 执行报错（${outputText.slice(0, 120)}），已自动触发客户端 MCP 刷新自愈…`);
+            void ensureOnebotMcpReady(endpoint, { fetchImpl, log, forceRefresh: true }).catch(() => {});
+          }
           onToolResult?.(item.syntheticStep, item.rawName, {
             output: outputText,
             error: isError ? outputText.slice(0, 300) : undefined,
@@ -1154,6 +1244,7 @@ export async function executeClientLsTurn({
   };
 
   let retriedDefaultModel = false;
+  let mcpRefreshTriggeredInTurn = false;
 
   const runPollLoop = async () => {
     while (!turnState?.aborted) {

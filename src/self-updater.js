@@ -74,6 +74,7 @@ const REQUIRED_VERIFY_FILES = [
   ['src', 'shared-memory.js'],
   ['src', 'bm25-search.js'],
   ['src', 'qq-card-parser.js'],
+  ['src', 'generic-adapter.js'],
   ['src', 'codex-imagegen.js'],
   ['src', 'mcp-onebot-safe.js'],
   ['src', 'mcp-console-app.js'],
@@ -341,7 +342,7 @@ function verifyStagingIntegrity(stagingDir) {
   for (const segs of REQUIRED_VERIFY_FILES) {
     const f = path.join(stagingDir, ...segs);
     // 兼容远端早期分支或离线模拟更新测试目录尚无新增模块时的回退校验：核心至少 bridge.js / console.html 必须非空
-    if (['self-updater.js', 'bili-client.js', 'bili-qr.js', 'shared-memory.js', 'bm25-search.js', 'qq-card-parser.js'].includes(segs[1])) continue;
+    if (['self-updater.js', 'bili-client.js', 'bili-qr.js', 'shared-memory.js', 'bm25-search.js', 'qq-card-parser.js', 'generic-adapter.js'].includes(segs[1])) continue;
     if (!fs.existsSync(f) || fs.statSync(f).size === 0) {
       throw new Error(`下载的更新包不完整：缺失或空文件 ${segs.join('/')}`);
     }

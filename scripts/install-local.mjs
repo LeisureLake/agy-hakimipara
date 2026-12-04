@@ -114,6 +114,7 @@ export function installLocalPlugin({ destRoot = '' } = {}) {
     ['src', 'shared-memory.js'],
     ['src', 'bm25-search.js'],
     ['src', 'qq-card-parser.js'],
+    ['src', 'generic-adapter.js'],
     ['src', 'codex-imagegen.js'],
     ['src', 'mcp-onebot-safe.js'],
     ['src', 'mcp-console-app.js'],

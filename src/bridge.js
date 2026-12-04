@@ -17,6 +17,7 @@ import { CODE_ROOT, ensureRuntimeInitialized } from './runtime-paths.js';
 import { resolveCodexBinary, generateImageWithCodex } from './codex-imagegen.js';
 import { BiliAuthError, createBiliClient, normalizeBiliConfig } from './bili-client.js';
 import { createSharedMemoryStore, normalizeSharedMemoryConfig } from './shared-memory.js';
+import { createGenericChannelAdapter, normalizeGenericChannelConfig } from './generic-adapter.js';
 import { selectHybridMemories } from './bm25-search.js';
 import { parseQqJsonCard, parseQqXmlCard } from './qq-card-parser.js';
 import { checkPluginUpdate, getInstalledPluginDir, getLocalVersionInfo, performOnlineUpdate } from './self-updater.js';
@@ -3200,6 +3201,105 @@ async function main() {
     return Boolean(ownerMid && sessionKey === `bili-dm:${ownerMid}`);
   }
 
+  // ── 通用中立标准 Webhook / WebSocket 桥接通道（独立 Bearer Token，零平台私有协议） ──
+  cfg.genericChannel = normalizeGenericChannelConfig(cfg.genericChannel);
+  const genericWakeCounter = new Map();
+  const genericChannelLocks = new Map();
+
+  async function handleGenericChannelMessage(payload, gCfg) {
+    if (!dshReady) {
+      return { ok: false, status: 503, error: 'AI 推理引擎尚未就绪，请先确认 Antigravity 客户端已打开' };
+    }
+    const sessionId = payload.sessionKey;
+    const prevChain = genericChannelLocks.get(sessionId) || Promise.resolve();
+    let releaseLock;
+    const nextChain = new Promise((r) => { releaseLock = r; });
+    const chainEntry = prevChain.then(() => nextChain);
+    genericChannelLocks.set(sessionId, chainEntry);
+    await prevChain;
+
+    try {
+      learnerSessions.add(sessionId);
+      await api.sessions.create({ sessionId, agentPreset: cfg.slang?.learnerPreset || 'qq-chat' });
+      api.events.follow?.(sessionId);
+      await ensureChatModel(sessionId);
+
+      const rot = (isAgyBackend && typeof api.checkAndRotateIfNeeded === 'function')
+        ? api.checkAndRotateIfNeeded(sessionId)
+        : { rotated: false };
+      const ctxStatsNow = (isAgyBackend && typeof api.getSessionContextStats === 'function')
+        ? api.getSessionContextStats(sessionId)
+        : null;
+      const isFreshConv = Boolean(ctxStatsNow && !ctxStatsNow.conversationId);
+      const count = (genericWakeCounter.get(sessionId) || 0) + 1;
+      genericWakeCounter.set(sessionId, count);
+
+      const injectEvery = Math.max(1, Number(cfg.role?.injectEveryNWakes ?? 4) || 4);
+      const needRole = isFreshConv || rot.rotated || count === 1 || (count - 1) % injectEvery === 0;
+      const roleHint = needRole ? currentRoleHintV2() : '';
+      const sharedMemBlock = gCfg.injectSharedMemoryPublic !== false
+        ? sharedMemory.buildPromptInjection({
+          isOwnerSession: false,
+          isGroupSession: true,
+          contextQuery: payload.text,
+        })
+        : '';
+
+      const safeSender = sanitizeUntrustedText(payload.senderName || '外部用户');
+      const safeText = sanitizeUntrustedText(payload.text);
+      const promptBody = [
+        `【外部通用桥接通道消息】频道=${payload.channelId}${payload.threadId ? ` 话题=${payload.threadId}` : ''} (${payload.isGroup ? '群聊/公共场景' : '私聊场景'})`,
+        `${safeSender}：${safeText}`,
+        '请直接输出你想回复的纯文本内容（自然简短，禁止使用 Markdown 代码块或列表格式，不要调用任何 QQ 发送工具；如果认为不需要回复请只输出 [SILENT]）。',
+      ].join('\n');
+
+      const fullPrompt = [
+        roleHint ? `【当前角色设定】\n${roleHint}` : '',
+        sharedMemBlock ? sharedMemBlock.trim() : '',
+        promptBody,
+      ].filter(Boolean).join('\n\n');
+
+      const timeoutMs = payload.timeoutMs || gCfg.replyTimeoutMs || 120000;
+      const waitP = waitLearnerTurn(sessionId, timeoutMs);
+      const accepted = await api.sessions.prompt({
+        sessionId,
+        mode: 'queue',
+        content: [{ type: 'text', text: fullPrompt }],
+      });
+      if (!accepted?.result?.ok) {
+        waitP.catch(() => {});
+        return { ok: false, status: 500, error: accepted?.result?.error?.message || '提交外部消息失败' };
+      }
+
+      const rawReply = await waitP;
+      const plain = mdToPlain(String(rawReply || '')).trim();
+      if (!plain || isSilentMarker(plain)) {
+        return { ok: true, replyText: '', segments: [], silent: true };
+      }
+      const hasGenericTokLeak = Boolean(gCfg.token && gCfg.token.length >= 12 && plain.includes(gCfg.token.slice(0, 12)));
+      if (SENSITIVE_RE.test(plain) || hasKnownTokenFragment(plain) || hasGenericTokLeak) {
+        log(`[generic-channel] ⚠️ 外部通道 (${sessionId}) 回复命中敏感信息安全拦截`);
+        return { ok: false, status: 403, error: '回复因包含疑似敏感信息已被安全策略拦截' };
+      }
+      const segments = splitForQQ(redactKnownTokensOnly(plain));
+      appendActivity(`通用接口 [${payload.channelId}] ${safeSender} → 回复 ${plain.slice(0, 50)}`);
+      return { ok: true, replyText: plain, segments, silent: false };
+    } catch (err) {
+      return { ok: false, status: 500, error: err?.message ?? String(err) };
+    } finally {
+      releaseLock();
+      if (genericChannelLocks.get(sessionId) === chainEntry) {
+        genericChannelLocks.delete(sessionId);
+      }
+    }
+  }
+
+  const genericAdapter = createGenericChannelAdapter({
+    getConfig: () => cfg.genericChannel,
+    onMessage: handleGenericChannelMessage,
+    log,
+  });
+
   // ── Bilibili 连接与增量监听运行时状态 ────────────────────────────────────
   cfg.bilibili = normalizeBiliConfig(cfg.bilibili);
   const biliClient = createBiliClient({ dataDir: ROOT });
@@ -3484,7 +3584,7 @@ async function main() {
     priceTable,
     // 会话 → QQ / B站 会话归属：学习会话单独记账，B站私信/通知会话按 bili-* 归属。
     resolveKey: (sessionId) => reverse.get(sessionId)
-      ?? (String(sessionId || '').startsWith('bili-')
+      ?? (String(sessionId || '').startsWith('bili-') || String(sessionId || '').startsWith('ext:')
         ? String(sessionId)
         : (learnerSessions.has(sessionId) || (slangLearnerSessionId && sessionId === slangLearnerSessionId)
             ? 'internal:黑话学习'
@@ -4417,6 +4517,16 @@ async function main() {
         if (a.length !== b.length) return false;
         return crypto.timingSafeEqual(a, b);
       })();
+      // 通用中立标准 Webhook 接口（独立 Bearer Token 鉴权，与控制台 consoleToken 物理隔离，外部客户端绝无权访问管理接口）
+      if (req.method === 'POST' && url.pathname === '/api/generic/v1/message') {
+        const ctype = String(req.headers['content-type'] ?? '');
+        if (!ctype.toLowerCase().includes('application/json')) {
+          sendJson({ ok: false, error: '请求必须是 application/json' }, 415);
+          return;
+        }
+        await genericAdapter.handleHttpMessage(req, res, url, readBody, sendJson);
+        return;
+      }
       if (consoleToken && !tokenMatches) {
         if (req.method === 'GET' && url.pathname === '/') {
           res.writeHead(401, { 'content-type': 'text/html; charset=utf-8', ...SECURITY_HEADERS });
@@ -9650,6 +9760,88 @@ async function main() {
           }
         }
 
+        // ── 通用中立标准桥接接口管理路由（仅控制台管理员可用） ──────────────────
+        if (url.pathname.startsWith('/api/generic/admin/')) {
+          if (req.headers['x-agent-token'] || req.headers['x-agent-call'] !== undefined) {
+            sendJson({ ok: false, error: '该通用桥接管理接口仅控制台管理员可用' }, 403);
+            return;
+          }
+          if (req.method === 'GET' && url.pathname === '/api/generic/admin/config') {
+            const gCfg = normalizeGenericChannelConfig(cfg.genericChannel);
+            sendJson({
+              ok: true,
+              config: {
+                enabled: gCfg.enabled,
+                hasToken: Boolean(gCfg.token),
+                tokenPreview: gCfg.token ? `${gCfg.token.slice(0, 6)}…${gCfg.token.slice(-4)}` : '',
+                wsPath: gCfg.wsPath,
+                allowChannels: gCfg.allowChannels,
+                allowAllChannels: gCfg.allowAllChannels,
+                maxRequestsPerMinute: gCfg.maxRequestsPerMinute,
+                injectSharedMemoryPublic: gCfg.injectSharedMemoryPublic,
+                replyTimeoutMs: gCfg.replyTimeoutMs,
+              },
+              onlineClients: genericAdapter.getClientCount(),
+              httpEndpoint: `http://127.0.0.1:${boundBridgePort}/api/generic/v1/message`,
+              wsEndpoint: `ws://127.0.0.1:${boundBridgePort}${gCfg.wsPath}`,
+            });
+            return;
+          }
+          if (req.method === 'POST' && url.pathname === '/api/generic/admin/config') {
+            const body = await readBody();
+            const prev = normalizeGenericChannelConfig(cfg.genericChannel);
+            let nextToken = prev.token;
+            let generatedToken = '';
+            if (body?.regenerateToken === true) {
+              nextToken = `hk_ext_${crypto.randomBytes(20).toString('hex')}`;
+              generatedToken = nextToken;
+            } else if (typeof body?.token === 'string' && body.token.trim()) {
+              const cand = body.token.trim();
+              if (cand.length < 16 || cand.length > 128 || !/^[A-Za-z0-9_.-]+$/.test(cand)) {
+                sendJson({ ok: false, error: '通用桥接令牌需为 16~128 位字母、数字、下划线、点或短横线' }, 400);
+                return;
+              }
+              nextToken = cand;
+            } else if (body?.enabled === true && !nextToken) {
+              nextToken = `hk_ext_${crypto.randomBytes(20).toString('hex')}`;
+              generatedToken = nextToken;
+            }
+            const nextCfg = normalizeGenericChannelConfig({
+              ...prev,
+              ...(body && typeof body === 'object' ? body : {}),
+              token: nextToken,
+            });
+            const configFile = path.join(ROOT, 'config.json');
+            const file = readConfigObject(configFile);
+            file.genericChannel = nextCfg;
+            atomicWriteJson(configFile, file);
+            cfg.genericChannel = nextCfg;
+            if (!nextCfg.enabled) genericAdapter.closeAllClients();
+            log(`控制台：已更新通用标准桥接接口配置 (enabled=${nextCfg.enabled}, wsPath=${nextCfg.wsPath})`);
+            sendJson({
+              ok: true,
+              generatedToken,
+              config: {
+                enabled: nextCfg.enabled,
+                hasToken: Boolean(nextCfg.token),
+                tokenPreview: nextCfg.token ? `${nextCfg.token.slice(0, 6)}…${nextCfg.token.slice(-4)}` : '',
+                wsPath: nextCfg.wsPath,
+                allowChannels: nextCfg.allowChannels,
+                allowAllChannels: nextCfg.allowAllChannels,
+                maxRequestsPerMinute: nextCfg.maxRequestsPerMinute,
+                injectSharedMemoryPublic: nextCfg.injectSharedMemoryPublic,
+                replyTimeoutMs: nextCfg.replyTimeoutMs,
+              },
+              onlineClients: genericAdapter.getClientCount(),
+              httpEndpoint: `http://127.0.0.1:${boundBridgePort}/api/generic/v1/message`,
+              wsEndpoint: `ws://127.0.0.1:${boundBridgePort}${nextCfg.wsPath}`,
+            });
+            return;
+          }
+          sendJson({ ok: false, error: '未知的通用桥接管理接口' }, 404);
+          return;
+        }
+
         // ── Bilibili 扫码连接、配置管理与智能体安全代理路由 ────────────────────
         if (url.pathname.startsWith('/api/bili/admin/')) {
           if (req.headers['x-agent-token'] || req.headers['x-agent-call'] !== undefined) {
@@ -10080,7 +10272,7 @@ async function main() {
     });
     server.on('upgrade', (req, socket, head) => {
       try {
-        if (!bot.handleUpgrade(req, socket, head)) {
+        if (!bot.handleUpgrade(req, socket, head) && !genericAdapter.handleUpgrade(req, socket, head)) {
           socket.destroy();
         }
       } catch {
@@ -12861,7 +13053,7 @@ async function main() {
         kept.push(line.replace(/（空格代表前后分两条消息回答）/, '（示例中已用逗号表示停顿；想分多条请用数组）'));
         continue;
       }
-      if (inExampleSection && /^##\s/.test(line)) {
+      if (inExampleSection && /^#{1,2}\s/.test(line)) {
         inExampleSection = false;
       }
       if (inExampleSection) {

@@ -3,7 +3,7 @@
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import { test } from 'node:test';
-import { parseRoleSections, roleCharStats, roleSectionReport, selectRoleText } from '../src/role-card.js';
+import { inspectRoleV2Filter, parseRoleSections, roleCharStats, roleSectionReport, selectRoleText } from '../src/role-card.js';
 
 const CARD = [
   '# 角色卡：测试',
@@ -114,4 +114,39 @@ test('真实人格卡可用，且筛选不丢公共内容', () => {
   // 显式验证 Windows CRLF (\r\n) 换行符下标题与分代标记依然 100% 正常解析
   const crlfCard = raw.replace(/\r?\n/g, '\r\n');
   assert.doesNotMatch(selectRoleText(crlfCard, 'v2'), /空格分隔（例如|\[SILENT\]/);
+});
+
+test('inspectRoleV2Filter 精准识别一代指令行、〔一代〕小节与超上限截断行', () => {
+  const sample = [
+    '# 角色卡：标红测试',
+    '## 说话规则',
+    '- 平时保持简短口语化。',
+    '- 想分条就用空格分句，不想理人就输出 [SILENT]。',
+    '- 回复会自动转发到群里。',
+    '## 一代老规则 〔一代〕',
+    '- 这里整节只在旧版生效。',
+    '## 回复示例',
+    '- 你好 世界',
+    '## 尾巴',
+    '- 这行用来测试超上限截断。',
+  ].join('\n');
+
+  const fullReport = inspectRoleV2Filter(sample, { maxChars: 6000 });
+  assert.equal(fullReport.gen1DirectiveCount, 2);
+  assert.equal(fullReport.v1SectionLineCount, 2);
+  assert.equal(fullReport.overLimitLineCount, 0);
+
+  const gen1Lines = fullReport.filteredLines.filter((x) => x.status === 'gen1_directive');
+  assert.deepEqual(gen1Lines.map((x) => x.lineNumber), [4, 5]);
+  assert.ok(gen1Lines[0].matches.some((m) => /空格/.test(m)));
+  assert.ok(gen1Lines[0].matches.some((m) => /SILENT/i.test(m)));
+  assert.ok(gen1Lines[1].matches.some((m) => /回复会自动|自动转发/.test(m)));
+
+  // 回复示例节里的中文空格不算一代指令整行过滤
+  assert.equal(fullReport.lines[8].status, 'keep');
+
+  // 超出字符上限时，末尾行标为 over_limit
+  const shortReport = inspectRoleV2Filter(sample, { maxChars: 75 });
+  assert.ok(shortReport.overLimitLineCount > 0, '超出注入上限时应标出 over_limit 行');
+  assert.equal(shortReport.lines[shortReport.lines.length - 1].status, 'over_limit');
 });

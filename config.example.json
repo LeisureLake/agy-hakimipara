@@ -305,5 +305,15 @@
     "allowCatWritePublic": true,
     "maxEntries": 120,
     "promptInjectMax": 12
+  },
+  "genericChannel": {
+    "enabled": false,
+    "token": "",
+    "wsPath": "/generic/v1/ws",
+    "allowChannels": [],
+    "allowAllChannels": true,
+    "maxRequestsPerMinute": 20,
+    "injectSharedMemoryPublic": true,
+    "replyTimeoutMs": 120000
   }
 }

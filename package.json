@@ -39,7 +39,7 @@
     "update": "node scripts/update-plugin.mjs",
     "update:check": "node scripts/update-plugin.mjs --check",
     "set-datadir": "node scripts/set-datadir.mjs",
-    "test": "node scripts/test-onebot-client.mjs && node scripts/test-agy-client.mjs && node scripts/test-md-to-plain.mjs && node scripts/test-v2-wait.mjs && node scripts/test-qq-model-view.mjs && node scripts/test-forward.mjs && node scripts/test-role-card.mjs && node scripts/test-token-usage.mjs && node scripts/test-bili-client.mjs && node scripts/test-shared-memory.mjs && node scripts/test-bm25-and-cards.mjs",
+    "test": "node scripts/test-onebot-client.mjs && node scripts/test-agy-client.mjs && node scripts/test-md-to-plain.mjs && node scripts/test-v2-wait.mjs && node scripts/test-qq-model-view.mjs && node scripts/test-forward.mjs && node scripts/test-role-card.mjs && node scripts/test-token-usage.mjs && node scripts/test-bili-client.mjs && node scripts/test-shared-memory.mjs && node scripts/test-bm25-and-cards.mjs && node scripts/test-generic-adapter.mjs",
     "test:onebot": "node scripts/test-onebot-client.mjs",
     "test:agy": "node scripts/test-agy-client.mjs",
     "privacy-scan": "node scripts/privacy-scan.mjs",

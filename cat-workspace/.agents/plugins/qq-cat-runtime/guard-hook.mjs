@@ -27,6 +27,9 @@ const ALLOWED_MCP_SERVERS = new Set([
   'agy-hakimipara_onebot',
   'agy-hakimipara_onebot-host',
   'agy-hakimipara_web-search-safe',
+  'antigravity-qq-cat_onebot',
+  'antigravity-qq-cat_onebot-host',
+  'antigravity-qq-cat_web-search-safe',
 ]);
 
 const ALLOWED_TOOL_PREFIXES = [
@@ -171,13 +174,36 @@ function isAllowedOffloadedMediaPath(rawPath) {
   return true;
 }
 
+function isAllowedMcpServer(serverName) {
+  const name = String(serverName || '').trim();
+  return Boolean(name) && ALLOWED_MCP_SERVERS.has(name);
+}
+
+function parseArgsObject(raw) {
+  if (!raw) return null;
+  if (typeof raw === 'object' && !Array.isArray(raw)) return raw;
+  if (typeof raw === 'string') {
+    const trimmed = raw.trim();
+    if (trimmed.startsWith('{') && trimmed.endsWith('}')) {
+      try {
+        const parsed = JSON.parse(trimmed);
+        if (parsed && typeof parsed === 'object' && !Array.isArray(parsed)) return parsed;
+      } catch {}
+    }
+  }
+  return null;
+}
+
 export function decide(payload) {
   const toolCall = payload?.toolCall && typeof payload.toolCall === 'object' ? payload.toolCall : {};
   const toolName = String(toolCall.name || payload?.tool_name || payload?.name || '').trim();
-  const args = (toolCall.args && typeof toolCall.args === 'object' ? toolCall.args : null)
-    || (toolCall.parameters && typeof toolCall.parameters === 'object' ? toolCall.parameters : null)
-    || (payload?.tool_input && typeof payload.tool_input === 'object' ? payload.tool_input : null)
-    || (payload?.args && typeof payload.args === 'object' ? payload.args : null)
+  const args = parseArgsObject(toolCall.args)
+    || parseArgsObject(toolCall.arguments)
+    || parseArgsObject(toolCall.parameters)
+    || parseArgsObject(toolCall.input)
+    || parseArgsObject(payload?.tool_input)
+    || parseArgsObject(payload?.arguments)
+    || parseArgsObject(payload?.args)
     || {};
 
   if (!toolName) {
@@ -223,7 +249,7 @@ export function decide(payload) {
         reason: '安全边界：desktop_* 为桌面客户端管理员专属工具，禁止在聊天沙箱内调用。请使用带会话令牌的 qq_shared_memory_* 工具。',
       };
     }
-    if (ALLOWED_MCP_SERVERS.has(serverName)) {
+    if (isAllowedMcpServer(serverName)) {
       return { decision: 'allow' };
     }
     return {
