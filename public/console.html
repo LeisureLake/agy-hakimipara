@@ -5006,9 +5006,9 @@ button:active:not(:disabled) {
 
       <div class="quota-preset-bar">
         <strong style="font-size:13px">⚡ 唤醒能耗快捷档（立即同步至所有现有群会话）：</strong>
-        <button type="button" class="small primary" data-v2-eco-preset="eco">🛡️ 大群省流档（仅 @/叫名字唤醒 · 防吸干周额度）</button>
-        <button type="button" class="small" data-v2-eco-preset="balanced">⚖️ 均衡群友档（6% 概率自然接话 · 默认）</button>
-        <button type="button" class="small" data-v2-eco-preset="lively">🔥 活跃热聊档（15% 概率 · 私密好友小群）</button>
+        <button type="button" class="small primary" data-v2-eco-preset="eco">🛡️ 极致省流档（推荐 · 仅 @/叫名字唤醒）</button>
+        <button type="button" class="small" data-v2-eco-preset="balanced">⚖️ 均衡群友档（5% 概率自然接话）</button>
+        <button type="button" class="small" data-v2-eco-preset="lively">🔥 活跃热聊档（8% 概率 · 较耗额度）</button>
         <span class="meta" id="v2EcoPresetMsg"></span>
       </div>
 
@@ -7393,6 +7393,11 @@ async function loadV2Config() {
     document.getElementById('v2ProactiveIntervalMax').value = Math.round((pa.checkIntervalMaxMs || 5400000) / 60000);
     document.getElementById('v2ProactiveIdleThreshold').value = Math.round((pa.idleThresholdMs || 900000) / 60000);
     document.getElementById('v2ProactiveProbability').value = pa.probability ?? 0.3;
+    const curProb = Number(w.recommendedProbability ?? 0.05);
+    const activeEcoPreset = curProb <= 0.001 ? 'eco' : (pa.enabled === true || curProb >= 0.075 ? 'lively' : 'balanced');
+    document.querySelectorAll('[data-v2-eco-preset]').forEach((btn) => {
+      btn.classList.toggle('primary', btn.dataset.v2EcoPreset === activeEcoPreset);
+    });
     const stk = c.sticker || {};
     document.getElementById('v2StickerEnabled').checked = stk.enabled !== false;
     document.getElementById('v2StickerSyncTtlSec').value = Math.round((stk.syncTtlMs || 60000) / 1000);
@@ -10788,7 +10793,13 @@ async function applyV2WakeEcoPreset(presetId) {
       if (typeof loadV2Config === 'function') await loadV2Config();
       if (typeof refreshSlang === 'function') try { await refreshSlang(); } catch {}
       await refresh();
-      const syncHint = r.forceSyncedCount ? `（已同步关闭 5 分钟蹲守、后台黑话与 ${r.forceSyncedCount} 个存量会话空转）` : '（已关闭 5 分钟蹲守与后台黑话偷跑）';
+      document.querySelectorAll('[data-v2-eco-preset]').forEach((btn) => {
+        btn.classList.toggle('primary', btn.dataset.v2EcoPreset === presetId);
+      });
+      const extraClosed = chosen.disableSlang ? '5 分钟蹲守、后台黑话' : '5 分钟蹲守';
+      const syncHint = r.forceSyncedCount
+        ? `（已同步关闭${extraClosed}，并刷新 ${r.forceSyncedCount} 个存量会话）`
+        : `（已同步关闭${extraClosed}）`;
       const v2Msg = document.getElementById('v2EcoPresetMsg');
       if (v2Msg) {
         v2Msg.textContent = `✅ 已切换至 ${chosen.label}${syncHint}`;

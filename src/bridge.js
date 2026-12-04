@@ -6542,18 +6542,17 @@ async function main() {
               }
             }
             refreshAllDefaultWakeConfigsV2();
-            if (merged.proactive?.enabled === false) {
-              for (const [, t] of socialV2.proactiveTimers.entries()) {
-                clearTimeout(t);
-              }
-              socialV2.proactiveTimers.clear();
-            } else if (currentMode === 'reserved2') {
-              for (const k of socialV2.conversations.keys()) {
-                scheduleProactiveCheckV2(k);
-              }
-            }
           } else if (wakeDefaultChanged) {
             refreshAllDefaultWakeConfigsV2();
+          }
+          if (merged.proactive?.enabled === false) {
+            for (const k of socialV2.conversations.keys()) {
+              cancelProactiveCheckV2(k);
+            }
+          } else if (merged.proactive?.enabled === true && currentMode === 'reserved2') {
+            for (const k of socialV2.conversations.keys()) {
+              scheduleProactiveCheckV2(k);
+            }
           }
           log(`控制台：二代仿真配置已更新${forceSyncedCount ? `（已强制同步 ${forceSyncedCount} 个存量会话唤醒策略）` : ''}`);
           sendJson({ ok: true, config: cfg.socialV2, forceSyncedCount });
