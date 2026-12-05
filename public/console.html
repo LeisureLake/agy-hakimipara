@@ -5692,7 +5692,7 @@ button:active:not(:disabled) {
       <button data-view="bilibili" class="nav-item"><span class="nav-icon" aria-hidden="true">📺</span>B站接入<span class="nav-note" id="navBiliBadge">扫码</span></button>
       <button data-view="overview" class="nav-item active" aria-current="page"><span class="nav-icon" aria-hidden="true">◫</span>运行总览</button>
       <button data-view="live" class="nav-item"><span class="nav-icon" aria-hidden="true">◎</span>实时围观<span class="nav-count" id="liveActiveCount">0</span></button>
-      <button data-view="sessions" class="nav-item"><span class="nav-icon" aria-hidden="true">☷</span>会话与审批<span class="nav-count" id="pendingCount">—</span></button>
+      <button data-view="sessions" class="nav-item"><span class="nav-icon" aria-hidden="true">☷</span>会话管理</button>
       <button data-view="persona" class="nav-item"><span class="nav-icon" aria-hidden="true">◉</span>人格与角色</button>
       <button data-view="memory" class="nav-item"><span class="nav-icon" aria-hidden="true">🧠</span>长期记忆<span class="nav-count" id="navMemoryCount">—</span></button>
       <div class="nav-label">聊天行为</div>
@@ -5703,7 +5703,7 @@ button:active:not(:disabled) {
       <button data-view="usage" class="nav-item"><span class="nav-icon" aria-hidden="true">◧</span>令牌与花费</button>
       <button data-view="access" class="nav-item"><span class="nav-icon" aria-hidden="true">⊙</span>访问与安全</button>
       <button data-view="operations" class="nav-item"><span class="nav-icon" aria-hidden="true">⌘</span>调试与运维</button>
-      <button data-view="reference" class="nav-item"><span class="nav-icon" aria-hidden="true">ⓘ</span>工具参考</button>
+      <button data-view="reference" class="nav-item" style="display:none"><span class="nav-icon" aria-hidden="true">ⓘ</span>工具参考</button>
     </nav>
     <div class="sidebar-bottom author-card"><img src="/author-avatar.jpg" alt="Bilibili 陆嘉静" class="author-card-avatar"><div class="author-card-info"><div class="author-card-name"><span>陆嘉静</span><span class="author-bili-pill">Bilibili</span></div><small id="sidebarBottomSub"><span class="local-dot"></span>OneBot v11 ↔ Antigravity</small></div></div>
   </aside>
@@ -5729,7 +5729,6 @@ button:active:not(:disabled) {
         <button class="metric metric-link" data-view="onboarding"><span>OneBot 机器人</span><strong id="metricOnebot">读取中</strong><small id="metricOnebotHint">点击配置接入 ↗</small></button>
         <div class="metric"><span>当前运行模式</span><strong id="metricMode">—</strong><small id="metricRole">正在读取角色</small></div>
         <button class="metric metric-link" data-view="sessions"><span>已建立会话</span><strong id="metricSessions">—</strong><small>查看会话映射 <span aria-hidden="true">↗</span></small></button>
-        <button class="metric metric-link" data-view="sessions" data-target="section-pending"><span>待处理请求</span><strong id="metricPending">—</strong><small>提问与工具审批 <span aria-hidden="true">↗</span></small></button>
       </div>
       <div class="grid">
         <section id="section-doctor" data-page="overview" class="card span-all">
@@ -6270,13 +6269,9 @@ button:active:not(:disabled) {
         <span class="meta" id="cgStatusMsg" role="status"></span>
       </div>
     </section>
-<section id="section-sessions" data-page="sessions" class="card span-all">
+    <section id="section-sessions" data-page="sessions" class="card span-all">
       <h2 data-note="实时监控各群底层上下文水位">会话映射与上下文水位</h2>
       <div id="sessionList">加载中…</div>
-    </section>
-<section id="section-pending" data-page="sessions" class="card span-all">
-      <h2>挂起审批 / 提问</h2>
-      <div id="pendingList">加载中…</div>
     </section>
 <section id="section-activity" data-page="overview" class="card">
       <h2>活动日志（最近 100 条）</h2>
@@ -7027,7 +7022,7 @@ button:active:not(:disabled) {
       </div>
 
       </div></details>
-<details class="settings-group"><summary>反馈工具参数（qq_report_feedback）</summary><div class="settings-content">
+<details class="settings-group" style="display:none"><summary>反馈工具参数（qq_report_feedback）</summary><div class="settings-content">
       <div class="row">
         <label style="flex:1">反馈最大长度</label><input type="number" id="v2FeedbackMaxLength" min="1" style="width:90px">
         <label style="flex:1">错误级通知 owner</label><input type="checkbox" id="v2FeedbackNotifyOwner" style="width:auto">
@@ -7047,16 +7042,6 @@ button:active:not(:disabled) {
         <span class="meta" id="v2ToolLogMsg"></span>
       </div>
       <div id="v2ToolLogOutput" class="tool-log-table">（空）</div>
-
-      </div></details>
-<details class="settings-group"><summary>轻量记忆（activeTopics / pendingThoughts / memberImpressions）</summary><div class="settings-content">
-      <div class="row">
-        <input type="text" id="v2MemoryKey" placeholder="group:123456789" style="flex:1">
-        <button id="v2MemoryLoad" class="small">加载记忆</button>
-        <button id="v2MemoryClearAll" class="small danger">清空全部</button>
-        <span class="meta" id="v2MemoryMsg"></span>
-      </div>
-      <div id="v2MemoryOutput" class="tool-log-table">（空）</div>
 
       </div></details>
 <details class="settings-group"><summary>唤醒状态（AI 当前设置的下一次唤醒条件/倒计时）</summary><div class="settings-content">
@@ -7232,7 +7217,7 @@ button:active:not(:disabled) {
         </div>
       </details>
     </section>
-<section id="section-reference" data-page="reference" class="card span-all">
+<section id="section-reference" data-page="reference" class="card span-all" style="display:none">
       <h2>隔离沙箱 MCP 工具清单</h2>
       <div class="meta">由插件内置的隔离沙箱 MCP 服务提供给 Antigravity CLI 猫猫会话，PreToolUse 守卫硬拦截一切非白名单宿主机工具。</div>
       <table>
@@ -7283,25 +7268,6 @@ button:active:not(:disabled) {
         <label style="display:inline-flex;align-items:center;gap:4px;width:auto"><input type="checkbox" id="permGroupAtAll" style="width:auto">允许 @全体</label>
         <button type="button" class="small primary" id="permSaveBtn">💾 保存权限矩阵</button>
         <span class="meta" id="permSaveMsg" role="status"></span>
-      </div>
-    </section>
-
-<section id="section-whitelist" data-page="access" class="card span-all">
-      <h2>白名单 / 管理员</h2>
-      <label>允许的群号（逗号分隔）</label>
-      <input type="text" id="wlGroups" placeholder="123456789, 123456">
-      <label>允许的私聊 QQ（逗号分隔）</label>
-      <input type="text" id="wlPrivate" placeholder="123456789">
-      <label>管理员 QQ（ownerQQ，最高权限）</label>
-      <input type="text" id="ownerQQ" placeholder="123456789">
-      <div class="meta">管理员是唯一可执行管理命令/审批/closed-agent 的 QQ；可留空清除（清除后无管理员，fail-closed）。</div>
-      <label>拒绝的群号（黑名单，逗号分隔）</label>
-      <input type="text" id="dnGroups" placeholder="">
-      <label>拒绝的私聊 QQ（黑名单，逗号分隔）</label>
-      <input type="text" id="dnPrivate" placeholder="">
-      <div class="row" style="margin-top:10px">
-        <button id="wlSave">保存白名单</button>
-        <span class="meta">保存后立即生效并写入 config.json</span>
       </div>
     </section>
 <section id="section-silent" data-page="overview" class="card">
@@ -7420,23 +7386,6 @@ button:active:not(:disabled) {
         <span class="meta" id="clearWsMsg"></span>
       </div>
       <div class="meta">由守护窗口启动时，重启后 5 秒自动恢复；清空工作区会归档全部 QQ 会话并清空活动日志。</div>
-    </section>
-<section id="section-notify" data-page="operations" class="card span-all">
-      <h2>后台控制端引导</h2>
-      <div class="meta">直接向指定 QQ 会话的哈基米智能体投递一条“后台幕后提醒”，用于实时引导行为；该消息不会发到群里。二代模式（reserved2）下会自动附带会话令牌和二代工具协议说明，AI 的文本输出不会自动转发，发言需通过发送工具。</div>
-      <div class="row" style="margin-top:10px">
-        <select id="aiNotifyKind" style="width:110px">
-          <option value="group">群</option>
-          <option value="private">私聊</option>
-        </select>
-        <input type="text" id="aiNotifyId" placeholder="群号 / QQ 号" style="width:180px">
-      </div>
-      <label>提醒内容（投递给哈基米的幕后引导）</label>
-      <textarea id="aiNotifyMessage" placeholder="例如：接下来群里聊到某个话题时，你可以更主动一点；或：先潜水，等我叫你。"></textarea>
-      <div class="row" style="margin-top:8px">
-        <button id="aiNotifySend">发送给猫猫</button>
-        <span class="meta" id="aiNotifyMsg"></span>
-      </div>
     </section>
 <section id="section-usage" data-page="usage" class="card span-all">
       <h2 data-note="每 3 秒自动同步">令牌与花费</h2>

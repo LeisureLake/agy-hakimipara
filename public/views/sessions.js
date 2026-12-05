@@ -1,11 +1,17 @@
 async function refreshWhitelist() {
+  const wlGroups = document.getElementById('wlGroups');
+  if (!wlGroups) return;
   try {
     const w = await api('/api/whitelist');
-    document.getElementById('wlGroups').value = (w.allow.groups || []).join(', ');
-    document.getElementById('wlPrivate').value = (w.allow.private || []).join(', ');
-    document.getElementById('ownerQQ').value = w.ownerQQ != null ? String(w.ownerQQ) : '';
-    document.getElementById('dnGroups').value = (w.deny.groups || []).join(', ');
-    document.getElementById('dnPrivate').value = (w.deny.private || []).join(', ');
+    wlGroups.value = (w.allow.groups || []).join(', ');
+    const wlPrivate = document.getElementById('wlPrivate');
+    const ownerQQ = document.getElementById('ownerQQ');
+    const dnGroups = document.getElementById('dnGroups');
+    const dnPrivate = document.getElementById('dnPrivate');
+    if (wlPrivate) wlPrivate.value = (w.allow.private || []).join(', ');
+    if (ownerQQ) ownerQQ.value = w.ownerQQ != null ? String(w.ownerQQ) : '';
+    if (dnGroups) dnGroups.value = (w.deny.groups || []).join(', ');
+    if (dnPrivate) dnPrivate.value = (w.deny.private || []).join(', ');
   } catch {}
 }
 
@@ -87,11 +93,14 @@ async function refreshSessions() {
 }
 
 async function refreshPending() {
+  const box = document.getElementById('pendingList');
+  if (!box) return;
   try {
     const p = await api('/api/pending');
-    const box = document.getElementById('pendingList');
-    document.getElementById('metricPending').textContent = p.pending.length;
-    document.getElementById('pendingCount').textContent = p.pending.length;
+    const metricEl = document.getElementById('metricPending');
+    const countEl = document.getElementById('pendingCount');
+    if (metricEl) metricEl.textContent = p.pending.length;
+    if (countEl) countEl.textContent = p.pending.length;
     if (!p.pending.length) { box.innerHTML = '<div class="empty-state"><strong>暂时没有待处理请求</strong><p>AI 的提问或工具审批会出现在这里，请前往对应 QQ 会话回复。</p></div>'; return; }
     let html = '<table><tr><th>会话</th><th>类型</th><th>详情</th></tr>';
     for (const x of p.pending) {
@@ -305,16 +314,6 @@ document.getElementById('dshEffortSave').addEventListener('click', async functio
 });
 document.getElementById('silentOn').addEventListener('click', async () => { await api('/api/role-mode', 'POST', { mode: 'silent' }); refresh(); });
 document.getElementById('silentOff').addEventListener('click', async () => { await api('/api/role-mode', 'POST', { mode: 'active' }); refresh(); });
-document.getElementById('wlSave').addEventListener('click', async () => {
-  const parse = (s) => s.split(/[,，\s]+/).map(x => x.trim()).filter(Boolean).map(Number).filter(Number.isFinite);
-  const r = await api('/api/whitelist', 'POST', {
-    allow: { private: parse(document.getElementById('wlPrivate').value), groups: parse(document.getElementById('wlGroups').value) },
-    deny: { private: parse(document.getElementById('dnPrivate').value), groups: parse(document.getElementById('dnGroups').value) },
-    ownerQQ: document.getElementById('ownerQQ').value.trim()
-  });
-  if (r.ok) { refreshWhitelist(); refresh(); uiAlert('白名单已保存并生效'); }
-  else uiAlert(r.error || '保存失败');
-});
 document.getElementById('tsSend').addEventListener('click', async () => {
   const r = await api('/api/test-send', 'POST', {
     kind: document.getElementById('tsKind').value,
@@ -335,16 +334,6 @@ document.getElementById('clearWsBtn').addEventListener('click', async () => {
   document.getElementById('clearWsMsg').textContent = r.ok ? (`✅ 已归档 ${r.archivedCount} 个会话，工作区已清空`) : ('❌ ' + (r.error || '失败'));
   document.getElementById('clearWsMsg').className = r.ok ? 'meta ok' : 'meta err';
   refreshSessions(); refresh();
-});
-document.getElementById('aiNotifySend').addEventListener('click', async () => {
-  const kind = document.getElementById('aiNotifyKind').value;
-  const id = document.getElementById('aiNotifyId').value.trim();
-  const message = document.getElementById('aiNotifyMessage').value.trim();
-  if (!id || !message) { uiAlert('请填写群号/QQ 号和提醒内容'); return; }
-  const r = await api('/api/console/notify-ai', 'POST', { key: kind + ':' + id, message });
-  const msg = document.getElementById('aiNotifyMsg');
-  msg.textContent = r.ok ? ('✅ 已投递至会话：' + r.sessionId) : ('❌ ' + (r.error || '失败'));
-  msg.className = r.ok ? 'meta ok' : 'meta err';
 });
 
 // ── 语音库与语音发送（调试面板） ───────────────────────────────────────────

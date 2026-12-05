@@ -370,16 +370,20 @@ document.getElementById('obSaveWhitelistBtn').addEventListener('click', async fu
   const msg = document.getElementById('obWhitelistMsg');
   const splitIds = (v) => String(v || '').split(/[,，\s]+/).map((s) => s.trim()).filter(Boolean);
   const ownerRaw = document.getElementById('obOwnerQQ').value.trim();
+  const dnGroupsEl = document.getElementById('dnGroups');
+  const dnPrivateEl = document.getElementById('dnPrivate');
   const payload = {
     ownerQQ: ownerRaw || null,
     allow: {
       groups: splitIds(document.getElementById('obAllowGroups').value),
       private: splitIds(document.getElementById('obAllowPrivate').value),
     },
-    deny: {
-      groups: splitIds(document.getElementById('dnGroups').value),
-      private: splitIds(document.getElementById('dnPrivate').value),
-    },
+    ...(dnGroupsEl && dnPrivateEl ? {
+      deny: {
+        groups: splitIds(dnGroupsEl.value),
+        private: splitIds(dnPrivateEl.value),
+      },
+    } : {}),
   };
   try {
     const r = await api('/api/whitelist', 'POST', payload);
