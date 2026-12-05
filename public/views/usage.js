@@ -164,6 +164,24 @@ document.getElementById('usageChartControls').addEventListener('click', async (e
 // 金额一律在渲染时算，价目表改了不需要重算历史。
 let usageSelectedKey = '';
 let usageConversationsCache = [];
+let usageLastSummary = null;
+
+function usageSessionDisplayName(key) {
+  const k = String(key || '').trim();
+  if (!k) return '';
+  return typeof getLiveSessionDisplayName === 'function' ? String(getLiveSessionDisplayName(k) || '').trim() : '';
+}
+function usageSessionLabel(key) {
+  const k = String(key || '').trim();
+  if (!k) return '未归属';
+  return usageSessionDisplayName(k) || k;
+}
+function usageSessionOptionText(key) {
+  const k = String(key || '').trim();
+  if (!k) return '未归属';
+  const dn = usageSessionDisplayName(k);
+  return dn ? `${dn} (${k})` : k;
+}
 
 function usageNum(n) {
   const v = Number(n) || 0;
@@ -210,11 +228,11 @@ function syncUsageKeySelect(keys) {
   const sel = document.getElementById('usageKeySelect');
   if (!sel) return;
   if (!keys.includes(usageSelectedKey)) usageSelectedKey = keys[0] || '';
-  const signature = keys.join('\u0000');
+  const signature = keys.map(k => `${k}\u0001${usageSessionDisplayName(k)}`).join('\u0000');
   if (sel.dataset.signature !== signature) {
     sel.dataset.signature = signature;
     sel.innerHTML = keys.length
-      ? keys.map(k => `<option value="${esc(k)}">${esc(k)}</option>`).join('')
+      ? keys.map(k => `<option value="${esc(k)}">${esc(usageSessionOptionText(k))}</option>`).join('')
       : '<option value="">（暂无会话）</option>';
   }
   // 每 3 秒的轮询不得覆盖用户正在操作的控件。
@@ -222,6 +240,7 @@ function syncUsageKeySelect(keys) {
 }
 
 function renderUsageConversations(r) {
+  usageLastSummary = r;
   const box = document.getElementById('usageConversations');
   const list = r.conversations || [];
   const sym = r.symbol || '¥';
@@ -231,15 +250,20 @@ function renderUsageConversations(r) {
     return;
   }
   const maxCost = Math.max(...list.map(x => Number(x.cost) || 0), 0);
-  let html = '<table><tr><th>会话</th><th>类型</th><th class="num">轮数</th><th class="num">步数</th><th class="num">未命中输入</th><th class="num">命中输入</th><th class="num">命中率</th><th class="num">输出</th><th class="num">花费</th><th>占比</th></tr>';
+  let html = '<table><tr><th>会话</th><th>占比</th><th class="num">花费</th><th>类型</th><th class="num">轮数</th><th class="num">步数</th><th class="num">未命中输入</th><th class="num">命中输入</th><th class="num">命中率</th><th class="num">输出</th></tr>';
   for (const c of list) {
     const key = String(c.key ?? '');
     const isInternal = key.startsWith('internal:');
     const type = isInternal ? '<span class="pill b">内部</span>'
       : (key.startsWith('private:') ? '<span class="pill b">私聊</span>' : '<span class="pill g">群</span>');
     const b = c.buckets || {};
+    const dn = usageSessionDisplayName(key);
+    const label = dn || key;
+    const tip = dn ? `${dn} (${key})` : key;
     html += '<tr>'
-      + `<td class="usage-key"><button class="usage-key-button" data-usage-key="${esc(key)}" aria-pressed="${key === usageSelectedKey}">${esc(key)}</button></td>`
+      + `<td class="usage-key"><button class="usage-key-button" data-usage-key="${esc(key)}" title="${esc(tip)}" aria-pressed="${key === usageSelectedKey}">${esc(label)}</button></td>`
+      + `<td>${usageBar(maxCost > 0 ? (Number(c.cost) || 0) / maxCost : 0)}</td>`
+      + `<td class="num">${usageMoney(c.cost, sym)}</td>`
       + `<td>${type}</td>`
       + `<td class="num">${usageNum(c.turns)}</td>`
       + `<td class="num">${usageNum(c.steps)}</td>`
@@ -247,8 +271,6 @@ function renderUsageConversations(r) {
       + `<td class="num">${usageNum(b.cacheHit)}</td>`
       + `<td class="num">${usagePct(usageRate(b))}</td>`
       + `<td class="num">${usageNum(b.output)}</td>`
-      + `<td class="num">${usageMoney(c.cost, sym)}</td>`
-      + `<td>${usageBar(maxCost > 0 ? (Number(c.cost) || 0) / maxCost : 0)}</td>`
       + '</tr>';
   }
   html += '</table>';
@@ -270,13 +292,19 @@ function renderUsageConversations(r) {
   }));
 }
 
+function rerenderUsageSessionNames() {
+  if (!usageLastSummary) return;
+  renderUsageConversations(usageLastSummary);
+  syncUsageKeySelect((usageLastSummary.conversations || []).map(c => String(c.key ?? '')));
+}
+
 function renderUsageTurns(r) {
   const box = document.getElementById('usageTurns');
   const scope = document.getElementById('usageTurnScope');
   const rows = r.turns || [];
   const sym = r.symbol || '¥';
   if (scope) {
-    scope.textContent = `${esc(r.key || '')} ｜ 共 ${rows.length} 轮可追溯 ｜ 已归属 ${usageMoney(r.attributedCost, sym)}`
+    scope.textContent = `${usageSessionOptionText(r.key || '')} ｜ 共 ${rows.length} 轮可追溯 ｜ 已归属 ${usageMoney(r.attributedCost, sym)}`
       + (Number(r.unattributedCost) > 0 ? ` ｜ 未逐轮归属 ${usageMoney(r.unattributedCost, sym)}` : '');
   }
   if (!rows.length) {
@@ -310,7 +338,7 @@ function renderUsageRecent(r) {
   for (const e of list) {
     html += '<tr>'
       + `<td>${esc(usageTime(e.time))}</td>`
-      + `<td>${esc(e.key || '未归属')}</td>`
+      + `<td title="${esc(e.key || '未归属')}">${esc(usageSessionLabel(e.key))}</td>`
       + `<td class="num">#${esc(e.turn)}</td>`
       + `<td class="num">${esc(e.step)}</td>`
       + `<td class="num">${usageNum(e.cacheMiss)}</td>`

@@ -52,6 +52,7 @@ function applyLiveSessionNames(mapObj) {
   }
   syncLiveSessionSelects();
   renderLiveSessionChips();
+  if (typeof rerenderUsageSessionNames === 'function') rerenderUsageSessionNames();
 }
 
 function setLiveConnState(state, text) {

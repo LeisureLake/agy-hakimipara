@@ -2016,7 +2016,7 @@ button:active:not(:disabled) {
 #section-usage .metric strong { font-variant-numeric:tabular-nums }
 #section-usage td.num, #section-usage th.num { text-align:right; font-variant-numeric:tabular-nums; white-space:nowrap }
 #section-usage td.usage-key { white-space:nowrap }
-#section-usage .usage-key-button { background:none; border:0; padding:0; color:var(--accent); cursor:pointer; font:inherit }
+#section-usage .usage-key-button { background:none; border:0; padding:0; color:var(--accent); cursor:pointer; font:inherit; max-width:240px; overflow:hidden; text-overflow:ellipsis; white-space:nowrap; display:inline-block; vertical-align:middle; text-align:left }
 #section-usage .usage-key-button:hover { text-decoration:underline }
 #section-usage .usage-key-button[aria-pressed="true"] { color:var(--text-strong); font-weight:600 }
 #section-usage .usage-bar-wrap { display:flex; align-items:center; gap:8px; min-width:96px }
