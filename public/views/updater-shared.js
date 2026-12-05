@@ -434,6 +434,7 @@ document.getElementById('openExternalBrowser').addEventListener('click', async f
   const dataDirEl = document.getElementById('updDataDirHint');
   const progressWrapEl = document.getElementById('updProgressWrap');
   const progressStageEl = document.getElementById('updProgressStage');
+  const progressSpeedEl = document.getElementById('updProgressSpeed');
   const progressPctEl = document.getElementById('updProgressPct');
   const progressBarEl = document.getElementById('updProgressBar');
   const progressFillEl = document.getElementById('updProgressFill');
@@ -457,12 +458,39 @@ document.getElementById('openExternalBrowser').addEventListener('click', async f
     return '';
   }
 
-  // 更新液态玻璃进度条数值、阶段文案与 4 步进度指示点
-  function setUpdateProgress(percent, stageText, { state = 'running', step = '' } = {}) {
+  function formatUpdSpeed(bps) {
+    const n = Number(bps) || 0;
+    if (n <= 0) return '0 B/s';
+    if (n >= 1024 * 1024) return `${(n / (1024 * 1024)).toFixed(2)} MB/s`;
+    if (n >= 1024) return `${Math.round(n / 1024)} KB/s`;
+    return `${Math.round(n)} B/s`;
+  }
+
+  function formatUpdBytes(bytes) {
+    const n = Number(bytes) || 0;
+    if (n <= 0) return '';
+    if (n >= 1024 * 1024) return `${(n / (1024 * 1024)).toFixed(1)} MB`;
+    if (n >= 1024) return `${Math.round(n / 1024)} KB`;
+    return `${Math.round(n)} B`;
+  }
+
+  // 更新液态玻璃进度条数值、实时网速、阶段文案与 4 步进度指示点
+  function setUpdateProgress(percent, stageText, { state = 'running', step = '', speedText = '', stalled = false } = {}) {
     if (!progressWrapEl) return;
     const pct = Math.min(100, Math.max(0, Math.round(Number(percent) || 0)));
     progressWrapEl.hidden = false;
     if (progressStageEl && stageText) progressStageEl.textContent = stageText;
+    if (progressSpeedEl) {
+      if (speedText) {
+        progressSpeedEl.textContent = speedText;
+        progressSpeedEl.hidden = false;
+        progressSpeedEl.classList.toggle('is-stalled', Boolean(stalled));
+      } else {
+        progressSpeedEl.textContent = '';
+        progressSpeedEl.hidden = true;
+        progressSpeedEl.classList.remove('is-stalled');
+      }
+    }
     if (progressPctEl) progressPctEl.textContent = `${pct}%`;
     if (progressBarEl) progressBarEl.setAttribute('aria-valuenow', String(pct));
     if (progressFillEl) {
@@ -597,7 +625,10 @@ document.getElementById('openExternalBrowser').addEventListener('click', async f
     checkBtn.disabled = true;
     let displayPct = 6;
     let displayStage = 'download';
-    setUpdateProgress(displayPct, '正在连接更新服务…', { state: 'running', step: 'download' });
+    let lastSeenBytes = 0;
+    let lastServerDataAt = 0;
+    let lastByteChangeAt = Date.now();
+    setUpdateProgress(displayPct, '正在连接更新服务…', { state: 'running', step: 'download', speedText: '连接测速中…' });
     statusMsgEl.textContent = '⏳ 正在从 GitHub 下载最新代码、校验完整性并同步插件目录（约需 5~25 秒，请勿关闭）…';
     statusMsgEl.className = 'meta';
 
@@ -608,19 +639,42 @@ document.getElementById('openExternalBrowser').addEventListener('click', async f
         const pr = await api('/api/system/update-progress');
         const p = pr?.progress;
         if (!p) return;
+        const now = Date.now();
         const backendPct = Number(p.percent) || 0;
         const step = mapBackendStageToStep(p.stage) || displayStage;
         displayStage = step;
+        const bytesNow = Number(p.downloadedBytes) || 0;
+        const srvDataAt = Number(p.lastDataAt) || 0;
+        if (bytesNow > lastSeenBytes || srvDataAt > lastServerDataAt) {
+          lastSeenBytes = Math.max(lastSeenBytes, bytesNow);
+          lastServerDataAt = Math.max(lastServerDataAt, srvDataAt);
+          lastByteChangeAt = now;
+        }
+        const isNetStage = p.stage === 'remote' || p.stage === 'download';
+        const stallMs = now - lastByteChangeAt;
+        const stalled = isNetStage && p.stage === 'download' && stallMs >= 6000;
         if (backendPct > displayPct) {
           displayPct = backendPct;
-        } else if (p.stage === 'download' && displayPct < 58) {
-          // 源码包下载阶段耗时较长，做平滑微步插值防进度条长时间停滞
+        } else if (p.stage === 'download' && !stalled && displayPct < 58 && Number(p.speedBps) > 0) {
           displayPct += 1;
+        }
+        let speedText = '';
+        if (isNetStage) {
+          if (stalled) {
+            speedText = `0 B/s · 网络疑似停滞 (${Math.floor(stallMs / 1000)}s)`;
+          } else if (Number(p.speedBps) > 0) {
+            const dlTxt = formatUpdBytes(bytesNow);
+            const totTxt = Number(p.totalBytes) > 0 ? formatUpdBytes(p.totalBytes) : '';
+            const sizeTxt = dlTxt ? (totTxt ? `${dlTxt} / ${totTxt}` : dlTxt) : '';
+            speedText = sizeTxt ? `${formatUpdSpeed(p.speedBps)} · ${sizeTxt}` : formatUpdSpeed(p.speedBps);
+          } else {
+            speedText = '连接测速中…';
+          }
         }
         if (p.stage === 'error') {
           setUpdateProgress(displayPct, p.detail || '更新失败', { state: 'error', step });
         } else {
-          setUpdateProgress(displayPct, p.detail || '正在处理更新…', { state: 'running', step });
+          setUpdateProgress(displayPct, p.detail || '正在处理更新…', { state: 'running', step, speedText, stalled });
         }
       } catch {}
     }, 350);

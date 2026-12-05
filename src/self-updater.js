@@ -536,10 +536,54 @@ export function copyTreeSafeSync(src, dst, { filter } = {}) {
   }
 }
 
+function parseByteToken(numStr, unitStr) {
+  const num = Number(numStr);
+  if (!Number.isFinite(num) || num < 0) return 0;
+  const u = String(unitStr || 'B').toLowerCase();
+  if (u === 'kib' || u === 'k') return Math.round(num * 1024);
+  if (u === 'kb') return Math.round(num * 1000);
+  if (u === 'mib' || u === 'm') return Math.round(num * 1024 * 1024);
+  if (u === 'mb') return Math.round(num * 1000 * 1000);
+  if (u === 'gib' || u === 'g') return Math.round(num * 1024 * 1024 * 1024);
+  if (u === 'gb') return Math.round(num * 1000 * 1000 * 1000);
+  return Math.round(num);
+}
+
+/**
+ * 解析 `git clone --progress` 的 stderr 进度片段，提取阶段、百分比、已下载字节数与实时速率。
+ * @param {string} chunkText
+ */
+export function parseGitProgressChunk(chunkText) {
+  const raw = String(chunkText || '');
+  if (!raw) return null;
+  const parts = raw.split(/[\r\n]+/).map((s) => s.trim()).filter(Boolean);
+  for (let i = parts.length - 1; i >= 0; i -= 1) {
+    const line = parts[i];
+    const mPhase = line.match(/(Receiving objects|Resolving deltas|Updating files):\s+(\d{1,3})%/i);
+    if (!mPhase) continue;
+    const rawPhase = mPhase[1].toLowerCase();
+    const phase = rawPhase.startsWith('receiving')
+      ? 'receiving'
+      : (rawPhase.startsWith('resolving') ? 'resolving' : 'updating');
+    const pct = Math.min(100, Math.max(0, Number(mPhase[2]) || 0));
+    let downloadedBytes = 0;
+    let speedBps = 0;
+    const mStats = line.match(/,\s*([\d.]+)\s*(B|KiB|MiB|GiB|KB|MB|GB)(?:\s*\|\s*([\d.]+)\s*(B|KiB|MiB|GiB|KB|MB|GB)\/s)?/i);
+    if (mStats) {
+      downloadedBytes = parseByteToken(mStats[1], mStats[2]);
+      if (mStats[3] && mStats[4]) {
+        speedBps = parseByteToken(mStats[3], mStats[4]);
+      }
+    }
+    return { phase, pct, downloadedBytes, speedBps };
+  }
+  return null;
+}
+
 /**
  * 异步非阻塞子进程执行器（防止在线更新期间阻塞 bridge.js 事件循环导致 OneBot 掉线或代理超时）。
  */
-export function runCommandAsync(cmd, args, { cwd, timeoutMs = 90_000, windowsVerbatimArguments = false } = {}) {
+export function runCommandAsync(cmd, args, { cwd, timeoutMs = 90_000, windowsVerbatimArguments = false, onStderr = null } = {}) {
   return new Promise((resolve) => {
     let stdout = '';
     let stderr = '';
@@ -576,26 +620,58 @@ export function runCommandAsync(cmd, args, { cwd, timeoutMs = 90_000, windowsVer
       if (stdout.length < 65536) stdout += chunk.toString('utf8');
     });
     child.stderr?.on('data', (chunk) => {
-      if (stderr.length < 65536) stderr += chunk.toString('utf8');
+      const text = chunk.toString('utf8');
+      if (stderr.length < 65536) stderr += text;
+      if (typeof onStderr === 'function') {
+        try { onStderr(text); } catch {}
+      }
     });
     child.on('error', (err) => finish(null, err));
     child.on('close', (code) => finish(code));
   });
 }
 
-async function downloadSourceToStaging({ slug, branch, tmpBase, fetchImpl = fetch }) {
-  // 方式 A：在独立子目录 staging-git 中异步执行 git shallow clone（带低速超时，防止 Windows schannel 卡死）
+async function downloadSourceToStaging({ slug, branch, tmpBase, fetchImpl = fetch, onDownloadProgress = null }) {
+  // 方式 A：在独立子目录 staging-git 中异步执行 git shallow clone（带低速超时与实时 --progress）
   const gitStagingDir = path.join(tmpBase, 'staging-git');
+  let gitLastBytes = 0;
+  let gitLastAt = Date.now();
   const gitClone = await runCommandAsync(
     'git',
     [
       '-c', 'http.lowSpeedLimit=1024',
       '-c', 'http.lowSpeedTime=20',
-      'clone', '--depth', '1', '--branch', branch,
+      'clone', '--progress', '--depth', '1', '--branch', branch,
       `https://github.com/${slug}.git`,
       gitStagingDir,
     ],
-    { timeoutMs: 75_000 },
+    {
+      timeoutMs: 75_000,
+      onStderr: (chunkText) => {
+        if (typeof onDownloadProgress !== 'function') return;
+        const parsed = parseGitProgressChunk(chunkText);
+        if (!parsed) return;
+        const now = Date.now();
+        if (parsed.downloadedBytes > gitLastBytes) {
+          gitLastBytes = parsed.downloadedBytes;
+          gitLastAt = now;
+        }
+        const pct = parsed.phase === 'receiving'
+          ? 25 + Math.round((parsed.pct / 100) * 33)
+          : (parsed.phase === 'resolving' ? 58 + Math.round((parsed.pct / 100) * 4) : 62);
+        const detail = parsed.phase === 'receiving'
+          ? `正在通过 Git 拉取源码 (${parsed.pct}%)…`
+          : (parsed.phase === 'resolving' ? `正在索引 Git 对象 (${parsed.pct}%)…` : '正在检出文件…');
+        onDownloadProgress({
+          percent: pct,
+          downloadedBytes: parsed.downloadedBytes || gitLastBytes,
+          totalBytes: 0,
+          speedBps: parsed.speedBps,
+          detail,
+          lastDataAt: gitLastAt,
+        });
+      },
+    },
   );
   if (gitClone.status === 0 && fs.existsSync(path.join(gitStagingDir, 'package.json'))) {
     return { method: 'git-clone', stagingDir: gitStagingDir };
@@ -603,7 +679,7 @@ async function downloadSourceToStaging({ slug, branch, tmpBase, fetchImpl = fetc
   // Windows 下被杀死的 git 进程可能短暂持有目录句柄，忽略清理异常并改用全新独立目录 staging-tarball，根除 EPERM！
   try { fs.rmSync(gitStagingDir, { recursive: true, force: true }); } catch {}
 
-  // 方式 B：在全新的独立目录 staging-tarball 下载 GitHub 官方 tar.gz 并使用纯 Node.js UTF-8 解包器落盘（彻底规避 Windows tar.exe GBK 代码页报错）
+  // 方式 B：在全新的独立目录 staging-tarball 流式下载 GitHub 官方 tar.gz 并使用纯 Node.js UTF-8 解包器落盘
   const tarStagingDir = path.join(tmpBase, 'staging-tarball');
   fs.mkdirSync(tarStagingDir, { recursive: true });
   const tarUrl = `https://codeload.github.com/${slug}/tar.gz/refs/heads/${encodeURIComponent(branch)}`;
@@ -614,7 +690,64 @@ async function downloadSourceToStaging({ slug, branch, tmpBase, fetchImpl = fetc
   if (!res.ok) {
     throw new Error(`下载更新压缩包失败（HTTP ${res.status}）`);
   }
-  const buf = Buffer.from(await res.arrayBuffer());
+  let buf;
+  if (res.body && typeof res.body.getReader === 'function') {
+    const totalBytes = Math.max(0, Number(res.headers?.get?.('content-length')) || 0);
+    const reader = res.body.getReader();
+    const chunks = [];
+    let downloadedBytes = 0;
+    let winBytes = 0;
+    let winStart = Date.now();
+    let lastEmitAt = 0;
+    let lastSpeedBps = 0;
+    while (true) {
+      const { done, value } = await reader.read();
+      if (done) break;
+      if (!value || !value.byteLength) continue;
+      chunks.push(Buffer.from(value));
+      const now = Date.now();
+      downloadedBytes += value.byteLength;
+      winBytes += value.byteLength;
+      const winElapsed = now - winStart;
+      if (winElapsed >= 400) {
+        lastSpeedBps = Math.round((winBytes * 1000) / Math.max(1, winElapsed));
+        if (winElapsed >= 1000) {
+          winBytes = 0;
+          winStart = now;
+        }
+      }
+      if (typeof onDownloadProgress === 'function' && now - lastEmitAt >= 250) {
+        lastEmitAt = now;
+        const speedNow = lastSpeedBps || Math.round((winBytes * 1000) / Math.max(100, now - winStart));
+        const pct = totalBytes > 0
+          ? 25 + Math.round((Math.min(1, downloadedBytes / totalBytes)) * 37)
+          : Math.min(58, 25 + Math.floor(downloadedBytes / 122880));
+        onDownloadProgress({
+          percent: pct,
+          downloadedBytes,
+          totalBytes,
+          speedBps: speedNow,
+          detail: '正在从 GitHub 下载压缩包…',
+          lastDataAt: now,
+        });
+      }
+    }
+    buf = Buffer.concat(chunks);
+    if (typeof onDownloadProgress === 'function') {
+      const now = Date.now();
+      const speedFinal = lastSpeedBps || Math.round((downloadedBytes * 1000) / Math.max(100, now - winStart));
+      onDownloadProgress({
+        percent: 62,
+        downloadedBytes,
+        totalBytes: totalBytes || downloadedBytes,
+        speedBps: speedFinal,
+        detail: '源码压缩包下载完成，准备解压…',
+        lastDataAt: now,
+      });
+    }
+  } else {
+    buf = Buffer.from(await res.arrayBuffer());
+  }
   try {
     extractTarGzBufferSync(buf, tarStagingDir, { stripComponents: 1 });
   } catch (err) {
@@ -639,9 +772,9 @@ export async function performOnlineUpdate({
   sourceTarballDir = '', // 仅供离线单元测试注入本地模拟上游目录
   onProgress = null,
 } = {}) {
-  const emit = (stage, percent, detail) => {
+  const emit = (stage, percent, detail, extra = {}) => {
     try {
-      onProgress?.({ stage, percent, detail, at: Date.now() });
+      onProgress?.({ stage, percent, detail, ...extra, at: Date.now() });
     } catch {}
   };
   const dstDir = targetPluginDir ? path.resolve(targetPluginDir) : getInstalledPluginDir();
@@ -683,11 +816,24 @@ export async function performOnlineUpdate({
     } else {
       emit('remote', 18, '连接 GitHub 获取最新版本信息…');
       remoteInfo = await fetchRemoteLatestInfo({ repo: slug, branch, fetchImpl });
-      emit('download', 32, '正在从 GitHub 下载最新源码…');
-      const dl = await downloadSourceToStaging({ slug, branch, tmpBase, fetchImpl });
+      emit('download', 25, '正在从 GitHub 下载最新源码…', { speedBps: 0, downloadedBytes: 0, totalBytes: 0, lastDataAt: Date.now() });
+      const dl = await downloadSourceToStaging({
+        slug,
+        branch,
+        tmpBase,
+        fetchImpl,
+        onDownloadProgress: (dp) => {
+          emit('download', dp.percent, dp.detail || '正在从 GitHub 下载最新源码…', {
+            speedBps: dp.speedBps || 0,
+            downloadedBytes: dp.downloadedBytes || 0,
+            totalBytes: dp.totalBytes || 0,
+            lastDataAt: dp.lastDataAt || Date.now(),
+          });
+        },
+      });
       method = dl.method;
       stagingDir = dl.stagingDir;
-      emit('download', 62, '源码下载完成，准备校验…');
+      emit('download', 62, '源码下载完成，准备校验…', { speedBps: 0 });
       const gitHead = readGitHeadMeta(stagingDir);
       if (gitHead?.commitSha) {
         remoteInfo.commitSha = gitHead.commitSha;
@@ -697,7 +843,7 @@ export async function performOnlineUpdate({
       }
     }
 
-    emit('verify', 68, '校验文件完整性…');
+    emit('verify', 68, '校验文件完整性…', { speedBps: 0 });
     verifyStagingIntegrity(stagingDir);
 
     fs.mkdirSync(dstDir, { recursive: true });

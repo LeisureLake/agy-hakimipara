@@ -5784,6 +5784,30 @@ button:active:not(:disabled) {
     margin-bottom: 8px;
     font-size: 12.5px;
   }
+  .lg-upd-head-right {
+    display: inline-flex;
+    align-items: center;
+    gap: 8px;
+    flex-shrink: 0;
+  }
+  .lg-upd-speed {
+    font-size: 11px;
+    font-variant-numeric: tabular-nums;
+    padding: 2px 8px;
+    border-radius: 999px;
+    background: rgba(59, 130, 246, 0.14);
+    border: 1px solid rgba(96, 165, 250, 0.28);
+    color: var(--text);
+    white-space: nowrap;
+  }
+  .lg-upd-speed.is-stalled {
+    background: rgba(245, 158, 11, 0.16);
+    border-color: rgba(245, 158, 11, 0.45);
+    color: #fbbf24;
+  }
+  :root:not([data-theme="dark"]) .lg-upd-speed.is-stalled {
+    color: #b45309;
+  }
   .lg-upd-stage {
     color: var(--text);
     font-weight: 550;
@@ -7949,7 +7973,10 @@ agy-hakimipara_web-search-safe/*</pre>
         <div id="updProgressWrap" class="lg-upd-progress" hidden>
           <div class="lg-upd-head">
             <span id="updProgressStage" class="lg-upd-stage">准备更新…</span>
-            <strong id="updProgressPct" class="lg-upd-pct">0%</strong>
+            <div class="lg-upd-head-right">
+              <span id="updProgressSpeed" class="lg-upd-speed" hidden></span>
+              <strong id="updProgressPct" class="lg-upd-pct">0%</strong>
+            </div>
           </div>
           <div class="lg-upd-track" role="progressbar" aria-valuemin="0" aria-valuemax="100" aria-valuenow="0" id="updProgressBar">
             <div class="lg-upd-fill" id="updProgressFill" style="width:0%"></div>

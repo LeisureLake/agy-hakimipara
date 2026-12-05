@@ -150,6 +150,10 @@ export function createUsageAndSystemRoutes(ctx) {
           stage: 'idle',
           percent: 0,
           detail: '',
+          speedBps: 0,
+          downloadedBytes: 0,
+          totalBytes: 0,
+          lastDataAt: 0,
           ok: null,
           error: '',
           updatedAt: 0,
@@ -170,6 +174,10 @@ export function createUsageAndSystemRoutes(ctx) {
             stage: 'prepare',
             percent: 0,
             detail: '',
+            speedBps: 0,
+            downloadedBytes: 0,
+            totalBytes: 0,
+            lastDataAt: 0,
             ok: null,
             error: '',
             ...prev,
@@ -177,7 +185,18 @@ export function createUsageAndSystemRoutes(ctx) {
             updatedAt: Date.now(),
           };
         };
-        setProgress({ running: true, stage: 'prepare', percent: 5, detail: '准备开始在线更新…', ok: null, error: '' });
+        setProgress({
+          running: true,
+          stage: 'prepare',
+          percent: 5,
+          detail: '准备开始在线更新…',
+          speedBps: 0,
+          downloadedBytes: 0,
+          totalBytes: 0,
+          lastDataAt: 0,
+          ok: null,
+          error: '',
+        });
         try {
           const body = await readBody();
           const targetPluginDir = getInstalledPluginDir();
@@ -189,16 +208,22 @@ export function createUsageAndSystemRoutes(ctx) {
             branch: String(body?.branch || cfg?.updater?.branch || 'main'),
             onProgress: (ev) => {
               if (!ev) return;
+              const stage = String(ev.stage || 'sync');
+              const isNetStage = stage === 'remote' || stage === 'download';
               setProgress({
                 running: true,
-                stage: String(ev.stage || 'sync'),
+                stage,
                 percent: Math.min(99, Math.max(0, Math.round(Number(ev.percent) || 0))),
                 detail: String(ev.detail || ''),
+                speedBps: isNetStage ? Math.max(0, Number(ev.speedBps) || 0) : 0,
+                ...(ev.downloadedBytes !== undefined ? { downloadedBytes: Math.max(0, Number(ev.downloadedBytes) || 0) } : {}),
+                ...(ev.totalBytes !== undefined ? { totalBytes: Math.max(0, Number(ev.totalBytes) || 0) } : {}),
+                ...(ev.lastDataAt !== undefined ? { lastDataAt: Number(ev.lastDataAt) || 0 } : {}),
               });
             },
           });
 
-          setProgress({ running: true, stage: 'mcp', percent: 94, detail: '刷新客户端 MCP 工具清单…' });
+          setProgress({ running: true, stage: 'mcp', percent: 94, detail: '刷新客户端 MCP 工具清单…', speedBps: 0 });
           try {
             const ep = await discoverClientLanguageServer({ force: true });
             if (ep) {

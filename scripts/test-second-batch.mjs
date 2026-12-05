@@ -24,7 +24,7 @@ import { createPromptAuditStore, estimatePromptTokens, estimatePreToggleSavings 
 import { createBridgeRouter } from '../src/routes/index.js';
 import { createSocialV2CoreRoutes } from '../src/routes/social-v2-core.js';
 import { createUsageAndSystemRoutes } from '../src/routes/usage-and-system.js';
-import { performOnlineUpdate } from '../src/self-updater.js';
+import { parseGitProgressChunk, performOnlineUpdate } from '../src/self-updater.js';
 import { attachOneBotEventDispatch } from '../src/events/onebot-dispatch.js';
 import { clearImageSearchCache, parseBingImagesHtml, webImageSearch } from '../src/web-search.js';
 import { createExtensionManager } from '../src/extensions-loader.js';
@@ -1507,7 +1507,24 @@ test('self-updater & usage-and-system: staged onProgress emits monotonic percent
     assert.equal(handled, true);
     assert.equal(progRes.ok, true);
     assert.equal(typeof progRes.progress.percent, 'number');
+    assert.equal(typeof progRes.progress.speedBps, 'number');
+    assert.equal(typeof progRes.progress.downloadedBytes, 'number');
   } finally {
     fs.rmSync(tmpRoot, { recursive: true, force: true });
   }
+});
+
+test('self-updater parseGitProgressChunk: extracts phase, pct, downloadedBytes and speedBps', () => {
+  const g1 = parseGitProgressChunk('Receiving objects:  45% (120/265), 1.24 MiB | 640.00 KiB/s\rReceiving objects:  50% (133/265), 1.50 MiB | 1.25 MiB/s');
+  assert.equal(g1.phase, 'receiving');
+  assert.equal(g1.pct, 50);
+  assert.equal(g1.downloadedBytes, Math.round(1.5 * 1024 * 1024));
+  assert.equal(g1.speedBps, Math.round(1.25 * 1024 * 1024));
+
+  const g2 = parseGitProgressChunk('Resolving deltas: 100% (42/42), done.');
+  assert.equal(g2.phase, 'resolving');
+  assert.equal(g2.pct, 100);
+  assert.equal(g2.speedBps, 0);
+
+  assert.equal(parseGitProgressChunk('Cloning into tmpdir...'), null);
 });
