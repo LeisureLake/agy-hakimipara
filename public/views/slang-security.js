@@ -443,21 +443,24 @@ document.getElementById('slangResearch').addEventListener('click', async () => {
 function loadSlangConfig() {
   api('/api/slang').then(r => {
     const c = r.config || {};
-    document.getElementById('slangEnabled').checked = c.enabled !== false;
-    document.getElementById('slangExtractMin').value = c.extractMinMessages ?? 10;
-    document.getElementById('slangCooldown').value = c.extractCooldownMs ?? 300000;
-    document.getElementById('slangThresholds').value = (c.inferenceThresholds || [2, 4, 8]).join(', ');
+    document.getElementById('slangEnabled').checked = c.enabled === true;
+    const autoExtEl = document.getElementById('slangAutoExtract');
+    if (autoExtEl) autoExtEl.checked = c.autoExtract === true;
+    document.getElementById('slangExtractMin').value = c.extractMinMessages ?? 30;
+    document.getElementById('slangCooldown').value = c.extractCooldownMs ?? 1800000;
+    document.getElementById('slangThresholds').value = (c.inferenceThresholds || [3, 6, 12]).join(', ');
     document.getElementById('slangInjectMax').value = c.injectMax ?? 8;
     document.getElementById('slangLearnerPreset').value = c.learnerPreset || 'qq-chat';
     document.getElementById('slangWorkspaceTitle').value = c.workspaceTitle || 'QQ 黑话学习';
-    document.getElementById('slangAutoResearch').checked = c.autoResearch !== false;
+    document.getElementById('slangAutoResearch').checked = c.autoResearch === true;
   }).catch(() => {});
 }
 document.getElementById('slangConfigSave').addEventListener('click', async () => {
   const r = await api('/api/slang/config', 'POST', {
     enabled: document.getElementById('slangEnabled').checked,
-    extractMinMessages: Number(document.getElementById('slangExtractMin').value) || 10,
-    extractCooldownMs: Number(document.getElementById('slangCooldown').value) || 300000,
+    autoExtract: document.getElementById('slangAutoExtract')?.checked === true,
+    extractMinMessages: Number(document.getElementById('slangExtractMin').value) || 30,
+    extractCooldownMs: Number(document.getElementById('slangCooldown').value) || 1800000,
     inferenceThresholds: document.getElementById('slangThresholds').value.split(/[,，\s]+/).map(Number).filter(Boolean),
     injectMax: Number(document.getElementById('slangInjectMax').value) || 8,
     learnerPreset: document.getElementById('slangLearnerPreset').value.trim(),

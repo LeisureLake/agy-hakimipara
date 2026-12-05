@@ -494,3 +494,115 @@ export async function webSearch(query, options = {}) {
   }
   return value;
 }
+
+const imageSearchCache = new Map(); // `${q}|${limit}` -> { at, value }
+
+export function clearImageSearchCache() {
+  imageSearchCache.clear();
+}
+
+function decodeHtmlAttrs(str) {
+  return String(str ?? '')
+    .replace(/&quot;/gi, '"')
+    .replace(/&#34;/gi, '"')
+    .replace(/&#39;/gi, "'")
+    .replace(/&apos;/gi, "'")
+    .replace(/&amp;/gi, '&')
+    .replace(/&lt;/gi, '<')
+    .replace(/&gt;/gi, '>');
+}
+
+/**
+ * 解析 Bing Images 异步接口 HTML 片段中的图片元数据列表。
+ */
+export function parseBingImagesHtml(html, maxResults = 6) {
+  const raw = String(html ?? '');
+  const limit = Math.max(1, Math.min(20, Math.round(Number(maxResults) || 6)));
+  const seenUrls = new Set();
+  const out = [];
+  const matches = raw.matchAll(/m="([^"]+)"/g);
+  for (const m of matches) {
+    if (out.length >= limit) break;
+    const jsonStr = decodeHtmlAttrs(m[1]);
+    if (!jsonStr.includes('"murl"')) continue;
+    let obj;
+    try {
+      obj = JSON.parse(jsonStr);
+    } catch {
+      continue;
+    }
+    const imageUrl = typeof obj?.murl === 'string' ? obj.murl.trim() : '';
+    if (!/^https?:\/\//i.test(imageUrl) || seenUrls.has(imageUrl)) continue;
+    seenUrls.add(imageUrl);
+    const thumbUrl = typeof obj?.turl === 'string' && /^https?:\/\//i.test(obj.turl.trim()) ? obj.turl.trim() : '';
+    const sourceUrl = typeof obj?.purl === 'string' && /^https?:\/\//i.test(obj.purl.trim()) ? obj.purl.trim() : '';
+    const title = decodeHtmlAttrs(typeof obj?.t === 'string' ? obj.t : '').replace(/\s+/g, ' ').trim().slice(0, 120);
+    out.push({
+      title,
+      imageUrl,
+      ...(thumbUrl ? { thumbUrl } : {}),
+      ...(sourceUrl ? { sourceUrl } : {}),
+      ...(Number(obj?.mw) > 0 && Number(obj?.mh) > 0 ? { width: Number(obj.mw), height: Number(obj.mh) } : {}),
+    });
+  }
+  return out;
+}
+
+/**
+ * 免 Key 联网搜图（优先 cn.bing.com/images/async，失败回退 www.bing.com/images/async），
+ * 走 SSRF 安全抓取并返回可供 `qq_send_web_image` 使用的公网图片链接。
+ */
+export async function webImageSearch(query, { maxResults = 6, fetchImpl = safeFetch } = {}) {
+  const q = String(query ?? '').replace(/\[CQ:[^\]]*\]/gi, ' ').replace(/[\u0000-\u001f\u007f]/g, ' ').replace(/\s+/g, ' ').trim().slice(0, 120);
+  if (!q) throw new Error('查询词为空');
+  const limit = Math.max(1, Math.min(10, Math.round(Number(maxResults) || 6)));
+  const cacheKey = `${q}|${limit}`;
+  const cached = imageSearchCache.get(cacheKey);
+  if (cached && Date.now() - cached.at < CACHE_TTL_MS) return cached.value;
+
+  const hosts = ['https://cn.bing.com/images/async', 'https://www.bing.com/images/async'];
+  let images = [];
+  const errors = [];
+  for (const base of hosts) {
+    const u = new URL(base);
+    u.searchParams.set('q', q);
+    u.searchParams.set('first', '1');
+    u.searchParams.set('count', String(Math.min(16, Math.max(8, limit * 2))));
+    u.searchParams.set('mmasync', '1');
+    try {
+      const res = await fetchImpl(u.toString(), 260000, { allowPorts: [80, 443] });
+      if (res?.statusCode >= 200 && res?.statusCode < 300) {
+        const parsed = parseBingImagesHtml(res.body, limit);
+        if (parsed.length > 0) {
+          images = parsed;
+          break;
+        }
+        errors.push(`${u.hostname}: 未解析出有效图片链接`);
+      } else {
+        errors.push(`${u.hostname}: HTTP ${res?.statusCode ?? '?'}`);
+      }
+    } catch (err) {
+      errors.push(`${u.hostname}: ${err?.message ?? err}`);
+    }
+  }
+
+  if (images.length === 0 && errors.length >= hosts.length && errors.every((e) => !e.includes('未解析出'))) {
+    throw new Error(`搜图失败：${errors.join('；')}`);
+  }
+
+  const value = {
+    ok: true,
+    provider: 'bing-images',
+    query: q,
+    count: images.length,
+    images,
+    note: images.length > 0
+      ? '请从 images 里选一张最贴切的图片，把 imageUrl 与 fallbackUrl(填入 thumbUrl) 传给 qq_send_web_image 发送到 QQ（若原图防盗链，桥接会自动用 thumbUrl 兜底）。'
+      : '没有搜到合适的图片，建议换更具体/简短的关键词，或改用生成图片工具。',
+  };
+  imageSearchCache.set(cacheKey, { at: Date.now(), value });
+  if (imageSearchCache.size > CACHE_MAX_ENTRIES) {
+    for (const k of [...imageSearchCache.keys()].slice(0, imageSearchCache.size - CACHE_MAX_ENTRIES)) imageSearchCache.delete(k);
+  }
+  return value;
+}

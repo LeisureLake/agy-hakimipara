@@ -18,7 +18,7 @@
 import path from 'node:path';
 import { safeFetch } from './safe-fetch.js';
 import { resolveDataDir } from './runtime-paths.js';
-import { webSearch } from './web-search.js';
+import { webImageSearch, webSearch } from './web-search.js';
 import { McpServer } from '@modelcontextprotocol/sdk/server/mcp.js';
 import { StdioServerTransport } from '@modelcontextprotocol/sdk/server/stdio.js';
 import { z } from 'zod';
@@ -110,6 +110,32 @@ server.registerTool(
     } catch (error) {
       return {
         content: [{ type: 'text', text: `抓取失败：${error?.message ?? error}` }],
+        isError: true,
+      };
+    }
+  }
+);
+
+server.registerTool(
+  'web_image_search',
+  {
+    description: '只读免 Key 联网搜图（如搜表情包、头像、风景、梗图、商品/动漫截图）。返回候选图片列表，包含高清原图 imageUrl 与缩略图 thumbUrl（可用作防盗链兜底）。搜到后调用 qq_send_web_image 即可把图直接发到 QQ。',
+    inputSchema: z.object({
+      query: z.string().describe('搜图关键词，例如「小猫表情包」「可达鸭」「西湖夜景」'),
+      limit: z.number().int().min(1).max(10).optional().describe('返回候选图数量，默认 6，最多 10')
+    }).strict()
+  },
+  async ({ query, limit }) => {
+    const clean = sanitizeQuery(query);
+    if (!clean) {
+      return { content: [{ type: 'text', text: '搜图关键词为空，已拒绝。' }], isError: true };
+    }
+    try {
+      const result = await webImageSearch(clean, { maxResults: limit ?? 6 });
+      return { content: [{ type: 'text', text: untrustedData(result) }] };
+    } catch (error) {
+      return {
+        content: [{ type: 'text', text: `搜图失败：${error?.message ?? error}` }],
         isError: true,
       };
     }

@@ -13,6 +13,7 @@ import { computePercentile, createRuntimeMetrics } from '../src/runtime-metrics.
 import { createPromptAuditStore, estimatePromptTokens } from '../src/prompt-audit.js';
 import { createBridgeRouter } from '../src/routes/index.js';
 import { attachOneBotEventDispatch } from '../src/events/onebot-dispatch.js';
+import { clearImageSearchCache, parseBingImagesHtml, webImageSearch } from '../src/web-search.js';
 
 test('bot-permissions: 三维优先级（单群覆写 > 身份 > 全局）与频次/数量硬护栏', () => {
   const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'hakimi-perm-'));
@@ -542,4 +543,36 @@ test('bridge modularization: attachOneBotEventDispatch 与 createBridgeRouter �
     helpers,
   );
   assert.equal(handledUnknown, false);
+});
+
+test('web-image-search: Bing 图片 HTML 解析、去重过滤非 HTTP 链接与备选站点降级', async () => {
+  clearImageSearchCache();
+  const sampleHtml = [
+    `<a class="iusc" m="{&quot;murl&quot;:&quot;https://example.com/cat1.jpg&quot;,&quot;turl&quot;:&quot;https://tse1.mm.bing.net/th?id=1&quot;,&quot;purl&quot;:&quot;https://example.com/p1&quot;,&quot;t&quot;:&quot;橘猫&amp;抱抱&quot;,&quot;mw&quot;:800,&quot;mh&quot;:600}"></a>`,
+    `<a class="iusc" m="{&quot;murl&quot;:&quot;https://example.com/cat1.jpg&quot;,&quot;t&quot;:&quot;重复图应去重&quot;}"></a>`,
+    `<a class="iusc" m="{&quot;murl&quot;:&quot;ftp://bad.example.com/x.png&quot;,&quot;t&quot;:&quot;非HTTP协议&quot;}"></a>`,
+    `<a class="iusc" m="{&quot;murl&quot;:&quot;http://example.com/cat2.png&quot;,&quot;turl&quot;:&quot;https://tse2.mm.bing.net/th?id=2&quot;,&quot;t&quot;:&quot;白猫&quot;}"></a>`,
+  ].join('\n');
+
+  const parsed = parseBingImagesHtml(sampleHtml, 5);
+  assert.equal(parsed.length, 2);
+  assert.equal(parsed[0].imageUrl, 'https://example.com/cat1.jpg');
+  assert.equal(parsed[0].title, '橘猫&抱抱');
+  assert.equal(parsed[0].thumbUrl, 'https://tse1.mm.bing.net/th?id=1');
+  assert.equal(parsed[1].imageUrl, 'http://example.com/cat2.png');
+
+  const visitedHosts = [];
+  const res = await webImageSearch('可爱小猫', {
+    maxResults: 4,
+    fetchImpl: async (u) => {
+      const host = new URL(u).hostname;
+      visitedHosts.push(host);
+      if (host === 'cn.bing.com') throw new Error('mock cn timeout');
+      return { statusCode: 200, body: sampleHtml };
+    },
+  });
+  assert.deepEqual(visitedHosts, ['cn.bing.com', 'www.bing.com']);
+  assert.equal(res.ok, true);
+  assert.equal(res.count, 2);
+  assert.equal(res.images[0].imageUrl, 'https://example.com/cat1.jpg');
 });

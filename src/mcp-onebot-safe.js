@@ -436,6 +436,7 @@ const TOOL_CONFIG_FLAGS = {
   qq_get_self_image: 'getSelfImage',
   qq_send_self_image: 'sendSelfImage',
   qq_send_generated_image: 'sendGeneratedImage',
+  qq_send_web_image: 'sendWebImage',
   qq_sticker_note: 'stickerNote',
   qq_set_sticker_remark: 'setStickerRemark',
 };
@@ -1586,6 +1587,51 @@ if (cfg.socialV2?.tools?.sendGeneratedImage !== false) {
       }
     }
   );
+}
+
+if (cfg.socialV2?.tools?.sendWebImage !== false) {
+  server.tool(
+    'qq_send_web_image',
+    '通过公网 http(s) 图片链接直接把图片发到当前 QQ 会话（先用 web_image_search 搜图，或发送聊天/网页里的公网图片 URL）。桥接内置 SSRF 防护、PNG/JPEG/GIF/WebP 魔数校验与防盗链 fallbackUrl 自动兜底；支持带 throughSeq 一步收尾。',
+    {
+      key: z.string().describe('会话 key，格式 group:群号 或 private:QQ号'),
+      token: z.string().describe('会话令牌（见唤醒提示中的【会话令牌】）'),
+      imageUrl: z.string().describe('目标公网 http(s) 图片 URL（可填 web_image_search 返回的 imageUrl）'),
+      fallbackUrl: z.string().optional().describe('可选，备用/防盗链兜底图片 URL（推荐填 web_image_search 返回的 thumbUrl）'),
+      caption: z.string().optional().describe('可选，随图附带的一句简短配文（不超过 300 字）'),
+      replyToMessageId: z.union([z.string(), z.number()]).optional().describe('可选，引用/回复某条消息的 messageId 或 seq'),
+      atUserId: z.union([z.string(), z.number()]).optional().describe('可选，顺便 @ 某位群友的 QQ 号'),
+      throughSeq: z.number().optional().describe('可选，若发图即完成本轮回复，传入快照 readThroughSeq 一步标已读收尾')
+    },
+    async ({ key, token, imageUrl, fallbackUrl, caption, replyToMessageId, atUserId, throughSeq }) => {
+      try {
+        const body = { key, imageUrl };
+        if (fallbackUrl) body.fallbackUrl = fallbackUrl;
+        if (caption) body.caption = caption;
+        if (replyToMessageId !== undefined && replyToMessageId !== null && String(replyToMessageId).trim() !== '') {
+          body.replyToMessageId = String(replyToMessageId).trim();
+        }
+        if (atUserId !== undefined && atUserId !== null && String(atUserId).trim() !== '') {
+          body.atUserId = String(atUserId).trim();
+        }
+        if (throughSeq !== undefined && throughSeq !== null) {
+          body.throughSeq = throughSeq;
+        }
+        const data = await agentApi('/api/socialV2/send-web-image', {
+          method: 'POST',
+          body: JSON.stringify(body),
+          headers: { 'x-agent-token': token },
+          timeoutMs: 90000
+        });
+        return { content: [{ type: 'text', text: serializeModelData(data) }] };
+      } catch (error) {
+        return { content: [{ type: 'text', text: `发送网络图片失败：${error?.message ?? error}` }], isError: true };
+      }
+    }
+  );
+}
+
+if (cfg.socialV2?.tools?.sendGeneratedImage !== false) {
 
   function normalizeCodexShape(raw) {
     const s = String(raw || '').trim().toLowerCase();

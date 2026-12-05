@@ -780,8 +780,9 @@ function loadConfig() {
       ...(file.security ?? {})
     },
     slang: {
-      // 反重力桌面客户端默认关闭后台静默黑话提取（避免每满 10 句话在后台消耗宝贵周额度），可在控制台手动开启
+      // enabled 控制黑话词库注入与手动研究；autoExtract 控制是否在后台定时自动唤醒抽词（默认关，防止桌面端频繁弹后台任务完成通知）
       enabled: false,
+      autoExtract: false,
       extractMinMessages: 30,
       extractCooldownMs: 30 * 60 * 1000,
       inferenceThresholds: [3, 6, 12],
@@ -866,7 +867,8 @@ function loadConfig() {
         collectSticker: true,
         getSelfImage: true,
         sendSelfImage: true,
-        sendGeneratedImage: true
+        sendGeneratedImage: true,
+        sendWebImage: true
       },
       wake: {
         defaultMode: 'diving',
@@ -1007,6 +1009,7 @@ function loadConfig() {
     sendVoice: false,
     sendSelfImage: true,
     sendGeneratedImage: true,
+    sendWebImage: true,
     ...(cfg.socialV2.tools ?? {})
   };
 
@@ -1580,6 +1583,17 @@ async function main() {
   const learnerWaiters = new Map();     // sessionId -> [{resolve,reject,timer}]
   let slangLearnerSessionId = null;
   let slangTaskChain = Promise.resolve();
+  let slangResearchCooldownAt = 0;
+  const SLANG_RESEARCH_COOLDOWN_MS = 10 * 60 * 1000;
+
+  function maybeQueueSlangResearch(candidates) {
+    if (!Array.isArray(candidates) || candidates.length === 0) return;
+    if (cfg.slang?.enabled !== true || cfg.slang?.autoResearch !== true) return;
+    const now = Date.now();
+    if (now - slangResearchCooldownAt < SLANG_RESEARCH_COOLDOWN_MS) return;
+    slangResearchCooldownAt = now;
+    queueSlangTask(() => runSlangResearch(candidates));
+  }
 
   // ── 表情包体系（二代仿真）本地知识库 ────────────────────────────────────
   // 库文件损坏/读不动时**不能当成空库继续**：下面任何一次 saveStickerStoreSafe 都会把
@@ -2486,6 +2500,101 @@ async function main() {
     return { messageId: data?.message_id ?? null };
   }
 
+  // 安全抓取公网图片链接并发送到当前 QQ 会话（内置 SSRF 防护、端口白名单、魔数/像素校验与防盗链兜底）。
+  async function sendWebImageV2(key, { imageUrl, fallbackUrl = '', replyToMessageId = null, atUserId = null, caption = '' } = {}) {
+    const assertSendAllowed = captureSendGuard(key, { ai: true, explicitAllow: true });
+    const primaryUrl = String(imageUrl ?? '').trim();
+    const altUrl = String(fallbackUrl ?? '').trim();
+    if (!/^https?:\/\//i.test(primaryUrl)) {
+      throw new Error('imageUrl 必须为 http(s):// 公网图片链接');
+    }
+    if (altUrl && !/^https?:\/\//i.test(altUrl)) {
+      throw new Error('fallbackUrl 必须为 http(s):// 公网图片链接');
+    }
+    const safeCaption = String(caption ?? '').trim().slice(0, 300);
+    if (safeCaption && hasKnownTokenFragment(safeCaption)) {
+      throw new Error('配文包含会话令牌，已阻止发送');
+    }
+
+    const now = Date.now();
+    const recent = (genImageSendTimes.get(key) ?? []).filter((t) => now - t < 3600_000);
+    const recentMin = recent.filter((t) => now - t < 60_000);
+    if (recentMin.length >= 2) throw new Error('图片发送过于频繁（每分钟最多 2 张）');
+    if (recent.length >= 10) throw new Error('图片发送已达每小时上限（最多 10 张）');
+
+    let fetched = null;
+    let usedUrl = primaryUrl;
+    let usedFallback = false;
+    try {
+      fetched = await safeFetchBuffer(primaryUrl, MAX_MEDIA_BYTES, { allowPorts: MEDIA_FETCH_ALLOW_PORTS });
+    } catch (primaryErr) {
+      if (altUrl && altUrl !== primaryUrl) {
+        try {
+          fetched = await safeFetchBuffer(altUrl, MAX_MEDIA_BYTES, { allowPorts: MEDIA_FETCH_ALLOW_PORTS });
+          usedUrl = altUrl;
+          usedFallback = true;
+        } catch (altErr) {
+          throw new Error(`主图与兜底图均抓取失败（主图：${primaryErr?.message ?? primaryErr}；兜底：${altErr?.message ?? altErr}）`);
+        }
+      } else {
+        throw primaryErr;
+      }
+    }
+
+    const buf = fetched.buffer;
+    const dims = getImageDimensions(buf);
+    if (dims && dims.width * dims.height > MAX_MEDIA_PIXELS) {
+      throw new Error(`图片像素超限（${dims.width}x${dims.height}），已拒绝发送`);
+    }
+    const mimeType = mimeFromBuffer(buf);
+    if (!['image/png', 'image/jpeg', 'image/webp', 'image/gif'].includes(mimeType)) {
+      throw new Error('抓取内容不是受支持的图片格式（PNG/JPEG/GIF/WebP）');
+    }
+
+    const [kind, id] = key.split(':');
+    const segments = [];
+    if (replyToMessageId !== undefined && replyToMessageId !== null && String(replyToMessageId).trim() !== '') {
+      const rid = String(replyToMessageId).trim();
+      if (!/^-?[1-9]\d*$/.test(rid)) throw new Error('replyToMessageId 必须是非零整数（消息 id 可能为负数）');
+      segments.push({ type: 'reply', data: { id: rid } });
+    }
+    if (atUserId !== undefined && atUserId !== null && String(atUserId).trim() !== '') {
+      const at = String(atUserId).trim();
+      if (!/^\d+$/.test(at)) throw new Error('atUserId 必须是正整数 QQ 号，且不能为 all');
+      segments.push({ type: 'at', data: { qq: at } });
+    }
+    segments.push({ type: 'image', data: { file: 'base64://' + buf.toString('base64') } });
+    if (safeCaption) {
+      segments.push({ type: 'text', data: { text: '\n' + escapeCqText(redactKnownTokensOnly(safeCaption)) } });
+    }
+
+    const action = kind === 'private' ? 'send_private_msg' : 'send_group_msg';
+    const params = kind === 'private' ? { user_id: Number(id), message: segments } : { group_id: Number(id), message: segments };
+    let sendResolve;
+    let sendReject;
+    const sendResult = new Promise((resolve, reject) => { sendResolve = resolve; sendReject = reject; });
+    let sendChain = sendChainFor(key).then(async () => {
+      try {
+        await sleep(randInt(700, 1500));
+        assertSendAllowed();
+        const data = await bot.call(action, params, { timeoutMs: 45000 });
+        sendResolve(data);
+      } catch (error) {
+        sendReject(error);
+      }
+    });
+    rememberSendChain(key, sendChain);
+    const data = await sendResult;
+    rememberSelfSentMessageId(key, data?.message_id);
+    genImageSendTimes.set(key, [...recent, Date.now()]);
+    return {
+      messageId: data?.message_id ?? null,
+      usedUrl,
+      usedFallback,
+      bytes: buf.length,
+    };
+  }
+
   // 更新本地 AI 认知（含义/标签/用法）。
   function applyStickerNoteV2(stickerId, note, tags, usage, currentKey = '') {
     const patch = {};
@@ -2725,8 +2834,8 @@ async function main() {
       slangWindows.set(key, win.slice(messages.length));
       saveSlangStore();
       log(`黑话提取：${key} 新增 ${added} 条，更新 ${updated} 条`);
-      if (researchCandidates.length && cfg.slang?.autoResearch !== false) {
-        queueSlangTask(() => runSlangResearch(researchCandidates));
+      if (researchCandidates.length) {
+        maybeQueueSlangResearch(researchCandidates);
       }
     } catch (error) {
       const errMsg = String(error?.message ?? error);
@@ -2817,13 +2926,13 @@ async function main() {
   }
 
   function maybeQueueSlangExtraction(key) {
-    if (cfg.slang?.enabled === false) return;
+    if (cfg.slang?.enabled !== true || cfg.slang?.autoExtract !== true) return;
     if (!dshReady) return;
-    const cooldown = Number(cfg.slang?.extractCooldownMs ?? 300000);
+    const cooldown = Number(cfg.slang?.extractCooldownMs ?? 1_800_000);
     const last = slangExtractionCooldowns.get(key) ?? 0;
     if (Date.now() - last < cooldown) return;
     const messages = slangWindows.get(key) ?? [];
-    const min = Math.max(1, Number(cfg.slang?.extractMinMessages ?? 10));
+    const min = Math.max(1, Number(cfg.slang?.extractMinMessages ?? 30));
     if (messages.length < min) return;
     slangExtractionCooldowns.set(key, Date.now());
     queueSlangTask(() => runSlangExtraction(key));
@@ -2941,7 +3050,9 @@ async function main() {
     turnTimeoutMs: cfg.agy.turnTimeoutMs,
     contextGuard: cfg.agy.contextGuard,
     log,
-    resolveKey: (sid) => reverse.get(sid) || (String(sid || '').startsWith('bili-') ? String(sid) : ''),
+    resolveKey: (sid) => reverse.get(sid)
+      || (String(sid || '').startsWith('bili-') ? String(sid) : '')
+      || (learnerSessions.has(sid) || (slangLearnerSessionId && sid === slangLearnerSessionId) ? 'slang:learner' : ''),
   });
   void api.refreshClientLsStatus({ force: true }).catch(() => {});
   // DSH 的模型目录 RPC：0.1.5 是 `session/modelCatalog`。**不能走基类门面**
@@ -6018,6 +6129,7 @@ async function main() {
           const merged = { ...(file.slang ?? {}), ...body };
           if (typeof merged.enabled === 'boolean') merged.enabled = merged.enabled;
           else if (merged.enabled !== undefined) merged.enabled = merged.enabled === true;
+          if (merged.autoExtract !== undefined) merged.autoExtract = merged.autoExtract === true;
           if (merged.extractMinMessages !== undefined) merged.extractMinMessages = Math.max(1, Math.round(Number(merged.extractMinMessages) || 1));
           if (merged.extractCooldownMs !== undefined) merged.extractCooldownMs = Math.max(0, Math.round(Number(merged.extractCooldownMs) || 0));
           if (merged.injectMax !== undefined) merged.injectMax = Math.min(30, Math.max(1, Math.round(Number(merged.injectMax) || 1)));
@@ -6929,7 +7041,7 @@ async function main() {
             merged.autoReplyCheckMs = Number.isFinite(n) ? Math.max(1000, Math.round(n)) : (current.autoReplyCheckMs ?? 30000);
           }
           // tools：只接受布尔开关
-          const toolFlags = ['getPrompt', 'getUnread', 'getRecent', 'socialState', 'sendGroup', 'sendPrivate', 'reply', 'sendBurst', 'sendMessage', 'waitMessages', 'feedback', 'getMyRecent', 'getMessageDetail', 'getActiveMembers', 'setWakeConfig', 'markRead', 'memory', 'slangQuery', 'slangSubmit', 'getImages', 'getForwardMsg', 'sendPoke', 'reactEmoji', 'recallMessage', 'listStickers', 'getStickerImage', 'sendSticker', 'setStickerRemark', 'stickerNote', 'collectSticker', 'getSelfImage', 'sendSelfImage', 'sendGeneratedImage', 'sendVoice'];
+          const toolFlags = ['getPrompt', 'getUnread', 'getRecent', 'socialState', 'sendGroup', 'sendPrivate', 'reply', 'sendBurst', 'sendMessage', 'waitMessages', 'feedback', 'getMyRecent', 'getMessageDetail', 'getActiveMembers', 'setWakeConfig', 'markRead', 'memory', 'slangQuery', 'slangSubmit', 'getImages', 'getForwardMsg', 'sendPoke', 'reactEmoji', 'recallMessage', 'listStickers', 'getStickerImage', 'sendSticker', 'setStickerRemark', 'stickerNote', 'collectSticker', 'getSelfImage', 'sendSelfImage', 'sendGeneratedImage', 'sendWebImage', 'sendVoice'];
           if (body.tools && typeof body.tools === 'object') {
             merged.tools = { ...(current.tools ?? {}), ...body.tools };
             for (const k of toolFlags) {
@@ -7229,6 +7341,7 @@ async function main() {
             getSelfImage: 'qq_get_self_image',
             sendSelfImage: 'qq_send_self_image',
             sendGeneratedImage: 'qq_send_generated_image',
+            sendWebImage: 'qq_send_web_image',
             ...(resolveCodexBinary() ? { codexGenerateImage: 'qq_codex_generate_image' } : {}),
             sendVoice: 'qq_send_voice / qq_list_voices'
           };
@@ -8378,6 +8491,119 @@ async function main() {
             sendJson({ ok: true, key, messageId: result.messageId });
           } catch (error) {
             sendJson({ ok: false, error: `发送生成图片失败：${error?.message ?? error}` }, 500);
+          }
+          return;
+        }
+        if (req.method === 'POST' && url.pathname === '/api/socialV2/send-web-image') {
+          const body = await readBody();
+          const key = String(body.key ?? '').trim();
+          const imageUrl = String(body.imageUrl ?? body.url ?? '').trim();
+          const fallbackUrl = String(body.fallbackUrl ?? '').trim();
+          const caption = typeof body.caption === 'string' ? body.caption.trim() : '';
+          if (!key || !imageUrl) { sendJson({ ok: false, error: 'key 和 imageUrl 不能为空' }, 400); return; }
+          if (req.headers['x-agent-token'] && !agentTokenOk(key, req.headers['x-agent-token'])) { sendJson({ ok: false, error: 'agent token 无效' }, 403); return; }
+          if (req.headers['x-agent-token'] && !v2SessionAllowed(key)) { sendJson({ ok: false, error: '目标不在当前模式允许范围内' }, 403); return; }
+          if (req.headers['x-agent-token'] && !v2ToolEnabled('sendWebImage')) { sendJson({ ok: false, error: '工具未启用：qq_send_web_image' }, 403); return; }
+          if (currentMode !== 'reserved2') { sendJson({ ok: false, error: '该接口仅 reserved2 模式可用' }, 403); return; }
+          if (!req.headers['x-agent-token']) { sendJson({ ok: false, error: 'reserved2 模式发送必须携带 agent token' }, 403); return; }
+          const keyMatch = /^(group|private):(\d+)$/.exec(key);
+          if (!keyMatch) { sendJson({ ok: false, error: 'key 格式应为 group:群号 或 private:QQ号' }, 400); return; }
+          const kind = keyMatch[1];
+          const id = Number(keyMatch[2]);
+          if (!Number.isFinite(id) || id <= 0 || !modeAllowed(key, kind, id, cfg, currentMode)) {
+            sendJson({ ok: false, error: '目标不在当前模式允许范围内' }, 403);
+            return;
+          }
+          if (shouldBlockSilentReply(key)) { sendJson({ ok: false, error: '静默模式已开启，当前不允许发送' }, 403); return; }
+          if (caption && SENSITIVE_RE.test(caption)) {
+            sendJson({ ok: false, error: '安全审计拦截：配文包含疑似敏感凭据，已拒绝发送' }, 403);
+            return;
+          }
+          if (kind === 'group') {
+            const pImg = botPermissions.evaluate({ action: 'sendImage', actorRole: 'autonomous', groupId: String(id), sessionKey: key, commit: true });
+            if (!pImg.allowed) { sendJson({ ok: false, error: pImg.reason }, 403); return; }
+          }
+          const st = getSocialV2State(key);
+          let actualReplyToMessageId = null;
+          if (body.replyToMessageId !== undefined && body.replyToMessageId !== null && String(body.replyToMessageId).trim() !== '') {
+            const resolved = await resolveReplyTargetV2(st, kind, id, String(body.replyToMessageId).trim());
+            if (!resolved) {
+              sendJson({ ok: false, error: `找不到要引用的消息 ${body.replyToMessageId}` }, 400);
+              return;
+            }
+            actualReplyToMessageId = resolved.messageId;
+          }
+          try {
+            const result = await sendWebImageV2(key, {
+              imageUrl,
+              fallbackUrl,
+              replyToMessageId: actualReplyToMessageId,
+              atUserId: body.atUserId,
+              caption,
+            });
+            const now = Date.now();
+            const recentText = caption ? `[图片] ${caption.slice(0, 160)}` : '[网络图片]';
+            st.recentMessages.push({
+              ...(result.messageId != null ? { messageId: String(result.messageId) } : {}),
+              sender: '我',
+              text: recentText,
+              plain: recentText,
+              quoteTargetIsSelf: false,
+              isOwner: false,
+              ownerLabel: '',
+              isSelf: true,
+              media: [],
+              hasMedia: false,
+              forwardIds: [],
+              hasForward: false,
+              time: now,
+            });
+            const rLim = Number(cfg.socialV2?.context?.recentLimit) || 100;
+            if (st.recentMessages.length > rLim) st.recentMessages.splice(0, st.recentMessages.length - rLim);
+            st.lastAiReplyAt = now;
+            st.lastActionAt = now;
+            st.wakeConfig.noActionCount = 0;
+            st.preSleepWaitSatisfiedAt = 0;
+            st.preSleepWaitObservedAt = 0;
+            st.preSleepWaitAccumMs = 0;
+
+            let autoMarkedRead = false;
+            let markedCount = 0;
+            if (body.throughSeq !== undefined && body.throughSeq !== null) {
+              try {
+                const canAutoFinish = !(isSleepingConfigV2(st.wakeConfig) && preSleepWaitBlockedV2(st));
+                if (canAutoFinish) {
+                  const reqSeq = requestedReadThroughSeqV2(st, body, true);
+                  markedCount = acknowledgeMessagesV2(st, reqSeq);
+                  if (!st.wakeConfig.infinite && !st.wakeConfig.sleepUntil) st.wakeConfig.infinite = true;
+                  ensureWakeableV2(st, { key });
+                  st.wakeConfig.confirmedAt = Date.now();
+                  st.wakeConfig.confirmedBy = 'send_web_image_through_seq';
+                  cancelReplyCheckV2(key);
+                  markReadCalledKeys.add(key);
+                  autoMarkedRead = true;
+                }
+              } catch {}
+            }
+            saveSocialV2State();
+            log(`[web-image] 已发送网络图片 ${key}: ${result.usedUrl.slice(0, 90)}${result.usedFallback ? ' (fallback)' : ''}`);
+            appendActivity(`${key} [reserved2] 发送网络图片${caption ? '：' + caption.slice(0, 40) : ''}`);
+            sendJson({
+              ok: true,
+              key,
+              messageId: result.messageId,
+              usedFallback: result.usedFallback,
+              bytes: result.bytes,
+              ...(autoMarkedRead ? {
+                markedRead: true,
+                markedCount,
+                unreadCount: st.unread.length,
+                turnCompleted: true,
+                nextAction: '图片已发出且已读收尾已一步完成，无需再调用 qq_mark_read，请立即结束回复。',
+              } : {}),
+            });
+          } catch (error) {
+            sendJson({ ok: false, error: `发送网络图片失败：${error?.message ?? error}` }, 400);
           }
           return;
         }
@@ -9799,10 +10025,10 @@ async function main() {
             }
             existing.updatedAt = new Date().toISOString();
             saveSlangStore();
-            if (cfg.slang?.autoResearch !== false) {
+            {
               const thresholds = Array.isArray(cfg.slang?.inferenceThresholds) ? cfg.slang.inferenceThresholds.map(Number).filter(Boolean) : [2, 4, 8];
               if (thresholds.includes(existing.count) && existing.count > (Number(existing.lastInferenceCount) || 0)) {
-                queueSlangTask(() => runSlangResearch([existing]));
+                maybeQueueSlangResearch([existing]);
               }
             }
             log(`[reserved2] AI 再次提交黑话候选「${content}」(${key})，累计 ${existing.count} 次`);
@@ -9819,9 +10045,7 @@ async function main() {
           });
           slangEntries.push(entry);
           saveSlangStore();
-          if (cfg.slang?.autoResearch !== false) {
-            queueSlangTask(() => runSlangResearch([entry]));
-          }
+          maybeQueueSlangResearch([entry]);
           log(`[reserved2] AI 提交黑话候选「${content}」(${key})`);
           appendActivity(`${key} [reserved2] AI 提交黑话候选：${content}${context ? '（附语境）' : ''}`);
           sendJson({ ok: true, entry: publicSlangEntry(entry) });
