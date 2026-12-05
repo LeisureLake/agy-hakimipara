@@ -8264,11 +8264,15 @@ async function main() {
     const rs = readRoleState();
     if (!rs.role) return { text: '', full: false };
     const every = Math.max(1, Number(cfg.role?.injectEveryNWakes) || 12);
-    // 签名里带上**当前 DSH 会话 id**：/reset、换模式、换 preset 都会重建会话，
-    // 新会话的上下文是空的，必须立刻重新全量注入 —— 只按角色卡文件签名的话，
-    // 计数器会跨会话延续，重置后前几轮只有一行提醒、人格等于没注入。
+    // 签名里带上当前逻辑会话 ID 与底层归档瘦身计数：/reset、换模式、换 preset、
+    // 定量换新或底层会话重建都会重置/变更上下文，必须立刻重新全量注入角色卡。
     const sessionTag = key ? String(state.sessions[key] ?? '') : '';
-    const sig = `${roleCardSignature()}@${sessionTag}`;
+    const cs = (sessionTag && isAgyBackend && typeof api.getSessionContextStats === 'function')
+      ? api.getSessionContextStats(sessionTag)
+      : null;
+    const rotTag = cs ? `:r${Number(cs.rotationCount) || 0}` : '';
+    const curConvId = String(cs?.conversationId || '').trim();
+    const sig = `${roleCardSignature()}@${sessionTag}${rotTag}`;
     const fullText = () => currentRoleHintV2();
     let full = true;
     if (key && allowStub) {
@@ -8280,16 +8284,22 @@ async function main() {
       // 8 秒内重复构建沿用上次判定，避免「每 4 轮」被消耗成「每 2 轮」。
       const dedupeMs = Number.isFinite(Number(cfg.role?.injectDedupeWindowMs)) ? Number(cfg.role.injectDedupeWindowMs) : 8000;
       const sameWake = dedupeMs > 0 && rec.lastAt && now - Number(rec.lastAt) < dedupeMs && rec.sig === sig;
-      if (rec.sig !== sig) {
+      const freshUnderlying = Boolean(cs && !curConvId);
+      const convSwitched = Boolean(rec.convId && curConvId && rec.convId !== curConvId);
+      if (forceFull || freshUnderlying || convSwitched || rec.sig !== sig) {
+        // 换卡、瘦身归档、底层新建或切换会话必须绝对优先于 8 秒去重窗口，防止吞掉全量注入
         rec.sig = sig;
+        rec.convId = curConvId;
         rec.n = 1;
         rec.lastFull = true;
         rec.lastAt = now;
         full = true;
       } else if (sameWake) {
+        if (curConvId && !rec.convId) rec.convId = curConvId;
         full = rec.lastFull === true;
       } else {
-        full = forceFull || every <= 1 || n % every === 0;
+        if (curConvId && !rec.convId) rec.convId = curConvId;
+        full = every <= 1 || n % every === 0;
         rec.n = n + 1;
         rec.lastFull = full;
         rec.lastAt = now;
@@ -8299,7 +8309,7 @@ async function main() {
     }
     if (!full) {
       return {
-        text: `【当前角色】${rs.role}（角色卡已在本会话前面完整给过，继续按它说话；需要回顾可调用 qq_get_prompt）`,
+        text: `【当前角色】${rs.role}（角色卡已在本会话前面完整给过，继续按它说话；需要回顾请调用 qq_get_prompt(section="role")）`,
         full: false
       };
     }
@@ -9586,7 +9596,9 @@ async function main() {
     st.wakeConfig.wakeCount = (st.wakeConfig.wakeCount || 0) + 1;
     st.lastWakeReason = reason;
     saveSocialV2State();
-    const promptText = buildWakePromptV2(key, reason);
+    // deliverPrompt 在检测到 opts.wakeReason 时会在完成会话创建与定量换新瘦身判断后唯一构建最新唤醒提示词，
+    // 避免提前预构建消耗角色卡注入去重窗口与重复查库/打日志。
+    const promptText = '';
     log(`[reserved2] 唤醒 ${key}（${reason}）`);
     const rollbackWakeTime = () => {
       const idx = st.wakeTimes.lastIndexOf(wakeTime);

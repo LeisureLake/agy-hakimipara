@@ -744,10 +744,15 @@ server.tool(
 server.tool(
   'qq_get_prompt',
   '查看当前二代仿真模式的提示词/角色/推荐值/可用工具/当前唤醒配置（只读）。',
-  { key: z.string().describe('会话 key，格式 group:群号 或 private:QQ号'), token: z.string().describe('会话令牌（见唤醒提示中的【会话令牌】）') },
-  async ({ key, token }) => {
+  {
+    key: z.string().describe('会话 key，格式 group:群号 或 private:QQ号'),
+    token: z.string().describe('会话令牌（见唤醒提示中的【会话令牌】）'),
+    section: z.enum(['all', 'role', 'config', 'memory']).optional().describe('按需只读取指定分块，避免单次返回过长被截断：回顾角色卡/人设请传 "role"；查唤醒与工具配置传 "config"；查会话记忆传 "memory"；默认 "all"')
+  },
+  async ({ key, token, section }) => {
     try {
-      const data = await agentApi(`/api/socialV2/prompt?key=${encodeURIComponent(key)}`, { headers: { 'x-agent-token': token } });
+      const secQuery = section ? `&section=${encodeURIComponent(section)}` : '';
+      const data = await agentApi(`/api/socialV2/prompt?key=${encodeURIComponent(key)}${secQuery}`, { headers: { 'x-agent-token': token } });
       return { content: [{ type: 'text', text: serializeModelData(data) }] };
     } catch (error) {
       return { content: [{ type: 'text', text: `获取提示词失败：${error?.message ?? error}` }], isError: true };

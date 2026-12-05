@@ -317,16 +317,41 @@ export function createSocialV2CoreRoutes(ctx) {
     }
     if (req.method === 'GET' && url.pathname === '/api/socialV2/prompt') {
       const key = String(url.searchParams.get('key') ?? '').trim();
+      const rawSection = String(url.searchParams.get('section') ?? 'all').trim().toLowerCase();
+      const section = ['all', 'role', 'config', 'memory'].includes(rawSection) ? rawSection : 'all';
       if (!key) { sendJson({ ok: false, error: 'key 不能为空' }, 400); return true; }
       if (req.headers['x-agent-token'] && !ctx.agentTokenOk(key, req.headers['x-agent-token'])) { sendJson({ ok: false, error: 'agent token 无效' }, 403); return true; }
       if (req.headers['x-agent-token'] && !ctx.v2SessionAllowed(key)) { sendJson({ ok: false, error: '目标不在当前模式允许范围内' }, 403); return true; }
       if (req.headers['x-agent-token'] && !ctx.v2ToolEnabled('getPrompt')) { sendJson({ ok: false, error: '工具未启用：qq_get_prompt' }, 403); return true; }
       const st = ctx.getSocialV2State(key);
-      // 让 prompt 里的表情摘要尽量新鲜：按 TTL 同步一次 QQ 收藏表情（失败不阻塞）。
-      if (ctx.cfg.socialV2?.sticker?.enabled !== false) {
-        try { await ctx.syncStickerLibrary(false); } catch {}
-      }
       const roleState = ctx.readRoleState();
+      const selfInfo = {
+        nickname: ctx.selfDisplayName || null,
+        userId: ctx.selfUserId || null,
+        line: ctx.selfIdentityTextV2().trim() || null
+      };
+      if (section === 'role') {
+        sendJson({
+          ok: true,
+          key,
+          section: 'role',
+          time: new Date().toISOString(),
+          self: selfInfo,
+          role: { name: roleState.role ?? null, hint: ctx.currentMode === 'reserved2' ? ctx.currentRoleHintV2() : ctx.currentRoleHint() },
+        });
+        return true;
+      }
+      if (section === 'memory') {
+        sendJson({
+          ok: true,
+          key,
+          section: 'memory',
+          time: new Date().toISOString(),
+          memory: ctx.formatMemoryV2(st),
+          participation: ctx.formatParticipationV2(st),
+        });
+        return true;
+      }
       const toolMap = {
         getPrompt: 'qq_get_prompt',
         getUnread: 'qq_get_unread_messages',
@@ -371,16 +396,43 @@ export function createSocialV2CoreRoutes(ctx) {
       for (const [flag, name] of Object.entries(toolMap)) {
         if (tools[flag] !== false && !(stickerToolFlags.has(flag) && !ctx.stickerEnabled())) enabledTools.push(name);
       }
+      if (section === 'config') {
+        sendJson({
+          ok: true,
+          key,
+          section: 'config',
+          time: new Date().toISOString(),
+          self: selfInfo,
+          roleName: roleState.role ?? null,
+          recommended: ctx.cfg.socialV2?.provideRecommendations === false ? null : {
+            wake: ctx.cfg.socialV2?.wake ?? {},
+            send: ctx.cfg.socialV2?.send ?? {},
+            wait: ctx.cfg.socialV2?.wait ?? {},
+            proactive: ctx.cfg.socialV2?.proactive ?? {}
+          },
+          enabledTools,
+          replyTiming: ctx.replyTimingV2(st),
+          unreadCount: st.unread.length,
+          recentCount: st.recentMessages.length,
+          currentWakeConfig: st.wakeConfig,
+          wakeSafety: ctx.computeWakeSafetyV2(st.wakeConfig),
+        });
+        return true;
+      }
+      // 让 prompt 里的表情摘要尽量新鲜：按 TTL 同步一次 QQ 收藏表情（失败不阻塞）。
+      if (ctx.cfg.socialV2?.sticker?.enabled !== false) {
+        try { await ctx.syncStickerLibrary(false); } catch {}
+      }
+      const slangList = (ctx.confirmedSlangListV2(key) || [])
+        .slice(0, 15)
+        .map((e) => ({ content: e?.content || '', meaning: e?.meaning || '', usage: e?.usage || '' }));
       sendJson({
         ok: true,
         key,
+        section: 'all',
         time: new Date().toISOString(),
         // 机器人自己的身份：agent 需要它才能把「@樰」对到自己身上（issue #29）。
-        self: {
-          nickname: ctx.selfDisplayName || null,
-          userId: ctx.selfUserId || null,
-          line: ctx.selfIdentityTextV2().trim() || null
-        },
+        self: selfInfo,
         role: { name: roleState.role ?? null, hint: ctx.currentMode === 'reserved2' ? ctx.currentRoleHintV2() : ctx.currentRoleHint() },
         recommended: ctx.cfg.socialV2?.provideRecommendations === false ? null : {
           wake: ctx.cfg.socialV2?.wake ?? {},
@@ -398,7 +450,7 @@ export function createSocialV2CoreRoutes(ctx) {
         participation: ctx.formatParticipationV2(st),
         slang: {
           enabled: ctx.cfg.slang?.enabled !== false,
-          entries: ctx.confirmedSlangListV2(key),
+          entries: slangList,
           block: buildSlangContext(ctx.slangEntries, ctx.cfg.slang?.injectMax ?? 8, key)
         },
         stickers: {

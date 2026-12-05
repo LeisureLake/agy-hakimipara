@@ -22,6 +22,7 @@ import { buildMcpConsoleHtml, getConsoleUiHash } from '../src/mcp-console-app.js
 import { computePercentile, createRuntimeMetrics } from '../src/runtime-metrics.js';
 import { createPromptAuditStore, estimatePromptTokens, estimatePreToggleSavings } from '../src/prompt-audit.js';
 import { createBridgeRouter } from '../src/routes/index.js';
+import { createSocialV2CoreRoutes } from '../src/routes/social-v2-core.js';
 import { attachOneBotEventDispatch } from '../src/events/onebot-dispatch.js';
 import { clearImageSearchCache, parseBingImagesHtml, webImageSearch } from '../src/web-search.js';
 import { createExtensionManager } from '../src/extensions-loader.js';
@@ -1322,4 +1323,88 @@ test('semantic-aux defaults: no retired gemini-3.8-flash-low fallback remains ac
   assert.match(semSrc, /antigravityModel:\s*DEFAULT_AGY_MODEL/);
   const memUiSrc = fs.readFileSync(files[3], 'utf8');
   assert.match(memUiSrc, /gemini-4-hydrogen-low/);
+});
+
+test('roleForWake rotation handover & qq_get_prompt sectioning prevent role card loss', async () => {
+  const bridgeSrc = fs.readFileSync(path.join(process.cwd(), 'src', 'bridge.js'), 'utf8');
+  const roleIdx = bridgeSrc.indexOf('function roleForWake(key,');
+  assert.ok(roleIdx > 0);
+  const roleSlice = bridgeSrc.slice(roleIdx, roleIdx + 2700);
+  assert.match(roleSlice, /rotationCount/);
+  assert.match(roleSlice, /const freshUnderlying = Boolean\(cs && !curConvId\)/);
+  assert.match(roleSlice, /const convSwitched = Boolean\(rec\.convId && curConvId && rec\.convId !== curConvId\)/);
+  assert.match(roleSlice, /if \(forceFull \|\| freshUnderlying \|\| convSwitched \|\| rec\.sig !== sig\)/);
+  assert.ok(roleSlice.indexOf('if (forceFull || freshUnderlying || convSwitched || rec.sig !== sig)') < roleSlice.indexOf('else if (sameWake)'));
+  assert.match(roleSlice, /qq_get_prompt\(section="role"\)/);
+
+  const sendWakeIdx = bridgeSrc.indexOf('async function sendWakePromptV2(');
+  const sendWakeEnd = bridgeSrc.indexOf('function cancelReplyCheckV2(', sendWakeIdx);
+  assert.ok(sendWakeIdx > 0 && sendWakeEnd > sendWakeIdx);
+  const sendWakeSlice = bridgeSrc.slice(sendWakeIdx, sendWakeEnd);
+  assert.match(sendWakeSlice, /const promptText = '';/);
+  assert.doesNotMatch(sendWakeSlice, /buildWakePromptV2\(key,\s*reason\)/);
+
+  const mcpSrc = fs.readFileSync(path.join(process.cwd(), 'src', 'mcp-onebot-safe.js'), 'utf8');
+  const mcpPromptIdx = mcpSrc.indexOf("'qq_get_prompt'");
+  assert.ok(mcpPromptIdx > 0);
+  const mcpPromptSlice = mcpSrc.slice(mcpPromptIdx, mcpPromptIdx + 900);
+  assert.match(mcpPromptSlice, /section:\s*z\.enum\(\['all',\s*'role',\s*'config',\s*'memory'\]\)/);
+  assert.match(mcpPromptSlice, /&section=\$\{encodeURIComponent\(section\)\}/);
+
+  let stickerSynced = 0;
+  const fakeSlang = Array.from({ length: 20 }, (_, i) => ({ content: `词${i}`, meaning: `义${i}`, usage: `用${i}`, evidence: [{ text: '冗余证据' }] }));
+  const fakeCtx = {
+    agentTokenOk: () => true,
+    v2SessionAllowed: () => true,
+    v2ToolEnabled: () => true,
+    getSocialV2State: () => ({ unread: [], recentMessages: [], wakeConfig: { mode: 'diving' } }),
+    cfg: { socialV2: { sticker: { enabled: true }, tools: {} }, slang: { enabled: true } },
+    syncStickerLibrary: async () => { stickerSynced += 1; },
+    readRoleState: () => ({ role: '哈基米' }),
+    selfDisplayName: '哈基米',
+    selfUserId: '12345',
+    selfIdentityTextV2: () => '【你的身份】哈基米（QQ: 12345）',
+    currentMode: 'reserved2',
+    currentRoleHintV2: () => '完整哈基米角色卡内容',
+    currentRoleHint: () => '一代角色卡',
+    stickerEnabled: () => true,
+    replyTimingV2: () => ({}),
+    computeWakeSafetyV2: () => ({ safe: true }),
+    formatMemoryV2: () => '',
+    formatParticipationV2: () => ({}),
+    confirmedSlangListV2: () => fakeSlang,
+    slangEntries: [],
+    stickerEntries: [],
+    voiceLibrary: () => [],
+    voiceCfg: () => ({ maxSeconds: 30 }),
+  };
+  const handle = createSocialV2CoreRoutes(fakeCtx);
+  let sentRole = null;
+  await handle(
+    { method: 'GET', headers: {} },
+    {},
+    new URL('http://127.0.0.1:3120/api/socialV2/prompt?key=private:123&section=role'),
+    { readBody: async () => ({}), sendJson: (obj) => { sentRole = obj; } }
+  );
+  assert.equal(sentRole.ok, true);
+  assert.equal(sentRole.section, 'role');
+  assert.equal(sentRole.role.name, '哈基米');
+  assert.equal(sentRole.role.hint, '完整哈基米角色卡内容');
+  assert.equal(sentRole.recommended, undefined);
+  assert.equal(sentRole.enabledTools, undefined);
+  assert.equal(sentRole.stickers, undefined);
+  assert.equal(stickerSynced, 0);
+
+  let sentAll = null;
+  await handle(
+    { method: 'GET', headers: {} },
+    {},
+    new URL('http://127.0.0.1:3120/api/socialV2/prompt?key=private:123'),
+    { readBody: async () => ({}), sendJson: (obj) => { sentAll = obj; } }
+  );
+  assert.equal(sentAll.ok, true);
+  assert.equal(sentAll.section, 'all');
+  assert.equal(sentAll.slang.entries.length, 15);
+  assert.equal(sentAll.slang.entries[0].evidence, undefined);
+  assert.equal(stickerSynced, 1);
 });
