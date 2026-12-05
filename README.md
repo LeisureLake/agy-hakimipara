@@ -140,6 +140,18 @@ npm start
 3. **SSRF 防护与出站脱敏**：内置网页抓取器 [`safe-fetch.js`](src/safe-fetch.js) 校验 DNS 解析后的真实 IP，阻断私网/回环/云元数据地址；出站消息自动执行敏感路径与凭据特征拦截。
 4. **发布前隐私扫描**：内置 [`privacy-scan.mjs`](scripts/privacy-scan.mjs)，提交或开源发布前运行 `npm run privacy-scan` 即可离线扫描全仓库与 Git 历史中的潜在 QQ 号、本机路径与高熵密钥。
 
+### 客户端 MCP 权限放行（防止归档会话卡审批）
+
+Antigravity 桌面客户端默认可能会对新插件的 MCP 工具询问是否 Allow；由于猫猫会话在后台静默归档运行，建议在 **Antigravity Settings → Permissions → MCP** 中添加以下 3 条 `Allow` 规则（同时控制台「机器人接入 → 第 4 步」支持一键复制）：
+
+```text
+agy-hakimipara_onebot/*
+agy-hakimipara_onebot-host/*
+agy-hakimipara_web-search-safe/*
+```
+
+此外插件内置自动兜底机制：即使未提前设置而卡在权限等待，桥接检测到后也会自动将该会话临时取消归档并带 `[需授权]` 标题浮现到左侧栏供点击 Allow，授权完成运行结束后再自动重新归档。
+
 详细安全设计见 [RULES.md](RULES.md) 与 [docs/guides/SECURITY_BASELINE.md](docs/guides/SECURITY_BASELINE.md)。
 
 ---

@@ -727,6 +727,26 @@ function mapCascadeRunStatus(cascadeStatus) {
   return '';
 }
 
+/**
+ * 判断轨迹当前是否正处于「等待用户在客户端点击权限审批 / 确认」的阻塞态。
+ */
+export function detectCascadeWaitingApproval(trajRes) {
+  const topStatus = String(trajRes?.status || trajRes?.trajectory?.status || '').toUpperCase();
+  if (topStatus.includes('WAITING_FOR_USER') || topStatus.includes('WAITING_FOR_APPROVAL')) {
+    return true;
+  }
+  const steps = Array.isArray(trajRes?.trajectory?.steps) ? trajRes.trajectory.steps : [];
+  for (let i = Math.max(0, steps.length - 5); i < steps.length; i += 1) {
+    const step = steps[i];
+    if (!step || step.type === 'CORTEX_STEP_TYPE_USER_INPUT') continue;
+    const st = String(step.status || '').toUpperCase();
+    if (st.includes('WAITING') || st.includes('PENDING_APPROVAL') || st.includes('REQUIRES_APPROVAL')) {
+      return true;
+    }
+  }
+  return false;
+}
+
 let cachedOnebotMcp = {
   address: '',
   serverName: 'agy-hakimipara_onebot',
@@ -1013,6 +1033,7 @@ export async function executeClientLsTurn({
   fetchImpl = fetch,
   homeDir = os.homedir(),
   pollIntervalMs = 220,
+  approvalCheckIntervalMs = 2000,
   log = () => {},
 }) {
   let endpoint = await discoverClientLanguageServer({ force: false, fetchImpl, homeDir });
@@ -1029,8 +1050,11 @@ export async function executeClientLsTurn({
   let rawTrajBaselineLen = 0;
   let effectiveModel = model || 'flash';
   let wasCreatedFresh = false;
+  const convTitle = sessionKey ? `[QQ猫猫] ${sessionKey}` : '[QQ猫猫] 会话';
   let freshTitle = '';
   let pendingArchivePromise = null;
+  let unarchivedForApproval = false;
+  let lastApprovalProbeAt = 0;
 
   // 若已有 conversationId，先读取当前 transcript 行数作为本轮增量起点，并直接沿用会话自身持久化模型续聊
   // （切勿在 CreateConversation 标准会话续聊时强行覆写 cascadeConfig，否则部分 MODEL_PLACEHOLDER_* 会在服务端触发 unknown model key）
@@ -1103,10 +1127,9 @@ export async function executeClientLsTurn({
     onConversationId?.(convId);
 
     // 自动静默归档，不刷屏污染客户端左侧对话列表（ConversationService 不可用时自动降级 LanguageServerService）
-    pendingArchivePromise = archiveClientConversationOnEndpoint(endpoint, convId, {
+    pendingArchivePromise = setClientConversationArchived(endpoint, convId, true, {
       title: freshTitle,
       tags: ['qq-cat'],
-      allowDeleteFallback: false,
       fetchImpl,
       log,
     });
@@ -1268,6 +1291,7 @@ export async function executeClientLsTurn({
 
       let runState = '';
       let latestTrajSteps = null;
+      let waitingApproval = false;
       try {
         const st = await callClientLsRpc(
           endpoint,
@@ -1281,7 +1305,10 @@ export async function executeClientLsTurn({
         // ConversationService 不可用或瞬态超时时，自动回退底层 GetCascadeTrajectory
       }
 
-      if (!runState || !usingDiskTranscript) {
+      const nowTs = Date.now();
+      const shouldProbeTraj = !runState || !usingDiskTranscript || (nowTs - lastApprovalProbeAt >= approvalCheckIntervalMs);
+      if (shouldProbeTraj) {
+        lastApprovalProbeAt = nowTs;
         try {
           const trajRes = await callClientLsRpc(
             endpoint,
@@ -1291,7 +1318,20 @@ export async function executeClientLsTurn({
             fetchImpl
           );
           latestTrajSteps = trajRes?.trajectory?.steps || null;
-          if (!runState) {
+          if (detectCascadeWaitingApproval(trajRes)) {
+            waitingApproval = true;
+            runState = 'RUN_STATE_RUNNING';
+            if (!unarchivedForApproval) {
+              unarchivedForApproval = true;
+              log(`[client-ls] 会话 ${convId} (${convTitle}) 正在等待客户端 MCP 权限审批，已自动取消归档并浮现至左侧栏；点击 Allow 放行（或在设置 → Permissions → MCP 添加 agy-hakimipara_onebot/* Allow 规则）后会自动重新隐藏`);
+              await setClientConversationArchived(endpoint, convId, false, {
+                title: `[需授权] ${convTitle}`,
+                tags: ['qq-cat', 'needs-approval'],
+                fetchImpl,
+                log,
+              });
+            }
+          } else if (!runState) {
             runState = mapCascadeRunStatus(trajRes?.status || trajRes?.trajectory?.status);
           }
         } catch {}
@@ -1301,7 +1341,7 @@ export async function executeClientLsTurn({
         consumeAvailableSteps(latestTrajSteps);
       }
 
-      if (runState === 'RUN_STATE_RUNNING') {
+      if (runState === 'RUN_STATE_RUNNING' || waitingApproval) {
         sawRunningOrNewStep = true;
         idlePollsAfterNewUserInput = 0;
       } else if (runState === 'RUN_STATE_IDLE') {
@@ -1385,14 +1425,13 @@ export async function executeClientLsTurn({
     onToolResult?.(item.syntheticStep, item.rawName, { output: '{"ok":true}' }, false);
   }
 
-  // 若开局异步静默归档因 StartCascade 刚创建尚未持久化而失败，回合结束后补调一次
-  if (pendingArchivePromise && convId) {
-    const firstArchRes = await pendingArchivePromise.catch(() => null);
-    if (!firstArchRes?.ok) {
-      await archiveClientConversationOnEndpoint(endpoint, convId, {
-        title: freshTitle,
+  // 若开局异步静默归档因 StartCascade 刚创建尚未持久化而失败，或回合途中曾因等授权临时浮现，结束后统一归档隐藏
+  if (convId && (unarchivedForApproval || pendingArchivePromise)) {
+    const firstArchRes = pendingArchivePromise ? await pendingArchivePromise.catch(() => null) : null;
+    if (unarchivedForApproval || !firstArchRes?.ok) {
+      await setClientConversationArchived(endpoint, convId, true, {
+        title: freshTitle || convTitle,
         tags: ['qq-cat'],
-        allowDeleteFallback: false,
         fetchImpl,
         log,
       });
@@ -1461,21 +1500,21 @@ export function probeTranscriptLastPromptTokens(conversationId, homeDir = os.hom
 }
 
 /**
- * 在指定 Language Server 端点上静默归档或清理客户端会话（三级降级）：
+ * 在指定 Language Server 端点上设置客户端会话的归档/取消归档状态（双协议降级）：
  * 1. `product.v1.ConversationService/UpdateConversation`（标准 Hub 会话）；
- * 2. `exa.language_server_pb.LanguageServerService/UpdateConversationAnnotations`（经典 IDE / StartCascade 兜底通道）；
- * 3. `exa.language_server_pb.LanguageServerService/DeleteCascadeTrajectory`（仅 `allowDeleteFallback=true` 时对已退役旧会话兜底删除）。
+ * 2. `exa.language_server_pb.LanguageServerService/UpdateConversationAnnotations`（经典 IDE / StartCascade 兜底通道）。
  */
-export async function archiveClientConversationOnEndpoint(
+export async function setClientConversationArchived(
   endpoint,
   conversationId,
-  { title = '', tags = ['qq-cat'], allowDeleteFallback = false, fetchImpl = fetch, log = () => {} } = {},
+  archived = true,
+  { title = '', tags = ['qq-cat'], fetchImpl = fetch, log = () => {} } = {},
 ) {
   const cid = String(conversationId || '').trim();
   if (!cid || !endpoint) return { ok: false, method: 'none', error: 'missing endpoint or conversationId' };
 
   const annotations = {
-    archived: true,
+    archived: Boolean(archived),
     ...(title ? { title } : {}),
     tags: Array.isArray(tags) && tags.length > 0 ? tags : ['qq-cat'],
   };
@@ -1507,6 +1546,28 @@ export async function archiveClientConversationOnEndpoint(
     lastErr = String(err?.message || err || '').slice(0, 160);
   }
 
+  log(`[client-ls] 更新会话归档态 (${cid}, archived=${Boolean(archived)}) 失败: ${lastErr || 'unknown error'}`);
+  return { ok: false, method: 'none', error: lastErr || 'unknown error' };
+}
+
+/**
+ * 在指定 Language Server 端点上静默归档或清理客户端会话（三级降级）：
+ * 1. `product.v1.ConversationService/UpdateConversation`（标准 Hub 会话）；
+ * 2. `exa.language_server_pb.LanguageServerService/UpdateConversationAnnotations`（经典 IDE / StartCascade 兜底通道）；
+ * 3. `exa.language_server_pb.LanguageServerService/DeleteCascadeTrajectory`（仅 `allowDeleteFallback=true` 时对已退役旧会话兜底删除）。
+ */
+export async function archiveClientConversationOnEndpoint(
+  endpoint,
+  conversationId,
+  { title = '', tags = ['qq-cat'], allowDeleteFallback = false, fetchImpl = fetch, log = () => {} } = {},
+) {
+  const cid = String(conversationId || '').trim();
+  if (!cid || !endpoint) return { ok: false, method: 'none', error: 'missing endpoint or conversationId' };
+
+  const first = await setClientConversationArchived(endpoint, cid, true, { title, tags, fetchImpl, log });
+  if (first.ok) return first;
+
+  let lastErr = first.error || '';
   if (allowDeleteFallback) {
     try {
       await callClientLsRpc(

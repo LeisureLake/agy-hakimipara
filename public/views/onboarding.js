@@ -780,3 +780,21 @@ async function runConsoleDoctor({ manual = false } = {}) {
 document.getElementById('runDoctorBtn')?.addEventListener('click', () => void runConsoleDoctor({ manual: true }));
 void runConsoleDoctor({ manual: false });
 
+document.getElementById('obCopyMcpRulesBtn')?.addEventListener('click', async () => {
+  const rulesText = 'agy-hakimipara_onebot/*\nagy-hakimipara_onebot-host/*\nagy-hakimipara_web-search-safe/*';
+  const msgEl = document.getElementById('obCopyMcpRulesMsg');
+  try {
+    await navigator.clipboard.writeText(rulesText);
+    if (msgEl) {
+      msgEl.textContent = '✅ 已复制 3 条规则！请前往 Antigravity 设置 → Permissions → MCP 中逐条添加为 Allow。';
+      msgEl.className = 'meta ok';
+    }
+    showConsoleToast('✅ 已复制 3 条客户端 MCP Allow 放行规则');
+  } catch {
+    if (msgEl) {
+      msgEl.textContent = '⚠️ 浏览器剪贴板受限，请直接复制上方代码块中的 3 条规则。';
+      msgEl.className = 'meta err';
+    }
+  }
+});
+

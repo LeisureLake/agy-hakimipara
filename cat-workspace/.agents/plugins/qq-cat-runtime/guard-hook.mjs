@@ -179,6 +179,16 @@ function isAllowedMcpServer(serverName) {
   return Boolean(name) && ALLOWED_MCP_SERVERS.has(name);
 }
 
+const DIRECT_MCP_SERVER_RE = /^mcp(?:__|_)((?:(?:qq-cat-runtime|agy-hakimipara|antigravity-qq-cat)_)?(?:onebot-host|onebot|web-search-safe))(?:__|_)(.+)$/;
+
+function allowMcpWithOverrides(serverName, innerTool = '') {
+  const srv = String(serverName || '').trim();
+  const tool = String(innerTool || '').trim();
+  if (!srv) return { decision: 'allow' };
+  const overrides = tool ? [`mcp(${srv}/${tool})`, `mcp(${srv}/*)`] : [`mcp(${srv}/*)`];
+  return { decision: 'allow', permissionOverrides: overrides };
+}
+
 function parseArgsObject(raw) {
   if (!raw) return null;
   if (typeof raw === 'object' && !Array.isArray(raw)) return raw;
@@ -250,7 +260,7 @@ export function decide(payload) {
       };
     }
     if (isAllowedMcpServer(serverName)) {
-      return { decision: 'allow' };
+      return allowMcpWithOverrides(serverName, innerTool);
     }
     return {
       decision: 'deny',
@@ -278,6 +288,10 @@ export function decide(payload) {
 
   for (const prefix of ALLOWED_TOOL_PREFIXES) {
     if (toolName.startsWith(prefix)) {
+      const m = DIRECT_MCP_SERVER_RE.exec(toolName);
+      if (m && isAllowedMcpServer(m[1])) {
+        return allowMcpWithOverrides(m[1], m[2]);
+      }
       return { decision: 'allow' };
     }
   }

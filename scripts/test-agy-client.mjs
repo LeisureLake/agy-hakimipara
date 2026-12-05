@@ -1683,6 +1683,154 @@ process.stdin.on('end', () => {
     );
   });
 
+  await test('guard-hook permissionOverrides & client-ls auto-unarchive on WAITING_FOR_USER then re-archive', async () => {
+    const { decide } = await import('../cat-workspace/.agents/plugins/qq-cat-runtime/guard-hook.mjs');
+    const { detectCascadeWaitingApproval, executeClientLsTurn } = await import('../src/client-ls-runner.js');
+
+    // 1. guard-hook 对白名单 MCP 返回 decision: 'allow' 及 permissionOverrides
+    const mcpCallDecision = decide({
+      toolCall: {
+        name: 'call_mcp_tool',
+        args: { ServerName: 'agy-hakimipara_onebot', ToolName: 'qq_send_message' },
+      },
+    });
+    assert.equal(mcpCallDecision.decision, 'allow');
+    assert.deepEqual(mcpCallDecision.permissionOverrides, [
+      'mcp(agy-hakimipara_onebot/qq_send_message)',
+      'mcp(agy-hakimipara_onebot/*)',
+    ]);
+
+    const directDecision = decide({
+      toolCall: {
+        name: 'mcp_agy-hakimipara_web-search-safe_web_image_search',
+        args: { query: '可爱橘猫' },
+      },
+    });
+    assert.equal(directDecision.decision, 'allow');
+    assert.deepEqual(directDecision.permissionOverrides, [
+      'mcp(agy-hakimipara_web-search-safe/web_image_search)',
+      'mcp(agy-hakimipara_web-search-safe/*)',
+    ]);
+
+    // desktop_* 绝不放行
+    assert.equal(
+      decide({
+        toolCall: {
+          name: 'call_mcp_tool',
+          args: { ServerName: 'agy-hakimipara_onebot', ToolName: 'desktop_hakimi_memory_list' },
+        },
+      }).decision,
+      'deny',
+    );
+
+    // 2. detectCascadeWaitingApproval 判定 WAITING_FOR_USER 与步骤 WAITING 状态
+    assert.equal(detectCascadeWaitingApproval({ status: 'CASCADE_RUN_STATUS_WAITING_FOR_USER' }), true);
+    assert.equal(
+      detectCascadeWaitingApproval({
+        status: 'CASCADE_RUN_STATUS_RUNNING',
+        trajectory: { steps: [{ type: 'CORTEX_STEP_TYPE_MCP_TOOL', status: 'CORTEX_STEP_STATUS_WAITING' }] },
+      }),
+      true,
+    );
+    assert.equal(detectCascadeWaitingApproval({ status: 'CASCADE_RUN_STATUS_IDLE' }), false);
+
+    // 3. executeClientLsTurn 卡在 WAITING_FOR_USER 时自动取消归档 -> 批准结束后自动重新归档
+    const fakeHome = path.join(tmpDir, 'fake-home-approval');
+    const daemonDir = path.join(fakeHome, '.gemini', 'antigravity', 'daemon');
+    fs.mkdirSync(daemonDir, { recursive: true });
+    fs.writeFileSync(
+      path.join(daemonDir, 'hub_55667.json'),
+      JSON.stringify({ pid: process.pid, httpPort: 55667, csrfToken: 'csrf-approval', lsVersion: '2.38.0' }),
+      'utf8',
+    );
+
+    const archiveEvents = [];
+    let pollIdx = 0;
+    const mockFetch = async (url, init = {}) => {
+      const body = init.body ? JSON.parse(init.body) : {};
+      const parts = String(url).split('/');
+      const method = `${parts[parts.length - 2].split('.').pop()}/${parts[parts.length - 1]}`;
+      const jsonRes = (obj, status = 200) => ({
+        ok: status >= 200 && status < 300,
+        status,
+        text: async () => JSON.stringify(obj),
+      });
+
+      if (method === 'LanguageServerService/GetWorkspaceInfos') return jsonRes({ workspaceInfos: [] });
+      if (method === 'ConversationService/ListConversations') return jsonRes({ conversations: [] });
+      if (method === 'LanguageServerService/GetCascadeModelConfigData') {
+        return jsonRes({ clientModelConfigs: [{ label: 'Flash', modelOrAlias: { model: 'gemini-3.8-flash-medium' } }] });
+      }
+      if (method === 'LanguageServerService/GetMcpServerStates') {
+        return jsonRes({ states: [{ spec: { serverName: 'agy-hakimipara_onebot' }, status: 'MCP_SERVER_STATUS_CONNECTED', tools: [{}] }] });
+      }
+      if (method === 'ConversationService/CreateConversation') {
+        return jsonRes({ conversation: { id: 'approval-conv-01' } });
+      }
+      if (method === 'ConversationService/UpdateConversation') {
+        archiveEvents.push({
+          archived: body.annotations?.archived,
+          title: body.annotations?.title,
+          tags: body.annotations?.tags,
+        });
+        return jsonRes({ conversation: { id: body.conversationId, annotations: body.annotations } });
+      }
+      if (method === 'ConversationService/GetConversation') {
+        return jsonRes({ state: { runState: pollIdx < 2 ? 'RUN_STATE_RUNNING' : 'RUN_STATE_IDLE' } });
+      }
+      if (method === 'LanguageServerService/GetCascadeTrajectory') {
+        pollIdx += 1;
+        if (pollIdx === 1) {
+          return jsonRes({
+            status: 'CASCADE_RUN_STATUS_WAITING_FOR_USER',
+            trajectory: {
+              steps: [
+                { type: 'CORTEX_STEP_TYPE_USER_INPUT', userInput: { items: [{ text: 'hi' }] } },
+                { type: 'CORTEX_STEP_TYPE_MCP_TOOL', status: 'CORTEX_STEP_STATUS_WAITING' },
+              ],
+            },
+          });
+        }
+        return jsonRes({
+          status: 'CASCADE_RUN_STATUS_IDLE',
+          trajectory: {
+            steps: [
+              { type: 'CORTEX_STEP_TYPE_USER_INPUT', userInput: { items: [{ text: 'hi' }] } },
+              { type: 'CORTEX_STEP_TYPE_MCP_TOOL', status: 'CORTEX_STEP_STATUS_DONE' },
+              {
+                type: 'CORTEX_STEP_TYPE_PLANNER_RESPONSE',
+                plannerResponse: { response: '授权放行并完成回复！' },
+                metadata: { generatorModel: 'gemini-3.8-flash-medium' },
+              },
+            ],
+          },
+        });
+      }
+      return jsonRes({ error: `unexpected ${method}` }, 404);
+    };
+
+    const res = await executeClientLsTurn({
+      workspaceDir: path.join(ROOT, 'cat-workspace'),
+      stateDir: path.join(tmpDir, 'approval-state'),
+      sessionKey: 'group:123456',
+      model: 'gemini-3.8-flash-medium',
+      promptText: '测试 MCP 卡审批自动取消归档',
+      fetchImpl: mockFetch,
+      homeDir: fakeHome,
+      pollIntervalMs: 20,
+      approvalCheckIntervalMs: 0,
+    });
+
+    assert.equal(res.response, '授权放行并完成回复！');
+    assert.deepEqual(
+      archiveEvents.map((e) => e.archived),
+      [true, false, true],
+      'Expected sequence: initial archive(true) -> unarchive(false) on WAITING_FOR_USER -> re-archive(true) on finish',
+    );
+    assert.ok(archiveEvents[1].title.includes('[需授权]'));
+    assert.equal(archiveEvents[2].title, '[QQ猫猫] group:123456');
+  });
+
   console.log(`\nAll ${passed} agy-client tests passed!`);
 } finally {
   fs.rmSync(tmpDir, { recursive: true, force: true });
