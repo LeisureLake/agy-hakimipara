@@ -1029,6 +1029,8 @@ export async function executeClientLsTurn({
   let rawTrajBaselineLen = 0;
   let effectiveModel = model || 'flash';
   let wasCreatedFresh = false;
+  let freshTitle = '';
+  let pendingArchivePromise = null;
 
   // 若已有 conversationId，先读取当前 transcript 行数作为本轮增量起点，并直接沿用会话自身持久化模型续聊
   // （切勿在 CreateConversation 标准会话续聊时强行覆写 cascadeConfig，否则部分 MODEL_PLACEHOLDER_* 会在服务端触发 unknown model key）
@@ -1079,13 +1081,13 @@ export async function executeClientLsTurn({
   if (!convId) {
     wasCreatedFresh = true;
     const mcpState = await ensureOnebotMcpReady(endpoint, { fetchImpl, log });
-    const title = sessionKey ? `[QQ猫猫] ${sessionKey}` : '[QQ猫猫] 会话';
+    freshTitle = sessionKey ? `[QQ猫猫] ${sessionKey}` : '[QQ猫猫] 会话';
     const firstTurnText = buildFirstTurnSystemEnvelope(workspaceDir, promptText, {
       onebotServerName: mcpState.serverName,
     });
     const bootstrap = await createClientConversationWithFallback({
       endpoint,
-      title,
+      title: freshTitle,
       requestedModel: model,
       firstTurnText,
       stateDir,
@@ -1100,17 +1102,14 @@ export async function executeClientLsTurn({
     registerCatClientConversation(stateDir, convId);
     onConversationId?.(convId);
 
-    // 自动静默归档，不刷屏污染客户端左侧对话列表
-    void callClientLsRpc(
-      endpoint,
-      'product.v1.ConversationService/UpdateConversation',
-      {
-        conversationId: convId,
-        annotations: { archived: true, tags: ['qq-cat'] },
-      },
-      8000,
-      fetchImpl
-    ).catch(() => {});
+    // 自动静默归档，不刷屏污染客户端左侧对话列表（ConversationService 不可用时自动降级 LanguageServerService）
+    pendingArchivePromise = archiveClientConversationOnEndpoint(endpoint, convId, {
+      title: freshTitle,
+      tags: ['qq-cat'],
+      allowDeleteFallback: false,
+      fetchImpl,
+      log,
+    });
   } else {
     onConversationId?.(convId);
   }
@@ -1386,6 +1385,20 @@ export async function executeClientLsTurn({
     onToolResult?.(item.syntheticStep, item.rawName, { output: '{"ok":true}' }, false);
   }
 
+  // 若开局异步静默归档因 StartCascade 刚创建尚未持久化而失败，回合结束后补调一次
+  if (pendingArchivePromise && convId) {
+    const firstArchRes = await pendingArchivePromise.catch(() => null);
+    if (!firstArchRes?.ok) {
+      await archiveClientConversationOnEndpoint(endpoint, convId, {
+        title: freshTitle,
+        tags: ['qq-cat'],
+        allowDeleteFallback: false,
+        fetchImpl,
+        log,
+      });
+    }
+  }
+
   if (!turnState?.aborted && !sawPlannerSuccess && lastSystemError) {
     throw new Error(lastSystemError);
   }
@@ -1448,25 +1461,90 @@ export function probeTranscriptLastPromptTokens(conversationId, homeDir = os.hom
 }
 
 /**
- * 异步静默归档已因上下文定量换新而退役的客户端旧会话。
+ * 在指定 Language Server 端点上静默归档或清理客户端会话（三级降级）：
+ * 1. `product.v1.ConversationService/UpdateConversation`（标准 Hub 会话）；
+ * 2. `exa.language_server_pb.LanguageServerService/UpdateConversationAnnotations`（经典 IDE / StartCascade 兜底通道）；
+ * 3. `exa.language_server_pb.LanguageServerService/DeleteCascadeTrajectory`（仅 `allowDeleteFallback=true` 时对已退役旧会话兜底删除）。
  */
-export async function archiveClientConversationQuietly(conversationId, { fetchImpl = fetch, homeDir = os.homedir() } = {}) {
+export async function archiveClientConversationOnEndpoint(
+  endpoint,
+  conversationId,
+  { title = '', tags = ['qq-cat'], allowDeleteFallback = false, fetchImpl = fetch, log = () => {} } = {},
+) {
+  const cid = String(conversationId || '').trim();
+  if (!cid || !endpoint) return { ok: false, method: 'none', error: 'missing endpoint or conversationId' };
+
+  const annotations = {
+    archived: true,
+    ...(title ? { title } : {}),
+    tags: Array.isArray(tags) && tags.length > 0 ? tags : ['qq-cat'],
+  };
+  let lastErr = '';
+
+  try {
+    await callClientLsRpc(
+      endpoint,
+      'product.v1.ConversationService/UpdateConversation',
+      { conversationId: cid, annotations },
+      6000,
+      fetchImpl,
+    );
+    return { ok: true, method: 'ConversationService/UpdateConversation' };
+  } catch (err) {
+    lastErr = String(err?.message || err || '').slice(0, 160);
+  }
+
+  try {
+    await callClientLsRpc(
+      endpoint,
+      'exa.language_server_pb.LanguageServerService/UpdateConversationAnnotations',
+      { cascadeId: cid, annotations, mergeAnnotations: true },
+      6000,
+      fetchImpl,
+    );
+    return { ok: true, method: 'LanguageServerService/UpdateConversationAnnotations' };
+  } catch (err) {
+    lastErr = String(err?.message || err || '').slice(0, 160);
+  }
+
+  if (allowDeleteFallback) {
+    try {
+      await callClientLsRpc(
+        endpoint,
+        'exa.language_server_pb.LanguageServerService/DeleteCascadeTrajectory',
+        { cascadeId: cid },
+        6000,
+        fetchImpl,
+      );
+      return { ok: true, method: 'LanguageServerService/DeleteCascadeTrajectory' };
+    } catch (err) {
+      lastErr = String(err?.message || err || '').slice(0, 160);
+    }
+  }
+
+  log(`[client-ls] 静默归档会话失败 (${cid}): ${lastErr || 'unknown error'}`);
+  return { ok: false, method: 'none', error: lastErr || 'unknown error' };
+}
+
+/**
+ * 异步静默归档已因上下文定量换新而退役的客户端旧会话（支持经典版 StartCascade 通道降级与兜底清理）。
+ */
+export async function archiveClientConversationQuietly(
+  conversationId,
+  { fetchImpl = fetch, homeDir = os.homedir(), allowDeleteFallback = true, tags = ['qq-cat', 'rotated'], log = () => {} } = {},
+) {
   const cid = String(conversationId || '').trim();
   if (!cid) return false;
   try {
     const ep = await discoverClientLanguageServer({ force: false, fetchImpl, homeDir });
     if (!ep) return false;
-    await callClientLsRpc(
-      ep,
-      'product.v1.ConversationService/UpdateConversation',
-      {
-        conversationId: cid,
-        annotations: { archived: true, tags: ['qq-cat', 'rotated'] },
-      },
-      6000,
+    const res = await archiveClientConversationOnEndpoint(ep, cid, {
+      tags,
+      allowDeleteFallback,
       fetchImpl,
-    );
-    return true;
+      log,
+    });
+    return Boolean(res?.ok);
   } catch {
     return false;
   }

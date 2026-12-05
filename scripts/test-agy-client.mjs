@@ -1542,6 +1542,147 @@ process.stdin.on('end', () => {
     assert.equal(internalSess.lastPromptTokens, 0);
   });
 
+  await test('StartCascade fallback: three-tier quiet archive & post-turn retry without deleting active conversation', async () => {
+    const {
+      executeClientLsTurn,
+      archiveClientConversationQuietly,
+    } = await import('../src/client-ls-runner.js');
+
+    const fakeHome = path.join(tmpDir, 'fake-home-startcascade');
+    const daemonDir = path.join(fakeHome, '.gemini', 'antigravity', 'daemon');
+    fs.mkdirSync(daemonDir, { recursive: true });
+    fs.writeFileSync(
+      path.join(daemonDir, 'hub_55443.json'),
+      JSON.stringify({
+        pid: process.pid,
+        httpPort: 55443,
+        csrfToken: 'mock-csrf-startcascade',
+        lsVersion: '1.90.0-classic',
+      }),
+      'utf8',
+    );
+
+    const calls = [];
+    let annotAttempts = 0;
+    let trajPolls = 0;
+    let allowAnnotations = true;
+
+    const mockFetch = async (url, init = {}) => {
+      const body = init.body ? JSON.parse(init.body) : {};
+      const parts = String(url).split('/');
+      const method = `${parts[parts.length - 2].split('.').pop()}/${parts[parts.length - 1]}`;
+      calls.push({ method, body });
+
+      const jsonRes = (obj, status = 200) => ({
+        ok: status >= 200 && status < 300,
+        status,
+        text: async () => JSON.stringify(obj),
+      });
+
+      if (method === 'LanguageServerService/GetWorkspaceInfos') {
+        return jsonRes({ workspaceInfos: [] });
+      }
+      if (method === 'LanguageServerService/GetCascadeModelConfigData') {
+        return jsonRes({
+          clientModelConfigs: [{ label: 'Flash', modelOrAlias: { model: 'gemini-3.8-flash-medium' } }],
+          defaultOverrideModelConfig: { modelOrAlias: { model: 'gemini-3.8-flash-medium' } },
+        });
+      }
+      if (method === 'LanguageServerService/GetMcpServerStates') {
+        return jsonRes({
+          states: [{ spec: { serverName: 'agy-hakimipara_onebot' }, status: 'MCP_SERVER_STATUS_CONNECTED', tools: [{}] }],
+        });
+      }
+      if (method === 'ConversationService/ListConversations') {
+        return jsonRes({ error: '404 unimplemented' }, 404);
+      }
+      if (method === 'ConversationService/CreateConversation') {
+        return jsonRes({ error: '404 unimplemented' }, 404);
+      }
+      if (method === 'ConversationService/UpdateConversation') {
+        return jsonRes({ error: '404 unimplemented' }, 404);
+      }
+      if (method === 'ConversationService/GetConversation') {
+        return jsonRes({ error: '404 unimplemented' }, 404);
+      }
+      if (method === 'LanguageServerService/StartCascade') {
+        return jsonRes({ cascadeId: 'sc-conv-9001' });
+      }
+      if (method === 'LanguageServerService/SendUserCascadeMessage') {
+        return jsonRes({});
+      }
+      if (method === 'LanguageServerService/UpdateConversationAnnotations') {
+        if (!allowAnnotations) {
+          return jsonRes({ error: '404 page not found' }, 404);
+        }
+        annotAttempts += 1;
+        // 模拟 StartCascade 刚创建后首次注解尚未落盘，返回 404；回合结束后补调成功
+        if (annotAttempts === 1) {
+          return jsonRes({ error: 'not_found: trajectory sc-conv-9001' }, 404);
+        }
+        return jsonRes({ ok: true });
+      }
+      if (method === 'LanguageServerService/GetCascadeTrajectory') {
+        trajPolls += 1;
+        return jsonRes({
+          status: trajPolls === 1 ? 'CASCADE_RUN_STATUS_RUNNING' : 'CASCADE_RUN_STATUS_IDLE',
+          trajectory: {
+            steps: [
+              { type: 'CORTEX_STEP_TYPE_USER_INPUT', userInput: { items: [{ text: 'hi' }] } },
+              {
+                type: 'CORTEX_STEP_TYPE_PLANNER_RESPONSE',
+                plannerResponse: { response: 'StartCascade 已回复并隐藏！' },
+                metadata: { generatorModel: 'gemini-3.8-flash-medium' },
+              },
+            ],
+          },
+        });
+      }
+      if (method === 'LanguageServerService/DeleteCascadeTrajectory') {
+        return jsonRes({});
+      }
+      return jsonRes({ error: `unexpected ${method}` }, 404);
+    };
+
+    const res = await executeClientLsTurn({
+      workspaceDir: path.join(ROOT, 'cat-workspace'),
+      stateDir: path.join(tmpDir, 'sc-state'),
+      sessionKey: 'group:888999',
+      model: 'gemini-3.8-flash-medium',
+      promptText: '测试 StartCascade 静默归档',
+      fetchImpl: mockFetch,
+      homeDir: fakeHome,
+      pollIntervalMs: 20,
+    });
+
+    assert.equal(res.conversationId, 'sc-conv-9001');
+    assert.equal(res.response, 'StartCascade 已回复并隐藏！');
+    assert.equal(annotAttempts, 2, 'Should retry UpdateConversationAnnotations post-turn after initial not_found');
+    const lastAnnotCall = [...calls].reverse().find((c) => c.method === 'LanguageServerService/UpdateConversationAnnotations');
+    assert.equal(lastAnnotCall?.body?.cascadeId, 'sc-conv-9001');
+    assert.equal(lastAnnotCall?.body?.annotations?.archived, true);
+    assert.equal(lastAnnotCall?.body?.annotations?.title, '[QQ猫猫] group:888999');
+    assert.equal(
+      calls.some((c) => c.method === 'LanguageServerService/DeleteCascadeTrajectory'),
+      false,
+      'Must NOT delete active freshly-created conversation',
+    );
+
+    // 退役旧会话时，若 UpdateConversation 与 UpdateConversationAnnotations 均不支持，则兜底调用 DeleteCascadeTrajectory
+    allowAnnotations = false;
+    const retiredOk = await archiveClientConversationQuietly('sc-retired-777', {
+      fetchImpl: mockFetch,
+      homeDir: fakeHome,
+    });
+    assert.equal(retiredOk, true);
+    assert.ok(
+      calls.some(
+        (c) => c.method === 'LanguageServerService/DeleteCascadeTrajectory' && c.body?.cascadeId === 'sc-retired-777',
+      ),
+      'Must fall back to DeleteCascadeTrajectory when both archive RPCs fail on retired session',
+    );
+  });
+
   console.log(`\nAll ${passed} agy-client tests passed!`);
 } finally {
   fs.rmSync(tmpDir, { recursive: true, force: true });
