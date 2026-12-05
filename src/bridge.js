@@ -3577,10 +3577,10 @@ async function main() {
 
       if (qqMatch && isSessionAllowedInCurrentMode(rawTarget)) {
         const isV2 = currentMode === 'reserved2';
-        let tokenLine = '';
+        let tokenLine = `【目标会话】${rawTarget}\n\n`;
         if (isV2) {
           const stV2 = getSocialV2State(rawTarget);
-          tokenLine = `【会话令牌】${stV2.agentToken}\n\n`;
+          tokenLine = buildV2TargetTokenHeader(rawTarget, stV2.agentToken);
         }
         const promptText = [
           `${tokenLine}【自主逛 B 站发现的新鲜视频（本地 0-Token 静默选题）】`,
@@ -4580,45 +4580,87 @@ async function main() {
     };
 
     const qqAvatarCache = new Map();
-    const memContactsCache = { at: 0, friends: [], friendMap: new Map(), groupMap: new Map() };
+    const CONTACTS_CACHE_FILE = path.join(STATE_DIR, 'contacts-cache.json');
+    const memContactsCache = { at: 0, hydrated: false, friends: [], friendMap: new Map(), groupMap: new Map() };
+
+    function applyContactsSnapshot({ friends = null, groups = null, persist = true } = {}) {
+      let changed = false;
+      if (Array.isArray(friends) && friends.length > 0) {
+        const nextFriends = [];
+        const nextFriendMap = new Map();
+        for (const f of friends) {
+          const uid = String(f?.user_id ?? '').trim();
+          if (!uid) continue;
+          const info = {
+            user_id: uid,
+            nickname: sanitizeDisplayName(f?.nickname ?? '', 40),
+            remark: sanitizeDisplayName(f?.remark ?? '', 40),
+          };
+          nextFriends.push(info);
+          nextFriendMap.set(uid, info);
+        }
+        if (nextFriendMap.size > 0) {
+          memContactsCache.friends = nextFriends;
+          memContactsCache.friendMap = nextFriendMap;
+          changed = true;
+        }
+      }
+      if (Array.isArray(groups) && groups.length > 0) {
+        const nextGroupMap = new Map();
+        for (const g of groups) {
+          const gid = String(g?.group_id ?? '').trim();
+          if (!gid) continue;
+          const gName = sanitizeDisplayName(g?.group_name ?? '', 50);
+          if (gName) nextGroupMap.set(gid, gName);
+        }
+        if (nextGroupMap.size > 0) {
+          memContactsCache.groupMap = nextGroupMap;
+          changed = true;
+        }
+      }
+      if (changed && persist) {
+        try {
+          atomicWriteJson(CONTACTS_CACHE_FILE, {
+            updatedAt: Date.now(),
+            friends: memContactsCache.friends,
+            groups: [...memContactsCache.groupMap.entries()].map(([group_id, group_name]) => ({ group_id, group_name })),
+          });
+        } catch {}
+      }
+      return changed;
+    }
+
+    function seedContactsCacheFromDisk() {
+      if (memContactsCache.hydrated) return;
+      memContactsCache.hydrated = true;
+      const saved = readJsonSafe(CONTACTS_CACHE_FILE, null);
+      if (saved && typeof saved === 'object') {
+        applyContactsSnapshot({
+          friends: Array.isArray(saved.friends) ? saved.friends : null,
+          groups: Array.isArray(saved.groups) ? saved.groups : null,
+          persist: false,
+        });
+      }
+    }
+
     async function getMemContactsCached(force = false) {
+      seedContactsCacheFromDisk();
       const now = Date.now();
       if (!force && memContactsCache.at > 0 && now - memContactsCache.at < 180_000) {
         return memContactsCache;
       }
-      const friendMap = new Map();
-      const groupMap = new Map();
-      const friends = [];
       if (bot?.isConnected || cfg.onebot?.httpUrl) {
         const [fRes, gRes] = await Promise.allSettled([
           bot.getFriendList({ timeoutMs: 2500 }),
           bot.getGroupList({ timeoutMs: 2500 }),
         ]);
-        if (fRes.status === 'fulfilled' && Array.isArray(fRes.value)) {
-          for (const f of fRes.value) {
-            const uid = String(f.user_id ?? '').trim();
-            if (!uid) continue;
-            const info = {
-              user_id: uid,
-              nickname: String(f.nickname ?? '').trim(),
-              remark: String(f.remark ?? '').trim(),
-            };
-            friends.push(info);
-            friendMap.set(uid, info);
-          }
-        }
-        if (gRes.status === 'fulfilled' && Array.isArray(gRes.value)) {
-          for (const g of gRes.value) {
-            const gid = String(g.group_id ?? '').trim();
-            if (!gid) continue;
-            groupMap.set(gid, String(g.group_name ?? '').trim());
-          }
+        const nextFriends = (fRes.status === 'fulfilled' && Array.isArray(fRes.value)) ? fRes.value : null;
+        const nextGroups = (gRes.status === 'fulfilled' && Array.isArray(gRes.value)) ? gRes.value : null;
+        if ((nextFriends && nextFriends.length > 0) || (nextGroups && nextGroups.length > 0)) {
+          applyContactsSnapshot({ friends: nextFriends, groups: nextGroups, persist: true });
+          memContactsCache.at = now;
         }
       }
-      memContactsCache.at = now;
-      memContactsCache.friends = friends;
-      memContactsCache.friendMap = friendMap;
-      memContactsCache.groupMap = groupMap;
       return memContactsCache;
     }
 
@@ -5530,6 +5572,14 @@ async function main() {
               })).filter((f) => f.user_id);
             }
           } catch {}
+          if (groups.length > 0 || friends.length > 0) {
+            applyContactsSnapshot({
+              friends: friends.length > 0 ? friends : null,
+              groups: groups.length > 0 ? groups : null,
+              persist: true,
+            });
+            memContactsCache.at = Date.now();
+          }
           sendJson({
             ok: true,
             connected: true,
@@ -6159,6 +6209,52 @@ async function main() {
         }
         // ── 会话查看与 AstrBot 式上下文定量换新护栏 ─────────────────────────
         if (req.method === 'GET' && url.pathname === '/api/sessions') {
+          let contacts = { friendMap: new Map(), groupMap: new Map() };
+          try {
+            contacts = await getMemContactsCached();
+          } catch {}
+          let overviewProfilesCache = null;
+          const resolveSessionDisplayMeta = (key) => {
+            if (key.startsWith('group:')) {
+              const gid = key.slice('group:'.length).trim();
+              const groupName = sanitizeDisplayName(contacts.groupMap?.get(gid) || '', 50);
+              return groupName ? { displayName: groupName, groupName } : {};
+            }
+            if (key.startsWith('private:')) {
+              const uid = key.slice('private:'.length).trim();
+              const fInfo = contacts.friendMap?.get(uid);
+              const remark = sanitizeDisplayName(fInfo?.remark || '', 40);
+              let nickname = sanitizeDisplayName(fInfo?.nickname || '', 40);
+              if (nickname === '私聊') nickname = '';
+              if (!remark && !nickname) {
+                try {
+                  const prof = sqliteMemory?.getMemberDetail({ groupId: 'private', userId: uid })?.profile;
+                  const pNick = sanitizeDisplayName(prof?.dmNickname || prof?.nickname || '', 40);
+                  if (pNick && pNick !== '私聊') nickname = pNick;
+                } catch {}
+              }
+              if (!remark && !nickname && typeof sqliteMemory?.getOverview === 'function') {
+                try {
+                  if (!overviewProfilesCache) {
+                    overviewProfilesCache = sqliteMemory.getOverview({ groupId: '' })?.profiles || [];
+                  }
+                  const hit = overviewProfilesCache.find((p) => {
+                    if (String(p?.userId || '') !== uid) return false;
+                    const n = sanitizeDisplayName(p?.nickname || '', 40);
+                    return Boolean(n && n !== '私聊');
+                  });
+                  if (hit) nickname = sanitizeDisplayName(hit.nickname, 40);
+                } catch {}
+              }
+              const displayName = remark || nickname;
+              const meta = {};
+              if (displayName) meta.displayName = displayName;
+              if (nickname) meta.nickname = nickname;
+              if (remark) meta.remark = remark;
+              return meta;
+            }
+            return {};
+          };
           const list = [];
           const seenSessionIds = new Set();
           for (const [key, sessionId] of Object.entries(state.sessions)) {
@@ -6170,6 +6266,7 @@ async function main() {
               key,
               sessionId,
               owner: key === `private:${String(cfg.ownerQQ ?? '')}`,
+              ...resolveSessionDisplayMeta(key),
               ...(ctxStats ? { context: ctxStats } : {}),
             });
           }
@@ -6690,12 +6787,23 @@ async function main() {
             return;
           }
           const isV2 = currentMode === 'reserved2';
-          let tokenLine = '';
+          let roleLine = '';
+          let identityLine = '';
+          let tokenLine = `【目标会话】${key}\n\n`;
           if (isV2) {
+            const roleState = readRoleState();
+            if (roleState.role) {
+              const rolePick = roleForWake(key);
+              log(`[role] 实时围观插话提示词：${rolePick.full ? `全量角色卡（${rolePick.text.length} 字符）` : '一行提醒'}「${roleState.role}」`);
+              roleLine = rolePick.full
+                ? `【当前角色】${roleState.role}\n【角色卡 —— 以下是你的设定，必须按它说话，不要复述这份卡】\n${rolePick.text || '（角色卡为空，按仿真提示词行动）'}\n【角色卡结束】\n\n`
+                : `${rolePick.text}\n\n`;
+            }
+            identityLine = selfIdentityTextV2();
             const stV2 = getSocialV2State(key);
-            tokenLine = `【会话令牌】${stV2.agentToken}（调用二代状态/发送工具时请在参数中带上此令牌）\n\n`;
+            tokenLine = buildV2TargetTokenHeader(key, stV2.agentToken);
           }
-          const promptText = `${tokenLine}【管理员控制台指令】\n${textInput}\n\n（以上为管理员从网页控制台下发的实时指令，请立即响应执行；绝对不要复述指令原文或泄露会话令牌。${isV2 ? '当前为二代仿真模式，如需在 QQ 发言请调用发送工具。' : ''}）`;
+          const promptText = `${roleLine}${identityLine}${tokenLine}【管理员控制台指令】\n${textInput}\n\n（以上为管理员从网页控制台下发的实时指令，请立即响应执行；绝对不要复述指令原文或泄露会话令牌。${isV2 ? `当前为二代仿真模式，目标会话为 ${key}，如需在 QQ 发言请调用 qq_send_message / qq_reply 等发送工具（参数 key="${key}" 并带上会话令牌）。` : ''}）`;
           try {
             const result = await deliverPrompt(key, promptText, { silent: isV2 });
             if (result?.ok) {
@@ -6963,11 +7071,11 @@ async function main() {
               ? `【当前角色】${roleState.role}\n【角色卡 —— 以下是你的设定，必须按它说话，不要复述这份卡】\n${rolePick.text || '（角色卡为空，按仿真提示词行动）'}\n【角色卡结束】\n\n`
               : `${rolePick.text}\n\n`)
             : '';
-          // 二代必须带会话令牌，否则 AI 调用任何 MCP 状态/发送工具都会被拒。
-          let tokenLine = '';
+          // 二代必须同时注入目标会话 key 与会话令牌，否则新会话调用任何 MCP 状态/发送工具都会报缺少 key 或鉴权失败。
+          let tokenLine = `【目标会话】${key}\n\n`;
           if (isV2) {
             const stV2 = getSocialV2State(key);
-            tokenLine = `【会话令牌】${stV2.agentToken}（调用二代状态/发送工具时请在参数中带上此令牌）\n\n`;
+            tokenLine = buildV2TargetTokenHeader(key, stV2.agentToken);
           }
           const promptText = `${roleLine}${tokenLine}【后台控制端提醒】（来自控制台/管理端，不是群友消息）\n${message}\n\n这是后台给你的引导或提醒，请据此调整你的行为。绝对不要复述、转发或原样发送这条后台提醒，也不要发送其中的会话令牌；它只用于你内部调整行为。${isV2 ? '当前是二代仿真模式：你的文本输出不会自动发送到 QQ；如果需要在群里发言，请使用发送工具（qq_send_message / qq_reply）。如果不需要发言，可以 qq_mark_read 或 qq_set_wake_config 收尾。' : '如果不需要在群里发言，请不要输出会发到 QQ 的内容。'}`;
           let sessionId = null;
@@ -14250,6 +14358,13 @@ async function main() {
   }
 
   /**
+   * 构造二代仿真非标准唤醒入口的目标会话与令牌头部（含 key 指引与 qq_status 无参提示）。
+   */
+  function buildV2TargetTokenHeader(key, agentToken) {
+    return `【目标会话】${key}\n【会话令牌】${agentToken}（调用二代状态/发送工具如 qq_send_message、qq_reply、qq_get_prompt、qq_get_recent_messages、qq_mark_read 等时，参数 key 请填 "${key}"，token 填此令牌；qq_status 为无参工具，不要传 token 或 key）\n\n`;
+  }
+
+  /**
    * 构建 AstrBot 式滑动窗口前情对话接力摘要：
    * 当底层旧超长会话被定量归档换新时，从本地 recentMessages 中提取最近 N 条已读对话（自动剔除未读快照避免重复），
    * 让新会话首轮零成本承接刚刚聊过的语境，实现「砍掉 85%+ 历史包袱且完全不失忆」。
@@ -14437,7 +14552,7 @@ async function main() {
       : '';
     const identityLine = selfIdentityTextV2();
     const st = getSocialV2State(key);
-    const tokenLine = `【会话令牌】${st.agentToken}（调用二代状态工具时请在参数中带上此令牌）\n\n`;
+    const tokenLine = buildV2TargetTokenHeader(key, st.agentToken);
     const preSleepEnabled = cfg.socialV2?.wake?.preSleepWaitEnabled === true && !key.startsWith('private:');
     const preSleepMs = Math.max(0, Number(cfg.socialV2?.wake?.preSleepWaitMs) || 300000);
     const waitNote = preSleepEnabled

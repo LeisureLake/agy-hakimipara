@@ -1089,6 +1089,14 @@ export async function executeClientLsTurn({
         20_000,
         fetchImpl
       );
+      // Antigravity 客户端收到 SendUserCascadeMessage 会自动把会话取消归档，
+      // 必须立即重新压回 archived: true，防止从第 2 轮起每轮结束都弹出 Agent finished 系统通知。
+      pendingArchivePromise = setClientConversationArchived(endpoint, convId, true, {
+        title: convTitle,
+        tags: ['qq-cat'],
+        fetchImpl,
+        log,
+      });
     } catch (err) {
       // 如果旧会话已被删除或不存在，自动回退新建会话
       if (err?.status === 404 || /not[_\s-]?found|unknown|does not exist/i.test(String(err?.message || ''))) {
@@ -1323,6 +1331,9 @@ export async function executeClientLsTurn({
             runState = 'RUN_STATE_RUNNING';
             if (!unarchivedForApproval) {
               unarchivedForApproval = true;
+              if (pendingArchivePromise) {
+                await pendingArchivePromise.catch(() => null);
+              }
               log(`[client-ls] 会话 ${convId} (${convTitle}) 正在等待客户端 MCP 权限审批，已自动取消归档并浮现至左侧栏；点击 Allow 放行（或在设置 → Permissions → MCP 添加 agy-hakimipara_onebot/* Allow 规则）后会自动重新隐藏`);
               await setClientConversationArchived(endpoint, convId, false, {
                 title: `[需授权] ${convTitle}`,
@@ -1415,6 +1426,12 @@ export async function executeClientLsTurn({
         20_000,
         fetchImpl
       );
+      pendingArchivePromise = setClientConversationArchived(endpoint, convId, true, {
+        title: freshTitle || convTitle,
+        tags: ['qq-cat'],
+        fetchImpl,
+        log,
+      });
       await runPollLoop();
     }
   }

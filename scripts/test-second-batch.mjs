@@ -576,3 +576,52 @@ test('web-image-search: Bing 图片 HTML 解析、去重过滤非 HTTP 链接与
   assert.equal(res.count, 2);
   assert.equal(res.images[0].imageUrl, 'https://example.com/cat1.jpg');
 });
+
+test('live-inject & v2 non-standard prompts: inject target key, token header and role identity', () => {
+  const bridgeSrc = fs.readFileSync(path.join(process.cwd(), 'src', 'bridge.js'), 'utf8');
+  assert.match(bridgeSrc, /function buildV2TargetTokenHeader\(key, agentToken\)/);
+  assert.match(bridgeSrc, /【目标会话】\$\{key\}\\n【会话令牌】\$\{agentToken\}/);
+  assert.match(bridgeSrc, /qq_status 为无参工具，不要传 token 或 key/);
+
+  const liveInjectIdx = bridgeSrc.indexOf("url.pathname === '/api/live/inject'");
+  assert.ok(liveInjectIdx > 0);
+  const liveInjectSlice = bridgeSrc.slice(liveInjectIdx, liveInjectIdx + 4200);
+  assert.match(liveInjectSlice, /roleForWake\(key\)/);
+  assert.match(liveInjectSlice, /selfIdentityTextV2\(\)/);
+  assert.match(liveInjectSlice, /buildV2TargetTokenHeader\(key, stV2\.agentToken\)/);
+  assert.match(liveInjectSlice, /let tokenLine = `【目标会话】\$\{key\}\\n\\n`/);
+
+  const opIdx = bridgeSrc.indexOf("【后台控制端提醒】");
+  assert.ok(opIdx > 0);
+  const opSlice = bridgeSrc.slice(Math.max(0, opIdx - 900), opIdx + 100);
+  assert.match(opSlice, /buildV2TargetTokenHeader\(key, stV2\.agentToken\)/);
+
+  const roamIdx = bridgeSrc.indexOf('[bili-roam]');
+  assert.ok(roamIdx > 0);
+  const roamSlice = bridgeSrc.slice(Math.max(0, roamIdx - 1200), roamIdx);
+  assert.match(roamSlice, /buildV2TargetTokenHeader\(rawTarget, stV2\.agentToken\)/);
+
+  const reminderIdx = bridgeSrc.indexOf('function buildWakeReminderPromptV2(key)');
+  assert.ok(reminderIdx > 0);
+  const reminderSlice = bridgeSrc.slice(reminderIdx, reminderIdx + 600);
+  assert.match(reminderSlice, /buildV2TargetTokenHeader\(key, st\.agentToken\)/);
+});
+
+test('sessions API & UI: resolves group/contact display names with disk cache and fallback layout', () => {
+  const bridgeSrc = fs.readFileSync(path.join(process.cwd(), 'src', 'bridge.js'), 'utf8');
+  assert.match(bridgeSrc, /CONTACTS_CACHE_FILE = path\.join\(STATE_DIR, 'contacts-cache\.json'\)/);
+  assert.match(bridgeSrc, /function applyContactsSnapshot\(/);
+  assert.match(bridgeSrc, /function seedContactsCacheFromDisk\(/);
+  const sessionsApiIdx = bridgeSrc.indexOf("url.pathname === '/api/sessions'");
+  assert.ok(sessionsApiIdx > 0);
+  const sessionsApiSlice = bridgeSrc.slice(sessionsApiIdx, sessionsApiIdx + 3600);
+  assert.match(sessionsApiSlice, /await getMemContactsCached\(\)/);
+  assert.match(sessionsApiSlice, /const resolveSessionDisplayMeta = \(key\) =>/);
+  assert.match(sessionsApiSlice, /\.\.\.resolveSessionDisplayMeta\(key\)/);
+
+  const sessionsUiSrc = fs.readFileSync(path.join(process.cwd(), 'public', 'views', 'sessions.js'), 'utf8');
+  assert.match(sessionsUiSrc, /<th>会话 \/ 名称<\/th>/);
+  assert.match(sessionsUiSrc, /x\.displayName/);
+  assert.match(sessionsUiSrc, /x\.remark && x\.nickname && x\.remark !== x\.nickname/);
+  assert.match(sessionsUiSrc, /data-compact-label=/);
+});

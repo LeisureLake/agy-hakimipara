@@ -1767,8 +1767,13 @@ process.stdin.on('end', () => {
       if (method === 'ConversationService/CreateConversation') {
         return jsonRes({ conversation: { id: 'approval-conv-01' } });
       }
+      if (method === 'LanguageServerService/SendUserCascadeMessage') {
+        archiveEvents.push({ event: 'SendUserCascadeMessage', cascadeId: body.cascadeId });
+        return jsonRes({});
+      }
       if (method === 'ConversationService/UpdateConversation') {
         archiveEvents.push({
+          event: 'UpdateConversation',
           archived: body.annotations?.archived,
           title: body.annotations?.title,
           tags: body.annotations?.tags,
@@ -1823,12 +1828,35 @@ process.stdin.on('end', () => {
 
     assert.equal(res.response, '授权放行并完成回复！');
     assert.deepEqual(
-      archiveEvents.map((e) => e.archived),
+      archiveEvents.filter((e) => e.event === 'UpdateConversation').map((e) => e.archived),
       [true, false, true],
       'Expected sequence: initial archive(true) -> unarchive(false) on WAITING_FOR_USER -> re-archive(true) on finish',
     );
     assert.ok(archiveEvents[1].title.includes('[需授权]'));
     assert.equal(archiveEvents[2].title, '[QQ猫猫] group:123456');
+
+    // 4. 第 2 轮续聊调用 SendUserCascadeMessage 后，立即重新压回 archived: true，防止弹出 Agent finished
+    archiveEvents.length = 0;
+    const followUpRes = await executeClientLsTurn({
+      workspaceDir: path.join(ROOT, 'cat-workspace'),
+      stateDir: path.join(tmpDir, 'approval-state'),
+      sessionKey: 'group:123456',
+      conversationId: 'approval-conv-01',
+      model: 'gemini-3.8-flash-medium',
+      promptText: '第 2 轮续聊消息',
+      fetchImpl: mockFetch,
+      homeDir: fakeHome,
+      pollIntervalMs: 20,
+      approvalCheckIntervalMs: 0,
+    });
+    assert.equal(followUpRes.conversationId, 'approval-conv-01');
+    const sendIdx = archiveEvents.findIndex((e) => e.event === 'SendUserCascadeMessage');
+    const reArchiveIdx = archiveEvents.findIndex(
+      (e, idx) => idx > sendIdx && e.event === 'UpdateConversation' && e.archived === true,
+    );
+    assert.ok(sendIdx >= 0, 'Follow-up must invoke SendUserCascadeMessage');
+    assert.ok(reArchiveIdx > sendIdx, 'Follow-up must immediately re-archive after SendUserCascadeMessage');
+    assert.equal(archiveEvents[reArchiveIdx].title, '[QQ猫猫] group:123456');
   });
 
   console.log(`\nAll ${passed} agy-client tests passed!`);

@@ -45,7 +45,7 @@ async function refreshSessions() {
     const box = document.getElementById('sessionList');
     document.getElementById('metricSessions').textContent = s.sessions.length;
     if (!s.sessions.length) { box.innerHTML = '<div class="empty-state"><strong>还没有会话</strong><p>白名单中的群或好友发来消息后，会话会显示在这里。</p></div>'; return; }
-    let html = '<table><tr><th>会话 Key</th><th>当前上下文水位</th><th>轮数 / 瘦身记录</th><th>类型</th><th>操作</th></tr>';
+    let html = '<table><tr><th>会话 / 名称</th><th>当前上下文水位</th><th>轮数 / 瘦身记录</th><th>类型</th><th>操作</th></tr>';
     for (const x of s.sessions) {
       const isBili = Boolean(x.bili) || x.key.startsWith('bili-');
       const isP = x.key.startsWith('private:');
@@ -53,6 +53,17 @@ async function refreshSessions() {
         ? '<span class="pill b">B站</span>'
         : (isP ? '<span class="pill b">私聊</span>' : '<span class="pill g">群</span>');
       const ownerTag = x.owner ? ' <span class="pill r">管理员</span>' : '';
+      const displayName = String(x.displayName || '').trim();
+      const nickNote = (isP && x.remark && x.nickname && x.remark !== x.nickname)
+        ? ` <span class="meta" style="font-size:12px">(${esc(x.nickname)})</span>`
+        : '';
+      const titleHtml = displayName
+        ? `<strong>${esc(displayName)}</strong>${nickNote}${ownerTag}`
+        : `<strong>${esc(x.key)}</strong>${ownerTag}`;
+      const subHtml = displayName
+        ? `${esc(x.key)} · <code>${esc(x.sessionId)}</code>`
+        : `<code>${esc(x.sessionId)}</code>`;
+      const compactLabel = displayName ? `${displayName} (${x.key})` : x.key;
       const ctx = x.context || {};
       const tok = Number(ctx.lastPromptTokens) || 0;
       const maxTok = Number(cg.maxContextTokens) || 80000;
@@ -62,19 +73,20 @@ async function refreshSessions() {
       const tokBadge = `<span class="pill ${tokPillClass}">${esc(fmtCtxTokens(tok))} / ${esc(fmtCtxTokens(maxTok))}${overTok ? ' ⚠️超长' : ''}</span>`;
       const turnsInfo = `第 ${Number(ctx.convTurns) || 0}/${Number(cg.maxTurnsPerConv) || 25} 轮`
         + (ctx.rotationCount ? ` · <span class="meta ok">已瘦身 ${Number(ctx.rotationCount)} 次</span>` : '');
-      html += `<tr><td><strong>${esc(x.key)}</strong>${ownerTag}<div class="meta" style="font-size:11px"><code>${esc(x.sessionId)}</code></div></td><td>${tokBadge}</td><td>${turnsInfo}</td><td>${type}</td><td style="white-space:nowrap"><button class="small primary" data-compact-key="${esc(x.key)}" title="归档旧长上下文，保留猫猫记忆、角色卡与近期前情">🧹 无损瘦身</button> <button class="small" data-reset-key="${esc(x.key)}">重置</button></td></tr>`;
+      html += `<tr><td>${titleHtml}<div class="meta" style="font-size:11px">${subHtml}</div></td><td>${tokBadge}</td><td>${turnsInfo}</td><td>${type}</td><td style="white-space:nowrap"><button class="small primary" data-compact-key="${esc(x.key)}" data-compact-label="${esc(compactLabel)}" title="归档旧长上下文，保留猫猫记忆、角色卡与近期前情">🧹 无损瘦身</button> <button class="small" data-reset-key="${esc(x.key)}">重置</button></td></tr>`;
     }
     box.innerHTML = html + '</table>';
     box.querySelectorAll('[data-compact-key]').forEach(btn => btn.addEventListener('click', async () => {
       const key = btn.dataset.compactKey;
+      const label = btn.dataset.compactLabel || key;
       btn.disabled = true;
       try {
         const r = await api('/api/context-guard/compact', 'POST', { key });
         if (r.ok) {
           const item = (r.compacted || [])[0];
           showConsoleToast(item
-            ? `🧹 ${key} 已无损瘦身（释放 ${fmtCtxTokens(item.prevTokens)} 上下文，记忆已保留）`
-            : `✨ ${key} 当前已是干净新会话，无需瘦身`);
+            ? `🧹 ${label} 已无损瘦身（释放 ${fmtCtxTokens(item.prevTokens)} 上下文，记忆已保留）`
+            : `✨ ${label} 当前已是干净新会话，无需瘦身`);
           await refreshSessions();
         } else {
           uiAlert('❌ ' + (r.error || '瘦身失败'));
