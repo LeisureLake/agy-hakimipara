@@ -296,7 +296,7 @@ function formatObsUptime(sec) {
   const h = Math.floor(s / 3600);
   const m = Math.floor((s % 3600) / 60);
   const r = s % 60;
-  if (h > 0) return `${h}h ${m}m`;
+  if (h > 0) return `${h}h ${m}m ${r}s`;
   if (m > 0) return `${m}m ${r}s`;
   return `${r}s`;
 }
@@ -382,12 +382,56 @@ function setSidebarMonitorRow(rowId, dotId, nameId, valId, name, state, valText)
   }
 }
 
+let bridgeUptimeBaseSec = null;
+let bridgeUptimeSyncedAtMs = 0;
+let bridgeUptimeTicker = null;
+
+function getLiveBridgeUptimeSec() {
+  if (bridgeUptimeBaseSec === null) return null;
+  return bridgeUptimeBaseSec + Math.max(0, Math.floor((Date.now() - bridgeUptimeSyncedAtMs) / 1000));
+}
+
+function tickBridgeUptimeDisplay() {
+  if (document.hidden) return;
+  const sec = getLiveBridgeUptimeSec();
+  if (sec === null) return;
+  const formatted = formatObsUptime(sec);
+  const smVal = document.getElementById('smValBridge');
+  if (smVal && smVal.textContent !== formatted) smVal.textContent = formatted;
+  const obsUp = document.getElementById('obsUptimeText');
+  if (obsUp) {
+    const nextObs = `运行时长 ${formatted}`;
+    if (obsUp.textContent !== nextObs) obsUp.textContent = nextObs;
+  }
+}
+
+function syncBridgeUptimeClock(uptimeSec) {
+  if (uptimeSec == null || !Number.isFinite(Number(uptimeSec))) {
+    bridgeUptimeBaseSec = null;
+    if (bridgeUptimeTicker) {
+      clearInterval(bridgeUptimeTicker);
+      bridgeUptimeTicker = null;
+    }
+    return;
+  }
+  bridgeUptimeBaseSec = Math.max(0, Math.floor(Number(uptimeSec)));
+  bridgeUptimeSyncedAtMs = Date.now();
+  if (!bridgeUptimeTicker) {
+    bridgeUptimeTicker = setInterval(tickBridgeUptimeDisplay, 1000);
+  }
+}
+
+document.addEventListener('visibilitychange', () => {
+  if (!document.hidden) tickBridgeUptimeDisplay();
+});
+
 function renderSidebarServiceMonitor(status) {
   const leadDot = document.getElementById('smLeadDot');
   const titleEl = document.getElementById('smTitle');
   if (!leadDot || !titleEl) return;
 
   if (!status || typeof status !== 'object') {
+    syncBridgeUptimeClock(null);
     leadDot.className = 'sm-lead-dot err';
     titleEl.textContent = '桥接服务已离线';
     setSidebarMonitorRow('smRowOnebot', 'smDotOnebot', 'smNameOnebot', 'smValOnebot', 'OneBot', 'err', '未知');
@@ -421,7 +465,9 @@ function renderSidebarServiceMonitor(status) {
 
   // 3. Bridge 桥接运行状态与运行时长
   const uptimeSec = status.observability?.uptimeSec;
-  const bridgeVal = uptimeSec != null ? formatObsUptime(uptimeSec) : '运行中';
+  syncBridgeUptimeClock(uptimeSec);
+  const liveSec = getLiveBridgeUptimeSec();
+  const bridgeVal = liveSec != null ? formatObsUptime(liveSec) : '运行中';
   setSidebarMonitorRow('smRowBridge', 'smDotBridge', 'smNameBridge', 'smValBridge', 'Bridge', 'ok', bridgeVal);
 
   // 顶部总览结论
