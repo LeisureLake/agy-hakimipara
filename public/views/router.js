@@ -366,6 +366,82 @@ function renderObservabilityCard(obs) {
   }
 }
 
+function setSidebarMonitorRow(rowId, dotId, nameId, valId, name, state, valText) {
+  const row = document.getElementById(rowId);
+  const dot = document.getElementById(dotId);
+  const nameEl = document.getElementById(nameId);
+  const valEl = document.getElementById(valId);
+  if (nameEl && name != null) nameEl.textContent = String(name);
+  if (valEl && valText != null) valEl.textContent = String(valText);
+  if (dot) {
+    dot.className = 'sm-dot' + (state ? ' ' + state : '');
+  }
+  if (row) {
+    row.classList.toggle('is-err', state === 'err');
+    row.classList.toggle('is-warn', state === 'warn');
+  }
+}
+
+function renderSidebarServiceMonitor(status) {
+  const leadDot = document.getElementById('smLeadDot');
+  const titleEl = document.getElementById('smTitle');
+  if (!leadDot || !titleEl) return;
+
+  if (!status || typeof status !== 'object') {
+    leadDot.className = 'sm-lead-dot err';
+    titleEl.textContent = '桥接服务已离线';
+    setSidebarMonitorRow('smRowOnebot', 'smDotOnebot', 'smNameOnebot', 'smValOnebot', 'OneBot', 'err', '未知');
+    setSidebarMonitorRow('smRowEngine', 'smDotEngine', 'smNameEngine', 'smValEngine', 'AGY 引擎', 'err', '离线');
+    setSidebarMonitorRow('smRowBridge', 'smDotBridge', 'smNameBridge', 'smValBridge', 'Bridge', 'err', '已断开');
+    return;
+  }
+
+  // 1. OneBot 客户端状态
+  const ob = status.onebot || {};
+  const obName = ob.implementation?.app_name ? String(ob.implementation.app_name) : 'OneBot';
+  const obState = (ob.connected && !ob.degraded) ? 'ok' : (ob.connected && ob.degraded ? 'warn' : 'err');
+  const obVal = obState === 'ok' ? '在线' : (obState === 'warn' ? '告警' : '离线');
+  setSidebarMonitorRow('smRowOnebot', 'smDotOnebot', 'smNameOnebot', 'smValOnebot', obName, obState, obVal);
+
+  // 2. 推理引擎状态
+  const isAgy = (status.backend || currentBackend) === 'agy-cli';
+  const agy = status.agy || {};
+  const useClientLs = isAgy && agy.backend === 'client-ls';
+  const ready = status.dshReady !== undefined ? Boolean(status.dshReady) : Boolean(status.dshConnected);
+  const engineReady = isAgy
+    ? (agy.engineReady !== undefined
+      ? Boolean(agy.engineReady)
+      : (useClientLs ? Boolean(agy.clientLsConnected) : (agy.binaryExists !== undefined ? Boolean(agy.binaryExists) : ready)))
+    : ready;
+  const activeTurns = Number.isFinite(Number(agy.activeTurns)) ? Number(agy.activeTurns) : 0;
+  const engName = isAgy ? (useClientLs ? 'AGY 内置' : 'AGY CLI') : '推理引擎';
+  const engState = engineReady ? 'ok' : 'err';
+  const engVal = engineReady ? (activeTurns > 0 ? `思考中 (${activeTurns})` : '运行中') : '未就绪';
+  setSidebarMonitorRow('smRowEngine', 'smDotEngine', 'smNameEngine', 'smValEngine', engName, engState, engVal);
+
+  // 3. Bridge 桥接运行状态与运行时长
+  const uptimeSec = status.observability?.uptimeSec;
+  const bridgeVal = uptimeSec != null ? formatObsUptime(uptimeSec) : '运行中';
+  setSidebarMonitorRow('smRowBridge', 'smDotBridge', 'smNameBridge', 'smValBridge', 'Bridge', 'ok', bridgeVal);
+
+  // 顶部总览结论
+  const states = [obState, engState, 'ok'];
+  if (states.includes('err')) {
+    leadDot.className = 'sm-lead-dot err';
+    titleEl.textContent = '部分服务异常';
+  } else if (states.includes('warn')) {
+    leadDot.className = 'sm-lead-dot warn';
+    titleEl.textContent = '部分服务告警';
+  } else {
+    leadDot.className = 'sm-lead-dot ok';
+    titleEl.textContent = '全部服务运行正常';
+  }
+}
+
+document.getElementById('sidebarServiceMonitor')?.addEventListener('click', () => {
+  if (typeof setActivePage === 'function') setActivePage('overview');
+});
+
 function updateOverview(status, modeLabel) {
   lastKnownStatus = status;
   if (status.backend) currentBackend = String(status.backend);
@@ -456,6 +532,7 @@ function updateOverview(status, modeLabel) {
     button.classList.toggle('active', active);
     button.setAttribute('aria-pressed', String(active));
   }
+  renderSidebarServiceMonitor(status);
 }
 function setConnectionError(error) {
   document.getElementById('statusText').className = 'status-badge offline';
@@ -470,6 +547,7 @@ function setConnectionError(error) {
   const alert = document.getElementById('connectionAlert');
   alert.textContent = error.message === '未授权' ? '访问令牌无效或已取消输入。请使用启动日志中的控制台链接重新打开。' : '无法连接桥接服务，当前显示的是上次同步结果。请检查桥接是否运行，再点击右上角刷新。';
   alert.hidden = false;
+  renderSidebarServiceMonitor(null);
 }
 document.getElementById('refreshConsole').addEventListener('click', async function () {
   this.disabled = true;

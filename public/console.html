@@ -2015,10 +2015,12 @@ button:active:not(:disabled) {
 #section-usage .usage-h3:first-of-type { margin-top:16px }
 #section-usage .metric strong { font-variant-numeric:tabular-nums }
 #section-usage td.num, #section-usage th.num { text-align:right; font-variant-numeric:tabular-nums; white-space:nowrap }
-#section-usage td.usage-key { white-space:nowrap }
-#section-usage .usage-key-button { background:none; border:0; padding:0; color:var(--accent); cursor:pointer; font:inherit; max-width:240px; overflow:hidden; text-overflow:ellipsis; white-space:nowrap; display:inline-block; vertical-align:middle; text-align:left }
+#section-usage #usageConversations table { table-layout:auto; width:100% }
+#section-usage td.usage-key { white-space:nowrap; max-width:220px; padding-right:20px }
+#section-usage .usage-key-button { background:transparent !important; border:0 !important; box-shadow:none !important; padding:2px 0 !important; border-radius:0 !important; color:var(--accent); cursor:pointer; font:inherit; max-width:100%; overflow:hidden; text-overflow:ellipsis; white-space:nowrap; display:inline-block; vertical-align:middle; text-align:left }
 #section-usage .usage-key-button:hover { text-decoration:underline }
 #section-usage .usage-key-button[aria-pressed="true"] { color:var(--text-strong); font-weight:600 }
+#section-usage th.usage-share-col, #section-usage td.usage-share-cell { padding-left:16px; min-width:132px }
 #section-usage .usage-bar-wrap { display:flex; align-items:center; gap:8px; min-width:96px }
 #section-usage .usage-bar-track { flex:1; height:7px; border-radius:4px; background:var(--surface-chip-strong); overflow:hidden }
 #section-usage .usage-bar-fill { display:block; height:100%; border-radius:4px; background:var(--accent); min-width:2px }
@@ -3082,6 +3084,91 @@ button:active:not(:disabled) {
       inset 0 1.2px 0.8px rgba(255, 255, 255, 0.38),
       0 10px 24px -5px rgba(0, 0, 0, 0.52);
   }
+
+  /* 左侧边栏左下角 · 实时服务状态监控卡片 */
+  .service-monitor {
+    margin: auto 2px 0;
+    padding: 11px 12px;
+    border-radius: 16px;
+    border: 1px solid var(--card-border);
+    background: var(--surface-chip);
+    box-shadow: var(--jelly-pill-rim);
+    display: flex;
+    flex-direction: column;
+    gap: 8px;
+    cursor: pointer;
+    transition: border-color 160ms ease, background 160ms ease;
+  }
+  .service-monitor:hover {
+    border-color: var(--accent-soft, var(--border-strong));
+  }
+  .sm-head {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    font-size: 12.5px;
+    font-weight: 700;
+    color: var(--text-strong);
+    line-height: 1.25;
+  }
+  .sm-lead-dot {
+    width: 8px;
+    height: 8px;
+    border-radius: 50%;
+    flex-shrink: 0;
+    background: #94a3b8;
+  }
+  .sm-lead-dot.ok {
+    background: #10b981;
+    box-shadow: 0 0 0 4px rgba(16, 185, 129, 0.18);
+  }
+  .sm-lead-dot.warn {
+    background: #f59e0b;
+    box-shadow: 0 0 0 4px rgba(245, 158, 11, 0.18);
+  }
+  .sm-lead-dot.err {
+    background: #ef4444;
+    box-shadow: 0 0 0 4px rgba(239, 68, 68, 0.2);
+  }
+  .sm-list {
+    display: flex;
+    flex-direction: column;
+    gap: 5px;
+  }
+  .sm-row {
+    display: flex;
+    align-items: center;
+    gap: 7px;
+    font-size: 11.5px;
+    line-height: 1.35;
+    min-width: 0;
+  }
+  .sm-dot {
+    width: 6px;
+    height: 6px;
+    border-radius: 50%;
+    flex-shrink: 0;
+    background: #94a3b8;
+  }
+  .sm-dot.ok { background: #10b981; }
+  .sm-dot.warn { background: #f59e0b; }
+  .sm-dot.err { background: #ef4444; }
+  .sm-name {
+    color: var(--text);
+    flex: 1;
+    min-width: 0;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+  }
+  .sm-val {
+    color: var(--muted);
+    font-variant-numeric: tabular-nums;
+    white-space: nowrap;
+    flex-shrink: 0;
+  }
+  .sm-row.is-err .sm-val { color: var(--danger-fg, #f87171); }
+  .sm-row.is-warn .sm-val { color: var(--warn-fg, #fbbf24); }
 
   /* 作者冰晶果冻名片舱 */
   .author-card {
@@ -5972,7 +6059,17 @@ button:active:not(:disabled) {
       <button data-view="operations" class="nav-item"><span class="nav-icon" aria-hidden="true"><svg viewBox="0 0 24 24" width="17" height="17" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" focusable="false"><path d="M4 17l5.5-5L4 7"/><path d="M12.5 19H20"/></svg></span>调试与运维</button>
       <button data-view="reference" class="nav-item" style="display:none"><span class="nav-icon" aria-hidden="true"><svg viewBox="0 0 24 24" width="17" height="17" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" focusable="false"><circle cx="12" cy="12" r="9"/><path d="M12 11v5.5M12 7.6v.1"/></svg></span>工具参考</button>
     </nav>
-    <div class="sidebar-bottom author-card"><img src="/author-avatar.jpg" alt="Bilibili 陆嘉静" class="author-card-avatar"><div class="author-card-info"><div class="author-card-name"><span>陆嘉静</span><span class="author-bili-pill">Bilibili</span></div><small id="sidebarBottomSub"><span class="local-dot"></span>OneBot v11 ↔ Antigravity</small></div></div>
+    <div class="sidebar-bottom service-monitor" id="sidebarServiceMonitor" role="status" aria-live="polite" title="点击前往运行总览">
+      <div class="sm-head">
+        <span class="sm-lead-dot" id="smLeadDot" aria-hidden="true"></span>
+        <span class="sm-title" id="smTitle">正在检测服务…</span>
+      </div>
+      <div class="sm-list">
+        <div class="sm-row" id="smRowOnebot"><span class="sm-dot" id="smDotOnebot" aria-hidden="true"></span><span class="sm-name" id="smNameOnebot">OneBot</span><span class="sm-val" id="smValOnebot">检测中</span></div>
+        <div class="sm-row" id="smRowEngine"><span class="sm-dot" id="smDotEngine" aria-hidden="true"></span><span class="sm-name" id="smNameEngine">AGY 引擎</span><span class="sm-val" id="smValEngine">检测中</span></div>
+        <div class="sm-row" id="smRowBridge"><span class="sm-dot" id="smDotBridge" aria-hidden="true"></span><span class="sm-name" id="smNameBridge">Bridge</span><span class="sm-val" id="smValBridge">—</span></div>
+      </div>
+    </div>
   </aside>
   <div class="workspace">
     <header class="topbar">

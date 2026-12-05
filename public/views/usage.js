@@ -250,7 +250,7 @@ function renderUsageConversations(r) {
     return;
   }
   const maxCost = Math.max(...list.map(x => Number(x.cost) || 0), 0);
-  let html = '<table><tr><th>会话</th><th>占比</th><th class="num">花费</th><th>类型</th><th class="num">轮数</th><th class="num">步数</th><th class="num">未命中输入</th><th class="num">命中输入</th><th class="num">命中率</th><th class="num">输出</th></tr>';
+  let html = '<table><tr><th>会话</th><th class="usage-share-col">占比</th><th class="num">花费</th><th>类型</th><th class="num">轮数</th><th class="num">步数</th><th class="num">未命中输入</th><th class="num">命中输入</th><th class="num">命中率</th><th class="num">输出</th></tr>';
   for (const c of list) {
     const key = String(c.key ?? '');
     const isInternal = key.startsWith('internal:');
@@ -262,7 +262,7 @@ function renderUsageConversations(r) {
     const tip = dn ? `${dn} (${key})` : key;
     html += '<tr>'
       + `<td class="usage-key"><button class="usage-key-button" data-usage-key="${esc(key)}" title="${esc(tip)}" aria-pressed="${key === usageSelectedKey}">${esc(label)}</button></td>`
-      + `<td>${usageBar(maxCost > 0 ? (Number(c.cost) || 0) / maxCost : 0)}</td>`
+      + `<td class="usage-share-cell">${usageBar(maxCost > 0 ? (Number(c.cost) || 0) / maxCost : 0)}</td>`
       + `<td class="num">${usageMoney(c.cost, sym)}</td>`
       + `<td>${type}</td>`
       + `<td class="num">${usageNum(c.turns)}</td>`
@@ -288,7 +288,7 @@ function renderUsageConversations(r) {
     box.querySelectorAll('[data-usage-key]').forEach(x => x.setAttribute('aria-pressed', String(x.dataset.usageKey === usageSelectedKey)));
     const sel = document.getElementById('usageKeySelect');
     if (sel) sel.value = usageSelectedKey;
-    refreshUsageTurns();
+    refreshUsageTurns({ animate: true });
   }));
 }
 
@@ -298,7 +298,7 @@ function rerenderUsageSessionNames() {
   syncUsageKeySelect((usageLastSummary.conversations || []).map(c => String(c.key ?? '')));
 }
 
-function renderUsageTurns(r) {
+function renderUsageTurns(r, { animate = false } = {}) {
   const box = document.getElementById('usageTurns');
   const scope = document.getElementById('usageTurnScope');
   const rows = r.turns || [];
@@ -306,9 +306,15 @@ function renderUsageTurns(r) {
   if (scope) {
     scope.textContent = `${usageSessionOptionText(r.key || '')} ｜ 共 ${rows.length} 轮可追溯 ｜ 已归属 ${usageMoney(r.attributedCost, sym)}`
       + (Number(r.unattributedCost) > 0 ? ` ｜ 未逐轮归属 ${usageMoney(r.unattributedCost, sym)}` : '');
+    if (animate && typeof window.animateSubPanel === 'function') {
+      window.animateSubPanel(scope);
+    }
   }
   if (!rows.length) {
     box.innerHTML = '<span class="meta">该会话还没有可追溯的逐轮记录（只有累计值）。</span>';
+    if (animate && typeof window.animateSubPanel === 'function') {
+      window.animateSubPanel(box);
+    }
     return;
   }
   let html = '<table><tr><th class="num">轮次</th><th>结束时间</th><th class="num">步数</th><th class="num">未命中输入</th><th class="num">命中输入</th><th class="num">命中率</th><th class="num">输出</th><th class="num">花费</th><th>时段</th></tr>';
@@ -327,6 +333,13 @@ function renderUsageTurns(r) {
       + '</tr>';
   }
   box.innerHTML = html + '</table>';
+  if (animate && typeof window.staggerRevealCards === 'function') {
+    window.staggerRevealCards(Array.from(box.querySelectorAll('tr')).slice(0, 22), {
+      baseDelay: 16,
+      stepMs: 26,
+      sortVisual: false,
+    });
+  }
 }
 
 function renderUsageRecent(r) {
@@ -428,7 +441,7 @@ async function refreshUsage() {
   }
 }
 
-async function refreshUsageTurns() {
+async function refreshUsageTurns({ animate = false } = {}) {
   const box = document.getElementById('usageTurns');
   if (!usageSelectedKey) {
     box.innerHTML = '<span class="meta">选择一个会话后加载逐轮明细…</span>';
@@ -437,7 +450,7 @@ async function refreshUsageTurns() {
   }
   try {
     const r = await api('/api/tokens/turns?key=' + encodeURIComponent(usageSelectedKey) + '&limit=200');
-    renderUsageTurns(r);
+    renderUsageTurns(r, { animate });
     box.dataset.loaded = '1';
   } catch (error) {
     box.innerHTML = `<span class="meta err">读取失败：${esc(error?.message || '未知错误')}</span>`;
@@ -558,10 +571,10 @@ document.getElementById('usageRefresh').addEventListener('click', () => {
   refreshSavingsEstimate();
   showConsoleToast('用量已刷新');
 });
-document.getElementById('usageTurnsLoad').addEventListener('click', () => refreshUsageTurns());
+document.getElementById('usageTurnsLoad').addEventListener('click', () => refreshUsageTurns({ animate: true }));
 document.getElementById('usageKeySelect').addEventListener('change', (ev) => {
   usageSelectedKey = ev.target.value;
-  refreshUsageTurns();
+  refreshUsageTurns({ animate: true });
 });
 document.getElementById('usageClear').addEventListener('click', async () => {
   if (!(await uiConfirm('确定清空 token 用量账本？累计花费与逐轮明细都会被重置清空。'))) return;
