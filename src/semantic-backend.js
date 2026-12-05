@@ -325,6 +325,70 @@ export function createSemanticAuxClient({
     return { facts, summary };
   }
 
+  /**
+   * 语义归纳单个成员的多维度画像（关系、别名、兴趣标签、摘要、事实偏好、共同梗）。
+   */
+  async function consolidateMemberProfileWithLlm({
+    groupId = '',
+    userId = '',
+    nickname = '',
+    messages = [],
+    currentProfile = {},
+  } = {}) {
+    const list = Array.isArray(messages) ? messages.slice(-45) : [];
+    if (!list.length) {
+      return { relation: '', aliases: [], tags: [], summary: '', facts: [], jokes: [] };
+    }
+    const lines = list
+      .map((m) => String(typeof m === 'string' ? m : (m?.text || '')).replace(/\s+/g, ' ').trim().slice(0, 120))
+      .filter(Boolean)
+      .join('\n');
+    const systemPrompt = [
+      '你是群友/好友单人画像归纳助手（仅输出严格 JSON，绝不编造未出现的信息，绝不包含密钥或 Token）。',
+      '根据该成员近期发言提取多维度结构化画像：',
+      '- relation: 与「哈基米」的互动关系定位（如「常聊科技/影视的熟识群友」「经常斗嘴损友」，<=24字；信息不足可留空）',
+      '- aliases: 群友或TA常用的自称/称呼/别名数组（如无则返回 []，不要把机器人的名字哈基米当成TA的别名）',
+      '- tags: 2到5个准确兴趣或性格标签（如「游戏」「影视」「后端开发」「摄影」，禁止提取时间副词「下周」「今天」或无意义动词碎片「分析一下这」）',
+      '- summary: 一句话客观性格/常聊话题画像摘要（<=120字）',
+      '- facts: 最多5条明确长期事实或偏好 [{"content":"具体偏好或事实","category":"喜好|习惯|关系|职业|其他","importance":1到5,"factKey":"短属性键"}]',
+      '- jokes: 最多3条共同梗或经典笑点（如无则 []）',
+      '严格返回 JSON：{"relation":"","aliases":[],"tags":[],"summary":"","facts":[],"jokes":[]}',
+    ].join('\n');
+    const userPrompt = [
+      `会话=${groupId === 'private' ? '私聊' : `群${groupId}`} 成员=${nickname || userId} (UID=${userId})`,
+      `现有画像参考=${JSON.stringify({
+        relation: currentProfile?.relation || '',
+        summary: currentProfile?.summary || '',
+        tags: currentProfile?.tags || [],
+      })}`,
+      '近期发言样本：',
+      lines,
+    ].join('\n');
+
+    const parsed = await chatJson({ systemPrompt, userPrompt });
+    const normList = (arr, maxLen, maxItemLen) => (Array.isArray(arr) ? arr : [])
+      .map((x) => String(x || '').trim().slice(0, maxItemLen))
+      .filter((x) => x.length >= 2);
+    const facts = (Array.isArray(parsed.facts) ? parsed.facts : [])
+      .slice(0, 5)
+      .map((f) => ({
+        content: String(f?.content || '').trim().slice(0, 180),
+        category: String(f?.category || '偏好').trim().slice(0, 16) || '偏好',
+        importance: Math.min(5, Math.max(1, Math.round(Number(f?.importance) || 3))),
+        factKey: String(f?.factKey || '').trim().slice(0, 40),
+      }))
+      .filter((f) => f.content.length >= 4);
+
+    return {
+      relation: String(parsed.relation || '').trim().slice(0, 40),
+      aliases: normList(parsed.aliases, 6, 24).slice(0, 6),
+      tags: normList(parsed.tags, 6, 16).slice(0, 6),
+      summary: String(parsed.summary || '').trim().slice(0, 200),
+      facts,
+      jokes: normList(parsed.jokes, 4, 50).slice(0, 4),
+    };
+  }
+
   async function testConnectivity() {
     const cfg = readCfg();
     const out = { ok: true, chat: null, embedding: null };
@@ -380,6 +444,7 @@ export function createSemanticAuxClient({
     embedText,
     judgeSilenceWithLlm,
     consolidateEventsWithLlm,
+    consolidateMemberProfileWithLlm,
     testConnectivity,
   };
 }

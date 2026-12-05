@@ -776,13 +776,38 @@ function renderMemDetailPane(overrideProfile = null, fetchDetail = true) {
     animateMemPane(pane, subOnly);
   }
 
-  document.getElementById('memConsolidateBtn')?.addEventListener('click', async () => {
-    const r = await api('/api/memory-v2/member-consolidate', 'POST', { groupId: prof.groupId, userId: prof.userId });
-    if (r?.ok) {
-      showConsoleToast(`⚡ 单人画像整理完成：新增标签 ${r.tagsAdded || 0} 个`);
-      void refreshSqliteMemoryOverview();
-    } else {
-      showConsoleToast('⚠️ 请先保存一次该成员档案后再执行整理');
+  const consBtn = document.getElementById('memConsolidateBtn');
+  consBtn?.addEventListener('click', async () => {
+    if (consBtn.disabled) return;
+    const prevText = consBtn.textContent;
+    consBtn.disabled = true;
+    consBtn.textContent = '整理中…';
+    try {
+      const r = await api('/api/memory-v2/member-consolidate', 'POST', { groupId: prof.groupId, userId: prof.userId });
+      if (r?.ok) {
+        const parts = [];
+        if (r.relationUpdated) parts.push('关系已填');
+        if (r.summaryUpdated) parts.push('摘要已填');
+        if (r.aliasesAdded) parts.push(`别名 +${r.aliasesAdded}`);
+        if (r.tagsAdded) parts.push(`标签 +${r.tagsAdded}`);
+        if (r.factsAdded) parts.push(`事实 +${r.factsAdded}`);
+        if (r.jokesAdded) parts.push(`梗 +${r.jokesAdded}`);
+        const modeLabel = r.mode === 'llm' ? 'AI 归纳' : '本地规则';
+        const detail = parts.length ? parts.join(' · ') : '已是最新（已过滤无效词）';
+        showConsoleToast(`⚡ 画像整理完成（${modeLabel}）：${detail}`);
+        memUiState.memberDetail = null;
+        await refreshSqliteMemoryOverview();
+        if (typeof fetchSelectedMemberDetail === 'function') {
+          await fetchSelectedMemberDetail(prof);
+        }
+      } else {
+        showConsoleToast('⚠️ 请先保存一次该成员档案后再执行整理');
+      }
+    } finally {
+      if (consBtn.isConnected) {
+        consBtn.disabled = false;
+        consBtn.textContent = prevText;
+      }
     }
   });
 

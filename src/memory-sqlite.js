@@ -59,11 +59,29 @@ function jaccardBigram(a, b) {
 }
 
 const STOP_TAGS = new Set([
-  '你们', '我们', '他们', '这个', '那个', '怎么', '什么', '这么', '那么', '是不是',
+  '你们', '我们', '他们', '咱们', '大家', '自己', '别人', '这个', '那个', '怎么', '什么',
+  '这么', '那么', '是不是', '有没有', '能不能', '要不要', '为什么', '干嘛', '在哪',
   '没有', '还是', '可以', '真的', '感觉', '觉得', '已经', '现在', '时候', '今天',
-  '明天', '昨天', '哈哈', '哈哈哈', '确实', '不过', '就是', '因为', '所以', '然后',
-  '一下', '一点', '一个', '这样', '那样', '知道', '看到', '东西', '出来', '起来',
+  '明天', '昨天', '后天', '前天', '本周', '上周', '下周', '这周', '今年', '明年', '去年',
+  '早上', '上午', '中午', '下午', '晚上', '刚才', '刚刚', '以前', '之后', '然后', '现在',
+  '哈哈', '哈哈哈', '确实', '不过', '就是', '因为', '所以', '而且', '如果', '虽然', '但是',
+  '一下', '一点', '一个', '一些', '一样', '一直', '一起', '这样', '那样', '知道', '看到',
+  '东西', '出来', '起来', '下去', '回去', '过来', '过去', '开始', '发现', '问题', '意思',
+  '应该', '可能', '大概', '估计', '其实', '反正', '居然', '竟然', '好像', '简直', '直接',
+  '分析一下', '看一下', '看看', '试试', '说说', '聊聊', '问问', '搞一下', '弄一下', '等一下',
+  '哈基米', '猫猫', '群友', '群里', '私聊', '视频', '图片', '消息', '表情',
 ]);
+
+function isCleanTagToken(raw) {
+  const w = String(raw || '').trim().toLowerCase();
+  if (!w || w.length < 2) return false;
+  if (STOP_TAGS.has(w)) return false;
+  // 拒绝明显残缺的动词短语与带指代词的碎片（如「分析一下这」「看一下」「什么的」）
+  if (/(?:一下|一下这|一下那|的是|了的|吗的|的吗|这玩意)$/.test(w)) return false;
+  if (/^(?:分析|看看|怎么|为啥|啥时候|这是|那是|那个)/.test(w) && w.length <= 5) return false;
+  if (/^\d+$/.test(w)) return false;
+  return true;
+}
 
 function extractInterestTagsFromTexts(texts = [], limit = 6) {
   const freq = new Map();
@@ -73,7 +91,7 @@ function extractInterestTagsFromTexts(texts = [], limit = 6) {
     const matches = s.match(/[\u4e00-\u9fff]{2,5}|[a-zA-Z][a-zA-Z0-9_-]{2,14}/g) || [];
     for (const m of matches) {
       const w = m.toLowerCase();
-      if (STOP_TAGS.has(w)) continue;
+      if (!isCleanTagToken(w)) continue;
       freq.set(w, (freq.get(w) || 0) + 1);
     }
   }
@@ -82,6 +100,54 @@ function extractInterestTagsFromTexts(texts = [], limit = 6) {
     .sort((a, b) => b[1] - a[1])
     .slice(0, limit)
     .map(([w]) => w);
+}
+
+function extractMemberFactsFromTexts(texts = [], limit = 3) {
+  const out = [];
+  const seen = new Set();
+  const pushFact = (content, category, factKey) => {
+    const c = String(content || '').trim().slice(0, 120);
+    if (!c || c.length < 5 || seen.has(c)) return;
+    if (/token|password|apikey|密钥|密码/i.test(c)) return;
+    seen.add(c);
+    out.push({ content: c, category, factKey });
+  };
+  for (const raw of texts) {
+    const s = String(raw || '').replace(/\[[^\]]+\]/g, ' ').replace(/\s+/g, ' ').trim();
+    if (!s || s.length > 140) continue;
+    let m = s.match(/我(?:很|超|特别|蛮|比较|挺|最)?喜欢([^\n，。！？,.!?；;]{2,18})/);
+    if (m && m[1] && !/^(?:你|他|她|它|这|那|什么|哪个)/.test(m[1].trim())) {
+      pushFact(`喜欢 ${m[1].trim()}`, '喜好', '偏好');
+    }
+    m = s.match(/我(?:最近|平时|每天|经常|一般|老是)?(?:在|常)(?:玩|看|用|学|做|写)([^\n，。！？,.!?；;]{2,18})/);
+    if (m && m[1] && !/^(?:这|那|什么|啥)/.test(m[1].trim())) {
+      pushFact(`平时常接触 ${m[1].trim()}`, '习惯', '日常');
+    }
+    m = s.match(/我不?(?:太)?(?:爱|喜欢)吃([^\n，。！？,.!?；;]{1,14})/);
+    if (m && m[1]) {
+      const neg = s.includes('不');
+      pushFact(`${neg ? '不太吃 ' : '爱吃 '}${m[1].trim()}`, '喜好', '饮食');
+    }
+    if (out.length >= limit) break;
+  }
+  return out.slice(0, limit);
+}
+
+function summarizeActiveTimeSlot(timestamps = []) {
+  if (!Array.isArray(timestamps) || !timestamps.length) return '';
+  const buckets = { 凌晨: 0, 上午: 0, 下午: 0, 晚间: 0, 深夜: 0 };
+  for (const ts of timestamps) {
+    const n = Number(ts);
+    if (!Number.isFinite(n) || n <= 0) continue;
+    const h = new Date(n).getHours();
+    if (h >= 0 && h < 6) buckets.凌晨 += 1;
+    else if (h >= 6 && h < 12) buckets.上午 += 1;
+    else if (h >= 12 && h < 18) buckets.下午 += 1;
+    else if (h >= 18 && h < 23) buckets.晚间 += 1;
+    else buckets.深夜 += 1;
+  }
+  const top = Object.entries(buckets).sort((a, b) => b[1] - a[1])[0];
+  return top && top[1] >= 2 ? top[0] : '';
 }
 
 function readProtoVarint(buf, offset) {
@@ -1649,23 +1715,212 @@ export function createSqliteMemoryEngine({ stateDir = '', log = () => {} } = {})
     return { ok: true, id: numId, resolution: resMode };
   }
 
-  function consolidateMember({ groupId = '', userId = '', nowMs = Date.now() } = {}) {
+  function consolidateMember({ groupId = '', userId = '', nowMs = Date.now(), llmResult = null } = {}) {
     if (closed) return { ok: false, tagsAdded: 0 };
     const gid = normalizeProfileGroupId(groupId);
     const rawUid = String(userId || '').trim();
     const uid = rawUid.startsWith('name:') ? rawUid : (rawUid.replace(/\D/g, '') || rawUid);
     if (!gid || !uid) return { ok: false, tagsAdded: 0 };
-    const msgs = listMemberEvents({ groupId: gid, userId: uid, limit: 80 }).filter((m) => !m.isSelf).map((m) => m.text);
-    const tags = extractInterestTagsFromTexts(msgs, 5);
-    const cur = db.prepare(`SELECT tags_json FROM member_profiles WHERE group_id = ? AND user_id = ?`).get(gid, uid);
+    const cur = db.prepare(`
+      SELECT nickname, relation, aliases_json, tags_json, summary, jokes_json,
+             dm_relation, dm_summary, msg_count, interaction_count, affinity
+      FROM member_profiles WHERE group_id = ? AND user_id = ?
+    `).get(gid, uid);
     if (!cur) return { ok: false, tagsAdded: 0 };
-    const old = safeParseJsonArray(cur.tags_json, 8);
-    const merged = [...new Set([...old, ...tags])].slice(0, 8);
-    const tagsAdded = Math.max(0, merged.length - old.length);
-    db.prepare(`UPDATE member_profiles SET tags_json = ?, updated_at = ? WHERE group_id = ? AND user_id = ?`)
-      .run(JSON.stringify(merged), nowMs, gid, uid);
-    writeAudit('consolidate', 'profile', gid === 'private' ? `private:${uid}` : `group:${gid}`, uid, `单人画像整理，新增标签 ${tagsAdded} 个`, nowMs);
-    return { ok: true, tagsAdded, tags: merged };
+
+    const isPrivate = gid === 'private';
+    const events = listMemberEvents({ groupId: gid, userId: uid, limit: 80 }).filter((m) => !m.isSelf);
+    const msgs = events.map((m) => m.text);
+    const timestamps = events.map((m) => m.ts);
+
+    // 1. 清洗旧标签 + 合并规则/LLM 提取出的兴趣标签
+    const oldTags = safeParseJsonArray(cur.tags_json, 8);
+    const cleanOldTags = oldTags.filter((t) => isCleanTagToken(t));
+    const llmTags = Array.isArray(llmResult?.tags)
+      ? llmResult.tags.map((t) => String(t || '').trim()).filter((t) => isCleanTagToken(t))
+      : [];
+    const ruleTags = extractInterestTagsFromTexts(msgs, 5);
+    const mergedTags = [...new Set([...cleanOldTags, ...llmTags, ...ruleTags])].slice(0, 8);
+    const oldTagSet = new Set(cleanOldTags);
+    const tagsAdded = mergedTags.filter((t) => !oldTagSet.has(t)).length;
+
+    // 2. 合并别名/称呼与共同梗
+    const oldAliases = safeParseJsonArray(cur.aliases_json, 8);
+    const llmAliases = Array.isArray(llmResult?.aliases)
+      ? llmResult.aliases.map((a) => String(a || '').trim().slice(0, 24)).filter((a) => a && a !== cur.nickname)
+      : [];
+    const mergedAliases = [...new Set([...oldAliases, ...llmAliases])].slice(0, 8);
+    const aliasesAdded = Math.max(0, mergedAliases.length - oldAliases.length);
+
+    const oldJokes = safeParseJsonArray(cur.jokes_json, 12);
+    const llmJokes = Array.isArray(llmResult?.jokes)
+      ? llmResult.jokes.map((j) => String(j || '').trim().slice(0, 60)).filter((j) => j.length >= 2)
+      : [];
+    const mergedJokes = [...new Set([...oldJokes, ...llmJokes])].slice(0, 12);
+    const jokesAdded = Math.max(0, mergedJokes.length - oldJokes.length);
+
+    // 3. 关系与一句话摘要：仅当对应字段为空时自动填补，绝不覆盖主人手工写的内容
+    const existingRelation = String(isPrivate ? (cur.dm_relation || '') : (cur.relation || '')).trim();
+    const existingSummary = String(isPrivate ? (cur.dm_summary || '') : (cur.summary || '')).trim();
+
+    let inferredRelation = String(llmResult?.relation || '').trim().slice(0, 40);
+    if (!inferredRelation && !existingRelation) {
+      const msgCnt = Math.max(Number(cur.msg_count) || 0, msgs.length);
+      const interCnt = Number(cur.interaction_count) || 0;
+      if (isPrivate) {
+        inferredRelation = interCnt >= 5 || msgCnt >= 20 ? '私聊常联系好友' : '私聊认识的好友';
+      } else if (interCnt >= 5 || msgCnt >= 40) {
+        inferredRelation = '高频互动活跃群友';
+      } else if (msgCnt >= 10) {
+        inferredRelation = '熟识群友';
+      } else if (msgCnt > 0) {
+        inferredRelation = '群里冒泡群友';
+      }
+    }
+    const finalRelation = existingRelation || inferredRelation;
+    const relationUpdated = !existingRelation && Boolean(finalRelation);
+
+    let inferredSummary = String(llmResult?.summary || '').trim().slice(0, 220);
+    if (!inferredSummary && !existingSummary && (msgs.length > 0 || mergedTags.length > 0 || Number(cur.msg_count) > 0)) {
+      const msgCnt = Math.max(Number(cur.msg_count) || 0, msgs.length);
+      const slot = summarizeActiveTimeSlot(timestamps);
+      const slotPart = slot ? `，多在${slot}活跃` : '';
+      const topicPart = mergedTags.length ? `，近期常聊 ${mergedTags.slice(0, 4).join('、')}` : '';
+      const prefix = isPrivate ? '私聊好友' : (finalRelation || '群聊成员');
+      inferredSummary = `${prefix}（累计 ${msgCnt} 条发言${slotPart}）${topicPart}。`.slice(0, 220);
+    }
+    const finalSummary = existingSummary || inferredSummary;
+    const summaryUpdated = !existingSummary && Boolean(finalSummary);
+
+    // 4. 客观事实与偏好：LLM 提炼优先 + 0 Token 自我陈述正则兜底
+    const scope = isPrivate ? `private:${uid}` : `group:${gid}`;
+    const visibility = isPrivate ? 'dm' : 'public';
+    const candidateFacts = [
+      ...(Array.isArray(llmResult?.facts) ? llmResult.facts : []),
+      ...extractMemberFactsFromTexts(msgs, 3),
+    ];
+    let factsAdded = 0;
+    const seenFactContent = new Set();
+    for (const f of candidateFacts) {
+      if (factsAdded >= 5) break;
+      const content = String(f?.content || '').trim().slice(0, 180);
+      if (!content || seenFactContent.has(content)) continue;
+      seenFactContent.add(content);
+      const added = addFact({
+        scope,
+        kind: 'fact',
+        category: String(f?.category || '偏好').trim().slice(0, 16) || '偏好',
+        factKey: String(f?.factKey || '').trim().slice(0, 40),
+        ownerUid: uid,
+        visibility,
+        content,
+        importance: Math.min(5, Math.max(1, Math.round(Number(f?.importance) || 3))),
+        nowMs,
+      });
+      if (added?.ok && added?.id && !added?.deduped) {
+        factsAdded += 1;
+      }
+    }
+
+    if (isPrivate) {
+      db.prepare(`
+        UPDATE member_profiles
+        SET tags_json = ?, aliases_json = ?, jokes_json = ?, dm_relation = ?, dm_summary = ?, updated_at = ?
+        WHERE group_id = ? AND user_id = ?
+      `).run(
+        JSON.stringify(mergedTags),
+        JSON.stringify(mergedAliases),
+        JSON.stringify(mergedJokes),
+        finalRelation,
+        finalSummary,
+        nowMs,
+        gid,
+        uid,
+      );
+    } else {
+      db.prepare(`
+        UPDATE member_profiles
+        SET tags_json = ?, aliases_json = ?, jokes_json = ?, relation = ?, summary = ?, updated_at = ?
+        WHERE group_id = ? AND user_id = ?
+      `).run(
+        JSON.stringify(mergedTags),
+        JSON.stringify(mergedAliases),
+        JSON.stringify(mergedJokes),
+        finalRelation,
+        finalSummary,
+        nowMs,
+        gid,
+        uid,
+      );
+    }
+
+    const mode = llmResult ? 'llm' : 'rule';
+    writeAudit(
+      'consolidate',
+      'profile',
+      scope,
+      uid,
+      `单人画像整理(${mode})：标签+${tagsAdded}，称呼+${aliasesAdded}，事实+${factsAdded}，梗+${jokesAdded}`,
+      nowMs,
+    );
+    return {
+      ok: true,
+      mode,
+      tagsAdded,
+      aliasesAdded,
+      jokesAdded,
+      factsAdded,
+      relationUpdated,
+      summaryUpdated,
+      tags: mergedTags,
+      aliases: mergedAliases,
+      jokes: mergedJokes,
+      relation: finalRelation,
+      summary: finalSummary,
+    };
+  }
+
+  /**
+   * 异步单人画像整理：若传入语义增强 LLM 归纳器则自动结合近期发言补全全部字段；失败时静默回退 0 Token 本地规则。
+   */
+  async function consolidateMemberAsync({ groupId = '', userId = '', nowMs = Date.now(), llmConsolidate = null } = {}) {
+    if (closed) return { ok: false, tagsAdded: 0 };
+    const gid = normalizeProfileGroupId(groupId);
+    const rawUid = String(userId || '').trim();
+    const uid = rawUid.startsWith('name:') ? rawUid : (rawUid.replace(/\D/g, '') || rawUid);
+    if (!gid || !uid) return { ok: false, tagsAdded: 0 };
+
+    let llmResult = null;
+    if (typeof llmConsolidate === 'function') {
+      const cur = db.prepare(`
+        SELECT nickname, relation, aliases_json, tags_json, summary, jokes_json, dm_relation, dm_summary
+        FROM member_profiles WHERE group_id = ? AND user_id = ?
+      `).get(gid, uid);
+      if (cur) {
+        const events = listMemberEvents({ groupId: gid, userId: uid, limit: 60 }).filter((m) => !m.isSelf);
+        if (events.length >= 3) {
+          try {
+            const isPrivate = gid === 'private';
+            llmResult = await llmConsolidate({
+              groupId: gid,
+              userId: uid,
+              nickname: cur.nickname || uid,
+              messages: events.map((e) => ({ text: e.text, ts: e.ts })),
+              currentProfile: {
+                relation: isPrivate ? cur.dm_relation : cur.relation,
+                summary: isPrivate ? cur.dm_summary : cur.summary,
+                aliases: safeParseJsonArray(cur.aliases_json, 8),
+                tags: safeParseJsonArray(cur.tags_json, 8),
+                jokes: safeParseJsonArray(cur.jokes_json, 12),
+              },
+            });
+          } catch (err) {
+            log(`[memory-sqlite] 单人画像语义归纳降级为本地规则: ${err?.message ?? err}`);
+          }
+        }
+      }
+    }
+    return consolidateMember({ groupId: gid, userId: uid, nowMs, llmResult });
   }
 
   function flushBacklog({ nowMs = Date.now() } = {}) {
@@ -1916,6 +2171,7 @@ export function createSqliteMemoryEngine({ stateDir = '', log = () => {} } = {})
     listConflicts,
     resolveConflict,
     consolidateMember,
+    consolidateMemberAsync,
     flushBacklog,
     recall,
     recallAsync,

@@ -1613,3 +1613,75 @@ test('modular routes & bridge helpers: no missing node builtin imports and POST 
     fs.rmSync(tmpRoot, { recursive: true, force: true });
   }
 });
+
+test('memory-sqlite consolidateMember & consolidateMemberAsync: fills relation/summary/tags/facts/aliases/jokes cleanly', async () => {
+  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'hakimi-consolidate-'));
+  try {
+    const mem = createSqliteMemoryEngine({ stateDir: tmpDir });
+    mem.upsertProfile({
+      groupId: '10086',
+      userId: '9527',
+      nickname: '喵喵',
+      tags: ['哈基米', '分析一下这', '下周'],
+    });
+    const baseTs = Date.now() - 3600_000;
+    const samples = [
+      '我超喜欢黑神话悟空和机械键盘',
+      '最近常在看 imax 科幻大片，imax 真的爽',
+      '下周分析一下这个黑神话悟空战斗系统',
+      '哈基米出来陪我玩',
+    ];
+    samples.forEach((txt, i) => {
+      mem.recordEvent({
+        scope: 'group:10086',
+        groupId: '10086',
+        userId: '9527',
+        nickname: '喵喵',
+        text: txt,
+        isSelf: false,
+        ts: baseTs + i * 60_000,
+      });
+    });
+
+    // 1. 0 Token 本地规则：洗掉脏词并自动填补 relation/summary/tags/facts
+    const r1 = mem.consolidateMember({ groupId: '10086', userId: '9527' });
+    assert.equal(r1.ok, true);
+    assert.equal(r1.mode, 'rule');
+    assert.equal(r1.relationUpdated, true);
+    assert.equal(r1.summaryUpdated, true);
+    assert.ok(!r1.tags.includes('哈基米') && !r1.tags.includes('分析一下这') && !r1.tags.includes('下周'));
+    assert.ok(r1.tags.includes('imax'));
+    assert.ok(r1.factsAdded >= 1);
+
+    // 2. 用户手工改了 relation 后再整理，不得覆盖已有手写关系
+    mem.upsertProfile({ groupId: '10086', userId: '9527', relation: '手写死党关系', summary: '手写摘要' });
+    const r2 = await mem.consolidateMemberAsync({
+      groupId: '10086',
+      userId: '9527',
+      llmConsolidate: async () => ({
+        relation: 'AI试图覆盖的关系',
+        aliases: ['猫神'],
+        tags: ['摄影'],
+        summary: 'AI试图覆盖的摘要',
+        facts: [{ content: '桌面摆着定制机械键盘', category: '喜好', importance: 4, factKey: '外设' }],
+        jokes: ['138的flag'],
+      }),
+    });
+    assert.equal(r2.ok, true);
+    assert.equal(r2.mode, 'llm');
+    assert.equal(r2.relation, '手写死党关系');
+    assert.equal(r2.summary, '手写摘要');
+    assert.ok(r2.aliases.includes('猫神'));
+    assert.ok(r2.tags.includes('摄影'));
+    assert.ok(r2.jokes.includes('138的flag'));
+    assert.ok(r2.factsAdded >= 1);
+
+    const det = mem.getMemberDetail({ groupId: '10086', userId: '9527' });
+    assert.equal(det.profile.relation, '手写死党关系');
+    assert.ok(det.profile.aliases.includes('猫神'));
+    assert.ok(det.publicFacts.some((f) => f.content.includes('机械键盘')));
+    mem.close();
+  } finally {
+    try { fs.rmSync(tmpDir, { recursive: true, force: true, maxRetries: 5, retryDelay: 40 }); } catch {}
+  }
+});

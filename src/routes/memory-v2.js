@@ -300,10 +300,23 @@ export function createMemoryV2Routes(ctx) {
 
     if (req.method === 'POST' && url.pathname === '/api/memory-v2/member-consolidate') {
       const body = await readBody();
-      const res = sqliteMemory.consolidateMember({
+      const useSemantic = Boolean(cfg?.semanticAux?.enabled) && typeof semanticAux?.consolidateMemberProfileWithLlm === 'function';
+      const res = await sqliteMemory.consolidateMemberAsync({
         groupId: String(body?.groupId || '').trim(),
         userId: String(body?.userId || '').trim(),
+        llmConsolidate: useSemantic ? (args) => semanticAux.consolidateMemberProfileWithLlm(args) : null,
       });
+      if (res?.ok && res.factsAdded > 0 && typeof embedSingleFactQuietly === 'function') {
+        try {
+          const gidNow = String(body?.groupId || '').trim();
+          const uidNow = String(body?.userId || '').trim();
+          const scopeNow = gidNow === 'private' ? `private:${uidNow}` : `group:${gidNow}`;
+          const det = sqliteMemory.getMemberDetail({ groupId: gidNow, userId: uidNow });
+          for (const f of [...(det?.publicFacts || []), ...(det?.dmFacts || [])].slice(0, 8)) {
+            if (f?.id && f?.content && f.scope === scopeNow) void embedSingleFactQuietly(f.id, f.content);
+          }
+        } catch {}
+      }
       sendJson(res, res.ok ? 200 : 400);
       return true;
     }
