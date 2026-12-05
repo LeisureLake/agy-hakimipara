@@ -240,8 +240,13 @@ function cleanDisplayName(s) {
     .trim();
 }
 
+function cleanRealNick(s) {
+  const c = cleanDisplayName(s);
+  return c === '私聊' ? '' : c;
+}
+
 function memDisplayTitle(p) {
-  return cleanDisplayName(p?.remark) || cleanDisplayName(p?.nickname) || cleanDisplayName(p?.qqNickname) || String(p?.userId || '').trim();
+  return cleanDisplayName(p?.remark) || cleanRealNick(p?.nickname) || cleanRealNick(p?.qqNickname) || String(p?.userId || '').trim();
 }
 
 function memScopeKey(p) {
@@ -249,6 +254,7 @@ function memScopeKey(p) {
 }
 
 function memScopeLabel(p) {
+  if (p?._mergedScopeLabel) return p._mergedScopeLabel;
   if (p?.groupId === 'private') return '私聊好友';
   return p?.groupName ? `${p.groupName} (${p.groupId})` : `群 ${p?.groupId || ''}`;
 }
@@ -267,17 +273,85 @@ function profileKey(p) {
   return `${String(p?.groupId || '')}:${String(p?.userId || '')}`;
 }
 
+function mergeProfilesByUser(rows) {
+  const groupsMap = new Map();
+  for (const p of rows) {
+    const uidKey = String(p?.userId || '').trim() || profileKey(p);
+    if (!groupsMap.has(uidKey)) groupsMap.set(uidKey, []);
+    groupsMap.get(uidKey).push(p);
+  }
+  const merged = [];
+  for (const arr of groupsMap.values()) {
+    if (arr.length === 1) {
+      merged.push(arr[0]);
+      continue;
+    }
+    // 选择主记录：优先有摘要/活跃度最高的群档案，若全是私聊或无群消息则选首个
+    const primary = [...arr].sort((a, b) => {
+      const aPriv = a.groupId === 'private' ? 1 : 0;
+      const bPriv = b.groupId === 'private' ? 1 : 0;
+      if (aPriv !== bPriv) return aPriv - bPriv;
+      return (Number(b.msgCount) || 0) - (Number(a.msgCount) || 0);
+    })[0];
+    const hasPriv = arr.some((x) => x.groupId === 'private');
+    const groupRows = arr.filter((x) => x.groupId && x.groupId !== 'private');
+    let scopeSummary = '';
+    if (hasPriv && groupRows.length > 0) {
+      scopeSummary = groupRows.length === 1
+        ? `私聊 + ${groupRows[0].groupName || ('群 ' + groupRows[0].groupId)}`
+        : `私聊 + ${groupRows.length} 个群`;
+    } else if (groupRows.length > 1) {
+      scopeSummary = `${groupRows[0].groupName || ('群 ' + groupRows[0].groupId)} 等 ${groupRows.length} 个群`;
+    }
+    const tags = [...new Set(arr.flatMap((x) => (Array.isArray(x.tags) ? x.tags : [])))].slice(0, 8);
+    const aliases = [...new Set(arr.flatMap((x) => (Array.isArray(x.aliases) ? x.aliases : [])))].slice(0, 8);
+    const jokes = [...new Set(arr.flatMap((x) => (Array.isArray(x.jokes) ? x.jokes : [])))].slice(0, 12);
+    const pickFirst = (fn) => {
+      for (const x of arr) {
+        const v = fn(x);
+        if (v) return v;
+      }
+      return '';
+    };
+    merged.push({
+      ...primary,
+      nickname: pickFirst((x) => cleanRealNick(x.nickname)) || pickFirst((x) => cleanRealNick(x.qqNickname)) || primary.userId,
+      qqNickname: pickFirst((x) => cleanRealNick(x.qqNickname)) || primary.qqNickname || '',
+      remark: pickFirst((x) => cleanDisplayName(x.remark)) || '',
+      summary: pickFirst((x) => String(x.summary || '').trim()),
+      relation: pickFirst((x) => String(x.relation || '').trim()),
+      dmNickname: pickFirst((x) => cleanRealNick(x.dmNickname)),
+      dmRelation: pickFirst((x) => String(x.dmRelation || '').trim()),
+      dmSummary: pickFirst((x) => String(x.dmSummary || '').trim()),
+      tags,
+      aliases,
+      jokes,
+      isFriend: arr.some((x) => x.isFriend),
+      hasDm: arr.some((x) => x.hasDm),
+      factCount: arr.reduce((mx, x) => Math.max(mx, Number(x.factCount) || 0), 0),
+      msgCount: arr.reduce((sum, x) => sum + (Number(x.msgCount) || 0), 0),
+      interactionCount: arr.reduce((sum, x) => sum + (Number(x.interactionCount) || 0), 0),
+      affinity: arr.reduce((mx, x) => Math.max(mx, Number(x.affinity) || 0), 0),
+      lastSeenAt: arr.reduce((mx, x) => Math.max(mx, Number(x.lastSeenAt) || 0), 0),
+      updatedAt: arr.reduce((mx, x) => Math.max(mx, Number(x.updatedAt) || 0), 0),
+      _mergedScopeLabel: scopeSummary,
+    });
+  }
+  return merged;
+}
+
 function getFilteredMemProfiles() {
-  const profs = Array.isArray(memUiState.overview?.profiles) ? [...memUiState.overview.profiles] : [];
+  const rawProfs = Array.isArray(memUiState.overview?.profiles) ? [...memUiState.overview.profiles] : [];
+  const baseList = memUiState.groupId ? rawProfs : mergeProfilesByUser(rawProfs);
   const q = memUiState.search.trim().toLowerCase();
-  const filtered = profs.filter((p) => {
+  const filtered = baseList.filter((p) => {
     if (memUiState.groupId && String(p.groupId) !== memUiState.groupId) return false;
     if (memUiState.filter === 'friends' && !(p.isFriend || p.groupId === 'private')) return false;
     if (memUiState.filter === 'summary' && !String(p.summary || '').trim()) return false;
     if (memUiState.filter === 'dm' && !p.hasDm) return false;
     if (memUiState.filter === 'tags' && !(Array.isArray(p.tags) && p.tags.length > 0)) return false;
     if (q) {
-      const hay = `${p.remark || ''} ${p.nickname || ''} ${p.qqNickname || ''} ${p.userId || ''} ${p.groupId || ''} ${p.groupName || ''} ${p.summary || ''} ${(p.tags || []).join(' ')} ${(p.aliases || []).join(' ')}`.toLowerCase();
+      const hay = `${p.remark || ''} ${p.nickname || ''} ${p.qqNickname || ''} ${p.userId || ''} ${p.groupId || ''} ${p.groupName || ''} ${p._mergedScopeLabel || ''} ${p.summary || ''} ${(p.tags || []).join(' ')} ${(p.aliases || []).join(' ')}`.toLowerCase();
       if (!hay.includes(q)) return false;
     }
     return true;
@@ -459,7 +533,7 @@ async function runSelectedMemberPreview(p) {
 function renderMemDetailPane(overrideProfile = null, fetchDetail = true) {
   const pane = document.getElementById('memDetailPane');
   if (!pane) return;
-  const allProfs = Array.isArray(memUiState.overview?.profiles) ? memUiState.overview.profiles : [];
+  const allProfs = getFilteredMemProfiles();
   const p = overrideProfile || allProfs.find((item) => profileKey(item) === memUiState.selectedKey);
   if (!p) {
     pane.innerHTML = `<div class="mem-empty-detail"><div class="mem-empty-orb" aria-hidden="true">🧠</div><div class="mem-empty-title">在左侧选择一位群友或 QQ 好友</div><div class="meta">查看与编辑群聊公开档案、私聊隔离记忆、人物关系图谱、历史归档、召回与变更审计及双栏注入预览。</div></div>`;
@@ -470,7 +544,17 @@ function renderMemDetailPane(overrideProfile = null, fetchDetail = true) {
   const detMatches = det && det.profile
     ? (String(det.profile.groupId) === String(p.groupId) && String(det.profile.userId) === String(p.userId))
     : false;
-  const prof = detMatches ? { ...p, ...det.profile } : p;
+  const prof = detMatches
+    ? {
+        ...p,
+        ...det.profile,
+        nickname: cleanRealNick(det.profile.nickname) || cleanRealNick(p.nickname) || p.qqNickname || p.userId,
+        msgCount: Math.max(Number(p.msgCount) || 0, Number(det.profile.msgCount) || 0),
+        interactionCount: Math.max(Number(p.interactionCount) || 0, Number(det.profile.interactionCount) || 0),
+        affinity: Math.max(Number(p.affinity) || 0, Number(det.profile.affinity) || 0),
+        lastSeenAt: Math.max(Number(p.lastSeenAt) || 0, Number(det.profile.lastSeenAt) || 0),
+      }
+    : p;
   const publicFacts = detMatches && Array.isArray(det.publicFacts) ? det.publicFacts : [];
   const dmFacts = detMatches && Array.isArray(det.dmFacts) ? det.dmFacts : [];
   const archivedFacts = detMatches && Array.isArray(det.archivedFacts) ? det.archivedFacts : [];
@@ -510,7 +594,7 @@ function renderMemDetailPane(overrideProfile = null, fetchDetail = true) {
         <div class="mem-field-grid">
           <div class="mem-field">
             <label for="memEditNickname">公开昵称</label>
-            <input type="text" id="memEditNickname" value="${esc(cleanDisplayName(prof.nickname) || cleanDisplayName(prof.qqNickname))}" placeholder="输入公开昵称">
+            <input type="text" id="memEditNickname" value="${esc(cleanRealNick(prof.nickname) || cleanRealNick(prof.qqNickname))}" placeholder="输入公开昵称">
           </div>
           <div class="mem-field">
             <label for="memEditRelation">与哈基米的关系</label>
@@ -875,7 +959,7 @@ function renderMemMemberList() {
     const key = profileKey(p);
     const active = key === memUiState.selectedKey;
     const titleName = memDisplayTitle(p);
-    const origNick = p.qqNickname || p.nickname || '';
+    const origNick = cleanRealNick(p.qqNickname) || cleanRealNick(p.nickname);
     const uidText = String(p.userId || '').startsWith('name:') ? '仅昵称' : p.userId;
     const tagStr = p.tags?.length ? p.tags.slice(0, 3).map((t) => `#${t}`).join(' ') : '';
     const snippet = p.summary || tagStr || (p.isFriend && !p.msgCount ? 'QQ 好友（可点击补充公开/私聊印象）' : '暂无摘要与标签，点击右侧可编辑');
@@ -914,8 +998,8 @@ function renderMemMemberList() {
       profList.querySelectorAll('[data-mem-select]').forEach((itemBtn) => {
         itemBtn.classList.toggle('is-selected', itemBtn.dataset.memSelect === nextKey);
       });
-      const allProfs = Array.isArray(memUiState.overview?.profiles) ? memUiState.overview.profiles : [];
-      const targetProf = allProfs.find((item) => profileKey(item) === nextKey);
+      const visibleProfs = getFilteredMemProfiles();
+      const targetProf = visibleProfs.find((item) => profileKey(item) === nextKey);
       if (targetProf) {
         void fetchSelectedMemberDetail(targetProf);
       } else {
@@ -1152,7 +1236,8 @@ async function refreshSqliteMemoryOverview() {
     if (!r || !r.ok) return;
     memUiState.overview = r;
     const c = r.counts || {};
-    const totalVisibleProfiles = Array.isArray(r.profiles) ? r.profiles.length : (c.l2 || 0);
+    const rawList = Array.isArray(r.profiles) ? r.profiles : [];
+    const totalVisibleProfiles = rawList.length ? mergeProfilesByUser(rawList).length : (c.l2 || 0);
     const setBold = (id, label, val) => {
       const el = document.getElementById(id);
       if (el) el.innerHTML = `${label} <b>${val}</b>`;

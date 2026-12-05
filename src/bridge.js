@@ -2155,6 +2155,19 @@ async function main() {
     st.lastActionAt = entry.at;
     st.wakeConfig.noActionCount = 0;
     saveSocialV2State();
+    if (cfg.socialV2?.memoryV2?.enabled !== false) {
+      const evNick = (sender && sender !== '私聊') ? sender : '';
+      sqliteMemory.recordEvent({
+        scope: key,
+        groupId: key.startsWith('group:') ? key.slice(6) : '',
+        userId: userId != null ? String(userId) : '',
+        nickname: evNick,
+        text: plainContent || textContent,
+        isSelf: false,
+        isDirectToBot: Boolean(quoteTargetIsSelf),
+        ts: msg.time,
+      });
+    }
   }
 
   /**
@@ -5155,11 +5168,22 @@ async function main() {
             const forceContacts = url.searchParams.get('refresh') === '1';
             const ov = sqliteMemory.getOverview({ groupId, factQuery: query });
             const { friends, friendMap, groupMap } = await getMemContactsCached(forceContacts);
-            const enriched = (Array.isArray(ov.profiles) ? ov.profiles : []).map((p) => {
+            const rawProfiles = Array.isArray(ov.profiles) ? ov.profiles : [];
+            const uidFallbackNick = new Map();
+            for (const p of rawProfiles) {
+              const n = sanitizeDisplayName(p?.nickname, 40);
+              if (p?.userId && n && n !== '私聊') uidFallbackNick.set(String(p.userId), n);
+            }
+            const enriched = rawProfiles.map((p) => {
               const fInfo = friendMap.get(String(p.userId || ''));
               const gName = p.groupId === 'private' ? '私聊好友' : (groupMap.get(String(p.groupId || '')) || '');
+              const curNick = sanitizeDisplayName(p.nickname, 40);
+              const resolvedNick = (curNick && curNick !== '私聊')
+                ? curNick
+                : (fInfo?.nickname || uidFallbackNick.get(String(p.userId || '')) || '');
               return {
                 ...p,
+                nickname: resolvedNick,
                 isFriend: Boolean(fInfo),
                 remark: fInfo?.remark || '',
                 qqNickname: fInfo?.nickname || '',
@@ -12937,6 +12961,19 @@ async function main() {
       }
     }
     saveSocialV2State();
+    if (cfg.socialV2?.memoryV2?.enabled !== false) {
+      const evNick = (sender && sender !== '私聊') ? sender : '';
+      sqliteMemory.recordEvent({
+        scope: key,
+        groupId: key.startsWith('group:') ? key.slice(6) : '',
+        userId: userId != null ? String(userId) : '',
+        nickname: evNick,
+        text: plainContent || textContent,
+        isSelf: false,
+        isDirectToBot: Boolean(quoteTargetIsSelf),
+        ts: msg.time,
+      });
+    }
   }
 
   loadSocialV2State();
@@ -14068,6 +14105,19 @@ async function main() {
       if (topicHit || participantHit) t.lastMentionAt = Date.now();
     }
     saveSocialV2State();
+    if (cfg.socialV2?.memoryV2?.enabled !== false) {
+      const evNick = (sender && sender !== '私聊') ? sender : '';
+      sqliteMemory.recordEvent({
+        scope: key,
+        groupId: key.startsWith('group:') ? key.slice(6) : '',
+        userId: userId != null ? String(userId) : '',
+        nickname: evNick,
+        text: plainContent || textContent,
+        isSelf: false,
+        isDirectToBot: Boolean(quoteTargetIsSelf),
+        ts: msg.time,
+      });
+    }
   }
 
   // 二代拍一拍事件写入最近/未读消息流，让 AI 能看到“谁拍了拍谁/拍了拍我”。
@@ -14110,18 +14160,6 @@ async function main() {
     st.unread.push(msg);
     if (st.unread.length > unreadLimit) st.unread.splice(0, st.unread.length - unreadLimit);
     saveSocialV2State();
-    if (cfg.socialV2?.memoryV2?.enabled !== false) {
-      sqliteMemory.recordEvent({
-        scope: key,
-        groupId: key.startsWith('group:') ? key.slice(6) : '',
-        userId: userId != null ? String(userId) : '',
-        nickname: sender,
-        text: plainContent || textContent,
-        isSelf: false,
-        isDirectToBot: Boolean(quoteTargetIsSelf),
-        ts: msg.time,
-      });
-    }
     return msg;
   }
 
@@ -15448,7 +15486,9 @@ async function main() {
 
     // 二代仿真模式（reserved2）：唤醒调度
     if (currentMode === 'reserved2') {
-      const sender = kind === 'group' ? (sanitizeDisplayName(event.sender?.card || event.sender?.nickname) || String(event.user_id)) : '私聊';
+      const sender = kind === 'group'
+        ? (sanitizeDisplayName(event.sender?.card || event.sender?.nickname) || String(event.user_id))
+        : (sanitizeDisplayName(event.sender?.nickname || event.sender?.card) || '私聊');
       const allForwardIds = [...new Set([...extractForwardIds(event.message ?? []), ...quotedForwardIds])];
       appendSocialV2Message(key, sender, textContent, plainContent, quoteTargetIsSelf, isOwner, event.message_id ?? event.msg_id ?? null, mediaList, event.user_id ?? null, allForwardIds);
       // 二代同样收集群聊黑话学习素材（AI 自主提交之外，桥接仍自动提取高频陌生词）
