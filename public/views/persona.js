@@ -208,7 +208,7 @@ function renderRoleFilterDetail(report) {
   }).join('');
 
   panel.innerHTML = `<div class="role-filter-head">`
-    + `<span>🔴 二代仿真下不生效/被过滤内容已标红（${esc(summaryParts.join('，'))}）——点击任意条目可定位修改</span>`
+    + `<span>🔴 发言模式下不生效/被过滤内容已标红（${esc(summaryParts.join('，'))}）——点击任意条目可定位修改</span>`
     + removeBtnHtml
     + `</div><div class="role-filter-list">${listHtml}</div>`;
 
@@ -242,7 +242,7 @@ function roleEditorWarnings(text, report = null) {
   const warns = [];
   if (value.length > roleInjectMax) warns.push(`超出注入上限：当前 ${value.length} 字符，只有前 ${roleInjectMax} 字符会进入提示词（多余 ${value.length - roleInjectMax} 字符不会生效）`);
   if (r.gen1DirectiveCount > 0) {
-    warns.push(`含 ${r.gen1DirectiveCount} 行一代仿真专用指令（[SILENT] / 空格分句 / 自动转发），二代仿真下这些行会被自动过滤（已在上方编辑器及下方清单中标红）`);
+    warns.push(`含 ${r.gen1DirectiveCount} 行一代仿真专用指令（[SILENT] / 空格分句 / 自动转发），发言模式下这些行会被自动过滤（已在上方编辑器及下方清单中标红）`);
   }
   return warns;
 }

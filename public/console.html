@@ -5844,10 +5844,198 @@ button:active:not(:disabled) {
   .danger-zone { display:flex; align-items:center; justify-content:space-between; gap:16px; margin-top:22px; padding:14px 16px; border:1px solid rgba(239,68,68,.32); border-radius:14px; background:rgba(239,68,68,.05); }
   .danger-zone strong { font-size:13px; }
   .quota-preset-bar .eco-head { display:flex; align-items:center; justify-content:space-between; gap:10px; flex-wrap:wrap; flex-basis:100%; width:100%; }
-  .quota-preset-bar .eco-seg { display:grid; grid-template-columns:repeat(3,minmax(0,1fr)); gap:6px; flex-basis:100%; width:100%; }
-  .quota-preset-bar .eco-seg button { display:flex; flex-direction:column; align-items:flex-start; gap:2px; padding:9px 12px; text-align:left; white-space:normal; margin:0; }
-  .quota-preset-bar .eco-seg button span { font-weight:650; }
-  .quota-preset-bar .eco-seg button small { font-size:11px; opacity:.72; font-weight:400; }
+  .quota-preset-bar .eco-seg { display:grid; grid-template-columns:repeat(4,minmax(0,1fr)); gap:10px; flex-basis:100%; width:100%; }
+  @media (max-width: 960px) {
+    .quota-preset-bar .eco-seg { grid-template-columns:repeat(2,minmax(0,1fr)); }
+  }
+  @media (max-width: 560px) {
+    .quota-preset-bar .eco-seg { grid-template-columns:1fr; }
+  }
+  #section-social-v2 .quota-preset-bar .eco-seg button.v2-preset-card {
+    display: flex;
+    flex-direction: column;
+    align-items: stretch;
+    justify-content: space-between;
+    gap: 8px;
+    padding: 13px 14px;
+    border-radius: 14px;
+    border: 1.5px solid var(--card-border);
+    background: var(--surface-chip);
+    color: var(--text);
+    box-shadow: var(--jelly-pill-rim);
+    text-align: left;
+    white-space: normal;
+    margin: 0;
+    cursor: pointer;
+    transition: border-color 160ms ease, background 160ms ease, box-shadow 160ms ease, transform 140ms ease;
+  }
+  #section-social-v2 .quota-preset-bar .eco-seg button.v2-preset-card:hover {
+    border-color: var(--accent);
+    background: var(--surface-chip-strong);
+  }
+  #section-social-v2 .quota-preset-bar .eco-seg button.v2-preset-card.primary,
+  #section-social-v2 .quota-preset-bar .eco-seg button.v2-preset-card.is-active {
+    border-color: var(--text-strong);
+    background: var(--surface-chip-strong);
+    box-shadow: 0 0 0 1px var(--text-strong), 0 8px 20px -10px rgba(99, 102, 241, 0.38);
+  }
+  .v2-preset-top {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 8px;
+    width: 100%;
+  }
+  .v2-preset-top strong {
+    font-size: 13.5px;
+    font-weight: 700;
+    color: var(--text-strong);
+    line-height: 1.25;
+  }
+  .v2-preset-badge {
+    font-size: 10.5px;
+    font-weight: 600;
+    padding: 2px 8px;
+    border-radius: 999px;
+    border: 1px solid var(--border-subtle);
+    background: var(--surface-sunken);
+    color: var(--muted);
+    white-space: nowrap;
+    flex-shrink: 0;
+  }
+  .v2-preset-desc {
+    display: block;
+    font-size: 11.5px;
+    line-height: 1.55;
+    color: var(--muted);
+    flex: 1;
+    opacity: 1 !important;
+  }
+  .v2-preset-foot {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 8px;
+    padding-top: 8px;
+    border-top: 1px solid var(--border-subtle);
+    font-size: 11px;
+    width: 100%;
+  }
+  .v2-preset-cap { color: var(--muted); font-weight: 500; }
+  .v2-preset-action { color: var(--muted); font-weight: 600; }
+  .v2-preset-card.primary .v2-preset-action,
+  .v2-preset-card.is-active .v2-preset-action {
+    color: var(--text-strong);
+  }
+
+  /* ── 发言模式：每轮提示词附加开销概览卡片 ── */
+  .v2-overhead-card {
+    display: grid;
+    grid-template-columns: minmax(0, 1.35fr) minmax(0, 1fr);
+    gap: 18px;
+    margin: 12px 0;
+    padding: 16px 18px;
+    border-radius: 16px;
+    border: 1px solid var(--card-border);
+    background: var(--surface-chip);
+    box-shadow: var(--jelly-pill-rim);
+    align-items: center;
+  }
+  @media (max-width: 820px) {
+    .v2-overhead-card { grid-template-columns: 1fr; gap: 14px; }
+  }
+  .v2-oh-main { min-width: 0; display: flex; flex-direction: column; gap: 10px; }
+  .v2-oh-head {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 10px;
+    font-size: 12px;
+    color: var(--muted);
+  }
+  .v2-oh-live {
+    font-size: 11px;
+    font-weight: 600;
+    padding: 2px 8px;
+    border-radius: 999px;
+    background: rgba(16, 185, 129, 0.14);
+    color: #10b981;
+    white-space: nowrap;
+  }
+  .v2-oh-live.is-dirty {
+    background: rgba(245, 158, 11, 0.16);
+    color: #f59e0b;
+  }
+  .v2-oh-metric {
+    display: flex;
+    align-items: baseline;
+    gap: 6px;
+    flex-wrap: wrap;
+  }
+  .v2-oh-num {
+    font-size: 28px;
+    font-weight: 800;
+    color: var(--text-strong);
+    font-variant-numeric: tabular-nums;
+    line-height: 1.05;
+    letter-spacing: -0.02em;
+  }
+  .v2-oh-unit { font-size: 12.5px; color: var(--muted); font-weight: 600; }
+  .v2-oh-tag { font-size: 12px; color: var(--muted); margin-left: 4px; }
+  .v2-oh-track {
+    width: 100%;
+    height: 7px;
+    border-radius: 999px;
+    background: var(--surface-sunken);
+    overflow: hidden;
+  }
+  .v2-oh-fill {
+    display: block;
+    height: 100%;
+    border-radius: 999px;
+    background: linear-gradient(90deg, #6366f1 0%, #3b82f6 100%);
+    transition: width 260ms cubic-bezier(0.22, 1, 0.36, 1);
+    min-width: 4%;
+  }
+  .v2-oh-legend {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 10px;
+    flex-wrap: wrap;
+    font-size: 11px;
+    color: var(--muted);
+  }
+  .v2-oh-legend-left { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; }
+  .v2-oh-dot {
+    display: inline-block;
+    width: 7px;
+    height: 7px;
+    border-radius: 2px;
+    margin-right: 4px;
+    vertical-align: middle;
+  }
+  .v2-oh-dot.cur { background: #6366f1; }
+  .v2-oh-dot.saved { background: #10b981; }
+  .v2-oh-stats {
+    display: grid;
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    gap: 12px 16px;
+    padding-left: 16px;
+    border-left: 1px solid var(--border-subtle);
+  }
+  @media (max-width: 820px) {
+    .v2-oh-stats { padding-left: 0; border-left: 0; padding-top: 12px; border-top: 1px solid var(--border-subtle); }
+  }
+  .v2-oh-stat { display: flex; flex-direction: column; gap: 3px; min-width: 0; }
+  .v2-oh-stat-label { font-size: 11px; color: var(--muted); white-space: nowrap; }
+  .v2-oh-stat-val {
+    font-size: 13.5px;
+    color: var(--muted);
+    font-variant-numeric: tabular-nums;
+    white-space: nowrap;
+  }
+  .v2-oh-stat-val b { font-size: 15px; color: var(--text-strong); font-weight: 700; }
   .wake-monitor-top .wm-key { font-size:11px; color:var(--muted-soft); font-weight:400; margin-left:6px; }
 
   /* ── 在线更新：液态玻璃进度条 ── */
@@ -6049,7 +6237,7 @@ button:active:not(:disabled) {
       <button data-view="persona" class="nav-item"><span class="nav-icon" aria-hidden="true"><svg viewBox="0 0 24 24" width="17" height="17" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" focusable="false"><circle cx="12" cy="8" r="4"/><path d="M4 21a8 8 0 0 1 16 0"/></svg></span>人格与角色</button>
       <button data-view="memory" class="nav-item"><span class="nav-icon" aria-hidden="true"><svg viewBox="0 0 24 24" width="17" height="17" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" focusable="false"><ellipse cx="12" cy="5.5" rx="8" ry="2.8"/><path d="M4 5.5v6c0 1.6 3.6 2.8 8 2.8s8-1.2 8-2.8v-6"/><path d="M4 11.5v6c0 1.6 3.6 2.8 8 2.8s8-1.2 8-2.8v-6"/></svg></span>长期记忆<span class="nav-count" id="navMemoryCount">—</span></button>
       <div class="nav-label">聊天行为</div>
-      <button data-view="social-v2" class="nav-item"><span class="nav-icon" aria-hidden="true"><svg viewBox="0 0 24 24" width="17" height="17" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" focusable="false"><path d="M12 3l1.9 5.1L19 10l-5.1 1.9L12 17l-1.9-5.1L5 10l5.1-1.9z"/><path d="M18.5 15.5l.7 1.8 1.8.7-1.8.7-.7 1.8-.7-1.8-1.8-.7 1.8-.7z"/></svg></span>二代仿真<span class="nav-note">V2</span></button>
+      <button data-view="social-v2" class="nav-item"><span class="nav-icon" aria-hidden="true"><svg viewBox="0 0 24 24" width="17" height="17" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" focusable="false"><path d="M12 3l1.9 5.1L19 10l-5.1 1.9L12 17l-1.9-5.1L5 10l5.1-1.9z"/><path d="M18.5 15.5l.7 1.8 1.8.7-1.8.7-.7 1.8-.7-1.8-1.8-.7 1.8-.7z"/></svg></span>发言模式</button>
       <button data-view="social-v1" class="nav-item" style="display:none"><span class="nav-icon" aria-hidden="true"><svg viewBox="0 0 24 24" width="17" height="17" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" focusable="false"><path d="M12 3l1.9 5.1L19 10l-5.1 1.9L12 17l-1.9-5.1L5 10l5.1-1.9z"/></svg></span>一代仿真<span class="nav-note">V1</span></button>
       <button data-view="slang" class="nav-item"><span class="nav-icon" aria-hidden="true"><svg viewBox="0 0 24 24" width="17" height="17" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" focusable="false"><path d="M2.5 4.5H8a4 4 0 0 1 4 4V21a3 3 0 0 0-3-3H2.5z"/><path d="M21.5 4.5H16a4 4 0 0 0-4 4V21a3 3 0 0 1 3-3h6.5z"/></svg></span>黑话词库</button>
       <div class="nav-label">接入与频道</div>
@@ -6613,13 +6801,13 @@ agy-hakimipara_web-search-safe/*</pre>
         <button data-mode="chat" aria-pressed="false" style="display:none"><span class="mode-indicator" aria-hidden="true"></span><strong>聊天模式</strong><small>白名单内，随时对话</small></button>
         <button data-mode="closed-agent" aria-pressed="false" style="display:none"><span class="mode-indicator" aria-hidden="true"></span><strong>封闭 Agent</strong><small>仅管理员，完整工具</small></button>
         <button data-mode="reserved" aria-pressed="false" style="display:none"><span class="mode-indicator" aria-hidden="true"></span><strong>一代仿真</strong><small>按策略自然参与群聊</small></button>
-        <button data-mode="reserved2" aria-pressed="false"><span class="mode-indicator" aria-hidden="true"></span><strong>二代仿真（主力引擎）</strong><small>自主阅读、发言、表情包、跨群记忆与省流潜水</small></button>
+        <button data-mode="reserved2" aria-pressed="false"><span class="mode-indicator" aria-hidden="true"></span><strong>发言模式（主力引擎）</strong><small>自主阅读、发言、表情包、跨群记忆与省流潜水</small></button>
       </div>
       <div class="row" style="margin-top:12px;display:none">
         <label style="flex:1;margin:0">封闭 Agent 预设</label>
         <select id="closedPreset" style="max-width:260px"><option value="">（引擎默认预设）</option></select>
       </div>
-      <div class="meta">当前统一采用「二代仿真」主力引擎（已隐藏旧版历史模式）；详细参数与工具开关可在左侧「二代仿真」页调整。</div>
+      <div class="meta">当前统一采用「发言模式」主力引擎（已隐藏旧版历史模式）；详细参数与工具开关可在左侧「发言模式」页调整。</div>
     </section>
 <section id="section-live" data-page="live" class="card span-all">
       <h2 data-note="流式直播 · 随时插话">实时围观</h2>
@@ -6772,7 +6960,7 @@ agy-hakimipara_web-search-safe/*</pre>
       <div class="row" style="margin-bottom:8px">
         <label style="flex:0 0 auto">仿真代次</label>
         <select id="simPromptPreset" style="flex:0 1 280px">
-          <option value="qq-chat-v2">二代仿真（reserved2 · qq-chat-v2）</option>
+          <option value="qq-chat-v2">发言模式（reserved2 · qq-chat-v2）</option>
           <option value="qq-chat">一代仿真（reserved · qq-chat）</option>
         </select>
         <span class="meta">两代机制不同（一代空格分条 / 二代一切皆工具），提示词各自独立。</span>
@@ -7196,11 +7384,11 @@ agy-hakimipara_web-search-safe/*</pre>
       <div class="meta">一代仿真模式状态机：观望期按“明确点名 / 小概率”触发进入活跃；活跃期每 10~20 秒批量查看新消息并回应；群聊活跃超过随机上限会主动提示 AI 收尾退场；冷场后大概率回观望、小概率让 AI 试探一句。可手动强制切换状态。</div>
     </div></section>
 <section id="section-social-v2" data-page="social-v2" class="card span-all">
-      <h2>二代仿真</h2>
+      <h2>发言模式</h2>
       <div class="meta">配置保存后写入 config.json 并热更新；工具开关决定 AI 能调用哪些工具。已接入开关的工具在<b>重启 AGY 后</b>会从工具清单里彻底消失（少一份 schema 就少一份每次请求的 token）；发送类等跨模式共用的工具只在调用时被桥接拒绝，清单不变。</div>
 
       <div class="row" style="margin-top:10px" hidden>
-        <label style="flex:1">启用二代模式</label><input type="checkbox" id="v2Enabled" style="width:auto">
+        <label style="flex:1">启用发言模式</label><input type="checkbox" id="v2Enabled" style="width:auto">
         <label style="flex:1">agentPreset</label><input type="text" id="v2AgentPreset" placeholder="qq-chat-v2" style="max-width:200px">
       </div>
       <div class="row" style="margin-top:6px" hidden>
@@ -7214,18 +7402,76 @@ agy-hakimipara_web-search-safe/*</pre>
         <button id="v2ConfigSaveTop" hidden>保存当前参数</button>
       </div>
 
+      <div class="v2-overhead-card" id="v2PromptOverheadCard">
+        <div class="v2-oh-main">
+          <div class="v2-oh-head">
+            <span>每轮提示词附加开销</span>
+            <span class="v2-oh-live" id="v2OhLiveState">已热生效</span>
+          </div>
+          <div class="v2-oh-metric">
+            <strong class="v2-oh-num" id="v2OhTokens">—</strong>
+            <span class="v2-oh-unit">tok / 轮</span>
+            <span class="v2-oh-tag" id="v2OhTag">估算中…</span>
+          </div>
+          <div class="v2-oh-track"><span class="v2-oh-fill" id="v2OhFill" style="width:0%"></span></div>
+          <div class="v2-oh-legend">
+            <div class="v2-oh-legend-left">
+              <span><i class="v2-oh-dot cur"></i>当前 <b id="v2OhCurPct">—</b></span>
+              <span><i class="v2-oh-dot saved"></i>已省 <b id="v2OhSavedPct">—</b></span>
+              <span>满配 <span id="v2OhFullTok">—</span> tok</span>
+            </div>
+            <span>config.json · 实时估算</span>
+          </div>
+        </div>
+        <div class="v2-oh-stats">
+          <div class="v2-oh-stat">
+            <span class="v2-oh-stat-label">已启用工具</span>
+            <span class="v2-oh-stat-val"><b id="v2OhToolsOn">—</b> / <span id="v2OhToolsAll">—</span></span>
+          </div>
+          <div class="v2-oh-stat">
+            <span class="v2-oh-stat-label">会话初始化</span>
+            <span class="v2-oh-stat-val"><b id="v2OhInitTok">—</b> tok</span>
+          </div>
+          <div class="v2-oh-stat">
+            <span class="v2-oh-stat-label">工具 Schema</span>
+            <span class="v2-oh-stat-val"><b id="v2OhSchemaTok">—</b> / <span id="v2OhSchemaFull">—</span> tok</span>
+          </div>
+          <div class="v2-oh-stat">
+            <span class="v2-oh-stat-label">唤醒频控</span>
+            <span class="v2-oh-stat-val"><b id="v2OhWakeCap">—</b></span>
+          </div>
+        </div>
+      </div>
+
       <div class="quota-preset-bar">
         <div class="eco-head">
-          <strong style="font-size:13px">唤醒档位<span class="meta" style="font-weight:400;margin-left:8px">点选后立即同步到所有群会话</span></strong>
+          <strong style="font-size:13px">场景预设<span class="meta" style="font-weight:400;margin-left:8px">点选后立即同步到所有群会话并热生效</span></strong>
           <label style="display:inline-flex;align-items:center;gap:6px;font-size:12.5px;cursor:pointer;margin:0">
             <input type="checkbox" id="v2LockAgentWakeOverride" checked style="width:auto">
             <span>锁定档位（禁止猫猫自行调高）</span>
           </label>
         </div>
-        <div class="eco-seg" role="group" aria-label="唤醒档位">
-          <button type="button" class="small primary" data-v2-eco-preset="eco"><span>省流</span><small>推荐 · 仅 @ 或叫名字</small></button>
-          <button type="button" class="small" data-v2-eco-preset="balanced"><span>均衡</span><small>3% 概率自然接话</small></button>
-          <button type="button" class="small" data-v2-eco-preset="lively"><span>活跃</span><small>5% 概率 · 较耗额度</small></button>
+        <div class="eco-seg" role="group" aria-label="场景预设">
+          <button type="button" class="v2-preset-card primary is-active" data-v2-eco-preset="eco">
+            <div class="v2-preset-top"><strong>极简省流</strong><span class="v2-preset-badge">省流约 80%+</span></div>
+            <small class="v2-preset-desc">仅在被 @、叫名字或拍一拍时回复；关闭随机接话、主动冒泡、5 分钟蹲守与后台黑话学习，最低 Token 消耗。</small>
+            <div class="v2-preset-foot"><span class="v2-preset-cap">每小时最多 10 次</span><span class="v2-preset-action">当前生效</span></div>
+          </button>
+          <button type="button" class="v2-preset-card" data-v2-eco-preset="balanced">
+            <div class="v2-preset-top"><strong>日常均衡</strong><span class="v2-preset-badge">推荐省流</span></div>
+            <small class="v2-preset-desc">3% 概率自然接话，保留点名、引用与核心记忆/表情能力；关闭主动冒泡与后台黑话以稳住额度账单。</small>
+            <div class="v2-preset-foot"><span class="v2-preset-cap">每小时最多 15 次</span><span class="v2-preset-action">切换</span></div>
+          </button>
+          <button type="button" class="v2-preset-card" data-v2-eco-preset="lively">
+            <div class="v2-preset-top"><strong>活跃群聊</strong><span class="v2-preset-badge">互动 + 控耗</span></div>
+            <small class="v2-preset-desc">5% 概率自然接话并开启轻度主动冒泡（20%），保持活人陪伴感；关闭 5 分钟蹲守与额外长等待。</small>
+            <div class="v2-preset-foot"><span class="v2-preset-cap">每小时最多 20 次</span><span class="v2-preset-action">切换</span></div>
+          </button>
+          <button type="button" class="v2-preset-card" data-v2-eco-preset="full">
+            <div class="v2-preset-top"><strong>完整模式</strong><span class="v2-preset-badge">全部开启</span></div>
+            <small class="v2-preset-desc">开启全部内置工具、主动冒泡（35%）、5 分钟蹲守、黑话学习与表情/记忆完整能力，获得最完整体验。</small>
+            <div class="v2-preset-foot"><span class="v2-preset-cap">每小时最多 30 次</span><span class="v2-preset-action">切换</span></div>
+          </button>
         </div>
         <span class="meta" id="v2EcoPresetMsg" style="flex-basis:100%"></span>
       </div>
@@ -7614,7 +7860,7 @@ agy-hakimipara_web-search-safe/*</pre>
       </section>
 <section id="section-slang" data-page="slang" class="card span-all">
       <h2>黑话词库</h2>
-      <div class="meta">AGY 会从群聊中自动提取疑似黑话候选；二代仿真模式下 AI 也可用 <code>qq_slang_submit</code> 主动提交陌生词。候选可批量送 AGY 深度联网研究，研究结果回到控制台由你删改修正后转正；确认后的词条会写入“黑话提示词”，注入一代/二代 AI 的聊天上下文，成为 AI 可查询和使用的记忆。</div>
+      <div class="meta">AGY 会从群聊中自动提取疑似黑话候选；发言模式下 AI 也可用 <code>qq_slang_submit</code> 主动提交陌生词。候选可批量送 AGY 深度联网研究，研究结果回到控制台由你删改修正后转正；确认后的词条会写入“黑话提示词”，注入 AI 的聊天上下文，成为 AI 可查询和使用的记忆。</div>
 
       <div class="slang-tabs">
         <button class="slang-tab active" data-slang-tab="candidate">候选词</button>
@@ -7757,7 +8003,7 @@ agy-hakimipara_web-search-safe/*</pre>
         <tr><td>desktop_hakimi_memory_*</td><td>桌面客户端主人专用（list/add/delete）：读写全量跨端共享记忆（聊天沙箱内物理拦截）</td></tr>
         <tr><td>qq_shared_memory_*</td><td>猫猫会话共享记忆（list/add）：主人私聊互通完整记忆，公开群聊强制锁定仅读写公开层</td></tr>
       </table>
-      <div class="meta" style="margin-top:10px">二代仿真模式工具：qq_get_prompt / qq_get_unread_messages / qq_get_recent_messages / qq_social_state / qq_send_burst / qq_send_message / qq_wait_for_messages / qq_set_wake_config / qq_mark_read / qq_memory_* / qq_slang_query / qq_slang_submit 等。</div>
+      <div class="meta" style="margin-top:10px">发言模式工具：qq_get_prompt / qq_get_unread_messages / qq_get_recent_messages / qq_social_state / qq_send_burst / qq_send_message / qq_wait_for_messages / qq_set_wake_config / qq_mark_read / qq_memory_* / qq_slang_query / qq_slang_submit 等。</div>
     </section>
 <section id="section-bot-permissions" data-page="access" class="card span-all">
       <h2>QQ 动作权限</h2>

@@ -453,7 +453,7 @@ function evaluateObQuotaRisk() {
   if (isChatAllMode && ids.length > 0) {
     banner.classList.add('is-warn');
     titleEl.textContent = '⚠️ 高频耗额预警：当前处于「聊天模式（每条必回）」，群聊极易吸干周额度！';
-    descEl.textContent = `你已勾选 ${ids.length} 个群聊，在「聊天模式」下群友每发一句话都会唤醒模型。强烈建议点击右侧按钮切回「二代仿真 + 大群省流保护」！`;
+    descEl.textContent = `你已勾选 ${ids.length} 个群聊，在「聊天模式」下群友每发一句话都会唤醒模型。强烈建议点击右侧按钮切回「发言模式 + 大群省流保护」！`;
   } else if (bigGroups.length > 0 || ids.length >= 3) {
     banner.classList.add('is-warn');
     const detail = bigGroups.length > 0
@@ -470,7 +470,10 @@ function evaluateObQuotaRisk() {
 
 document.getElementById('obAllowGroups')?.addEventListener('input', evaluateObQuotaRisk);
 
+let v2PresetApplying = false;
+
 async function applyV2WakeEcoPreset(presetId) {
+  if (v2PresetApplying) return;
   const presets = {
     eco: {
       label: '🛡️ 极致省流档（推荐）',
@@ -511,7 +514,7 @@ async function applyV2WakeEcoPreset(presetId) {
       },
     },
     lively: {
-      label: '🔥 活跃热聊档（较耗额度）',
+      label: '🔥 活跃群聊档（互动 + 控耗）',
       disableSlang: false,
       wake: {
         defaultMode: 'diving',
@@ -530,35 +533,97 @@ async function applyV2WakeEcoPreset(presetId) {
         probability: 0.2,
       },
     },
+    full: {
+      label: '🚀 全功能完整模式',
+      disableSlang: false,
+      enableSlang: true,
+      enableAllTools: true,
+      provideRecommendations: true,
+      sticker: {
+        enabled: true,
+        includeInPrompt: true,
+      },
+      wake: {
+        defaultMode: 'diving',
+        preSleepWaitEnabled: true,
+        recommendedDefaultInfinite: true,
+        recommendedProbability: 0.08,
+        recommendedAtMention: true,
+        recommendedNameMention: true,
+        recommendedQuestion: true,
+        recommendedPoke: true,
+        maxWakePerMinute: 3,
+        maxWakePerHour: 30,
+      },
+      proactive: {
+        enabled: true,
+        probability: 0.35,
+      },
+    },
   };
   const chosen = presets[presetId];
   if (!chosen) return;
+  v2PresetApplying = true;
+  const presetBtns = Array.from(document.querySelectorAll('[data-v2-eco-preset]'));
+  presetBtns.forEach((b) => { b.disabled = true; });
   try {
-    if (lastKnownStatus && lastKnownStatus.mode !== 'reserved2' && presetId === 'eco') {
+    if (lastKnownStatus && lastKnownStatus.mode !== 'reserved2' && (presetId === 'eco' || presetId === 'full')) {
       await api('/api/mode', 'POST', { mode: 'reserved2' });
     }
     if (chosen.disableSlang) {
       try { await api('/api/slang', 'POST', { enabled: false, autoResearch: false }); } catch {}
+    } else if (chosen.enableSlang) {
+      try { await api('/api/slang', 'POST', { enabled: true, autoResearch: true }); } catch {}
     }
     const ecoHintText = '推荐一步省流收尾：发言时在 qq_send_message 中直接传入 throughSeq（及可选 stickerId）一步完成回复与已读收尾；不发言则直接调用 qq_mark_read(throughSeq) 结束回合。潜水建议设 infinite: true，保留 @/名字/关键词/拍一拍唤醒。';
-    const r = await api('/api/socialV2/config', 'POST', {
+    const payload = {
       enabled: true,
       wake: { ...chosen.wake, recommendedHint: ecoHintText },
       proactive: chosen.proactive,
       forceSyncSessions: true,
-    });
+    };
+    if (chosen.provideRecommendations !== undefined) {
+      payload.provideRecommendations = chosen.provideRecommendations;
+    }
+    if (chosen.sticker) {
+      payload.sticker = chosen.sticker;
+    }
+    if (chosen.enableAllTools) {
+      const tools = {};
+      document.querySelectorAll('[data-v2-tool]').forEach((el) => {
+        const k = el.dataset.v2Tool;
+        if (k) tools[k] = k !== 'setStickerRemark';
+      });
+      if (Object.keys(tools).length) payload.tools = tools;
+    }
+    const r = await api('/api/socialV2/config', 'POST', payload);
     if (r && r.ok) {
       if (typeof loadV2Config === 'function') await loadV2Config();
+      if (typeof v2Dirty !== 'undefined' && typeof syncV2SaveBar === 'function') {
+        v2Dirty.clear();
+        syncV2SaveBar();
+      }
       if (typeof renderV2WakeMonitor === 'function') void renderV2WakeMonitor();
       if (typeof refreshSlang === 'function') try { await refreshSlang(); } catch {}
       await refresh();
-      document.querySelectorAll('[data-v2-eco-preset]').forEach((btn) => {
-        btn.classList.toggle('primary', btn.dataset.v2EcoPreset === presetId);
-      });
-      const extraClosed = chosen.disableSlang ? '5 分钟蹲守、后台黑话' : '5 分钟蹲守';
+      if (typeof syncV2PresetCards === 'function') {
+        syncV2PresetCards(presetId);
+      } else {
+        document.querySelectorAll('[data-v2-eco-preset]').forEach((btn) => {
+          const on = btn.dataset.v2EcoPreset === presetId;
+          btn.classList.toggle('primary', on);
+          btn.classList.toggle('is-active', on);
+          const act = btn.querySelector('.v2-preset-action');
+          if (act) act.textContent = on ? '当前生效' : '切换';
+        });
+      }
+      if (typeof updateV2PromptOverheadCard === 'function') updateV2PromptOverheadCard();
+      const actionSummary = chosen.enableSlang
+        ? '已开启全套工具、5 分钟蹲守与后台黑话'
+        : (chosen.disableSlang ? '已同步关闭 5 分钟蹲守、后台黑话' : '已同步关闭 5 分钟蹲守');
       const syncHint = r.forceSyncedCount
-        ? `（已同步关闭${extraClosed}，并刷新 ${r.forceSyncedCount} 个存量会话）`
-        : `（已同步关闭${extraClosed}）`;
+        ? `（${actionSummary}，并刷新 ${r.forceSyncedCount} 个存量会话）`
+        : `（${actionSummary}）`;
       const v2Msg = document.getElementById('v2EcoPresetMsg');
       if (v2Msg) {
         v2Msg.textContent = `✅ 已切换至 ${chosen.label}${syncHint}`;
@@ -570,6 +635,9 @@ async function applyV2WakeEcoPreset(presetId) {
     }
   } catch (err) {
     showConsoleToast('❌ 应用预设失败：' + (err?.message ?? err));
+  } finally {
+    presetBtns.forEach((b) => { b.disabled = false; });
+    v2PresetApplying = false;
   }
 }
 

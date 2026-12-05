@@ -204,31 +204,44 @@ function renameWithRetry(from, to, attempts = 4) {
   throw lastError;
 }
 
-// 原子写 JSON 文件：先写唯一临时文件再 rename，避免进程中断写坏配置，也避免固定临时名被并发/符号链接攻击利用。
-function atomicWriteJson(file, obj) {
+// 在 Windows / exFAT 或句柄短时占用场景下，就地覆写同步退避重试。
+function writeFileSyncWithRetry(file, content, attempts = 3) {
+  let lastError;
+  for (let i = 0; i < attempts; i += 1) {
+    try {
+      fs.writeFileSync(file, content, { encoding: 'utf8', mode: 0o600 });
+      return;
+    } catch (error) {
+      lastError = error;
+      if (error?.code !== 'EPERM' && error?.code !== 'EBUSY' && error?.code !== 'EACCES') throw error;
+      try { Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 35 * (i + 1)); } catch {}
+    }
+  }
+  throw lastError;
+}
+
+// 原子写文本文件：优先临时文件 + rename；若目标持续报 EPERM/EBUSY/EACCES 则自动降级为就地覆写。
+function atomicWriteText(file, text) {
   fs.mkdirSync(path.dirname(file), { recursive: true });
+  const content = String(text ?? '');
   const tmp = `${file}.${process.pid}.${crypto.randomBytes(6).toString('hex')}.tmp`;
   try {
-    fs.writeFileSync(tmp, JSON.stringify(obj, null, 2) + '\n', { encoding: 'utf8', mode: 0o600 });
-    renameWithRetry(tmp, file);
-  } catch (error) {
-    // 失败时别把随机名临时文件留在 state/ 里当垃圾。
-    try { fs.unlinkSync(tmp); } catch {}
-    throw error;
+    fs.writeFileSync(tmp, content, { encoding: 'utf8', mode: 0o600 });
+    try {
+      renameWithRetry(tmp, file);
+    } catch (error) {
+      if (error?.code !== 'EPERM' && error?.code !== 'EBUSY' && error?.code !== 'EACCES') throw error;
+      writeFileSyncWithRetry(file, content);
+    }
+  } finally {
+    // 无论成功、降级还是失败，都不把随机临时文件留在 state/ 目录里。
+    try { if (fs.existsSync(tmp)) fs.unlinkSync(tmp); } catch {}
   }
 }
 
-// 原子写文本文件。
-function atomicWriteText(file, text) {
-  fs.mkdirSync(path.dirname(file), { recursive: true });
-  const tmp = `${file}.${process.pid}.${crypto.randomBytes(6).toString('hex')}.tmp`;
-  try {
-    fs.writeFileSync(tmp, text, { encoding: 'utf8', mode: 0o600 });
-    renameWithRetry(tmp, file);
-  } catch (error) {
-    try { fs.unlinkSync(tmp); } catch {}
-    throw error;
-  }
+// 原子写 JSON 文件：复用 atomicWriteText，先写唯一临时文件再 rename，避免并发或写入中断损坏配置。
+function atomicWriteJson(file, obj) {
+  atomicWriteText(file, JSON.stringify(obj, null, 2) + '\n');
 }
 
 // 控制台鉴权 token：未配置时自动生成并持久化到 state/console-token，避免默认无鉴权。

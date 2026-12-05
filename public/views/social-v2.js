@@ -1,4 +1,98 @@
-// ── 二代仿真模式（reserved2）配置 ─────────────────────────────────────────
+// ── 发言模式（reserved2）配置 ─────────────────────────────────────────
+let v2MeasuredInitTokens = null;
+
+function syncV2PresetCards(activeId) {
+  document.querySelectorAll('[data-v2-eco-preset]').forEach((btn) => {
+    const on = btn.dataset.v2EcoPreset === activeId;
+    btn.classList.toggle('primary', on);
+    btn.classList.toggle('is-active', on);
+    const act = btn.querySelector('.v2-preset-action');
+    if (act) act.textContent = on ? '当前生效' : '切换';
+  });
+}
+
+function updateV2PromptOverheadCard() {
+  const tokEl = document.getElementById('v2OhTokens');
+  if (!tokEl) return;
+  const toolEls = Array.from(document.querySelectorAll('[data-v2-tool]'));
+  const toolsAll = toolEls.length;
+  const toolsOn = toolEls.filter((el) => el.checked).length;
+  const schemaTok = toolsOn * 72;
+  const schemaFull = toolsAll * 72;
+
+  const readV2Int = (id, fallback, min, max) => {
+    const raw = document.getElementById(id)?.value;
+    const n = (raw !== '' && raw != null && Number.isFinite(Number(raw))) ? Number(raw) : fallback;
+    return Math.min(max, Math.max(min, n));
+  };
+  const unreadLimit = readV2Int('v2ContextUnreadLimit', 30, 0, 60);
+  const stickerEnabled = document.getElementById('v2StickerEnabled')?.checked !== false;
+  const stickerInclude = document.getElementById('v2StickerIncludePrompt')?.checked !== false;
+  const stickerMax = readV2Int('v2StickerPromptMax', 8, 0, 30);
+  const recOn = document.getElementById('v2ProvideRecommendations')?.checked !== false;
+  const preSleepOn = document.getElementById('v2PreSleepWaitEnabled')?.checked === true;
+  const proactiveOn = document.getElementById('v2ProactiveEnabled')?.checked === true;
+
+  const baseTok = 680;
+  const curTok = baseTok
+    + schemaTok
+    + unreadLimit * 28
+    + (stickerEnabled && stickerInclude ? stickerMax * 24 : 0)
+    + (recOn ? 160 : 0)
+    + (preSleepOn ? 110 : 0)
+    + (proactiveOn ? 120 : 0);
+  const fullTok = baseTok + schemaFull + 30 * 28 + 8 * 24 + 160 + 110 + 120;
+  const curPct = fullTok > 0 ? Math.min(100, Math.max(1, Math.round((curTok / fullTok) * 100))) : 100;
+  const savedPct = Math.max(0, 100 - curPct);
+  const fmt = (n) => Math.round(n).toLocaleString('zh-CN');
+
+  tokEl.textContent = fmt(curTok);
+  const tagEl = document.getElementById('v2OhTag');
+  if (tagEl) tagEl.textContent = savedPct <= 2 ? '满配，未裁剪' : `已精简 ${savedPct}%`;
+  const fillEl = document.getElementById('v2OhFill');
+  if (fillEl) fillEl.style.width = `${curPct}%`;
+  const curPctEl = document.getElementById('v2OhCurPct');
+  if (curPctEl) curPctEl.textContent = `${curPct}%`;
+  const savedPctEl = document.getElementById('v2OhSavedPct');
+  if (savedPctEl) savedPctEl.textContent = `${savedPct}%`;
+  const fullTokEl = document.getElementById('v2OhFullTok');
+  if (fullTokEl) fullTokEl.textContent = fmt(fullTok);
+
+  const toolsOnEl = document.getElementById('v2OhToolsOn');
+  if (toolsOnEl) toolsOnEl.textContent = String(toolsOn);
+  const toolsAllEl = document.getElementById('v2OhToolsAll');
+  if (toolsAllEl) toolsAllEl.textContent = String(toolsAll);
+  const schemaTokEl = document.getElementById('v2OhSchemaTok');
+  if (schemaTokEl) schemaTokEl.textContent = fmt(schemaTok);
+  const schemaFullEl = document.getElementById('v2OhSchemaFull');
+  if (schemaFullEl) schemaFullEl.textContent = fmt(schemaFull);
+  const initTokEl = document.getElementById('v2OhInitTok');
+  if (initTokEl) initTokEl.textContent = fmt(v2MeasuredInitTokens > 0 ? v2MeasuredInitTokens : curTok);
+
+  const probPct = Math.round((Number(document.getElementById('v2RecProb')?.value) || 0) * 100);
+  const maxHour = Number(document.getElementById('v2MaxWakeHour')?.value) || 0;
+  const wakeCapEl = document.getElementById('v2OhWakeCap');
+  if (wakeCapEl) wakeCapEl.textContent = maxHour > 0 ? `${maxHour} 次/时 · ${probPct}%` : `${probPct}%`;
+
+  const liveEl = document.getElementById('v2OhLiveState');
+  if (liveEl) {
+    const dirty = typeof v2Dirty !== 'undefined' && v2Dirty.size > 0;
+    liveEl.textContent = dirty ? '有未保存修改' : '已热生效';
+    liveEl.classList.toggle('is-dirty', dirty);
+  }
+}
+
+async function fetchV2MeasuredPromptAudit() {
+  try {
+    const r = await api('/api/usage/prompt-audit?limit=1');
+    const tok = Number(r?.latest?.totalTokens) || 0;
+    if (tok > 0) {
+      v2MeasuredInitTokens = tok;
+      updateV2PromptOverheadCard();
+    }
+  } catch {}
+}
+
 async function loadV2Config() {
   try {
     const r = await api('/api/socialV2/config');
@@ -65,10 +159,12 @@ async function loadV2Config() {
     document.getElementById('v2ProactiveIdleThreshold').value = Math.round((pa.idleThresholdMs || 900000) / 60000);
     document.getElementById('v2ProactiveProbability').value = pa.probability ?? 0.3;
     const curProb = Number(w.recommendedProbability ?? 0.05);
-    const activeEcoPreset = curProb <= 0.001 ? 'eco' : (pa.enabled === true || curProb >= 0.075 ? 'lively' : 'balanced');
-    document.querySelectorAll('[data-v2-eco-preset]').forEach((btn) => {
-      btn.classList.toggle('primary', btn.dataset.v2EcoPreset === activeEcoPreset);
-    });
+    const activeEcoPreset = curProb <= 0.001
+      ? 'eco'
+      : ((w.preSleepWaitEnabled === true || (pa.enabled === true && curProb >= 0.075))
+        ? 'full'
+        : (pa.enabled === true || curProb >= 0.045 ? 'lively' : 'balanced'));
+    syncV2PresetCards(activeEcoPreset);
     const stk = c.sticker || {};
     document.getElementById('v2StickerEnabled').checked = stk.enabled !== false;
     document.getElementById('v2StickerSyncTtlSec').value = Math.round((stk.syncTtlMs || 60000) / 1000);
@@ -100,6 +196,8 @@ async function loadV2Config() {
     if (gwEl) gwEl.checked = gw.enabled === true;
     if (gwModeEl) gwModeEl.value = gw.mode === 'ai' ? 'ai' : 'template';
     if (gwTplEl) gwTplEl.value = gw.template || '欢迎 {name} 进群玩呀~';
+    updateV2PromptOverheadCard();
+    void fetchV2MeasuredPromptAudit();
   } catch {}
 }
 
@@ -527,7 +625,7 @@ document.getElementById('v2SessionSelect').addEventListener('change', (ev) => {
   document.getElementById('v2InitPromptKey').value = key;
 });
 
-// 二代仿真保存栏：仅在 data-v2-config-scope 范围内有未保存修改时浮出
+// 发言模式保存栏：仅在 data-v2-config-scope 范围内有未保存修改时浮出
 const v2Dirty = new Set();
 function syncV2SaveBar() {
   const bar = document.getElementById('v2SaveBar');
@@ -535,13 +633,18 @@ function syncV2SaveBar() {
   if (!bar) return;
   bar.classList.toggle('is-dirty', v2Dirty.size > 0);
   if (hint) hint.textContent = v2Dirty.size > 0 ? `有 ${v2Dirty.size} 项未保存的修改` : '';
+  updateV2PromptOverheadCard();
 }
 function onV2ConfigEdit(ev) {
   const el = ev.target;
-  if (!el || !el.closest || !el.closest('#section-social-v2 [data-v2-config-scope]')) return;
+  if (!el || !el.closest || !el.closest('#section-social-v2')) return;
   if (!el.matches('input,select,textarea')) return;
-  v2Dirty.add(el.id || el.dataset.v2Tool || el.name || String(Math.random()));
-  syncV2SaveBar();
+  if (el.closest('[data-v2-config-scope]')) {
+    v2Dirty.add(el.id || el.dataset.v2Tool || el.name || String(Math.random()));
+    syncV2SaveBar();
+  } else {
+    updateV2PromptOverheadCard();
+  }
 }
 document.getElementById('section-social-v2')?.addEventListener('input', onV2ConfigEdit);
 document.getElementById('section-social-v2')?.addEventListener('change', onV2ConfigEdit);
