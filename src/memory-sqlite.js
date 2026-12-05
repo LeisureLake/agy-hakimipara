@@ -58,6 +58,12 @@ function jaccardBigram(a, b) {
   return inter / (ta.size + tb.size - inter);
 }
 
+const ZH_WORD_SEGMENTER = (typeof Intl !== 'undefined' && typeof Intl.Segmenter === 'function')
+  ? new Intl.Segmenter('zh-CN', { granularity: 'word' })
+  : null;
+
+const EDGE_NOISE_CHARS = new Set([...'的了着过和与跟在把被给让从往向吗呢吧啊呀哦嗯我你他她它这那谁啥哪都也还又就才再已正刚常很太真挺蛮超最是还没无有去来打看买带玩做写说聊问想觉得新老大小个只条张次天年上中下前后高低好坏']);
+
 const STOP_TAGS = new Set([
   '你们', '我们', '他们', '咱们', '大家', '自己', '别人', '这个', '那个', '怎么', '什么',
   '这么', '那么', '是不是', '有没有', '能不能', '要不要', '为什么', '干嘛', '在哪',
@@ -76,6 +82,10 @@ function isCleanTagToken(raw) {
   const w = String(raw || '').trim().toLowerCase();
   if (!w || w.length < 2) return false;
   if (STOP_TAGS.has(w)) return false;
+  // 拒绝以结构助词、连词、介词或语气词开头/结尾的碎片（如「的xx」「xx的」「友和圣哥的」）
+  if (/^[的和与跟在把被给让对从往向了着过吗呢吧啊呀哦嗯]/.test(w) || /[的和与跟在把被给让对从往向了着过吗呢吧啊呀哦嗯]$/.test(w)) return false;
+  // 拒绝中文词内部夹带结构助词/连词导致的机械断句残片（如「圣哥的女朋」「友和圣哥的」）
+  if (/^[\u4e00-\u9fff]+$/.test(w) && /[的了着过和]/.test(w)) return false;
   // 拒绝明显残缺的动词短语与带指代词的碎片（如「分析一下这」「看一下」「什么的」）
   if (/(?:一下|一下这|一下那|的是|了的|吗的|的吗|这玩意)$/.test(w)) return false;
   if (/^(?:分析|看看|怎么|为啥|啥时候|这是|那是|那个)/.test(w) && w.length <= 5) return false;
@@ -85,21 +95,56 @@ function isCleanTagToken(raw) {
 
 function extractInterestTagsFromTexts(texts = [], limit = 6) {
   const freq = new Map();
+  const countToken = (token) => {
+    const w = String(token || '').trim().toLowerCase();
+    if (!w || !isCleanTagToken(w)) return;
+    freq.set(w, (freq.get(w) || 0) + 1);
+  };
   for (const raw of texts) {
-    const s = String(raw || '').replace(/\[[^\]]+\]/g, ' ');
-    // 提取 2~5 字高频中文词段或 3+ 字符英文技术词
-    const matches = s.match(/[\u4e00-\u9fff]{2,5}|[a-zA-Z][a-zA-Z0-9_-]{2,14}/g) || [];
-    for (const m of matches) {
-      const w = m.toLowerCase();
-      if (!isCleanTagToken(w)) continue;
-      freq.set(w, (freq.get(w) || 0) + 1);
+    const s = String(raw || '').replace(/\[[^\]]+\]/g, ' ').replace(/https?:\/\/\S+/gi, ' ');
+    // 按标点与常见虚词切块，绝不跨「的/和/了」等边界拼词
+    const chunks = s.split(/[的了着过和与跟在把被给让吗呢吧啊呀哦嗯，。！？、,.!?\s]+/);
+    for (const chunk of chunks) {
+      if (!chunk) continue;
+      const tokens = ZH_WORD_SEGMENTER
+        ? [...ZH_WORD_SEGMENTER.segment(chunk)].filter((seg) => seg.isWordLike).map((seg) => seg.segment.trim())
+        : [chunk];
+      for (const t of tokens) {
+        if (/^[a-zA-Z][a-zA-Z0-9_-]{1,13}$/.test(t)) countToken(t);
+      }
+      if (ZH_WORD_SEGMENTER) {
+        // 词边界对齐短语：按分词边界拼接连续 1~4 个汉字词元，兼容未知音译名/专有名词（如「瓦罗兰特」「黑神话悟空」）
+        for (let i = 0; i < tokens.length; i += 1) {
+          if (!/^[\u4e00-\u9fff]+$/.test(tokens[i])) continue;
+          if (EDGE_NOISE_CHARS.has(tokens[i]) || STOP_TAGS.has(tokens[i])) continue;
+          let combined = '';
+          for (let j = i; j < tokens.length && j < i + 4; j += 1) {
+            const tk = tokens[j];
+            if (!/^[\u4e00-\u9fff]+$/.test(tk)) break;
+            if (STOP_TAGS.has(tk)) break;
+            combined += tk;
+            if (combined.length > 6) break;
+            if (j > i && EDGE_NOISE_CHARS.has(tk)) continue;
+            if (combined.length >= 2) countToken(combined);
+          }
+        }
+      } else {
+        const matches = chunk.match(/^[\u4e00-\u9fff]{2,5}$|^[a-zA-Z][a-zA-Z0-9_-]{1,13}$/g) || [];
+        for (const m of matches) countToken(m);
+      }
     }
   }
-  return [...freq.entries()]
+  const cands = [...freq.entries()]
     .filter(([, cnt]) => cnt >= 2)
-    .sort((a, b) => b[1] - a[1])
-    .slice(0, limit)
-    .map(([w]) => w);
+    .sort((a, b) => (b[1] - a[1]) || (b[0].length - a[0].length));
+  // 子串归并：若短碎片只是同频/高频长专有名词的子串（如「罗兰」被「瓦罗兰特」包含），只保留完整长词
+  const kept = [];
+  for (const [w, cnt] of cands) {
+    const shadowed = cands.some(([lw, lcnt]) => lw !== w && lw.length > w.length && lw.includes(w) && cnt <= Math.ceil(lcnt * 1.1));
+    if (!shadowed) kept.push(w);
+    if (kept.length >= limit) break;
+  }
+  return kept;
 }
 
 function extractMemberFactsFromTexts(texts = [], limit = 3) {
@@ -1736,6 +1781,7 @@ export function createSqliteMemoryEngine({ stateDir = '', log = () => {} } = {})
     // 1. 清洗旧标签 + 合并规则/LLM 提取出的兴趣标签
     const oldTags = safeParseJsonArray(cur.tags_json, 8);
     const cleanOldTags = oldTags.filter((t) => isCleanTagToken(t));
+    const dirtyTagsRemoved = oldTags.length - cleanOldTags.length;
     const llmTags = Array.isArray(llmResult?.tags)
       ? llmResult.tags.map((t) => String(t || '').trim()).filter((t) => isCleanTagToken(t))
       : [];
@@ -1780,8 +1826,11 @@ export function createSqliteMemoryEngine({ stateDir = '', log = () => {} } = {})
     const finalRelation = existingRelation || inferredRelation;
     const relationUpdated = !existingRelation && Boolean(finalRelation);
 
-    let inferredSummary = String(llmResult?.summary || '').trim().slice(0, 220);
-    if (!inferredSummary && !existingSummary && (msgs.length > 0 || mergedTags.length > 0 || Number(cur.msg_count) > 0)) {
+    const AUTO_RULE_SUMMARY_RE = /^(?:私聊好友|私聊常联系好友|私聊认识的好友|高频互动活跃群友|熟识群友|群里冒泡群友|群聊成员)（累计 \d+ 条发言/;
+    const isAutoRuleSummary = AUTO_RULE_SUMMARY_RE.test(existingSummary);
+    const canOverwriteSummary = !existingSummary || (isAutoRuleSummary && (tagsAdded > 0 || dirtyTagsRemoved > 0));
+    let inferredSummary = canOverwriteSummary ? String(llmResult?.summary || '').trim().slice(0, 220) : '';
+    if (!inferredSummary && canOverwriteSummary && (msgs.length > 0 || mergedTags.length > 0 || Number(cur.msg_count) > 0)) {
       const msgCnt = Math.max(Number(cur.msg_count) || 0, msgs.length);
       const slot = summarizeActiveTimeSlot(timestamps);
       const slotPart = slot ? `，多在${slot}活跃` : '';
@@ -1789,8 +1838,8 @@ export function createSqliteMemoryEngine({ stateDir = '', log = () => {} } = {})
       const prefix = isPrivate ? '私聊好友' : (finalRelation || '群聊成员');
       inferredSummary = `${prefix}（累计 ${msgCnt} 条发言${slotPart}）${topicPart}。`.slice(0, 220);
     }
-    const finalSummary = existingSummary || inferredSummary;
-    const summaryUpdated = !existingSummary && Boolean(finalSummary);
+    const finalSummary = canOverwriteSummary ? (inferredSummary || existingSummary) : existingSummary;
+    const summaryUpdated = Boolean(inferredSummary) && finalSummary !== existingSummary;
 
     // 4. 客观事实与偏好：LLM 提炼优先 + 0 Token 自我陈述正则兜底
     const scope = isPrivate ? `private:${uid}` : `group:${gid}`;

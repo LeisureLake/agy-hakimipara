@@ -1680,6 +1680,32 @@ test('memory-sqlite consolidateMember & consolidateMemberAsync: fills relation/s
     assert.equal(det.profile.relation, '手写死党关系');
     assert.ok(det.profile.aliases.includes('猫神'));
     assert.ok(det.publicFacts.some((f) => f.content.includes('机械键盘')));
+
+    // 3. 长中文句不得机械 5 字硬劈，且再次整理会自动洗掉旧脏标签与旧规则生成的脏摘要
+    mem.upsertProfile({
+      groupId: '10086',
+      userId: '8888',
+      nickname: '圣哥',
+      tags: ['dnf', '圣哥的女朋', '友和圣哥的'],
+      summary: '高频互动活跃群友（累计 46 条发言），近期常聊 dnf、圣哥的女朋、友和圣哥的。',
+    });
+    for (let i = 0; i < 3; i += 1) {
+      mem.recordEvent({
+        scope: 'group:10086',
+        groupId: '10086',
+        userId: '8888',
+        nickname: '圣哥',
+        text: '圣哥的女朋友和圣哥的猫天天打 dnf 机械键盘',
+        isSelf: false,
+        ts: baseTs + (10 + i) * 60_000,
+      });
+    }
+    const r3 = mem.consolidateMember({ groupId: '10086', userId: '8888' });
+    assert.equal(r3.ok, true);
+    assert.ok(!r3.tags.includes('圣哥的女朋') && !r3.tags.includes('友和圣哥的'));
+    assert.ok(r3.tags.includes('dnf'));
+    assert.equal(r3.summaryUpdated, true);
+    assert.ok(!r3.summary.includes('圣哥的女朋') && !r3.summary.includes('友和圣哥的'));
     mem.close();
   } finally {
     try { fs.rmSync(tmpDir, { recursive: true, force: true, maxRetries: 5, retryDelay: 40 }); } catch {}
