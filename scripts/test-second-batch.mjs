@@ -600,22 +600,23 @@ test('web-image-search: Bing 图片 HTML 解析、去重过滤非 HTTP 链接与
 
 test('live-inject & v2 non-standard prompts: inject target key, token header and role identity', () => {
   const bridgeSrc = fs.readFileSync(path.join(process.cwd(), 'src', 'bridge.js'), 'utf8');
+  const sessionsLiveSrc = fs.readFileSync(path.join(process.cwd(), 'src', 'routes', 'sessions-and-live.js'), 'utf8');
   assert.match(bridgeSrc, /function buildV2TargetTokenHeader\(key, agentToken\)/);
   assert.match(bridgeSrc, /【目标会话】\$\{key\}\\n【会话令牌】\$\{agentToken\}/);
   assert.match(bridgeSrc, /qq_status 为无参工具，不要传 token 或 key/);
 
-  const liveInjectIdx = bridgeSrc.indexOf("url.pathname === '/api/live/inject'");
+  const liveInjectIdx = sessionsLiveSrc.indexOf("url.pathname === '/api/live/inject'");
   assert.ok(liveInjectIdx > 0);
-  const liveInjectSlice = bridgeSrc.slice(liveInjectIdx, liveInjectIdx + 4200);
-  assert.match(liveInjectSlice, /roleForWake\(key\)/);
-  assert.match(liveInjectSlice, /selfIdentityTextV2\(\)/);
-  assert.match(liveInjectSlice, /buildV2TargetTokenHeader\(key, stV2\.agentToken\)/);
+  const liveInjectSlice = sessionsLiveSrc.slice(liveInjectIdx, liveInjectIdx + 4400);
+  assert.match(liveInjectSlice, /(?:ctx\.)?roleForWake\(key\)/);
+  assert.match(liveInjectSlice, /(?:ctx\.)?selfIdentityTextV2\(\)/);
+  assert.match(liveInjectSlice, /(?:ctx\.)?buildV2TargetTokenHeader\(key, stV2\.agentToken\)/);
   assert.match(liveInjectSlice, /let tokenLine = `【目标会话】\$\{key\}\\n\\n`/);
 
-  const opIdx = bridgeSrc.indexOf("【后台控制端提醒】");
+  const opIdx = sessionsLiveSrc.indexOf("【后台控制端提醒】");
   assert.ok(opIdx > 0);
-  const opSlice = bridgeSrc.slice(Math.max(0, opIdx - 900), opIdx + 100);
-  assert.match(opSlice, /buildV2TargetTokenHeader\(key, stV2\.agentToken\)/);
+  const opSlice = sessionsLiveSrc.slice(Math.max(0, opIdx - 900), opIdx + 100);
+  assert.match(opSlice, /(?:ctx\.)?buildV2TargetTokenHeader\(key, stV2\.agentToken\)/);
 
   const roamIdx = bridgeSrc.indexOf('[bili-roam]');
   assert.ok(roamIdx > 0);
@@ -630,27 +631,28 @@ test('live-inject & v2 non-standard prompts: inject target key, token header and
 
 test('sessions & live API & UI: resolves group/contact display names with disk cache and fallback layout', () => {
   const bridgeSrc = fs.readFileSync(path.join(process.cwd(), 'src', 'bridge.js'), 'utf8');
+  const sessionsLiveSrc = fs.readFileSync(path.join(process.cwd(), 'src', 'routes', 'sessions-and-live.js'), 'utf8');
   assert.match(bridgeSrc, /CONTACTS_CACHE_FILE = path\.join\(STATE_DIR, 'contacts-cache\.json'\)/);
   assert.match(bridgeSrc, /function applyContactsSnapshot\(/);
   assert.match(bridgeSrc, /function seedContactsCacheFromDisk\(/);
   assert.match(bridgeSrc, /function resolveSessionDisplayMeta\(key,/);
   assert.match(bridgeSrc, /function buildLiveSessionDisplayPayload\(/);
-  const sessionsApiIdx = bridgeSrc.indexOf("url.pathname === '/api/sessions'");
+  const sessionsApiIdx = sessionsLiveSrc.indexOf("url.pathname === '/api/sessions'");
   assert.ok(sessionsApiIdx > 0);
-  const sessionsApiSlice = bridgeSrc.slice(sessionsApiIdx, sessionsApiIdx + 1200);
-  assert.match(sessionsApiSlice, /await getMemContactsCached\(\)/);
-  assert.match(sessionsApiSlice, /\.\.\.resolveSessionDisplayMeta\(key, contacts, overviewCacheRef\)/);
+  const sessionsApiSlice = sessionsLiveSrc.slice(sessionsApiIdx, sessionsApiIdx + 1200);
+  assert.match(sessionsApiSlice, /await (?:ctx\.)?getMemContactsCached\(\)/);
+  assert.match(sessionsApiSlice, /\.\.\.(?:ctx\.)?resolveSessionDisplayMeta\(key, contacts, overviewCacheRef\)/);
 
-  const liveStatusIdx = bridgeSrc.indexOf("url.pathname === '/api/live/status'");
+  const liveStatusIdx = sessionsLiveSrc.indexOf("url.pathname === '/api/live/status'");
   assert.ok(liveStatusIdx > 0);
-  const liveStatusSlice = bridgeSrc.slice(liveStatusIdx, liveStatusIdx + 2000);
-  assert.match(liveStatusSlice, /buildLiveSessionDisplayPayload\(/);
+  const liveStatusSlice = sessionsLiveSrc.slice(liveStatusIdx, liveStatusIdx + 2000);
+  assert.match(liveStatusSlice, /(?:ctx\.)?buildLiveSessionDisplayPayload\(/);
   assert.match(liveStatusSlice, /sessionNames/);
 
-  const liveStreamIdx = bridgeSrc.indexOf("url.pathname === '/api/live/stream'");
+  const liveStreamIdx = sessionsLiveSrc.indexOf("url.pathname === '/api/live/stream'");
   assert.ok(liveStreamIdx > 0);
-  const liveStreamSlice = bridgeSrc.slice(liveStreamIdx, liveStreamIdx + 2400);
-  assert.match(liveStreamSlice, /buildLiveSessionDisplayPayload\(/);
+  const liveStreamSlice = sessionsLiveSrc.slice(liveStreamIdx, liveStreamIdx + 2400);
+  assert.match(liveStreamSlice, /(?:ctx\.)?buildLiveSessionDisplayPayload\(/);
   assert.match(liveStreamSlice, /sessionNames/);
 
   const sessionsUiSrc = fs.readFileSync(path.join(process.cwd(), 'public', 'views', 'sessions.js'), 'utf8');
@@ -788,12 +790,12 @@ test('mcp-onebot-safe & bridge: qq_search_history & qq_get_history_context wirin
   assert.match(mcpSrc, /'qq_get_history_context'/);
   assert.match(mcpSrc, /\/api\/socialV2\/history-context\?/);
 
-  const bridgeSrc = fs.readFileSync(path.join(process.cwd(), 'src', 'bridge.js'), 'utf8');
-  assert.match(bridgeSrc, /url\.pathname === '\/api\/socialV2\/history-search'/);
-  assert.match(bridgeSrc, /sqliteMemory\.searchHistory\(/);
-  assert.match(bridgeSrc, /url\.pathname === '\/api\/socialV2\/history-context'/);
-  assert.match(bridgeSrc, /sqliteMemory\.getHistoryContext\(/);
-  assert.match(bridgeSrc, /sqliteMemory\.listHistoryPage\(/);
+  const socialCoreSrc = fs.readFileSync(path.join(process.cwd(), 'src', 'routes', 'social-v2-core.js'), 'utf8');
+  assert.match(socialCoreSrc, /url\.pathname === '\/api\/socialV2\/history-search'/);
+  assert.match(socialCoreSrc, /(?:ctx\.)?sqliteMemory\.searchHistory\(/);
+  assert.match(socialCoreSrc, /url\.pathname === '\/api\/socialV2\/history-context'/);
+  assert.match(socialCoreSrc, /(?:ctx\.)?sqliteMemory\.getHistoryContext\(/);
+  assert.match(socialCoreSrc, /(?:ctx\.)?sqliteMemory\.listHistoryPage\(/);
 });
 
 test('extensions-loader: 热加载、命令/生命周期钩子、异常隔离与启停持久化', async () => {
@@ -1295,9 +1297,29 @@ test('bridge & mcp-onebot-safe: QQ 音视频段提取、端点鉴权与 MCP 工�
   assert.match(mcpSrc, /\/api\/images\/audio\?/);
 
   const bridgeSrc = fs.readFileSync(path.join(process.cwd(), 'src', 'bridge.js'), 'utf8');
+  const mediaPipelineSrc = fs.readFileSync(path.join(process.cwd(), 'src', 'bridge', 'media-pipeline.js'), 'utf8');
+  const socialMediaSrc = fs.readFileSync(path.join(process.cwd(), 'src', 'routes', 'social-v2-media.js'), 'utf8');
   assert.match(bridgeSrc, /seg\.type === 'video'/);
   assert.match(bridgeSrc, /seg\.type === 'record'/);
-  assert.match(bridgeSrc, /url\.pathname === '\/api\/images\/video'/);
-  assert.match(bridgeSrc, /url\.pathname === '\/api\/images\/audio'/);
-  assert.match(bridgeSrc, /fetchOneBotAvBuffer/);
+  assert.match(mediaPipelineSrc, /async function fetchOneBotAvBuffer\(/);
+  assert.match(socialMediaSrc, /url\.pathname === '\/api\/images\/video'/);
+  assert.match(socialMediaSrc, /url\.pathname === '\/api\/images\/audio'/);
+  assert.match(socialMediaSrc, /fetchOneBotAvBuffer/);
+});
+
+test('semantic-aux defaults: no retired gemini-3.8-flash-low fallback remains across modules/UI', () => {
+  const files = [
+    path.join(process.cwd(), 'src', 'semantic-backend.js'),
+    path.join(process.cwd(), 'src', 'bridge.js'),
+    path.join(process.cwd(), 'public', 'console.html'),
+    path.join(process.cwd(), 'public', 'views', 'memory.js'),
+  ];
+  for (const file of files) {
+    const src = fs.readFileSync(file, 'utf8');
+    assert.doesNotMatch(src, /gemini-3\.8-flash-low/);
+  }
+  const semSrc = fs.readFileSync(files[0], 'utf8');
+  assert.match(semSrc, /antigravityModel:\s*DEFAULT_AGY_MODEL/);
+  const memUiSrc = fs.readFileSync(files[3], 'utf8');
+  assert.match(memUiSrc, /gemini-4-hydrogen-low/);
 });

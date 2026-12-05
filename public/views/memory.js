@@ -1434,7 +1434,7 @@ async function loadSemanticAuxPanel() {
     setChk('semAuxSleepLlm', c.sleepLlmEnabled);
     setChk('semAuxEmbedEnabled', c.embeddingEnabled);
     setVal('semAuxBackend', c.backend || 'antigravity');
-    setVal('semAuxAgyModel', c.antigravityModel || 'gemini-3.8-flash-low');
+    setVal('semAuxAgyModel', c.antigravityModel || 'gemini-4-hydrogen-low');
     setVal('semAuxOpenaiUrl', c.openaiBaseUrl || '');
     setVal('semAuxOpenaiModel', c.openaiChatModel || '');
     setVal('semAuxEmbedBackend', c.embeddingBackend || 'openai-compatible');
@@ -1464,7 +1464,7 @@ document.getElementById('semAuxSaveBtn')?.addEventListener('click', async functi
       sleepLlmEnabled: Boolean(document.getElementById('semAuxSleepLlm')?.checked),
       embeddingEnabled: Boolean(document.getElementById('semAuxEmbedEnabled')?.checked),
       backend: document.getElementById('semAuxBackend')?.value || 'antigravity',
-      antigravityModel: document.getElementById('semAuxAgyModel')?.value?.trim() || 'gemini-3.8-flash-low',
+      antigravityModel: document.getElementById('semAuxAgyModel')?.value?.trim() || 'gemini-4-hydrogen-low',
       openaiBaseUrl: document.getElementById('semAuxOpenaiUrl')?.value?.trim() || '',
       openaiApiKey: kOpenai,
       openaiChatModel: document.getElementById('semAuxOpenaiModel')?.value?.trim() || '',

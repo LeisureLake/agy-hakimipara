@@ -1,0 +1,763 @@
+/**
+ * 会话映射、上下文护栏、模型/思考强度管理与实时围观 HTTP 路由模块 (src/routes/sessions-and-live.js)
+ */
+import fs from 'node:fs';
+import path from 'node:path';
+import {
+  AGY_EFFORT_OPTIONS,
+  DEFAULT_AGY_MODEL,
+  normalizeContextGuardConfig,
+  pickBestAvailableAgyModel,
+} from '../agy-client.js';
+
+const REASONING_EFFORT_OPTIONS = ['low', 'high', 'max'];
+const REASONING_EFFORT_DEFAULT = 'max';
+const REASONING_EFFORT_NONE = 'none';
+const AGY_DEFAULT_MODEL = DEFAULT_AGY_MODEL;
+const AGY_DEFAULT_EFFORT = 'low';
+
+/**
+ * 创建会话查看、上下文换新护栏、引擎模型管理、实时围观与重置路由处理器。
+ * @param {object} ctx - 共享桥接上下文（可变状态一律通过属性读取，不在外层闭包缓存快照）
+ */
+export function createSessionsAndLiveRoutes(ctx) {
+  let modelCatalogInFlight = null;
+  const modelCatalogErrorLogged = new Set();
+
+  return async function handleSessionsAndLiveRoutes(req, res, url, { readBody, sendJson }) {
+    const cfg = ctx.cfg;
+    const state = ctx.state;
+    const currentMode = ctx.currentMode;
+    const isAgyBackend = Boolean(ctx.isAgyBackend);
+    const api = ctx.api;
+    const ROOT = ctx.ROOT;
+    const readConfigObject = ctx.readConfigObject;
+    const atomicWriteJson = ctx.atomicWriteJson;
+    const log = ctx.log;
+    const appendActivity = ctx.appendActivity;
+    const withTimeout = ctx.withTimeout;
+    const unwrap = ctx.unwrap;
+    const DSH_CONTROL_TIMEOUT_MS = ctx.DSH_CONTROL_TIMEOUT_MS;
+
+    // ── 会话查看与 AstrBot 式上下文定量换新护栏 ─────────────────────────────
+    if (req.method === 'GET' && url.pathname === '/api/sessions') {
+      let contacts = { friendMap: new Map(), groupMap: new Map() };
+      try {
+        contacts = await ctx.getMemContactsCached();
+        const missingGids = Object.keys(state.sessions)
+          .filter((k) => k.startsWith('group:'))
+          .map((k) => k.slice('group:'.length));
+        await ctx.ensureMissingGroupNames(missingGids);
+      } catch {}
+      const overviewCacheRef = { profiles: null };
+      const list = [];
+      const seenSessionIds = new Set();
+      for (const [key, sessionId] of Object.entries(state.sessions)) {
+        seenSessionIds.add(sessionId);
+        const ctxStats = (isAgyBackend && typeof api.getSessionContextStats === 'function')
+          ? api.getSessionContextStats(sessionId)
+          : null;
+        list.push({
+          key,
+          sessionId,
+          owner: key === `private:${String(cfg.ownerQQ ?? '')}`,
+          ...ctx.resolveSessionDisplayMeta(key, contacts, overviewCacheRef),
+          ...(ctxStats ? { context: ctxStats } : {}),
+        });
+      }
+      if (isAgyBackend && typeof api.getLiveStatus === 'function') {
+        const liveSessions = api.getLiveStatus()?.sessions ?? [];
+        for (const ls of liveSessions) {
+          const sid = String(ls?.sessionId || '');
+          if (!sid || seenSessionIds.has(sid) || !sid.startsWith('bili-')) continue;
+          const ctxStats = typeof api.getSessionContextStats === 'function' ? api.getSessionContextStats(sid) : null;
+          list.push({
+            key: sid,
+            sessionId: sid,
+            owner: false,
+            bili: true,
+            ...(ctxStats ? { context: ctxStats } : {}),
+          });
+        }
+      }
+      sendJson({
+        sessions: list,
+        contextGuard: isAgyBackend && typeof api.getContextGuard === 'function'
+          ? api.getContextGuard()
+          : normalizeContextGuardConfig(cfg.agy?.contextGuard),
+      });
+      return true;
+    }
+
+    if (url.pathname === '/api/context-guard' && (req.method === 'GET' || req.method === 'POST')) {
+      if (req.headers['x-agent-token'] || req.headers['x-agent-call'] !== undefined) {
+        sendJson({ ok: false, error: '该接口仅控制台管理员可用' }, 403);
+        return true;
+      }
+      if (req.method === 'GET') {
+        sendJson({
+          ok: true,
+          contextGuard: isAgyBackend && typeof api.getContextGuard === 'function'
+            ? api.getContextGuard()
+            : normalizeContextGuardConfig(cfg.agy?.contextGuard),
+        });
+        return true;
+      }
+      const body = await readBody();
+      const incoming = (body && typeof body.contextGuard === 'object' && body.contextGuard) ? body.contextGuard : body;
+      const nextGuard = normalizeContextGuardConfig({ ...(cfg.agy?.contextGuard ?? {}), ...incoming });
+      const configFile = path.join(ROOT, 'config.json');
+      const file = readConfigObject(configFile);
+      file.agy = { ...(file.agy ?? {}), contextGuard: nextGuard };
+      atomicWriteJson(configFile, file);
+      cfg.agy.contextGuard = nextGuard;
+      if (isAgyBackend && typeof api.setContextGuard === 'function') {
+        api.setContextGuard(nextGuard);
+      }
+      log(`控制台：已更新 AstrBot 上下文定量换新护栏 (enabled=${nextGuard.enabled}, maxTokens=${nextGuard.maxContextTokens}, maxTurns=${nextGuard.maxTurnsPerConv}, idleMin=${nextGuard.idleResetMinutes})`);
+      sendJson({ ok: true, contextGuard: nextGuard });
+      return true;
+    }
+
+    if (req.method === 'POST' && url.pathname === '/api/context-guard/compact') {
+      if (req.headers['x-agent-token'] || req.headers['x-agent-call'] !== undefined) {
+        sendJson({ ok: false, error: '该接口仅控制台管理员可用' }, 403);
+        return true;
+      }
+      if (!isAgyBackend || typeof api.rotateSessionConversation !== 'function') {
+        sendJson({ ok: false, error: '当前后端不支持上下文定量换新' }, 400);
+        return true;
+      }
+      const body = await readBody();
+      const targetKey = String(body?.key || '').trim();
+      const compactAll = body?.all === true || !targetKey;
+      const onlyOver = body?.onlyOverThreshold === true;
+      const guardCfg = api.getContextGuard();
+      const compacted = [];
+      const skipped = [];
+
+      const candidates = [];
+      if (!compactAll && targetKey) {
+        const sid = state.sessions[targetKey] || (targetKey.startsWith('bili-') ? targetKey : '');
+        if (sid) candidates.push([targetKey, sid]);
+      } else {
+        for (const [k, sid] of Object.entries(state.sessions)) {
+          candidates.push([k, sid]);
+        }
+        const liveSessions = api.getLiveStatus?.()?.sessions ?? [];
+        for (const ls of liveSessions) {
+          const sid = String(ls?.sessionId || '');
+          if (sid.startsWith('bili-')) candidates.push([sid, sid]);
+        }
+      }
+
+      for (const [k, sid] of candidates) {
+        const stats = api.getSessionContextStats(sid);
+        if (onlyOver && stats.lastPromptTokens < guardCfg.maxContextTokens && stats.convTurns < guardCfg.maxTurnsPerConv) {
+          skipped.push({ key: k, reason: 'below_threshold' });
+          continue;
+        }
+        const r = api.rotateSessionConversation(sid, '管理员手动无损瘦身');
+        if (r.rotated) {
+          ctx.pendingCarryoverReasons.set(k, r.reason);
+          compacted.push({ key: k, prevTokens: r.prevTokens, prevTurns: r.prevTurns, rotationCount: r.rotationCount });
+          log(`[context-guard] 🧹 管理员手动无损瘦身 ${k} (释放 ${(r.prevTokens / 1000).toFixed(1)}k 上下文，保留长期记忆与角色卡)`);
+          appendActivity(`${k} 已无损瘦身换新（释放 ${(r.prevTokens / 1000).toFixed(1)}k 上下文）`);
+        } else {
+          skipped.push({ key: k, reason: r.reason });
+        }
+      }
+
+      sendJson({ ok: true, compactedCount: compacted.length, compacted, skipped });
+      return true;
+    }
+
+    // ── 挂起审批 / 提问 ───────────────────────────────────────────────────
+    if (req.method === 'GET' && url.pathname === '/api/pending') {
+      const list = [];
+      for (const [key, p] of ctx.pending.entries()) {
+        list.push({
+          key,
+          kind: p.kind,
+          sessionId: p.sessionId,
+          ...(p.kind === 'approval' ? { toolName: p.toolName, reason: p.reason, approvalId: p.approvalId } : {}),
+          ...(p.kind === 'question' ? { questions: p.questions } : {}),
+        });
+      }
+      sendJson({ pending: list });
+      return true;
+    }
+
+    // ── 模型与思考强度管理 ────────────────────────────────────────────────
+    if (req.method === 'GET' && (url.pathname === '/api/engine/model' || url.pathname === '/api/dsh/model')) {
+      const forceRefresh = url.searchParams.get('refresh') === '1' || url.searchParams.get('refresh') === 'true';
+      if (isAgyBackend) {
+        const provider = 'antigravity';
+        let model = String(cfg.agy?.model || cfg.dsh?.model || AGY_DEFAULT_MODEL);
+        let reasoningEffort = String(cfg.agy?.effort || cfg.dsh?.reasoningEffort || AGY_DEFAULT_EFFORT);
+        let models = [];
+        let catalogSource = 'fallback';
+        let catalogProbed = false;
+        try {
+          const fetched = await api.fetchAvailableModels({ force: forceRefresh });
+          if (Array.isArray(fetched?.models)) models = fetched.models;
+          if (typeof fetched?.source === 'string' && fetched.source) catalogSource = fetched.source;
+          catalogProbed = fetched?.probed === true || catalogSource === 'agy-cli';
+        } catch (error) {
+          const reason = String(error?.message ?? error);
+          if (!modelCatalogErrorLogged.has(reason)) {
+            modelCatalogErrorLogged.add(reason);
+            log(`读取 AGY CLI 模型列表失败：${reason}`);
+          }
+        }
+        const isRetiredLegacyModel = /^gemini-3\.8-flash/i.test(model) || /^gemini-4-argon-(?:low|medium|high)$/i.test(model);
+        if (models.length > 0 && (catalogProbed || isRetiredLegacyModel)) {
+          const adaptedModel = pickBestAvailableAgyModel(model, models);
+          if (adaptedModel && adaptedModel !== model) {
+            const oldModel = model;
+            model = adaptedModel;
+            const effTail = adaptedModel.match(/-(low|medium|high|xhigh|max)$/i);
+            if (effTail) reasoningEffort = effTail[1].toLowerCase();
+            cfg.agy = { ...(cfg.agy ?? {}), model, effort: reasoningEffort };
+            cfg.dsh = { ...(cfg.dsh ?? {}), model, reasoningEffort };
+            api.setDefaultModel?.({ model, effort: reasoningEffort });
+            try {
+              const configFile = path.join(ROOT, 'config.json');
+              if (fs.existsSync(configFile)) {
+                const file = readConfigObject(configFile);
+                file.agy = { ...(file.agy ?? {}), model, effort: reasoningEffort };
+                file.dsh = { ...(file.dsh ?? {}), model, reasoningEffort };
+                atomicWriteJson(configFile, file);
+              }
+            } catch {}
+            log(`模型自适应：原配置模型 "${oldModel}" 不在当前账号可用列表中，已自动切换为 "${model}"`);
+          }
+        }
+        const options = [...new Set([...ctx.agyEffortOptions(), REASONING_EFFORT_NONE])];
+        sendJson({
+          backend: cfg.backend,
+          provider,
+          model,
+          reasoningEffort,
+          models,
+          options,
+          labels: {
+            low: { name: '低 (low)', description: '快速响应' },
+            medium: { name: '中 (medium)', description: '均衡推理（默认）' },
+            high: { name: '高 (high)', description: '深度思考' },
+            xhigh: { name: '极高 (xhigh)', description: '超深推理' },
+            max: { name: '最大 (max)', description: '最大思考预算' },
+          },
+          default: AGY_DEFAULT_EFFORT,
+          providerDefault: AGY_DEFAULT_EFFORT,
+          catalogSource,
+          globalSideEffect: false,
+        });
+        return true;
+      }
+
+      const provider = String(cfg.dsh?.provider || 'deepseek-official');
+      const model = String(cfg.dsh?.model || 'deepseek-flash');
+      let options = REASONING_EFFORT_OPTIONS.slice();
+      let labels = {};
+      let providerDefault = null;
+      let catalogSource = 'fallback';
+      let models = [];
+      try {
+        if (!modelCatalogInFlight) {
+          modelCatalogInFlight = withTimeout(ctx.fetchModelCatalog(), 3000, 'session/modelCatalog')
+            .finally(() => { modelCatalogInFlight = null; });
+        }
+        const catalog = unwrap(await modelCatalogInFlight, 'session.modelCatalog');
+        for (const g of (catalog?.groups ?? [])) {
+          const groupLabel = String(g?.name || g?.id || 'DSH');
+          for (const m of (g?.models ?? [])) {
+            if (m?.id) models.push({ id: String(m.id), name: String(m.name || m.id), group: groupLabel });
+          }
+        }
+        const group = (catalog?.groups ?? []).find((g) => g?.id === provider);
+        const entry = (group?.models ?? []).find((m) => m?.id === model);
+        const efforts = entry?.reasoning?.efforts;
+        if (entry && (entry.reasoning === undefined || Array.isArray(efforts))) {
+          const valid = (efforts ?? []).filter((e) => typeof e?.id === 'string' && e.id.length > 0);
+          options = valid.map((e) => e.id);
+          labels = Object.fromEntries(valid.map((e) => [e.id, { name: e.name ?? '', description: e.description ?? '' }]));
+          providerDefault = entry.reasoning?.defaultEffort ?? null;
+          catalogSource = 'dsh';
+        }
+      } catch (error) {
+        const reason = String(error?.message ?? error);
+        if (!modelCatalogErrorLogged.has(reason)) {
+          modelCatalogErrorLogged.add(reason);
+          log(`读取 DSH 模型能力失败，思考强度暂用内置清单：${reason}`);
+        }
+      }
+      options = [...new Set([...options, REASONING_EFFORT_NONE])];
+      sendJson({
+        backend: cfg.backend,
+        provider,
+        model,
+        reasoningEffort: String(cfg.dsh?.reasoningEffort || REASONING_EFFORT_DEFAULT),
+        models,
+        options,
+        labels,
+        default: REASONING_EFFORT_DEFAULT,
+        providerDefault,
+        catalogSource,
+        globalSideEffect: true,
+      });
+      return true;
+    }
+
+    if (req.method === 'POST' && (url.pathname === '/api/engine/model' || url.pathname === '/api/dsh/model')) {
+      const body = await readBody();
+      const hasModel = body.model !== undefined;
+      const rawEffort = body.reasoningEffort !== undefined ? body.reasoningEffort : body.effort;
+      const hasEffort = rawEffort !== undefined;
+      if (!hasModel && !hasEffort) {
+        sendJson({ ok: false, error: '请至少提供 model 或 reasoningEffort 之一' }, 400);
+        return true;
+      }
+      let nextModel = String((isAgyBackend ? cfg.agy?.model : cfg.dsh?.model) || cfg.dsh?.model || AGY_DEFAULT_MODEL);
+      if (hasModel) {
+        const m = String(body.model ?? '').trim();
+        if (!m || m.length > 160 || /\p{Cc}/u.test(m)) {
+          sendJson({ ok: false, error: 'model 不能为空、过长或包含控制字符' }, 400);
+          return true;
+        }
+        nextModel = m;
+      }
+      let nextEffort = String((isAgyBackend ? cfg.agy?.effort : cfg.dsh?.reasoningEffort) || (isAgyBackend ? AGY_DEFAULT_EFFORT : REASONING_EFFORT_DEFAULT));
+      if (hasEffort) {
+        try { nextEffort = ctx.normalizeReasoningEffort(rawEffort); }
+        catch (error) { sendJson({ ok: false, error: error?.message ?? '思考强度无效' }, 400); return true; }
+        if (isAgyBackend) {
+          const allowedEfforts = [...ctx.agyEffortOptions(), REASONING_EFFORT_NONE];
+          if (!allowedEfforts.includes(nextEffort)) {
+            sendJson({ ok: false, error: `AGY CLI 思考强度必须是 ${allowedEfforts.join(' / ')}` }, 400);
+            return true;
+          }
+        }
+      }
+      const configFile = path.join(ROOT, 'config.json');
+      const file = readConfigObject(configFile);
+      const nextProvider = isAgyBackend ? 'antigravity' : String(cfg.dsh?.provider || file.dsh?.provider || 'deepseek-official');
+      file.dsh = { ...(file.dsh ?? {}), provider: nextProvider, model: nextModel, reasoningEffort: nextEffort };
+      if (isAgyBackend) {
+        file.agy = { ...(file.agy ?? {}), model: nextModel, effort: nextEffort };
+      }
+      atomicWriteJson(configFile, file);
+      cfg.dsh = { ...(cfg.dsh ?? {}), provider: nextProvider, model: nextModel, reasoningEffort: nextEffort };
+      if (isAgyBackend) {
+        cfg.agy = { ...(cfg.agy ?? {}), model: nextModel, effort: nextEffort };
+        if (typeof api.setDefaultModel === 'function') {
+          api.setDefaultModel({ model: nextModel, effort: nextEffort });
+        }
+      }
+      ctx.modelSelectionEpoch += 1;
+      log(`控制台：模型配置已更新（backend=${cfg.backend}, model=${nextModel}, reasoningEffort=${nextEffort}，对已有会话于下一轮生效）`);
+      sendJson({ ok: true, backend: cfg.backend, provider: nextProvider, model: nextModel, reasoningEffort: nextEffort });
+      return true;
+    }
+
+    if (req.method === 'POST' && (url.pathname === '/api/engine/effort' || url.pathname === '/api/dsh/effort')) {
+      const body = await readBody();
+      let effort;
+      try { effort = ctx.normalizeReasoningEffort(body.reasoningEffort); }
+      catch (error) { sendJson({ ok: false, error: error?.message ?? '思考强度无效' }, 400); return true; }
+      if (isAgyBackend) {
+        const allowedEfforts = [...ctx.agyEffortOptions(), REASONING_EFFORT_NONE];
+        if (!allowedEfforts.includes(effort)) {
+          sendJson({ ok: false, error: `AGY CLI 思考强度必须是 ${allowedEfforts.join(' / ')}` }, 400);
+          return true;
+        }
+      }
+      const configFile = path.join(ROOT, 'config.json');
+      const file = readConfigObject(configFile);
+      file.dsh = { ...(file.dsh ?? {}), reasoningEffort: effort };
+      if (isAgyBackend) {
+        file.agy = { ...(file.agy ?? {}), effort };
+      }
+      atomicWriteJson(configFile, file);
+      cfg.dsh = { ...(cfg.dsh ?? {}), reasoningEffort: effort };
+      if (isAgyBackend) {
+        cfg.agy = { ...(cfg.agy ?? {}), effort };
+        if (typeof api.setDefaultModel === 'function') {
+          api.setDefaultModel({ effort });
+        }
+      }
+      ctx.modelSelectionEpoch += 1;
+      log(`控制台：${isAgyBackend ? 'AGY CLI' : 'DSH'} 思考强度已设为 ${effort}（对已有会话于下一条消息生效）`);
+      sendJson({ ok: true, reasoningEffort: effort });
+      return true;
+    }
+
+    // ── 网页实时围观 API ──────────────────────────────────────────────────
+    if (req.method === 'GET' && url.pathname === '/api/live/status') {
+      const key = String(url.searchParams.get('key') ?? '').trim();
+      const rawLimit = Number(url.searchParams.get('limit'));
+      const limit = Number.isFinite(rawLimit) && rawLimit > 0 ? Math.min(500, Math.round(rawLimit)) : 150;
+      const rawStatus = isAgyBackend
+        ? api.getLiveStatus()
+        : { backend: 'dsh', activeTurns: ctx.collectors.size, sessions: [] };
+      const history = isAgyBackend
+        ? api.getLiveHistory({ key, limit })
+        : [];
+      let contacts = ctx.memContactsCache;
+      try {
+        ctx.seedContactsCacheFromDisk();
+        contacts = await Promise.race([
+          ctx.getMemContactsCached(),
+          new Promise((resolve) => setTimeout(() => resolve(ctx.memContactsCache), 600)),
+        ]);
+        const missingGids = Object.keys(state.sessions)
+          .filter((k) => k.startsWith('group:'))
+          .map((k) => k.slice('group:'.length));
+        await Promise.race([
+          ctx.ensureMissingGroupNames(missingGids),
+          new Promise((resolve) => setTimeout(resolve, 600)),
+        ]);
+      } catch {}
+      const { status, sessionNames } = ctx.buildLiveSessionDisplayPayload(rawStatus, history, contacts);
+      sendJson({ ok: true, backend: cfg.backend, status, history, sessionNames });
+      return true;
+    }
+
+    if (req.method === 'GET' && url.pathname === '/api/live/stream') {
+      if (url.searchParams.get('v') !== '2') {
+        sendJson({ ok: false, error: 'legacy_stream_retired' }, 401);
+        return true;
+      }
+      const key = String(url.searchParams.get('key') ?? '').trim();
+      const rawLimit = Number(url.searchParams.get('limit'));
+      const limit = Number.isFinite(rawLimit) && rawLimit > 0 ? Math.min(500, Math.round(rawLimit)) : 150;
+      if (!globalThis.__catActiveLiveSseStreams) {
+        globalThis.__catActiveLiveSseStreams = new Set();
+      }
+      const activeStreams = globalThis.__catActiveLiveSseStreams;
+      while (activeStreams.size >= 2) {
+        const oldest = activeStreams.values().next().value;
+        if (!oldest) break;
+        activeStreams.delete(oldest);
+        try { oldest.evict(); } catch {}
+      }
+      req.socket?.setTimeout?.(0);
+      res.setTimeout?.(0);
+      res.writeHead(200, {
+        'Content-Type': 'text/event-stream; charset=utf-8',
+        'Cache-Control': 'no-cache',
+        'Connection': 'keep-alive',
+        'X-Accel-Buffering': 'no',
+        'X-Frame-Options': 'DENY',
+        'X-Content-Type-Options': 'nosniff',
+        'Referrer-Policy': 'no-referrer',
+      });
+      res.flushHeaders?.();
+      const rawInitStatus = isAgyBackend
+        ? api.getLiveStatus()
+        : { backend: 'dsh', activeTurns: ctx.collectors.size, sessions: [] };
+      const initHistory = isAgyBackend ? api.getLiveHistory({ key, limit }) : [];
+      let initContacts = ctx.memContactsCache;
+      try {
+        ctx.seedContactsCacheFromDisk();
+        initContacts = await Promise.race([
+          ctx.getMemContactsCached(),
+          new Promise((resolve) => setTimeout(() => resolve(ctx.memContactsCache), 600)),
+        ]);
+      } catch {}
+      const { status: enrichedInitStatus, sessionNames } = ctx.buildLiveSessionDisplayPayload(rawInitStatus, initHistory, initContacts);
+      const initPayload = { status: enrichedInitStatus, history: initHistory, sessionNames };
+      res.write(`event: init\ndata: ${JSON.stringify(initPayload)}\n\n`);
+      let closed = false;
+      let unsubscribe = null;
+      let pingTimer = null;
+      let streamRecord = null;
+      const cleanup = () => {
+        if (closed) return;
+        closed = true;
+        if (streamRecord) activeStreams.delete(streamRecord);
+        if (pingTimer) { clearInterval(pingTimer); pingTimer = null; }
+        if (unsubscribe) {
+          try { unsubscribe(); } catch {}
+          unsubscribe = null;
+        }
+      };
+      streamRecord = {
+        openedAt: Date.now(),
+        evict: () => {
+          cleanup();
+          try { res.end(); } catch {}
+        },
+      };
+      activeStreams.add(streamRecord);
+      if (isAgyBackend && typeof api.subscribeLive === 'function') {
+        unsubscribe = api.subscribeLive((entry) => {
+          if (closed || res.writableEnded || res.destroyed) { cleanup(); return; }
+          if (key && entry?.key && entry.key !== key) return;
+          try {
+            res.write(`event: live\ndata: ${JSON.stringify(entry)}\n\n`);
+          } catch {
+            cleanup();
+          }
+        });
+      }
+      pingTimer = setInterval(() => {
+        if (closed || res.writableEnded || res.destroyed) { cleanup(); return; }
+        try { res.write(': ping\n\n'); } catch { cleanup(); }
+      }, 15_000);
+      req.on('close', cleanup);
+      req.on('aborted', cleanup);
+      res.on('close', cleanup);
+      res.on('error', cleanup);
+      return true;
+    }
+
+    if (req.method === 'POST' && url.pathname === '/api/live/inject') {
+      const body = await readBody();
+      const key = String(body.key ?? '').trim();
+      const textInput = String(body.text ?? '').trim();
+      if (!key || !textInput) {
+        sendJson({ ok: false, error: 'key 和 text 不能为空' }, 400);
+        return true;
+      }
+      if (textInput.length > 4000) {
+        sendJson({ ok: false, error: '指令过长（上限 4000 字）' }, 400);
+        return true;
+      }
+      const biliKeyMatch = /^(bili-dm|bili-inbox):(\d{1,20})$/.exec(key);
+      if (biliKeyMatch) {
+        if (!ctx.dshReady) {
+          sendJson({ ok: false, error: '推理引擎当前不可用，请稍后再试' }, 503, { safeError: true });
+          return true;
+        }
+        const promptText = `【管理员控制台指令】\n${textInput}\n\n（以上为管理员从网页控制台向当前 B 站会话 ${key} 下发的实时指令，请立即响应执行；如需发送 B 站私信请调用 bili_send_dm。）`;
+        await ctx.dispatchBiliWakePrompt(key, promptText, { fromAdmin: true });
+        log(`控制台实时围观插话 (${key}): ${textInput.slice(0, 80)}`);
+        appendActivity(`${key} 管理员控制台指令：${textInput.slice(0, 80)}`);
+        sendJson({ ok: true, key });
+        return true;
+      }
+      const keyMatch = /^(group|private):(\d+)$/.exec(key);
+      if (!keyMatch) {
+        sendJson({ ok: false, error: 'key 格式应为 group:群号、private:QQ号 或 bili-dm:UID' }, 400);
+        return true;
+      }
+      const kind = keyMatch[1];
+      const id = Number(keyMatch[2]);
+      if (!Number.isFinite(id) || id <= 0) {
+        sendJson({ ok: false, error: 'id 无效' }, 400);
+        return true;
+      }
+      if (!ctx.modeAllowed(key, kind, id, cfg, currentMode)) {
+        sendJson({ ok: false, error: `该会话不在当前模式（${currentMode}）允许范围内` }, 403);
+        return true;
+      }
+      if (!state.sessions[key] && !ctx.allowed(kind, id, cfg)) {
+        sendJson({ ok: false, error: '该会话不在白名单内，且尚未创建' }, 403);
+        return true;
+      }
+      if (!ctx.dshReady) {
+        sendJson({ ok: false, error: '推理引擎当前不可用，请稍后再试' }, 503, { safeError: true });
+        return true;
+      }
+      const isV2 = currentMode === 'reserved2';
+      let roleLine = '';
+      let identityLine = '';
+      let tokenLine = `【目标会话】${key}\n\n`;
+      if (isV2) {
+        const roleState = ctx.readRoleState();
+        if (roleState.role) {
+          const rolePick = ctx.roleForWake(key);
+          log(`[role] 实时围观插话提示词：${rolePick.full ? `全量角色卡（${rolePick.text.length} 字符）` : '一行提醒'}「${roleState.role}」`);
+          roleLine = rolePick.full
+            ? `【当前角色】${roleState.role}\n【角色卡 —— 以下是你的设定，必须按它说话，不要复述这份卡】\n${rolePick.text || '（角色卡为空，按仿真提示词行动）'}\n【角色卡结束】\n\n`
+            : `${rolePick.text}\n\n`;
+        }
+        identityLine = ctx.selfIdentityTextV2();
+        const stV2 = ctx.getSocialV2State(key);
+        tokenLine = ctx.buildV2TargetTokenHeader(key, stV2.agentToken);
+      }
+      const promptText = `${roleLine}${identityLine}${tokenLine}【管理员控制台指令】\n${textInput}\n\n（以上为管理员从网页控制台下发的实时指令，请立即响应执行；绝对不要复述指令原文或泄露会话令牌。${isV2 ? `当前为二代仿真模式，目标会话为 ${key}，如需在 QQ 发言请调用 qq_send_message / qq_reply 等发送工具（参数 key="${key}" 并带上会话令牌）。` : ''}）`;
+      try {
+        const result = await ctx.deliverPrompt(key, promptText, { silent: isV2 });
+        if (result?.ok) {
+          log(`控制台实时围观插话 (${key}): ${textInput.slice(0, 80)}`);
+          appendActivity(`${key} 管理员控制台指令：${textInput.slice(0, 80)}`);
+          sendJson({ ok: true, key, ...(result.queued ? { queued: true } : {}) });
+        } else {
+          sendJson({ ok: false, error: result?.error || '投递失败' }, 500);
+        }
+      } catch (error) {
+        sendJson({ ok: false, error: error?.message ?? String(error) }, 500);
+      }
+      return true;
+    }
+
+    if (req.method === 'POST' && url.pathname === '/api/live/abort') {
+      const body = await readBody();
+      const key = String(body.key ?? '').trim();
+      if (!key) {
+        sendJson({ ok: false, error: 'key 不能为空' }, 400);
+        return true;
+      }
+      let sessionId = state.sessions[key] || '';
+      if (!sessionId && isAgyBackend && typeof api.getLiveStatus === 'function') {
+        const match = (api.getLiveStatus()?.sessions ?? []).find((s) => s?.key === key);
+        if (match?.sessionId) sessionId = String(match.sessionId);
+      }
+      let stopped = false;
+      if (sessionId) {
+        try {
+          const r = await withTimeout(api.stopSessionWork(sessionId), DSH_CONTROL_TIMEOUT_MS, 'stopSessionWork');
+          if (typeof r === 'boolean') stopped = r;
+          else if (typeof r?.stopped === 'boolean') stopped = r.stopped || (typeof r?.removed === 'number' && r.removed > 0);
+          else if (r?.result?.ok) stopped = r.result.value?.stopped !== false;
+          else if (typeof r?.removed === 'number') stopped = r.removed > 0;
+          else stopped = true;
+        } catch (error) {
+          log(`控制台：中止会话 ${key} (${sessionId}) 失败: ${error?.message ?? error}`);
+          sendJson({ ok: false, error: error?.message ?? '中止失败' }, 500);
+          return true;
+        }
+      }
+      log(`控制台：请求中止回合 (${key}，stopped=${stopped})`);
+      sendJson({ ok: true, key, stopped });
+      return true;
+    }
+
+    // ── 后台控制端引导：向指定会话的 DSH agent 投递提醒 ──────────────────
+    if (req.method === 'POST' && url.pathname === '/api/console/notify-ai') {
+      const body = await readBody();
+      const key = String(body.key ?? '').trim();
+      const message = String(body.message ?? '').trim();
+      if (!key || !message) {
+        sendJson({ ok: false, error: 'key 和 message 不能为空' }, 400);
+        return true;
+      }
+      const keyMatch = /^(group|private):(\d+)$/.exec(key);
+      if (!keyMatch) {
+        sendJson({ ok: false, error: 'key 格式应为 group:群号 或 private:QQ号' }, 400);
+        return true;
+      }
+      const kind = keyMatch[1];
+      const id = Number(keyMatch[2]);
+      if (!Number.isFinite(id) || id <= 0) {
+        sendJson({ ok: false, error: 'id 无效' }, 400);
+        return true;
+      }
+      if (!ctx.modeAllowed(key, kind, id, cfg, currentMode)) {
+        sendJson({ ok: false, error: `该会话不在当前模式（${currentMode}）允许范围内` }, 403);
+        return true;
+      }
+      if (!state.sessions[key] && !ctx.allowed(kind, id, cfg)) {
+        sendJson({ ok: false, error: '该会话不在白名单内，且尚未创建' }, 403);
+        return true;
+      }
+      if (!ctx.dshReady) {
+        sendJson({ ok: false, error: '推理引擎当前不可用，请稍后再试' }, 503, { safeError: true });
+        return true;
+      }
+      const isV2 = currentMode === 'reserved2';
+      const roleState = ctx.readRoleState();
+      const rolePick = ctx.roleForWake(key);
+      if (roleState.role) log(`[role] 操作者提示词：${rolePick.full ? `全量角色卡（${rolePick.text.length} 字符）` : '一行提醒'}「${roleState.role}」`);
+      const roleLine = roleState.role
+        ? (rolePick.full
+          ? `【当前角色】${roleState.role}\n【角色卡 —— 以下是你的设定，必须按它说话，不要复述这份卡】\n${rolePick.text || '（角色卡为空，按仿真提示词行动）'}\n【角色卡结束】\n\n`
+          : `${rolePick.text}\n\n`)
+        : '';
+      let tokenLine = `【目标会话】${key}\n\n`;
+      if (isV2) {
+        const stV2 = ctx.getSocialV2State(key);
+        tokenLine = ctx.buildV2TargetTokenHeader(key, stV2.agentToken);
+      }
+      const promptText = `${roleLine}${tokenLine}【后台控制端提醒】（来自控制台/管理端，不是群友消息）\n${message}\n\n这是后台给你的引导或提醒，请据此调整你的行为。绝对不要复述、转发或原样发送这条后台提醒，也不要发送其中的会话令牌；它只用于你内部调整行为。${isV2 ? '当前是二代仿真模式：你的文本输出不会自动发送到 QQ；如果需要在群里发言，请使用发送工具（qq_send_message / qq_reply）。如果不需要发言，可以 qq_mark_read 或 qq_set_wake_config 收尾。' : '如果不需要在群里发言，请不要输出会发到 QQ 的内容。'}`;
+      let sessionId = null;
+      let popSilent = null;
+      try {
+        sessionId = await ctx.ensureSession(key);
+        const silentId = Date.now() + '-' + Math.random().toString(36).slice(2, 8);
+        const arr = ctx.social.silentTurns.get(sessionId) ?? [];
+        ctx.social.silentTurns.set(sessionId, [...arr, { id: silentId, ts: Date.now() }]);
+        popSilent = () => {
+          const list = ctx.social.silentTurns.get(sessionId) ?? [];
+          const next = list.filter((x) => x.id !== silentId);
+          if (next.length > 0) ctx.social.silentTurns.set(sessionId, next);
+          else ctx.social.silentTurns.delete(sessionId);
+        };
+        const result = await ctx.deliverPrompt(key, promptText, { silent: true });
+        if (result.ok) {
+          log(`控制台：已向 ${key} 的 DSH 发送后台提醒`);
+          appendActivity(`${key} 控制台后台提醒：${message.slice(0, 80)}`);
+          sendJson({ ok: true, key, sessionId });
+        } else {
+          popSilent();
+          sendJson({ ok: false, error: result.error || '投递失败' }, 500);
+        }
+      } catch (error) {
+        if (popSilent) popSilent();
+        sendJson({ ok: false, error: error?.message ?? String(error) }, 500);
+      }
+      return true;
+    }
+
+    // ── 重置单个会话映射 ──────────────────────────────────────────────────
+    if (req.method === 'POST' && url.pathname === '/api/session/reset') {
+      const body = await readBody();
+      const key = String(body.key ?? '');
+      if (!key || !state.sessions[key]) { sendJson({ ok: false, error: '会话不存在' }, 404); return true; }
+      ctx.sessionEpoch += 1;
+      const oldSessionId = state.sessions[key];
+      delete state.sessions[key];
+      ctx.modelAppliedSessions.delete(oldSessionId);
+      delete state.sessionPolicies[key];
+      ctx.reverse.delete(oldSessionId);
+      ctx.forgetDeliveryCursor(oldSessionId);
+      ctx.collectors.delete(oldSessionId);
+      ctx.sendToolSucceededSessions.delete(oldSessionId);
+      ctx.pendingSendToolCalls.delete(oldSessionId);
+      ctx.v2TurnStartAt.delete(oldSessionId);
+      ctx.turnLeaseNoted.delete(oldSessionId);
+      ctx.toolCallNames.delete(oldSessionId);
+      const pe = ctx.pending.get(key);
+      if (pe) {
+        clearTimeout(pe.timer);
+        ctx.cancelPendingEntry(pe).catch(() => {});
+      }
+      ctx.pending.delete(key);
+      ctx.queued.delete(key);
+      ctx.queuedHintAt.delete(key);
+      ctx.sessionPromises.delete(key);
+      ctx.drainPromptQueue(key, '会话已重置');
+      ctx.social.recentMessages.delete(key);
+      ctx.messageMediaStore.delete(key);
+      ctx.social.pendingSummaries.delete(key);
+      ctx.social.states.delete(key);
+      ctx.social.silentContext.delete(key);
+      ctx.social.silentTurns.delete(oldSessionId);
+      ctx.social.exitingSessions.delete(oldSessionId);
+      ctx.slangWindows.delete(key);
+      ctx.slangExtractionCooldowns.delete(key);
+      ctx.slangSubmitTimes.delete(key);
+      ctx.cancelSocialTimers(key);
+      ctx.clearSocialV2Timers(key);
+      ctx.pendingWakeKeys.delete(key);
+      ctx.wakeConfigUpdatedKeys.delete(key);
+      ctx.markReadCalledKeys.delete(key);
+      ctx.wakeConfigMissCount.delete(key);
+      ctx.forgetAgentToken(key);
+      ctx.socialV2.conversations.delete(key);
+      ctx.seenForwardIds.delete(key);
+      ctx.saveSocialV2State();
+      ctx.saveState();
+      try { await withTimeout(api.stopSessionWork(oldSessionId), DSH_CONTROL_TIMEOUT_MS, 'stopSessionWork'); }
+      catch (error) { log(`⚠️ 停止旧会话失败 ${key}：${error?.message ?? error}；请在 DSH 检查旧任务`); }
+      try { await withTimeout(api.workspace.archiveSession({ sessionId: oldSessionId }), DSH_CONTROL_TIMEOUT_MS, 'archiveSession'); } catch {}
+      log(`控制台：已清除会话上下文 ${key}（旧会话 ${oldSessionId} 已停止并归档）`);
+      sendJson({ ok: true, key, archived: oldSessionId });
+      return true;
+    }
+
+    return false;
+  };
+}

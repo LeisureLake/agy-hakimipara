@@ -1,0 +1,1245 @@
+/**
+ * 控制台管理、OneBot 接入、人格/预设/黑话管理、白名单、安全设置与工作区控制路由 (src/routes/console-admin.js)
+ */
+import fs from 'node:fs';
+import path from 'node:path';
+import crypto from 'node:crypto';
+import { spawn as spawnDetached } from 'node:child_process';
+import {
+  ONEBOT_PRESETS,
+  ONEBOT_MODES,
+  normalizeOneBotConfig,
+  probeOneBotConnection,
+  discoverLocalOneBotConfig,
+  text,
+} from '../onebot-client.js';
+import { DEFAULT_AGY_MODEL } from '../agy-client.js';
+import { normalizeBiliConfig } from '../bili-client.js';
+import {
+  listRoleSnapshots,
+  readRoleSnapshot,
+  roleCharStats,
+  roleSectionReport,
+  saveRoleSnapshot,
+} from '../role-card.js';
+import { manualDirCommand } from '../state-acl.mjs';
+import { SENSITIVE_RE } from '../sensitive.js';
+import { createSlangEntry, normalizeSlangScope, SLANG_STATUS } from '../slang-learner.js';
+
+const AGY_DEFAULT_MODEL = DEFAULT_AGY_MODEL;
+const AGY_DEFAULT_EFFORT = 'low';
+
+/**
+ * 创建控制台管理与 OneBot 配置路由处理器。
+ * @param {object} ctx - 共享桥接上下文（可变状态实时读取 ctx 属性）
+ */
+export function createConsoleAdminRoutes(ctx) {
+  return async function handleConsoleAdminRoutes(req, _res, url, { readBody, sendJson }) {
+    const cfg = ctx.cfg;
+    const ROOT = ctx.ROOT;
+    const STATE_DIR = ctx.STATE_DIR;
+    const api = ctx.api;
+    const bot = ctx.bot;
+    const isAgyBackend = Boolean(ctx.isAgyBackend);
+    const readConfigObject = ctx.readConfigObject;
+    const readJsonSafe = ctx.readJsonSafe;
+    const atomicWriteJson = ctx.atomicWriteJson;
+    const atomicWriteText = ctx.atomicWriteText;
+    const unwrap = ctx.unwrap;
+    const withTimeout = ctx.withTimeout;
+    const DSH_CONTROL_TIMEOUT_MS = ctx.DSH_CONTROL_TIMEOUT_MS;
+    const log = ctx.log;
+
+    // ── OneBot v11 可视化接入配置、在线测试、联系人拉取与内部只读代理 ─────
+    if (req.method === 'GET' && url.pathname === '/api/onebot/config') {
+      const ob = normalizeOneBotConfig(cfg.onebot);
+      sendJson({
+        ok: true,
+        onebot: {
+          preset: ob.preset,
+          mode: ob.mode,
+          wsUrl: ob.wsUrl,
+          httpUrl: ob.httpUrl,
+          reversePath: ob.reversePath,
+          hasToken: Boolean(ob.accessToken),
+          hasHttpToken: Boolean(ob.httpAccessToken),
+          tokenInQuery: ob.tokenInQuery,
+          silenceWarnMs: ob.silenceWarnMs,
+        },
+        consolePort: ctx.boundBridgePort,
+        reverseWsUrl: `ws://127.0.0.1:${ctx.boundBridgePort}${ob.reversePath}`,
+        presets: ONEBOT_PRESETS,
+        modes: ONEBOT_MODES,
+        health: ctx.onebotHealthSnapshot(),
+        self: bot?.selfInfo || (ctx.selfUserId ? { user_id: ctx.selfUserId, nickname: ctx.selfDisplayName } : null),
+        implementation: bot?.peerImplementation || null,
+        agy: await (async () => {
+          const ls = await api.refreshClientLsStatus({ force: false });
+          const live = api.getLiveStatus?.() || {};
+          return {
+            backendMode: api.backendMode || cfg.agy?.backendMode || 'auto',
+            activeBackend: live.backend || 'client-ls',
+            clientLsConnected: Boolean(ls.connected),
+            clientLsAddress: ls.address || '',
+            binaryPath: cfg.agy?.binaryPath || '',
+            resolvedBinaryPath: live.binaryPath || '',
+            binaryExists: Boolean(live.binaryExists),
+            model: cfg.agy?.model || AGY_DEFAULT_MODEL,
+            effort: cfg.agy?.effort || AGY_DEFAULT_EFFORT,
+          };
+        })(),
+        dataDir: ROOT,
+      });
+      return true;
+    }
+
+    if (req.method === 'POST' && url.pathname === '/api/onebot/config') {
+      const body = await readBody();
+      const prev = normalizeOneBotConfig(cfg.onebot);
+      const hasExplicitAccessToken = typeof body.accessToken === 'string' && body.accessToken.trim() !== '';
+      const hasExplicitHttpToken = typeof body.httpAccessToken === 'string' && body.httpAccessToken.trim() !== '';
+      let nextToken = prev.accessToken;
+      let nextHttpTok = prev.httpAccessToken;
+      if (body.clearToken === true) {
+        nextToken = '';
+        nextHttpTok = '';
+      } else {
+        if (hasExplicitAccessToken) {
+          nextToken = body.accessToken.trim();
+          nextHttpTok = hasExplicitHttpToken ? body.httpAccessToken.trim() : '';
+        } else if (hasExplicitHttpToken) {
+          nextHttpTok = body.httpAccessToken.trim();
+        }
+      }
+      let nextOb = normalizeOneBotConfig({
+        preset: body.preset ?? prev.preset,
+        mode: body.mode ?? prev.mode,
+        wsUrl: body.wsUrl !== undefined ? body.wsUrl : prev.wsUrl,
+        httpUrl: body.httpUrl !== undefined ? body.httpUrl : prev.httpUrl,
+        reversePath: body.reversePath !== undefined ? body.reversePath : prev.reversePath,
+        accessToken: nextToken,
+        httpAccessToken: nextHttpTok,
+        tokenInQuery: body.tokenInQuery !== undefined ? Boolean(body.tokenInQuery) : prev.tokenInQuery,
+        silenceWarnMs: body.silenceWarnMs ?? prev.silenceWarnMs,
+      });
+      let summary = await bot.reconfigure(nextOb);
+      let autoImportedFrom = null;
+
+      if (
+        !hasExplicitAccessToken
+        && !body.clearToken
+        && nextOb.mode !== 'ws-reverse'
+        && !bot.isConnected
+        && (!nextOb.accessToken || /401|403|鉴权/.test(String(summary?.lastError || '')))
+      ) {
+        try {
+          const autoCfg = await discoverLocalOneBotConfig('', { preferredPreset: nextOb.preset });
+          if (autoCfg?.ok && autoCfg.accessToken) {
+            const foundTok = autoCfg.accessToken;
+            const foundHTok = autoCfg.httpAccessToken || '';
+            const candidateOb = normalizeOneBotConfig({
+              ...nextOb,
+              wsUrl: body.wsUrl || autoCfg.wsUrl || nextOb.wsUrl,
+              httpUrl: body.httpUrl !== undefined ? (body.httpUrl || autoCfg.httpUrl) : (autoCfg.httpUrl || nextOb.httpUrl),
+              accessToken: foundTok,
+              httpAccessToken: foundHTok,
+            });
+            const retrySummary = await bot.reconfigure(candidateOb);
+            if (bot.isConnected) {
+              nextOb = candidateOb;
+              summary = retrySummary;
+              autoImportedFrom = `${autoCfg.framework} (${autoCfg.fileName})`;
+              log(`控制台：已自动从本机 ${autoImportedFrom} 同步令牌并成功建立连接`);
+            } else {
+              await bot.reconfigure(nextOb);
+            }
+          }
+        } catch {}
+      }
+
+      const configFile = path.join(ROOT, 'config.json');
+      const file = readConfigObject(configFile);
+      file.onebot = nextOb;
+      atomicWriteJson(configFile, file);
+      cfg.onebot = nextOb;
+      ctx.onebotHealth.connected = Boolean(bot.isConnected);
+      if (bot.selfInfo?.nickname) {
+        ctx.selfNickname = String(bot.selfInfo.nickname).toLowerCase();
+        ctx.selfDisplayName = String(bot.selfInfo.nickname).trim();
+      }
+      if (bot.selfInfo?.user_id != null) {
+        ctx.selfUserId = String(bot.selfInfo.user_id);
+      }
+      log(`控制台：已更新 OneBot 接入配置（preset=${nextOb.preset}, mode=${nextOb.mode}, connected=${Boolean(bot.isConnected)}）`);
+      sendJson({
+        ok: true,
+        autoImportedFrom,
+        onebot: {
+          ...nextOb,
+          accessToken: undefined,
+          httpAccessToken: undefined,
+          hasToken: Boolean(nextOb.accessToken),
+          hasHttpToken: Boolean(nextOb.httpAccessToken),
+        },
+        reverseWsUrl: `ws://127.0.0.1:${ctx.boundBridgePort}${nextOb.reversePath}`,
+        transport: summary,
+        self: bot.selfInfo || (ctx.selfUserId ? { user_id: ctx.selfUserId, nickname: ctx.selfDisplayName } : null),
+        implementation: bot.peerImplementation || null,
+        health: ctx.onebotHealthSnapshot(),
+      });
+      return true;
+    }
+
+    if (req.method === 'POST' && url.pathname === '/api/onebot/test') {
+      const body = await readBody();
+      const prev = normalizeOneBotConfig(cfg.onebot);
+      const hasExplicitAccessToken = typeof body.accessToken === 'string' && body.accessToken.trim() !== '';
+      const hasExplicitHttpToken = typeof body.httpAccessToken === 'string' && body.httpAccessToken.trim() !== '';
+      let testToken = prev.accessToken;
+      let testHttpTok = prev.httpAccessToken;
+      if (body.clearToken === true) {
+        testToken = '';
+        testHttpTok = '';
+      } else {
+        if (hasExplicitAccessToken) {
+          testToken = body.accessToken.trim();
+          testHttpTok = hasExplicitHttpToken ? body.httpAccessToken.trim() : '';
+        } else if (hasExplicitHttpToken) {
+          testHttpTok = body.httpAccessToken.trim();
+        }
+      }
+      const candidate = normalizeOneBotConfig({
+        preset: body.preset ?? prev.preset,
+        mode: body.mode ?? prev.mode,
+        wsUrl: body.wsUrl !== undefined ? body.wsUrl : prev.wsUrl,
+        httpUrl: body.httpUrl !== undefined ? body.httpUrl : prev.httpUrl,
+        reversePath: body.reversePath !== undefined ? body.reversePath : prev.reversePath,
+        accessToken: testToken,
+        httpAccessToken: testHttpTok,
+        tokenInQuery: body.tokenInQuery !== undefined ? Boolean(body.tokenInQuery) : prev.tokenInQuery,
+      });
+      const probeRes = await probeOneBotConnection(candidate, bot);
+      sendJson(probeRes);
+      return true;
+    }
+
+    if (req.method === 'POST' && url.pathname === '/api/onebot/import-local') {
+      const body = await readBody();
+      const detected = await discoverLocalOneBotConfig(body.path ?? '', { preferredPreset: body.preset ?? '' });
+      sendJson(detected, detected.ok ? 200 : 404);
+      return true;
+    }
+
+    if (req.method === 'GET' && url.pathname === '/api/onebot/contacts') {
+      if (!bot.isConnected && !cfg.onebot?.httpUrl) {
+        sendJson({ ok: false, connected: false, error: 'OneBot 机器人尚未连接，请先完成第 2 步连接后再拉取群与好友列表' });
+        return true;
+      }
+      let groups = [];
+      let friends = [];
+      try {
+        const gList = await bot.getGroupList({ timeoutMs: 8000 });
+        if (Array.isArray(gList)) {
+          groups = gList.map((g) => ({
+            group_id: String(g.group_id ?? ''),
+            group_name: String(g.group_name ?? ''),
+            member_count: Number(g.member_count) || 0,
+          })).filter((g) => g.group_id);
+        }
+      } catch {}
+      try {
+        const fList = await bot.getFriendList({ timeoutMs: 8000 });
+        if (Array.isArray(fList)) {
+          friends = fList.map((f) => ({
+            user_id: String(f.user_id ?? ''),
+            nickname: String(f.nickname ?? ''),
+            remark: String(f.remark ?? ''),
+          })).filter((f) => f.user_id);
+        }
+      } catch {}
+      if (groups.length > 0 || friends.length > 0) {
+        ctx.applyContactsSnapshot({
+          friends: friends.length > 0 ? friends : null,
+          groups: groups.length > 0 ? groups : null,
+          persist: true,
+        });
+        ctx.memContactsCache.at = Date.now();
+      }
+      sendJson({
+        ok: true,
+        connected: true,
+        self: bot.selfInfo || (ctx.selfUserId ? { user_id: ctx.selfUserId, nickname: ctx.selfDisplayName } : null),
+        groups,
+        friends,
+      });
+      return true;
+    }
+
+    if (req.method === 'POST' && url.pathname === '/api/onebot/proxy') {
+      const body = await readBody();
+      const action = String(body.action ?? '').trim();
+      const READONLY_PROXY_ACTIONS = new Set(['get_login_info', 'get_status', 'get_version_info', 'get_group_list', 'get_group_msg_history']);
+      if (!READONLY_PROXY_ACTIONS.has(action)) {
+        sendJson({ ok: false, error: `不允许通过内部代理执行动作: ${action}` }, 403);
+        return true;
+      }
+      try {
+        const data = await bot.call(action, body.params ?? {}, { timeoutMs: 12000 });
+        sendJson({
+          ok: true,
+          mode: cfg.onebot?.mode || 'ws-reverse',
+          implementation: bot.peerImplementation || null,
+          data,
+        });
+      } catch (err) {
+        sendJson({ ok: false, error: err?.message ?? String(err) }, 502, { safeError: true });
+      }
+      return true;
+    }
+
+    if (req.method === 'POST' && url.pathname === '/api/agy/config') {
+      const body = await readBody();
+      const rawBin = body.binaryPath !== undefined ? String(body.binaryPath ?? '').trim() : String(cfg.agy?.binaryPath ?? '').trim();
+      if (rawBin.includes('\0') || rawBin.length > 512) {
+        sendJson({ ok: false, error: 'binaryPath 格式无效' }, 400);
+        return true;
+      }
+      const validModes = ['auto', 'client-ls', 'agy-cli'];
+      const nextBackendMode = validModes.includes(String(body.backendMode || '').trim())
+        ? String(body.backendMode).trim()
+        : (api.backendMode || cfg.agy?.backendMode || 'auto');
+      const resolvedBin = ctx.safeResolveAgyBinary(rawBin);
+      const configFile = path.join(ROOT, 'config.json');
+      const file = readConfigObject(configFile);
+      file.agy = { ...(file.agy ?? {}), backendMode: nextBackendMode, binaryPath: rawBin };
+      atomicWriteJson(configFile, file);
+      cfg.agy.backendMode = nextBackendMode;
+      cfg.agy.binaryPath = resolvedBin;
+      api.setBackendMode(nextBackendMode);
+      api.binaryPath = resolvedBin;
+      const ls = await api.refreshClientLsStatus({ force: true });
+      await ctx.checkDsh();
+      const live = api.getLiveStatus?.() || {};
+      log(`控制台：已更新 AI 推理引擎 -> mode=${nextBackendMode}, active=${live.backend}, clientLs=${ls.connected ? ls.address : 'offline'}, cli=${live.binaryExists ? 'ready' : 'missing'}`);
+      sendJson({
+        ok: true,
+        backendMode: nextBackendMode,
+        activeBackend: live.backend,
+        clientLsConnected: Boolean(ls.connected),
+        clientLsAddress: ls.address || '',
+        binaryPath: resolvedBin,
+        configuredPath: rawBin,
+        binaryExists: Boolean(live.binaryExists),
+      });
+      return true;
+    }
+
+    if (req.method === 'GET' && url.pathname === '/api/presets') {
+      let presets = [];
+      try {
+        const { presets: list } = unwrap(await api.agentPresets.list({}), 'agentPreset.list');
+        presets = list.map((p) => ({ id: p.id, trust: p.trust ?? 'system' }));
+      } catch {}
+      sendJson({ presets });
+      return true;
+    }
+
+    if (req.method === 'POST' && url.pathname === '/api/mode') {
+      const body = await readBody();
+      const requestedMode = ctx.normalizeModeInput(body.mode);
+      if (!requestedMode) {
+        sendJson({ ok: false, error: `mode 必须是 ${ctx.VALID_MODES.join(' / ')}（simulation 为 reserved2 的规范名）` }, 400);
+        return true;
+      }
+      const existing = readJsonSafe(path.join(STATE_DIR, 'mode.json'), {});
+      const next = {
+        mode: requestedMode,
+        ...(body.closedAgentPreset !== undefined
+          ? { closedAgentPreset: String(body.closedAgentPreset ?? '') }
+          : { closedAgentPreset: String(existing.closedAgentPreset ?? '') }),
+      };
+      atomicWriteJson(path.join(STATE_DIR, 'mode.json'), next);
+      ctx.closedAgentPreset = next.closedAgentPreset;
+      let dshSynced = false;
+      try {
+        unwrap(await api.settings.update({ ns: 'qq-mode', patch: { mode: requestedMode } }), 'settings.update');
+        dshSynced = true;
+      } catch (error) {
+        log(`控制台：模式写穿 DSH 设置失败（${error?.message ?? error}）；本次仅写本地，下次 DSH 轮询会覆盖回滚`);
+      }
+      if (ctx.currentMode === 'reserved' && requestedMode !== 'reserved') {
+        ctx.cleanupSocialForModeChange();
+        log('控制台：模式离开一代仿真模式，清理社交状态');
+      }
+      if (ctx.currentMode === 'reserved2' && requestedMode !== 'reserved2') {
+        ctx.clearAllSocialV2Timers();
+        ctx.drainAllPromptQueues('模式切换，已取消排队中的投递');
+        log('控制台：模式离开二代仿真模式，清理 reserved2 定时器与排队投递');
+      }
+      ctx.currentMode = requestedMode;
+      ctx.lastMode = requestedMode;
+      ctx.reconcileSessionPolicies();
+      if (requestedMode === 'reserved2') {
+        for (const key of ctx.socialV2.conversations.keys()) {
+          ctx.setupSleepTimerV2(key);
+          ctx.scheduleProactiveCheckV2(key);
+        }
+        log('控制台：模式进入二代仿真模式，重建有限睡眠定时器');
+      }
+      log(`控制台：模式已设置为 ${requestedMode}${next.closedAgentPreset ? `（closed-agent preset: ${next.closedAgentPreset}）` : ''}${dshSynced ? '' : ' [仅本地，DSH 未同步]'}`);
+      sendJson({ ok: true, mode: requestedMode, closedAgentPreset: next.closedAgentPreset, dshSynced });
+      return true;
+    }
+
+    if (req.method === 'POST' && url.pathname === '/api/role') {
+      const body = await readBody();
+      const rs = ctx.readRoleState();
+      if (body.role && typeof body.role === 'string') {
+        const name = ctx.sanitizeRoleName(body.role);
+        if (!fs.existsSync(ctx.roleFilePath(name))) {
+          sendJson({ ok: false, error: `角色「${name}」不存在（roles/${name}.md）` }, 400);
+          return true;
+        }
+        ctx.writeRoleState(name, rs.mode);
+        log(`控制台：角色已设置为 ${name}`);
+        sendJson({ ok: true, role: name });
+      } else {
+        ctx.writeRoleState(null, rs.mode);
+        log('控制台：角色已清除');
+        sendJson({ ok: true, role: null });
+      }
+      return true;
+    }
+
+    if (req.method === 'POST' && url.pathname === '/api/role-mode') {
+      const body = await readBody();
+      const rs = ctx.readRoleState();
+      const mode = body.mode === 'silent' ? 'silent' : 'active';
+      ctx.writeRoleState(rs.role, mode);
+      log(`控制台：静默模式 ${mode === 'silent' ? '开启' : '关闭'}`);
+      sendJson({ ok: true, roleMode: mode });
+      return true;
+    }
+
+    // ── 人格管理 ──────────────────────────────────────────────────────────
+    if (req.method === 'GET' && url.pathname === '/api/roles') {
+      const rs = ctx.readRoleState();
+      const summaries = ctx.roleSummaries();
+      sendJson({
+        roles: summaries.map((role) => role.name),
+        summaries,
+        current: rs.role ?? null,
+        limits: { nameMax: ctx.ROLE_NAME_MAX, contentMaxBytes: ctx.ROLE_CONTENT_MAX_BYTES, injectMaxChars: ctx.roleInjectMaxChars },
+      });
+      return true;
+    }
+
+    if (req.method === 'GET' && url.pathname === '/api/roles/content') {
+      let name;
+      try { name = ctx.validateRoleName(url.searchParams.get('name')); } catch (error) { sendJson({ ok: false, error: error.message }, 400); return true; }
+      if (!fs.existsSync(ctx.roleFilePath(name))) { sendJson({ ok: false, error: `人格「${name}」不存在` }, 404); return true; }
+      const content = ctx.readRoleContent(name);
+      sendJson({
+        ok: true,
+        name,
+        content,
+        chars: content.length,
+        bytes: Buffer.byteLength(content, 'utf8'),
+        warnings: ctx.roleWarnings(content),
+        limits: { injectMaxChars: ctx.roleInjectMaxChars },
+        stats: roleCharStats(content),
+        sections: { v1: roleSectionReport(content, 'v1'), v2: roleSectionReport(content, 'v2') },
+      });
+      return true;
+    }
+
+    if (req.method === 'POST' && url.pathname === '/api/roles/limit') {
+      const body = await readBody();
+      const next = ctx.applyRoleInjectLimit(body.maxInjectChars);
+      const configFile = path.join(ROOT, 'config.json');
+      const file = readConfigObject(configFile);
+      file.role = { ...(file.role ?? {}), maxInjectChars: next };
+      atomicWriteJson(configFile, file);
+      cfg.role = { ...(cfg.role ?? {}), maxInjectChars: next };
+      ctx.roleInjectMaxChars = next;
+      log(`控制台：人格注入上限已设为 ${next} 字符（下一条消息生效）`);
+      sendJson({ ok: true, maxInjectChars: next, limits: { injectMaxChars: next } });
+      return true;
+    }
+
+    if (req.method === 'POST' && url.pathname === '/api/roles/create') {
+      const body = await readBody();
+      let name; let content;
+      try { name = ctx.validateRoleName(body.name); content = ctx.validateRoleContent(body.content); }
+      catch (error) { sendJson({ ok: false, error: error.message }, 400); return true; }
+      if (fs.existsSync(ctx.roleFilePath(name))) { sendJson({ ok: false, error: `人格「${name}」已存在` }, 400); return true; }
+      ctx.writeRoleContent(name, content);
+      log(`控制台：创建人格「${name}」（${content.length} 字符）`);
+      sendJson({ ok: true, role: name, warnings: ctx.roleWarnings(content) });
+      return true;
+    }
+
+    if (req.method === 'POST' && url.pathname === '/api/roles/update') {
+      const body = await readBody();
+      let name; let content;
+      try { name = ctx.validateRoleName(body.name); content = ctx.validateRoleContent(body.content); }
+      catch (error) { sendJson({ ok: false, error: error.message }, 400); return true; }
+      if (!fs.existsSync(ctx.roleFilePath(name))) { sendJson({ ok: false, error: `人格「${name}」不存在` }, 404); return true; }
+      try {
+        const prevContent = ctx.readRoleContent(name);
+        if (prevContent !== content) {
+          saveRoleSnapshot(ctx.ROLE_SNAPSHOTS_DIR, name, prevContent, { reason: 'before_update' });
+        }
+      } catch {}
+      ctx.writeRoleContent(name, content);
+      log(`控制台：更新人格「${name}」（${content.length} 字符）`);
+      sendJson({ ok: true, role: name, chars: content.length, warnings: ctx.roleWarnings(content) });
+      return true;
+    }
+
+    if (req.method === 'POST' && url.pathname === '/api/roles/rename') {
+      const body = await readBody();
+      let from; let to;
+      try { from = ctx.validateRoleName(body.from); to = ctx.validateRoleName(body.to); }
+      catch (error) { sendJson({ ok: false, error: error.message }, 400); return true; }
+      if (from === to) { sendJson({ ok: true, role: to, renamed: false }); return true; }
+      if (!fs.existsSync(ctx.roleFilePath(from))) { sendJson({ ok: false, error: `人格「${from}」不存在` }, 404); return true; }
+      if (fs.existsSync(ctx.roleFilePath(to))) { sendJson({ ok: false, error: `人格「${to}」已存在` }, 400); return true; }
+      fs.renameSync(ctx.roleFilePath(from), ctx.roleFilePath(to));
+      const rs = ctx.readRoleState();
+      const switched = rs.role === from;
+      if (switched) ctx.writeRoleState(to, rs.mode);
+      log(`控制台：人格重命名「${from}」→「${to}」${switched ? '（当前启用中，已跟随切换）' : ''}`);
+      sendJson({ ok: true, role: to, renamed: true, currentFollowed: switched });
+      return true;
+    }
+
+    if (req.method === 'POST' && url.pathname === '/api/roles/delete') {
+      const body = await readBody();
+      let name;
+      try { name = ctx.validateRoleName(body.name); } catch (error) { sendJson({ ok: false, error: error.message }, 400); return true; }
+      if (!fs.existsSync(ctx.roleFilePath(name))) { sendJson({ ok: false, error: `人格「${name}」不存在` }, 404); return true; }
+      try {
+        saveRoleSnapshot(ctx.ROLE_SNAPSHOTS_DIR, name, ctx.readRoleContent(name), { reason: 'before_delete' });
+      } catch {}
+      fs.rmSync(ctx.roleFilePath(name));
+      const rs = ctx.readRoleState();
+      const cleared = rs.role === name;
+      if (cleared) ctx.writeRoleState(null, rs.mode);
+      log(`控制台：删除人格「${name}」${cleared ? '（该人格正在启用，已同时清除当前人格）' : ''}`);
+      sendJson({ ok: true, deleted: name, clearedCurrent: cleared });
+      return true;
+    }
+
+    if (req.method === 'GET' && url.pathname === '/api/roles/snapshots') {
+      let name;
+      try { name = ctx.validateRoleName(url.searchParams.get('name')); } catch (error) { sendJson({ ok: false, error: error.message }, 400); return true; }
+      sendJson({ ok: true, name, snapshots: listRoleSnapshots(ctx.ROLE_SNAPSHOTS_DIR, name) });
+      return true;
+    }
+
+    if (req.method === 'POST' && url.pathname === '/api/roles/rollback') {
+      const body = await readBody();
+      let name;
+      try { name = ctx.validateRoleName(body.name); } catch (error) { sendJson({ ok: false, error: error.message }, 400); return true; }
+      const snapshotId = String(body.snapshotId ?? '').trim();
+      const snap = readRoleSnapshot(ctx.ROLE_SNAPSHOTS_DIR, name, snapshotId);
+      if (!snap) { sendJson({ ok: false, error: '找不到指定的人设历史快照' }, 404); return true; }
+      if (fs.existsSync(ctx.roleFilePath(name))) {
+        try {
+          const curr = ctx.readRoleContent(name);
+          if (curr !== snap.content) {
+            saveRoleSnapshot(ctx.ROLE_SNAPSHOTS_DIR, name, curr, { reason: 'before_rollback' });
+          }
+        } catch {}
+      }
+      ctx.writeRoleContent(name, snap.content);
+      log(`控制台：人设「${name}」已回滚至快照 ${snapshotId}`);
+      sendJson({
+        ok: true,
+        name,
+        content: snap.content,
+        chars: snap.content.length,
+        warnings: ctx.roleWarnings(snap.content),
+        snapshots: listRoleSnapshots(ctx.ROLE_SNAPSHOTS_DIR, name),
+      });
+      return true;
+    }
+
+    // ── 仿真提示词 ────────────────────────────────────────────────────────
+    if (req.method === 'GET' && url.pathname === '/api/preset/sim-prompt') {
+      const preset = ctx.knownPresetName(url.searchParams.get('preset'));
+      if (!preset) { sendJson({ ok: false, error: `未知预设（只支持 ${Object.values(ctx.PRESET_NAMES).join(' / ')}）` }, 400); return true; }
+      try {
+        const { prefix } = ctx.readPresetPromptText(preset);
+        sendJson({
+          ok: true,
+          content: prefix,
+          chars: prefix.length,
+          bytes: Buffer.byteLength(prefix, 'utf8'),
+          warnings: ctx.presetPromptWarnings(prefix),
+          status: ctx.presetStatus(preset),
+          presets: Object.values(ctx.PRESET_NAMES).map((n) => ctx.presetStatus(n)),
+        });
+      } catch (error) {
+        sendJson({ ok: false, error: error?.message ?? '读取预设失败', status: ctx.presetStatus(preset) }, 500);
+      }
+      return true;
+    }
+
+    if (req.method === 'POST' && url.pathname === '/api/preset/sim-prompt') {
+      const body = await readBody();
+      const preset = ctx.knownPresetName(body.preset);
+      if (!preset) { sendJson({ ok: false, error: `未知预设（只支持 ${Object.values(ctx.PRESET_NAMES).join(' / ')}）` }, 400); return true; }
+      const normalized = String(body.content ?? '').replace(/\r\n/g, '\n').trim();
+      if (!normalized || normalized.length < 50) {
+        sendJson({ ok: false, error: '沙箱仿真提示词不能为空或过短' }, 400);
+        return true;
+      }
+      try {
+        const { prefix } = ctx.readPresetPromptText(preset);
+        if (normalized === prefix.trim()) {
+          sendJson({ ok: true, unchanged: true, chars: prefix.length, warnings: [], synced: true, requiresRestart: false, status: ctx.presetStatus(preset) });
+          return true;
+        }
+        ctx.backupPresetFile(preset);
+        atomicWriteText(ctx.catAgentsMdPath(), `${normalized}\n`);
+        log(`控制台：已更新猫猫沙箱仿真提示词 cat-workspace/AGENTS.md（${normalized.length} 字符，下一轮生效）`);
+        sendJson({ ok: true, chars: normalized.length, warnings: [], synced: true, requiresRestart: false, status: ctx.presetStatus(preset) });
+      } catch (error) {
+        sendJson({ ok: false, error: `保存失败：${error?.message ?? error}` }, 500);
+      }
+      return true;
+    }
+
+    if (req.method === 'GET' && url.pathname === '/api/preset/sim-prompt/backups') {
+      const preset = ctx.knownPresetName(url.searchParams.get('preset'));
+      if (!preset) { sendJson({ ok: false, error: '未知预设' }, 400); return true; }
+      sendJson({ ok: true, backups: ctx.listPresetBackups(preset) });
+      return true;
+    }
+
+    if (req.method === 'POST' && url.pathname === '/api/preset/sim-prompt/restore') {
+      const body = await readBody();
+      const preset = ctx.knownPresetName(body.preset);
+      if (!preset) { sendJson({ ok: false, error: '未知预设' }, 400); return true; }
+      try {
+        const requested = String(body.file ?? '').trim();
+        const candidates = ctx.listPresetBackups(preset).map((x) => x.file);
+        const target = requested || candidates[0];
+        if (!target || !candidates.includes(target)) { sendJson({ ok: false, error: '没有可用的备份' }, 400); return true; }
+        const restored = fs.readFileSync(path.join(ctx.PRESET_BACKUP_DIR, target), 'utf8');
+        ctx.backupPresetFile(preset);
+        atomicWriteText(ctx.catAgentsMdPath(), restored);
+        log(`控制台：猫猫沙箱仿真提示词已还原自备份 ${target}`);
+        sendJson({ ok: true, restoredFrom: target, requiresRestart: false });
+      } catch (error) {
+        sendJson({ ok: false, error: error?.message ?? '还原失败' }, 500);
+      }
+      return true;
+    }
+
+    // ── 黑话库管理 ────────────────────────────────────────────────────────
+    if (req.method === 'GET' && url.pathname === '/api/slang') {
+      const status = url.searchParams.get('status') || '';
+      const list = status ? ctx.slangEntries.filter((e) => e.status === status) : ctx.slangEntries;
+      sendJson({ entries: list, config: cfg.slang, writable: ctx.slangStoreWritable });
+      return true;
+    }
+
+    if (req.method === 'POST' && url.pathname === '/api/slang') {
+      const body = await readBody();
+      const content = String(body.content ?? '').trim();
+      if (!content) { sendJson({ ok: false, error: '黑话内容不能为空' }, 400); return true; }
+      if (ctx.slangEntries.some((e) => e.content === content && normalizeSlangScope(e.scope) === 'global')) {
+        sendJson({ ok: false, error: `黑话「${content}」已存在` }, 400);
+        return true;
+      }
+      const entry = createSlangEntry({
+        content,
+        meaning: String(body.meaning ?? '').trim(),
+        usage: String(body.usage ?? '').trim(),
+        example: String(body.example ?? '').trim(),
+        risk: String(body.risk ?? '').trim(),
+        sources: Array.isArray(body.sources) ? body.sources.map(String).filter(Boolean) : [],
+        status: body.status === SLANG_STATUS.CANDIDATE ? SLANG_STATUS.CANDIDATE : SLANG_STATUS.CONFIRMED,
+        source: 'manual',
+        evidence: Array.isArray(body.evidence) ? body.evidence : [],
+      });
+      ctx.slangEntries.push(entry);
+      ctx.saveSlangStore();
+      log(`控制台：新增黑话「${content}」`);
+      sendJson({ ok: true, entry });
+      return true;
+    }
+
+    if (req.method === 'POST' && url.pathname === '/api/slang/clear') {
+      const body = await readBody();
+      const status = String(body.status ?? '').trim();
+      if (status && ![SLANG_STATUS.CANDIDATE, SLANG_STATUS.CONFIRMED, SLANG_STATUS.REJECTED].includes(status)) {
+        sendJson({ ok: false, error: `无效的 status：${status}，仅支持 candidate/confirmed/rejected 或留空全部删除` }, 400);
+        return true;
+      }
+      let removedCount = 0;
+      if (status) {
+        removedCount = ctx.slangEntries.filter((e) => e.status === status).length;
+        ctx.slangEntries = ctx.slangEntries.filter((e) => e.status !== status);
+      } else {
+        removedCount = ctx.slangEntries.length;
+        ctx.slangEntries = [];
+        ctx.slangWindows.clear();
+        ctx.slangExtractionCooldowns.clear();
+        ctx.slangSubmitTimes.clear();
+        ctx.slangResearchingIds.clear();
+      }
+      ctx.saveSlangStore();
+      log(`控制台：清空黑话 ${removedCount} 条${status ? `（${status}）` : ''}`);
+      sendJson({ ok: true, removedCount });
+      return true;
+    }
+
+    if (req.method === 'POST' && url.pathname === '/api/slang/batch-delete') {
+      const body = await readBody();
+      const ids = Array.isArray(body.ids) ? body.ids.map(String).filter(Boolean) : [];
+      const status = String(body.status ?? '').trim();
+      if (ids.length) {
+        const idSet = new Set(ids);
+        const before = ctx.slangEntries.length;
+        ctx.slangEntries = ctx.slangEntries.filter((e) => !idSet.has(e.id));
+        const removedCount = before - ctx.slangEntries.length;
+        if (!removedCount) { sendJson({ ok: false, error: '没有匹配到要删除的黑话' }, 404); return true; }
+        ctx.saveSlangStore();
+        log(`控制台：批量删除黑话 ${removedCount} 条`);
+        sendJson({ ok: true, removedCount });
+        return true;
+      }
+      if (status && ![SLANG_STATUS.CANDIDATE, SLANG_STATUS.CONFIRMED, SLANG_STATUS.REJECTED].includes(status)) {
+        sendJson({ ok: false, error: `无效的 status：${status}` }, 400);
+        return true;
+      }
+      if (!status) { sendJson({ ok: false, error: '请提供 ids 或 status' }, 400); return true; }
+      const removedCount = ctx.slangEntries.filter((e) => e.status === status).length;
+      ctx.slangEntries = ctx.slangEntries.filter((e) => e.status !== status);
+      ctx.saveSlangStore();
+      log(`控制台：批量删除黑话 ${removedCount} 条（${status}）`);
+      sendJson({ ok: true, removedCount });
+      return true;
+    }
+
+    if (req.method === 'POST' && url.pathname === '/api/slang/batch-confirm') {
+      const body = await readBody();
+      const ids = Array.isArray(body.ids) ? body.ids.map(String).filter(Boolean) : [];
+      if (!ids.length) { sendJson({ ok: false, error: '请选择要确认的黑话' }, 400); return true; }
+      let confirmedCount = 0;
+      let skippedCount = 0;
+      const skipped = [];
+      for (const id of ids) {
+        const idx = ctx.slangEntries.findIndex((e) => e.id === id);
+        if (idx < 0) { skippedCount++; skipped.push({ id, reason: '不存在' }); continue; }
+        const entry = ctx.slangEntries[idx];
+        if (entry.status !== SLANG_STATUS.CANDIDATE) { skippedCount++; skipped.push({ id, content: entry.content, reason: '不是候选' }); continue; }
+        if (!entry.meaning || !String(entry.meaning).trim()) { skippedCount++; skipped.push({ id, content: entry.content, reason: '缺少含义' }); continue; }
+        entry.status = SLANG_STATUS.CONFIRMED;
+        entry.updatedAt = new Date().toISOString();
+        confirmedCount++;
+      }
+      if (confirmedCount) ctx.saveSlangStore();
+      log(`控制台：批量确认黑话 ${confirmedCount} 条，跳过 ${skippedCount} 条`);
+      sendJson({ ok: true, confirmedCount, skippedCount, skipped: skipped.slice(0, 20) });
+      return true;
+    }
+
+    if (req.method === 'POST' && url.pathname === '/api/slang/batch-reject') {
+      const body = await readBody();
+      const ids = Array.isArray(body.ids) ? body.ids.map(String).filter(Boolean) : [];
+      if (!ids.length) { sendJson({ ok: false, error: '请选择要拒绝的黑话' }, 400); return true; }
+      let rejectedCount = 0;
+      for (const id of ids) {
+        const idx = ctx.slangEntries.findIndex((e) => e.id === id);
+        if (idx < 0) continue;
+        const entry = ctx.slangEntries[idx];
+        if (entry.status === SLANG_STATUS.REJECTED) continue;
+        entry.status = SLANG_STATUS.REJECTED;
+        entry.updatedAt = new Date().toISOString();
+        rejectedCount++;
+      }
+      if (rejectedCount) ctx.saveSlangStore();
+      log(`控制台：批量拒绝黑话 ${rejectedCount} 条`);
+      sendJson({ ok: true, rejectedCount });
+      return true;
+    }
+
+    if (req.method === 'POST' && url.pathname === '/api/slang/extract') {
+      if (cfg.slang?.enabled === false) { sendJson({ ok: false, error: '黑话学习已关闭（slang.enabled=false）' }, 400); return true; }
+      const body = await readBody();
+      const key = String(body.key ?? '').trim();
+      if (key && ctx.slangWindows.has(key)) {
+        ctx.queueSlangTask(() => ctx.runSlangExtraction(key));
+        sendJson({ ok: true, key });
+      } else {
+        const firstKey = ctx.slangWindows.keys().next().value;
+        if (!firstKey) { sendJson({ ok: false, error: '当前没有可学习消息窗口' }, 400); return true; }
+        ctx.queueSlangTask(() => ctx.runSlangExtraction(firstKey));
+        sendJson({ ok: true, key: firstKey });
+      }
+      return true;
+    }
+
+    if (req.method === 'POST' && url.pathname === '/api/slang/research') {
+      if (cfg.slang?.enabled === false) { sendJson({ ok: false, error: '黑话学习已关闭（slang.enabled=false）' }, 400); return true; }
+      const body = await readBody();
+      const ids = Array.isArray(body.ids) ? body.ids.map(String) : [];
+      const candidates = ids.length
+        ? ctx.slangEntries.filter((e) => ids.includes(e.id) && e.status === SLANG_STATUS.CANDIDATE)
+        : ctx.slangEntries.filter((e) => e.status === SLANG_STATUS.CANDIDATE);
+      if (!candidates.length) { sendJson({ ok: false, error: '没有可研究的候选黑话' }, 400); return true; }
+      ctx.queueSlangTask(() => ctx.runSlangResearch(candidates));
+      sendJson({ ok: true, count: candidates.length });
+      return true;
+    }
+
+    if (req.method === 'POST' && url.pathname === '/api/slang/config') {
+      const body = await readBody();
+      const oldPreset = cfg.slang?.learnerPreset;
+      const oldWorkspaceTitle = cfg.slang?.workspaceTitle;
+      const configFile = path.join(ROOT, 'config.json');
+      const file = readConfigObject(configFile);
+      const merged = { ...(file.slang ?? {}), ...body };
+      if (typeof merged.enabled === 'boolean') merged.enabled = merged.enabled;
+      else if (merged.enabled !== undefined) merged.enabled = merged.enabled === true;
+      if (merged.autoExtract !== undefined) merged.autoExtract = merged.autoExtract === true;
+      if (merged.extractMinMessages !== undefined) merged.extractMinMessages = Math.max(1, Math.round(Number(merged.extractMinMessages) || 1));
+      if (merged.extractCooldownMs !== undefined) merged.extractCooldownMs = Math.max(0, Math.round(Number(merged.extractCooldownMs) || 0));
+      if (merged.injectMax !== undefined) merged.injectMax = Math.min(30, Math.max(1, Math.round(Number(merged.injectMax) || 1)));
+      if (merged.autoResearch !== undefined) merged.autoResearch = merged.autoResearch === true;
+      if (merged.learnerPreset !== undefined) merged.learnerPreset = String(merged.learnerPreset ?? '').trim();
+      if (merged.workspaceTitle !== undefined) merged.workspaceTitle = String(merged.workspaceTitle ?? '').trim() || 'QQ 黑话学习';
+      if (body.inferenceThresholds !== undefined) {
+        const raw = Array.isArray(body.inferenceThresholds)
+          ? body.inferenceThresholds
+          : String(body.inferenceThresholds).split(/[,，\s]+/);
+        merged.inferenceThresholds = [...new Set(raw.map((n) => Math.max(1, Math.round(Number(n) || 1))))].sort((a, b) => a - b);
+        if (!merged.inferenceThresholds.length) merged.inferenceThresholds = [2, 4, 8];
+      }
+      file.slang = merged;
+      atomicWriteJson(configFile, file);
+      cfg.slang = { ...cfg.slang, ...merged };
+      if (body.learnerPreset !== undefined && String(body.learnerPreset ?? '').trim() !== String(oldPreset ?? '')) {
+        ctx.invalidateSlangLearnerSession();
+        log('黑话学习 preset 已变更，已重置学习会话');
+      } else if (body.workspaceTitle !== undefined && String(body.workspaceTitle ?? '').trim() !== String(oldWorkspaceTitle ?? '')) {
+        ctx.invalidateSlangLearnerSession();
+        log('黑话学习工作区名已变更，已重置学习会话');
+      }
+      log('控制台：黑话系统配置已更新');
+      sendJson({ ok: true, config: cfg.slang });
+      return true;
+    }
+
+    const slangMatch = url.pathname.match(/^\/api\/slang\/([^/]+)(?:\/(confirm|reject))?$/);
+    if (req.method === 'PATCH' && slangMatch && !slangMatch[2]) {
+      const id = slangMatch[1];
+      const idx = ctx.slangEntries.findIndex((e) => e.id === id);
+      if (idx < 0) { sendJson({ ok: false, error: '黑话不存在' }, 404); return true; }
+      const body = await readBody();
+      const entry = { ...ctx.slangEntries[idx] };
+      if (body.content !== undefined) entry.content = String(body.content ?? '').trim();
+      if (body.content !== undefined && ctx.slangEntries.some((e) => e.id !== id && e.content === entry.content
+          && normalizeSlangScope(e.scope) === normalizeSlangScope(entry.scope))) {
+        sendJson({ ok: false, error: `黑话「${entry.content}」已存在` }, 400);
+        return true;
+      }
+      if (body.meaning !== undefined) entry.meaning = String(body.meaning ?? '').trim();
+      if (body.usage !== undefined) entry.usage = String(body.usage ?? '').trim();
+      if (body.example !== undefined) entry.example = String(body.example ?? '').trim();
+      if (body.risk !== undefined) entry.risk = String(body.risk ?? '').trim();
+      if (body.sources !== undefined) entry.sources = Array.isArray(body.sources) ? body.sources.map(String).filter(Boolean).slice(0, 10) : [];
+      if (body.status !== undefined && [SLANG_STATUS.CANDIDATE, SLANG_STATUS.CONFIRMED, SLANG_STATUS.REJECTED].includes(body.status)) entry.status = body.status;
+      if (!entry.content) { sendJson({ ok: false, error: '黑话内容不能为空' }, 400); return true; }
+      entry.updatedAt = new Date().toISOString();
+      ctx.slangEntries[idx] = entry;
+      ctx.saveSlangStore();
+      log(`控制台：更新黑话「${entry.content}」`);
+      sendJson({ ok: true, entry });
+      return true;
+    }
+    if (req.method === 'POST' && slangMatch && slangMatch[2] === 'confirm') {
+      const id = slangMatch[1];
+      const idx = ctx.slangEntries.findIndex((e) => e.id === id);
+      if (idx < 0) { sendJson({ ok: false, error: '黑话不存在' }, 404); return true; }
+      const body = await readBody();
+      const entry = ctx.slangEntries[idx];
+      if (body.meaning !== undefined) entry.meaning = String(body.meaning ?? '').trim();
+      if (body.usage !== undefined) entry.usage = String(body.usage ?? '').trim();
+      if (body.example !== undefined) entry.example = String(body.example ?? '').trim();
+      if (body.risk !== undefined) entry.risk = String(body.risk ?? '').trim();
+      if (body.sources !== undefined) entry.sources = Array.isArray(body.sources) ? body.sources.map(String).filter(Boolean).slice(0, 10) : [];
+      if (!entry.meaning) {
+        sendJson({ ok: false, error: '请先填写含义再确认，否则不会注入 AI 上下文' }, 400);
+        return true;
+      }
+      entry.status = SLANG_STATUS.CONFIRMED;
+      entry.updatedAt = new Date().toISOString();
+      ctx.saveSlangStore();
+      log(`控制台：确认黑话「${entry.content}」`);
+      sendJson({ ok: true, entry });
+      return true;
+    }
+    if (req.method === 'POST' && slangMatch && slangMatch[2] === 'reject') {
+      const id = slangMatch[1];
+      const idx = ctx.slangEntries.findIndex((e) => e.id === id);
+      if (idx < 0) { sendJson({ ok: false, error: '黑话不存在' }, 404); return true; }
+      const entry = ctx.slangEntries[idx];
+      entry.status = SLANG_STATUS.REJECTED;
+      entry.updatedAt = new Date().toISOString();
+      ctx.saveSlangStore();
+      log(`控制台：拒绝黑话「${entry.content}」`);
+      sendJson({ ok: true, entry });
+      return true;
+    }
+    if (req.method === 'DELETE' && slangMatch && !slangMatch[2]) {
+      const id = slangMatch[1];
+      const idx = ctx.slangEntries.findIndex((e) => e.id === id);
+      if (idx < 0) { sendJson({ ok: false, error: '黑话不存在' }, 404); return true; }
+      const [removed] = ctx.slangEntries.splice(idx, 1);
+      ctx.saveSlangStore();
+      log(`控制台：删除黑话「${removed.content}」`);
+      sendJson({ ok: true, removed });
+      return true;
+    }
+
+    // ── 白名单可视化编辑 ──────────────────────────────────────────────────
+    if (req.method === 'GET' && url.pathname === '/api/whitelist') {
+      sendJson({ allow: cfg.allow ?? { private: [], groups: [] }, deny: cfg.deny ?? { private: [], groups: [] }, ownerQQ: cfg.ownerQQ ?? null });
+      return true;
+    }
+    if (req.method === 'POST' && url.pathname === '/api/whitelist') {
+      const body = await readBody();
+      const toNum = (arr) => Array.isArray(arr) ? [...new Set(arr.map((x) => Number(String(x).trim())).filter((n) => Number.isFinite(n)))] : undefined;
+      const configFile = path.join(ROOT, 'config.json');
+      const file = readConfigObject(configFile);
+      const allow = {
+        private: toNum(body.allow?.private) ?? (file.allow?.private ?? []),
+        groups: toNum(body.allow?.groups) ?? (file.allow?.groups ?? []),
+      };
+      const deny = {
+        private: toNum(body.deny?.private) ?? (file.deny?.private ?? []),
+        groups: toNum(body.deny?.groups) ?? (file.deny?.groups ?? []),
+      };
+      let ownerQQ = cfg.ownerQQ ?? null;
+      if (body.ownerQQ !== undefined) {
+        try {
+          ownerQQ = ctx.normalizeOwnerQQ(body.ownerQQ);
+        } catch (error) {
+          sendJson({ ok: false, error: error?.message ?? 'ownerQQ 无效' }, 400);
+          return true;
+        }
+      }
+      file.allow = allow;
+      file.deny = deny;
+      file.ownerQQ = ownerQQ;
+      atomicWriteJson(configFile, file);
+      cfg.allow = { private: allow.private, groups: allow.groups };
+      cfg.deny = { private: deny.private, groups: deny.groups };
+      cfg.ownerQQ = ownerQQ;
+      ctx.reconcileSessionPolicies();
+      log(`控制台：白名单已更新（群: ${allow.groups.join(',') || '无'}，私聊: ${allow.private.join(',') || '无'}，管理员: ${ownerQQ ?? '未设置'}）`);
+      sendJson({ ok: true, allow, deny, ownerQQ });
+      return true;
+    }
+
+    // ── 安全拦截通知设置 ──────────────────────────────────────────────────
+    if (req.method === 'GET' && url.pathname === '/api/security') {
+      sendJson({
+        security: cfg.security ?? { interceptNotify: true },
+        stateDir: {
+          hardened: ctx.stateDirHardened,
+          path: STATE_DIR,
+          manualCommand: process.platform === 'win32'
+            ? manualDirCommand(STATE_DIR)
+            : `chmod 700 "${STATE_DIR}"`,
+        },
+      });
+      return true;
+    }
+    if (req.method === 'POST' && url.pathname === '/api/security') {
+      const body = await readBody();
+      if (body.rehardenStateDir === true) {
+        ctx.stateDirHardened = null;
+        ctx.hardenStateDirAcl();
+        sendJson({ ok: ctx.stateDirHardened === true, hardened: ctx.stateDirHardened, path: STATE_DIR });
+        return true;
+      }
+      const configFile = path.join(ROOT, 'config.json');
+      const file = readConfigObject(configFile);
+      const next = { ...(file.security ?? {}), ...body };
+      if (typeof next.interceptNotify === 'boolean') next.interceptNotify = next.interceptNotify;
+      else if (next.interceptNotify !== undefined) next.interceptNotify = Boolean(next.interceptNotify);
+      file.security = next;
+      atomicWriteJson(configFile, file);
+      cfg.security = { ...(cfg.security ?? {}), ...next };
+      log(`控制台：安全拦截通知已更新（interceptNotify=${cfg.security.interceptNotify}）`);
+      sendJson({ ok: true, security: cfg.security });
+      return true;
+    }
+
+    // ── 控制台访问令牌 ────────────────────────────────────────────────────
+    if (req.method === 'POST' && url.pathname === '/api/console/token') {
+      const body = await readBody();
+      let newToken = String(body.token ?? '').trim();
+      const generated = !newToken;
+      if (generated) {
+        newToken = crypto.randomBytes(24).toString('hex');
+      }
+      if (newToken.length < 16) {
+        sendJson({ ok: false, error: '控制台访问令牌至少需要 16 位；留空可生成随机令牌' }, 400);
+        return true;
+      }
+      if (newToken.length > 128) {
+        sendJson({ ok: false, error: '控制台访问令牌不能超过 128 位' }, 400);
+        return true;
+      }
+      if (!/^[A-Za-z0-9_-]+$/.test(newToken)) {
+        sendJson({ ok: false, error: '控制台访问令牌只能包含字母、数字、下划线或短横线' }, 400);
+        return true;
+      }
+      const configFile = path.join(ROOT, 'config.json');
+      const file = readConfigObject(configFile);
+      file.consoleToken = generated ? '' : newToken;
+      atomicWriteJson(configFile, file);
+      cfg.consoleToken = generated ? '' : newToken;
+      atomicWriteText(path.join(STATE_DIR, 'console-token'), newToken);
+      ctx.consoleToken = newToken;
+      log(`控制台：访问令牌已${generated ? '重新生成' : '手动修改'}（不记录完整值）`);
+      sendJson({ ok: true, token: newToken, generated });
+      return true;
+    }
+
+    // ── 测试发送消息（强制走白名单校验） ──────────────────────────────────
+    if (req.method === 'POST' && url.pathname === '/api/test-send') {
+      const body = await readBody();
+      const kind = body.kind === 'private' ? 'private' : 'group';
+      const id = Number(body.id);
+      const message = String(body.message ?? '').trim();
+      if (!Number.isFinite(id) || id <= 0) { sendJson({ ok: false, error: '目标 id 无效' }, 400); return true; }
+      if (!message) { sendJson({ ok: false, error: '消息不能为空' }, 400); return true; }
+      if (SENSITIVE_RE.test(message)) { sendJson({ ok: false, error: '消息含敏感信息，已阻止发送' }, 403); return true; }
+      if (!ctx.allowed(kind, id, cfg)) { sendJson({ ok: false, error: `目标不在白名单内（${kind} ${id}），请先加入白名单` }, 403); return true; }
+      if (!ctx.modeAllowed(`${kind}:${id}`, kind, id, cfg, ctx.currentMode)) {
+        sendJson({ ok: false, error: `当前模式（${ctx.currentMode}）不允许向 ${kind}:${id} 发送测试消息` }, 403);
+        return true;
+      }
+      try {
+        const safeMessage = ctx.escapeCqText(ctx.redactKnownTokensOnly(message));
+        const result = kind === 'private'
+          ? await bot.sendPrivateMessage(id, text(safeMessage))
+          : await bot.sendGroupMessage(id, text(safeMessage));
+        log(`控制台：测试发送 ${kind}:${id} 成功`);
+        sendJson({ ok: true, kind, id, message_id: result?.message_id ?? result });
+      } catch (error) {
+        sendJson({ ok: false, error: `发送失败: ${error?.message ?? error}` }, 500);
+      }
+      return true;
+    }
+
+    if (req.method === 'POST' && url.pathname === '/api/social/state') {
+      const body = await readBody();
+      const key = String(body.key ?? '').trim();
+      if (!key) { sendJson({ ok: false, error: 'key 不能为空' }, 400); return true; }
+      const phase = body.phase;
+      if (phase === 'active') {
+        ctx.enterActive(key);
+        log(`控制台：手动将 ${key} 设为活跃`);
+        sendJson({ ok: true, key, phase: 'active' });
+      } else if (phase === 'idle') {
+        ctx.leaveActive(key);
+        log(`控制台：手动将 ${key} 设为观望`);
+        sendJson({ ok: true, key, phase: 'idle' });
+      } else {
+        sendJson({ ok: false, error: 'phase 必须是 active 或 idle' }, 400);
+      }
+      return true;
+    }
+
+    // ── 一代仿真群友配置 ──────────────────────────────────────────────────
+    if (req.method === 'GET' && url.pathname === '/api/social') {
+      const stats = {};
+      for (const [k, e] of ctx.social.pendingSummaries.entries()) stats[k] = e.items.length;
+      const states = {};
+      const keys = new Set([...ctx.social.states.keys(), ...ctx.social.recentMessages.keys()]);
+      for (const k of keys) {
+        const st = ctx.social.states.get(k);
+        states[k] = { phase: st?.phase ?? 'idle' };
+      }
+      sendJson({ config: cfg.social, pendingSummaries: stats, states });
+      return true;
+    }
+
+    if (req.method === 'POST' && url.pathname === '/api/social') {
+      const body = await readBody();
+      const configFile = path.join(ROOT, 'config.json');
+      const file = readConfigObject(configFile);
+      const merged = { ...(file.social ?? {}), ...body };
+      for (const k of ['burstProbability', 'burstMaxMessages', 'followUpEnabled', 'followUpProbability', 'followUpDelayMinMs', 'followUpDelayMaxMs', 'followUpCooldownMs']) {
+        delete merged[k];
+      }
+      for (const k of ['triggerProbability', 'activeCheckMinMs', 'activeCheckMaxMs', 'activeReplyDelayMinMs', 'activeReplyDelayMaxMs', 'activeDurationMinMs', 'activeDurationMaxMs', 'idleWindowMs', 'idleRetryProbability', 'idleRetryWaitMs', 'proactiveIdleThresholdMs', 'proactiveCheckMinMs', 'proactiveCheckMaxMs', 'proactiveProbability', 'maxReplyChars', 'contextWindow', 'burstIntervalMinMs', 'burstIntervalMaxMs', 'longGapMinMs', 'longGapMaxMs']) {
+        if (merged[k] !== undefined) {
+          const n = Number(merged[k]);
+          if (Number.isFinite(n) && n >= 0) merged[k] = n;
+        }
+      }
+      for (const k of ['burstIntervalMinMs', 'burstIntervalMaxMs', 'longGapMinMs', 'longGapMaxMs']) {
+        if (merged[k] !== undefined) merged[k] = Math.max(0, Number(merged[k]) || 0);
+      }
+      for (const k of ['triggerProbability', 'idleRetryProbability', 'proactiveProbability', 'skipProbability', 'surrenderProbability', 'longGapProbability']) {
+        if (merged[k] !== undefined) merged[k] = Math.min(1, Math.max(0, Number(merged[k])));
+      }
+      if (merged.contextWindow !== undefined) {
+        merged.contextWindow = Math.min(100, Math.max(1, Math.round(Number(merged.contextWindow))));
+      }
+      for (const k of ['activeDurationEnabled', 'proactiveEnabled', 'burstEnabled']) {
+        if (merged[k] !== undefined) merged[k] = Boolean(merged[k]);
+      }
+      for (const [minK, maxK] of [['activeCheckMinMs', 'activeCheckMaxMs'], ['activeReplyDelayMinMs', 'activeReplyDelayMaxMs'], ['activeDurationMinMs', 'activeDurationMaxMs'], ['proactiveCheckMinMs', 'proactiveCheckMaxMs'], ['burstIntervalMinMs', 'burstIntervalMaxMs'], ['longGapMinMs', 'longGapMaxMs']]) {
+        if (merged[minK] !== undefined && merged[maxK] !== undefined && Number(merged[minK]) > Number(merged[maxK])) {
+          [merged[minK], merged[maxK]] = [merged[maxK], merged[minK]];
+        }
+      }
+      if (Array.isArray(body.mustReplyKeywords)) merged.mustReplyKeywords = body.mustReplyKeywords.map(String);
+      file.social = merged;
+      atomicWriteJson(configFile, file);
+      cfg.social = { ...cfg.social, ...merged };
+      log('控制台：社交配置已更新');
+      sendJson({ ok: true, config: cfg.social });
+      return true;
+    }
+
+    if (req.method === 'POST' && url.pathname === '/api/social/flush') {
+      const body = await readBody();
+      await ctx.flushSummaries(body.key || null);
+      sendJson({ ok: true });
+      return true;
+    }
+
+    // ── 工作区全局重置 / 打开浏览器 / 重启热重载 ─────────────────────────
+    if (req.method === 'POST' && url.pathname === '/api/workspace/reset') {
+      ctx.sessionEpoch += 1;
+      let archivedCount = 0;
+      let stoppedCount = 0;
+      try {
+        const list = unwrap(await withTimeout(api.sessions.list({}), DSH_CONTROL_TIMEOUT_MS, 'sessions.list'), 'session.list');
+        const stateDir = path.resolve(STATE_DIR);
+        const statePrefix = path.normalize(stateDir + path.sep);
+        const normPath = (p) => path.normalize(String(p ?? '').replace(/\//g, path.sep));
+        const isUnderState = (cwd) => process.platform === 'win32'
+          ? cwd.toLowerCase().startsWith(statePrefix.toLowerCase())
+          : cwd.startsWith(statePrefix);
+        for (const item of list.items ?? []) {
+          if (item.origin === 'subagent' || item.parentSessionId) continue;
+          const cwd = normPath(item.cwd);
+          if (isUnderState(cwd)) {
+            try { await withTimeout(api.stopSessionWork(item.sessionId), DSH_CONTROL_TIMEOUT_MS, 'stopSessionWork'); stoppedCount += 1; }
+            catch (error) { log(`⚠️ 停止旧会话失败 ${item.sessionId}：${error?.message ?? error}；请在 DSH 检查旧任务`); }
+            try { await withTimeout(api.workspace.archiveSession({ sessionId: item.sessionId }), DSH_CONTROL_TIMEOUT_MS, 'archiveSession'); archivedCount += 1; } catch {}
+          }
+        }
+      } catch {}
+      for (const entry of ctx.pending.values()) {
+        clearTimeout(entry.timer);
+        ctx.cancelPendingEntry(entry).catch(() => {});
+      }
+      ctx.pending.clear();
+      ctx.queued.clear();
+      ctx.queuedHintAt.clear();
+      ctx.sessionPromises.clear();
+      ctx.drainAllPromptQueues('工作区已清空');
+      ctx.social.states.clear();
+      ctx.social.recentMessages.clear();
+      ctx.messageMediaStore.clear();
+      ctx.seenForwardIds.clear();
+      ctx.social.pendingSummaries.clear();
+      ctx.social.silentContext.clear();
+      ctx.social.silentTurns.clear();
+      ctx.social.exitingSessions.clear();
+      ctx.slangWindows.clear();
+      ctx.slangExtractionCooldowns.clear();
+      ctx.slangSubmitTimes.clear();
+      ctx.cancelAllSocialTimers();
+      ctx.clearAllSocialV2Timers();
+      ctx.socialV2.conversations.clear();
+      ctx.CONVERSATION_TOKENS.clear();
+      ctx.KNOWN_AGENT_TOKENS.clear();
+      ctx.saveSocialV2State();
+      ctx.state.sessions = {};
+      ctx.state.sessionPolicies = {};
+      ctx.reverse.clear();
+      ctx.collectors.clear();
+      ctx.sendToolSucceededSessions.clear();
+      ctx.pendingSendToolCalls.clear();
+      ctx.v2TurnStartAt.clear();
+      ctx.toolCallNames.clear();
+      ctx.saveState();
+      try { fs.writeFileSync(ctx.ACTIVITY_LOG, ''); } catch {}
+      log(`控制台：已清空 QQ 聊天工作区（停止 ${stoppedCount} 个、归档 ${archivedCount} 个会话，映射与活动日志已清空）`);
+      sendJson({ ok: true, archivedCount, stoppedCount });
+      return true;
+    }
+
+    if (req.method === 'POST' && url.pathname === '/api/open-browser') {
+      const targetUrl = ctx.consoleToken
+        ? `http://127.0.0.1:${ctx.boundBridgePort}/?token=${encodeURIComponent(ctx.consoleToken)}`
+        : `http://127.0.0.1:${ctx.boundBridgePort}/`;
+      if (process.platform === 'win32') {
+        const safeCmdUrl = targetUrl.replace(/"/g, '%22');
+        spawnDetached(process.env.ComSpec || 'cmd.exe', ['/d', '/s', '/c', `"start "" "${safeCmdUrl}""`], {
+          detached: true,
+          stdio: 'ignore',
+          windowsHide: true,
+          windowsVerbatimArguments: true,
+        }).unref();
+      } else if (process.platform === 'darwin') {
+        spawnDetached('open', [targetUrl], { detached: true, stdio: 'ignore' }).unref();
+      } else {
+        spawnDetached('xdg-open', [targetUrl], { detached: true, stdio: 'ignore' }).unref();
+      }
+      sendJson({ ok: true, port: ctx.boundBridgePort, url: targetUrl });
+      return true;
+    }
+
+    if (req.method === 'POST' && url.pathname === '/api/restart') {
+      if (process.env.QQ_CAT_SIDECAR_MODE && url.searchParams.get('recycle') !== '1') {
+        try { ctx.saveState(); } catch {}
+        try { ctx.saveSocialV2State(); } catch {}
+        try {
+          const fresh = readConfigObject(path.join(ROOT, 'config.json'));
+          if (fresh.onebot) {
+            cfg.onebot = normalizeOneBotConfig(fresh.onebot);
+            await bot.reconfigure(cfg.onebot);
+            ctx.onebotHealth.connected = Boolean(bot.isConnected);
+          }
+          if (fresh.bilibili) {
+            cfg.bilibili = normalizeBiliConfig(fresh.bilibili);
+            ctx.scheduleBiliWatch();
+          }
+          await ctx.checkDsh();
+        } catch (err) {
+          log('控制台热重载提示:', err?.message ?? err);
+        }
+        sendJson({ ok: true, message: '已在当前面板进程内完成热重载与重连！' });
+        return true;
+      }
+      sendJson({ ok: true, message: '正在重启桥接（若由守护窗口启动，5 秒后自动恢复）…' });
+      setTimeout(() => {
+        log('控制台：重启桥接');
+        try { ctx.saveState(); } catch (error) { log('重启前保存会话映射失败:', error?.message ?? error); }
+        try { ctx.saveSocialV2State(); } catch (error) { log('重启前保存二代会话状态失败:', error?.message ?? error); }
+        ctx.releaseLock();
+        process.exit(0);
+      }, 500);
+      return true;
+    }
+
+    return false;
+  };
+}

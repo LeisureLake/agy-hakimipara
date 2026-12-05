@@ -7,10 +7,12 @@
  * 外加 `local-hash` 纯本地零依赖 256 维多粒度语义向量兜底。
  */
 
+import { DEFAULT_AGY_MODEL } from './agy-client.js';
+
 export const DEFAULT_SEMANTIC_AUX_CONFIG = Object.freeze({
   enabled: false,
   backend: 'antigravity', // 'antigravity' | 'openai-compatible'
-  antigravityModel: 'gemini-3.8-flash-low',
+  antigravityModel: DEFAULT_AGY_MODEL,
   openaiBaseUrl: '',
   openaiApiKey: '',
   openaiChatModel: '',
