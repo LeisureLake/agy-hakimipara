@@ -9,7 +9,15 @@ import crypto from 'node:crypto';
 import { test } from 'node:test';
 import { createBotPermissionsManager } from '../src/bot-permissions.js';
 import { createSilenceJudge } from '../src/silence-judge.js';
-import { createSqliteMemoryEngine, passesMemoryQualityGate } from '../src/memory-sqlite.js';
+import { createSqliteMemoryEngine, passesMemoryQualityGate, cosineSimilarity } from '../src/memory-sqlite.js';
+import {
+  DEFAULT_SEMANTIC_AUX_CONFIG,
+  computeLocalSemanticVector,
+  createSemanticAuxClient,
+  maskSemanticAuxConfig,
+  normalizeSemanticAuxConfig,
+  parseStrictJsonObject,
+} from '../src/semantic-backend.js';
 import { buildMcpConsoleHtml, getConsoleUiHash } from '../src/mcp-console-app.js';
 import { computePercentile, createRuntimeMetrics } from '../src/runtime-metrics.js';
 import { createPromptAuditStore, estimatePromptTokens, estimatePreToggleSavings } from '../src/prompt-audit.js';
@@ -19,6 +27,14 @@ import { clearImageSearchCache, parseBingImagesHtml, webImageSearch } from '../s
 import { createExtensionManager } from '../src/extensions-loader.js';
 import { computeImageDHash, findDuplicateStickers, hammingDistanceHex, importStickerBatch, runStickerBatchAutoTag } from '../src/sticker-ops.js';
 import { buildAgyCliEnv, resolveAgyBinary, resolvePinnedAgyBinary } from '../src/agy-client.js';
+import {
+  detectAudioFormat,
+  detectVideoFormat,
+  prepareNativeAudioFile,
+  prepareNativeVideoFile,
+  pruneMediaCache,
+} from '../src/native-media.js';
+import { decide as guardDecide } from '../cat-workspace/.agents/plugins/qq-cat-runtime/guard-hook.mjs';
 
 test('bot-permissions: 三维优先级（单群覆写 > 身份 > 全局）与频次/数量硬护栏', () => {
   const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'hakimi-perm-'));
@@ -984,4 +1000,304 @@ test('extensions-and-stickers router: 权限拦截与管理接口路由', async 
   } finally {
     fs.rmSync(tmpDir, { recursive: true, force: true });
   }
+});
+
+test('semantic-backend: 归一化脱敏保留密钥、OpenAI 兼容接口与 local-hash 向量相似度', async () => {
+  assert.equal(DEFAULT_SEMANTIC_AUX_CONFIG.enabled, false);
+  const norm = normalizeSemanticAuxConfig({
+    enabled: true,
+    backend: 'openai-compatible',
+    openaiBaseUrl: 'http://127.0.0.1:11434/v1/',
+    openaiApiKey: 'test-k1',
+    openaiChatModel: 'qwen2.5:7b',
+    embeddingEnabled: true,
+    embeddingBackend: 'openai-compatible',
+    embeddingModel: 'bge-m3',
+  });
+  assert.equal(norm.openaiBaseUrl, 'http://127.0.0.1:11434/v1');
+
+  // 空字符串提交保留既有密钥，脱敏输出绝不暴露明文 Key
+  const preserved = normalizeSemanticAuxConfig({ openaiApiKey: '' }, norm);
+  assert.equal(preserved.openaiApiKey, 'test-k1');
+  const masked = maskSemanticAuxConfig(preserved);
+  assert.equal(masked.hasOpenaiApiKey, true);
+  assert.equal('openaiApiKey' in masked, false);
+
+  assert.deepEqual(parseStrictJsonObject('好的：```json\n{"speak": true, "confidence": 0.9}\n```'), { speak: true, confidence: 0.9 });
+
+  const v1 = computeLocalSemanticVector('九阳电饭煲煮黑米粥');
+  const v2 = computeLocalSemanticVector('用九阳电饭煲熬粥');
+  const v3 = computeLocalSemanticVector('RTX 4090 显卡驱动程序更新');
+  assert.equal(v1.length, 256);
+  assert.ok(cosineSimilarity(v1, v2) > cosineSimilarity(v1, v3), '相近语义的 local-hash 向量余弦相似度应更高');
+
+  const client = createSemanticAuxClient({
+    getConfig: () => norm,
+    fetchImpl: async (url) => {
+      if (String(url).endsWith('/chat/completions')) {
+        return {
+          ok: true,
+          status: 200,
+          text: async () => JSON.stringify({ choices: [{ message: { content: '{"speak":true,"confidence":0.88,"reason":"反讽接梗"}' } }] }),
+        };
+      }
+      if (String(url).endsWith('/embeddings')) {
+        return {
+          ok: true,
+          status: 200,
+          text: async () => JSON.stringify({ data: [{ embedding: [3, 4] }] }),
+        };
+      }
+      throw new Error('unexpected url');
+    },
+  });
+  const judgeOut = await client.judgeSilenceWithLlm({ key: 'group:1', text: '你可真是个大聪明' });
+  assert.equal(judgeOut.speak, true);
+  assert.equal(judgeOut.confidence, 0.88);
+  const embVec = await client.embedText('测试向量');
+  assert.equal(embVec.length, 2);
+  assert.ok(Math.abs(embVec[0] - 0.6) < 0.01 && Math.abs(embVec[1] - 0.8) < 0.01);
+});
+
+test('silence-judge evaluateAsync: 灰区轻量二审改判、直@免二审与异常降级纯规则', async () => {
+  const judge = createSilenceJudge({ mode: 'active', threshold: 0.45 });
+  let llmCalls = 0;
+
+  // 1. 分数在灰区 (0.28 base -> 在 [0.20, 0.68]) 且模型识别出反讽接梗 -> 改判放行
+  const resSpeak = await judge.evaluateAsync({
+    key: 'group:1001',
+    reason: 'random',
+    text: '真是太聪明啦', // base 0.28 < 0.45，纯规则本会拦截
+    isDirect: false,
+    llmJudge: async () => {
+      llmCalls += 1;
+      return { speak: true, confidence: 0.85, reason: '识别为群友反讽接梗' };
+    },
+  });
+  assert.equal(llmCalls, 1);
+  assert.equal(resSpeak.blocked, false);
+  assert.equal(resSpeak.llmOverride, true);
+
+  // 2. 私聊或直接 @ 永不消耗 LLM 二审
+  const resDirect = await judge.evaluateAsync({
+    key: 'private:84047590',
+    text: '在吗',
+    isDirect: true,
+    llmJudge: async () => { llmCalls += 99; return { speak: false, confidence: 1 }; },
+  });
+  assert.equal(resDirect.bypassed, true);
+  assert.equal(llmCalls, 1);
+
+  // 3. LLM 超时/报错自动回退纯规则拦截
+  const resErr = await judge.evaluateAsync({
+    key: 'group:1001',
+    reason: 'random',
+    text: '今晚晚饭', // score = 0.28 < 0.45
+    isDirect: false,
+    llmJudge: async () => { throw new Error('timeout'); },
+  });
+  assert.equal(resErr.blocked, true);
+  assert.equal(resErr.llmFallback, true);
+  assert.equal(judge.getStats().llmFallbacks, 1);
+});
+
+test('memory-sqlite 向量第三通道召回、私聊隔离与夜间 Sleep LLM 归纳', async () => {
+  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'hakimi-vec-sleep-'));
+  const mem = createSqliteMemoryEngine({ stateDir: tmpDir });
+  const now = Date.now();
+  try {
+    // 写入两条无共同字面词的事实 + 1条私聊秘密事实
+    const fSem = mem.addFact({ scope: 'group:1001', content: '阿杰对贝类水产品严重过敏不能吃海鲜', importance: 4, nowMs: now });
+    const fOther = mem.addFact({ scope: 'group:1001', content: '群友每周五晚上九点准时打羽毛球', importance: 4, nowMs: now });
+    const fDm = mem.addFact({ scope: 'private:84047590', ownerUid: '84047590', visibility: 'dm', content: '我其实非常喜欢大虾和螃蟹只是在群里装过敏', importance: 5, nowMs: now });
+    assert.ok(fSem.ok && fOther.ok && fDm.ok);
+
+    // 构造强对比正交向量，模拟语义向量把查询 "想约大虾和螃蟹自助" 命中到 "贝类水产品过敏"
+    const mockEmbed = async (txt) => {
+      if (/大虾|螃蟹|贝类|海鲜/.test(txt)) return [1, 0, 0];
+      if (/羽毛球|周五/.test(txt)) return [0, 1, 0];
+      return [0, 0, 1];
+    };
+    await mem.syncMissingEmbeddings({ embedFn: mockEmbed, modelName: 'mock-vec', limit: 20 });
+    assert.equal(mem.getEmbeddingStats().embeddedFacts, 3);
+
+    // 群聊召回：严格屏蔽 private dm 向量，且因第三向量通道把无共同字面词的 fSem 拉回第一名
+    const groupHits = await mem.recallAsync({
+      scope: 'group:1001',
+      query: '今晚要不要去吃大虾',
+      limit: 2,
+      includeDm: false,
+      embedFn: mockEmbed,
+      vectorWeight: 0.75,
+    });
+    assert.ok(groupHits.length >= 1);
+    assert.equal(groupHits[0].id, fSem.id);
+    assert.equal(groupHits.some((h) => h.visibility === 'dm'), false, '群聊向量检索绝不能泄露私聊秘密');
+
+    // 删除事实后向量统计联动下降
+    mem.deleteFact(fOther.id);
+    assert.equal(mem.getEmbeddingStats().embeddedFacts, 2);
+
+    // 写入 6 条群消息触发 runSleepConsolidationAsync 按单群隔离归纳
+    for (let i = 0; i < 6; i += 1) {
+      mem.recordEvent({ scope: 'group:1001', userId: '2001', nickname: '阿杰', text: `第${i + 1}条聊机械键盘红轴手感`, ts: now - 1000 * (6 - i) });
+    }
+    const llmSleepRes = await mem.runSleepConsolidationAsync({
+      nowMs: now,
+      llmConsolidate: async ({ scope }) => ({
+        summary: `${scope} 最近在讨论外设和聚餐`,
+        facts: [{ content: '阿杰偏爱机械键盘红轴的轻柔触发手感', category: '偏好', importance: 4, factKey: 'keyboard_switch' }],
+      }),
+      embedFn: mockEmbed,
+      embedModel: 'mock-vec',
+    });
+    assert.equal(llmSleepRes.llmScopesProcessed, 1);
+    assert.equal(llmSleepRes.llmFactsAdded, 1);
+    assert.ok(llmSleepRes.embeddingsSynced >= 1);
+  } finally {
+    mem.close();
+    fs.rmSync(tmpDir, { recursive: true, force: true });
+  }
+});
+
+test('/api/semantic-aux 路由鉴权、脱敏与更新保留密钥', async () => {
+  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'hakimi-sem-route-'));
+  const cfgObj = {
+    allow: { groups: ['101'] },
+    semanticAux: normalizeSemanticAuxConfig({ enabled: false, openaiApiKey: 'test-k2' }),
+  };
+  try {
+    fs.writeFileSync(path.join(tmpDir, 'config.json'), '{}', 'utf8');
+    const router = createBridgeRouter({
+      getCfg: () => cfgObj,
+      ROOT: tmpDir,
+      readConfigObject: () => ({ ...cfgObj }),
+      atomicWriteJson: (fp, data) => fs.writeFileSync(fp, JSON.stringify(data), 'utf8'),
+      botPermissions: { getConfig: () => ({ global: {} }), updateConfig: () => ({}) },
+      silenceJudge: createSilenceJudge(),
+      sqliteMemory: { getEmbeddingStats: () => ({ totalFacts: 5, embeddedFacts: 2, missingFacts: 3, models: [] }) },
+      semanticAux: { testConnectivity: async () => ({ ok: true, chat: { ok: true, latencyMs: 12 } }) },
+      normalizeSemanticAuxConfig,
+      maskSemanticAuxConfig,
+      promptAudit: createPromptAuditStore(),
+      tokenLedger: { summary: () => ({ totals: {} }), stats: () => ({}), series: () => ({}), conversation: () => null, recent: () => [], reset: () => {} },
+      priceTable: { symbol: '$' },
+      getBoundBridgePort: () => 3120,
+    });
+    const sent = [];
+    let bodyToRead = {};
+    const helpers = { readBody: async () => bodyToRead, sendJson: (payload, status = 200) => sent.push({ payload, status }) };
+
+    assert.equal(await router({ method: 'GET', headers: { 'x-agent-token': 'tok' } }, {}, new URL('http://127.0.0.1:3120/api/semantic-aux'), helpers), true);
+    assert.equal(sent.at(-1).status, 403);
+
+    assert.equal(await router({ method: 'GET', headers: {} }, {}, new URL('http://127.0.0.1:3120/api/semantic-aux'), helpers), true);
+    assert.equal(sent.at(-1).payload.ok, true);
+    assert.equal(sent.at(-1).payload.config.hasOpenaiApiKey, true);
+    assert.equal('openaiApiKey' in sent.at(-1).payload.config, false);
+
+    bodyToRead = { enabled: true, llmSilenceJudgeEnabled: true, openaiApiKey: '' };
+    assert.equal(await router({ method: 'POST', headers: {} }, {}, new URL('http://127.0.0.1:3120/api/semantic-aux'), helpers), true);
+    assert.equal(cfgObj.semanticAux.enabled, true);
+    assert.equal(cfgObj.semanticAux.openaiApiKey, 'test-k2');
+  } finally {
+    fs.rmSync(tmpDir, { recursive: true, force: true });
+  }
+});
+
+test('native-media: MP4/MP3 魔数校验、受控缓存落盘复用、非法字节拒绝与容量清理', () => {
+  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'hakimi-native-media-'));
+  const cacheDir = path.join(tmpDir, 'media-cache');
+  try {
+    const fakeMp4 = Buffer.concat([
+      Buffer.from([0x00, 0x00, 0x00, 0x18]),
+      Buffer.from('ftypmp42', 'ascii'),
+      Buffer.alloc(128, 0x11),
+    ]);
+    const fakeMp3 = Buffer.concat([Buffer.from('ID3\x04\x00\x00\x00\x00\x00\x00', 'binary'), Buffer.alloc(96, 0x22)]);
+    const fakeSilk = Buffer.from('\x02#!SILK_V3' + 'abc'.repeat(10), 'binary');
+    const badBuf = Buffer.from('not-a-media-file-at-all');
+
+    assert.equal(detectVideoFormat(fakeMp4), '.mp4');
+    assert.equal(detectVideoFormat(badBuf), '');
+    assert.equal(detectAudioFormat(fakeMp3), '.mp3');
+    assert.equal(detectAudioFormat(fakeSilk), '.silk');
+    assert.equal(detectAudioFormat(badBuf), '');
+
+    const vid1 = prepareNativeVideoFile({ buffer: fakeMp4, cacheDir });
+    assert.equal(vid1.ok, true);
+    assert.match(path.basename(vid1.filePath), /^vid_[0-9a-f]{16}\.mp4$/);
+    assert.equal(vid1.fromCache, false);
+    const vid2 = prepareNativeVideoFile({ buffer: fakeMp4, cacheDir });
+    assert.equal(vid2.ok, true);
+    assert.equal(vid2.fromCache, true);
+    assert.equal(vid2.filePath, vid1.filePath);
+
+    const aud1 = prepareNativeAudioFile({ buffer: fakeMp3, cacheDir });
+    assert.equal(aud1.ok, true);
+    assert.match(path.basename(aud1.filePath), /^aud_[0-9a-f]{16}\.mp3$/);
+
+    const silkReject = prepareNativeAudioFile({ buffer: fakeSilk, cacheDir });
+    assert.equal(silkReject.ok, false);
+    assert.match(silkReject.error, /SILK/);
+
+    const badVid = prepareNativeVideoFile({ buffer: badBuf, cacheDir });
+    assert.equal(badVid.ok, false);
+
+    // 过期清理
+    const oldTs = Date.now() - 10_000_000;
+    fs.utimesSync(aud1.filePath, new Date(oldTs), new Date(oldTs));
+    const pruned = pruneMediaCache(cacheDir, { maxAgeMs: 3600_000, maxTotalBytes: 10_000_000 });
+    assert.equal(pruned.removed, 1);
+    assert.equal(fs.existsSync(aud1.filePath), false);
+    assert.equal(fs.existsSync(vid1.filePath), true);
+  } finally {
+    fs.rmSync(tmpDir, { recursive: true, force: true });
+  }
+});
+
+test('guard-hook.mjs: 精确放行 state/media-cache 受控音视频，严拒同目录非媒体与越权路径', () => {
+  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'hakimi-guard-av-'));
+  const prevDataDir = process.env.QQ_CAT_DATA_DIR;
+  try {
+    process.env.QQ_CAT_DATA_DIR = tmpDir;
+    const cacheDir = path.join(tmpDir, 'state', 'media-cache');
+    fs.mkdirSync(cacheDir, { recursive: true });
+    const mp4Path = path.join(cacheDir, 'vid_0123456789abcdef.mp4');
+    const mp3Path = path.join(cacheDir, 'aud_0123456789abcdef.mp3');
+    const jsonSameDir = path.join(cacheDir, 'vid_0123456789abcdef.json');
+    const nestedFile = path.join(cacheDir, 'sub', 'vid_0123456789abcdef.mp4');
+    const outsideMp4 = path.join(tmpDir, 'outside.mp4');
+    const configEscape = path.join(cacheDir, '..', '..', 'config.json');
+
+    fs.writeFileSync(mp4Path, 'mp4');
+    fs.writeFileSync(mp3Path, 'mp3');
+
+    assert.equal(guardDecide({ toolCall: { name: 'read_file', args: { AbsolutePath: mp4Path } } }).decision, 'allow');
+    assert.equal(guardDecide({ toolCall: { name: 'read_file', args: { Path: mp3Path } } }).decision, 'allow');
+
+    assert.equal(guardDecide({ toolCall: { name: 'read_file', args: { AbsolutePath: jsonSameDir } } }).decision, 'deny');
+    assert.equal(guardDecide({ toolCall: { name: 'read_file', args: { AbsolutePath: nestedFile } } }).decision, 'deny');
+    assert.equal(guardDecide({ toolCall: { name: 'read_file', args: { AbsolutePath: outsideMp4 } } }).decision, 'deny');
+    assert.equal(guardDecide({ toolCall: { name: 'read_file', args: { AbsolutePath: configEscape } } }).decision, 'deny');
+  } finally {
+    if (prevDataDir === undefined) delete process.env.QQ_CAT_DATA_DIR;
+    else process.env.QQ_CAT_DATA_DIR = prevDataDir;
+    fs.rmSync(tmpDir, { recursive: true, force: true });
+  }
+});
+
+test('bridge & mcp-onebot-safe: QQ 音视频段提取、端点鉴权与 MCP 工具完整接线', () => {
+  const mcpSrc = fs.readFileSync(path.join(process.cwd(), 'src', 'mcp-onebot-safe.js'), 'utf8');
+  assert.match(mcpSrc, /'qq_get_message_video'/);
+  assert.match(mcpSrc, /\/api\/images\/video\?/);
+  assert.match(mcpSrc, /'qq_get_message_audio'/);
+  assert.match(mcpSrc, /\/api\/images\/audio\?/);
+
+  const bridgeSrc = fs.readFileSync(path.join(process.cwd(), 'src', 'bridge.js'), 'utf8');
+  assert.match(bridgeSrc, /seg\.type === 'video'/);
+  assert.match(bridgeSrc, /seg\.type === 'record'/);
+  assert.match(bridgeSrc, /url\.pathname === '\/api\/images\/video'/);
+  assert.match(bridgeSrc, /url\.pathname === '\/api\/images\/audio'/);
+  assert.match(bridgeSrc, /fetchOneBotAvBuffer/);
 });

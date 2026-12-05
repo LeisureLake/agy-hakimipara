@@ -1411,6 +1411,82 @@ if (cfg.socialV2?.tools?.getImages !== false) {
       }
     }
   );
+
+  server.tool(
+    'qq_get_message_video',
+    '获取指定 QQ 消息中的短视频。默认 mode="native" 将视频压缩到受控大小后落盘到安全缓存目录并返回 filePath，拿到 filePath 后请立即调用内置 read_file(Path=filePath) 原生观看连续画面并听音轨；若处于不支持原生视频的环境或需省流总览，可传 mode="grid" 直接返回 3×3 九宫格画面。',
+    {
+      key: z.string().describe('会话 key，格式 group:群号 或 private:QQ号'),
+      messageId: z.union([z.number(), z.string()]).describe('要查看的视频消息 id（或二代本地 seq）'),
+      token: z.string().optional().describe('二代会话令牌（reserved2 下必填）'),
+      mode: z.enum(['native', 'grid']).optional().describe('native=返回受控 mp4 路径供 read_file 原生读取（默认）；grid=返回 3×3 抽帧拼图'),
+    },
+    async ({ key, messageId, token, mode }) => {
+      try {
+        const q = new URLSearchParams({ key, messageId: String(messageId), mode: mode || 'native' });
+        const data = await agentApi(`/api/images/video?${q.toString()}`, {
+          headers: token ? { 'x-agent-token': token } : {},
+          timeoutMs: 180000,
+        });
+        const videos = Array.isArray(data?.videos) ? data.videos : [];
+        if (!videos.length) {
+          return { content: [{ type: 'text', text: `消息 ${messageId} 没有可读取的视频：${data?.note || '未找到'}` }] };
+        }
+        const content = [];
+        const notes = [];
+        for (const v of videos) {
+          if (v?.ok && v.mode === 'grid' && v.data && v.mimeType) {
+            notes.push(`[视频${v.index} 九宫格画面 (${Math.round((v.bytes || 0) / 1024)}KB)]`);
+            content.push({ type: 'image', mimeType: v.mimeType, data: v.data });
+          } else if (v?.ok && v.filePath) {
+            notes.push(`[视频${v.index} 已就绪 (${v.mimeType}, ${Math.round((v.bytes || 0) / 1024)}KB)] 请立即调用 read_file(Path=${JSON.stringify(v.filePath)}) 原生观看视频画面与声音。`);
+          } else {
+            notes.push(`[视频${v.index} 获取失败：${v?.error || '未知原因'}]`);
+          }
+        }
+        content.unshift({ type: 'text', text: notes.join('\n') });
+        return { content };
+      } catch (error) {
+        return { content: [{ type: 'text', text: `获取视频失败：${error?.message ?? error}` }], isError: true };
+      }
+    }
+  );
+
+  server.tool(
+    'qq_get_message_audio',
+    '获取指定 QQ 消息中的语音或音频文件。会同时尝试返回 QQ 语音转文字（若有）及经压缩落盘的受控音频 filePath；当需要听出唱歌、语气情绪、BGM 或原声细节（或网关无转写）时，直接调用内置 read_file(Path=filePath) 原生收听音频。',
+    {
+      key: z.string().describe('会话 key，格式 group:群号 或 private:QQ号'),
+      messageId: z.union([z.number(), z.string()]).describe('要收听的语音/音频消息 id（或二代本地 seq）'),
+      token: z.string().optional().describe('二代会话令牌（reserved2 下必填）'),
+    },
+    async ({ key, messageId, token }) => {
+      try {
+        const q = new URLSearchParams({ key, messageId: String(messageId) });
+        const data = await agentApi(`/api/images/audio?${q.toString()}`, {
+          headers: token ? { 'x-agent-token': token } : {},
+          timeoutMs: 120000,
+        });
+        const audios = Array.isArray(data?.audios) ? data.audios : [];
+        const lines = [];
+        if (data?.transcript) lines.push(`【QQ 语音转文字】${data.transcript}`);
+        if (!audios.length) {
+          lines.push(`消息 ${messageId} 没有可读取的音频文件：${data?.note || '未找到'}`);
+          return { content: [{ type: 'text', text: lines.join('\n') }] };
+        }
+        for (const a of audios) {
+          if (a?.ok && a.filePath) {
+            lines.push(`[音频${a.index} 已就绪 (${a.mimeType}, ${Math.round((a.bytes || 0) / 1024)}KB)] 如需听原声/唱歌/语气，请直接调用 read_file(Path=${JSON.stringify(a.filePath)})。`);
+          } else {
+            lines.push(`[音频${a.index} 获取失败：${a?.error || '未知原因'}]`);
+          }
+        }
+        return { content: [{ type: 'text', text: lines.join('\n') }] };
+      } catch (error) {
+        return { content: [{ type: 'text', text: `获取音频失败：${error?.message ?? error}` }], isError: true };
+      }
+    }
+  );
 }
 
 // ── 表情包体系工具（二代仿真模式） ─────────────────────────────────────────

@@ -144,6 +144,55 @@ function isAllowedMcpSchemaPath(rawPath) {
 }
 
 const ALLOWED_OFFLOADED_MEDIA_RE = /^(?:[0-9a-f-]+\/\.system_generated\/steps\/\d+\/media_\d+|[0-9a-f-]+\/[^/\\]+)\.(png|jpe?g|webp|gif)$/i;
+const ALLOWED_NATIVE_MEDIA_FILE_RE = /^(?:vid|aud)_[0-9a-f]{12,40}\.(?:mp4|webm|mov|mp3|wav|m4a|ogg|aac)$/i;
+
+function getAllowedMediaCacheDirs() {
+  const dirs = [];
+  const envData = String(process.env.QQ_CAT_DATA_DIR || '').trim();
+  if (envData) dirs.push(path.resolve(envData, 'state', 'media-cache'));
+  const home = os.homedir();
+  try {
+    const ptrFile = path.join(home, '.gemini', 'agy-hakimipara-datadir.json');
+    if (fs.existsSync(ptrFile)) {
+      const parsed = JSON.parse(fs.readFileSync(ptrFile, 'utf8').replace(/^\uFEFF/, ''));
+      const dd = String(parsed?.dataDir || '').trim();
+      if (dd) dirs.push(path.resolve(dd, 'state', 'media-cache'));
+    }
+  } catch {}
+  dirs.push(path.resolve(home, '.gemini', 'agy-hakimipara', 'state', 'media-cache'));
+  dirs.push(path.resolve(path.dirname(__filename), '..', '..', '..', '..', 'state', 'media-cache'));
+  return [...new Set(dirs)];
+}
+
+function isAllowedNativeMediaCachePath(rawPath) {
+  if (typeof rawPath !== 'string') return false;
+  const trimmed = rawPath.trim();
+  if (!trimmed || trimmed.includes('\0')) return false;
+
+  const cacheDirs = getAllowedMediaCacheDirs();
+  const resolved = path.resolve(trimmed);
+
+  const checkResolved = (candidate) => cacheDirs.some((cacheDir) => {
+    const rel = path.relative(cacheDir, candidate);
+    if (!rel || rel.startsWith('..') || path.isAbsolute(rel)) return false;
+    // 只允许 media-cache 下的直接子文件，禁止任何子目录
+    if (rel.includes('/') || rel.includes('\\')) return false;
+    return ALLOWED_NATIVE_MEDIA_FILE_RE.test(rel);
+  });
+
+  if (!checkResolved(resolved)) return false;
+
+  try {
+    if (fs.existsSync(resolved)) {
+      const real = fs.realpathSync(resolved);
+      if (!checkResolved(real)) return false;
+    }
+  } catch {
+    return false;
+  }
+
+  return true;
+}
 
 function isAllowedOffloadedMediaPath(rawPath) {
   if (typeof rawPath !== 'string') return false;
@@ -277,12 +326,12 @@ export function decide(payload) {
 
   if (SCHEMA_READ_TOOLS.has(toolName)) {
     const targetPath = args.AbsolutePath ?? args.Path ?? args.path ?? args.file_path ?? args.filePath ?? args.TargetFile ?? '';
-    if (isAllowedMcpSchemaPath(targetPath) || isAllowedOffloadedMediaPath(targetPath)) {
+    if (isAllowedMcpSchemaPath(targetPath) || isAllowedOffloadedMediaPath(targetPath) || isAllowedNativeMediaCachePath(targetPath)) {
       return { decision: 'allow' };
     }
     return {
       decision: 'deny',
-      reason: 'QQ 聊天安全边界：仅允许读取白名单 MCP schema 或会话媒体图片，禁止读取其他本机文件。',
+      reason: 'QQ 聊天安全边界：仅允许读取白名单 MCP schema 或受控会话媒体文件，禁止读取其他本机文件。',
     };
   }
 

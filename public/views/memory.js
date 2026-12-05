@@ -1227,6 +1227,7 @@ function syncMemGroupDropdowns(r) {
 }
 
 async function refreshSqliteMemoryOverview() {
+  if (typeof loadSemanticAuxPanel === 'function') void loadSemanticAuxPanel();
   const profList = document.getElementById('memV2ProfileList');
   const factList = document.getElementById('memV2FactList');
   if (!profList && !factList) return;
@@ -1388,3 +1389,141 @@ document.getElementById('v2LockAgentWakeOverride')?.addEventListener('change', a
   }
 });
 
+
+// ── 可选语义增强配置面板（双后端：Antigravity 轻量模型 / OpenAI 兼容 & Ollama）──
+function syncSemanticAuxVisibility() {
+  const backend = document.getElementById('semAuxBackend')?.value || 'antigravity';
+  const embedBackend = document.getElementById('semAuxEmbedBackend')?.value || 'openai-compatible';
+  const openaiBox = document.getElementById('semAuxOpenaiFields');
+  const embedBox = document.getElementById('semAuxEmbedRemoteFields');
+  if (openaiBox) openaiBox.hidden = backend !== 'openai-compatible';
+  if (embedBox) embedBox.hidden = embedBackend !== 'openai-compatible';
+}
+
+function renderSemanticAuxStatus(r) {
+  const msg = document.getElementById('semAuxStatusMsg');
+  if (!msg) return;
+  const es = r?.embeddingStats || {};
+  const ss = r?.silenceStats || {};
+  const total = Number(es.totalFacts) || 0;
+  const emb = Number(es.embeddedFacts) || 0;
+  const cov = total > 0 ? `${emb}/${total} 条事实已建向量` : '暂无事实向量';
+  const llmTxt = Number(ss.llmEvaluated) > 0
+    ? ` · 判官二审 ${ss.llmEvaluated} 次（改判 ${ss.llmOverrides || 0} / 回退 ${ss.llmFallbacks || 0}）`
+    : '';
+  msg.textContent = `向量覆盖：${cov}${llmTxt}`;
+  msg.className = 'meta';
+}
+
+async function loadSemanticAuxPanel() {
+  if (!document.getElementById('section-semantic-aux')) return;
+  try {
+    const r = await api('/api/semantic-aux');
+    if (!r?.ok || !r.config) return;
+    const c = r.config;
+    const setChk = (id, v) => {
+      const el = document.getElementById(id);
+      if (el && document.activeElement !== el) el.checked = Boolean(v);
+    };
+    const setVal = (id, v) => {
+      const el = document.getElementById(id);
+      if (el && document.activeElement !== el) el.value = String(v ?? '');
+    };
+    setChk('semAuxEnabled', c.enabled);
+    setChk('semAuxSilenceLlm', c.llmSilenceJudgeEnabled);
+    setChk('semAuxSleepLlm', c.sleepLlmEnabled);
+    setChk('semAuxEmbedEnabled', c.embeddingEnabled);
+    setVal('semAuxBackend', c.backend || 'antigravity');
+    setVal('semAuxAgyModel', c.antigravityModel || 'gemini-3.8-flash-low');
+    setVal('semAuxOpenaiUrl', c.openaiBaseUrl || '');
+    setVal('semAuxOpenaiModel', c.openaiChatModel || '');
+    setVal('semAuxEmbedBackend', c.embeddingBackend || 'openai-compatible');
+    setVal('semAuxEmbedUrl', c.embeddingBaseUrl || '');
+    setVal('semAuxEmbedModel', c.embeddingModel || '');
+    const okEl = document.getElementById('semAuxOpenaiKey');
+    if (okEl) okEl.placeholder = c.hasOpenaiApiKey ? '已保存密钥（留空保持不变）' : 'sk-... 或留空';
+    const ekEl = document.getElementById('semAuxEmbedKey');
+    if (ekEl) ekEl.placeholder = c.hasEmbeddingApiKey ? '已保存密钥（留空保持不变）' : '留空则复用或保持已存';
+    syncSemanticAuxVisibility();
+    renderSemanticAuxStatus(r);
+  } catch {}
+}
+
+document.getElementById('semAuxBackend')?.addEventListener('change', syncSemanticAuxVisibility);
+document.getElementById('semAuxEmbedBackend')?.addEventListener('change', syncSemanticAuxVisibility);
+
+document.getElementById('semAuxSaveBtn')?.addEventListener('click', async function () {
+  this.disabled = true;
+  const msg = document.getElementById('semAuxStatusMsg');
+  try {
+    const kOpenai = document.getElementById('semAuxOpenaiKey')?.value?.trim() || '';
+    const kEmbed = document.getElementById('semAuxEmbedKey')?.value?.trim() || '';
+    const payload = {
+      enabled: Boolean(document.getElementById('semAuxEnabled')?.checked),
+      llmSilenceJudgeEnabled: Boolean(document.getElementById('semAuxSilenceLlm')?.checked),
+      sleepLlmEnabled: Boolean(document.getElementById('semAuxSleepLlm')?.checked),
+      embeddingEnabled: Boolean(document.getElementById('semAuxEmbedEnabled')?.checked),
+      backend: document.getElementById('semAuxBackend')?.value || 'antigravity',
+      antigravityModel: document.getElementById('semAuxAgyModel')?.value?.trim() || 'gemini-3.8-flash-low',
+      openaiBaseUrl: document.getElementById('semAuxOpenaiUrl')?.value?.trim() || '',
+      openaiApiKey: kOpenai,
+      openaiChatModel: document.getElementById('semAuxOpenaiModel')?.value?.trim() || '',
+      embeddingBackend: document.getElementById('semAuxEmbedBackend')?.value || 'openai-compatible',
+      embeddingBaseUrl: document.getElementById('semAuxEmbedUrl')?.value?.trim() || '',
+      embeddingApiKey: kEmbed,
+      embeddingModel: document.getElementById('semAuxEmbedModel')?.value?.trim() || '',
+    };
+    const r = await api('/api/semantic-aux', 'POST', payload);
+    if (r?.ok) {
+      if (document.getElementById('semAuxOpenaiKey')) document.getElementById('semAuxOpenaiKey').value = '';
+      if (document.getElementById('semAuxEmbedKey')) document.getElementById('semAuxEmbedKey').value = '';
+      renderSemanticAuxStatus(r);
+      showConsoleToast('✅ 已保存语义增强配置');
+      await loadSemanticAuxPanel();
+    } else if (msg) {
+      msg.textContent = '❌ ' + (r?.error || '保存失败');
+      msg.className = 'meta err';
+    }
+  } finally {
+    this.disabled = false;
+  }
+});
+
+document.getElementById('semAuxTestBtn')?.addEventListener('click', async function () {
+  this.disabled = true;
+  const msg = document.getElementById('semAuxStatusMsg');
+  if (msg) { msg.textContent = '正在测试模型与 Embedding 连通性…'; msg.className = 'meta'; }
+  try {
+    const r = await api('/api/semantic-aux/test', 'POST', {});
+    const chatPart = r?.chat?.ok ? `对话连通(${r.chat.model}, ${r.chat.latencyMs}ms)` : `对话失败(${r?.chat?.error || 'err'})`;
+    const embPart = r?.embedding
+      ? (r.embedding.ok ? ` · 向量连通(${r.embedding.dim}维, ${r.embedding.latencyMs}ms)` : ` · 向量失败(${r.embedding.error})`)
+      : '';
+    if (msg) {
+      msg.textContent = (r?.ok ? '✅ ' : '❌ ') + chatPart + embPart;
+      msg.className = r?.ok ? 'meta ok' : 'meta err';
+    }
+  } catch (err) {
+    if (msg) { msg.textContent = '❌ ' + (err?.message ?? err); msg.className = 'meta err'; }
+  } finally {
+    this.disabled = false;
+  }
+});
+
+document.getElementById('semAuxSyncEmbedBtn')?.addEventListener('click', async function () {
+  this.disabled = true;
+  const msg = document.getElementById('semAuxStatusMsg');
+  if (msg) { msg.textContent = '正在批量补全缺失事实向量…'; msg.className = 'meta'; }
+  try {
+    const r = await api('/api/semantic-aux/sync-embeddings', 'POST', { limit: 60 });
+    if (r?.ok) {
+      renderSemanticAuxStatus(r);
+      showConsoleToast(`⚡ 本次补全 ${r.embedded || 0} 条向量（失败 ${r.failed || 0}）`);
+    } else if (msg) {
+      msg.textContent = '❌ ' + (r?.error || '向量同步失败');
+      msg.className = 'meta err';
+    }
+  } finally {
+    this.disabled = false;
+  }
+});

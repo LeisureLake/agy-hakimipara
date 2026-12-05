@@ -36,6 +36,9 @@ export function createSilenceJudge(initialConfig = DEFAULT_SILENCE_JUDGE_CONFIG)
     actuallyBlocked: 0,
     passed: 0,
     estimatedSavedTokens: 0,
+    llmEvaluated: 0,
+    llmOverrides: 0,
+    llmFallbacks: 0,
     recentDecisions: [], // 最近 20 条判定轨迹，供控制台抽检
   };
 
@@ -148,6 +151,78 @@ export function createSilenceJudge(initialConfig = DEFAULT_SILENCE_JUDGE_CONFIG)
     };
   }
 
+  /**
+   * 异步增强评估：先过纯规则初筛，仅当分数落入灰区 [0.20, 0.68] 且传入 llmJudge 时触发轻量模型二审，
+   * 异常或低置信度（< 0.6）时无感回退纯规则结论。
+   */
+  async function evaluateAsync({
+    key = '',
+    reason = '',
+    text = '',
+    recentMessages = [],
+    isDirect = false,
+    nowMs = Date.now(),
+    llmJudge = null,
+  } = {}) {
+    const base = evaluate({ key, reason, text, recentMessages, isDirect, nowMs });
+    if (base.bypassed || typeof llmJudge !== 'function') {
+      return base;
+    }
+    if (base.score < 0.20 || base.score > 0.68) {
+      return base;
+    }
+
+    stats.llmEvaluated += 1;
+    try {
+      const llmRes = await llmJudge({ key, text, recentMessages });
+      const conf = Number(llmRes?.confidence);
+      if (!llmRes || typeof llmRes.speak !== 'boolean' || (Number.isFinite(conf) && conf < 0.6)) {
+        stats.llmFallbacks += 1;
+        return { ...base, llmFallback: true };
+      }
+
+      const nextWouldSkip = !llmRes.speak;
+      const nextBlocked = config.mode === 'active' && nextWouldSkip;
+      const changedDirection = nextWouldSkip !== base.wouldSkip;
+      if (changedDirection) {
+        stats.llmOverrides += 1;
+        if (base.wouldSkip) stats.wouldSkip = Math.max(0, stats.wouldSkip - 1);
+        else stats.passed = Math.max(0, stats.passed - 1);
+        if (nextWouldSkip) stats.wouldSkip += 1;
+        else stats.passed += 1;
+
+        if (base.blocked && !nextBlocked) {
+          stats.actuallyBlocked = Math.max(0, stats.actuallyBlocked - 1);
+          stats.estimatedSavedTokens = Math.max(0, stats.estimatedSavedTokens - 18000);
+        } else if (!base.blocked && nextBlocked) {
+          stats.actuallyBlocked += 1;
+          stats.estimatedSavedTokens += 18000;
+        }
+      }
+
+      const finalReason = `${base.reason} -> LLM:${llmRes.reason || (llmRes.speak ? '建议接话' : '建议略过')}`;
+      const latestTrace = stats.recentDecisions[stats.recentDecisions.length - 1];
+      if (latestTrace && latestTrace.ts === nowMs && latestTrace.key === key) {
+        latestTrace.verdict = nextBlocked ? 'blocked' : (nextWouldSkip ? 'shadow_skip' : 'pass');
+        latestTrace.reason = finalReason;
+      }
+
+      return {
+        speak: !nextBlocked,
+        blocked: nextBlocked,
+        bypassed: false,
+        wouldSkip: nextWouldSkip,
+        score: base.score,
+        reason: finalReason,
+        llmUsed: true,
+        llmOverride: changedDirection,
+      };
+    } catch {
+      stats.llmFallbacks += 1;
+      return { ...base, llmFallback: true };
+    }
+  }
+
   function getStats() {
     const evalCnt = stats.totalEvaluated || 0;
     return {
@@ -160,6 +235,9 @@ export function createSilenceJudge(initialConfig = DEFAULT_SILENCE_JUDGE_CONFIG)
       passed: stats.passed,
       skipRatePct: evalCnt > 0 ? Math.round((stats.wouldSkip / evalCnt) * 100) : 0,
       estimatedSavedTokens: stats.estimatedSavedTokens,
+      llmEvaluated: stats.llmEvaluated,
+      llmOverrides: stats.llmOverrides,
+      llmFallbacks: stats.llmFallbacks,
       recentDecisions: [...stats.recentDecisions].reverse(),
     };
   }
@@ -171,6 +249,9 @@ export function createSilenceJudge(initialConfig = DEFAULT_SILENCE_JUDGE_CONFIG)
     stats.actuallyBlocked = 0;
     stats.passed = 0;
     stats.estimatedSavedTokens = 0;
+    stats.llmEvaluated = 0;
+    stats.llmOverrides = 0;
+    stats.llmFallbacks = 0;
     stats.recentDecisions = [];
   }
 
@@ -178,6 +259,7 @@ export function createSilenceJudge(initialConfig = DEFAULT_SILENCE_JUDGE_CONFIG)
     getConfig,
     updateConfig,
     evaluate,
+    evaluateAsync,
     getStats,
     resetStats,
   };

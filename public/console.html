@@ -6684,6 +6684,59 @@ agy-hakimipara_web-search-safe/*</pre>
         </div>
       </div>
     </section>
+    <section id="section-semantic-aux" data-page="memory" class="card span-all" hidden>
+      <div class="row" style="justify-content:space-between;align-items:center">
+        <div>
+          <h2 style="margin:0">🧠 可选语义增强（默认关闭 · 0 Token 基线 · 双后端）</h2>
+          <div class="meta">可按需开启「沉默判官灰区模型二审」「夜间 Sleep LLM 语义归纳」与「向量 Embedding 第三召回通道」，任意异常自动无感回退纯规则。</div>
+        </div>
+        <label class="row" style="flex:0 0 auto;gap:6px;align-items:center;margin:0">
+          <input type="checkbox" id="semAuxEnabled" style="width:auto">
+          <b>启用语义增强</b>
+        </label>
+      </div>
+      <div class="row" style="margin-top:10px;flex-wrap:wrap;gap:12px">
+        <label class="row" style="flex:0 0 auto;gap:6px;align-items:center;margin:0"><input type="checkbox" id="semAuxSilenceLlm" style="width:auto"><span>沉默判官灰区轻量二审（仅评分 0.20~0.68 触发）</span></label>
+        <label class="row" style="flex:0 0 auto;gap:6px;align-items:center;margin:0"><input type="checkbox" id="semAuxSleepLlm" style="width:auto"><span>夜间 Sleep 离线语义归纳（按会话严格隔离）</span></label>
+        <label class="row" style="flex:0 0 auto;gap:6px;align-items:center;margin:0"><input type="checkbox" id="semAuxEmbedEnabled" style="width:auto"><span>开启向量 Embedding 第三召回通道</span></label>
+      </div>
+      <div class="row" style="margin-top:10px;gap:10px;flex-wrap:wrap;align-items:flex-end">
+        <div style="flex:1;min-width:210px">
+          <label for="semAuxBackend">推理模型后端</label>
+          <select id="semAuxBackend">
+            <option value="antigravity">复用 Antigravity 轻量模型（免配置 Key）</option>
+            <option value="openai-compatible">自定义 OpenAI 兼容 API / 本地 Ollama</option>
+          </select>
+        </div>
+        <div style="flex:1;min-width:190px">
+          <label for="semAuxAgyModel">Antigravity 轻量模型 ID</label>
+          <input type="text" id="semAuxAgyModel" placeholder="gemini-3.8-flash-low">
+        </div>
+        <div style="flex:1;min-width:200px">
+          <label for="semAuxEmbedBackend">向量 Embedding 后端</label>
+          <select id="semAuxEmbedBackend">
+            <option value="openai-compatible">OpenAI 兼容 / Ollama (/embeddings)</option>
+            <option value="local-hash">纯本地 256 维多粒度特征向量（0 Token）</option>
+          </select>
+        </div>
+      </div>
+      <div id="semAuxOpenaiFields" class="row" style="margin-top:8px;gap:10px;flex-wrap:wrap">
+        <div style="flex:2;min-width:220px"><label for="semAuxOpenaiUrl">对话 API Base URL</label><input type="text" id="semAuxOpenaiUrl" placeholder="例如 http://127.0.0.1:11434/v1"></div>
+        <div style="flex:1;min-width:170px"><label for="semAuxOpenaiKey">对话 API Key（可选，留空保留已存）</label><input type="password" id="semAuxOpenaiKey" placeholder="sk-... 或留空" autocomplete="new-password"></div>
+        <div style="flex:1;min-width:160px"><label for="semAuxOpenaiModel">对话模型名</label><input type="text" id="semAuxOpenaiModel" placeholder="qwen2.5:7b / gpt-4o-mini"></div>
+      </div>
+      <div id="semAuxEmbedRemoteFields" class="row" style="margin-top:8px;gap:10px;flex-wrap:wrap">
+        <div style="flex:2;min-width:220px"><label for="semAuxEmbedUrl">Embedding API Base URL（留空则复用上方 URL）</label><input type="text" id="semAuxEmbedUrl" placeholder="例如 http://127.0.0.1:11434/v1"></div>
+        <div style="flex:1;min-width:170px"><label for="semAuxEmbedKey">Embedding Key（可选，留空保留已存）</label><input type="password" id="semAuxEmbedKey" placeholder="留空则复用或保持已存" autocomplete="new-password"></div>
+        <div style="flex:1;min-width:160px"><label for="semAuxEmbedModel">Embedding 模型名</label><input type="text" id="semAuxEmbedModel" placeholder="bge-m3 / text-embedding-3-small"></div>
+      </div>
+      <div class="row" style="margin-top:10px;gap:8px;flex-wrap:wrap;align-items:center">
+        <button type="button" class="small primary" id="semAuxSaveBtn">💾 保存语义增强配置</button>
+        <button type="button" class="small" id="semAuxTestBtn">🔌 测试连通性</button>
+        <button type="button" class="small" id="semAuxSyncEmbedBtn">⚡ 补全缺失向量索引</button>
+        <span class="meta" id="semAuxStatusMsg" role="status"></span>
+      </div>
+    </section>
 <section id="section-social-v1" data-page="social-v1" class="card span-all">
       <h2>一代仿真模式（reserved）</h2>
       <div class="meta" id="socialStatus">加载中…</div>

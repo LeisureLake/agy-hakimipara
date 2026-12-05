@@ -27,6 +27,28 @@ export function passesMemoryQualityGate(text) {
   return true;
 }
 
+/**
+ * 计算两个数值向量的余弦相似度（支持任意同维数组，异常返回 0）。
+ */
+export function cosineSimilarity(vecA, vecB) {
+  if (!Array.isArray(vecA) || !Array.isArray(vecB) || vecA.length === 0 || vecA.length !== vecB.length) {
+    return 0;
+  }
+  let dot = 0;
+  let normA = 0;
+  let normB = 0;
+  for (let i = 0; i < vecA.length; i += 1) {
+    const a = Number(vecA[i]) || 0;
+    const b = Number(vecB[i]) || 0;
+    dot += a * b;
+    normA += a * a;
+    normB += b * b;
+  }
+  const denom = Math.sqrt(normA) * Math.sqrt(normB);
+  if (!Number.isFinite(denom) || denom <= 0) return 0;
+  return Math.max(-1, Math.min(1, dot / denom));
+}
+
 function jaccardBigram(a, b) {
   const ta = new Set(tokenizeMultilingual(a));
   const tb = new Set(tokenizeMultilingual(b));
@@ -263,6 +285,15 @@ export function createSqliteMemoryEngine({ stateDir = '', log = () => {} } = {})
       resolved_at INTEGER NOT NULL DEFAULT 0
     );
     CREATE INDEX IF NOT EXISTS idx_conflicts_status ON memory_conflicts(status, created_at DESC);
+
+    CREATE TABLE IF NOT EXISTS memory_embeddings (
+      fact_id INTEGER PRIMARY KEY,
+      model TEXT NOT NULL DEFAULT '',
+      dim INTEGER NOT NULL DEFAULT 0,
+      vector_json TEXT NOT NULL,
+      updated_at INTEGER NOT NULL
+    );
+    CREATE INDEX IF NOT EXISTS idx_mem_emb_model ON memory_embeddings(model, updated_at DESC);
   `);
 
   function ensureColumns(table, columnDefs) {
@@ -786,8 +817,74 @@ export function createSqliteMemoryEngine({ stateDir = '', log = () => {} } = {})
     if (!Number.isSafeInteger(numId) || numId <= 0) return false;
     const cur = db.prepare(`SELECT scope, content FROM memory_facts WHERE id = ?`).get(numId);
     const res = stmtDeleteFact.run(numId);
+    try { db.prepare(`DELETE FROM memory_embeddings WHERE fact_id = ?`).run(numId); } catch {}
     if (res.changes > 0 && cur) writeAudit('delete', 'fact', cur.scope, String(numId), cur.content.slice(0, 80));
     return res.changes > 0;
+  }
+
+  function upsertFactEmbedding({ factId, model = '', vector = [], nowMs = Date.now() } = {}) {
+    if (closed) return false;
+    const fid = Number(factId);
+    if (!Number.isSafeInteger(fid) || fid <= 0 || !Array.isArray(vector) || vector.length === 0) return false;
+    const cleanVec = vector.map((n) => Number(Number(n).toFixed(6)) || 0);
+    db.prepare(`
+      INSERT INTO memory_embeddings(fact_id, model, dim, vector_json, updated_at)
+      VALUES (?, ?, ?, ?, ?)
+      ON CONFLICT(fact_id) DO UPDATE SET
+        model = excluded.model,
+        dim = excluded.dim,
+        vector_json = excluded.vector_json,
+        updated_at = excluded.updated_at
+    `).run(fid, String(model || '').slice(0, 100), cleanVec.length, JSON.stringify(cleanVec), Number(nowMs) || Date.now());
+    return true;
+  }
+
+  function getEmbeddingStats() {
+    if (closed) return { totalFacts: 0, embeddedFacts: 0, missingFacts: 0, models: [] };
+    const totalFacts = Number(db.prepare(`SELECT COUNT(*) AS c FROM memory_facts WHERE COALESCE(archived, 0) = 0`).get()?.c) || 0;
+    const embeddedFacts = Number(db.prepare(`
+      SELECT COUNT(*) AS c FROM memory_embeddings e
+      JOIN memory_facts f ON f.id = e.fact_id
+      WHERE COALESCE(f.archived, 0) = 0
+    `).get()?.c) || 0;
+    const models = db.prepare(`SELECT DISTINCT model, dim FROM memory_embeddings`).all().map((r) => ({
+      model: String(r.model || ''),
+      dim: Number(r.dim) || 0,
+    }));
+    return {
+      totalFacts,
+      embeddedFacts,
+      missingFacts: Math.max(0, totalFacts - embeddedFacts),
+      models,
+    };
+  }
+
+  async function syncMissingEmbeddings({ embedFn = null, modelName = '', limit = 60 } = {}) {
+    if (closed || typeof embedFn !== 'function') {
+      return { processed: 0, embedded: 0, failed: 0 };
+    }
+    const lim = Math.min(200, Math.max(1, Math.round(Number(limit) || 60)));
+    const rows = db.prepare(`
+      SELECT f.id, f.content FROM memory_facts f
+      LEFT JOIN memory_embeddings e ON f.id = e.fact_id
+      WHERE COALESCE(f.archived, 0) = 0 AND e.fact_id IS NULL
+      ORDER BY f.importance DESC, f.updated_at DESC
+      LIMIT ?
+    `).all(lim);
+
+    let embedded = 0;
+    let failed = 0;
+    for (const r of rows) {
+      try {
+        const vec = await embedFn(r.content);
+        if (Array.isArray(vec) && vec.length > 0 && upsertFactEmbedding({ factId: r.id, model: modelName, vector: vec })) {
+          embedded += 1;
+        }
+      } catch {
+        failed += 1;
+      }
+    }
+    return { processed: rows.length, embedded, failed };
   }
 
   function upsertProfile({
@@ -1016,19 +1113,104 @@ export function createSqliteMemoryEngine({ stateDir = '', log = () => {} } = {})
     });
   }
 
-  function buildPromptInjection({ scope = '', query = '', speakerId = '', maxChars = 420, recordTrace = false } = {}) {
+  async function recallAsync({
+    scope = '',
+    query = '',
+    limit = 6,
+    includeDm = false,
+    ownerUid = '',
+    embedFn = null,
+    vectorWeight = 0.35,
+  } = {}) {
+    if (closed) return [];
+    const lim = Math.min(20, Math.max(1, Number(limit) || 6));
+    const q = String(query ?? '').trim();
+    if (!q || typeof embedFn !== 'function') {
+      return recall({ scope, query, limit: lim, includeDm, ownerUid });
+    }
+
+    const poolSize = Math.max(12, lim * 3);
+    const textHits = recall({ scope, query: q, limit: poolSize, includeDm, ownerUid });
+    let queryVec = [];
+    try {
+      queryVec = await embedFn(q);
+    } catch {
+      return textHits.slice(0, lim);
+    }
+    if (!Array.isArray(queryVec) || queryVec.length === 0) {
+      return textHits.slice(0, lim);
+    }
+
+    const isPrivate = String(scope || '').startsWith('private:');
+    const allowDm = Boolean(includeDm || isPrivate);
+    const scopes = scope && scope !== 'global' ? [scope, 'global'] : ['global'];
+    const placeholders = scopes.map(() => '?').join(', ');
+    const visClause = allowDm ? '1 = 1' : "COALESCE(f.visibility, 'public') <> 'dm'";
+    const ownerClause = ownerUid ? `OR (f.owner_uid = ? AND COALESCE(f.archived, 0) = 0 AND ${visClause})` : '';
+    const ownerArgs = ownerUid ? [String(ownerUid)] : [];
+
+    const embRows = db.prepare(`
+      SELECT f.*, e.vector_json, e.dim FROM memory_facts f
+      JOIN memory_embeddings e ON f.id = e.fact_id
+      WHERE COALESCE(f.archived, 0) = 0 AND ${visClause}
+        AND (f.scope IN (${placeholders}) ${ownerClause})
+        AND e.dim = ?
+      ORDER BY f.importance DESC, f.updated_at DESC
+      LIMIT 150
+    `).all(...scopes, ...ownerArgs, queryVec.length);
+
+    if (!embRows.length) {
+      return textHits.slice(0, lim);
+    }
+
+    const textRankScore = new Map();
+    for (let i = 0; i < textHits.length; i += 1) {
+      textRankScore.set(textHits[i].id, (textHits.length - i) / Math.max(1, textHits.length));
+    }
+
+    const vecScoreMap = new Map();
+    const candidateMap = new Map(textHits.map((r) => [r.id, r]));
+    for (const row of embRows) {
+      let vec = null;
+      try { vec = JSON.parse(row.vector_json || '[]'); } catch { vec = null; }
+      const sim = cosineSimilarity(queryVec, vec);
+      if (sim > 0.05) {
+        vecScoreMap.set(row.id, sim);
+        if (!candidateMap.has(row.id)) {
+          candidateMap.set(row.id, row);
+        }
+      }
+    }
+
+    const vw = Math.min(0.85, Math.max(0.05, Number(vectorWeight) || 0.35));
+    const tw = 1 - vw;
+    return [...candidateMap.values()]
+      .map((row) => {
+        const ts = textRankScore.get(row.id) || 0;
+        const vs = Math.max(0, vecScoreMap.get(row.id) || 0);
+        const pinBoost = Number(row.importance) >= 5 ? 0.15 : 0;
+        return { row, fusedScore: tw * ts + vw * vs + pinBoost };
+      })
+      .sort((a, b) => b.fusedScore - a.fusedScore)
+      .slice(0, lim)
+      .map((x) => x.row);
+  }
+
+  function buildPromptInjection({ scope = '', query = '', speakerId = '', maxChars = 420, recordTrace = false, precomputedFacts = null } = {}) {
     if (closed) return '';
     const sc = String(scope || '');
     const gm = /^(group|private):(\d+)$/.exec(sc);
     const isPrivate = Boolean(gm && gm[1] === 'private');
     const cleanSpeaker = String(speakerId || '').replace(/\D/g, '');
-    const facts = recall({
-      scope: sc,
-      query,
-      limit: 4,
-      includeDm: isPrivate,
-      ownerUid: cleanSpeaker || (isPrivate ? gm[2] : ''),
-    });
+    const facts = Array.isArray(precomputedFacts)
+      ? precomputedFacts
+      : recall({
+        scope: sc,
+        query,
+        limit: 4,
+        includeDm: isPrivate,
+        ownerUid: cleanSpeaker || (isPrivate ? gm[2] : ''),
+      });
     const lines = [];
     for (const f of facts) {
       const tagPrefix = f.visibility === 'dm' ? '[私聊] ' : '';
@@ -1177,8 +1359,92 @@ export function createSqliteMemoryEngine({ stateDir = '', log = () => {} } = {})
       VALUES (?, ?, ?, ?, ?)
     `).run(nowMs, mergedFacts, prunedFacts, updatedProfiles, trimmedEvents);
 
+    try {
+      db.prepare(`DELETE FROM memory_embeddings WHERE fact_id NOT IN (SELECT id FROM memory_facts)`).run();
+    } catch {}
+
     log(`[memory-sqlite] 夜间 Sleep 整理完成: 合并=${mergedFacts}, 清理=${prunedFacts}, 更新画像=${updatedProfiles}, 裁剪L0=${trimmedEvents}`);
     return { ranAt: nowMs, mergedFacts, prunedFacts, updatedProfiles, trimmedEvents };
+  }
+
+  async function runSleepConsolidationAsync({
+    nowMs = Date.now(),
+    maxRawEvents = 8000,
+    llmConsolidate = null,
+    embedFn = null,
+    embedModel = '',
+    maxScopes = 4,
+  } = {}) {
+    const base = runSleepConsolidation({ nowMs, maxRawEvents });
+    if (closed) {
+      return { ...base, llmFactsAdded: 0, llmScopesProcessed: 0, embeddingsSynced: 0 };
+    }
+
+    let llmFactsAdded = 0;
+    let llmScopesProcessed = 0;
+    if (typeof llmConsolidate === 'function') {
+      const sinceMs = nowMs - 24 * 60 * 60 * 1000;
+      const scopeCap = Math.min(10, Math.max(1, Math.round(Number(maxScopes) || 4)));
+      const activeScopes = db.prepare(`
+        SELECT scope, COUNT(*) AS cnt FROM raw_events
+        WHERE created_at >= ? AND (scope LIKE 'group:%' OR scope LIKE 'private:%')
+        GROUP BY scope
+        HAVING cnt >= 6
+        ORDER BY cnt DESC
+        LIMIT ?
+      `).all(sinceMs, scopeCap);
+
+      for (const row of activeScopes) {
+        const sc = String(row.scope || '').trim();
+        if (!sc) continue;
+        const events = db.prepare(`
+          SELECT id, user_id AS userId, nickname, text, is_self AS isSelf, created_at AS createdAt
+          FROM raw_events
+          WHERE scope = ? AND created_at >= ?
+          ORDER BY created_at DESC LIMIT 40
+        `).all(sc, sinceMs).reverse();
+        if (!events.length) continue;
+
+        try {
+          const out = await llmConsolidate({ scope: sc, events });
+          llmScopesProcessed += 1;
+          const isPriv = sc.startsWith('private:');
+          const ownerUid = isPriv ? sc.slice('private:'.length) : '';
+          for (const f of (Array.isArray(out?.facts) ? out.facts : [])) {
+            const added = addFact({
+              scope: sc,
+              kind: 'llm_sleep',
+              category: f.category || '其他',
+              factKey: f.factKey || '',
+              ownerUid,
+              visibility: isPriv ? 'dm' : 'public',
+              content: f.content,
+              importance: f.importance || 3,
+              nowMs,
+            });
+            if (added.ok && !added.merged) llmFactsAdded += 1;
+          }
+          if (!isPriv && out?.summary) {
+            saveGroupMemory({ scope: sc, summary: out.summary, nowMs });
+          }
+        } catch (err) {
+          log(`[memory-sqlite] Sleep LLM 归纳会话 ${sc} 失败（已跳过）: ${err?.message ?? err}`);
+        }
+      }
+    }
+
+    let embeddingsSynced = 0;
+    if (typeof embedFn === 'function') {
+      const syncRes = await syncMissingEmbeddings({ embedFn, modelName: embedModel, limit: 60 });
+      embeddingsSynced = syncRes.embedded || 0;
+    }
+
+    return {
+      ...base,
+      llmFactsAdded,
+      llmScopesProcessed,
+      embeddingsSynced,
+    };
   }
 
   function upsertRelation({
@@ -1652,8 +1918,13 @@ export function createSqliteMemoryEngine({ stateDir = '', log = () => {} } = {})
     consolidateMember,
     flushBacklog,
     recall,
+    recallAsync,
+    upsertFactEmbedding,
+    getEmbeddingStats,
+    syncMissingEmbeddings,
     buildPromptInjection,
     runSleepConsolidation,
+    runSleepConsolidationAsync,
     backfillFromSocialV2,
     getOverview,
     close,

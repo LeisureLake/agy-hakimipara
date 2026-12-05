@@ -16,9 +16,15 @@ export function createMemoryV2Routes(ctx) {
     botPermissions,
     silenceJudge,
     sqliteMemory,
+    semanticAux,
+    normalizeSemanticAuxConfig,
+    maskSemanticAuxConfig,
+    runSleepWithSemantic,
+    embedSingleFactQuietly,
+    currentEmbeddingModelLabel,
     getMemContactsCached,
     sanitizeDisplayName,
-    log,
+    log = () => {},
   } = ctx;
 
   return async function handleMemoryV2Routes(req, _res, url, { readBody, sendJson }) {
@@ -64,6 +70,67 @@ export function createMemoryV2Routes(ctx) {
         sendJson({ ok: true, config: next, stats: silenceJudge.getStats() });
         return true;
       }
+    }
+
+    if (url.pathname === '/api/semantic-aux' || url.pathname.startsWith('/api/semantic-aux/')) {
+      if (req.headers['x-agent-token'] || req.headers['x-agent-call'] !== undefined) {
+        sendJson({ ok: false, error: '该接口仅控制台管理员可用' }, 403);
+        return true;
+      }
+      const normFn = typeof normalizeSemanticAuxConfig === 'function' ? normalizeSemanticAuxConfig : ((x) => x);
+      const maskFn = typeof maskSemanticAuxConfig === 'function' ? maskSemanticAuxConfig : ((x) => x);
+      if (req.method === 'GET' && url.pathname === '/api/semantic-aux') {
+        sendJson({
+          ok: true,
+          config: maskFn(cfg.semanticAux),
+          embeddingStats: sqliteMemory?.getEmbeddingStats?.() || { totalFacts: 0, embeddedFacts: 0, missingFacts: 0, models: [] },
+          silenceStats: silenceJudge?.getStats?.() || {},
+        });
+        return true;
+      }
+      if (req.method === 'POST' && url.pathname === '/api/semantic-aux') {
+        const body = await readBody();
+        const next = normFn(body && typeof body === 'object' ? body : {}, cfg.semanticAux);
+        const configFile = path.join(ROOT, 'config.json');
+        const file = readConfigObject(configFile);
+        file.semanticAux = next;
+        atomicWriteJson(configFile, file);
+        cfg.semanticAux = next;
+        log(`控制台：可选语义增强配置已更新 (enabled=${next.enabled}, backend=${next.backend}, embed=${next.embeddingEnabled ? next.embeddingBackend : 'off'})`);
+        sendJson({
+          ok: true,
+          config: maskFn(next),
+          embeddingStats: sqliteMemory?.getEmbeddingStats?.() || { totalFacts: 0, embeddedFacts: 0, missingFacts: 0, models: [] },
+        });
+        return true;
+      }
+      if (req.method === 'POST' && url.pathname === '/api/semantic-aux/test') {
+        if (!semanticAux) {
+          sendJson({ ok: false, error: '语义辅助客户端未初始化' }, 503);
+          return true;
+        }
+        const testRes = await semanticAux.testConnectivity();
+        sendJson(testRes, testRes.ok ? 200 : 502);
+        return true;
+      }
+      if (req.method === 'POST' && url.pathname === '/api/semantic-aux/sync-embeddings') {
+        if (!semanticAux || !sqliteMemory?.syncMissingEmbeddings) {
+          sendJson({ ok: false, error: '向量索引模块未就绪' }, 503);
+          return true;
+        }
+        const body = await readBody();
+        const limit = Math.min(200, Math.max(1, Number(body?.limit) || 60));
+        const modelLabel = typeof currentEmbeddingModelLabel === 'function' ? currentEmbeddingModelLabel() : '';
+        const syncRes = await sqliteMemory.syncMissingEmbeddings({
+          embedFn: (txt) => semanticAux.embedText(txt),
+          modelName: modelLabel,
+          limit,
+        });
+        sendJson({ ok: true, ...syncRes, embeddingStats: sqliteMemory.getEmbeddingStats() });
+        return true;
+      }
+      sendJson({ ok: false, error: 'not found' }, 404);
+      return true;
     }
 
     if (!url.pathname.startsWith('/api/memory-v2/')) return false;
@@ -148,6 +215,9 @@ export function createMemoryV2Routes(ctx) {
         content: String(body?.content || '').trim(),
         importance: Number(body?.importance) || 3,
       });
+      if (res?.ok && res?.id && typeof embedSingleFactQuietly === 'function') {
+        void embedSingleFactQuietly(res.id, String(body?.content || '').trim());
+      }
       sendJson(res, res.ok ? 200 : 400);
       return true;
     }
@@ -187,7 +257,9 @@ export function createMemoryV2Routes(ctx) {
     }
 
     if (req.method === 'POST' && url.pathname === '/api/memory-v2/sleep') {
-      const result = sqliteMemory.runSleepConsolidation();
+      const result = typeof runSleepWithSemantic === 'function'
+        ? await runSleepWithSemantic()
+        : sqliteMemory.runSleepConsolidation();
       sendJson({ ok: true, result });
       return true;
     }

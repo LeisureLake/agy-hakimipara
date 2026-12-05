@@ -39,7 +39,7 @@ import { createRuntimeMetrics } from './runtime-metrics.js';
 import { createSqliteMemoryEngine, sanitizeDisplayName } from './memory-sqlite.js';
 import { parseQqJsonCard, parseQqXmlCard } from './qq-card-parser.js';
 import { checkPluginUpdate, getInstalledPluginDir, getLocalVersionInfo, performOnlineUpdate } from './self-updater.js';
-import { callClientLsRpc, discoverClientLanguageServer } from './client-ls-runner.js';
+import { archiveClientConversationQuietly, callClientLsRpc, discoverClientLanguageServer, executeClientLsTurn } from './client-ls-runner.js';
 import { mdToPlain, splitForQQ, truncateText, truncateTextTail } from './md-to-plain.js';
 import { SENSITIVE_RE } from './sensitive.js';
 import { looksLikeUnfinished } from './v2-wait.js';
@@ -51,6 +51,8 @@ import { hardenDir, manualDirCommand } from './state-acl.mjs';
 import { createBridgeRouter } from './routes/index.js';
 import { attachOneBotEventDispatch } from './events/onebot-dispatch.js';
 import { createExtensionManager } from './extensions-loader.js';
+import { createSemanticAuxClient, maskSemanticAuxConfig, normalizeSemanticAuxConfig } from './semantic-backend.js';
+import { extractVideoStoryboardGrid, prepareNativeAudioFile, prepareNativeVideoFile } from './native-media.js';
 import { extractForwardIds, forwardIdFromData, sanitizeForwardId, formatForwardResponse } from './forward.js';
 import { GOOGLE_OFFICIAL_PRICE_TABLE, resolvePriceTable } from './model-prices.js';
 import { createTokenLedger } from './token-ledger.js';
@@ -1134,6 +1136,8 @@ function loadConfig() {
     log(`人格注入上限已按范围校正为 ${roleInjectMaxChars} 字符（配置值 ${cfg.role.maxInjectChars}，允许 1000~20000）`);
   }
 
+  cfg.semanticAux = normalizeSemanticAuxConfig(file.semanticAux);
+
   return cfg;
 }
 
@@ -1490,6 +1494,41 @@ function extractMediaFromSegments(segments) {
         url: String(d.url ?? ''),
         summary: sanitizeMediaSummary(d.summary)
       });
+    } else if (seg.type === 'video') {
+      media.push({
+        kind: 'video',
+        file: String(d.file ?? ''),
+        url: String(d.url ?? ''),
+        fileId: String(d.file_id ?? d.fileId ?? ''),
+        summary: sanitizeMediaSummary(d.summary || d.file_name || d.name || '')
+      });
+    } else if (seg.type === 'record') {
+      media.push({
+        kind: 'audio',
+        file: String(d.file ?? ''),
+        url: String(d.url ?? ''),
+        fileId: String(d.file_id ?? d.fileId ?? ''),
+        summary: sanitizeMediaSummary(d.summary || d.text || '')
+      });
+    } else if (seg.type === 'file') {
+      const fname = String(d.name ?? d.file ?? '').trim();
+      if (/\.(?:mp4|webm|mov|mkv|avi)$/i.test(fname)) {
+        media.push({
+          kind: 'video',
+          file: String(d.file ?? ''),
+          url: String(d.url ?? ''),
+          fileId: String(d.file_id ?? d.fileId ?? ''),
+          summary: sanitizeMediaSummary(fname)
+        });
+      } else if (/\.(?:mp3|wav|ogg|flac|m4a|aac|amr)$/i.test(fname)) {
+        media.push({
+          kind: 'audio',
+          file: String(d.file ?? ''),
+          url: String(d.url ?? ''),
+          fileId: String(d.file_id ?? d.fileId ?? ''),
+          summary: sanitizeMediaSummary(fname)
+        });
+      }
     }
   }
   return media;
@@ -3526,6 +3565,64 @@ async function main() {
   const sqliteMemory = createSqliteMemoryEngine({ stateDir: STATE_DIR, log });
   globalThis.__sqliteMemoryClose = () => sqliteMemory.close();
 
+  const semanticAux = createSemanticAuxClient({
+    getConfig: () => cfg.semanticAux,
+    antigravityChatFn: async ({ model, prompt, timeoutMs }) => {
+      let convId = '';
+      try {
+        const res = await executeClientLsTurn({
+          workspaceDir: cfg.agy?.workspaceDir || path.join(ROOT, 'cat-workspace'),
+          stateDir: STATE_DIR,
+          sessionKey: '',
+          model: model || 'gemini-3.8-flash-low',
+          promptText: prompt,
+          timeoutMs: timeoutMs || 6000,
+          log: () => {},
+          onConversationId: (id) => { convId = id; },
+        });
+        convId = res?.conversationId || convId;
+        return res?.response || '';
+      } finally {
+        if (convId) {
+          void archiveClientConversationQuietly(convId, { tags: ['qq-cat', 'semantic-aux'] }).catch(() => {});
+        }
+      }
+    },
+    log,
+  });
+
+  function currentEmbeddingModelLabel() {
+    const sc = cfg.semanticAux || {};
+    return sc.embeddingBackend === 'local-hash' ? 'local-hash-256d' : (sc.embeddingModel || 'text-embedding-3-small');
+  }
+
+  async function embedSingleFactQuietly(factId, content) {
+    if (!factId || !content) return;
+    if (!cfg.semanticAux?.enabled || !cfg.semanticAux?.embeddingEnabled) return;
+    try {
+      const vec = await semanticAux.embedText(content);
+      if (Array.isArray(vec) && vec.length > 0) {
+        sqliteMemory.upsertFactEmbedding({ factId, model: currentEmbeddingModelLabel(), vector: vec });
+      }
+    } catch {}
+  }
+
+  async function runSleepWithSemantic() {
+    const sc = cfg.semanticAux || {};
+    if (!sc.enabled) {
+      return sqliteMemory.runSleepConsolidation();
+    }
+    return sqliteMemory.runSleepConsolidationAsync({
+      llmConsolidate: sc.sleepLlmEnabled
+        ? ({ scope, events }) => semanticAux.consolidateEventsWithLlm({ scope, events })
+        : null,
+      embedFn: sc.embeddingEnabled
+        ? (txt) => semanticAux.embedText(txt)
+        : null,
+      embedModel: currentEmbeddingModelLabel(),
+    });
+  }
+
   // 凌晨离线 Sleep 记忆整理调度（每 30 分钟检查一次，到点每天最多执行一次）
   let lastAutoSleepDay = '';
   const sleepTimer = setInterval(() => {
@@ -3537,7 +3634,7 @@ async function main() {
       const dayKey = `${d.getFullYear()}-${d.getMonth() + 1}-${d.getDate()}`;
       if (d.getHours() === targetHour && lastAutoSleepDay !== dayKey) {
         lastAutoSleepDay = dayKey;
-        sqliteMemory.runSleepConsolidation();
+        void runSleepWithSemantic().catch((err) => log(`[memory-sqlite] 夜间 Sleep 异常: ${err?.message ?? err}`));
       }
     } catch {}
   }, 30 * 60 * 1000);
@@ -4816,6 +4913,12 @@ async function main() {
       botPermissions,
       silenceJudge,
       sqliteMemory,
+      semanticAux,
+      normalizeSemanticAuxConfig,
+      maskSemanticAuxConfig,
+      runSleepWithSemantic,
+      embedSingleFactQuietly,
+      currentEmbeddingModelLabel,
       getMemContactsCached,
       sanitizeDisplayName,
       sharedMemory,
@@ -10138,7 +10241,8 @@ async function main() {
             if (category === 'memberImpression' && key.startsWith('group:')) {
               sqliteMemory.upsertProfile({ groupId: key.slice(6), userId: String(extra.target || ''), nickname: String(extra.target || ''), summary: content });
             } else {
-              sqliteMemory.addFact({ scope: key, kind: category, content, importance: 3 });
+              const addRes = sqliteMemory.addFact({ scope: key, kind: category, content, importance: 3 });
+              if (addRes?.ok && addRes?.id) void embedSingleFactQuietly(addRes.id, content);
             }
           }
           sendJson({ ok: true, key, category, content, memory: formatMemoryV2(st) });
@@ -10431,6 +10535,94 @@ async function main() {
             log(`图片查询失败 ${key} ${messageId}: ${error?.message ?? error}`);
             sendJson({ ok: false, error: `图片查询失败：${error?.message ?? error}` }, 500);
           }
+          return;
+        }
+        // ── 原生视频/音频拉取与受控压缩端点（MCP qq_get_message_video / qq_get_message_audio 走这里） ─
+        if (req.method === 'GET' && (url.pathname === '/api/images/video' || url.pathname === '/api/images/audio')) {
+          const isVideo = url.pathname === '/api/images/video';
+          const targetKind = isVideo ? 'video' : 'audio';
+          const toolLabel = isVideo ? 'qq_get_message_video' : 'qq_get_message_audio';
+          const key = String(url.searchParams.get('key') ?? '').trim();
+          const messageId = String(url.searchParams.get('messageId') ?? '').trim();
+          const mode = String(url.searchParams.get('mode') ?? 'native').trim().toLowerCase();
+          const agentToken = String(req.headers['x-agent-token'] ?? '').trim();
+          const keyMatch = /^(group|private):(\d+)$/.exec(key);
+          if (!keyMatch) { sendJson({ ok: false, error: 'key 格式应为 group:群号 或 private:QQ号' }, 400); return; }
+          if (!messageId) { sendJson({ ok: false, error: 'messageId 不能为空' }, 400); return; }
+          if (currentMode === 'reserved2' && !agentToken) {
+            sendJson({ ok: false, error: `reserved2 模式读取${isVideo ? '视频' : '音频'}必须携带 agent token` }, 403);
+            return;
+          }
+          if (agentToken && !agentTokenOk(key, agentToken)) {
+            sendJson({ ok: false, error: 'agent token 无效' }, 403);
+            return;
+          }
+          const kind = keyMatch[1];
+          const id = Number(keyMatch[2]);
+          if (!Number.isFinite(id) || id <= 0 || !modeAllowed(key, kind, id, cfg, currentMode)) {
+            sendJson({ ok: false, error: '当前模式不允许读取该会话' }, 403);
+            return;
+          }
+          if (agentToken && !v2ToolEnabled('getImages')) {
+            sendJson({ ok: false, error: `工具未启用：${toolLabel}` }, 403);
+            return;
+          }
+          if (!agentToken && currentMode === 'closed-agent' && !v2ToolEnabled('getImages')) {
+            sendJson({ ok: false, error: `工具未启用：${toolLabel}` }, 403);
+            return;
+          }
+          const mediaList = findMessageMedia(key, messageId).filter((m) => m?.kind === targetKind);
+          if (!mediaList.length) {
+            sendJson({ ok: true, messageId, [isVideo ? 'videos' : 'audios']: [], note: `该消息没有可读取的${isVideo ? '视频' : '音频/语音'}内容` });
+            return;
+          }
+
+          let transcript = '';
+          if (!isVideo && bot?.isConnected) {
+            try {
+              const ptt = await bot.call('fetch_ptt_text', { message_id: String(messageId) }, { timeoutMs: 4000 });
+              transcript = String(ptt?.text || ptt?.data?.text || '').trim().slice(0, 800);
+            } catch {}
+          }
+
+          const cacheDir = path.join(STATE_DIR, 'media-cache');
+          const results = [];
+          for (let i = 0; i < Math.min(2, mediaList.length); i += 1) {
+            const item = mediaList[i];
+            try {
+              const fetched = await fetchOneBotAvBuffer(item, { messageId });
+              if (!fetched?.buffer) {
+                results.push({ index: i + 1, ok: false, error: fetched?.error || '未能从 OneBot 获取媒体文件' });
+                continue;
+              }
+              if (isVideo) {
+                if (mode === 'grid') {
+                  const grid = extractVideoStoryboardGrid({ buffer: fetched.buffer });
+                  results.push(grid.ok
+                    ? { index: i + 1, ok: true, mode: 'grid', mimeType: grid.mimeType, data: grid.data, bytes: grid.bytes }
+                    : { index: i + 1, ok: false, error: grid.error });
+                } else {
+                  const prep = prepareNativeVideoFile({ buffer: fetched.buffer, cacheDir });
+                  results.push(prep.ok
+                    ? { index: i + 1, ok: true, mode: 'native', filePath: prep.filePath, mimeType: prep.mimeType, bytes: prep.bytes, transcoded: prep.transcoded }
+                    : { index: i + 1, ok: false, error: prep.error });
+                }
+              } else {
+                const prep = prepareNativeAudioFile({ buffer: fetched.buffer, cacheDir });
+                results.push(prep.ok
+                  ? { index: i + 1, ok: true, filePath: prep.filePath, mimeType: prep.mimeType, bytes: prep.bytes, transcoded: prep.transcoded }
+                  : { index: i + 1, ok: false, error: prep.error });
+              }
+            } catch (err) {
+              results.push({ index: i + 1, ok: false, error: err?.message ?? String(err) });
+            }
+          }
+          sendJson({
+            ok: true,
+            messageId,
+            ...(transcript ? { transcript } : {}),
+            [isVideo ? 'videos' : 'audios']: results,
+          });
           return;
         }
 
@@ -11424,6 +11616,96 @@ async function main() {
     return null;
   }
 
+  const MAX_AV_FETCH_BYTES = 50 * 1024 * 1024;
+  async function fetchOneBotAvBuffer(media, { messageId = '' } = {}) {
+    const urls = [];
+    const pushUrl = (raw) => {
+      const s = String(raw ?? '').trim();
+      if (/^https?:\/\//i.test(s) && !urls.includes(s)) urls.push(s);
+    };
+    pushUrl(media?.url);
+
+    const tryReadLocal = (rawPath) => {
+      const p = String(rawPath ?? '').trim();
+      if (!p || p.startsWith('base64://') || /^https?:\/\//i.test(p)) return null;
+      if (fs.existsSync(p) && isSafeLocalMediaPath(p)) {
+        const st = fs.statSync(p);
+        if (st.isFile() && st.size > 0 && st.size <= MAX_AV_FETCH_BYTES) {
+          return { buffer: fs.readFileSync(p) };
+        }
+      }
+      return null;
+    };
+
+    const tryFileOrBase64FromObj = async (obj) => {
+      if (!obj || typeof obj !== 'object') return null;
+      const b64 = base64FromMaybe(obj.base64) || base64FromMaybe(obj.data);
+      if (b64 && b64.length * 3 / 4 <= MAX_AV_FETCH_BYTES) {
+        return { buffer: Buffer.from(b64, 'base64') };
+      }
+      const localDirect = tryReadLocal(obj.file) || tryReadLocal(obj.path);
+      if (localDirect) return localDirect;
+      if (obj.url) pushUrl(obj.url);
+      for (const u of urls) {
+        try {
+          const fetched = await safeFetchBuffer(u, MAX_AV_FETCH_BYTES, { allowPorts: MEDIA_FETCH_ALLOW_PORTS });
+          if (fetched?.buffer?.length) return { buffer: fetched.buffer };
+        } catch {}
+      }
+      return null;
+    };
+
+    // 1. 若字段里直接是安全的本机路径
+    const directLocal = tryReadLocal(media?.file) || tryReadLocal(media?.url);
+    if (directLocal) return directLocal;
+
+    // 2. 尝试直链下载
+    for (const u of urls) {
+      try {
+        const fetched = await safeFetchBuffer(u, MAX_AV_FETCH_BYTES, { allowPorts: MEDIA_FETCH_ALLOW_PORTS });
+        if (fetched?.buffer?.length) return { buffer: fetched.buffer };
+      } catch {}
+    }
+
+    // 3. 音频优先调用 OneBot get_record（带 out_format: 'mp3'），视频/文件调 get_file
+    const fileRef = String(media?.file || media?.fileId || '').trim();
+    if (fileRef && isProbablySafeImageFileRef(fileRef)) {
+      if (media?.kind === 'audio') {
+        try {
+          const rec = await bot.call('get_record', { file: fileRef, out_format: 'mp3' }, { timeoutMs: 12000 });
+          const res = await tryFileOrBase64FromObj(rec);
+          if (res) return res;
+        } catch {}
+      }
+      try {
+        const gf = await bot.call('get_file', { file: fileRef, ...(media?.fileId ? { file_id: String(media.fileId) } : {}) }, { timeoutMs: 15000 });
+        const res = await tryFileOrBase64FromObj(gf);
+        if (res) return res;
+      } catch {}
+    }
+
+    // 4. 最后尝试按 message_id 调 get_msg 补全 url/file
+    const numMid = Number(messageId);
+    if (Number.isSafeInteger(numMid)) {
+      try {
+        const rawMsg = await bot.getMessage(numMid);
+        const extracted = extractMediaFromSegments(rawMsg?.message ?? []).filter((m) => m.kind === media?.kind);
+        for (const item of extracted) {
+          const loc = tryReadLocal(item.file) || tryReadLocal(item.url);
+          if (loc) return loc;
+          if (item.url && /^https?:\/\//i.test(item.url)) {
+            try {
+              const fetched = await safeFetchBuffer(item.url, MAX_AV_FETCH_BYTES, { allowPorts: MEDIA_FETCH_ALLOW_PORTS });
+              if (fetched?.buffer?.length) return { buffer: fetched.buffer };
+            } catch {}
+          }
+        }
+      } catch {}
+    }
+
+    return { error: 'OneBot 网关未提供可读取的音视频下载链接或本地文件' };
+  }
+
   async function fetchFaceMedia(media) {
     const faceId = Number(media.faceId);
     // 系统小表情（face 段）：只有数字 id 才有对应实体；拿不到时至少保留 summary 文案。
@@ -11461,6 +11743,7 @@ async function main() {
         continue;
       }
       if (!media || typeof media !== 'object') continue;
+      if (media.kind === 'video' || media.kind === 'audio') continue;
       if (media.kind === 'face') {
         const face = await fetchFaceMedia(media);
         const prep = face.buffer ? await toModelMedia(face.buffer, face.mimeType, `表情#${media.faceId ?? index}`) : null;
@@ -11515,6 +11798,7 @@ async function main() {
         continue;
       }
       if (!media || typeof media !== 'object') continue;
+      if (media.kind === 'video' || media.kind === 'audio') continue;
       if (media.kind === 'face') {
         const face = await fetchFaceMedia(media);
         const prep = face.buffer ? await toModelMedia(face.buffer, face.mimeType, `表情#${media.faceId ?? index}`) : null;
@@ -13077,7 +13361,24 @@ async function main() {
       wakeState = getSocialV2State(key);
       wakeToken = wakeState.agentToken;
       auditSections = {};
-      promptText = buildWakePromptV2(key, opts.wakeReason, { rotatedReason, auditSections });
+      let precomputedFacts = null;
+      if (cfg.semanticAux?.enabled && cfg.semanticAux?.embeddingEnabled && cfg.socialV2?.memoryV2?.enabled !== false) {
+        try {
+          const contextQuery = extractContextQueryV2(wakeState);
+          const isPriv = key.startsWith('private:');
+          const lastIn = [...(Array.isArray(wakeState.recentMessages) ? wakeState.recentMessages : [])].reverse().find((m) => m && !m.isSelf);
+          const cleanSpeaker = lastIn ? String(lastIn.userId ?? lastIn.senderId ?? '').replace(/\D/g, '') : '';
+          precomputedFacts = await sqliteMemory.recallAsync({
+            scope: key,
+            query: contextQuery,
+            limit: 4,
+            includeDm: isPriv,
+            ownerUid: cleanSpeaker || (isPriv ? key.slice('private:'.length).replace(/\D/g, '') : ''),
+            embedFn: (txt) => semanticAux.embedText(txt),
+          });
+        } catch {}
+      }
+      promptText = buildWakePromptV2(key, opts.wakeReason, { rotatedReason, auditSections, precomputedFacts });
       wakeSnapshot = buildWakeSnapshotV2(key);
       if (wakeSnapshot) {
         const snapBlock = `\n\n【本次消息快照】\n${JSON.stringify(wakeSnapshot)}\n以上消息已提供，无需重复查询；partial=true 时用 qq_get_unread_messages(afterSeq=readThroughSeq) 继续读取。先处理当前消息；回复前如需确认后续补充，用 qq_wait_for_messages(purpose="reply") 补足短静默，已安静够久会立即返回，不要先长等。收尾只确认你已处理的 readThroughSeq（本地 seq，非 QQ messageId），传给 qq_mark_read 或 qq_set_wake_config 的 throughSeq；新到消息留待处理。`;
@@ -13888,16 +14189,18 @@ async function main() {
     // 与「部分表情 20 秒超时」的根因）；丢了 summary，模型只看到「[图片1]」而不是「[表情:给你糖吃]」；
     // kind 被拍平还会让 mface（市场表情）被当成普通图片。
     const safeMedia = Array.isArray(media) ? media.map((m) => {
-      const kind = m?.kind === 'face' ? 'face' : (m?.kind === 'sticker' ? 'sticker' : 'image');
+      const rawKind = String(m?.kind || 'image');
+      const kind = ['face', 'sticker', 'video', 'audio'].includes(rawKind) ? rawKind : 'image';
       const item = { kind };
       if (m?.file) item.file = String(m.file);
       if (m?.url) item.url = String(m.url);
       if (m?.faceId) item.faceId = String(m.faceId);
+      if (m?.fileId) item.fileId = String(m.fileId);
       if (m?.emojiId) item.emojiId = String(m.emojiId);
       if (m?.summary) item.summary = sanitizeMediaSummary(m.summary);
       if (m?.subType) item.subType = String(m.subType);
       return item;
-    }).filter((m) => (m.kind === 'face' ? !!m.faceId : !!(m.file || m.url || m.emojiId))) : [];
+    }).filter((m) => (m.kind === 'face' ? !!m.faceId : !!(m.file || m.url || m.emojiId || m.fileId))) : [];
     const safeForwardIds = rememberSeenForwardIds(key, forwardIds);
     const msg = {
       seq: (st.lastUnreadSeq || 0) + 1,
@@ -14593,7 +14896,7 @@ async function main() {
     return `【前情对话接力（上一段超长上下文已自动归档瘦身，以下是最近 ${lines.length} 条已读对话供承接语境）】\n${lines.join('\n').slice(0, 2200)}\n\n`;
   }
 
-  function buildWakePromptV2(key, reason, { rotatedReason = '', auditSections = null } = {}) {
+  function buildWakePromptV2(key, reason, { rotatedReason = '', auditSections = null, precomputedFacts = null } = {}) {
     const roleState = readRoleState();
     const isFreshRotation = Boolean(rotatedReason);
     // 角色卡按 injectEveryNWakes 的节奏注入：首次/换卡/定量换新瘦身后强制全量，其余只给一行提醒。
@@ -14647,6 +14950,7 @@ async function main() {
         speakerId: lastIncomingMsg ? String(lastIncomingMsg.userId ?? lastIncomingMsg.senderId ?? '') : '',
         maxChars: Number(cfg.socialV2?.memoryV2?.injectMaxChars) || 420,
         recordTrace: true,
+        precomputedFacts,
       })
       : '';
     const sqliteMemLine = sqliteMemText ? `${sqliteMemText}\n\n` : '';
@@ -15496,12 +15800,14 @@ async function main() {
             || explicitAtSelfForRepeat
             || Boolean(quoteTargetIsSelf)
             || isDirectedWakeReason(reason);
-          const judge = silenceJudge.evaluate({
+          const useLlmSilence = Boolean(cfg.semanticAux?.enabled && cfg.semanticAux?.llmSilenceJudgeEnabled);
+          const judge = await silenceJudge.evaluateAsync({
             key,
             reason,
             text: plainContent,
             recentMessages: st.recentMessages,
             isDirect,
+            llmJudge: useLlmSilence ? (args) => semanticAux.judgeSilenceWithLlm(args) : null,
           });
           if (judge.blocked) {
             appendActivity(`${key} [silence_judge] 旁路拦截低价值唤醒 (score=${judge.score}, ${judge.reason})`);
