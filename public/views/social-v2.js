@@ -198,6 +198,8 @@ async function loadV2Config() {
     if (gwTplEl) gwTplEl.value = gw.template || '欢迎 {name} 进群玩呀~';
     updateV2PromptOverheadCard();
     void fetchV2MeasuredPromptAudit();
+    renderV2FeatureHub();
+    void refreshV2HubSlangCfg();
   } catch {}
 }
 
@@ -735,3 +737,250 @@ document.getElementById('v2ToolLogClear').addEventListener('click', async () => 
   renderV2ToolLog([]);
 });
 
+
+// ── 发言模式：全部功能开关面板（拨动即保存、分类/状态筛选与搜索） ──────────────
+const V2_HUB_CATS = [
+  { id: 'trigger', name: '群聊触发与互动', desc: '控制主动冒泡、蹲守、复读与 QQ 动作；关闭后可明显减少群聊调用次数。', icon: '<path d="M21 14.5a2 2 0 0 1-2 2H8l-5 4V5a2 2 0 0 1 2-2h14a2 2 0 0 1 2 2z"/>' },
+  { id: 'memory', name: '记忆与黑话', desc: '黑话词库注入、后台自动学习与唤醒推荐值引导。', icon: '<ellipse cx="12" cy="5.5" rx="8" ry="2.8"/><path d="M4 5.5v6c0 1.6 3.6 2.8 8 2.8s8-1.2 8-2.8v-6"/><path d="M4 11.5v6c0 1.6 3.6 2.8 8 2.8s8-1.2 8-2.8v-6"/>' },
+  { id: 'media', name: '表情与多媒体', desc: 'QQ 收藏表情体系与表情摘要注入。', icon: '<circle cx="12" cy="12" r="9"/><path d="M8.5 14.5a4.5 4.5 0 0 0 7 0M9 9.5h.01M15 9.5h.01"/>' },
+  { id: 'tools', name: 'AI 工具', desc: '猫猫可调用的 QQ MCP 工具；关闭后重启 AGY 即从工具清单移除，省下每轮 Schema Token。', icon: '<path d="M14.7 6.3a4 4 0 0 0-5.4 5.4L3 18v3h3l6.3-6.3a4 4 0 0 0 5.4-5.4l-2.5 2.5-2.5-.5-.5-2.5z"/>' },
+];
+const V2_HUB_COST_LABEL = { high: '高耗', mid: '中耗', low: '低耗', zero: '0 Token' };
+const V2_HUB_FEATURES = [
+  { id: 'proactive', cat: 'trigger', name: '群聊主动冒泡', cost: 'high', desc: '群里安静一段时间后按概率主动开话题，最像活人但最费额度。', el: 'v2ProactiveEnabled', body: (on) => ({ proactive: { enabled: on } }) },
+  { id: 'preSleep', cat: 'trigger', name: '结束前蹲守', cost: 'high', desc: '回合结束前多等一会儿看有没有人接话，对话更连贯但会拉长占用。', el: 'v2PreSleepWaitEnabled', body: (on) => ({ wake: { preSleepWaitEnabled: on } }) },
+  { id: 'recQuestion', cat: 'trigger', name: '提问唤醒', cost: 'mid', desc: '群里出现疑似提问时也唤醒猫猫回答。', el: 'v2RecQuestion', body: (on) => ({ wake: { recommendedQuestion: on } }) },
+  { id: 'recPoke', cat: 'trigger', name: '拍一拍唤醒', cost: 'low', desc: '有人拍一拍猫猫时唤醒回应。', el: 'v2RecPoke', body: (on) => ({ wake: { recommendedPoke: on } }) },
+  { id: 'burst', cat: 'trigger', name: '多条连发', cost: 'low', desc: '允许一次回复拆成多条，带真人化间隔依次发出。', el: 'v2BurstEnabled', body: (on) => ({ send: { burstEnabled: on } }) },
+  { id: 'repeat', cat: 'trigger', name: '跟风复读', cost: 'zero', desc: '3 位以上群友连发相同短句时由网关直接复读一句，单群 3 分钟冷却。', el: 'v2RepeatChainEnabled', body: (on) => ({ repeatChain: { enabled: on } }) },
+  { id: 'welcome', cat: 'trigger', name: '新人入群欢迎', cost: 'zero', desc: '自动欢迎新群友，单群 60 秒冷却；可选 0 Token 模板或 AI 人设欢迎。', el: 'v2GroupWelcomeEnabled', body: (on) => ({ groupWelcome: { enabled: on } }), extra: 'welcome' },
+  { id: 'longForward', cat: 'trigger', name: '长回复合并转发', cost: 'zero', desc: '回复超过 280 字或 8 行时打包成合并转发卡片，避免刷屏。', el: 'v2LongForwardEnabled', body: (on) => ({ longForward: { enabled: on } }) },
+  { id: 'slangInject', cat: 'memory', name: '黑话词库注入', cost: 'mid', desc: '把已确认的群黑话注入聊天上下文，让猫猫听得懂梗。', slang: 'enabled' },
+  { id: 'slangExtract', cat: 'memory', name: '后台自动学黑话', cost: 'high', desc: '定时开后台学习会话，从群聊里提取疑似黑话候选。', slang: 'autoExtract' },
+  { id: 'slangResearch', cat: 'memory', name: '黑话自动联网研究', cost: 'high', desc: '候选词达到阈值后自动联网查含义，结果回到黑话词库待你确认。', slang: 'autoResearch' },
+  { id: 'recs', cat: 'memory', name: '唤醒推荐值引导', cost: 'mid', desc: '在提示词里附带推荐的潜水/唤醒参数；关闭后猫猫完全自主判断。', el: 'v2ProvideRecommendations', body: (on) => ({ provideRecommendations: on }) },
+  { id: 'sticker', cat: 'media', name: '表情包体系', cost: 'mid', desc: '同步 QQ 收藏表情，让猫猫能看懂并发送表情包。', el: 'v2StickerEnabled', body: (on) => ({ sticker: { enabled: on } }) },
+  { id: 'stickerPrompt', cat: 'media', name: '表情摘要注入提示词', cost: 'mid', desc: '每次唤醒附带常用表情摘要，发表情更准但会增加提示词体积。', el: 'v2StickerIncludePrompt', body: (on) => ({ sticker: { includeInPrompt: on } }) },
+  { id: 'stickerCollect', cat: 'media', name: 'AI 收藏表情', cost: 'low', desc: '猫猫偶尔收藏群友发的表情并写简短备注。', el: 'v2StickerCollectEnabled', body: (on) => ({ sticker: { collect: { enabled: on } } }) },
+];
+let v2HubTab = 'all';
+let v2HubFilter = 'all';
+let v2HubQuery = '';
+let v2HubSlangCfg = null;
+
+function v2HubToolFeatures() {
+  return Array.from(document.querySelectorAll('#section-social-v2 [data-v2-tool]')).map((input) => {
+    const label = input.closest('label');
+    const key = input.dataset.v2Tool;
+    return {
+      id: 'tool:' + key,
+      cat: 'tools',
+      tool: true,
+      name: label?.querySelector('b')?.textContent?.trim() || key,
+      cost: key === 'setStickerRemark' ? 'high' : 'low',
+      desc: label?.querySelector('.meta')?.textContent?.trim() || '',
+      input,
+      body: (on) => ({ tools: { [key]: on } }),
+    };
+  });
+}
+
+function v2HubAllFeatures() {
+  return [...V2_HUB_FEATURES, ...v2HubToolFeatures()];
+}
+
+function v2HubIsOn(f) {
+  if (f.slang) return v2HubSlangCfg ? v2HubSlangCfg[f.slang] === true : false;
+  const el = f.input || document.getElementById(f.el);
+  return Boolean(el && el.checked);
+}
+
+function v2HubMatches(f) {
+  if (v2HubTab !== 'all' && f.cat !== v2HubTab) return false;
+  const on = v2HubIsOn(f);
+  if (v2HubFilter === 'high' && f.cost !== 'high') return false;
+  if (v2HubFilter === 'on' && !on) return false;
+  if (v2HubFilter === 'off' && on) return false;
+  if (v2HubQuery) {
+    const hay = `${f.name} ${f.desc} ${f.id}`.toLowerCase();
+    if (!hay.includes(v2HubQuery)) return false;
+  }
+  return true;
+}
+
+function v2HubCardHtml(f) {
+  const on = v2HubIsOn(f);
+  const title = f.tool ? `<code>${esc(f.name)}</code>` : `<strong>${esc(f.name)}</strong>`;
+  return `<div class="v2-feat${on ? '' : ' is-off'}" data-feat-id="${esc(f.id)}">`
+    + `<div class="v2-feat-main"><div class="v2-feat-top">${title}<span class="v2-feat-cost ${f.cost}">${V2_HUB_COST_LABEL[f.cost] || ''}</span></div>`
+    + `<div class="v2-feat-desc">${esc(f.desc)}</div><div class="v2-feat-extra"></div></div>`
+    + `<label class="v2-switch" title="${on ? '点击关闭' : '点击开启'}"><input type="checkbox" data-feat-toggle="${esc(f.id)}"${on ? ' checked' : ''} aria-label="${esc(f.name)}"><span></span></label>`
+    + '</div>';
+}
+
+function v2HubMountWelcomeExtra(container) {
+  const slot = container.querySelector('[data-feat-id="welcome"] .v2-feat-extra');
+  const modeEl = document.getElementById('v2GroupWelcomeMode');
+  const tplEl = document.getElementById('v2GroupWelcomeTemplate');
+  if (!slot || !modeEl || !tplEl) return;
+  modeEl.style.minWidth = '150px';
+  tplEl.style.minWidth = '160px';
+  tplEl.style.flex = '1';
+  slot.append(modeEl, tplEl);
+}
+
+function v2HubBindToggles(container, features) {
+  const map = new Map(features.map((f) => [f.id, f]));
+  container.querySelectorAll('[data-feat-toggle]').forEach((input) => {
+    input.addEventListener('change', () => {
+      const f = map.get(input.dataset.featToggle);
+      if (f) void v2HubToggle(f, input);
+    });
+  });
+}
+
+let v2HubWelcomeStash = null;
+
+// 重绘前把欢迎模式/模板控件收回原位，避免 innerHTML 重写时把带事件的原始控件一起销毁。
+function v2HubStashWelcomeExtra() {
+  const modeEl = document.getElementById('v2GroupWelcomeMode');
+  const tplEl = document.getElementById('v2GroupWelcomeTemplate');
+  if (!modeEl || !tplEl) return;
+  if (!v2HubWelcomeStash) v2HubWelcomeStash = modeEl.parentElement;
+  if (v2HubWelcomeStash && modeEl.parentElement !== v2HubWelcomeStash) v2HubWelcomeStash.append(modeEl, tplEl);
+}
+
+function renderV2FeatureHub({ animate = false } = {}) {
+  const body = document.getElementById('v2HubBody');
+  if (!body) return;
+  v2HubStashWelcomeExtra();
+  const all = v2HubAllFeatures();
+  const totalEl = document.getElementById('v2HubTotal');
+  if (totalEl) totalEl.textContent = String(all.length);
+
+  const tabsEl = document.getElementById('v2HubTabs');
+  if (tabsEl) {
+    const tabs = [{ id: 'all', name: '全部' }, ...V2_HUB_CATS];
+    tabsEl.innerHTML = tabs.map((t) => `<button type="button" role="tab" data-hub-tab="${t.id}" class="${v2HubTab === t.id ? 'is-active' : ''}" aria-selected="${v2HubTab === t.id}">${esc(t.name)}</button>`).join('');
+  }
+  const filtersEl = document.getElementById('v2HubFilters');
+  if (filtersEl) {
+    const onCount = all.filter(v2HubIsOn).length;
+    const filters = [
+      { id: 'all', name: '全部状态' },
+      { id: 'high', name: `高耗 ${all.filter((f) => f.cost === 'high').length}` },
+      { id: 'on', name: `已启用 ${onCount}` },
+      { id: 'off', name: `已关闭 ${all.length - onCount}` },
+    ];
+    filtersEl.innerHTML = filters.map((x) => `<button type="button" data-hub-filter="${x.id}" class="${v2HubFilter === x.id ? 'is-active' : ''}">${esc(x.name)}</button>`).join('');
+  }
+
+  const groups = V2_HUB_CATS.map((cat) => {
+    const inCat = all.filter((f) => f.cat === cat.id);
+    const shown = inCat.filter(v2HubMatches);
+    if (!shown.length) return '';
+    const onInCat = inCat.filter(v2HubIsOn).length;
+    return `<div class="v2-hub-group"><div class="v2-hub-group-head"><div>`
+      + `<div class="v2-hub-group-title"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">${cat.icon}</svg>${esc(cat.name)}</div>`
+      + `<div class="v2-hub-group-desc">${esc(cat.desc)}</div></div>`
+      + `<span class="v2-hub-group-count">${onInCat} / ${inCat.length} 已启用</span></div>`
+      + `<div class="v2-hub-grid">${shown.map(v2HubCardHtml).join('')}</div></div>`;
+  }).join('');
+  body.innerHTML = groups || '<div class="v2-hub-empty">没有符合条件的功能</div>';
+  v2HubMountWelcomeExtra(body);
+  v2HubBindToggles(body, all);
+  renderSlangQuickSwitches();
+  if (animate) {
+    const nodes = Array.from(body.querySelectorAll('.v2-hub-group-head, .v2-feat')).slice(0, 24);
+    if (nodes.length > 0 && typeof window.staggerRevealCards === 'function') {
+      window.staggerRevealCards(nodes, { baseDelay: 12, stepMs: 24, maxDelay: 280, sortVisual: false });
+    } else if (typeof window.animateSubPanel === 'function') {
+      window.animateSubPanel(body);
+    }
+  }
+}
+
+function renderSlangQuickSwitches() {
+  const box = document.getElementById('slangQuickSwitches');
+  if (!box) return;
+  const feats = V2_HUB_FEATURES.filter((f) => f.slang);
+  box.innerHTML = feats.map(v2HubCardHtml).join('');
+  v2HubBindToggles(box, feats);
+}
+
+async function refreshV2HubSlangCfg() {
+  try {
+    const r = await api('/api/slang');
+    v2HubSlangCfg = r?.config || {};
+  } catch {
+    v2HubSlangCfg = v2HubSlangCfg || {};
+  }
+  renderV2FeatureHub();
+}
+
+async function v2HubToggle(f, input) {
+  const on = input.checked;
+  input.disabled = true;
+  try {
+    let r;
+    if (f.slang) {
+      r = await api('/api/slang/config', 'POST', { [f.slang]: on });
+    } else {
+      r = await api('/api/socialV2/config', 'POST', f.body(on));
+    }
+    if (!r || !r.ok) throw new Error(r?.error || '保存失败');
+    if (f.slang) {
+      v2HubSlangCfg = { ...(v2HubSlangCfg || {}), [f.slang]: on };
+      const pageEl = document.getElementById({ enabled: 'slangEnabled', autoExtract: 'slangAutoExtract', autoResearch: 'slangAutoResearch' }[f.slang]);
+      if (pageEl) pageEl.checked = on;
+    } else {
+      const src = f.input || document.getElementById(f.el);
+      if (src) src.checked = on;
+    }
+    updateV2PromptOverheadCard();
+    renderV2FeatureHub();
+    showConsoleToast(`${on ? '✅ 已开启' : '⏸ 已关闭'}「${f.name}」${f.tool ? '（重启 AGY 后从工具清单生效）' : ''}`);
+  } catch (err) {
+    input.checked = !on;
+    input.disabled = false;
+    showConsoleToast('❌ 切换失败：' + (err?.message ?? err));
+  }
+}
+
+document.getElementById('v2HubTabs')?.addEventListener('click', (ev) => {
+  const btn = ev.target.closest('[data-hub-tab]');
+  if (!btn) return;
+  v2HubTab = btn.dataset.hubTab;
+  renderV2FeatureHub({ animate: true });
+});
+document.getElementById('v2HubFilters')?.addEventListener('click', (ev) => {
+  const btn = ev.target.closest('[data-hub-filter]');
+  if (!btn) return;
+  v2HubFilter = btn.dataset.hubFilter;
+  renderV2FeatureHub({ animate: true });
+});
+document.getElementById('v2HubSearch')?.addEventListener('input', (ev) => {
+  v2HubQuery = String(ev.target.value || '').trim().toLowerCase();
+  renderV2FeatureHub();
+});
+// 新人欢迎的模式与模板已移入功能卡片：修改后单独即时保存。
+for (const id of ['v2GroupWelcomeMode', 'v2GroupWelcomeTemplate']) {
+  document.getElementById(id)?.addEventListener('change', async () => {
+    try {
+      const r = await api('/api/socialV2/config', 'POST', {
+        groupWelcome: {
+          mode: document.getElementById('v2GroupWelcomeMode')?.value === 'ai' ? 'ai' : 'template',
+          template: (document.getElementById('v2GroupWelcomeTemplate')?.value || '').trim() || '欢迎 {name} 进群玩呀~',
+        },
+      });
+      showConsoleToast(r?.ok ? '✅ 新人欢迎设置已保存' : ('❌ 保存失败：' + (r?.error || '未知错误')));
+    } catch (err) {
+      showConsoleToast('❌ 保存失败：' + (err?.message ?? err));
+    }
+  });
+}
+// 高级参数里直接改源开关时，同步刷新功能卡片状态。
+document.getElementById('section-social-v2')?.addEventListener('change', (ev) => {
+  if (ev.target?.closest?.('#v2FeatureHub')) return;
+  if (ev.target?.type === 'checkbox') renderV2FeatureHub();
+});

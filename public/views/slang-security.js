@@ -453,6 +453,9 @@ function loadSlangConfig() {
     document.getElementById('slangLearnerPreset').value = c.learnerPreset || 'qq-chat';
     document.getElementById('slangWorkspaceTitle').value = c.workspaceTitle || 'QQ 黑话学习';
     document.getElementById('slangAutoResearch').checked = c.autoResearch === true;
+    if (typeof v2HubSlangCfg !== 'undefined') v2HubSlangCfg = c;
+    if (typeof renderV2FeatureHub === 'function') renderV2FeatureHub();
+    else if (typeof renderSlangQuickSwitches === 'function') renderSlangQuickSwitches();
   }).catch(() => {});
 }
 document.getElementById('slangConfigSave').addEventListener('click', async () => {

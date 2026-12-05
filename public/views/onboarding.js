@@ -570,10 +570,12 @@ async function applyV2WakeEcoPreset(presetId) {
     if (lastKnownStatus && lastKnownStatus.mode !== 'reserved2' && (presetId === 'eco' || presetId === 'full')) {
       await api('/api/mode', 'POST', { mode: 'reserved2' });
     }
+    // 黑话开关走 /api/slang/config（/api/slang 的 POST 是「新增词条」接口，传 enabled 会被当成空词条拒绝）。
+    // 省流档只关后台学习与联网研究，保留已确认词库注入，避免误伤你手动维护的黑话。
     if (chosen.disableSlang) {
-      try { await api('/api/slang', 'POST', { enabled: false, autoResearch: false }); } catch {}
+      try { await api('/api/slang/config', 'POST', { autoExtract: false, autoResearch: false }); } catch {}
     } else if (chosen.enableSlang) {
-      try { await api('/api/slang', 'POST', { enabled: true, autoResearch: true }); } catch {}
+      try { await api('/api/slang/config', 'POST', { enabled: true, autoExtract: true, autoResearch: true }); } catch {}
     }
     const ecoHintText = '推荐一步省流收尾：发言时在 qq_send_message 中直接传入 throughSeq（及可选 stickerId）一步完成回复与已读收尾；不发言则直接调用 qq_mark_read(throughSeq) 结束回合。潜水建议设 infinite: true，保留 @/名字/关键词/拍一拍唤醒。';
     const payload = {

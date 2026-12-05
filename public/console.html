@@ -5941,6 +5941,145 @@ button:active:not(:disabled) {
     color: var(--text-strong);
   }
 
+  /* ── 发言模式：全部功能开关面板 ── */
+  .v2-hub {
+    margin: 14px 0;
+    padding: 16px 18px 18px;
+    border-radius: 16px;
+    border: 1px solid var(--card-border);
+    background: var(--surface-chip);
+    box-shadow: var(--jelly-pill-rim);
+  }
+  .v2-hub-head {
+    display: flex;
+    align-items: flex-start;
+    justify-content: space-between;
+    gap: 14px;
+    flex-wrap: wrap;
+  }
+  .v2-hub-title { font-size: 15px; font-weight: 700; color: var(--text-strong); }
+  .v2-hub-title span { font-size: 13px; font-weight: 500; color: var(--muted); margin-left: 4px; }
+  .v2-hub-head .meta { margin-top: 4px; }
+  .v2-hub-search { width: 240px; max-width: 100%; border-radius: 999px !important; padding: 7px 14px !important; }
+  .v2-hub-bar {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 10px;
+    flex-wrap: wrap;
+    margin: 14px 0 6px;
+  }
+  .v2-hub-tabs {
+    display: inline-flex;
+    flex-wrap: wrap;
+    gap: 2px;
+    padding: 3px;
+    border-radius: 12px;
+    background: var(--surface-sunken);
+  }
+  #section-social-v2 .v2-hub-tabs button,
+  #section-slang .v2-hub-tabs button {
+    border: 0;
+    background: transparent;
+    box-shadow: none;
+    padding: 6px 13px;
+    border-radius: 9px;
+    font-size: 12.5px;
+    color: var(--muted);
+    margin: 0;
+  }
+  #section-social-v2 .v2-hub-tabs button.is-active {
+    background: var(--surface-chip-strong);
+    color: var(--text-strong);
+    font-weight: 600;
+    box-shadow: 0 1px 3px rgba(0, 0, 0, 0.18);
+  }
+  .v2-hub-filters { display: inline-flex; flex-wrap: wrap; gap: 6px; }
+  #section-social-v2 .v2-hub-filters button {
+    padding: 5px 12px;
+    border-radius: 999px;
+    font-size: 12px;
+    border: 1px solid var(--card-border);
+    background: transparent;
+    box-shadow: none;
+    color: var(--text-secondary, var(--text));
+    margin: 0;
+  }
+  #section-social-v2 .v2-hub-filters button.is-active {
+    background: var(--text-strong);
+    border-color: var(--text-strong);
+    color: var(--surface, #111);
+    font-weight: 600;
+  }
+  .v2-hub-group { margin-top: 18px; }
+  .v2-hub-group-head {
+    display: flex;
+    align-items: flex-end;
+    justify-content: space-between;
+    gap: 10px;
+    margin-bottom: 10px;
+  }
+  .v2-hub-group-title { display: flex; align-items: center; gap: 7px; font-size: 13.5px; font-weight: 700; color: var(--text-strong); }
+  .v2-hub-group-title svg { width: 15px; height: 15px; color: var(--muted); }
+  .v2-hub-group-desc { font-size: 11.5px; color: var(--muted); margin-top: 3px; }
+  .v2-hub-group-count { font-size: 11.5px; color: var(--muted); white-space: nowrap; }
+  .v2-hub-grid { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 10px; }
+  @media (max-width: 760px) { .v2-hub-grid { grid-template-columns: 1fr; } }
+  .v2-feat {
+    display: flex;
+    align-items: flex-start;
+    justify-content: space-between;
+    gap: 12px;
+    padding: 12px 14px;
+    border-radius: 12px;
+    border: 1px solid var(--card-border);
+    background: var(--surface-sunken);
+    transition: border-color 160ms ease, opacity 160ms ease;
+  }
+  .v2-feat:hover { border-color: var(--border-strong, var(--accent)); }
+  .v2-feat.is-off { opacity: 0.72; }
+  .v2-feat-main { min-width: 0; flex: 1; }
+  .v2-feat-top { display: flex; align-items: center; gap: 7px; flex-wrap: wrap; }
+  .v2-feat-top strong { font-size: 13px; color: var(--text-strong); font-weight: 650; }
+  .v2-feat-top code { font-size: 12px; color: var(--text-strong); background: none; padding: 0; }
+  .v2-feat-cost { font-size: 10px; font-weight: 600; padding: 1px 7px; border-radius: 999px; white-space: nowrap; }
+  .v2-feat-cost.high { color: #f472b6; background: rgba(236, 72, 153, 0.14); }
+  .v2-feat-cost.mid { color: #fbbf24; background: rgba(245, 158, 11, 0.14); }
+  .v2-feat-cost.low { color: var(--muted); background: rgba(148, 163, 184, 0.14); }
+  .v2-feat-cost.zero { color: #34d399; background: rgba(16, 185, 129, 0.13); }
+  .v2-feat-desc { font-size: 11.5px; line-height: 1.55; color: var(--muted); margin-top: 4px; }
+  .v2-feat-extra:empty { display: none; }
+  .v2-feat-extra { margin-top: 8px; display: flex; gap: 6px; flex-wrap: wrap; }
+  .v2-feat-extra select, .v2-feat-extra input { font-size: 12px; padding: 5px 9px; min-width: 0; }
+  .v2-switch { position: relative; flex-shrink: 0; width: 36px; height: 21px; margin: 1px 0 0; cursor: pointer; }
+  .v2-switch input { position: absolute; inset: 0; opacity: 0; margin: 0; width: 100%; height: 100%; cursor: pointer; }
+  .v2-switch span {
+    position: absolute;
+    inset: 0;
+    border-radius: 999px;
+    background: rgba(148, 163, 184, 0.35);
+    transition: background 180ms ease;
+    pointer-events: none;
+  }
+  .v2-switch span::after {
+    content: '';
+    position: absolute;
+    top: 2.5px;
+    left: 2.5px;
+    width: 16px;
+    height: 16px;
+    border-radius: 50%;
+    background: #fff;
+    box-shadow: 0 1px 3px rgba(0, 0, 0, 0.3);
+    transition: transform 200ms cubic-bezier(0.22, 1, 0.36, 1);
+  }
+  .v2-switch input:checked + span { background: #6366f1; }
+  .v2-switch input:checked + span::after { transform: translateX(15px); }
+  .v2-switch input:disabled + span { opacity: 0.55; }
+  .v2-switch input:focus-visible + span { outline: 2px solid var(--accent); outline-offset: 2px; }
+  .v2-hub-empty { padding: 22px 0 6px; text-align: center; font-size: 12.5px; color: var(--muted); }
+  .slang-quick { margin: 12px 0 4px; }
+
   /* ── 发言模式：每轮提示词附加开销概览卡片 ── */
   .v2-overhead-card {
     display: grid;
@@ -7510,6 +7649,33 @@ agy-hakimipara_web-search-safe/*</pre>
         </div>
       </div>
 
+      <div id="v2SilenceJudgePanel" class="wake-monitor-panel">
+        <div class="wake-monitor-head">
+          <div>
+            <strong style="font-size:13px">沉默判官</strong>
+            <span class="meta" id="sjStatsSummary" style="margin-left:8px">统计读取中…</span>
+          </div>
+          <div style="display:flex;gap:8px;align-items:center;flex-wrap:wrap">
+            <select id="sjModeSelect" style="width:auto;min-width:170px;padding:5px 10px">
+              <option value="shadow">影子统计（只统计，不拦截）</option>
+              <option value="active">正式拦截（跳过低价值水话）</option>
+              <option value="off">关闭</option>
+            </select>
+            <button type="button" class="small" id="sjResetStatsBtn">清空统计</button>
+          </div>
+        </div>
+        <div class="wake-slider-bar" style="margin:6px 0 0">
+          <div class="wake-slider-item">
+            <div class="wake-slider-head">
+              <label for="sjThresholdSlider" style="margin:0;font-weight:600">拦截阈值</label>
+              <strong id="sjThresholdVal" style="color:var(--accent)">0.45</strong>
+            </div>
+            <input type="range" id="sjThresholdSlider" class="lg-slider" min="15" max="85" step="5" value="45">
+          </div>
+          <div class="meta" style="flex:1.4;min-width:220px">铁律保护：私聊、被 <code>@</code>、引用猫猫、叫名字与拍一拍 100% 旁路直放，绝不误拦；仅过滤纯表情/短叹词/无信息水聊。</div>
+        </div>
+      </div>
+
       <div id="v2WakeMonitorPanel" class="wake-monitor-panel">
         <div class="wake-monitor-head">
           <div>
@@ -7523,7 +7689,7 @@ agy-hakimipara_web-search-safe/*</pre>
         </div>
       </div>
 
-      <div class="bili-switch-grid" style="margin:8px 0 12px" data-v2-config-scope>
+      <div class="bili-switch-grid" style="margin:8px 0 12px" data-v2-config-scope hidden>
         <label class="bili-switch-item">
           <input type="checkbox" id="v2RepeatChainEnabled" checked>
           <div>
@@ -7556,31 +7722,19 @@ agy-hakimipara_web-search-safe/*</pre>
         </div>
       </div>
 
-      <div id="v2SilenceJudgePanel" class="wake-monitor-panel">
-        <div class="wake-monitor-head">
+      <div class="v2-hub" id="v2FeatureHub">
+        <div class="v2-hub-head">
           <div>
-            <strong style="font-size:13px">沉默判官</strong>
-            <span class="meta" id="sjStatsSummary" style="margin-left:8px">统计读取中…</span>
+            <strong class="v2-hub-title">全部功能 <span id="v2HubTotal">0</span></strong>
+            <div class="meta">拨动开关立即保存并热生效；「高耗」功能会明显增加调用次数或每轮提示词体积。</div>
           </div>
-          <div style="display:flex;gap:8px;align-items:center;flex-wrap:wrap">
-            <select id="sjModeSelect" style="width:auto;min-width:170px;padding:5px 10px">
-              <option value="shadow">影子统计（只统计，不拦截）</option>
-              <option value="active">正式拦截（跳过低价值水话）</option>
-              <option value="off">关闭</option>
-            </select>
-            <button type="button" class="small" id="sjResetStatsBtn">清空统计</button>
-          </div>
+          <input type="search" id="v2HubSearch" class="v2-hub-search" placeholder="搜索功能名、工具名或说明" autocomplete="off" aria-label="搜索功能">
         </div>
-        <div class="wake-slider-bar" style="margin:6px 0 0">
-          <div class="wake-slider-item">
-            <div class="wake-slider-head">
-              <label for="sjThresholdSlider" style="margin:0;font-weight:600">拦截阈值</label>
-              <strong id="sjThresholdVal" style="color:var(--accent)">0.45</strong>
-            </div>
-            <input type="range" id="sjThresholdSlider" class="lg-slider" min="15" max="85" step="5" value="45">
-          </div>
-          <div class="meta" style="flex:1.4;min-width:220px">铁律保护：私聊、被 <code>@</code>、引用猫猫、叫名字与拍一拍 100% 旁路直放，绝不误拦；仅过滤纯表情/短叹词/无信息水聊。</div>
+        <div class="v2-hub-bar">
+          <div class="v2-hub-tabs" id="v2HubTabs" role="tablist" aria-label="功能分类"></div>
+          <div class="v2-hub-filters" id="v2HubFilters" role="group" aria-label="状态筛选"></div>
         </div>
+        <div class="v2-hub-body" id="v2HubBody"><div class="meta">加载中…</div></div>
       </div>
 
       <details class="settings-group" data-v2-config-scope><summary>高级参数与工具开关</summary><div class="settings-content">
@@ -7874,6 +8028,7 @@ agy-hakimipara_web-search-safe/*</pre>
 <section id="section-slang" data-page="slang" class="card span-all">
       <h2>黑话词库</h2>
       <div class="meta">AGY 会从群聊中自动提取疑似黑话候选；发言模式下 AI 也可用 <code>qq_slang_submit</code> 主动提交陌生词。候选可批量送 AGY 深度联网研究，研究结果回到控制台由你删改修正后转正；确认后的词条会写入“黑话提示词”，注入 AI 的聊天上下文，成为 AI 可查询和使用的记忆。</div>
+      <div class="slang-quick v2-hub-grid" id="slangQuickSwitches"></div>
 
       <div class="slang-tabs">
         <button class="slang-tab active" data-slang-tab="candidate">候选词</button>
