@@ -3088,90 +3088,103 @@ button:active:not(:disabled) {
       0 10px 24px -5px rgba(0, 0, 0, 0.52);
   }
 
-  /* 左侧边栏左下角 · 实时服务状态监控卡片 */
+  /* 左侧边栏左下角 · 实时服务状态（无框图标列表） */
   .service-monitor {
-    margin: auto 2px 0;
-    padding: 11px 12px;
-    border-radius: 16px;
-    border: 1px solid var(--card-border);
-    background: var(--surface-chip);
-    box-shadow: var(--jelly-pill-rim);
+    margin: auto 10px 0;
+    padding: 14px 4px 4px;
+    border: 0;
+    border-top: 1px solid var(--border-subtle, var(--card-border));
+    border-radius: 0;
+    background: none;
+    box-shadow: none;
     display: flex;
     flex-direction: column;
-    gap: 8px;
+    gap: 9px;
     cursor: pointer;
-    transition: border-color 160ms ease, background 160ms ease;
-  }
-  .service-monitor:hover {
-    border-color: var(--accent-soft, var(--border-strong));
   }
   .sm-head {
     display: flex;
     align-items: center;
+    justify-content: space-between;
     gap: 8px;
-    font-size: 12.5px;
-    font-weight: 700;
-    color: var(--text-strong);
-    line-height: 1.25;
+    line-height: 1.2;
   }
+  .sm-label {
+    font-size: 10.5px;
+    font-weight: 600;
+    letter-spacing: 0.06em;
+    color: var(--muted);
+  }
+  .sm-pill {
+    display: inline-flex;
+    align-items: center;
+    gap: 5px;
+    padding: 2px 8px 2px 7px;
+    border-radius: 999px;
+    font-size: 10.5px;
+    font-weight: 600;
+    color: var(--muted);
+    background: rgba(148, 163, 184, 0.12);
+    transition: background 160ms ease, color 160ms ease;
+  }
+  .sm-pill.ok { color: #34d399; background: rgba(16, 185, 129, 0.12); }
+  .sm-pill.warn { color: #fbbf24; background: rgba(245, 158, 11, 0.14); }
+  .sm-pill.err { color: #f87171; background: rgba(239, 68, 68, 0.14); }
   .sm-lead-dot {
-    width: 8px;
-    height: 8px;
+    width: 5px;
+    height: 5px;
     border-radius: 50%;
     flex-shrink: 0;
-    background: #94a3b8;
-  }
-  .sm-lead-dot.ok {
-    background: #10b981;
-    box-shadow: 0 0 0 4px rgba(16, 185, 129, 0.18);
-  }
-  .sm-lead-dot.warn {
-    background: #f59e0b;
-    box-shadow: 0 0 0 4px rgba(245, 158, 11, 0.18);
-  }
-  .sm-lead-dot.err {
-    background: #ef4444;
-    box-shadow: 0 0 0 4px rgba(239, 68, 68, 0.2);
+    background: currentColor;
   }
   .sm-list {
     display: flex;
     flex-direction: column;
-    gap: 5px;
+    gap: 7px;
   }
   .sm-row {
     display: flex;
     align-items: center;
-    gap: 7px;
+    gap: 8px;
     font-size: 11.5px;
-    line-height: 1.35;
+    line-height: 1.3;
     min-width: 0;
   }
-  .sm-dot {
-    width: 6px;
-    height: 6px;
-    border-radius: 50%;
+  .sm-ico {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    width: 14px;
+    height: 14px;
     flex-shrink: 0;
-    background: #94a3b8;
+    color: var(--muted);
+    opacity: 0.85;
+    transition: color 160ms ease;
   }
-  .sm-dot.ok { background: #10b981; }
-  .sm-dot.warn { background: #f59e0b; }
-  .sm-dot.err { background: #ef4444; }
+  .sm-ico svg { width: 14px; height: 14px; display: block; }
+  .sm-ico.warn { color: #fbbf24; opacity: 1; }
+  .sm-ico.err { color: #f87171; opacity: 1; }
   .sm-name {
-    color: var(--text);
+    color: var(--text-secondary, var(--text));
+    font-weight: 400;
     flex: 1;
     min-width: 0;
     overflow: hidden;
     text-overflow: ellipsis;
     white-space: nowrap;
+    transition: color 160ms ease;
   }
   .sm-val {
     color: var(--muted);
+    font-size: 11px;
     font-variant-numeric: tabular-nums;
     white-space: nowrap;
     flex-shrink: 0;
   }
-  .sm-row.is-err .sm-val { color: var(--danger-fg, #f87171); }
-  .sm-row.is-warn .sm-val { color: var(--warn-fg, #fbbf24); }
+  .service-monitor:hover .sm-name { color: var(--text-strong); }
+  .service-monitor:hover .sm-ico:not(.warn):not(.err) { color: var(--text); }
+  .sm-row.is-err .sm-val { color: #f87171; }
+  .sm-row.is-warn .sm-val { color: #fbbf24; }
 
   /* 作者冰晶果冻名片舱 */
   .author-card {
@@ -6252,13 +6265,13 @@ button:active:not(:disabled) {
     </nav>
     <div class="sidebar-bottom service-monitor" id="sidebarServiceMonitor" role="status" aria-live="polite" title="点击前往运行总览">
       <div class="sm-head">
-        <span class="sm-lead-dot" id="smLeadDot" aria-hidden="true"></span>
-        <span class="sm-title" id="smTitle">正在检测服务…</span>
+        <span class="sm-label">服务状态</span>
+        <span class="sm-pill" id="smPill"><span class="sm-lead-dot" id="smLeadDot" aria-hidden="true"></span><span class="sm-title" id="smTitle">检测中</span></span>
       </div>
       <div class="sm-list">
-        <div class="sm-row" id="smRowOnebot"><span class="sm-dot" id="smDotOnebot" aria-hidden="true"></span><span class="sm-name" id="smNameOnebot">OneBot</span><span class="sm-val" id="smValOnebot">检测中</span></div>
-        <div class="sm-row" id="smRowEngine"><span class="sm-dot" id="smDotEngine" aria-hidden="true"></span><span class="sm-name" id="smNameEngine">AGY 引擎</span><span class="sm-val" id="smValEngine">检测中</span></div>
-        <div class="sm-row" id="smRowBridge"><span class="sm-dot" id="smDotBridge" aria-hidden="true"></span><span class="sm-name" id="smNameBridge">Bridge</span><span class="sm-val" id="smValBridge">—</span></div>
+        <div class="sm-row" id="smRowOnebot"><span class="sm-ico" id="smDotOnebot" aria-hidden="true"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><rect x="4" y="8" width="16" height="12" rx="3"/><path d="M12 4v4M9 13.5v1M15 13.5v1"/><circle cx="12" cy="3.5" r="1"/></svg></span><span class="sm-name" id="smNameOnebot">OneBot</span><span class="sm-val" id="smValOnebot">检测中</span></div>
+        <div class="sm-row" id="smRowEngine"><span class="sm-ico" id="smDotEngine" aria-hidden="true"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><rect x="6" y="6" width="12" height="12" rx="2.5"/><rect x="9.5" y="9.5" width="5" height="5" rx="1"/><path d="M9 3v3M15 3v3M9 18v3M15 18v3M3 9h3M3 15h3M18 9h3M18 15h3"/></svg></span><span class="sm-name" id="smNameEngine">AGY 引擎</span><span class="sm-val" id="smValEngine">检测中</span></div>
+        <div class="sm-row" id="smRowBridge"><span class="sm-ico" id="smDotBridge" aria-hidden="true"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M10 14a4 4 0 0 0 5.66 0l3-3a4 4 0 0 0-5.66-5.66l-1 1"/><path d="M14 10a4 4 0 0 0-5.66 0l-3 3a4 4 0 0 0 5.66 5.66l1-1"/></svg></span><span class="sm-name" id="smNameBridge">Bridge</span><span class="sm-val" id="smValBridge">—</span></div>
       </div>
     </div>
   </aside>

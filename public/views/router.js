@@ -374,7 +374,7 @@ function setSidebarMonitorRow(rowId, dotId, nameId, valId, name, state, valText)
   if (nameEl && name != null) nameEl.textContent = String(name);
   if (valEl && valText != null) valEl.textContent = String(valText);
   if (dot) {
-    dot.className = 'sm-dot' + (state ? ' ' + state : '');
+    dot.className = 'sm-ico' + (state ? ' ' + state : '');
   }
   if (row) {
     row.classList.toggle('is-err', state === 'err');
@@ -425,6 +425,13 @@ document.addEventListener('visibilitychange', () => {
   if (!document.hidden) tickBridgeUptimeDisplay();
 });
 
+function setSidebarMonitorPill(state, text) {
+  const pill = document.getElementById('smPill');
+  const titleEl = document.getElementById('smTitle');
+  if (pill) pill.className = 'sm-pill' + (state ? ' ' + state : '');
+  if (titleEl) titleEl.textContent = text;
+}
+
 function renderSidebarServiceMonitor(status) {
   const leadDot = document.getElementById('smLeadDot');
   const titleEl = document.getElementById('smTitle');
@@ -432,8 +439,7 @@ function renderSidebarServiceMonitor(status) {
 
   if (!status || typeof status !== 'object') {
     syncBridgeUptimeClock(null);
-    leadDot.className = 'sm-lead-dot err';
-    titleEl.textContent = '桥接服务已离线';
+    setSidebarMonitorPill('err', '离线');
     setSidebarMonitorRow('smRowOnebot', 'smDotOnebot', 'smNameOnebot', 'smValOnebot', 'OneBot', 'err', '未知');
     setSidebarMonitorRow('smRowEngine', 'smDotEngine', 'smNameEngine', 'smValEngine', 'AGY 引擎', 'err', '离线');
     setSidebarMonitorRow('smRowBridge', 'smDotBridge', 'smNameBridge', 'smValBridge', 'Bridge', 'err', '已断开');
@@ -473,14 +479,11 @@ function renderSidebarServiceMonitor(status) {
   // 顶部总览结论
   const states = [obState, engState, 'ok'];
   if (states.includes('err')) {
-    leadDot.className = 'sm-lead-dot err';
-    titleEl.textContent = '部分服务异常';
+    setSidebarMonitorPill('err', '异常');
   } else if (states.includes('warn')) {
-    leadDot.className = 'sm-lead-dot warn';
-    titleEl.textContent = '部分服务告警';
+    setSidebarMonitorPill('warn', '告警');
   } else {
-    leadDot.className = 'sm-lead-dot ok';
-    titleEl.textContent = '全部服务运行正常';
+    setSidebarMonitorPill('ok', '正常');
   }
 }
 
