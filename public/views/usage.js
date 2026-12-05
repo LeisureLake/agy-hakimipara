@@ -306,39 +306,38 @@ function renderUsageTurns(r, { animate = false } = {}) {
   if (scope) {
     scope.textContent = `${usageSessionOptionText(r.key || '')} ｜ 共 ${rows.length} 轮可追溯 ｜ 已归属 ${usageMoney(r.attributedCost, sym)}`
       + (Number(r.unattributedCost) > 0 ? ` ｜ 未逐轮归属 ${usageMoney(r.unattributedCost, sym)}` : '');
-    if (animate && typeof window.animateSubPanel === 'function') {
-      window.animateSubPanel(scope);
-    }
   }
   if (!rows.length) {
-    box.innerHTML = '<span class="meta">该会话还没有可追溯的逐轮记录（只有累计值）。</span>';
-    if (animate && typeof window.animateSubPanel === 'function') {
+    box.innerHTML = '<div class="meta" style="padding:12px 14px">该会话还没有可追溯的逐轮记录（只有累计值）。</div>';
+  } else {
+    let html = '<table><tr><th class="num">轮次</th><th>结束时间</th><th class="num">步数</th><th class="num">未命中输入</th><th class="num">命中输入</th><th class="num">命中率</th><th class="num">输出</th><th class="num">花费</th><th>时段</th></tr>';
+    for (const t of rows) {
+      const b = t.buckets || {};
+      html += '<tr>'
+        + `<td class="num">#${esc(t.turn)}</td>`
+        + `<td>${esc(usageTime(t.endedAt))}</td>`
+        + `<td class="num">${usageNum(t.steps)}</td>`
+        + `<td class="num">${usageNum(b.cacheMiss)}</td>`
+        + `<td class="num">${usageNum(b.cacheHit)}</td>`
+        + `<td class="num">${usagePct(usageRate(b))}</td>`
+        + `<td class="num">${usageNum(b.output)}</td>`
+        + `<td class="num">${usageMoney(t.cost, sym)}</td>`
+        + `<td>${usageTierTag(t.tier)}</td>`
+        + '</tr>';
+    }
+    box.innerHTML = html + '</table>';
+  }
+  if (animate) {
+    if (typeof window.staggerRevealCards === 'function') {
+      window.staggerRevealCards([scope, box].filter(Boolean), {
+        baseDelay: 10,
+        stepMs: 45,
+        sortVisual: false,
+      });
+    } else if (typeof window.animateSubPanel === 'function') {
+      if (scope) window.animateSubPanel(scope);
       window.animateSubPanel(box);
     }
-    return;
-  }
-  let html = '<table><tr><th class="num">轮次</th><th>结束时间</th><th class="num">步数</th><th class="num">未命中输入</th><th class="num">命中输入</th><th class="num">命中率</th><th class="num">输出</th><th class="num">花费</th><th>时段</th></tr>';
-  for (const t of rows) {
-    const b = t.buckets || {};
-    html += '<tr>'
-      + `<td class="num">#${esc(t.turn)}</td>`
-      + `<td>${esc(usageTime(t.endedAt))}</td>`
-      + `<td class="num">${usageNum(t.steps)}</td>`
-      + `<td class="num">${usageNum(b.cacheMiss)}</td>`
-      + `<td class="num">${usageNum(b.cacheHit)}</td>`
-      + `<td class="num">${usagePct(usageRate(b))}</td>`
-      + `<td class="num">${usageNum(b.output)}</td>`
-      + `<td class="num">${usageMoney(t.cost, sym)}</td>`
-      + `<td>${usageTierTag(t.tier)}</td>`
-      + '</tr>';
-  }
-  box.innerHTML = html + '</table>';
-  if (animate && typeof window.staggerRevealCards === 'function') {
-    window.staggerRevealCards(Array.from(box.querySelectorAll('tr')).slice(0, 22), {
-      baseDelay: 16,
-      stepMs: 26,
-      sortVisual: false,
-    });
   }
 }
 

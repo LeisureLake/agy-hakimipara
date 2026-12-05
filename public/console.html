@@ -2016,11 +2016,14 @@ button:active:not(:disabled) {
 #section-usage .metric strong { font-variant-numeric:tabular-nums }
 #section-usage td.num, #section-usage th.num { text-align:right; font-variant-numeric:tabular-nums; white-space:nowrap }
 #section-usage #usageConversations table { table-layout:auto; width:100% }
-#section-usage td.usage-key { white-space:nowrap; max-width:220px; padding-right:20px }
-#section-usage .usage-key-button { background:transparent !important; border:0 !important; box-shadow:none !important; padding:2px 0 !important; border-radius:0 !important; color:var(--accent); cursor:pointer; font:inherit; max-width:100%; overflow:hidden; text-overflow:ellipsis; white-space:nowrap; display:inline-block; vertical-align:middle; text-align:left }
-#section-usage .usage-key-button:hover { text-decoration:underline }
-#section-usage .usage-key-button[aria-pressed="true"] { color:var(--text-strong); font-weight:600 }
+#section-usage td.usage-key { white-space:nowrap; max-width:240px; padding-right:18px }
+#section-usage .usage-key-button { display:inline-block; vertical-align:middle; max-width:100%; box-sizing:border-box; padding:5px 12px; border-radius:999px; border:1px solid var(--card-border); background:var(--surface-chip); color:var(--accent); cursor:pointer; font:inherit; line-height:1.3; overflow:hidden; text-overflow:ellipsis; white-space:nowrap; text-align:left; transition:border-color 150ms ease, background 150ms ease, color 150ms ease }
+#section-usage .usage-key-button:hover { border-color:var(--accent); background:var(--surface-chip-strong); text-decoration:none }
+#section-usage .usage-key-button[aria-pressed="true"] { color:var(--text-strong); font-weight:600; border-color:var(--accent); background:var(--surface-chip-strong); box-shadow:0 0 0 2px rgba(96, 165, 250, 0.22) }
+#section-usage .usage-key-button:focus-visible { outline:2px solid var(--accent); outline-offset:2px }
 #section-usage th.usage-share-col, #section-usage td.usage-share-cell { padding-left:16px; min-width:132px }
+#section-usage #usageTurns { border-radius:18px; border:1px solid var(--card-border); background:var(--surface-chip); box-shadow:var(--jelly-pill-rim); overflow:auto }
+#section-usage #usageTurns table { border:0; border-radius:0; margin:0 }
 #section-usage .usage-bar-wrap { display:flex; align-items:center; gap:8px; min-width:96px }
 #section-usage .usage-bar-track { flex:1; height:7px; border-radius:4px; background:var(--surface-chip-strong); overflow:hidden }
 #section-usage .usage-bar-fill { display:block; height:100%; border-radius:4px; background:var(--accent); min-width:2px }
