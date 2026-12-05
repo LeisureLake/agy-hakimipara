@@ -71,6 +71,14 @@ let msSelectedEffort = 'medium';
 let msVendorFilter = 'all';
 let msAdvertisedEfforts = ['low', 'medium', 'high', 'xhigh'];
 
+const GEMINI_LOGO_SVG = "data:image/svg+xml," + encodeURIComponent('<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"><defs><clipPath id="g"><path d="M12 1C12.35 6.8 17.2 11.65 23 12C17.2 12.35 12.35 17.2 12 23C11.65 17.2 6.8 12.35 1 12C6.8 11.65 11.65 6.8 12 1Z"/></clipPath><radialGradient id="gr" cx=".5" cy=".08" r=".65"><stop offset="0" stop-color="#EA4335"/><stop offset="1" stop-color="#EA4335" stop-opacity="0"/></radialGradient><radialGradient id="gy" cx=".08" cy=".5" r=".65"><stop offset="0" stop-color="#FBBC04"/><stop offset="1" stop-color="#FBBC04" stop-opacity="0"/></radialGradient><radialGradient id="gg" cx=".5" cy=".92" r=".65"><stop offset="0" stop-color="#34A853"/><stop offset="1" stop-color="#34A853" stop-opacity="0"/></radialGradient><radialGradient id="gb" cx=".92" cy=".5" r=".65"><stop offset="0" stop-color="#4285F4"/><stop offset="1" stop-color="#4285F4" stop-opacity="0"/></radialGradient></defs><g clip-path="url(#g)"><rect width="24" height="24" fill="#4285F4"/><rect width="24" height="24" fill="url(#gy)"/><rect width="24" height="24" fill="url(#gg)"/><rect width="24" height="24" fill="url(#gr)"/><rect width="24" height="24" fill="url(#gb)"/></g></svg>');
+const CLAUDE_LOGO_SVG = "data:image/svg+xml," + encodeURIComponent('<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="#D97757" stroke-width="1.9" stroke-linecap="round"><path d="M12 2.2V8.2M12 15.8V21.8M2.2 12H8.2M15.8 12H21.8M5.1 5.1L9.3 9.3M14.7 14.7L18.9 18.9M18.9 5.1L14.7 9.3M9.3 14.7L5.1 18.9M8.3 3.1L10.5 8.5M13.5 15.5L15.7 20.9M20.9 8.3L15.5 10.5M8.5 13.5L3.1 15.7M15.7 3.1L13.5 8.5M10.5 15.5L8.3 20.9M20.9 15.7L15.5 13.5M8.5 10.5L3.1 8.3"/></svg>');
+
+const MS_VENDOR_LOGOS = {
+  gemini: GEMINI_LOGO_SVG,
+  claude: CLAUDE_LOGO_SVG,
+};
+
 function splitModelAndEffort(rawId, rawName = '') {
   const id = String(rawId || '').trim();
   const m = id.match(/^(.*?)-(low|medium|high|xhigh|max)$/i);
@@ -84,18 +92,25 @@ function splitModelAndEffort(rawId, rawName = '') {
   if (!cleanName) cleanName = baseId;
   const lowBase = baseId.toLowerCase();
   let vendor = 'other';
-  let vendorLabel = '◎ 其他';
+  let vendorIcon = '';
+  let vendorText = '◎ 其他';
   if (lowBase.includes('gemini')) {
     vendor = 'gemini';
-    vendorLabel = lowBase.includes('flash') ? '⚡ Gemini Flash' : (lowBase.includes('orchestrator') ? '◎ Orchestrator' : '✦ Google Gemini');
+    if (lowBase.includes('orchestrator')) {
+      vendorText = '◎ Orchestrator';
+    } else {
+      vendorIcon = 'gemini';
+      vendorText = 'Google';
+    }
   } else if (lowBase.includes('claude')) {
     vendor = 'claude';
-    vendorLabel = '◈ Anthropic Claude';
+    vendorIcon = 'claude';
+    vendorText = 'Anthropic';
   } else if (lowBase.includes('gpt')) {
     vendor = 'other';
-    vendorLabel = '◇ GPT';
+    vendorText = '◇ GPT';
   }
-  return { id, baseId, suffixEffort, cleanName, vendor, vendorLabel };
+  return { id, baseId, suffixEffort, cleanName, vendor, vendorIcon, vendorText, vendorLabel: vendorText };
 }
 
 function buildModelFamilies(models, currentFullModel) {
@@ -110,6 +125,8 @@ function buildModelFamilies(models, currentFullModel) {
         baseId: sp.baseId,
         cleanName: sp.cleanName,
         vendor: sp.vendor,
+        vendorIcon: sp.vendorIcon,
+        vendorText: sp.vendorText,
         vendorLabel: sp.vendorLabel,
         desc: MS_FAMILY_DESCRIPTIONS[sp.baseId.toLowerCase()] || String(item.group || '通用对话与推理模型'),
         variants: {},
@@ -131,6 +148,8 @@ function buildModelFamilies(models, currentFullModel) {
       baseId: curSp.baseId,
       cleanName: curSp.cleanName,
       vendor: curSp.vendor,
+      vendorIcon: curSp.vendorIcon,
+      vendorText: curSp.vendorText,
       vendorLabel: curSp.vendorLabel,
       desc: '当前配置模型',
       variants: curSp.suffixEffort ? { [curSp.suffixEffort]: curSp.id } : {},
@@ -264,7 +283,19 @@ function renderModelStudioUI({ reason = 'init' } = {}) {
       top.className = 'ms-card-top';
       const vTag = document.createElement('span');
       vTag.className = 'ms-vendor-tag ' + fam.vendor;
-      vTag.textContent = fam.vendorLabel;
+      const logoUrl = fam.vendorIcon ? MS_VENDOR_LOGOS[fam.vendorIcon] : '';
+      if (logoUrl) {
+        const logoImg = document.createElement('img');
+        logoImg.className = 'ms-vendor-logo';
+        logoImg.src = logoUrl;
+        logoImg.alt = '';
+        logoImg.setAttribute('aria-hidden', 'true');
+        const labelSpan = document.createElement('span');
+        labelSpan.textContent = fam.vendorText || fam.vendorLabel;
+        vTag.append(logoImg, labelSpan);
+      } else {
+        vTag.textContent = fam.vendorText || fam.vendorLabel;
+      }
       const rightWrap = document.createElement('span');
       rightWrap.className = 'ms-card-top-right';
       const tHint = document.createElement('span');
