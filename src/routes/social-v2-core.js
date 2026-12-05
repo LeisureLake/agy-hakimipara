@@ -1,6 +1,7 @@
 /**
  * 二代自主社交核心配置、读写、主动唤醒与文字/表情交互 HTTP 路由模块 (src/routes/social-v2-core.js)
  */
+import path from 'node:path';
 import { resolveCodexBinary } from '../codex-imagegen.js';
 import {
   normalizeGroupWelcomeConfig,

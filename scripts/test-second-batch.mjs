@@ -1560,3 +1560,56 @@ test('self-updater copyTreeSafeSync: skips unchanged files cleanly and updates c
     fs.rmSync(tmpDir, { recursive: true, force: true });
   }
 });
+
+test('modular routes & bridge helpers: no missing node builtin imports and POST /api/socialV2/config works', async () => {
+  const dirs = ['routes', 'bridge', 'events'];
+  const builtins = ['fs', 'path', 'crypto', 'os', 'http', 'https', 'net', 'zlib'];
+  for (const d of dirs) {
+    const dirPath = path.join(process.cwd(), 'src', d);
+    if (!fs.existsSync(dirPath)) continue;
+    for (const file of fs.readdirSync(dirPath).filter((f) => f.endsWith('.js'))) {
+      const src = fs.readFileSync(path.join(dirPath, file), 'utf8');
+      for (const b of builtins) {
+        if (new RegExp(`(?<![.\\w$])${b}\\.[A-Za-z_$]`).test(src)) {
+          assert.match(
+            src,
+            new RegExp(`import\\s+(?:\\*\\s+as\\s+)?${b}\\s+from\\s+['"]node:${b}['"]`),
+            `src/${d}/${file} uses ${b}. without importing node:${b}`
+          );
+        }
+      }
+    }
+  }
+
+  const tmpRoot = fs.mkdtempSync(path.join(os.tmpdir(), 'hakimi-sv2-cfg-'));
+  try {
+    const cfgObj = { socialV2: { wake: { maxWakePerHour: 12 }, repeatChain: { enabled: true } } };
+    const handle = createSocialV2CoreRoutes({
+      ROOT: tmpRoot,
+      cfg: cfgObj,
+      currentMode: 'reserved2',
+      readConfigObject: () => ({ socialV2: cfgObj.socialV2 }),
+      atomicWriteJson: (fp, data) => fs.writeFileSync(fp, JSON.stringify(data), 'utf8'),
+      silenceJudge: { updateConfig: (c) => c },
+      socialV2: { conversations: new Map() },
+      saveSocialV2State: () => {},
+      refreshAllDefaultWakeConfigsV2: () => {},
+      cancelProactiveCheckV2: () => {},
+      scheduleProactiveCheckV2: () => {},
+      log: () => {},
+    });
+    let sent = null;
+    const okHandled = await handle(
+      { method: 'POST', headers: {} },
+      {},
+      new URL('http://127.0.0.1:3120/api/socialV2/config'),
+      { readBody: async () => ({ repeatChain: { enabled: false } }), sendJson: (obj) => { sent = obj; } }
+    );
+    assert.equal(okHandled, true);
+    assert.equal(sent?.ok, true);
+    assert.equal(cfgObj.socialV2.repeatChain.enabled, false);
+    assert.ok(fs.existsSync(path.join(tmpRoot, 'config.json')));
+  } finally {
+    fs.rmSync(tmpRoot, { recursive: true, force: true });
+  }
+});
