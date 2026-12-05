@@ -5721,6 +5721,45 @@ button:active:not(:disabled) {
     color: #93c5fd;
   }
 
+  /* ── UI 精修层：统一图标、压缩页头与侧栏、状态卡等高、保存栏与危险区 ── */
+  .eyebrow { display:none !important; }
+  .page-heading { margin-bottom:18px !important; align-items:flex-end !important; }
+  .page-heading h1, #pageTitle { font-size:24px !important; line-height:1.3 !important; margin:0 0 4px !important; letter-spacing:-.4px !important; }
+  .page-heading p { margin:0 !important; font-size:12.5px !important; }
+  .sidebar .brand { padding-bottom:14px !important; }
+  .nav-label { margin:14px 12px 4px !important; }
+  .nav-item { padding:8px 12px !important; margin:1px 0 !important; gap:10px !important; }
+  .nav-icon { line-height:0 !important; opacity:.78; }
+  .nav-icon svg { width:17px; height:17px; display:inline-block; vertical-align:middle; }
+  .nav-item.active .nav-icon, .nav-item:hover .nav-icon { opacity:1; }
+  .overview-summary .metric { display:flex !important; flex-direction:column; justify-content:center; min-height:108px; }
+  .overview-summary .metric strong, #metricDsh, #metricOnebot, #metricMode, #metricSessions { font-size:20px !important; line-height:1.35 !important; margin:6px 0 4px !important; }
+  .overview-summary .metric small { white-space:nowrap; overflow:hidden; text-overflow:ellipsis; }
+  .metric-link small span { display:none !important; }
+  .obs-dots { display:flex; flex-wrap:wrap; gap:6px 18px; margin-top:12px; font-size:12px; color:var(--muted); }
+  .obs-dot { display:inline-flex; align-items:center; gap:6px; white-space:nowrap; cursor:default; }
+  .obs-dot i { width:7px; height:7px; border-radius:50%; background:#22c55e; box-shadow:0 0 0 3px rgba(34,197,94,.16); }
+  .obs-dot.bad i { background:#ef4444; box-shadow:0 0 0 3px rgba(239,68,68,.16); }
+  .obs-dot b { font-weight:600; color:var(--text); }
+  .is-empty { color:var(--muted-soft) !important; font-weight:500 !important; }
+  #section-social-v2 .save-bar { display:none; }
+  #section-social-v2 .save-bar.is-dirty, #section-social-v2 .save-bar.is-saved { display:block; animation:saveBarIn .28s cubic-bezier(.16,1,.3,1); }
+  @keyframes saveBarIn { from { opacity:0; transform:translateY(10px); } to { opacity:1; transform:none; } }
+  .v2-dirty-hint { font-size:12px; color:var(--accent); font-weight:600; }
+  .v2-status-row { display:flex; align-items:center; gap:10px; flex-wrap:wrap; margin-top:12px; }
+  .v2-run-pill { display:inline-flex; align-items:center; gap:6px; font-size:12px; font-weight:600; padding:4px 10px; border-radius:999px; background:var(--surface-chip); border:1px solid var(--card-border); }
+  .v2-run-pill::before { content:''; width:7px; height:7px; border-radius:50%; background:var(--muted-soft); }
+  .v2-run-pill.ok::before { background:#22c55e; }
+  .v2-run-pill.err::before { background:#f59e0b; }
+  .danger-zone { display:flex; align-items:center; justify-content:space-between; gap:16px; margin-top:22px; padding:14px 16px; border:1px solid rgba(239,68,68,.32); border-radius:14px; background:rgba(239,68,68,.05); }
+  .danger-zone strong { font-size:13px; }
+  .quota-preset-bar .eco-head { display:flex; align-items:center; justify-content:space-between; gap:10px; flex-wrap:wrap; flex-basis:100%; width:100%; }
+  .quota-preset-bar .eco-seg { display:grid; grid-template-columns:repeat(3,minmax(0,1fr)); gap:6px; flex-basis:100%; width:100%; }
+  .quota-preset-bar .eco-seg button { display:flex; flex-direction:column; align-items:flex-start; gap:2px; padding:9px 12px; text-align:left; white-space:normal; margin:0; }
+  .quota-preset-bar .eco-seg button span { font-weight:650; }
+  .quota-preset-bar .eco-seg button small { font-size:11px; opacity:.72; font-weight:400; }
+  .wake-monitor-top .wm-key { font-size:11px; color:var(--muted-soft); font-weight:400; margin-left:6px; }
+
 </style>
 </head>
 <body>
@@ -5731,35 +5770,36 @@ button:active:not(:disabled) {
   <a class="skip-link" href="#mainContent">跳到主要内容</a>
   <aside class="sidebar" aria-label="控制台导航">
     <a href="#overview" class="brand"><span class="brand-avatar-wrap"><img src="/author-avatar.jpg" alt="陆嘉静" class="brand-avatar"></span><span class="brand-text-wrap"><span class="brand-title-row"><span class="brand-title">AGY哈基米控制台</span><span class="brand-ver-pill" id="brandVerBadge">v1.0</span></span><small id="brandSubtitle">客户端内置引擎工作台</small></span></a>
-    <div class="nav-label">工作空间</div>
+    <div class="nav-label">日常工作台</div>
     <nav id="mainNav">
-      <button data-view="onboarding" class="nav-item"><span class="nav-icon" aria-hidden="true">🔌</span>机器人接入<span class="nav-note" id="navOnebotBadge">向导</span></button>
-      <button data-view="whitelist" class="nav-item"><span class="nav-icon" aria-hidden="true">🛡️</span>群与白名单</button>
-      <button data-view="bilibili" class="nav-item"><span class="nav-icon" aria-hidden="true">📺</span>B站接入<span class="nav-note" id="navBiliBadge">扫码</span></button>
-      <button data-view="overview" class="nav-item active" aria-current="page"><span class="nav-icon" aria-hidden="true">◫</span>运行总览</button>
-      <button data-view="live" class="nav-item"><span class="nav-icon" aria-hidden="true">◎</span>实时围观<span class="nav-count" id="liveActiveCount">0</span></button>
-      <button data-view="sessions" class="nav-item"><span class="nav-icon" aria-hidden="true">☷</span>会话管理</button>
-      <button data-view="persona" class="nav-item"><span class="nav-icon" aria-hidden="true">◉</span>人格与角色</button>
-      <button data-view="memory" class="nav-item"><span class="nav-icon" aria-hidden="true">🧠</span>长期记忆<span class="nav-count" id="navMemoryCount">—</span></button>
+      <button data-view="overview" class="nav-item active" aria-current="page"><span class="nav-icon" aria-hidden="true"><svg viewBox="0 0 24 24" width="17" height="17" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" focusable="false"><rect x="3" y="3" width="7" height="9" rx="1.6"/><rect x="14" y="3" width="7" height="5" rx="1.6"/><rect x="14" y="12" width="7" height="9" rx="1.6"/><rect x="3" y="16" width="7" height="5" rx="1.6"/></svg></span>运行总览</button>
+      <button data-view="live" class="nav-item"><span class="nav-icon" aria-hidden="true"><svg viewBox="0 0 24 24" width="17" height="17" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" focusable="false"><path d="M2 12s3.6-7 10-7 10 7 10 7-3.6 7-10 7S2 12 2 12z"/><circle cx="12" cy="12" r="3"/></svg></span>实时围观<span class="nav-count" id="liveActiveCount">0</span></button>
+      <button data-view="sessions" class="nav-item"><span class="nav-icon" aria-hidden="true"><svg viewBox="0 0 24 24" width="17" height="17" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" focusable="false"><path d="M21 14.5a2 2 0 0 1-2 2H8l-5 4V5a2 2 0 0 1 2-2h14a2 2 0 0 1 2 2z"/><path d="M8 9h8M8 12.5h5"/></svg></span>会话管理</button>
+      <button data-view="persona" class="nav-item"><span class="nav-icon" aria-hidden="true"><svg viewBox="0 0 24 24" width="17" height="17" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" focusable="false"><circle cx="12" cy="8" r="4"/><path d="M4 21a8 8 0 0 1 16 0"/></svg></span>人格与角色</button>
+      <button data-view="memory" class="nav-item"><span class="nav-icon" aria-hidden="true"><svg viewBox="0 0 24 24" width="17" height="17" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" focusable="false"><ellipse cx="12" cy="5.5" rx="8" ry="2.8"/><path d="M4 5.5v6c0 1.6 3.6 2.8 8 2.8s8-1.2 8-2.8v-6"/><path d="M4 11.5v6c0 1.6 3.6 2.8 8 2.8s8-1.2 8-2.8v-6"/></svg></span>长期记忆<span class="nav-count" id="navMemoryCount">—</span></button>
       <div class="nav-label">聊天行为</div>
-      <button data-view="social-v2" class="nav-item"><span class="nav-icon" aria-hidden="true">◈</span>二代仿真<span class="nav-note">V2</span></button>
-      <button data-view="social-v1" class="nav-item" style="display:none"><span class="nav-icon" aria-hidden="true">◇</span>一代仿真<span class="nav-note">V1</span></button>
-      <button data-view="slang" class="nav-item"><span class="nav-icon" aria-hidden="true">▤</span>黑话词库</button>
-      <div class="nav-label">管理</div>
-      <button data-view="usage" class="nav-item"><span class="nav-icon" aria-hidden="true">◧</span>令牌与花费</button>
-      <button data-view="access" class="nav-item"><span class="nav-icon" aria-hidden="true">⊙</span>访问与安全</button>
-      <button data-view="operations" class="nav-item"><span class="nav-icon" aria-hidden="true">⌘</span>调试与运维</button>
-      <button data-view="reference" class="nav-item" style="display:none"><span class="nav-icon" aria-hidden="true">ⓘ</span>工具参考</button>
+      <button data-view="social-v2" class="nav-item"><span class="nav-icon" aria-hidden="true"><svg viewBox="0 0 24 24" width="17" height="17" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" focusable="false"><path d="M12 3l1.9 5.1L19 10l-5.1 1.9L12 17l-1.9-5.1L5 10l5.1-1.9z"/><path d="M18.5 15.5l.7 1.8 1.8.7-1.8.7-.7 1.8-.7-1.8-1.8-.7 1.8-.7z"/></svg></span>二代仿真<span class="nav-note">V2</span></button>
+      <button data-view="social-v1" class="nav-item" style="display:none"><span class="nav-icon" aria-hidden="true"><svg viewBox="0 0 24 24" width="17" height="17" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" focusable="false"><path d="M12 3l1.9 5.1L19 10l-5.1 1.9L12 17l-1.9-5.1L5 10l5.1-1.9z"/></svg></span>一代仿真<span class="nav-note">V1</span></button>
+      <button data-view="slang" class="nav-item"><span class="nav-icon" aria-hidden="true"><svg viewBox="0 0 24 24" width="17" height="17" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" focusable="false"><path d="M2.5 4.5H8a4 4 0 0 1 4 4V21a3 3 0 0 0-3-3H2.5z"/><path d="M21.5 4.5H16a4 4 0 0 0-4 4V21a3 3 0 0 1 3-3h6.5z"/></svg></span>黑话词库</button>
+      <div class="nav-label">接入与频道</div>
+      <button data-view="onboarding" class="nav-item"><span class="nav-icon" aria-hidden="true"><svg viewBox="0 0 24 24" width="17" height="17" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" focusable="false"><path d="M9 2.5v5M15 2.5v5"/><path d="M6 7.5h12v3.5a6 6 0 0 1-12 0z"/><path d="M12 17v4.5"/></svg></span>机器人接入<span class="nav-note" id="navOnebotBadge">向导</span></button>
+      <button data-view="whitelist" class="nav-item"><span class="nav-icon" aria-hidden="true"><svg viewBox="0 0 24 24" width="17" height="17" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" focusable="false"><path d="M12 3l8 3v6c0 4.8-3.4 8-8 9-4.6-1-8-4.2-8-9V6z"/><path d="M9 12l2 2 4-4"/></svg></span>群与白名单</button>
+      <button data-view="bilibili" class="nav-item"><span class="nav-icon" aria-hidden="true"><svg viewBox="0 0 24 24" width="17" height="17" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" focusable="false"><rect x="3" y="6.5" width="18" height="13" rx="2.6"/><path d="M8 2.5l4 4 4-4"/><path d="M9 12v2M15 12v2"/></svg></span>B站接入<span class="nav-note" id="navBiliBadge">扫码</span></button>
+      <div class="nav-label">管理与运维</div>
+      <button data-view="usage" class="nav-item"><span class="nav-icon" aria-hidden="true"><svg viewBox="0 0 24 24" width="17" height="17" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" focusable="false"><path d="M3 20.5h18"/><path d="M6.5 16.5v-5M11.5 16.5V6M16.5 16.5v-3M21 16.5V9"/></svg></span>令牌与花费</button>
+      <button data-view="access" class="nav-item"><span class="nav-icon" aria-hidden="true"><svg viewBox="0 0 24 24" width="17" height="17" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" focusable="false"><rect x="4.5" y="10.5" width="15" height="10" rx="2.2"/><path d="M8 10.5V7.5a4 4 0 0 1 8 0v3"/></svg></span>访问与安全</button>
+      <button data-view="operations" class="nav-item"><span class="nav-icon" aria-hidden="true"><svg viewBox="0 0 24 24" width="17" height="17" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" focusable="false"><path d="M4 17l5.5-5L4 7"/><path d="M12.5 19H20"/></svg></span>调试与运维</button>
+      <button data-view="reference" class="nav-item" style="display:none"><span class="nav-icon" aria-hidden="true"><svg viewBox="0 0 24 24" width="17" height="17" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" focusable="false"><circle cx="12" cy="12" r="9"/><path d="M12 11v5.5M12 7.6v.1"/></svg></span>工具参考</button>
     </nav>
     <div class="sidebar-bottom author-card"><img src="/author-avatar.jpg" alt="Bilibili 陆嘉静" class="author-card-avatar"><div class="author-card-info"><div class="author-card-name"><span>陆嘉静</span><span class="author-bili-pill">Bilibili</span></div><small id="sidebarBottomSub"><span class="local-dot"></span>OneBot v11 ↔ Antigravity</small></div></div>
   </aside>
   <div class="workspace">
     <header class="topbar">
       <div class="breadcrumb">工作空间<span>/</span><span id="breadcrumbPage">运行总览</span></div>
-      <div class="topbar-actions"><span class="status-badge" id="statusText" role="status">正在连接…</span><button id="openUpdaterBtn" class="update-pill-btn" type="button" title="检查 GitHub 在线更新与一键热升级"><span class="update-dot" id="updateBadgeDot" hidden></span><span id="updateBtnLabel">⬆ v1.0</span></button><button id="lgTunerBtn" class="icon-button" type="button" aria-label="调节液态玻璃光学参数" title="调节液态玻璃折射与色散参数" style="font-size:16px">💧</button><button id="openExternalBrowser" class="icon-button" type="button" aria-label="在系统浏览器中全屏打开" title="在系统浏览器中免密全屏打开">🌐</button><button id="themeToggle" class="icon-button" type="button" aria-label="切换深色模式" aria-pressed="false" title="切换深色 / 浅色主题">☾</button><button id="refreshConsole" class="icon-button" aria-label="刷新控制台状态" title="刷新状态">↻</button></div>
+      <div class="topbar-actions"><span class="status-badge" id="statusText" role="status">正在连接…</span><button id="openUpdaterBtn" class="update-pill-btn" type="button" title="检查 GitHub 在线更新与一键热升级"><span class="update-dot" id="updateBadgeDot" hidden></span><span id="updateBtnLabel">⬆ v1.0</span></button><button id="lgTunerBtn" class="icon-button" type="button" aria-label="调节液态玻璃光学参数" title="调节液态玻璃折射与色散参数" style="font-size:16px" hidden>💧</button><button id="openExternalBrowser" class="icon-button" type="button" aria-label="在系统浏览器中全屏打开" title="在系统浏览器中免密全屏打开">🌐</button><button id="themeToggle" class="icon-button" type="button" aria-label="切换深色模式" aria-pressed="false" title="切换深色 / 浅色主题">☾</button><button id="refreshConsole" class="icon-button" aria-label="刷新控制台状态" title="刷新状态">↻</button></div>
     </header>
     <main id="mainContent" tabindex="-1">
-      <div class="page-heading"><div><div class="eyebrow">AGY HAKIMI STUDIO · BY BILIBILI 陆嘉静</div><h1 id="pageTitle">让每一次连接，都自然发生。</h1><p id="pageDescription">掌握桥接状态，轻松管理你的 QQ 智能伙伴。</p></div>
+      <div class="page-heading"><div><div class="eyebrow">AGY HAKIMI STUDIO · BY BILIBILI 陆嘉静</div><h1 id="pageTitle">运行总览</h1><p id="pageDescription">掌握 OneBot 机器人与 Antigravity 猫猫的实时状态。</p></div>
         <div class="search-wrap"><label class="sr-only" for="consoleSearch">搜索功能或参数</label><input id="consoleSearch" type="search" placeholder="搜索功能或参数…" autocomplete="off" aria-controls="searchResults" aria-expanded="false"><div id="searchResults" class="search-results" hidden></div></div>
       </div>
       <div id="connectionAlert" class="connection-alert" role="alert" hidden></div>
@@ -5780,7 +5820,7 @@ button:active:not(:disabled) {
         <section id="section-observability" data-page="overview" class="card span-all">
           <div class="wake-monitor-head" style="margin-bottom:8px">
             <div>
-              <h2 style="margin:0 0 2px">📊 运行态可观测 · 回复/潜水比、延迟与模块链路</h2>
+              <h2 style="margin:0 0 2px">运行状态</h2>
               <span class="meta">实时汇总 AI 发言与潜水比例、端到端响应 P50/P95 延迟、进程内存与各核心模块链路状态</span>
             </div>
             <span class="meta" id="obsUptimeText">运行时长 —</span>
@@ -5788,12 +5828,12 @@ button:active:not(:disabled) {
           <div style="display:grid;grid-template-columns:repeat(auto-fit,minmax(210px,1fr));gap:12px">
             <div style="padding:12px 14px;border-radius:12px;border:1px solid var(--card-border);background:var(--surface)">
               <div class="meta">回复 / 潜水比</div>
-              <strong id="obsReplyRatio" style="display:block;font-size:20px;margin:4px 0 2px">暂无回合</strong>
+              <strong id="obsReplyRatio" class="is-empty" style="display:block;font-size:20px;margin:4px 0 2px">—</strong>
               <div class="meta" id="obsReplyDetail">发言 0 · 潜水 0 · 判官拦截 0</div>
             </div>
             <div style="padding:12px 14px;border-radius:12px;border:1px solid var(--card-border);background:var(--surface)">
               <div class="meta">响应延迟（P50 / P95）</div>
-              <strong id="obsLatencyMain" style="display:block;font-size:20px;margin:4px 0 2px">暂无样本</strong>
+              <strong id="obsLatencyMain" class="is-empty" style="display:block;font-size:20px;margin:4px 0 2px">—</strong>
               <div class="meta" id="obsLatencyDetail">均值 — · 最近 0 轮</div>
             </div>
             <div style="padding:12px 14px;border-radius:12px;border:1px solid var(--card-border);background:var(--surface)">
@@ -5806,15 +5846,15 @@ button:active:not(:disabled) {
             <span class="meta">加载模块链路状态中…</span>
           </div>
         </section>
-        <section id="section-doctor" data-page="overview" class="card span-all">
+        <section id="section-doctor" data-page="operations" class="card span-all">
           <div class="wake-monitor-head" style="margin-bottom:6px">
             <div>
-              <h2 style="margin:0 0 2px">🩺 一键环境体检（Doctor）</h2>
+              <h2 style="margin:0 0 2px">环境体检</h2>
               <span class="meta">自动检查数据目录、OneBot 连通、白名单、AI 引擎、MCP 服务就绪态与省流护栏</span>
             </div>
             <div style="display:flex;align-items:center;gap:10px;flex-wrap:wrap">
               <span class="meta" id="doctorCheckedAt"></span>
-              <button type="button" class="small primary" id="runDoctorBtn">🩺 立即全面体检</button>
+              <button type="button" class="small primary" id="runDoctorBtn">开始体检</button>
             </div>
           </div>
           <div id="doctorReportBox" class="wake-monitor-list">
@@ -5938,7 +5978,7 @@ agy-hakimipara_web-search-safe/*</pre>
         </section>
 
         <section id="section-whitelist-hub" data-page="whitelist" class="card span-all">
-          <h2 data-note="只有勾选的群聊或私聊好友，猫猫才会接收和回复"><span class="ob-step-pill">🛡️</span>QQ 群聊、私聊白名单与管理员设置</h2>
+          <h2 data-note="只有勾选的群聊或私聊好友，猫猫才会接收和回复">白名单与管理员</h2>
           <div class="row" style="justify-content:space-between;flex-wrap:wrap;gap:8px;margin-top:6px">
             <div>
               <strong>快速点选群聊与好友白名单</strong>
@@ -5990,8 +6030,11 @@ agy-hakimipara_web-search-safe/*</pre>
           </div>
         </section>
 
-        <section id="section-generic-channel" data-page="onboarding" class="card span-all">
-          <h2 data-note="平台中立标准 JSON 协议 · 独立 Bearer Token 隔离 · 零私有协议依赖"><span class="ob-step-pill">扩展</span>通用标准桥接接口（Webhook / WebSocket）</h2>
+        <section id="section-generic-channel" data-page="operations" class="card span-all">
+          <h2 data-note="平台中立标准 JSON 协议 · 独立 Bearer Token 隔离 · 零私有协议依赖">通用桥接接口（Webhook / WebSocket）</h2>
+          <details class="settings-group">
+            <summary>展开配置 Webhook / WebSocket 通用桥接（仅非 QQ 平台接入用）</summary>
+            <div class="settings-content">
           <div class="meta">面向自建前端、官方开放平台适配器或任意自定义脚本的标准中立接口：按通用 JSON 字段（<code>channelId</code>、<code>threadId</code>、<code>senderName</code>、<code>text</code>、<code>replyTo</code>）推送消息，直接复用当前角色卡、跨端共享记忆（仅脱敏公开层）、BM25 召回、安全沙箱与并发熔断器，返回纯文本与分段数组由调用方自行发送。</div>
 
           <div class="bili-switch-grid" style="margin-top:12px">
@@ -6027,8 +6070,8 @@ agy-hakimipara_web-search-safe/*</pre>
           </div>
 
           <div class="row" style="margin-top:10px;gap:8px;flex-wrap:wrap;align-items:center">
-            <button type="button" class="primary" id="gcSaveBtn">💾 保存通用接口设置</button>
-            <button type="button" class="small" id="gcRegenTokenBtn">🔑 重新生成随机令牌</button>
+            <button type="button" class="primary" id="gcSaveBtn">保存设置</button>
+            <button type="button" class="small" id="gcRegenTokenBtn">重新生成令牌</button>
             <span class="pill b" id="gcStatusBadge">未启用 · 在线 0</span>
             <span class="meta" id="gcSaveMsg" role="status"></span>
           </div>
@@ -6051,12 +6094,14 @@ agy-hakimipara_web-search-safe/*</pre>
           </div>
 
           <details class="settings-group" style="margin-top:12px">
-            <summary>📖 标准 JSON 接入协议与 curl 示例</summary>
+            <summary>接入协议与 curl 示例</summary>
             <div class="settings-content">
               <pre id="gcCurlExample" style="margin:0;padding:10px 12px;border-radius:12px;background:var(--surface-sunken);border:1px solid var(--border-subtle);font-size:11.5px;overflow:auto;line-height:1.55">curl -X POST http://127.0.0.1:3120/api/generic/v1/message \
   -H "Content-Type: application/json" \
   -H "Authorization: Bearer &lt;你的独立接入令牌&gt;" \
   -d '{"channelId":"demo-room","threadId":"t1","senderName":"小明","text":"晚上吃啥？","isGroup":true}'</pre>
+            </div>
+          </details>
             </div>
           </details>
         </section>
@@ -6238,7 +6283,10 @@ agy-hakimipara_web-search-safe/*</pre>
         </section>
 
         <section id="section-bili-test-dm" data-page="bilibili" class="card">
-          <h2>✉️ B 站私信连通实测</h2>
+          <h2>私信连通测试</h2>
+          <details class="settings-group">
+            <summary>展开调试面板</summary>
+            <div class="settings-content">
           <div class="meta">向主人 B 站账号发一条测试私信，当场检验 Cookie `bili_jct` 与双方关注关系是否畅通（注意：收信人不能是当前扫码登录的同一个号）。</div>
           <label for="biliTestDmMid">收信人 UID（留空默认用主人 UID）</label>
           <input type="text" id="biliTestDmMid" placeholder="留空自动使用主人 UID">
@@ -6248,10 +6296,15 @@ agy-hakimipara_web-search-safe/*</pre>
             <button type="button" id="biliTestDmBtn">发送测试私信</button>
             <span class="meta" id="biliTestDmMsg"></span>
           </div>
+            </div>
+          </details>
         </section>
 
         <section id="section-bili-test-video" data-page="bilibili" class="card">
-          <h2>🎬 视频看片解析速测（FFmpeg 九宫格 + 字幕热评）</h2>
+          <h2>视频解析测试</h2>
+          <details class="settings-group">
+            <summary>展开调试面板</summary>
+            <div class="settings-content">
           <div class="meta">输入任意 <code>BV</code> 号或视频链接，实测哈基米调用 <code>bili_read_video</code> 抽取 <b>FFmpeg 3×3 九宫格雪碧图 / 高清封面</b> + WBI 字幕 + 热评的效果。</div>
           <div class="row" style="margin-top:8px;gap:8px;flex-wrap:wrap">
             <input type="text" id="biliPreviewTarget" placeholder="如：BV1Wf1bzsE2f 或 https://www.bilibili.com/video/BV..." style="flex:1;min-width:180px">
@@ -6269,6 +6322,8 @@ agy-hakimipara_web-search-safe/*</pre>
             <div class="meta" id="biliPreviewVisualCaption" style="margin-top:4px"></div>
           </div>
           <div id="biliPreviewOutput" class="bili-preview-box" hidden></div>
+            </div>
+          </details>
         </section>
 
         <section id="section-mode" data-page="overview" class="card span-all" style="display:none">
@@ -6286,7 +6341,7 @@ agy-hakimipara_web-search-safe/*</pre>
       <div class="meta">当前统一采用「二代仿真」主力引擎（已隐藏旧版历史模式）；详细参数与工具开关可在左侧「二代仿真」页调整。</div>
     </section>
 <section id="section-live" data-page="live" class="card span-all">
-      <h2 data-note="流式直播 · 随时插话">AGY CLI 实时围观</h2>
+      <h2 data-note="流式直播 · 随时插话">实时围观</h2>
       <div class="live-toolbar">
         <span id="liveConnBadge" class="live-conn-badge" role="status">未连接</span>
         <select id="liveSessionFilter" style="width:auto;min-width:168px;max-width:260px" aria-label="实时围观会话筛选">
@@ -6323,7 +6378,7 @@ agy-hakimipara_web-search-safe/*</pre>
       </div>
     </section>
 <section id="section-context-guard" data-page="sessions" class="card span-all">
-      <h2 data-note="借鉴 AstrBot 滑动窗口 + 本地长期记忆，砍掉 85% 历史包袱">🧹 上下文定量换新与记忆接力护栏（保护猫猫周额度）</h2>
+      <h2 data-note="借鉴 AstrBot 滑动窗口 + 本地长期记忆，砍掉 85% 历史包袱">上下文瘦身护栏</h2>
       <div class="meta">持久会话如果不自动换新，跑几百步后历史上下文会滚到几十万 Token（每一步工具调用都在交高额历史过路费，且群聊冷场缓存过期时会触发全价重算暴击）。开启本护栏后，当会话达到设定阈值时会自动静默归档旧底层会话、切换全新轻量会话，并自动注入<b>全量角色卡 + 本地长期记忆 + 黑话库 + 最近 N 条群聊前情滑窗</b>，做到<b>瘦身不失忆</b>。</div>
       <label class="bili-switch-item" style="margin-top:12px">
         <input type="checkbox" id="cgEnabled" checked>
@@ -6357,11 +6412,11 @@ agy-hakimipara_web-search-safe/*</pre>
       </div>
     </section>
     <section id="section-sessions" data-page="sessions" class="card span-all">
-      <h2 data-note="实时监控各群底层上下文水位">会话映射与上下文水位</h2>
+      <h2 data-note="实时监控各群底层上下文水位">会话与上下文水位</h2>
       <div id="sessionList">加载中…</div>
     </section>
-<section id="section-activity" data-page="overview" class="card">
-      <h2>活动日志（最近 100 条）</h2>
+<section id="section-activity" data-page="live" class="card span-all">
+      <h2>活动日志</h2>
       <pre id="activity">（空）</pre>
     </section>
 <section id="section-persona" data-page="persona" class="card span-all">
@@ -6452,8 +6507,8 @@ agy-hakimipara_web-search-safe/*</pre>
       </div>
       <div class="meta" id="simPromptRestart"></div>
     </section>
-<section id="section-shared-memory" data-page="persona" class="card span-all">
-      <h2 data-note="桌面客户端 ↔ 主人私聊 100% 互通 · 公开群聊物理隔离私密层">🧠 跨端共享记忆账本（同一灵魂 · 双层安全隔离）</h2>
+<section id="section-shared-memory" data-page="memory" class="card span-all">
+      <h2 data-note="桌面客户端 ↔ 主人私聊 100% 互通 · 公开群聊物理隔离私密层">跨端共享记忆</h2>
       <div class="meta">让平时在桌面 Antigravity 客户端里陪你写代码聊天的 AI，与手机 QQ 私聊、B站私信及群聊里的哈基米共用同一份动态记忆：在桌面客户端随口说一句「帮我记进哈基米共享记忆」，出门用手机找猫猫接着就能聊；猫猫白天在群里遇到的趣事也会记回来讲给你听。</div>
 
       <div class="bili-switch-grid">
@@ -6707,7 +6762,7 @@ agy-hakimipara_web-search-safe/*</pre>
     <section id="section-semantic-aux" data-page="memory" class="card span-all" hidden>
       <div class="row" style="justify-content:space-between;align-items:center">
         <div>
-          <h2 style="margin:0">🧠 可选语义增强（默认关闭 · 0 Token 基线 · 双后端）</h2>
+          <h2 style="margin:0">语义增强（可选）</h2>
           <div class="meta">可按需开启「沉默判官灰区模型二审」「夜间 Sleep LLM 语义归纳」与「向量 Embedding 第三召回通道」，任意异常自动无感回退纯规则。</div>
         </div>
         <label class="row" style="flex:0 0 auto;gap:6px;align-items:center;margin:0">
@@ -6860,48 +6915,51 @@ agy-hakimipara_web-search-safe/*</pre>
       <div class="meta">一代仿真模式状态机：观望期按“明确点名 / 小概率”触发进入活跃；活跃期每 10~20 秒批量查看新消息并回应；群聊活跃超过随机上限会主动提示 AI 收尾退场；冷场后大概率回观望、小概率让 AI 试探一句。可手动强制切换状态。</div>
     </div></section>
 <section id="section-social-v2" data-page="social-v2" class="card span-all">
-      <h2>二代仿真模式（reserved2）控制台</h2>
+      <h2>二代仿真</h2>
       <div class="meta">配置保存后写入 config.json 并热更新；工具开关决定 AI 能调用哪些工具。已接入开关的工具在<b>重启 AGY 后</b>会从工具清单里彻底消失（少一份 schema 就少一份每次请求的 token）；发送类等跨模式共用的工具只在调用时被桥接拒绝，清单不变。</div>
 
-      <div class="row" style="margin-top:10px">
+      <div class="row" style="margin-top:10px" hidden>
         <label style="flex:1">启用二代模式</label><input type="checkbox" id="v2Enabled" style="width:auto">
         <label style="flex:1">agentPreset</label><input type="text" id="v2AgentPreset" placeholder="qq-chat-v2" style="max-width:200px">
       </div>
-      <div class="row" style="margin-top:6px">
+      <div class="row" style="margin-top:6px" hidden>
         <label style="flex:1">提供推荐值给 AI</label><input type="checkbox" id="v2ProvideRecommendations" style="width:auto">
         <span class="meta" style="flex:2">关闭后 qq_get_prompt 不再返回推荐值，AI 完全自主判断。</span>
       </div>
-      <div class="row" style="margin-top:10px">
-        <button id="v2PauseBtn" class="danger">暂停二代 AI</button>
-        <button id="v2ResumeBtn">恢复二代 AI</button>
-        <button id="v2ResetBtn" class="danger">重置二代状态</button>
-        <button id="v2ConfigSaveTop" style="font-weight:bold;padding:6px 14px">保存当前参数</button>
-        <span class="meta" id="v2ActivityStatus">读取中…</span>
+      <div class="v2-status-row">
+        <span class="v2-run-pill" id="v2ActivityStatus">读取中…</span>
+        <button id="v2PauseBtn" class="small">暂停 AI</button>
+        <button id="v2ResumeBtn" class="small primary" hidden>恢复 AI</button>
+        <button id="v2ConfigSaveTop" hidden>保存当前参数</button>
       </div>
 
       <div class="quota-preset-bar">
-        <strong style="font-size:13px">⚡ 唤醒能耗快捷档（立即同步至所有现有群会话）：</strong>
-        <button type="button" class="small primary" data-v2-eco-preset="eco">🛡️ 极致省流档（推荐 · 仅 @/叫名字唤醒）</button>
-        <button type="button" class="small" data-v2-eco-preset="balanced">⚖️ 均衡群友档（3% 概率自然接话）</button>
-        <button type="button" class="small" data-v2-eco-preset="lively">🔥 活跃热聊档（5% 概率 · 较耗额度）</button>
-        <label style="display:inline-flex;align-items:center;gap:6px;margin-left:auto;font-size:12.5px;cursor:pointer">
-          <input type="checkbox" id="v2LockAgentWakeOverride" checked style="width:auto">
-          <span>🔒 锁定档位：禁止猫猫自己切回「活跃(每条必回)」或调高概率</span>
-        </label>
+        <div class="eco-head">
+          <strong style="font-size:13px">唤醒档位<span class="meta" style="font-weight:400;margin-left:8px">点选后立即同步到所有群会话</span></strong>
+          <label style="display:inline-flex;align-items:center;gap:6px;font-size:12.5px;cursor:pointer;margin:0">
+            <input type="checkbox" id="v2LockAgentWakeOverride" checked style="width:auto">
+            <span>锁定档位（禁止猫猫自行调高）</span>
+          </label>
+        </div>
+        <div class="eco-seg" role="group" aria-label="唤醒档位">
+          <button type="button" class="small primary" data-v2-eco-preset="eco"><span>省流</span><small>推荐 · 仅 @ 或叫名字</small></button>
+          <button type="button" class="small" data-v2-eco-preset="balanced"><span>均衡</span><small>3% 概率自然接话</small></button>
+          <button type="button" class="small" data-v2-eco-preset="lively"><span>活跃</span><small>5% 概率 · 较耗额度</small></button>
+        </div>
         <span class="meta" id="v2EcoPresetMsg" style="flex-basis:100%"></span>
       </div>
 
       <div class="wake-slider-bar">
         <div class="wake-slider-item">
           <div class="wake-slider-head">
-            <label for="v2ProbSlider" style="margin:0;font-weight:600">🎚️ 群聊随机接话概率</label>
+            <label for="v2ProbSlider" style="margin:0;font-weight:600">群聊随机接话概率</label>
             <strong id="v2ProbSliderVal" style="color:var(--accent)">5%（约每 20 句接 1 次）</strong>
           </div>
           <input type="range" id="v2ProbSlider" class="lg-slider" min="0" max="30" step="1" value="5">
         </div>
         <div class="wake-slider-item">
           <div class="wake-slider-head">
-            <label for="v2HourLimitSlider" style="margin:0;font-weight:600">⏱️ 每小时常规唤醒上限</label>
+            <label for="v2HourLimitSlider" style="margin:0;font-weight:600">每小时唤醒上限</label>
             <strong id="v2HourLimitSliderVal" style="color:var(--accent)">12 次/时（@ 独立保底 60 次）</strong>
           </div>
           <input type="range" id="v2HourLimitSlider" class="lg-slider" min="5" max="60" step="1" value="12">
@@ -6915,7 +6973,7 @@ agy-hakimipara_web-search-safe/*</pre>
       <div id="v2WakeMonitorPanel" class="wake-monitor-panel">
         <div class="wake-monitor-head">
           <div>
-            <strong style="font-size:13px">📊 各群实时唤醒状态与本小时限频监控</strong>
+            <strong style="font-size:13px">各群唤醒状态</strong>
             <span class="meta" id="v2WakeMonitorSummary" style="margin-left:8px">点击刷新查看各群实际生效状态</span>
           </div>
           <button type="button" class="small" id="v2WakeMonitorRefresh">↻ 刷新监控</button>
@@ -6925,18 +6983,18 @@ agy-hakimipara_web-search-safe/*</pre>
         </div>
       </div>
 
-      <div class="bili-switch-grid" style="margin:8px 0 12px">
+      <div class="bili-switch-grid" style="margin:8px 0 12px" data-v2-config-scope>
         <label class="bili-switch-item">
           <input type="checkbox" id="v2RepeatChainEnabled" checked>
           <div>
-            <strong>🦜 0 Token 跟风复读（人类本质）</strong>
+            <strong>跟风复读</strong>
             <div class="meta">群里连续 3 位以上不同群友发相同短句时，网关直接 0 Token 跟风复读一句（单群带 3 分钟冷却防刷屏）。</div>
           </div>
         </label>
         <label class="bili-switch-item">
           <input type="checkbox" id="v2LongForwardEnabled" checked>
           <div>
-            <strong>📦 超长群回复自动合并转发</strong>
+            <strong>长回复合并转发</strong>
             <div class="meta">回复超过 280 字或 8 行时自动打包为 QQ 合并转发卡片发出，避免长文刷屏；网关不支持时自动回落普通分条。</div>
           </div>
         </label>
@@ -6944,14 +7002,14 @@ agy-hakimipara_web-search-safe/*</pre>
           <label style="display:flex;align-items:center;gap:10px;margin:0;cursor:pointer">
             <input type="checkbox" id="v2GroupWelcomeEnabled">
             <div>
-              <strong>👋 新人入群欢迎（group_increase）</strong>
+              <strong>新人入群欢迎</strong>
               <div class="meta">自动过滤机器人自身入群并强制单群 60 秒冷却防刷屏；支持「0 Token 模板秒欢迎」与「AI 自然欢迎」双模式。</div>
             </div>
           </label>
           <div class="row" style="gap:8px;flex-wrap:wrap;padding-left:26px">
             <select id="v2GroupWelcomeMode" aria-label="新人欢迎模式" style="width:auto;min-width:170px">
-              <option value="template">⚡ 0 Token 模板秒欢迎</option>
-              <option value="ai">🐱 AI 人设自然欢迎</option>
+              <option value="template">模板欢迎（0 Token）</option>
+              <option value="ai">AI 人设欢迎</option>
             </select>
             <input type="text" id="v2GroupWelcomeTemplate" placeholder="欢迎语模板，支持 {name} 与 {qq}（例如：欢迎 {name} 进群玩呀~）" style="flex:1;min-width:240px">
           </div>
@@ -6961,14 +7019,14 @@ agy-hakimipara_web-search-safe/*</pre>
       <div id="v2SilenceJudgePanel" class="wake-monitor-panel">
         <div class="wake-monitor-head">
           <div>
-            <strong style="font-size:13px">⚖️ 沉默轮旁路判官（Silence Judge · 非点名消息零成本预审）</strong>
+            <strong style="font-size:13px">沉默判官</strong>
             <span class="meta" id="sjStatsSummary" style="margin-left:8px">统计读取中…</span>
           </div>
           <div style="display:flex;gap:8px;align-items:center;flex-wrap:wrap">
             <select id="sjModeSelect" style="width:auto;min-width:170px;padding:5px 10px">
-              <option value="shadow">👁️ 影子统计（只算命中率，不拦截）</option>
-              <option value="active">🛡️ 正式省流拦截（低价值水话 0 Token 跳过）</option>
-              <option value="off">⏸️ 关闭旁路判官</option>
+              <option value="shadow">影子统计（只统计，不拦截）</option>
+              <option value="active">正式拦截（跳过低价值水话）</option>
+              <option value="off">关闭</option>
             </select>
             <button type="button" class="small" id="sjResetStatsBtn">清空统计</button>
           </div>
@@ -6976,7 +7034,7 @@ agy-hakimipara_web-search-safe/*</pre>
         <div class="wake-slider-bar" style="margin:6px 0 0">
           <div class="wake-slider-item">
             <div class="wake-slider-head">
-              <label for="sjThresholdSlider" style="margin:0;font-weight:600">🎚️ 沉默拦截阈值</label>
+              <label for="sjThresholdSlider" style="margin:0;font-weight:600">拦截阈值</label>
               <strong id="sjThresholdVal" style="color:var(--accent)">0.45</strong>
             </div>
             <input type="range" id="sjThresholdSlider" class="lg-slider" min="15" max="85" step="5" value="45">
@@ -6985,6 +7043,7 @@ agy-hakimipara_web-search-safe/*</pre>
         </div>
       </div>
 
+      <details class="settings-group" data-v2-config-scope><summary>高级参数与工具开关</summary><div class="settings-content">
       <details class="settings-group"><summary>工具开关（关闭后 AI 不再调用该工具；即时拦截生效）</summary><div class="settings-content">
       <div class="v2-tool-list" id="v2Tools">
         <label class="v2-tool-item"><input type="checkbox" data-v2-tool="getPrompt"> <span><b>qq_get_prompt</b><span class="meta">查看角色卡、推荐值、可用工具、当前唤醒配置</span></span></label>
@@ -7024,7 +7083,7 @@ agy-hakimipara_web-search-safe/*</pre>
       <div class="meta" style="margin-top:6px">二代黑话学习：AI 可用 <code>qq_slang_submit</code> 提交陌生词，也可由桥接自动提取；管理员在「黑话词库」页面筛选确认后，词条会自动写入黑话提示词并注入 <code>qq_get_prompt</code> 与后续唤醒。</div>
 
       </div></details>
-<details class="settings-group"><summary>语音库与语音发送（调试）</summary><div class="settings-content">
+<details class="settings-group" hidden><summary>语音库与语音发送（调试）</summary><div class="settings-content">
       <div class="meta" style="margin-bottom:8px">
         语音库目录：<code>audio/</code>（改 <code>socialV2.voice.dir</code> 可换）。把音频文件丢进去即可被 AI 用 <code>qq_send_voice</code> 发出；
         本面板用于调试与试发 —— 试发走的是与 AI 通道相同的解析/校验/限流路径（<code>/api/voice/send</code>），只是由你在控制台触发。
@@ -7187,7 +7246,8 @@ agy-hakimipara_web-search-safe/*</pre>
       </div>
 
       </div></details>
-<details class="settings-group" style="display:none"><summary>反馈工具参数（qq_report_feedback）</summary><div class="settings-content">
+      </div></details>
+<details class="settings-group" hidden><summary>反馈工具参数（qq_report_feedback）</summary><div class="settings-content">
       <div class="row">
         <label style="flex:1">反馈最大长度</label><input type="number" id="v2FeedbackMaxLength" min="1" style="width:90px">
         <label style="flex:1">错误级通知 owner</label><input type="checkbox" id="v2FeedbackNotifyOwner" style="width:auto">
@@ -7200,24 +7260,6 @@ agy-hakimipara_web-search-safe/*</pre>
       <pre id="v2FeedbackOutput">（空）</pre>
 
       </div></details>
-<details class="settings-group"><summary>工具调用日志（AI 调用了什么工具、参数、成功/失败）</summary><div class="settings-content">
-      <div class="row">
-        <button id="v2ToolLogLoad" class="small">加载工具日志</button>
-        <button id="v2ToolLogClear" class="small danger">清空工具日志</button>
-        <span class="meta" id="v2ToolLogMsg"></span>
-      </div>
-      <div id="v2ToolLogOutput" class="tool-log-table">（空）</div>
-
-      </div></details>
-<details class="settings-group"><summary>唤醒状态（AI 当前设置的下一次唤醒条件/倒计时）</summary><div class="settings-content">
-      <div class="row">
-        <input type="text" id="v2WakeKey" placeholder="group:123456789" style="flex:1">
-        <button id="v2WakeStatusLoad" class="small">查看唤醒状态</button>
-        <span class="meta" id="v2WakeStatusMsg"></span>
-      </div>
-      <div id="v2WakeStatusOutput" class="tool-log-table">（空）</div>
-
-</div></details>
 <details class="settings-group"><summary>初始提示词（预写某个群/私聊的环境，只在 AI 首次唤醒时看一次）</summary><div class="settings-content">
       <div class="meta" style="margin-bottom:8px">
         在这里提前告诉 AI「这个群是什么圈子、什么氛围、聊什么、有什么忌讳」。AI 只在<b>该会话的第一次唤醒</b>时收到一次，
@@ -7240,6 +7282,25 @@ agy-hakimipara_web-search-safe/*</pre>
       <div id="v2InitPromptList" class="tool-log-table">（点「加载」且 key 留空时，列出所有已设置的会话）</div>
 
 </div></details>
+<details class="settings-group"><summary>调试与状态查看</summary><div class="settings-content">
+<details class="settings-group"><summary>工具调用日志（AI 调用了什么工具、参数、成功/失败）</summary><div class="settings-content">
+      <div class="row">
+        <button id="v2ToolLogLoad" class="small">加载工具日志</button>
+        <button id="v2ToolLogClear" class="small danger">清空工具日志</button>
+        <span class="meta" id="v2ToolLogMsg"></span>
+      </div>
+      <div id="v2ToolLogOutput" class="tool-log-table">（空）</div>
+
+      </div></details>
+<details class="settings-group"><summary>唤醒状态（AI 当前设置的下一次唤醒条件/倒计时）</summary><div class="settings-content">
+      <div class="row">
+        <input type="text" id="v2WakeKey" placeholder="group:123456789" style="flex:1">
+        <button id="v2WakeStatusLoad" class="small">查看唤醒状态</button>
+        <span class="meta" id="v2WakeStatusMsg"></span>
+      </div>
+      <div id="v2WakeStatusOutput" class="tool-log-table">（空）</div>
+
+</div></details>
 <details class="settings-group"><summary>白名单会话快速选择</summary><div class="settings-content">
       <div class="row">
         <select id="v2SessionSelect" style="flex:1"><option value="">选择白名单群/私聊…</option></select>
@@ -7257,15 +7318,21 @@ agy-hakimipara_web-search-safe/*</pre>
       <pre id="v2StateOutput">（空）</pre>
       <pre id="v2AllStatesOutput" style="margin-top:6px">（全部会话状态：空）</pre>
     </div></details>
-<div class="save-bar">      <div class="row" style="margin-top:10px">
-        <button id="v2ConfigSave" style="font-weight:bold;padding:8px 16px">保存当前参数（写入 config.json）</button>
+</div></details>
+<div class="save-bar" id="v2SaveBar">
+      <div class="row" style="margin-top:0;align-items:center;gap:12px">
+        <span class="v2-dirty-hint" id="v2DirtyHint">有未保存的修改</span>
         <span class="meta" id="v2ConfigMsg"></span>
+        <button id="v2ConfigSave" style="margin-left:auto">保存参数</button>
       </div>
-      <div class="meta" style="margin-top:4px">修改上面任意推荐/默认参数后，必须点这个按钮才会持久化；保存后会自动应用到仍使用默认唤醒配置的会话，重启后仍然保留。</div>
-
-      </div></section>
+      </div>
+      <div class="danger-zone">
+        <div><strong>重置二代状态</strong><div class="meta" style="margin:2px 0 0">清空全部二代会话、唤醒配置、未读消息与定时器；工具调用日志会保留。</div></div>
+        <button id="v2ResetBtn" class="danger small">重置</button>
+      </div>
+      </section>
 <section id="section-slang" data-page="slang" class="card span-all">
-      <h2>群聊黑话 / 网络用语库</h2>
+      <h2>黑话词库</h2>
       <div class="meta">AGY 会从群聊中自动提取疑似黑话候选；二代仿真模式下 AI 也可用 <code>qq_slang_submit</code> 主动提交陌生词。候选可批量送 AGY 深度联网研究，研究结果回到控制台由你删改修正后转正；确认后的词条会写入“黑话提示词”，注入一代/二代 AI 的聊天上下文，成为 AI 可查询和使用的记忆。</div>
 
       <div class="slang-tabs">
@@ -7412,7 +7479,7 @@ agy-hakimipara_web-search-safe/*</pre>
       <div class="meta" style="margin-top:10px">二代仿真模式工具：qq_get_prompt / qq_get_unread_messages / qq_get_recent_messages / qq_social_state / qq_send_burst / qq_send_message / qq_wait_for_messages / qq_set_wake_config / qq_mark_read / qq_memory_* / qq_slang_query / qq_slang_submit 等。</div>
     </section>
 <section id="section-bot-permissions" data-page="access" class="card span-all">
-      <h2>⚖️ 三维 QQ 动作权限矩阵（全局 × 身份 × 单群热控）</h2>
+      <h2>QQ 动作权限</h2>
       <div class="meta">优先级：<b>单群独立覆写 &gt; 触发者身份（管理员/群友/AI 自主）&gt; 全局开关</b>；高危权限如 <code>@全体成员</code> 默认全关闭，保存后即时热生效。</div>
       <div class="row" style="margin-top:10px;gap:14px;flex-wrap:wrap;align-items:center">
         <div style="flex:1;min-width:140px">
@@ -7438,16 +7505,20 @@ agy-hakimipara_web-search-safe/*</pre>
         <span class="meta" id="permSaveMsg" role="status"></span>
       </div>
     </section>
-<section id="section-silent" data-page="overview" class="card">
-      <h2>静默开关</h2>
-      <div class="row">
-        <button id="silentOn">开启静默</button>
-        <button id="silentOff">恢复正常</button>
+<section id="section-silent" data-page="overview" class="card span-all">
+      <div class="wake-monitor-head" style="margin:0;align-items:center">
+        <div>
+          <h2 style="margin:0 0 2px">静默开关</h2>
+          <div class="meta" style="margin:0">静默时群友消息不投递 agent，仅管理员可对话。</div>
+        </div>
+        <div class="row" style="flex:0 0 auto;margin:0">
+          <button id="silentOn" class="small">开启静默</button>
+          <button id="silentOff" class="small">恢复正常</button>
+        </div>
       </div>
-      <div class="meta">静默时群友消息不投递 agent，仅管理员可对话。</div>
     </section>
 <section id="section-engine" data-page="overview" class="card span-all">
-      <h2 id="engineSectionTitle" data-note="基座模型与思考程度独立配置 · 下一条消息生效">Antigravity 模型与思考强度</h2>
+      <h2 id="engineSectionTitle" data-note="基座模型与思考程度独立配置 · 下一条消息生效">模型与思考强度</h2>
       <div class="ms-active-bar">
         <div class="ms-active-left">
           <span>当前生效：</span>
@@ -7483,7 +7554,7 @@ agy-hakimipara_web-search-safe/*</pre>
 
       <div class="ms-save-row">
         <div style="display:flex;align-items:center;flex-wrap:wrap;gap:10px">
-          <button id="dshEffortSave" type="button" class="primary">💾 应用模型与思考程度</button>
+          <button id="dshEffortSave" type="button" class="primary">应用模型与思考程度</button>
           <span class="meta" id="dshEffortMsg" style="margin:0"></span>
         </div>
         <div class="meta" style="margin:0">组合路由 ID：<code id="msResolvedIdPreview">—</code></div>
@@ -7493,6 +7564,9 @@ agy-hakimipara_web-search-safe/*</pre>
     </section>
 <section id="section-security" data-page="access" class="card">
       <h2>安全拦截通知</h2>
+      <details class="settings-group">
+        <summary>展开配置拦截提示选项</summary>
+        <div class="settings-content">
       <div class="row">
         <label style="flex:1">拦截时在群里发提示</label><input type="checkbox" id="secInterceptNotify" style="width:auto">
       </div>
@@ -7501,6 +7575,8 @@ agy-hakimipara_web-search-safe/*</pre>
         <span class="meta" id="secMsg"></span>
       </div>
       <div class="meta">开启：回复被安全拦截时会在群里提示；关闭：直接沉默，只在日志/活动记录里留下记录。</div>
+        </div>
+      </details>
       <div id="stateDirWarn" style="display:none;margin-top:10px;padding:8px 10px;border-left:3px solid var(--warn,#d08700);background:rgba(208,135,0,.08)">
         <b>⚠️ state/ 目录权限未收紧</b>
         <div class="meta" style="margin:4px 0">Windows 上改文件权限需要管理员身份，本次启动没能收紧 <code id="stateDirPath"></code>。它里面的控制台令牌、OneBot 网关 令牌、各会话令牌与 QQ 聊天记录，本机任何已登录用户都可能读到。</div>
@@ -7517,7 +7593,10 @@ agy-hakimipara_web-search-safe/*</pre>
       </div>
     </section>
 <section id="section-token" data-page="access" class="card">
-      <h2>控制台访问令牌</h2>
+      <h2>访问令牌</h2>
+      <details class="settings-group">
+        <summary>展开管理本机访问令牌（内嵌打开通常无需修改）</summary>
+        <div class="settings-content">
       <div class="meta">用于打开本控制台 / 调用管理 API 的令牌。可手动输入新令牌保存，或留空生成随机令牌。修改后当前页面会自动使用新令牌。</div>
       <input type="password" id="consoleTokenInput" placeholder="输入新令牌（至少 16 位），留空则生成随机" autocomplete="new-password">
       <div class="row" style="margin-top:8px">
@@ -7525,9 +7604,14 @@ agy-hakimipara_web-search-safe/*</pre>
         <button id="consoleTokenRandom" class="small">生成随机令牌</button>
         <span class="meta" id="consoleTokenMsg"></span>
       </div>
+        </div>
+      </details>
     </section>
 <section id="section-test-send" data-page="operations" class="card">
       <h2>测试发送</h2>
+      <details class="settings-group">
+        <summary>展开手动发送测试消息</summary>
+        <div class="settings-content">
       <div class="row">
         <select id="tsKind" style="width:100px">
           <option value="group">群</option>
@@ -7542,6 +7626,8 @@ agy-hakimipara_web-search-safe/*</pre>
         <span class="meta" id="tsMsg2"></span>
       </div>
       <div class="meta">目标必须在白名单内，否则拒绝。</div>
+        </div>
+      </details>
     </section>
 <section id="section-maintenance" data-page="operations" class="card">
       <h2>桥接控制</h2>
@@ -7557,25 +7643,30 @@ agy-hakimipara_web-search-safe/*</pre>
     </section>
     <section id="section-extensions" data-page="operations" class="card span-all">
       <div class="row" style="justify-content:space-between;align-items:center">
-        <h2 style="margin:0">🔌 热插拔扩展插件</h2>
+        <h2 style="margin:0">扩展插件</h2>
         <div class="row" style="flex:0 0 auto;gap:8px">
           <button type="button" class="small" id="extReloadBtn">↻ 热重载目录</button>
           <span class="meta" id="extDirHint">—</span>
         </div>
       </div>
+      <details class="settings-group" style="margin-top:8px">
+        <summary>展开查看与管理本地扩展目录</summary>
+        <div class="settings-content">
       <div class="meta" style="margin:6px 0">将 <code>.mjs</code> / <code>.js</code> 放入数据目录 <code>extensions/</code> 即可自动热加载（自定义斜杠命令 / <code>onMessage</code> / <code>onBeforeWake</code> / <code>onAfterReply</code>），单扩展报错自动隔离，不影响主链路。</div>
       <div id="extList" class="tool-log-table">加载中…</div>
+        </div>
+      </details>
     </section>
     <section id="section-sticker-ops" data-page="operations" class="card span-all">
-      <h2>🎨 表情包批量运维（dHash 去重 · 拖图入库 · 自动打标）</h2>
+      <h2>表情包管理</h2>
       <div class="row" style="align-items:center;flex-wrap:wrap;gap:8px;margin-bottom:8px">
         <label class="meta" for="stickerBatchPack" style="margin:0">目标分组：</label>
         <input type="text" id="stickerBatchPack" value="custom" placeholder="例如 custom / neko" style="width:140px">
         <input type="file" id="stickerBatchFileInput" multiple accept="image/png,image/jpeg,image/gif,image/webp" hidden>
-        <button type="button" class="small primary" id="stickerBatchPickBtn">📥 选择多图入库</button>
-        <button type="button" class="small" id="stickerDedupScanBtn">🔍 dHash 去重扫描</button>
-        <button type="button" class="small danger" id="stickerDedupCleanBtn">🧹 清理相似重复</button>
-        <button type="button" class="small" id="stickerAutoTagBtn">🏷️ 批量自动打标</button>
+        <button type="button" class="small primary" id="stickerBatchPickBtn">批量入库</button>
+        <button type="button" class="small" id="stickerDedupScanBtn">去重扫描</button>
+        <button type="button" class="small danger" id="stickerDedupCleanBtn">清理重复</button>
+        <button type="button" class="small" id="stickerAutoTagBtn">自动打标</button>
       </div>
       <div id="stickerDropZone" style="border:1px dashed var(--border-subtle);border-radius:10px;padding:14px;text-align:center;cursor:pointer;margin-bottom:8px">
         把多张 PNG / JPG / GIF / WEBP 表情直接拖到这里，自动校验格式并用 MD5 + dHash 过滤相似图后入库（单批最多 30 张）
@@ -7618,21 +7709,29 @@ agy-hakimipara_web-search-safe/*</pre>
         <span><i class="mixed"></i>跨时段</span>
       </div>
       <div class="meta" id="usageChartNote" style="margin-top:6px"></div>
-      <h3 class="usage-h3">🔬 单轮 Prompt 构成剖析（Prompt Audit）</h3>
-      <div class="tool-log-table" id="usagePromptAudit"><span class="meta">等待唤醒采集单轮 Prompt 构成…</span></div>
-      <div class="row usage-controls" style="justify-content:space-between;align-items:center">
-        <h3 class="usage-h3" style="margin:0">💡 事前省流预估（开关前算账）</h3>
-        <div class="row" style="flex:0 0 auto;align-items:center;gap:6px">
-          <label class="meta" for="usageSavingsDailyTurns" style="margin:0">按日均唤醒：</label>
-          <select id="usageSavingsDailyTurns" style="width:auto;min-width:120px">
-            <option value="30">30 轮/天（轻度）</option>
-            <option value="60" selected>60 轮/天（标准）</option>
-            <option value="120">120 轮/天（活跃）</option>
-            <option value="240">240 轮/天（高频）</option>
-          </select>
+      <details class="settings-group" style="margin-top:12px">
+        <summary>单轮 Prompt 构成</summary>
+        <div class="settings-content">
+          <div class="tool-log-table" id="usagePromptAudit"><span class="meta">等待唤醒采集单轮 Prompt 构成…</span></div>
         </div>
-      </div>
-      <div class="tool-log-table" id="usageSavingsEstimate"><span class="meta">加载中…</span></div>
+      </details>
+      <details class="settings-group">
+        <summary>事前省流预估</summary>
+        <div class="settings-content">
+          <div class="row usage-controls" style="justify-content:flex-end;align-items:center;margin-top:0">
+            <div class="row" style="flex:0 0 auto;align-items:center;gap:6px">
+              <label class="meta" for="usageSavingsDailyTurns" style="margin:0">按日均唤醒：</label>
+              <select id="usageSavingsDailyTurns" style="width:auto;min-width:120px">
+                <option value="30">30 轮/天（轻度）</option>
+                <option value="60" selected>60 轮/天（标准）</option>
+                <option value="120">120 轮/天（活跃）</option>
+                <option value="240">240 轮/天（高频）</option>
+              </select>
+            </div>
+          </div>
+          <div class="tool-log-table" id="usageSavingsEstimate"><span class="meta">加载中…</span></div>
+        </div>
+      </details>
       <h3 class="usage-h3">按会话（群 / 私聊）</h3>
       <div class="tool-log-table" id="usageConversations">加载中…</div>
       <h3 class="usage-h3">逐轮花费 <span class="meta" id="usageTurnScope">—</span></h3>

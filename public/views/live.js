@@ -233,28 +233,21 @@ function renderLiveSessionChips() {
     btn.type = 'button';
     btn.className = 'live-session-chip' + (s.running ? ' running' : '') + (liveFilterKey === key ? ' active' : '');
     const displayName = getLiveSessionDisplayName(key);
-    if (displayName) btn.title = `${displayName} (${key})`;
+    const statusText = (s.running && s.currentTool)
+      ? `工具: ${s.currentTool}`
+      : (s.running ? '思考中' : (Number(s.queued) > 0 ? `排队 ${s.queued}` : '空闲'));
+    const modelText = s.model || currentLiveModel || '';
+    const titleParts = [displayName || key];
+    if (displayName) titleParts.push(key);
+    titleParts.push(statusText);
+    if (modelText) titleParts.push(modelText);
+    btn.title = titleParts.join(' · ');
+
     const dot = document.createElement('span');
     dot.className = 'live-chip-dot';
     const keyEl = document.createElement('strong');
     keyEl.textContent = displayName || key;
-    const stateEl = document.createElement('span');
-    stateEl.className = 'pill ' + (s.running ? 'g' : 'b');
-    if (s.running && s.currentTool) stateEl.textContent = `工具: ${s.currentTool}`;
-    else if (s.running) stateEl.textContent = '思考中';
-    else if (Number(s.queued) > 0) stateEl.textContent = `排队 ${s.queued}`;
-    else stateEl.textContent = '空闲';
-    const modelEl = document.createElement('span');
-    modelEl.className = 'live-chip-meta';
-    modelEl.textContent = s.model || currentLiveModel || '';
-    if (displayName) {
-      const subKeyEl = document.createElement('span');
-      subKeyEl.className = 'live-chip-meta';
-      subKeyEl.textContent = key;
-      btn.append(dot, keyEl, subKeyEl, stateEl, modelEl);
-    } else {
-      btn.append(dot, keyEl, stateEl, modelEl);
-    }
+    btn.append(dot, keyEl);
     btn.addEventListener('click', () => {
       liveFilterKey = liveFilterKey === key ? '' : key;
       const sel = document.getElementById('liveSessionFilter');

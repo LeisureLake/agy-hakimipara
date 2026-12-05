@@ -2215,16 +2215,15 @@ async function main() {
     st.wakeConfig.noActionCount = 0;
     saveSocialV2State();
     if (cfg.socialV2?.memoryV2?.enabled !== false) {
-      const evNick = (sender && sender !== '私聊') ? sender : '';
       sqliteMemory.recordEvent({
         scope: key,
         groupId: key.startsWith('group:') ? key.slice(6) : '',
-        userId: userId != null ? String(userId) : '',
-        nickname: evNick,
-        text: plainContent || textContent,
-        isSelf: false,
-        isDirectToBot: Boolean(quoteTargetIsSelf),
-        ts: msg.time,
+        userId: '',
+        nickname: '我',
+        text: entry.text,
+        isSelf: true,
+        isDirectToBot: false,
+        ts: entry.at,
       });
     }
   }
@@ -7465,19 +7464,6 @@ async function main() {
       }
     }
     saveSocialV2State();
-    if (cfg.socialV2?.memoryV2?.enabled !== false) {
-      const evNick = (sender && sender !== '私聊') ? sender : '';
-      sqliteMemory.recordEvent({
-        scope: key,
-        groupId: key.startsWith('group:') ? key.slice(6) : '',
-        userId: userId != null ? String(userId) : '',
-        nickname: evNick,
-        text: plainContent || textContent,
-        isSelf: false,
-        isDirectToBot: Boolean(quoteTargetIsSelf),
-        ts: msg.time,
-      });
-    }
   }
 
   loadSocialV2State();

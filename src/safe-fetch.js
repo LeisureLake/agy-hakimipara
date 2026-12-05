@@ -423,7 +423,7 @@ export function looksLikeImageBuffer(buf) {
   return false;
 }
 
-/** 抓取图片字节并返回 Buffer（带 SSRF 防护，且校验确实为图片）。 */
+/** 抓取媒体字节并返回 Buffer（带 SSRF 防护；默认严格校验为图片，传入 requireImage: false 可抓取音视频流）。 */
 export async function safeFetchBuffer(urlString, maxBytes = 8 * 1024 * 1024, opts = {}) {
   validateLimit(maxBytes, 'maxBytes');
   const MAX_REDIRECTS = 5;
@@ -437,9 +437,9 @@ export async function safeFetchBuffer(urlString, maxBytes = 8 * 1024 * 1024, opt
       continue;
     }
     if (result.statusCode < 200 || result.statusCode >= 300) {
-      throw new Error(`图片抓取失败：HTTP ${result.statusCode}`);
+      throw new Error(`${opts.requireImage === false ? '媒体抓取失败' : '图片抓取失败'}：HTTP ${result.statusCode}`);
     }
-    if (!looksLikeImageBuffer(result.buffer)) {
+    if (opts.requireImage !== false && !looksLikeImageBuffer(result.buffer)) {
       throw new Error(`抓取内容不是有效图片（PNG/JPEG/GIF/WebP）`);
     }
     return { url: url.toString(), statusCode: result.statusCode, buffer: result.buffer };

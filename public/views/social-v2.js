@@ -527,8 +527,38 @@ document.getElementById('v2SessionSelect').addEventListener('change', (ev) => {
   document.getElementById('v2InitPromptKey').value = key;
 });
 
-document.getElementById('v2ConfigSave').addEventListener('click', saveV2Config);
-document.getElementById('v2ConfigSaveTop').addEventListener('click', saveV2Config);
+// 二代仿真保存栏：仅在 data-v2-config-scope 范围内有未保存修改时浮出
+const v2Dirty = new Set();
+function syncV2SaveBar() {
+  const bar = document.getElementById('v2SaveBar');
+  const hint = document.getElementById('v2DirtyHint');
+  if (!bar) return;
+  bar.classList.toggle('is-dirty', v2Dirty.size > 0);
+  if (hint) hint.textContent = v2Dirty.size > 0 ? `有 ${v2Dirty.size} 项未保存的修改` : '';
+}
+function onV2ConfigEdit(ev) {
+  const el = ev.target;
+  if (!el || !el.closest || !el.closest('#section-social-v2 [data-v2-config-scope]')) return;
+  if (!el.matches('input,select,textarea')) return;
+  v2Dirty.add(el.id || el.dataset.v2Tool || el.name || String(Math.random()));
+  syncV2SaveBar();
+}
+document.getElementById('section-social-v2')?.addEventListener('input', onV2ConfigEdit);
+document.getElementById('section-social-v2')?.addEventListener('change', onV2ConfigEdit);
+async function saveV2ConfigAndClear() {
+  await saveV2Config();
+  const msg = document.getElementById('v2ConfigMsg');
+  if (msg && msg.classList.contains('ok')) {
+    v2Dirty.clear();
+    syncV2SaveBar();
+    const bar = document.getElementById('v2SaveBar');
+    bar?.classList.add('is-saved');
+    setTimeout(() => { bar?.classList.remove('is-saved'); if (msg) msg.textContent = ''; }, 1600);
+  }
+}
+
+document.getElementById('v2ConfigSave').addEventListener('click', saveV2ConfigAndClear);
+document.getElementById('v2ConfigSaveTop').addEventListener('click', saveV2ConfigAndClear);
 document.getElementById('voiceRefreshBtn').addEventListener('click', () => loadVoiceLibrary(true));
 document.getElementById('voiceSendBtn').addEventListener('click', sendVoiceFromConsole);
 async function refreshV2Activity() {
@@ -536,7 +566,11 @@ async function refreshV2Activity() {
     const r = await api('/api/socialV2/activity');
     const el = document.getElementById('v2ActivityStatus');
     el.textContent = r.paused ? '已暂停' : '运行中';
-    el.className = r.paused ? 'meta err' : 'meta ok';
+    el.className = 'v2-run-pill ' + (r.paused ? 'err' : 'ok');
+    const pauseBtn = document.getElementById('v2PauseBtn');
+    const resumeBtn = document.getElementById('v2ResumeBtn');
+    if (pauseBtn) pauseBtn.hidden = !!r.paused;
+    if (resumeBtn) resumeBtn.hidden = !r.paused;
   } catch {}
 }
 document.getElementById('v2PauseBtn').addEventListener('click', async () => {
@@ -553,6 +587,7 @@ document.getElementById('v2ResetBtn').addEventListener('click', async () => {
   const msg = document.getElementById('v2ConfigMsg');
   msg.textContent = r.ok ? '✅ 已重置二代状态' : ('❌ ' + (r.error || '失败'));
   msg.className = r.ok ? 'meta ok' : 'meta err';
+  if (typeof showConsoleToast === 'function') showConsoleToast(msg.textContent);
   refreshV2Activity();
   document.getElementById('v2AllStatesOutput').textContent = '（全部会话状态：空）';
   document.getElementById('v2StateOutput').textContent = '（空）';
@@ -565,6 +600,7 @@ document.getElementById('v2ForceWake').addEventListener('click', async () => {
   const msg = document.getElementById('v2ConfigMsg');
   msg.textContent = r.ok ? '✅ 已发送唤醒' : ('❌ ' + (r.error || '失败'));
   msg.className = r.ok ? 'meta ok' : 'meta err';
+  if (typeof showConsoleToast === 'function') showConsoleToast(msg.textContent);
 });
 document.getElementById('v2StatesList').addEventListener('click', async () => {
   const r = await api('/api/socialV2/states');

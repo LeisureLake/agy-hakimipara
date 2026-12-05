@@ -40,7 +40,7 @@ function applyBackendBranding(status) {
   if (brandSub) brandSub.textContent = useClientLs ? 'By Bilibili 陆嘉静 · 内置引擎' : 'By Bilibili 陆嘉静 · AGY 引擎';
   if (bottomSub) bottomSub.innerHTML = '<span class="local-dot"></span>' + (useClientLs ? 'QQ ↔ 客户端内置引擎' : 'QQ ↔ AGY 独立引擎');
   if (metricLabel) metricLabel.textContent = useClientLs ? 'Antigravity 内置引擎' : 'AGY 推理引擎';
-  if (dshTitle) dshTitle.textContent = 'Antigravity 模型与思考强度';
+  if (dshTitle) dshTitle.textContent = '模型与思考强度';
 }
 
 const MS_EFFORT_DEFS = [

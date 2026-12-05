@@ -612,8 +612,8 @@ async function renderV2WakeMonitor() {
       const isGroup = String(c.key).startsWith('group:');
       const isActiveAll = wc.mode === 'active' || tr.anyMessage === true;
       const modePill = isActiveAll
-        ? '<span class="pill r">🔥 活跃(100%参团)</span>'
-        : '<span class="pill g">🌙 潜水省流</span>';
+        ? '<span class="pill r">活跃</span>'
+        : '<span class="pill g">潜水</span>';
       const customGroupHour = Number(wc.maxWakePerHour) || 0;
       const effMaxHour = customGroupHour > 0 ? customGroupHour : maxHour;
       const usedHr = Number(c.wakesLastHour) || 0;
@@ -634,16 +634,17 @@ async function renderV2WakeMonitor() {
         ? `<div class="wake-group-tune">`
           + `<div class="wake-group-tune-row"><span style="flex:1">本群随机概率：<b data-group-prob-label="${esc(c.key)}" style="color:var(--accent)">${probPct}%</b></span><span class="meta">0%=仅@与叫名字</span></div>`
           + `<input type="range" class="lg-slider" data-group-prob-slider="${esc(c.key)}" min="0" max="30" step="1" value="${probPct}" style="--pct:${(probPct / 30 * 100).toFixed(1)}%">`
-          + `<div class="wake-group-tune-row"><label style="margin:0;flex:0 0 auto">本群小时上限</label><input type="number" data-group-hour-input="${esc(c.key)}" min="0" max="200" value="${customGroupHour || ''}" placeholder="跟随全局(${maxHour || '不限'})" style="width:118px;padding:4px 8px;font-size:12px"><button type="button" class="small primary" data-group-save-wake="${esc(c.key)}">💾 保存本群频率</button></div>`
+          + `<div class="wake-group-tune-row"><label style="margin:0;flex:0 0 auto">本群小时上限</label><input type="number" data-group-hour-input="${esc(c.key)}" min="0" max="200" value="${customGroupHour || ''}" placeholder="跟随全局(${maxHour || '不限'})" style="width:118px;padding:4px 8px;font-size:12px"><button type="button" class="small primary" data-group-save-wake="${esc(c.key)}">保存</button></div>`
           + `</div>`
         : '';
+      const dn = typeof getLiveSessionDisplayName === 'function' ? getLiveSessionDisplayName(c.key) : '';
       return `<div class="wake-monitor-item">`
-        + `<div class="wake-monitor-top"><strong>${esc(c.key)}</strong><div style="display:flex;gap:4px;flex-wrap:wrap">${modePill}${quotaPill}</div></div>`
+        + `<div class="wake-monitor-top"><strong>${esc(dn || c.key)}${dn ? `<span class="wm-key">${esc(c.key)}</span>` : ''}</strong><div style="display:flex;gap:4px;flex-wrap:wrap">${modePill}${quotaPill}</div></div>`
         + `<div class="meta">触发：${esc(triggers.join(' / ') || '无')} · ${esc(probZeroHint)} · 上次唤醒：${esc(c.lastWakeReason || '无')}</div>`
         + customTuneHtml
         + `<div class="wake-monitor-actions">`
-        + (isGroup ? `<button type="button" class="small" data-wake-reset-diving="${esc(c.key)}" data-wake-prob="${recProb}">🌙 强制切回潜水</button>` : '')
-        + `<button type="button" class="small" data-wake-reset-quota="${esc(c.key)}">↻ 清零本小时计数</button>`
+        + (isGroup ? `<button type="button" class="small" data-wake-reset-diving="${esc(c.key)}" data-wake-prob="${recProb}">切回潜水</button>` : '')
+        + `<button type="button" class="small" data-wake-reset-quota="${esc(c.key)}">清零计数</button>`
         + `</div></div>`;
     }).join('');
 

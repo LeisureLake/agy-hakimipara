@@ -226,7 +226,7 @@ function setConsolePage(page, { updateHash = true, focus = false, target = '' } 
     else button.removeAttribute('aria-current');
   });
   document.getElementById('breadcrumbPage').textContent = consolePages[page][0];
-  document.getElementById('pageTitle').textContent = consolePages[page][1];
+  document.getElementById('pageTitle').textContent = consolePages[page][0];
   document.getElementById('pageDescription').textContent = consolePages[page][2];
   document.title = consolePages[page][0] + ' · AGY哈基米控制台';
   if (updateHash && location.hash !== '#' + page) history.pushState({}, '', '#' + page);
@@ -237,10 +237,10 @@ function setConsolePage(page, { updateHash = true, focus = false, target = '' } 
   if (page === 'slang') requestAnimationFrame(syncSlangTabIndicator);
   if (page === 'persona' && typeof refreshRoles === 'function') {
     void refreshRoles({ force: true });
-    if (typeof refreshSharedMemory === 'function') void refreshSharedMemory({ fillForm: !smFormInitialized });
   }
-  if (page === 'memory' && typeof refreshSqliteMemoryOverview === 'function') {
-    void refreshSqliteMemoryOverview();
+  if (page === 'memory') {
+    if (typeof refreshSqliteMemoryOverview === 'function') void refreshSqliteMemoryOverview();
+    if (typeof refreshSharedMemory === 'function') void refreshSharedMemory({ fillForm: !smFormInitialized });
   }
   if (page === 'access' && typeof loadBotPermissions === 'function') {
     void loadBotPermissions();
@@ -313,23 +313,37 @@ function renderObservabilityCard(obs) {
 
   if (upEl) upEl.textContent = `运行时长 ${formatObsUptime(obs.uptimeSec)}`;
   const t = obs.turns || {};
+  const totalTurns = Number(t.totalTurns) || 0;
+  const judgeBlocked = Number(t.judgeBlocked) || 0;
   if (ratioEl) {
-    ratioEl.textContent = t.replyRatePct != null
-      ? `${t.replyRatePct}% / ${t.diveRatePct}%`
-      : '暂无回合';
+    if (t.replyRatePct != null) {
+      ratioEl.textContent = `${t.replyRatePct}% / ${t.diveRatePct}%`;
+      ratioEl.classList.remove('is-empty');
+    } else {
+      ratioEl.textContent = '—';
+      ratioEl.classList.add('is-empty');
+    }
   }
   if (ratioDetEl) {
-    ratioDetEl.textContent = `发言 ${t.replied || 0} · 潜水 ${t.silent || 0} · 判官拦截 ${t.judgeBlocked || 0}`;
+    ratioDetEl.textContent = (totalTurns === 0 && judgeBlocked === 0)
+      ? '重启后还没有完成的回合，跑完一轮就会出数据'
+      : `发言 ${t.replied || 0} · 潜水 ${t.silent || 0} · 判官拦截 ${judgeBlocked}`;
   }
 
   const lat = obs.latency || {};
   if (latEl) {
-    latEl.textContent = lat.sampleCount > 0
-      ? `${formatObsMs(lat.p50Ms)} / ${formatObsMs(lat.p95Ms)}`
-      : '暂无样本';
+    if (lat.sampleCount > 0) {
+      latEl.textContent = `${formatObsMs(lat.p50Ms)} / ${formatObsMs(lat.p95Ms)}`;
+      latEl.classList.remove('is-empty');
+    } else {
+      latEl.textContent = '—';
+      latEl.classList.add('is-empty');
+    }
   }
   if (latDetEl) {
-    latDetEl.textContent = `均值 ${formatObsMs(lat.avgMs)} · 最近 ${lat.sampleCount || 0} 轮`;
+    latDetEl.textContent = lat.sampleCount > 0
+      ? `均值 ${formatObsMs(lat.avgMs)} · 最近 ${lat.sampleCount} 轮`
+      : '暂无延迟样本';
   }
 
   const mem = obs.memory || {};
@@ -339,13 +353,15 @@ function renderObservabilityCard(obs) {
   }
 
   if (modBox) {
+    modBox.className = 'obs-dots';
+    modBox.removeAttribute('style');
     const mods = Array.isArray(obs.modules) ? obs.modules : [];
     if (!mods.length) {
       modBox.innerHTML = '<span class="meta">暂无模块状态</span>';
       return;
     }
     modBox.innerHTML = mods.map((m) => (
-      `<span class="pill ${m.ok ? 'g' : 'r'}" title="${esc(m.detail || '')}">${esc(m.name)}：${esc(m.state)}（${esc(m.detail || '')}）</span>`
+      `<span class="obs-dot ${m.ok ? '' : 'bad'}" title="${esc(m.state)}（${esc(m.detail || '')}）"><i></i><b>${esc(m.name)}</b>${esc(m.state)}</span>`
     )).join('');
   }
 }
@@ -508,8 +524,9 @@ document.querySelectorAll('section[data-page]').forEach(section => {
   const secTitle = section.querySelector('h2')?.textContent || section.querySelector('strong')?.textContent || page;
   featureIndex.push({ page, label: secTitle, target: section });
   section.querySelectorAll('details.settings-group>summary,input,textarea,select').forEach(el => {
+    if (el.closest('[hidden]')) return;
     const det = el.closest('details.settings-group');
-    if (det && det.style.display === 'none') return;
+    if (det && (det.hidden || det.style.display === 'none')) return;
     let label = el.tagName === 'SUMMARY' ? el.textContent : (el.getAttribute('aria-label') || el.labels?.[0]?.textContent || el.placeholder);
     if (label) featureIndex.push({ page, label: label.trim(), target: el });
   });

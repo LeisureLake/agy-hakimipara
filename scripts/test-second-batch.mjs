@@ -1298,11 +1298,14 @@ test('bridge & mcp-onebot-safe: QQ 音视频段提取、端点鉴权与 MCP 工�
   assert.match(mcpSrc, /\/api\/images\/audio\?/);
 
   const bridgeSrc = fs.readFileSync(path.join(process.cwd(), 'src', 'bridge.js'), 'utf8');
+  const safeFetchSrc = fs.readFileSync(path.join(process.cwd(), 'src', 'safe-fetch.js'), 'utf8');
   const mediaPipelineSrc = fs.readFileSync(path.join(process.cwd(), 'src', 'bridge', 'media-pipeline.js'), 'utf8');
   const socialMediaSrc = fs.readFileSync(path.join(process.cwd(), 'src', 'routes', 'social-v2-media.js'), 'utf8');
   assert.match(bridgeSrc, /seg\.type === 'video'/);
   assert.match(bridgeSrc, /seg\.type === 'record'/);
+  assert.match(safeFetchSrc, /opts\.requireImage !== false/);
   assert.match(mediaPipelineSrc, /async function fetchOneBotAvBuffer\(/);
+  assert.match(mediaPipelineSrc, /requireImage:\s*false/);
   assert.match(socialMediaSrc, /url\.pathname === '\/api\/images\/video'/);
   assert.match(socialMediaSrc, /url\.pathname === '\/api\/images\/audio'/);
   assert.match(socialMediaSrc, /fetchOneBotAvBuffer/);
@@ -1407,4 +1410,28 @@ test('roleForWake rotation handover & qq_get_prompt sectioning prevent role card
   assert.equal(sentAll.slang.entries.length, 15);
   assert.equal(sentAll.slang.entries[0].evidence, undefined);
   assert.equal(stickerSynced, 1);
+});
+
+test('appendMemoryV2 & voice self-record: no misplaced incoming recordEvent causing ReferenceError', () => {
+  const bridgeSrc = fs.readFileSync(path.join(process.cwd(), 'src', 'bridge.js'), 'utf8');
+  const appendMemIdx = bridgeSrc.indexOf('function appendMemoryV2(');
+  const appendMemEnd = bridgeSrc.indexOf('loadSocialV2State();', appendMemIdx);
+  assert.ok(appendMemIdx > 0 && appendMemEnd > appendMemIdx);
+  const appendMemSlice = bridgeSrc.slice(appendMemIdx, appendMemEnd);
+  assert.doesNotMatch(appendMemSlice, /sqliteMemory\.recordEvent\(/);
+  assert.doesNotMatch(appendMemSlice, /\bevNick\b|\bplainContent\b|\bquoteTargetIsSelf\b/);
+
+  const matches = bridgeSrc.match(/plainContent\s*\|\|\s*textContent/g) || [];
+  assert.equal(matches.length, 1);
+  const incomingIdx = bridgeSrc.indexOf('function appendSocialV2Message(');
+  const pokeIdx = bridgeSrc.indexOf('function appendSocialV2Poke(', incomingIdx);
+  assert.ok(incomingIdx > 0 && pokeIdx > incomingIdx);
+  assert.match(bridgeSrc.slice(incomingIdx, pokeIdx), /plainContent\s*\|\|\s*textContent/);
+
+  const voiceRecIdx = bridgeSrc.indexOf('function recordVoiceSentV2(');
+  const voiceVerifyIdx = bridgeSrc.indexOf('async function verifyVoiceMessageSent(', voiceRecIdx);
+  assert.ok(voiceRecIdx > 0 && voiceVerifyIdx > voiceRecIdx);
+  const voiceSlice = bridgeSrc.slice(voiceRecIdx, voiceVerifyIdx);
+  assert.doesNotMatch(voiceSlice, /\bevNick\b|\bplainContent\b|Boolean\(quoteTargetIsSelf\)/);
+  assert.match(voiceSlice, /isSelf:\s*true/);
 });

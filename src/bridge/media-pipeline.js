@@ -291,7 +291,7 @@ export function createMediaPipeline(ctx) {
       if (obj.url) pushUrl(obj.url);
       for (const u of urls) {
         try {
-          const fetched = await safeFetchBuffer(u, MAX_AV_FETCH_BYTES, { allowPorts: MEDIA_FETCH_ALLOW_PORTS });
+          const fetched = await safeFetchBuffer(u, MAX_AV_FETCH_BYTES, { allowPorts: MEDIA_FETCH_ALLOW_PORTS, requireImage: false });
           if (fetched?.buffer?.length) return { buffer: fetched.buffer };
         } catch {}
       }
@@ -303,7 +303,7 @@ export function createMediaPipeline(ctx) {
 
     for (const u of urls) {
       try {
-        const fetched = await safeFetchBuffer(u, MAX_AV_FETCH_BYTES, { allowPorts: MEDIA_FETCH_ALLOW_PORTS });
+        const fetched = await safeFetchBuffer(u, MAX_AV_FETCH_BYTES, { allowPorts: MEDIA_FETCH_ALLOW_PORTS, requireImage: false });
         if (fetched?.buffer?.length) return { buffer: fetched.buffer };
       } catch {}
     }
@@ -334,7 +334,7 @@ export function createMediaPipeline(ctx) {
           if (loc) return loc;
           if (item.url && /^https?:\/\//i.test(item.url)) {
             try {
-              const fetched = await safeFetchBuffer(item.url, MAX_AV_FETCH_BYTES, { allowPorts: MEDIA_FETCH_ALLOW_PORTS });
+              const fetched = await safeFetchBuffer(item.url, MAX_AV_FETCH_BYTES, { allowPorts: MEDIA_FETCH_ALLOW_PORTS, requireImage: false });
               if (fetched?.buffer?.length) return { buffer: fetched.buffer };
             } catch {}
           }
