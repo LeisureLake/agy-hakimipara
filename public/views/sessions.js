@@ -40,6 +40,13 @@ function fillContextGuardForm(cg) {
 async function refreshSessions() {
   try {
     const s = await api('/api/sessions');
+    if (typeof applyLiveSessionNames === 'function' && Array.isArray(s?.sessions)) {
+      const namePatch = {};
+      for (const x of s.sessions) {
+        if (x?.key && x?.displayName) namePatch[x.key] = x.displayName;
+      }
+      applyLiveSessionNames(namePatch);
+    }
     const cg = s.contextGuard || { maxContextTokens: 80000, maxTurnsPerConv: 25 };
     if (!cgFormInitialized && s.contextGuard) fillContextGuardForm(s.contextGuard);
     const box = document.getElementById('sessionList');

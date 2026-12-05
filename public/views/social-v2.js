@@ -499,8 +499,17 @@ async function loadV2SessionOptions() {
     const groups = Array.isArray(r.allowGroups) ? r.allowGroups : [];
     const privates = Array.isArray(r.allowPrivate) ? r.allowPrivate : [];
     const options = [{ value: '', label: '选择白名单群/私聊…' }];
-    for (const g of groups) options.push({ value: 'group:' + g, label: '群 ' + g });
-    for (const p of privates) options.push({ value: 'private:' + p, label: '私聊 ' + p });
+    const getName = (k) => (typeof getLiveSessionDisplayName === 'function' ? getLiveSessionDisplayName(k) : '');
+    for (const g of groups) {
+      const k = 'group:' + g;
+      const dn = getName(k);
+      options.push({ value: k, label: dn ? `群 ${dn} (${g})` : `群 ${g}` });
+    }
+    for (const p of privates) {
+      const k = 'private:' + p;
+      const dn = getName(k);
+      options.push({ value: k, label: dn ? `私聊 ${dn} (${p})` : `私聊 ${p}` });
+    }
     sel.innerHTML = options.map((o) => `<option value="${esc(o.value)}">${esc(o.label)}</option>`).join('');
     if (prev && options.some((o) => o.value === prev)) sel.value = prev;
   } catch (e) {

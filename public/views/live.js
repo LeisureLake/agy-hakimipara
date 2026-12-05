@@ -8,8 +8,51 @@ let liveLastSeq = 0;
 let liveFilterKey = '';
 let liveScrollRaf = 0;
 let liveWhitelistKeys = [];
-const liveSessionsMap = new Map(); // key -> { sessionId, key, conversationId, model, effort, running, queued, currentTool, updatedAt }
-const liveTurnViews = new Map();   // turnKey -> { el, bodyEl, statusPill, modelEl, timeEl, footerEl, lastBlockType, activeTextEl, activeThinkingEl, openTools: [], hasTextDelta: false }
+const liveSessionsMap = new Map(); // key -> { sessionId, key, conversationId, model, effort, running, queued, currentTool, updatedAt, displayName }
+const liveSessionNames = new Map(); // key -> displayName
+const liveTurnViews = new Map();   // turnKey -> { el, bodyEl, keyPill, statusPill, modelEl, timeEl, footerEl, lastBlockType, activeTextEl, activeThinkingEl, openTools: [], hasTextDelta: false }
+
+function getLiveSessionDisplayName(key) {
+  const k = String(key || '').trim();
+  if (!k) return '';
+  return String(liveSessionNames.get(k) || liveSessionsMap.get(k)?.displayName || '').trim();
+}
+
+function formatLiveSessionOption(key) {
+  const dn = getLiveSessionDisplayName(key);
+  return dn ? `${dn} (${key})` : key;
+}
+
+function formatLiveTurnKeyPillText(key) {
+  const dn = getLiveSessionDisplayName(key);
+  return dn ? `${dn} · ${key}` : key;
+}
+
+function applyLiveSessionNames(mapObj) {
+  if (!mapObj || typeof mapObj !== 'object') return;
+  let changed = false;
+  for (const [k, rawVal] of Object.entries(mapObj)) {
+    const key = String(k || '').trim();
+    const dn = String(rawVal || '').trim();
+    if (!key || !dn) continue;
+    if (liveSessionNames.get(key) !== dn) {
+      liveSessionNames.set(key, dn);
+      const existing = liveSessionsMap.get(key);
+      if (existing) existing.displayName = dn;
+      changed = true;
+    }
+  }
+  if (!changed) return;
+  for (const view of liveTurnViews.values()) {
+    const sk = String(view?.el?.dataset?.sessionKey || '').trim();
+    if (sk && view?.keyPill) {
+      view.keyPill.textContent = formatLiveTurnKeyPillText(sk);
+      view.keyPill.title = sk;
+    }
+  }
+  syncLiveSessionSelects();
+  renderLiveSessionChips();
+}
 
 function setLiveConnState(state, text) {
   const badge = document.getElementById('liveConnBadge');
@@ -102,7 +145,7 @@ function syncLiveSessionSelects() {
   const injectSel = document.getElementById('liveInjectSelect');
   const sessionKeys = [...liveSessionsMap.keys()].filter(Boolean).sort();
   if (filterSel) {
-    const sig = sessionKeys.join('\u0000');
+    const sig = sessionKeys.map((k) => `${k}=${getLiveSessionDisplayName(k)}`).join('\u0000');
     if (filterSel.dataset.sig !== sig) {
       filterSel.dataset.sig = sig;
       const prev = liveFilterKey;
@@ -114,13 +157,13 @@ function syncLiveSessionSelects() {
       for (const key of sessionKeys) {
         const opt = document.createElement('option');
         opt.value = key;
-        opt.textContent = key;
+        opt.textContent = formatLiveSessionOption(key);
         filterSel.appendChild(opt);
       }
       if (prev && !sessionKeys.includes(prev)) {
         const extra = document.createElement('option');
         extra.value = prev;
-        extra.textContent = prev;
+        extra.textContent = formatLiveSessionOption(prev);
         filterSel.appendChild(extra);
       }
       if (document.activeElement !== filterSel) filterSel.value = prev;
@@ -128,7 +171,7 @@ function syncLiveSessionSelects() {
   }
   if (injectSel) {
     const combined = [...new Set([...sessionKeys, ...liveWhitelistKeys])];
-    const sig2 = combined.join('\u0000');
+    const sig2 = combined.map((k) => `${k}=${getLiveSessionDisplayName(k)}:${liveSessionsMap.has(k) ? 1 : 0}`).join('\u0000');
     if (injectSel.dataset.sig !== sig2) {
       injectSel.dataset.sig = sig2;
       const prev = injectSel.value;
@@ -141,7 +184,8 @@ function syncLiveSessionSelects() {
         const opt = document.createElement('option');
         opt.value = key;
         const active = liveSessionsMap.has(key);
-        opt.textContent = active ? `${key}（活跃）` : key;
+        const label = formatLiveSessionOption(key);
+        opt.textContent = active ? `${label}（活跃）` : label;
         injectSel.appendChild(opt);
       }
       if (prev && combined.includes(prev) && document.activeElement !== injectSel) injectSel.value = prev;
@@ -188,10 +232,12 @@ function renderLiveSessionChips() {
     const btn = document.createElement('button');
     btn.type = 'button';
     btn.className = 'live-session-chip' + (s.running ? ' running' : '') + (liveFilterKey === key ? ' active' : '');
+    const displayName = getLiveSessionDisplayName(key);
+    if (displayName) btn.title = `${displayName} (${key})`;
     const dot = document.createElement('span');
     dot.className = 'live-chip-dot';
     const keyEl = document.createElement('strong');
-    keyEl.textContent = key;
+    keyEl.textContent = displayName || key;
     const stateEl = document.createElement('span');
     stateEl.className = 'pill ' + (s.running ? 'g' : 'b');
     if (s.running && s.currentTool) stateEl.textContent = `工具: ${s.currentTool}`;
@@ -201,7 +247,14 @@ function renderLiveSessionChips() {
     const modelEl = document.createElement('span');
     modelEl.className = 'live-chip-meta';
     modelEl.textContent = s.model || currentLiveModel || '';
-    btn.append(dot, keyEl, stateEl, modelEl);
+    if (displayName) {
+      const subKeyEl = document.createElement('span');
+      subKeyEl.className = 'live-chip-meta';
+      subKeyEl.textContent = key;
+      btn.append(dot, keyEl, subKeyEl, stateEl, modelEl);
+    } else {
+      btn.append(dot, keyEl, stateEl, modelEl);
+    }
     btn.addEventListener('click', () => {
       liveFilterKey = liveFilterKey === key ? '' : key;
       const sel = document.getElementById('liveSessionFilter');
@@ -234,6 +287,8 @@ function applyLiveStatusSnapshot(status) {
     const key = String(s.key || s.sessionId || '');
     if (!key) continue;
     if (s.running) runningCount += 1;
+    const dn = String(s.displayName || '').trim();
+    if (dn) liveSessionNames.set(key, dn);
     liveSessionsMap.set(key, {
       sessionId: s.sessionId || '',
       key,
@@ -244,6 +299,7 @@ function applyLiveStatusSnapshot(status) {
       queued: Number(s.queued) || 0,
       currentTool: s.currentTool || '',
       updatedAt: Number(s.updatedAt) || Date.now(),
+      displayName: dn || getLiveSessionDisplayName(key),
     });
   }
   const activeTurns = Number.isFinite(Number(status.activeTurns)) ? Number(status.activeTurns) : runningCount;
@@ -276,7 +332,8 @@ function getOrCreateLiveTurn(ev) {
 
   const keyPill = document.createElement('span');
   keyPill.className = 'pill ' + ((sessionKey.startsWith('private:') || sessionKey.startsWith('bili-')) ? 'b' : 'g');
-  keyPill.textContent = sessionKey;
+  keyPill.textContent = formatLiveTurnKeyPillText(sessionKey);
+  keyPill.title = sessionKey;
 
   const statusPill = document.createElement('span');
   statusPill.className = 'pill b';
@@ -314,6 +371,7 @@ function getOrCreateLiveTurn(ev) {
 
   view = {
     el: card,
+    keyPill,
     statusPill,
     modelEl,
     convEl,
@@ -598,6 +656,7 @@ function dispatchLiveSseFrame(eventName, dataStr) {
   let payload;
   try { payload = JSON.parse(dataStr); } catch { return; }
   if (eventName === 'init') {
+    if (payload.sessionNames) applyLiveSessionNames(payload.sessionNames);
     if (payload.status) applyLiveStatusSnapshot(payload.status);
     const history = Array.isArray(payload.history) ? payload.history : [];
     const maxHistorySeq = history.reduce((m, item) => Math.max(m, Number(item?.seq) || 0), 0);
@@ -615,6 +674,7 @@ function dispatchLiveSseFrame(eventName, dataStr) {
 async function refreshLiveStatus() {
   try {
     const r = await api('/api/live/status');
+    if (r?.sessionNames) applyLiveSessionNames(r.sessionNames);
     if (r?.status) applyLiveStatusSnapshot(r.status);
     if (Array.isArray(r?.history)) {
       for (const item of r.history) handleLiveEvent(item);

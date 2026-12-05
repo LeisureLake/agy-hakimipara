@@ -607,21 +607,40 @@ test('live-inject & v2 non-standard prompts: inject target key, token header and
   assert.match(reminderSlice, /buildV2TargetTokenHeader\(key, st\.agentToken\)/);
 });
 
-test('sessions API & UI: resolves group/contact display names with disk cache and fallback layout', () => {
+test('sessions & live API & UI: resolves group/contact display names with disk cache and fallback layout', () => {
   const bridgeSrc = fs.readFileSync(path.join(process.cwd(), 'src', 'bridge.js'), 'utf8');
   assert.match(bridgeSrc, /CONTACTS_CACHE_FILE = path\.join\(STATE_DIR, 'contacts-cache\.json'\)/);
   assert.match(bridgeSrc, /function applyContactsSnapshot\(/);
   assert.match(bridgeSrc, /function seedContactsCacheFromDisk\(/);
+  assert.match(bridgeSrc, /function resolveSessionDisplayMeta\(key,/);
+  assert.match(bridgeSrc, /function buildLiveSessionDisplayPayload\(/);
   const sessionsApiIdx = bridgeSrc.indexOf("url.pathname === '/api/sessions'");
   assert.ok(sessionsApiIdx > 0);
-  const sessionsApiSlice = bridgeSrc.slice(sessionsApiIdx, sessionsApiIdx + 3600);
+  const sessionsApiSlice = bridgeSrc.slice(sessionsApiIdx, sessionsApiIdx + 1200);
   assert.match(sessionsApiSlice, /await getMemContactsCached\(\)/);
-  assert.match(sessionsApiSlice, /const resolveSessionDisplayMeta = \(key\) =>/);
-  assert.match(sessionsApiSlice, /\.\.\.resolveSessionDisplayMeta\(key\)/);
+  assert.match(sessionsApiSlice, /\.\.\.resolveSessionDisplayMeta\(key, contacts, overviewCacheRef\)/);
+
+  const liveStatusIdx = bridgeSrc.indexOf("url.pathname === '/api/live/status'");
+  assert.ok(liveStatusIdx > 0);
+  const liveStatusSlice = bridgeSrc.slice(liveStatusIdx, liveStatusIdx + 1200);
+  assert.match(liveStatusSlice, /buildLiveSessionDisplayPayload\(/);
+  assert.match(liveStatusSlice, /sessionNames/);
+
+  const liveStreamIdx = bridgeSrc.indexOf("url.pathname === '/api/live/stream'");
+  assert.ok(liveStreamIdx > 0);
+  const liveStreamSlice = bridgeSrc.slice(liveStreamIdx, liveStreamIdx + 2400);
+  assert.match(liveStreamSlice, /buildLiveSessionDisplayPayload\(/);
+  assert.match(liveStreamSlice, /sessionNames/);
 
   const sessionsUiSrc = fs.readFileSync(path.join(process.cwd(), 'public', 'views', 'sessions.js'), 'utf8');
   assert.match(sessionsUiSrc, /<th>会话 \/ 名称<\/th>/);
   assert.match(sessionsUiSrc, /x\.displayName/);
   assert.match(sessionsUiSrc, /x\.remark && x\.nickname && x\.remark !== x\.nickname/);
   assert.match(sessionsUiSrc, /data-compact-label=/);
+
+  const liveUiSrc = fs.readFileSync(path.join(process.cwd(), 'public', 'views', 'live.js'), 'utf8');
+  assert.match(liveUiSrc, /const liveSessionNames = new Map\(\)/);
+  assert.match(liveUiSrc, /function applyLiveSessionNames\(mapObj\)/);
+  assert.match(liveUiSrc, /formatLiveSessionOption\(key\)/);
+  assert.match(liveUiSrc, /formatLiveTurnKeyPillText\(sessionKey\)/);
 });

@@ -1055,6 +1055,9 @@ export async function executeClientLsTurn({
   let pendingArchivePromise = null;
   let unarchivedForApproval = false;
   let lastApprovalProbeAt = 0;
+  let followUpRunningReArchived = false;
+  let midTurnReArchiveCount = 0;
+  let lastMidTurnReArchiveAt = 0;
 
   // 若已有 conversationId，先读取当前 transcript 行数作为本轮增量起点，并直接沿用会话自身持久化模型续聊
   // （切勿在 CreateConversation 标准会话续聊时强行覆写 cascadeConfig，否则部分 MODEL_PLACEHOLDER_* 会在服务端触发 unknown model key）
@@ -1300,6 +1303,7 @@ export async function executeClientLsTurn({
       let runState = '';
       let latestTrajSteps = null;
       let waitingApproval = false;
+      let convArchivedNow = null;
       try {
         const st = await callClientLsRpc(
           endpoint,
@@ -1309,6 +1313,8 @@ export async function executeClientLsTurn({
           fetchImpl
         );
         runState = String(st?.state?.runState || st?.conversation?.state?.runState || '');
+        const rawArchived = st?.conversation?.annotations?.archived ?? st?.annotations?.archived;
+        if (typeof rawArchived === 'boolean') convArchivedNow = rawArchived;
       } catch {
         // ConversationService 不可用或瞬态超时时，自动回退底层 GetCascadeTrajectory
       }
@@ -1355,6 +1361,26 @@ export async function executeClientLsTurn({
       if (runState === 'RUN_STATE_RUNNING' || waitingApproval) {
         sawRunningOrNewStep = true;
         idlePollsAfterNewUserInput = 0;
+        if (!waitingApproval && !unarchivedForApproval) {
+          if (!wasCreatedFresh && !followUpRunningReArchived) {
+            followUpRunningReArchived = true;
+            pendingArchivePromise = setClientConversationArchived(endpoint, convId, true, {
+              title: freshTitle || convTitle,
+              tags: ['qq-cat'],
+              fetchImpl,
+              log,
+            });
+          } else if (convArchivedNow === false && midTurnReArchiveCount < 3 && (Date.now() - lastMidTurnReArchiveAt >= 1500)) {
+            midTurnReArchiveCount += 1;
+            lastMidTurnReArchiveAt = Date.now();
+            pendingArchivePromise = setClientConversationArchived(endpoint, convId, true, {
+              title: freshTitle || convTitle,
+              tags: ['qq-cat'],
+              fetchImpl,
+              log,
+            });
+          }
+        }
       } else if (runState === 'RUN_STATE_IDLE') {
         if (sawRunningOrNewStep) {
           // 再读一次落盘末尾，确保最后一个 PLANNER_RESPONSE 完整写入
@@ -1538,14 +1564,17 @@ export async function setClientConversationArchived(
   let lastErr = '';
 
   try {
-    await callClientLsRpc(
+    const updRes = await callClientLsRpc(
       endpoint,
       'product.v1.ConversationService/UpdateConversation',
       { conversationId: cid, annotations },
       6000,
       fetchImpl,
     );
-    return { ok: true, method: 'ConversationService/UpdateConversation' };
+    if (updRes && typeof updRes === 'object' && Object.keys(updRes).length > 0) {
+      return { ok: true, method: 'ConversationService/UpdateConversation' };
+    }
+    lastErr = 'UpdateConversation returned empty response';
   } catch (err) {
     lastErr = String(err?.message || err || '').slice(0, 160);
   }

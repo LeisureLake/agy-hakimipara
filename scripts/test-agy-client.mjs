@@ -1857,6 +1857,68 @@ process.stdin.on('end', () => {
     assert.ok(sendIdx >= 0, 'Follow-up must invoke SendUserCascadeMessage');
     assert.ok(reArchiveIdx > sendIdx, 'Follow-up must immediately re-archive after SendUserCascadeMessage');
     assert.equal(archiveEvents[reArchiveIdx].title, '[QQ猫猫] group:123456');
+
+    // 5. 私聊续聊：UpdateConversation 返回空 {} 时自动降级 UpdateConversationAnnotations，且 RUN_STATE_RUNNING + archived=false 会再次压回 archived=true
+    const { setClientConversationArchived } = await import('../src/client-ls-runner.js');
+    const fallbackCalls = [];
+    const empty200Fetch = async (url, init = {}) => {
+      const body = init.body ? JSON.parse(init.body) : {};
+      const parts = String(url).split('/');
+      const method = `${parts[parts.length - 2].split('.').pop()}/${parts[parts.length - 1]}`;
+      fallbackCalls.push({ method, body });
+      if (method === 'ConversationService/UpdateConversation') {
+        return { ok: true, status: 200, text: async () => '{}' };
+      }
+      if (method === 'LanguageServerService/UpdateConversationAnnotations') {
+        return { ok: true, status: 200, text: async () => JSON.stringify({ ok: true }) };
+      }
+      return { ok: false, status: 404, text: async () => '{}' };
+    };
+    const empty200Res = await setClientConversationArchived({ address: '127.0.0.1:55667', csrfToken: 'csrf-approval' }, 'priv-conv-84', true, {
+      title: '[QQ猫猫] private:84047590',
+      fetchImpl: empty200Fetch,
+    });
+    assert.equal(empty200Res.ok, true);
+    assert.equal(empty200Res.method, 'LanguageServerService/UpdateConversationAnnotations');
+    assert.ok(fallbackCalls.some((c) => c.method === 'LanguageServerService/UpdateConversationAnnotations' && c.body?.annotations?.archived === true));
+
+    const privEvents = [];
+    let privGetCount = 0;
+    const privMockFetch = async (url, init = {}) => {
+      const res = await mockFetch(url, init);
+      const body = init.body ? JSON.parse(init.body) : {};
+      const parts = String(url).split('/');
+      const method = `${parts[parts.length - 2].split('.').pop()}/${parts[parts.length - 1]}`;
+      if (method === 'ConversationService/GetConversation') {
+        privGetCount += 1;
+        return {
+          ok: true,
+          status: 200,
+          text: async () => JSON.stringify({
+            state: { runState: privGetCount === 1 ? 'RUN_STATE_RUNNING' : 'RUN_STATE_IDLE' },
+            conversation: { annotations: { archived: false } },
+          }),
+        };
+      }
+      if (method === 'ConversationService/UpdateConversation') {
+        privEvents.push({ archived: body.annotations?.archived, title: body.annotations?.title });
+      }
+      return res;
+    };
+    const privRes = await executeClientLsTurn({
+      workspaceDir: path.join(ROOT, 'cat-workspace'),
+      stateDir: path.join(tmpDir, 'approval-state'),
+      sessionKey: 'private:84047590',
+      conversationId: 'approval-conv-01',
+      model: 'gemini-3.8-flash-medium',
+      promptText: '私聊第 2 轮续聊测试',
+      fetchImpl: privMockFetch,
+      homeDir: fakeHome,
+      pollIntervalMs: 20,
+      approvalCheckIntervalMs: 60_000,
+    });
+    assert.equal(privRes.conversationId, 'approval-conv-01');
+    assert.ok(privEvents.length >= 2 && privEvents.every((e) => e.archived === true && e.title === '[QQ猫猫] private:84047590'));
   });
 
   console.log(`\nAll ${passed} agy-client tests passed!`);

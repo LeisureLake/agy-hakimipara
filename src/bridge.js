@@ -4664,6 +4664,105 @@ async function main() {
       return memContactsCache;
     }
 
+    function resolveSessionDisplayMeta(key, contacts = memContactsCache, overviewCacheRef = null) {
+      if (!key || typeof key !== 'string') return {};
+      if (key.startsWith('group:')) {
+        const gid = key.slice('group:'.length).trim();
+        const groupName = sanitizeDisplayName(contacts.groupMap?.get(gid) || '', 50);
+        return groupName ? { displayName: groupName, groupName } : {};
+      }
+      if (key.startsWith('private:')) {
+        const uid = key.slice('private:'.length).trim();
+        const fInfo = contacts.friendMap?.get(uid);
+        const remark = sanitizeDisplayName(fInfo?.remark || '', 40);
+        let nickname = sanitizeDisplayName(fInfo?.nickname || '', 40);
+        if (nickname === '私聊') nickname = '';
+        if (!remark && !nickname) {
+          try {
+            const prof = sqliteMemory?.getMemberDetail({ groupId: 'private', userId: uid })?.profile;
+            const pNick = sanitizeDisplayName(prof?.dmNickname || prof?.nickname || '', 40);
+            if (pNick && pNick !== '私聊') nickname = pNick;
+          } catch {}
+        }
+        if (!remark && !nickname && typeof sqliteMemory?.getOverview === 'function') {
+          try {
+            if (overviewCacheRef && !overviewCacheRef.profiles) {
+              overviewCacheRef.profiles = sqliteMemory.getOverview({ groupId: '' })?.profiles || [];
+            }
+            const profiles = overviewCacheRef ? overviewCacheRef.profiles : (sqliteMemory.getOverview({ groupId: '' })?.profiles || []);
+            const hit = profiles.find((p) => {
+              if (String(p?.userId || '') !== uid) return false;
+              const n = sanitizeDisplayName(p?.nickname || '', 40);
+              return Boolean(n && n !== '私聊');
+            });
+            if (hit) nickname = sanitizeDisplayName(hit.nickname, 40);
+          } catch {}
+        }
+        if (!remark && !nickname) {
+          try {
+            const recent = socialV2.conversations.get(key)?.recentMessages;
+            if (Array.isArray(recent)) {
+              for (let i = recent.length - 1; i >= 0; i -= 1) {
+                const m = recent[i];
+                if (!m || m.isSelf) continue;
+                const sNick = sanitizeDisplayName(m.sender || '', 40);
+                if (sNick && sNick !== '私聊') {
+                  nickname = sNick;
+                  break;
+                }
+              }
+            }
+          } catch {}
+        }
+        const displayName = remark || nickname;
+        const meta = {};
+        if (displayName) meta.displayName = displayName;
+        if (nickname) meta.nickname = nickname;
+        if (remark) meta.remark = remark;
+        return meta;
+      }
+      return {};
+    }
+
+    function buildLiveSessionDisplayPayload(rawStatus, history = [], contacts = memContactsCache) {
+      const overviewCacheRef = { profiles: null };
+      const sessionNames = {};
+      const keySet = new Set(Object.keys(state.sessions));
+      for (const g of (Array.isArray(cfg.allow?.groups) ? cfg.allow.groups : [])) {
+        const gid = String(g ?? '').trim();
+        if (gid) keySet.add(`group:${gid}`);
+      }
+      for (const p of (Array.isArray(cfg.allow?.private) ? cfg.allow.private : [])) {
+        const uid = String(p ?? '').trim();
+        if (uid) keySet.add(`private:${uid}`);
+      }
+      if (cfg.ownerQQ != null && String(cfg.ownerQQ).trim()) {
+        keySet.add(`private:${String(cfg.ownerQQ).trim()}`);
+      }
+      const rawSessions = Array.isArray(rawStatus?.sessions) ? rawStatus.sessions : [];
+      for (const s of rawSessions) {
+        const k = String(s?.key || s?.sessionId || '').trim();
+        if (k) keySet.add(k);
+      }
+      for (const h of (Array.isArray(history) ? history : [])) {
+        const k = String(h?.key || h?.sessionId || '').trim();
+        if (k) keySet.add(k);
+      }
+      for (const k of keySet) {
+        const dn = resolveSessionDisplayMeta(k, contacts, overviewCacheRef).displayName;
+        if (dn) sessionNames[k] = dn;
+      }
+      const enrichedSessions = rawSessions.map((s) => {
+        const k = String(s?.key || s?.sessionId || '').trim();
+        const dn = k ? sessionNames[k] : '';
+        return dn ? { ...s, displayName: dn } : s;
+      });
+      return {
+        status: rawStatus && typeof rawStatus === 'object' ? { ...rawStatus, sessions: enrichedSessions } : rawStatus,
+        sessionNames,
+      };
+    }
+
     const bridgeRouter = createBridgeRouter({
       getCfg: () => cfg,
       ROOT,
@@ -6213,48 +6312,7 @@ async function main() {
           try {
             contacts = await getMemContactsCached();
           } catch {}
-          let overviewProfilesCache = null;
-          const resolveSessionDisplayMeta = (key) => {
-            if (key.startsWith('group:')) {
-              const gid = key.slice('group:'.length).trim();
-              const groupName = sanitizeDisplayName(contacts.groupMap?.get(gid) || '', 50);
-              return groupName ? { displayName: groupName, groupName } : {};
-            }
-            if (key.startsWith('private:')) {
-              const uid = key.slice('private:'.length).trim();
-              const fInfo = contacts.friendMap?.get(uid);
-              const remark = sanitizeDisplayName(fInfo?.remark || '', 40);
-              let nickname = sanitizeDisplayName(fInfo?.nickname || '', 40);
-              if (nickname === '私聊') nickname = '';
-              if (!remark && !nickname) {
-                try {
-                  const prof = sqliteMemory?.getMemberDetail({ groupId: 'private', userId: uid })?.profile;
-                  const pNick = sanitizeDisplayName(prof?.dmNickname || prof?.nickname || '', 40);
-                  if (pNick && pNick !== '私聊') nickname = pNick;
-                } catch {}
-              }
-              if (!remark && !nickname && typeof sqliteMemory?.getOverview === 'function') {
-                try {
-                  if (!overviewProfilesCache) {
-                    overviewProfilesCache = sqliteMemory.getOverview({ groupId: '' })?.profiles || [];
-                  }
-                  const hit = overviewProfilesCache.find((p) => {
-                    if (String(p?.userId || '') !== uid) return false;
-                    const n = sanitizeDisplayName(p?.nickname || '', 40);
-                    return Boolean(n && n !== '私聊');
-                  });
-                  if (hit) nickname = sanitizeDisplayName(hit.nickname, 40);
-                } catch {}
-              }
-              const displayName = remark || nickname;
-              const meta = {};
-              if (displayName) meta.displayName = displayName;
-              if (nickname) meta.nickname = nickname;
-              if (remark) meta.remark = remark;
-              return meta;
-            }
-            return {};
-          };
+          const overviewCacheRef = { profiles: null };
           const list = [];
           const seenSessionIds = new Set();
           for (const [key, sessionId] of Object.entries(state.sessions)) {
@@ -6266,7 +6324,7 @@ async function main() {
               key,
               sessionId,
               owner: key === `private:${String(cfg.ownerQQ ?? '')}`,
-              ...resolveSessionDisplayMeta(key),
+              ...resolveSessionDisplayMeta(key, contacts, overviewCacheRef),
               ...(ctxStats ? { context: ctxStats } : {}),
             });
           }
@@ -6646,13 +6704,22 @@ async function main() {
           const key = String(url.searchParams.get('key') ?? '').trim();
           const rawLimit = Number(url.searchParams.get('limit'));
           const limit = Number.isFinite(rawLimit) && rawLimit > 0 ? Math.min(500, Math.round(rawLimit)) : 150;
-          const status = isAgyBackend
+          const rawStatus = isAgyBackend
             ? api.getLiveStatus()
             : { backend: 'dsh', activeTurns: collectors.size, sessions: [] };
           const history = isAgyBackend
             ? api.getLiveHistory({ key, limit })
             : [];
-          sendJson({ ok: true, backend: cfg.backend, status, history });
+          let contacts = memContactsCache;
+          try {
+            seedContactsCacheFromDisk();
+            contacts = await Promise.race([
+              getMemContactsCached(),
+              new Promise((resolve) => setTimeout(() => resolve(memContactsCache), 600)),
+            ]);
+          } catch {}
+          const { status, sessionNames } = buildLiveSessionDisplayPayload(rawStatus, history, contacts);
+          sendJson({ ok: true, backend: cfg.backend, status, history, sessionNames });
           return;
         }
         if (req.method === 'GET' && url.pathname === '/api/live/stream') {
@@ -6688,11 +6755,23 @@ async function main() {
             'Referrer-Policy': 'no-referrer',
           });
           res.flushHeaders?.();
+          const rawInitStatus = isAgyBackend
+            ? api.getLiveStatus()
+            : { backend: 'dsh', activeTurns: collectors.size, sessions: [] };
+          const initHistory = isAgyBackend ? api.getLiveHistory({ key, limit }) : [];
+          let initContacts = memContactsCache;
+          try {
+            seedContactsCacheFromDisk();
+            initContacts = await Promise.race([
+              getMemContactsCached(),
+              new Promise((resolve) => setTimeout(() => resolve(memContactsCache), 600)),
+            ]);
+          } catch {}
+          const { status: enrichedInitStatus, sessionNames } = buildLiveSessionDisplayPayload(rawInitStatus, initHistory, initContacts);
           const initPayload = {
-            status: isAgyBackend
-              ? api.getLiveStatus()
-              : { backend: 'dsh', activeTurns: collectors.size, sessions: [] },
-            history: isAgyBackend ? api.getLiveHistory({ key, limit }) : [],
+            status: enrichedInitStatus,
+            history: initHistory,
+            sessionNames,
           };
           res.write(`event: init\ndata: ${JSON.stringify(initPayload)}\n\n`);
           let closed = false;
