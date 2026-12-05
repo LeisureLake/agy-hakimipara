@@ -425,6 +425,8 @@ const TOOL_CONFIG_FLAGS = {
   // token 才改注册期过滤的），又诱导模型误调。`qq_set_sticker_remark` 默认就是 `false`
   // （见 bridge.js 的 socialV2.tools 默认表），所以此前它一直是"默认关闭却仍然可见"。
   qq_send_poke: 'sendPoke',
+  qq_react_emoji: 'reactEmoji',
+  qq_recall_message: 'recallMessage',
   qq_get_message_images: 'getImages',
   qq_get_forward_msg: 'getForwardMsg',
   qq_list_stickers: 'listStickers',
@@ -984,6 +986,66 @@ if (cfg.socialV2?.tools?.sendPoke !== false) {
         return { content: [{ type: 'text', text: serializeModelData(data) }] };
       } catch (error) {
         return { content: [{ type: 'text', text: `拍一拍失败：${error?.message ?? error}` }], isError: true };
+      }
+    }
+  );
+}
+
+if (cfg.socialV2?.tools?.reactEmoji !== false) {
+  server.tool(
+    'qq_react_emoji',
+    '对指定 QQ 消息贴表情回应（类似点赞/哈哈/吃瓜，不发送新消息，也不打断群聊）。适合不想发言时随手互动，或认同群友发言。messageId 支持真实 QQ message_id 或最近消息里的 seq；常见表情 ID 示例：76(赞)、66(爱心)、14(微笑)、5(流泪)、176(点赞)、128077(👍)、128514(😂)。需协议端支持（如 NapCat / LLOneBot）。',
+    {
+      key: z.string().describe('会话 key，格式 group:群号 或 private:QQ号'),
+      token: z.string().describe('会话令牌（见唤醒提示中的【会话令牌】）'),
+      messageId: z.union([z.number(), z.string()]).describe('目标消息 ID（真实 messageId 或消息序号 seq）'),
+      emojiId: z.union([z.number(), z.string()]).describe('QQ 表情 ID 或 Unicode 码点数字（如 76、66、128077、128514）'),
+      set: z.boolean().optional().describe('true=贴上表情（默认），false=取消已贴表情')
+    },
+    async ({ key, token, messageId, emojiId, set }) => {
+      try {
+        const data = await agentApi('/api/socialV2/react-emoji', {
+          method: 'POST',
+          body: JSON.stringify({
+            key,
+            messageId: String(messageId),
+            emojiId: String(emojiId),
+            set: set !== false,
+          }),
+          headers: { 'x-agent-token': token },
+          timeoutMs: 30000
+        });
+        return { content: [{ type: 'text', text: serializeModelData(data) }] };
+      } catch (error) {
+        return { content: [{ type: 'text', text: `贴表情失败：${error?.message ?? error}` }], isError: true };
+      }
+    }
+  );
+}
+
+if (cfg.socialV2?.tools?.recallMessage !== false) {
+  server.tool(
+    'qq_recall_message',
+    '撤回机器人自己近期发出的 QQ 消息。安全限制：仅允许撤回你自己刚刚发出的消息（从 qq_get_my_recent_messages / 返回的 messageIds 获取），严禁尝试撤回群友消息。',
+    {
+      key: z.string().describe('会话 key，格式 group:群号 或 private:QQ号'),
+      token: z.string().describe('会话令牌（见唤醒提示中的【会话令牌】）'),
+      messageId: z.union([z.number(), z.string()]).describe('要撤回的自己刚发出的消息 messageId 或序号 seq')
+    },
+    async ({ key, token, messageId }) => {
+      try {
+        const data = await agentApi('/api/socialV2/recall-message', {
+          method: 'POST',
+          body: JSON.stringify({
+            key,
+            messageId: String(messageId),
+          }),
+          headers: { 'x-agent-token': token },
+          timeoutMs: 30000
+        });
+        return { content: [{ type: 'text', text: serializeModelData(data) }] };
+      } catch (error) {
+        return { content: [{ type: 'text', text: `撤回消息失败：${error?.message ?? error}` }], isError: true };
       }
     }
   );

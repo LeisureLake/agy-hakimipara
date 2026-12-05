@@ -4,8 +4,10 @@ import fs from 'node:fs';
 import { test } from 'node:test';
 import {
   buildLongForwardNodes,
+  createGroupWelcomeTracker,
   createRepeatChainTracker,
   isUpstreamQuotaOrAuthError,
+  normalizeGroupWelcomeConfig,
   shouldPackLongForward,
 } from '../src/group-enhancements.js';
 import { buildFirstTurnSystemEnvelope, buildFollowUpEnvelope } from '../src/client-ls-runner.js';
@@ -92,4 +94,42 @@ test('Prompt 预算回归红线：防止系统引导与续聊信封悄悄膨胀'
 
   assert.ok(firstOverhead > 0 && firstOverhead < 1200, `首轮引导信封附加开销应 < 1200 字符（实测 ${firstOverhead}）`);
   assert.ok(followUpOverhead > 0 && followUpOverhead < 400, `续聊信封附加开销应 < 400 字符（实测 ${followUpOverhead}）`);
+});
+
+test('group_welcome: 默认关闭、过滤自身入群、单群冷却防刷屏与模板/AI双模式', () => {
+  const def = normalizeGroupWelcomeConfig();
+  assert.equal(def.enabled, false);
+  assert.equal(def.mode, 'template');
+
+  const tracker = createGroupWelcomeTracker();
+  const baseTs = 1_700_000_000_000;
+
+  // 1. 默认关闭不触发
+  assert.equal(
+    tracker.evaluate({ groupId: '1001', userId: '2001', selfId: '9999', nickname: '新群友', rawCfg: def, nowMs: baseTs }).shouldWelcome,
+    false,
+  );
+
+  // 2. 开启后过滤机器人自身入群
+  const tplCfg = { enabled: true, mode: 'template', cooldownSec: 60, template: '欢迎 {name}({qq}) 进群玩~' };
+  assert.equal(
+    tracker.evaluate({ groupId: '1001', userId: '9999', selfId: '9999', nickname: '自己', rawCfg: tplCfg, nowMs: baseTs }).shouldWelcome,
+    false,
+  );
+
+  // 3. 新群友正常触发模板替换并进入单群冷却
+  const ok1 = tracker.evaluate({ groupId: '1001', userId: '2001', selfId: '9999', nickname: '小明', rawCfg: tplCfg, nowMs: baseTs });
+  assert.equal(ok1.shouldWelcome, true);
+  assert.equal(ok1.mode, 'template');
+  assert.equal(ok1.text, '欢迎 小明(2001) 进群玩~');
+
+  // 4. 冷却期内同群连续拉人不刷屏，但其他群可正常欢迎
+  assert.equal(
+    tracker.evaluate({ groupId: '1001', userId: '2002', selfId: '9999', nickname: '小红', rawCfg: tplCfg, nowMs: baseTs + 10_000 }).shouldWelcome,
+    false,
+  );
+  const aiCfg = { enabled: true, mode: 'ai', cooldownSec: 60 };
+  const okOtherGroup = tracker.evaluate({ groupId: '1002', userId: '2003', selfId: '9999', nickname: '阿强', rawCfg: aiCfg, nowMs: baseTs + 10_000 });
+  assert.equal(okOtherGroup.shouldWelcome, true);
+  assert.equal(okOtherGroup.mode, 'ai');
 });

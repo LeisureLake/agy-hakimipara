@@ -1,0 +1,154 @@
+/**
+ * OneBot 事件统一分发模块 (src/events/onebot-dispatch.js)
+ *
+ * 将桥接主程序对 `OneBotClient` 的消息、通知、元事件与连接生命周期监听统一收口至此模块，
+ * 通过显式传入的 `ctx` 上下文与主流程解耦。
+ */
+
+/**
+ * 为 OneBotClient 实例挂载消息、群通知、心跳状态与重连事件监听器。
+ * @param {import('../onebot-client.js').OneBotClient} bot
+ * @param {object} ctx
+ */
+export function attachOneBotEventDispatch(bot, ctx) {
+  const {
+    getCfg,
+    handleIncoming,
+    handlePokeNotice,
+    handleGroupBanNotice,
+    handleGroupIncreaseNotice,
+    handleRecallNotice,
+    noteUpstreamPacket,
+    noteReceiveHealth,
+    reportOnebotHealth,
+    onebotHealth,
+    runtimeMetrics,
+    pollOnebotStatus,
+    getSelfUserId,
+    setSelfUserId,
+    setSelfIdentity,
+    log,
+  } = ctx;
+
+  bot.onPrivateMessage(async (event) => {
+    if (String(event?.user_id ?? '') === String(event?.self_id ?? '')) return;
+    try {
+      await handleIncoming('private', event.user_id, event, getCfg());
+    } catch (error) {
+      log?.('处理私聊消息出错:', error?.message ?? error);
+    }
+  });
+
+  bot.onGroupMessage(async (event) => {
+    if (
+      String(event?.sender?.user_id ?? '') === String(event?.self_id ?? '')
+      || String(event?.user_id ?? '') === String(event?.self_id ?? '')
+    ) {
+      return;
+    }
+    try {
+      await handleIncoming('group', event.group_id, event, getCfg());
+    } catch (error) {
+      log?.('处理群消息出错:', error?.message ?? error);
+    }
+  });
+
+  bot.onNotice('notify', async (event) => {
+    try {
+      await handlePokeNotice(event);
+    } catch (error) {
+      log?.('处理拍一拍事件出错:', error?.message ?? error);
+    }
+  });
+
+  bot.onNotice('group_ban', (event) => {
+    try {
+      handleGroupBanNotice(event);
+    } catch (error) {
+      log?.('处理群禁言事件出错:', error?.message ?? error);
+    }
+  });
+
+  bot.onNotice('group_increase', async (event) => {
+    try {
+      await handleGroupIncreaseNotice(event);
+    } catch (error) {
+      log?.('处理新人入群事件出错:', error?.message ?? error);
+    }
+  });
+
+  for (const noticeType of ['group_recall', 'friend_recall']) {
+    bot.onNotice(noticeType, async (event) => {
+      try {
+        handleRecallNotice({ ...event, notice_type: noticeType });
+      } catch (error) {
+        log?.('处理撤回事件出错:', error?.message ?? error);
+      }
+    });
+  }
+
+  bot.onEvent((event) => {
+    const post = event?.post_type;
+    noteUpstreamPacket?.(
+      post
+        ? `${post}${event.notice_type ? `/${event.notice_type}` : ''}${event.meta_event_type ? `/${event.meta_event_type}` : ''}${event.message_type ? `/${event.message_type}` : ''}`
+        : 'event',
+    );
+    if (event?.self_id != null && !getSelfUserId?.()) {
+      setSelfUserId?.(String(event.self_id));
+    }
+    if (post === 'meta_event' && event?.meta_event_type === 'heartbeat') {
+      if (typeof event.status?.good === 'boolean') noteReceiveHealth?.(event.status.good, 'heartbeat');
+      if (typeof event.status?.online === 'boolean') onebotHealth.accountOnline = event.status.online;
+      reportOnebotHealth?.();
+    }
+  });
+
+  bot.onBotStatus((event) => {
+    noteUpstreamPacket?.('notice/bot_status');
+    const sub = String(event?.sub_type ?? '');
+    onebotHealth.accountOnline = sub === 'online';
+    log?.(
+      sub === 'offline'
+        ? '⚠️ OneBot 报告 QQ 账号已离线（bot_status: offline）'
+        : '✅ OneBot 报告 QQ 账号已上线（bot_status: online）',
+    );
+  });
+
+  bot.on('open', (info) => {
+    const cfg = getCfg();
+    onebotHealth.connected = true;
+    runtimeMetrics?.noteOneBotOpen?.();
+    const modeDesc = info?.mode === 'ws-reverse'
+      ? `反向 WebSocket 连入 (${info.path || cfg.onebot.reversePath}${info.selfId ? `, QQ=${info.selfId}` : ''})`
+      : `${bot.url || cfg.onebot.wsUrl}`;
+    log?.(`✅ OneBot 机器人已连接：${modeDesc}`);
+    void pollOnebotStatus?.();
+    bot.getLoginInfo({ timeoutMs: 6000 })
+      .then((login) => {
+        if (login?.nickname) {
+          setSelfIdentity?.(String(login.nickname));
+          log?.(`机器人账号已识别: ${login.nickname} (${login.user_id ?? ''})`);
+        }
+        if (login?.user_id != null) setSelfUserId?.(String(login.user_id));
+      })
+      .catch(() => {});
+  });
+
+  bot.on('close', (info) => {
+    const cfg = getCfg();
+    onebotHealth.connected = Boolean(bot.isConnected);
+    if (!onebotHealth.connected) {
+      log?.(
+        `OneBot 连接已断开（code=${info?.code ?? '?'}）${cfg.onebot?.mode === 'ws-reverse' ? '，等待机器人重连…' : '，自动重连中…'}`,
+      );
+    }
+  });
+
+  bot.on('error', (error) => {
+    const detail = error && typeof error === 'object'
+      ? [error.code, error.message].filter(Boolean).join(' | ')
+      : String(error ?? '');
+    log?.(`OneBot 连接提示：${detail || '(无详情)'}`);
+  });
+}

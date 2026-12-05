@@ -162,6 +162,7 @@ async function saveRoleEditorForm({ applyAfterSave = false } = {}) {
     showConsoleToast(`✅ 已保存人格「${name}」`);
     await refreshRoles();
   }
+  if (typeof loadRoleSnapshots === 'function') void loadRoleSnapshots(name);
 }
 
 document.getElementById('roleCreate').addEventListener('click', () => saveRoleEditorForm({ applyAfterSave: false }));

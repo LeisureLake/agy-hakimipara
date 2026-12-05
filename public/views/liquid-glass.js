@@ -163,6 +163,16 @@
         upVel: { vx: 0, vy: -115, vsx: -0.65, vsy: 2.65 }
       };
     }
+    if (el.tagName === 'BUTTON' && el.closest && el.closest('.search-results')) {
+      return {
+        k: 520, c: 15.6,
+        hover: { tx: 0, ty: -1.5, sx: 1.014, sy: 1.018, magX: 0.8, magY: 0.8 },
+        hoverKick: { vy: -18, vsx: 0.16, vsy: 0.22 },
+        press: { tx: 0, ty: 1.2, sx: 0.985, sy: 0.985 },
+        downVel: { vx: 0, vy: 42, vsx: -0.45, vsy: -0.45 },
+        upVel: { vx: 0, vy: -88, vsx: 0.55, vsy: 0.55 }
+      };
+    }
     if (el.matches && el.matches(SPRING_CARD_BTN_SEL)) {
       return {
         k: 465, c: 16.0,

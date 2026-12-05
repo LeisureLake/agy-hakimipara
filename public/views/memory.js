@@ -6,6 +6,8 @@ const PERM_UI_ACTIONS = [
   ['sendSticker', '收藏表情'],
   ['sendImage', '发图 / 生图'],
   ['sendPoke', '拍一拍'],
+  ['emojiLike', '贴表情回应'],
+  ['deleteMsg', '撤回自发消息'],
   ['sendForward', '合并转发'],
   ['webSearch', '联网搜索'],
 ];

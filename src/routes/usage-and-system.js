@@ -1,0 +1,188 @@
+/**
+ * 用量分析（Token / Prompt Audit）与系统版本热更新 HTTP 路由模块 (src/routes/usage-and-system.js)
+ */
+import fs from 'node:fs';
+import path from 'node:path';
+import { pathToFileURL } from 'node:url';
+
+/**
+ * 创建用量账本、Prompt 构成剖析与系统热更新路由处理器。
+ * @param {object} ctx
+ */
+export function createUsageAndSystemRoutes(ctx) {
+  const {
+    getCfg,
+    CODE_ROOT,
+    ROOT,
+    tokenLedger,
+    promptAudit,
+    priceTable,
+    getLocalVersionInfo,
+    getInstalledPluginDir,
+    checkPluginUpdate,
+    performOnlineUpdate,
+    discoverClientLanguageServer,
+    callClientLsRpc,
+    saveState,
+    saveSocialV2State,
+    releaseLock,
+    spawnDetached,
+    appendActivity,
+    log,
+  } = ctx;
+
+  return async function handleUsageAndSystemRoutes(req, _res, url, { readBody, sendJson }) {
+    const cfg = getCfg();
+
+    if (req.method === 'GET' && url.pathname === '/api/usage/prompt-audit') {
+      if (req.headers['x-agent-token'] || req.headers['x-agent-call'] !== undefined) {
+        sendJson({ ok: false, error: '该接口仅控制台可用' }, 403);
+        return true;
+      }
+      const key = String(url.searchParams.get('key') ?? '').trim();
+      const limit = Math.min(40, Math.max(1, Number(url.searchParams.get('limit')) || 20));
+      sendJson({ ok: true, ...promptAudit.getReport({ key, limit }) });
+      return true;
+    }
+
+    if (url.pathname === '/api/tokens/summary' || url.pathname.startsWith('/api/tokens/')) {
+      if (req.headers['x-agent-token']) {
+        sendJson({ ok: false, error: '该接口仅控制台可用' }, 403);
+        return true;
+      }
+      if (req.method === 'GET' && url.pathname === '/api/tokens/summary') {
+        const limit = Math.min(500, Math.max(1, Number(url.searchParams.get('limit')) || 200));
+        sendJson({ ...tokenLedger.summary({ limit }), ledger: tokenLedger.stats() });
+        return true;
+      }
+      if (req.method === 'GET' && url.pathname === '/api/tokens/series') {
+        const hours = Math.min(24 * 90, Math.max(1, Number(url.searchParams.get('hours')) || 24));
+        const maxBuckets = Math.min(120, Math.max(6, Number(url.searchParams.get('buckets')) || 48));
+        sendJson(tokenLedger.series({ hours, maxBuckets }));
+        return true;
+      }
+      if (req.method === 'GET' && url.pathname === '/api/tokens/turns') {
+        const key = String(url.searchParams.get('key') ?? '').trim();
+        const limit = Math.min(1000, Math.max(1, Number(url.searchParams.get('limit')) || 200));
+        const detail = tokenLedger.conversation(key, { turnLimit: limit });
+        if (!detail) {
+          sendJson({ ok: false, error: '未找到该会话的用量记录' }, 404);
+          return true;
+        }
+        sendJson(detail);
+        return true;
+      }
+      if (req.method === 'GET' && url.pathname === '/api/tokens/recent') {
+        const limit = Math.min(500, Math.max(1, Number(url.searchParams.get('limit')) || 50));
+        sendJson({ ok: true, symbol: priceTable.symbol, entries: tokenLedger.recent(limit) });
+        return true;
+      }
+      if (req.method === 'POST' && url.pathname === '/api/tokens/reset') {
+        tokenLedger.reset();
+        log('控制台：token 用量账本已重置');
+        sendJson({ ok: true });
+        return true;
+      }
+      sendJson({ ok: false, error: 'not found' }, 404);
+      return true;
+    }
+
+    if (url.pathname.startsWith('/api/system/')) {
+      if (req.headers['x-agent-token'] || req.headers['x-agent-call'] !== undefined) {
+        sendJson({ ok: false, error: '该接口仅控制台管理员可用' }, 403);
+        return true;
+      }
+      if (req.method === 'GET' && url.pathname === '/api/system/version') {
+        sendJson({ ok: true, local: getLocalVersionInfo(CODE_ROOT), installedDir: getInstalledPluginDir() });
+        return true;
+      }
+      if (req.method === 'GET' && url.pathname === '/api/system/update-check') {
+        try {
+          const targetRoot = fs.existsSync(getInstalledPluginDir()) ? getInstalledPluginDir() : CODE_ROOT;
+          const checkRes = await checkPluginUpdate({
+            codeRoot: targetRoot,
+            repo: String(cfg?.updater?.repo || ''),
+            branch: String(cfg?.updater?.branch || 'main'),
+          });
+          sendJson(checkRes);
+        } catch (err) {
+          sendJson({ ok: false, error: err?.message ?? String(err) }, 502, { safeError: true });
+        }
+        return true;
+      }
+      if (req.method === 'POST' && url.pathname === '/api/system/update-apply') {
+        if (globalThis.__qqCatUpdateBusy) {
+          sendJson({ ok: false, error: '正在执行在线更新，请勿重复点击' }, 409, { safeError: true });
+          return true;
+        }
+        globalThis.__qqCatUpdateBusy = true;
+        try {
+          const body = await readBody();
+          const targetPluginDir = getInstalledPluginDir();
+          log('[updater] 管理员触发在线更新...');
+          const res = await performOnlineUpdate({
+            codeRoot: CODE_ROOT,
+            targetPluginDir,
+            repo: String(body?.repo || cfg?.updater?.repo || ''),
+            branch: String(body?.branch || cfg?.updater?.branch || 'main'),
+          });
+
+          try {
+            const ep = await discoverClientLanguageServer({ force: true });
+            if (ep) {
+              for (const sName of [
+                'agy-hakimipara_console',
+                'agy-hakimipara_onebot',
+                'agy-hakimipara_onebot-host',
+                'agy-hakimipara_web-search-safe',
+              ]) {
+                await callClientLsRpc(ep, 'exa.language_server_pb.LanguageServerService/RefreshMcpServers', { serverName: sName });
+              }
+            }
+          } catch {}
+
+          appendActivity(`插件已在线更新至 v${res.current.version} (${res.current.shortSha})`);
+          const shouldRecycle = body?.restart !== false;
+          sendJson({
+            ...res,
+            restarting: shouldRecycle,
+            message: shouldRecycle
+              ? `已成功更新至 v${res.current.version} (${res.current.shortSha})，桥接正在热重启生效…`
+              : `已成功更新至 v${res.current.version} (${res.current.shortSha})`,
+          });
+
+          if (shouldRecycle) {
+            setTimeout(() => {
+              log('[updater] 在线更新完成，正在平滑退出子进程以便守护器加载新版代码…');
+              try { saveState(); } catch {}
+              try { saveSocialV2State(); } catch {}
+              releaseLock();
+              if (!process.env.QQ_CAT_SIDECAR_MODE) {
+                try {
+                  const nextBridge = path.join(fs.existsSync(targetPluginDir) ? targetPluginDir : CODE_ROOT, 'src', 'bridge.js');
+                  const bootExpr = `setTimeout(() => { import(${JSON.stringify(pathToFileURL(nextBridge).href)}).catch(() => {}); }, 450);`;
+                  spawnDetached(process.execPath, ['-e', bootExpr], {
+                    cwd: ROOT,
+                    env: { ...process.env, QQ_CAT_DATA_DIR: ROOT },
+                    detached: true,
+                    stdio: 'ignore',
+                    windowsHide: true,
+                  }).unref();
+                } catch {}
+              }
+              process.exit(0);
+            }, 900);
+          }
+        } catch (err) {
+          log('[updater] 在线更新失败:', err?.message ?? err);
+          sendJson({ ok: false, error: err?.message ?? String(err) }, 500, { safeError: true });
+        } finally {
+          globalThis.__qqCatUpdateBusy = false;
+        }
+        return true;
+      }
+    }
+
+    return false;
+  };
+}

@@ -9,6 +9,10 @@ import { createBotPermissionsManager } from '../src/bot-permissions.js';
 import { createSilenceJudge } from '../src/silence-judge.js';
 import { createSqliteMemoryEngine, passesMemoryQualityGate } from '../src/memory-sqlite.js';
 import { buildMcpConsoleHtml, getConsoleUiHash } from '../src/mcp-console-app.js';
+import { computePercentile, createRuntimeMetrics } from '../src/runtime-metrics.js';
+import { createPromptAuditStore, estimatePromptTokens } from '../src/prompt-audit.js';
+import { createBridgeRouter } from '../src/routes/index.js';
+import { attachOneBotEventDispatch } from '../src/events/onebot-dispatch.js';
 
 test('bot-permissions: 三维优先级（单群覆写 > 身份 > 全局）与频次/数量硬护栏', () => {
   const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'hakimi-perm-'));
@@ -40,6 +44,13 @@ test('bot-permissions: 三维优先级（单群覆写 > 身份 > 全局）与频
     // 5. 单条 @ 人数上限
     assert.equal(mgr.evaluate({ action: 'atMention', groupId: '1002', atCount: 3 }).allowed, false);
     assert.equal(mgr.evaluate({ action: 'atMention', groupId: '1002', atCount: 2 }).allowed, true);
+
+    // 6. 新增权限动作 emojiLike / deleteMsg 默认放行，支持单群覆写拦截
+    assert.equal(mgr.evaluate({ action: 'emojiLike', actorRole: 'autonomous', groupId: '1002' }).allowed, true);
+    assert.equal(mgr.evaluate({ action: 'deleteMsg', actorRole: 'autonomous', groupId: '1002' }).allowed, true);
+    mgr.updateConfig({ groups: { '1001': { emojiLike: false, deleteMsg: false } } });
+    assert.equal(mgr.evaluate({ action: 'emojiLike', actorRole: 'autonomous', groupId: '1001' }).allowed, false);
+    assert.equal(mgr.evaluate({ action: 'deleteMsg', actorRole: 'autonomous', groupId: '1001' }).allowed, false);
   } finally {
     fs.rmSync(tmpDir, { recursive: true, force: true });
   }
@@ -353,4 +364,182 @@ test('Web UI 模块化拆分：14 个 public/views/*.js 语法完整、console.h
   assert.match(bundled, /function refreshSqliteMemoryOverview/, 'MCP App 内联结果必须包含记忆视图函数');
   assert.match(bundled, /upgradeAuroraSelect/, 'MCP App 内联结果必须包含液态玻璃下拉升级引擎');
   assert.match(getConsoleUiHash(), /^[0-9a-f]{8}$/, 'UI 哈希指纹格式应为 8 位十六进制');
+});
+
+test('runtime-metrics: 回复/潜水比、P50/P95 分位数环形窗口与模块链路快照', () => {
+  assert.equal(computePercentile([], 50), 0);
+  assert.equal(computePercentile([100, 200, 300, 400, 500], 50), 300);
+  assert.equal(computePercentile([100, 200, 300, 400, 500], 95), 480);
+
+  const m = createRuntimeMetrics({ maxLatencySamples: 10, startedAt: 1_000_000 });
+  m.noteOneBotOpen();
+  m.noteOneBotOpen(); // 记为 1 次重连
+  for (let i = 1; i <= 12; i += 1) {
+    // 10 个样本上限，后 10 个为 300..1200（步长 100），其中 4 次发言 8 次潜水
+    m.recordTurnOutcome({ replied: i % 3 === 0, latencyMs: i * 100, nowMs: 1_000_000 + i * 1000 });
+  }
+  const snap = m.getSnapshot({
+    silenceJudgeStats: { mode: 'active', actuallyBlocked: 8 },
+    onebot: { connected: true, accountOnline: true, mode: 'ws-reverse' },
+    agy: { engineReady: true, backend: 'client-ls', activeTurns: 0 },
+    sseClients: 2,
+    activeSessions: 3,
+    nowMs: 1_060_000,
+  });
+
+  assert.equal(snap.uptimeSec, 60);
+  assert.equal(snap.turns.replied, 4);
+  assert.equal(snap.turns.silent, 8);
+  assert.equal(snap.turns.judgeBlocked, 8);
+  assert.equal(snap.turns.totalTurns, 12);
+  // 4 / (12 + 8) = 20%, dive = 80%
+  assert.equal(snap.turns.replyRatePct, 20);
+  assert.equal(snap.turns.diveRatePct, 80);
+  assert.equal(snap.latency.sampleCount, 10);
+  assert.equal(snap.latency.p50Ms, 750);
+  assert.equal(snap.latency.p95Ms, 1155);
+  assert.ok(snap.memory.rssMb > 0);
+  assert.equal(snap.links.onebotReconnects, 1);
+  assert.equal(snap.links.sseClients, 2);
+  assert.equal(snap.modules.length, 5);
+  assert.equal(snap.modules.every((mod) => typeof mod.name === 'string' && typeof mod.ok === 'boolean'), true);
+});
+
+test('prompt-audit: 中英混合 Token 估算、分块构成占比剖析与环形容量截断', () => {
+  assert.equal(estimatePromptTokens(''), 0);
+  const zhTokens = estimatePromptTokens('你好猫猫，今天天气真不错');
+  const enTokens = estimatePromptTokens('hello world testing prompt tokens');
+  assert.ok(zhTokens > 5 && enTokens > 5);
+
+  const audit = createPromptAuditStore({ maxEntries: 3 });
+  for (let i = 1; i <= 5; i += 1) {
+    audit.record({
+      key: i % 2 === 0 ? 'group:100' : 'private:200',
+      reason: 'atMention',
+      sections: {
+        role: '这是一段比较长的角色设定说明文本，包含说话风格与性格要求。'.repeat(3),
+        sqliteMemory: '长期记忆条目',
+        sharedMemory: '',
+        slang: '黑话词条',
+        snapshot: '{"messages":[{"text":"测试消息"}]}',
+        systemGuide: '系统引导短语',
+      },
+      nowMs: 1000 + i * 100,
+    });
+  }
+
+  const all = audit.getReport();
+  assert.equal(all.count, 3, '超过 maxEntries 时应裁剪最旧记录');
+  assert.equal(all.latest.topSection?.id, 'role');
+  assert.ok(all.latest.totalTokens > 0);
+  assert.ok(all.averageBreakdown.length === 8);
+  assert.equal(all.averageBreakdown[0].id, 'role');
+
+  const onlyGroup = audit.getReport({ key: 'group:100' });
+  assert.equal(onlyGroup.count, 1);
+  audit.clear();
+  assert.equal(audit.getReport().count, 0);
+});
+
+test('bridge modularization: attachOneBotEventDispatch 与 createBridgeRouter 职责分发及鉴权边界', async () => {
+  // 1. OneBot 事件分发：过滤自身回声并分发群聊与新人入群事件
+  const handlers = {};
+  const fakeBot = {
+    isConnected: true,
+    url: 'ws://127.0.0.1:3001',
+    onPrivateMessage: (fn) => { handlers.private = fn; },
+    onGroupMessage: (fn) => { handlers.group = fn; },
+    onNotice: (type, fn) => { handlers[`notice:${type}`] = fn; },
+    onEvent: (fn) => { handlers.event = fn; },
+    onBotStatus: (fn) => { handlers.status = fn; },
+    on: (ev, fn) => { handlers[`on:${ev}`] = fn; },
+    getLoginInfo: async () => ({ user_id: 20001, nickname: '小猫测试号' }),
+  };
+
+  const incomingCalls = [];
+  const increaseCalls = [];
+  let openNotes = 0;
+  let selfUid = '';
+  attachOneBotEventDispatch(fakeBot, {
+    getCfg: () => ({ onebot: { mode: 'hybrid', wsUrl: 'ws://127.0.0.1:3001' } }),
+    handleIncoming: async (kind, id) => incomingCalls.push([kind, id]),
+    handlePokeNotice: async () => {},
+    handleGroupBanNotice: () => {},
+    handleGroupIncreaseNotice: async (ev) => increaseCalls.push(ev.user_id),
+    handleRecallNotice: () => {},
+    noteUpstreamPacket: () => {},
+    noteReceiveHealth: () => {},
+    reportOnebotHealth: () => {},
+    onebotHealth: { connected: false, accountOnline: true },
+    runtimeMetrics: { noteOneBotOpen: () => { openNotes += 1; } },
+    pollOnebotStatus: async () => {},
+    getSelfUserId: () => selfUid,
+    setSelfUserId: (uid) => { selfUid = uid; },
+    setSelfIdentity: () => {},
+    log: () => {},
+  });
+
+  // 过滤自身消息回声
+  await handlers.group({ group_id: 101, user_id: 20001, self_id: 20001 });
+  await handlers.private({ user_id: 20001, self_id: 20001 });
+  assert.equal(incomingCalls.length, 0);
+
+  // 正常群消息与新人入群应正确转发
+  await handlers.group({ group_id: 101, user_id: 40001, self_id: 20001 });
+  await handlers['notice:group_increase']({ group_id: 101, user_id: 40002 });
+  assert.deepEqual(incomingCalls, [['group', 101]]);
+  assert.deepEqual(increaseCalls, [40002]);
+
+  handlers['on:open']({ mode: 'ws' });
+  await new Promise((r) => setTimeout(r, 15));
+  assert.equal(openNotes, 1);
+  assert.equal(selfUid, '20001');
+
+  // 2. 路由器分发与 x-agent-token 403 拦截
+  const promptAudit = createPromptAuditStore();
+  const router = createBridgeRouter({
+    getCfg: () => ({ allow: { groups: ['101'] } }),
+    botPermissions: { getConfig: () => ({ global: {} }), updateConfig: () => ({}) },
+    silenceJudge: { getStats: () => ({}), getConfig: () => ({}), resetStats: () => {}, updateConfig: () => ({}) },
+    promptAudit,
+    tokenLedger: { summary: () => ({ totals: {} }), stats: () => ({}), series: () => ({}), conversation: () => null, recent: () => [], reset: () => {} },
+    priceTable: { symbol: '$' },
+    getBoundBridgePort: () => 3120,
+  });
+
+  const sent = [];
+  const helpers = {
+    readBody: async () => ({}),
+    sendJson: (payload, status = 200) => sent.push({ payload, status }),
+  };
+
+  // 管理端访问 /api/usage/prompt-audit 应命中并放行
+  const handledAudit = await router(
+    { method: 'GET', headers: {} },
+    {},
+    new URL('http://127.0.0.1:3120/api/usage/prompt-audit'),
+    helpers,
+  );
+  assert.equal(handledAudit, true);
+  assert.equal(sent.at(-1).status, 200);
+  assert.equal(sent.at(-1).payload.ok, true);
+
+  // 智能体携带 x-agent-token 访问管理接口必须返回 403
+  const handledPermBlocked = await router(
+    { method: 'GET', headers: { 'x-agent-token': 'tok' } },
+    {},
+    new URL('http://127.0.0.1:3120/api/permissions'),
+    helpers,
+  );
+  assert.equal(handledPermBlocked, true);
+  assert.equal(sent.at(-1).status, 403);
+
+  // 未归属的子路由路径必须返回 false 交由主处理器处理
+  const handledUnknown = await router(
+    { method: 'GET', headers: {} },
+    {},
+    new URL('http://127.0.0.1:3120/api/onebot/config'),
+    helpers,
+  );
+  assert.equal(handledUnknown, false);
 });

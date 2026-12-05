@@ -1,0 +1,344 @@
+/**
+ * SQLite 分层记忆、三维权限矩阵与沉默判官 HTTP 路由模块 (src/routes/memory-v2.js)
+ */
+import path from 'node:path';
+
+/**
+ * 创建权限矩阵 / 沉默判官 / SQLite 记忆路由处理器。
+ * @param {object} ctx
+ */
+export function createMemoryV2Routes(ctx) {
+  const {
+    getCfg,
+    ROOT,
+    readConfigObject,
+    atomicWriteJson,
+    botPermissions,
+    silenceJudge,
+    sqliteMemory,
+    getMemContactsCached,
+    sanitizeDisplayName,
+    log,
+  } = ctx;
+
+  return async function handleMemoryV2Routes(req, _res, url, { readBody, sendJson }) {
+    const cfg = getCfg();
+
+    if (url.pathname === '/api/permissions') {
+      if (req.headers['x-agent-token'] || req.headers['x-agent-call'] !== undefined) {
+        sendJson({ ok: false, error: '该接口仅控制台可用' }, 403);
+        return true;
+      }
+      if (req.method === 'GET') {
+        sendJson({ ok: true, config: botPermissions.getConfig(), allowGroups: cfg.allow?.groups || [] });
+        return true;
+      }
+      if (req.method === 'POST') {
+        const body = await readBody();
+        const next = botPermissions.updateConfig(body && typeof body === 'object' ? body : {});
+        log('控制台：三维 QQ 动作权限矩阵已更新并热生效');
+        sendJson({ ok: true, config: next });
+        return true;
+      }
+    }
+
+    if (url.pathname === '/api/silence-judge') {
+      if (req.headers['x-agent-token'] || req.headers['x-agent-call'] !== undefined) {
+        sendJson({ ok: false, error: '该接口仅控制台可用' }, 403);
+        return true;
+      }
+      if (req.method === 'GET') {
+        sendJson({ ok: true, stats: silenceJudge.getStats(), config: silenceJudge.getConfig() });
+        return true;
+      }
+      if (req.method === 'POST') {
+        const body = await readBody();
+        if (body?.resetStats === true) silenceJudge.resetStats();
+        const next = silenceJudge.updateConfig(body && typeof body === 'object' ? body : {});
+        const configFile = path.join(ROOT, 'config.json');
+        const file = readConfigObject(configFile);
+        file.socialV2 = { ...(file.socialV2 ?? {}), silenceJudge: next };
+        atomicWriteJson(configFile, file);
+        cfg.socialV2.silenceJudge = next;
+        log(`控制台：沉默轮旁路判官已更新 (mode=${next.mode}, threshold=${next.threshold})`);
+        sendJson({ ok: true, config: next, stats: silenceJudge.getStats() });
+        return true;
+      }
+    }
+
+    if (!url.pathname.startsWith('/api/memory-v2/')) return false;
+
+    if (req.headers['x-agent-token'] || req.headers['x-agent-call'] !== undefined) {
+      sendJson({ ok: false, error: '该接口仅控制台可用' }, 403);
+      return true;
+    }
+
+    if (req.method === 'GET' && url.pathname === '/api/memory-v2/overview') {
+      const groupId = String(url.searchParams.get('groupId') ?? '').trim();
+      const query = String(url.searchParams.get('q') ?? '').trim();
+      const forceContacts = url.searchParams.get('refresh') === '1';
+      const ov = sqliteMemory.getOverview({ groupId, factQuery: query });
+      const { friends, friendMap, groupMap } = await getMemContactsCached(forceContacts);
+      const rawProfiles = Array.isArray(ov.profiles) ? ov.profiles : [];
+      const uidFallbackNick = new Map();
+      for (const p of rawProfiles) {
+        const n = sanitizeDisplayName(p?.nickname, 40);
+        if (p?.userId && n && n !== '私聊') uidFallbackNick.set(String(p.userId), n);
+      }
+      const enriched = rawProfiles.map((p) => {
+        const fInfo = friendMap.get(String(p.userId || ''));
+        const gName = p.groupId === 'private' ? '私聊好友' : (groupMap.get(String(p.groupId || '')) || '');
+        const curNick = sanitizeDisplayName(p.nickname, 40);
+        const resolvedNick = (curNick && curNick !== '私聊')
+          ? curNick
+          : (fInfo?.nickname || uidFallbackNick.get(String(p.userId || '')) || '');
+        return {
+          ...p,
+          nickname: resolvedNick,
+          isFriend: Boolean(fInfo),
+          remark: fInfo?.remark || '',
+          qqNickname: fInfo?.nickname || '',
+          groupName: gName,
+        };
+      });
+      if (!groupId || groupId === 'private') {
+        const existingPrivUids = new Set(
+          enriched.filter((p) => p.groupId === 'private').map((p) => String(p.userId || '')),
+        );
+        for (const f of friends) {
+          if (existingPrivUids.has(f.user_id)) continue;
+          enriched.push({
+            groupId: 'private',
+            userId: f.user_id,
+            nickname: f.nickname || f.user_id,
+            summary: '',
+            tags: [],
+            msgCount: 0,
+            interactionCount: 0,
+            affinity: 0,
+            lastSeenAt: 0,
+            updatedAt: 0,
+            isFriend: true,
+            remark: f.remark || '',
+            qqNickname: f.nickname || '',
+            groupName: '私聊好友',
+          });
+        }
+      }
+      sendJson({
+        ...ov,
+        profiles: enriched,
+        groups: cfg.allow?.groups || [],
+        groupNames: Object.fromEntries(groupMap.entries()),
+        friendsCount: friends.length,
+      });
+      return true;
+    }
+
+    if (req.method === 'POST' && url.pathname === '/api/memory-v2/fact') {
+      const body = await readBody();
+      const res = sqliteMemory.addFact({
+        scope: String(body?.scope || 'global').trim(),
+        kind: String(body?.kind || 'fact').trim(),
+        category: String(body?.category || '其他').trim(),
+        factKey: String(body?.factKey || '').trim(),
+        eventDate: String(body?.eventDate || '').trim(),
+        ownerUid: String(body?.ownerUid || '').trim(),
+        visibility: String(body?.visibility || 'public').trim(),
+        content: String(body?.content || '').trim(),
+        importance: Number(body?.importance) || 3,
+      });
+      sendJson(res, res.ok ? 200 : 400);
+      return true;
+    }
+
+    if (req.method === 'POST' && url.pathname === '/api/memory-v2/fact-update') {
+      const body = await readBody();
+      const res = sqliteMemory.updateFact({
+        id: body?.id,
+        content: body?.content,
+        category: body?.category,
+        kind: body?.kind,
+        importance: body?.importance,
+        factKey: body?.factKey,
+        eventDate: body?.eventDate,
+        visibility: body?.visibility,
+      });
+      sendJson(res, res.ok ? 200 : 400);
+      return true;
+    }
+
+    if (req.method === 'POST' && url.pathname === '/api/memory-v2/fact-archive') {
+      const body = await readBody();
+      sendJson({ ok: sqliteMemory.archiveFact(body?.id) });
+      return true;
+    }
+
+    if (req.method === 'POST' && url.pathname === '/api/memory-v2/fact-restore') {
+      const body = await readBody();
+      sendJson({ ok: sqliteMemory.restoreFact(body?.id) });
+      return true;
+    }
+
+    if (req.method === 'POST' && url.pathname === '/api/memory-v2/fact-delete') {
+      const body = await readBody();
+      sendJson({ ok: sqliteMemory.deleteFact(body?.id) });
+      return true;
+    }
+
+    if (req.method === 'POST' && url.pathname === '/api/memory-v2/sleep') {
+      const result = sqliteMemory.runSleepConsolidation();
+      sendJson({ ok: true, result });
+      return true;
+    }
+
+    if (req.method === 'POST' && url.pathname === '/api/memory-v2/flush') {
+      sendJson(sqliteMemory.flushBacklog());
+      return true;
+    }
+
+    if (req.method === 'POST' && url.pathname === '/api/memory-v2/profile') {
+      const body = await readBody();
+      const ok = sqliteMemory.upsertProfile({
+        groupId: String(body?.groupId || '').trim(),
+        userId: String(body?.userId || '').trim(),
+        nickname: String(body?.nickname || '').trim(),
+        summary: body?.summary !== undefined ? String(body.summary || '').trim() : '',
+        tags: Array.isArray(body?.tags) ? body.tags : null,
+        aliases: Array.isArray(body?.aliases) ? body.aliases : null,
+        relation: body?.relation,
+        dmNickname: body?.dmNickname,
+        dmRelation: body?.dmRelation,
+        dmSummary: body?.dmSummary,
+        jokes: Array.isArray(body?.jokes) ? body.jokes : null,
+      });
+      sendJson({ ok }, ok ? 200 : 400);
+      return true;
+    }
+
+    if (req.method === 'POST' && url.pathname === '/api/memory-v2/profile-delete') {
+      const body = await readBody();
+      const ok = sqliteMemory.deleteProfile({
+        groupId: String(body?.groupId || '').trim(),
+        userId: String(body?.userId || '').trim(),
+      });
+      sendJson({ ok });
+      return true;
+    }
+
+    if (req.method === 'POST' && url.pathname === '/api/memory-v2/member-consolidate') {
+      const body = await readBody();
+      const res = sqliteMemory.consolidateMember({
+        groupId: String(body?.groupId || '').trim(),
+        userId: String(body?.userId || '').trim(),
+      });
+      sendJson(res, res.ok ? 200 : 400);
+      return true;
+    }
+
+    if (req.method === 'GET' && url.pathname === '/api/memory-v2/member-detail') {
+      const groupId = String(url.searchParams.get('groupId') ?? '').trim();
+      const userId = String(url.searchParams.get('userId') ?? '').trim();
+      const detail = sqliteMemory.getMemberDetail({ groupId, userId });
+      const { friendMap, groupMap } = await getMemContactsCached();
+      const fInfo = friendMap.get(userId);
+      const gName = groupId === 'private' ? '私聊好友' : (groupMap.get(groupId) || '');
+      sendJson({
+        ...detail,
+        friendMeta: {
+          isFriend: Boolean(fInfo),
+          remark: fInfo?.remark || '',
+          qqNickname: fInfo?.nickname || '',
+          groupName: gName,
+        },
+      });
+      return true;
+    }
+
+    if (req.method === 'POST' && url.pathname === '/api/memory-v2/relation') {
+      const body = await readBody();
+      const res = sqliteMemory.upsertRelation({
+        scope: String(body?.scope || '').trim(),
+        ownerUid: String(body?.ownerUid || '').trim(),
+        targetUid: String(body?.targetUid || '').trim(),
+        targetName: String(body?.targetName || '').trim(),
+        relation: String(body?.relation || '').trim(),
+        note: String(body?.note || '').trim(),
+      });
+      sendJson(res, res.ok ? 200 : 400);
+      return true;
+    }
+
+    if (req.method === 'POST' && url.pathname === '/api/memory-v2/relation-delete') {
+      const body = await readBody();
+      sendJson({ ok: sqliteMemory.deleteRelation(body?.id) });
+      return true;
+    }
+
+    if (req.method === 'GET' && url.pathname === '/api/memory-v2/group-detail') {
+      const scope = String(url.searchParams.get('scope') ?? 'global').trim();
+      sendJson(sqliteMemory.getGroupDetail(scope));
+      return true;
+    }
+
+    if (req.method === 'POST' && url.pathname === '/api/memory-v2/group-summary') {
+      const body = await readBody();
+      const ok = sqliteMemory.saveGroupMemory({
+        scope: String(body?.scope || 'global').trim(),
+        summary: String(body?.summary || '').trim(),
+      });
+      sendJson({ ok }, ok ? 200 : 400);
+      return true;
+    }
+
+    if (req.method === 'GET' && url.pathname === '/api/memory-v2/conflicts') {
+      const status = String(url.searchParams.get('status') ?? 'pending').trim();
+      sendJson({ ok: true, conflicts: sqliteMemory.listConflicts({ status }) });
+      return true;
+    }
+
+    if (req.method === 'POST' && url.pathname === '/api/memory-v2/conflict-resolve') {
+      const body = await readBody();
+      const res = sqliteMemory.resolveConflict({
+        id: body?.id,
+        resolution: String(body?.resolution || 'keep_left').trim(),
+      });
+      sendJson(res, res.ok ? 200 : 400);
+      return true;
+    }
+
+    if (req.method === 'GET' && url.pathname === '/api/memory-v2/events') {
+      const groupId = String(url.searchParams.get('groupId') ?? '').trim();
+      const userId = String(url.searchParams.get('userId') ?? '').trim();
+      const limit = Number(url.searchParams.get('limit') ?? 30) || 30;
+      sendJson({ ok: true, events: sqliteMemory.listMemberEvents({ groupId, userId, limit }) });
+      return true;
+    }
+
+    if (req.method === 'GET' && url.pathname === '/api/memory-v2/preview') {
+      const scope = String(url.searchParams.get('scope') ?? 'global').trim();
+      const query = String(url.searchParams.get('query') ?? '').trim();
+      const speakerId = String(url.searchParams.get('speakerId') ?? '').trim();
+      const mode = String(url.searchParams.get('mode') ?? '').trim();
+      if (mode === 'both' || mode === 'group' || mode === 'dm') {
+        const uid = speakerId || (scope.startsWith('private:') ? scope.slice(8) : '');
+        const groupScope = scope.startsWith('group:') ? scope : 'global';
+        const dmScope = uid ? `private:${uid}` : scope;
+        const groupPrompt = sqliteMemory.buildPromptInjection({ scope: groupScope, query, speakerId: uid });
+        const dmPrompt = sqliteMemory.buildPromptInjection({ scope: dmScope, query, speakerId: uid });
+        sendJson({
+          ok: true,
+          groupPrompt,
+          dmPrompt,
+          prompt: mode === 'dm' ? dmPrompt : groupPrompt,
+        });
+      } else {
+        const prompt = sqliteMemory.buildPromptInjection({ scope, query, speakerId });
+        sendJson({ ok: true, prompt });
+      }
+      return true;
+    }
+
+    return false;
+  };
+}

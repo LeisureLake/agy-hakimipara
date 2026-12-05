@@ -275,6 +275,7 @@ async function openRoleForEdit(name, { scrollToEditor = false } = {}) {
       el.classList.toggle('editing', el.dataset.roleName === name);
     });
     setRoleMsg(`已载入「${name}」（${res.chars} 字符），修改后点左侧按钮保存`, true);
+    void loadRoleSnapshots(name);
     if (scrollToEditor && details) {
       details.scrollIntoView({ behavior: 'smooth', block: 'nearest' });
       document.getElementById('newRoleContent').focus({ preventScroll: true });
@@ -310,7 +311,86 @@ function resetRoleForm() {
   document.querySelectorAll('#roleList .persona-item').forEach((el) => el.classList.remove('editing'));
   renderRoleEditor();
   updateRoleEditorWarnings();
+  clearRoleSnapshotsView('选择编辑某个人格后查看历史版本（每次保存前自动留档，最多保留 20 份）。');
   setRoleMsg('已切回新建人格模式');
+}
+
+const SNAPSHOT_REASON_LABELS = {
+  before_update: '保存前留档',
+  before_delete: '删除前留档',
+  before_rollback: '回滚前留档',
+};
+
+function clearRoleSnapshotsView(hint = '') {
+  const cnt = document.getElementById('roleSnapshotsCount');
+  const box = document.getElementById('roleSnapshotsList');
+  if (cnt) cnt.textContent = '';
+  if (box) box.innerHTML = `<span class="meta">${esc(hint || '暂无历史快照')}</span>`;
+}
+
+async function loadRoleSnapshots(name) {
+  const cnt = document.getElementById('roleSnapshotsCount');
+  const box = document.getElementById('roleSnapshotsList');
+  if (!box || !name) return;
+  try {
+    const r = await api('/api/roles/snapshots?name=' + encodeURIComponent(name));
+    if (!r?.ok) {
+      clearRoleSnapshotsView('读取历史快照失败');
+      return;
+    }
+    const list = Array.isArray(r.snapshots) ? r.snapshots : [];
+    if (cnt) cnt.textContent = list.length ? `（${list.length} 份）` : '（暂无）';
+    if (!list.length) {
+      clearRoleSnapshotsView(`「${name}」暂无历史快照；后续每次保存或修改前会自动留档一份。`);
+      return;
+    }
+    box.replaceChildren();
+    for (const snap of list) {
+      const row = document.createElement('div');
+      row.className = 'sm-entry-item';
+      const left = document.createElement('div');
+      left.style.flex = '1';
+      left.style.minWidth = '200px';
+      const timeStr = snap.savedAt ? new Date(snap.savedAt).toLocaleString('zh-CN', { hour12: false }) : '未知时间';
+      const reasonStr = SNAPSHOT_REASON_LABELS[snap.reason] || snap.reason || '留档';
+      const head = document.createElement('div');
+      head.style.display = 'flex';
+      head.style.gap = '6px';
+      head.style.flexWrap = 'wrap';
+      head.style.alignItems = 'center';
+      head.style.marginBottom = '3px';
+      head.innerHTML = `<span class="pill b">${esc(reasonStr)}</span><span class="meta">${esc(timeStr)} · ${esc(snap.chars)} 字符</span>`;
+      const prev = document.createElement('div');
+      prev.className = 'meta';
+      prev.textContent = snap.preview || '(空)';
+      left.append(head, prev);
+
+      const rbBtn = document.createElement('button');
+      rbBtn.type = 'button';
+      rbBtn.className = 'small';
+      rbBtn.textContent = '↩ 恢复此版本';
+      rbBtn.addEventListener('click', async () => {
+        if (!(await uiConfirm(`确定将「${name}」回滚至 ${timeStr} 的历史快照（当前版本会先自动备份）？`))) return;
+        const rr = await api('/api/roles/rollback', 'POST', { name, snapshotId: snap.id });
+        if (!rr?.ok) {
+          showConsoleToast('❌ ' + (rr?.error || '回滚失败'));
+          return;
+        }
+        const ta = document.getElementById('newRoleContent');
+        if (ta) ta.value = rr.content || '';
+        updateRoleEditorWarnings();
+        setRoleMsg(`✅ 已将「${name}」恢复到 ${timeStr} 的快照`, true);
+        showConsoleToast(`✅ 已回滚「${name}」至历史快照`);
+        void loadRoleSnapshots(name);
+        if (typeof refreshRoles === 'function') void refreshRoles({ force: true });
+      });
+
+      row.append(left, rbBtn);
+      box.appendChild(row);
+    }
+  } catch {
+    clearRoleSnapshotsView('读取历史快照失败');
+  }
 }
 
 let lastRolesRenderSig = '';

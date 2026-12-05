@@ -2,8 +2,10 @@
 // 保证：模式标记能被正确识别与剥离、未标记的老卡片行为不变、真实人格卡可用。
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
 import { test } from 'node:test';
-import { inspectRoleV2Filter, parseRoleSections, roleCharStats, roleSectionReport, selectRoleText } from '../src/role-card.js';
+import { inspectRoleV2Filter, listRoleSnapshots, parseRoleSections, readRoleSnapshot, roleCharStats, roleSectionReport, saveRoleSnapshot, selectRoleText } from '../src/role-card.js';
 
 const CARD = [
   '# 角色卡：测试',
@@ -149,4 +151,36 @@ test('inspectRoleV2Filter 精准识别一代指令行、〔一代〕小节与超
   const shortReport = inspectRoleV2Filter(sample, { maxChars: 75 });
   assert.ok(shortReport.overLimitLineCount > 0, '超出注入上限时应标出 over_limit 行');
   assert.equal(shortReport.lines[shortReport.lines.length - 1].status, 'over_limit');
+});
+
+test('role-snapshots: 保存去重、数量裁剪、倒序列表、防路径穿越读取与回滚', () => {
+  const tmpRoot = fs.mkdtempSync(path.join(os.tmpdir(), 'hakimi-role-snap-'));
+  try {
+    const s1 = saveRoleSnapshot(tmpRoot, '小猫', '# 版本1\n你是测试小猫', { reason: 'before_update', maxSnapshots: 3, nowMs: 1000 });
+    assert.equal(s1.saved, true);
+
+    // 完全相同的内容应自动去重跳过
+    const dup = saveRoleSnapshot(tmpRoot, '小猫', '# 版本1\n你是测试小猫', { reason: 'before_update', maxSnapshots: 3, nowMs: 1500 });
+    assert.equal(dup.saved, false);
+    assert.equal(dup.skipped, 'duplicate');
+
+    const s2 = saveRoleSnapshot(tmpRoot, '小猫', '# 版本2\n新设定', { reason: 'before_update', maxSnapshots: 3, nowMs: 2000 });
+    const s3 = saveRoleSnapshot(tmpRoot, '小猫', '# 版本3\n再改一版', { reason: 'before_update', maxSnapshots: 3, nowMs: 3000 });
+    const s4 = saveRoleSnapshot(tmpRoot, '小猫', '# 版本4\n终版', { reason: 'before_rollback', maxSnapshots: 3, nowMs: 4000 });
+    assert.equal(s2.saved && s3.saved && s4.saved, true);
+
+    const list = listRoleSnapshots(tmpRoot, '小猫');
+    assert.equal(list.length, 3, '超出 maxSnapshots=3 时应自动淘汰最旧的 s1');
+    assert.equal(list[0].id, s4.id);
+    assert.equal(list[0].reason, 'before_rollback');
+
+    const loaded = readRoleSnapshot(tmpRoot, '小猫', s2.id);
+    assert.equal(loaded?.content, '# 版本2\n新设定');
+
+    // 路径穿越攻击 ID 必须被安全拒绝
+    assert.equal(readRoleSnapshot(tmpRoot, '小猫', '../../etc/passwd'), null);
+    assert.equal(readRoleSnapshot(tmpRoot, '小猫', 'nonexistent_id_123'), null);
+  } finally {
+    fs.rmSync(tmpRoot, { recursive: true, force: true });
+  }
 });

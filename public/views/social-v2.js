@@ -89,10 +89,17 @@ async function loadV2Config() {
     document.getElementById('v2FeedbackNotifyOwner').checked = fb.notifyOwnerOnError === true;
     const rc = c.repeatChain || {};
     const lf = c.longForward || {};
+    const gw = c.groupWelcome || {};
     const rcEl = document.getElementById('v2RepeatChainEnabled');
     const lfEl = document.getElementById('v2LongForwardEnabled');
+    const gwEl = document.getElementById('v2GroupWelcomeEnabled');
+    const gwModeEl = document.getElementById('v2GroupWelcomeMode');
+    const gwTplEl = document.getElementById('v2GroupWelcomeTemplate');
     if (rcEl) rcEl.checked = rc.enabled !== false;
     if (lfEl) lfEl.checked = lf.enabled !== false;
+    if (gwEl) gwEl.checked = gw.enabled === true;
+    if (gwModeEl) gwModeEl.value = gw.mode === 'ai' ? 'ai' : 'template';
+    if (gwTplEl) gwTplEl.value = gw.template || '欢迎 {name} 进群玩呀~';
   } catch {}
 }
 
@@ -185,6 +192,11 @@ async function saveV2Config() {
     },
     longForward: {
       enabled: document.getElementById('v2LongForwardEnabled')?.checked !== false
+    },
+    groupWelcome: {
+      enabled: document.getElementById('v2GroupWelcomeEnabled')?.checked === true,
+      mode: document.getElementById('v2GroupWelcomeMode')?.value === 'ai' ? 'ai' : 'template',
+      template: (document.getElementById('v2GroupWelcomeTemplate')?.value || '').trim() || '欢迎 {name} 进群玩呀~'
     }
   };
   const r = await api('/api/socialV2/config', 'POST', body);

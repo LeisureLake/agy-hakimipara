@@ -423,6 +423,8 @@ main {
   margin:auto
 }
 .page-heading {
+  position:relative;
+  z-index:20;
   display:flex;
   align-items:center;
   justify-content:space-between;
@@ -449,9 +451,13 @@ h1 {
 }
 .search-wrap {
   position:relative;
-  flex:0 0 238px
+  z-index:22;
+  flex:0 0 430px;
+  max-width:100%
 }
 .search-wrap input {
+  width:100%;
+  box-sizing:border-box;
   background:var(--surface);
   padding:10px 14px;
   border-radius:10px;
@@ -459,26 +465,46 @@ h1 {
 }
 .search-results {
   position:absolute;
+  left:0;
   right:0;
-  top:48px;
-  width:360px;
-  max-width:80vw;
-  max-height:420px;
-  overflow:auto;
-  background:var(--surface);
+  top:54px;
+  width:100%;
+  max-width:100%;
+  box-sizing:border-box;
+  max-height:min(560px, 68vh);
+  overflow-x:hidden;
+  overflow-y:auto;
+  background:rgba(255, 255, 255, 0.90);
+  backdrop-filter:blur(26px) saturate(195%);
+  -webkit-backdrop-filter:blur(26px) saturate(195%);
   border:1px solid var(--card-border);
-  padding:7px;
-  border-radius:12px;
+  padding:12px 14px;
+  border-radius:16px;
   box-shadow:var(--shadow-pop);
-  z-index:50
+  z-index:80
 }
-.search-results button {
+[data-theme="dark"] .search-results {
+  background:rgba(15, 22, 42, 0.90);
+  border-color:rgba(148, 163, 184, 0.28);
+}
+.search-results button,
+#searchResults button {
   display:block;
+  box-sizing:border-box;
   text-align:left;
   width:100%;
   border:0;
+  border-radius:14px;
   font-size:12px;
-  padding:10px
+  padding:10px 12px;
+  margin-bottom:8px;
+  white-space:normal;
+  word-break:break-word;
+  overflow-wrap:anywhere
+}
+.search-results button:last-child,
+#searchResults button:last-child {
+  margin-bottom:0
 }
 .search-results button small {
   display:block;
@@ -1136,7 +1162,7 @@ tr:last-child td {
   .search-wrap {
     flex:none;
     width:100%;
-    max-width:420px
+    max-width:480px
   }
   .search-results {
     left:0;
@@ -5731,6 +5757,35 @@ button:active:not(:disabled) {
         <button class="metric metric-link" data-view="sessions"><span>已建立会话</span><strong id="metricSessions">—</strong><small>查看会话映射 <span aria-hidden="true">↗</span></small></button>
       </div>
       <div class="grid">
+        <section id="section-observability" data-page="overview" class="card span-all">
+          <div class="wake-monitor-head" style="margin-bottom:8px">
+            <div>
+              <h2 style="margin:0 0 2px">📊 运行态可观测 · 回复/潜水比、延迟与模块链路</h2>
+              <span class="meta">实时汇总 AI 发言与潜水比例、端到端响应 P50/P95 延迟、进程内存与各核心模块链路状态</span>
+            </div>
+            <span class="meta" id="obsUptimeText">运行时长 —</span>
+          </div>
+          <div style="display:grid;grid-template-columns:repeat(auto-fit,minmax(210px,1fr));gap:12px">
+            <div style="padding:12px 14px;border-radius:12px;border:1px solid var(--card-border);background:var(--surface)">
+              <div class="meta">回复 / 潜水比</div>
+              <strong id="obsReplyRatio" style="display:block;font-size:20px;margin:4px 0 2px">暂无回合</strong>
+              <div class="meta" id="obsReplyDetail">发言 0 · 潜水 0 · 判官拦截 0</div>
+            </div>
+            <div style="padding:12px 14px;border-radius:12px;border:1px solid var(--card-border);background:var(--surface)">
+              <div class="meta">响应延迟（P50 / P95）</div>
+              <strong id="obsLatencyMain" style="display:block;font-size:20px;margin:4px 0 2px">暂无样本</strong>
+              <div class="meta" id="obsLatencyDetail">均值 — · 最近 0 轮</div>
+            </div>
+            <div style="padding:12px 14px;border-radius:12px;border:1px solid var(--card-border);background:var(--surface)">
+              <div class="meta">进程内存 / 记忆库</div>
+              <strong id="obsMemoryMain" style="display:block;font-size:20px;margin:4px 0 2px">RSS — MB</strong>
+              <div class="meta" id="obsMemoryDetail">Heap — MB · SQLite — KB</div>
+            </div>
+          </div>
+          <div id="obsModulesGrid" style="display:flex;flex-wrap:wrap;gap:8px;margin-top:10px">
+            <span class="meta">加载模块链路状态中…</span>
+          </div>
+        </section>
         <section id="section-doctor" data-page="overview" class="card span-all">
           <div class="wake-monitor-head" style="margin-bottom:6px">
             <div>
@@ -6324,6 +6379,12 @@ button:active:not(:disabled) {
           </div>
           <div class="meta err" id="roleEditorWarnings"></div>
           <div class="role-filter-panel" id="roleFilterDetail" hidden></div>
+          <details class="settings-group" id="roleSnapshotsDetails" style="margin-top:10px">
+            <summary>🕰️ 人设历史快照与一键回滚 <span class="meta" id="roleSnapshotsCount"></span></summary>
+            <div class="settings-content">
+              <div id="roleSnapshotsList" class="meta">选择编辑某个人格后查看历史版本（每次保存前自动留档，最多保留 20 份）。</div>
+            </div>
+          </details>
         </div>
       </details>
 
@@ -6794,6 +6855,22 @@ button:active:not(:disabled) {
             <div class="meta">回复超过 280 字或 8 行时自动打包为 QQ 合并转发卡片发出，避免长文刷屏；网关不支持时自动回落普通分条。</div>
           </div>
         </label>
+        <div class="bili-switch-item" style="grid-column:1/-1;flex-direction:column;align-items:stretch;gap:8px">
+          <label style="display:flex;align-items:center;gap:10px;margin:0;cursor:pointer">
+            <input type="checkbox" id="v2GroupWelcomeEnabled">
+            <div>
+              <strong>👋 新人入群欢迎（group_increase）</strong>
+              <div class="meta">自动过滤机器人自身入群并强制单群 60 秒冷却防刷屏；支持「0 Token 模板秒欢迎」与「AI 自然欢迎」双模式。</div>
+            </div>
+          </label>
+          <div class="row" style="gap:8px;flex-wrap:wrap;padding-left:26px">
+            <select id="v2GroupWelcomeMode" aria-label="新人欢迎模式" style="width:auto;min-width:170px">
+              <option value="template">⚡ 0 Token 模板秒欢迎</option>
+              <option value="ai">🐱 AI 人设自然欢迎</option>
+            </select>
+            <input type="text" id="v2GroupWelcomeTemplate" placeholder="欢迎语模板，支持 {name} 与 {qq}（例如：欢迎 {name} 进群玩呀~）" style="flex:1;min-width:240px">
+          </div>
+        </div>
       </div>
 
       <div id="v2SilenceJudgePanel" class="wake-monitor-panel">
@@ -6835,6 +6912,8 @@ button:active:not(:disabled) {
         <label class="v2-tool-item"><input type="checkbox" data-v2-tool="sendBurst"> <span><b>qq_send_burst</b><span class="meta">按数组分多条发送，桥接自动加真人化间隔</span></span></label>
         <label class="v2-tool-item"><input type="checkbox" data-v2-tool="sendMessage"> <span><b>qq_send_message</b><span class="meta">统一发送：一条/多条/引用/自定义或按字数计算间隔</span></span></label>
         <label class="v2-tool-item"><input type="checkbox" data-v2-tool="sendPoke"> <span><b>qq_send_poke</b><span class="meta">发送 QQ 拍一拍（群聊传 targetUserId，私聊可省）</span></span></label>
+        <label class="v2-tool-item"><input type="checkbox" data-v2-tool="reactEmoji"> <span><b>qq_react_emoji</b><span class="meta">对群友/自己的消息贴表情回应（不刷屏，需 NapCat / LLOneBot）</span></span></label>
+        <label class="v2-tool-item"><input type="checkbox" data-v2-tool="recallMessage"> <span><b>qq_recall_message</b><span class="meta">撤回机器人自己近期发出的消息（严禁撤回群友消息）</span></span></label>
         <label class="v2-tool-item"><input type="checkbox" data-v2-tool="waitMessages"> <span><b>qq_wait_for_messages</b><span class="meta">短暂等待新消息，有新消息立即返回或超时返回</span></span></label>
         <label class="v2-tool-item"><input type="checkbox" data-v2-tool="feedback"> <span><b>qq_report_feedback</b><span class="meta">向控制台反馈 AI 遇到的问题/困惑</span></span></label>
         <label class="v2-tool-item"><input type="checkbox" data-v2-tool="getMyRecent"> <span><b>qq_get_my_recent_messages</b><span class="meta">查看自己最近发过的消息，避免重复</span></span></label>
@@ -7423,6 +7502,8 @@ button:active:not(:disabled) {
         <span><i class="mixed"></i>跨时段</span>
       </div>
       <div class="meta" id="usageChartNote" style="margin-top:6px"></div>
+      <h3 class="usage-h3">🔬 单轮 Prompt 构成剖析（Prompt Audit）</h3>
+      <div class="tool-log-table" id="usagePromptAudit"><span class="meta">等待唤醒采集单轮 Prompt 构成…</span></div>
       <h3 class="usage-h3">按会话（群 / 私聊）</h3>
       <div class="tool-log-table" id="usageConversations">加载中…</div>
       <h3 class="usage-h3">逐轮花费 <span class="meta" id="usageTurnScope">—</span></h3>

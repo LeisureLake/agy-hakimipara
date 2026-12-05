@@ -199,3 +199,73 @@ export function isUpstreamQuotaOrAuthError(message) {
   if (!s) return false;
   return UPSTREAM_QUOTA_OR_AUTH_RE.test(s);
 }
+
+export const DEFAULT_GROUP_WELCOME_CONFIG = Object.freeze({
+  enabled: false,
+  mode: 'template',
+  cooldownSec: 60,
+  template: '欢迎 {name} 进群玩呀~',
+});
+
+/**
+ * 规范化新人入群欢迎配置。
+ */
+export function normalizeGroupWelcomeConfig(raw = {}) {
+  const src = raw && typeof raw === 'object' ? raw : {};
+  const mode = String(src.mode || '').trim() === 'ai' ? 'ai' : 'template';
+  const nCool = Number(src.cooldownSec);
+  const cooldownSec = Number.isFinite(nCool)
+    ? Math.min(3600, Math.max(5, Math.round(nCool)))
+    : DEFAULT_GROUP_WELCOME_CONFIG.cooldownSec;
+  const tplRaw = typeof src.template === 'string' ? src.template.trim() : '';
+  const template = (tplRaw || DEFAULT_GROUP_WELCOME_CONFIG.template).slice(0, 200);
+  return {
+    enabled: src.enabled === true,
+    mode,
+    cooldownSec,
+    template,
+  };
+}
+
+/**
+ * 新人入群欢迎状态跟踪器：过滤机器人自身入群并强制单群冷却防刷屏。
+ */
+export function createGroupWelcomeTracker() {
+  const lastWelcomeAt = new Map(); // groupId -> timestampMs
+
+  /**
+   * 评估是否应响应入群事件。
+   * @returns {{ shouldWelcome: boolean, mode?: 'template' | 'ai', text?: string }}
+   */
+  function evaluate({ groupId, userId, selfId, nickname = '', rawCfg = {}, nowMs = Date.now() } = {}) {
+    const cfg = normalizeGroupWelcomeConfig(rawCfg);
+    if (!cfg.enabled) return { shouldWelcome: false };
+    const gid = String(groupId ?? '').trim();
+    const uid = String(userId ?? '').trim();
+    if (!gid || !uid) return { shouldWelcome: false };
+    if (selfId != null && String(selfId).trim() && uid === String(selfId).trim()) {
+      return { shouldWelcome: false };
+    }
+    const prev = lastWelcomeAt.get(gid) || 0;
+    if (nowMs - prev < cfg.cooldownSec * 1000) {
+      return { shouldWelcome: false };
+    }
+    lastWelcomeAt.set(gid, nowMs);
+    const displayName = String(nickname || '').trim() || `QQ ${uid}`;
+    const text = cfg.template
+      .replace(/\{name\}/gi, displayName)
+      .replace(/\{qq\}/gi, uid);
+    return {
+      shouldWelcome: true,
+      mode: cfg.mode,
+      text,
+    };
+  }
+
+  function reset(groupId) {
+    if (groupId != null) lastWelcomeAt.delete(String(groupId).trim());
+    else lastWelcomeAt.clear();
+  }
+
+  return { evaluate, reset };
+}

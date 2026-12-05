@@ -19,6 +19,8 @@ export const PERMISSION_ACTIONS = Object.freeze([
   'sendSticker',
   'sendImage',
   'sendPoke',
+  'emojiLike',
+  'deleteMsg',
   'sendForward',
   'webSearch',
 ]);
@@ -30,6 +32,8 @@ export const PERMISSION_ACTION_LABELS = Object.freeze({
   sendSticker: '发送收藏表情',
   sendImage: '发送 / 生成图片',
   sendPoke: '发送 QQ 拍一拍',
+  emojiLike: '消息贴表情回应',
+  deleteMsg: '撤回自发消息',
   sendForward: '打包合并转发',
   webSearch: '只读联网搜索',
 });
@@ -42,6 +46,8 @@ export const DEFAULT_BOT_PERMISSIONS = Object.freeze({
     sendSticker: true,
     sendImage: true,
     sendPoke: true,
+    emojiLike: true,
+    deleteMsg: true,
     sendForward: true,
     webSearch: true,
   },

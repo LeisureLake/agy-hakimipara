@@ -11,6 +11,10 @@
 //   ## 分条方式 〔一代〕        → 只在 reserved/chat 注入
 //   ## 你是谁                   → 两种模式都注入
 // 标记会在注入前从标题里去掉，模型看到的始终是干净的小节标题。
+import fs from 'node:fs';
+import path from 'node:path';
+import crypto from 'node:crypto';
+
 export const ROLE_INJECT_MODES = ['v1', 'v2'];
 
 // 模式标记：`〔二代〕` / `[v2]` / `（reserved2）` 等写法都认。
@@ -220,4 +224,112 @@ export function inspectRoleV2Filter(text, { maxChars = Infinity } = {}) {
     overLimitLineCount,
     totalFilteredCount: filteredLines.length,
   };
+}
+
+const SNAPSHOT_ID_RE = /^[a-zA-Z0-9_-]{6,80}$/;
+
+function roleSnapshotDir(snapshotRoot, roleName) {
+  const hash = crypto.createHash('sha256').update(String(roleName || ''), 'utf8').digest('hex').slice(0, 16);
+  return path.join(String(snapshotRoot || ''), `role_${hash}`);
+}
+
+/**
+ * 为人设内容保存一份历史快照（保存/删除/回滚前调用）。
+ * 与最新一份快照内容完全一致时自动去重；超出 maxSnapshots 时清理最旧快照。
+ */
+export function saveRoleSnapshot(
+  snapshotRoot,
+  roleName,
+  content,
+  { reason = 'update', maxSnapshots = 20, nowMs = Date.now() } = {},
+) {
+  const name = String(roleName || '').trim();
+  const body = String(content ?? '');
+  if (!snapshotRoot || !name || !body.trim()) return { saved: false, reason: 'empty' };
+
+  const dir = roleSnapshotDir(snapshotRoot, name);
+  fs.mkdirSync(dir, { recursive: true });
+  const cap = Math.max(1, Math.min(100, Math.round(Number(maxSnapshots) || 20)));
+
+  const existingFiles = fs.readdirSync(dir)
+    .filter((f) => f.endsWith('.json'))
+    .sort()
+    .reverse();
+
+  if (existingFiles.length > 0) {
+    try {
+      const latest = JSON.parse(fs.readFileSync(path.join(dir, existingFiles[0]), 'utf8'));
+      if (latest && latest.content === body) {
+        return { saved: false, skipped: 'duplicate', id: latest.id };
+      }
+    } catch {}
+  }
+
+  const ts = Math.max(0, Math.round(Number(nowMs) || Date.now()));
+  const rand = crypto.randomBytes(2).toString('hex');
+  const id = `${ts}_${rand}`;
+  const record = {
+    id,
+    role: name,
+    savedAt: ts,
+    reason: String(reason || 'update'),
+    chars: body.length,
+    content: body,
+  };
+  fs.writeFileSync(path.join(dir, `${id}.json`), JSON.stringify(record, null, 2), 'utf8');
+
+  // 清理超过保留上限的旧快照
+  const allAfter = fs.readdirSync(dir).filter((f) => f.endsWith('.json')).sort().reverse();
+  for (let i = cap; i < allAfter.length; i += 1) {
+    try { fs.rmSync(path.join(dir, allAfter[i]), { force: true }); } catch {}
+  }
+  return { saved: true, id, savedAt: ts, chars: body.length };
+}
+
+/**
+ * 按时间倒序列出指定人设的历史快照摘要。
+ */
+export function listRoleSnapshots(snapshotRoot, roleName) {
+  const name = String(roleName || '').trim();
+  if (!snapshotRoot || !name) return [];
+  const dir = roleSnapshotDir(snapshotRoot, name);
+  if (!fs.existsSync(dir)) return [];
+
+  const files = fs.readdirSync(dir).filter((f) => f.endsWith('.json')).sort().reverse();
+  const out = [];
+  for (const file of files) {
+    try {
+      const obj = JSON.parse(fs.readFileSync(path.join(dir, file), 'utf8'));
+      if (!obj || typeof obj.content !== 'string') continue;
+      const preview = obj.content.replace(/\s+/g, ' ').trim().slice(0, 80);
+      out.push({
+        id: String(obj.id || file.replace(/\.json$/, '')),
+        role: String(obj.role || name),
+        savedAt: Number(obj.savedAt) || 0,
+        reason: String(obj.reason || 'update'),
+        chars: Number(obj.chars) || obj.content.length,
+        preview,
+      });
+    } catch {}
+  }
+  return out;
+}
+
+/**
+ * 读取指定人设的历史快照完整内容（严格校检 ID 防路径穿越）。
+ */
+export function readRoleSnapshot(snapshotRoot, roleName, snapshotId) {
+  const name = String(roleName || '').trim();
+  const sid = String(snapshotId || '').trim();
+  if (!snapshotRoot || !name || !SNAPSHOT_ID_RE.test(sid)) return null;
+  const dir = roleSnapshotDir(snapshotRoot, name);
+  const fp = path.join(dir, `${sid}.json`);
+  if (!fs.existsSync(fp)) return null;
+  try {
+    const obj = JSON.parse(fs.readFileSync(fp, 'utf8'));
+    if (!obj || typeof obj.content !== 'string') return null;
+    return obj;
+  } catch {
+    return null;
+  }
 }

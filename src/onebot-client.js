@@ -1226,6 +1226,24 @@ export class OneBotClient extends EventEmitter {
     return this.call('fetch_face_entity', { face_id: faceId, refresh: options.refresh ?? false }, options);
   }
 
+  /** 对指定消息贴/取消表情回应（NapCat / LLOneBot 扩展接口）。 */
+  setMsgEmojiLike(messageId, emojiId, set = true, options = {}) {
+    const strId = String(messageId ?? '').trim();
+    const normId = /^-?\d+$/.test(strId) && Number.isSafeInteger(Number(strId)) ? Number(strId) : strId;
+    return this.call('set_msg_emoji_like', {
+      message_id: normId,
+      emoji_id: String(emojiId ?? '').trim(),
+      set: Boolean(set),
+    }, options);
+  }
+
+  /** 撤回指定消息（OneBot v11 标准接口）。 */
+  deleteMsg(messageId, options = {}) {
+    const strId = String(messageId ?? '').trim();
+    const normId = /^-?\d+$/.test(strId) && Number.isSafeInteger(Number(strId)) ? Number(strId) : strId;
+    return this.call('delete_msg', { message_id: normId }, options);
+  }
+
   // ── 内部帧分发与重连 ──────────────────────────────────────────────────────
 
   _emitError(err) {

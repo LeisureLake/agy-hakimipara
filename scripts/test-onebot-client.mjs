@@ -494,6 +494,16 @@ await test('Forward WebSocket + Bearer Token + Event middleware + probeOneBotCon
 
     const sent = await bot.sendGroupMessage(30001, [text('喵呜！')]);
     assert.equal(sent.message_id, 9001);
+
+    const reacted = await bot.setMsgEmojiLike('9001', 76, true);
+    assert.equal(reacted.action, 'set_msg_emoji_like');
+    assert.equal(reacted.params.message_id, 9001);
+    assert.equal(reacted.params.emoji_id, '76');
+    assert.equal(reacted.params.set, true);
+
+    const deleted = await bot.deleteMsg('9001');
+    assert.equal(deleted.action, 'delete_msg');
+    assert.equal(deleted.params.message_id, 9001);
   } finally {
     bot.close();
     await mock.close();

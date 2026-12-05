@@ -1,0 +1,27 @@
+/**
+ * 控制台与桥接 HTTP 子路由统一聚合出口 (src/routes/index.js)
+ */
+import { createMemoryV2Routes } from './memory-v2.js';
+import { createSharedMemoryAndGenericRoutes } from './shared-memory.js';
+import { createBilibiliRoutes } from './bilibili.js';
+import { createUsageAndSystemRoutes } from './usage-and-system.js';
+
+/**
+ * 按模块顺序组合 HTTP 子路由分发器；命中任一子路由则返回 `true`，未命中返回 `false` 交由主处理器处理。
+ * @param {object} ctx
+ */
+export function createBridgeRouter(ctx) {
+  const handlers = [
+    createMemoryV2Routes(ctx),
+    createUsageAndSystemRoutes(ctx),
+    createSharedMemoryAndGenericRoutes(ctx),
+    createBilibiliRoutes(ctx),
+  ];
+
+  return async function dispatchBridgeRoute(req, res, url, helpers) {
+    for (const handle of handlers) {
+      if (await handle(req, res, url, helpers)) return true;
+    }
+    return false;
+  };
+}

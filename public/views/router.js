@@ -283,6 +283,70 @@ document.querySelector('.skip-link').addEventListener('click', event => {
   document.getElementById('mainContent').focus();
   document.getElementById('mainContent').scrollIntoView({ block: 'start', behavior: 'instant' });
 });
+function formatObsMs(ms) {
+  const n = Number(ms);
+  if (!Number.isFinite(n) || n <= 0) return '—';
+  return n >= 1000 ? `${(n / 1000).toFixed(n >= 10000 ? 1 : 2)}s` : `${Math.round(n)}ms`;
+}
+function formatObsUptime(sec) {
+  const s = Math.max(0, Math.floor(Number(sec) || 0));
+  const h = Math.floor(s / 3600);
+  const m = Math.floor((s % 3600) / 60);
+  const r = s % 60;
+  if (h > 0) return `${h}h ${m}m`;
+  if (m > 0) return `${m}m ${r}s`;
+  return `${r}s`;
+}
+function renderObservabilityCard(obs) {
+  if (!obs || typeof obs !== 'object') return;
+  const upEl = document.getElementById('obsUptimeText');
+  const ratioEl = document.getElementById('obsReplyRatio');
+  const ratioDetEl = document.getElementById('obsReplyDetail');
+  const latEl = document.getElementById('obsLatencyMain');
+  const latDetEl = document.getElementById('obsLatencyDetail');
+  const memEl = document.getElementById('obsMemoryMain');
+  const memDetEl = document.getElementById('obsMemoryDetail');
+  const modBox = document.getElementById('obsModulesGrid');
+
+  if (upEl) upEl.textContent = `运行时长 ${formatObsUptime(obs.uptimeSec)}`;
+  const t = obs.turns || {};
+  if (ratioEl) {
+    ratioEl.textContent = t.replyRatePct != null
+      ? `${t.replyRatePct}% / ${t.diveRatePct}%`
+      : '暂无回合';
+  }
+  if (ratioDetEl) {
+    ratioDetEl.textContent = `发言 ${t.replied || 0} · 潜水 ${t.silent || 0} · 判官拦截 ${t.judgeBlocked || 0}`;
+  }
+
+  const lat = obs.latency || {};
+  if (latEl) {
+    latEl.textContent = lat.sampleCount > 0
+      ? `${formatObsMs(lat.p50Ms)} / ${formatObsMs(lat.p95Ms)}`
+      : '暂无样本';
+  }
+  if (latDetEl) {
+    latDetEl.textContent = `均值 ${formatObsMs(lat.avgMs)} · 最近 ${lat.sampleCount || 0} 轮`;
+  }
+
+  const mem = obs.memory || {};
+  if (memEl) memEl.textContent = `RSS ${Number(mem.rssMb || 0).toFixed(1)} MB`;
+  if (memDetEl) {
+    memDetEl.textContent = `Heap ${Number(mem.heapUsedMb || 0).toFixed(1)} / ${Number(mem.heapTotalMb || 0).toFixed(1)} MB · SQLite ${mem.sqliteSizeKb || 0} KB`;
+  }
+
+  if (modBox) {
+    const mods = Array.isArray(obs.modules) ? obs.modules : [];
+    if (!mods.length) {
+      modBox.innerHTML = '<span class="meta">暂无模块状态</span>';
+      return;
+    }
+    modBox.innerHTML = mods.map((m) => (
+      `<span class="pill ${m.ok ? 'g' : 'r'}" title="${esc(m.detail || '')}">${esc(m.name)}：${esc(m.state)}（${esc(m.detail || '')}）</span>`
+    )).join('');
+  }
+}
+
 function updateOverview(status, modeLabel) {
   lastKnownStatus = status;
   if (status.backend) currentBackend = String(status.backend);
@@ -335,6 +399,7 @@ function updateOverview(status, modeLabel) {
   }
   const obStatus = status.onebot || status.onebot;
   renderOnebotHealth(obStatus);
+  renderObservabilityCard(status.observability);
   if (typeof renderBiliNavBadge === 'function') renderBiliNavBadge(status.bilibili);
   if (typeof evaluateObQuotaRisk === 'function') evaluateObQuotaRisk();
   const banner = document.getElementById('onboardingQuickBanner');

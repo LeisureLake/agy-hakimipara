@@ -391,6 +391,7 @@ async function refreshUsage() {
     renderUsagePrices(r.priceTable ? { ...r.priceTable, nowTier: r.nowTier } : null);
     syncUsageKeySelect((r.conversations || []).map(c => String(c.key ?? '')));
     if (!document.getElementById('usageTurns').dataset.loaded && usageSelectedKey) refreshUsageTurns();
+    void refreshPromptAudit();
     msg.textContent = `✅ 已同步于 ${new Date().toLocaleTimeString('zh-CN', { hour12: false })}`;
     msg.className = 'meta ok';
   } catch (error) {
@@ -424,11 +425,52 @@ async function refreshUsageRecent() {
   }
 }
 
+function renderPromptAudit(data) {
+  const box = document.getElementById('usagePromptAudit');
+  if (!box) return;
+  const count = Number(data?.count) || 0;
+  const avg = Array.isArray(data?.averageBreakdown) ? data.averageBreakdown : [];
+  const latest = data?.latest || null;
+  if (!count || !latest) {
+    box.innerHTML = '<span class="meta">尚无已采集的唤醒 Prompt 记录（下次群聊/私聊唤醒后自动展示各模块 Token 占比）</span>';
+    return;
+  }
+  const latestById = new Map((latest.breakdown || []).map((b) => [b.id, b]));
+  const topText = latest.topSection
+    ? `最大头：<b>${esc(latest.topSection.label)}</b>（${esc(latest.topSection.pct)}%，约 ${usageNum(latest.topSection.tokens)} tokens）`
+    : '';
+  let html = `<div class="meta" style="margin-bottom:8px">已统计最近 <b>${count}</b> 轮唤醒 · 最新一轮（<code>${esc(latest.key || '-')}</code> / ${esc(latest.reason || '-')}）估算总计 <b>${usageNum(latest.totalTokens)}</b> tokens（${usageNum(latest.totalChars)} 字符）${topText ? ' · ' + topText : ''}</div>`;
+  html += '<table><tr><th>模块组成</th><th class="num">最近一轮估算</th><th class="num">字符数</th><th class="num">多轮平均占比</th></tr>';
+  for (const row of avg) {
+    const cur = latestById.get(row.id) || { tokens: 0, chars: 0, pct: 0 };
+    const pct = Math.max(0, Math.min(100, Number(row.avgPct) || 0));
+    html += '<tr>'
+      + `<td><b>${esc(row.label)}</b></td>`
+      + `<td class="num">${usageNum(cur.tokens)} <span class="meta">(${esc(cur.pct)}%)</span></td>`
+      + `<td class="num">${usageNum(cur.chars)}</td>`
+      + `<td class="num"><div class="usage-bar-wrap"><span class="usage-bar-track"><span class="usage-bar-fill" style="width:${pct}%"></span></span><span>${esc(pct)}%</span></div></td>`
+      + '</tr>';
+  }
+  box.innerHTML = html + '</table>';
+}
+
+async function refreshPromptAudit() {
+  const box = document.getElementById('usagePromptAudit');
+  if (!box) return;
+  try {
+    const r = await api('/api/usage/prompt-audit?limit=20');
+    if (r?.ok) renderPromptAudit(r);
+  } catch {
+    box.innerHTML = '<span class="meta">（Prompt 构成读取失败）</span>';
+  }
+}
+
 document.getElementById('usageRefresh').addEventListener('click', () => {
   refreshUsage();
   refreshUsageChart();
   refreshUsageTurns();
   refreshUsageRecent();
+  refreshPromptAudit();
   showConsoleToast('用量已刷新');
 });
 document.getElementById('usageTurnsLoad').addEventListener('click', () => refreshUsageTurns());
