@@ -514,8 +514,9 @@ export function extractTarGzBufferSync(gzBuf, destDir, { stripComponents = 1 } =
 }
 
 /**
- * 纯 JS 递归文件/目录复制器（基于 copyFileSync + readdirSync）。
- * 彻底规避 Node.js v24 Windows 原生 fs.cpSync 在含中文路径或重复覆写时触发 0xC0000409 崩溃或 ESRCH 的底层缺陷。
+ * 纯 JS 递归文件/目录复制器（基于内容比对跳写 + 临时文件原子替换）。
+ * 1. 内容完全一致的文件直接跳过，不触碰句柄与 mtime，防止无故触发客户端目录监听卸载插件；
+ * 2. 变更文件先写入临时文件再 renameSync 原子替换，彻底避免半写瞬间及 Node v24 fs.cpSync 中文/并发崩溃。
  */
 export function copyTreeSafeSync(src, dst, { filter } = {}) {
   if (typeof filter === 'function' && !filter(src)) return;
@@ -531,8 +532,23 @@ export function copyTreeSafeSync(src, dst, { filter } = {}) {
     return;
   }
   if (st.isFile()) {
+    const srcBuf = fs.readFileSync(src);
+    try {
+      const dstStat = fs.statSync(dst);
+      if (dstStat.isFile() && dstStat.size === srcBuf.length) {
+        const dstBuf = fs.readFileSync(dst);
+        if (Buffer.compare(dstBuf, srcBuf) === 0) return;
+      }
+    } catch {}
     fs.mkdirSync(path.dirname(dst), { recursive: true });
-    fs.copyFileSync(src, dst);
+    const tmpPath = `${dst}.upd-${process.pid}-${Date.now()}.tmp`;
+    try {
+      fs.writeFileSync(tmpPath, srcBuf);
+      fs.renameSync(tmpPath, dst);
+    } catch {
+      try { fs.rmSync(tmpPath, { force: true }); } catch {}
+      fs.copyFileSync(src, dst);
+    }
   }
 }
 

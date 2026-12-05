@@ -24,7 +24,7 @@ import { createPromptAuditStore, estimatePromptTokens, estimatePreToggleSavings 
 import { createBridgeRouter } from '../src/routes/index.js';
 import { createSocialV2CoreRoutes } from '../src/routes/social-v2-core.js';
 import { createUsageAndSystemRoutes } from '../src/routes/usage-and-system.js';
-import { parseGitProgressChunk, performOnlineUpdate } from '../src/self-updater.js';
+import { copyTreeSafeSync, parseGitProgressChunk, performOnlineUpdate } from '../src/self-updater.js';
 import { attachOneBotEventDispatch } from '../src/events/onebot-dispatch.js';
 import { clearImageSearchCache, parseBingImagesHtml, webImageSearch } from '../src/web-search.js';
 import { createExtensionManager } from '../src/extensions-loader.js';
@@ -1527,4 +1527,36 @@ test('self-updater parseGitProgressChunk: extracts phase, pct, downloadedBytes a
   assert.equal(g2.speedBps, 0);
 
   assert.equal(parseGitProgressChunk('Cloning into tmpdir...'), null);
+});
+
+test('self-updater copyTreeSafeSync: skips unchanged files cleanly and updates changed files atomically', () => {
+  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'hakimi-copy-safe-'));
+  try {
+    const srcDir = path.join(tmpDir, 'src');
+    const dstDir = path.join(tmpDir, 'dst');
+    fs.mkdirSync(srcDir, { recursive: true });
+    fs.mkdirSync(dstDir, { recursive: true });
+
+    const srcUnchanged = path.join(srcDir, 'plugin.json');
+    const dstUnchanged = path.join(dstDir, 'plugin.json');
+    fs.writeFileSync(srcUnchanged, '{"name":"agy-hakimipara"}\n', 'utf8');
+    fs.writeFileSync(dstUnchanged, '{"name":"agy-hakimipara"}\n', 'utf8');
+    const past = new Date(Date.now() - 20_000);
+    fs.utimesSync(dstUnchanged, past, past);
+    const prevMtime = fs.statSync(dstUnchanged).mtimeMs;
+
+    const srcChanged = path.join(srcDir, 'bridge.js');
+    const dstChanged = path.join(dstDir, 'bridge.js');
+    fs.writeFileSync(srcChanged, 'console.log("new");\n', 'utf8');
+    fs.writeFileSync(dstChanged, 'console.log("old");\n', 'utf8');
+
+    copyTreeSafeSync(srcDir, dstDir);
+
+    assert.equal(fs.statSync(dstUnchanged).mtimeMs, prevMtime);
+    assert.equal(fs.readFileSync(dstChanged, 'utf8'), 'console.log("new");\n');
+    const leftoverTmp = fs.readdirSync(dstDir).filter((f) => f.endsWith('.tmp'));
+    assert.equal(leftoverTmp.length, 0);
+  } finally {
+    fs.rmSync(tmpDir, { recursive: true, force: true });
+  }
 });
