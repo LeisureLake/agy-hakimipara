@@ -5760,6 +5760,163 @@ button:active:not(:disabled) {
   .quota-preset-bar .eco-seg button small { font-size:11px; opacity:.72; font-weight:400; }
   .wake-monitor-top .wm-key { font-size:11px; color:var(--muted-soft); font-weight:400; margin-left:6px; }
 
+  /* ── 在线更新：液态玻璃进度条 ── */
+  .lg-upd-progress {
+    margin: 0 0 12px;
+    padding: 12px 14px;
+    border-radius: 16px;
+    background: rgba(255, 255, 255, 0.32);
+    border: 1px solid var(--card-border);
+    backdrop-filter: blur(14px) saturate(165%);
+    -webkit-backdrop-filter: blur(14px) saturate(165%);
+    box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.55), 0 6px 18px -8px rgba(15, 23, 42, 0.14);
+  }
+  [data-theme="dark"] .lg-upd-progress {
+    background: rgba(15, 23, 42, 0.42);
+    border-color: rgba(148, 163, 184, 0.22);
+    box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.14), 0 10px 24px -10px rgba(0, 0, 0, 0.5);
+  }
+  .lg-upd-head {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 10px;
+    margin-bottom: 8px;
+    font-size: 12.5px;
+  }
+  .lg-upd-stage {
+    color: var(--text);
+    font-weight: 550;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+  }
+  .lg-upd-pct {
+    font-size: 13px;
+    font-variant-numeric: tabular-nums;
+    color: var(--accent);
+    flex-shrink: 0;
+  }
+  .lg-upd-track {
+    position: relative;
+    height: 14px;
+    border-radius: 999px;
+    padding: 2px;
+    overflow: hidden;
+    background: rgba(148, 163, 184, 0.18);
+    border: 1px solid rgba(255, 255, 255, 0.45);
+    backdrop-filter: blur(14px) saturate(165%);
+    -webkit-backdrop-filter: blur(14px) saturate(165%);
+    box-shadow: inset 0 2px 5px rgba(15, 23, 42, 0.16), 0 1px 0 rgba(255, 255, 255, 0.5);
+  }
+  [data-theme="dark"] .lg-upd-track {
+    background: rgba(15, 23, 42, 0.65);
+    border-color: rgba(148, 163, 184, 0.22);
+    box-shadow: inset 0 2px 6px rgba(0, 0, 0, 0.55), 0 1px 0 rgba(255, 255, 255, 0.08);
+  }
+  .lg-upd-fill {
+    position: relative;
+    height: 100%;
+    min-width: 10px;
+    border-radius: 999px;
+    overflow: hidden;
+    background: linear-gradient(90deg, rgba(59, 130, 246, 0.92) 0%, rgba(99, 102, 241, 0.94) 55%, rgba(56, 189, 248, 0.96) 100%);
+    box-shadow:
+      inset 0 1.5px 1px rgba(255, 255, 255, 0.72),
+      inset 0 -1px 2px rgba(30, 58, 138, 0.35),
+      0 0 14px rgba(59, 130, 246, 0.45);
+    transition: width 0.38s cubic-bezier(0.16, 1, 0.3, 1), background 0.3s ease;
+  }
+  .lg-upd-fill::before {
+    content: '';
+    position: absolute;
+    right: 2px;
+    top: 1px;
+    bottom: 1px;
+    width: 14px;
+    border-radius: 999px;
+    background: radial-gradient(circle at 70% 50%, rgba(255, 255, 255, 0.88), rgba(255, 255, 255, 0));
+    pointer-events: none;
+  }
+  .lg-upd-fill::after {
+    content: '';
+    position: absolute;
+    inset: 0;
+    background: linear-gradient(110deg, transparent 20%, rgba(255, 255, 255, 0.48) 48%, transparent 76%);
+    transform: translateX(-100%);
+    animation: lgUpdShimmer 1.7s cubic-bezier(0.4, 0, 0.2, 1) infinite;
+    pointer-events: none;
+  }
+  .lg-upd-fill.is-done {
+    background: linear-gradient(90deg, rgba(16, 185, 129, 0.92) 0%, rgba(52, 211, 153, 0.96) 100%);
+    box-shadow: inset 0 1.5px 1px rgba(255, 255, 255, 0.74), 0 0 14px rgba(16, 185, 129, 0.45);
+  }
+  .lg-upd-fill.is-error {
+    background: linear-gradient(90deg, rgba(239, 68, 68, 0.92) 0%, rgba(248, 113, 113, 0.94) 100%);
+    box-shadow: inset 0 1.5px 1px rgba(255, 255, 255, 0.56), 0 0 12px rgba(239, 68, 68, 0.4);
+  }
+  .lg-upd-fill.is-done::after,
+  .lg-upd-fill.is-error::after {
+    animation: none;
+    opacity: 0;
+  }
+  @keyframes lgUpdShimmer {
+    0% { transform: translateX(-100%); }
+    100% { transform: translateX(180%); }
+  }
+  .lg-upd-steps {
+    display: grid;
+    grid-template-columns: repeat(4, minmax(0, 1fr));
+    gap: 6px;
+    margin-top: 10px;
+    font-size: 11px;
+    color: var(--muted-soft);
+  }
+  .lg-upd-steps span {
+    display: inline-flex;
+    align-items: center;
+    gap: 5px;
+    white-space: nowrap;
+  }
+  .lg-upd-steps i {
+    width: 6px;
+    height: 6px;
+    border-radius: 50%;
+    background: rgba(148, 163, 184, 0.45);
+    flex-shrink: 0;
+    transition: background 0.25s ease, box-shadow 0.25s ease;
+  }
+  .lg-upd-steps span.is-active {
+    color: var(--text-strong);
+    font-weight: 600;
+  }
+  .lg-upd-steps span.is-active i {
+    background: var(--accent);
+    box-shadow: 0 0 0 3px rgba(59, 130, 246, 0.24);
+    animation: lgUpdPulse 1.3s ease-in-out infinite;
+  }
+  .lg-upd-steps span.is-done {
+    color: var(--text);
+  }
+  .lg-upd-steps span.is-done i {
+    background: #22c55e;
+    box-shadow: 0 0 0 2px rgba(34, 197, 94, 0.18);
+  }
+  @keyframes lgUpdPulse {
+    0%, 100% { box-shadow: 0 0 0 2px rgba(59, 130, 246, 0.25); }
+    50% { box-shadow: 0 0 0 5px rgba(59, 130, 246, 0.12); }
+  }
+  html.spring-reduced-motion .lg-upd-fill::after,
+  html.spring-reduced-motion .lg-upd-steps span.is-active i {
+    animation: none !important;
+  }
+  @media (prefers-reduced-motion: reduce) {
+    .lg-upd-fill::after,
+    .lg-upd-steps span.is-active i {
+      animation: none !important;
+    }
+  }
+
 </style>
 </head>
 <body>
@@ -7789,6 +7946,21 @@ agy-hakimipara_web-search-safe/*</pre>
           </div>
         </div>
         <div class="meta" id="updDataDirHint" style="margin-bottom:10px"></div>
+        <div id="updProgressWrap" class="lg-upd-progress" hidden>
+          <div class="lg-upd-head">
+            <span id="updProgressStage" class="lg-upd-stage">准备更新…</span>
+            <strong id="updProgressPct" class="lg-upd-pct">0%</strong>
+          </div>
+          <div class="lg-upd-track" role="progressbar" aria-valuemin="0" aria-valuemax="100" aria-valuenow="0" id="updProgressBar">
+            <div class="lg-upd-fill" id="updProgressFill" style="width:0%"></div>
+          </div>
+          <div class="lg-upd-steps" id="updProgressSteps">
+            <span data-upd-step="download"><i></i>拉取源码</span>
+            <span data-upd-step="sync"><i></i>校验同步</span>
+            <span data-upd-step="mcp"><i></i>刷新服务</span>
+            <span data-upd-step="restart"><i></i>热重启</span>
+          </div>
+        </div>
         <div class="meta" id="updStatusMsg" style="min-height:20px;margin-bottom:12px"></div>
         <div class="row" style="justify-content:flex-end;gap:10px">
           <button id="updCheckBtn" type="button" class="small">🔄 检查更新</button>

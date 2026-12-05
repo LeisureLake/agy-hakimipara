@@ -637,7 +637,13 @@ export async function performOnlineUpdate({
   branch = DEFAULT_BRANCH,
   fetchImpl = fetch,
   sourceTarballDir = '', // 仅供离线单元测试注入本地模拟上游目录
+  onProgress = null,
 } = {}) {
+  const emit = (stage, percent, detail) => {
+    try {
+      onProgress?.({ stage, percent, detail, at: Date.now() });
+    } catch {}
+  };
   const dstDir = targetPluginDir ? path.resolve(targetPluginDir) : getInstalledPluginDir();
 
   // 安全保护：若当前直接在带有 .git 的本地开发仓库运行且目标也是该开发仓库，检查是否有未提交改动
@@ -648,6 +654,7 @@ export async function performOnlineUpdate({
     }
   }
 
+  emit('prepare', 8, '校验磁盘空间与本地版本…');
   assertSufficientDiskSpace(path.dirname(dstDir), 150);
 
   const localBefore = getLocalVersionInfo(dstDir);
@@ -660,6 +667,7 @@ export async function performOnlineUpdate({
   try {
     let method = 'local-mock';
     if (sourceTarballDir && fs.existsSync(sourceTarballDir)) {
+      emit('download', 32, '读取离线更新源…');
       copyTreeSafeSync(sourceTarballDir, stagingDir);
       const pkg = JSON.parse(fs.readFileSync(path.join(stagingDir, 'package.json'), 'utf8'));
       remoteInfo = {
@@ -671,11 +679,15 @@ export async function performOnlineUpdate({
         commitDate: new Date().toISOString(),
         commitMessage: 'offline test update',
       };
+      emit('download', 62, '源码就绪，准备校验…');
     } else {
+      emit('remote', 18, '连接 GitHub 获取最新版本信息…');
       remoteInfo = await fetchRemoteLatestInfo({ repo: slug, branch, fetchImpl });
+      emit('download', 32, '正在从 GitHub 下载最新源码…');
       const dl = await downloadSourceToStaging({ slug, branch, tmpBase, fetchImpl });
       method = dl.method;
       stagingDir = dl.stagingDir;
+      emit('download', 62, '源码下载完成，准备校验…');
       const gitHead = readGitHeadMeta(stagingDir);
       if (gitHead?.commitSha) {
         remoteInfo.commitSha = gitHead.commitSha;
@@ -685,13 +697,17 @@ export async function performOnlineUpdate({
       }
     }
 
+    emit('verify', 68, '校验文件完整性…');
     verifyStagingIntegrity(stagingDir);
 
     fs.mkdirSync(dstDir, { recursive: true });
     const depsUnchanged = fs.existsSync(path.join(dstDir, 'node_modules', '@modelcontextprotocol', 'sdk'))
       && sameDependencies(path.join(dstDir, 'package.json'), path.join(stagingDir, 'package.json'));
 
-    for (const rel of ITEMS_TO_SYNC) {
+    for (let idx = 0; idx < ITEMS_TO_SYNC.length; idx += 1) {
+      const rel = ITEMS_TO_SYNC[idx];
+      const pct = 72 + Math.round(((idx + 1) / Math.max(1, ITEMS_TO_SYNC.length)) * 14);
+      emit('sync', pct, `同步目录 (${idx + 1}/${ITEMS_TO_SYNC.length})：${rel}`);
       const srcItem = path.join(stagingDir, rel);
       if (!fs.existsSync(srcItem)) continue;
       copyTreeSafeSync(srcItem, path.join(dstDir, rel), {
@@ -701,6 +717,7 @@ export async function performOnlineUpdate({
     try { fs.rmSync(path.join(dstDir, 'roles', '小鲸鱼.md'), { force: true }); } catch {}
 
     if (!depsUnchanged) {
+      emit('deps', 88, '检测到依赖变更，正在安装依赖…');
       const npmArgs = ['install', '--omit=dev', '--no-audit', '--no-fund'];
       const npmRes = process.platform === 'win32'
         ? await runCommandAsync(process.env.ComSpec || 'cmd.exe', ['/d', '/s', '/c', `"npm.cmd ${npmArgs.join(' ')}"`], {
@@ -717,6 +734,7 @@ export async function performOnlineUpdate({
       }
     }
 
+    emit('finalize', 92, '写入版本元信息并复核完整性…');
     let finalVersion = remoteInfo.version || localBefore.version || '1.0.0';
     try {
       const newPkg = JSON.parse(fs.readFileSync(path.join(dstDir, 'package.json'), 'utf8'));

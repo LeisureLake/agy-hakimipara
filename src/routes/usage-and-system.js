@@ -144,12 +144,40 @@ export function createUsageAndSystemRoutes(ctx) {
         }
         return true;
       }
+      if (req.method === 'GET' && url.pathname === '/api/system/update-progress') {
+        const cur = globalThis.__qqCatUpdateProgress || {
+          running: false,
+          stage: 'idle',
+          percent: 0,
+          detail: '',
+          ok: null,
+          error: '',
+          updatedAt: 0,
+        };
+        sendJson({ ok: true, progress: { ...cur } });
+        return true;
+      }
       if (req.method === 'POST' && url.pathname === '/api/system/update-apply') {
         if (globalThis.__qqCatUpdateBusy) {
           sendJson({ ok: false, error: '正在执行在线更新，请勿重复点击' }, 409, { safeError: true });
           return true;
         }
         globalThis.__qqCatUpdateBusy = true;
+        const setProgress = (patch) => {
+          const prev = globalThis.__qqCatUpdateProgress || {};
+          globalThis.__qqCatUpdateProgress = {
+            running: true,
+            stage: 'prepare',
+            percent: 0,
+            detail: '',
+            ok: null,
+            error: '',
+            ...prev,
+            ...patch,
+            updatedAt: Date.now(),
+          };
+        };
+        setProgress({ running: true, stage: 'prepare', percent: 5, detail: '准备开始在线更新…', ok: null, error: '' });
         try {
           const body = await readBody();
           const targetPluginDir = getInstalledPluginDir();
@@ -159,8 +187,18 @@ export function createUsageAndSystemRoutes(ctx) {
             targetPluginDir,
             repo: String(body?.repo || cfg?.updater?.repo || ''),
             branch: String(body?.branch || cfg?.updater?.branch || 'main'),
+            onProgress: (ev) => {
+              if (!ev) return;
+              setProgress({
+                running: true,
+                stage: String(ev.stage || 'sync'),
+                percent: Math.min(99, Math.max(0, Math.round(Number(ev.percent) || 0))),
+                detail: String(ev.detail || ''),
+              });
+            },
           });
 
+          setProgress({ running: true, stage: 'mcp', percent: 94, detail: '刷新客户端 MCP 工具清单…' });
           try {
             const ep = await discoverClientLanguageServer({ force: true });
             if (ep) {
@@ -177,6 +215,13 @@ export function createUsageAndSystemRoutes(ctx) {
 
           appendActivity(`插件已在线更新至 v${res.current.version} (${res.current.shortSha})`);
           const shouldRecycle = body?.restart !== false;
+          setProgress({
+            running: shouldRecycle,
+            stage: shouldRecycle ? 'restart' : 'done',
+            percent: shouldRecycle ? 97 : 100,
+            detail: shouldRecycle ? '桥接正在平滑热重启…' : '更新完成',
+            ok: shouldRecycle ? null : true,
+          });
           sendJson({
             ...res,
             restarting: shouldRecycle,
@@ -209,6 +254,13 @@ export function createUsageAndSystemRoutes(ctx) {
           }
         } catch (err) {
           log('[updater] 在线更新失败:', err?.message ?? err);
+          setProgress({
+            running: false,
+            stage: 'error',
+            detail: '更新失败',
+            ok: false,
+            error: err?.message ?? String(err),
+          });
           sendJson({ ok: false, error: err?.message ?? String(err) }, 500, { safeError: true });
         } finally {
           globalThis.__qqCatUpdateBusy = false;

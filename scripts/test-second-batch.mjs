@@ -23,6 +23,8 @@ import { computePercentile, createRuntimeMetrics } from '../src/runtime-metrics.
 import { createPromptAuditStore, estimatePromptTokens, estimatePreToggleSavings } from '../src/prompt-audit.js';
 import { createBridgeRouter } from '../src/routes/index.js';
 import { createSocialV2CoreRoutes } from '../src/routes/social-v2-core.js';
+import { createUsageAndSystemRoutes } from '../src/routes/usage-and-system.js';
+import { performOnlineUpdate } from '../src/self-updater.js';
 import { attachOneBotEventDispatch } from '../src/events/onebot-dispatch.js';
 import { clearImageSearchCache, parseBingImagesHtml, webImageSearch } from '../src/web-search.js';
 import { createExtensionManager } from '../src/extensions-loader.js';
@@ -1434,4 +1436,78 @@ test('appendMemoryV2 & voice self-record: no misplaced incoming recordEvent caus
   const voiceSlice = bridgeSrc.slice(voiceRecIdx, voiceVerifyIdx);
   assert.doesNotMatch(voiceSlice, /\bevNick\b|\bplainContent\b|Boolean\(quoteTargetIsSelf\)/);
   assert.match(voiceSlice, /isSelf:\s*true/);
+});
+
+test('self-updater & usage-and-system: staged onProgress emits monotonic percents and /api/system/update-progress responds', async () => {
+  const tmpRoot = fs.mkdtempSync(path.join(os.tmpdir(), 'hakimi-upd-prog-'));
+  try {
+    const installedDir = path.join(tmpRoot, 'inst');
+    const upstreamDir = path.join(tmpRoot, 'up');
+    fs.mkdirSync(path.join(installedDir, 'node_modules', '@modelcontextprotocol', 'sdk'), { recursive: true });
+    fs.mkdirSync(upstreamDir, { recursive: true });
+    fs.writeFileSync(path.join(installedDir, 'package.json'), JSON.stringify({ name: 'agy-hakimipara', version: '1.0.0', dependencies: { zod: '^4.6.7' } }), 'utf8');
+    fs.writeFileSync(path.join(upstreamDir, 'package.json'), JSON.stringify({ name: 'agy-hakimipara', version: '1.0.1', dependencies: { zod: '^4.6.7' } }), 'utf8');
+    for (const rel of [
+      ['src', 'bridge.js'],
+      ['src', 'self-updater.js'],
+      ['src', 'codex-imagegen.js'],
+      ['src', 'mcp-onebot-safe.js'],
+      ['src', 'mcp-console-app.js'],
+      ['sidecars', 'cat_studio', 'main.mjs'],
+      ['public', 'console.html'],
+    ]) {
+      const p = path.join(upstreamDir, ...rel);
+      fs.mkdirSync(path.dirname(p), { recursive: true });
+      fs.writeFileSync(p, '// test\n', 'utf8');
+    }
+
+    const events = [];
+    const res = await performOnlineUpdate({
+      codeRoot: installedDir,
+      targetPluginDir: installedDir,
+      sourceTarballDir: upstreamDir,
+      onProgress: (ev) => events.push(ev),
+    });
+    assert.equal(res.ok, true);
+    assert.ok(events.length >= 5, 'expected multiple staged progress callbacks');
+    for (let i = 1; i < events.length; i += 1) {
+      assert.ok(events[i].percent >= events[i - 1].percent, 'progress percent must be monotonic');
+    }
+    assert.ok(events.at(-1).percent >= 90);
+
+    const handle = createUsageAndSystemRoutes({
+      getCfg: () => ({}),
+      CODE_ROOT: installedDir,
+      ROOT: tmpRoot,
+      tokenLedger: { getSummary: () => ({}), queryUsage: () => ({}) },
+      promptAudit: { getRecent: () => [] },
+      runtimeMetrics: { getSnapshot: () => ({}) },
+      getDefaultModel: () => '',
+      priceTable: {},
+      getLocalVersionInfo: () => ({ version: '1.0.1' }),
+      getInstalledPluginDir: () => installedDir,
+      checkPluginUpdate: async () => ({ ok: true }),
+      performOnlineUpdate,
+      discoverClientLanguageServer: async () => null,
+      callClientLsRpc: async () => ({}),
+      saveState: () => {},
+      saveSocialV2State: () => {},
+      releaseLock: () => {},
+      spawnDetached: () => ({ unref: () => {} }),
+      appendActivity: () => {},
+      log: () => {},
+    });
+    let progRes = null;
+    const handled = await handle(
+      { method: 'GET', headers: {} },
+      {},
+      new URL('http://127.0.0.1:3120/api/system/update-progress'),
+      { readBody: async () => ({}), sendJson: (obj) => { progRes = obj; } }
+    );
+    assert.equal(handled, true);
+    assert.equal(progRes.ok, true);
+    assert.equal(typeof progRes.progress.percent, 'number');
+  } finally {
+    fs.rmSync(tmpRoot, { recursive: true, force: true });
+  }
 });

@@ -432,12 +432,62 @@ document.getElementById('openExternalBrowser').addEventListener('click', async f
   const remoteVerEl = document.getElementById('updRemoteVer');
   const remoteMetaEl = document.getElementById('updRemoteMeta');
   const dataDirEl = document.getElementById('updDataDirHint');
+  const progressWrapEl = document.getElementById('updProgressWrap');
+  const progressStageEl = document.getElementById('updProgressStage');
+  const progressPctEl = document.getElementById('updProgressPct');
+  const progressBarEl = document.getElementById('updProgressBar');
+  const progressFillEl = document.getElementById('updProgressFill');
+  const progressStepsEl = document.getElementById('updProgressSteps');
   const statusMsgEl = document.getElementById('updStatusMsg');
   const checkBtn = document.getElementById('updCheckBtn');
   const applyBtn = document.getElementById('updApplyBtn');
   const closeBtn = document.getElementById('updCloseBtn');
 
   let cachedLocal = null;
+  let updateInProgress = false;
+
+  const UPD_STEP_ORDER = ['download', 'sync', 'mcp', 'restart'];
+
+  function mapBackendStageToStep(stage) {
+    const s = String(stage || '').toLowerCase();
+    if (s === 'prepare' || s === 'remote' || s === 'download') return 'download';
+    if (s === 'verify' || s === 'sync' || s === 'deps' || s === 'finalize') return 'sync';
+    if (s === 'mcp') return 'mcp';
+    if (s === 'restart' || s === 'done') return 'restart';
+    return '';
+  }
+
+  // 更新液态玻璃进度条数值、阶段文案与 4 步进度指示点
+  function setUpdateProgress(percent, stageText, { state = 'running', step = '' } = {}) {
+    if (!progressWrapEl) return;
+    const pct = Math.min(100, Math.max(0, Math.round(Number(percent) || 0)));
+    progressWrapEl.hidden = false;
+    if (progressStageEl && stageText) progressStageEl.textContent = stageText;
+    if (progressPctEl) progressPctEl.textContent = `${pct}%`;
+    if (progressBarEl) progressBarEl.setAttribute('aria-valuenow', String(pct));
+    if (progressFillEl) {
+      progressFillEl.style.width = `${pct}%`;
+      progressFillEl.classList.toggle('is-done', state === 'done');
+      progressFillEl.classList.toggle('is-error', state === 'error');
+    }
+    if (progressStepsEl) {
+      const activeIdx = step ? UPD_STEP_ORDER.indexOf(step) : -1;
+      progressStepsEl.querySelectorAll('[data-upd-step]').forEach((el) => {
+        const idx = UPD_STEP_ORDER.indexOf(el.dataset.updStep);
+        const isDone = state === 'done' || (activeIdx >= 0 && idx >= 0 && idx < activeIdx);
+        const isActive = state === 'running' && activeIdx >= 0 && idx === activeIdx;
+        el.classList.toggle('is-done', isDone);
+        el.classList.toggle('is-active', isActive);
+      });
+    }
+  }
+
+  function resetUpdateProgress() {
+    if (!progressWrapEl) return;
+    progressWrapEl.hidden = true;
+    setUpdateProgress(0, '准备更新…', { state: 'running', step: 'download' });
+    progressWrapEl.hidden = true;
+  }
 
   function fmtVer(ver) {
     const clean = String(ver || '1.0.0').trim().replace(/^v/i, '');
@@ -521,6 +571,7 @@ document.getElementById('openExternalBrowser').addEventListener('click', async f
 
   openBtn.addEventListener('click', async () => {
     overlay.classList.add('open');
+    if (!updateInProgress) resetUpdateProgress();
     if (typeof window.staggerRevealCards === 'function') {
       window.staggerRevealCards(overlay.querySelectorAll('.update-info-box'), { baseDelay: 55, stepMs: 70, sortVisual: false });
     }
@@ -528,29 +579,71 @@ document.getElementById('openExternalBrowser').addEventListener('click', async f
       const st = await api('/api/status');
       if (st?.pluginVersion) renderLocalInfo(st.pluginVersion, st.dataDir);
     } catch {}
-    void runUpdateCheck({ silent: false });
+    if (!updateInProgress) void runUpdateCheck({ silent: false });
   });
 
   closeBtn.addEventListener('click', () => overlay.classList.remove('open'));
   overlay.addEventListener('click', (ev) => {
     if (ev.target === overlay) overlay.classList.remove('open');
   });
-  checkBtn.addEventListener('click', () => void runUpdateCheck({ silent: false }));
+  checkBtn.addEventListener('click', () => {
+    if (!updateInProgress) resetUpdateProgress();
+    void runUpdateCheck({ silent: false });
+  });
 
   applyBtn.addEventListener('click', async () => {
+    updateInProgress = true;
     applyBtn.disabled = true;
     checkBtn.disabled = true;
+    let displayPct = 6;
+    let displayStage = 'download';
+    setUpdateProgress(displayPct, '正在连接更新服务…', { state: 'running', step: 'download' });
     statusMsgEl.textContent = '⏳ 正在从 GitHub 下载最新代码、校验完整性并同步插件目录（约需 5~25 秒，请勿关闭）…';
     statusMsgEl.className = 'meta';
+
+    let pollStopped = false;
+    const progressPollTimer = setInterval(async () => {
+      if (pollStopped) return;
+      try {
+        const pr = await api('/api/system/update-progress');
+        const p = pr?.progress;
+        if (!p) return;
+        const backendPct = Number(p.percent) || 0;
+        const step = mapBackendStageToStep(p.stage) || displayStage;
+        displayStage = step;
+        if (backendPct > displayPct) {
+          displayPct = backendPct;
+        } else if (p.stage === 'download' && displayPct < 58) {
+          // 源码包下载阶段耗时较长，做平滑微步插值防进度条长时间停滞
+          displayPct += 1;
+        }
+        if (p.stage === 'error') {
+          setUpdateProgress(displayPct, p.detail || '更新失败', { state: 'error', step });
+        } else {
+          setUpdateProgress(displayPct, p.detail || '正在处理更新…', { state: 'running', step });
+        }
+      } catch {}
+    }, 350);
+
     try {
       const r = await api('/api/system/update-apply', 'POST', { restart: true });
+      pollStopped = true;
+      clearInterval(progressPollTimer);
       if (!r || !r.ok) throw new Error(r?.error || '在线更新失败');
+
+      displayPct = Math.max(displayPct, 96);
+      setUpdateProgress(displayPct, '更新写入完成，正在平滑热重启…', { state: 'running', step: 'restart' });
       statusMsgEl.textContent = `🎉 已更新至 v${r.current?.version || '1.0.0'} (${r.current?.shortSha || ''})！正在等待后台桥接平滑热重启（约 3~5 秒）…`;
       statusMsgEl.className = 'meta ok';
 
       // 等待子进程退出并由守护器拉起新版桥接后自动刷新
+      let restarted = false;
       for (let i = 0; i < 15; i += 1) {
         await new Promise((res) => setTimeout(res, 1200));
+        if (displayPct < 99) {
+          displayPct = Math.min(99, displayPct + 1);
+          setUpdateProgress(displayPct, '等待新版桥接进程上线…', { state: 'running', step: 'restart' });
+        }
         try {
           const verRes = await api('/api/system/version');
           if (verRes?.ok && verRes.local) {
@@ -558,17 +651,26 @@ document.getElementById('openExternalBrowser').addEventListener('click', async f
             openBtn.classList.remove('has-update');
             badgeDot.hidden = true;
             btnLabel.textContent = `⬆ v${verRes.local.version}${verRes.local.shortSha ? ' (' + verRes.local.shortSha + ')' : ''}`;
+            setUpdateProgress(100, `热重启完成（v${verRes.local.version}）`, { state: 'done', step: 'restart' });
             statusMsgEl.textContent = `✅ 热重启完成！当前已运行最新版 v${verRes.local.version} (${verRes.local.shortSha || ''})。`;
             showConsoleToast('🎉 插件已完成在线热更新！');
             await refresh();
+            restarted = true;
             break;
           }
         } catch {}
       }
+      if (!restarted) {
+        setUpdateProgress(99, '新版文件已就绪，请稍候手动刷新确认状态', { state: 'running', step: 'restart' });
+      }
     } catch (err) {
+      pollStopped = true;
+      clearInterval(progressPollTimer);
+      setUpdateProgress(Math.max(10, displayPct), '更新失败：' + (err?.message ?? err), { state: 'error', step: displayStage });
       statusMsgEl.textContent = '❌ 更新失败：' + (err?.message ?? err);
       statusMsgEl.className = 'meta err';
     } finally {
+      updateInProgress = false;
       applyBtn.disabled = false;
       checkBtn.disabled = false;
     }
