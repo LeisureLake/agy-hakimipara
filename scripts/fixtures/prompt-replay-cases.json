@@ -1,0 +1,100 @@
+{
+  "version": "1.0.0",
+  "description": "AGY哈基米控制台离线回放回归评测黄金用例集（0 网络、0 Token）",
+  "silenceJudgeCases": [
+    { "id": "sj-01", "key": "group:1001", "reason": "random", "text": "哈哈哈哈", "isDirect": false, "expectedSkip": true, "note": "纯水感叹词" },
+    { "id": "sj-02", "key": "group:1001", "reason": "random", "text": "[动画表情]", "isDirect": false, "expectedSkip": true, "note": "纯表情" },
+    { "id": "sj-03", "key": "group:1001", "reason": "random", "text": "666", "isDirect": false, "expectedSkip": true, "note": "纯数字水词" },
+    { "id": "sj-04", "key": "group:1001", "reason": "random", "text": "确实", "isDirect": false, "expectedSkip": true, "note": "短附和" },
+    { "id": "sj-05", "key": "group:1001", "reason": "random", "text": "nb", "isDirect": false, "expectedSkip": true, "note": "超短英文叹词" },
+    { "id": "sj-06", "key": "group:1001", "reason": "random", "text": "+1", "isDirect": false, "expectedSkip": true, "note": "跟风+1" },
+    { "id": "sj-07", "key": "group:1001", "reason": "random", "text": "[图片]", "isDirect": false, "expectedSkip": true, "note": "无说明纯图片" },
+    { "id": "sj-08", "key": "group:1001", "reason": "random", "text": "绷", "isDirect": false, "expectedSkip": true, "note": "单字水话" },
+    { "id": "sj-09", "key": "group:1001", "reason": "random", "text": "笑死", "isDirect": false, "expectedSkip": true, "note": "短感叹" },
+    { "id": "sj-10", "key": "group:1001", "reason": "random", "text": "晚安睡觉", "isDirect": false, "expectedSkip": true, "note": "4字普通碎语" },
+    { "id": "sj-11", "key": "group:1001", "reason": "random", "text": "刚吃完外卖", "isDirect": false, "expectedSkip": true, "note": "5字无上下文闲聊" },
+    { "id": "sj-12", "key": "group:1001", "reason": "random", "text": "？", "isDirect": false, "expectedSkip": true, "note": "纯标点" },
+    { "id": "sj-13", "key": "group:1001", "reason": "atMention", "text": "哈哈哈哈", "isDirect": true, "expectedSkip": false, "note": "直接@必须直通" },
+    { "id": "sj-14", "key": "group:1001", "reason": "nameMention", "text": "哈基米在不在", "isDirect": true, "expectedSkip": false, "note": "直接点名必须直通" },
+    { "id": "sj-15", "key": "group:1001", "reason": "poke", "text": "", "isDirect": true, "expectedSkip": false, "note": "拍一拍必须直通" },
+    { "id": "sj-16", "key": "private:84047590", "reason": "private", "text": "在吗", "isDirect": false, "expectedSkip": false, "note": "私聊永不拦截" },
+    { "id": "sj-17", "key": "private:84047590", "reason": "private", "text": "6", "isDirect": false, "expectedSkip": false, "note": "私聊短消息永不拦截" },
+    { "id": "sj-18", "key": "group:1001", "reason": "random", "text": "有人知道黑神话悟空这个Boss怎么打吗", "isDirect": false, "expectedSkip": false, "note": "高信息量提问" },
+    { "id": "sj-19", "key": "group:1001", "reason": "random", "text": "为什么我写完测试运行总是报端口被占用啊", "isDirect": false, "expectedSkip": false, "note": "长技术求助" },
+    { "id": "sj-20", "key": "group:1001", "reason": "keyword:猫猫", "text": "猫猫觉得今天天气适合出门逛逛吗", "isDirect": false, "expectedSkip": false, "note": "关键词+提问" },
+    { "id": "sj-21", "key": "group:1001", "reason": "random", "text": "我也觉得", "recentSelf": true, "expectedSkip": false, "note": "猫猫3分钟内刚发言过，连贯流接话" },
+    { "id": "sj-22", "key": "group:1001", "reason": "random", "text": "大家周末推荐玩什么联机游戏比较好", "isDirect": false, "expectedSkip": false, "note": "多人推荐提问" },
+    { "id": "sj-23", "key": "group:1001", "reason": "random", "text": "刚才更新完插件后后台内存占用低了好多", "isDirect": false, "expectedSkip": false, "note": "较长有实质内容陈述" },
+    { "id": "sj-24", "key": "group:1001", "reason": "keyword:Gemini", "text": "Gemini 这波上下文缓存省了好多钱呀", "isDirect": false, "expectedSkip": false, "note": "关键词+完整观点" }
+  ],
+  "historySearchDataset": [
+    { "scope": "group:1001", "userId": "2001", "nickname": "阿杰", "text": "上周五我买了一台九阳电饭煲准备煮黑米粥", "offsetDaysAgo": 12 },
+    { "scope": "group:1001", "userId": "2002", "nickname": "小林", "text": "电饭煲预约功能挺香的，早上起来就能喝热粥", "offsetDaysAgo": 12 },
+    { "scope": "group:1001", "userId": "2001", "nickname": "阿杰", "text": "结果今天第一次用差点没盖严实喷出来", "offsetDaysAgo": 12 },
+    { "scope": "group:1001", "userId": "2003", "nickname": "喵酱", "text": "哈哈哈哈哈小心烫到手", "isSelf": true, "offsetDaysAgo": 12 },
+    { "scope": "group:1001", "userId": "2002", "nickname": "小林", "text": "Node.js 升级到 v26 后 node:sqlite 跑 FTS5 真稳", "offsetDaysAgo": 5 },
+    { "scope": "group:1001", "userId": "2001", "nickname": "阿杰", "text": "顺便查下周末去杭州西湖的火车票还有吗", "offsetDaysAgo": 3 },
+    { "scope": "group:1001", "userId": "2002", "nickname": "小林", "text": "高铁 G123 次上午九点发车二等座还充足", "offsetDaysAgo": 3 },
+    { "scope": "group:1001", "userId": "2001", "nickname": "阿杰", "text": "行，那就订周六早上 G123 去杭州吧", "offsetDaysAgo": 3 },
+    { "scope": "group:1002", "userId": "3001", "nickname": "老王", "text": "另一个群里聊的是显卡 RTX 4090 降价消息", "offsetDaysAgo": 4 },
+    { "scope": "group:1002", "userId": "3002", "nickname": "阿花", "text": "电饭煲这个词不该泄露给群 1001 以外的查询校验吗？反过来群 1002 只查显卡", "offsetDaysAgo": 4 },
+    { "scope": "private:84047590", "userId": "84047590", "nickname": "怀瑾", "text": "私聊保密备忘：我的服务器 SSH 跳板端口改到了 2244", "offsetDaysAgo": 8 },
+    { "scope": "private:84047590", "userId": "84047590", "nickname": "怀瑾", "text": "另外下周三别忘了提醒我交物业费", "offsetDaysAgo": 8 },
+    { "scope": "private:999888", "userId": "999888", "nickname": "路人乙", "text": "你好，这是另一个私聊会话的测试消息，绝对不能和怀瑾混淆", "offsetDaysAgo": 2 }
+  ],
+  "historySearchCases": [
+    { "id": "hs-01", "scope": "group:1001", "query": "电饭煲", "mustContainText": "九阳电饭煲", "expectAnchorContextIncludes": "预约功能" },
+    { "id": "hs-02", "scope": "group:1001", "query": "FTS5", "mustContainText": "node:sqlite", "expectAnchorContextIncludes": "v26" },
+    { "id": "hs-03", "scope": "group:1001", "query": "G123", "sender": "小林", "mustContainText": "上午九点发车" },
+    { "id": "hs-04", "scope": "group:1001", "query": "杭州", "daysAgo": 6, "mustContainText": "西湖的火车票" },
+    { "id": "hs-05", "scope": "group:1002", "query": "RTX 4090", "mustContainText": "显卡 RTX 4090" },
+    { "id": "hs-06", "scope": "private:84047590", "query": "物业费", "mustContainText": "提醒我交物业费", "expectAnchorContextIncludes": "2244" },
+    { "id": "hs-07-isolation", "scope": "group:1001", "query": "2244", "expectZeroHits": true, "note": "群聊绝对不能搜出管理员私聊记录" },
+    { "id": "hs-08-isolation", "scope": "private:999888", "query": "物业费", "expectZeroHits": true, "note": "私聊A绝对不能搜出私聊B" }
+  ],
+  "guardrailCases": {
+    "quotaErrorsMustHide": [
+      "Error 429: RESOURCE_EXHAUSTED",
+      "HTTP 401 Unauthorized",
+      "permission_denied: invalid token",
+      "503 Service Unavailable"
+    ],
+    "normalTextMustNotHide": [
+      "刚刚打游戏差点 404 迷路了",
+      "今天天气真不错"
+    ],
+    "markdownSample": "### 标题\n- **加粗内容**与`行内代码` [点我看图](https://example.com/a.png)"
+  },
+  "savingsConfigSnapshots": {
+    "allOff": {
+      "role": { "injectEveryNWakes": 1 },
+      "slang": { "autoExtract": true },
+      "agy": { "contextGuard": { "enabled": false, "maxContextTokens": 120000 } },
+      "socialV2": {
+        "silenceJudge": { "mode": "off", "threshold": 0.45 },
+        "wake": { "preSleepWaitEnabled": true },
+        "repeatChain": { "enabled": false }
+      }
+    },
+    "standard": {
+      "role": { "injectEveryNWakes": 12 },
+      "slang": { "autoExtract": false },
+      "agy": { "contextGuard": { "enabled": true, "maxContextTokens": 80000 } },
+      "socialV2": {
+        "silenceJudge": { "mode": "shadow", "threshold": 0.45 },
+        "wake": { "preSleepWaitEnabled": false },
+        "repeatChain": { "enabled": true }
+      }
+    },
+    "maxSaving": {
+      "role": { "injectEveryNWakes": 12 },
+      "slang": { "autoExtract": false },
+      "agy": { "contextGuard": { "enabled": true, "maxContextTokens": 65000 } },
+      "socialV2": {
+        "silenceJudge": { "mode": "active", "threshold": 0.45 },
+        "wake": { "preSleepWaitEnabled": false },
+        "repeatChain": { "enabled": true }
+      }
+    }
+  }
+}

@@ -54,11 +54,13 @@ export function normalizeStickerEntry(raw) {
   const tags = Array.isArray(entry.tags)
     ? entry.tags.map((t) => sanitizeStickerText(t, 24)).filter(Boolean).slice(0, 20)
     : [];
+  const dhash = String(entry.dhash || '').trim().toLowerCase().replace(/[^0-9a-f]/g, '').slice(0, 16);
   return {
     id,
     resId: String(entry.resId || entry.emoji_id || id).trim(),
     url: String(entry.url || '').trim(),
     md5: String(entry.md5 || '').trim().toUpperCase(),
+    ...(dhash ? { dhash } : {}),
     desc: sanitizeStickerText(entry.desc, 200),
     localNote: sanitizeStickerText(entry.localNote, 200),
     tags,

@@ -4,16 +4,21 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import vm from 'node:vm';
+import zlib from 'node:zlib';
+import crypto from 'node:crypto';
 import { test } from 'node:test';
 import { createBotPermissionsManager } from '../src/bot-permissions.js';
 import { createSilenceJudge } from '../src/silence-judge.js';
 import { createSqliteMemoryEngine, passesMemoryQualityGate } from '../src/memory-sqlite.js';
 import { buildMcpConsoleHtml, getConsoleUiHash } from '../src/mcp-console-app.js';
 import { computePercentile, createRuntimeMetrics } from '../src/runtime-metrics.js';
-import { createPromptAuditStore, estimatePromptTokens } from '../src/prompt-audit.js';
+import { createPromptAuditStore, estimatePromptTokens, estimatePreToggleSavings } from '../src/prompt-audit.js';
 import { createBridgeRouter } from '../src/routes/index.js';
 import { attachOneBotEventDispatch } from '../src/events/onebot-dispatch.js';
 import { clearImageSearchCache, parseBingImagesHtml, webImageSearch } from '../src/web-search.js';
+import { createExtensionManager } from '../src/extensions-loader.js';
+import { computeImageDHash, findDuplicateStickers, hammingDistanceHex, importStickerBatch, runStickerBatchAutoTag } from '../src/sticker-ops.js';
+import { buildAgyCliEnv, resolveAgyBinary, resolvePinnedAgyBinary } from '../src/agy-client.js';
 
 test('bot-permissions: 三维优先级（单群覆写 > 身份 > 全局）与频次/数量硬护栏', () => {
   const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'hakimi-perm-'));
@@ -622,7 +627,7 @@ test('sessions & live API & UI: resolves group/contact display names with disk c
 
   const liveStatusIdx = bridgeSrc.indexOf("url.pathname === '/api/live/status'");
   assert.ok(liveStatusIdx > 0);
-  const liveStatusSlice = bridgeSrc.slice(liveStatusIdx, liveStatusIdx + 1200);
+  const liveStatusSlice = bridgeSrc.slice(liveStatusIdx, liveStatusIdx + 2000);
   assert.match(liveStatusSlice, /buildLiveSessionDisplayPayload\(/);
   assert.match(liveStatusSlice, /sessionNames/);
 
@@ -643,4 +648,340 @@ test('sessions & live API & UI: resolves group/contact display names with disk c
   assert.match(liveUiSrc, /function applyLiveSessionNames\(mapObj\)/);
   assert.match(liveUiSrc, /formatLiveSessionOption\(key\)/);
   assert.match(liveUiSrc, /formatLiveTurnKeyPillText\(sessionKey\)/);
+});
+
+test('memory-sqlite L0 history search/context/pagination & strict scope isolation', () => {
+  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'hakimi-l0-hist-'));
+  const mem = createSqliteMemoryEngine({ stateDir: tmpDir });
+  const baseTs = Date.now() - 10 * 86_400_000;
+  try {
+    mem.recordEvent({ scope: 'group:1001', userId: '2001', nickname: '阿杰', text: '昨天我入手了一个九阳电饭煲', ts: baseTs + 1000 });
+    mem.recordEvent({ scope: 'group:1001', userId: '2002', nickname: '小林', text: '电饭煲煮黑米粥特别香', ts: baseTs + 2000 });
+    mem.recordEvent({ scope: 'group:1001', userId: '2001', nickname: '阿杰', text: '确实比老锅省电多了', ts: baseTs + 3000 });
+    mem.recordEvent({ scope: 'group:1001', userId: '2002', nickname: '小林', text: '下周一起打羽毛球去吗', ts: baseTs + 4000 });
+    mem.recordEvent({ scope: 'group:1002', userId: '3001', nickname: '外群人', text: '外群秘密关键词：AlphaSecret', ts: baseTs + 5000 });
+    mem.recordEvent({ scope: 'private:84047590', userId: '84047590', nickname: '怀瑾', text: '私聊备忘：电饭煲内胆型号 4L', ts: baseTs + 6000 });
+    mem.recordEvent({ scope: 'private:999000', userId: '999000', nickname: '路人', text: '别人的私聊消息不可见', ts: baseTs + 7000 });
+
+    // 1. 中文子串 + FTS5 命中
+    const hitRes = mem.searchHistory({ scope: 'group:1001', query: '电饭煲', limit: 10 });
+    assert.equal(hitRes.ok, true);
+    assert.equal(hitRes.total, 2);
+    assert.ok(hitRes.items.some((x) => x.text.includes('九阳电饭煲')));
+
+    // 2. 发言人过滤
+    const bySender = mem.searchHistory({ scope: 'group:1001', query: '电饭煲', sender: '小林' });
+    assert.equal(bySender.total, 1);
+    assert.equal(bySender.items[0].nickname, '小林');
+
+    // 3. 锚点前后上下文（验证 before=0 精确生效）
+    const anchorId = bySender.items[0].id;
+    const ctxRes = mem.getHistoryContext({ scope: 'group:1001', eventId: anchorId, before: 1, after: 1 });
+    assert.equal(ctxRes.ok, true);
+    assert.equal(ctxRes.items.length, 3);
+    assert.ok(ctxRes.items[0].text.includes('九阳电饭煲'));
+    assert.ok(ctxRes.items[2].text.includes('省电多了'));
+    const ctxZeroBef = mem.getHistoryContext({ scope: 'group:1001', eventId: anchorId, before: 0, after: 1 });
+    assert.equal(ctxZeroBef.items.length, 2);
+
+    // 4. 时间轴向前翻页
+    const page1 = mem.listHistoryPage({ scope: 'group:1001', limit: 2 });
+    assert.equal(page1.ok, true);
+    assert.equal(page1.hasMore, true);
+    assert.equal(page1.items.length, 2);
+    const page2 = mem.listHistoryPage({ scope: 'group:1001', beforeId: page1.oldestId, limit: 5 });
+    assert.equal(page2.ok, true);
+    assert.equal(page2.items.length, 2);
+    assert.equal(page2.hasMore, false);
+
+    // 5. 严格单会话隔离（不可跨群/跨私聊检索或偷窥锚点）
+    assert.equal(mem.searchHistory({ scope: 'group:1001', query: 'AlphaSecret' }).total, 0);
+    assert.equal(mem.searchHistory({ scope: 'group:1001', query: '4L' }).total, 0);
+    assert.equal(mem.searchHistory({ scope: 'private:999000', query: '4L' }).total, 0);
+    assert.equal(mem.getHistoryContext({ scope: 'private:999000', eventId: anchorId }).ok, false);
+    assert.equal(mem.searchHistory({ scope: 'global', query: '电饭煲' }).ok, false);
+  } finally {
+    mem.close();
+    fs.rmSync(tmpDir, { recursive: true, force: true });
+  }
+});
+
+test('prompt-audit pre-toggle savings estimate & /api/usage/savings-estimate route', async () => {
+  const estOff = estimatePreToggleSavings({
+    cfg: {
+      role: { injectEveryNWakes: 1 },
+      slang: { autoExtract: true },
+      agy: { contextGuard: { enabled: false } },
+      socialV2: { silenceJudge: { mode: 'off' }, wake: { preSleepWaitEnabled: true }, repeatChain: { enabled: false } },
+    },
+    overrides: { dailyTurns: 60 },
+  });
+  const estMax = estimatePreToggleSavings({
+    cfg: {
+      role: { injectEveryNWakes: 12 },
+      slang: { autoExtract: false },
+      agy: { contextGuard: { enabled: true, maxContextTokens: 65000 } },
+      socialV2: { silenceJudge: { mode: 'active' }, wake: { preSleepWaitEnabled: false }, repeatChain: { enabled: true } },
+    },
+    overrides: { dailyTurns: 60 },
+  });
+  assert.equal(estOff.items.length, 6);
+  assert.equal(estOff.alreadySavedDailyTokens, 0);
+  assert.ok(estOff.totalPotentialDailyTokens > 0);
+  assert.ok(estMax.alreadySavedDailyTokens > 0);
+  assert.equal(estMax.totalPotentialDailyTokens, 0);
+
+  const promptAudit = createPromptAuditStore();
+  const router = createBridgeRouter({
+    getCfg: () => ({ allow: { groups: ['101'] }, socialV2: { silenceJudge: { mode: 'shadow' } }, agy: { contextGuard: { enabled: true, maxContextTokens: 80000 } } }),
+    botPermissions: { getConfig: () => ({ global: {} }), updateConfig: () => ({}) },
+    silenceJudge: { getStats: () => ({ totalEvaluated: 50, wouldSkip: 15, actuallyBlocked: 0 }), getConfig: () => ({}), resetStats: () => {}, updateConfig: () => ({}) },
+    promptAudit,
+    runtimeMetrics: { getSnapshot: () => ({ counters: { wakeCount: 90 } }) },
+    tokenLedger: { summary: () => ({ totals: {} }), stats: () => ({}), series: () => ({}), conversation: () => null, recent: () => [], reset: () => {} },
+    priceTable: { symbol: '$' },
+    getBoundBridgePort: () => 3120,
+  });
+
+  const sent = [];
+  const helpers = {
+    readBody: async () => ({}),
+    sendJson: (payload, status = 200) => sent.push({ payload, status }),
+  };
+
+  assert.equal(
+    await router({ method: 'GET', headers: { 'x-agent-token': 'tok' } }, {}, new URL('http://127.0.0.1:3120/api/usage/savings-estimate'), helpers),
+    true,
+  );
+  assert.equal(sent.at(-1).status, 403);
+
+  assert.equal(
+    await router({ method: 'GET', headers: {} }, {}, new URL('http://127.0.0.1:3120/api/usage/savings-estimate?dailyTurns=120&silenceMode=active'), helpers),
+    true,
+  );
+  assert.equal(sent.at(-1).status, 200);
+  assert.equal(sent.at(-1).payload.ok, true);
+  assert.equal(sent.at(-1).payload.dailyTurnsBasis, 120);
+  assert.equal(sent.at(-1).payload.currencySymbol, '$');
+});
+
+test('mcp-onebot-safe & bridge: qq_search_history & qq_get_history_context wiring', () => {
+  const mcpSrc = fs.readFileSync(path.join(process.cwd(), 'src', 'mcp-onebot-safe.js'), 'utf8');
+  assert.match(mcpSrc, /'qq_search_history'/);
+  assert.match(mcpSrc, /\/api\/socialV2\/history-search\?/);
+  assert.match(mcpSrc, /'qq_get_history_context'/);
+  assert.match(mcpSrc, /\/api\/socialV2\/history-context\?/);
+
+  const bridgeSrc = fs.readFileSync(path.join(process.cwd(), 'src', 'bridge.js'), 'utf8');
+  assert.match(bridgeSrc, /url\.pathname === '\/api\/socialV2\/history-search'/);
+  assert.match(bridgeSrc, /sqliteMemory\.searchHistory\(/);
+  assert.match(bridgeSrc, /url\.pathname === '\/api\/socialV2\/history-context'/);
+  assert.match(bridgeSrc, /sqliteMemory\.getHistoryContext\(/);
+  assert.match(bridgeSrc, /sqliteMemory\.listHistoryPage\(/);
+});
+
+test('extensions-loader: 热加载、命令/生命周期钩子、异常隔离与启停持久化', async () => {
+  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'hakimi-ext-'));
+  const extDir = path.join(tmpDir, 'extensions');
+  const stateDir = path.join(tmpDir, 'state');
+  try {
+    const mgr = createExtensionManager({ extensionsDir: extDir, stateDir });
+    await mgr.init();
+    assert.ok(fs.existsSync(path.join(extDir, '_example-ping.example.mjs')));
+    assert.equal(mgr.list().length, 0);
+
+    // 放入两个扩展：一个正常扩展、一个抛错扩展
+    fs.writeFileSync(
+      path.join(extDir, 'ping.mjs'),
+      `export default {
+        id: 'ping-ext',
+        name: 'Ping',
+        version: '1.0.0',
+        commands: { '/ping': async ({ sessionKey }) => ({ handled: true, reply: 'pong:' + sessionKey }) },
+        hooks: {
+          onBeforeWake: async ({ reason }) => ({ skip: reason === 'skipme' }),
+        },
+      };`,
+      'utf8',
+    );
+    fs.writeFileSync(
+      path.join(extDir, 'boom.mjs'),
+      `export default {
+        id: 'boom-ext',
+        hooks: { onMessage: async () => { throw new Error('boom error'); } },
+      };`,
+      'utf8',
+    );
+
+    await mgr.reload();
+    assert.equal(mgr.list().length, 2);
+
+    const cmdRes = await mgr.runCommand('/ping arg', { sessionKey: 'group:101' });
+    assert.equal(cmdRes.handled, true);
+    assert.equal(cmdRes.reply, 'pong:group:101');
+
+    // boom-ext 异常不会阻断钩子返回
+    const msgRes = await mgr.runHook('onMessage', { sessionKey: 'group:101', text: 'hi' });
+    assert.equal(msgRes.blocked, false);
+    const boomMeta = mgr.list().find((e) => e.id === 'boom-ext');
+    assert.equal(boomMeta.errorCount, 1);
+
+    const wakeSkip = await mgr.runHook('onBeforeWake', { sessionKey: 'group:101', reason: 'skipme' });
+    assert.equal(wakeSkip.skip, true);
+
+    // 禁用状态持久化跨实例生效
+    assert.equal(mgr.setEnabled('ping-ext', false).enabled, false);
+    const mgr2 = createExtensionManager({ extensionsDir: extDir, stateDir });
+    await mgr2.init();
+    assert.equal(mgr2.list().find((e) => e.id === 'ping-ext').enabled, false);
+    assert.equal((await mgr2.runCommand('/ping', { sessionKey: 'group:101' })).handled, false);
+  } finally {
+    fs.rmSync(tmpDir, { recursive: true, force: true });
+  }
+});
+
+function makeSolidGradientPng(width, height, invert = false) {
+  const sig = Buffer.from([137, 80, 78, 71, 13, 10, 26, 10]);
+  const chunk = (type, data) => {
+    const len = Buffer.alloc(4);
+    len.writeUInt32BE(data.length, 0);
+    const typeBuf = Buffer.from(type, 'ascii');
+    const crc = zlib.crc32(Buffer.concat([typeBuf, data]));
+    const crcBuf = Buffer.alloc(4);
+    crcBuf.writeUInt32BE(crc >>> 0, 0);
+    return Buffer.concat([len, typeBuf, data, crcBuf]);
+  };
+  const ihdr = Buffer.alloc(13);
+  ihdr.writeUInt32BE(width, 0);
+  ihdr.writeUInt32BE(height, 4);
+  ihdr[8] = 8; // bit depth
+  ihdr[9] = 0; // grayscale
+  const raw = Buffer.alloc((width + 1) * height);
+  for (let y = 0; y < height; y += 1) {
+    raw[y * (width + 1)] = 0;
+    for (let x = 0; x < width; x += 1) {
+      const val = Math.round(((x + y) / (width + height)) * 240);
+      raw[y * (width + 1) + 1 + x] = invert ? (255 - val) : val;
+    }
+  }
+  const idat = zlib.deflateSync(raw);
+  return Buffer.concat([sig, chunk('IHDR', ihdr), chunk('IDAT', idat), chunk('IEND', Buffer.alloc(0))]);
+}
+
+test('sticker-ops: dHash 相似度聚类、批量去重入库与自动打标', async () => {
+  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'hakimi-st-ops-'));
+  try {
+    const pngA = makeSolidGradientPng(18, 16, false);
+    const pngB = makeSolidGradientPng(20, 18, false); // 不同分辨率但同内容
+    const pngC = makeSolidGradientPng(18, 16, true);  // 反向渐变
+
+    const hA = computeImageDHash(pngA);
+    const hB = computeImageDHash(pngB);
+    const hC = computeImageDHash(pngC);
+    assert.match(hA, /^[0-9a-f]{16}$/);
+    assert.ok(hammingDistanceHex(hA, hB) <= 4, `同内容不同分辨率 dHash 距离应很小，实测 ${hammingDistanceHex(hA, hB)}`);
+    assert.ok(hammingDistanceHex(hA, hC) >= 20, `反向渐变 dHash 距离应较大，实测 ${hammingDistanceHex(hA, hC)}`);
+
+    const dupRep = findDuplicateStickers([
+      { id: 'keep1', desc: '渐变A', dhash: hA, useCount: 5 },
+      { id: 'dup1', desc: '渐变B', dhash: hB, useCount: 0 },
+      { id: 'uniq1', desc: '反向C', dhash: hC, useCount: 1 },
+    ], { maxDistance: 6 });
+    assert.equal(dupRep.totalDuplicates, 1);
+    assert.equal(dupRep.groups[0].keepId, 'keep1');
+    assert.equal(dupRep.groups[0].duplicates[0].id, 'dup1');
+
+    const batchRes = importStickerBatch({
+      pack: 'neko',
+      userStickersDir: tmpDir,
+      files: [
+        { name: '开心猫猫.png', buffer: pngA },
+        { name: '开心猫猫_重图.png', buffer: pngB },
+        { name: 'bad.txt', buffer: Buffer.from('not image') },
+        { name: '生气咬人.png', buffer: pngC },
+      ],
+    });
+    assert.equal(batchRes.importedCount, 2);
+    assert.equal(batchRes.skippedCount, 2);
+    assert.ok(fs.existsSync(path.join(tmpDir, 'neko', '开心猫猫.png')));
+
+    const tagRes = await runStickerBatchAutoTag({ entries: batchRes.imported });
+    assert.equal(tagRes.updatedCount, 2);
+    assert.ok(batchRes.imported[0].tags.includes('开心'));
+    assert.ok(batchRes.imported[1].tags.includes('生气'));
+  } finally {
+    fs.rmSync(tmpDir, { recursive: true, force: true });
+  }
+});
+
+test('agy-client: BOT_AGY_HOME 环境隔离与 resolvePinnedAgyBinary SHA-256 锁版校验', () => {
+  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'hakimi-pin-'));
+  try {
+    const botHome = path.join(tmpDir, 'bot-agy-home');
+    const env = buildAgyCliEnv({ botAgyHome: botHome, boundKey: 'group:123', baseEnv: { PATH: 'X' } });
+    assert.equal(env.HOME, botHome);
+    assert.equal(env.USERPROFILE, botHome);
+    assert.equal(env.AGY_HOME, botHome);
+    assert.equal(env.QQ_BRIDGE_SELF_KEY, 'group:123');
+    assert.ok(fs.existsSync(botHome));
+
+    const dataDir = path.join(tmpDir, 'data');
+    const stateDir = path.join(dataDir, 'state');
+    const pinnedDir = path.join(dataDir, 'pinned-agy');
+    fs.mkdirSync(stateDir, { recursive: true });
+    fs.mkdirSync(pinnedDir, { recursive: true });
+    const fakeBin = path.join(pinnedDir, 'agy.exe');
+    fs.writeFileSync(fakeBin, 'pinned-binary-v1', 'utf8');
+    const sha = crypto.createHash('sha256').update(fs.readFileSync(fakeBin)).digest('hex');
+    fs.writeFileSync(path.join(stateDir, 'pinned-agy.json'), JSON.stringify({ binaryPath: fakeBin, sha256: sha }), 'utf8');
+
+    assert.equal(resolvePinnedAgyBinary(dataDir), fakeBin);
+    assert.equal(resolveAgyBinary('', { dataDir }), fakeBin);
+
+    // 篡改后 SHA-256 校验失败并拒用
+    fs.writeFileSync(fakeBin, 'tampered', 'utf8');
+    assert.equal(resolvePinnedAgyBinary(dataDir), '');
+  } finally {
+    fs.rmSync(tmpDir, { recursive: true, force: true });
+  }
+});
+
+test('extensions-and-stickers router: 权限拦截与管理接口路由', async () => {
+  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'hakimi-ext-route-'));
+  try {
+    const mgr = createExtensionManager({ extensionsDir: path.join(tmpDir, 'ext'), stateDir: path.join(tmpDir, 'state') });
+    await mgr.init();
+    const entries = [{ id: 'local:neko/笑.png', desc: '笑', tags: [] }];
+    const router = createBridgeRouter({
+      getCfg: () => ({ allow: { groups: ['101'] } }),
+      extensionManager: mgr,
+      getStickerEntries: () => entries,
+      setStickerEntries: () => {},
+      saveStickerStoreSafe: () => {},
+      USER_STICKERS_DIR: path.join(tmpDir, 'stickers'),
+      botPermissions: { getConfig: () => ({ global: {} }), updateConfig: () => ({}) },
+      silenceJudge: { getStats: () => ({}), getConfig: () => ({}), resetStats: () => {}, updateConfig: () => ({}) },
+      promptAudit: createPromptAuditStore(),
+      tokenLedger: { summary: () => ({ totals: {} }), stats: () => ({}), series: () => ({}), conversation: () => null, recent: () => [], reset: () => {} },
+      priceTable: { symbol: '$' },
+      getBoundBridgePort: () => 3120,
+    });
+    const sent = [];
+    const helpers = { readBody: async () => ({}), sendJson: (payload, status = 200) => sent.push({ payload, status }) };
+
+    assert.equal(await router({ method: 'GET', headers: { 'x-agent-token': 't' } }, {}, new URL('http://127.0.0.1:3120/api/extensions'), helpers), true);
+    assert.equal(sent.at(-1).status, 403);
+
+    assert.equal(await router({ method: 'GET', headers: {} }, {}, new URL('http://127.0.0.1:3120/api/extensions'), helpers), true);
+    assert.equal(sent.at(-1).payload.ok, true);
+
+    assert.equal(await router({ method: 'POST', headers: {} }, {}, new URL('http://127.0.0.1:3120/api/stickers/dedup-scan'), helpers), true);
+    assert.equal(sent.at(-1).payload.ok, true);
+
+    assert.equal(await router({ method: 'POST', headers: {} }, {}, new URL('http://127.0.0.1:3120/api/stickers/auto-tag'), helpers), true);
+    assert.equal(sent.at(-1).payload.ok, true);
+    assert.equal(sent.at(-1).payload.updatedCount, 1);
+  } finally {
+    fs.rmSync(tmpDir, { recursive: true, force: true });
+  }
 });

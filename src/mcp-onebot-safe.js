@@ -776,7 +776,7 @@ server.tool(
 
 server.tool(
   'qq_get_recent_messages',
-  '查看指定会话的最近消息（只读），支持 offset 扩大范围。',
+  '查看指定会话的最近消息（只读），支持 offset 扩大范围；若需按关键词/发言人/时间翻查更早历史聊天，请使用 qq_search_history / qq_get_history_context。',
   {
     key: z.string().describe('会话 key，格式 group:群号 或 private:QQ号'),
     token: z.string().describe('会话令牌（见唤醒提示中的【会话令牌】）'),
@@ -789,6 +789,82 @@ server.tool(
       return { content: [{ type: 'text', text: serializeModelData(data) }] };
     } catch (error) {
       return { content: [{ type: 'text', text: `获取最近消息失败：${error?.message ?? error}` }], isError: true };
+    }
+  }
+);
+
+function parseFlexibleTimeMs(val) {
+  if (val === undefined || val === null || val === '') return 0;
+  if (typeof val === 'number' && Number.isFinite(val)) return val > 0 && val < 1e12 ? val * 1000 : val;
+  const s = String(val).trim();
+  if (/^\d+$/.test(s)) {
+    const n = Number(s);
+    return n > 0 && n < 1e12 ? n * 1000 : n;
+  }
+  const parsed = Date.parse(s);
+  return Number.isFinite(parsed) && parsed > 0 ? parsed : 0;
+}
+
+server.tool(
+  'qq_search_history',
+  '在当前会话的更早历史聊天记录中按关键词、发言人或时间范围分页检索（只读，严格单会话隔离）。命中后可拿条目的 id 传给 qq_get_history_context 查看前后完整上下文。',
+  {
+    key: z.string().describe('会话 key，格式 group:群号 或 private:QQ号'),
+    token: z.string().describe('会话令牌（见唤醒提示中的【会话令牌】）'),
+    query: z.string().optional().describe('检索关键词（可选；省略时按时间倒序浏览历史记录）'),
+    sender: z.string().optional().describe('按发言人昵称模糊过滤（可选）'),
+    userId: z.string().optional().describe('按发言人 QQ 号精确过滤（可选）'),
+    daysAgo: z.number().optional().describe('仅查最近 N 天内（例如 7 表示最近 7 天，可选）'),
+    startTime: z.union([z.number(), z.string()]).optional().describe('起始时间（毫秒时间戳或 ISO 日期字符串，可选）'),
+    endTime: z.union([z.number(), z.string()]).optional().describe('结束时间（毫秒时间戳或 ISO 日期字符串，可选）'),
+    limit: z.number().optional().describe('单页条数，默认 15，最大 50'),
+    offset: z.number().optional().describe('翻页偏移量，默认 0')
+  },
+  async ({ key, token, query, sender, userId, daysAgo, startTime, endTime, limit, offset }) => {
+    try {
+      const qs = new URLSearchParams({ key });
+      if (query) qs.set('q', query);
+      if (sender) qs.set('sender', sender);
+      if (userId) qs.set('userId', userId);
+      if (Number(daysAgo) > 0) qs.set('daysAgo', String(daysAgo));
+      const afterMs = parseFlexibleTimeMs(startTime);
+      const beforeMs = parseFlexibleTimeMs(endTime);
+      if (afterMs > 0) qs.set('afterTs', String(afterMs));
+      if (beforeMs > 0) qs.set('beforeTs', String(beforeMs));
+      if (limit !== undefined) qs.set('limit', String(limit));
+      if (offset !== undefined) qs.set('offset', String(offset));
+      const data = await agentApi(`/api/socialV2/history-search?${qs.toString()}`, { headers: { 'x-agent-token': token } });
+      return { content: [{ type: 'text', text: serializeModelData(data) }] };
+    } catch (error) {
+      return { content: [{ type: 'text', text: `历史聊天检索失败：${error?.message ?? error}` }], isError: true };
+    }
+  }
+);
+
+server.tool(
+  'qq_get_history_context',
+  '按历史消息 eventId 还原前后上下文对话，或传 beforeId/limit 沿时间轴继续向前翻页查老聊天（只读，严格单会话隔离）。',
+  {
+    key: z.string().describe('会话 key，格式 group:群号 或 private:QQ号'),
+    token: z.string().describe('会话令牌（见唤醒提示中的【会话令牌】）'),
+    eventId: z.number().optional().describe('来自 qq_search_history 的历史消息 id；传入时返回该条前后的对话上下文'),
+    before: z.number().optional().describe('与 eventId 配合：锚点前取几条，默认 6，最大 20'),
+    after: z.number().optional().describe('与 eventId 配合：锚点后取几条，默认 6，最大 20'),
+    beforeId: z.number().optional().describe('不传 eventId 时按时间轴向前翻页：取 id 小于此值的更早消息'),
+    limit: z.number().optional().describe('向前翻页条数，默认 20，最大 50')
+  },
+  async ({ key, token, eventId, before, after, beforeId, limit }) => {
+    try {
+      const qs = new URLSearchParams({ key });
+      if (Number(eventId) > 0) qs.set('eventId', String(eventId));
+      if (before !== undefined) qs.set('before', String(before));
+      if (after !== undefined) qs.set('after', String(after));
+      if (Number(beforeId) > 0) qs.set('beforeId', String(beforeId));
+      if (limit !== undefined) qs.set('limit', String(limit));
+      const data = await agentApi(`/api/socialV2/history-context?${qs.toString()}`, { headers: { 'x-agent-token': token } });
+      return { content: [{ type: 'text', text: serializeModelData(data) }] };
+    } catch (error) {
+      return { content: [{ type: 'text', text: `获取历史上下文失败：${error?.message ?? error}` }], isError: true };
     }
   }
 );

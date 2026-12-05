@@ -5,6 +5,7 @@ import { createMemoryV2Routes } from './memory-v2.js';
 import { createSharedMemoryAndGenericRoutes } from './shared-memory.js';
 import { createBilibiliRoutes } from './bilibili.js';
 import { createUsageAndSystemRoutes } from './usage-and-system.js';
+import { createExtensionsAndStickersRoutes } from './extensions-and-stickers.js';
 
 /**
  * 按模块顺序组合 HTTP 子路由分发器；命中任一子路由则返回 `true`，未命中返回 `false` 交由主处理器处理。
@@ -16,6 +17,7 @@ export function createBridgeRouter(ctx) {
     createUsageAndSystemRoutes(ctx),
     createSharedMemoryAndGenericRoutes(ctx),
     createBilibiliRoutes(ctx),
+    createExtensionsAndStickersRoutes(ctx),
   ];
 
   return async function dispatchBridgeRoute(req, res, url, helpers) {

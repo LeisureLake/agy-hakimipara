@@ -5,6 +5,8 @@
  * 便于直观看清角色卡、记忆、黑话、消息快照与系统引导谁最耗上下文额度。
  */
 
+import { DEFAULT_PRICE_TABLE, ratesAt } from './model-prices.js';
+
 export const PROMPT_AUDIT_LABELS = Object.freeze({
   role: '角色卡',
   sqliteMemory: 'SQLite 长期记忆',
@@ -140,5 +142,189 @@ export function createPromptAuditStore({ maxEntries = 40 } = {}) {
     record,
     getReport,
     clear,
+  };
+}
+
+/**
+ * 事前省流预估（开关前算账）：
+ * 根据真实 Prompt 构成均值、运行态统计与当前价格表，计算各省流开关当前已省流量及开启/收紧后的日均潜在节省额度。
+ */
+export function estimatePreToggleSavings({
+  cfg = {},
+  auditReport = null,
+  runtimeMetrics = null,
+  silenceStats = null,
+  priceTable = null,
+  modelId = '',
+  overrides = {},
+} = {}) {
+  const safeCfg = cfg && typeof cfg === 'object' ? cfg : {};
+  const ov = overrides && typeof overrides === 'object' ? overrides : {};
+  const table = (priceTable && typeof priceTable === 'object' && priceTable.models && typeof priceTable.models === 'object')
+    ? priceTable
+    : DEFAULT_PRICE_TABLE;
+  const rates = ratesAt(String(modelId || table.fallbackModel || ''), Date.now(), table);
+  const blendedPerMillion = (Number(rates.cacheHit) || 0) * 0.65
+    + (Number(rates.cacheMiss) || 0) * 0.25
+    + (Number(rates.output) || 0) * 0.10;
+  const unit = Math.max(1, Number(rates.unit) || 1e6);
+  const toCost = (tokens) => Math.round(((Math.max(0, Number(tokens) || 0) / unit) * blendedPerMillion) * 10000) / 10000;
+
+  let dailyTurnsBasis = Number(ov.dailyTurns);
+  if (!Number.isFinite(dailyTurnsBasis) || dailyTurnsBasis <= 0) {
+    const snapWakes = Number(runtimeMetrics?.counters?.wakeCount || 0);
+    dailyTurnsBasis = snapWakes >= 10 ? Math.min(300, Math.max(30, snapWakes)) : 60;
+  } else {
+    dailyTurnsBasis = Math.min(1000, Math.max(5, Math.round(dailyTurnsBasis)));
+  }
+
+  const avgList = Array.isArray(auditReport?.averageBreakdown) ? auditReport.averageBreakdown : [];
+  const sumAvgTokens = avgList.reduce((acc, row) => acc + (Number(row?.avgTokens) || 0), 0);
+  const roleRow = avgList.find((row) => row?.id === 'role');
+  const avgTurnTokens = sumAvgTokens > 0
+    ? Math.max(1500, Math.round(sumAvgTokens))
+    : Math.max(1500, Number(auditReport?.latest?.totalTokens) || 12000);
+  const avgRoleTokens = roleRow && Number(roleRow.avgTokens) > 0
+    ? Math.max(300, Math.round(roleRow.avgTokens))
+    : 1800;
+
+  const silenceMode = ['off', 'shadow', 'active'].includes(ov.silenceMode)
+    ? ov.silenceMode
+    : (safeCfg.socialV2?.silenceJudge?.mode || 'shadow');
+  const sEvaluated = Number(silenceStats?.totalEvaluated) || 0;
+  const sWould = (Number(silenceStats?.wouldSkip) || 0) + (Number(silenceStats?.actuallyBlocked) || 0);
+  const silenceSkipRatio = sEvaluated >= 10
+    ? Math.min(0.45, Math.max(0.05, sWould / sEvaluated))
+    : 0.18;
+
+  const cgCfg = safeCfg.agy?.contextGuard || {};
+  const cgEnabled = ov.contextGuardEnabled !== undefined ? Boolean(ov.contextGuardEnabled) : (cgCfg.enabled !== false);
+  const cgMaxTokens = Number.isFinite(Number(ov.maxContextTokens)) && Number(ov.maxContextTokens) > 0
+    ? Number(ov.maxContextTokens)
+    : (Number(cgCfg.maxContextTokens) || 80000);
+  const cgTargetMaxTokens = 65000;
+  const cgMaxRatio = 0.38;
+  const cgCurrentRatio = !cgEnabled ? 0 : (cgMaxTokens <= 65000 ? 0.38 : (cgMaxTokens <= 80000 ? 0.28 : 0.18));
+
+  const preSleepWaitEnabled = ov.preSleepWaitEnabled !== undefined
+    ? Boolean(ov.preSleepWaitEnabled)
+    : (safeCfg.socialV2?.wake?.preSleepWaitEnabled === true);
+  const slangAutoExtract = ov.slangAutoExtract !== undefined
+    ? Boolean(ov.slangAutoExtract)
+    : (safeCfg.slang?.autoExtract === true);
+  const injectEveryNWakes = Number.isFinite(Number(ov.injectEveryNWakes)) && Number(ov.injectEveryNWakes) >= 1
+    ? Math.round(Number(ov.injectEveryNWakes))
+    : Math.max(1, Number(safeCfg.role?.injectEveryNWakes) || 12);
+  const repeatChainEnabled = ov.repeatChainEnabled !== undefined
+    ? Boolean(ov.repeatChainEnabled)
+    : (safeCfg.socialV2?.repeatChain?.enabled !== false);
+
+  const rawItems = [
+    {
+      id: 'silenceJudgeActive',
+      label: '沉默判官拦截（active 模式）',
+      enabled: silenceMode === 'active',
+      currentState: silenceMode === 'active' ? '已开启 (active)' : (silenceMode === 'shadow' ? '影子观察 (shadow)' : '已关闭 (off)'),
+      perTriggerTokens: avgTurnTokens,
+      savedDailyTokens: silenceMode === 'active' ? Math.round(dailyTurnsBasis * silenceSkipRatio * avgTurnTokens) : 0,
+      potentialDailyTokens: silenceMode === 'active' ? 0 : Math.round(dailyTurnsBasis * silenceSkipRatio * avgTurnTokens),
+      recommendation: silenceMode === 'active' ? '已生效，正在拦截纯水群消息' : '切换为 active 可在网关 0-Token 拦截无营养短句',
+    },
+    (() => {
+      const targetTokens = Math.round(dailyTurnsBasis * avgTurnTokens * cgMaxRatio);
+      const savedTokens = Math.round(dailyTurnsBasis * avgTurnTokens * cgCurrentRatio);
+      const potentialTokens = Math.max(0, targetTokens - savedTokens);
+      return {
+        id: 'contextGuardTight',
+        label: '上下文定量换新护栏',
+        enabled: cgEnabled && cgMaxTokens <= cgTargetMaxTokens,
+        currentState: !cgEnabled ? '已关闭' : (cgMaxTokens <= 65000 ? `紧档 (${Math.round(cgMaxTokens / 1000)}k)` : `标准 (${Math.round(cgMaxTokens / 1000)}k)`),
+        perTriggerTokens: Math.round(avgTurnTokens * 1.4),
+        savedDailyTokens: savedTokens,
+        potentialDailyTokens: potentialTokens,
+        recommendation: !cgEnabled
+          ? '开启定量换新并设为 65k 可大幅砍掉长对话尾气'
+          : (cgMaxTokens > 65000 ? '上限收紧至 65k 可进一步降低长程缓存重算' : '已在推荐省流紧档'),
+      };
+    })(),
+    {
+      id: 'preSleepWaitOff',
+      label: '关闭 5 分钟沉睡前蹲守',
+      enabled: !preSleepWaitEnabled,
+      currentState: preSleepWaitEnabled ? '已开启（每轮强制蹲守）' : '已关闭（省流默认）',
+      perTriggerTokens: Math.round(avgTurnTokens * 0.85),
+      savedDailyTokens: !preSleepWaitEnabled ? Math.round(dailyTurnsBasis * 0.22 * avgTurnTokens) : 0,
+      potentialDailyTokens: !preSleepWaitEnabled ? 0 : Math.round(dailyTurnsBasis * 0.22 * avgTurnTokens),
+      recommendation: !preSleepWaitEnabled ? '已关闭，群聊可直接收尾' : '建议关闭，避免空闲群每次收尾多等 5 分钟续杯',
+    },
+    (() => {
+      const bgRuns = Math.max(4, Math.round(dailyTurnsBasis * 0.12));
+      const fullBgTokens = bgRuns * 8500;
+      return {
+        id: 'slangLearnerThrottle',
+        label: '后台黑话自动抽取节流',
+        enabled: !slangAutoExtract,
+        currentState: slangAutoExtract ? '后台自动抽取中' : '已设为手动 / 静默',
+        perTriggerTokens: 8500,
+        savedDailyTokens: !slangAutoExtract ? fullBgTokens : 0,
+        potentialDailyTokens: !slangAutoExtract ? 0 : fullBgTokens,
+        recommendation: !slangAutoExtract ? '已避免后台无人值守抽词消耗与弹窗' : '建议改为按需手动抽取',
+      };
+    })(),
+    (() => {
+      const targetSaved = Math.round(dailyTurnsBasis * avgRoleTokens * (1 - 1 / 12));
+      const curRatio = injectEveryNWakes > 1 ? (1 - 1 / injectEveryNWakes) : 0;
+      const savedTokens = Math.round(dailyTurnsBasis * avgRoleTokens * curRatio);
+      const potentialTokens = Math.max(0, targetSaved - savedTokens);
+      return {
+        id: 'roleInjectInterval',
+        label: '角色卡稀疏全量注入',
+        enabled: injectEveryNWakes >= 12,
+        currentState: injectEveryNWakes <= 1 ? '每轮全量注入' : `每 ${injectEveryNWakes} 轮全量一次`,
+        perTriggerTokens: Math.round(avgRoleTokens * 0.85),
+        savedDailyTokens: savedTokens,
+        potentialDailyTokens: potentialTokens,
+        recommendation: injectEveryNWakes >= 12 ? '已大幅减少重复角色卡文本输入' : '建议设 injectEveryNWakes ≥ 12',
+      };
+    })(),
+    (() => {
+      const chainDailyTokens = Math.max(1, Math.round(dailyTurnsBasis * 0.06)) * avgTurnTokens;
+      return {
+        id: 'repeatChainZeroToken',
+        label: '0-Token 跟风复读拦截',
+        enabled: repeatChainEnabled,
+        currentState: repeatChainEnabled ? '已开启' : '已关闭',
+        perTriggerTokens: avgTurnTokens,
+        savedDailyTokens: repeatChainEnabled ? chainDailyTokens : 0,
+        potentialDailyTokens: repeatChainEnabled ? 0 : chainDailyTokens,
+        recommendation: repeatChainEnabled ? '已开启，三人刷屏同句由网关 0-Token 代发' : '开启后无需唤醒大模型即可自动跟风接龙',
+      };
+    })(),
+  ];
+
+  let totalPotentialDailyTokens = 0;
+  let alreadySavedDailyTokens = 0;
+  const items = rawItems.map((it) => {
+    totalPotentialDailyTokens += it.potentialDailyTokens;
+    alreadySavedDailyTokens += it.savedDailyTokens;
+    return {
+      ...it,
+      potentialDailyCost: toCost(it.potentialDailyTokens),
+      savedDailyCost: toCost(it.savedDailyTokens),
+    };
+  });
+
+  return {
+    dailyTurnsBasis,
+    avgTurnTokens,
+    avgRoleTokens,
+    model: rates.model,
+    currency: rates.currency,
+    currencySymbol: priceTable?.symbol || rates.symbol || '¥',
+    totalPotentialDailyTokens,
+    totalPotentialDailyCost: toCost(totalPotentialDailyTokens),
+    alreadySavedDailyTokens,
+    alreadySavedDailyCost: toCost(alreadySavedDailyTokens),
+    items,
   };
 }

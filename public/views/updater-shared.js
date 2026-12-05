@@ -903,3 +903,181 @@ document.getElementById('cgCompactAllBtn')?.addEventListener('click', async func
   }
 });
 
+
+// ── 热插拔扩展插件 & 表情包批量运维面板（operations 页签）────────────────────
+function renderExtensionsTable(data) {
+  const listEl = document.getElementById('extList');
+  const dirEl = document.getElementById('extDirHint');
+  if (dirEl && data?.stats?.extensionsDir) {
+    dirEl.textContent = `目录：${data.stats.extensionsDir}`;
+  }
+  if (!listEl) return;
+  const list = Array.isArray(data?.extensions) ? data.extensions : [];
+  if (!list.length) {
+    listEl.innerHTML = '<div class="meta">当前未加载活动扩展；可在数据目录 <code>extensions/</code> 中把 <code>_example-ping.example.mjs</code> 改名为 <code>ping.mjs</code> 测试热加载。</div>';
+    return;
+  }
+  let html = '<table><tr><th>扩展名 / ID</th><th>版本</th><th>能力</th><th>状态</th><th>统计 / 错误</th><th>操作</th></tr>';
+  for (const ext of list) {
+    const caps = [
+      ...(ext.commands || []).map((c) => `<code>${esc(c)}</code>`),
+      ...(ext.hooks || []).map((h) => `<span class="pill b">${esc(h)}</span>`),
+    ].join(' ') || '<span class="meta">无</span>';
+    const stateBadge = ext.loadFailed
+      ? '<span class="pill r">加载失败</span>'
+      : (ext.enabled ? '<span class="pill g">已启用</span>' : '<span class="pill y">已停用</span>');
+    const statLine = `命中 ${Number(ext.hitCount) || 0} · 异常 ${Number(ext.errorCount) || 0}`
+      + (ext.lastError ? `<div class="meta err">${esc(ext.lastError)}</div>` : '');
+    html += '<tr>'
+      + `<td><b>${esc(ext.name)}</b> <code style="font-size:11px">${esc(ext.id)}</code><div class="meta">${esc(ext.description || ext.fileName || '')}</div></td>`
+      + `<td>${esc(ext.version || '1.0.0')}</td>`
+      + `<td>${caps}</td>`
+      + `<td>${stateBadge}</td>`
+      + `<td class="meta">${statLine}</td>`
+      + `<td><button type="button" class="small" data-ext-toggle="${esc(ext.id)}" data-ext-next="${ext.enabled ? '0' : '1'}" ${ext.loadFailed ? 'disabled' : ''}>${ext.enabled ? '停用' : '启用'}</button></td>`
+      + '</tr>';
+  }
+  listEl.innerHTML = html + '</table>';
+  listEl.querySelectorAll('[data-ext-toggle]').forEach((btn) => btn.addEventListener('click', async () => {
+    const id = btn.dataset.extToggle;
+    const enabled = btn.dataset.extNext === '1';
+    btn.disabled = true;
+    try {
+      const r = await api('/api/extensions/toggle', 'POST', { id, enabled });
+      if (r?.ok) {
+        renderExtensionsTable(r);
+        showConsoleToast(`扩展 ${id} 已${enabled ? '启用' : '停用'}`);
+      } else {
+        uiAlert('❌ ' + (r?.error || '操作失败'));
+      }
+    } finally {
+      btn.disabled = false;
+    }
+  }));
+}
+
+async function refreshExtensionsPanel() {
+  if (!document.getElementById('extList')) return;
+  try {
+    const r = await api('/api/extensions');
+    if (r?.ok) renderExtensionsTable(r);
+  } catch {}
+}
+
+document.getElementById('extReloadBtn')?.addEventListener('click', async function () {
+  this.disabled = true;
+  try {
+    const r = await api('/api/extensions/reload', 'POST', {});
+    if (r?.ok) {
+      renderExtensionsTable(r);
+      showConsoleToast(`已热重载扩展目录（当前 ${r.extensions?.length || 0} 个）`);
+    } else {
+      uiAlert('❌ ' + (r?.error || '重载失败'));
+    }
+  } finally {
+    this.disabled = false;
+  }
+});
+
+function readFileAsBase64(file) {
+  return new Promise((resolve, reject) => {
+    const reader = new FileReader();
+    reader.onload = () => resolve(String(reader.result || ''));
+    reader.onerror = () => reject(new Error(`读取 ${file.name} 失败`));
+    reader.readAsDataURL(file);
+  });
+}
+
+async function uploadStickerBatchFiles(fileList) {
+  const outEl = document.getElementById('stickerOpsResult');
+  const rawFiles = Array.from(fileList || []).filter((f) => f && f.size > 0).slice(0, 30);
+  if (!rawFiles.length) return;
+  const pack = (document.getElementById('stickerBatchPack')?.value || 'custom').trim() || 'custom';
+  if (outEl) outEl.innerHTML = `<span class="meta">正在校验并计算 ${rawFiles.length} 张表情的 MD5 + dHash 指纹…</span>`;
+  try {
+    const payloadFiles = await Promise.all(rawFiles.map(async (f) => ({
+      name: f.name,
+      dataBase64: await readFileAsBase64(f),
+    })));
+    const r = await api('/api/stickers/batch-import', 'POST', { pack, files: payloadFiles });
+    if (r?.ok) {
+      const skippedHtml = (r.skipped || []).map((s) => `<li><code>${esc(s.name)}</code>：${esc(s.reason)}${s.duplicateOf ? ' → 重复于 ' + esc(s.duplicateOf) : ''}</li>`).join('');
+      if (outEl) {
+        outEl.innerHTML = `<div class="meta ok">✅ 批量入库完成（分组 <b>${esc(r.pack)}</b>）：成功 <b>${r.importedCount}</b> 张，跳过 <b>${r.skippedCount}</b> 张（总库存 ${r.total || 0} 条）</div>`
+          + (skippedHtml ? `<ul style="margin:6px 0 0 18px;font-size:12px">${skippedHtml}</ul>` : '');
+      }
+      showConsoleToast(`成功入库 ${r.importedCount} 张表情包`);
+    } else if (outEl) {
+      outEl.innerHTML = `<span class="meta err">❌ ${esc(r?.error || '入库失败')}</span>`;
+    }
+  } catch (err) {
+    if (outEl) outEl.innerHTML = `<span class="meta err">❌ ${esc(err?.message ?? err)}</span>`;
+  }
+}
+
+async function runStickerDedup(dryRun) {
+  const outEl = document.getElementById('stickerOpsResult');
+  if (!dryRun && !(await uiConfirm('确认清理检测到的 dHash/MD5 重复表情吗？仅会删除用户本地重复图片，内置表情不会被删改。'))) return;
+  if (outEl) outEl.innerHTML = `<span class="meta">${dryRun ? '正在扫描表情包 MD5 与 dHash 相似度…' : '正在清理重复表情…'}</span>`;
+  try {
+    const r = await api('/api/stickers/dedup-scan', 'POST', { dryRun, maxDistance: 6 });
+    if (!r?.ok) {
+      if (outEl) outEl.innerHTML = `<span class="meta err">❌ ${esc(r?.error || '扫描失败')}</span>`;
+      return;
+    }
+    const groupsHtml = (r.groups || []).slice(0, 12).map((g) => {
+      const dups = (g.duplicates || []).map((d) => `<code>${esc(d.id)}</code>(${esc(d.reason)}, d=${d.distance})`).join('、');
+      return `<li>保留 <code>${esc(g.keepId)}</code>（${esc(g.keepDesc)}） ← 重复：${dups}</li>`;
+    }).join('');
+    if (outEl) {
+      outEl.innerHTML = `<div class="meta ok">🔍 扫描 ${r.totalScanned} 条（补算指纹 ${r.hashedCount || 0} 条），检出重复 <b>${r.totalDuplicates}</b> 条`
+        + (dryRun ? '（预检模式，未删文件）' : `，已清理条目 ${r.removedCount} 条 / 本地文件 ${r.removedFiles} 个`)
+        + `</div>`
+        + (groupsHtml ? `<ul style="margin:6px 0 0 18px;font-size:12px">${groupsHtml}</ul>` : '');
+    }
+  } catch (err) {
+    if (outEl) outEl.innerHTML = `<span class="meta err">❌ ${esc(err?.message ?? err)}</span>`;
+  }
+}
+
+document.getElementById('stickerBatchPickBtn')?.addEventListener('click', () => {
+  document.getElementById('stickerBatchFileInput')?.click();
+});
+document.getElementById('stickerBatchFileInput')?.addEventListener('change', (ev) => {
+  void uploadStickerBatchFiles(ev.target.files);
+  ev.target.value = '';
+});
+(() => {
+  const dz = document.getElementById('stickerDropZone');
+  if (!dz) return;
+  dz.addEventListener('click', () => document.getElementById('stickerBatchFileInput')?.click());
+  dz.addEventListener('dragover', (ev) => { ev.preventDefault(); dz.style.borderColor = 'var(--accent)'; });
+  dz.addEventListener('dragleave', () => { dz.style.borderColor = 'var(--border-subtle)'; });
+  dz.addEventListener('drop', (ev) => {
+    ev.preventDefault();
+    dz.style.borderColor = 'var(--border-subtle)';
+    if (ev.dataTransfer?.files?.length) void uploadStickerBatchFiles(ev.dataTransfer.files);
+  });
+})();
+document.getElementById('stickerDedupScanBtn')?.addEventListener('click', () => void runStickerDedup(true));
+document.getElementById('stickerDedupCleanBtn')?.addEventListener('click', () => void runStickerDedup(false));
+document.getElementById('stickerAutoTagBtn')?.addEventListener('click', async function () {
+  this.disabled = true;
+  const outEl = document.getElementById('stickerOpsResult');
+  if (outEl) outEl.innerHTML = '<span class="meta">正在批量补全缺少备注/标签的表情…</span>';
+  try {
+    const r = await api('/api/stickers/auto-tag', 'POST', { limit: 30 });
+    if (r?.ok) {
+      const sample = (r.updated || []).slice(0, 10).map((u) => `<li><code>${esc(u.id)}</code> → [${esc((u.tags || []).join(', '))}] ${esc(u.localNote)}</li>`).join('');
+      if (outEl) {
+        outEl.innerHTML = `<div class="meta ok">🏷️ 扫描 ${r.scanned} 条，待补标 ${r.candidates} 条，已自动打标 <b>${r.updatedCount}</b> 条</div>`
+          + (sample ? `<ul style="margin:6px 0 0 18px;font-size:12px">${sample}</ul>` : '');
+      }
+      showConsoleToast(`已自动打标 ${r.updatedCount} 条表情`);
+    } else if (outEl) {
+      outEl.innerHTML = `<span class="meta err">❌ ${esc(r?.error || '自动打标失败')}</span>`;
+    }
+  } finally {
+    this.disabled = false;
+  }
+});

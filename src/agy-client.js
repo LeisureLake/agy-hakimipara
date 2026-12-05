@@ -1,7 +1,7 @@
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
-import { randomUUID } from 'node:crypto';
+import { createHash, randomUUID } from 'node:crypto';
 import { spawn as nodeSpawn, execFile as nodeExecFile } from 'node:child_process';
 import {
   archiveClientConversationQuietly,
@@ -148,12 +148,35 @@ export function pickBestAvailableAgyModel(requestedModel, availableModels = []) 
     || pool[0];
 }
 
-export function resolveAgyBinary(configuredPath = '') {
+export function resolvePinnedAgyBinary(dataDir = '') {
+  const dir = String(dataDir || '').trim();
+  if (!dir) return '';
+  const manifestPath = path.join(path.resolve(dir), 'state', 'pinned-agy.json');
+  try {
+    if (!fs.existsSync(manifestPath)) return '';
+    const raw = JSON.parse(fs.readFileSync(manifestPath, 'utf8').replace(/^\uFEFF/, ''));
+    const binPath = String(raw?.binaryPath || '').trim();
+    const expectedSha = String(raw?.sha256 || '').trim().toLowerCase();
+    if (!binPath || !fs.existsSync(binPath) || !fs.statSync(binPath).isFile()) return '';
+    if (expectedSha) {
+      const actualSha = createHash('sha256').update(fs.readFileSync(binPath)).digest('hex').toLowerCase();
+      if (actualSha !== expectedSha) return '';
+    }
+    return binPath;
+  } catch {
+    return '';
+  }
+}
+
+export function resolveAgyBinary(configuredPath = '', { dataDir = '' } = {}) {
   const explicit = String(configuredPath || '').trim();
   if (explicit) return explicit;
 
   const fromEnv = String(process.env.AGY_BIN || process.env.AGY_BINARY_PATH || '').trim();
   if (fromEnv) return fromEnv;
+
+  const pinned = resolvePinnedAgyBinary(dataDir);
+  if (pinned) return pinned;
 
   const isWin = process.platform === 'win32';
   const exeName = isWin ? 'agy.exe' : 'agy';
@@ -352,10 +375,31 @@ function readJsonSafe(filePath) {
   }
 }
 
+export function buildAgyCliEnv({ botAgyHome = '', boundKey = '', baseEnv = process.env } = {}) {
+  const safeBase = baseEnv && typeof baseEnv === 'object' ? { ...baseEnv } : { ...process.env };
+  const effectiveHome = String(botAgyHome || safeBase.BOT_AGY_HOME || '').trim();
+  if (effectiveHome) {
+    const absHome = path.resolve(effectiveHome);
+    try { fs.mkdirSync(absHome, { recursive: true }); } catch {}
+    safeBase.HOME = absHome;
+    safeBase.USERPROFILE = absHome;
+    safeBase.XDG_CONFIG_HOME = path.join(absHome, '.config');
+    safeBase.XDG_DATA_HOME = path.join(absHome, '.local', 'share');
+    safeBase.AGY_HOME = absHome;
+    safeBase.BOT_AGY_HOME = absHome;
+  }
+  if (boundKey) {
+    safeBase.QQ_BRIDGE_SELF_KEY = String(boundKey);
+  }
+  return safeBase;
+}
+
 export class AgyApiClient {
   constructor({
     backendMode = 'auto',
     binaryPath = '',
+    dataDir = '',
+    botAgyHome = '',
     workspaceDir = process.cwd(),
     stateFile = '',
     defaultModel = DEFAULT_AGY_MODEL,
@@ -380,9 +424,13 @@ export class AgyApiClient {
     this.backendMode = AGY_BACKEND_MODES.includes(String(backendMode || '').trim())
       ? String(backendMode).trim()
       : 'auto';
-    this.binaryPath = resolveAgyBinary(binaryPath);
-    this.workspaceDir = path.resolve(String(workspaceDir || process.cwd()));
     this.stateFile = stateFile ? path.resolve(String(stateFile)) : '';
+    this.dataDir = String(dataDir || '').trim()
+      ? path.resolve(String(dataDir).trim())
+      : (this.stateFile ? path.dirname(path.dirname(this.stateFile)) : '');
+    this.botAgyHome = String(botAgyHome || process.env.BOT_AGY_HOME || '').trim();
+    this.binaryPath = resolveAgyBinary(binaryPath, { dataDir: this.dataDir });
+    this.workspaceDir = path.resolve(String(workspaceDir || process.cwd()));
     this.defaultModel = String(defaultModel || DEFAULT_AGY_MODEL).trim();
     this.defaultEffort = normalizeEffortValue(defaultEffort, 'low');
     this.turnTimeoutMs = Number.isFinite(Number(turnTimeoutMs)) && Number(turnTimeoutMs) > 0
@@ -843,6 +891,7 @@ export class AgyApiClient {
               maxBuffer: 2 * 1024 * 1024,
               windowsHide: true,
               encoding: 'utf8',
+              env: buildAgyCliEnv({ botAgyHome: this.botAgyHome }),
             },
             (err, out) => {
               if (err) return reject(err);
@@ -1177,10 +1226,7 @@ export class AgyApiClient {
       cwd: this.workspaceDir,
       stdio: ['pipe', 'pipe', 'pipe'],
       windowsHide: true,
-      env: {
-        ...process.env,
-        ...(boundKey ? { QQ_BRIDGE_SELF_KEY: boundKey } : {}),
-      },
+      env: buildAgyCliEnv({ botAgyHome: this.botAgyHome, boundKey }),
     });
 
     const entry = {
@@ -2109,10 +2155,7 @@ export class AgyApiClient {
             cwd: this.workspaceDir,
             stdio: ['pipe', 'pipe', 'pipe'],
             windowsHide: true,
-            env: {
-              ...process.env,
-              ...(boundKey ? { QQ_BRIDGE_SELF_KEY: boundKey } : {}),
-            },
+            env: buildAgyCliEnv({ botAgyHome: this.botAgyHome, boundKey }),
           });
         } catch (error) {
           spawnError = error;

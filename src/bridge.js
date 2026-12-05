@@ -50,6 +50,7 @@ import { AUDIO_EXTS, cleanupTemp, describeAudio, formatBytes, formatDuration, in
 import { hardenDir, manualDirCommand } from './state-acl.mjs';
 import { createBridgeRouter } from './routes/index.js';
 import { attachOneBotEventDispatch } from './events/onebot-dispatch.js';
+import { createExtensionManager } from './extensions-loader.js';
 import { extractForwardIds, forwardIdFromData, sanitizeForwardId, formatForwardResponse } from './forward.js';
 import { GOOGLE_OFFICIAL_PRICE_TABLE, resolvePriceTable } from './model-prices.js';
 import { createTokenLedger } from './token-ledger.js';
@@ -3043,6 +3044,8 @@ async function main() {
   const api = new AgyApiClient({
     backendMode: cfg.agy?.backendMode || 'auto',
     binaryPath: cfg.agy.binaryPath,
+    dataDir: ROOT,
+    botAgyHome: cfg.agy?.botAgyHome || process.env.BOT_AGY_HOME || '',
     workspaceDir: cfg.agy.workspaceDir,
     stateFile: path.join(STATE_DIR, 'agy-sessions.json'),
     defaultModel: cfg.agy.model,
@@ -3054,6 +3057,15 @@ async function main() {
       || (String(sid || '').startsWith('bili-') ? String(sid) : '')
       || (learnerSessions.has(sid) || (slangLearnerSessionId && sid === slangLearnerSessionId) ? 'slang:learner' : ''),
   });
+  const extensionManager = createExtensionManager({
+    extensionsDir: path.join(ROOT, 'extensions'),
+    stateDir: STATE_DIR,
+    log,
+  });
+  await extensionManager.init();
+  extensionManager.startWatch();
+  globalThis.__qqCatStopExtensions = () => extensionManager.stopWatch();
+
   void api.refreshClientLsStatus({ force: true }).catch(() => {});
   // DSH 的模型目录 RPC：0.1.5 是 `session/modelCatalog`。**不能走基类门面**
   // `api.sessions.modelCatalog` —— 桥接钉住的 `@deepseek-ai/dsh-host-apiproxy@0.1.1-rc.2`
@@ -4664,6 +4676,38 @@ async function main() {
       return memContactsCache;
     }
 
+    const missingGroupProbeCooldown = new Map();
+    async function ensureMissingGroupNames(groupIds = []) {
+      seedContactsCacheFromDisk();
+      if (!bot?.isConnected && !cfg.onebot?.httpUrl) return;
+      const now = Date.now();
+      const targets = [];
+      for (const rawGid of groupIds) {
+        const gid = String(rawGid ?? '').trim();
+        if (!/^\d+$/.test(gid)) continue;
+        if (memContactsCache.groupMap.get(gid)) continue;
+        const lastFail = Number(missingGroupProbeCooldown.get(gid) || 0);
+        if (lastFail > 0 && now - lastFail < 300_000) continue;
+        targets.push(gid);
+        if (targets.length >= 4) break;
+      }
+      if (!targets.length) return;
+      const resolvedGroups = [];
+      await Promise.allSettled(targets.map(async (gid) => {
+        try {
+          const info = await bot.request('get_group_info', { group_id: Number(gid) }, { timeoutMs: 1800 });
+          const gName = sanitizeDisplayName(info?.group_name || info?.name || '', 50);
+          if (gName) resolvedGroups.push({ group_id: gid, group_name: gName });
+          else missingGroupProbeCooldown.set(gid, now);
+        } catch {
+          missingGroupProbeCooldown.set(gid, now);
+        }
+      }));
+      if (resolvedGroups.length > 0) {
+        applyContactsSnapshot({ groups: resolvedGroups, persist: true });
+      }
+    }
+
     function resolveSessionDisplayMeta(key, contacts = memContactsCache, overviewCacheRef = null) {
       if (!key || typeof key !== 'string') return {};
       if (key.startsWith('group:')) {
@@ -4796,6 +4840,8 @@ async function main() {
       SENSITIVE_RE,
       tokenLedger,
       promptAudit,
+      runtimeMetrics,
+      getDefaultModel: () => (isAgyBackend && typeof api.getLiveStatus === 'function' ? api.getLiveStatus()?.defaultModel : cfg.agy?.model) || '',
       priceTable,
       getLocalVersionInfo,
       getInstalledPluginDir,
@@ -4805,6 +4851,13 @@ async function main() {
       callClientLsRpc,
       saveState,
       saveSocialV2State,
+      extensionManager,
+      getStickerEntries: () => stickerEntries,
+      setStickerEntries: (list) => { stickerEntries = Array.isArray(list) ? list : []; },
+      syncStickerLibrary,
+      saveStickerStoreSafe,
+      readStickerImageBuffer,
+      USER_STICKERS_DIR,
       releaseLock,
       spawnDetached,
       appendActivity,
@@ -6311,6 +6364,10 @@ async function main() {
           let contacts = { friendMap: new Map(), groupMap: new Map() };
           try {
             contacts = await getMemContactsCached();
+            const missingGids = Object.keys(state.sessions)
+              .filter((k) => k.startsWith('group:'))
+              .map((k) => k.slice('group:'.length));
+            await ensureMissingGroupNames(missingGids);
           } catch {}
           const overviewCacheRef = { profiles: null };
           const list = [];
@@ -6716,6 +6773,13 @@ async function main() {
             contacts = await Promise.race([
               getMemContactsCached(),
               new Promise((resolve) => setTimeout(() => resolve(memContactsCache), 600)),
+            ]);
+            const missingGids = Object.keys(state.sessions)
+              .filter((k) => k.startsWith('group:'))
+              .map((k) => k.slice('group:'.length));
+            await Promise.race([
+              ensureMissingGroupNames(missingGids),
+              new Promise((resolve) => setTimeout(resolve, 600)),
             ]);
           } catch {}
           const { status, sessionNames } = buildLiveSessionDisplayPayload(rawStatus, history, contacts);
@@ -7621,6 +7685,67 @@ async function main() {
           const messages = st.recentMessages.slice(start, end);
           const readThroughSeq = req.headers['x-agent-token'] ? noteModelMessagesV2(st, messages) : readThroughSeqV2(st);
           sendJson({ ok: true, key, messages, readThroughSeq });
+          return;
+        }
+        if (req.method === 'GET' && url.pathname === '/api/socialV2/history-search') {
+          const key = String(url.searchParams.get('key') ?? '').trim();
+          if (!key) { sendJson({ ok: false, error: 'key 不能为空' }, 400); return; }
+          if (req.headers['x-agent-token'] && !agentTokenOk(key, req.headers['x-agent-token'])) { sendJson({ ok: false, error: 'agent token 无效' }, 403); return; }
+          if (req.headers['x-agent-token'] && !v2SessionAllowed(key)) { sendJson({ ok: false, error: '目标不在当前模式允许范围内' }, 403); return; }
+          if (req.headers['x-agent-token'] && !v2ToolEnabled('getRecent')) { sendJson({ ok: false, error: '工具未启用：qq_get_recent_messages' }, 403); return; }
+          const q = String(url.searchParams.get('q') ?? url.searchParams.get('query') ?? '').trim();
+          const sender = String(url.searchParams.get('sender') ?? '').trim();
+          const userId = String(url.searchParams.get('userId') ?? '').trim();
+          const daysAgo = Number(url.searchParams.get('daysAgo')) || 0;
+          let afterTs = Number(url.searchParams.get('afterTs')) || 0;
+          if (!afterTs && daysAgo > 0) {
+            afterTs = Date.now() - Math.min(365, Math.max(0.01, daysAgo)) * 86_400_000;
+          }
+          const beforeTs = Number(url.searchParams.get('beforeTs')) || 0;
+          const limit = Math.min(50, Math.max(1, Number(url.searchParams.get('limit')) || 15));
+          const offset = Math.max(0, Number(url.searchParams.get('offset')) || 0);
+          const result = sqliteMemory.searchHistory({
+            scope: key,
+            query: q,
+            sender,
+            userId,
+            afterTs,
+            beforeTs,
+            limit,
+            offset,
+          });
+          sendJson(result, result?.ok === false ? 400 : 200);
+          return;
+        }
+        if (req.method === 'GET' && url.pathname === '/api/socialV2/history-context') {
+          const key = String(url.searchParams.get('key') ?? '').trim();
+          if (!key) { sendJson({ ok: false, error: 'key 不能为空' }, 400); return; }
+          if (req.headers['x-agent-token'] && !agentTokenOk(key, req.headers['x-agent-token'])) { sendJson({ ok: false, error: 'agent token 无效' }, 403); return; }
+          if (req.headers['x-agent-token'] && !v2SessionAllowed(key)) { sendJson({ ok: false, error: '目标不在当前模式允许范围内' }, 403); return; }
+          if (req.headers['x-agent-token'] && !v2ToolEnabled('getRecent')) { sendJson({ ok: false, error: '工具未启用：qq_get_recent_messages' }, 403); return; }
+          const eventId = Number(url.searchParams.get('eventId')) || 0;
+          if (eventId > 0) {
+            const rawBefore = url.searchParams.get('before');
+            const rawAfter = url.searchParams.get('after');
+            const result = sqliteMemory.getHistoryContext({
+              scope: key,
+              eventId,
+              before: rawBefore === null ? 6 : Number(rawBefore),
+              after: rawAfter === null ? 6 : Number(rawAfter),
+            });
+            sendJson(result, result?.ok === false ? 404 : 200);
+            return;
+          }
+          const beforeId = Number(url.searchParams.get('beforeId')) || 0;
+          const beforeTs = Number(url.searchParams.get('beforeTs')) || 0;
+          const limit = Math.min(50, Math.max(1, Number(url.searchParams.get('limit')) || 20));
+          const result = sqliteMemory.listHistoryPage({
+            scope: key,
+            beforeId,
+            beforeTs,
+            limit,
+          });
+          sendJson(result, result?.ok === false ? 400 : 200);
           return;
         }
         if (req.method === 'POST' && url.pathname === '/api/socialV2/mark-read') {
@@ -13910,6 +14035,9 @@ async function main() {
         });
       }
     }
+    if (list.length > 0 && extensionManager) {
+      void extensionManager.runHook('onAfterReply', { sessionKey: key, messages: list });
+    }
   }
 
   function readFeedbackEntries() {
@@ -14657,6 +14785,17 @@ async function main() {
       log(`[reserved2] 跳过空唤醒 ${key}（${reason}）：当前无未读消息 (unreadCount=0)`);
       return;
     }
+    if (extensionManager) {
+      const wakeHook = await extensionManager.runHook('onBeforeWake', {
+        sessionKey: key,
+        reason,
+        unreadCount: Array.isArray(st.unread) ? st.unread.length : 0,
+      });
+      if (wakeHook?.skip) {
+        log(`[extensions] 扩展钩子跳过唤醒 ${key}（${reason}）`);
+        return;
+      }
+    }
     // 防重入：如果该会话已经有一个 DSH turn 在进行中（AI 正在思考/调用工具），
     // 或已有排队/在途 prompt，则不再投递新的候选唤醒，避免“思维链进行中又塞入一个 question 唤醒”。
     if (isConversationBusyV2(key, st)) {
@@ -15282,6 +15421,27 @@ async function main() {
         return;
       }
       // 其余 / 开头内容照常发给 DSH（DSH 的斜杠命令原样执行，如 /model）
+    }
+
+    if (extensionManager) {
+      const extCtx = { sessionKey: key, kind, id, userId: event.user_id, isOwner, text: plainContent, rawText: textContent };
+      if (plainContent.startsWith('/')) {
+        const cmdRes = await extensionManager.runCommand(plainContent, extCtx);
+        if (cmdRes?.handled) {
+          if (cmdRes.reply) await sendToQQ(key, cmdRes.reply);
+          return;
+        }
+      }
+      const msgHook = await extensionManager.runHook('onMessage', extCtx);
+      if (Array.isArray(msgHook?.replies)) {
+        for (const r of msgHook.replies) {
+          if (r?.reply) await sendToQQ(key, r.reply);
+        }
+      }
+      if (msgHook?.block) {
+        log(`[extensions] 消息已被扩展钩子拦截 ${key}`);
+        return;
+      }
     }
 
     // 二代仿真模式（reserved2）：唤醒调度
@@ -16323,6 +16483,7 @@ async function main() {
 
 process.on('SIGINT', () => {
   log('退出中…');
+  try { globalThis.__qqCatStopExtensions?.(); } catch {}
   try { globalThis.__agyApiInstance?.closeAllWarmProcesses?.(); } catch {}
   try { globalThis.__sqliteMemoryClose?.(); } catch {}
   saveState();
@@ -16330,6 +16491,7 @@ process.on('SIGINT', () => {
   process.exit(0);
 });
 process.on('SIGTERM', () => {
+  try { globalThis.__qqCatStopExtensions?.(); } catch {}
   try { globalThis.__agyApiInstance?.closeAllWarmProcesses?.(); } catch {}
   try { globalThis.__sqliteMemoryClose?.(); } catch {}
   saveState();

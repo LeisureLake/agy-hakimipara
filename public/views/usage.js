@@ -454,16 +454,72 @@ function renderPromptAudit(data) {
   box.innerHTML = html + '</table>';
 }
 
+function renderSavingsEstimate(est) {
+  const box = document.getElementById('usageSavingsEstimate');
+  if (!box) return;
+  const items = Array.isArray(est?.items) ? est.items : [];
+  if (!items.length) {
+    box.innerHTML = '<span class="meta">暂无省流预估数据</span>';
+    return;
+  }
+  const sym = est.currencySymbol || '¥';
+  const summaryLine = `<div class="meta" style="margin-bottom:8px">`
+    + `基准：按 <b>${usageNum(est.dailyTurnsBasis)}</b> 轮/天 × 单轮均值 <b>${usageNum(est.avgTurnTokens)}</b> tokens 估算`
+    + ` · 当前已开策略日均已省约 <b>${usageNum(est.alreadySavedDailyTokens)}</b> tokens（约 <b>${usageMoney(est.alreadySavedDailyCost, sym)}/天</b>）`
+    + ` · 还可再省约 <b>${usageNum(est.totalPotentialDailyTokens)}</b> tokens（约 <b>${usageMoney(est.totalPotentialDailyCost, sym)}/天</b>）</div>`;
+  let html = '<table><tr><th>省流开关 / 策略</th><th>当前状态</th><th class="num">单次可省</th><th class="num">日均已省 / 可再省</th><th>建议</th></tr>';
+  for (const it of items) {
+    const badge = it.enabled
+      ? `<span class="pill g">${esc(it.currentState)}</span>`
+      : `<span class="pill y">${esc(it.currentState)}</span>`;
+    const dailyCell = it.potentialDailyTokens > 0
+      ? `<span class="ok">可再省 ${usageNum(it.potentialDailyTokens)}</span> <span class="meta">(${usageMoney(it.potentialDailyCost, sym)})</span>`
+        + (it.savedDailyTokens > 0 ? `<div class="meta">已省 ${usageNum(it.savedDailyTokens)}</div>` : '')
+      : `<span class="meta">已省 ${usageNum(it.savedDailyTokens)} (${usageMoney(it.savedDailyCost, sym)})</span>`;
+    html += '<tr>'
+      + `<td><b>${esc(it.label)}</b></td>`
+      + `<td>${badge}</td>`
+      + `<td class="num">${usageNum(it.perTriggerTokens)} tok</td>`
+      + `<td class="num">${dailyCell}</td>`
+      + `<td class="meta">${esc(it.recommendation || '')}</td>`
+      + '</tr>';
+  }
+  box.innerHTML = summaryLine + html + '</table>';
+}
+
+async function refreshSavingsEstimate() {
+  const box = document.getElementById('usageSavingsEstimate');
+  if (!box) return;
+  try {
+    const sel = document.getElementById('usageSavingsDailyTurns');
+    const dailyTurns = Number(sel?.value) || 60;
+    const r = await api(`/api/usage/savings-estimate?dailyTurns=${encodeURIComponent(dailyTurns)}`);
+    if (r?.ok) renderSavingsEstimate(r);
+  } catch {
+    box.innerHTML = '<span class="meta">（事前省流预估读取失败）</span>';
+  }
+}
+
 async function refreshPromptAudit() {
   const box = document.getElementById('usagePromptAudit');
   if (!box) return;
   try {
     const r = await api('/api/usage/prompt-audit?limit=20');
     if (r?.ok) renderPromptAudit(r);
+    const sel = document.getElementById('usageSavingsDailyTurns');
+    if (r?.ok && r.savingsEstimate && (!sel || Number(sel.value) === 60)) {
+      renderSavingsEstimate(r.savingsEstimate);
+    } else {
+      void refreshSavingsEstimate();
+    }
   } catch {
     box.innerHTML = '<span class="meta">（Prompt 构成读取失败）</span>';
   }
 }
+
+document.getElementById('usageSavingsDailyTurns')?.addEventListener('change', () => {
+  void refreshSavingsEstimate();
+});
 
 document.getElementById('usageRefresh').addEventListener('click', () => {
   refreshUsage();
@@ -471,6 +527,7 @@ document.getElementById('usageRefresh').addEventListener('click', () => {
   refreshUsageTurns();
   refreshUsageRecent();
   refreshPromptAudit();
+  refreshSavingsEstimate();
   showConsoleToast('用量已刷新');
 });
 document.getElementById('usageTurnsLoad').addEventListener('click', () => refreshUsageTurns());

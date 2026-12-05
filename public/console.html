@@ -7482,6 +7482,33 @@ agy-hakimipara_web-search-safe/*</pre>
       </div>
       <div class="meta">由守护窗口启动时，重启后 5 秒自动恢复；清空工作区会归档全部 QQ 会话并清空活动日志。</div>
     </section>
+    <section id="section-extensions" data-page="operations" class="card span-all">
+      <div class="row" style="justify-content:space-between;align-items:center">
+        <h2 style="margin:0">🔌 热插拔扩展插件</h2>
+        <div class="row" style="flex:0 0 auto;gap:8px">
+          <button type="button" class="small" id="extReloadBtn">↻ 热重载目录</button>
+          <span class="meta" id="extDirHint">—</span>
+        </div>
+      </div>
+      <div class="meta" style="margin:6px 0">将 <code>.mjs</code> / <code>.js</code> 放入数据目录 <code>extensions/</code> 即可自动热加载（自定义斜杠命令 / <code>onMessage</code> / <code>onBeforeWake</code> / <code>onAfterReply</code>），单扩展报错自动隔离，不影响主链路。</div>
+      <div id="extList" class="tool-log-table">加载中…</div>
+    </section>
+    <section id="section-sticker-ops" data-page="operations" class="card span-all">
+      <h2>🎨 表情包批量运维（dHash 去重 · 拖图入库 · 自动打标）</h2>
+      <div class="row" style="align-items:center;flex-wrap:wrap;gap:8px;margin-bottom:8px">
+        <label class="meta" for="stickerBatchPack" style="margin:0">目标分组：</label>
+        <input type="text" id="stickerBatchPack" value="custom" placeholder="例如 custom / neko" style="width:140px">
+        <input type="file" id="stickerBatchFileInput" multiple accept="image/png,image/jpeg,image/gif,image/webp" hidden>
+        <button type="button" class="small primary" id="stickerBatchPickBtn">📥 选择多图入库</button>
+        <button type="button" class="small" id="stickerDedupScanBtn">🔍 dHash 去重扫描</button>
+        <button type="button" class="small danger" id="stickerDedupCleanBtn">🧹 清理相似重复</button>
+        <button type="button" class="small" id="stickerAutoTagBtn">🏷️ 批量自动打标</button>
+      </div>
+      <div id="stickerDropZone" style="border:1px dashed var(--border-subtle);border-radius:10px;padding:14px;text-align:center;cursor:pointer;margin-bottom:8px">
+        把多张 PNG / JPG / GIF / WEBP 表情直接拖到这里，自动校验格式并用 MD5 + dHash 过滤相似图后入库（单批最多 30 张）
+      </div>
+      <div id="stickerOpsResult" class="tool-log-table"><span class="meta">等待执行表情包批量运维操作…</span></div>
+    </section>
 <section id="section-usage" data-page="usage" class="card span-all">
       <h2 data-note="每 3 秒自动同步">令牌与花费</h2>
       <div class="meta" id="usagePricingDesc">数据来源是会话事件里的 provider usage。正在读取当前后端的官方价目表配置…</div>
@@ -7520,6 +7547,19 @@ agy-hakimipara_web-search-safe/*</pre>
       <div class="meta" id="usageChartNote" style="margin-top:6px"></div>
       <h3 class="usage-h3">🔬 单轮 Prompt 构成剖析（Prompt Audit）</h3>
       <div class="tool-log-table" id="usagePromptAudit"><span class="meta">等待唤醒采集单轮 Prompt 构成…</span></div>
+      <div class="row usage-controls" style="justify-content:space-between;align-items:center">
+        <h3 class="usage-h3" style="margin:0">💡 事前省流预估（开关前算账）</h3>
+        <div class="row" style="flex:0 0 auto;align-items:center;gap:6px">
+          <label class="meta" for="usageSavingsDailyTurns" style="margin:0">按日均唤醒：</label>
+          <select id="usageSavingsDailyTurns" style="width:auto;min-width:120px">
+            <option value="30">30 轮/天（轻度）</option>
+            <option value="60" selected>60 轮/天（标准）</option>
+            <option value="120">120 轮/天（活跃）</option>
+            <option value="240">240 轮/天（高频）</option>
+          </select>
+        </div>
+      </div>
+      <div class="tool-log-table" id="usageSavingsEstimate"><span class="meta">加载中…</span></div>
       <h3 class="usage-h3">按会话（群 / 私聊）</h3>
       <div class="tool-log-table" id="usageConversations">加载中…</div>
       <h3 class="usage-h3">逐轮花费 <span class="meta" id="usageTurnScope">—</span></h3>

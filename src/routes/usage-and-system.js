@@ -4,6 +4,7 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import { pathToFileURL } from 'node:url';
+import { estimatePreToggleSavings } from '../prompt-audit.js';
 
 /**
  * 创建用量账本、Prompt 构成剖析与系统热更新路由处理器。
@@ -16,6 +17,9 @@ export function createUsageAndSystemRoutes(ctx) {
     ROOT,
     tokenLedger,
     promptAudit,
+    runtimeMetrics,
+    silenceJudge,
+    getDefaultModel,
     priceTable,
     getLocalVersionInfo,
     getInstalledPluginDir,
@@ -34,6 +38,27 @@ export function createUsageAndSystemRoutes(ctx) {
   return async function handleUsageAndSystemRoutes(req, _res, url, { readBody, sendJson }) {
     const cfg = getCfg();
 
+    const buildSavingsSnapshot = (searchParams = null) => {
+      const overrides = {};
+      if (searchParams) {
+        const dt = Number(searchParams.get('dailyTurns'));
+        if (Number.isFinite(dt) && dt > 0) overrides.dailyTurns = dt;
+        const sm = String(searchParams.get('silenceMode') ?? '').trim();
+        if (['off', 'shadow', 'active'].includes(sm)) overrides.silenceMode = sm;
+        const mct = Number(searchParams.get('maxContextTokens'));
+        if (Number.isFinite(mct) && mct > 0) overrides.maxContextTokens = mct;
+      }
+      return estimatePreToggleSavings({
+        cfg,
+        auditReport: promptAudit?.getReport?.({ limit: 20 }) || null,
+        runtimeMetrics: runtimeMetrics?.getSnapshot?.() || null,
+        silenceStats: silenceJudge?.getStats?.() || null,
+        priceTable,
+        modelId: typeof getDefaultModel === 'function' ? getDefaultModel() : (cfg?.agy?.model || ''),
+        overrides,
+      });
+    };
+
     if (req.method === 'GET' && url.pathname === '/api/usage/prompt-audit') {
       if (req.headers['x-agent-token'] || req.headers['x-agent-call'] !== undefined) {
         sendJson({ ok: false, error: '该接口仅控制台可用' }, 403);
@@ -41,7 +66,16 @@ export function createUsageAndSystemRoutes(ctx) {
       }
       const key = String(url.searchParams.get('key') ?? '').trim();
       const limit = Math.min(40, Math.max(1, Number(url.searchParams.get('limit')) || 20));
-      sendJson({ ok: true, ...promptAudit.getReport({ key, limit }) });
+      sendJson({ ok: true, ...promptAudit.getReport({ key, limit }), savingsEstimate: buildSavingsSnapshot(null) });
+      return true;
+    }
+
+    if (req.method === 'GET' && url.pathname === '/api/usage/savings-estimate') {
+      if (req.headers['x-agent-token'] || req.headers['x-agent-call'] !== undefined) {
+        sendJson({ ok: false, error: '该接口仅控制台可用' }, 403);
+        return true;
+      }
+      sendJson({ ok: true, ...buildSavingsSnapshot(url.searchParams) });
       return true;
     }
 

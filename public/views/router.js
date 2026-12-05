@@ -245,6 +245,9 @@ function setConsolePage(page, { updateHash = true, focus = false, target = '' } 
   if (page === 'access' && typeof loadBotPermissions === 'function') {
     void loadBotPermissions();
   }
+  if (page === 'operations' && typeof refreshExtensionsPanel === 'function') {
+    void refreshExtensionsPanel();
+  }
   if (page === 'bilibili' && typeof refreshBiliAdmin === 'function') void refreshBiliAdmin({ fillForm: !biliFormLoaded });
   if (page !== 'bilibili' && typeof stopBiliQrPollLoop === 'function') stopBiliQrPollLoop();
   // 语音库与唤醒监控按需加载：进入二代仿真页时才探测。

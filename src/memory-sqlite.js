@@ -133,6 +133,26 @@ export function createSqliteMemoryEngine({ stateDir = '', log = () => {} } = {})
     CREATE INDEX IF NOT EXISTS idx_raw_scope_time ON raw_events(scope, created_at DESC);
     CREATE INDEX IF NOT EXISTS idx_raw_group_user ON raw_events(group_id, user_id, created_at DESC);
 
+    CREATE VIRTUAL TABLE IF NOT EXISTS raw_events_fts USING fts5(
+      text,
+      nickname,
+      scope UNINDEXED,
+      content='raw_events',
+      content_rowid='id',
+      tokenize='unicode61'
+    );
+
+    CREATE TRIGGER IF NOT EXISTS trg_raw_events_ai AFTER INSERT ON raw_events BEGIN
+      INSERT INTO raw_events_fts(rowid, text, nickname, scope) VALUES (new.id, new.text, new.nickname, new.scope);
+    END;
+    CREATE TRIGGER IF NOT EXISTS trg_raw_events_ad AFTER DELETE ON raw_events BEGIN
+      INSERT INTO raw_events_fts(raw_events_fts, rowid, text, nickname, scope) VALUES ('delete', old.id, old.text, old.nickname, old.scope);
+    END;
+    CREATE TRIGGER IF NOT EXISTS trg_raw_events_au AFTER UPDATE ON raw_events BEGIN
+      INSERT INTO raw_events_fts(raw_events_fts, rowid, text, nickname, scope) VALUES ('delete', old.id, old.text, old.nickname, old.scope);
+      INSERT INTO raw_events_fts(rowid, text, nickname, scope) VALUES (new.id, new.text, new.nickname, new.scope);
+    END;
+
     CREATE TABLE IF NOT EXISTS memory_facts (
       id INTEGER PRIMARY KEY AUTOINCREMENT,
       scope TEXT NOT NULL DEFAULT 'global',
@@ -263,6 +283,18 @@ export function createSqliteMemoryEngine({ stateDir = '', log = () => {} } = {})
     ['archived', 'INTEGER NOT NULL DEFAULT 0'],
   ]);
 
+  try {
+    const rawTotal = Number(db.prepare(`SELECT COUNT(*) AS c FROM raw_events`).get()?.c) || 0;
+    if (rawTotal > 0) {
+      const ftsTotal = Number(db.prepare(`SELECT COUNT(*) AS c FROM raw_events_fts`).get()?.c) || 0;
+      if (ftsTotal === 0) {
+        db.exec(`INSERT INTO raw_events_fts(raw_events_fts) VALUES('rebuild');`);
+      }
+    }
+  } catch (err) {
+    log(`[memory-sqlite] 回填 raw_events_fts 失败: ${err?.message ?? err}`);
+  }
+
   ensureColumns('member_profiles', [
     ['aliases_json', "TEXT NOT NULL DEFAULT '[]'"],
     ['relation', "TEXT NOT NULL DEFAULT ''"],
@@ -366,6 +398,221 @@ export function createSqliteMemoryEngine({ stateDir = '', log = () => {} } = {})
     UPDATE memory_facts SET hits = hits + 1, importance = MAX(importance, ?), updated_at = ? WHERE id = ?
   `);
   const stmtDeleteFact = db.prepare(`DELETE FROM memory_facts WHERE id = ?`);
+
+  function formatHistoryRow(row) {
+    const ms = Number(row?.created_at) || 0;
+    let timeText = '';
+    if (ms > 0) {
+      try {
+        const d = new Date(ms);
+        const pad = (n) => String(n).padStart(2, '0');
+        timeText = `${pad(d.getMonth() + 1)}-${pad(d.getDate())} ${pad(d.getHours())}:${pad(d.getMinutes())}`;
+      } catch {}
+    }
+    return {
+      id: Number(row?.id) || 0,
+      userId: String(row?.user_id || ''),
+      nickname: sanitizeDisplayName(row?.nickname || '', 40) || String(row?.user_id || ''),
+      text: String(row?.text || '').slice(0, 280),
+      isSelf: Boolean(row?.is_self),
+      createdAt: ms,
+      timeText,
+    };
+  }
+
+  function validateHistoryScope(scope = '') {
+    const sc = String(scope || '').trim();
+    return /^(group|private):\d{1,24}$/.test(sc) ? sc : '';
+  }
+
+  function searchHistory({
+    scope = '',
+    query = '',
+    sender = '',
+    userId = '',
+    afterTs = 0,
+    beforeTs = 0,
+    limit = 15,
+    offset = 0,
+  } = {}) {
+    if (closed) return { ok: false, error: 'closed', items: [] };
+    const sc = validateHistoryScope(scope);
+    if (!sc) return { ok: false, error: 'invalid_scope', items: [] };
+
+    const q = String(query ?? '').trim();
+    const cleanSender = String(sender ?? '').trim().slice(0, 40);
+    const cleanUid = String(userId ?? '').trim().replace(/\D/g, '');
+    const after = Math.max(0, Number(afterTs) || 0);
+    const before = Math.max(0, Number(beforeTs) || 0);
+    const lim = Math.min(50, Math.max(1, Math.round(Number(limit) || 15)));
+    const off = Math.max(0, Math.round(Number(offset) || 0));
+
+    const baseClauses = ['e.scope = ?'];
+    const baseParams = [sc];
+    if (cleanUid) {
+      baseClauses.push('e.user_id = ?');
+      baseParams.push(cleanUid);
+    }
+    if (cleanSender) {
+      baseClauses.push('e.nickname LIKE ?');
+      baseParams.push(`%${cleanSender}%`);
+    }
+    if (after > 0) {
+      baseClauses.push('e.created_at >= ?');
+      baseParams.push(after);
+    }
+    if (before > 0) {
+      baseClauses.push('e.created_at <= ?');
+      baseParams.push(before);
+    }
+    const baseWhere = baseClauses.join(' AND ');
+
+    if (!q) {
+      const total = Number(db.prepare(`SELECT COUNT(*) AS c FROM raw_events e WHERE ${baseWhere}`).get(...baseParams)?.c) || 0;
+      const rows = db.prepare(`
+        SELECT e.* FROM raw_events e
+        WHERE ${baseWhere}
+        ORDER BY e.created_at DESC, e.id DESC
+        LIMIT ? OFFSET ?
+      `).all(...baseParams, lim, off);
+      return {
+        ok: true,
+        scope: sc,
+        query: '',
+        total,
+        hasMore: off + rows.length < total,
+        nextOffset: off + rows.length,
+        items: rows.map(formatHistoryRow),
+      };
+    }
+
+    const pool = new Map();
+    const ftsTokens = tokenizeMultilingual(q).filter((t) => t.length >= 2).slice(0, 6);
+    if (ftsTokens.length > 0) {
+      const matchExpr = ftsTokens.map((t) => `"${t.replace(/"/g, '')}"`).join(' OR ');
+      try {
+        const ftsRows = db.prepare(`
+          SELECT e.* FROM raw_events e
+          JOIN raw_events_fts fts ON e.id = fts.rowid
+          WHERE raw_events_fts MATCH ? AND ${baseWhere}
+          ORDER BY e.created_at DESC, e.id DESC
+          LIMIT 160
+        `).all(matchExpr, ...baseParams);
+        for (const r of ftsRows) pool.set(r.id, r);
+      } catch {}
+    }
+
+    // 针对无空格连续中文长词（unicode61 切整串可能不中），补充子串 LIKE 召回兜底
+    const likeFragments = [q, ...ftsTokens.filter((t) => /[\u4e00-\u9fff]/.test(t) || t.length >= 3)].slice(0, 4);
+    if (likeFragments.length > 0) {
+      const likeOr = likeFragments.map(() => 'e.text LIKE ?').join(' OR ');
+      const likeArgs = likeFragments.map((f) => `%${f}%`);
+      try {
+        const likeRows = db.prepare(`
+          SELECT e.* FROM raw_events e
+          WHERE (${likeOr}) AND ${baseWhere}
+          ORDER BY e.created_at DESC, e.id DESC
+          LIMIT 160
+        `).all(...likeArgs, ...baseParams);
+        for (const r of likeRows) {
+          if (!pool.has(r.id)) pool.set(r.id, r);
+        }
+      } catch {}
+    }
+
+    const allMatched = [...pool.values()];
+    if (!allMatched.length) {
+      return { ok: true, scope: sc, query: q, total: 0, hasMore: false, nextOffset: off, items: [] };
+    }
+
+    const ranked = selectHybridMemories(allMatched, {
+      queryText: q,
+      limit: allMatched.length,
+      getText: (r) => `${r.nickname ? r.nickname + ' ' : ''}${r.text || ''}`,
+      getTime: (r) => Number(r.created_at) || 0,
+    });
+    const sliced = ranked.slice(off, off + lim);
+    return {
+      ok: true,
+      scope: sc,
+      query: q,
+      total: ranked.length,
+      hasMore: off + sliced.length < ranked.length,
+      nextOffset: off + sliced.length,
+      items: sliced.map(formatHistoryRow),
+    };
+  }
+
+  function getHistoryContext({ scope = '', eventId, before = 6, after = 6 } = {}) {
+    if (closed) return { ok: false, error: 'closed', items: [] };
+    const sc = validateHistoryScope(scope);
+    if (!sc) return { ok: false, error: 'invalid_scope', items: [] };
+    const anchorId = Number(eventId);
+    if (!Number.isSafeInteger(anchorId) || anchorId <= 0) {
+      return { ok: false, error: 'invalid_event_id', items: [] };
+    }
+
+    const anchor = db.prepare(`SELECT * FROM raw_events WHERE id = ? AND scope = ?`).get(anchorId, sc);
+    if (!anchor) {
+      return { ok: false, error: 'event_not_found_in_scope', items: [] };
+    }
+
+    const rawBef = before === undefined || before === null || before === '' ? 6 : Number(before);
+    const rawAft = after === undefined || after === null || after === '' ? 6 : Number(after);
+    const befLim = Math.min(20, Math.max(0, Number.isFinite(rawBef) ? Math.round(rawBef) : 6));
+    const aftLim = Math.min(20, Math.max(0, Number.isFinite(rawAft) ? Math.round(rawAft) : 6));
+    const prevRows = befLim > 0
+      ? db.prepare(`SELECT * FROM raw_events WHERE scope = ? AND id < ? ORDER BY id DESC LIMIT ?`).all(sc, anchorId, befLim).reverse()
+      : [];
+    const nextRows = aftLim > 0
+      ? db.prepare(`SELECT * FROM raw_events WHERE scope = ? AND id > ? ORDER BY id ASC LIMIT ?`).all(sc, anchorId, aftLim)
+      : [];
+
+    return {
+      ok: true,
+      scope: sc,
+      anchorId,
+      items: [...prevRows, anchor, ...nextRows].map(formatHistoryRow),
+    };
+  }
+
+  function listHistoryPage({ scope = '', beforeId = 0, beforeTs = 0, limit = 20 } = {}) {
+    if (closed) return { ok: false, error: 'closed', items: [] };
+    const sc = validateHistoryScope(scope);
+    if (!sc) return { ok: false, error: 'invalid_scope', items: [] };
+
+    const lim = Math.min(50, Math.max(1, Math.round(Number(limit) || 20)));
+    const bId = Math.max(0, Math.round(Number(beforeId) || 0));
+    const bTs = Math.max(0, Number(beforeTs) || 0);
+
+    const clauses = ['scope = ?'];
+    const params = [sc];
+    if (bId > 0) {
+      clauses.push('id < ?');
+      params.push(bId);
+    } else if (bTs > 0) {
+      clauses.push('created_at < ?');
+      params.push(bTs);
+    }
+
+    const rowsDesc = db.prepare(`
+      SELECT * FROM raw_events
+      WHERE ${clauses.join(' AND ')}
+      ORDER BY id DESC
+      LIMIT ?
+    `).all(...params, lim + 1);
+
+    const hasMore = rowsDesc.length > lim;
+    const picked = hasMore ? rowsDesc.slice(0, lim) : rowsDesc;
+    const asc = picked.reverse();
+    return {
+      ok: true,
+      scope: sc,
+      hasMore,
+      oldestId: asc.length > 0 ? Number(asc[0].id) : 0,
+      items: asc.map(formatHistoryRow),
+    };
+  }
 
   function recordEvent({
     scope = '',
@@ -850,7 +1097,7 @@ export function createSqliteMemoryEngine({ stateDir = '', log = () => {} } = {})
     return finalText;
   }
 
-  function runSleepConsolidation({ nowMs = Date.now(), maxRawEvents = 3000 } = {}) {
+  function runSleepConsolidation({ nowMs = Date.now(), maxRawEvents = 8000 } = {}) {
     if (closed) return { mergedFacts: 0, prunedFacts: 0, updatedProfiles: 0, trimmedEvents: 0 };
     let mergedFacts = 0;
     let prunedFacts = 0;
@@ -1391,6 +1638,9 @@ export function createSqliteMemoryEngine({ stateDir = '', log = () => {} } = {})
     deleteProfile,
     listProfiles,
     listMemberEvents,
+    searchHistory,
+    getHistoryContext,
+    listHistoryPage,
     upsertRelation,
     deleteRelation,
     getGroupMemory,
