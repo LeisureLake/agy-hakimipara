@@ -156,7 +156,7 @@ export function buildMcpConsoleHtml() {
   var applyHostStyleVariables = ext.applyHostStyleVariables;
   if (!AppClass) return;
 
-  var app = new AppClass({ name: 'AGY哈基米控制台', version: '2.0.6' }, {}, { autoResize: false });
+  var app = new AppClass({ name: 'AGY哈基米控制台', version: '2.0.7' }, {}, { autoResize: false });
   window.__catMcpAppInstance = app;
 
   function syncTheme(_ctx) {
@@ -413,7 +413,7 @@ export function createConsoleMcpServer() {
 
   const server = new McpServer({
     name: 'agy-hakimipara-console',
-    version: '2.0.6',
+    version: '2.0.7',
     ...(avatarIcons ? { icons: avatarIcons } : {}),
   });
 
