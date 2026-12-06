@@ -1756,6 +1756,8 @@ tr:last-child td {
   gap:8px;
   width:100%;
   text-align:left;
+  white-space:normal;
+  box-sizing:border-box;
   padding:6px 9px;
   border-radius:8px;
   border:1px solid rgba(239,68,68,.25);
@@ -1841,6 +1843,52 @@ html.light .role-filter-badge.overlimit {
 html.light .role-filter-kw {
   background:rgba(220,38,38,.26);
   color:#7f1d1d
+}
+.role-filter-panel.is-info {
+  border-color:rgba(99,102,241,.35);
+  background:rgba(99,102,241,.08)
+}
+.role-filter-panel.is-info .role-filter-head,
+.role-filter-panel.is-info .role-filter-lineno {
+  color:#a5b4fc
+}
+.role-filter-panel.is-info .role-filter-item {
+  border-color:rgba(99,102,241,.24);
+  background:rgba(99,102,241,.1)
+}
+.role-filter-panel.is-info .role-filter-item:hover {
+  border-color:rgba(99,102,241,.5);
+  background:rgba(99,102,241,.18)
+}
+.role-filter-panel.is-info .role-filter-badge {
+  background:rgba(99,102,241,.22);
+  color:#e0e7ff
+}
+.role-filter-panel.is-info .role-filter-text {
+  color:var(--text)
+}
+.role-filter-panel.is-info .role-filter-kw {
+  background:rgba(99,102,241,.35);
+  color:#fff
+}
+html.light .role-filter-panel.is-info {
+  border-color:rgba(79,70,229,.28);
+  background:rgba(238,242,255,.78)
+}
+html.light .role-filter-panel.is-info .role-filter-head,
+html.light .role-filter-panel.is-info .role-filter-lineno {
+  color:#4338ca
+}
+html.light .role-filter-panel.is-info .role-filter-item {
+  background:rgba(255,255,255,.82);
+  border-color:rgba(79,70,229,.2)
+}
+html.light .role-filter-panel.is-info .role-filter-badge {
+  background:rgba(79,70,229,.14);
+  color:#3730a3
+}
+html.light .role-filter-panel.is-info .role-filter-text {
+  color:#1e1b4b
 }
 .code-area {
   width:100%;
@@ -7221,18 +7269,9 @@ button:active:not(:disabled) {
     </section>
 <section id="section-persona" data-page="persona" class="card span-all">
       <h2>人格与角色</h2>
-      <div class="meta">当前人格：<span id="roleText">-</span> ｜ 状态：<span id="roleModeText">-</span></div>
+      <div class="meta">当前人格：<span id="roleText">-</span> ｜ 状态：<span id="roleModeText">-</span> · 人格提示词只负责「AI 是谁、什么性格、怎么说话」，工具与群聊协议由底层沙箱自动处理，保存后下一轮生效。</div>
 
-      <div class="layer-note">
-        <strong>两层提示词的分工</strong>
-        <ol>
-          <li><b>仿真提示词</b>（预设内置）：AI 怎么调工具、怎么参与群聊 —— <i>行为与协议</i>。</li>
-          <li><b>人格提示词</b>（本页编辑）：AI 是谁、什么性格、怎么说话 —— <i>人设与语气</i>。</li>
-        </ol>
-        <p>每条消息发给猫猫时，按 <code>沙箱协议 (AGENTS.md) → 人格角色卡 → 本轮消息快照</code> 拼装，保存后下一轮立即生效。</p>
-      </div>
-
-      <div class="row" style="justify-content:space-between;align-items:center;margin-bottom:4px">
+      <div class="row" style="justify-content:space-between;align-items:center;margin-top:10px;margin-bottom:4px">
         <h3 style="margin:0">人格列表 <span class="meta" id="roleListHint"></span></h3>
         <button type="button" class="small" id="refreshRolesBtn">↻ 刷新列表</button>
       </div>
@@ -7243,14 +7282,18 @@ button:active:not(:disabled) {
         <summary>编辑 / 新建人格提示词</summary>
         <div class="settings-content">
           <div class="meta" id="roleEditorMeta">当前是「新建」模式：填好名称与内容后点「新建人格」。</div>
-          <div class="row">
-            <label style="flex:0 0 auto">注入上限（字符）</label>
-            <input type="number" id="roleInjectMax" min="1000" max="20000" step="500" style="flex:0 1 140px">
-            <button id="roleInjectMaxSave" class="small">保存上限</button>
-            <span class="meta" id="roleInjectMaxMsg">每条约 4~6k token 的成本护栏；按模式筛完小节后才截断。</span>
+          <div class="row" style="gap:10px;flex-wrap:wrap;align-items:flex-end;margin-top:6px">
+            <div style="flex:1;min-width:200px">
+              <label for="newRoleName">人格名（中文 / 字母 / 数字 / 横线）</label>
+              <input type="text" id="newRoleName" placeholder="如：猫娘">
+            </div>
+            <div style="display:flex;gap:8px;align-items:center;flex-wrap:wrap">
+              <label for="roleInjectMax" style="flex:0 0 auto;margin:0">注入上限（字符）</label>
+              <input type="number" id="roleInjectMax" min="1000" max="20000" step="500" style="width:110px">
+              <button id="roleInjectMaxSave" class="small">保存上限</button>
+            </div>
           </div>
-          <label>人格名（中文 / 字母 / 数字 / 横线）</label>
-          <input type="text" id="newRoleName" placeholder="如：猫娘">
+          <div class="meta" id="roleInjectMaxMsg" style="margin-bottom:6px">默认单次注入上限（约 4~6k token 成本护栏）。</div>
           <label>人格提示词（Markdown）</label>
           <div class="role-editor-wrap">
             <div id="newRoleBackdrop" class="role-editor-backdrop" aria-hidden="true"></div>
@@ -7275,7 +7318,7 @@ button:active:not(:disabled) {
         </div>
       </details>
 
-      <details class="settings-group">
+      <details class="settings-group" hidden>
         <summary>手动按名称切换或清空当前人格</summary>
         <div class="settings-content">
           <div class="row" style="margin-top:10px">
@@ -7287,25 +7330,27 @@ button:active:not(:disabled) {
         </div>
       </details>
 
-      <h3 class="layer-heading">仿真提示词（预设内置）<span class="meta" id="simPromptStatus">加载中…</span></h3>
-      <div class="row" style="margin-bottom:8px">
-        <label style="flex:0 0 auto">仿真代次</label>
-        <select id="simPromptPreset" style="flex:0 1 280px">
-          <option value="qq-chat-v2">发言模式（reserved2 · qq-chat-v2）</option>
-          <option value="qq-chat">一代仿真（reserved · qq-chat）</option>
-        </select>
-        <span class="meta">两代机制不同（一代空格分条 / 二代一切皆工具），提示词各自独立。</span>
-      </div>
-      <div class="meta" id="simPromptWarnings"></div>
-      <textarea id="simPromptText" class="code-area" spellcheck="false" readonly></textarea>
-      <div class="row" style="margin-top:8px">
-        <button id="simPromptEdit">编辑</button>
-        <button id="simPromptSave" disabled>保存沙箱提示词</button>
-        <button id="simPromptRestore">还原上次备份</button>
-        <button id="simPromptCancel" disabled>取消编辑</button>
-        <span class="meta" id="simPromptMsg"></span>
-      </div>
-      <div class="meta" id="simPromptRestart"></div>
+      <details class="settings-group" id="simPromptDetails" style="margin-top:12px">
+        <summary>⚙️ 高级：底层沙箱协议提示词（AGENTS.md，通常无需修改） <span class="meta" id="simPromptStatus">加载中…</span></summary>
+        <div class="settings-content">
+          <div class="row" style="margin-bottom:8px" hidden>
+            <label style="flex:0 0 auto">仿真代次</label>
+            <select id="simPromptPreset" style="flex:0 1 280px">
+              <option value="qq-chat-v2" selected>发言模式（reserved2 · qq-chat-v2）</option>
+            </select>
+          </div>
+          <div class="meta" id="simPromptWarnings"></div>
+          <textarea id="simPromptText" class="code-area" spellcheck="false" readonly></textarea>
+          <div class="row" style="margin-top:8px">
+            <button id="simPromptEdit">编辑</button>
+            <button id="simPromptSave" disabled>保存沙箱提示词</button>
+            <button id="simPromptRestore">还原上次备份</button>
+            <button id="simPromptCancel" disabled>取消编辑</button>
+            <span class="meta" id="simPromptMsg"></span>
+          </div>
+          <div class="meta" id="simPromptRestart"></div>
+        </div>
+      </details>
     </section>
 <section id="section-shared-memory" data-page="memory" class="card span-all">
       <h2 data-note="桌面客户端 ↔ 主人私聊 100% 互通 · 公开群聊物理隔离私密层">跨端共享记忆</h2>

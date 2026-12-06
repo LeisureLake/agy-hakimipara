@@ -174,25 +174,30 @@ function renderRoleFilterDetail(report) {
   if (!panel) return;
   if (!report.filteredLines.length) {
     panel.hidden = true;
+    panel.className = 'role-filter-panel';
     panel.innerHTML = '';
     return;
   }
   panel.hidden = false;
+  const legacyCount = report.gen1DirectiveCount + report.v1SectionLineCount;
+  const hasOverLimit = report.overLimitLineCount > 0;
+  panel.className = hasOverLimit ? 'role-filter-panel' : 'role-filter-panel is-info';
+
   const summaryParts = [];
-  if (report.gen1DirectiveCount) summaryParts.push(`${report.gen1DirectiveCount} 行一代指令将被自动过滤`);
-  if (report.v1SectionLineCount) summaryParts.push(`${report.v1SectionLineCount} 行属于〔一代〕小节（二代不注入）`);
+  if (report.v1SectionLineCount) summaryParts.push(`${report.v1SectionLineCount} 行旧版小节`);
+  if (report.gen1DirectiveCount) summaryParts.push(`${report.gen1DirectiveCount} 行旧版指令`);
   if (report.overLimitLineCount) summaryParts.push(`${report.overLimitLineCount} 行超出上限被截断`);
 
-  const removeBtnHtml = report.gen1DirectiveCount
-    ? `<button type="button" class="small danger" id="roleRemoveGen1LinesBtn">🧹 一键移除 ${report.gen1DirectiveCount} 行一代指令</button>`
+  const removeBtnHtml = legacyCount
+    ? `<button type="button" class="small ${hasOverLimit ? 'danger' : 'primary'}" id="roleRemoveGen1LinesBtn">🧹 一键清理 ${legacyCount} 行旧版遗留内容</button>`
     : '';
 
   const listHtml = report.filteredLines.map((item) => {
-    let badgeText = '一代指令过滤';
+    let badgeText = '旧版指令（已跳过）';
     let badgeCls = '';
     let contentHtml = highlightRoleLineMatchesHtml(item.line.trim(), 'role-filter-kw');
     if (item.status === 'v1_section') {
-      badgeText = '〔一代〕不注入';
+      badgeText = '旧版小节（已跳过）';
       badgeCls = ' v1sec';
       contentHtml = esc(item.line.trim());
     } else if (item.status === 'over_limit') {
@@ -207,8 +212,12 @@ function renderRoleFilterDetail(report) {
       + `</button>`;
   }).join('');
 
+  const headText = hasOverLimit
+    ? `🔴 存在不生效/被截断内容（${summaryParts.join('，')}）——点击任意条目可定位修改`
+    : `💡 检测到旧版遗留配置（${summaryParts.join('，')}，运行时已自动忽略）——点击可定位或点右侧一键清理`;
+
   panel.innerHTML = `<div class="role-filter-head">`
-    + `<span>🔴 发言模式下不生效/被过滤内容已标红（${esc(summaryParts.join('，'))}）——点击任意条目可定位修改</span>`
+    + `<span>${esc(headText)}</span>`
     + removeBtnHtml
     + `</div><div class="role-filter-list">${listHtml}</div>`;
 
@@ -224,25 +233,30 @@ function renderRoleFilterDetail(report) {
       const ta = document.getElementById('newRoleContent');
       if (!ta) return;
       const latest = inspectRoleV2FilterClient(ta.value, roleInjectMax);
+      const removedCount = latest.gen1DirectiveCount + latest.v1SectionLineCount;
       const nextText = latest.lines
-        .filter((item) => item.status !== 'gen1_directive')
-        .map((item) => item.line)
+        .filter((item) => item.status !== 'gen1_directive' && item.status !== 'v1_section')
+        .map((item) => {
+          const hm = /^(#{1,6})\s+(.*)$/.exec(item.line);
+          if (!hm) return item.line;
+          const cleanHead = stripRoleHeadingTagsClient(hm[2]);
+          return cleanHead ? `${hm[1]} ${cleanHead}` : item.line;
+        })
         .join('\n')
-        .replace(/\n{3,}/g, '\n\n');
+        .replace(/\n{3,}/g, '\n\n')
+        .trimEnd() + '\n';
       ta.value = nextText;
       updateRoleEditorWarnings();
-      setRoleMsg(`🧹 已移除 ${latest.gen1DirectiveCount} 行一代指令，记得点「保存」生效`, true);
+      setRoleMsg(`🧹 已清理 ${removedCount} 行旧版遗留内容，点击「保存修改」或「保存并设为当前人格」生效`, true);
     });
   }
 }
 
-function roleEditorWarnings(text, report = null) {
+function roleEditorWarnings(text) {
   const value = String(text ?? '');
-  const r = report || inspectRoleV2FilterClient(value, roleInjectMax);
   const warns = [];
-  if (value.length > roleInjectMax) warns.push(`超出注入上限：当前 ${value.length} 字符，只有前 ${roleInjectMax} 字符会进入提示词（多余 ${value.length - roleInjectMax} 字符不会生效）`);
-  if (r.gen1DirectiveCount > 0) {
-    warns.push(`含 ${r.gen1DirectiveCount} 行一代仿真专用指令（[SILENT] / 空格分句 / 自动转发），发言模式下这些行会被自动过滤（已在上方编辑器及下方清单中标红）`);
+  if (value.length > roleInjectMax) {
+    warns.push(`超出注入上限：当前 ${value.length} 字符，只有前 ${roleInjectMax} 字符会进入提示词（多余 ${value.length - roleInjectMax} 字符不会生效）`);
   }
   return warns;
 }
@@ -448,21 +462,11 @@ async function refreshRoles({ force = false } = {}) {
         const badge = document.createElement('span');
         badge.className = 'persona-badge warn';
         badge.textContent = '超出上限';
-        badge.title = `按模式筛选后仍有超出：二代 ${role.charsV2} 字符 / 一代 ${role.charsV1} 字符，上限 ${roleInjectMax}`;
-        head.appendChild(badge);
-      }
-      if (role.hasModeTags) {
-        const badge = document.createElement('span');
-        badge.className = 'persona-badge';
-        badge.textContent = '分代内容';
-        badge.title = '该人格含 〔一代〕/〔二代〕 专属小节，只在对应仿真模式下注入';
+        badge.title = `有效内容 ${role.charsV2 ?? role.chars} 字符，超出上限 ${roleInjectMax}`;
         head.appendChild(badge);
       }
       const meta = document.createElement('small');
-      const split = Number.isFinite(role.charsV1) && role.charsV1 !== role.charsV2;
-      const injection = split
-        ? `按模式注入：二代 ${role.injectedV2} / 一代 ${role.injectedV1} 字符`
-        : `注入 ${role.injectedV2 ?? role.chars} 字符`;
+      const injection = `注入 ${role.injectedV2 ?? role.chars} 字符`;
       meta.textContent = `共 ${role.chars} 字符 · ${injection}${role.excerpt ? ' · ' + role.excerpt : ''}`;
 
       const actions = document.createElement('div');
