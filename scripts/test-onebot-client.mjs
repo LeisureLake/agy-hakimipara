@@ -864,6 +864,7 @@ await test('Self-updater offline checkPluginUpdate & performOnlineUpdate staging
     );
 
     // Mock GitHub API fetch
+    const pkgUrls = [];
     const mockFetch = async (url) => {
       const u = String(url);
       if (u.includes('/commits/')) {
@@ -875,6 +876,7 @@ await test('Self-updater offline checkPluginUpdate & performOnlineUpdate staging
           }),
         };
       }
+      pkgUrls.push(u);
       return {
         ok: true,
         json: async () => ({ version: '1.1.0' }),
@@ -886,6 +888,26 @@ await test('Self-updater offline checkPluginUpdate & performOnlineUpdate staging
     assert.equal(chk.local.shortSha, '1111111');
     assert.equal(chk.remote.shortSha, '2222222');
     assert.equal(chk.remote.version, '1.1.0');
+    assert.ok(pkgUrls.some((u) => u.includes('/2222222222222222222222222222222222222222/package.json')), 'Must fetch package.json by immutable commitSha to bypass CDN branch cache');
+
+    // Verify sameSha aligns version even if remote CDN returns stale version
+    const staleSameShaFetch = async (url) => {
+      const u = String(url);
+      if (u.includes('/commits/')) {
+        return {
+          ok: true,
+          json: async () => ({
+            sha: '1111111111111111111111111111111111111111',
+            commit: { message: 'same commit', committer: { date: '2026-12-02T00:00:00Z' } },
+          }),
+        };
+      }
+      return { ok: true, json: async () => ({ version: '0.9.0' }) };
+    };
+    const sameChk = await checkPluginUpdate({ codeRoot: installedDir, fetchImpl: staleSameShaFetch });
+    assert.equal(sameChk.hasUpdate, false);
+    assert.equal(sameChk.aheadOfRemote, false);
+    assert.equal(sameChk.remote.version, '1.0.0');
 
     // Prepare mock upstream source with required core files and same dependencies (reuses node_modules)
     fs.writeFileSync(path.join(upstreamDir, 'package.json'), JSON.stringify({ name: 'agy-hakimipara', version: '1.1.0', dependencies: { zod: '^4.6.7' } }), 'utf8');

@@ -202,28 +202,18 @@ export async function fetchRemoteLatestInfo({
   let commitMessage = '';
   let remoteVersion = '';
 
-  // 通道 1：GitHub REST API + raw package.json
+  // 通道 1：GitHub REST API 获取最新 Commit SHA（随后再按不可变 SHA 拉取 package.json，绕开分支 CDN 缓存）
   try {
-    const [commitRes, pkgRes] = await Promise.all([
-      fetchImpl(`https://api.github.com/repos/${slug}/commits/${encodeURIComponent(branch)}`, {
-        headers,
-        signal: AbortSignal.timeout(timeoutMs),
-      }),
-      fetchImpl(`https://raw.githubusercontent.com/${slug}/${encodeURIComponent(branch)}/package.json`, {
-        headers: { 'User-Agent': 'agy-hakimipara-updater' },
-        signal: AbortSignal.timeout(timeoutMs),
-      }).catch(() => null),
-    ]);
+    const commitRes = await fetchImpl(`https://api.github.com/repos/${slug}/commits/${encodeURIComponent(branch)}`, {
+      headers,
+      signal: AbortSignal.timeout(timeoutMs),
+    });
 
     if (commitRes && commitRes.ok) {
       const cJson = await commitRes.json();
       commitSha = String(cJson?.sha || '').trim();
       commitDate = String(cJson?.commit?.committer?.date || cJson?.commit?.author?.date || '');
       commitMessage = String(cJson?.commit?.message || '').split(/\r?\n/)[0].trim();
-    }
-    if (pkgRes && pkgRes.ok) {
-      const pJson = await pkgRes.json();
-      if (pJson?.version) remoteVersion = String(pJson.version);
     }
   } catch {}
 
@@ -273,6 +263,23 @@ export async function fetchRemoteLatestInfo({
     throw new Error(`无法连接 GitHub 获取最新版本信息（仓库 ${slug}），请检查网络或代理设置`);
   }
 
+  // 用不可变 commitSha 拉取 package.json，避免 raw.githubusercontent.com 分支路径命中 5 分钟 CDN 旧缓存；仅失败时回退分支路径
+  for (const ref of [commitSha, branch]) {
+    try {
+      const pkgRes = await fetchImpl(`https://raw.githubusercontent.com/${slug}/${encodeURIComponent(ref)}/package.json`, {
+        headers: { 'User-Agent': 'agy-hakimipara-updater', 'Cache-Control': 'no-cache' },
+        signal: AbortSignal.timeout(timeoutMs),
+      });
+      if (pkgRes && pkgRes.ok) {
+        const pJson = await pkgRes.json();
+        if (pJson?.version) {
+          remoteVersion = String(pJson.version);
+          break;
+        }
+      }
+    } catch {}
+  }
+
   return {
     repo: slug,
     branch,
@@ -298,21 +305,24 @@ export async function checkPluginUpdate({
     fetchImpl,
   });
 
-  const effectiveRemoteVer = remote.version || local.version;
-  const verCmp = compareVersions(effectiveRemoteVer, local.version);
+  const sameSha = Boolean(local.commitSha) && local.commitSha.toLowerCase() === remote.commitSha.toLowerCase();
+  const effectiveRemoteVer = sameSha ? local.version : (remote.version || local.version);
+  const verCmp = sameSha ? 0 : compareVersions(effectiveRemoteVer, local.version);
   const localTs = local.commitDate ? Date.parse(local.commitDate) : NaN;
   const remoteTs = remote.commitDate ? Date.parse(remote.commitDate) : NaN;
-  const sameSha = Boolean(local.commitSha) && local.commitSha.toLowerCase() === remote.commitSha.toLowerCase();
 
   let aheadOfRemote = false;
   let hasUpdate = false;
-  if (verCmp > 0) {
+  if (sameSha) {
+    aheadOfRemote = false;
+    hasUpdate = false;
+  } else if (verCmp > 0) {
     hasUpdate = true;
   } else if (verCmp < 0) {
     aheadOfRemote = true;
   } else {
-    aheadOfRemote = !sameSha && Number.isFinite(localTs) && Number.isFinite(remoteTs) && localTs > remoteTs;
-    hasUpdate = !local.commitSha ? false : (!sameSha && !aheadOfRemote);
+    aheadOfRemote = Number.isFinite(localTs) && Number.isFinite(remoteTs) && localTs > remoteTs;
+    hasUpdate = !local.commitSha ? false : !aheadOfRemote;
   }
 
   return {
