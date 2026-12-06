@@ -34,8 +34,8 @@ function renderObStatusCard(r, w) {
 
   dotEl.className = 'ob-status-dot ' + (connected ? 'is-ok' : (isRev ? 'is-wait' : 'is-err'));
   titleEl.textContent = connected
-    ? '🟢 机器人已连接'
-    : (isRev ? '📡 等待机器人反向连入' : '🔴 机器人尚未连接');
+    ? '机器人已连接'
+    : (isRev ? '等待机器人反向连入' : '机器人尚未连接');
 
   if (r?.self?.user_id != null) {
     subEl.textContent = r.self.nickname
