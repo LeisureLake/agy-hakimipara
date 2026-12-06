@@ -263,6 +263,29 @@ function updateContextGuardSummary(cg) {
   el.textContent = `上限 ${fmtCtxTokens(cg.maxContextTokens || 80000)} · ${Number(cg.maxTurnsPerConv) || 25} 轮${idleText} · 接力 ${Number(cg.carryoverMessages ?? 14)} 条`;
 }
 
+/**
+ * 同步上下文瘦身护栏 4 个液态玻璃滑动条的读数标签与进度位置。
+ */
+function syncContextGuardSlidersUi() {
+  const fmt = (id, labelId, formatFn) => {
+    const el = document.getElementById(id);
+    const lbl = document.getElementById(labelId);
+    if (!el) return;
+    const val = Number(el.value) || 0;
+    if (lbl) lbl.textContent = formatFn(val);
+    if (typeof setLgSliderPct === 'function') setLgSliderPct(el);
+  };
+  fmt('cgMaxTokens', 'cgMaxTokensVal', (v) => fmtCtxTokens(v));
+  fmt('cgMaxTurns', 'cgMaxTurnsVal', (v) => `${v} 轮`);
+  fmt('cgIdleMinutes', 'cgIdleMinutesVal', (v) => (v <= 0 ? '关闭' : `${v} 分钟`));
+  fmt('cgCarryover', 'cgCarryoverVal', (v) => (v <= 0 ? '不接力' : `${v} 条`));
+}
+
+['cgMaxTokens', 'cgMaxTurns', 'cgIdleMinutes', 'cgCarryover'].forEach((id) => {
+  document.getElementById(id)?.addEventListener('input', syncContextGuardSlidersUi);
+});
+syncContextGuardSlidersUi();
+
 function fillContextGuardForm(cg) {
   if (!cg || typeof cg !== 'object') return;
   lastContextGuardCache = cg;
@@ -270,7 +293,13 @@ function fillContextGuardForm(cg) {
   if (elEn && document.activeElement !== elEn) elEn.checked = cg.enabled !== false;
   const setNum = (id, val) => {
     const el = document.getElementById(id);
-    if (el && document.activeElement !== el) el.value = String(val);
+    if (!el || document.activeElement === el) return;
+    const num = Number(val);
+    if (Number.isFinite(num)) {
+      if (el.max !== '' && num > Number(el.max)) el.max = String(num);
+      if (el.min !== '' && num < Number(el.min)) el.min = String(num);
+      el.value = String(num);
+    }
   };
   setNum('cgMaxTokens', cg.maxContextTokens || 80000);
   setNum('cgMaxTurns', cg.maxTurnsPerConv || 25);
@@ -278,6 +307,7 @@ function fillContextGuardForm(cg) {
   setNum('cgCarryover', cg.carryoverMessages ?? 14);
   cgFormInitialized = true;
   updateContextGuardSummary(cg);
+  syncContextGuardSlidersUi();
 }
 
 function fmtRelativeTs(ts) {

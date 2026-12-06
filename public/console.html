@@ -7940,22 +7940,34 @@ button:active:not(:disabled) {
                 <div class="setting-row-ctrl"><input type="checkbox" id="cgEnabled" checked></div>
               </label>
             </div>
-            <div class="row" style="flex-wrap:wrap;gap:12px;margin-top:10px">
-              <div style="flex:1;min-width:170px">
-                <label for="cgMaxTokens">上下文体积上限 (Token)</label>
-                <input type="number" id="cgMaxTokens" min="15000" max="500000" step="5000" value="80000">
+            <div class="wake-slider-bar" style="display:grid;grid-template-columns:repeat(auto-fit,minmax(220px,1fr));gap:12px 18px;margin:10px 0 0">
+              <div class="wake-slider-item">
+                <div class="wake-slider-head">
+                  <label for="cgMaxTokens" style="margin:0;font-weight:600">上下文体积上限 (Token)</label>
+                  <strong id="cgMaxTokensVal" style="color:var(--accent)">80.0k</strong>
+                </div>
+                <input type="range" id="cgMaxTokens" class="lg-slider" min="20000" max="200000" step="5000" value="80000">
               </div>
-              <div style="flex:1;min-width:160px">
-                <label for="cgMaxTurns">连续唤醒轮数上限 (轮)</label>
-                <input type="number" id="cgMaxTurns" min="3" max="500" step="1" value="25">
+              <div class="wake-slider-item">
+                <div class="wake-slider-head">
+                  <label for="cgMaxTurns" style="margin:0;font-weight:600">连续唤醒轮数上限 (轮)</label>
+                  <strong id="cgMaxTurnsVal" style="color:var(--accent)">25 轮</strong>
+                </div>
+                <input type="range" id="cgMaxTurns" class="lg-slider" min="5" max="100" step="1" value="25">
               </div>
-              <div style="flex:1;min-width:180px">
-                <label for="cgIdleMinutes">冷场防缓存暴击空闲分钟 (0=关)</label>
-                <input type="number" id="cgIdleMinutes" min="0" max="1440" step="5" value="55">
+              <div class="wake-slider-item">
+                <div class="wake-slider-head">
+                  <label for="cgIdleMinutes" style="margin:0;font-weight:600">冷场防缓存暴击空闲分钟 (0=关)</label>
+                  <strong id="cgIdleMinutesVal" style="color:var(--accent)">55 分钟</strong>
+                </div>
+                <input type="range" id="cgIdleMinutes" class="lg-slider" min="0" max="180" step="5" value="55">
               </div>
-              <div style="flex:1;min-width:160px">
-                <label for="cgCarryover">换新接力近期对话 (条)</label>
-                <input type="number" id="cgCarryover" min="0" max="40" step="2" value="14">
+              <div class="wake-slider-item">
+                <div class="wake-slider-head">
+                  <label for="cgCarryover" style="margin:0;font-weight:600">换新接力近期对话 (条)</label>
+                  <strong id="cgCarryoverVal" style="color:var(--accent)">14 条</strong>
+                </div>
+                <input type="range" id="cgCarryover" class="lg-slider" min="0" max="40" step="2" value="14">
               </div>
             </div>
           </div>
