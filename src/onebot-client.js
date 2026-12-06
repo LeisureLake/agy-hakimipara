@@ -818,13 +818,18 @@ export class OneBotClient extends EventEmitter {
     if (this._forwardConn?.readyState === 1) return;
     if (this._connectPromise) return this._connectPromise;
 
-    this._connectPromise = (async () => {
+    const connPromise = (async () => {
       try {
         const conn = await dialWebSocket(this.url, {
           accessToken: this.accessToken,
           tokenInQuery: this.tokenInQuery,
           timeoutMs: 10_000,
         });
+        // 若连接握手期间用户又切了配置，立即丢弃过期连接并避免触发旧重连。
+        if (this._connectPromise !== connPromise) {
+          try { conn.close(1000, 'superseded'); } catch {}
+          return;
+        }
         this._forwardConn = conn;
         this._reconnectAttempts = 0;
         this.lastError = null;
@@ -832,6 +837,7 @@ export class OneBotClient extends EventEmitter {
         this.emit('open', { mode: this.mode, url: this.url });
         await this._refreshPeerMetadata();
       } catch (err) {
+        if (this._connectPromise !== connPromise) return;
         this._forwardConn = null;
         this.lastError = err?.message ?? String(err);
         this._emitError(err);
@@ -840,11 +846,14 @@ export class OneBotClient extends EventEmitter {
         }
         throw err;
       } finally {
-        this._connectPromise = null;
+        if (this._connectPromise === connPromise) {
+          this._connectPromise = null;
+        }
       }
     })();
+    this._connectPromise = connPromise;
 
-    return this._connectPromise;
+    return connPromise;
   }
 
   /**
@@ -971,12 +980,14 @@ export class OneBotClient extends EventEmitter {
     this.selfInfo = null;
     this.lastError = null;
 
-    // 清理旧的正向连接与反向连接，使新配置和鉴权立即生效
+    // 清理旧的正向连接与反向连接，立即释放挂起请求，使新配置和鉴权即时生效
     if (this._reconnectTimer) {
       clearTimeout(this._reconnectTimer);
       this._reconnectTimer = null;
     }
     this._reconnectAttempts = 0;
+    this._rejectAllPending(new Error('OneBot 配置已切换，已中止旧请求'));
+    this._connectPromise = null;
     if (this._forwardConn) {
       const old = this._forwardConn;
       this._forwardConn = null;
@@ -991,10 +1002,18 @@ export class OneBotClient extends EventEmitter {
 
     this._closedByUser = false;
     if (this.mode !== 'ws-reverse') {
+      let timer = null;
       try {
-        await this.connect();
+        await Promise.race([
+          this.connect(),
+          new Promise((_, reject) => {
+            timer = setTimeout(() => reject(new Error('OneBot 连接建连超时（10s）')), 10_000);
+          }),
+        ]);
       } catch (err) {
         this.lastError = err?.message ?? String(err);
+      } finally {
+        if (timer) clearTimeout(timer);
       }
     }
     return {
@@ -1311,25 +1330,23 @@ export class OneBotClient extends EventEmitter {
   }
 
   async _refreshPeerMetadata() {
-    try {
-      const login = await this.getLoginInfo({ timeoutMs: 6000 });
-      if (login && typeof login === 'object') {
-        this.selfInfo = {
-          user_id: login.user_id,
-          nickname: login.nickname || '',
-        };
-      }
-    } catch {}
-    try {
-      const ver = await this.getVersionInfo({ timeoutMs: 6000 });
-      if (ver && typeof ver === 'object') {
-        this.peerImplementation = {
-          app_name: String(ver.app_name || ver.nt_protocol || 'OneBot v11'),
-          app_version: String(ver.app_version || ver.version || ''),
-          protocol_version: String(ver.protocol_version || 'v11'),
-        };
-      }
-    } catch {}
+    const [loginRes, verRes] = await Promise.allSettled([
+      this.getLoginInfo({ timeoutMs: 3500 }),
+      this.getVersionInfo({ timeoutMs: 3500 }),
+    ]);
+    if (loginRes.status === 'fulfilled' && loginRes.value && typeof loginRes.value === 'object') {
+      this.selfInfo = {
+        user_id: loginRes.value.user_id,
+        nickname: loginRes.value.nickname || '',
+      };
+    }
+    if (verRes.status === 'fulfilled' && verRes.value && typeof verRes.value === 'object') {
+      this.peerImplementation = {
+        app_name: String(verRes.value.app_name || verRes.value.nt_protocol || 'OneBot v11'),
+        app_version: String(verRes.value.app_version || verRes.value.version || ''),
+        protocol_version: String(verRes.value.protocol_version || 'v11'),
+      };
+    }
   }
 
   _sendHeartbeatPing() {

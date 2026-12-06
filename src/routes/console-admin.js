@@ -122,7 +122,23 @@ export function createConsoleAdminRoutes(ctx) {
         tokenInQuery: body.tokenInQuery !== undefined ? Boolean(body.tokenInQuery) : prev.tokenInQuery,
         silenceWarnMs: body.silenceWarnMs ?? prev.silenceWarnMs,
       });
-      let summary = await bot.reconfigure(nextOb);
+      const runReconfigure = async (targetOb) => {
+        let t = null;
+        try {
+          return await Promise.race([
+            bot.reconfigure(targetOb),
+            new Promise((resolve) => {
+              t = setTimeout(() => resolve({
+                ...bot.activeTransportSummary,
+                lastError: bot.lastError || '连接切换耗时较长，后台继续重连中',
+              }), 11_000);
+            }),
+          ]);
+        } finally {
+          if (t) clearTimeout(t);
+        }
+      };
+      let summary = await runReconfigure(nextOb);
       let autoImportedFrom = null;
 
       if (
@@ -237,26 +253,32 @@ export function createConsoleAdminRoutes(ctx) {
       }
       let groups = [];
       let friends = [];
-      try {
-        const gList = await bot.getGroupList({ timeoutMs: 8000 });
-        if (Array.isArray(gList)) {
-          groups = gList.map((g) => ({
-            group_id: String(g.group_id ?? ''),
-            group_name: String(g.group_name ?? ''),
-            member_count: Number(g.member_count) || 0,
-          })).filter((g) => g.group_id);
-        }
-      } catch {}
-      try {
-        const fList = await bot.getFriendList({ timeoutMs: 8000 });
-        if (Array.isArray(fList)) {
-          friends = fList.map((f) => ({
-            user_id: String(f.user_id ?? ''),
-            nickname: String(f.nickname ?? ''),
-            remark: String(f.remark ?? ''),
-          })).filter((f) => f.user_id);
-        }
-      } catch {}
+      const [gRes, fRes] = await Promise.allSettled([
+        bot.getGroupList({ timeoutMs: 5000 }),
+        bot.getFriendList({ timeoutMs: 5000 }),
+      ]);
+      if (gRes.status === 'fulfilled' && Array.isArray(gRes.value)) {
+        groups = gRes.value.map((g) => ({
+          group_id: String(g.group_id ?? ''),
+          group_name: String(g.group_name ?? ''),
+          member_count: Number(g.member_count) || 0,
+        })).filter((g) => g.group_id);
+      }
+      if (fRes.status === 'fulfilled' && Array.isArray(fRes.value)) {
+        friends = fRes.value.map((f) => ({
+          user_id: String(f.user_id ?? ''),
+          nickname: String(f.nickname ?? ''),
+          remark: String(f.remark ?? ''),
+        })).filter((f) => f.user_id);
+      }
+      if (gRes.status === 'rejected' && fRes.status === 'rejected') {
+        sendJson({
+          ok: false,
+          connected: Boolean(bot.isConnected),
+          error: 'OneBot 协议端响应超时或鉴权未通过，请检查 Access Token 与连接状态',
+        });
+        return true;
+      }
       if (groups.length > 0 || friends.length > 0) {
         ctx.applyContactsSnapshot({
           friends: friends.length > 0 ? friends : null,

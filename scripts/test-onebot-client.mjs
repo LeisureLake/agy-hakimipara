@@ -566,6 +566,16 @@ await test('Reverse WebSocket upgrade + 401 token rejection + HTTP fallback + li
     await new Promise((r) => setTimeout(r, 80));
     assert.equal(receivedNotice?.sub_type, 'poke');
 
+    // Verify reconfigure aborts pending requests on old connection & clears stuck _connectPromise immediately
+    bot._connectPromise = new Promise(() => {});
+    let pendingRejected = false;
+    const staleReq = new Promise((resolve, reject) => {
+      const timer = setTimeout(() => reject(new Error('timeout')), 10_000);
+      bot._pending.set('__stale_reconfigure_echo__', { resolve, reject, timer });
+    }).catch((err) => {
+      pendingRejected = /已中止|reconfigure|切换/i.test(String(err?.message || ''));
+    });
+
     // Hot reconfigure from ws-reverse -> hybrid (with WS offline, verifying HTTP fallback!)
     await bot.reconfigure({
       mode: 'hybrid',
@@ -573,6 +583,8 @@ await test('Reverse WebSocket upgrade + 401 token rejection + HTTP fallback + li
       httpUrl: `http://127.0.0.1:${httpPort}`,
       accessToken: 'tok-hybrid-77',
     });
+    await staleReq;
+    assert.equal(pendingRejected, true, 'reconfigure must immediately reject stale pending requests');
     const viaHttp = await bot.getLoginInfo();
     assert.equal(viaHttp.nickname, '测试小猫');
   } finally {
