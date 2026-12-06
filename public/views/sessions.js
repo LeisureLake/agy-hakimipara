@@ -284,7 +284,76 @@ function syncContextGuardSlidersUi() {
 ['cgMaxTokens', 'cgMaxTurns', 'cgIdleMinutes', 'cgCarryover'].forEach((id) => {
   document.getElementById(id)?.addEventListener('input', syncContextGuardSlidersUi);
 });
+
+/**
+ * 为护栏滑块读数绑定点击/回车原地数字输入，提交后自动夹逼并同步滑块推杆。
+ */
+function bindContextGuardEditableValues() {
+  const pairs = [
+    ['cgMaxTokens', 'cgMaxTokensVal', true],
+    ['cgMaxTurns', 'cgMaxTurnsVal', false],
+    ['cgIdleMinutes', 'cgIdleMinutesVal', false],
+    ['cgCarryover', 'cgCarryoverVal', false],
+  ];
+  const parseInputNum = (raw, allowK) => {
+    const s = String(raw || '').trim();
+    if (!s) return NaN;
+    if (allowK && /k$/i.test(s)) {
+      const base = Number(s.slice(0, -1).trim());
+      return Number.isFinite(base) ? base * 1000 : NaN;
+    }
+    return Number(s);
+  };
+  for (const [sliderId, labelId, allowK] of pairs) {
+    const label = document.getElementById(labelId);
+    if (!label || label.dataset.cgEditableBound === '1') continue;
+    label.dataset.cgEditableBound = '1';
+    const openEditor = () => {
+      const slider = document.getElementById(sliderId);
+      if (!slider || label.hidden) return;
+      const input = document.createElement('input');
+      input.type = 'text';
+      input.className = 'cg-inline-num-input';
+      input.setAttribute('inputmode', allowK ? 'decimal' : 'numeric');
+      input.setAttribute('aria-label', `${sliderId} 数值输入`);
+      input.value = String(slider.value || '');
+      label.hidden = true;
+      label.parentNode?.insertBefore(input, label.nextSibling);
+      input.focus();
+      input.select();
+
+      let done = false;
+      const finish = (commit) => {
+        if (done) return;
+        done = true;
+        if (commit) {
+          const parsed = parseInputNum(input.value, allowK);
+          if (Number.isFinite(parsed)) {
+            const minV = slider.min !== '' ? Number(slider.min) : -Infinity;
+            const maxV = slider.max !== '' ? Number(slider.max) : Infinity;
+            const clamped = Math.round(Math.min(maxV, Math.max(minV, parsed)));
+            slider.value = String(clamped);
+            syncContextGuardSlidersUi();
+          }
+        }
+        input.remove();
+        label.hidden = false;
+      };
+      input.addEventListener('blur', () => finish(true));
+      input.addEventListener('keydown', (ev) => {
+        if (ev.key === 'Enter') { ev.preventDefault(); finish(true); }
+        else if (ev.key === 'Escape') { ev.preventDefault(); finish(false); }
+      });
+    };
+    label.addEventListener('click', openEditor);
+    label.addEventListener('keydown', (ev) => {
+      if (ev.key === 'Enter' || ev.key === ' ') { ev.preventDefault(); openEditor(); }
+    });
+  }
+}
+
 syncContextGuardSlidersUi();
+bindContextGuardEditableValues();
 
 function fillContextGuardForm(cg) {
   if (!cg || typeof cg !== 'object') return;
