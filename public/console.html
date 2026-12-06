@@ -7253,16 +7253,12 @@ button:active:not(:disabled) {
 <section id="section-context-guard" data-page="sessions" class="card span-all">
       <div class="cg-summary-bar">
         <div class="cg-summary-text">
-          <strong>🛡️ 上下文瘦身护栏</strong>
+          <h2 style="margin:0">🛡️ 上下文瘦身护栏</h2>
           <span class="meta" id="cgSummaryText">读取中…</span>
         </div>
-        <div class="row" style="gap:8px;flex-wrap:wrap;margin:0">
-          <button type="button" class="small" id="cgCompactAllBtn">🧹 全部瘦身</button>
-          <button type="button" class="small primary" id="cgToggleEditBtn">调整</button>
-        </div>
+        <button type="button" class="small" id="cgCompactAllBtn">🧹 立即无损瘦身全部会话</button>
       </div>
-      <div class="meta" id="cgStatusMsg" role="status" style="margin-top:4px"></div>
-      <div id="cgEditPanel" hidden style="margin-top:12px;padding-top:12px;border-top:1px solid var(--card-border)">
+      <div id="cgEditPanel" style="margin-top:10px">
         <div class="meta">持久会话达到阈值时自动静默归档旧底层会话并切换轻量新会话，同时接力注入<b>全量角色卡 + 本地长期记忆 + 黑话库 + 最近 N 条群聊前情</b>，做到<b>瘦身不失忆</b>。</div>
         <label class="bili-switch-item" style="margin-top:10px">
           <input type="checkbox" id="cgEnabled" checked>
@@ -7291,6 +7287,7 @@ button:active:not(:disabled) {
         </div>
         <div class="row" style="margin-top:12px;gap:10px;flex-wrap:wrap">
           <button type="button" class="primary" id="cgSaveBtn">💾 保存护栏设置</button>
+          <span class="meta" id="cgStatusMsg" role="status"></span>
         </div>
       </div>
     </section>
@@ -7305,21 +7302,22 @@ button:active:not(:disabled) {
       <div id="sessionList">加载中…</div>
     </section>
     <section id="section-sessions-v2-tools" data-page="sessions" class="card span-all">
-      <details class="settings-group">
-        <summary>⚙️ 高级：全局唤醒批量调整、全量工具日志与重置状态</summary>
-        <div class="settings-content">
-          <div id="v2WakeMonitorPanel" class="wake-monitor-panel">
-            <div class="wake-monitor-head">
-              <div>
-                <strong style="font-size:13px">各群唤醒状态</strong>
-                <span class="meta" id="v2WakeMonitorSummary" style="margin-left:8px">点击刷新查看各群实际生效状态</span>
-              </div>
-              <button type="button" class="small" id="v2WakeMonitorRefresh">↻ 刷新监控</button>
-            </div>
-            <div id="v2WakeMonitorList" class="wake-monitor-list">
-              <div class="meta">加载各群唤醒状态中…</div>
-            </div>
+      <div id="v2WakeMonitorPanel" class="wake-monitor-panel" style="margin-top:0">
+        <div class="wake-monitor-head">
+          <div>
+            <h2 style="margin:0 0 2px">各群唤醒状态</h2>
+            <span class="meta" id="v2WakeMonitorSummary">点击刷新查看各群实际生效状态</span>
           </div>
+          <button type="button" class="small" id="v2WakeMonitorRefresh">↻ 刷新监控</button>
+        </div>
+        <div id="v2WakeMonitorList" class="wake-monitor-list">
+          <div class="meta">加载各群唤醒状态中…</div>
+        </div>
+      </div>
+
+      <details class="settings-group" style="margin-top:14px">
+        <summary>⚙️ 高级调试：全量初始提示词、全量工具日志、底层状态查询与重置</summary>
+        <div class="settings-content">
 
           <details class="settings-group" style="margin-top:12px">
             <summary>各群初始提示词（首次唤醒环境背景设定）</summary>

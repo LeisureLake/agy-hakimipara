@@ -56,16 +56,6 @@ function fillContextGuardForm(cg) {
   updateContextGuardSummary(cg);
 }
 
-document.getElementById('cgToggleEditBtn')?.addEventListener('click', function () {
-  const panel = document.getElementById('cgEditPanel');
-  if (!panel) return;
-  panel.hidden = !panel.hidden;
-  this.textContent = panel.hidden ? '调整' : '收起';
-  if (!panel.hidden && typeof window.animateSubPanel === 'function') {
-    window.animateSubPanel(panel);
-  }
-});
-
 function fmtRelativeTs(ts) {
   const n = Number(ts);
   if (!Number.isFinite(n) || n <= 0) return '—';
