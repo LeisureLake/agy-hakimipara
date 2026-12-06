@@ -6710,6 +6710,12 @@ button:active:not(:disabled) {
             </div>
           </div>
           <div class="ob-status-chips" id="obStatusChips"></div>
+          <div id="onebotWarn" style="display:none;margin-top:12px;padding:8px 10px;border-left:3px solid var(--warn,#d08700);background:rgba(208,135,0,.08)">
+            <b>⚠️ OneBot 机器人连接已建立，但接收状态异常</b>
+            <div class="meta" style="margin:4px 0" id="onebotWarnHint"></div>
+            <div class="meta" id="onebotWarnDiag">最近一个上游事件包：<b id="onebotWarnPkt">unknown</b>；机器人状态：<b id="onebotWarnGood">unknown</b>。</div>
+            <div class="meta" style="margin:4px 0">请点击上方「测试连接」，并检查你的 NapCat / LLOneBot / Lagrange 客户端是否处于 QQ 在线状态且开启了心跳事件。</div>
+          </div>
         </section>
 
         <section id="section-onboarding-step2" data-page="onboarding" class="card span-all">
@@ -6912,87 +6918,6 @@ button:active:not(:disabled) {
               <span class="meta" id="obWhitelistMsg" role="status"></span>
             </div>
           </div>
-        </section>
-
-        <section id="section-generic-channel" data-page="access" class="card span-all">
-          <div class="card-head-unified">
-            <div>
-              <h2>通用桥接接口（Webhook / WebSocket）</h2>
-              <div class="meta">平台中立标准 JSON 协议 · 独立 Bearer Token 隔离 · 零私有协议依赖（仅非 QQ 平台接入用）</div>
-            </div>
-            <div class="card-head-actions">
-              <span class="pill b" id="gcStatusBadge">未启用 · 在线 0</span>
-            </div>
-          </div>
-          <details class="settings-group">
-            <summary>展开配置 Webhook / WebSocket 通用桥接与协议示例</summary>
-            <div class="settings-content">
-              <div class="meta">面向自建前端、官方开放平台适配器或任意自定义脚本的标准中立接口：按通用 JSON 字段（<code>channelId</code>、<code>threadId</code>、<code>senderName</code>、<code>text</code>、<code>replyTo</code>）推送消息，直接复用当前角色卡、跨端共享记忆（仅脱敏公开层）、BM25 召回、安全沙箱与并发熔断器，返回纯文本与分段数组由调用方自行发送。</div>
-
-              <div class="setting-list" style="margin-top:12px">
-                <label class="setting-row" style="cursor:pointer">
-                  <div class="setting-row-info">
-                    <span class="setting-row-title">启用通用标准桥接接口</span>
-                    <div class="setting-row-desc">默认关闭；开启后将开放本机 HTTP Webhook 与双向 WebSocket 通道（首次开启自动生成独立安全令牌）。</div>
-                  </div>
-                  <div class="setting-row-ctrl"><input type="checkbox" id="gcEnabled"></div>
-                </label>
-                <label class="setting-row" style="cursor:pointer">
-                  <div class="setting-row-info">
-                    <span class="setting-row-title">注入脱敏公开共享记忆（BM25 召回）</span>
-                    <div class="setting-row-desc">仅允许读取 <code>🌐公开日常</code> 层，物理隔离 <code>🔒主人私密</code> 记忆，绝不泄露桌面工作隐私。</div>
-                  </div>
-                  <div class="setting-row-ctrl"><input type="checkbox" id="gcInjectPublicMem" checked></div>
-                </label>
-              </div>
-
-              <div class="row" style="margin-top:12px;gap:12px;flex-wrap:wrap;align-items:flex-end">
-                <div style="flex:2;min-width:240px">
-                  <label for="gcTokenInput">独立接入令牌（Bearer Token，与控制台令牌隔离）</label>
-                  <input type="text" id="gcTokenInput" placeholder="留空开启时自动生成，或填写 16~128 位自定义令牌" autocomplete="off">
-                </div>
-                <div style="min-width:130px">
-                  <label for="gcRateLimit">单频道限频（次/分）</label>
-                  <input type="number" id="gcRateLimit" min="1" max="120" value="20">
-                </div>
-                <div style="flex:1.5;min-width:200px">
-                  <label for="gcAllowChannels">允许的频道白名单（留空表示放行已鉴权频道）</label>
-                  <input type="text" id="gcAllowChannels" placeholder="如：room-1, web-chat">
-                </div>
-              </div>
-
-              <div class="row" style="margin-top:10px;gap:8px;flex-wrap:wrap;align-items:center">
-                <button type="button" class="primary" id="gcSaveBtn">保存设置</button>
-                <button type="button" class="small" id="gcRegenTokenBtn">重新生成令牌</button>
-                <span class="meta" id="gcSaveMsg" role="status"></span>
-              </div>
-
-              <div class="row" style="margin-top:12px;gap:12px;flex-wrap:wrap">
-                <div style="flex:1;min-width:260px">
-                  <label>HTTP Webhook 地址（POST · JSON）</label>
-                  <div class="row" style="gap:6px">
-                    <code id="gcHttpEndpoint" style="flex:1;padding:6px 10px;border-radius:10px;background:var(--surface-sunken);border:1px solid var(--border-subtle);font-size:12px;word-break:break-all">http://127.0.0.1:3120/api/generic/v1/message</code>
-                    <button type="button" class="small" id="gcCopyHttpBtn">复制</button>
-                  </div>
-                </div>
-                <div style="flex:1;min-width:260px">
-                  <label>双向 WebSocket 地址（标准 RFC 6455）</label>
-                  <div class="row" style="gap:6px">
-                    <code id="gcWsEndpoint" style="flex:1;padding:6px 10px;border-radius:10px;background:var(--surface-sunken);border:1px solid var(--border-subtle);font-size:12px;word-break:break-all">ws://127.0.0.1:3120/generic/v1/ws</code>
-                    <button type="button" class="small" id="gcCopyWsBtn">复制</button>
-                  </div>
-                </div>
-              </div>
-
-              <div style="margin-top:12px">
-                <label>接入协议与 curl 示例</label>
-                <pre id="gcCurlExample" style="margin:6px 0 0;padding:10px 12px;border-radius:12px;background:var(--surface-sunken);border:1px solid var(--border-subtle);font-size:11.5px;overflow:auto;line-height:1.55">curl -X POST http://127.0.0.1:3120/api/generic/v1/message \
-  -H "Content-Type: application/json" \
-  -H "Authorization: Bearer &lt;你的独立接入令牌&gt;" \
-  -d '{"channelId":"demo-room","threadId":"t1","senderName":"小明","text":"晚上吃啥？","isGroup":true}'</pre>
-              </div>
-            </div>
-          </details>
         </section>
 
         <section id="section-bili-auth" data-page="bilibili" class="card span-all">
@@ -8515,8 +8440,8 @@ button:active:not(:disabled) {
 <section id="section-bot-permissions" data-page="access" class="card span-all">
       <div class="card-head-unified">
         <div>
-          <h2>QQ 动作权限</h2>
-          <div class="meta">优先级：<b>单群独立覆写 &gt; 触发者身份（管理员/群友/AI 自主）&gt; 全局开关</b>；高危权限如 <code>@全体成员</code> 默认全关闭，保存后即时热生效。</div>
+          <h2>动作权限与防刷屏</h2>
+          <div class="meta">发言模式决定 AI 有没有这个工具；这里决定有工具时谁能用、在哪个群能用、用多频繁（优先级：<b>单群独立覆写 &gt; 触发者身份 &gt; 全局开关</b>，保存后即时热生效）。</div>
         </div>
         <div class="card-head-actions">
           <button type="button" class="small primary" id="permSaveBtn">💾 保存权限矩阵</button>
@@ -8626,8 +8551,8 @@ button:active:not(:disabled) {
 <section id="section-security" data-page="access" class="card span-all">
       <div class="card-head-unified">
         <div>
-          <h2>安全与权限策略</h2>
-          <div class="meta">控制出站拦截提醒、普通对话 PreToolUse 客户端钩子放行策略与本地数据目录权限状态。</div>
+          <h2>拦截与钩子策略</h2>
+          <div class="meta">控制出站拦截提醒、普通对话 PreToolUse 客户端钩子放行策略与本地数据目录权限检查。</div>
         </div>
         <div class="card-head-actions">
           <button id="secSave" class="small primary">💾 保存安全设置</button>
@@ -8663,18 +8588,12 @@ button:active:not(:disabled) {
         <button id="stateDirReharden" class="small">重新检测</button>
         <span class="meta" id="stateDirMsg"></span>
       </div>
-      <div id="onebotWarn" style="display:none;margin-top:10px;padding:8px 10px;border-left:3px solid var(--warn,#d08700);background:rgba(208,135,0,.08)">
-        <b>⚠️ OneBot 机器人连接已建立，但接收状态异常</b>
-        <div class="meta" style="margin:4px 0" id="onebotWarnHint"></div>
-        <div class="meta" id="onebotWarnDiag">最近一个上游事件包：<b id="onebotWarnPkt">unknown</b>；机器人状态：<b id="onebotWarnGood">unknown</b>。</div>
-        <div class="meta" style="margin:4px 0">请前往「机器人接入」页测试连接，并检查你的 NapCat / LLOneBot / Lagrange 客户端是否处于 QQ 在线状态且开启了心跳事件。</div>
-      </div>
     </section>
 <section id="section-token" data-page="access" class="card span-all">
       <div class="card-head-unified">
         <div>
-          <h2>访问令牌</h2>
-          <div class="meta">用于独立浏览器打开控制台或调用本机管理 API（客户端侧边栏内置打开通常无需修改）。</div>
+          <h2>开发者：本机控制台访问令牌</h2>
+          <div class="meta">仅用于独立浏览器打开控制台或调用本机管理 API（客户端侧边栏内置打开无需修改），与下方通用桥接的独立 Bearer Token 互不通用。</div>
         </div>
       </div>
       <details class="settings-group">
@@ -8686,6 +8605,86 @@ button:active:not(:disabled) {
         <button id="consoleTokenRandom" class="small">生成随机令牌</button>
         <span class="meta" id="consoleTokenMsg"></span>
       </div>
+        </div>
+      </details>
+    </section>
+<section id="section-generic-channel" data-page="access" class="card span-all">
+      <div class="card-head-unified">
+        <div>
+          <h2>开发者：通用桥接接口（Webhook / WebSocket）</h2>
+          <div class="meta">仅非 QQ 平台接入用 · 平台中立标准 JSON 协议 · 使用独立 Bearer Token（与上方控制台令牌隔离）。</div>
+        </div>
+        <div class="card-head-actions">
+          <span class="pill b" id="gcStatusBadge">未启用 · 在线 0</span>
+        </div>
+      </div>
+      <details class="settings-group">
+        <summary>展开配置 Webhook / WebSocket 通用桥接与协议示例</summary>
+        <div class="settings-content">
+          <div class="meta">面向自建前端、官方开放平台适配器或任意自定义脚本的标准中立接口：按通用 JSON 字段（<code>channelId</code>、<code>threadId</code>、<code>senderName</code>、<code>text</code>、<code>replyTo</code>）推送消息，直接复用当前角色卡、跨端共享记忆（仅脱敏公开层）、BM25 召回、安全沙箱与并发熔断器，返回纯文本与分段数组由调用方自行发送。</div>
+
+          <div class="setting-list" style="margin-top:12px">
+            <label class="setting-row" style="cursor:pointer">
+              <div class="setting-row-info">
+                <span class="setting-row-title">启用通用标准桥接接口</span>
+                <div class="setting-row-desc">默认关闭；开启后将开放本机 HTTP Webhook 与双向 WebSocket 通道（首次开启自动生成独立安全令牌）。</div>
+              </div>
+              <div class="setting-row-ctrl"><input type="checkbox" id="gcEnabled"></div>
+            </label>
+            <label class="setting-row" style="cursor:pointer">
+              <div class="setting-row-info">
+                <span class="setting-row-title">注入脱敏公开共享记忆（BM25 召回）</span>
+                <div class="setting-row-desc">仅允许读取 <code>🌐公开日常</code> 层，物理隔离 <code>🔒主人私密</code> 记忆，绝不泄露桌面工作隐私。</div>
+              </div>
+              <div class="setting-row-ctrl"><input type="checkbox" id="gcInjectPublicMem" checked></div>
+            </label>
+          </div>
+
+          <div class="row" style="margin-top:12px;gap:12px;flex-wrap:wrap;align-items:flex-end">
+            <div style="flex:2;min-width:240px">
+              <label for="gcTokenInput">独立接入令牌（Bearer Token，与控制台令牌隔离）</label>
+              <input type="text" id="gcTokenInput" placeholder="留空开启时自动生成，或填写 16~128 位自定义令牌" autocomplete="off">
+            </div>
+            <div style="min-width:130px">
+              <label for="gcRateLimit">单频道限频（次/分）</label>
+              <input type="number" id="gcRateLimit" min="1" max="120" value="20">
+            </div>
+            <div style="flex:1.5;min-width:200px">
+              <label for="gcAllowChannels">允许的频道白名单（留空表示放行已鉴权频道）</label>
+              <input type="text" id="gcAllowChannels" placeholder="如：room-1, web-chat">
+            </div>
+          </div>
+
+          <div class="row" style="margin-top:10px;gap:8px;flex-wrap:wrap;align-items:center">
+            <button type="button" class="primary" id="gcSaveBtn">保存设置</button>
+            <button type="button" class="small" id="gcRegenTokenBtn">重新生成令牌</button>
+            <span class="meta" id="gcSaveMsg" role="status"></span>
+          </div>
+
+          <div class="row" style="margin-top:12px;gap:12px;flex-wrap:wrap">
+            <div style="flex:1;min-width:260px">
+              <label>HTTP Webhook 地址（POST · JSON）</label>
+              <div class="row" style="gap:6px">
+                <code id="gcHttpEndpoint" style="flex:1;padding:6px 10px;border-radius:10px;background:var(--surface-sunken);border:1px solid var(--border-subtle);font-size:12px;word-break:break-all">http://127.0.0.1:3120/api/generic/v1/message</code>
+                <button type="button" class="small" id="gcCopyHttpBtn">复制</button>
+              </div>
+            </div>
+            <div style="flex:1;min-width:260px">
+              <label>双向 WebSocket 地址（标准 RFC 6455）</label>
+              <div class="row" style="gap:6px">
+                <code id="gcWsEndpoint" style="flex:1;padding:6px 10px;border-radius:10px;background:var(--surface-sunken);border:1px solid var(--border-subtle);font-size:12px;word-break:break-all">ws://127.0.0.1:3120/generic/v1/ws</code>
+                <button type="button" class="small" id="gcCopyWsBtn">复制</button>
+              </div>
+            </div>
+          </div>
+
+          <div style="margin-top:12px">
+            <label>接入协议与 curl 示例</label>
+            <pre id="gcCurlExample" style="margin:6px 0 0;padding:10px 12px;border-radius:12px;background:var(--surface-sunken);border:1px solid var(--border-subtle);font-size:11.5px;overflow:auto;line-height:1.55">curl -X POST http://127.0.0.1:3120/api/generic/v1/message \
+  -H "Content-Type: application/json" \
+  -H "Authorization: Bearer &lt;你的独立接入令牌&gt;" \
+  -d '{"channelId":"demo-room","threadId":"t1","senderName":"小明","text":"晚上吃啥？","isGroup":true}'</pre>
+          </div>
         </div>
       </details>
     </section>

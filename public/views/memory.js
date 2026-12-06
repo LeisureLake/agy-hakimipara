@@ -13,11 +13,43 @@ const PERM_UI_ACTIONS = [
 ];
 let botPermCache = null;
 
+/**
+ * 判断某项 QQ 动作是否已在「发言模式」中被全局关闭，用于矩阵中提示跨页工具状态。
+ */
+function isPermActionDisabledInSocialV2(act, v2Cfg) {
+  if (!v2Cfg || typeof v2Cfg !== 'object') return false;
+  const tools = v2Cfg.tools && typeof v2Cfg.tools === 'object' ? v2Cfg.tools : null;
+  switch (act) {
+    case 'sendText':
+      return Boolean(tools
+        && tools.sendMessage === false
+        && tools.sendGroup === false
+        && tools.sendPrivate === false
+        && tools.reply === false
+        && tools.sendBurst === false);
+    case 'sendSticker':
+      return Boolean((v2Cfg.stickers && v2Cfg.stickers.enabled === false) || (tools && tools.sendSticker === false));
+    case 'sendPoke':
+      return Boolean(tools && tools.sendPoke === false);
+    case 'emojiLike':
+      return Boolean(tools && tools.reactEmoji === false);
+    case 'deleteMsg':
+      return Boolean(tools && tools.recallMessage === false);
+    case 'sendForward':
+      return Boolean(v2Cfg.longReplyForward && v2Cfg.longReplyForward.enabled === false);
+    default:
+      return false;
+  }
+}
+
 async function loadBotPermissions() {
   const box = document.getElementById('permMatrixTable');
   if (!box) return;
   try {
-    const r = await api('/api/permissions');
+    const [r, v2Res] = await Promise.all([
+      api('/api/permissions'),
+      api('/api/socialV2/config').catch(() => null),
+    ]);
     if (!r || !r.ok || !r.config) return;
     botPermCache = r.config;
     const lim = r.config.limits || {};
@@ -25,11 +57,16 @@ async function loadBotPermissions() {
     document.getElementById('permLimitAts').value = lim.maxAtsPerMessage ?? 3;
     document.getElementById('permLimitPokeSec').value = lim.pokeCooldownSec ?? 60;
 
+    const v2Cfg = v2Res && v2Res.config ? v2Res.config : null;
     const g = r.config.global || {};
     const rowsHtml = PERM_UI_ACTIONS.map(([act, label]) => {
       const checked = g[act] !== false ? 'checked' : '';
       const autoOff = r.config.roles?.autonomous?.[act] === false ? '' : (g[act] === false ? '' : 'checked');
-      return `<tr><td><b>${esc(label)}</b> <code style="font-size:11px">${act}</code></td>`
+      const toolOff = isPermActionDisabledInSocialV2(act, v2Cfg);
+      const badgeHtml = toolOff
+        ? ' <span class="pill" style="margin-left:6px;opacity:.78;font-size:11px;font-weight:500" title="已在「发言模式 → 功能与工具开关」中关闭，重启 AGY 后 AI 不会看到此工具">工具已关闭</span>'
+        : '';
+      return `<tr${toolOff ? ' style="opacity:.72"' : ''}><td><b>${esc(label)}</b> <code style="font-size:11px">${act}</code>${badgeHtml}</td>`
         + `<td><label><input type="checkbox" data-perm-global="${act}" ${checked}> 全局放行</label></td>`
         + `<td><label><input type="checkbox" data-perm-auto="${act}" ${autoOff}> AI 自主可用</label></td></tr>`;
     }).join('');
