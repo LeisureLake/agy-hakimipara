@@ -479,6 +479,10 @@ document.getElementById('slangConfigSave').addEventListener('click', async () =>
 function loadSecurity() {
   api('/api/security').then(r => {
     document.getElementById('secInterceptNotify').checked = r.security?.interceptNotify !== false;
+    const polSel = document.getElementById('secNormalSessionPolicy');
+    if (polSel) {
+      polSel.value = r.security?.normalSessionPolicy === 'permissive' ? 'permissive' : 'conservative';
+    }
     // state/ 的 ACL 是否收紧（Windows 上需要管理员权限，未提权时会失败）。
     // 明确警示 + 给出可复制的命令，而不是让用户以为已经安全。
     const warn = document.getElementById('stateDirWarn');
@@ -493,7 +497,11 @@ function loadSecurity() {
   }).catch(() => {});
 }
 document.getElementById('secSave').addEventListener('click', async () => {
-  const r = await api('/api/security', 'POST', { interceptNotify: document.getElementById('secInterceptNotify').checked });
+  const polSel = document.getElementById('secNormalSessionPolicy');
+  const r = await api('/api/security', 'POST', {
+    interceptNotify: document.getElementById('secInterceptNotify').checked,
+    ...(polSel ? { normalSessionPolicy: polSel.value } : {}),
+  });
   const msg = document.getElementById('secMsg');
   msg.textContent = r.ok ? '✅ 已保存' : ('❌ ' + (r.error || '失败'));
   msg.className = r.ok ? 'meta ok' : 'meta err';

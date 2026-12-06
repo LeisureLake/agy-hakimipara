@@ -1013,10 +1013,14 @@ export function createConsoleAdminRoutes(ctx) {
       return true;
     }
 
-    // ── 安全拦截通知设置 ──────────────────────────────────────────────────
+    // ── 安全与客户端钩子策略设置 ────────────────────────────────────────────
     if (req.method === 'GET' && url.pathname === '/api/security') {
+      const sec = cfg.security ?? {};
       sendJson({
-        security: cfg.security ?? { interceptNotify: true },
+        security: {
+          interceptNotify: sec.interceptNotify !== false,
+          normalSessionPolicy: sec.normalSessionPolicy === 'permissive' ? 'permissive' : 'conservative',
+        },
         stateDir: {
           hardened: ctx.stateDirHardened,
           path: STATE_DIR,
@@ -1037,13 +1041,21 @@ export function createConsoleAdminRoutes(ctx) {
       }
       const configFile = path.join(ROOT, 'config.json');
       const file = readConfigObject(configFile);
-      const next = { ...(file.security ?? {}), ...body };
-      if (typeof next.interceptNotify === 'boolean') next.interceptNotify = next.interceptNotify;
-      else if (next.interceptNotify !== undefined) next.interceptNotify = Boolean(next.interceptNotify);
+      const next = { ...(file.security ?? {}) };
+      if (body.interceptNotify !== undefined) {
+        next.interceptNotify = Boolean(body.interceptNotify);
+      } else if (next.interceptNotify === undefined) {
+        next.interceptNotify = true;
+      }
+      if (body.normalSessionPolicy !== undefined) {
+        next.normalSessionPolicy = body.normalSessionPolicy === 'permissive' ? 'permissive' : 'conservative';
+      } else {
+        next.normalSessionPolicy = next.normalSessionPolicy === 'permissive' ? 'permissive' : 'conservative';
+      }
       file.security = next;
       atomicWriteJson(configFile, file);
       cfg.security = { ...(cfg.security ?? {}), ...next };
-      log(`控制台：安全拦截通知已更新（interceptNotify=${cfg.security.interceptNotify}）`);
+      log(`控制台：安全与权限策略已更新（interceptNotify=${cfg.security.interceptNotify}, normalSessionPolicy=${cfg.security.normalSessionPolicy}）`);
       sendJson({ ok: true, security: cfg.security });
       return true;
     }

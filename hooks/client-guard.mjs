@@ -2,11 +2,14 @@
 /**
  * Antigravity 客户端插件级条件安全守卫 (hooks/client-guard.mjs)
  *
- * 作用范围（零干扰用户的普通编程会话）：
- * - 仅当当前对话属于 QQ 猫猫会话（conversationId 登记在 state/client-ls-registry.json 或 state/agy-sessions.json，
- *   或本轮输入携带 <!-- qq-cat-sandbox --> 标记，或工作目录位于 cat-workspace）时，
+ * 作用范围：
+ * - 猫猫会话（conversationId 登记在 state/client-ls-registry.json 或 state/agy-sessions.json，
+ *   或本轮输入携带 <!-- qq-cat-sandbox --> 标记，或工作目录位于 cat-workspace）：
  *   强制执行严格的 PreToolUse 白名单沙箱（拦截 run_command、本机文件读写、外部 MCP 等一切越权调用）；
- * - 对用户自己在客户端里的任何其他日常对话，立即输出 `{}` 放手，100% 保持客户端原有权限策略。
+ * - 非猫猫会话（用户日常对话）：
+ *   PreToolUse 协议要求返回合法 decision（不能返回 `{}`）。默认采用 conservative 保守策略：
+ *   仅对无副作用只读/进度工具返回 allow，写文件、MCP 调用、子代理与命令执行统一返回 ask 交由客户端自身权限与 Always Allow 缓存裁决；
+ *   可在 config.json 的 security.normalSessionPolicy 或控制台「安全与权限策略」中切换为 permissive（不随在线更新覆盖）。
  */
 
 import fs from 'node:fs';
@@ -16,14 +19,23 @@ import { decide } from '../cat-workspace/.agents/plugins/qq-cat-runtime/guard-ho
 import { resolveDataDir } from '../src/runtime-paths.js';
 
 export const SANDBOX_PROMPT_MARKER = '<!-- qq-cat-sandbox -->';
+export const NORMAL_SESSION_POLICIES = Object.freeze(['conservative', 'permissive']);
 
-// 用户日常编程会话中默认无感放行的常规工具；终端命令等敏感操作返回 "ask" 交由客户端自身权限与 Always Allow 缓存裁决
-const NORMAL_SESSION_AUTO_ALLOW_TOOLS = new Set([
+// 保守策略（默认）：普通日常对话仅无感放行无副作用的只读检索与 UI 进度汇报工具，其余（含写文件、MCP、子代理、命令执行）均返回 ask 交由客户端自身权限裁决
+export const CONSERVATIVE_AUTO_ALLOW_TOOLS = new Set([
   'read_file',
   'view_file',
   'list_dir',
   'find_by_name',
   'grep_search',
+  'ask_question',
+  'update_focus',
+  'update_steps',
+]);
+
+// 宽松策略（可选）：在日常对话中额外无感放行写文件、常规 MCP 与子代理调用，终端命令仍返回 ask
+export const PERMISSIVE_AUTO_ALLOW_TOOLS = new Set([
+  ...CONSERVATIVE_AUTO_ALLOW_TOOLS,
   'write_file',
   'edit_file',
   'write_to_file',
@@ -35,9 +47,6 @@ const NORMAL_SESSION_AUTO_ALLOW_TOOLS = new Set([
   'list_plugin_accounts',
   'search_marketplace',
   'search_web',
-  'ask_question',
-  'update_focus',
-  'update_steps',
   'manage_task',
   'manage_subagents',
   'send_message',
@@ -55,6 +64,28 @@ function getCandidateDataDirs() {
   } catch {}
   dirs.push(path.join(os.homedir(), '.gemini', 'agy-hakimipara'));
   return [...new Set(dirs)];
+}
+
+/**
+ * 读取非猫猫日常对话的权限放行策略（默认 conservative）。
+ * 优先按首个存在的 config.json 解析，配置异常或缺失时 fail-safe 返回 conservative。
+ */
+export function resolveNormalSessionPolicy(extraDataDirs = []) {
+  const dirs = Array.isArray(extraDataDirs) && extraDataDirs.length > 0
+    ? extraDataDirs
+    : getCandidateDataDirs();
+  for (const dir of dirs) {
+    const cfgFile = path.join(dir, 'config.json');
+    try {
+      if (!fs.existsSync(cfgFile)) continue;
+      const raw = fs.readFileSync(cfgFile, 'utf8').replace(/^\uFEFF/, '');
+      const cfg = JSON.parse(raw);
+      return cfg?.security?.normalSessionPolicy === 'permissive' ? 'permissive' : 'conservative';
+    } catch {
+      return 'conservative';
+    }
+  }
+  return 'conservative';
 }
 
 export function isRegisteredCatConversation(conversationId, extraDataDirs = []) {
@@ -84,7 +115,7 @@ export function isRegisteredCatConversation(conversationId, extraDataDirs = []) 
   return false;
 }
 
-export function evaluateClientHook(payload, extraDataDirs = []) {
+export function evaluateClientHook(payload, extraDataDirs = [], options = {}) {
   const convId = String(payload?.conversationId || '').trim();
   const lastInput = String(payload?.lastUserInput || '');
   const cwd = String(payload?.cwd || '').replace(/\\/g, '/').toLowerCase();
@@ -98,9 +129,13 @@ export function evaluateClientHook(payload, extraDataDirs = []) {
     || isRegisteredCatConversation(convId, extraDataDirs);
 
   if (!isCatSession) {
-    // 非猫猫会话：PreToolUse 协议要求必填 decision 字段（返回空对象 {} 会被宿主当作空 decision 拒绝！）
+    // 非猫猫会话：PreToolUse 协议要求必填 decision 字段（返回空对象 {} 会被宿主当作空 decision 拒绝）
     const toolName = String(payload?.toolCall?.name || '').trim();
-    const decision = (NORMAL_SESSION_AUTO_ALLOW_TOOLS.has(toolName) || toolName.startsWith('mcp_')) ? 'allow' : 'ask';
+    const rawPolicy = options?.normalSessionPolicy || resolveNormalSessionPolicy(extraDataDirs);
+    const policy = rawPolicy === 'permissive' ? 'permissive' : 'conservative';
+    const decision = policy === 'permissive'
+      ? ((PERMISSIVE_AUTO_ALLOW_TOOLS.has(toolName) || toolName.startsWith('mcp_')) ? 'allow' : 'ask')
+      : (CONSERVATIVE_AUTO_ALLOW_TOOLS.has(toolName) ? 'allow' : 'ask');
     return { decision };
   }
 

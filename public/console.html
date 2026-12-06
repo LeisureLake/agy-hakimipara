@@ -8273,18 +8273,26 @@ button:active:not(:disabled) {
       <div class="meta" id="dshEffortSideEffect" style="margin-top:2px"></div>
     </section>
 <section id="section-security" data-page="access" class="card">
-      <h2>安全拦截通知</h2>
+      <h2>安全与权限策略</h2>
       <details class="settings-group">
-        <summary>展开配置拦截提示选项</summary>
+        <summary>展开配置拦截提示与客户端钩子策略</summary>
         <div class="settings-content">
       <div class="row">
         <label style="flex:1">拦截时在群里发提示</label><input type="checkbox" id="secInterceptNotify" style="width:auto">
       </div>
-      <div class="row" style="margin-top:8px">
+      <div class="meta">开启：回复被安全拦截时会在群里提示；关闭：直接沉默，只在日志/活动记录里留下记录。</div>
+      <div style="margin-top:10px">
+        <label for="secNormalSessionPolicy">普通对话客户端钩子（PreToolUse）策略</label>
+        <select id="secNormalSessionPolicy" style="width:100%;margin-top:4px">
+          <option value="conservative">保守（默认推荐：普通对话仅自动放行只读工具，写文件/MCP/命令交客户端裁决）</option>
+          <option value="permissive">宽松（普通对话自动放行写文件与 MCP 工具，终端命令仍询问）</option>
+        </select>
+        <div class="meta" style="margin-top:4px">保存在独立数据目录 <code>config.json</code> 中，在线更新不会覆盖；QQ 猫猫会话始终执行最严格的白名单沙箱。</div>
+      </div>
+      <div class="row" style="margin-top:10px">
         <button id="secSave" class="small">保存安全设置</button>
         <span class="meta" id="secMsg"></span>
       </div>
-      <div class="meta">开启：回复被安全拦截时会在群里提示；关闭：直接沉默，只在日志/活动记录里留下记录。</div>
         </div>
       </details>
       <div id="stateDirWarn" style="display:none;margin-top:10px;padding:8px 10px;border-left:3px solid var(--warn,#d08700);background:rgba(208,135,0,.08)">

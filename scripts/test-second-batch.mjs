@@ -28,6 +28,7 @@ import { copyTreeSafeSync, parseGitProgressChunk, performOnlineUpdate } from '..
 import { attachOneBotEventDispatch } from '../src/events/onebot-dispatch.js';
 import { clearImageSearchCache, parseBingImagesHtml, webImageSearch } from '../src/web-search.js';
 import { createExtensionManager } from '../src/extensions-loader.js';
+import { getImageDimensions, mimeFromBuffer } from '../src/bridge/media-pipeline.js';
 import { computeImageDHash, findDuplicateStickers, hammingDistanceHex, importStickerBatch, runStickerBatchAutoTag } from '../src/sticker-ops.js';
 import { buildAgyCliEnv, resolveAgyBinary, resolvePinnedAgyBinary } from '../src/agy-client.js';
 import { shouldRefreshMcpOnToolError } from '../src/client-ls-runner.js';
@@ -1883,4 +1884,20 @@ test('memory-sqlite consolidateMember & consolidateMemberAsync: fills relation/s
   } finally {
     try { fs.rmSync(tmpDir, { recursive: true, force: true, maxRetries: 5, retryDelay: 40 }); } catch {}
   }
+});
+
+test('media-pipeline imports & helpers: bridge.js and social-v2-media.js import mimeFromBuffer/getImageDimensions cleanly', () => {
+  const bridgeSrc = fs.readFileSync(path.join(process.cwd(), 'src', 'bridge.js'), 'utf8');
+  const mediaRouteSrc = fs.readFileSync(path.join(process.cwd(), 'src', 'routes', 'social-v2-media.js'), 'utf8');
+  for (const [label, src] of [['src/bridge.js', bridgeSrc], ['src/routes/social-v2-media.js', mediaRouteSrc]]) {
+    assert.match(src, /import\s*\{[^}]*\bmimeFromBuffer\b[^}]*\}\s*from\s*['"][^'"]*media-pipeline\.js['"]/s, `${label} must import mimeFromBuffer`);
+    assert.match(src, /import\s*\{[^}]*\bgetImageDimensions\b[^}]*\}\s*from\s*['"][^'"]*media-pipeline\.js['"]/s, `${label} must import getImageDimensions`);
+  }
+  const png1x1 = Buffer.from([
+    0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a,
+    0x00, 0x00, 0x00, 0x0d, 0x49, 0x48, 0x44, 0x52,
+    0x00, 0x00, 0x00, 0x01, 0x00, 0x00, 0x00, 0x01,
+  ]);
+  assert.equal(mimeFromBuffer(png1x1), 'image/png');
+  assert.deepEqual(getImageDimensions(png1x1), { width: 1, height: 1 });
 });

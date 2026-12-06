@@ -14,18 +14,33 @@ import path from 'node:path';
 import crypto from 'node:crypto';
 import { spawn } from 'node:child_process';
 
-export function resolveCodexBinary(configuredPath = '') {
-  const explicit = String(configuredPath || process.env.CODEX_BIN || '').trim();
+export function resolveCodexBinary(configuredPath = '', envOverrides = {}) {
+  const explicit = String(configuredPath || envOverrides.codexBin || process.env.CODEX_BIN || '').trim();
   if (explicit && fs.existsSync(explicit)) return explicit;
 
-  const isWin = process.platform === 'win32';
-  const home = os.homedir();
+  const platform = envOverrides.platform || process.platform;
+  const isWin = platform === 'win32';
+  const home = envOverrides.homedir || os.homedir();
   const candidates = [];
 
   if (isWin) {
-    const localAppData = process.env.LOCALAPPDATA || path.join(home, 'AppData', 'Local');
-    const appData = process.env.APPDATA || path.join(home, 'AppData', 'Roaming');
+    const localAppData = envOverrides.localAppData || process.env.LOCALAPPDATA || path.join(home, 'AppData', 'Local');
+    const appData = envOverrides.appData || process.env.APPDATA || path.join(home, 'AppData', 'Roaming');
+    const desktopCodexBin = path.join(localAppData, 'OpenAI', 'Codex', 'bin');
+    try {
+      if (fs.existsSync(desktopCodexBin)) {
+        const entries = fs.readdirSync(desktopCodexBin, { withFileTypes: true })
+          .filter((d) => d.isDirectory())
+          .map((d) => path.join(desktopCodexBin, d.name, 'codex.exe'))
+          .filter((p) => {
+            try { return fs.existsSync(p) && fs.statSync(p).isFile(); } catch { return false; }
+          });
+        entries.sort((a, b) => fs.statSync(b).mtimeMs - fs.statSync(a).mtimeMs);
+        candidates.push(...entries);
+      }
+    } catch {}
     candidates.push(
+      path.join(desktopCodexBin, 'codex.exe'),
       path.join(localAppData, 'Programs', 'OpenAI', 'Codex', 'bin', 'codex.exe'),
       path.join(appData, 'npm', 'codex.cmd'),
       path.join(home, '.local', 'bin', 'codex.exe'),
@@ -40,7 +55,8 @@ export function resolveCodexBinary(configuredPath = '') {
   }
 
   const exeNames = isWin ? ['codex.exe', 'codex.cmd', 'codex'] : ['codex'];
-  for (const dir of String(process.env.PATH || '').split(path.delimiter)) {
+  const rawPathEnv = envOverrides.pathEnv !== undefined ? envOverrides.pathEnv : process.env.PATH;
+  for (const dir of String(rawPathEnv || '').split(path.delimiter)) {
     const trimmed = dir.trim();
     if (!trimmed) continue;
     for (const name of exeNames) {

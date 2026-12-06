@@ -140,9 +140,15 @@ npm start
 3. **SSRF 防护与出站脱敏**：内置网页抓取器 [`safe-fetch.js`](src/safe-fetch.js) 校验 DNS 解析后的真实 IP，阻断私网/回环/云元数据地址；出站消息自动执行敏感路径与凭据特征拦截。
 4. **发布前隐私扫描**：内置 [`privacy-scan.mjs`](scripts/privacy-scan.mjs)，提交或开源发布前运行 `npm run privacy-scan` 即可离线扫描全仓库与 Git 历史中的潜在 QQ 号、本机路径与高熵密钥。
 
-### 客户端 MCP 权限放行（防止归档会话卡审批）
+### 客户端 PreToolUse 钩子策略与 MCP 权限放行
 
-Antigravity 桌面客户端默认可能会对新插件的 MCP 工具询问是否 Allow；由于猫猫会话在后台静默归档运行，建议在 **Antigravity Settings → Permissions → MCP** 中添加以下 3 条 `Allow` 规则（同时控制台「机器人接入 → 第 4 步」支持一键复制）：
+插件根目录的 [hooks.json](hooks.json) 与 [hooks/client-guard.mjs](hooks/client-guard.mjs) 注册了插件级条件 `PreToolUse` 钩子，作用于 Antigravity 客户端的全部对话：
+
+1. **QQ 猫猫会话**：自动识别注册会话、工作区与首轮沙箱标记，强制执行严格的零信任工具白名单（严禁 Shell 命令、任意文件读写与子代理逃逸）。
+2. **用户普通日常对话**：由于 Antigravity `PreToolUse` 协议要求返回合法 `decision`（不能输出 `{}`），默认启用 **`conservative`（保守策略）**——仅自动 `allow` `read_file` / `view_file` / `list_dir` / `find_by_name` / `grep_search` / `ask_question` / `update_focus` / `update_steps` 等无副作用只读与进度工具；`write_file`、`edit_file`、`mcp_*`、`call_mcp_tool`、`invoke_subagent`、`run_command` 等操作一律返回 `ask` 沿用客户端自身的权限确认与 Always Allow 缓存（同时防止猫猫会话漏登记时发生 fail-open 误放行）。
+3. **可选切换与更新持久化**：如需恢复旧版便捷体验，可在控制台「访问与安全 → 安全与权限策略」中将 `normalSessionPolicy` 切换为 `permissive`（保存在独立数据目录 `config.json`，在线更新不会覆盖）。
+
+Antigravity 桌面客户端默认可能会对新插件的 MCP 工具询问是否 Allow；由于猫猫会话在后台静默归档运行，建议在 **Antigravity Settings → Permissions → MCP** 中添加以下 3 条 `Allow` 规则（同时控制台「机器人接入 → 第 4 步」支持逐条一键复制）：
 
 ```text
 agy-hakimipara_onebot/*
@@ -162,7 +168,7 @@ agy-hakimipara_web-search-safe/*
 agy-hakimipara/
 ├── plugin.json                # Google Antigravity 插件清单
 ├── mcp_config.json            # 插件内置安全 MCP 服务声明（供免 CLI 客户端引擎直接挂载）
-├── hooks.json                 # 插件级条件 PreToolUse 钩子清单（仅拦截猫猫会话，零干扰日常编程）
+├── hooks.json                 # 插件级条件 PreToolUse 钩子清单（猫猫会话强沙箱，普通会话默认保守策略）
 ├── hooks/client-guard.mjs     # 客户端会话级沙箱守卫路由
 ├── sidecars/cat_studio/       # 客户端右侧辅助面板 Sidecar 入口
 ├── skills/hakimipara/         # 客户端内唤醒面板的配套 Skill

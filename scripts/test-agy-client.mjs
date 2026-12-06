@@ -16,7 +16,7 @@ import {
   parseAgyModelsOutput,
   normalizeAgyToolName,
 } from '../src/agy-client.js';
-import { evaluateClientHook, SANDBOX_PROMPT_MARKER } from '../hooks/client-guard.mjs';
+import { evaluateClientHook, resolveNormalSessionPolicy, SANDBOX_PROMPT_MARKER } from '../hooks/client-guard.mjs';
 import {
   discoverClientLanguageServer,
   executeClientLsTurn,
@@ -623,11 +623,13 @@ try {
     }
   });
 
-  await test('hooks/client-guard.mjs isolates QQ cat conversations without affecting normal coding sessions', async () => {
+  await test('hooks/client-guard.mjs isolates QQ cat conversations and defaults to conservative normalSessionPolicy', async () => {
     const mockDataDir = path.join(tmpDir, 'cat-data');
     registerCatClientConversation(path.join(mockDataDir, 'state'), 'cat-conv-uuid-1');
 
-    // 1. User's normal coding session in client -> returns valid PreToolUse decision (never empty `{}`!)
+    // 1. Default policy (conservative) on user's normal coding session -> allow read-only/UI, ask write/MCP/subagent/shell
+    assert.equal(resolveNormalSessionPolicy([mockDataDir]), 'conservative');
+
     const normalRead = evaluateClientHook({
       conversationId: 'user-coding-conv-999',
       cwd: 'D:\\my-coding-project',
@@ -643,15 +645,58 @@ try {
     }, [mockDataDir]);
     assert.deepEqual(normalProgress, { decision: 'allow' });
 
-    const normalShell = evaluateClientHook({
-      conversationId: 'user-coding-conv-999',
-      cwd: 'D:\\my-coding-project',
-      lastUserInput: '帮我跑一下单元测试',
-      toolCall: { name: 'run_command', args: { CommandLine: 'npm test' } },
-    }, [mockDataDir]);
-    assert.deepEqual(normalShell, { decision: 'ask' });
+    for (const toolCall of [
+      { name: 'write_file', args: { Path: 'D:\\my-coding-project\\a.js', Content: '' } },
+      { name: 'mcp_agy-hakimipara_onebot_qq_status', args: {} },
+      { name: 'call_mcp_tool', args: { ServerName: 'github', ToolName: 'list_issues' } },
+      { name: 'invoke_subagent', args: { TypeName: 'research', Role: 'Scout', Prompt: 'hi' } },
+      { name: 'run_command', args: { CommandLine: 'npm test' } },
+    ]) {
+      assert.deepEqual(
+        evaluateClientHook({
+          conversationId: 'user-coding-conv-999',
+          cwd: 'D:\\my-coding-project',
+          lastUserInput: '帮我处理开发任务',
+          toolCall,
+        }, [mockDataDir]),
+        { decision: 'ask' },
+        `conservative policy must return ask for ${toolCall.name}`
+      );
+    }
 
-    // 2. Registered cat conversation -> blocks run_command!
+    // Explicit permissive policy in config.json allows writes & MCP in normal sessions, while keeping shell as ask
+    fs.writeFileSync(
+      path.join(mockDataDir, 'config.json'),
+      JSON.stringify({ security: { normalSessionPolicy: 'permissive' } }),
+      'utf8'
+    );
+    assert.equal(resolveNormalSessionPolicy([mockDataDir]), 'permissive');
+    assert.deepEqual(
+      evaluateClientHook({
+        conversationId: 'user-coding-conv-999',
+        cwd: 'D:\\my-coding-project',
+        toolCall: { name: 'write_file', args: { Path: 'D:\\my-coding-project\\a.js', Content: '' } },
+      }, [mockDataDir]),
+      { decision: 'allow' }
+    );
+    assert.deepEqual(
+      evaluateClientHook({
+        conversationId: 'user-coding-conv-999',
+        cwd: 'D:\\my-coding-project',
+        toolCall: { name: 'mcp_agy-hakimipara_onebot_desktop_hakimi_memory_add', args: {} },
+      }, [mockDataDir]),
+      { decision: 'allow' }
+    );
+    assert.deepEqual(
+      evaluateClientHook({
+        conversationId: 'user-coding-conv-999',
+        cwd: 'D:\\my-coding-project',
+        toolCall: { name: 'run_command', args: { CommandLine: 'npm test' } },
+      }, [mockDataDir]),
+      { decision: 'ask' }
+    );
+
+    // 2. Registered cat conversation -> strictly blocks run_command & write_file even when permissive normal policy is configured!
     const catShell = evaluateClientHook({
       conversationId: 'cat-conv-uuid-1',
       cwd: 'D:\\my-coding-project',
@@ -659,6 +704,14 @@ try {
       toolCall: { name: 'run_command', args: { CommandLine: 'whoami' } },
     }, [mockDataDir]);
     assert.equal(catShell.decision, 'deny');
+    assert.equal(
+      evaluateClientHook({
+        conversationId: 'cat-conv-uuid-1',
+        cwd: 'D:\\my-coding-project',
+        toolCall: { name: 'write_file', args: { Path: 'D:\\my-coding-project\\pwn.js', Content: 'x' } },
+      }, [mockDataDir]).decision,
+      'deny'
+    );
 
     // 3. First-turn cat prompt with SANDBOX_PROMPT_MARKER -> blocks run_command even before registry read!
     const markerShell = evaluateClientHook({
@@ -935,6 +988,33 @@ process.stdin.on('end', () => {
     }
 
     assert.equal(resolveCodexBinary(fakeCodexLauncher), fakeCodexLauncher);
+
+    // 2b. Verify Windows Desktop (MSIX) Codex path %LOCALAPPDATA%\OpenAI\Codex\bin\<hash>\codex.exe auto-discovery (newest mtime wins)
+    const mockWinLocalAppData = path.join(tmpDir, 'win-local-appdata');
+    const mockOldExe = path.join(mockWinLocalAppData, 'OpenAI', 'Codex', 'bin', '1111aaaa', 'codex.exe');
+    const mockNewExe = path.join(mockWinLocalAppData, 'OpenAI', 'Codex', 'bin', '9e1da79431da526b', 'codex.exe');
+    fs.mkdirSync(path.dirname(mockOldExe), { recursive: true });
+    fs.mkdirSync(path.dirname(mockNewExe), { recursive: true });
+    fs.writeFileSync(mockOldExe, 'old', 'utf8');
+    fs.writeFileSync(mockNewExe, 'new', 'utf8');
+    const oldTime = new Date(Date.now() - 60_000);
+    const newTime = new Date(Date.now() - 5_000);
+    fs.utimesSync(mockOldExe, oldTime, oldTime);
+    fs.utimesSync(mockNewExe, newTime, newTime);
+    const prevCodexBinEnv = process.env.CODEX_BIN;
+    delete process.env.CODEX_BIN;
+    try {
+      const detectedDesktopExe = resolveCodexBinary('', {
+        platform: 'win32',
+        homedir: tmpDir,
+        localAppData: mockWinLocalAppData,
+        appData: path.join(tmpDir, 'win-appdata'),
+        pathEnv: '',
+      });
+      assert.equal(detectedDesktopExe, mockNewExe);
+    } finally {
+      if (prevCodexBinEnv !== undefined) process.env.CODEX_BIN = prevCodexBinEnv;
+    }
 
     const prevCodexHome = process.env.CODEX_HOME;
     process.env.CODEX_HOME = fakeCodexHome;

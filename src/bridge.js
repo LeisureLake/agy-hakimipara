@@ -796,7 +796,8 @@ function loadConfig() {
     pricing: file.pricing ?? null,
     security: {
       interceptNotify: true,
-      ...(file.security ?? {})
+      ...(file.security ?? {}),
+      normalSessionPolicy: file.security?.normalSessionPolicy === 'permissive' ? 'permissive' : 'conservative',
     },
     slang: {
       // enabled 控制黑话词库注入与手动研究；autoExtract 控制是否在后台定时自动唤醒抽词（默认关，防止桌面端频繁弹后台任务完成通知）
