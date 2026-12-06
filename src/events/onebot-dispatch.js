@@ -115,9 +115,15 @@ export function attachOneBotEventDispatch(bot, ctx) {
     );
   });
 
+  let lastOnebotOpenAt = 0;
+
   bot.on('open', (info) => {
     const cfg = getCfg();
+    lastOnebotOpenAt = Date.now();
     onebotHealth.connected = true;
+    if (typeof onebotHealth.hint === 'string' && onebotHealth.hint.includes('疑似 Access Token')) {
+      onebotHealth.hint = null;
+    }
     runtimeMetrics?.noteOneBotOpen?.();
     const modeDesc = info?.mode === 'ws-reverse'
       ? `反向 WebSocket 连入 (${info.path || cfg.onebot.reversePath}${info.selfId ? `, QQ=${info.selfId}` : ''})`
@@ -139,9 +145,18 @@ export function attachOneBotEventDispatch(bot, ctx) {
     const cfg = getCfg();
     onebotHealth.connected = Boolean(bot.isConnected);
     if (!onebotHealth.connected) {
-      log?.(
-        `OneBot 连接已断开（code=${info?.code ?? '?'}）${cfg.onebot?.mode === 'ws-reverse' ? '，等待机器人重连…' : '，自动重连中…'}`,
-      );
+      const aliveMs = lastOnebotOpenAt > 0 ? Date.now() - lastOnebotOpenAt : -1;
+      const codeNum = Number(info?.code);
+      const isQuickAuthDrop = aliveMs >= 0 && aliveMs <= 3000 && [1005, 1006, 1008, 4001, 4003].includes(codeNum);
+      if (isQuickAuthDrop) {
+        const hint = `连上即被断开（code=${info?.code ?? '?'}），疑似 Access Token 与机器人端不一致，请前往「机器人接入」核对 Token 或重新一键导入配置`;
+        onebotHealth.hint = hint;
+        log?.(`⚠️ OneBot ${hint}`);
+      } else {
+        log?.(
+          `OneBot 连接已断开（code=${info?.code ?? '?'}）${cfg.onebot?.mode === 'ws-reverse' ? '，等待机器人重连…' : '，自动重连中…'}`,
+        );
+      }
     }
   });
 

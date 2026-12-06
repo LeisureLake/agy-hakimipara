@@ -1689,6 +1689,17 @@ function parseOneBotConfigFileEntry(file, preferredPreset = '') {
         mtimeMs,
       };
     }
+
+    // 检测到 NapCat / SnowLuma v4 network 结构但尚未添加任何可用网络节点：禁止穿透到 flat 兜底误判成 SnowLuma。
+    const fwUnconf = (isNapCatSchema && !/snowluma/i.test(file)) ? 'NapCatQQ' : 'SnowLuma / OneBot';
+    return {
+      ok: false,
+      unconfigured: true,
+      framework: fwUnconf,
+      fileName: path.basename(file),
+      mtimeMs,
+      error: `已检测到 ${fwUnconf} 配置文件（${path.basename(file)}），但其中尚未启用任何 OneBot 网络服务。请先在机器人 WebUI 的「网络配置」里新建正向 WebSocket 服务器或反向 WebSocket 客户端后再点导入。`,
+    };
   }
 
   // 5) Flat SnowLuma / LLOneBot / OneBot onebot_*.json schema
@@ -1879,17 +1890,25 @@ export function inspectLocalOneBotConfigFile(customPath = '', { preferredPreset 
   const parsedEntries = collectCandidateConfigFiles(trimmed)
     .map((f) => parseOneBotConfigFileEntry(f, preferredPreset))
     .filter(Boolean);
+  const validEntries = parsedEntries.filter((e) => e.ok === true);
 
-  if (parsedEntries.length > 0) {
-    parsedEntries.sort((a, b) => {
+  if (validEntries.length > 0) {
+    validEntries.sort((a, b) => {
       const aMatch = matchesPreferredPreset(a, preferredPreset) ? 1 : 0;
       const bMatch = matchesPreferredPreset(b, preferredPreset) ? 1 : 0;
       if (aMatch !== bMatch) return bMatch - aMatch;
       return (b.mtimeMs || 0) - (a.mtimeMs || 0);
     });
-    const best = { ...parsedEntries[0] };
+    const best = { ...validEntries[0] };
     delete best.mtimeMs;
     return best;
+  }
+
+  const unconfigured = parsedEntries.filter((e) => !e.ok && e.unconfigured);
+  if (unconfigured.length > 0) {
+    unconfigured.sort((a, b) => (b.mtimeMs || 0) - (a.mtimeMs || 0));
+    const first = unconfigured[0];
+    return { ok: false, framework: first.framework, fileName: first.fileName, error: first.error };
   }
 
   return {
@@ -1908,13 +1927,14 @@ export async function discoverLocalOneBotConfig(customPath = '', { preferredPres
   const parsedEntries = collectCandidateConfigFiles(trimmed)
     .map((f) => parseOneBotConfigFileEntry(f, preferredPreset))
     .filter(Boolean);
+  const validEntries = parsedEntries.filter((e) => e.ok === true);
 
-  if (parsedEntries.length === 0) {
+  if (validEntries.length === 0) {
     return inspectLocalOneBotConfigFile(trimmed, { preferredPreset });
   }
 
   const enriched = await Promise.all(
-    parsedEntries.map(async (entry) => ({
+    validEntries.map(async (entry) => ({
       entry,
       preferred: matchesPreferredPreset(entry, preferredPreset) ? 1 : 0,
       live: (await isLocalTcpPortOpen(entry.wsUrl)) ? 1 : 0,

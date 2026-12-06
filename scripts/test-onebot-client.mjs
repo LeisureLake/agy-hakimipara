@@ -13,6 +13,7 @@ import {
   normalizeOneBotConfig,
   probeOneBotConnection,
   inspectLocalOneBotConfigFile,
+  discoverLocalOneBotConfig,
   parseCqCodeToSegments,
   text,
   at,
@@ -357,6 +358,19 @@ await test('segment builders, OpenQQ & SnowLuma presets, and local config file i
     assert.equal(ncRev.mode, 'ws-reverse');
     assert.equal(ncRev.reversePath, '/qqbot');
     assert.equal(ncRev.accessToken, 'nc-rev-tok');
+
+    // Empty NapCat `onebot11_<QQ>.json` (no network endpoints configured yet) must not misclassify as SnowLuma
+    const emptyNapcatDir = path.join(tmpCfgRoot, 'NapCat-empty-mock');
+    fs.mkdirSync(path.join(emptyNapcatDir, 'napcat', 'config'), { recursive: true });
+    fs.writeFileSync(
+      path.join(emptyNapcatDir, 'napcat', 'config', 'onebot11_469508057.json'),
+      JSON.stringify({ network: { httpServers: [], websocketServers: [], websocketClients: [] } }),
+      'utf8'
+    );
+    const ncEmpty = await discoverLocalOneBotConfig(emptyNapcatDir, { preferredPreset: 'napcat-reverse' });
+    assert.equal(ncEmpty.ok, false);
+    assert.equal(ncEmpty.framework, 'NapCatQQ');
+    assert.match(ncEmpty.error, /尚未启用任何 OneBot 网络服务/);
 
     // LLOneBot / LuckyLilliaBot `ob11` (`config_<QQ>.json`)
     const llDir = path.join(tmpCfgRoot, 'LLOneBot-mock');

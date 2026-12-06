@@ -486,6 +486,8 @@ test('bridge modularization: attachOneBotEventDispatch 与 createBridgeRouter �
 
   const incomingCalls = [];
   const increaseCalls = [];
+  const dispatchLogs = [];
+  const healthState = { connected: false, accountOnline: true, hint: null };
   let openNotes = 0;
   let selfUid = '';
   attachOneBotEventDispatch(fakeBot, {
@@ -498,13 +500,13 @@ test('bridge modularization: attachOneBotEventDispatch 与 createBridgeRouter �
     noteUpstreamPacket: () => {},
     noteReceiveHealth: () => {},
     reportOnebotHealth: () => {},
-    onebotHealth: { connected: false, accountOnline: true },
+    onebotHealth: healthState,
     runtimeMetrics: { noteOneBotOpen: () => { openNotes += 1; } },
     pollOnebotStatus: async () => {},
     getSelfUserId: () => selfUid,
     setSelfUserId: (uid) => { selfUid = uid; },
     setSelfIdentity: () => {},
-    log: () => {},
+    log: (...args) => dispatchLogs.push(args.join(' ')),
   });
 
   // 过滤自身消息回声
@@ -522,6 +524,12 @@ test('bridge modularization: attachOneBotEventDispatch 与 createBridgeRouter �
   await new Promise((r) => setTimeout(r, 15));
   assert.equal(openNotes, 1);
   assert.equal(selfUid, '20001');
+
+  // 连上即秒断（code=1005）应设置并记录 Access Token 不一致排查提示
+  fakeBot.isConnected = false;
+  handlers['on:close']({ code: 1005 });
+  assert.match(String(healthState.hint || ''), /Access Token/);
+  assert.ok(dispatchLogs.some((line) => line.includes('Access Token')));
 
   // 2. 路由器分发与 x-agent-token 403 拦截
   const promptAudit = createPromptAuditStore();
