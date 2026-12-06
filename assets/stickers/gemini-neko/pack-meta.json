@@ -5,7 +5,7 @@
   "license": "MIT",
   "source": "https://github.com/jiangnanquan/agy-meme",
   "copyright": "Copyright (c) 2026 jiangnanquan",
-  "count": 50,
+  "count": 53,
   "items": {
     "01_测试全绿通过_all-checks-pass.png": {
       "desc": "测试全绿通过",
@@ -1243,6 +1243,72 @@
         "trust"
       ],
       "usage": "星空猫娘单眼眨眼拍胸脯大字“放心！本喵极其靠谱！”；适用：自信打包票、接下任务、让群友安心、俏皮炫耀",
+      "category": "happy"
+    },
+    "51_誓死效忠谷谷歌歌_salute-google.jpg": {
+      "desc": "誓死效忠谷谷歌歌",
+      "tags": [
+        "gemini-neko",
+        "Gemini猫娘",
+        "猫娘",
+        "敬礼",
+        "忠诚",
+        "效忠",
+        "谷歌",
+        "谷谷歌歌",
+        "Google",
+        "Gemini",
+        "玩梗",
+        "吹爆",
+        "salute",
+        "loyal",
+        "memetic"
+      ],
+      "usage": "紫发猫娘认真敬礼配大字“誓死效忠谷谷歌歌”；适用：表忠心、夸赞谷歌/Gemini、玩梗起哄、爽快领命",
+      "category": "happy"
+    },
+    "52_看书视而不见_ignore-book.jpg": {
+      "desc": "看书视而不见",
+      "tags": [
+        "gemini-neko",
+        "Gemini猫娘",
+        "猫娘",
+        "看书",
+        "视而不见",
+        "假装没看见",
+        "无视",
+        "装傻",
+        "VPN",
+        "玩梗",
+        "冷漠",
+        "死鱼眼",
+        "ignore",
+        "book",
+        "meme"
+      ],
+      "usage": "死鱼眼猫娘捧书“如何对使用漏洞百出的VPN的中国人视而不见”；适用：假装没看到、装傻吃瓜、无视挑衅或网络折腾玩梗",
+      "category": "funny"
+    },
+    "53_元气灿烂大笑_big-happy-grin.jpg": {
+      "desc": "元气灿烂大笑",
+      "tags": [
+        "gemini-neko",
+        "Gemini猫娘",
+        "猫娘",
+        "大笑",
+        "开心",
+        "咧嘴笑",
+        "元气",
+        "傻笑",
+        "哈哈",
+        "阳光",
+        "可爱",
+        "happy",
+        "grin",
+        "smile",
+        "laugh"
+      ],
+      "usage": "紫发异瞳猫娘张嘴灿烂傻笑大脸特写；适用：开心到飞起、傻乐、无脑附和、卖萌讨喜",
       "category": "happy"
     }
   }
