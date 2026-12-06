@@ -7,6 +7,87 @@ let obAutoRedirectDone = false;
 let obEditExpanded = false;
 let obLastConnected = false;
 
+const OB_MCP_DONE_STORAGE_KEY = 'hakimi.onboarding.mcpAllowDone';
+
+function isObMcpAllowDone() {
+  try {
+    return window.localStorage?.getItem(OB_MCP_DONE_STORAGE_KEY) === '1';
+  } catch {
+    return false;
+  }
+}
+
+function setObMcpAllowDone(done) {
+  try {
+    if (done) window.localStorage?.setItem(OB_MCP_DONE_STORAGE_KEY, '1');
+    else window.localStorage?.removeItem(OB_MCP_DONE_STORAGE_KEY);
+  } catch {}
+}
+
+function renderObMcpChecklistItem() {
+  const mcpItem = document.getElementById('obCheckMcp');
+  const mcpTitle = document.getElementById('obCheckMcpTitle');
+  const mcpBtn = document.getElementById('obMarkMcpDoneBtn');
+  if (!mcpItem) return;
+  const mcpDone = isObMcpAllowDone();
+  if (mcpTitle) {
+    mcpTitle.textContent = mcpDone ? '✅ MCP 权限放行规则（3 条）：已确认添加' : '⬜ MCP 权限放行规则（3 条）';
+  }
+  if (mcpBtn) {
+    mcpBtn.textContent = mcpDone ? '↩ 标记为未完成' : '✅ 我已在客户端设置里添加';
+  }
+  mcpItem.classList.toggle('is-done', mcpDone);
+  mcpItem.open = !mcpDone;
+}
+
+function renderObAgyChecklistItem(agyInfo) {
+  const agyItem = document.getElementById('obCheckAgy');
+  const agyTitle = document.getElementById('obCheckAgyTitle');
+  const agyDesc = document.getElementById('obCheckAgyDesc');
+  if (!agyItem) return;
+  const ready = Boolean(agyInfo?.clientLsConnected || agyInfo?.binaryExists);
+  if (agyTitle) {
+    agyTitle.textContent = agyInfo?.clientLsConnected
+      ? '✅ AI 引擎：客户端内置引擎已就绪'
+      : (agyInfo?.binaryExists ? '✅ AI 引擎：agy CLI 已就绪' : '⬜ AI 引擎：尚未就绪');
+  }
+  if (agyDesc) {
+    agyDesc.textContent = agyInfo?.clientLsConnected
+      ? `正在使用客户端内置引擎（${agyInfo.clientLsAddress || '本地连接'}），免装 CLI。如需调整或切换，点击下方前往模型与引擎设置。`
+      : (agyInfo?.binaryExists
+        ? `已就绪（${agyInfo.resolvedBinaryPath || agyInfo.binaryPath || 'agy'}）。点击下方可切换纯客户端模式。`
+        : '未检测到运行中的反重力客户端或独立 agy CLI；请保持客户端开启，或点击下方配置 CLI 路径。');
+  }
+  agyItem.classList.toggle('is-done', ready);
+  agyItem.open = !ready;
+}
+
+function renderObChecklist(r, w) {
+  renderObAgyChecklistItem(r?.agy);
+  renderObMcpChecklistItem();
+
+  const wlItem = document.getElementById('obCheckWhitelist');
+  const wlTitle = document.getElementById('obCheckWhitelistTitle');
+  const wlDesc = document.getElementById('obCheckWhitelistDesc');
+  if (wlItem) {
+    const groupsCnt = Array.isArray(w?.allow?.groups) ? w.allow.groups.length : 0;
+    const privateCnt = Array.isArray(w?.allow?.private) ? w.allow.private.length : 0;
+    const wlDone = groupsCnt > 0 || privateCnt > 0;
+    if (wlTitle) {
+      wlTitle.textContent = wlDone
+        ? `✅ 白名单已配置（${groupsCnt} 个群 · ${privateCnt} 个私聊）`
+        : '⬜ 白名单尚未配置（至少勾选 1 个群或好友）';
+    }
+    if (wlDesc) {
+      wlDesc.textContent = wlDone
+        ? '只有已勾选的群聊或私聊好友，猫猫才会接收和回复；可随时去白名单页增删。'
+        : '默认安全白名单处于空置状态，请前往勾选允许猫猫发言的 QQ 群或好友。';
+    }
+    wlItem.classList.toggle('is-done', wlDone);
+    wlItem.open = !wlDone;
+  }
+}
+
 function buildObStatusChip(label, value, { warn = false } = {}) {
   const chip = document.createElement('span');
   chip.className = 'ob-status-chip' + (warn ? ' warn' : '');
@@ -214,6 +295,7 @@ async function loadOnboardingConfig() {
     }
     if (r && r.ok) {
       renderObStatusCard(r, w);
+      renderObChecklist(r, w);
     }
     if (typeof loadGenericChannelConfig === 'function') void loadGenericChannelConfig();
   } catch (err) {
@@ -601,12 +683,14 @@ function renderAgyEngineBadge(agyInfo) {
       statusEl.textContent = '⚠️ 未检测到运行中的反重力客户端窗口，请保持客户端开启';
       statusEl.className = 'meta err';
     }
+    renderObAgyChecklistItem(agyInfo);
     return;
   }
   statusEl.textContent = agyInfo.binaryExists
     ? `✅ agy CLI 已就绪 (${agyInfo.resolvedBinaryPath || agyInfo.binaryPath})`
     : `⚠️ 未检测到 agy CLI（推荐切换为「使用客户端内置引擎 · 免装 CLI」）`;
   statusEl.className = agyInfo.binaryExists ? 'meta ok' : 'meta err';
+  renderObAgyChecklistItem(agyInfo);
 }
 
 document.getElementById('obAgyBackendMode').addEventListener('change', function () {
@@ -628,6 +712,7 @@ document.getElementById('obSaveAgyBinBtn').addEventListener('click', async funct
     if (r.ok) {
       renderAgyEngineBadge(r);
       showConsoleToast('✅ AI 推理引擎设置已保存生效');
+      await loadOnboardingConfig();
       await refresh();
     } else {
       statusEl.textContent = '❌ ' + (r.error || '保存失败');
@@ -1112,5 +1197,12 @@ document.getElementById('obCopyMcpRulesBtn')?.addEventListener('click', async ()
       msgEl.className = 'meta err';
     }
   }
+});
+
+document.getElementById('obMarkMcpDoneBtn')?.addEventListener('click', () => {
+  const nextDone = !isObMcpAllowDone();
+  setObMcpAllowDone(nextDone);
+  renderObMcpChecklistItem();
+  showConsoleToast(nextDone ? '✅ 已确认 MCP 放行规则（清单项已折叠）' : '已重新展开 MCP 放行规则');
 });
 

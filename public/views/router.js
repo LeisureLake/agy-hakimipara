@@ -233,7 +233,10 @@ function setConsolePage(page, { updateHash = true, focus = false, target = '' } 
   closeConsoleSearch();
   // 触发当前页面所有顶层卡片与二级子卡片波浪式交错缓出弹出
   triggerPageCardCascade(page);
-  if (page === 'overview') requestAnimationFrame(() => syncLiquidEffortThumb({ immediate: true }));
+  if (page === 'overview') {
+    requestAnimationFrame(() => syncLiquidEffortThumb({ immediate: true }));
+    if (typeof loadOnboardingConfig === 'function') void loadOnboardingConfig();
+  }
   if (page === 'slang') requestAnimationFrame(syncSlangTabIndicator);
   if (page === 'persona' && typeof refreshRoles === 'function') {
     void refreshRoles({ force: true });
@@ -242,8 +245,9 @@ function setConsolePage(page, { updateHash = true, focus = false, target = '' } 
     if (typeof refreshSqliteMemoryOverview === 'function') void refreshSqliteMemoryOverview();
     if (typeof refreshSharedMemory === 'function') void refreshSharedMemory({ fillForm: !smFormInitialized });
   }
-  if (page === 'access' && typeof loadBotPermissions === 'function') {
-    void loadBotPermissions();
+  if (page === 'access') {
+    if (typeof loadBotPermissions === 'function') void loadBotPermissions();
+    if (typeof loadGenericChannelConfig === 'function') void loadGenericChannelConfig();
   }
   if (page === 'operations' && typeof refreshExtensionsPanel === 'function') {
     void refreshExtensionsPanel();

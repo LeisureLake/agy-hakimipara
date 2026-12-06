@@ -2657,6 +2657,21 @@ button:active:not(:disabled) {
     gap: 10px;
     flex-wrap: wrap;
   }
+  .ob-checklist {
+    display: flex;
+    flex-direction: column;
+    gap: 8px;
+    margin-top: 10px;
+  }
+  .ob-check-item summary {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 8px;
+  }
+  .ob-check-item.is-done {
+    border-color: rgba(34, 197, 94, 0.32);
+  }
   .ob-contact-grid {
     display: grid;
     grid-template-columns: repeat(auto-fit, minmax(260px, 1fr));
@@ -6662,51 +6677,57 @@ button:active:not(:disabled) {
           </details>
         </section>
 
-        <section id="section-onboarding-step3" data-page="onboarding" class="card span-all">
-          <h2 data-note="支持纯客户端免 CLI 运行"><span class="ob-step-pill">2</span>选择 AI 推理引擎</h2>
-          <div class="row" style="flex-wrap:wrap;gap:10px;margin-bottom:8px;align-items:center">
-            <label for="obAgyBackendMode" style="flex:0 0 auto;margin:0">🧠 AI 推理引擎</label>
-            <select id="obAgyBackendMode" style="flex:1;min-width:250px;max-width:420px">
-              <option value="auto">⚡ 自动（优先使用客户端内置引擎 · 免装 CLI）</option>
-              <option value="client-ls">🖥️ 仅用反重力客户端内置引擎（纯客户端模式 · 无需 CLI）</option>
-              <option value="agy-cli">⌨️ 仅用独立 agy CLI 命令行引擎（关掉客户端也可后台运行）</option>
-            </select>
-            <button type="button" class="small primary" id="obSaveAgyBinBtn">检测并保存引擎设置</button>
-            <span class="meta" id="obAgyBinStatus">检测中…</span>
-          </div>
-          <div class="row" id="obCliPathRow" style="flex-wrap:wrap;gap:10px;margin-bottom:12px" hidden>
-            <label for="obAgyBinInput" style="flex:0 0 auto;margin:0">agy CLI 可执行路径（可选）</label>
-            <input type="text" id="obAgyBinInput" placeholder="留空自动探测本机 agy / agy.exe" style="flex:1;min-width:220px">
-          </div>
-          <div class="row" style="margin-top:12px;gap:10px;flex-wrap:wrap;align-items:center">
-            <button type="button" class="primary" data-view="whitelist">🛡️ 前往勾选群与好友白名单 →</button>
-            <span class="meta">日常增删群聊、私聊白名单或更改管理员 QQ，可直接从左侧「群与白名单」进入。</span>
-          </div>
-        </section>
+        <section id="section-onboarding-checklist" data-page="onboarding" class="card span-all">
+          <h2 data-note="已完成的项目会自动折叠"><span class="ob-step-pill">2</span>收尾检查清单</h2>
+          <div class="ob-checklist">
+            <details class="settings-group ob-check-item" id="obCheckAgy">
+              <summary><span id="obCheckAgyTitle">⬜ AI 引擎：检测中…</span></summary>
+              <div class="settings-content">
+                <div class="meta" id="obCheckAgyDesc">支持纯客户端内置引擎或独立 agy CLI。</div>
+                <div class="row" style="margin-top:8px">
+                  <button type="button" class="small primary" data-view="overview" data-target="section-engine">🧠 前往模型与引擎设置 →</button>
+                </div>
+              </div>
+            </details>
 
-        <section id="section-onboarding-step4" data-page="onboarding" class="card span-all">
-          <h2 data-note="免反复弹窗同意 · 后台归档会话全自动无感运行"><span class="ob-step-pill">3</span>配置客户端 MCP 权限放行（强烈推荐）</h2>
-          <div class="meta">Antigravity 桌面客户端默认对 MCP 工具调用需要用户点一次同意（Allow）；而猫猫会话默认在后台归档隐藏，若未放行会卡在等待审批无法回复。前往 <b>Antigravity 设置（Settings）→ Permissions → MCP</b> 添加以下 3 条 <code>Allow</code> 规则即可一劳永逸：</div>
-          <div id="obMcpAllowRulesList" style="display:flex;flex-direction:column;gap:8px;margin:10px 0">
-            <div class="ob-copy-box">
-              <code class="ob-mcp-rule-code" style="flex:1">agy-hakimipara_onebot/*</code>
-              <span class="meta">核心收发/记忆/表情包</span>
-              <button type="button" class="small" data-copy-mcp-rule="agy-hakimipara_onebot/*">复制</button>
-            </div>
-            <div class="ob-copy-box">
-              <code class="ob-mcp-rule-code" style="flex:1">agy-hakimipara_onebot-host/*</code>
-              <span class="meta">桥接状态检测</span>
-              <button type="button" class="small" data-copy-mcp-rule="agy-hakimipara_onebot-host/*">复制</button>
-            </div>
-            <div class="ob-copy-box">
-              <code class="ob-mcp-rule-code" style="flex:1">agy-hakimipara_web-search-safe/*</code>
-              <span class="meta">受控联网搜索</span>
-              <button type="button" class="small" data-copy-mcp-rule="agy-hakimipara_web-search-safe/*">复制</button>
-            </div>
-          </div>
-          <div class="row" style="gap:10px;flex-wrap:wrap;align-items:center">
-            <button type="button" class="small primary" id="obCopyMcpRulesBtn">📋 一次复制全部 3 条</button>
-            <span class="meta" id="obCopyMcpRulesMsg">兜底保护已启用：即使忘记设置而卡住审批，桥接检测到后也会自动将对应会话临时取消归档并带 <code>[需授权]</code> 前缀浮现到客户端左侧栏供你点击 Allow。</span>
+            <details class="settings-group ob-check-item" id="obCheckMcp" open>
+              <summary><span id="obCheckMcpTitle">⬜ MCP 权限放行规则（3 条）</span></summary>
+              <div class="settings-content">
+                <div class="meta">Antigravity 桌面客户端默认对 MCP 工具调用需要用户点一次同意（Allow）；而猫猫会话默认在后台归档隐藏，若未放行会卡在等待审批无法回复。前往 <b>Antigravity 设置（Settings）→ Permissions → MCP</b> 添加以下 3 条 <code>Allow</code> 规则即可一劳永逸：</div>
+                <div id="obMcpAllowRulesList" style="display:flex;flex-direction:column;gap:8px;margin:10px 0">
+                  <div class="ob-copy-box">
+                    <code class="ob-mcp-rule-code" style="flex:1">agy-hakimipara_onebot/*</code>
+                    <span class="meta">核心收发/记忆/表情包</span>
+                    <button type="button" class="small" data-copy-mcp-rule="agy-hakimipara_onebot/*">复制</button>
+                  </div>
+                  <div class="ob-copy-box">
+                    <code class="ob-mcp-rule-code" style="flex:1">agy-hakimipara_onebot-host/*</code>
+                    <span class="meta">桥接状态检测</span>
+                    <button type="button" class="small" data-copy-mcp-rule="agy-hakimipara_onebot-host/*">复制</button>
+                  </div>
+                  <div class="ob-copy-box">
+                    <code class="ob-mcp-rule-code" style="flex:1">agy-hakimipara_web-search-safe/*</code>
+                    <span class="meta">受控联网搜索</span>
+                    <button type="button" class="small" data-copy-mcp-rule="agy-hakimipara_web-search-safe/*">复制</button>
+                  </div>
+                </div>
+                <div class="row" style="gap:10px;flex-wrap:wrap;align-items:center">
+                  <button type="button" class="small primary" id="obCopyMcpRulesBtn">📋 一次复制全部 3 条</button>
+                  <button type="button" class="small" id="obMarkMcpDoneBtn">✅ 我已在客户端设置里添加</button>
+                  <span class="meta" id="obCopyMcpRulesMsg">兜底保护已启用：即使忘记设置而卡住审批，桥接检测到后也会自动将对应会话临时取消归档并带 <code>[需授权]</code> 前缀浮现到客户端左侧栏供你点击 Allow。</span>
+                </div>
+              </div>
+            </details>
+
+            <details class="settings-group ob-check-item" id="obCheckWhitelist">
+              <summary><span id="obCheckWhitelistTitle">⬜ 白名单与管理员：检测中…</span></summary>
+              <div class="settings-content">
+                <div class="meta" id="obCheckWhitelistDesc">只有勾选的 QQ 群或私聊好友，猫猫才会接收和回复。</div>
+                <div class="row" style="margin-top:8px">
+                  <button type="button" class="small primary" data-view="whitelist">🛡️ 前往勾选群与好友白名单 →</button>
+                </div>
+              </div>
+            </details>
           </div>
         </section>
 
@@ -6763,7 +6784,7 @@ button:active:not(:disabled) {
           </div>
         </section>
 
-        <section id="section-generic-channel" data-page="operations" class="card span-all">
+        <section id="section-generic-channel" data-page="access" class="card span-all">
           <h2 data-note="平台中立标准 JSON 协议 · 独立 Bearer Token 隔离 · 零私有协议依赖">通用桥接接口（Webhook / WebSocket）</h2>
           <details class="settings-group">
             <summary>展开配置 Webhook / WebSocket 通用桥接（仅非 QQ 平台接入用）</summary>
@@ -8368,6 +8389,25 @@ button:active:not(:disabled) {
       </div>
       <div class="meta" id="dshEffortNote" style="margin-top:8px"></div>
       <div class="meta" id="dshEffortSideEffect" style="margin-top:2px"></div>
+      <details class="settings-group" id="obAgyEngineDetails" style="margin-top:14px">
+        <summary>🧠 AI 推理引擎（客户端内置引擎 / agy CLI 切换）</summary>
+        <div class="settings-content">
+          <div class="row" style="flex-wrap:wrap;gap:10px;margin-bottom:8px;align-items:center">
+            <label for="obAgyBackendMode" style="flex:0 0 auto;margin:0">🧠 AI 推理引擎</label>
+            <select id="obAgyBackendMode" style="flex:1;min-width:250px;max-width:420px">
+              <option value="auto">⚡ 自动（优先使用客户端内置引擎 · 免装 CLI）</option>
+              <option value="client-ls">🖥️ 仅用反重力客户端内置引擎（纯客户端模式 · 无需 CLI）</option>
+              <option value="agy-cli">⌨️ 仅用独立 agy CLI 命令行引擎（关掉客户端也可后台运行）</option>
+            </select>
+            <button type="button" class="small primary" id="obSaveAgyBinBtn">检测并保存引擎设置</button>
+            <span class="meta" id="obAgyBinStatus">检测中…</span>
+          </div>
+          <div class="row" id="obCliPathRow" style="flex-wrap:wrap;gap:10px" hidden>
+            <label for="obAgyBinInput" style="flex:0 0 auto;margin:0">agy CLI 可执行路径（可选）</label>
+            <input type="text" id="obAgyBinInput" placeholder="留空自动探测本机 agy / agy.exe" style="flex:1;min-width:220px">
+          </div>
+        </div>
+      </details>
     </section>
 <section id="section-security" data-page="access" class="card">
       <h2>安全与权限策略</h2>
