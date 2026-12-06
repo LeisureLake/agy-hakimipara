@@ -6034,6 +6034,24 @@ button:active:not(:disabled) {
   .v2-main-tab:hover { color:var(--text-strong); background:rgba(127,127,127,.08); }
   .v2-main-tab.is-active { background:linear-gradient(180deg, #3568f7 0%, #244ee2 58%, #4b38d8 100%); border-color:rgba(30,64,200,.45); color:#fff !important; box-shadow:0 6px 18px -4px rgba(37,78,226,.42); }
   .v2-main-panel[hidden] { display:none !important; }
+  .cg-summary-bar { display:flex; align-items:center; justify-content:space-between; gap:12px; flex-wrap:wrap; }
+  .cg-summary-text { display:flex; align-items:center; gap:8px; flex-wrap:wrap; font-size:13px; }
+  .sess-row { cursor:pointer; transition:background .14s ease; }
+  .sess-row:hover { background:rgba(99,102,241,.08); }
+  .sess-row.is-active { background:rgba(99,102,241,.14); }
+  .sess-meter { width:128px; height:6px; border-radius:999px; background:rgba(127,127,127,.22); overflow:hidden; margin-top:4px; }
+  .sess-meter-fill { height:100%; border-radius:999px; background:#22c55e; transition:width .24s ease; }
+  .sess-meter-fill.warn { background:#f59e0b; }
+  .sess-meter-fill.over { background:#ef4444; }
+  .sess-drawer-backdrop { position:fixed; inset:0; background:rgba(6,10,22,.48); backdrop-filter:blur(4px); z-index:59; opacity:0; pointer-events:none; transition:opacity .2s ease; }
+  .sess-drawer-backdrop.is-open { opacity:1; pointer-events:auto; }
+  .sess-drawer { position:fixed; top:0; right:0; bottom:0; width:min(520px,94vw); z-index:60; display:flex; flex-direction:column; background:var(--surface, rgba(15,23,42,.97)); backdrop-filter:blur(22px); border-left:1px solid var(--card-border); box-shadow:-16px 0 44px rgba(0,0,0,.38); transform:translateX(100%); transition:transform .24s cubic-bezier(.16,1,.3,1); }
+  html.light .sess-drawer { background:rgba(255,255,255,.97); }
+  .sess-drawer.is-open { transform:translateX(0); }
+  .sess-drawer-head { display:flex; align-items:flex-start; justify-content:space-between; gap:12px; padding:16px 18px 12px; border-bottom:1px solid var(--card-border); }
+  .sess-drawer-body { flex:1; overflow-y:auto; padding:14px 18px 28px; display:flex; flex-direction:column; gap:12px; }
+  .sess-drawer-card { padding:12px 14px; border-radius:12px; border:1px solid var(--card-border); background:var(--surface-subtle, rgba(127,127,127,.05)); }
+  .sess-drawer-card h4 { margin:0 0 8px; font-size:13px; color:var(--text-strong); }
   .v2-status-row { display:flex; align-items:center; gap:10px; flex-wrap:wrap; margin-top:12px; }
   .v2-run-pill { display:inline-flex; align-items:center; gap:6px; font-size:12px; font-weight:600; padding:4px 10px; border-radius:999px; background:var(--surface-chip); border:1px solid var(--card-border); }
   .v2-run-pill::before { content:''; width:7px; height:7px; border-radius:50%; background:var(--muted-soft); }
@@ -7233,119 +7251,139 @@ button:active:not(:disabled) {
       </div>
     </section>
 <section id="section-context-guard" data-page="sessions" class="card span-all">
-      <h2 data-note="借鉴 AstrBot 滑动窗口 + 本地长期记忆，砍掉 85% 历史包袱">上下文瘦身护栏</h2>
-      <div class="meta">持久会话如果不自动换新，跑几百步后历史上下文会滚到几十万 Token（每一步工具调用都在交高额历史过路费，且群聊冷场缓存过期时会触发全价重算暴击）。开启本护栏后，当会话达到设定阈值时会自动静默归档旧底层会话、切换全新轻量会话，并自动注入<b>全量角色卡 + 本地长期记忆 + 黑话库 + 最近 N 条群聊前情滑窗</b>，做到<b>瘦身不失忆</b>。</div>
-      <label class="bili-switch-item" style="margin-top:12px">
-        <input type="checkbox" id="cgEnabled" checked>
-        <div>
-          <strong>启用自动定量换新与冷场缓存防暴击保护</strong>
-          <div class="meta">满足下方任一阈值时在下一轮唤醒前自动无损换新；你的猫猫记忆（<code>qq_memory_*</code>）与角色卡 100% 永久保留。</div>
+      <div class="cg-summary-bar">
+        <div class="cg-summary-text">
+          <strong>🛡️ 上下文瘦身护栏</strong>
+          <span class="meta" id="cgSummaryText">读取中…</span>
         </div>
-      </label>
-      <div class="row" style="flex-wrap:wrap;gap:12px;margin-top:12px">
-        <div style="flex:1;min-width:170px">
-          <label for="cgMaxTokens">上下文体积上限 (Token)</label>
-          <input type="number" id="cgMaxTokens" min="15000" max="500000" step="5000" value="80000">
-        </div>
-        <div style="flex:1;min-width:160px">
-          <label for="cgMaxTurns">连续唤醒轮数上限 (轮)</label>
-          <input type="number" id="cgMaxTurns" min="3" max="500" step="1" value="25">
-        </div>
-        <div style="flex:1;min-width:180px">
-          <label for="cgIdleMinutes">冷场防缓存暴击空闲分钟 (0=关)</label>
-          <input type="number" id="cgIdleMinutes" min="0" max="1440" step="5" value="55">
-        </div>
-        <div style="flex:1;min-width:160px">
-          <label for="cgCarryover">换新接力近期对话 (条)</label>
-          <input type="number" id="cgCarryover" min="0" max="40" step="2" value="14">
+        <div class="row" style="gap:8px;flex-wrap:wrap;margin:0">
+          <button type="button" class="small" id="cgCompactAllBtn">🧹 全部瘦身</button>
+          <button type="button" class="small primary" id="cgToggleEditBtn">调整</button>
         </div>
       </div>
-      <div class="row" style="margin-top:12px;gap:10px;flex-wrap:wrap">
-        <button type="button" class="primary" id="cgSaveBtn">💾 保存护栏设置</button>
-        <button type="button" class="small" id="cgCompactAllBtn">🧹 立即无损瘦身全部会话（保留记忆与角色卡）</button>
-        <span class="meta" id="cgStatusMsg" role="status"></span>
+      <div class="meta" id="cgStatusMsg" role="status" style="margin-top:4px"></div>
+      <div id="cgEditPanel" hidden style="margin-top:12px;padding-top:12px;border-top:1px solid var(--card-border)">
+        <div class="meta">持久会话达到阈值时自动静默归档旧底层会话并切换轻量新会话，同时接力注入<b>全量角色卡 + 本地长期记忆 + 黑话库 + 最近 N 条群聊前情</b>，做到<b>瘦身不失忆</b>。</div>
+        <label class="bili-switch-item" style="margin-top:10px">
+          <input type="checkbox" id="cgEnabled" checked>
+          <div>
+            <strong>启用自动定量换新与冷场缓存防暴击保护</strong>
+            <div class="meta">满足下方任一阈值时在下一轮唤醒前自动无损换新；你的猫猫记忆（<code>qq_memory_*</code>）与角色卡 100% 永久保留。</div>
+          </div>
+        </label>
+        <div class="row" style="flex-wrap:wrap;gap:12px;margin-top:12px">
+          <div style="flex:1;min-width:170px">
+            <label for="cgMaxTokens">上下文体积上限 (Token)</label>
+            <input type="number" id="cgMaxTokens" min="15000" max="500000" step="5000" value="80000">
+          </div>
+          <div style="flex:1;min-width:160px">
+            <label for="cgMaxTurns">连续唤醒轮数上限 (轮)</label>
+            <input type="number" id="cgMaxTurns" min="3" max="500" step="1" value="25">
+          </div>
+          <div style="flex:1;min-width:180px">
+            <label for="cgIdleMinutes">冷场防缓存暴击空闲分钟 (0=关)</label>
+            <input type="number" id="cgIdleMinutes" min="0" max="1440" step="5" value="55">
+          </div>
+          <div style="flex:1;min-width:160px">
+            <label for="cgCarryover">换新接力近期对话 (条)</label>
+            <input type="number" id="cgCarryover" min="0" max="40" step="2" value="14">
+          </div>
+        </div>
+        <div class="row" style="margin-top:12px;gap:10px;flex-wrap:wrap">
+          <button type="button" class="primary" id="cgSaveBtn">💾 保存护栏设置</button>
+        </div>
       </div>
     </section>
     <section id="section-sessions" data-page="sessions" class="card span-all">
-      <h2 data-note="实时监控各群底层上下文水位">会话与上下文水位</h2>
+      <div class="wake-monitor-head" style="margin-bottom:8px">
+        <div>
+          <h2 style="margin:0 0 2px">活跃会话</h2>
+          <span class="meta">点击任意一行打开右侧详情抽屉，查看唤醒条件、初始提示词与本群工具日志</span>
+        </div>
+        <button type="button" class="small" id="sessionsRefreshBtn">↻ 刷新列表</button>
+      </div>
       <div id="sessionList">加载中…</div>
     </section>
     <section id="section-sessions-v2-tools" data-page="sessions" class="card span-all">
-      <h2 data-note="查看各群唤醒倒计时、首次环境背景、工具日志与手动干预">各群唤醒监控与会话调试</h2>
-      <div id="v2WakeMonitorPanel" class="wake-monitor-panel">
-        <div class="wake-monitor-head">
-          <div>
-            <strong style="font-size:13px">各群唤醒状态</strong>
-            <span class="meta" id="v2WakeMonitorSummary" style="margin-left:8px">点击刷新查看各群实际生效状态</span>
-          </div>
-          <button type="button" class="small" id="v2WakeMonitorRefresh">↻ 刷新监控</button>
-        </div>
-        <div id="v2WakeMonitorList" class="wake-monitor-list">
-          <div class="meta">加载各群唤醒状态中…</div>
-        </div>
-      </div>
-
-      <details class="settings-group" style="margin-top:12px">
-        <summary>各群初始提示词（首次唤醒环境背景设定）</summary>
-        <div class="settings-content">
-          <div class="meta" style="margin-bottom:8px">
-            在这里提前告诉 AI「这个群是什么圈子、什么氛围、聊什么、有什么忌讳」。AI 只在<b>该会话的第一次唤醒</b>时收到一次，之后不会重复注入；AI 读不到也改不了这份设置。如果 AI 已经首次唤醒过，需重置该会话后下一次才会带上它。留空保存等于删除。
-          </div>
-          <div class="row">
-            <input type="text" id="v2InitPromptKey" placeholder="group:123456789（可在下方「单群状态查询」下拉框选择自动填入）" style="flex:1" aria-label="初始提示词的会话 key">
-            <button id="v2InitPromptLoad" class="small">加载</button>
-            <button id="v2InitPromptSave" class="small">保存</button>
-            <button id="v2InitPromptClear" class="small danger">删除</button>
-            <span class="meta" id="v2InitPromptMsg"></span>
-          </div>
-          <textarea id="v2InitPromptText" rows="5" aria-label="初始提示词正文" placeholder="例如：这是一个偏技术的闲聊群，群友喜欢玩梗、聊模型和本地部署；氛围轻松，别长篇大论，遇到配置问题直接给结论。"></textarea>
-          <div class="meta">
-            当前 <span id="v2InitPromptCount">0</span> / <span id="v2InitPromptMax">2000</span> 字符（上限可在 config.json 的 <code>socialV2.initialPromptMaxChars</code> 调整）。
-          </div>
-          <div id="v2InitPromptList" class="tool-log-table">（点「加载」且 key 留空时，列出所有已设置的会话）</div>
-        </div>
-      </details>
-
       <details class="settings-group">
-        <summary>工具调用日志（AI 调用了什么工具、参数、成功/失败）</summary>
+        <summary>⚙️ 高级：全局唤醒批量调整、全量工具日志与重置状态</summary>
         <div class="settings-content">
-          <div class="row">
-            <button id="v2ToolLogLoad" class="small">加载工具日志</button>
-            <button id="v2ToolLogClear" class="small danger">清空工具日志</button>
-            <span class="meta" id="v2ToolLogMsg"></span>
+          <div id="v2WakeMonitorPanel" class="wake-monitor-panel">
+            <div class="wake-monitor-head">
+              <div>
+                <strong style="font-size:13px">各群唤醒状态</strong>
+                <span class="meta" id="v2WakeMonitorSummary" style="margin-left:8px">点击刷新查看各群实际生效状态</span>
+              </div>
+              <button type="button" class="small" id="v2WakeMonitorRefresh">↻ 刷新监控</button>
+            </div>
+            <div id="v2WakeMonitorList" class="wake-monitor-list">
+              <div class="meta">加载各群唤醒状态中…</div>
+            </div>
           </div>
-          <div id="v2ToolLogOutput" class="tool-log-table">（空）</div>
+
+          <details class="settings-group" style="margin-top:12px">
+            <summary>各群初始提示词（首次唤醒环境背景设定）</summary>
+            <div class="settings-content">
+              <div class="meta" style="margin-bottom:8px">
+                在这里提前告诉 AI「这个群是什么圈子、什么氛围、聊什么、有什么忌讳」。AI 只在<b>该会话的第一次唤醒</b>时收到一次，之后不会重复注入；AI 读不到也改不了这份设置。如果 AI 已经首次唤醒过，需重置该会话后下一次才会带上它。留空保存等于删除。
+              </div>
+              <div class="row">
+                <input type="text" id="v2InitPromptKey" placeholder="group:123456789（可在下方「单群状态查询」下拉框选择自动填入）" style="flex:1" aria-label="初始提示词的会话 key">
+                <button id="v2InitPromptLoad" class="small">加载</button>
+                <button id="v2InitPromptSave" class="small">保存</button>
+                <button id="v2InitPromptClear" class="small danger">删除</button>
+                <span class="meta" id="v2InitPromptMsg"></span>
+              </div>
+              <textarea id="v2InitPromptText" rows="5" aria-label="初始提示词正文" placeholder="例如：这是一个偏技术的闲聊群，群友喜欢玩梗、聊模型和本地部署；氛围轻松，别长篇大论，遇到配置问题直接给结论。"></textarea>
+              <div class="meta">
+                当前 <span id="v2InitPromptCount">0</span> / <span id="v2InitPromptMax">2000</span> 字符（上限可在 config.json 的 <code>socialV2.initialPromptMaxChars</code> 调整）。
+              </div>
+              <div id="v2InitPromptList" class="tool-log-table">（点「加载」且 key 留空时，列出所有已设置的会话）</div>
+            </div>
+          </details>
+
+          <details class="settings-group">
+            <summary>工具调用日志（AI 调用了什么工具、参数、成功/失败）</summary>
+            <div class="settings-content">
+              <div class="row">
+                <button id="v2ToolLogLoad" class="small">加载工具日志</button>
+                <button id="v2ToolLogClear" class="small danger">清空工具日志</button>
+                <span class="meta" id="v2ToolLogMsg"></span>
+              </div>
+              <div id="v2ToolLogOutput" class="tool-log-table">（空）</div>
+            </div>
+          </details>
+
+          <details class="settings-group">
+            <summary>单群唤醒与底层状态查询</summary>
+            <div class="settings-content">
+              <div class="row" style="margin-bottom:10px">
+                <select id="v2SessionSelect" style="flex:1"><option value="">选择白名单群/私聊自动填入下方…</option></select>
+                <button id="v2SessionRefresh" class="small">刷新列表</button>
+              </div>
+              <div class="row">
+                <input type="text" id="v2WakeKey" placeholder="group:123456789" style="flex:1">
+                <button id="v2WakeStatusLoad" class="small">查看唤醒状态</button>
+                <span class="meta" id="v2WakeStatusMsg"></span>
+              </div>
+              <div id="v2WakeStatusOutput" class="tool-log-table" style="margin-bottom:10px">（空）</div>
+              <div class="row">
+                <input type="text" id="v2StateKey" placeholder="group:123456789" style="flex:1">
+                <button id="v2StateView" class="small">查看底层状态</button>
+                <button id="v2ForceWake" class="small">立即唤醒</button>
+                <button id="v2StatesList" class="small">列出全部会话状态</button>
+              </div>
+              <pre id="v2StateOutput">（空）</pre>
+              <pre id="v2AllStatesOutput" style="margin-top:6px">（全部会话状态：空）</pre>
+            </div>
+          </details>
+
+          <div class="danger-zone">
+            <div><strong>重置二代状态</strong><div class="meta" style="margin:2px 0 0">清空全部二代会话、唤醒配置、未读消息与定时器；工具调用日志会保留。</div></div>
+            <button id="v2ResetBtn" class="danger small">重置</button>
+          </div>
         </div>
       </details>
-
-      <details class="settings-group">
-        <summary>单群唤醒与底层状态查询</summary>
-        <div class="settings-content">
-          <div class="row" style="margin-bottom:10px">
-            <select id="v2SessionSelect" style="flex:1"><option value="">选择白名单群/私聊自动填入下方…</option></select>
-            <button id="v2SessionRefresh" class="small">刷新列表</button>
-          </div>
-          <div class="row">
-            <input type="text" id="v2WakeKey" placeholder="group:123456789" style="flex:1">
-            <button id="v2WakeStatusLoad" class="small">查看唤醒状态</button>
-            <span class="meta" id="v2WakeStatusMsg"></span>
-          </div>
-          <div id="v2WakeStatusOutput" class="tool-log-table" style="margin-bottom:10px">（空）</div>
-          <div class="row">
-            <input type="text" id="v2StateKey" placeholder="group:123456789" style="flex:1">
-            <button id="v2StateView" class="small">查看底层状态</button>
-            <button id="v2ForceWake" class="small">立即唤醒</button>
-            <button id="v2StatesList" class="small">列出全部会话状态</button>
-          </div>
-          <pre id="v2StateOutput">（空）</pre>
-          <pre id="v2AllStatesOutput" style="margin-top:6px">（全部会话状态：空）</pre>
-        </div>
-      </details>
-
-      <div class="danger-zone">
-        <div><strong>重置二代状态</strong><div class="meta" style="margin:2px 0 0">清空全部二代会话、唤醒配置、未读消息与定时器；工具调用日志会保留。</div></div>
-        <button id="v2ResetBtn" class="danger small">重置</button>
-      </div>
     </section>
 <section id="section-activity" data-page="live" class="card span-all">
       <h2>活动日志</h2>
@@ -8826,6 +8864,55 @@ button:active:not(:disabled) {
       </div>
     </div>
 
+
+  <div class="sess-drawer-backdrop" id="sessionDrawerBackdrop"></div>
+  <aside class="sess-drawer" id="sessionDetailDrawer" role="dialog" aria-modal="true" aria-labelledby="sdTitle" hidden>
+    <div class="sess-drawer-head">
+      <div style="min-width:0;flex:1">
+        <h3 id="sdTitle" style="margin:0 0 2px;font-size:16px">会话详情</h3>
+        <div class="meta" id="sdSub" style="word-break:break-all">—</div>
+      </div>
+      <button type="button" class="small" id="sdCloseBtn" aria-label="关闭详情抽屉">✕ 关闭</button>
+    </div>
+    <div class="sess-drawer-body">
+      <div class="row" style="gap:8px;flex-wrap:wrap;margin:0">
+        <button type="button" class="small primary" id="sdCompactBtn">🧹 压缩上下文</button>
+        <button type="button" class="small" id="sdWakeBtn">⚡ 立即唤醒</button>
+        <button type="button" class="small danger" id="sdResetBtn">重置会话</button>
+        <span class="meta" id="sdActionMsg" role="status"></span>
+      </div>
+
+      <div class="sess-drawer-card">
+        <h4>📊 上下文水位与换新原因</h4>
+        <div class="meta" id="sdCtxDetail">读取中…</div>
+        <div class="sess-meter" style="width:100%;margin:8px 0 6px"><div class="sess-meter-fill" id="sdCtxMeter" style="width:0%"></div></div>
+        <div class="meta" id="sdRotationNote">尚无换新记录</div>
+      </div>
+
+      <div class="sess-drawer-card">
+        <h4>🔔 唤醒条件与实时状态</h4>
+        <div id="sdWakeBody" class="meta">读取中…</div>
+      </div>
+
+      <div class="sess-drawer-card">
+        <h4>📝 本会话初始提示词（仅首次唤醒时注入一次）</h4>
+        <textarea id="sdInitPromptText" rows="3" placeholder="留空表示不单独设置；例如：这是技术摸鱼群，语气轻松，少用长段落…"></textarea>
+        <div class="row" style="margin-top:8px;gap:8px;flex-wrap:wrap;align-items:center">
+          <button type="button" class="small primary" id="sdInitPromptSave">保存初始提示词</button>
+          <button type="button" class="small danger" id="sdInitPromptClear">清空</button>
+          <span class="meta" id="sdInitPromptMsg" role="status"></span>
+        </div>
+      </div>
+
+      <div class="sess-drawer-card">
+        <div class="row" style="justify-content:space-between;align-items:center;margin:0 0 8px">
+          <h4 style="margin:0">🛠️ 本会话工具调用日志</h4>
+          <button type="button" class="small" id="sdToolLogRefresh">↻ 刷新</button>
+        </div>
+        <div id="sdToolLogBody" class="tool-log-table">读取中…</div>
+      </div>
+    </div>
+  </aside>
 
   <div class="toast" id="consoleToast" role="status" hidden></div>
   <noscript><div class="connection-alert">控制台需要启用 JavaScript 才能加载状态及保存设置。</div></noscript>

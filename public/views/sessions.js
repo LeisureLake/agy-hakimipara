@@ -22,8 +22,26 @@ function fmtCtxTokens(n) {
   return String(v);
 }
 
+let sessionListCache = [];
+let sessionWakeMapCache = new Map();
+let lastContextGuardCache = { maxContextTokens: 80000, maxTurnsPerConv: 25, idleResetMinutes: 55, carryoverMessages: 14, enabled: true };
+let activeSessionDrawerKey = '';
+
+function updateContextGuardSummary(cg) {
+  const el = document.getElementById('cgSummaryText');
+  if (!el || !cg || typeof cg !== 'object') return;
+  if (cg.enabled === false) {
+    el.textContent = '已关闭（持久会话将持续累积历史上下文）';
+    return;
+  }
+  const idleMin = Number(cg.idleResetMinutes ?? 55);
+  const idleText = idleMin > 0 ? ` · 空闲 ${idleMin} 分钟换新` : '';
+  el.textContent = `上限 ${fmtCtxTokens(cg.maxContextTokens || 80000)} · ${Number(cg.maxTurnsPerConv) || 25} 轮${idleText} · 接力 ${Number(cg.carryoverMessages ?? 14)} 条`;
+}
+
 function fillContextGuardForm(cg) {
   if (!cg || typeof cg !== 'object') return;
+  lastContextGuardCache = cg;
   const elEn = document.getElementById('cgEnabled');
   if (elEn && document.activeElement !== elEn) elEn.checked = cg.enabled !== false;
   const setNum = (id, val) => {
@@ -35,11 +53,63 @@ function fillContextGuardForm(cg) {
   setNum('cgIdleMinutes', cg.idleResetMinutes ?? 55);
   setNum('cgCarryover', cg.carryoverMessages ?? 14);
   cgFormInitialized = true;
+  updateContextGuardSummary(cg);
+}
+
+document.getElementById('cgToggleEditBtn')?.addEventListener('click', function () {
+  const panel = document.getElementById('cgEditPanel');
+  if (!panel) return;
+  panel.hidden = !panel.hidden;
+  this.textContent = panel.hidden ? '调整' : '收起';
+  if (!panel.hidden && typeof window.animateSubPanel === 'function') {
+    window.animateSubPanel(panel);
+  }
+});
+
+function fmtRelativeTs(ts) {
+  const n = Number(ts);
+  if (!Number.isFinite(n) || n <= 0) return '—';
+  const ago = Math.max(0, Date.now() - n);
+  if (typeof fmtAgoMs === 'function') return fmtAgoMs(ago) + '前';
+  const min = Math.round(ago / 60000);
+  return min < 1 ? '刚刚' : `${min} 分钟前`;
+}
+
+function renderSessionWakeCell(st) {
+  if (!st || typeof st !== 'object') return '<span class="meta">—</span>';
+  const wc = st.wakeConfig || {};
+  const tr = wc.triggers || {};
+  const isActiveAll = wc.mode === 'active' || tr.anyMessage === true;
+  let pill = isActiveAll ? '<span class="pill r">活跃</span>' : '<span class="pill g">潜水</span>';
+  let sub = '';
+  if (!isActiveAll && wc.sleepUntil) {
+    const remain = new Date(wc.sleepUntil).getTime() - Date.now();
+    if (Number.isFinite(remain) && remain > 0) {
+      const sec = Math.max(1, Math.round(remain / 1000));
+      sub = sec >= 60 ? `${Math.round(sec / 60)}m 倒计时` : `${sec}s 倒计时`;
+    }
+  }
+  const hrCnt = Number(st.wakesLastHour) || 0;
+  const subParts = [sub, hrCnt > 0 ? `本小时 ${hrCnt} 次` : ''].filter(Boolean);
+  return pill + (subParts.length ? `<div class="meta" style="font-size:11px;margin-top:2px">${esc(subParts.join(' · '))}</div>` : '');
 }
 
 async function refreshSessions() {
   try {
-    const s = await api('/api/sessions');
+    const [sessRes, wakeRes] = await Promise.allSettled([
+      api('/api/sessions'),
+      api('/api/socialV2/states'),
+    ]);
+    if (sessRes.status !== 'fulfilled' || !sessRes.value) return;
+    const s = sessRes.value;
+    if (wakeRes.status === 'fulfilled' && Array.isArray(wakeRes.value?.conversations)) {
+      const nextMap = new Map();
+      for (const c of wakeRes.value.conversations) {
+        if (c?.key) nextMap.set(c.key, c);
+      }
+      sessionWakeMapCache = nextMap;
+    }
+
     if (typeof applyLiveSessionNames === 'function' && Array.isArray(s?.sessions)) {
       const namePatch = {};
       for (const x of s.sessions) {
@@ -47,16 +117,24 @@ async function refreshSessions() {
       }
       applyLiveSessionNames(namePatch);
     }
+    sessionListCache = Array.isArray(s.sessions) ? s.sessions : [];
     const cg = s.contextGuard || { maxContextTokens: 80000, maxTurnsPerConv: 25 };
+    lastContextGuardCache = cg;
     if (!cgFormInitialized && s.contextGuard) fillContextGuardForm(s.contextGuard);
+    else updateContextGuardSummary(cg);
+
     const box = document.getElementById('sessionList');
-    document.getElementById('metricSessions').textContent = s.sessions.length;
-    if (!s.sessions.length) { box.innerHTML = '<div class="empty-state"><strong>还没有会话</strong><p>白名单中的群或好友发来消息后，会话会显示在这里。</p></div>'; return; }
-    let html = '<table><tr><th>会话 / 名称</th><th>当前上下文水位</th><th>轮数 / 瘦身记录</th><th>类型</th><th>操作</th></tr>';
-    for (const x of s.sessions) {
+    document.getElementById('metricSessions').textContent = sessionListCache.length;
+    if (!sessionListCache.length) {
+      box.innerHTML = '<div class="empty-state"><strong>还没有会话</strong><p>白名单中的群或好友发来消息后，会话会显示在这里。</p></div>';
+      return;
+    }
+
+    let html = '<table><tr><th>会话 / 名称</th><th>上下文水位</th><th>唤醒状态</th><th>最近发言</th><th>操作</th></tr>';
+    for (const x of sessionListCache) {
       const isBili = Boolean(x.bili) || x.key.startsWith('bili-');
       const isP = x.key.startsWith('private:');
-      const type = isBili
+      const typeTag = isBili
         ? '<span class="pill b">B站</span>'
         : (isP ? '<span class="pill b">私聊</span>' : '<span class="pill g">群</span>');
       const ownerTag = x.owner ? ' <span class="pill r">管理员</span>' : '';
@@ -65,25 +143,52 @@ async function refreshSessions() {
         ? ` <span class="meta" style="font-size:12px">(${esc(x.nickname)})</span>`
         : '';
       const titleHtml = displayName
-        ? `<strong>${esc(displayName)}</strong>${nickNote}${ownerTag}`
-        : `<strong>${esc(x.key)}</strong>${ownerTag}`;
-      const subHtml = displayName
-        ? `${esc(x.key)} · <code>${esc(x.sessionId)}</code>`
-        : `<code>${esc(x.sessionId)}</code>`;
+        ? `<strong>${esc(displayName)}</strong>${nickNote} ${typeTag}${ownerTag}`
+        : `<strong>${esc(x.key)}</strong> ${typeTag}${ownerTag}`;
+      const subHtml = displayName ? `${esc(x.key)} · <code>${esc(x.sessionId)}</code>` : `<code>${esc(x.sessionId)}</code>`;
       const compactLabel = displayName ? `${displayName} (${x.key})` : x.key;
+
       const ctx = x.context || {};
       const tok = Number(ctx.lastPromptTokens) || 0;
       const maxTok = Number(cg.maxContextTokens) || 80000;
+      const pct = maxTok > 0 ? Math.min(100, Math.round((tok / maxTok) * 100)) : 0;
       const overTok = maxTok > 0 && tok >= maxTok;
       const warnTok = !overTok && maxTok > 0 && tok >= maxTok * 0.75;
-      const tokPillClass = overTok ? 'r' : (warnTok ? 'y' : (tok > 0 ? 'g' : 'b'));
-      const tokBadge = `<span class="pill ${tokPillClass}">${esc(fmtCtxTokens(tok))} / ${esc(fmtCtxTokens(maxTok))}${overTok ? ' ⚠️超长' : ''}</span>`;
-      const turnsInfo = `第 ${Number(ctx.convTurns) || 0}/${Number(cg.maxTurnsPerConv) || 25} 轮`
-        + (ctx.rotationCount ? ` · <span class="meta ok">已瘦身 ${Number(ctx.rotationCount)} 次</span>` : '');
-      html += `<tr><td>${titleHtml}<div class="meta" style="font-size:11px">${subHtml}</div></td><td>${tokBadge}</td><td>${turnsInfo}</td><td>${type}</td><td style="white-space:nowrap"><button class="small primary" data-compact-key="${esc(x.key)}" data-compact-label="${esc(compactLabel)}" title="归档旧长上下文，保留猫猫记忆、角色卡与近期前情">🧹 无损瘦身</button> <button class="small" data-reset-key="${esc(x.key)}">重置</button></td></tr>`;
+      const meterCls = overTok ? ' over' : (warnTok ? ' warn' : '');
+      const tokLine = `<span>${esc(fmtCtxTokens(tok))} / ${esc(fmtCtxTokens(maxTok))}${overTok ? ' ⚠️' : ''}</span>`
+        + `<span class="meta" style="margin-left:6px">第 ${Number(ctx.convTurns) || 0}/${Number(cg.maxTurnsPerConv) || 25} 轮`
+        + (ctx.rotationCount ? ` · 换新 ${Number(ctx.rotationCount)} 次` : '') + '</span>';
+      const ctxCell = `<div>${tokLine}</div><div class="sess-meter"><div class="sess-meter-fill${meterCls}" style="width:${pct}%"></div></div>`;
+
+      const v2State = sessionWakeMapCache.get(x.key);
+      const wakeCell = renderSessionWakeCell(v2State);
+      const lastSpokeAt = Number(v2State?.lastAiReplyAt) || Number(ctx.lastTurnEndedAt) || 0;
+      const activeCls = activeSessionDrawerKey === x.key ? ' is-active' : '';
+
+      html += `<tr class="sess-row${activeCls}" data-session-key="${esc(x.key)}">`
+        + `<td>${titleHtml}<div class="meta" style="font-size:11px">${subHtml}</div></td>`
+        + `<td>${ctxCell}</td>`
+        + `<td>${wakeCell}</td>`
+        + `<td><span class="meta">${esc(fmtRelativeTs(lastSpokeAt))}</span></td>`
+        + `<td style="white-space:nowrap"><button type="button" class="small primary" data-compact-key="${esc(x.key)}" data-compact-label="${esc(compactLabel)}" title="归档旧长上下文，保留猫猫记忆、角色卡与近期前情">🧹 瘦身</button> <button type="button" class="small" data-detail-key="${esc(x.key)}">详情 →</button></td>`
+        + `</tr>`;
     }
     box.innerHTML = html + '</table>';
-    box.querySelectorAll('[data-compact-key]').forEach(btn => btn.addEventListener('click', async () => {
+
+    box.querySelectorAll('tr.sess-row').forEach((tr) => {
+      tr.addEventListener('click', (ev) => {
+        if (ev.target.closest('button')) return;
+        const k = tr.dataset.sessionKey;
+        if (k) void openSessionDetailDrawer(k);
+      });
+    });
+    box.querySelectorAll('[data-detail-key]').forEach((btn) => {
+      btn.addEventListener('click', () => {
+        const k = btn.dataset.detailKey;
+        if (k) void openSessionDetailDrawer(k);
+      });
+    });
+    box.querySelectorAll('[data-compact-key]').forEach((btn) => btn.addEventListener('click', async () => {
       const key = btn.dataset.compactKey;
       const label = btn.dataset.compactLabel || key;
       btn.disabled = true;
@@ -95,6 +200,7 @@ async function refreshSessions() {
             ? `🧹 ${label} 已无损瘦身（释放 ${fmtCtxTokens(item.prevTokens)} 上下文，记忆已保留）`
             : `✨ ${label} 当前已是干净新会话，无需瘦身`);
           await refreshSessions();
+          if (activeSessionDrawerKey === key) void loadSessionDrawerData(key);
         } else {
           uiAlert('❌ ' + (r.error || '瘦身失败'));
         }
@@ -102,14 +208,263 @@ async function refreshSessions() {
         btn.disabled = false;
       }
     }));
-    box.querySelectorAll('[data-reset-key]').forEach(btn => btn.addEventListener('click', async () => {
-      if (!(await uiConfirm('确定彻底重置该会话映射？若只想清理膨胀上下文并保留衔接，请点左侧「🧹 无损瘦身」。'))) return;
-      const r = await api('/api/session/reset', 'POST', { key: btn.dataset.resetKey });
-      uiAlert(r.ok ? '✅ 已重置会话' : ('❌ ' + (r.error || '失败')));
-      refreshSessions();
-    }));
   } catch {}
 }
+
+document.getElementById('sessionsRefreshBtn')?.addEventListener('click', () => void refreshSessions());
+
+function closeSessionDetailDrawer() {
+  activeSessionDrawerKey = '';
+  const drawer = document.getElementById('sessionDetailDrawer');
+  const backdrop = document.getElementById('sessionDrawerBackdrop');
+  backdrop?.classList.remove('is-open');
+  if (drawer) {
+    drawer.classList.remove('is-open');
+    setTimeout(() => { if (!activeSessionDrawerKey) drawer.hidden = true; }, 220);
+  }
+  document.querySelectorAll('#sessionList tr.sess-row').forEach((tr) => tr.classList.remove('is-active'));
+}
+
+function renderDrawerContextInfo(key) {
+  const item = sessionListCache.find((x) => x.key === key);
+  const ctx = item?.context || {};
+  const cg = lastContextGuardCache || { maxContextTokens: 80000, maxTurnsPerConv: 25 };
+  const tok = Number(ctx.lastPromptTokens) || 0;
+  const maxTok = Number(cg.maxContextTokens) || 80000;
+  const pct = maxTok > 0 ? Math.min(100, Math.round((tok / maxTok) * 100)) : 0;
+  const overTok = maxTok > 0 && tok >= maxTok;
+  const warnTok = !overTok && maxTok > 0 && tok >= maxTok * 0.75;
+
+  const detailEl = document.getElementById('sdCtxDetail');
+  const meterEl = document.getElementById('sdCtxMeter');
+  const rotEl = document.getElementById('sdRotationNote');
+  if (detailEl) {
+    detailEl.textContent = `当前 ${fmtCtxTokens(tok)} / 上限 ${fmtCtxTokens(maxTok)}（${pct}%） · 第 ${Number(ctx.convTurns) || 0}/${Number(cg.maxTurnsPerConv) || 25} 轮 · 累计换新 ${Number(ctx.rotationCount) || 0} 次`;
+  }
+  if (meterEl) {
+    meterEl.style.width = `${pct}%`;
+    meterEl.className = 'sess-meter-fill' + (overTok ? ' over' : (warnTok ? ' warn' : ''));
+  }
+  if (rotEl) {
+    rotEl.textContent = ctx.lastRotationReason
+      ? `最近换新原因：${ctx.lastRotationReason}`
+      : '最近换新原因：尚无换新记录';
+  }
+}
+
+function renderDrawerToolLogs(key, entries) {
+  const box = document.getElementById('sdToolLogBody');
+  if (!box) return;
+  const filtered = (Array.isArray(entries) ? entries : [])
+    .filter((e) => String(e?.key || '') === key)
+    .slice(0, 40);
+  if (!filtered.length) {
+    box.innerHTML = '<span class="meta">该会话暂无工具调用记录</span>';
+    return;
+  }
+  const statusFn = typeof v2ToolLogStatus === 'function'
+    ? v2ToolLogStatus
+    : (e) => (e.type === 'result' ? (e.ok !== false ? '<span class="pill g">成功</span>' : '<span class="pill r">失败</span>') : '<span class="pill b">调用</span>');
+  const cellFn = typeof v2ToolLogCell === 'function'
+    ? v2ToolLogCell
+    : (val) => `<span class="meta">${esc(String(val ?? '-').slice(0, 80))}</span>`;
+
+  let html = '<table><tr><th>时间</th><th>工具</th><th>状态</th><th>参数 / 报错</th></tr>';
+  for (const e of filtered) {
+    const time = e.time ? new Date(e.time).toLocaleTimeString('zh-CN', { hour12: false }) : '-';
+    const detail = e.type === 'call' ? cellFn(e.args, e.tool) : cellFn(e.error);
+    html += `<tr><td>${esc(time)}</td><td><code>${esc(e.tool || '-')}</code></td><td>${statusFn(e)}</td><td>${detail}</td></tr>`;
+  }
+  box.innerHTML = html + '</table>';
+}
+
+async function loadSessionDrawerData(key) {
+  renderDrawerContextInfo(key);
+  const wakeBox = document.getElementById('sdWakeBody');
+  const promptEl = document.getElementById('sdInitPromptText');
+  const promptMsg = document.getElementById('sdInitPromptMsg');
+  const logBox = document.getElementById('sdToolLogBody');
+  if (wakeBox) wakeBox.textContent = '读取唤醒状态中…';
+  if (logBox) logBox.textContent = '读取日志中…';
+  if (promptMsg) { promptMsg.textContent = ''; promptMsg.className = 'meta'; }
+
+  const [stRes, prRes, logRes] = await Promise.allSettled([
+    api('/api/socialV2/state?key=' + encodeURIComponent(key)),
+    api('/api/socialV2/initial-prompt?key=' + encodeURIComponent(key)),
+    api('/api/socialV2/tool-log?limit=200'),
+  ]);
+  if (activeSessionDrawerKey !== key) return;
+
+  if (wakeBox) {
+    if (stRes.status === 'fulfilled' && stRes.value?.ok) {
+      wakeBox.innerHTML = typeof formatWakeStatus === 'function'
+        ? formatWakeStatus(stRes.value)
+        : `<pre>${esc(JSON.stringify(stRes.value.wakeConfig || {}, null, 2))}</pre>`;
+    } else {
+      wakeBox.innerHTML = '<span class="meta">该会话尚无二代唤醒配置记录（收到首条消息或主动唤醒后生成）。</span>';
+    }
+  }
+  if (promptEl) {
+    if (prRes.status === 'fulfilled' && prRes.value?.ok) {
+      promptEl.value = prRes.value.text || '';
+      if (prRes.value.maxChars) promptEl.maxLength = Number(prRes.value.maxChars) || 2000;
+    } else {
+      promptEl.value = '';
+    }
+  }
+  if (logRes.status === 'fulfilled') {
+    renderDrawerToolLogs(key, logRes.value?.entries || []);
+  } else if (logBox) {
+    logBox.innerHTML = '<span class="meta err">读取工具日志失败</span>';
+  }
+}
+
+async function openSessionDetailDrawer(key) {
+  activeSessionDrawerKey = key;
+  const item = sessionListCache.find((x) => x.key === key);
+  const titleEl = document.getElementById('sdTitle');
+  const subEl = document.getElementById('sdSub');
+  const msgEl = document.getElementById('sdActionMsg');
+  if (titleEl) titleEl.textContent = item?.displayName ? `${item.displayName}` : key;
+  if (subEl) subEl.textContent = item?.sessionId ? `${key} · ${item.sessionId}` : key;
+  if (msgEl) { msgEl.textContent = ''; msgEl.className = 'meta'; }
+
+  document.querySelectorAll('#sessionList tr.sess-row').forEach((tr) => {
+    tr.classList.toggle('is-active', tr.dataset.sessionKey === key);
+  });
+
+  const drawer = document.getElementById('sessionDetailDrawer');
+  const backdrop = document.getElementById('sessionDrawerBackdrop');
+  if (drawer) {
+    drawer.hidden = false;
+    requestAnimationFrame(() => {
+      drawer.classList.add('is-open');
+      backdrop?.classList.add('is-open');
+    });
+  }
+  await loadSessionDrawerData(key);
+}
+
+document.getElementById('sdCloseBtn')?.addEventListener('click', closeSessionDetailDrawer);
+document.getElementById('sessionDrawerBackdrop')?.addEventListener('click', closeSessionDetailDrawer);
+document.addEventListener('keydown', (ev) => {
+  if (ev.key === 'Escape' && activeSessionDrawerKey) closeSessionDetailDrawer();
+});
+
+document.getElementById('sdToolLogBody')?.addEventListener('click', (ev) => {
+  const cell = ev.target.closest('.tool-log-cell');
+  if (!cell) return;
+  if (cell.classList.contains('expanded')) {
+    cell.classList.remove('expanded');
+    cell.textContent = cell.dataset.short || '';
+  } else {
+    cell.classList.add('expanded');
+    cell.textContent = cell.dataset.full || '';
+  }
+});
+
+document.getElementById('sdToolLogRefresh')?.addEventListener('click', () => {
+  if (activeSessionDrawerKey) void loadSessionDrawerData(activeSessionDrawerKey);
+});
+
+document.getElementById('sdCompactBtn')?.addEventListener('click', async function () {
+  const key = activeSessionDrawerKey;
+  if (!key) return;
+  this.disabled = true;
+  const msgEl = document.getElementById('sdActionMsg');
+  try {
+    const r = await api('/api/context-guard/compact', 'POST', { key });
+    if (r.ok) {
+      const item = (r.compacted || [])[0];
+      const text = item ? `✅ 已无损瘦身（释放 ${fmtCtxTokens(item.prevTokens)}）` : '✨ 当前已是干净新会话';
+      if (msgEl) { msgEl.textContent = text; msgEl.className = 'meta ok'; }
+      showConsoleToast(text);
+      await refreshSessions();
+      await loadSessionDrawerData(key);
+    } else if (msgEl) {
+      msgEl.textContent = '❌ ' + (r.error || '压缩失败');
+      msgEl.className = 'meta err';
+    }
+  } finally {
+    this.disabled = false;
+  }
+});
+
+document.getElementById('sdWakeBtn')?.addEventListener('click', async function () {
+  const key = activeSessionDrawerKey;
+  if (!key) return;
+  this.disabled = true;
+  const msgEl = document.getElementById('sdActionMsg');
+  try {
+    const r = await api('/api/socialV2/wake', 'POST', { key, reason: 'admin' });
+    const text = r.ok ? '✅ 已触发立即唤醒' : ('❌ ' + (r.error || '唤醒失败'));
+    if (msgEl) { msgEl.textContent = text; msgEl.className = 'meta ' + (r.ok ? 'ok' : 'err'); }
+    showConsoleToast(text);
+    if (r.ok) {
+      await refreshSessions();
+      await loadSessionDrawerData(key);
+    }
+  } finally {
+    this.disabled = false;
+  }
+});
+
+document.getElementById('sdResetBtn')?.addEventListener('click', async function () {
+  const key = activeSessionDrawerKey;
+  if (!key) return;
+  if (!(await uiConfirm(`确定彻底重置 ${key} 的会话映射？若只想清理膨胀上下文并保留衔接，请点「🧹 压缩上下文」。`))) return;
+  this.disabled = true;
+  try {
+    const r = await api('/api/session/reset', 'POST', { key });
+    showConsoleToast(r.ok ? '✅ 已重置会话' : ('❌ ' + (r.error || '重置失败')));
+    if (r.ok) {
+      closeSessionDetailDrawer();
+      await refreshSessions();
+    }
+  } finally {
+    this.disabled = false;
+  }
+});
+
+document.getElementById('sdInitPromptSave')?.addEventListener('click', async function () {
+  const key = activeSessionDrawerKey;
+  const promptEl = document.getElementById('sdInitPromptText');
+  const msgEl = document.getElementById('sdInitPromptMsg');
+  if (!key || !promptEl) return;
+  this.disabled = true;
+  try {
+    const r = await api('/api/socialV2/initial-prompt', 'POST', { key, text: promptEl.value });
+    if (msgEl) {
+      msgEl.textContent = r.ok ? (r.deleted ? '✅ 已清空' : `✅ 已保存 (${r.chars} 字)`) : ('❌ ' + (r.error || '保存失败'));
+      msgEl.className = 'meta ' + (r.ok ? 'ok' : 'err');
+    }
+    if (r.ok) showConsoleToast(r.deleted ? '已清空初始提示词' : '✅ 初始提示词已保存');
+  } finally {
+    this.disabled = false;
+  }
+});
+
+document.getElementById('sdInitPromptClear')?.addEventListener('click', async function () {
+  const key = activeSessionDrawerKey;
+  const promptEl = document.getElementById('sdInitPromptText');
+  const msgEl = document.getElementById('sdInitPromptMsg');
+  if (!key || !promptEl) return;
+  if (!(await uiConfirm(`确定清空 ${key} 的初始提示词？`))) return;
+  this.disabled = true;
+  try {
+    const r = await api('/api/socialV2/initial-prompt', 'POST', { key, delete: true });
+    if (r.ok) {
+      promptEl.value = '';
+      if (msgEl) { msgEl.textContent = '✅ 已清空'; msgEl.className = 'meta ok'; }
+      showConsoleToast('已清空初始提示词');
+    } else if (msgEl) {
+      msgEl.textContent = '❌ ' + (r.error || '清空失败');
+      msgEl.className = 'meta err';
+    }
+  } finally {
+    this.disabled = false;
+  }
+});
 
 async function refreshPending() {
   const box = document.getElementById('pendingList');
