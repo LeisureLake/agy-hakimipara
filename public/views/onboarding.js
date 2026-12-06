@@ -4,6 +4,89 @@ let obCurrentPresetId = 'napcat-reverse';
 let obCurrentMode = 'ws-reverse';
 let obBridgePort = 3120;
 let obAutoRedirectDone = false;
+let obEditExpanded = false;
+let obLastConnected = false;
+
+function buildObStatusChip(label, value, { warn = false } = {}) {
+  const chip = document.createElement('span');
+  chip.className = 'ob-status-chip' + (warn ? ' warn' : '');
+  const lbl = document.createElement('span');
+  lbl.textContent = label + ' ';
+  const b = document.createElement('b');
+  b.textContent = value;
+  chip.append(lbl, b);
+  return chip;
+}
+
+function renderObStatusCard(r, w) {
+  const dotEl = document.getElementById('obStatusDot');
+  const titleEl = document.getElementById('obStatusTitle');
+  const subEl = document.getElementById('obStatusSub');
+  const chipsEl = document.getElementById('obStatusChips');
+  const editBtn = document.getElementById('obStatusEditBtn');
+  const connectSec = document.getElementById('section-onboarding-step2');
+  if (!dotEl || !titleEl || !subEl || !chipsEl || !connectSec) return;
+
+  const ob = r?.onebot || {};
+  const connected = Boolean(r?.health?.connected);
+  const isRev = ob.mode === 'ws-reverse';
+  obLastConnected = connected;
+
+  dotEl.className = 'ob-status-dot ' + (connected ? 'is-ok' : (isRev ? 'is-wait' : 'is-err'));
+  titleEl.textContent = connected
+    ? '🟢 机器人已连接'
+    : (isRev ? '📡 等待机器人反向连入' : '🔴 机器人尚未连接');
+
+  if (r?.self?.user_id != null) {
+    subEl.textContent = r.self.nickname
+      ? `${r.self.nickname} (${r.self.user_id})`
+      : String(r.self.user_id);
+  } else {
+    subEl.textContent = connected ? '账号信息读取中' : '请在下方完成连接配置';
+  }
+  subEl.className = 'meta';
+
+  chipsEl.replaceChildren();
+  const presetObj = obPresetsCache.find((x) => x.id === ob.preset);
+  let fwText = presetObj?.title || ob.preset || '未选择';
+  if (r?.implementation?.app_name) {
+    const ver = r.implementation.app_version ? ` ${r.implementation.app_version}` : '';
+    fwText += ` · ${r.implementation.app_name}${ver}`;
+  }
+  chipsEl.appendChild(buildObStatusChip('框架', fwText));
+
+  const modeLabel = isRev ? '反向 WS' : (ob.mode === 'hybrid' ? '正向 WS + HTTP' : '正向 WS');
+  let addrText = isRev ? (r?.reverseWsUrl || '') : (ob.wsUrl || '未填');
+  if (ob.mode === 'hybrid' && ob.httpUrl) addrText += ` + ${ob.httpUrl}`;
+  chipsEl.appendChild(buildObStatusChip('连接', `${modeLabel} ${addrText}`.trim()));
+
+  chipsEl.appendChild(buildObStatusChip('Token', ob.hasToken ? '已设置' : '未设置', { warn: !ob.hasToken }));
+
+  const groupsCnt = Array.isArray(w?.allow?.groups) ? w.allow.groups.length : 0;
+  const privateCnt = Array.isArray(w?.allow?.private) ? w.allow.private.length : 0;
+  chipsEl.appendChild(buildObStatusChip('白名单', `${groupsCnt} 个群 · ${privateCnt} 个私聊`, { warn: groupsCnt === 0 && privateCnt === 0 }));
+
+  let agyText = '未就绪';
+  let agyWarn = true;
+  if (r?.agy?.clientLsConnected) {
+    agyText = '客户端内置引擎就绪';
+    agyWarn = false;
+  } else if (r?.agy?.binaryExists) {
+    agyText = 'agy CLI 就绪';
+    agyWarn = false;
+  }
+  chipsEl.appendChild(buildObStatusChip('AI 引擎', agyText, { warn: agyWarn }));
+
+  connectSec.hidden = connected && !obEditExpanded;
+  if (editBtn) {
+    editBtn.hidden = !connected;
+    editBtn.textContent = (obEditExpanded || !connected) ? '收起连接设置' : '修改连接';
+  }
+  const manualDetails = document.getElementById('obManualPresetDetails');
+  if (manualDetails) {
+    manualDetails.open = !connected;
+  }
+}
 
 function syncObModeVisibility(mode, { animate = false } = {}) {
   obCurrentMode = mode || 'ws-reverse';
@@ -128,6 +211,9 @@ async function loadOnboardingConfig() {
       document.getElementById('obAllowGroups').value = (w.allow?.groups || []).join(', ');
       document.getElementById('obAllowPrivate').value = (w.allow?.private || []).join(', ');
       if (typeof evaluateObQuotaRisk === 'function') evaluateObQuotaRisk();
+    }
+    if (r && r.ok) {
+      renderObStatusCard(r, w);
     }
     if (typeof loadGenericChannelConfig === 'function') void loadGenericChannelConfig();
   } catch (err) {
@@ -375,6 +461,7 @@ document.getElementById('obSaveConnectBtn').addEventListener('click', async func
       const tr = r.transport || {};
       const isRev = (r.onebot && r.onebot.mode) === 'ws-reverse';
       if (tr.connected) {
+        obEditExpanded = false;
         const nick = r.self?.nickname ? `${esc(r.self.nickname)} (${esc(r.self.user_id)})` : esc(r.self?.user_id || '在线');
         const ver = r.implementation?.app_name ? `${esc(r.implementation.app_name)} ${esc(r.implementation.app_version || '')}` : 'OneBot v11';
         const autoTip = r.autoImportedFrom ? ` · 已自动从本机 <code>${esc(r.autoImportedFrom)}</code> 同步令牌` : '';
@@ -419,6 +506,7 @@ document.getElementById('obResetConnBtn').addEventListener('click', async functi
   try {
     const r = await api('/api/onebot/reset', 'POST', {});
     if (r.ok) {
+      obEditExpanded = true;
       obImportedHttpToken = '';
       document.getElementById('obImportPathInput').value = '';
       document.getElementById('obAccessToken').value = '';
@@ -447,6 +535,55 @@ document.getElementById('obResetConnBtn').addEventListener('click', async functi
   } catch (err) {
     msg.textContent = '❌ ' + (err?.message ?? err);
     msg.className = 'meta err';
+  } finally {
+    this.disabled = false;
+  }
+});
+
+document.getElementById('obStatusEditBtn')?.addEventListener('click', () => {
+  obEditExpanded = !obEditExpanded;
+  const connectSec = document.getElementById('section-onboarding-step2');
+  const editBtn = document.getElementById('obStatusEditBtn');
+  if (connectSec) {
+    connectSec.hidden = obLastConnected && !obEditExpanded;
+    if (!connectSec.hidden) {
+      connectSec.scrollIntoView({ behavior: 'smooth', block: 'start' });
+      if (typeof window.animateSubPanel === 'function') window.animateSubPanel(connectSec);
+    }
+  }
+  if (editBtn) {
+    editBtn.textContent = (obEditExpanded || !obLastConnected) ? '收起连接设置' : '修改连接';
+  }
+});
+
+document.getElementById('obStatusTestBtn')?.addEventListener('click', async function () {
+  this.disabled = true;
+  const subEl = document.getElementById('obStatusSub');
+  if (subEl) {
+    subEl.textContent = '正在探测 OneBot 连接…';
+    subEl.className = 'meta';
+  }
+  try {
+    const r = await api('/api/onebot/test', 'POST', {});
+    if (r.ok) {
+      if (subEl) {
+        subEl.textContent = `✅ 连接正常 · 延迟 ${Number(r.latencyMs) || 0}ms`;
+        subEl.className = 'meta ok';
+      }
+      showConsoleToast(`✅ 连接正常（${Number(r.latencyMs) || 0}ms）`);
+    } else {
+      const reason = r.hint || r.error || '请检查机器人客户端是否已启动并开启对应网络服务';
+      if (subEl) {
+        subEl.textContent = `❌ ${reason}`;
+        subEl.className = 'meta err';
+      }
+      showConsoleToast('❌ 测试未连通');
+    }
+  } catch (err) {
+    if (subEl) {
+      subEl.textContent = `❌ ${err?.message ?? err}`;
+      subEl.className = 'meta err';
+    }
   } finally {
     this.disabled = false;
   }

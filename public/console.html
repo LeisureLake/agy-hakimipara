@@ -2587,6 +2587,76 @@ button:active:not(:disabled) {
     border-color: rgba(239, 68, 68, 0.45);
     background: rgba(239, 68, 68, 0.08);
   }
+  .ob-status-head {
+    display: flex;
+    align-items: center;
+    gap: 12px;
+    flex-wrap: wrap;
+  }
+  .ob-status-dot {
+    width: 12px;
+    height: 12px;
+    border-radius: 50%;
+    background: #9ca3af;
+    flex: 0 0 auto;
+  }
+  .ob-status-dot.is-ok {
+    background: #22c55e;
+    box-shadow: 0 0 0 4px rgba(34, 197, 94, 0.18);
+  }
+  .ob-status-dot.is-wait {
+    background: #f59e0b;
+    box-shadow: 0 0 0 4px rgba(245, 158, 11, 0.18);
+  }
+  .ob-status-dot.is-err {
+    background: #ef4444;
+    box-shadow: 0 0 0 4px rgba(239, 68, 68, 0.18);
+  }
+  .ob-status-title {
+    font-weight: 700;
+    font-size: 15px;
+    color: var(--text-strong);
+  }
+  .ob-status-chips {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 8px;
+    margin-top: 12px;
+  }
+  .ob-status-chip {
+    display: inline-flex;
+    align-items: center;
+    gap: 6px;
+    padding: 5px 10px;
+    border-radius: 999px;
+    border: 1px solid var(--card-border);
+    font-size: 12px;
+    background: var(--surface-subtle, rgba(127, 127, 127, 0.06));
+  }
+  .ob-status-chip b {
+    color: var(--text-strong);
+    font-weight: 600;
+  }
+  .ob-status-chip.warn {
+    border-color: rgba(245, 158, 11, 0.5);
+  }
+  .ob-import-hero {
+    padding: 14px 16px;
+    border-radius: 14px;
+    border: 1px solid var(--accent, #6366f1);
+    background: rgba(99, 102, 241, 0.07);
+    margin: 12px 0;
+  }
+  .ob-danger-zone {
+    margin-top: 12px;
+    padding: 10px 12px;
+    border-radius: 10px;
+    border: 1px dashed rgba(239, 68, 68, 0.45);
+    display: flex;
+    align-items: center;
+    gap: 10px;
+    flex-wrap: wrap;
+  }
   .ob-contact-grid {
     display: grid;
     grid-template-columns: repeat(auto-fit, minmax(260px, 1fr));
@@ -6482,18 +6552,45 @@ button:active:not(:disabled) {
             <div class="meta">点击右侧「立即全面体检」或控制台加载后自动完成 6 项诊断（命令行等价：<code>npm run doctor</code>）。</div>
           </div>
         </section>
-                <section id="section-onboarding-step1" data-page="onboarding" class="card span-all">
-          <h2 data-note="支持任意标准 OneBot v11 框架"><span class="ob-step-pill">1</span>选择你的 OneBot 机器人框架</h2>
-          <div class="meta">本插件不包含任何私有注入组件，通过公开标准的 <b>OneBot v11 协议</b> 与你自己运行的机器人客户端通信。点选下方卡片即可自动套用推荐配置与操作指引：</div>
-          <div id="obPresetGrid" class="ob-preset-grid">加载预设中…</div>
-          <div id="obGuideBox" class="ob-guide-box">
-            <strong id="obGuideTitle">接入步骤指引</strong>
-            <ol id="obGuideSteps"></ol>
+        <section id="section-onboarding-status" data-page="onboarding" class="card span-all ob-status-card">
+          <div class="ob-status-head">
+            <span class="ob-status-dot" id="obStatusDot"></span>
+            <div style="flex:1;min-width:0">
+              <div class="ob-status-title" id="obStatusTitle">正在读取连接状态…</div>
+              <div class="meta" id="obStatusSub"></div>
+            </div>
+            <div class="row" style="gap:8px;flex-wrap:wrap">
+              <button type="button" class="small" id="obStatusTestBtn">测试连接</button>
+              <button type="button" class="small primary" id="obStatusEditBtn">修改连接</button>
+            </div>
           </div>
+          <div class="ob-status-chips" id="obStatusChips"></div>
         </section>
 
         <section id="section-onboarding-step2" data-page="onboarding" class="card span-all">
-          <h2 data-note="保存后热重连，无需重启客户端"><span class="ob-step-pill">2</span>配置 OneBot 连接参数并测试</h2>
+          <h2 data-note="保存后热重连，无需重启客户端"><span class="ob-step-pill">1</span>连接 OneBot 机器人</h2>
+          <div class="meta">通过标准 <b>OneBot v11 协议</b> 连接你自己运行的机器人客户端（NapCat / LLOneBot / SnowLuma / OpenQQ / Lagrange）。</div>
+
+          <div class="ob-import-hero">
+            <label for="obImportPathInput" style="margin-bottom:6px">📂 自动识别本机机器人（推荐）</label>
+            <div class="row" style="flex-wrap:wrap;gap:8px">
+              <input type="text" id="obImportPathInput" placeholder="留空自动扫描常见目录，或粘贴 NapCat / LLOneBot / SnowLuma / OpenQQ / Lagrange 目录路径" style="flex:1;min-width:240px">
+              <button type="button" class="primary" id="obImportLocalBtn">自动识别并填入</button>
+            </div>
+            <div class="meta" id="obImportMsg" style="margin-top:6px">留空自动扫描常见目录（NapCat <code>onebot11_*.json</code> / LLOneBot / SnowLuma / OpenQQ / Lagrange），只读解析端口与 Access Token 填入下方，不修改原程序文件。</div>
+          </div>
+
+          <details class="settings-group" id="obManualPresetDetails" style="margin:10px 0 12px">
+            <summary>或手动选择机器人框架与查看配置指引</summary>
+            <div class="settings-content">
+              <div id="obPresetGrid" class="ob-preset-grid">加载预设中…</div>
+              <div id="obGuideBox" class="ob-guide-box">
+                <strong id="obGuideTitle">接入步骤指引</strong>
+                <ol id="obGuideSteps"></ol>
+              </div>
+            </div>
+          </details>
+
           <label>连接方式</label>
           <div class="ob-mode-tabs" id="obModeTabs">
             <button type="button" data-ob-mode="ws-reverse" class="active">
@@ -6517,20 +6614,6 @@ button:active:not(:disabled) {
               <button type="button" class="small" id="obCopyReverseBtn">复制地址</button>
               <button type="button" class="small" id="obCopyOpenqqJsonBtn" hidden>复制 OpenQQ reverseWs 片段</button>
             </div>
-            <div class="row" style="margin-top:8px">
-              <label for="obReversePath" style="flex:0 0 auto">自定义路径后缀</label>
-              <input type="text" id="obReversePath" placeholder="/onebot/v11/ws" style="max-width:260px">
-              <span class="meta">默认 <code>/onebot/v11/ws</code>，通常保持默认即可。</span>
-            </div>
-          </div>
-
-          <div style="margin-top:12px;padding:10px 12px;border-radius:10px;border:1px dashed var(--card-border)">
-            <label for="obImportPathInput" style="margin-bottom:4px">📂 一键导入本机已有机器人配置（支持 NapCat <code>onebot11_*.json</code> / LLOneBot <code>config_*.json</code> / SnowLuma <code>onebot_*.json</code> / OpenQQ <code>openqq.json</code> / Lagrange <code>appsettings.json</code>）</label>
-            <div class="row" style="flex-wrap:wrap;gap:8px">
-              <input type="text" id="obImportPathInput" placeholder="留空自动扫描常见目录，或粘贴 NapCat / LLOneBot / SnowLuma / OpenQQ / Lagrange 目录路径" style="flex:1;min-width:240px">
-              <button type="button" class="small" id="obImportLocalBtn">读取并自动填入</button>
-            </div>
-            <div class="meta" id="obImportMsg" style="margin-top:4px">只读解析端口与 Access Token 填入下方表单，不会修改原程序任何文件。</div>
           </div>
 
           <div id="obForwardBox" hidden>
@@ -6550,23 +6633,37 @@ button:active:not(:disabled) {
               <button type="button" class="small" id="obToggleTokenVis">显示</button>
               <button type="button" class="small" id="obGenTokenBtn">随机生成</button>
             </div>
-            <div class="row" style="margin-top:6px;gap:16px">
-              <label style="display:flex;align-items:center;gap:6px;margin:0;width:auto"><input type="checkbox" id="obClearToken" style="width:auto"> 清空已保存的 Token（无密码连接）</label>
-              <label style="display:flex;align-items:center;gap:6px;margin:0;width:auto"><input type="checkbox" id="obTokenInQuery" style="width:auto"> 正向连接时同时附加 <code>?access_token=</code> 查询参数</label>
-            </div>
           </div>
 
           <div class="row" style="margin-top:16px;flex-wrap:wrap;gap:10px">
             <button type="button" class="primary" id="obSaveConnectBtn">保存并立即重连</button>
             <button type="button" id="obTestConnBtn">测试连接状态</button>
-            <button type="button" class="danger" id="obResetConnBtn" title="断开当前 OneBot 连接并清空之前保存的框架、端口与 Access Token，不影响白名单和角色记忆">🧹 清理旧连接方式</button>
             <span class="meta" id="obSaveMsg" role="status"></span>
           </div>
           <div id="obProbeResult" class="ob-probe-result" hidden></div>
+
+          <details class="settings-group" id="obAdvancedDetails" style="margin-top:14px">
+            <summary>高级选项</summary>
+            <div class="settings-content">
+              <div class="row" style="gap:16px;flex-wrap:wrap">
+                <label style="display:flex;align-items:center;gap:6px;margin:0;width:auto"><input type="checkbox" id="obClearToken" style="width:auto"> 清空已保存的 Token（无密码连接）</label>
+                <label style="display:flex;align-items:center;gap:6px;margin:0;width:auto"><input type="checkbox" id="obTokenInQuery" style="width:auto"> 正向连接时同时附加 <code>?access_token=</code> 查询参数</label>
+              </div>
+              <div class="row" style="margin-top:10px;flex-wrap:wrap;gap:8px;align-items:center">
+                <label for="obReversePath" style="flex:0 0 auto;margin:0">反向 WS 自定义路径后缀</label>
+                <input type="text" id="obReversePath" placeholder="/onebot/v11/ws" style="max-width:260px">
+                <span class="meta">默认 <code>/onebot/v11/ws</code>，通常保持默认即可。</span>
+              </div>
+              <div class="ob-danger-zone">
+                <button type="button" class="small danger" id="obResetConnBtn" title="断开当前 OneBot 连接并清空之前保存的框架、端口与 Access Token，不影响白名单和角色记忆">🧹 清理旧连接方式</button>
+                <span class="meta">断开当前连接并清空保存的框架、地址与 Token；白名单、AI 引擎与角色记忆不受影响。</span>
+              </div>
+            </div>
+          </details>
         </section>
 
         <section id="section-onboarding-step3" data-page="onboarding" class="card span-all">
-          <h2 data-note="支持纯客户端免 CLI 运行"><span class="ob-step-pill">3</span>选择 AI 推理引擎</h2>
+          <h2 data-note="支持纯客户端免 CLI 运行"><span class="ob-step-pill">2</span>选择 AI 推理引擎</h2>
           <div class="row" style="flex-wrap:wrap;gap:10px;margin-bottom:8px;align-items:center">
             <label for="obAgyBackendMode" style="flex:0 0 auto;margin:0">🧠 AI 推理引擎</label>
             <select id="obAgyBackendMode" style="flex:1;min-width:250px;max-width:420px">
@@ -6588,7 +6685,7 @@ button:active:not(:disabled) {
         </section>
 
         <section id="section-onboarding-step4" data-page="onboarding" class="card span-all">
-          <h2 data-note="免反复弹窗同意 · 后台归档会话全自动无感运行"><span class="ob-step-pill">4</span>配置客户端 MCP 权限放行（强烈推荐）</h2>
+          <h2 data-note="免反复弹窗同意 · 后台归档会话全自动无感运行"><span class="ob-step-pill">3</span>配置客户端 MCP 权限放行（强烈推荐）</h2>
           <div class="meta">Antigravity 桌面客户端默认对 MCP 工具调用需要用户点一次同意（Allow）；而猫猫会话默认在后台归档隐藏，若未放行会卡在等待审批无法回复。前往 <b>Antigravity 设置（Settings）→ Permissions → MCP</b> 添加以下 3 条 <code>Allow</code> 规则即可一劳永逸：</div>
           <div id="obMcpAllowRulesList" style="display:flex;flex-direction:column;gap:8px;margin:10px 0">
             <div class="ob-copy-box">
