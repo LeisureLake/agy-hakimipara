@@ -6027,10 +6027,20 @@ button:active:not(:disabled) {
   #section-social-v2 .save-bar.is-dirty, #section-social-v2 .save-bar.is-saved,
   #wlSaveBar:not([hidden]).is-dirty, #wlSaveBar:not([hidden]).is-saved { display:block; animation:saveBarIn .28s cubic-bezier(.16,1,.3,1); }
   .sess-toolbar { display:flex; align-items:center; justify-content:space-between; gap:10px; flex-wrap:wrap; margin:6px 0 12px; }
-  .sess-filter-tabs { display:inline-flex; gap:4px; padding:4px; border-radius:12px; background:var(--surface-subtle, rgba(127,127,127,.08)); border:1px solid var(--card-border); flex-wrap:wrap; }
-  .sess-filter-tab { padding:5px 12px; border-radius:9px; border:1px solid transparent; background:transparent; font-size:12.5px; font-weight:600; color:var(--muted); cursor:pointer; transition:all .15s ease; }
+  .sess-filter-tabs { position:relative; display:inline-flex; gap:4px; padding:4px; border-radius:12px; background:var(--surface-subtle, rgba(127,127,127,.08)); border:1px solid var(--card-border); flex-wrap:nowrap; isolation:isolate; }
+  .sess-filter-tabs::before { content:''; position:absolute; top:4px; bottom:4px; left:0; width:var(--sess-w, 0px); transform:translateX(var(--sess-x, 0px)); border-radius:9px; background:linear-gradient(180deg, #3568f7 0%, #244ee2 58%, #4b38d8 100%); border:1px solid rgba(30,64,200,.45); box-shadow:0 4px 12px -3px rgba(37,78,226,.42); opacity:0; z-index:0; pointer-events:none; transition:transform .42s cubic-bezier(.34,1.36,.5,1), width .42s cubic-bezier(.34,1.36,.5,1), opacity .2s ease; }
+  .sess-filter-tabs.has-slider::before { opacity:1; }
+  .sess-filter-tabs.no-anim::before { transition:none !important; }
+  .sess-filter-tab { position:relative; z-index:1; padding:5px 12px; border-radius:9px; border:1px solid transparent; background:transparent; font-size:12.5px; font-weight:600; color:var(--muted); cursor:pointer; white-space:nowrap; transition:color .26s ease, background .2s ease, transform .16s cubic-bezier(.34,1.56,.64,1); }
   .sess-filter-tab:hover { color:var(--text-strong); background:rgba(127,127,127,.08); }
+  .sess-filter-tab:active { transform:scale(.93); }
   .sess-filter-tab.is-active { background:linear-gradient(180deg, #3568f7 0%, #244ee2 58%, #4b38d8 100%); color:#fff !important; border-color:rgba(30,64,200,.45); box-shadow:0 4px 12px -3px rgba(37,78,226,.38); }
+  .sess-filter-tabs.has-slider .sess-filter-tab.is-active { background:transparent; border-color:transparent; box-shadow:none; }
+  @keyframes sessRowIn { from { opacity:0; transform:translate3d(0, 8px, 0); } to { opacity:1; transform:none; } }
+  html:not(.spring-reduced-motion) tr.sess-row.sess-row-enter { animation:sessRowIn .34s cubic-bezier(.16,1,.3,1) var(--row-delay, 0ms) both; }
+  @keyframes sessListSwap { from { opacity:0; transform:translate3d(0, 6px, 0); } to { opacity:1; transform:none; } }
+  html:not(.spring-reduced-motion) #sessionList > .empty-state.sess-row-enter { animation:sessListSwap .3s cubic-bezier(.16,1,.3,1) both; }
+  @media (prefers-reduced-motion: reduce) { .sess-filter-tabs::before, .sess-filter-tab { transition:none !important; } tr.sess-row.sess-row-enter, #sessionList > .empty-state.sess-row-enter { animation:none !important; } }
   .sess-search-input { flex:1; min-width:210px; max-width:340px; padding:7px 12px; font-size:13px; }
   tr.sess-row.is-disabled td:not(:first-child):not(:last-child) { opacity:.76; }
   tr.sess-row.is-disabled:hover td { opacity:1; }

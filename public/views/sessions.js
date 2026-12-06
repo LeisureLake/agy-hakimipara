@@ -336,9 +336,60 @@ function syncSessFilterTabsUi(counts, kindCounts) {
     btn.setAttribute('aria-selected', String(active));
     if (labels[key]) btn.textContent = labels[key];
   });
+  syncSessTabIndicators();
 }
 
 function renderUnifiedSessionsTable() {
+  renderUnifiedSessionsTableCore();
+  if (sessAnimateNextRender) {
+    sessAnimateNextRender = false;
+    const box = document.getElementById('sessionList');
+    if (box) animateSessListEnter(box);
+  }
+}
+
+let sessAnimateNextRender = false;
+
+/**
+ * 切换分类/筛选后让列表行交错淡入，避免整表瞬间替换的生硬感。
+ */
+function animateSessListEnter(box) {
+  const rows = box.querySelectorAll('tr.sess-row');
+  const targets = rows.length ? Array.from(rows) : Array.from(box.querySelectorAll(':scope > .empty-state'));
+  targets.forEach((el, i) => {
+    el.classList.remove('sess-row-enter');
+    el.style.setProperty('--row-delay', `${Math.min(i * 26, 300)}ms`);
+    void el.offsetWidth;
+    el.classList.add('sess-row-enter');
+    el.addEventListener('animationend', () => {
+      el.classList.remove('sess-row-enter');
+      el.style.removeProperty('--row-delay');
+    }, { once: true });
+  });
+}
+
+/**
+ * 把分段按钮下方的滑块移动到当前激活项；首次定位不播放动画。
+ */
+function syncSessTabIndicators() {
+  ['sessKindTabs', 'sessFilterTabs'].forEach((id) => {
+    const bar = document.getElementById(id);
+    const active = bar?.querySelector('.sess-filter-tab.is-active');
+    if (!bar || !active || active.offsetParent === null || active.offsetWidth === 0) return;
+    const first = !bar.classList.contains('has-slider');
+    if (first) bar.classList.add('no-anim');
+    bar.style.setProperty('--sess-x', `${active.offsetLeft}px`);
+    bar.style.setProperty('--sess-w', `${active.offsetWidth}px`);
+    if (first) {
+      bar.classList.add('has-slider');
+      void bar.offsetWidth;
+      requestAnimationFrame(() => bar.classList.remove('no-anim'));
+    }
+  });
+}
+window.addEventListener('resize', () => syncSessTabIndicators());
+
+function renderUnifiedSessionsTableCore() {
   const box = document.getElementById('sessionList');
   if (!box) return;
   const cg = lastContextGuardCache || { maxContextTokens: 80000, maxTurnsPerConv: 25 };
@@ -377,6 +428,7 @@ function renderUnifiedSessionsTable() {
       document.getElementById('sessEmptyShowAllBtn')?.addEventListener('click', () => {
         sessUiFilter = 'all';
         sessFilterUserTouched = true;
+        sessAnimateNextRender = true;
         renderUnifiedSessionsTable();
       });
       return;
@@ -573,6 +625,7 @@ document.getElementById('sessKindTabs')?.addEventListener('click', (ev) => {
   if (!btn) return;
   sessUiKind = btn.dataset.sessKind === 'private' ? 'private' : 'group';
   sessKindUserTouched = true;
+  sessAnimateNextRender = true;
   renderUnifiedSessionsTable();
 });
 
@@ -581,6 +634,7 @@ document.getElementById('sessFilterTabs')?.addEventListener('click', (ev) => {
   if (!btn) return;
   sessUiFilter = btn.dataset.sessFilter || 'enabled';
   sessFilterUserTouched = true;
+  sessAnimateNextRender = true;
   renderUnifiedSessionsTable();
 });
 
