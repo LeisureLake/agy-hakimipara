@@ -1,8 +1,8 @@
-# 🐾 AGY哈基米控制台 · HAKIMI☆PARA (`agy-hakimipara`) ![Version](https://img.shields.io/badge/version-v2.0.3-blue)
+# 🐾 AGY哈基米控制台 · HAKIMI☆PARA (`agy-hakimipara`) ![Version](https://img.shields.io/badge/version-v2.0.4-blue)
 
 <p align="left">
   <img src="assets/author-avatar.jpg" width="76" height="76" alt="Bilibili 陆嘉静" style="border-radius:16px;vertical-align:middle;margin-right:12px" />
-  <b>作者：Bilibili 陆嘉静 · 当前版本：v2.0.3</b>
+  <b>作者：Bilibili 陆嘉静 · 当前版本：v2.0.4</b>
 </p>
 
 > **在 Google Antigravity 客户端里开一座哈基米乐园（HAKIMI☆PARA）**  
@@ -107,7 +107,7 @@ npm start
 ### 第 3 步：选择推理引擎、模型与人格卡
 
 1. 在第 3 步确认 **AI 推理引擎**（默认 `自动优先客户端内置引擎 · 免装 CLI`，客户端开启时自动直连内置 Language Server、实时探测当前账号开放的可用模型并静默归档猫猫会话；也可手动切换为纯客户端或 `agy` CLI 模式），在顶部栏选择模型（日常水群推荐轻量省额度的 `Gemini 4 Hydrogen (Low/Medium)` 或 `Gemini 4 Neon`，插件也会自动适配仅开放单一模型的账号）。
-2. 在左侧 **「人格与角色」** 页选择内置角色卡（如 `小猫`、`傲娇助手`），或新建属于你的专属猫猫人设，立刻在群里 `@` 它开聊！
+2. 在左侧 **「人格与角色」** 页选择内置角色卡（默认 `星空猫娘`，另含 `小猫`、`傲娇助手` 等），或新建属于你的专属猫猫人设，立刻在群里 `@` 它开聊！
 
 ---
 
@@ -123,7 +123,7 @@ npm start
 | **`closed-agent`（仅主人私聊）** | 仅响应 `ownerQQ` 私聊，拒绝一切群聊触发 |
 
 管理员（`ownerQQ`）可在白名单群或私聊中直接发送硬拦截指令（不消耗模型额度）：
-- `/role <角色名>`：切换角色卡（如 `/role 小猫`）
+- `/role <角色名>`：切换角色卡（如 `/role 星空猫娘`）
 - `/role off`：关闭角色卡
 - `/silent` / `/active`：开启静默模式 / 恢复活跃
 - `/reset`：重置当前群会话上下文
@@ -183,7 +183,7 @@ agy-hakimipara/
 │   ├── mcp-host-server.js     # 只读网关探活 MCP Server
 │   └── mcp-web-search-safe.js # 防 SSRF 安全联网搜索与网页读取 MCP Server
 ├── cat-workspace/             # 猫猫专属隔离工作区模板（AGENTS.md 仿真提示词 + PreToolUse 守卫）
-├── roles/                     # 内置角色卡模板（小猫、傲娇助手等）
+├── roles/                     # 内置角色卡模板（默认星空猫娘、小猫、傲娇助手等）
 ├── assets/                    # 插件图标与内置表情包资源
 └── scripts/                   # 本地安装器、自动化测试与发布前隐私扫描工具
 ```
