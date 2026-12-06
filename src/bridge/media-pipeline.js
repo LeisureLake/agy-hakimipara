@@ -181,8 +181,9 @@ export function createMediaPipeline(ctx) {
     return { buffer: buf, mimeType: mimeFromBuffer(buf) };
   }
 
-  async function fetchOneBotImage(media) {
+  async function fetchOneBotImage(media, opts = {}) {
     const bot = getBot();
+    const limitBytes = Math.min(25 * 1024 * 1024, Math.max(MAX_MEDIA_BYTES, Number(opts?.maxBytes) || MAX_MEDIA_BYTES));
     const emojiId = String(media.emojiId || emojiIdFromFileName(media.file) || '');
     const isSticker = media.kind === 'sticker' || !!emojiId || String(media.subType || '') === '1';
     const label = isSticker ? '表情' : '图片';
@@ -199,7 +200,7 @@ export function createMediaPipeline(ctx) {
     const tryUrls = async () => {
       for (const url of urls) {
         try {
-          const fetched = await safeFetchBuffer(url, MAX_MEDIA_BYTES, { allowPorts: MEDIA_FETCH_ALLOW_PORTS });
+          const fetched = await safeFetchBuffer(url, limitBytes, { allowPorts: MEDIA_FETCH_ALLOW_PORTS });
           const accepted = acceptImageBuffer(fetched.buffer, `${label} URL `);
           if (accepted) return { ...accepted, mimeType: accepted.mimeType || mimeFromUrl(url) };
           failures.push(`${url} 不是有效图片`);
@@ -218,7 +219,7 @@ export function createMediaPipeline(ctx) {
         const obj = info && typeof info === 'object' ? info : {};
         const base64 = base64FromMaybe(obj.data) || base64FromMaybe(obj.base64) || base64FromMaybe(obj.file);
         if (base64) {
-          if (base64.length * 3 / 4 <= MAX_MEDIA_BYTES) {
+          if (base64.length * 3 / 4 <= limitBytes) {
             const accepted = acceptImageBuffer(Buffer.from(base64, 'base64'), 'get_image 返回的图片');
             if (accepted) return accepted;
           } else {
@@ -227,7 +228,7 @@ export function createMediaPipeline(ctx) {
         }
         if (obj.url) {
           try {
-            const fetched = await safeFetchBuffer(String(obj.url), MAX_MEDIA_BYTES, { allowPorts: MEDIA_FETCH_ALLOW_PORTS });
+            const fetched = await safeFetchBuffer(String(obj.url), limitBytes, { allowPorts: MEDIA_FETCH_ALLOW_PORTS });
             const accepted = acceptImageBuffer(fetched.buffer, 'get_image URL 图片');
             if (accepted) return { ...accepted, mimeType: accepted.mimeType || mimeFromUrl(obj.url) };
           } catch (error) {
@@ -236,7 +237,7 @@ export function createMediaPipeline(ctx) {
         }
         if (typeof obj.file === 'string' && !obj.file.startsWith('base64://') && fs.existsSync(obj.file) && isSafeLocalMediaPath(obj.file)) {
           const stat = fs.statSync(obj.file);
-          if (stat.size > MAX_MEDIA_BYTES) {
+          if (stat.size > limitBytes) {
             log(`本地图片文件超限，已跳过（${Math.round(stat.size / 1024)}KB）`);
           } else {
             const accepted = acceptImageBuffer(fs.readFileSync(obj.file), '本地图片');
@@ -531,6 +532,7 @@ export function createMediaPipeline(ctx) {
   return {
     MAX_MEDIA_COUNT,
     MAX_MEDIA_BYTES,
+    MAX_MEDIA_PIXELS,
     MAX_MEDIA_STORE_PER_KEY,
     MEDIA_FETCH_ALLOW_PORTS,
     toModelMedia,

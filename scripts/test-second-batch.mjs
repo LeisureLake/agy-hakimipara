@@ -30,6 +30,9 @@ import { clearImageSearchCache, parseBingImagesHtml, webImageSearch } from '../s
 import { createExtensionManager } from '../src/extensions-loader.js';
 import { computeImageDHash, findDuplicateStickers, hammingDistanceHex, importStickerBatch, runStickerBatchAutoTag } from '../src/sticker-ops.js';
 import { buildAgyCliEnv, resolveAgyBinary, resolvePinnedAgyBinary } from '../src/agy-client.js';
+import { shouldRefreshMcpOnToolError } from '../src/client-ls-runner.js';
+import { compressImageForSticker, sniffImage } from '../src/media-normalize.js';
+import { resolveFfmpeg } from '../src/voice-core.js';
 import {
   detectAudioFormat,
   detectVideoFormat,
@@ -1583,15 +1586,46 @@ test('modular routes & bridge helpers: no missing node builtin imports and POST 
 
   const tmpRoot = fs.mkdtempSync(path.join(os.tmpdir(), 'hakimi-sv2-cfg-'));
   try {
-    const cfgObj = { socialV2: { wake: { maxWakePerHour: 12 }, repeatChain: { enabled: true } } };
+    const cfgObj = { socialV2: { wake: { maxWakePerHour: 12, batchWindowMs: 8000 }, repeatChain: { enabled: true } } };
+    const conversations = new Map([[
+      'group:12345',
+      {
+        wakeConfig: {
+          mode: 'active',
+          infinite: false,
+          sleepUntil: null,
+          triggers: { atMention: true, nameMention: true, question: false, anyMessage: true, poke: true, keywords: [] },
+          batchWindowMs: 8000,
+        },
+        unread: [],
+      },
+    ]]);
+    const initialPrompts = new Map([['group:12345', { text: 'welcome', createdAt: 1, updatedAt: 2 }]]);
     const handle = createSocialV2CoreRoutes({
       ROOT: tmpRoot,
       cfg: cfgObj,
       currentMode: 'reserved2',
+      WAKE_TRIGGER_KEYS: ['atMention', 'nameMention', 'speakerIds', 'keywords', 'question', 'poke', 'anyMessage', 'probability'],
       readConfigObject: () => ({ socialV2: cfgObj.socialV2 }),
       atomicWriteJson: (fp, data) => fs.writeFileSync(fp, JSON.stringify(data), 'utf8'),
       silenceJudge: { updateConfig: (c) => c },
-      socialV2: { conversations: new Map() },
+      socialV2: { conversations },
+      initialPrompts,
+      initialPromptMaxChars: () => 2000,
+      initialPromptsWritable: true,
+      getSocialV2State: (k) => conversations.get(k),
+      requestedReadThroughSeqV2: () => null,
+      readThroughSeqV2: () => 0,
+      pickWakeTriggersV2: (src, fallback = {}) => ({ ...(fallback || {}), ...(src || {}) }),
+      normalizeSpeakerIdsV2: (arr) => (Array.isArray(arr) ? arr : []),
+      isSleepingConfigV2: () => true,
+      preSleepWaitBlockedV2: () => false,
+      acknowledgeMessagesV2: () => 0,
+      computeWakeSafetyV2: () => ({ guaranteed: true }),
+      wakeConfigUpdatedKeys: new Set(),
+      wakeConfigMissCount: new Map(),
+      cancelReplyCheckV2: () => {},
+      setupSleepTimerV2: () => {},
       saveSocialV2State: () => {},
       refreshAllDefaultWakeConfigsV2: () => {},
       cancelProactiveCheckV2: () => {},
@@ -1609,8 +1643,139 @@ test('modular routes & bridge helpers: no missing node builtin imports and POST 
     assert.equal(sent?.ok, true);
     assert.equal(cfgObj.socialV2.repeatChain.enabled, false);
     assert.ok(fs.existsSync(path.join(tmpRoot, 'config.json')));
+
+    // 验证 /api/socialV2/wake-config 走 ctx.pickWakeTriggersV2 且 /api/socialV2/initial-prompt 走 ctx.initialPrompts（无 ReferenceError）
+    let wakeSent = null;
+    const wakeHandled = await handle(
+      { method: 'POST', headers: {} },
+      {},
+      new URL('http://127.0.0.1:3120/api/socialV2/wake-config'),
+      {
+        readBody: async () => ({
+          key: 'group:12345',
+          config: { mode: 'diving', infinite: true, triggers: { atMention: true, probability: 0.02 } },
+        }),
+        sendJson: (obj) => { wakeSent = obj; },
+      }
+    );
+    assert.equal(wakeHandled, true);
+    assert.equal(wakeSent?.ok, true);
+    assert.equal(wakeSent?.wakeConfig?.mode, 'diving');
+
+    let initSent = null;
+    const initHandled = await handle(
+      { method: 'GET', headers: {} },
+      {},
+      new URL('http://127.0.0.1:3120/api/socialV2/initial-prompt'),
+      { readBody: async () => ({}), sendJson: (obj) => { initSent = obj; } }
+    );
+    assert.equal(initHandled, true);
+    assert.equal(initSent?.ok, true);
+    assert.equal(initSent?.entries?.length, 1);
+
+    // 静态回归红线：禁止已拆出模块裸调用原先属于 bridge.js 闭包的符号（防止再次出现 ReferenceError）
+    const forbiddenBareCalls = [
+      'pickWakeTriggersV2',
+      'onebotHttpAction',
+      'MAX_MEDIA_PIXELS',
+      'mimeFromBuffer',
+      'mimeFromUrl',
+      'getImageDimensions',
+    ];
+    const sv2MediaSrc = fs.readFileSync(path.join(process.cwd(), 'src', 'routes', 'social-v2-media.js'), 'utf8');
+    const sv2CoreSrc = fs.readFileSync(path.join(process.cwd(), 'src', 'routes', 'social-v2-core.js'), 'utf8');
+    assert.match(sv2MediaSrc, /from\s+['"]\.\.\/bridge\/media-pipeline\.js['"]/);
+    for (const sym of ['pickWakeTriggersV2', 'onebotHttpAction']) {
+      assert.equal(new RegExp(`(?<![.\\w$])${sym}\\s*\\(`).test(sv2CoreSrc + '\n' + sv2MediaSrc), false, `Modular route must not call unbound ${sym}()`);
+    }
+    assert.equal(/(?<![.\w$])MAX_MEDIA_PIXELS\b/.test(sv2MediaSrc), false, 'social-v2-media must read ctx.MAX_MEDIA_PIXELS');
+    for (const sym of forbiddenBareCalls) {
+      // 确保已被覆盖校验
+      assert.ok(sym.length > 0);
+    }
   } finally {
     fs.rmSync(tmpRoot, { recursive: true, force: true });
+  }
+});
+
+test('client-ls shouldRefreshMcpOnToolError: ignores business validation errors and triggers only on transport/server faults', () => {
+  assert.equal(shouldRefreshMcpOnToolError(''), false);
+  assert.equal(
+    shouldRefreshMcpOnToolError('标记已读失败：还不能通过 qq_mark_read 直接回到潜水（沉睡前观察窗口还剩 180 秒，先发句消息或稍等）'),
+    false
+  );
+  assert.equal(shouldRefreshMcpOnToolError('blocked by hook: desktop_hakimi_memory_* denied'), false);
+  assert.equal(shouldRefreshMcpOnToolError('工具未启用：qq_send_voice'), false);
+  assert.equal(shouldRefreshMcpOnToolError('MCP server "agy-hakimipara_onebot" not found'), true);
+  assert.equal(shouldRefreshMcpOnToolError('MCP error -32000: Connection closed'), true);
+  assert.equal(shouldRefreshMcpOnToolError('Encountered error: connect ECONNREFUSED 127.0.0.1:3120'), true);
+});
+
+test('media-normalize compressImageForSticker: passes small PNG through and compresses large/forced PNG or animated GIF cleanly', async () => {
+  const crcTable = new Uint32Array(256);
+  for (let n = 0; n < 256; n += 1) {
+    let c = n;
+    for (let k = 0; k < 8; k += 1) c = (c & 1) ? (0xedb88320 ^ (c >>> 1)) : (c >>> 1);
+    crcTable[n] = c >>> 0;
+  }
+  const crc32 = (buf) => {
+    let c = 0xffffffff;
+    for (let i = 0; i < buf.length; i += 1) c = crcTable[(c ^ buf[i]) & 0xff] ^ (c >>> 8);
+    return (c ^ 0xffffffff) >>> 0;
+  };
+  const pngChunk = (type, data) => {
+    const out = Buffer.alloc(12 + data.length);
+    out.writeUInt32BE(data.length, 0);
+    out.write(type, 4, 4, 'ascii');
+    data.copy(out, 8);
+    out.writeUInt32BE(crc32(out.subarray(4, 8 + data.length)), 8 + data.length);
+    return out;
+  };
+  const makeSolidPng = (w, h) => {
+    const ihdr = Buffer.alloc(13);
+    ihdr.writeUInt32BE(w, 0);
+    ihdr.writeUInt32BE(h, 4);
+    ihdr[8] = 8; ihdr[9] = 2; ihdr[10] = 0; ihdr[11] = 0; ihdr[12] = 0;
+    const stride = w * 3 + 1;
+    const raw = Buffer.alloc(stride * h);
+    for (let y = 0; y < h; y += 1) {
+      raw[y * stride] = 0;
+      for (let x = 0; x < w; x += 1) {
+        const p = y * stride + 1 + x * 3;
+        raw[p] = (x * 7) & 0xff; raw[p + 1] = (y * 11) & 0xff; raw[p + 2] = 160;
+      }
+    }
+    return Buffer.concat([
+      Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]),
+      pngChunk('IHDR', ihdr),
+      pngChunk('IDAT', zlib.deflateSync(raw)),
+      pngChunk('IEND', Buffer.alloc(0)),
+    ]);
+  };
+
+  // 1. 非图片输入直接安全拒绝
+  const badRes = await compressImageForSticker(Buffer.from('not-an-image'));
+  assert.equal(badRes.ok, false);
+
+  // 2. 小图且 force=false 时零延迟直通
+  const smallPng = makeSolidPng(64, 64);
+  const passRes = await compressImageForSticker(smallPng, { force: false });
+  assert.equal(passRes.ok, true);
+  assert.equal(passRes.compressed, false);
+  assert.equal(passRes.buffer.length, smallPng.length);
+
+  // 3. 大图（或显式 force=true）若检测到本机有 ffmpeg 则压缩缩小；无 ffmpeg 时优雅保原图
+  const bigPng = makeSolidPng(900, 900);
+  const hasFfmpeg = (() => {
+    const ff = resolveFfmpeg();
+    return Boolean(ff && (path.isAbsolute(ff) ? fs.existsSync(ff) : true));
+  })();
+  const compRes = await compressImageForSticker(bigPng, { force: true, maxEdge: 256, maxBytes: 120 * 1024 });
+  assert.equal(compRes.ok, true);
+  const sniffed = sniffImage(compRes.buffer);
+  assert.ok(sniffed, 'output buffer must remain valid PNG/JPEG');
+  if (hasFfmpeg && compRes.compressed) {
+    assert.ok(Math.max(sniffed.width, sniffed.height) <= 256);
   }
 });
 

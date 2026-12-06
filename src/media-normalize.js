@@ -440,6 +440,181 @@ export async function normalizeImageForModel(buf, mimeType, opts = {}) {
   }
 }
 
+/**
+ * 专门把图片或动态 GIF 压缩到适合 QQ 表情/本地表情库的大小（保持动画，不拼静图）。
+ *
+ * @param buf 原始图片字节
+ * @param opts { maxBytes = 900 * 1024, maxEdge = 512, gifMaxEdge = 360, force = false, ffmpegPath = null, tmpDir = null, timeoutMs = 25000 }
+ */
+export async function compressImageForSticker(buf, opts = {}) {
+  const bytes = Buffer.isBuffer(buf) ? buf.length : 0;
+  if (!bytes) return { ok: false, error: '图片字节为空' };
+  const info = sniffImage(buf);
+  if (!info) return { ok: false, error: '不支持的图片格式（仅支持 PNG/JPEG/GIF/WebP）' };
+
+  const maxBytes = clampInt(opts.maxBytes, 64 * 1024, 5 * 1024 * 1024, 900 * 1024);
+  const maxEdge = clampInt(opts.maxEdge, 128, 1280, 512);
+  const gifMaxEdge = clampInt(opts.gifMaxEdge, 128, 720, 360);
+  const force = Boolean(opts.force);
+  const extFromFmt = info.format === 'jpeg' ? '.jpg' : `.${info.format}`;
+  const mimeFromFmt = info.format === 'jpeg' ? 'image/jpeg' : `image/${info.format}`;
+  const longEdge = Math.max(info.width, info.height);
+  const edgeLimit = info.animated ? Math.round(gifMaxEdge * 1.5) : Math.round(maxEdge * 1.5);
+
+  if (!force && bytes <= maxBytes && longEdge <= edgeLimit) {
+    return {
+      ok: true,
+      buffer: buf,
+      mimeType: mimeFromFmt,
+      ext: extFromFmt,
+      compressed: false,
+      originalBytes: bytes,
+      finalBytes: bytes,
+      note: '',
+    };
+  }
+
+  const ffmpeg = resolveFfmpeg({ ffmpegPath: opts.ffmpegPath ?? null });
+  const dir = makeTempWorkspace(opts.tmpDir);
+  try {
+    const inFile = path.join(dir, `in${extFromFmt}`);
+    fs.writeFileSync(inFile, buf);
+
+    if (info.animated) {
+      const tiers = [
+        { edge: Math.min(gifMaxEdge, 360), fps: 12, colors: 128 },
+        { edge: Math.min(gifMaxEdge, 280), fps: 10, colors: 96 },
+        { edge: Math.min(gifMaxEdge, 220), fps: 8, colors: 64 },
+      ];
+      let smallestBuf = null;
+      let lastError = '';
+      for (let i = 0; i < tiers.length; i += 1) {
+        const tier = tiers[i];
+        const outFile = path.join(dir, `out-${i}.gif`);
+        const vf = `fps=${tier.fps},scale='min(${tier.edge},iw)':-1:flags=lanczos,split[s0][s1];[s0]palettegen=max_colors=${tier.colors}:reserve_transparent=1[p];[s1][p]paletteuse=dither=bayer:bayer_scale=5`;
+        const run = await runFfmpeg(ffmpeg, ['-v', 'error', '-y', '-i', inFile, '-vf', vf, outFile], { timeoutMs: opts.timeoutMs });
+        if (!run.ok) {
+          lastError = run.error;
+          continue;
+        }
+        const out = readIfExists(outFile);
+        if (!out) {
+          lastError = '输出为空';
+          continue;
+        }
+        if (!smallestBuf || out.length < smallestBuf.length) smallestBuf = out;
+        if (out.length <= maxBytes) {
+          return {
+            ok: true,
+            buffer: out,
+            mimeType: 'image/gif',
+            ext: '.gif',
+            compressed: true,
+            originalBytes: bytes,
+            finalBytes: out.length,
+            note: `动图已压缩 ${(bytes / 1024).toFixed(0)}KB → ${(out.length / 1024).toFixed(0)}KB（${tier.edge}px / ${tier.fps}fps）`,
+          };
+        }
+      }
+      if (smallestBuf && smallestBuf.length < bytes && smallestBuf.length <= 4.5 * 1024 * 1024) {
+        return {
+          ok: true,
+          buffer: smallestBuf,
+          mimeType: 'image/gif',
+          ext: '.gif',
+          compressed: true,
+          originalBytes: bytes,
+          finalBytes: smallestBuf.length,
+          note: `动图已尽最大压缩 ${(bytes / 1024).toFixed(0)}KB → ${(smallestBuf.length / 1024).toFixed(0)}KB（将存入本地库）`,
+        };
+      }
+      if (bytes <= 5 * 1024 * 1024) {
+        return {
+          ok: true,
+          buffer: buf,
+          mimeType: mimeFromFmt,
+          ext: extFromFmt,
+          compressed: false,
+          originalBytes: bytes,
+          finalBytes: bytes,
+          note: `未压缩，按原图保留（${lastError || 'ffmpeg 不可用'}）`,
+        };
+      }
+      return { ok: false, error: `动图 ${(bytes / 1024 / 1024).toFixed(2)}MB 压缩失败（${lastError || '仍超过上限'}）` };
+    }
+
+    // 静态图按是否透明选用 PNG 或 JPEG，最多三轮阶梯缩放
+    const outExt = pickOutputExt(info);
+    const outMime = outExt === '.jpg' ? 'image/jpeg' : 'image/png';
+    let edge = maxEdge;
+    let smallestBuf = null;
+    let smallestDim = '';
+    let lastError = '';
+    for (let attempt = 0; attempt < 3; attempt += 1) {
+      const scale = Math.min(1, edge / Math.max(info.width, info.height));
+      const width = Math.max(2, Math.round(info.width * scale) & ~1);
+      const height = Math.max(2, Math.round(info.height * scale) & ~1);
+      const outFile = path.join(dir, `out-${attempt}${outExt}`);
+      const args = ['-v', 'error', '-y', '-i', inFile, '-vf', `scale=${width}:${height}:flags=lanczos`];
+      if (outExt === '.jpg') args.push('-q:v', String(4 + attempt * 3));
+      args.push(outFile);
+      const run = await runFfmpeg(ffmpeg, args, { timeoutMs: opts.timeoutMs });
+      if (!run.ok) {
+        lastError = run.error;
+      } else {
+        const out = readIfExists(outFile);
+        if (out) {
+          if (!smallestBuf || out.length < smallestBuf.length) {
+            smallestBuf = out;
+            smallestDim = `${width}×${height}`;
+          }
+          if (out.length <= maxBytes) {
+            return {
+              ok: true,
+              buffer: out,
+              mimeType: outMime,
+              ext: outExt,
+              compressed: true,
+              originalBytes: bytes,
+              finalBytes: out.length,
+              note: `已压缩 ${info.width}×${info.height} ${(bytes / 1024).toFixed(0)}KB → ${width}×${height} ${(out.length / 1024).toFixed(0)}KB`,
+            };
+          }
+        }
+        lastError = '压缩后仍超限';
+      }
+      edge = Math.max(192, Math.round(edge * 0.72));
+    }
+    if (smallestBuf && smallestBuf.length < bytes && smallestBuf.length <= 4.5 * 1024 * 1024) {
+      return {
+        ok: true,
+        buffer: smallestBuf,
+        mimeType: outMime,
+        ext: outExt,
+        compressed: true,
+        originalBytes: bytes,
+        finalBytes: smallestBuf.length,
+        note: `已尽量压缩至 ${smallestDim} ${(smallestBuf.length / 1024).toFixed(0)}KB（将存入本地库）`,
+      };
+    }
+    if (bytes <= 5 * 1024 * 1024) {
+      return {
+        ok: true,
+        buffer: buf,
+        mimeType: mimeFromFmt,
+        ext: extFromFmt,
+        compressed: false,
+        originalBytes: bytes,
+        finalBytes: bytes,
+        note: `未压缩，按原图保留（${lastError || 'ffmpeg 不可用'}）`,
+      };
+    }
+    return { ok: false, error: `图片 ${(bytes / 1024 / 1024).toFixed(2)}MB 压缩失败（${lastError || '仍超过上限'}）` };
+  } finally {
+    cleanupWorkspace(dir);
+  }
+}
+
 /** 供日志/提示用的一句话摘要（不含 base64）。 */
 export function describeImage(buf) {
   const info = sniffImage(buf);

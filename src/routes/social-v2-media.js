@@ -5,6 +5,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { generateImageWithCodex } from '../codex-imagegen.js';
 import { formatForwardResponse } from '../forward.js';
+import { getImageDimensions, mimeFromBuffer, mimeFromUrl } from '../bridge/media-pipeline.js';
 import { truncateText } from '../md-to-plain.js';
 import { extractVideoStoryboardGrid, prepareNativeAudioFile, prepareNativeVideoFile } from '../native-media.js';
 import { SENSITIVE_RE } from '../sensitive.js';
@@ -46,7 +47,7 @@ export function createSocialV2MediaRoutes(ctx) {
         const entry = stickerForScope(await ctx.getStickerImageData(stickerId), key);
         const fetched = await ctx.readStickerImageBuffer(entry);
         const dims = getImageDimensions(fetched.buffer);
-        if (dims && dims.width * dims.height > MAX_MEDIA_PIXELS) {
+        if (dims && dims.width * dims.height > ctx.MAX_MEDIA_PIXELS) {
           sendJson({ ok: false, error: `表情图片像素超限（${dims.width}x${dims.height}），已拒绝` }, 400);
           return true;
         }
@@ -674,8 +675,17 @@ export function createSocialV2MediaRoutes(ctx) {
       const body = await readBody();
       const key = String(body.key ?? '').trim();
       const messageRef = String(body.messageId ?? body.seq ?? '').trim();
+      const imageUrl = String(body.imageUrl ?? '').trim();
+      const fallbackUrl = String(body.fallbackUrl ?? '').trim();
+      const imageIndex = Number.isFinite(Number(body.imageIndex)) ? Math.max(0, Math.round(Number(body.imageIndex))) : 0;
+      const compress = body.compress === true;
+      const maxEdge = Number(body.maxEdge) || 0;
+      const tags = Array.isArray(body.tags) ? body.tags : [];
       const remark = String(body.remark ?? '').trim();
-      if (!key || !messageRef) { sendJson({ ok: false, error: 'key 和 messageId/seq 不能为空' }, 400); return true; }
+      if (!key || (!messageRef && !imageUrl)) {
+        sendJson({ ok: false, error: 'key 不能为空，且必须提供 messageId/seq 或 imageUrl 之一' }, 400);
+        return true;
+      }
       if (req.headers['x-agent-token'] && !ctx.agentTokenOk(key, req.headers['x-agent-token'])) { sendJson({ ok: false, error: 'agent token 无效' }, 403); return true; }
       if (req.headers['x-agent-token'] && !ctx.v2SessionAllowed(key)) { sendJson({ ok: false, error: '目标不在当前模式允许范围内' }, 403); return true; }
       if (req.headers['x-agent-token'] && !ctx.v2ToolEnabled('collectSticker')) { sendJson({ ok: false, error: '工具未启用：qq_collect_sticker' }, 403); return true; }
@@ -698,11 +708,29 @@ export function createSocialV2MediaRoutes(ctx) {
       st.stickerCollectTimes.push(now);
       if (st.stickerCollectTimes.length > 500) st.stickerCollectTimes = st.stickerCollectTimes.slice(-500);
       try {
-        const result = await ctx.collectStickerV2(key, messageRef, remark);
+        const result = await ctx.collectStickerV2(key, {
+          messageId: messageRef,
+          imageIndex,
+          imageUrl,
+          fallbackUrl,
+          remark,
+          tags,
+          compress,
+          maxEdge,
+        });
         ctx.saveSocialV2State();
-        ctx.log(`[sticker] AI 收藏表情 ${key}: ${result.emojiId}${result.remark ? '（备注：' + result.remark + '）' : ''}`);
+        ctx.log(`[sticker] AI 收藏表情 ${key}: ${result.emojiId} (${result.via || 'unknown'})${result.remark ? '（备注：' + result.remark + '）' : ''}${result.compressNote ? ' [' + result.compressNote + ']' : ''}`);
         ctx.appendActivity(`${key} [sticker] AI 收藏表情：${result.remark || result.emojiId}`);
-        sendJson({ ok: true, key, sticker: result.entry, emojiId: result.emojiId, remark: result.remark });
+        sendJson({
+          ok: true,
+          key,
+          sticker: result.entry,
+          emojiId: result.emojiId,
+          remark: result.remark,
+          compressed: Boolean(result.compressed),
+          compressNote: result.compressNote || '',
+          via: result.via || 'qq_official',
+        });
       } catch (error) {
         const idx = st.stickerCollectTimes.indexOf(now);
         if (idx >= 0) st.stickerCollectTimes.splice(idx, 1);
@@ -1450,7 +1478,7 @@ export function createSocialV2MediaRoutes(ctx) {
           response = await ctx.bot.request('get_group_member_list', { group_id: groupId });
         } catch (wsError) {
           // 与表情库同步同一条原则：WS 挂了不代表网关挂了，读接口走 HTTP 兜底。
-          response = await onebotHttpAction('get_group_member_list', { group_id: groupId });
+          response = await ctx.bot.requestViaHttp('get_group_member_list', { group_id: groupId });
         }
         const payload = response && typeof response === 'object' && response.data !== undefined ? response.data : response;
         const raw = Array.isArray(payload) ? payload : (Array.isArray(payload?.data) ? payload.data : null);

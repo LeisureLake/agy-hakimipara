@@ -1251,9 +1251,9 @@ export async function executeClientLsTurn({
           || /Encountered error|permission_denied|blocked by hook|not found|无法执行/i.test(outputText);
         if (pendingToolBatch.length > 0) {
           const item = pendingToolBatch.shift();
-          if (isError && item.rawName === 'call_mcp_tool' && !mcpRefreshTriggeredInTurn) {
+          if (isError && item.rawName === 'call_mcp_tool' && !mcpRefreshTriggeredInTurn && shouldRefreshMcpOnToolError(outputText)) {
             mcpRefreshTriggeredInTurn = true;
-            log(`[client-ls] 本轮 call_mcp_tool 执行报错（${outputText.slice(0, 120)}），已自动触发客户端 MCP 刷新自愈…`);
+            log(`[client-ls] 本轮 call_mcp_tool 触发 MCP 连接/服务异常（${outputText.slice(0, 120)}），已自动触发客户端 MCP 刷新自愈…`);
             void ensureOnebotMcpReady(endpoint, { fetchImpl, log, forceRefresh: true }).catch(() => {});
           }
           onToolResult?.(item.syntheticStep, item.rawName, {
@@ -1655,4 +1655,17 @@ export async function archiveClientConversationQuietly(
   } catch {
     return false;
   }
+}
+
+/**
+ * 判断一次 call_mcp_tool 的报错是否属于真正的 MCP 服务缺失或连接/传输故障，
+ * 避免工具正常的业务规则拒绝（如 qq_mark_read 沉睡前观察窗口拒绝、钩子拦截、未开启工具等）误触发客户端全量刷新 MCP。
+ */
+export function shouldRefreshMcpOnToolError(outputText = '') {
+  const txt = String(outputText || '').trim();
+  if (!txt) return false;
+  if (/blocked by hook|permission_denied|标记已读失败|不能通过\s*qq_mark_read|agent token 无效|工具未启用|不在当前模式允许范围|参数错误|不能为空|过于频繁|已达.*上限/i.test(txt)) {
+    return false;
+  }
+  return /(?:mcp\s+)?server\b.*not found|unknown\s+(?:mcp\s+)?server|tool\b.*not found|unknown\s+tool|client\s+closed|connection\s+closed|transport\s+closed|not\s+connected|not\s+initialized|failed\s+to\s+(?:connect|start|initialize)|econnrefused|econnreset|socket\s+hang\s+up|broken\s+pipe|\beof\b|spawn\b.*\benoent\b/i.test(txt);
 }

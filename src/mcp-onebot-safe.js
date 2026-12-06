@@ -1582,20 +1582,39 @@ if (cfg.socialV2?.sticker?.enabled !== false && cfg.socialV2?.tools?.sendSticker
 if (cfg.socialV2?.sticker?.enabled !== false && cfg.socialV2?.tools?.collectSticker !== false) {
   server.tool(
     'qq_collect_sticker',
-    '收藏当前会话里别人发的一张表情/图片到你的 QQ 收藏表情，并可写一句简短备注（如“好图偷了，兄弟”）。messageId 用 qq_get_unread_messages / qq_get_recent_messages 返回的 messageId 或 seq。注意：不要频繁收藏，只在真的觉得有意思/好用/戳中你时才偷图；收藏后你可以在 qq_list_stickers 里看到并继续使用。',
+    '收藏表情/大图/动图或搜到的网图到你的表情库，并写简短备注与标签。支持两种来源：① 传 messageId（来自 qq_get_unread_messages / qq_get_recent_messages）及可选 imageIndex，收藏群友发来的图或 GIF；② 直接传公网 imageUrl（及可选 fallbackUrl），把 web_image_search 搜到的好图直接存成常用表情。超大静态图或动态 GIF 会自动无损/有损压缩并完整保留动画；当 QQ 官方收藏失败或不支持时会自动保底存入本地表情库，立即在 qq_list_stickers / qq_send_sticker 中可用。也可显式传 compress=true 主动压缩。',
     {
       key: z.string().describe('会话 key，格式 group:群号 或 private:QQ号'),
       token: z.string().describe('会话令牌（见唤醒提示中的【会话令牌】）'),
-      messageId: z.string().describe('要收藏的那条消息的 messageId 或 seq（来自 qq_get_unread_messages / qq_get_recent_messages）'),
-      remark: z.string().optional().describe('简短备注，最多 20 字，例如“好图偷了，兄弟”')
+      messageId: z.string().optional().describe('可选，要收藏的那条群友消息的 messageId 或 seq（与 imageUrl 二选一）'),
+      imageIndex: z.number().int().min(0).max(20).optional().describe('可选，一条消息含多张图/表情时指定下标，默认 0'),
+      imageUrl: z.string().optional().describe('可选，要直接收藏的公网 http(s) 图片/GIF 链接（如 web_image_search 返回的 imageUrl）'),
+      fallbackUrl: z.string().optional().describe('可选，网图防盗链备用链接（如 thumbUrl）'),
+      remark: z.string().optional().describe('简短备注，最多 20 字，例如“好图偷了，兄弟”'),
+      tags: z.array(z.string()).max(12).optional().describe('可选标签数组，如 ["搞笑","无语","猫猫"]，方便以后 qq_list_stickers 检索'),
+      compress: z.boolean().optional().describe('可选，是否强制压缩缩小尺寸与体积（即使未超限也主动压小）'),
+      maxEdge: z.number().int().min(128).max(1280).optional().describe('可选，压缩时最大边长（像素），默认静态 512 / 动图 360'),
     },
-    async ({ key, token, messageId, remark }) => {
+    async ({ key, token, messageId, imageIndex, imageUrl, fallbackUrl, remark, tags, compress, maxEdge }) => {
       try {
+        const cleanMsg = messageId !== undefined && messageId !== null ? String(messageId).trim() : '';
+        const cleanUrl = imageUrl !== undefined && imageUrl !== null ? String(imageUrl).trim() : '';
+        if (!cleanMsg && !cleanUrl) {
+          return { content: [{ type: 'text', text: '收藏表情失败：必须提供 messageId 或 imageUrl 之一' }], isError: true };
+        }
+        const payload = { key, remark: remark || '' };
+        if (cleanMsg) payload.messageId = cleanMsg;
+        if (imageIndex !== undefined && imageIndex !== null) payload.imageIndex = imageIndex;
+        if (cleanUrl) payload.imageUrl = cleanUrl;
+        if (fallbackUrl) payload.fallbackUrl = String(fallbackUrl).trim();
+        if (Array.isArray(tags) && tags.length) payload.tags = tags;
+        if (compress === true) payload.compress = true;
+        if (maxEdge) payload.maxEdge = maxEdge;
         const data = await agentApi('/api/socialV2/collect-sticker', {
           method: 'POST',
-          body: JSON.stringify({ key, messageId: String(messageId), remark: remark || '' }),
+          body: JSON.stringify(payload),
           headers: { 'x-agent-token': token },
-          timeoutMs: 60000
+          timeoutMs: 90000
         });
         return { content: [{ type: 'text', text: serializeModelData(data) }] };
       } catch (error) {
@@ -1749,7 +1768,7 @@ if (cfg.socialV2?.tools?.sendGeneratedImage !== false) {
 if (cfg.socialV2?.tools?.sendWebImage !== false) {
   server.tool(
     'qq_send_web_image',
-    '通过公网 http(s) 图片链接直接把图片发到当前 QQ 会话（先用 web_image_search 搜图，或发送聊天/网页里的公网图片 URL）。桥接内置 SSRF 防护、PNG/JPEG/GIF/WebP 魔数校验与防盗链 fallbackUrl 自动兜底；支持带 throughSeq 一步收尾。',
+    '通过公网 http(s) 图片链接直接把图片发到当前 QQ 会话（先用 web_image_search 搜图，或发送聊天/网页里的公网图片 URL）。桥接内置 SSRF 防护、PNG/JPEG/GIF/WebP 魔数校验与防盗链 fallbackUrl 自动兜底；支持带 throughSeq 一步收尾。如果搜到特别好用的梗图，也可以顺便用 qq_collect_sticker 传 imageUrl 收藏入库。',
     {
       key: z.string().describe('会话 key，格式 group:群号 或 private:QQ号'),
       token: z.string().describe('会话令牌（见唤醒提示中的【会话令牌】）'),

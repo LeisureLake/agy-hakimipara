@@ -38,11 +38,13 @@ import { parseQqJsonCard, parseQqXmlCard } from './qq-card-parser.js';
 import { checkPluginUpdate, getInstalledPluginDir, getLocalVersionInfo, performOnlineUpdate } from './self-updater.js';
 import { archiveClientConversationQuietly, callClientLsRpc, discoverClientLanguageServer, executeClientLsTurn } from './client-ls-runner.js';
 import { mdToPlain, splitForQQ, truncateText, truncateTextTail } from './md-to-plain.js';
+import { compressImageForSticker } from './media-normalize.js';
+import { importStickerBatch } from './sticker-ops.js';
 import { SENSITIVE_RE } from './sensitive.js';
 import { looksLikeUnfinished } from './v2-wait.js';
 import { compactModelMessage, describeAge, sanitizeUntrustedText } from './qq-model-view.js';
 import { safeFetchBuffer } from './safe-fetch.js';
-import { createMediaPipeline } from './bridge/media-pipeline.js';
+import { createMediaPipeline, getImageDimensions, mimeFromBuffer, mimeFromUrl } from './bridge/media-pipeline.js';
 import { AUDIO_EXTS, cleanupTemp, describeAudio, inspectAudio, listAudioFiles, processAudioVolume, resolveAudioProcessing, resolveAudioSource, safeJoinLibrary } from './send-voice-lib.js';
 import { hardenDir, manualDirCommand } from './state-acl.mjs';
 import { createBridgeRouter } from './routes/index.js';
@@ -752,6 +754,10 @@ function loadConfig() {
       ...(file.dsh ?? {})
     },
     agy: {
+      backendMode: ['auto', 'client-ls', 'agy-cli'].includes(String(file.agy?.backendMode || '').trim())
+        ? String(file.agy.backendMode).trim()
+        : 'auto',
+      botAgyHome: typeof file.agy?.botAgyHome === 'string' ? file.agy.botAgyHome.trim() : '',
       binaryPath: safeResolveAgyBinary(file.agy?.binaryPath),
       workspaceDir: file.agy?.workspaceDir ? path.resolve(ROOT, String(file.agy.workspaceDir)) : path.join(ROOT, 'cat-workspace'),
       model: String(file.agy?.model || AGY_DEFAULT_MODEL).trim() || AGY_DEFAULT_MODEL,
@@ -760,6 +766,9 @@ function loadConfig() {
         const n = Number(file.agy?.turnTimeoutMs);
         return Number.isFinite(n) && n >= 10_000 ? Math.round(n) : 600_000;
       })(),
+      contextGuard: (file.agy?.contextGuard && typeof file.agy.contextGuard === 'object' && !Array.isArray(file.agy.contextGuard))
+        ? { ...file.agy.contextGuard }
+        : undefined,
     },
     onebot: normalizeOneBotConfig(file.onebot ?? {}),
     // 空 => 每个会话在 state/agents/<key> 下建独立工作目录
@@ -2682,50 +2691,173 @@ async function main() {
   }
 
   // 收藏聊天里的一张表情（add_custom_face），并按 AI 看到的含义写简短备注（modify_custom_face）。
-  async function collectStickerV2(key, messageRef, remark) {
-    const assertSendAllowed = captureSendGuard(key, { ai: true });
-    const st = getSocialV2State(key);
-    const found = (st.recentMessages || []).find((m) => m && (String(m.seq) === String(messageRef) || (m.messageId && String(m.messageId) === String(messageRef))));
-    if (!found) throw new Error('找不到这条消息，请确认 messageId/seq 有效且属于当前会话');
-    if (found.isSelf) throw new Error('不能收藏自己发的表情，只能收藏群友发的');
-    const mediaList = Array.isArray(found.media) ? found.media : [];
-    if (!mediaList.length) throw new Error('这条消息没有可收藏的图片/表情');
-    const media = mediaList[0];
-    let file = '';
-    if (media?.kind === 'image') {
-      // 优先取图片字节转 base64，避免 OneBot 网关 直接下载聊天图片 URL 失败（带签名/防盗链）。
-      // 严禁把消息里的原始 media.url / media.file 直接交给 OneBot 去下载：那会绕过 SSRF/本地文件防护。
-      const img = await fetchOneBotImage(media);
-      if (img?.buffer) {
-        file = 'base64://' + img.buffer.toString('base64');
-      } else {
-        throw new Error('无法安全获取该图片字节，已拒绝收藏');
-      }
-    } else if (media?.kind === 'face') {
-      const face = await fetchFaceMedia(media);
-      if (face?.buffer) file = 'base64://' + face.buffer.toString('base64');
-    }
-    if (!file) throw new Error('无法获取该表情的图片源');
-    assertSendAllowed();
-    const addRes = await bot.request('add_custom_face', { file });
-    if (!addRes || addRes.status !== 'ok' || addRes.retcode !== 0) {
-      throw new Error(`add_custom_face 失败: ${addRes?.wording || addRes?.retcode || 'unknown'}`);
-    }
-    const emojiId = String(addRes.data?.emoji_id || '');
-    if (!emojiId) throw new Error('add_custom_face 未返回 emoji_id');
+  async function collectStickerV2(key, input, maybeRemark = '') {
+    const opts = (input && typeof input === 'object' && !Array.isArray(input))
+      ? input
+      : { messageId: input, remark: maybeRemark };
+    const messageRef = String(opts.messageId ?? opts.seq ?? '').trim();
+    const primaryUrl = String(opts.imageUrl ?? '').trim();
+    const altUrl = String(opts.fallbackUrl ?? '').trim();
+    const imageIndex = Number.isFinite(Number(opts.imageIndex)) ? Math.max(0, Math.round(Number(opts.imageIndex))) : 0;
+    const compress = opts.compress === true;
+    const customEdge = Number(opts.maxEdge) > 0 ? Math.round(Number(opts.maxEdge)) : 0;
+    const rawTags = Array.isArray(opts.tags) ? opts.tags : [];
+    const cleanTags = rawTags.map((t) => String(t ?? '').trim().slice(0, 20)).filter(Boolean).slice(0, 12);
     const maxRemarkChars = Math.max(1, Number(cfg.socialV2?.sticker?.collect?.maxRemarkChars) || 20);
-    const cleanRemark = String(remark ?? '').trim().slice(0, maxRemarkChars);
-    if (cleanRemark) {
-      assertSendAllowed();
-      const modRes = await bot.request('modify_custom_face', { emoji_id: emojiId, desc: cleanRemark });
-      if (!modRes || modRes.status !== 'ok' || modRes.retcode !== 0) {
-        log(`[sticker] 收藏成功但备注失败 ${emojiId}: ${modRes?.wording || modRes?.retcode || 'unknown'}`);
+    const cleanRemark = String(opts.remark ?? '').trim().slice(0, maxRemarkChars);
+
+    const assertSendAllowed = captureSendGuard(key, { ai: true, explicitAllow: Boolean(primaryUrl) });
+    const st = getSocialV2State(key);
+    const MAX_COLLECT_FETCH_BYTES = 25 * 1024 * 1024;
+    let rawBuf = null;
+
+    if (primaryUrl) {
+      if (!/^https?:\/\//i.test(primaryUrl)) {
+        throw new Error('imageUrl 必须为 http(s):// 公网图片链接');
+      }
+      if (altUrl && !/^https?:\/\//i.test(altUrl)) {
+        throw new Error('fallbackUrl 必须为 http(s):// 公网图片链接');
+      }
+      let fetched = null;
+      try {
+        fetched = await safeFetchBuffer(primaryUrl, MAX_COLLECT_FETCH_BYTES, { allowPorts: MEDIA_FETCH_ALLOW_PORTS });
+      } catch (primaryErr) {
+        if (altUrl && altUrl !== primaryUrl) {
+          try {
+            fetched = await safeFetchBuffer(altUrl, MAX_COLLECT_FETCH_BYTES, { allowPorts: MEDIA_FETCH_ALLOW_PORTS });
+          } catch (altErr) {
+            throw new Error(`主图与兜底图均抓取失败（主图：${primaryErr?.message ?? primaryErr}；兜底：${altErr?.message ?? altErr}）`);
+          }
+        } else {
+          throw primaryErr;
+        }
+      }
+      rawBuf = fetched?.buffer || null;
+      const mimeType = rawBuf ? mimeFromBuffer(rawBuf) : '';
+      if (!rawBuf || !['image/png', 'image/jpeg', 'image/webp', 'image/gif'].includes(mimeType)) {
+        throw new Error('抓取内容不是受支持的图片格式（PNG/JPEG/GIF/WebP）');
+      }
+      const dims = getImageDimensions(rawBuf);
+      if (dims && dims.width * dims.height > MAX_MEDIA_PIXELS) {
+        throw new Error(`图片像素超限（${dims.width}x${dims.height}），已拒绝收藏`);
+      }
+    } else {
+      if (!messageRef) throw new Error('必须提供 messageId 或 imageUrl 之一');
+      const found = (st.recentMessages || []).find((m) => m && (String(m.seq) === messageRef || (m.messageId && String(m.messageId) === messageRef)));
+      if (!found) throw new Error('找不到这条消息，请确认 messageId/seq 有效且属于当前会话');
+      if (found.isSelf) throw new Error('不能收藏自己发的表情，只能收藏群友发的');
+      const mediaList = Array.isArray(found.media) ? found.media : [];
+      if (!mediaList.length) throw new Error('这条消息没有可收藏的图片/表情');
+      if (imageIndex >= mediaList.length) {
+        throw new Error(`imageIndex=${imageIndex} 超出范围，这条消息共 ${mediaList.length} 张图片/表情`);
+      }
+      const media = mediaList[imageIndex];
+      if (media?.kind === 'image' || media?.kind === 'sticker') {
+        const img = await fetchOneBotImage(media, { maxBytes: MAX_COLLECT_FETCH_BYTES });
+        if (img?.buffer) {
+          rawBuf = img.buffer;
+        } else {
+          throw new Error('无法安全获取该图片字节，已拒绝收藏');
+        }
+      } else if (media?.kind === 'face') {
+        const face = await fetchFaceMedia(media);
+        if (face?.buffer) rawBuf = face.buffer;
+      }
+      if (!rawBuf) throw new Error('无法获取该表情的图片源');
+    }
+
+    const ffmpegPath = process.env.FFMPEG_PATH || cfg.socialV2?.voice?.ffmpegPath || null;
+    const comp = await compressImageForSticker(rawBuf, {
+      maxBytes: 900 * 1024,
+      maxEdge: customEdge || 512,
+      gifMaxEdge: customEdge ? Math.min(customEdge, 480) : 360,
+      force: compress,
+      ffmpegPath,
+    });
+    if (!comp.ok || !comp.buffer) {
+      throw new Error(comp.error || '图片压缩失败，无法收藏');
+    }
+
+    assertSendAllowed();
+    let emojiId = '';
+    let storedVia = 'qq_official';
+    let officialErrMsg = '';
+    const canTryOfficial = Boolean(bot?.isConnected || cfg.onebot?.httpUrl);
+    if (canTryOfficial) {
+      try {
+        const file = 'base64://' + comp.buffer.toString('base64');
+        const addRes = await bot.request('add_custom_face', { file });
+        if (addRes && addRes.status === 'ok' && addRes.retcode === 0 && addRes.data?.emoji_id) {
+          emojiId = String(addRes.data.emoji_id);
+        } else {
+          officialErrMsg = String(addRes?.wording || addRes?.retcode || 'empty emoji_id');
+        }
+      } catch (err) {
+        officialErrMsg = String(err?.message ?? err);
       }
     }
-    // 强制刷新本地库，让刚收藏的表情立即可用。
-    const synced = await syncStickerLibrary(true);
-    const entry = findSticker(synced?.entries ?? stickerEntries, emojiId);
-    return { emojiId, entry: stickerForScope(entry, key), remark: cleanRemark };
+
+    if (emojiId) {
+      if (cleanRemark) {
+        assertSendAllowed();
+        try {
+          const modRes = await bot.request('modify_custom_face', { emoji_id: emojiId, desc: cleanRemark });
+          if (!modRes || modRes.status !== 'ok' || modRes.retcode !== 0) {
+            log(`[sticker] 收藏成功但备注失败 ${emojiId}: ${modRes?.wording || modRes?.retcode || 'unknown'}`);
+          }
+        } catch (err) {
+          log(`[sticker] 收藏成功但备注失败 ${emojiId}: ${err?.message ?? err}`);
+        }
+      }
+      const synced = await syncStickerLibrary(true);
+      if (cleanRemark || cleanTags.length) {
+        applyStickerNoteV2(emojiId, cleanRemark || undefined, cleanTags.length ? cleanTags : undefined, undefined, key);
+      }
+      const entry = findSticker(synced?.entries ?? stickerEntries, emojiId) || findSticker(stickerEntries, emojiId);
+      return {
+        emojiId,
+        entry: stickerForScope(entry, key),
+        remark: cleanRemark,
+        compressed: Boolean(comp.compressed),
+        compressNote: comp.note || '',
+        via: storedVia,
+      };
+    }
+
+    // 保底方案：当网关不支持 add_custom_face、QQ 收藏满额或仍拒绝大文件时，自动导入本地表情库（立即可被 qq_list_stickers / qq_send_sticker 使用）。
+    storedVia = 'local_pack';
+    if (officialErrMsg) {
+      log(`[sticker] add_custom_face 未入库（${officialErrMsg}），自动降级保存到本地 collected 表情包`);
+    }
+    const batchRes = importStickerBatch({
+      files: [{ name: `${cleanRemark || 'collected'}${comp.ext || '.png'}`, buffer: comp.buffer }],
+      pack: 'collected',
+      userStickersDir: USER_STICKERS_DIR,
+      existingEntries: stickerEntries,
+      ffmpegPath: ffmpegPath || '',
+    });
+    let localId = batchRes.imported?.[0]?.id || '';
+    if (!localId && batchRes.skipped?.[0]?.reason === 'duplicate' && batchRes.skipped?.[0]?.duplicateOf) {
+      localId = String(batchRes.skipped[0].duplicateOf);
+    }
+    if (!localId) {
+      const reason = batchRes.skipped?.[0]?.reason || 'unknown';
+      throw new Error(`收藏到本地表情库失败（reason=${reason}${officialErrMsg ? `；QQ端=${officialErrMsg}` : ''}）`);
+    }
+    stickerEntries = mergeLocalStickersIntoLibrary(stickerEntries);
+    saveStickerStoreSafe();
+    if (cleanRemark || cleanTags.length) {
+      applyStickerNoteV2(localId, cleanRemark || undefined, cleanTags.length ? cleanTags : undefined, undefined, key);
+    }
+    const localEntry = findSticker(stickerEntries, localId);
+    return {
+      emojiId: localId,
+      entry: stickerForScope(localEntry, key),
+      remark: cleanRemark,
+      compressed: Boolean(comp.compressed),
+      compressNote: comp.note || '',
+      via: storedVia,
+    };
   }
 
   function saveSlangStore() {
@@ -4979,6 +5111,7 @@ async function main() {
       get FEEDBACK_FILE() { return FEEDBACK_FILE; },
       get KNOWN_AGENT_TOKENS() { return KNOWN_AGENT_TOKENS; },
       get MAX_MEDIA_COUNT() { return MAX_MEDIA_COUNT; },
+      get MAX_MEDIA_PIXELS() { return MAX_MEDIA_PIXELS; },
       get PRESET_BACKUP_DIR() { return PRESET_BACKUP_DIR; },
       get PRESET_NAMES() { return PRESET_NAMES; },
       get ROLE_CONTENT_MAX_BYTES() { return ROLE_CONTENT_MAX_BYTES; },
@@ -5095,6 +5228,7 @@ async function main() {
       set pending(v) { pending = v; },
       get pendingCarryoverReasons() { return pendingCarryoverReasons; },
       get pendingSendToolCalls() { return pendingSendToolCalls; },
+      pickWakeTriggersV2,
       get pendingWakeKeys() { return pendingWakeKeys; },
       preSleepWaitBlockedV2,
       presetPromptWarnings,
@@ -6279,6 +6413,7 @@ async function main() {
   const {
     MAX_MEDIA_COUNT,
     MAX_MEDIA_BYTES,
+    MAX_MEDIA_PIXELS,
     MAX_MEDIA_STORE_PER_KEY,
     MEDIA_FETCH_ALLOW_PORTS,
     toModelMedia,

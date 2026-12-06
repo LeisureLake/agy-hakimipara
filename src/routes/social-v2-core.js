@@ -259,7 +259,7 @@ export function createSocialV2CoreRoutes(ctx) {
       ctx.sessionPromises.clear();
       ctx.clearAllSocialV2Timers();
       ctx.drainAllPromptQueues('二代状态已重置');
-      for (const key of [...socialV2.conversations.keys()]) {
+      for (const key of [...ctx.socialV2.conversations.keys()]) {
         const sid = ctx.state.sessions[key];
         if (sid) {
           delete ctx.state.sessions[key];
@@ -269,7 +269,7 @@ export function createSocialV2CoreRoutes(ctx) {
           ctx.stopRetiredSessionWork(sid, key);
           ctx.sessionModels.delete(sid);
           ctx.modelAppliedSessions.delete(sid);
-          reverse.delete(sid);
+          ctx.reverse.delete(sid);
           ctx.forgetDeliveryCursor(sid);
           ctx.collectors.delete(sid);
           ctx.v2TurnStartAt.delete(sid);
@@ -658,7 +658,7 @@ export function createSocialV2CoreRoutes(ctx) {
         sleepUntil: current.sleepUntil,
         triggers: {
           // 只带已知字段（见 WAKE_TRIGGER_KEYS 的说明）；未知键一律丢弃。
-          ...pickWakeTriggersV2(inputTriggers, current.triggers),
+          ...ctx.pickWakeTriggersV2(inputTriggers, current.triggers),
           atMention: normalizeTriggerBool('atMention', current.triggers.atMention === true),
           nameMention: normalizeTriggerBool('nameMention', current.triggers.nameMention === true),
           question: normalizeTriggerBool('question', current.triggers.question === true),
@@ -866,7 +866,7 @@ export function createSocialV2CoreRoutes(ctx) {
       if (req.method === 'GET') {
         const key = String(url.searchParams.get('key') ?? '').trim();
         if (!key) {
-          const entries = [...initialPrompts.entries()]
+          const entries = [...ctx.initialPrompts.entries()]
             .map(([entryKey, entry]) => ({
               key: entryKey,
               chars: entry.text.length,

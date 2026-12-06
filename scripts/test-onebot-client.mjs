@@ -582,6 +582,10 @@ await test('Bridge E2E boot: isolated QQ_CAT_DATA_DIR + Reverse WS + Console Onb
       consoleToken,
       ownerQQ: '',
       allow: { groups: [], private: [], allowAllWhenEmpty: false },
+      agy: {
+        backendMode: 'client-ls',
+        contextGuard: { enabled: false, maxTurnsPerConv: 9 },
+      },
       onebot: {
         preset: 'napcat-reverse',
         mode: 'ws-reverse',
@@ -769,6 +773,16 @@ await test('Bridge E2E boot: isolated QQ_CAT_DATA_DIR + Reverse WS + Console Onb
       body: JSON.stringify({}),
     });
     assert.equal(sysAgentBlocked.status, 403, 'Agent calls must be strictly blocked from /api/system/*');
+
+    // 9. Verify loadConfig() preserves agy.backendMode & agy.contextGuard across bridge boot
+    const cgRes = await fetch(`http://127.0.0.1:${bridgePort}/api/context-guard`, {
+      headers: { 'x-console-token': consoleToken },
+    });
+    const cgJson = await cgRes.json();
+    assert.equal(cgRes.status, 200);
+    assert.equal(cgJson.ok, true);
+    assert.equal(cgJson.contextGuard?.enabled, false, 'loadConfig must preserve agy.contextGuard.enabled=false');
+    assert.equal(cgJson.contextGuard?.maxTurnsPerConv, 9, 'loadConfig must preserve agy.contextGuard.maxTurnsPerConv');
   } finally {
     peer?.close();
     child.kill();
