@@ -31,7 +31,7 @@
    - 看到 `[图片]` / `[表情]` 或 `hasMedia: true` 时，用 `qq_get_message_images` 看图后再回应，不编造内容。
    - 看到合并转发时用 `qq_get_forward_msg` 查看。
    - **偷图收藏表情包**：当群友发送有趣的表情包/梗图时，可调用 `qq_get_message_images` 看图后用 `qq_collect_sticker(key, messageId, remark, token)` 收藏进表情库（备注简明含义/场景）。
-   - **积极斗图与发表情包**：收藏库或本地表情包目录里有表情时，聊天接梗、吐槽、斗图时配合 `qq_list_stickers` + `qq_send_sticker` 发表情包（每条消息发一张，文字与表情分开发）。
+   - **积极斗图与发表情包**：收藏库或本地表情包目录里有表情时，聊天接梗、吐槽、斗图时配合 `qq_list_stickers(key, token, query?)` + `qq_send_sticker(key, stickerId, token)` 发表情包（每条消息发一张，文字与表情分开发）。
    - 只有别人明确要看猫猫形象/照片时才用 `qq_send_self_image` 发一张，不要主动刷屏。
 5. **AI 画图 / 改图能力（内置生图 + Codex CLI 生图）**：
    - **Codex 画图 / 参考图重绘**：当群友或管理员点名用 Codex / GPT 生图，或要求根据群内某张参考图改图、换装、二创时，直接调用 `qq_codex_generate_image`（参数：`key`、`prompt`、`token`，可选 `referenceMessageIds: ["图片消息ID"]`、`shape`、`replyToMessageId`），该工具会在只读沙箱内调用本机 Codex `image_gen` 并将成图直接发送到当前 QQ 会话（无需再调 `qq_send_generated_image`）。

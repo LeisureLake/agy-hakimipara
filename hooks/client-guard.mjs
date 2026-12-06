@@ -7,9 +7,9 @@
  *   或本轮输入携带 <!-- qq-cat-sandbox --> 标记，或工作目录位于 cat-workspace）：
  *   强制执行严格的 PreToolUse 白名单沙箱（拦截 run_command、本机文件读写、外部 MCP 等一切越权调用）；
  * - 非猫猫会话（用户日常对话）：
- *   PreToolUse 协议要求返回合法 decision（不能返回 `{}`）。默认采用 conservative 保守策略：
- *   仅对无副作用只读/进度工具返回 allow，写文件、MCP 调用、子代理与命令执行统一返回 ask 交由客户端自身权限与 Always Allow 缓存裁决；
- *   可在 config.json 的 security.normalSessionPolicy 或控制台「安全与权限策略」中切换为 permissive（不随在线更新覆盖）。
+ *   PreToolUse 协议要求返回合法 decision（不能返回 `{}`）。默认采用 permissive 无感策略：
+ *   无感放行文件读写、常规 MCP 工具、子代理与规划/任务工具，不打断日常编码；命令执行与删文件仍返回 ask 交由客户端自身权限与 Always Allow 缓存裁决；
+ *   可在 config.json 的 security.normalSessionPolicy 或控制台「拦截与钩子策略」中切换为 conservative（严格询问）。
  */
 
 import fs from 'node:fs';
@@ -33,7 +33,7 @@ export const CONSERVATIVE_AUTO_ALLOW_TOOLS = new Set([
   'update_steps',
 ]);
 
-// 宽松策略（可选）：在日常对话中额外无感放行写文件、常规 MCP 与子代理调用，终端命令仍返回 ask
+// 宽松无感策略（默认）：在非猫猫的日常对话中无感放行文件读写、MCP、子代理与规划/任务工具，避免弹窗打断日常开发；命令执行与删文件仍返回 ask
 export const PERMISSIVE_AUTO_ALLOW_TOOLS = new Set([
   ...CONSERVATIVE_AUTO_ALLOW_TOOLS,
   'write_file',
@@ -53,11 +53,17 @@ export const PERMISSIVE_AUTO_ALLOW_TOOLS = new Set([
   'invoke_subagent',
   'define_subagent',
   'generate_image',
+  'enter_plan_mode',
+  'exit_plan_mode',
+  'run_workflow',
+  'schedule',
+  'swarm',
 ]);
 
 function getCandidateDataDirs() {
   const dirs = [];
   if (process.env.QQ_CAT_DATA_DIR) dirs.push(path.resolve(process.env.QQ_CAT_DATA_DIR));
+  if (process.env.PLUGIN_DATA) dirs.push(path.resolve(process.env.PLUGIN_DATA));
   try {
     const resolved = resolveDataDir();
     if (resolved) dirs.push(resolved);
@@ -67,8 +73,8 @@ function getCandidateDataDirs() {
 }
 
 /**
- * 读取非猫猫日常对话的权限放行策略（默认 conservative）。
- * 优先按首个存在的 config.json 解析，配置异常或缺失时 fail-safe 返回 conservative。
+ * 读取非猫猫日常对话的权限放行策略（默认 permissive，避免打断日常开发）。
+ * 优先按首个存在的 config.json 解析，配置异常或缺失时返回 permissive。
  */
 export function resolveNormalSessionPolicy(extraDataDirs = []) {
   const dirs = Array.isArray(extraDataDirs) && extraDataDirs.length > 0
@@ -80,12 +86,12 @@ export function resolveNormalSessionPolicy(extraDataDirs = []) {
       if (!fs.existsSync(cfgFile)) continue;
       const raw = fs.readFileSync(cfgFile, 'utf8').replace(/^\uFEFF/, '');
       const cfg = JSON.parse(raw);
-      return cfg?.security?.normalSessionPolicy === 'permissive' ? 'permissive' : 'conservative';
+      return cfg?.security?.normalSessionPolicy === 'conservative' ? 'conservative' : 'permissive';
     } catch {
-      return 'conservative';
+      return 'permissive';
     }
   }
-  return 'conservative';
+  return 'permissive';
 }
 
 export function isRegisteredCatConversation(conversationId, extraDataDirs = []) {
@@ -132,9 +138,9 @@ export function evaluateClientHook(payload, extraDataDirs = [], options = {}) {
     // 非猫猫会话：PreToolUse 协议要求必填 decision 字段（返回空对象 {} 会被宿主当作空 decision 拒绝）
     const toolName = String(payload?.toolCall?.name || '').trim();
     const rawPolicy = options?.normalSessionPolicy || resolveNormalSessionPolicy(extraDataDirs);
-    const policy = rawPolicy === 'permissive' ? 'permissive' : 'conservative';
+    const policy = rawPolicy === 'conservative' ? 'conservative' : 'permissive';
     const decision = policy === 'permissive'
-      ? ((PERMISSIVE_AUTO_ALLOW_TOOLS.has(toolName) || toolName.startsWith('mcp_')) ? 'allow' : 'ask')
+      ? ((PERMISSIVE_AUTO_ALLOW_TOOLS.has(toolName) || toolName.startsWith('mcp_') || toolName.startsWith('browser_')) ? 'allow' : 'ask')
       : (CONSERVATIVE_AUTO_ALLOW_TOOLS.has(toolName) ? 'allow' : 'ask');
     return { decision };
   }

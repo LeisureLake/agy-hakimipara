@@ -13,7 +13,7 @@ import { createPromptAuditStore } from './prompt-audit.js';
 import { fileURLToPath } from 'node:url';
 import { OneBotClient, normalizeOneBotConfig, text } from './onebot-client.js';
 import { unwrap, createTurnCollector } from './turn-collector.js';
-import { AgyApiClient, AGY_EFFORT_OPTIONS, DEFAULT_AGY_MODEL, normalizeContextGuardConfig, resolveAgyBinary } from './agy-client.js';
+import { AgyApiClient, AGY_EFFORT_OPTIONS, DEFAULT_AGY_MODEL, normalizeContextGuardConfig, resolveAgyBinary, validateSafeAgyBinaryPath } from './agy-client.js';
 import { CODE_ROOT, ensureRuntimeInitialized } from './runtime-paths.js';
 import { resolveCodexBinary } from './codex-imagegen.js';
 import { BiliAuthError, createBiliClient, normalizeBiliConfig } from './bili-client.js';
@@ -614,8 +614,16 @@ function agyEffortOptions() {
     : AGY_FALLBACK_EFFORT_OPTIONS;
 }
 function safeResolveAgyBinary(configuredPath) {
-  if (typeof resolveAgyBinary === 'function') return resolveAgyBinary(configuredPath);
-  return String(configuredPath ?? '').trim();
+  const raw = String(configuredPath ?? '').trim();
+  if (raw) {
+    const chk = validateSafeAgyBinaryPath(raw);
+    if (!chk.ok) {
+      log(`[security] 已拒绝非官方 binaryPath 配置 (${raw})：${chk.error}`);
+      return typeof resolveAgyBinary === 'function' ? resolveAgyBinary('') : '';
+    }
+  }
+  if (typeof resolveAgyBinary === 'function') return resolveAgyBinary(raw);
+  return raw;
 }
 function normalizeReasoningEffort(value) {
   const v = String(value ?? '').trim();
@@ -797,7 +805,7 @@ function loadConfig() {
     security: {
       interceptNotify: true,
       ...(file.security ?? {}),
-      normalSessionPolicy: file.security?.normalSessionPolicy === 'permissive' ? 'permissive' : 'conservative',
+      normalSessionPolicy: file.security?.normalSessionPolicy === 'conservative' ? 'conservative' : 'permissive',
     },
     slang: {
       // enabled 控制黑话词库注入与手动研究；autoExtract 控制是否在后台定时自动唤醒抽词（默认关，防止桌面端频繁弹后台任务完成通知）
@@ -5342,6 +5350,27 @@ async function main() {
       writeRoleState,
     });
 
+    const runtimeSidecarToken = String(
+      process.env.QQ_CAT_SIDECAR_TOKEN
+      || process.env.ANTIGRAVITY_SIDECAR_UI_TOKEN
+      || process.env.ANTIGRAVITY_SIDECAR_AUTH_TOKEN
+      || process.env.ANTIGRAVITY_SIDECAR_WEB_TOKEN
+      || ''
+    ).trim() || crypto.randomBytes(24).toString('hex');
+
+    const readBridgeCookie = (reqObj, name) => {
+      const rawCookie = String(reqObj?.headers?.cookie || '');
+      if (!rawCookie) return '';
+      for (const part of rawCookie.split(';')) {
+        const eq = part.indexOf('=');
+        if (eq <= 0) continue;
+        if (part.slice(0, eq).trim() === name) {
+          try { return decodeURIComponent(part.slice(eq + 1).trim()); } catch { return part.slice(eq + 1).trim(); }
+        }
+      }
+      return '';
+    };
+
     const server = http.createServer(async (req, res) => {
       let url;
       try { url = new URL(req.url ?? '/', `http://127.0.0.1:${port}`); }
@@ -5356,6 +5385,7 @@ async function main() {
             'Cache-Control': 'no-store',
             'X-Content-Type-Options': 'nosniff',
             'Referrer-Policy': 'no-referrer',
+            'Content-Security-Policy': "default-src 'self' data: blob:; img-src 'self' data: blob: https: http:; script-src 'self' 'unsafe-inline'; style-src 'self' 'unsafe-inline'; connect-src 'self'; frame-ancestors 'self' plugin: vscode-webview: file: http://127.0.0.1:* http://localhost:*;",
           }
         : {
             'X-Frame-Options': 'DENY',
@@ -5430,30 +5460,60 @@ async function main() {
         req.on('error', () => fail(400, '请求体读取失败'));
         req.on('aborted', () => fail(400, '请求体读取中断'));
       });
-      // 浏览器会自动请求 /favicon.ico，且**不带控制台令牌**。若让它落到下面的鉴权分支，
-      // 每次打开控制台都会在 DevTools 里留一条 401 噪音（离线预览 fixture 早已用 204 处理，
-      // 真实服务端此前与自己的 fixture 行为不一致）。这里在任何鉴权之前直接 204 收掉。
-      const reqOrigin = typeof req.headers.origin === 'string' ? req.headers.origin : '';
-      const isTrustedPluginOrigin = /^(?:plugin:\/\/agy-hakimipara|vscode-webview:\/\/)/i.test(reqOrigin);
-      if (req.method === 'OPTIONS' && (isSidecarReq || isTrustedPluginOrigin)) {
-        res.writeHead(204, {
-          'access-control-allow-origin': reqOrigin || '*',
-          vary: 'Origin',
-          'access-control-allow-methods': 'GET, HEAD, POST, PUT, DELETE, OPTIONS',
-          'access-control-allow-headers': 'Content-Type, X-Sidecar-Token, X-Console-Token, Cache-Control',
-          'access-control-allow-private-network': 'true',
-          ...SECURITY_HEADERS,
-        });
-        res.end();
+      // Host 头校验（DNS rebinding 硬化）：控制台与 Sidecar 端口一律严核 Host，禁止恶意域名伪装回环访问。
+      const hostHeader = String(req.headers.host ?? '').trim();
+      const boundBridgePort = server.address()?.port ?? port;
+      const boundPort = isSidecarReq ? (req.socket?.localPort ?? boundBridgePort) : boundBridgePort;
+      const allowedHosts = [`127.0.0.1:${boundPort}`, `localhost:${boundPort}`, `[::1]:${boundPort}`];
+      const hostAllowed = allowedHosts.includes(hostHeader.toLowerCase())
+        || (isSidecarReq && /^agy-hakimipara--cat_studio(?:-\d+)?$/i.test(hostHeader));
+      if (!hostAllowed) {
+        sendJson({ ok: false, error: `Host 头不被允许（${hostHeader || '缺失'}）：控制台只接受本机回环访问` }, 403);
         return;
       }
-      if (isTrustedPluginOrigin) {
+
+      // Origin 白名单校验：仅信任客户端插件协议、vscode-webview 与本机精确端口，绝不反射任意外站 Origin。
+      const reqOrigin = typeof req.headers.origin === 'string' ? req.headers.origin.trim() : '';
+      const isTrustedPluginOrigin = /^(?:plugin:\/\/agy-hakimipara(?:--|$|[/:])|vscode-webview:\/\/[a-z0-9._-]+$)/i.test(reqOrigin);
+      const isSelfLocalOrigin = (() => {
+        if (!reqOrigin || reqOrigin === 'null') return false;
+        try {
+          const u = new URL(reqOrigin);
+          if (u.protocol !== 'http:' && u.protocol !== 'https:') return false;
+          const h = u.hostname.toLowerCase();
+          if (!['127.0.0.1', 'localhost', '::1', '[::1]'].includes(h)) return false;
+          const op = Number(u.port || (u.protocol === 'https:' ? 443 : 80));
+          return op === Number(boundPort) || op === Number(boundBridgePort);
+        } catch {
+          return false;
+        }
+      })();
+      if (reqOrigin && !isTrustedPluginOrigin && !isSelfLocalOrigin) {
+        sendJson({ ok: false, error: 'Origin 不被允许：拒绝跨域访问本机控制台' }, 403);
+        return;
+      }
+
+      if (req.method === 'OPTIONS') {
+        if (isSidecarReq || isTrustedPluginOrigin || isSelfLocalOrigin) {
+          const optHeaders = {
+            ...(reqOrigin ? { 'access-control-allow-origin': reqOrigin, vary: 'Origin' } : {}),
+            'access-control-allow-methods': 'GET, HEAD, POST, PUT, DELETE, OPTIONS',
+            'access-control-allow-headers': 'Content-Type, X-Sidecar-Token, X-Console-Token, Cache-Control',
+            ...(isTrustedPluginOrigin ? { 'access-control-allow-private-network': 'true' } : {}),
+            ...SECURITY_HEADERS,
+          };
+          res.writeHead(204, optHeaders);
+          res.end();
+          return;
+        }
+      }
+      if (reqOrigin && (isTrustedPluginOrigin || (isSidecarReq && isSelfLocalOrigin))) {
         res.setHeader('access-control-allow-origin', reqOrigin);
         res.setHeader('vary', 'Origin');
-        res.setHeader('access-control-allow-private-network', 'true');
+        if (isTrustedPluginOrigin) res.setHeader('access-control-allow-private-network', 'true');
       }
       if (req.method === 'GET' && url.pathname === '/preload.js' && isSidecarReq) {
-        const preloadShim = `(function(){var p=new URLSearchParams(window.location.search);var b=window.__CAT_SIDECAR__||{};var tok=p.get('token')||b.sidecarToken||'';var cid=p.get('conversationId')||'';if(!window.sidecar){window.sidecar={conversationId:cid,fetch:function(u,o){var init=Object.assign({},o||{});var h=new Headers(init.headers||{});if(tok)h.set('X-Sidecar-Token',tok);if(b.consoleToken&&!h.has('X-Console-Token'))h.set('X-Console-Token',b.consoleToken);if(init.body&&typeof init.body==='string'&&!h.has('Content-Type'))h.set('Content-Type','application/json');init.headers=h;return window.fetch(u,init);}};}})();`;
+        const preloadShim = `(function(){var p=new URLSearchParams(window.location.search);var tok=p.get('token')||'';var cid=p.get('conversationId')||'';if(!window.sidecar){window.sidecar={conversationId:cid,fetch:function(u,o){var init=Object.assign({},o||{});var h=new Headers(init.headers||{});if(tok&&!h.has('X-Sidecar-Token'))h.set('X-Sidecar-Token',tok);if(init.body&&typeof init.body==='string'&&!h.has('Content-Type'))h.set('Content-Type','application/json');init.headers=h;return window.fetch(u,init);}};}})();`;
         res.writeHead(200, { 'content-type': 'application/javascript; charset=utf-8', ...SECURITY_HEADERS });
         res.end(preloadShim);
         return;
@@ -5461,19 +5521,6 @@ async function main() {
       if (req.method === 'GET' && (url.pathname === '/favicon.ico' || url.pathname === '/apple-touch-icon.png')) {
         res.writeHead(204, SECURITY_HEADERS);
         res.end();
-        return;
-      }
-      // Host 头校验（DNS rebinding 硬化）：控制台只监听 127.0.0.1，因此合法请求的 Host
-      // 只可能是 127.0.0.1 / localhost / [::1] 加本端口。攻击者用一个 TTL=0 的域名解析到
-      // 127.0.0.1 时，浏览器会把 evil.com:3100 当作同源，Origin 校验随之失效；卡住 Host
-      // 这一层后，这类请求在进入任何业务分支之前就被拒掉。
-      // 反代/端口转发场景会被一并拒绝——这是有意的（要远程访问请用 SSH 隧道并自行承担）。
-      const hostHeader = String(req.headers.host ?? '');
-      const boundBridgePort = server.address()?.port ?? port;
-      const boundPort = isSidecarReq ? (req.socket?.localPort ?? boundBridgePort) : boundBridgePort;
-      const allowedHosts = [`127.0.0.1:${boundPort}`, `localhost:${boundPort}`, `[::1]:${boundPort}`];
-      if (!isSidecarReq && !allowedHosts.includes(hostHeader.toLowerCase())) {
-        sendJson({ ok: false, error: `Host 头不被允许（${hostHeader || '缺失'}）：控制台只接受本机回环访问` }, 403);
         return;
       }
       if (req.method === 'GET' && url.pathname === '/author-avatar.jpg') {
@@ -5557,17 +5604,17 @@ async function main() {
         }
         return;
       }
-      const sidecarExpectedToken = String(process.env.QQ_CAT_SIDECAR_TOKEN || '').trim();
       const suppliedSidecarToken = String(
         req.headers['x-sidecar-token']
         ?? url.searchParams.get('sidecarToken')
         ?? (isSidecarReq ? url.searchParams.get('token') : '')
+        ?? readBridgeCookie(req, '__cat_sidecar_tok')
         ?? ''
       ).trim();
+      const sidecarShellGet = isSidecarReq && req.method === 'GET' && (url.pathname === '/' || url.pathname === '/index.html' || url.pathname === '/preload.js');
       const sidecarAuthOk = isSidecarReq && (
-        (req.method === 'GET' && (url.pathname === '/' || url.pathname === '/index.html' || url.pathname === '/preload.js'))
-        || !sidecarExpectedToken
-        || (sidecarExpectedToken && tokenEq(suppliedSidecarToken, sidecarExpectedToken))
+        sidecarShellGet
+        || tokenEq(suppliedSidecarToken, runtimeSidecarToken)
       );
       const suppliedToken = String(url.searchParams.get('token') ?? req.headers['x-console-token'] ?? '');
       const tokenMatches = sidecarAuthOk || (() => {
@@ -5823,21 +5870,25 @@ async function main() {
           }
         }
         if (req.method === 'GET' && (url.pathname === '/' || url.pathname === '/index.html')) {
-          res.writeHead(200, { 'content-type': 'text/html; charset=utf-8', ...SECURITY_HEADERS });
+          const pageHeaders = { 'content-type': 'text/html; charset=utf-8', ...SECURITY_HEADERS };
           try {
             let html = fs.readFileSync(path.join(CODE_ROOT, 'public', 'console.html'), 'utf8');
             if (isSidecarReq) {
               const bootPayload = JSON.stringify({
                 embedded: true,
-                consoleToken,
-                sidecarToken: sidecarExpectedToken || '',
                 bridgePort: boundBridgePort,
               }).replace(/</g, '\\u003c');
-              const bootScript = `<script>window.__CAT_SIDECAR__=${bootPayload};try{localStorage.setItem('consoleToken',window.__CAT_SIDECAR__.consoleToken);}catch(e){}</script>`;
-              html = html.replace('<head>', `<head>\n${bootScript}`);
+              const bootScript = `<script src="/preload.js"></script>\n<script>window.__CAT_SIDECAR__=${bootPayload};</script>`;
+              html = html.replace('<head>', () => `<head>\n${bootScript}`);
+              const urlTok = String(url.searchParams.get('sidecarToken') ?? url.searchParams.get('token') ?? '').trim();
+              if (urlTok && tokenEq(urlTok, runtimeSidecarToken)) {
+                pageHeaders['set-cookie'] = `__cat_sidecar_tok=${encodeURIComponent(runtimeSidecarToken)}; HttpOnly; SameSite=Strict; Path=/`;
+              }
             }
+            res.writeHead(200, pageHeaders);
             res.end(html);
           } catch {
+            res.writeHead(500, pageHeaders);
             res.end('控制台页面缺失：public/console.html');
           }
           return;

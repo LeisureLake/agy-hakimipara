@@ -168,6 +168,43 @@ export function resolvePinnedAgyBinary(dataDir = '') {
   }
 }
 
+const ALLOWED_AGY_BINARY_NAMES = new Set([
+  'agy',
+  'agy.exe',
+  'agy.cmd',
+  'antigravity',
+  'antigravity.exe',
+  'antigravity.cmd',
+]);
+
+/**
+ * 校验用户通过控制台或 config.json 配置的 binaryPath，防止被恶意篡改为任意可执行程序。
+ */
+export function validateSafeAgyBinaryPath(rawPath, { checkExists = false } = {}) {
+  const trimmed = String(rawPath ?? '').trim();
+  if (!trimmed) return { ok: true, value: '' };
+  if (trimmed.length > 512 || /[\0\r\n\u0001-\u001f\u007f]/.test(trimmed)) {
+    return { ok: false, error: 'binaryPath 格式无效或包含非法控制字符' };
+  }
+  if (/^(?:\\\\|\/\/)/.test(trimmed)) {
+    return { ok: false, error: '安全拦截：不允许配置网络共享路径 (UNC)' };
+  }
+  const baseName = path.basename(trimmed).toLowerCase();
+  if (!ALLOWED_AGY_BINARY_NAMES.has(baseName)) {
+    return { ok: false, error: '安全拦截：binaryPath 仅允许指向官方 agy / antigravity 可执行文件' };
+  }
+  if (checkExists && /[\\/]/.test(trimmed)) {
+    try {
+      if (!fs.existsSync(trimmed) || !fs.statSync(trimmed).isFile()) {
+        return { ok: false, error: '指定的 agy 可执行文件不存在或不是普通文件' };
+      }
+    } catch {
+      return { ok: false, error: '无法访问指定的 agy 可执行文件路径' };
+    }
+  }
+  return { ok: true, value: trimmed };
+}
+
 export function resolveAgyBinary(configuredPath = '', { dataDir = '' } = {}) {
   const explicit = String(configuredPath || '').trim();
   if (explicit) return explicit;

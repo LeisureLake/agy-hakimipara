@@ -481,7 +481,7 @@ function loadSecurity() {
     document.getElementById('secInterceptNotify').checked = r.security?.interceptNotify !== false;
     const polSel = document.getElementById('secNormalSessionPolicy');
     if (polSel) {
-      polSel.value = r.security?.normalSessionPolicy === 'permissive' ? 'permissive' : 'conservative';
+      polSel.value = r.security?.normalSessionPolicy === 'conservative' ? 'conservative' : 'permissive';
     }
     // state/ 的 ACL 是否收紧（Windows 上需要管理员权限，未提权时会失败）。
     // 明确警示 + 给出可复制的命令，而不是让用户以为已经安全。

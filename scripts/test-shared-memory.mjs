@@ -111,7 +111,7 @@ try {
     decide({ toolCall: { name: 'qq_shared_memory_add', args: { key: 'group:100001', token: 't', content: 'hi' } } }).decision,
     'allow',
   );
-  // (c) 桌面客户端普通日常对话：默认 conservative 返回 ask 交由客户端权限缓存裁决；显式开启 permissive 时无感放行
+  // (c) 桌面客户端普通日常对话：默认 permissive 无感放行常规 MCP 写入；显式开启 conservative 时返回 ask 交由客户端权限缓存裁决
   assert.equal(
     evaluateClientHook(
       {
@@ -121,7 +121,7 @@ try {
       },
       [tmpDir],
     ).decision,
-    'ask',
+    'allow',
   );
   assert.equal(
     evaluateClientHook(
@@ -131,9 +131,9 @@ try {
         toolCall: { name: 'mcp_agy-hakimipara_onebot_desktop_hakimi_memory_add', args: {} },
       },
       [tmpDir],
-      { normalSessionPolicy: 'permissive' },
+      { normalSessionPolicy: 'conservative' },
     ).decision,
-    'allow',
+    'ask',
   );
 
   // 7. 群聊伪造系统标签注入清洗 & 单群短时间高频写入限流校验

@@ -13,7 +13,7 @@ import {
   discoverLocalOneBotConfig,
   text,
 } from '../onebot-client.js';
-import { DEFAULT_AGY_MODEL } from '../agy-client.js';
+import { DEFAULT_AGY_MODEL, validateSafeAgyBinaryPath } from '../agy-client.js';
 import { normalizeBiliConfig } from '../bili-client.js';
 import {
   listRoleSnapshots,
@@ -365,8 +365,9 @@ export function createConsoleAdminRoutes(ctx) {
     if (req.method === 'POST' && url.pathname === '/api/agy/config') {
       const body = await readBody();
       const rawBin = body.binaryPath !== undefined ? String(body.binaryPath ?? '').trim() : String(cfg.agy?.binaryPath ?? '').trim();
-      if (rawBin.includes('\0') || rawBin.length > 512) {
-        sendJson({ ok: false, error: 'binaryPath 格式无效' }, 400);
+      const binCheck = validateSafeAgyBinaryPath(rawBin, { checkExists: Boolean(rawBin && /[\\/]/.test(rawBin)) });
+      if (!binCheck.ok) {
+        sendJson({ ok: false, error: binCheck.error }, 400);
         return true;
       }
       const validModes = ['auto', 'client-ls', 'agy-cli'];
@@ -1019,7 +1020,7 @@ export function createConsoleAdminRoutes(ctx) {
       sendJson({
         security: {
           interceptNotify: sec.interceptNotify !== false,
-          normalSessionPolicy: sec.normalSessionPolicy === 'permissive' ? 'permissive' : 'conservative',
+          normalSessionPolicy: sec.normalSessionPolicy === 'conservative' ? 'conservative' : 'permissive',
         },
         stateDir: {
           hardened: ctx.stateDirHardened,
@@ -1048,9 +1049,9 @@ export function createConsoleAdminRoutes(ctx) {
         next.interceptNotify = true;
       }
       if (body.normalSessionPolicy !== undefined) {
-        next.normalSessionPolicy = body.normalSessionPolicy === 'permissive' ? 'permissive' : 'conservative';
+        next.normalSessionPolicy = body.normalSessionPolicy === 'conservative' ? 'conservative' : 'permissive';
       } else {
-        next.normalSessionPolicy = next.normalSessionPolicy === 'permissive' ? 'permissive' : 'conservative';
+        next.normalSessionPolicy = next.normalSessionPolicy === 'conservative' ? 'conservative' : 'permissive';
       }
       file.security = next;
       atomicWriteJson(configFile, file);

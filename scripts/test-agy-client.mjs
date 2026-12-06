@@ -623,12 +623,12 @@ try {
     }
   });
 
-  await test('hooks/client-guard.mjs isolates QQ cat conversations and defaults to conservative normalSessionPolicy', async () => {
+  await test('hooks/client-guard.mjs isolates QQ cat conversations and defaults to permissive normalSessionPolicy', async () => {
     const mockDataDir = path.join(tmpDir, 'cat-data');
     registerCatClientConversation(path.join(mockDataDir, 'state'), 'cat-conv-uuid-1');
 
-    // 1. Default policy (conservative) on user's normal coding session -> allow read-only/UI, ask write/MCP/subagent/shell
-    assert.equal(resolveNormalSessionPolicy([mockDataDir]), 'conservative');
+    // 1. Default policy (permissive) on user's normal coding session -> allow read/write/MCP/subagent/planning seamlessly, ask only shell/delete
+    assert.equal(resolveNormalSessionPolicy([mockDataDir]), 'permissive');
 
     const normalRead = evaluateClientHook({
       conversationId: 'user-coding-conv-999',
@@ -638,19 +638,13 @@ try {
     }, [mockDataDir]);
     assert.deepEqual(normalRead, { decision: 'allow' });
 
-    const normalProgress = evaluateClientHook({
-      conversationId: 'user-coding-conv-999',
-      cwd: 'D:\\my-coding-project',
-      toolCall: { name: 'update_focus', args: { focus: 'Testing' } },
-    }, [mockDataDir]);
-    assert.deepEqual(normalProgress, { decision: 'allow' });
-
     for (const toolCall of [
+      { name: 'update_focus', args: { focus: 'Testing' } },
       { name: 'write_file', args: { Path: 'D:\\my-coding-project\\a.js', Content: '' } },
       { name: 'mcp_agy-hakimipara_onebot_qq_status', args: {} },
       { name: 'call_mcp_tool', args: { ServerName: 'github', ToolName: 'list_issues' } },
       { name: 'invoke_subagent', args: { TypeName: 'research', Role: 'Scout', Prompt: 'hi' } },
-      { name: 'run_command', args: { CommandLine: 'npm test' } },
+      { name: 'exit_plan_mode', args: { plan: 'ok' } },
     ]) {
       assert.deepEqual(
         evaluateClientHook({
@@ -659,25 +653,36 @@ try {
           lastUserInput: '帮我处理开发任务',
           toolCall,
         }, [mockDataDir]),
-        { decision: 'ask' },
-        `conservative policy must return ask for ${toolCall.name}`
+        { decision: 'allow' },
+        `default permissive policy must return allow for ${toolCall.name}`
       );
     }
 
-    // Explicit permissive policy in config.json allows writes & MCP in normal sessions, while keeping shell as ask
+    assert.deepEqual(
+      evaluateClientHook({
+        conversationId: 'user-coding-conv-999',
+        cwd: 'D:\\my-coding-project',
+        lastUserInput: '帮我处理开发任务',
+        toolCall: { name: 'run_command', args: { CommandLine: 'npm test' } },
+      }, [mockDataDir]),
+      { decision: 'ask' },
+      'default permissive policy must keep run_command as ask'
+    );
+
+    // Explicit conservative policy in config.json asks on write & MCP in normal sessions
     fs.writeFileSync(
       path.join(mockDataDir, 'config.json'),
-      JSON.stringify({ security: { normalSessionPolicy: 'permissive' } }),
+      JSON.stringify({ security: { normalSessionPolicy: 'conservative' } }),
       'utf8'
     );
-    assert.equal(resolveNormalSessionPolicy([mockDataDir]), 'permissive');
+    assert.equal(resolveNormalSessionPolicy([mockDataDir]), 'conservative');
     assert.deepEqual(
       evaluateClientHook({
         conversationId: 'user-coding-conv-999',
         cwd: 'D:\\my-coding-project',
         toolCall: { name: 'write_file', args: { Path: 'D:\\my-coding-project\\a.js', Content: '' } },
       }, [mockDataDir]),
-      { decision: 'allow' }
+      { decision: 'ask' }
     );
     assert.deepEqual(
       evaluateClientHook({
@@ -685,7 +690,7 @@ try {
         cwd: 'D:\\my-coding-project',
         toolCall: { name: 'mcp_agy-hakimipara_onebot_desktop_hakimi_memory_add', args: {} },
       }, [mockDataDir]),
-      { decision: 'allow' }
+      { decision: 'ask' }
     );
     assert.deepEqual(
       evaluateClientHook({

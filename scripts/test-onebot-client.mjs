@@ -22,6 +22,7 @@ import {
 } from '../src/onebot-client.js';
 import { buildMcpConsoleHtml, createConsoleMcpServer, CONSOLE_APP_URI } from '../src/mcp-console-app.js';
 import { checkPluginUpdate, getLocalVersionInfo, INSTALL_META_FILE, performOnlineUpdate, resolveRepoSlug } from '../src/self-updater.js';
+import { createSidecarRequestHandler, isAllowedSidecarHost, isAllowedSidecarOrigin } from '../sidecars/cat_studio/main.mjs';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const ROOT = path.resolve(__dirname, '..');
@@ -661,13 +662,42 @@ await test('Bridge E2E boot: isolated QQ_CAT_DATA_DIR + Reverse WS + Console Onb
     const unauth = await fetch(`http://127.0.0.1:${bridgePort}/api/status`);
     assert.equal(unauth.status, 401);
 
-    // 2. Sidecar port serves console HTML without X-Frame-Options: DENY and injects __CAT_SIDECAR__
+    // 2. Sidecar port serves console HTML without X-Frame-Options: DENY, NEVER leaks consoleToken, blocks unauthenticated API, bad Host & bad Origin
     const sidecarHtmlRes = await fetch(`http://127.0.0.1:${sidecarPort}/`);
     assert.equal(sidecarHtmlRes.status, 200);
     assert.equal(sidecarHtmlRes.headers.get('x-frame-options'), null);
+    assert.ok(String(sidecarHtmlRes.headers.get('content-security-policy') || '').includes('frame-ancestors'));
     const sidecarHtml = await sidecarHtmlRes.text();
     assert.ok(sidecarHtml.includes('window.__CAT_SIDECAR__'));
+    assert.ok(!sidecarHtml.includes(consoleToken), 'Sidecar GET / must NEVER embed consoleToken in HTML');
+    assert.ok(!sidecarHtml.includes('localStorage.setItem'), 'Sidecar GET / must NEVER write consoleToken to localStorage');
     assert.ok(sidecarHtml.includes('机器人接入'));
+
+    // Unauthenticated API on Sidecar port must fail 401 even when QQ_CAT_SIDECAR_TOKEN is unset
+    const sidecarUnauthApi = await fetch(`http://127.0.0.1:${sidecarPort}/api/status`);
+    assert.equal(sidecarUnauthApi.status, 401, 'Sidecar /api/status without token must return 401');
+
+    // Cross-origin request from arbitrary website must fail 403 without CORS reflection
+    const sidecarBadOrigin = await fetch(`http://127.0.0.1:${sidecarPort}/`, {
+      headers: { Origin: 'https://evil-attacker.example' },
+    });
+    assert.equal(sidecarBadOrigin.status, 403, 'Sidecar must reject arbitrary Origin with 403');
+    assert.equal(sidecarBadOrigin.headers.get('access-control-allow-origin'), null);
+    assert.equal(sidecarBadOrigin.headers.get('access-control-allow-private-network'), null);
+
+    // Forged Host header (DNS Rebinding) on Sidecar port must fail 403
+    const rebindStatus = await new Promise((resolve, reject) => {
+      const r = http.request({
+        host: '127.0.0.1',
+        port: sidecarPort,
+        path: '/',
+        method: 'GET',
+        headers: { Host: `evil-rebind.example:${sidecarPort}` },
+      }, (resp) => { resp.resume(); resolve(resp.statusCode); });
+      r.on('error', reject);
+      r.end();
+    });
+    assert.equal(rebindStatus, 403, 'Sidecar must reject non-loopback Host header (DNS Rebinding protection)');
 
     // 3. Connect mock NapCat reverse WS client into bridgePort
     peer = await dialReverseMockBot({ port: bridgePort, token: 'e2e-ob-tok' });
@@ -809,6 +839,62 @@ await test('Bridge E2E boot: isolated QQ_CAT_DATA_DIR + Reverse WS + Console Onb
     assert.equal(cgJson.ok, true);
     assert.equal(cgJson.contextGuard?.enabled, false, 'loadConfig must preserve agy.contextGuard.enabled=false');
     assert.equal(cgJson.contextGuard?.maxTurnsPerConv, 9, 'loadConfig must preserve agy.contextGuard.maxTurnsPerConv');
+
+    // 10. Security: POST /api/agy/config must reject non-official / arbitrary binaryPath executables (prevent Token->RCE)
+    for (const evilBin of ['C:\\Windows\\System32\\cmd.exe', '/bin/sh', '\\\\evil-server\\share\\agy.exe', 'calc.exe']) {
+      const evilRes = await fetch(`http://127.0.0.1:${bridgePort}/api/agy/config`, {
+        method: 'POST',
+        headers: {
+          'content-type': 'application/json',
+          'x-console-token': consoleToken,
+        },
+        body: JSON.stringify({ backendMode: 'agy-cli', binaryPath: evilBin }),
+      });
+      assert.equal(evilRes.status, 400, `POST /api/agy/config must block arbitrary binaryPath: ${evilBin}`);
+    }
+
+    // 11. Security: standalone Sidecar proxy shell (sidecars/cat_studio/main.mjs) Host / Origin / Token isolation
+    assert.equal(isAllowedSidecarHost('127.0.0.1:4100', 4100), true);
+    assert.equal(isAllowedSidecarHost('evil-rebind.com:4100', 4100), false);
+    assert.equal(isAllowedSidecarOrigin('plugin://agy-hakimipara--cat_studio-4100', 4100, bridgePort), true);
+    assert.equal(isAllowedSidecarOrigin('https://evil.example', 4100, bridgePort), false);
+    assert.equal(isAllowedSidecarOrigin('null', 4100, bridgePort), false);
+
+    const proxyHandler = createSidecarRequestHandler({
+      sidecarPort: 0,
+      sidecarToken: '',
+      codeRoot: ROOT,
+      readBridgePortFn: () => bridgePort,
+      readConsoleTokenFn: () => consoleToken,
+      ensureBackendAliveFn: async () => bridgePort,
+    });
+    const proxySrv = http.createServer(proxyHandler);
+    await new Promise((res) => proxySrv.listen(0, '127.0.0.1', res));
+    try {
+      const pPort = proxySrv.address().port;
+      const htmlRes = await fetch(`http://127.0.0.1:${pPort}/`);
+      assert.equal(htmlRes.status, 200);
+      const htmlBody = await htmlRes.text();
+      assert.ok(!htmlBody.includes(consoleToken), 'cat_studio GET / must NEVER leak consoleToken in HTML');
+      assert.ok(!htmlBody.includes(proxyHandler.effectiveSidecarToken), 'cat_studio GET / must NEVER leak sidecarToken in HTML');
+
+      const unauthApi = await fetch(`http://127.0.0.1:${pPort}/api/status`);
+      assert.equal(unauthApi.status, 401, 'cat_studio proxy must reject unauthenticated /api/status with 401');
+
+      const evilCors = await fetch(`http://127.0.0.1:${pPort}/api/status`, {
+        method: 'OPTIONS',
+        headers: { Origin: 'https://evil.example' },
+      });
+      assert.equal(evilCors.status, 403, 'cat_studio proxy must block evil Origin OPTIONS with 403');
+      assert.equal(evilCors.headers.get('access-control-allow-origin'), null);
+
+      const authApi = await fetch(`http://127.0.0.1:${pPort}/api/status`, {
+        headers: { 'x-sidecar-token': proxyHandler.effectiveSidecarToken },
+      });
+      assert.equal(authApi.status, 200, 'cat_studio proxy must allow valid X-Sidecar-Token');
+    } finally {
+      proxySrv.close();
+    }
   } finally {
     peer?.close();
     child.kill();
