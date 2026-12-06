@@ -832,6 +832,7 @@ async function applyV2WakeEcoPreset(presetId) {
     lively: {
       label: '🔥 活跃群聊档（互动 + 控耗）',
       disableSlang: false,
+      enableSlang: true,
       wake: {
         defaultMode: 'diving',
         preSleepWaitEnabled: false,
@@ -925,6 +926,7 @@ async function applyV2WakeEcoPreset(presetId) {
       }
       if (typeof renderV2WakeMonitor === 'function') void renderV2WakeMonitor();
       if (typeof refreshSlang === 'function') try { await refreshSlang(); } catch {}
+      if (typeof refreshV2HubSlangCfg === 'function') try { await refreshV2HubSlangCfg(); } catch {}
       await refresh();
       if (typeof syncV2PresetCards === 'function') {
         syncV2PresetCards(presetId);
