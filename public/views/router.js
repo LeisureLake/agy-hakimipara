@@ -270,6 +270,7 @@ function setConsolePage(page, { updateHash = true, focus = false, target = '' } 
     if (typeof loadVoiceLibrary === 'function') loadVoiceLibrary();
     if (typeof renderV2WakeMonitor === 'function') void renderV2WakeMonitor();
     if (typeof loadSilenceJudge === 'function') void loadSilenceJudge();
+    if (!cgFormInitialized && typeof refreshSessions === 'function') void refreshSessions();
   }
   if (page === 'onboarding' && typeof loadOnboardingConfig === 'function') loadOnboardingConfig();
   // 实时围观仅在 live 页且前台可见时建立 SSE 流，切离页面立即释放连接，杜绝占满 Chromium 同源 6 连接上限。

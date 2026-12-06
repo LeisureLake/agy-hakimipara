@@ -7169,48 +7169,6 @@ button:active:not(:disabled) {
         </div>
       </div>
     </section>
-<section id="section-context-guard" data-page="sessions" class="card span-all">
-      <div class="card-head-unified">
-        <div>
-          <h2>🛡️ 上下文瘦身护栏</h2>
-          <div class="meta" id="cgSummaryText">读取中…</div>
-        </div>
-        <div class="card-head-actions">
-          <button type="button" class="small" id="cgCompactAllBtn">🧹 全部瘦身</button>
-          <button type="button" class="small primary" id="cgSaveBtn">💾 保存护栏设置</button>
-        </div>
-      </div>
-      <div class="meta" id="cgStatusMsg" role="status"></div>
-      <div id="cgEditPanel" style="margin-top:10px">
-        <div class="setting-list">
-          <label class="setting-row" style="cursor:pointer">
-            <div class="setting-row-info">
-              <span class="setting-row-title">启用自动定量换新与冷场缓存防暴击保护</span>
-              <div class="setting-row-desc">达到阈值时在下一轮唤醒前静默切换轻量新会话，并接力注入全量角色卡 + 长期记忆 + 黑话 + 近期前情（瘦身不失忆）。</div>
-            </div>
-            <div class="setting-row-ctrl"><input type="checkbox" id="cgEnabled" checked></div>
-          </label>
-        </div>
-        <div class="row" style="flex-wrap:wrap;gap:12px;margin-top:10px">
-          <div style="flex:1;min-width:170px">
-            <label for="cgMaxTokens">上下文体积上限 (Token)</label>
-            <input type="number" id="cgMaxTokens" min="15000" max="500000" step="5000" value="80000">
-          </div>
-          <div style="flex:1;min-width:160px">
-            <label for="cgMaxTurns">连续唤醒轮数上限 (轮)</label>
-            <input type="number" id="cgMaxTurns" min="3" max="500" step="1" value="25">
-          </div>
-          <div style="flex:1;min-width:180px">
-            <label for="cgIdleMinutes">冷场防缓存暴击空闲分钟 (0=关)</label>
-            <input type="number" id="cgIdleMinutes" min="0" max="1440" step="5" value="55">
-          </div>
-          <div style="flex:1;min-width:160px">
-            <label for="cgCarryover">换新接力近期对话 (条)</label>
-            <input type="number" id="cgCarryover" min="0" max="40" step="2" value="14">
-          </div>
-        </div>
-      </div>
-    </section>
     <section id="section-whitelist-hub" data-page="sessions" class="card span-all">
       <div class="card-head-unified">
         <div>
@@ -7273,6 +7231,7 @@ button:active:not(:disabled) {
           <div class="meta">行首开关控制白名单准入，修改后底部浮出保存栏；点击任意一行打开右侧详情抽屉（查看唤醒条件、初始提示词与本群工具日志）。</div>
         </div>
         <div class="card-head-actions">
+          <button type="button" class="small" id="sessionsCompactAllBtn" title="无损瘦身全部活跃会话上下文，保留记忆与近期前情">🧹 全部瘦身</button>
           <button type="button" class="small" id="sessionsRefreshBtn">↻ 刷新列表</button>
         </div>
       </div>
@@ -8034,20 +7993,63 @@ button:active:not(:disabled) {
               <label style="flex:1">无行动兜底次数</label><input type="number" id="v2NoActionLimit" min="1" style="width:80px">
               <label style="flex:1">唤醒收尾提醒次数</label><input type="number" id="v2MaxWakeConfigReminders" min="1" style="width:80px">
             </div>
-            <div class="setting-list" style="margin-top:10px">
-              <div class="setting-row">
-                <div class="setting-row-info">
-                  <span class="setting-row-title">启用沉睡前强制等待</span>
-                  <div class="setting-row-desc">AI 设置潜水/下一次唤醒前，默认必须先等够该观察窗口（分）；0 表示不限制。</div>
-                </div>
-                <div class="setting-row-ctrl">
-                  <input type="number" id="v2PreSleepWaitMin" min="0" step="1" style="width:80px" aria-label="沉睡前强制等待（分）">
-                  <input type="checkbox" id="v2PreSleepWaitEnabled" aria-label="启用沉睡前强制等待">
+              <div class="setting-list" style="margin-top:10px">
+                <div class="setting-row">
+                  <div class="setting-row-info">
+                    <span class="setting-row-title">启用沉睡前强制等待</span>
+                    <div class="setting-row-desc">AI 设置潜水/下一次唤醒前，默认必须先等够该观察窗口（分）；0 表示不限制。</div>
+                  </div>
+                  <div class="setting-row-ctrl">
+                    <input type="number" id="v2PreSleepWaitMin" min="0" step="1" style="width:80px" aria-label="沉睡前强制等待（分）">
+                    <input type="checkbox" id="v2PreSleepWaitEnabled" aria-label="启用沉睡前强制等待">
+                  </div>
                 </div>
               </div>
             </div>
+          </details>
+
+        <div id="section-context-guard" class="wake-monitor-panel" style="margin-top:12px">
+          <div class="wake-monitor-head">
+            <div>
+              <strong style="font-size:13px">🛡️ 上下文瘦身护栏</strong>
+              <span class="meta" id="cgSummaryText" style="margin-left:8px">读取中…</span>
+            </div>
+            <div style="display:flex;gap:8px;align-items:center;flex-wrap:wrap">
+              <button type="button" class="small" id="cgCompactAllBtn">🧹 全部瘦身</button>
+              <button type="button" class="small primary" id="cgSaveBtn">💾 保存护栏设置</button>
+            </div>
           </div>
-        </details>
+          <div class="meta" id="cgStatusMsg" role="status"></div>
+          <div id="cgEditPanel" style="margin-top:10px">
+            <div class="setting-list">
+              <label class="setting-row" style="cursor:pointer">
+                <div class="setting-row-info">
+                  <span class="setting-row-title">启用自动定量换新与冷场缓存防暴击保护</span>
+                  <div class="setting-row-desc">达到阈值时在下一轮唤醒前静默切换轻量新会话，并接力注入全量角色卡 + 长期记忆 + 黑话 + 近期前情（瘦身不失忆）。</div>
+                </div>
+                <div class="setting-row-ctrl"><input type="checkbox" id="cgEnabled" checked></div>
+              </label>
+            </div>
+            <div class="row" style="flex-wrap:wrap;gap:12px;margin-top:10px">
+              <div style="flex:1;min-width:170px">
+                <label for="cgMaxTokens">上下文体积上限 (Token)</label>
+                <input type="number" id="cgMaxTokens" min="15000" max="500000" step="5000" value="80000">
+              </div>
+              <div style="flex:1;min-width:160px">
+                <label for="cgMaxTurns">连续唤醒轮数上限 (轮)</label>
+                <input type="number" id="cgMaxTurns" min="3" max="500" step="1" value="25">
+              </div>
+              <div style="flex:1;min-width:180px">
+                <label for="cgIdleMinutes">冷场防缓存暴击空闲分钟 (0=关)</label>
+                <input type="number" id="cgIdleMinutes" min="0" max="1440" step="5" value="55">
+              </div>
+              <div style="flex:1;min-width:160px">
+                <label for="cgCarryover">换新接力近期对话 (条)</label>
+                <input type="number" id="cgCarryover" min="0" max="40" step="2" value="14">
+              </div>
+            </div>
+          </div>
+        </div>
       </div>
 
       <div class="v2-main-panel" id="v2PanelFeatures" data-v2-panel="features" hidden>

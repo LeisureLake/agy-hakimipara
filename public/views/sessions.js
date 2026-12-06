@@ -642,6 +642,10 @@ document.getElementById('sessionsRefreshBtn')?.addEventListener('click', () => {
   if (typeof fetchContactsQuietly === 'function') void fetchContactsQuietly({ manual: false });
 });
 
+document.getElementById('sessionsCompactAllBtn')?.addEventListener('click', () => {
+  document.getElementById('cgCompactAllBtn')?.click();
+});
+
 document.getElementById('sessKindTabs')?.addEventListener('click', (ev) => {
   const btn = ev.target.closest('[data-sess-kind]');
   if (!btn) return;
