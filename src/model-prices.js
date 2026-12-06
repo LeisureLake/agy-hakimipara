@@ -120,12 +120,14 @@ export const DEFAULT_PRICE_TABLE = {
 };
 
 /**
- * Google 官方 API 价目表（USD / 百万 token，全天 24 小时统一单价，无峰谷倍乘）。
- * 覆盖 AGY CLI 常见 Gemini / Claude / GPT-OSS 模型；输出单价已按官方口径含思考（thinking/reasoning）token。
- * 其中 Carbon / Argon / 3.8 Flash 当前为 2026 年首发优惠价（Introductory）。
+ * Google / Antigravity 官方 API 价目表（USD / 百万 token，全天 24 小时统一单价，无峰谷倍乘）。
+ * - 思考程度（low / medium / high / xhigh / max / minimal）不影响单价，只要同一基础模型即按同一单价计费；
+ * - 输出单价已按官方口径含思考（thinking / reasoning）token；
+ * - Gemini 4 Carbon / Argon 11 月首发优惠已于 2026-11-30 结束，2026-12-01 起按标准正价 $0.20 / $4.00 / $20.00 计费；
+ * - Gemini 3.8 / 3.6 Flash 为 2026-12-31 前优惠价（$0.075 / $0.75 / $3.75）。
  */
 export const GOOGLE_OFFICIAL_PRICE_TABLE = {
-  version: '2026-11-27',
+  version: '2026-12-06',
   currency: 'USD',
   symbol: '$',
   unit: 1e6,
@@ -134,121 +136,120 @@ export const GOOGLE_OFFICIAL_PRICE_TABLE = {
   peakWeekdays: [],
   holidays: [],
   models: {
-    'gemini-4-neon-low': {
-      label: 'Gemini 4 Neon (Low)',
+    'gemini-4-carbon': {
+      label: 'Gemini 4 Carbon（全思考档位统一）',
+      off: { cacheHit: 0.2, cacheMiss: 4, cacheWrite: 4, output: 20 }
+    },
+    'gemini-4-argon': {
+      label: 'Gemini 4 Argon（全思考档位统一）',
+      off: { cacheHit: 0.2, cacheMiss: 4, cacheWrite: 4, output: 20 }
+    },
+    'gemini-4-neon': {
+      label: 'Gemini 4 Neon（全思考档位统一）',
       off: { cacheHit: 0.15, cacheMiss: 3, cacheWrite: 3, output: 15 }
     },
-    'gemini-4-neon-medium': {
-      label: 'Gemini 4 Neon (Medium)',
-      off: { cacheHit: 0.15, cacheMiss: 3, cacheWrite: 3, output: 15 }
-    },
-    'gemini-4-neon-high': {
-      label: 'Gemini 4 Neon (High)',
-      off: { cacheHit: 0.15, cacheMiss: 3, cacheWrite: 3, output: 15 }
-    },
-    'gemini-4-neon-xhigh': {
-      label: 'Gemini 4 Neon (XHigh)',
-      off: { cacheHit: 0.15, cacheMiss: 3, cacheWrite: 3, output: 15 }
-    },
-    'gemini-pro-orchestrator-neon': {
-      label: 'Gemini Pro Orchestrator (Neon)',
-      off: { cacheHit: 0.15, cacheMiss: 3, cacheWrite: 3, output: 15 }
-    },
-    'gemini-4-carbon-low': {
-      label: 'Gemini 4 Carbon (Low, Intro)',
-      off: { cacheHit: 0.1, cacheMiss: 2, cacheWrite: 2, output: 10 }
-    },
-    'gemini-4-carbon-medium': {
-      label: 'Gemini 4 Carbon (Medium, Intro)',
-      off: { cacheHit: 0.1, cacheMiss: 2, cacheWrite: 2, output: 10 }
-    },
-    'gemini-4-carbon-high': {
-      label: 'Gemini 4 Carbon (High, Intro)',
-      off: { cacheHit: 0.1, cacheMiss: 2, cacheWrite: 2, output: 10 }
-    },
-    'gemini-pro-orchestrator': {
-      label: 'Gemini Pro Orchestrator (Carbon, Intro)',
-      off: { cacheHit: 0.1, cacheMiss: 2, cacheWrite: 2, output: 10 }
-    },
-    'gemini-4-argon-low': {
-      label: 'Gemini 4 Argon (Low, Intro)',
-      off: { cacheHit: 0.1, cacheMiss: 2, cacheWrite: 2, output: 10 }
-    },
-    'gemini-4-argon-medium': {
-      label: 'Gemini 4 Argon (Medium, Intro)',
-      off: { cacheHit: 0.1, cacheMiss: 2, cacheWrite: 2, output: 10 }
-    },
-    'gemini-4-argon-high': {
-      label: 'Gemini 4 Argon (High, Intro)',
-      off: { cacheHit: 0.1, cacheMiss: 2, cacheWrite: 2, output: 10 }
-    },
-    'gemini-pro-orchestrator-argon': {
-      label: 'Gemini Pro Orchestrator (Argon, Intro)',
-      off: { cacheHit: 0.1, cacheMiss: 2, cacheWrite: 2, output: 10 }
-    },
-    'gemini-4-hydrogen-low': {
-      label: 'Gemini 4 Hydrogen (Low)',
+    'gemini-4-hydrogen': {
+      label: 'Gemini 4 Hydrogen（全思考档位统一）',
       off: { cacheHit: 0.075, cacheMiss: 1.5, cacheWrite: 1.5, output: 7.5 }
     },
-    'gemini-4-hydrogen-medium': {
-      label: 'Gemini 4 Hydrogen (Medium)',
-      off: { cacheHit: 0.075, cacheMiss: 1.5, cacheWrite: 1.5, output: 7.5 }
-    },
-    'gemini-4-hydrogen-high': {
-      label: 'Gemini 4 Hydrogen (High)',
-      off: { cacheHit: 0.075, cacheMiss: 1.5, cacheWrite: 1.5, output: 7.5 }
-    },
-    'gemini-4-hydrogen-xhigh': {
-      label: 'Gemini 4 Hydrogen (XHigh)',
-      off: { cacheHit: 0.075, cacheMiss: 1.5, cacheWrite: 1.5, output: 7.5 }
-    },
-    'gemini-3.8-flash-low': {
-      label: 'Gemini 3.8 Flash (Low, Intro)',
+    'gemini-3.8-flash': {
+      label: 'Gemini 3.8 Flash（2026-12-31 前优惠价）',
       off: { cacheHit: 0.075, cacheMiss: 0.75, cacheWrite: 0.75, output: 3.75 }
     },
-    'gemini-3.8-flash-medium': {
-      label: 'Gemini 3.8 Flash (Medium, Intro)',
-      off: { cacheHit: 0.075, cacheMiss: 0.75, cacheWrite: 0.75, output: 3.75 }
-    },
-    'gemini-3.8-flash-high': {
-      label: 'Gemini 3.8 Flash (High, Intro)',
+    'gemini-3.6-flash': {
+      label: 'Gemini 3.6 Flash（2026-12-31 前优惠价）',
       off: { cacheHit: 0.075, cacheMiss: 0.75, cacheWrite: 0.75, output: 3.75 }
     },
     'gemini-3.5-flash-lite': {
       label: 'Gemini 3.5 Flash-Lite',
       off: { cacheHit: 0.03, cacheMiss: 0.3, cacheWrite: 0.3, output: 2.5 }
     },
-    'claude-opus-5-5-low': {
-      label: 'Claude Opus 5.5 (Low)',
+    'claude-opus-5-5': {
+      label: 'Claude Opus 5.5（全思考档位统一）',
       off: { cacheHit: 0.2, cacheMiss: 4, cacheWrite: 5, output: 20 }
     },
-    'claude-opus-5-5-medium': {
-      label: 'Claude Opus 5.5 (Medium)',
-      off: { cacheHit: 0.2, cacheMiss: 4, cacheWrite: 5, output: 20 }
-    },
-    'claude-opus-5-5-high': {
-      label: 'Claude Opus 5.5 (High)',
-      off: { cacheHit: 0.2, cacheMiss: 4, cacheWrite: 5, output: 20 }
-    },
-    'claude-sonnet-5-5-low': {
-      label: 'Claude Sonnet 5.5 (Low)',
+    'claude-sonnet-5-5': {
+      label: 'Claude Sonnet 5.5（全思考档位统一）',
       off: { cacheHit: 0.1, cacheMiss: 2, cacheWrite: 2.5, output: 10 }
     },
-    'claude-sonnet-5-5-medium': {
-      label: 'Claude Sonnet 5.5 (Medium)',
-      off: { cacheHit: 0.1, cacheMiss: 2, cacheWrite: 2.5, output: 10 }
+    'claude-haiku-5-5': {
+      label: 'Claude Haiku 5.5（≤100K 档）',
+      off: { cacheHit: 0.01, cacheMiss: 0.1, cacheWrite: 0.125, output: 0.5 }
     },
-    'claude-sonnet-5-5-high': {
-      label: 'Claude Sonnet 5.5 (High)',
-      off: { cacheHit: 0.1, cacheMiss: 2, cacheWrite: 2.5, output: 10 }
-    },
-    'gpt-oss-120b-medium': {
-      label: 'GPT-OSS 120B (Medium)',
+    'gpt-oss-120b': {
+      label: 'GPT-OSS 120B（全思考档位统一）',
       off: { cacheHit: 0.075, cacheMiss: 0.15, cacheWrite: 0.15, output: 0.6 }
     }
   },
-  fallbackModel: 'gemini-4-neon-high'
+  fallbackModel: 'gemini-4-neon'
 };
+
+/** 常见架构别名与 Orchestrator 路由名映射回基础计费模型。 */
+const MODEL_BASE_ALIAS_MAP = Object.freeze({
+  'gemini-pro-orchestrator-neon': 'gemini-4-neon',
+  'orchestrator-neon': 'gemini-4-neon',
+  'gemini-pro-orchestrator-argon': 'gemini-4-argon',
+  'orchestrator-argon': 'gemini-4-argon',
+  'gemini-pro-orchestrator-hydrogen': 'gemini-4-hydrogen',
+  'orchestrator-hydrogen': 'gemini-4-hydrogen',
+  'gemini-pro-orchestrator': 'gemini-4-carbon',
+  'gemini-pro-orchestrator-carbon': 'gemini-4-carbon',
+  'orchestrator-carbon': 'gemini-4-carbon',
+  pro: 'gemini-4-carbon',
+  flash: 'gemini-3.8-flash',
+  flash_lite: 'gemini-3.5-flash-lite',
+  'flash-lite': 'gemini-3.5-flash-lite',
+});
+
+/**
+ * 剥离模型名中的思考程度 / 档位后缀并做别名归一化，使同模型不同思考程度共用同一价格。
+ * 若原名已在价目表中精确登记（如自定义覆盖项），则外层会优先直接命中原名。
+ */
+export function normalizePriceModelKey(model) {
+  let s = String(model ?? '').trim().toLowerCase();
+  if (!s) return '';
+  s = s.replace(/\s*[\(\[（【]\s*(?:minimal|low|medium|high|xhigh|max|tiered|thinking)\s*[\)\]）】]\s*$/i, '').trim();
+  s = s.replace(/(?:-(?:minimal|low|medium|high|xhigh|max|tiered|thinking))+(?=$|-preview\b)/gi, '');
+  s = s.replace(/\s+/g, '-');
+  return MODEL_BASE_ALIAS_MAP[s] || s;
+}
+
+function lookupPriceModelEntry(key, table) {
+  const models = table?.models;
+  if (!models || typeof models !== 'object') return null;
+  if (!key) return null;
+
+  if (Object.prototype.hasOwnProperty.call(models, key)) {
+    return { matchedKey: key, entry: models[key] };
+  }
+
+  const lowerKey = key.toLowerCase();
+  const findCaseInsensitive = (target) => {
+    for (const [k, v] of Object.entries(models)) {
+      if (k.toLowerCase() === target) return { matchedKey: k, entry: v };
+    }
+    return null;
+  };
+
+  const directCi = findCaseInsensitive(lowerKey);
+  if (directCi) return directCi;
+
+  const baseKey = normalizePriceModelKey(key);
+  if (baseKey && baseKey !== lowerKey) {
+    const baseHit = findCaseInsensitive(baseKey);
+    if (baseHit) return baseHit;
+  }
+
+  // 若旧配置覆盖项写的是带思考后缀的键名，也允许基础名双向兜底命中（只针对同基础模型）
+  if (baseKey) {
+    for (const [k, v] of Object.entries(models)) {
+      if (normalizePriceModelKey(k) === baseKey) {
+        return { matchedKey: k, entry: v };
+      }
+    }
+  }
+  return null;
+}
 
 /** 合并用户配置的价目表覆盖项（config.json 的 `pricing` 字段），失败时回落到基准价目表。 */
 export function resolvePriceTable(override, baseTable = DEFAULT_PRICE_TABLE) {
@@ -314,11 +315,12 @@ export function isPeakAt(atMs, table = DEFAULT_PRICE_TABLE) {
   return (table.peakWindows ?? []).some(([start, end]) => Number.isFinite(start) && Number.isFinite(end) && hour >= start && hour < end);
 }
 
-/** 取某模型在某一时刻生效的单价（含峰谷判定）。 */
+/** 取某模型在某一时刻生效的单价（含峰谷判定与思考程度无关归一化）。 */
 export function ratesAt(model, atMs, table = DEFAULT_PRICE_TABLE) {
   const key = String(model ?? '').trim();
-  const entry = table.models[key];
-  const chosen = entry ?? table.models[table.fallbackModel];
+  const matched = key ? lookupPriceModelEntry(key, table) : null;
+  const fallbackHit = !key ? lookupPriceModelEntry(table.fallbackModel, table) : null;
+  const chosen = matched?.entry ?? fallbackHit?.entry ?? table.models[table.fallbackModel];
   const off = chosen.off;
   const hasPeak = table.peakMultiplier !== 1 && Array.isArray(table.peakWindows) && table.peakWindows.length > 0;
   const peak = isPeakAt(atMs, table);
@@ -331,7 +333,7 @@ export function ratesAt(model, atMs, table = DEFAULT_PRICE_TABLE) {
     currency: table.currency,
     symbol: table.symbol,
     unit: table.unit,
-    estimated: !entry,
+    estimated: Boolean(key && !matched),
     cacheHit: off.cacheHit * factor,
     cacheMiss: off.cacheMiss * factor,
     cacheWrite: (Number.isFinite(off.cacheWrite) ? off.cacheWrite : off.cacheMiss) * factor,

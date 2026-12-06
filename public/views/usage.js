@@ -373,14 +373,16 @@ function renderUsagePrices(pt) {
     ? '美元 / 百万 token'
     : (pt.currency === 'CNY' || sym === '¥' ? '元 / 百万 token' : `${pt.currency || sym} / 百万 token`);
   let html = isFlat
-    ? `<div style="margin-bottom:6px">价目表版本 <code>${esc(pt.version)}</code> ｜ Google 官方 USD 价目表（全天统一单价，输出含思考 token）</div>`
+    ? `<div style="margin-bottom:6px">价目表版本 <code>${esc(pt.version)}</code> ｜ 官方 USD 价目表（全天统一单价，同模型不同思考程度同价，输出含思考 token）</div>`
     : `<div style="margin-bottom:6px">价目表版本 <code>${esc(pt.version)}</code> ｜ 高峰时段为北京时间的 ${esc(pt.peakMultiplier || 2)} 倍价（周一至周五 9:00-12:00、14:00-18:00，法定节假日除外，已内置 ${esc(pt.holidayCount)} 天假期）</div>`;
   html += '<table><tr><th>模型</th><th class="num">缓存命中</th><th class="num">缓存未命中</th><th class="num">输出</th></tr>';
   for (const [name, m] of Object.entries(pt.models)) {
     // 单价与货币符号都可能来自 config.json 的 pricing 覆盖项（运维可写），
     // 不能直接拼进 innerHTML：这里统一走 esc() （数字原样显示仍然是数字）。
     const price = (v) => esc(sym + (Number.isFinite(Number(v)) ? Number(v) : (v ?? '')));
-    html += `<tr><td><code>${esc(name)}</code><div class="meta">${esc(m.label)}</div></td>`
+    const hasCustomWrite = Number.isFinite(Number(m.off?.cacheWrite)) && Number(m.off?.cacheWrite) !== Number(m.off?.cacheMiss);
+    const subLabel = hasCustomWrite ? `${m.label || name} · 缓存写入 ${sym}${Number(m.off.cacheWrite)}/M` : (m.label || name);
+    html += `<tr><td><code>${esc(name)}</code><div class="meta">${esc(subLabel)}</div></td>`
       + `<td class="num">${price(m.off?.cacheHit)}</td>`
       + `<td class="num">${price(m.off?.cacheMiss)}</td>`
       + `<td class="num">${price(m.off?.output)}</td></tr>`;
@@ -404,7 +406,7 @@ async function refreshUsage() {
     const desc = document.getElementById('usagePricingDesc');
     if (desc) {
       desc.innerHTML = usageIsFlatPricing
-        ? '数据来源是会话事件里的 provider usage。金额按 <b>Google 官方 API 价目表</b>（USD，24 小时统一单价、不区分峰谷时段）折算；输出单价含思考（thinking/reasoning）token。'
+        ? '数据来源是会话事件里的 provider usage。金额按 <b>官方最新 USD 价目表</b>（24 小时统一单价、同模型不区分思考程度）折算；输出单价含思考（thinking/reasoning）token。'
         : `数据来源是会话事件里的实时 Token 用量统计，包含累计总量、各群/私聊分项归属与逐轮调用明细（时段倍乘系数 ${esc(pt.peakMultiplier || 1)}x）。`;
     }
     const legend = document.getElementById('usageLegend');

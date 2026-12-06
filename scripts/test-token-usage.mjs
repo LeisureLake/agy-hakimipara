@@ -279,15 +279,56 @@ assert(usageOfEvent({ type: 'assistant/message', data: { usage: { inputTokens: 1
 assert(usageFromStream([{ usage: { inputTokens: 7 } }, { text: 'x' }])?.inputTokens === 7, 'usageFromStream 从流尾部找 usage');
 assert(usageOfEvent({ type: 'tool/call', data: {} }) === undefined, '非 assistant 事件不产生 usage');
 
-// ── Google 官方价目表（USD，24 小时统一价）───────────────────────────────
+// ── Google 官方价目表（USD，24 小时统一价，思考程度无关）─────────────────
 const gTable = resolvePriceTable(null, GOOGLE_OFFICIAL_PRICE_TABLE);
 assert(gTable.currency === 'USD' && gTable.symbol === '$', 'Google 价目表币种为 USD / $');
+assert(gTable.version === '2026-12-06', `Google 价目表已更新至 2026-12-06（实得 ${gTable.version}）`);
 assert(gTable.peakMultiplier === 1 && gTable.peakWindows.length === 0, 'Google 价目表全天统一单价（无峰谷倍乘）');
+const gBaseNow = ratesAt(undefined, mon('10:00'), gTable);
+assert(gBaseNow.estimated === false, '未指定模型时 nowTier 直接取基准 fallbackModel，不应误标 estimated=true');
+
+// 同模型不同思考程度 + Orchestrator 路由名统一同价
 const gNeonPeak = ratesAt('gemini-4-neon-high', mon('10:00'), gTable);
-const gNeonOff = ratesAt('gemini-4-neon-high', mon('22:00'), gTable);
+const gNeonOff = ratesAt('gemini-4-neon-low', mon('22:00'), gTable);
+const gNeonXhigh = ratesAt('gemini-4-neon-xhigh', mon('10:00'), gTable);
+const gNeonOrch = ratesAt('gemini-pro-orchestrator-neon', mon('10:00'), gTable);
 assert(gNeonPeak.tierLabel === '统一价' && gNeonOff.tierLabel === '统一价', 'ratesAt 对统一价目表返回 tierLabel=统一价');
-assert(gNeonPeak.cacheHit === 0.15 && gNeonPeak.cacheMiss === 3 && gNeonPeak.output === 15, 'gemini-4-neon-high 单价为 $0.15/$3/$15');
-assert(gNeonPeak.output === gNeonOff.output && gNeonPeak.cacheMiss === gNeonOff.cacheMiss, '工作日高峰与夜间单价完全一致');
+assert(gNeonPeak.estimated === false && gNeonOff.estimated === false && gNeonXhigh.estimated === false && gNeonOrch.estimated === false,
+  'Neon 各思考程度与 Orchestrator 路由均精确命中基础模型（estimated=false）');
+assert(gNeonPeak.cacheHit === 0.15 && gNeonPeak.cacheMiss === 3 && gNeonPeak.output === 15, 'gemini-4-neon 单价为 $0.15/$3/$15');
+assert(
+  gNeonPeak.output === gNeonOff.output
+  && gNeonPeak.cacheMiss === gNeonXhigh.cacheMiss
+  && gNeonPeak.output === gNeonOrch.output,
+  'Neon 不同思考程度与 Orchestrator 单价完全一致'
+);
+
+// Carbon & Argon 自 2026-12-01 起执行正价 $0.20 / $4.00 / $20.00
+const gCarbonMed = ratesAt('gemini-4-carbon-medium', mon('10:00'), gTable);
+const gCarbonOrch = ratesAt('gemini-pro-orchestrator', mon('10:00'), gTable);
+const gArgonHigh = ratesAt('gemini-4-argon-high', mon('10:00'), gTable);
+assert(
+  gCarbonMed.estimated === false && gCarbonOrch.estimated === false && gArgonHigh.estimated === false
+  && gCarbonMed.cacheHit === 0.2 && gCarbonMed.cacheMiss === 4 && gCarbonMed.output === 20
+  && gCarbonOrch.output === 20 && gArgonHigh.output === 20,
+  'Carbon / Argon（含 Orchestrator）已更新为 2026-12-01 后正价 $0.20/$4/$20'
+);
+
+// Hydrogen & 3.6 Flash & Claude Haiku 5.5 & GPT-OSS 思考程度无关校验
+const gHydLow = ratesAt('gemini-4-hydrogen-low', mon('10:00'), gTable);
+const gHydXhigh = ratesAt('gemini-4-hydrogen-xhigh', mon('10:00'), gTable);
+assert(gHydLow.estimated === false && gHydLow.cacheHit === 0.075 && gHydLow.cacheMiss === 1.5 && gHydLow.output === 7.5 && gHydLow.output === gHydXhigh.output,
+  'gemini-4-hydrogen 全思考档位统一 $0.075/$1.5/$7.5');
+const g36Flash = ratesAt('gemini-3.6-flash-medium', mon('10:00'), gTable);
+assert(g36Flash.estimated === false && g36Flash.cacheHit === 0.075 && g36Flash.cacheMiss === 0.75 && g36Flash.output === 3.75,
+  'gemini-3.6-flash 命中优惠价 $0.075/$0.75/$3.75');
+const gHaiku = ratesAt('claude-haiku-5-5-low', mon('10:00'), gTable);
+assert(gHaiku.estimated === false && gHaiku.cacheHit === 0.01 && gHaiku.cacheMiss === 0.1 && gHaiku.cacheWrite === 0.125 && gHaiku.output === 0.5,
+  'claude-haiku-5-5 命中标准价 $0.01/$0.1/$0.125/$0.5');
+const gGptOss = ratesAt('gpt-oss-120b-high', mon('10:00'), gTable);
+assert(gGptOss.estimated === false && gGptOss.cacheMiss === 0.15 && gGptOss.output === 0.6,
+  'gpt-oss-120b 剥离思考后缀后精确命中 $0.075/$0.15/$0.6');
+
 const gSample = priceUsage({ cacheHit: 1e6, cacheMiss: 1e6, cacheWrite: 0, output: 1e6 }, {
   model: 'gemini-4-neon-high',
   at: mon('10:00'),
@@ -312,7 +353,7 @@ gLedger.ingestEvent({
   event: { seq: 1, type: 'assistant/message', data: { turn: 1, step: 1, usage: { inputTokens: 1e6, cacheReadTokens: 1e6, outputTokens: 1e6 } } }
 });
 const gSum = gLedger.summary();
-assert(gSum.symbol === '$' && gSum.priceTable.currency === 'USD' && gSum.priceTable.fallbackModel === 'gemini-4-neon-high',
+assert(gSum.symbol === '$' && gSum.priceTable.currency === 'USD' && gSum.priceTable.fallbackModel === 'gemini-4-neon',
   '账本 summary() 正确透传 Google USD 价目表与 fallbackModel');
 assert(near(gSum.totals.cost, 18.15, 1e-12), `Google 账本累计花费 = $18.15（实得 $${gSum.totals.cost}）`);
 
