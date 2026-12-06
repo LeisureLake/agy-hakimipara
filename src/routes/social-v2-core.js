@@ -128,6 +128,7 @@ export function createSocialV2CoreRoutes(ctx) {
           }
         }
         if (merged.proactive.enabled !== undefined) merged.proactive.enabled = merged.proactive.enabled === true;
+        if (merged.proactive.ownerPrivateEnabled !== undefined) merged.proactive.ownerPrivateEnabled = merged.proactive.ownerPrivateEnabled === true;
         if (merged.proactive.probability !== undefined) merged.proactive.probability = Math.min(1, Math.max(0, Number(merged.proactive.probability) || 0));
       }
       // sticker：表情包体系参数归一化
@@ -219,14 +220,17 @@ export function createSocialV2CoreRoutes(ctx) {
       } else if (wakeDefaultChanged) {
         ctx.refreshAllDefaultWakeConfigsV2();
       }
-      if (merged.proactive?.enabled === false) {
-        for (const k of ctx.socialV2.conversations.keys()) {
+      for (const k of ctx.socialV2.conversations.keys()) {
+        if (k.startsWith('private:')) {
           ctx.cancelProactiveCheckV2(k);
-        }
-      } else if (merged.proactive?.enabled === true && ctx.currentMode === 'reserved2') {
-        for (const k of ctx.socialV2.conversations.keys()) {
+        } else if (merged.proactive?.enabled === false) {
+          ctx.cancelProactiveCheckV2(k);
+        } else if (merged.proactive?.enabled === true && ctx.currentMode === 'reserved2') {
           ctx.scheduleProactiveCheckV2(k);
         }
+      }
+      if (merged.proactive?.ownerPrivateEnabled === true && ctx.currentMode === 'reserved2' && ctx.cfg.ownerQQ) {
+        ctx.scheduleProactiveCheckV2(`private:${ctx.cfg.ownerQQ}`);
       }
       ctx.log(`控制台：二代仿真配置已更新${forceSyncedCount ? `（已强制同步 ${forceSyncedCount} 个存量会话唤醒策略）` : ''}`);
       sendJson({ ok: true, config: ctx.cfg.socialV2, forceSyncedCount });
@@ -246,9 +250,12 @@ export function createSocialV2CoreRoutes(ctx) {
       } else {
         ctx.log('控制台：二代 AI 已恢复');
         for (const key of ctx.socialV2.conversations.keys()) {
-        ctx.setupSleepTimerV2(key);
-        ctx.scheduleProactiveCheckV2(key);
-      }
+          ctx.setupSleepTimerV2(key);
+          ctx.scheduleProactiveCheckV2(key);
+        }
+        if (ctx.cfg.socialV2?.proactive?.ownerPrivateEnabled === true && ctx.cfg.ownerQQ) {
+          ctx.scheduleProactiveCheckV2(`private:${ctx.cfg.ownerQQ}`);
+        }
       }
       ctx.saveSocialV2State();
       sendJson({ ok: true, paused: ctx.socialV2.paused });

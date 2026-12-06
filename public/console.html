@@ -8162,10 +8162,17 @@ button:active:not(:disabled) {
             <div class="setting-list">
               <label class="setting-row" style="cursor:pointer">
                 <div class="setting-row-info">
-                  <span class="setting-row-title">启用主动机会</span>
+                  <span class="setting-row-title">启用群聊主动机会</span>
                   <div class="setting-row-desc">群安静一段时间后按设定间隔与概率尝试主动冒泡。</div>
                 </div>
                 <div class="setting-row-ctrl"><input type="checkbox" id="v2ProactiveEnabled"></div>
+              </label>
+              <label class="setting-row" style="cursor:pointer">
+                <div class="setting-row-info">
+                  <span class="setting-row-title">允许向管理员私聊主动搭话（仅限 ownerQQ）</span>
+                  <div class="setting-row-desc">可独立于群聊冒泡开启；仅在你个人 QQ 私聊安静一段时间后按下方间隔与概率主动找你聊天，绝不打扰其他好友。</div>
+                </div>
+                <div class="setting-row-ctrl"><input type="checkbox" id="v2ProactiveOwnerPrivate"></div>
               </label>
             </div>
             <div class="row">

@@ -154,6 +154,8 @@ async function loadV2Config() {
     document.getElementById('v2AutoReplyCheckSec').value = Math.round((c.autoReplyCheckMs || 30000) / 1000);
     const pa = c.proactive || {};
     document.getElementById('v2ProactiveEnabled').checked = pa.enabled === true;
+    const paOwnerEl = document.getElementById('v2ProactiveOwnerPrivate');
+    if (paOwnerEl) paOwnerEl.checked = pa.ownerPrivateEnabled === true;
     document.getElementById('v2ProactiveIntervalMin').value = Math.round((pa.checkIntervalMinMs || 1800000) / 60000);
     document.getElementById('v2ProactiveIntervalMax').value = Math.round((pa.checkIntervalMaxMs || 5400000) / 60000);
     document.getElementById('v2ProactiveIdleThreshold').value = Math.round((pa.idleThresholdMs || 900000) / 60000);
@@ -260,6 +262,7 @@ async function saveV2Config() {
     },
     proactive: {
       enabled: document.getElementById('v2ProactiveEnabled').checked,
+      ownerPrivateEnabled: document.getElementById('v2ProactiveOwnerPrivate')?.checked === true,
       checkIntervalMinMs: Math.round(Number(document.getElementById('v2ProactiveIntervalMin').value) || 30) * 60000,
       checkIntervalMaxMs: Math.round(Number(document.getElementById('v2ProactiveIntervalMax').value) || 90) * 60000,
       idleThresholdMs: Math.round(Number(document.getElementById('v2ProactiveIdleThreshold').value) || 15) * 60000,
@@ -782,6 +785,7 @@ const V2_HUB_CATS = [
 const V2_HUB_COST_LABEL = { high: '高耗', mid: '中耗', low: '低耗', zero: '0 Token' };
 const V2_HUB_FEATURES = [
   { id: 'proactive', cat: 'trigger', name: '群聊主动冒泡', cost: 'high', desc: '群里安静一段时间后按概率主动开话题，最像活人但最费额度。', el: 'v2ProactiveEnabled', body: (on) => ({ proactive: { enabled: on } }) },
+  { id: 'proactiveOwner', cat: 'trigger', name: '管理员私聊主动搭话', cost: 'mid', desc: '仅在你（ownerQQ）的 QQ 私聊冷场一段时间后主动找你聊天或问候近况，不打扰其他好友，可独立于群聊冒泡开启。', el: 'v2ProactiveOwnerPrivate', body: (on) => ({ proactive: { ownerPrivateEnabled: on } }) },
   { id: 'preSleep', cat: 'trigger', name: '结束前蹲守', cost: 'high', desc: '回合结束前多等一会儿看有没有人接话，对话更连贯但会拉长占用。', el: 'v2PreSleepWaitEnabled', body: (on) => ({ wake: { preSleepWaitEnabled: on } }) },
   { id: 'recQuestion', cat: 'trigger', name: '提问唤醒', cost: 'mid', desc: '群里出现疑似提问时也唤醒猫猫回答。', el: 'v2RecQuestion', body: (on) => ({ wake: { recommendedQuestion: on } }) },
   { id: 'recPoke', cat: 'trigger', name: '拍一拍唤醒', cost: 'low', desc: '有人拍一拍猫猫时唤醒回应。', el: 'v2RecPoke', body: (on) => ({ wake: { recommendedPoke: on } }) },

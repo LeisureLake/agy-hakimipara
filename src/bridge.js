@@ -959,6 +959,7 @@ function loadConfig() {
       },
       proactive: {
         enabled: false,
+        ownerPrivateEnabled: false,
         checkIntervalMinMs: 30 * 60 * 1000,
         checkIntervalMaxMs: 90 * 60 * 1000,
         idleThresholdMs: 15 * 60 * 1000,
@@ -4600,6 +4601,9 @@ async function main() {
             setupSleepTimerV2(key);
             scheduleProactiveCheckV2(key);
           }
+          if (cfg.socialV2?.proactive?.ownerPrivateEnabled === true && cfg.ownerQQ) {
+            scheduleProactiveCheckV2(`private:${cfg.ownerQQ}`);
+          }
           log('桥接模式已确定为 reserved2，恢复有限睡眠定时器');
         }
         try { await flushQueue(); } catch (error) { log('补投队列异常:', error?.message ?? error); }
@@ -4619,6 +4623,9 @@ async function main() {
           for (const key of socialV2.conversations.keys()) {
             setupSleepTimerV2(key);
             scheduleProactiveCheckV2(key);
+          }
+          if (cfg.socialV2?.proactive?.ownerPrivateEnabled === true && cfg.ownerQQ) {
+            scheduleProactiveCheckV2(`private:${cfg.ownerQQ}`);
           }
           log('桥接模式已进入二代仿真模式，重建有限睡眠定时器');
         }
@@ -9625,7 +9632,11 @@ async function main() {
         : '直接调用 qq_mark_read(throughSeq) 一步收尾结束回合（严禁输出总结文字）。';
       resultPrompt = `${base}【回复检查】${key}\n原因：你刚刚发送过消息，现在回来检查是否有人回复。\n已有回复时直接处理；如果没人回你，不用硬补一句，${checkTail}`;
     } else if (reason === 'proactiveCheck') {
-      resultPrompt = `${base}【主动机会】${key}\n原因：群里已经安静了一段时间，这是一次你可以主动冒泡的机会。\n优先主动开个话题、追问上次没聊完的事、分享一个刚想到的想法；如果一时想不到，可以用 mcp__web-search-safe__web_search 搜一下当前热点/时事/网络热梗，再结合记忆里的群友兴趣挑一个自然角度。只要内容自然，就大胆开口；如果实在没话想说，再安静收尾（qq_mark_read 或 qq_set_wake_config）。`;
+      if (key.startsWith('private:')) {
+        resultPrompt = `${base}【主动机会】${key}\n原因：你和管理员已经有一段时间没私聊了，这是一次你可以主动发消息找他搭话的机会。\n可以自然问候近况、顺口聊聊【跨端共享记忆】里他刚忙完的事、或者分享一个刚想到的趣事/吐槽，像熟悉室友发 1~2 条简短手机消息（可配一张贴切表情包）；不要端着也不要写长文，如果确实没什么好聊也可以直接 qq_mark_read 安静收尾。`;
+      } else {
+        resultPrompt = `${base}【主动机会】${key}\n原因：群里已经安静了一段时间，这是一次你可以主动冒泡的机会。\n优先主动开个话题、追问上次没聊完的事、分享一个刚想到的想法；如果一时想不到，可以用 mcp__web-search-safe__web_search 搜一下当前热点/时事/网络热梗，再结合记忆里的群友兴趣挑一个自然角度。只要内容自然，就大胆开口；如果实在没话想说，再安静收尾（qq_mark_read 或 qq_set_wake_config）。`;
+      }
     } else if (reason === 'poke') {
       resultPrompt = `${base}【唤醒】${key}\n原因：有人拍了一拍（可能拍了你，也可能拍了别人）。\n先看未读/最近消息里的 [拍一拍] 事件：如果是拍你，可以自然回应一句，也可以用 qq_send_poke 回一个拍一拍；如果是拍别人，觉得有趣也可以接梗。除了回应，偶尔也可以主动戳一下正在聊的人/熟人，像真人手贱/提醒/逗一下，但别频繁。不想接就安静收尾（qq_mark_read 或 qq_set_wake_config）。`;
     } else if (reason === 'group_increase') {
@@ -10041,8 +10052,14 @@ async function main() {
   }
 
   function scheduleProactiveCheckV2(key) {
-    if (cfg.socialV2?.proactive?.enabled !== true) return;
-    if (key.startsWith('private:')) return;
+    const isPrivate = key.startsWith('private:');
+    const isOwnerPrivate = isPrivate && cfg.ownerQQ != null && key === `private:${cfg.ownerQQ}`;
+    if (isPrivate) {
+      // 仅允许对管理员私聊（ownerQQ）主动搭话，绝不打扰其他普通好友
+      if (!isOwnerPrivate || cfg.socialV2?.proactive?.ownerPrivateEnabled !== true) return;
+    } else if (cfg.socialV2?.proactive?.enabled !== true) {
+      return;
+    }
     if (socialV2.paused || currentMode !== 'reserved2') return;
     if (!isSessionAllowedInCurrentMode(key)) return;
     const st = getSocialV2State(key);
