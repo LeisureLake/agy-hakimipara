@@ -806,6 +806,7 @@ async function applyV2WakeEcoPreset(presetId) {
       },
       proactive: {
         enabled: false,
+        ownerPrivateEnabled: false,
       },
     },
     balanced: {
@@ -825,6 +826,7 @@ async function applyV2WakeEcoPreset(presetId) {
       },
       proactive: {
         enabled: false,
+        ownerPrivateEnabled: false,
       },
     },
     lively: {
@@ -844,6 +846,7 @@ async function applyV2WakeEcoPreset(presetId) {
       },
       proactive: {
         enabled: true,
+        ownerPrivateEnabled: true,
         probability: 0.2,
       },
     },
@@ -871,6 +874,7 @@ async function applyV2WakeEcoPreset(presetId) {
       },
       proactive: {
         enabled: true,
+        ownerPrivateEnabled: true,
         probability: 0.35,
       },
     },
