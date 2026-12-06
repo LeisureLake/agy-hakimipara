@@ -236,6 +236,7 @@ function setConsolePage(page, { updateHash = true, focus = false, target = '' } 
   if (page === 'overview') {
     requestAnimationFrame(() => syncLiquidEffortThumb({ immediate: true }));
     if (typeof loadOnboardingConfig === 'function') void loadOnboardingConfig();
+    void refreshOverviewCostMetric();
   }
   if (page === 'slang') requestAnimationFrame(syncSlangTabIndicator);
   if (page === 'persona' && typeof refreshRoles === 'function') {
@@ -495,6 +496,32 @@ document.getElementById('sidebarServiceMonitor')?.addEventListener('click', () =
   if (typeof setActivePage === 'function') setActivePage('overview');
 });
 
+let lastOverviewCostFetchAt = 0;
+
+async function refreshOverviewCostMetric({ force = false } = {}) {
+  const costEl = document.getElementById('metricOverviewCost');
+  const hintEl = document.getElementById('metricOverviewCostHint');
+  if (!costEl || !hintEl) return;
+  const now = Date.now();
+  if (!force && lastOverviewCostFetchAt > 0 && now - lastOverviewCostFetchAt < 10_000) return;
+  lastOverviewCostFetchAt = now;
+  try {
+    const r = await api('/api/tokens/summary?limit=1');
+    const t = r?.totals || {};
+    const sym = r?.symbol || '$';
+    const costText = typeof usageMoney === 'function'
+      ? usageMoney(t.cost, sym)
+      : `${sym}${Number(t.cost || 0).toFixed(2)}`;
+    const pctText = typeof usagePct === 'function'
+      ? usagePct(t.cacheHitRate)
+      : `${(Number(t.cacheHitRate || 0) * 100).toFixed(1)}%`;
+    costEl.textContent = costText;
+    hintEl.textContent = `缓存命中 ${pctText} ↗`;
+  } catch {
+    if (costEl.textContent === '—') hintEl.textContent = '查看用量详情 ↗';
+  }
+}
+
 function updateOverview(status, modeLabel) {
   lastKnownStatus = status;
   if (status.backend) currentBackend = String(status.backend);
@@ -574,8 +601,9 @@ function updateOverview(status, modeLabel) {
       }
     }
   }
-  document.getElementById('metricMode').textContent = modeLabel.replace('模式', '');
-  document.getElementById('metricRole').textContent = '角色 · ' + (status.role || '默认人格');
+  if (currentConsolePage === 'overview' || lastOverviewCostFetchAt === 0) {
+    void refreshOverviewCostMetric();
+  }
   document.getElementById('accessSummary').textContent = '管理员 ' + (status.ownerQQ || '未设置') + ' · ' + (status.allowGroups || []).length + ' 个白名单群 · ' + (status.allowPrivate || []).length + ' 位白名单好友';
   document.getElementById('lastUpdated').textContent = '状态同步于 ' + new Date().toLocaleTimeString('zh-CN', { hour12: false });
   document.getElementById('connectionAlert').hidden = true;
@@ -607,7 +635,7 @@ document.getElementById('refreshConsole').addEventListener('click', async functi
   if (typeof window.triggerPageCardCascade === 'function') {
     window.triggerPageCardCascade(currentConsolePage);
   }
-  const tasks = [refresh(), refreshSessions(), refreshPending(), refreshSocialStatus(), refreshV2Activity(), refreshDshModel(false)];
+  const tasks = [refresh(), refreshSessions(), refreshPending(), refreshSocialStatus(), refreshV2Activity(), refreshDshModel(false), refreshOverviewCostMetric({ force: true })];
   if (currentConsolePage === 'persona') {
     tasks.push(refreshRoles({ force: true }));
     if (typeof refreshSharedMemory === 'function') tasks.push(refreshSharedMemory({ fillForm: false }));

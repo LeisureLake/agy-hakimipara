@@ -419,6 +419,10 @@ async function refreshUsage() {
     document.getElementById('metricUsageCostHint').textContent = usageIsFlatPricing
       ? `全天统一单价（${pt.currency || 'USD'}）`
       : `高峰 ${usageMoney(t.byTier?.peak, sym)} ｜ 空闲 ${usageMoney(t.byTier?.off, sym)}`;
+    const ovCost = document.getElementById('metricOverviewCost');
+    const ovHint = document.getElementById('metricOverviewCostHint');
+    if (ovCost) ovCost.textContent = usageMoney(t.cost, sym);
+    if (ovHint) ovHint.textContent = `缓存命中 ${usagePct(t.cacheHitRate)} ↗`;
     document.getElementById('metricUsageTokens').textContent = usageNum(t.totalTokens);
     document.getElementById('metricUsageTokensHint').textContent =
       `输入 ${usageNum(t.inputTokens)} ｜ 输出 ${usageNum(b.output)}`;
