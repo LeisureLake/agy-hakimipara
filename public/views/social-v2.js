@@ -58,10 +58,13 @@ function updateV2PromptOverheadCard() {
   const fullTokEl = document.getElementById('v2OhFullTok');
   if (fullTokEl) fullTokEl.textContent = fmt(fullTok);
 
+  const allFeatures = typeof v2HubAllFeatures === 'function' ? v2HubAllFeatures() : [];
+  const featuresAll = allFeatures.length || toolsAll;
+  const featuresOn = allFeatures.length ? allFeatures.filter(v2HubIsOn).length : toolsOn;
   const toolsOnEl = document.getElementById('v2OhToolsOn');
-  if (toolsOnEl) toolsOnEl.textContent = String(toolsOn);
+  if (toolsOnEl) toolsOnEl.textContent = String(featuresOn);
   const toolsAllEl = document.getElementById('v2OhToolsAll');
-  if (toolsAllEl) toolsAllEl.textContent = String(toolsAll);
+  if (toolsAllEl) toolsAllEl.textContent = String(featuresAll);
   const schemaTokEl = document.getElementById('v2OhSchemaTok');
   if (schemaTokEl) schemaTokEl.textContent = fmt(schemaTok);
   const schemaFullEl = document.getElementById('v2OhSchemaFull');
@@ -954,6 +957,7 @@ async function refreshV2HubSlangCfg() {
     v2HubSlangCfg = v2HubSlangCfg || {};
   }
   renderV2FeatureHub();
+  updateV2PromptOverheadCard();
 }
 
 async function v2HubToggle(f, input) {
