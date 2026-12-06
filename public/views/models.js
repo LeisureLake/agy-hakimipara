@@ -244,21 +244,29 @@ function renderModelStudioUI({ reason = 'init' } = {}) {
     });
   }
 
-  // 1. 原地复用或渲染基座模型卡片（点选模型时绝不销毁 DOM 节点，保留完整过渡与流光动效）
-  const visibleFams = msFamilies.filter((f) => msVendorFilter === 'all' || f.vendor === msVendorFilter);
+  // 1. 按厂商分组分行（第一排 Gemini、第二排 Claude、若有其他则第三排）；点选模型时原地复用 DOM 保留动效
+  const vendorOrder = msVendorFilter === 'all' ? ['gemini', 'claude', 'other'] : [msVendorFilter];
+  const groupedRows = [];
+  for (const v of vendorOrder) {
+    const items = msFamilies.filter((f) => f.vendor === v);
+    if (items.length > 0) groupedRows.push({ vendor: v, items });
+  }
+  const orderedFams = groupedRows.flatMap((g) => g.items);
   const existingCards = Array.from(grid.querySelectorAll('button.ms-model-card'));
   const sameModelLayout =
-    visibleFams.length > 0 &&
-    existingCards.length === visibleFams.length &&
-    existingCards.every((el, idx) => el.dataset.baseId === visibleFams[idx].baseId);
+    orderedFams.length > 0 &&
+    grid.dataset.vendorFilter === msVendorFilter &&
+    existingCards.length === orderedFams.length &&
+    existingCards.every((el, idx) => el.dataset.baseId === orderedFams[idx].baseId);
 
-  if (!visibleFams.length) {
+  if (!orderedFams.length) {
+    delete grid.dataset.vendorFilter;
     grid.innerHTML = window.__msCatalogLoaded
       ? '<div class="meta">该分类下暂无可选模型</div>'
       : '<div class="meta">⏳ 正在读取可用基座模型库…</div>';
   } else if (sameModelLayout) {
     existingCards.forEach((btn, idx) => {
-      const fam = visibleFams[idx];
+      const fam = orderedFams[idx];
       const isSel = fam.baseId === msSelectedBaseId;
       const wasSel = btn.classList.contains('is-selected');
       btn.classList.toggle('is-selected', isSel);
@@ -269,61 +277,68 @@ function renderModelStudioUI({ reason = 'init' } = {}) {
     });
   } else {
     grid.replaceChildren();
-    for (const fam of visibleFams) {
-      const varCount = Object.keys(fam.variants).length;
-      const isSel = fam.baseId === msSelectedBaseId;
-      const btn = document.createElement('button');
-      btn.type = 'button';
-      btn.dataset.baseId = fam.baseId;
-      btn.className = 'ms-model-card' + (isSel ? ' is-selected' : '');
-      btn.setAttribute('role', 'radio');
-      btn.setAttribute('aria-checked', String(isSel));
+    grid.dataset.vendorFilter = msVendorFilter;
+    for (const group of groupedRows) {
+      const rowEl = document.createElement('div');
+      rowEl.className = 'ms-vendor-row';
+      rowEl.dataset.vendorRow = group.vendor;
+      for (const fam of group.items) {
+        const varCount = Object.keys(fam.variants).length;
+        const isSel = fam.baseId === msSelectedBaseId;
+        const btn = document.createElement('button');
+        btn.type = 'button';
+        btn.dataset.baseId = fam.baseId;
+        btn.className = 'ms-model-card' + (isSel ? ' is-selected' : '');
+        btn.setAttribute('role', 'radio');
+        btn.setAttribute('aria-checked', String(isSel));
 
-      const top = document.createElement('div');
-      top.className = 'ms-card-top';
-      const vTag = document.createElement('span');
-      vTag.className = 'ms-vendor-tag ' + fam.vendor;
-      const logoUrl = fam.vendorIcon ? MS_VENDOR_LOGOS[fam.vendorIcon] : '';
-      if (logoUrl) {
-        const logoImg = document.createElement('img');
-        logoImg.className = 'ms-vendor-logo';
-        logoImg.src = logoUrl;
-        logoImg.alt = '';
-        logoImg.setAttribute('aria-hidden', 'true');
-        const labelSpan = document.createElement('span');
-        labelSpan.textContent = fam.vendorText || fam.vendorLabel;
-        vTag.append(logoImg, labelSpan);
-      } else {
-        vTag.textContent = fam.vendorText || fam.vendorLabel;
+        const top = document.createElement('div');
+        top.className = 'ms-card-top';
+        const vTag = document.createElement('span');
+        vTag.className = 'ms-vendor-tag ' + fam.vendor;
+        const logoUrl = fam.vendorIcon ? MS_VENDOR_LOGOS[fam.vendorIcon] : '';
+        if (logoUrl) {
+          const logoImg = document.createElement('img');
+          logoImg.className = 'ms-vendor-logo';
+          logoImg.src = logoUrl;
+          logoImg.alt = '';
+          logoImg.setAttribute('aria-hidden', 'true');
+          const labelSpan = document.createElement('span');
+          labelSpan.textContent = fam.vendorText || fam.vendorLabel;
+          vTag.append(logoImg, labelSpan);
+        } else {
+          vTag.textContent = fam.vendorText || fam.vendorLabel;
+        }
+        const rightWrap = document.createElement('span');
+        rightWrap.className = 'ms-card-top-right';
+        const tHint = document.createElement('span');
+        tHint.className = 'ms-tier-hint';
+        const tierCount = varCount > 0 ? varCount : getStandaloneSupportedEfforts(fam).length;
+        tHint.textContent = `${tierCount} 档思考可选`;
+        const chk = document.createElement('span');
+        chk.className = 'ms-check-dot';
+        chk.setAttribute('aria-hidden', 'true');
+        chk.textContent = '✓';
+        rightWrap.append(tHint, chk);
+        top.append(vTag, rightWrap);
+
+        const mName = document.createElement('div');
+        mName.className = 'ms-model-name';
+        mName.textContent = fam.cleanName;
+
+        const mDesc = document.createElement('div');
+        mDesc.className = 'ms-model-desc';
+        mDesc.textContent = fam.desc;
+
+        btn.append(top, mName, mDesc);
+        btn.addEventListener('click', () => {
+          const changedModel = msSelectedBaseId !== fam.baseId;
+          msSelectedBaseId = fam.baseId;
+          renderModelStudioUI({ reason: changedModel ? 'select-model' : 'reselect-model' });
+        });
+        rowEl.appendChild(btn);
       }
-      const rightWrap = document.createElement('span');
-      rightWrap.className = 'ms-card-top-right';
-      const tHint = document.createElement('span');
-      tHint.className = 'ms-tier-hint';
-      const tierCount = varCount > 0 ? varCount : getStandaloneSupportedEfforts(fam).length;
-      tHint.textContent = `${tierCount} 档思考可选`;
-      const chk = document.createElement('span');
-      chk.className = 'ms-check-dot';
-      chk.setAttribute('aria-hidden', 'true');
-      chk.textContent = '✓';
-      rightWrap.append(tHint, chk);
-      top.append(vTag, rightWrap);
-
-      const mName = document.createElement('div');
-      mName.className = 'ms-model-name';
-      mName.textContent = fam.cleanName;
-
-      const mDesc = document.createElement('div');
-      mDesc.className = 'ms-model-desc';
-      mDesc.textContent = fam.desc;
-
-      btn.append(top, mName, mDesc);
-      btn.addEventListener('click', () => {
-        const changedModel = msSelectedBaseId !== fam.baseId;
-        msSelectedBaseId = fam.baseId;
-        renderModelStudioUI({ reason: changedModel ? 'select-model' : 'reselect-model' });
-      });
-      grid.appendChild(btn);
+      grid.appendChild(rowEl);
     }
   }
 
