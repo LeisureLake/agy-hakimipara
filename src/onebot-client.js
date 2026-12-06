@@ -1024,6 +1024,66 @@ export class OneBotClient extends EventEmitter {
     };
   }
 
+  /**
+   * 清理旧连接方式：断开现有正/反向连接，中止自动重连并清空地址、令牌与身份缓存
+   */
+  resetConnection(options = {}) {
+    const norm = normalizeOneBotConfig({
+      preset: options.preset || 'napcat-reverse',
+      mode: 'ws-reverse',
+      wsUrl: '',
+      httpUrl: '',
+      reversePath: '/onebot/v11/ws',
+      accessToken: '',
+      httpAccessToken: '',
+      tokenInQuery: false,
+      silenceWarnMs: options.silenceWarnMs,
+    });
+
+    this._closedByUser = true;
+    if (this._reconnectTimer) {
+      clearTimeout(this._reconnectTimer);
+      this._reconnectTimer = null;
+    }
+    this._reconnectAttempts = 0;
+    this._rejectAllPending(new Error('OneBot 连接配置已清理重置'));
+    this._connectPromise = null;
+
+    if (this._forwardConn) {
+      const old = this._forwardConn;
+      this._forwardConn = null;
+      try { old.close(1000, 'reset'); } catch {}
+    }
+    if (this._reverseClients.size > 0) {
+      for (const entry of [...this._reverseClients]) {
+        this._reverseClients.delete(entry);
+        try { entry.conn.close(1000, 'reset'); } catch {}
+      }
+    }
+
+    this.preset = norm.preset;
+    this.mode = norm.mode;
+    this.url = norm.wsUrl;
+    this.httpUrl = norm.httpUrl;
+    this.reversePath = norm.reversePath;
+    this.accessToken = '';
+    this.httpAccessToken = '';
+    this.tokenInQuery = false;
+    this.peerImplementation = null;
+    this.selfInfo = null;
+    this.lastError = null;
+
+    return {
+      onebot: norm,
+      transport: {
+        ...this.activeTransportSummary,
+        lastError: null,
+        self: null,
+        implementation: null,
+      },
+    };
+  }
+
   close(code = 1000, reason = 'normal') {
     this._closedByUser = true;
     if (this._pingTimer) {

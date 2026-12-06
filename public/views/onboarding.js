@@ -95,7 +95,7 @@ async function loadOnboardingConfig() {
       obPresetsCache = Array.isArray(r.presets) ? r.presets : [];
       const ob = r.onebot || {};
       obCurrentPresetId = ob.preset || 'napcat-reverse';
-      document.getElementById('obWsUrl').value = ob.wsUrl || 'ws://127.0.0.1:3001';
+      document.getElementById('obWsUrl').value = ob.wsUrl || '';
       document.getElementById('obHttpUrl').value = ob.httpUrl || '';
       document.getElementById('obReversePath').value = ob.reversePath || '/onebot/v11/ws';
       document.getElementById('obTokenInQuery').checked = Boolean(ob.tokenInQuery);
@@ -356,6 +356,50 @@ document.getElementById('obSaveConnectBtn').addEventListener('click', async func
       await refresh();
     } else {
       msg.textContent = '❌ ' + (r.error || '保存失败');
+      msg.className = 'meta err';
+    }
+  } catch (err) {
+    msg.textContent = '❌ ' + (err?.message ?? err);
+    msg.className = 'meta err';
+  } finally {
+    this.disabled = false;
+  }
+});
+
+document.getElementById('obResetConnBtn').addEventListener('click', async function () {
+  const confirmed = confirm('确定要断开当前 OneBot 连接并清空之前保存的连接方式、端口与 Access Token 吗？\n\n（不会影响白名单、AI 引擎、角色卡与聊天记忆）');
+  if (!confirmed) return;
+
+  this.disabled = true;
+  const msg = document.getElementById('obSaveMsg');
+  msg.textContent = '正在清理旧连接配置并断开连接…';
+  msg.className = 'meta';
+  try {
+    const r = await api('/api/onebot/reset', 'POST', {});
+    if (r.ok) {
+      obImportedHttpToken = '';
+      document.getElementById('obImportPathInput').value = '';
+      document.getElementById('obAccessToken').value = '';
+      document.getElementById('obWsUrl').value = '';
+      document.getElementById('obHttpUrl').value = '';
+      document.getElementById('obClearToken').checked = false;
+      document.getElementById('obTokenInQuery').checked = false;
+      const importMsg = document.getElementById('obImportMsg');
+      if (importMsg) {
+        importMsg.textContent = '只读解析端口与 Access Token 填入下方表单，不会修改原程序任何文件。';
+        importMsg.className = 'meta';
+      }
+      showObProbeBox(
+        true,
+        '<b>🧹 已清理之前的连接方式并断开旧连接。</b><div style="margin-top:4px">白名单、AI 引擎与角色记忆均已保留；现在可以重新选择框架或点击上方「📂 读取并自动填入」再保存重连。</div>',
+      );
+      msg.textContent = '✅ 已清理旧连接方式';
+      msg.className = 'meta ok';
+      showConsoleToast('🧹 已清理旧 OneBot 连接配置');
+      await loadOnboardingConfig();
+      await refresh();
+    } else {
+      msg.textContent = '❌ ' + (r.error || '清理失败');
       msg.className = 'meta err';
     }
   } catch (err) {

@@ -206,6 +206,49 @@ export function createConsoleAdminRoutes(ctx) {
       return true;
     }
 
+    if (req.method === 'POST' && url.pathname === '/api/onebot/reset') {
+      const prev = normalizeOneBotConfig(cfg.onebot);
+      const { onebot: cleanOb, transport } = bot.resetConnection({ silenceWarnMs: prev.silenceWarnMs });
+
+      const configFile = path.join(ROOT, 'config.json');
+      const file = readConfigObject(configFile);
+      file.onebot = cleanOb;
+      atomicWriteJson(configFile, file);
+      cfg.onebot = cleanOb;
+
+      ctx.onebotHealth.connected = false;
+      ctx.onebotHealth.lastPacketAt = 0;
+      ctx.onebotHealth.lastPacketKind = '';
+      ctx.onebotHealth.accountOnline = null;
+      ctx.onebotHealth.good = null;
+      ctx.onebotHealth.goodSource = '';
+      ctx.onebotHealth.goodError = '';
+      ctx.onebotHealth.goodCheckedAt = 0;
+      ctx.onebotHealth.degraded = false;
+      ctx.onebotHealth.reason = '';
+      ctx.selfUserId = '';
+      ctx.selfNickname = '';
+      ctx.selfDisplayName = '';
+
+      log('控制台：已一键清理旧 OneBot 连接配置并断开现有连接');
+      sendJson({
+        ok: true,
+        onebot: {
+          ...cleanOb,
+          accessToken: undefined,
+          httpAccessToken: undefined,
+          hasToken: false,
+          hasHttpToken: false,
+        },
+        reverseWsUrl: `ws://127.0.0.1:${ctx.boundBridgePort}${cleanOb.reversePath}`,
+        transport,
+        self: null,
+        implementation: null,
+        health: ctx.onebotHealthSnapshot(),
+      });
+      return true;
+    }
+
     if (req.method === 'POST' && url.pathname === '/api/onebot/test') {
       const body = await readBody();
       const prev = normalizeOneBotConfig(cfg.onebot);

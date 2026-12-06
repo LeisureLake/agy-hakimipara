@@ -918,4 +918,78 @@ await test('Self-updater offline checkPluginUpdate & performOnlineUpdate staging
   }
 });
 
+await test('OneBotClient.resetConnection clears old transport, tokens, identity and pending calls, then allows reconfigure', async () => {
+  const mock = createMockForwardServer({ expectedToken: 'new-ws-token' });
+  const port1 = await mock.listen();
+
+  const bot = new OneBotClient({
+    preset: 'snowluma-forward',
+    mode: 'hybrid',
+    wsUrl: `ws://127.0.0.1:${port1}`,
+    httpUrl: `http://127.0.0.1:${port1}`,
+    accessToken: 'new-ws-token',
+    httpAccessToken: 'old-http-token',
+    tokenInQuery: true,
+    reconnect: false,
+  });
+
+  try {
+    await bot.connect();
+    bot.selfInfo = { user_id: 111111, nickname: 'OldBot' };
+    bot.peerImplementation = { app_name: 'SnowLuma', app_version: '0.9.0' };
+    bot.lastError = 'stale warning';
+
+    let rejectedErr = null;
+    const pendingPromise = new Promise((_, reject) => {
+      const timer = setTimeout(() => reject(new Error('timeout')), 10_000);
+      bot._pending.set('reset-test-echo', {
+        resolve: () => {},
+        reject: (e) => { rejectedErr = e; reject(e); },
+        timer,
+      });
+    }).catch(() => {});
+
+    const res = bot.resetConnection({ silenceWarnMs: 90_000 });
+    await pendingPromise;
+
+    assert.equal(res.onebot.preset, 'napcat-reverse');
+    assert.equal(res.onebot.mode, 'ws-reverse');
+    assert.equal(res.onebot.wsUrl, '');
+    assert.equal(res.onebot.httpUrl, '');
+    assert.equal(res.onebot.reversePath, '/onebot/v11/ws');
+    assert.equal(res.onebot.accessToken, '');
+    assert.equal(res.onebot.httpAccessToken, '');
+    assert.equal(res.onebot.tokenInQuery, false);
+
+    assert.equal(bot.mode, 'ws-reverse');
+    assert.equal(bot.url, '');
+    assert.equal(bot.httpUrl, '');
+    assert.equal(bot.accessToken, '');
+    assert.equal(bot.httpAccessToken, '');
+    assert.equal(bot.tokenInQuery, false);
+    assert.equal(bot.isConnected, false);
+    assert.equal(bot._closedByUser, true);
+    assert.equal(bot.selfInfo, null);
+    assert.equal(bot.peerImplementation, null);
+    assert.equal(bot.lastError, null);
+    assert.equal(bot._pending.size, 0);
+    assert.match(String(rejectedErr?.message || ''), /清理重置/);
+
+    // Ensure reconfigure after resetConnection clears _closedByUser and connects cleanly
+    const summary = await bot.reconfigure({
+      preset: 'napcat-forward',
+      mode: 'ws',
+      wsUrl: `ws://127.0.0.1:${port1}`,
+      httpUrl: '',
+      accessToken: 'new-ws-token',
+    });
+    assert.equal(bot._closedByUser, false);
+    assert.equal(summary.connected, true);
+    assert.equal(bot.mode, 'ws');
+  } finally {
+    bot.close();
+    await mock.close();
+  }
+});
+
 console.log(`\nAll ${passed} OneBot & bridge E2E tests passed!`);
