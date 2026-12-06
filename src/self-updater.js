@@ -20,18 +20,18 @@ export const DEFAULT_GITHUB_REPO = 'LeisureLake/agy-hakimipara';
 export const DEFAULT_BRANCH = 'main';
 export const INSTALL_META_FILE = '.install-meta.json';
 
-/** 将 1.0.0 规范化展示为清爽的 1.0（保留非零修订号如 1.0.1） */
-export function formatDisplayVersion(ver = '1.0.0') {
-  const clean = String(ver || '1.0.0').trim().replace(/^v/i, '');
+/** 将 2.0.0 规范化展示为清爽的 2.0（保留非零修订号如 2.0.1） */
+export function formatDisplayVersion(ver = '2.0.0') {
+  const clean = String(ver || '2.0.0').trim().replace(/^v/i, '');
   const parts = clean.split('.');
   if (parts.length === 3 && parts[2] === '0') {
     return `${parts[0]}.${parts[1]}`;
   }
-  return clean || '1.0';
+  return clean || '2.0';
 }
 
 /** 比较两个版本号大小：a > b 返回 1，a < b 返回 -1，相等返回 0 */
-export function compareVersions(a = '1.0.0', b = '1.0.0') {
+export function compareVersions(a = '2.0.0', b = '2.0.0') {
   const pa = String(a || '0').trim().replace(/^v/i, '').split('.').map((n) => parseInt(n, 10) || 0);
   const pb = String(b || '0').trim().replace(/^v/i, '').split('.').map((n) => parseInt(n, 10) || 0);
   const len = Math.max(pa.length, pb.length, 3);
@@ -130,7 +130,7 @@ export function getInstalledPluginDir() {
 
 /** 读取本地已安装插件的版本与 Commit 状态 */
 export function getLocalVersionInfo(codeRoot = CODE_ROOT) {
-  let version = '1.0.0';
+  let version = '2.0.0';
   try {
     const pkg = JSON.parse(fs.readFileSync(path.join(codeRoot, 'package.json'), 'utf8'));
     if (pkg?.version) version = String(pkg.version);
@@ -822,7 +822,7 @@ export async function performOnlineUpdate({
       remoteInfo = {
         repo: slug,
         branch,
-        version: String(pkg.version || '1.0.0'),
+        version: String(pkg.version || '2.0.0'),
         commitSha: 'ffffffffffffffffffffffffffffffffffffffff',
         shortSha: 'fffffff',
         commitDate: new Date().toISOString(),
@@ -897,7 +897,7 @@ export async function performOnlineUpdate({
     }
 
     emit('finalize', 92, '写入版本元信息并复核完整性…');
-    let finalVersion = remoteInfo.version || localBefore.version || '1.0.0';
+    let finalVersion = remoteInfo.version || localBefore.version || '2.0.0';
     try {
       const newPkg = JSON.parse(fs.readFileSync(path.join(dstDir, 'package.json'), 'utf8'));
       if (newPkg?.version) finalVersion = String(newPkg.version);

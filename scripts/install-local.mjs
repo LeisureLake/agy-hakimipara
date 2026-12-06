@@ -141,7 +141,7 @@ export function installLocalPlugin({ destRoot = '' } = {}) {
     const pkg = JSON.parse(fs.readFileSync(path.join(repoRoot, 'package.json'), 'utf8'));
     const gitMeta = readGitHeadMeta(repoRoot);
     const metaPayload = {
-      version: String(pkg?.version || '1.0.0'),
+      version: String(pkg?.version || '2.0.0'),
       commitSha: gitMeta?.commitSha || '',
       commitDate: gitMeta?.commitDate || '',
       commitMessage: gitMeta?.commitMessage || '',

@@ -591,9 +591,9 @@ document.getElementById('openExternalBrowser').addEventListener('click', async f
   }
 
   function fmtVer(ver) {
-    const clean = String(ver || '1.0.0').trim().replace(/^v/i, '');
+    const clean = String(ver || '2.0.0').trim().replace(/^v/i, '');
     const parts = clean.split('.');
-    return (parts.length === 3 && parts[2] === '0') ? (parts[0] + '.' + parts[1]) : (clean || '1.0');
+    return (parts.length === 3 && parts[2] === '0') ? (parts[0] + '.' + parts[1]) : (clean || '2.0');
   }
 
   function renderLocalInfo(info, dataDir) {
@@ -760,7 +760,7 @@ document.getElementById('openExternalBrowser').addEventListener('click', async f
 
       displayPct = Math.max(displayPct, 96);
       setUpdateProgress(displayPct, '更新写入完成，正在平滑热重启…', { state: 'running', step: 'restart' });
-      statusMsgEl.textContent = `🎉 已更新至 v${r.current?.version || '1.0.0'} (${r.current?.shortSha || ''})！正在等待后台桥接平滑热重启（约 3~5 秒）…`;
+      statusMsgEl.textContent = `🎉 已更新至 v${r.current?.version || '2.0.0'} (${r.current?.shortSha || ''})！正在等待后台桥接平滑热重启（约 3~5 秒）…`;
       statusMsgEl.className = 'meta ok';
 
       // 等待子进程退出并由守护器拉起新版桥接后自动刷新
