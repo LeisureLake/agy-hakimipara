@@ -369,25 +369,47 @@ function animateSessListEnter(box) {
 }
 
 /**
- * 把分段按钮下方的滑块移动到当前激活项；首次定位不播放动画。
+ * 复用液态玻璃分段滑块组件（mountLiquidSegmented），为「群聊 / 好友」与「已启用 / 未启用 / 全部」
+ * 提供弹簧水滴透镜与拖拽切换体验。
  */
-function syncSessTabIndicators() {
+function ensureSessLiquidTabs() {
+  if (typeof mountLiquidSegmented !== 'function') return;
+  const kindBar = document.getElementById('sessKindTabs');
+  if (kindBar && !kindBar.__lgSeg) {
+    mountLiquidSegmented(kindBar, {
+      itemSelector: '[data-sess-kind]',
+      activeClass: 'is-active',
+      onPick: (btn) => {
+        sessUiKind = btn.dataset.sessKind === 'private' ? 'private' : 'group';
+        sessKindUserTouched = true;
+        sessAnimateNextRender = true;
+        renderUnifiedSessionsTable();
+      },
+    });
+  }
+  const filterBar = document.getElementById('sessFilterTabs');
+  if (filterBar && !filterBar.__lgSeg) {
+    mountLiquidSegmented(filterBar, {
+      itemSelector: '[data-sess-filter]',
+      activeClass: 'is-active',
+      onPick: (btn) => {
+        sessUiFilter = btn.dataset.sessFilter || 'enabled';
+        sessFilterUserTouched = true;
+        sessAnimateNextRender = true;
+        renderUnifiedSessionsTable();
+      },
+    });
+  }
+}
+
+function syncSessTabIndicators({ immediate = false } = {}) {
+  ensureSessLiquidTabs();
   ['sessKindTabs', 'sessFilterTabs'].forEach((id) => {
     const bar = document.getElementById(id);
-    const active = bar?.querySelector('.sess-filter-tab.is-active');
-    if (!bar || !active || active.offsetParent === null || active.offsetWidth === 0) return;
-    const first = !bar.classList.contains('has-slider');
-    if (first) bar.classList.add('no-anim');
-    bar.style.setProperty('--sess-x', `${active.offsetLeft}px`);
-    bar.style.setProperty('--sess-w', `${active.offsetWidth}px`);
-    if (first) {
-      bar.classList.add('has-slider');
-      void bar.offsetWidth;
-      requestAnimationFrame(() => bar.classList.remove('no-anim'));
-    }
+    if (bar?.__lgSeg) bar.__lgSeg.sync({ immediate });
   });
 }
-window.addEventListener('resize', () => syncSessTabIndicators());
+window.addEventListener('resize', () => syncSessTabIndicators({ immediate: true }));
 
 function renderUnifiedSessionsTableCore() {
   const box = document.getElementById('sessionList');

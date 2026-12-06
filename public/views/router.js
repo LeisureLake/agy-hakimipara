@@ -263,6 +263,7 @@ function setConsolePage(page, { updateHash = true, focus = false, target = '' } 
       wlContactsAutoFetched = true;
       void fetchContactsQuietly({ manual: false });
     }
+    requestAnimationFrame(() => { if (typeof syncSessTabIndicators === 'function') syncSessTabIndicators({ immediate: true }); });
   }
   // 语音库与唤醒监控按需加载：进入发言模式页时才探测。
   if (page === 'social-v2') {
