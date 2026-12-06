@@ -156,7 +156,7 @@ document.getElementById('sjResetStatsBtn')?.addEventListener('click', async () =
   void loadSilenceJudge();
 });
 
-const MEM_CATS = ['喜好', '生活', '事件', '性格', '技术', '身份', '关系', '共识', '群规', '梗', '其他'];
+const MEM_CATS = ['喜好', '生活', '事件', '性格', '技术', '身份', '称呼', '关系', '共识', '群规', '梗', '其他'];
 
 const memUiState = {
   topTab: 'users',
@@ -456,10 +456,12 @@ function renderChipEditor(editorId, arr, placeholder, onChange) {
 function renderFactRowHtml(f, { allowArchive = true } = {}) {
   const catOpts = MEM_CATS.map((c) => `<option value="${esc(c)}"${(f.category || '其他') === c ? ' selected' : ''}>${esc(c)}</option>`).join('');
   const impOpts = [5, 4, 3, 2, 1].map((n) => `<option value="${n}"${Number(f.importance) === n ? ' selected' : ''}>★${n}</option>`).join('');
+  const isEpisodic = String(f.kind || '').toLowerCase() === 'episodic';
+  const kindPill = `<span class="mem-kind-pill${isEpisodic ? ' is-episodic' : ''}">${isEpisodic ? '短期事件' : '长期特征'}</span>`;
   return `<div class="mem-fact-item" data-fact-id="${f.id}">
     <div class="mem-fact-main">
       <div style="flex:1;min-width:0">
-        <div><span class="mem-cat-pill">${esc(f.category || '其他')}</span>${f.visibility === 'dm' ? '<span class="mem-remark-badge">私聊</span> ' : ''}<b>[${esc(f.scope)}]</b> ${esc(f.content)}</div>
+        <div><span class="mem-cat-pill">${esc(f.category || '其他')}</span>${kindPill}${f.visibility === 'dm' ? '<span class="mem-remark-badge">私聊</span> ' : ''}${esc(f.content)}</div>
         <div class="meta">★${f.importance || 3} · 印证 ×${f.hits || 1}${f.fact_key ? ` · 键:${esc(f.fact_key)}` : ''}${f.event_date ? ` · 日期:${esc(f.event_date)}` : ''} · 更新 ${formatMemTime(f.updated_at)}</div>
       </div>
       <div class="row" style="gap:4px;flex-shrink:0">
@@ -469,10 +471,14 @@ function renderFactRowHtml(f, { allowArchive = true } = {}) {
     </div>
     <div class="mem-fact-meta-box" data-fact-meta-box="${f.id}" hidden>
       <select data-fedit-cat="${f.id}" aria-label="分类">${catOpts}</select>
+      <select data-fedit-kind="${f.id}" aria-label="时效类型">
+        <option value="fact"${!isEpisodic ? ' selected' : ''}>长期特征</option>
+        <option value="episodic"${isEpisodic ? ' selected' : ''}>短期事件</option>
+      </select>
       <select data-fedit-imp="${f.id}" aria-label="重要度">${impOpts}</select>
-      <input type="text" data-fedit-key="${f.id}" value="${esc(f.fact_key || '')}" placeholder="属性键 (fact_key)">
-      <input type="text" data-fedit-date="${f.id}" value="${esc(f.event_date || '')}" placeholder="发生日期 (如 2026-12)">
-      <input type="text" data-fedit-content="${f.id}" value="${esc(f.content)}" style="grid-column:span 3">
+      <input type="text" data-fedit-key="${f.id}" value="${esc(f.fact_key || '')}" placeholder="属性键 (如 情感.状态)">
+      <input type="text" data-fedit-date="${f.id}" value="${esc(f.event_date || '')}" placeholder="发生日期 (YYYY-MM-DD)">
+      <input type="text" data-fedit-content="${f.id}" value="${esc(f.content)}" style="grid-column:span 2">
       <button type="button" class="small primary" data-fact-save="${f.id}">保存条目</button>
     </div>
   </div>`;
@@ -492,6 +498,7 @@ function bindFactRowActions(root, onReload) {
       const r = await api('/api/memory-v2/fact-update', 'POST', {
         id: fid,
         category: root.querySelector(`[data-fedit-cat="${fid}"]`)?.value,
+        kind: root.querySelector(`[data-fedit-kind="${fid}"]`)?.value || 'fact',
         importance: Number(root.querySelector(`[data-fedit-imp="${fid}"]`)?.value) || 3,
         factKey: root.querySelector(`[data-fedit-key="${fid}"]`)?.value?.trim() || '',
         eventDate: root.querySelector(`[data-fedit-date="${fid}"]`)?.value?.trim() || '',
@@ -617,9 +624,33 @@ function renderMemDetailPane(overrideProfile = null, fetchDetail = true) {
 
   let innerHtml = '';
   if (memUiState.innerTab === 'profile') {
+    const bs = detMatches && det?.behaviorStats && Number(det.behaviorStats.sampleCount) > 0 ? det.behaviorStats : null;
+    const slotHtml = bs ? ['凌晨', '上午', '下午', '晚间', '深夜'].map((sl) => {
+      const pct = Number(bs.slotPercents?.[sl]) || 0;
+      return `<div class="mem-slot-seg"><div class="mem-slot-track"><span class="mem-slot-fill" style="width:${Math.max(pct > 0 ? 10 : 0, pct)}%"></span></div><span>${sl}</span></div>`;
+    }).join('') : '';
+    const behaviorHtml = bs ? `
+      <div class="mem-behavior-strip" aria-label="成员行为画像概览">
+        <div class="mem-behavior-card">
+          <span class="mem-behavior-label">🕒 活跃时段节律</span>
+          <span class="mem-behavior-val">${bs.peakSlot ? `${esc(bs.peakSlot)}活跃型` : '样本积累中'}${bs.peakHour !== null && bs.peakHour !== undefined ? ` · ${String(bs.peakHour).padStart(2, '0')}:00 峰值` : ''}</span>
+          <div class="mem-slot-bars">${slotHtml}</div>
+        </div>
+        <div class="mem-behavior-card">
+          <span class="mem-behavior-label">💬 发言与媒体习惯</span>
+          <span class="mem-behavior-val">${esc(bs.styleLabel || '自然交流')}</span>
+          <span class="meta">均长 ${bs.avgLength || 0} 字 · 图影表情占比 ${bs.mediaRatio || 0}% · 近期 ${bs.activeDays || 1} 天有发言</span>
+        </div>
+        <div class="mem-behavior-card">
+          <span class="mem-behavior-label">🤝 社交与提及热度</span>
+          <span class="mem-behavior-val">群友提及 ${bs.mentionedByOthersCount || 0} 次 · 呼唤猫猫 ${bs.atBotCount || 0} 次</span>
+          <span class="meta">近 ${bs.sampleCount} 条样本统计 · 关系边 ${relations.length} 条</span>
+        </div>
+      </div>` : '';
+
     const pubFactRows = publicFacts.length
       ? publicFacts.map((f) => renderFactRowHtml(f)).join('')
-      : '<div class="meta">暂无公开事实条目，可在下方直接添加。</div>';
+      : '<div class="meta">暂无公开事实条目，可点击右上角「⚡ 整理画像」自动提炼或在下方添加。</div>';
     const dmFactRows = dmFacts.length
       ? dmFacts.map((f) => renderFactRowHtml(f)).join('')
       : '<div class="meta">暂无私聊专属事实，仅私聊场景会写入与召回。</div>';
@@ -628,6 +659,7 @@ function renderMemDetailPane(overrideProfile = null, fetchDetail = true) {
       : '<div class="meta">暂无共同梗记录</div>';
 
     innerHtml = `
+      ${behaviorHtml}
       <div class="mem-sub-section mem-public-section">
         <div class="mem-card-head">
           <strong>👥 群聊公开记忆 <span class="mem-sec-badge">${publicFacts.length} 条事实 · ${memUiState.draftJokes.length} 个梗</span></strong>
@@ -787,7 +819,7 @@ function renderMemDetailPane(overrideProfile = null, fetchDetail = true) {
         </div>
       </div>
       <div class="row" style="gap:6px">
-        <button type="button" class="small" id="memConsolidateBtn">⚡ 整理画像</button>
+        <button type="button" class="small primary" id="memConsolidateBtn" title="结合本人发言与群友互动上下文深度提炼外号、画像、事实与关系网（按住 Shift 点击可强制重写手写关系/摘要）">⚡ 整理画像</button>
         <button type="button" class="small danger" id="memDeleteProfileBtn">🗑 删除档案</button>
       </div>
     </div>
@@ -816,24 +848,31 @@ function renderMemDetailPane(overrideProfile = null, fetchDetail = true) {
   }
 
   const consBtn = document.getElementById('memConsolidateBtn');
-  consBtn?.addEventListener('click', async () => {
+  consBtn?.addEventListener('click', async (ev) => {
     if (consBtn.disabled) return;
     const prevText = consBtn.textContent;
     consBtn.disabled = true;
-    consBtn.textContent = '整理中…';
+    consBtn.textContent = 'AI 深度整理中…';
     try {
-      const r = await api('/api/memory-v2/member-consolidate', 'POST', { groupId: prof.groupId, userId: prof.userId });
+      const r = await api('/api/memory-v2/member-consolidate', 'POST', {
+        groupId: prof.groupId,
+        userId: prof.userId,
+        forceOverwrite: Boolean(ev?.shiftKey),
+      });
       if (r?.ok) {
         const parts = [];
-        if (r.relationUpdated) parts.push('关系已填');
-        if (r.summaryUpdated) parts.push('摘要已填');
+        if (r.relationUpdated) parts.push('关系已更新');
+        if (r.summaryUpdated) parts.push('摘要已更新');
         if (r.aliasesAdded) parts.push(`别名 +${r.aliasesAdded}`);
         if (r.tagsAdded) parts.push(`标签 +${r.tagsAdded}`);
+        if (r.dirtyTagsRemoved) parts.push(`清脏词 -${r.dirtyTagsRemoved}`);
         if (r.factsAdded) parts.push(`事实 +${r.factsAdded}`);
         if (r.jokesAdded) parts.push(`梗 +${r.jokesAdded}`);
-        const modeLabel = r.mode === 'llm' ? 'AI 归纳' : '本地规则';
-        const detail = parts.length ? parts.join(' · ') : '已是最新（已过滤无效词）';
-        showConsoleToast(`⚡ 画像整理完成（${modeLabel}）：${detail}`);
+        if (r.relationsAdded) parts.push(`关系网 +${r.relationsAdded}`);
+        const modeLabel = r.mode === 'llm' ? 'AI 深度归纳' : '本地增强规则';
+        const detail = parts.length ? parts.join(' · ') : '画像已是最新';
+        const fallbackTip = r.llmFallbackReason ? `（AI 通道暂不可用，已回退规则：${r.llmFallbackReason.slice(0, 42)}）` : '';
+        showConsoleToast(`⚡ 画像整理完成（${modeLabel}）：${detail}${fallbackTip}`);
         memUiState.memberDetail = null;
         await refreshSqliteMemoryOverview();
         if (typeof fetchSelectedMemberDetail === 'function') {

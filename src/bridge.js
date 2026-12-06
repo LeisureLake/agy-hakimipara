@@ -3712,18 +3712,22 @@ async function main() {
   const sqliteMemory = createSqliteMemoryEngine({ stateDir: STATE_DIR, log });
   globalThis.__sqliteMemoryClose = () => sqliteMemory.close();
 
+  const SEMANTIC_AUX_WS_DIR = path.join(STATE_DIR, 'semantic-aux-workspace');
+  try { fs.mkdirSync(SEMANTIC_AUX_WS_DIR, { recursive: true }); } catch {}
+
   const semanticAux = createSemanticAuxClient({
     getConfig: () => cfg.semanticAux,
     antigravityChatFn: async ({ model, prompt, timeoutMs }) => {
       let convId = '';
       try {
+        try { fs.mkdirSync(SEMANTIC_AUX_WS_DIR, { recursive: true }); } catch {}
         const res = await executeClientLsTurn({
-          workspaceDir: cfg.agy?.workspaceDir || path.join(ROOT, 'cat-workspace'),
+          workspaceDir: SEMANTIC_AUX_WS_DIR,
           stateDir: STATE_DIR,
-          sessionKey: '',
-          model: model || DEFAULT_AGY_MODEL,
+          sessionKey: 'semantic-aux',
+          model: model || cfg.agy?.model || DEFAULT_AGY_MODEL,
           promptText: prompt,
-          timeoutMs: timeoutMs || 6000,
+          timeoutMs: timeoutMs || 45_000,
           log: () => {},
           onConversationId: (id) => { convId = id; },
         });

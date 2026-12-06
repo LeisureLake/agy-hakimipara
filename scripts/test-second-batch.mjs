@@ -1880,6 +1880,80 @@ test('memory-sqlite consolidateMember & consolidateMemberAsync: fills relation/s
     assert.ok(r3.tags.includes('dnf'));
     assert.equal(r3.summaryUpdated, true);
     assert.ok(!r3.summary.includes('圣哥的女朋') && !r3.summary.includes('友和圣哥的'));
+
+    // 4. 群聊上下文互动外号提取（如「圣哥」「大圣」）、HTML实体/机器人碎片清洗、旧规则模板关系/摘要自动升级与关系网落库
+    mem.upsertProfile({
+      groupId: '10087',
+      userId: '100001',
+      nickname: '༺圣子喵喵༻炼气五层',
+      relation: '高频互动活跃群友',
+      tags: ['imax', '哈基', '基米', 'gt'],
+      summary: '高频互动活跃群友（累计 49 条发言），近期常聊 imax。',
+    });
+    const ctxSamples = [
+      { uid: '100001', nick: '༺圣子喵喵༻炼气五层', self: false, text: '很多IMAX都是阉割版 &gt; 二代激光才行' },
+      { uid: '100002', nick: '阿海', self: false, text: '圣哥今天去看哪部片' },
+      { uid: '100003', nick: '阿潭', self: false, text: '哈基米，圣哥在干什么' },
+      { uid: '100001', nick: '༺圣子喵喵༻炼气五层', self: false, text: '女朋友说的，周末去抢IMAX票 [图片]' },
+      { uid: '100004', nick: '小杰', self: false, text: '记录一下大圣的新flag @哈基米' },
+      { uid: '100009', nick: '哈基米', self: true, text: '小本本记死了，大圣又立138入正单机的flag了' },
+    ];
+    ctxSamples.forEach((item, idx) => {
+      mem.recordEvent({
+        scope: 'group:10087',
+        groupId: '10087',
+        userId: item.uid,
+        nickname: item.nick,
+        text: item.text,
+        isSelf: item.self,
+        ts: baseTs + (30 + idx) * 60_000,
+      });
+    });
+
+    // 4a. 即使在纯离线本地规则下，也能洗掉 哈基/基米/gt 脏词并从群友上下文抓出「圣哥」「大圣」与「有女朋友」
+    const r4Rule = mem.consolidateMember({ groupId: '10087', userId: '100001' });
+    assert.equal(r4Rule.ok, true);
+    assert.ok(!r4Rule.tags.includes('哈基') && !r4Rule.tags.includes('基米') && !r4Rule.tags.includes('gt'));
+    assert.ok(r4Rule.aliases.includes('圣哥'), `expected 圣哥 in aliases, got ${JSON.stringify(r4Rule.aliases)}`);
+    assert.ok(r4Rule.aliases.includes('大圣'), `expected 大圣 in aliases, got ${JSON.stringify(r4Rule.aliases)}`);
+
+    // 4b. AI 深度归纳时，应将完整多方对话上下文与群友名录传给 llmConsolidate，并自动升级旧规则模板 relation/summary，写入 episodic 事实与关系边
+    let capturedArgs = null;
+    const r4Llm = await mem.consolidateMemberAsync({
+      groupId: '10087',
+      userId: '100001',
+      llmConsolidate: async (args) => {
+        capturedArgs = args;
+        return {
+          relation: '常聊IMAX与单机、爱立flag的熟识群友',
+          aliases: ['圣哥', '大圣'],
+          tags: ['IMAX观影', '单机游戏'],
+          summary: '群里人称圣哥/大圣，资深IMAX影迷，关注激光影厅规格与单机定价，常和阿潭、阿海互损玩梗。',
+          facts: [
+            { content: '挑剔IMAX影厅规格，偏爱二代激光厅', kind: 'fact', category: '喜好', importance: 4, factKey: '' },
+            { content: '立下138元入正重制版单机的flag被群友监督', kind: 'episodic', category: '事件', importance: 3, factKey: '', eventDate: '2026-12-05' },
+          ],
+          jokes: ['138元入正单机的flag焊死在小本本上'],
+          relations: [
+            { targetUid: '100002', targetName: '阿海', relation: '常调侃互损群友', note: '经常玩圣哥的梗' },
+            { targetUid: '999999999', targetName: '幻觉编造QQ', relation: '无效关系', note: '不在群友名录中应被拦截' },
+          ],
+        };
+      },
+    });
+    assert.ok(capturedArgs && Array.isArray(capturedArgs.dialogueEvents) && capturedArgs.dialogueEvents.length >= 5);
+    assert.ok(capturedArgs.peerDirectory.some((p) => p.userId === '100002'));
+    assert.equal(r4Llm.mode, 'llm');
+    assert.equal(r4Llm.relation, '常聊IMAX与单机、爱立flag的熟识群友');
+    assert.ok(r4Llm.summary.includes('资深IMAX影迷'));
+    assert.equal(r4Llm.relationsAdded, 1);
+
+    const det4 = mem.getMemberDetail({ groupId: '10087', userId: '100001' });
+    assert.ok(det4.behaviorStats && det4.behaviorStats.sampleCount >= 2);
+    assert.ok(det4.behaviorStats.mentionedByOthersCount >= 2);
+    assert.equal(det4.relations.length, 1);
+    assert.equal(det4.relations[0].target_name, '阿海');
+    assert.ok(det4.publicFacts.some((f) => f.kind === 'episodic' && f.event_date === '2026-12-05'));
     mem.close();
   } finally {
     try { fs.rmSync(tmpDir, { recursive: true, force: true, maxRetries: 5, retryDelay: 40 }); } catch {}

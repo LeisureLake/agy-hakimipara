@@ -265,7 +265,32 @@ export function createMemoryV2Routes(ctx) {
     }
 
     if (req.method === 'POST' && url.pathname === '/api/memory-v2/flush') {
-      sendJson(sqliteMemory.flushBacklog());
+      const base = sqliteMemory.flushBacklog();
+      const sc = cfg?.semanticAux || {};
+      const canUseLlm = typeof semanticAux?.consolidateMemberProfileWithLlm === 'function'
+        && (sc.backend !== 'openai-compatible' || Boolean(String(sc.openaiBaseUrl || '').trim()));
+      let deepConsolidated = 0;
+      if (base?.ok && canUseLlm && typeof sqliteMemory.listProfiles === 'function') {
+        const autoSummaryRe = /^(?:私聊好友|私聊常联系好友|私聊认识的好友|高频互动活跃群友|熟识群友|群里冒泡群友|群聊成员)(?:（群内常称[^）]*）)?（累计 \d+ 条发言/;
+        const candidates = sqliteMemory.listProfiles({ limit: 40 })
+          .filter((p) => (Number(p?.msgCount) || 0) >= 5 && (!String(p?.summary || '').trim() || autoSummaryRe.test(String(p.summary).trim())))
+          .slice(0, 3);
+        for (const p of candidates) {
+          try {
+            const cr = await sqliteMemory.consolidateMemberAsync({
+              groupId: p.groupId,
+              userId: p.userId,
+              llmConsolidate: (args) => semanticAux.consolidateMemberProfileWithLlm(args),
+            });
+            if (cr?.ok && cr.mode === 'llm') deepConsolidated += 1;
+          } catch {}
+        }
+      }
+      if (base?.sleep && deepConsolidated > 0) {
+        base.sleep.updatedProfiles = (Number(base.sleep.updatedProfiles) || 0) + deepConsolidated;
+        base.deepConsolidated = deepConsolidated;
+      }
+      sendJson(base);
       return true;
     }
 
@@ -300,10 +325,15 @@ export function createMemoryV2Routes(ctx) {
 
     if (req.method === 'POST' && url.pathname === '/api/memory-v2/member-consolidate') {
       const body = await readBody();
-      const useSemantic = Boolean(cfg?.semanticAux?.enabled) && typeof semanticAux?.consolidateMemberProfileWithLlm === 'function';
+      const sc = cfg?.semanticAux || {};
+      // 手动点击「整理画像」默认直接启用 AI 深度归纳（内置 Antigravity 通道零配置即用；若切换为 OpenAI 兼容接口则需已填 Base URL）
+      const useSemantic = body?.ruleOnly !== true
+        && typeof semanticAux?.consolidateMemberProfileWithLlm === 'function'
+        && (sc.backend !== 'openai-compatible' || Boolean(String(sc.openaiBaseUrl || '').trim()));
       const res = await sqliteMemory.consolidateMemberAsync({
         groupId: String(body?.groupId || '').trim(),
         userId: String(body?.userId || '').trim(),
+        forceOverwrite: body?.forceOverwrite === true,
         llmConsolidate: useSemantic ? (args) => semanticAux.consolidateMemberProfileWithLlm(args) : null,
       });
       if (res?.ok && res.factsAdded > 0 && typeof embedSingleFactQuietly === 'function') {
