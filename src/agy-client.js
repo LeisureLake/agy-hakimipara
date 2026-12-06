@@ -36,7 +36,7 @@ export function normalizeContextGuardConfig(raw = {}) {
     maxTurnsPerConv: clampInt(src.maxTurnsPerConv, DEFAULT_CONTEXT_GUARD.maxTurnsPerConv, 3, 500),
     idleResetMinutes: clampInt(src.idleResetMinutes, DEFAULT_CONTEXT_GUARD.idleResetMinutes, 0, 1440),
     idleMinTokens: clampInt(src.idleMinTokens, DEFAULT_CONTEXT_GUARD.idleMinTokens, 5000, 300000),
-    carryoverMessages: clampInt(src.carryoverMessages, DEFAULT_CONTEXT_GUARD.carryoverMessages, 0, 40),
+    carryoverMessages: clampInt(src.carryoverMessages, DEFAULT_CONTEXT_GUARD.carryoverMessages, 0, 100),
   };
 }
 

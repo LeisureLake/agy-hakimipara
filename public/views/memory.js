@@ -9,7 +9,6 @@ const PERM_UI_ACTIONS = [
   ['emojiLike', '贴表情回应'],
   ['deleteMsg', '撤回自发消息'],
   ['sendForward', '合并转发'],
-  ['webSearch', '联网搜索'],
 ];
 let botPermCache = null;
 
@@ -59,18 +58,18 @@ async function loadBotPermissions() {
 
     const v2Cfg = v2Res && v2Res.config ? v2Res.config : null;
     const g = r.config.global || {};
+    const autoCfg = r.config.roles?.autonomous || {};
     const rowsHtml = PERM_UI_ACTIONS.map(([act, label]) => {
-      const checked = g[act] !== false ? 'checked' : '';
-      const autoOff = r.config.roles?.autonomous?.[act] === false ? '' : (g[act] === false ? '' : 'checked');
+      const allowed = g[act] !== false && autoCfg[act] !== false;
+      const checked = allowed ? 'checked' : '';
       const toolOff = isPermActionDisabledInSocialV2(act, v2Cfg);
       const badgeHtml = toolOff
         ? ' <span class="pill" style="margin-left:6px;opacity:.78;font-size:11px;font-weight:500" title="已在「发言模式 → 功能与工具开关」中关闭，重启 AGY 后 AI 不会看到此工具">工具已关闭</span>'
         : '';
       return `<tr${toolOff ? ' style="opacity:.72"' : ''}><td><b>${esc(label)}</b> <code style="font-size:11px">${act}</code>${badgeHtml}</td>`
-        + `<td><label><input type="checkbox" data-perm-global="${act}" ${checked}> 全局放行</label></td>`
-        + `<td><label><input type="checkbox" data-perm-auto="${act}" ${autoOff}> AI 自主可用</label></td></tr>`;
+        + `<td><label><input type="checkbox" data-perm-global="${act}" ${checked}> 网关放行</label></td></tr>`;
     }).join('');
-    box.innerHTML = `<table class="table"><thead><tr><th>QQ 动作</th><th>全局开关</th><th>AI 自主触发</th></tr></thead><tbody>${rowsHtml}</tbody></table>`;
+    box.innerHTML = `<table class="table"><thead><tr><th>QQ 动作</th><th>网关放行（热生效）</th></tr></thead><tbody>${rowsHtml}</tbody></table>`;
   } catch {}
 }
 
@@ -78,8 +77,11 @@ document.getElementById('permSaveBtn')?.addEventListener('click', async () => {
   const msgEl = document.getElementById('permSaveMsg');
   const globalPatch = {};
   const autoPatch = {};
-  document.querySelectorAll('[data-perm-global]').forEach((el) => { globalPatch[el.dataset.permGlobal] = el.checked; });
-  document.querySelectorAll('[data-perm-auto]').forEach((el) => { autoPatch[el.dataset.permAuto] = el.checked; });
+  document.querySelectorAll('[data-perm-global]').forEach((el) => {
+    const act = el.dataset.permGlobal;
+    globalPatch[act] = el.checked;
+    autoPatch[act] = el.checked;
+  });
   const gid = document.getElementById('permGroupOverrideId')?.value?.replace(/\D/g, '') || '';
   const groupsPatch = {};
   if (gid) {

@@ -7953,21 +7953,21 @@ button:active:not(:disabled) {
                   <label for="cgMaxTurns" style="margin:0;font-weight:600">连续唤醒轮数上限 (轮)</label>
                   <strong id="cgMaxTurnsVal" style="color:var(--accent)">25 轮</strong>
                 </div>
-                <input type="range" id="cgMaxTurns" class="lg-slider" min="5" max="100" step="1" value="25">
+                <input type="range" id="cgMaxTurns" class="lg-slider" min="3" max="500" step="1" value="25">
               </div>
               <div class="wake-slider-item">
                 <div class="wake-slider-head">
                   <label for="cgIdleMinutes" style="margin:0;font-weight:600">冷场防缓存暴击空闲分钟 (0=关)</label>
                   <strong id="cgIdleMinutesVal" style="color:var(--accent)">55 分钟</strong>
                 </div>
-                <input type="range" id="cgIdleMinutes" class="lg-slider" min="0" max="180" step="5" value="55">
+                <input type="range" id="cgIdleMinutes" class="lg-slider" min="0" max="1440" step="5" value="55">
               </div>
               <div class="wake-slider-item">
                 <div class="wake-slider-head">
                   <label for="cgCarryover" style="margin:0;font-weight:600">换新接力近期对话 (条)</label>
                   <strong id="cgCarryoverVal" style="color:var(--accent)">14 条</strong>
                 </div>
-                <input type="range" id="cgCarryover" class="lg-slider" min="0" max="40" step="2" value="14">
+                <input type="range" id="cgCarryover" class="lg-slider" min="0" max="100" step="2" value="14">
               </div>
             </div>
           </div>
@@ -8471,7 +8471,7 @@ button:active:not(:disabled) {
       <div class="card-head-unified">
         <div>
           <h2>动作权限与防刷屏</h2>
-          <div class="meta">发言模式决定 AI 有没有这个工具；这里决定有工具时谁能用、在哪个群能用、用多频繁（优先级：<b>单群独立覆写 &gt; 触发者身份 &gt; 全局开关</b>，保存后即时热生效）。</div>
+          <div class="meta">发言模式决定 AI 看不看得到工具（省 Token）；这里管防刷屏上限、网关实时热拦截与单群独立覆写（保存即时生效，无需重启）。</div>
         </div>
         <div class="card-head-actions">
           <button type="button" class="small primary" id="permSaveBtn">💾 保存权限矩阵</button>
