@@ -544,11 +544,10 @@ document.getElementById('consoleTokenRandom').addEventListener('click', () => ch
 // Presentation layer: keep every existing control mounted so drafts and API contracts survive navigation.
 const consolePages = {
   onboarding: ['机器人接入', '三步接入 OneBot，在反重力里开始养猫。', '支持 NapCatQQ、LLOneBot、Lagrange 等任意标准 OneBot v11 协议端，可视化配置连接与推理引擎。'],
-  whitelist: ['群与白名单', '一键勾选允许发言的 QQ 群、私聊好友与管理员 QQ。', '默认启用安全白名单机制：只有勾选的群聊或好友才会触发猫猫接收与回复，日常增删白名单随时直达。'],
   bilibili: ['B站接入', '扫码连上哔哩哔哩，陪你一起看片聊天。', '零依赖扫码接入 B 站账号，支持群聊直接读懂 BV 视频字幕与热评，以及私信与评论安全互动。'],
   overview: ['运行总览', '让每一次连接，都自然发生。', '掌握 OneBot 机器人与 Antigravity 猫猫的实时状态。'],
   live: ['实时围观', '所思所行，尽收眼底。', '实时观看 AGY CLI 的流式思考、工具调用与回复，并随时向任意会话插话或中止回合。'],
-  sessions: ['会话管理', '让每一段对话，都有迹可循。', '查看 QQ 与 Antigravity 引擎的会话映射，以及上下文定量换新护栏。'],
+  sessions: ['群与会话', '一处管理允许发言的群/好友与实时对话上下文。', '统一开关群聊与私聊白名单、配置管理员 QQ、查看上下文水位与会话详情。'],
   persona: ['人格与角色', '给你的伙伴，一点独特个性。', '选择已有角色，或用自己的语言写下新的性格与表达方式。'],
   memory: ['长期记忆', '记住每一份默契，也守住边界。', '群友立体画像、客观事实与偏好沉淀、原始消息流与夜间 Sleep 整理。'],
   'social-v2': ['发言模式', '自主参与，恰到好处。', '查看每轮提示词开销、一键切换场景预设，或按需微调唤醒、工具与发言节奏。'],

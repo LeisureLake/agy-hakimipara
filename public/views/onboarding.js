@@ -273,7 +273,7 @@ async function loadOnboardingConfig() {
       badge.className = ob.hasToken ? 'meta ok' : 'meta';
       syncObModeVisibility(ob.mode || 'ws-reverse');
       renderObPresets();
-      if ((currentConsolePage === 'onboarding' || currentConsolePage === 'whitelist') && typeof window.staggerRevealCards === 'function') {
+      if (currentConsolePage === 'onboarding' && typeof window.staggerRevealCards === 'function') {
         window.staggerRevealCards(document.querySelectorAll('#obPresetGrid .ob-preset-card'), { baseDelay: 40, stepMs: 32, maxDelay: 380 });
       }
 
@@ -288,10 +288,16 @@ async function loadOnboardingConfig() {
       }
     }
     if (w) {
-      document.getElementById('obOwnerQQ').value = w.ownerQQ != null ? String(w.ownerQQ) : '';
-      document.getElementById('obAllowGroups').value = (w.allow?.groups || []).join(', ');
-      document.getElementById('obAllowPrivate').value = (w.allow?.private || []).join(', ');
+      if (typeof applySavedWhitelistSnapshot === 'function') {
+        applySavedWhitelistSnapshot(w);
+      } else {
+        document.getElementById('obOwnerQQ').value = w.ownerQQ != null ? String(w.ownerQQ) : '';
+        document.getElementById('obAllowGroups').value = (w.allow?.groups || []).join(', ');
+        document.getElementById('obAllowPrivate').value = (w.allow?.private || []).join(', ');
+      }
       if (typeof evaluateObQuotaRisk === 'function') evaluateObQuotaRisk();
+      if (typeof syncWlSaveBar === 'function') syncWlSaveBar();
+      if (typeof renderUnifiedSessionsTable === 'function') renderUnifiedSessionsTable();
     }
     if (r && r.ok) {
       renderObStatusCard(r, w);

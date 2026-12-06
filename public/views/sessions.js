@@ -26,6 +26,168 @@ let sessionListCache = [];
 let sessionWakeMapCache = new Map();
 let lastContextGuardCache = { maxContextTokens: 80000, maxTurnsPerConv: 25, idleResetMinutes: 55, carryoverMessages: 14, enabled: true };
 let activeSessionDrawerKey = '';
+let sessUiFilter = 'enabled';
+let sessFilterUserTouched = false;
+let sessSearchQuery = '';
+
+function readDraftIdSetSafe(inputId) {
+  if (typeof parseCsvIdSet === 'function') return parseCsvIdSet(inputId);
+  const el = document.getElementById(inputId);
+  return new Set(
+    String(el?.value || '')
+      .split(/[,，\s]+/)
+      .map((s) => s.trim())
+      .filter((s) => /^\d+$/.test(s)),
+  );
+}
+
+function writeDraftIdSetSafe(inputId, idSet) {
+  if (typeof writeCsvIdSet === 'function') {
+    writeCsvIdSet(inputId, idSet);
+    return;
+  }
+  const el = document.getElementById(inputId);
+  if (el) el.value = [...idSet].join(', ');
+}
+
+function toggleKeyInWhitelistDraft(key, nextChecked) {
+  const isPrivate = key.startsWith('private:');
+  const isGroup = key.startsWith('group:');
+  if (!isPrivate && !isGroup) return;
+  const rawId = key.replace(/^(group|private):/, '').trim();
+  if (!/^\d+$/.test(rawId)) return;
+  const inputId = isGroup ? 'obAllowGroups' : 'obAllowPrivate';
+  const set = readDraftIdSetSafe(inputId);
+  const enable = typeof nextChecked === 'boolean' ? nextChecked : !set.has(rawId);
+  if (enable) set.add(rawId);
+  else set.delete(rawId);
+  writeDraftIdSetSafe(inputId, set);
+  if (typeof syncWlSaveBar === 'function') syncWlSaveBar();
+  if (typeof evaluateObQuotaRisk === 'function') evaluateObQuotaRisk();
+  renderUnifiedSessionsTable();
+  syncDrawerWhitelistButton();
+}
+
+function maybeSwitchSessionsFilterForEmptySetup() {
+  if (sessFilterUserTouched) return;
+  const gSet = readDraftIdSetSafe('obAllowGroups');
+  const pSet = readDraftIdSetSafe('obAllowPrivate');
+  const hasAnyEnabled = gSet.size > 0 || pSet.size > 0 || sessionListCache.length > 0;
+  const hasContacts = (obLoadedGroupsMeta && obLoadedGroupsMeta.size > 0)
+    || (typeof obLoadedFriendsMeta !== 'undefined' && obLoadedFriendsMeta.size > 0);
+  if (!hasAnyEnabled && hasContacts) {
+    sessUiFilter = 'all';
+  }
+}
+
+/**
+ * 合并活跃会话、草稿白名单与机器人拉取的群/好友元数据为统一列表项。
+ */
+function buildUnifiedTargetRows() {
+  const draftGroups = readDraftIdSetSafe('obAllowGroups');
+  const draftPrivate = readDraftIdSetSafe('obAllowPrivate');
+  const draftOwner = String(document.getElementById('obOwnerQQ')?.value || '').trim();
+  const map = new Map();
+
+  const ensureRow = (key) => {
+    let row = map.get(key);
+    if (!row) {
+      const isBili = key.startsWith('bili-');
+      const kind = isBili ? 'bili' : (key.startsWith('private:') ? 'private' : 'group');
+      const rawId = isBili ? key : key.replace(/^(group|private):/, '');
+      row = {
+        key,
+        kind,
+        rawId,
+        isBili,
+        session: null,
+        groupMeta: null,
+        friendMeta: null,
+      };
+      map.set(key, row);
+    }
+    return row;
+  };
+
+  for (const s of sessionListCache) {
+    if (!s || !s.key) continue;
+    const row = ensureRow(s.key);
+    row.session = s;
+    if (s.bili) row.isBili = true;
+  }
+  for (const gid of draftGroups) {
+    ensureRow(`group:${gid}`);
+  }
+  for (const uid of draftPrivate) {
+    ensureRow(`private:${uid}`);
+  }
+  if (obLoadedGroupsMeta instanceof Map) {
+    for (const [gid, g] of obLoadedGroupsMeta.entries()) {
+      const row = ensureRow(`group:${gid}`);
+      row.groupMeta = g;
+    }
+  }
+  if (typeof obLoadedFriendsMeta !== 'undefined' && obLoadedFriendsMeta instanceof Map) {
+    for (const [uid, f] of obLoadedFriendsMeta.entries()) {
+      const row = ensureRow(`private:${uid}`);
+      row.friendMeta = f;
+    }
+  }
+
+  const rows = [];
+  for (const row of map.values()) {
+    const s = row.session;
+    const g = row.groupMeta;
+    const f = row.friendMeta;
+    const whitelisted = row.isBili
+      ? true
+      : (row.kind === 'group' ? draftGroups.has(row.rawId) : draftPrivate.has(row.rawId));
+    const inEnabledBucket = whitelisted || Boolean(s);
+    const isOwner = (row.kind === 'private' && Boolean(draftOwner) && row.rawId === draftOwner) || Boolean(s?.owner);
+
+    let displayName = String(s?.displayName || '').trim();
+    if (!displayName && row.kind === 'group' && g?.group_name) displayName = String(g.group_name).trim();
+    if (!displayName && row.kind === 'private' && f) displayName = String(f.remark || f.nickname || '').trim();
+    if (!displayName && typeof getLiveSessionDisplayName === 'function') {
+      displayName = String(getLiveSessionDisplayName(row.key) || '').trim();
+    }
+
+    const nickname = String(s?.nickname || f?.nickname || '').trim();
+    const remark = String(s?.remark || f?.remark || '').trim();
+    const memberCount = Number(g?.member_count) || 0;
+    const v2State = sessionWakeMapCache.get(row.key);
+    const lastSpokeAt = Number(v2State?.lastAiReplyAt) || Number(s?.context?.lastTurnEndedAt) || 0;
+
+    rows.push({
+      ...row,
+      whitelisted,
+      inEnabledBucket,
+      isOwner,
+      displayName,
+      nickname,
+      remark,
+      memberCount,
+      v2State,
+      lastSpokeAt,
+    });
+  }
+
+  rows.sort((a, b) => {
+    if (a.inEnabledBucket !== b.inEnabledBucket) return a.inEnabledBucket ? -1 : 1;
+    if (a.whitelisted !== b.whitelisted) return a.whitelisted ? -1 : 1;
+    if (a.isOwner !== b.isOwner) return a.isOwner ? -1 : 1;
+    if (Boolean(a.session) !== Boolean(b.session)) return a.session ? -1 : 1;
+    if (a.lastSpokeAt !== b.lastSpokeAt) return b.lastSpokeAt - a.lastSpokeAt;
+    if (a.kind !== b.kind) {
+      const order = { group: 0, private: 1, bili: 2 };
+      return (order[a.kind] ?? 9) - (order[b.kind] ?? 9);
+    }
+    if (a.memberCount !== b.memberCount) return b.memberCount - a.memberCount;
+    return (a.displayName || a.rawId).localeCompare(b.displayName || b.rawId, 'zh-CN');
+  });
+
+  return rows;
+}
 
 function updateContextGuardSummary(cg) {
   const el = document.getElementById('cgSummaryText');
@@ -84,6 +246,201 @@ function renderSessionWakeCell(st) {
   return pill + (subParts.length ? `<div class="meta" style="font-size:11px;margin-top:2px">${esc(subParts.join(' · '))}</div>` : '');
 }
 
+function syncSessFilterTabsUi(counts) {
+  const wrap = document.getElementById('sessFilterTabs');
+  if (!wrap) return;
+  const labels = {
+    enabled: `已启用 ${counts.enabled}`,
+    disabled: `未启用 ${counts.disabled}`,
+    all: `全部 ${counts.all}`,
+  };
+  wrap.querySelectorAll('[data-sess-filter]').forEach((btn) => {
+    const key = btn.dataset.sessFilter;
+    const active = key === sessUiFilter;
+    btn.classList.toggle('is-active', active);
+    btn.setAttribute('aria-selected', String(active));
+    if (labels[key]) btn.textContent = labels[key];
+  });
+}
+
+function renderUnifiedSessionsTable() {
+  const box = document.getElementById('sessionList');
+  if (!box) return;
+  const cg = lastContextGuardCache || { maxContextTokens: 80000, maxTurnsPerConv: 25 };
+  const allRows = buildUnifiedTargetRows();
+  const enabledCount = allRows.filter((r) => r.inEnabledBucket).length;
+  const disabledCount = allRows.length - enabledCount;
+  syncSessFilterTabsUi({ enabled: enabledCount, disabled: disabledCount, all: allRows.length });
+
+  const q = sessSearchQuery.trim().toLowerCase();
+  const filtered = allRows.filter((r) => {
+    if (sessUiFilter === 'enabled' && !r.inEnabledBucket) return false;
+    if (sessUiFilter === 'disabled' && r.inEnabledBucket) return false;
+    if (!q) return true;
+    const hay = `${r.displayName} ${r.nickname} ${r.remark} ${r.rawId} ${r.key}`.toLowerCase();
+    return hay.includes(q);
+  });
+
+  if (!allRows.length) {
+    box.innerHTML = '<div class="empty-state"><strong>暂无群聊与好友数据</strong><p>点击上方「🔄 从机器人拉取群与好友」一键加载并开关白名单，或展开「手动输入群号」填入。</p></div>';
+    return;
+  }
+  if (!filtered.length) {
+    if (!q && sessUiFilter === 'enabled' && disabledCount > 0) {
+      box.innerHTML = `<div class="empty-state"><strong>当前尚未启用任何群聊或好友白名单</strong><p>已从机器人同步到 ${disabledCount} 个群/好友，开启行首开关并点击底部保存即可生效。</p><button type="button" class="small primary" id="sessEmptyShowAllBtn" style="margin-top:8px">查看全部 ${allRows.length} 个群与好友 →</button></div>`;
+      document.getElementById('sessEmptyShowAllBtn')?.addEventListener('click', () => {
+        sessUiFilter = 'all';
+        sessFilterUserTouched = true;
+        renderUnifiedSessionsTable();
+      });
+      return;
+    }
+    box.innerHTML = '<div class="empty-state"><strong>没有匹配的条目</strong><p>试试切换上方「已启用 / 未启用 / 全部」筛选或清空搜索关键词。</p></div>';
+    return;
+  }
+
+  let html = '<table><tr><th style="width:68px">白名单</th><th>会话 / 名称</th><th>上下文水位</th><th>唤醒状态</th><th>最近发言</th><th>操作</th></tr>';
+  for (const x of filtered) {
+    const s = x.session;
+    const typeTag = x.isBili
+      ? '<span class="pill b">B站</span>'
+      : (x.kind === 'private' ? '<span class="pill b">私聊</span>' : '<span class="pill g">群</span>');
+    const ownerTag = x.isOwner ? ' <span class="pill r">管理员</span>' : '';
+    const countNote = (x.kind === 'group' && x.memberCount > 0)
+      ? ` <span class="meta" style="font-size:12px">(${x.memberCount}人)</span>`
+      : '';
+    const nickNote = (x.kind === 'private' && x.remark && x.nickname && x.remark !== x.nickname)
+      ? ` <span class="meta" style="font-size:12px">(${esc(x.nickname)})</span>`
+      : '';
+    const mainTitle = x.displayName
+      ? `<strong>${esc(x.displayName)}</strong>${countNote}${nickNote} ${typeTag}${ownerTag}`
+      : `<strong>${esc(x.rawId)}</strong>${countNote} ${typeTag}${ownerTag}`;
+    const subParts = [esc(x.key)];
+    if (s?.sessionId) subParts.push(`<code>${esc(s.sessionId)}</code>`);
+    const subHtml = subParts.join(' · ');
+    const compactLabel = x.displayName ? `${x.displayName} (${x.key})` : x.key;
+
+    const wlCell = x.isBili
+      ? '<span class="pill b" title="B 站通道独立管理">B站</span>'
+      : `<label class="v2-switch" title="${x.whitelisted ? '白名单已开启（点击关闭）' : '未加入白名单（点击开启）'}"><input type="checkbox" data-wl-toggle-key="${esc(x.key)}"${x.whitelisted ? ' checked' : ''} aria-label="切换 ${esc(compactLabel)} 白名单"><span></span></label>`;
+
+    let ctxCell = '';
+    if (s) {
+      const ctx = s.context || {};
+      const tok = Number(ctx.lastPromptTokens) || 0;
+      const maxTok = Number(cg.maxContextTokens) || 80000;
+      const pct = maxTok > 0 ? Math.min(100, Math.round((tok / maxTok) * 100)) : 0;
+      const overTok = maxTok > 0 && tok >= maxTok;
+      const warnTok = !overTok && maxTok > 0 && tok >= maxTok * 0.75;
+      const meterCls = overTok ? ' over' : (warnTok ? ' warn' : '');
+      const offNote = !x.whitelisted ? ' <span class="pill" style="font-size:11px;opacity:.8">白名单已关</span>' : '';
+      const tokLine = `<span>${esc(fmtCtxTokens(tok))} / ${esc(fmtCtxTokens(maxTok))}${overTok ? ' ⚠️' : ''}</span>`
+        + `<span class="meta" style="margin-left:6px">第 ${Number(ctx.convTurns) || 0}/${Number(cg.maxTurnsPerConv) || 25} 轮`
+        + (ctx.rotationCount ? ` · 换新 ${Number(ctx.rotationCount)} 次` : '') + '</span>' + offNote;
+      ctxCell = `<div>${tokLine}</div><div class="sess-meter"><div class="sess-meter-fill${meterCls}" style="width:${pct}%"></div></div>`;
+    } else if (x.whitelisted) {
+      ctxCell = '<span class="meta">未激活（收到首条消息后建立）</span>';
+    } else {
+      ctxCell = '<span class="meta">未启用</span>';
+    }
+
+    let wakeCell = '';
+    if (x.v2State) {
+      wakeCell = renderSessionWakeCell(x.v2State);
+    } else if (s) {
+      wakeCell = '<span class="meta">—</span>';
+    } else if (x.whitelisted) {
+      wakeCell = '<span class="pill b">待激活</span>';
+    } else {
+      wakeCell = '<span class="pill" style="opacity:.68">未启用</span>';
+    }
+
+    const actionBtns = [];
+    if (x.kind === 'private' && !x.isOwner && /^\d+$/.test(x.rawId)) {
+      actionBtns.push(`<button type="button" class="small" data-set-owner="${esc(x.rawId)}" title="设为管理员 QQ 并加入私聊白名单">设为管理员</button>`);
+    }
+    if (s) {
+      actionBtns.push(`<button type="button" class="small primary" data-compact-key="${esc(x.key)}" data-compact-label="${esc(compactLabel)}" title="归档旧长上下文，保留猫猫记忆、角色卡与近期前情">🧹 瘦身</button>`);
+    }
+    actionBtns.push(`<button type="button" class="small" data-detail-key="${esc(x.key)}">详情 →</button>`);
+
+    const rowCls = [
+      'sess-row',
+      activeSessionDrawerKey === x.key ? 'is-active' : '',
+      !x.whitelisted && !s ? 'is-disabled' : '',
+    ].filter(Boolean).join(' ');
+
+    html += `<tr class="${rowCls}" data-session-key="${esc(x.key)}">`
+      + `<td>${wlCell}</td>`
+      + `<td>${mainTitle}<div class="meta" style="font-size:11px">${subHtml}</div></td>`
+      + `<td>${ctxCell}</td>`
+      + `<td>${wakeCell}</td>`
+      + `<td><span class="meta">${esc(fmtRelativeTs(x.lastSpokeAt))}</span></td>`
+      + `<td style="white-space:nowrap">${actionBtns.join(' ')}</td>`
+      + '</tr>';
+  }
+  box.innerHTML = html + '</table>';
+
+  box.querySelectorAll('[data-wl-toggle-key]').forEach((input) => {
+    input.addEventListener('change', () => {
+      toggleKeyInWhitelistDraft(input.dataset.wlToggleKey, input.checked);
+    });
+  });
+
+  box.querySelectorAll('[data-set-owner]').forEach((btn) => {
+    btn.addEventListener('click', () => {
+      const uid = btn.dataset.setOwner;
+      if (!uid) return;
+      const ownerEl = document.getElementById('obOwnerQQ');
+      if (ownerEl) ownerEl.value = uid;
+      const pSet = readDraftIdSetSafe('obAllowPrivate');
+      pSet.add(uid);
+      writeDraftIdSetSafe('obAllowPrivate', pSet);
+      if (typeof syncWlSaveBar === 'function') syncWlSaveBar();
+      if (typeof evaluateObQuotaRisk === 'function') evaluateObQuotaRisk();
+      renderUnifiedSessionsTable();
+      syncDrawerWhitelistButton();
+      showConsoleToast(`已将 ${uid} 设为管理员并加入私聊白名单，请点击底部「保存白名单」生效`);
+    });
+  });
+
+  box.querySelectorAll('tr.sess-row').forEach((tr) => {
+    tr.addEventListener('click', (ev) => {
+      if (ev.target.closest('button, label.v2-switch, input')) return;
+      const k = tr.dataset.sessionKey;
+      if (k) void openSessionDetailDrawer(k);
+    });
+  });
+
+  box.querySelectorAll('[data-detail-key]').forEach((btn) => {
+    btn.addEventListener('click', () => {
+      const k = btn.dataset.detailKey;
+      if (k) void openSessionDetailDrawer(k);
+    });
+  });
+
+  box.querySelectorAll('[data-compact-key]').forEach((btn) => btn.addEventListener('click', async () => {
+    const key = btn.dataset.compactKey;
+    const label = btn.dataset.compactLabel || key;
+    btn.disabled = true;
+    try {
+      const r = await api('/api/context-guard/compact', 'POST', { key });
+      if (r.ok) {
+        const item = (r.compacted || [])[0];
+        showConsoleToast(item
+          ? `🧹 ${label} 已无损瘦身（释放 ${fmtCtxTokens(item.prevTokens)} 上下文，记忆已保留）`
+          : `✨ ${label} 当前已是干净新会话，无需瘦身`);
+        await refreshSessions();
+        if (activeSessionDrawerKey === key) void loadSessionDrawerData(key);
+      } else {
+        uiAlert('❌ ' + (r.error || '瘦身失败'));
+      }
+    } finally {
+      btn.disabled = false;
+    }
+  }));
+}
+
 async function refreshSessions() {
   try {
     const [sessRes, wakeRes] = await Promise.allSettled([
@@ -113,95 +470,30 @@ async function refreshSessions() {
     if (!cgFormInitialized && s.contextGuard) fillContextGuardForm(s.contextGuard);
     else updateContextGuardSummary(cg);
 
-    const box = document.getElementById('sessionList');
-    document.getElementById('metricSessions').textContent = sessionListCache.length;
-    if (!sessionListCache.length) {
-      box.innerHTML = '<div class="empty-state"><strong>还没有会话</strong><p>白名单中的群或好友发来消息后，会话会显示在这里。</p></div>';
-      return;
-    }
-
-    let html = '<table><tr><th>会话 / 名称</th><th>上下文水位</th><th>唤醒状态</th><th>最近发言</th><th>操作</th></tr>';
-    for (const x of sessionListCache) {
-      const isBili = Boolean(x.bili) || x.key.startsWith('bili-');
-      const isP = x.key.startsWith('private:');
-      const typeTag = isBili
-        ? '<span class="pill b">B站</span>'
-        : (isP ? '<span class="pill b">私聊</span>' : '<span class="pill g">群</span>');
-      const ownerTag = x.owner ? ' <span class="pill r">管理员</span>' : '';
-      const displayName = String(x.displayName || '').trim();
-      const nickNote = (isP && x.remark && x.nickname && x.remark !== x.nickname)
-        ? ` <span class="meta" style="font-size:12px">(${esc(x.nickname)})</span>`
-        : '';
-      const titleHtml = displayName
-        ? `<strong>${esc(displayName)}</strong>${nickNote} ${typeTag}${ownerTag}`
-        : `<strong>${esc(x.key)}</strong> ${typeTag}${ownerTag}`;
-      const subHtml = displayName ? `${esc(x.key)} · <code>${esc(x.sessionId)}</code>` : `<code>${esc(x.sessionId)}</code>`;
-      const compactLabel = displayName ? `${displayName} (${x.key})` : x.key;
-
-      const ctx = x.context || {};
-      const tok = Number(ctx.lastPromptTokens) || 0;
-      const maxTok = Number(cg.maxContextTokens) || 80000;
-      const pct = maxTok > 0 ? Math.min(100, Math.round((tok / maxTok) * 100)) : 0;
-      const overTok = maxTok > 0 && tok >= maxTok;
-      const warnTok = !overTok && maxTok > 0 && tok >= maxTok * 0.75;
-      const meterCls = overTok ? ' over' : (warnTok ? ' warn' : '');
-      const tokLine = `<span>${esc(fmtCtxTokens(tok))} / ${esc(fmtCtxTokens(maxTok))}${overTok ? ' ⚠️' : ''}</span>`
-        + `<span class="meta" style="margin-left:6px">第 ${Number(ctx.convTurns) || 0}/${Number(cg.maxTurnsPerConv) || 25} 轮`
-        + (ctx.rotationCount ? ` · 换新 ${Number(ctx.rotationCount)} 次` : '') + '</span>';
-      const ctxCell = `<div>${tokLine}</div><div class="sess-meter"><div class="sess-meter-fill${meterCls}" style="width:${pct}%"></div></div>`;
-
-      const v2State = sessionWakeMapCache.get(x.key);
-      const wakeCell = renderSessionWakeCell(v2State);
-      const lastSpokeAt = Number(v2State?.lastAiReplyAt) || Number(ctx.lastTurnEndedAt) || 0;
-      const activeCls = activeSessionDrawerKey === x.key ? ' is-active' : '';
-
-      html += `<tr class="sess-row${activeCls}" data-session-key="${esc(x.key)}">`
-        + `<td>${titleHtml}<div class="meta" style="font-size:11px">${subHtml}</div></td>`
-        + `<td>${ctxCell}</td>`
-        + `<td>${wakeCell}</td>`
-        + `<td><span class="meta">${esc(fmtRelativeTs(lastSpokeAt))}</span></td>`
-        + `<td style="white-space:nowrap"><button type="button" class="small primary" data-compact-key="${esc(x.key)}" data-compact-label="${esc(compactLabel)}" title="归档旧长上下文，保留猫猫记忆、角色卡与近期前情">🧹 瘦身</button> <button type="button" class="small" data-detail-key="${esc(x.key)}">详情 →</button></td>`
-        + `</tr>`;
-    }
-    box.innerHTML = html + '</table>';
-
-    box.querySelectorAll('tr.sess-row').forEach((tr) => {
-      tr.addEventListener('click', (ev) => {
-        if (ev.target.closest('button')) return;
-        const k = tr.dataset.sessionKey;
-        if (k) void openSessionDetailDrawer(k);
-      });
-    });
-    box.querySelectorAll('[data-detail-key]').forEach((btn) => {
-      btn.addEventListener('click', () => {
-        const k = btn.dataset.detailKey;
-        if (k) void openSessionDetailDrawer(k);
-      });
-    });
-    box.querySelectorAll('[data-compact-key]').forEach((btn) => btn.addEventListener('click', async () => {
-      const key = btn.dataset.compactKey;
-      const label = btn.dataset.compactLabel || key;
-      btn.disabled = true;
-      try {
-        const r = await api('/api/context-guard/compact', 'POST', { key });
-        if (r.ok) {
-          const item = (r.compacted || [])[0];
-          showConsoleToast(item
-            ? `🧹 ${label} 已无损瘦身（释放 ${fmtCtxTokens(item.prevTokens)} 上下文，记忆已保留）`
-            : `✨ ${label} 当前已是干净新会话，无需瘦身`);
-          await refreshSessions();
-          if (activeSessionDrawerKey === key) void loadSessionDrawerData(key);
-        } else {
-          uiAlert('❌ ' + (r.error || '瘦身失败'));
-        }
-      } finally {
-        btn.disabled = false;
-      }
-    }));
+    const metricEl = document.getElementById('metricSessions');
+    if (metricEl) metricEl.textContent = sessionListCache.length;
+    maybeSwitchSessionsFilterForEmptySetup();
+    renderUnifiedSessionsTable();
   } catch {}
 }
 
-document.getElementById('sessionsRefreshBtn')?.addEventListener('click', () => void refreshSessions());
+document.getElementById('sessionsRefreshBtn')?.addEventListener('click', () => {
+  void refreshSessions();
+  if (typeof fetchContactsQuietly === 'function') void fetchContactsQuietly({ manual: false });
+});
+
+document.getElementById('sessFilterTabs')?.addEventListener('click', (ev) => {
+  const btn = ev.target.closest('[data-sess-filter]');
+  if (!btn) return;
+  sessUiFilter = btn.dataset.sessFilter || 'enabled';
+  sessFilterUserTouched = true;
+  renderUnifiedSessionsTable();
+});
+
+document.getElementById('sessSearchInput')?.addEventListener('input', function () {
+  sessSearchQuery = this.value || '';
+  renderUnifiedSessionsTable();
+});
 
 function closeSessionDetailDrawer() {
   activeSessionDrawerKey = '';
@@ -215,9 +507,42 @@ function closeSessionDetailDrawer() {
   document.querySelectorAll('#sessionList tr.sess-row').forEach((tr) => tr.classList.remove('is-active'));
 }
 
+function syncDrawerWhitelistButton() {
+  const btn = document.getElementById('sdToggleWlBtn');
+  const key = activeSessionDrawerKey;
+  if (!btn || !key) return;
+  if (key.startsWith('bili-')) {
+    btn.hidden = true;
+    return;
+  }
+  btn.hidden = false;
+  const isGroup = key.startsWith('group:');
+  const rawId = key.replace(/^(group|private):/, '');
+  const set = readDraftIdSetSafe(isGroup ? 'obAllowGroups' : 'obAllowPrivate');
+  const on = set.has(rawId);
+  btn.textContent = on ? '移出白名单' : '+ 加入白名单';
+  btn.classList.toggle('primary', !on);
+}
+
 function renderDrawerContextInfo(key) {
   const item = sessionListCache.find((x) => x.key === key);
-  const ctx = item?.context || {};
+  const detailEl = document.getElementById('sdCtxDetail');
+  const meterEl = document.getElementById('sdCtxMeter');
+  const rotEl = document.getElementById('sdRotationNote');
+  const compactBtn = document.getElementById('sdCompactBtn');
+  const resetBtn = document.getElementById('sdResetBtn');
+
+  if (compactBtn) compactBtn.disabled = !item;
+  if (resetBtn) resetBtn.disabled = !item;
+
+  if (!item) {
+    if (detailEl) detailEl.textContent = '未激活会话（收到首条消息或点击上方「立即唤醒」后建立；下方初始提示词可提前预设）';
+    if (meterEl) { meterEl.style.width = '0%'; meterEl.className = 'sess-meter-fill'; }
+    if (rotEl) rotEl.textContent = '最近换新原因：尚未建立会话';
+    return;
+  }
+
+  const ctx = item.context || {};
   const cg = lastContextGuardCache || { maxContextTokens: 80000, maxTurnsPerConv: 25 };
   const tok = Number(ctx.lastPromptTokens) || 0;
   const maxTok = Number(cg.maxContextTokens) || 80000;
@@ -225,9 +550,6 @@ function renderDrawerContextInfo(key) {
   const overTok = maxTok > 0 && tok >= maxTok;
   const warnTok = !overTok && maxTok > 0 && tok >= maxTok * 0.75;
 
-  const detailEl = document.getElementById('sdCtxDetail');
-  const meterEl = document.getElementById('sdCtxMeter');
-  const rotEl = document.getElementById('sdRotationNote');
   if (detailEl) {
     detailEl.textContent = `当前 ${fmtCtxTokens(tok)} / 上限 ${fmtCtxTokens(maxTok)}（${pct}%） · 第 ${Number(ctx.convTurns) || 0}/${Number(cg.maxTurnsPerConv) || 25} 轮 · 累计换新 ${Number(ctx.rotationCount) || 0} 次`;
   }
@@ -270,6 +592,7 @@ function renderDrawerToolLogs(key, entries) {
 
 async function loadSessionDrawerData(key) {
   renderDrawerContextInfo(key);
+  syncDrawerWhitelistButton();
   const wakeBox = document.getElementById('sdWakeBody');
   const promptEl = document.getElementById('sdInitPromptText');
   const promptMsg = document.getElementById('sdInitPromptMsg');
@@ -311,13 +634,16 @@ async function loadSessionDrawerData(key) {
 
 async function openSessionDetailDrawer(key) {
   activeSessionDrawerKey = key;
-  const item = sessionListCache.find((x) => x.key === key);
+  const rows = buildUnifiedTargetRows();
+  const row = rows.find((x) => x.key === key);
+  const item = row?.session;
   const titleEl = document.getElementById('sdTitle');
   const subEl = document.getElementById('sdSub');
   const msgEl = document.getElementById('sdActionMsg');
-  if (titleEl) titleEl.textContent = item?.displayName ? `${item.displayName}` : key;
+  if (titleEl) titleEl.textContent = row?.displayName ? row.displayName : key;
   if (subEl) subEl.textContent = item?.sessionId ? `${key} · ${item.sessionId}` : key;
   if (msgEl) { msgEl.textContent = ''; msgEl.className = 'meta'; }
+  syncDrawerWhitelistButton();
 
   document.querySelectorAll('#sessionList tr.sess-row').forEach((tr) => {
     tr.classList.toggle('is-active', tr.dataset.sessionKey === key);
@@ -334,6 +660,17 @@ async function openSessionDetailDrawer(key) {
   }
   await loadSessionDrawerData(key);
 }
+
+document.getElementById('sdToggleWlBtn')?.addEventListener('click', () => {
+  const key = activeSessionDrawerKey;
+  if (!key || key.startsWith('bili-')) return;
+  toggleKeyInWhitelistDraft(key);
+  const msgEl = document.getElementById('sdActionMsg');
+  if (msgEl) {
+    msgEl.textContent = '已更新白名单状态，请点击页面底部「保存白名单」生效';
+    msgEl.className = 'meta';
+  }
+});
 
 document.getElementById('sdCloseBtn')?.addEventListener('click', closeSessionDetailDrawer);
 document.getElementById('sessionDrawerBackdrop')?.addEventListener('click', closeSessionDetailDrawer);

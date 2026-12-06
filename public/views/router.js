@@ -201,6 +201,7 @@ document.addEventListener('click', (ev) => {
   }
 });
 const consolePageAliases = {
+  whitelist: 'sessions',
   roles: 'persona',
   role: 'persona',
   mem: 'memory',
@@ -256,8 +257,12 @@ function setConsolePage(page, { updateHash = true, focus = false, target = '' } 
   if (page === 'bilibili' && typeof refreshBiliAdmin === 'function') void refreshBiliAdmin({ fillForm: !biliFormLoaded });
   if (page !== 'bilibili' && typeof stopBiliQrPollLoop === 'function') stopBiliQrPollLoop();
   if (page === 'sessions') {
-    if (typeof renderV2WakeMonitor === 'function') void renderV2WakeMonitor();
-    if (typeof loadV2SessionOptions === 'function') void loadV2SessionOptions();
+    if (typeof loadOnboardingConfig === 'function') void loadOnboardingConfig();
+    if (typeof refreshSessions === 'function') void refreshSessions();
+    if (!wlContactsAutoFetched && typeof fetchContactsQuietly === 'function') {
+      wlContactsAutoFetched = true;
+      void fetchContactsQuietly({ manual: false });
+    }
   }
   // 语音库与唤醒监控按需加载：进入发言模式页时才探测。
   if (page === 'social-v2') {
@@ -265,7 +270,7 @@ function setConsolePage(page, { updateHash = true, focus = false, target = '' } 
     if (typeof renderV2WakeMonitor === 'function') void renderV2WakeMonitor();
     if (typeof loadSilenceJudge === 'function') void loadSilenceJudge();
   }
-  if ((page === 'onboarding' || page === 'whitelist') && typeof loadOnboardingConfig === 'function') loadOnboardingConfig();
+  if (page === 'onboarding' && typeof loadOnboardingConfig === 'function') loadOnboardingConfig();
   // 实时围观仅在 live 页且前台可见时建立 SSE 流，切离页面立即释放连接，杜绝占满 Chromium 同源 6 连接上限。
   if (page === 'live' && !document.hidden && typeof ensureLiveStream === 'function') {
     ensureLiveStream();
@@ -600,7 +605,8 @@ function updateOverview(status, modeLabel) {
       document.getElementById('onboardingBannerTitle').textContent = '✅ OneBot 机器人已连上！还差最后一步：勾选白名单群或管理员 QQ';
       document.getElementById('onboardingBannerDesc').textContent = '为安全起见默认不响应未授权群聊，点击右侧按钮直接勾选要让猫猫进驻的 QQ 群。';
       if (bannerBtn) {
-        bannerBtn.dataset.view = 'whitelist';
+        bannerBtn.dataset.view = 'sessions';
+        bannerBtn.dataset.target = 'section-sessions';
         bannerBtn.textContent = '前往勾选白名单 →';
       }
     }
@@ -654,6 +660,10 @@ document.getElementById('refreshConsole').addEventListener('click', async functi
   if (currentConsolePage === 'memory' && typeof refreshSqliteMemoryOverview === 'function') {
     tasks.push(refreshSqliteMemoryOverview());
   }
+  if (currentConsolePage === 'sessions') {
+    if (typeof loadOnboardingConfig === 'function') tasks.push(loadOnboardingConfig());
+    if (typeof fetchContactsQuietly === 'function') tasks.push(fetchContactsQuietly({ manual: false }));
+  }
   if (currentConsolePage === 'bilibili' && typeof refreshBiliAdmin === 'function') tasks.push(refreshBiliAdmin({ verify: true, fillForm: false }));
   if (currentConsolePage === 'live' && typeof refreshLiveStatus === 'function') tasks.push(refreshLiveStatus());
   await Promise.allSettled(tasks);
@@ -706,12 +716,12 @@ searchInput.addEventListener('input', () => {
   const query = searchInput.value.trim().toLowerCase();
   searchResults.replaceChildren();
   if (!query) return closeConsoleSearch();
-  const matches = featureIndex.filter(entry => (consolePages[entry.page][0] + entry.label + entry.target.id).toLowerCase().includes(query)).slice(0,12);
+  const matches = featureIndex.filter(entry => ((consolePages[entry.page]?.[0] || entry.page) + entry.label + entry.target.id).toLowerCase().includes(query)).slice(0,12);
   if (!matches.length) { const empty = document.createElement('p'); empty.textContent = '未找到匹配功能，试试「唤醒」「白名单」或「表情」。'; searchResults.append(empty); }
   matches.forEach(entry => {
     const button = document.createElement('button');
     const title = document.createElement('span'); title.textContent = entry.label;
-    const caption = document.createElement('small'); caption.textContent = consolePages[entry.page][0];
+    const caption = document.createElement('small'); caption.textContent = consolePages[entry.page]?.[0] || entry.page;
     button.append(title,caption);
     button.addEventListener('click', () => {
       setConsolePage(entry.page);

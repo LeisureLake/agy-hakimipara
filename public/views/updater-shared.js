@@ -263,120 +263,157 @@ document.getElementById('v2ApplyWakeSlidersBtn')?.addEventListener('click', asyn
   }
 });
 
-document.getElementById('obLoadContactsBtn').addEventListener('click', async function () {
-  this.disabled = true;
+/**
+ * 同步服务端白名单快照；若当前没有未保存草稿，则同步刷新输入框。
+ */
+function applySavedWhitelistSnapshot(w) {
+  if (!w || typeof w !== 'object') return;
+  const ownerStr = w.ownerQQ != null ? String(w.ownerQQ).trim() : '';
+  const gArr = (w.allow?.groups || []).map((x) => String(x).trim()).filter(Boolean);
+  const pArr = (w.allow?.private || []).map((x) => String(x).trim()).filter(Boolean);
+  wlSavedState = {
+    ownerQQ: ownerStr,
+    groups: new Set(gArr),
+    privates: new Set(pArr),
+    loaded: true,
+  };
+  if (!wlDraftDirty) {
+    const ownerEl = document.getElementById('obOwnerQQ');
+    const gEl = document.getElementById('obAllowGroups');
+    const pEl = document.getElementById('obAllowPrivate');
+    if (ownerEl && document.activeElement !== ownerEl) ownerEl.value = ownerStr;
+    if (gEl && document.activeElement !== gEl) gEl.value = gArr.join(', ');
+    if (pEl && document.activeElement !== pEl) pEl.value = pArr.join(', ');
+  }
+}
+
+function setsEqual(a, b) {
+  if (a.size !== b.size) return false;
+  for (const item of a) {
+    if (!b.has(item)) return false;
+  }
+  return true;
+}
+
+function computeWlDirty() {
+  if (!wlSavedState.loaded) return false;
+  const curOwner = String(document.getElementById('obOwnerQQ')?.value || '').trim();
+  const curGroups = parseCsvIdSet('obAllowGroups');
+  const curPrivates = parseCsvIdSet('obAllowPrivate');
+  return curOwner !== wlSavedState.ownerQQ
+    || !setsEqual(curGroups, wlSavedState.groups)
+    || !setsEqual(curPrivates, wlSavedState.privates);
+}
+
+function syncWlSaveBar() {
+  const bar = document.getElementById('wlSaveBar');
+  const hint = document.getElementById('wlDirtyHint');
+  const dirty = computeWlDirty();
+  wlDraftDirty = dirty;
+  if (!bar) return;
+  bar.classList.toggle('is-dirty', dirty);
+  if (dirty && hint) {
+    const gCnt = parseCsvIdSet('obAllowGroups').size;
+    const pCnt = parseCsvIdSet('obAllowPrivate').size;
+    const curOwner = String(document.getElementById('obOwnerQQ')?.value || '').trim();
+    hint.textContent = `白名单有未保存修改 · 已启用 ${gCnt} 个群、${pCnt} 位好友${curOwner ? ` · 管理员 ${curOwner}` : ''}`;
+  }
+}
+
+function revertWhitelistDraft() {
+  const ownerEl = document.getElementById('obOwnerQQ');
+  const gEl = document.getElementById('obAllowGroups');
+  const pEl = document.getElementById('obAllowPrivate');
+  if (ownerEl) ownerEl.value = wlSavedState.ownerQQ || '';
+  if (gEl) gEl.value = [...wlSavedState.groups].join(', ');
+  if (pEl) pEl.value = [...wlSavedState.privates].join(', ');
+  wlDraftDirty = false;
+  syncWlSaveBar();
+  if (typeof evaluateObQuotaRisk === 'function') evaluateObQuotaRisk();
+  if (typeof renderUnifiedSessionsTable === 'function') renderUnifiedSessionsTable();
+  if (typeof syncDrawerWhitelistButton === 'function') syncDrawerWhitelistButton();
+  showConsoleToast('↩ 已恢复未保存的白名单与管理员修改');
+}
+
+async function fetchContactsQuietly({ manual = false } = {}) {
+  const btn = document.getElementById('obLoadContactsBtn');
   const msg = document.getElementById('obContactsMsg');
-  msg.textContent = '正在从 OneBot 机器人读取群与好友列表…';
-  msg.className = 'meta';
+  if (manual && btn) btn.disabled = true;
+  if (manual && msg) {
+    msg.textContent = '正在从 OneBot 机器人读取群与好友列表…';
+    msg.className = 'meta';
+  }
   try {
     const r = await api('/api/onebot/contacts');
-    if (!r.ok) {
-      msg.textContent = '⚠️ ' + (r.error || '读取失败，请先确认第 2 步已显示连接成功');
-      msg.className = 'meta err';
+    if (!r || !r.ok) {
+      if (manual && msg) {
+        msg.textContent = '⚠️ ' + (r?.error || 'OneBot 尚未连接，当前仅展示已配置白名单与已有会话（也可展开下方手动输入群号）');
+        msg.className = 'meta err';
+      }
       return;
     }
-    const gBox = document.getElementById('obGroupsPicker');
-    const fBox = document.getElementById('obFriendsPicker');
-    gBox.replaceChildren();
-    fBox.replaceChildren();
 
-    const selectedGroups = parseCsvIdSet('obAllowGroups');
-    const selectedPrivate = parseCsvIdSet('obAllowPrivate');
-
-    if (!r.groups?.length) {
-      gBox.innerHTML = '<div class="meta" style="padding:8px">暂未读取到群聊列表（可在下方手动输入群号）</div>';
-    } else {
-      for (const g of r.groups) {
-        obLoadedGroupsMeta.set(String(g.group_id), g);
-        const row = document.createElement('div');
-        row.className = 'ob-contact-item';
-        const lbl = document.createElement('label');
-        const cb = document.createElement('input');
-        cb.type = 'checkbox';
-        cb.checked = selectedGroups.has(g.group_id);
-        cb.addEventListener('change', () => {
-          const cur = parseCsvIdSet('obAllowGroups');
-          if (cb.checked) cur.add(g.group_id); else cur.delete(g.group_id);
-          writeCsvIdSet('obAllowGroups', cur);
-        });
-        const span = document.createElement('span');
-        span.textContent = `${g.group_name || '未命名群'} (${g.group_id})`;
-        lbl.append(cb, span);
-        const sub = document.createElement('small');
-        sub.className = 'meta';
-        sub.textContent = g.member_count ? `${g.member_count}人` : '';
-        row.append(lbl, sub);
-        gBox.appendChild(row);
-      }
+    const namePatch = {};
+    for (const g of (r.groups || [])) {
+      const gid = String(g.group_id || '').trim();
+      if (!gid) continue;
+      obLoadedGroupsMeta.set(gid, g);
+      if (g.group_name) namePatch[`group:${gid}`] = g.group_name;
+    }
+    for (const f of (r.friends || [])) {
+      const uid = String(f.user_id || '').trim();
+      if (!uid) continue;
+      if (r.self && String(r.self.user_id) === uid) continue;
+      obLoadedFriendsMeta.set(uid, f);
+      const fname = f.remark || f.nickname;
+      if (fname) namePatch[`private:${uid}`] = fname;
+    }
+    if (typeof applyLiveSessionNames === 'function' && Object.keys(namePatch).length > 0) {
+      applyLiveSessionNames(namePatch);
     }
 
-    if (!r.friends?.length) {
-      fBox.innerHTML = '<div class="meta" style="padding:8px">暂未读取到好友列表（可在下方手动输入 QQ 号）</div>';
-    } else {
-      for (const f of r.friends) {
-        if (r.self && String(r.self.user_id) === f.user_id) continue;
-        const row = document.createElement('div');
-        row.className = 'ob-contact-item';
-        const lbl = document.createElement('label');
-        const cb = document.createElement('input');
-        cb.type = 'checkbox';
-        cb.checked = selectedPrivate.has(f.user_id);
-        cb.addEventListener('change', () => {
-          const cur = parseCsvIdSet('obAllowPrivate');
-          if (cb.checked) cur.add(f.user_id); else cur.delete(f.user_id);
-          writeCsvIdSet('obAllowPrivate', cur);
-        });
-        const display = f.remark ? `${f.remark} (${f.nickname || f.user_id})` : `${f.nickname || '好友'} (${f.user_id})`;
-        const span = document.createElement('span');
-        span.textContent = display;
-        lbl.append(cb, span);
-        const ownerBtn = document.createElement('button');
-        ownerBtn.type = 'button';
-        ownerBtn.className = 'small';
-        ownerBtn.textContent = '设为管理员';
-        ownerBtn.addEventListener('click', () => {
-          document.getElementById('obOwnerQQ').value = f.user_id;
-          const cur = parseCsvIdSet('obAllowPrivate');
-          cur.add(f.user_id);
-          cb.checked = true;
-          writeCsvIdSet('obAllowPrivate', cur);
-          showConsoleToast(`已将 ${f.user_id} 填入管理员与私聊白名单`);
-        });
-        row.append(lbl, ownerBtn);
-        fBox.appendChild(row);
-      }
+    // 新用户尚未配置任何白名单且暂无会话时，自动切到「全部」视图方便直接拨开关勾选
+    if (typeof maybeSwitchSessionsFilterForEmptySetup === 'function') {
+      maybeSwitchSessionsFilterForEmptySetup();
     }
+    if (typeof evaluateObQuotaRisk === 'function') evaluateObQuotaRisk();
+    if (typeof renderUnifiedSessionsTable === 'function') renderUnifiedSessionsTable();
 
-    document.getElementById('obContactGrid').hidden = false;
-    evaluateObQuotaRisk();
-    if (typeof window.staggerRevealCards === 'function') {
-      window.staggerRevealCards(
-        Array.from(document.querySelectorAll('#obGroupsPicker .ob-contact-item, #obFriendsPicker .ob-contact-item')).slice(0, 24),
-        { baseDelay: 0, stepMs: 26, maxDelay: 360, sortVisual: false }
-      );
+    if (manual && msg) {
+      const gLen = r.groups?.length || 0;
+      const fLen = r.friends?.length || 0;
+      msg.textContent = `✅ 已同步 ${gLen} 个群聊、${fLen} 位好友（在下方列表切到「未启用」或「全部」即可开启新群白名单）。`;
+      msg.className = 'meta ok';
     }
-    msg.textContent = `✅ 已加载 ${r.groups?.length || 0} 个群聊、${r.friends?.length || 0} 位好友，勾选后点击下方「保存白名单」即可生效！`;
-    msg.className = 'meta ok';
   } catch (err) {
-    msg.textContent = '❌ ' + (err?.message ?? err);
-    msg.className = 'meta err';
+    if (manual && msg) {
+      msg.textContent = '❌ ' + (err?.message ?? err);
+      msg.className = 'meta err';
+    }
   } finally {
-    this.disabled = false;
+    if (manual && btn) btn.disabled = false;
   }
-});
+}
 
-document.getElementById('obSaveWhitelistBtn').addEventListener('click', async function () {
-  this.disabled = true;
-  const msg = document.getElementById('obWhitelistMsg');
+async function saveWhitelistChanges() {
+  const saveBtn = document.getElementById('wlSaveBtn');
+  const legacyBtn = document.getElementById('obSaveWhitelistBtn');
+  const barMsg = document.getElementById('wlSaveMsg');
+  const legacyMsg = document.getElementById('obWhitelistMsg');
+  if (saveBtn) saveBtn.disabled = true;
+  if (legacyBtn) legacyBtn.disabled = true;
+
   const splitIds = (v) => String(v || '').split(/[,，\s]+/).map((s) => s.trim()).filter(Boolean);
-  const ownerRaw = document.getElementById('obOwnerQQ').value.trim();
+  const ownerRaw = String(document.getElementById('obOwnerQQ')?.value || '').trim();
   const dnGroupsEl = document.getElementById('dnGroups');
   const dnPrivateEl = document.getElementById('dnPrivate');
+  const groupsList = splitIds(document.getElementById('obAllowGroups')?.value);
+  const privateList = splitIds(document.getElementById('obAllowPrivate')?.value);
   const payload = {
     ownerQQ: ownerRaw || null,
     allow: {
-      groups: splitIds(document.getElementById('obAllowGroups').value),
-      private: splitIds(document.getElementById('obAllowPrivate').value),
+      groups: groupsList,
+      private: privateList,
     },
     ...(dnGroupsEl && dnPrivateEl ? {
       deny: {
@@ -385,24 +422,60 @@ document.getElementById('obSaveWhitelistBtn').addEventListener('click', async fu
       },
     } : {}),
   };
+
   try {
     const r = await api('/api/whitelist', 'POST', payload);
-    if (r.ok) {
-      msg.textContent = '🎉 白名单已保存生效！现在可以在白名单群里 @ 猫猫聊天啦！';
-      msg.className = 'meta ok';
-      showConsoleToast('白名单与管理员已保存');
+    if (r && r.ok) {
+      wlDraftDirty = false;
+      applySavedWhitelistSnapshot({
+        ownerQQ: ownerRaw || null,
+        allow: { groups: groupsList, private: privateList },
+      });
+      syncWlSaveBar();
+      const bar = document.getElementById('wlSaveBar');
+      if (barMsg) { barMsg.textContent = '✅ 白名单与管理员已保存生效'; barMsg.className = 'meta ok'; }
+      if (legacyMsg) { legacyMsg.textContent = '✅ 白名单与管理员已保存生效'; legacyMsg.className = 'meta ok'; }
+      if (bar) {
+        bar.classList.add('is-saved');
+        setTimeout(() => {
+          bar.classList.remove('is-saved');
+          if (barMsg) barMsg.textContent = '';
+        }, 1600);
+      }
+      showConsoleToast('✅ 白名单与管理员已保存');
       await refreshWhitelist();
       await refresh();
+      if (typeof loadOnboardingConfig === 'function') void loadOnboardingConfig();
+      if (typeof renderUnifiedSessionsTable === 'function') renderUnifiedSessionsTable();
+      if (typeof syncDrawerWhitelistButton === 'function') syncDrawerWhitelistButton();
     } else {
-      msg.textContent = '❌ ' + (r.error || '保存失败');
-      msg.className = 'meta err';
+      const errText = '❌ ' + (r?.error || '保存失败');
+      if (barMsg) { barMsg.textContent = errText; barMsg.className = 'meta err'; }
+      if (legacyMsg) { legacyMsg.textContent = errText; legacyMsg.className = 'meta err'; }
+      showConsoleToast(errText);
     }
   } catch (err) {
-    msg.textContent = '❌ ' + (err?.message ?? err);
-    msg.className = 'meta err';
+    const errText = '❌ ' + (err?.message ?? err);
+    if (barMsg) { barMsg.textContent = errText; barMsg.className = 'meta err'; }
+    if (legacyMsg) { legacyMsg.textContent = errText; legacyMsg.className = 'meta err'; }
   } finally {
-    this.disabled = false;
+    if (saveBtn) saveBtn.disabled = false;
+    if (legacyBtn) legacyBtn.disabled = false;
   }
+}
+
+document.getElementById('obLoadContactsBtn')?.addEventListener('click', () => void fetchContactsQuietly({ manual: true }));
+document.getElementById('obSaveWhitelistBtn')?.addEventListener('click', () => void saveWhitelistChanges());
+document.getElementById('wlSaveBtn')?.addEventListener('click', () => void saveWhitelistChanges());
+document.getElementById('wlRevertBtn')?.addEventListener('click', revertWhitelistDraft);
+
+['obOwnerQQ', 'obAllowGroups', 'obAllowPrivate'].forEach((inputId) => {
+  document.getElementById(inputId)?.addEventListener('input', () => {
+    syncWlSaveBar();
+    if (typeof evaluateObQuotaRisk === 'function') evaluateObQuotaRisk();
+    if (typeof renderUnifiedSessionsTable === 'function') renderUnifiedSessionsTable();
+    if (typeof syncDrawerWhitelistButton === 'function') syncDrawerWhitelistButton();
+  });
 });
 
 document.getElementById('openExternalBrowser').addEventListener('click', async function () {
