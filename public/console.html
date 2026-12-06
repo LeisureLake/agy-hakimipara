@@ -7146,59 +7146,6 @@ button:active:not(:disabled) {
         </div>
       </div>
     </section>
-    <section id="section-whitelist-hub" data-page="sessions" class="card span-all">
-      <div class="card-head-unified">
-        <div>
-          <h2>管理员与群聊准入设置</h2>
-          <div class="meta">只有开启白名单的群聊或私聊好友，猫猫才会接收和回复；下方列表可直接逐行开关白名单。</div>
-        </div>
-        <div class="card-head-actions">
-          <button type="button" class="small primary" id="obLoadContactsBtn">🔄 从机器人拉取群与好友</button>
-        </div>
-      </div>
-
-      <div class="setting-list">
-        <div class="setting-row">
-          <div class="setting-row-info">
-            <span class="setting-row-title">管理员 QQ 号 (ownerQQ)</span>
-            <div class="setting-row-desc">拥有管理员权限的个人 QQ 号（静默模式下仅管理员可对话，也可在下方好友行一键设为管理员）。</div>
-          </div>
-          <div class="setting-row-ctrl">
-            <input type="text" id="obOwnerQQ" placeholder="输入你的个人 QQ 号" style="min-width:200px;max-width:260px">
-          </div>
-        </div>
-      </div>
-      <div class="meta" id="obContactsMsg" role="status" style="margin-top:6px"></div>
-
-      <div id="obQuotaGuardBanner" class="quota-guard-banner" style="margin-top:10px">
-        <div style="flex:1;min-width:240px">
-          <strong id="obQuotaGuardTitle">🛡️ 群聊额度保护贴士：热闹大群建议开启「大群省流档」</strong>
-          <div class="meta" id="obQuotaGuardDesc" style="margin-top:3px">百人以上活跃水群消息密集，若开启随机插话或同时勾选多个大群，可能快速消耗客户端周额度；点击右侧按钮可一键设为「仅 @提及 / 叫名字 / 拍一拍才唤醒」，省流 80% 以上。</div>
-        </div>
-        <button type="button" class="small primary" id="obApplyEcoPresetBtn">🛡️ 一键开启大群省流保护</button>
-      </div>
-
-      <details class="settings-group" style="margin-top:10px">
-        <summary>手动输入群号 / 私聊 QQ 号（拉取不到联系人列表时兜底）</summary>
-        <div class="settings-content">
-          <div class="row" style="flex-wrap:wrap;gap:12px">
-            <div style="flex:1;min-width:220px">
-              <label for="obAllowGroups">白名单群号（逗号分隔，与下方列表开关实时同步）</label>
-              <input type="text" id="obAllowGroups" placeholder="如：123456789, 987654321">
-            </div>
-            <div style="flex:1;min-width:220px">
-              <label for="obAllowPrivate">白名单私聊 QQ（逗号分隔）</label>
-              <input type="text" id="obAllowPrivate" placeholder="如：10001">
-            </div>
-          </div>
-          <div class="row" style="margin-top:10px;gap:10px;align-items:center">
-            <button type="button" class="small primary" id="obSaveWhitelistBtn">保存白名单</button>
-            <span class="meta" id="obWhitelistMsg" role="status"></span>
-          </div>
-        </div>
-      </details>
-    </section>
-
 <section id="section-context-guard" data-page="sessions" class="card span-all">
       <div class="card-head-unified">
         <div>
@@ -7241,6 +7188,61 @@ button:active:not(:disabled) {
         </div>
       </div>
     </section>
+    <section id="section-whitelist-hub" data-page="sessions" class="card span-all">
+      <div class="card-head-unified">
+        <div>
+          <h2>管理员与群聊准入设置</h2>
+          <div class="meta">只有开启白名单的群聊或私聊好友，猫猫才会接收和回复；下方列表可直接逐行开关白名单。</div>
+        </div>
+        <div class="card-head-actions">
+          <button type="button" class="small primary" id="obLoadContactsBtn">🔄 从机器人拉取群与好友</button>
+        </div>
+      </div>
+
+      <div class="setting-list">
+        <div class="setting-row">
+          <div class="setting-row-info">
+            <span class="setting-row-title">管理员 QQ 号 (ownerQQ)</span>
+            <div class="setting-row-desc">静默模式下仅管理员可对话。拉取好友后可直接从下拉框选择（会自动加入私聊白名单），拉取不到时再手动填 QQ 号。</div>
+          </div>
+          <div class="setting-row-ctrl" style="display:flex;gap:8px;flex-wrap:wrap;justify-content:flex-end;align-items:center">
+            <div id="obOwnerPickerWrap" hidden style="min-width:240px;max-width:320px">
+              <select id="obOwnerPicker" aria-label="从好友中选择管理员" style="width:100%"><option value="">从好友中选择管理员…</option></select>
+            </div>
+            <input type="text" id="obOwnerQQ" placeholder="或手动输入 QQ 号" style="width:170px">
+          </div>
+        </div>
+      </div>
+      <div class="meta" id="obContactsMsg" role="status" style="margin-top:6px"></div>
+
+      <div id="obQuotaGuardBanner" class="quota-guard-banner" style="margin-top:10px">
+        <div style="flex:1;min-width:240px">
+          <strong id="obQuotaGuardTitle">🛡️ 群聊额度保护贴士：热闹大群建议开启「大群省流档」</strong>
+          <div class="meta" id="obQuotaGuardDesc" style="margin-top:3px">百人以上活跃水群消息密集，若开启随机插话或同时勾选多个大群，可能快速消耗客户端周额度；点击右侧按钮可一键设为「仅 @提及 / 叫名字 / 拍一拍才唤醒」，省流 80% 以上。</div>
+        </div>
+        <button type="button" class="small primary" id="obApplyEcoPresetBtn">🛡️ 一键开启大群省流保护</button>
+      </div>
+
+      <details class="settings-group" style="margin-top:10px">
+        <summary>手动输入群号 / 私聊 QQ 号（拉取不到联系人列表时兜底）</summary>
+        <div class="settings-content">
+          <div class="row" style="flex-wrap:wrap;gap:12px">
+            <div style="flex:1;min-width:220px">
+              <label for="obAllowGroups">白名单群号（逗号分隔，与下方列表开关实时同步）</label>
+              <input type="text" id="obAllowGroups" placeholder="如：123456789, 987654321">
+            </div>
+            <div style="flex:1;min-width:220px">
+              <label for="obAllowPrivate">白名单私聊 QQ（逗号分隔）</label>
+              <input type="text" id="obAllowPrivate" placeholder="如：10001">
+            </div>
+          </div>
+          <div class="row" style="margin-top:10px;gap:10px;align-items:center">
+            <button type="button" class="small primary" id="obSaveWhitelistBtn">保存白名单</button>
+            <span class="meta" id="obWhitelistMsg" role="status"></span>
+          </div>
+        </div>
+      </details>
+    </section>
     <section id="section-sessions" data-page="sessions" class="card span-all">
       <div class="card-head-unified">
         <div>
@@ -7252,12 +7254,18 @@ button:active:not(:disabled) {
         </div>
       </div>
       <div class="sess-toolbar">
+        <div style="display:flex;gap:10px;flex-wrap:wrap;align-items:center">
+        <div class="sess-filter-tabs" id="sessKindTabs" role="tablist" aria-label="群聊与好友切换">
+          <button type="button" class="sess-filter-tab is-active" role="tab" aria-selected="true" data-sess-kind="group">群聊</button>
+          <button type="button" class="sess-filter-tab" role="tab" aria-selected="false" data-sess-kind="private">好友</button>
+        </div>
         <div class="sess-filter-tabs" id="sessFilterTabs" role="tablist" aria-label="列表状态筛选">
           <button type="button" class="sess-filter-tab is-active" role="tab" aria-selected="true" data-sess-filter="enabled">已启用</button>
           <button type="button" class="sess-filter-tab" role="tab" aria-selected="false" data-sess-filter="disabled">未启用</button>
           <button type="button" class="sess-filter-tab" role="tab" aria-selected="false" data-sess-filter="all">全部</button>
         </div>
-        <input type="search" id="sessSearchInput" class="sess-search-input" placeholder="搜索群名、好友备注或群号 / QQ 号…" aria-label="搜索群聊或好友">
+        </div>
+        <input type="search" id="sessSearchInput" class="sess-search-input" placeholder="搜索群名或群号…" aria-label="搜索群聊或好友">
       </div>
       <div id="sessionList">加载中…</div>
     </section>

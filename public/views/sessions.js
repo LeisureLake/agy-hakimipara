@@ -29,6 +29,68 @@ let activeSessionDrawerKey = '';
 let sessUiFilter = 'enabled';
 let sessFilterUserTouched = false;
 let sessSearchQuery = '';
+let sessUiKind = 'group';
+let sessKindUserTouched = false;
+
+function rowMatchesKind(row, kind) {
+  return kind === 'group' ? row.kind === 'group' : row.kind !== 'group';
+}
+
+/**
+ * 用已拉取的好友列表填充管理员下拉框，并与手填输入框保持同步。
+ */
+function renderOwnerPicker() {
+  const wrap = document.getElementById('obOwnerPickerWrap');
+  const sel = document.getElementById('obOwnerPicker');
+  if (!wrap || !sel) return;
+  const friends = typeof obLoadedFriendsMeta !== 'undefined' && obLoadedFriendsMeta instanceof Map
+    ? [...obLoadedFriendsMeta.values()]
+    : [];
+  if (!friends.length) {
+    wrap.hidden = true;
+    return;
+  }
+  const cur = String(document.getElementById('obOwnerQQ')?.value || '').trim();
+  const nameOf = (f) => String(f.remark || f.nickname || '').trim();
+  friends.sort((a, b) => nameOf(a).localeCompare(nameOf(b), 'zh-CN'));
+  const opts = ['<option value="">从好友中选择管理员…</option>'];
+  let found = false;
+  for (const f of friends) {
+    const uid = String(f.user_id || '').trim();
+    if (!uid) continue;
+    if (uid === cur) found = true;
+    const label = f.remark && f.nickname && f.remark !== f.nickname
+      ? `${f.remark}（${f.nickname}）`
+      : (nameOf(f) || '好友');
+    opts.push(`<option value="${esc(uid)}">${esc(label)} · ${esc(uid)}</option>`);
+  }
+  if (cur && !found) opts.splice(1, 0, `<option value="${esc(cur)}">当前：${esc(cur)}（不在好友列表）</option>`);
+  const sig = opts.join('');
+  if (sel.dataset.sig !== sig) {
+    sel.innerHTML = sig;
+    sel.dataset.sig = sig;
+  }
+  if (sel.value !== cur) sel.value = cur;
+  wrap.hidden = false;
+}
+
+function applyOwnerFromPicker(uid) {
+  if (!/^\d+$/.test(uid)) return;
+  const ownerEl = document.getElementById('obOwnerQQ');
+  if (ownerEl) ownerEl.value = uid;
+  const pSet = readDraftIdSetSafe('obAllowPrivate');
+  pSet.add(uid);
+  writeDraftIdSetSafe('obAllowPrivate', pSet);
+  if (typeof syncWlSaveBar === 'function') syncWlSaveBar();
+  if (typeof evaluateObQuotaRisk === 'function') evaluateObQuotaRisk();
+  renderUnifiedSessionsTable();
+  syncDrawerWhitelistButton();
+  showConsoleToast(`已将 ${uid} 设为管理员并加入私聊白名单，请点击底部「保存白名单」生效`);
+}
+
+document.getElementById('obOwnerPicker')?.addEventListener('change', function () {
+  if (this.value) applyOwnerFromPicker(this.value);
+});
 
 function readDraftIdSetSafe(inputId) {
   if (typeof parseCsvIdSet === 'function') return parseCsvIdSet(inputId);
@@ -246,7 +308,20 @@ function renderSessionWakeCell(st) {
   return pill + (subParts.length ? `<div class="meta" style="font-size:11px;margin-top:2px">${esc(subParts.join(' · '))}</div>` : '');
 }
 
-function syncSessFilterTabsUi(counts) {
+function syncSessFilterTabsUi(counts, kindCounts) {
+  const kindWrap = document.getElementById('sessKindTabs');
+  if (kindWrap && kindCounts) {
+    const kindLabels = { group: `群聊 ${kindCounts.group}`, private: `好友 ${kindCounts.private}` };
+    kindWrap.querySelectorAll('[data-sess-kind]').forEach((btn) => {
+      const k = btn.dataset.sessKind;
+      const active = k === sessUiKind;
+      btn.classList.toggle('is-active', active);
+      btn.setAttribute('aria-selected', String(active));
+      if (kindLabels[k]) btn.textContent = kindLabels[k];
+    });
+  }
+  const searchEl = document.getElementById('sessSearchInput');
+  if (searchEl) searchEl.placeholder = sessUiKind === 'group' ? '搜索群名或群号…' : '搜索好友备注、昵称或 QQ 号…';
   const wrap = document.getElementById('sessFilterTabs');
   if (!wrap) return;
   const labels = {
@@ -267,10 +342,21 @@ function renderUnifiedSessionsTable() {
   const box = document.getElementById('sessionList');
   if (!box) return;
   const cg = lastContextGuardCache || { maxContextTokens: 80000, maxTurnsPerConv: 25 };
-  const allRows = buildUnifiedTargetRows();
+  renderOwnerPicker();
+  const everyRow = buildUnifiedTargetRows();
+  const kindCounts = {
+    group: everyRow.filter((r) => rowMatchesKind(r, 'group')).length,
+    private: everyRow.filter((r) => rowMatchesKind(r, 'private')).length,
+  };
+  if (!sessKindUserTouched && kindCounts[sessUiKind] === 0) {
+    const other = sessUiKind === 'group' ? 'private' : 'group';
+    if (kindCounts[other] > 0) sessUiKind = other;
+  }
+  const allRows = everyRow.filter((r) => rowMatchesKind(r, sessUiKind));
   const enabledCount = allRows.filter((r) => r.inEnabledBucket).length;
   const disabledCount = allRows.length - enabledCount;
-  syncSessFilterTabsUi({ enabled: enabledCount, disabled: disabledCount, all: allRows.length });
+  syncSessFilterTabsUi({ enabled: enabledCount, disabled: disabledCount, all: allRows.length }, kindCounts);
+  const kindName = sessUiKind === 'group' ? '群聊' : '好友';
 
   const q = sessSearchQuery.trim().toLowerCase();
   const filtered = allRows.filter((r) => {
@@ -282,12 +368,12 @@ function renderUnifiedSessionsTable() {
   });
 
   if (!allRows.length) {
-    box.innerHTML = '<div class="empty-state"><strong>暂无群聊与好友数据</strong><p>点击上方「🔄 从机器人拉取群与好友」一键加载并开关白名单，或展开「手动输入群号」填入。</p></div>';
+    box.innerHTML = `<div class="empty-state"><strong>暂无${kindName}数据</strong><p>点击上方「🔄 从机器人拉取群与好友」一键加载，或展开「手动输入群号 / 私聊 QQ 号」填入。</p></div>`;
     return;
   }
   if (!filtered.length) {
     if (!q && sessUiFilter === 'enabled' && disabledCount > 0) {
-      box.innerHTML = `<div class="empty-state"><strong>当前尚未启用任何群聊或好友白名单</strong><p>已从机器人同步到 ${disabledCount} 个群/好友，开启行首开关并点击底部保存即可生效。</p><button type="button" class="small primary" id="sessEmptyShowAllBtn" style="margin-top:8px">查看全部 ${allRows.length} 个群与好友 →</button></div>`;
+      box.innerHTML = `<div class="empty-state"><strong>当前尚未启用任何${kindName}白名单</strong><p>已从机器人同步到 ${disabledCount} 个${kindName}，开启行首开关并点击底部保存即可生效。</p><button type="button" class="small primary" id="sessEmptyShowAllBtn" style="margin-top:8px">查看全部 ${allRows.length} 个${kindName} →</button></div>`;
       document.getElementById('sessEmptyShowAllBtn')?.addEventListener('click', () => {
         sessUiFilter = 'all';
         sessFilterUserTouched = true;
@@ -480,6 +566,14 @@ async function refreshSessions() {
 document.getElementById('sessionsRefreshBtn')?.addEventListener('click', () => {
   void refreshSessions();
   if (typeof fetchContactsQuietly === 'function') void fetchContactsQuietly({ manual: false });
+});
+
+document.getElementById('sessKindTabs')?.addEventListener('click', (ev) => {
+  const btn = ev.target.closest('[data-sess-kind]');
+  if (!btn) return;
+  sessUiKind = btn.dataset.sessKind === 'private' ? 'private' : 'group';
+  sessKindUserTouched = true;
+  renderUnifiedSessionsTable();
 });
 
 document.getElementById('sessFilterTabs')?.addEventListener('click', (ev) => {
