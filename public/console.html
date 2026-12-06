@@ -518,7 +518,7 @@ h1 {
 }
 .overview-summary {
   display:grid;
-  grid-template-columns:repeat(4,minmax(0,1fr));
+  grid-template-columns:repeat(auto-fit,minmax(168px,1fr));
   gap:0;
   background:var(--surface);
   border:1px solid var(--card-border);
@@ -3347,7 +3347,7 @@ button:active:not(:disabled) {
   /* 5 宫格真 WebGL 折射透镜指标卡 + Iced Jelly 冰态果冻卡片 + 邻板光晕互照 (--lit-o) */
   .overview-summary {
     display: grid;
-    grid-template-columns: repeat(auto-fit, minmax(195px, 1fr));
+    grid-template-columns: repeat(auto-fit, minmax(168px, 1fr));
     gap: 16px;
     background: transparent !important;
     border: 0 !important;
@@ -6519,6 +6519,7 @@ button:active:not(:disabled) {
       <div id="overviewSummary" class="overview-summary span-all" data-page="overview">
         <div class="metric"><span id="metricDshLabel">AGY CLI (Ultra)</span><strong id="metricDsh">连接中</strong><small id="metricDshHint">等待服务响应</small></div>
         <button class="metric metric-link" data-view="onboarding"><span>OneBot 机器人</span><strong id="metricOnebot">读取中</strong><small id="metricOnebotHint">点击配置接入 ↗</small></button>
+        <button class="metric metric-link" data-view="persona"><span>当前角色</span><strong id="metricOverviewRole">—</strong><small id="metricOverviewRoleHint">读取中 · 切换角色 ↗</small></button>
         <button class="metric metric-link" data-view="usage"><span>累计花费</span><strong id="metricOverviewCost">—</strong><small id="metricOverviewCostHint">缓存命中率读取中 <span aria-hidden="true">↗</span></small></button>
         <button class="metric metric-link" data-view="sessions"><span>已建立会话</span><strong id="metricSessions">—</strong><small>查看会话映射 <span aria-hidden="true">↗</span></small></button>
       </div>

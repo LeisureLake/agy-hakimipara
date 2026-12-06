@@ -601,6 +601,13 @@ function updateOverview(status, modeLabel) {
       }
     }
   }
+  const ovRole = document.getElementById('metricOverviewRole');
+  const ovRoleHint = document.getElementById('metricOverviewRoleHint');
+  if (ovRole) ovRole.textContent = status.role || '默认人格';
+  if (ovRoleHint) {
+    const stateText = status.roleMode === 'silent' ? '已静默' : '发言中';
+    ovRoleHint.textContent = `${stateText} · 切换角色 ↗`;
+  }
   if (currentConsolePage === 'overview' || lastOverviewCostFetchAt === 0) {
     void refreshOverviewCostMetric();
   }
