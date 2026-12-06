@@ -664,6 +664,12 @@ async function saveV2ConfigAndClear() {
 
 document.getElementById('v2ConfigSave').addEventListener('click', saveV2ConfigAndClear);
 document.getElementById('v2ConfigSaveTop').addEventListener('click', saveV2ConfigAndClear);
+document.getElementById('v2ConfigRevert')?.addEventListener('click', async () => {
+  v2Dirty.clear();
+  await loadV2Config();
+  syncV2SaveBar();
+  showConsoleToast('↩ 已恢复未保存的参数修改');
+});
 document.getElementById('voiceRefreshBtn').addEventListener('click', () => loadVoiceLibrary(true));
 document.getElementById('voiceSendBtn').addEventListener('click', sendVoiceFromConsole);
 async function refreshV2Activity() {
@@ -983,4 +989,27 @@ for (const id of ['v2GroupWelcomeMode', 'v2GroupWelcomeTemplate']) {
 document.getElementById('section-social-v2')?.addEventListener('change', (ev) => {
   if (ev.target?.closest?.('#v2FeatureHub')) return;
   if (ev.target?.type === 'checkbox') renderV2FeatureHub();
+});
+
+// 一级 3 标签切换（唤醒与频率 / 功能与工具开关 / 高级行为参数）
+document.getElementById('v2MainTabs')?.addEventListener('click', (ev) => {
+  const btn = ev.target.closest('[data-v2-main-tab]');
+  if (!btn) return;
+  const targetTab = btn.dataset.v2MainTab;
+  document.querySelectorAll('#v2MainTabs [data-v2-main-tab]').forEach((b) => {
+    const active = b.dataset.v2MainTab === targetTab;
+    b.classList.toggle('is-active', active);
+    b.setAttribute('aria-selected', String(active));
+  });
+  let shownPanel = null;
+  document.querySelectorAll('#section-social-v2 [data-v2-panel]').forEach((panel) => {
+    const match = panel.dataset.v2Panel === targetTab;
+    panel.hidden = !match;
+    if (match) shownPanel = panel;
+  });
+  if (targetTab === 'features') {
+    renderV2FeatureHub({ animate: true });
+  } else if (shownPanel && typeof window.animateSubPanel === 'function') {
+    window.animateSubPanel(shownPanel);
+  }
 });

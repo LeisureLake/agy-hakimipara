@@ -6027,6 +6027,13 @@ button:active:not(:disabled) {
   #section-social-v2 .save-bar.is-dirty, #section-social-v2 .save-bar.is-saved { display:block; animation:saveBarIn .28s cubic-bezier(.16,1,.3,1); }
   @keyframes saveBarIn { from { opacity:0; transform:translateY(10px); } to { opacity:1; transform:none; } }
   .v2-dirty-hint { font-size:12px; color:var(--accent); font-weight:600; }
+  .v2-head-bar { display:flex; align-items:center; justify-content:space-between; gap:12px; flex-wrap:wrap; margin-bottom:4px; }
+  .v2-head-bar h2 { margin:0; }
+  .v2-main-tabs { display:flex; gap:8px; flex-wrap:wrap; margin:18px 0 14px; padding:5px; border-radius:14px; background:var(--surface-subtle, rgba(127,127,127,.06)); border:1px solid var(--card-border); }
+  .v2-main-tab { flex:1 1 150px; display:inline-flex; align-items:center; justify-content:center; gap:6px; padding:9px 14px; border-radius:10px; border:1px solid transparent; background:transparent; font-size:13px; font-weight:600; color:var(--muted); cursor:pointer; transition:all .16s ease; }
+  .v2-main-tab:hover { color:var(--text-strong); background:rgba(127,127,127,.08); }
+  .v2-main-tab.is-active { background:linear-gradient(180deg, #3568f7 0%, #244ee2 58%, #4b38d8 100%); border-color:rgba(30,64,200,.45); color:#fff !important; box-shadow:0 6px 18px -4px rgba(37,78,226,.42); }
+  .v2-main-panel[hidden] { display:none !important; }
   .v2-status-row { display:flex; align-items:center; gap:10px; flex-wrap:wrap; margin-top:12px; }
   .v2-run-pill { display:inline-flex; align-items:center; gap:6px; font-size:12px; font-weight:600; padding:4px 10px; border-radius:999px; background:var(--surface-chip); border:1px solid var(--card-border); }
   .v2-run-pill::before { content:''; width:7px; height:7px; border-radius:50%; background:var(--muted-soft); }
@@ -7263,6 +7270,83 @@ button:active:not(:disabled) {
       <h2 data-note="实时监控各群底层上下文水位">会话与上下文水位</h2>
       <div id="sessionList">加载中…</div>
     </section>
+    <section id="section-sessions-v2-tools" data-page="sessions" class="card span-all">
+      <h2 data-note="查看各群唤醒倒计时、首次环境背景、工具日志与手动干预">各群唤醒监控与会话调试</h2>
+      <div id="v2WakeMonitorPanel" class="wake-monitor-panel">
+        <div class="wake-monitor-head">
+          <div>
+            <strong style="font-size:13px">各群唤醒状态</strong>
+            <span class="meta" id="v2WakeMonitorSummary" style="margin-left:8px">点击刷新查看各群实际生效状态</span>
+          </div>
+          <button type="button" class="small" id="v2WakeMonitorRefresh">↻ 刷新监控</button>
+        </div>
+        <div id="v2WakeMonitorList" class="wake-monitor-list">
+          <div class="meta">加载各群唤醒状态中…</div>
+        </div>
+      </div>
+
+      <details class="settings-group" style="margin-top:12px">
+        <summary>各群初始提示词（首次唤醒环境背景设定）</summary>
+        <div class="settings-content">
+          <div class="meta" style="margin-bottom:8px">
+            在这里提前告诉 AI「这个群是什么圈子、什么氛围、聊什么、有什么忌讳」。AI 只在<b>该会话的第一次唤醒</b>时收到一次，之后不会重复注入；AI 读不到也改不了这份设置。如果 AI 已经首次唤醒过，需重置该会话后下一次才会带上它。留空保存等于删除。
+          </div>
+          <div class="row">
+            <input type="text" id="v2InitPromptKey" placeholder="group:123456789（可在下方「单群状态查询」下拉框选择自动填入）" style="flex:1" aria-label="初始提示词的会话 key">
+            <button id="v2InitPromptLoad" class="small">加载</button>
+            <button id="v2InitPromptSave" class="small">保存</button>
+            <button id="v2InitPromptClear" class="small danger">删除</button>
+            <span class="meta" id="v2InitPromptMsg"></span>
+          </div>
+          <textarea id="v2InitPromptText" rows="5" aria-label="初始提示词正文" placeholder="例如：这是一个偏技术的闲聊群，群友喜欢玩梗、聊模型和本地部署；氛围轻松，别长篇大论，遇到配置问题直接给结论。"></textarea>
+          <div class="meta">
+            当前 <span id="v2InitPromptCount">0</span> / <span id="v2InitPromptMax">2000</span> 字符（上限可在 config.json 的 <code>socialV2.initialPromptMaxChars</code> 调整）。
+          </div>
+          <div id="v2InitPromptList" class="tool-log-table">（点「加载」且 key 留空时，列出所有已设置的会话）</div>
+        </div>
+      </details>
+
+      <details class="settings-group">
+        <summary>工具调用日志（AI 调用了什么工具、参数、成功/失败）</summary>
+        <div class="settings-content">
+          <div class="row">
+            <button id="v2ToolLogLoad" class="small">加载工具日志</button>
+            <button id="v2ToolLogClear" class="small danger">清空工具日志</button>
+            <span class="meta" id="v2ToolLogMsg"></span>
+          </div>
+          <div id="v2ToolLogOutput" class="tool-log-table">（空）</div>
+        </div>
+      </details>
+
+      <details class="settings-group">
+        <summary>单群唤醒与底层状态查询</summary>
+        <div class="settings-content">
+          <div class="row" style="margin-bottom:10px">
+            <select id="v2SessionSelect" style="flex:1"><option value="">选择白名单群/私聊自动填入下方…</option></select>
+            <button id="v2SessionRefresh" class="small">刷新列表</button>
+          </div>
+          <div class="row">
+            <input type="text" id="v2WakeKey" placeholder="group:123456789" style="flex:1">
+            <button id="v2WakeStatusLoad" class="small">查看唤醒状态</button>
+            <span class="meta" id="v2WakeStatusMsg"></span>
+          </div>
+          <div id="v2WakeStatusOutput" class="tool-log-table" style="margin-bottom:10px">（空）</div>
+          <div class="row">
+            <input type="text" id="v2StateKey" placeholder="group:123456789" style="flex:1">
+            <button id="v2StateView" class="small">查看底层状态</button>
+            <button id="v2ForceWake" class="small">立即唤醒</button>
+            <button id="v2StatesList" class="small">列出全部会话状态</button>
+          </div>
+          <pre id="v2StateOutput">（空）</pre>
+          <pre id="v2AllStatesOutput" style="margin-top:6px">（全部会话状态：空）</pre>
+        </div>
+      </details>
+
+      <div class="danger-zone">
+        <div><strong>重置二代状态</strong><div class="meta" style="margin:2px 0 0">清空全部二代会话、唤醒配置、未读消息与定时器；工具调用日志会保留。</div></div>
+        <button id="v2ResetBtn" class="danger small">重置</button>
+      </div>
+    </section>
 <section id="section-activity" data-page="live" class="card span-all">
       <h2>活动日志</h2>
       <pre id="activity">（空）</pre>
@@ -7760,8 +7844,16 @@ button:active:not(:disabled) {
       <div class="meta">一代仿真模式状态机：观望期按“明确点名 / 小概率”触发进入活跃；活跃期每 10~20 秒批量查看新消息并回应；群聊活跃超过随机上限会主动提示 AI 收尾退场；冷场后大概率回观望、小概率让 AI 试探一句。可手动强制切换状态。</div>
     </div></section>
 <section id="section-social-v2" data-page="social-v2" class="card span-all">
-      <h2>发言模式</h2>
-      <div class="meta">配置保存后写入 config.json 并热更新；工具开关决定 AI 能调用哪些工具。已接入开关的工具在<b>重启 AGY 后</b>会从工具清单里彻底消失（少一份 schema 就少一份每次请求的 token）；发送类等跨模式共用的工具只在调用时被桥接拒绝，清单不变。</div>
+      <div class="v2-head-bar">
+        <h2>发言模式</h2>
+        <div class="v2-status-row" style="margin-top:0">
+          <span class="v2-run-pill" id="v2ActivityStatus">读取中…</span>
+          <button id="v2PauseBtn" class="small">暂停 AI</button>
+          <button id="v2ResumeBtn" class="small primary" hidden>恢复 AI</button>
+          <button id="v2ConfigSaveTop" hidden>保存当前参数</button>
+        </div>
+      </div>
+      <div class="meta">调节猫猫在群聊中的唤醒频率、功能开关与行为细节；场景预设与功能开关点击即热生效。</div>
 
       <div class="row" style="margin-top:10px" hidden>
         <label style="flex:1">启用发言模式</label><input type="checkbox" id="v2Enabled" style="width:auto">
@@ -7770,12 +7862,6 @@ button:active:not(:disabled) {
       <div class="row" style="margin-top:6px" hidden>
         <label style="flex:1">提供推荐值给 AI</label><input type="checkbox" id="v2ProvideRecommendations" style="width:auto">
         <span class="meta" style="flex:2">关闭后 qq_get_prompt 不再返回推荐值，AI 完全自主判断。</span>
-      </div>
-      <div class="v2-status-row">
-        <span class="v2-run-pill" id="v2ActivityStatus">读取中…</span>
-        <button id="v2PauseBtn" class="small">暂停 AI</button>
-        <button id="v2ResumeBtn" class="small primary" hidden>恢复 AI</button>
-        <button id="v2ConfigSaveTop" hidden>保存当前参数</button>
       </div>
 
       <div class="v2-overhead-card" id="v2PromptOverheadCard">
@@ -7852,67 +7938,247 @@ button:active:not(:disabled) {
         <span class="meta" id="v2EcoPresetMsg" style="flex-basis:100%"></span>
       </div>
 
-      <div class="wake-slider-bar">
-        <div class="wake-slider-item">
-          <div class="wake-slider-head">
-            <label for="v2ProbSlider" style="margin:0;font-weight:600">群聊随机接话概率</label>
-            <strong id="v2ProbSliderVal" style="color:var(--accent)">5%（约每 20 句接 1 次）</strong>
-          </div>
-          <input type="range" id="v2ProbSlider" class="lg-slider" min="0" max="30" step="1" value="5">
-        </div>
-        <div class="wake-slider-item">
-          <div class="wake-slider-head">
-            <label for="v2HourLimitSlider" style="margin:0;font-weight:600">每小时唤醒上限</label>
-            <strong id="v2HourLimitSliderVal" style="color:var(--accent)">12 次/时（@ 独立保底 60 次）</strong>
-          </div>
-          <input type="range" id="v2HourLimitSlider" class="lg-slider" min="5" max="60" step="1" value="12">
-        </div>
-        <div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap">
-          <button type="button" class="small primary" id="v2ApplyWakeSlidersBtn">应用并同步到所有群</button>
-          <span class="meta" id="v2SliderMsg" role="status"></span>
-        </div>
+      <!-- 一级 3 标签切换栏：唤醒与频率 / 功能与工具开关 / 高级行为参数 -->
+      <div class="v2-main-tabs" id="v2MainTabs" role="tablist" aria-label="发言模式配置分组">
+        <button type="button" class="v2-main-tab is-active" role="tab" aria-selected="true" data-v2-main-tab="wake">⚡ 唤醒与频率</button>
+        <button type="button" class="v2-main-tab" role="tab" aria-selected="false" data-v2-main-tab="features">🧩 功能与工具开关</button>
+        <button type="button" class="v2-main-tab" role="tab" aria-selected="false" data-v2-main-tab="advanced">⚙️ 高级行为参数</button>
       </div>
 
-      <div id="v2SilenceJudgePanel" class="wake-monitor-panel">
-        <div class="wake-monitor-head">
-          <div>
-            <strong style="font-size:13px">沉默判官</strong>
-            <span class="meta" id="sjStatsSummary" style="margin-left:8px">统计读取中…</span>
-          </div>
-          <div style="display:flex;gap:8px;align-items:center;flex-wrap:wrap">
-            <select id="sjModeSelect" style="width:auto;min-width:170px;padding:5px 10px">
-              <option value="shadow">影子统计（只统计，不拦截）</option>
-              <option value="active">正式拦截（跳过低价值水话）</option>
-              <option value="off">关闭</option>
-            </select>
-            <button type="button" class="small" id="sjResetStatsBtn">清空统计</button>
-          </div>
-        </div>
-        <div class="wake-slider-bar" style="margin:6px 0 0">
+      <div class="v2-main-panel" id="v2PanelWake" data-v2-panel="wake">
+        <div class="wake-slider-bar">
           <div class="wake-slider-item">
             <div class="wake-slider-head">
-              <label for="sjThresholdSlider" style="margin:0;font-weight:600">拦截阈值</label>
-              <strong id="sjThresholdVal" style="color:var(--accent)">0.45</strong>
+              <label for="v2ProbSlider" style="margin:0;font-weight:600">群聊随机接话概率</label>
+              <strong id="v2ProbSliderVal" style="color:var(--accent)">5%（约每 20 句接 1 次）</strong>
             </div>
-            <input type="range" id="sjThresholdSlider" class="lg-slider" min="15" max="85" step="5" value="45">
+            <input type="range" id="v2ProbSlider" class="lg-slider" min="0" max="30" step="1" value="5">
           </div>
-          <div class="meta" style="flex:1.4;min-width:220px">铁律保护：私聊、被 <code>@</code>、引用猫猫、叫名字与拍一拍 100% 旁路直放，绝不误拦；仅过滤纯表情/短叹词/无信息水聊。</div>
+          <div class="wake-slider-item">
+            <div class="wake-slider-head">
+              <label for="v2HourLimitSlider" style="margin:0;font-weight:600">每小时唤醒上限</label>
+              <strong id="v2HourLimitSliderVal" style="color:var(--accent)">12 次/时（@ 独立保底 60 次）</strong>
+            </div>
+            <input type="range" id="v2HourLimitSlider" class="lg-slider" min="5" max="60" step="1" value="12">
+          </div>
+          <div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap">
+            <button type="button" class="small primary" id="v2ApplyWakeSlidersBtn">应用并同步到所有群</button>
+            <span class="meta" id="v2SliderMsg" role="status"></span>
+          </div>
+        </div>
+
+        <div id="v2SilenceJudgePanel" class="wake-monitor-panel">
+          <div class="wake-monitor-head">
+            <div>
+              <strong style="font-size:13px">沉默判官</strong>
+              <span class="meta" id="sjStatsSummary" style="margin-left:8px">统计读取中…</span>
+            </div>
+            <div style="display:flex;gap:8px;align-items:center;flex-wrap:wrap">
+              <select id="sjModeSelect" style="width:auto;min-width:170px;padding:5px 10px">
+                <option value="shadow">影子统计（只统计，不拦截）</option>
+                <option value="active">正式拦截（跳过低价值水话）</option>
+                <option value="off">关闭</option>
+              </select>
+              <button type="button" class="small" id="sjResetStatsBtn">清空统计</button>
+            </div>
+          </div>
+          <div class="wake-slider-bar" style="margin:6px 0 0">
+            <div class="wake-slider-item">
+              <div class="wake-slider-head">
+                <label for="sjThresholdSlider" style="margin:0;font-weight:600">拦截阈值</label>
+                <strong id="sjThresholdVal" style="color:var(--accent)">0.45</strong>
+              </div>
+              <input type="range" id="sjThresholdSlider" class="lg-slider" min="15" max="85" step="5" value="45">
+            </div>
+            <div class="meta" style="flex:1.4;min-width:220px">铁律保护：私聊、被 <code>@</code>、引用猫猫、叫名字与拍一拍 100% 旁路直放，绝不误拦；仅过滤纯表情/短叹词/无信息水聊。</div>
+          </div>
+        </div>
+
+        <details class="settings-group" data-v2-config-scope style="margin-top:12px">
+          <summary>唤醒推荐值（给 AI 的默认潜水与触发建议）</summary>
+          <div class="settings-content">
+            <div class="row">
+              <label style="flex:1">默认模式</label>
+              <select id="v2WakeDefaultMode" style="width:120px"><option value="diving">潜水</option><option value="active">活跃</option></select>
+              <span class="meta" style="flex:2">已移除有限定时潜水闹钟：始终采用无限潜水 + 条件触发，杜绝无人说话时每 5 分钟空转。</span>
+              <input type="checkbox" id="v2RecDefaultInfinite" checked style="display:none">
+            </div>
+            <div class="row" style="display:none">
+              <label style="flex:1">推荐潜水时长（分）</label>
+              <input type="number" id="v2RecSleepMin" min="1" style="width:80px"> ~
+              <input type="number" id="v2RecSleepMax" min="1" style="width:80px">
+            </div>
+            <div class="row">
+              <label style="flex:1">推荐普通消息概率</label><input type="number" id="v2RecProb" step="0.05" min="0" max="1" style="width:80px">
+            </div>
+            <div class="row">
+              <label style="flex:1">推荐关键词（逗号分隔）</label><input type="text" id="v2RecKeywords" placeholder="哈基米, 小猫, 猫猫, 咪, Gemini" style="flex:1">
+            </div>
+            <div class="row">
+              <label style="flex:1">推荐 @ 唤醒</label><input type="checkbox" id="v2RecAt" style="width:auto">
+              <label style="flex:1">推荐名字唤醒</label><input type="checkbox" id="v2RecName" style="width:auto">
+              <label style="flex:1">推荐提问唤醒</label><input type="checkbox" id="v2RecQuestion" style="width:auto">
+              <label style="flex:1">推荐拍一拍唤醒</label><input type="checkbox" id="v2RecPoke" style="width:auto">
+            </div>
+            <label>唤醒推荐提示（给 AI 看的文字）</label>
+            <textarea id="v2WakeHint" rows="2" placeholder="例如：如果你在潜水，推荐 5~120 分钟、普通消息概率 0.05…"></textarea>
+          </div>
+        </details>
+
+        <details class="settings-group" data-v2-config-scope>
+          <summary>唤醒硬限制（频控上限、合并窗口与沉睡前观察）</summary>
+          <div class="settings-content">
+            <div class="row" style="display:none">
+              <label style="flex:1">最小潜水（秒）</label><input type="number" id="v2SleepMinMs" min="0" style="width:90px">
+              <label style="flex:1">最大潜水（秒，0=不限）</label><input type="number" id="v2SleepMaxMs" min="0" style="width:90px">
+            </div>
+            <div class="row">
+              <label style="flex:1">每分钟常规上限</label><input type="number" id="v2MaxWakeMin" min="0" style="width:90px">
+              <label style="flex:1">每小时常规上限</label><input type="number" id="v2MaxWakeHour" min="0" style="width:90px">
+              <span class="meta" style="flex:2">常规自动唤醒上限（直接 @ / 引用 / 拍一拍 / 私聊独立放宽至至少 3 倍与保底 60 次/小时，不会跟着哑火）。</span>
+            </div>
+            <div class="row">
+              <label style="flex:1">合并窗口（毫秒）</label><input type="number" id="v2BatchWindowMs" min="1000" step="500" style="width:100px">
+              <label style="flex:1">无行动兜底次数</label><input type="number" id="v2NoActionLimit" min="1" style="width:80px">
+              <label style="flex:1">唤醒收尾提醒次数</label><input type="number" id="v2MaxWakeConfigReminders" min="1" style="width:80px">
+            </div>
+            <div class="row">
+              <label style="flex:1">启用沉睡前强制等待</label><input type="checkbox" id="v2PreSleepWaitEnabled" style="width:auto">
+              <label style="flex:1">沉睡前强制等待（分）</label><input type="number" id="v2PreSleepWaitMin" min="0" step="1" style="width:80px">
+              <span class="meta" style="flex:2">AI 设置潜水/下一次唤醒前，默认必须先等够这个观察窗口；0 表示不限制。</span>
+            </div>
+          </div>
+        </details>
+      </div>
+
+      <div class="v2-main-panel" id="v2PanelFeatures" data-v2-panel="features" hidden>
+        <div class="v2-hub" id="v2FeatureHub" style="margin-top:0">
+          <div class="v2-hub-head">
+            <div>
+              <strong class="v2-hub-title">全部功能 <span id="v2HubTotal">0</span></strong>
+              <div class="meta">拨动开关立即保存并热生效；工具开关在重启 AGY 后会从工具清单彻底增删；「高耗」功能会明显增加调用次数或每轮提示词体积。</div>
+            </div>
+            <input type="search" id="v2HubSearch" class="v2-hub-search" placeholder="搜索功能名、工具名或说明" autocomplete="off" aria-label="搜索功能">
+          </div>
+          <div class="v2-hub-bar">
+            <div class="v2-hub-tabs" id="v2HubTabs" role="tablist" aria-label="功能分类"></div>
+            <div class="v2-hub-filters" id="v2HubFilters" role="group" aria-label="状态筛选"></div>
+          </div>
+          <div class="v2-hub-body" id="v2HubBody"><div class="meta">加载中…</div></div>
         </div>
       </div>
 
-      <div id="v2WakeMonitorPanel" class="wake-monitor-panel">
-        <div class="wake-monitor-head">
-          <div>
-            <strong style="font-size:13px">各群唤醒状态</strong>
-            <span class="meta" id="v2WakeMonitorSummary" style="margin-left:8px">点击刷新查看各群实际生效状态</span>
+      <div class="v2-main-panel" id="v2PanelAdvanced" data-v2-panel="advanced" data-v2-config-scope hidden>
+        <details class="settings-group" open>
+          <summary>发送限制（多条连发间隔、字数与频率上限）</summary>
+          <div class="settings-content">
+            <div class="meta" style="margin-bottom:8px">AI 要分多条必须显式传数组或用 qq_send_burst。</div>
+            <div class="row">
+              <label style="flex:1">允许多条发送</label><input type="checkbox" id="v2BurstEnabled" style="width:auto">
+              <label style="flex:1">单次最多条数</label><input type="number" id="v2BurstMax" min="1" style="width:70px">
+            </div>
+            <div class="row">
+              <label style="flex:1">条间间隔（毫秒）</label>
+              <input type="number" id="v2BurstMin" min="0" style="width:80px"> ~
+              <input type="number" id="v2BurstMaxMs" min="0" style="width:80px">
+            </div>
+            <div class="row">
+              <label style="flex:1">长间隔概率</label><input type="number" id="v2LongGapProb" step="0.05" min="0" max="1" style="width:80px">
+              <label style="flex:1">长间隔范围（毫秒）</label>
+              <input type="number" id="v2LongGapMin" min="0" style="width:80px"> ~
+              <input type="number" id="v2LongGapMax" min="0" style="width:80px">
+            </div>
+            <div class="row">
+              <label style="flex:1">每分钟最多发送</label><input type="number" id="v2MaxSendMin" min="0" style="width:80px">
+              <label style="flex:1">每小时最多发送</label><input type="number" id="v2MaxSendHour" min="0" style="width:80px">
+            </div>
+            <div class="row">
+              <label style="flex:1">单条最大字符</label><input type="number" id="v2MaxMsgChars" min="1" style="width:80px">
+            </div>
+            <div class="row">
+              <label style="flex:1">最大条间隔（毫秒，防止过长）</label><input type="number" id="v2MaxGapMs" min="100" style="width:90px">
+              <label style="flex:1">按字数基础间隔（毫秒）</label><input type="number" id="v2GapBaseMs" min="0" style="width:80px">
+              <label style="flex:1">每字追加（毫秒）</label><input type="number" id="v2GapPerCharMs" min="0" style="width:80px">
+            </div>
+            <label>发送推荐提示（给 AI 看的文字）</label>
+            <textarea id="v2SendHint" rows="2" placeholder="例如：普通闲聊建议一次 1~3 条，条间 1~3 秒…"></textarea>
           </div>
-          <button type="button" class="small" id="v2WakeMonitorRefresh">↻ 刷新监控</button>
-        </div>
-        <div id="v2WakeMonitorList" class="wake-monitor-list">
-          <div class="meta">加载各群唤醒状态中…</div>
-        </div>
+        </details>
+
+        <details class="settings-group">
+          <summary>等待工具参数（qq_wait_for_messages 防抢话静默窗口）</summary>
+          <div class="settings-content">
+            <div class="row">
+              <label style="flex:1">默认等待（毫秒）</label><input type="number" id="v2WaitDefaultMs" min="100" style="width:90px">
+              <label style="flex:1">最小等待（毫秒）</label><input type="number" id="v2WaitMinMs" min="100" style="width:90px">
+              <label style="flex:1">最大等待（毫秒）</label><input type="number" id="v2WaitMaxMs" min="100" style="width:90px">
+            </div>
+            <div class="row">
+              <label style="flex:1">默认静默窗口（毫秒）</label><input type="number" id="v2WaitDefaultQuietMs" min="0" style="width:90px">
+              <label style="flex:1">收到新消息后最小静默（毫秒）</label><input type="number" id="v2MinQuietAfterNewMs" min="0" style="width:90px">
+              <span class="meta" style="flex:2">收到新消息后至少再等这么久（默认 10000ms=10 秒），防止抢话。</span>
+            </div>
+            <div class="row">
+              <label style="flex:1">回复检查延迟（秒）</label><input type="number" id="v2AutoReplyCheckSec" min="1" style="width:90px">
+              <span class="meta" style="flex:2">回复检查是 AI 发消息后回来检查是否有人回复的延迟。</span>
+            </div>
+          </div>
+        </details>
+
+        <details class="settings-group">
+          <summary>主动机会参数（proactive：群安静时 AI 主动冒泡）</summary>
+          <div class="settings-content">
+            <div class="row">
+              <label style="flex:1">启用主动机会</label><input type="checkbox" id="v2ProactiveEnabled" style="width:auto">
+              <label style="flex:1">检查间隔（分）</label>
+              <input type="number" id="v2ProactiveIntervalMin" min="1" style="width:80px"> ~
+              <input type="number" id="v2ProactiveIntervalMax" min="1" style="width:80px">
+            </div>
+            <div class="row">
+              <label style="flex:1">安静阈值（分）</label><input type="number" id="v2ProactiveIdleThreshold" min="1" style="width:80px">
+              <label style="flex:1">触发概率</label><input type="number" id="v2ProactiveProbability" step="0.05" min="0" max="1" style="width:80px">
+            </div>
+          </div>
+        </details>
+
+        <details class="settings-group">
+          <summary>表情包参数（sticker：QQ 收藏表情同步与自动收藏限额）</summary>
+          <div class="settings-content">
+            <div class="row">
+              <label style="flex:1">启用表情包体系</label><input type="checkbox" id="v2StickerEnabled" style="width:auto">
+              <label style="flex:1">同步缓存 TTL（秒）</label><input type="number" id="v2StickerSyncTtlSec" min="1" style="width:90px">
+              <label style="flex:1">列表最大返回数</label><input type="number" id="v2StickerMaxList" min="1" max="500" style="width:90px">
+            </div>
+            <div class="row">
+              <label style="flex:1">提示中列出常用表情数</label><input type="number" id="v2StickerPromptMax" min="1" max="30" style="width:90px">
+              <label style="flex:1">在 prompt/唤醒里附带表情摘要</label><input type="checkbox" id="v2StickerIncludePrompt" style="width:auto">
+              <span class="meta" style="flex:2">关闭后 AI 仍可主动调用 qq_list_stickers，只是不主动喂到上下文。</span>
+            </div>
+            <div class="row">
+              <label style="flex:1">AI 收藏表情</label><input type="checkbox" id="v2StickerCollectEnabled" style="width:auto">
+              <label style="flex:1">每分钟最多收藏</label><input type="number" id="v2StickerCollectPerMin" min="0" style="width:80px">
+              <label style="flex:1">每小时最多收藏</label><input type="number" id="v2StickerCollectPerHour" min="0" style="width:80px">
+            </div>
+            <div class="row">
+              <label style="flex:1">收藏备注最大字数</label><input type="number" id="v2StickerCollectRemarkMax" min="1" max="50" style="width:80px">
+              <span class="meta" style="flex:2">AI 收藏别人表情时写的简短备注长度上限。</span>
+            </div>
+          </div>
+        </details>
+
+        <details class="settings-group">
+          <summary>上下文窗口参数（recent / unread / contextWindow）</summary>
+          <div class="settings-content">
+            <div class="row">
+              <label style="flex:1">最近消息上限</label><input type="number" id="v2ContextRecentLimit" min="1" style="width:80px">
+              <label style="flex:1">未读上限</label><input type="number" id="v2ContextUnreadLimit" min="1" style="width:80px">
+              <label style="flex:1">上下文窗口</label><input type="number" id="v2ContextWindow" min="1" style="width:80px">
+            </div>
+          </div>
+        </details>
       </div>
 
+      <!-- 底层控件数据源（供功能开关中心与 saveV2Config 读写，保持 ID 不变） -->
       <div class="bili-switch-grid" style="margin:8px 0 12px" data-v2-config-scope hidden>
         <label class="bili-switch-item">
           <input type="checkbox" id="v2RepeatChainEnabled" checked>
@@ -7946,24 +8212,7 @@ button:active:not(:disabled) {
         </div>
       </div>
 
-      <div class="v2-hub" id="v2FeatureHub">
-        <div class="v2-hub-head">
-          <div>
-            <strong class="v2-hub-title">全部功能 <span id="v2HubTotal">0</span></strong>
-            <div class="meta">拨动开关立即保存并热生效；「高耗」功能会明显增加调用次数或每轮提示词体积。</div>
-          </div>
-          <input type="search" id="v2HubSearch" class="v2-hub-search" placeholder="搜索功能名、工具名或说明" autocomplete="off" aria-label="搜索功能">
-        </div>
-        <div class="v2-hub-bar">
-          <div class="v2-hub-tabs" id="v2HubTabs" role="tablist" aria-label="功能分类"></div>
-          <div class="v2-hub-filters" id="v2HubFilters" role="group" aria-label="状态筛选"></div>
-        </div>
-        <div class="v2-hub-body" id="v2HubBody"><div class="meta">加载中…</div></div>
-      </div>
-
-      <details class="settings-group" data-v2-config-scope><summary>高级参数与工具开关</summary><div class="settings-content">
-      <details class="settings-group"><summary>工具开关（关闭后 AI 不再调用该工具；即时拦截生效）</summary><div class="settings-content">
-      <div class="v2-tool-list" id="v2Tools">
+      <div class="v2-tool-list" id="v2Tools" hidden>
         <label class="v2-tool-item"><input type="checkbox" data-v2-tool="getPrompt"> <span><b>qq_get_prompt</b><span class="meta">查看角色卡、推荐值、可用工具、当前唤醒配置</span></span></label>
         <label class="v2-tool-item"><input type="checkbox" data-v2-tool="getUnread"> <span><b>qq_get_unread_messages</b><span class="meta">查看未读消息，不自动标记已读</span></span></label>
         <label class="v2-tool-item"><input type="checkbox" data-v2-tool="getRecent"> <span><b>qq_get_recent_messages</b><span class="meta">查看最近消息，支持 offset 扩大范围</span></span></label>
@@ -7998,10 +8247,8 @@ button:active:not(:disabled) {
         <label class="v2-tool-item"><input type="checkbox" data-v2-tool="sendVoice"> <span><b>qq_send_voice / qq_list_voices</b><span class="meta">发送语音条（只能发语音库里的音频；偶然而为的强表达）</span></span></label>
         <label class="v2-tool-item"><input type="checkbox" data-v2-tool="sendWebImage"> <span><b>qq_send_web_image</b><span class="meta">通过公网图片链接安全发图（配合 web_image_search 搜图，内置 SSRF 与魔数校验）</span></span></label>
       </div>
-      <div class="meta" style="margin-top:6px">二代黑话学习：AI 可用 <code>qq_slang_submit</code> 提交陌生词，也可由桥接自动提取；管理员在「黑话词库」页面筛选确认后，词条会自动写入黑话提示词并注入 <code>qq_get_prompt</code> 与后续唤醒。</div>
 
-      </div></details>
-<details class="settings-group" hidden><summary>语音库与语音发送（调试）</summary><div class="settings-content">
+      <details class="settings-group" hidden><summary>语音库与语音发送（调试）</summary><div class="settings-content">
       <div class="meta" style="margin-bottom:8px">
         语音库目录：<code>audio/</code>（改 <code>socialV2.voice.dir</code> 可换）。把音频文件丢进去即可被 AI 用 <code>qq_send_voice</code> 发出；
         本面板用于调试与试发 —— 试发走的是与 AI 通道相同的解析/校验/限流路径（<code>/api/voice/send</code>），只是由你在控制台触发。
@@ -8019,153 +8266,9 @@ button:active:not(:disabled) {
         上限：时长 <code>maxSeconds</code>、体积 <code>maxBytes</code>、频率 <code>maxPerMinute</code>/<code>maxPerHour</code>（见下方配置区）。
         命令行等价工具：<code>node scripts/send-voice.mjs list-voice</code>（经桥接）或 <code>node voice-cli.mjs</code>（独立工具，在上级 <code>voice-tool/</code> 里直连 OneBot 网关）。
       </div>
+      </div></details>
 
-      </div></details>
-<details class="settings-group"><summary>唤醒推荐值（仅参考，AI 可不遵守）</summary><div class="settings-content">
-      <div class="row">
-        <label style="flex:1">默认模式</label>
-        <select id="v2WakeDefaultMode" style="width:120px"><option value="diving">潜水</option><option value="active">活跃</option></select>
-        <span class="meta" style="flex:2">已移除有限定时潜水闹钟：始终采用无限潜水 + 条件触发，杜绝无人说话时每 5 分钟空转。</span>
-        <input type="checkbox" id="v2RecDefaultInfinite" checked style="display:none">
-      </div>
-      <div class="row" style="display:none">
-        <label style="flex:1">推荐潜水时长（分）</label>
-        <input type="number" id="v2RecSleepMin" min="1" style="width:80px"> ~
-        <input type="number" id="v2RecSleepMax" min="1" style="width:80px">
-      </div>
-      <div class="row">
-        <label style="flex:1">推荐普通消息概率</label><input type="number" id="v2RecProb" step="0.05" min="0" max="1" style="width:80px">
-      </div>
-      <div class="row">
-        <label style="flex:1">推荐关键词（逗号分隔）</label><input type="text" id="v2RecKeywords" placeholder="哈基米, 小猫, 猫猫, 咪, Gemini" style="flex:1">
-      </div>
-      <div class="row">
-        <label style="flex:1">推荐 @ 唤醒</label><input type="checkbox" id="v2RecAt" style="width:auto">
-        <label style="flex:1">推荐名字唤醒</label><input type="checkbox" id="v2RecName" style="width:auto">
-        <label style="flex:1">推荐提问唤醒</label><input type="checkbox" id="v2RecQuestion" style="width:auto">
-        <label style="flex:1">推荐拍一拍唤醒</label><input type="checkbox" id="v2RecPoke" style="width:auto">
-      </div>
-      <label>唤醒推荐提示（给 AI 看的文字）</label>
-      <textarea id="v2WakeHint" rows="2" placeholder="例如：如果你在潜水，推荐 5~120 分钟、普通消息概率 0.05…"></textarea>
-
-      </div></details>
-<details class="settings-group"><summary>唤醒硬限制</summary><div class="settings-content">
-      <div class="row" style="display:none">
-        <label style="flex:1">最小潜水（秒）</label><input type="number" id="v2SleepMinMs" min="0" style="width:90px">
-        <label style="flex:1">最大潜水（秒，0=不限）</label><input type="number" id="v2SleepMaxMs" min="0" style="width:90px">
-      </div>
-      <div class="row">
-        <label style="flex:1">每分钟常规上限</label><input type="number" id="v2MaxWakeMin" min="0" style="width:90px">
-        <label style="flex:1">每小时常规上限</label><input type="number" id="v2MaxWakeHour" min="0" style="width:90px">
-        <span class="meta" style="flex:2">常规自动唤醒上限（直接 @ / 引用 / 拍一拍 / 私聊独立放宽至至少 3 倍与保底 60 次/小时，不会跟着哑火）。</span>
-      </div>
-      <div class="row">
-        <label style="flex:1">合并窗口（毫秒）</label><input type="number" id="v2BatchWindowMs" min="1000" step="500" style="width:100px">
-        <label style="flex:1">无行动兜底次数</label><input type="number" id="v2NoActionLimit" min="1" style="width:80px">
-        <label style="flex:1">唤醒收尾提醒次数</label><input type="number" id="v2MaxWakeConfigReminders" min="1" style="width:80px">
-      </div>
-      <div class="row">
-        <label style="flex:1">启用沉睡前强制等待</label><input type="checkbox" id="v2PreSleepWaitEnabled" style="width:auto">
-        <label style="flex:1">沉睡前强制等待（分）</label><input type="number" id="v2PreSleepWaitMin" min="0" step="1" style="width:80px">
-        <span class="meta" style="flex:2">AI 设置潜水/下一次唤醒前，默认必须先等够这个观察窗口；0 表示不限制。</span>
-      </div>
-
-      </div></details>
-<details class="settings-group"><summary>发送限制</summary><div class="settings-content">
-      <div class="meta" style="margin-bottom:8px">二代不再按空格自动拆条；AI 要分多条必须显式传数组或用 qq_send_burst。</div>
-      <div class="row">
-        <label style="flex:1">允许多条发送</label><input type="checkbox" id="v2BurstEnabled" style="width:auto">
-        <label style="flex:1">单次最多条数</label><input type="number" id="v2BurstMax" min="1" style="width:70px">
-      </div>
-      <div class="row">
-        <label style="flex:1">条间间隔（毫秒）</label>
-        <input type="number" id="v2BurstMin" min="0" style="width:80px"> ~
-        <input type="number" id="v2BurstMaxMs" min="0" style="width:80px">
-      </div>
-      <div class="row">
-        <label style="flex:1">长间隔概率</label><input type="number" id="v2LongGapProb" step="0.05" min="0" max="1" style="width:80px">
-        <label style="flex:1">长间隔范围（毫秒）</label>
-        <input type="number" id="v2LongGapMin" min="0" style="width:80px"> ~
-        <input type="number" id="v2LongGapMax" min="0" style="width:80px">
-      </div>
-      <div class="row">
-        <label style="flex:1">每分钟最多发送</label><input type="number" id="v2MaxSendMin" min="0" style="width:80px">
-        <label style="flex:1">每小时最多发送</label><input type="number" id="v2MaxSendHour" min="0" style="width:80px">
-      </div>
-      <div class="row">
-        <label style="flex:1">单条最大字符</label><input type="number" id="v2MaxMsgChars" min="1" style="width:80px">
-      </div>
-      <div class="row">
-        <label style="flex:1">最大条间隔（毫秒，防止过长）</label><input type="number" id="v2MaxGapMs" min="100" style="width:90px">
-        <label style="flex:1">按字数基础间隔（毫秒）</label><input type="number" id="v2GapBaseMs" min="0" style="width:80px">
-        <label style="flex:1">每字追加（毫秒）</label><input type="number" id="v2GapPerCharMs" min="0" style="width:80px">
-      </div>
-      <label>发送推荐提示（给 AI 看的文字）</label>
-      <textarea id="v2SendHint" rows="2" placeholder="例如：普通闲聊建议一次 1~3 条，条间 1~3 秒…"></textarea>
-
-      </div></details>
-<details class="settings-group"><summary>等待工具参数（qq_wait_for_messages）</summary><div class="settings-content">
-      <div class="row">
-        <label style="flex:1">默认等待（毫秒）</label><input type="number" id="v2WaitDefaultMs" min="100" style="width:90px">
-        <label style="flex:1">最小等待（毫秒）</label><input type="number" id="v2WaitMinMs" min="100" style="width:90px">
-        <label style="flex:1">最大等待（毫秒）</label><input type="number" id="v2WaitMaxMs" min="100" style="width:90px">
-      </div>
-      <div class="row">
-        <label style="flex:1">默认静默窗口（毫秒）</label><input type="number" id="v2WaitDefaultQuietMs" min="0" style="width:90px">
-        <label style="flex:1">收到新消息后最小静默（毫秒）</label><input type="number" id="v2MinQuietAfterNewMs" min="0" style="width:90px">
-        <span class="meta" style="flex:2">收到新消息后至少再等这么久（默认 10000ms=10 秒），防止抢话。</span>
-      </div>
-      <div class="row">
-        <label style="flex:1">回复检查延迟（秒）</label><input type="number" id="v2AutoReplyCheckSec" min="1" style="width:90px">
-        <span class="meta" style="flex:2">回复检查是 AI 发消息后回来检查是否有人回复的延迟。</span>
-      </div>
-
-      </div></details>
-<details class="settings-group"><summary>主动机会参数（proactive：群安静时 AI 主动冒泡）</summary><div class="settings-content">
-      <div class="row">
-        <label style="flex:1">启用主动机会</label><input type="checkbox" id="v2ProactiveEnabled" style="width:auto">
-        <label style="flex:1">检查间隔（分）</label>
-        <input type="number" id="v2ProactiveIntervalMin" min="1" style="width:80px"> ~
-        <input type="number" id="v2ProactiveIntervalMax" min="1" style="width:80px">
-      </div>
-      <div class="row">
-        <label style="flex:1">安静阈值（分）</label><input type="number" id="v2ProactiveIdleThreshold" min="1" style="width:80px">
-        <label style="flex:1">触发概率</label><input type="number" id="v2ProactiveProbability" step="0.05" min="0" max="1" style="width:80px">
-      </div>
-
-      </div></details>
-<details class="settings-group"><summary>表情包参数（sticker：QQ 收藏表情体系）</summary><div class="settings-content">
-      <div class="row">
-        <label style="flex:1">启用表情包体系</label><input type="checkbox" id="v2StickerEnabled" style="width:auto">
-        <label style="flex:1">同步缓存 TTL（秒）</label><input type="number" id="v2StickerSyncTtlSec" min="1" style="width:90px">
-        <label style="flex:1">列表最大返回数</label><input type="number" id="v2StickerMaxList" min="1" max="500" style="width:90px">
-      </div>
-      <div class="row">
-        <label style="flex:1">提示中列出常用表情数</label><input type="number" id="v2StickerPromptMax" min="1" max="30" style="width:90px">
-        <label style="flex:1">在 prompt/唤醒里附带表情摘要</label><input type="checkbox" id="v2StickerIncludePrompt" style="width:auto">
-        <span class="meta" style="flex:2">关闭后 AI 仍可主动调用 qq_list_stickers，只是不主动喂到上下文。</span>
-      </div>
-      <div class="row">
-        <label style="flex:1">AI 收藏表情</label><input type="checkbox" id="v2StickerCollectEnabled" style="width:auto">
-        <label style="flex:1">每分钟最多收藏</label><input type="number" id="v2StickerCollectPerMin" min="0" style="width:80px">
-        <label style="flex:1">每小时最多收藏</label><input type="number" id="v2StickerCollectPerHour" min="0" style="width:80px">
-      </div>
-      <div class="row">
-        <label style="flex:1">收藏备注最大字数</label><input type="number" id="v2StickerCollectRemarkMax" min="1" max="50" style="width:80px">
-        <span class="meta" style="flex:2">AI 收藏别人表情时写的简短备注长度上限。</span>
-      </div>
-
-      </div></details>
-<details class="settings-group"><summary>上下文参数（recent / unread / contextWindow）</summary><div class="settings-content">
-      <div class="row">
-        <label style="flex:1">最近消息上限</label><input type="number" id="v2ContextRecentLimit" min="1" style="width:80px">
-        <label style="flex:1">未读上限</label><input type="number" id="v2ContextUnreadLimit" min="1" style="width:80px">
-        <label style="flex:1">上下文窗口</label><input type="number" id="v2ContextWindow" min="1" style="width:80px">
-      </div>
-
-      </div></details>
-      </div></details>
-<details class="settings-group" hidden><summary>反馈工具参数（qq_report_feedback）</summary><div class="settings-content">
+      <details class="settings-group" hidden><summary>反馈工具参数（qq_report_feedback）</summary><div class="settings-content">
       <div class="row">
         <label style="flex:1">反馈最大长度</label><input type="number" id="v2FeedbackMaxLength" min="1" style="width:90px">
         <label style="flex:1">错误级通知 owner</label><input type="checkbox" id="v2FeedbackNotifyOwner" style="width:auto">
@@ -8176,79 +8279,17 @@ button:active:not(:disabled) {
         <span class="meta" id="v2FeedbackMsg"></span>
       </div>
       <pre id="v2FeedbackOutput">（空）</pre>
-
       </div></details>
-<details class="settings-group"><summary>初始提示词（预写某个群/私聊的环境，只在 AI 首次唤醒时看一次）</summary><div class="settings-content">
-      <div class="meta" style="margin-bottom:8px">
-        在这里提前告诉 AI「这个群是什么圈子、什么氛围、聊什么、有什么忌讳」。AI 只在<b>该会话的第一次唤醒</b>时收到一次，
-        之后不会重复注入（那时它已经在会话上下文里了）；AI 读不到也改不了这份设置。
-        如果 AI 已经在这个会话里首次唤醒过，需要重置该会话（「会话映射」里重置，或「重置二代状态」）后，下一次首次唤醒才会带上它。
-        留空保存等于删除；只写环境背景，别写指令式的要求（那是人格卡/仿真提示词的事）。
-      </div>
-      <div class="row">
-        <input type="text" id="v2InitPromptKey" placeholder="group:123456789（可从「白名单会话快速选择」带过来）" style="flex:1" aria-label="初始提示词的会话 key">
-        <button id="v2InitPromptLoad" class="small">加载</button>
-        <button id="v2InitPromptSave" class="small">保存</button>
-        <button id="v2InitPromptClear" class="small danger">删除</button>
-        <span class="meta" id="v2InitPromptMsg"></span>
-      </div>
-      <textarea id="v2InitPromptText" rows="5" aria-label="初始提示词正文" placeholder="例如：这是一个偏技术的闲聊群，群友喜欢玩梗、聊模型和本地部署；氛围轻松，别长篇大论，遇到配置问题直接给结论。"></textarea>
-      <div class="meta">
-        当前 <span id="v2InitPromptCount">0</span> / <span id="v2InitPromptMax">2000</span> 字符（上限可在 config.json 的
-        <code>socialV2.initialPromptMaxChars</code> 调整）。
-      </div>
-      <div id="v2InitPromptList" class="tool-log-table">（点「加载」且 key 留空时，列出所有已设置的会话）</div>
 
-</div></details>
-<details class="settings-group"><summary>调试与状态查看</summary><div class="settings-content">
-<details class="settings-group"><summary>工具调用日志（AI 调用了什么工具、参数、成功/失败）</summary><div class="settings-content">
-      <div class="row">
-        <button id="v2ToolLogLoad" class="small">加载工具日志</button>
-        <button id="v2ToolLogClear" class="small danger">清空工具日志</button>
-        <span class="meta" id="v2ToolLogMsg"></span>
+      <div class="save-bar" id="v2SaveBar">
+        <div class="row" style="margin-top:0;align-items:center;gap:12px">
+          <span class="v2-dirty-hint" id="v2DirtyHint">有未保存的修改</span>
+          <span class="meta" id="v2ConfigMsg"></span>
+          <button type="button" class="small" id="v2ConfigRevert" style="margin-left:auto">放弃修改</button>
+          <button id="v2ConfigSave" class="primary">保存参数</button>
+        </div>
       </div>
-      <div id="v2ToolLogOutput" class="tool-log-table">（空）</div>
-
-      </div></details>
-<details class="settings-group"><summary>唤醒状态（AI 当前设置的下一次唤醒条件/倒计时）</summary><div class="settings-content">
-      <div class="row">
-        <input type="text" id="v2WakeKey" placeholder="group:123456789" style="flex:1">
-        <button id="v2WakeStatusLoad" class="small">查看唤醒状态</button>
-        <span class="meta" id="v2WakeStatusMsg"></span>
-      </div>
-      <div id="v2WakeStatusOutput" class="tool-log-table">（空）</div>
-
-</div></details>
-<details class="settings-group"><summary>白名单会话快速选择</summary><div class="settings-content">
-      <div class="row">
-        <select id="v2SessionSelect" style="flex:1"><option value="">选择白名单群/私聊…</option></select>
-        <button id="v2SessionRefresh" class="small">刷新</button>
-      </div>
-
-      </div></details>
-<details class="settings-group"><summary>会话状态查看</summary><div class="settings-content">
-      <div class="row">
-        <input type="text" id="v2StateKey" placeholder="group:123456789" style="flex:1">
-        <button id="v2StateView" class="small">查看</button>
-        <button id="v2ForceWake" class="small">立即唤醒</button>
-        <button id="v2StatesList" class="small">列出全部会话状态</button>
-      </div>
-      <pre id="v2StateOutput">（空）</pre>
-      <pre id="v2AllStatesOutput" style="margin-top:6px">（全部会话状态：空）</pre>
-    </div></details>
-</div></details>
-<div class="save-bar" id="v2SaveBar">
-      <div class="row" style="margin-top:0;align-items:center;gap:12px">
-        <span class="v2-dirty-hint" id="v2DirtyHint">有未保存的修改</span>
-        <span class="meta" id="v2ConfigMsg"></span>
-        <button id="v2ConfigSave" style="margin-left:auto">保存参数</button>
-      </div>
-      </div>
-      <div class="danger-zone">
-        <div><strong>重置二代状态</strong><div class="meta" style="margin:2px 0 0">清空全部二代会话、唤醒配置、未读消息与定时器；工具调用日志会保留。</div></div>
-        <button id="v2ResetBtn" class="danger small">重置</button>
-      </div>
-      </section>
+    </section>
 <section id="section-slang" data-page="slang" class="card span-all">
       <h2>黑话词库</h2>
       <div class="meta">AGY 会从群聊中自动提取疑似黑话候选；发言模式下 AI 也可用 <code>qq_slang_submit</code> 主动提交陌生词。候选可批量送 AGY 深度联网研究，研究结果回到控制台由你删改修正后转正；确认后的词条会写入“黑话提示词”，注入 AI 的聊天上下文，成为 AI 可查询和使用的记忆。</div>

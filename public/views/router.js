@@ -255,6 +255,10 @@ function setConsolePage(page, { updateHash = true, focus = false, target = '' } 
   }
   if (page === 'bilibili' && typeof refreshBiliAdmin === 'function') void refreshBiliAdmin({ fillForm: !biliFormLoaded });
   if (page !== 'bilibili' && typeof stopBiliQrPollLoop === 'function') stopBiliQrPollLoop();
+  if (page === 'sessions') {
+    if (typeof renderV2WakeMonitor === 'function') void renderV2WakeMonitor();
+    if (typeof loadV2SessionOptions === 'function') void loadV2SessionOptions();
+  }
   // 语音库与唤醒监控按需加载：进入发言模式页时才探测。
   if (page === 'social-v2') {
     if (typeof loadVoiceLibrary === 'function') loadVoiceLibrary();
