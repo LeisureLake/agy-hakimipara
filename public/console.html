@@ -7948,8 +7948,8 @@ button:active:not(:disabled) {
             <div class="setting-list">
               <label class="setting-row" style="cursor:pointer">
                 <div class="setting-row-info">
-                  <span class="setting-row-title">启用自动定量换新与冷场缓存防暴击保护</span>
-                  <div class="setting-row-desc">达到阈值时在下一轮唤醒前静默切换轻量新会话，并接力注入全量角色卡 + 长期记忆 + 黑话 + 近期前情（瘦身不失忆）。</div>
+                  <span class="setting-row-title">启用自动换新窗口（防越聊越贵）</span>
+                  <div class="setting-row-desc">聊太长、轮数太多或冷场太久时，自动开一个干净新窗口，并自动带上角色卡、长期记忆、黑话与近期聊天（瘦身不失忆）。</div>
                 </div>
                 <div class="setting-row-ctrl"><input type="checkbox" id="cgEnabled" checked></div>
               </label>
@@ -7957,31 +7957,35 @@ button:active:not(:disabled) {
             <div class="wake-slider-bar" style="display:grid;grid-template-columns:repeat(auto-fit,minmax(220px,1fr));gap:12px 18px;margin:10px 0 0">
               <div class="wake-slider-item">
                 <div class="wake-slider-head">
-                  <label for="cgMaxTokens" style="margin:0;font-weight:600">上下文体积上限 (Token)</label>
+                  <label for="cgMaxTokens" style="margin:0;font-weight:600">单窗口最大体积</label>
                   <strong id="cgMaxTokensVal" class="cg-val-editable" tabindex="0" role="button" title="点击手动输入数值（支持如 120k）" style="color:var(--accent)">80.0k</strong>
                 </div>
                 <input type="range" id="cgMaxTokens" class="lg-slider" min="15000" max="500000" step="5000" value="80000">
+                <div class="meta" style="font-size:11.5px;margin-top:2px">聊天记录攒到这个大小，就自动开干净新窗口。</div>
               </div>
               <div class="wake-slider-item">
                 <div class="wake-slider-head">
-                  <label for="cgMaxTurns" style="margin:0;font-weight:600">连续唤醒轮数上限 (轮)</label>
+                  <label for="cgMaxTurns" style="margin:0;font-weight:600">单窗口最多聊几轮</label>
                   <strong id="cgMaxTurnsVal" class="cg-val-editable" tabindex="0" role="button" title="点击手动输入数值" style="color:var(--accent)">25 轮</strong>
                 </div>
                 <input type="range" id="cgMaxTurns" class="lg-slider" min="3" max="500" step="1" value="25">
+                <div class="meta" style="font-size:11.5px;margin-top:2px">同一窗口连续聊满这些来回后，自动换新保持轻快。</div>
               </div>
               <div class="wake-slider-item">
                 <div class="wake-slider-head">
-                  <label for="cgIdleMinutes" style="margin:0;font-weight:600">冷场防缓存暴击空闲分钟 (0=关)</label>
+                  <label for="cgIdleMinutes" style="margin:0;font-weight:600">冷场多久自动换新窗口</label>
                   <strong id="cgIdleMinutesVal" class="cg-val-editable" tabindex="0" role="button" title="点击手动输入数值（0 为关闭）" style="color:var(--accent)">55 分钟</strong>
                 </div>
                 <input type="range" id="cgIdleMinutes" class="lg-slider" min="0" max="1440" step="5" value="55">
+                <div class="meta" style="font-size:11.5px;margin-top:2px">安静超过此时间直接换新，避免缓存过期按全价重算（0 为关闭）。</div>
               </div>
               <div class="wake-slider-item">
                 <div class="wake-slider-head">
-                  <label for="cgCarryover" style="margin:0;font-weight:600">换新接力近期对话 (条)</label>
+                  <label for="cgCarryover" style="margin:0;font-weight:600">换新窗口带最近几条聊天</label>
                   <strong id="cgCarryoverVal" class="cg-val-editable" tabindex="0" role="button" title="点击手动输入数值" style="color:var(--accent)">14 条</strong>
                 </div>
                 <input type="range" id="cgCarryover" class="lg-slider" min="0" max="100" step="2" value="14">
+                <div class="meta" style="font-size:11.5px;margin-top:2px">开新窗口时顺手带过去的前情条数，防止猫猫突然失忆。</div>
               </div>
             </div>
           </div>
