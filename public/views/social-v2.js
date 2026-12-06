@@ -1020,10 +1020,7 @@ document.getElementById('section-social-v2')?.addEventListener('change', (ev) =>
 });
 
 // 一级 3 标签切换（唤醒与频率 / 功能与工具开关 / 高级行为参数）
-document.getElementById('v2MainTabs')?.addEventListener('click', (ev) => {
-  const btn = ev.target.closest('[data-v2-main-tab]');
-  if (!btn) return;
-  const targetTab = btn.dataset.v2MainTab;
+function setV2MainTab(targetTab) {
   document.querySelectorAll('#v2MainTabs [data-v2-main-tab]').forEach((b) => {
     const active = b.dataset.v2MainTab === targetTab;
     b.classList.toggle('is-active', active);
@@ -1040,4 +1037,171 @@ document.getElementById('v2MainTabs')?.addEventListener('click', (ev) => {
   } else if (shownPanel && typeof window.animateSubPanel === 'function') {
     window.animateSubPanel(shownPanel);
   }
-});
+  document.getElementById('v2MainTabs')?.__lgSeg?.sync();
+}
+
+/**
+ * 通用液态玻璃分段滑块：弹簧物理驱动水滴透镜 thumb，支持点选跳档与按住拖拽。
+ * @param {HTMLElement} track 分段容器
+ * @param {{ itemSelector: string, activeClass: string, onPick: (item: HTMLElement) => void }} opts
+ */
+function mountLiquidSegmented(track, { itemSelector, activeClass, onPick }) {
+  if (!track || track.__lgSeg) return null;
+  const thumb = document.createElement('span');
+  thumb.className = 'ms-lg-thumb lg-seg-thumb';
+  thumb.setAttribute('aria-hidden', 'true');
+  track.prepend(thumb);
+
+  const st = { x: 0, y: 0, w: 0, h: 0, tx: 0, ty: 0, tw: 0, th: 0, vx: 0, vy: 0, vw: 0, vh: 0, raf: 0, lastT: 0, dragging: false, ready: false };
+  const reduced = () => Boolean(typeof __reducedMotionQuery !== 'undefined' && __reducedMotionQuery && __reducedMotionQuery.matches);
+  const items = () => Array.from(track.querySelectorAll(itemSelector));
+
+  const paint = (sx, sy) => {
+    thumb.style.width = `${Math.max(20, st.w).toFixed(2)}px`;
+    thumb.style.height = `${Math.max(20, st.h).toFixed(2)}px`;
+    thumb.style.transform = `translate3d(${st.x.toFixed(2)}px, ${st.y.toFixed(2)}px, 0) scale(${sx.toFixed(4)}, ${sy.toFixed(4)})`;
+  };
+  const snap = () => {
+    st.x = st.tx; st.y = st.ty; st.w = st.tw; st.h = st.th;
+    st.vx = 0; st.vy = 0; st.vw = 0; st.vh = 0;
+    paint(1, 1);
+  };
+
+  const step = (now) => {
+    if (track.offsetParent === null) { st.raf = 0; return; }
+    const dt = Math.min(0.032, Math.max(0.001, (now - st.lastT) / 1000 || 0.016));
+    st.lastT = now;
+    const sub = dt * 0.5;
+    const k = st.dragging ? 780 : 395;
+    const c = st.dragging ? 42 : 22.8;
+    for (let i = 0; i < 2; i += 1) {
+      st.vx += (-k * (st.x - st.tx) - c * st.vx) * sub; st.x += st.vx * sub;
+      st.vy += (-k * (st.y - st.ty) - c * st.vy) * sub; st.y += st.vy * sub;
+      st.vw += (-k * (st.w - st.tw) - c * st.vw) * sub; st.w += st.vw * sub;
+      st.vh += (-k * (st.h - st.th) - c * st.vh) * sub; st.h += st.vh * sub;
+    }
+    // 速度耦合的水滴拉伸：飞行时横向拉长、纵向收窄，按住拖拽时整体微微鼓起
+    const spX = Math.abs(st.vx);
+    const spY = Math.abs(st.vy);
+    const boost = st.dragging ? 1.045 : 1;
+    const sx = (1 + Math.min(0.115, spX * 0.000105) - Math.min(0.045, spY * 0.000075)) * boost;
+    const sy = (1 - Math.min(0.068, spX * 0.000065) + Math.min(0.085, spY * 0.00009)) * boost;
+    paint(sx, sy);
+    const settled = !st.dragging
+      && Math.abs(st.x - st.tx) < 0.08 && Math.abs(st.y - st.ty) < 0.08
+      && Math.abs(st.w - st.tw) < 0.08 && Math.abs(st.h - st.th) < 0.08
+      && spX < 0.8 && spY < 0.8;
+    if (settled) { snap(); st.raf = 0; } else { st.raf = requestAnimationFrame(step); }
+  };
+  const wake = () => {
+    if (!st.raf) { st.lastT = performance.now(); st.raf = requestAnimationFrame(step); }
+  };
+
+  const sync = ({ immediate = false } = {}) => {
+    const active = items().find((el) => el.classList.contains(activeClass));
+    if (!active || track.offsetParent === null || active.offsetWidth === 0) return;
+    st.tx = active.offsetLeft; st.ty = active.offsetTop; st.tw = active.offsetWidth; st.th = active.offsetHeight;
+    if (immediate || !st.ready || reduced()) {
+      st.ready = true;
+      track.classList.add('has-lg-thumb');
+      snap();
+      return;
+    }
+    wake();
+  };
+
+  if (typeof ResizeObserver === 'function') {
+    new ResizeObserver(() => { if (!st.dragging) sync({ immediate: true }); }).observe(track);
+  }
+
+  let suppressClick = false;
+  track.addEventListener('click', (ev) => {
+    if (suppressClick) { suppressClick = false; ev.stopImmediatePropagation(); ev.preventDefault(); }
+  }, true);
+
+  track.addEventListener('pointerdown', (ev) => {
+    if (ev.button !== 0 || !st.ready) return;
+    const list = items();
+    if (!list.length) return;
+    const startX = ev.clientX;
+    const startY = ev.clientY;
+    let moved = false;
+    let nearest = null;
+
+    const follow = (clientX, clientY) => {
+      const r = track.getBoundingClientRect();
+      const relX = clientX - r.left;
+      const relY = clientY - r.top;
+      let rowTop = list[0].offsetTop;
+      let bestDy = Infinity;
+      for (const it of list) {
+        const dy = Math.abs(relY - (it.offsetTop + it.offsetHeight / 2));
+        if (dy < bestDy) { bestDy = dy; rowTop = it.offsetTop; }
+      }
+      const row = list.filter((it) => Math.abs(it.offsetTop - rowTop) <= 10);
+      let bestDx = Infinity;
+      let minL = Infinity;
+      let maxR = -Infinity;
+      for (const it of row) {
+        const dx = Math.abs(relX - (it.offsetLeft + it.offsetWidth / 2));
+        if (dx < bestDx) { bestDx = dx; nearest = it; }
+        minL = Math.min(minL, it.offsetLeft);
+        maxR = Math.max(maxR, it.offsetLeft + it.offsetWidth);
+      }
+      const w = nearest.offsetWidth;
+      const rawLeft = relX - w / 2;
+      const maxLeft = Math.max(minL, maxR - w);
+      let left = rawLeft;
+      if (rawLeft < minL) left = minL - (minL - rawLeft) * 0.2;
+      else if (rawLeft > maxLeft) left = maxLeft + (rawLeft - maxLeft) * 0.2;
+      st.tx = left;
+      st.ty = nearest.offsetTop;
+      st.tw = w;
+      st.th = nearest.offsetHeight;
+      wake();
+    };
+    const onMove = (mv) => {
+      if (!moved && Math.hypot(mv.clientX - startX, mv.clientY - startY) > 4) {
+        moved = true;
+        st.dragging = true;
+        track.classList.add('is-dragging');
+        try { track.setPointerCapture(ev.pointerId); } catch {}
+      }
+      if (moved) follow(mv.clientX, mv.clientY);
+    };
+    const onUp = () => {
+      window.removeEventListener('pointermove', onMove);
+      window.removeEventListener('pointerup', onUp);
+      window.removeEventListener('pointercancel', onUp);
+      if (!moved) return;
+      st.dragging = false;
+      track.classList.remove('is-dragging');
+      suppressClick = true;
+      setTimeout(() => { suppressClick = false; }, 0);
+      if (nearest && !nearest.classList.contains(activeClass)) onPick(nearest);
+      sync();
+    };
+    window.addEventListener('pointermove', onMove);
+    window.addEventListener('pointerup', onUp);
+    window.addEventListener('pointercancel', onUp);
+  });
+
+  track.__lgSeg = { sync };
+  return track.__lgSeg;
+}
+
+(function initV2MainTabs() {
+  const tabs = document.getElementById('v2MainTabs');
+  if (!tabs) return;
+  tabs.addEventListener('click', (ev) => {
+    const btn = ev.target.closest('[data-v2-main-tab]');
+    if (btn) setV2MainTab(btn.dataset.v2MainTab);
+  });
+  const seg = mountLiquidSegmented(tabs, {
+    itemSelector: '[data-v2-main-tab]',
+    activeClass: 'is-active',
+    onPick: (btn) => setV2MainTab(btn.dataset.v2MainTab),
+  });
+  // 页面从隐藏切到可见时由 ResizeObserver 校准；这里补一次首帧定位
+  if (seg) requestAnimationFrame(() => seg.sync({ immediate: true }));
+})();
