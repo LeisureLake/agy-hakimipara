@@ -7248,20 +7248,12 @@ button:active:not(:disabled) {
     <section id="section-sessions-v2-tools" data-page="sessions" class="card span-all">
       <div class="card-head-unified">
         <div>
-          <h2>各群唤醒状态</h2>
-          <div class="meta" id="v2WakeMonitorSummary">点击刷新查看各群实际生效状态</div>
-        </div>
-        <div class="card-head-actions">
-          <button type="button" class="small" id="v2WakeMonitorRefresh">↻ 刷新监控</button>
-        </div>
-      </div>
-      <div id="v2WakeMonitorPanel" class="wake-monitor-panel" style="margin-top:0">
-        <div id="v2WakeMonitorList" class="wake-monitor-list">
-          <div class="meta">加载各群唤醒状态中…</div>
+          <h2>会话诊断与配置工具</h2>
+          <div class="meta">管理各群首次唤醒初始提示词、查看 AI 工具调用日志或查询单群底层状态（各群实时唤醒状态已移至「发言模式」）。</div>
         </div>
       </div>
 
-      <details class="settings-group" style="margin-top:14px">
+      <details class="settings-group" style="margin-top:0">
         <summary>各群初始提示词（首次唤醒环境背景设定）</summary>
         <div class="settings-content">
           <div class="meta" style="margin-bottom:8px">
@@ -7940,6 +7932,19 @@ button:active:not(:disabled) {
           <div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap">
             <button type="button" class="small primary" id="v2ApplyWakeSlidersBtn">应用并同步到所有群</button>
             <span class="meta" id="v2SliderMsg" role="status"></span>
+          </div>
+        </div>
+
+        <div id="v2WakeMonitorPanel" class="wake-monitor-panel">
+          <div class="wake-monitor-head">
+            <div>
+              <strong style="font-size:13px">各群唤醒状态</strong>
+              <span class="meta" id="v2WakeMonitorSummary" style="margin-left:8px">点击刷新查看各群实际生效状态</span>
+            </div>
+            <button type="button" class="small" id="v2WakeMonitorRefresh">↻ 刷新监控</button>
+          </div>
+          <div id="v2WakeMonitorList" class="wake-monitor-list">
+            <div class="meta">加载各群唤醒状态中…</div>
           </div>
         </div>
 
