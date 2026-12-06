@@ -6052,6 +6052,17 @@ button:active:not(:disabled) {
   .sess-drawer-body { flex:1; overflow-y:auto; padding:14px 18px 28px; display:flex; flex-direction:column; gap:12px; }
   .sess-drawer-card { padding:12px 14px; border-radius:12px; border:1px solid var(--card-border); background:var(--surface-subtle, rgba(127,127,127,.05)); }
   .sess-drawer-card h4 { margin:0 0 8px; font-size:13px; color:var(--text-strong); }
+  .card-head-unified { display:flex; align-items:flex-start; justify-content:space-between; gap:12px; flex-wrap:wrap; margin-bottom:10px; }
+  .card-head-unified h2 { margin:0 0 3px; }
+  .card-head-unified .card-head-actions { display:flex; align-items:center; gap:8px; flex-wrap:wrap; flex:0 0 auto; }
+  .setting-list { display:flex; flex-direction:column; gap:6px; margin:8px 0; }
+  .setting-row { display:flex; align-items:center; justify-content:space-between; gap:16px; padding:10px 12px; border-radius:10px; border:1px solid var(--card-border); background:var(--surface-subtle, rgba(127,127,127,.04)); transition:background .14s ease, border-color .14s ease; }
+  .setting-row:hover { background:rgba(127,127,127,.09); }
+  .setting-row-info { flex:1; min-width:200px; }
+  .setting-row-title { display:block; font-size:13px; font-weight:600; color:var(--text-strong); }
+  .setting-row-desc { font-size:12px; color:var(--muted); margin-top:2px; line-height:1.45; }
+  .setting-row-ctrl { flex:0 0 auto; display:flex; align-items:center; gap:8px; flex-wrap:wrap; }
+  .setting-row-ctrl input[type="checkbox"] { width:18px; height:18px; margin:0; cursor:pointer; }
   .v2-status-row { display:flex; align-items:center; gap:10px; flex-wrap:wrap; margin-top:12px; }
   .v2-run-pill { display:inline-flex; align-items:center; gap:6px; font-size:12px; font-weight:600; padding:4px 10px; border-radius:999px; background:var(--surface-chip); border:1px solid var(--card-border); }
   .v2-run-pill::before { content:''; width:7px; height:7px; border-radius:50%; background:var(--muted-soft); }
@@ -6904,77 +6915,82 @@ button:active:not(:disabled) {
         </section>
 
         <section id="section-generic-channel" data-page="access" class="card span-all">
-          <h2 data-note="平台中立标准 JSON 协议 · 独立 Bearer Token 隔离 · 零私有协议依赖">通用桥接接口（Webhook / WebSocket）</h2>
+          <div class="card-head-unified">
+            <div>
+              <h2>通用桥接接口（Webhook / WebSocket）</h2>
+              <div class="meta">平台中立标准 JSON 协议 · 独立 Bearer Token 隔离 · 零私有协议依赖（仅非 QQ 平台接入用）</div>
+            </div>
+            <div class="card-head-actions">
+              <span class="pill b" id="gcStatusBadge">未启用 · 在线 0</span>
+            </div>
+          </div>
           <details class="settings-group">
-            <summary>展开配置 Webhook / WebSocket 通用桥接（仅非 QQ 平台接入用）</summary>
+            <summary>展开配置 Webhook / WebSocket 通用桥接与协议示例</summary>
             <div class="settings-content">
-          <div class="meta">面向自建前端、官方开放平台适配器或任意自定义脚本的标准中立接口：按通用 JSON 字段（<code>channelId</code>、<code>threadId</code>、<code>senderName</code>、<code>text</code>、<code>replyTo</code>）推送消息，直接复用当前角色卡、跨端共享记忆（仅脱敏公开层）、BM25 召回、安全沙箱与并发熔断器，返回纯文本与分段数组由调用方自行发送。</div>
+              <div class="meta">面向自建前端、官方开放平台适配器或任意自定义脚本的标准中立接口：按通用 JSON 字段（<code>channelId</code>、<code>threadId</code>、<code>senderName</code>、<code>text</code>、<code>replyTo</code>）推送消息，直接复用当前角色卡、跨端共享记忆（仅脱敏公开层）、BM25 召回、安全沙箱与并发熔断器，返回纯文本与分段数组由调用方自行发送。</div>
 
-          <div class="bili-switch-grid" style="margin-top:12px">
-            <label class="bili-switch-item">
-              <input type="checkbox" id="gcEnabled">
-              <div>
-                <strong>启用通用标准桥接接口</strong>
-                <div class="meta">默认关闭；开启后将开放本机 HTTP Webhook 与双向 WebSocket 通道（首次开启自动生成独立安全令牌）。</div>
+              <div class="setting-list" style="margin-top:12px">
+                <label class="setting-row" style="cursor:pointer">
+                  <div class="setting-row-info">
+                    <span class="setting-row-title">启用通用标准桥接接口</span>
+                    <div class="setting-row-desc">默认关闭；开启后将开放本机 HTTP Webhook 与双向 WebSocket 通道（首次开启自动生成独立安全令牌）。</div>
+                  </div>
+                  <div class="setting-row-ctrl"><input type="checkbox" id="gcEnabled"></div>
+                </label>
+                <label class="setting-row" style="cursor:pointer">
+                  <div class="setting-row-info">
+                    <span class="setting-row-title">注入脱敏公开共享记忆（BM25 召回）</span>
+                    <div class="setting-row-desc">仅允许读取 <code>🌐公开日常</code> 层，物理隔离 <code>🔒主人私密</code> 记忆，绝不泄露桌面工作隐私。</div>
+                  </div>
+                  <div class="setting-row-ctrl"><input type="checkbox" id="gcInjectPublicMem" checked></div>
+                </label>
               </div>
-            </label>
-            <label class="bili-switch-item">
-              <input type="checkbox" id="gcInjectPublicMem" checked>
-              <div>
-                <strong>注入脱敏公开共享记忆（BM25 召回）</strong>
-                <div class="meta">仅允许读取 <code>🌐公开日常</code> 层，物理隔离 <code>🔒主人私密</code> 记忆，绝不泄露桌面工作隐私。</div>
+
+              <div class="row" style="margin-top:12px;gap:12px;flex-wrap:wrap;align-items:flex-end">
+                <div style="flex:2;min-width:240px">
+                  <label for="gcTokenInput">独立接入令牌（Bearer Token，与控制台令牌隔离）</label>
+                  <input type="text" id="gcTokenInput" placeholder="留空开启时自动生成，或填写 16~128 位自定义令牌" autocomplete="off">
+                </div>
+                <div style="min-width:130px">
+                  <label for="gcRateLimit">单频道限频（次/分）</label>
+                  <input type="number" id="gcRateLimit" min="1" max="120" value="20">
+                </div>
+                <div style="flex:1.5;min-width:200px">
+                  <label for="gcAllowChannels">允许的频道白名单（留空表示放行已鉴权频道）</label>
+                  <input type="text" id="gcAllowChannels" placeholder="如：room-1, web-chat">
+                </div>
               </div>
-            </label>
-          </div>
 
-          <div class="row" style="margin-top:12px;gap:12px;flex-wrap:wrap;align-items:flex-end">
-            <div style="flex:2;min-width:240px">
-              <label for="gcTokenInput">独立接入令牌（Bearer Token，与控制台令牌隔离）</label>
-              <input type="text" id="gcTokenInput" placeholder="留空开启时自动生成，或填写 16~128 位自定义令牌" autocomplete="off">
-            </div>
-            <div style="min-width:130px">
-              <label for="gcRateLimit">单频道限频（次/分）</label>
-              <input type="number" id="gcRateLimit" min="1" max="120" value="20">
-            </div>
-            <div style="flex:1.5;min-width:200px">
-              <label for="gcAllowChannels">允许的频道白名单（留空表示放行已鉴权频道）</label>
-              <input type="text" id="gcAllowChannels" placeholder="如：room-1, web-chat">
-            </div>
-          </div>
-
-          <div class="row" style="margin-top:10px;gap:8px;flex-wrap:wrap;align-items:center">
-            <button type="button" class="primary" id="gcSaveBtn">保存设置</button>
-            <button type="button" class="small" id="gcRegenTokenBtn">重新生成令牌</button>
-            <span class="pill b" id="gcStatusBadge">未启用 · 在线 0</span>
-            <span class="meta" id="gcSaveMsg" role="status"></span>
-          </div>
-
-          <div class="row" style="margin-top:12px;gap:12px;flex-wrap:wrap">
-            <div style="flex:1;min-width:260px">
-              <label>HTTP Webhook 地址（POST · JSON）</label>
-              <div class="row" style="gap:6px">
-                <code id="gcHttpEndpoint" style="flex:1;padding:6px 10px;border-radius:10px;background:var(--surface-sunken);border:1px solid var(--border-subtle);font-size:12px;word-break:break-all">http://127.0.0.1:3120/api/generic/v1/message</code>
-                <button type="button" class="small" id="gcCopyHttpBtn">复制</button>
+              <div class="row" style="margin-top:10px;gap:8px;flex-wrap:wrap;align-items:center">
+                <button type="button" class="primary" id="gcSaveBtn">保存设置</button>
+                <button type="button" class="small" id="gcRegenTokenBtn">重新生成令牌</button>
+                <span class="meta" id="gcSaveMsg" role="status"></span>
               </div>
-            </div>
-            <div style="flex:1;min-width:260px">
-              <label>双向 WebSocket 地址（标准 RFC 6455）</label>
-              <div class="row" style="gap:6px">
-                <code id="gcWsEndpoint" style="flex:1;padding:6px 10px;border-radius:10px;background:var(--surface-sunken);border:1px solid var(--border-subtle);font-size:12px;word-break:break-all">ws://127.0.0.1:3120/generic/v1/ws</code>
-                <button type="button" class="small" id="gcCopyWsBtn">复制</button>
-              </div>
-            </div>
-          </div>
 
-          <details class="settings-group" style="margin-top:12px">
-            <summary>接入协议与 curl 示例</summary>
-            <div class="settings-content">
-              <pre id="gcCurlExample" style="margin:0;padding:10px 12px;border-radius:12px;background:var(--surface-sunken);border:1px solid var(--border-subtle);font-size:11.5px;overflow:auto;line-height:1.55">curl -X POST http://127.0.0.1:3120/api/generic/v1/message \
+              <div class="row" style="margin-top:12px;gap:12px;flex-wrap:wrap">
+                <div style="flex:1;min-width:260px">
+                  <label>HTTP Webhook 地址（POST · JSON）</label>
+                  <div class="row" style="gap:6px">
+                    <code id="gcHttpEndpoint" style="flex:1;padding:6px 10px;border-radius:10px;background:var(--surface-sunken);border:1px solid var(--border-subtle);font-size:12px;word-break:break-all">http://127.0.0.1:3120/api/generic/v1/message</code>
+                    <button type="button" class="small" id="gcCopyHttpBtn">复制</button>
+                  </div>
+                </div>
+                <div style="flex:1;min-width:260px">
+                  <label>双向 WebSocket 地址（标准 RFC 6455）</label>
+                  <div class="row" style="gap:6px">
+                    <code id="gcWsEndpoint" style="flex:1;padding:6px 10px;border-radius:10px;background:var(--surface-sunken);border:1px solid var(--border-subtle);font-size:12px;word-break:break-all">ws://127.0.0.1:3120/generic/v1/ws</code>
+                    <button type="button" class="small" id="gcCopyWsBtn">复制</button>
+                  </div>
+                </div>
+              </div>
+
+              <div style="margin-top:12px">
+                <label>接入协议与 curl 示例</label>
+                <pre id="gcCurlExample" style="margin:6px 0 0;padding:10px 12px;border-radius:12px;background:var(--surface-sunken);border:1px solid var(--border-subtle);font-size:11.5px;overflow:auto;line-height:1.55">curl -X POST http://127.0.0.1:3120/api/generic/v1/message \
   -H "Content-Type: application/json" \
   -H "Authorization: Bearer &lt;你的独立接入令牌&gt;" \
   -d '{"channelId":"demo-room","threadId":"t1","senderName":"小明","text":"晚上吃啥？","isGroup":true}'</pre>
-            </div>
-          </details>
+              </div>
             </div>
           </details>
         </section>
@@ -7251,23 +7267,28 @@ button:active:not(:disabled) {
       </div>
     </section>
 <section id="section-context-guard" data-page="sessions" class="card span-all">
-      <div class="cg-summary-bar">
-        <div class="cg-summary-text">
-          <h2 style="margin:0">🛡️ 上下文瘦身护栏</h2>
-          <span class="meta" id="cgSummaryText">读取中…</span>
+      <div class="card-head-unified">
+        <div>
+          <h2>🛡️ 上下文瘦身护栏</h2>
+          <div class="meta" id="cgSummaryText">读取中…</div>
         </div>
-        <button type="button" class="small" id="cgCompactAllBtn">🧹 立即无损瘦身全部会话</button>
+        <div class="card-head-actions">
+          <button type="button" class="small" id="cgCompactAllBtn">🧹 全部瘦身</button>
+          <button type="button" class="small primary" id="cgSaveBtn">💾 保存护栏设置</button>
+        </div>
       </div>
+      <div class="meta" id="cgStatusMsg" role="status"></div>
       <div id="cgEditPanel" style="margin-top:10px">
-        <div class="meta">持久会话达到阈值时自动静默归档旧底层会话并切换轻量新会话，同时接力注入<b>全量角色卡 + 本地长期记忆 + 黑话库 + 最近 N 条群聊前情</b>，做到<b>瘦身不失忆</b>。</div>
-        <label class="bili-switch-item" style="margin-top:10px">
-          <input type="checkbox" id="cgEnabled" checked>
-          <div>
-            <strong>启用自动定量换新与冷场缓存防暴击保护</strong>
-            <div class="meta">满足下方任一阈值时在下一轮唤醒前自动无损换新；你的猫猫记忆（<code>qq_memory_*</code>）与角色卡 100% 永久保留。</div>
-          </div>
-        </label>
-        <div class="row" style="flex-wrap:wrap;gap:12px;margin-top:12px">
+        <div class="setting-list">
+          <label class="setting-row" style="cursor:pointer">
+            <div class="setting-row-info">
+              <span class="setting-row-title">启用自动定量换新与冷场缓存防暴击保护</span>
+              <div class="setting-row-desc">达到阈值时在下一轮唤醒前静默切换轻量新会话，并接力注入全量角色卡 + 长期记忆 + 黑话 + 近期前情（瘦身不失忆）。</div>
+            </div>
+            <div class="setting-row-ctrl"><input type="checkbox" id="cgEnabled" checked></div>
+          </label>
+        </div>
+        <div class="row" style="flex-wrap:wrap;gap:12px;margin-top:10px">
           <div style="flex:1;min-width:170px">
             <label for="cgMaxTokens">上下文体积上限 (Token)</label>
             <input type="number" id="cgMaxTokens" min="15000" max="500000" step="5000" value="80000">
@@ -7285,103 +7306,97 @@ button:active:not(:disabled) {
             <input type="number" id="cgCarryover" min="0" max="40" step="2" value="14">
           </div>
         </div>
-        <div class="row" style="margin-top:12px;gap:10px;flex-wrap:wrap">
-          <button type="button" class="primary" id="cgSaveBtn">💾 保存护栏设置</button>
-          <span class="meta" id="cgStatusMsg" role="status"></span>
-        </div>
       </div>
     </section>
     <section id="section-sessions" data-page="sessions" class="card span-all">
-      <div class="wake-monitor-head" style="margin-bottom:8px">
+      <div class="card-head-unified">
         <div>
-          <h2 style="margin:0 0 2px">活跃会话</h2>
-          <span class="meta">点击任意一行打开右侧详情抽屉，查看唤醒条件、初始提示词与本群工具日志</span>
+          <h2>活跃会话</h2>
+          <div class="meta">点击任意一行打开右侧详情抽屉，查看唤醒条件、初始提示词与本群工具日志</div>
         </div>
-        <button type="button" class="small" id="sessionsRefreshBtn">↻ 刷新列表</button>
+        <div class="card-head-actions">
+          <button type="button" class="small" id="sessionsRefreshBtn">↻ 刷新列表</button>
+        </div>
       </div>
       <div id="sessionList">加载中…</div>
     </section>
     <section id="section-sessions-v2-tools" data-page="sessions" class="card span-all">
-      <div id="v2WakeMonitorPanel" class="wake-monitor-panel" style="margin-top:0">
-        <div class="wake-monitor-head">
-          <div>
-            <h2 style="margin:0 0 2px">各群唤醒状态</h2>
-            <span class="meta" id="v2WakeMonitorSummary">点击刷新查看各群实际生效状态</span>
-          </div>
+      <div class="card-head-unified">
+        <div>
+          <h2>各群唤醒状态</h2>
+          <div class="meta" id="v2WakeMonitorSummary">点击刷新查看各群实际生效状态</div>
+        </div>
+        <div class="card-head-actions">
           <button type="button" class="small" id="v2WakeMonitorRefresh">↻ 刷新监控</button>
         </div>
+      </div>
+      <div id="v2WakeMonitorPanel" class="wake-monitor-panel" style="margin-top:0">
         <div id="v2WakeMonitorList" class="wake-monitor-list">
           <div class="meta">加载各群唤醒状态中…</div>
         </div>
       </div>
 
       <details class="settings-group" style="margin-top:14px">
-        <summary>⚙️ 高级调试：全量初始提示词、全量工具日志、底层状态查询与重置</summary>
+        <summary>各群初始提示词（首次唤醒环境背景设定）</summary>
         <div class="settings-content">
-
-          <details class="settings-group" style="margin-top:12px">
-            <summary>各群初始提示词（首次唤醒环境背景设定）</summary>
-            <div class="settings-content">
-              <div class="meta" style="margin-bottom:8px">
-                在这里提前告诉 AI「这个群是什么圈子、什么氛围、聊什么、有什么忌讳」。AI 只在<b>该会话的第一次唤醒</b>时收到一次，之后不会重复注入；AI 读不到也改不了这份设置。如果 AI 已经首次唤醒过，需重置该会话后下一次才会带上它。留空保存等于删除。
-              </div>
-              <div class="row">
-                <input type="text" id="v2InitPromptKey" placeholder="group:123456789（可在下方「单群状态查询」下拉框选择自动填入）" style="flex:1" aria-label="初始提示词的会话 key">
-                <button id="v2InitPromptLoad" class="small">加载</button>
-                <button id="v2InitPromptSave" class="small">保存</button>
-                <button id="v2InitPromptClear" class="small danger">删除</button>
-                <span class="meta" id="v2InitPromptMsg"></span>
-              </div>
-              <textarea id="v2InitPromptText" rows="5" aria-label="初始提示词正文" placeholder="例如：这是一个偏技术的闲聊群，群友喜欢玩梗、聊模型和本地部署；氛围轻松，别长篇大论，遇到配置问题直接给结论。"></textarea>
-              <div class="meta">
-                当前 <span id="v2InitPromptCount">0</span> / <span id="v2InitPromptMax">2000</span> 字符（上限可在 config.json 的 <code>socialV2.initialPromptMaxChars</code> 调整）。
-              </div>
-              <div id="v2InitPromptList" class="tool-log-table">（点「加载」且 key 留空时，列出所有已设置的会话）</div>
-            </div>
-          </details>
-
-          <details class="settings-group">
-            <summary>工具调用日志（AI 调用了什么工具、参数、成功/失败）</summary>
-            <div class="settings-content">
-              <div class="row">
-                <button id="v2ToolLogLoad" class="small">加载工具日志</button>
-                <button id="v2ToolLogClear" class="small danger">清空工具日志</button>
-                <span class="meta" id="v2ToolLogMsg"></span>
-              </div>
-              <div id="v2ToolLogOutput" class="tool-log-table">（空）</div>
-            </div>
-          </details>
-
-          <details class="settings-group">
-            <summary>单群唤醒与底层状态查询</summary>
-            <div class="settings-content">
-              <div class="row" style="margin-bottom:10px">
-                <select id="v2SessionSelect" style="flex:1"><option value="">选择白名单群/私聊自动填入下方…</option></select>
-                <button id="v2SessionRefresh" class="small">刷新列表</button>
-              </div>
-              <div class="row">
-                <input type="text" id="v2WakeKey" placeholder="group:123456789" style="flex:1">
-                <button id="v2WakeStatusLoad" class="small">查看唤醒状态</button>
-                <span class="meta" id="v2WakeStatusMsg"></span>
-              </div>
-              <div id="v2WakeStatusOutput" class="tool-log-table" style="margin-bottom:10px">（空）</div>
-              <div class="row">
-                <input type="text" id="v2StateKey" placeholder="group:123456789" style="flex:1">
-                <button id="v2StateView" class="small">查看底层状态</button>
-                <button id="v2ForceWake" class="small">立即唤醒</button>
-                <button id="v2StatesList" class="small">列出全部会话状态</button>
-              </div>
-              <pre id="v2StateOutput">（空）</pre>
-              <pre id="v2AllStatesOutput" style="margin-top:6px">（全部会话状态：空）</pre>
-            </div>
-          </details>
-
-          <div class="danger-zone">
-            <div><strong>重置二代状态</strong><div class="meta" style="margin:2px 0 0">清空全部二代会话、唤醒配置、未读消息与定时器；工具调用日志会保留。</div></div>
-            <button id="v2ResetBtn" class="danger small">重置</button>
+          <div class="meta" style="margin-bottom:8px">
+            在这里提前告诉 AI「这个群是什么圈子、什么氛围、聊什么、有什么忌讳」。AI 只在<b>该会话的第一次唤醒</b>时收到一次，之后不会重复注入；AI 读不到也改不了这份设置。如果 AI 已经首次唤醒过，需重置该会话后下一次才会带上它。留空保存等于删除。
           </div>
+          <div class="row">
+            <input type="text" id="v2InitPromptKey" placeholder="group:123456789（可在下方「单群状态查询」下拉框选择自动填入）" style="flex:1" aria-label="初始提示词的会话 key">
+            <button id="v2InitPromptLoad" class="small">加载</button>
+            <button id="v2InitPromptSave" class="small">保存</button>
+            <button id="v2InitPromptClear" class="small danger">删除</button>
+            <span class="meta" id="v2InitPromptMsg"></span>
+          </div>
+          <textarea id="v2InitPromptText" rows="5" aria-label="初始提示词正文" placeholder="例如：这是一个偏技术的闲聊群，群友喜欢玩梗、聊模型和本地部署；氛围轻松，别长篇大论，遇到配置问题直接给结论。"></textarea>
+          <div class="meta">
+            当前 <span id="v2InitPromptCount">0</span> / <span id="v2InitPromptMax">2000</span> 字符（上限可在 config.json 的 <code>socialV2.initialPromptMaxChars</code> 调整）。
+          </div>
+          <div id="v2InitPromptList" class="tool-log-table">（点「加载」且 key 留空时，列出所有已设置的会话）</div>
         </div>
       </details>
+
+      <details class="settings-group">
+        <summary>工具调用日志（AI 调用了什么工具、参数、成功/失败）</summary>
+        <div class="settings-content">
+          <div class="row">
+            <button id="v2ToolLogLoad" class="small">加载工具日志</button>
+            <button id="v2ToolLogClear" class="small danger">清空工具日志</button>
+            <span class="meta" id="v2ToolLogMsg"></span>
+          </div>
+          <div id="v2ToolLogOutput" class="tool-log-table">（空）</div>
+        </div>
+      </details>
+
+      <details class="settings-group">
+        <summary>单群唤醒与底层状态查询</summary>
+        <div class="settings-content">
+          <div class="row" style="margin-bottom:10px">
+            <select id="v2SessionSelect" style="flex:1"><option value="">选择白名单群/私聊自动填入下方…</option></select>
+            <button id="v2SessionRefresh" class="small">刷新列表</button>
+          </div>
+          <div class="row">
+            <input type="text" id="v2WakeKey" placeholder="group:123456789" style="flex:1">
+            <button id="v2WakeStatusLoad" class="small">查看唤醒状态</button>
+            <span class="meta" id="v2WakeStatusMsg"></span>
+          </div>
+          <div id="v2WakeStatusOutput" class="tool-log-table" style="margin-bottom:10px">（空）</div>
+          <div class="row">
+            <input type="text" id="v2StateKey" placeholder="group:123456789" style="flex:1">
+            <button id="v2StateView" class="small">查看底层状态</button>
+            <button id="v2ForceWake" class="small">立即唤醒</button>
+            <button id="v2StatesList" class="small">列出全部会话状态</button>
+          </div>
+          <pre id="v2StateOutput">（空）</pre>
+          <pre id="v2AllStatesOutput" style="margin-top:6px">（全部会话状态：空）</pre>
+        </div>
+      </details>
+
+      <div class="danger-zone">
+        <div><strong>重置二代状态</strong><div class="meta" style="margin:2px 0 0">清空全部二代会话、唤醒配置、未读消息与定时器；工具调用日志会保留。</div></div>
+        <button id="v2ResetBtn" class="danger small">重置</button>
+      </div>
     </section>
 <section id="section-activity" data-page="live" class="card span-all">
       <h2>活动日志</h2>
@@ -8078,10 +8093,17 @@ button:active:not(:disabled) {
               <label style="flex:1">无行动兜底次数</label><input type="number" id="v2NoActionLimit" min="1" style="width:80px">
               <label style="flex:1">唤醒收尾提醒次数</label><input type="number" id="v2MaxWakeConfigReminders" min="1" style="width:80px">
             </div>
-            <div class="row">
-              <label style="flex:1">启用沉睡前强制等待</label><input type="checkbox" id="v2PreSleepWaitEnabled" style="width:auto">
-              <label style="flex:1">沉睡前强制等待（分）</label><input type="number" id="v2PreSleepWaitMin" min="0" step="1" style="width:80px">
-              <span class="meta" style="flex:2">AI 设置潜水/下一次唤醒前，默认必须先等够这个观察窗口；0 表示不限制。</span>
+            <div class="setting-list" style="margin-top:10px">
+              <div class="setting-row">
+                <div class="setting-row-info">
+                  <span class="setting-row-title">启用沉睡前强制等待</span>
+                  <div class="setting-row-desc">AI 设置潜水/下一次唤醒前，默认必须先等够该观察窗口（分）；0 表示不限制。</div>
+                </div>
+                <div class="setting-row-ctrl">
+                  <input type="number" id="v2PreSleepWaitMin" min="0" step="1" style="width:80px" aria-label="沉睡前强制等待（分）">
+                  <input type="checkbox" id="v2PreSleepWaitEnabled" aria-label="启用沉睡前强制等待">
+                </div>
+              </div>
             </div>
           </div>
         </details>
@@ -8164,8 +8186,16 @@ button:active:not(:disabled) {
         <details class="settings-group">
           <summary>主动机会参数（proactive：群安静时 AI 主动冒泡）</summary>
           <div class="settings-content">
+            <div class="setting-list">
+              <label class="setting-row" style="cursor:pointer">
+                <div class="setting-row-info">
+                  <span class="setting-row-title">启用主动机会</span>
+                  <div class="setting-row-desc">群安静一段时间后按设定间隔与概率尝试主动冒泡。</div>
+                </div>
+                <div class="setting-row-ctrl"><input type="checkbox" id="v2ProactiveEnabled"></div>
+              </label>
+            </div>
             <div class="row">
-              <label style="flex:1">启用主动机会</label><input type="checkbox" id="v2ProactiveEnabled" style="width:auto">
               <label style="flex:1">检查间隔（分）</label>
               <input type="number" id="v2ProactiveIntervalMin" min="1" style="width:80px"> ~
               <input type="number" id="v2ProactiveIntervalMax" min="1" style="width:80px">
@@ -8180,8 +8210,16 @@ button:active:not(:disabled) {
         <details class="settings-group">
           <summary>表情包参数（sticker：QQ 收藏表情同步与自动收藏限额）</summary>
           <div class="settings-content">
+            <div class="setting-list">
+              <label class="setting-row" style="cursor:pointer">
+                <div class="setting-row-info">
+                  <span class="setting-row-title">启用表情包体系</span>
+                  <div class="setting-row-desc">开启后允许猫猫浏览与发送 QQ 收藏表情及内置表情包库。</div>
+                </div>
+                <div class="setting-row-ctrl"><input type="checkbox" id="v2StickerEnabled"></div>
+              </label>
+            </div>
             <div class="row">
-              <label style="flex:1">启用表情包体系</label><input type="checkbox" id="v2StickerEnabled" style="width:auto">
               <label style="flex:1">同步缓存 TTL（秒）</label><input type="number" id="v2StickerSyncTtlSec" min="1" style="width:90px">
               <label style="flex:1">列表最大返回数</label><input type="number" id="v2StickerMaxList" min="1" max="500" style="width:90px">
             </div>
@@ -8321,8 +8359,8 @@ button:active:not(:disabled) {
         <div class="row" style="margin-top:0;align-items:center;gap:12px">
           <span class="v2-dirty-hint" id="v2DirtyHint">有未保存的修改</span>
           <span class="meta" id="v2ConfigMsg"></span>
-          <button type="button" class="small" id="v2ConfigRevert" style="margin-left:auto">放弃修改</button>
-          <button id="v2ConfigSave" class="primary">保存参数</button>
+          <button type="button" class="small" id="v2ConfigRevert" style="margin-left:auto">撤销修改</button>
+          <button id="v2ConfigSave" class="primary">保存更改</button>
         </div>
       </div>
     </section>
@@ -8475,9 +8513,16 @@ button:active:not(:disabled) {
       <div class="meta" style="margin-top:10px">发言模式工具：qq_get_prompt / qq_get_unread_messages / qq_get_recent_messages / qq_social_state / qq_send_burst / qq_send_message / qq_wait_for_messages / qq_set_wake_config / qq_mark_read / qq_memory_* / qq_slang_query / qq_slang_submit 等。</div>
     </section>
 <section id="section-bot-permissions" data-page="access" class="card span-all">
-      <h2>QQ 动作权限</h2>
-      <div class="meta">优先级：<b>单群独立覆写 &gt; 触发者身份（管理员/群友/AI 自主）&gt; 全局开关</b>；高危权限如 <code>@全体成员</code> 默认全关闭，保存后即时热生效。</div>
-      <div class="row" style="margin-top:10px;gap:14px;flex-wrap:wrap;align-items:center">
+      <div class="card-head-unified">
+        <div>
+          <h2>QQ 动作权限</h2>
+          <div class="meta">优先级：<b>单群独立覆写 &gt; 触发者身份（管理员/群友/AI 自主）&gt; 全局开关</b>；高危权限如 <code>@全体成员</code> 默认全关闭，保存后即时热生效。</div>
+        </div>
+        <div class="card-head-actions">
+          <button type="button" class="small primary" id="permSaveBtn">💾 保存权限矩阵</button>
+        </div>
+      </div>
+      <div class="row" style="margin-top:6px;gap:14px;flex-wrap:wrap;align-items:center">
         <div style="flex:1;min-width:140px">
           <label for="permLimitImages">单轮发图上限（张）</label>
           <input type="number" id="permLimitImages" min="0" max="20" value="2">
@@ -8497,7 +8542,6 @@ button:active:not(:disabled) {
         <label style="display:inline-flex;align-items:center;gap:4px;width:auto"><input type="checkbox" id="permGroupSendImage" checked style="width:auto">允许发图</label>
         <label style="display:inline-flex;align-items:center;gap:4px;width:auto"><input type="checkbox" id="permGroupSendPoke" checked style="width:auto">允许拍一拍</label>
         <label style="display:inline-flex;align-items:center;gap:4px;width:auto"><input type="checkbox" id="permGroupAtAll" style="width:auto">允许 @全体</label>
-        <button type="button" class="small primary" id="permSaveBtn">💾 保存权限矩阵</button>
         <span class="meta" id="permSaveMsg" role="status"></span>
       </div>
     </section>
@@ -8579,29 +8623,38 @@ button:active:not(:disabled) {
         </div>
       </details>
     </section>
-<section id="section-security" data-page="access" class="card">
-      <h2>安全与权限策略</h2>
-      <details class="settings-group">
-        <summary>展开配置拦截提示与客户端钩子策略</summary>
-        <div class="settings-content">
-      <div class="row">
-        <label style="flex:1">拦截时在群里发提示</label><input type="checkbox" id="secInterceptNotify" style="width:auto">
-      </div>
-      <div class="meta">开启：回复被安全拦截时会在群里提示；关闭：直接沉默，只在日志/活动记录里留下记录。</div>
-      <div style="margin-top:10px">
-        <label for="secNormalSessionPolicy">普通对话客户端钩子（PreToolUse）策略</label>
-        <select id="secNormalSessionPolicy" style="width:100%;margin-top:4px">
-          <option value="conservative">保守（默认推荐：普通对话仅自动放行只读工具，写文件/MCP/命令交客户端裁决）</option>
-          <option value="permissive">宽松（普通对话自动放行写文件与 MCP 工具，终端命令仍询问）</option>
-        </select>
-        <div class="meta" style="margin-top:4px">保存在独立数据目录 <code>config.json</code> 中，在线更新不会覆盖；QQ 猫猫会话始终执行最严格的白名单沙箱。</div>
-      </div>
-      <div class="row" style="margin-top:10px">
-        <button id="secSave" class="small">保存安全设置</button>
-        <span class="meta" id="secMsg"></span>
-      </div>
+<section id="section-security" data-page="access" class="card span-all">
+      <div class="card-head-unified">
+        <div>
+          <h2>安全与权限策略</h2>
+          <div class="meta">控制出站拦截提醒、普通对话 PreToolUse 客户端钩子放行策略与本地数据目录权限状态。</div>
         </div>
-      </details>
+        <div class="card-head-actions">
+          <button id="secSave" class="small primary">💾 保存安全设置</button>
+        </div>
+      </div>
+      <div class="setting-list">
+        <label class="setting-row" style="cursor:pointer">
+          <div class="setting-row-info">
+            <span class="setting-row-title">拦截时在群里发提示</span>
+            <div class="setting-row-desc">开启：回复被安全拦截时会在群里提示；关闭：直接沉默，只在日志与活动记录里留痕。</div>
+          </div>
+          <div class="setting-row-ctrl"><input type="checkbox" id="secInterceptNotify"></div>
+        </label>
+        <div class="setting-row">
+          <div class="setting-row-info">
+            <span class="setting-row-title">普通对话客户端钩子（PreToolUse）策略</span>
+            <div class="setting-row-desc">保存在独立数据目录 <code>config.json</code> 中，在线更新不会覆盖；QQ 猫猫会话始终执行最严格的白名单沙箱。</div>
+          </div>
+          <div class="setting-row-ctrl">
+            <select id="secNormalSessionPolicy" aria-label="普通对话客户端钩子策略" style="min-width:220px;max-width:340px">
+              <option value="conservative">保守（默认：只读自动放行，其余交客户端裁决）</option>
+              <option value="permissive">宽松（自动放行写文件与 MCP，命令仍询问）</option>
+            </select>
+          </div>
+        </div>
+      </div>
+      <div class="meta" id="secMsg" role="status" style="margin-top:6px"></div>
       <div id="stateDirWarn" style="display:none;margin-top:10px;padding:8px 10px;border-left:3px solid var(--warn,#d08700);background:rgba(208,135,0,.08)">
         <b>⚠️ state/ 目录权限未收紧</b>
         <div class="meta" style="margin:4px 0">Windows 上改文件权限需要管理员身份，本次启动没能收紧 <code id="stateDirPath"></code>。它里面的控制台令牌、OneBot 网关 令牌、各会话令牌与 QQ 聊天记录，本机任何已登录用户都可能读到。</div>
@@ -8617,12 +8670,16 @@ button:active:not(:disabled) {
         <div class="meta" style="margin:4px 0">请前往「机器人接入」页测试连接，并检查你的 NapCat / LLOneBot / Lagrange 客户端是否处于 QQ 在线状态且开启了心跳事件。</div>
       </div>
     </section>
-<section id="section-token" data-page="access" class="card">
-      <h2>访问令牌</h2>
+<section id="section-token" data-page="access" class="card span-all">
+      <div class="card-head-unified">
+        <div>
+          <h2>访问令牌</h2>
+          <div class="meta">用于独立浏览器打开控制台或调用本机管理 API（客户端侧边栏内置打开通常无需修改）。</div>
+        </div>
+      </div>
       <details class="settings-group">
-        <summary>展开管理本机访问令牌（内嵌打开通常无需修改）</summary>
+        <summary>展开管理本机访问令牌</summary>
         <div class="settings-content">
-      <div class="meta">用于打开本控制台 / 调用管理 API 的令牌。可手动输入新令牌保存，或留空生成随机令牌。修改后当前页面会自动使用新令牌。</div>
       <input type="password" id="consoleTokenInput" placeholder="输入新令牌（至少 16 位），留空则生成随机" autocomplete="new-password">
       <div class="row" style="margin-top:8px">
         <button id="consoleTokenSave" class="small">保存令牌</button>
