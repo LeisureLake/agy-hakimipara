@@ -193,15 +193,57 @@ async function saveGenericChannelConfig({ regenerateToken = false } = {}) {
   }
 }
 
+async function copyTextWithFallback(text) {
+  const value = String(text ?? '');
+  if (!value) return false;
+  if (navigator.clipboard && typeof navigator.clipboard.writeText === 'function') {
+    try {
+      await navigator.clipboard.writeText(value);
+      return true;
+    } catch {}
+  }
+  try {
+    const ta = document.createElement('textarea');
+    ta.value = value;
+    ta.setAttribute('readonly', '');
+    ta.style.position = 'fixed';
+    ta.style.left = '-9999px';
+    ta.style.top = '0';
+    ta.style.opacity = '0';
+    document.body.appendChild(ta);
+    ta.focus();
+    ta.select();
+    ta.setSelectionRange(0, value.length);
+    const ok = typeof document.execCommand === 'function' && document.execCommand('copy');
+    document.body.removeChild(ta);
+    return Boolean(ok);
+  } catch {
+    return false;
+  }
+}
+
+function selectElementText(el) {
+  if (!el || typeof window.getSelection !== 'function') return;
+  try {
+    const sel = window.getSelection();
+    const range = document.createRange();
+    range.selectNodeContents(el);
+    sel.removeAllRanges();
+    sel.addRange(range);
+  } catch {}
+}
+
 document.getElementById('gcSaveBtn')?.addEventListener('click', () => void saveGenericChannelConfig({ regenerateToken: false }));
 document.getElementById('gcRegenTokenBtn')?.addEventListener('click', () => void saveGenericChannelConfig({ regenerateToken: true }));
 document.getElementById('gcCopyHttpBtn')?.addEventListener('click', async () => {
   const txt = document.getElementById('gcHttpEndpoint')?.textContent || '';
-  try { await navigator.clipboard.writeText(txt); showConsoleToast('已复制 HTTP Webhook 地址'); } catch {}
+  if (await copyTextWithFallback(txt)) showConsoleToast('已复制 HTTP Webhook 地址');
+  else showConsoleToast('请直接选中框内地址按 Ctrl+C 复制');
 });
 document.getElementById('gcCopyWsBtn')?.addEventListener('click', async () => {
   const txt = document.getElementById('gcWsEndpoint')?.textContent || '';
-  try { await navigator.clipboard.writeText(txt); showConsoleToast('已复制 WebSocket 地址'); } catch {}
+  if (await copyTextWithFallback(txt)) showConsoleToast('已复制 WebSocket 地址');
+  else showConsoleToast('请直接选中框内地址按 Ctrl+C 复制');
 });
 
 document.querySelectorAll('#obModeTabs [data-ob-mode]').forEach((btn) => {
@@ -213,22 +255,22 @@ document.getElementById('obReversePath').addEventListener('input', () => {
   if (active) renderObGuide(active);
 });
 document.getElementById('obCopyReverseBtn').addEventListener('click', async () => {
-  const urlText = document.getElementById('obReverseUrlText').textContent;
-  try {
-    await navigator.clipboard.writeText(urlText);
+  const urlEl = document.getElementById('obReverseUrlText');
+  const urlText = urlEl?.textContent || '';
+  if (await copyTextWithFallback(urlText)) {
     showConsoleToast('已复制反向 WebSocket 地址：' + urlText);
-  } catch {
-    showConsoleToast('请直接选中框内地址按 Ctrl+C 复制');
+  } else {
+    selectElementText(urlEl);
+    showConsoleToast('已为你选中反向 WS 地址，请直接按 Ctrl+C 复制');
   }
 });
 document.getElementById('obCopyOpenqqJsonBtn').addEventListener('click', async () => {
   const urlText = document.getElementById('obReverseUrlText').textContent;
   const tok = document.getElementById('obAccessToken').value.trim();
   const snippet = JSON.stringify({ enabled: true, url: urlText, token: tok }, null, 2);
-  try {
-    await navigator.clipboard.writeText(snippet);
+  if (await copyTextWithFallback(snippet)) {
     showConsoleToast('已复制 OpenQQ reverseWs 配置项 JSON，可粘贴至 openqq.json 的 reverseWs 数组中');
-  } catch {
+  } else {
     showConsoleToast('复制失败，请手动复制反向 WS 地址');
   }
 });
@@ -895,19 +937,41 @@ async function runConsoleDoctor({ manual = false } = {}) {
 document.getElementById('runDoctorBtn')?.addEventListener('click', () => void runConsoleDoctor({ manual: true }));
 void runConsoleDoctor({ manual: false });
 
+document.querySelectorAll('#obMcpAllowRulesList [data-copy-mcp-rule]').forEach((btn) => {
+  btn.addEventListener('click', async () => {
+    const rule = btn.getAttribute('data-copy-mcp-rule') || '';
+    const msgEl = document.getElementById('obCopyMcpRulesMsg');
+    const codeEl = btn.closest('.ob-copy-box')?.querySelector('.ob-mcp-rule-code');
+    if (await copyTextWithFallback(rule)) {
+      btn.textContent = '✅ 已复制';
+      if (msgEl) {
+        msgEl.textContent = `✅ 已复制 ${rule}，粘贴到 Antigravity 设置 → Permissions → MCP 添加为 Allow 即可。`;
+        msgEl.className = 'meta ok';
+      }
+      showConsoleToast(`✅ 已复制 ${rule}`);
+    } else {
+      selectElementText(codeEl);
+      if (msgEl) {
+        msgEl.textContent = `⚠️ 面板剪贴板受限，已为你自动选中 ${rule}，直接按 Ctrl+C 复制即可。`;
+        msgEl.className = 'meta err';
+      }
+      showConsoleToast(`已选中 ${rule}，请按 Ctrl+C 复制`);
+    }
+  });
+});
+
 document.getElementById('obCopyMcpRulesBtn')?.addEventListener('click', async () => {
   const rulesText = 'agy-hakimipara_onebot/*\nagy-hakimipara_onebot-host/*\nagy-hakimipara_web-search-safe/*';
   const msgEl = document.getElementById('obCopyMcpRulesMsg');
-  try {
-    await navigator.clipboard.writeText(rulesText);
+  if (await copyTextWithFallback(rulesText)) {
     if (msgEl) {
-      msgEl.textContent = '✅ 已复制 3 条规则！请前往 Antigravity 设置 → Permissions → MCP 中逐条添加为 Allow。';
+      msgEl.textContent = '✅ 已复制全部 3 条规则！请前往 Antigravity 设置 → Permissions → MCP 中逐条添加为 Allow。';
       msgEl.className = 'meta ok';
     }
     showConsoleToast('✅ 已复制 3 条客户端 MCP Allow 放行规则');
-  } catch {
+  } else {
     if (msgEl) {
-      msgEl.textContent = '⚠️ 浏览器剪贴板受限，请直接复制上方代码块中的 3 条规则。';
+      msgEl.textContent = '⚠️ 面板剪贴板受限，可点击上方各行「复制」按钮选中单条规则后按 Ctrl+C 复制。';
       msgEl.className = 'meta err';
     }
   }
