@@ -2,6 +2,7 @@
  * 二代自主社交核心配置、读写、主动唤醒与文字/表情交互 HTTP 路由模块 (src/routes/social-v2-core.js)
  */
 import path from 'node:path';
+import { normalizeAffectionConfig } from '../affection-system.js';
 import { resolveCodexBinary } from '../codex-imagegen.js';
 import {
   normalizeGroupWelcomeConfig,
@@ -23,6 +24,47 @@ import {
  * @param {object} ctx - 共享桥接上下文
  */
 export function createSocialV2CoreRoutes(ctx) {
+  function resolveAffectionTargetFromSession(st, key, { target = '', replyToMessageId = null, atUserId = null } = {}) {
+    if (key.startsWith('private:')) {
+      return { groupId: 'private', userId: key.slice(8).replace(/\D/g, ''), nickname: '' };
+    }
+    const gid = key.startsWith('group:') ? key.slice(6).replace(/\D/g, '') : '';
+    const rawTarget = String(target || '').trim();
+    const recent = Array.isArray(st?.recentMessages) ? st.recentMessages : [];
+    if (rawTarget) {
+      if (/^\d{5,20}$/.test(rawTarget)) {
+        return { groupId: gid, userId: rawTarget, nickname: '' };
+      }
+      for (let i = recent.length - 1; i >= 0; i -= 1) {
+        const m = recent[i];
+        if (!m || m.isSelf) continue;
+        if (String(m.sender || '').trim() === rawTarget) {
+          return { groupId: gid, userId: m.userId != null ? String(m.userId) : '', nickname: rawTarget };
+        }
+      }
+      return { groupId: gid, userId: '', nickname: rawTarget };
+    }
+    if (atUserId != null && /^\d{5,20}$/.test(String(atUserId).trim())) {
+      return { groupId: gid, userId: String(atUserId).trim(), nickname: '' };
+    }
+    if (replyToMessageId != null && String(replyToMessageId).trim() !== '') {
+      const repStr = String(replyToMessageId).trim();
+      const hit = [...recent].reverse().find((m) => m && !m.isSelf && (String(m.messageId) === repStr || String(m.seq) === repStr));
+      if (hit) {
+        return { groupId: gid, userId: hit.userId != null ? String(hit.userId) : '', nickname: String(hit.sender || '') };
+      }
+    }
+    const latestIncoming = [...recent].reverse().find((m) => m && !m.isSelf);
+    if (latestIncoming) {
+      return {
+        groupId: gid,
+        userId: latestIncoming.userId != null ? String(latestIncoming.userId) : '',
+        nickname: String(latestIncoming.sender || ''),
+      };
+    }
+    return { groupId: gid, userId: '', nickname: '' };
+  }
+
   return async function handleSocialV2CoreRoutes(req, res, url, { readBody, sendJson }) {
     // ── 二代仿真模式（reserved2）内部 Agent API ─────────────────────────
     if (req.method === 'GET' && url.pathname === '/api/socialV2/config') {
@@ -50,10 +92,14 @@ export function createSocialV2CoreRoutes(ctx) {
       const current = fileV2 ?? ((ctx.cfg.socialV2 && typeof ctx.cfg.socialV2 === 'object') ? ctx.cfg.socialV2 : {});
       const merged = { ...current, ...body };
       // 子对象必须是非 null 对象；null/数组/基本类型会覆盖默认值导致工具开关被绕过，这里直接保留当前值。
-      for (const sub of ['tools', 'wake', 'send', 'wait', 'proactive', 'sticker', 'feedback', 'context', 'voice']) {
+      for (const sub of ['tools', 'wake', 'send', 'wait', 'proactive', 'sticker', 'feedback', 'context', 'voice', 'affection']) {
         if (body[sub] !== undefined && (body[sub] === null || typeof body[sub] !== 'object' || Array.isArray(body[sub]))) {
           merged[sub] = current[sub] ?? {};
         }
+      }
+      if (body.affection && typeof body.affection === 'object' && !Array.isArray(body.affection)) {
+        merged.affection = normalizeAffectionConfig(body.affection, current.affection);
+        ctx.sqliteMemory?.setAffectionConfig?.(merged.affection);
       }
       // 可执行文件位置只接受本机配置/环境变量，HTTP 配置接口不能更换运行的程序。
       if (body.voice && typeof body.voice === 'object' && !Array.isArray(body.voice)) {
@@ -1278,6 +1324,42 @@ export function createSocialV2CoreRoutes(ctx) {
           }
         }
 
+        let affectionApplied = null;
+        if (
+          sentMessages.length > 0
+          && body.affectionDelta !== undefined
+          && body.affectionDelta !== null
+          && Number.isFinite(Number(body.affectionDelta))
+          && Math.abs(Number(body.affectionDelta)) >= 0.05
+          && typeof ctx.sqliteMemory?.applyAffectionDelta === 'function'
+        ) {
+          try {
+            const tgt = resolveAffectionTargetFromSession(st, key, {
+              target: body.affectionTarget,
+              replyToMessageId,
+              atUserId,
+            });
+            if (tgt.userId || tgt.nickname) {
+              affectionApplied = ctx.sqliteMemory.applyAffectionDelta({
+                groupId: tgt.groupId,
+                userId: tgt.userId,
+                nickname: tgt.nickname,
+                delta: Number(body.affectionDelta),
+                reason: String(body.affectionReason || '对话互动好感动态评估').slice(0, 100),
+                isFriendlyBanter: Boolean(body.affectionFriendlyBanter),
+                source: 'llm_turn',
+              });
+              st.lastAffectionEvalAt = now;
+              if (affectionApplied?.ok && Math.abs(affectionApplied.appliedDelta || 0) >= 0.05) {
+                const sign = affectionApplied.appliedDelta > 0 ? '+' : '';
+                ctx.log(`[affection] ${key} ${affectionApplied.nickname}: ${affectionApplied.beforeScore} -> ${affectionApplied.afterScore} (${sign}${affectionApplied.appliedDelta}${affectionApplied.damperNote ? `, ${affectionApplied.damperNote}` : ''}) [${affectionApplied.afterStage?.label}]`);
+              }
+            }
+          } catch (affErr) {
+            ctx.log(`[affection] ${key} 顺带调整好感度异常（不阻断发消息）: ${affErr?.message ?? affErr}`);
+          }
+        }
+
         st.lastAiReplyAt = now;
         st.lastActionAt = now;
         st.wakeConfig.noActionCount = 0;
@@ -1300,6 +1382,17 @@ export function createSocialV2CoreRoutes(ctx) {
           quoted: quotedInfo,
           ...(sentStickerEntry ? { sticker: sentStickerEntry } : {}),
           ...(stickerSkippedByProbability ? { stickerSkippedByProbability: true, stickerProbability: stickerGateProb } : {}),
+          ...(affectionApplied ? {
+            affection: {
+              ok: affectionApplied.ok,
+              locked: Boolean(affectionApplied.locked),
+              appliedDelta: affectionApplied.appliedDelta ?? 0,
+              afterScore: affectionApplied.afterScore,
+              stage: affectionApplied.stage?.label || affectionApplied.afterStage?.label || '',
+              damped: Boolean(affectionApplied.damped),
+              damperNote: affectionApplied.damperNote || '',
+            },
+          } : {}),
           ...(autoMarkedRead ? {
             markedRead: true,
             markedCount,
@@ -1563,6 +1656,54 @@ export function createSocialV2CoreRoutes(ctx) {
       }
       return true;
     }
+    if (req.method === 'POST' && url.pathname === '/api/socialV2/affection-adjust') {
+      const body = await readBody();
+      const key = String(body?.key ?? '').trim();
+      if (!key) { sendJson({ ok: false, error: 'key 不能为空' }, 400); return true; }
+      if (req.headers['x-agent-token'] && !ctx.agentTokenOk(key, req.headers['x-agent-token'])) { sendJson({ ok: false, error: 'agent token 无效' }, 403); return true; }
+      if (req.headers['x-agent-token'] && !ctx.v2SessionAllowed(key)) { sendJson({ ok: false, error: '目标不在当前模式允许范围内' }, 403); return true; }
+      if (ctx.currentMode !== 'reserved2') { sendJson({ ok: false, error: '该接口仅 reserved2 模式可用' }, 403); return true; }
+      if (!req.headers['x-agent-token']) { sendJson({ ok: false, error: '必须携带会话 agent token' }, 403); return true; }
+      const rawDelta = Number(body?.delta);
+      if (!Number.isFinite(rawDelta)) {
+        sendJson({ ok: false, error: 'delta 必须为数字' }, 400);
+        return true;
+      }
+      const st = ctx.getSocialV2State(key);
+      const tgt = resolveAffectionTargetFromSession(st, key, { target: body?.target });
+      if (!tgt.userId && !tgt.nickname) {
+        sendJson({ ok: false, error: '未能定位要调整好感度的目标成员，请提供 target 昵称' }, 400);
+        return true;
+      }
+      const resAff = ctx.sqliteMemory?.applyAffectionDelta?.({
+        groupId: tgt.groupId,
+        userId: tgt.userId,
+        nickname: tgt.nickname,
+        delta: rawDelta,
+        reason: String(body?.reason || '对话互动好感调整').slice(0, 100),
+        isFriendlyBanter: Boolean(body?.isFriendlyBanter),
+        source: 'llm_tool',
+      });
+      if (!resAff) {
+        sendJson({ ok: false, error: '好感度存储未初始化' }, 503);
+        return true;
+      }
+      st.lastAffectionEvalAt = Date.now();
+      sendJson({
+        ok: Boolean(resAff.ok || resAff.locked || resAff.skipped),
+        locked: Boolean(resAff.locked),
+        skipped: Boolean(resAff.skipped),
+        beforeScore: resAff.beforeScore,
+        afterScore: resAff.afterScore,
+        appliedDelta: resAff.appliedDelta ?? 0,
+        stage: resAff.stage?.label || resAff.afterStage?.label || '',
+        damped: Boolean(resAff.damped),
+        damperNote: resAff.damperNote || '',
+        reason: resAff.reason || '',
+      });
+      return true;
+    }
+
     return false;
   };
 }

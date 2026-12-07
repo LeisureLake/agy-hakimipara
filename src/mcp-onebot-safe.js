@@ -1001,9 +1001,13 @@ server.tool(
     atUserId: z.union([z.number(), z.string()]).optional().describe('要 @ 的群成员 QQ 号（群聊中用于点名某个人；与引用二选一即可，不要滥用）'),
     gapMode: z.enum(['auto', 'fixed', 'byLength']).optional().describe('auto=桥接随机；fixed=固定间隔；byLength=按字数计算'),
     gapMs: z.number().optional().describe('fixed 模式下的统一间隔（毫秒）'),
-    gaps: z.array(z.number()).optional().describe('fixed 模式下逐条间隔（长度=条数-1）')
+    gaps: z.array(z.number()).optional().describe('fixed 模式下逐条间隔（长度=条数-1）'),
+    affectionDelta: z.number().min(-10).max(10).optional().describe('可选：根据本轮互动质量对目标发言人动态加减好感度（-8~+6，普通日常不传或填0；暖心投缘+1~+5；熟人善意斗嘴0~-1；冒犯惹厌/骚扰-2~-8；后端自带高好感阻尼防崩）'),
+    affectionReason: z.string().max(100).optional().describe('可选：好感度变动简短原因（如“暖心安慰”“熟人互损斗嘴”“故意挑衅”）'),
+    affectionTarget: z.string().max(48).optional().describe('可选：群聊多人对话时指定目标群友昵称（私聊或已传 replyToMessageId/atUserId 时自动识别）'),
+    affectionFriendlyBanter: z.boolean().optional().describe('可选：若属于熟人之间善意玩梗/傲娇斗嘴设为 true，触发熟人斗嘴免伤保护'),
   },
-  async ({ key, token, messages, throughSeq, stickerId, replyToMessageId, atUserId, gapMode, gapMs, gaps }) => {
+  async ({ key, token, messages, throughSeq, stickerId, replyToMessageId, atUserId, gapMode, gapMs, gaps, affectionDelta, affectionReason, affectionTarget, affectionFriendlyBanter }) => {
     try {
       let finalMessages = messages;
       if (typeof finalMessages === 'string') {
@@ -1037,6 +1041,10 @@ server.tool(
           gapMode,
           gapMs,
           gaps,
+          ...(affectionDelta !== undefined ? { affectionDelta } : {}),
+          ...(affectionReason ? { affectionReason: String(affectionReason).trim() } : {}),
+          ...(affectionTarget ? { affectionTarget: String(affectionTarget).trim() } : {}),
+          ...(affectionFriendlyBanter !== undefined ? { affectionFriendlyBanter: Boolean(affectionFriendlyBanter) } : {}),
         }),
         headers: { 'x-agent-token': token },
         timeoutMs: 300000
@@ -1046,6 +1054,38 @@ server.tool(
       return { content: [{ type: 'text', text: `发送失败：${error?.message ?? error}` }], isError: true };
     }
   }
+);
+
+server.tool(
+  'qq_adjust_affection',
+  '独立调整指定会话目标成员的六级好感度（-20~100：不喜/正常/熟悉/亲近/亲密/思慕）。平时若发文字回复，优先直接在 qq_send_message 中顺带传 affectionDelta 一步完成；仅在不回文字直接潜水扣分、只发表情包/拍一拍或需对多位群友分别评估时调用本工具。后端自带高好感阻尼防崩与条目锁定保护。',
+  {
+    key: z.string().describe('会话 key，格式 group:群号 或 private:QQ号'),
+    token: z.string().describe('会话令牌（见唤醒提示中的【会话令牌】）'),
+    delta: z.number().min(-10).max(10).describe('好感度变动值（推荐 -8 ~ +6，支持 0.5 步进）'),
+    reason: z.string().min(1).max(100).describe('好感度变动简短原因（如“真诚帮忙解答”“无礼刷屏挑衅”“熟人玩梗斗嘴”）'),
+    target: z.string().max(48).optional().describe('群聊中指定目标群友昵称（私聊无需传，不传默认最近一位发言人）'),
+    isFriendlyBanter: z.boolean().optional().describe('是否为熟人之间的善意玩梗/日常斗嘴（true 时触发斗嘴免伤保护）'),
+  },
+  async ({ key, token, delta, reason, target, isFriendlyBanter }) => {
+    try {
+      const data = await agentApi('/api/socialV2/affection-adjust', {
+        method: 'POST',
+        body: JSON.stringify({
+          key,
+          delta,
+          reason: String(reason || '').trim(),
+          ...(target ? { target: String(target).trim() } : {}),
+          isFriendlyBanter: Boolean(isFriendlyBanter),
+        }),
+        headers: { 'x-agent-token': token },
+        timeoutMs: 15000,
+      });
+      return { content: [{ type: 'text', text: serializeModelData(data) }] };
+    } catch (error) {
+      return { content: [{ type: 'text', text: `调整好感度失败：${error?.message ?? error}` }], isError: true };
+    }
+  },
 );
 
 if (cfg.socialV2?.tools?.sendPoke !== false) {

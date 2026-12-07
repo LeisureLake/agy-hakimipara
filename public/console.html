@@ -7782,6 +7782,7 @@ button:active:not(:disabled) {
       <div class="mem-topbar">
         <div class="mem-top-tabs" role="tablist" aria-label="长期记忆视图切换">
           <button type="button" class="mem-top-tab is-active" data-mem-top="users" id="memTabUsers" role="tab" aria-selected="true">群友记忆 <span class="mem-tab-badge" id="memTabUsersCnt">0</span></button>
+          <button type="button" class="mem-top-tab" data-mem-top="affection" id="memTabAffection" role="tab" aria-selected="false">💗 好感度 <span class="mem-tab-badge" id="memTabAffectionCnt">0</span></button>
           <button type="button" class="mem-top-tab" data-mem-top="groups" id="memTabGroups" role="tab" aria-selected="false">群共享记忆 <span class="mem-tab-badge" id="memTabFactsCnt">0</span></button>
           <button type="button" class="mem-top-tab" data-mem-top="conflicts" id="memTabConflicts" role="tab" aria-selected="false">冲突裁决 <span class="mem-tab-badge" id="memTabConflictsCnt">0</span></button>
           <button type="button" class="mem-top-tab" data-mem-top="events" id="memTabEvents" role="tab" aria-selected="false">原始流 <span class="mem-tab-badge" id="memTabEventsCnt">0</span></button>
@@ -7943,6 +7944,59 @@ button:active:not(:disabled) {
             </div>
           </div>
           <div id="memRawEventsList" class="mem-event-timeline" style="max-height:520px"><span class="meta">切换到此页签后加载最近 L0 原始消息流…</span></div>
+        </div>
+      </div>
+
+      <!-- Tab 5：MaiBot 六级好感度系统与阻尼防崩管理 -->
+      <div class="mem-panel" id="memPaneAffection" hidden>
+        <div class="mem-glass-card">
+          <div class="mem-card-head" style="flex-wrap:wrap;gap:10px">
+            <div>
+              <strong>💗 六级好感度系统（-20 ~ 100 · 高好感阻尼防崩 · 条目锁定）</strong>
+              <div class="meta">划分 6 级关系（不喜 / 正常 / 熟悉 / 亲近 / 亲密 / 思慕），由 LLM 结合上下文动态加减，高好感与熟人斗嘴自动启动阻尼防崩，支持手动改分与一键锁定。</div>
+            </div>
+            <div class="row" style="gap:8px;flex-wrap:wrap">
+              <select id="affGroupFilter" aria-label="按群筛选好感度" style="max-width:170px">
+                <option value="">全部范围</option>
+              </select>
+              <input type="search" id="affSearchInput" placeholder="搜索昵称 / QQ / 关系…" style="width:180px">
+              <button type="button" class="small" id="affRefreshBtn">↻ 刷新榜单</button>
+            </div>
+          </div>
+
+          <div id="affStageBar" class="mem-filter-pills" style="margin-top:10px;flex-wrap:wrap;gap:6px"></div>
+
+          <details id="affConfigDetails" style="margin-top:10px;padding:10px 12px;border-radius:12px;background:rgba(148,163,184,0.08);border:1px solid rgba(148,163,184,0.18)">
+            <summary style="cursor:pointer;font-weight:600;font-size:13px">🛡️ 阻尼防崩与 LLM 动态评估参数设置（点击展开）</summary>
+            <div class="row" style="gap:14px;flex-wrap:wrap;margin-top:10px">
+              <label style="display:inline-flex;align-items:center;gap:5px;cursor:pointer"><input type="checkbox" id="affCfgEnabled" checked> 启用六级好感度</label>
+              <label style="display:inline-flex;align-items:center;gap:5px;cursor:pointer"><input type="checkbox" id="affCfgLlmEval" checked> 允许 LLM 结合上下文动态加减</label>
+              <label style="display:inline-flex;align-items:center;gap:5px;cursor:pointer"><input type="checkbox" id="affCfgInjectStyle" checked> 注入六级态度回应提示词</label>
+              <label style="display:inline-flex;align-items:center;gap:5px;cursor:pointer" title="当对话回合未内联提交好感变动时，额外异步调用语义辅助模型复评"><input type="checkbox" id="affCfgAutoBg"> 启用后台独立复评兜底</label>
+            </div>
+            <div class="row" style="gap:10px;flex-wrap:wrap;margin-top:10px">
+              <label class="meta">高好感阻尼阈值 (20~90) <input type="number" id="affCfgHighThreshold" min="20" max="90" value="40" style="width:68px;margin-left:4px"></label>
+              <label class="meta">高好感扣分乘数 (0.1~1.0) <input type="number" id="affCfgHighMultiplier" min="0.1" max="1" step="0.05" value="0.5" style="width:72px;margin-left:4px"></label>
+              <label class="meta">同日连续扣分衰减起点 <input type="number" id="affCfgSpiralLimit" min="1" max="10" value="2" style="width:64px;margin-left:4px"></label>
+              <label class="meta">单日最大扣分封顶 <input type="number" id="affCfgDailyMaxDrop" min="2" max="50" value="12" style="width:68px;margin-left:4px"></label>
+              <label class="meta">日常闲聊升温上限(0=关) <input type="number" id="affCfgWarmupCap" min="0" max="40" value="24" style="width:68px;margin-left:4px"></label>
+              <button type="button" class="small primary" id="affCfgSaveBtn">💾 保存阻尼配置</button>
+            </div>
+          </details>
+
+          <div id="affTableWrap" style="margin-top:12px;max-height:460px;overflow:auto">
+            <div class="mem-empty-hint">加载好感度列表中…</div>
+          </div>
+        </div>
+
+        <div class="mem-glass-card" style="margin-top:12px">
+          <div class="mem-card-head">
+            <strong>📜 最近好感度变动与阻尼防崩记录</strong>
+            <span class="meta">自动记录原始分差、阻尼削减比例、原因与锁定操作</span>
+          </div>
+          <div id="affRecentLogsList" class="mem-event-timeline" style="max-height:240px;margin-top:8px">
+            <div class="mem-empty-hint">暂无好感度变动记录</div>
+          </div>
         </div>
       </div>
     </section>

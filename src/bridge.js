@@ -35,6 +35,7 @@ import {
 import { createBotPermissionsManager } from './bot-permissions.js';
 import { createSilenceJudge } from './silence-judge.js';
 import { createRuntimeMetrics } from './runtime-metrics.js';
+import { DEFAULT_AFFECTION_CONFIG, normalizeAffectionConfig } from './affection-system.js';
 import { createSqliteMemoryEngine, sanitizeDisplayName } from './memory-sqlite.js';
 import { parseQqJsonCard, parseQqXmlCard } from './qq-card-parser.js';
 import { checkPluginUpdate, getInstalledPluginDir, getLocalVersionInfo, performOnlineUpdate } from './self-updater.js';
@@ -1114,6 +1115,7 @@ function loadConfig() {
     maxCount: 5,
     ...((cfg.socialV2?.media && typeof cfg.socialV2.media === 'object' && !Array.isArray(cfg.socialV2.media)) ? cfg.socialV2.media : {})
   };
+  cfg.socialV2.affection = normalizeAffectionConfig(cfg.socialV2?.affection ?? DEFAULT_AFFECTION_CONFIG);
 
   // socialV2.initialPromptMaxChars：会话「初始提示词」的字数上限。config.json 是用户可编辑的，
   // 手工写进字符串/负数/超大值时要收敛到安全区间，否则要么保存接口永远报"过长"，要么等于没上限。
@@ -3730,7 +3732,11 @@ async function main() {
   const runtimeMetrics = createRuntimeMetrics();
   const promptAudit = createPromptAuditStore({ maxEntries: 40 });
   const ROLE_SNAPSHOTS_DIR = path.join(STATE_DIR, 'role-snapshots');
-  const sqliteMemory = createSqliteMemoryEngine({ stateDir: STATE_DIR, log });
+  const sqliteMemory = createSqliteMemoryEngine({
+    stateDir: STATE_DIR,
+    affectionConfig: cfg.socialV2?.affection,
+    log,
+  });
   globalThis.__sqliteMemoryClose = () => sqliteMemory.close();
 
   const SEMANTIC_AUX_WS_DIR = path.join(STATE_DIR, 'semantic-aux-workspace');
@@ -5147,6 +5153,10 @@ async function main() {
       currentEmbeddingModelLabel,
       getMemContactsCached,
       sanitizeDisplayName,
+      getRoleName: () => {
+        const r = readRoleState();
+        return String(r?.role || '哈基米').trim() || '哈基米';
+      },
       sharedMemory,
       normalizeSharedMemoryConfig,
       normalizeGenericChannelConfig,
@@ -9050,6 +9060,59 @@ async function main() {
     if (list.length > 0 && extensionManager) {
       void extensionManager.runHook('onAfterReply', { sessionKey: key, messages: list });
     }
+    // 可选后台独立 LLM 好感度复评兜底（当本轮未在 qq_send_message 内联提交 affectionDelta 且开启 autoBackgroundEval 时异步触发）
+    if (
+      list.length > 0
+      && cfg.socialV2?.memoryV2?.enabled !== false
+      && cfg.socialV2?.affection?.enabled !== false
+      && cfg.socialV2?.affection?.llmEvalEnabled !== false
+      && cfg.socialV2?.affection?.autoBackgroundEval === true
+      && now - (Number(st.lastAffectionEvalAt) || 0) > 30_000
+      && typeof semanticAux?.evaluateAffectionWithLlm === 'function'
+    ) {
+      const targetMsg = [...(Array.isArray(st.recentMessages) ? st.recentMessages : [])]
+        .reverse()
+        .find((m) => m && !m.isSelf && (m.userId || m.sender));
+      if (targetMsg) {
+        st.lastAffectionEvalAt = now;
+        const gid = key.startsWith('group:') ? key.slice(6) : 'private';
+        const uid = key.startsWith('private:') ? key.slice(8) : String(targetMsg.userId || '');
+        const nick = String(targetMsg.sender || '');
+        const sliceEvents = st.recentMessages.slice(-16).map((m) => ({
+          userId: m.userId != null ? String(m.userId) : '',
+          nickname: m.sender || '',
+          text: m.plain || m.text || '',
+          isSelf: Boolean(m.isSelf),
+        }));
+        void (async () => {
+          try {
+            const det = uid ? sqliteMemory.getMemberDetail({ groupId: gid, userId: uid }) : null;
+            if (det?.profile?.affinityLocked) return;
+            const roleObj = readRoleState();
+            const roleName = String(roleObj?.role || '哈基米').trim() || '哈基米';
+            const evalOut = await semanticAux.evaluateAffectionWithLlm({
+              roleName,
+              nickname: nick || uid,
+              userId: uid,
+              currentScore: det?.profile?.affinity ?? 0,
+              currentStage: det?.profile?.affinityStage?.label || '正常',
+              dialogueEvents: sliceEvents,
+            });
+            if (Math.abs(Number(evalOut?.delta) || 0) >= 0.1) {
+              sqliteMemory.applyAffectionDelta({
+                groupId: gid,
+                userId: uid,
+                nickname: nick,
+                delta: evalOut.delta,
+                isFriendlyBanter: evalOut.isFriendlyBanter,
+                reason: evalOut.reason,
+                source: 'llm_bg',
+              });
+            }
+          } catch {}
+        })();
+      }
+    }
   }
 
   function readFeedbackEntries() {
@@ -9663,6 +9726,13 @@ async function main() {
       })
       : '';
     const sqliteMemLine = sqliteMemText ? `${sqliteMemText}\n\n` : '';
+    const affectionGuideLine = (
+      cfg.socialV2?.memoryV2?.enabled !== false
+      && cfg.socialV2?.affection?.enabled !== false
+      && cfg.socialV2?.affection?.llmEvalEnabled !== false
+    )
+      ? '【六级好感度(-20~100)】关系分 不喜/正常/熟悉/亲近/亲密/思慕 六级，请按画像中当前关系等级展现对应亲疏态度；若本轮对方明显暖心投缘(+1~+5)、熟人善意玩梗斗嘴(0~-1且设 affectionFriendlyBanter=true)或无礼冒犯惹厌(-2~-8)，可在 qq_send_message 顺带传 affectionDelta 与 affectionReason（不回文字直接潜水扣分可调 qq_adjust_affection；普通平淡日常无需传）。\n\n'
+      : '';
     // 注意：黑话表不在这里注入，deliverPromptNow 的 withSlangContext 会统一注入，
     // 避免唤醒 prompt 出现两份黑话表。
     const participationText = formatParticipationV2(st);
@@ -9730,7 +9800,7 @@ async function main() {
       : '';
     // 时间感放在 base 的最末尾：紧接着就是【唤醒】原因与行动指令，位置最显眼。
     const timeSenseLine = buildTimeSenseLine(st);
-    const base = roleLine + identityLine + tokenLine + initialPromptLine + antiAiLine + proactiveLine + stickerLine + imageGenLine + replyLine + statusLine + wakeLine + sharedMemLine + sqliteMemLine + memoryLine + crossGroupLine + carryoverLine + participationLine + preSleepLine + timeSenseLine;
+    const base = roleLine + identityLine + tokenLine + initialPromptLine + antiAiLine + proactiveLine + stickerLine + imageGenLine + replyLine + statusLine + wakeLine + sharedMemLine + sqliteMemLine + affectionGuideLine + memoryLine + crossGroupLine + carryoverLine + participationLine + preSleepLine + timeSenseLine;
     // 唤醒原因里的那条消息本身多旧：`atMention@seq194` 这种形态能反查到原消息。
     const triggeredSeq = wakeReasonSeq(reason);
     const triggeredMsg = triggeredSeq ? findV2MessageBySeq(st, triggeredSeq) : null;

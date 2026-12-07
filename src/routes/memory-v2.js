@@ -2,6 +2,7 @@
  * SQLite 分层记忆、三维权限矩阵与沉默判官 HTTP 路由模块 (src/routes/memory-v2.js)
  */
 import path from 'node:path';
+import { normalizeAffectionConfig } from '../affection-system.js';
 
 /**
  * 创建权限矩阵 / 沉默判官 / SQLite 记忆路由处理器。
@@ -24,6 +25,7 @@ export function createMemoryV2Routes(ctx) {
     currentEmbeddingModelLabel,
     getMemContactsCached,
     sanitizeDisplayName,
+    getRoleName = () => '哈基米',
     log = () => {},
   } = ctx;
 
@@ -308,8 +310,122 @@ export function createMemoryV2Routes(ctx) {
         dmRelation: body?.dmRelation,
         dmSummary: body?.dmSummary,
         jokes: Array.isArray(body?.jokes) ? body.jokes : null,
+        affinity: body?.affinity,
+        affinityLocked: body?.affinityLocked,
+        affinityNote: body?.affinityNote,
       });
       sendJson({ ok }, ok ? 200 : 400);
+      return true;
+    }
+
+    if (req.method === 'GET' && url.pathname === '/api/memory-v2/affection') {
+      const groupId = String(url.searchParams.get('groupId') ?? '').trim();
+      const stage = String(url.searchParams.get('stage') ?? '').trim();
+      const lockedOnly = url.searchParams.get('locked') === '1';
+      const query = String(url.searchParams.get('q') ?? '').trim();
+      const forceContacts = url.searchParams.get('refresh') === '1';
+      const ov = sqliteMemory.getAffectionOverview({ groupId, stage, lockedOnly, query });
+      const { friendMap, groupMap } = await getMemContactsCached(forceContacts);
+      const enriched = (Array.isArray(ov.profiles) ? ov.profiles : []).map((p) => {
+        const fInfo = friendMap.get(String(p.userId || ''));
+        const gName = p.groupId === 'private' ? '私聊好友' : (groupMap.get(String(p.groupId || '')) || '');
+        const curNick = sanitizeDisplayName(p.nickname, 40);
+        return {
+          ...p,
+          nickname: (curNick && curNick !== '私聊') ? curNick : (fInfo?.nickname || p.userId || ''),
+          isFriend: Boolean(fInfo),
+          remark: fInfo?.remark || '',
+          qqNickname: fInfo?.nickname || '',
+          groupName: gName,
+        };
+      });
+      sendJson({
+        ...ov,
+        profiles: enriched,
+        groups: cfg.allow?.groups || [],
+        groupNames: Object.fromEntries(groupMap.entries()),
+      });
+      return true;
+    }
+
+    if (req.method === 'POST' && url.pathname === '/api/memory-v2/affection/config') {
+      const body = await readBody();
+      const next = normalizeAffectionConfig(body && typeof body === 'object' ? body : {}, cfg.socialV2?.affection);
+      const configFile = path.join(ROOT, 'config.json');
+      const file = readConfigObject(configFile);
+      file.socialV2 = { ...(file.socialV2 ?? {}), affection: next };
+      atomicWriteJson(configFile, file);
+      if (!cfg.socialV2 || typeof cfg.socialV2 !== 'object') cfg.socialV2 = {};
+      cfg.socialV2.affection = next;
+      sqliteMemory.setAffectionConfig?.(next);
+      log(`控制台：好感度系统参数已更新 (enabled=${next.enabled}, llm=${next.llmEvalEnabled}, damper>=${next.highDamperThreshold}×${next.highDamperMultiplier}, dailyMaxDrop=${next.dailyMaxDrop})`);
+      sendJson({ ok: true, config: next });
+      return true;
+    }
+
+    if (req.method === 'POST' && url.pathname === '/api/memory-v2/affection/set') {
+      const body = await readBody();
+      const res = sqliteMemory.setMemberAffection({
+        groupId: String(body?.groupId || '').trim(),
+        userId: String(body?.userId || '').trim(),
+        nickname: String(body?.nickname || '').trim(),
+        affinity: body?.affinity,
+        locked: body?.locked,
+        note: body?.note,
+        reason: body?.reason,
+      });
+      sendJson(res, res?.ok ? 200 : 400);
+      return true;
+    }
+
+    if (req.method === 'POST' && url.pathname === '/api/memory-v2/affection/eval') {
+      const body = await readBody();
+      const groupId = String(body?.groupId || '').trim();
+      const userId = String(body?.userId || '').trim();
+      if (!groupId || !userId) {
+        sendJson({ ok: false, error: '请指定 groupId 与 userId' }, 400);
+        return true;
+      }
+      const det = sqliteMemory.getMemberDetail({ groupId, userId });
+      if (det?.profile?.affinityLocked) {
+        sendJson({ ok: false, locked: true, error: '该成员好感度已锁定，请先解锁后再运行 AI 自动评估' }, 409);
+        return true;
+      }
+      if (!semanticAux || typeof semanticAux.evaluateAffectionWithLlm !== 'function') {
+        sendJson({ ok: false, error: '语义评估客户端未就绪' }, 503);
+        return true;
+      }
+      const scope = groupId === 'private' ? `private:${userId}` : `group:${groupId}`;
+      const hist = sqliteMemory.listHistoryPage?.({ scope, limit: 24 });
+      const dialogueEvents = Array.isArray(hist?.items) && hist.items.length > 0
+        ? hist.items
+        : [...(det?.events || [])].reverse();
+      if (!dialogueEvents.length) {
+        sendJson({ ok: false, error: '该成员近期无聊天记录可供评估' }, 400);
+        return true;
+      }
+      try {
+        const evalOut = await semanticAux.evaluateAffectionWithLlm({
+          roleName: typeof getRoleName === 'function' ? getRoleName() : '哈基米',
+          nickname: det?.profile?.nickname || userId,
+          userId,
+          currentScore: det?.profile?.affinity ?? 0,
+          currentStage: det?.profile?.affinityStage?.label || '正常',
+          dialogueEvents,
+        });
+        const applied = sqliteMemory.applyAffectionDelta({
+          groupId,
+          userId,
+          nickname: det?.profile?.nickname || '',
+          delta: evalOut.delta,
+          isFriendlyBanter: evalOut.isFriendlyBanter,
+          reason: evalOut.reason,
+          source: 'llm_webui',
+        });
+        sendJson({ ok: true, evaluation: evalOut, result: applied });
+      } catch (err) {
+        sendJson({ ok: false, error: `AI 好感评估失败：${err?.message ?? err}` }, 502, { safeError: true });
+      }
       return true;
     }
 

@@ -1,0 +1,274 @@
+/**
+ * MaiBot 风格六级好感度与关系感知阻尼引擎 (src/affection-system.js)
+ *
+ * 参考 feyumy/maibot-affection-system 核心设计：
+ * - 数值区间：-20 ~ 100（默认初始 0）
+ * - 六级关系：不喜 (-20~-1) / 正常 (0~19) / 熟悉 (20~39) / 亲近 (40~59) / 亲密 (60~79) / 思慕 (80~100)
+ * - 关系感知双层防崩阻尼：
+ *   1) 高好感负向阻尼：好感度达到阈值（默认 40「亲近」）及以上时按等级阶梯式缩小负面扣分；熟人善意斗嘴触发免伤保护
+ *   2) 同日负面螺旋阻尼 + 单日最大扣分封顶：同一自然日内连续扣分指数衰减，且单日累计扣分不超过上限
+ * - 条目锁定：管理员锁定后跳过一切被动升温与 LLM 动态改分，仅允许管理员手动修改
+ */
+
+export const AFFECTION_MIN = -20;
+export const AFFECTION_MAX = 100;
+
+export const AFFECTION_STAGES = Object.freeze([
+  Object.freeze({
+    key: 'dislike',
+    label: '不喜',
+    icon: '💢',
+    color: '#ef4444',
+    min: -20,
+    max: -0.1,
+    promptHint: '态度冷淡克制、保持明显距离感，绝不迎合讨好；若对方继续冒犯挑衅可简短敷衍、冷淡回怼或直接不理会潜水。',
+  }),
+  Object.freeze({
+    key: 'normal',
+    label: '正常',
+    icon: '🙂',
+    color: '#64748b',
+    min: 0,
+    max: 19.9,
+    promptHint: '普通群友/初识社交距离，礼貌自然或随性接话，不刻意讨好也不过分自来熟。',
+  }),
+  Object.freeze({
+    key: 'familiar',
+    label: '熟悉',
+    icon: '😊',
+    color: '#0ea5e9',
+    min: 20,
+    max: 39.9,
+    promptHint: '已经混熟的熟人朋友，聊天放松自然，可以顺畅接梗、日常闲聊与轻微吐槽互动。',
+  }),
+  Object.freeze({
+    key: 'close',
+    label: '亲近',
+    icon: '💚',
+    color: '#10b981',
+    min: 40,
+    max: 59.9,
+    promptHint: '关系亲近的好朋友，语气明显更热络主动，愿意分享趣事日常、偏心帮腔与互开玩笑。',
+  }),
+  Object.freeze({
+    key: 'intimate',
+    label: '亲密',
+    icon: '💜',
+    color: '#8b5cf6',
+    min: 60,
+    max: 79.9,
+    promptHint: '非常亲密信赖的挚友/专属搭子，会主动关心对方状态、损友式互怼或适度撒娇，展露真实亲昵的一面。',
+  }),
+  Object.freeze({
+    key: 'yearning',
+    label: '思慕',
+    icon: '💗',
+    color: '#ec4899',
+    min: 80,
+    max: 100,
+    promptHint: '满心偏爱与思慕的特别之人，态度格外温柔护短、黏人惦记，偶有小拌嘴斗气也很快心软包容。',
+  }),
+]);
+
+export const DEFAULT_AFFECTION_CONFIG = Object.freeze({
+  enabled: true,
+  llmEvalEnabled: true,
+  autoBackgroundEval: false,
+  injectPromptStyle: true,
+  passiveWarmupCap: 24,
+  maxStepGain: 6,
+  maxStepDrop: 8,
+  highDamperThreshold: 40,
+  highDamperMultiplier: 0.5,
+  negativeSpiralLimit: 2,
+  negativeSpiralDecay: 0.5,
+  dailyMaxDrop: 12,
+});
+
+function clampNum(val, def, min, max) {
+  const n = Number(val);
+  if (!Number.isFinite(n)) return def;
+  return Math.min(max, Math.max(min, n));
+}
+
+export function roundAffectionScore(val) {
+  const n = Number(val);
+  if (!Number.isFinite(n)) return 0;
+  const clamped = Math.min(AFFECTION_MAX, Math.max(AFFECTION_MIN, n));
+  const rounded = Math.round(clamped * 10) / 10;
+  return Object.is(rounded, -0) ? 0 : rounded;
+}
+
+export function normalizeAffectionConfig(raw = {}, existing = DEFAULT_AFFECTION_CONFIG) {
+  const src = raw && typeof raw === 'object' && !Array.isArray(raw) ? raw : {};
+  const prev = existing && typeof existing === 'object' ? existing : DEFAULT_AFFECTION_CONFIG;
+  const pickBool = (k, def) => (src[k] !== undefined ? Boolean(src[k]) : (prev[k] !== undefined ? Boolean(prev[k]) : def));
+  return {
+    enabled: pickBool('enabled', DEFAULT_AFFECTION_CONFIG.enabled),
+    llmEvalEnabled: pickBool('llmEvalEnabled', DEFAULT_AFFECTION_CONFIG.llmEvalEnabled),
+    autoBackgroundEval: pickBool('autoBackgroundEval', DEFAULT_AFFECTION_CONFIG.autoBackgroundEval),
+    injectPromptStyle: pickBool('injectPromptStyle', DEFAULT_AFFECTION_CONFIG.injectPromptStyle),
+    passiveWarmupCap: Math.round(clampNum(src.passiveWarmupCap ?? prev.passiveWarmupCap, DEFAULT_AFFECTION_CONFIG.passiveWarmupCap, 0, 40)),
+    maxStepGain: Math.round(clampNum(src.maxStepGain ?? prev.maxStepGain, DEFAULT_AFFECTION_CONFIG.maxStepGain, 1, 20) * 10) / 10,
+    maxStepDrop: Math.round(clampNum(src.maxStepDrop ?? prev.maxStepDrop, DEFAULT_AFFECTION_CONFIG.maxStepDrop, 1, 25) * 10) / 10,
+    highDamperThreshold: Math.round(clampNum(src.highDamperThreshold ?? prev.highDamperThreshold, DEFAULT_AFFECTION_CONFIG.highDamperThreshold, 20, 90)),
+    highDamperMultiplier: Math.round(clampNum(src.highDamperMultiplier ?? prev.highDamperMultiplier, DEFAULT_AFFECTION_CONFIG.highDamperMultiplier, 0.1, 1.0) * 100) / 100,
+    negativeSpiralLimit: Math.round(clampNum(src.negativeSpiralLimit ?? prev.negativeSpiralLimit, DEFAULT_AFFECTION_CONFIG.negativeSpiralLimit, 1, 10)),
+    negativeSpiralDecay: Math.round(clampNum(src.negativeSpiralDecay ?? prev.negativeSpiralDecay, DEFAULT_AFFECTION_CONFIG.negativeSpiralDecay, 0.1, 0.9) * 100) / 100,
+    dailyMaxDrop: Math.round(clampNum(src.dailyMaxDrop ?? prev.dailyMaxDrop, DEFAULT_AFFECTION_CONFIG.dailyMaxDrop, 2, 50) * 10) / 10,
+  };
+}
+
+/**
+ * 根据好感度分值 (-20 ~ 100) 解析所属六级关系阶段。
+ */
+export function resolveAffectionStage(rawScore = 0) {
+  const s = roundAffectionScore(rawScore);
+  if (s < 0) return AFFECTION_STAGES[0];   // 不喜 (-20 ~ -0.1)
+  if (s < 20) return AFFECTION_STAGES[1];  // 正常 (0 ~ 19.9)
+  if (s < 40) return AFFECTION_STAGES[2];  // 熟悉 (20 ~ 39.9)
+  if (s < 60) return AFFECTION_STAGES[3];  // 亲近 (40 ~ 59.9)
+  if (s < 80) return AFFECTION_STAGES[4];  // 亲密 (60 ~ 79.9)
+  return AFFECTION_STAGES[5];              // 思慕 (80 ~ 100)
+}
+
+/**
+ * 计算 -20 ~ 100 全量进度百分比（用于 WebUI 进度条渲染）。
+ */
+export function computeAffectionBarPercent(rawScore = 0) {
+  const s = roundAffectionScore(rawScore);
+  const pct = ((s - AFFECTION_MIN) / (AFFECTION_MAX - AFFECTION_MIN)) * 100;
+  return Math.min(100, Math.max(0, Math.round(pct * 10) / 10));
+}
+
+/**
+ * 获取北京时间自然日字符串 YYYY-MM-DD（用于同日负面螺旋阻尼与单日扣分封顶统计）。
+ */
+export function getAffectionBeijingDate(nowMs = Date.now()) {
+  const shifted = new Date((Number(nowMs) || Date.now()) + 8 * 3600_000);
+  const y = shifted.getUTCFullYear();
+  const m = String(shifted.getUTCMonth() + 1).padStart(2, '0');
+  const d = String(shifted.getUTCDate()).padStart(2, '0');
+  return `${y}-${m}-${d}`;
+}
+
+/**
+ * 计算经过 MaiBot 风格「高好感阻尼防崩 + 熟人斗嘴免伤 + 同日负面螺旋衰减 + 单日封顶」后的实际好感度变动。
+ */
+export function computeDampedAffectionDelta({
+  currentScore = 0,
+  rawDelta = 0,
+  config = DEFAULT_AFFECTION_CONFIG,
+  dailyNegativeCount = 0,
+  dailyNegativeDropUsed = 0,
+  isFriendlyBanter = false,
+} = {}) {
+  const cfg = normalizeAffectionConfig(config);
+  const beforeScore = roundAffectionScore(currentScore);
+  const beforeStage = resolveAffectionStage(beforeScore);
+  const inputNum = Number(rawDelta);
+
+  if (!Number.isFinite(inputNum) || Math.abs(inputNum) < 0.05) {
+    return {
+      rawDelta: 0,
+      appliedDelta: 0,
+      beforeScore,
+      afterScore: beforeScore,
+      beforeStage,
+      afterStage: beforeStage,
+      stageChanged: false,
+      damped: false,
+      damperNotes: [],
+    };
+  }
+
+  const clampedRaw = inputNum > 0
+    ? Math.min(cfg.maxStepGain, inputNum)
+    : Math.max(-cfg.maxStepDrop, inputNum);
+
+  let working = clampedRaw;
+  const damperNotes = [];
+  if (Math.abs(clampedRaw - inputNum) >= 0.05) {
+    damperNotes.push(`单次限幅(${clampedRaw > 0 ? '+' : ''}${Math.round(clampedRaw * 10) / 10})`);
+  }
+
+  if (working < 0) {
+    // 1) 熟人善意玩梗/日常斗嘴保护：熟悉 (>=20) 以上的好友斗嘴最多象征性扣 0.5（亲密/思慕直接免扣）
+    if (isFriendlyBanter && beforeScore >= 20) {
+      const capBanter = beforeScore >= 60 ? 0 : -0.5;
+      if (working < capBanter) {
+        working = capBanter;
+        damperNotes.push(beforeScore >= 60 ? '挚友斗嘴免伤(0)' : '熟人斗嘴保护(-0.5封顶)');
+      }
+    }
+
+    // 2) 高好感阶梯负向阻尼：关系越深厚容错越高，防止一次拌嘴扣崩
+    if (working < 0 && beforeScore >= cfg.highDamperThreshold) {
+      let highMul = cfg.highDamperMultiplier;
+      if (beforeScore >= 80) {
+        highMul = Math.max(0.15, cfg.highDamperMultiplier * 0.5);
+      } else if (beforeScore >= 60) {
+        highMul = Math.max(0.2, cfg.highDamperMultiplier * 0.75);
+      }
+      if (highMul < 0.999) {
+        working *= highMul;
+        damperNotes.push(`高好感阻尼(×${Math.round(highMul * 100) / 100})`);
+      }
+    }
+
+    // 3) 同日负面螺旋阻尼：当日连续扣分超过上限后指数级衰减
+    const negCnt = Math.max(0, Math.floor(Number(dailyNegativeCount) || 0));
+    if (working < 0 && negCnt >= cfg.negativeSpiralLimit) {
+      const overSteps = negCnt - cfg.negativeSpiralLimit + 1;
+      const spiralMul = Math.max(0.15, Math.pow(cfg.negativeSpiralDecay, overSteps));
+      working *= spiralMul;
+      damperNotes.push(`同日连续扣分阻尼(×${Math.round(spiralMul * 100) / 100})`);
+    }
+
+    // 4) 单日累计最大扣分熔断保护
+    const usedDrop = Math.max(0, Number(dailyNegativeDropUsed) || 0);
+    const remainDrop = Math.max(0, cfg.dailyMaxDrop - usedDrop);
+    if (working < 0 && Math.abs(working) > remainDrop) {
+      working = -remainDrop;
+      damperNotes.push(`单日扣分上限保护(日限-${cfg.dailyMaxDrop})`);
+    }
+  } else if (working > 0) {
+    // 高位正向温和饱和：65 分以上升温放缓，让「亲密→思慕」更有含金量
+    if (beforeScore >= 80) {
+      working *= 0.6;
+      damperNotes.push('高位升温平缓(×0.6)');
+    } else if (beforeScore >= 60) {
+      working *= 0.8;
+      damperNotes.push('高位升温平缓(×0.8)');
+    }
+  }
+
+  const afterScore = roundAffectionScore(beforeScore + working);
+  const appliedDelta = Math.round((afterScore - beforeScore) * 10) / 10;
+  const afterStage = resolveAffectionStage(afterScore);
+  const damped = Math.abs(appliedDelta - Math.round(inputNum * 10) / 10) >= 0.1;
+
+  return {
+    rawDelta: Math.round(inputNum * 10) / 10,
+    appliedDelta: Object.is(appliedDelta, -0) ? 0 : appliedDelta,
+    beforeScore,
+    afterScore,
+    beforeStage,
+    afterStage,
+    stageChanged: beforeStage.key !== afterStage.key,
+    damped,
+    damperNotes,
+  };
+}
+
+/**
+ * 生成注入给对话模型的简短关系阶段与态度指引字符串。
+ */
+export function formatAffectionAttitudeLine(rawScore = 0, { locked = false, includeHint = true } = {}) {
+  const score = roundAffectionScore(rawScore);
+  const stage = resolveAffectionStage(score);
+  const lockTag = locked ? '🔒' : '';
+  const base = `好感:${score}【${stage.icon}${stage.label}${lockTag}】`;
+  if (!includeHint) return base;
+  return `${base}（态度指引：${stage.promptHint}）`;
+}

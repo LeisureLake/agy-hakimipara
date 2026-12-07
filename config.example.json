@@ -260,6 +260,20 @@
       "sleepMinute": 30,
       "injectMaxChars": 420
     },
+    "affection": {
+      "enabled": true,
+      "llmEvalEnabled": true,
+      "autoBackgroundEval": false,
+      "injectPromptStyle": true,
+      "passiveWarmupCap": 24,
+      "maxStepGain": 6,
+      "maxStepDrop": 8,
+      "highDamperThreshold": 40,
+      "highDamperMultiplier": 0.5,
+      "negativeSpiralLimit": 2,
+      "negativeSpiralDecay": 0.5,
+      "dailyMaxDrop": 12
+    },
     "feedback": {
       "maxLength": 500,
       "notifyOwnerOnError": false
