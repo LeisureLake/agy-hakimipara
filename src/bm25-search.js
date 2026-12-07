@@ -381,3 +381,133 @@ export function buildPrivateCrossGroupMemory({
   if (joined.length <= charBudget) return joined;
   return `${joined.slice(0, charBudget - 1)}…`;
 }
+
+const TRANSIENT_STATE_RE = /(?:刚吃完|刚吃过|正在吃|准备吃|饿了|好饿|困了|好困|刚醒|刚起床|准备睡|要睡了|去睡觉|在上班|在摸鱼|去洗澡|刚洗完澡|刚到家|在路上|在回家|发烧了|感冒中|刚下班|刚下课|刚才在|刚刚在)/;
+const LONG_TERM_GUARD_RE = /(?:经常|每天|总是|习惯|一直|喜欢|讨厌|老家|生日|工作是|职业|住址)/;
+
+/**
+ * 识别属于短期瞬时状态（吃饭/犯困/通勤等）的记忆文本，避免长期误当永久事实召回。
+ */
+export function isShortTermStateFact(text = '') {
+  const s = String(text ?? '').trim();
+  if (!s) return false;
+  if (LONG_TERM_GUARD_RE.test(s)) return false;
+  return TRANSIENT_STATE_RE.test(s);
+}
+
+/**
+ * 计算记忆时间衰减系数：
+ * - 核心置顶（importance >= 5）永久不衰减 (= 1)
+ * - 短期瞬时状态：12h 半衰期，超过 36h TTL 归零淘汰
+ * - 常规记忆：45 天温和半衰期，保底 0.35
+ */
+export function computeMemoryDecayFactor(updatedAt, nowMs = Date.now(), { isTransient = false, importance = 3 } = {}) {
+  if (Number(importance) >= 5) return 1;
+  const ts = Number(updatedAt) || 0;
+  if (ts <= 0) return isTransient ? 0.5 : 0.85;
+  const ageHours = Math.max(0, (nowMs - ts) / 3_600_000);
+  if (isTransient) {
+    if (ageHours > 36) return 0;
+    return Math.max(0.15, Math.pow(0.5, ageHours / 12));
+  }
+  return Math.max(0.35, Math.pow(0.5, ageHours / (45 * 24)));
+}
+
+function jaccardSimilarity(setA, setB) {
+  if (!setA.size || !setB.size) return 0;
+  let inter = 0;
+  for (const t of setA) {
+    if (setB.has(t)) inter += 1;
+  }
+  const union = setA.size + setB.size - inter;
+  return union > 0 ? inter / union : 0;
+}
+
+/**
+ * 多路 RRF 融合 + 时间衰减滤波 + MMR 最大边际相关性去重选择。
+ * @template T
+ * @param {Array<{ items: T[], weight?: number }>} rankLists
+ * @param {{
+ *   limit?: number,
+ *   rrfK?: number,
+ *   mmrLambda?: number,
+ *   getId?: (item: T) => string | number,
+ *   getText?: (item: T) => string,
+ *   getDecay?: (item: T) => number,
+ * }} [opts]
+ * @returns {T[]}
+ */
+export function fuseRrfAndMmr(rankLists = [], opts = {}) {
+  const limit = Math.max(0, Number(opts.limit) || 6);
+  if (limit <= 0) return [];
+  const rrfK = Math.max(1, Number(opts.rrfK) || 60);
+  const mmrLambda = Math.min(1, Math.max(0, Number(opts.mmrLambda ?? 0.72)));
+  const getId = typeof opts.getId === 'function' ? opts.getId : (x, idx) => x?.id ?? idx;
+  const getText = typeof opts.getText === 'function' ? opts.getText : (x) => String(x?.content ?? x?.text ?? '');
+  const getDecay = typeof opts.getDecay === 'function' ? opts.getDecay : () => 1;
+
+  const entryMap = new Map();
+  let orderCounter = 0;
+  for (const listDef of (Array.isArray(rankLists) ? rankLists : [])) {
+    const arr = Array.isArray(listDef?.items) ? listDef.items : [];
+    const weight = Number(listDef?.weight ?? 1) || 1;
+    for (let rank = 0; rank < arr.length; rank += 1) {
+      const item = arr[rank];
+      if (!item) continue;
+      const key = String(getId(item, orderCounter));
+      orderCounter += 1;
+      let rec = entryMap.get(key);
+      if (!rec) {
+        const decay = Number(getDecay(item));
+        rec = { key, item, rrfScore: 0, decay: Number.isFinite(decay) ? decay : 1 };
+        entryMap.set(key, rec);
+      }
+      rec.rrfScore += weight / (rrfK + rank + 1);
+    }
+  }
+
+  const candidates = [];
+  let maxScore = 0;
+  for (const rec of entryMap.values()) {
+    if (rec.decay <= 0) continue;
+    const score = rec.rrfScore * rec.decay;
+    if (score > maxScore) maxScore = score;
+    candidates.push({
+      ...rec,
+      score,
+      tokens: new Set(tokenizeMultilingual(getText(rec.item))),
+    });
+  }
+  if (!candidates.length) return [];
+
+  const denom = maxScore > 0 ? maxScore : 1;
+  for (const c of candidates) {
+    c.normRel = c.score / denom;
+  }
+
+  const selected = [];
+  const remaining = [...candidates];
+  while (selected.length < limit && remaining.length > 0) {
+    let bestIdx = 0;
+    let bestMmr = -Infinity;
+    for (let i = 0; i < remaining.length; i += 1) {
+      const cand = remaining[i];
+      let maxSim = 0;
+      for (const picked of selected) {
+        const sim = jaccardSimilarity(cand.tokens, picked.tokens);
+        if (sim > maxSim) maxSim = sim;
+      }
+      const mmrScore = selected.length === 0
+        ? cand.normRel
+        : (mmrLambda * cand.normRel) - ((1 - mmrLambda) * maxSim);
+      if (mmrScore > bestMmr) {
+        bestMmr = mmrScore;
+        bestIdx = i;
+      }
+    }
+    const [chosen] = remaining.splice(bestIdx, 1);
+    selected.push(chosen);
+  }
+
+  return selected.map((x) => x.item);
+}

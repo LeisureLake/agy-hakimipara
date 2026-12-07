@@ -3,6 +3,7 @@
  */
 import path from 'node:path';
 import { normalizeAffectionConfig } from '../affection-system.js';
+import { normalizeMaxConcurrentTurns } from '../agy-client.js';
 import { resolveCodexBinary } from '../codex-imagegen.js';
 import {
   normalizeGroupWelcomeConfig,
@@ -68,8 +69,7 @@ export function createSocialV2CoreRoutes(ctx) {
   return async function handleSocialV2CoreRoutes(req, res, url, { readBody, sendJson }) {
     // ── 二代仿真模式（reserved2）内部 Agent API ─────────────────────────
     if (req.method === 'GET' && url.pathname === '/api/socialV2/config') {
-      const rawConc = Number(ctx.cfg.agy?.maxConcurrentTurns);
-      const maxConcurrentTurns = Number.isFinite(rawConc) && rawConc >= 1 ? Math.min(16, Math.max(1, Math.round(rawConc))) : 2;
+      const maxConcurrentTurns = normalizeMaxConcurrentTurns(ctx.cfg.agy?.maxConcurrentTurns, 2);
       sendJson({ ok: true, config: ctx.cfg.socialV2 ?? {}, maxConcurrentTurns });
       return true;
     }
@@ -255,8 +255,7 @@ export function createSocialV2CoreRoutes(ctx) {
       if (merged.agentPreset !== undefined) merged.agentPreset = String(merged.agentPreset ?? '');
       file.socialV2 = merged;
       if (body.maxConcurrentTurns !== undefined) {
-        const rawConc = Number(body.maxConcurrentTurns);
-        const nextMax = Number.isFinite(rawConc) && rawConc >= 1 ? Math.min(16, Math.max(1, Math.round(rawConc))) : 2;
+        const nextMax = normalizeMaxConcurrentTurns(body.maxConcurrentTurns, 2);
         file.agy = { ...(file.agy && typeof file.agy === 'object' ? file.agy : {}), maxConcurrentTurns: nextMax };
         if (ctx.cfg.agy && typeof ctx.cfg.agy === 'object') ctx.cfg.agy.maxConcurrentTurns = nextMax;
         ctx.api?.setMaxConcurrentTurns?.(nextMax);
@@ -299,8 +298,7 @@ export function createSocialV2CoreRoutes(ctx) {
         ctx.scheduleProactiveCheckV2(`private:${ctx.cfg.ownerQQ}`);
       }
       ctx.log(`控制台：二代仿真配置已更新${forceSyncedCount ? `（已强制同步 ${forceSyncedCount} 个存量会话唤醒策略）` : ''}`);
-      const outConc = Number(ctx.cfg.agy?.maxConcurrentTurns);
-      const maxConcurrentTurns = Number.isFinite(outConc) && outConc >= 1 ? Math.min(16, Math.max(1, Math.round(outConc))) : 2;
+      const maxConcurrentTurns = normalizeMaxConcurrentTurns(ctx.cfg.agy?.maxConcurrentTurns, 2);
       sendJson({ ok: true, config: ctx.cfg.socialV2, maxConcurrentTurns, forceSyncedCount });
       return true;
     }
@@ -1353,6 +1351,11 @@ export function createSocialV2CoreRoutes(ctx) {
               if (affectionApplied?.ok && Math.abs(affectionApplied.appliedDelta || 0) >= 0.05) {
                 const sign = affectionApplied.appliedDelta > 0 ? '+' : '';
                 ctx.log(`[affection] ${key} ${affectionApplied.nickname}: ${affectionApplied.beforeScore} -> ${affectionApplied.afterScore} (${sign}${affectionApplied.appliedDelta}${affectionApplied.damperNote ? `, ${affectionApplied.damperNote}` : ''}) [${affectionApplied.afterStage?.label}]`);
+                try {
+                  const ad = Number(affectionApplied.appliedDelta) || 0;
+                  if (ad > 0) ctx.companionState?.nudgeMood?.({ dValence: Math.min(10, ad * 2), dArousal: 3, reason: `${affectionApplied.nickname || '群友'}聊得开心`, source: 'qq' });
+                  else if (ad < 0 && !body.affectionFriendlyBanter) ctx.companionState?.nudgeMood?.({ dValence: Math.max(-14, ad * 2.5), dArousal: 4, reason: `${affectionApplied.nickname || '群友'}惹猫猫不爽`, source: 'qq' });
+                } catch {}
               }
             }
           } catch (affErr) {
@@ -1689,6 +1692,11 @@ export function createSocialV2CoreRoutes(ctx) {
         return true;
       }
       st.lastAffectionEvalAt = Date.now();
+      try {
+        const ad = Number(resAff.appliedDelta) || 0;
+        if (ad > 0) ctx.companionState?.nudgeMood?.({ dValence: Math.min(10, ad * 2), dArousal: 2, reason: `${resAff.nickname || '群友'}互动升温`, source: 'qq_tool' });
+        else if (ad < 0 && !body?.isFriendlyBanter) ctx.companionState?.nudgeMood?.({ dValence: Math.max(-14, ad * 2.5), dArousal: 4, reason: `${resAff.nickname || '群友'}互动降好感`, source: 'qq_tool' });
+      } catch {}
       sendJson({
         ok: Boolean(resAff.ok || resAff.locked || resAff.skipped),
         locked: Boolean(resAff.locked),

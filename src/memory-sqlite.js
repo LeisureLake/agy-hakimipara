@@ -11,7 +11,13 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
-import { selectHybridMemories, tokenizeMultilingual } from './bm25-search.js';
+import {
+  computeMemoryDecayFactor,
+  fuseRrfAndMmr,
+  isShortTermStateFact,
+  selectHybridMemories,
+  tokenizeMultilingual,
+} from './bm25-search.js';
 import { SENSITIVE_RE } from './sensitive.js';
 import {
   AFFECTION_STAGES,
@@ -1882,13 +1888,38 @@ export function createSqliteMemoryEngine({ stateDir = '', affectionConfig = DEFA
     const allCandidates = [...pool.values()];
     if (!allCandidates.length) return [];
 
-    return selectHybridMemories(allCandidates, {
+    const nowMs = Date.now();
+    const factDecay = (row) => computeMemoryDecayFactor(
+      Number(row.updated_at) || Number(row.created_at) || 0,
+      nowMs,
+      { isTransient: isShortTermStateFact(row.content), importance: Number(row.importance) || 3 },
+    );
+    const aliveCandidates = allCandidates.filter((r) => factDecay(r) > 0);
+    if (!aliveCandidates.length) return [];
+
+    const textRanked = selectHybridMemories(aliveCandidates, {
       queryText: q,
-      limit: lim,
+      limit: aliveCandidates.length,
       getText: (r) => r.content,
       isPinned: (r) => Number(r.importance) >= 5,
       getTime: (r) => Number(r.updated_at) || Number(r.created_at) || 0,
     });
+    const recencyRanked = [...aliveCandidates].sort(
+      (a, b) => (Number(b.importance) - Number(a.importance))
+        || ((Number(b.updated_at) || Number(b.created_at) || 0) - (Number(a.updated_at) || Number(a.created_at) || 0)),
+    );
+    return fuseRrfAndMmr(
+      [
+        { items: textRanked, weight: 1.35 },
+        { items: recencyRanked, weight: 0.75 },
+      ],
+      {
+        limit: lim,
+        getId: (r) => r.id,
+        getText: (r) => r.content,
+        getDecay: factDecay,
+      },
+    );
   }
 
   async function recallAsync({
@@ -1962,16 +1993,32 @@ export function createSqliteMemoryEngine({ stateDir = '', affectionConfig = DEFA
 
     const vw = Math.min(0.85, Math.max(0.05, Number(vectorWeight) || 0.35));
     const tw = 1 - vw;
-    return [...candidateMap.values()]
-      .map((row) => {
-        const ts = textRankScore.get(row.id) || 0;
-        const vs = Math.max(0, vecScoreMap.get(row.id) || 0);
-        const pinBoost = Number(row.importance) >= 5 ? 0.15 : 0;
-        return { row, fusedScore: tw * ts + vw * vs + pinBoost };
-      })
-      .sort((a, b) => b.fusedScore - a.fusedScore)
-      .slice(0, lim)
-      .map((x) => x.row);
+    const nowMs = Date.now();
+    const factDecay = (row) => computeMemoryDecayFactor(
+      Number(row.updated_at) || Number(row.created_at) || 0,
+      nowMs,
+      { isTransient: isShortTermStateFact(row.content), importance: Number(row.importance) || 3 },
+    );
+    const vecRanked = [...candidateMap.values()]
+      .filter((r) => (vecScoreMap.get(r.id) || 0) > 0.05)
+      .sort((a, b) => (vecScoreMap.get(b.id) || 0) - (vecScoreMap.get(a.id) || 0));
+    const pinnedList = [...candidateMap.values()]
+      .filter((r) => Number(r.importance) >= 5)
+      .sort((a, b) => (Number(b.updated_at) || 0) - (Number(a.updated_at) || 0));
+
+    return fuseRrfAndMmr(
+      [
+        { items: textHits, weight: tw * 2.2 },
+        { items: vecRanked, weight: vw * 2.2 },
+        ...(pinnedList.length ? [{ items: pinnedList, weight: 0.5 }] : []),
+      ],
+      {
+        limit: lim,
+        getId: (r) => r.id,
+        getText: (r) => r.content,
+        getDecay: factDecay,
+      },
+    );
   }
 
   function buildPromptInjection({ scope = '', query = '', speakerId = '', maxChars = 420, recordTrace = false, precomputedFacts = null } = {}) {
@@ -2063,6 +2110,24 @@ export function createSqliteMemoryEngine({ stateDir = '', affectionConfig = DEFA
       } catch {}
     }
     return finalText;
+  }
+
+  function listRecentRecalls({ scope = '', limit = 40 } = {}) {
+    if (closed) return [];
+    const lim = Math.min(100, Math.max(1, Number(limit) || 40));
+    const sc = String(scope ?? '').trim();
+    const rows = sc
+      ? db.prepare(`SELECT * FROM memory_recalls WHERE scope = ? ORDER BY id DESC LIMIT ?`).all(sc, lim)
+      : db.prepare(`SELECT * FROM memory_recalls ORDER BY id DESC LIMIT ?`).all(lim);
+    return rows.map((r) => ({
+      id: r.id,
+      scope: r.scope || '',
+      speakerId: r.speaker_id || '',
+      query: r.query || '',
+      hitCount: Number(r.hit_count) || 0,
+      preview: r.preview || '',
+      createdAt: Number(r.created_at) || 0,
+    }));
   }
 
   function runSleepConsolidation({ nowMs = Date.now(), maxRawEvents = 8000 } = {}) {
@@ -3159,6 +3224,7 @@ export function createSqliteMemoryEngine({ stateDir = '', affectionConfig = DEFA
     getEmbeddingStats,
     syncMissingEmbeddings,
     buildPromptInjection,
+    listRecentRecalls,
     getAffectionConfig,
     setAffectionConfig,
     setMemberAffection,

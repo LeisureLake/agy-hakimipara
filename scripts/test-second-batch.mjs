@@ -2069,23 +2069,36 @@ test('sticker sub_type: 1, sendProbability gate & config clamping', async () => 
   }
 });
 
-test('maxConcurrentTurns: 默认 2、支持 1~16 clamp、运行时热放行排队与路由持久化', async () => {
+test('maxConcurrentTurns: 默认 2、支持 0 无限制与 1~16 clamp、运行时热放行排队与路由持久化', async () => {
   const defApi = new AgyApiClient({});
   assert.equal(defApi.maxConcurrentTurns, 2);
-  assert.equal(new AgyApiClient({ maxConcurrentTurns: 0 }).maxConcurrentTurns, 2);
+  assert.equal(new AgyApiClient({ maxConcurrentTurns: 0 }).maxConcurrentTurns, 0);
+  assert.equal(new AgyApiClient({ maxConcurrentTurns: -3 }).maxConcurrentTurns, 2);
   assert.equal(new AgyApiClient({ maxConcurrentTurns: 99 }).maxConcurrentTurns, 16);
   assert.equal(new AgyApiClient({ maxConcurrentTurns: 12 }).maxConcurrentTurns, 12);
 
-  // 验证运行中调用 setMaxConcurrentTurns 可以立即唤醒等待队列
+  // 验证 0 = 无限制并发时直接放行，且运行中调用 setMaxConcurrentTurns(0) 可立即唤醒全部等待队列
+  const unlimApi = new AgyApiClient({ maxConcurrentTurns: 0 });
+  for (let i = 0; i < 5; i += 1) {
+    assert.equal(await unlimApi._acquireGlobalSlot(), true);
+  }
+  for (let i = 0; i < 5; i += 1) unlimApi._releaseGlobalSlot();
+
   const qApi = new AgyApiClient({ maxConcurrentTurns: 1 });
   assert.equal(await qApi._acquireGlobalSlot(), true);
   let secondGranted = false;
+  let thirdGranted = false;
   const p2 = qApi._acquireGlobalSlot().then((ok) => { secondGranted = ok; return ok; });
+  const p3 = qApi._acquireGlobalSlot().then((ok) => { thirdGranted = ok; return ok; });
   await Promise.resolve();
   assert.equal(secondGranted, false);
-  assert.equal(qApi.setMaxConcurrentTurns(4), 4);
+  assert.equal(thirdGranted, false);
+  assert.equal(qApi.setMaxConcurrentTurns(0), 0);
   assert.equal(await p2, true);
+  assert.equal(await p3, true);
   assert.equal(secondGranted, true);
+  assert.equal(thirdGranted, true);
+  qApi._releaseGlobalSlot();
   qApi._releaseGlobalSlot();
   qApi._releaseGlobalSlot();
 
@@ -2117,7 +2130,7 @@ test('maxConcurrentTurns: 默认 2、支持 1~16 clamp、运行时热放行排�
       log: () => {},
     });
 
-    for (const [input, expected] of [[99, 16], [6, 6], [-3, 2]]) {
+    for (const [input, expected] of [[99, 16], [6, 6], [0, 0], [-3, 2]]) {
       let postResp = null;
       await handle(
         { method: 'POST', headers: {} },
@@ -2140,6 +2153,17 @@ test('maxConcurrentTurns: 默认 2、支持 1~16 clamp、运行时热放行排�
     );
     assert.equal(getResp?.ok, true);
     assert.equal(getResp?.maxConcurrentTurns, 2);
+
+    // 验证 GET /api/socialV2/config 对 0 也能正确回显而不退回 2
+    cfgObj.agy.maxConcurrentTurns = 0;
+    let getZeroResp = null;
+    await handle(
+      { method: 'GET', headers: {} },
+      {},
+      new URL('http://127.0.0.1:3120/api/socialV2/config'),
+      { readBody: async () => ({}), sendJson: (o) => { getZeroResp = o; } },
+    );
+    assert.equal(getZeroResp?.maxConcurrentTurns, 0);
   } finally {
     try { fs.rmSync(tmpRoot, { recursive: true, force: true, maxRetries: 5, retryDelay: 40 }); } catch {}
   }

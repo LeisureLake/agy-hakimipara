@@ -546,6 +546,16 @@ export function createMemoryV2Routes(ctx) {
       return true;
     }
 
+    if (req.method === 'GET' && url.pathname === '/api/memory-v2/recalls') {
+      const scope = String(url.searchParams.get('scope') ?? '').trim();
+      const limit = Number(url.searchParams.get('limit') ?? 40) || 40;
+      const recalls = typeof sqliteMemory.listRecentRecalls === 'function'
+        ? sqliteMemory.listRecentRecalls({ scope, limit })
+        : [];
+      sendJson({ ok: true, recalls });
+      return true;
+    }
+
     if (req.method === 'GET' && url.pathname === '/api/memory-v2/preview') {
       const scope = String(url.searchParams.get('scope') ?? 'global').trim();
       const query = String(url.searchParams.get('query') ?? '').trim();

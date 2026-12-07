@@ -431,6 +431,14 @@ export function buildAgyCliEnv({ botAgyHome = '', boundKey = '', baseEnv = proce
   return safeBase;
 }
 
+export function normalizeMaxConcurrentTurns(raw, fallback = 2) {
+  if (raw === undefined || raw === null || raw === '') return fallback;
+  const n = Number(raw);
+  if (!Number.isFinite(n) || n < 0) return fallback;
+  const rounded = Math.round(n);
+  return rounded === 0 ? 0 : Math.min(16, Math.max(1, rounded));
+}
+
 export class AgyApiClient {
   constructor({
     backendMode = 'auto',
@@ -485,7 +493,7 @@ export class AgyApiClient {
     this.warmPoolEnabled = warmPoolEnabled !== undefined ? Boolean(warmPoolEnabled) : !this._hasCustomSpawn;
     this.maxWarmProcesses = Math.max(1, Math.min(12, Math.round(Number(maxWarmProcesses) || 4)));
     this.warmIdleTtlMs = Math.max(10_000, Number(warmIdleTtlMs) || 15 * 60_000);
-    this.maxConcurrentTurns = Math.max(1, Math.min(16, Math.round(Number(maxConcurrentTurns) || 2)));
+    this.maxConcurrentTurns = normalizeMaxConcurrentTurns(maxConcurrentTurns, 2);
     this.rateLimitCooldownMs = Math.max(1000, Number(rateLimitCooldownMs) || 45_000);
     this.fatalAuthCooldownMs = Math.max(5000, Number(fatalAuthCooldownMs) || 180_000);
 
@@ -1138,7 +1146,7 @@ export class AgyApiClient {
   }
 
   _acquireGlobalSlot(onCancelHook) {
-    if (this._globalRunningSlots < this.maxConcurrentTurns) {
+    if (this.maxConcurrentTurns === 0 || this._globalRunningSlots < this.maxConcurrentTurns) {
       this._globalRunningSlots += 1;
       return Promise.resolve(true);
     }
@@ -1164,7 +1172,7 @@ export class AgyApiClient {
   }
 
   _releaseGlobalSlot() {
-    if (this._globalRunningSlots > this.maxConcurrentTurns) {
+    if (this.maxConcurrentTurns > 0 && this._globalRunningSlots > this.maxConcurrentTurns) {
       this._globalRunningSlots = Math.max(0, this._globalRunningSlots - 1);
       return;
     }
@@ -1179,12 +1187,15 @@ export class AgyApiClient {
   }
 
   /**
-   * 运行时热更新全局并发上限（1~16），放宽时立即唤醒排队中的会话。
+   * 运行时热更新全局并发上限（0=无限制，1~16=限量），放宽时立即唤醒排队中的会话。
    */
   setMaxConcurrentTurns(nextVal) {
-    const clamped = Math.max(1, Math.min(16, Math.round(Number(nextVal) || 2)));
+    const clamped = normalizeMaxConcurrentTurns(nextVal, 2);
     this.maxConcurrentTurns = clamped;
-    while (this._globalRunningSlots < this.maxConcurrentTurns && this._globalSlotWaiters.length > 0) {
+    while (
+      (this.maxConcurrentTurns === 0 || this._globalRunningSlots < this.maxConcurrentTurns)
+      && this._globalSlotWaiters.length > 0
+    ) {
       const next = this._globalSlotWaiters.shift();
       if (next && !next.settled) {
         this._globalRunningSlots += 1;

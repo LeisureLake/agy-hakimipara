@@ -17,8 +17,10 @@ import {
   DEFAULT_ONEBOT_LAUNCHER_CONFIG,
   normalizeOneBotLauncherConfig,
 } from '../onebot-launcher.js';
-import { DEFAULT_AGY_MODEL, validateSafeAgyBinaryPath } from '../agy-client.js';
+import { DEFAULT_AGY_MODEL, normalizeMaxConcurrentTurns, validateSafeAgyBinaryPath } from '../agy-client.js';
 import { normalizeBiliConfig } from '../bili-client.js';
+import { normalizeCompanionConfig } from '../companion-state.js';
+import { STYLE_STATUS, normalizeGroupStyleConfig } from '../group-style.js';
 import {
   listRoleSnapshots,
   readRoleSnapshot,
@@ -454,8 +456,7 @@ export function createConsoleAdminRoutes(ctx) {
       const file = readConfigObject(configFile);
       const nextAgy = { ...(file.agy ?? {}), backendMode: nextBackendMode, binaryPath: rawBin };
       if (body.maxConcurrentTurns !== undefined) {
-        const rawConc = Number(body.maxConcurrentTurns);
-        const nextMax = Number.isFinite(rawConc) && rawConc >= 1 ? Math.min(16, Math.max(1, Math.round(rawConc))) : 2;
+        const nextMax = normalizeMaxConcurrentTurns(body.maxConcurrentTurns, 2);
         nextAgy.maxConcurrentTurns = nextMax;
         cfg.agy.maxConcurrentTurns = nextMax;
         api.setMaxConcurrentTurns?.(nextMax);
@@ -1400,6 +1401,175 @@ export function createConsoleAdminRoutes(ctx) {
         ctx.releaseLock();
         process.exit(0);
       }, 500);
+      return true;
+    }
+
+    if (req.method === 'GET' && url.pathname === '/api/companion/status') {
+      const cs = ctx.companionState;
+      if (!cs) {
+        sendJson({ ok: false, error: '心情与日程引擎尚未初始化' }, 503);
+        return true;
+      }
+      sendJson({ ok: true, ...cs.getSnapshot() });
+      return true;
+    }
+
+    if (req.method === 'POST' && url.pathname === '/api/companion/config') {
+      const body = await readBody();
+      const incoming = (body && typeof body.config === 'object' && body.config) ? body.config : body;
+      const nextComp = normalizeCompanionConfig({ ...cfg.companion, ...incoming });
+      const configFile = path.join(ROOT, 'config.json');
+      const file = readConfigObject(configFile);
+      file.companion = nextComp;
+      atomicWriteJson(configFile, file);
+      cfg.companion = nextComp;
+      log?.(`控制台：已保存心情与日程配置 (mood=${nextComp.moodEnabled}, schedule=${nextComp.scheduleEnabled}, inject=${nextComp.injectPrompt}, halfLife=${nextComp.moodHalfLifeHours}h)`);
+      const snap = ctx.companionState?.getSnapshot?.() || { config: nextComp };
+      sendJson({ ok: true, ...snap });
+      return true;
+    }
+
+    if (req.method === 'POST' && url.pathname === '/api/companion/mood') {
+      const cs = ctx.companionState;
+      if (!cs) {
+        sendJson({ ok: false, error: '心情与日程引擎尚未初始化' }, 503);
+        return true;
+      }
+      const body = await readBody();
+      const preset = String(body?.preset || '').trim().toLowerCase();
+      let snap;
+      if (preset === 'happy') {
+        snap = cs.setMood({ valence: 62, arousal: 72, reason: '管理员调节：兴高采烈' });
+      } else if (preset === 'calm') {
+        snap = cs.setMood({ valence: 12, arousal: 48, reason: '管理员调节：平静自然' });
+      } else if (preset === 'sleepy') {
+        snap = cs.setMood({ valence: 8, arousal: 20, reason: '管理员调节：犯困打盹' });
+      } else if (preset === 'annoyed') {
+        snap = cs.setMood({ valence: -35, arousal: 66, reason: '管理员调节：有点烦躁' });
+      } else {
+        snap = cs.setMood({
+          valence: body?.valence,
+          arousal: body?.arousal,
+          reason: String(body?.reason || '管理员手动调节').slice(0, 80),
+        });
+      }
+      sendJson({ ok: true, ...snap });
+      return true;
+    }
+
+    if (req.method === 'POST' && url.pathname === '/api/companion/schedule/regenerate') {
+      const cs = ctx.companionState;
+      if (!cs) {
+        sendJson({ ok: false, error: '心情与日程引擎尚未初始化' }, 503);
+        return true;
+      }
+      const snap = cs.regenerateSchedule();
+      log?.(`控制台：已重新生成今日生活日程 (${snap.schedule?.dateStr || ''})`);
+      sendJson({ ok: true, ...snap });
+      return true;
+    }
+
+    if (req.method === 'GET' && url.pathname === '/api/group-styles') {
+      const gm = ctx.groupStyleManager;
+      if (!gm) {
+        sendJson({ ok: false, error: '群风格学习引擎尚未初始化' }, 503);
+        return true;
+      }
+      const scope = String(url.searchParams.get('scope') ?? '').trim();
+      const status = String(url.searchParams.get('status') ?? '').trim();
+      const candidates = typeof ctx.getBiliShareCandidates === 'function'
+        ? ctx.getBiliShareCandidates().filter((c) => c.kind === 'group')
+        : (Array.isArray(cfg.allow?.groups) ? cfg.allow.groups : []).map((g) => ({
+            key: `group:${g}`,
+            kind: 'group',
+            id: String(g),
+            displayName: String(g),
+            label: `QQ群 · group:${g}`,
+          }));
+      sendJson({
+        ok: true,
+        config: normalizeGroupStyleConfig(cfg.groupStyle),
+        stats: gm.getStats(),
+        items: gm.list({ scope, status }),
+        groups: candidates,
+      });
+      return true;
+    }
+
+    if (req.method === 'POST' && url.pathname === '/api/group-styles/config') {
+      const body = await readBody();
+      const incoming = (body && typeof body.config === 'object' && body.config) ? body.config : body;
+      const nextGs = normalizeGroupStyleConfig({ ...cfg.groupStyle, ...incoming });
+      const configFile = path.join(ROOT, 'config.json');
+      const file = readConfigObject(configFile);
+      file.groupStyle = nextGs;
+      atomicWriteJson(configFile, file);
+      cfg.groupStyle = nextGs;
+      log?.(`控制台：已保存按群风格学习配置 (enabled=${nextGs.enabled})`);
+      sendJson({ ok: true, config: nextGs, stats: ctx.groupStyleManager?.getStats?.() });
+      return true;
+    }
+
+    if (req.method === 'POST' && url.pathname === '/api/group-styles/learn') {
+      const gm = ctx.groupStyleManager;
+      if (!gm) {
+        sendJson({ ok: false, error: '群风格学习引擎尚未初始化' }, 503);
+        return true;
+      }
+      const body = await readBody();
+      const scope = String(body?.scope || '').trim();
+      const messages = typeof ctx.getGroupRecentMessagesForStyle === 'function'
+        ? ctx.getGroupRecentMessagesForStyle(scope)
+        : [];
+      const roleName = typeof ctx.getRoleName === 'function' ? ctx.getRoleName() : '哈基米';
+      const res = await gm.learnFromMessages({
+        scope,
+        messages,
+        chatJsonFn: ctx.learnStyleChatJsonFn,
+        roleName,
+      });
+      sendJson({
+        ...res,
+        stats: gm.getStats(),
+        items: gm.list({ scope }),
+      }, res.ok ? 200 : 400);
+      return true;
+    }
+
+    if (req.method === 'POST' && url.pathname === '/api/group-styles/add') {
+      const gm = ctx.groupStyleManager;
+      if (!gm) {
+        sendJson({ ok: false, error: '群风格学习引擎尚未初始化' }, 503);
+        return true;
+      }
+      const body = await readBody();
+      const res = gm.addManual({
+        scope: body?.scope,
+        situation: body?.situation,
+        expression: body?.expression,
+        sample: body?.sample,
+        autoApprove: body?.autoApprove === true,
+      });
+      sendJson({ ...res, stats: gm.getStats() }, res.ok ? 200 : 400);
+      return true;
+    }
+
+    if (req.method === 'POST' && url.pathname === '/api/group-styles/review') {
+      const gm = ctx.groupStyleManager;
+      if (!gm) {
+        sendJson({ ok: false, error: '群风格学习引擎尚未初始化' }, 503);
+        return true;
+      }
+      const body = await readBody();
+      const id = String(body?.id || '').trim();
+      const action = String(body?.action || '').trim().toLowerCase();
+      let res;
+      if (action === 'approve') res = gm.setStatus(id, STYLE_STATUS.APPROVED);
+      else if (action === 'reject') res = gm.setStatus(id, STYLE_STATUS.REJECTED);
+      else if (action === 'pending') res = gm.setStatus(id, STYLE_STATUS.PENDING);
+      else if (action === 'delete') res = gm.remove(id);
+      else res = { ok: false, error: `未知审核动作: ${action}` };
+      sendJson({ ...res, stats: gm.getStats() }, res.ok ? 200 : 400);
       return true;
     }
 

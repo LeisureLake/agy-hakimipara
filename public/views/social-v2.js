@@ -137,7 +137,11 @@ async function loadV2Config() {
     const concSlider = document.getElementById('v2ConcurrencySlider');
     if (probSlider) probSlider.value = String(Math.min(30, Math.max(0, Math.round(Number(w.recommendedProbability ?? 0.05) * 100))));
     if (hourSlider) hourSlider.value = String(Math.min(60, Math.max(5, Math.round(Number(w.maxWakePerHour ?? 12)))));
-    if (concSlider) concSlider.value = String(Math.min(16, Math.max(1, Math.round(Number(r.maxConcurrentTurns ?? 2)))));
+    if (concSlider) {
+      const rawC = r.maxConcurrentTurns;
+      const cVal = rawC === 0 ? 0 : (Number.isFinite(Number(rawC)) && Number(rawC) > 0 ? Math.min(16, Math.max(1, Math.round(Number(rawC)))) : 2);
+      concSlider.value = String(cVal);
+    }
     if (typeof syncWakeSliderLabels === 'function') syncWakeSliderLabels();
     const s = c.send || {};
     document.getElementById('v2BurstEnabled').checked = s.burstEnabled !== false;

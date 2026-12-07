@@ -18,10 +18,12 @@ import {
   normalizeOneBotLauncherConfig,
 } from './onebot-launcher.js';
 import { unwrap, createTurnCollector } from './turn-collector.js';
-import { AgyApiClient, AGY_EFFORT_OPTIONS, DEFAULT_AGY_MODEL, executeAgyCliPrintTurn, normalizeContextGuardConfig, resolveAgyBinary, validateSafeAgyBinaryPath } from './agy-client.js';
+import { AgyApiClient, AGY_EFFORT_OPTIONS, DEFAULT_AGY_MODEL, executeAgyCliPrintTurn, normalizeContextGuardConfig, normalizeMaxConcurrentTurns, resolveAgyBinary, validateSafeAgyBinaryPath } from './agy-client.js';
 import { CODE_ROOT, ensureRuntimeInitialized } from './runtime-paths.js';
 import { resolveCodexBinary } from './codex-imagegen.js';
 import { BiliAuthError, createBiliClient, normalizeBiliConfig, parseRoamShareTargets } from './bili-client.js';
+import { createCompanionStateManager, normalizeCompanionConfig } from './companion-state.js';
+import { createGroupStyleManager, normalizeGroupStyleConfig } from './group-style.js';
 import { createDouyinCdpController } from './douyin-cdp.js';
 import { DEFAULT_DOUYIN_CONFIG, createDouyinWatchManager, normalizeDouyinConfig } from './douyin-watch.js';
 import { createSharedMemoryStore, normalizeSharedMemoryConfig } from './shared-memory.js';
@@ -784,10 +786,7 @@ function loadConfig() {
         const n = Number(file.agy?.turnTimeoutMs);
         return Number.isFinite(n) && n >= 10_000 ? Math.round(n) : 600_000;
       })(),
-      maxConcurrentTurns: (() => {
-        const n = Number(file.agy?.maxConcurrentTurns);
-        return Number.isFinite(n) && n >= 1 ? Math.min(16, Math.max(1, Math.round(n))) : 2;
-      })(),
+      maxConcurrentTurns: normalizeMaxConcurrentTurns(file.agy?.maxConcurrentTurns, 2),
       contextGuard: (file.agy?.contextGuard && typeof file.agy.contextGuard === 'object' && !Array.isArray(file.agy.contextGuard))
         ? { ...file.agy.contextGuard }
         : undefined,
@@ -3746,6 +3745,44 @@ async function main() {
   });
   globalThis.__sqliteMemoryClose = () => sqliteMemory.close();
 
+  cfg.companion = normalizeCompanionConfig(cfg.companion);
+  const companionState = createCompanionStateManager({
+    stateDir: STATE_DIR,
+    getConfig: () => cfg.companion,
+    getRoleName: () => {
+      const r = readRoleState();
+      return String(r?.role || '哈基米').trim() || '哈基米';
+    },
+    log,
+  });
+
+  cfg.groupStyle = normalizeGroupStyleConfig(cfg.groupStyle);
+  const groupStyleManager = createGroupStyleManager({
+    stateDir: STATE_DIR,
+    getConfig: () => cfg.groupStyle,
+    log,
+  });
+
+  function getGroupRecentMessagesForStyle(groupKey) {
+    const key = String(groupKey || '').trim();
+    const m = /^group:(\d{1,20})$/.exec(key);
+    if (!m) return [];
+    const st = socialV2.conversations.get(key);
+    const liveMsgs = Array.isArray(st?.recentMessages) ? st.recentMessages.slice(-40) : [];
+    if (liveMsgs.length >= 6) return liveMsgs;
+    try {
+      const l0 = sqliteMemory.listMemberEvents({ groupId: m[1], limit: 40 });
+      const mapped = (Array.isArray(l0) ? l0 : []).reverse().map((ev) => ({
+        isSelf: Boolean(ev.is_self),
+        sender: ev.nickname || String(ev.user_id || ''),
+        text: ev.text || '',
+      }));
+      return [...mapped, ...liveMsgs].slice(-40);
+    } catch {
+      return liveMsgs;
+    }
+  }
+
   const SEMANTIC_AUX_WS_DIR = path.join(STATE_DIR, 'semantic-aux-workspace');
   try { fs.mkdirSync(SEMANTIC_AUX_WS_DIR, { recursive: true }); } catch {}
 
@@ -3929,6 +3966,10 @@ async function main() {
       return semanticAux.chatJson({ systemPrompt: sys, userPrompt: usr, timeoutMs: 25000 });
     },
     onShareToMemory: async (summary) => {
+      try {
+        companionState.recordRealActivity({ activity: `刷抖音看了：${String(summary || '').slice(0, 40)}`, source: 'douyin' });
+        companionState.nudgeMood({ dValence: 6, dArousal: 4, reason: '刷到有意思的抖音视频', source: 'douyin' });
+      } catch {}
       if (!cfg.douyin?.syncToSharedMemory) return;
       try {
         sharedMemory.upsert({
@@ -4021,6 +4062,10 @@ async function main() {
         return { ok: true, ...pick };
       }
       const v = pick.video;
+      try {
+        companionState.recordRealActivity({ activity: `刚逛B站看了《${String(v.title || v.bvid).slice(0, 32)}》`, source: 'bilibili' });
+        companionState.nudgeMood({ dValence: 5, dArousal: 3, reason: '逛B站刷到新鲜视频', source: 'bilibili' });
+      } catch {}
       const subPreview = v.subtitle?.lines?.length
         ? `【字幕节选 (${v.subtitle.lanDoc || v.subtitle.lan})】\n${v.subtitle.lines.slice(0, 25).join('\n')}`
         : '【字幕】（无字幕轨道；如需细看画面可调用 bili_read_video 并传 visual="grid" 查看 3×3 九宫格雪碧图）';
@@ -5407,6 +5452,18 @@ async function main() {
       BiliAuthError,
       normalizeBiliConfig,
       parseRoamShareTargets,
+      companionState,
+      normalizeCompanionConfig,
+      groupStyleManager,
+      normalizeGroupStyleConfig,
+      getGroupRecentMessagesForStyle,
+      learnStyleChatJsonFn: ({ systemPrompt, userPrompt, timeoutMs }) => {
+        const sc = cfg.semanticAux || {};
+        if (sc.backend === 'openai-compatible' && !String(sc.openaiBaseUrl || '').trim()) {
+          return Promise.resolve(null);
+        }
+        return semanticAux.chatJson({ systemPrompt, userPrompt, timeoutMs });
+      },
       getBiliShareCandidates,
       isSessionAllowedInCurrentMode,
       douyinCdp,
@@ -9357,6 +9414,11 @@ async function main() {
                 reason: evalOut.reason,
                 source: 'llm_bg',
               });
+              try {
+                const d = Number(evalOut.delta) || 0;
+                if (d > 0) companionState.nudgeMood({ dValence: Math.min(8, d * 2), dArousal: 2, reason: `${nick || '群友'}聊天聊得很投缘`, source: 'affection' });
+                else if (d < 0 && !evalOut.isFriendlyBanter) companionState.nudgeMood({ dValence: Math.max(-12, d * 2.5), dArousal: 5, reason: `${nick || '群友'}让猫猫有点不开心`, source: 'affection' });
+              } catch {}
             }
           } catch {}
         })();
@@ -10025,6 +10087,10 @@ async function main() {
     if (lastMsgUnfinished) statusBits.push('对方可能没说完');
     if (lastAiMin != null) statusBits.push(`你上次发言 ${lastAiMin} 分钟前`);
     const statusLine = `【此刻状态】${statusBits.join('；')}\n\n`;
+    const companionText = companionState.buildPromptLine();
+    const companionLine = companionText ? `${companionText}\n\n` : '';
+    const groupStyleText = key.startsWith('group:') ? groupStyleManager.buildPromptInjection(key) : '';
+    const groupStyleLine = groupStyleText ? `${groupStyleText}\n\n` : '';
     const wc = st.wakeConfig || {};
     const wcTr = wc.triggers || {};
     const wcMode = wc.mode === 'active' ? '活跃' : '潜水';
@@ -10049,7 +10115,7 @@ async function main() {
       : '';
     // 时间感放在 base 的最末尾：紧接着就是【唤醒】原因与行动指令，位置最显眼。
     const timeSenseLine = buildTimeSenseLine(st);
-    const base = roleLine + identityLine + tokenLine + initialPromptLine + antiAiLine + proactiveLine + stickerLine + imageGenLine + replyLine + statusLine + wakeLine + sharedMemLine + sqliteMemLine + affectionGuideLine + memoryLine + crossGroupLine + carryoverLine + participationLine + preSleepLine + timeSenseLine;
+    const base = roleLine + identityLine + tokenLine + initialPromptLine + antiAiLine + proactiveLine + stickerLine + imageGenLine + replyLine + companionLine + groupStyleLine + statusLine + wakeLine + sharedMemLine + sqliteMemLine + affectionGuideLine + memoryLine + crossGroupLine + carryoverLine + participationLine + preSleepLine + timeSenseLine;
     // 唤醒原因里的那条消息本身多旧：`atMention@seq194` 这种形态能反查到原消息。
     const triggeredSeq = wakeReasonSeq(reason);
     const triggeredMsg = triggeredSeq ? findV2MessageBySeq(st, triggeredSeq) : null;

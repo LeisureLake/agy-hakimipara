@@ -453,7 +453,7 @@ function setMemTopTab(tab) {
     btn.classList.toggle('is-active', active);
     btn.setAttribute('aria-selected', active ? 'true' : 'false');
   });
-  const panes = { users: 'memPaneUsers', affection: 'memPaneAffection', groups: 'memPaneGroups', conflicts: 'memPaneConflicts', events: 'memPaneEvents' };
+  const panes = { users: 'memPaneUsers', affection: 'memPaneAffection', groups: 'memPaneGroups', conflicts: 'memPaneConflicts', events: 'memPaneEvents', recalls: 'memPaneRecalls' };
   for (const [k, id] of Object.entries(panes)) {
     const el = document.getElementById(id);
     if (el) el.hidden = k !== tab;
@@ -462,6 +462,7 @@ function setMemTopTab(tab) {
   if (tab === 'groups') void loadMemGroupTab();
   if (tab === 'conflicts') void loadMemConflictsTab();
   if (tab === 'events') void loadRawEventsTimeline();
+  if (tab === 'recalls') void loadMemRecallsTab();
 }
 
 function renderChipEditor(editorId, arr, placeholder, onChange) {
@@ -2077,5 +2078,48 @@ document.getElementById('semAuxSyncEmbedBtn')?.addEventListener('click', async f
     }
   } finally {
     this.disabled = false;
+  }
+});
+
+// ── 唤醒注入透视（RRF / MMR / TTL 实际送模记忆排查） ─────────────────────────
+async function loadMemRecallsTab() {
+  const listEl = document.getElementById('memRecallsList');
+  const cntBadge = document.getElementById('memTabRecallsCnt');
+  const scope = document.getElementById('memRecallsScopeInput')?.value?.trim() || '';
+  if (listEl) listEl.innerHTML = '<div class="mem-empty-hint">正在加载最近唤醒记忆注入日志…</div>';
+  try {
+    const q = new URLSearchParams({ limit: '40' });
+    if (scope) q.set('scope', scope);
+    const r = await api(`/api/memory-v2/recalls?${q.toString()}`);
+    const recalls = Array.isArray(r?.recalls) ? r.recalls : [];
+    if (cntBadge) cntBadge.textContent = String(recalls.length);
+    if (!listEl) return;
+    if (!recalls.length) {
+      listEl.innerHTML = '<div class="mem-empty-hint">暂无唤醒记忆注入记录（在发言模式下触发 QQ 回复并命长期记忆后自动写入）。</div>';
+      return;
+    }
+    listEl.innerHTML = recalls.map((rec) => {
+      const timeStr = rec.createdAt ? new Date(rec.createdAt).toLocaleString('zh-CN', { hour12: false }) : '--';
+      return (
+        `<div style="padding:10px 12px;border-radius:10px;border:1px solid rgba(148,163,184,0.18);background:rgba(148,163,184,0.06);margin-bottom:8px">` +
+        `<div style="display:flex;justify-content:space-between;gap:8px;flex-wrap:wrap;font-size:12px">` +
+        `<div><code>${esc(rec.scope || 'global')}</code>${rec.speakerId ? ` · 发言者 <code>${esc(rec.speakerId)}</code>` : ''} · <b>命中 ${rec.hitCount || 0} 项</b></div>` +
+        `<span class="meta">${esc(timeStr)}</span>` +
+        `</div>` +
+        (rec.query ? `<div class="meta" style="margin-top:4px">触发查询词：${esc(rec.query)}</div>` : '') +
+        `<pre style="margin:6px 0 0;padding:8px 10px;border-radius:8px;background:rgba(15,23,42,0.35);white-space:pre-wrap;font-size:12px;line-height:1.5">${esc(rec.preview || '')}</pre>` +
+        `</div>`
+      );
+    }).join('');
+  } catch (err) {
+    if (listEl) listEl.innerHTML = `<div class="mem-empty-hint">加载失败：${esc(err?.message ?? err)}</div>`;
+  }
+}
+
+document.getElementById('memRecallsRefreshBtn')?.addEventListener('click', () => void loadMemRecallsTab());
+document.getElementById('memRecallsScopeInput')?.addEventListener('keydown', (ev) => {
+  if (ev.key === 'Enter') {
+    ev.preventDefault();
+    void loadMemRecallsTab();
   }
 });

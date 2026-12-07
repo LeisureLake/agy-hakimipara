@@ -218,8 +218,16 @@ function syncWakeSliderLabels() {
   const concNote = document.getElementById('v2ConcurrencyRiskNote');
   if (concSlider && concLabel) {
     setLgSliderPct(concSlider);
-    const conc = Math.max(1, Math.min(16, Math.round(Number(concSlider.value) || 2)));
-    if (conc <= 2) {
+    const rawConcVal = concSlider.value === '' ? 2 : Number(concSlider.value);
+    const conc = rawConcVal === 0 ? 0 : (Number.isFinite(rawConcVal) && rawConcVal > 0 ? Math.min(16, Math.max(1, Math.round(rawConcVal))) : 2);
+    if (conc === 0) {
+      concLabel.textContent = '0（∞ 无限制 · 高风险）';
+      concLabel.style.color = '#ef4444';
+      if (concNote) {
+        concNote.textContent = '🚨 无限制并发（0）：所有群聊与私聊消息立即并行唤醒，极易触发上游 API 429 限流/熔断与高额度消耗！';
+        concNote.style.color = '#ef4444';
+      }
+    } else if (conc <= 2) {
       concLabel.textContent = `${conc} 路并发（推荐默认，超限自动排队）`;
       concLabel.style.color = 'var(--accent)';
       if (concNote) {
@@ -279,8 +287,13 @@ document.getElementById('v2ApplyWakeSlidersBtn')?.addEventListener('click', asyn
   const stickerProb = stickerSlider
     ? Math.min(1, Math.max(0, Number((Number(stickerSlider.value) / 100).toFixed(2))))
     : null;
-  const concVal = concSlider
-    ? Math.max(1, Math.min(16, Math.round(Number(concSlider.value) || 2)))
+  const concVal = concSlider && concSlider.value !== ''
+    ? (() => {
+        const raw = Number(concSlider.value);
+        if (!Number.isFinite(raw)) return 2;
+        const r = Math.round(raw);
+        return r <= 0 ? 0 : Math.min(16, Math.max(1, r));
+      })()
     : null;
   this.disabled = true;
   if (msgEl) {
@@ -302,8 +315,8 @@ document.getElementById('v2ApplyWakeSlidersBtn')?.addEventListener('click', asyn
       if (typeof renderV2WakeMonitor === 'function') void renderV2WakeMonitor();
       const countText = r.forceSyncedCount ? `，已刷新 ${r.forceSyncedCount} 个存量会话` : '';
       const stkText = stickerProb !== null ? ` · 表情 ${Math.round(stickerProb * 100)}%` : '';
-      const concText = concVal !== null ? ` · 并发 ${concVal} 路` : '';
-      const riskWarn = concVal !== null && concVal > 2 ? '（注意上游限流与额度消耗）' : '';
+      const concText = concVal !== null ? (concVal === 0 ? ' · 并发 无限制' : ` · 并发 ${concVal} 路`) : '';
+      const riskWarn = concVal !== null && (concVal === 0 || concVal > 2) ? '（注意上游限流与额度消耗）' : '';
       if (msgEl) {
         msgEl.textContent = `✅ 已设为 ${Math.round(prob * 100)}% / 每小时 ${hourLimit} 次${stkText}${concText}${countText}`;
         msgEl.className = 'meta ok';

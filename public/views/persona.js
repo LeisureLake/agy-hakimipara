@@ -409,6 +409,12 @@ async function loadRoleSnapshots(name) {
 
 let lastRolesRenderSig = '';
 async function refreshRoles({ force = false } = {}) {
+  if (typeof refreshCompanionState === 'function') {
+    void refreshCompanionState({ fillForm: !compFormLoaded });
+  }
+  if (typeof refreshGroupStyles === 'function') {
+    void refreshGroupStyles();
+  }
   try {
     const r = await api('/api/roles');
     if (r.limits?.injectMaxChars) {
@@ -556,4 +562,302 @@ async function refreshSimPrompt() {
     setSimMsg('读取失败：' + (error?.message ?? error), false);
   }
 }
+
+// ── 动态二维心情与每日生活日程 ──────────────────────────────────────────────
+let compFormLoaded = false;
+
+function renderCompanionState(data, { fillForm = false } = {}) {
+  const mood = data?.mood || {};
+  const cfg = data?.config || {};
+  const sch = data?.schedule || {};
+
+  const badge = document.getElementById('compMoodBadge');
+  if (badge) {
+    badge.textContent = `${mood.icon || '😌'} ${mood.label || '平静自然'}${mood.isLateNight ? ' · 🌙深夜时段' : ''}`;
+    if (mood.color) badge.style.borderColor = mood.color;
+  }
+  const reasonEl = document.getElementById('compMoodReason');
+  if (reasonEl) {
+    const tonePart = mood.toneHint ? `语气倾向：${mood.toneHint}` : '';
+    const srcPart = mood.lastReason ? `最近波动原因：${mood.lastReason}` : '';
+    reasonEl.textContent = [tonePart, srcPart].filter(Boolean).join(' ｜ ') || '按日常节奏运转中';
+  }
+
+  const v = Number.isFinite(Number(mood.valence)) ? Number(mood.valence) : 12;
+  const a = Number.isFinite(Number(mood.arousal)) ? Number(mood.arousal) : 48;
+  const vVal = document.getElementById('compValenceVal');
+  const vBar = document.getElementById('compValenceBar');
+  const aVal = document.getElementById('compArousalVal');
+  const aBar = document.getElementById('compArousalBar');
+  if (vVal) vVal.textContent = v >= 0 ? `+${v}` : String(v);
+  if (vBar) vBar.style.width = `${Math.min(100, Math.max(0, Math.round(((v + 100) / 200) * 100)))}%`;
+  if (aVal) aVal.textContent = String(a);
+  if (aBar) aBar.style.width = `${Math.min(100, Math.max(0, Math.round(a)))}%`;
+
+  if (fillForm || !compFormLoaded) {
+    compFormLoaded = true;
+    const setChk = (id, flag) => { const el = document.getElementById(id); if (el) el.checked = Boolean(flag); };
+    setChk('compMoodEnabled', cfg.moodEnabled !== false);
+    setChk('compScheduleEnabled', cfg.scheduleEnabled !== false);
+    setChk('compInjectPrompt', cfg.injectPrompt !== false);
+  }
+
+  const dateEl = document.getElementById('compScheduleDate');
+  if (dateEl) dateEl.textContent = sch.dateStr || '--';
+  const realEl = document.getElementById('compRealActNote');
+  if (realEl) {
+    realEl.textContent = sch.realActivityActive && sch.realActivity?.activity
+      ? `🔥 实时动态覆盖中：${sch.realActivity.activity}`
+      : '';
+  }
+
+  const listEl = document.getElementById('compScheduleList');
+  if (listEl) {
+    const slots = Array.isArray(sch.slots) ? sch.slots : [];
+    const curIdx = Number.isInteger(sch.currentSlotIndex) ? sch.currentSlotIndex : -1;
+    listEl.innerHTML = slots.length
+      ? slots.map((s, idx) => {
+        const isCur = idx === curIdx;
+        const border = isCur ? '1.5px solid rgba(16,185,129,0.72)' : '1px solid rgba(148,163,184,0.18)';
+        const bg = isCur ? 'rgba(16,185,129,0.10)' : 'rgba(148,163,184,0.06)';
+        return (
+          `<div style="padding:8px 10px;border-radius:10px;border:${border};background:${bg}">` +
+          `<div style="font-size:12px;font-weight:600">${isCur ? '🟢 此刻 · ' : ''}${esc(s.label)} <span class="meta">(${esc(s.rangeText)})</span></div>` +
+          `<div class="meta" style="margin-top:4px">${esc(s.activity)}</div>` +
+          `</div>`
+        );
+      }).join('')
+      : '<span class="meta">暂无今日日程</span>';
+  }
+
+  const previewEl = document.getElementById('compPromptPreview');
+  if (previewEl) {
+    previewEl.textContent = data?.promptPreview
+      ? `唤醒实际注入预览：${data.promptPreview}`
+      : '当前已关闭唤醒注入，不会向对话追加心情与日常行。';
+  }
+}
+
+async function refreshCompanionState({ fillForm = false } = {}) {
+  try {
+    const r = await api('/api/companion/status');
+    if (r?.ok) renderCompanionState(r, { fillForm });
+  } catch {}
+}
+
+document.querySelectorAll('[data-comp-preset]').forEach((btn) => {
+  btn.addEventListener('click', async () => {
+    const preset = btn.dataset.compPreset || 'calm';
+    btn.disabled = true;
+    try {
+      const r = await api('/api/companion/mood', 'POST', { preset });
+      if (r?.ok) {
+        renderCompanionState(r, { fillForm: false });
+        showConsoleToast(`已调整心情为「${r.mood?.label || preset}」`);
+      }
+    } finally {
+      btn.disabled = false;
+    }
+  });
+});
+
+document.getElementById('compSaveCfgBtn')?.addEventListener('click', async function () {
+  const msgEl = document.getElementById('compCfgMsg');
+  this.disabled = true;
+  if (msgEl) { msgEl.textContent = '保存中…'; msgEl.className = 'meta'; }
+  try {
+    const payload = {
+      moodEnabled: Boolean(document.getElementById('compMoodEnabled')?.checked),
+      scheduleEnabled: Boolean(document.getElementById('compScheduleEnabled')?.checked),
+      injectPrompt: Boolean(document.getElementById('compInjectPrompt')?.checked),
+    };
+    const r = await api('/api/companion/config', 'POST', { config: payload });
+    if (r?.ok) {
+      renderCompanionState(r, { fillForm: true });
+      if (msgEl) { msgEl.textContent = '✅ 已保存并立即生效'; msgEl.className = 'meta ok'; }
+      showConsoleToast('✅ 已保存心情与日程开关');
+    } else if (msgEl) {
+      msgEl.textContent = '❌ ' + (r?.error || '保存失败');
+      msgEl.className = 'meta err';
+    }
+  } finally {
+    this.disabled = false;
+  }
+});
+
+document.getElementById('compRegenScheduleBtn')?.addEventListener('click', async function () {
+  this.disabled = true;
+  try {
+    const r = await api('/api/companion/schedule/regenerate', 'POST', {});
+    if (r?.ok) {
+      renderCompanionState(r, { fillForm: false });
+      showConsoleToast('📅 已重新生成今日生活日程');
+    }
+  } finally {
+    this.disabled = false;
+  }
+});
+
+// ── 按群说话风格学习与审核流 ──────────────────────────────────────────────────
+const gsUiState = { status: '', scope: '', cfgLoaded: false };
+
+function renderGroupStyles(data) {
+  const cfg = data?.config || {};
+  const stats = data?.stats || {};
+  const items = Array.isArray(data?.items) ? data.items : [];
+  const groups = Array.isArray(data?.groups) ? data.groups : [];
+
+  const pendingBadge = document.getElementById('gsPendingBadge');
+  if (pendingBadge) {
+    const pCnt = Number(stats.pending) || 0;
+    const aCnt = Number(stats.approved) || 0;
+    pendingBadge.textContent = `待审 ${pCnt} · 已启用 ${aCnt}`;
+    pendingBadge.className = pCnt > 0 ? 'pill y' : 'pill g';
+  }
+  if (!gsUiState.cfgLoaded) {
+    gsUiState.cfgLoaded = true;
+    const chk = document.getElementById('gsEnabled');
+    if (chk) chk.checked = cfg.enabled !== false;
+  }
+
+  const sel = document.getElementById('gsGroupSelect');
+  if (sel && groups.length) {
+    const prev = sel.value;
+    const opts = ['<option value="">全部白名单群</option>'];
+    for (const g of groups) {
+      opts.push(`<option value="${esc(g.key)}">${esc(g.label || g.key)}</option>`);
+    }
+    sel.innerHTML = opts.join('');
+    if (prev && [...sel.options].some((o) => o.value === prev)) {
+      sel.value = prev;
+    } else if (!gsUiState.scope && groups[0]?.key) {
+      sel.value = groups[0].key;
+      gsUiState.scope = groups[0].key;
+    }
+  }
+
+  const box = document.getElementById('gsList');
+  if (!box) return;
+  if (!items.length) {
+    box.innerHTML = '<span class="meta">当前筛选条件下暂无群聊画风条目；可选中一个群点击「✨ 从本群近期聊天学习画风」或手动添加。</span>';
+    return;
+  }
+  box.innerHTML = items.map((it) => {
+    const statusPill = it.status === 'approved'
+      ? '<span class="pill g">✅ 已批准</span>'
+      : (it.status === 'rejected' ? '<span class="pill r">❌ 已拒绝</span>' : '<span class="pill y">⏳ 待审核</span>');
+    const btns = [];
+    if (it.status !== 'approved') btns.push(`<button type="button" class="small primary" data-gs-act="approve" data-gs-id="${esc(it.id)}">✅ 批准</button>`);
+    if (it.status !== 'rejected') btns.push(`<button type="button" class="small" data-gs-act="reject" data-gs-id="${esc(it.id)}">❌ 拒绝</button>`);
+    if (it.status !== 'pending') btns.push(`<button type="button" class="small" data-gs-act="pending" data-gs-id="${esc(it.id)}">↩ 撤回待审</button>`);
+    btns.push(`<button type="button" class="small danger" data-gs-act="delete" data-gs-id="${esc(it.id)}">🗑️</button>`);
+    return (
+      `<div style="padding:10px 12px;border-radius:10px;border:1px solid rgba(148,163,184,0.18);background:rgba(148,163,184,0.06);display:flex;justify-content:space-between;gap:10px;flex-wrap:wrap;align-items:center">` +
+      `<div style="flex:1;min-width:240px">` +
+      `<div style="display:flex;align-items:center;gap:6px;flex-wrap:wrap">${statusPill}<code>${esc(it.scope)}</code><strong>${esc(it.situation)}</strong> → <span>${esc(it.expression)}</span></div>` +
+      (it.sample ? `<div class="meta" style="margin-top:4px">群友原话参考：${esc(it.sample)}</div>` : '') +
+      `</div>` +
+      `<div style="display:flex;gap:6px;flex-wrap:wrap">${btns.join('')}</div>` +
+      `</div>`
+    );
+  }).join('');
+
+  box.querySelectorAll('[data-gs-act]').forEach((btn) => {
+    btn.addEventListener('click', async () => {
+      const id = btn.dataset.gsId || '';
+      const action = btn.dataset.gsAct || '';
+      btn.disabled = true;
+      try {
+        const r = await api('/api/group-styles/review', 'POST', { id, action });
+        if (r?.ok) {
+          showConsoleToast(action === 'approve' ? '✅ 已批准并生效于对应群聊' : '已更新审核状态');
+          await refreshGroupStyles();
+        }
+      } finally {
+        btn.disabled = false;
+      }
+    });
+  });
+}
+
+async function refreshGroupStyles() {
+  try {
+    const q = new URLSearchParams();
+    if (gsUiState.scope) q.set('scope', gsUiState.scope);
+    if (gsUiState.status) q.set('status', gsUiState.status);
+    const r = await api(`/api/group-styles?${q.toString()}`);
+    if (r?.ok) renderGroupStyles(r);
+  } catch {}
+}
+
+document.getElementById('gsGroupSelect')?.addEventListener('change', (ev) => {
+  gsUiState.scope = ev.target.value || '';
+  void refreshGroupStyles();
+});
+document.querySelectorAll('[data-gs-status]').forEach((btn) => {
+  btn.addEventListener('click', () => {
+    gsUiState.status = btn.dataset.gsStatus || '';
+    document.querySelectorAll('[data-gs-status]').forEach((b) => b.classList.toggle('is-active', b === btn));
+    void refreshGroupStyles();
+  });
+});
+document.getElementById('gsRefreshBtn')?.addEventListener('click', () => void refreshGroupStyles());
+document.getElementById('gsSaveCfgBtn')?.addEventListener('click', async function () {
+  this.disabled = true;
+  try {
+    const enabled = Boolean(document.getElementById('gsEnabled')?.checked);
+    const r = await api('/api/group-styles/config', 'POST', { enabled });
+    if (r?.ok) {
+      showConsoleToast(enabled ? '✅ 已启用按群画风注入' : '已暂停按群画风注入');
+      await refreshGroupStyles();
+    }
+  } finally {
+    this.disabled = false;
+  }
+});
+document.getElementById('gsLearnBtn')?.addEventListener('click', async function () {
+  const scope = document.getElementById('gsGroupSelect')?.value || '';
+  const msg = document.getElementById('gsLearnMsg');
+  if (!scope) {
+    showConsoleToast('请先在下拉框选择一个具体 QQ 群');
+    return;
+  }
+  this.disabled = true;
+  if (msg) { msg.textContent = '⏳ 正在分析本群近期聊天…'; msg.className = 'meta'; }
+  try {
+    const r = await api('/api/group-styles/learn', 'POST', { scope });
+    if (r?.ok) {
+      const cnt = Array.isArray(r.added) ? r.added.length : 0;
+      if (msg) { msg.textContent = `✅ 从 ${r.sampledCount || 0} 条聊天提炼了 ${cnt} 条待审画风`; msg.className = 'meta ok'; }
+      showConsoleToast(`✨ 提炼 ${cnt} 条待审群画风`);
+      await refreshGroupStyles();
+    } else {
+      if (msg) { msg.textContent = '❌ ' + (r?.error || '提取失败'); msg.className = 'meta err'; }
+      showConsoleToast('❌ ' + (r?.error || '提取失败'));
+    }
+  } finally {
+    this.disabled = false;
+  }
+});
+
+async function submitManualGroupStyle(autoApprove) {
+  const scope = document.getElementById('gsGroupSelect')?.value || '';
+  const sitEl = document.getElementById('gsAddSit');
+  const expEl = document.getElementById('gsAddExp');
+  const situation = sitEl?.value?.trim() || '';
+  const expression = expEl?.value?.trim() || '';
+  if (!scope) { showConsoleToast('请先选择一个具体 QQ 群'); return; }
+  if (!situation || !expression) { showConsoleToast('请填写情境和表达风格'); return; }
+  const r = await api('/api/group-styles/add', 'POST', { scope, situation, expression, autoApprove });
+  if (r?.ok) {
+    if (sitEl) sitEl.value = '';
+    if (expEl) expEl.value = '';
+    showConsoleToast(autoApprove ? '⚡ 已添加并批准启用' : '➕ 已加入待审列表');
+    await refreshGroupStyles();
+  } else {
+    showConsoleToast('❌ ' + (r?.error || '添加失败'));
+  }
+}
+document.getElementById('gsAddBtn')?.addEventListener('click', () => void submitManualGroupStyle(false));
+document.getElementById('gsAddApprovedBtn')?.addEventListener('click', () => void submitManualGroupStyle(true));
 

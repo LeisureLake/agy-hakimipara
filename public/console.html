@@ -4767,12 +4767,12 @@ button:active:not(:disabled) {
     background: rgba(127, 127, 127, 0.05);
   }
   .wake-slider-bar {
-    display: flex;
-    flex-wrap: wrap;
-    align-items: center;
-    gap: 14px;
+    display: grid;
+    grid-template-columns: repeat(4, minmax(0, 1fr));
+    align-items: stretch;
+    gap: 10px 12px;
     margin: 8px 0;
-    padding: 13px 15px;
+    padding: 12px 14px;
     border-radius: 16px;
     border: 1px solid var(--card-border);
     background: var(--surface-chip);
@@ -4780,19 +4780,52 @@ button:active:not(:disabled) {
     -webkit-backdrop-filter: blur(20px) saturate(180%);
     box-shadow: var(--jelly-well);
   }
+  @media (max-width: 1100px) {
+    .wake-slider-bar {
+      grid-template-columns: repeat(2, minmax(0, 1fr));
+    }
+  }
+  @media (max-width: 640px) {
+    .wake-slider-bar {
+      grid-template-columns: 1fr;
+    }
+  }
   .wake-slider-item {
-    flex: 1 1 240px;
-    min-width: 220px;
+    min-width: 0;
+    padding: 10px 12px;
+    border-radius: 12px;
+    background: rgba(148, 163, 184, 0.06);
+    border: 1px solid rgba(148, 163, 184, 0.14);
     display: flex;
     flex-direction: column;
-    gap: 8px;
+    justify-content: space-between;
+    gap: 10px;
   }
   .wake-slider-head {
     display: flex;
-    align-items: baseline;
-    justify-content: space-between;
-    gap: 8px;
+    flex-direction: column;
+    align-items: flex-start;
+    gap: 3px;
     font-size: 12.5px;
+  }
+  .wake-slider-head label {
+    white-space: nowrap;
+  }
+  .wake-slider-head strong {
+    font-size: 12px;
+    line-height: 1.35;
+    text-align: left;
+    word-break: keep-all;
+  }
+  .wake-slider-footer {
+    grid-column: 1 / -1;
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 12px;
+    flex-wrap: wrap;
+    padding-top: 8px;
+    border-top: 1px solid rgba(148, 163, 184, 0.14);
   }
   /* ── Apple Liquid Glass 液态玻璃果冻折射透镜滑块 ─────────────────────────── */
   .lg-lens-slider {
@@ -7267,7 +7300,7 @@ button:active:not(:disabled) {
                 </select>
                 <button type="button" class="small" id="biliRoamTargetAddBtn">➕ 添加目标</button>
               </div>
-              <input type="text" id="biliRoamShareTarget" placeholder="留空默认发主人 B 站私信；多目标逗号分隔（兼容中文冒号），如 group:1311277, bili-dm">
+              <input type="text" id="biliRoamShareTarget" placeholder="留空默认发主人 B 站私信；多目标逗号分隔（兼容中文冒号），如 group:123456, bili-dm">
               <div id="biliRoamTargetChips" style="display:flex;flex-wrap:wrap;gap:6px;margin-top:6px"></div>
             </div>
           </div>
@@ -7824,6 +7857,112 @@ button:active:not(:disabled) {
         </div>
       </details>
     </section>
+
+    <section id="section-companion-state" data-page="persona" class="card span-all">
+      <div class="bili-section-head" style="flex-wrap:wrap;gap:8px">
+        <h2 style="margin:0">💗 动态二维心情与今日生活日程（0-Token 活人感引擎）</h2>
+        <span class="pill g" id="compMoodBadge">😌 平静自然</span>
+      </div>
+      <div class="meta" id="compMoodReason" style="margin-top:4px">根据闲聊互动、看片动态与作息时间自然变化，深夜自动犯困，唤醒仅注入单行极简提示。</div>
+
+      <div class="row" style="gap:16px;flex-wrap:wrap;margin-top:12px">
+        <div style="flex:1;min-width:220px;padding:10px 12px;border-radius:10px;background:rgba(148,163,184,0.08);border:1px solid rgba(148,163,184,0.18)">
+          <div style="display:flex;justify-content:space-between;font-size:12px;margin-bottom:6px">
+            <span>愉悦度（Valence: -100 ~ +100）</span>
+            <strong id="compValenceVal">+12</strong>
+          </div>
+          <div style="height:8px;border-radius:999px;background:rgba(148,163,184,0.2);overflow:hidden">
+            <div id="compValenceBar" style="height:100%;width:56%;background:linear-gradient(90deg,#10b981,#f59e0b);transition:width .25s ease"></div>
+          </div>
+        </div>
+        <div style="flex:1;min-width:220px;padding:10px 12px;border-radius:10px;background:rgba(148,163,184,0.08);border:1px solid rgba(148,163,184,0.18)">
+          <div style="display:flex;justify-content:space-between;font-size:12px;margin-bottom:6px">
+            <span>精力值（Arousal: 0 ~ 100）</span>
+            <strong id="compArousalVal">48</strong>
+          </div>
+          <div style="height:8px;border-radius:999px;background:rgba(148,163,184,0.2);overflow:hidden">
+            <div id="compArousalBar" style="height:100%;width:48%;background:linear-gradient(90deg,#6366f1,#0ea5e9);transition:width .25s ease"></div>
+          </div>
+        </div>
+      </div>
+
+      <div class="row" style="gap:8px;flex-wrap:wrap;margin-top:10px;align-items:center">
+        <span class="meta">快捷拨动心情：</span>
+        <button type="button" class="small" data-comp-preset="happy">🤩 兴高采烈</button>
+        <button type="button" class="small" data-comp-preset="calm">😌 平静自然</button>
+        <button type="button" class="small" data-comp-preset="sleepy">😪 犯困打盹</button>
+        <button type="button" class="small" data-comp-preset="annoyed">😤 有点烦躁</button>
+      </div>
+
+      <div class="row" style="gap:14px;flex-wrap:wrap;margin-top:12px;align-items:center">
+        <label style="display:inline-flex;align-items:center;gap:6px;margin:0;cursor:pointer">
+          <input type="checkbox" id="compMoodEnabled" checked> 启用动态心情变化与自然衰减
+        </label>
+        <label style="display:inline-flex;align-items:center;gap:6px;margin:0;cursor:pointer">
+          <input type="checkbox" id="compScheduleEnabled" checked> 启用每日 6 时段生活日程
+        </label>
+        <label style="display:inline-flex;align-items:center;gap:6px;margin:0;cursor:pointer">
+          <input type="checkbox" id="compInjectPrompt" checked> 唤醒时注入单行【心情与日常】
+        </label>
+        <button type="button" class="small primary" id="compSaveCfgBtn">💾 保存开关</button>
+        <span class="meta" id="compCfgMsg" role="status"></span>
+      </div>
+
+      <div style="margin-top:14px;padding-top:12px;border-top:1px solid rgba(148,163,184,0.16)">
+        <div class="row" style="justify-content:space-between;align-items:center;gap:8px;flex-wrap:wrap">
+          <div>
+            <strong>📅 今日生活轨迹（<span id="compScheduleDate">--</span>）</strong>
+            <span class="meta" id="compRealActNote" style="margin-left:8px"></span>
+          </div>
+          <button type="button" class="small" id="compRegenScheduleBtn">🔄 重新生成今日日程</button>
+        </div>
+        <div id="compScheduleList" style="display:grid;grid-template-columns:repeat(auto-fit,minmax(220px,1fr));gap:8px;margin-top:8px">
+          <span class="meta">加载中…</span>
+        </div>
+        <div class="meta" id="compPromptPreview" style="margin-top:8px;opacity:.85"></div>
+      </div>
+    </section>
+
+    <section id="section-group-styles" data-page="persona" class="card span-all">
+      <div class="bili-section-head" style="flex-wrap:wrap;gap:8px">
+        <h2 style="margin:0">🎭 按群说话风格学习与审核流（去 AI 味）</h2>
+        <div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap">
+          <span class="pill y" id="gsPendingBadge">待审 0</span>
+          <label style="display:inline-flex;align-items:center;gap:5px;margin:0;cursor:pointer">
+            <input type="checkbox" id="gsEnabled" checked> 启用按群画风注入
+          </label>
+          <button type="button" class="small" id="gsSaveCfgBtn">💾 保存开关</button>
+        </div>
+      </div>
+      <div class="meta" style="margin-top:4px">从各群真实群聊中提炼「情境 → 群友接话画风」，<b>提取结果强制先入待审列表</b>；管理员点「批准」后才按群注入（每个群独立不串味，绝不污染主干角色卡）。</div>
+
+      <div class="row" style="gap:8px;flex-wrap:wrap;margin-top:10px;align-items:center">
+        <select id="gsGroupSelect" style="min-width:220px;flex:1" aria-label="选择学习或筛选的QQ群">
+          <option value="">-- 选择白名单 QQ 群 --</option>
+        </select>
+        <button type="button" class="small primary" id="gsLearnBtn">✨ 从本群近期聊天学习画风</button>
+        <button type="button" class="small" id="gsRefreshBtn">↻ 刷新</button>
+        <span class="meta" id="gsLearnMsg" role="status"></span>
+      </div>
+
+      <div class="mem-filter-pills" id="gsStatusTabs" style="margin-top:10px">
+        <button type="button" class="mem-filter-pill is-active" data-gs-status="">全部</button>
+        <button type="button" class="mem-filter-pill" data-gs-status="pending">⏳ 待审核</button>
+        <button type="button" class="mem-filter-pill" data-gs-status="approved">✅ 已批准</button>
+        <button type="button" class="mem-filter-pill" data-gs-status="rejected">❌ 已拒绝</button>
+      </div>
+
+      <div class="row" style="gap:8px;flex-wrap:wrap;margin-top:10px">
+        <input type="text" id="gsAddSit" placeholder="触发情境（如：被群友调侃时）" style="flex:1;min-width:170px">
+        <input type="text" id="gsAddExp" placeholder="群友表达画风（如：装傻回一句“啊？”或直接甩表情包）" style="flex:2;min-width:240px">
+        <button type="button" class="small" id="gsAddBtn">➕ 添加待审</button>
+        <button type="button" class="small primary" id="gsAddApprovedBtn">⚡ 添加并直接批准</button>
+      </div>
+
+      <div id="gsList" class="mem-fact-list" style="margin-top:10px;max-height:360px">
+        <span class="meta">加载按群说话风格列表中…</span>
+      </div>
+    </section>
 <section id="section-shared-memory" data-page="memory" class="card span-all">
       <h2 data-note="桌面客户端 ↔ 主人私聊 100% 互通 · 公开群聊物理隔离私密层">跨端共享记忆</h2>
       <div class="meta">让平时在桌面 Antigravity 客户端里陪你写代码聊天的 AI，与手机 QQ 私聊、B站私信及群聊里的哈基米共用同一份动态记忆：在桌面客户端随口说一句「帮我记进哈基米共享记忆」，出门用手机找猫猫接着就能聊；猫猫白天在群里遇到的趣事也会记回来讲给你听。</div>
@@ -7916,6 +8055,7 @@ button:active:not(:disabled) {
           <button type="button" class="mem-top-tab" data-mem-top="groups" id="memTabGroups" role="tab" aria-selected="false">群共享记忆 <span class="mem-tab-badge" id="memTabFactsCnt">0</span></button>
           <button type="button" class="mem-top-tab" data-mem-top="conflicts" id="memTabConflicts" role="tab" aria-selected="false">冲突裁决 <span class="mem-tab-badge" id="memTabConflictsCnt">0</span></button>
           <button type="button" class="mem-top-tab" data-mem-top="events" id="memTabEvents" role="tab" aria-selected="false">原始流 <span class="mem-tab-badge" id="memTabEventsCnt">0</span></button>
+          <button type="button" class="mem-top-tab" data-mem-top="recalls" id="memTabRecalls" role="tab" aria-selected="false">🔍 注入透视 <span class="mem-tab-badge" id="memTabRecallsCnt">0</span></button>
         </div>
         <div class="mem-top-metrics">
           <span class="mem-metric-pill" id="memV2CountL2">画像 <b>—</b></span>
@@ -8126,6 +8266,25 @@ button:active:not(:disabled) {
           </div>
           <div id="affRecentLogsList" class="mem-event-timeline" style="max-height:240px;margin-top:8px">
             <div class="mem-empty-hint">暂无好感度变动记录</div>
+          </div>
+        </div>
+      </div>
+
+      <!-- Tab 6：唤醒记忆注入透视（RRF/MMR/TTL 实际生效排查面板） -->
+      <div class="mem-panel" id="memPaneRecalls" hidden>
+        <div class="mem-glass-card">
+          <div class="mem-card-head" style="flex-wrap:wrap;gap:10px">
+            <div>
+              <strong>🔍 最近唤醒记忆注入透视（RRF 多路融合 + 短期 TTL 保护 + MMR 去重）</strong>
+              <div class="meta">按时间倒序展示最近每次 QQ 唤醒实际送入模型的记忆与画像内容，一眼排查记错了什么或是否串档。</div>
+            </div>
+            <div class="row" style="gap:8px;flex-wrap:wrap">
+              <input type="search" id="memRecallsScopeInput" placeholder="按作用域筛选（如 group:123456）" style="width:220px">
+              <button type="button" class="small" id="memRecallsRefreshBtn">↻ 刷新透视</button>
+            </div>
+          </div>
+          <div id="memRecallsList" class="mem-event-timeline" style="max-height:520px;margin-top:10px">
+            <div class="mem-empty-hint">切换到此页签后加载最近唤醒注入记录…</div>
           </div>
         </div>
       </div>
@@ -8415,12 +8574,14 @@ button:active:not(:disabled) {
               <label for="v2ConcurrencySlider" style="margin:0;font-weight:600">多群全局并发上限</label>
               <strong id="v2ConcurrencySliderVal" style="color:var(--accent)">2 路并发（推荐默认，超限自动排队）</strong>
             </div>
-            <input type="range" id="v2ConcurrencySlider" class="lg-slider" min="1" max="16" step="1" value="2">
-            <div class="meta" id="v2ConcurrencyRiskNote" style="margin-top:4px;line-height:1.5">默认 2 路并发最稳：多群或群聊+私聊超出时自动排队依次回复，不会丢消息。</div>
+            <input type="range" id="v2ConcurrencySlider" class="lg-slider" min="0" max="16" step="1" value="2">
           </div>
-          <div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap">
-            <button type="button" class="small primary" id="v2ApplyWakeSlidersBtn">应用并同步到所有群</button>
-            <span class="meta" id="v2SliderMsg" role="status"></span>
+          <div class="wake-slider-footer">
+            <div class="meta" id="v2ConcurrencyRiskNote" style="flex:1;min-width:240px;line-height:1.5">默认 2 路并发最稳：多群或群聊+私聊超出时自动排队依次回复，不会丢消息。</div>
+            <div style="display:flex;align-items:center;gap:10px;flex-wrap:wrap">
+              <span class="meta" id="v2SliderMsg" role="status"></span>
+              <button type="button" class="small primary" id="v2ApplyWakeSlidersBtn">应用并同步到所有群</button>
+            </div>
           </div>
         </div>
 
