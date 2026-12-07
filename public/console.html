@@ -374,15 +374,62 @@ button.planned {
   color:var(--text-strong)
 }
 .update-pill-btn.has-update {
-  border-color:#4d6bfe66;
-  background:#4d6bfe14;
+  border-color:#4d6bfe88;
+  background:#4d6bfe18;
   color:#3c59eb;
-  font-weight:600
+  font-weight:600;
+  animation:updatePillPulse 2.4s ease-in-out infinite
 }
 [data-theme="dark"] .update-pill-btn.has-update {
   color:#8da2ff;
-  background:#4d6bfe24;
-  border-color:#6982ff66
+  background:#4d6bfe28;
+  border-color:#6982ff88
+}
+@keyframes updatePillPulse {
+  0%, 100% { box-shadow:0 0 0 0 rgba(77,107,254,0.32); }
+  50% { box-shadow:0 0 0 6px rgba(77,107,254,0); }
+}
+.update-alert-banner {
+  display:flex;
+  align-items:center;
+  justify-content:space-between;
+  gap:14px;
+  flex-wrap:wrap;
+  padding:12px 16px;
+  margin-bottom:16px;
+  border-radius:14px;
+  border:1px solid rgba(77,107,254,0.42);
+  background:linear-gradient(135deg,rgba(77,107,254,0.14),rgba(16,185,129,0.08));
+  backdrop-filter:blur(12px);
+  -webkit-backdrop-filter:blur(12px);
+  box-shadow:0 8px 24px rgba(77,107,254,0.10)
+}
+[data-theme="dark"] .update-alert-banner {
+  border-color:rgba(129,140,248,0.45);
+  background:linear-gradient(135deg,rgba(77,107,254,0.22),rgba(16,185,129,0.12))
+}
+.update-alert-banner[hidden] { display:none !important }
+.update-alert-banner-main { min-width:0; flex:1 }
+.update-alert-banner-title {
+  display:flex;
+  align-items:center;
+  gap:8px;
+  font-size:14px;
+  font-weight:700;
+  color:var(--text-strong)
+}
+.update-alert-banner-desc {
+  margin:3px 0 0;
+  font-size:12.5px;
+  color:var(--text-secondary);
+  line-height:1.5
+}
+.update-alert-banner-actions {
+  display:flex;
+  align-items:center;
+  gap:8px;
+  flex-wrap:wrap;
+  flex-shrink:0
 }
 .update-dot {
   width:7px;
@@ -6766,6 +6813,17 @@ button:active:not(:disabled) {
         <div class="search-wrap"><label class="sr-only" for="consoleSearch">搜索功能或参数</label><input id="consoleSearch" type="search" placeholder="搜索功能或参数…" autocomplete="off" aria-controls="searchResults" aria-expanded="false"><div id="searchResults" class="search-results" hidden></div></div>
       </div>
       <div id="connectionAlert" class="connection-alert" role="alert" hidden></div>
+      <div id="updateAlertBanner" class="update-alert-banner" role="status" hidden>
+        <div class="update-alert-banner-main">
+          <div class="update-alert-banner-title" id="updateBannerTitle">🚀 发现插件新版本</div>
+          <p class="update-alert-banner-desc" id="updateBannerDesc">点击右侧按钮即可一键无损热更新，白名单、角色卡与猫猫记忆不会丢失。</p>
+        </div>
+        <div class="update-alert-banner-actions">
+          <button type="button" class="small primary" id="updateBannerApplyBtn">⬆ 立即一键热更新</button>
+          <button type="button" class="small" id="updateBannerDetailBtn">查看详情</button>
+          <button type="button" class="small" id="updateBannerDismissBtn" title="隐藏当前版本的横幅提示（下次发布更新版本会自动再次提醒）">暂不提醒</button>
+        </div>
+      </div>
       <div id="onboardingQuickBanner" class="onboarding-banner" data-page="overview" hidden>
         <div>
           <strong id="onboardingBannerTitle">✨ 欢迎在反重力客户端养猫！还差一步即可开始聊天</strong>
@@ -9307,7 +9365,11 @@ button:active:not(:disabled) {
             <div class="meta" id="updRemoteMeta">点击「检查更新」获取最新提交</div>
           </div>
         </div>
-        <div class="meta" id="updDataDirHint" style="margin-bottom:10px"></div>
+        <div class="meta" id="updDataDirHint" style="margin-bottom:8px"></div>
+        <label class="meta" style="display:flex;align-items:center;gap:6px;margin-bottom:10px;cursor:pointer;user-select:none">
+          <input type="checkbox" id="updNotifyOwnerChk" checked style="width:auto">
+          <span>📩 有新版本发布时，顺便发一条 QQ 私聊提醒主人（每个版本仅提醒一次）</span>
+        </label>
         <div id="updProgressWrap" class="lg-upd-progress" hidden>
           <div class="lg-upd-head">
             <span id="updProgressStage" class="lg-upd-stage">准备更新…</span>

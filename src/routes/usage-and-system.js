@@ -15,6 +15,8 @@ export function createUsageAndSystemRoutes(ctx) {
     getCfg,
     CODE_ROOT,
     ROOT,
+    readConfigObject,
+    atomicWriteJson,
     tokenLedger,
     promptAudit,
     runtimeMetrics,
@@ -138,9 +140,29 @@ export function createUsageAndSystemRoutes(ctx) {
             repo: String(cfg?.updater?.repo || ''),
             branch: String(cfg?.updater?.branch || 'main'),
           });
-          sendJson(checkRes);
+          sendJson({
+            ...checkRes,
+            notifyOwnerQQ: cfg?.updater?.notifyOwnerQQ !== false,
+          });
         } catch (err) {
           sendJson({ ok: false, error: err?.message ?? String(err) }, 502, { safeError: true });
+        }
+        return true;
+      }
+      if (req.method === 'POST' && url.pathname === '/api/system/update-notify-config') {
+        try {
+          const body = await readBody();
+          const notifyOwnerQQ = body?.notifyOwnerQQ !== false;
+          const configFile = path.join(ROOT, 'config.json');
+          const file = readConfigObject(configFile);
+          file.updater = { ...(file.updater && typeof file.updater === 'object' ? file.updater : {}), notifyOwnerQQ };
+          atomicWriteJson(configFile, file);
+          if (!cfg.updater || typeof cfg.updater !== 'object') cfg.updater = {};
+          cfg.updater.notifyOwnerQQ = notifyOwnerQQ;
+          log(`控制台：已${notifyOwnerQQ ? '开启' : '关闭'}新版本 QQ 私聊主动提醒`);
+          sendJson({ ok: true, notifyOwnerQQ });
+        } catch (err) {
+          sendJson({ ok: false, error: err?.message ?? String(err) }, 500, { safeError: true });
         }
         return true;
       }

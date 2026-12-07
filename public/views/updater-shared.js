@@ -578,9 +578,27 @@ document.getElementById('openExternalBrowser').addEventListener('click', async f
   const checkBtn = document.getElementById('updCheckBtn');
   const applyBtn = document.getElementById('updApplyBtn');
   const closeBtn = document.getElementById('updCloseBtn');
+  const bannerEl = document.getElementById('updateAlertBanner');
+  const bannerTitleEl = document.getElementById('updateBannerTitle');
+  const bannerDescEl = document.getElementById('updateBannerDesc');
+  const bannerApplyBtn = document.getElementById('updateBannerApplyBtn');
+  const bannerDetailBtn = document.getElementById('updateBannerDetailBtn');
+  const bannerDismissBtn = document.getElementById('updateBannerDismissBtn');
+  const notifyOwnerChk = document.getElementById('updNotifyOwnerChk');
 
+  const DISMISS_STORAGE_KEY = 'hakimi_dismissed_update_key';
   let cachedLocal = null;
   let updateInProgress = false;
+  let currentRemoteUpdateKey = '';
+  let lastToastedUpdateKey = '';
+  let lastUpdateCheckAt = 0;
+
+  function readDismissedUpdateKey() {
+    try { return String(localStorage.getItem(DISMISS_STORAGE_KEY) || ''); } catch { return ''; }
+  }
+  function saveDismissedUpdateKey(k) {
+    try { localStorage.setItem(DISMISS_STORAGE_KEY, String(k || '')); } catch {}
+  }
 
   const UPD_STEP_ORDER = ['download', 'sync', 'mcp', 'restart'];
 
@@ -689,7 +707,11 @@ document.getElementById('openExternalBrowser').addEventListener('click', async f
     try {
       const r = await api('/api/system/update-check');
       if (!r || !r.ok) throw new Error(r?.error || '检查更新失败');
+      lastUpdateCheckAt = Date.now();
       renderLocalInfo(r.local);
+      if (notifyOwnerChk && r.notifyOwnerQQ !== undefined) {
+        notifyOwnerChk.checked = r.notifyOwnerQQ !== false;
+      }
       const rem = r.remote || {};
       const remDisp = rem.displayVersion || fmtVer(rem.version);
       const locDisp = r.local?.displayVersion || fmtVer(r.local?.version);
@@ -700,10 +722,29 @@ document.getElementById('openExternalBrowser').addEventListener('click', async f
       remoteMetaEl.textContent = remBits.join(' ｜ ') || rem.repo || '';
 
       if (r.hasUpdate) {
+        currentRemoteUpdateKey = `v${remDisp}@${rem.shortSha || ''}`;
         openBtn.classList.add('has-update');
         badgeDot.hidden = false;
         btnLabel.textContent = r.versionBump ? `⬆ 发现新版 v${remDisp}` : `⬆ 发现更新 v${remDisp}`;
         applyBtn.textContent = `🚀 立即升级至 v${remDisp} 并热重启`;
+        if (bannerEl) {
+          const isDismissed = readDismissedUpdateKey() === currentRemoteUpdateKey;
+          if (bannerTitleEl) {
+            bannerTitleEl.textContent = r.versionBump
+              ? `🚀 发现插件新版本 v${remDisp}（当前本机 v${locDisp}）`
+              : `🔔 发现 v${remDisp} 新补丁（${rem.shortSha || '最新提交'}）`;
+          }
+          if (bannerDescEl) {
+            const summary = rem.commitMessage ? `更新内容：${rem.commitMessage}` : '点击右侧按钮即可一键无损热更新';
+            const datePart = rem.commitDate ? ` · ${new Date(rem.commitDate).toLocaleString('zh-CN', { hour12: false })}` : '';
+            bannerDescEl.textContent = `${summary}${datePart}（独立数据目录白名单与猫猫记忆 100% 保留）`;
+          }
+          bannerEl.hidden = isDismissed;
+          if (!isDismissed && lastToastedUpdateKey !== currentRemoteUpdateKey && typeof showConsoleToast === 'function') {
+            lastToastedUpdateKey = currentRemoteUpdateKey;
+            showConsoleToast(`🚀 发现插件新版本 v${remDisp}，点击顶部横幅或右上角按钮即可一键热更新！`);
+          }
+        }
         if (!silent) {
           statusMsgEl.textContent = r.versionBump
             ? `🔔 发现新版本 v${remDisp}：${rem.commitMessage || '点击右侧按钮即可一键无损升级'}`
@@ -711,8 +752,10 @@ document.getElementById('openExternalBrowser').addEventListener('click', async f
           statusMsgEl.className = 'meta ok';
         }
       } else {
+        currentRemoteUpdateKey = '';
         openBtn.classList.remove('has-update');
         badgeDot.hidden = true;
+        if (bannerEl) bannerEl.hidden = true;
         btnLabel.textContent = `⬆ v${locDisp}`;
         applyBtn.textContent = '🔄 强制从 GitHub 覆盖重装';
         if (!silent) {
@@ -752,6 +795,27 @@ document.getElementById('openExternalBrowser').addEventListener('click', async f
   checkBtn.addEventListener('click', () => {
     if (!updateInProgress) resetUpdateProgress();
     void runUpdateCheck({ silent: false });
+  });
+  bannerDetailBtn?.addEventListener('click', () => openBtn.click());
+  bannerApplyBtn?.addEventListener('click', () => {
+    overlay.classList.add('open');
+    if (!updateInProgress) applyBtn.click();
+  });
+  bannerDismissBtn?.addEventListener('click', () => {
+    if (currentRemoteUpdateKey) saveDismissedUpdateKey(currentRemoteUpdateKey);
+    if (bannerEl) bannerEl.hidden = true;
+    if (typeof showConsoleToast === 'function') {
+      showConsoleToast('已隐藏此版本横幅（右上角更新按钮仍保留提示）');
+    }
+  });
+  notifyOwnerChk?.addEventListener('change', async () => {
+    const enabled = Boolean(notifyOwnerChk.checked);
+    try {
+      const r = await api('/api/system/update-notify-config', 'POST', { notifyOwnerQQ: enabled });
+      if (r?.ok && typeof showConsoleToast === 'function') {
+        showConsoleToast(enabled ? '📩 已开启新版本 QQ 私聊提醒' : '🔕 已关闭新版本 QQ 私聊提醒');
+      }
+    } catch {}
   });
 
   applyBtn.addEventListener('click', async () => {
@@ -865,7 +929,7 @@ document.getElementById('openExternalBrowser').addEventListener('click', async f
     }
   });
 
-  // 控制台加载 2.5 秒后先展示本地版本，再静默检查一次远端是否有新提交
+  // 控制台加载 2.5 秒后先展示本地版本，再静默检查一次远端是否有新提交，之后每 30 分钟定期复检
   setTimeout(async () => {
     try {
       const st = await api('/api/status');
@@ -873,6 +937,17 @@ document.getElementById('openExternalBrowser').addEventListener('click', async f
     } catch {}
     void runUpdateCheck({ silent: true });
   }, 2500);
+
+  setInterval(() => {
+    if (document.hidden || updateInProgress) return;
+    void runUpdateCheck({ silent: true });
+  }, 30 * 60 * 1000);
+
+  document.addEventListener('visibilitychange', () => {
+    if (!document.hidden && !updateInProgress && Date.now() - lastUpdateCheckAt > 30 * 60 * 1000) {
+      void runUpdateCheck({ silent: true });
+    }
+  });
 })();
 
 // 按钮点击跳转绑定（包含新插入的向导按钮）

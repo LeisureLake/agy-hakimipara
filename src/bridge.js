@@ -3818,6 +3818,44 @@ async function main() {
   }, 30 * 60 * 1000);
   sleepTimer.unref?.();
 
+  // ── 后台定期检查 GitHub 新版本并可选 QQ 私聊提醒主人（每正式版本号仅提醒一次） ──
+  const updateNotifyStateFile = path.join(STATE_DIR, 'update-notify-state.json');
+  async function checkAndNotifyOwnerUpdate() {
+    try {
+      if (cfg.updater?.notifyOwnerQQ === false) return;
+      const ownerId = Number(cfg.ownerQQ);
+      if (!Number.isSafeInteger(ownerId) || ownerId <= 0 || !bot?.isConnected) return;
+      const targetRoot = fs.existsSync(getInstalledPluginDir()) ? getInstalledPluginDir() : CODE_ROOT;
+      const res = await checkPluginUpdate({
+        codeRoot: targetRoot,
+        repo: String(cfg.updater?.repo || ''),
+        branch: String(cfg.updater?.branch || 'main'),
+      });
+      if (!res?.ok || !res.hasUpdate || !res.versionBump || !res.remote?.version) return;
+      const remoteVer = String(res.remote.version).trim();
+      const prev = readJsonSafe(updateNotifyStateFile, {});
+      if (prev?.lastNotifiedVersion === remoteVer) return;
+      const localVer = String(res.local?.version || '').trim();
+      const summary = String(res.remote?.commitMessage || '').trim().slice(0, 120);
+      const msg = [
+        `🚀 AGY哈基米控制台发现新版本：v${localVer} → v${remoteVer}`,
+        summary ? `更新摘要：${summary}` : '',
+        '打开 Antigravity 右侧控制台点击顶部更新横幅即可一键无损热更新（白名单、角色卡与猫猫记忆不会丢失）。',
+      ].filter(Boolean).join('\n');
+      await bot.call('send_private_msg', { user_id: ownerId, message: msg }, { timeoutMs: 15000 });
+      atomicWriteJson(updateNotifyStateFile, {
+        lastNotifiedVersion: remoteVer,
+        remoteShortSha: res.remote?.shortSha || '',
+        notifiedAt: Date.now(),
+      });
+      log(`[updater] 已向主人 QQ 发送新版本提醒 (v${localVer} -> v${remoteVer})`);
+    } catch {}
+  }
+  const updateNotifyBootTimer = setTimeout(() => { void checkAndNotifyOwnerUpdate(); }, 35_000);
+  updateNotifyBootTimer.unref?.();
+  const updateNotifyInterval = setInterval(() => { void checkAndNotifyOwnerUpdate(); }, 4 * 60 * 60 * 1000);
+  updateNotifyInterval.unref?.();
+
   // ── 抖音专用浏览器 CDP 控制与有限自主观看 ──────────────────────────────────
   cfg.douyin = normalizeDouyinConfig(cfg.douyin ?? DEFAULT_DOUYIN_CONFIG);
   const douyinCdp = createDouyinCdpController({
