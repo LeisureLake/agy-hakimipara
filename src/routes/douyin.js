@@ -83,7 +83,17 @@ export function createDouyinRoutes(ctx) {
           });
           appendActivity?.('已打开专用抖音浏览器（请按需扫码登录或完成验证）');
           const runtime = await douyinCdp.getRuntimeStatus();
-          sendJson({ ok: true, ...res, runtime });
+          let preview = null;
+          if (typeof douyinCdp.capturePreviewFrame === 'function') {
+            preview = await douyinCdp.capturePreviewFrame().catch(() => null);
+          }
+          sendJson({
+            ok: true,
+            ...res,
+            runtime,
+            previewBase64: preview?.previewBase64 || '',
+            mimeType: preview?.mimeType || 'image/jpeg',
+          });
         } catch (err) {
           sendJson({ ok: false, error: err?.message ?? String(err) }, 500, { safeError: true });
         }
@@ -114,7 +124,11 @@ export function createDouyinRoutes(ctx) {
           else if (action === 'play') result = await douyinCdp.play();
           else if (action === 'mute') result = await douyinCdp.setMuted(true);
           else if (action === 'unmute') result = await douyinCdp.setMuted(false);
-          else if (action === 'minimize') result = await douyinCdp.setWindowState('minimized');
+          else if (action === 'frame') {
+            result = typeof douyinCdp.capturePreviewFrame === 'function'
+              ? await douyinCdp.capturePreviewFrame({ maxWidth: body?.maxWidth ?? 560 })
+              : { ok: true, state: await douyinCdp.getPageState?.() };
+          } else if (action === 'minimize') result = await douyinCdp.setWindowState('minimized');
           else if (action === 'restore') result = await douyinCdp.setWindowState('normal');
           else if (action === 'search') result = await douyinCdp.search(String(body?.query || ''));
           else if (action === 'open_video') result = await douyinCdp.openVideo({ index: body?.index, url: body?.url });
@@ -151,6 +165,22 @@ export function createDouyinRoutes(ctx) {
           if (result && result.ok === false) {
             sendJson({ ok: false, action, ...result, watch: douyinWatch.getWatchSnapshot() }, (result.blocked || result.paused) ? 409 : 400);
             return true;
+          }
+          // 播放/暂停/切视频/静音/打开视频后自动附带最新一帧预览画面，确保控制台界面立刻有视觉与状态反馈
+          if (
+            ['play', 'pause', 'next', 'previous', 'mute', 'unmute', 'open_video'].includes(action)
+            && typeof douyinCdp.capturePreviewFrame === 'function'
+          ) {
+            const frame = await douyinCdp.capturePreviewFrame().catch(() => null);
+            if (frame?.previewBase64) {
+              result = {
+                ...(result && typeof result === 'object' ? result : {}),
+                 ...(frame.state && typeof frame.state === 'object' ? frame.state : {}),
+                previewBase64: frame.previewBase64,
+                mimeType: frame.mimeType || 'image/jpeg',
+                capturedAt: frame.capturedAt,
+              };
+            }
           }
           sendJson({ ok: true, action, result, watch: douyinWatch.getWatchSnapshot() });
         } catch (err) {

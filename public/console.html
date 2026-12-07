@@ -7233,6 +7233,7 @@ button:active:not(:disabled) {
             <button type="button" class="small" id="dyPlayBtn">▶ 播放</button>
             <button type="button" class="small" id="dyPauseBtn">⏸ 暂停</button>
             <button type="button" class="small" id="dyNextBtn">⏭ 下一条</button>
+            <button type="button" class="small" id="dyMuteToggleBtn">🔊 静音切换</button>
             <button type="button" class="small" id="dyObserveBtn">📸 抓 6 格故事板</button>
             <button type="button" class="small" id="dyListenBtn">🔊 听 8 秒对白</button>
             <button type="button" class="small" id="dyMinimizeBtn">🔽 静默最小化</button>
@@ -7240,15 +7241,43 @@ button:active:not(:disabled) {
             <input type="text" id="dySearchInput" placeholder="搜索抖音关键词（如：哈基米 / 美食）" style="flex:1;min-width:190px">
             <button type="button" class="small primary" id="dySearchBtn">🔎 搜索视频</button>
           </div>
+          <div id="dyActionFeedback" class="meta" style="margin-top:10px;padding:7px 12px;border-radius:10px;background:rgba(148,163,184,0.12);border:1px solid rgba(148,163,184,0.22);font-size:12.5px;transition:all .25s ease">💡 点击上方遥控按钮即可控制专用浏览器，操作反馈与实时画面将在此同步显示。</div>
           <div id="dySearchResults" class="meta" style="margin-top:8px"></div>
         </section>
 
         <section id="section-douyin-now" data-page="douyin" class="card">
-          <div class="bili-section-head">
-            <h2>🎬 当前正在看（画面与弹幕）</h2>
-            <span class="pill" id="dyWatchBadge">未在自主观看</span>
+          <div class="bili-section-head" style="flex-wrap:wrap;gap:6px">
+            <h2>🎬 当前正在看（实时画面与弹幕）</h2>
+            <div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap">
+              <label class="meta" style="display:inline-flex;align-items:center;gap:4px;cursor:pointer;user-select:none" title="视频处于播放状态时，每隔约 2 秒自动同步插件内预览画面与进度条">
+                <input type="checkbox" id="dyAutoLiveFrame" checked> 📺 播放时同步画面
+              </label>
+              <button type="button" class="small" id="dySnapFrameBtn">🔄 刷新画面</button>
+              <span class="pill" id="dyWatchBadge">空闲</span>
+            </div>
           </div>
-          <div id="dyCurrentVideoInfo" class="meta" style="line-height:1.65">尚未连接到抖音页面。点击「打开专用抖音浏览器」或「抓 6 格故事板」即可读取实时标题、作者与可见弹幕。</div>
+
+          <div id="dyLiveMonitor" title="点击画面可快捷切换 播放 / 暂停" style="position:relative;margin-top:8px;border-radius:12px;overflow:hidden;background:#0b1120;border:1.5px solid rgba(148,163,184,0.24);min-height:190px;display:flex;align-items:center;justify-content:center;cursor:pointer;transition:box-shadow .28s ease,border-color .28s ease">
+            <img id="dyLiveFrameImg" alt="抖音当前视频实时画面预览" style="width:100%;max-height:300px;object-fit:contain;display:block" hidden>
+            <div id="dyLivePlaceholder" class="meta" style="padding:28px 16px;text-align:center;color:#94a3b8;line-height:1.6">
+              📺 尚未获取实时预览画面<br><span style="font-size:12px">打开专用抖音浏览器后，点击任意播放/暂停/切歌或「🔄 刷新画面」即可在面板内实时监看</span>
+            </div>
+            <div id="dyLiveOverlayPill" style="position:absolute;top:8px;left:8px;padding:3px 10px;border-radius:999px;font-size:12px;font-weight:600;background:rgba(15,23,42,0.76);color:#f8fafc;backdrop-filter:blur(8px);border:1px solid rgba(255,255,255,0.16)">⏹ 未连接</div>
+            <div id="dyLiveFrameTime" style="position:absolute;top:8px;right:8px;padding:2px 8px;border-radius:999px;font-size:11px;background:rgba(15,23,42,0.68);color:#cbd5e1;backdrop-filter:blur(8px)" hidden>--:--:--</div>
+            <div id="dyLiveCenterFlash" style="position:absolute;inset:0;display:flex;align-items:center;justify-content:center;pointer-events:none;opacity:0;transition:opacity .22s ease">
+              <span id="dyLiveCenterIcon" style="font-size:34px;padding:10px 18px;border-radius:999px;background:rgba(15,23,42,0.72);color:#fff;backdrop-filter:blur(6px)">▶</span>
+            </div>
+          </div>
+
+          <div id="dyProgressWrap" style="display:flex;align-items:center;gap:8px;margin-top:8px" hidden>
+            <span id="dyTimeCurrent" class="meta" style="font-variant-numeric:tabular-nums;min-width:42px">00:00</span>
+            <div style="flex:1;height:6px;border-radius:999px;background:rgba(148,163,184,0.22);overflow:hidden">
+              <div id="dyProgressFill" style="height:100%;width:0%;border-radius:999px;background:linear-gradient(90deg,#10b981,#3b82f6);transition:width .35s ease"></div>
+            </div>
+            <span id="dyTimeDuration" class="meta" style="font-variant-numeric:tabular-nums;min-width:42px;text-align:right">00:00</span>
+          </div>
+
+          <div id="dyCurrentVideoInfo" class="meta" style="margin-top:10px;line-height:1.65">尚未连接到抖音页面。点击「打开专用抖音浏览器」即可读取实时标题、作者与可见弹幕。</div>
           <div id="dyStoryboardWrap" class="bili-preview-visual" style="margin-top:10px" hidden>
             <img id="dyStoryboardImg" alt="抖音视频故事板采样预览" style="max-width:100%;border-radius:10px;display:block">
             <div class="meta" id="dyStoryboardCaption" style="margin-top:4px"></div>

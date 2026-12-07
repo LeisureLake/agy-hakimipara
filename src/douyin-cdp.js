@@ -192,11 +192,12 @@ class CdpSessionClient {
     });
   }
 
-  async evalJs(expr, { awaitPromise = true, timeoutMs = 15000 } = {}) {
+  async evalJs(expr, { awaitPromise = true, userGesture = false, timeoutMs = 15000 } = {}) {
     const res = await this.send('Runtime.evaluate', {
       expression: expr,
       returnByValue: true,
       awaitPromise,
+      userGesture,
     }, timeoutMs);
     if (res?.exceptionDetails) {
       const desc = res.exceptionDetails?.exception?.description || res.exceptionDetails?.text || '页面脚本执行异常';
@@ -212,23 +213,55 @@ class CdpSessionClient {
   }
 }
 
-const PAGE_STATE_EXPR = `(() => {
+// 按视口可见交集面积选出当前屏幕正中央的活跃 <video>，避免在上下滑切换视频后误操作滚出视口的旧 <video>
+const PICK_ACTIVE_VIDEO_JS = `(() => {
   const videos = Array.from(document.querySelectorAll('video'));
-  let active = videos.find(v => !v.paused && v.readyState >= 2) || videos.find(v => {
+  if (!videos.length) return null;
+  const vw = window.innerWidth || 1;
+  const vh = window.innerHeight || 1;
+  let best = null;
+  let bestScore = -1;
+  for (const v of videos) {
     const r = v.getBoundingClientRect();
-    return r.width > 80 && r.height > 80 && r.top < window.innerHeight && r.bottom > 0;
-  }) || videos[0] || null;
+    const ix = Math.max(0, Math.min(r.right, vw) - Math.max(r.left, 0));
+    const iy = Math.max(0, Math.min(r.bottom, vh) - Math.max(r.top, 0));
+    const area = ix * iy;
+    if (area <= 0) continue;
+    const bonus = (!v.paused && v.readyState >= 2 ? 500 : 0) + (v.videoWidth > 0 ? 100 : 0);
+    const score = area + bonus;
+    if (score > bestScore) {
+      bestScore = score;
+      best = v;
+    }
+  }
+  return best || videos.find(v => !v.paused && v.readyState >= 2) || videos[0] || null;
+})()`;
+
+const PAGE_STATE_EXPR = `(() => {
+  const active = ${PICK_ACTIVE_VIDEO_JS};
+  const vh = window.innerHeight || 800;
+  const vw = window.innerWidth || 800;
 
   const pickText = (selectors) => {
+    const hits = [];
     for (const sel of selectors) {
       const els = Array.from(document.querySelectorAll(sel));
       for (const el of els) {
         const r = el.getBoundingClientRect();
         if (r.width === 0 && r.height === 0) continue;
+        const inViewport = r.bottom > 20 && r.top < vh - 20 && r.right > 0 && r.left < vw;
         const txt = String(el.innerText || el.textContent || '').replace(/\\s+/g, ' ').trim();
-        if (txt) return txt.slice(0, 160);
+        if (!txt) continue;
+        const centerDist = Math.abs(((r.top + r.bottom) / 2) - (vh / 2));
+        hits.push({ txt: txt.slice(0, 160), inViewport, centerDist });
+      }
+      const viewportHits = hits.filter((h) => h.inViewport);
+      if (viewportHits.length) {
+        viewportHits.sort((a, b) => a.centerDist - b.centerDist);
+        return viewportHits[0].txt;
       }
     }
+    if (hits.length) return hits[0].txt;
     return '';
   };
 
@@ -306,11 +339,7 @@ function buildStoryboardCaptureExpr(seconds = 3, frames = 6) {
   const safeSec = Math.min(12, Math.max(1, Number(seconds) || 3));
   const safeFrames = Math.min(8, Math.max(1, Math.round(Number(frames) || 6)));
   return `(async () => {
-    const videos = Array.from(document.querySelectorAll('video'));
-    const video = videos.find(v => !v.paused && v.readyState >= 2) || videos.find(v => {
-      const r = v.getBoundingClientRect();
-      return r.width > 80 && r.height > 80 && r.top < window.innerHeight && r.bottom > 0;
-    }) || videos[0] || null;
+    const video = ${PICK_ACTIVE_VIDEO_JS};
     if (!video || !video.videoWidth || !video.videoHeight) {
       return { ok: false, reason: 'no_active_video' };
     }
@@ -355,14 +384,37 @@ function buildStoryboardCaptureExpr(seconds = 3, frames = 6) {
   })()`;
 }
 
+function buildSingleFrameCaptureExpr(maxWidth = 560) {
+  const safeW = Math.min(960, Math.max(240, Math.round(Number(maxWidth) || 560)));
+  return `(() => {
+    const video = ${PICK_ACTIVE_VIDEO_JS};
+    if (!video || !video.videoWidth || !video.videoHeight || video.readyState < 2) {
+      return { ok: false, reason: 'no_active_video' };
+    }
+    try {
+      const w = Math.min(${safeW}, video.videoWidth);
+      const h = Math.max(1, Math.round(w * (video.videoHeight / Math.max(1, video.videoWidth))));
+      const canvas = document.createElement('canvas');
+      canvas.width = w;
+      canvas.height = h;
+      const ctx = canvas.getContext('2d');
+      if (!ctx) return { ok: false, reason: 'no_2d_ctx' };
+      ctx.fillStyle = '#0f172a';
+      ctx.fillRect(0, 0, w, h);
+      ctx.drawImage(video, 0, 0, w, h);
+      const dataUrl = canvas.toDataURL('image/jpeg', 0.72);
+      const b64 = dataUrl.split(',')[1] || '';
+      return { ok: Boolean(b64), base64: b64, width: w, height: h };
+    } catch (err) {
+      return { ok: false, reason: String(err && err.message ? err.message : err) };
+    }
+  })()`;
+}
+
 function buildAudioCaptureExpr(seconds = 8) {
   const safeSec = Math.min(10, Math.max(1, Math.round(Number(seconds) || 8)));
   return `(async () => {
-    const videos = Array.from(document.querySelectorAll('video'));
-    const video = videos.find(v => !v.paused && v.readyState >= 2) || videos.find(v => {
-      const r = v.getBoundingClientRect();
-      return r.width > 80 && r.height > 80 && r.top < window.innerHeight && r.bottom > 0;
-    }) || videos[0] || null;
+    const video = ${PICK_ACTIVE_VIDEO_JS};
     if (!video) return { ok: false, reason: 'no_active_video' };
     if (video.paused) {
       try { await video.play(); } catch {}
@@ -690,22 +742,68 @@ export function createDouyinCdpController({
 
   async function pause() {
     const s = await ensureConnectedPage();
-    await s.evalJs('document.querySelectorAll("video").forEach(v => { try { v.pause(); } catch {} }); true;');
+    await s.evalJs('document.querySelectorAll("video").forEach(v => { try { v.pause(); } catch {} }); true;', { userGesture: true });
+    await sleep(120);
     return getPageState();
   }
 
   async function play() {
     const s = await ensureConnectedPage();
-    await s.evalJs('(() => { const v = document.querySelector("video"); if (v) { v.play().catch(() => {}); } return true; })()');
-    await sleep(400);
+    await s.evalJs(`(async () => {
+      const active = ${PICK_ACTIVE_VIDEO_JS};
+      if (!active) return false;
+      for (const v of document.querySelectorAll('video')) {
+        if (v !== active && !v.paused) {
+          try { v.pause(); } catch {}
+        }
+      }
+      try {
+        await active.play();
+      } catch {
+        const host = active.closest('.xgplayer') || document;
+        const btn = host.querySelector('.xgplayer-play[data-state="pause"], .xgplayer-start');
+        if (btn && typeof btn.click === 'function') btn.click();
+      }
+      return !active.paused;
+    })()`, { userGesture: true });
+    await sleep(250);
     return getPageState();
   }
 
   async function setMuted(muted = true) {
     const s = await ensureConnectedPage();
     const flag = Boolean(muted);
-    await s.evalJs(`document.querySelectorAll("video").forEach(v => { v.muted = ${flag ? 'true' : 'false'}; }); true;`);
+    await s.evalJs(`(() => {
+      document.querySelectorAll("video").forEach(v => { v.muted = ${flag ? 'true' : 'false'}; });
+      return true;
+    })()`, { userGesture: true });
     return getPageState();
+  }
+
+  async function capturePreviewFrame({ maxWidth = 560 } = {}) {
+    const s = await ensureConnectedPage();
+    const state = await getPageState();
+    let cap = null;
+    try {
+      cap = await s.evalJs(buildSingleFrameCaptureExpr(maxWidth), { timeoutMs: 5000 });
+    } catch {}
+    let previewBase64 = cap?.ok && cap.base64 ? cap.base64 : '';
+    let fallbackScreenshot = false;
+    if (!previewBase64 && windowState !== 'minimized') {
+      const shot = await s.send('Page.captureScreenshot', { format: 'jpeg', quality: 66 }, 3000).catch(() => null);
+      if (shot?.data) {
+        previewBase64 = String(shot.data);
+        fallbackScreenshot = true;
+      }
+    }
+    return {
+      ok: true,
+      state,
+      previewBase64,
+      mimeType: 'image/jpeg',
+      fallbackScreenshot,
+      capturedAt: Date.now(),
+    };
   }
 
   async function observeVideo({ seconds = 3, frames = 6 } = {}) {
@@ -1123,6 +1221,7 @@ export function createDouyinCdpController({
     pause,
     play,
     setMuted,
+    capturePreviewFrame,
     observeVideo,
     captureVideoAudio,
     listChatContacts,

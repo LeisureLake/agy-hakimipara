@@ -245,6 +245,15 @@ test('douyin audio listening, window bounds & controlled social outbound guardra
       ensureBrowserReady: async () => ({ ok: true, windowState: 'minimized' }),
       getRuntimeStatus: async () => ({ connected: true, browserAvailable: true, windowState: 'minimized', state: { url: curUrl, canonicalUrl: curUrl } }),
       getPageState: async () => ({ url: curUrl, canonicalUrl: curUrl, title: '测试视频' }),
+      play: async () => ({ ok: true, paused: false, currentTime: 12.4, duration: 90, title: '测试视频' }),
+      pause: async () => ({ ok: true, paused: true, currentTime: 12.4, duration: 90, title: '测试视频' }),
+      capturePreviewFrame: async () => ({
+        ok: true,
+        previewBase64: 'cHJldmlld19qcGVn',
+        mimeType: 'image/jpeg',
+        capturedAt: 1700000000000,
+        state: { url: curUrl, canonicalUrl: curUrl, title: '测试视频', paused: false, currentTime: 12.4, duration: 90 },
+      }),
       setWindowState: async (mode) => ({ ok: true, windowId: 9, windowState: mode }),
       captureVideoAudio: async ({ seconds = 8 } = {}) => {
         const cacheDir = path.join(tmpDir, 'media-cache');
@@ -377,6 +386,24 @@ test('douyin audio listening, window bounds & controlled social outbound guardra
     });
     assert.equal(socResp?.ok, true);
     assert.deepEqual(socResp?.allowedFriends, ['白名单好友A']);
+
+    // 播放动作自动回传最新单帧预览画面 previewBase64，且支持独立 action=frame
+    let playResp = null;
+    await handle({ method: 'POST', headers: {} }, {}, new URL('http://127.0.0.1:3120/api/douyin/action'), {
+      readBody: async () => ({ action: 'play' }),
+      sendJson: (o) => { playResp = o; },
+    });
+    assert.equal(playResp?.ok, true);
+    assert.equal(playResp?.result?.paused, false);
+    assert.equal(playResp?.result?.previewBase64, 'cHJldmlld19qcGVn');
+
+    let frameResp = null;
+    await handle({ method: 'POST', headers: {} }, {}, new URL('http://127.0.0.1:3120/api/douyin/action'), {
+      readBody: async () => ({ action: 'frame' }),
+      sendJson: (o) => { frameResp = o; },
+    });
+    assert.equal(frameResp?.ok, true);
+    assert.equal(frameResp?.result?.previewBase64, 'cHJldmlld19qcGVn');
   } finally {
     try { fs.rmSync(tmpDir, { recursive: true, force: true, maxRetries: 5, retryDelay: 40 }); } catch {}
   }
@@ -408,4 +435,11 @@ test('bridge & mcp-onebot-safe Douyin wiring completeness', () => {
   ]) {
     assert.ok(mcpSrc.includes(`'${toolName}'`), `mcp-onebot-safe.js missing ${toolName}`);
   }
+  const cdpSrc = fs.readFileSync(path.join(process.cwd(), 'src', 'douyin-cdp.js'), 'utf8');
+  const htmlSrc = fs.readFileSync(path.join(process.cwd(), 'public', 'console.html'), 'utf8');
+  const viewSrc = fs.readFileSync(path.join(process.cwd(), 'public', 'views', 'douyin.js'), 'utf8');
+  assert.match(cdpSrc, /PICK_ACTIVE_VIDEO_JS/);
+  assert.match(htmlSrc, /id="dyLiveMonitor"/);
+  assert.match(htmlSrc, /id="dyActionFeedback"/);
+  assert.match(viewSrc, /pullDouyinLiveFrame/);
 });
