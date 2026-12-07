@@ -25,7 +25,14 @@
     "reversePath": "/onebot/v11/ws",
     "accessToken": "",
     "tokenInQuery": false,
-    "silenceWarnMs": 600000
+    "silenceWarnMs": 600000,
+    "launcher": {
+      "enabled": false,
+      "executablePath": "",
+      "args": "",
+      "cwd": "",
+      "autoRestart": true
+    }
   },
   "role": {
     "maxInjectChars": 8000,
@@ -174,6 +181,7 @@
       "recommendedPoke": true,
       "recommendedHint": "推荐一步省流收尾：发言时在 qq_send_message 中直接传入 throughSeq（及可选 stickerId）一步完成回复与已读收尾；不发言则直接调用 qq_mark_read(throughSeq) 结束回合。潜水建议设 infinite: true，普通消息概率 0.05，保留 @/名字/关键词/拍一拍唤醒。",
       "batchWindowMs": 8000,
+      "directBatchWindowMs": 1500,
       "maxWakePerMinute": 1,
       "maxWakePerHour": 12,
       "lockAgentWakeOverride": true,

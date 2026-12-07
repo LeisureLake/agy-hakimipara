@@ -1032,7 +1032,7 @@ export async function executeClientLsTurn({
   onAssistantStep,
   fetchImpl = fetch,
   homeDir = os.homedir(),
-  pollIntervalMs = 220,
+  pollIntervalMs = 130,
   approvalCheckIntervalMs = 2000,
   log = () => {},
 }) {
@@ -1390,7 +1390,7 @@ export async function executeClientLsTurn({
         }
         idlePollsAfterNewUserInput += 1;
         const progressed = consumeAvailableSteps(latestTrajSteps);
-        if (progressed || idlePollsAfterNewUserInput >= 8) {
+        if (progressed || idlePollsAfterNewUserInput >= 6) {
           break;
         }
       }

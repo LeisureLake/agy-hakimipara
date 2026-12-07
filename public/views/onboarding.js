@@ -6,6 +6,7 @@ let obBridgePort = 3120;
 let obAutoRedirectDone = false;
 let obEditExpanded = false;
 let obLastConnected = false;
+let obLauncherFormLoaded = false;
 
 const OB_MCP_DONE_STORAGE_KEY = 'hakimi.onboarding.mcpAllowDone';
 
@@ -329,6 +330,58 @@ async function loadGenericChannelConfig() {
       badge.className = 'pill ' + (c.enabled ? 'g' : 'b');
       badge.textContent = `${c.enabled ? '已启用' : '未启用'} · WS 在线 ${Number(r.onlineClients) || 0}`;
     }
+  } catch {}
+  void loadOneBotLauncherPanel({ fillForm: !obLauncherFormLoaded });
+}
+
+function renderOneBotLauncher(data, { fillForm = false } = {}) {
+  const cfg = data?.config || {};
+  const st = data?.status || {};
+  const logs = Array.isArray(data?.logs) ? data.logs : [];
+
+  const badge = document.getElementById('obLauncherBadge');
+  if (badge) {
+    if (st.running) {
+      badge.textContent = `后台运行中 (PID ${st.pid || '?'})`;
+      badge.className = 'pill g';
+    } else if (st.lastError) {
+      badge.textContent = '启动异常';
+      badge.className = 'pill y';
+    } else {
+      badge.textContent = '未运行';
+      badge.className = 'pill';
+    }
+  }
+
+  const logBox = document.getElementById('obLauncherLogs');
+  if (logBox) {
+    if (logs.length) {
+      logBox.textContent = logs.map((l) => {
+        const t = l.ts ? new Date(l.ts).toLocaleTimeString('zh-CN', { hour12: false }) : '';
+        return `[${t}][${l.stream || 'out'}] ${l.text}`;
+      }).join('\n');
+      logBox.scrollTop = logBox.scrollHeight;
+    } else {
+      logBox.textContent = '暂无协议端输出日志（点击「▶ 后台无窗启动」后实时接管输出）。';
+    }
+  }
+
+  if (fillForm || !obLauncherFormLoaded) {
+    obLauncherFormLoaded = true;
+    const setChk = (id, v) => { const el = document.getElementById(id); if (el) el.checked = Boolean(v); };
+    const setVal = (id, v) => { const el = document.getElementById(id); if (el && v !== undefined) el.value = String(v); };
+    setChk('obLauncherEnabled', cfg.enabled === true);
+    setChk('obLauncherAutoRestart', cfg.autoRestart !== false);
+    setVal('obLauncherPath', cfg.executablePath || '');
+    setVal('obLauncherArgs', cfg.args || '');
+    setVal('obLauncherCwd', cfg.cwd || '');
+  }
+}
+
+async function loadOneBotLauncherPanel({ fillForm = false } = {}) {
+  try {
+    const r = await api('/api/onebot/launcher');
+    if (r?.ok) renderOneBotLauncher(r, { fillForm });
   } catch {}
 }
 
@@ -1218,4 +1271,54 @@ document.getElementById('obMarkMcpDoneBtn')?.addEventListener('click', () => {
   renderObMcpChecklistItem();
   showConsoleToast(nextDone ? '✅ 已确认 MCP 放行规则（清单项已折叠）' : '已重新展开 MCP 放行规则');
 });
+
+async function saveOneBotLauncherConfig() {
+  const msgEl = document.getElementById('obLauncherMsg');
+  const body = {
+    enabled: Boolean(document.getElementById('obLauncherEnabled')?.checked),
+    autoRestart: Boolean(document.getElementById('obLauncherAutoRestart')?.checked),
+    executablePath: document.getElementById('obLauncherPath')?.value?.trim() || '',
+    args: document.getElementById('obLauncherArgs')?.value?.trim() || '',
+    cwd: document.getElementById('obLauncherCwd')?.value?.trim() || '',
+  };
+  const r = await api('/api/onebot/launcher/config', 'POST', body);
+  if (r?.ok) {
+    renderOneBotLauncher(r, { fillForm: true });
+    if (msgEl) { msgEl.textContent = '✅ 托管配置已保存'; msgEl.className = 'meta ok'; }
+    showConsoleToast('✅ 协议端后台托管配置已保存');
+    return true;
+  }
+  if (msgEl) { msgEl.textContent = '❌ ' + (r?.error || '保存失败'); msgEl.className = 'meta err'; }
+  showConsoleToast('❌ ' + (r?.error || '保存失败'));
+  return false;
+}
+
+async function runOneBotLauncherAction(action, triggerBtn) {
+  const msgEl = document.getElementById('obLauncherMsg');
+  if (triggerBtn) triggerBtn.disabled = true;
+  try {
+    if (action === 'start' || action === 'restart') {
+      await saveOneBotLauncherConfig();
+    }
+    const r = await api('/api/onebot/launcher/action', 'POST', { action });
+    if (r?.ok) {
+      renderOneBotLauncher(r, { fillForm: false });
+      const labelMap = { start: '已在后台无黑窗拉起协议端', stop: '已停止后台协议端', restart: '已重启协议端', clear_logs: '已清空接管日志' };
+      if (msgEl) { msgEl.textContent = '✅ ' + (labelMap[action] || '操作成功'); msgEl.className = 'meta ok'; }
+      showConsoleToast('✅ ' + (labelMap[action] || '操作成功'));
+    } else {
+      if (msgEl) { msgEl.textContent = '❌ ' + (r?.error || '操作失败'); msgEl.className = 'meta err'; }
+      showConsoleToast('❌ ' + (r?.error || '操作失败'));
+    }
+  } finally {
+    if (triggerBtn) triggerBtn.disabled = false;
+  }
+}
+
+document.getElementById('obLauncherSaveBtn')?.addEventListener('click', () => void saveOneBotLauncherConfig());
+document.getElementById('obLauncherStartBtn')?.addEventListener('click', function () { void runOneBotLauncherAction('start', this); });
+document.getElementById('obLauncherRestartBtn')?.addEventListener('click', function () { void runOneBotLauncherAction('restart', this); });
+document.getElementById('obLauncherStopBtn')?.addEventListener('click', function () { void runOneBotLauncherAction('stop', this); });
+document.getElementById('obLauncherRefreshBtn')?.addEventListener('click', () => void loadOneBotLauncherPanel({ fillForm: false }));
+document.getElementById('obLauncherClearLogBtn')?.addEventListener('click', function () { void runOneBotLauncherAction('clear_logs', this); });
 

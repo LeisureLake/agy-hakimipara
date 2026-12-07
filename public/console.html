@@ -6868,29 +6868,6 @@ button:active:not(:disabled) {
             <span class="meta">加载模块链路状态中…</span>
           </div>
         </section>
-        <section id="section-feedback" data-page="overview" class="card span-all">
-          <div style="display:flex;align-items:center;justify-content:space-between;gap:16px;flex-wrap:wrap">
-            <div style="flex:1;min-width:220px">
-              <div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap;margin-bottom:4px">
-                <h2 style="margin:0">💬 反馈与交流通道</h2>
-                <span class="pill g">Agy哈基米控制交流群</span>
-              </div>
-              <p class="meta" style="margin:4px 0 10px;line-height:1.6">遇到接入报错、Bug 反馈或功能建议，欢迎扫码或搜索群号加入官方交流群，也可以前往 GitHub Issues 提交反馈。</p>
-              <div style="display:flex;align-items:center;gap:10px;flex-wrap:wrap">
-                <span style="display:inline-flex;align-items:center;gap:6px;padding:6px 12px;border-radius:10px;background:var(--surface);border:1px solid var(--card-border);font-size:13.5px">QQ 群号：<strong style="font-variant-numeric:tabular-nums;letter-spacing:.3px">1139415109</strong></span>
-                <button type="button" class="small primary" id="copyFeedbackGroupCardBtn">📋 复制群号</button>
-                <button type="button" class="small" id="openFeedbackFromCardBtn">🔍 放大二维码</button>
-                <a href="https://github.com/LeisureLake/agy-hakimipara/issues" target="_blank" rel="noopener noreferrer" class="small" style="text-decoration:none;display:inline-flex;align-items:center;padding:5px 10px;border-radius:8px;border:1px solid var(--card-border);color:var(--text-secondary)">🐙 GitHub Issues ↗</a>
-              </div>
-            </div>
-            <div style="flex:0 0 auto;text-align:center">
-              <button type="button" id="feedbackQrThumbBtn" title="点击放大查看 QQ 群二维码" style="padding:6px;border-radius:14px;border:1px solid var(--card-border);background:#1b1d20;cursor:pointer;display:block">
-                <img src="/feedback-qq-qr.jpg" alt="Agy哈基米控制交流群 QQ 二维码 (1139415109)" style="width:118px;height:auto;border-radius:9px;display:block">
-              </button>
-              <span class="meta" style="display:block;margin-top:4px;font-size:11.5px">QQ 扫码入群</span>
-            </div>
-          </div>
-        </section>
         <section id="section-doctor" data-page="operations" class="card span-all">
           <div class="wake-monitor-head" style="margin-bottom:6px">
             <div>
@@ -7019,6 +6996,53 @@ button:active:not(:disabled) {
                 <span class="meta">断开当前连接并清空保存的框架、地址与 Token；白名单、AI 引擎与角色记忆不受影响。</span>
               </div>
             </div>
+          </details>
+        </section>
+
+        <section id="section-onboarding-launcher" data-page="onboarding" class="card span-all">
+          <div class="bili-section-head">
+            <h2>🚀 协议端静默后台拉起（告别黑窗 · 支持 SnowLuma / NapCat / OpenQQ）</h2>
+            <span class="pill" id="obLauncherBadge">未启动</span>
+          </div>
+          <p class="meta">配置协议端可执行文件路径（如 <code>sl.exe</code> / <code>napcat</code>）后，开启「启动时自动拉起」即可在桥接启动时通过 <code>windowsHide</code> 无黑窗后台运行，实时接管终端日志并随桥接退出自动清理，再也不怕黑窗占屏或误触关闭。</p>
+          <div class="setting-list" style="margin-top:8px">
+            <label class="setting-row" style="cursor:pointer">
+              <div class="setting-row-info">
+                <span class="setting-row-title">桥接启动时自动在后台无黑窗拉起协议端</span>
+                <div class="setting-row-desc">勾选后每次打开控制台或重启桥接会自动静默拉起协议端。</div>
+              </div>
+              <div class="setting-row-ctrl"><input type="checkbox" id="obLauncherEnabled"></div>
+            </label>
+            <label class="setting-row" style="cursor:pointer">
+              <div class="setting-row-info">
+                <span class="setting-row-title">协议端意外退出时自动退避重启</span>
+                <div class="setting-row-desc">非手动停止时自动尝试重新拉起（2 分钟内连续崩溃 5 次自动熔断保护）。</div>
+              </div>
+              <div class="setting-row-ctrl"><input type="checkbox" id="obLauncherAutoRestart" checked></div>
+            </label>
+          </div>
+          <div class="row" style="gap:8px;margin-top:10px;flex-wrap:wrap">
+            <label style="min-width:120px">协议端程序路径</label>
+            <input type="text" id="obLauncherPath" placeholder="例如 C:\SnowLuma\SnowLuma.exe 或 sl.exe" style="flex:1;min-width:220px">
+          </div>
+          <div class="row" style="gap:8px;margin-top:8px;flex-wrap:wrap">
+            <label style="min-width:120px">启动参数(可选)</label>
+            <input type="text" id="obLauncherArgs" placeholder="如 --headless 或留空" style="flex:1;min-width:160px">
+            <label style="min-width:100px">工作目录(可选)</label>
+            <input type="text" id="obLauncherCwd" placeholder="留空自动取程序所在目录" style="flex:1;min-width:160px">
+          </div>
+          <div class="row" style="gap:8px;margin-top:10px;flex-wrap:wrap">
+            <button type="button" class="primary small" id="obLauncherSaveBtn">💾 保存托管配置</button>
+            <button type="button" class="small" id="obLauncherStartBtn">▶ 后台无窗启动</button>
+            <button type="button" class="small" id="obLauncherRestartBtn">🔄 重启协议端</button>
+            <button type="button" class="small danger" id="obLauncherStopBtn">⏹ 停止</button>
+            <button type="button" class="small" id="obLauncherRefreshBtn">↻ 刷新日志</button>
+            <button type="button" class="small" id="obLauncherClearLogBtn">🧹 清空日志</button>
+            <span class="meta" id="obLauncherMsg" role="status"></span>
+          </div>
+          <details style="margin-top:10px">
+            <summary style="cursor:pointer;font-size:12.5px;font-weight:600">📜 接管的协议端输出日志（实时缓冲最新 200 行）</summary>
+            <pre id="obLauncherLogs" style="margin-top:8px;padding:10px 12px;border-radius:10px;background:#0b1120;color:#cbd5e1;font-size:11.5px;line-height:1.5;max-height:220px;overflow:auto;white-space:pre-wrap">暂无协议端输出日志（点击「▶ 后台无窗启动」后实时接管输出）。</pre>
           </details>
         </section>
 
@@ -8998,6 +9022,29 @@ button:active:not(:disabled) {
         <div class="row" style="flex:0 0 auto;margin:0">
           <button id="silentOn" class="small">开启静默</button>
           <button id="silentOff" class="small">恢复正常</button>
+        </div>
+      </div>
+    </section>
+<section id="section-feedback" data-page="overview" class="card span-all">
+      <div style="display:flex;align-items:center;justify-content:space-between;gap:16px;flex-wrap:wrap">
+        <div style="flex:1;min-width:220px">
+          <div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap;margin-bottom:4px">
+            <h2 style="margin:0">💬 反馈与交流通道</h2>
+            <span class="pill g">Agy哈基米控制交流群</span>
+          </div>
+          <p class="meta" style="margin:4px 0 10px;line-height:1.6">遇到接入报错、Bug 反馈或功能建议，欢迎扫码或搜索群号加入官方交流群，也可以前往 GitHub Issues 提交反馈。</p>
+          <div style="display:flex;align-items:center;gap:10px;flex-wrap:wrap">
+            <span style="display:inline-flex;align-items:center;gap:6px;padding:6px 12px;border-radius:10px;background:var(--surface);border:1px solid var(--card-border);font-size:13.5px">QQ 群号：<strong style="font-variant-numeric:tabular-nums;letter-spacing:.3px">1139415109</strong></span>
+            <button type="button" class="small primary" id="copyFeedbackGroupCardBtn">📋 复制群号</button>
+            <button type="button" class="small" id="openFeedbackFromCardBtn">🔍 放大二维码</button>
+            <a href="https://github.com/LeisureLake/agy-hakimipara/issues" target="_blank" rel="noopener noreferrer" class="small" style="text-decoration:none;display:inline-flex;align-items:center;padding:5px 10px;border-radius:8px;border:1px solid var(--card-border);color:var(--text-secondary)">🐙 GitHub Issues ↗</a>
+          </div>
+        </div>
+        <div style="flex:0 0 auto;text-align:center">
+          <button type="button" id="feedbackQrThumbBtn" title="点击放大查看 QQ 群二维码" style="padding:6px;border-radius:14px;border:1px solid var(--card-border);background:#1b1d20;cursor:pointer;display:block">
+            <img src="/feedback-qq-qr.jpg" alt="Agy哈基米控制交流群 QQ 二维码 (1139415109)" style="width:118px;height:auto;border-radius:9px;display:block">
+          </button>
+          <span class="meta" style="display:block;margin-top:4px;font-size:11.5px">QQ 扫码入群</span>
         </div>
       </div>
     </section>

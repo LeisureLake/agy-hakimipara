@@ -12,6 +12,11 @@ import { GEN1_ROLE_LINE_RE, parseRoleSections, roleCharStats, selectRoleText } f
 import { createPromptAuditStore } from './prompt-audit.js';
 import { fileURLToPath } from 'node:url';
 import { OneBotClient, normalizeOneBotConfig, text } from './onebot-client.js';
+import {
+  DEFAULT_ONEBOT_LAUNCHER_CONFIG,
+  createOneBotLauncher,
+  normalizeOneBotLauncherConfig,
+} from './onebot-launcher.js';
 import { unwrap, createTurnCollector } from './turn-collector.js';
 import { AgyApiClient, AGY_EFFORT_OPTIONS, DEFAULT_AGY_MODEL, executeAgyCliPrintTurn, normalizeContextGuardConfig, resolveAgyBinary, validateSafeAgyBinaryPath } from './agy-client.js';
 import { CODE_ROOT, ensureRuntimeInitialized } from './runtime-paths.js';
@@ -788,6 +793,7 @@ function loadConfig() {
         : undefined,
     },
     onebot: normalizeOneBotConfig(file.onebot ?? {}),
+    onebotLauncher: normalizeOneBotLauncherConfig(file.onebot?.launcher ?? file.onebotLauncher ?? DEFAULT_ONEBOT_LAUNCHER_CONFIG),
     // 空 => 每个会话在 state/agents/<key> 下建独立工作目录
     sessionCwd: file.sessionCwd ?? '',
     agentPreset: file.agentPreset ?? 'qq-chat',
@@ -924,6 +930,7 @@ function loadConfig() {
         recommendedPoke: true,
         recommendedHint: '推荐一步省流收尾：发言时在 qq_send_message 中直接传入 throughSeq（及可选 stickerId）一步完成回复与已读收尾；不发言则直接调用 qq_mark_read(throughSeq) 结束回合。潜水建议设 infinite: true，普通消息概率 0.05，保留 @/名字/关键词/拍一拍唤醒。',
         batchWindowMs: 8000,
+        directBatchWindowMs: 1500,
         maxWakePerMinute: 1,
         maxWakePerHour: 12,
         lockAgentWakeOverride: true,
@@ -5256,6 +5263,7 @@ async function main() {
       promptAudit,
       runtimeMetrics,
       getDefaultModel: () => (isAgyBackend && typeof api.getLiveStatus === 'function' ? api.getLiveStatus()?.defaultModel : cfg.agy?.model) || '',
+      onebotLauncher,
       priceTable,
       getLocalVersionInfo,
       getInstalledPluginDir,
@@ -7201,6 +7209,7 @@ async function main() {
         probability: Math.min(1, Math.max(0, Number(w.recommendedProbability) || 0))
       },
       batchWindowMs: Math.max(1000, Number(w.batchWindowMs) || 8000),
+      directBatchWindowMs: Math.max(300, Math.min(8000, Number(w.directBatchWindowMs) || 1500)),
       lastWakeAt: 0,
       wakeCount: 0,
       noActionCount: 0,
@@ -10220,12 +10229,35 @@ async function main() {
       return;
     }
     const st = getSocialV2State(key);
+    const isDirectWake = key.startsWith('private:')
+      || /^(?:atMention|nameMention|poke|bootstrap|admin|direct)/i.test(String(reason || ''));
+    const normalBatchMs = boundedTimerDelay(Number(st.wakeConfig?.batchWindowMs) || 8000, 8000, 1000, 3600000);
+    const directBatchMs = boundedTimerDelay(
+      Number(st.wakeConfig?.directBatchWindowMs ?? cfg.socialV2?.wake?.directBatchWindowMs) || 1500,
+      1500,
+      300,
+      8000,
+    );
+    const targetBatchMs = isDirectWake ? Math.min(normalBatchMs, directBatchMs) : normalBatchMs;
+
     if (st.pendingWakeTimer) {
-      // 合并窗口内已有待发送唤醒：按优先级升级最终原因，避免先概率后 @ 却仍按概率唤醒。
+      // 合并窗口内已有待发送唤醒：按优先级升级最终原因；若从低优群聊升级为直呼/点名，立即切到极速窗口
       const cur = st.pendingWakeReason || reason;
+      const curWasDirect = key.startsWith('private:') || /^(?:atMention|nameMention|poke|bootstrap|admin|direct)/i.test(String(cur || ''));
       if (wakePriorityV2(reason) > wakePriorityV2(cur)) {
         st.pendingWakeReason = reason;
         log(`[reserved2] 合并窗口内升级唤醒原因 ${key}: ${cur} -> ${reason}`);
+      }
+      if (isDirectWake && !curWasDirect && normalBatchMs > targetBatchMs + 500) {
+        clearTimeout(st.pendingWakeTimer);
+        st.pendingWakeTimer = setTimeout(() => {
+          st.pendingWakeTimer = null;
+          const finalReason = st.pendingWakeReason || reason;
+          st.pendingWakeReason = null;
+          void sendWakePromptV2(key, finalReason).catch((error) => log(`[reserved2] 计划唤醒异常 ${key}:`, error?.message ?? error));
+        }, targetBatchMs);
+        st.pendingWakeTimer.unref?.();
+        log(`[reserved2] 直呼/点名触发极速唤醒 ${key}（${reason}），缩短至 ${Math.round(targetBatchMs / 100) / 10}s`);
       }
       return;
     }
@@ -10246,16 +10278,15 @@ async function main() {
       st.sleepTimer = null;
     }
     st.pendingWakeReason = reason;
-    const batchMs = boundedTimerDelay(Number(st.wakeConfig?.batchWindowMs) || 8000, 8000, 1000, 3600000);
     st.pendingWakeTimer = setTimeout(() => {
       st.pendingWakeTimer = null;
       const finalReason = st.pendingWakeReason || reason;
       st.pendingWakeReason = null;
       void sendWakePromptV2(key, finalReason).catch((error) => log(`[reserved2] 计划唤醒异常 ${key}:`, error?.message ?? error));
-    }, batchMs);
+    }, targetBatchMs);
     // 与其它 per-conversation 定时器保持一致：别让一个待唤醒定时器把进程钉住不退出。
     st.pendingWakeTimer.unref?.();
-    log(`[reserved2] 计划唤醒 ${key}（${reason}），${Math.round(batchMs / 1000)}s 后发送`);
+    log(`[reserved2] 计划唤醒 ${key}（${reason}），${Math.round(targetBatchMs / 100) / 10}s 后发送`);
   }
 
   /**
@@ -11624,6 +11655,12 @@ async function main() {
   }
 
   // QQ 侧（通用标准 OneBot v11 客户端与反向 WebSocket 网关）
+  const onebotLauncher = createOneBotLauncher({
+    getConfig: () => cfg.onebotLauncher,
+    log,
+  });
+  globalThis.__qqCatStopOnebotLauncher = () => onebotLauncher.stop();
+
   const bot = new OneBotClient({
     ...cfg.onebot,
     reconnect: true,
@@ -11656,6 +11693,12 @@ async function main() {
   startOnebotWatch();
   scheduleBiliWatch();
 
+  if (cfg.onebotLauncher?.enabled && cfg.onebotLauncher?.executablePath) {
+    onebotLauncher.start({ manual: false }).catch((err) => {
+      log(`[onebot-launcher] 自动拉起协议端失败: ${err?.message ?? err}`);
+    });
+  }
+
   if (cfg.onebot?.mode !== 'ws-reverse') {
     bot.connect().catch((error) => {
       log(`OneBot 首次正向连接未成功（将在后台自动重连，也可在控制台切换接入方式）: ${error?.message ?? error}`);
@@ -11674,6 +11717,7 @@ async function main() {
 process.on('SIGINT', () => {
   log('退出中…');
   try { globalThis.__qqCatStopDouyin?.(); } catch {}
+  try { globalThis.__qqCatStopOnebotLauncher?.(); } catch {}
   try { globalThis.__qqCatStopExtensions?.(); } catch {}
   try { globalThis.__agyApiInstance?.closeAllWarmProcesses?.(); } catch {}
   try { globalThis.__sqliteMemoryClose?.(); } catch {}
@@ -11683,6 +11727,7 @@ process.on('SIGINT', () => {
 });
 process.on('SIGTERM', () => {
   try { globalThis.__qqCatStopDouyin?.(); } catch {}
+  try { globalThis.__qqCatStopOnebotLauncher?.(); } catch {}
   try { globalThis.__qqCatStopExtensions?.(); } catch {}
   try { globalThis.__agyApiInstance?.closeAllWarmProcesses?.(); } catch {}
   try { globalThis.__sqliteMemoryClose?.(); } catch {}

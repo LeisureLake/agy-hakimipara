@@ -13,6 +13,10 @@ import {
   discoverLocalOneBotConfig,
   text,
 } from '../onebot-client.js';
+import {
+  DEFAULT_ONEBOT_LAUNCHER_CONFIG,
+  normalizeOneBotLauncherConfig,
+} from '../onebot-launcher.js';
 import { DEFAULT_AGY_MODEL, validateSafeAgyBinaryPath } from '../agy-client.js';
 import { normalizeBiliConfig } from '../bili-client.js';
 import {
@@ -358,6 +362,77 @@ export function createConsoleAdminRoutes(ctx) {
         });
       } catch (err) {
         sendJson({ ok: false, error: err?.message ?? String(err) }, 502, { safeError: true });
+      }
+      return true;
+    }
+
+    if (req.method === 'GET' && url.pathname === '/api/onebot/launcher') {
+      if (req.headers['x-agent-token'] || req.headers['x-agent-call'] !== undefined) {
+        sendJson({ ok: false, error: '该接口仅控制台管理员可用' }, 403);
+        return true;
+      }
+      const launcherCfg = normalizeOneBotLauncherConfig(cfg.onebotLauncher ?? DEFAULT_ONEBOT_LAUNCHER_CONFIG);
+      sendJson({
+        ok: true,
+        config: launcherCfg,
+        status: ctx.onebotLauncher ? ctx.onebotLauncher.getStatus() : { running: false, pid: null, logCount: 0 },
+        logs: ctx.onebotLauncher ? ctx.onebotLauncher.getLogs(120) : [],
+      });
+      return true;
+    }
+
+    if (req.method === 'POST' && url.pathname === '/api/onebot/launcher/config') {
+      if (req.headers['x-agent-token'] || req.headers['x-agent-call'] !== undefined) {
+        sendJson({ ok: false, error: '该接口仅控制台管理员可用' }, 403);
+        return true;
+      }
+      const body = await readBody();
+      const incoming = (body && typeof body.config === 'object' && body.config) ? body.config : body;
+      const next = normalizeOneBotLauncherConfig(incoming, cfg.onebotLauncher ?? DEFAULT_ONEBOT_LAUNCHER_CONFIG);
+      const configFile = path.join(ROOT, 'config.json');
+      const file = readConfigObject(configFile);
+      file.onebot = { ...(file.onebot && typeof file.onebot === 'object' ? file.onebot : {}), launcher: next };
+      ctx.atomicWriteJson(configFile, file);
+      cfg.onebotLauncher = next;
+      log(`控制台：已保存协议端后台托管配置 (enabled=${next.enabled}, path=${next.executablePath ? path.basename(next.executablePath) : '未配置'})`);
+      sendJson({
+        ok: true,
+        config: next,
+        status: ctx.onebotLauncher ? ctx.onebotLauncher.getStatus() : { running: false },
+      });
+      return true;
+    }
+
+    if (req.method === 'POST' && url.pathname === '/api/onebot/launcher/action') {
+      if (req.headers['x-agent-token'] || req.headers['x-agent-call'] !== undefined) {
+        sendJson({ ok: false, error: '该接口仅控制台管理员可用' }, 403);
+        return true;
+      }
+      if (!ctx.onebotLauncher) {
+        sendJson({ ok: false, error: '协议端托管模块未初始化' }, 503);
+        return true;
+      }
+      const body = await readBody();
+      const action = String(body?.action || '').trim();
+      try {
+        let res;
+        if (action === 'start') res = await ctx.onebotLauncher.start({ manual: true });
+        else if (action === 'stop') res = await ctx.onebotLauncher.stop();
+        else if (action === 'restart') res = await ctx.onebotLauncher.restart();
+        else if (action === 'clear_logs') res = ctx.onebotLauncher.clearLogs();
+        else {
+          sendJson({ ok: false, error: `未知托管动作: ${action}` }, 400);
+          return true;
+        }
+        sendJson({
+          ok: true,
+          action,
+          ...(res && typeof res === 'object' ? res : {}),
+          status: ctx.onebotLauncher.getStatus(),
+          logs: ctx.onebotLauncher.getLogs(120),
+        });
+      } catch (err) {
+        sendJson({ ok: false, error: err?.message ?? String(err) }, 400, { safeError: true });
       }
       return true;
     }
@@ -1317,8 +1392,9 @@ export function createConsoleAdminRoutes(ctx) {
         return true;
       }
       sendJson({ ok: true, message: '正在重启桥接（若由守护窗口启动，5 秒后自动恢复）…' });
-      setTimeout(() => {
+      setTimeout(async () => {
         log('控制台：重启桥接');
+        try { await ctx.onebotLauncher?.stop?.(); } catch {}
         try { ctx.saveState(); } catch (error) { log('重启前保存会话映射失败:', error?.message ?? error); }
         try { ctx.saveSocialV2State(); } catch (error) { log('重启前保存二代会话状态失败:', error?.message ?? error); }
         ctx.releaseLock();
