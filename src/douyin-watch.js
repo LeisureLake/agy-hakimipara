@@ -160,7 +160,7 @@ export function extractDouyinVideoId(urlOrId = '') {
   const s = String(urlOrId || '').trim();
   if (!s) return '';
   if (/^\d{6,30}$/.test(s)) return s;
-  const m = /\/video\/(\d{6,30})/i.exec(s);
+  const m = /\/video\/(\d{6,30})/i.exec(s) || /[?&]modal_id=(\d{6,30})/i.exec(s);
   return m ? m[1] : '';
 }
 

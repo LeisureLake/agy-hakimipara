@@ -12,6 +12,7 @@ import {
 import {
   DEFAULT_DOUYIN_CONFIG,
   createDouyinWatchManager,
+  extractDouyinVideoId,
   isWithinBeijingWindow,
   maskDouyinConfig,
   normalizeDouyinConfig,
@@ -31,6 +32,12 @@ test('douyin-cdp validators: URL 白名单与浏览器路径白名单安全拦�
     'https://www.douyin.com/video/7412345678901234567',
   );
   assert.equal(normalizeDouyinVideoUrl('https://evil.com/video/123'), '');
+
+  assert.equal(extractDouyinVideoId('https://www.douyin.com/jingxuan?modal_id=7686843451006012691'), '7686843451006012691');
+  assert.equal(extractDouyinVideoId('https://www.douyin.com/video/7412345678901234567'), '7412345678901234567');
+
+  const cdpSrc = fs.readFileSync(path.join(process.cwd(), 'src', 'douyin-cdp.js'), 'utf8');
+  assert.match(cdpSrc, /hasVisibleMatch/);
 
   assert.equal(isAllowedBrowserBinaryPath('C:\\Windows\\System32\\cmd.exe'), false);
   assert.equal(isAllowedBrowserBinaryPath('/nonexistent/msedge.exe'), false);

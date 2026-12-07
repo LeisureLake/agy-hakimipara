@@ -262,13 +262,26 @@ const PAGE_STATE_EXPR = `(() => {
     if (danmakuSet.size >= 12) break;
   }
 
+  const hasVisibleMatch = (selector) => {
+    try {
+      for (const el of document.querySelectorAll(selector)) {
+        const r = el.getBoundingClientRect();
+        if (r.width <= 10 || r.height <= 10) continue;
+        const cs = typeof getComputedStyle === 'function' ? getComputedStyle(el) : null;
+        if (cs && (cs.display === 'none' || cs.visibility === 'hidden' || Number(cs.opacity ?? 1) <= 0)) continue;
+        return true;
+      }
+    } catch {}
+    return false;
+  };
+
   const bodyText = String(document.body?.innerText || '').slice(0, 2000);
   const captchaDetected = Boolean(
-    document.querySelector('[class*="captcha"], #captcha_container, iframe[src*="captcha"]')
+    hasVisibleMatch('[class*="captcha"], #captcha_container, iframe[src*="captcha"]')
     || /请完成.*验证|拖动滑块|安全验证|旋转图片/i.test(bodyText)
   );
   const loginRequired = Boolean(
-    document.querySelector('[data-e2e="login-modal"], [class*="login-mask"], [class*="qrcode-login"]')
+    hasVisibleMatch('[data-e2e="login-modal"], [class*="login-mask"], [class*="qrcode-login"]')
     || /扫码登录|登录后查看更多/i.test(bodyText)
   );
 
