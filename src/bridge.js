@@ -5699,6 +5699,17 @@ async function main() {
         }
         return;
       }
+      if (req.method === 'GET' && url.pathname === '/feedback-qq-qr.jpg') {
+        try {
+          const buf = fs.readFileSync(path.join(CODE_ROOT, 'assets', 'feedback-qq-group-qr.jpg'));
+          res.writeHead(200, { 'content-type': 'image/jpeg', 'cache-control': 'public, max-age=86400' });
+          res.end(buf);
+        } catch {
+          res.writeHead(404);
+          res.end();
+        }
+        return;
+      }
       if (req.method === 'GET' && url.pathname.startsWith('/views/')) {
         const fileName = url.pathname.slice(7);
         if (!/^[a-z0-9-]+\.js$/i.test(fileName)) {

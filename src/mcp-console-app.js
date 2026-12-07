@@ -281,6 +281,11 @@ export function buildMcpConsoleHtml() {
     const dataUri = `data:image/jpeg;base64,${avatarBuf.toString('base64')}`;
     outHtml = outHtml.replaceAll('"/author-avatar.jpg"', `"${dataUri}"`);
   } catch {}
+  try {
+    const qrBuf = fs.readFileSync(path.join(CODE_ROOT, 'assets', 'feedback-qq-group-qr.jpg'));
+    const qrUri = `data:image/jpeg;base64,${qrBuf.toString('base64')}`;
+    outHtml = outHtml.replaceAll('"/feedback-qq-qr.jpg"', `"${qrUri}"`);
+  } catch {}
   return outHtml;
 }
 

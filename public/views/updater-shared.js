@@ -1447,3 +1447,61 @@ document.getElementById('stickerAutoTagBtn')?.addEventListener('click', async fu
     this.disabled = false;
   }
 });
+
+// ── 官方交流反馈群弹窗与一键复制群号 ────────────────────────────────────────
+(function initFeedbackChannelModal() {
+  const FEEDBACK_GROUP_ID = '1139415109';
+  const overlay = document.getElementById('feedbackModalOverlay');
+  const openModal = () => {
+    if (!overlay) return;
+    overlay.classList.add('open');
+  };
+  const closeModal = () => {
+    if (!overlay) return;
+    overlay.classList.remove('open');
+  };
+  const copyGroupId = async (btn) => {
+    let copied = false;
+    try {
+      if (navigator.clipboard && navigator.clipboard.writeText) {
+        await navigator.clipboard.writeText(FEEDBACK_GROUP_ID);
+        copied = true;
+      }
+    } catch {}
+    if (!copied) {
+      try {
+        const ta = document.createElement('textarea');
+        ta.value = FEEDBACK_GROUP_ID;
+        ta.style.position = 'fixed';
+        ta.style.opacity = '0';
+        document.body.appendChild(ta);
+        ta.select();
+        copied = document.execCommand('copy');
+        ta.remove();
+      } catch {}
+    }
+    if (typeof showConsoleToast === 'function') {
+      showConsoleToast(copied ? `📋 已复制官方交流群号：${FEEDBACK_GROUP_ID}` : `请手动复制 QQ 群号：${FEEDBACK_GROUP_ID}`);
+    }
+    if (btn && copied) {
+      const orig = btn.textContent;
+      btn.textContent = '✅ 已复制群号';
+      setTimeout(() => { btn.textContent = orig; }, 1800);
+    }
+  };
+
+  document.getElementById('openFeedbackBtn')?.addEventListener('click', openModal);
+  document.getElementById('openFeedbackFromCardBtn')?.addEventListener('click', openModal);
+  document.getElementById('feedbackQrThumbBtn')?.addEventListener('click', openModal);
+  document.getElementById('footerFeedbackBtn')?.addEventListener('click', openModal);
+  document.getElementById('feedbackCloseBtn')?.addEventListener('click', closeModal);
+  overlay?.addEventListener('click', (ev) => {
+    if (ev.target === overlay) closeModal();
+  });
+  document.getElementById('copyFeedbackGroupCardBtn')?.addEventListener('click', function () {
+    void copyGroupId(this);
+  });
+  document.getElementById('copyFeedbackGroupModalBtn')?.addEventListener('click', function () {
+    void copyGroupId(this);
+  });
+})();
