@@ -14,9 +14,7 @@ import {
   createDouyinWatchManager,
   extractDouyinVideoId,
   isWithinBeijingWindow,
-  maskDouyinConfig,
   normalizeDouyinConfig,
-  transcribeAudioFile,
 } from '../src/douyin-watch.js';
 import { createDouyinRoutes } from '../src/routes/douyin.js';
 
@@ -67,29 +65,16 @@ test('douyin-watch config & Beijing time window', () => {
 
   const advCfg = normalizeDouyinConfig({
     silentMinimize: true,
-    transcribeBaseUrl: 'ftp://bad.example.com/v1',
-    transcribeApiKey: 'unit-k1',
     allowedFriends: '小明, 小红，小明, A, B, C, D, E, F, G, H, I, J',
     dailyForwardLimit: 99,
     dailySparkLimit: 0,
     dailyCommentLimit: 100,
   });
   assert.equal(advCfg.silentMinimize, true);
-  assert.equal(advCfg.transcribeBaseUrl, '');
   assert.equal(advCfg.allowedFriends.length, 10);
   assert.equal(advCfg.dailyForwardLimit, 20);
   assert.equal(advCfg.dailySparkLimit, 1);
   assert.equal(advCfg.dailyCommentLimit, 30);
-
-  // 空字符串保存不应覆盖已有 Key；clearTranscribeApiKey 才清空
-  const keptCfg = normalizeDouyinConfig({ transcribeApiKey: '' }, advCfg);
-  assert.equal(keptCfg.transcribeApiKey, 'unit-k1');
-  const clearedCfg = normalizeDouyinConfig({ clearTranscribeApiKey: true }, advCfg);
-  assert.equal(clearedCfg.transcribeApiKey, '');
-
-  const masked = maskDouyinConfig(advCfg);
-  assert.equal(masked.transcribeApiKey, '');
-  assert.equal(masked.hasTranscribeApiKey, true);
 
   // 北京时间跨午夜时段 22:00 ~ 02:59 (UTC+8)
   const bj23 = Date.UTC(2026, 11, 7, 15, 0, 0); // 15:00 UTC = 23:00 BJ
@@ -290,8 +275,6 @@ test('douyin audio listening, window bounds & controlled social outbound guardra
       enabled: true,
       silentMinimize: true,
       audioEnabled: true,
-      transcribeBaseUrl: '',
-      transcribeApiKey: 'unit-k2',
       allowedFriends: ['白名单好友A'],
       allowForwardVideo: false,
       dailyForwardLimit: 2,
@@ -301,34 +284,19 @@ test('douyin audio listening, window bounds & controlled social outbound guardra
       dailyCommentLimit: 2,
     });
 
-    const mockFetch = async () => ({
-      ok: true,
-      json: async () => ({ text: '哈哈哈哈这只猫太逗了' }),
-    });
-
     const watch = createDouyinWatchManager({
       stateDir: tmpDir,
       cdp: mockCdp,
       getConfig: () => curCfg,
       getRoleName: () => '哈基米',
-      fetchImpl: mockFetch,
     });
 
-    // 1) 无转写配置 -> 返回纯原生音频文件路径且严格符合 guard-hook.mjs 命名规范
-    const listenNoTr = await watch.listenCurrentVideo({ seconds: 6 });
-    assert.equal(listenNoTr.ok, true);
-    assert.equal(guardFileRe.test(path.basename(listenNoTr.filePath)), true);
-    assert.equal(listenNoTr.transcript, '');
+    // 1) 录制原生音轨落盘，且文件名严格符合 guard-hook.mjs 命名规范
+    const listenRes = await watch.listenCurrentVideo({ seconds: 6 });
+    assert.equal(listenRes.ok, true);
+    assert.equal(guardFileRe.test(path.basename(listenRes.filePath)), true);
 
-    // 2) 配置 OpenAI 兼容转写 URL 后，返回转写文字 + 原生音频文件
-    curCfg = normalizeDouyinConfig({ ...curCfg, transcribeBaseUrl: 'http://127.0.0.1:8000/v1' }, curCfg);
-    const listenWithTr = await watch.listenCurrentVideo({ seconds: 8 });
-    assert.equal(listenWithTr.ok, true);
-    assert.equal(listenWithTr.transcript, '哈哈哈哈这只猫太逗了');
-    const directTr = await transcribeAudioFile(listenWithTr.filePath, curCfg, mockFetch);
-    assert.equal(directTr, '哈哈哈哈这只猫太逗了');
-
-    // 3) 社交开关默认关闭时必须拦截
+    // 2) 社交开关默认关闭时必须拦截
     assert.equal((await watch.forwardVideoToFriend({ recipientName: '白名单好友A' })).reason, 'switch_off');
     assert.equal((await watch.sendSparkGreeting({ recipientName: '白名单好友A' })).reason, 'switch_off');
     assert.equal((await watch.commentCurrentVideo({ text: '好可爱！' })).reason, 'switch_off');
@@ -385,15 +353,13 @@ test('douyin audio listening, window bounds & controlled social outbound guardra
       readBody: async () => ({}),
       sendJson: (o) => { stResp = o; },
     });
-    assert.equal(stResp?.config?.transcribeApiKey, '');
-    assert.equal(stResp?.config?.hasTranscribeApiKey, true);
+    assert.equal(stResp?.ok, true);
+    assert.equal(stResp?.config?.silentMinimize, true);
 
-    // 保存配置时留空 Key 仍保留原 Key
     await handle({ method: 'POST', headers: {} }, {}, new URL('http://127.0.0.1:3120/api/douyin/config'), {
-      readBody: async () => ({ transcribeApiKey: '', silentMinimize: false }),
+      readBody: async () => ({ silentMinimize: false }),
       sendJson: () => {},
     });
-    assert.equal(cfgObj.douyin.transcribeApiKey, 'unit-k2');
     assert.equal(cfgObj.douyin.silentMinimize, false);
 
     let winResp = null;

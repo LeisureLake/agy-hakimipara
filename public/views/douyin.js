@@ -21,15 +21,10 @@ function renderDouyinAudioResult(audio) {
     return;
   }
   const kb = Math.max(1, Math.round((Number(audio.bytes) || 0) / 1024));
-  const lines = [
+  box.innerHTML = [
     `<div><b>🔊 最近录制音轨：</b>${esc(audio.durationSec || 8)} 秒 (${esc(kb)} KB) · <code>${esc(audio.filePath)}</code></div>`,
-  ];
-  if (audio.transcript) {
-    lines.push(`<div><b>🎙️ 语音转写：</b>${esc(audio.transcript)}</div>`);
-  } else {
-    lines.push('<div class="meta">未启用外部转写服务；对话中的 Gemini 可直接通过 <code>read_file</code> 原生听取此音轨对白与背景音。</div>');
-  }
-  box.innerHTML = lines.join('');
+    '<div class="meta">对话中的 Gemini 可直接通过 <code>read_file</code> 原生收听此音轨的人物对白、语调与背景音。</div>',
+  ].join('');
   box.hidden = false;
 }
 
@@ -84,12 +79,6 @@ function renderDouyinStatus(data, { fillForm = false } = {}) {
       ? `当前在允许时段内 (${cfg.allowedStartHour ?? 8}:00~${cfg.allowedEndHour ?? 23}:59)`
       : `当前不在允许时段内 (${cfg.allowedStartHour ?? 8}:00~${cfg.allowedEndHour ?? 23}:59)`;
     winBadge.className = watch.withinBeijingWindow ? 'pill g' : 'pill y';
-  }
-
-  const keyBadge = document.getElementById('dyTranscribeKeyStatus');
-  if (keyBadge) {
-    keyBadge.textContent = cfg.hasTranscribeApiKey ? '已保存 Key' : '未配置 Key';
-    keyBadge.className = cfg.hasTranscribeApiKey ? 'pill g' : 'pill';
   }
 
   const pauseBadge = document.getElementById('dySocialPauseBadge');
@@ -204,10 +193,6 @@ function renderDouyinStatus(data, { fillForm = false } = {}) {
     setVal('dyStepIntervalSec', cfg.stepIntervalSec ?? 18);
     setVal('dyDebugPort', cfg.debugPort ?? 9322);
     setVal('dyBrowserPath', cfg.browserPath || '');
-    setVal('dyTranscribeBaseUrl', cfg.transcribeBaseUrl || '');
-    setVal('dyTranscribeApiKey', '');
-    setChk('dyClearTranscribeKey', false);
-    setVal('dyTranscribeModel', cfg.transcribeModel || 'whisper-1');
 
     setVal('dyAllowedFriends', Array.isArray(cfg.allowedFriends) ? cfg.allowedFriends.join(', ') : '');
     setChk('dyAllowForwardVideo', cfg.allowForwardVideo === true);
@@ -244,10 +229,6 @@ async function saveDouyinConfig(triggerBtn) {
       stepIntervalSec: Number(document.getElementById('dyStepIntervalSec')?.value ?? 18),
       debugPort: Number(document.getElementById('dyDebugPort')?.value ?? 9322),
       browserPath: document.getElementById('dyBrowserPath')?.value?.trim() || '',
-      transcribeBaseUrl: document.getElementById('dyTranscribeBaseUrl')?.value?.trim() || '',
-      transcribeApiKey: (document.getElementById('dyTranscribeApiKey')?.value?.trim() || ''),
-      clearTranscribeApiKey: Boolean(document.getElementById('dyClearTranscribeKey')?.checked),
-      transcribeModel: document.getElementById('dyTranscribeModel')?.value?.trim() || 'whisper-1',
       allowedFriends: document.getElementById('dyAllowedFriends')?.value || '',
       allowForwardVideo: Boolean(document.getElementById('dyAllowForwardVideo')?.checked),
       dailyForwardLimit: Number(document.getElementById('dyDailyForwardLimit')?.value ?? 3),
@@ -287,7 +268,7 @@ async function runDouyinAction(action, extra = {}) {
     }
     if (action === 'listen' && r.result) {
       renderDouyinAudioResult(r.result);
-      showConsoleToast(r.result.transcript ? '🔊 音轨采集并转写完成' : '🔊 音轨已录制落盘，可供 Gemini 原生收听');
+      showConsoleToast('🔊 音轨已录制落盘，可供 Gemini 原生收听');
     }
     if (action === 'minimize') showConsoleToast('🔽 已静默最小化专用浏览器窗口');
     if (action === 'restore') showConsoleToast('🔼 已还原专用浏览器窗口');

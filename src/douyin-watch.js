@@ -20,9 +20,6 @@ export const DEFAULT_DOUYIN_CONFIG = Object.freeze({
   muteOnLaunch: true,
   silentMinimize: false,
   audioEnabled: true,
-  transcribeBaseUrl: '',
-  transcribeApiKey: '',
-  transcribeModel: 'whisper-1',
   allowedStartHour: 8,
   allowedEndHour: 23,
   sessionMinutes: 10,
@@ -40,18 +37,6 @@ export const DEFAULT_DOUYIN_CONFIG = Object.freeze({
   dailyCommentLimit: 5,
 });
 
-function normalizeHttpBaseUrl(rawUrl = '') {
-  const s = String(rawUrl || '').trim().slice(0, 240);
-  if (!s) return '';
-  try {
-    const u = new URL(s);
-    if (u.protocol !== 'http:' && u.protocol !== 'https:') return '';
-    return u.toString().replace(/\/+$/, '');
-  } catch {
-    return '';
-  }
-}
-
 function normalizeFriendList(raw) {
   const arr = Array.isArray(raw)
     ? raw
@@ -68,9 +53,8 @@ function normalizeFriendList(raw) {
   return out;
 }
 
-export function normalizeDouyinConfig(raw = {}, existing = null) {
+export function normalizeDouyinConfig(raw = {}) {
   const src = raw && typeof raw === 'object' && !Array.isArray(raw) ? raw : {};
-  const prev = existing && typeof existing === 'object' ? existing : null;
   const clampInt = (v, def, min, max) => {
     const n = Number(v);
     return Number.isFinite(n) ? Math.min(max, Math.max(min, Math.round(n))) : def;
@@ -81,12 +65,6 @@ export function normalizeDouyinConfig(raw = {}, existing = null) {
     ? rawBrowserPath
     : '';
 
-  const incomingKey = typeof src.transcribeApiKey === 'string' ? src.transcribeApiKey.trim().slice(0, 300) : '';
-  const clearCred = src.clearTranscribeApiKey === true;
-  const credVal = clearCred
-    ? ''
-    : (incomingKey || String(prev?.transcribeApiKey || '').trim().slice(0, 300));
-
   return {
     enabled: src.enabled !== false,
     debugPort: clampInt(src.debugPort, DEFAULT_DOUYIN_CONFIG.debugPort, 1024, 65535),
@@ -94,9 +72,6 @@ export function normalizeDouyinConfig(raw = {}, existing = null) {
     muteOnLaunch: src.muteOnLaunch !== false,
     silentMinimize: src.silentMinimize === true,
     audioEnabled: src.audioEnabled !== false,
-    transcribeBaseUrl: normalizeHttpBaseUrl(src.transcribeBaseUrl),
-    transcribeApiKey: credVal,
-    transcribeModel: cleanShortText(src.transcribeModel || DEFAULT_DOUYIN_CONFIG.transcribeModel, 80) || 'whisper-1',
     allowedStartHour: clampInt(src.allowedStartHour, DEFAULT_DOUYIN_CONFIG.allowedStartHour, 0, 23),
     allowedEndHour: clampInt(src.allowedEndHour, DEFAULT_DOUYIN_CONFIG.allowedEndHour, 0, 23),
     sessionMinutes: clampInt(src.sessionMinutes, DEFAULT_DOUYIN_CONFIG.sessionMinutes, 1, 60),
@@ -113,47 +88,6 @@ export function normalizeDouyinConfig(raw = {}, existing = null) {
     allowPublicComment: src.allowPublicComment === true,
     dailyCommentLimit: clampInt(src.dailyCommentLimit, DEFAULT_DOUYIN_CONFIG.dailyCommentLimit, 1, 30),
   };
-}
-
-/**
- * 脱敏返回给前端展示的抖音配置：永不回传明文 transcribeApiKey，仅暴露 hasTranscribeApiKey。
- */
-export function maskDouyinConfig(cfg = {}) {
-  const norm = normalizeDouyinConfig(cfg);
-  return {
-    ...norm,
-    transcribeApiKey: '',
-    hasTranscribeApiKey: Boolean(norm.transcribeApiKey),
-  };
-}
-
-/**
- * 可选调用兼容 OpenAI `/audio/transcriptions` 接口转写抖音对白；未配置或失败时静默返回空字符串。
- */
-export async function transcribeAudioFile(filePath, cfg = {}, fetchImpl = fetch) {
-  const baseUrl = normalizeHttpBaseUrl(cfg?.transcribeBaseUrl || '');
-  if (!baseUrl || !filePath || !fs.existsSync(filePath)) return '';
-  try {
-    const bytes = fs.readFileSync(filePath);
-    if (!bytes.length) return '';
-    const form = new FormData();
-    form.append('file', new Blob([bytes], { type: 'audio/webm' }), path.basename(filePath));
-    form.append('model', cleanShortText(cfg?.transcribeModel || 'whisper-1', 80) || 'whisper-1');
-    const headers = {};
-    const apiKey = String(cfg?.transcribeApiKey || '').trim();
-    if (apiKey) headers.Authorization = `Bearer ${apiKey}`;
-    const res = await fetchImpl(`${baseUrl}/audio/transcriptions`, {
-      method: 'POST',
-      headers,
-      body: form,
-      signal: AbortSignal.timeout(15000),
-    });
-    if (!res || !res.ok) return '';
-    const json = await res.json().catch(() => null);
-    return cleanShortText(json?.text || json?.transcript || '', 400);
-  } catch {
-    return '';
-  }
 }
 
 export function extractDouyinVideoId(urlOrId = '') {
@@ -214,7 +148,6 @@ export function createDouyinWatchManager({
   getRoleName = () => '哈基米',
   decideFn = null,
   onShareToMemory = null,
-  fetchImpl = fetch,
   log = () => {},
 } = {}) {
   const storePath = path.join(stateDir, 'douyin-state.json');
@@ -633,20 +566,15 @@ export function createDouyinWatchManager({
     const cap = await cdp.captureVideoAudio({ seconds });
     if (cap?.state) runtime.lastState = cap.state;
     if (!cap?.ok) return cap;
-    const transcript = await transcribeAudioFile(cap.filePath, cfg, fetchImpl);
     runtime.lastAudio = {
       filePath: cap.filePath,
       fileName: cap.fileName,
       mimeType: cap.mimeType,
       bytes: cap.bytes,
       durationSec: cap.durationSec,
-      transcript,
       capturedAt: Date.now(),
     };
-    return {
-      ...cap,
-      transcript,
-    };
+    return cap;
   }
 
   async function forwardVideoToFriend({ recipientName = '' } = {}, nowMs = Date.now()) {

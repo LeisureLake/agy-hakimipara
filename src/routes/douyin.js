@@ -2,10 +2,7 @@
  * 抖音专用浏览器、有限自主观看与每日日报 HTTP 路由模块 (src/routes/douyin.js)
  */
 import path from 'node:path';
-import {
-  normalizeDouyinConfig as defaultNormalizeDouyinConfig,
-  maskDouyinConfig,
-} from '../douyin-watch.js';
+import { normalizeDouyinConfig as defaultNormalizeDouyinConfig } from '../douyin-watch.js';
 
 /**
  * 创建抖音管理与智能体代理路由处理器。
@@ -51,7 +48,7 @@ export function createDouyinRoutes(ctx) {
         try {
           const runtime = await douyinCdp.getRuntimeStatus();
           const watch = douyinWatch.getWatchSnapshot();
-          sendJson({ ok: true, config: maskDouyinConfig(dCfg), runtime, watch });
+          sendJson({ ok: true, config: dCfg, runtime, watch });
         } catch (err) {
           sendJson({ ok: false, error: err?.message ?? String(err) }, 500, { safeError: true });
         }
@@ -61,7 +58,7 @@ export function createDouyinRoutes(ctx) {
       if (req.method === 'POST' && url.pathname === '/api/douyin/config') {
         const body = await readBody();
         const incoming = (body && typeof body.config === 'object' && body.config) ? body.config : body;
-        const nextDouyin = normFn({ ...dCfg, ...incoming }, dCfg);
+        const nextDouyin = normFn({ ...dCfg, ...incoming });
         const configFile = path.join(ROOT, 'config.json');
         const file = readConfigObject(configFile);
         file.douyin = nextDouyin;
@@ -70,7 +67,7 @@ export function createDouyinRoutes(ctx) {
         log?.(`控制台：已保存刷抖音配置 (enabled=${nextDouyin.enabled}, port=${nextDouyin.debugPort}, window=${nextDouyin.allowedStartHour}:00~${nextDouyin.allowedEndHour}:59, session=${nextDouyin.sessionMinutes}m, silentMinimize=${nextDouyin.silentMinimize})`);
         const runtime = await douyinCdp.getRuntimeStatus();
         const watch = douyinWatch.getWatchSnapshot();
-        sendJson({ ok: true, config: maskDouyinConfig(nextDouyin), runtime, watch });
+        sendJson({ ok: true, config: nextDouyin, runtime, watch });
         return true;
       }
 
@@ -222,7 +219,6 @@ export function createDouyinRoutes(ctx) {
               enabled: dCfg.enabled,
               silentMinimize: dCfg.silentMinimize,
               audioEnabled: dCfg.audioEnabled,
-              hasTranscribeApiKey: Boolean(dCfg.transcribeApiKey),
               allowedStartHour: dCfg.allowedStartHour,
               allowedEndHour: dCfg.allowedEndHour,
               sessionMinutes: dCfg.sessionMinutes,

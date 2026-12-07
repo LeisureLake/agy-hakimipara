@@ -2360,7 +2360,7 @@ server.tool(
 
 server.tool(
   'douyin_listen',
-  '录制当前抖音视频 1~10 秒原声音轨（不读取麦克风），返回受控音频路径 filePath 与可选转写 text；调用 read_file(Path=filePath) 即可直接用 Gemini 原生听取视频对白、语调和 BGM。',
+  '录制当前抖音视频 1~10 秒原声音轨（不读取麦克风）落盘为受控音频 filePath；直接调用 read_file(Path=filePath) 即可用 Gemini 原生收听视频对白、语调和 BGM。',
   {
     seconds: z.number().min(1).max(10).optional().describe('录制音轨秒数，范围 1~10，默认 8 秒'),
   },
@@ -2372,7 +2372,6 @@ server.tool(
         timeoutMs: 35000,
       });
       const lines = [];
-      if (data?.transcript) lines.push(`【音轨转写】${data.transcript}`);
       if (data?.filePath) {
         lines.push(`[抖音原声音轨已就绪 (${data.mimeType || 'audio/webm'}, ${Math.round((data.bytes || 0) / 1024)}KB, ${data.durationSec || seconds}s)] 如需直接听人物对白、语调或 BGM，请调用 read_file(Path=${JSON.stringify(data.filePath)})。`);
       }
@@ -2380,7 +2379,6 @@ server.tool(
         ok: Boolean(data?.ok),
         filePath: data?.filePath || '',
         durationSec: data?.durationSec || seconds,
-        transcript: data?.transcript || '',
         state: data?.state || null,
       }));
       return { content: [{ type: 'text', text: lines.join('\n') }] };
