@@ -208,7 +208,12 @@ async function loadV2Config() {
     const fb = c.feedback || {};
     document.getElementById('v2FeedbackMaxLength').value = fb.maxLength ?? 500;
     document.getElementById('v2FeedbackNotifyOwner').checked = fb.notifyOwnerOnError === true;
-    const rc = c.repeatChain || {};
+    const ttsEl = document.getElementById('v2TtsEnabled');
+  if (ttsEl) ttsEl.checked = c.voice?.tts?.enabled === true;
+  if (typeof fillTtsConfigForm === 'function' && c.voice?.tts) {
+    fillTtsConfigForm(c.voice.tts);
+  }
+  const rc = c.repeatChain || {};
     const lf = c.longForward || {};
     const gw = c.groupWelcome || {};
     const rcEl = document.getElementById('v2RepeatChainEnabled');
@@ -828,6 +833,7 @@ const V2_HUB_FEATURES = [
   { id: 'recs', cat: 'memory', name: '唤醒推荐值引导', cost: 'mid', desc: '在提示词里附带推荐的潜水/唤醒参数；关闭后猫猫完全自主判断。', el: 'v2ProvideRecommendations', body: (on) => ({ provideRecommendations: on }) },
   { id: 'sticker', cat: 'media', name: '表情包体系', cost: 'mid', desc: '同步 QQ 收藏表情，让猫猫能看懂并发送表情包。', el: 'v2StickerEnabled', body: (on) => ({ sticker: { enabled: on } }) },
   { id: 'stickerBuiltin', cat: 'media', name: '启用内置表情包', cost: 'low', desc: '启用插件自带内置表情（哈基米 / Gemini猫娘 / Flash）；关闭后仅用自定义目录与 QQ 收藏。', el: 'v2StickerIncludeBuiltin', body: (on) => ({ sticker: { includeBuiltinStickers: on } }) },
+  { id: 'voiceTts', cat: 'media', name: 'AI 语音条合成 (TTS)', cost: 'low', desc: '默认内置免费 Edge-TTS，让猫猫把口语念成 QQ 语音条发出（支持豆包 / Gemini / GPT-SoVITS）。', el: 'v2TtsEnabled', body: (on) => ({ voice: { tts: { enabled: on } } }) },
   { id: 'stickerPrompt', cat: 'media', name: '表情摘要注入提示词', cost: 'mid', desc: '每次唤醒附带常用表情摘要，发表情更准但会增加提示词体积。', el: 'v2StickerIncludePrompt', body: (on) => ({ sticker: { includeInPrompt: on } }) },
   { id: 'stickerCollect', cat: 'media', name: 'AI 收藏表情', cost: 'low', desc: '猫猫偶尔收藏群友发的表情并写简短备注。', el: 'v2StickerCollectEnabled', body: (on) => ({ sticker: { collect: { enabled: on } } }) },
 ];
@@ -1241,6 +1247,19 @@ function mountLiquidSegmented(track, { itemSelector, activeClass, onPick }) {
   if (seg) requestAnimationFrame(() => seg.sync({ immediate: true }));
 })();
 
+(function mountPersonaLiquidTabs() {
+  const tabs = document.getElementById('personaMainTabs');
+  if (!tabs || tabs.__lgSeg) return;
+  const seg = mountLiquidSegmented(tabs, {
+    itemSelector: '[data-persona-tab]',
+    activeClass: 'is-active',
+    onPick: (btn) => {
+      if (typeof setPersonaMainTab === 'function') setPersonaMainTab(btn.dataset.personaTab);
+    },
+  });
+  if (seg) requestAnimationFrame(() => seg.sync({ immediate: true }));
+})();
+
 document.getElementById('v2StickerSendProb')?.addEventListener('input', function () {
   const n = Number(this.value);
   const clamped = Number.isFinite(n) ? Math.min(1, Math.max(0, n)) : 1;
@@ -1249,3 +1268,216 @@ document.getElementById('v2StickerSendProb')?.addEventListener('input', function
   if (typeof syncWakeSliderLabels === 'function') syncWakeSliderLabels();
   if (typeof updateV2PromptOverheadCard === 'function') updateV2PromptOverheadCard();
 });
+
+// ── AI 语音条合成 (TTS) 设置与网页一键试听 ─────────────────────────────────
+function syncTtsEnginePanels() {
+  const engine = document.getElementById('v2TtsEngine')?.value || 'edge';
+  const show = (id, on) => { const el = document.getElementById(id); if (el) el.hidden = !on; };
+  show('v2TtsEdgePanel', engine === 'edge');
+  show('v2TtsDoubaoPanel', engine === 'doubao');
+  show('v2TtsGeminiPanel', engine === 'gemini');
+  show('v2TtsOpenaiPanel', engine === 'openai');
+  show('v2TtsGptPanel', engine === 'gptsovits');
+  const pill = document.getElementById('v2TtsStatusPill');
+  if (pill) {
+    const enabled = document.getElementById('v2TtsEnabled')?.checked === true;
+    const names = { edge: 'Edge-TTS', doubao: '豆包语音', system: '系统语音', gemini: 'Gemini TTS', openai: 'OpenAI 兼容', gptsovits: 'GPT-SoVITS' };
+    pill.textContent = `${enabled ? '🟢 已启用' : '⏸ 未启用'} · ${names[engine] || engine}`;
+    pill.className = enabled ? 'pill g' : 'pill';
+  }
+}
+
+function parseTtsSliderInt(raw, def = 0, min = -50, max = 100) {
+  const m = /-?\d+/.exec(String(raw ?? ''));
+  if (!m) return def;
+  const n = Number(m[0]);
+  return Number.isFinite(n) ? Math.min(max, Math.max(min, Math.round(n))) : def;
+}
+
+function formatTtsRate(val) {
+  const n = parseTtsSliderInt(val, 0, -50, 100);
+  return `${n >= 0 ? '+' : ''}${n}%`;
+}
+
+function formatTtsPitch(val) {
+  const n = parseTtsSliderInt(val, 0, -50, 50);
+  return `${n >= 0 ? '+' : ''}${n}Hz`;
+}
+
+function syncTtsSliderLabels() {
+  const rateEl = document.getElementById('v2TtsRate');
+  const rateVal = document.getElementById('v2TtsRateVal');
+  if (rateEl) {
+    if (rateVal) rateVal.textContent = formatTtsRate(rateEl.value);
+    if (typeof setLgSliderPct === 'function') setLgSliderPct(rateEl);
+  }
+  const pitchEl = document.getElementById('v2TtsPitch');
+  const pitchVal = document.getElementById('v2TtsPitchVal');
+  if (pitchEl) {
+    if (pitchVal) pitchVal.textContent = formatTtsPitch(pitchEl.value);
+    if (typeof setLgSliderPct === 'function') setLgSliderPct(pitchEl);
+  }
+}
+
+function collectTtsConfigFromForm() {
+  const readTrim = (id) => document.getElementById(id)?.value?.trim() || '';
+  return {
+    enabled: document.getElementById('v2TtsEnabled')?.checked === true,
+    engine: document.getElementById('v2TtsEngine')?.value || 'edge',
+    voice: document.getElementById('v2TtsEdgeVoice')?.value || 'zh-CN-XiaoyiNeural',
+    rate: formatTtsRate(document.getElementById('v2TtsRate')?.value),
+    pitch: formatTtsPitch(document.getElementById('v2TtsPitch')?.value),
+    fallbackToSystem: document.getElementById('v2TtsFallbackSystem')?.checked !== false,
+    fallbackToText: document.getElementById('v2TtsFallbackText')?.checked !== false,
+    doubaoApiKey: readTrim('v2TtsDoubaoKey'),
+    doubaoVoice: readTrim('v2TtsDoubaoVoice') || 'zh_female_vv_uranus_bigtts',
+    doubaoResourceId: readTrim('v2TtsDoubaoResourceId'),
+    doubaoSpeedRatio: Number(document.getElementById('v2TtsDoubaoSpeed')?.value ?? 1) || 1,
+    geminiApiKey: readTrim('v2TtsGeminiKey'),
+    geminiBaseUrl: readTrim('v2TtsGeminiBaseUrl'),
+    geminiModel: readTrim('v2TtsGeminiModel') || 'gemini-3.8-flash-lite-tts',
+    geminiVoice: readTrim('v2TtsGeminiVoice') || 'Kore',
+    openaiBaseUrl: readTrim('v2TtsOpenaiBaseUrl'),
+    openaiApiKey: readTrim('v2TtsOpenaiKey'),
+    openaiModel: readTrim('v2TtsOpenaiModel') || 'tts-1',
+    openaiVoice: readTrim('v2TtsOpenaiVoice') || 'alloy',
+    gptsovitsUrl: readTrim('v2TtsGptUrl') || 'http://127.0.0.1:9880/tts',
+    gptsovitsRefAudio: readTrim('v2TtsGptRefAudio'),
+    gptsovitsPromptText: readTrim('v2TtsGptPromptText'),
+  };
+}
+
+function fillTtsConfigForm(cfg) {
+  if (!cfg || typeof cfg !== 'object') return;
+  const setVal = (id, v) => { const el = document.getElementById(id); if (el && v !== undefined) el.value = String(v); };
+  const setChk = (id, v) => { const el = document.getElementById(id); if (el) el.checked = Boolean(v); };
+  setChk('v2TtsEnabled', cfg.enabled === true);
+  setVal('v2TtsEngine', cfg.engine || 'edge');
+  setVal('v2TtsEdgeVoice', cfg.voice || 'zh-CN-XiaoyiNeural');
+  setVal('v2TtsRate', parseTtsSliderInt(cfg.rate, 0, -50, 100));
+  setVal('v2TtsPitch', parseTtsSliderInt(cfg.pitch, 0, -50, 50));
+  syncTtsSliderLabels();
+  setChk('v2TtsFallbackSystem', cfg.fallbackToSystem !== false);
+  setChk('v2TtsFallbackText', cfg.fallbackToText !== false);
+  setVal('v2TtsDoubaoVoice', cfg.doubaoVoice || 'zh_female_vv_uranus_bigtts');
+  const dbPreset = document.getElementById('v2TtsDoubaoVoicePreset');
+  if (dbPreset) {
+    const matched = Array.from(dbPreset.options).some((o) => o.value === cfg.doubaoVoice);
+    if (matched) dbPreset.value = cfg.doubaoVoice;
+  }
+  setVal('v2TtsDoubaoResourceId', cfg.doubaoResourceId || '');
+  setVal('v2TtsDoubaoSpeed', cfg.doubaoSpeedRatio ?? 1);
+  const dbKeyEl = document.getElementById('v2TtsDoubaoKey');
+  if (dbKeyEl) dbKeyEl.placeholder = cfg.hasDoubaoApiKey ? '已保存 Key（留空保持不变）' : '语音技术 → 设置 → API Key（与方舟 Key 不通用）';
+  setVal('v2TtsGeminiBaseUrl', cfg.geminiBaseUrl || '');
+  const gmSel = document.getElementById('v2TtsGeminiModel');
+  const targetGm = cfg.geminiModel || 'gemini-3.8-flash-lite-tts';
+  if (gmSel) {
+    if (!Array.from(gmSel.options).some((o) => o.value === targetGm)) {
+      const opt = document.createElement('option');
+      opt.value = targetGm;
+      opt.textContent = targetGm;
+      gmSel.appendChild(opt);
+    }
+    gmSel.value = targetGm;
+  }
+  const targetGv = cfg.geminiVoice || 'Kore';
+  setVal('v2TtsGeminiVoice', targetGv);
+  const gvPreset = document.getElementById('v2TtsGeminiVoicePreset');
+  if (gvPreset) {
+    const matched = Array.from(gvPreset.options).some((o) => o.value === targetGv);
+    if (matched) gvPreset.value = targetGv;
+  }
+  const gk = document.getElementById('v2TtsGeminiKey');
+  if (gk) gk.placeholder = cfg.hasGeminiApiKey ? '已保存 Key（留空保持不变）' : '输入 Gemini API Key';
+  setVal('v2TtsOpenaiBaseUrl', cfg.openaiBaseUrl || '');
+  setVal('v2TtsOpenaiModel', cfg.openaiModel || 'tts-1');
+  setVal('v2TtsOpenaiVoice', cfg.openaiVoice || 'alloy');
+  const okEl = document.getElementById('v2TtsOpenaiKey');
+  if (okEl) okEl.placeholder = cfg.hasOpenaiApiKey ? '已保存 Key（留空保持不变）' : '输入 Bearer Key';
+  setVal('v2TtsGptUrl', cfg.gptsovitsUrl || 'http://127.0.0.1:9880/tts');
+  setVal('v2TtsGptRefAudio', cfg.gptsovitsRefAudio || '');
+  setVal('v2TtsGptPromptText', cfg.gptsovitsPromptText || '');
+  syncTtsEnginePanels();
+}
+
+async function loadTtsConfig() {
+  try {
+    const r = await api('/api/voice/tts/config');
+    if (r?.ok && r.config) fillTtsConfigForm(r.config);
+  } catch {}
+}
+
+document.getElementById('v2TtsEnabled')?.addEventListener('change', syncTtsEnginePanels);
+document.getElementById('v2TtsEngine')?.addEventListener('change', syncTtsEnginePanels);
+document.getElementById('v2TtsRate')?.addEventListener('input', syncTtsSliderLabels);
+document.getElementById('v2TtsPitch')?.addEventListener('input', syncTtsSliderLabels);
+if (typeof upgradeLgGlassSliders === 'function') upgradeLgGlassSliders();
+syncTtsSliderLabels();
+document.getElementById('v2TtsDoubaoVoicePreset')?.addEventListener('change', function () {
+  const input = document.getElementById('v2TtsDoubaoVoice');
+  if (input && this.value) input.value = this.value;
+});
+document.getElementById('v2TtsGeminiVoicePreset')?.addEventListener('change', function () {
+  const input = document.getElementById('v2TtsGeminiVoice');
+  if (input && this.value) input.value = this.value;
+});
+
+document.getElementById('v2TtsPreviewBtn')?.addEventListener('click', async function () {
+  this.disabled = true;
+  const orig = this.textContent;
+  this.textContent = '⏳ 合成试听中…';
+  const msgEl = document.getElementById('v2TtsMsg');
+  const audioEl = document.getElementById('v2TtsPreviewAudio');
+  if (msgEl) { msgEl.textContent = '⏳ 正在合成试听音频…'; msgEl.className = 'meta'; }
+  try {
+    const text = document.getElementById('v2TtsPreviewText')?.value?.trim() || '主人好呀，这是一条测试语音，听起来自然吗？';
+    const r = await api('/api/voice/tts/preview', 'POST', {
+      text,
+      config: collectTtsConfigFromForm(),
+    });
+    if (r?.ok && r.audioBase64) {
+      if (audioEl) {
+        audioEl.src = `data:${r.mimeType || 'audio/mpeg'};base64,${r.audioBase64}`;
+        audioEl.hidden = false;
+        audioEl.play?.().catch(() => {});
+      }
+      const kb = Math.max(1, Math.round((r.bytes || 0) / 1024));
+      if (msgEl) { msgEl.textContent = `✅ 试听就绪（引擎：${r.engineUsed} · ${kb} KB）`; msgEl.className = 'meta ok'; }
+    } else {
+      if (msgEl) { msgEl.textContent = '❌ ' + (r?.error || '试听失败'); msgEl.className = 'meta err'; }
+    }
+  } catch (err) {
+    if (msgEl) { msgEl.textContent = '❌ ' + (err?.message ?? err); msgEl.className = 'meta err'; }
+  } finally {
+    this.disabled = false;
+    this.textContent = orig;
+  }
+});
+
+document.getElementById('v2TtsSaveBtn')?.addEventListener('click', async function () {
+  this.disabled = true;
+  const msgEl = document.getElementById('v2TtsMsg');
+  try {
+    const r = await api('/api/voice/tts/config', 'POST', { config: collectTtsConfigFromForm() });
+    if (r?.ok && r.config) {
+      for (const kid of ['v2TtsDoubaoKey', 'v2TtsGeminiKey', 'v2TtsOpenaiKey']) {
+        const kel = document.getElementById(kid);
+        if (kel) kel.value = '';
+      }
+      fillTtsConfigForm(r.config);
+      if (typeof renderV2FeatureHub === 'function') renderV2FeatureHub();
+      if (msgEl) { msgEl.textContent = '✅ 语音合成设置已保存并热生效'; msgEl.className = 'meta ok'; }
+      showConsoleToast('✅ 语音合成设置已保存');
+    } else {
+      if (msgEl) { msgEl.textContent = '❌ ' + (r?.error || '保存失败'); msgEl.className = 'meta err'; }
+    }
+  } catch (err) {
+    if (msgEl) { msgEl.textContent = '❌ ' + (err?.message ?? err); msgEl.className = 'meta err'; }
+  } finally {
+    this.disabled = false;
+  }
+});
+
+syncTtsEnginePanels();
+void loadTtsConfig();

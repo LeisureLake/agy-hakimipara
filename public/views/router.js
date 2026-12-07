@@ -274,6 +274,11 @@ function setConsolePage(page, { updateHash = true, focus = false, target = '' } 
     if (typeof loadSilenceJudge === 'function') void loadSilenceJudge();
     if (!cgFormInitialized && typeof refreshSessions === 'function') void refreshSessions();
   }
+  if (page === 'persona') {
+    requestAnimationFrame(() => {
+      document.getElementById('personaMainTabs')?.__lgSeg?.sync({ immediate: true });
+    });
+  }
   if (page === 'onboarding' && typeof loadOnboardingConfig === 'function') loadOnboardingConfig();
   // 实时围观仅在 live 页且前台可见时建立 SSE 流，切离页面立即释放连接，杜绝占满 Chromium 同源 6 连接上限。
   if (page === 'live' && !document.hidden && typeof ensureLiveStream === 'function') {
@@ -659,7 +664,7 @@ document.getElementById('refreshConsole').addEventListener('click', async functi
   }
   try {
     try {
-      await api('/api/restart', 'POST', {});
+      await api('/api/restart?recycle=1', 'POST', {});
     } catch {}
     await new Promise((r) => setTimeout(r, 1200));
     let restarted = false;

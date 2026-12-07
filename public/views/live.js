@@ -1,5 +1,6 @@
 // ── AGY CLI 实时围观与管理员插话（fetch ReadableStream SSE，带 x-console-token）──
 const LIVE_MAX_NODES = 200;
+const LIVE_EXPAND_THINKING_STORAGE_KEY = 'qqcat_live_expand_thinking';
 let liveStreamStarted = false;
 let liveStreamAbort = null;
 let liveReconnectTimer = null;
@@ -7,10 +8,73 @@ let liveReconnectDelay = 1500;
 let liveLastSeq = 0;
 let liveFilterKey = '';
 let liveScrollRaf = 0;
+let liveActivityTicker = null;
 let liveWhitelistKeys = [];
 const liveSessionsMap = new Map(); // key -> { sessionId, key, conversationId, model, effort, running, queued, currentTool, updatedAt, displayName }
 const liveSessionNames = new Map(); // key -> displayName
-const liveTurnViews = new Map();   // turnKey -> { el, bodyEl, keyPill, statusPill, modelEl, timeEl, footerEl, lastBlockType, activeTextEl, activeThinkingEl, openTools: [], hasTextDelta: false }
+const liveTurnViews = new Map();   // turnKey -> { el, bodyEl, keyPill, statusPill, modelEl, timeEl, footerEl, activityEl, activityTextEl, activityElapsedEl, startedAt, running, lastBlockType, activeTextEl, activeThinkingEl, activeThinkingDetails, activeThinkingTitleEl, activeThinkingPreviewEl, activeThinkingMetaEl, activeThinkingChars, openTools: [], hasTextDelta: false }
+
+function shouldExpandLiveThinking() {
+  const el = document.getElementById('liveExpandThinking');
+  return el ? Boolean(el.checked) : true;
+}
+
+function summarizeLiveThinkingTail(text) {
+  const raw = String(text || '').trim();
+  if (!raw) return '';
+  const lines = raw.split(/\r?\n/).map((line) => line.trim()).filter(Boolean);
+  const last = lines.length ? lines[lines.length - 1] : raw;
+  return last.length > 48 ? last.slice(0, 48) + '…' : last;
+}
+
+function updateLiveTurnActivityBar(view, text, { show = true } = {}) {
+  if (!view || !view.activityEl) return;
+  if (!show) {
+    view.activityEl.hidden = true;
+    return;
+  }
+  if (typeof text === 'string' && text) {
+    view.activityTextEl.textContent = text;
+  }
+  const baseTs = Number(view.startedAt) || Date.now();
+  const elapsedSec = Math.max(0, (Date.now() - baseTs) / 1000);
+  view.activityElapsedEl.textContent = `${elapsedSec.toFixed(1)}s`;
+  view.activityEl.hidden = false;
+}
+
+function stopLiveActivityTickerIfIdle() {
+  if (!liveActivityTicker) return;
+  for (const view of liveTurnViews.values()) {
+    if (view.running) return;
+  }
+  clearInterval(liveActivityTicker);
+  liveActivityTicker = null;
+}
+
+function ensureLiveActivityTicker() {
+  if (liveActivityTicker) return;
+  liveActivityTicker = setInterval(() => {
+    let anyRunning = false;
+    const now = Date.now();
+    for (const view of liveTurnViews.values()) {
+      if (!view.running || !view.activityEl || view.activityEl.hidden) continue;
+      anyRunning = true;
+      const baseTs = Number(view.startedAt) || now;
+      view.activityElapsedEl.textContent = `${Math.max(0, (now - baseTs) / 1000).toFixed(1)}s`;
+    }
+    if (!anyRunning) {
+      clearInterval(liveActivityTicker);
+      liveActivityTicker = null;
+    }
+  }, 500);
+}
+
+function finalizeActiveThinkingBlock(view) {
+  if (!view) return;
+  if (view.activeThinkingEl) view.activeThinkingEl.classList.remove('live-streaming');
+  if (view.activeThinkingDetails) view.activeThinkingDetails.classList.remove('is-thinking');
+  if (view.activeThinkingTitleEl) view.activeThinkingTitleEl.textContent = '💭 思考过程';
+}
 
 function getLiveSessionDisplayName(key) {
   const k = String(key || '').trim();
@@ -249,6 +313,12 @@ function renderLiveSessionChips() {
     const keyEl = document.createElement('strong');
     keyEl.textContent = displayName || key;
     btn.append(dot, keyEl);
+    if (s.running) {
+      const stateEl = document.createElement('span');
+      stateEl.className = 'live-chip-state';
+      stateEl.textContent = s.currentTool ? s.currentTool : '思考中';
+      btn.appendChild(stateEl);
+    }
     btn.addEventListener('click', () => {
       liveFilterKey = liveFilterKey === key ? '' : key;
       const sel = document.getElementById('liveSessionFilter');
@@ -305,7 +375,7 @@ function applyLiveStatusSnapshot(status) {
 function clearLiveStreamingMarkers(view) {
   if (!view) return;
   if (view.activeTextEl) view.activeTextEl.classList.remove('live-streaming');
-  if (view.activeThinkingEl) view.activeThinkingEl.classList.remove('live-streaming');
+  finalizeActiveThinkingBlock(view);
 }
 
 function getOrCreateLiveTurn(ev) {
@@ -354,11 +424,24 @@ function getOrCreateLiveTurn(ev) {
   const bodyEl = document.createElement('div');
   bodyEl.className = 'live-turn-body';
 
+  const activityEl = document.createElement('div');
+  activityEl.className = 'live-activity-bar';
+  activityEl.hidden = true;
+  const activityDot = document.createElement('span');
+  activityDot.className = 'live-activity-dot';
+  const activityTextEl = document.createElement('span');
+  activityTextEl.className = 'live-activity-text';
+  activityTextEl.textContent = '正在等待模型思考…';
+  const activityElapsedEl = document.createElement('span');
+  activityElapsedEl.className = 'live-activity-elapsed';
+  activityElapsedEl.textContent = '0.0s';
+  activityEl.append(activityDot, activityTextEl, activityElapsedEl);
+
   const footerEl = document.createElement('div');
   footerEl.className = 'live-turn-footer';
   footerEl.hidden = true;
 
-  card.append(head, promptEl, bodyEl, footerEl);
+  card.append(head, promptEl, bodyEl, activityEl, footerEl);
   box.appendChild(card);
   pruneLiveTimelineIfNeeded();
   updateLiveEmptyVisibility();
@@ -372,10 +455,20 @@ function getOrCreateLiveTurn(ev) {
     timeEl,
     promptEl,
     bodyEl,
+    activityEl,
+    activityTextEl,
+    activityElapsedEl,
     footerEl,
+    startedAt: Number(ev.ts) || Date.now(),
+    running: true,
     lastBlockType: '',
     activeTextEl: null,
     activeThinkingEl: null,
+    activeThinkingDetails: null,
+    activeThinkingTitleEl: null,
+    activeThinkingPreviewEl: null,
+    activeThinkingMetaEl: null,
+    activeThinkingChars: 0,
     openTools: [],
     hasTextDelta: false,
   };
@@ -476,37 +569,72 @@ function handleLiveEvent(ev) {
 
   if (type === 'turn_start') {
     view.el.className = 'live-turn is-running';
+    view.running = true;
+    view.startedAt = Number(ev.ts) || view.startedAt || Date.now();
     view.statusPill.className = 'pill b';
     view.statusPill.textContent = '思考中';
+    updateLiveTurnActivityBar(view, '正在等待模型思考…', { show: true });
+    ensureLiveActivityTicker();
     if (ev.promptPreview) {
       view.promptEl.textContent = '触发：' + String(ev.promptPreview);
       view.promptEl.hidden = false;
     }
   } else if (type === 'init') {
-    // 已更新 modelEl / convEl，避免重复刷屏行
+    view.running = true;
+    updateLiveTurnActivityBar(view, '模型连接已就绪，等待思考输出…', { show: true });
+    ensureLiveActivityTicker();
   } else if (type === 'thinking_delta') {
     const delta = String(ev.delta ?? '');
     if (!delta) return;
+    view.running = true;
+    view.statusPill.className = 'pill b';
+    view.statusPill.textContent = '思考中';
     if (view.lastBlockType !== 'thinking' || !view.activeThinkingEl) {
       clearLiveStreamingMarkers(view);
       const details = document.createElement('details');
-      details.className = 'live-block-thinking';
-      details.open = true;
+      details.className = 'live-block-thinking is-thinking';
+      details.open = shouldExpandLiveThinking();
       const summary = document.createElement('summary');
-      summary.textContent = '思考过程';
+      const titleEl = document.createElement('span');
+      titleEl.className = 'live-thinking-title';
+      titleEl.textContent = '🧠 正在思考中…';
+      const previewEl = document.createElement('span');
+      previewEl.className = 'live-thinking-preview';
+      const metaEl = document.createElement('span');
+      metaEl.className = 'live-thinking-meta';
+      metaEl.textContent = '0 字';
+      summary.append(titleEl, previewEl, metaEl);
       const body = document.createElement('div');
       body.className = 'live-block-thinking-body live-streaming';
       details.append(summary, body);
       view.bodyEl.appendChild(details);
       view.activeThinkingEl = body;
+      view.activeThinkingDetails = details;
+      view.activeThinkingTitleEl = titleEl;
+      view.activeThinkingPreviewEl = previewEl;
+      view.activeThinkingMetaEl = metaEl;
+      view.activeThinkingChars = 0;
       view.activeTextEl = null;
       view.lastBlockType = 'thinking';
     }
     view.activeThinkingEl.textContent += delta;
+    view.activeThinkingChars = view.activeThinkingEl.textContent.length;
+    if (view.activeThinkingMetaEl) {
+      view.activeThinkingMetaEl.textContent = `${view.activeThinkingChars} 字`;
+    }
+    if (view.activeThinkingPreviewEl) {
+      view.activeThinkingPreviewEl.textContent = summarizeLiveThinkingTail(view.activeThinkingEl.textContent);
+    }
+    view.activeThinkingEl.scrollTop = view.activeThinkingEl.scrollHeight;
+    updateLiveTurnActivityBar(view, `正在思考中（已生成 ${view.activeThinkingChars} 字）`, { show: true });
+    ensureLiveActivityTicker();
   } else if (type === 'text_delta') {
     const delta = String(ev.delta ?? '');
     if (!delta) return;
     view.hasTextDelta = true;
+    view.running = true;
+    view.statusPill.className = 'pill b';
+    view.statusPill.textContent = '回复中';
     if (view.lastBlockType !== 'text' || !view.activeTextEl) {
       clearLiveStreamingMarkers(view);
       const bubble = document.createElement('div');
@@ -514,14 +642,29 @@ function handleLiveEvent(ev) {
       view.bodyEl.appendChild(bubble);
       view.activeTextEl = bubble;
       view.activeThinkingEl = null;
+      view.activeThinkingDetails = null;
+      view.activeThinkingTitleEl = null;
+      view.activeThinkingPreviewEl = null;
+      view.activeThinkingMetaEl = null;
       view.lastBlockType = 'text';
     }
     view.activeTextEl.textContent += delta;
+    updateLiveTurnActivityBar(view, '正在输出回复…', { show: true });
+    ensureLiveActivityTicker();
   } else if (type === 'tool_call') {
     clearLiveStreamingMarkers(view);
+    view.running = true;
     view.lastBlockType = 'tool';
     view.activeTextEl = null;
     view.activeThinkingEl = null;
+    view.activeThinkingDetails = null;
+    view.activeThinkingTitleEl = null;
+    view.activeThinkingPreviewEl = null;
+    view.activeThinkingMetaEl = null;
+    view.statusPill.className = 'pill b';
+    view.statusPill.textContent = '工具中';
+    updateLiveTurnActivityBar(view, `正在调用工具 ${String(ev.toolName || 'tool')}…`, { show: true });
+    ensureLiveActivityTicker();
     const card = document.createElement('details');
     card.className = 'live-tool-card';
     const summary = document.createElement('summary');
@@ -593,8 +736,16 @@ function handleLiveEvent(ev) {
       card.append(summary, detail);
       view.bodyEl.appendChild(card);
     }
+    if (view.running && !view.openTools.some((x) => !x.done)) {
+      view.statusPill.className = 'pill b';
+      view.statusPill.textContent = '思考中';
+      updateLiveTurnActivityBar(view, `工具 ${tName || 'tool'} 已返回，继续思考中…`, { show: true });
+    }
   } else if (type === 'turn_end') {
     clearLiveStreamingMarkers(view);
+    view.running = false;
+    updateLiveTurnActivityBar(view, '', { show: false });
+    stopLiveActivityTickerIfIdle();
     view.el.className = 'live-turn is-done';
     view.statusPill.className = 'pill g';
     view.statusPill.textContent = ev.status === 'ABORTED' ? '已中止' : '已完成';
@@ -613,6 +764,9 @@ function handleLiveEvent(ev) {
     }
   } else if (type === 'turn_error') {
     clearLiveStreamingMarkers(view);
+    view.running = false;
+    updateLiveTurnActivityBar(view, '', { show: false });
+    stopLiveActivityTickerIfIdle();
     view.el.className = 'live-turn is-error';
     view.statusPill.className = 'pill r';
     view.statusPill.textContent = '出错';
@@ -622,6 +776,9 @@ function handleLiveEvent(ev) {
     view.bodyEl.appendChild(errBox);
   } else if (type === 'turn_aborted') {
     clearLiveStreamingMarkers(view);
+    view.running = false;
+    updateLiveTurnActivityBar(view, '', { show: false });
+    stopLiveActivityTickerIfIdle();
     view.el.className = 'live-turn is-aborted';
     view.statusPill.className = 'pill r';
     view.statusPill.textContent = '已中止';
@@ -637,6 +794,7 @@ function clearLiveTimelineDom() {
   const box = document.getElementById('liveTimeline');
   const empty = document.getElementById('liveEmptyState');
   liveTurnViews.clear();
+  stopLiveActivityTickerIfIdle();
   if (box) {
     for (const child of [...box.children]) {
       if (child !== empty) child.remove();
@@ -801,6 +959,25 @@ document.getElementById('liveSessionFilter').addEventListener('change', (ev) => 
 document.getElementById('liveAutoScroll').addEventListener('change', () => {
   scheduleLiveAutoScroll();
 });
+
+(() => {
+  const expandEl = document.getElementById('liveExpandThinking');
+  if (!expandEl) return;
+  try {
+    const saved = typeof safeStorageGet === 'function' ? safeStorageGet(LIVE_EXPAND_THINKING_STORAGE_KEY) : '';
+    if (saved === '0') expandEl.checked = false;
+    else if (saved === '1') expandEl.checked = true;
+  } catch {}
+  expandEl.addEventListener('change', () => {
+    const open = Boolean(expandEl.checked);
+    try {
+      if (typeof safeStorageSet === 'function') safeStorageSet(LIVE_EXPAND_THINKING_STORAGE_KEY, open ? '1' : '0');
+    } catch {}
+    document.querySelectorAll('#liveTimeline details.live-block-thinking').forEach((details) => {
+      details.open = open;
+    });
+  });
+})();
 
 document.getElementById('liveClearBtn').addEventListener('click', () => {
   clearLiveTimelineDom();

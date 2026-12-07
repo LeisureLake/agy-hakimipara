@@ -639,6 +639,10 @@ function convertTrajectoryStepsToEntries(steps) {
     if (!step || typeof step !== 'object') continue;
     const rawType = String(step.type || '');
     if (rawType === 'CORTEX_STEP_TYPE_PLANNER_RESPONSE') {
+      const stepStatus = String(step.status || '').toUpperCase();
+      if (stepStatus && (stepStatus.includes('RUNNING') || stepStatus.includes('GENERATING'))) {
+        continue;
+      }
       const pr = step.plannerResponse || {};
       const meta = step.metadata || {};
       const mu = meta.modelUsage || {};
@@ -1034,6 +1038,7 @@ export async function executeClientLsTurn({
   homeDir = os.homedir(),
   pollIntervalMs = 130,
   approvalCheckIntervalMs = 2000,
+  liveThinkingProbeIntervalMs = 550,
   log = () => {},
 }) {
   let endpoint = await discoverClientLanguageServer({ force: false, fetchImpl, homeDir });
@@ -1048,6 +1053,7 @@ export async function executeClientLsTurn({
   let baselineCount = 0;
   let baselineTrajSteps = 0;
   let rawTrajBaselineLen = 0;
+  let maxDiskStepIdx = -1;
   let effectiveModel = model || 'flash';
   let wasCreatedFresh = false;
   const convTitle = sessionKey ? `[QQ猫猫] ${sessionKey}` : '[QQ猫猫] 会话';
@@ -1063,7 +1069,9 @@ export async function executeClientLsTurn({
   // （切勿在 CreateConversation 标准会话续聊时强行覆写 cascadeConfig，否则部分 MODEL_PLACEHOLDER_* 会在服务端触发 unknown model key）
   if (convId) {
     registerCatClientConversation(stateDir, convId);
-    baselineCount = readTranscriptEntries(convId, homeDir).length;
+    const preDiskEntries = readTranscriptEntries(convId, homeDir);
+    baselineCount = preDiskEntries.length;
+    maxDiskStepIdx = preDiskEntries.reduce((m, e, i) => (Number.isFinite(Number(e?.step_index)) ? Math.max(m, Number(e.step_index)) : Math.max(m, i)), -1);
     if (baselineCount === 0) {
       try {
         const preTraj = await callClientLsRpc(
@@ -1106,6 +1114,8 @@ export async function executeClientLsTurn({
         convId = '';
         baselineCount = 0;
         baselineTrajSteps = 0;
+        rawTrajBaselineLen = 0;
+        maxDiskStepIdx = -1;
       } else {
         throw err;
       }
@@ -1176,6 +1186,9 @@ export async function executeClientLsTurn({
   let processedIdx = baselineCount;
   let processedTrajIdx = baselineTrajSteps;
   let usingDiskTranscript = baselineCount > 0;
+  const inFlightMinStepIdx = Math.max(rawTrajBaselineLen, maxDiskStepIdx + 1);
+  const streamedThinkingByStep = new Map();
+  const completedStepThinkingFlushed = new Set();
   const pendingToolBatch = [];
   let sawRunningOrNewStep = false;
   let idlePollsAfterNewUserInput = 0;
@@ -1187,6 +1200,33 @@ export async function executeClientLsTurn({
   let totalOutputTokens = 0;
   let lastStepPromptTokens = 0;
   let actualModel = effectiveModel;
+
+  const streamInFlightThinkingFromTrajectory = (trajSteps) => {
+    if (!Array.isArray(trajSteps) || trajSteps.length === 0) return;
+    for (let idx = inFlightMinStepIdx; idx < trajSteps.length; idx += 1) {
+      if (completedStepThinkingFlushed.has(idx)) continue;
+      const step = trajSteps[idx];
+      if (!step || step.type !== 'CORTEX_STEP_TYPE_PLANNER_RESPONSE') continue;
+      const liveThinking = typeof step?.plannerResponse?.thinking === 'string'
+        ? step.plannerResponse.thinking
+        : '';
+      if (!liveThinking) continue;
+      const prev = streamedThinkingByStep.get(idx) || '';
+      if (!prev) {
+        if (!liveThinking.trim()) continue;
+        streamedThinkingByStep.set(idx, liveThinking);
+        onThinking?.(liveThinking, idx);
+        sawRunningOrNewStep = true;
+        idleDeadline = Math.min(absoluteMaxDeadline, Date.now() + stepIdleTimeoutMs);
+      } else if (liveThinking.length > prev.length && liveThinking.startsWith(prev)) {
+        const delta = liveThinking.slice(prev.length);
+        streamedThinkingByStep.set(idx, liveThinking);
+        onThinking?.(delta, idx);
+        sawRunningOrNewStep = true;
+        idleDeadline = Math.min(absoluteMaxDeadline, Date.now() + stepIdleTimeoutMs);
+      }
+    }
+  };
 
   const processEntryList = (entries, startIdx) => {
     let idx = startIdx;
@@ -1202,9 +1242,17 @@ export async function executeClientLsTurn({
         sawPlannerSuccess = true;
         lastSystemError = '';
         if (entry.model) actualModel = String(entry.model);
-        if (typeof entry.thinking === 'string' && entry.thinking.trim()) {
-          onThinking?.(entry.thinking, stepNo);
+        const fullThinking = typeof entry.thinking === 'string' ? entry.thinking : '';
+        const prevStreamed = streamedThinkingByStep.get(stepNo) || '';
+        if (prevStreamed) {
+          if (fullThinking.length > prevStreamed.length && fullThinking.startsWith(prevStreamed)) {
+            onThinking?.(fullThinking.slice(prevStreamed.length), stepNo);
+          }
+        } else if (fullThinking.trim()) {
+          onThinking?.(fullThinking, stepNo);
         }
+        if (fullThinking) streamedThinkingByStep.set(stepNo, fullThinking);
+        completedStepThinkingFlushed.add(stepNo);
         const toolCalls = Array.isArray(entry.tool_calls) ? entry.tool_calls : [];
         for (let i = 0; i < toolCalls.length; i += 1) {
           const tc = toolCalls[i];
@@ -1320,7 +1368,10 @@ export async function executeClientLsTurn({
       }
 
       const nowTs = Date.now();
-      const shouldProbeTraj = !runState || !usingDiskTranscript || (nowTs - lastApprovalProbeAt >= approvalCheckIntervalMs);
+      const trajProbeInterval = (runState === 'RUN_STATE_RUNNING' || !sawRunningOrNewStep)
+        ? Math.min(Math.max(150, Number(liveThinkingProbeIntervalMs) || 550), approvalCheckIntervalMs)
+        : approvalCheckIntervalMs;
+      const shouldProbeTraj = !runState || !usingDiskTranscript || (nowTs - lastApprovalProbeAt >= trajProbeInterval);
       if (shouldProbeTraj) {
         lastApprovalProbeAt = nowTs;
         try {
@@ -1355,6 +1406,7 @@ export async function executeClientLsTurn({
       }
 
       if (latestTrajSteps) {
+        streamInFlightThinkingFromTrajectory(latestTrajSteps);
         consumeAvailableSteps(latestTrajSteps);
       }
 

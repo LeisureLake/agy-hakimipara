@@ -56,6 +56,14 @@ import { compactModelMessage, describeAge, sanitizeUntrustedText } from './qq-mo
 import { safeFetchBuffer } from './safe-fetch.js';
 import { createMediaPipeline, getImageDimensions, mimeFromBuffer, mimeFromUrl } from './bridge/media-pipeline.js';
 import { AUDIO_EXTS, cleanupTemp, describeAudio, inspectAudio, listAudioFiles, processAudioVolume, resolveAudioProcessing, resolveAudioSource, safeJoinLibrary } from './send-voice-lib.js';
+import {
+  DEFAULT_TTS_CONFIG,
+  DOUBAO_TTS_VOICES,
+  EDGE_TTS_VOICES,
+  maskTtsConfig,
+  normalizeTtsConfig,
+  synthesizeSpeech,
+} from './tts-engine.js';
 import { hardenDir, manualDirCommand } from './state-acl.mjs';
 import { createBridgeRouter } from './routes/index.js';
 import { attachOneBotEventDispatch } from './events/onebot-dispatch.js';
@@ -1086,7 +1094,8 @@ function loadConfig() {
     loudness: 'normal',
     ffmpegPath: '',
     autoReadback: true,
-    ...(cfg.socialV2?.voice ?? {})
+    ...(cfg.socialV2?.voice ?? {}),
+    tts: normalizeTtsConfig(cfg.socialV2?.voice?.tts ?? {}),
   };
 
   // socialV2.sticker.collect 也需要深度合并，避免旧配置缺失 collect 子项时丢默认值。
@@ -2360,6 +2369,84 @@ async function main() {
     const wantVerify = verify === true || (verify !== false && vc.autoReadback);
     const verification = wantVerify ? await verifyVoiceMessageSent(sent.messageId) : null;
     return { ...sent, key, file: resolved.path, via: resolved.via, verification, readback: readbackText };
+  }
+
+  /**
+   * AI 文本转语音条入口：清洗口语文本 → 调用配置 TTS 引擎合成 → 走 sendVoiceV2 发 QQ 语音条。
+   * 支持传 throughSeq 一步发语音并标已读收尾；若合成/发送失败且开启 fallbackToText，自动降级发文字。
+   */
+  async function speakVoiceV2(key, text, { throughSeq = null } = {}) {
+    const ttsCfg = normalizeTtsConfig(cfg.socialV2?.voice?.tts ?? {});
+    if (!ttsCfg.enabled) {
+      throw new Error('AI 语音合成（TTS）尚未启用，请先在控制台打开「AI 语音条合成」开关');
+    }
+    const vc = voiceCfg();
+    const rawText = String(text ?? '').trim();
+    if (!rawText) throw new Error('语音内容不能为空');
+    const safeText = redactKnownTokensOnly(rawText);
+    if (shouldAuditKey(key) && (SENSITIVE_RE.test(safeText) || hasKnownTokenFragment(safeText))) {
+      throw new Error('语音内容疑似包含敏感信息，已拒绝合成发送');
+    }
+    const advanceSeqIfNeeded = () => {
+      const seqNum = Number(throughSeq);
+      if (Number.isSafeInteger(seqNum) && seqNum > 0) {
+        try {
+          const st = getSocialV2State(key);
+          const beforeUnread = Array.isArray(st.unread) ? st.unread.length : 0;
+          if (beforeUnread > 0) {
+            st.unread = st.unread.filter((m) => Number(m?.seq) > seqNum);
+            saveSocialV2State();
+          }
+        } catch {}
+      }
+    };
+
+    try {
+      voiceBudgetCheck(key, vc);
+      const cacheDir = path.join(STATE_DIR, 'voice-cache');
+      const synth = await synthesizeSpeech({
+        text: safeText,
+        config: ttsCfg,
+        cacheDir,
+        log,
+      });
+      const sent = await sendVoiceV2(key, synth.filePath, { guard: true, audit: false });
+      voiceBudgetCommit(key);
+      recordVoiceSentV2(key, sent, `[语音] ${synth.cleanText}`);
+      advanceSeqIfNeeded();
+      log(`[tts] ${key} 已发送 ${synth.engineUsed} 语音条 (${sent.detail}, messageId=${sent.messageId ?? '?'})`);
+      appendActivity(`${key} [tts:${synth.engineUsed}] ${synth.cleanText.slice(0, 60)}`);
+      return {
+        ok: true,
+        key,
+        messageId: sent.messageId ?? null,
+        engineUsed: synth.engineUsed,
+        cleanText: synth.cleanText,
+        detail: sent.detail,
+        duration: sent.duration,
+        fallbackText: false,
+      };
+    } catch (err) {
+      const reason = err?.message ?? String(err);
+      if (!ttsCfg.fallbackToText) throw err;
+      log(`[tts] ${key} 语音合成/发送失败（${reason}），按兜底策略降级改发文字`);
+      const fallbackMsg = cleanTextForTtsFallback(safeText);
+      if (!fallbackMsg) throw err;
+      await sendMessagesV2(key, [fallbackMsg], []);
+      recordSentMessagesV2(key, [fallbackMsg]);
+      advanceSeqIfNeeded();
+      return {
+        ok: true,
+        key,
+        fallbackText: true,
+        fallbackReason: reason,
+        text: fallbackMsg,
+      };
+    }
+  }
+
+  function cleanTextForTtsFallback(raw) {
+    return String(raw ?? '').replace(/[（(][^）()\r\n]{1,30}[）)]/g, ' ').replace(/\s+/g, ' ').trim().slice(0, 220);
   }
 
   // 发送一个收藏表情（按 emoji_id/url/md5 解析，发图片段）。
@@ -5704,6 +5791,13 @@ async function main() {
       sendStickerV2,
       get sendToolSucceededSessions() { return sendToolSucceededSessions; },
       sendVoiceForV2,
+      speakVoiceV2,
+      EDGE_TTS_VOICES,
+      DOUBAO_TTS_VOICES,
+      DEFAULT_TTS_CONFIG,
+      normalizeTtsConfig,
+      maskTtsConfig,
+      synthesizeSpeech,
       sendVoiceV2,
       sendWakePromptV2,
       sendWebImageV2,
@@ -10164,6 +10258,9 @@ async function main() {
     const imageGenLine = (v2ToolEnabled('codexGenerateImage') && resolveCodexBinary())
       ? '【AI 画图与改图】当有人让你用 Codex / GPT 画图、生图，或参考群内某张图改图/二创时，直接调用 qq_codex_generate_image(key, prompt, token, referenceMessageIds?, shape?, replyToMessageId?) 即可一步生成并发出（无需再调 qq_send_generated_image）；普通生图也可用 image-generator 子代理配合 qq_send_generated_image。\n\n'
       : '';
+    const ttsLine = (cfg.socialV2?.voice?.tts?.enabled === true && v2ToolEnabled('sendVoice'))
+      ? '【语音条回复】你可以调用 qq_speak(key, token, text, throughSeq) 把口语短句直接念成 QQ 语音条发出去并同步收尾（适合撒娇、晚安、玩梗或对方要求发语音时偶尔使用，每次 10~45 字口语，勿写括号动作与表情符号，不要每轮刷屏）。\n\n'
+      : '';
     const preSleepEnabled = cfg.socialV2?.wake?.preSleepWaitEnabled === true && !key.startsWith('private:');
     const preSleepMs = Math.max(0, Number(cfg.socialV2?.wake?.preSleepWaitMs) || 300000);
     const proactiveLine = '【积极性】群里有你能接的话题就自然接一句；群友互聊、没你插嘴余地或没话可说时直接标已读潜水。\n\n';
@@ -10216,7 +10313,7 @@ async function main() {
       : '';
     // 时间感放在 base 的最末尾：紧接着就是【唤醒】原因与行动指令，位置最显眼。
     const timeSenseLine = buildTimeSenseLine(st);
-    const base = roleLine + identityLine + tokenLine + initialPromptLine + antiAiLine + proactiveLine + stickerLine + imageGenLine + replyLine + companionLine + groupStyleLine + statusLine + wakeLine + sharedMemLine + sqliteMemLine + affectionGuideLine + memoryLine + crossGroupLine + carryoverLine + participationLine + preSleepLine + timeSenseLine;
+    const base = roleLine + identityLine + tokenLine + initialPromptLine + antiAiLine + proactiveLine + stickerLine + imageGenLine + ttsLine + replyLine + companionLine + groupStyleLine + statusLine + wakeLine + sharedMemLine + sqliteMemLine + affectionGuideLine + memoryLine + crossGroupLine + carryoverLine + participationLine + preSleepLine + timeSenseLine;
     // 唤醒原因里的那条消息本身多旧：`atMention@seq194` 这种形态能反查到原消息。
     const triggeredSeq = wakeReasonSeq(reason);
     const triggeredMsg = triggeredSeq ? findV2MessageBySeq(st, triggeredSeq) : null;

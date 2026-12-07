@@ -2139,6 +2139,100 @@ process.stdin.on('end', () => {
     assert.equal(unwrap(await staleApi.sessions.list(), 'list-select').items[0].conversationId, null);
   });
 
+  await test('executeClientLsTurn streams live in-flight thinking from GetCascadeTrajectory without duplicating disk transcript', async () => {
+    const fakeHome = path.join(tmpDir, 'home-live-thinking');
+    const daemonDir = path.join(fakeHome, '.gemini', 'antigravity', 'daemon');
+    fs.mkdirSync(daemonDir, { recursive: true });
+    fs.writeFileSync(
+      path.join(daemonDir, 'hub_55451.json'),
+      JSON.stringify({ pid: process.pid, httpPort: 55451, csrfToken: 'mock-csrf-think' }),
+      'utf8',
+    );
+    const convId = 'live-think-conv-01';
+    const logDir = path.join(fakeHome, '.gemini', 'antigravity', 'brain', convId, '.system_generated', 'logs');
+    fs.mkdirSync(logDir, { recursive: true });
+    const transcriptFile = path.join(logDir, 'transcript_full.jsonl');
+    fs.writeFileSync(transcriptFile, [
+      JSON.stringify({ type: 'USER_INPUT', step_index: 0, content: '历史提问' }),
+      JSON.stringify({ type: 'PLANNER_RESPONSE', step_index: 1, thinking: '上一轮旧思考（绝对不能再推送）', content: '历史回复' }),
+    ].join('\n') + '\n', 'utf8');
+
+    let pollStep = 0;
+    const mockFetch = async (url, init = {}) => {
+      const parts = String(url).split('/');
+      const method = `${parts[parts.length - 2].split('.').pop()}/${parts[parts.length - 1]}`;
+      const jsonRes = (obj, status = 200) => ({
+        ok: status >= 200 && status < 300,
+        status,
+        text: async () => JSON.stringify(obj),
+      });
+      if (method === 'LanguageServerService/GetWorkspaceInfos') return jsonRes({ workspaceInfos: [] });
+      if (method === 'LanguageServerService/SendUserCascadeMessage') return jsonRes({});
+      if (method === 'ConversationService/UpdateConversation') return jsonRes({ ok: true });
+      if (method === 'ConversationService/GetConversation') {
+        pollStep += 1;
+        if (pollStep === 3) {
+          fs.appendFileSync(transcriptFile, [
+            JSON.stringify({ type: 'USER_INPUT', step_index: 2, content: '本轮新问题' }),
+            JSON.stringify({
+              type: 'PLANNER_RESPONSE',
+              step_index: 3,
+              model: 'gemini-4-neon-medium',
+              thinking: '第一段思考，第二段思考，收尾思考。',
+              content: '实时思考后的最终回答',
+              input_tokens: 500,
+              output_tokens: 40,
+            }),
+          ].join('\n') + '\n', 'utf8');
+        }
+        return jsonRes({
+          state: { runState: pollStep >= 3 ? 'RUN_STATE_IDLE' : 'RUN_STATE_RUNNING' },
+        });
+      }
+      if (method === 'LanguageServerService/GetCascadeTrajectory') {
+        const prefix = pollStep <= 1
+          ? '第一段思考，'
+          : (pollStep === 2 ? '第一段思考，第二段思考，' : '第一段思考，第二段思考，收尾思考。');
+        return jsonRes({
+          trajectory: {
+            steps: [
+              { type: 'CORTEX_STEP_TYPE_USER_INPUT', userInput: { items: [{ text: '历史提问' }] } },
+              { type: 'CORTEX_STEP_TYPE_PLANNER_RESPONSE', status: 'CORTEX_STEP_STATUS_DONE', plannerResponse: { thinking: '上一轮旧思考（绝对不能再推送）', modifiedResponse: '历史回复' } },
+              { type: 'CORTEX_STEP_TYPE_USER_INPUT', userInput: { items: [{ text: '本轮新问题' }] } },
+              {
+                type: 'CORTEX_STEP_TYPE_PLANNER_RESPONSE',
+                status: pollStep >= 3 ? 'CORTEX_STEP_STATUS_DONE' : 'CORTEX_STEP_STATUS_RUNNING',
+                plannerResponse: { thinking: prefix, modifiedResponse: pollStep >= 3 ? '实时思考后的最终回答' : '' },
+              },
+            ],
+          },
+        });
+      }
+      return jsonRes({});
+    };
+
+    const thinkingChunks = [];
+    const res = await executeClientLsTurn({
+      workspaceDir: path.join(ROOT, 'cat-workspace'),
+      stateDir: path.join(tmpDir, 'think-state'),
+      sessionKey: 'group:100009',
+      conversationId: convId,
+      model: 'gemini-4-neon-medium',
+      promptText: '测试实时思考增量流',
+      fetchImpl: mockFetch,
+      homeDir: fakeHome,
+      pollIntervalMs: 25,
+      approvalCheckIntervalMs: 2000,
+      liveThinkingProbeIntervalMs: 15,
+      onThinking: (delta) => thinkingChunks.push(delta),
+    });
+
+    assert.equal(res.response, '实时思考后的最终回答');
+    assert.ok(thinkingChunks.length >= 2, `expected incremental chunks, got ${JSON.stringify(thinkingChunks)}`);
+    assert.equal(thinkingChunks.join(''), '第一段思考，第二段思考，收尾思考。');
+    assert.ok(!thinkingChunks.join('').includes('上一轮旧思考'));
+  });
+
   console.log(`\nAll ${passed} agy-client tests passed!`);
 } finally {
   fs.rmSync(tmpDir, { recursive: true, force: true });

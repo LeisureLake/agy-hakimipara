@@ -1,0 +1,983 @@
+/**
+ * 纯 Node 零依赖语音合成 (TTS) 引擎 (src/tts-engine.js)
+ *
+ * 默认使用微软免费 Edge-TTS（完整实现最新 Sec-MS-GEC v2 DRM + 时钟校准与原生 RFC 6455 WSS 客户端），
+ * 同时内置系统语音兜底、Gemini 3.8 Flash TTS、OpenAI 兼容接口以及本地 GPT-SoVITS HTTP 对接。
+ */
+import crypto from 'node:crypto';
+import fs from 'node:fs';
+import https from 'node:https';
+import os from 'node:os';
+import path from 'node:path';
+import { execFile } from 'node:child_process';
+import { promisify } from 'node:util';
+
+const execFileAsync = promisify(execFile);
+
+export const EDGE_TTS_VOICES = Object.freeze([
+  { id: 'zh-CN-XiaoyiNeural', name: '晓伊 · 活泼少女（推荐默认）', locale: 'zh-CN' },
+  { id: 'zh-CN-XiaoxiaoNeural', name: '晓晓 · 温暖自然', locale: 'zh-CN' },
+  { id: 'zh-CN-YunxiNeural', name: '云希 · 阳光少年', locale: 'zh-CN' },
+  { id: 'zh-CN-YunyangNeural', name: '云扬 · 沉稳播音', locale: 'zh-CN' },
+  { id: 'zh-CN-liaoning-XiaobeiNeural', name: '晓北 · 东北幽默', locale: 'zh-CN' },
+  { id: 'zh-CN-shaanxi-XiaoniNeural', name: '晓妮 · 陕西特色', locale: 'zh-CN' },
+  { id: 'zh-TW-HsiaoChenNeural', name: '晓臻 · 台湾软萌', locale: 'zh-TW' },
+]);
+
+export const DOUBAO_TTS_VOICES = Object.freeze([
+  { id: 'zh_female_vv_uranus_bigtts', name: 'Vivi 2.0 · 自然通用女声（推荐默认）', ver: '2.0' },
+  { id: 'zh_female_sajiaoxuemei_uranus_bigtts', name: '撒娇学妹 2.0 · 角色扮演', ver: '2.0' },
+  { id: 'zh_female_qiaopinv_uranus_bigtts', name: '俏皮女声 2.0 · 灵动活泼', ver: '2.0' },
+  { id: 'zh_female_kailangjiejie_uranus_bigtts', name: '开朗姐姐 2.0 · 亲和热情', ver: '2.0' },
+  { id: 'zh_female_qinqienv_uranus_bigtts', name: '亲切女声 2.0 · 温柔自然', ver: '2.0' },
+  { id: 'zh_female_gufengshaoyu_uranus_bigtts', name: '古风少御 2.0 · 角色扮演', ver: '2.0' },
+  { id: 'zh_female_xiaohe_uranus_bigtts', name: '小何 2.0 · 清新女声', ver: '2.0' },
+  { id: 'zh_female_shuangkuaisisi_moon_bigtts', name: '爽快思思 1.0 · 清脆口语', ver: '1.0' },
+  { id: 'zh_male_yangguangqingnian_moon_bigtts', name: '阳光青年 1.0 · 少年音', ver: '1.0' },
+]);
+
+export const TTS_ENGINES = Object.freeze(['edge', 'doubao', 'system', 'gemini', 'openai', 'gptsovits']);
+
+export const DEFAULT_TTS_CONFIG = Object.freeze({
+  enabled: false,
+  engine: 'edge',
+  voice: 'zh-CN-XiaoyiNeural',
+  rate: '+0%',
+  pitch: '+0Hz',
+  fallbackToSystem: true,
+  fallbackToText: true,
+  maxTextChars: 180,
+  doubaoApiKey: '',
+  doubaoVoice: 'zh_female_vv_uranus_bigtts',
+  doubaoResourceId: '',
+  doubaoSpeedRatio: 1,
+  geminiApiKey: '',
+  geminiBaseUrl: '',
+  geminiModel: 'gemini-3.8-flash-lite-tts',
+  geminiVoice: 'Kore',
+  openaiBaseUrl: '',
+  openaiApiKey: '',
+  openaiModel: 'tts-1',
+  openaiVoice: 'alloy',
+  gptsovitsUrl: 'http://127.0.0.1:9880/tts',
+  gptsovitsRefAudio: '',
+  gptsovitsPromptText: '',
+  gptsovitsPromptLang: 'zh',
+  gptsovitsTextLang: 'zh',
+});
+
+// ── Edge-TTS Sec-MS-GEC v2 DRM 实现（对齐 rany2/edge-tts drm.py） ──────────
+const EDGE_TRUSTED_CLIENT_TOKEN = '6A5AA1D4EAFF4E9FB37E23D68491D6F4';
+const EDGE_CHROMIUM_FULL_VERSION = '143.0.3650.75';
+const EDGE_CHROMIUM_MAJOR = EDGE_CHROMIUM_FULL_VERSION.split('.')[0];
+const EDGE_SEC_MS_GEC_VERSION = `2-${EDGE_CHROMIUM_FULL_VERSION}`;
+const EDGE_ORIGIN = 'chrome-extension://jdiccldimpdaibmpdkjnbmckianbfold';
+const EDGE_UA = `Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/${EDGE_CHROMIUM_MAJOR}.0.0.0 Safari/537.36 Edg/${EDGE_CHROMIUM_MAJOR}.0.0.0`;
+
+const WIN_EPOCH_SEC = 11644473600;
+
+const SHA256_INITIAL = Uint32Array.from([
+  0x6A09E667, 0xBB67AE85, 0x3C6EF372, 0xA54FF53A,
+  0x510E527F, 0x9B05688C, 0x1F83D9AB, 0x5BE0CD19,
+]);
+const SHA256_STATE = Uint32Array.from([
+  0xFD9FBEA2, 0x91243CE7, 0xBE499094, 0xCD2E1E0A,
+  0x6C006F49, 0x04BD35AB, 0xFEB0A7E4, 0x03EFFBD2,
+]);
+const SHA256_SCHEDULE = Uint32Array.from([
+  0xEB24BF9E, 0x1558691F, 0xA0C09EE2, 0x0CFA32BA,
+  0xA622EE8C, 0xD1DD9491, 0xC0DD25A0, 0xF9E70AB6,
+  0xF0C31573, 0x7058CE4E, 0x7188E606, 0x00E5AB33,
+  0xD258B060, 0x72766564,
+]);
+const SHA256_ROUND_CONSTANTS = Uint32Array.from([
+  0x428A2F98, 0x71374491, 0xB5C0FBCF, 0xE9B5DBA5, 0x3956C25B, 0x59F111F1, 0x923F82A4, 0xAB1C5ED5,
+  0xD807AA98, 0x12835B01, 0x243185BE, 0x550C7DC3, 0x72BE5D74, 0x80DEB1FE, 0x9BDC06A7, 0xC19BF174,
+  0xE49B69C1, 0xEFBE4786, 0x0FC19DC6, 0x240CA1CC, 0x2DE92C6F, 0x4A7484AA, 0x5CB0A9DC, 0x76F988DA,
+  0x983E5152, 0xA831C66D, 0xB00327C8, 0xBF597FC7, 0xC6E00BF3, 0xD5A79147, 0x06CA6351, 0x14292967,
+  0x27B70A85, 0x2E1B2138, 0x4D2C6DFC, 0x53380D13, 0x650A7354, 0x766A0ABB, 0x81C2C92E, 0x92722C85,
+  0xA2BFE8A1, 0xA81A664B, 0xC24B8B70, 0xC76C51A3, 0xD192E819, 0xD6990624, 0xF40E3585, 0x106AA070,
+  0x19A4C116, 0x1E376C08, 0x2748774C, 0x34B0BCB5, 0x391C0CB3, 0x4ED8AA4A, 0x5B9CCA4F, 0x682E6FF3,
+  0x748F82EE, 0x78A5636F, 0x84C87814, 0x8CC70208, 0x90BEFFFA, 0xA4506CEB, 0xBEF9A3F7, 0xC67178F2,
+]);
+const SHA256_ADJUSTMENT = 0xC9DC06A7;
+const SHA256_BLOCK_CONSTANTS = Uint32Array.from([
+  ...SHA256_ROUND_CONSTANTS.slice(0, 14),
+  SHA256_ADJUSTMENT,
+  ...SHA256_ROUND_CONSTANTS.slice(15),
+]);
+const SHA256_SIGMA0_ADJUSTMENT = 0x059C0B80;
+const SHA256_SIGMA1_ADJUSTMENT = 0x000B92C0;
+
+const CS64_COEFFICIENTS = [
+  [0xE82E91B1, 0xB32700D0],
+  [0x44DE24C6, 0x88DFF51D],
+  [0x3BEB65BC, 0x29514038],
+  [0xC89C5933, 0xB328CBDF],
+  [0x8D1EC211, 0xD405B4D5],
+  [0x314EF5D5, 0x26E55F3C],
+  [0xE92491B1, 0x607801C6],
+  [0xF0A5B9D5, 0x82B2C1FB],
+  [0x06064CF3, 0xFA51A3DA],
+  [0xDA79FA60, 0x207CC464],
+  [0xBED20560, 0x3C3C74F3],
+  [0x89F9C9F8, 0xD2D14B61],
+  [0x35FA38C6, 0xBB04A2C1],
+  [0xCB49E3C6, 0xC5626167],
+];
+const CS64_FACTOR = 0x82893933;
+const CS64_ADJUSTMENT0 = 0xF2F90B1A;
+const CS64_ADJUSTMENT1 = 0x0B1A0000;
+
+let clockSkewSeconds = 0;
+
+function rotr32(v, n) {
+  return ((v >>> n) | (v << (32 - n))) >>> 0;
+}
+
+function rol16(v) {
+  return (((v << 16) | (v >>> 16)) >>> 0);
+}
+
+function sigma0(v) {
+  return (rotr32(v, 7) ^ rotr32(v, 18) ^ (v >>> 3)) >>> 0;
+}
+
+function sigma1(v) {
+  return (rotr32(v, 17) ^ rotr32(v, 19) ^ (v >>> 10)) >>> 0;
+}
+
+function sha256Rounds(state, words, firstRound = 0) {
+  let [a, b, c, d, e, f, g, h] = state;
+  const constants = firstRound === 14 ? SHA256_BLOCK_CONSTANTS : SHA256_ROUND_CONSTANTS;
+  for (let i = firstRound; i < 64; i += 1) {
+    const S1 = (rotr32(e, 6) ^ rotr32(e, 11) ^ rotr32(e, 25)) >>> 0;
+    const ch = ((e & f) ^ ((~e) & g)) >>> 0;
+    const t1 = (h + S1 + ch + constants[i] + words[i]) >>> 0;
+    const S0 = (rotr32(a, 2) ^ rotr32(a, 13) ^ rotr32(a, 22)) >>> 0;
+    const maj = ((a & b) ^ (a & c) ^ (b & c)) >>> 0;
+    const t2 = (S0 + maj) >>> 0;
+    h = g;
+    g = f;
+    f = e;
+    e = (d + t1) >>> 0;
+    d = c;
+    c = b;
+    b = a;
+    a = (t1 + t2) >>> 0;
+  }
+  return [a, b, c, d, e, f, g, h];
+}
+
+function expandSha256Schedule(words, firstWord = 16) {
+  for (let i = firstWord; i < 64; i += 1) {
+    words[i] = (sigma1(words[i - 2]) + words[i - 7] + sigma0(words[i - 15]) + words[i - 16]) >>> 0;
+  }
+}
+
+function readUintBE(buf, offset, len) {
+  let val = 0;
+  for (let i = 0; i < len; i += 1) {
+    val = ((val * 256) + buf[offset + i]) >>> 0;
+  }
+  return val >>> 0;
+}
+
+function drmSha256Digest(data) {
+  if (data.length < 7) throw new Error('Token salt must contain at least seven bytes');
+  const words0 = new Uint32Array(64);
+  words0[14] = readUintBE(data, 0, 3);
+  words0[15] = readUintBE(data, 3, 4);
+  for (let i = 16; i < 30; i += 1) {
+    let v = SHA256_SCHEDULE[i - 16];
+    if (i - 2 >= 14) {
+      const s1 = sigma1(words0[i - 2]);
+      v = (v + (i === 16 ? ((s1 ^ SHA256_SIGMA1_ADJUSTMENT) >>> 0) : s1)) >>> 0;
+    }
+    if (i - 7 >= 14) {
+      v = (v + words0[i - 7]) >>> 0;
+    }
+    if (i - 15 >= 14) {
+      const s0 = sigma0(words0[i - 15]);
+      v = (v + (i === 29 ? ((s0 ^ SHA256_SIGMA0_ADJUSTMENT) >>> 0) : s0)) >>> 0;
+    }
+    words0[i] = v >>> 0;
+  }
+  words0[30] = (
+    sigma1(words0[28])
+    + words0[23]
+    + sigma0(words0[15])
+    + words0[14]
+    + SHA256_ADJUSTMENT
+    - SHA256_ROUND_CONSTANTS[14]
+  ) >>> 0;
+  expandSha256Schedule(words0, 31);
+  const working0 = sha256Rounds(SHA256_STATE, words0, 14);
+  let state = Array.from({ length: 8 }, (_, idx) => (SHA256_INITIAL[idx] + working0[idx]) >>> 0);
+
+  const rem = data.subarray(7);
+  const totalBytes = 57 + data.length;
+  const zeroPadLen = (55 - (totalBytes % 64) + 64) % 64;
+  const padded = Buffer.alloc(rem.length + 1 + zeroPadLen + 8);
+  rem.copy(padded, 0);
+  padded[rem.length] = 0x80;
+  const bitLen = BigInt(totalBytes) * 8n;
+  padded.writeBigUInt64BE(bitLen, padded.length - 8);
+
+  const blockWords = new Uint32Array(64);
+  for (let off = 0; off < padded.length; off += 64) {
+    for (let j = 0; j < 16; j += 1) {
+      blockWords[j] = padded.readUInt32BE(off + j * 4);
+    }
+    expandSha256Schedule(blockWords, 16);
+    const working = sha256Rounds(state, blockWords, 0);
+    state = state.map((x, idx) => (x + working[idx]) >>> 0);
+  }
+  const out = Buffer.alloc(32);
+  for (let i = 0; i < 8; i += 1) out.writeUInt32BE(state[i], i * 4);
+  return out;
+}
+
+function wordsLe4Even(data) {
+  const padLen = (-data.length % 4 + 4) % 4;
+  const buf = padLen ? Buffer.concat([data, Buffer.alloc(padLen)]) : data;
+  const words = [];
+  for (let off = 0; off < buf.length; off += 4) {
+    words.push(buf.readUInt32LE(off));
+  }
+  if (words.length % 2 === 1) words.push(0);
+  return words;
+}
+
+function drmCs64Digest(data, digest) {
+  const keyA = (digest.readUInt32LE(0) | 1) >>> 0;
+  const keyB = (digest.readUInt32LE(4) | 1) >>> 0;
+  const factorA = Math.imul(keyA, CS64_FACTOR) >>> 0;
+  const factorB = Math.imul(keyB, CS64_FACTOR) >>> 0;
+  const terms = CS64_COEFFICIENTS.map(([coeff], idx) => Math.imul(coeff, idx % 2 === 0 ? factorA : factorB) >>> 0);
+  const offsets = CS64_COEFFICIENTS.map(([, offset]) => offset >>> 0);
+
+  const prefixed = Buffer.concat([Buffer.from([0]), data]);
+  const words = wordsLe4Even(prefixed);
+  for (let idx = 0; idx < words.length; idx += 1) {
+    const w = words[idx];
+    let term = Math.imul(w, idx % 2 === 0 ? keyA : keyB) >>> 0;
+    let offset = Math.imul(rol16(w), idx % 2 === 0 ? 0xEF0569FB : 0xC31713DB) >>> 0;
+    if (idx === 0) {
+      term = (term + (Math.imul(CS64_ADJUSTMENT0, factorA) >>> 0)) >>> 0;
+      offset = (offset + CS64_ADJUSTMENT1) >>> 0;
+    }
+    terms.push(term);
+    offsets.push(offset);
+  }
+
+  let swapAcc = 0;
+  let swapLast = 0;
+  let state = 0;
+  let acc = 0n;
+
+  for (let idx = 0; idx < terms.length; idx += 2) {
+    const x = terms[idx];
+    const y = terms[idx + 1];
+
+    let t = rol16((offsets[idx] + x) >>> 0);
+    let q = Math.imul(t, 0x76F50F34) >>> 0;
+    swapAcc = (swapAcc + ((Math.imul(rol16(q), 0xC3EFEA97) + q) >>> 0)) >>> 0;
+
+    t = rol16((offsets[idx + 1] + y) >>> 0);
+    q = Math.imul(t, 0x1881CE3C) >>> 0;
+    swapLast = (Math.imul(rol16(q), 0x35BD1EC9) + q) >>> 0;
+    swapAcc = (swapAcc + swapLast) >>> 0;
+
+    state = (Math.imul(state, keyA) + x) >>> 0;
+    state = Math.imul(rol16(state), 0xCF98B111) >>> 0;
+    state = Math.imul(rol16(state), 0x87085B9F) >>> 0;
+    state = Math.imul(rol16(state), 0x12CEB96D) >>> 0;
+    state = Math.imul(rol16(state), 0x257E1D83) >>> 0;
+    acc += BigInt(state);
+
+    let tb = (Math.imul(state, keyB) + y) >>> 0;
+    tb = Math.imul(rol16(tb), 0xA27416F5) >>> 0;
+    tb = Math.imul(rol16(tb), 0xD38396FF) >>> 0;
+    state = Math.imul(rol16(Math.imul(rol16(tb), 0x7C932B89) >>> 0), 0xBFA49F69) >>> 0;
+    acc += BigInt(state);
+  }
+
+  const accLow = Number(acc & 0xFFFFFFFFn) >>> 0;
+  const out = Buffer.alloc(8);
+  out.writeUInt32LE((swapLast ^ state) >>> 0, 0);
+  out.writeUInt32LE((swapAcc ^ accLow) >>> 0, 4);
+  return {
+    cs64Hex: out.toString('hex').toUpperCase(),
+  };
+}
+
+/**
+ * 生成微软 Edge-TTS Sec-MS-GEC v2 令牌（格式：`<16 hex>-<64 hex>`）。
+ */
+export function generateSecMsGecV2(unixSeconds = null) {
+  const baseSec = unixSeconds === null || unixSeconds === undefined
+    ? (Date.now() / 1000 + clockSkewSeconds)
+    : Number(unixSeconds);
+  let ticks = baseSec + WIN_EPOCH_SEC;
+  ticks -= ticks % 300;
+  const ticks100Ns = BigInt(Math.round(ticks)) * 10000000n;
+  const payload = Buffer.from(`${ticks100Ns.toString()}${EDGE_TRUSTED_CLIENT_TOKEN}`, 'ascii');
+  const sha = drmSha256Digest(payload);
+  const { cs64Hex } = drmCs64Digest(payload, sha);
+  return `${cs64Hex}-${sha.toString('hex').toUpperCase()}`;
+}
+
+// ── 配置归一化、脱敏与口语文本清洗 ────────────────────────────────────────
+
+function cleanStr(val, max = 300) {
+  return String(val ?? '').replace(/[\u0000-\u001f\u007f]+/g, '').trim().slice(0, max);
+}
+
+function normalizeRate(raw) {
+  const s = cleanStr(raw, 16);
+  const m = /^([+-]?\d{1,3})%$/.exec(s);
+  if (!m) return '+0%';
+  const n = Math.max(-50, Math.min(100, Number(m[1])));
+  return `${n >= 0 ? '+' : ''}${n}%`;
+}
+
+function normalizePitch(raw) {
+  const s = cleanStr(raw, 16);
+  const m = /^([+-]?\d{1,3})Hz$/i.exec(s);
+  if (!m) return '+0Hz';
+  const n = Math.max(-50, Math.min(50, Number(m[1])));
+  return `${n >= 0 ? '+' : ''}${n}Hz`;
+}
+
+export function normalizeTtsConfig(raw = {}, prev = null) {
+  const src = raw && typeof raw === 'object' && !Array.isArray(raw) ? raw : {};
+  const old = prev && typeof prev === 'object' && !Array.isArray(prev) ? prev : {};
+  const merged = { ...DEFAULT_TTS_CONFIG, ...old, ...src };
+  const engine = TTS_ENGINES.includes(String(merged.engine || '').trim())
+    ? String(merged.engine).trim()
+    : DEFAULT_TTS_CONFIG.engine;
+  const clamp = (v, min, max, def) => {
+    const n = Number(v);
+    return Number.isFinite(n) ? Math.min(max, Math.max(min, Math.round(n))) : def;
+  };
+  const pickKey = (field, clearKey) => {
+    if (Object.prototype.hasOwnProperty.call(src, field)) {
+      const val = cleanStr(src[field], 300);
+      if (val) return val;
+      if (clearKey && src[clearKey] === true) return '';
+    }
+    return cleanStr(old[field], 300);
+  };
+  const rawVoice = cleanStr(merged.voice, 80);
+  const safeVoice = /^[A-Za-z0-9_-]{3,80}$/.test(rawVoice) ? rawVoice : DEFAULT_TTS_CONFIG.voice;
+  const rawSpeed = Number(merged.doubaoSpeedRatio);
+  const doubaoSpeedRatio = Number.isFinite(rawSpeed)
+    ? Math.min(2, Math.max(0.5, Number(rawSpeed.toFixed(2))))
+    : DEFAULT_TTS_CONFIG.doubaoSpeedRatio;
+
+  return {
+    enabled: merged.enabled === true,
+    engine,
+    voice: safeVoice,
+    rate: normalizeRate(merged.rate),
+    pitch: normalizePitch(merged.pitch),
+    fallbackToSystem: merged.fallbackToSystem !== false,
+    fallbackToText: merged.fallbackToText !== false,
+    maxTextChars: clamp(merged.maxTextChars, 20, 400, DEFAULT_TTS_CONFIG.maxTextChars),
+    doubaoApiKey: pickKey('doubaoApiKey', 'clearDoubaoSecret'),
+    doubaoVoice: cleanStr(merged.doubaoVoice, 100) || DEFAULT_TTS_CONFIG.doubaoVoice,
+    doubaoResourceId: cleanStr(merged.doubaoResourceId, 60),
+    doubaoSpeedRatio,
+    geminiApiKey: pickKey('geminiApiKey', 'clearGeminiSecret'),
+    geminiBaseUrl: cleanStr(merged.geminiBaseUrl, 240).replace(/\/+$/, ''),
+    geminiModel: cleanStr(merged.geminiModel, 80) || DEFAULT_TTS_CONFIG.geminiModel,
+    geminiVoice: cleanStr(merged.geminiVoice, 80) || DEFAULT_TTS_CONFIG.geminiVoice,
+    openaiBaseUrl: cleanStr(merged.openaiBaseUrl, 240).replace(/\/+$/, ''),
+    openaiApiKey: pickKey('openaiApiKey', 'clearOpenaiSecret'),
+    openaiModel: cleanStr(merged.openaiModel, 80) || DEFAULT_TTS_CONFIG.openaiModel,
+    openaiVoice: cleanStr(merged.openaiVoice, 80) || DEFAULT_TTS_CONFIG.openaiVoice,
+    gptsovitsUrl: cleanStr(merged.gptsovitsUrl, 240) || DEFAULT_TTS_CONFIG.gptsovitsUrl,
+    gptsovitsRefAudio: cleanStr(merged.gptsovitsRefAudio, 260),
+    gptsovitsPromptText: cleanStr(merged.gptsovitsPromptText, 240),
+    gptsovitsPromptLang: cleanStr(merged.gptsovitsPromptLang, 16) || 'zh',
+    gptsovitsTextLang: cleanStr(merged.gptsovitsTextLang, 16) || 'zh',
+  };
+}
+
+export function maskTtsConfig(cfg = {}) {
+  const norm = normalizeTtsConfig(cfg);
+  const { doubaoApiKey, geminiApiKey, openaiApiKey, ...rest } = norm;
+  return {
+    ...rest,
+    hasDoubaoApiKey: Boolean(doubaoApiKey),
+    hasGeminiApiKey: Boolean(geminiApiKey),
+    hasOpenaiApiKey: Boolean(openaiApiKey),
+  };
+}
+
+/**
+ * 口语预处理：清洗 Markdown、URL、括号舞台动作与 Emoji，避免 TTS 机械读出符号。
+ */
+export function cleanTextForTts(rawText, maxChars = 180) {
+  let s = String(rawText ?? '');
+  if (!s.trim()) return '';
+  s = s
+    .replace(/```[\s\S]*?```/g, ' ')
+    .replace(/`([^`]+)`/g, '$1')
+    .replace(/!\[[^\]]*\]\([^)]*\)/g, ' ')
+    .replace(/\[([^\]]+)\]\([^)]*\)/g, '$1')
+    .replace(/https?:\/\/\S+/gi, ' ')
+    // 过滤括号舞台动作如 （小声嘀咕） / (笑) / [拍一拍]
+    .replace(/[（(][^）()\r\n]{1,30}[）)]/g, ' ')
+    .replace(/\[[^\]\r\n]{1,24}\]/g, ' ')
+    // 过滤 Emoji 符号段，防止念出奇怪名字或空白卡顿
+    .replace(/[\u{1F300}-\u{1FAFF}\u{2600}-\u{27BF}]/gu, ' ')
+    .replace(/[*_~>#]+/g, ' ')
+    .replace(/[\r\n]+/g, '，')
+    .replace(/\s+/g, ' ')
+    .trim();
+  const limit = Math.max(20, Math.min(400, Number(maxChars) || 180));
+  if (s.length > limit) {
+    s = s.slice(0, limit).trim();
+  }
+  return s;
+}
+
+function escapeXml(str) {
+  return String(str ?? '')
+    .replace(/&/g, '&amp;')
+    .replace(/</g, '&lt;')
+    .replace(/>/g, '&gt;')
+    .replace(/"/g, '&quot;')
+    .replace(/'/g, '&apos;');
+}
+
+// ── Edge-TTS 原生 RFC 6455 WSS 客户端 ────────────────────────────────────────
+function runEdgeWsOnce(text, { voice, rate, pitch, timeoutMs = 15000 }) {
+  return new Promise((resolve, reject) => {
+    const gec = generateSecMsGecV2();
+    const connId = crypto.randomUUID().replace(/-/g, '');
+    const muid = crypto.randomBytes(16).toString('hex').toUpperCase();
+    const wsKey = crypto.randomBytes(16).toString('base64');
+    const reqPath = `/consumer/speech/synthesize/readaloud/edge/v1?TrustedClientToken=${EDGE_TRUSTED_CLIENT_TOKEN}&Sec-MS-GEC=${gec}&Sec-MS-GEC-Version=${EDGE_SEC_MS_GEC_VERSION}&ConnectionId=${connId}`;
+
+    const req = https.request({
+      hostname: 'speech.platform.bing.com',
+      port: 443,
+      path: reqPath,
+      method: 'GET',
+      headers: {
+        Upgrade: 'websocket',
+        Connection: 'Upgrade',
+        'Sec-WebSocket-Key': wsKey,
+        'Sec-WebSocket-Version': '13',
+        'User-Agent': EDGE_UA,
+        Origin: EDGE_ORIGIN,
+        Pragma: 'no-cache',
+        'Cache-Control': 'no-cache',
+        'Accept-Encoding': 'gzip, deflate, br',
+        'Accept-Language': 'en-US,en;q=0.9',
+        Cookie: `muid=${muid};`,
+      },
+    });
+
+    let settled = false;
+    const finishErr = (err) => {
+      if (settled) return;
+      settled = true;
+      reject(err);
+    };
+    const finishOk = (buf) => {
+      if (settled) return;
+      settled = true;
+      resolve(buf);
+    };
+
+    const timer = setTimeout(() => {
+      try { req.destroy(); } catch {}
+      finishErr(new Error('Edge-TTS WebSocket 超时'));
+    }, timeoutMs);
+
+    req.on('response', (res) => {
+      clearTimeout(timer);
+      const err = new Error(`Edge-TTS HTTP ${res.statusCode} ${res.statusMessage || ''}`.trim());
+      err.statusCode = res.statusCode;
+      err.serverDate = res.headers?.date || '';
+      res.resume();
+      finishErr(err);
+    });
+
+    req.on('error', (err) => {
+      clearTimeout(timer);
+      finishErr(err);
+    });
+
+    req.on('upgrade', (_res, socket, head) => {
+      const sendFrame = (msg) => {
+        const payload = Buffer.from(msg, 'utf8');
+        const mask = crypto.randomBytes(4);
+        let header;
+        if (payload.length < 126) {
+          header = Buffer.from([0x81, 0x80 | payload.length]);
+        } else if (payload.length < 65536) {
+          header = Buffer.alloc(4);
+          header[0] = 0x81;
+          header[1] = 0x80 | 126;
+          header.writeUInt16BE(payload.length, 2);
+        } else {
+          header = Buffer.alloc(10);
+          header[0] = 0x81;
+          header[1] = 0x80 | 127;
+          header.writeBigUInt64BE(BigInt(payload.length), 2);
+        }
+        const masked = Buffer.allocUnsafe(payload.length);
+        for (let i = 0; i < payload.length; i += 1) {
+          masked[i] = payload[i] ^ mask[i & 3];
+        }
+        socket.write(Buffer.concat([header, mask, masked]));
+      };
+
+      let buf = head && head.length ? Buffer.from(head) : Buffer.alloc(0);
+      const chunks = [];
+
+      socket.on('data', (chunk) => {
+        buf = Buffer.concat([buf, chunk]);
+        while (buf.length >= 2) {
+          const b0 = buf[0];
+          const b1 = buf[1];
+          const opcode = b0 & 0x0F;
+          let len = b1 & 0x7F;
+          let off = 2;
+          if (len === 126) {
+            if (buf.length < 4) break;
+            len = buf.readUInt16BE(2);
+            off = 4;
+          } else if (len === 127) {
+            if (buf.length < 10) break;
+            len = Number(buf.readBigUInt64BE(2));
+            off = 10;
+          }
+          if (buf.length < off + len) break;
+          const payload = buf.subarray(off, off + len);
+          buf = buf.subarray(off + len);
+          if (opcode === 0x01) {
+            if (payload.toString('utf8').includes('Path:turn.end')) {
+              clearTimeout(timer);
+              try { socket.end(); } catch {}
+              finishOk(Buffer.concat(chunks));
+              return;
+            }
+          } else if (opcode === 0x02 && payload.length > 2) {
+            const hLen = payload.readUInt16BE(0);
+            if (payload.length > 2 + hLen) {
+              chunks.push(payload.subarray(2 + hLen));
+            }
+          } else if (opcode === 0x08) {
+            clearTimeout(timer);
+            try { socket.end(); } catch {}
+            const combined = Buffer.concat(chunks);
+            if (combined.length > 256) finishOk(combined);
+            else finishErr(new Error('Edge-TTS 提前关闭连接且未收到完整音频'));
+            return;
+          }
+        }
+      });
+
+      socket.on('error', (err) => {
+        clearTimeout(timer);
+        finishErr(err);
+      });
+      socket.on('close', () => {
+        clearTimeout(timer);
+        const combined = Buffer.concat(chunks);
+        if (combined.length > 256) finishOk(combined);
+        else finishErr(new Error('Edge-TTS 连接关闭，未收到音频数据'));
+      });
+
+      const ts = new Date().toUTCString();
+      const cfgMsg = `X-Timestamp:${ts}\r\nContent-Type:application/json; charset=utf-8\r\nPath:speech.config\r\n\r\n{"context":{"synthesis":{"audio":{"metadataoptions":{"sentenceBoundaryEnabled":"false","wordBoundaryEnabled":"false"},"outputFormat":"audio-24khz-48kbitrate-mono-mp3"}}}}`;
+      const reqId = crypto.randomUUID().replace(/-/g, '');
+      const langMatch = /^([a-z]{2,3}-[A-Z]{2})-/i.exec(voice);
+      const xmlLang = langMatch ? langMatch[1] : 'zh-CN';
+      const ssml = `<speak version='1.0' xmlns='http://www.w3.org/2001/10/synthesis' xml:lang='${xmlLang}'><voice name='${escapeXml(voice)}'><prosody pitch='${escapeXml(pitch)}' rate='${escapeXml(rate)}'>${escapeXml(text)}</prosody></voice></speak>`;
+      const ssmlMsg = `X-RequestId:${reqId}\r\nContent-Type:application/ssml+xml\r\nX-Timestamp:${ts}\r\nPath:ssml\r\n\r\n${ssml}`;
+      sendFrame(cfgMsg);
+      sendFrame(ssmlMsg);
+    });
+
+    req.end();
+  });
+}
+
+export async function synthesizeEdgeTts(text, { voice = DEFAULT_TTS_CONFIG.voice, rate = '+0%', pitch = '+0Hz', timeoutMs = 15000 } = {}) {
+  try {
+    const buf = await runEdgeWsOnce(text, { voice, rate, pitch, timeoutMs });
+    if (!buf || buf.length < 256) throw new Error('Edge-TTS 返回空音频');
+    return { buffer: buf, mimeType: 'audio/mpeg', ext: '.mp3' };
+  } catch (err) {
+    if (err?.statusCode === 403 && err?.serverDate) {
+      const serverMs = Date.parse(err.serverDate);
+      if (Number.isFinite(serverMs)) {
+        clockSkewSeconds = (serverMs - Date.now()) / 1000;
+        const retryBuf = await runEdgeWsOnce(text, { voice, rate, pitch, timeoutMs });
+        if (retryBuf && retryBuf.length >= 256) {
+          return { buffer: retryBuf, mimeType: 'audio/mpeg', ext: '.mp3' };
+        }
+      }
+    }
+    throw err;
+  }
+}
+
+export async function synthesizeSystemTts(text, outDir, { timeoutMs = 25000 } = {}) {
+  const id = `tts_sys_${crypto.randomBytes(6).toString('hex')}`;
+  if (process.platform === 'win32') {
+    const outFile = path.join(outDir, `${id}.wav`);
+    const psScript = [
+      'Add-Type -AssemblyName System.Speech;',
+      '$t=$env:HAKIMI_TTS_TEXT;',
+      '$s=New-Object System.Speech.Synthesis.SpeechSynthesizer;',
+      "$zh=$s.GetInstalledVoices()|Where-Object{$_.VoiceInfo.Culture.Name -like 'zh*'}|Select-Object -First 1;",
+      'if($zh){$s.SelectVoice($zh.VoiceInfo.Name)};',
+      '$s.SetOutputToWaveFile($env:HAKIMI_TTS_OUT);',
+      '$s.Speak($t);',
+      '$s.Dispose();',
+    ].join('');
+    await execFileAsync('powershell.exe', ['-NoProfile', '-NonInteractive', '-Command', psScript], {
+      timeout: timeoutMs,
+      windowsHide: true,
+      env: { ...process.env, HAKIMI_TTS_TEXT: text, HAKIMI_TTS_OUT: outFile },
+    });
+    if (!fs.existsSync(outFile) || fs.statSync(outFile).size < 512) {
+      throw new Error('Windows 系统语音生成失败');
+    }
+    const buffer = fs.readFileSync(outFile);
+    try { fs.unlinkSync(outFile); } catch {}
+    return { buffer, mimeType: 'audio/wav', ext: '.wav' };
+  }
+  if (process.platform === 'darwin') {
+    const outFile = path.join(outDir, `${id}.m4a`);
+    await execFileAsync('say', ['-o', outFile, '--data-format=aac', text], { timeout: timeoutMs });
+    if (!fs.existsSync(outFile) || fs.statSync(outFile).size < 256) {
+      throw new Error('macOS say 语音生成失败');
+    }
+    const buffer = fs.readFileSync(outFile);
+    try { fs.unlinkSync(outFile); } catch {}
+    return { buffer, mimeType: 'audio/mp4', ext: '.m4a' };
+  }
+  throw new Error('当前平台未提供系统语音兜底');
+}
+
+export function volcanoResourceFor(voiceType = '') {
+  return /uranus/i.test(String(voiceType || '')) ? 'seed-tts-2.0' : 'seed-tts-1.0';
+}
+
+export function splitJsonObjects(raw = '') {
+  const s = String(raw || '');
+  const out = [];
+  let depth = 0;
+  let start = -1;
+  let inStr = false;
+  let esc = false;
+  for (let i = 0; i < s.length; i += 1) {
+    const ch = s[i];
+    if (inStr) {
+      if (esc) esc = false;
+      else if (ch === '\\') esc = true;
+      else if (ch === '"') inStr = false;
+      continue;
+    }
+    if (ch === '"') { inStr = true; continue; }
+    if (ch === '{') {
+      if (depth === 0) start = i;
+      depth += 1;
+    } else if (ch === '}') {
+      depth -= 1;
+      if (depth === 0 && start >= 0) {
+        out.push(s.slice(start, i + 1));
+        start = -1;
+      }
+    }
+  }
+  return out;
+}
+
+function volcanoHint(code, message) {
+  const m = String(message || '');
+  const n = Number(code) || 0;
+  if (n === 45000010 || /Invalid X-Api-Key/i.test(m)) {
+    return '豆包 API Key 无效：请确认复制自火山「语音技术 → 设置 → API Key」（与方舟大模型 Key 不通用），刚建 Key 请稍等 1~2 分钟再试';
+  }
+  if (n === 45000030 || /resource not granted/i.test(m)) {
+    return '该音色对应的模型版本未开通 (45000030)：id 含 uranus 走 seed-tts-2.0，含 moon/mars 走 seed-tts-1.0，请在火山控制台开通对应版本';
+  }
+  if (n === 55000000 || /mismatched with speaker/i.test(m)) {
+    return '音色 ID 与资源版本不匹配：uranus 音色需配 seed-tts-2.0，moon/mars 需配 seed-tts-1.0';
+  }
+  if (n === 40402003 || /TTSExceededTextLimit/i.test(m)) {
+    return '单条文本过长，超出豆包单次合成上限，请精简短句';
+  }
+  if (/concurrency|quota/i.test(m)) {
+    return '豆包语音并发或额度已用尽，请稍后再试';
+  }
+  return '';
+}
+
+export async function synthesizeDoubaoTts(text, cfg, fetchImpl = fetch) {
+  const apiKey = String(cfg?.doubaoApiKey || '').trim();
+  if (!apiKey) throw new Error('豆包语音尚未配置 API Key');
+  const speaker = String(cfg?.doubaoVoice || DEFAULT_TTS_CONFIG.doubaoVoice).trim();
+  const resourceId = String(cfg?.doubaoResourceId || '').trim() || volcanoResourceFor(speaker);
+  const speed = Number(cfg?.doubaoSpeedRatio) || 1;
+  const audioParams = { format: 'mp3', sample_rate: 24000 };
+  if (Math.abs(speed - 1) > 0.001) {
+    audioParams.speech_rate = Math.round((speed - 1) * 100);
+  }
+
+  const endpoint = 'https://openspeech.bytedance.com/api/v3/tts/unidirectional';
+  const res = await fetchImpl(endpoint, {
+    method: 'POST',
+    headers: {
+      'content-type': 'application/json',
+      'X-Api-Key': apiKey,
+      'X-Api-Resource-Id': resourceId,
+      'X-Api-Request-Id': crypto.randomUUID(),
+    },
+    body: JSON.stringify({
+      user: { uid: 'hakimi' },
+      req_params: {
+        text,
+        speaker,
+        audio_params: audioParams,
+      },
+    }),
+    signal: AbortSignal.timeout(45_000),
+  });
+  const raw = await res.text();
+  if (!res?.ok) {
+    let parsed = null;
+    try { parsed = JSON.parse(raw); } catch {}
+    const code = parsed?.header?.code ?? parsed?.code;
+    const msg = parsed?.header?.message ?? parsed?.message ?? raw;
+    throw new Error(volcanoHint(code, msg) || `豆包语音请求失败 (${res?.status || 'err'}): ${String(msg).slice(0, 160)}`);
+  }
+
+  const parts = [];
+  let firstError = '';
+  for (const seg of splitJsonObjects(raw)) {
+    let obj = null;
+    try { obj = JSON.parse(seg); } catch { continue; }
+    const header = obj?.header && typeof obj.header === 'object' ? obj.header : obj;
+    const code = header?.code;
+    if (code && code !== 0 && code !== 20000000 && !firstError) {
+      firstError = `${code} ${header?.message || ''}`;
+    }
+    if (typeof obj?.data === 'string' && obj.data.length > 20) {
+      parts.push(Buffer.from(obj.data, 'base64'));
+    }
+  }
+  if (!parts.length) {
+    const sp = firstError.indexOf(' ');
+    const code = sp > 0 ? firstError.slice(0, sp) : '0';
+    const msg = sp > 0 ? firstError.slice(sp + 1) : firstError;
+    throw new Error(volcanoHint(code, msg) || '豆包语音未返回有效音频数据');
+  }
+  const buffer = Buffer.concat(parts);
+  if (buffer.length < 256) throw new Error('豆包语音返回音频过短');
+  return { buffer, mimeType: 'audio/mpeg', ext: '.mp3' };
+}
+
+export async function synthesizeGeminiTts(text, cfg, fetchImpl = fetch) {
+  const apiKey = String(cfg?.geminiApiKey || '').trim();
+  if (!apiKey) throw new Error('Gemini TTS 尚未配置 API Key');
+  const base = (String(cfg?.geminiBaseUrl || '').trim() || 'https://generativelanguage.googleapis.com').replace(/\/+$/, '');
+  const model = String(cfg?.geminiModel || DEFAULT_TTS_CONFIG.geminiModel).trim();
+  const voice = String(cfg?.geminiVoice || DEFAULT_TTS_CONFIG.geminiVoice).trim();
+  const res = await fetchImpl(`${base}/v1beta/interactions`, {
+    method: 'POST',
+    headers: {
+      'Content-Type': 'application/json',
+      'x-goog-api-key': apiKey,
+    },
+    body: JSON.stringify({
+      model,
+      input: [{
+        type: 'user_input',
+        content: [{ type: 'text', text }],
+      }],
+      response_format: { type: 'audio' },
+      generation_config: {
+        speech_config: [{ voice }],
+      },
+    }),
+    signal: AbortSignal.timeout(45_000),
+  });
+  const json = await res.json().catch(() => null);
+  if (!res?.ok) {
+    throw new Error(`Gemini TTS 请求失败 (${res?.status || 'err'}): ${json?.error?.message || JSON.stringify(json || {}).slice(0, 160)}`);
+  }
+  const isAudioObj = (o) => o && typeof o === 'object' && o.data && (o.type === 'audio' || String(o.mime_type || o.mimeType || '').startsWith('audio/'));
+  const stepParts = [];
+  if (Array.isArray(json?.steps)) {
+    for (const step of json.steps) {
+      const contents = Array.isArray(step?.content) ? step.content : [];
+      for (const c of contents) {
+        if (isAudioObj(c) || (c?.data && c?.type === 'audio')) stepParts.push(c);
+      }
+    }
+  }
+  const outputs = Array.isArray(json?.outputs) ? json.outputs : [];
+  const audioPart = (stepParts.length ? stepParts[stepParts.length - 1] : null)
+    || (json?.output_audio?.data ? json.output_audio : null)
+    || (json?.outputAudio?.data ? json.outputAudio : null)
+    || outputs.find((o) => isAudioObj(o));
+  if (!audioPart?.data) {
+    const topKeys = json && typeof json === 'object' ? Object.keys(json).join(',') : typeof json;
+    throw new Error(`Gemini TTS 响应未包含音频数据 (keys=${topKeys || 'empty'})`);
+  }
+  const mimeType = String(audioPart.mime_type || audioPart.mimeType || 'audio/wav');
+  const ext = mimeType.includes('mpeg') || mimeType.includes('mp3') ? '.mp3' : '.wav';
+  const buffer = Buffer.from(String(audioPart.data), 'base64');
+  if (buffer.length < 256) throw new Error('Gemini TTS 音频数据过小');
+  return { buffer, mimeType, ext };
+}
+
+export async function synthesizeOpenAiTts(text, cfg, fetchImpl = fetch) {
+  const base = String(cfg?.openaiBaseUrl || '').trim().replace(/\/+$/, '');
+  const apiKey = String(cfg?.openaiApiKey || '').trim();
+  if (!base) throw new Error('OpenAI 兼容 TTS 尚未配置 Base URL');
+  const endpoint = /\/audio\/speech$/i.test(base)
+    ? base
+    : (/\/v\d+$/i.test(base) ? `${base}/audio/speech` : `${base}/v1/audio/speech`);
+  const res = await fetchImpl(endpoint, {
+    method: 'POST',
+    headers: {
+      'Content-Type': 'application/json',
+      ...(apiKey ? { Authorization: `Bearer ${apiKey}` } : {}),
+    },
+    body: JSON.stringify({
+      model: String(cfg?.openaiModel || 'tts-1').trim(),
+      voice: String(cfg?.openaiVoice || 'alloy').trim(),
+      input: text,
+      response_format: 'mp3',
+    }),
+    signal: AbortSignal.timeout(45_000),
+  });
+  if (!res?.ok) {
+    const errText = await res?.text?.().catch(() => '') || '';
+    throw new Error(`OpenAI TTS 请求失败 (${res?.status || 'err'}): ${errText.slice(0, 180)}`);
+  }
+  const ab = await res.arrayBuffer();
+  const buffer = Buffer.from(ab);
+  if (buffer.length < 256) throw new Error('OpenAI TTS 返回音频为空');
+  return { buffer, mimeType: 'audio/mpeg', ext: '.mp3' };
+}
+
+export async function synthesizeGptSovitsTts(text, cfg, fetchImpl = fetch) {
+  const endpoint = String(cfg?.gptsovitsUrl || DEFAULT_TTS_CONFIG.gptsovitsUrl).trim();
+  if (!/^https?:\/\//i.test(endpoint)) {
+    throw new Error('GPT-SoVITS / 本地 HTTP TTS 地址无效');
+  }
+  const body = {
+    text,
+    text_lang: String(cfg?.gptsovitsTextLang || 'zh').trim(),
+    prompt_lang: String(cfg?.gptsovitsPromptLang || 'zh').trim(),
+    media_type: 'wav',
+  };
+  if (cfg?.gptsovitsRefAudio) body.ref_audio_path = String(cfg.gptsovitsRefAudio).trim();
+  if (cfg?.gptsovitsPromptText) body.prompt_text = String(cfg.gptsovitsPromptText).trim();
+
+  const res = await fetchImpl(endpoint, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify(body),
+    signal: AbortSignal.timeout(60_000),
+  });
+  if (!res?.ok) {
+    const errText = await res?.text?.().catch(() => '') || '';
+    throw new Error(`GPT-SoVITS 请求失败 (${res?.status || 'err'}): ${errText.slice(0, 180)}`);
+  }
+  const ab = await res.arrayBuffer();
+  const buffer = Buffer.from(ab);
+  if (buffer.length < 256) throw new Error('GPT-SoVITS 返回音频为空');
+  const ct = String(res.headers?.get?.('content-type') || '').toLowerCase();
+  const isMp3 = ct.includes('mpeg') || ct.includes('mp3');
+  return { buffer, mimeType: isMp3 ? 'audio/mpeg' : 'audio/wav', ext: isMp3 ? '.mp3' : '.wav' };
+}
+
+function pruneVoiceCache(cacheDir, maxAgeMs = 86_400_000, maxFiles = 60) {
+  try {
+    const now = Date.now();
+    const list = fs.readdirSync(cacheDir)
+      .filter((n) => /^tts_[0-9a-z_-]+\.(?:mp3|wav|m4a)$/i.test(n))
+      .map((n) => {
+        const full = path.join(cacheDir, n);
+        const st = fs.statSync(full);
+        return { full, mtimeMs: st.mtimeMs || 0 };
+      })
+      .sort((a, b) => b.mtimeMs - a.mtimeMs);
+    for (let i = 0; i < list.length; i += 1) {
+      if (i >= maxFiles || (now - list[i].mtimeMs) > maxAgeMs) {
+        try { fs.unlinkSync(list[i].full); } catch {}
+      }
+    }
+  } catch {}
+}
+
+/**
+ * 统一语音合成入口：清洗口语文本 → 调用指定 TTS 引擎（必要时回退系统语音）→ 落盘缓存文件。
+ */
+export async function synthesizeSpeech({
+  text = '',
+  config = {},
+  cacheDir = path.join(os.tmpdir(), 'hakimi-voice-cache'),
+  fetchImpl = fetch,
+  log = () => {},
+} = {}) {
+  const cfg = normalizeTtsConfig(config);
+  const cleanText = cleanTextForTts(text, cfg.maxTextChars);
+  if (!cleanText) {
+    throw new Error('语音文本清洗后为空，请传入有效的中文或口语短句');
+  }
+  fs.mkdirSync(cacheDir, { recursive: true });
+  pruneVoiceCache(cacheDir);
+
+  let result = null;
+  let engineUsed = cfg.engine;
+  if (cfg.engine === 'edge') {
+    try {
+      result = await synthesizeEdgeTts(cleanText, { voice: cfg.voice, rate: cfg.rate, pitch: cfg.pitch });
+    } catch (edgeErr) {
+      if (!cfg.fallbackToSystem) throw edgeErr;
+      log(`[tts] Edge-TTS 失败（${edgeErr?.message ?? edgeErr}），回退系统语音兜底…`);
+      result = await synthesizeSystemTts(cleanText, cacheDir);
+      engineUsed = 'system';
+    }
+  } else if (cfg.engine === 'doubao') {
+    result = await synthesizeDoubaoTts(cleanText, cfg, fetchImpl);
+  } else if (cfg.engine === 'system') {
+    result = await synthesizeSystemTts(cleanText, cacheDir);
+  } else if (cfg.engine === 'gemini') {
+    result = await synthesizeGeminiTts(cleanText, cfg, fetchImpl);
+  } else if (cfg.engine === 'openai') {
+    result = await synthesizeOpenAiTts(cleanText, cfg, fetchImpl);
+  } else if (cfg.engine === 'gptsovits') {
+    result = await synthesizeGptSovitsTts(cleanText, cfg, fetchImpl);
+  } else {
+    throw new Error(`不支持的 TTS 引擎: ${cfg.engine}`);
+  }
+
+  const fileName = `tts_${Date.now().toString(36)}_${crypto.randomBytes(4).toString('hex')}${result.ext || '.mp3'}`;
+  const filePath = path.join(cacheDir, fileName);
+  fs.writeFileSync(filePath, result.buffer);
+  return {
+    ok: true,
+    filePath,
+    fileName,
+    mimeType: result.mimeType,
+    bytes: result.buffer.length,
+    engineUsed,
+    cleanText,
+  };
+}

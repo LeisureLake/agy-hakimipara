@@ -11,6 +11,7 @@ import {
   normalizeRepeatChainConfig,
 } from '../group-enhancements.js';
 import { truncateText } from '../md-to-plain.js';
+import { normalizeTtsConfig } from '../tts-engine.js';
 import { SENSITIVE_RE } from '../sensitive.js';
 import { buildSlangContext } from '../slang-learner.js';
 import {
@@ -251,6 +252,12 @@ export function createSocialV2CoreRoutes(ctx) {
       }
       if (body.silenceJudge && typeof body.silenceJudge === 'object') {
         merged.silenceJudge = ctx.silenceJudge.updateConfig({ ...(current.silenceJudge ?? {}), ...body.silenceJudge });
+      }
+      if (body.voice && typeof body.voice === 'object') {
+        merged.voice = { ...(current.voice ?? {}), ...body.voice };
+        if (body.voice.tts && typeof body.voice.tts === 'object') {
+          merged.voice.tts = normalizeTtsConfig(body.voice.tts, current.voice?.tts ?? {});
+        }
       }
       if (merged.enabled !== undefined) merged.enabled = merged.enabled === true;
       if (merged.provideRecommendations !== undefined) merged.provideRecommendations = merged.provideRecommendations === true;

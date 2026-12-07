@@ -18,6 +18,14 @@ import {
 } from '../slang-learner.js';
 import { evaluateStickerTurnGate, filterStickerEntries, formatStickerList, stickerForScope } from '../sticker-lib.js';
 import {
+  DEFAULT_TTS_CONFIG,
+  DOUBAO_TTS_VOICES,
+  EDGE_TTS_VOICES,
+  maskTtsConfig,
+  normalizeTtsConfig,
+  synthesizeSpeech,
+} from '../tts-engine.js';
+import {
   describeAudio,
   inspectAudio,
   listAudioFiles,
@@ -555,6 +563,107 @@ export function createSocialV2MediaRoutes(ctx) {
         });
       } catch (error) {
         // 额度只在真正发出后才记账（voiceBudgetCommit），所以失败路径无需回滚。
+        if (error instanceof ctx.VoiceRateLimitError) {
+          sendJson({ ok: false, error: error.message }, 429);
+          return true;
+        }
+        sendJson({ ok: false, error: error?.message ?? String(error) }, 500);
+      }
+      return true;
+    }
+
+    // ── TTS 语音合成配置、网页一键试听与 AI 发语音条接口 ──────────────────
+    if (url.pathname === '/api/voice/tts/config') {
+      if (req.headers['x-agent-token'] || req.headers['x-agent-call'] !== undefined) {
+        sendJson({ ok: false, error: '该语音合成管理接口仅控制台管理员可用' }, 403);
+        return true;
+      }
+      const normFn = typeof ctx.normalizeTtsConfig === 'function' ? ctx.normalizeTtsConfig : normalizeTtsConfig;
+      const maskFn = typeof ctx.maskTtsConfig === 'function' ? ctx.maskTtsConfig : maskTtsConfig;
+      if (req.method === 'GET') {
+        const cur = normFn(ctx.cfg?.socialV2?.voice?.tts ?? {});
+        sendJson({
+          ok: true,
+          config: maskFn(cur),
+          voices: ctx.EDGE_TTS_VOICES || EDGE_TTS_VOICES,
+          doubaoVoices: ctx.DOUBAO_TTS_VOICES || DOUBAO_TTS_VOICES,
+        });
+        return true;
+      }
+      if (req.method === 'POST') {
+        const body = await readBody();
+        const incoming = (body && typeof body.config === 'object' && body.config) ? body.config : body;
+        const prev = normFn(ctx.cfg?.socialV2?.voice?.tts ?? {});
+        const nextTts = normFn(incoming, prev);
+        const configFile = path.join(ctx.ROOT, 'config.json');
+        const file = ctx.readConfigObject(configFile);
+        file.socialV2 = file.socialV2 && typeof file.socialV2 === 'object' ? file.socialV2 : {};
+        file.socialV2.voice = file.socialV2.voice && typeof file.socialV2.voice === 'object' ? file.socialV2.voice : {};
+        file.socialV2.voice.tts = nextTts;
+        ctx.atomicWriteJson(configFile, file);
+        ctx.cfg.socialV2 = ctx.cfg.socialV2 && typeof ctx.cfg.socialV2 === 'object' ? ctx.cfg.socialV2 : {};
+        ctx.cfg.socialV2.voice = ctx.cfg.socialV2.voice && typeof ctx.cfg.socialV2.voice === 'object' ? ctx.cfg.socialV2.voice : {};
+        ctx.cfg.socialV2.voice.tts = nextTts;
+        ctx.log?.(`控制台：已保存 TTS 语音配置 (enabled=${nextTts.enabled}, engine=${nextTts.engine}, voice=${nextTts.voice})`);
+        sendJson({
+          ok: true,
+          config: maskFn(nextTts),
+          voices: ctx.EDGE_TTS_VOICES || EDGE_TTS_VOICES,
+          doubaoVoices: ctx.DOUBAO_TTS_VOICES || DOUBAO_TTS_VOICES,
+        });
+        return true;
+      }
+    }
+
+    if (req.method === 'POST' && url.pathname === '/api/voice/tts/preview') {
+      if (req.headers['x-agent-token'] || req.headers['x-agent-call'] !== undefined) {
+        sendJson({ ok: false, error: '试听接口仅控制台管理员可用' }, 403);
+        return true;
+      }
+      const body = await readBody();
+      const normFn = typeof ctx.normalizeTtsConfig === 'function' ? ctx.normalizeTtsConfig : normalizeTtsConfig;
+      const synthFn = typeof ctx.synthesizeSpeech === 'function' ? ctx.synthesizeSpeech : synthesizeSpeech;
+      const prev = normFn(ctx.cfg?.socialV2?.voice?.tts ?? {});
+      const draft = (body && typeof body.config === 'object' && body.config) ? body.config : {};
+      const merged = normFn({ ...draft, enabled: true }, prev);
+      const previewText = String(body?.text || '主人好呀，这是一条测试语音，听起来自然吗？').trim();
+      try {
+        const cacheDir = path.join(ctx.STATE_DIR, 'voice-cache');
+        const res = await synthFn({ text: previewText, config: merged, cacheDir, log: ctx.log });
+        const buf = fs.readFileSync(res.filePath);
+        try { fs.unlinkSync(res.filePath); } catch {}
+        sendJson({
+          ok: true,
+          mimeType: res.mimeType,
+          audioBase64: buf.toString('base64'),
+          bytes: res.bytes,
+          engineUsed: res.engineUsed,
+          cleanText: res.cleanText,
+        });
+      } catch (error) {
+        sendJson({ ok: false, error: `语音试听失败：${error?.message ?? error}` }, 400);
+      }
+      return true;
+    }
+
+    if (req.method === 'POST' && url.pathname === '/api/socialV2/speak') {
+      const body = await readBody();
+      const token = String(body.token ?? req.headers['x-agent-token'] ?? '').trim();
+      const key = String(body.key ?? body.target ?? '').trim();
+      const text = String(body.text ?? '').trim();
+      const throughSeq = body.throughSeq ?? null;
+      if (!key) { sendJson({ ok: false, error: 'key 不能为空（格式 group:群号 或 private:QQ号）' }, 400); return true; }
+      if (!text) { sendJson({ ok: false, error: '语音内容 text 不能为空' }, 400); return true; }
+      if (ctx.currentMode !== 'reserved2') { sendJson({ ok: false, error: '该接口仅 reserved2 模式可用' }, 403); return true; }
+      if (!token) { sendJson({ ok: false, error: 'reserved2 模式发送语音必须携带 agent token' }, 403); return true; }
+      if (!ctx.agentTokenOk(key, token)) { sendJson({ ok: false, error: 'agent token 无效' }, 403); return true; }
+      if (!ctx.v2ToolEnabled('sendVoice')) { sendJson({ ok: false, error: '工具未启用：qq_speak' }, 403); return true; }
+      if (!ctx.v2SessionAllowed(key)) { sendJson({ ok: false, error: '目标不在当前模式允许范围内' }, 403); return true; }
+      if (ctx.shouldBlockSilentReply(key)) { sendJson({ ok: false, error: '静默模式已开启，当前不允许发送' }, 403); return true; }
+      try {
+        const res = await ctx.speakVoiceV2(key, text, { throughSeq });
+        sendJson(res);
+      } catch (error) {
         if (error instanceof ctx.VoiceRateLimitError) {
           sendJson({ ok: false, error: error.message }, 429);
           return true;
