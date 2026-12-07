@@ -176,6 +176,22 @@ export const ONEBOT_PRESETS = [
     ],
   },
   {
+    id: 'wechat-4x-local',
+    framework: '微信 4.x',
+    badge: '零依赖免Python',
+    title: '微信 4.x · 原生零焦点桥',
+    mode: 'ws-reverse',
+    wsUrl: 'ws://127.0.0.1:3001',
+    httpUrl: '',
+    reversePath: '/onebot/v11/ws',
+    summary: '基于插件内置 Node.js + 系统原生无障碍接口（Windows .NET UIA 零焦点独立窗 / macOS 辅助功能），免装 Python 与第三方库，直接将微信接入当前人设与记忆大脑（建议使用微信小号测试）。',
+    steps: [
+      '登录 PC 版微信 4.x / 3.9（Windows）或微信 macOS 版；macOS 首次使用需在「系统设置 → 隐私与安全性 → 辅助功能」勾选当前宿主程序权限。',
+      '在下方「协议端后台静默托管」点击「💬 一键填入微信 4.x 本地桥」，会自动识别 Node 与微信状态并填入免依赖启动参数。',
+      '保存顶部「反向 WebSocket」连接后点击「▶ 后台无窗启动」；收到首条微信消息后，在白名单里勾选对应群聊或好友即可开聊。',
+    ],
+  },
+  {
     id: 'custom',
     framework: '通用 OneBot v11',
     badge: '自定义',

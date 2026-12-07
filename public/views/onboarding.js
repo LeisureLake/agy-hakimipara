@@ -1322,3 +1322,55 @@ document.getElementById('obLauncherStopBtn')?.addEventListener('click', function
 document.getElementById('obLauncherRefreshBtn')?.addEventListener('click', () => void loadOneBotLauncherPanel({ fillForm: false }));
 document.getElementById('obLauncherClearLogBtn')?.addEventListener('click', function () { void runOneBotLauncherAction('clear_logs', this); });
 
+document.getElementById('obLauncherWechatBtn')?.addEventListener('click', async function () {
+  this.disabled = true;
+  const msgEl = document.getElementById('obLauncherMsg');
+  const envBox = document.getElementById('obWechatEnvBox');
+  if (msgEl) { msgEl.textContent = '正在探测本机 Python 与微信 4.x 环境…'; msgEl.className = 'meta'; }
+  try {
+    const r = await api('/api/onebot/launcher/wechat-info');
+    if (!r?.ok) {
+      if (msgEl) { msgEl.textContent = '❌ ' + (r?.error || '获取微信桥配置失败'); msgEl.className = 'meta err'; }
+      return;
+    }
+    const setChk = (id, v) => { const el = document.getElementById(id); if (el) el.checked = Boolean(v); };
+    const setVal = (id, v) => { const el = document.getElementById(id); if (el && v !== undefined) el.value = String(v); };
+    setChk('obLauncherEnabled', true);
+    setVal('obLauncherPath', r.executablePath || '');
+    setVal('obLauncherArgs', r.args || '');
+    setVal('obLauncherCwd', r.cwd || '');
+
+    obCurrentPresetId = 'wechat-4x-local';
+    if (obCurrentMode !== 'ws-reverse' && typeof syncObModeVisibility === 'function') {
+      syncObModeVisibility('ws-reverse', { animate: true });
+    }
+    if (typeof renderObPresets === 'function') renderObPresets();
+
+    const env = r.env || {};
+    if (envBox) {
+      envBox.hidden = false;
+      const nodeBadge = `✅ Node ${esc(env.nodeVersion || '22+')}（零 Python 依赖）`;
+      const engineLabel = env.nativeEngine === 'dotnet-uia'
+        ? 'Windows .NET UIA'
+        : (env.nativeEngine === 'macos-ax' ? 'macOS 辅助功能' : '不受支持的系统');
+      const engineBadge = env.nativeReady ? `✅ 原生驱动就绪 (${engineLabel})` : `⚠️ ${engineLabel} 未就绪`;
+      const wxBadge = env.wechatRunning ? `✅ 已运行 ${esc(env.wechatProcess || '微信')}` : '⚠️ 未检测到运行中的桌面微信';
+      let html = `<div><b>微信桥环境检测：</b>${nodeBadge} · ${engineBadge} · ${wxBadge}</div>`;
+      if (r.platform === 'darwin') {
+        html += '<div style="margin-top:4px;color:var(--muted)">macOS 提示：若无法读取或发送微信消息，请在「系统设置 → 隐私与安全性 → 辅助功能」中授权当前客户端/Node 进程。</div>';
+      } else if (r.platform === 'win32') {
+        html += '<div style="margin-top:4px;color:var(--ok)">开箱即用：先保存顶部「反向 WebSocket」连接，再点「▶ 后台无窗启动」（可将常用微信群拖成独立窗体实现不抢焦点的后台回复）。</div>';
+      } else {
+        html += '<div style="margin-top:4px;color:var(--err)">微信桌面桥接仅支持 Windows 与 macOS 桌面环境。</div>';
+      }
+      envBox.innerHTML = html;
+    }
+    if (msgEl) { msgEl.textContent = '✅ 已填入零依赖微信原生桥启动参数（记得先保存顶部反向 WS 连接）'; msgEl.className = 'meta ok'; }
+    showConsoleToast('已填入微信 4.x 本地桥参数');
+  } catch (err) {
+    if (msgEl) { msgEl.textContent = '❌ ' + (err?.message ?? err); msgEl.className = 'meta err'; }
+  } finally {
+    this.disabled = false;
+  }
+});
+

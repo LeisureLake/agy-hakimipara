@@ -4,7 +4,8 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import crypto from 'node:crypto';
-import { spawn as spawnDetached } from 'node:child_process';
+import { execFile, spawn as spawnDetached } from 'node:child_process';
+import { fileURLToPath } from 'node:url';
 import {
   ONEBOT_PRESETS,
   ONEBOT_MODES,
@@ -365,6 +366,68 @@ export function createConsoleAdminRoutes(ctx) {
       } catch (err) {
         sendJson({ ok: false, error: err?.message ?? String(err) }, 502, { safeError: true });
       }
+      return true;
+    }
+
+    if (req.method === 'GET' && url.pathname === '/api/onebot/launcher/wechat-info') {
+      if (req.headers['x-agent-token'] || req.headers['x-agent-call'] !== undefined) {
+        sendJson({ ok: false, error: '该接口仅控制台管理员可用' }, 403);
+        return true;
+      }
+      const routeDir = path.dirname(fileURLToPath(import.meta.url));
+      const bridgeScript = path.resolve(routeDir, '..', '..', 'sidecars', 'wechat-bridge', 'bridge.mjs');
+      const bridgeDir = path.dirname(bridgeScript);
+      const stateDir = ctx.STATE_DIR || path.join(ROOT, 'state');
+      const configFile = path.join(ROOT, 'config.json');
+      const port = Number(cfg.consolePort) || 3120;
+      const revPathRaw = String(cfg.onebot?.reversePath || '/onebot/v11/ws').trim();
+      const revPath = (revPathRaw.startsWith('/') ? revPathRaw : `/${revPathRaw}`).replace(/\/+$/, '') || '/onebot/v11/ws';
+      const wsUrl = `ws://127.0.0.1:${port}${revPath}`;
+
+      const envInfo = await new Promise((resolve) => {
+        execFile(process.execPath, [bridgeScript, '--check-env'], { timeout: 7000, windowsHide: true }, (err, stdout) => {
+          if (err || !stdout) {
+            resolve(null);
+            return;
+          }
+          try {
+            const parsed = JSON.parse(String(stdout).trim());
+            resolve(parsed && typeof parsed === 'object' ? parsed : null);
+          } catch {
+            resolve(null);
+          }
+        });
+      });
+
+      const executablePath = process.execPath;
+      const q = (s) => (/\s/.test(s) ? `"${s}"` : s);
+      const args = [
+        q(bridgeScript),
+        '--mode', 'auto',
+        '--ws-url', wsUrl,
+        '--state-dir', q(stateDir),
+        '--config-file', q(configFile),
+      ].join(' ');
+
+      sendJson({
+        ok: true,
+        platform: process.platform,
+        zeroDep: true,
+        bridgeScript,
+        executablePath,
+        args,
+        cwd: bridgeDir,
+        wsUrl,
+        env: envInfo || {
+          ok: true,
+          platform: process.platform,
+          nodeVersion: process.versions.node,
+          nativeEngine: process.platform === 'win32' ? 'dotnet-uia' : (process.platform === 'darwin' ? 'macos-ax' : 'none'),
+          nativeReady: process.platform === 'win32' || process.platform === 'darwin',
+          wechatRunning: false,
+          wechatProcess: '',
+        },
+      });
       return true;
     }
 

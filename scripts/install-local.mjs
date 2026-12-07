@@ -80,8 +80,11 @@ export function installLocalPlugin({ destRoot = '' } = {}) {
       filter: (p) => !p.includes('node_modules') && !p.endsWith('.tmp') && !p.endsWith('.bak'),
     });
   }
-  // 清理历史版本遗留的废弃角色卡模板
+  // 清理历史版本遗留的废弃文件
   try { fs.rmSync(path.join(dstDir, 'roles', '小鲸鱼.md'), { force: true }); } catch {}
+  for (const oldWxFile of ['bridge.py', 'id_map.py', 'ws_client.py', 'wx_driver.py', 'requirements.txt']) {
+    try { fs.rmSync(path.join(dstDir, 'sidecars', 'wechat-bridge', oldWxFile), { force: true }); } catch {}
+  }
 
   // 避免在中文路径下调用 Node 24 存在原生崩溃缺陷的 fs.cpSync 整包复制 node_modules：
   // 若目标目录已有一致的生产依赖则直接复用；否则优先在纯英文目标目录执行 npm install --omit=dev，离线环境再用 copyTreeSafeSync 兜底
