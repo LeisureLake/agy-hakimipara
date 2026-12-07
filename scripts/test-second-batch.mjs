@@ -373,12 +373,12 @@ test('memory-sqlite 高级记忆：私聊严格隔离、归档恢复、冲突检
   }
 });
 
-test('Web UI 模块化拆分：14 个 public/views/*.js 语法完整、console.html 引用齐全且 MCP 单文件内联打包兼容', () => {
+test('Web UI 模块化拆分：15 个 public/views/*.js 语法完整、console.html 引用齐全且 MCP 单文件内联打包兼容', () => {
   const rootDir = path.resolve(import.meta.dirname, '..');
   const expectedViews = [
     'core.js', 'persona.js', 'models.js', 'sessions.js', 'social-v2.js',
     'slang-security.js', 'router.js', 'usage.js', 'live.js', 'onboarding.js',
-    'memory.js', 'updater-shared.js', 'bilibili.js', 'liquid-glass.js',
+    'memory.js', 'updater-shared.js', 'bilibili.js', 'douyin.js', 'liquid-glass.js',
   ];
   const html = fs.readFileSync(path.join(rootDir, 'public', 'console.html'), 'utf8');
   for (const name of expectedViews) {

@@ -17,6 +17,8 @@ import { AgyApiClient, AGY_EFFORT_OPTIONS, DEFAULT_AGY_MODEL, normalizeContextGu
 import { CODE_ROOT, ensureRuntimeInitialized } from './runtime-paths.js';
 import { resolveCodexBinary } from './codex-imagegen.js';
 import { BiliAuthError, createBiliClient, normalizeBiliConfig } from './bili-client.js';
+import { createDouyinCdpController } from './douyin-cdp.js';
+import { DEFAULT_DOUYIN_CONFIG, createDouyinWatchManager, normalizeDouyinConfig } from './douyin-watch.js';
 import { createSharedMemoryStore, normalizeSharedMemoryConfig } from './shared-memory.js';
 import { createGenericChannelAdapter, normalizeGenericChannelConfig } from './generic-adapter.js';
 import { buildPrivateCrossGroupMemory, selectHybridMemories } from './bm25-search.js';
@@ -1168,6 +1170,7 @@ function loadConfig() {
   }
 
   cfg.semanticAux = normalizeSemanticAuxConfig(file.semanticAux);
+  cfg.douyin = normalizeDouyinConfig(file.douyin ?? DEFAULT_DOUYIN_CONFIG);
 
   return cfg;
 }
@@ -3803,6 +3806,54 @@ async function main() {
     } catch {}
   }, 30 * 60 * 1000);
   sleepTimer.unref?.();
+
+  // ── 抖音专用浏览器 CDP 控制与有限自主观看 ──────────────────────────────────
+  cfg.douyin = normalizeDouyinConfig(cfg.douyin ?? DEFAULT_DOUYIN_CONFIG);
+  const douyinCdp = createDouyinCdpController({
+    stateDir: STATE_DIR,
+    getConfig: () => cfg.douyin,
+    log,
+  });
+  const douyinWatch = createDouyinWatchManager({
+    stateDir: STATE_DIR,
+    cdp: douyinCdp,
+    getConfig: () => cfg.douyin,
+    getRoleName: () => {
+      const r = readRoleState();
+      return String(r?.role || '哈基米').trim() || '哈基米';
+    },
+    decideFn: async ({ roleName, topTopics, state: dyState }) => {
+      const sc = cfg.semanticAux || {};
+      if (sc.backend === 'openai-compatible' && !String(sc.openaiBaseUrl || '').trim()) {
+        return null;
+      }
+      const sys = [
+        `你是「${roleName}」，正在专用浏览器里自己刷抖音（仅输出严格 JSON，绝不调用任何工具）。`,
+        '请根据当前视频标题、作者与可见弹幕判断下一步动作与感受：',
+        '- action: "next"（切下一条）| "continue"（再看一会）| "search"（按兴趣搜关键词）| "stop"（看够了停下）',
+        '- topic: 1~8字兴趣主题标签；signal: "like"|"dislike"|"neutral"',
+        '- comment: 一句符合人设的自然点评（<=40字）；worthSharing: 特别有趣值得写入跨端共享记忆时为 true，否则 false',
+        '严格返回 JSON：{"action":"next","query":"","topic":"","signal":"neutral","comment":"","worthSharing":false}',
+      ].join('\n');
+      const usr = `已有兴趣=${topTopics}\n标题=${dyState.title || ''}\n作者=${dyState.author || ''}\n弹幕=${(dyState.danmaku || []).join(' / ') || '无'}`;
+      return semanticAux.chatJson({ systemPrompt: sys, userPrompt: usr, timeoutMs: 25000 });
+    },
+    onShareToMemory: async (summary) => {
+      if (!cfg.douyin?.syncToSharedMemory) return;
+      try {
+        sharedMemory.upsert({
+          content: summary,
+          visibility: 'public',
+          category: 'group_fun',
+          source: 'douyin',
+          canWriteOwner: true,
+        });
+      } catch {}
+    },
+    log,
+  });
+  globalThis.__qqCatStopDouyin = () => douyinWatch.stopAutonomousWatch('桥接退出', { pauseBrowser: true });
+
   const biliRuntime = {
     running: false,
     busy: false,
@@ -5107,6 +5158,9 @@ async function main() {
       biliClient,
       BiliAuthError,
       normalizeBiliConfig,
+      douyinCdp,
+      douyinWatch,
+      normalizeDouyinConfig,
       scheduleBiliWatch,
       triggerBiliRoamShare,
       resolveBiliStickerFilePath,
@@ -5790,6 +5844,7 @@ async function main() {
             || url.pathname.startsWith('/api/send/')
             || url.pathname.startsWith('/api/images/')
             || url.pathname.startsWith('/api/bili/agent/')
+            || url.pathname.startsWith('/api/douyin/agent/')
             || url.pathname.startsWith('/api/shared-memory/desktop/');
           if (!tokenlessAgentAllowed) {
             sendJson({ ok: false, error: '未授权：该接口的智能体调用必须携带有效的会话令牌' }, 403);
@@ -11460,6 +11515,7 @@ async function main() {
 
 process.on('SIGINT', () => {
   log('退出中…');
+  try { globalThis.__qqCatStopDouyin?.(); } catch {}
   try { globalThis.__qqCatStopExtensions?.(); } catch {}
   try { globalThis.__agyApiInstance?.closeAllWarmProcesses?.(); } catch {}
   try { globalThis.__sqliteMemoryClose?.(); } catch {}
@@ -11468,6 +11524,7 @@ process.on('SIGINT', () => {
   process.exit(0);
 });
 process.on('SIGTERM', () => {
+  try { globalThis.__qqCatStopDouyin?.(); } catch {}
   try { globalThis.__qqCatStopExtensions?.(); } catch {}
   try { globalThis.__agyApiInstance?.closeAllWarmProcesses?.(); } catch {}
   try { globalThis.__sqliteMemoryClose?.(); } catch {}

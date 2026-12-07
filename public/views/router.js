@@ -208,6 +208,7 @@ const consolePageAliases = {
   v2: 'social-v2',
   v1: 'social-v1',
   bili: 'bilibili',
+  dy: 'douyin',
 };
 function normalizeConsolePage(page) {
   const raw = String(page || '').trim();
@@ -256,6 +257,7 @@ function setConsolePage(page, { updateHash = true, focus = false, target = '' } 
   }
   if (page === 'bilibili' && typeof refreshBiliAdmin === 'function') void refreshBiliAdmin({ fillForm: !biliFormLoaded });
   if (page !== 'bilibili' && typeof stopBiliQrPollLoop === 'function') stopBiliQrPollLoop();
+  if (page === 'douyin' && typeof refreshDouyinAdmin === 'function') void refreshDouyinAdmin({ fillForm: !dyFormLoaded });
   if (page === 'sessions') {
     if (typeof loadOnboardingConfig === 'function') void loadOnboardingConfig();
     if (typeof refreshSessions === 'function') void refreshSessions();
@@ -667,6 +669,7 @@ document.getElementById('refreshConsole').addEventListener('click', async functi
     if (typeof fetchContactsQuietly === 'function') tasks.push(fetchContactsQuietly({ manual: false }));
   }
   if (currentConsolePage === 'bilibili' && typeof refreshBiliAdmin === 'function') tasks.push(refreshBiliAdmin({ verify: true, fillForm: false }));
+  if (currentConsolePage === 'douyin' && typeof refreshDouyinAdmin === 'function') tasks.push(refreshDouyinAdmin({ fillForm: false }));
   if (currentConsolePage === 'live' && typeof refreshLiveStatus === 'function') tasks.push(refreshLiveStatus());
   await Promise.allSettled(tasks);
   this.disabled = false;

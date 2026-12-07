@@ -545,6 +545,7 @@ document.getElementById('consoleTokenRandom').addEventListener('click', () => ch
 const consolePages = {
   onboarding: ['机器人接入', '三步接入 OneBot，在反重力里开始养猫。', '支持 NapCatQQ、LLOneBot、Lagrange 等任意标准 OneBot v11 协议端，可视化配置连接与推理引擎。'],
   bilibili: ['B站接入', '扫码连上哔哩哔哩，陪你一起看片聊天。', '零依赖扫码接入 B 站账号，支持群聊直接读懂 BV 视频字幕与热评，以及私信与评论安全互动。'],
+  douyin: ['刷抖音', '在专用浏览器里自己刷抖音、看画面、写日报。', '零外部依赖驱动本机 Edge/Chrome 浏览抖音网页版，支持 6 格故事板看图、限时自主观看、兴趣沉淀与 QQ 群聊见闻互通。'],
   overview: ['运行总览', '让每一次连接，都自然发生。', '掌握 OneBot 机器人与 Antigravity 猫猫的实时状态。'],
   live: ['实时围观', '所思所行，尽收眼底。', '实时观看 AGY CLI 的流式思考、工具调用与回复，并随时向任意会话插话或中止回合。'],
   sessions: ['群聊与白名单', '一处管理允许发言的群/好友与实时对话上下文。', '统一开关群聊与私聊白名单、配置管理员 QQ、查看上下文水位与会话详情。'],

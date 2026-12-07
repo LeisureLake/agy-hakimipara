@@ -2173,6 +2173,189 @@ server.tool(
   },
 );
 
+// ── 抖音自主观看与专用浏览器工具集（本地专用 Edge/Chrome CDP + 严格安全护栏） ──
+server.tool(
+  'douyin_status',
+  '读取抖音专用浏览器状态、当前正在播放的视频信息、北京时间时段预算、自主观看状态以及兴趣画像与观看记录摘要。',
+  {},
+  async () => {
+    try {
+      const data = await agentApi('/api/douyin/agent/status');
+      return { content: [{ type: 'text', text: serializeModelData(data) }] };
+    } catch (error) {
+      return { content: [{ type: 'text', text: `读取抖音状态失败：${error?.message ?? error}` }], isError: true };
+    }
+  },
+);
+
+server.tool(
+  'douyin_open',
+  '打开专用浏览器访问抖音推荐流（与日常浏览器资料隔离，入口视频默认暂停）；如需扫码登录或滑块验证，提醒用户直接在专用浏览器窗口手动完成。',
+  {},
+  async () => {
+    try {
+      const data = await agentApi('/api/douyin/agent/open', { method: 'POST', body: JSON.stringify({}), timeoutMs: 30000 });
+      return { content: [{ type: 'text', text: serializeModelData(data) }] };
+    } catch (error) {
+      return { content: [{ type: 'text', text: `打开抖音专用浏览器失败：${error?.message ?? error}` }], isError: true };
+    }
+  },
+);
+
+server.tool(
+  'douyin_search',
+  '在抖音网页版搜索关键词，并返回当前可见视频列表及索引 index。',
+  {
+    query: z.string().min(1).max(120).describe('要搜索的关键词'),
+  },
+  async ({ query }) => {
+    try {
+      const data = await agentApi('/api/douyin/agent/search', {
+        method: 'POST',
+        body: JSON.stringify({ query }),
+        timeoutMs: 30000,
+      });
+      return { content: [{ type: 'text', text: serializeModelData(data) }] };
+    } catch (error) {
+      return { content: [{ type: 'text', text: `搜索抖音视频失败：${error?.message ?? error}` }], isError: true };
+    }
+  },
+);
+
+server.tool(
+  'douyin_open_video',
+  '打开搜索结果（传 index）或公开抖音作品链接（https://www.douyin.com/video/<ID>）。',
+  {
+    index: z.number().int().min(0).optional().describe('douyin_search 返回列表中的 index'),
+    url: z.string().optional().describe('抖音公开视频链接 https://www.douyin.com/video/...'),
+  },
+  async ({ index, url }) => {
+    try {
+      const data = await agentApi('/api/douyin/agent/open-video', {
+        method: 'POST',
+        body: JSON.stringify({ index, url }),
+        timeoutMs: 30000,
+      });
+      return { content: [{ type: 'text', text: serializeModelData(data) }] };
+    } catch (error) {
+      return { content: [{ type: 'text', text: `打开抖音视频失败：${error?.message ?? error}` }], isError: true };
+    }
+  },
+);
+
+server.tool(
+  'douyin_next',
+  '切换到下一条抖音视频，并返回新视频的标题、作者与播放状态。',
+  {},
+  async () => {
+    try {
+      const data = await agentApi('/api/douyin/agent/control', {
+        method: 'POST',
+        body: JSON.stringify({ action: 'next' }),
+        timeoutMs: 20000,
+      });
+      return { content: [{ type: 'text', text: serializeModelData(data) }] };
+    } catch (error) {
+      return { content: [{ type: 'text', text: `切换下一条失败：${error?.message ?? error}` }], isError: true };
+    }
+  },
+);
+
+server.tool(
+  'douyin_previous',
+  '切换到上一条抖音视频，并返回视频状态。',
+  {},
+  async () => {
+    try {
+      const data = await agentApi('/api/douyin/agent/control', {
+        method: 'POST',
+        body: JSON.stringify({ action: 'previous' }),
+        timeoutMs: 20000,
+      });
+      return { content: [{ type: 'text', text: serializeModelData(data) }] };
+    } catch (error) {
+      return { content: [{ type: 'text', text: `切换上一条失败：${error?.message ?? error}` }], isError: true };
+    }
+  },
+);
+
+server.tool(
+  'douyin_pause_play',
+  '暂停或播放当前正在看的抖音视频。',
+  {
+    action: z.enum(['pause', 'play']).describe('pause 暂停 / play 播放'),
+  },
+  async ({ action }) => {
+    try {
+      const data = await agentApi('/api/douyin/agent/control', {
+        method: 'POST',
+        body: JSON.stringify({ action }),
+        timeoutMs: 15000,
+      });
+      return { content: [{ type: 'text', text: serializeModelData(data) }] };
+    } catch (error) {
+      return { content: [{ type: 'text', text: `控制播放状态失败：${error?.message ?? error}` }], isError: true };
+    }
+  },
+);
+
+server.tool(
+  'douyin_observe',
+  '抓取当前抖音视频多帧画面拼成故事板截图（若页面跨域限制则自动截取页面画面），并连同作者/标题/可见弹幕一起返回给视觉模型看懂真实画面。',
+  {
+    seconds: z.number().min(1).max(12).optional().describe('采样观察秒数，默认 3 秒'),
+    frames: z.number().int().min(1).max(8).optional().describe('抽帧格数，默认 6 格'),
+  },
+  async ({ seconds = 3, frames = 6 }) => {
+    try {
+      const data = await agentApi('/api/douyin/agent/observe', {
+        method: 'POST',
+        body: JSON.stringify({ seconds, frames }),
+        timeoutMs: 35000,
+      });
+      const content = [];
+      const meta = {
+        ok: true,
+        frameCount: data?.frameCount || 0,
+        fallbackScreenshot: Boolean(data?.fallbackScreenshot),
+        state: data?.state || null,
+      };
+      content.push({ type: 'text', text: serializeModelData(meta) });
+      if (data?.storyboardBase64) {
+        content.push({
+          type: 'image',
+          mimeType: data?.mimeType || 'image/jpeg',
+          data: data.storyboardBase64,
+        });
+      }
+      return { content };
+    } catch (error) {
+      return { content: [{ type: 'text', text: `抓取抖音画面失败：${error?.message ?? error}` }], isError: true };
+    }
+  },
+);
+
+server.tool(
+  'douyin_watch_control',
+  '启动/停止有限时长自主刷抖音（严格受控制台北京时间时段与单轮分钟上限限制，遇验证立即停机），或生成今日 Markdown 观看日报。',
+  {
+    action: z.enum(['start', 'stop', 'report']).describe('start 开始自主观看 / stop 停止并暂停 / report 生成今日观看日报'),
+    date: z.string().optional().describe('仅 report 可选：指定日期 YYYY-MM-DD'),
+  },
+  async ({ action, date = '' }) => {
+    try {
+      const data = await agentApi('/api/douyin/agent/watch', {
+        method: 'POST',
+        body: JSON.stringify({ action, date }),
+        timeoutMs: 30000,
+      });
+      return { content: [{ type: 'text', text: serializeModelData(data) }] };
+    } catch (error) {
+      return { content: [{ type: 'text', text: `执行抖音观看控制失败：${error?.message ?? error}` }], isError: true };
+    }
+  },
+);
+
 // ── 跨端共享记忆工具集（桌面客户端专属全权限工具 + 猫猫会话受限工具） ──────────
 // 纵深防御：若当前 MCP 进程由聊天沙箱注入了 QQ_BRIDGE_SELF_KEY，物理跳过注册 desktop_* 工具！
 if (!RAW_SELF_KEY_ENV) {

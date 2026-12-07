@@ -327,6 +327,18 @@
     ],
     "roamShareTarget": ""
   },
+  "douyin": {
+    "enabled": true,
+    "debugPort": 9322,
+    "browserPath": "",
+    "muteOnLaunch": true,
+    "allowedStartHour": 8,
+    "allowedEndHour": 23,
+    "sessionMinutes": 10,
+    "stepIntervalSec": 18,
+    "syncToSharedMemory": true,
+    "autoShareToGroup": false
+  },
   "sharedMemory": {
     "enabled": true,
     "injectOwnerPrivate": true,

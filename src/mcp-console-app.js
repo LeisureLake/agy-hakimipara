@@ -474,6 +474,9 @@ export function createConsoleMcpServer() {
     v1: 'social-v1',
     bili: 'bilibili',
     b站: 'bilibili',
+    dy: 'douyin',
+    douyin: 'douyin',
+    抖音: 'douyin',
   };
 
   server.registerTool(
@@ -482,7 +485,7 @@ export function createConsoleMcpServer() {
       title: 'AGY哈基米控制台',
       description: '在客户端打开 AGY哈基米控制台（配置 OneBot 机器人、B 站扫码接入、勾选白名单、编辑角色卡与实时围观思考流）。',
       inputSchema: z.object({
-        page: z.string().optional().describe('可选初始页面，如 overview / onboarding / bilibili / live / persona'),
+        page: z.string().optional().describe('可选初始页面，如 overview / onboarding / bilibili / douyin / live / persona'),
       }),
       _meta: {
         ui: {

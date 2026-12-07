@@ -4,6 +4,7 @@
 import { createMemoryV2Routes } from './memory-v2.js';
 import { createSharedMemoryAndGenericRoutes } from './shared-memory.js';
 import { createBilibiliRoutes } from './bilibili.js';
+import { createDouyinRoutes } from './douyin.js';
 import { createUsageAndSystemRoutes } from './usage-and-system.js';
 import { createExtensionsAndStickersRoutes } from './extensions-and-stickers.js';
 import { createSessionsAndLiveRoutes } from './sessions-and-live.js';
@@ -21,6 +22,7 @@ export function createBridgeRouter(ctx) {
     createUsageAndSystemRoutes(ctx),
     createSharedMemoryAndGenericRoutes(ctx),
     createBilibiliRoutes(ctx),
+    createDouyinRoutes(ctx),
     createExtensionsAndStickersRoutes(ctx),
     ...(ctx?.enableFullBridgeRoutes === true
       ? [
