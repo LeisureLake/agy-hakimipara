@@ -58,7 +58,7 @@ function flashMonitorCenterIcon(symbol) {
   }, 520);
 }
 
-function renderDouyinPreviewFrame(base64, mimeType = 'image/jpeg') {
+function renderDouyinPreviewFrame(base64, mimeType = 'image/jpeg', { flash = true } = {}) {
   if (!base64) return;
   const img = document.getElementById('dyLiveFrameImg');
   const ph = document.getElementById('dyLivePlaceholder');
@@ -73,7 +73,7 @@ function renderDouyinPreviewFrame(base64, mimeType = 'image/jpeg') {
     tsEl.textContent = `画面 ${nowTimeStr()}`;
     tsEl.hidden = false;
   }
-  if (monitor) {
+  if (monitor && flash) {
     monitor.style.borderColor = 'rgba(16,185,129,0.65)';
     monitor.style.boxShadow = '0 0 0 2px rgba(16,185,129,0.18)';
     setTimeout(() => {
@@ -409,7 +409,7 @@ function renderDouyinStatus(data, { fillForm = false } = {}) {
   }
 }
 
-async function pullDouyinLiveFrame({ silent = true } = {}) {
+async function pullDouyinLiveFrame({ silent = true, lite = false } = {}) {
   if (dyFrameBusy) return;
   dyFrameBusy = true;
   const btn = document.getElementById('dySnapFrameBtn');
@@ -418,10 +418,14 @@ async function pullDouyinLiveFrame({ silent = true } = {}) {
     btn.textContent = '⏳ 抓帧中…';
   }
   try {
-    const r = await api('/api/douyin/action', 'POST', { action: 'frame' });
+    const r = await api('/api/douyin/action', 'POST', {
+      action: 'frame',
+      lite,
+      maxWidth: lite ? 440 : 560,
+    });
     if (r?.ok && r.result) {
       if (r.result.previewBase64) {
-        renderDouyinPreviewFrame(r.result.previewBase64, r.result.mimeType);
+        renderDouyinPreviewFrame(r.result.previewBase64, r.result.mimeType, { flash: !lite });
       }
       if (r.result.state) {
         applyDouyinLiveStateOnly(r.result.state);
@@ -550,6 +554,11 @@ async function runDouyinAction(action, extra = {}, triggerBtn = null) {
           : `⚠️ ${nowTimeStr()} 已发送播放指令，但页面仍处于暂停态（请检查是否有弹窗拦截）`;
         setDouyinFeedback(actuallyPlaying ? 'ok' : 'warn', msg);
         showConsoleToast(actuallyPlaying ? `▶ 开始播放${titleSuffix}` : '⚠️ 页面视频仍处于暂停态，请检查浏览器弹窗');
+        if (actuallyPlaying) {
+          dyLastConnected = true;
+          dyLastPaused = false;
+          setTimeout(() => { kickDouyinLiveSync(); }, 80);
+        }
       } else if (action === 'pause') {
         flashMonitorCenterIcon('⏸');
         setDouyinFeedback('warn', `🟡 ${nowTimeStr()} 已暂停播放${titleSuffix}${timeSuffix}`);
@@ -807,12 +816,49 @@ document.getElementById('dyReportBtn')?.addEventListener('click', async function
   }
 });
 
-// 播放期间自动画面与进度同步定时器（仅在停留在「刷抖音」页且视频正在播放时生效，暂停或切页时零请求）
-setInterval(() => {
-  if (document.visibilityState === 'hidden') return;
-  if (typeof currentConsolePage !== 'undefined' && currentConsolePage !== 'douyin') return;
+// 自适应高频串行实时画面同步循环（仅停留在「刷抖音」页且视频正在播放时高速拉帧，暂停或切页时零请求退避）
+let dyLiveSyncTimer = null;
+
+function shouldSyncDouyinLive() {
+  if (document.visibilityState === 'hidden') return false;
+  if (typeof currentConsolePage !== 'undefined' && currentConsolePage !== 'douyin') return false;
   const autoChk = document.getElementById('dyAutoLiveFrame');
-  if (autoChk && !autoChk.checked) return;
-  if (!dyLastConnected || dyLastPaused || dyFrameBusy || dyActionBusy) return;
-  void pullDouyinLiveFrame({ silent: true });
-}, 2200);
+  if (autoChk && !autoChk.checked) return false;
+  return Boolean(dyLastConnected && !dyLastPaused);
+}
+
+function scheduleDouyinLiveSync(delayMs = 140) {
+  if (dyLiveSyncTimer) clearTimeout(dyLiveSyncTimer);
+  dyLiveSyncTimer = setTimeout(() => {
+    void runDouyinLiveSyncTick();
+  }, Math.max(0, Number(delayMs) || 0));
+}
+
+function kickDouyinLiveSync() {
+  if (shouldSyncDouyinLive()) {
+    scheduleDouyinLiveSync(40);
+  }
+}
+
+async function runDouyinLiveSyncTick() {
+  dyLiveSyncTimer = null;
+  if (!shouldSyncDouyinLive()) {
+    scheduleDouyinLiveSync(900);
+    return;
+  }
+  if (dyFrameBusy || dyActionBusy) {
+    scheduleDouyinLiveSync(160);
+    return;
+  }
+  await pullDouyinLiveFrame({ silent: true, lite: true });
+  const nextInterval = window.__CAT_MCP_APP__ ? 350 : 140;
+  scheduleDouyinLiveSync(shouldSyncDouyinLive() ? nextInterval : 900);
+}
+
+document.getElementById('dyAutoLiveFrame')?.addEventListener('change', () => {
+  kickDouyinLiveSync();
+});
+document.addEventListener('visibilitychange', () => {
+  if (document.visibilityState === 'visible') kickDouyinLiveSync();
+});
+scheduleDouyinLiveSync(400);

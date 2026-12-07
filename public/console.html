@@ -831,6 +831,12 @@ pre {
   grid-column:2;
   grid-row:1
 }
+#section-feedback {
+  grid-column:1/-1;
+  order:3;
+  padding-top:14px;
+  padding-bottom:14px
+}
 .tag {
   display:inline-block;
   background:var(--surface-chip);
@@ -6769,7 +6775,7 @@ button:active:not(:disabled) {
   <div class="bg-decor" aria-hidden="true"><span class="liquid-orb-c"></span></div>
   <a class="skip-link" href="#mainContent">跳到主要内容</a>
   <aside class="sidebar" aria-label="控制台导航">
-    <a href="#overview" class="brand"><span class="brand-avatar-wrap"><img src="/author-avatar.jpg" alt="陆嘉静" class="brand-avatar"></span><span class="brand-text-wrap"><span class="brand-title-row"><span class="brand-title">AGY哈基米控制台</span><span class="brand-ver-pill" id="brandVerBadge">v2.0.9</span></span><small id="brandSubtitle">客户端内置引擎工作台</small></span></a>
+    <a href="#overview" class="brand"><span class="brand-avatar-wrap"><img src="/author-avatar.jpg?v=2" alt="陆嘉静" class="brand-avatar"></span><span class="brand-text-wrap"><span class="brand-title-row"><span class="brand-title">AGY哈基米控制台</span><span class="brand-ver-pill" id="brandVerBadge">v2.0.9</span></span><small id="brandSubtitle">客户端内置引擎工作台</small></span></a>
     <div class="nav-label">日常工作台</div>
     <nav id="mainNav">
       <button data-view="overview" class="nav-item active" aria-current="page"><span class="nav-icon" aria-hidden="true"><svg viewBox="0 0 24 24" width="17" height="17" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" focusable="false"><rect x="3" y="3" width="7" height="9" rx="1.6"/><rect x="14" y="3" width="7" height="5" rx="1.6"/><rect x="14" y="12" width="7" height="9" rx="1.6"/><rect x="3" y="16" width="7" height="5" rx="1.6"/></svg></span>运行总览</button>
@@ -7354,8 +7360,8 @@ button:active:not(:disabled) {
           <div class="bili-section-head" style="flex-wrap:wrap;gap:6px">
             <h2>🎬 当前正在看（实时画面与弹幕）</h2>
             <div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap">
-              <label class="meta" style="display:inline-flex;align-items:center;gap:4px;cursor:pointer;user-select:none" title="视频处于播放状态时，每隔约 2 秒自动同步插件内预览画面与进度条">
-                <input type="checkbox" id="dyAutoLiveFrame" checked> 📺 播放时同步画面
+              <label class="meta" style="display:inline-flex;align-items:center;gap:4px;cursor:pointer;user-select:none" title="视频处于播放状态时，实时高频同步预览画面与进度条（声音由专用浏览器输出）">
+                <input type="checkbox" id="dyAutoLiveFrame" checked> 📺 实时同步画面
               </label>
               <button type="button" class="small" id="dySnapFrameBtn">🔄 刷新画面</button>
               <span class="pill" id="dyWatchBadge">空闲</span>
@@ -9026,25 +9032,25 @@ button:active:not(:disabled) {
       </div>
     </section>
 <section id="section-feedback" data-page="overview" class="card span-all">
-      <div style="display:flex;align-items:center;justify-content:space-between;gap:16px;flex-wrap:wrap">
-        <div style="flex:1;min-width:220px">
-          <div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap;margin-bottom:4px">
+      <div style="display:flex;align-items:center;justify-content:space-between;gap:14px;flex-wrap:wrap">
+        <div style="flex:1;min-width:210px">
+          <div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap;margin-bottom:2px">
             <h2 style="margin:0">💬 反馈与交流通道</h2>
-            <span class="pill g">Agy哈基米控制交流群</span>
+            <span class="pill g">Agy哈基米交流群</span>
           </div>
-          <p class="meta" style="margin:4px 0 10px;line-height:1.6">遇到接入报错、Bug 反馈或功能建议，欢迎扫码或搜索群号加入官方交流群，也可以前往 GitHub Issues 提交反馈。</p>
-          <div style="display:flex;align-items:center;gap:10px;flex-wrap:wrap">
-            <span style="display:inline-flex;align-items:center;gap:6px;padding:6px 12px;border-radius:10px;background:var(--surface);border:1px solid var(--card-border);font-size:13.5px">QQ 群号：<strong style="font-variant-numeric:tabular-nums;letter-spacing:.3px">1139415109</strong></span>
+          <p class="meta" style="margin:3px 0 8px;line-height:1.5">遇到接入报错、Bug 反馈或功能建议，欢迎扫码或搜索群号加入官方交流群，也可以前往 GitHub Issues 提交反馈。</p>
+          <div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap">
+            <span style="display:inline-flex;align-items:center;gap:6px;padding:5px 10px;border-radius:9px;background:var(--surface);border:1px solid var(--card-border);font-size:13px">QQ 群号：<strong style="font-variant-numeric:tabular-nums;letter-spacing:.3px">1139415109</strong></span>
             <button type="button" class="small primary" id="copyFeedbackGroupCardBtn">📋 复制群号</button>
             <button type="button" class="small" id="openFeedbackFromCardBtn">🔍 放大二维码</button>
             <a href="https://github.com/LeisureLake/agy-hakimipara/issues" target="_blank" rel="noopener noreferrer" class="small" style="text-decoration:none;display:inline-flex;align-items:center;padding:5px 10px;border-radius:8px;border:1px solid var(--card-border);color:var(--text-secondary)">🐙 GitHub Issues ↗</a>
           </div>
         </div>
         <div style="flex:0 0 auto;text-align:center">
-          <button type="button" id="feedbackQrThumbBtn" title="点击放大查看 QQ 群二维码" style="padding:6px;border-radius:14px;border:1px solid var(--card-border);background:#1b1d20;cursor:pointer;display:block">
-            <img src="/feedback-qq-qr.jpg" alt="Agy哈基米控制交流群 QQ 二维码 (1139415109)" style="width:118px;height:auto;border-radius:9px;display:block">
+          <button type="button" id="feedbackQrThumbBtn" title="点击放大查看 QQ 群二维码" style="padding:4px;border-radius:12px;border:1px solid var(--card-border);background:#252527;cursor:pointer;display:block">
+            <img src="/feedback-qq-qr.jpg?v=2" alt="Agy哈基米交流群 QQ 二维码 (1139415109)" style="width:84px;height:auto;border-radius:8px;display:block">
           </button>
-          <span class="meta" style="display:block;margin-top:4px;font-size:11.5px">QQ 扫码入群</span>
+          <span class="meta" style="display:block;margin-top:3px;font-size:11px">QQ 扫码入群</span>
         </div>
       </div>
     </section>
@@ -9468,10 +9474,10 @@ button:active:not(:disabled) {
       </div>
       <div class="modal-overlay" id="feedbackModalOverlay">
       <div class="modal" role="dialog" aria-modal="true" aria-labelledby="feedbackModalTitle" tabindex="-1" style="max-width:440px;text-align:center">
-        <h3 id="feedbackModalTitle" style="margin-bottom:4px">💬 Agy哈基米控制交流群</h3>
+        <h3 id="feedbackModalTitle" style="margin-bottom:4px">💬 Agy哈基米交流群</h3>
         <div class="meta" style="margin-bottom:12px">Bug 反馈、配置求助与新功能建议交流 · 群号：<b>1139415109</b></div>
-        <div style="display:inline-block;padding:10px;border-radius:16px;background:#1b1d20;border:1px solid var(--card-border);margin-bottom:12px">
-          <img src="/feedback-qq-qr.jpg" alt="Agy哈基米控制交流群 QQ 二维码 (1139415109)" style="width:240px;max-width:100%;height:auto;border-radius:10px;display:block">
+        <div style="display:inline-block;padding:8px;border-radius:16px;background:#252527;border:1px solid var(--card-border);margin-bottom:12px">
+          <img src="/feedback-qq-qr.jpg?v=2" alt="Agy哈基米交流群 QQ 二维码 (1139415109)" style="width:240px;max-width:100%;height:auto;border-radius:10px;display:block">
         </div>
         <div class="meta" style="margin-bottom:14px">手机 QQ 扫一扫上方二维码，或搜索群号 <code>1139415109</code> 加入</div>
         <div class="row" style="justify-content:center;gap:10px;flex-wrap:wrap">

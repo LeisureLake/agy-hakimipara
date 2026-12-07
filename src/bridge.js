@@ -5699,7 +5699,7 @@ async function main() {
       if (req.method === 'GET' && url.pathname === '/author-avatar.jpg') {
         try {
           const buf = fs.readFileSync(path.join(CODE_ROOT, 'assets', 'author-avatar.jpg'));
-          res.writeHead(200, { 'content-type': 'image/jpeg', 'cache-control': 'public, max-age=86400' });
+          res.writeHead(200, { 'content-type': 'image/jpeg', 'cache-control': 'no-cache' });
           res.end(buf);
         } catch {
           res.writeHead(404);
@@ -5710,7 +5710,7 @@ async function main() {
       if (req.method === 'GET' && url.pathname === '/feedback-qq-qr.jpg') {
         try {
           const buf = fs.readFileSync(path.join(CODE_ROOT, 'assets', 'feedback-qq-group-qr.jpg'));
-          res.writeHead(200, { 'content-type': 'image/jpeg', 'cache-control': 'public, max-age=86400' });
+          res.writeHead(200, { 'content-type': 'image/jpeg', 'cache-control': 'no-cache' });
           res.end(buf);
         } catch {
           res.writeHead(404);
@@ -5872,7 +5872,7 @@ async function main() {
 </head>
 <body>
 <form class="card" id="loginForm">
-  <div class="head"><img src="/author-avatar.jpg" alt="陆嘉静"><div><h1>AGY哈基米控制台</h1><div class="sub">By Bilibili 陆嘉静 · Liquid Glass</div></div></div>
+  <div class="head"><img src="/author-avatar.jpg?v=2" alt="陆嘉静"><div><h1>AGY哈基米控制台</h1><div class="sub">By Bilibili 陆嘉静 · Liquid Glass</div></div></div>
   <p>请输入访问令牌进入控制台（保存在 <code>state/console-token</code> 或 <code>config.json</code>）。</p>
   <div class="field">
     <input id="tok" type="password" placeholder="粘贴控制台访问令牌…" autocomplete="off" autofocus required>

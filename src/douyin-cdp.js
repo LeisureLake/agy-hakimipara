@@ -193,12 +193,20 @@ class CdpSessionClient {
   }
 
   async evalJs(expr, { awaitPromise = true, userGesture = false, timeoutMs = 15000 } = {}) {
-    const res = await this.send('Runtime.evaluate', {
-      expression: expr,
-      returnByValue: true,
-      awaitPromise,
-      userGesture,
-    }, timeoutMs);
+    let res;
+    try {
+      res = await this.send('Runtime.evaluate', {
+        expression: expr,
+        returnByValue: true,
+        awaitPromise,
+        userGesture,
+      }, timeoutMs);
+    } catch (err) {
+      if (/CDP 调用超时/.test(err?.message || '')) {
+        this.close();
+      }
+      throw err;
+    }
     if (res?.exceptionDetails) {
       const desc = res.exceptionDetails?.exception?.description || res.exceptionDetails?.text || '页面脚本执行异常';
       throw new Error(String(desc).slice(0, 200));
@@ -208,6 +216,11 @@ class CdpSessionClient {
 
   close() {
     this.closed = true;
+    for (const entry of this.pending.values()) {
+      clearTimeout(entry.timer);
+      entry.reject(new Error('CDP 连接已关闭'));
+    }
+    this.pending.clear();
     try { this.ws?.close(); } catch {}
     this.ws = null;
   }
@@ -411,6 +424,47 @@ function buildSingleFrameCaptureExpr(maxWidth = 560) {
   })()`;
 }
 
+function buildLiteFrameCaptureExpr(maxWidth = 440, quality = 0.62) {
+  const safeW = Math.min(960, Math.max(240, Math.round(Number(maxWidth) || 440)));
+  const safeQ = Math.min(0.92, Math.max(0.35, Number(quality) || 0.62));
+  return `(() => {
+    const video = ${PICK_ACTIVE_VIDEO_JS};
+    const state = video ? {
+      hasVideo: true,
+      paused: Boolean(video.paused),
+      muted: Boolean(video.muted),
+      currentTime: Number((video.currentTime || 0).toFixed(1)),
+      duration: Number.isFinite(video.duration) ? Number(video.duration.toFixed(1)) : 0,
+    } : {
+      hasVideo: false,
+      paused: null,
+      muted: null,
+      currentTime: 0,
+      duration: 0,
+    };
+    if (!video || !video.videoWidth || !video.videoHeight || video.readyState < 2) {
+      return { ok: false, reason: 'no_active_video', state };
+    }
+    try {
+      const w = Math.min(${safeW}, video.videoWidth);
+      const h = Math.max(1, Math.round(w * (video.videoHeight / Math.max(1, video.videoWidth))));
+      const canvas = window.__agyDyPreviewCanvas || (window.__agyDyPreviewCanvas = document.createElement('canvas'));
+      if (canvas.width !== w) canvas.width = w;
+      if (canvas.height !== h) canvas.height = h;
+      const ctx = canvas.getContext('2d');
+      if (!ctx) return { ok: false, reason: 'no_2d_ctx', state };
+      ctx.fillStyle = '#0f172a';
+      ctx.fillRect(0, 0, w, h);
+      ctx.drawImage(video, 0, 0, w, h);
+      const dataUrl = canvas.toDataURL('image/jpeg', ${safeQ});
+      const b64 = dataUrl.split(',')[1] || '';
+      return { ok: Boolean(b64), base64: b64, width: w, height: h, state };
+    } catch (err) {
+      return { ok: false, reason: String(err && err.message ? err.message : err), state };
+    }
+  })()`;
+}
+
 function buildAudioCaptureExpr(seconds = 8) {
   const safeSec = Math.min(10, Math.max(1, Math.round(Number(seconds) || 8)));
   return `(async () => {
@@ -548,6 +602,10 @@ export function createDouyinCdpController({
         '--no-first-run',
         '--no-default-browser-check',
         '--disable-features=msEdgeTranslateUI',
+        '--disable-backgrounding-occluded-windows',
+        '--disable-renderer-backgrounding',
+        '--disable-background-timer-throttling',
+        '--autoplay-policy=no-user-gesture-required',
       ];
       if (mute || cfg.muteOnLaunch) args.push('--mute-audio');
       if (openHome) args.push(DOUYIN_HOME_URL);
@@ -775,23 +833,59 @@ export function createDouyinCdpController({
 
   async function play() {
     const s = await ensureConnectedPage();
-    await s.evalJs(`(async () => {
+    const playRes = await s.evalJs(`(async () => {
       const active = ${PICK_ACTIVE_VIDEO_JS};
-      if (!active) return false;
+      if (!active) return { hasVideo: false, paused: true };
       for (const v of document.querySelectorAll('video')) {
         if (v !== active && !v.paused) {
           try { v.pause(); } catch {}
         }
       }
-      try {
-        await active.play();
-      } catch {
+      const tryPlayRace = (ms) => Promise.race([
+        Promise.resolve().then(() => active.play()).then(() => 'ok').catch(() => 'err'),
+        new Promise((r) => setTimeout(() => r('timeout'), ms)),
+      ]);
+      await tryPlayRace(1500);
+      if (active.paused) {
         const host = active.closest('.xgplayer') || document;
-        const btn = host.querySelector('.xgplayer-play[data-state="pause"], .xgplayer-start');
-        if (btn && typeof btn.click === 'function') btn.click();
+        const selectors = [
+          '.xgplayer-play[data-state="pause"]',
+          '.xgplayer-start',
+          'xg-start',
+          'xg-play',
+          '[data-e2e="feed-active-video"] .xgplayer-play',
+        ];
+        for (const sel of selectors) {
+          const btn = host.querySelector(sel) || document.querySelector(sel);
+          if (btn && typeof btn.click === 'function') {
+            try { btn.click(); } catch {}
+            break;
+          }
+        }
+        await new Promise((r) => setTimeout(r, 180));
       }
-      return !active.paused;
-    })()`, { userGesture: true });
+      if (active.paused && !active.muted) {
+        try { active.muted = true; } catch {}
+        await tryPlayRace(800);
+      }
+      return { hasVideo: true, paused: Boolean(active.paused), muted: Boolean(active.muted) };
+    })()`, { userGesture: true, timeoutMs: 8000 });
+    if (!playRes || playRes.paused !== false) {
+      await s.send('Input.dispatchKeyEvent', {
+        type: 'keyDown',
+        key: ' ',
+        code: 'Space',
+        windowsVirtualKeyCode: 32,
+        nativeVirtualKeyCode: 32,
+      }, 3000).catch(() => {});
+      await s.send('Input.dispatchKeyEvent', {
+        type: 'keyUp',
+        key: ' ',
+        code: 'Space',
+        windowsVirtualKeyCode: 32,
+        nativeVirtualKeyCode: 32,
+      }, 3000).catch(() => {});
+    }
     await sleep(250);
     return getPageState();
   }
@@ -806,8 +900,48 @@ export function createDouyinCdpController({
     return getPageState();
   }
 
-  async function capturePreviewFrame({ maxWidth = 560 } = {}) {
+  async function capturePreviewFrame({ maxWidth = 560, lite = false } = {}) {
     const s = await ensureConnectedPage();
+    if (lite) {
+      let cap = null;
+      try {
+        cap = await s.evalJs(buildLiteFrameCaptureExpr(maxWidth ?? 440, 0.62), {
+          awaitPromise: false,
+          timeoutMs: 3000,
+        });
+      } catch {}
+      if (cap?.ok && cap.base64) {
+        return {
+          ok: true,
+          state: cap.state || null,
+          previewBase64: cap.base64,
+          mimeType: 'image/jpeg',
+          lite: true,
+          fallbackScreenshot: false,
+          capturedAt: Date.now(),
+        };
+      }
+      let previewBase64 = '';
+      let fallbackScreenshot = false;
+      if (windowState !== 'minimized') {
+        const shot = await s.send('Page.captureScreenshot', { format: 'jpeg', quality: 60 }, 2500).catch(() => null);
+        if (shot?.data) {
+          previewBase64 = String(shot.data);
+          fallbackScreenshot = true;
+        }
+      }
+      const fallbackState = cap?.state || await getPageState().catch(() => null);
+      return {
+        ok: true,
+        state: fallbackState,
+        previewBase64,
+        mimeType: 'image/jpeg',
+        lite: true,
+        fallbackScreenshot,
+        capturedAt: Date.now(),
+      };
+    }
+
     const state = await getPageState();
     let cap = null;
     try {
