@@ -1269,6 +1269,7 @@ process.stdin.on('end', () => {
     fs.writeFileSync(transcriptPath3, `${JSON.stringify({ type: 'PLANNER_RESPONSE', step_index: 1, content: '历史回复' })}\n`, 'utf8');
 
     const sentBodies = [];
+    let preSendTrajCalls = 0;
     const memSteps = [{ type: 'CORTEX_STEP_TYPE_PLANNER_RESPONSE', plannerResponse: { response: '历史回复' } }];
 
     const mockFollowFetch = async (url, init = {}) => {
@@ -1310,6 +1311,7 @@ process.stdin.on('end', () => {
         return jsonRes({ state: { runState: 'RUN_STATE_IDLE' } });
       }
       if (method === 'LanguageServerService/GetCascadeTrajectory') {
+        if (sentBodies.length === 0) preSendTrajCalls += 1;
         return jsonRes({ status: 'CASCADE_RUN_STATUS_IDLE', trajectory: { cascadeId: convId, steps: memSteps } });
       }
       return jsonRes({});
@@ -1327,6 +1329,7 @@ process.stdin.on('end', () => {
       pollIntervalMs: 10,
     });
 
+    assert.equal(preSendTrajCalls, 0, 'When disk transcript baselineCount > 0, follow-up must skip blocking pre-send GetCascadeTrajectory');
     assert.equal(sentBodies.length, 2, 'Should retry once after detecting unpersisted trajectory executor error');
     assert.equal(sentBodies[0].cascadeConfig, undefined, 'First follow-up must NOT inject cascadeConfig onto existing conversation');
     assert.deepEqual(sentBodies[1].cascadeConfig?.plannerConfig?.requestedModel, { model: 'MODEL_PLACEHOLDER_SAFE_DEFAULT' });

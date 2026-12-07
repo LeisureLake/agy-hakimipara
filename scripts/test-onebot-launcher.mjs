@@ -77,7 +77,7 @@ test('speed tuning & feedback section position wiring completeness', () => {
   const lsSrc = fs.readFileSync(path.join(process.cwd(), 'src', 'client-ls-runner.js'), 'utf8');
   const htmlSrc = fs.readFileSync(path.join(process.cwd(), 'public', 'console.html'), 'utf8');
 
-  assert.match(bridgeSrc, /directBatchWindowMs:\s*1500/);
+  assert.match(bridgeSrc, /directBatchWindowMs:\s*500/);
   assert.match(bridgeSrc, /isDirectWake/);
   assert.match(lsSrc, /pollIntervalMs\s*=\s*130/);
 

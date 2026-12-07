@@ -6845,7 +6845,7 @@ button:active:not(:disabled) {
   <div class="workspace">
     <header class="topbar">
       <div class="breadcrumb">工作空间<span>/</span><span id="breadcrumbPage">运行总览</span></div>
-      <div class="topbar-actions"><span class="status-badge" id="statusText" role="status">正在连接…</span><button id="openFeedbackBtn" class="update-pill-btn" type="button" title="加入官方反馈交流 QQ 群 (1139415109)">💬 反馈群</button><button id="openUpdaterBtn" class="update-pill-btn" type="button" title="检查 GitHub 在线更新与一键热升级"><span class="update-dot" id="updateBadgeDot" hidden></span><span id="updateBtnLabel">⬆ v2.1.4</span></button><button id="lgTunerBtn" class="icon-button" type="button" aria-label="调节液态玻璃光学参数" title="调节液态玻璃折射与色散参数" style="font-size:16px" hidden>💧</button><button id="openExternalBrowser" class="icon-button" type="button" aria-label="在系统浏览器中全屏打开" title="在系统浏览器中免密全屏打开">🌐</button><button id="themeToggle" class="icon-button" type="button" aria-label="切换深色模式" aria-pressed="false" title="切换深色 / 浅色主题">☾</button><button id="refreshConsole" class="icon-button" type="button" aria-label="重启插件" title="重启插件">↻</button></div>
+      <div class="topbar-actions"><span class="status-badge" id="statusText" role="status">正在连接…</span><button id="openFeedbackBtn" class="update-pill-btn" type="button" title="加入官方反馈交流 QQ 群 (1139415109)">💬 反馈群</button><button id="openUpdaterBtn" class="update-pill-btn" type="button" title="检查 GitHub 在线更新与一键热升级"><span class="update-dot" id="updateBadgeDot" hidden></span><span id="updateBtnLabel">⬆ v2.1.5</span></button><button id="lgTunerBtn" class="icon-button" type="button" aria-label="调节液态玻璃光学参数" title="调节液态玻璃折射与色散参数" style="font-size:16px" hidden>💧</button><button id="openExternalBrowser" class="icon-button" type="button" aria-label="在系统浏览器中全屏打开" title="在系统浏览器中免密全屏打开">🌐</button><button id="themeToggle" class="icon-button" type="button" aria-label="切换深色模式" aria-pressed="false" title="切换深色 / 浅色主题">☾</button><button id="refreshConsole" class="icon-button" type="button" aria-label="重启插件" title="重启插件">↻</button></div>
     </header>
     <main id="mainContent" tabindex="-1">
       <div class="page-heading"><div><div class="eyebrow">AGY HAKIMI STUDIO · BY BILIBILI 陆嘉静</div><h1 id="pageTitle">运行总览</h1><p id="pageDescription">掌握 OneBot 机器人与 Antigravity 猫猫的实时状态。</p></div>
@@ -8639,7 +8639,7 @@ button:active:not(:disabled) {
                   <label for="cgMaxTurns" style="margin:0;font-weight:600">单窗口最多聊几轮</label>
                   <strong id="cgMaxTurnsVal" class="cg-val-editable" tabindex="0" role="button" title="点击手动输入数值" style="color:var(--accent)">25 轮</strong>
                 </div>
-                <input type="range" id="cgMaxTurns" class="lg-slider" min="3" max="500" step="1" value="25">
+                <input type="range" id="cgMaxTurns" class="lg-slider" min="3" max="60" step="1" value="25">
                 <div class="meta" style="font-size:11.5px;margin-top:2px">同一窗口连续聊满这些来回后，自动换新保持轻快。</div>
               </div>
               <div class="wake-slider-item">
@@ -8647,7 +8647,7 @@ button:active:not(:disabled) {
                   <label for="cgIdleMinutes" style="margin:0;font-weight:600">冷场多久自动换新窗口</label>
                   <strong id="cgIdleMinutesVal" class="cg-val-editable" tabindex="0" role="button" title="点击手动输入数值（0 为关闭）" style="color:var(--accent)">55 分钟</strong>
                 </div>
-                <input type="range" id="cgIdleMinutes" class="lg-slider" min="0" max="1440" step="5" value="55">
+                <input type="range" id="cgIdleMinutes" class="lg-slider" min="0" max="180" step="5" value="55">
                 <div class="meta" style="font-size:11.5px;margin-top:2px">安静超过此时间直接换新，避免缓存过期按全价重算（0 为关闭）。</div>
               </div>
               <div class="wake-slider-item">
@@ -8655,7 +8655,7 @@ button:active:not(:disabled) {
                   <label for="cgCarryover" style="margin:0;font-weight:600">换新窗口带最近几条聊天</label>
                   <strong id="cgCarryoverVal" class="cg-val-editable" tabindex="0" role="button" title="点击手动输入数值" style="color:var(--accent)">14 条</strong>
                 </div>
-                <input type="range" id="cgCarryover" class="lg-slider" min="0" max="100" step="2" value="14">
+                <input type="range" id="cgCarryover" class="lg-slider" min="0" max="40" step="2" value="14">
                 <div class="meta" style="font-size:11.5px;margin-top:2px">开新窗口时顺手带过去的前情条数，防止猫猫突然失忆。</div>
               </div>
             </div>
@@ -8886,6 +8886,10 @@ button:active:not(:disabled) {
               <label style="flex:1">提示中列出常用表情数</label><input type="number" id="v2StickerPromptMax" min="1" max="30" style="width:90px">
               <label style="flex:1">在 prompt/唤醒里附带表情摘要</label><input type="checkbox" id="v2StickerIncludePrompt" style="width:auto">
               <span class="meta" style="flex:2">关闭后 AI 仍可主动调用 qq_list_stickers，只是不主动喂到上下文。</span>
+            </div>
+            <div class="row">
+              <label style="flex:1">启用插件自带内置表情包</label><input type="checkbox" id="v2StickerIncludeBuiltin" checked style="width:auto">
+              <span class="meta" style="flex:2">关闭后彻底屏蔽哈基米 / Gemini猫娘 / Flash 内置图，仅用你的自定义目录与 QQ 收藏表情（保留已写备注不删库）。</span>
             </div>
             <div class="row">
               <label style="flex:1">AI 收藏表情</label><input type="checkbox" id="v2StickerCollectEnabled" style="width:auto">

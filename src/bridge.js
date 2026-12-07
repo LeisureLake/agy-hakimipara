@@ -82,6 +82,7 @@ import {
   loadStickerStore,
   saveStickerStore,
   normalizeStickerEntry,
+  filterStickerEntries,
   mergeStickerLibrary,
   findSticker,
   stickerForScope,
@@ -866,8 +867,8 @@ function loadConfig() {
       mustReplyKeywords: ['哈基米', '小猫', '猫猫', '咪', 'gemini', '在吗'],
       // 真人式多消息分条发送：按空格分句，AI 用空格表示“这里要分成下一条”
       burstEnabled: true,             // 总开关：是否允许按空格拆成多条 QQ 消息
-      burstIntervalMinMs: 1000,       // 条间随机间隔下限（毫秒）
-      burstIntervalMaxMs: 3000,       // 条间随机间隔上限（毫秒）
+      burstIntervalMinMs: 350,        // 条间随机间隔下限（毫秒）
+      burstIntervalMaxMs: 900,        // 条间随机间隔上限（毫秒）
       longGapProbability: 0.1,        // 长间隔概率（当前控制台保存值）
       longGapMinMs: 2500,             // 长间隔下限（当前控制台保存值）
       longGapMaxMs: 5000,             // 长间隔上限（当前控制台保存值）
@@ -928,8 +929,8 @@ function loadConfig() {
         recommendedQuestion: false,
         recommendedPoke: true,
         recommendedHint: '推荐一步省流收尾：发言时在 qq_send_message 中直接传入 throughSeq（及可选 stickerId）一步完成回复与已读收尾；不发言则直接调用 qq_mark_read(throughSeq) 结束回合。潜水建议设 infinite: true，普通消息概率 0.05，保留 @/名字/关键词/拍一拍唤醒。',
-        batchWindowMs: 8000,
-        directBatchWindowMs: 1500,
+        batchWindowMs: 2800,
+        directBatchWindowMs: 500,
         maxWakePerMinute: 1,
         maxWakePerHour: 12,
         lockAgentWakeOverride: true,
@@ -939,8 +940,8 @@ function loadConfig() {
       send: {
         burstEnabled: true,
         burstMaxMessages: 8,
-        burstIntervalMinMs: 1000,
-        burstIntervalMaxMs: 3000,
+        burstIntervalMinMs: 350,
+        burstIntervalMaxMs: 900,
         longGapProbability: 0.2,
         longGapMinMs: 5000,
         longGapMaxMs: 10000,
@@ -961,6 +962,7 @@ function loadConfig() {
       },
       sticker: {
         enabled: true,             // 表情包体系总开关
+        includeBuiltinStickers: true, // 是否启用插件自带内置表情包（false 时仅用用户自存与 QQ 收藏）
         syncTtlMs: 60000,          // QQ 收藏表情刷新缓存 TTL（毫秒）
         maxListCount: 100,         // qq_list_stickers 单次最大返回数
         includeInPrompt: true,     // 是否在 qq_get_prompt / 唤醒提示里附带表情摘要与策略
@@ -1090,6 +1092,7 @@ function loadConfig() {
   // socialV2.sticker.collect 也需要深度合并，避免旧配置缺失 collect 子项时丢默认值。
   cfg.socialV2.sticker = {
     enabled: true,
+    includeBuiltinStickers: true,
     syncTtlMs: 60000,
     maxListCount: 100,
     includeInPrompt: true,
@@ -1740,11 +1743,16 @@ async function main() {
   }
 
   function scanLocalStickerEntries() {
-    const roots = [...new Set([USER_STICKERS_DIR, BUILTIN_STICKERS_DIR].map((d) => path.resolve(d)))].filter((d) => fs.existsSync(d));
+    const includeBuiltin = cfg.socialV2?.sticker?.includeBuiltinStickers !== false;
+    const rawDirs = includeBuiltin ? [USER_STICKERS_DIR, BUILTIN_STICKERS_DIR] : [USER_STICKERS_DIR];
+    const userRoot = path.resolve(USER_STICKERS_DIR);
+    const builtinRoot = path.resolve(BUILTIN_STICKERS_DIR);
+    const roots = [...new Set(rawDirs.map((d) => path.resolve(d)))].filter((d) => fs.existsSync(d));
     if (roots.length === 0) return [];
     const results = [];
     const seenIds = new Set();
     for (const baseDir of roots) {
+      const isBuiltinDir = baseDir === builtinRoot && baseDir !== userRoot;
       const packMetaCache = new Map();
       const getPackMeta = (packDir) => {
         if (!packDir) return null;
@@ -1791,6 +1799,7 @@ async function main() {
             tags: meta.tags,
             usage: meta.usage || '',
             source: 'manual',
+            builtin: isBuiltinDir,
             noteScope: 'global'
           });
           if (entry) results.push(entry);
@@ -1811,7 +1820,14 @@ async function main() {
       if (!item) continue;
       if (String(item.id || '').startsWith('local:')) {
         const fresh = localById.get(item.id);
-        if (!fresh) continue; // 本地文件已删除时清理对应 local: 条目
+        if (!fresh) {
+          // 关闭内置表情包开关时保留原始条目在 stickers.json 中，不丢弃用户累计备注与使用记录
+          if (cfg.socialV2?.sticker?.includeBuiltinStickers === false && item.builtin !== false) {
+            out.push(item);
+            seen.add(item.id);
+          }
+          continue; // 本地文件已删除时清理对应 local: 条目
+        }
         const merged = normalizeStickerEntry({
           ...fresh,
           localNote: item.localNote || fresh.localNote || '',
@@ -1946,21 +1962,27 @@ async function main() {
     }
   }
 
+  function getVisibleStickerEntries(entries = stickerEntries) {
+    return filterStickerEntries(entries, {
+      includeBuiltin: cfg.socialV2?.sticker?.includeBuiltinStickers !== false,
+    });
+  }
+
   // 返回给 AI 的表情列表（带本地认知）。
   async function listStickersForV2(query = '', count = 48, force = false) {
     const synced = await syncStickerLibrary(force);
-    const entries = synced?.entries ?? stickerEntries;
+    const entries = getVisibleStickerEntries(synced?.entries ?? stickerEntries);
     return formatStickerList(entries, query, count);
   }
 
   // 取单个表情的图片字节（多模态用）。
   async function getStickerImageData(stickerId) {
     const synced = await syncStickerLibrary(false);
-    const entry = findSticker(synced?.entries ?? stickerEntries, stickerId);
+    const entry = findSticker(getVisibleStickerEntries(synced?.entries ?? stickerEntries), stickerId);
     if (!entry) {
       // 本地没有时，尝试强制刷新一次再找（收藏可能在会话过程中新增）
       const forced = await syncStickerLibrary(true);
-      const entry2 = findSticker(forced?.entries ?? stickerEntries, stickerId);
+      const entry2 = findSticker(getVisibleStickerEntries(forced?.entries ?? stickerEntries), stickerId);
       if (!entry2) throw new Error(`找不到表情 ${stickerId}，请先用 qq_list_stickers 获取有效 id`);
       return entry2;
     }
@@ -5710,6 +5732,7 @@ async function main() {
       stickerEnabled,
       get stickerEntries() { return stickerEntries; },
       set stickerEntries(v) { stickerEntries = v; },
+      getVisibleStickerEntries,
       get stickerStoreWritable() { return stickerStoreWritable; },
       set stickerStoreWritable(v) { stickerStoreWritable = v; },
       get stickerSyncedAt() { return stickerSyncedAt; },
@@ -6829,8 +6852,8 @@ async function main() {
     let min, max, longProb = 0, longMin = 0, longMax = 0;
     if (typeof socialCfgOrMin === 'object' && socialCfgOrMin !== null) {
       const cfg = socialCfgOrMin;
-      min = Math.max(0, Number(cfg.burstIntervalMinMs) || 1000);
-      max = Math.max(min, Number(cfg.burstIntervalMaxMs) || min);
+      min = Math.max(0, Number(cfg.burstIntervalMinMs) || 350);
+      max = Math.max(min, Number(cfg.burstIntervalMaxMs) || Math.max(min, 900));
       longProb = Math.min(1, Math.max(0, Number(cfg.longGapProbability) || 0));
       longMin = Math.max(0, Number(cfg.longGapMinMs) || 8000);
       longMax = Math.max(longMin, Number(cfg.longGapMaxMs) || longMin);
@@ -6936,7 +6959,7 @@ async function main() {
       if (Array.isArray(gaps) && gaps.length >= messages.length - 1) {
         for (let i = 0; i < messages.length - 1; i++) delays.push(clampGapV2(gaps[i], sendCfg));
       } else {
-        const g = clampGapV2(Number(gapMs) || Number(sendCfg.burstIntervalMinMs) || 1000, sendCfg);
+        const g = clampGapV2(Number(gapMs) || Number(sendCfg.burstIntervalMinMs) || 350, sendCfg);
         for (let i = 0; i < messages.length - 1; i++) delays.push(g);
       }
     } else if (mode === 'byLength') {
@@ -6950,8 +6973,8 @@ async function main() {
       const longProb = Math.min(1, Math.max(0, Number(sendCfg.longGapProbability) || 0));
       for (let i = 0; i < messages.length - 1; i++) {
         const useLong = longProb > 0 && Math.random() < longProb;
-        const min = useLong ? (Number(sendCfg.longGapMinMs) || 5000) : (Number(sendCfg.burstIntervalMinMs) || 1000);
-        const max = useLong ? (Number(sendCfg.longGapMaxMs) || 10000) : (Number(sendCfg.burstIntervalMaxMs) || 3000);
+        const min = useLong ? (Number(sendCfg.longGapMinMs) || 5000) : (Number(sendCfg.burstIntervalMinMs) || 350);
+        const max = useLong ? (Number(sendCfg.longGapMaxMs) || 10000) : (Number(sendCfg.burstIntervalMaxMs) || 900);
         delays.push(clampGapV2(randInt(Math.max(100, min), Math.max(100, max)), sendCfg));
       }
     }
@@ -8396,7 +8419,14 @@ async function main() {
       promptText = buildWakePromptV2(key, opts.wakeReason, { rotatedReason, auditSections, precomputedFacts });
       wakeSnapshot = buildWakeSnapshotV2(key);
       if (wakeSnapshot) {
-        const snapBlock = `\n\n【本次消息快照】\n${JSON.stringify(wakeSnapshot)}\n以上消息已提供，无需重复查询；partial=true 时用 qq_get_unread_messages(afterSeq=readThroughSeq) 继续读取。先处理当前消息；回复前如需确认后续补充，用 qq_wait_for_messages(purpose="reply") 补足短静默，已安静够久会立即返回，不要先长等。收尾只确认你已处理的 readThroughSeq（本地 seq，非 QQ messageId），传给 qq_mark_read 或 qq_set_wake_config 的 throughSeq；新到消息留待处理。`;
+        const preCachedImages = await preCacheWakeSnapshotImages(key, wakeSnapshot).catch(() => []);
+        if (preCachedImages.length) {
+          wakeSnapshot.preCachedImages = preCachedImages;
+        }
+        const imgHint = preCachedImages.length
+          ? ' 若快照含 preCachedImages，可直接 read_file(Path=filePath) 看图后一步回复，无需再调 qq_get_message_images。'
+          : '';
+        const snapBlock = `\n\n【本次消息快照】\n${JSON.stringify(wakeSnapshot)}\n以上消息已提供，无需重复查询；partial=true 时用 qq_get_unread_messages(afterSeq=readThroughSeq) 继续读取。先处理当前消息；回复前如需确认后续补充，用 qq_wait_for_messages(purpose="reply") 补足短静默，已安静够久会立即返回，不要先长等。${imgHint}收尾只确认你已处理的 readThroughSeq（本地 seq，非 QQ messageId），传给 qq_mark_read 或 qq_set_wake_config 的 throughSeq；新到消息留待处理。`;
         auditSections.snapshot = snapBlock;
         promptText += snapBlock;
       }
@@ -9871,6 +9901,77 @@ async function main() {
     return `${lines.join('\n')}\n\n`;
   }
 
+  async function preCacheWakeSnapshotImages(key, wakeSnapshot, { maxImages = 2, timeoutMs = 2200 } = {}) {
+    try {
+      const msgs = Array.isArray(wakeSnapshot?.messages) ? wakeSnapshot.messages : [];
+      if (!msgs.length || typeof findMessageMedia !== 'function' || typeof fetchMediaData !== 'function') return [];
+      const candidates = [];
+      for (let i = msgs.length - 1; i >= 0 && candidates.length < maxImages; i -= 1) {
+        const m = msgs[i];
+        if (!m) continue;
+        const msgRef = m.messageId ?? m.seq;
+        if (msgRef === undefined || msgRef === null || msgRef === '') continue;
+        const media = findMessageMedia(key, String(msgRef));
+        if (!Array.isArray(media) || !media.length) continue;
+        const imgItems = media.filter((it) => it && it.kind !== 'video' && it.kind !== 'record' && it.kind !== 'audio');
+        if (!imgItems.length) continue;
+        candidates.push({ messageId: m.messageId ?? m.seq, items: imgItems.slice(0, maxImages - candidates.length) });
+      }
+      if (!candidates.length) return [];
+
+      const cacheDir = path.join(STATE_DIR, 'media-cache');
+      fs.mkdirSync(cacheDir, { recursive: true });
+      const MIME_EXT = {
+        'image/png': 'png',
+        'image/jpeg': 'jpg',
+        'image/jpg': 'jpg',
+        'image/webp': 'webp',
+        'image/gif': 'gif',
+      };
+
+      const job = Promise.all(candidates.map(async (cand) => {
+        const fetched = await fetchMediaData(cand.items).catch(() => []);
+        const saved = [];
+        for (const item of (Array.isArray(fetched) ? fetched : [])) {
+          if (!item?.data || !item?.mimeType) continue;
+          const ext = MIME_EXT[String(item.mimeType).toLowerCase()];
+          if (!ext) continue;
+          const buf = Buffer.from(item.data, 'base64');
+          if (!buf.length || buf.length > 4 * 1024 * 1024) continue;
+          const hash = crypto.createHash('sha256').update(buf).digest('hex').slice(0, 16);
+          const fileName = `img_${hash}.${ext}`;
+          const filePath = path.join(cacheDir, fileName);
+          if (!fs.existsSync(filePath)) {
+            fs.writeFileSync(filePath, buf);
+          }
+          saved.push({ messageId: cand.messageId, filePath });
+        }
+        return saved;
+      })).then((groups) => groups.flat().slice(0, maxImages));
+
+      const timerPromise = new Promise((resolve) => setTimeout(() => resolve([]), Math.max(300, timeoutMs)));
+      const results = await Promise.race([job, timerPromise]);
+
+      // 仅保留最近 40 个 img_* 缓存文件，防止状态目录堆积
+      try {
+        const imgEntries = fs.readdirSync(cacheDir)
+          .filter((n) => /^img_[0-9a-f]{12,40}\.(?:png|jpe?g|webp|gif)$/i.test(n))
+          .map((n) => {
+            const p = path.join(cacheDir, n);
+            return { p, mtimeMs: fs.statSync(p).mtimeMs || 0 };
+          })
+          .sort((a, b) => b.mtimeMs - a.mtimeMs);
+        for (const stale of imgEntries.slice(40)) {
+          try { fs.unlinkSync(stale.p); } catch {}
+        }
+      } catch {}
+
+      return Array.isArray(results) ? results : [];
+    } catch {
+      return [];
+    }
+  }
+
   function buildWakeSnapshotV2(key) {
     const context = cfg.socialV2?.context ?? {};
     if (context.inlineWakeMessages === false || (!v2ToolEnabled('getUnread') && !v2ToolEnabled('getRecent'))) return null;
@@ -10058,7 +10159,7 @@ async function main() {
       : (!stickerGate.allowed
         ? `【表情包频控】本轮已按控制台表情包概率设置（${Math.round(stickerGate.probability * 100)}%）设为纯文字回合，请勿调用 qq_send_sticker 或在 qq_send_message 中传 stickerId。\n\n`
         : (stickerCfg.includeInPrompt !== false
-          ? `${buildStickerStrategyHint(stickerGate.probability)}\n${buildStickerContext(stickerEntries, stickerCfg.promptMaxStickers ?? 8, key)}\n\n`
+          ? `${buildStickerStrategyHint(stickerGate.probability)}\n${buildStickerContext(getVisibleStickerEntries(), stickerCfg.promptMaxStickers ?? 8, key, { contextQuery, includeBuiltin: stickerCfg.includeBuiltinStickers !== false })}\n\n`
           : ''));
     const imageGenLine = (v2ToolEnabled('codexGenerateImage') && resolveCodexBinary())
       ? '【AI 画图与改图】当有人让你用 Codex / GPT 画图、生图，或参考群内某张图改图/二创时，直接调用 qq_codex_generate_image(key, prompt, token, referenceMessageIds?, shape?, replyToMessageId?) 即可一步生成并发出（无需再调 qq_send_generated_image）；普通生图也可用 image-generator 子代理配合 qq_send_generated_image。\n\n'
@@ -10454,10 +10555,10 @@ async function main() {
     const st = getSocialV2State(key);
     const isDirectWake = key.startsWith('private:')
       || /^(?:atMention|nameMention|poke|bootstrap|admin|direct)/i.test(String(reason || ''));
-    const normalBatchMs = boundedTimerDelay(Number(st.wakeConfig?.batchWindowMs) || 8000, 8000, 1000, 3600000);
+    const normalBatchMs = boundedTimerDelay(Number(st.wakeConfig?.batchWindowMs) || 2800, 2800, 1000, 3600000);
     const directBatchMs = boundedTimerDelay(
-      Number(st.wakeConfig?.directBatchWindowMs ?? cfg.socialV2?.wake?.directBatchWindowMs) || 1500,
-      1500,
+      Number(st.wakeConfig?.directBatchWindowMs ?? cfg.socialV2?.wake?.directBatchWindowMs) || 500,
+      500,
       300,
       8000,
     );

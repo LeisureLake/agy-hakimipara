@@ -186,6 +186,8 @@ async function loadV2Config() {
     document.getElementById('v2StickerMaxList').value = stk.maxListCount ?? 100;
     document.getElementById('v2StickerPromptMax').value = stk.promptMaxStickers ?? 8;
     document.getElementById('v2StickerIncludePrompt').checked = stk.includeInPrompt !== false;
+    const stkBuiltinEl = document.getElementById('v2StickerIncludeBuiltin');
+    if (stkBuiltinEl) stkBuiltinEl.checked = stk.includeBuiltinStickers !== false;
     const stkProb = stk.sendProbability !== undefined && Number.isFinite(Number(stk.sendProbability))
       ? Math.min(1, Math.max(0, Number(stk.sendProbability)))
       : 1;
@@ -294,6 +296,7 @@ async function saveV2Config() {
       syncTtlMs: Math.max(1000, Math.round(Number(document.getElementById('v2StickerSyncTtlSec').value) || 60) * 1000),
       maxListCount: Math.min(500, Math.max(1, Math.round(Number(document.getElementById('v2StickerMaxList').value) || 100))),
       includeInPrompt: document.getElementById('v2StickerIncludePrompt').checked,
+      includeBuiltinStickers: document.getElementById('v2StickerIncludeBuiltin')?.checked !== false,
       promptMaxStickers: Math.min(30, Math.max(1, Math.round(Number(document.getElementById('v2StickerPromptMax').value) || 8))),
       sendProbability: (() => {
         const raw = document.getElementById('v2StickerSendProb')?.value;
@@ -824,6 +827,7 @@ const V2_HUB_FEATURES = [
   { id: 'slangResearch', cat: 'memory', name: '黑话自动联网研究', cost: 'high', desc: '候选词达到阈值后自动联网查含义，结果回到黑话词库待你确认。', slang: 'autoResearch' },
   { id: 'recs', cat: 'memory', name: '唤醒推荐值引导', cost: 'mid', desc: '在提示词里附带推荐的潜水/唤醒参数；关闭后猫猫完全自主判断。', el: 'v2ProvideRecommendations', body: (on) => ({ provideRecommendations: on }) },
   { id: 'sticker', cat: 'media', name: '表情包体系', cost: 'mid', desc: '同步 QQ 收藏表情，让猫猫能看懂并发送表情包。', el: 'v2StickerEnabled', body: (on) => ({ sticker: { enabled: on } }) },
+  { id: 'stickerBuiltin', cat: 'media', name: '启用内置表情包', cost: 'low', desc: '启用插件自带内置表情（哈基米 / Gemini猫娘 / Flash）；关闭后仅用自定义目录与 QQ 收藏。', el: 'v2StickerIncludeBuiltin', body: (on) => ({ sticker: { includeBuiltinStickers: on } }) },
   { id: 'stickerPrompt', cat: 'media', name: '表情摘要注入提示词', cost: 'mid', desc: '每次唤醒附带常用表情摘要，发表情更准但会增加提示词体积。', el: 'v2StickerIncludePrompt', body: (on) => ({ sticker: { includeInPrompt: on } }) },
   { id: 'stickerCollect', cat: 'media', name: 'AI 收藏表情', cost: 'low', desc: '猫猫偶尔收藏群友发的表情并写简短备注。', el: 'v2StickerCollectEnabled', body: (on) => ({ sticker: { collect: { enabled: on } } }) },
 ];

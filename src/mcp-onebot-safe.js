@@ -1448,7 +1448,14 @@ if (cfg.socialV2?.tools?.getImages !== false) {
           }
         }
         if (textParts.length) {
-          content.unshift({ type: 'text', text: `消息 ${messageId} 的媒体内容（${images.length} 项）：\n${textParts.join('\n')}` });
+          let headerText = `消息 ${messageId} 的媒体内容（${images.length} 项）：\n${textParts.join('\n')}`;
+          if (Array.isArray(data?.latestUnread) && data.latestUnread.length > 0) {
+            const unreadLines = data.latestUnread
+              .map((u) => `[seq=${u.seq ?? '?'}] ${u.sender || '群友'}: ${u.text || ''}`)
+              .join('\n');
+            headerText += `\n\n【顺带最新未读 (${data.unreadCount ?? data.latestUnread.length} 条, readThroughSeq=${data.readThroughSeq ?? '?'})】\n${unreadLines}\n看完图后可直接调 qq_send_message(key, token, messages, throughSeq=${data.readThroughSeq ?? '?'}) 一步回复收尾，无需再调 qq_get_unread_messages。`;
+          }
+          content.unshift({ type: 'text', text: headerText });
         }
         return { content };
       } catch (error) {

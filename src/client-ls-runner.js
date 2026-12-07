@@ -1064,20 +1064,20 @@ export async function executeClientLsTurn({
   if (convId) {
     registerCatClientConversation(stateDir, convId);
     baselineCount = readTranscriptEntries(convId, homeDir).length;
-    try {
-      const preTraj = await callClientLsRpc(
-        endpoint,
-        'exa.language_server_pb.LanguageServerService/GetCascadeTrajectory',
-        { cascadeId: convId },
-        4000,
-        fetchImpl
-      );
-      const preSteps = preTraj?.trajectory?.steps;
-      rawTrajBaselineLen = Array.isArray(preSteps) ? preSteps.length : 0;
-      if (baselineCount === 0) {
+    if (baselineCount === 0) {
+      try {
+        const preTraj = await callClientLsRpc(
+          endpoint,
+          'exa.language_server_pb.LanguageServerService/GetCascadeTrajectory',
+          { cascadeId: convId },
+          4000,
+          fetchImpl
+        );
+        const preSteps = preTraj?.trajectory?.steps;
+        rawTrajBaselineLen = Array.isArray(preSteps) ? preSteps.length : 0;
         baselineTrajSteps = convertTrajectoryStepsToEntries(preSteps).length;
-      }
-    } catch {}
+      } catch {}
+    }
     try {
       const activeServerName = cachedOnebotMcp.address === endpoint.address && cachedOnebotMcp.serverName
         ? cachedOnebotMcp.serverName

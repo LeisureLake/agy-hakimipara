@@ -17,6 +17,7 @@ import {
   buildStickerContext,
   buildStickerStrategyHint,
   evaluateStickerTurnGate,
+  filterStickerEntries,
   normalizeStickerSendProbability,
 } from '../sticker-lib.js';
 
@@ -197,6 +198,7 @@ export function createSocialV2CoreRoutes(ctx) {
         if (merged.sticker.maxListCount !== undefined) merged.sticker.maxListCount = Math.min(500, Math.max(1, merged.sticker.maxListCount));
         if (merged.sticker.promptMaxStickers !== undefined) merged.sticker.promptMaxStickers = Math.min(30, Math.max(1, merged.sticker.promptMaxStickers));
         if (merged.sticker.includeInPrompt !== undefined) merged.sticker.includeInPrompt = merged.sticker.includeInPrompt === true;
+        if (merged.sticker.includeBuiltinStickers !== undefined) merged.sticker.includeBuiltinStickers = merged.sticker.includeBuiltinStickers === true;
         if (merged.sticker.sendProbability !== undefined) {
           merged.sticker.sendProbability = normalizeStickerSendProbability(
             merged.sticker.sendProbability,
@@ -542,11 +544,18 @@ export function createSocialV2CoreRoutes(ctx) {
               strategy: '本轮已按控制台表情包发送概率限制设为纯文字回合，请勿调用表情工具。',
             };
           }
+          const visibleEntries = typeof ctx.getVisibleStickerEntries === 'function'
+            ? ctx.getVisibleStickerEntries()
+            : filterStickerEntries(ctx.stickerEntries, { includeBuiltin: ctx.cfg.socialV2?.sticker?.includeBuiltinStickers !== false });
           return {
             enabled: stickerAllowed,
             probability: stickerGate.probability,
-            total: ctx.stickerEntries.length,
-            context: ctx.cfg.socialV2?.sticker?.includeInPrompt !== false ? buildStickerContext(ctx.stickerEntries, ctx.cfg.socialV2?.sticker?.promptMaxStickers ?? 8, key) : '',
+            total: visibleEntries.length,
+            context: ctx.cfg.socialV2?.sticker?.includeInPrompt !== false
+              ? buildStickerContext(visibleEntries, ctx.cfg.socialV2?.sticker?.promptMaxStickers ?? 8, key, {
+                includeBuiltin: ctx.cfg.socialV2?.sticker?.includeBuiltinStickers !== false,
+              })
+              : '',
             strategy: ctx.cfg.socialV2?.sticker?.includeInPrompt !== false ? buildStickerStrategyHint(stickerGate.probability) : '',
           };
         })(),

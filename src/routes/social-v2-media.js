@@ -16,7 +16,7 @@ import {
   normalizeSlangScope,
   SLANG_STATUS,
 } from '../slang-learner.js';
-import { evaluateStickerTurnGate, formatStickerList, stickerForScope } from '../sticker-lib.js';
+import { evaluateStickerTurnGate, filterStickerEntries, formatStickerList, stickerForScope } from '../sticker-lib.js';
 import {
   describeAudio,
   inspectAudio,
@@ -821,7 +821,10 @@ export function createSocialV2MediaRoutes(ctx) {
       if (req.headers['x-agent-token'] && !ctx.v2ToolEnabled('listStickers')) { sendJson({ ok: false, error: '工具未启用：qq_list_stickers' }, 403); return true; }
       try {
         const synced = await ctx.syncStickerLibrary(force);
-        const list = formatStickerList(synced?.entries ?? ctx.stickerEntries, query, count, key);
+        const visible = typeof ctx.getVisibleStickerEntries === 'function'
+          ? ctx.getVisibleStickerEntries(synced?.entries ?? ctx.stickerEntries)
+          : filterStickerEntries(synced?.entries ?? ctx.stickerEntries, { includeBuiltin: ctx.cfg.socialV2?.sticker?.includeBuiltinStickers !== false });
+        const list = formatStickerList(visible, query, count, key);
         sendJson({ ok: true, key, ...list, syncedAt: synced?.syncedAt ?? ctx.stickerSyncedAt, fromCache: synced?.fromCache ?? false });
       } catch (error) {
         sendJson({ ok: false, error: `获取表情列表失败：${error?.message ?? error}` }, 500);
@@ -849,7 +852,10 @@ export function createSocialV2MediaRoutes(ctx) {
       }
       try {
         const synced = await ctx.syncStickerLibrary(force);
-        const list = formatStickerList(synced?.entries ?? ctx.stickerEntries, query, count, key);
+        const visible = typeof ctx.getVisibleStickerEntries === 'function'
+          ? ctx.getVisibleStickerEntries(synced?.entries ?? ctx.stickerEntries)
+          : filterStickerEntries(synced?.entries ?? ctx.stickerEntries, { includeBuiltin: ctx.cfg.socialV2?.sticker?.includeBuiltinStickers !== false });
+        const list = formatStickerList(visible, query, count, key);
         sendJson({ ok: true, key, ...list, syncedAt: synced?.syncedAt ?? ctx.stickerSyncedAt, fromCache: synced?.fromCache ?? false });
       } catch (error) {
         sendJson({ ok: false, error: `获取表情列表失败：${error?.message ?? error}` }, 500);
@@ -865,7 +871,10 @@ export function createSocialV2MediaRoutes(ctx) {
       // GET 不再触发强制同步（写副作用不能挂在读接口上）：请用 POST /api/stickers/sync。
       try {
         const synced = await ctx.syncStickerLibrary(false);
-        const list = formatStickerList(synced?.entries ?? ctx.stickerEntries, query, count);
+        const visible = typeof ctx.getVisibleStickerEntries === 'function'
+          ? ctx.getVisibleStickerEntries(synced?.entries ?? ctx.stickerEntries)
+          : filterStickerEntries(synced?.entries ?? ctx.stickerEntries, { includeBuiltin: ctx.cfg.socialV2?.sticker?.includeBuiltinStickers !== false });
+        const list = formatStickerList(visible, query, count);
         sendJson({ ok: true, ...list, syncedAt: synced?.syncedAt ?? ctx.stickerSyncedAt, fromCache: synced?.fromCache ?? false, writable: ctx.stickerStoreWritable });
       } catch (error) {
         sendJson({ ok: false, error: `获取表情失败：${error?.message ?? error}` }, 500);
@@ -1814,13 +1823,36 @@ export function createSocialV2MediaRoutes(ctx) {
         return true;
       }
       const media = ctx.findMessageMedia(key, messageId);
+      let unreadSummary = null;
+      const v2State = ctx.socialV2?.conversations?.get(key);
+      if (v2State && Array.isArray(v2State.unread) && v2State.unread.length > 0) {
+        const latestUnread = v2State.unread.slice(-5).map((m) => ({
+          seq: m?.seq,
+          sender: m?.sender || '',
+          text: String(m?.text || m?.plain || '').slice(0, 120),
+          time: m?.time || 0,
+        }));
+        const lastSeq = Number(v2State.unread[v2State.unread.length - 1]?.seq || v2State.lastUnreadSeq || 0);
+        unreadSummary = {
+          unreadCount: v2State.unread.length,
+          readThroughSeq: lastSeq,
+          latestUnread,
+        };
+      }
       if (!media.length) {
-        sendJson({ ok: true, messageId, media: [], images: [], note: '该消息没有可读取的图片/表情元数据' });
+        sendJson({
+          ok: true,
+          messageId,
+          media: [],
+          images: [],
+          ...(unreadSummary || {}),
+          note: '该消息没有可读取的图片/表情元数据',
+        });
         return true;
       }
       try {
         const images = await ctx.fetchMediaData(media);
-        sendJson({ ok: true, messageId, media, images });
+        sendJson({ ok: true, messageId, media, images, ...(unreadSummary || {}) });
       } catch (error) {
         ctx.log(`图片查询失败 ${key} ${messageId}: ${error?.message ?? error}`);
         sendJson({ ok: false, error: `图片查询失败：${error?.message ?? error}` }, 500);

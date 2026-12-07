@@ -30,6 +30,7 @@ import { clearImageSearchCache, parseBingImagesHtml, webImageSearch } from '../s
 import { createExtensionManager } from '../src/extensions-loader.js';
 import { getImageDimensions, mimeFromBuffer } from '../src/bridge/media-pipeline.js';
 import { computeImageDHash, findDuplicateStickers, hammingDistanceHex, importStickerBatch, runStickerBatchAutoTag } from '../src/sticker-ops.js';
+import { buildStickerContext, filterStickerEntries, isBuiltinStickerEntry } from '../src/sticker-lib.js';
 import { AgyApiClient, buildAgyCliEnv, resolveAgyBinary, resolvePinnedAgyBinary } from '../src/agy-client.js';
 import { shouldRefreshMcpOnToolError } from '../src/client-ls-runner.js';
 import { compressImageForSticker, sniffImage } from '../src/media-normalize.js';
@@ -1283,19 +1284,27 @@ test('guard-hook.mjs: 精确放行 state/media-cache 受控音视频，严拒同
     fs.mkdirSync(cacheDir, { recursive: true });
     const mp4Path = path.join(cacheDir, 'vid_0123456789abcdef.mp4');
     const mp3Path = path.join(cacheDir, 'aud_0123456789abcdef.mp3');
+    const imgPath = path.join(cacheDir, 'img_0123456789abcdef.png');
+    const txtSameDir = path.join(cacheDir, 'note.txt');
     const jsonSameDir = path.join(cacheDir, 'vid_0123456789abcdef.json');
     const nestedFile = path.join(cacheDir, 'sub', 'vid_0123456789abcdef.mp4');
+    const nestedImg = path.join(cacheDir, 'sub', 'img_0123456789abcdef.png');
     const outsideMp4 = path.join(tmpDir, 'outside.mp4');
     const configEscape = path.join(cacheDir, '..', '..', 'config.json');
 
     fs.writeFileSync(mp4Path, 'mp4');
     fs.writeFileSync(mp3Path, 'mp3');
+    fs.writeFileSync(imgPath, 'png');
+    fs.writeFileSync(txtSameDir, 'nope');
 
     assert.equal(guardDecide({ toolCall: { name: 'read_file', args: { AbsolutePath: mp4Path } } }).decision, 'allow');
     assert.equal(guardDecide({ toolCall: { name: 'read_file', args: { Path: mp3Path } } }).decision, 'allow');
+    assert.equal(guardDecide({ toolCall: { name: 'read_file', args: { Path: imgPath } } }).decision, 'allow');
 
+    assert.equal(guardDecide({ toolCall: { name: 'read_file', args: { AbsolutePath: txtSameDir } } }).decision, 'deny');
     assert.equal(guardDecide({ toolCall: { name: 'read_file', args: { AbsolutePath: jsonSameDir } } }).decision, 'deny');
     assert.equal(guardDecide({ toolCall: { name: 'read_file', args: { AbsolutePath: nestedFile } } }).decision, 'deny');
+    assert.equal(guardDecide({ toolCall: { name: 'read_file', args: { AbsolutePath: nestedImg } } }).decision, 'deny');
     assert.equal(guardDecide({ toolCall: { name: 'read_file', args: { AbsolutePath: outsideMp4 } } }).decision, 'deny');
     assert.equal(guardDecide({ toolCall: { name: 'read_file', args: { AbsolutePath: configEscape } } }).decision, 'deny');
   } finally {
@@ -2167,4 +2176,49 @@ test('maxConcurrentTurns: 默认 2、支持 0 无限制与 1~16 clamp、运行�
   } finally {
     try { fs.rmSync(tmpRoot, { recursive: true, force: true, maxRetries: 5, retryDelay: 40 }); } catch {}
   }
+});
+
+test('sticker includeBuiltinStickers toggle & anti-Matthew rotation sampling', () => {
+  const now = 1_796_650_000_000;
+  const entries = [
+    { id: 'local:hakimi/01_wave.png', desc: '哈基米招手', source: 'manual', useCount: 30, lastUsedAt: now - 30_000 },
+    { id: 'local:gemini-neko/02_wink.png', desc: '猫娘眨眼', source: 'manual', useCount: 15, lastUsedAt: now - 3_600_000 },
+    { id: 'local:gemini-flash/03_ok.png', desc: 'Flash比心', source: 'manual', useCount: 0 },
+    { id: 'local:custom/01_taffy.gif', desc: '塔菲唐笑', source: 'manual', useCount: 26, lastUsedAt: now - 60_000 },
+    { id: 'local:custom/02_sleep.jpg', desc: '奶龙睡觉', source: 'manual', useCount: 8, lastUsedAt: now - 7_200_000 },
+    { id: 'local:custom/03_tea.jpg', desc: '喝茶吃瓜', source: 'manual', useCount: 0 },
+    { id: 'qq_1001', desc: '熊猫头吃瓜摸鱼', source: 'qq', useCount: 0 },
+    { id: 'qq_1002', desc: '小猫震惊', source: 'qq', useCount: 0 },
+    { id: 'qq_1003', desc: '晚安盖被子', source: 'qq', useCount: 0 },
+    { id: 'qq_1004', desc: '打工人下班快乐', source: 'qq', useCount: 0 },
+  ];
+
+  assert.equal(isBuiltinStickerEntry(entries[0]), true);
+  assert.equal(isBuiltinStickerEntry(entries[1]), true);
+  assert.equal(isBuiltinStickerEntry(entries[2]), true);
+  assert.equal(isBuiltinStickerEntry(entries[3]), false);
+  assert.equal(isBuiltinStickerEntry(entries[6]), false);
+
+  // 关闭内置表情包：严格排除 3 个内置目录，保留用户 custom/ 与 QQ 收藏
+  const customOnly = filterStickerEntries(entries, { includeBuiltin: false });
+  assert.equal(customOnly.length, 7);
+  assert.ok(customOnly.every((e) => !isBuiltinStickerEntry(e)));
+
+  // 验证 buildStickerContext（禁内置 + 冷却去重 + 语境匹配 + 打破常用垄断）
+  const ctx = buildStickerContext(entries, 6, 'group:123456', {
+    includeBuiltin: false,
+    contextQuery: '下班了大家一起吃瓜摸鱼吧',
+    nowMs: now,
+    rng: () => 0.42,
+  });
+  assert.match(ctx, /仅用户自存与 QQ 收藏/);
+  assert.doesNotMatch(ctx, /local:hakimi\//);
+  assert.doesNotMatch(ctx, /local:gemini-neko\//);
+  assert.doesNotMatch(ctx, /local:gemini-flash\//);
+  // 语境命中的 qq_1001（吃瓜摸鱼）和 qq_1004（下班）应被优先选中，且 6 格里包含未使用的新图（不止高频旧图）
+  assert.match(ctx, /\(qq_1001\)/);
+  assert.match(ctx, /\(qq_1004\)/);
+  assert.match(ctx, /\(local:custom\/03_tea\.jpg\)/);
+  // 冷却期内的 local:custom/01_taffy.gif 不应在 fresh 足额时立刻霸榜复读
+  assert.doesNotMatch(ctx, /\(local:custom\/01_taffy\.gif\)/);
 });

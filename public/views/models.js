@@ -46,8 +46,8 @@ function applyBackendBranding(status) {
 const MS_EFFORT_DEFS = [
   { id: 'low',    icon: '⚡', title: '低 · Low',    desc: '直觉秒回 · 高频水群闲聊' },
   { id: 'medium', icon: '⚖️', title: '中 · Medium', desc: '均衡推荐 · 兼顾网感与速度' },
-  { id: 'high',   icon: '🧠', title: '高 · High',   desc: '深度思考 · 复杂查证与接梗' },
-  { id: 'xhigh',  icon: '🌌', title: '极高 · XHigh', desc: '超深推演 · 旗舰高难预算' },
+  { id: 'high',   icon: '🧠', title: '高 · High（🐢 重型慢速）',   desc: '深度思考 · 群聊较慢（适合复杂查证）' },
+  { id: 'xhigh',  icon: '🌌', title: '极高 · XHigh（🐢 重型慢速）', desc: '超深推演 · 群聊很慢（旗舰高难预算）' },
   { id: 'max',    icon: '🔥', title: '最大 · Max',   desc: '满血极限思考预算' },
 ];
 
