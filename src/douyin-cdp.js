@@ -732,12 +732,38 @@ export function createDouyinCdpController({
     return getPageState();
   }
 
+  async function switchVideoByDomOrKey(direction = 'next') {
+    const isNext = direction !== 'prev';
+    const sel = isNext
+      ? '[data-e2e="video-switch-next-arrow"], .xgplayer-playswitch-next'
+      : '[data-e2e="video-switch-prev-arrow"], .xgplayer-playswitch-prev';
+    const s = await ensureConnectedPage();
+    const clicked = await s.evalJs(`(() => {
+      const vh = window.innerHeight || 800;
+      const els = Array.from(document.querySelectorAll(${JSON.stringify(sel)})).filter((el) => {
+        if (String(el.className || '').includes('disabled')) return false;
+        const r = el.getBoundingClientRect();
+        return r.width > 5 && r.height > 5 && r.bottom > 0 && r.top < vh;
+      });
+      if (!els.length) return false;
+      els[0].click();
+      return true;
+    })()`, { userGesture: true }).catch(() => false);
+    if (clicked) {
+      await sleep(1100);
+      return getPageState();
+    }
+    return isNext
+      ? pressKey('ArrowDown', 'ArrowDown', 40)
+      : pressKey('ArrowUp', 'ArrowUp', 38);
+  }
+
   async function nextVideo() {
-    return pressKey('ArrowDown', 'ArrowDown', 40);
+    return switchVideoByDomOrKey('next');
   }
 
   async function previousVideo() {
-    return pressKey('ArrowUp', 'ArrowUp', 38);
+    return switchVideoByDomOrKey('prev');
   }
 
   async function pause() {
