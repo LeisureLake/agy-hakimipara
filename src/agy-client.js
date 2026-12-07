@@ -564,6 +564,10 @@ export class AgyApiClient {
     for (const [sessionId, rec] of Object.entries(data.sessions)) {
       if (!sessionId || !rec || typeof rec !== 'object') continue;
       const convId = typeof rec.conversationId === 'string' && rec.conversationId ? rec.conversationId : null;
+      const recModel = typeof rec.model === 'string' && rec.model ? rec.model : this.defaultModel;
+      const convModel = convId
+        ? (typeof rec.conversationModel === 'string' && rec.conversationModel ? rec.conversationModel : recModel)
+        : null;
       let restoredPromptTokens = Number.isFinite(Number(rec.lastPromptTokens)) ? Number(rec.lastPromptTokens) : 0;
       if (convId && restoredPromptTokens <= 0 && !this._hasCustomSpawn) {
         restoredPromptTokens = probeTranscriptLastPromptTokens(convId, this._homeDir);
@@ -574,8 +578,9 @@ export class AgyApiClient {
         cwd: String(rec.cwd || this.workspaceDir),
         agentPreset: String(rec.agentPreset || 'qq-chat-v2'),
         conversationId: convId,
+        conversationModel: convModel,
         lastBackend: typeof rec.lastBackend === 'string' ? rec.lastBackend : '',
-        model: typeof rec.model === 'string' && rec.model ? rec.model : this.defaultModel,
+        model: recModel,
         effort: normalizeEffortValue(rec.effort, this.defaultEffort),
         queue: [],
         running: false,
@@ -600,6 +605,7 @@ export class AgyApiClient {
     for (const [sessionId, s] of this._sessions.entries()) {
       sessions[sessionId] = {
         conversationId: s.conversationId || null,
+        conversationModel: s.conversationId ? (s.conversationModel || null) : null,
         lastBackend: s.lastBackend || '',
         model: s.model || this.defaultModel,
         effort: s.effort ?? this.defaultEffort,
@@ -640,6 +646,7 @@ export class AgyApiClient {
         cwd: String(overrides.cwd || this.workspaceDir),
         agentPreset: String(overrides.agentPreset || 'qq-chat-v2'),
         conversationId: null,
+        conversationModel: null,
         model: String(overrides.model || this.defaultModel),
         effort: normalizeEffortValue(overrides.effort, this.defaultEffort),
         queue: [],
@@ -747,6 +754,7 @@ export class AgyApiClient {
     const prevTokens = Number(s.lastPromptTokens) || 0;
     const prevTurns = Number(s.convTurns) || 0;
     s.conversationId = null;
+    s.conversationModel = null;
     s.convTurns = 0;
     s.lastPromptTokens = 0;
     s.rotationCount = (Number(s.rotationCount) || 0) + 1;
@@ -980,7 +988,8 @@ export class AgyApiClient {
   }
 
   setDefaultModel({ model, effort } = {}) {
-    if (typeof model === 'string' && model.trim()) {
+    const modelChanged = typeof model === 'string' && model.trim().length > 0;
+    if (modelChanged) {
       this.defaultModel = model.trim();
     }
     if (effort !== undefined) {
@@ -992,10 +1001,22 @@ export class AgyApiClient {
       const entry = this._warmPool.get(sid);
       if (entry && !entry.busy) this._closeWarmProcess(sid);
     }
+    let rotatedCount = 0;
     for (const session of this._sessions.values()) {
+      const prevBoundModel = session.conversationModel || session.model || '';
       session.model = this.defaultModel;
       session.effort = this.defaultEffort;
       session.updatedAt = now;
+      if (
+        modelChanged
+        && session.conversationId
+        && prevBoundModel
+        && prevBoundModel !== this.defaultModel
+        && (session.lastBackend === 'client-ls' || !this._hasCustomSpawn)
+      ) {
+        const rot = this.rotateSessionConversation(session.sessionId, `切换模型 ${prevBoundModel} -> ${this.defaultModel}`);
+        if (rot?.rotated || rot?.queued) rotatedCount += 1;
+      }
     }
     this._saveState();
     this._emitLive({
@@ -1004,8 +1025,9 @@ export class AgyApiClient {
       key: '',
       model: this.defaultModel,
       effort: this.defaultEffort,
+      rotatedCount,
     });
-    return { model: this.defaultModel, effort: this.defaultEffort };
+    return { model: this.defaultModel, effort: this.defaultEffort, rotatedCount };
   }
 
   // ── Live Viewer API ─────────────────────────────────────────────────────────
@@ -1579,16 +1601,27 @@ export class AgyApiClient {
       if (!sessionId) return this._err('session/invalid', 'sessionId is required');
       const session = this._ensureSessionRecord(sessionId);
       const provider = String(payload?.provider || 'antigravity');
-      const nextModel = typeof payload?.model === 'string' && payload.model.trim()
+      const hasExplicitModel = typeof payload?.model === 'string' && payload.model.trim().length > 0;
+      const nextModel = hasExplicitModel
         ? payload.model.trim()
         : (session.model || this.defaultModel);
       const nextEffort = payload?.reasoningEffort !== undefined
         ? normalizeEffortValue(payload.reasoningEffort, 'none')
         : (session.effort ?? this.defaultEffort);
+      const prevBoundModel = session.conversationModel || session.model || '';
 
       session.model = nextModel;
       session.effort = nextEffort;
       session.updatedAt = Date.now();
+      if (
+        hasExplicitModel
+        && session.conversationId
+        && prevBoundModel
+        && prevBoundModel !== nextModel
+        && (session.lastBackend === 'client-ls' || !this._hasCustomSpawn)
+      ) {
+        this.rotateSessionConversation(sessionId, `切换模型 ${prevBoundModel} -> ${nextModel}`);
+      }
       this._saveState();
 
       this._emitSessionEvent(sessionId, 'model/selection', {
@@ -1818,6 +1851,7 @@ export class AgyApiClient {
     if (session.lastBackend && session.lastBackend !== chosenBackend && session.conversationId) {
       this.log(`[agy-client] 会话 ${session.sessionId} 推理引擎从 ${session.lastBackend} 切换至 ${chosenBackend}，已重置会话绑定`);
       session.conversationId = null;
+      session.conversationModel = null;
       this._closeWarmProcess(session.sessionId);
       this._saveState();
     }
@@ -1920,10 +1954,21 @@ export class AgyApiClient {
     let timedOut = false;
 
     const maybeUpdateConversationId = (convId) => {
-      if (typeof convId === 'string' && convId.trim() && session.conversationId !== convId.trim()) {
-        session.conversationId = convId.trim();
-        session.updatedAt = Date.now();
-        this._saveState();
+      if (typeof convId === 'string' && convId.trim()) {
+        const cleanId = convId.trim();
+        let dirty = false;
+        if (session.conversationId !== cleanId) {
+          session.conversationId = cleanId;
+          dirty = true;
+        }
+        if (session.conversationModel !== turnModel) {
+          session.conversationModel = turnModel;
+          dirty = true;
+        }
+        if (dirty) {
+          session.updatedAt = Date.now();
+          this._saveState();
+        }
       }
     };
 
@@ -2448,6 +2493,27 @@ export class AgyApiClient {
     const turnId = `t-${sessionId}-${turnNumber}-${Date.now().toString(36)}`;
     const turnModel = session.model || this.defaultModel;
     const turnEffort = session.effort ?? this.defaultEffort;
+    // client-ls 会话在服务端强绑定创建时的模型；若目标模型与已绑模型不一致，自动归档旧会话并新建会话，
+    // 防止 Claude 等模型额度耗尽后切到 Gemini 仍续聊旧 Claude conversationId。
+    if (session.conversationId && session.conversationModel && session.conversationModel !== turnModel) {
+      const oldConvId = session.conversationId;
+      const prevBoundModel = session.conversationModel;
+      if (!this._hasCustomSpawn) {
+        void archiveClientConversationQuietly(oldConvId, {
+          fetchImpl: this._fetch,
+          homeDir: this._homeDir,
+        });
+      }
+      session.conversationId = null;
+      session.conversationModel = null;
+      session.convTurns = 0;
+      session.lastPromptTokens = 0;
+      session.rotationCount = (Number(session.rotationCount) || 0) + 1;
+      session.lastRotationReason = `切换模型 ${prevBoundModel} -> ${turnModel}`;
+      session.updatedAt = Date.now();
+      this._saveState();
+      this.log(`[agy-client] 检测到会话 ${this._resolveSessionKey(sessionId) || sessionId} 模型变更 (${prevBoundModel} -> ${turnModel})，已自动归档旧会话并准备新建会话`);
+    }
     const startedAt = Date.now();
     const promptPreview = job.promptText.length > 240 ? `${job.promptText.slice(0, 240)}…` : job.promptText;
     const MAX_PROMPT_CHARS = 28000;
@@ -2488,10 +2554,21 @@ export class AgyApiClient {
     let emittedAnyUsage = false;
 
     const maybeUpdateConvId = (cid) => {
-      if (typeof cid === 'string' && cid.trim() && session.conversationId !== cid.trim()) {
-        session.conversationId = cid.trim();
-        session.updatedAt = Date.now();
-        this._saveState();
+      if (typeof cid === 'string' && cid.trim()) {
+        const cleanId = cid.trim();
+        let dirty = false;
+        if (session.conversationId !== cleanId) {
+          session.conversationId = cleanId;
+          dirty = true;
+        }
+        if (session.conversationModel !== turnModel) {
+          session.conversationModel = turnModel;
+          dirty = true;
+        }
+        if (dirty) {
+          session.updatedAt = Date.now();
+          this._saveState();
+        }
       }
     };
 

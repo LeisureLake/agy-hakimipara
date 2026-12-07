@@ -2006,6 +2006,136 @@ process.stdin.on('end', () => {
     assert.ok(privEvents.length >= 2 && privEvents.every((e) => e.archived === true && e.title === '[QQ猫猫] private:84047590'));
   });
 
+  await test('model switch auto-unbinds old conversationId so Claude quota switch creates fresh session without manual compact', async () => {
+    const fakeHome = path.join(tmpDir, 'home-model-switch');
+    const daemonDir = path.join(fakeHome, '.gemini', 'antigravity', 'daemon');
+    fs.mkdirSync(daemonDir, { recursive: true });
+    fs.writeFileSync(
+      path.join(daemonDir, 'hub_55449.json'),
+      JSON.stringify({ pid: process.pid, httpPort: 55449, csrfToken: 'mock-csrf-switch' }),
+      'utf8',
+    );
+    const stateFile = path.join(tmpDir, 'switch-sessions.json');
+    let convSeq = 0;
+    const createdRequests = [];
+    const archivedIds = [];
+    const mockFetch = async (url, init = {}) => {
+      const body = init.body ? JSON.parse(init.body) : {};
+      const parts = String(url).split('/');
+      const method = `${parts[parts.length - 2].split('.').pop()}/${parts[parts.length - 1]}`;
+      const jsonRes = (obj, status = 200) => ({
+        ok: status >= 200 && status < 300,
+        status,
+        text: async () => JSON.stringify(obj),
+      });
+      if (method === 'LanguageServerService/GetWorkspaceInfos') return jsonRes({ workspaceInfos: [] });
+      if (method === 'LanguageServerService/GetMcpServerStates') {
+        return jsonRes({
+          states: [{ spec: { serverName: 'agy-hakimipara_onebot' }, status: 'MCP_SERVER_STATUS_CONNECTED', tools: [{}] }],
+        });
+      }
+      if (method === 'ConversationService/CreateConversation') {
+        convSeq += 1;
+        const requested = String(body?.model || body?.cascadeConfig?.plannerConfig?.requestedModel?.model || '');
+        createdRequests.push({ seq: convSeq, requested });
+        return jsonRes({ conversation: { id: `conv-${convSeq}-${requested}` } });
+      }
+      if (method === 'ConversationService/UpdateConversation') {
+        if (body?.annotations?.archived === true && body?.conversationId) {
+          archivedIds.push(body.conversationId);
+        }
+        return jsonRes({ ok: true });
+      }
+      if (method === 'ConversationService/GetConversation') {
+        return jsonRes({ state: { runState: 'RUN_STATE_IDLE' } });
+      }
+      if (method === 'LanguageServerService/UpdateConversationAnnotations') {
+        return jsonRes({ ok: true });
+      }
+      if (method === 'LanguageServerService/GetCascadeTrajectory') {
+        return jsonRes({
+          status: 'CASCADE_RUN_STATUS_IDLE',
+          trajectory: {
+            steps: [{
+              type: 'CORTEX_STEP_TYPE_PLANNER_RESPONSE',
+              status: 'CORTEX_STEP_STATUS_DONE',
+              metadata: { generatorModel: 'gemini-3.8-flash-tiered' },
+              plannerResponse: { modifiedResponse: '切换后新窗口已回复' },
+            }],
+          },
+        });
+      }
+      return jsonRes({});
+    };
+
+    const api = new AgyApiClient({
+      workspaceDir: path.join(ROOT, 'cat-workspace'),
+      stateFile,
+      homeDir: fakeHome,
+      fetchImpl: mockFetch,
+      defaultModel: 'claude-sonnet-4-6',
+      executionMode: 'client-ls',
+      turnTimeoutMs: 15_000,
+    });
+
+    const sid = 'qq-group-123456';
+    unwrap(await api.sessions.create({ sessionId: sid, model: 'claude-sonnet-4-6' }), 'create1');
+    const waitTurnDone = () => new Promise((resolve) => {
+      const off = api.subscribeLive((ev) => {
+        if (ev?.sessionId === sid && (ev.type === 'turn_end' || ev.type === 'turn_error')) {
+          off();
+          resolve(ev);
+        }
+      });
+    });
+    const done1 = waitTurnDone();
+    unwrap(await api.sessions.prompt({ sessionId: sid, content: [{ type: 'text', text: '先用 Claude 聊一轮' }] }), 'prompt1');
+    await done1;
+    await new Promise((r) => setImmediate(r));
+
+    const beforeSwitch = unwrap(await api.sessions.list(), 'list-before').items[0];
+    assert.equal(beforeSwitch.conversationId, 'conv-1-claude-sonnet-4-6');
+    assert.equal(beforeSwitch.model, 'claude-sonnet-4-6');
+
+    // 仅改思考强度、不改模型：不解绑会话
+    const effortOnly = api.setDefaultModel({ effort: 'high' });
+    assert.equal(effortOnly.rotatedCount, 0);
+    assert.equal(unwrap(await api.sessions.list(), 'list-effort').items[0].conversationId, 'conv-1-claude-sonnet-4-6');
+
+    // 在控制台切换模型（例如 Claude 额度用完切回 Gemini）：自动解绑并归档旧 Claude 会话 ID
+    const switched = api.setDefaultModel({ model: 'gemini-3.8-flash-tiered', effort: 'medium' });
+    assert.equal(switched.rotatedCount, 1);
+    const afterSwitch = unwrap(await api.sessions.list(), 'list-after').items[0];
+    assert.equal(afterSwitch.model, 'gemini-3.8-flash-tiered');
+    assert.equal(afterSwitch.conversationId, null);
+
+    // 下一轮消息自动以新模型开新会话，无需手动点瘦身
+    const done2 = waitTurnDone();
+    unwrap(await api.sessions.prompt({ sessionId: sid, content: [{ type: 'text', text: '切换后直接发新消息' }] }), 'prompt2');
+    await done2;
+    await new Promise((r) => setImmediate(r));
+
+    const afterTurn2 = unwrap(await api.sessions.list(), 'list-turn2').items[0];
+    assert.equal(afterTurn2.conversationId, 'conv-2-gemini-3.8-flash-tiered');
+    assert.equal(createdRequests.length, 2);
+    assert.equal(createdRequests[0].requested, 'claude-sonnet-4-6');
+    assert.equal(createdRequests[1].requested, 'gemini-3.8-flash-tiered');
+    assert.ok(archivedIds.includes('conv-1-claude-sonnet-4-6'));
+
+    // 双保险测试：即使状态文件里残留了绑定旧模型的会话 ID，切换后再启动发消息也会先解绑重建
+    const staleApi = new AgyApiClient({
+      workspaceDir: path.join(ROOT, 'cat-workspace'),
+      stateFile,
+      homeDir: fakeHome,
+      fetchImpl: mockFetch,
+      defaultModel: 'gemini-3.8-flash-tiered',
+      executionMode: 'client-ls',
+      turnTimeoutMs: 15_000,
+    });
+    unwrap(await staleApi.sessions.selectModel({ sessionId: sid, model: 'gemini-4-argon-low' }), 'selectModel-direct');
+    assert.equal(unwrap(await staleApi.sessions.list(), 'list-select').items[0].conversationId, null);
+  });
+
   console.log(`\nAll ${passed} agy-client tests passed!`);
 } finally {
   fs.rmSync(tmpDir, { recursive: true, force: true });

@@ -348,15 +348,17 @@ export function createSessionsAndLiveRoutes(ctx) {
       }
       atomicWriteJson(configFile, file);
       cfg.dsh = { ...(cfg.dsh ?? {}), provider: nextProvider, model: nextModel, reasoningEffort: nextEffort };
+      let rotatedSessions = 0;
       if (isAgyBackend) {
         cfg.agy = { ...(cfg.agy ?? {}), model: nextModel, effort: nextEffort };
         if (typeof api.setDefaultModel === 'function') {
-          api.setDefaultModel({ model: nextModel, effort: nextEffort });
+          const modelRes = api.setDefaultModel({ model: nextModel, effort: nextEffort });
+          rotatedSessions = Number(modelRes?.rotatedCount) || 0;
         }
       }
       ctx.modelSelectionEpoch += 1;
-      log(`控制台：模型配置已更新（backend=${cfg.backend}, model=${nextModel}, reasoningEffort=${nextEffort}，对已有会话于下一轮生效）`);
-      sendJson({ ok: true, backend: cfg.backend, provider: nextProvider, model: nextModel, reasoningEffort: nextEffort });
+      log(`控制台：模型配置已更新（backend=${cfg.backend}, model=${nextModel}, reasoningEffort=${nextEffort}${rotatedSessions > 0 ? `, 已自动解绑 ${rotatedSessions} 个旧模型会话将在下轮新建` : '，对已有会话于下一轮生效'}）`);
+      sendJson({ ok: true, backend: cfg.backend, provider: nextProvider, model: nextModel, reasoningEffort: nextEffort, rotatedSessions });
       return true;
     }
 

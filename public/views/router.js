@@ -647,33 +647,61 @@ function setConnectionError(error) {
   document.getElementById('metricOnebotHint').textContent = '当前状态可能已过期';
   document.getElementById('onebotWarn').style.display = 'none';
   const alert = document.getElementById('connectionAlert');
-  alert.textContent = error.message === '未授权' ? '访问令牌无效或已取消输入。请使用启动日志中的控制台链接重新打开。' : '无法连接桥接服务，当前显示的是上次同步结果。请检查桥接是否运行，再点击右上角刷新。';
+  alert.textContent = error.message === '未授权' ? '访问令牌无效或已取消输入。请使用启动日志中的控制台链接重新打开。' : '无法连接桥接服务，当前显示的是上次同步结果。请检查桥接是否运行，或刷新页面重试。';
   alert.hidden = false;
   renderSidebarServiceMonitor(null);
 }
 document.getElementById('refreshConsole').addEventListener('click', async function () {
+  if (!(await uiConfirm('确定重启插件后台服务吗？\n白名单、角色卡与猫猫记忆均会完整保留。'))) return;
   this.disabled = true;
-  if (typeof window.triggerPageCardCascade === 'function') {
-    window.triggerPageCardCascade(currentConsolePage);
+  if (typeof showConsoleToast === 'function') {
+    showConsoleToast('🔄 正在重启插件后台…');
   }
-  const tasks = [refresh(), refreshSessions(), refreshPending(), refreshSocialStatus(), refreshV2Activity(), refreshDshModel(false), refreshOverviewCostMetric({ force: true })];
-  if (currentConsolePage === 'persona') {
-    tasks.push(refreshRoles({ force: true }));
-    if (typeof refreshSharedMemory === 'function') tasks.push(refreshSharedMemory({ fillForm: false }));
+  try {
+    try {
+      await api('/api/restart', 'POST', {});
+    } catch {}
+    await new Promise((r) => setTimeout(r, 1200));
+    let restarted = false;
+    for (let i = 0; i < 18; i += 1) {
+      try {
+        const st = await api('/api/status');
+        if (st?.ok !== false) {
+          restarted = true;
+          break;
+        }
+      } catch {}
+      await new Promise((r) => setTimeout(r, 800));
+    }
+    if (restarted) {
+      if (typeof window.triggerPageCardCascade === 'function') {
+        window.triggerPageCardCascade(currentConsolePage);
+      }
+      const tasks = [refresh(), refreshSessions(), refreshPending(), refreshSocialStatus(), refreshV2Activity(), refreshDshModel(false), refreshOverviewCostMetric({ force: true })];
+      if (currentConsolePage === 'persona') {
+        tasks.push(refreshRoles({ force: true }));
+        if (typeof refreshSharedMemory === 'function') tasks.push(refreshSharedMemory({ fillForm: false }));
+      }
+      if (currentConsolePage === 'memory' && typeof refreshSqliteMemoryOverview === 'function') {
+        tasks.push(refreshSqliteMemoryOverview());
+      }
+      if (currentConsolePage === 'sessions') {
+        if (typeof loadOnboardingConfig === 'function') tasks.push(loadOnboardingConfig());
+        if (typeof fetchContactsQuietly === 'function') tasks.push(fetchContactsQuietly({ manual: false }));
+      }
+      if (currentConsolePage === 'bilibili' && typeof refreshBiliAdmin === 'function') tasks.push(refreshBiliAdmin({ verify: true, fillForm: false }));
+      if (currentConsolePage === 'douyin' && typeof refreshDouyinAdmin === 'function') tasks.push(refreshDouyinAdmin({ fillForm: false }));
+      if (currentConsolePage === 'live' && typeof refreshLiveStatus === 'function') tasks.push(refreshLiveStatus());
+      await Promise.allSettled(tasks);
+      if (typeof showConsoleToast === 'function') {
+        showConsoleToast('✅ 插件已重启完成');
+      }
+    } else if (typeof showConsoleToast === 'function') {
+      showConsoleToast('⚠️ 重启指令已发送，后台仍在启动中，请稍候片刻');
+    }
+  } finally {
+    this.disabled = false;
   }
-  if (currentConsolePage === 'memory' && typeof refreshSqliteMemoryOverview === 'function') {
-    tasks.push(refreshSqliteMemoryOverview());
-  }
-  if (currentConsolePage === 'sessions') {
-    if (typeof loadOnboardingConfig === 'function') tasks.push(loadOnboardingConfig());
-    if (typeof fetchContactsQuietly === 'function') tasks.push(fetchContactsQuietly({ manual: false }));
-  }
-  if (currentConsolePage === 'bilibili' && typeof refreshBiliAdmin === 'function') tasks.push(refreshBiliAdmin({ verify: true, fillForm: false }));
-  if (currentConsolePage === 'douyin' && typeof refreshDouyinAdmin === 'function') tasks.push(refreshDouyinAdmin({ fillForm: false }));
-  if (currentConsolePage === 'live' && typeof refreshLiveStatus === 'function') tasks.push(refreshLiveStatus());
-  await Promise.allSettled(tasks);
-  this.disabled = false;
-  if (document.getElementById('connectionAlert').hidden) showConsoleToast('运行状态已刷新');
 });
 
 // Attach real accessible names to the original form controls, including paired min/max inputs.
