@@ -860,6 +860,7 @@ async function applyV2WakeEcoPreset(presetId) {
       sticker: {
         enabled: true,
         includeInPrompt: true,
+        sendProbability: 1,
       },
       wake: {
         defaultMode: 'diving',

@@ -16,7 +16,7 @@ import {
   normalizeSlangScope,
   SLANG_STATUS,
 } from '../slang-learner.js';
-import { formatStickerList, stickerForScope } from '../sticker-lib.js';
+import { evaluateStickerTurnGate, formatStickerList, stickerForScope } from '../sticker-lib.js';
 import {
   describeAudio,
   inspectAudio,
@@ -613,6 +613,20 @@ export function createSocialV2MediaRoutes(ctx) {
       const now = Date.now();
       try {
       const st = ctx.getSocialV2State(key);
+        const stickerGate = evaluateStickerTurnGate(st, ctx.cfg.socialV2?.sticker?.sendProbability);
+        if (!stickerGate.allowed) {
+          ctx.log(`[sticker] 工具发送表情被概率门控略过 ${key}: ${stickerId} (prob=${Math.round(stickerGate.probability * 100)}%)`);
+          sendJson({
+            ok: true,
+            key,
+            sent: 0,
+            failed: 0,
+            skippedByProbability: true,
+            probability: stickerGate.probability,
+            nextAction: '本次表情未命中控制台设定的表情包发送概率，已由网关自动略过。请勿再次调用 qq_send_sticker 重试；若本轮尚未发送文字且需要回应对方，请改用 qq_send_message 发送文字回复，否则直接调用 qq_mark_read 结束本轮。',
+          });
+          return true;
+        }
         const maxPerMinute = Number(sendCfg.maxSendPerMinute) || 0;
         const maxPerHour = Number(sendCfg.maxSendPerHour) || 0;
         const recentMinute = (st.sendTimes || []).filter((t) => now - t < 60000).length;

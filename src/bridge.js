@@ -78,6 +78,8 @@ import {
   formatStickerList,
   buildStickerContext,
   buildStickerStrategyHint,
+  evaluateStickerTurnGate,
+  normalizeStickerSendProbability,
   applyStickerNote,
   markStickerUsed
 } from './sticker-lib.js';
@@ -950,6 +952,7 @@ function loadConfig() {
         maxListCount: 100,         // qq_list_stickers 单次最大返回数
         includeInPrompt: true,     // 是否在 qq_get_prompt / 唤醒提示里附带表情摘要与策略
         promptMaxStickers: 8,      // 提示里最多列出的常用表情数
+        sendProbability: 1,        // 表情包发送概率上限（0~1 网关硬门控，1 = 不限）
         collect: {
           enabled: true,           // AI 收藏他人表情总开关
           maxPerMinute: 2,         // 每分钟最多收藏次数
@@ -1078,6 +1081,7 @@ function loadConfig() {
     maxListCount: 100,
     includeInPrompt: true,
     promptMaxStickers: 8,
+    sendProbability: 1,
     collect: {
       enabled: true,
       maxPerMinute: 2,
@@ -1094,6 +1098,7 @@ function loadConfig() {
       ...((cfg.socialV2?.sticker?.collect) ?? {})
     }
   };
+  cfg.socialV2.sticker.sendProbability = normalizeStickerSendProbability(cfg.socialV2.sticker.sendProbability, 1);
 
   // socialV2.media：图片/表情的数量与体积上限。旧配置没有这一段，必须深度合并出默认值，
   // 否则 `{...defaults, ...file.socialV2}` 里缺失的 media 会取到 undefined（等于无上限判断）。
@@ -2377,7 +2382,15 @@ async function main() {
     } catch (error) {
       throw new Error(`表情 ${entry.id} 的图片读取失败：${error?.message ?? error}`);
     }
-    segments.push({ type: 'image', data: { file: 'base64://' + image.buffer.toString('base64') } });
+    segments.push({
+      type: 'image',
+      data: {
+        file: 'base64://' + image.buffer.toString('base64'),
+        sub_type: 1,
+        subType: 1,
+        summary: '[动画表情]',
+      },
+    });
     const action = kind === 'private' ? 'send_private_msg' : 'send_group_msg';
     const params = kind === 'private' ? { user_id: Number(id), message: segments } : { group_id: Number(id), message: segments };
     let sendResolve;
@@ -9564,9 +9577,16 @@ async function main() {
     const participationLine = participationText ? `${participationText}\n\n` : '';
     const antiAiLine = '【反AI味】你不是客服：不用有求必应，可以装傻、已读乱回、拒绝推荐；少用“一绝/真管用/保证/绝对”这类词。\n\n';
     const stickerCfg = cfg.socialV2?.sticker ?? {};
-    const stickerLine = stickerCfg.enabled !== false && stickerCfg.includeInPrompt !== false
-      ? `${buildStickerStrategyHint()}\n${buildStickerContext(stickerEntries, stickerCfg.promptMaxStickers ?? 8, key)}\n\n`
-      : '';
+    const stickerGate = stickerCfg.enabled !== false
+      ? evaluateStickerTurnGate(st, stickerCfg.sendProbability, { forceNew: true })
+      : { allowed: false, probability: 0 };
+    const stickerLine = stickerCfg.enabled === false
+      ? ''
+      : (!stickerGate.allowed
+        ? `【表情包频控】本轮已按控制台表情包概率设置（${Math.round(stickerGate.probability * 100)}%）设为纯文字回合，请勿调用 qq_send_sticker 或在 qq_send_message 中传 stickerId。\n\n`
+        : (stickerCfg.includeInPrompt !== false
+          ? `${buildStickerStrategyHint(stickerGate.probability)}\n${buildStickerContext(stickerEntries, stickerCfg.promptMaxStickers ?? 8, key)}\n\n`
+          : ''));
     const imageGenLine = (v2ToolEnabled('codexGenerateImage') && resolveCodexBinary())
       ? '【AI 画图与改图】当有人让你用 Codex / GPT 画图、生图，或参考群内某张图改图/二创时，直接调用 qq_codex_generate_image(key, prompt, token, referenceMessageIds?, shape?, replyToMessageId?) 即可一步生成并发出（无需再调 qq_send_generated_image）；普通生图也可用 image-generator 子代理配合 qq_send_generated_image。\n\n'
       : '';
@@ -9579,9 +9599,12 @@ async function main() {
     const replyLine = (replyTiming.remainingQuietMs > 2000 && (preSleepEnabled || lastMsgUnfinished))
       ? `【首回复节奏】对方话似乎没说完，如需等对方补完可调 qq_wait_for_messages(purpose="reply", quietMs=${replyTiming.quietMs})；若意思已清楚请直接处理。\n\n`
       : '【首回复节奏】无需调用 qq_wait_for_messages 等待，请直接处理消息并一步收尾！\n\n';
+    const stickerStepDesc = stickerGate.allowed
+      ? '与可选 `stickerId`，1 次调用同步完成「发文字 + 配表情 + 标已读收尾」'
+      : '，1 次调用同步完成「发文字 + 标已读收尾」（本轮不附带表情包）';
     const preSleepLine = preSleepEnabled
       ? `【沉睡前强制等待】这是决定潜水收尾时的步骤，不是首回复的前置条件。除非对方明确说“不聊了/晚安/下了/拜拜”等结束语，否则每次设置潜水/下一次唤醒前，必须先调用 qq_wait_for_messages(timeoutMs=${preSleepMs}) 完成一次沉睡前观察；回复前 purpose="reply" 的短静默不能代替这次完整观察。若 ${Math.round(preSleepMs / 60000)} 分钟内没人说话，返回 preSleepWaitSatisfied=true，可以设置下一次唤醒并沉睡；若期间有人发新消息，先查看返回的 newMessages——判断不需要你参与就可以直接沉睡，若你选择参与回复，则下次想睡时需要重新等待观察窗口。\n\n`
-      : '【一步极速省流协议】① 发言时必须在 `qq_send_message` 中直接传入 `throughSeq`（取下方快照的 `readThroughSeq`）与可选 `stickerId`，1 次调用同步完成「发文字 + 配表情 + 标已读收尾」，严禁发完后再单独调 `qq_mark_read`！② 决定不发言潜水时，直接调 1 次 `qq_mark_read(throughSeq)` 即可结束回合，**严禁调用 `qq_wait_for_messages` 长等待蹲守**！③ 工具收尾完成后立即停止输出，**严禁在普通文本中输出任何行动总结或状态汇报**！\n\n';
+      : `【一步极速省流协议】① 发言时必须在 \`qq_send_message\` 中直接传入 \`throughSeq\`（取下方快照的 \`readThroughSeq\`）${stickerStepDesc}，严禁发完后再单独调 \`qq_mark_read\`！② 决定不发言潜水时，直接调 1 次 \`qq_mark_read(throughSeq)\` 即可结束回合，**严禁调用 \`qq_wait_for_messages\` 长等待蹲守**！③ 工具收尾完成后立即停止输出，**严禁在普通文本中输出任何行动总结或状态汇报**！\n\n`;
     const lastAiMin = st.lastAiReplyAt ? Math.max(0, Math.round((Date.now() - Number(st.lastAiReplyAt)) / 60000)) : null;
     const statusBits = [`未读 ${(st.unread || []).length} 条`];
     if (lastMsg) {

@@ -11,7 +11,12 @@ import {
 import { truncateText } from '../md-to-plain.js';
 import { SENSITIVE_RE } from '../sensitive.js';
 import { buildSlangContext } from '../slang-learner.js';
-import { buildStickerContext, buildStickerStrategyHint } from '../sticker-lib.js';
+import {
+  buildStickerContext,
+  buildStickerStrategyHint,
+  evaluateStickerTurnGate,
+  normalizeStickerSendProbability,
+} from '../sticker-lib.js';
 
 /**
  * 创建二代自主社交核心配置、读写、唤醒控制与交互路由处理器。
@@ -144,6 +149,12 @@ export function createSocialV2CoreRoutes(ctx) {
         if (merged.sticker.maxListCount !== undefined) merged.sticker.maxListCount = Math.min(500, Math.max(1, merged.sticker.maxListCount));
         if (merged.sticker.promptMaxStickers !== undefined) merged.sticker.promptMaxStickers = Math.min(30, Math.max(1, merged.sticker.promptMaxStickers));
         if (merged.sticker.includeInPrompt !== undefined) merged.sticker.includeInPrompt = merged.sticker.includeInPrompt === true;
+        if (merged.sticker.sendProbability !== undefined) {
+          merged.sticker.sendProbability = normalizeStickerSendProbability(
+            merged.sticker.sendProbability,
+            current.sticker?.sendProbability ?? 1,
+          );
+        }
         if (body.sticker.collect && typeof body.sticker.collect === 'object') {
           merged.sticker.collect = { ...(current.sticker?.collect ?? {}), ...body.sticker.collect };
           if (merged.sticker.collect.enabled !== undefined) merged.sticker.collect.enabled = merged.sticker.collect.enabled === true;
@@ -461,12 +472,29 @@ export function createSocialV2CoreRoutes(ctx) {
           entries: slangList,
           block: buildSlangContext(ctx.slangEntries, ctx.cfg.slang?.injectMax ?? 8, key)
         },
-        stickers: {
-          enabled: ctx.cfg.socialV2?.sticker?.enabled !== false,
-          total: ctx.stickerEntries.length,
-          context: ctx.cfg.socialV2?.sticker?.includeInPrompt !== false ? buildStickerContext(ctx.stickerEntries, ctx.cfg.socialV2?.sticker?.promptMaxStickers ?? 8, key) : '',
-          strategy: ctx.cfg.socialV2?.sticker?.includeInPrompt !== false ? buildStickerStrategyHint() : ''
-        },
+        stickers: (() => {
+          const stickerAllowed = ctx.cfg.socialV2?.sticker?.enabled !== false;
+          const stickerGate = stickerAllowed
+            ? evaluateStickerTurnGate(st, ctx.cfg.socialV2?.sticker?.sendProbability)
+            : { allowed: false, probability: 0 };
+          if (stickerAllowed && !stickerGate.allowed) {
+            return {
+              enabled: false,
+              blockedByProbability: true,
+              probability: stickerGate.probability,
+              total: 0,
+              context: '',
+              strategy: '本轮已按控制台表情包发送概率限制设为纯文字回合，请勿调用表情工具。',
+            };
+          }
+          return {
+            enabled: stickerAllowed,
+            probability: stickerGate.probability,
+            total: ctx.stickerEntries.length,
+            context: ctx.cfg.socialV2?.sticker?.includeInPrompt !== false ? buildStickerContext(ctx.stickerEntries, ctx.cfg.socialV2?.sticker?.promptMaxStickers ?? 8, key) : '',
+            strategy: ctx.cfg.socialV2?.sticker?.includeInPrompt !== false ? buildStickerStrategyHint(stickerGate.probability) : '',
+          };
+        })(),
         // 语音库摘要：让 AI 一开始就知道有哪些语音可发（真发之前用 qq_list_voices 看详情）。
         voices: ctx.cfg.socialV2?.voice?.enabled === false ? { enabled: false } : {
           enabled: true,
@@ -1175,34 +1203,43 @@ export function createSocialV2CoreRoutes(ctx) {
         const sentMessages = await ctx.sendMessagesV2(key, messages, delays, actualReplyToMessageId, atUserId);
         ctx.recordSentMessagesV2(key, sentMessages);
         let sentStickerEntry = null;
+        let stickerSkippedByProbability = false;
+        let stickerGateProb = 1;
         const optStickerId = typeof body.stickerId === 'string' ? body.stickerId.trim() : '';
         if (optStickerId && sentMessages.length > 0 && ctx.cfg.socialV2?.sticker?.enabled !== false && ctx.v2ToolEnabled('sendSticker')) {
-          try {
-            await new Promise((r) => setTimeout(r, 900));
-            const sRes = await ctx.sendStickerV2(key, optStickerId, {});
-            sentStickerEntry = sRes.entry || { id: optStickerId };
-            const sLabel = sentStickerEntry?.desc || sentStickerEntry?.localNote || '表情包';
-            st.recentMessages.push({
-              messageId: sRes.messageId ? String(sRes.messageId) : null,
-              sender: '我',
-              text: truncateText(`[表情包:${sLabel}]`, 200),
-              plain: truncateText(`[表情包:${sLabel}]`, 200),
-              quoteTargetIsSelf: false,
-              isOwner: false,
-              ownerLabel: '',
-              isSelf: true,
-              media: [],
-              hasMedia: false,
-              forwardIds: [],
-              hasForward: false,
-              sticker: { id: sentStickerEntry?.id || optStickerId, desc: sentStickerEntry?.desc || '', localNote: sentStickerEntry?.localNote || '' },
-              time: Date.now(),
-            });
-            const rLim = Number(ctx.cfg.socialV2?.context?.recentLimit) || 100;
-            if (st.recentMessages.length > rLim) st.recentMessages.splice(0, st.recentMessages.length - rLim);
-            st.sendTimes.push(Date.now());
-          } catch (sErr) {
-            ctx.log(`[reserved2] qq_send_message 附带表情 ${optStickerId} 发送失败: ${sErr?.message ?? sErr}`);
+          const stickerGate = evaluateStickerTurnGate(st, ctx.cfg.socialV2?.sticker?.sendProbability);
+          stickerGateProb = stickerGate.probability;
+          if (!stickerGate.allowed) {
+            stickerSkippedByProbability = true;
+            ctx.log(`[sticker] ${key} qq_send_message 附带表情 ${optStickerId} 未命中发送概率 (${Math.round(stickerGate.probability * 100)}%)，已按硬门控略过`);
+          } else {
+            try {
+              await new Promise((r) => setTimeout(r, 900));
+              const sRes = await ctx.sendStickerV2(key, optStickerId, {});
+              sentStickerEntry = sRes.entry || { id: optStickerId };
+              const sLabel = sentStickerEntry?.desc || sentStickerEntry?.localNote || '表情包';
+              st.recentMessages.push({
+                messageId: sRes.messageId ? String(sRes.messageId) : null,
+                sender: '我',
+                text: truncateText(`[表情包:${sLabel}]`, 200),
+                plain: truncateText(`[表情包:${sLabel}]`, 200),
+                quoteTargetIsSelf: false,
+                isOwner: false,
+                ownerLabel: '',
+                isSelf: true,
+                media: [],
+                hasMedia: false,
+                forwardIds: [],
+                hasForward: false,
+                sticker: { id: sentStickerEntry?.id || optStickerId, desc: sentStickerEntry?.desc || '', localNote: sentStickerEntry?.localNote || '' },
+                time: Date.now(),
+              });
+              const rLim = Number(ctx.cfg.socialV2?.context?.recentLimit) || 100;
+              if (st.recentMessages.length > rLim) st.recentMessages.splice(0, st.recentMessages.length - rLim);
+              st.sendTimes.push(Date.now());
+            } catch (sErr) {
+              ctx.log(`[reserved2] qq_send_message 附带表情 ${optStickerId} 发送失败: ${sErr?.message ?? sErr}`);
+            }
           }
         }
 
@@ -1251,6 +1288,7 @@ export function createSocialV2CoreRoutes(ctx) {
           delays,
           quoted: quotedInfo,
           ...(sentStickerEntry ? { sticker: sentStickerEntry } : {}),
+          ...(stickerSkippedByProbability ? { stickerSkippedByProbability: true, stickerProbability: stickerGateProb } : {}),
           ...(autoMarkedRead ? {
             markedRead: true,
             markedCount,

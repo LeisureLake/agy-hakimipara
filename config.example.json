@@ -208,6 +208,7 @@
       "maxListCount": 250,
       "includeInPrompt": true,
       "promptMaxStickers": 8,
+      "sendProbability": 1,
       "collect": {
         "enabled": true,
         "maxPerMinute": 2,

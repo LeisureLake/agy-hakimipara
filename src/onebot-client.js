@@ -202,6 +202,19 @@ export function image(file, extra = {}) {
   return [{ type: 'image', data: { file: String(file ?? ''), ...extra } }];
 }
 
+export function sticker(file, extra = {}) {
+  return [{
+    type: 'image',
+    data: {
+      file: String(file ?? ''),
+      sub_type: 1,
+      subType: 1,
+      summary: '[动画表情]',
+      ...extra,
+    },
+  }];
+}
+
 export function record(file, extra = {}) {
   return [{ type: 'record', data: { file: String(file ?? ''), ...extra } }];
 }

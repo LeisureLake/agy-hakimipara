@@ -204,6 +204,15 @@ function syncWakeSliderLabels() {
     const directFloor = Math.max(lim * 3, 60);
     hourLabel.textContent = `${lim} 次/时（@ 独立保底 ${directFloor} 次）`;
   }
+  const stickerSlider = document.getElementById('v2StickerProbSlider');
+  const stickerLabel = document.getElementById('v2StickerProbSliderVal');
+  if (stickerSlider && stickerLabel) {
+    setLgSliderPct(stickerSlider);
+    const pct = Math.max(0, Math.min(100, Math.round(Number(stickerSlider.value) ?? 100)));
+    stickerLabel.textContent = pct === 0
+      ? '0%（已硬性禁发表情包）'
+      : (pct >= 100 ? '100%（不限，按语境自主发）' : `${pct}%（最多 ${pct}% 回复回合允许配表情）`);
+  }
 }
 
 document.getElementById('v2ProbSlider')?.addEventListener('input', function () {
@@ -218,13 +227,24 @@ document.getElementById('v2HourLimitSlider')?.addEventListener('input', function
   syncWakeSliderLabels();
 });
 
+document.getElementById('v2StickerProbSlider')?.addEventListener('input', function () {
+  const spInput = document.getElementById('v2StickerSendProb');
+  if (spInput) spInput.value = (Number(this.value) / 100).toFixed(2);
+  syncWakeSliderLabels();
+  if (typeof updateV2PromptOverheadCard === 'function') updateV2PromptOverheadCard();
+});
+
 document.getElementById('v2ApplyWakeSlidersBtn')?.addEventListener('click', async function () {
   const probSlider = document.getElementById('v2ProbSlider');
   const hourSlider = document.getElementById('v2HourLimitSlider');
+  const stickerSlider = document.getElementById('v2StickerProbSlider');
   const msgEl = document.getElementById('v2SliderMsg');
   if (!probSlider || !hourSlider) return;
   const prob = Number((Number(probSlider.value) / 100).toFixed(2));
   const hourLimit = Math.max(5, Math.min(60, Math.round(Number(hourSlider.value) || 12)));
+  const stickerProb = stickerSlider
+    ? Math.min(1, Math.max(0, Number((Number(stickerSlider.value) / 100).toFixed(2))))
+    : null;
   this.disabled = true;
   if (msgEl) {
     msgEl.textContent = '保存并同步中…';
@@ -236,17 +256,19 @@ document.getElementById('v2ApplyWakeSlidersBtn')?.addEventListener('click', asyn
         recommendedProbability: prob,
         maxWakePerHour: hourLimit,
       },
+      ...(stickerProb !== null ? { sticker: { sendProbability: stickerProb } } : {}),
       forceSyncSessions: true,
     });
     if (r && r.ok) {
       if (typeof loadV2Config === 'function') await loadV2Config();
       if (typeof renderV2WakeMonitor === 'function') void renderV2WakeMonitor();
       const countText = r.forceSyncedCount ? `，已刷新 ${r.forceSyncedCount} 个存量会话` : '';
+      const stkText = stickerProb !== null ? ` · 表情 ${Math.round(stickerProb * 100)}%` : '';
       if (msgEl) {
-        msgEl.textContent = `✅ 已设为 ${Math.round(prob * 100)}% / 每小时 ${hourLimit} 次${countText}`;
+        msgEl.textContent = `✅ 已设为 ${Math.round(prob * 100)}% / 每小时 ${hourLimit} 次${stkText}${countText}`;
         msgEl.className = 'meta ok';
       }
-      showConsoleToast(`✅ 唤醒频率已更新（${Math.round(prob * 100)}%，每小时上限 ${hourLimit} 次${countText}）`);
+      showConsoleToast(`✅ 唤醒与表情频率已更新（${Math.round(prob * 100)}%，每小时上限 ${hourLimit} 次${stkText}${countText}）`);
     } else {
       if (msgEl) {
         msgEl.textContent = '❌ ' + (r?.error || '保存失败');

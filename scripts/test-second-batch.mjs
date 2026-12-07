@@ -33,6 +33,7 @@ import { computeImageDHash, findDuplicateStickers, hammingDistanceHex, importSti
 import { buildAgyCliEnv, resolveAgyBinary, resolvePinnedAgyBinary } from '../src/agy-client.js';
 import { shouldRefreshMcpOnToolError } from '../src/client-ls-runner.js';
 import { compressImageForSticker, sniffImage } from '../src/media-normalize.js';
+import { buildStickerStrategyHint, evaluateStickerTurnGate, normalizeStickerSendProbability } from '../src/sticker-lib.js';
 import { resolveFfmpeg } from '../src/voice-core.js';
 import {
   detectAudioFormat,
@@ -1974,4 +1975,96 @@ test('media-pipeline imports & helpers: bridge.js and social-v2-media.js import 
   ]);
   assert.equal(mimeFromBuffer(png1x1), 'image/png');
   assert.deepEqual(getImageDimensions(png1x1), { width: 1, height: 1 });
+});
+
+test('sticker sub_type: 1, sendProbability gate & config clamping', async () => {
+  const bridgeSrc = fs.readFileSync(path.join(process.cwd(), 'src', 'bridge.js'), 'utf8');
+  const extractFnSlice = (startMarker, endMarker) => {
+    const start = bridgeSrc.indexOf(startMarker);
+    const end = bridgeSrc.indexOf(endMarker, start);
+    assert.ok(start >= 0 && end > start, `missing slice ${startMarker}..${endMarker}`);
+    return bridgeSrc.slice(start, end);
+  };
+  const stickerFn = extractFnSlice('async function sendStickerV2(', 'function resolveSelfAvatarPath(');
+  const selfImgFn = extractFnSlice('async function sendSelfImageV2(', 'const genImageSendTimes');
+  const genImgFn = extractFnSlice('async function sendGeneratedImageV2(', 'async function sendWebImageV2(');
+  const webImgFn = extractFnSlice('async function sendWebImageV2(', '// 更新本地 AI 认知');
+
+  assert.match(stickerFn, /sub_type:\s*1/);
+  assert.match(stickerFn, /subType:\s*1/);
+  assert.match(stickerFn, /summary:\s*'\[动画表情\]'/);
+  for (const [label, body] of [['sendSelfImageV2', selfImgFn], ['sendGeneratedImageV2', genImgFn], ['sendWebImageV2', webImgFn]]) {
+    assert.ok(!/sub_type\s*:/.test(body), `${label} must not set sub_type: 1`);
+  }
+
+  assert.equal(normalizeStickerSendProbability(undefined, 1), 1);
+  assert.equal(normalizeStickerSendProbability(-0.5, 1), 0);
+  assert.equal(normalizeStickerSendProbability(1.8, 1), 1);
+  assert.equal(normalizeStickerSendProbability(0.35, 1), 0.35);
+
+  const stZero = {};
+  assert.equal(evaluateStickerTurnGate(stZero, 0).allowed, false);
+  const stFull = {};
+  assert.equal(evaluateStickerTurnGate(stFull, 1).allowed, true);
+
+  let rolls = 0;
+  const seq = [0.2, 0.9];
+  const mockRng = () => seq[rolls++] ?? 0.9;
+  const stMid = {};
+  const g1 = evaluateStickerTurnGate(stMid, 0.5, { forceNew: true, nowMs: 1000, ttlMs: 45000, rng: mockRng });
+  const g2 = evaluateStickerTurnGate(stMid, 0.5, { forceNew: false, nowMs: 20_000, ttlMs: 45000, rng: mockRng });
+  assert.equal(g1.allowed, true);
+  assert.equal(g1.rolledNow, true);
+  assert.equal(g2.allowed, true);
+  assert.equal(g2.rolledNow, false);
+  assert.equal(rolls, 1);
+
+  const g3 = evaluateStickerTurnGate(stMid, 0.5, { forceNew: true, nowMs: 25_000, ttlMs: 45000, rng: mockRng });
+  assert.equal(g3.allowed, false);
+  assert.equal(g3.rolledNow, true);
+  assert.equal(rolls, 2);
+
+  // buildStickerStrategyHint(1) 必须保持无额外尾部提示，确保既有预算测试零漂移
+  assert.equal(buildStickerStrategyHint(1), buildStickerStrategyHint());
+  assert.match(buildStickerStrategyHint(0.3), /30%/);
+
+  const tmpRoot = fs.mkdtempSync(path.join(os.tmpdir(), 'hakimi-sticker-prob-'));
+  try {
+    const cfgObj = { socialV2: { sticker: { enabled: true, sendProbability: 1 } } };
+    const handle = createSocialV2CoreRoutes({
+      ROOT: tmpRoot,
+      cfg: cfgObj,
+      currentMode: 'reserved2',
+      WAKE_TRIGGER_KEYS: ['atMention'],
+      readConfigObject: () => ({ socialV2: cfgObj.socialV2 }),
+      atomicWriteJson: (fp, data) => fs.writeFileSync(fp, JSON.stringify(data), 'utf8'),
+      silenceJudge: { updateConfig: (c) => c },
+      socialV2: { conversations: new Map() },
+      initialPrompts: new Map(),
+      initialPromptMaxChars: () => 2000,
+      initialPromptsWritable: true,
+      getSocialV2State: () => null,
+      cancelReplyCheckV2: () => {},
+      setupSleepTimerV2: () => {},
+      saveSocialV2State: () => {},
+      refreshAllDefaultWakeConfigsV2: () => {},
+      cancelProactiveCheckV2: () => {},
+      scheduleProactiveCheckV2: () => {},
+      log: () => {},
+    });
+    for (const [input, expected] of [[-0.5, 0], [1.8, 1], [0.35, 0.35]]) {
+      let resp = null;
+      const handled = await handle(
+        { method: 'POST', headers: {} },
+        {},
+        new URL('http://127.0.0.1:3120/api/socialV2/config'),
+        { readBody: async () => ({ sticker: { sendProbability: input } }), sendJson: (o) => { resp = o; } },
+      );
+      assert.equal(handled, true);
+      assert.equal(resp?.ok, true);
+      assert.equal(cfgObj.socialV2.sticker.sendProbability, expected);
+    }
+  } finally {
+    try { fs.rmSync(tmpRoot, { recursive: true, force: true, maxRetries: 5, retryDelay: 40 }); } catch {}
+  }
 });

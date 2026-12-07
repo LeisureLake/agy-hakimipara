@@ -29,6 +29,10 @@ function updateV2PromptOverheadCard() {
   const stickerEnabled = document.getElementById('v2StickerEnabled')?.checked !== false;
   const stickerInclude = document.getElementById('v2StickerIncludePrompt')?.checked !== false;
   const stickerMax = readV2Int('v2StickerPromptMax', 8, 0, 30);
+  const rawStickerProb = document.getElementById('v2StickerSendProb')?.value;
+  const stickerSendProb = (rawStickerProb !== '' && rawStickerProb != null && Number.isFinite(Number(rawStickerProb)))
+    ? Math.min(1, Math.max(0, Number(rawStickerProb)))
+    : 1;
   const recOn = document.getElementById('v2ProvideRecommendations')?.checked !== false;
   const preSleepOn = document.getElementById('v2PreSleepWaitEnabled')?.checked === true;
   const proactiveOn = document.getElementById('v2ProactiveEnabled')?.checked === true;
@@ -37,7 +41,7 @@ function updateV2PromptOverheadCard() {
   const curTok = baseTok
     + schemaTok
     + unreadLimit * 28
-    + (stickerEnabled && stickerInclude ? stickerMax * 24 : 0)
+    + (stickerEnabled && stickerInclude ? Math.round(stickerMax * 24 * stickerSendProb) : 0)
     + (recOn ? 160 : 0)
     + (preSleepOn ? 110 : 0)
     + (proactiveOn ? 120 : 0);
@@ -176,6 +180,14 @@ async function loadV2Config() {
     document.getElementById('v2StickerMaxList').value = stk.maxListCount ?? 100;
     document.getElementById('v2StickerPromptMax').value = stk.promptMaxStickers ?? 8;
     document.getElementById('v2StickerIncludePrompt').checked = stk.includeInPrompt !== false;
+    const stkProb = stk.sendProbability !== undefined && Number.isFinite(Number(stk.sendProbability))
+      ? Math.min(1, Math.max(0, Number(stk.sendProbability)))
+      : 1;
+    const stkProbInput = document.getElementById('v2StickerSendProb');
+    if (stkProbInput) stkProbInput.value = stkProb;
+    const stkProbSlider = document.getElementById('v2StickerProbSlider');
+    if (stkProbSlider) stkProbSlider.value = String(Math.round(stkProb * 100));
+    if (typeof syncWakeSliderLabels === 'function') syncWakeSliderLabels();
     const stkCollect = stk.collect || {};
     document.getElementById('v2StickerCollectEnabled').checked = stkCollect.enabled !== false;
     document.getElementById('v2StickerCollectPerMin').value = stkCollect.maxPerMinute ?? 2;
@@ -277,6 +289,11 @@ async function saveV2Config() {
       maxListCount: Math.min(500, Math.max(1, Math.round(Number(document.getElementById('v2StickerMaxList').value) || 100))),
       includeInPrompt: document.getElementById('v2StickerIncludePrompt').checked,
       promptMaxStickers: Math.min(30, Math.max(1, Math.round(Number(document.getElementById('v2StickerPromptMax').value) || 8))),
+      sendProbability: (() => {
+        const raw = document.getElementById('v2StickerSendProb')?.value;
+        const n = (raw !== '' && raw != null && Number.isFinite(Number(raw))) ? Number(raw) : 1;
+        return Math.min(1, Math.max(0, Number(n.toFixed(4))));
+      })(),
       collect: {
         enabled: document.getElementById('v2StickerCollectEnabled').checked,
         maxPerMinute: Math.max(0, Math.round(Number(document.getElementById('v2StickerCollectPerMin').value) || 0)),
@@ -1213,3 +1230,12 @@ function mountLiquidSegmented(track, { itemSelector, activeClass, onPick }) {
   // 页面从隐藏切到可见时由 ResizeObserver 校准；这里补一次首帧定位
   if (seg) requestAnimationFrame(() => seg.sync({ immediate: true }));
 })();
+
+document.getElementById('v2StickerSendProb')?.addEventListener('input', function () {
+  const n = Number(this.value);
+  const clamped = Number.isFinite(n) ? Math.min(1, Math.max(0, n)) : 1;
+  const slider = document.getElementById('v2StickerProbSlider');
+  if (slider) slider.value = String(Math.round(clamped * 100));
+  if (typeof syncWakeSliderLabels === 'function') syncWakeSliderLabels();
+  if (typeof updateV2PromptOverheadCard === 'function') updateV2PromptOverheadCard();
+});

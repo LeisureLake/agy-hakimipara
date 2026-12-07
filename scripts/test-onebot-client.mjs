@@ -19,6 +19,7 @@ import {
   at,
   reply,
   image,
+  sticker,
 } from '../src/onebot-client.js';
 import { buildMcpConsoleHtml, createConsoleMcpServer, CONSOLE_APP_URI } from '../src/mcp-console-app.js';
 import { checkPluginUpdate, getLocalVersionInfo, INSTALL_META_FILE, performOnlineUpdate, resolveRepoSlug } from '../src/self-updater.js';
@@ -261,7 +262,13 @@ await test('segment builders, OpenQQ & SnowLuma presets, and local config file i
   assert.deepEqual(text('喵'), [{ type: 'text', data: { text: '喵' } }]);
   assert.deepEqual(at(10001), [{ type: 'at', data: { qq: '10001' } }]);
   assert.deepEqual(reply(88), [{ type: 'reply', data: { id: '88' } }]);
-  assert.equal(image('https://example.com/a.png')[0].type, 'image');
+  const normalImgSeg = image('https://example.com/a.png');
+  assert.equal(normalImgSeg[0].type, 'image');
+  assert.equal(normalImgSeg[0].data.sub_type, undefined);
+  assert.deepEqual(sticker('base64://abc'), [{
+    type: 'image',
+    data: { file: 'base64://abc', sub_type: 1, subType: 1, summary: '[动画表情]' },
+  }]);
 
   const norm = normalizeOneBotConfig({ mode: 'ws-reverse', reversePath: 'onebot/v11/ws/' });
   assert.equal(norm.mode, 'ws-reverse');
