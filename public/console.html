@@ -7399,6 +7399,11 @@ button:active:not(:disabled) {
             <input type="text" id="dySearchInput" placeholder="搜索抖音关键词（如：哈基米 / 美食）" style="flex:1;min-width:190px">
             <button type="button" class="small primary" id="dySearchBtn">🔎 搜索视频</button>
           </div>
+          <div class="row" style="gap:8px;flex-wrap:wrap;margin-top:8px;align-items:center">
+            <input type="text" id="dyLiveUrlInput" placeholder="粘贴抖音或 B 站直播间链接（live.douyin.com / live.bilibili.com）" style="flex:1;min-width:260px">
+            <button type="button" class="small primary" id="dyOpenLiveBtn">📡 只读进直播间</button>
+            <span class="meta">🛡️ 只读模式：可实时看画面、抓故事板、听原声与读公屏弹幕，不自动发弹幕/送礼</span>
+          </div>
           <div id="dyActionFeedback" class="meta" style="margin-top:10px;padding:7px 12px;border-radius:10px;background:rgba(148,163,184,0.12);border:1px solid rgba(148,163,184,0.22);font-size:12.5px;transition:all .25s ease">💡 点击上方遥控按钮即可控制专用浏览器，操作反馈与实时画面将在此同步显示。</div>
           <div id="dySearchResults" class="meta" style="margin-top:8px"></div>
         </section>
@@ -8623,11 +8628,11 @@ button:active:not(:disabled) {
             <div class="wake-slider-bar" style="display:grid;grid-template-columns:repeat(auto-fit,minmax(220px,1fr));gap:12px 18px;margin:10px 0 0">
               <div class="wake-slider-item">
                 <div class="wake-slider-head">
-                  <label for="cgMaxTokens" style="margin:0;font-weight:600">单窗口最大体积</label>
-                  <strong id="cgMaxTokensVal" class="cg-val-editable" tabindex="0" role="button" title="点击手动输入数值（支持如 120k）" style="color:var(--accent)">80.0k</strong>
+                  <label for="cgMaxTokens" style="margin:0;font-weight:600">上下文长度</label>
+                  <strong id="cgMaxTokensVal" class="cg-val-editable" tabindex="0" role="button" title="点击手动输入数值（单位 Token，支持如 120k）" style="color:var(--accent)">80.0k</strong>
                 </div>
                 <input type="range" id="cgMaxTokens" class="lg-slider" min="15000" max="500000" step="5000" value="80000">
-                <div class="meta" style="font-size:11.5px;margin-top:2px">聊天记录攒到这个大小，就自动开干净新窗口。</div>
+                <div class="meta" style="font-size:11.5px;margin-top:2px">单窗口累计上下文达到这个 Token 上限时，自动开干净新窗口。</div>
               </div>
               <div class="wake-slider-item">
                 <div class="wake-slider-head">

@@ -2286,6 +2286,26 @@ server.tool(
 );
 
 server.tool(
+  'douyin_open_live',
+  '只读打开抖音直播间（https://live.douyin.com/<房间号>）或 B 站直播间（https://live.bilibili.com/<房间号>）。进入后仅支持用 douyin_observe 看画面与公屏弹幕、用 douyin_listen 听主播原声，禁止自动发直播弹幕或送礼。',
+  {
+    url: z.string().describe('抖音或 B 站直播间链接（https://live.douyin.com/<房间号> 或 https://live.bilibili.com/<房间号>）'),
+  },
+  async ({ url }) => {
+    try {
+      const data = await agentApi('/api/douyin/agent/open-live', {
+        method: 'POST',
+        body: JSON.stringify({ url }),
+        timeoutMs: 30000,
+      });
+      return { content: [{ type: 'text', text: serializeModelData(data) }] };
+    } catch (error) {
+      return { content: [{ type: 'text', text: `打开直播间失败：${error?.message ?? error}` }], isError: true };
+    }
+  },
+);
+
+server.tool(
   'douyin_next',
   '切换到下一条抖音视频，并返回新视频的标题、作者与播放状态。',
   {},
@@ -2343,7 +2363,7 @@ server.tool(
 
 server.tool(
   'douyin_observe',
-  '抓取当前抖音视频多帧画面拼成故事板截图（若页面跨域限制则自动截取页面画面），并连同作者/标题/可见弹幕一起返回给视觉模型看懂真实画面。',
+  '抓取当前抖音视频或正在观看的直播间多帧画面拼成故事板截图（若页面跨域限制则自动截取页面画面），并连同作者/主播/标题/可见公屏弹幕一起返回给视觉模型看懂真实画面。同样适用于正在观看的直播间（按需采样画面/公屏弹幕/主播原声）。',
   {
     seconds: z.number().min(1).max(12).optional().describe('采样观察秒数，默认 3 秒'),
     frames: z.number().int().min(1).max(8).optional().describe('抽帧格数，默认 6 格'),
@@ -2400,7 +2420,7 @@ server.tool(
 
 server.tool(
   'douyin_listen',
-  '录制当前抖音视频 1~10 秒原声音轨（不读取麦克风）落盘为受控音频 filePath；直接调用 read_file(Path=filePath) 即可用 Gemini 原生收听视频对白、语调和 BGM。',
+  '录制当前抖音视频或直播间 1~10 秒原声音轨（不读取麦克风）落盘为受控音频 filePath；直接调用 read_file(Path=filePath) 即可用 Gemini 原生收听视频对白、主播声音、语调和 BGM。同样适用于正在观看的直播间（按需采样画面/公屏弹幕/主播原声）。',
   {
     seconds: z.number().min(1).max(10).optional().describe('录制音轨秒数，范围 1~10，默认 8 秒'),
   },

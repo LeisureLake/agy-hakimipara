@@ -137,6 +137,7 @@ export function createDouyinRoutes(ctx) {
           else if (action === 'restore') result = await douyinCdp.setWindowState('normal');
           else if (action === 'search') result = await douyinCdp.search(String(body?.query || ''));
           else if (action === 'open_video') result = await douyinCdp.openVideo({ index: body?.index, url: body?.url });
+          else if (action === 'open_live') result = await douyinCdp.openLiveRoom({ url: body?.url });
           else if (action === 'listen') {
             result = await douyinWatch.listenCurrentVideo({ seconds: body?.seconds ?? 8 });
           } else if (action === 'contacts') {
@@ -175,9 +176,9 @@ export function createDouyinRoutes(ctx) {
             sendJson({ ok: false, action, ...result, watch: douyinWatch.getWatchSnapshot() }, (result.blocked || result.paused) ? 409 : 400);
             return true;
           }
-          // 播放/暂停/切视频/静音/打开视频后自动附带最新一帧预览画面，确保控制台界面立刻有视觉与状态反馈
+          // 播放/暂停/切视频/静音/打开视频/进入直播间后自动附带最新一帧预览画面，确保控制台界面立刻有视觉与状态反馈
           if (
-            ['play', 'pause', 'next', 'previous', 'mute', 'unmute', 'open_video'].includes(action)
+            ['play', 'pause', 'next', 'previous', 'mute', 'unmute', 'open_video', 'open_live'].includes(action)
             && typeof douyinCdp.capturePreviewFrame === 'function'
           ) {
             const frame = await douyinCdp.capturePreviewFrame().catch(() => null);
@@ -313,6 +314,21 @@ export function createDouyinRoutes(ctx) {
           const body = await readBody();
           const state = await douyinCdp.openVideo({ index: body?.index, url: body?.url });
           sendJson({ ok: true, state });
+        } catch (err) {
+          sendJson({ ok: false, error: err?.message ?? String(err) }, 400, { safeError: true });
+        }
+        return true;
+      }
+
+      if (req.method === 'POST' && url.pathname === '/api/douyin/agent/open-live') {
+        try {
+          const body = await readBody();
+          const res = await douyinCdp.openLiveRoom({ url: body?.url });
+          sendJson({
+            ok: true,
+            ...res,
+            message: '已进入只读看直播模式（支持 douyin_observe 看画面与公屏弹幕、douyin_listen 听主播原声；禁止自动发弹幕或送礼）',
+          });
         } catch (err) {
           sendJson({ ok: false, error: err?.message ?? String(err) }, 400, { safeError: true });
         }

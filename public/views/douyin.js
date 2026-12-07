@@ -132,6 +132,10 @@ function updateDouyinRemoteButtonStates(rt, st) {
     if (!connected) {
       pill.textContent = '⏹ 浏览器未启动';
       pill.style.color = '#cbd5e1';
+    } else if (st?.isLive) {
+      const livePlatformLabel = st.livePlatform === 'bilibili' ? 'B站直播' : '抖音直播';
+      pill.textContent = `🔴 LIVE · ${livePlatformLabel} · ${paused ? '⏸ 已暂停' : '▶ 直播中'}${muted ? ' · 🔇静音' : ''}`;
+      pill.style.color = paused ? '#fde68a' : '#fda4af';
     } else if (!hasVid) {
       pill.textContent = '🌐 页面已连接（等待视频）';
       pill.style.color = '#93c5fd';
@@ -149,7 +153,7 @@ function updateDouyinRemoteButtonStates(rt, st) {
   const curEl = document.getElementById('dyTimeCurrent');
   const durEl = document.getElementById('dyTimeDuration');
   if (progWrap) {
-    if (connected && hasVid) {
+    if (connected && hasVid && !st?.isLive) {
       progWrap.hidden = false;
       const cur = Number(st.currentTime) || 0;
       const dur = Number(st.duration) || 0;
@@ -202,22 +206,37 @@ function renderDouyinAudioResult(audio) {
   box.hidden = false;
 }
 
+function buildDouyinMediaInfoParts(st) {
+  const parts = [];
+  if (st.isLive) {
+    const platName = st.livePlatform === 'bilibili' ? 'B站直播' : '抖音直播';
+    const roomPart = st.liveRoomId ? ` · 房间 #${esc(st.liveRoomId)}` : '';
+    const liveStatus = st.liveEnded
+      ? '<span style="color:#94a3b8;font-weight:600">⏹ 暂未开播/已下播</span>'
+      : (st.paused ? '<span style="color:#d97706;font-weight:600">⏸ 已暂停</span>' : '<span style="color:#ef4444;font-weight:600">🔴 直播中</span>');
+    parts.push(`<div><span class="pill" style="background:rgba(239,68,68,0.14);color:#ef4444;border:1px solid rgba(239,68,68,0.3)">🔴 ${platName}</span> <span class="pill" style="background:rgba(16,185,129,0.12);color:#10b981">🛡️ 只读</span>${roomPart}</div>`);
+    parts.push(`<div><b>标题：</b>${esc(st.title || st.pageTitle || '未知直播间')}</div>`);
+    parts.push(`<div><b>主播：</b>${esc(st.author || '未知主播')} · <b>状态：</b>${liveStatus}${st.muted ? '（静音）' : ''}</div>`);
+  } else {
+    parts.push(`<div><b>标题：</b>${esc(st.title || st.pageTitle || '未知标题')}</div>`);
+    parts.push(`<div><b>作者：</b>${esc(st.author || '未知')} · <b>播放：</b>${st.paused ? '<span style="color:#d97706;font-weight:600">⏸ 已暂停</span>' : '<span style="color:#10b981;font-weight:600">▶ 播放中</span>'}${st.muted ? '（静音）' : ''} · ${formatDouyinSec(st.currentTime)} / ${formatDouyinSec(st.duration)}</div>`);
+  }
+  if (st.canonicalUrl) parts.push(`<div><b>链接：</b>${esc(st.canonicalUrl)}</div>`);
+  if (Array.isArray(st.danmaku) && st.danmaku.length) {
+    const danmakuLabel = st.isLive ? '最新公屏弹幕' : '可见弹幕';
+    parts.push(`<div><b>${danmakuLabel}：</b>${esc(st.danmaku.slice(0, st.isLive ? 8 : 6).join(' / '))}</div>`);
+  }
+  if (st.captchaDetected) parts.push('<div style="color:#f59e0b">⚠️ 检测到安全验证弹窗，请在专用浏览器手动完成后继续</div>');
+  if (st.loginRequired) parts.push('<div style="color:#f59e0b">⚠️ 检测到登录提示，请在专用浏览器手动扫码登录</div>');
+  return parts;
+}
+
 function applyDouyinLiveStateOnly(st) {
   if (!st || typeof st !== 'object') return;
   updateDouyinRemoteButtonStates({ connected: true, windowState: dyLastWindowState }, st);
   const vidEl = document.getElementById('dyCurrentVideoInfo');
   if (vidEl && (st.url || st.title)) {
-    const parts = [
-      `<div><b>标题：</b>${esc(st.title || st.pageTitle || '未知标题')}</div>`,
-      `<div><b>作者：</b>${esc(st.author || '未知')} · <b>播放：</b>${st.paused ? '<span style="color:#d97706;font-weight:600">⏸ 已暂停</span>' : '<span style="color:#10b981;font-weight:600">▶ 播放中</span>'}${st.muted ? '（静音）' : ''} · ${formatDouyinSec(st.currentTime)} / ${formatDouyinSec(st.duration)}</div>`,
-    ];
-    if (st.canonicalUrl) parts.push(`<div><b>链接：</b>${esc(st.canonicalUrl)}</div>`);
-    if (Array.isArray(st.danmaku) && st.danmaku.length) {
-      parts.push(`<div><b>可见弹幕：</b>${esc(st.danmaku.slice(0, 6).join(' / '))}</div>`);
-    }
-    if (st.captchaDetected) parts.push('<div style="color:#f59e0b">⚠️ 检测到安全验证弹窗，请在专用浏览器手动完成后继续</div>');
-    if (st.loginRequired) parts.push('<div style="color:#f59e0b">⚠️ 检测到登录提示，请在专用浏览器手动扫码登录</div>');
-    vidEl.innerHTML = parts.join('');
+    vidEl.innerHTML = buildDouyinMediaInfoParts(st).join('');
   }
 }
 
@@ -337,16 +356,7 @@ function renderDouyinStatus(data, { fillForm = false } = {}) {
   const vidEl = document.getElementById('dyCurrentVideoInfo');
   if (vidEl) {
     if (st && (st.url || st.title)) {
-      const parts = [
-        `<div><b>标题：</b>${esc(st.title || st.pageTitle || '未知标题')}</div>`,
-        `<div><b>作者：</b>${esc(st.author || '未知')} · <b>播放：</b>${st.paused ? '<span style="color:#d97706;font-weight:600">⏸ 已暂停</span>' : '<span style="color:#10b981;font-weight:600">▶ 播放中</span>'}${st.muted ? '（静音）' : ''} · ${formatDouyinSec(st.currentTime)} / ${formatDouyinSec(st.duration)}</div>`,
-      ];
-      if (st.canonicalUrl) parts.push(`<div><b>链接：</b>${esc(st.canonicalUrl)}</div>`);
-      if (Array.isArray(st.danmaku) && st.danmaku.length) {
-        parts.push(`<div><b>可见弹幕：</b>${esc(st.danmaku.slice(0, 6).join(' / '))}</div>`);
-      }
-      if (st.captchaDetected) parts.push('<div style="color:#f59e0b">⚠️ 检测到安全验证弹窗，请在专用浏览器手动完成后继续</div>');
-      if (st.loginRequired) parts.push('<div style="color:#f59e0b">⚠️ 检测到登录提示，请在专用浏览器手动扫码登录</div>');
+      const parts = buildDouyinMediaInfoParts(st);
       if (watch.lastDecision?.comment) {
         parts.push(`<div><b>猫猫点评：</b>${esc(watch.lastDecision.comment)}</div>`);
       }
@@ -533,6 +543,7 @@ const DOUYIN_ACTION_LABELS = {
   restore: '🔼 还原浏览器窗口',
   search: '🔎 搜索抖音视频',
   open_video: '🎬 打开指定视频',
+  open_live: '📡 只读进入直播间',
   contacts: '📋 读取可见私信联系人',
   forward: '📤 转发当前视频',
   spark: '✨ 发送续火花问候',
@@ -655,6 +666,14 @@ async function runDouyinAction(action, extra = {}, triggerBtn = null) {
         }
         setDouyinFeedback('ok', `🔎 ${nowTimeStr()} 搜索完成，找到 ${list.length} 条可见视频`);
         showConsoleToast(`🔎 找到 ${list.length} 条视频`);
+      } else if (action === 'open_live') {
+        const platText = (res.platform || res.state?.livePlatform) === 'bilibili' ? 'B站直播' : '抖音直播';
+        const roomSuffix = (res.roomId || res.state?.liveRoomId) ? ` #${res.roomId || res.state?.liveRoomId}` : '';
+        setDouyinFeedback('ok', `📡 ${nowTimeStr()} 已只读进入${platText}${roomSuffix}${titleSuffix}`);
+        showConsoleToast(`📡 已只读进入${platText}${roomSuffix}`);
+        dyLastConnected = true;
+        dyLastPaused = res.state?.paused !== false;
+        setTimeout(() => { kickDouyinLiveSync(); }, 80);
       } else if (action === 'poll_chat') {
         const msg = res.connected === false
           ? `ℹ️ ${nowTimeStr()} 专用浏览器尚未连接，跳过本次私信巡检`
@@ -768,6 +787,17 @@ document.getElementById('dySearchBtn')?.addEventListener('click', function () {
   const q = document.getElementById('dySearchInput')?.value?.trim() || '';
   if (!q) { showConsoleToast('请输入搜索关键词'); return; }
   void runDouyinAction('search', { query: q }, this);
+});
+document.getElementById('dyOpenLiveBtn')?.addEventListener('click', function () {
+  const url = document.getElementById('dyLiveUrlInput')?.value?.trim() || '';
+  if (!url) { showConsoleToast('请先粘贴抖音或 B 站直播间链接'); return; }
+  void runDouyinAction('open_live', { url }, this);
+});
+document.getElementById('dyLiveUrlInput')?.addEventListener('keydown', (ev) => {
+  if (ev.key === 'Enter') {
+    ev.preventDefault();
+    document.getElementById('dyOpenLiveBtn')?.click();
+  }
 });
 
 document.getElementById('dySaveCfgBtn')?.addEventListener('click', function () {

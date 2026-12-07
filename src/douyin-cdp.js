@@ -38,7 +38,9 @@ export function isAllowedDouyinPageUrl(rawUrl = '') {
   try {
     const u = new URL(s);
     if (u.protocol !== 'https:') return false;
-    return u.hostname === 'douyin.com' || u.hostname.endsWith('.douyin.com');
+    return u.hostname === 'douyin.com'
+      || u.hostname.endsWith('.douyin.com')
+      || u.hostname === 'live.bilibili.com';
   } catch {
     return false;
   }
@@ -49,6 +51,38 @@ export function normalizeDouyinVideoUrl(rawUrl = '') {
   const m = DOUYIN_VIDEO_URL_RE.exec(s);
   if (!m) return '';
   return `https://www.douyin.com/video/${m[1]}`;
+}
+
+export function normalizeLiveRoomUrl(rawUrl = '') {
+  const s = String(rawUrl || '').trim();
+  if (!s) return null;
+  let u;
+  try {
+    u = new URL(s);
+  } catch {
+    return null;
+  }
+  if (u.protocol !== 'https:') return null;
+  const host = u.hostname.toLowerCase();
+  if (host === 'live.douyin.com') {
+    const m = /^\/(\d{3,24})(?:\/|$)/.exec(u.pathname || '');
+    if (!m) return null;
+    return {
+      platform: 'douyin',
+      roomId: m[1],
+      url: `https://live.douyin.com/${m[1]}`,
+    };
+  }
+  if (host === 'live.bilibili.com') {
+    const m = /^\/(?:blanc\/)?(\d{1,16})(?:\/|$)/.exec(u.pathname || '');
+    if (!m) return null;
+    return {
+      platform: 'bilibili',
+      roomId: m[1],
+      url: `https://live.bilibili.com/${m[1]}`,
+    };
+  }
+  return null;
 }
 
 export function isAllowedBrowserBinaryPath(candidate = '') {
@@ -282,15 +316,40 @@ const PAGE_STATE_EXPR = `(() => {
     return '';
   };
 
-  const title = pickText([
+  const host = String(location.hostname || '').toLowerCase();
+  const isDouyinLive = host === 'live.douyin.com';
+  const isBiliLive = host === 'live.bilibili.com';
+  const isLive = isDouyinLive || isBiliLive;
+  const livePlatform = isDouyinLive ? 'douyin' : (isBiliLive ? 'bilibili' : '');
+  const liveMatch = isDouyinLive
+    ? /^\\/(\\d{3,24})(?:\\/|$)/.exec(location.pathname || '')
+    : (isBiliLive ? /^\\/(?:blanc\\/)?(\\d{1,16})(?:\\/|$)/.exec(location.pathname || '') : null);
+  const liveRoomId = liveMatch ? liveMatch[1] : '';
+
+  let title = pickText([
     '[data-e2e="video-desc"]',
     '[data-e2e="feed-active-video"] [data-e2e="video-desc"]',
     '.video-info-detail .title',
+    '[data-e2e="live-room-title"]',
+    '[class*="live-room-title"]',
+    '.room-info-title',
+    '.live-title',
+    '.title-length-limit',
     'h1'
   ]);
+  if (!title && isLive) {
+    title = String(document.title || '')
+      .replace(/\\s*[-_|·]\\s*(?:抖音直播|哔哩哔哩直播|bilibili直播).*$/i, '')
+      .trim()
+      .slice(0, 160);
+  }
   const author = pickText([
     '[data-e2e="feed-video-nickname"]',
     '[data-e2e="video-author-nickname"]',
+    '[data-e2e="live-room-nickname"]',
+    '[class*="anchor-name"]',
+    '.room-owner-username',
+    '.upper-info-ctnr .name',
     '.account-name',
     '[data-e2e="user-info"] span'
   ]);
@@ -299,17 +358,41 @@ const PAGE_STATE_EXPR = `(() => {
   const videoLink = Array.from(document.querySelectorAll('a[href*="/video/"]'))
     .map(a => a.href)
     .find(h => /^https:\\/\\/(?:www\\.)?douyin\\.com\\/video\\/\\d+/i.test(h));
-  if (/^https:\\/\\/(?:www\\.)?douyin\\.com\\/video\\/\\d+/i.test(location.href)) {
+  if (isDouyinLive && liveRoomId) {
+    canonicalUrl = 'https://live.douyin.com/' + liveRoomId;
+  } else if (isBiliLive && liveRoomId) {
+    canonicalUrl = 'https://live.bilibili.com/' + liveRoomId;
+  } else if (/^https:\\/\\/(?:www\\.)?douyin\\.com\\/video\\/\\d+/i.test(location.href)) {
     canonicalUrl = location.href.split('?')[0];
   } else if (videoLink) {
     canonicalUrl = videoLink.split('?')[0];
   }
 
-  const danmakuSet = new Set();
-  for (const el of document.querySelectorAll('[class*="danmaku"] span, [data-e2e*="danmaku"], .xg-danmaku span')) {
-    const t = String(el.textContent || '').replace(/\\s+/g, ' ').trim();
-    if (t && t.length >= 2 && t.length <= 60) danmakuSet.add(t);
-    if (danmakuSet.size >= 12) break;
+  const danmakuList = [];
+  const danmakuSeen = new Set();
+  if (isLive) {
+    const liveSel = isBiliLive
+      ? '#chat-items .chat-item, .chat-item.danmaku-item, [class*="danmaku-item"]'
+      : '[class*="webcast-chatroom"] [class*="message"], .webcast-chatroom___item, [data-e2e*="chat"]';
+    const liveNodes = Array.from(document.querySelectorAll(liveSel));
+    const tailReversed = [];
+    for (let i = liveNodes.length - 1; i >= 0 && tailReversed.length < 15; i -= 1) {
+      const t = String(liveNodes[i].innerText || liveNodes[i].textContent || '').replace(/\\s+/g, ' ').trim();
+      if (!t || t.length < 2 || t.length > 90 || danmakuSeen.has(t)) continue;
+      danmakuSeen.add(t);
+      tailReversed.push(t);
+    }
+    danmakuList.push(...tailReversed.reverse());
+  }
+  if (!danmakuList.length) {
+    for (const el of document.querySelectorAll('[class*="danmaku"] span, [data-e2e*="danmaku"], .xg-danmaku span')) {
+      const t = String(el.textContent || '').replace(/\\s+/g, ' ').trim();
+      if (t && t.length >= 2 && t.length <= 60 && !danmakuSeen.has(t)) {
+        danmakuSeen.add(t);
+        danmakuList.push(t);
+      }
+      if (danmakuList.length >= 12) break;
+    }
   }
 
   const hasVisibleMatch = (selector) => {
@@ -326,6 +409,9 @@ const PAGE_STATE_EXPR = `(() => {
   };
 
   const bodyText = String(document.body?.innerText || '').slice(0, 2000);
+  const liveEnded = Boolean(
+    isLive && !active && /直播已结束|主播暂未开播|未开播/.test(bodyText)
+  );
   const captchaDetected = Boolean(
     hasVisibleMatch('[class*="captcha"], #captcha_container, iframe[src*="captcha"]')
     || /请完成.*验证|拖动滑块|安全验证|旋转图片/i.test(bodyText)
@@ -341,7 +427,11 @@ const PAGE_STATE_EXPR = `(() => {
     pageTitle: document.title || '',
     title,
     author,
-    danmaku: Array.from(danmakuSet),
+    danmaku: danmakuList,
+    isLive,
+    livePlatform,
+    liveRoomId,
+    liveEnded,
     hasVideo: Boolean(active),
     paused: active ? Boolean(active.paused) : null,
     muted: active ? Boolean(active.muted) : null,
@@ -435,12 +525,16 @@ function buildLiteFrameCaptureExpr(maxWidth = 440, quality = 0.62) {
     const video = ${PICK_ACTIVE_VIDEO_JS};
     const state = video ? {
       hasVideo: true,
+      isLive: location.hostname === 'live.douyin.com' || location.hostname === 'live.bilibili.com',
+      livePlatform: location.hostname === 'live.douyin.com' ? 'douyin' : (location.hostname === 'live.bilibili.com' ? 'bilibili' : ''),
       paused: Boolean(video.paused),
       muted: Boolean(video.muted),
       currentTime: Number((video.currentTime || 0).toFixed(1)),
       duration: Number.isFinite(video.duration) ? Number(video.duration.toFixed(1)) : 0,
     } : {
       hasVideo: false,
+      isLive: location.hostname === 'live.douyin.com' || location.hostname === 'live.bilibili.com',
+      livePlatform: location.hostname === 'live.douyin.com' ? 'douyin' : (location.hostname === 'live.bilibili.com' ? 'bilibili' : ''),
       paused: null,
       muted: null,
       currentTime: 0,
@@ -716,14 +810,47 @@ export function createDouyinCdpController({
     };
   }
 
-  async function navigateAndWait(targetUrl) {
+  async function navigateAndWait(targetUrl, waitMs = 2200) {
     if (!isAllowedDouyinPageUrl(targetUrl)) {
-      throw new Error('安全拦截：专用浏览器仅允许访问 douyin.com 域名');
+      throw new Error('安全拦截：专用浏览器仅允许访问 douyin.com 与 live.bilibili.com 域名');
     }
     const s = await ensureConnectedPage();
     await s.send('Page.navigate', { url: targetUrl });
-    await sleep(2200);
+    await sleep(waitMs);
     return getPageState();
+  }
+
+  async function openLiveRoom({ url } = {}) {
+    const parsed = normalizeLiveRoomUrl(url);
+    if (!parsed) {
+      throw new Error('仅支持打开抖音直播（https://live.douyin.com/<房间号>）或 B 站直播（https://live.bilibili.com/<房间号>）链接');
+    }
+    const s = await ensureConnectedPage();
+    await s.send('Page.navigate', { url: parsed.url });
+    await sleep(2600);
+    await s.evalJs(`(async () => {
+      const active = ${PICK_ACTIVE_VIDEO_JS};
+      if (!active) return { hasVideo: false };
+      const tryPlayRace = (ms) => Promise.race([
+        Promise.resolve().then(() => active.play()).then(() => 'ok').catch(() => 'err'),
+        new Promise((r) => setTimeout(() => r('timeout'), ms)),
+      ]);
+      await tryPlayRace(1500);
+      if (active.paused && !active.muted) {
+        try { active.muted = true; } catch {}
+        await tryPlayRace(800);
+      }
+      return { hasVideo: true, paused: Boolean(active.paused), muted: Boolean(active.muted) };
+    })()`, { userGesture: true, timeoutMs: 5000 }).catch(() => null);
+    const state = await getPageState();
+    return {
+      ok: true,
+      readOnly: true,
+      platform: parsed.platform,
+      roomId: parsed.roomId,
+      url: parsed.url,
+      state,
+    };
   }
 
   async function search(query) {
@@ -795,11 +922,15 @@ export function createDouyinCdpController({
   }
 
   async function ensurePlayableVideoInPage(s) {
+    const isLivePage = await s.evalJs(
+      'location.hostname === "live.douyin.com" || location.hostname === "live.bilibili.com"',
+      { awaitPromise: false, timeoutMs: 2500 },
+    ).catch(() => false);
     const hasPlayable = await s.evalJs(`(() => {
       const v = ${PICK_ACTIVE_VIDEO_JS};
       return Boolean(v && (v.readyState >= 1 || v.videoWidth > 0 || v.currentSrc));
     })()`, { awaitPromise: false, timeoutMs: 3000 }).catch(() => false);
-    if (hasPlayable) return true;
+    if (isLivePage || hasPlayable) return Boolean(hasPlayable);
 
     const clicked = await s.evalJs(`(() => {
       const vw = window.innerWidth || 1280;
@@ -1595,6 +1726,7 @@ export function createDouyinCdpController({
     getPageState,
     search,
     openVideo,
+    openLiveRoom,
     nextVideo,
     previousVideo,
     pause,

@@ -8,6 +8,7 @@ import {
   isAllowedBrowserBinaryPath,
   isAllowedDouyinPageUrl,
   normalizeDouyinVideoUrl,
+  normalizeLiveRoomUrl,
 } from '../src/douyin-cdp.js';
 import {
   DEFAULT_DOUYIN_CONFIG,
@@ -538,4 +539,123 @@ test('douyin-watch auto-chat: 开关门控、白名单、日限、指纹去重�
   } finally {
     try { fs.rmSync(tmpDir, { recursive: true, force: true, maxRetries: 5, retryDelay: 40 }); } catch {}
   }
+});
+
+test('douyin live-room: 只读看直播 URL 校验、路由接线、护栏拦截与 MCP 注册', async () => {
+  assert.deepEqual(
+    normalizeLiveRoomUrl('https://live.douyin.com/123456789?enter_from=web'),
+    { platform: 'douyin', roomId: '123456789', url: 'https://live.douyin.com/123456789' },
+  );
+  assert.deepEqual(
+    normalizeLiveRoomUrl('https://live.bilibili.com/blanc/223344?liteVersion=true'),
+    { platform: 'bilibili', roomId: '223344', url: 'https://live.bilibili.com/223344' },
+  );
+  assert.equal(normalizeLiveRoomUrl('http://live.douyin.com/123456789'), null);
+  assert.equal(normalizeLiveRoomUrl('https://www.bilibili.com/video/BV1xx411c7mD'), null);
+  assert.equal(normalizeLiveRoomUrl('https://evil.example.com/123456'), null);
+
+  assert.equal(isAllowedDouyinPageUrl('https://live.douyin.com/123456789'), true);
+  assert.equal(isAllowedDouyinPageUrl('https://live.bilibili.com/223344'), true);
+  assert.equal(isAllowedDouyinPageUrl('https://www.bilibili.com/'), false);
+  assert.equal(isAllowedDouyinPageUrl('https://evil.example.com/live'), false);
+
+  // 路由测试：管理员 open_live 与智能体 /api/douyin/agent/open-live
+  const liveUrlsOpened = [];
+  const mockRoutes = createDouyinRoutes({
+    ROOT: os.tmpdir(),
+    getCfg: () => ({ douyin: { enabled: true } }),
+    readConfigObject: () => ({}),
+    atomicWriteJson: () => {},
+    douyinCdp: {
+      openLiveRoom: async ({ url }) => {
+        const parsed = normalizeLiveRoomUrl(url);
+        if (!parsed) throw new Error('仅支持打开抖音直播或 B 站直播链接');
+        liveUrlsOpened.push(parsed.url);
+        return {
+          ok: true,
+          readOnly: true,
+          platform: parsed.platform,
+          roomId: parsed.roomId,
+          url: parsed.url,
+          state: { url: parsed.url, isLive: true, livePlatform: parsed.platform, liveRoomId: parsed.roomId, paused: false },
+        };
+      },
+      capturePreviewFrame: async () => ({ previewBase64: 'ZmFrZQ==', mimeType: 'image/jpeg', capturedAt: 1, state: { isLive: true, paused: false } }),
+    },
+    douyinWatch: {
+      getWatchSnapshot: () => ({ running: false }),
+    },
+  });
+
+  const makeMockIo = (method, pathname, bodyObj = {}) => {
+    let statusCode = 0;
+    let payload = null;
+    const req = { method, headers: {} };
+    const url = new URL(`http://127.0.0.1:3120${pathname}`);
+    const helpers = {
+      readBody: async () => bodyObj,
+      sendJson: (data, code = 200) => {
+        statusCode = code;
+        payload = data;
+      },
+    };
+    return { req, url, helpers, result: () => ({ statusCode, payload }) };
+  };
+
+  const adminIo = makeMockIo('POST', '/api/douyin/action', { action: 'open_live', url: 'https://live.bilibili.com/223344?from=share' });
+  assert.equal(await mockRoutes(adminIo.req, {}, adminIo.url, adminIo.helpers), true);
+  assert.equal(adminIo.result().statusCode, 200);
+  assert.equal(adminIo.result().payload.result.readOnly, true);
+  assert.equal(adminIo.result().payload.result.previewBase64, 'ZmFrZQ==');
+
+  const agentIo = makeMockIo('POST', '/api/douyin/agent/open-live', { url: 'https://live.douyin.com/123456789' });
+  assert.equal(await mockRoutes(agentIo.req, {}, agentIo.url, agentIo.helpers), true);
+  assert.equal(agentIo.result().statusCode, 200);
+  assert.equal(agentIo.result().payload.platform, 'douyin');
+  assert.equal(agentIo.result().payload.roomId, '123456789');
+
+  const badAgentIo = makeMockIo('POST', '/api/douyin/agent/open-live', { url: 'https://evil.example.com/999' });
+  assert.equal(await mockRoutes(badAgentIo.req, {}, badAgentIo.url, badAgentIo.helpers), true);
+  assert.equal(badAgentIo.result().statusCode, 400);
+  assert.deepEqual(liveUrlsOpened, ['https://live.bilibili.com/223344', 'https://live.douyin.com/123456789']);
+
+  // 只读看直播护栏：在 isLive=true 时禁止发表公开评论与转发
+  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'dy-live-guard-'));
+  try {
+    let commentCalled = 0;
+    const manager = createDouyinWatchManager({
+      stateDir: tmpDir,
+      getConfig: () => ({
+        enabled: true,
+        allowPublicComment: true,
+        allowForwardVideo: true,
+        allowedFriends: ['小明'],
+      }),
+      cdp: {
+        getPageState: async () => ({ url: 'https://live.douyin.com/123456789', isLive: true, livePlatform: 'douyin' }),
+        postVideoComment: async () => { commentCalled += 1; return { ok: true }; },
+        forwardCurrentVideo: async () => ({ ok: true }),
+      },
+    });
+    const blockedComment = await manager.commentCurrentVideo({ text: '测试弹幕' });
+    assert.equal(blockedComment.ok, false);
+    assert.equal(blockedComment.blocked, true);
+    assert.equal(blockedComment.reason, 'live_readonly');
+    assert.equal(commentCalled, 0);
+
+    const blockedForward = await manager.forwardVideoToFriend({ recipientName: '小明' });
+    assert.equal(blockedForward.ok, false);
+    assert.equal(blockedForward.blocked, true);
+    assert.equal(blockedForward.reason, 'live_readonly');
+  } finally {
+    try { fs.rmSync(tmpDir, { recursive: true, force: true, maxRetries: 5, retryDelay: 40 }); } catch {}
+  }
+
+  const mcpSrc = fs.readFileSync(path.join(process.cwd(), 'src', 'mcp-onebot-safe.js'), 'utf8');
+  const htmlSrc = fs.readFileSync(path.join(process.cwd(), 'public', 'console.html'), 'utf8');
+  const viewSrc = fs.readFileSync(path.join(process.cwd(), 'public', 'views', 'douyin.js'), 'utf8');
+  assert.match(mcpSrc, /'douyin_open_live'/);
+  assert.match(htmlSrc, /id="dyLiveUrlInput"/);
+  assert.match(htmlSrc, /id="dyOpenLiveBtn"/);
+  assert.match(viewSrc, /open_live/);
 });

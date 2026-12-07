@@ -610,6 +610,13 @@ export function createDouyinWatchManager({
     if (ledger.forwards >= cfg.dailyForwardLimit) {
       return { ok: false, reason: 'daily_limit', error: `今日站内转发已达上限 (${ledger.forwards}/${cfg.dailyForwardLimit})` };
     }
+    const curLiveState = typeof cdp?.getPageState === 'function'
+      ? await cdp.getPageState().catch(() => runtime.lastState)
+      : runtime.lastState;
+    if (curLiveState) runtime.lastState = curLiveState;
+    if (curLiveState?.isLive) {
+      return { ok: false, blocked: true, reason: 'live_readonly', error: '当前处于只读看直播模式，已禁止自动发直播弹幕、评论或转发' };
+    }
     const res = await cdp.forwardCurrentVideo(target);
     if (res?.state) runtime.lastState = res.state;
     if (!res?.ok) {
@@ -711,6 +718,13 @@ export function createDouyinWatchManager({
     }
     if (ledger.comments >= cfg.dailyCommentLimit) {
       return { ok: false, reason: 'daily_limit', error: `今日公开评论已达上限 (${ledger.comments}/${cfg.dailyCommentLimit})` };
+    }
+    const liveState = typeof cdp?.getPageState === 'function'
+      ? await cdp.getPageState().catch(() => runtime.lastState)
+      : runtime.lastState;
+    if (liveState) runtime.lastState = liveState;
+    if (liveState?.isLive) {
+      return { ok: false, blocked: true, reason: 'live_readonly', error: '当前处于只读看直播模式，已禁止自动发直播弹幕、评论或转发' };
     }
     let vid = extractDouyinVideoId(videoId);
     if (!vid) {
