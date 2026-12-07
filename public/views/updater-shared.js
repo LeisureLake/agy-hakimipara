@@ -709,8 +709,8 @@ document.getElementById('openExternalBrowser').addEventListener('click', async f
       if (!r || !r.ok) throw new Error(r?.error || '检查更新失败');
       lastUpdateCheckAt = Date.now();
       renderLocalInfo(r.local);
-      if (notifyOwnerChk && r.notifyOwnerQQ !== undefined) {
-        notifyOwnerChk.checked = r.notifyOwnerQQ !== false;
+      if (notifyOwnerChk) {
+        notifyOwnerChk.checked = r.notifyOwnerQQ === true;
       }
       const rem = r.remote || {};
       const remDisp = rem.displayVersion || fmtVer(rem.version);

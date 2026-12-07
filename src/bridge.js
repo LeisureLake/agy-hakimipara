@@ -13,7 +13,7 @@ import { createPromptAuditStore } from './prompt-audit.js';
 import { fileURLToPath } from 'node:url';
 import { OneBotClient, normalizeOneBotConfig, text } from './onebot-client.js';
 import { unwrap, createTurnCollector } from './turn-collector.js';
-import { AgyApiClient, AGY_EFFORT_OPTIONS, DEFAULT_AGY_MODEL, normalizeContextGuardConfig, resolveAgyBinary, validateSafeAgyBinaryPath } from './agy-client.js';
+import { AgyApiClient, AGY_EFFORT_OPTIONS, DEFAULT_AGY_MODEL, executeAgyCliPrintTurn, normalizeContextGuardConfig, resolveAgyBinary, validateSafeAgyBinaryPath } from './agy-client.js';
 import { CODE_ROOT, ensureRuntimeInitialized } from './runtime-paths.js';
 import { resolveCodexBinary } from './codex-imagegen.js';
 import { BiliAuthError, createBiliClient, normalizeBiliConfig } from './bili-client.js';
@@ -3745,25 +3745,59 @@ async function main() {
   const semanticAux = createSemanticAuxClient({
     getConfig: () => cfg.semanticAux,
     antigravityChatFn: async ({ model, prompt, timeoutMs }) => {
-      let convId = '';
-      try {
-        try { fs.mkdirSync(SEMANTIC_AUX_WS_DIR, { recursive: true }); } catch {}
-        const res = await executeClientLsTurn({
-          workspaceDir: SEMANTIC_AUX_WS_DIR,
-          stateDir: STATE_DIR,
-          sessionKey: 'semantic-aux',
-          model: model || cfg.agy?.model || DEFAULT_AGY_MODEL,
-          promptText: prompt,
-          timeoutMs: timeoutMs || 45_000,
-          log: () => {},
-          onConversationId: (id) => { convId = id; },
-        });
-        convId = res?.conversationId || convId;
-        return res?.response || '';
-      } finally {
-        if (convId) {
-          void archiveClientConversationQuietly(convId, { tags: ['qq-cat', 'semantic-aux'] }).catch(() => {});
+      const targetModel = model || cfg.agy?.model || DEFAULT_AGY_MODEL;
+      const backendMode = String(cfg.agy?.backendMode || 'auto').toLowerCase();
+      const cliBin = resolveAgyBinary(cfg.agy?.binaryPath || '', { dataDir: ROOT });
+      const runCliFallback = () => executeAgyCliPrintTurn({
+        binaryPath: cliBin,
+        dataDir: ROOT,
+        workspaceDir: SEMANTIC_AUX_WS_DIR,
+        botAgyHome: cfg.agy?.botAgyHome || process.env.BOT_AGY_HOME || '',
+        model: targetModel,
+        effort: cfg.agy?.effort || 'low',
+        promptText: prompt,
+        timeoutMs: timeoutMs || 45_000,
+      });
+      const runClientLs = async () => {
+        let convId = '';
+        try {
+          try { fs.mkdirSync(SEMANTIC_AUX_WS_DIR, { recursive: true }); } catch {}
+          const res = await executeClientLsTurn({
+            workspaceDir: SEMANTIC_AUX_WS_DIR,
+            stateDir: STATE_DIR,
+            sessionKey: 'semantic-aux',
+            model: targetModel,
+            promptText: prompt,
+            timeoutMs: timeoutMs || 45_000,
+            log: () => {},
+            onConversationId: (id) => { convId = id; },
+          });
+          convId = res?.conversationId || convId;
+          return res?.response || '';
+        } finally {
+          if (convId) {
+            void archiveClientConversationQuietly(convId, { tags: ['qq-cat', 'semantic-aux'] }).catch(() => {});
+          }
         }
+      };
+
+      try { fs.mkdirSync(SEMANTIC_AUX_WS_DIR, { recursive: true }); } catch {}
+      if (backendMode === 'agy-cli') {
+        const cliRes = await runCliFallback();
+        return cliRes?.response || '';
+      }
+      if (backendMode === 'client-ls') {
+        return runClientLs();
+      }
+      try {
+        return await runClientLs();
+      } catch (lsErr) {
+        if (cliBin) {
+          log(`[semantic-aux] 客户端 LS 不可用 (${lsErr?.message ?? lsErr})，自动回退 agy --print 单轮执行`);
+          const cliRes = await runCliFallback();
+          return cliRes?.response || '';
+        }
+        throw lsErr;
       }
     },
     log,
@@ -3822,7 +3856,7 @@ async function main() {
   const updateNotifyStateFile = path.join(STATE_DIR, 'update-notify-state.json');
   async function checkAndNotifyOwnerUpdate() {
     try {
-      if (cfg.updater?.notifyOwnerQQ === false) return;
+      if (cfg.updater?.notifyOwnerQQ !== true) return;
       const ownerId = Number(cfg.ownerQQ);
       if (!Number.isSafeInteger(ownerId) || ownerId <= 0 || !bot?.isConnected) return;
       const targetRoot = fs.existsSync(getInstalledPluginDir()) ? getInstalledPluginDir() : CODE_ROOT;

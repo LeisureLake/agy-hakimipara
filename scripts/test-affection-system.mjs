@@ -13,8 +13,10 @@ import {
   resolveAffectionStage,
   roundAffectionScore,
 } from '../src/affection-system.js';
+import { EventEmitter } from 'node:events';
 import { createSqliteMemoryEngine } from '../src/memory-sqlite.js';
 import { createMemoryV2Routes } from '../src/routes/memory-v2.js';
+import { executeAgyCliPrintTurn } from '../src/agy-client.js';
 
 test('affection-system: 六级关系划分 (-20~100：不喜/正常/熟悉/亲近/亲密/思慕) 与边界夹紧', () => {
   assert.equal(AFFECTION_STAGES.length, 6);
@@ -283,6 +285,46 @@ test('MCP, bridge & WebUI affection wiring completeness', () => {
   assert.match(mcpSrc, /'qq_adjust_affection'/);
   assert.match(mcpSrc, /affectionDelta:/);
   assert.match(bridgeSrc, /六级好感度\(-20~100\)/);
+  assert.match(bridgeSrc, /executeAgyCliPrintTurn/);
+  assert.match(bridgeSrc, /cfg\.updater\?\.notifyOwnerQQ !== true/);
   assert.match(htmlSrc, /id="memPaneAffection"/);
   assert.match(memViewSrc, /loadMemAffectionTab/);
+});
+
+test('executeAgyCliPrintTurn: Linux/无桌面端 agy-cli --print 单轮语义调用兼容测试', async () => {
+  const spawned = [];
+  const mockSpawn = (bin, args, opts) => {
+    spawned.push({ bin, args, opts });
+    const child = new EventEmitter();
+    child.stdout = new EventEmitter();
+    child.stdout.setEncoding = () => {};
+    child.stderr = new EventEmitter();
+    child.stderr.setEncoding = () => {};
+    child.kill = () => {};
+    queueMicrotask(() => {
+      child.stdout.emit('data', JSON.stringify({ event: 'init', init: { conversation_id: 'conv_cli_1' } }) + '\n');
+      child.stdout.emit('data', JSON.stringify({ event: 'step_update', step_update: { step_index: 0, text_delta: '{"delta":2,' } }) + '\n');
+      child.stdout.emit('data', JSON.stringify({
+        event: 'result',
+        result: { status: 'SUCCESS', conversation_id: 'conv_cli_1', response: '{"delta":2,"reason":"ok"}' },
+      }) + '\n');
+      child.emit('close', 0);
+    });
+    return child;
+  };
+
+  const out = await executeAgyCliPrintTurn({
+    binaryPath: '/usr/local/bin/agy',
+    workspaceDir: os.tmpdir(),
+    model: 'gemini-4-hydrogen-low',
+    promptText: '测试单轮画像整理',
+    timeoutMs: 20000,
+    spawnImpl: mockSpawn,
+  });
+
+  assert.equal(out.conversationId, 'conv_cli_1');
+  assert.equal(out.response, '{"delta":2,"reason":"ok"}');
+  assert.equal(spawned.length, 1);
+  assert.equal(spawned[0].bin, '/usr/local/bin/agy');
+  assert.ok(spawned[0].args.includes('--print=测试单轮画像整理'));
 });

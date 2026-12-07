@@ -142,7 +142,7 @@ export function createUsageAndSystemRoutes(ctx) {
           });
           sendJson({
             ...checkRes,
-            notifyOwnerQQ: cfg?.updater?.notifyOwnerQQ !== false,
+            notifyOwnerQQ: cfg?.updater?.notifyOwnerQQ === true,
           });
         } catch (err) {
           sendJson({ ok: false, error: err?.message ?? String(err) }, 502, { safeError: true });
@@ -152,7 +152,7 @@ export function createUsageAndSystemRoutes(ctx) {
       if (req.method === 'POST' && url.pathname === '/api/system/update-notify-config') {
         try {
           const body = await readBody();
-          const notifyOwnerQQ = body?.notifyOwnerQQ !== false;
+          const notifyOwnerQQ = body?.notifyOwnerQQ === true;
           const configFile = path.join(ROOT, 'config.json');
           const file = readConfigObject(configFile);
           file.updater = { ...(file.updater && typeof file.updater === 'object' ? file.updater : {}), notifyOwnerQQ };

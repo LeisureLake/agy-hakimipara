@@ -2686,3 +2686,151 @@ export class AgyApiClient {
     }
   }
 }
+
+/**
+ * 纯无桌面端 / agy-cli 模式下单轮执行 `agy --print`（供长期记忆画像整理、AI Sleep 与好感评估使用）。
+ */
+export async function executeAgyCliPrintTurn({
+  binaryPath = '',
+  dataDir = '',
+  workspaceDir = '',
+  botAgyHome = '',
+  model = DEFAULT_AGY_MODEL,
+  effort = 'low',
+  promptText = '',
+  timeoutMs = 45_000,
+  spawnImpl = nodeSpawn,
+} = {}) {
+  const rawCandidate = resolveAgyBinary(binaryPath, { dataDir });
+  const checkRes = validateSafeAgyBinaryPath(rawCandidate, { checkExists: false });
+  const resolvedBin = checkRes.ok ? checkRes.value : '';
+  if (!resolvedBin) {
+    throw new Error(checkRes.error || '未找到可用的 agy CLI 可执行文件');
+  }
+  const turnModel = String(model || DEFAULT_AGY_MODEL).trim() || DEFAULT_AGY_MODEL;
+  const safeTimeout = Math.min(180_000, Math.max(10_000, Number(timeoutMs) || 45_000));
+  const secs = Math.max(10, Math.ceil(safeTimeout / 1000));
+  const cliArgs = [
+    '--output-format', 'stream-json',
+    '--model', turnModel,
+  ];
+  if (!MODEL_HAS_EFFORT_SUFFIX_RE.test(turnModel) && effort && AGY_EFFORT_OPTIONS.includes(effort)) {
+    cliArgs.push('--effort', effort);
+  }
+  cliArgs.push(
+    '--dangerously-skip-permissions',
+    '--disable-slash-commands',
+    '--print-timeout', `${secs}s`,
+    `--print=${String(promptText || '')}`,
+  );
+
+  return new Promise((resolve, reject) => {
+    let child;
+    try {
+      child = spawnImpl(resolvedBin, cliArgs, {
+        cwd: workspaceDir || process.cwd(),
+        stdio: ['ignore', 'pipe', 'pipe'],
+        windowsHide: true,
+        env: buildAgyCliEnv({ botAgyHome, baseEnv: process.env }),
+      });
+    } catch (err) {
+      reject(err);
+      return;
+    }
+
+    let stdoutBuf = '';
+    let stderrText = '';
+    const plainLines = [];
+    const stepTextByIndex = new Map();
+    let finalResult = null;
+    let conversationId = '';
+    let settled = false;
+
+    const killChild = () => {
+      try { child.kill('SIGTERM'); } catch {}
+    };
+
+    const timer = setTimeout(() => {
+      killChild();
+      if (!settled) {
+        settled = true;
+        reject(new Error(`agy --print 单轮执行超时 (${secs}s)`));
+      }
+    }, safeTimeout + 5000);
+    timer.unref?.();
+
+    const handleLine = (rawLine) => {
+      const line = String(rawLine || '').trim();
+      if (!line) return;
+      let msg;
+      try {
+        msg = JSON.parse(line);
+      } catch {
+        plainLines.push(line);
+        return;
+      }
+      if (!msg || typeof msg !== 'object') return;
+      if (msg.conversation_id) conversationId = String(msg.conversation_id);
+      if (msg.event === 'init' && msg.init?.conversation_id) {
+        conversationId = String(msg.init.conversation_id);
+      } else if (msg.event === 'step_update' && msg.step_update && typeof msg.step_update === 'object') {
+        const su = msg.step_update;
+        if (su.conversation_id) conversationId = String(su.conversation_id);
+        const idx = Number.isFinite(Number(su.step_index)) ? Number(su.step_index) : 0;
+        if (typeof su.text_delta === 'string' && su.text_delta) {
+          stepTextByIndex.set(idx, (stepTextByIndex.get(idx) || '') + su.text_delta);
+        }
+      } else if (msg.event === 'result' && msg.result && typeof msg.result === 'object') {
+        finalResult = msg.result;
+        if (finalResult.conversation_id) conversationId = String(finalResult.conversation_id);
+      } else if (typeof msg.response === 'string') {
+        finalResult = { ...(finalResult || {}), response: msg.response, status: msg.status || 'SUCCESS' };
+      }
+    };
+
+    child.stdout?.setEncoding('utf8');
+    child.stdout?.on('data', (chunk) => {
+      stdoutBuf += chunk;
+      let nl;
+      while ((nl = stdoutBuf.indexOf('\n')) !== -1) {
+        const line = stdoutBuf.slice(0, nl);
+        stdoutBuf = stdoutBuf.slice(nl + 1);
+        handleLine(line);
+      }
+    });
+    child.stderr?.setEncoding('utf8');
+    child.stderr?.on('data', (chunk) => {
+      if (stderrText.length < 4096) stderrText += chunk;
+    });
+    child.on('error', (err) => {
+      clearTimeout(timer);
+      if (settled) return;
+      settled = true;
+      reject(err);
+    });
+    child.on('close', (code) => {
+      clearTimeout(timer);
+      if (stdoutBuf.trim()) handleLine(stdoutBuf);
+      if (settled) return;
+      settled = true;
+
+      if (finalResult && String(finalResult.status || '').toUpperCase() === 'ERROR') {
+        const errMsg = String(finalResult.error?.message || finalResult.error || stderrText || 'agy --print 执行错误').trim();
+        reject(new Error(errMsg.slice(0, 200)));
+        return;
+      }
+
+      const stepJoined = [...stepTextByIndex.entries()]
+        .sort((a, b) => a[0] - b[0])
+        .map((x) => x[1])
+        .join('')
+        .trim();
+      const response = String(finalResult?.response || stepJoined || plainLines.join('\n') || '').trim();
+      if (!response && code !== 0) {
+        reject(new Error((stderrText || `agy CLI 退出码 ${code}`).trim().slice(0, 200)));
+        return;
+      }
+      resolve({ response, conversationId });
+    });
+  });
+}
