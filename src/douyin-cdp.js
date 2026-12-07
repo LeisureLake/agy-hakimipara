@@ -226,9 +226,13 @@ class CdpSessionClient {
   }
 }
 
-// 按视口可见交集面积选出当前屏幕正中央的活跃 <video>，避免在上下滑切换视频后误操作滚出视口的旧 <video>
+// 按视口可见交集面积选出当前屏幕正中央的活跃 <video>，过滤无源零高度占位节点，避免误操作滚出视口的旧 <video> 或发现页空占位标签
 const PICK_ACTIVE_VIDEO_JS = `(() => {
-  const videos = Array.from(document.querySelectorAll('video'));
+  const isPlayable = (v) => {
+    const r = v.getBoundingClientRect();
+    return (r.width > 20 && r.height > 20) || v.readyState >= 1 || Boolean(v.currentSrc || v.src);
+  };
+  const videos = Array.from(document.querySelectorAll('video')).filter(isPlayable);
   if (!videos.length) return null;
   const vw = window.innerWidth || 1;
   const vh = window.innerHeight || 1;
@@ -790,12 +794,82 @@ export function createDouyinCdpController({
     return getPageState();
   }
 
+  async function ensurePlayableVideoInPage(s) {
+    const hasPlayable = await s.evalJs(`(() => {
+      const v = ${PICK_ACTIVE_VIDEO_JS};
+      return Boolean(v && (v.readyState >= 1 || v.videoWidth > 0 || v.currentSrc));
+    })()`, { awaitPromise: false, timeoutMs: 3000 }).catch(() => false);
+    if (hasPlayable) return true;
+
+    const clicked = await s.evalJs(`(() => {
+      const vw = window.innerWidth || 1280;
+      const vh = window.innerHeight || 800;
+      const isVisible = (el) => {
+        if (!el) return false;
+        const r = el.getBoundingClientRect();
+        return r.width > 16 && r.height > 16 && r.bottom > 0 && r.top < vh && r.right > 0 && r.left < vw;
+      };
+      const clickTarget = (el) => {
+        if (!el) return false;
+        const inner = el.querySelector('a, img, [class*="cover"]') || el;
+        if (typeof inner.click === 'function') {
+          inner.click();
+          return true;
+        }
+        if (typeof el.click === 'function') {
+          el.click();
+          return true;
+        }
+        return false;
+      };
+      const cardSelectors = [
+        '.discover-video-card-item',
+        'a[href*="/video/"]',
+        '[data-e2e="scroll-list"] li',
+        '[class*="video-card"]',
+      ];
+      for (const sel of cardSelectors) {
+        for (const el of document.querySelectorAll(sel)) {
+          if (isVisible(el) && clickTarget(el)) return 'card:' + sel;
+        }
+      }
+      const navCandidates = Array.from(document.querySelectorAll('a, button, span, div'));
+      for (const el of navCandidates) {
+        if (!isVisible(el)) continue;
+        if (String(el.innerText || '').trim() === '推荐' && el.children.length <= 2) {
+          if (clickTarget(el)) return 'nav:recommend';
+        }
+      }
+      return '';
+    })()`, { awaitPromise: false, userGesture: true, timeoutMs: 4000 }).catch(() => '');
+
+    if (clicked) {
+      await sleep(1600);
+      for (let i = 0; i < 5; i += 1) {
+        const ready = await s.evalJs(`(() => {
+          const v = ${PICK_ACTIVE_VIDEO_JS};
+          return Boolean(v && (v.readyState >= 2 || v.videoWidth > 0));
+        })()`, { awaitPromise: false, timeoutMs: 3000 }).catch(() => false);
+        if (ready) return true;
+        await sleep(400);
+      }
+    }
+
+    await s.send('Page.navigate', { url: DOUYIN_HOME_URL }).catch(() => {});
+    await sleep(2200);
+    return s.evalJs(`(() => {
+      const v = ${PICK_ACTIVE_VIDEO_JS};
+      return Boolean(v && (v.readyState >= 1 || v.videoWidth > 0 || v.currentSrc));
+    })()`, { awaitPromise: false, timeoutMs: 3000 }).catch(() => false);
+  }
+
   async function switchVideoByDomOrKey(direction = 'next') {
     const isNext = direction !== 'prev';
     const sel = isNext
       ? '[data-e2e="video-switch-next-arrow"], .xgplayer-playswitch-next'
       : '[data-e2e="video-switch-prev-arrow"], .xgplayer-playswitch-prev';
     const s = await ensureConnectedPage();
+    await ensurePlayableVideoInPage(s);
     const clicked = await s.evalJs(`(() => {
       const vh = window.innerHeight || 800;
       const els = Array.from(document.querySelectorAll(${JSON.stringify(sel)})).filter((el) => {
@@ -833,6 +907,7 @@ export function createDouyinCdpController({
 
   async function play() {
     const s = await ensureConnectedPage();
+    await ensurePlayableVideoInPage(s);
     const playRes = await s.evalJs(`(async () => {
       const active = ${PICK_ACTIVE_VIDEO_JS};
       if (!active) return { hasVideo: false, paused: true };
