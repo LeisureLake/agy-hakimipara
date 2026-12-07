@@ -13,7 +13,9 @@ import {
   DEFAULT_DOUYIN_CONFIG,
   createDouyinWatchManager,
   isWithinBeijingWindow,
+  maskDouyinConfig,
   normalizeDouyinConfig,
+  transcribeAudioFile,
 } from '../src/douyin-watch.js';
 import { createDouyinRoutes } from '../src/routes/douyin.js';
 
@@ -48,6 +50,40 @@ test('douyin-watch config & Beijing time window', () => {
   assert.equal(cfg.stepIntervalSec, 8);
   assert.equal(cfg.browserPath, '');
 
+  // 新增字段默认安全关闭、白名单截断与 API Key 脱敏保留
+  assert.equal(DEFAULT_DOUYIN_CONFIG.silentMinimize, false);
+  assert.equal(DEFAULT_DOUYIN_CONFIG.audioEnabled, true);
+  assert.equal(DEFAULT_DOUYIN_CONFIG.allowForwardVideo, false);
+  assert.equal(DEFAULT_DOUYIN_CONFIG.allowSparkGreeting, false);
+  assert.equal(DEFAULT_DOUYIN_CONFIG.allowAutoReply, false);
+  assert.equal(DEFAULT_DOUYIN_CONFIG.allowPublicComment, false);
+
+  const advCfg = normalizeDouyinConfig({
+    silentMinimize: true,
+    transcribeBaseUrl: 'ftp://bad.example.com/v1',
+    transcribeApiKey: 'unit-k1',
+    allowedFriends: '小明, 小红，小明, A, B, C, D, E, F, G, H, I, J',
+    dailyForwardLimit: 99,
+    dailySparkLimit: 0,
+    dailyCommentLimit: 100,
+  });
+  assert.equal(advCfg.silentMinimize, true);
+  assert.equal(advCfg.transcribeBaseUrl, '');
+  assert.equal(advCfg.allowedFriends.length, 10);
+  assert.equal(advCfg.dailyForwardLimit, 20);
+  assert.equal(advCfg.dailySparkLimit, 1);
+  assert.equal(advCfg.dailyCommentLimit, 30);
+
+  // 空字符串保存不应覆盖已有 Key；clearTranscribeApiKey 才清空
+  const keptCfg = normalizeDouyinConfig({ transcribeApiKey: '' }, advCfg);
+  assert.equal(keptCfg.transcribeApiKey, 'unit-k1');
+  const clearedCfg = normalizeDouyinConfig({ clearTranscribeApiKey: true }, advCfg);
+  assert.equal(clearedCfg.transcribeApiKey, '');
+
+  const masked = maskDouyinConfig(advCfg);
+  assert.equal(masked.transcribeApiKey, '');
+  assert.equal(masked.hasTranscribeApiKey, true);
+
   // 北京时间跨午夜时段 22:00 ~ 02:59 (UTC+8)
   const bj23 = Date.UTC(2026, 11, 7, 15, 0, 0); // 15:00 UTC = 23:00 BJ
   const bj01 = Date.UTC(2026, 11, 7, 17, 0, 0); // 17:00 UTC = 01:00 BJ
@@ -73,6 +109,26 @@ test('douyin-watch manager: 验证码立即停机、到点限时暂停、兴趣�
       nextVideo: async () => { nextCount += 1; return { url: 'https://www.douyin.com/video/1002' }; },
       search: async () => ({ ok: true, results: [] }),
       openVideo: async () => ({ ok: true }),
+      setWindowState: async (mode) => ({ ok: true, windowId: 77, windowState: mode }),
+      captureVideoAudio: async ({ seconds = 8 } = {}) => {
+        const cacheDir = path.join(tmpDir, 'media-cache');
+        fs.mkdirSync(cacheDir, { recursive: true });
+        const fp = path.join(cacheDir, 'aud_0123456789abcdef.webm');
+        fs.writeFileSync(fp, Buffer.alloc(512, 0x42));
+        return {
+          ok: true,
+          filePath: fp,
+          fileName: path.basename(fp),
+          mimeType: 'audio/webm',
+          bytes: 512,
+          durationSec: seconds,
+          state: { url: 'https://www.douyin.com/video/7400000000000000001', title: '小猫咪踩奶日常' },
+        };
+      },
+      listChatContacts: async () => ({ ok: true, contacts: ['橘猫阿伟', '路人甲'] }),
+      forwardCurrentVideo: async (recipientName) => ({ ok: true, recipient: recipientName, state: { url: 'https://www.douyin.com/video/7400000000000000001' } }),
+      sendDirectMessage: async (recipientName) => ({ ok: true, recipient: recipientName, state: { url: 'https://www.douyin.com/video/7400000000000000001' } }),
+      postVideoComment: async () => ({ ok: true, state: { canonicalUrl: 'https://www.douyin.com/video/7400000000000000001' } }),
       observeVideo: async () => ({
         ok: true,
         storyboardBase64: 'ZmFrZQ==',
@@ -187,11 +243,180 @@ test('douyin-watch manager: 验证码立即停机、到点限时暂停、兴趣�
   }
 });
 
+test('douyin audio listening, window bounds & controlled social outbound guardrails', async () => {
+  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'hakimi-douyin-adv-'));
+  const guardFileRe = /^(?:vid|aud)_[0-9a-f]{12,40}\.(?:mp4|webm|mov|mp3|wav|m4a|ogg|aac)$/i;
+  try {
+    let uncertainForward = false;
+    let curUrl = 'https://www.douyin.com/video/7400000000000000101';
+    const mockCdp = {
+      ensureBrowserReady: async () => ({ ok: true, windowState: 'minimized' }),
+      getRuntimeStatus: async () => ({ connected: true, browserAvailable: true, windowState: 'minimized', state: { url: curUrl, canonicalUrl: curUrl } }),
+      getPageState: async () => ({ url: curUrl, canonicalUrl: curUrl, title: '测试视频' }),
+      setWindowState: async (mode) => ({ ok: true, windowId: 9, windowState: mode }),
+      captureVideoAudio: async ({ seconds = 8 } = {}) => {
+        const cacheDir = path.join(tmpDir, 'media-cache');
+        fs.mkdirSync(cacheDir, { recursive: true });
+        const fileName = 'aud_aabbccddeeff0011.webm';
+        const fp = path.join(cacheDir, fileName);
+        fs.writeFileSync(fp, Buffer.alloc(1024, 0x1a));
+        return {
+          ok: true,
+          filePath: fp,
+          fileName,
+          mimeType: 'audio/webm',
+          bytes: 1024,
+          durationSec: seconds,
+          state: { url: curUrl, canonicalUrl: curUrl, title: '测试视频' },
+        };
+      },
+      listChatContacts: async () => ({ ok: true, contacts: ['白名单好友A', '陌生人B'] }),
+      forwardCurrentVideo: async (recipientName) => {
+        if (uncertainForward) return { ok: false, uncertain: true, reason: 'ambiguous_contact', error: '同名候选冲突' };
+        return { ok: true, recipient: recipientName, state: { canonicalUrl: curUrl } };
+      },
+      sendDirectMessage: async (recipientName) => ({ ok: true, recipient: recipientName, state: { canonicalUrl: curUrl } }),
+      postVideoComment: async () => ({ ok: true, state: { canonicalUrl: curUrl } }),
+    };
+
+    let curCfg = normalizeDouyinConfig({
+      enabled: true,
+      silentMinimize: true,
+      audioEnabled: true,
+      transcribeBaseUrl: '',
+      transcribeApiKey: 'unit-k2',
+      allowedFriends: ['白名单好友A'],
+      allowForwardVideo: false,
+      dailyForwardLimit: 2,
+      allowSparkGreeting: false,
+      dailySparkLimit: 2,
+      allowPublicComment: false,
+      dailyCommentLimit: 2,
+    });
+
+    const mockFetch = async () => ({
+      ok: true,
+      json: async () => ({ text: '哈哈哈哈这只猫太逗了' }),
+    });
+
+    const watch = createDouyinWatchManager({
+      stateDir: tmpDir,
+      cdp: mockCdp,
+      getConfig: () => curCfg,
+      getRoleName: () => '哈基米',
+      fetchImpl: mockFetch,
+    });
+
+    // 1) 无转写配置 -> 返回纯原生音频文件路径且严格符合 guard-hook.mjs 命名规范
+    const listenNoTr = await watch.listenCurrentVideo({ seconds: 6 });
+    assert.equal(listenNoTr.ok, true);
+    assert.equal(guardFileRe.test(path.basename(listenNoTr.filePath)), true);
+    assert.equal(listenNoTr.transcript, '');
+
+    // 2) 配置 OpenAI 兼容转写 URL 后，返回转写文字 + 原生音频文件
+    curCfg = normalizeDouyinConfig({ ...curCfg, transcribeBaseUrl: 'http://127.0.0.1:8000/v1' }, curCfg);
+    const listenWithTr = await watch.listenCurrentVideo({ seconds: 8 });
+    assert.equal(listenWithTr.ok, true);
+    assert.equal(listenWithTr.transcript, '哈哈哈哈这只猫太逗了');
+    const directTr = await transcribeAudioFile(listenWithTr.filePath, curCfg, mockFetch);
+    assert.equal(directTr, '哈哈哈哈这只猫太逗了');
+
+    // 3) 社交开关默认关闭时必须拦截
+    assert.equal((await watch.forwardVideoToFriend({ recipientName: '白名单好友A' })).reason, 'switch_off');
+    assert.equal((await watch.sendSparkGreeting({ recipientName: '白名单好友A' })).reason, 'switch_off');
+    assert.equal((await watch.commentCurrentVideo({ text: '好可爱！' })).reason, 'switch_off');
+
+    // 4) 打开开关后验证白名单、同日火花去重、每视频永久仅评论一次
+    curCfg = normalizeDouyinConfig({
+      ...curCfg,
+      allowForwardVideo: true,
+      allowSparkGreeting: true,
+      allowPublicComment: true,
+    }, curCfg);
+
+    assert.equal((await watch.forwardVideoToFriend({ recipientName: '陌生人B' })).reason, 'not_whitelisted');
+    assert.equal((await watch.forwardVideoToFriend({ recipientName: '白名单好友A' })).ok, true);
+
+    const day1 = Date.UTC(2026, 11, 7, 4, 0, 0);
+    const day2 = Date.UTC(2026, 11, 8, 4, 0, 0);
+    assert.equal((await watch.sendSparkGreeting({ recipientName: '白名单好友A' }, day1)).ok, true);
+    assert.equal((await watch.sendSparkGreeting({ recipientName: '白名单好友A' }, day1)).reason, 'duplicate_daily_spark');
+    assert.equal((await watch.sendSparkGreeting({ recipientName: '白名单好友A' }, day2)).ok, true);
+
+    assert.equal((await watch.commentCurrentVideo({ text: '猫猫真乖' }, day1)).ok, true);
+    // 跨日也不能对同一 videoId 二次评论
+    assert.equal((await watch.commentCurrentVideo({ text: '再评一次' }, day2)).reason, 'duplicate_video_comment');
+
+    // 5) 不确定送达触发熔断暂停，解除后才恢复
+    uncertainForward = true;
+    const failRes = await watch.forwardVideoToFriend({ recipientName: '白名单好友A' }, day2);
+    assert.equal(failRes.ok, false);
+    assert.equal(failRes.uncertain, true);
+    assert.ok(failRes.pausedReason);
+
+    uncertainForward = false;
+    assert.equal((await watch.commentCurrentVideo({ text: '新视频评论', videoId: '7400000000000000999' }, day2)).reason, 'circuit_breaker');
+    watch.clearOutboundPause();
+    assert.equal((await watch.commentCurrentVideo({ text: '新视频评论', videoId: '7400000000000000999' }, day2)).ok, true);
+
+    // 6) 路由脱敏与新动作测试
+    const cfgObj = { douyin: curCfg };
+    const handle = createDouyinRoutes({
+      getCfg: () => cfgObj,
+      ROOT: tmpDir,
+      readConfigObject: () => ({}),
+      atomicWriteJson: (fp, data) => fs.writeFileSync(fp, JSON.stringify(data), 'utf8'),
+      douyinCdp: mockCdp,
+      douyinWatch: watch,
+      normalizeDouyinConfig,
+      appendActivity: () => {},
+      log: () => {},
+    });
+
+    let stResp = null;
+    await handle({ method: 'GET', headers: {} }, {}, new URL('http://127.0.0.1:3120/api/douyin/status'), {
+      readBody: async () => ({}),
+      sendJson: (o) => { stResp = o; },
+    });
+    assert.equal(stResp?.config?.transcribeApiKey, '');
+    assert.equal(stResp?.config?.hasTranscribeApiKey, true);
+
+    // 保存配置时留空 Key 仍保留原 Key
+    await handle({ method: 'POST', headers: {} }, {}, new URL('http://127.0.0.1:3120/api/douyin/config'), {
+      readBody: async () => ({ transcribeApiKey: '', silentMinimize: false }),
+      sendJson: () => {},
+    });
+    assert.equal(cfgObj.douyin.transcribeApiKey, 'unit-k2');
+    assert.equal(cfgObj.douyin.silentMinimize, false);
+
+    let winResp = null;
+    await handle({ method: 'POST', headers: { 'x-agent-token': 'tok' } }, {}, new URL('http://127.0.0.1:3120/api/douyin/agent/window'), {
+      readBody: async () => ({ mode: 'minimized' }),
+      sendJson: (o) => { winResp = o; },
+    });
+    assert.equal(winResp?.ok, true);
+    assert.equal(winResp?.windowState, 'minimized');
+
+    let socResp = null;
+    await handle({ method: 'POST', headers: { 'x-agent-token': 'tok' } }, {}, new URL('http://127.0.0.1:3120/api/douyin/agent/social'), {
+      readBody: async () => ({ action: 'status' }),
+      sendJson: (o) => { socResp = o; },
+    });
+    assert.equal(socResp?.ok, true);
+    assert.deepEqual(socResp?.allowedFriends, ['白名单好友A']);
+  } finally {
+    try { fs.rmSync(tmpDir, { recursive: true, force: true, maxRetries: 5, retryDelay: 40 }); } catch {}
+  }
+});
+
 test('bridge & mcp-onebot-safe Douyin wiring completeness', () => {
   const bridgeSrc = fs.readFileSync(path.join(process.cwd(), 'src', 'bridge.js'), 'utf8');
   const mcpSrc = fs.readFileSync(path.join(process.cwd(), 'src', 'mcp-onebot-safe.js'), 'utf8');
+  const exampleCfg = JSON.parse(fs.readFileSync(path.join(process.cwd(), 'config.example.json'), 'utf8'));
   assert.match(bridgeSrc, /\/api\/douyin\/agent\//);
   assert.match(bridgeSrc, /douyinWatch\.stopAutonomousWatch/);
+  assert.equal(exampleCfg.douyin.silentMinimize, false);
+  assert.equal(exampleCfg.douyin.allowForwardVideo, false);
   for (const toolName of [
     'douyin_status',
     'douyin_open',
@@ -202,6 +427,11 @@ test('bridge & mcp-onebot-safe Douyin wiring completeness', () => {
     'douyin_pause_play',
     'douyin_observe',
     'douyin_watch_control',
+    'douyin_listen',
+    'douyin_window_mode',
+    'douyin_social_status',
+    'douyin_forward_video',
+    'douyin_comment_video',
   ]) {
     assert.ok(mcpSrc.includes(`'${toolName}'`), `mcp-onebot-safe.js missing ${toolName}`);
   }

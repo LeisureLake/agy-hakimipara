@@ -7234,6 +7234,9 @@ button:active:not(:disabled) {
             <button type="button" class="small" id="dyPauseBtn">⏸ 暂停</button>
             <button type="button" class="small" id="dyNextBtn">⏭ 下一条</button>
             <button type="button" class="small" id="dyObserveBtn">📸 抓 6 格故事板</button>
+            <button type="button" class="small" id="dyListenBtn">🔊 听 8 秒对白</button>
+            <button type="button" class="small" id="dyMinimizeBtn">🔽 静默最小化</button>
+            <button type="button" class="small" id="dyRestoreBtn">🔼 还原窗口</button>
             <input type="text" id="dySearchInput" placeholder="搜索抖音关键词（如：哈基米 / 美食）" style="flex:1;min-width:190px">
             <button type="button" class="small primary" id="dySearchBtn">🔎 搜索视频</button>
           </div>
@@ -7250,6 +7253,7 @@ button:active:not(:disabled) {
             <img id="dyStoryboardImg" alt="抖音视频故事板采样预览" style="max-width:100%;border-radius:10px;display:block">
             <div class="meta" id="dyStoryboardCaption" style="margin-top:4px"></div>
           </div>
+          <div id="dyAudioResultBox" class="meta" style="margin-top:10px;padding:8px 10px;border-radius:10px;background:rgba(15,23,42,0.06);line-height:1.55" hidden></div>
         </section>
 
         <section id="section-douyin-config" data-page="douyin" class="card">
@@ -7271,6 +7275,20 @@ button:active:not(:disabled) {
                 <div class="setting-row-desc">专用浏览器打开时自动静音，防止外放打扰。</div>
               </div>
               <div class="setting-row-ctrl"><input type="checkbox" id="dyMuteOnLaunch" checked></div>
+            </label>
+            <label class="setting-row" style="cursor:pointer">
+              <div class="setting-row-info">
+                <span class="setting-row-title">静默最小化专用窗口</span>
+                <div class="setting-row-desc">通过 CDP 原生最小化仅收起专用抖音浏览器窗口，不干扰当前桌面工作。</div>
+              </div>
+              <div class="setting-row-ctrl"><input type="checkbox" id="dySilentMinimize"></div>
+            </label>
+            <label class="setting-row" style="cursor:pointer">
+              <div class="setting-row-info">
+                <span class="setting-row-title">允许录制视频音轨听对白</span>
+                <div class="setting-row-desc">仅采集当前 &lt;video&gt; 音轨落盘供 Gemini 全模态收听（绝不访问麦克风）。</div>
+              </div>
+              <div class="setting-row-ctrl"><input type="checkbox" id="dyAudioEnabled" checked></div>
             </label>
             <label class="setting-row" style="cursor:pointer">
               <div class="setting-row-info">
@@ -7297,12 +7315,105 @@ button:active:not(:disabled) {
             <label style="min-width:110px">浏览器路径(可选)</label>
             <input type="text" id="dyBrowserPath" placeholder="留空自动探测本机 Edge / Chrome" style="flex:1">
           </div>
+          <details id="dyTranscribeDetails" style="margin-top:10px">
+            <summary style="cursor:pointer;font-size:13px;font-weight:600">🎙️ 可选 Whisper 兼容音频转写接口（不配则由 Gemini 原生直接听音轨）</summary>
+            <div class="row" style="gap:8px;margin-top:8px">
+              <label style="min-width:110px">转写 Base URL</label>
+              <input type="text" id="dyTranscribeBaseUrl" placeholder="如 http://127.0.0.1:8000/v1（留空跳过）" style="flex:1">
+            </div>
+            <div class="row" style="gap:8px;margin-top:8px;flex-wrap:wrap">
+              <label style="min-width:110px">转写 API Key</label>
+              <input type="password" id="dyTranscribeApiKey" placeholder="留空表示保持原有 Key 不变" style="flex:1;min-width:160px">
+              <span class="pill" id="dyTranscribeKeyStatus">未配置 Key</span>
+              <label class="meta" style="display:flex;align-items:center;gap:4px;cursor:pointer"><input type="checkbox" id="dyClearTranscribeKey"> 清空已存 Key</label>
+            </div>
+            <div class="row" style="gap:8px;margin-top:8px">
+              <label style="min-width:110px">转写模型</label>
+              <input type="text" id="dyTranscribeModel" placeholder="whisper-1" style="flex:1">
+            </div>
+          </details>
           <div class="row" style="gap:8px;margin-top:12px;flex-wrap:wrap">
             <button type="button" class="primary" id="dySaveCfgBtn">💾 保存设置</button>
             <button type="button" id="dyStartWatchBtn">▶ 开始有限自主刷抖音</button>
             <button type="button" class="danger" id="dyStopWatchBtn">⏹ 停止自主观看</button>
             <span class="meta" id="dyConfigMsg" role="status"></span>
           </div>
+        </section>
+
+        <section id="section-douyin-social" data-page="douyin" class="card span-all">
+          <details id="dySocialDetails">
+            <summary class="bili-section-head" style="cursor:pointer;list-style:none">
+              <h2 style="margin:0">💬 抖音站内社交互动（默认全关闭 · 许可好友白名单与每日限额）</h2>
+              <span class="pill" id="dySocialPauseBadge">账本正常</span>
+            </summary>
+            <p class="meta" style="margin-top:8px">仅当对应开关手动开启且目标昵称精确命中下方「许可好友白名单」时才可执行站内操作；遇到验证/歧义自动熔断暂停，绝不盲目重试重发。</p>
+            <div class="row" style="gap:8px;margin-top:8px;flex-wrap:wrap">
+              <label style="min-width:120px">许可好友白名单</label>
+              <input type="text" id="dyAllowedFriends" placeholder="多个昵称用英文/中文逗号分隔（最多 10 人）" style="flex:1;min-width:220px">
+              <button type="button" class="small" id="dyLoadContactsBtn">📋 读取可见好友</button>
+            </div>
+            <div id="dyContactsHint" class="meta" style="margin-top:6px"></div>
+
+            <div class="setting-list" style="margin-top:10px">
+              <div class="setting-row">
+                <div class="setting-row-info">
+                  <span class="setting-row-title">允许给白名单好友转发当前视频</span>
+                  <div class="setting-row-desc">仅从分享面板精确匹配唯一好友发送；每日上限 1~20 次。</div>
+                </div>
+                <div class="setting-row-ctrl" style="display:flex;align-items:center;gap:8px">
+                  <span class="meta">日限</span><input type="number" id="dyDailyForwardLimit" min="1" max="20" style="width:64px">
+                  <input type="checkbox" id="dyAllowForwardVideo">
+                </div>
+              </div>
+              <div class="setting-row">
+                <div class="setting-row-info">
+                  <span class="setting-row-title">允许每日续火花问候（同好友每日限 1 次）</span>
+                  <div class="setting-row-desc">通过私信面板给白名单好友发送轻量问候；每日上限 1~10 次。</div>
+                </div>
+                <div class="setting-row-ctrl" style="display:flex;align-items:center;gap:8px">
+                  <span class="meta">日限</span><input type="number" id="dyDailySparkLimit" min="1" max="10" style="width:64px">
+                  <input type="checkbox" id="dyAllowSparkGreeting">
+                </div>
+              </div>
+              <div class="setting-row">
+                <div class="setting-row-info">
+                  <span class="setting-row-title">私信自动回复授权开关</span>
+                  <div class="setting-row-desc">预留私信回复许可开关（默认关闭）；每日上限 1~100 次。</div>
+                </div>
+                <div class="setting-row-ctrl" style="display:flex;align-items:center;gap:8px">
+                  <span class="meta">日限</span><input type="number" id="dyDailyReplyLimit" min="1" max="100" style="width:64px">
+                  <input type="checkbox" id="dyAllowAutoReply">
+                </div>
+              </div>
+              <div class="setting-row">
+                <div class="setting-row-info">
+                  <span class="setting-row-title">允许作品页发表公开评论（每视频永久限 1 次）</span>
+                  <div class="setting-row-desc">按 videoId 永久去重，同一视频绝不重复评论；每日上限 1~30 次。</div>
+                </div>
+                <div class="setting-row-ctrl" style="display:flex;align-items:center;gap:8px">
+                  <span class="meta">日限</span><input type="number" id="dyDailyCommentLimit" min="1" max="30" style="width:64px">
+                  <input type="checkbox" id="dyAllowPublicComment">
+                </div>
+              </div>
+            </div>
+
+            <div class="row" style="gap:8px;margin-top:10px;flex-wrap:wrap">
+              <button type="button" class="primary small" id="dySaveSocialBtn">💾 保存社交开关与白名单</button>
+              <button type="button" class="small" id="dyClearPauseBtn" hidden>🔓 解除熔断暂停</button>
+            </div>
+
+            <div class="row" style="gap:8px;margin-top:10px;flex-wrap:wrap">
+              <input type="text" id="dyTestFriendInput" placeholder="白名单好友昵称" style="width:160px">
+              <button type="button" class="small" id="dyTestForwardBtn">📤 转发当前视频</button>
+              <input type="text" id="dyTestSparkText" placeholder="可选续火花问候语" style="flex:1;min-width:150px">
+              <button type="button" class="small" id="dyTestSparkBtn">✨ 发续火花</button>
+            </div>
+            <div class="row" style="gap:8px;margin-top:8px;flex-wrap:wrap">
+              <input type="text" id="dyTestCommentInput" placeholder="输入公开评论内容（<=120 字）" style="flex:1;min-width:220px">
+              <button type="button" class="small" id="dyTestCommentBtn">💬 发公开评论</button>
+            </div>
+            <div id="dyLedgerSummary" class="meta" style="margin-top:10px;line-height:1.6">今日账本加载中…</div>
+          </details>
         </section>
 
         <section id="section-douyin-report" data-page="douyin" class="card span-all">

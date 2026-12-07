@@ -7,8 +7,11 @@
  * - 域名严格限制在 douyin.com（含登录/验证检测：检测到即暂停交还用户，绝不自动绕过）
  * - 搜索、打开作品链接、上/下一条、播放/暂停、静音切换
  * - 6 格视频抽帧故事板拼接（跨域受限时自动回退 CDP 页面截图）与可见弹幕读取
+ * - 视频原声音轨录制落盘（供 Gemini 原生收听）与 CDP 原生窗口最小化/还原
+ * - 受控站内社交操作（严格由上层白名单与每日账本护栏门控，遇验证/歧义立即中止）
  */
 
+import crypto from 'node:crypto';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
@@ -136,7 +139,7 @@ class CdpSessionClient {
         resolve();
       });
       ws.addEventListener('error', (ev) => {
-        if (settled) {
+        if (!settled) {
           settled = true;
           clearTimeout(timer);
           reject(new Error(ev?.message || 'CDP WebSocket 连接失败'));
@@ -339,6 +342,67 @@ function buildStoryboardCaptureExpr(seconds = 3, frames = 6) {
   })()`;
 }
 
+function buildAudioCaptureExpr(seconds = 8) {
+  const safeSec = Math.min(10, Math.max(1, Math.round(Number(seconds) || 8)));
+  return `(async () => {
+    const videos = Array.from(document.querySelectorAll('video'));
+    const video = videos.find(v => !v.paused && v.readyState >= 2) || videos.find(v => {
+      const r = v.getBoundingClientRect();
+      return r.width > 80 && r.height > 80 && r.top < window.innerHeight && r.bottom > 0;
+    }) || videos[0] || null;
+    if (!video) return { ok: false, reason: 'no_active_video' };
+    if (video.paused) {
+      try { await video.play(); } catch {}
+    }
+    const stream = typeof video.captureStream === 'function'
+      ? video.captureStream()
+      : (typeof video.mozCaptureStream === 'function' ? video.mozCaptureStream() : null);
+    if (!stream) return { ok: false, reason: 'capture_stream_unsupported' };
+    const audioTracks = stream.getAudioTracks();
+    if (!audioTracks || !audioTracks.length) {
+      return { ok: false, reason: 'no_audio_track' };
+    }
+    if (typeof MediaRecorder !== 'function') {
+      return { ok: false, reason: 'mediarecorder_unsupported' };
+    }
+    const mimeType = MediaRecorder.isTypeSupported('audio/webm;codecs=opus')
+      ? 'audio/webm;codecs=opus'
+      : (MediaRecorder.isTypeSupported('audio/webm') ? 'audio/webm' : '');
+    const audioStream = new MediaStream(audioTracks);
+    const chunks = [];
+    try {
+      const recorder = mimeType ? new MediaRecorder(audioStream, { mimeType }) : new MediaRecorder(audioStream);
+      const blob = await new Promise((resolve, reject) => {
+        recorder.ondataavailable = (ev) => {
+          if (ev.data && ev.data.size > 0) chunks.push(ev.data);
+        };
+        recorder.onerror = (ev) => reject(ev?.error || new Error('MediaRecorder error'));
+        recorder.onstop = () => resolve(new Blob(chunks, { type: mimeType || 'audio/webm' }));
+        recorder.start(250);
+        setTimeout(() => {
+          try {
+            if (recorder.state !== 'inactive') recorder.stop();
+          } catch (err) {
+            reject(err);
+          }
+        }, ${safeSec} * 1000);
+      });
+      const dataUrl = await new Promise((resolve, reject) => {
+        const reader = new FileReader();
+        reader.onload = () => resolve(String(reader.result || ''));
+        reader.onerror = () => reject(reader.error || new Error('FileReader error'));
+        reader.readAsDataURL(blob);
+      });
+      const base64 = dataUrl.split(',')[1] || '';
+      return { ok: Boolean(base64), base64, mimeType: mimeType || 'audio/webm', bytes: blob.size || 0 };
+    } catch (err) {
+      return { ok: false, reason: String(err && err.message ? err.message : err) };
+    } finally {
+      audioTracks.forEach((t) => { try { t.stop(); } catch {} });
+    }
+  })()`;
+}
+
 /**
  * 创建专用抖音浏览器 CDP 控制器。
  */
@@ -349,10 +413,12 @@ export function createDouyinCdpController({
   log = () => {},
 } = {}) {
   const profileDir = path.join(stateDir || os.tmpdir(), 'douyin-browser-profile');
+  const mediaCacheDir = path.join(stateDir || os.tmpdir(), 'media-cache');
   let session = null;
   let lastPageId = '';
   let lastSearchResults = [];
   let launchedBySelf = false;
+  let windowState = 'normal';
   let lastError = '';
 
   function getDebugPort() {
@@ -385,7 +451,21 @@ export function createDouyinCdpController({
     return Array.isArray(json) ? json : [];
   }
 
-  async function ensureBrowserReady({ openHome = true, pauseOnOpen = true, mute = false } = {}) {
+  async function applyWindowState(targetSession, targetId, nextState = 'minimized') {
+    const normalized = nextState === 'minimized' ? 'minimized' : 'normal';
+    const win = await targetSession.send('Browser.getWindowForTarget', { targetId }, 5000);
+    if (!win || !Number.isInteger(win.windowId)) {
+      throw new Error('未能定位专用浏览器窗口句柄');
+    }
+    await targetSession.send('Browser.setWindowBounds', {
+      windowId: win.windowId,
+      bounds: { windowState: normalized },
+    }, 5000);
+    windowState = normalized;
+    return { ok: true, windowId: win.windowId, windowState: normalized };
+  }
+
+  async function ensureBrowserReady({ openHome = true, pauseOnOpen = true, mute = false, minimize = false } = {}) {
     let ver = await probeCdpVersion(1000);
     if (!ver) {
       const cfg = getConfig() || {};
@@ -467,7 +547,30 @@ export function createDouyinCdpController({
     if (pauseOnOpen) {
       await session.evalJs('document.querySelectorAll("video").forEach(v => { try { v.pause(); } catch {} }); true;').catch(() => {});
     }
-    return { ok: true, port: getDebugPort(), browser: ver.Browser || '', targetUrl: target.url || DOUYIN_HOME_URL };
+    const cfgAfter = getConfig() || {};
+    if (minimize === true || cfgAfter.silentMinimize === true) {
+      await applyWindowState(session, target.id, 'minimized').catch(() => {});
+    }
+    return {
+      ok: true,
+      port: getDebugPort(),
+      browser: ver.Browser || '',
+      targetUrl: target.url || DOUYIN_HOME_URL,
+      windowState,
+    };
+  }
+
+  async function setWindowState(nextState = 'minimized') {
+    const s = await ensureConnectedPage();
+    if (!lastPageId) {
+      const targets = await listTargets();
+      const target = targets.find((t) => t.type === 'page' && isAllowedDouyinPageUrl(t.url));
+      if (target?.id) lastPageId = target.id;
+    }
+    if (!lastPageId) {
+      throw new Error('未找到可控制窗口的抖音页面目标');
+    }
+    return applyWindowState(s, lastPageId, nextState);
   }
 
   async function ensureConnectedPage() {
@@ -620,6 +723,322 @@ export function createDouyinCdpController({
     };
   }
 
+  function pruneOldAudioCache(keepCount = 20) {
+    try {
+      const entries = fs.readdirSync(mediaCacheDir)
+        .filter((name) => /^aud_[0-9a-f]{12,40}\.webm$/i.test(name))
+        .map((name) => {
+          const full = path.join(mediaCacheDir, name);
+          const st = fs.statSync(full);
+          return { full, mtimeMs: st.mtimeMs || 0 };
+        })
+        .sort((a, b) => b.mtimeMs - a.mtimeMs);
+      for (const stale of entries.slice(keepCount)) {
+        try { fs.unlinkSync(stale.full); } catch {}
+      }
+    } catch {}
+  }
+
+  async function captureVideoAudio({ seconds = 8 } = {}) {
+    const safeSec = Math.min(10, Math.max(1, Math.round(Number(seconds) || 8)));
+    const s = await ensureConnectedPage();
+    const state = await getPageState();
+    if (state?.captchaDetected || state?.loginRequired) {
+      return {
+        ok: false,
+        blocked: true,
+        state,
+        error: state.captchaDetected
+          ? '检测到抖音安全验证/滑块，已停止采集音轨，请先手动完成后重试'
+          : '检测到抖音登录提示，已停止采集音轨，请先手动扫码登录后重试',
+      };
+    }
+
+    const cap = await s.evalJs(buildAudioCaptureExpr(safeSec), {
+      timeoutMs: (safeSec + 12) * 1000,
+    });
+    if (!cap?.ok || !cap.base64) {
+      return {
+        ok: false,
+        reason: cap?.reason || 'audio_capture_failed',
+        state,
+        error: `采集当前视频音轨失败：${cap?.reason || '当前页面未输出可录制音轨'}`,
+      };
+    }
+
+    const buf = Buffer.from(String(cap.base64), 'base64');
+    if (buf.length <= 256 || buf.length > 8 * 1024 * 1024) {
+      return {
+        ok: false,
+        reason: 'invalid_audio_size',
+        state,
+        error: `采集到的视频音频体积异常 (${buf.length} bytes)`,
+      };
+    }
+
+    fs.mkdirSync(mediaCacheDir, { recursive: true });
+    // 文件名严格对齐 guard-hook.mjs 的 ALLOWED_NATIVE_MEDIA_FILE_RE（aud_<hex>.webm）
+    const fileName = `aud_${crypto.randomBytes(8).toString('hex')}.webm`;
+    const filePath = path.join(mediaCacheDir, fileName);
+    fs.writeFileSync(filePath, buf);
+    pruneOldAudioCache(20);
+
+    return {
+      ok: true,
+      filePath,
+      fileName,
+      mimeType: 'audio/webm',
+      bytes: buf.length,
+      durationSec: safeSec,
+      state,
+    };
+  }
+
+  async function listChatContacts() {
+    const s = await ensureConnectedPage();
+    const state = await getPageState();
+    if (state?.captchaDetected || state?.loginRequired) {
+      return {
+        ok: false,
+        blocked: true,
+        uncertain: true,
+        state,
+        error: state.captchaDetected ? '检测到安全验证弹窗，请先手动完成' : '请先在专用浏览器登录抖音后再读取联系人',
+      };
+    }
+    const contacts = await s.evalJs(`(async () => {
+      const pickNames = () => {
+        const out = [];
+        const seen = new Set();
+        const nodes = document.querySelectorAll([
+          '[data-e2e="im-list"] [class*="name"]',
+          '[class*="conversation-list"] [class*="name"]',
+          '[class*="share-panel"] [class*="name"]',
+          '[class*="contact-list"] [class*="name"]',
+          '[data-e2e*="friend"] [class*="name"]'
+        ].join(', '));
+        for (const el of nodes) {
+          const r = el.getBoundingClientRect();
+          if (r.width === 0 && r.height === 0) continue;
+          const txt = String(el.innerText || el.textContent || '').replace(/\\s+/g, ' ').trim();
+          if (!txt || txt.length > 40 || seen.has(txt)) continue;
+          seen.add(txt);
+          out.push(txt);
+          if (out.length >= 30) break;
+        }
+        return out;
+      };
+      let list = pickNames();
+      if (!list.length) {
+        const entry = document.querySelector('[data-e2e="im-entry"], [aria-label*="私信"], [class*="im-entry"]');
+        if (entry && typeof entry.click === 'function') {
+          entry.click();
+          await new Promise((r) => setTimeout(r, 900));
+          list = pickNames();
+        }
+      }
+      return list;
+    })()`, { timeoutMs: 10000 });
+    return { ok: true, contacts: Array.isArray(contacts) ? contacts : [], state };
+  }
+
+  async function forwardCurrentVideo(recipientName = '') {
+    const targetName = String(recipientName || '').trim();
+    if (!targetName) {
+      return { ok: false, uncertain: true, error: '转发好友昵称不能为空' };
+    }
+    const s = await ensureConnectedPage();
+    const state = await getPageState();
+    if (state?.captchaDetected || state?.loginRequired) {
+      return { ok: false, blocked: true, uncertain: true, state, error: '当前页面触发登录或安全验证，已取消转发' };
+    }
+    const res = await s.evalJs(`(async () => {
+      const target = ${JSON.stringify(targetName)};
+      const shareBtn = document.querySelector('[data-e2e="video-share-container"], [data-e2e="feed-active-video"] [class*="share"], [aria-label*="分享"]');
+      if (shareBtn && typeof shareBtn.click === 'function') {
+        shareBtn.click();
+        await new Promise((r) => setTimeout(r, 700));
+      }
+      const candidates = Array.from(document.querySelectorAll([
+        '[class*="share-panel"] li',
+        '[class*="share-panel"] [role="button"]',
+        '[class*="share-modal"] [class*="item"]',
+        '[data-e2e*="share"] [class*="friend"]'
+      ].join(', '))).filter((el) => {
+        const r = el.getBoundingClientRect();
+        if (r.width === 0 || r.height === 0) return false;
+        const txt = String(el.innerText || el.textContent || '').replace(/\\s+/g, ' ').trim();
+        return txt === target || txt.split('\\n').some((line) => line.trim() === target);
+      });
+      if (candidates.length === 0) {
+        return { ok: false, uncertain: true, reason: 'contact_not_found', error: '未在分享面板精确找到好友：' + target };
+      }
+      if (candidates.length > 1) {
+        return { ok: false, uncertain: true, reason: 'ambiguous_contact', error: '分享面板匹配到多个同名好友，已取消转发：' + target };
+      }
+      candidates[0].click();
+      await new Promise((r) => setTimeout(r, 350));
+      const sendBtn = Array.from(document.querySelectorAll('[class*="share"] button, [class*="modal"] button'))
+        .find((b) => /^(?:发送|分享)$/.test(String(b.innerText || '').trim()) && !b.disabled);
+      if (sendBtn) {
+        sendBtn.click();
+        await new Promise((r) => setTimeout(r, 500));
+      }
+      return { ok: true };
+    })()`, { timeoutMs: 12000 });
+    if (!res?.ok) {
+      return { ok: false, uncertain: true, reason: res?.reason || 'forward_failed', error: res?.error || '转发失败', state };
+    }
+    const afterState = await getPageState().catch(() => state);
+    if (afterState?.captchaDetected || afterState?.loginRequired) {
+      return { ok: false, blocked: true, uncertain: true, state: afterState, error: '点击转发后出现登录或验证弹窗，结果不确定，已熔断停止自动外发' };
+    }
+    return { ok: true, recipient: targetName, state: afterState };
+  }
+
+  async function sendDirectMessage(recipientName = '', messageText = '') {
+    const targetName = String(recipientName || '').trim();
+    const text = String(messageText || '').trim();
+    if (!targetName || !text) {
+      return { ok: false, uncertain: true, error: '私信收件人与发送内容均不能为空' };
+    }
+    const s = await ensureConnectedPage();
+    const state = await getPageState();
+    if (state?.captchaDetected || state?.loginRequired) {
+      return { ok: false, blocked: true, uncertain: true, state, error: '当前页面触发登录或安全验证，已取消发送私信' };
+    }
+    const prep = await s.evalJs(`(async () => {
+      const target = ${JSON.stringify(targetName)};
+      const findRows = () => Array.from(document.querySelectorAll([
+        '[data-e2e="im-list"] li',
+        '[class*="conversation-list"] [class*="item"]',
+        '[class*="contact-list"] [class*="item"]'
+      ].join(', '))).filter((el) => {
+        const r = el.getBoundingClientRect();
+        if (r.width === 0 || r.height === 0) return false;
+        const nameNode = el.querySelector('[class*="name"]') || el;
+        const txt = String(nameNode.innerText || nameNode.textContent || '').replace(/\\s+/g, ' ').trim();
+        return txt === target;
+      });
+      let rows = findRows();
+      if (!rows.length) {
+        const entry = document.querySelector('[data-e2e="im-entry"], [aria-label*="私信"], [class*="im-entry"]');
+        if (entry && typeof entry.click === 'function') {
+          entry.click();
+          await new Promise((r) => setTimeout(r, 900));
+          rows = findRows();
+        }
+      }
+      if (rows.length === 0) {
+        return { ok: false, uncertain: true, reason: 'contact_not_found', error: '未在私信列表精确找到好友：' + target };
+      }
+      if (rows.length > 1) {
+        return { ok: false, uncertain: true, reason: 'ambiguous_contact', error: '私信列表存在多个同名联系人，已取消发送：' + target };
+      }
+      rows[0].click();
+      await new Promise((r) => setTimeout(r, 500));
+      const input = document.querySelector('[data-e2e="im-input"] [contenteditable="true"], [class*="im"] textarea, [class*="chat-input"] [contenteditable="true"]');
+      if (!input) {
+        return { ok: false, uncertain: true, reason: 'input_not_found', error: '未定位到私信输入框' };
+      }
+      input.focus();
+      return { ok: true };
+    })()`, { timeoutMs: 12000 });
+    if (!prep?.ok) {
+      return { ok: false, uncertain: true, reason: prep?.reason || 'dm_prep_failed', error: prep?.error || '打开私信会话失败', state };
+    }
+    await s.send('Input.insertText', { text });
+    await sleep(250);
+    const sent = await s.evalJs(`(async () => {
+      const btn = Array.from(document.querySelectorAll('[class*="im"] button, [class*="chat"] button'))
+        .find((b) => /^发送$/.test(String(b.innerText || '').trim()) && !b.disabled);
+      if (btn) {
+        btn.click();
+        return true;
+      }
+      return false;
+    })()`, { timeoutMs: 5000 }).catch(() => false);
+    if (!sent) {
+      await s.send('Input.dispatchKeyEvent', { type: 'keyDown', key: 'Enter', code: 'Enter', windowsVirtualKeyCode: 13, nativeVirtualKeyCode: 13 });
+      await s.send('Input.dispatchKeyEvent', { type: 'keyUp', key: 'Enter', code: 'Enter', windowsVirtualKeyCode: 13, nativeVirtualKeyCode: 13 });
+    }
+    await sleep(700);
+    const afterState = await getPageState().catch(() => state);
+    if (afterState?.captchaDetected || afterState?.loginRequired) {
+      return { ok: false, blocked: true, uncertain: true, state: afterState, error: '发送私信后出现登录或验证弹窗，结果不确定，已熔断停止' };
+    }
+    return { ok: true, recipient: targetName, state: afterState };
+  }
+
+  async function postVideoComment(commentText = '') {
+    const text = String(commentText || '').trim();
+    if (!text) {
+      return { ok: false, uncertain: true, error: '评论内容不能为空' };
+    }
+    const s = await ensureConnectedPage();
+    const state = await getPageState();
+    if (state?.captchaDetected || state?.loginRequired) {
+      return { ok: false, blocked: true, uncertain: true, state, error: '当前页面触发登录或安全验证，已取消发评论' };
+    }
+    const prep = await s.evalJs(`(async () => {
+      const findInput = () => {
+        const selectors = [
+          '[data-e2e="comment-input"] [contenteditable="true"]',
+          '.comment-input-inner-container [contenteditable="true"]',
+          '[placeholder*="评论"]',
+          '[data-e2e="comment-input"] textarea'
+        ];
+        for (const sel of selectors) {
+          for (const el of document.querySelectorAll(sel)) {
+            const r = el.getBoundingClientRect();
+            if (r.width > 20 && r.height > 10) return el;
+          }
+        }
+        return null;
+      };
+      let input = findInput();
+      if (!input) {
+        const icon = document.querySelector('[data-e2e="feed-comment-icon"], [aria-label*="评论"]');
+        if (icon && typeof icon.click === 'function') {
+          icon.click();
+          await new Promise((r) => setTimeout(r, 800));
+          input = findInput();
+        }
+      }
+      if (!input) {
+        return { ok: false, uncertain: true, reason: 'comment_input_not_found', error: '未找到公开评论输入框' };
+      }
+      input.focus();
+      if (typeof input.click === 'function') input.click();
+      return { ok: true };
+    })()`, { timeoutMs: 10000 });
+    if (!prep?.ok) {
+      return { ok: false, uncertain: true, reason: prep?.reason || 'comment_prep_failed', error: prep?.error || '打开评论框失败', state };
+    }
+    await s.send('Input.insertText', { text });
+    await sleep(250);
+    const clicked = await s.evalJs(`(() => {
+      const btn = document.querySelector('[data-e2e="comment-submit"], .comment-submit-btn')
+        || Array.from(document.querySelectorAll('[class*="comment"] button'))
+          .find((b) => /^(?:发送|评论|发布)$/.test(String(b.innerText || '').trim()) && !b.disabled);
+      if (btn && typeof btn.click === 'function') {
+        btn.click();
+        return true;
+      }
+      return false;
+    })()`, { timeoutMs: 5000 }).catch(() => false);
+    if (!clicked) {
+      await s.send('Input.dispatchKeyEvent', { type: 'keyDown', key: 'Enter', code: 'Enter', windowsVirtualKeyCode: 13, nativeVirtualKeyCode: 13 });
+      await s.send('Input.dispatchKeyEvent', { type: 'keyUp', key: 'Enter', code: 'Enter', windowsVirtualKeyCode: 13, nativeVirtualKeyCode: 13 });
+    }
+    await sleep(800);
+    const afterState = await getPageState().catch(() => state);
+    if (afterState?.captchaDetected || afterState?.loginRequired) {
+      return { ok: false, blocked: true, uncertain: true, state: afterState, error: '发送评论后触发登录或验证弹窗，结果不确定，已熔断停止' };
+    }
+    return { ok: true, state: afterState };
+  }
+
   async function getRuntimeStatus() {
     const ver = await probeCdpVersion(600);
     const connected = Boolean(ver);
@@ -650,6 +1069,7 @@ export function createDouyinCdpController({
       browserAvailable: Boolean(browserBin),
       browserName: browserBin ? path.basename(browserBin) : '',
       profileDir,
+      windowState,
       lastError,
       state,
     };
@@ -674,11 +1094,13 @@ export function createDouyinCdpController({
       session = null;
     }
     launchedBySelf = false;
+    windowState = 'normal';
     return { ok: true };
   }
 
   return {
     ensureBrowserReady,
+    setWindowState,
     getRuntimeStatus,
     getPageState,
     search,
@@ -689,6 +1111,11 @@ export function createDouyinCdpController({
     play,
     setMuted,
     observeVideo,
+    captureVideoAudio,
+    listChatContacts,
+    forwardCurrentVideo,
+    sendDirectMessage,
+    postVideoComment,
     closeBrowser,
   };
 }

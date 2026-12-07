@@ -18,16 +18,59 @@ export const DEFAULT_DOUYIN_CONFIG = Object.freeze({
   debugPort: 9322,
   browserPath: '',
   muteOnLaunch: true,
+  silentMinimize: false,
+  audioEnabled: true,
+  transcribeBaseUrl: '',
+  transcribeApiKey: '',
+  transcribeModel: 'whisper-1',
   allowedStartHour: 8,
   allowedEndHour: 23,
   sessionMinutes: 10,
   stepIntervalSec: 18,
   syncToSharedMemory: true,
   autoShareToGroup: false,
+  allowedFriends: [],
+  allowForwardVideo: false,
+  dailyForwardLimit: 3,
+  allowSparkGreeting: false,
+  dailySparkLimit: 2,
+  allowAutoReply: false,
+  dailyReplyLimit: 20,
+  allowPublicComment: false,
+  dailyCommentLimit: 5,
 });
 
-export function normalizeDouyinConfig(raw = {}) {
+function normalizeHttpBaseUrl(rawUrl = '') {
+  const s = String(rawUrl || '').trim().slice(0, 240);
+  if (!s) return '';
+  try {
+    const u = new URL(s);
+    if (u.protocol !== 'http:' && u.protocol !== 'https:') return '';
+    return u.toString().replace(/\/+$/, '');
+  } catch {
+    return '';
+  }
+}
+
+function normalizeFriendList(raw) {
+  const arr = Array.isArray(raw)
+    ? raw
+    : String(raw ?? '').split(/[,，\n\r]+/);
+  const out = [];
+  const seen = new Set();
+  for (const item of arr) {
+    const cleaned = cleanShortText(item, 40);
+    if (!cleaned || seen.has(cleaned)) continue;
+    seen.add(cleaned);
+    out.push(cleaned);
+    if (out.length >= 10) break;
+  }
+  return out;
+}
+
+export function normalizeDouyinConfig(raw = {}, existing = null) {
   const src = raw && typeof raw === 'object' && !Array.isArray(raw) ? raw : {};
+  const prev = existing && typeof existing === 'object' ? existing : null;
   const clampInt = (v, def, min, max) => {
     const n = Number(v);
     return Number.isFinite(n) ? Math.min(max, Math.max(min, Math.round(n))) : def;
@@ -38,18 +81,87 @@ export function normalizeDouyinConfig(raw = {}) {
     ? rawBrowserPath
     : '';
 
+  const incomingKey = typeof src.transcribeApiKey === 'string' ? src.transcribeApiKey.trim().slice(0, 300) : '';
+  const clearCred = src.clearTranscribeApiKey === true;
+  const credVal = clearCred
+    ? ''
+    : (incomingKey || String(prev?.transcribeApiKey || '').trim().slice(0, 300));
+
   return {
     enabled: src.enabled !== false,
     debugPort: clampInt(src.debugPort, DEFAULT_DOUYIN_CONFIG.debugPort, 1024, 65535),
     browserPath: safeBrowserPath,
     muteOnLaunch: src.muteOnLaunch !== false,
+    silentMinimize: src.silentMinimize === true,
+    audioEnabled: src.audioEnabled !== false,
+    transcribeBaseUrl: normalizeHttpBaseUrl(src.transcribeBaseUrl),
+    transcribeApiKey: credVal,
+    transcribeModel: cleanShortText(src.transcribeModel || DEFAULT_DOUYIN_CONFIG.transcribeModel, 80) || 'whisper-1',
     allowedStartHour: clampInt(src.allowedStartHour, DEFAULT_DOUYIN_CONFIG.allowedStartHour, 0, 23),
     allowedEndHour: clampInt(src.allowedEndHour, DEFAULT_DOUYIN_CONFIG.allowedEndHour, 0, 23),
     sessionMinutes: clampInt(src.sessionMinutes, DEFAULT_DOUYIN_CONFIG.sessionMinutes, 1, 60),
     stepIntervalSec: clampInt(src.stepIntervalSec, DEFAULT_DOUYIN_CONFIG.stepIntervalSec, 8, 120),
     syncToSharedMemory: src.syncToSharedMemory !== false,
     autoShareToGroup: src.autoShareToGroup === true,
+    allowedFriends: normalizeFriendList(src.allowedFriends),
+    allowForwardVideo: src.allowForwardVideo === true,
+    dailyForwardLimit: clampInt(src.dailyForwardLimit, DEFAULT_DOUYIN_CONFIG.dailyForwardLimit, 1, 20),
+    allowSparkGreeting: src.allowSparkGreeting === true,
+    dailySparkLimit: clampInt(src.dailySparkLimit, DEFAULT_DOUYIN_CONFIG.dailySparkLimit, 1, 10),
+    allowAutoReply: src.allowAutoReply === true,
+    dailyReplyLimit: clampInt(src.dailyReplyLimit, DEFAULT_DOUYIN_CONFIG.dailyReplyLimit, 1, 100),
+    allowPublicComment: src.allowPublicComment === true,
+    dailyCommentLimit: clampInt(src.dailyCommentLimit, DEFAULT_DOUYIN_CONFIG.dailyCommentLimit, 1, 30),
   };
+}
+
+/**
+ * 脱敏返回给前端展示的抖音配置：永不回传明文 transcribeApiKey，仅暴露 hasTranscribeApiKey。
+ */
+export function maskDouyinConfig(cfg = {}) {
+  const norm = normalizeDouyinConfig(cfg);
+  return {
+    ...norm,
+    transcribeApiKey: '',
+    hasTranscribeApiKey: Boolean(norm.transcribeApiKey),
+  };
+}
+
+/**
+ * 可选调用兼容 OpenAI `/audio/transcriptions` 接口转写抖音对白；未配置或失败时静默返回空字符串。
+ */
+export async function transcribeAudioFile(filePath, cfg = {}, fetchImpl = fetch) {
+  const baseUrl = normalizeHttpBaseUrl(cfg?.transcribeBaseUrl || '');
+  if (!baseUrl || !filePath || !fs.existsSync(filePath)) return '';
+  try {
+    const bytes = fs.readFileSync(filePath);
+    if (!bytes.length) return '';
+    const form = new FormData();
+    form.append('file', new Blob([bytes], { type: 'audio/webm' }), path.basename(filePath));
+    form.append('model', cleanShortText(cfg?.transcribeModel || 'whisper-1', 80) || 'whisper-1');
+    const headers = {};
+    const apiKey = String(cfg?.transcribeApiKey || '').trim();
+    if (apiKey) headers.Authorization = `Bearer ${apiKey}`;
+    const res = await fetchImpl(`${baseUrl}/audio/transcriptions`, {
+      method: 'POST',
+      headers,
+      body: form,
+      signal: AbortSignal.timeout(15000),
+    });
+    if (!res || !res.ok) return '';
+    const json = await res.json().catch(() => null);
+    return cleanShortText(json?.text || json?.transcript || '', 400);
+  } catch {
+    return '';
+  }
+}
+
+export function extractDouyinVideoId(urlOrId = '') {
+  const s = String(urlOrId || '').trim();
+  if (!s) return '';
+  if (/^\d{6,30}$/.test(s)) return s;
+  const m = /\/video\/(\d{6,30})/i.exec(s);
+  return m ? m[1] : '';
 }
 
 /**
@@ -102,17 +214,53 @@ export function createDouyinWatchManager({
   getRoleName = () => '哈基米',
   decideFn = null,
   onShareToMemory = null,
+  fetchImpl = fetch,
   log = () => {},
 } = {}) {
   const storePath = path.join(stateDir, 'douyin-state.json');
   const reportsDir = path.join(stateDir, 'douyin-reports');
+
+  function createEmptyLedger(dateStr = getBeijingDateParts().dateStr) {
+    return {
+      dateStr,
+      forwards: 0,
+      sparks: 0,
+      sparkedFriends: [],
+      replies: 0,
+      comments: 0,
+      commentedVideoIds: [],
+      pausedReason: '',
+      records: [],
+    };
+  }
 
   let state = {
     history: [],     // { id, ts, dateStr, url, title, author, topic, signal, comment, danmaku }
     interests: [],   // { topic, score, count, lastSeenAt }
     lastReportDate: '',
     lastReportPath: '',
+    ledger: createEmptyLedger(),
   };
+
+  function normalizeLedger(rawLedger) {
+    const def = createEmptyLedger();
+    if (!rawLedger || typeof rawLedger !== 'object') return def;
+    return {
+      dateStr: String(rawLedger.dateStr || def.dateStr),
+      forwards: Math.max(0, Math.round(Number(rawLedger.forwards) || 0)),
+      sparks: Math.max(0, Math.round(Number(rawLedger.sparks) || 0)),
+      sparkedFriends: Array.isArray(rawLedger.sparkedFriends)
+        ? rawLedger.sparkedFriends.map((x) => cleanShortText(x, 40)).filter(Boolean).slice(0, 50)
+        : [],
+      replies: Math.max(0, Math.round(Number(rawLedger.replies) || 0)),
+      comments: Math.max(0, Math.round(Number(rawLedger.comments) || 0)),
+      commentedVideoIds: Array.isArray(rawLedger.commentedVideoIds)
+        ? rawLedger.commentedVideoIds.map((x) => String(x || '').trim()).filter(Boolean).slice(-500)
+        : [],
+      pausedReason: cleanShortText(rawLedger.pausedReason, 200),
+      records: Array.isArray(rawLedger.records) ? rawLedger.records.slice(0, 60) : [],
+    };
+  }
 
   function loadState() {
     try {
@@ -124,10 +272,55 @@ export function createDouyinWatchManager({
             interests: Array.isArray(parsed.interests) ? parsed.interests.slice(0, 80) : [],
             lastReportDate: String(parsed.lastReportDate || ''),
             lastReportPath: String(parsed.lastReportPath || ''),
+            ledger: normalizeLedger(parsed.ledger),
           };
         }
       }
     } catch {}
+  }
+
+  function ensureLedgerToday(nowMs = Date.now()) {
+    const { dateStr } = getBeijingDateParts(nowMs);
+    if (!state.ledger || typeof state.ledger !== 'object') {
+      state.ledger = createEmptyLedger(dateStr);
+    }
+    if (state.ledger.dateStr !== dateStr) {
+      const keepVideoIds = Array.isArray(state.ledger.commentedVideoIds)
+        ? state.ledger.commentedVideoIds.slice(-500)
+        : [];
+      const keepPaused = cleanShortText(state.ledger.pausedReason, 200);
+      const keepRecords = Array.isArray(state.ledger.records) ? state.ledger.records.slice(0, 60) : [];
+      state.ledger = {
+        ...createEmptyLedger(dateStr),
+        commentedVideoIds: keepVideoIds,
+        pausedReason: keepPaused,
+        records: keepRecords,
+      };
+      saveState();
+    }
+    return state.ledger;
+  }
+
+  function pushLedgerRecord(entry) {
+    state.ledger.records.unshift({ ts: Date.now(), ...entry });
+    if (state.ledger.records.length > 60) {
+      state.ledger.records = state.ledger.records.slice(0, 60);
+    }
+  }
+
+  function getLedgerSummary(nowMs = Date.now()) {
+    const l = ensureLedgerToday(nowMs);
+    return {
+      dateStr: l.dateStr,
+      forwards: l.forwards,
+      sparks: l.sparks,
+      sparkedFriends: [...l.sparkedFriends],
+      replies: l.replies,
+      comments: l.comments,
+      commentedCount: l.commentedVideoIds.length,
+      pausedReason: l.pausedReason,
+      records: l.records.slice(0, 20),
+    };
   }
 
   function saveState() {
@@ -151,6 +344,7 @@ export function createDouyinWatchManager({
     lastError: '',
     lastDecision: null,
     lastStoryboardBase64: '',
+    lastAudio: null,
     lastState: null,
   };
   let loopTimer = null;
@@ -382,7 +576,12 @@ export function createDouyinWatchManager({
       return getWatchSnapshot();
     }
 
-    await cdp.ensureBrowserReady({ openHome: true, pauseOnOpen: false, mute: cfg.muteOnLaunch });
+    await cdp.ensureBrowserReady({
+      openHome: true,
+      pauseOnOpen: false,
+      mute: cfg.muteOnLaunch,
+      minimize: cfg.silentMinimize,
+    });
     await cdp.play().catch(() => {});
 
     runtime.running = true;
@@ -423,6 +622,206 @@ export function createDouyinWatchManager({
     return getWatchSnapshot();
   }
 
+  async function listenCurrentVideo({ seconds = 8 } = {}) {
+    const cfg = normalizeDouyinConfig(getConfig());
+    if (!cfg.enabled) {
+      throw new Error('刷抖音功能已在设置中关闭');
+    }
+    if (!cfg.audioEnabled) {
+      throw new Error('听视频对白采集已在设置中关闭');
+    }
+    const cap = await cdp.captureVideoAudio({ seconds });
+    if (cap?.state) runtime.lastState = cap.state;
+    if (!cap?.ok) return cap;
+    const transcript = await transcribeAudioFile(cap.filePath, cfg, fetchImpl);
+    runtime.lastAudio = {
+      filePath: cap.filePath,
+      fileName: cap.fileName,
+      mimeType: cap.mimeType,
+      bytes: cap.bytes,
+      durationSec: cap.durationSec,
+      transcript,
+      capturedAt: Date.now(),
+    };
+    return {
+      ...cap,
+      transcript,
+    };
+  }
+
+  async function forwardVideoToFriend({ recipientName = '' } = {}, nowMs = Date.now()) {
+    const cfg = normalizeDouyinConfig(getConfig());
+    const ledger = ensureLedgerToday(nowMs);
+    if (!cfg.enabled) return { ok: false, reason: 'disabled', error: '刷抖音功能已在设置中关闭' };
+    if (!cfg.allowForwardVideo) return { ok: false, reason: 'switch_off', error: '站内转发视频开关未开启（默认关闭）' };
+    if (ledger.pausedReason) {
+      return { ok: false, paused: true, reason: 'circuit_breaker', pausedReason: ledger.pausedReason, error: `站内外发已熔断暂停：${ledger.pausedReason}` };
+    }
+    const target = cleanShortText(recipientName, 40);
+    if (!target || !cfg.allowedFriends.includes(target)) {
+      return { ok: false, reason: 'not_whitelisted', error: `好友「${target || '(空)'}」不在许可好友白名单内` };
+    }
+    if (ledger.forwards >= cfg.dailyForwardLimit) {
+      return { ok: false, reason: 'daily_limit', error: `今日站内转发已达上限 (${ledger.forwards}/${cfg.dailyForwardLimit})` };
+    }
+    const res = await cdp.forwardCurrentVideo(target);
+    if (res?.state) runtime.lastState = res.state;
+    if (!res?.ok) {
+      if (res?.uncertain) {
+        ledger.pausedReason = cleanShortText(res.error || '转发结果不确定，已自动熔断停止', 200);
+        saveState();
+      }
+      return {
+        ok: false,
+        uncertain: Boolean(res?.uncertain),
+        blocked: Boolean(res?.blocked),
+        paused: Boolean(ledger.pausedReason),
+        pausedReason: ledger.pausedReason,
+        reason: res?.reason || 'forward_failed',
+        error: res?.error || '转发失败',
+        ledger: getLedgerSummary(nowMs),
+      };
+    }
+    ledger.forwards += 1;
+    pushLedgerRecord({
+      type: 'forward',
+      recipient: target,
+      url: res?.state?.canonicalUrl || res?.state?.url || '',
+    });
+    saveState();
+    return {
+      ok: true,
+      recipient: target,
+      ledger: getLedgerSummary(nowMs),
+      state: res?.state || null,
+    };
+  }
+
+  async function sendSparkGreeting({ recipientName = '', customText = '' } = {}, nowMs = Date.now()) {
+    const cfg = normalizeDouyinConfig(getConfig());
+    const ledger = ensureLedgerToday(nowMs);
+    if (!cfg.enabled) return { ok: false, reason: 'disabled', error: '刷抖音功能已在设置中关闭' };
+    if (!cfg.allowSparkGreeting) return { ok: false, reason: 'switch_off', error: '自动续火花问候开关未开启（默认关闭）' };
+    if (ledger.pausedReason) {
+      return { ok: false, paused: true, reason: 'circuit_breaker', pausedReason: ledger.pausedReason, error: `站内外发已熔断暂停：${ledger.pausedReason}` };
+    }
+    const target = cleanShortText(recipientName, 40);
+    if (!target || !cfg.allowedFriends.includes(target)) {
+      return { ok: false, reason: 'not_whitelisted', error: `好友「${target || '(空)'}」不在许可好友白名单内` };
+    }
+    if (ledger.sparkedFriends.includes(target)) {
+      return { ok: false, reason: 'duplicate_daily_spark', error: `今日已向「${target}」发送过续火花问候，禁止同日重复` };
+    }
+    if (ledger.sparks >= cfg.dailySparkLimit) {
+      return { ok: false, reason: 'daily_limit', error: `今日续火花问候已达上限 (${ledger.sparks}/${cfg.dailySparkLimit})` };
+    }
+    const text = cleanShortText(customText || `${getRoleName()}来续今日份小火花啦~`, 100);
+    if (!text || SENSITIVE_RE.test(text)) {
+      return { ok: false, reason: 'sensitive_content', error: '问候语为空或命中敏感词护栏，已拦截' };
+    }
+    const res = await cdp.sendDirectMessage(target, text);
+    if (res?.state) runtime.lastState = res.state;
+    if (!res?.ok) {
+      if (res?.uncertain) {
+        ledger.pausedReason = cleanShortText(res.error || '私信发送结果不确定，已自动熔断停止', 200);
+        saveState();
+      }
+      return {
+        ok: false,
+        uncertain: Boolean(res?.uncertain),
+        blocked: Boolean(res?.blocked),
+        paused: Boolean(ledger.pausedReason),
+        pausedReason: ledger.pausedReason,
+        reason: res?.reason || 'spark_failed',
+        error: res?.error || '发送续火花失败',
+        ledger: getLedgerSummary(nowMs),
+      };
+    }
+    ledger.sparks += 1;
+    ledger.sparkedFriends.push(target);
+    pushLedgerRecord({ type: 'spark', recipient: target, text });
+    saveState();
+    return {
+      ok: true,
+      recipient: target,
+      text,
+      ledger: getLedgerSummary(nowMs),
+      state: res?.state || null,
+    };
+  }
+
+  async function commentCurrentVideo({ text = '', videoId = '' } = {}, nowMs = Date.now()) {
+    const cfg = normalizeDouyinConfig(getConfig());
+    const ledger = ensureLedgerToday(nowMs);
+    if (!cfg.enabled) return { ok: false, reason: 'disabled', error: '刷抖音功能已在设置中关闭' };
+    if (!cfg.allowPublicComment) return { ok: false, reason: 'switch_off', error: '公开视频评论开关未开启（默认关闭）' };
+    if (ledger.pausedReason) {
+      return { ok: false, paused: true, reason: 'circuit_breaker', pausedReason: ledger.pausedReason, error: `站内外发已熔断暂停：${ledger.pausedReason}` };
+    }
+    const cleanComment = cleanShortText(text, 120);
+    if (!cleanComment) return { ok: false, reason: 'empty_comment', error: '评论内容不能为空' };
+    if (SENSITIVE_RE.test(cleanComment)) {
+      return { ok: false, reason: 'sensitive_content', error: '评论内容命中敏感词安全护栏，已拦截' };
+    }
+    if (ledger.comments >= cfg.dailyCommentLimit) {
+      return { ok: false, reason: 'daily_limit', error: `今日公开评论已达上限 (${ledger.comments}/${cfg.dailyCommentLimit})` };
+    }
+    let vid = extractDouyinVideoId(videoId);
+    if (!vid) {
+      vid = extractDouyinVideoId(runtime.lastState?.canonicalUrl || runtime.lastState?.url || '');
+    }
+    if (!vid && typeof cdp?.getPageState === 'function') {
+      const curState = await cdp.getPageState().catch(() => null);
+      if (curState) runtime.lastState = curState;
+      vid = extractDouyinVideoId(curState?.canonicalUrl || curState?.url || '');
+    }
+    if (!vid) {
+      return { ok: false, reason: 'missing_video_id', error: '未能识别当前视频 videoId，为防止重复评论已取消发送' };
+    }
+    if (ledger.commentedVideoIds.includes(vid)) {
+      return { ok: false, reason: 'duplicate_video_comment', error: `视频 ${vid} 已评论过，按护栏每条视频永久仅可评论一次` };
+    }
+    const res = await cdp.postVideoComment(cleanComment);
+    if (res?.state) runtime.lastState = res.state;
+    if (!res?.ok) {
+      if (res?.uncertain) {
+        ledger.pausedReason = cleanShortText(res.error || '发送评论结果不确定，已自动熔断停止', 200);
+        saveState();
+      }
+      return {
+        ok: false,
+        uncertain: Boolean(res?.uncertain),
+        blocked: Boolean(res?.blocked),
+        paused: Boolean(ledger.pausedReason),
+        pausedReason: ledger.pausedReason,
+        reason: res?.reason || 'comment_failed',
+        error: res?.error || '发表评论失败',
+        ledger: getLedgerSummary(nowMs),
+      };
+    }
+    ledger.comments += 1;
+    ledger.commentedVideoIds.push(vid);
+    if (ledger.commentedVideoIds.length > 500) {
+      ledger.commentedVideoIds = ledger.commentedVideoIds.slice(-500);
+    }
+    pushLedgerRecord({ type: 'comment', videoId: vid, text: cleanComment });
+    saveState();
+    return {
+      ok: true,
+      videoId: vid,
+      text: cleanComment,
+      ledger: getLedgerSummary(nowMs),
+      state: res?.state || null,
+    };
+  }
+
+  function clearOutboundPause() {
+    const ledger = ensureLedgerToday();
+    ledger.pausedReason = '';
+    saveState();
+    return { ok: true, ledger: getLedgerSummary() };
+  }
+
   function getWatchSnapshot(nowMs = Date.now()) {
     const cfg = normalizeDouyinConfig(getConfig());
     const remainSec = runtime.running ? Math.max(0, Math.round((runtime.expiresAt - nowMs) / 1000)) : 0;
@@ -437,10 +836,13 @@ export function createDouyinWatchManager({
       lastStepAt: runtime.lastStepAt,
       lastDecision: runtime.lastDecision,
       lastStoryboardBase64: runtime.lastStoryboardBase64,
+      lastAudio: runtime.lastAudio,
+      lastState: runtime.lastState,
       withinBeijingWindow: isWithinBeijingWindow(cfg, nowMs),
       beijingTime: getBeijingDateParts(nowMs),
       interests: state.interests.slice(0, 20),
       history: state.history.slice(0, 30),
+      ledger: getLedgerSummary(nowMs),
       lastReportDate: state.lastReportDate,
       lastReportPath: state.lastReportPath,
     };
@@ -452,6 +854,11 @@ export function createDouyinWatchManager({
     startAutonomousWatch,
     stopAutonomousWatch,
     runOneWatchStep,
+    listenCurrentVideo,
+    forwardVideoToFriend,
+    sendSparkGreeting,
+    commentCurrentVideo,
+    clearOutboundPause,
     getWatchSnapshot,
   };
 }

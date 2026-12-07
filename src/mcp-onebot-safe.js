@@ -2358,6 +2358,116 @@ server.tool(
   },
 );
 
+server.tool(
+  'douyin_listen',
+  '录制当前抖音视频 1~10 秒原声音轨（不读取麦克风），返回受控音频路径 filePath 与可选转写 text；调用 read_file(Path=filePath) 即可直接用 Gemini 原生听取视频对白、语调和 BGM。',
+  {
+    seconds: z.number().min(1).max(10).optional().describe('录制音轨秒数，范围 1~10，默认 8 秒'),
+  },
+  async ({ seconds = 8 }) => {
+    try {
+      const data = await agentApi('/api/douyin/agent/listen', {
+        method: 'POST',
+        body: JSON.stringify({ seconds }),
+        timeoutMs: 35000,
+      });
+      const lines = [];
+      if (data?.transcript) lines.push(`【音轨转写】${data.transcript}`);
+      if (data?.filePath) {
+        lines.push(`[抖音原声音轨已就绪 (${data.mimeType || 'audio/webm'}, ${Math.round((data.bytes || 0) / 1024)}KB, ${data.durationSec || seconds}s)] 如需直接听人物对白、语调或 BGM，请调用 read_file(Path=${JSON.stringify(data.filePath)})。`);
+      }
+      lines.push(serializeModelData({
+        ok: Boolean(data?.ok),
+        filePath: data?.filePath || '',
+        durationSec: data?.durationSec || seconds,
+        transcript: data?.transcript || '',
+        state: data?.state || null,
+      }));
+      return { content: [{ type: 'text', text: lines.join('\n') }] };
+    } catch (error) {
+      return { content: [{ type: 'text', text: `录制抖音视频原声失败：${error?.message ?? error}` }], isError: true };
+    }
+  },
+);
+
+server.tool(
+  'douyin_window_mode',
+  '仅针对抖音专用浏览器窗口切换静默最小化 (minimized) 或还原显示 (normal)，不会影响用户其他应用窗口。',
+  {
+    mode: z.enum(['minimized', 'normal']).describe('minimized 静默最小化 / normal 还原显示'),
+  },
+  async ({ mode }) => {
+    try {
+      const data = await agentApi('/api/douyin/agent/window', {
+        method: 'POST',
+        body: JSON.stringify({ mode }),
+        timeoutMs: 15000,
+      });
+      return { content: [{ type: 'text', text: serializeModelData(data) }] };
+    } catch (error) {
+      return { content: [{ type: 'text', text: `切换抖音专用浏览器窗口状态失败：${error?.message ?? error}` }], isError: true };
+    }
+  },
+);
+
+server.tool(
+  'douyin_social_status',
+  '查看抖音站内社交外发白名单（allowedFriends）、各项开关（默认全关闭）、今日已执行账本及熔断暂停状态。',
+  {},
+  async () => {
+    try {
+      const data = await agentApi('/api/douyin/agent/social', {
+        method: 'POST',
+        body: JSON.stringify({ action: 'status' }),
+        timeoutMs: 15000,
+      });
+      return { content: [{ type: 'text', text: serializeModelData(data) }] };
+    } catch (error) {
+      return { content: [{ type: 'text', text: `读取抖音社交外发状态失败：${error?.message ?? error}` }], isError: true };
+    }
+  },
+);
+
+server.tool(
+  'douyin_forward_video',
+  '在开启对应开关且目标好友精确命中许可白名单（allowedFriends）且未超今日限额与熔断时，将当前抖音视频转发给该好友。',
+  {
+    recipientName: z.string().min(1).max(40).describe('精确匹配许可白名单中的抖音好友昵称'),
+  },
+  async ({ recipientName }) => {
+    try {
+      const data = await agentApi('/api/douyin/agent/social', {
+        method: 'POST',
+        body: JSON.stringify({ action: 'forward', recipientName }),
+        timeoutMs: 25000,
+      });
+      return { content: [{ type: 'text', text: serializeModelData(data) }] };
+    } catch (error) {
+      return { content: [{ type: 'text', text: `转发抖音视频失败：${error?.message ?? error}` }], isError: true };
+    }
+  },
+);
+
+server.tool(
+  'douyin_comment_video',
+  '在开启对应开关且未超每日限额与熔断时，在当前抖音视频下发表单条公开评论（每条视频 videoId 永久仅允许评论一次）。',
+  {
+    text: z.string().min(1).max(120).describe('公开评论内容（<=120 字）'),
+  },
+  async ({ text }) => {
+    try {
+      const data = await agentApi('/api/douyin/agent/social', {
+        method: 'POST',
+        body: JSON.stringify({ action: 'comment', text }),
+        timeoutMs: 25000,
+      });
+      return { content: [{ type: 'text', text: serializeModelData(data) }] };
+    } catch (error) {
+      return { content: [{ type: 'text', text: `发表抖音公开评论失败：${error?.message ?? error}` }], isError: true };
+    }
+  },
+);
+
 // ── 跨端共享记忆工具集（桌面客户端专属全权限工具 + 猫猫会话受限工具） ──────────
 // 纵深防御：若当前 MCP 进程由聊天沙箱注入了 QQ_BRIDGE_SELF_KEY，物理跳过注册 desktop_* 工具！
 if (!RAW_SELF_KEY_ENV) {

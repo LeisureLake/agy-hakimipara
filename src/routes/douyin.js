@@ -2,7 +2,10 @@
  * 抖音专用浏览器、有限自主观看与每日日报 HTTP 路由模块 (src/routes/douyin.js)
  */
 import path from 'node:path';
-import { normalizeDouyinConfig as defaultNormalizeDouyinConfig } from '../douyin-watch.js';
+import {
+  normalizeDouyinConfig as defaultNormalizeDouyinConfig,
+  maskDouyinConfig,
+} from '../douyin-watch.js';
 
 /**
  * 创建抖音管理与智能体代理路由处理器。
@@ -48,7 +51,7 @@ export function createDouyinRoutes(ctx) {
         try {
           const runtime = await douyinCdp.getRuntimeStatus();
           const watch = douyinWatch.getWatchSnapshot();
-          sendJson({ ok: true, config: dCfg, runtime, watch });
+          sendJson({ ok: true, config: maskDouyinConfig(dCfg), runtime, watch });
         } catch (err) {
           sendJson({ ok: false, error: err?.message ?? String(err) }, 500, { safeError: true });
         }
@@ -58,16 +61,16 @@ export function createDouyinRoutes(ctx) {
       if (req.method === 'POST' && url.pathname === '/api/douyin/config') {
         const body = await readBody();
         const incoming = (body && typeof body.config === 'object' && body.config) ? body.config : body;
-        const nextDouyin = normFn({ ...dCfg, ...incoming });
+        const nextDouyin = normFn({ ...dCfg, ...incoming }, dCfg);
         const configFile = path.join(ROOT, 'config.json');
         const file = readConfigObject(configFile);
         file.douyin = nextDouyin;
         atomicWriteJson(configFile, file);
         cfg.douyin = nextDouyin;
-        log?.(`控制台：已保存刷抖音配置 (enabled=${nextDouyin.enabled}, port=${nextDouyin.debugPort}, window=${nextDouyin.allowedStartHour}:00~${nextDouyin.allowedEndHour}:59, session=${nextDouyin.sessionMinutes}m)`);
+        log?.(`控制台：已保存刷抖音配置 (enabled=${nextDouyin.enabled}, port=${nextDouyin.debugPort}, window=${nextDouyin.allowedStartHour}:00~${nextDouyin.allowedEndHour}:59, session=${nextDouyin.sessionMinutes}m, silentMinimize=${nextDouyin.silentMinimize})`);
         const runtime = await douyinCdp.getRuntimeStatus();
         const watch = douyinWatch.getWatchSnapshot();
-        sendJson({ ok: true, config: nextDouyin, runtime, watch });
+        sendJson({ ok: true, config: maskDouyinConfig(nextDouyin), runtime, watch });
         return true;
       }
 
@@ -79,6 +82,7 @@ export function createDouyinRoutes(ctx) {
             openHome: true,
             pauseOnOpen: body?.pauseOnOpen !== false,
             mute: body?.mute !== undefined ? Boolean(body.mute) : dCfg.muteOnLaunch,
+            minimize: body?.minimize !== undefined ? Boolean(body.minimize) : dCfg.silentMinimize,
           });
           appendActivity?.('已打开专用抖音浏览器（请按需扫码登录或完成验证）');
           const runtime = await douyinCdp.getRuntimeStatus();
@@ -113,9 +117,23 @@ export function createDouyinRoutes(ctx) {
           else if (action === 'play') result = await douyinCdp.play();
           else if (action === 'mute') result = await douyinCdp.setMuted(true);
           else if (action === 'unmute') result = await douyinCdp.setMuted(false);
+          else if (action === 'minimize') result = await douyinCdp.setWindowState('minimized');
+          else if (action === 'restore') result = await douyinCdp.setWindowState('normal');
           else if (action === 'search') result = await douyinCdp.search(String(body?.query || ''));
           else if (action === 'open_video') result = await douyinCdp.openVideo({ index: body?.index, url: body?.url });
-          else if (action === 'observe') {
+          else if (action === 'listen') {
+            result = await douyinWatch.listenCurrentVideo({ seconds: body?.seconds ?? 8 });
+          } else if (action === 'contacts') {
+            result = await douyinCdp.listChatContacts();
+          } else if (action === 'forward') {
+            result = await douyinWatch.forwardVideoToFriend({ recipientName: body?.recipientName });
+          } else if (action === 'spark') {
+            result = await douyinWatch.sendSparkGreeting({ recipientName: body?.recipientName, customText: body?.text });
+          } else if (action === 'comment') {
+            result = await douyinWatch.commentCurrentVideo({ text: body?.text, videoId: body?.videoId });
+          } else if (action === 'clear_pause') {
+            result = douyinWatch.clearOutboundPause();
+          } else if (action === 'observe') {
             result = await douyinCdp.observeVideo({
               seconds: body?.seconds ?? 3,
               frames: body?.frames ?? 6,
@@ -131,6 +149,10 @@ export function createDouyinRoutes(ctx) {
             }
           } else {
             sendJson({ ok: false, error: `未知抖音动作: ${action}` }, 400);
+            return true;
+          }
+          if (result && result.ok === false) {
+            sendJson({ ok: false, action, ...result, watch: douyinWatch.getWatchSnapshot() }, (result.blocked || result.paused) ? 409 : 400);
             return true;
           }
           sendJson({ ok: true, action, result, watch: douyinWatch.getWatchSnapshot() });
@@ -198,14 +220,23 @@ export function createDouyinRoutes(ctx) {
             ok: true,
             config: {
               enabled: dCfg.enabled,
+              silentMinimize: dCfg.silentMinimize,
+              audioEnabled: dCfg.audioEnabled,
+              hasTranscribeApiKey: Boolean(dCfg.transcribeApiKey),
               allowedStartHour: dCfg.allowedStartHour,
               allowedEndHour: dCfg.allowedEndHour,
               sessionMinutes: dCfg.sessionMinutes,
               syncToSharedMemory: dCfg.syncToSharedMemory,
+              allowedFriends: dCfg.allowedFriends,
+              allowForwardVideo: dCfg.allowForwardVideo,
+              allowSparkGreeting: dCfg.allowSparkGreeting,
+              allowAutoReply: dCfg.allowAutoReply,
+              allowPublicComment: dCfg.allowPublicComment,
             },
             runtime: {
               connected: runtime.connected,
               browserAvailable: runtime.browserAvailable,
+              windowState: runtime.windowState || 'normal',
               state: runtime.state,
             },
             watch: watchLite,
@@ -222,6 +253,7 @@ export function createDouyinRoutes(ctx) {
             openHome: true,
             pauseOnOpen: true,
             mute: dCfg.muteOnLaunch,
+            minimize: dCfg.silentMinimize,
           });
           sendJson({ ok: true, ...res, message: '已打开专用抖音浏览器推荐流（默认暂停，如遇登录或验证码需用户手动处理）' });
         } catch (err) {
@@ -326,6 +358,79 @@ export function createDouyinRoutes(ctx) {
           sendJson({ ok: true, report });
         } catch (err) {
           sendJson({ ok: false, error: err?.message ?? String(err) }, 500, { safeError: true });
+        }
+        return true;
+      }
+
+      if (req.method === 'POST' && url.pathname === '/api/douyin/agent/listen') {
+        try {
+          const body = await readBody();
+          const res = await douyinWatch.listenCurrentVideo({ seconds: body?.seconds ?? 8 });
+          if (res?.ok === false) {
+            sendJson(res, res.blocked ? 409 : 400);
+            return true;
+          }
+          sendJson(res);
+        } catch (err) {
+          sendJson({ ok: false, error: err?.message ?? String(err) }, 400, { safeError: true });
+        }
+        return true;
+      }
+
+      if (req.method === 'POST' && url.pathname === '/api/douyin/agent/window') {
+        try {
+          const body = await readBody();
+          const mode = body?.mode === 'minimized' ? 'minimized' : 'normal';
+          const res = await douyinCdp.setWindowState(mode);
+          sendJson(res);
+        } catch (err) {
+          sendJson({ ok: false, error: err?.message ?? String(err) }, 400, { safeError: true });
+        }
+        return true;
+      }
+
+      if (req.method === 'POST' && url.pathname === '/api/douyin/agent/social') {
+        try {
+          const body = await readBody();
+          const action = String(body?.action || 'status').trim();
+          let res;
+          if (action === 'status') {
+            res = {
+              ok: true,
+              allowedFriends: dCfg.allowedFriends,
+              switches: {
+                allowForwardVideo: dCfg.allowForwardVideo,
+                allowSparkGreeting: dCfg.allowSparkGreeting,
+                allowAutoReply: dCfg.allowAutoReply,
+                allowPublicComment: dCfg.allowPublicComment,
+              },
+              limits: {
+                dailyForwardLimit: dCfg.dailyForwardLimit,
+                dailySparkLimit: dCfg.dailySparkLimit,
+                dailyReplyLimit: dCfg.dailyReplyLimit,
+                dailyCommentLimit: dCfg.dailyCommentLimit,
+              },
+              ledger: douyinWatch.getWatchSnapshot().ledger,
+            };
+          } else if (action === 'contacts') {
+            res = await douyinCdp.listChatContacts();
+          } else if (action === 'forward') {
+            res = await douyinWatch.forwardVideoToFriend({ recipientName: body?.recipientName });
+          } else if (action === 'spark') {
+            res = await douyinWatch.sendSparkGreeting({ recipientName: body?.recipientName, customText: body?.text });
+          } else if (action === 'comment') {
+            res = await douyinWatch.commentCurrentVideo({ text: body?.text, videoId: body?.videoId });
+          } else {
+            sendJson({ ok: false, error: `不支持的抖音社交动作: ${action}` }, 400);
+            return true;
+          }
+          if (res?.ok === false) {
+            sendJson(res, (res.blocked || res.paused) ? 409 : 400);
+            return true;
+          }
+          sendJson(res);
+        } catch (err) {
+          sendJson({ ok: false, error: err?.message ?? String(err) }, 400, { safeError: true });
         }
         return true;
       }
