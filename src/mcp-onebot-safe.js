@@ -1503,18 +1503,20 @@ if (cfg.socialV2?.sticker?.enabled !== false && cfg.socialV2?.tools?.listSticker
       key: z.string().describe('会话 key，格式 group:群号 或 private:QQ号'),
       token: z.string().describe('会话令牌（见唤醒提示中的【会话令牌】）'),
       query: z.string().optional().describe('可选搜索词，按情绪/场景/备注/标签过滤（如 开心 / 无语 / 震惊 / 猫娘 / 哈基米）'),
-      count: z.number().optional().describe('最多返回条数，默认 120，受 socialV2.sticker.maxListCount 配置上限约束（默认 250）'),
+      count: z.number().optional().describe('最多返回条数，默认 30（带搜索词时 20），受 socialV2.sticker.maxListCount 配置上限约束'),
+      limit: z.number().optional().describe('count 的兼容别名，最多返回条数'),
       refresh: z.boolean().optional().describe('是否强制从 QQ 重新同步收藏表情，默认 false（走缓存）')
     },
-    async ({ key, token, query, count, refresh }) => {
+    async ({ key, token, query, count, limit, refresh }) => {
       try {
         // 强制同步走 POST：GET 上的 refresh 参数会让「读接口」产生写副作用
         // （真的去问 OneBot 拉收藏表情并落盘 state/stickers.json），
         // 从而绕开控制台对所有非 GET 请求的 CSRF 防护（一个 <img src=...> 就能触发）。
+        const effectiveCount = count ?? limit ?? (query ? 20 : 30);
         const data = await agentApi('/api/socialV2/sticker-list', {
           method: 'POST',
           headers: { 'x-agent-token': token },
-          body: JSON.stringify({ key, query: query ? String(query) : '', count, refresh: refresh === true, token })
+          body: JSON.stringify({ key, query: query ? String(query) : '', count: effectiveCount, refresh: refresh === true, token })
         });
         return { content: [{ type: 'text', text: serializeModelData(data) }] };
       } catch (error) {
