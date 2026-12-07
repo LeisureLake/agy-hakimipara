@@ -382,7 +382,7 @@ async function legacyReadToolAllowed() {
   return String(status?.mode ?? '') === 'closed-agent';
 }
 
-const server = new McpServer({ name: 'onebot-safe', version: '2.3.0' });
+const server = new McpServer({ name: 'onebot-safe', version: '2.3.1' });
 
 // ── 工具开关必须在**注册期**生效，而不是只在校验期 ──────────────────────────
 //
@@ -440,6 +440,8 @@ const TOOL_CONFIG_FLAGS = {
   qq_send_web_image: 'sendWebImage',
   qq_sticker_note: 'stickerNote',
   qq_set_sticker_remark: 'setStickerRemark',
+  qq_roll_dice: 'trpgDice',
+  qq_trpg_sheet: 'trpgDice',
 };
 const disabledTools = [];
 // 别名必须同时出现在 schema 与规范化入口中，否则 Zod 会先把它丢弃。
@@ -1695,6 +1697,61 @@ if (cfg.socialV2?.tools?.sendVoice !== false) {
         return { content: [{ type: 'text', text: serializeModelData(data) }] };
       } catch (error) {
         return { content: [{ type: 'text', text: `语音合成发送失败：${error?.message ?? error}` }], isError: true };
+      }
+    },
+  );
+}
+
+if (cfg.socialV2?.tools?.trpgDice !== false && cfg.socialV2?.trpg?.allowAiTools !== false) {
+  server.tool(
+    'qq_roll_dice',
+    '在群聊或跑团带团（KP/DM）时调用系统真随机掷骰引擎（如 1d100、3d6+2、2d20kh1、b1、p1），严禁模型自行编造骰点结果！可选传 target 自动按 CoC 7 版判定大成功/极难/困难/成功/失败/大失败，传 announce=true 可直接把规范骰点结果发进群。',
+    {
+      key: z.string().describe('会话 key，格式 group:群号 或 private:QQ号'),
+      token: z.string().describe('会话令牌（见唤醒提示中的【会话令牌】）'),
+      expr: z.string().default('1d100').describe('骰子表达式，如 1d100、3d6+2、2d20kh1、b1、p1'),
+      target: z.number().int().min(0).max(999).optional().describe('可选：CoC 技能/属性目标值（传入后自动输出成功等级判定）'),
+      reason: z.string().max(120).optional().describe('可选：掷骰检定原因（如 侦查检定 / SAN 损失）'),
+      announce: z.boolean().optional().describe('可选：为 true 时直接将带🎲格式的权威结果发送到群内（暗骰 hidden=true 时不广播）'),
+      hidden: z.boolean().optional().describe('可选：是否为 KP 暗骰（仅返回给模型自己，不公屏广播）'),
+    },
+    async ({ key, token, expr, target, reason, announce, hidden }) => {
+      try {
+        const data = await agentApi('/api/socialV2/trpg/roll', {
+          method: 'POST',
+          body: JSON.stringify({ key, token, expr, target, reason, announce, hidden }),
+          headers: { 'x-agent-token': token },
+        });
+        return { content: [{ type: 'text', text: serializeModelData(data) }] };
+      } catch (error) {
+        return { content: [{ type: 'text', text: `真随机掷骰失败：${error?.message ?? error}` }], isError: true };
+      }
+    },
+  );
+
+  server.tool(
+    'qq_trpg_sheet',
+    '读取或更新当前群聊玩家的跑团人物卡与战斗先攻表（在当 KP/DM 扣除玩家 HP/SAN/MP、查看技能数值或查看先攻顺位时调用）。',
+    {
+      key: z.string().describe('会话 key，格式 group:群号 或 private:QQ号'),
+      token: z.string().describe('会话令牌（见唤醒提示中的【会话令牌】）'),
+      action: z.enum(['get', 'list', 'set', 'adjust', 'init_list', 'init_clear']).describe('操作类型：get 查单人卡 / list 列全群卡 / set 设属性 / adjust 增减属性(如 hp 减 -1d6) / init_list 查先攻 / init_clear 清先攻'),
+      userId: z.string().optional().describe('玩家 QQ/数字 ID（get/set/adjust 必填）'),
+      playerName: z.string().optional().describe('可选：玩家昵称'),
+      attr: z.string().optional().describe('adjust 模式下的属性名（如 hp, san, mp, 侦查）'),
+      delta: z.string().optional().describe('adjust 模式下的增减表达式（如 -2、+3、-1d6）'),
+      attrs: z.record(z.string(), z.number()).optional().describe('set 模式下的属性键值对象（如 { hp: 12, san: 60 }）'),
+    },
+    async ({ key, token, action, userId, playerName, attr, delta, attrs }) => {
+      try {
+        const data = await agentApi('/api/socialV2/trpg/sheet', {
+          method: 'POST',
+          body: JSON.stringify({ key, token, action, userId, playerName, attr, delta, attrs }),
+          headers: { 'x-agent-token': token },
+        });
+        return { content: [{ type: 'text', text: serializeModelData(data) }] };
+      } catch (error) {
+        return { content: [{ type: 'text', text: `人物卡操作失败：${error?.message ?? error}` }], isError: true };
       }
     },
   );

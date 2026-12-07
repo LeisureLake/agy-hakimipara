@@ -64,6 +64,11 @@ import {
   normalizeTtsConfig,
   synthesizeSpeech,
 } from './tts-engine.js';
+import {
+  createTrpgStore,
+  handleTrpgCommand,
+  normalizeTrpgConfig,
+} from './trpg-dice.js';
 import { hardenDir, manualDirCommand } from './state-acl.mjs';
 import { createBridgeRouter } from './routes/index.js';
 import { attachOneBotEventDispatch } from './events/onebot-dispatch.js';
@@ -919,7 +924,8 @@ function loadConfig() {
         getSelfImage: true,
         sendSelfImage: true,
         sendGeneratedImage: true,
-        sendWebImage: true
+        sendWebImage: true,
+        trpgDice: true
       },
       wake: {
         defaultMode: 'diving',
@@ -1065,8 +1071,10 @@ function loadConfig() {
     sendSelfImage: true,
     sendGeneratedImage: true,
     sendWebImage: true,
+    trpgDice: true,
     ...(cfg.socialV2.tools ?? {})
   };
+  cfg.socialV2.trpg = normalizeTrpgConfig(cfg.socialV2?.trpg ?? {});
 
   // 平滑迁移旧版默认的 0.08 随机唤醒概率至更省流的 0.05（不改动用户显式自定义的其他概率值）
   if (cfg.socialV2?.wake && Number(cfg.socialV2.wake.recommendedProbability) === 0.08) {
@@ -3842,6 +3850,7 @@ async function main() {
   const biliClient = createBiliClient({ dataDir: ROOT });
   const repeatChain = createRepeatChainTracker();
   const groupWelcomeTracker = createGroupWelcomeTracker();
+  const trpgStore = createTrpgStore(STATE_DIR);
   const botPermissions = createBotPermissionsManager({ stateDir: STATE_DIR, atomicWriteJson });
   const silenceJudge = createSilenceJudge(cfg.socialV2?.silenceJudge);
   const runtimeMetrics = createRuntimeMetrics();
@@ -5798,6 +5807,7 @@ async function main() {
       normalizeTtsConfig,
       maskTtsConfig,
       synthesizeSpeech,
+      trpgStore,
       sendVoiceV2,
       sendWakePromptV2,
       sendWebImageV2,
@@ -11084,6 +11094,52 @@ async function main() {
       }
     }
 
+    // 零 Token TRPG 跑团骰娘指令引擎（命中则即刻加密真随机掷骰；大成功/大失败可放行唤醒人设吐槽）
+    let trpgCritEvent = null;
+    if (plainContent && (plainContent[0] === '.' || plainContent[0] === '。')) {
+      const trpgSender = kind === 'group'
+        ? (sanitizeDisplayName(event.sender?.card || event.sender?.nickname) || String(event.user_id))
+        : (sanitizeDisplayName(event.sender?.nickname || event.sender?.card) || String(event.user_id));
+      const trpgRes = handleTrpgCommand({
+        text: plainContent,
+        sessionKey: key,
+        userId: event.user_id,
+        senderName: trpgSender,
+        store: trpgStore,
+        config: cfg.socialV2?.trpg,
+      });
+      if (trpgRes.handled) {
+        if (trpgRes.privateReply && event.user_id) {
+          const privTarget = `private:${event.user_id}`;
+          if (privTarget === key) {
+            await sendToQQ(key, trpgRes.privateReply, { ai: false }).catch(() => {});
+            if (currentMode === 'reserved2') recordSentMessagesV2(key, [trpgRes.privateReply]);
+          } else {
+            if (trpgRes.publicReply) {
+              await sendToQQ(key, trpgRes.publicReply, { ai: false }).catch(() => {});
+              if (currentMode === 'reserved2') recordSentMessagesV2(key, [trpgRes.publicReply]);
+            }
+            await sendToQQ(privTarget, trpgRes.privateReply, { ai: false }).catch(() => {});
+          }
+        } else if (trpgRes.publicReply) {
+          await sendToQQ(key, trpgRes.publicReply, { ai: false }).catch(() => {});
+          if (currentMode === 'reserved2') recordSentMessagesV2(key, [trpgRes.publicReply]);
+        }
+        appendActivity(`${key} [trpg] ${trpgSender} 执行骰娘指令：${plainContent.slice(0, 60)}`);
+        if (currentMode === 'reserved2' && trpgRes.critEvent && cfg.socialV2?.trpg?.personaRoastOnCrit !== false && !socialV2.paused && !isGroupMutedNow(key)) {
+          trpgCritEvent = trpgRes;
+        } else {
+          if (currentMode === 'reserved2') {
+            appendSocialV2Message(key, trpgSender, textContent, plainContent, quoteTargetIsSelf, isOwner, event.message_id ?? event.msg_id ?? null, mediaList, event.user_id ?? null, []);
+            if (trpgRes.publicReply) {
+              appendSocialV2Message(key, '骰娘', trpgRes.publicReply, trpgRes.publicReply, false, false, null, [], selfUserId, []);
+            }
+          }
+          return;
+        }
+      }
+    }
+
     // 二代仿真模式（reserved2）：唤醒调度
     if (currentMode === 'reserved2') {
       const sender = kind === 'group'
@@ -11091,6 +11147,16 @@ async function main() {
         : (sanitizeDisplayName(event.sender?.nickname || event.sender?.card) || '私聊');
       const allForwardIds = [...new Set([...extractForwardIds(event.message ?? []), ...quotedForwardIds])];
       appendSocialV2Message(key, sender, textContent, plainContent, quoteTargetIsSelf, isOwner, event.message_id ?? event.msg_id ?? null, mediaList, event.user_id ?? null, allForwardIds);
+      if (trpgCritEvent) {
+        const critSummary = `[骰娘刚播报结果] ${trpgCritEvent.publicReply}（玩家刚刚触发了大成功/大失败，你可以用自己的角色口吻简短吐槽或接茬一句）`;
+        appendSocialV2Message(key, '系统', critSummary, critSummary, false, false, null, [], null, []);
+        const critSt = getSocialV2State(key);
+        critSt.bootstrapSent = true;
+        saveSocialV2State();
+        scheduleWakeV2(key, 'trpg_crit');
+        appendActivity(`${key} [trpg] 大成功/大失败触发 AI 人设吐槽唤醒`);
+        return;
+      }
       // 二代同样收集群聊黑话学习素材（AI 自主提交之外，桥接仍自动提取高频陌生词）
       if (kind === 'group') feedSlangWindow(key, sender, plainContent);
       if (isGroupMutedNow(key)) {

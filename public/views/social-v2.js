@@ -213,6 +213,9 @@ async function loadV2Config() {
   if (typeof fillTtsConfigForm === 'function' && c.voice?.tts) {
     fillTtsConfigForm(c.voice.tts);
   }
+  if (typeof fillTrpgConfigForm === 'function' && c.trpg) {
+    fillTrpgConfigForm(c.trpg);
+  }
   const rc = c.repeatChain || {};
     const lf = c.longForward || {};
     const gw = c.groupWelcome || {};
@@ -834,6 +837,7 @@ const V2_HUB_FEATURES = [
   { id: 'sticker', cat: 'media', name: '表情包体系', cost: 'mid', desc: '同步 QQ 收藏表情，让猫猫能看懂并发送表情包。', el: 'v2StickerEnabled', body: (on) => ({ sticker: { enabled: on } }) },
   { id: 'stickerBuiltin', cat: 'media', name: '启用内置表情包', cost: 'low', desc: '启用插件自带内置表情（哈基米 / Gemini猫娘 / Flash）；关闭后仅用自定义目录与 QQ 收藏。', el: 'v2StickerIncludeBuiltin', body: (on) => ({ sticker: { includeBuiltinStickers: on } }) },
   { id: 'voiceTts', cat: 'media', name: 'AI 语音条合成 (TTS)', cost: 'low', desc: '默认内置免费 Edge-TTS，让猫猫把口语念成 QQ 语音条发出（支持豆包 / Gemini / GPT-SoVITS）。', el: 'v2TtsEnabled', body: (on) => ({ voice: { tts: { enabled: on } } }) },
+  { id: 'trpgDice', cat: 'media', name: 'TRPG 跑团骰娘 & AI KP', cost: 'low', desc: '零 Token 真随机指令（.r/.ra/.sc/.st/.coc/.dnd/.jrrp）+ 大成功/大失败人设吐槽 + AI 带团工具。', el: 'v2TrpgEnabled', body: (on) => ({ trpg: { enabled: on } }) },
   { id: 'stickerPrompt', cat: 'media', name: '表情摘要注入提示词', cost: 'mid', desc: '每次唤醒附带常用表情摘要，发表情更准但会增加提示词体积。', el: 'v2StickerIncludePrompt', body: (on) => ({ sticker: { includeInPrompt: on } }) },
   { id: 'stickerCollect', cat: 'media', name: 'AI 收藏表情', cost: 'low', desc: '猫猫偶尔收藏群友发的表情并写简短备注。', el: 'v2StickerCollectEnabled', body: (on) => ({ sticker: { collect: { enabled: on } } }) },
 ];
@@ -1481,3 +1485,121 @@ document.getElementById('v2TtsSaveBtn')?.addEventListener('click', async functio
 
 syncTtsEnginePanels();
 void loadTtsConfig();
+
+// ── TRPG 跑团骰娘 & AI KP 配置管理 ──────────────────────────────────────────
+function fillTrpgConfigForm(cfg = {}) {
+  const enabled = cfg.enabled === true;
+  const setChk = (id, v) => { const el = document.getElementById(id); if (el) el.checked = Boolean(v); };
+  setChk('v2TrpgEnabled', enabled);
+  setChk('v2TrpgRoast', cfg.personaRoastOnCrit !== false);
+  setChk('v2TrpgAiTools', cfg.allowAiTools !== false);
+  const ruleEl = document.getElementById('v2TrpgRuleSet');
+  if (ruleEl) ruleEl.value = cfg.ruleSet || 'coc7';
+  const groupsEl = document.getElementById('v2TrpgAllowGroups');
+  if (groupsEl) groupsEl.value = Array.isArray(cfg.allowGroups) ? cfg.allowGroups.join(', ') : '';
+  const pill = document.getElementById('v2TrpgStatusPill');
+  if (pill) {
+    pill.textContent = enabled ? '🟢 已启用' : '⏸ 未启用';
+    pill.className = enabled ? 'pill g' : 'pill';
+  }
+}
+
+async function loadTrpgConfig() {
+  try {
+    const r = await api('/api/trpg/config');
+    if (r?.ok && r.config) fillTrpgConfigForm(r.config);
+  } catch {}
+}
+
+async function refreshTrpgSheets() {
+  const box = document.getElementById('v2TrpgSheetsList');
+  if (!box) return;
+  try {
+    const r = await api('/api/trpg/sheets');
+    const items = Array.isArray(r?.items) ? r.items : [];
+    if (!items.length) {
+      box.innerHTML = '<span class="meta">暂无已录入的人物卡（群友发送 <code>.st 侦查70 hp12 san60</code> 即可录入）。</span>';
+      return;
+    }
+    box.replaceChildren();
+    for (const s of items) {
+      const row = document.createElement('div');
+      row.className = 'wake-monitor-item';
+      const top = document.createElement('div');
+      top.className = 'wake-monitor-top';
+      const title = document.createElement('strong');
+      title.textContent = `${s.name || s.userId} (${s.sessionKey})`;
+      const delBtn = document.createElement('button');
+      delBtn.type = 'button';
+      delBtn.className = 'small danger';
+      delBtn.textContent = '删除';
+      delBtn.addEventListener('click', async () => {
+        await api('/api/trpg/sheets/delete', 'POST', { sessionKey: s.sessionKey, userId: s.userId });
+        void refreshTrpgSheets();
+      });
+      top.append(title, delBtn);
+      const attrs = document.createElement('div');
+      attrs.className = 'meta';
+      attrs.textContent = Object.entries(s.attrs || {}).map(([k, v]) => `${k}:${v}`).join(' · ') || '（空卡）';
+      row.append(top, attrs);
+      box.appendChild(row);
+    }
+  } catch {}
+}
+
+document.getElementById('v2TrpgEnabled')?.addEventListener('change', function () {
+  const pill = document.getElementById('v2TrpgStatusPill');
+  if (pill) {
+    pill.textContent = this.checked ? '🟢 已启用' : '⏸ 未启用';
+    pill.className = this.checked ? 'pill g' : 'pill';
+  }
+});
+
+document.getElementById('v2TrpgSaveBtn')?.addEventListener('click', async function () {
+  this.disabled = true;
+  const msgEl = document.getElementById('v2TrpgMsg');
+  try {
+    const payload = {
+      enabled: Boolean(document.getElementById('v2TrpgEnabled')?.checked),
+      personaRoastOnCrit: Boolean(document.getElementById('v2TrpgRoast')?.checked),
+      allowAiTools: Boolean(document.getElementById('v2TrpgAiTools')?.checked),
+      ruleSet: document.getElementById('v2TrpgRuleSet')?.value || 'coc7',
+      allowGroups: document.getElementById('v2TrpgAllowGroups')?.value || '',
+    };
+    const r = await api('/api/trpg/config', 'POST', { config: payload });
+    if (r?.ok && r.config) {
+      fillTrpgConfigForm(r.config);
+      if (typeof renderV2FeatureHub === 'function') renderV2FeatureHub();
+      if (msgEl) { msgEl.textContent = '✅ 跑团骰娘设置已保存并热生效'; msgEl.className = 'meta ok'; }
+      showConsoleToast('✅ 跑团骰娘设置已保存');
+    } else {
+      if (msgEl) { msgEl.textContent = '❌ ' + (r?.error || '保存失败'); msgEl.className = 'meta err'; }
+    }
+  } catch (err) {
+    if (msgEl) { msgEl.textContent = '❌ ' + (err?.message ?? err); msgEl.className = 'meta err'; }
+  } finally {
+    this.disabled = false;
+  }
+});
+
+document.getElementById('v2TrpgTestBtn')?.addEventListener('click', async function () {
+  const expr = document.getElementById('v2TrpgTestInput')?.value?.trim() || '1d100';
+  const msgEl = document.getElementById('v2TrpgMsg');
+  try {
+    const r = await api('/api/trpg/test-roll', 'POST', { expr });
+    if (r?.ok) {
+      const detail = r.repeat === 1
+        ? `${r.results?.[0]?.detail || ''} = ${r.total}`
+        : (r.results || []).map((x, i) => `#${i + 1}: ${x.total}`).join(' | ');
+      if (msgEl) { msgEl.textContent = `🎲 ${expr} → ${detail}`; msgEl.className = 'meta ok'; }
+    } else {
+      if (msgEl) { msgEl.textContent = '❌ ' + (r?.error || '试掷失败'); msgEl.className = 'meta err'; }
+    }
+  } catch (err) {
+    if (msgEl) { msgEl.textContent = '❌ ' + (err?.message ?? err); msgEl.className = 'meta err'; }
+  }
+});
+
+document.getElementById('v2TrpgRefreshSheetsBtn')?.addEventListener('click', () => void refreshTrpgSheets());
+void loadTrpgConfig();
+void refreshTrpgSheets();

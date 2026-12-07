@@ -3,6 +3,7 @@
  */
 import path from 'node:path';
 import { normalizeAffectionConfig } from '../affection-system.js';
+import { normalizeTrpgConfig } from '../trpg-dice.js';
 import { normalizeMaxConcurrentTurns } from '../agy-client.js';
 import { resolveCodexBinary } from '../codex-imagegen.js';
 import {
@@ -94,10 +95,13 @@ export function createSocialV2CoreRoutes(ctx) {
       const current = fileV2 ?? ((ctx.cfg.socialV2 && typeof ctx.cfg.socialV2 === 'object') ? ctx.cfg.socialV2 : {});
       const merged = { ...current, ...body };
       // 子对象必须是非 null 对象；null/数组/基本类型会覆盖默认值导致工具开关被绕过，这里直接保留当前值。
-      for (const sub of ['tools', 'wake', 'send', 'wait', 'proactive', 'sticker', 'feedback', 'context', 'voice', 'affection']) {
+      for (const sub of ['tools', 'wake', 'send', 'wait', 'proactive', 'sticker', 'feedback', 'context', 'voice', 'affection', 'trpg']) {
         if (body[sub] !== undefined && (body[sub] === null || typeof body[sub] !== 'object' || Array.isArray(body[sub]))) {
           merged[sub] = current[sub] ?? {};
         }
+      }
+      if (body.trpg && typeof body.trpg === 'object' && !Array.isArray(body.trpg)) {
+        merged.trpg = normalizeTrpgConfig(body.trpg, current.trpg);
       }
       if (body.affection && typeof body.affection === 'object' && !Array.isArray(body.affection)) {
         merged.affection = normalizeAffectionConfig(body.affection, current.affection);
@@ -117,7 +121,7 @@ export function createSocialV2CoreRoutes(ctx) {
         merged.autoReplyCheckMs = Number.isFinite(n) ? Math.max(1000, Math.round(n)) : (current.autoReplyCheckMs ?? 30000);
       }
       // tools：只接受布尔开关
-      const toolFlags = ['getPrompt', 'getUnread', 'getRecent', 'socialState', 'sendGroup', 'sendPrivate', 'reply', 'sendBurst', 'sendMessage', 'waitMessages', 'feedback', 'getMyRecent', 'getMessageDetail', 'getActiveMembers', 'setWakeConfig', 'markRead', 'memory', 'slangQuery', 'slangSubmit', 'getImages', 'getForwardMsg', 'sendPoke', 'reactEmoji', 'recallMessage', 'listStickers', 'getStickerImage', 'sendSticker', 'setStickerRemark', 'stickerNote', 'collectSticker', 'getSelfImage', 'sendSelfImage', 'sendGeneratedImage', 'sendWebImage', 'sendVoice'];
+      const toolFlags = ['getPrompt', 'getUnread', 'getRecent', 'socialState', 'sendGroup', 'sendPrivate', 'reply', 'sendBurst', 'sendMessage', 'waitMessages', 'feedback', 'getMyRecent', 'getMessageDetail', 'getActiveMembers', 'setWakeConfig', 'markRead', 'memory', 'slangQuery', 'slangSubmit', 'getImages', 'getForwardMsg', 'sendPoke', 'reactEmoji', 'recallMessage', 'listStickers', 'getStickerImage', 'sendSticker', 'setStickerRemark', 'stickerNote', 'collectSticker', 'getSelfImage', 'sendSelfImage', 'sendGeneratedImage', 'sendWebImage', 'sendVoice', 'trpgDice'];
       if (body.tools && typeof body.tools === 'object') {
         merged.tools = { ...(current.tools ?? {}), ...body.tools };
         for (const k of toolFlags) {
