@@ -6202,7 +6202,7 @@ async function main() {
     }
   }
 
-  function sendToQQ(key, msg, { ai = false } = {}) {
+  function sendToQQ(key, msg, { ai = false, segments = null } = {}) {
     let sendChain = sendChainFor(key);
     const assertSendAllowed = captureSendGuard(key, { ai });
     const safeMsg = redactKnownTokensOnly(msg);
@@ -6211,6 +6211,38 @@ async function main() {
     if (kind === 'group' && ai && /^\s*(?:❌|⚠️|Error[:\s]|\[(?:error|429|403|401)\])/i.test(safeMsg) && isUpstreamQuotaOrAuthError(safeMsg)) {
       log(`[quota_error_hidden] 拦截向群 ${key} 输出疑似上游故障文案: ${safeMsg.slice(0, 120)}`);
       return Promise.resolve();
+    }
+    const safeSegments = [];
+    if (Array.isArray(segments) && segments.length > 0) {
+      for (const seg of segments) {
+        if (seg?.type === 'text') {
+          const cleanTxt = escapeCqText(redactKnownTokensOnly(String(seg.data?.text ?? '')));
+          if (cleanTxt) safeSegments.push({ type: 'text', data: { text: cleanTxt } });
+        } else if (seg?.type === 'face' && /^\d{1,6}$/.test(String(seg.data?.id ?? '').trim())) {
+          safeSegments.push({ type: 'face', data: { id: String(seg.data.id).trim() } });
+        }
+      }
+    }
+    if (Array.isArray(segments) && safeSegments.length > 0) {
+      lastSendFailed.delete(key);
+      sendChain = sendChain
+        .then(async () => {
+          assertSendAllowed();
+          const sent = kind === 'private'
+            ? await withTimeout(bot.sendPrivateMessage(Number(id), safeSegments), SEND_TIMEOUT_MS, `QQ发送 ${kind}:${id}`)
+            : await withTimeout(bot.sendGroupMessage(Number(id), safeSegments), SEND_TIMEOUT_MS, `QQ发送 ${kind}:${id}`);
+          rememberSelfSentMessageId(key, sent?.message_id);
+        })
+        .catch((error) => {
+          lastSendFailed.set(key, true);
+          const errMsg = String(error?.message ?? error);
+          log(`QQ 发送失败 (${key}):`, errMsg);
+          if (kind === 'group' && /禁言|shut\s*up|muted|retcode[=:\s]*120\b|result[=:\s]*120\b/i.test(errMsg)) {
+            markGroupMuted(key, 600, '发送触发禁言错误码');
+          }
+        })
+        .then(() => sleep(cfg.sendDelayMs));
+      return rememberSendChain(key, sendChain);
     }
     const useForward = kind === 'group' && shouldPackLongForward(safeMsg, cfg.socialV2?.longForward);
     const parts = splitForQQ(safeMsg);
@@ -10415,9 +10447,9 @@ async function main() {
         && !explicitAtSelfForRepeat
         && !hasAtAllWithoutExplicitSelf(event?.message, event?.self_id ?? selfUserId)
       ) {
-        const hit = repeatChain.observe(key, event.user_id, plainContent, cfg.socialV2?.repeatChain);
+        const hit = repeatChain.observe(key, event.user_id, plainContent, cfg.socialV2?.repeatChain, Date.now(), event.message);
         if (hit.shouldRepeat && hit.text) {
-          void sendToQQ(key, hit.text, { ai: false }).catch(() => {});
+          void sendToQQ(key, hit.text, { ai: false, segments: hit.segments }).catch(() => {});
           recordSentMessagesV2(key, [hit.text]);
           appendActivity(`${key} [repeat_chain] 0 Token 跟风复读：${hit.text}`);
           log(`[repeat_chain] ${key} 触发 0 Token 跟风复读: ${hit.text}`);

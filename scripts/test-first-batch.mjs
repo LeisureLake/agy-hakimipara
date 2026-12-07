@@ -39,6 +39,64 @@ test('repeat_chain: 3位不同群友连发短句触发，单人刷屏/冷却期/
   assert.equal(tracker.observe('group:1001', 'u3', '[图片]', {}, baseTs + 300_500).shouldRepeat, false);
 });
 
+test('repeat_chain Issue #5: 还原 QQ face 表情段复读，拦截 [表情317]/mface/at/文件 等占位符', () => {
+  const tracker = createRepeatChainTracker();
+  const baseTs = 1_700_001_000_000;
+
+  // 1. Issue #5 原例（文字 + QQ 表情 317）：应触发并返回真实 text + face 消息段，绝不把 [表情317] 当纯文本
+  const segsMixed = [
+    { type: 'text', data: { text: '群里有ai了，大家也不做题了' } },
+    { type: 'face', data: { id: '317' } },
+  ];
+  const plainMixed = '群里有ai了，大家也不做题了[表情317]';
+  assert.equal(tracker.observe('group:2001', 'u1', plainMixed, {}, baseTs, segsMixed).shouldRepeat, false);
+  assert.equal(tracker.observe('group:2001', 'u2', plainMixed, {}, baseTs + 500, segsMixed).shouldRepeat, false);
+  const hitMixed = tracker.observe('group:2001', 'u3', plainMixed, {}, baseTs + 1000, segsMixed);
+  assert.equal(hitMixed.shouldRepeat, true);
+  assert.equal(hitMixed.text, plainMixed);
+  assert.deepEqual(hitMixed.segments, segsMixed);
+
+  // 2. 纯 QQ 小黄脸表情接龙
+  const segsFaceOnly = [{ type: 'face', data: { id: '277' } }];
+  assert.equal(tracker.observe('group:2002', 'u1', '[表情277]', {}, baseTs, segsFaceOnly).shouldRepeat, false);
+  assert.equal(tracker.observe('group:2002', 'u2', '[表情277]', {}, baseTs + 500, segsFaceOnly).shouldRepeat, false);
+  const hitFace = tracker.observe('group:2002', 'u3', '[表情277]', {}, baseTs + 1000, segsFaceOnly);
+  assert.equal(hitFace.shouldRepeat, true);
+  assert.deepEqual(hitFace.segments, segsFaceOnly);
+
+  // 3. 未传 rawSegments（或群友手打占位符 [表情317] / [表情:笑哭] / [文件a.zip]）一律拦截
+  for (const literalPlaceholder of [
+    '群里有ai了，大家也不做题了[表情317]',
+    '哈哈[表情:笑哭]',
+    '[文件report.zip]',
+    '[引用消息]确实',
+  ]) {
+    tracker.reset('group:2003');
+    assert.equal(tracker.observe('group:2003', 'u1', literalPlaceholder, {}, baseTs).shouldRepeat, false);
+    assert.equal(tracker.observe('group:2003', 'u2', literalPlaceholder, {}, baseTs + 500).shouldRepeat, false);
+    assert.equal(tracker.observe('group:2003', 'u3', literalPlaceholder, {}, baseTs + 1000).shouldRepeat, false);
+  }
+
+  // 4. 含非 text/face 段（mface / at / reply / image / file）一律拦截
+  for (const nonFaceSegs of [
+    [{ type: 'text', data: { text: '好耶' } }, { type: 'mface', data: { summary: '[给糖]' } }],
+    [{ type: 'at', data: { qq: '10001' } }, { type: 'text', data: { text: '确实' } }],
+    [{ type: 'reply', data: { id: '99' } }, { type: 'text', data: { text: '确实' } }],
+    [{ type: 'image', data: { file: 'a.png' } }],
+    [{ type: 'file', data: { name: 'a.txt' } }],
+  ]) {
+    tracker.reset('group:2004');
+    assert.equal(tracker.observe('group:2004', 'u1', '确实', {}, baseTs, nonFaceSegs).shouldRepeat, false);
+    assert.equal(tracker.observe('group:2004', 'u2', '确实', {}, baseTs + 500, nonFaceSegs).shouldRepeat, false);
+    assert.equal(tracker.observe('group:2004', 'u3', '确实', {}, baseTs + 1000, nonFaceSegs).shouldRepeat, false);
+  }
+
+  // 5. 接线校验：bridge.js 必须透传 event.message 且 sendToQQ 透传 segments: hit.segments
+  const bridgeSrc = fs.readFileSync(new URL('../src/bridge.js', import.meta.url), 'utf8');
+  assert.match(bridgeSrc, /repeatChain\.observe\(key,\s*event\.user_id,\s*plainContent,\s*cfg\.socialV2\?\.repeatChain,\s*Date\.now\(\),\s*event\.message\)/);
+  assert.match(bridgeSrc, /sendToQQ\(key,\s*hit\.text,\s*\{\s*ai:\s*false,\s*segments:\s*hit\.segments\s*\}\)/);
+});
+
 test('long_msg_forward: 短消息不打包，超长或超多行打包为标准 OneBot v11 node 节点', () => {
   assert.equal(shouldPackLongForward('今晚吃啥？'), false);
   assert.equal(shouldPackLongForward('一\n二\n三\n四\n五\n六\n七\n八'), true);

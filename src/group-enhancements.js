@@ -7,6 +7,10 @@
  * 3. quota_error_hidden：上游 429 / 额度 / 鉴权 / 熔断 / 引擎故障报错识别与屏蔽护栏，绝不透传给群友
  */
 
+import { SENSITIVE_RE } from './sensitive.js';
+
+const PLACEHOLDER_NO_REPEAT_RE = /\[(?:CQ:|图片|视频|语音|合并转发|转发消息|动画表情|表情|文件|引用|卡片|分享|红包|位置|音乐|Markdown|未知)/i;
+
 export const DEFAULT_REPEAT_CHAIN_CONFIG = Object.freeze({
   enabled: true,
   threshold: 3,        // 连续相同消息条数达到 3 条触发跟风复读
@@ -52,25 +56,80 @@ export function normalizeLongForwardConfig(raw = {}) {
 }
 
 /**
+ * 提取可安全复读的纯文本 / text+face 结构化消息载荷；
+ * 含占位符（如 [表情317] / [文件...]）、敏感文本或非 text/face 段一律拒绝返回 null。
+ */
+export function extractRepeatablePayload(plainText, rawSegments = null, maxChars = DEFAULT_REPEAT_CHAIN_CONFIG.maxChars) {
+  const limit = Number.isFinite(Number(maxChars)) ? Math.max(2, Math.round(Number(maxChars))) : DEFAULT_REPEAT_CHAIN_CONFIG.maxChars;
+  if (Array.isArray(rawSegments)) {
+    if (rawSegments.length === 0) return null;
+    const items = [];
+    for (const seg of rawSegments) {
+      if (seg?.type === 'text') {
+        const t = String(seg.data?.text ?? '');
+        if (/[\r\n]/.test(t) || PLACEHOLDER_NO_REPEAT_RE.test(t)) return null;
+        if (items.length > 0 && items[items.length - 1].type === 'text') {
+          items[items.length - 1].text += t;
+        } else {
+          items.push({ type: 'text', text: t });
+        }
+      } else if (seg?.type === 'face') {
+        const id = String(seg.data?.id ?? '').trim();
+        if (!/^\d{1,6}$/.test(id)) return null;
+        items.push({ type: 'face', id });
+      } else {
+        return null;
+      }
+    }
+    if (!items.length) return null;
+    if (items[0].type === 'text') items[0].text = items[0].text.replace(/^\s+/, '');
+    if (items[items.length - 1].type === 'text') items[items.length - 1].text = items[items.length - 1].text.replace(/\s+$/, '');
+    const cleaned = items.filter((it) => it.type === 'face' || it.text !== '');
+    if (!cleaned.length) return null;
+    if (cleaned[0].type === 'text' && /^[\/!！]/.test(cleaned[0].text)) return null;
+
+    let textChars = 0;
+    let faceCount = 0;
+    for (const it of cleaned) {
+      if (it.type === 'face') faceCount += 1;
+      else textChars += it.text.length;
+    }
+    if (faceCount > 10) return null;
+    if (faceCount === 0 && (textChars < 2 || textChars > limit)) return null;
+    if (faceCount > 0 && textChars + faceCount * 2 > limit) return null;
+
+    const signature = cleaned.map((it) => (it.type === 'face' ? `\u0000F:${it.id}\u0000` : it.text)).join('');
+    const displayText = cleaned.map((it) => (it.type === 'face' ? `[表情${it.id}]` : it.text)).join('');
+    if (SENSITIVE_RE.test(displayText)) return null;
+    const segments = cleaned.map((it) => (
+      it.type === 'face'
+        ? { type: 'face', data: { id: it.id } }
+        : { type: 'text', data: { text: it.text } }
+    ));
+    return { key: signature, text: displayText, segments };
+  }
+  if (rawSegments != null) return null;
+
+  const s = String(plainText ?? '').trim();
+  if (!s || s.length < 2 || s.length > limit) return null;
+  if (/^[\/!！]/.test(s)) return null;
+  if (/[\r\n]/.test(s)) return null;
+  if (PLACEHOLDER_NO_REPEAT_RE.test(s)) return null;
+  if (SENSITIVE_RE.test(s)) return null;
+  return { key: s, text: s, segments: [{ type: 'text', data: { text: s } }] };
+}
+
+/**
  * 0 Token 网关层跟风复读状态机（按群独立追踪）。
  */
 export function createRepeatChainTracker() {
-  const groups = new Map(); // key -> { text, count, users: Set<string>, repeatedText, lastRepeatAt }
-
-  function normalizeCandidate(rawText, maxChars) {
-    const s = String(rawText ?? '').trim();
-    if (!s || s.length < 2 || s.length > maxChars) return '';
-    if (s.startsWith('/') || s.startsWith('!')) return '';
-    if (/\[CQ:|\[图片|\[视频|\[语音|\[合并转发|\[动画表情/i.test(s)) return '';
-    if (/[\r\n]/.test(s)) return '';
-    return s;
-  }
+  const groups = new Map(); // key -> { key, text, count, users: Set<string>, repeatedKey, lastRepeatAt }
 
   /**
    * 喂入一条群消息，返回是否应当立即 0 Token 跟风复读。
-   * @returns {{ shouldRepeat: boolean, text?: string }}
+   * @returns {{ shouldRepeat: boolean, text?: string, segments?: Array }}
    */
-  function observe(groupKey, senderId, plainText, rawCfg = {}, nowMs = Date.now()) {
+  function observe(groupKey, senderId, plainText, rawCfg = {}, nowMs = Date.now(), rawSegments = null) {
     const cfg = normalizeRepeatChainConfig(rawCfg);
     if (!cfg.enabled) return { shouldRepeat: false };
     const key = String(groupKey || '').trim();
@@ -78,12 +137,13 @@ export function createRepeatChainTracker() {
 
     let st = groups.get(key);
     if (!st) {
-      st = { text: '', count: 0, users: new Set(), repeatedText: '', lastRepeatAt: 0 };
+      st = { key: '', text: '', count: 0, users: new Set(), repeatedKey: '', lastRepeatAt: 0 };
       groups.set(key, st);
     }
 
-    const candidate = normalizeCandidate(plainText, cfg.maxChars);
-    if (!candidate) {
+    const payload = extractRepeatablePayload(plainText, rawSegments, cfg.maxChars);
+    if (!payload) {
+      st.key = '';
       st.text = '';
       st.count = 0;
       st.users.clear();
@@ -91,27 +151,32 @@ export function createRepeatChainTracker() {
     }
 
     const uid = String(senderId ?? '').trim() || `anon_${st.count}`;
-    if (candidate === st.text) {
+    if (payload.key === st.key) {
       st.count += 1;
       st.users.add(uid);
     } else {
-      st.text = candidate;
+      st.key = payload.key;
+      st.text = payload.text;
       st.count = 1;
       st.users = new Set([uid]);
-      if (st.repeatedText && st.repeatedText !== candidate) {
-        st.repeatedText = '';
+      if (st.repeatedKey && st.repeatedKey !== payload.key) {
+        st.repeatedKey = '';
       }
     }
 
     if (
       st.count >= cfg.threshold
       && st.users.size >= cfg.minDistinctUsers
-      && st.repeatedText !== candidate
+      && st.repeatedKey !== payload.key
       && (nowMs - st.lastRepeatAt >= cfg.cooldownMs)
     ) {
-      st.repeatedText = candidate;
+      st.repeatedKey = payload.key;
       st.lastRepeatAt = nowMs;
-      return { shouldRepeat: true, text: candidate };
+      return {
+        shouldRepeat: true,
+        text: payload.text,
+        segments: payload.segments,
+      };
     }
 
     return { shouldRepeat: false };
