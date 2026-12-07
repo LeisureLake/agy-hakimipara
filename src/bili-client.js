@@ -63,6 +63,8 @@ export const DEFAULT_BILI_CONFIG = Object.freeze({
   roamKeywords: ['哈基米', '猫咪', '鬼畜'],
   roamBlacklist: ['带货', '擦边', '标题党', '纯搬运'],
   roamShareTarget: '',
+  roamShareTargets: [],
+  roamShareCover: true,
 });
 
 function parseTagList(raw, fallback = []) {
@@ -74,6 +76,48 @@ function parseTagList(raw, fallback = []) {
     return [...new Set(arr)].slice(0, 20);
   }
   return [...fallback];
+}
+
+/**
+ * 解析并规范化「逛 B 站分享目标」列表（支持多目标、中文冒号与简写别名），并返回无效项清单。
+ */
+export function parseRoamShareTargets(raw = '') {
+  const tokens = Array.isArray(raw)
+    ? raw.map((x) => String(x ?? '').trim()).filter(Boolean)
+    : String(raw ?? '').split(/[,，;；\r\n]+/).map((x) => x.trim()).filter(Boolean);
+
+  const targets = [];
+  const invalid = [];
+  const seen = new Set();
+
+  for (const rawTok of tokens) {
+    const cleaned = rawTok.replace(/\s*[：:]\s*/g, ':').trim();
+    let normalized = '';
+    let m;
+    if ((m = /^(?:group|g|群|qq群):(\d{1,20})$/i.exec(cleaned))) {
+      normalized = `group:${m[1]}`;
+    } else if ((m = /^(?:private|p|qq|私聊|好友):(\d{1,20})$/i.exec(cleaned))) {
+      normalized = `private:${m[1]}`;
+    } else if (/^(?:bili-dm|bili|dm|b站私信|私信)$/i.exec(cleaned)) {
+      normalized = 'bili-dm';
+    } else if ((m = /^(?:bili-dm|bili|dm|b站私信):(\d{1,20})$/i.exec(cleaned))) {
+      normalized = `bili-dm:${m[1]}`;
+    } else if (/^\d{5,20}$/.test(cleaned)) {
+      invalid.push({ raw: rawTok, reason: '纯数字缺少前缀，请写成 group:群号 或 private:QQ号' });
+      continue;
+    } else {
+      invalid.push({ raw: rawTok, reason: '格式无效，支持 group:群号、private:QQ号 或 bili-dm' });
+      continue;
+    }
+
+    if (!seen.has(normalized)) {
+      seen.add(normalized);
+      targets.push(normalized);
+      if (targets.length >= 10) break;
+    }
+  }
+
+  return { targets, invalid };
 }
 
 export function isTimeInWindow(windowStr, dateObj = new Date()) {
@@ -120,6 +164,11 @@ export function normalizeBiliConfig(raw = {}) {
     ? roamWinRaw.replace(/\s+/g, '')
     : DEFAULT_BILI_CONFIG.roamWindow;
 
+  const rawShareSource = src.roamShareTargets !== undefined
+    ? src.roamShareTargets
+    : (src.roamShareTarget ?? '');
+  const parsedShare = parseRoamShareTargets(rawShareSource);
+
   return {
     enabled: Boolean(src.enabled),
     ownerMid: SAFE_MID_RE.test(ownerMid) ? ownerMid : '',
@@ -140,7 +189,9 @@ export function normalizeBiliConfig(raw = {}) {
     roamBlacklist: src.roamBlacklist !== undefined
       ? parseTagList(src.roamBlacklist, DEFAULT_BILI_CONFIG.roamBlacklist)
       : [...DEFAULT_BILI_CONFIG.roamBlacklist],
-    roamShareTarget: String(src.roamShareTarget ?? '').trim().slice(0, 64),
+    roamShareTargets: parsedShare.targets,
+    roamShareTarget: parsedShare.targets.join(', ').slice(0, 256),
+    roamShareCover: src.roamShareCover !== undefined ? Boolean(src.roamShareCover) : true,
   };
 }
 

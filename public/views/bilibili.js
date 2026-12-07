@@ -16,7 +16,97 @@ function stopBiliQrPollLoop() {
   }
 }
 
+let biliShareCandidatesCache = [];
+
+function splitBiliRoamTargetInput(raw = '') {
+  return String(raw || '')
+    .split(/[,，;；\r\n]+/)
+    .map((s) => s.trim())
+    .filter(Boolean);
+}
+
+function normalizeBiliRoamTokenClient(rawTok = '') {
+  const cleaned = String(rawTok || '').replace(/\s*[：:]\s*/g, ':').trim();
+  let m;
+  if ((m = /^(?:group|g|群|qq群):(\d{1,20})$/i.exec(cleaned))) return `group:${m[1]}`;
+  if ((m = /^(?:private|p|qq|私聊|好友):(\d{1,20})$/i.exec(cleaned))) return `private:${m[1]}`;
+  if (/^(?:bili-dm|bili|dm|b站私信|私信)$/i.exec(cleaned)) return 'bili-dm';
+  if ((m = /^(?:bili-dm|bili|dm|b站私信):(\d{1,20})$/i.exec(cleaned))) return `bili-dm:${m[1]}`;
+  return cleaned;
+}
+
+function labelForBiliShareTarget(target) {
+  if (target === 'bili-dm') return '📺 B站主人私信 (bili-dm)';
+  if (target.startsWith('bili-dm:')) return `📺 B站私信 (${target.slice(8)})`;
+  const hit = biliShareCandidatesCache.find((c) => c.key === target);
+  if (hit) return hit.label;
+  return target;
+}
+
+function renderBiliTargetPicker(candidates = []) {
+  biliShareCandidatesCache = Array.isArray(candidates) ? candidates : [];
+  const picker = document.getElementById('biliRoamTargetPicker');
+  if (!picker) return;
+  const prevVal = picker.value;
+  const opts = ['<option value="">-- 从白名单选择 QQ 群 / 私聊 / B 站私信 --</option>'];
+  for (const item of biliShareCandidatesCache) {
+    opts.push(`<option value="${esc(item.key)}">${esc(item.label || item.key)}</option>`);
+  }
+  opts.push('<option value="bili-dm">📺 B站主人私信 (bili-dm)</option>');
+  picker.innerHTML = opts.join('');
+  if (prevVal && [...picker.options].some((o) => o.value === prevVal)) {
+    picker.value = prevVal;
+  }
+}
+
+function renderBiliTargetChips() {
+  const input = document.getElementById('biliRoamShareTarget');
+  const box = document.getElementById('biliRoamTargetChips');
+  if (!input || !box) return;
+  const tokens = splitBiliRoamTargetInput(input.value);
+  if (!tokens.length) {
+    box.innerHTML = '<span class="meta">当前未指定 QQ 目标（留空将默认尝试发往主人 B 站私信）</span>';
+    return;
+  }
+  const seen = new Set();
+  const chips = [];
+  for (const tok of tokens) {
+    const norm = normalizeBiliRoamTokenClient(tok);
+    if (!norm || seen.has(norm)) continue;
+    seen.add(norm);
+    const isKnown = norm === 'bili-dm'
+      || /^bili-dm:\d{1,20}$/.test(norm)
+      || /^(?:group|private):\d{1,20}$/.test(norm);
+    const inWhitelist = !biliShareCandidatesCache.length
+      || !/^(?:group|private):\d{1,20}$/.test(norm)
+      || biliShareCandidatesCache.some((c) => c.key === norm);
+    const toneClass = !isKnown ? 'pill r' : (!inWhitelist ? 'pill y' : 'pill g');
+    const suffix = !isKnown ? ' (格式无效)' : (!inWhitelist ? ' (不在QQ白名单)' : '');
+    chips.push(
+      `<span class="${toneClass}" style="display:inline-flex;align-items:center;gap:5px;padding:3px 9px;font-size:12px">` +
+      `<span>${esc(labelForBiliShareTarget(norm))}${esc(suffix)}</span>` +
+      `<button type="button" data-bili-rm-target="${esc(tok)}" aria-label="移除目标" style="background:none;border:none;color:inherit;cursor:pointer;padding:0 2px;font-weight:700;line-height:1">×</button>` +
+      `</span>`
+    );
+  }
+  box.innerHTML = chips.join('');
+  box.querySelectorAll('[data-bili-rm-target]').forEach((btn) => {
+    btn.addEventListener('click', () => {
+      const rmNorm = normalizeBiliRoamTokenClient(btn.dataset.biliRmTarget || '');
+      const kept = splitBiliRoamTargetInput(input.value)
+        .map(normalizeBiliRoamTokenClient)
+        .filter((x) => x && x !== rmNorm);
+      input.value = [...new Set(kept)].join(', ');
+      renderBiliTargetChips();
+    });
+  });
+}
+
 function renderBiliStatusCard(data) {
+  if (Array.isArray(data?.qqShareTargets)) {
+    renderBiliTargetPicker(data.qqShareTargets);
+    renderBiliTargetChips();
+  }
   const st = data?.status || {};
   const cfg = data?.config || {};
   const poller = data?.poller || {};
@@ -107,9 +197,15 @@ function fillBiliConfigForm(cfg = {}) {
   document.getElementById('biliRoamEnabled').checked = Boolean(cfg.roamEnabled);
   document.getElementById('biliRoamWindow').value = cfg.roamWindow || '20:00-23:30';
   document.getElementById('biliRoamDailyMax').value = String(cfg.roamDailyMax ?? 1);
-  document.getElementById('biliRoamShareTarget').value = cfg.roamShareTarget || '';
+  const targets = Array.isArray(cfg.roamShareTargets) && cfg.roamShareTargets.length
+    ? cfg.roamShareTargets.join(', ')
+    : (cfg.roamShareTarget || '');
+  document.getElementById('biliRoamShareTarget').value = targets;
+  const coverChk = document.getElementById('biliRoamShareCover');
+  if (coverChk) coverChk.checked = cfg.roamShareCover !== false;
   document.getElementById('biliRoamKeywords').value = Array.isArray(cfg.roamKeywords) ? cfg.roamKeywords.join(', ') : '哈基米, 猫咪, 鬼畜';
   document.getElementById('biliRoamBlacklist').value = Array.isArray(cfg.roamBlacklist) ? cfg.roamBlacklist.join(', ') : '带货, 擦边, 标题党, 纯搬运';
+  renderBiliTargetChips();
   biliFormLoaded = true;
 }
 
@@ -253,11 +349,32 @@ document.getElementById('biliSaveCookieBtn')?.addEventListener('click', async ()
     msgEl.className = 'meta err';
   }
 });
-document.getElementById('biliSaveConfigBtn')?.addEventListener('click', async () => {
-  const msgEl = document.getElementById('biliSaveConfigMsg');
-  msgEl.textContent = '保存中…';
-  msgEl.className = 'meta';
+document.getElementById('biliRoamTargetAddBtn')?.addEventListener('click', () => {
+  const picker = document.getElementById('biliRoamTargetPicker');
+  const input = document.getElementById('biliRoamShareTarget');
+  if (!picker || !input) return;
+  const val = String(picker.value || '').trim();
+  if (!val) {
+    showConsoleToast('请先在下拉框选择一个白名单 QQ 群 / 私聊或 B 站私信');
+    return;
+  }
+  const cur = splitBiliRoamTargetInput(input.value).map(normalizeBiliRoamTokenClient).filter(Boolean);
+  if (!cur.includes(val)) cur.push(val);
+  input.value = [...new Set(cur)].join(', ');
+  picker.value = '';
+  renderBiliTargetChips();
+});
+document.getElementById('biliRoamShareTarget')?.addEventListener('input', () => {
+  renderBiliTargetChips();
+});
+async function saveBiliConfig(msgEl) {
+  if (msgEl) {
+    msgEl.textContent = '保存中…';
+    msgEl.className = 'meta';
+  }
   try {
+    const rawShareStr = document.getElementById('biliRoamShareTarget').value.trim();
+    const rawShareList = splitBiliRoamTargetInput(rawShareStr);
     const payload = {
       ownerMid: document.getElementById('biliOwnerMid').value.trim(),
       ownerName: document.getElementById('biliOwnerName').value.trim() || '主人',
@@ -272,7 +389,9 @@ document.getElementById('biliSaveConfigBtn')?.addEventListener('click', async ()
       roamEnabled: document.getElementById('biliRoamEnabled').checked,
       roamWindow: document.getElementById('biliRoamWindow').value.trim() || '20:00-23:30',
       roamDailyMax: Number(document.getElementById('biliRoamDailyMax').value ?? 1),
-      roamShareTarget: document.getElementById('biliRoamShareTarget').value.trim(),
+      roamShareTarget: rawShareStr,
+      roamShareTargets: rawShareList,
+      roamShareCover: Boolean(document.getElementById('biliRoamShareCover')?.checked ?? true),
       roamKeywords: document.getElementById('biliRoamKeywords').value.trim(),
       roamBlacklist: document.getElementById('biliRoamBlacklist').value.trim(),
     };
@@ -280,17 +399,29 @@ document.getElementById('biliSaveConfigBtn')?.addEventListener('click', async ()
     if (r.ok) {
       renderBiliStatusCard(r);
       fillBiliConfigForm(r.config);
-      msgEl.textContent = r.warn ? `✅ 已保存 · ⚠️ ${r.warn}` : '✅ 已保存并立即生效';
-      msgEl.className = r.warn ? 'meta warn' : 'meta ok';
-      showConsoleToast(r.warn ? '已保存配置（请注意主人 UID 提示）' : '已保存 B 站接入配置');
+      if (msgEl) {
+        msgEl.textContent = r.warn ? `✅ 已保存 · ⚠️ ${r.warn}` : '✅ 已保存并立即生效';
+        msgEl.className = r.warn ? 'meta warn' : 'meta ok';
+      }
+      showConsoleToast(r.warn ? '已保存配置（请注意警告提示）' : '已保存 B 站接入配置');
     } else {
-      msgEl.textContent = '❌ ' + (r.error || '保存失败');
-      msgEl.className = 'meta err';
+      if (msgEl) {
+        msgEl.textContent = '❌ ' + (r.error || '保存失败');
+        msgEl.className = 'meta err';
+      }
     }
   } catch (err) {
-    msgEl.textContent = '❌ ' + (err?.message ?? err);
-    msgEl.className = 'meta err';
+    if (msgEl) {
+      msgEl.textContent = '❌ ' + (err?.message ?? err);
+      msgEl.className = 'meta err';
+    }
   }
+}
+document.getElementById('biliSaveConfigBtn')?.addEventListener('click', () => {
+  void saveBiliConfig(document.getElementById('biliSaveConfigMsg'));
+});
+document.getElementById('biliSaveRoamBtn')?.addEventListener('click', () => {
+  void saveBiliConfig(document.getElementById('biliSaveRoamMsg'));
 });
 document.getElementById('biliTestDmBtn')?.addEventListener('click', async () => {
   const msgEl = document.getElementById('biliTestDmMsg');
@@ -325,12 +456,16 @@ document.getElementById('biliRoamNowBtn')?.addEventListener('click', async funct
     } else if (!r.triggered) {
       msgEl.textContent = `ℹ️ 未触发新分享（原因：${r.reason || '暂无未看过的候选视频'}）`;
       msgEl.className = 'meta';
-    } else if (r.warn) {
+    } else if (!r.deliveredTo && r.warn) {
       msgEl.textContent = `⚠️ 已挑出《${r.title}》(${r.bvid}) · ${r.warn}`;
       msgEl.className = 'meta warn';
     } else {
-      msgEl.textContent = `✅ 已刷到《${r.title}》(${r.bvid})，已投递给 ${r.deliveredTo}！可前往「实时围观」查看`;
-      msgEl.className = 'meta ok';
+      const covNote = Array.isArray(r.coverSentTargets) && r.coverSentTargets.length
+        ? `（含封面图：${r.coverSentTargets.join(', ')}）`
+        : '';
+      const warnNote = r.warn ? ` · ⚠️ ${r.warn}` : '';
+      msgEl.textContent = `✅ 已刷到《${r.title}》(${r.bvid})，已投递给 ${r.deliveredTo}${covNote}${warnNote}！可前往「实时围观」查看`;
+      msgEl.className = r.warn ? 'meta warn' : 'meta ok';
     }
   } catch (err) {
     msgEl.textContent = '❌ ' + (err?.message ?? err);

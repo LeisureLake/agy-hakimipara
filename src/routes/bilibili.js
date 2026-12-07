@@ -2,6 +2,7 @@
  * Bilibili 扫码连接、配置管理与智能体代理 HTTP 路由模块 (src/routes/bilibili.js)
  */
 import path from 'node:path';
+import { parseRoamShareTargets } from '../bili-client.js';
 
 /**
  * 创建 Bilibili 路由处理器。
@@ -16,6 +17,8 @@ export function createBilibiliRoutes(ctx) {
     biliClient,
     BiliAuthError,
     normalizeBiliConfig,
+    getBiliShareCandidates,
+    isSessionAllowedInCurrentMode,
     biliRuntime,
     scheduleBiliWatch,
     triggerBiliRoamShare,
@@ -46,6 +49,7 @@ export function createBilibiliRoutes(ctx) {
           sendJson({
             ok: true,
             config: bCfg,
+            qqShareTargets: typeof getBiliShareCandidates === 'function' ? getBiliShareCandidates() : [],
             status,
             poller: {
               running: biliRuntime.running,
@@ -61,6 +65,9 @@ export function createBilibiliRoutes(ctx) {
       if (req.method === 'POST' && url.pathname === '/api/bili/admin/config') {
         const body = await readBody();
         const incoming = (body && typeof body.config === 'object' && body.config) ? body.config : body;
+        const shareRawInput = incoming?.roamShareTargets !== undefined
+          ? incoming.roamShareTargets
+          : incoming?.roamShareTarget;
         const nextBili = normalizeBiliConfig({ ...cfg.bilibili, ...incoming });
         const configFile = path.join(ROOT, 'config.json');
         const file = readConfigObject(configFile);
@@ -68,20 +75,35 @@ export function createBilibiliRoutes(ctx) {
         atomicWriteJson(configFile, file);
         cfg.bilibili = nextBili;
         scheduleBiliWatch();
-        log(`控制台：已保存 B 站接入配置 (enabled=${nextBili.enabled}, ownerMid=${nextBili.ownerMid || '未设'}, allowDm=${nextBili.allowSendDm}, allowComment=${nextBili.allowPublicComment})`);
+        log(`控制台：已保存 B 站接入配置 (enabled=${nextBili.enabled}, ownerMid=${nextBili.ownerMid || '未设'}, allowDm=${nextBili.allowSendDm}, allowComment=${nextBili.allowPublicComment}, shareTargets=${nextBili.roamShareTargets.join('|') || '默认B站私信'})`);
         const status = await biliClient.getStatus({
           verifyOnline: Boolean(nextBili.ownerMid),
           ownerMid: nextBili.ownerMid,
           dailyCommentLimit: nextBili.dailyCommentLimit,
         });
-        const sameMidWarn = (status.loggedIn && nextBili.ownerMid && status.account?.mid === nextBili.ownerMid)
-          ? '提示：你填写的主人 UID 与当前扫码登录的 B 站账号相同（B站不支持自己给自己发私信；如需私信互动请用猫猫小号扫码并在此填写你的大号 UID，仅在群聊看片则无需填主人 UID）。'
-          : '';
+        const warnParts = [];
+        if (status.loggedIn && nextBili.ownerMid && status.account?.mid === nextBili.ownerMid) {
+          warnParts.push('你填写的主人 UID 与当前扫码登录的 B 站账号相同（B站不支持自己给自己发私信；如需私信互动请用猫猫小号扫码并在此填写你的大号 UID，仅在群聊看片则无需填主人 UID）。');
+        }
+        if (shareRawInput !== undefined) {
+          const checked = parseRoamShareTargets(shareRawInput);
+          for (const inv of checked.invalid) {
+            warnParts.push(`分享目标「${inv.raw}」未生效：${inv.reason}`);
+          }
+          for (const t of checked.targets) {
+            if ((t.startsWith('group:') || t.startsWith('private:')) && typeof isSessionAllowedInCurrentMode === 'function' && !isSessionAllowedInCurrentMode(t)) {
+              warnParts.push(`分享目标「${t}」当前不在 QQ 白名单中（或已被关闭），投递时会被拦截`);
+            } else if ((t === 'bili-dm' || t.startsWith('bili-dm:')) && (!nextBili.ownerMid && t === 'bili-dm' || !nextBili.allowSendDm)) {
+              warnParts.push(`分享目标「${t}」需填写主人 B 站 UID 并开启「允许猫猫主动发送 B 站私信」`);
+            }
+          }
+        }
         sendJson({
           ok: true,
           config: nextBili,
+          qqShareTargets: typeof getBiliShareCandidates === 'function' ? getBiliShareCandidates() : [],
           status,
-          warn: sameMidWarn,
+          warn: warnParts.join('；'),
           poller: { running: biliRuntime.running, lastPollAt: biliRuntime.lastPollAt, lastError: biliRuntime.lastError },
         });
         return true;

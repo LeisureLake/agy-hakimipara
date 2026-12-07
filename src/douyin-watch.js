@@ -33,6 +33,7 @@ export const DEFAULT_DOUYIN_CONFIG = Object.freeze({
   dailySparkLimit: 2,
   allowAutoReply: false,
   dailyReplyLimit: 20,
+  replyPollIntervalSec: 25,
   allowPublicComment: false,
   dailyCommentLimit: 5,
 });
@@ -85,6 +86,7 @@ export function normalizeDouyinConfig(raw = {}) {
     dailySparkLimit: clampInt(src.dailySparkLimit, DEFAULT_DOUYIN_CONFIG.dailySparkLimit, 1, 10),
     allowAutoReply: src.allowAutoReply === true,
     dailyReplyLimit: clampInt(src.dailyReplyLimit, DEFAULT_DOUYIN_CONFIG.dailyReplyLimit, 1, 100),
+    replyPollIntervalSec: clampInt(src.replyPollIntervalSec, DEFAULT_DOUYIN_CONFIG.replyPollIntervalSec, 15, 180),
     allowPublicComment: src.allowPublicComment === true,
     dailyCommentLimit: clampInt(src.dailyCommentLimit, DEFAULT_DOUYIN_CONFIG.dailyCommentLimit, 1, 30),
   };
@@ -148,6 +150,7 @@ export function createDouyinWatchManager({
   getRoleName = () => '哈基米',
   decideFn = null,
   onShareToMemory = null,
+  onIncomingChat = null,
   log = () => {},
 } = {}) {
   const storePath = path.join(stateDir, 'douyin-state.json');
@@ -172,6 +175,7 @@ export function createDouyinWatchManager({
     interests: [],   // { topic, score, count, lastSeenAt }
     lastReportDate: '',
     lastReportPath: '',
+    repliedFingerprints: [],
     ledger: createEmptyLedger(),
   };
 
@@ -205,6 +209,9 @@ export function createDouyinWatchManager({
             interests: Array.isArray(parsed.interests) ? parsed.interests.slice(0, 80) : [],
             lastReportDate: String(parsed.lastReportDate || ''),
             lastReportPath: String(parsed.lastReportPath || ''),
+            repliedFingerprints: Array.isArray(parsed.repliedFingerprints)
+              ? parsed.repliedFingerprints.map((x) => String(x || '').trim()).filter(Boolean).slice(-300)
+              : [],
             ledger: normalizeLedger(parsed.ledger),
           };
         }
@@ -282,6 +289,17 @@ export function createDouyinWatchManager({
   };
   let loopTimer = null;
   let stepBusy = false;
+  const chatPoller = {
+    running: false,
+    busy: false,
+    lastPollAt: 0,
+    lastReplyAt: 0,
+    lastReplyTo: '',
+    lastError: '',
+    unreadHits: 0,
+    handledCount: 0,
+  };
+  let chatPollTimer = null;
 
   function recordObservation({
     url = '',
@@ -747,7 +765,188 @@ export function createDouyinWatchManager({
     const ledger = ensureLedgerToday();
     ledger.pausedReason = '';
     saveState();
+    syncChatPoller();
     return { ok: true, ledger: getLedgerSummary() };
+  }
+
+  function stopChatPoller() {
+    if (chatPollTimer) {
+      clearTimeout(chatPollTimer);
+      chatPollTimer = null;
+    }
+    chatPoller.running = false;
+    return { running: false };
+  }
+
+  async function replyDirectMessage({ recipientName = '', text = '' } = {}, nowMs = Date.now()) {
+    const cfg = normalizeDouyinConfig(getConfig());
+    const ledger = ensureLedgerToday(nowMs);
+    if (!cfg.enabled) return { ok: false, reason: 'disabled', error: '刷抖音功能已在设置中关闭' };
+    if (!cfg.allowAutoReply) return { ok: false, reason: 'switch_off', error: '私信自动回复开关未开启（默认关闭）' };
+    if (ledger.pausedReason) {
+      return { ok: false, paused: true, reason: 'circuit_breaker', pausedReason: ledger.pausedReason, error: `站内外发已熔断暂停：${ledger.pausedReason}` };
+    }
+    const target = cleanShortText(recipientName, 40);
+    if (!target || !cfg.allowedFriends.includes(target)) {
+      return { ok: false, reason: 'not_whitelisted', error: `好友「${target || '(空)'}」不在许可好友白名单内` };
+    }
+    if (ledger.replies >= cfg.dailyReplyLimit) {
+      return { ok: false, reason: 'daily_limit', error: `今日私信自动回复已达上限 (${ledger.replies}/${cfg.dailyReplyLimit})` };
+    }
+    const cleanText = cleanShortText(text, 180);
+    if (!cleanText || SENSITIVE_RE.test(cleanText)) {
+      return { ok: false, reason: 'sensitive_content', error: '回复内容为空或命中敏感词护栏，已拦截' };
+    }
+    const res = await cdp.sendDirectMessage(target, cleanText);
+    if (res?.state) runtime.lastState = res.state;
+    if (!res?.ok) {
+      if (res?.uncertain) {
+        ledger.pausedReason = cleanShortText(res.error || '私信回复结果不确定，已自动熔断停止', 200);
+        saveState();
+        stopChatPoller();
+      }
+      return {
+        ok: false,
+        uncertain: Boolean(res?.uncertain),
+        blocked: Boolean(res?.blocked),
+        paused: Boolean(ledger.pausedReason),
+        pausedReason: ledger.pausedReason,
+        reason: res?.reason || 'reply_failed',
+        error: res?.error || '发送私信回复失败',
+        ledger: getLedgerSummary(nowMs),
+      };
+    }
+    ledger.replies += 1;
+    chatPoller.lastReplyAt = nowMs;
+    chatPoller.lastReplyTo = target;
+    pushLedgerRecord({ type: 'reply', recipient: target, text: cleanText });
+    saveState();
+    return {
+      ok: true,
+      recipient: target,
+      text: cleanText,
+      ledger: getLedgerSummary(nowMs),
+      state: res?.state || null,
+    };
+  }
+
+  async function pollChatOnce({ force = false } = {}, nowMs = Date.now()) {
+    if (chatPoller.busy) {
+      return { ok: true, skipped: true, reason: 'busy', handled: 0, items: [] };
+    }
+    const cfg = normalizeDouyinConfig(getConfig());
+    const ledger = ensureLedgerToday(nowMs);
+    if (!force) {
+      if (!cfg.enabled || !cfg.allowAutoReply) {
+        return { ok: true, skipped: true, reason: 'switch_off', handled: 0, items: [] };
+      }
+      if (!cfg.allowedFriends.length) {
+        return { ok: true, skipped: true, reason: 'no_whitelisted_friends', handled: 0, items: [] };
+      }
+      if (ledger.pausedReason) {
+        return { ok: false, paused: true, reason: 'circuit_breaker', pausedReason: ledger.pausedReason, handled: 0, items: [] };
+      }
+    } else if (!cfg.allowedFriends.length) {
+      return { ok: false, reason: 'no_whitelisted_friends', error: '请先在许可好友白名单中填写需要监听的好友/群聊名称', handled: 0, items: [] };
+    }
+
+    if (!cdp || typeof cdp.readUnreadDirectMessages !== 'function') {
+      return { ok: true, skipped: true, reason: 'cdp_unavailable', handled: 0, items: [] };
+    }
+
+    chatPoller.busy = true;
+    chatPoller.lastPollAt = nowMs;
+    try {
+      const res = await cdp.readUnreadDirectMessages({ allowedNames: cfg.allowedFriends, maxOpen: 2 });
+      if (res?.state) runtime.lastState = res.state;
+      if (res?.blocked) {
+        ledger.pausedReason = cleanShortText(res.error || '私信巡检遇到登录或验证弹窗，已自动熔断停止', 200);
+        chatPoller.lastError = ledger.pausedReason;
+        saveState();
+        stopChatPoller();
+        return {
+          ok: false,
+          blocked: true,
+          paused: true,
+          pausedReason: ledger.pausedReason,
+          error: ledger.pausedReason,
+          handled: 0,
+          items: [],
+        };
+      }
+      if (res?.connected === false) {
+        chatPoller.lastError = '';
+        return { ok: true, connected: false, handled: 0, items: [] };
+      }
+      const items = Array.isArray(res?.items) ? res.items : [];
+      chatPoller.unreadHits += items.length;
+      const fpSet = new Set(Array.isArray(state.repliedFingerprints) ? state.repliedFingerprints : []);
+      const freshItems = items.filter((it) => it && it.fingerprint && !fpSet.has(it.fingerprint));
+      let handled = 0;
+      for (const item of freshItems) {
+        fpSet.add(item.fingerprint);
+        if (!Array.isArray(state.repliedFingerprints)) state.repliedFingerprints = [];
+        state.repliedFingerprints.push(item.fingerprint);
+        if (state.repliedFingerprints.length > 300) {
+          state.repliedFingerprints = state.repliedFingerprints.slice(-300);
+        }
+        saveState();
+        if (typeof onIncomingChat === 'function') {
+          await onIncomingChat(item, { cfg, roleName: getRoleName() });
+        }
+        chatPoller.handledCount += 1;
+        handled += 1;
+      }
+      chatPoller.lastError = '';
+      return {
+        ok: true,
+        connected: true,
+        scanned: items.length,
+        handled,
+        items: freshItems,
+        state: res?.state || null,
+      };
+    } catch (err) {
+      chatPoller.lastError = cleanShortText(err?.message ?? err, 180);
+      log(`[douyin-chat] 巡检未读私信异常: ${chatPoller.lastError}`);
+      return { ok: false, error: chatPoller.lastError, handled: 0, items: [] };
+    } finally {
+      chatPoller.busy = false;
+    }
+  }
+
+  function syncChatPoller() {
+    if (chatPollTimer) {
+      clearTimeout(chatPollTimer);
+      chatPollTimer = null;
+    }
+    const cfg = normalizeDouyinConfig(getConfig());
+    const ledger = ensureLedgerToday();
+    if (!cfg.enabled || !cfg.allowAutoReply || !cfg.allowedFriends.length || ledger.pausedReason) {
+      chatPoller.running = false;
+      return { running: false };
+    }
+    chatPoller.running = true;
+    const scheduleNext = () => {
+      if (!chatPoller.running) return;
+      const latest = normalizeDouyinConfig(getConfig());
+      const delayMs = Math.max(15, latest.replyPollIntervalSec || 25) * 1000;
+      chatPollTimer = setTimeout(async () => {
+        chatPollTimer = null;
+        if (!chatPoller.running) return;
+        await pollChatOnce({ force: false }).catch(() => {});
+        const curCfg = normalizeDouyinConfig(getConfig());
+        const curLedger = ensureLedgerToday();
+        if (chatPoller.running && curCfg.enabled && curCfg.allowAutoReply && curCfg.allowedFriends.length && !curLedger.pausedReason) {
+          scheduleNext();
+        } else {
+          chatPoller.running = false;
+        }
+      }, delayMs);
+      chatPollTimer.unref?.();
+    };
+    scheduleNext();
+    return { running: true, intervalSec: cfg.replyPollIntervalSec };
   }
 
   function getWatchSnapshot(nowMs = Date.now()) {
@@ -771,6 +970,7 @@ export function createDouyinWatchManager({
       interests: state.interests.slice(0, 20),
       history: state.history.slice(0, 30),
       ledger: getLedgerSummary(nowMs),
+      chatPoller: { ...chatPoller },
       lastReportDate: state.lastReportDate,
       lastReportPath: state.lastReportPath,
     };
@@ -786,6 +986,10 @@ export function createDouyinWatchManager({
     forwardVideoToFriend,
     sendSparkGreeting,
     commentCurrentVideo,
+    replyDirectMessage,
+    pollChatOnce,
+    syncChatPoller,
+    stopChatPoller,
     clearOutboundPause,
     getWatchSnapshot,
   };

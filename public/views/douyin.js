@@ -279,6 +279,24 @@ function renderDouyinStatus(data, { fillForm = false } = {}) {
     winBadge.className = watch.withinBeijingWindow ? 'pill g' : 'pill y';
   }
 
+  const chatPollerBadge = document.getElementById('dyChatPollerBadge');
+  if (chatPollerBadge) {
+    const cp = watch.chatPoller || {};
+    if (cfg.enabled && cfg.allowAutoReply && cp.running) {
+      chatPollerBadge.textContent = `🟢 私信聊天监听中 (${cfg.replyPollIntervalSec ?? 25}s)`;
+      chatPollerBadge.className = 'pill g';
+    } else if (cfg.allowAutoReply && ledger.pausedReason) {
+      chatPollerBadge.textContent = '⚠️ 私信监听已熔断';
+      chatPollerBadge.className = 'pill y';
+    } else if (cfg.allowAutoReply) {
+      chatPollerBadge.textContent = '⏸ 私信监听待命中（请填白名单）';
+      chatPollerBadge.className = 'pill y';
+    } else {
+      chatPollerBadge.textContent = '⏹ 私信监听：已关闭';
+      chatPollerBadge.className = 'pill';
+    }
+  }
+
   const pauseBadge = document.getElementById('dySocialPauseBadge');
   const clearPauseBtn = document.getElementById('dyClearPauseBtn');
   if (pauseBadge) {
@@ -404,6 +422,7 @@ function renderDouyinStatus(data, { fillForm = false } = {}) {
     setVal('dyDailySparkLimit', cfg.dailySparkLimit ?? 2);
     setChk('dyAllowAutoReply', cfg.allowAutoReply === true);
     setVal('dyDailyReplyLimit', cfg.dailyReplyLimit ?? 20);
+    setVal('dyReplyPollIntervalSec', cfg.replyPollIntervalSec ?? 25);
     setChk('dyAllowPublicComment', cfg.allowPublicComment === true);
     setVal('dyDailyCommentLimit', cfg.dailyCommentLimit ?? 5);
   }
@@ -481,6 +500,7 @@ async function saveDouyinConfig(triggerBtn) {
       dailySparkLimit: Number(document.getElementById('dyDailySparkLimit')?.value ?? 2),
       allowAutoReply: Boolean(document.getElementById('dyAllowAutoReply')?.checked),
       dailyReplyLimit: Number(document.getElementById('dyDailyReplyLimit')?.value ?? 20),
+      replyPollIntervalSec: Number(document.getElementById('dyReplyPollIntervalSec')?.value ?? 25),
       allowPublicComment: Boolean(document.getElementById('dyAllowPublicComment')?.checked),
       dailyCommentLimit: Number(document.getElementById('dyDailyCommentLimit')?.value ?? 5),
     };
@@ -517,6 +537,8 @@ const DOUYIN_ACTION_LABELS = {
   forward: '📤 转发当前视频',
   spark: '✨ 发送续火花问候',
   comment: '💬 发表公开评论',
+  reply_dm: '💬 发送抖音私信回复',
+  poll_chat: '🔎 巡检白名单未读私信',
   clear_pause: '🔓 解除外发熔断暂停',
 };
 
@@ -633,6 +655,12 @@ async function runDouyinAction(action, extra = {}, triggerBtn = null) {
         }
         setDouyinFeedback('ok', `🔎 ${nowTimeStr()} 搜索完成，找到 ${list.length} 条可见视频`);
         showConsoleToast(`🔎 找到 ${list.length} 条视频`);
+      } else if (action === 'poll_chat') {
+        const msg = res.connected === false
+          ? `ℹ️ ${nowTimeStr()} 专用浏览器尚未连接，跳过本次私信巡检`
+          : `🔎 ${nowTimeStr()} 巡检完成：命中 ${res.scanned || 0} 条未读，触发回复 ${res.handled || 0} 条`;
+        setDouyinFeedback('ok', msg);
+        showConsoleToast(res.connected === false ? '专用浏览器未开启' : `🔎 命中 ${res.scanned || 0} 条未读 / 回复 ${res.handled || 0} 条`);
       } else {
         setDouyinFeedback('ok', `✅ ${nowTimeStr()} 「${label}」执行成功`);
         showConsoleToast(`✅ ${label}完成`);
@@ -749,6 +777,7 @@ document.getElementById('dySaveSocialBtn')?.addEventListener('click', function (
   void saveDouyinConfig(this);
 });
 document.getElementById('dyLoadContactsBtn')?.addEventListener('click', function () { void runDouyinAction('contacts', {}, this); });
+document.getElementById('dyPollChatBtn')?.addEventListener('click', function () { void runDouyinAction('poll_chat', {}, this); });
 document.getElementById('dyClearPauseBtn')?.addEventListener('click', async function () {
   await runDouyinAction('clear_pause', {}, this);
 });

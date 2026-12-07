@@ -2506,6 +2506,27 @@ server.tool(
   },
 );
 
+server.tool(
+  'douyin_reply_dm',
+  '在开启抖音自动回复/聊天开关（allowAutoReply）、目标好友精确命中许可白名单（allowedFriends）且未超今日限额与熔断时，在抖音网页版私信/群聊内发送一条聊天消息。',
+  {
+    recipientName: z.string().min(1).max(40).describe('精确匹配许可白名单中的抖音好友或群聊名称'),
+    text: z.string().min(1).max(180).describe('回复聊天文本（<=180 字）'),
+  },
+  async ({ recipientName, text }) => {
+    try {
+      const data = await agentApi('/api/douyin/agent/reply', {
+        method: 'POST',
+        body: JSON.stringify({ recipientName, text }),
+        timeoutMs: 25000,
+      });
+      return { content: [{ type: 'text', text: serializeModelData(data) }] };
+    } catch (error) {
+      return { content: [{ type: 'text', text: `发送抖音私信聊天失败：${error?.message ?? error}` }], isError: true };
+    }
+  },
+);
+
 // ── 跨端共享记忆工具集（桌面客户端专属全权限工具 + 猫猫会话受限工具） ──────────
 // 纵深防御：若当前 MCP 进程由聊天沙箱注入了 QQ_BRIDGE_SELF_KEY，物理跳过注册 desktop_* 工具！
 if (!RAW_SELF_KEY_ENV) {

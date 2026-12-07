@@ -1283,6 +1283,28 @@ export function createDouyinCdpController({
       }
       rows[0].click();
       await new Promise((r) => setTimeout(r, 500));
+      const headerSelectors = [
+        '[data-e2e="im-header"] [class*="name"]',
+        '[class*="chat-header"] [class*="name"]',
+        '[class*="chat-header"] [class*="title"]',
+        '[class*="conversation-header"] [class*="name"]',
+      ];
+      for (const hSel of headerSelectors) {
+        const hEl = document.querySelector(hSel);
+        if (!hEl) continue;
+        const hr = hEl.getBoundingClientRect();
+        if (hr.width <= 0 || hr.height <= 0) continue;
+        const hTxt = String(hEl.innerText || hEl.textContent || '').replace(/\\s+/g, ' ').trim();
+        if (hTxt && hTxt.length <= 40 && hTxt !== target && !hTxt.includes(target)) {
+          return {
+            ok: false,
+            uncertain: true,
+            reason: 'header_mismatch',
+            error: '打开后会话标题核验不一致（当前：' + hTxt + '，预期：' + target + '），已熔断防发错人',
+          };
+        }
+        break;
+      }
       const input = document.querySelector('[data-e2e="im-input"] [contenteditable="true"], [class*="im"] textarea, [class*="chat-input"] [contenteditable="true"]');
       if (!input) {
         return { ok: false, uncertain: true, reason: 'input_not_found', error: '未定位到私信输入框' };
@@ -1293,6 +1315,7 @@ export function createDouyinCdpController({
     if (!prep?.ok) {
       return { ok: false, uncertain: true, reason: prep?.reason || 'dm_prep_failed', error: prep?.error || '打开私信会话失败', state };
     }
+    await sleep(350 + Math.floor(Math.random() * 401));
     await s.send('Input.insertText', { text });
     await sleep(250);
     const sent = await s.evalJs(`(async () => {
@@ -1314,6 +1337,127 @@ export function createDouyinCdpController({
       return { ok: false, blocked: true, uncertain: true, state: afterState, error: '发送私信后出现登录或验证弹窗，结果不确定，已熔断停止' };
     }
     return { ok: true, recipient: targetName, state: afterState };
+  }
+
+  async function readUnreadDirectMessages({ allowedNames = [], maxOpen = 2 } = {}) {
+    const cleanAllowed = Array.isArray(allowedNames)
+      ? [...new Set(allowedNames.map((x) => String(x || '').trim()).filter(Boolean))]
+      : [];
+    if (!session || session.closed) {
+      const ver = await probeCdpVersion(800);
+      if (!ver) {
+        return { ok: true, connected: false, items: [] };
+      }
+    }
+    if (!cleanAllowed.length) {
+      const state = await getPageState().catch(() => null);
+      return { ok: true, connected: true, items: [], state };
+    }
+    const s = await ensureConnectedPage();
+    const state = await getPageState();
+    if (state?.captchaDetected || state?.loginRequired) {
+      return {
+        ok: false,
+        blocked: true,
+        connected: true,
+        state,
+        items: [],
+        error: state.captchaDetected ? '检测到安全验证弹窗，已暂停巡检私信' : '专用浏览器尚未登录抖音，无法巡检私信',
+      };
+    }
+
+    const safeMaxOpen = Math.min(5, Math.max(1, Math.round(Number(maxOpen) || 2)));
+    const rawItems = await s.evalJs(`(async () => {
+      const allowedSet = new Set(${JSON.stringify(cleanAllowed)});
+      const findRows = () => Array.from(document.querySelectorAll([
+        '[data-e2e="im-list"] li',
+        '[class*="conversation-list"] [class*="item"]',
+        '[class*="contact-list"] [class*="item"]'
+      ].join(', '))).filter((el) => {
+        const r = el.getBoundingClientRect();
+        return r.width > 10 && r.height > 10;
+      });
+      let rows = findRows();
+      if (!rows.length) {
+        const entry = document.querySelector('[data-e2e="im-entry"], [aria-label*="私信"], [class*="im-entry"]');
+        if (entry && typeof entry.click === 'function') {
+          entry.click();
+          await new Promise((r) => setTimeout(r, 900));
+          rows = findRows();
+        }
+      }
+      if (!rows.length) return [];
+
+      const targets = [];
+      for (const row of rows) {
+        const nameNode = row.querySelector('[class*="name"]') || row;
+        const name = String(nameNode.innerText || nameNode.textContent || '').replace(/\\s+/g, ' ').trim();
+        if (!name || !allowedSet.has(name)) continue;
+        const badgeNodes = row.querySelectorAll('[class*="unread"], [class*="badge"], [class*="dot"], [data-e2e*="unread"]');
+        let hasUnread = false;
+        let unreadCount = 0;
+        for (const b of badgeNodes) {
+          const br = b.getBoundingClientRect();
+          if (br.width < 3 || br.height < 3) continue;
+          const bTxt = String(b.innerText || b.textContent || '').trim();
+          const num = parseInt(bTxt, 10);
+          if (Number.isFinite(num) && num > 0) {
+            hasUnread = true;
+            unreadCount = Math.max(unreadCount, num);
+          } else if (!bTxt || bTxt === '99+' || bTxt === '...') {
+            hasUnread = true;
+            unreadCount = Math.max(unreadCount, 1);
+          }
+        }
+        if (!hasUnread) continue;
+        const timeNode = row.querySelector('[class*="time"]');
+        const timeText = timeNode ? String(timeNode.innerText || '').trim().slice(0, 30) : '';
+        targets.push({ row, name, unreadCount, timeText });
+        if (targets.length >= ${safeMaxOpen}) break;
+      }
+
+      const out = [];
+      for (const t of targets) {
+        t.row.click();
+        await new Promise((r) => setTimeout(r, 600));
+        const box = document.querySelector('[class*="message-list"], [data-e2e*="im-message"], [class*="chat-content"]') || document.body;
+        const boxRect = box.getBoundingClientRect();
+        const boxCenterX = boxRect.left + (boxRect.width || 600) / 2;
+        const msgNodes = Array.from(box.querySelectorAll('[class*="message-item"], [data-e2e*="message-item"], [class*="chat-item"], [class*="msg-item"]'));
+        const msgs = [];
+        for (const mn of msgNodes.slice(-14)) {
+          const mr = mn.getBoundingClientRect();
+          if (mr.height < 14 || mr.width < 12) continue;
+          const txt = String(mn.innerText || mn.textContent || '').replace(/\\s+/g, ' ').trim();
+          if (!txt || /^(?:\\d{1,2}:\\d{2}|昨天|星期[一二三四五六日天]|\\d{1,2}月\\d{1,2}日)/.test(txt) && txt.length <= 16) continue;
+          const cls = String(mn.className || '').toLowerCase();
+          const fromMe = /\\b(?:self|mine|me|right)\\b|is-self|is-me/.test(cls)
+            || (mr.left + mr.width / 2 > boxCenterX + 35);
+          msgs.push({ fromMe, text: txt.slice(0, 220) });
+        }
+        const recent = msgs.slice(-6);
+        const lastMsg = recent[recent.length - 1];
+        if (!lastMsg || lastMsg.fromMe) continue;
+        out.push({
+          recipientName: t.name,
+          unreadCount: t.unreadCount,
+          timeText: t.timeText,
+          latestMessage: lastMsg.text,
+          recentMessages: recent,
+        });
+      }
+      return out;
+    })()`, { timeoutMs: 12000 }).catch(() => []);
+
+    const items = (Array.isArray(rawItems) ? rawItems : []).map((it) => {
+      const fingerprint = crypto
+        .createHash('sha1')
+        .update(`${it.recipientName}::${it.latestMessage}::${it.timeText || ''}`)
+        .digest('hex')
+        .slice(0, 16);
+      return { ...it, fingerprint };
+    });
+    return { ok: true, connected: true, items, state };
   }
 
   async function postVideoComment(commentText = '') {
@@ -1462,6 +1606,7 @@ export function createDouyinCdpController({
     listChatContacts,
     forwardCurrentVideo,
     sendDirectMessage,
+    readUnreadDirectMessages,
     postVideoComment,
     closeBrowser,
   };

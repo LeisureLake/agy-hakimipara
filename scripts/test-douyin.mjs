@@ -432,6 +432,7 @@ test('bridge & mcp-onebot-safe Douyin wiring completeness', () => {
     'douyin_social_status',
     'douyin_forward_video',
     'douyin_comment_video',
+    'douyin_reply_dm',
   ]) {
     assert.ok(mcpSrc.includes(`'${toolName}'`), `mcp-onebot-safe.js missing ${toolName}`);
   }
@@ -439,7 +440,102 @@ test('bridge & mcp-onebot-safe Douyin wiring completeness', () => {
   const htmlSrc = fs.readFileSync(path.join(process.cwd(), 'public', 'console.html'), 'utf8');
   const viewSrc = fs.readFileSync(path.join(process.cwd(), 'public', 'views', 'douyin.js'), 'utf8');
   assert.match(cdpSrc, /PICK_ACTIVE_VIDEO_JS/);
+  assert.match(cdpSrc, /readUnreadDirectMessages/);
   assert.match(htmlSrc, /id="dyLiveMonitor"/);
   assert.match(htmlSrc, /id="dyActionFeedback"/);
+  assert.match(htmlSrc, /id="dyReplyPollIntervalSec"/);
+  assert.match(htmlSrc, /id="dyPollChatBtn"/);
   assert.match(viewSrc, /pullDouyinLiveFrame/);
+});
+
+test('douyin-watch auto-chat: 开关门控、白名单、日限、指纹去重与巡检启停', async () => {
+  const normLow = normalizeDouyinConfig({ replyPollIntervalSec: 3 });
+  assert.equal(normLow.replyPollIntervalSec, 15);
+  const normHigh = normalizeDouyinConfig({ replyPollIntervalSec: 999 });
+  assert.equal(normHigh.replyPollIntervalSec, 180);
+  const normDef = normalizeDouyinConfig({});
+  assert.equal(normDef.replyPollIntervalSec, 25);
+  assert.equal(normDef.allowAutoReply, false);
+
+  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'dy-chat-'));
+  try {
+    let cfgState = {
+      enabled: true,
+      allowedFriends: ['小明', '游戏搭子群'],
+      allowAutoReply: false,
+      dailyReplyLimit: 1,
+      replyPollIntervalSec: 20,
+    };
+    const sent = [];
+    const incomingHandled = [];
+    let unreadBatch = [
+      { recipientName: '小明', latestMessage: '晚上打游戏吗', fingerprint: 'fp_001', recentMessages: [{ fromMe: false, text: '晚上打游戏吗' }] },
+    ];
+    let nextSendOk = { ok: true };
+
+    const manager = createDouyinWatchManager({
+      stateDir: tmpDir,
+      getConfig: () => cfgState,
+      onIncomingChat: async (item) => { incomingHandled.push(item.fingerprint); },
+      cdp: {
+        readUnreadDirectMessages: async () => ({ ok: true, connected: true, items: unreadBatch }),
+        sendDirectMessage: async (name, text) => {
+          sent.push({ name, text });
+          return nextSendOk;
+        },
+      },
+    });
+
+    // 默认关闭开关时：reply 与 poll 均跳过
+    const offReply = await manager.replyDirectMessage({ recipientName: '小明', text: '来呀' });
+    assert.equal(offReply.ok, false);
+    assert.equal(offReply.reason, 'switch_off');
+    const offPoll = await manager.pollChatOnce({ force: false });
+    assert.equal(offPoll.skipped, true);
+    assert.equal(offPoll.reason, 'switch_off');
+    assert.equal(manager.syncChatPoller().running, false);
+
+    // 开启开关后：巡检启动，同指纹不重复触发
+    cfgState.allowAutoReply = true;
+    assert.equal(manager.syncChatPoller().running, true);
+    assert.equal(manager.getWatchSnapshot().chatPoller.running, true);
+
+    const p1 = await manager.pollChatOnce({ force: false });
+    assert.equal(p1.ok, true);
+    assert.equal(p1.handled, 1);
+    assert.deepEqual(incomingHandled, ['fp_001']);
+
+    const p2 = await manager.pollChatOnce({ force: false });
+    assert.equal(p2.ok, true);
+    assert.equal(p2.handled, 0);
+    assert.deepEqual(incomingHandled, ['fp_001']);
+
+    // 白名单拦截 + 正常发送 + 日限拦截
+    const nonWl = await manager.replyDirectMessage({ recipientName: '陌生人', text: '哈喽' });
+    assert.equal(nonWl.reason, 'not_whitelisted');
+
+    const okSend = await manager.replyDirectMessage({ recipientName: '游戏搭子群', text: '上号啦喵！' });
+    assert.equal(okSend.ok, true);
+    assert.equal(okSend.ledger.replies, 1);
+    assert.equal(sent.length, 1);
+
+    const limitSend = await manager.replyDirectMessage({ recipientName: '小明', text: '第二句' });
+    assert.equal(limitSend.reason, 'daily_limit');
+
+    // 结果不确定时触发熔断并自动停止后台巡检
+    cfgState.dailyReplyLimit = 5;
+    nextSendOk = { ok: false, uncertain: true, error: '会话标题不一致' };
+    const failSend = await manager.replyDirectMessage({ recipientName: '小明', text: '测试熔断' });
+    assert.equal(failSend.ok, false);
+    assert.equal(failSend.paused, true);
+    assert.equal(manager.getWatchSnapshot().chatPoller.running, false);
+
+    // 关闭开关清理定时器
+    manager.clearOutboundPause();
+    cfgState.allowAutoReply = false;
+    assert.equal(manager.syncChatPoller().running, false);
+    manager.stopChatPoller();
+  } finally {
+    try { fs.rmSync(tmpDir, { recursive: true, force: true, maxRetries: 5, retryDelay: 40 }); } catch {}
+  }
 });

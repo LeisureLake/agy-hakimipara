@@ -13,6 +13,7 @@ import {
   normalizeBiliConfig,
   parseBiliCookieInput,
   parseExactJson,
+  parseRoamShareTargets,
   parseVideoIdentifier,
   signWbi,
 } from '../src/bili-client.js';
@@ -413,6 +414,28 @@ try {
   assert.equal(decide({ toolCall: { name: 'bili_read_video', args: { target: 'BV1GJ411x7h7' } } }).decision, 'allow');
   assert.equal(decide({ toolCall: { name: 'mcp_agy-hakimipara_onebot_bili_send_dm', args: {} } }).decision, 'allow');
   assert.equal(decide({ toolCall: { name: 'run_command', args: { CommandLine: 'whoami' } } }).decision, 'deny');
+}
+
+// 6. 逛 B 站多目标分享解析与配置归一化
+{
+  const p1 = parseRoamShareTargets('group：1311277， 群: 1311277; qq：84047590, 私聊 : 998877, bili-dm, 123456, bad_target');
+  assert.deepEqual(p1.targets, ['group:1311277', 'private:84047590', 'private:998877', 'bili-dm']);
+  assert.equal(p1.invalid.length, 2);
+  assert.equal(p1.invalid[0].raw, '123456');
+  assert.match(p1.invalid[0].reason, /缺少前缀/);
+  assert.equal(p1.invalid[1].raw, 'bad_target');
+
+  const n1 = normalizeBiliConfig({
+    roamShareTarget: 'g：1311277，B站私信',
+    roamShareCover: false,
+  });
+  assert.deepEqual(n1.roamShareTargets, ['group:1311277', 'bili-dm']);
+  assert.equal(n1.roamShareTarget, 'group:1311277, bili-dm');
+  assert.equal(n1.roamShareCover, false);
+
+  const n2 = normalizeBiliConfig({});
+  assert.deepEqual(n2.roamShareTargets, []);
+  assert.equal(n2.roamShareCover, true);
 }
 
 console.log('✅ test-bili-client: 全部测试通过');

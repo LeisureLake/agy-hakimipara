@@ -7238,48 +7238,62 @@ button:active:not(:disabled) {
             </div>
           </div>
           <div class="meta" id="biliPollerDiag" style="margin-top:8px"></div>
+        </section>
 
-          <details class="settings-group" style="margin-top:14px">
-            <summary>🐋 自主逛 B 站看片分享（0-Token 本地静默选题护栏 · 不自动点赞）</summary>
-            <div class="settings-content">
-              <div class="meta" style="margin-bottom:10px">本地脚本仅在设定的作息时间窗内静默筛选未看过的新鲜视频（不命中窗口或已达日上限时 <b>0 Token 消耗</b>），预先打包好字幕、热评与 FFmpeg 九宫格画面后再单次唤醒哈基米品鉴分享；全程严禁自动点赞以防触发 <code>-403</code> 风控。修改后点上方「💾 保存 B 站配置」生效。</div>
-              <label class="bili-switch-item" style="margin-bottom:10px">
-                <input type="checkbox" id="biliRoamEnabled">
-                <div>
-                  <strong>启用每日定时静默逛 B 站分享</strong>
-                  <div class="meta">仅在作息窗口内触发，自动记录最近 300 条已看 BV 号去重，绝不重复刷同一支视频。</div>
-                </div>
-              </label>
-              <div class="row" style="flex-wrap:wrap;gap:12px">
-                <div style="flex:1;min-width:160px">
-                  <label for="biliRoamWindow">每日作息时间窗</label>
-                  <input type="text" id="biliRoamWindow" placeholder="20:00-23:30" value="20:00-23:30">
-                </div>
-                <div style="min-width:150px">
-                  <label for="biliRoamDailyMax">每日最多逛片次数</label>
-                  <input type="number" id="biliRoamDailyMax" min="0" max="5" step="1" value="1">
-                </div>
-                <div style="flex:2;min-width:240px">
-                  <label for="biliRoamShareTarget">看完分享到哪里（如 group:群号 / private:QQ号，留空发主人 B 站私信）</label>
-                  <input type="text" id="biliRoamShareTarget" placeholder="留空默认发主人 B 站私信，或填白名单 group:123456">
-                </div>
-              </div>
-              <div class="row" style="flex-wrap:wrap;gap:12px;margin-top:8px">
-                <div style="flex:1;min-width:220px">
-                  <label for="biliRoamKeywords">爱看的选题关键词（逗号分隔）</label>
-                  <input type="text" id="biliRoamKeywords" placeholder="哈基米, 猫咪, 鬼畜">
-                </div>
-                <div style="flex:1;min-width:220px">
-                  <label for="biliRoamBlacklist">屏蔽黑名单词（逗号分隔）</label>
-                  <input type="text" id="biliRoamBlacklist" placeholder="带货, 擦边, 标题党, 纯搬运">
-                </div>
-              </div>
-              <div class="row" style="margin-top:10px;gap:10px;flex-wrap:wrap">
-                <button type="button" class="small" id="biliRoamNowBtn">🎲 立即试逛一次（选片并唤醒分享）</button>
-                <span class="meta" id="biliRoamNowMsg"></span>
-              </div>
+        <section id="section-bili-roam" data-page="bilibili" class="card span-all">
+          <h2 data-note="0-Token 本地静默选题护栏 · 支持分享到 QQ 群/私聊与 B 站私信"><span class="ob-step-pill">3</span>🐋 自主逛 B 站看片与分享到 QQ</h2>
+          <div class="meta" style="margin-bottom:10px">本地脚本仅在设定的作息时间窗内静默筛选未看过的新鲜视频（不命中窗口或已达日上限时 <b>0 Token 消耗</b>），预先打包好字幕、热评与 FFmpeg 九宫格画面后再单次唤醒哈基米品鉴分享；全程严禁自动点赞以防触发 <code>-403</code> 风控。修改后点击下方「💾 保存逛片分享配置」立即生效。</div>
+          <label class="bili-switch-item" style="margin-bottom:10px">
+            <input type="checkbox" id="biliRoamEnabled">
+            <div>
+              <strong>启用每日定时静默逛 B 站分享</strong>
+              <div class="meta">仅在作息窗口内触发，自动记录最近 300 条已看 BV 号去重，绝不重复刷同一支视频。</div>
             </div>
-          </details>
+          </label>
+          <div class="row" style="flex-wrap:wrap;gap:12px">
+            <div style="flex:1;min-width:160px">
+              <label for="biliRoamWindow">每日作息时间窗</label>
+              <input type="text" id="biliRoamWindow" placeholder="20:00-23:30" value="20:00-23:30">
+            </div>
+            <div style="min-width:150px">
+              <label for="biliRoamDailyMax">每日最多逛片次数</label>
+              <input type="number" id="biliRoamDailyMax" min="0" max="5" step="1" value="1">
+            </div>
+            <div style="flex:2;min-width:280px">
+              <label for="biliRoamShareTarget">看完分享到哪里（支持白名单多选、QQ 群/私聊 + B 站私信，留空默认发主人 B 站私信）</label>
+              <div class="row" style="gap:6px;margin-bottom:6px;flex-wrap:wrap">
+                <select id="biliRoamTargetPicker" style="flex:1;min-width:200px">
+                  <option value="">-- 从白名单选择 QQ 群 / 私聊 / B 站私信 --</option>
+                </select>
+                <button type="button" class="small" id="biliRoamTargetAddBtn">➕ 添加目标</button>
+              </div>
+              <input type="text" id="biliRoamShareTarget" placeholder="留空默认发主人 B 站私信；多目标逗号分隔（兼容中文冒号），如 group:1311277, bili-dm">
+              <div id="biliRoamTargetChips" style="display:flex;flex-wrap:wrap;gap:6px;margin-top:6px"></div>
+            </div>
+          </div>
+          <label class="bili-switch-item" style="margin-top:8px">
+            <input type="checkbox" id="biliRoamShareCover" checked>
+            <div>
+              <strong>🖼️ 分享到 QQ 时自动附带视频封面图</strong>
+              <div class="meta">投递给 QQ 群或私聊时先发高清视频封面图，再由猫猫自然补上分享感受与链接。</div>
+            </div>
+          </label>
+          <div class="row" style="flex-wrap:wrap;gap:12px;margin-top:8px">
+            <div style="flex:1;min-width:220px">
+              <label for="biliRoamKeywords">爱看的选题关键词（逗号分隔）</label>
+              <input type="text" id="biliRoamKeywords" placeholder="哈基米, 猫咪, 鬼畜">
+            </div>
+            <div style="flex:1;min-width:220px">
+              <label for="biliRoamBlacklist">屏蔽黑名单词（逗号分隔）</label>
+              <input type="text" id="biliRoamBlacklist" placeholder="带货, 擦边, 标题党, 纯搬运">
+            </div>
+          </div>
+          <div class="row" style="margin-top:12px;gap:10px;flex-wrap:wrap;align-items:center">
+            <button type="button" class="primary" id="biliSaveRoamBtn">💾 保存逛片分享配置</button>
+            <button type="button" class="small" id="biliRoamNowBtn">🎲 立即试逛一次（选片并唤醒分享）</button>
+            <span class="meta" id="biliSaveRoamMsg" role="status"></span>
+            <span class="meta" id="biliRoamNowMsg"></span>
+          </div>
         </section>
 
         <section id="section-bili-test-dm" data-page="bilibili" class="card">
@@ -7466,8 +7480,11 @@ button:active:not(:disabled) {
         <section id="section-douyin-social" data-page="douyin" class="card span-all">
           <details id="dySocialDetails">
             <summary class="bili-section-head" style="cursor:pointer;list-style:none">
-              <h2 style="margin:0">💬 抖音站内社交互动（默认全关闭 · 许可好友白名单与每日限额）</h2>
-              <span class="pill" id="dySocialPauseBadge">账本正常</span>
+              <h2 style="margin:0">💬 抖音站内社交互动与聊天（默认全关闭 · 许可白名单与每日限额）</h2>
+              <div style="display:flex;align-items:center;gap:6px">
+                <span class="pill" id="dyChatPollerBadge">私信监听：已关闭</span>
+                <span class="pill" id="dySocialPauseBadge">账本正常</span>
+              </div>
             </summary>
             <p class="meta" style="margin-top:8px">仅当对应开关手动开启且目标昵称精确命中下方「许可好友白名单」时才可执行站内操作；遇到验证/歧义自动熔断暂停，绝不盲目重试重发。</p>
             <div class="row" style="gap:8px;margin-top:8px;flex-wrap:wrap">
@@ -7500,11 +7517,12 @@ button:active:not(:disabled) {
               </div>
               <div class="setting-row">
                 <div class="setting-row-info">
-                  <span class="setting-row-title">私信自动回复授权开关</span>
-                  <div class="setting-row-desc">预留私信回复许可开关（默认关闭）；每日上限 1~100 次。</div>
+                  <span class="setting-row-title">💬 抖音白名单私信 / 群聊自动聊天开关（默认关闭）</span>
+                  <div class="meta" style="margin-top:2px">开启后后台按巡检间隔监听白名单好友或可见群聊的未读消息并用人设自动回复；关闭后立即停止监听（先手动在专用浏览器加好互关/群聊再加白名单）。</div>
                 </div>
-                <div class="setting-row-ctrl" style="display:flex;align-items:center;gap:8px">
-                  <span class="meta">日限</span><input type="number" id="dyDailyReplyLimit" min="1" max="100" style="width:64px">
+                <div class="setting-row-ctrl" style="display:flex;align-items:center;gap:8px;flex-wrap:wrap">
+                  <span class="meta">日限</span><input type="number" id="dyDailyReplyLimit" min="1" max="100" style="width:60px">
+                  <span class="meta">巡检(秒)</span><input type="number" id="dyReplyPollIntervalSec" min="15" max="180" style="width:60px">
                   <input type="checkbox" id="dyAllowAutoReply">
                 </div>
               </div>
@@ -7522,6 +7540,7 @@ button:active:not(:disabled) {
 
             <div class="row" style="gap:8px;margin-top:10px;flex-wrap:wrap">
               <button type="button" class="primary small" id="dySaveSocialBtn">💾 保存社交开关与白名单</button>
+              <button type="button" class="small" id="dyPollChatBtn">🔎 立即巡检私信</button>
               <button type="button" class="small" id="dyClearPauseBtn" hidden>🔓 解除熔断暂停</button>
             </div>
 

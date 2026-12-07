@@ -64,7 +64,8 @@ export function createDouyinRoutes(ctx) {
         file.douyin = nextDouyin;
         atomicWriteJson(configFile, file);
         cfg.douyin = nextDouyin;
-        log?.(`控制台：已保存刷抖音配置 (enabled=${nextDouyin.enabled}, port=${nextDouyin.debugPort}, window=${nextDouyin.allowedStartHour}:00~${nextDouyin.allowedEndHour}:59, session=${nextDouyin.sessionMinutes}m, silentMinimize=${nextDouyin.silentMinimize})`);
+        douyinWatch.syncChatPoller?.();
+        log?.(`控制台：已保存刷抖音配置 (enabled=${nextDouyin.enabled}, port=${nextDouyin.debugPort}, window=${nextDouyin.allowedStartHour}:00~${nextDouyin.allowedEndHour}:59, session=${nextDouyin.sessionMinutes}m, silentMinimize=${nextDouyin.silentMinimize}, allowAutoReply=${nextDouyin.allowAutoReply})`);
         const runtime = await douyinCdp.getRuntimeStatus();
         const watch = douyinWatch.getWatchSnapshot();
         sendJson({ ok: true, config: nextDouyin, runtime, watch });
@@ -146,6 +147,10 @@ export function createDouyinRoutes(ctx) {
             result = await douyinWatch.sendSparkGreeting({ recipientName: body?.recipientName, customText: body?.text });
           } else if (action === 'comment') {
             result = await douyinWatch.commentCurrentVideo({ text: body?.text, videoId: body?.videoId });
+          } else if (action === 'reply_dm') {
+            result = await douyinWatch.replyDirectMessage({ recipientName: body?.recipientName, text: body?.text });
+          } else if (action === 'poll_chat') {
+            result = await douyinWatch.pollChatOnce({ force: true });
           } else if (action === 'clear_pause') {
             result = douyinWatch.clearOutboundPause();
           } else if (action === 'observe') {
@@ -419,6 +424,24 @@ export function createDouyinRoutes(ctx) {
         return true;
       }
 
+      if (req.method === 'POST' && url.pathname === '/api/douyin/agent/reply') {
+        try {
+          const body = await readBody();
+          const res = await douyinWatch.replyDirectMessage({
+            recipientName: body?.recipientName,
+            text: body?.text,
+          });
+          if (res?.ok === false) {
+            sendJson(res, (res.blocked || res.paused) ? 409 : 400);
+            return true;
+          }
+          sendJson(res);
+        } catch (err) {
+          sendJson({ ok: false, error: err?.message ?? String(err) }, 400, { safeError: true });
+        }
+        return true;
+      }
+
       if (req.method === 'POST' && url.pathname === '/api/douyin/agent/social') {
         try {
           const body = await readBody();
@@ -438,8 +461,10 @@ export function createDouyinRoutes(ctx) {
                 dailyForwardLimit: dCfg.dailyForwardLimit,
                 dailySparkLimit: dCfg.dailySparkLimit,
                 dailyReplyLimit: dCfg.dailyReplyLimit,
+                replyPollIntervalSec: dCfg.replyPollIntervalSec,
                 dailyCommentLimit: dCfg.dailyCommentLimit,
               },
+              chatPoller: douyinWatch.getWatchSnapshot().chatPoller,
               ledger: douyinWatch.getWatchSnapshot().ledger,
             };
           } else if (action === 'contacts') {
@@ -450,6 +475,10 @@ export function createDouyinRoutes(ctx) {
             res = await douyinWatch.sendSparkGreeting({ recipientName: body?.recipientName, customText: body?.text });
           } else if (action === 'comment') {
             res = await douyinWatch.commentCurrentVideo({ text: body?.text, videoId: body?.videoId });
+          } else if (action === 'reply') {
+            res = await douyinWatch.replyDirectMessage({ recipientName: body?.recipientName, text: body?.text });
+          } else if (action === 'poll_chat') {
+            res = await douyinWatch.pollChatOnce({ force: true });
           } else {
             sendJson({ ok: false, error: `不支持的抖音社交动作: ${action}` }, 400);
             return true;

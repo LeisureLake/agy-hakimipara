@@ -21,7 +21,7 @@ import { unwrap, createTurnCollector } from './turn-collector.js';
 import { AgyApiClient, AGY_EFFORT_OPTIONS, DEFAULT_AGY_MODEL, executeAgyCliPrintTurn, normalizeContextGuardConfig, resolveAgyBinary, validateSafeAgyBinaryPath } from './agy-client.js';
 import { CODE_ROOT, ensureRuntimeInitialized } from './runtime-paths.js';
 import { resolveCodexBinary } from './codex-imagegen.js';
-import { BiliAuthError, createBiliClient, normalizeBiliConfig } from './bili-client.js';
+import { BiliAuthError, createBiliClient, normalizeBiliConfig, parseRoamShareTargets } from './bili-client.js';
 import { createDouyinCdpController } from './douyin-cdp.js';
 import { DEFAULT_DOUYIN_CONFIG, createDouyinWatchManager, normalizeDouyinConfig } from './douyin-watch.js';
 import { createSharedMemoryStore, normalizeSharedMemoryConfig } from './shared-memory.js';
@@ -3940,9 +3940,51 @@ async function main() {
         });
       } catch {}
     },
+    onIncomingChat: async (item, { cfg: dyCfg, roleName } = {}) => {
+      if (!item?.recipientName || !item?.latestMessage) return;
+      if (!dyCfg?.allowAutoReply || socialV2.paused) return;
+      try {
+        const sc = cfg.semanticAux || {};
+        if (sc.backend === 'openai-compatible' && !String(sc.openaiBaseUrl || '').trim()) {
+          return;
+        }
+        const roleCard = String(readRoleContent() || '').slice(0, 1200);
+        const historyText = Array.isArray(item.recentMessages)
+          ? item.recentMessages.map((m) => `${m.fromMe ? roleName : item.recipientName}：${m.text}`).join('\n')
+          : `${item.recipientName}：${item.latestMessage}`;
+        const sys = [
+          `你是「${roleName || '哈基米'}」，正在抖音网页版私信/群聊里和好友自然聊天（仅返回严格 JSON，绝不调用任何工具）。`,
+          roleCard ? `人设参考：\n${roleCard}` : '',
+          '请基于对话上下文写一句简短自然、口语化的中文回复（1~2句话，<=100字，不要用敬语或客服套话，不值得回或无法判断就返回空字符串）。',
+          '严格返回 JSON：{"reply":"..."}',
+        ].filter(Boolean).join('\n');
+        const usr = `对方昵称：${item.recipientName}\n最近消息：\n${historyText}`;
+        const parsed = await semanticAux.chatJson({ systemPrompt: sys, userPrompt: usr, timeoutMs: 25000 }).catch(() => null);
+        const rawReply = String(parsed?.reply || '').replace(/\s+/g, ' ').trim().slice(0, 120);
+        if (!rawReply || /\[SILENT\]/i.test(rawReply) || SENSITIVE_RE.test(rawReply) || hasKnownTokenFragment(rawReply)) {
+          return;
+        }
+        const sent = await douyinWatch.replyDirectMessage({
+          recipientName: item.recipientName,
+          text: rawReply,
+        });
+        if (sent?.ok) {
+          log(`[douyin-chat] 已自动回复「${item.recipientName}」：${rawReply}`);
+          appendActivity(`抖音聊天 回复「${item.recipientName}」：${rawReply.slice(0, 30)}`);
+        } else if (sent?.error) {
+          log(`[douyin-chat] 跳过回复「${item.recipientName}」：${sent.error}`);
+        }
+      } catch (err) {
+        log(`[douyin-chat] 生成抖音私信回复失败：${err?.message ?? err}`);
+      }
+    },
     log,
   });
-  globalThis.__qqCatStopDouyin = () => douyinWatch.stopAutonomousWatch('桥接退出', { pauseBrowser: true });
+  douyinWatch.syncChatPoller();
+  globalThis.__qqCatStopDouyin = () => {
+    douyinWatch.stopChatPoller?.();
+    return douyinWatch.stopAutonomousWatch('桥接退出', { pauseBrowser: true });
+  };
 
   const biliRuntime = {
     running: false,
@@ -3986,16 +4028,92 @@ async function main() {
         ? `【热评参考】\n${v.comments.slice(0, 5).map((c, i) => `${i + 1}. [♥${c.like}] ${sanitizeUntrustedText(c.uname)}：${sanitizeUntrustedText(c.message)}`).join('\n')}`
         : '';
 
-      const rawTarget = String(bCfg.roamShareTarget || '').trim();
-      const qqMatch = /^(group|private):(\d{1,20})$/.exec(rawTarget);
+      const rawSource = (Array.isArray(bCfg.roamShareTargets) && bCfg.roamShareTargets.length)
+        ? bCfg.roamShareTargets
+        : (bCfg.roamShareTarget ?? '');
+      const hasRawInput = Boolean(
+        (Array.isArray(bCfg.roamShareTargets) && bCfg.roamShareTargets.length)
+        || String(bCfg.roamShareTarget || '').trim()
+      );
+      const parsed = parseRoamShareTargets(rawSource);
+      const rejectedTargets = parsed.invalid.map((x) => ({ target: x.raw, reason: x.reason }));
+      const validQqTargets = [];
+      const validBiliDms = [];
+      const seenBiliMid = new Set();
 
-      if (qqMatch && isSessionAllowedInCurrentMode(rawTarget)) {
-        const isV2 = currentMode === 'reserved2';
+      if (hasRawInput) {
+        for (const t of parsed.targets) {
+          if (t.startsWith('group:') || t.startsWith('private:')) {
+            if (!isSessionAllowedInCurrentMode(t)) {
+              rejectedTargets.push({ target: t, reason: '不在当前模式的 QQ 白名单内或会话已关闭' });
+            } else {
+              validQqTargets.push(t);
+            }
+          } else if (t === 'bili-dm' || t.startsWith('bili-dm:')) {
+            const targetMid = t.startsWith('bili-dm:') ? t.slice('bili-dm:'.length) : bCfg.ownerMid;
+            if (!targetMid) {
+              rejectedTargets.push({ target: t, reason: '未填主人 B 站 UID' });
+            } else if (!bCfg.allowSendDm) {
+              rejectedTargets.push({ target: t, reason: '未开启「允许猫猫主动发送 B 站私信」' });
+            } else if (!seenBiliMid.has(targetMid)) {
+              seenBiliMid.add(targetMid);
+              validBiliDms.push(targetMid);
+            }
+          }
+        }
+        if (validQqTargets.length === 0 && validBiliDms.length === 0) {
+          const reasonText = rejectedTargets.map((r) => `${r.target}: ${r.reason}`).join('；') || '分享目标格式无效';
+          return {
+            ok: true,
+            triggered: true,
+            bvid: v.bvid,
+            title: v.title,
+            deliveredTo: '',
+            deliveredTargets: [],
+            rejectedTargets,
+            coverSentTargets: [],
+            warn: `分享目标无效或不在白名单，未投递（${reasonText}）`,
+          };
+        }
+      } else if (bCfg.ownerMid && bCfg.allowSendDm) {
+        validBiliDms.push(bCfg.ownerMid);
+      } else {
+        return {
+          ok: true,
+          triggered: true,
+          bvid: v.bvid,
+          title: v.title,
+          deliveredTo: '',
+          deliveredTargets: [],
+          rejectedTargets,
+          coverSentTargets: [],
+          warn: '已成功挑出视频，但尚未配置分享目标（请在「自主逛 B 站」下拉选择或填写 QQ 群/私聊，或配置主人 B 站 UID）',
+        };
+      }
+
+      const deliveredTargets = [];
+      const coverSentTargets = [];
+      const isV2 = currentMode === 'reserved2';
+
+      for (const rawTarget of validQqTargets) {
+        let coverSent = false;
+        if (bCfg.roamShareCover !== false && v.coverUrl) {
+          try {
+            await sendWebImageV2(rawTarget, { imageUrl: v.coverUrl });
+            coverSent = true;
+            coverSentTargets.push(rawTarget);
+          } catch (covErr) {
+            log(`[bili-roam-cover] 向 ${rawTarget} 附带 B 站封面图失败（已降级纯文字投递）：${covErr?.message ?? covErr}`);
+          }
+        }
         let tokenLine = `【目标会话】${rawTarget}\n\n`;
         if (isV2) {
           const stV2 = getSocialV2State(rawTarget);
           tokenLine = buildV2TargetTokenHeader(rawTarget, stV2.agentToken);
         }
+        const shareHint = coverSent
+          ? `说明：你刚刚自己闲逛 B 站刷到了上面这条视频，**封面图已经先行发送到当前会话**。如果觉得确实有趣、有槽点值得分享，请用你自己的角色语气自然地补 1~2 句分享感受并带上链接 ${v.url}（严禁做客服式摘要，严禁尝试自动点赞）；如果觉得平平无奇不值得水群，${isV2 ? '直接结束回合保持潜水即可' : '直接输出 [SILENT]'}。`
+          : `说明：你刚刚自己闲逛 B 站刷到了上面这条视频。如果觉得确实有趣、有槽点值得分享，请用你自己的角色语气自然地发到当前会话（带上视频标题或链接 ${v.url}，严禁做客服式摘要，严禁尝试自动点赞）；如果觉得平平无奇不值得水群，${isV2 ? '直接结束回合保持潜水即可' : '直接输出 [SILENT]'}。`;
         const promptText = [
           `${tokenLine}【自主逛 B 站发现的新鲜视频（本地 0-Token 静默选题）】`,
           `选题关键词：${pick.keyword}`,
@@ -4004,16 +4122,16 @@ async function main() {
           v.desc ? `简介：${sanitizeUntrustedText(v.desc.slice(0, 300))}` : '',
           subPreview,
           cmPreview,
-          `说明：你刚刚自己闲逛 B 站刷到了上面这条视频。如果觉得确实有趣、有槽点值得分享，请用你自己的角色语气自然地发到当前会话（带上视频标题或链接 ${v.url}，严禁做客服式摘要，严禁尝试自动点赞）；如果觉得平平无奇不值得水群，${isV2 ? '直接结束回合保持潜水即可' : '直接输出 [SILENT]'}。`,
+          shareHint,
         ].filter(Boolean).join('\n\n');
         await deliverPrompt(rawTarget, promptText, { silent: isV2 });
-        log(`[bili-roam] 已刷到视频 ${v.bvid} (${v.title.slice(0, 30)}) 并投递至 QQ 会话 ${rawTarget}`);
-        appendActivity(`B站逛片 刷到 ${v.bvid} → 投递 ${rawTarget}`);
-        return { ok: true, triggered: true, bvid: v.bvid, title: v.title, deliveredTo: rawTarget };
+        deliveredTargets.push(rawTarget);
+        log(`[bili-roam] 已刷到视频 ${v.bvid} (${v.title.slice(0, 30)}) 并投递至 QQ 会话 ${rawTarget}${coverSent ? '（含封面图）' : ''}`);
+        appendActivity(`B站逛片 刷到 ${v.bvid} → 投递 ${rawTarget}${coverSent ? '（含封面）' : ''}`);
       }
 
-      if (bCfg.ownerMid && bCfg.allowSendDm) {
-        const dmKey = `bili-dm:${bCfg.ownerMid}`;
+      for (const targetMid of validBiliDms) {
+        const dmKey = `bili-dm:${targetMid}`;
         const promptText = [
           `【自主逛 B 站发现的新鲜视频（本地 0-Token 静默选题）】`,
           `选题关键词：${pick.keyword}`,
@@ -4022,21 +4140,28 @@ async function main() {
           v.desc ? `简介：${sanitizeUntrustedText(v.desc.slice(0, 300))}` : '',
           subPreview,
           cmPreview,
-          `说明：你刚刚闲逛 B 站刷到了上面这条视频。如果觉得有意思，请调用 \`bili_send_dm(toMid="${bCfg.ownerMid}")\` 自然地分享给${bCfg.ownerName || '主人'}（带上 ${v.bvid} 或链接，也可配一张表情包）；如果觉得没意思就不发。`,
+          `说明：你刚刚闲逛 B 站刷到了上面这条视频。如果觉得有意思，请调用 \`bili_send_dm(toMid="${targetMid}")\` 自然地分享给${bCfg.ownerName || '主人'}（带上 ${v.bvid} 或链接，也可配一张表情包）；如果觉得没意思就不发。`,
         ].filter(Boolean).join('\n\n');
         await dispatchBiliWakePrompt(dmKey, promptText, { fromAdmin: force });
-        log(`[bili-roam] 已刷到视频 ${v.bvid} (${v.title.slice(0, 30)}) 并投递至主人 B 站私信 UID:${bCfg.ownerMid}`);
-        appendActivity(`B站逛片 刷到 ${v.bvid} → 私信主人 UID:${bCfg.ownerMid}`);
-        return { ok: true, triggered: true, bvid: v.bvid, title: v.title, deliveredTo: dmKey };
+        deliveredTargets.push(dmKey);
+        log(`[bili-roam] 已刷到视频 ${v.bvid} (${v.title.slice(0, 30)}) 并投递至 B 站私信 UID:${targetMid}`);
+        appendActivity(`B站逛片 刷到 ${v.bvid} → 私信 UID:${targetMid}`);
       }
+
+      const warn = rejectedTargets.length
+        ? `部分目标未投递：${rejectedTargets.map((r) => `${r.target} (${r.reason})`).join('；')}`
+        : '';
 
       return {
         ok: true,
         triggered: true,
         bvid: v.bvid,
         title: v.title,
-        deliveredTo: '',
-        warn: '已成功挑出视频，但尚未配置分享目标（请在「自主逛 B 站」填写白名单 group:群号 / private:QQ号，或在上方填写主人 B 站 UID）',
+        deliveredTo: deliveredTargets.join(', '),
+        deliveredTargets,
+        rejectedTargets,
+        coverSentTargets,
+        ...(warn ? { warn } : {}),
       };
     } catch (err) {
       return { ok: false, error: err?.message ?? String(err) };
@@ -5215,6 +5340,35 @@ async function main() {
       };
     }
 
+    function getBiliShareCandidates() {
+      seedContactsCacheFromDisk();
+      const out = [];
+      const seen = new Set();
+      const overviewCacheRef = { profiles: null };
+      const pushKey = (key) => {
+        if (!key || seen.has(key) || !isSessionAllowedInCurrentMode(key)) return;
+        seen.add(key);
+        const [kind, id] = key.split(':');
+        const meta = resolveSessionDisplayMeta(key, memContactsCache, overviewCacheRef);
+        const displayName = String(meta?.displayName || '').trim() || id;
+        const prefixLabel = kind === 'group' ? 'QQ群' : 'QQ私聊';
+        const label = displayName !== id ? `${prefixLabel} · ${displayName} (${key})` : `${prefixLabel} · ${key}`;
+        out.push({ key, kind, id, displayName, label });
+      };
+      for (const g of (Array.isArray(cfg.allow?.groups) ? cfg.allow.groups : [])) {
+        const gid = String(g ?? '').trim();
+        if (gid) pushKey(`group:${gid}`);
+      }
+      for (const p of (Array.isArray(cfg.allow?.private) ? cfg.allow.private : [])) {
+        const uid = String(p ?? '').trim();
+        if (uid) pushKey(`private:${uid}`);
+      }
+      if (cfg.ownerQQ != null && String(cfg.ownerQQ).trim()) {
+        pushKey(`private:${String(cfg.ownerQQ).trim()}`);
+      }
+      return out;
+    }
+
     const bridgeRouter = createBridgeRouter({
       getCfg: () => cfg,
       ROOT,
@@ -5252,6 +5406,9 @@ async function main() {
       biliClient,
       BiliAuthError,
       normalizeBiliConfig,
+      parseRoamShareTargets,
+      getBiliShareCandidates,
+      isSessionAllowedInCurrentMode,
       douyinCdp,
       douyinWatch,
       normalizeDouyinConfig,
