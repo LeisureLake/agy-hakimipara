@@ -213,6 +213,35 @@ function syncWakeSliderLabels() {
       ? '0%（已硬性禁发表情包）'
       : (pct >= 100 ? '100%（不限，按语境自主发）' : `${pct}%（最多 ${pct}% 回复回合允许配表情）`);
   }
+  const concSlider = document.getElementById('v2ConcurrencySlider');
+  const concLabel = document.getElementById('v2ConcurrencySliderVal');
+  const concNote = document.getElementById('v2ConcurrencyRiskNote');
+  if (concSlider && concLabel) {
+    setLgSliderPct(concSlider);
+    const conc = Math.max(1, Math.min(16, Math.round(Number(concSlider.value) || 2)));
+    if (conc <= 2) {
+      concLabel.textContent = `${conc} 路并发（推荐默认，超限自动排队）`;
+      concLabel.style.color = 'var(--accent)';
+      if (concNote) {
+        concNote.textContent = `默认 ${conc} 路并发最稳：多群或群聊+私聊超出时自动排队依次回复，不会丢消息。`;
+        concNote.style.color = '';
+      }
+    } else if (conc <= 6) {
+      concLabel.textContent = `${conc} 路并发（⚠️ 注意限流风险）`;
+      concLabel.style.color = '#f59e0b';
+      if (concNote) {
+        concNote.textContent = `⚠️ 风险提示：并发调高至 ${conc} 路会加快多群响应，但会提高瞬时 Token 消耗与触发上游 429 限流的概率，建议按实际活跃群数适度设置。`;
+        concNote.style.color = '#f59e0b';
+      }
+    } else {
+      concLabel.textContent = `${conc} 路并发（🚨 高风险）`;
+      concLabel.style.color = '#ef4444';
+      if (concNote) {
+        concNote.textContent = `🚨 高并发风险警告：同时并发 ${conc} 个会话极易触发上游 API 429 限流/熔断保护并快速消耗周额度，仅建议临时测试或高配额度下使用！`;
+        concNote.style.color = '#ef4444';
+      }
+    }
+  }
 }
 
 document.getElementById('v2ProbSlider')?.addEventListener('input', function () {
@@ -234,16 +263,24 @@ document.getElementById('v2StickerProbSlider')?.addEventListener('input', functi
   if (typeof updateV2PromptOverheadCard === 'function') updateV2PromptOverheadCard();
 });
 
+document.getElementById('v2ConcurrencySlider')?.addEventListener('input', function () {
+  syncWakeSliderLabels();
+});
+
 document.getElementById('v2ApplyWakeSlidersBtn')?.addEventListener('click', async function () {
   const probSlider = document.getElementById('v2ProbSlider');
   const hourSlider = document.getElementById('v2HourLimitSlider');
   const stickerSlider = document.getElementById('v2StickerProbSlider');
+  const concSlider = document.getElementById('v2ConcurrencySlider');
   const msgEl = document.getElementById('v2SliderMsg');
   if (!probSlider || !hourSlider) return;
   const prob = Number((Number(probSlider.value) / 100).toFixed(2));
   const hourLimit = Math.max(5, Math.min(60, Math.round(Number(hourSlider.value) || 12)));
   const stickerProb = stickerSlider
     ? Math.min(1, Math.max(0, Number((Number(stickerSlider.value) / 100).toFixed(2))))
+    : null;
+  const concVal = concSlider
+    ? Math.max(1, Math.min(16, Math.round(Number(concSlider.value) || 2)))
     : null;
   this.disabled = true;
   if (msgEl) {
@@ -257,6 +294,7 @@ document.getElementById('v2ApplyWakeSlidersBtn')?.addEventListener('click', asyn
         maxWakePerHour: hourLimit,
       },
       ...(stickerProb !== null ? { sticker: { sendProbability: stickerProb } } : {}),
+      ...(concVal !== null ? { maxConcurrentTurns: concVal } : {}),
       forceSyncSessions: true,
     });
     if (r && r.ok) {
@@ -264,11 +302,13 @@ document.getElementById('v2ApplyWakeSlidersBtn')?.addEventListener('click', asyn
       if (typeof renderV2WakeMonitor === 'function') void renderV2WakeMonitor();
       const countText = r.forceSyncedCount ? `，已刷新 ${r.forceSyncedCount} 个存量会话` : '';
       const stkText = stickerProb !== null ? ` · 表情 ${Math.round(stickerProb * 100)}%` : '';
+      const concText = concVal !== null ? ` · 并发 ${concVal} 路` : '';
+      const riskWarn = concVal !== null && concVal > 2 ? '（注意上游限流与额度消耗）' : '';
       if (msgEl) {
-        msgEl.textContent = `✅ 已设为 ${Math.round(prob * 100)}% / 每小时 ${hourLimit} 次${stkText}${countText}`;
+        msgEl.textContent = `✅ 已设为 ${Math.round(prob * 100)}% / 每小时 ${hourLimit} 次${stkText}${concText}${countText}`;
         msgEl.className = 'meta ok';
       }
-      showConsoleToast(`✅ 唤醒与表情频率已更新（${Math.round(prob * 100)}%，每小时上限 ${hourLimit} 次${stkText}${countText}）`);
+      showConsoleToast(`✅ 设置已同步（${Math.round(prob * 100)}%，上限 ${hourLimit} 次/时${stkText}${concText}${countText}）${riskWarn}`);
     } else {
       if (msgEl) {
         msgEl.textContent = '❌ ' + (r?.error || '保存失败');

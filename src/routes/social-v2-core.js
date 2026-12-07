@@ -26,7 +26,9 @@ export function createSocialV2CoreRoutes(ctx) {
   return async function handleSocialV2CoreRoutes(req, res, url, { readBody, sendJson }) {
     // ── 二代仿真模式（reserved2）内部 Agent API ─────────────────────────
     if (req.method === 'GET' && url.pathname === '/api/socialV2/config') {
-      sendJson({ ok: true, config: ctx.cfg.socialV2 ?? {} });
+      const rawConc = Number(ctx.cfg.agy?.maxConcurrentTurns);
+      const maxConcurrentTurns = Number.isFinite(rawConc) && rawConc >= 1 ? Math.min(16, Math.max(1, Math.round(rawConc))) : 2;
+      sendJson({ ok: true, config: ctx.cfg.socialV2 ?? {}, maxConcurrentTurns });
       return true;
     }
     if (req.method === 'POST' && url.pathname === '/api/socialV2/config') {
@@ -206,6 +208,13 @@ export function createSocialV2CoreRoutes(ctx) {
       if (merged.provideRecommendations !== undefined) merged.provideRecommendations = merged.provideRecommendations === true;
       if (merged.agentPreset !== undefined) merged.agentPreset = String(merged.agentPreset ?? '');
       file.socialV2 = merged;
+      if (body.maxConcurrentTurns !== undefined) {
+        const rawConc = Number(body.maxConcurrentTurns);
+        const nextMax = Number.isFinite(rawConc) && rawConc >= 1 ? Math.min(16, Math.max(1, Math.round(rawConc))) : 2;
+        file.agy = { ...(file.agy && typeof file.agy === 'object' ? file.agy : {}), maxConcurrentTurns: nextMax };
+        if (ctx.cfg.agy && typeof ctx.cfg.agy === 'object') ctx.cfg.agy.maxConcurrentTurns = nextMax;
+        ctx.api?.setMaxConcurrentTurns?.(nextMax);
+      }
       ctx.atomicWriteJson(configFile, file);
       ctx.cfg.socialV2 = { ...(ctx.cfg.socialV2 ?? {}), ...merged };
       // 仅当“会影响默认唤醒配置”的字段变化时，才同步到仍使用默认配置的现有会话。
@@ -244,7 +253,9 @@ export function createSocialV2CoreRoutes(ctx) {
         ctx.scheduleProactiveCheckV2(`private:${ctx.cfg.ownerQQ}`);
       }
       ctx.log(`控制台：二代仿真配置已更新${forceSyncedCount ? `（已强制同步 ${forceSyncedCount} 个存量会话唤醒策略）` : ''}`);
-      sendJson({ ok: true, config: ctx.cfg.socialV2, forceSyncedCount });
+      const outConc = Number(ctx.cfg.agy?.maxConcurrentTurns);
+      const maxConcurrentTurns = Number.isFinite(outConc) && outConc >= 1 ? Math.min(16, Math.max(1, Math.round(outConc))) : 2;
+      sendJson({ ok: true, config: ctx.cfg.socialV2, maxConcurrentTurns, forceSyncedCount });
       return true;
     }
     if (req.method === 'GET' && url.pathname === '/api/socialV2/activity') {

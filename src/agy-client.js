@@ -485,7 +485,7 @@ export class AgyApiClient {
     this.warmPoolEnabled = warmPoolEnabled !== undefined ? Boolean(warmPoolEnabled) : !this._hasCustomSpawn;
     this.maxWarmProcesses = Math.max(1, Math.min(12, Math.round(Number(maxWarmProcesses) || 4)));
     this.warmIdleTtlMs = Math.max(10_000, Number(warmIdleTtlMs) || 15 * 60_000);
-    this.maxConcurrentTurns = Math.max(1, Math.min(8, Math.round(Number(maxConcurrentTurns) || 2)));
+    this.maxConcurrentTurns = Math.max(1, Math.min(16, Math.round(Number(maxConcurrentTurns) || 2)));
     this.rateLimitCooldownMs = Math.max(1000, Number(rateLimitCooldownMs) || 45_000);
     this.fatalAuthCooldownMs = Math.max(5000, Number(fatalAuthCooldownMs) || 180_000);
 
@@ -1164,6 +1164,10 @@ export class AgyApiClient {
   }
 
   _releaseGlobalSlot() {
+    if (this._globalRunningSlots > this.maxConcurrentTurns) {
+      this._globalRunningSlots = Math.max(0, this._globalRunningSlots - 1);
+      return;
+    }
     while (this._globalSlotWaiters.length > 0) {
       const next = this._globalSlotWaiters.shift();
       if (next && !next.settled) {
@@ -1172,6 +1176,22 @@ export class AgyApiClient {
       }
     }
     this._globalRunningSlots = Math.max(0, this._globalRunningSlots - 1);
+  }
+
+  /**
+   * 运行时热更新全局并发上限（1~16），放宽时立即唤醒排队中的会话。
+   */
+  setMaxConcurrentTurns(nextVal) {
+    const clamped = Math.max(1, Math.min(16, Math.round(Number(nextVal) || 2)));
+    this.maxConcurrentTurns = clamped;
+    while (this._globalRunningSlots < this.maxConcurrentTurns && this._globalSlotWaiters.length > 0) {
+      const next = this._globalSlotWaiters.shift();
+      if (next && !next.settled) {
+        this._globalRunningSlots += 1;
+        next.grant();
+      }
+    }
+    return this.maxConcurrentTurns;
   }
 
   _closeWarmProcess(sessionId, { forceKill = false } = {}) {

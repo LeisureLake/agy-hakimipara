@@ -30,7 +30,7 @@ import { clearImageSearchCache, parseBingImagesHtml, webImageSearch } from '../s
 import { createExtensionManager } from '../src/extensions-loader.js';
 import { getImageDimensions, mimeFromBuffer } from '../src/bridge/media-pipeline.js';
 import { computeImageDHash, findDuplicateStickers, hammingDistanceHex, importStickerBatch, runStickerBatchAutoTag } from '../src/sticker-ops.js';
-import { buildAgyCliEnv, resolveAgyBinary, resolvePinnedAgyBinary } from '../src/agy-client.js';
+import { AgyApiClient, buildAgyCliEnv, resolveAgyBinary, resolvePinnedAgyBinary } from '../src/agy-client.js';
 import { shouldRefreshMcpOnToolError } from '../src/client-ls-runner.js';
 import { compressImageForSticker, sniffImage } from '../src/media-normalize.js';
 import { buildStickerStrategyHint, evaluateStickerTurnGate, normalizeStickerSendProbability } from '../src/sticker-lib.js';
@@ -2064,6 +2064,82 @@ test('sticker sub_type: 1, sendProbability gate & config clamping', async () => 
       assert.equal(resp?.ok, true);
       assert.equal(cfgObj.socialV2.sticker.sendProbability, expected);
     }
+  } finally {
+    try { fs.rmSync(tmpRoot, { recursive: true, force: true, maxRetries: 5, retryDelay: 40 }); } catch {}
+  }
+});
+
+test('maxConcurrentTurns: 默认 2、支持 1~16 clamp、运行时热放行排队与路由持久化', async () => {
+  const defApi = new AgyApiClient({});
+  assert.equal(defApi.maxConcurrentTurns, 2);
+  assert.equal(new AgyApiClient({ maxConcurrentTurns: 0 }).maxConcurrentTurns, 2);
+  assert.equal(new AgyApiClient({ maxConcurrentTurns: 99 }).maxConcurrentTurns, 16);
+  assert.equal(new AgyApiClient({ maxConcurrentTurns: 12 }).maxConcurrentTurns, 12);
+
+  // 验证运行中调用 setMaxConcurrentTurns 可以立即唤醒等待队列
+  const qApi = new AgyApiClient({ maxConcurrentTurns: 1 });
+  assert.equal(await qApi._acquireGlobalSlot(), true);
+  let secondGranted = false;
+  const p2 = qApi._acquireGlobalSlot().then((ok) => { secondGranted = ok; return ok; });
+  await Promise.resolve();
+  assert.equal(secondGranted, false);
+  assert.equal(qApi.setMaxConcurrentTurns(4), 4);
+  assert.equal(await p2, true);
+  assert.equal(secondGranted, true);
+  qApi._releaseGlobalSlot();
+  qApi._releaseGlobalSlot();
+
+  // 验证 POST/GET /api/socialV2/config 持久化与实时同步
+  const tmpRoot = fs.mkdtempSync(path.join(os.tmpdir(), 'hakimi-conc-cfg-'));
+  try {
+    const cfgObj = { agy: { maxConcurrentTurns: 2 }, socialV2: {} };
+    let applied = null;
+    const handle = createSocialV2CoreRoutes({
+      ROOT: tmpRoot,
+      cfg: cfgObj,
+      api: { setMaxConcurrentTurns: (v) => { applied = v; return v; } },
+      currentMode: 'reserved2',
+      WAKE_TRIGGER_KEYS: ['atMention'],
+      readConfigObject: () => ({ agy: cfgObj.agy, socialV2: cfgObj.socialV2 }),
+      atomicWriteJson: (fp, data) => fs.writeFileSync(fp, JSON.stringify(data), 'utf8'),
+      silenceJudge: { updateConfig: (c) => c },
+      socialV2: { conversations: new Map() },
+      initialPrompts: new Map(),
+      initialPromptMaxChars: () => 2000,
+      initialPromptsWritable: true,
+      getSocialV2State: () => null,
+      cancelReplyCheckV2: () => {},
+      setupSleepTimerV2: () => {},
+      saveSocialV2State: () => {},
+      refreshAllDefaultWakeConfigsV2: () => {},
+      cancelProactiveCheckV2: () => {},
+      scheduleProactiveCheckV2: () => {},
+      log: () => {},
+    });
+
+    for (const [input, expected] of [[99, 16], [6, 6], [-3, 2]]) {
+      let postResp = null;
+      await handle(
+        { method: 'POST', headers: {} },
+        {},
+        new URL('http://127.0.0.1:3120/api/socialV2/config'),
+        { readBody: async () => ({ maxConcurrentTurns: input }), sendJson: (o) => { postResp = o; } },
+      );
+      assert.equal(postResp?.ok, true);
+      assert.equal(postResp?.maxConcurrentTurns, expected);
+      assert.equal(cfgObj.agy.maxConcurrentTurns, expected);
+      assert.equal(applied, expected);
+    }
+
+    let getResp = null;
+    await handle(
+      { method: 'GET', headers: {} },
+      {},
+      new URL('http://127.0.0.1:3120/api/socialV2/config'),
+      { readBody: async () => ({}), sendJson: (o) => { getResp = o; } },
+    );
+    assert.equal(getResp?.ok, true);
+    assert.equal(getResp?.maxConcurrentTurns, 2);
   } finally {
     try { fs.rmSync(tmpRoot, { recursive: true, force: true, maxRetries: 5, retryDelay: 40 }); } catch {}
   }

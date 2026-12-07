@@ -8103,6 +8103,14 @@ button:active:not(:disabled) {
             </div>
             <input type="range" id="v2StickerProbSlider" class="lg-slider" min="0" max="100" step="5" value="100">
           </div>
+          <div class="wake-slider-item">
+            <div class="wake-slider-head">
+              <label for="v2ConcurrencySlider" style="margin:0;font-weight:600">多群全局并发上限</label>
+              <strong id="v2ConcurrencySliderVal" style="color:var(--accent)">2 路并发（推荐默认，超限自动排队）</strong>
+            </div>
+            <input type="range" id="v2ConcurrencySlider" class="lg-slider" min="1" max="16" step="1" value="2">
+            <div class="meta" id="v2ConcurrencyRiskNote" style="margin-top:4px;line-height:1.5">默认 2 路并发最稳：多群或群聊+私聊超出时自动排队依次回复，不会丢消息。</div>
+          </div>
           <div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap">
             <button type="button" class="small primary" id="v2ApplyWakeSlidersBtn">应用并同步到所有群</button>
             <span class="meta" id="v2SliderMsg" role="status"></span>

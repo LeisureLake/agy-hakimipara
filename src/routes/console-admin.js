@@ -377,7 +377,15 @@ export function createConsoleAdminRoutes(ctx) {
       const resolvedBin = ctx.safeResolveAgyBinary(rawBin);
       const configFile = path.join(ROOT, 'config.json');
       const file = readConfigObject(configFile);
-      file.agy = { ...(file.agy ?? {}), backendMode: nextBackendMode, binaryPath: rawBin };
+      const nextAgy = { ...(file.agy ?? {}), backendMode: nextBackendMode, binaryPath: rawBin };
+      if (body.maxConcurrentTurns !== undefined) {
+        const rawConc = Number(body.maxConcurrentTurns);
+        const nextMax = Number.isFinite(rawConc) && rawConc >= 1 ? Math.min(16, Math.max(1, Math.round(rawConc))) : 2;
+        nextAgy.maxConcurrentTurns = nextMax;
+        cfg.agy.maxConcurrentTurns = nextMax;
+        api.setMaxConcurrentTurns?.(nextMax);
+      }
+      file.agy = nextAgy;
       atomicWriteJson(configFile, file);
       cfg.agy.backendMode = nextBackendMode;
       cfg.agy.binaryPath = resolvedBin;
@@ -396,6 +404,7 @@ export function createConsoleAdminRoutes(ctx) {
         binaryPath: resolvedBin,
         configuredPath: rawBin,
         binaryExists: Boolean(live.binaryExists),
+        maxConcurrentTurns: cfg.agy.maxConcurrentTurns ?? 2,
       });
       return true;
     }

@@ -778,6 +778,10 @@ function loadConfig() {
         const n = Number(file.agy?.turnTimeoutMs);
         return Number.isFinite(n) && n >= 10_000 ? Math.round(n) : 600_000;
       })(),
+      maxConcurrentTurns: (() => {
+        const n = Number(file.agy?.maxConcurrentTurns);
+        return Number.isFinite(n) && n >= 1 ? Math.min(16, Math.max(1, Math.round(n))) : 2;
+      })(),
       contextGuard: (file.agy?.contextGuard && typeof file.agy.contextGuard === 'object' && !Array.isArray(file.agy.contextGuard))
         ? { ...file.agy.contextGuard }
         : undefined,
@@ -3253,6 +3257,7 @@ async function main() {
     defaultModel: cfg.agy.model,
     defaultEffort: cfg.agy.effort,
     turnTimeoutMs: cfg.agy.turnTimeoutMs,
+    maxConcurrentTurns: cfg.agy?.maxConcurrentTurns ?? 2,
     contextGuard: cfg.agy.contextGuard,
     log,
     resolveKey: (sid) => reverse.get(sid)
