@@ -5,7 +5,7 @@
   "license": "MIT",
   "source": "https://github.com/jiangnanquan/agy-meme",
   "copyright": "Copyright (c) 2026 jiangnanquan",
-  "count": 53,
+  "count": 54,
   "items": {
     "01_测试全绿通过_all-checks-pass.png": {
       "desc": "测试全绿通过",
@@ -1309,6 +1309,30 @@
         "laugh"
       ],
       "usage": "紫发异瞳猫娘张嘴灿烂傻笑大脸特写；适用：开心到飞起、傻乐、无脑附和、卖萌讨喜",
+      "category": "happy"
+    },
+    "54_这么可爱真是抱歉_sorry-so-cute.jpg": {
+      "desc": "这么可爱真是抱歉",
+      "tags": [
+        "gemini-neko",
+        "Gemini猫娘",
+        "猫娘",
+        "这么可爱真是抱歉",
+        "可爱",
+        "抱歉",
+        "举牌",
+        "自恋",
+        "得意",
+        "卖萌",
+        "臭美",
+        "傲娇",
+        "异瞳",
+        "cute",
+        "sorry",
+        "adorable",
+        "smug"
+      ],
+      "usage": "紫发异瞳猫娘微扬嘴角双手举牌“这么可爱 真是抱歉”；适用：被夸可爱时傲娇臭美接话、卖萌耍宝、犯小迷糊后萌混过关、俏皮自恋",
       "category": "happy"
     }
   }

@@ -802,14 +802,14 @@ await test('Bridge E2E boot: isolated QQ_CAT_DATA_DIR + Reverse WS + Console Onb
     assert.equal(waitJson.ok, true);
     assert.equal(typeof waitJson.preSleepWaitMs, 'number');
 
-    // 7. Verify built-in gemini-neko (53) + hakimi (64) + gemini-flash (88) = 205 stickers + pack-meta.json load out of the box in fresh QQ_CAT_DATA_DIR
+    // 7. Verify built-in gemini-neko (54) + hakimi (64) + gemini-flash (88) = 206 stickers + pack-meta.json load out of the box in fresh QQ_CAT_DATA_DIR
     const nekoListRes = await fetch(`http://127.0.0.1:${bridgePort}/api/stickers?query=${encodeURIComponent('Gemini猫娘')}&count=100`, {
       headers: { 'x-console-token': consoleToken },
     });
     const nekoListJson = await nekoListRes.json();
     assert.equal(nekoListJson.ok, true);
-    assert.equal(nekoListJson.matched, 53, 'Fresh install must include all 53 built-in gemini-neko stickers');
-    assert.equal(nekoListJson.total, 205, 'Total built-in stickers (53 gemini-neko + 64 hakimi + 88 gemini-flash) must equal 205');
+    assert.equal(nekoListJson.matched, 54, 'Fresh install must include all 54 built-in gemini-neko stickers');
+    assert.equal(nekoListJson.total, 206, 'Total built-in stickers (54 gemini-neko + 64 hakimi + 88 gemini-flash) must equal 206');
     assert.ok(nekoListJson.stickers.some((s) => s.desc.includes('猫娘捧心发射') && s.usage.includes('爱心')));
 
     const hakimiListJson = await (await fetch(`http://127.0.0.1:${bridgePort}/api/stickers?query=${encodeURIComponent('哈基米')}&count=100`, {
