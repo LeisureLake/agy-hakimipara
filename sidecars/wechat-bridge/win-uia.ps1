@@ -71,10 +71,10 @@ public static class WxWin32Native {
 
 function Find-WeChatProcess {
   $p4 = Get-Process -Name 'Weixin' -ErrorAction SilentlyContinue | Select-Object -First 1
-  if ($p4) { return @{ running = $true; name = 'Weixin.exe (4.x)'; pid = $p4.Id } }
+  if ($p4) { return @{ running = $true; name = 'Weixin.exe (4.x)'; pid = $p4.Id; is4x = $true } }
   $p3 = Get-Process -Name 'WeChat' -ErrorAction SilentlyContinue | Select-Object -First 1
-  if ($p3) { return @{ running = $true; name = 'WeChat.exe (3.9)'; pid = $p3.Id } }
-  return @{ running = $false; name = ''; pid = 0 }
+  if ($p3) { return @{ running = $true; name = 'WeChat.exe (3.9)'; pid = $p3.Id; is4x = $false } }
+  return @{ running = $false; name = ''; pid = 0; is4x = $false }
 }
 
 function Find-MainWindowElement {
@@ -169,6 +169,7 @@ if ($Action -eq 'check') {
     nativeReady = $true
     wechatRunning = $proc.running
     wechatProcess = $proc.name
+    wechatIs4x = $proc.is4x
   }
   Write-Output ($obj | ConvertTo-Json -Compress)
   exit 0
