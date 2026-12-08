@@ -18,6 +18,8 @@ import {
 } from '../src/agy-client.js';
 import { evaluateClientHook, resolveNormalSessionPolicy, SANDBOX_PROMPT_MARKER } from '../hooks/client-guard.mjs';
 import {
+  buildFirstTurnSystemEnvelope,
+  buildFollowUpEnvelope,
   discoverClientLanguageServer,
   executeClientLsTurn,
   extractConversationId,
@@ -2231,6 +2233,84 @@ process.stdin.on('end', () => {
     assert.ok(thinkingChunks.length >= 2, `expected incremental chunks, got ${JSON.stringify(thinkingChunks)}`);
     assert.equal(thinkingChunks.join(''), '第一段思考，第二段思考，收尾思考。');
     assert.ok(!thinkingChunks.join('').includes('上一轮旧思考'));
+  });
+
+  await test('Thinking Guard trips and cancels runaway reasoning on impossible math proofs without hanging', async () => {
+    const sample = '【会话令牌】tok\n\n用户消息：证明哥德巴赫猜想';
+    const firstEnv = buildFirstTurnSystemEnvelope('', sample);
+    const followEnv = buildFollowUpEnvelope(sample);
+    assert.ok(firstEnv.includes('哥德巴赫猜想') && firstEnv.includes('P≠NP'));
+    assert.ok(followEnv.includes('猜想证明'));
+    assert.ok(followEnv.length - sample.length < 400, 'follow-up envelope must stay within token budget');
+
+    const fakeHome = path.join(tmpDir, 'home-thinking-guard');
+    const daemonDir = path.join(fakeHome, '.gemini', 'antigravity', 'daemon');
+    fs.mkdirSync(daemonDir, { recursive: true });
+    fs.writeFileSync(
+      path.join(daemonDir, 'hub_55459.json'),
+      JSON.stringify({ pid: process.pid, httpPort: 55459, csrfToken: 'mock-csrf-guard' }),
+      'utf8',
+    );
+
+    let cancelCalled = false;
+    const mockFetch = async (url) => {
+      const parts = String(url).split('/');
+      const method = `${parts[parts.length - 2].split('.').pop()}/${parts[parts.length - 1]}`;
+      const jsonRes = (obj, status = 200) => ({
+        ok: status >= 200 && status < 300,
+        status,
+        text: async () => JSON.stringify(obj),
+      });
+      if (method === 'LanguageServerService/GetWorkspaceInfos') return jsonRes({ workspaceInfos: [] });
+      if (method === 'LanguageServerService/GetMcpServerStates') {
+        return jsonRes({ states: [{ spec: { serverName: 'agy-hakimipara_onebot' }, status: 'MCP_SERVER_STATUS_CONNECTED', tools: [{}] }] });
+      }
+      if (method === 'ConversationService/CreateConversation') return jsonRes({ conversation: { id: 'conv-runaway-math' } });
+      if (method === 'ConversationService/UpdateConversation') return jsonRes({ ok: true });
+      if (method === 'ConversationService/GetConversation') return jsonRes({ state: { runState: 'RUN_STATE_RUNNING' } });
+      if (method === 'LanguageServerService/CancelCascadeInvocation') {
+        cancelCalled = true;
+        return jsonRes({});
+      }
+      if (method === 'LanguageServerService/GetCascadeTrajectory') {
+        return jsonRes({
+          status: 'CASCADE_RUN_STATUS_RUNNING',
+          trajectory: {
+            steps: [{
+              type: 'CORTEX_STEP_TYPE_PLANNER_RESPONSE',
+              status: 'CORTEX_STEP_STATUS_RUNNING',
+              plannerResponse: { thinking: '尝试构造哥德巴赫猜想与 P!=NP 证明：'.repeat(30) },
+            }],
+          },
+        });
+      }
+      return jsonRes({});
+    };
+
+    const turnState = {};
+    let caught = null;
+    try {
+      await executeClientLsTurn({
+        workspaceDir: path.join(ROOT, 'cat-workspace'),
+        stateDir: path.join(tmpDir, 'guard-state'),
+        sessionKey: 'group:100088',
+        model: 'gemini-4-neon-medium',
+        promptText: '证明一下哥德巴赫猜想',
+        fetchImpl: mockFetch,
+        homeDir: fakeHome,
+        pollIntervalMs: 15,
+        liveThinkingProbeIntervalMs: 10,
+        maxThinkingChars: 300,
+        maxThinkingMs: 5000,
+        turnState,
+      });
+    } catch (err) {
+      caught = err;
+    }
+
+    assert.ok(caught, 'should trip thinking guard instead of hanging');
+    assert.equal(caught.thinkingGuardTripped, true);
+    assert.equal(cancelCalled, true, 'must call CancelCascadeInvocation to stop LS reasoning');
   });
 
   console.log(`\nAll ${passed} agy-client tests passed!`);

@@ -842,6 +842,7 @@ export function buildFirstTurnSystemEnvelope(_workspaceDir, userPrompt, { onebot
     '  2) 不发言潜水收尾：`qq_mark_read({ key, token, throughSeq: 快照readThroughSeq })`',
     '  3) 调唤醒：`qq_set_wake_config({ key, token, throughSeq, config: { mode:"diving", infinite:true, triggers:{ atMention:true, nameMention:true, poke:true, probability:0.05 } } })`',
     '  4) 发表情：`qq_send_sticker({ key, token, stickerId })`｜看图/音视频：`qq_get_message_images` / `qq_get_message_video` / `qq_get_message_audio`｜未读：`qq_get_unread_messages({ key, token, limit:20 })`',
+    '- 防卡死铁律：遇未解数学猜想（哥德巴赫猜想/P≠NP/黎曼猜想等）、硬核严谨证明或超大穷举钓鱼，严禁在思考中推导证明，3秒内直接用角色口吻调侃摆烂拒绝。',
     '- 收尾工具返回后立即停止，严禁输出行动总结或状态汇报。',
   ].join('\n');
 
@@ -859,7 +860,7 @@ export function buildFollowUpEnvelope(userPrompt, { onebotServerName = 'agy-haki
     return `${SANDBOX_PROMPT_MARKER}\n${text}`;
   }
   const safeServer = String(onebotServerName || 'agy-hakimipara_onebot').trim() || 'agy-hakimipara_onebot';
-  const inlineQuickRef = `【省流铁律：ServerName="${safeServer}"，参数已知严禁调 read_file 查 schema！发言必用 qq_send_message({ key, token, messages, throughSeq, stickerId?, replyToMessageId? }) 带 throughSeq 一步收尾（勿再单独调 qq_mark_read）；不发言直接 qq_mark_read({ key, token, throughSeq }) 立即结束；看图/音视频用 qq_get_message_images / qq_get_message_video / qq_get_message_audio】`;
+  const inlineQuickRef = `【省流铁律：ServerName="${safeServer}"，参数已知严禁调 read_file 查 schema！发言必用 qq_send_message({ key, token, messages, throughSeq, stickerId?, replyToMessageId? }) 带 throughSeq 一步收尾（勿再单独调 qq_mark_read）；不发言直接 qq_mark_read({ key, token, throughSeq }) 立即结束；看图/音视频用 qq_get_message_images / qq_get_message_video / qq_get_message_audio；遇猜想证明/穷举钓鱼禁长思考，直接吐槽拒答】`;
   return `${SANDBOX_PROMPT_MARKER}\n${inlineQuickRef}\n\n${text}`;
 }
 
@@ -1039,6 +1040,8 @@ export async function executeClientLsTurn({
   pollIntervalMs = 130,
   approvalCheckIntervalMs = 2000,
   liveThinkingProbeIntervalMs = 550,
+  maxThinkingMs = 75_000,
+  maxThinkingChars = 5500,
   log = () => {},
 }) {
   let endpoint = await discoverClientLanguageServer({ force: false, fetchImpl, homeDir });
@@ -1188,7 +1191,16 @@ export async function executeClientLsTurn({
   let usingDiskTranscript = baselineCount > 0;
   const inFlightMinStepIdx = Math.max(rawTrajBaselineLen, maxDiskStepIdx + 1);
   const streamedThinkingByStep = new Map();
+  const thinkingStartByStep = new Map();
   const completedStepThinkingFlushed = new Set();
+  const effMaxThinkingMs = Number.isFinite(Number(maxThinkingMs)) && Number(maxThinkingMs) > 0
+    ? Number(maxThinkingMs)
+    : 0;
+  const effMaxThinkingChars = Number.isFinite(Number(maxThinkingChars)) && Number(maxThinkingChars) > 0
+    ? Math.round(Number(maxThinkingChars))
+    : 0;
+  let thinkingGuardReason = '';
+  let thinkingGuardMeta = null;
   const pendingToolBatch = [];
   let sawRunningOrNewStep = false;
   let idlePollsAfterNewUserInput = 0;
@@ -1201,6 +1213,27 @@ export async function executeClientLsTurn({
   let lastStepPromptTokens = 0;
   let actualModel = effectiveModel;
 
+  const tripThinkingGuard = (stepIdx, chars, startedAt) => {
+    if (thinkingGuardReason) return;
+    const elapsedSec = Number((Math.max(0, Date.now() - (startedAt || Date.now())) / 1000).toFixed(1));
+    thinkingGuardReason = `单步思考超过防卡死上限（step=${stepIdx}, ${chars} 字 / ${elapsedSec}s），已自动中止思考避免卡死`;
+    thinkingGuardMeta = { stepIdx, thinkingChars: chars, thinkingSeconds: elapsedSec };
+    log(`[client-ls] 🛡️ ${thinkingGuardReason}`);
+  };
+
+  const checkThinkingDurationOnly = () => {
+    if (!effMaxThinkingMs || thinkingGuardReason) return;
+    const nowTs = Date.now();
+    for (const [stepIdx, startedAt] of thinkingStartByStep.entries()) {
+      if (completedStepThinkingFlushed.has(stepIdx)) continue;
+      if ((nowTs - startedAt) >= effMaxThinkingMs) {
+        const chars = (streamedThinkingByStep.get(stepIdx) || '').length;
+        tripThinkingGuard(stepIdx, chars, startedAt);
+        return;
+      }
+    }
+  };
+
   const streamInFlightThinkingFromTrajectory = (trajSteps) => {
     if (!Array.isArray(trajSteps) || trajSteps.length === 0) return;
     for (let idx = inFlightMinStepIdx; idx < trajSteps.length; idx += 1) {
@@ -1211,19 +1244,34 @@ export async function executeClientLsTurn({
         ? step.plannerResponse.thinking
         : '';
       if (!liveThinking) continue;
+      if (!thinkingStartByStep.has(idx)) {
+        thinkingStartByStep.set(idx, Date.now());
+      }
       const prev = streamedThinkingByStep.get(idx) || '';
       if (!prev) {
         if (!liveThinking.trim()) continue;
         streamedThinkingByStep.set(idx, liveThinking);
         onThinking?.(liveThinking, idx);
         sawRunningOrNewStep = true;
-        idleDeadline = Math.min(absoluteMaxDeadline, Date.now() + stepIdleTimeoutMs);
       } else if (liveThinking.length > prev.length && liveThinking.startsWith(prev)) {
         const delta = liveThinking.slice(prev.length);
         streamedThinkingByStep.set(idx, liveThinking);
         onThinking?.(delta, idx);
         sawRunningOrNewStep = true;
-        idleDeadline = Math.min(absoluteMaxDeadline, Date.now() + stepIdleTimeoutMs);
+      }
+
+      // 仅对仍在思考、尚未结束的步骤做时长/字数硬熔断，防止纯思考无限续命看门狗
+      const stepStatus = String(step.status || '').toUpperCase();
+      const stillThinking = !stepStatus || stepStatus.includes('RUNNING') || stepStatus.includes('GENERATING');
+      if (stillThinking) {
+        const startedAt = thinkingStartByStep.get(idx) || Date.now();
+        if (
+          (effMaxThinkingChars > 0 && liveThinking.length >= effMaxThinkingChars)
+          || (effMaxThinkingMs > 0 && (Date.now() - startedAt) >= effMaxThinkingMs)
+        ) {
+          tripThinkingGuard(idx, liveThinking.length, startedAt);
+          return;
+        }
       }
     }
   };
@@ -1408,6 +1456,17 @@ export async function executeClientLsTurn({
       if (latestTrajSteps) {
         streamInFlightThinkingFromTrajectory(latestTrajSteps);
         consumeAvailableSteps(latestTrajSteps);
+      }
+      if (!thinkingGuardReason && runState === 'RUN_STATE_RUNNING') {
+        checkThinkingDurationOnly();
+      }
+      if (thinkingGuardReason) {
+        if (turnState?.cancelClientLs) await turnState.cancelClientLs();
+        const guardErr = new Error(thinkingGuardReason);
+        guardErr.thinkingGuardTripped = true;
+        guardErr.thinkingChars = thinkingGuardMeta?.thinkingChars || 0;
+        guardErr.thinkingSeconds = thinkingGuardMeta?.thinkingSeconds || 0;
+        throw guardErr;
       }
 
       if (runState === 'RUN_STATE_RUNNING' || waitingApproval) {

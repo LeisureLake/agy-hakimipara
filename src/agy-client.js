@@ -450,6 +450,8 @@ export class AgyApiClient {
     defaultModel = DEFAULT_AGY_MODEL,
     defaultEffort = 'low',
     turnTimeoutMs = 600000,
+    maxThinkingMs = 75_000,
+    maxThinkingChars = 5500,
     contextGuard = undefined,
     maxConcurrentTurns = 2,
     warmPoolEnabled = undefined,
@@ -481,6 +483,12 @@ export class AgyApiClient {
     this.turnTimeoutMs = Number.isFinite(Number(turnTimeoutMs)) && Number(turnTimeoutMs) > 0
       ? Number(turnTimeoutMs)
       : 600000;
+    this.maxThinkingMs = Number.isFinite(Number(maxThinkingMs)) && Number(maxThinkingMs) >= 0
+      ? Math.round(Number(maxThinkingMs))
+      : 75_000;
+    this.maxThinkingChars = Number.isFinite(Number(maxThinkingChars)) && Number(maxThinkingChars) >= 0
+      ? Math.round(Number(maxThinkingChars))
+      : 5500;
     this.contextGuard = normalizeContextGuardConfig(contextGuard);
     this.log = typeof log === 'function' ? log : () => {};
     this.resolveKey = typeof resolveKey === 'function' ? resolveKey : () => '';
@@ -1952,6 +1960,31 @@ export class AgyApiClient {
     let stderrText = '';
     let spawnError = null;
     let timedOut = false;
+    let thinkingGuardReason = '';
+    let cliThinkingStartAt = 0;
+    let cliThinkingChars = 0;
+    let cliThinkingTimer = null;
+
+    const resetCliThinkingGuard = () => {
+      cliThinkingStartAt = 0;
+      cliThinkingChars = 0;
+      if (cliThinkingTimer) {
+        clearTimeout(cliThinkingTimer);
+        cliThinkingTimer = null;
+      }
+    };
+
+    const tripCliThinkingGuard = () => {
+      if (thinkingGuardReason) return;
+      const elapsedSec = cliThinkingStartAt ? Number(((Date.now() - cliThinkingStartAt) / 1000).toFixed(1)) : 0;
+      thinkingGuardReason = `单步思考超过防卡死上限（${cliThinkingChars} 字 / ${elapsedSec}s），已自动中止思考避免卡死`;
+      if (cliThinkingTimer) {
+        clearTimeout(cliThinkingTimer);
+        cliThinkingTimer = null;
+      }
+      this.log(`[agy-client] 🛡️ ${thinkingGuardReason}`);
+      turnState.abortThinkingGuard?.(thinkingGuardReason);
+    };
 
     const maybeUpdateConversationId = (convId) => {
       if (typeof convId === 'string' && convId.trim()) {
@@ -2041,9 +2074,25 @@ export class AgyApiClient {
             model: turnModel,
             delta: su.thinking_delta,
           });
+          if (!cliThinkingStartAt) {
+            cliThinkingStartAt = Date.now();
+            if (this.maxThinkingMs > 0) {
+              cliThinkingTimer = setTimeout(tripCliThinkingGuard, this.maxThinkingMs);
+              cliThinkingTimer.unref?.();
+            }
+          }
+          cliThinkingChars += su.thinking_delta.length;
+          if (
+            (this.maxThinkingChars > 0 && cliThinkingChars >= this.maxThinkingChars)
+            || (this.maxThinkingMs > 0 && (Date.now() - cliThinkingStartAt) >= this.maxThinkingMs)
+          ) {
+            tripCliThinkingGuard();
+            return;
+          }
         }
 
         if (typeof su.text_delta === 'string' && su.text_delta.length > 0) {
+          resetCliThinkingGuard();
           const prev = stepTextByIndex.get(stepIndex) || '';
           stepTextByIndex.set(stepIndex, prev + su.text_delta);
           this._emitLive({
@@ -2062,10 +2111,12 @@ export class AgyApiClient {
             || Boolean(toolInfo.parameters && (toolInfo.parameters.ServerName || toolInfo.parameters.serverName || toolInfo.parameters.ToolName || toolInfo.parameters.toolName));
 
           if (state === 'ACTIVE') {
+            resetCliThinkingGuard();
             if (rawToolName && hasMcpParams) {
               emitToolCallForStep(stepIndex, rawToolName, toolInfo);
             }
           } else if (state === 'DONE' || state === 'ERROR') {
+            resetCliThinkingGuard();
             const callRec = emitToolCallForStep(stepIndex, rawToolName, toolInfo);
             if (!emittedToolResults.has(stepIndex)) {
               emittedToolResults.add(stepIndex);
@@ -2176,6 +2227,7 @@ export class AgyApiClient {
             settled = true;
             if (idleTimer) clearTimeout(idleTimer);
             clearTimeout(absWallTimer);
+            resetCliThinkingGuard();
             entry.lineListener = null;
             entry.closeListener = null;
             entry.busy = false;
@@ -2187,6 +2239,9 @@ export class AgyApiClient {
               this._touchWarmIdleTimer(sessionId, entry);
             }
             resolve(code);
+          };
+          turnState.abortThinkingGuard = () => {
+            finishWarmTurn(-1, true);
           };
 
           const resetIdleTimer = () => {
@@ -2277,6 +2332,9 @@ export class AgyApiClient {
         }
 
         turnState.child = child;
+        turnState.abortThinkingGuard = () => {
+          this._killProcess(child);
+        };
         let stdoutBuf = '';
 
         const idleTimeoutMs = (this.turnTimeoutMs >= 300_000 ? this.turnTimeoutMs + 45_000 : this.turnTimeoutMs) + 15_000;
@@ -2329,6 +2387,7 @@ export class AgyApiClient {
           settled = true;
           if (idleTimer) clearTimeout(idleTimer);
           clearTimeout(absWallTimer);
+          resetCliThinkingGuard();
           if (stdoutBuf.trim()) {
             handleNdjsonLine(stdoutBuf);
             stdoutBuf = '';
@@ -2437,7 +2496,7 @@ export class AgyApiClient {
       });
     }
 
-    const succeeded = !spawnError && !timedOut && exitCode === 0 && (!resultStatus || resultStatus === 'SUCCESS');
+    const succeeded = !spawnError && !timedOut && !thinkingGuardReason && exitCode === 0 && (!resultStatus || resultStatus === 'SUCCESS');
 
     if (succeeded) {
       const finalCtx = lastCliPromptTokens
@@ -2463,11 +2522,13 @@ export class AgyApiClient {
         reason: { kind: 'completed' },
       });
     } else {
-      const errMsg = spawnError
-        ? `agy 启动失败: ${spawnError.message}`
-        : timedOut
-          ? `agy 回合超时 (${Math.ceil(this.turnTimeoutMs / 1000)}s)`
-          : (resultErrorText || `agy 进程异常退出 (exit=${exitCode}, status=${resultStatus || 'ERROR'})`);
+      const errMsg = thinkingGuardReason
+        ? thinkingGuardReason
+        : spawnError
+          ? `agy 启动失败: ${spawnError.message}`
+          : timedOut
+            ? `agy 回合超时 (${Math.ceil(this.turnTimeoutMs / 1000)}s)`
+            : (resultErrorText || `agy 进程异常退出 (exit=${exitCode}, status=${resultStatus || 'ERROR'})`);
       this._tripCircuitIfMatched(errMsg);
       this._emitLive({
         type: 'turn_error',
@@ -2476,13 +2537,18 @@ export class AgyApiClient {
         model: turnModel,
         effort: turnEffort,
         conversationId: session.conversationId,
-        status: resultStatus || (timedOut ? 'TIMEOUT' : 'ERROR'),
+        status: thinkingGuardReason ? 'THINKING_GUARD' : (resultStatus || (timedOut ? 'TIMEOUT' : 'ERROR')),
         durationSeconds,
         error: errMsg,
       });
       this._emitSessionEvent(sessionId, 'turn/end', {
         turn: turnNumber,
-        reason: { kind: 'error', message: errMsg, error: { message: errMsg } },
+        reason: {
+          kind: 'error',
+          message: errMsg,
+          thinkingGuardTripped: Boolean(thinkingGuardReason),
+          error: { message: errMsg, thinkingGuardTripped: Boolean(thinkingGuardReason) },
+        },
       });
     }
   }
@@ -2582,6 +2648,8 @@ export class AgyApiClient {
         model: turnModel,
         promptText: promptForLs,
         timeoutMs: this.turnTimeoutMs,
+        maxThinkingMs: this.maxThinkingMs,
+        maxThinkingChars: this.maxThinkingChars,
         turnState,
         fetchImpl: this._fetch,
         homeDir: this._homeDir,
@@ -2763,13 +2831,18 @@ export class AgyApiClient {
         model: turnModel,
         effort: turnEffort,
         conversationId: session.conversationId,
-        status: error?.timedOut ? 'TIMEOUT' : 'ERROR',
+        status: error?.thinkingGuardTripped ? 'THINKING_GUARD' : (error?.timedOut ? 'TIMEOUT' : 'ERROR'),
         durationSeconds,
         error: errMsg,
       });
       this._emitSessionEvent(sessionId, 'turn/end', {
         turn: turnNumber,
-        reason: { kind: 'error', message: errMsg, error: { message: errMsg } },
+        reason: {
+          kind: 'error',
+          message: errMsg,
+          thinkingGuardTripped: Boolean(error?.thinkingGuardTripped),
+          error: { message: errMsg, thinkingGuardTripped: Boolean(error?.thinkingGuardTripped) },
+        },
       });
     }
   }

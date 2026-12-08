@@ -800,6 +800,18 @@ function loadConfig() {
         const n = Number(file.agy?.turnTimeoutMs);
         return Number.isFinite(n) && n >= 10_000 ? Math.round(n) : 600_000;
       })(),
+      maxThinkingMs: (() => {
+        const raw = file.agy?.maxThinkingMs;
+        if (raw === 0) return 0;
+        const n = Number(raw);
+        return Number.isFinite(n) && n >= 10_000 ? Math.min(300_000, Math.round(n)) : 75_000;
+      })(),
+      maxThinkingChars: (() => {
+        const raw = file.agy?.maxThinkingChars;
+        if (raw === 0) return 0;
+        const n = Number(raw);
+        return Number.isFinite(n) && n >= 500 ? Math.min(50_000, Math.round(n)) : 5500;
+      })(),
       maxConcurrentTurns: normalizeMaxConcurrentTurns(file.agy?.maxConcurrentTurns, 2),
       contextGuard: (file.agy?.contextGuard && typeof file.agy.contextGuard === 'object' && !Array.isArray(file.agy.contextGuard))
         ? { ...file.agy.contextGuard }
@@ -3382,6 +3394,8 @@ async function main() {
     defaultModel: cfg.agy.model,
     defaultEffort: cfg.agy.effort,
     turnTimeoutMs: cfg.agy.turnTimeoutMs,
+    maxThinkingMs: cfg.agy.maxThinkingMs,
+    maxThinkingChars: cfg.agy.maxThinkingChars,
     maxConcurrentTurns: cfg.agy?.maxConcurrentTurns ?? 2,
     contextGuard: cfg.agy.contextGuard,
     log,
@@ -12005,7 +12019,27 @@ async function main() {
                   await sendToQQ(key, plain, { ai: true });
                 }
               } else if (ended.reason.kind === 'error') {
-                await reportTurnFailure(key, 'error', ended.reason.error);
+                const isThinkingGuard = Boolean(ended.reason?.thinkingGuardTripped || ended.reason?.error?.thinkingGuardTripped)
+                  || /单步思考超过防卡死上限/.test(String(ended.reason?.message || ended.reason?.error?.message || ''));
+                if (isThinkingGuard) {
+                  log(`🛡️ 触发防长思考熔断 (${key})：${ended.reason?.message || ended.reason?.error?.message || ''}`);
+                  appendActivity(`${key} 🛡️ 防长思考熔断：思考过长已中止，自动脱身`);
+                  if (currentMode === 'reserved2') {
+                    const guardSt = getSocialV2State(key);
+                    acknowledgeMessagesV2(guardSt, readThroughSeqV2(guardSt));
+                    guardSt.wakeConfig = defaultWakeConfigV2();
+                    saveSocialV2State();
+                    if (!sendToolSucceeded && !shouldBlockSilentReply(key) && !socialV2.paused) {
+                      const bailoutMsg = '差点被这道难题把 CPU 想冒烟了…这种硬核证明还是交给人类科学家吧，本猫不推了！';
+                      await sendToQQ(key, bailoutMsg, { ai: true }).catch(() => {});
+                      recordSentMessagesV2(key, [bailoutMsg]);
+                    }
+                  } else if (!sendToolSucceeded && !shouldBlockSilentReply(key)) {
+                    await sendToQQ(key, '差点把脑子想冒烟了，这道硬核证明本猫不硬推啦～', { ai: true }).catch(() => {});
+                  }
+                } else {
+                  await reportTurnFailure(key, 'error', ended.reason.error);
+                }
                 if (isFarewell) {
                   const st = socialState(key);
                   if (st.phase === 'exiting') {
