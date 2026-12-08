@@ -2394,3 +2394,31 @@ test('socialV2 prompt hints: global & per-session participationHintEnabled / pro
     try { fs.rmSync(tmpRoot, { recursive: true, force: true, maxRetries: 5, retryDelay: 40 }); } catch {}
   }
 });
+
+test('loadConfig(): loads bilibili, updater, sharedMemory, genericChannel, companion, groupStyle without dropping on restart', () => {
+  const bridgeSrc = fs.readFileSync(path.join(process.cwd(), 'src', 'bridge.js'), 'utf8');
+  const startIdx = bridgeSrc.indexOf('function loadConfig() {');
+  const endIdx = bridgeSrc.indexOf('return cfg;\n}', startIdx);
+  const altEndIdx = endIdx > 0 ? endIdx : bridgeSrc.indexOf('return cfg;\r\n}', startIdx);
+  assert.ok(startIdx > 0 && altEndIdx > startIdx, '应能在 src/bridge.js 中定位到完整 loadConfig() 函数体');
+  const loadConfigBody = bridgeSrc.slice(startIdx, altEndIdx);
+
+  for (const key of ['bilibili', 'updater', 'sharedMemory', 'genericChannel', 'companion', 'groupStyle']) {
+    assert.match(loadConfigBody, new RegExp(`\\bfile\\.${key}\\b`), `loadConfig() 遗漏读取 file.${key}`);
+  }
+
+  // 防未来再次漏读：所有路由中持久化到 config.json (file.<prop> =) 的顶层键均应在 loadConfig() 中读取
+  const routesDir = path.join(process.cwd(), 'src', 'routes');
+  const persistedKeys = new Set();
+  for (const name of fs.readdirSync(routesDir)) {
+    if (!name.endsWith('.js')) continue;
+    const content = fs.readFileSync(path.join(routesDir, name), 'utf8');
+    for (const m of content.matchAll(/\bfile\.([A-Za-z0-9_]+)\s*=/g)) {
+      persistedKeys.add(m[1]);
+    }
+  }
+  assert.ok(persistedKeys.size >= 15, '应至少扫描到 15 个路由持久化顶层配置键');
+  for (const key of persistedKeys) {
+    assert.match(loadConfigBody, new RegExp(`\\bfile\\.${key}\\b`), `路由写入了 file.${key}，但 loadConfig() 未读取它`);
+  }
+});

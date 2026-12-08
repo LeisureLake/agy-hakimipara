@@ -1298,6 +1298,18 @@ function loadConfig() {
 
   cfg.semanticAux = normalizeSemanticAuxConfig(file.semanticAux);
   cfg.douyin = normalizeDouyinConfig(file.douyin ?? DEFAULT_DOUYIN_CONFIG);
+  cfg.bilibili = normalizeBiliConfig(file.bilibili);
+  cfg.sharedMemory = normalizeSharedMemoryConfig(file.sharedMemory);
+  cfg.genericChannel = normalizeGenericChannelConfig(file.genericChannel);
+  cfg.companion = normalizeCompanionConfig(file.companion);
+  cfg.groupStyle = normalizeGroupStyleConfig(file.groupStyle);
+  cfg.updater = {
+    notifyOwnerQQ: false,
+    repo: '',
+    branch: 'main',
+    ...(file.updater && typeof file.updater === 'object' && !Array.isArray(file.updater) ? file.updater : {}),
+  };
+  cfg.updater.notifyOwnerQQ = cfg.updater.notifyOwnerQQ === true;
 
   return cfg;
 }
