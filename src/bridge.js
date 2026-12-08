@@ -738,13 +738,70 @@ function appendActivity(line) {
 
 // 读取角色/模式状态：{"role": "傲娇助手", "mode": "active"|"silent"}
 function readRoleState() {
-  return readJsonSafe(ROLE_STATE_FILE, { role: null, mode: 'active' });
+  const raw = readJsonSafe(ROLE_STATE_FILE, { role: null, mode: 'active', overrides: {} });
+  const overrides = {};
+  if (raw?.overrides && typeof raw.overrides === 'object' && !Array.isArray(raw.overrides)) {
+    for (const [k, v] of Object.entries(raw.overrides)) {
+      const ck = canonicalV2Key(k);
+      const rn = sanitizeRoleName(v);
+      if (ck && rn) overrides[ck] = rn;
+    }
+  }
+  return {
+    role: raw?.role ? sanitizeRoleName(raw.role) || null : null,
+    mode: raw?.mode === 'silent' ? 'silent' : 'active',
+    overrides,
+  };
 }
-function writeRoleState(role, mode) {
-  atomicWriteJson(ROLE_STATE_FILE, { role: role ?? null, mode: mode ?? 'active' });
+function writeRoleState(role, mode, overrides = undefined) {
+  const prev = overrides === undefined ? readRoleState().overrides : overrides;
+  const cleanOverrides = {};
+  if (prev && typeof prev === 'object' && !Array.isArray(prev)) {
+    for (const [k, v] of Object.entries(prev)) {
+      const ck = canonicalV2Key(k);
+      const rn = sanitizeRoleName(v);
+      if (ck && rn) cleanOverrides[ck] = rn;
+    }
+  }
+  atomicWriteJson(ROLE_STATE_FILE, {
+    role: role ?? null,
+    mode: mode ?? 'active',
+    overrides: cleanOverrides,
+  });
 }
 function sanitizeRoleName(name) {
   return String(name ?? '').replace(/[^\w\u4e00-\u9fff-]/g, '');
+}
+function resolveSessionRole(key) {
+  const rs = readRoleState();
+  const ck = key ? canonicalV2Key(key) : '';
+  const ov = ck ? rs.overrides?.[ck] : '';
+  if (ov) {
+    const safeOv = sanitizeRoleName(ov);
+    if (safeOv && !safeOv.includes('..') && fs.existsSync(path.join(ROLES_DIR, safeOv + '.md'))) {
+      return safeOv;
+    }
+  }
+  return rs.role ?? null;
+}
+function setSessionRoleOverride(key, rawRoleName) {
+  const ck = canonicalV2Key(key);
+  if (!ck) throw new Error('无效会话 key');
+  const rs = readRoleState();
+  const nextOverrides = { ...(rs.overrides || {}) };
+  const rawStr = String(rawRoleName ?? '').trim();
+  if (!rawStr || rawStr === '__default__' || rawStr === 'default') {
+    delete nextOverrides[ck];
+    writeRoleState(rs.role, rs.mode, nextOverrides);
+    return { key: ck, role: null, effectiveRole: rs.role ?? null, overrides: nextOverrides };
+  }
+  const cleanName = sanitizeRoleName(rawStr);
+  if (!cleanName || !fs.existsSync(path.join(ROLES_DIR, cleanName + '.md'))) {
+    throw new Error(`角色卡「${rawStr}」不存在`);
+  }
+  nextOverrides[ck] = cleanName;
+  writeRoleState(rs.role, rs.mode, nextOverrides);
+  return { key: ck, role: cleanName, effectiveRole: cleanName, overrides: nextOverrides };
 }
 
 // 管理员 QQ（ownerQQ）规范化：空值=未设置；必须是正整数 QQ 号。
@@ -5842,6 +5899,8 @@ async function main() {
       sendVoiceV2,
       sendWakePromptV2,
       sendWebImageV2,
+      resolveSessionRole,
+      setSessionRoleOverride,
       get sessionEpoch() { return sessionEpoch; },
       set sessionEpoch(v) { sessionEpoch = v; },
       get sessionModels() { return sessionModels; },
@@ -8874,14 +8933,14 @@ async function main() {
   // 缓存 key 为两个文件的 mtime，mtime 未变时直接返回，避免每次同步读文件。
   let roleHintCache = { key: '', raw: '' };
   // 原始人格卡（按 mtime 缓存，不截断）。
-  function roleRawContent() {
+  function roleRawContent(roleNameOverride = undefined) {
     try {
-      const rs = readRoleState();
-      if (!rs.role) return '';
+      const targetRole = roleNameOverride !== undefined ? roleNameOverride : readRoleState().role;
+      if (!targetRole) return '';
       // 读取点也必须校验人格名：写入点（控制台 /role 命令）都过 sanitizeRoleName，
       // 但 state/current-role.json 是**用户可直接编辑**的文件。没有这道校验时，
       // {"role":"../../../../Users/Public/x"} 会让 roles/ 之外的文件被读进来并注入每一条提示词。
-      const safeName = sanitizeRoleName(rs.role);
+      const safeName = sanitizeRoleName(targetRole);
       if (!safeName || safeName.includes('..')) return '';
       const roleFile = path.join(ROLES_DIR, safeName + '.md');
       const resolved = path.resolve(roleFile);
@@ -8906,13 +8965,14 @@ async function main() {
   }
   // 按仿真模式取用：先用标题里的 〔一代〕/〔二代〕 标记筛掉另一模式的专属小节，
   // **再**按上限截断——这样另一模式的内容不会白白占掉本次的注入预算。
-  function roleHintForMode(mode) {
-    const selected = selectRoleText(roleRawContent(), mode);
+  function roleHintForMode(mode, roleNameOverride = undefined) {
+    const selected = selectRoleText(roleRawContent(roleNameOverride), mode);
     if (!selected) return '';
     return selected.length > roleInjectMaxChars ? truncateText(selected, roleInjectMaxChars) : selected;
   }
-  function currentRoleHint() {
-    return roleHintForMode('v1');
+  function currentRoleHint(key = null) {
+    const targetRole = key ? resolveSessionRole(key) : readRoleState().role;
+    return roleHintForMode('v1', targetRole);
   }
 
   // 二代仿真模式专用角色提示：去掉一代的 [SILENT] / 空格分句等状态机指令，避免与工具协议冲突。
@@ -9009,10 +9069,10 @@ async function main() {
   //       ③ 其余唤醒只给一行提醒（模型已在本会话里看过卡，且随时可 qq_get_prompt 复查）。
   // 计数按会话存 state/role-inject.json —— 不能塞进 getSocialV2State()：
   // social-v2.json 的持久化只写白名单字段，自定义字段会被静默丢弃。
-  function roleCardSignature() {
-    const rs = readRoleState();
-    if (!rs.role) return '';
-    const safeName = sanitizeRoleName(rs.role);
+  function roleCardSignature(roleNameOverride = undefined) {
+    const targetRole = roleNameOverride !== undefined ? roleNameOverride : readRoleState().role;
+    if (!targetRole) return '';
+    const safeName = sanitizeRoleName(targetRole);
     if (!safeName) return '';
     try {
       const st = fs.statSync(path.join(ROLES_DIR, safeName + '.md'));
@@ -9044,8 +9104,8 @@ async function main() {
    * @returns {{ text: string, full: boolean }}
    */
   function roleForWake(key, { allowStub = true, forceFull = false } = {}) {
-    const rs = readRoleState();
-    if (!rs.role) return { text: '', full: false };
+    const activeRole = resolveSessionRole(key);
+    if (!activeRole) return { text: '', full: false };
     const every = Math.max(1, Number(cfg.role?.injectEveryNWakes) || 12);
     // 签名里带上当前逻辑会话 ID 与底层归档瘦身计数：/reset、换模式、换 preset、
     // 定量换新或底层会话重建都会重置/变更上下文，必须立刻重新全量注入角色卡。
@@ -9055,8 +9115,8 @@ async function main() {
       : null;
     const rotTag = cs ? `:r${Number(cs.rotationCount) || 0}` : '';
     const curConvId = String(cs?.conversationId || '').trim();
-    const sig = `${roleCardSignature()}@${sessionTag}${rotTag}`;
-    const fullText = () => currentRoleHintV2();
+    const sig = `${roleCardSignature(activeRole)}@${sessionTag}${rotTag}`;
+    const fullText = () => currentRoleHintV2(key);
     let full = true;
     if (key && allowStub) {
       const store = roleInjectStore();
@@ -9092,16 +9152,17 @@ async function main() {
     }
     if (!full) {
       return {
-        text: `【当前角色】${rs.role}（角色卡已在本会话前面完整给过，继续按它说话；需要回顾请调用 qq_get_prompt(section="role")）`,
+        text: `【当前角色】${activeRole}（角色卡已在本会话前面完整给过，继续按它说话；需要回顾请调用 qq_get_prompt(section="role")）`,
         full: false
       };
     }
     return { text: fullText(), full: true };
   }
 
-  function currentRoleHintV2() {
+  function currentRoleHintV2(key = null) {
     // 先按 〔二代〕/〔一代〕 标记筛小节；下面的逐行过滤只是给「没标记的老卡片」兜底。
-    const raw = roleHintForMode('v2');
+    const targetRole = key ? resolveSessionRole(key) : readRoleState().role;
+    const raw = roleHintForMode('v2', targetRole);
     if (!raw) return '';
     // 一代仿真模式专用指令整行过滤，避免污染二代工具协议。
     // 用 role-card.js 导出的那份（文件顶部已 import）：这里原先又抄了一份同源正则，
@@ -10229,16 +10290,16 @@ async function main() {
   }
 
   function buildWakePromptV2(key, reason, { rotatedReason = '', auditSections = null, precomputedFacts = null } = {}) {
-    const roleState = readRoleState();
+    const activeRole = resolveSessionRole(key);
     const isFreshRotation = Boolean(rotatedReason);
     // 角色卡按 injectEveryNWakes 的节奏注入：首次/换卡/定量换新瘦身后强制全量，其余只给一行提醒。
     const rolePick = roleForWake(key, { forceFull: isFreshRotation });
-    if (roleState.role) {
-      log(`[role] 唤醒提示词：${rolePick.full ? `全量角色卡（${rolePick.text.length} 字符）` : '一行提醒'}「${roleState.role}」`);
+    if (activeRole) {
+      log(`[role] 唤醒提示词：${rolePick.full ? `全量角色卡（${rolePick.text.length} 字符）` : '一行提醒'}「${activeRole}」（${key}）`);
     }
-    const roleLine = roleState.role
+    const roleLine = activeRole
       ? (rolePick.full
-        ? `【当前角色】${roleState.role}\n【角色卡 —— 以下是你的设定，必须按它说话，不要复述这份卡】\n${rolePick.text || '（角色卡为空，按仿真提示词行动）'}\n【角色卡结束】\n\n`
+        ? `【当前角色】${activeRole}\n【角色卡 —— 以下是你的设定，必须按它说话，不要复述这份卡】\n${rolePick.text || '（角色卡为空，按仿真提示词行动）'}\n【角色卡结束】\n\n`
         : `${rolePick.text}\n\n`)
       : '';
     const identityLine = selfIdentityTextV2();
@@ -10430,9 +10491,9 @@ async function main() {
   }
 
   function buildWakeReminderPromptV2(key) {
-    const roleState = readRoleState();
-    const roleLine = roleState.role
-      ? `【当前角色】${roleState.role}（继续按角色卡说话）\n\n`
+    const activeRole = resolveSessionRole(key);
+    const roleLine = activeRole
+      ? `【当前角色】${activeRole}（继续按角色卡说话）\n\n`
       : '';
     const identityLine = selfIdentityTextV2();
     const st = getSocialV2State(key);
@@ -11345,7 +11406,7 @@ async function main() {
     }
 
     // 角色扮演提示注入（仅注入给 agent，不影响群友之间的正常对话语义）
-    const roleHint = currentRoleHint();
+    const roleHint = currentRoleHint(key);
 
     // 群聊里带发送者信息，私聊不用；角色提示注入到消息开头（agent 可见）；
     // 管理员消息带身份标记（供 agent 识别，但其权限仍受工具面硬限制）

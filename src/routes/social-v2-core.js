@@ -416,6 +416,9 @@ export function createSocialV2CoreRoutes(ctx) {
       if (req.headers['x-agent-token'] && !ctx.v2ToolEnabled('getPrompt')) { sendJson({ ok: false, error: '工具未启用：qq_get_prompt' }, 403); return true; }
       const st = ctx.getSocialV2State(key);
       const roleState = ctx.readRoleState();
+      const effectiveRole = typeof ctx.resolveSessionRole === 'function'
+        ? ctx.resolveSessionRole(key)
+        : (roleState.role ?? null);
       const selfInfo = {
         nickname: ctx.selfDisplayName || null,
         userId: ctx.selfUserId || null,
@@ -428,7 +431,10 @@ export function createSocialV2CoreRoutes(ctx) {
           section: 'role',
           time: new Date().toISOString(),
           self: selfInfo,
-          role: { name: roleState.role ?? null, hint: ctx.currentMode === 'reserved2' ? ctx.currentRoleHintV2() : ctx.currentRoleHint() },
+          role: {
+            name: effectiveRole,
+            hint: ctx.currentMode === 'reserved2' ? ctx.currentRoleHintV2(key) : ctx.currentRoleHint(key),
+          },
         });
         return true;
       }

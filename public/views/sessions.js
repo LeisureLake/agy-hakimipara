@@ -24,6 +24,9 @@ function fmtCtxTokens(n) {
 
 let sessionListCache = [];
 let sessionWakeMapCache = new Map();
+let sessionRoleOverridesCache = {};
+let allRoleNamesCache = [];
+let globalRoleNameCache = '';
 let lastContextGuardCache = { maxContextTokens: 80000, maxTurnsPerConv: 25, idleResetMinutes: 55, carryoverMessages: 14, enabled: true };
 let activeSessionDrawerKey = '';
 let sessUiFilter = 'enabled';
@@ -565,6 +568,8 @@ function renderUnifiedSessionsTableCore() {
       ? '<span class="pill b">B站</span>'
       : (x.kind === 'private' ? '<span class="pill b">私聊</span>' : '<span class="pill g">群</span>');
     const ownerTag = x.isOwner ? ' <span class="pill r">管理员</span>' : '';
+    const customRole = sessionRoleOverridesCache[x.key] || '';
+    const roleTag = customRole ? ` <span class="pill b" style="font-size:10.5px;padding:1px 6px" title="本会话专属人设">🎭 ${esc(customRole)}</span>` : '';
     const countNote = (x.kind === 'group' && x.memberCount > 0)
       ? ` <span class="meta" style="font-size:12px">(${x.memberCount}人)</span>`
       : '';
@@ -572,8 +577,8 @@ function renderUnifiedSessionsTableCore() {
       ? ` <span class="meta" style="font-size:12px">(${esc(x.nickname)})</span>`
       : '';
     const mainTitle = x.displayName
-      ? `<strong>${esc(x.displayName)}</strong>${countNote}${nickNote} ${typeTag}${ownerTag}`
-      : `<strong>${esc(x.rawId)}</strong>${countNote} ${typeTag}${ownerTag}`;
+      ? `<strong>${esc(x.displayName)}</strong>${countNote}${nickNote} ${typeTag}${ownerTag}${roleTag}`
+      : `<strong>${esc(x.rawId)}</strong>${countNote} ${typeTag}${ownerTag}${roleTag}`;
     const subParts = [esc(x.key)];
     if (s?.sessionId) subParts.push(`<code>${esc(s.sessionId)}</code>`);
     const subHtml = subParts.join(' · ');
@@ -702,10 +707,16 @@ function renderUnifiedSessionsTableCore() {
 
 async function refreshSessions() {
   try {
-    const [sessRes, wakeRes] = await Promise.allSettled([
+    const [sessRes, wakeRes, roleRes] = await Promise.allSettled([
       api('/api/sessions'),
       api('/api/socialV2/states'),
+      api('/api/roles'),
     ]);
+    if (roleRes.status === 'fulfilled' && roleRes.value) {
+      allRoleNamesCache = Array.isArray(roleRes.value.roles) ? roleRes.value.roles : [];
+      globalRoleNameCache = String(roleRes.value.current || '');
+      sessionRoleOverridesCache = (roleRes.value.overrides && typeof roleRes.value.overrides === 'object') ? roleRes.value.overrides : {};
+    }
     if (sessRes.status !== 'fulfilled' || !sessRes.value) return;
     const s = sessRes.value;
     if (wakeRes.status === 'fulfilled' && Array.isArray(wakeRes.value?.conversations)) {
@@ -867,19 +878,43 @@ async function loadSessionDrawerData(key) {
   renderDrawerContextInfo(key);
   syncDrawerWhitelistButton();
   const wakeBox = document.getElementById('sdWakeBody');
+  const roleSel = document.getElementById('sdRoleSelect');
+  const roleMsg = document.getElementById('sdRoleMsg');
   const promptEl = document.getElementById('sdInitPromptText');
   const promptMsg = document.getElementById('sdInitPromptMsg');
   const logBox = document.getElementById('sdToolLogBody');
   if (wakeBox) wakeBox.textContent = '读取唤醒状态中…';
   if (logBox) logBox.textContent = '读取日志中…';
+  if (roleMsg) { roleMsg.textContent = ''; roleMsg.className = 'meta'; }
   if (promptMsg) { promptMsg.textContent = ''; promptMsg.className = 'meta'; }
 
-  const [stRes, prRes, logRes] = await Promise.allSettled([
+  const [stRes, prRes, logRes, roleRes] = await Promise.allSettled([
     api('/api/socialV2/state?key=' + encodeURIComponent(key)),
     api('/api/socialV2/initial-prompt?key=' + encodeURIComponent(key)),
     api('/api/socialV2/tool-log?limit=200'),
+    api('/api/roles'),
   ]);
   if (activeSessionDrawerKey !== key) return;
+  if (roleRes.status === 'fulfilled' && roleRes.value) {
+    allRoleNamesCache = Array.isArray(roleRes.value.roles) ? roleRes.value.roles : [];
+    globalRoleNameCache = String(roleRes.value.current || '');
+    sessionRoleOverridesCache = (roleRes.value.overrides && typeof roleRes.value.overrides === 'object') ? roleRes.value.overrides : {};
+  }
+  if (roleSel) {
+    roleSel.replaceChildren();
+    const defOpt = document.createElement('option');
+    defOpt.value = '';
+    defOpt.textContent = `跟随全局默认${globalRoleNameCache ? ` (${globalRoleNameCache})` : ' (未设)'}`;
+    roleSel.appendChild(defOpt);
+    for (const rn of allRoleNamesCache) {
+      const opt = document.createElement('option');
+      opt.value = rn;
+      opt.textContent = rn;
+      roleSel.appendChild(opt);
+    }
+    const curOv = sessionRoleOverridesCache[key] || '';
+    roleSel.value = (curOv && allRoleNamesCache.includes(curOv)) ? curOv : '';
+  }
 
   if (wakeBox) {
     if (stRes.status === 'fulfilled' && stRes.value?.ok) {
@@ -1020,6 +1055,34 @@ document.getElementById('sdResetBtn')?.addEventListener('click', async function 
     if (r.ok) {
       closeSessionDetailDrawer();
       await refreshSessions();
+    }
+  } finally {
+    this.disabled = false;
+  }
+});
+
+document.getElementById('sdRoleSelect')?.addEventListener('change', async function () {
+  const key = activeSessionDrawerKey;
+  const msgEl = document.getElementById('sdRoleMsg');
+  if (!key) return;
+  const chosen = String(this.value || '').trim();
+  this.disabled = true;
+  try {
+    const r = await api('/api/roles/session', 'POST', { key, role: chosen });
+    if (r?.ok) {
+      if (r.overrides && typeof r.overrides === 'object') sessionRoleOverridesCache = r.overrides;
+      const tip = r.role ? `✅ 本会话已专属绑定「${r.role}」（下轮生效）` : '✅ 已恢复跟随全局默认角色';
+      if (msgEl) { msgEl.textContent = tip; msgEl.className = 'meta ok'; }
+      showConsoleToast(tip);
+      renderUnifiedSessionsTable();
+    } else if (msgEl) {
+      msgEl.textContent = '❌ ' + (r?.error || '设置失败');
+      msgEl.className = 'meta err';
+    }
+  } catch (err) {
+    if (msgEl) {
+      msgEl.textContent = '❌ ' + (err?.message ?? err);
+      msgEl.className = 'meta err';
     }
   } finally {
     this.disabled = false;

@@ -643,8 +643,30 @@ export function createConsoleAdminRoutes(ctx) {
         roles: summaries.map((role) => role.name),
         summaries,
         current: rs.role ?? null,
+        overrides: rs.overrides || {},
         limits: { nameMax: ctx.ROLE_NAME_MAX, contentMaxBytes: ctx.ROLE_CONTENT_MAX_BYTES, injectMaxChars: ctx.roleInjectMaxChars },
       });
+      return true;
+    }
+
+    if (req.method === 'POST' && url.pathname === '/api/roles/session') {
+      if (req.headers['x-agent-token'] || req.headers['x-agent-call'] !== undefined) {
+        sendJson({ ok: false, error: '该接口仅控制台管理员可用' }, 403);
+        return true;
+      }
+      const body = await readBody();
+      const key = String(body?.key || '').trim();
+      if (!key) {
+        sendJson({ ok: false, error: 'key 不能为空' }, 400);
+        return true;
+      }
+      try {
+        const res = ctx.setSessionRoleOverride(key, body?.role);
+        log(`控制台：会话 ${res.key} 专属角色卡${res.role ? `设为「${res.role}」` : '已恢复跟随全局默认'}`);
+        sendJson({ ok: true, ...res });
+      } catch (error) {
+        sendJson({ ok: false, error: error?.message ?? String(error) }, 400);
+      }
       return true;
     }
 
@@ -722,7 +744,15 @@ export function createConsoleAdminRoutes(ctx) {
       fs.renameSync(ctx.roleFilePath(from), ctx.roleFilePath(to));
       const rs = ctx.readRoleState();
       const switched = rs.role === from;
-      if (switched) ctx.writeRoleState(to, rs.mode);
+      const nextOverrides = { ...(rs.overrides || {}) };
+      let ovChanged = false;
+      for (const [sk, rn] of Object.entries(nextOverrides)) {
+        if (rn === from) {
+          nextOverrides[sk] = to;
+          ovChanged = true;
+        }
+      }
+      if (switched || ovChanged) ctx.writeRoleState(switched ? to : rs.role, rs.mode, nextOverrides);
       log(`控制台：人格重命名「${from}」→「${to}」${switched ? '（当前启用中，已跟随切换）' : ''}`);
       sendJson({ ok: true, role: to, renamed: true, currentFollowed: switched });
       return true;
@@ -739,7 +769,15 @@ export function createConsoleAdminRoutes(ctx) {
       fs.rmSync(ctx.roleFilePath(name));
       const rs = ctx.readRoleState();
       const cleared = rs.role === name;
-      if (cleared) ctx.writeRoleState(null, rs.mode);
+      const nextOverrides = { ...(rs.overrides || {}) };
+      let ovChanged = false;
+      for (const [sk, rn] of Object.entries(nextOverrides)) {
+        if (rn === name) {
+          delete nextOverrides[sk];
+          ovChanged = true;
+        }
+      }
+      if (cleared || ovChanged) ctx.writeRoleState(cleared ? null : rs.role, rs.mode, nextOverrides);
       log(`控制台：删除人格「${name}」${cleared ? '（该人格正在启用，已同时清除当前人格）' : ''}`);
       sendJson({ ok: true, deleted: name, clearedCurrent: cleared });
       return true;
