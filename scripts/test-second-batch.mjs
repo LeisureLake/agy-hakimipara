@@ -356,6 +356,15 @@ test('memory-sqlite 高级记忆：私聊严格隔离、归档恢复、冲突检
     assert.ok(mDet.recalls.length >= 2);
     assert.ok(mDet.audits.length >= 3);
 
+    // 同群另一位成员 77002 绝不能串入 77001 的事实/归档/召回/审计/关系记录
+    const peerDet = mem.getMemberDetail({ groupId: '4001', userId: '77002' });
+    assert.equal(peerDet.ok, true);
+    assert.equal(peerDet.publicFacts.length, 0);
+    assert.equal(peerDet.archivedFacts.length, 0);
+    assert.equal(peerDet.recalls.length, 0);
+    assert.equal(peerDet.audits.length, 0);
+    assert.equal(peerDet.relations.length, 0);
+
     const gDet = mem.getGroupDetail('group:4001');
     assert.equal(gDet.summary, '技术闲聊与深夜开黑主力群');
     assert.equal(mem.deleteRelation(rel.id), true);

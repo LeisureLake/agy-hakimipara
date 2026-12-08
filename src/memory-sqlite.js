@@ -2403,13 +2403,14 @@ export function createSqliteMemoryEngine({ stateDir = '', affectionConfig = DEFA
         }
       : null;
 
+    const dmScope = `private:${uid}`;
     const publicFacts = db.prepare(`
       SELECT * FROM memory_facts
       WHERE COALESCE(archived, 0) = 0 AND COALESCE(visibility, 'public') <> 'dm'
-        AND (owner_uid = ? OR (scope = ? AND (owner_uid = '' OR owner_uid = ?)) OR scope = 'global')
-      ORDER BY CASE WHEN owner_uid = ? THEN 0 WHEN scope = ? THEN 1 ELSE 2 END, importance DESC, updated_at DESC
+        AND (owner_uid = ? OR (scope = ? AND COALESCE(owner_uid, '') = ''))
+      ORDER BY CASE WHEN owner_uid = ? THEN 0 ELSE 1 END, importance DESC, updated_at DESC
       LIMIT 80
-    `).all(uid, scopeKey, uid, uid, scopeKey);
+    `).all(uid, dmScope, uid);
 
     const dmFacts = db.prepare(`
       SELECT * FROM memory_facts
@@ -2417,28 +2418,37 @@ export function createSqliteMemoryEngine({ stateDir = '', affectionConfig = DEFA
         AND (owner_uid = ? OR scope = ?)
       ORDER BY importance DESC, updated_at DESC
       LIMIT 80
-    `).all(uid, `private:${uid}`);
+    `).all(uid, dmScope);
 
     const archivedFacts = db.prepare(`
       SELECT * FROM memory_facts
       WHERE COALESCE(archived, 0) = 1
-        AND (owner_uid = ? OR scope = ? OR scope = ?)
+        AND (owner_uid = ? OR (scope = ? AND COALESCE(owner_uid, '') = ''))
       ORDER BY updated_at DESC LIMIT 60
-    `).all(uid, scopeKey, `private:${uid}`);
+    `).all(uid, dmScope);
 
     const relations = db.prepare(`
       SELECT * FROM member_relations WHERE owner_uid = ? ORDER BY updated_at DESC, id DESC LIMIT 40
     `).all(uid);
 
     const recalls = db.prepare(`
-      SELECT * FROM memory_recalls WHERE speaker_id = ? OR scope = ? OR scope = ?
+      SELECT * FROM memory_recalls WHERE speaker_id = ? OR scope = ?
       ORDER BY created_at DESC, id DESC LIMIT 30
-    `).all(uid, scopeKey, `private:${uid}`);
+    `).all(uid, dmScope);
 
     const audits = db.prepare(`
-      SELECT * FROM memory_audits WHERE target_id = ? OR scope = ? OR scope = ?
+      SELECT * FROM memory_audits
+      WHERE target_id = ?
+         OR target_id = ?
+         OR scope = ?
+         OR (target_type = 'fact' AND target_id IN (
+               SELECT CAST(id AS TEXT) FROM memory_facts WHERE owner_uid = ? OR scope = ?
+             ))
+         OR (target_type = 'relation' AND target_id IN (
+               SELECT CAST(id AS TEXT) FROM member_relations WHERE owner_uid = ?
+             ))
       ORDER BY created_at DESC, id DESC LIMIT 40
-    `).all(uid, scopeKey, `private:${uid}`);
+    `).all(uid, `${gid}:${uid}`, dmScope, uid, dmScope, uid);
 
     const events = listMemberEvents({ groupId: gid, userId: uid, limit: 30 });
     const ctxBundle = collectMemberContextBundle({
