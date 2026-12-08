@@ -27,7 +27,7 @@ function isPermActionDisabledInSocialV2(act, v2Cfg) {
         && tools.reply === false
         && tools.sendBurst === false);
     case 'sendSticker':
-      return Boolean((v2Cfg.stickers && v2Cfg.stickers.enabled === false) || (tools && tools.sendSticker === false));
+      return Boolean(((v2Cfg.sticker ?? v2Cfg.stickers)?.enabled === false) || (tools && tools.sendSticker === false));
     case 'sendPoke':
       return Boolean(tools && tools.sendPoke === false);
     case 'emojiLike':
@@ -35,7 +35,7 @@ function isPermActionDisabledInSocialV2(act, v2Cfg) {
     case 'deleteMsg':
       return Boolean(tools && tools.recallMessage === false);
     case 'sendForward':
-      return Boolean(v2Cfg.longReplyForward && v2Cfg.longReplyForward.enabled === false);
+      return Boolean((v2Cfg.longForward ?? v2Cfg.longReplyForward)?.enabled === false);
     default:
       return false;
   }
@@ -364,14 +364,18 @@ function mergeProfilesByUser(rows) {
       merged.push(arr[0]);
       continue;
     }
-    // 选择主记录：优先有摘要/活跃度最高的群档案，若全是私聊或无群消息则选首个
+    // 选择主记录：优先非私聊且有摘要的群档案，其次活跃度最高的群档案，避免点开详情时与列表摘要不一致或跨群混合污染
     const primary = [...arr].sort((a, b) => {
       const aPriv = a.groupId === 'private' ? 1 : 0;
       const bPriv = b.groupId === 'private' ? 1 : 0;
       if (aPriv !== bPriv) return aPriv - bPriv;
+      const aHasSum = String(a.summary || '').trim() ? 1 : 0;
+      const bHasSum = String(b.summary || '').trim() ? 1 : 0;
+      if (aHasSum !== bHasSum) return bHasSum - aHasSum;
       return (Number(b.msgCount) || 0) - (Number(a.msgCount) || 0);
     })[0];
-    const hasPriv = arr.some((x) => x.groupId === 'private');
+    const privItem = arr.find((x) => x.groupId === 'private') || null;
+    const hasPriv = Boolean(privItem);
     const groupRows = arr.filter((x) => x.groupId && x.groupId !== 'private');
     let scopeSummary = '';
     if (hasPriv && groupRows.length > 0) {
@@ -381,9 +385,6 @@ function mergeProfilesByUser(rows) {
     } else if (groupRows.length > 1) {
       scopeSummary = `${groupRows[0].groupName || ('群 ' + groupRows[0].groupId)} 等 ${groupRows.length} 个群`;
     }
-    const tags = [...new Set(arr.flatMap((x) => (Array.isArray(x.tags) ? x.tags : [])))].slice(0, 8);
-    const aliases = [...new Set(arr.flatMap((x) => (Array.isArray(x.aliases) ? x.aliases : [])))].slice(0, 8);
-    const jokes = [...new Set(arr.flatMap((x) => (Array.isArray(x.jokes) ? x.jokes : [])))].slice(0, 12);
     const pickFirst = (fn) => {
       for (const x of arr) {
         const v = fn(x);
@@ -393,30 +394,29 @@ function mergeProfilesByUser(rows) {
     };
     merged.push({
       ...primary,
-      nickname: pickFirst((x) => cleanRealNick(x.nickname)) || pickFirst((x) => cleanRealNick(x.qqNickname)) || primary.userId,
+      nickname: cleanRealNick(primary.nickname) || pickFirst((x) => cleanRealNick(x.nickname)) || pickFirst((x) => cleanRealNick(x.qqNickname)) || primary.userId,
       qqNickname: pickFirst((x) => cleanRealNick(x.qqNickname)) || primary.qqNickname || '',
       remark: pickFirst((x) => cleanDisplayName(x.remark)) || '',
-      summary: pickFirst((x) => String(x.summary || '').trim()),
-      relation: pickFirst((x) => String(x.relation || '').trim()),
-      dmNickname: pickFirst((x) => cleanRealNick(x.dmNickname)),
-      dmRelation: pickFirst((x) => String(x.dmRelation || '').trim()),
-      dmSummary: pickFirst((x) => String(x.dmSummary || '').trim()),
-      tags,
-      aliases,
-      jokes,
+      // 严格保持 primary 单一作用域自身的公开摘要/关系/标签/梗与好感，绝不把私聊梗或其他群标签混入主群对象导致保存污染
+      summary: String(primary.summary || '').trim(),
+      relation: String(primary.relation || '').trim(),
+      tags: Array.isArray(primary.tags) ? [...primary.tags] : [],
+      aliases: Array.isArray(primary.aliases) ? [...primary.aliases] : [],
+      jokes: Array.isArray(primary.jokes) ? [...primary.jokes] : [],
+      dmNickname: cleanRealNick(privItem?.dmNickname) || pickFirst((x) => cleanRealNick(x.dmNickname)),
+      dmRelation: String(privItem?.dmRelation || '').trim() || pickFirst((x) => String(x.dmRelation || '').trim()),
+      dmSummary: String(privItem?.dmSummary || '').trim() || pickFirst((x) => String(x.dmSummary || '').trim()),
       isFriend: arr.some((x) => x.isFriend),
       hasDm: arr.some((x) => x.hasDm),
       factCount: arr.reduce((mx, x) => Math.max(mx, Number(x.factCount) || 0), 0),
       msgCount: arr.reduce((sum, x) => sum + (Number(x.msgCount) || 0), 0),
       interactionCount: arr.reduce((sum, x) => sum + (Number(x.interactionCount) || 0), 0),
-      affinity: (() => {
-        const sortedAff = [...arr].sort((a, b) => (Number(b.affinityUpdatedAt) || 0) - (Number(a.affinityUpdatedAt) || 0) || Math.abs(Number(b.affinity) || 0) - Math.abs(Number(a.affinity) || 0));
-        return Number(sortedAff[0]?.affinity) || 0;
-      })(),
-      affinityLocked: arr.some((x) => Boolean(x.affinityLocked)),
+      affinity: Number(primary.affinity) || 0,
+      affinityLocked: Boolean(primary.affinityLocked),
       lastSeenAt: arr.reduce((mx, x) => Math.max(mx, Number(x.lastSeenAt) || 0), 0),
       updatedAt: arr.reduce((mx, x) => Math.max(mx, Number(x.updatedAt) || 0), 0),
       _mergedScopeLabel: scopeSummary,
+      _scopes: arr.map((x) => ({ groupId: x.groupId, groupName: x.groupName || '' })),
     });
   }
   return merged;
@@ -592,10 +592,18 @@ async function fetchSelectedMemberDetail(p) {
   }
 }
 
+let memPreviewReqSeq = 0;
+let memRawEventsReqSeq = 0;
+let memAffReqSeq = 0;
+let memAffConfigLoaded = false;
+let memRecallsReqSeq = 0;
+
 async function runSelectedMemberPreview(p) {
   const wrap = document.getElementById('memPreviewResultBox');
   const qEl = document.getElementById('memPreviewQuery');
   if (!wrap || !p) return;
+  const targetKey = profileKey(p);
+  const seq = ++memPreviewReqSeq;
   wrap.innerHTML = '<div class="mem-empty-hint">正在执行双通道召回预览…</div>';
   try {
     const qs = new URLSearchParams({
@@ -605,19 +613,24 @@ async function runSelectedMemberPreview(p) {
       mode: memUiState.previewMode,
     });
     const r = await api('/api/memory-v2/preview?' + qs.toString());
+    if (seq !== memPreviewReqSeq || memUiState.selectedKey !== targetKey) return;
+    const liveWrap = document.getElementById('memPreviewResultBox');
+    if (!liveWrap) return;
     const emptyTip = '（当前未命中高于阈值且可注入的记忆，可先补充摘要、提升好感>=10或写入事实后再试）';
     if (memUiState.previewMode === 'both') {
-      wrap.innerHTML = `<div class="mem-preview-dual">
+      liveWrap.innerHTML = `<div class="mem-preview-dual">
         <div><div class="meta" style="margin-bottom:6px">👥 群聊上下文注入预览（严格屏蔽私聊记忆）</div><pre class="mem-preview-pre">${esc(r?.groupPrompt || emptyTip)}</pre></div>
         <div><div class="meta" style="margin-bottom:6px">🔒 私聊上下文注入预览（含私聊专属与公开记忆）</div><pre class="mem-preview-pre">${esc(r?.dmPrompt || emptyTip)}</pre></div>
       </div>`;
     } else if (memUiState.previewMode === 'dm') {
-      wrap.innerHTML = `<pre class="mem-preview-pre">${esc(r?.dmPrompt || emptyTip)}</pre>`;
+      liveWrap.innerHTML = `<pre class="mem-preview-pre">${esc(r?.dmPrompt || emptyTip)}</pre>`;
     } else {
-      wrap.innerHTML = `<pre class="mem-preview-pre">${esc(r?.groupPrompt || emptyTip)}</pre>`;
+      liveWrap.innerHTML = `<pre class="mem-preview-pre">${esc(r?.groupPrompt || emptyTip)}</pre>`;
     }
   } catch {
-    wrap.innerHTML = '<div class="mem-empty-hint">预览失败，请检查桥接连接。</div>';
+    if (seq !== memPreviewReqSeq || memUiState.selectedKey !== targetKey) return;
+    const liveWrap = document.getElementById('memPreviewResultBox');
+    if (liveWrap) liveWrap.innerHTML = '<div class="mem-empty-hint">预览失败，请检查桥接连接。</div>';
   }
 }
 
@@ -1370,7 +1383,12 @@ function renderMemFactsList() {
   const det = memUiState.groupDetail;
   let facts = Array.isArray(det?.facts) && !memUiState.factsQuery
     ? det.facts
-    : (Array.isArray(memUiState.overview?.facts) ? memUiState.overview.facts : []).filter((f) => !memUiState.selectedGroupScope || f.scope === memUiState.selectedGroupScope || memUiState.factsQuery);
+    : (Array.isArray(memUiState.overview?.facts) ? memUiState.overview.facts : []).filter(
+        (f) => f
+          && f.visibility !== 'dm'
+          && !String(f.scope || '').startsWith('private:')
+          && (!memUiState.selectedGroupScope || f.scope === memUiState.selectedGroupScope),
+      );
   if (memUiState.factsCat) {
     facts = facts.filter((f) => (f.category || '其他') === memUiState.factsCat);
   }
@@ -1454,16 +1472,20 @@ async function loadMemConflictsTab() {
 async function loadRawEventsTimeline() {
   const listEl = document.getElementById('memRawEventsList');
   if (!listEl) return;
+  const seq = ++memRawEventsReqSeq;
+  const reqGroup = memUiState.eventsGroup;
   listEl.innerHTML = '<div class="mem-empty-hint">加载 L0 原始消息流中…</div>';
   try {
     const qs = new URLSearchParams({ limit: '50' });
-    if (memUiState.eventsGroup) qs.set('groupId', memUiState.eventsGroup);
+    if (reqGroup) qs.set('groupId', reqGroup);
     const r = await api('/api/memory-v2/events?' + qs.toString());
+    if (seq !== memRawEventsReqSeq || reqGroup !== memUiState.eventsGroup) return;
     const rows = Array.isArray(r?.events) ? r.events : [];
     listEl.innerHTML = rows.length
       ? rows.map((ev) => `<div class="mem-event-row${ev.isSelf ? ' is-self' : ''}"><div style="flex:1;min-width:0"><div><b>${esc(ev.nickname || ev.userId || '未知')}</b> <span class="meta">(${esc(ev.scope)})</span>：${esc(ev.text)}</div><div class="meta">${formatMemTime(ev.createdAt)}</div></div></div>`).join('')
       : '<div class="mem-empty-hint">当前筛选条件下暂无 L0 原始消息记录。</div>';
   } catch {
+    if (seq !== memRawEventsReqSeq) return;
     listEl.innerHTML = '<div class="mem-empty-hint">加载 L0 消息流失败。</div>';
   }
 }
@@ -1557,9 +1579,10 @@ async function refreshSqliteMemoryOverview() {
   } catch {}
 }
 
-async function loadMemAffectionTab() {
+async function loadMemAffectionTab({ fillConfig = false } = {}) {
   const wrap = document.getElementById('affTableWrap');
   if (!wrap) return;
+  const seq = ++memAffReqSeq;
   try {
     const qs = new URLSearchParams();
     if (memUiState.affGroupId) qs.set('groupId', memUiState.affGroupId);
@@ -1567,7 +1590,7 @@ async function loadMemAffectionTab() {
     if (memUiState.affLockedOnly) qs.set('locked', '1');
     if (memUiState.affSearch.trim()) qs.set('q', memUiState.affSearch.trim());
     const r = await api('/api/memory-v2/affection' + (qs.toString() ? `?${qs.toString()}` : ''));
-    if (!r?.ok) return;
+    if (seq !== memAffReqSeq || !r?.ok) return;
     memUiState.affData = r;
 
     // 同步群下拉框
@@ -1582,19 +1605,22 @@ async function loadMemAffectionTab() {
       gSel.value = groups.includes(memUiState.affGroupId) ? memUiState.affGroupId : '';
     }
 
-    // 填充阻尼参数表单
-    const ac = r.config || {};
-    const setChk = (id, v) => { const el = document.getElementById(id); if (el) el.checked = Boolean(v); };
-    const setVal = (id, v) => { const el = document.getElementById(id); if (el && v !== undefined) el.value = String(v); };
-    setChk('affCfgEnabled', ac.enabled !== false);
-    setChk('affCfgLlmEval', ac.llmEvalEnabled !== false);
-    setChk('affCfgInjectStyle', ac.injectPromptStyle !== false);
-    setChk('affCfgAutoBg', ac.autoBackgroundEval === true);
-    setVal('affCfgHighThreshold', ac.highDamperThreshold ?? 40);
-    setVal('affCfgHighMultiplier', ac.highDamperMultiplier ?? 0.5);
-    setVal('affCfgSpiralLimit', ac.negativeSpiralLimit ?? 2);
-    setVal('affCfgDailyMaxDrop', ac.dailyMaxDrop ?? 12);
-    setVal('affCfgWarmupCap', ac.passiveWarmupCap ?? 24);
+    // 仅首次或显式刷新时填充阻尼参数表单，防止搜索/切群冲掉用户未保存的编辑
+    if (fillConfig || !memAffConfigLoaded) {
+      const ac = r.config || {};
+      const setChk = (id, v) => { const el = document.getElementById(id); if (el) el.checked = Boolean(v); };
+      const setVal = (id, v) => { const el = document.getElementById(id); if (el && v !== undefined) el.value = String(v); };
+      setChk('affCfgEnabled', ac.enabled !== false);
+      setChk('affCfgLlmEval', ac.llmEvalEnabled !== false);
+      setChk('affCfgInjectStyle', ac.injectPromptStyle !== false);
+      setChk('affCfgAutoBg', ac.autoBackgroundEval === true);
+      setVal('affCfgHighThreshold', ac.highDamperThreshold ?? 40);
+      setVal('affCfgHighMultiplier', ac.highDamperMultiplier ?? 0.5);
+      setVal('affCfgSpiralLimit', ac.negativeSpiralLimit ?? 2);
+      setVal('affCfgDailyMaxDrop', ac.dailyMaxDrop ?? 12);
+      setVal('affCfgWarmupCap', ac.passiveWarmupCap ?? 24);
+      memAffConfigLoaded = true;
+    }
 
     // 渲染六级关系分布筛选条
     const sc = r.stageCounts || {};
@@ -1765,9 +1791,12 @@ async function loadMemAffectionTab() {
         });
 
         tr.querySelector('[data-aff-jump-btn]')?.addEventListener('click', () => {
-          memUiState.groupId = '';
+          const targetGid = String(gid || '');
+          memUiState.groupId = targetGid;
+          const gSel = document.getElementById('memGroupFilter');
+          if (gSel) gSel.value = targetGid;
           memUiState.filter = 'all';
-          memUiState.selectedKey = `${gid}:${uid}`;
+          memUiState.selectedKey = `${targetGid}:${uid}`;
           memUiState.memberDetail = null;
           setMemTopTab('users');
           renderMemMemberList();
@@ -1829,7 +1858,7 @@ document.getElementById('affSearchInput')?.addEventListener('input', (ev) => {
   void loadMemAffectionTab();
 });
 document.getElementById('affRefreshBtn')?.addEventListener('click', () => {
-  void loadMemAffectionTab();
+  void loadMemAffectionTab({ fillConfig: true });
 });
 document.getElementById('affCfgSaveBtn')?.addEventListener('click', async function () {
   this.disabled = true;
@@ -2088,11 +2117,13 @@ async function loadMemRecallsTab() {
   const listEl = document.getElementById('memRecallsList');
   const cntBadge = document.getElementById('memTabRecallsCnt');
   const scope = document.getElementById('memRecallsScopeInput')?.value?.trim() || '';
+  const seq = ++memRecallsReqSeq;
   if (listEl) listEl.innerHTML = '<div class="mem-empty-hint">正在加载最近唤醒记忆注入日志…</div>';
   try {
     const q = new URLSearchParams({ limit: '40' });
     if (scope) q.set('scope', scope);
     const r = await api(`/api/memory-v2/recalls?${q.toString()}`);
+    if (seq !== memRecallsReqSeq) return;
     const recalls = Array.isArray(r?.recalls) ? r.recalls : [];
     if (cntBadge) cntBadge.textContent = String(recalls.length);
     if (!listEl) return;

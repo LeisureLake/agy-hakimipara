@@ -5690,9 +5690,9 @@ async function main() {
       currentEmbeddingModelLabel,
       getMemContactsCached,
       sanitizeDisplayName,
-      getRoleName: () => {
-        const r = readRoleState();
-        return String(r?.role || '哈基米').trim() || '哈基米';
+      getRoleName: (sessionKey) => {
+        const r = sessionKey ? resolveSessionRole(sessionKey) : readRoleState()?.role;
+        return String(r || '哈基米').trim() || '哈基米';
       },
       sharedMemory,
       normalizeSharedMemoryConfig,
@@ -8603,7 +8603,7 @@ async function main() {
     st.activeExitAt = now;
     // 先取消尚未触发的旧回复/补刀定时器，避免退场期间再冒出旧发言
     cancelSocialTimers(key);
-    const roleHint = currentRoleHint();
+    const roleHint = currentRoleHint(key);
     const promptText = buildActiveExitPrompt(key, roleHint);
     scheduleSocialReply(
       key, promptText,
@@ -8731,7 +8731,7 @@ async function main() {
         ? `【会话身份与令牌】key="${key}"，token="${getSocialV2State(key).agentToken}"（如需调用 qq_shared_memory_add / qq_shared_memory_list 跨端记录约定，请传入此 key 与 token）\n\n`
         : '';
       if (rotatedReason) {
-        const roleHint = currentRoleHint();
+        const roleHint = currentRoleHint(key);
         const ctxBlock = buildContextBlock(key);
         promptText = [
           roleHint || '',
@@ -8866,7 +8866,7 @@ async function main() {
               st.proactiveNextCheckAt = now + randInt(Number(cfg.social?.proactiveCheckMinMs ?? 2700000), Number(cfg.social?.proactiveCheckMaxMs ?? 5400000));
               if (Math.random() < Number(cfg.social?.proactiveProbability ?? 0.2)) {
                 enterActive(key);
-                const roleHint = currentRoleHint();
+                const roleHint = currentRoleHint(key);
                 const promptText = buildProactivePrompt(key, roleHint);
                 scheduleSocialReply(
                   key, promptText,
@@ -8982,7 +8982,7 @@ async function main() {
         log(`摘要投喂创建会话失败 (${k}): ${error?.message ?? error}`);
         continue;
       }
-      const roleHint = currentRoleHint();
+      const roleHint = currentRoleHint(k);
       const summaryText = `${roleHint ? roleHint + '\n\n' : ''}【群聊摘要】过去一段时间群里发生了这些（你未逐条参与）：\n${lines}\n\n【最近对话】\n${buildContextBlock(k)}\n\n你不需要回复，只需记住这些内容，后续聊天会更自然。`;
       const silentId = Date.now() + '-' + Math.random().toString(36).slice(2, 8);
       social.silentTurns.set(sessionId, [...(social.silentTurns.get(sessionId) ?? []), { id: silentId, ts: Date.now() }]);
@@ -9725,8 +9725,7 @@ async function main() {
           try {
             const det = uid ? sqliteMemory.getMemberDetail({ groupId: gid, userId: uid }) : null;
             if (det?.profile?.affinityLocked) return;
-            const roleObj = readRoleState();
-            const roleName = String(roleObj?.role || '哈基米').trim() || '哈基米';
+            const roleName = String(resolveSessionRole(key) || '哈基米').trim() || '哈基米';
             const evalOut = await semanticAux.evaluateAffectionWithLlm({
               roleName,
               nickname: nick || uid,
@@ -11254,7 +11253,8 @@ async function main() {
       }
       if (plainContent === '/status') {
         const rs = readRoleState();
-        await sendToQQ(key, `会话 ${state.sessions[key] ?? '未创建'}；白名单 ${allowed(kind, id, cfg) ? '通过' : '拦截'}；角色 ${rs.role ?? '无'}；模式 ${rs.mode}`);
+        const effRole = resolveSessionRole(key);
+        await sendToQQ(key, `会话 ${state.sessions[key] ?? '未创建'}；白名单 ${allowed(kind, id, cfg) ? '通过' : '拦截'}；角色 ${effRole ?? '无'}；模式 ${rs.mode}`);
         return;
       }
       if (plainContent === '/role' || plainContent.startsWith('/role ')) {
@@ -11580,7 +11580,6 @@ async function main() {
 
       // 触发成功：进入活跃，贴最近上下文 + 当前消息 + 人格（仅此一次），让 AI 回复
       enterActive(key);
-      const roleHint = currentRoleHint();
       const currentLine = (isOwner && kind === 'private') ? `【管理员】${sanitizeUntrustedText(sender)}：${sanitizeUntrustedText(textContent)}` : `${sanitizeUntrustedText(sender)}：${sanitizeUntrustedText(textContent)}`;
       const directionHint = textContent.includes('[引用') ? DIRECTION_HINT + '\n' : '';
       const replyInstruction = direct

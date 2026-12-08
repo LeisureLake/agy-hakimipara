@@ -129,11 +129,18 @@ function renderUsageChart(series) {
   noteEl.textContent = notes.join(' ');
 }
 
+let usageChartReqSeq = 0;
+let usageTurnsReqSeq = 0;
+
 async function refreshUsageChart() {
+  const reqHours = usageChartHours;
+  const seq = ++usageChartReqSeq;
   try {
-    const r = await api(`/api/tokens/series?hours=${usageChartHours}`);
+    const r = await api(`/api/tokens/series?hours=${reqHours}`);
+    if (seq !== usageChartReqSeq || reqHours !== usageChartHours) return;
     renderUsageChart(r);
   } catch (error) {
+    if (seq !== usageChartReqSeq || reqHours !== usageChartHours) return;
     document.getElementById('usageChart').textContent = `走势读取失败：${error?.message || '未知错误'}`;
   }
 }
@@ -449,15 +456,20 @@ async function refreshUsage() {
 async function refreshUsageTurns({ animate = false } = {}) {
   const box = document.getElementById('usageTurns');
   if (!usageSelectedKey) {
+    usageTurnsReqSeq += 1;
     box.innerHTML = '<span class="meta">选择一个会话后加载逐轮明细…</span>';
     box.dataset.loaded = '';
     return;
   }
+  const reqKey = usageSelectedKey;
+  const seq = ++usageTurnsReqSeq;
   try {
-    const r = await api('/api/tokens/turns?key=' + encodeURIComponent(usageSelectedKey) + '&limit=200');
+    const r = await api('/api/tokens/turns?key=' + encodeURIComponent(reqKey) + '&limit=200');
+    if (seq !== usageTurnsReqSeq || reqKey !== usageSelectedKey) return;
     renderUsageTurns(r, { animate });
     box.dataset.loaded = '1';
   } catch (error) {
+    if (seq !== usageTurnsReqSeq || reqKey !== usageSelectedKey) return;
     box.innerHTML = `<span class="meta err">读取失败：${esc(error?.message || '未知错误')}</span>`;
     box.dataset.loaded = '';
   }

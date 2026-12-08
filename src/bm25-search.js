@@ -155,8 +155,19 @@ export function selectHybridMemories(allItems, opts = {}) {
   const getText = typeof opts.getText === 'function' ? opts.getText : (x) => String(x?.content ?? x?.text ?? '');
   const queryText = String(opts.queryText || '').trim();
 
-  if (list.length <= limit) {
+  if (!queryText && list.length <= limit) {
     return [...list].sort((a, b) => (Number(isPinned(b)) - Number(isPinned(a))) || (getTime(b) - getTime(a)));
+  }
+
+  if (queryText && list.length <= limit) {
+    const ranked = rankByBm25(list, queryText, { getText, minScore: 0.05 });
+    const scoreMap = new Map(ranked.map((r) => [r.item, r.score]));
+    return [...list].sort((a, b) => {
+      const sa = scoreMap.get(a) || 0;
+      const sb = scoreMap.get(b) || 0;
+      if (sa !== sb) return sb - sa;
+      return (Number(isPinned(b)) - Number(isPinned(a))) || (getTime(b) - getTime(a));
+    });
   }
 
   const chosen = [];

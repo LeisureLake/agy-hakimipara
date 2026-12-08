@@ -1023,15 +1023,20 @@ function fillSharedMemoryForm(cfg) {
   smFormInitialized = true;
 }
 
+let smListReqSeq = 0;
+
 async function refreshSharedMemory({ fillForm = false } = {}) {
   const box = document.getElementById('smEntryList');
   if (!box) return;
+  const reqFilter = smCurrentFilter;
+  const seq = ++smListReqSeq;
   try {
     const q = new URLSearchParams();
-    if (smCurrentFilter === 'owner' || smCurrentFilter === 'public') q.set('visibility', smCurrentFilter);
-    else if (smCurrentFilter === 'group_fun') q.set('category', 'group_fun');
+    if (reqFilter === 'owner' || reqFilter === 'public') q.set('visibility', reqFilter);
+    else if (reqFilter === 'group_fun') q.set('category', 'group_fun');
     q.set('limit', '100');
     const r = await api('/api/shared-memory/admin/list?' + q.toString());
+    if (seq !== smListReqSeq || reqFilter !== smCurrentFilter) return;
     if (!r || !r.ok) {
       box.innerHTML = `<span class="meta err">读取失败：${esc(r?.error || '未知错误')}</span>`;
       return;
@@ -1128,6 +1133,7 @@ async function refreshSharedMemory({ fillForm = false } = {}) {
       box.appendChild(row);
     }
   } catch (err) {
+    if (seq !== smListReqSeq || reqFilter !== smCurrentFilter) return;
     box.innerHTML = `<span class="meta err">加载失败：${esc(err?.message ?? err)}</span>`;
   }
 }
@@ -1234,12 +1240,14 @@ document.getElementById('cgSaveBtn')?.addEventListener('click', async function (
   msgEl.textContent = '保存中…';
   msgEl.className = 'meta';
   try {
+    const rawIdle = String(document.getElementById('cgIdleMinutes')?.value ?? '').trim();
+    const rawCarry = String(document.getElementById('cgCarryover')?.value ?? '').trim();
     const payload = {
       enabled: document.getElementById('cgEnabled').checked,
       maxContextTokens: Number(document.getElementById('cgMaxTokens').value) || 80000,
       maxTurnsPerConv: Number(document.getElementById('cgMaxTurns').value) || 25,
-      idleResetMinutes: Number(document.getElementById('cgIdleMinutes').value ?? 55),
-      carryoverMessages: Number(document.getElementById('cgCarryover').value ?? 14),
+      idleResetMinutes: rawIdle === '' ? 55 : Number(rawIdle),
+      carryoverMessages: rawCarry === '' ? 14 : Number(rawCarry),
     };
     const r = await api('/api/context-guard', 'POST', { contextGuard: payload });
     if (r.ok && r.contextGuard) {

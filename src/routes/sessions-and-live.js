@@ -567,12 +567,12 @@ export function createSessionsAndLiveRoutes(ctx) {
       let identityLine = '';
       let tokenLine = `【目标会话】${key}\n\n`;
       if (isV2) {
-        const roleState = ctx.readRoleState();
-        if (roleState.role) {
+        const activeRole = typeof ctx.resolveSessionRole === 'function' ? ctx.resolveSessionRole(key) : (ctx.readRoleState()?.role ?? null);
+        if (activeRole) {
           const rolePick = ctx.roleForWake(key);
-          log(`[role] 实时围观插话提示词：${rolePick.full ? `全量角色卡（${rolePick.text.length} 字符）` : '一行提醒'}「${roleState.role}」`);
+          log(`[role] 实时围观插话提示词：${rolePick.full ? `全量角色卡（${rolePick.text.length} 字符）` : '一行提醒'}「${activeRole}」`);
           roleLine = rolePick.full
-            ? `【当前角色】${roleState.role}\n【角色卡 —— 以下是你的设定，必须按它说话，不要复述这份卡】\n${rolePick.text || '（角色卡为空，按仿真提示词行动）'}\n【角色卡结束】\n\n`
+            ? `【当前角色】${activeRole}\n【角色卡 —— 以下是你的设定，必须按它说话，不要复述这份卡】\n${rolePick.text || '（角色卡为空，按仿真提示词行动）'}\n【角色卡结束】\n\n`
             : `${rolePick.text}\n\n`;
         }
         identityLine = ctx.selfIdentityTextV2();
@@ -660,12 +660,12 @@ export function createSessionsAndLiveRoutes(ctx) {
         return true;
       }
       const isV2 = currentMode === 'reserved2';
-      const roleState = ctx.readRoleState();
+      const activeRole = typeof ctx.resolveSessionRole === 'function' ? ctx.resolveSessionRole(key) : (ctx.readRoleState()?.role ?? null);
       const rolePick = ctx.roleForWake(key);
-      if (roleState.role) log(`[role] 操作者提示词：${rolePick.full ? `全量角色卡（${rolePick.text.length} 字符）` : '一行提醒'}「${roleState.role}」`);
-      const roleLine = roleState.role
+      if (activeRole) log(`[role] 操作者提示词：${rolePick.full ? `全量角色卡（${rolePick.text.length} 字符）` : '一行提醒'}「${activeRole}」`);
+      const roleLine = activeRole
         ? (rolePick.full
-          ? `【当前角色】${roleState.role}\n【角色卡 —— 以下是你的设定，必须按它说话，不要复述这份卡】\n${rolePick.text || '（角色卡为空，按仿真提示词行动）'}\n【角色卡结束】\n\n`
+          ? `【当前角色】${activeRole}\n【角色卡 —— 以下是你的设定，必须按它说话，不要复述这份卡】\n${rolePick.text || '（角色卡为空，按仿真提示词行动）'}\n【角色卡结束】\n\n`
           : `${rolePick.text}\n\n`)
         : '';
       let tokenLine = `【目标会话】${key}\n\n`;

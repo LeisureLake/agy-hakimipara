@@ -1,6 +1,7 @@
 // ── 发言模式（reserved2）配置 ─────────────────────────────────────────
 let v2MeasuredInitTokens = null;
 let v2CustomPresetCache = null;
+let v2ConfigLoadedOnce = false;
 
 function formatCustomPresetSavedAt(ts) {
   const n = Number(ts);
@@ -171,8 +172,8 @@ async function loadV2Config() {
     const w = c.wake || {};
     document.getElementById('v2WakeDefaultMode').value = w.defaultMode === 'active' ? 'active' : 'diving';
     document.getElementById('v2RecDefaultInfinite').checked = w.recommendedDefaultInfinite !== false;
-    document.getElementById('v2RecSleepMin').value = Math.round((w.recommendedSleepMinMs || 300000) / 60000);
-    document.getElementById('v2RecSleepMax').value = Math.round((w.recommendedSleepMaxMs || 7200000) / 60000);
+    document.getElementById('v2RecSleepMin').value = Math.round((w.recommendedSleepMinMs ?? 300000) / 60000);
+    document.getElementById('v2RecSleepMax').value = Math.round((w.recommendedSleepMaxMs ?? 7200000) / 60000);
     document.getElementById('v2RecProb').value = w.recommendedProbability ?? 0.05;
     document.getElementById('v2RecKeywords').value = (w.recommendedKeywords || []).join(', ');
     document.getElementById('v2RecAt').checked = w.recommendedAtMention !== false;
@@ -180,8 +181,8 @@ async function loadV2Config() {
     document.getElementById('v2RecQuestion').checked = w.recommendedQuestion !== false;
     document.getElementById('v2RecPoke').checked = w.recommendedPoke !== false;
     document.getElementById('v2WakeHint').value = w.recommendedHint || '';
-    document.getElementById('v2SleepMinMs').value = Math.round((w.sleepMinMs || 60000) / 1000);
-    document.getElementById('v2SleepMaxMs').value = Math.round((w.sleepMaxMs || 0) / 1000);
+    document.getElementById('v2SleepMinMs').value = Math.round((w.sleepMinMs ?? 60000) / 1000);
+    document.getElementById('v2SleepMaxMs').value = Math.round((w.sleepMaxMs ?? 0) / 1000);
     document.getElementById('v2MaxWakeMin').value = w.maxWakePerMinute ?? 1;
     document.getElementById('v2MaxWakeHour').value = w.maxWakePerHour ?? 12;
     document.getElementById('v2BatchWindowMs').value = w.batchWindowMs ?? 8000;
@@ -226,14 +227,14 @@ async function loadV2Config() {
     document.getElementById('v2WaitMaxMs').value = wt.maxMs ?? 600000;
     document.getElementById('v2WaitDefaultQuietMs').value = wt.defaultQuietMs ?? 8000;
     document.getElementById('v2MinQuietAfterNewMs').value = wt.minQuietAfterNewMs ?? 10000;
-    document.getElementById('v2AutoReplyCheckSec').value = Math.round((c.autoReplyCheckMs || 30000) / 1000);
+    document.getElementById('v2AutoReplyCheckSec').value = Math.round((c.autoReplyCheckMs ?? 30000) / 1000);
     const pa = c.proactive || {};
     document.getElementById('v2ProactiveEnabled').checked = pa.enabled === true;
     const paOwnerEl = document.getElementById('v2ProactiveOwnerPrivate');
     if (paOwnerEl) paOwnerEl.checked = pa.ownerPrivateEnabled === true;
-    document.getElementById('v2ProactiveIntervalMin').value = Math.round((pa.checkIntervalMinMs || 1800000) / 60000);
-    document.getElementById('v2ProactiveIntervalMax').value = Math.round((pa.checkIntervalMaxMs || 5400000) / 60000);
-    document.getElementById('v2ProactiveIdleThreshold').value = Math.round((pa.idleThresholdMs || 900000) / 60000);
+    document.getElementById('v2ProactiveIntervalMin').value = Math.round((pa.checkIntervalMinMs ?? 1800000) / 60000);
+    document.getElementById('v2ProactiveIntervalMax').value = Math.round((pa.checkIntervalMaxMs ?? 5400000) / 60000);
+    document.getElementById('v2ProactiveIdleThreshold').value = Math.round((pa.idleThresholdMs ?? 900000) / 60000);
     document.getElementById('v2ProactiveProbability').value = pa.probability ?? 0.3;
     renderV2CustomPresetCard(c.customPreset || null);
     const curProb = Number(w.recommendedProbability ?? 0.05);
@@ -247,7 +248,7 @@ async function loadV2Config() {
     syncV2PresetCards(activeEcoPreset);
     const stk = c.sticker || {};
     document.getElementById('v2StickerEnabled').checked = stk.enabled !== false;
-    document.getElementById('v2StickerSyncTtlSec').value = Math.round((stk.syncTtlMs || 60000) / 1000);
+    document.getElementById('v2StickerSyncTtlSec').value = Math.round((stk.syncTtlMs ?? 60000) / 1000);
     document.getElementById('v2StickerMaxList').value = stk.maxListCount ?? 100;
     document.getElementById('v2StickerPromptMax').value = stk.promptMaxStickers ?? 8;
     document.getElementById('v2StickerIncludePrompt').checked = stk.includeInPrompt !== false;
@@ -301,6 +302,7 @@ async function loadV2Config() {
     void fetchV2MeasuredPromptAudit();
     renderV2FeatureHub();
     void refreshV2HubSlangCfg();
+    v2ConfigLoadedOnce = true;
   } catch {}
 }
 
@@ -308,7 +310,17 @@ async function saveV2Config(options = {}) {
   const shouldSyncCustom = options?.syncCustomPreset !== false;
   const tools = {};
   document.querySelectorAll('[data-v2-tool]').forEach(el => { tools[el.dataset.v2Tool] = el.checked; });
+  const concEl = document.getElementById('v2ConcurrencySlider');
+  const maxConcurrentTurns = (concEl && concEl.value !== '')
+    ? (() => {
+        const raw = Number(concEl.value);
+        if (!Number.isFinite(raw)) return 2;
+        const n = Math.round(raw);
+        return n <= 0 ? 0 : Math.min(16, Math.max(1, n));
+      })()
+    : undefined;
   const body = {
+    ...(maxConcurrentTurns !== undefined ? { maxConcurrentTurns } : {}),
     enabled: document.getElementById('v2Enabled').checked,
     agentPreset: document.getElementById('v2AgentPreset').value.trim(),
     provideRecommendations: document.getElementById('v2ProvideRecommendations').checked,
@@ -614,6 +626,9 @@ function formatWakeStatus(r) {
   lines.push(`<div><b>未读：</b>${Number(r.unreadCount) || 0} 条</div>`);
   return '<div style="padding:8px">' + lines.join('') + '</div>';
 }
+let v2WakeStatusReqSeq = 0;
+let v2InitPromptReqSeq = 0;
+
 function loadV2WakeStatus() {
   const keyEl = document.getElementById('v2WakeKey');
   const msg = document.getElementById('v2WakeStatusMsg');
@@ -621,15 +636,18 @@ function loadV2WakeStatus() {
   if (!keyEl || !msg || !out) return;
   const key = keyEl.value.trim();
   if (!key) { msg.textContent = '请输入会话 key'; msg.className = 'meta err'; return; }
+  const seq = ++v2WakeStatusReqSeq;
   msg.textContent = '加载中…';
   msg.className = 'meta';
   return api('/api/socialV2/state?key=' + encodeURIComponent(key))
     .then(r => {
+      if (seq !== v2WakeStatusReqSeq || keyEl.value.trim() !== key) return;
       out.innerHTML = formatWakeStatus(r);
       msg.textContent = r.ok ? '✅ 已加载' : ('❌ ' + (r.error || '失败'));
       msg.className = r.ok ? 'meta ok' : 'meta err';
     })
     .catch(e => {
+      if (seq !== v2WakeStatusReqSeq || keyEl.value.trim() !== key) return;
       msg.textContent = '❌ ' + (e.message || e);
       msg.className = 'meta err';
     });
@@ -668,9 +686,11 @@ function renderV2InitPromptEntries(entries) {
 async function loadV2InitialPrompt() {
   if (!v2InitPromptTextEl) return;
   const key = v2InitPromptKeyValue();
+  const seq = ++v2InitPromptReqSeq;
   setV2InitPromptMsg('加载中…');
   try {
     const r = await api('/api/socialV2/initial-prompt' + (key ? '?key=' + encodeURIComponent(key) : ''));
+    if (seq !== v2InitPromptReqSeq || v2InitPromptKeyValue() !== key) return;
     if (!r.ok) { setV2InitPromptMsg('❌ ' + (r.error || '失败'), 'err'); return; }
     applyV2InitPromptMax(r.maxChars);
     const readOnly = r.writable === false;
@@ -690,6 +710,7 @@ async function loadV2InitialPrompt() {
     if (readOnly) setV2InitPromptMsg('⚠️ 文件不可写（只读降级）：能看不能存', 'err');
     else setV2InitPromptMsg(r.exists ? '✅ 已加载' : '（空）', r.exists ? 'ok' : '');
   } catch (e) {
+    if (seq !== v2InitPromptReqSeq || v2InitPromptKeyValue() !== key) return;
     setV2InitPromptMsg('❌ ' + (e.message || e), 'err');
   }
 }
@@ -1598,7 +1619,7 @@ document.getElementById('v2TtsSaveBtn')?.addEventListener('click', async functio
   try {
     const r = await api('/api/voice/tts/config', 'POST', { config: collectTtsConfigFromForm() });
     if (r?.ok && r.config) {
-      for (const kid of ['v2TtsDoubaoKey', 'v2TtsGeminiKey', 'v2TtsOpenaiKey']) {
+      for (const kid of ['v2TtsDoubaoKey', 'v2TtsGeminiKey', 'v2TtsGcKey', 'v2TtsOpenaiKey']) {
         const kel = document.getElementById(kid);
         if (kel) kel.value = '';
       }

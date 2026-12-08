@@ -101,13 +101,61 @@ export function createSocialV2CoreRoutes(ctx) {
     return val === undefined ? undefined : JSON.parse(JSON.stringify(val));
   }
 
+  const SOCIAL_V2_SUB_OBJECTS = [
+    'tools',
+    'wake',
+    'send',
+    'wait',
+    'proactive',
+    'sticker',
+    'feedback',
+    'context',
+    'voice',
+    'repeatChain',
+    'longForward',
+    'groupWelcome',
+    'silenceJudge',
+    'affection',
+    'trpg',
+    'factCheck',
+  ];
+
+  function isPlainObj(x) {
+    return Boolean(x && typeof x === 'object' && !Array.isArray(x));
+  }
+
+  function mergeBaseSocialV2(runtimeV2, fileV2) {
+    const rt = isPlainObj(runtimeV2) ? runtimeV2 : {};
+    const fv = isPlainObj(fileV2) ? fileV2 : {};
+    const out = { ...rt, ...fv };
+    for (const sub of SOCIAL_V2_SUB_OBJECTS) {
+      if (isPlainObj(rt[sub]) || isPlainObj(fv[sub])) {
+        out[sub] = { ...(isPlainObj(rt[sub]) ? rt[sub] : {}), ...(isPlainObj(fv[sub]) ? fv[sub] : {}) };
+      }
+    }
+    if (isPlainObj(rt.sticker?.collect) || isPlainObj(fv.sticker?.collect)) {
+      out.sticker = {
+        ...(isPlainObj(out.sticker) ? out.sticker : {}),
+        collect: { ...(isPlainObj(rt.sticker?.collect) ? rt.sticker.collect : {}), ...(isPlainObj(fv.sticker?.collect) ? fv.sticker.collect : {}) },
+      };
+    }
+    if (isPlainObj(rt.voice?.tts) || isPlainObj(fv.voice?.tts)) {
+      out.voice = {
+        ...(isPlainObj(out.voice) ? out.voice : {}),
+        tts: { ...(isPlainObj(rt.voice?.tts) ? rt.voice.tts : {}), ...(isPlainObj(fv.voice?.tts) ? fv.voice.tts : {}) },
+      };
+    }
+    return out;
+  }
+
   function buildCustomPresetSnapshot(file) {
-    const srcV2 = (ctx.cfg?.socialV2 && typeof ctx.cfg.socialV2 === 'object' && !Array.isArray(ctx.cfg.socialV2))
-      ? ctx.cfg.socialV2
-      : ((file?.socialV2 && typeof file.socialV2 === 'object') ? file.socialV2 : {});
+    const srcV2 = mergeBaseSocialV2(ctx.cfg?.socialV2, file?.socialV2);
     const v2Snap = {};
     for (const k of CUSTOM_PRESET_V2_KEYS) {
       if (srcV2[k] !== undefined) v2Snap[k] = clonePlainJson(srcV2[k]);
+    }
+    if (isPlainObj(v2Snap.wake)) {
+      delete v2Snap.wake.sessionHintOverrides;
     }
     const srcSlang = (ctx.cfg?.slang && typeof ctx.cfg.slang === 'object')
       ? ctx.cfg.slang
@@ -215,46 +263,57 @@ export function createSocialV2CoreRoutes(ctx) {
       // setStickerRemark / sendVoice 静默打开**（它们默认 false 是有意的：一个是风险操作，
       // 一个是需要先准备语音库的强表达）。cfg.socialV2 是「文件 + 默认值」深度合并后的运行时配置，
       // 用它兜底才和真正生效的设置一致（也就不会再出现"文件里没有 → 保存一次就变了"）。
-      const fileV2 = (file.socialV2 && typeof file.socialV2 === 'object' && !Array.isArray(file.socialV2))
-        ? file.socialV2
-        : null;
-      const current = fileV2 ?? ((ctx.cfg.socialV2 && typeof ctx.cfg.socialV2 === 'object') ? ctx.cfg.socialV2 : {});
+      const fileV2 = isPlainObj(file.socialV2) ? file.socialV2 : null;
+      const current = mergeBaseSocialV2(ctx.cfg.socialV2, fileV2);
       const merged = { ...current, ...body };
       // 子对象必须是非 null 对象；null/数组/基本类型会覆盖默认值导致工具开关被绕过，这里直接保留当前值。
-      for (const sub of ['tools', 'wake', 'send', 'wait', 'proactive', 'sticker', 'feedback', 'context', 'voice', 'affection', 'trpg', 'factCheck']) {
-        if (body[sub] !== undefined && (body[sub] === null || typeof body[sub] !== 'object' || Array.isArray(body[sub]))) {
+      for (const sub of SOCIAL_V2_SUB_OBJECTS) {
+        if (body[sub] !== undefined && !isPlainObj(body[sub])) {
           merged[sub] = current[sub] ?? {};
         }
       }
-      if (body.factCheck && typeof body.factCheck === 'object' && !Array.isArray(body.factCheck)) {
+      if (isPlainObj(body.factCheck)) {
         merged.factCheck = normalizeFactCheckConfig(body.factCheck, current.factCheck);
       }
-      if (body.trpg && typeof body.trpg === 'object' && !Array.isArray(body.trpg)) {
+      if (isPlainObj(body.trpg)) {
         merged.trpg = normalizeTrpgConfig(body.trpg, current.trpg);
       }
-      if (body.affection && typeof body.affection === 'object' && !Array.isArray(body.affection)) {
+      if (isPlainObj(body.affection)) {
         merged.affection = normalizeAffectionConfig(body.affection, current.affection);
         ctx.sqliteMemory?.setAffectionConfig?.(merged.affection);
       }
       // 可执行文件位置只接受本机配置/环境变量，HTTP 配置接口不能更换运行的程序。
-      if (body.voice && typeof body.voice === 'object' && !Array.isArray(body.voice)) {
+      if (isPlainObj(body.voice)) {
         if (Object.prototype.hasOwnProperty.call(body.voice, 'ffmpegPath')) {
           sendJson({ ok: false, error: 'ffmpegPath 只能在本机 config.json 或 FFMPEG_PATH 中配置' }, 400);
           return true;
         }
-        const currentVoice = ctx.cfg.socialV2?.voice ?? {};
-        merged.voice = { ...currentVoice, ...body.voice, ffmpegPath: currentVoice.ffmpegPath ?? '' };
+        const currentVoice = isPlainObj(current.voice) ? current.voice : {};
+        const nextTts = isPlainObj(body.voice.tts)
+          ? normalizeTtsConfig(body.voice.tts, currentVoice.tts ?? {})
+          : currentVoice.tts;
+        merged.voice = {
+          ...currentVoice,
+          ...body.voice,
+          ffmpegPath: currentVoice.ffmpegPath ?? '',
+          ...(nextTts !== undefined ? { tts: nextTts } : {}),
+        };
       }
       if (merged.autoReplyCheckMs !== undefined) {
         const n = Number(merged.autoReplyCheckMs);
         merged.autoReplyCheckMs = Number.isFinite(n) ? Math.max(1000, Math.round(n)) : (current.autoReplyCheckMs ?? 30000);
       }
-      // tools：只接受布尔开关
+      // tools：只接受布尔开关（setStickerRemark 与 sendVoice 默认必须为 false）
+      const defaultOffTools = new Set(['setStickerRemark', 'sendVoice']);
       const toolFlags = ['getPrompt', 'getUnread', 'getRecent', 'socialState', 'sendGroup', 'sendPrivate', 'reply', 'sendBurst', 'sendMessage', 'waitMessages', 'feedback', 'getMyRecent', 'getMessageDetail', 'getActiveMembers', 'setWakeConfig', 'markRead', 'memory', 'slangQuery', 'slangSubmit', 'getImages', 'getForwardMsg', 'sendPoke', 'reactEmoji', 'recallMessage', 'listStickers', 'getStickerImage', 'sendSticker', 'setStickerRemark', 'stickerNote', 'collectSticker', 'getSelfImage', 'sendSelfImage', 'sendGeneratedImage', 'sendWebImage', 'sendVoice', 'trpgDice'];
-      if (body.tools && typeof body.tools === 'object') {
+      if (isPlainObj(body.tools)) {
         merged.tools = { ...(current.tools ?? {}), ...body.tools };
         for (const k of toolFlags) {
-          if (typeof merged.tools[k] !== 'boolean') merged.tools[k] = current.tools?.[k] !== false;
+          if (typeof merged.tools[k] !== 'boolean') {
+            merged.tools[k] = current.tools?.[k] !== undefined
+              ? current.tools[k] !== false
+              : !defaultOffTools.has(k);
+          }
         }
       }
       // wake：数值与字符串数组归一化
@@ -393,12 +452,6 @@ export function createSocialV2CoreRoutes(ctx) {
       if (body.silenceJudge && typeof body.silenceJudge === 'object') {
         merged.silenceJudge = ctx.silenceJudge.updateConfig({ ...(current.silenceJudge ?? {}), ...body.silenceJudge });
       }
-      if (body.voice && typeof body.voice === 'object') {
-        merged.voice = { ...(current.voice ?? {}), ...body.voice };
-        if (body.voice.tts && typeof body.voice.tts === 'object') {
-          merged.voice.tts = normalizeTtsConfig(body.voice.tts, current.voice?.tts ?? {});
-        }
-      }
       if (merged.enabled !== undefined) merged.enabled = merged.enabled === true;
       if (merged.provideRecommendations !== undefined) merged.provideRecommendations = merged.provideRecommendations === true;
       if (merged.agentPreset !== undefined) merged.agentPreset = String(merged.agentPreset ?? '');
@@ -513,10 +566,26 @@ export function createSocialV2CoreRoutes(ctx) {
           sendJson({ ok: false, error: '尚未保存自定义配置，请先点击「保存当前为自定义」' }, 400);
           return true;
         }
-        const currentV2 = (ctx.cfg.socialV2 && typeof ctx.cfg.socialV2 === 'object') ? ctx.cfg.socialV2 : fileV2;
-        const restoredV2 = { ...currentV2, ...fileV2 };
+        const restoredV2 = mergeBaseSocialV2(ctx.cfg.socialV2, fileV2);
+        const liveSessionHints = normalizeSessionHintOverridesMap(restoredV2.wake?.sessionHintOverrides);
         for (const k of CUSTOM_PRESET_V2_KEYS) {
-          if (snap.socialV2[k] !== undefined) restoredV2[k] = clonePlainJson(snap.socialV2[k]);
+          if (snap.socialV2[k] === undefined) continue;
+          const snapVal = clonePlainJson(snap.socialV2[k]);
+          if (isPlainObj(snapVal) && isPlainObj(restoredV2[k])) {
+            restoredV2[k] = { ...restoredV2[k], ...snapVal };
+            if (k === 'sticker' && (isPlainObj(restoredV2.sticker?.collect) || isPlainObj(snapVal.collect))) {
+              restoredV2.sticker.collect = {
+                ...(isPlainObj(ctx.cfg.socialV2?.sticker?.collect) ? ctx.cfg.socialV2.sticker.collect : {}),
+                ...(isPlainObj(fileV2?.sticker?.collect) ? fileV2.sticker.collect : {}),
+                ...(isPlainObj(snapVal.collect) ? snapVal.collect : {}),
+              };
+            }
+          } else {
+            restoredV2[k] = snapVal;
+          }
+        }
+        if (isPlainObj(restoredV2.wake)) {
+          restoredV2.wake.sessionHintOverrides = liveSessionHints;
         }
         restoredV2.customPreset = clonePlainJson(snap);
         file.socialV2 = restoredV2;
@@ -751,7 +820,7 @@ export function createSocialV2CoreRoutes(ctx) {
           section: 'config',
           time: new Date().toISOString(),
           self: selfInfo,
-          roleName: roleState.role ?? null,
+          roleName: effectiveRole,
           recommended: ctx.cfg.socialV2?.provideRecommendations === false ? null : {
             wake: ctx.cfg.socialV2?.wake ?? {},
             send: ctx.cfg.socialV2?.send ?? {},
@@ -781,7 +850,7 @@ export function createSocialV2CoreRoutes(ctx) {
         time: new Date().toISOString(),
         // 机器人自己的身份：agent 需要它才能把「@樰」对到自己身上（issue #29）。
         self: selfInfo,
-        role: { name: roleState.role ?? null, hint: ctx.currentMode === 'reserved2' ? ctx.currentRoleHintV2() : ctx.currentRoleHint() },
+        role: { name: effectiveRole, hint: ctx.currentMode === 'reserved2' ? ctx.currentRoleHintV2(key) : ctx.currentRoleHint(key) },
         recommended: ctx.cfg.socialV2?.provideRecommendations === false ? null : {
           wake: ctx.cfg.socialV2?.wake ?? {},
           send: ctx.cfg.socialV2?.send ?? {},

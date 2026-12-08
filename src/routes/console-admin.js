@@ -1622,7 +1622,7 @@ export function createConsoleAdminRoutes(ctx) {
       const messages = typeof ctx.getGroupRecentMessagesForStyle === 'function'
         ? ctx.getGroupRecentMessagesForStyle(scope)
         : [];
-      const roleName = typeof ctx.getRoleName === 'function' ? ctx.getRoleName() : '哈基米';
+      const roleName = typeof ctx.getRoleName === 'function' ? ctx.getRoleName(scope) : '哈基米';
       const res = await gm.learnFromMessages({
         scope,
         messages,

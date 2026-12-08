@@ -1007,7 +1007,17 @@ async function applyV2WakeEcoPreset(presetId) {
   presetBtns.forEach((b) => { b.disabled = true; });
   try {
     let autoBackedUp = false;
-    if (typeof v2CustomPresetCache !== 'undefined' && !v2CustomPresetCache) {
+    let hasExistingCustom = typeof v2CustomPresetCache !== 'undefined' && Boolean(v2CustomPresetCache);
+    if (!hasExistingCustom && (typeof v2ConfigLoadedOnce === 'undefined' || !v2ConfigLoadedOnce)) {
+      try {
+        const probe = await api('/api/socialV2/config');
+        if (probe?.config?.customPreset) {
+          hasExistingCustom = true;
+          if (typeof renderV2CustomPresetCard === 'function') renderV2CustomPresetCard(probe.config.customPreset);
+        }
+      } catch {}
+    }
+    if (!hasExistingCustom) {
       autoBackedUp = await saveV2CustomPreset({ silent: true });
     }
     if (lastKnownStatus && lastKnownStatus.mode !== 'reserved2' && (presetId === 'eco' || presetId === 'full')) {
@@ -1037,7 +1047,10 @@ async function applyV2WakeEcoPreset(presetId) {
       const tools = {};
       document.querySelectorAll('[data-v2-tool]').forEach((el) => {
         const k = el.dataset.v2Tool;
-        if (k) tools[k] = k !== 'setStickerRemark';
+        if (!k) return;
+        if (k === 'setStickerRemark') tools[k] = false;
+        else if (k === 'sendVoice') tools[k] = Boolean(el.checked);
+        else tools[k] = true;
       });
       if (Object.keys(tools).length) payload.tools = tools;
     }

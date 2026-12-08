@@ -396,17 +396,31 @@ export function createMemoryV2Routes(ctx) {
         return true;
       }
       const scope = groupId === 'private' ? `private:${userId}` : `group:${groupId}`;
-      const hist = sqliteMemory.listHistoryPage?.({ scope, limit: 24 });
-      const dialogueEvents = Array.isArray(hist?.items) && hist.items.length > 0
-        ? hist.items
-        : [...(det?.events || [])].reverse();
+      let dialogueEvents = [];
+      if (groupId !== 'private' && typeof sqliteMemory.collectMemberContextBundle === 'function') {
+        const bundle = sqliteMemory.collectMemberContextBundle({
+          groupId,
+          userId,
+          nickname: det?.profile?.nickname || '',
+          ownLimit: 12,
+          contextLimit: 24,
+        });
+        if (Array.isArray(bundle?.ownEvents) && bundle.ownEvents.length > 0) {
+          dialogueEvents = Array.isArray(bundle.dialogueEvents) ? bundle.dialogueEvents : [];
+        }
+      } else {
+        const hist = sqliteMemory.listHistoryPage?.({ scope, limit: 24 });
+        dialogueEvents = Array.isArray(hist?.items) && hist.items.length > 0
+          ? hist.items
+          : [...(det?.events || [])].reverse();
+      }
       if (!dialogueEvents.length) {
-        sendJson({ ok: false, error: '该成员近期无聊天记录可供评估' }, 400);
+        sendJson({ ok: false, error: '该成员近期无有效发言互动记录可供评估' }, 400);
         return true;
       }
       try {
         const evalOut = await semanticAux.evaluateAffectionWithLlm({
-          roleName: typeof getRoleName === 'function' ? getRoleName() : '哈基米',
+          roleName: typeof getRoleName === 'function' ? getRoleName(scope) : '哈基米',
           nickname: det?.profile?.nickname || userId,
           userId,
           currentScore: det?.profile?.affinity ?? 0,

@@ -271,10 +271,14 @@ function updateRoleEditorWarnings() {
   renderRoleFilterDetail(report);
 }
 
+let roleEditReqSeq = 0;
+
 async function openRoleForEdit(name, { scrollToEditor = false } = {}) {
+  const seq = ++roleEditReqSeq;
   setRoleMsg('读取中…');
   try {
     const res = await api('/api/roles/content?name=' + encodeURIComponent(name));
+    if (seq !== roleEditReqSeq) return;
     if (!res.ok) { setRoleMsg(res.error || '读取失败', false); return; }
     document.getElementById('newRoleName').value = name;
     document.getElementById('newRoleContent').value = res.content;
@@ -289,12 +293,13 @@ async function openRoleForEdit(name, { scrollToEditor = false } = {}) {
       el.classList.toggle('editing', el.dataset.roleName === name);
     });
     setRoleMsg(`已载入「${name}」（${res.chars} 字符），修改后点左侧按钮保存`, true);
-    void loadRoleSnapshots(name);
+    void loadRoleSnapshots(name, seq);
     if (scrollToEditor && details) {
       details.scrollIntoView({ behavior: 'smooth', block: 'nearest' });
       document.getElementById('newRoleContent').focus({ preventScroll: true });
     }
   } catch (err) {
+    if (seq !== roleEditReqSeq) return;
     setRoleMsg('读取失败：' + (err?.message ?? err), false);
   }
 }
@@ -319,6 +324,7 @@ async function applyActiveRole(name) {
 }
 
 function resetRoleForm() {
+  roleEditReqSeq += 1;
   document.getElementById('newRoleName').value = '';
   document.getElementById('newRoleContent').value = '';
   roleEditorState = { mode: 'new', name: '' };
@@ -344,12 +350,13 @@ function clearRoleSnapshotsView(hint = '') {
   if (box) box.innerHTML = `<span class="meta">${esc(hint || '暂无历史快照')}</span>`;
 }
 
-async function loadRoleSnapshots(name) {
+async function loadRoleSnapshots(name, expectedSeq = roleEditReqSeq) {
   const cnt = document.getElementById('roleSnapshotsCount');
   const box = document.getElementById('roleSnapshotsList');
   if (!box || !name) return;
   try {
     const r = await api('/api/roles/snapshots?name=' + encodeURIComponent(name));
+    if (expectedSeq !== roleEditReqSeq || (roleEditorState.mode === 'edit' && roleEditorState.name !== name)) return;
     if (!r?.ok) {
       clearRoleSnapshotsView('读取历史快照失败');
       return;
@@ -392,12 +399,14 @@ async function loadRoleSnapshots(name) {
           showConsoleToast('❌ ' + (rr?.error || '回滚失败'));
           return;
         }
-        const ta = document.getElementById('newRoleContent');
-        if (ta) ta.value = rr.content || '';
-        updateRoleEditorWarnings();
-        setRoleMsg(`✅ 已将「${name}」恢复到 ${timeStr} 的快照`, true);
+        if (roleEditorState.mode === 'edit' && roleEditorState.name === name) {
+          const ta = document.getElementById('newRoleContent');
+          if (ta) ta.value = rr.content || '';
+          updateRoleEditorWarnings();
+          setRoleMsg(`✅ 已将「${name}」恢复到 ${timeStr} 的快照`, true);
+          void loadRoleSnapshots(name, roleEditReqSeq);
+        }
         showConsoleToast(`✅ 已回滚「${name}」至历史快照`);
-        void loadRoleSnapshots(name);
         if (typeof refreshRoles === 'function') void refreshRoles({ force: true });
       });
 
@@ -542,11 +551,16 @@ function setSimEditing(editing) {
   document.getElementById('simPromptCancel').disabled = !editing;
 }
 
+let simPromptReqSeq = 0;
+
 async function refreshSimPrompt() {
-  simPromptPreset = document.getElementById('simPromptPreset').value || 'qq-chat-v2';
+  const reqPreset = document.getElementById('simPromptPreset').value || 'qq-chat-v2';
+  simPromptPreset = reqPreset;
+  const seq = ++simPromptReqSeq;
   setSimMsg('读取中…');
   try {
-    const r = await api('/api/preset/sim-prompt?preset=' + encodeURIComponent(simPromptPreset));
+    const r = await api('/api/preset/sim-prompt?preset=' + encodeURIComponent(reqPreset));
+    if (seq !== simPromptReqSeq || (document.getElementById('simPromptPreset')?.value || 'qq-chat-v2') !== reqPreset) return;
     const area = document.getElementById('simPromptText');
     if (!r.ok) {
       area.value = '';
@@ -787,12 +801,18 @@ function renderGroupStyles(data) {
   });
 }
 
+let gsListReqSeq = 0;
+
 async function refreshGroupStyles() {
+  const seq = ++gsListReqSeq;
+  const reqScope = gsUiState.scope;
+  const reqStatus = gsUiState.status;
   try {
     const q = new URLSearchParams();
-    if (gsUiState.scope) q.set('scope', gsUiState.scope);
-    if (gsUiState.status) q.set('status', gsUiState.status);
+    if (reqScope) q.set('scope', reqScope);
+    if (reqStatus) q.set('status', reqStatus);
     const r = await api(`/api/group-styles?${q.toString()}`);
+    if (seq !== gsListReqSeq || reqScope !== gsUiState.scope || reqStatus !== gsUiState.status) return;
     if (r?.ok) renderGroupStyles(r);
   } catch {}
 }

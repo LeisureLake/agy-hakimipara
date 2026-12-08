@@ -2562,3 +2562,286 @@ test('socialV2 custom preset: save, apply, preserve across config saves & adminO
     try { fs.rmSync(tmpRoot, { recursive: true, force: true, maxRetries: 5, retryDelay: 40 }); } catch {}
   }
 });
+
+test('Issue #8 & memory isolation: BM25 unshorted, Chinese >60 recall, owner tags, no cross-user/cross-group/DM leaks', () => {
+  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'hakimi-issue8-mem-'));
+  try {
+    const mem = createSqliteMemoryEngine({ stateDir: tmpDir });
+    const baseTs = Date.now() - 120_000;
+
+    // 1. 建两个同群群友画像
+    mem.upsertProfile({ groupId: '8101', userId: '10001', nickname: '阿泽', summary: '主力后端工程师', nowMs: baseTs });
+    mem.upsertProfile({ groupId: '8101', userId: '10002', nickname: '老林', summary: '硬件发烧友', nowMs: baseTs });
+
+    // 2. 先写入 1 条较早的中文事实（老林专属），再写入 65 条更新的普通群事实，模拟 >60 条淹没场景
+    mem.addFact({
+      scope: 'group:8101',
+      category: '装备',
+      ownerUid: '10002',
+      content: '自组了一把客制化静电容机械键盘专门写代码',
+      importance: 3,
+      nowMs: baseTs + 10,
+    });
+    for (let i = 1; i <= 65; i += 1) {
+      mem.addFact({
+        scope: 'group:8101',
+        category: '日常',
+        ownerUid: '10002',
+        content: `日常打卡吃夜宵烧烤流水记录第 ${i} 次真香`,
+        importance: 4,
+        nowMs: baseTs + 100 + i,
+      });
+    }
+
+    // 3. 阿泽在无关键词/日常闲聊发言时：绝不能被老林的 65 条私人事实刷屏锁死 Top 4！
+    const idlePrompt = mem.buildPromptInjection({
+      scope: 'group:8101',
+      speakerId: '10001',
+      query: '早上好呀大家',
+    });
+    assert.doesNotMatch(idlePrompt, /吃夜宵烧烤流水记录/, '无相关话题时不得把其他群友私人事实塞给当前说话人');
+    assert.match(idlePrompt, /阿泽/);
+
+    // 4. 阿泽主动聊到「静电容机械键盘」时：中文 LIKE + BM25 跨过 65 条新记录精准捞出老事实，且必须标明 [群友 老林]
+    const topicPrompt = mem.buildPromptInjection({
+      scope: 'group:8101',
+      speakerId: '10001',
+      query: '有人懂客制化静电容机械键盘吗',
+    });
+    assert.match(topicPrompt, /\[群友 老林\] 自组了一把客制化静电容机械键盘/);
+
+    // 5. 跨群隔离：阿泽在甲群 (group:8101) 的专属事实不得穿透到乙群 (group:8102)，但私聊可召回
+    mem.addFact({
+      scope: 'group:8101',
+      category: '外号',
+      ownerUid: '10001',
+      content: '在甲群被大家叫做甲群老船长',
+      importance: 5,
+      nowMs: baseTs + 500,
+    });
+    const otherGroupPrompt = mem.buildPromptInjection({
+      scope: 'group:8102',
+      speakerId: '10001',
+      query: '老船长在吗',
+    });
+    assert.doesNotMatch(otherGroupPrompt, /甲群老船长/, '甲群专属事实严禁穿透到乙群');
+    const dmCrossPrompt = mem.buildPromptInjection({
+      scope: 'private:10001',
+      speakerId: '10001',
+      query: '老船长',
+    });
+    assert.match(dmCrossPrompt, /\[阿泽\] 在甲群被大家叫做甲群老船长/);
+
+    // 6. 私聊 scope 写入事实未传 visibility 时强制存为 dm，getOverview 与群聊绝不泄露
+    const privFact = mem.addFact({
+      scope: 'private:10001',
+      category: '秘密',
+      content: '准备下个月偷偷去冰岛看极光求婚',
+      importance: 5,
+      nowMs: baseTs + 600,
+    });
+    assert.equal(privFact.ok, true);
+    const ov = mem.getOverview({ factQuery: '冰岛看极光' });
+    assert.equal(ov.facts.some((f) => f.content.includes('冰岛看极光')), false, 'getOverview 不得暴露私聊事实');
+    const grpLeakCheck = mem.buildPromptInjection({
+      scope: 'group:8101',
+      speakerId: '10001',
+      query: '冰岛看极光求婚',
+    });
+    assert.doesNotMatch(grpLeakCheck, /冰岛看极光/, '私聊事实严禁泄露至群聊');
+
+    // 7. 同群不同 owner_uid 的相似事实不互相吞噬，同 fact_key 不触发跨人假冲突
+    const fA = mem.addFact({
+      scope: 'group:8101',
+      category: '情感',
+      factKey: '情感.状态',
+      ownerUid: '10001',
+      content: '目前单身正在养一只橘猫陪伴',
+      nowMs: baseTs + 700,
+    });
+    const fB = mem.addFact({
+      scope: 'group:8101',
+      category: '情感',
+      factKey: '情感.状态',
+      ownerUid: '10002',
+      content: '目前单身正在养一只橘猫陪伴',
+      nowMs: baseTs + 710,
+    });
+    assert.equal(fA.merged, false);
+    assert.equal(fB.merged, false, '不同群友的相同表述个人事实不得跨人吞噬');
+    const fB2 = mem.addFact({
+      scope: 'group:8101',
+      category: '情感',
+      factKey: '情感.状态',
+      ownerUid: '10002',
+      content: '已经结婚三年有两个孩子',
+      nowMs: baseTs + 720,
+    });
+    assert.equal(fB2.conflictCreated, true, '同一群友自身同键变更应正常建冲突单');
+    const conflicts = mem.listConflicts({ status: 'pending' });
+    assert.equal(conflicts.length, 1);
+    assert.equal(conflicts[0].ownerUid || conflicts[0].owner_uid, '10002');
+
+    // 8. name:带数字昵称 不截断为错误数字 UID，且支持显式清空 summary
+    assert.equal(mem.upsertProfile({ groupId: '8101', userId: 'name:特工007', nickname: '特工007', summary: '神秘群友' }), true);
+    assert.equal(mem.getMemberDetail({ groupId: '8101', userId: '007' }).profile, null);
+    assert.equal(mem.getMemberDetail({ groupId: '8101', userId: 'name:特工007' }).profile?.summary, '神秘群友');
+    assert.equal(mem.upsertProfile({ groupId: '8101', userId: 'name:特工007', summary: '' }), true);
+    assert.equal(mem.getMemberDetail({ groupId: '8101', userId: 'name:特工007' }).profile?.summary, '');
+
+    // 9. upsertRelation 同作用域去重更新 & 跨群隔离
+    const rel1 = mem.upsertRelation({ scope: 'private:10001', ownerUid: '10001', targetName: '小美', relation: '暗恋对象' });
+    const rel2 = mem.upsertRelation({ scope: 'private:10001', ownerUid: '10001', targetName: '小美', relation: '女朋友' });
+    assert.equal(rel1.id, rel2.id, '同作用域同目标关系应原地更新而非重复插入');
+    const grpRelView = mem.getMemberDetail({ groupId: '8101', userId: '10001' }).relations;
+    assert.equal(grpRelView.some((r) => r.target_name === '小美'), false, '单群详情不得混出私聊专属关系');
+
+    mem.close();
+  } finally {
+    try { fs.rmSync(tmpDir, { recursive: true, force: true, maxRetries: 5, retryDelay: 40 }); } catch {}
+  }
+});
+
+test('socialV2 config deep merge & per-session role resolution in qq_get_prompt', async () => {
+  const tmpRoot = fs.mkdtempSync(path.join(os.tmpdir(), 'hakimi-deep-cfg-'));
+  try {
+    // 模拟磁盘上仅存有单模块局部 socialV2 配置，而运行时拥有完整默认配置
+    const diskFile = { socialV2: { factCheck: { enabled: true } } };
+    fs.writeFileSync(path.join(tmpRoot, 'config.json'), JSON.stringify(diskFile), 'utf8');
+    const cfgObj = {
+      agy: { maxConcurrentTurns: 2 },
+      slang: { enabled: true, autoExtract: false, autoResearch: false },
+      socialV2: {
+        enabled: true,
+        tools: { sendGroup: true, reply: true, setStickerRemark: false, sendVoice: false },
+        wake: {
+          defaultMode: 'diving',
+          recommendedProbability: 0.05,
+          participationHintEnabled: true,
+          proactiveHintEnabled: true,
+          sessionHintOverrides: { 'group:2001': { participationHintEnabled: false } },
+        },
+        voice: {
+          enabled: true,
+          dir: 'custom-audio',
+          ffmpegPath: 'C:/ffmpeg/bin/ffmpeg.exe',
+          tts: { enabled: false, engine: 'edge', voice: 'zh-CN-XiaoyiNeural' },
+        },
+        sticker: { enabled: true, collect: { enabled: true, maxPerHour: 10 } },
+      },
+    };
+
+    const handle = createSocialV2CoreRoutes({
+      ROOT: tmpRoot,
+      cfg: cfgObj,
+      api: { setMaxConcurrentTurns: () => {} },
+      currentMode: 'reserved2',
+      WAKE_TRIGGER_KEYS: ['atMention'],
+      agentTokenOk: () => true,
+      v2SessionAllowed: () => true,
+      v2ToolEnabled: () => true,
+      stickerEnabled: () => true,
+      syncStickerLibrary: async () => {},
+      readConfigObject: (fp) => JSON.parse(fs.readFileSync(fp, 'utf8')),
+      atomicWriteJson: (fp, data) => fs.writeFileSync(fp, JSON.stringify(data), 'utf8'),
+      silenceJudge: { updateConfig: (c) => c },
+      socialV2: { conversations: new Map() },
+      initialPrompts: new Map(),
+      initialPromptMaxChars: () => 2000,
+      initialPromptsWritable: true,
+      getSocialV2State: () => ({ unread: [], recentMessages: [], wakeConfig: { mode: 'diving' } }),
+      readRoleState: () => ({ role: '全局默认猫', overrides: { 'group:2001': '群专属傲娇猫' } }),
+      resolveSessionRole: (k) => (k === 'group:2001' ? '群专属傲娇猫' : '全局默认猫'),
+      currentRoleHintV2: (k) => (k === 'group:2001' ? '专属傲娇猫二代设定' : '全局默认猫二代设定'),
+      currentRoleHint: (k) => (k === 'group:2001' ? '专属傲娇猫一代设定' : '全局默认猫一代设定'),
+      selfDisplayName: '哈基米',
+      selfUserId: '10000',
+      selfIdentityTextV2: () => '【你的身份】哈基米',
+      replyTimingV2: () => ({}),
+      computeWakeSafetyV2: () => ({ safe: true }),
+      formatMemoryV2: () => '',
+      formatParticipationV2: () => '',
+      confirmedSlangListV2: () => [],
+      slangEntries: [],
+      stickerEntries: [],
+      voiceLibrary: () => [],
+      voiceCfg: () => ({ maxSeconds: 30 }),
+      cancelReplyCheckV2: () => {},
+      setupSleepTimerV2: () => {},
+      saveSocialV2State: () => {},
+      refreshAllDefaultWakeConfigsV2: () => {},
+      cancelProactiveCheckV2: () => {},
+      scheduleProactiveCheckV2: () => {},
+      log: () => {},
+    });
+
+    // 1) 局部修改 tools.reply = false 且开启 voice.tts.enabled = true：
+    // 不得把默认 false 的 setStickerRemark/sendVoice 静默打开，也不得丢掉 voice.dir 与 ffmpegPath
+    let postRes = null;
+    await handle(
+      { method: 'POST', headers: {} },
+      {},
+      new URL('http://127.0.0.1:3120/api/socialV2/config'),
+      {
+        readBody: async () => ({
+          tools: { reply: false },
+          voice: { tts: { enabled: true } },
+        }),
+        sendJson: (o) => { postRes = o; },
+      },
+    );
+    assert.equal(postRes?.ok, true);
+    assert.equal(cfgObj.socialV2.tools.reply, false);
+    assert.equal(cfgObj.socialV2.tools.setStickerRemark, false, '默认禁用的 setStickerRemark 不得被静默打开');
+    assert.equal(cfgObj.socialV2.tools.sendVoice, false, '默认禁用的 sendVoice 不得被静默打开');
+    assert.equal(cfgObj.socialV2.voice.dir, 'custom-audio', '开启 TTS 快捷开关不得抹掉 voice 同级 dir 配置');
+    assert.equal(cfgObj.socialV2.voice.ffmpegPath, 'C:/ffmpeg/bin/ffmpeg.exe', '开启 TTS 快捷开关不得抹掉 ffmpegPath');
+    assert.equal(cfgObj.socialV2.voice.tts.enabled, true);
+
+    // 2) 保存 customPreset 后新增的单群 sessionHintOverrides，在 apply 自定义预设后必须保留
+    await handle(
+      { method: 'POST', headers: {} },
+      {},
+      new URL('http://127.0.0.1:3120/api/socialV2/custom-preset'),
+      { readBody: async () => ({ action: 'save' }), sendJson: () => {} },
+    );
+    await handle(
+      { method: 'POST', headers: {} },
+      {},
+      new URL('http://127.0.0.1:3120/api/socialV2/session-hints'),
+      {
+        readBody: async () => ({ key: 'group:3002', proactiveHintEnabled: false }),
+        sendJson: () => {},
+      },
+    );
+    await handle(
+      { method: 'POST', headers: {} },
+      {},
+      new URL('http://127.0.0.1:3120/api/socialV2/custom-preset'),
+      { readBody: async () => ({ action: 'apply' }), sendJson: () => {} },
+    );
+    assert.equal(cfgObj.socialV2.wake.sessionHintOverrides['group:3002']?.proactiveHintEnabled, false, '切回自定义预设不得抹掉后设的单群提示开关');
+
+    // 3) qq_get_prompt 在 section=config 与默认 section=all 均返回单群专属人设
+    let promptCfg = null;
+    await handle(
+      { method: 'GET', headers: {} },
+      {},
+      new URL('http://127.0.0.1:3120/api/socialV2/prompt?key=group:2001&section=config'),
+      { readBody: async () => ({}), sendJson: (o) => { promptCfg = o; } },
+    );
+    assert.equal(promptCfg?.roleName, '群专属傲娇猫');
+
+    let promptAll = null;
+    await handle(
+      { method: 'GET', headers: {} },
+      {},
+      new URL('http://127.0.0.1:3120/api/socialV2/prompt?key=group:2001'),
+      { readBody: async () => ({}), sendJson: (o) => { promptAll = o; } },
+    );
+    assert.equal(promptAll?.role?.name, '群专属傲娇猫');
+    assert.equal(promptAll?.role?.hint, '专属傲娇猫二代设定');
+  } finally {
+    try { fs.rmSync(tmpRoot, { recursive: true, force: true, maxRetries: 5, retryDelay: 40 }); } catch {}
+  }
+});

@@ -894,7 +894,18 @@ function syncDrawerHintSelects(key) {
   }
 }
 
+let sessionDrawerLoadSeq = 0;
+
+function setDrawerFormControlsDisabled(disabled) {
+  for (const id of ['sdRoleSelect', 'sdParticipationHintSelect', 'sdProactiveHintSelect', 'sdInitPromptText', 'sdInitPromptSave', 'sdInitPromptClear']) {
+    const el = document.getElementById(id);
+    if (el) el.disabled = Boolean(disabled);
+  }
+}
+
 async function loadSessionDrawerData(key) {
+  if (activeSessionDrawerKey !== key) return;
+  const seq = ++sessionDrawerLoadSeq;
   renderDrawerContextInfo(key);
   syncDrawerWhitelistButton();
   const wakeBox = document.getElementById('sdWakeBody');
@@ -909,6 +920,7 @@ async function loadSessionDrawerData(key) {
   if (roleMsg) { roleMsg.textContent = ''; roleMsg.className = 'meta'; }
   if (hintMsg) { hintMsg.textContent = ''; hintMsg.className = 'meta'; }
   if (promptMsg) { promptMsg.textContent = ''; promptMsg.className = 'meta'; }
+  setDrawerFormControlsDisabled(true);
 
   const [stRes, prRes, logRes, roleRes, cfgRes] = await Promise.allSettled([
     api('/api/socialV2/state?key=' + encodeURIComponent(key)),
@@ -917,7 +929,8 @@ async function loadSessionDrawerData(key) {
     api('/api/roles'),
     api('/api/socialV2/config'),
   ]);
-  if (activeSessionDrawerKey !== key) return;
+  if (activeSessionDrawerKey !== key || seq !== sessionDrawerLoadSeq) return;
+  setDrawerFormControlsDisabled(false);
   if (roleRes.status === 'fulfilled' && roleRes.value) {
     allRoleNamesCache = Array.isArray(roleRes.value.roles) ? roleRes.value.roles : [];
     globalRoleNameCache = String(roleRes.value.current || '');
@@ -974,6 +987,9 @@ async function loadSessionDrawerData(key) {
 
 async function openSessionDetailDrawer(key) {
   activeSessionDrawerKey = key;
+  const promptEl = document.getElementById('sdInitPromptText');
+  if (promptEl) promptEl.value = '';
+  setDrawerFormControlsDisabled(true);
   const rows = buildUnifiedTargetRows();
   const row = rows.find((x) => x.key === key);
   const item = row?.session;
@@ -1044,11 +1060,13 @@ document.getElementById('sdCompactBtn')?.addEventListener('click', async functio
     if (r.ok) {
       const item = (r.compacted || [])[0];
       const text = item ? `✅ 已无损瘦身（释放 ${fmtCtxTokens(item.prevTokens)}）` : '✨ 当前已是干净新会话';
-      if (msgEl) { msgEl.textContent = text; msgEl.className = 'meta ok'; }
       showConsoleToast(text);
       await refreshSessions();
-      await loadSessionDrawerData(key);
-    } else if (msgEl) {
+      if (activeSessionDrawerKey === key) {
+        if (msgEl) { msgEl.textContent = text; msgEl.className = 'meta ok'; }
+        await loadSessionDrawerData(key);
+      }
+    } else if (activeSessionDrawerKey === key && msgEl) {
       msgEl.textContent = '❌ ' + (r.error || '压缩失败');
       msgEl.className = 'meta err';
     }
@@ -1065,11 +1083,11 @@ document.getElementById('sdWakeBtn')?.addEventListener('click', async function (
   try {
     const r = await api('/api/socialV2/wake', 'POST', { key, reason: 'admin' });
     const text = r.ok ? '✅ 已触发立即唤醒' : ('❌ ' + (r.error || '唤醒失败'));
-    if (msgEl) { msgEl.textContent = text; msgEl.className = 'meta ' + (r.ok ? 'ok' : 'err'); }
+    if (activeSessionDrawerKey === key && msgEl) { msgEl.textContent = text; msgEl.className = 'meta ' + (r.ok ? 'ok' : 'err'); }
     showConsoleToast(text);
     if (r.ok) {
       await refreshSessions();
-      await loadSessionDrawerData(key);
+      if (activeSessionDrawerKey === key) await loadSessionDrawerData(key);
     }
   } finally {
     this.disabled = false;
@@ -1104,15 +1122,15 @@ document.getElementById('sdRoleSelect')?.addEventListener('change', async functi
     if (r?.ok) {
       if (r.overrides && typeof r.overrides === 'object') sessionRoleOverridesCache = r.overrides;
       const tip = r.role ? `✅ 本会话已专属绑定「${r.role}」（下轮生效）` : '✅ 已恢复跟随全局默认角色';
-      if (msgEl) { msgEl.textContent = tip; msgEl.className = 'meta ok'; }
+      if (activeSessionDrawerKey === key && msgEl) { msgEl.textContent = tip; msgEl.className = 'meta ok'; }
       showConsoleToast(tip);
       renderUnifiedSessionsTable();
-    } else if (msgEl) {
+    } else if (activeSessionDrawerKey === key && msgEl) {
       msgEl.textContent = '❌ ' + (r?.error || '设置失败');
       msgEl.className = 'meta err';
     }
   } catch (err) {
-    if (msgEl) {
+    if (activeSessionDrawerKey === key && msgEl) {
       msgEl.textContent = '❌ ' + (err?.message ?? err);
       msgEl.className = 'meta err';
     }
@@ -1134,19 +1152,21 @@ function bindSessionHintSelectChange(elId, fieldKey, labelText) {
       if (r?.ok) {
         if (r.overrides && typeof r.overrides === 'object') sessionHintOverridesCache = r.overrides;
         if (r.global && typeof r.global === 'object') globalPromptHintsCache = r.global;
-        syncDrawerHintSelects(key);
         const effText = r.effective?.[fieldKey] !== false ? '开启' : '关闭';
         const tip = rawVal === 'inherit'
           ? `✅ ${labelText}已恢复跟随全局（当前：${effText}）`
           : `✅ 本会话「${labelText}」已设为${effText}（下轮生效）`;
-        if (msgEl) { msgEl.textContent = tip; msgEl.className = 'meta ok'; }
+        if (activeSessionDrawerKey === key) {
+          syncDrawerHintSelects(key);
+          if (msgEl) { msgEl.textContent = tip; msgEl.className = 'meta ok'; }
+        }
         showConsoleToast(tip);
-      } else if (msgEl) {
+      } else if (activeSessionDrawerKey === key && msgEl) {
         msgEl.textContent = '❌ ' + (r?.error || '设置失败');
         msgEl.className = 'meta err';
       }
     } catch (err) {
-      if (msgEl) {
+      if (activeSessionDrawerKey === key && msgEl) {
         msgEl.textContent = '❌ ' + (err?.message ?? err);
         msgEl.className = 'meta err';
       }
@@ -1166,8 +1186,9 @@ document.getElementById('sdInitPromptSave')?.addEventListener('click', async fun
   if (!key || !promptEl) return;
   this.disabled = true;
   try {
-    const r = await api('/api/socialV2/initial-prompt', 'POST', { key, text: promptEl.value });
-    if (msgEl) {
+    const textVal = promptEl.value;
+    const r = await api('/api/socialV2/initial-prompt', 'POST', { key, text: textVal });
+    if (activeSessionDrawerKey === key && msgEl) {
       msgEl.textContent = r.ok ? (r.deleted ? '✅ 已清空' : `✅ 已保存 (${r.chars} 字)`) : ('❌ ' + (r.error || '保存失败'));
       msgEl.className = 'meta ' + (r.ok ? 'ok' : 'err');
     }
@@ -1187,10 +1208,12 @@ document.getElementById('sdInitPromptClear')?.addEventListener('click', async fu
   try {
     const r = await api('/api/socialV2/initial-prompt', 'POST', { key, delete: true });
     if (r.ok) {
-      promptEl.value = '';
-      if (msgEl) { msgEl.textContent = '✅ 已清空'; msgEl.className = 'meta ok'; }
+      if (activeSessionDrawerKey === key) {
+        promptEl.value = '';
+        if (msgEl) { msgEl.textContent = '✅ 已清空'; msgEl.className = 'meta ok'; }
+      }
       showConsoleToast('已清空初始提示词');
-    } else if (msgEl) {
+    } else if (activeSessionDrawerKey === key && msgEl) {
       msgEl.textContent = '❌ ' + (r.error || '清空失败');
       msgEl.className = 'meta err';
     }
