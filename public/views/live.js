@@ -76,9 +76,18 @@ function finalizeActiveThinkingBlock(view) {
   if (view.activeThinkingTitleEl) view.activeThinkingTitleEl.textContent = '💭 思考过程';
 }
 
+function isOrphanIdleAgySession(s) {
+  if (!s) return false;
+  const k = typeof s === 'string' ? s : String(s.key || s.sessionId || '');
+  if (!k.startsWith('agy-session-')) return false;
+  if (typeof s === 'string') return true;
+  return !s.running && !(Number(s.queued) > 0);
+}
+
 function getLiveSessionDisplayName(key) {
   const k = String(key || '').trim();
   if (!k) return '';
+  if (k === 'slang:learner') return '📚 黑话学习';
   return String(liveSessionNames.get(k) || liveSessionsMap.get(k)?.displayName || '').trim();
 }
 
@@ -208,7 +217,10 @@ function syncLiveInjectWhitelist(groups, privates) {
 function syncLiveSessionSelects() {
   const filterSel = document.getElementById('liveSessionFilter');
   const injectSel = document.getElementById('liveInjectSelect');
-  const sessionKeys = [...liveSessionsMap.keys()].filter(Boolean).sort();
+  const sessionKeys = [...liveSessionsMap.entries()]
+    .filter(([k, s]) => Boolean(k) && !isOrphanIdleAgySession(s))
+    .map(([k]) => k)
+    .sort();
   if (filterSel) {
     const sig = sessionKeys.map((k) => `${k}=${getLiveSessionDisplayName(k)}`).join('\u0000');
     if (filterSel.dataset.sig !== sig) {
@@ -265,7 +277,9 @@ function syncLiveSessionSelects() {
 function renderLiveSessionChips() {
   const bar = document.getElementById('liveSessionChips');
   if (!bar) return;
-  const sessions = [...liveSessionsMap.values()].sort((a, b) => (Number(b.running) - Number(a.running)) || ((b.updatedAt || 0) - (a.updatedAt || 0)));
+  const sessions = [...liveSessionsMap.values()]
+    .filter((s) => !isOrphanIdleAgySession(s))
+    .sort((a, b) => (Number(b.running) - Number(a.running)) || ((b.updatedAt || 0) - (a.updatedAt || 0)));
   bar.replaceChildren();
   if (!sessions.length) {
     const hint = document.createElement('span');
@@ -294,6 +308,10 @@ function renderLiveSessionChips() {
   for (const s of sessions) {
     const key = String(s.key || s.sessionId || '');
     if (!key) continue;
+    if (isOrphanIdleAgySession(s)) {
+      liveSessionsMap.delete(key);
+      continue;
+    }
     const btn = document.createElement('button');
     btn.type = 'button';
     btn.className = 'live-session-chip' + (s.running ? ' running' : '') + (liveFilterKey === key ? ' active' : '');
@@ -350,6 +368,10 @@ function applyLiveStatusSnapshot(status) {
   for (const s of sessions) {
     const key = String(s.key || s.sessionId || '');
     if (!key) continue;
+    if (isOrphanIdleAgySession(s)) {
+      liveSessionsMap.delete(key);
+      continue;
+    }
     if (s.running) runningCount += 1;
     const dn = String(s.displayName || '').trim();
     if (dn) liveSessionNames.set(key, dn);

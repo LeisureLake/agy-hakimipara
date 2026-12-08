@@ -187,7 +187,7 @@ function renderAffectionBadgeHtml(rawScore, locked = false, showScore = true) {
   const st = resolveAffectionStageUi(s);
   const lockStr = locked ? ' 🔒' : '';
   const scoreStr = showScore ? ` ${s}` : '';
-  return `<span style="display:inline-flex;align-items:center;gap:3px;padding:1px 8px;border-radius:999px;font-size:11.5px;font-weight:600;background:${st.color}20;color:${st.color};border:1px solid ${st.color}48">${st.icon} ${esc(st.label)}${esc(scoreStr)}${lockStr}</span>`;
+  return `<span style="display:inline-flex;align-items:center;gap:3px;padding:1px 8px;border-radius:999px;font-size:11.5px;font-weight:600;white-space:nowrap;flex-shrink:0;line-height:1.35;background:${st.color}20;color:${st.color};border:1px solid ${st.color}48">${st.icon} ${esc(st.label)}${esc(scoreStr)}${lockStr}</span>`;
 }
 
 const memUiState = {
@@ -1250,12 +1250,14 @@ function renderMemMemberList() {
         <div class="mem-member-top">
           <div class="mem-member-name-row">
             <span class="mem-member-name">${esc(titleName)}</span>
-            ${renderAffectionBadgeHtml(p.affinity, Boolean(p.affinityLocked), true)}
-            ${p.remark ? '<span class="mem-remark-badge">备注</span>' : ''}
-            ${p.isFriend && !p.remark ? '<span class="mem-friend-badge">好友</span>' : ''}
-            ${p.hasDm ? '<span class="mem-remark-badge">私聊</span>' : ''}
           </div>
           <span class="mem-member-msgcnt">${p.msgCount || 0} 条</span>
+        </div>
+        <div class="mem-member-badges" style="display:flex;align-items:center;gap:5px;flex-wrap:wrap;margin-top:4px">
+          ${renderAffectionBadgeHtml(p.affinity, Boolean(p.affinityLocked), true)}
+          ${p.remark ? '<span class="mem-remark-badge">备注</span>' : ''}
+          ${p.isFriend && !p.remark ? '<span class="mem-friend-badge">好友</span>' : ''}
+          ${p.hasDm ? '<span class="mem-remark-badge">私聊</span>' : ''}
         </div>
         <div class="mem-member-sub">${esc(subParts.join(' · '))}</div>
         <div class="mem-member-snippet">${esc(snippet)}</div>
