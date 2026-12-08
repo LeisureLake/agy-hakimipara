@@ -6,10 +6,14 @@
 <meta name="color-scheme" content="dark light">
 <title>AGY哈基米控制台 · Bilibili 陆嘉静</title>
 <script>
-// 主题引导：支持 dark（液态深色，默认）/ light（液态浅色）/ google-dark（Google Material 3 暗色）。
+// 主题与交互引导：支持 dark（液态深色，默认）/ light（液态浅色）/ google-dark（Google Material 3 暗色）及按键跟随开关。
 (function () {
   var saved = null;
-  try { saved = localStorage.getItem('agy-hakimipara-theme'); } catch (error) {}
+  var noMag = null;
+  try {
+    saved = localStorage.getItem('agy-hakimipara-theme');
+    noMag = localStorage.getItem('agy-hakimipara-no-magnetic');
+  } catch (error) {}
   var mode = saved === 'light' || saved === 'dark' || saved === 'google-dark' ? saved : 'dark';
   var root = document.documentElement;
   if (mode === 'google-dark') {
@@ -20,6 +24,11 @@
     root.dataset.theme = mode;
     delete root.dataset.themeVariant;
     root.style.colorScheme = mode;
+  }
+  if (noMag === '1') {
+    root.dataset.noMagnetic = '1';
+  } else {
+    delete root.dataset.noMagnetic;
   }
 })();
 </script>
@@ -6930,7 +6939,8 @@ button:active:not(:disabled) {
   }
 
   /* ================= 主题切换弹层（支持 Google 暗色 / 液态深色 / 液态浅色） ================= */
-  .theme-toggle-btn {
+  .theme-toggle-btn,
+  .motion-toggle-btn {
     display: inline-flex;
     align-items: center;
     gap: 6px;
@@ -6940,12 +6950,62 @@ button:active:not(:disabled) {
     height: 34px;
     white-space: nowrap;
   }
-  .theme-toggle-dot {
+  .theme-toggle-dot,
+  .motion-toggle-dot {
     width: 8px;
     height: 8px;
     border-radius: 50%;
     flex-shrink: 0;
     background: var(--accent);
+  }
+  .motion-toggle-btn.is-off .motion-toggle-dot {
+    background: var(--muted-soft);
+    opacity: 0.65;
+  }
+  /* 液态主题下关闭「按键跟随」：去掉磁吸位移与弹簧晃动，仅保留克制的悬停放大与按下反馈 */
+  html[data-no-magnetic="1"]:not([data-theme-variant="google-dark"]) button:not(.ms-effort-pill),
+  html[data-no-magnetic="1"]:not([data-theme-variant="google-dark"]) .metric-link,
+  html[data-no-magnetic="1"]:not([data-theme-variant="google-dark"]) .persona-item,
+  html[data-no-magnetic="1"]:not([data-theme-variant="google-dark"]) .update-pill-btn,
+  html[data-no-magnetic="1"]:not([data-theme-variant="google-dark"]) .icon-button,
+  html[data-no-magnetic="1"]:not([data-theme-variant="google-dark"]) .nav-item,
+  html[data-no-magnetic="1"]:not([data-theme-variant="google-dark"]) .tag,
+  html[data-no-magnetic="1"]:not([data-theme-variant="google-dark"]) .card {
+    will-change: auto !important;
+    transform: none !important;
+    transition:
+      transform 140ms cubic-bezier(0.2, 0, 0, 1),
+      background-color 140ms cubic-bezier(0.2, 0, 0, 1),
+      border-color 140ms cubic-bezier(0.2, 0, 0, 1),
+      color 140ms cubic-bezier(0.2, 0, 0, 1),
+      box-shadow 140ms cubic-bezier(0.2, 0, 0, 1) !important;
+  }
+  html[data-no-magnetic="1"]:not([data-theme-variant="google-dark"]) button:not(.ms-effort-pill):not(:disabled):hover,
+  html[data-no-magnetic="1"]:not([data-theme-variant="google-dark"]) .update-pill-btn:not(:disabled):hover,
+  html[data-no-magnetic="1"]:not([data-theme-variant="google-dark"]) .icon-button:not(:disabled):hover,
+  html[data-no-magnetic="1"]:not([data-theme-variant="google-dark"]) .tag:hover {
+    transform: scale(1.038) !important;
+  }
+  html[data-no-magnetic="1"]:not([data-theme-variant="google-dark"]) .card:hover,
+  html[data-no-magnetic="1"]:not([data-theme-variant="google-dark"]) .metric-link:hover,
+  html[data-no-magnetic="1"]:not([data-theme-variant="google-dark"]) .persona-item:hover,
+  html[data-no-magnetic="1"]:not([data-theme-variant="google-dark"]) .nav-item:hover,
+  html[data-no-magnetic="1"]:not([data-theme-variant="google-dark"]) .v2-preset-card:hover,
+  html[data-no-magnetic="1"]:not([data-theme-variant="google-dark"]) .ob-preset-card:hover,
+  html[data-no-magnetic="1"]:not([data-theme-variant="google-dark"]) button.ms-model-card:hover {
+    transform: scale(1.02) !important;
+  }
+  html[data-no-magnetic="1"]:not([data-theme-variant="google-dark"]) .nav-item:active,
+  html[data-no-magnetic="1"]:not([data-theme-variant="google-dark"]) .metric-link:active,
+  html[data-no-magnetic="1"]:not([data-theme-variant="google-dark"]) .card:active,
+  html[data-no-magnetic="1"]:not([data-theme-variant="google-dark"]) .persona-item:active {
+    transform: none !important;
+  }
+  html[data-no-magnetic="1"]:not([data-theme-variant="google-dark"]) button:not(.ms-effort-pill):not(:disabled):active,
+  html[data-no-magnetic="1"]:not([data-theme-variant="google-dark"]) .update-pill-btn:not(:disabled):active,
+  html[data-no-magnetic="1"]:not([data-theme-variant="google-dark"]) .icon-button:not(:disabled):active {
+    transform: scale(0.98) !important;
+    transition-duration: 55ms !important;
   }
   .theme-menu-pop {
     position: fixed;
@@ -7178,13 +7238,59 @@ button:active:not(:disabled) {
     -webkit-backdrop-filter: none !important;
   }
 
-  /* 2. 精简动画 + 禁止按钮跟随鼠标偏移 + 极速高帧率悬停反馈 (65ms M3 State Layer) */
-  html[data-theme-variant="google-dark"] .is-stagger-pop,
-  html[data-theme-variant="google-dark"] .is-subpanel-pop,
-  html[data-theme-variant="google-dark"] .page-heading,
+  /* 2. Google Developer Program 风格切页动效（M3 Emphasized Decelerate，纯合成层）+ 禁止按钮跟随鼠标偏移 + 65ms 状态层悬停反馈 */
+  @keyframes gdTitleIn {
+    from { opacity: 0; transform: translate3d(0, 6px, 0); }
+    to { opacity: 1; transform: translate3d(0, 0, 0); }
+  }
+  @keyframes gdCardIn {
+    from { opacity: 0; transform: translate3d(0, 10px, 0); }
+    to { opacity: 1; transform: translate3d(0, 0, 0); }
+  }
+  @keyframes gdPanelIn {
+    from { opacity: 0; transform: translate3d(0, 8px, 0); }
+    to { opacity: 1; transform: translate3d(0, 0, 0); }
+  }
+  @keyframes gdMenuIn {
+    from { opacity: 0; transform: translate3d(0, -4px, 0); }
+    to { opacity: 1; transform: translate3d(0, 0, 0); }
+  }
+  html[data-theme-variant="google-dark"] [data-page]:not([hidden]),
+  html[data-theme-variant="google-dark"] .overview-summary {
+    animation: none !important;
+  }
+  html[data-theme-variant="google-dark"] .page-heading {
+    animation: gdTitleIn 220ms cubic-bezier(0.05, 0.7, 0.1, 1) both;
+  }
+  html[data-theme-variant="google-dark"]:not(.spring-reduced-motion) .is-stagger-pop {
+    animation: gdCardIn 260ms cubic-bezier(0.05, 0.7, 0.1, 1) var(--stagger-delay, 0ms) both !important;
+  }
+  html[data-theme-variant="google-dark"]:not(.spring-reduced-motion) .is-subpanel-pop {
+    animation: gdPanelIn 200ms cubic-bezier(0.05, 0.7, 0.1, 1) both !important;
+  }
+  html[data-theme-variant="google-dark"] .theme-menu-pop:not([hidden]),
+  html[data-theme-variant="google-dark"] .aq-select-menu:not([hidden]),
+  html[data-theme-variant="google-dark"] .search-results:not([hidden]) {
+    animation: gdMenuIn 160ms cubic-bezier(0.05, 0.7, 0.1, 1) both !important;
+  }
+  html[data-theme-variant="google-dark"] .modal {
+    animation: gdPanelIn 200ms cubic-bezier(0.05, 0.7, 0.1, 1) both !important;
+  }
   html[data-theme-variant="google-dark"] .lg-upd-fill::after,
   html[data-theme-variant="google-dark"] .lg-upd-steps span.is-active i {
     animation: none !important;
+  }
+  @media (prefers-reduced-motion: reduce) {
+    html[data-theme-variant="google-dark"] .page-heading,
+    html[data-theme-variant="google-dark"] .overview-summary,
+    html[data-theme-variant="google-dark"] .is-stagger-pop,
+    html[data-theme-variant="google-dark"] .is-subpanel-pop,
+    html[data-theme-variant="google-dark"] .theme-menu-pop:not([hidden]),
+    html[data-theme-variant="google-dark"] .aq-select-menu:not([hidden]),
+    html[data-theme-variant="google-dark"] .search-results:not([hidden]),
+    html[data-theme-variant="google-dark"] .modal {
+      animation: none !important;
+    }
   }
   html[data-theme-variant="google-dark"] button,
   html[data-theme-variant="google-dark"] .metric-link,
@@ -7681,6 +7787,121 @@ button:active:not(:disabled) {
     background: #5f6368;
   }
 
+  /* 8. 选中态统一：深色底 + #8ab4f8 描边（避免整卡变蓝遮挡文字） */
+  html[data-theme-variant="google-dark"] .v2-preset-card.primary,
+  html[data-theme-variant="google-dark"] .v2-preset-card.is-active {
+    background: #1e1f20 !important;
+    border-color: #8ab4f8 !important;
+    box-shadow: inset 0 0 0 1px #8ab4f8 !important;
+    color: #e3e3e3 !important;
+  }
+  html[data-theme-variant="google-dark"] .v2-preset-card.primary .v2-preset-top strong,
+  html[data-theme-variant="google-dark"] .v2-preset-card.is-active .v2-preset-top strong,
+  html[data-theme-variant="google-dark"] .v2-preset-card.primary .v2-preset-action,
+  html[data-theme-variant="google-dark"] .v2-preset-card.is-active .v2-preset-action {
+    color: #e3e3e3 !important;
+  }
+  html[data-theme-variant="google-dark"] .v2-preset-card.primary .v2-preset-badge,
+  html[data-theme-variant="google-dark"] .v2-preset-card.is-active .v2-preset-badge {
+    background: #004a77 !important;
+    border-color: rgba(138, 180, 248, 0.45) !important;
+    color: #c2e7ff !important;
+  }
+  html[data-theme-variant="google-dark"] .mem-member-item.is-selected {
+    background: #1e1f20 !important;
+    border-color: #8ab4f8 !important;
+    box-shadow: inset 0 0 0 1px #8ab4f8 !important;
+  }
+  html[data-theme-variant="google-dark"] .persona-item.active,
+  html[data-theme-variant="google-dark"] .ob-preset-card.active,
+  html[data-theme-variant="google-dark"] .mode-row button.active,
+  html[data-theme-variant="google-dark"] .ob-mode-tabs button.active,
+  html[data-theme-variant="google-dark"] button.ms-model-card.is-selected {
+    box-shadow: inset 0 0 0 1px #8ab4f8 !important;
+  }
+
+  /* 9. 亮蓝底配白字修复：筛选胶囊 / 步骤圆标 / 选项卡指示器 / 状态胶囊 / 次级文字对比度 */
+  html[data-theme-variant="google-dark"] .sess-filter-tabs .lg-seg-thumb {
+    background: #004a77 !important;
+    border: 1px solid rgba(138, 180, 248, 0.36) !important;
+    box-shadow: none !important;
+  }
+  html[data-theme-variant="google-dark"] .sess-filter-tabs.has-lg-thumb .sess-filter-tab.is-active {
+    color: #c2e7ff !important;
+  }
+  html[data-theme-variant="google-dark"] .sess-filter-tabs:not(.has-lg-thumb) .sess-filter-tab.is-active {
+    background: #1e1f20 !important;
+    border-color: #8ab4f8 !important;
+    color: #8ab4f8 !important;
+    box-shadow: none !important;
+  }
+  html[data-theme-variant="google-dark"] .lg-upd-steps span.is-active {
+    color: #c2e7ff;
+  }
+  html[data-theme-variant="google-dark"] .lg-upd-steps span.is-active i {
+    background: #8ab4f8 !important;
+    box-shadow: 0 0 0 2px rgba(138, 180, 248, 0.22) !important;
+  }
+  html[data-theme-variant="google-dark"] .lg-upd-steps span.is-done {
+    color: #9aa0a6;
+  }
+  html[data-theme-variant="google-dark"] .lg-upd-steps span.is-done i {
+    background: #81c995 !important;
+    box-shadow: 0 0 0 2px rgba(129, 201, 149, 0.18) !important;
+  }
+  html[data-theme-variant="google-dark"] .slang-tabs.has-slider::after {
+    background: #8ab4f8 !important;
+    box-shadow: none !important;
+  }
+  html[data-theme-variant="google-dark"] .slang-tab.active {
+    color: #8ab4f8 !important;
+  }
+  html[data-theme-variant="google-dark"] button.active:not(.ms-effort-pill):not(.v2-preset-card):not(.sess-filter-tab):not(.slang-tab) {
+    background: rgba(138, 180, 248, 0.14) !important;
+    border-color: #8ab4f8 !important;
+    color: #e3e3e3 !important;
+    box-shadow: none !important;
+  }
+  html[data-theme-variant="google-dark"] .pill {
+    background: #282a2c !important;
+    color: #bdc1c6 !important;
+  }
+  html[data-theme-variant="google-dark"] .pill.b {
+    background: #062e6f !important;
+    color: #c2e7ff !important;
+  }
+  html[data-theme-variant="google-dark"] .pill.g {
+    background: #163322 !important;
+    color: #81c995 !important;
+  }
+  html[data-theme-variant="google-dark"] .pill.r {
+    background: #3d1418 !important;
+    color: #f28b82 !important;
+  }
+  html[data-theme-variant="google-dark"] .muted,
+  html[data-theme-variant="google-dark"] .v2-preset-desc,
+  html[data-theme-variant="google-dark"] .v2-preset-cap,
+  html[data-theme-variant="google-dark"] .hint,
+  html[data-theme-variant="google-dark"] .meta {
+    color: #a8adb3;
+  }
+  html[data-theme-variant="google-dark"] input::placeholder,
+  html[data-theme-variant="google-dark"] textarea::placeholder {
+    color: #8f9499 !important;
+  }
+  html[data-theme-variant="google-dark"] .theme-menu-pop {
+    background: #1e1f20 !important;
+    border: 1px solid #3c4043 !important;
+    box-shadow: 0 8px 24px rgba(0, 0, 0, 0.50) !important;
+  }
+  html[data-theme-variant="google-dark"] .theme-menu-item.is-active {
+    background: rgba(138, 180, 248, 0.12) !important;
+    color: #c2e7ff !important;
+  }
+  html[data-theme-variant="google-dark"] .theme-menu-check {
+    color: #8ab4f8;
+  }
+
 </style>
 </head>
 <body>
@@ -7727,7 +7948,7 @@ button:active:not(:disabled) {
   <div class="workspace">
     <header class="topbar">
       <div class="breadcrumb">工作空间<span>/</span><span id="breadcrumbPage">运行总览</span></div>
-      <div class="topbar-actions"><span class="status-badge" id="statusText" role="status">正在连接…</span><button id="openFeedbackBtn" class="update-pill-btn" type="button" title="加入官方反馈交流 QQ 群 (1139415109)">💬 反馈群</button><button id="openUpdaterBtn" class="update-pill-btn" type="button" title="检查 GitHub 在线更新与一键热升级"><span class="update-dot" id="updateBadgeDot" hidden></span><span id="updateBtnLabel">⬆ v2.7.4</span></button><button id="lgTunerBtn" class="icon-button" type="button" aria-label="调节液态玻璃光学参数" title="调节液态玻璃折射与色散参数" style="font-size:16px" hidden>💧</button><button id="openExternalBrowser" class="icon-button" type="button" aria-label="在系统浏览器中全屏打开" title="在系统浏览器中免密全屏打开">🌐</button><button id="themeToggle" class="update-pill-btn theme-toggle-btn" type="button" aria-label="切换界面主题" aria-haspopup="menu" aria-expanded="false" aria-pressed="true" title="切换主题（液态深色 / 液态浅色 / Google 暗色）"><span class="theme-toggle-dot" aria-hidden="true"></span><span id="themeToggleLabel">液态深色</span><span aria-hidden="true">▾</span></button><button id="refreshConsole" class="icon-button" type="button" aria-label="重启插件" title="重启插件">↻</button></div>
+      <div class="topbar-actions"><span class="status-badge" id="statusText" role="status">正在连接…</span><button id="openFeedbackBtn" class="update-pill-btn" type="button" title="加入官方反馈交流 QQ 群 (1139415109)">💬 反馈群</button><button id="openUpdaterBtn" class="update-pill-btn" type="button" title="检查 GitHub 在线更新与一键热升级"><span class="update-dot" id="updateBadgeDot" hidden></span><span id="updateBtnLabel">⬆ v2.7.4</span></button><button id="lgTunerBtn" class="icon-button" type="button" aria-label="调节液态玻璃光学参数" title="调节液态玻璃折射与色散参数" style="font-size:16px" hidden>💧</button><button id="openExternalBrowser" class="icon-button" type="button" aria-label="在系统浏览器中全屏打开" title="在系统浏览器中免密全屏打开">🌐</button><button id="magneticToggle" class="update-pill-btn motion-toggle-btn" type="button" aria-label="关闭按键跟随鼠标晃动效果" aria-pressed="false" title="点击关闭或开启按键跟随鼠标晃动效果"><span class="motion-toggle-dot" aria-hidden="true"></span><span id="magneticToggleLabel">按键跟随：开</span></button><button id="themeToggle" class="update-pill-btn theme-toggle-btn" type="button" aria-label="切换界面主题" aria-haspopup="menu" aria-expanded="false" aria-pressed="true" title="切换主题（液态深色 / 液态浅色 / Google 暗色）"><span class="theme-toggle-dot" aria-hidden="true"></span><span id="themeToggleLabel">液态深色</span><span aria-hidden="true">▾</span></button><button id="refreshConsole" class="icon-button" type="button" aria-label="重启插件" title="重启插件">↻</button></div>
     </header>
     <main id="mainContent" tabindex="-1">
       <div class="page-heading"><div><div class="eyebrow">AGY HAKIMI STUDIO · BY BILIBILI 陆嘉静</div><h1 id="pageTitle">运行总览</h1><p id="pageDescription">掌握 OneBot 机器人与 Antigravity 猫猫的实时状态。</p></div>

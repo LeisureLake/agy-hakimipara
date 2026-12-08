@@ -655,14 +655,63 @@ window.addEventListener('beforeunload', teardownLiveStream);
     });
     window.addEventListener('resize', closeMenu, { passive: true });
   }
+  var magneticBtn = document.getElementById('magneticToggle');
+  var magneticLabel = document.getElementById('magneticToggleLabel');
+  function isUserNoMagnetic() {
+    return root.dataset.noMagnetic === '1';
+  }
+  function syncMagneticUi() {
+    if (!magneticBtn) return;
+    var inGoogle = currentMode() === 'google-dark';
+    var disabled = inGoogle || isUserNoMagnetic();
+    if (magneticLabel) {
+      magneticLabel.textContent = disabled ? '按键跟随：关' : '按键跟随：开';
+    } else {
+      magneticBtn.textContent = disabled ? '按键跟随：关' : '按键跟随：开';
+    }
+    magneticBtn.classList.toggle('is-off', disabled);
+    magneticBtn.setAttribute('aria-pressed', String(disabled));
+    magneticBtn.setAttribute('aria-label', disabled ? '开启按键跟随鼠标晃动效果' : '关闭按键跟随鼠标晃动效果');
+    magneticBtn.title = inGoogle
+      ? 'Google 暗色主题已默认关闭按键跟随（切回液态主题后此开关生效）'
+      : (disabled ? '已关闭按键跟随鼠标晃动（点击恢复开启）' : '已开启按键跟随鼠标晃动（点击关闭）');
+  }
+  function setNoMagnetic(disabled, persist) {
+    if (disabled) root.dataset.noMagnetic = '1';
+    else delete root.dataset.noMagnetic;
+    if (persist) {
+      try { localStorage.setItem('agy-hakimipara-no-magnetic', disabled ? '1' : '0'); } catch (error) {}
+    }
+    syncMagneticUi();
+  }
+  syncMagneticUi();
+  if (magneticBtn) {
+    magneticBtn.addEventListener('click', function () {
+      if (currentMode() === 'google-dark') {
+        var nextPref = !isUserNoMagnetic();
+        setNoMagnetic(nextPref, true);
+        if (typeof showConsoleToast === 'function') {
+          showConsoleToast('Google 暗色已默认关闭按键跟随；液态主题设置已更新为：' + (nextPref ? '关闭' : '开启'));
+        }
+        return;
+      }
+      var nextDisabled = !isUserNoMagnetic();
+      setNoMagnetic(nextDisabled, true);
+      if (typeof showConsoleToast === 'function') {
+        showConsoleToast(nextDisabled ? '已取消按键跟随鼠标晃动效果' : '已开启按键跟随鼠标晃动效果');
+      }
+    });
+  }
   if (typeof MutationObserver === 'function') {
     new MutationObserver(function () {
       var mode = currentMode();
-      var meta = THEME_META[mode] || THEME_META['google-dark'];
+      var meta = THEME_META[mode] || THEME_META['dark'];
       if (root.style.colorScheme !== meta.colorScheme) root.style.colorScheme = meta.colorScheme;
       syncUi(mode);
-    }).observe(root, { attributes: true, attributeFilter: ['data-theme', 'data-theme-variant'] });
+      syncMagneticUi();
+    }).observe(root, { attributes: true, attributeFilter: ['data-theme', 'data-theme-variant', 'data-no-magnetic'] });
   }
 })();
+
 
 

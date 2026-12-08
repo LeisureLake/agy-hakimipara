@@ -11,8 +11,14 @@ const __staggerTimers = new WeakMap();
 const isStreamlinedMotionTheme = () => document.documentElement.dataset.themeVariant === 'google-dark';
 
 function staggerRevealCards(nodeList, { baseDelay = 0, stepMs = 50, maxDelay = 480, sortVisual = true } = {}) {
-  if ((__reducedMotionQuery && __reducedMotionQuery.matches) || isStreamlinedMotionTheme()) return;
+  if (__reducedMotionQuery && __reducedMotionQuery.matches) return;
   if (!nodeList) return;
+  // Google 暗色：保留轻量级联，但压到 32ms 间隔 / 160ms 上限，避免大量合成层同时入场
+  if (isStreamlinedMotionTheme()) {
+    stepMs = Math.min(stepMs, 32);
+    maxDelay = Math.min(maxDelay, 160);
+    baseDelay = Math.min(baseDelay, 160);
+  }
   let items = Array.from(nodeList).filter((el) => el && !el.hidden && el.offsetParent !== null);
   if (!items.length) return;
 
@@ -55,7 +61,8 @@ function staggerRevealCards(nodeList, { baseDelay = 0, stepMs = 50, maxDelay = 4
 window.staggerRevealCards = staggerRevealCards;
 
 function triggerPageCardCascade(page) {
-  if ((__reducedMotionQuery && __reducedMotionQuery.matches) || isStreamlinedMotionTheme()) return;
+  if (__reducedMotionQuery && __reducedMotionQuery.matches) return;
+  const streamlined = isStreamlinedMotionTheme();
   const heading = document.querySelector('.page-heading');
   if (heading) {
     heading.style.animation = 'none';
@@ -84,8 +91,13 @@ function triggerPageCardCascade(page) {
 
   staggerRevealCards(
     measuredTop.map((x) => x.el),
-    { baseDelay: 0, stepMs: 45, maxDelay: 320, sortVisual: false }
+    streamlined
+      ? { baseDelay: 0, stepMs: 32, maxDelay: 160, sortVisual: false }
+      : { baseDelay: 0, stepMs: 45, maxDelay: 320, sortVisual: false }
   );
+
+  // Google 暗色只做顶层标题与主卡片的一轮轻量入场，跳过大量细碎子按钮的级联动画
+  if (streamlined) return;
 
   // 二级子卡片矩阵紧随所属大卡片之后级联交错弹出
   measuredTop.forEach((entry, pIdx) => {
@@ -107,7 +119,7 @@ const __detailsState = new WeakMap();
 const __subPanelTimers = new WeakMap();
 
 function animateSubPanel(el) {
-  if (!el || el.hidden || (__reducedMotionQuery && __reducedMotionQuery.matches) || isStreamlinedMotionTheme()) return;
+  if (!el || el.hidden || (__reducedMotionQuery && __reducedMotionQuery.matches)) return;
   const prev = __subPanelTimers.get(el);
   if (prev) clearTimeout(prev);
   el.classList.remove('is-subpanel-pop');
