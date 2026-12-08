@@ -10392,6 +10392,19 @@ async function main() {
       resultPrompt = `${base}【唤醒】${key}\n原因：有人拍了一拍（可能拍了你，也可能拍了别人）。\n先看未读/最近消息里的 [拍一拍] 事件：如果是拍你，可以自然回应一句，也可以用 qq_send_poke 回一个拍一拍；如果是拍别人，觉得有趣也可以接梗。除了回应，偶尔也可以主动戳一下正在聊的人/熟人，像真人手贱/提醒/逗一下，但别频繁。不想接就安静收尾（qq_mark_read 或 qq_set_wake_config）。`;
     } else if (reason === 'group_increase') {
       resultPrompt = `${base}【唤醒】${key}\n原因：有新成员加入群聊。\n查看未读消息里的 [新人入群] 事件，用符合人设的简短语气欢迎一下新人（并用 throughSeq 一步收尾）；若群里刚好冷场或不想插话，也可 qq_mark_read 收尾。`;
+    } else if (reason === 'fact_check' || reason === 'fact_check_auto') {
+      const pendingFc = pendingFactCheckByKey.get(key);
+      const recentUnread = Array.isArray(st.unread) ? st.unread.slice(-5) : [];
+      const recentFwdIds = [...new Set(recentUnread.flatMap((m) => (Array.isArray(m?.forwardIds) ? m.forwardIds : [])))];
+      const recentHasMedia = recentUnread.some((m) => m?.hasMedia || (Array.isArray(m?.media) && m.media.length > 0));
+      const directiveText = pendingFc?.directive || buildFactCheckDirective({
+        mode: reason === 'fact_check_auto' ? 'auto' : 'manual',
+        sender: '群友',
+        hasForward: recentFwdIds.length > 0,
+        forwardIds: recentFwdIds,
+        hasMedia: recentHasMedia,
+      });
+      resultPrompt = `${base}【唤醒 · 基米求真任务】${key}\n原因：${reason}\n${directiveText}`;
     } else {
       const finishGuide = preSleepEnabled
         ? '决定潜水前必须按上面的【沉睡前强制等待】先等够观察窗口。'
@@ -11237,18 +11250,25 @@ async function main() {
             return;
           }
         } else {
+          const recentUnread = Array.isArray(st.unread) ? st.unread.slice(-5) : [];
+          const mergedForwardIds = [...new Set([
+            ...allForwardIds,
+            ...recentUnread.flatMap((m) => (Array.isArray(m?.forwardIds) ? m.forwardIds : [])),
+          ])];
+          const anyMedia = mediaList.length > 0
+            || recentUnread.some((m) => m?.hasMedia || (Array.isArray(m?.media) && m.media.length > 0));
           const directive = buildFactCheckDirective({
             mode: fcTrigger.mode,
             sender,
-            hasForward: allForwardIds.length > 0,
-            forwardIds: allForwardIds,
-            hasMedia: mediaList.length > 0,
+            hasForward: mergedForwardIds.length > 0,
+            forwardIds: mergedForwardIds,
+            hasMedia: anyMedia,
           });
-          appendSocialV2Message(key, '系统', directive, directive, false, false, null, [], null, []);
           pendingFactCheckByKey.set(key, {
             fingerprint: fcTrigger.fingerprint,
             mode: fcTrigger.mode,
             preview: plainContent.slice(0, 80),
+            directive,
             at: Date.now(),
           });
           if (fcTrigger.mode === 'auto') factCheckAutoCooldown.set(key, Date.now());

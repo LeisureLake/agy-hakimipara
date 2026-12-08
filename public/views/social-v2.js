@@ -1615,7 +1615,7 @@ function fillFactCheckConfigForm(cfg = {}) {
   const setVal = (id, v) => { const el = document.getElementById(id); if (el && v !== undefined) el.value = String(v); };
   setChk('v2FcEnabled', enabled);
   setChk('v2FcAutoSniff', cfg.autoSniff === true);
-  setVal('v2FcKeywords', Array.isArray(cfg.triggerKeywords) ? cfg.triggerKeywords.join(', ') : '基米求真, 求真, 查真假, 帮查真假, 这是真的吗');
+  setVal('v2FcKeywords', Array.isArray(cfg.triggerKeywords) ? cfg.triggerKeywords.join(', ') : '基米求真, 求真, 查真假, 帮查真假, 这是真的吗, 真的假的');
   setVal('v2FcCooldown', cfg.cooldownSeconds ?? 300);
   setVal('v2FcCacheHours', cfg.cacheHours ?? 24);
   setVal('v2FcAllowGroups', Array.isArray(cfg.allowGroups) ? cfg.allowGroups.join(', ') : '');

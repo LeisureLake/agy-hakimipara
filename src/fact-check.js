@@ -13,7 +13,7 @@ import path from 'node:path';
 export const DEFAULT_FACT_CHECK_CONFIG = Object.freeze({
   enabled: false,
   autoSniff: false,
-  triggerKeywords: ['基米求真', '求真', '查真假', '帮查真假', '这是真的吗'],
+  triggerKeywords: ['基米求真', '求真', '查真假', '帮查真假', '这是真的吗', '真的假的'],
   allowGroups: [],
   cooldownSeconds: 300,
   cacheHours: 24,
