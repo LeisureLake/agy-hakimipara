@@ -4,6 +4,7 @@
 import path from 'node:path';
 import { normalizeAffectionConfig } from '../affection-system.js';
 import { normalizeTrpgConfig } from '../trpg-dice.js';
+import { normalizeFactCheckConfig } from '../fact-check.js';
 import { normalizeMaxConcurrentTurns } from '../agy-client.js';
 import { resolveCodexBinary } from '../codex-imagegen.js';
 import {
@@ -95,10 +96,13 @@ export function createSocialV2CoreRoutes(ctx) {
       const current = fileV2 ?? ((ctx.cfg.socialV2 && typeof ctx.cfg.socialV2 === 'object') ? ctx.cfg.socialV2 : {});
       const merged = { ...current, ...body };
       // 子对象必须是非 null 对象；null/数组/基本类型会覆盖默认值导致工具开关被绕过，这里直接保留当前值。
-      for (const sub of ['tools', 'wake', 'send', 'wait', 'proactive', 'sticker', 'feedback', 'context', 'voice', 'affection', 'trpg']) {
+      for (const sub of ['tools', 'wake', 'send', 'wait', 'proactive', 'sticker', 'feedback', 'context', 'voice', 'affection', 'trpg', 'factCheck']) {
         if (body[sub] !== undefined && (body[sub] === null || typeof body[sub] !== 'object' || Array.isArray(body[sub]))) {
           merged[sub] = current[sub] ?? {};
         }
+      }
+      if (body.factCheck && typeof body.factCheck === 'object' && !Array.isArray(body.factCheck)) {
+        merged.factCheck = normalizeFactCheckConfig(body.factCheck, current.factCheck);
       }
       if (body.trpg && typeof body.trpg === 'object' && !Array.isArray(body.trpg)) {
         merged.trpg = normalizeTrpgConfig(body.trpg, current.trpg);

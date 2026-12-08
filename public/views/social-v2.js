@@ -216,6 +216,9 @@ async function loadV2Config() {
   if (typeof fillTrpgConfigForm === 'function' && c.trpg) {
     fillTrpgConfigForm(c.trpg);
   }
+  if (typeof fillFactCheckConfigForm === 'function' && c.factCheck) {
+    fillFactCheckConfigForm(c.factCheck);
+  }
   const rc = c.repeatChain || {};
     const lf = c.longForward || {};
     const gw = c.groupWelcome || {};
@@ -837,6 +840,7 @@ const V2_HUB_FEATURES = [
   { id: 'sticker', cat: 'media', name: '表情包体系', cost: 'mid', desc: '同步 QQ 收藏表情，让猫猫能看懂并发送表情包。', el: 'v2StickerEnabled', body: (on) => ({ sticker: { enabled: on } }) },
   { id: 'stickerBuiltin', cat: 'media', name: '启用内置表情包', cost: 'low', desc: '启用插件自带内置表情（哈基米 / Gemini猫娘 / Flash）；关闭后仅用自定义目录与 QQ 收藏。', el: 'v2StickerIncludeBuiltin', body: (on) => ({ sticker: { includeBuiltinStickers: on } }) },
   { id: 'voiceTts', cat: 'media', name: 'AI 语音条合成 (TTS)', cost: 'low', desc: '默认内置免费 Edge-TTS，让猫猫把口语念成 QQ 语音条发出（支持豆包 / Gemini / GPT-SoVITS）。', el: 'v2TtsEnabled', body: (on) => ({ voice: { tts: { enabled: on } } }) },
+  { id: 'factCheck', cat: 'media', name: '基米求真（辟谣检测）', cost: 'low', desc: '引用消息/图片/合并转发说「基米求真」自动联网核验辟谣，支持可选自动嗅探与 24h 零 Token 缓存。', el: 'v2FcEnabled', body: (on) => ({ factCheck: { enabled: on } }) },
   { id: 'trpgDice', cat: 'media', name: 'TRPG 跑团骰娘 & AI KP', cost: 'low', desc: '零 Token 真随机指令（.r/.ra/.sc/.st/.coc/.dnd/.jrrp）+ 大成功/大失败人设吐槽 + AI 带团工具。', el: 'v2TrpgEnabled', body: (on) => ({ trpg: { enabled: on } }) },
   { id: 'stickerPrompt', cat: 'media', name: '表情摘要注入提示词', cost: 'mid', desc: '每次唤醒附带常用表情摘要，发表情更准但会增加提示词体积。', el: 'v2StickerIncludePrompt', body: (on) => ({ sticker: { includeInPrompt: on } }) },
   { id: 'stickerCollect', cat: 'media', name: 'AI 收藏表情', cost: 'low', desc: '猫猫偶尔收藏群友发的表情并写简短备注。', el: 'v2StickerCollectEnabled', body: (on) => ({ sticker: { collect: { enabled: on } } }) },
@@ -1603,3 +1607,132 @@ document.getElementById('v2TrpgTestBtn')?.addEventListener('click', async functi
 document.getElementById('v2TrpgRefreshSheetsBtn')?.addEventListener('click', () => void refreshTrpgSheets());
 void loadTrpgConfig();
 void refreshTrpgSheets();
+
+// ── 🔍 基米求真（群聊辟谣检测）配置与记录管理 ─────────────────────────────
+function fillFactCheckConfigForm(cfg = {}) {
+  const enabled = cfg.enabled === true;
+  const setChk = (id, v) => { const el = document.getElementById(id); if (el) el.checked = Boolean(v); };
+  const setVal = (id, v) => { const el = document.getElementById(id); if (el && v !== undefined) el.value = String(v); };
+  setChk('v2FcEnabled', enabled);
+  setChk('v2FcAutoSniff', cfg.autoSniff === true);
+  setVal('v2FcKeywords', Array.isArray(cfg.triggerKeywords) ? cfg.triggerKeywords.join(', ') : '基米求真, 求真, 查真假, 帮查真假, 这是真的吗');
+  setVal('v2FcCooldown', cfg.cooldownSeconds ?? 300);
+  setVal('v2FcCacheHours', cfg.cacheHours ?? 24);
+  setVal('v2FcAllowGroups', Array.isArray(cfg.allowGroups) ? cfg.allowGroups.join(', ') : '');
+  const pill = document.getElementById('v2FcStatusPill');
+  if (pill) {
+    pill.textContent = enabled ? (cfg.autoSniff ? '🟢 已启用 · 自动嗅探' : '🟢 已启用 · 主动召唤') : '⏸ 未启用';
+    pill.className = enabled ? 'pill g' : 'pill';
+  }
+}
+
+async function loadFactCheckConfig() {
+  try {
+    const r = await api('/api/fact-check/config');
+    if (r?.ok && r.config) fillFactCheckConfigForm(r.config);
+  } catch {}
+}
+
+async function refreshFactCheckRecords() {
+  const box = document.getElementById('v2FcRecordsList');
+  if (!box) return;
+  try {
+    const r = await api('/api/fact-check/records');
+    const items = Array.isArray(r?.items) ? r.items : [];
+    if (!items.length) {
+      box.innerHTML = '<span class="meta">暂无辟谣记录。</span>';
+      return;
+    }
+    const labelMap = { rumor: '❌ 谣言', outdated: '🕒 旧闻翻炒', exaggerated: '⚠️ 夸大/断章', true: '✅ 属实', uncertain: '❓ 无定论' };
+    box.replaceChildren();
+    for (const item of items) {
+      const row = document.createElement('div');
+      row.className = 'wake-monitor-item';
+      const top = document.createElement('div');
+      top.className = 'wake-monitor-top';
+      const title = document.createElement('strong');
+      title.textContent = `${labelMap[item.verdict] || item.verdict} · ${item.sessionKey || '-'}`;
+      const ts = document.createElement('span');
+      ts.className = 'meta';
+      ts.textContent = item.ts ? new Date(item.ts).toLocaleString('zh-CN', { hour12: false }) : '';
+      top.append(title, ts);
+      const body = document.createElement('div');
+      body.className = 'meta';
+      body.style.whiteSpace = 'pre-wrap';
+      body.textContent = item.reply || item.preview || '';
+      row.append(top, body);
+      box.appendChild(row);
+    }
+  } catch {}
+}
+
+function syncFcStatusPill() {
+  const pill = document.getElementById('v2FcStatusPill');
+  const on = Boolean(document.getElementById('v2FcEnabled')?.checked);
+  const auto = Boolean(document.getElementById('v2FcAutoSniff')?.checked);
+  if (pill) {
+    pill.textContent = on ? (auto ? '🟢 已启用 · 自动嗅探' : '🟢 已启用 · 主动召唤') : '⏸ 未启用';
+    pill.className = on ? 'pill g' : 'pill';
+  }
+}
+
+document.getElementById('v2FcEnabled')?.addEventListener('change', syncFcStatusPill);
+document.getElementById('v2FcAutoSniff')?.addEventListener('change', syncFcStatusPill);
+
+document.getElementById('v2FcSaveBtn')?.addEventListener('click', async function () {
+  this.disabled = true;
+  const msgEl = document.getElementById('v2FcMsg');
+  try {
+    const payload = {
+      enabled: Boolean(document.getElementById('v2FcEnabled')?.checked),
+      autoSniff: Boolean(document.getElementById('v2FcAutoSniff')?.checked),
+      triggerKeywords: document.getElementById('v2FcKeywords')?.value || '',
+      cooldownSeconds: Number(document.getElementById('v2FcCooldown')?.value) || 300,
+      cacheHours: Number(document.getElementById('v2FcCacheHours')?.value) || 24,
+      allowGroups: document.getElementById('v2FcAllowGroups')?.value || '',
+    };
+    const r = await api('/api/fact-check/config', 'POST', { config: payload });
+    if (r?.ok && r.config) {
+      fillFactCheckConfigForm(r.config);
+      if (typeof renderV2FeatureHub === 'function') renderV2FeatureHub();
+      if (msgEl) { msgEl.textContent = '✅ 基米求真设置已保存并热生效'; msgEl.className = 'meta ok'; }
+      showConsoleToast('✅ 基米求真设置已保存');
+    } else {
+      if (msgEl) { msgEl.textContent = '❌ ' + (r?.error || '保存失败'); msgEl.className = 'meta err'; }
+    }
+  } catch (err) {
+    if (msgEl) { msgEl.textContent = '❌ ' + (err?.message ?? err); msgEl.className = 'meta err'; }
+  } finally {
+    this.disabled = false;
+  }
+});
+
+document.getElementById('v2FcTestBtn')?.addEventListener('click', async function () {
+  const text = document.getElementById('v2FcTestInput')?.value?.trim() || '';
+  const msgEl = document.getElementById('v2FcMsg');
+  try {
+    const r = await api('/api/fact-check/test-detect', 'POST', { text, hasForward: false, hasMedia: false });
+    if (r?.ok) {
+      const sigs = Array.isArray(r.matchedSignals) && r.matchedSignals.length ? r.matchedSignals.join(' + ') : '无命中特征';
+      const cacheNote = r.cached ? ' · 命中24h缓存!' : '';
+      if (msgEl) {
+        msgEl.textContent = `${r.triggered ? '✅ 会触发求真' : '⏸ 不会触发'} (${r.mode || r.reason || '-'}, 疑似分=${r.score ?? 0}, ${sigs}${cacheNote})`;
+        msgEl.className = r.triggered ? 'meta ok' : 'meta';
+      }
+    } else if (msgEl) {
+      msgEl.textContent = '❌ ' + (r?.error || '试测失败');
+      msgEl.className = 'meta err';
+    }
+  } catch (err) {
+    if (msgEl) { msgEl.textContent = '❌ ' + (err?.message ?? err); msgEl.className = 'meta err'; }
+  }
+});
+
+document.getElementById('v2FcRefreshBtn')?.addEventListener('click', () => void refreshFactCheckRecords());
+document.getElementById('v2FcClearBtn')?.addEventListener('click', async () => {
+  await api('/api/fact-check/records/clear', 'POST', {});
+  await refreshFactCheckRecords();
+  showConsoleToast('🧹 已清空辟谣缓存记录');
+});
+void loadFactCheckConfig();
+void refreshFactCheckRecords();

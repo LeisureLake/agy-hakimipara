@@ -69,6 +69,13 @@ import {
   handleTrpgCommand,
   normalizeTrpgConfig,
 } from './trpg-dice.js';
+import {
+  buildFactCheckDirective,
+  createFactCheckStore,
+  detectFactCheckTrigger,
+  isDebunkVerdict,
+  normalizeFactCheckConfig,
+} from './fact-check.js';
 import { hardenDir, manualDirCommand } from './state-acl.mjs';
 import { createBridgeRouter } from './routes/index.js';
 import { attachOneBotEventDispatch } from './events/onebot-dispatch.js';
@@ -1087,6 +1094,7 @@ function loadConfig() {
     ...(cfg.socialV2.tools ?? {})
   };
   cfg.socialV2.trpg = normalizeTrpgConfig(cfg.socialV2?.trpg ?? {});
+  cfg.socialV2.factCheck = normalizeFactCheckConfig(cfg.socialV2?.factCheck ?? {});
 
   // 平滑迁移旧版默认的 0.08 随机唤醒概率至更省流的 0.05（不改动用户显式自定义的其他概率值）
   if (cfg.socialV2?.wake && Number(cfg.socialV2.wake.recommendedProbability) === 0.08) {
@@ -3865,6 +3873,9 @@ async function main() {
   const repeatChain = createRepeatChainTracker();
   const groupWelcomeTracker = createGroupWelcomeTracker();
   const trpgStore = createTrpgStore(STATE_DIR);
+  const factCheckStore = createFactCheckStore(STATE_DIR);
+  const factCheckAutoCooldown = new Map();
+  const pendingFactCheckByKey = new Map();
   const botPermissions = createBotPermissionsManager({ stateDir: STATE_DIR, atomicWriteJson });
   const silenceJudge = createSilenceJudge(cfg.socialV2?.silenceJudge);
   const runtimeMetrics = createRuntimeMetrics();
@@ -5822,6 +5833,7 @@ async function main() {
       maskTtsConfig,
       synthesizeSpeech,
       trpgStore,
+      factCheckStore,
       sendVoiceV2,
       sendWakePromptV2,
       sendWebImageV2,
@@ -9498,6 +9510,19 @@ async function main() {
     st.preSleepWaitSatisfiedAt = 0;
     st.preSleepWaitObservedAt = 0;
     st.preSleepWaitAccumMs = 0;
+    // 仅针对当前待核验的「基米求真」回合写入 24h 去重缓存（命中缓存 0 Token 秒回不重复写库）
+    const joinedSent = list.map((x) => String(x ?? '')).join('\n');
+    const pendingFc = pendingFactCheckByKey.get(key);
+    if (pendingFc && (now - pendingFc.at) < 10 * 60_000 && joinedSent.includes('【基米求真】')) {
+      factCheckStore.saveRecord({
+        fingerprint: pendingFc.fingerprint || '',
+        sessionKey: key,
+        mode: pendingFc.mode || 'manual',
+        preview: pendingFc.preview || joinedSent.slice(0, 80),
+        reply: joinedSent,
+      });
+      pendingFactCheckByKey.delete(key);
+    }
     saveSocialV2State();
     if (cfg.socialV2?.memoryV2?.enabled !== false) {
       for (const m of list) {
@@ -10659,7 +10684,7 @@ async function main() {
   // 未读全部标读了，结果就是 timeout 定时器被静默丢掉、会话停在无定时器的静默态。
   const TIMER_WAKE_REASONS = new Set(['timeout', 'replyCheck', 'proactiveCheck', 'bootstrap', 'admin']);
   function isDirectedWakeReason(reason) {
-    return ['private', 'atMention', 'nameMention', 'poke'].includes(String(reason ?? '').split(':')[0]);
+    return ['private', 'atMention', 'nameMention', 'poke', 'fact_check', 'trpg_crit'].includes(String(reason ?? '').split(':')[0]);
   }
 
   function isTimerWakeReason(reason) {
@@ -11182,6 +11207,58 @@ async function main() {
         return;
       }
       const st = getSocialV2State(key);
+
+      // 🔍 基米求真：主动召唤（基米求真/求真）与可选自动嗅探转发新闻/疑似谣言
+      const fcCfg = cfg.socialV2?.factCheck ?? {};
+      const fcTrigger = detectFactCheckTrigger({
+        plainContent,
+        textContent,
+        hasForward: allForwardIds.length > 0,
+        hasMedia: mediaList.length > 0,
+        sessionKey: key,
+        config: fcCfg,
+        now: Date.now(),
+        lastAutoAt: factCheckAutoCooldown.get(key) || 0,
+      });
+      if (fcTrigger.triggered) {
+        const cachedFc = fcTrigger.fingerprint
+          ? factCheckStore.lookupCache(fcTrigger.fingerprint, fcCfg.cacheHours)
+          : null;
+        if (cachedFc) {
+          if (fcTrigger.mode === 'auto' && !isDebunkVerdict(cachedFc.verdict)) {
+            appendActivity(`${key} [fact_check] 命中历史真/未定论缓存（自动模式静默跳过）`);
+          } else {
+            await sendToQQ(key, cachedFc.reply, { ai: false }).catch(() => {});
+            recordSentMessagesV2(key, [cachedFc.reply]);
+            acknowledgeMessagesV2(st, readThroughSeqV2(st));
+            saveSocialV2State();
+            appendActivity(`${key} [fact_check] 命中 24h 缓存，0 Token 秒回辟谣卡`);
+            log(`[fact_check] ${key} 命中 24h 缓存 (${fcTrigger.mode})，0 Token 秒回`);
+            return;
+          }
+        } else {
+          const directive = buildFactCheckDirective({
+            mode: fcTrigger.mode,
+            sender,
+            hasForward: allForwardIds.length > 0,
+            forwardIds: allForwardIds,
+            hasMedia: mediaList.length > 0,
+          });
+          appendSocialV2Message(key, '系统', directive, directive, false, false, null, [], null, []);
+          pendingFactCheckByKey.set(key, {
+            fingerprint: fcTrigger.fingerprint,
+            mode: fcTrigger.mode,
+            preview: plainContent.slice(0, 80),
+            at: Date.now(),
+          });
+          if (fcTrigger.mode === 'auto') factCheckAutoCooldown.set(key, Date.now());
+          st.bootstrapSent = true;
+          saveSocialV2State();
+          scheduleWakeV2(key, fcTrigger.mode === 'manual' ? 'fact_check' : 'fact_check_auto');
+          appendActivity(`${key} [fact_check] 触发${fcTrigger.mode === 'manual' ? '主动求真' : '自动嗅探'}（${(fcTrigger.matchedSignals || []).join(', ')}）`);
+          return;
+        }
+      }
       // 0 Token 网关层跟风复读（repeat_chain）：群友连续刷相同短句时直接复读，零大模型开销
       const effectiveSelfIdForRepeat = String(event?.self_id ?? selfUserId ?? '').trim();
       const explicitAtSelfForRepeat = Array.isArray(event?.message)

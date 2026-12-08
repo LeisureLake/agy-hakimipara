@@ -1,0 +1,159 @@
+import assert from 'node:assert/strict';
+import fs from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
+import {
+  buildFactCheckDirective,
+  computeClaimFingerprint,
+  createFactCheckStore,
+  detectFactCheckTrigger,
+  extractVerdictFromReply,
+  isDebunkVerdict,
+  isFactCheckSessionAllowed,
+  normalizeFactCheckConfig,
+} from '../src/fact-check.js';
+import { createFactCheckRoutes } from '../src/routes/fact-check.js';
+
+function runUnitTests() {
+  // 1. 配置归一化与群组隔离
+  const def = normalizeFactCheckConfig({});
+  assert.equal(def.enabled, false);
+  assert.equal(def.autoSniff, false);
+  assert.equal(isFactCheckSessionAllowed('group:1001', def), false);
+
+  const cfg = normalizeFactCheckConfig({
+    enabled: true,
+    autoSniff: true,
+    allowGroups: '10001, group:10002',
+    cooldownSeconds: 300,
+    cacheHours: 24,
+  });
+  assert.equal(isFactCheckSessionAllowed('group:10001', cfg), true);
+  assert.equal(isFactCheckSessionAllowed('group:10002', cfg), true);
+  assert.equal(isFactCheckSessionAllowed('group:99999', cfg), false);
+
+  // 2. 主动召唤触发
+  const man = detectFactCheckTrigger({
+    plainContent: '基米求真 这个消息是真的吗',
+    textContent: '[引用: 小明: 明天全城停水] 基米求真 这个消息是真的吗',
+    sessionKey: 'group:10001',
+    config: cfg,
+  });
+  assert.equal(man.triggered, true);
+  assert.equal(man.mode, 'manual');
+  assert.ok(man.fingerprint);
+
+  // 3. 自动嗅探打分与冷却防护
+  const casual = detectFactCheckTrigger({
+    plainContent: '晚上吃什么呀',
+    textContent: '晚上吃什么呀',
+    sessionKey: 'group:10001',
+    config: cfg,
+  });
+  assert.equal(casual.triggered, false);
+
+  const rumorAuto = detectFactCheckTrigger({
+    plainContent: '紧急通知！内部消息刚刚证实微信明天起全面收费，快转给身边的家人！',
+    textContent: '紧急通知！内部消息刚刚证实微信明天起全面收费，快转给身边的家人！',
+    hasForward: true,
+    sessionKey: 'group:10001',
+    config: cfg,
+    now: 1_000_000,
+    lastAutoAt: 0,
+  });
+  assert.equal(rumorAuto.triggered, true);
+  assert.equal(rumorAuto.mode, 'auto');
+  assert.ok(rumorAuto.score >= 3);
+
+  const blockedCooldown = detectFactCheckTrigger({
+    plainContent: '紧急通知！内部消息刚刚证实微信明天起全面收费！',
+    textContent: '紧急通知！内部消息刚刚证实微信明天起全面收费！',
+    hasForward: true,
+    sessionKey: 'group:10001',
+    config: cfg,
+    now: 1_050_000,
+    lastAutoAt: 1_000_000,
+  });
+  assert.equal(blockedCooldown.triggered, false);
+  assert.equal(blockedCooldown.reason, 'cooldown');
+
+  // 4. 指令与定级解析
+  const dirAuto = buildFactCheckDirective({ mode: 'auto', sender: '张三', hasForward: true, forwardIds: ['fwd-1'], hasMedia: true });
+  assert.ok(dirAuto.includes('qq_get_forward_msg'));
+  assert.ok(dirAuto.includes('qq_get_message_images'));
+  assert.ok(dirAuto.includes('web_search'));
+  assert.ok(dirAuto.includes('qq_mark_read'));
+
+  assert.equal(extractVerdictFromReply('🔍【基米求真】❌ 谣言\n这是假的'), 'rumor');
+  assert.equal(extractVerdictFromReply('🔍【基米求真】🕒 旧闻翻炒'), 'outdated');
+  assert.equal(extractVerdictFromReply('🔍【基米求真】✅ 属实'), 'true');
+  assert.equal(isDebunkVerdict('rumor'), true);
+  assert.equal(isDebunkVerdict('true'), false);
+
+  const fp1 = computeClaimFingerprint('基米求真 明天起微信要全面收费啦！');
+  const fp2 = computeClaimFingerprint('求真  明天起 微信要全面收费啦');
+  assert.ok(fp1 && fp1 === fp2, 'claim fingerprint should ignore trigger words and punctuation');
+}
+
+async function runStoreAndRoutesTests() {
+  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'fact-check-test-'));
+  try {
+    const store = createFactCheckStore(tmpDir);
+    const fp = computeClaimFingerprint('内部消息微信明天全面收费');
+    store.saveRecord({
+      fingerprint: fp,
+      sessionKey: 'group:10001',
+      mode: 'manual',
+      preview: '微信全面收费',
+      reply: '🔍【基米求真】❌ 谣言\n📌 核验内容：微信全面收费\n🧾 查证结论：官方已辟谣多次。',
+    });
+
+    const hit = store.lookupCache(fp, 24);
+    assert.ok(hit);
+    assert.equal(hit.verdict, 'rumor');
+
+    const reloaded = createFactCheckStore(tmpDir);
+    assert.equal(reloaded.listRecords().length, 1);
+
+    const cfgPath = path.join(tmpDir, 'config.json');
+    fs.writeFileSync(cfgPath, '{}', 'utf8');
+    const mockCtx = {
+      ROOT: tmpDir,
+      cfg: { socialV2: { factCheck: normalizeFactCheckConfig({ enabled: true }) } },
+      factCheckStore: reloaded,
+      readConfigObject: (p) => JSON.parse(fs.readFileSync(p, 'utf8')),
+      atomicWriteJson: (p, obj) => fs.writeFileSync(p, JSON.stringify(obj, null, 2), 'utf8'),
+    };
+    const handler = createFactCheckRoutes(mockCtx);
+    const callRoute = async (method, pathname, { headers = {}, body = {} } = {}) => {
+      let resp = null;
+      const handled = await handler(
+        { method, headers },
+        {},
+        new URL(`http://127.0.0.1${pathname}`),
+        {
+          readBody: async () => body,
+          sendJson: (data, status = 200) => { resp = { status, data }; },
+        },
+      );
+      return { handled, ...resp };
+    };
+
+    const blocked = await callRoute('GET', '/api/fact-check/config', { headers: { 'x-agent-token': 'tok' } });
+    assert.equal(blocked.status, 403);
+
+    const testDetect = await callRoute('POST', '/api/fact-check/test-detect', {
+      body: { text: '基米求真 内部消息：微信明天全面收费！' },
+    });
+    assert.equal(testDetect.status, 200);
+    assert.equal(testDetect.data.triggered, true);
+    assert.ok(testDetect.data.cached?.verdict === 'rumor');
+
+    console.log('PASS: Fact-Check (Hakimi Qiuzhen) trigger, fingerprint cache, directive & admin routes tests');
+  } finally {
+    fs.rmSync(tmpDir, { recursive: true, force: true });
+  }
+}
+
+runUnitTests();
+await runStoreAndRoutesTests();

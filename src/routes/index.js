@@ -12,6 +12,7 @@ import { createConsoleAdminRoutes } from './console-admin.js';
 import { createSocialV2CoreRoutes } from './social-v2-core.js';
 import { createSocialV2MediaRoutes } from './social-v2-media.js';
 import { createTrpgRoutes } from './trpg.js';
+import { createFactCheckRoutes } from './fact-check.js';
 
 /**
  * 按模块顺序组合 HTTP 子路由分发器；命中任一子路由则返回 `true`，未命中返回 `false` 交由主处理器处理。
@@ -32,6 +33,7 @@ export function createBridgeRouter(ctx) {
           createSocialV2CoreRoutes(ctx),
           createSocialV2MediaRoutes(ctx),
           createTrpgRoutes(ctx),
+          createFactCheckRoutes(ctx),
         ]
       : []),
   ];
