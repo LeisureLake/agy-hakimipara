@@ -551,36 +551,118 @@ document.addEventListener('visibilitychange', () => {
 });
 window.addEventListener('pagehide', teardownLiveStream);
 window.addEventListener('beforeunload', teardownLiveStream);
-// 主题切换（纯前端，默认深色模式；手动切换后写入 localStorage）
+// 主题切换（纯前端，支持 google-dark / dark / light 三套主题自由切换并写入 localStorage）
 (function () {
   var root = document.documentElement;
   var button = document.getElementById('themeToggle');
-  function apply(theme, persist) {
-    root.dataset.theme = theme;
-    root.style.colorScheme = theme;
-    if (persist) { try { localStorage.setItem('agy-hakimipara-theme', theme); } catch (error) {} }
-    var dark = theme === 'dark';
-    button.textContent = dark ? '☀' : '☾';
-    button.setAttribute('aria-pressed', String(dark));
-    button.setAttribute('aria-label', dark ? '切换浅色模式' : '切换深色模式');
-    button.title = dark ? '切换到浅色主题' : '切换到深色主题';
+  var labelEl = document.getElementById('themeToggleLabel');
+  var menu = document.getElementById('themeMenuPop');
+  var THEME_META = {
+    'google-dark': { label: 'Google 暗色', colorScheme: 'dark', theme: 'dark', variant: 'google-dark' },
+    'dark': { label: '液态深色', colorScheme: 'dark', theme: 'dark', variant: '' },
+    'light': { label: '液态浅色', colorScheme: 'light', theme: 'light', variant: '' },
+  };
+  function currentMode() {
+    if (root.dataset.themeVariant === 'google-dark') return 'google-dark';
+    return root.dataset.theme === 'light' ? 'light' : 'dark';
   }
-  apply(root.dataset.theme === 'light' ? 'light' : 'dark', false);
-  button.addEventListener('click', function () {
-    var nextTheme = root.dataset.theme === 'dark' ? 'light' : 'dark';
-    window.__catUserPickedTheme = nextTheme;
-    apply(nextTheme, true);
-  });
+  function closeMenu() {
+    if (!menu || menu.hidden) return;
+    menu.hidden = true;
+    if (button) button.setAttribute('aria-expanded', 'false');
+  }
+  function positionMenu() {
+    if (!menu || !button) return;
+    var r = button.getBoundingClientRect();
+    var w = 248;
+    var left = Math.min(Math.max(8, r.right - w), Math.max(8, window.innerWidth - w - 8));
+    menu.style.left = Math.round(left) + 'px';
+    menu.style.right = 'auto';
+    menu.style.top = Math.round(r.bottom + 8) + 'px';
+  }
+  function syncUi(mode) {
+    var meta = THEME_META[mode] || THEME_META['dark'];
+    if (labelEl) labelEl.textContent = meta.label;
+    else if (button) button.textContent = meta.label;
+    if (button) {
+      button.setAttribute('aria-pressed', String(meta.colorScheme === 'dark'));
+      button.setAttribute('aria-label', '切换界面主题，当前：' + meta.label);
+      button.title = '当前主题：' + meta.label + '（点击切换）';
+    }
+    if (menu) {
+      menu.querySelectorAll('[data-theme-choice]').forEach(function (item) {
+        var active = item.getAttribute('data-theme-choice') === mode;
+        item.classList.toggle('is-active', active);
+        item.setAttribute('aria-checked', String(active));
+      });
+    }
+  }
+  function apply(mode, persist) {
+    var normalized = THEME_META[mode] ? mode : 'dark';
+    var meta = THEME_META[normalized];
+    root.dataset.theme = meta.theme;
+    if (meta.variant) root.dataset.themeVariant = meta.variant;
+    else delete root.dataset.themeVariant;
+    root.style.colorScheme = meta.colorScheme;
+    if (persist) {
+      try { localStorage.setItem('agy-hakimipara-theme', normalized); } catch (error) {}
+    }
+    syncUi(normalized);
+  }
+  apply(currentMode(), false);
+  if (button) {
+    button.addEventListener('click', function (ev) {
+      ev.stopPropagation();
+      if (!menu) {
+        var order = ['dark', 'light', 'google-dark'];
+        var next = order[(order.indexOf(currentMode()) + 1) % order.length];
+        window.__catUserPickedTheme = next;
+        apply(next, true);
+        return;
+      }
+      if (!menu.hidden) {
+        closeMenu();
+      } else {
+        menu.hidden = false;
+        positionMenu();
+        button.setAttribute('aria-expanded', 'true');
+      }
+    });
+  }
+  if (menu) {
+    menu.addEventListener('click', function (ev) {
+      var item = ev.target && ev.target.closest ? ev.target.closest('[data-theme-choice]') : null;
+      if (!item) return;
+      var choice = item.getAttribute('data-theme-choice');
+      if (!THEME_META[choice]) return;
+      window.__catUserPickedTheme = choice;
+      apply(choice, true);
+      closeMenu();
+      if (typeof showConsoleToast === 'function') {
+        showConsoleToast('已切换主题：' + THEME_META[choice].label);
+      }
+    });
+    document.addEventListener('click', function (ev) {
+      if (!menu.hidden && !menu.contains(ev.target) && ev.target !== button && !(button && button.contains(ev.target))) {
+        closeMenu();
+      }
+    });
+    document.addEventListener('keydown', function (ev) {
+      if (ev.key === 'Escape' && !menu.hidden) {
+        closeMenu();
+        if (button) button.focus();
+      }
+    });
+    window.addEventListener('resize', closeMenu, { passive: true });
+  }
   if (typeof MutationObserver === 'function') {
     new MutationObserver(function () {
-      var cur = root.dataset.theme === 'dark' ? 'dark' : 'light';
-      if (root.style.colorScheme !== cur) root.style.colorScheme = cur;
-      var dark = cur === 'dark';
-      if (button.getAttribute('aria-pressed') !== String(dark)) {
-        button.textContent = dark ? '☀' : '☾';
-        button.setAttribute('aria-pressed', String(dark));
-      }
-    }).observe(root, { attributes: true, attributeFilter: ['data-theme'] });
+      var mode = currentMode();
+      var meta = THEME_META[mode] || THEME_META['google-dark'];
+      if (root.style.colorScheme !== meta.colorScheme) root.style.colorScheme = meta.colorScheme;
+      syncUi(mode);
+    }).observe(root, { attributes: true, attributeFilter: ['data-theme', 'data-theme-variant'] });
   }
 })();
+
 

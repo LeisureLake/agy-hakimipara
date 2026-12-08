@@ -6,13 +6,21 @@
 <meta name="color-scheme" content="dark light">
 <title>AGY哈基米控制台 · Bilibili 陆嘉静</title>
 <script>
-// 主题引导：默认固定深色模式（仅当用户手动切换为浅色时才读取已存偏好）。
+// 主题引导：支持 dark（液态深色，默认）/ light（液态浅色）/ google-dark（Google Material 3 暗色）。
 (function () {
   var saved = null;
   try { saved = localStorage.getItem('agy-hakimipara-theme'); } catch (error) {}
-  var theme = saved === 'light' || saved === 'dark' ? saved : 'dark';
-  document.documentElement.dataset.theme = theme;
-  document.documentElement.style.colorScheme = theme;
+  var mode = saved === 'light' || saved === 'dark' || saved === 'google-dark' ? saved : 'dark';
+  var root = document.documentElement;
+  if (mode === 'google-dark') {
+    root.dataset.theme = 'dark';
+    root.dataset.themeVariant = 'google-dark';
+    root.style.colorScheme = 'dark';
+  } else {
+    root.dataset.theme = mode;
+    delete root.dataset.themeVariant;
+    root.style.colorScheme = mode;
+  }
 })();
 </script>
 <style>
@@ -6921,6 +6929,758 @@ button:active:not(:disabled) {
     }
   }
 
+  /* ================= 主题切换弹层（支持 Google 暗色 / 液态深色 / 液态浅色） ================= */
+  .theme-toggle-btn {
+    display: inline-flex;
+    align-items: center;
+    gap: 6px;
+    font-size: 12.5px !important;
+    font-weight: 560;
+    padding: 0 12px !important;
+    height: 34px;
+    white-space: nowrap;
+  }
+  .theme-toggle-dot {
+    width: 8px;
+    height: 8px;
+    border-radius: 50%;
+    flex-shrink: 0;
+    background: var(--accent);
+  }
+  .theme-menu-pop {
+    position: fixed;
+    top: 66px;
+    right: 28px;
+    width: 248px;
+    padding: 6px;
+    border-radius: 16px;
+    z-index: 960;
+    background: var(--modal-bg, var(--surface));
+    border: 1px solid var(--card-border);
+    box-shadow: var(--shadow-pop);
+    display: flex;
+    flex-direction: column;
+    gap: 2px;
+  }
+  .theme-menu-pop[hidden] {
+    display: none !important;
+  }
+  .theme-menu-header {
+    padding: 6px 10px 4px;
+    font-size: 11px;
+    font-weight: 600;
+    color: var(--muted);
+    letter-spacing: 0.02em;
+  }
+  .theme-menu-item {
+    display: flex;
+    align-items: center;
+    gap: 10px;
+    width: 100%;
+    padding: 9px 10px !important;
+    border-radius: 12px !important;
+    border: 1px solid transparent !important;
+    background: transparent !important;
+    box-shadow: none !important;
+    backdrop-filter: none !important;
+    -webkit-backdrop-filter: none !important;
+    text-align: left;
+    color: var(--text);
+    transition: background-color 65ms ease, color 65ms ease !important;
+  }
+  .theme-menu-item:hover {
+    background: var(--surface-hover) !important;
+  }
+  .theme-menu-item.is-active {
+    background: var(--accent-soft-bg) !important;
+    color: var(--accent-soft-fg);
+  }
+  .theme-swatch {
+    width: 24px;
+    height: 24px;
+    border-radius: 8px;
+    flex-shrink: 0;
+    border: 1px solid rgba(255, 255, 255, 0.16);
+    position: relative;
+    overflow: hidden;
+  }
+  .theme-swatch.is-google-dark {
+    background: linear-gradient(135deg, #131314 0%, #1e1f20 55%, #004a77 56%, #8ab4f8 100%);
+  }
+  .theme-swatch.is-liquid-dark {
+    background: linear-gradient(135deg, #090d1c 0%, #1e2d5c 45%, #7c3aed 78%, #ec4899 100%);
+  }
+  .theme-swatch.is-liquid-light {
+    background: linear-gradient(135deg, #f4f7ff 0%, #e4f1ff 50%, #fce7f3 100%);
+    border-color: rgba(15, 23, 42, 0.14);
+  }
+  .theme-menu-copy {
+    min-width: 0;
+    flex: 1;
+    display: flex;
+    flex-direction: column;
+    gap: 1px;
+  }
+  .theme-menu-copy strong {
+    font-size: 12.5px;
+    font-weight: 600;
+    color: inherit;
+    line-height: 1.3;
+  }
+  .theme-menu-copy span {
+    font-size: 11px;
+    color: var(--muted);
+    line-height: 1.3;
+  }
+  .theme-menu-check {
+    width: 16px;
+    height: 16px;
+    flex-shrink: 0;
+    color: var(--accent);
+    opacity: 0;
+  }
+  .theme-menu-item.is-active .theme-menu-check {
+    opacity: 1;
+  }
+
+  /* =====================================================================
+     Google Material Design 3 Dark Theme (html[data-theme-variant="google-dark"])
+     - 谷歌 M3 深色阶梯色板 (#131314 / #1b1c1f / #1e1f20 / #282a2c + #8ab4f8)
+     - 关闭 WebGL 背景、SVG 折射滤镜、高耗模糊与鼠标跟随弹簧，显著提升帧率与悬停响应速度
+     ===================================================================== */
+  html[data-theme-variant="google-dark"] {
+    --bg: #131314;
+    --surface: #1b1c1f;
+    --surface-subtle: #1e1f20;
+    --surface-sunken: #131314;
+    --surface-hover: #282a2c;
+    --surface-chip: #242628;
+    --surface-chip-strong: #282a2c;
+    --surface-open: #1f2023;
+    --card: #1e1f20;
+    --topbar-bg: #131314;
+    --save-bar-bg: #1e1f20;
+    --modal-bg: #242629;
+    --overlay: rgba(0, 0, 0, 0.64);
+    --card-border: #2f3136;
+    --border: #3c4043;
+    --border-input: #444746;
+    --border-chip: #3c4043;
+    --border-strong: #5f6368;
+    --border-dashed: #3c4043;
+    --border-subtle: #282a2c;
+    --text: #e3e3e3;
+    --text-strong: #f1f3f4;
+    --text-input: #e3e3e3;
+    --text-secondary: #c4c7c5;
+    --label: #c4c7c5;
+    --muted: #9aa0a6;
+    --muted-soft: #8e918f;
+    --placeholder: #747775;
+    --icon: #c4c7c5;
+    --eyebrow: #8ab4f8;
+    --code-fg: #a8c7fa;
+    --code-fg-strong: #d2e3fc;
+    --pre-fg: #d2d6dc;
+    --fg: #e3e3e3;
+    --accent: #8ab4f8;
+    --accent-hover: #aecbfa;
+    --accent-border: #8ab4f8;
+    --accent-soft-bg: rgba(138, 180, 248, 0.14);
+    --accent-soft-bg-active: #004a77;
+    --accent-soft-fg: #c2e7ff;
+    --accent-soft-fg-muted: #a8c7fa;
+    --accent-border-soft: rgba(138, 180, 248, 0.32);
+    --accent-border-soft-hover: rgba(138, 180, 248, 0.50);
+    --accent-border-active: #8ab4f8;
+    --accent-border-hover: rgba(138, 180, 248, 0.56);
+    --accent-border-focus: #8ab4f8;
+    --accent-ring: rgba(138, 180, 248, 0.22);
+    --danger: rgba(242, 139, 130, 0.12);
+    --danger-border: rgba(242, 139, 130, 0.34);
+    --danger-hover-bg: rgba(242, 139, 130, 0.22);
+    --err: #f28b82;
+    --ok: #81c995;
+    --warn: #fdd663;
+    --warn-bg: rgba(253, 214, 99, 0.10);
+    --warn-border: rgba(253, 214, 99, 0.30);
+    --warn-fg: #fdd663;
+    --warn-fg-strong: #fde293;
+    --pill-blue-bg: #004a77;
+    --pill-blue-fg: #c2e7ff;
+    --pill-green-bg: #163322;
+    --pill-green-fg: #81c995;
+    --pill-red-bg: #3c1c1a;
+    --pill-red-fg: #f28b82;
+    --dot-idle: #5f6368;
+    --dot-offline: #5f6368;
+    --focus-ring: #8ab4f8;
+    --focus-ring-modal: #8ab4f8;
+    --toast-bg: #e3e3e3;
+    --toast-fg: #1f1f1f;
+    --brand-grad: linear-gradient(90deg, #f1f3f4 0%, #e3e3e3 100%);
+    --jelly-rim: none;
+    --jelly-shadow: none;
+    --jelly-pill-rim: none;
+    --jelly-well: none;
+    --shadow-card: none;
+    --shadow-md: 0 1px 3px rgba(0, 0, 0, 0.36);
+    --shadow-pop: 0 8px 24px rgba(0, 0, 0, 0.48);
+    --shadow-modal: 0 16px 40px rgba(0, 0, 0, 0.62);
+    --shadow-log: 0 4px 16px rgba(0, 0, 0, 0.38);
+    --lg-spot: transparent;
+    --lg-capsule-filter: none;
+    --radius: 16px;
+    color-scheme: dark;
+  }
+
+  /* 1. 关闭重型 WebGL/背景漂移/体积光与全部 backdrop-filter 模糊，消除合成器卡顿 */
+  html[data-theme-variant="google-dark"] #lgWebglCanvas,
+  html[data-theme-variant="google-dark"] .bg-decor,
+  html[data-theme-variant="google-dark"] .lg-volumetric-wrap,
+  html[data-theme-variant="google-dark"] #lgTunerBtn,
+  html[data-theme-variant="google-dark"] #lgTunerPop {
+    display: none !important;
+  }
+  html[data-theme-variant="google-dark"] body {
+    background: #131314;
+    color: #e3e3e3;
+    font-family: "Google Sans", "Noto Sans SC", "PingFang SC", "Segoe UI", "Microsoft YaHei", system-ui, sans-serif;
+    letter-spacing: 0;
+    -webkit-font-smoothing: antialiased;
+  }
+  html[data-theme-variant="google-dark"] .sidebar,
+  html[data-theme-variant="google-dark"] .topbar,
+  html[data-theme-variant="google-dark"] .save-bar,
+  html[data-theme-variant="google-dark"] .card,
+  html[data-theme-variant="google-dark"] .overview-summary .metric,
+  html[data-theme-variant="google-dark"] .modal,
+  html[data-theme-variant="google-dark"] button,
+  html[data-theme-variant="google-dark"] .update-pill-btn,
+  html[data-theme-variant="google-dark"] .icon-button,
+  html[data-theme-variant="google-dark"] input[type=text],
+  html[data-theme-variant="google-dark"] input[type=search],
+  html[data-theme-variant="google-dark"] input[type=password],
+  html[data-theme-variant="google-dark"] input[type=number],
+  html[data-theme-variant="google-dark"] textarea,
+  html[data-theme-variant="google-dark"] select,
+  html[data-theme-variant="google-dark"] .role-editor-wrap,
+  html[data-theme-variant="google-dark"] .search-results,
+  html[data-theme-variant="google-dark"] .update-alert-banner,
+  html[data-theme-variant="google-dark"] .aq-select-trigger,
+  html[data-theme-variant="google-dark"] .aq-select-menu,
+  html[data-theme-variant="google-dark"] .mem-topbar,
+  html[data-theme-variant="google-dark"] .mem-sidebar-pane,
+  html[data-theme-variant="google-dark"] .mem-detail-pane,
+  html[data-theme-variant="google-dark"] .mem-glass-card,
+  html[data-theme-variant="google-dark"] .ms-lg-thumb {
+    backdrop-filter: none !important;
+    -webkit-backdrop-filter: none !important;
+  }
+
+  /* 2. 精简动画 + 禁止按钮跟随鼠标偏移 + 极速高帧率悬停反馈 (65ms M3 State Layer) */
+  html[data-theme-variant="google-dark"] .is-stagger-pop,
+  html[data-theme-variant="google-dark"] .is-subpanel-pop,
+  html[data-theme-variant="google-dark"] .page-heading,
+  html[data-theme-variant="google-dark"] .lg-upd-fill::after,
+  html[data-theme-variant="google-dark"] .lg-upd-steps span.is-active i {
+    animation: none !important;
+  }
+  html[data-theme-variant="google-dark"] button,
+  html[data-theme-variant="google-dark"] .metric-link,
+  html[data-theme-variant="google-dark"] .persona-item,
+  html[data-theme-variant="google-dark"] .update-pill-btn,
+  html[data-theme-variant="google-dark"] .icon-button,
+  html[data-theme-variant="google-dark"] .nav-item,
+  html[data-theme-variant="google-dark"] .sidebar .nav-item:not(.active),
+  html[data-theme-variant="google-dark"] .tag,
+  html[data-theme-variant="google-dark"] .overview-summary .metric,
+  html[data-theme-variant="google-dark"] .card,
+  html[data-theme-variant="google-dark"] .v2-tool-item,
+  html[data-theme-variant="google-dark"] .aq-select-trigger,
+  html[data-theme-variant="google-dark"] .aq-select-option,
+  html[data-theme-variant="google-dark"] .mem-member-item {
+    will-change: auto !important;
+    transform: none !important;
+    transition: background-color 65ms cubic-bezier(0.2, 0, 0, 1), border-color 65ms cubic-bezier(0.2, 0, 0, 1), color 65ms cubic-bezier(0.2, 0, 0, 1), opacity 65ms linear !important;
+  }
+  html[data-theme-variant="google-dark"] button:not(:disabled):active,
+  html[data-theme-variant="google-dark"] .update-pill-btn:not(:disabled):active,
+  html[data-theme-variant="google-dark"] .icon-button:not(:disabled):active {
+    transform: scale(0.985) !important;
+    transition-duration: 50ms !important;
+  }
+  html[data-theme-variant="google-dark"] .sidebar .nav-item:active,
+  html[data-theme-variant="google-dark"] .metric-link:active,
+  html[data-theme-variant="google-dark"] .aq-select-option:active {
+    transform: none !important;
+  }
+
+  /* 3. Google Material 3 贴边侧边导航抽屉与顶栏结构 */
+  html[data-theme-variant="google-dark"] .sidebar,
+  html.lg-webgl-on[data-theme-variant="google-dark"] .sidebar {
+    top: 0;
+    left: 0;
+    bottom: 0;
+    width: 256px;
+    border-radius: 0;
+    background: #1b1c1f;
+    border: 0;
+    border-right: 1px solid #2b2d31;
+    box-shadow: none;
+    padding: 16px 12px 14px;
+  }
+  html[data-theme-variant="google-dark"] .workspace {
+    margin-left: 256px;
+  }
+  @media (max-width: 1120px) {
+    html[data-theme-variant="google-dark"] .sidebar { width: 228px; }
+    html[data-theme-variant="google-dark"] .workspace { margin-left: 228px; }
+  }
+  @media (max-width: 860px) {
+    html[data-theme-variant="google-dark"] .sidebar { width: 260px; border-radius: 0 16px 16px 0; }
+    html[data-theme-variant="google-dark"] .workspace { margin-left: 0; }
+  }
+  html[data-theme-variant="google-dark"] .topbar {
+    position: sticky;
+    top: 0;
+    margin: 0;
+    height: 60px;
+    padding: 0 28px;
+    border-radius: 0;
+    background: #131314;
+    border: 0;
+    border-bottom: 1px solid #2b2d31;
+    box-shadow: none;
+  }
+  @media (max-width: 860px) {
+    html[data-theme-variant="google-dark"] .topbar { height: 54px; padding: 0 16px; }
+  }
+  html[data-theme-variant="google-dark"] main {
+    padding: 24px 32px 32px;
+  }
+  @media (max-width: 860px) {
+    html[data-theme-variant="google-dark"] main { padding: 18px 16px 24px; }
+  }
+
+  /* 品牌头区与侧边导航项（M3 Navigation Drawer Active Indicator） */
+  html[data-theme-variant="google-dark"] .brand {
+    padding: 4px 8px 16px;
+    margin-bottom: 8px;
+    border-bottom: 1px solid #2b2d31;
+  }
+  html[data-theme-variant="google-dark"] .brand-avatar-wrap {
+    width: 40px;
+    height: 40px;
+    border-radius: 12px;
+    padding: 0;
+    background: #282a2c;
+    border: 1px solid #3c4043;
+    box-shadow: none;
+    overflow: hidden;
+  }
+  html[data-theme-variant="google-dark"] .brand-avatar {
+    border-radius: 11px;
+  }
+  html[data-theme-variant="google-dark"] .brand-title {
+    background: none;
+    -webkit-background-clip: border-box;
+    background-clip: border-box;
+    color: #f1f3f4;
+    font-weight: 600;
+    letter-spacing: -0.01em;
+  }
+  html[data-theme-variant="google-dark"] .brand-ver-pill,
+  html[data-theme-variant="google-dark"] .ob-preset-badge,
+  html[data-theme-variant="google-dark"] .ms-vendor-tag:not(.claude):not(.other),
+  html[data-theme-variant="google-dark"] .ms-chip.accent {
+    background: #004a77;
+    color: #c2e7ff;
+    border: 1px solid transparent;
+  }
+  html[data-theme-variant="google-dark"] .nav-label {
+    color: #8e918f;
+    font-size: 11px;
+    font-weight: 500;
+    letter-spacing: 0.04em;
+    margin: 16px 12px 6px;
+  }
+  html[data-theme-variant="google-dark"] .sidebar .nav-item {
+    border-radius: 999px;
+    padding: 10px 14px;
+    margin: 2px 0;
+    font-size: 13.5px;
+    font-weight: 500;
+    color: #c4c7c5;
+    border: 1px solid transparent;
+    background: transparent;
+    box-shadow: none;
+  }
+  html[data-theme-variant="google-dark"] .sidebar .nav-item:not(.active):hover {
+    background: rgba(232, 234, 237, 0.08);
+    color: #f1f3f4;
+    box-shadow: none;
+  }
+  html[data-theme-variant="google-dark"] .sidebar .nav-item.active {
+    background: #004a77;
+    border-color: transparent;
+    color: #c2e7ff;
+    font-weight: 600;
+    box-shadow: none;
+  }
+  html[data-theme-variant="google-dark"] .nav-note {
+    background: #282a2c;
+    color: #c4c7c5;
+    border: 1px solid #3c4043;
+  }
+  html[data-theme-variant="google-dark"] .sidebar .nav-item.active .nav-note {
+    background: rgba(194, 231, 255, 0.16);
+    color: #c2e7ff;
+    border-color: transparent;
+  }
+
+  /* 4. 卡片、指标瓷砖与单一层级描边（无嵌套光晕与毛玻璃） */
+  html[data-theme-variant="google-dark"] .card,
+  html[data-theme-variant="google-dark"] .overview-summary .metric,
+  html.lg-webgl-on[data-theme-variant="google-dark"] .overview-summary .metric {
+    background: #1e1f20 !important;
+    border: 1px solid #2f3136 !important;
+    border-radius: 16px;
+    box-shadow: none !important;
+  }
+  html[data-theme-variant="google-dark"] .card {
+    padding: 22px 24px;
+  }
+  html[data-theme-variant="google-dark"] .overview-summary .metric {
+    padding: 18px 20px;
+  }
+  html[data-theme-variant="google-dark"] .overview-summary .metric strong,
+  html[data-theme-variant="google-dark"] .metric strong,
+  html[data-theme-variant="google-dark"] .ver-main,
+  html[data-theme-variant="google-dark"] table td,
+  html[data-theme-variant="google-dark"] code {
+    font-variant-numeric: tabular-nums;
+  }
+  html[data-theme-variant="google-dark"] .overview-summary .metric-link:hover {
+    background: #25272b !important;
+    border-color: #444746 !important;
+    box-shadow: none !important;
+  }
+  html[data-theme-variant="google-dark"] .card .overview-summary .metric,
+  html.lg-webgl-on[data-theme-variant="google-dark"] .card .overview-summary .metric {
+    background: #17181a !important;
+    border: 1px solid #2b2d31 !important;
+  }
+  html[data-theme-variant="google-dark"] .meta,
+  html[data-theme-variant="google-dark"] small,
+  html[data-theme-variant="google-dark"] .nav-label,
+  html[data-theme-variant="google-dark"] .nav-note,
+  html[data-theme-variant="google-dark"] .breadcrumb,
+  html[data-theme-variant="google-dark"] .ms-tier-hint,
+  html[data-theme-variant="google-dark"] .ms-model-desc,
+  html[data-theme-variant="google-dark"] .ob-preset-desc,
+  html[data-theme-variant="google-dark"] .card h2:after {
+    text-shadow: none !important;
+  }
+
+  /* 5. Material 3 按钮体系（Filled Primary / Outlined / Tonal / Standard Icon） */
+  html[data-theme-variant="google-dark"] button,
+  html[data-theme-variant="google-dark"] .update-pill-btn {
+    border-radius: 999px;
+    background: #282a2c;
+    border: 1px solid #3c4043;
+    color: #e3e3e3;
+    box-shadow: none !important;
+    font-weight: 500;
+  }
+  html[data-theme-variant="google-dark"] button:hover:not(:disabled),
+  html[data-theme-variant="google-dark"] .update-pill-btn:hover:not(:disabled) {
+    background: #33363a;
+    border-color: #5f6368;
+    color: #f1f3f4;
+  }
+  html[data-theme-variant="google-dark"] .icon-button {
+    border-radius: 999px;
+    background: transparent;
+    border: 1px solid transparent;
+    color: #c4c7c5;
+    box-shadow: none !important;
+  }
+  html[data-theme-variant="google-dark"] .icon-button:hover:not(:disabled) {
+    background: rgba(232, 234, 237, 0.08);
+    border-color: transparent;
+    color: #f1f3f4;
+  }
+  html[data-theme-variant="google-dark"] .text-button {
+    background: transparent !important;
+    border-color: transparent !important;
+    color: #8ab4f8;
+  }
+  html[data-theme-variant="google-dark"] .text-button:hover:not(:disabled) {
+    background: rgba(138, 180, 248, 0.10) !important;
+    color: #aecbfa;
+  }
+  html[data-theme-variant="google-dark"] .primary,
+  html[data-theme-variant="google-dark"] #silentOn.active,
+  html[data-theme-variant="google-dark"] #silentOff.active,
+  html[data-theme-variant="google-dark"] .ms-vendor-tabs button.active {
+    background: #8ab4f8 !important;
+    border: 1px solid transparent !important;
+    color: #062e6f !important;
+    font-weight: 600;
+    text-shadow: none !important;
+    box-shadow: none !important;
+  }
+  html[data-theme-variant="google-dark"] .primary:hover:not(:disabled),
+  html[data-theme-variant="google-dark"] #silentOn.active:hover:not(:disabled),
+  html[data-theme-variant="google-dark"] #silentOff.active:hover:not(:disabled),
+  html[data-theme-variant="google-dark"] .ms-vendor-tabs button.active:hover:not(:disabled) {
+    background: #aecbfa !important;
+    border-color: transparent !important;
+    color: #062e6f !important;
+    box-shadow: none !important;
+  }
+  html[data-theme-variant="google-dark"] button.danger {
+    background: rgba(242, 139, 130, 0.12) !important;
+    border-color: rgba(242, 139, 130, 0.34) !important;
+    color: #f28b82 !important;
+  }
+  html[data-theme-variant="google-dark"] button.danger:hover:not(:disabled) {
+    background: rgba(242, 139, 130, 0.22) !important;
+    border-color: rgba(242, 139, 130, 0.52) !important;
+  }
+  html[data-theme-variant="google-dark"] .mode-row button,
+  html[data-theme-variant="google-dark"] .ob-mode-tabs button,
+  html[data-theme-variant="google-dark"] button.ms-model-card,
+  html[data-theme-variant="google-dark"] .ob-preset-card,
+  html[data-theme-variant="google-dark"] .persona-item {
+    border-radius: 12px;
+    background: #17181a;
+    border: 1px solid #303134;
+    color: #e3e3e3;
+    box-shadow: none !important;
+  }
+  html[data-theme-variant="google-dark"] .mode-row button:hover:not(:disabled),
+  html[data-theme-variant="google-dark"] .ob-mode-tabs button:hover:not(:disabled),
+  html[data-theme-variant="google-dark"] button.ms-model-card:hover:not(:disabled),
+  html[data-theme-variant="google-dark"] .ob-preset-card:hover:not(:disabled),
+  html[data-theme-variant="google-dark"] .persona-item:hover {
+    background: #242629;
+    border-color: #5f6368;
+  }
+  html[data-theme-variant="google-dark"] .mode-row button.active,
+  html[data-theme-variant="google-dark"] .ob-mode-tabs button.active,
+  html[data-theme-variant="google-dark"] button.ms-model-card.is-selected,
+  html[data-theme-variant="google-dark"] .ob-preset-card.active,
+  html[data-theme-variant="google-dark"] .persona-item.active {
+    background: rgba(138, 180, 248, 0.14) !important;
+    border-color: #8ab4f8 !important;
+    color: #e3e3e3 !important;
+    box-shadow: none !important;
+  }
+
+  /* 6. 分段控制器、输入槽、自定义下拉菜单、折叠分组与 M3 Switch 开关 */
+  html[data-theme-variant="google-dark"] .ms-effort-track,
+  html[data-theme-variant="google-dark"] .sess-filter-tabs,
+  html[data-theme-variant="google-dark"] .v2-main-tabs {
+    background: #131314 !important;
+    border: 1px solid #3c4043 !important;
+    box-shadow: none !important;
+  }
+  html[data-theme-variant="google-dark"] .ms-lg-thumb {
+    background: #004a77 !important;
+    border: 1px solid rgba(138, 180, 248, 0.36) !important;
+    box-shadow: none !important;
+    transition: transform 110ms cubic-bezier(0.2, 0, 0, 1), width 110ms cubic-bezier(0.2, 0, 0, 1) !important;
+  }
+  html[data-theme-variant="google-dark"] .ms-lg-thumb::after {
+    display: none !important;
+  }
+  html[data-theme-variant="google-dark"] button.ms-effort-pill {
+    background: transparent !important;
+    border-color: transparent !important;
+    color: #9aa0a6;
+  }
+  html[data-theme-variant="google-dark"] button.ms-effort-pill:hover:not(:disabled):not(.is-selected) {
+    color: #e3e3e3;
+    background: rgba(232, 234, 237, 0.06) !important;
+  }
+  html[data-theme-variant="google-dark"] button.ms-effort-pill.is-selected {
+    color: #c2e7ff !important;
+  }
+  html[data-theme-variant="google-dark"] input[type=text],
+  html[data-theme-variant="google-dark"] input[type=search],
+  html[data-theme-variant="google-dark"] input[type=password],
+  html[data-theme-variant="google-dark"] input[type=number],
+  html[data-theme-variant="google-dark"] textarea,
+  html[data-theme-variant="google-dark"] select,
+  html[data-theme-variant="google-dark"] .aq-select-trigger {
+    border-radius: 10px;
+    background: #131314;
+    border: 1px solid #444746;
+    color: #e3e3e3;
+    box-shadow: none !important;
+  }
+  html[data-theme-variant="google-dark"] .search-wrap input {
+    border-radius: 999px;
+    background: #1e1f20;
+    border: 1px solid #3c4043;
+  }
+  html[data-theme-variant="google-dark"] input[type=text]:focus,
+  html[data-theme-variant="google-dark"] input[type=search]:focus,
+  html[data-theme-variant="google-dark"] input[type=password]:focus,
+  html[data-theme-variant="google-dark"] input[type=number]:focus,
+  html[data-theme-variant="google-dark"] textarea:focus,
+  html[data-theme-variant="google-dark"] select:focus,
+  html[data-theme-variant="google-dark"] .aq-select-trigger:focus-visible,
+  html[data-theme-variant="google-dark"] .aq-select-trigger.is-open {
+    border-color: #8ab4f8 !important;
+    box-shadow: 0 0 0 1px #8ab4f8 !important;
+    outline: none;
+  }
+  html[data-theme-variant="google-dark"] .aq-select-menu,
+  html[data-theme-variant="google-dark"] .search-results {
+    background: #242629 !important;
+    border: 1px solid #3c4043 !important;
+    border-radius: 12px !important;
+    box-shadow: 0 8px 24px rgba(0, 0, 0, 0.50) !important;
+  }
+  html[data-theme-variant="google-dark"] .aq-select-option {
+    border-radius: 8px !important;
+    background: transparent !important;
+    border-color: transparent !important;
+    color: #e3e3e3;
+  }
+  html[data-theme-variant="google-dark"] .aq-select-option:hover:not(:disabled),
+  html[data-theme-variant="google-dark"] .aq-select-option.is-focused:not(:disabled) {
+    background: rgba(232, 234, 237, 0.08) !important;
+  }
+  html[data-theme-variant="google-dark"] .aq-select-option.is-selected {
+    background: #004a77 !important;
+    color: #c2e7ff !important;
+  }
+  html[data-theme-variant="google-dark"] .settings-group {
+    border-radius: 12px;
+    background: #17181a;
+    border: 1px solid #2f3136;
+    box-shadow: none !important;
+  }
+  html[data-theme-variant="google-dark"] .settings-group[open] summary {
+    border-radius: 12px 12px 0 0;
+  }
+  html[data-theme-variant="google-dark"] pre,
+  html[data-theme-variant="google-dark"] .role-editor-wrap {
+    border-radius: 12px;
+    background: #131314;
+    border: 1px solid #2f3136;
+    box-shadow: none !important;
+  }
+  html[data-theme-variant="google-dark"] .save-bar {
+    border-radius: 14px;
+    background: #242629;
+    border: 1px solid #3c4043;
+    box-shadow: 0 6px 20px rgba(0, 0, 0, 0.45);
+  }
+  html[data-theme-variant="google-dark"] .modal {
+    background: #242629 !important;
+    border: 1px solid #3c4043 !important;
+    border-radius: 20px !important;
+    box-shadow: 0 16px 40px rgba(0, 0, 0, 0.62) !important;
+  }
+  /* Material 3 开关 (简洁干脆 110ms，无果冻拉伸延迟) */
+  html[data-theme-variant="google-dark"] input[type="checkbox"]:not([data-slang-select]):not(#slangCandidateSelectAll):not(#slangConfirmedSelectAll):not(#slangRejectedSelectAll) {
+    width: 42px !important;
+    height: 24px !important;
+    min-width: 42px;
+    background: #282a2c !important;
+    border: 2px solid #8e918f !important;
+    box-shadow: none !important;
+    transition: background-color 110ms cubic-bezier(0.2, 0, 0, 1), border-color 110ms cubic-bezier(0.2, 0, 0, 1) !important;
+  }
+  html[data-theme-variant="google-dark"] input[type="checkbox"]:not([data-slang-select]):not(#slangCandidateSelectAll):not(#slangConfirmedSelectAll):not(#slangRejectedSelectAll)::after {
+    top: 3px;
+    left: 3px;
+    width: 14px;
+    height: 14px;
+    background: #8e918f !important;
+    box-shadow: none !important;
+    transition: transform 110ms cubic-bezier(0.2, 0, 0, 1), background-color 110ms ease !important;
+  }
+  html[data-theme-variant="google-dark"] input[type="checkbox"]:not([data-slang-select]):not(#slangCandidateSelectAll):not(#slangConfirmedSelectAll):not(#slangRejectedSelectAll):active::after {
+    width: 14px;
+  }
+  html[data-theme-variant="google-dark"] input[type="checkbox"]:not([data-slang-select]):not(#slangCandidateSelectAll):not(#slangConfirmedSelectAll):not(#slangRejectedSelectAll):checked {
+    background: #8ab4f8 !important;
+    border-color: #8ab4f8 !important;
+    box-shadow: none !important;
+  }
+  html[data-theme-variant="google-dark"] input[type="checkbox"]:not([data-slang-select]):not(#slangCandidateSelectAll):not(#slangConfirmedSelectAll):not(#slangRejectedSelectAll):checked::after {
+    left: 3px;
+    transform: translateX(18px);
+    background: #062e6f !important;
+  }
+  html[data-theme-variant="google-dark"] input[type="checkbox"]:not([data-slang-select]):not(#slangCandidateSelectAll):not(#slangConfirmedSelectAll):not(#slangRejectedSelectAll):checked:active::after {
+    left: 3px;
+    width: 14px;
+  }
+
+  /* 7. 记忆库与状态横幅匹配 M3 暗色阶梯 */
+  html[data-theme-variant="google-dark"] .mem-topbar,
+  html.lg-webgl-on[data-theme-variant="google-dark"] .mem-topbar,
+  html[data-theme-variant="google-dark"] .mem-sidebar-pane,
+  html.lg-webgl-on[data-theme-variant="google-dark"] .mem-sidebar-pane,
+  html[data-theme-variant="google-dark"] .mem-detail-pane,
+  html.lg-webgl-on[data-theme-variant="google-dark"] .mem-detail-pane,
+  html[data-theme-variant="google-dark"] .mem-glass-card,
+  html.lg-webgl-on[data-theme-variant="google-dark"] .mem-glass-card {
+    background: #1e1f20 !important;
+    border-color: #2f3136 !important;
+    box-shadow: none !important;
+    border-radius: 16px;
+  }
+  html[data-theme-variant="google-dark"] .mem-top-tab.is-active,
+  html[data-theme-variant="google-dark"] .mem-sub-tab.is-active {
+    background: #004a77 !important;
+    color: #c2e7ff !important;
+    border-color: transparent !important;
+    box-shadow: none !important;
+  }
+  html[data-theme-variant="google-dark"] .mem-member-item {
+    background: #17181a !important;
+    border-color: #2b2d31 !important;
+  }
+  html[data-theme-variant="google-dark"] .mem-member-item:hover {
+    background: #26282c !important;
+    border-color: #444746 !important;
+  }
+  html[data-theme-variant="google-dark"] .status-badge.online {
+    background: #163322;
+    color: #81c995;
+    border: 1px solid rgba(129, 201, 149, 0.28);
+  }
+  html[data-theme-variant="google-dark"] .status-badge.offline {
+    background: #282a2c;
+    color: #9aa0a6;
+    border: 1px solid #3c4043;
+  }
+  html[data-theme-variant="google-dark"] .update-alert-banner,
+  html[data-theme-variant="google-dark"] .onboarding-banner {
+    background: #1e1f20 !important;
+    border: 1px solid #3c4043 !important;
+    box-shadow: none !important;
+    border-radius: 16px;
+  }
+  html[data-theme-variant="google-dark"] *::-webkit-scrollbar-track {
+    background: #131314;
+  }
+  html[data-theme-variant="google-dark"] *::-webkit-scrollbar-thumb {
+    background: #3c4043;
+    border-radius: 999px;
+  }
+  html[data-theme-variant="google-dark"] *::-webkit-scrollbar-thumb:hover {
+    background: #5f6368;
+  }
+
 </style>
 </head>
 <body>
@@ -6967,7 +7727,7 @@ button:active:not(:disabled) {
   <div class="workspace">
     <header class="topbar">
       <div class="breadcrumb">工作空间<span>/</span><span id="breadcrumbPage">运行总览</span></div>
-      <div class="topbar-actions"><span class="status-badge" id="statusText" role="status">正在连接…</span><button id="openFeedbackBtn" class="update-pill-btn" type="button" title="加入官方反馈交流 QQ 群 (1139415109)">💬 反馈群</button><button id="openUpdaterBtn" class="update-pill-btn" type="button" title="检查 GitHub 在线更新与一键热升级"><span class="update-dot" id="updateBadgeDot" hidden></span><span id="updateBtnLabel">⬆ v2.7.4</span></button><button id="lgTunerBtn" class="icon-button" type="button" aria-label="调节液态玻璃光学参数" title="调节液态玻璃折射与色散参数" style="font-size:16px" hidden>💧</button><button id="openExternalBrowser" class="icon-button" type="button" aria-label="在系统浏览器中全屏打开" title="在系统浏览器中免密全屏打开">🌐</button><button id="themeToggle" class="icon-button" type="button" aria-label="切换深色模式" aria-pressed="false" title="切换深色 / 浅色主题">☾</button><button id="refreshConsole" class="icon-button" type="button" aria-label="重启插件" title="重启插件">↻</button></div>
+      <div class="topbar-actions"><span class="status-badge" id="statusText" role="status">正在连接…</span><button id="openFeedbackBtn" class="update-pill-btn" type="button" title="加入官方反馈交流 QQ 群 (1139415109)">💬 反馈群</button><button id="openUpdaterBtn" class="update-pill-btn" type="button" title="检查 GitHub 在线更新与一键热升级"><span class="update-dot" id="updateBadgeDot" hidden></span><span id="updateBtnLabel">⬆ v2.7.4</span></button><button id="lgTunerBtn" class="icon-button" type="button" aria-label="调节液态玻璃光学参数" title="调节液态玻璃折射与色散参数" style="font-size:16px" hidden>💧</button><button id="openExternalBrowser" class="icon-button" type="button" aria-label="在系统浏览器中全屏打开" title="在系统浏览器中免密全屏打开">🌐</button><button id="themeToggle" class="update-pill-btn theme-toggle-btn" type="button" aria-label="切换界面主题" aria-haspopup="menu" aria-expanded="false" aria-pressed="true" title="切换主题（液态深色 / 液态浅色 / Google 暗色）"><span class="theme-toggle-dot" aria-hidden="true"></span><span id="themeToggleLabel">液态深色</span><span aria-hidden="true">▾</span></button><button id="refreshConsole" class="icon-button" type="button" aria-label="重启插件" title="重启插件">↻</button></div>
     </header>
     <main id="mainContent" tabindex="-1">
       <div class="page-heading"><div><div class="eyebrow">AGY HAKIMI STUDIO · BY BILIBILI 陆嘉静</div><h1 id="pageTitle">运行总览</h1><p id="pageDescription">掌握 OneBot 机器人与 Antigravity 猫猫的实时状态。</p></div>
@@ -10172,6 +10932,24 @@ button:active:not(:disabled) {
           <label><span>DOM 胶囊弯曲度 (SVG Scale)</span><b id="lgValSvg">22</b></label>
           <input type="range" id="lgInSvg" min="0" max="48" step="2" value="22">
         </div>
+      </div>
+      <div id="themeMenuPop" class="theme-menu-pop" role="menu" aria-label="界面主题选择" hidden>
+        <div class="theme-menu-header">选择界面主题</div>
+        <button type="button" class="theme-menu-item" role="menuitemradio" data-theme-choice="dark" aria-checked="true">
+          <span class="theme-swatch is-liquid-dark" aria-hidden="true"></span>
+          <span class="theme-menu-copy"><strong>液态深色</strong><span>Liquid Glass · 极光玻璃质感</span></span>
+          <svg class="theme-menu-check" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M3.5 8.5L6.5 11.5L12.5 4.5"/></svg>
+        </button>
+        <button type="button" class="theme-menu-item" role="menuitemradio" data-theme-choice="light" aria-checked="false">
+          <span class="theme-swatch is-liquid-light" aria-hidden="true"></span>
+          <span class="theme-menu-copy"><strong>液态浅色</strong><span>Liquid Glass · 冰晶浅色质感</span></span>
+          <svg class="theme-menu-check" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M3.5 8.5L6.5 11.5L12.5 4.5"/></svg>
+        </button>
+        <button type="button" class="theme-menu-item" role="menuitemradio" data-theme-choice="google-dark" aria-checked="false">
+          <span class="theme-swatch is-google-dark" aria-hidden="true"></span>
+          <span class="theme-menu-copy"><strong>Google 暗色</strong><span>Material 3 · 精简高帧无跟随</span></span>
+          <svg class="theme-menu-check" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M3.5 8.5L6.5 11.5L12.5 4.5"/></svg>
+        </button>
       </div>
       <div class="modal-overlay" id="updateModalOverlay">
       <div class="modal" role="dialog" aria-modal="true" aria-labelledby="updateModalTitle" tabindex="-1">

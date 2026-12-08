@@ -8,9 +8,10 @@ function showConsoleToast(message) {
 }
 // ── 全局界面卡片交错缓出级联弹出引擎（Staggered Card Cascade Engine）──────────────
 const __staggerTimers = new WeakMap();
+const isStreamlinedMotionTheme = () => document.documentElement.dataset.themeVariant === 'google-dark';
 
 function staggerRevealCards(nodeList, { baseDelay = 0, stepMs = 50, maxDelay = 480, sortVisual = true } = {}) {
-  if (__reducedMotionQuery && __reducedMotionQuery.matches) return;
+  if ((__reducedMotionQuery && __reducedMotionQuery.matches) || isStreamlinedMotionTheme()) return;
   if (!nodeList) return;
   let items = Array.from(nodeList).filter((el) => el && !el.hidden && el.offsetParent !== null);
   if (!items.length) return;
@@ -54,7 +55,7 @@ function staggerRevealCards(nodeList, { baseDelay = 0, stepMs = 50, maxDelay = 4
 window.staggerRevealCards = staggerRevealCards;
 
 function triggerPageCardCascade(page) {
-  if (__reducedMotionQuery && __reducedMotionQuery.matches) return;
+  if ((__reducedMotionQuery && __reducedMotionQuery.matches) || isStreamlinedMotionTheme()) return;
   const heading = document.querySelector('.page-heading');
   if (heading) {
     heading.style.animation = 'none';
@@ -106,7 +107,7 @@ const __detailsState = new WeakMap();
 const __subPanelTimers = new WeakMap();
 
 function animateSubPanel(el) {
-  if (!el || el.hidden || (__reducedMotionQuery && __reducedMotionQuery.matches)) return;
+  if (!el || el.hidden || (__reducedMotionQuery && __reducedMotionQuery.matches) || isStreamlinedMotionTheme()) return;
   const prev = __subPanelTimers.get(el);
   if (prev) clearTimeout(prev);
   el.classList.remove('is-subpanel-pop');
@@ -147,6 +148,7 @@ document.addEventListener('click', (ev) => {
     content.style.overflow = '';
   };
 
+  const fastMotion = isStreamlinedMotionTheme();
   if (isClosing) {
     const startH = content.offsetHeight;
     det.classList.add('is-closing');
@@ -156,17 +158,20 @@ document.addEventListener('click', (ev) => {
     content.style.opacity = '1';
     content.style.transform = 'translate3d(0, 0, 0)';
     void content.offsetHeight;
-    content.style.transition = 'height 0.26s cubic-bezier(0.16, 1, 0.3, 1), opacity 0.20s ease, transform 0.26s cubic-bezier(0.16, 1, 0.3, 1)';
+    const dur = fastMotion ? 115 : 260;
+    content.style.transition = fastMotion
+      ? `height ${dur}ms cubic-bezier(0.2, 0, 0, 1), opacity ${dur}ms ease`
+      : 'height 0.26s cubic-bezier(0.16, 1, 0.3, 1), opacity 0.20s ease, transform 0.26s cubic-bezier(0.16, 1, 0.3, 1)';
     content.style.height = '0px';
     content.style.opacity = '0';
-    content.style.transform = 'translate3d(0, -6px, 0)';
+    if (!fastMotion) content.style.transform = 'translate3d(0, -6px, 0)';
 
     const timer = setTimeout(() => {
       det.open = false;
       det.classList.remove('is-closing');
       clearInline();
       __detailsState.delete(det);
-    }, 275);
+    }, dur + 15);
     __detailsState.set(det, { timer });
   } else {
     const curH = det.open ? content.offsetHeight : 0;
@@ -178,9 +183,12 @@ document.addEventListener('click', (ev) => {
     content.style.overflow = 'hidden';
     content.style.height = `${curH}px`;
     content.style.opacity = curH > 0 ? '0.7' : '0';
-    content.style.transform = 'translate3d(0, -6px, 0)';
+    if (!fastMotion) content.style.transform = 'translate3d(0, -6px, 0)';
     void content.offsetHeight;
-    content.style.transition = 'height 0.34s cubic-bezier(0.16, 1, 0.3, 1), opacity 0.26s ease, transform 0.34s cubic-bezier(0.16, 1, 0.3, 1)';
+    const dur = fastMotion ? 130 : 340;
+    content.style.transition = fastMotion
+      ? `height ${dur}ms cubic-bezier(0.2, 0, 0, 1), opacity ${dur}ms ease`
+      : 'height 0.34s cubic-bezier(0.16, 1, 0.3, 1), opacity 0.26s ease, transform 0.34s cubic-bezier(0.16, 1, 0.3, 1)';
     content.style.height = `${endH}px`;
     content.style.opacity = '1';
     content.style.transform = 'translate3d(0, 0, 0)';
@@ -188,15 +196,17 @@ document.addEventListener('click', (ev) => {
     const timer = setTimeout(() => {
       clearInline();
       __detailsState.delete(det);
-    }, 355);
+    }, dur + 15);
     __detailsState.set(det, { timer });
 
-    const innerCards = det.querySelectorAll('.v2-tool-item');
-    if (innerCards.length > 0) {
-      staggerRevealCards(Array.from(innerCards).slice(0, 32), { baseDelay: 15, stepMs: 18, maxDelay: 340, sortVisual: true });
-    } else if (det.classList.contains('settings-group')) {
-      const rows = det.querySelectorAll(':scope > .settings-content > .row, :scope > .settings-content > pre, :scope > .settings-content > .tool-log-table');
-      staggerRevealCards(Array.from(rows).slice(0, 14), { baseDelay: 15, stepMs: 24, maxDelay: 280, sortVisual: false });
+    if (!fastMotion) {
+      const innerCards = det.querySelectorAll('.v2-tool-item');
+      if (innerCards.length > 0) {
+        staggerRevealCards(Array.from(innerCards).slice(0, 32), { baseDelay: 15, stepMs: 18, maxDelay: 340, sortVisual: true });
+      } else if (det.classList.contains('settings-group')) {
+        const rows = det.querySelectorAll(':scope > .settings-content > .row, :scope > .settings-content > pre, :scope > .settings-content > .tool-log-table');
+        staggerRevealCards(Array.from(rows).slice(0, 14), { baseDelay: 15, stepMs: 24, maxDelay: 280, sortVisual: false });
+      }
     }
   }
 });
