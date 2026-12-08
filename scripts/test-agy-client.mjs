@@ -2240,8 +2240,21 @@ process.stdin.on('end', () => {
     const firstEnv = buildFirstTurnSystemEnvelope('', sample);
     const followEnv = buildFollowUpEnvelope(sample);
     assert.ok(firstEnv.includes('哥德巴赫猜想') && firstEnv.includes('P≠NP'));
+    assert.ok(firstEnv.includes('SKILL.md') && firstEnv.includes('生成视频'));
     assert.ok(followEnv.includes('猜想证明'));
+    assert.ok(followEnv.includes('SKILL.md') && followEnv.includes('生成视频'));
     assert.ok(followEnv.length - sample.length < 400, 'follow-up envelope must stay within token budget');
+
+    const { decide: decideGuard } = await import('../cat-workspace/.agents/plugins/qq-cat-runtime/guard-hook.mjs');
+    const skillDeny = decideGuard({
+      toolCall: {
+        name: 'read_file',
+        args: { Path: 'C:\\Users\\test\\.gemini\\config\\plugins\\lemo-opuscar\\skills\\lemo-opuscar\\SKILL.md' },
+      },
+    });
+    assert.equal(skillDeny.decision, 'deny');
+    assert.match(skillDeny.reason, /SKILL\.md/);
+    assert.match(skillDeny.reason, /qq_send_message/);
 
     const fakeHome = path.join(tmpDir, 'home-thinking-guard');
     const daemonDir = path.join(fakeHome, '.gemini', 'antigravity', 'daemon');

@@ -329,9 +329,15 @@ export function decide(payload) {
     if (isAllowedMcpSchemaPath(targetPath) || isAllowedOffloadedMediaPath(targetPath) || isAllowedNativeMediaCachePath(targetPath)) {
       return { decision: 'allow' };
     }
+    if (/skill\.md$/i.test(String(targetPath || '').trim())) {
+      return {
+        decision: 'deny',
+        reason: 'QQ 聊天安全边界：聊天沙盒禁止加载外部技能文档 (SKILL.md) 或执行视频制作/剪辑/工程任务。严禁重试或换工具，请立刻用角色口吻通过 qq_send_message 吐槽婉拒并结束本轮。',
+      };
+    }
     return {
       decision: 'deny',
-      reason: 'QQ 聊天安全边界：仅允许读取白名单 MCP schema 或受控会话媒体文件，禁止读取其他本机文件。',
+      reason: 'QQ 聊天安全边界：仅允许读取白名单 MCP schema 或受控会话媒体文件，禁止读取其他本机文件。严禁重试，请直接通过 qq_send_message 回复并结束本轮。',
     };
   }
 
@@ -347,7 +353,7 @@ export function decide(payload) {
 
   return {
     decision: 'deny',
-    reason: `QQ 聊天安全边界：禁止在群聊会话中调用本机/高危工具 "${toolName}"。你只能使用 QQ 与安全搜索工具。`,
+    reason: `QQ 聊天安全边界：禁止在群聊会话中调用本机/高危工具 "${toolName}"。严禁重试或换其他非 QQ 工具，请立刻用角色口吻通过 qq_send_message 婉拒并结束本轮。`,
   };
 }
 

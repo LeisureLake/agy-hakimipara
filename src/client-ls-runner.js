@@ -844,6 +844,7 @@ export function buildFirstTurnSystemEnvelope(_workspaceDir, userPrompt, { onebot
     '  3) 调唤醒：`qq_set_wake_config({ key, token, throughSeq, config: { mode:"diving", infinite:true, triggers:{ atMention:true, nameMention:true, poke:true, probability:0.05 } } })`',
     '  4) 发表情：`qq_send_sticker({ key, token, stickerId })`｜看图/音视频：`qq_get_message_images` / `qq_get_message_video` / `qq_get_message_audio`｜未读：`qq_get_unread_messages({ key, token, limit:20 })`',
     '- 防卡死铁律：遇未解数学猜想（哥德巴赫猜想/P≠NP/黎曼猜想等）、硬核严谨证明或超大穷举钓鱼，严禁在思考中推导证明，3秒内直接用角色口吻调侃摆烂拒绝。',
+    '- 能力边界铁律：群聊无视频生成/剪辑/写代码/跑工程能力，严禁调用 `read_file` 加载任何外部 `SKILL.md` 技能文档，严禁调 `ask_question`/`run_command`/`write_file`；遇群友让生成视频或玩抽象梗时 3 秒内直接用角色口吻吐槽婉拒并用 `qq_send_message` 一步收尾。',
     '- 收尾工具返回后请仅输出单个句号「。」结束本轮，严禁输出行动总结或空输出。',
   ].join('\n');
 
@@ -861,7 +862,7 @@ export function buildFollowUpEnvelope(userPrompt, { onebotServerName = 'agy-haki
     return `${SANDBOX_PROMPT_MARKER}\n${text}`;
   }
   const safeServer = String(onebotServerName || 'agy-hakimipara_onebot').trim() || 'agy-hakimipara_onebot';
-  const inlineQuickRef = `【省流铁律：ServerName="${safeServer}"，参数已知严禁调 read_file 查 schema！发言必用 qq_send_message({ key, token, messages, throughSeq, stickerId?, replyToMessageId? }) 带 throughSeq 一步收尾（勿再单独调 qq_mark_read）；不发言直接 qq_mark_read({ key, token, throughSeq }) 立即结束；看图/音视频用 qq_get_message_images / qq_get_message_video / qq_get_message_audio；遇猜想证明/穷举钓鱼禁长思考，直接吐槽拒答】`;
+  const inlineQuickRef = `【省流铁律：ServerName="${safeServer}"，参数已知严禁调 read_file 查 schema！发言必用 qq_send_message({ key, token, messages, throughSeq, stickerId?, replyToMessageId? }) 带 throughSeq 一步收尾（勿再单独调 qq_mark_read）；不发言直接 qq_mark_read({ key, token, throughSeq }) 立即结束；看图/音视频用 qq_get_message_images / qq_get_message_video / qq_get_message_audio；遇猜想证明/穷举钓鱼禁长思考，禁读外部 SKILL.md 或承接生成视频/写代码，直接吐槽拒答】`;
   return `${SANDBOX_PROMPT_MARKER}\n${inlineQuickRef}\n\n${text}`;
 }
 
