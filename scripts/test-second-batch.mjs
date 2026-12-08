@@ -24,6 +24,13 @@ import { createPromptAuditStore, estimatePromptTokens, estimatePreToggleSavings 
 import { createBridgeRouter } from '../src/routes/index.js';
 import { createSocialV2CoreRoutes } from '../src/routes/social-v2-core.js';
 import { createUsageAndSystemRoutes } from '../src/routes/usage-and-system.js';
+import { createReminderStore } from '../src/reminders.js';
+import { createReminderRoutes } from '../src/routes/reminders.js';
+import {
+  computeMessageMergeDelay,
+  normalizeMessageMergeConfig,
+  shouldApplyMessageMerge,
+} from '../src/message-merge.js';
 import { copyTreeSafeSync, parseGitProgressChunk, performOnlineUpdate } from '../src/self-updater.js';
 import { attachOneBotEventDispatch } from '../src/events/onebot-dispatch.js';
 import { clearImageSearchCache, parseBingImagesHtml, webImageSearch } from '../src/web-search.js';
@@ -2844,4 +2851,181 @@ test('socialV2 config deep merge & per-session role resolution in qq_get_prompt'
   } finally {
     try { fs.rmSync(tmpRoot, { recursive: true, force: true, maxRetries: 5, retryDelay: 40 }); } catch {}
   }
+});
+
+test('persistent reminders: disk reload across sessions, Beijing time windows, and route isolation', async () => {
+  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'hakimi-reminders-'));
+  try {
+    const filePath = path.join(tmpDir, 'reminders.json');
+    const store1 = createReminderStore({ filePath });
+
+    // 2026-12-08 07:00:00 北京时间 (周二) = UTC 2026-12-07T23:00:00Z
+    const morningTue = Date.parse('2026-12-07T23:00:00Z');
+    const rDaily = store1.add({
+      key: 'private:84047590',
+      scheduleType: 'daily',
+      time: '07:30',
+      message: '叫主人起床喝温水',
+      speakVoice: true,
+      createdBy: 'agent',
+      nowMs: morningTue,
+    });
+    assert.equal(rDaily.ok, true);
+    assert.equal(rDaily.reminder.time, '07:30');
+
+    const rWeekday = store1.add({
+      key: 'group:1001',
+      scheduleType: 'weekdays',
+      time: '09:00',
+      message: '工作日早会提醒',
+      nowMs: morningTue,
+    });
+    assert.equal(rWeekday.ok, true);
+
+    const rOnce = store1.add({
+      key: 'private:84047590',
+      scheduleType: 'once',
+      time: '07:32',
+      message: '今天上午去体检',
+      nowMs: morningTue,
+    });
+    assert.equal(rOnce.ok, true);
+    assert.equal(rOnce.reminder.date, '2026-12-08');
+
+    // 模拟重开会话/重启服务：重新实例 store2 读取磁盘文件
+    const store2 = createReminderStore({ filePath });
+    assert.equal(store2.list().length, 3);
+
+    // 07:29 北京时间 (23:29Z) 不应提前触发
+    assert.equal(store2.pollDue(Date.parse('2026-12-07T23:29:00Z')).length, 0);
+
+    // 07:33 北京时间 (23:33Z，在 07:30 与 07:32 的 5 分钟容错窗口内) 应命中 daily 和 once
+    const dueMorning = store2.pollDue(Date.parse('2026-12-07T23:33:00Z'));
+    assert.equal(dueMorning.length, 2);
+    assert.ok(dueMorning.some((x) => x.id === rDaily.reminder.id));
+    assert.ok(dueMorning.some((x) => x.id === rOnce.reminder.id));
+
+    // 同天 07:34 北京时间 (23:34Z) 再次轮询不得重复触发，且 once 应自动停用
+    assert.equal(store2.pollDue(Date.parse('2026-12-07T23:34:00Z')).length, 0);
+    assert.equal(store2.get(rOnce.reminder.id).enabled, false);
+
+    // 09:06 超出 09:00 容错窗口（>5 分钟），不应补发
+    assert.equal(store2.pollDue(Date.parse('2026-12-08T01:06:00Z')).length, 0);
+
+    // 周六（2026-12-12 07:30 北京时间 = UTC 2026-12-11T23:30:00Z）：daily 触发，09:00 weekdays 不触发
+    const satMorning = store2.pollDue(Date.parse('2026-12-11T23:30:00Z'));
+    assert.equal(satMorning.length, 1);
+    assert.equal(satMorning[0].id, rDaily.reminder.id);
+    assert.equal(store2.pollDue(Date.parse('2026-12-12T01:00:00Z')).length, 0);
+
+    // 路由鉴权隔离验证
+    let triggeredId = '';
+    const routeHandle = createReminderRoutes({
+      reminderStore: store2,
+      agentTokenOk: (k, tok) => k === 'private:84047590' && tok === 'tok-priv',
+      v2SessionAllowed: () => true,
+      triggerReminderNow: async (rem) => {
+        triggeredId = rem.id;
+        return { ok: true };
+      },
+      log: () => {},
+    });
+
+    // 1) agent token 不得访问控制台接口 /api/reminders
+    let adminBlockStatus = 200;
+    await routeHandle(
+      { method: 'GET', headers: { 'x-agent-token': 'tok-priv' } },
+      {},
+      new URL('http://127.0.0.1:3120/api/reminders'),
+      { readBody: async () => ({}), sendJson: (_o, sc = 200) => { adminBlockStatus = sc; } },
+    );
+    assert.equal(adminBlockStatus, 403);
+
+    // 2) agent token 删除其他会话闹钟必须被拒绝
+    let crossRemoveStatus = 200;
+    await routeHandle(
+      { method: 'POST', headers: { 'x-agent-token': 'tok-priv' } },
+      {},
+      new URL('http://127.0.0.1:3120/api/socialV2/reminders/remove'),
+      {
+        readBody: async () => ({ key: 'private:84047590', id: rWeekday.reminder.id }),
+        sendJson: (_o, sc = 200) => { crossRemoveStatus = sc; },
+      },
+    );
+    assert.equal(crossRemoveStatus, 404);
+
+    // 3) 控制台触发测试回调正常执行
+    let trigRes = null;
+    await routeHandle(
+      { method: 'POST', headers: {} },
+      {},
+      new URL('http://127.0.0.1:3120/api/reminders/trigger'),
+      { readBody: async () => ({ id: rDaily.reminder.id }), sendJson: (o) => { trigRes = o; } },
+    );
+    assert.equal(trigRes?.ok, true);
+    assert.equal(triggeredId, rDaily.reminder.id);
+
+    // 4) 当 tools.reminders 开关关闭时，agent 端增删查接口应返回 403
+    const gatedRouteHandle = createReminderRoutes({
+      reminderStore: store2,
+      agentTokenOk: (k, tok) => k === 'private:84047590' && tok === 'tok-priv',
+      v2SessionAllowed: () => true,
+      v2ToolEnabled: (flag) => flag !== 'reminders',
+      log: () => {},
+    });
+    let gatedStatus = 200;
+    await gatedRouteHandle(
+      { method: 'POST', headers: { 'x-agent-token': 'tok-priv' } },
+      {},
+      new URL('http://127.0.0.1:3120/api/socialV2/reminders/add'),
+      {
+        readBody: async () => ({ key: 'private:84047590', scheduleType: 'daily', time: '08:00', message: 'test' }),
+        sendJson: (_o, sc = 200) => { gatedStatus = sc; },
+      },
+    );
+    assert.equal(gatedStatus, 403);
+  } finally {
+    try { fs.rmSync(tmpDir, { recursive: true, force: true, maxRetries: 5, retryDelay: 40 }); } catch {}
+  }
+});
+
+test('message-merge: sliding debounce wait, maxWaitMs cap, and immediate system reasons', () => {
+  // 1) 默认值与边界归一化
+  const def = normalizeMessageMergeConfig({});
+  assert.deepEqual(def, { enabled: true, waitMs: 2000, maxWaitMs: 10000 });
+
+  const clamped = normalizeMessageMergeConfig({
+    messageMergeEnabled: false,
+    messageMergeWaitMs: 200,
+    messageMergeMaxWaitMs: 999999,
+  });
+  assert.deepEqual(clamped, { enabled: false, waitMs: 500, maxWaitMs: 60000 });
+
+  const floorMax = normalizeMessageMergeConfig({
+    messageMergeWaitMs: 8000,
+    messageMergeMaxWaitMs: 3000,
+  });
+  assert.equal(floorMax.waitMs, 8000);
+  assert.equal(floorMax.maxWaitMs, 8000);
+
+  // 2) 聊天触发原因走合并防抖，系统/闹钟/兜底原因立即触发
+  for (const r of ['private', 'atMention@seq12', 'nameMention', 'keyword:猫猫', 'poke', 'question', 'anyMessage', 'probability']) {
+    assert.equal(shouldApplyMessageMerge(r), true, `expected ${r} to merge`);
+  }
+  for (const r of ['', 'bootstrap', 'admin', 'reminder:daily', 'proactiveCheck', 'timeout', 'replyCheck', 'fact_check', 'trpg_crit', 'group_increase']) {
+    assert.equal(shouldApplyMessageMerge(r), false, `expected ${r} to bypass merge`);
+  }
+
+  // 3) 滑动防抖顺延与 maxWaitMs 封顶收口
+  const t0 = 1_000_000;
+  const r1 = computeMessageMergeDelay({ nowMs: t0 + 1200, firstMessageAt: t0, waitMs: 2000, maxWaitMs: 6000 });
+  assert.deepEqual(r1, { delayMs: 2000, reset: true, capped: false });
+
+  // 距离首条已过去 4800ms，距离 6000ms 上限只剩 1200ms，不能再等满 2000ms
+  const r2 = computeMessageMergeDelay({ nowMs: t0 + 4800, firstMessageAt: t0, waitMs: 2000, maxWaitMs: 6000 });
+  assert.deepEqual(r2, { delayMs: 1200, reset: true, capped: true });
+
+  // 已达到 maxWaitMs 上限，不再重置等待，尽快触发
+  const r3 = computeMessageMergeDelay({ nowMs: t0 + 5980, firstMessageAt: t0, waitMs: 2000, maxWaitMs: 6000 });
+  assert.deepEqual(r3, { delayMs: 0, reset: false, capped: true });
 });

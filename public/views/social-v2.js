@@ -169,6 +169,8 @@ async function loadV2Config() {
     document.querySelectorAll('[data-v2-tool]').forEach(el => {
       el.checked = (c.tools && c.tools[el.dataset.v2Tool] !== false);
     });
+    const remEl = document.getElementById('v2RemindersEnabled');
+    if (remEl) remEl.checked = c.tools?.reminders !== false;
     const w = c.wake || {};
     document.getElementById('v2WakeDefaultMode').value = w.defaultMode === 'active' ? 'active' : 'diving';
     document.getElementById('v2RecDefaultInfinite').checked = w.recommendedDefaultInfinite !== false;
@@ -195,6 +197,12 @@ async function loadV2Config() {
     if (pHintEl) pHintEl.checked = w.participationHintEnabled !== false;
     const prHintEl = document.getElementById('v2ProactiveHintEnabled');
     if (prHintEl) prHintEl.checked = w.proactiveHintEnabled !== false;
+    const mmEl = document.getElementById('v2MessageMergeEnabled');
+    if (mmEl) mmEl.checked = w.messageMergeEnabled !== false;
+    const mmWaitEl = document.getElementById('v2MessageMergeWaitSec');
+    if (mmWaitEl) mmWaitEl.value = String(Math.round(((Number(w.messageMergeWaitMs) || 2000) / 1000) * 10) / 10);
+    const mmMaxEl = document.getElementById('v2MessageMergeMaxWaitSec');
+    if (mmMaxEl) mmMaxEl.value = String(Math.round(((Number(w.messageMergeMaxWaitMs) || 10000) / 1000) * 10) / 10);
     const probSlider = document.getElementById('v2ProbSlider');
     const hourSlider = document.getElementById('v2HourLimitSlider');
     const concSlider = document.getElementById('v2ConcurrencySlider');
@@ -302,6 +310,7 @@ async function loadV2Config() {
     void fetchV2MeasuredPromptAudit();
     renderV2FeatureHub();
     void refreshV2HubSlangCfg();
+    if (typeof refreshReminders === 'function') void refreshReminders();
     v2ConfigLoadedOnce = true;
   } catch {}
 }
@@ -310,6 +319,8 @@ async function saveV2Config(options = {}) {
   const shouldSyncCustom = options?.syncCustomPreset !== false;
   const tools = {};
   document.querySelectorAll('[data-v2-tool]').forEach(el => { tools[el.dataset.v2Tool] = el.checked; });
+  const remEl = document.getElementById('v2RemindersEnabled');
+  if (remEl) tools.reminders = remEl.checked;
   const concEl = document.getElementById('v2ConcurrencySlider');
   const maxConcurrentTurns = (concEl && concEl.value !== '')
     ? (() => {
@@ -349,7 +360,10 @@ async function saveV2Config(options = {}) {
       maxWakeConfigReminders: Math.round(Number(document.getElementById('v2MaxWakeConfigReminders').value) || 2),
       lockAgentWakeOverride: document.getElementById('v2LockAgentWakeOverride').checked,
       participationHintEnabled: document.getElementById('v2ParticipationHintEnabled')?.checked !== false,
-      proactiveHintEnabled: document.getElementById('v2ProactiveHintEnabled')?.checked !== false
+      proactiveHintEnabled: document.getElementById('v2ProactiveHintEnabled')?.checked !== false,
+      messageMergeEnabled: document.getElementById('v2MessageMergeEnabled')?.checked !== false,
+      messageMergeWaitMs: Math.min(30000, Math.max(500, Math.round((Number(document.getElementById('v2MessageMergeWaitSec')?.value) || 2) * 1000))),
+      messageMergeMaxWaitMs: Math.min(60000, Math.max(1000, Math.round((Number(document.getElementById('v2MessageMergeMaxWaitSec')?.value) || 10) * 1000)))
     },
     send: {
       burstEnabled: document.getElementById('v2BurstEnabled').checked,
@@ -944,6 +958,8 @@ const V2_HUB_FEATURES = [
   { id: 'repeat', cat: 'trigger', name: '跟风复读', cost: 'zero', desc: '3 位以上群友连发相同短句时由网关直接复读一句，单群 3 分钟冷却。', el: 'v2RepeatChainEnabled', body: (on) => ({ repeatChain: { enabled: on } }) },
   { id: 'welcome', cat: 'trigger', name: '新人入群欢迎', cost: 'zero', desc: '自动欢迎新群友，单群 60 秒冷却；可选 0 Token 模板或 AI 人设欢迎。', el: 'v2GroupWelcomeEnabled', body: (on) => ({ groupWelcome: { enabled: on } }), extra: 'welcome' },
   { id: 'longForward', cat: 'trigger', name: '长回复合并转发', cost: 'zero', desc: '回复超过 280 字或 8 行时打包成合并转发卡片，避免刷屏。', el: 'v2LongForwardEnabled', body: (on) => ({ longForward: { enabled: on } }) },
+  { id: 'reminders', cat: 'trigger', name: '持久化每日闹钟与定时提醒', cost: 'zero', desc: '直接对猫猫说「每天 7:30 叫我起床」即可写入本地持久化闹钟，跨会话/重启不掉，平时 0 Token 消耗，到点自动唤醒。', el: 'v2RemindersEnabled', body: (on) => ({ tools: { reminders: on } }) },
+  { id: 'messageMerge', cat: 'trigger', name: '对话合并（防抖等待）', cost: 'zero', desc: '收到消息后先等待几秒，期间连发的多条消息会自动顺延并一并交给猫猫，避免拆开刷屏并节省额度。', el: 'v2MessageMergeEnabled', body: (on) => ({ wake: { messageMergeEnabled: on } }), extra: 'messageMerge' },
   { id: 'slangInject', cat: 'memory', name: '黑话词库注入', cost: 'mid', desc: '把已确认的群黑话注入聊天上下文，让猫猫听得懂梗。', slang: 'enabled' },
   { id: 'slangExtract', cat: 'memory', name: '后台自动学黑话', cost: 'high', desc: '定时开后台学习会话，从群聊里提取疑似黑话候选。', slang: 'autoExtract' },
   { id: 'slangResearch', cat: 'memory', name: '黑话自动联网研究', cost: 'high', desc: '候选词达到阈值后自动联网查含义，结果回到黑话词库待你确认。', slang: 'autoResearch' },
@@ -1033,6 +1049,7 @@ function v2HubBindToggles(container, features) {
 }
 
 let v2HubWelcomeStash = null;
+let v2HubMessageMergeStash = null;
 
 // 重绘前把欢迎模式/模板控件收回原位，避免 innerHTML 重写时把带事件的原始控件一起销毁。
 function v2HubStashWelcomeExtra() {
@@ -1043,10 +1060,28 @@ function v2HubStashWelcomeExtra() {
   if (v2HubWelcomeStash && modeEl.parentElement !== v2HubWelcomeStash) v2HubWelcomeStash.append(modeEl, tplEl);
 }
 
+// 重绘前把对话合并的等待秒数控件收回原位并隐藏，避免被 innerHTML 销毁。
+function v2HubStashMessageMergeExtra() {
+  const wrap = document.getElementById('v2MessageMergeExtraWrap');
+  if (!wrap) return;
+  if (!v2HubMessageMergeStash) v2HubMessageMergeStash = wrap.parentElement;
+  wrap.hidden = true;
+  if (v2HubMessageMergeStash && wrap.parentElement !== v2HubMessageMergeStash) v2HubMessageMergeStash.append(wrap);
+}
+
+function v2HubMountMessageMergeExtra(container) {
+  const slot = container.querySelector('[data-feat-id="messageMerge"] .v2-feat-extra');
+  const wrap = document.getElementById('v2MessageMergeExtraWrap');
+  if (!slot || !wrap) return;
+  wrap.hidden = false;
+  slot.append(wrap);
+}
+
 function renderV2FeatureHub({ animate = false } = {}) {
   const body = document.getElementById('v2HubBody');
   if (!body) return;
   v2HubStashWelcomeExtra();
+  v2HubStashMessageMergeExtra();
   const all = v2HubAllFeatures();
   const totalEl = document.getElementById('v2HubTotal');
   if (totalEl) totalEl.textContent = String(all.length);
@@ -1081,6 +1116,7 @@ function renderV2FeatureHub({ animate = false } = {}) {
   }).join('');
   body.innerHTML = groups || '<div class="v2-hub-empty">没有符合条件的功能</div>';
   v2HubMountWelcomeExtra(body);
+  v2HubMountMessageMergeExtra(body);
   v2HubBindToggles(body, all);
   renderSlangQuickSwitches();
   if (animate) {
@@ -1164,6 +1200,9 @@ document.getElementById('v2HubSearch')?.addEventListener('input', (ev) => {
   v2HubQuery = String(ev.target.value || '').trim().toLowerCase();
   renderV2FeatureHub();
 });
+document.getElementById('v2RemindersDetails')?.addEventListener('toggle', function () {
+  if (this.open && typeof refreshReminders === 'function') void refreshReminders();
+});
 // 新人欢迎的模式与模板已移入功能卡片：修改后单独即时保存。
 for (const id of ['v2GroupWelcomeMode', 'v2GroupWelcomeTemplate']) {
   document.getElementById(id)?.addEventListener('change', async () => {
@@ -1175,6 +1214,33 @@ for (const id of ['v2GroupWelcomeMode', 'v2GroupWelcomeTemplate']) {
         },
       });
       showConsoleToast(r?.ok ? '✅ 新人欢迎设置已保存' : ('❌ 保存失败：' + (r?.error || '未知错误')));
+    } catch (err) {
+      showConsoleToast('❌ 保存失败：' + (err?.message ?? err));
+    }
+  });
+}
+// 对话合并等待期与最长等待秒数：边界修正后单独即时保存。
+for (const id of ['v2MessageMergeWaitSec', 'v2MessageMergeMaxWaitSec']) {
+  document.getElementById(id)?.addEventListener('change', async () => {
+    const waitEl = document.getElementById('v2MessageMergeWaitSec');
+    const maxEl = document.getElementById('v2MessageMergeMaxWaitSec');
+    if (!waitEl || !maxEl) return;
+    let waitSec = Number(waitEl.value);
+    if (!Number.isFinite(waitSec)) waitSec = 2;
+    waitSec = Math.min(30, Math.max(0.5, Math.round(waitSec * 10) / 10));
+    let maxSec = Number(maxEl.value);
+    if (!Number.isFinite(maxSec)) maxSec = 10;
+    maxSec = Math.min(60, Math.max(Math.max(waitSec, 1), Math.round(maxSec)));
+    waitEl.value = String(waitSec);
+    maxEl.value = String(maxSec);
+    try {
+      const r = await api('/api/socialV2/config', 'POST', {
+        wake: {
+          messageMergeWaitMs: Math.round(waitSec * 1000),
+          messageMergeMaxWaitMs: Math.round(maxSec * 1000),
+        },
+      });
+      showConsoleToast(r?.ok ? `✅ 对话合并窗口已保存（等待 ${waitSec}s / 最长 ${maxSec}s）` : ('❌ 保存失败：' + (r?.error || '未知错误')));
     } catch (err) {
       showConsoleToast('❌ 保存失败：' + (err?.message ?? err));
     }

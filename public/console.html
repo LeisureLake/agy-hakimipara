@@ -8898,7 +8898,7 @@ button:active:not(:disabled) {
           </button>
           <button type="button" class="v2-preset-card" data-v2-eco-preset="lively">
             <div class="v2-preset-top"><strong>活跃群聊</strong><span class="v2-preset-badge">互动 + 控耗</span></div>
-            <small class="v2-preset-desc">5% 概率自然接话，开启轻度主动冒泡（20%）、管理员私聊主动搭话与黑话学习，保持活人陪伴感；关闭 5 分钟蹲守。</small>
+            <small class="v2-preset-desc">5% 概率自然接话，开启提问唤醒、轻度主动冒泡（20%）、管理员私聊主动搭话与黑话学习，保持活人陪伴感；关闭 5 分钟蹲守。</small>
             <div class="v2-preset-foot"><span class="v2-preset-cap">每小时最多 20 次</span><span class="v2-preset-action">切换</span></div>
           </button>
           <button type="button" class="v2-preset-card" data-v2-eco-preset="full">
@@ -9143,6 +9143,16 @@ button:active:not(:disabled) {
       </div>
 
       <div class="v2-main-panel" id="v2PanelFeatures" data-v2-panel="features" hidden>
+        <input type="checkbox" id="v2RemindersEnabled" hidden>
+        <input type="checkbox" id="v2MessageMergeEnabled" hidden>
+        <div id="v2MessageMergeExtraWrap" hidden style="display:flex;align-items:center;gap:10px;flex-wrap:wrap;font-size:12px">
+          <label style="display:inline-flex;align-items:center;gap:4px;margin:0">等待(秒)
+            <input type="number" id="v2MessageMergeWaitSec" min="0.5" max="30" step="0.5" value="2" style="width:68px" aria-label="对话合并等待秒数">
+          </label>
+          <label style="display:inline-flex;align-items:center;gap:4px;margin:0">最长等(秒)
+            <input type="number" id="v2MessageMergeMaxWaitSec" min="1" max="60" step="1" value="10" style="width:68px" aria-label="对话合并最长等待秒数">
+          </label>
+        </div>
         <div class="v2-hub" id="v2FeatureHub" style="margin-top:0">
           <div class="v2-hub-head">
             <div>
@@ -9157,6 +9167,43 @@ button:active:not(:disabled) {
           </div>
           <div class="v2-hub-body" id="v2HubBody"><div class="meta">加载中…</div></div>
         </div>
+        <details class="settings-group" id="v2RemindersDetails" style="margin-top:12px">
+          <summary>⏰ 已保存的持久化闹钟 <span class="meta" id="v2RemCountBadge"></span>（对话自动创建，点击展开查看/试响/删除）</summary>
+          <div class="settings-content">
+            <div class="row" style="justify-content:space-between;align-items:center;gap:8px;margin-bottom:8px;flex-wrap:wrap">
+              <div class="meta">平时 0 Token 消耗，独立保存在本地 <code>state/reminders.json</code>，跨会话与重启不丢失；在 QQ 对猫猫说「每天 07:30 叫我起床」即可自动写入。</div>
+              <button type="button" class="small" id="remRefreshBtn">↻ 刷新</button>
+            </div>
+            <div id="remListBody" class="meta">加载闹钟列表中…</div>
+            <details style="margin-top:10px">
+              <summary style="cursor:pointer;font-size:12.5px;color:var(--text-secondary)">手动补录一条闹钟（一般直接跟猫猫说话即可，无需手填）</summary>
+              <div style="margin-top:8px">
+                <div class="row" style="gap:8px;flex-wrap:wrap;align-items:center;margin-bottom:8px">
+                  <select id="remKeyPicker" style="flex:1;min-width:190px">
+                    <option value="">-- 快捷选择已启用会话 --</option>
+                  </select>
+                  <input type="text" id="remKeyInput" placeholder="目标会话 key（如 private:QQ号 或 group:群号）" style="flex:1;min-width:210px">
+                  <select id="remScheduleType" style="width:130px">
+                    <option value="daily">每天重复</option>
+                    <option value="weekdays">仅工作日</option>
+                    <option value="once">单次指定</option>
+                  </select>
+                  <input type="time" id="remTimeInput" value="07:30" style="width:120px" aria-label="提醒时间">
+                  <input type="date" id="remDateInput" style="width:145px" hidden aria-label="单次提醒日期">
+                </div>
+                <div class="row" style="gap:8px;flex-wrap:wrap;align-items:center">
+                  <input type="text" id="remMessageInput" placeholder="到点提醒内容，例如：叫主人起床，提醒今天别忘带伞…" style="flex:2;min-width:240px">
+                  <label style="display:inline-flex;align-items:center;gap:6px;margin:0;cursor:pointer;font-size:12.5px">
+                    <input type="checkbox" id="remSpeakVoice" style="width:auto">
+                    <span>到点顺带语音提醒</span>
+                  </label>
+                  <button type="button" class="primary small" id="remAddBtn">➕ 添加闹钟</button>
+                  <span class="meta" id="remMsg" role="status"></span>
+                </div>
+              </div>
+            </details>
+          </div>
+        </details>
       </div>
 
       <div class="v2-main-panel" id="v2PanelAdvanced" data-v2-panel="advanced" data-v2-config-scope hidden>

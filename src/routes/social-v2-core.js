@@ -305,7 +305,7 @@ export function createSocialV2CoreRoutes(ctx) {
       }
       // tools：只接受布尔开关（setStickerRemark 与 sendVoice 默认必须为 false）
       const defaultOffTools = new Set(['setStickerRemark', 'sendVoice']);
-      const toolFlags = ['getPrompt', 'getUnread', 'getRecent', 'socialState', 'sendGroup', 'sendPrivate', 'reply', 'sendBurst', 'sendMessage', 'waitMessages', 'feedback', 'getMyRecent', 'getMessageDetail', 'getActiveMembers', 'setWakeConfig', 'markRead', 'memory', 'slangQuery', 'slangSubmit', 'getImages', 'getForwardMsg', 'sendPoke', 'reactEmoji', 'recallMessage', 'listStickers', 'getStickerImage', 'sendSticker', 'setStickerRemark', 'stickerNote', 'collectSticker', 'getSelfImage', 'sendSelfImage', 'sendGeneratedImage', 'sendWebImage', 'sendVoice', 'trpgDice'];
+      const toolFlags = ['getPrompt', 'getUnread', 'getRecent', 'socialState', 'sendGroup', 'sendPrivate', 'reply', 'sendBurst', 'sendMessage', 'waitMessages', 'feedback', 'getMyRecent', 'getMessageDetail', 'getActiveMembers', 'setWakeConfig', 'markRead', 'memory', 'slangQuery', 'slangSubmit', 'getImages', 'getForwardMsg', 'sendPoke', 'reactEmoji', 'recallMessage', 'listStickers', 'getStickerImage', 'sendSticker', 'setStickerRemark', 'stickerNote', 'collectSticker', 'getSelfImage', 'sendSelfImage', 'sendGeneratedImage', 'sendWebImage', 'sendVoice', 'trpgDice', 'reminders'];
       if (isPlainObj(body.tools)) {
         merged.tools = { ...(current.tools ?? {}), ...body.tools };
         for (const k of toolFlags) {
@@ -319,13 +319,21 @@ export function createSocialV2CoreRoutes(ctx) {
       // wake：数值与字符串数组归一化
       if (body.wake && typeof body.wake === 'object') {
         merged.wake = { ...(current.wake ?? {}), ...body.wake };
-        for (const k of ['sleepMinMs', 'sleepMaxMs', 'recommendedSleepMinMs', 'recommendedSleepMaxMs', 'recommendedProbability', 'batchWindowMs', 'maxWakePerMinute', 'maxWakePerHour', 'noActionLimit', 'maxWakeConfigReminders', 'preSleepWaitMs']) {
+        for (const k of ['sleepMinMs', 'sleepMaxMs', 'recommendedSleepMinMs', 'recommendedSleepMaxMs', 'recommendedProbability', 'batchWindowMs', 'directBatchWindowMs', 'messageMergeWaitMs', 'messageMergeMaxWaitMs', 'maxWakePerMinute', 'maxWakePerHour', 'noActionLimit', 'maxWakeConfigReminders', 'preSleepWaitMs']) {
           if (merged.wake[k] !== undefined) {
             const n = Number(merged.wake[k]);
             merged.wake[k] = Number.isFinite(n) ? n : current.wake?.[k] ?? 0;
             // 毫秒/次数类字段统一非负取整；概率字段单独 clamp。
             if (k !== 'recommendedProbability') merged.wake[k] = Math.max(0, Math.round(merged.wake[k]));
           }
+        }
+        if (merged.wake.messageMergeEnabled !== undefined) merged.wake.messageMergeEnabled = merged.wake.messageMergeEnabled !== false;
+        if (merged.wake.messageMergeWaitMs !== undefined) {
+          merged.wake.messageMergeWaitMs = Math.min(30000, Math.max(500, Number(merged.wake.messageMergeWaitMs) || 2000));
+        }
+        if (merged.wake.messageMergeMaxWaitMs !== undefined) {
+          const waitFloor = Math.max(1000, Number(merged.wake.messageMergeWaitMs ?? current.wake?.messageMergeWaitMs) || 2000);
+          merged.wake.messageMergeMaxWaitMs = Math.min(60000, Math.max(waitFloor, Number(merged.wake.messageMergeMaxWaitMs) || 10000));
         }
         if (merged.wake.recommendedProbability !== undefined) merged.wake.recommendedProbability = Math.min(1, Math.max(0, Number(merged.wake.recommendedProbability) || 0));
         if (merged.wake.preSleepWaitEnabled !== undefined) merged.wake.preSleepWaitEnabled = merged.wake.preSleepWaitEnabled === true;
@@ -805,7 +813,8 @@ export function createSocialV2CoreRoutes(ctx) {
         sendGeneratedImage: 'qq_send_generated_image',
         sendWebImage: 'qq_send_web_image',
         ...(resolveCodexBinary() ? { codexGenerateImage: 'qq_codex_generate_image' } : {}),
-        sendVoice: 'qq_send_voice / qq_list_voices'
+        sendVoice: 'qq_send_voice / qq_list_voices',
+        reminders: 'qq_reminder_add / qq_reminder_list / qq_reminder_remove'
       };
       const tools = ctx.cfg.socialV2?.tools ?? {};
       const stickerToolFlags = new Set(['listStickers', 'getStickerImage', 'sendSticker', 'setStickerRemark', 'stickerNote', 'collectSticker']);

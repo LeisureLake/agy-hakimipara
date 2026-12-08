@@ -959,7 +959,7 @@ async function applyV2WakeEcoPreset(presetId) {
         recommendedProbability: 0.05,
         recommendedAtMention: true,
         recommendedNameMention: true,
-        recommendedQuestion: false,
+        recommendedQuestion: true,
         recommendedPoke: true,
         maxWakePerMinute: 2,
         maxWakePerHour: 20,

@@ -52,6 +52,11 @@ import { compressImageForSticker } from './media-normalize.js';
 import { importStickerBatch } from './sticker-ops.js';
 import { SENSITIVE_RE } from './sensitive.js';
 import { looksLikeUnfinished } from './v2-wait.js';
+import {
+  computeMessageMergeDelay,
+  normalizeMessageMergeConfig,
+  shouldApplyMessageMerge,
+} from './message-merge.js';
 import { compactModelMessage, describeAge, sanitizeUntrustedText } from './qq-model-view.js';
 import { safeFetchBuffer } from './safe-fetch.js';
 import { createMediaPipeline, getImageDimensions, mimeFromBuffer, mimeFromUrl } from './bridge/media-pipeline.js';
@@ -77,6 +82,7 @@ import {
   isDebunkVerdict,
   normalizeFactCheckConfig,
 } from './fact-check.js';
+import { createReminderStore } from './reminders.js';
 import { hardenDir, manualDirCommand } from './state-acl.mjs';
 import { createBridgeRouter } from './routes/index.js';
 import { attachOneBotEventDispatch } from './events/onebot-dispatch.js';
@@ -1007,7 +1013,8 @@ function loadConfig() {
         sendSelfImage: true,
         sendGeneratedImage: true,
         sendWebImage: true,
-        trpgDice: true
+        trpgDice: true,
+        reminders: true
       },
       wake: {
         defaultMode: 'diving',
@@ -1027,6 +1034,9 @@ function loadConfig() {
         recommendedHint: '推荐一步省流收尾：发言时在 qq_send_message 中直接传入 throughSeq（及可选 stickerId）一步完成回复与已读收尾；不发言则直接调用 qq_mark_read(throughSeq) 结束回合。潜水建议设 infinite: true，普通消息概率 0.05，保留 @/名字/关键词/拍一拍唤醒。',
         batchWindowMs: 2800,
         directBatchWindowMs: 500,
+        messageMergeEnabled: true,
+        messageMergeWaitMs: 2000,
+        messageMergeMaxWaitMs: 10000,
         maxWakePerMinute: 1,
         maxWakePerHour: 12,
         lockAgentWakeOverride: true,
@@ -1157,6 +1167,7 @@ function loadConfig() {
     sendGeneratedImage: true,
     sendWebImage: true,
     trpgDice: true,
+    reminders: true,
     ...(cfg.socialV2.tools ?? {})
   };
   cfg.socialV2.trpg = normalizeTrpgConfig(cfg.socialV2?.trpg ?? {});
@@ -1164,9 +1175,16 @@ function loadConfig() {
   cfg.socialV2.wake = {
     participationHintEnabled: true,
     proactiveHintEnabled: true,
+    messageMergeEnabled: true,
+    messageMergeWaitMs: 4000,
+    messageMergeMaxWaitMs: 15000,
     sessionHintOverrides: {},
     ...(cfg.socialV2?.wake ?? {}),
   };
+  const normMerge = normalizeMessageMergeConfig(cfg.socialV2.wake);
+  cfg.socialV2.wake.messageMergeEnabled = normMerge.enabled;
+  cfg.socialV2.wake.messageMergeWaitMs = normMerge.waitMs;
+  cfg.socialV2.wake.messageMergeMaxWaitMs = normMerge.maxWaitMs;
   cfg.socialV2.wake.participationHintEnabled = cfg.socialV2.wake.participationHintEnabled !== false;
   cfg.socialV2.wake.proactiveHintEnabled = cfg.socialV2.wake.proactiveHintEnabled !== false;
   if (!cfg.socialV2.wake.sessionHintOverrides || typeof cfg.socialV2.wake.sessionHintOverrides !== 'object' || Array.isArray(cfg.socialV2.wake.sessionHintOverrides)) {
@@ -3964,6 +3982,7 @@ async function main() {
   const groupWelcomeTracker = createGroupWelcomeTracker();
   const trpgStore = createTrpgStore(STATE_DIR);
   const factCheckStore = createFactCheckStore(STATE_DIR);
+  const reminderStore = createReminderStore({ filePath: path.join(STATE_DIR, 'reminders.json'), log });
   const factCheckAutoCooldown = new Map();
   const pendingFactCheckByKey = new Map();
   const botPermissions = createBotPermissionsManager({ stateDir: STATE_DIR, atomicWriteJson });
@@ -4642,6 +4661,95 @@ async function main() {
       void runBiliPollTick();
     }, intervalMs);
     biliRuntime.timer.unref?.();
+  }
+
+  // ── 持久化每日闹钟与定时提醒调度器（0-Token 本地 30s 轮询，命中才唤醒） ───
+  let reminderTimer = null;
+  let reminderPollBusy = false;
+
+  async function triggerReminderNow(rem, { manual = false } = {}) {
+    if (!rem || !rem.key) return { ok: false, error: '无效提醒项' };
+    if (!manual && (socialV2.paused || (currentMode === 'reserved2' && cfg.socialV2?.enabled === false))) {
+      log(`[reminder] AI 已暂停，跳过到点闹钟 ${rem.key} (${rem.time})`);
+      return { ok: false, skipped: true, reason: 'paused' };
+    }
+    if (!isSessionAllowedInCurrentMode(rem.key)) {
+      log(`[reminder] ${rem.key} 不在当前模式白名单内，跳过到点闹钟`);
+      return { ok: false, skipped: true, reason: 'not_allowed' };
+    }
+    if (!dshReady) {
+      return { ok: false, error: 'AI 推理引擎尚未就绪' };
+    }
+    const isV2 = currentMode === 'reserved2';
+    const activeRole = resolveSessionRole(rem.key);
+    let roleLine = '';
+    if (isV2) {
+      if (activeRole) {
+        const rolePick = roleForWake(rem.key);
+        roleLine = rolePick.full
+          ? `【当前角色】${activeRole}\n【角色卡 —— 以下是你的设定，必须按它说话，不要复述这份卡】\n${rolePick.text || ''}\n【角色卡结束】\n\n`
+          : `${rolePick.text}\n\n`;
+      }
+    } else {
+      const h = currentRoleHint(rem.key);
+      if (h) roleLine = `${h}\n\n`;
+    }
+    const identityLine = isV2 ? selfIdentityTextV2() : '';
+    const stV2 = isV2 ? getSocialV2State(rem.key) : null;
+    const tokenLine = isV2 ? buildV2TargetTokenHeader(rem.key, stV2.agentToken) : `【目标会话】${rem.key}\n\n`;
+    const ttsReady = cfg.socialV2?.voice?.tts?.enabled === true && v2ToolEnabled('sendVoice');
+    const voiceGuide = (rem.speakVoice && ttsReady)
+      ? '；且已开启语音提醒，你可以顺便用 `qq_speak` 发一条口语短语音条（不超过 40 字）叫对方'
+      : '';
+    const scheduleLabel = rem.scheduleType === 'once'
+      ? `单次提醒 (${rem.date || ''} ${rem.time})`
+      : (rem.scheduleType === 'weekdays' ? `工作日闹钟 (${rem.time})` : `每日闹钟 (${rem.time})`);
+    const actionGuide = isV2
+      ? `请用符合角色设定的自然熟人语气，直接调用 \`qq_send_message(key="${rem.key}", token=..., messages=...)\` 发 1~2 句到 QQ 提醒对方${voiceGuide}，完成后立即结束回合。`
+      : '请用符合角色设定的自然熟人语气直接回复 1~2 句提醒对方。';
+    const promptText = `${roleLine}${identityLine}${tokenLine}【持久化闹钟到点触发】\n类型：${scheduleLabel}${manual ? '（控制台测试触发）' : ''}\n预定内容：${rem.message}\n\n${actionGuide}`;
+    const res = await deliverPrompt(rem.key, promptText, { silent: isV2 });
+    if (res?.ok) {
+      log(`[reminder] ⏰ 已触发${manual ? '测试' : '准点'}闹钟 ${rem.key} [${rem.time}]：${rem.message.slice(0, 40)}`);
+      appendActivity(`${rem.key} ⏰ 闹钟触发 [${rem.time}]：${rem.message.slice(0, 50)}`);
+    }
+    return res;
+  }
+
+  async function runReminderPollTick() {
+    if (!v2ToolEnabled('reminders')) return;
+    if (reminderPollBusy) return;
+    reminderPollBusy = true;
+    try {
+      const dueList = reminderStore.pollDue(Date.now());
+      for (const rem of dueList) {
+        try {
+          await triggerReminderNow(rem, { manual: false });
+        } catch (err) {
+          log(`[reminder] 触发失败 (${rem.key} ${rem.time}): ${err?.message ?? err}`);
+        }
+      }
+    } finally {
+      reminderPollBusy = false;
+    }
+  }
+
+  function scheduleReminderWatch() {
+    if (reminderTimer) {
+      clearInterval(reminderTimer);
+      reminderTimer = null;
+    }
+    void runReminderPollTick();
+    reminderTimer = setInterval(() => {
+      void runReminderPollTick();
+    }, 30_000);
+    reminderTimer.unref?.();
+    globalThis.__qqCatStopReminders = () => {
+      if (reminderTimer) {
+        clearInterval(reminderTimer);
+        reminderTimer = null;
+      }
+    };
   }
 
   // ── Token 用量账本（控制台「令牌与花费」） ───────────────────────────────
@@ -5952,6 +6060,8 @@ async function main() {
       synthesizeSpeech,
       trpgStore,
       factCheckStore,
+      reminderStore,
+      triggerReminderNow,
       sendVoiceV2,
       sendWakePromptV2,
       sendWebImageV2,
@@ -7832,6 +7942,7 @@ async function main() {
         sendTimes: [],
         stickerCollectTimes: [],
         pendingWakeTimer: null,
+        pendingWakeFirstAt: 0,
         sleepTimer: null,
         replyCheckTimer: null,
         proactiveTimer: null,
@@ -7905,6 +8016,7 @@ async function main() {
             sendTimes: Array.isArray(val.sendTimes) ? val.sendTimes : [],
             stickerCollectTimes: Array.isArray(val.stickerCollectTimes) ? val.stickerCollectTimes : [],
             pendingWakeTimer: null,
+            pendingWakeFirstAt: 0,
             sleepTimer: null,
             replyCheckTimer: null,
             proactiveTimer: null,
@@ -10468,6 +10580,9 @@ async function main() {
     const ttsLine = (cfg.socialV2?.voice?.tts?.enabled === true && v2ToolEnabled('sendVoice'))
       ? '【语音条回复】你可以调用 qq_speak(key, token, text, throughSeq) 把口语短句直接念成 QQ 语音条发出去并同步收尾（适合撒娇、晚安、玩梗或对方要求发语音时偶尔使用，每次 10~45 字口语，勿写括号动作与表情符号，不要每轮刷屏）。\n\n'
       : '';
+    const reminderLine = v2ToolEnabled('reminders')
+      ? '【持久化闹钟/定时提醒】当对方让你「每天/工作日/某天几点叫起床或提醒某事」时，调用 `qq_reminder_add(key, token, scheduleType="daily|weekdays|once", time="HH:MM", message)`（配套 `qq_reminder_list` / `qq_reminder_remove`），写入跨会话持久化闹钟（重启、换窗均不丢失）。\n\n'
+      : '';
     const preSleepEnabled = cfg.socialV2?.wake?.preSleepWaitEnabled === true && !key.startsWith('private:');
     const preSleepMs = Math.max(0, Number(cfg.socialV2?.wake?.preSleepWaitMs) || 300000);
     const proactiveLine = promptHints.proactiveHintEnabled
@@ -10522,7 +10637,7 @@ async function main() {
       : '';
     // 时间感放在 base 的最末尾：紧接着就是【唤醒】原因与行动指令，位置最显眼。
     const timeSenseLine = buildTimeSenseLine(st);
-    const base = roleLine + identityLine + tokenLine + initialPromptLine + antiAiLine + proactiveLine + stickerLine + imageGenLine + ttsLine + replyLine + companionLine + groupStyleLine + statusLine + wakeLine + sharedMemLine + sqliteMemLine + affectionGuideLine + memoryLine + crossGroupLine + carryoverLine + participationLine + preSleepLine + timeSenseLine;
+    const base = roleLine + identityLine + tokenLine + initialPromptLine + antiAiLine + proactiveLine + stickerLine + imageGenLine + ttsLine + reminderLine + replyLine + companionLine + groupStyleLine + statusLine + wakeLine + sharedMemLine + sqliteMemLine + affectionGuideLine + memoryLine + crossGroupLine + carryoverLine + participationLine + preSleepLine + timeSenseLine;
     // 唤醒原因里的那条消息本身多旧：`atMention@seq194` 这种形态能反查到原消息。
     const triggeredSeq = wakeReasonSeq(reason);
     const triggeredMsg = triggeredSeq ? findV2MessageBySeq(st, triggeredSeq) : null;
@@ -10864,6 +10979,43 @@ async function main() {
     return TIMER_WAKE_REASONS.has(String(reason ?? '').split(':')[0]);
   }
 
+  function armPendingWakeTimerV2(key, st, delayMs, fallbackReason) {
+    if (st.pendingWakeTimer) {
+      clearTimeout(st.pendingWakeTimer);
+      st.pendingWakeTimer = null;
+    }
+    st.pendingWakeTimer = setTimeout(() => {
+      st.pendingWakeTimer = null;
+      st.pendingWakeFirstAt = 0;
+      const finalReason = st.pendingWakeReason || fallbackReason;
+      st.pendingWakeReason = null;
+      void sendWakePromptV2(key, finalReason).catch((error) => log(`[reserved2] 计划唤醒异常 ${key}:`, error?.message ?? error));
+    }, Math.max(0, delayMs));
+    // 与其它 per-conversation 定时器保持一致：别让一个待唤醒定时器把进程钉住不退出。
+    st.pendingWakeTimer.unref?.();
+  }
+
+  /**
+   * 当对话合并处于等待期且随后收到同一对话的追加消息（即便未再次命中触发词）时，
+   * 滑动顺延定时器，把等待期内的多条连发消息合并进同一次唤醒。
+   */
+  function extendPendingMessageMergeV2(key, st) {
+    if (!st || !st.pendingWakeTimer || !st.pendingWakeFirstAt) return false;
+    const mergeCfg = normalizeMessageMergeConfig(cfg.socialV2?.wake);
+    if (!mergeCfg.enabled) return false;
+    if (st.pendingWakeReason && !shouldApplyMessageMerge(st.pendingWakeReason)) return false;
+    const { delayMs, reset } = computeMessageMergeDelay({
+      nowMs: Date.now(),
+      firstMessageAt: st.pendingWakeFirstAt,
+      waitMs: mergeCfg.waitMs,
+      maxWaitMs: mergeCfg.maxWaitMs,
+    });
+    if (!reset) return false;
+    armPendingWakeTimerV2(key, st, delayMs, st.pendingWakeReason || 'messageMerge');
+    log(`[reserved2] 对话合并顺延 ${key}（补充消息），${Math.round(delayMs / 100) / 10}s 后一并唤醒`);
+    return true;
+  }
+
   function scheduleWakeV2(key, reason) {
     if (cfg.socialV2?.enabled === false) return;
     if (socialV2.paused) return;
@@ -10881,25 +11033,34 @@ async function main() {
       300,
       8000,
     );
-    const targetBatchMs = isDirectWake ? Math.min(normalBatchMs, directBatchMs) : normalBatchMs;
+    const mergeCfg = normalizeMessageMergeConfig(cfg.socialV2?.wake);
+    const useMerge = mergeCfg.enabled && shouldApplyMessageMerge(reason);
+    const targetBatchMs = useMerge
+      ? mergeCfg.waitMs
+      : (isDirectWake ? Math.min(normalBatchMs, directBatchMs) : normalBatchMs);
 
     if (st.pendingWakeTimer) {
-      // 合并窗口内已有待发送唤醒：按优先级升级最终原因；若从低优群聊升级为直呼/点名，立即切到极速窗口
+      // 合并窗口内已有待发送唤醒：按优先级升级最终原因
       const cur = st.pendingWakeReason || reason;
       const curWasDirect = key.startsWith('private:') || /^(?:atMention|nameMention|poke|bootstrap|admin|direct)/i.test(String(cur || ''));
       if (wakePriorityV2(reason) > wakePriorityV2(cur)) {
         st.pendingWakeReason = reason;
         log(`[reserved2] 合并窗口内升级唤醒原因 ${key}: ${cur} -> ${reason}`);
       }
-      if (isDirectWake && !curWasDirect && normalBatchMs > targetBatchMs + 500) {
-        clearTimeout(st.pendingWakeTimer);
-        st.pendingWakeTimer = setTimeout(() => {
-          st.pendingWakeTimer = null;
-          const finalReason = st.pendingWakeReason || reason;
-          st.pendingWakeReason = null;
-          void sendWakePromptV2(key, finalReason).catch((error) => log(`[reserved2] 计划唤醒异常 ${key}:`, error?.message ?? error));
-        }, targetBatchMs);
-        st.pendingWakeTimer.unref?.();
+      if (useMerge) {
+        if (!st.pendingWakeFirstAt) st.pendingWakeFirstAt = Date.now();
+        const { delayMs, reset } = computeMessageMergeDelay({
+          nowMs: Date.now(),
+          firstMessageAt: st.pendingWakeFirstAt,
+          waitMs: mergeCfg.waitMs,
+          maxWaitMs: mergeCfg.maxWaitMs,
+        });
+        if (reset) {
+          armPendingWakeTimerV2(key, st, delayMs, st.pendingWakeReason || reason);
+          log(`[reserved2] 对话合并顺延 ${key}（${reason}），${Math.round(delayMs / 100) / 10}s 后一并唤醒`);
+        }
+      } else if (isDirectWake && !curWasDirect && normalBatchMs > targetBatchMs + 500) {
+        armPendingWakeTimerV2(key, st, targetBatchMs, reason);
         log(`[reserved2] 直呼/点名触发极速唤醒 ${key}（${reason}），缩短至 ${Math.round(targetBatchMs / 100) / 10}s`);
       }
       return;
@@ -10921,15 +11082,9 @@ async function main() {
       st.sleepTimer = null;
     }
     st.pendingWakeReason = reason;
-    st.pendingWakeTimer = setTimeout(() => {
-      st.pendingWakeTimer = null;
-      const finalReason = st.pendingWakeReason || reason;
-      st.pendingWakeReason = null;
-      void sendWakePromptV2(key, finalReason).catch((error) => log(`[reserved2] 计划唤醒异常 ${key}:`, error?.message ?? error));
-    }, targetBatchMs);
-    // 与其它 per-conversation 定时器保持一致：别让一个待唤醒定时器把进程钉住不退出。
-    st.pendingWakeTimer.unref?.();
-    log(`[reserved2] 计划唤醒 ${key}（${reason}），${Math.round(targetBatchMs / 100) / 10}s 后发送`);
+    st.pendingWakeFirstAt = useMerge ? Date.now() : 0;
+    armPendingWakeTimerV2(key, st, targetBatchMs, reason);
+    log(`[reserved2] 计划唤醒 ${key}（${reason}${useMerge ? '，对话合并中' : ''}），${Math.round(targetBatchMs / 100) / 10}s 后发送`);
   }
 
   /**
@@ -11045,6 +11200,7 @@ async function main() {
       clearTimeout(st.pendingWakeTimer);
       st.pendingWakeTimer = null;
     }
+    st.pendingWakeFirstAt = 0;
     st.pendingWakeReason = null;
     if (st.sleepTimer) {
       clearTimeout(st.sleepTimer);
@@ -11489,6 +11645,8 @@ async function main() {
           } else {
             scheduleWakeV2(key, reason);
           }
+        } else {
+          extendPendingMessageMergeV2(key, st);
         }
       }
       appendActivity(`${key} [reserved2] 消息已入未读：${textContent.slice(0, 80)}`);
@@ -12471,6 +12629,7 @@ async function main() {
   startDshWatch();
   startOnebotWatch();
   scheduleBiliWatch();
+  scheduleReminderWatch();
 
   if (cfg.onebotLauncher?.enabled && cfg.onebotLauncher?.executablePath) {
     onebotLauncher.start({ manual: false }).catch((err) => {
@@ -12495,6 +12654,7 @@ async function main() {
 
 process.on('SIGINT', () => {
   log('退出中…');
+  try { globalThis.__qqCatStopReminders?.(); } catch {}
   try { globalThis.__qqCatStopDouyin?.(); } catch {}
   try { globalThis.__qqCatStopOnebotLauncher?.(); } catch {}
   try { globalThis.__qqCatStopExtensions?.(); } catch {}
@@ -12505,6 +12665,7 @@ process.on('SIGINT', () => {
   process.exit(0);
 });
 process.on('SIGTERM', () => {
+  try { globalThis.__qqCatStopReminders?.(); } catch {}
   try { globalThis.__qqCatStopDouyin?.(); } catch {}
   try { globalThis.__qqCatStopOnebotLauncher?.(); } catch {}
   try { globalThis.__qqCatStopExtensions?.(); } catch {}

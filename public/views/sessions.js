@@ -746,6 +746,8 @@ async function refreshSessions() {
     if (metricEl) metricEl.textContent = sessionListCache.length;
     maybeSwitchSessionsFilterForEmptySetup();
     renderUnifiedSessionsTable();
+    if (typeof syncReminderKeyPicker === 'function') syncReminderKeyPicker();
+    if (typeof refreshReminders === 'function') void refreshReminders();
   } catch {}
 }
 
@@ -1532,4 +1534,177 @@ async function sendVoiceFromConsole() {
     msg.className = 'meta err';
   }
 }
+
+// ── 持久化每日闹钟与定时提醒管理 ─────────────────────────────────────────────
+let remindersCache = [];
+let remReqSeq = 0;
+
+function syncReminderKeyPicker() {
+  const picker = document.getElementById('remKeyPicker');
+  const keyInput = document.getElementById('remKeyInput');
+  if (!picker) return;
+  const rows = typeof buildUnifiedTargetRows === 'function' ? buildUnifiedTargetRows() : [];
+  const prev = picker.value;
+  picker.replaceChildren();
+  const placeholder = document.createElement('option');
+  placeholder.value = '';
+  placeholder.textContent = '-- 快捷选择群聊或好友 --';
+  picker.appendChild(placeholder);
+  for (const r of rows) {
+    if (!r?.key || r.key.startsWith('bili-')) continue;
+    const opt = document.createElement('option');
+    opt.value = r.key;
+    opt.textContent = `${r.displayName ? `${r.displayName} (${r.key})` : r.key}${r.enabled ? '' : ' [未入白名单]'}`;
+    picker.appendChild(opt);
+  }
+  if (prev && rows.some((r) => r.key === prev)) picker.value = prev;
+  if (keyInput && !keyInput.value.trim()) {
+    const firstPriv = rows.find((r) => r.enabled && r.key.startsWith('private:'));
+    if (firstPriv) keyInput.value = firstPriv.key;
+  }
+}
+
+function renderRemindersList() {
+  const badge = document.getElementById('v2RemCountBadge');
+  if (badge) badge.textContent = remindersCache.length ? `· 共 ${remindersCache.length} 条` : '· 暂无';
+  const box = document.getElementById('remListBody');
+  if (!box) return;
+  if (!remindersCache.length) {
+    box.innerHTML = '<div class="meta">当前尚未设置任何持久化闹钟；在 QQ 聊天中直接告诉哈基米“每天 07:30 叫我起床”即可自动写入，也可在下方展开手动补录。</div>';
+    return;
+  }
+  const typeLabels = { daily: '每天', weekdays: '工作日', once: '单次' };
+  box.replaceChildren();
+  for (const rem of remindersCache) {
+    const row = document.createElement('div');
+    row.style.cssText = 'display:flex;justify-content:space-between;align-items:center;gap:10px;flex-wrap:wrap;padding:10px 12px;border-radius:10px;border:1px solid var(--border-subtle);background:var(--surface-sunken);margin-bottom:8px';
+
+    const left = document.createElement('div');
+    left.style.cssText = 'flex:1;min-width:240px';
+    const targetName = typeof getLiveSessionDisplayName === 'function' ? getLiveSessionDisplayName(rem.key) : '';
+    const titleLine = document.createElement('div');
+    titleLine.style.cssText = 'display:flex;align-items:center;gap:6px;flex-wrap:wrap;margin-bottom:4px';
+    const schedBadge = rem.scheduleType === 'once' && rem.date
+      ? `${typeLabels.once} ${rem.date} ${rem.time}`
+      : `${typeLabels[rem.scheduleType] || rem.scheduleType} ${rem.time}`;
+    titleLine.innerHTML = `<span class="pill ${rem.enabled ? 'g' : ''}">${rem.enabled ? '✅ 启用中' : '⏸ 已暂停'}</span>`
+      + `<b>${esc(schedBadge)}</b>`
+      + `<code>${esc(targetName ? `${targetName} (${rem.key})` : rem.key)}</code>`
+      + (rem.speakVoice ? '<span class="pill b">🎙️ 语音</span>' : '')
+      + `<span class="meta">来源:${rem.createdBy === 'agent' ? '对话创建' : '控制台'} · 已触发 ${Number(rem.triggerCount) || 0} 次</span>`;
+
+    const msgDiv = document.createElement('div');
+    msgDiv.textContent = rem.message;
+    left.append(titleLine, msgDiv);
+
+    const actions = document.createElement('div');
+    actions.className = 'row';
+    actions.style.gap = '6px';
+
+    const toggleBtn = document.createElement('button');
+    toggleBtn.type = 'button';
+    toggleBtn.className = 'small';
+    toggleBtn.textContent = rem.enabled ? '⏸ 暂停' : '▶ 启用';
+    toggleBtn.addEventListener('click', async () => {
+      toggleBtn.disabled = true;
+      try {
+        const r = await api('/api/reminders/toggle', 'POST', { id: rem.id, enabled: !rem.enabled });
+        if (r?.ok) {
+          remindersCache = Array.isArray(r.reminders) ? r.reminders : remindersCache;
+          renderRemindersList();
+        }
+      } finally {
+        toggleBtn.disabled = false;
+      }
+    });
+
+    const testBtn = document.createElement('button');
+    testBtn.type = 'button';
+    testBtn.className = 'small';
+    testBtn.textContent = '🔔 测试触发';
+    testBtn.addEventListener('click', async () => {
+      testBtn.disabled = true;
+      try {
+        const r = await api('/api/reminders/trigger', 'POST', { id: rem.id });
+        showConsoleToast(r?.ok ? '✅ 已立即唤醒哈基米测试触发闹钟' : ('❌ ' + (r?.error || r?.reason || '触发失败')));
+      } finally {
+        testBtn.disabled = false;
+      }
+    });
+
+    const delBtn = document.createElement('button');
+    delBtn.type = 'button';
+    delBtn.className = 'small danger';
+    delBtn.textContent = '🗑 删除';
+    delBtn.addEventListener('click', async () => {
+      delBtn.disabled = true;
+      try {
+        const r = await api('/api/reminders/delete', 'POST', { id: rem.id });
+        if (r?.ok) {
+          remindersCache = Array.isArray(r.reminders) ? r.reminders : remindersCache.filter((x) => x.id !== rem.id);
+          renderRemindersList();
+          showConsoleToast('🗑 已删除该闹钟');
+        }
+      } finally {
+        delBtn.disabled = false;
+      }
+    });
+
+    actions.append(toggleBtn, testBtn, delBtn);
+    row.append(left, actions);
+    box.appendChild(row);
+  }
+}
+
+async function refreshReminders() {
+  const box = document.getElementById('remListBody');
+  if (!box) return;
+  const seq = ++remReqSeq;
+  try {
+    const r = await api('/api/reminders');
+    if (seq !== remReqSeq || !r?.ok) return;
+    remindersCache = Array.isArray(r.reminders) ? r.reminders : [];
+    renderRemindersList();
+  } catch {}
+}
+
+document.getElementById('remRefreshBtn')?.addEventListener('click', () => void refreshReminders());
+document.getElementById('remKeyPicker')?.addEventListener('change', function () {
+  const keyInput = document.getElementById('remKeyInput');
+  if (keyInput && this.value) keyInput.value = this.value;
+});
+document.getElementById('remScheduleType')?.addEventListener('change', function () {
+  const dateEl = document.getElementById('remDateInput');
+  if (dateEl) dateEl.hidden = this.value !== 'once';
+});
+document.getElementById('remAddBtn')?.addEventListener('click', async function () {
+  const msgEl = document.getElementById('remMsg');
+  const key = document.getElementById('remKeyInput')?.value?.trim() || '';
+  const scheduleType = document.getElementById('remScheduleType')?.value || 'daily';
+  const time = document.getElementById('remTimeInput')?.value || '';
+  const date = scheduleType === 'once' ? (document.getElementById('remDateInput')?.value || '') : '';
+  const message = document.getElementById('remMessageInput')?.value?.trim() || '';
+  const speakVoice = Boolean(document.getElementById('remSpeakVoice')?.checked);
+  if (!key || !time || !message) {
+    if (msgEl) { msgEl.textContent = '❌ 请填写目标会话、时间与提醒内容'; msgEl.className = 'meta err'; }
+    return;
+  }
+  this.disabled = true;
+  try {
+    const r = await api('/api/reminders/add', 'POST', { key, scheduleType, time, date, message, speakVoice });
+    if (r?.ok) {
+      remindersCache = Array.isArray(r.reminders) ? r.reminders : remindersCache;
+      renderRemindersList();
+      const inp = document.getElementById('remMessageInput');
+      if (inp) inp.value = '';
+      if (msgEl) { msgEl.textContent = '✅ 已保存持久化闹钟（重启不丢失）'; msgEl.className = 'meta ok'; }
+      showConsoleToast('✅ 闹钟已保存');
+    } else if (msgEl) {
+      msgEl.textContent = '❌ ' + (r?.error || '添加失败');
+      msgEl.className = 'meta err';
+    }
+  } finally {
+    this.disabled = false;
+  }
+});
 

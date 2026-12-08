@@ -442,6 +442,9 @@ const TOOL_CONFIG_FLAGS = {
   qq_set_sticker_remark: 'setStickerRemark',
   qq_roll_dice: 'trpgDice',
   qq_trpg_sheet: 'trpgDice',
+  qq_reminder_add: 'reminders',
+  qq_reminder_list: 'reminders',
+  qq_reminder_remove: 'reminders',
 };
 const disabledTools = [];
 // 别名必须同时出现在 schema 与规范化入口中，否则 Zod 会先把它丢弃。
@@ -2756,5 +2759,75 @@ server.tool(
     }
   },
 );
+
+if (cfg.socialV2?.tools?.reminders !== false) {
+  server.tool(
+    'qq_reminder_add',
+    '设置跨会话持久化每日闹钟或定时提醒（写入独立文件 state/reminders.json，即使上下文瘦身、重置会话或重启插件都不会丢失）。每天/工作日/单次到点会自动唤醒当前会话发消息提醒对方。',
+    {
+      key: z.string().describe('当前会话 key，格式 group:群号 或 private:QQ号'),
+      token: z.string().describe('当前会话令牌'),
+      scheduleType: z.enum(['daily', 'weekdays', 'once']).describe('周期类型：daily=每天，weekdays=仅周一至周五，once=指定日期单次'),
+      time: z.string().describe('北京时间触发时间，格式 HH:MM（24小时制，如 07:30 或 21:00）'),
+      message: z.string().min(1).max(200).describe('到点提醒内容/待办事项（如：叫主人起床、提醒喝水吃药）'),
+      date: z.string().optional().describe('仅 scheduleType="once" 可选：YYYY-MM-DD；留空自动顺延今日未过时间或明日'),
+      speakVoice: z.boolean().optional().describe('是否期望到点时顺便发一条语音条（仅控制台启用了 TTS 时生效）'),
+    },
+    async ({ key, token, scheduleType, time, message, date, speakVoice = false }) => {
+      try {
+        const data = await agentApi('/api/socialV2/reminders/add', {
+          method: 'POST',
+          headers: { 'x-agent-token': token },
+          body: JSON.stringify({ key: canonicalKey(key), scheduleType, time, message, date, speakVoice: Boolean(speakVoice) }),
+        });
+        return { content: [{ type: 'text', text: serializeModelData(data) }] };
+      } catch (error) {
+        return { content: [{ type: 'text', text: `设定持久化闹钟失败：${error?.message ?? error}` }], isError: true };
+      }
+    },
+  );
+
+  server.tool(
+    'qq_reminder_list',
+    '查询当前 QQ 会话已保存的持久化闹钟与定时提醒列表（包含 id、时间、周期、内容与启用状态）。',
+    {
+      key: z.string().describe('当前会话 key，格式 group:群号 或 private:QQ号'),
+      token: z.string().describe('当前会话令牌'),
+    },
+    async ({ key, token }) => {
+      try {
+        const q = new URLSearchParams({ key: canonicalKey(key) });
+        const data = await agentApi(`/api/socialV2/reminders?${q.toString()}`, {
+          headers: { 'x-agent-token': token },
+        });
+        return { content: [{ type: 'text', text: serializeModelData(data) }] };
+      } catch (error) {
+        return { content: [{ type: 'text', text: `查询持久化闹钟失败：${error?.message ?? error}` }], isError: true };
+      }
+    },
+  );
+
+  server.tool(
+    'qq_reminder_remove',
+    '删除当前 QQ 会话的一条持久化闹钟或定时提醒（按 qq_reminder_list 返回的 id 删除）。',
+    {
+      key: z.string().describe('当前会话 key，格式 group:群号 或 private:QQ号'),
+      token: z.string().describe('当前会话令牌'),
+      id: z.string().min(1).describe('要删除的提醒 id（如 rem_a1b2c3d4）'),
+    },
+    async ({ key, token, id }) => {
+      try {
+        const data = await agentApi('/api/socialV2/reminders/remove', {
+          method: 'POST',
+          headers: { 'x-agent-token': token },
+          body: JSON.stringify({ key: canonicalKey(key), id: String(id || '').trim() }),
+        });
+        return { content: [{ type: 'text', text: serializeModelData(data) }] };
+      } catch (error) {
+        return { content: [{ type: 'text', text: `删除持久化闹钟失败：${error?.message ?? error}` }], isError: true };
+      }
+    },
+  );
+}
 
 await server.connect(new StdioServerTransport());
