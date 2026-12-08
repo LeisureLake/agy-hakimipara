@@ -21,6 +21,7 @@ import {
   DEFAULT_TTS_CONFIG,
   DOUBAO_TTS_VOICES,
   EDGE_TTS_VOICES,
+  GOOGLECLOUD_TTS_VOICES,
   maskTtsConfig,
   normalizeTtsConfig,
   synthesizeSpeech,
@@ -587,6 +588,7 @@ export function createSocialV2MediaRoutes(ctx) {
           config: maskFn(cur),
           voices: ctx.EDGE_TTS_VOICES || EDGE_TTS_VOICES,
           doubaoVoices: ctx.DOUBAO_TTS_VOICES || DOUBAO_TTS_VOICES,
+          googlecloudVoices: ctx.GOOGLECLOUD_TTS_VOICES || GOOGLECLOUD_TTS_VOICES,
         });
         return true;
       }
@@ -610,6 +612,7 @@ export function createSocialV2MediaRoutes(ctx) {
           config: maskFn(nextTts),
           voices: ctx.EDGE_TTS_VOICES || EDGE_TTS_VOICES,
           doubaoVoices: ctx.DOUBAO_TTS_VOICES || DOUBAO_TTS_VOICES,
+          googlecloudVoices: ctx.GOOGLECLOUD_TTS_VOICES || GOOGLECLOUD_TTS_VOICES,
         });
         return true;
       }

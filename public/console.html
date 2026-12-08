@@ -6930,7 +6930,7 @@ button:active:not(:disabled) {
   <div class="bg-decor" aria-hidden="true"><span class="liquid-orb-c"></span></div>
   <a class="skip-link" href="#mainContent">跳到主要内容</a>
   <aside class="sidebar" aria-label="控制台导航">
-    <a href="#overview" class="brand"><span class="brand-avatar-wrap"><img src="/author-avatar.jpg?v=2" alt="陆嘉静" class="brand-avatar"></span><span class="brand-text-wrap"><span class="brand-title-row"><span class="brand-title">AGY哈基米控制台</span><span class="brand-ver-pill" id="brandVerBadge">v2.6</span></span><small id="brandSubtitle">客户端内置引擎工作台</small></span></a>
+    <a href="#overview" class="brand"><span class="brand-avatar-wrap"><img src="/author-avatar.jpg?v=2" alt="陆嘉静" class="brand-avatar"></span><span class="brand-text-wrap"><span class="brand-title-row"><span class="brand-title">AGY哈基米控制台</span><span class="brand-ver-pill" id="brandVerBadge">v2.7</span></span><small id="brandSubtitle">客户端内置引擎工作台</small></span></a>
     <div class="nav-label">日常工作台</div>
     <nav id="mainNav">
       <button data-view="overview" class="nav-item active" aria-current="page"><span class="nav-icon" aria-hidden="true"><svg viewBox="0 0 24 24" width="17" height="17" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" focusable="false"><rect x="3" y="3" width="7" height="9" rx="1.6"/><rect x="14" y="3" width="7" height="5" rx="1.6"/><rect x="14" y="12" width="7" height="9" rx="1.6"/><rect x="3" y="16" width="7" height="5" rx="1.6"/></svg></span>运行总览</button>
@@ -6967,7 +6967,7 @@ button:active:not(:disabled) {
   <div class="workspace">
     <header class="topbar">
       <div class="breadcrumb">工作空间<span>/</span><span id="breadcrumbPage">运行总览</span></div>
-      <div class="topbar-actions"><span class="status-badge" id="statusText" role="status">正在连接…</span><button id="openFeedbackBtn" class="update-pill-btn" type="button" title="加入官方反馈交流 QQ 群 (1139415109)">💬 反馈群</button><button id="openUpdaterBtn" class="update-pill-btn" type="button" title="检查 GitHub 在线更新与一键热升级"><span class="update-dot" id="updateBadgeDot" hidden></span><span id="updateBtnLabel">⬆ v2.6</span></button><button id="lgTunerBtn" class="icon-button" type="button" aria-label="调节液态玻璃光学参数" title="调节液态玻璃折射与色散参数" style="font-size:16px" hidden>💧</button><button id="openExternalBrowser" class="icon-button" type="button" aria-label="在系统浏览器中全屏打开" title="在系统浏览器中免密全屏打开">🌐</button><button id="themeToggle" class="icon-button" type="button" aria-label="切换深色模式" aria-pressed="false" title="切换深色 / 浅色主题">☾</button><button id="refreshConsole" class="icon-button" type="button" aria-label="重启插件" title="重启插件">↻</button></div>
+      <div class="topbar-actions"><span class="status-badge" id="statusText" role="status">正在连接…</span><button id="openFeedbackBtn" class="update-pill-btn" type="button" title="加入官方反馈交流 QQ 群 (1139415109)">💬 反馈群</button><button id="openUpdaterBtn" class="update-pill-btn" type="button" title="检查 GitHub 在线更新与一键热升级"><span class="update-dot" id="updateBadgeDot" hidden></span><span id="updateBtnLabel">⬆ v2.7</span></button><button id="lgTunerBtn" class="icon-button" type="button" aria-label="调节液态玻璃光学参数" title="调节液态玻璃折射与色散参数" style="font-size:16px" hidden>💧</button><button id="openExternalBrowser" class="icon-button" type="button" aria-label="在系统浏览器中全屏打开" title="在系统浏览器中免密全屏打开">🌐</button><button id="themeToggle" class="icon-button" type="button" aria-label="切换深色模式" aria-pressed="false" title="切换深色 / 浅色主题">☾</button><button id="refreshConsole" class="icon-button" type="button" aria-label="重启插件" title="重启插件">↻</button></div>
     </header>
     <main id="mainContent" tabindex="-1">
       <div class="page-heading"><div><div class="eyebrow">AGY HAKIMI STUDIO · BY BILIBILI 陆嘉静</div><h1 id="pageTitle">运行总览</h1><p id="pageDescription">掌握 OneBot 机器人与 Antigravity 猫猫的实时状态。</p></div>
@@ -8023,6 +8023,7 @@ button:active:not(:disabled) {
           <option value="doubao">豆包语音 · 火山引擎（高拟真情感 · 需 Key）</option>
           <option value="system">系统自带语音（Windows / macOS 离线兜底）</option>
           <option value="gemini">Gemini 3.8 Flash TTS（高拟真情感 · 需 Key）</option>
+          <option value="googlecloud">Google Cloud TTS（独立配额 · 普通话/粤语 · 需 Key）</option>
           <option value="openai">OpenAI 兼容 TTS（硅基流动 / Fish / 中转）</option>
           <option value="gptsovits">本地 GPT-SoVITS / CosyVoice（HTTP 克隆音色）</option>
         </select>
@@ -8123,6 +8124,64 @@ button:active:not(:disabled) {
         <div class="row">
           <label style="flex:1">音色 Name/ID（可填自定义）</label><input type="text" id="v2TtsGeminiVoice" value="Kore" placeholder="选择上方预设或粘贴 voice_... 自定义音色 ID" style="flex:2">
         </div>
+      </div>
+      <div id="v2TtsGoogleCloudPanel" hidden>
+        <div class="row">
+          <label style="flex:1">Google Cloud API Key</label><input type="password" id="v2TtsGcKey" placeholder="输入 Google Cloud Text-to-Speech API Key（留空保留已存）" style="flex:2">
+        </div>
+        <div class="row">
+          <label style="flex:1">Base URL（可留空）</label><input type="text" id="v2TtsGcBaseUrl" placeholder="https://texttospeech.googleapis.com" style="flex:2">
+        </div>
+        <div class="row">
+          <label style="flex:1">常用音色预设</label>
+          <select id="v2TtsGcVoicePreset" style="flex:2">
+            <optgroup label="普通话 (cmn-CN · Wavenet)">
+              <option value="cmn-CN-Wavenet-A" data-lang="cmn-CN">cmn-CN-Wavenet-A · 普通话女声 A（推荐默认）</option>
+              <option value="cmn-CN-Wavenet-D" data-lang="cmn-CN">cmn-CN-Wavenet-D · 普通话女声 D（清晰自然）</option>
+              <option value="cmn-CN-Wavenet-B" data-lang="cmn-CN">cmn-CN-Wavenet-B · 普通话男声 B</option>
+              <option value="cmn-CN-Wavenet-C" data-lang="cmn-CN">cmn-CN-Wavenet-C · 普通话男声 C</option>
+            </optgroup>
+            <optgroup label="普通话 (cmn-CN · Chirp3-HD 高清)">
+              <option value="cmn-CN-Chirp3-HD-Aoede" data-lang="cmn-CN">cmn-CN-Chirp3-HD-Aoede · 普通话高清女声 Aoede</option>
+              <option value="cmn-CN-Chirp3-HD-Leda" data-lang="cmn-CN">cmn-CN-Chirp3-HD-Leda · 普通话高清少女 Leda</option>
+              <option value="cmn-CN-Chirp3-HD-Kore" data-lang="cmn-CN">cmn-CN-Chirp3-HD-Kore · 普通话高清女声 Kore</option>
+              <option value="cmn-CN-Chirp3-HD-Puck" data-lang="cmn-CN">cmn-CN-Chirp3-HD-Puck · 普通话高清男声 Puck</option>
+            </optgroup>
+            <optgroup label="台湾国语 (cmn-TW · Wavenet)">
+              <option value="cmn-TW-Wavenet-A" data-lang="cmn-TW">cmn-TW-Wavenet-A · 台湾国语女声 A</option>
+              <option value="cmn-TW-Wavenet-B" data-lang="cmn-TW">cmn-TW-Wavenet-B · 台湾国语男声 B</option>
+              <option value="cmn-TW-Wavenet-C" data-lang="cmn-TW">cmn-TW-Wavenet-C · 台湾国语男声 C</option>
+            </optgroup>
+            <optgroup label="粤语 (yue-HK · Standard)">
+              <option value="yue-HK-Standard-A" data-lang="yue-HK">yue-HK-Standard-A · 粤语女声 A</option>
+              <option value="yue-HK-Standard-C" data-lang="yue-HK">yue-HK-Standard-C · 粤语女声 C</option>
+              <option value="yue-HK-Standard-B" data-lang="yue-HK">yue-HK-Standard-B · 粤语男声 B</option>
+              <option value="yue-HK-Standard-D" data-lang="yue-HK">yue-HK-Standard-D · 粤语男声 D</option>
+            </optgroup>
+          </select>
+        </div>
+        <div class="row">
+          <label style="flex:1">音色 Name（可自定义）</label><input type="text" id="v2TtsGcVoice" value="cmn-CN-Wavenet-A" placeholder="如 cmn-CN-Wavenet-A / yue-HK-Standard-A" style="flex:2">
+        </div>
+        <div class="row">
+          <label style="flex:1">语言代码</label><input type="text" id="v2TtsGcLang" value="cmn-CN" placeholder="cmn-CN / cmn-TW / yue-HK" style="flex:1">
+          <label style="flex:1">语速倍率 (0.25~4.0)</label><input type="number" id="v2TtsGcRate" min="0.25" max="4" step="0.05" value="1" style="width:90px">
+        </div>
+        <div class="row">
+          <label style="flex:1">音调半音 (-20~20)</label><input type="number" id="v2TtsGcPitch" min="-20" max="20" step="0.5" value="0" style="width:90px">
+          <label style="flex:1">音量增益 dB (-96~16)</label><input type="number" id="v2TtsGcVolumeGain" min="-96" max="16" step="1" value="0" style="width:90px">
+        </div>
+        <div class="row">
+          <label style="flex:1">设备音效预设</label>
+          <select id="v2TtsGcEffectsProfile" style="flex:2">
+            <option value="">默认无音效预设</option>
+            <option value="headphone-class-device">headphone-class-device · 耳机听感优化（推荐）</option>
+            <option value="handset-class-device">handset-class-device · 手机外放听筒优化</option>
+            <option value="small-bluetooth-speaker-class-device">small-bluetooth-speaker-class-device · 小型音箱优化</option>
+            <option value="medium-bluetooth-speaker-class-device">medium-bluetooth-speaker-class-device · 中型音箱优化</option>
+          </select>
+        </div>
+        <div class="meta" style="margin-top:4px">注：Chirp3-HD 系列音色不支持调整音调（pitch），选用 Chirp3-HD 时插件会自动忽略 pitch 参数以免报错。</div>
       </div>
       <div id="v2TtsOpenaiPanel" hidden>
         <div class="row">
@@ -10038,7 +10097,7 @@ button:active:not(:disabled) {
     </section>
       </div>
       <div class="overview-footnote" data-page="overview"><span id="accessSummary">正在读取访问范围…</span><button class="text-button" data-view="sessions">管理访问范围 →</button></div>
-      <footer class="page-footer"><span>AGY哈基米控制台 <b id="footerVerBadge">v2.6</b> · 作者：Bilibili 陆嘉静 · <button type="button" class="text-button" id="footerFeedbackBtn" style="padding:0;font-size:inherit">💬 交流反馈 QQ 群：1139415109</button></span><span id="lastUpdated">等待首次同步</span></footer>
+      <footer class="page-footer"><span>AGY哈基米控制台 <b id="footerVerBadge">v2.7</b> · 作者：Bilibili 陆嘉静 · <button type="button" class="text-button" id="footerFeedbackBtn" style="padding:0;font-size:inherit">💬 交流反馈 QQ 群：1139415109</button></span><span id="lastUpdated">等待首次同步</span></footer>
     </main>
   </div>
       <div id="lgTunerPop" class="lg-tuner-pop" hidden>

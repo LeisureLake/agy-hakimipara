@@ -8,10 +8,12 @@ import {
   DEFAULT_TTS_CONFIG,
   DOUBAO_TTS_VOICES,
   EDGE_TTS_VOICES,
+  GOOGLECLOUD_TTS_VOICES,
   cleanTextForTts,
   generateSecMsGecV2,
   maskTtsConfig,
   normalizeTtsConfig,
+  synthesizeGoogleCloudTts,
   synthesizeSpeech,
   volcanoResourceFor,
 } from '../src/tts-engine.js';
@@ -267,9 +269,97 @@ test('tts routes & mcp-onebot-safe: 权限隔离、配置持久化、/api/social
     assert.match(mcpSrc, /qq_speak:\s*'sendVoice'/);
     assert.match(htmlSrc, /id="v2TtsEnabled"/);
     assert.match(htmlSrc, /id="v2TtsDoubaoPanel"/);
+    assert.match(htmlSrc, /id="v2TtsGoogleCloudPanel"/);
     assert.match(htmlSrc, /id="v2TtsPreviewBtn"/);
     assert.match(viewSrc, /voiceTts/);
+    assert.ok(Array.isArray(saveRes.payload.googlecloudVoices) && saveRes.payload.googlecloudVoices.some((v) => v.id === 'yue-HK-Standard-A'));
   } finally {
     fs.rmSync(tmpRoot, { recursive: true, force: true });
+  }
+});
+
+test('tts-engine: Google Cloud TTS 配置归一化/脱敏、Wavenet 参数透传、Chirp3-HD 忽略 pitch 与粤语合成落盘', async () => {
+  assert.ok(GOOGLECLOUD_TTS_VOICES.some((v) => v.id === 'cmn-CN-Wavenet-A' && v.lang === 'cmn-CN'));
+  assert.ok(GOOGLECLOUD_TTS_VOICES.some((v) => v.id === 'yue-HK-Standard-A' && v.lang === 'yue-HK'));
+
+  const mockGcKey = ['mock', 'gc', 'tts', 'key'].join('-');
+  const norm = normalizeTtsConfig({
+    enabled: true,
+    engine: 'googlecloud',
+    googlecloudApiKey: mockGcKey,
+    googlecloudVoice: 'yue-HK-Standard-A',
+    googlecloudLanguageCode: '',
+    googlecloudSpeakingRate: 9.9,
+    googlecloudPitch: -50,
+    googlecloudVolumeGainDb: 80,
+    googlecloudEffectsProfile: 'headphone-class-device',
+  });
+  assert.equal(norm.engine, 'googlecloud');
+  assert.equal(norm.googlecloudVoice, 'yue-HK-Standard-A');
+  assert.equal(norm.googlecloudLanguageCode, 'yue-HK');
+  assert.equal(norm.googlecloudSpeakingRate, 4);
+  assert.equal(norm.googlecloudPitch, -20);
+  assert.equal(norm.googlecloudVolumeGainDb, 16);
+
+  const masked = maskTtsConfig(norm);
+  assert.equal(masked.hasGooglecloudApiKey, true);
+  assert.equal('googlecloudApiKey' in masked, false);
+
+  const calls = [];
+  const fakeAudioB64 = Buffer.alloc(600, 0x41).toString('base64');
+  const mockFetch = async (url, init = {}) => {
+    calls.push({ url: String(url), headers: init.headers, body: JSON.parse(init.body) });
+    return {
+      ok: true,
+      status: 200,
+      json: async () => ({ audioContent: fakeAudioB64 }),
+    };
+  };
+
+  // 1) Wavenet 粤语：携带 X-Goog-Api-Key、pitch、effectsProfileId
+  const outDir = fs.mkdtempSync(path.join(os.tmpdir(), 'hakimi-gc-tts-'));
+  try {
+    const synth1 = await synthesizeSpeech({
+      text: '早晨呀主人！',
+      cacheDir: outDir,
+      fetchImpl: mockFetch,
+      config: {
+        enabled: true,
+        engine: 'googlecloud',
+        googlecloudApiKey: mockGcKey,
+        googlecloudVoice: 'yue-HK-Standard-A',
+        googlecloudLanguageCode: 'yue-HK',
+        googlecloudSpeakingRate: 1.15,
+        googlecloudPitch: 2.5,
+        googlecloudVolumeGainDb: 1.5,
+        googlecloudEffectsProfile: 'headphone-class-device',
+      },
+    });
+    assert.equal(synth1.ok, true);
+    assert.equal(synth1.engineUsed, 'googlecloud');
+    assert.ok(fs.existsSync(synth1.filePath));
+    assert.equal(calls.length, 1);
+    assert.equal(calls[0].url, 'https://texttospeech.googleapis.com/v1/text:synthesize');
+    assert.equal(calls[0].headers['X-Goog-Api-Key'], mockGcKey);
+    assert.deepEqual(calls[0].body.voice, { languageCode: 'yue-HK', name: 'yue-HK-Standard-A' });
+    assert.equal(calls[0].body.audioConfig.audioEncoding, 'MP3');
+    assert.equal(calls[0].body.audioConfig.speakingRate, 1.15);
+    assert.equal(calls[0].body.audioConfig.pitch, 2.5);
+    assert.equal(calls[0].body.audioConfig.volumeGainDb, 1.5);
+    assert.deepEqual(calls[0].body.audioConfig.effectsProfileId, ['headphone-class-device']);
+
+    // 2) Chirp3-HD 音色：即使传了非零 pitch 也不应透传到 audioConfig（防止 400）
+    await synthesizeGoogleCloudTts('你好呀', {
+      googlecloudApiKey: mockGcKey,
+      googlecloudBaseUrl: 'https://tts-proxy.example.com/v1',
+      googlecloudVoice: 'cmn-CN-Chirp3-HD-Aoede',
+      googlecloudLanguageCode: 'cmn-CN',
+      googlecloudPitch: 4.5,
+    }, mockFetch);
+    assert.equal(calls.length, 2);
+    assert.equal(calls[1].url, 'https://tts-proxy.example.com/v1/text:synthesize');
+    assert.equal('pitch' in calls[1].body.audioConfig, false, 'Chirp3-HD 音色不得透传 pitch');
+  } finally {
+    fs.rmSync(outDir, { recursive: true, force: true });
   }
 });

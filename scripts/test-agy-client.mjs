@@ -2313,6 +2313,118 @@ process.stdin.on('end', () => {
     assert.equal(cancelCalled, true, 'must call CancelCascadeInvocation to stop LS reasoning');
   });
 
+  await test('Issue #6 fallback: stale conversationId hitting third-party 429 quota under Gemini model unbinds without tripping circuit', async () => {
+    const fakeHome = path.join(tmpDir, 'home-issue6-429');
+    const daemonDir = path.join(fakeHome, '.gemini', 'antigravity', 'daemon');
+    fs.mkdirSync(daemonDir, { recursive: true });
+    fs.writeFileSync(
+      path.join(daemonDir, 'hub_55469.json'),
+      JSON.stringify({ pid: process.pid, httpPort: 55469, csrfToken: 'mock-csrf-issue6' }),
+      'utf8',
+    );
+    const stateFile = path.join(tmpDir, 'issue6-sessions.json');
+    const sid = 'qq-group-issue6';
+    // 模拟历史旧版持久化的会话：带有一个旧 Claude conversationId，但未记录 conversationModel
+    fs.writeFileSync(stateFile, JSON.stringify({
+      sessions: {
+        [sid]: {
+          sessionId: sid,
+          model: 'gemini-4-hydrogen-low',
+          effort: 'low',
+          conversationId: 'stale-claude-conv-429',
+          lastBackend: 'client-ls',
+        },
+      },
+    }), 'utf8');
+
+    const archivedIds = [];
+    const createdConvs = [];
+    const mockFetch = async (url, init = {}) => {
+      const body = init.body ? JSON.parse(init.body) : {};
+      const parts = String(url).split('/');
+      const method = `${parts[parts.length - 2].split('.').pop()}/${parts[parts.length - 1]}`;
+      const jsonRes = (obj, status = 200) => ({
+        ok: status >= 200 && status < 300,
+        status,
+        text: async () => JSON.stringify(obj),
+      });
+      if (method === 'LanguageServerService/GetWorkspaceInfos') return jsonRes({ workspaceInfos: [] });
+      if (method === 'LanguageServerService/GetMcpServerStates') {
+        return jsonRes({ states: [{ spec: { serverName: 'agy-hakimipara_onebot' }, status: 'MCP_SERVER_STATUS_CONNECTED', tools: [{}] }] });
+      }
+      if (method === 'LanguageServerService/SendUserCascadeMessage') {
+        if (body?.cascadeId === 'stale-claude-conv-429') {
+          return jsonRes({ error: { message: '429 RESOURCE_EXHAUSTED: Third-party quota reached. Please switch to Gemini models.' } }, 429);
+        }
+        return jsonRes({});
+      }
+      if (method === 'ConversationService/CreateConversation') {
+        const id = `fresh-gemini-conv-${createdConvs.length + 1}`;
+        createdConvs.push({ id, body });
+        return jsonRes({ conversation: { id } });
+      }
+      if (method === 'ConversationService/UpdateConversation') {
+        if (body?.annotations?.archived === true && body?.conversationId) archivedIds.push(body.conversationId);
+        return jsonRes({ ok: true });
+      }
+      if (method === 'ConversationService/GetConversation') {
+        return jsonRes({ state: { runState: 'RUN_STATE_IDLE' } });
+      }
+      if (method === 'LanguageServerService/UpdateConversationAnnotations') return jsonRes({ ok: true });
+      if (method === 'LanguageServerService/GetCascadeTrajectory') {
+        return jsonRes({
+          status: 'CASCADE_RUN_STATUS_IDLE',
+          trajectory: {
+            steps: [{
+              type: 'CORTEX_STEP_TYPE_PLANNER_RESPONSE',
+              status: 'CORTEX_STEP_STATUS_DONE',
+              metadata: { generatorModel: 'gemini-4-hydrogen-low' },
+              plannerResponse: { modifiedResponse: '自动换新 Gemini 会话已恢复' },
+            }],
+          },
+        });
+      }
+      return jsonRes({});
+    };
+
+    const api = new AgyApiClient({
+      workspaceDir: path.join(ROOT, 'cat-workspace'),
+      stateFile,
+      homeDir: fakeHome,
+      fetchImpl: mockFetch,
+      defaultModel: 'gemini-4-hydrogen-low',
+      executionMode: 'client-ls',
+      turnTimeoutMs: 15_000,
+    });
+
+    const waitTurnDone = () => new Promise((resolve) => {
+      const off = api.subscribeLive((ev) => {
+        if (ev?.sessionId === sid && (ev.type === 'turn_end' || ev.type === 'turn_error')) {
+          off();
+          resolve(ev);
+        }
+      });
+    });
+
+    // 第 1 轮：旧 conversationId 撞第三方 429 -> 自动解绑且不得触发全局熔断器
+    const done1 = waitTurnDone();
+    unwrap(await api.sessions.prompt({ sessionId: sid, content: [{ type: 'text', text: '第1轮撞旧429' }] }), 'issue6-p1');
+    const ev1 = await done1;
+    assert.equal(ev1.type, 'turn_error');
+    assert.equal(api.getCircuitStatus().open, false, 'stale conversation 429 must not trip global circuit breaker under Gemini');
+    assert.equal(api._sessions.get(sid)?.conversationId, null, 'must unbind stale conversationId immediately');
+
+    // 第 2 轮：无需手动瘦身/重置，直接用新 Gemini 模型创建新会话并成功回复
+    const done2 = waitTurnDone();
+    unwrap(await api.sessions.prompt({ sessionId: sid, content: [{ type: 'text', text: '第2轮自动恢复' }] }), 'issue6-p2');
+    const ev2 = await done2;
+    assert.equal(ev2.type, 'turn_end');
+    assert.equal(ev2.status, 'SUCCESS');
+    assert.equal(ev2.response, '自动换新 Gemini 会话已恢复');
+    assert.equal(createdConvs.length, 1);
+    assert.ok(archivedIds.includes('stale-claude-conv-429'));
+  });
+
   console.log(`\nAll ${passed} agy-client tests passed!`);
 } finally {
   fs.rmSync(tmpDir, { recursive: true, force: true });

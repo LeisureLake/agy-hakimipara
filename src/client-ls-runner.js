@@ -76,10 +76,11 @@ export async function callClientLsRpc(endpoint, serviceMethod, body = {}, timeou
   }
 
   if (!res.ok) {
-    const msg = parsed?.message || parsed?.error || trimmed || `HTTP ${res.status}`;
+    const rawErrObj = (parsed?.error && typeof parsed.error === 'object') ? parsed.error : null;
+    const msg = parsed?.message || rawErrObj?.message || (typeof parsed?.error === 'string' ? parsed.error : '') || trimmed || `HTTP ${res.status}`;
     const err = new Error(`Client LS RPC ${serviceMethod} failed (${res.status}): ${msg}`);
     err.status = res.status;
-    err.code = parsed?.code || '';
+    err.code = parsed?.code || rawErrObj?.code || '';
     throw err;
   }
 

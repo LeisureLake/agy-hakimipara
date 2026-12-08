@@ -36,7 +36,25 @@ export const DOUBAO_TTS_VOICES = Object.freeze([
   { id: 'zh_male_yangguangqingnian_moon_bigtts', name: '阳光青年 1.0 · 少年音', ver: '1.0' },
 ]);
 
-export const TTS_ENGINES = Object.freeze(['edge', 'doubao', 'system', 'gemini', 'openai', 'gptsovits']);
+export const GOOGLECLOUD_TTS_VOICES = Object.freeze([
+  { id: 'cmn-CN-Wavenet-A', name: 'cmn-CN-Wavenet-A · 普通话女声 A（推荐默认）', lang: 'cmn-CN' },
+  { id: 'cmn-CN-Wavenet-D', name: 'cmn-CN-Wavenet-D · 普通话女声 D（清晰自然）', lang: 'cmn-CN' },
+  { id: 'cmn-CN-Wavenet-B', name: 'cmn-CN-Wavenet-B · 普通话男声 B', lang: 'cmn-CN' },
+  { id: 'cmn-CN-Wavenet-C', name: 'cmn-CN-Wavenet-C · 普通话男声 C', lang: 'cmn-CN' },
+  { id: 'cmn-CN-Chirp3-HD-Aoede', name: 'cmn-CN-Chirp3-HD-Aoede · 普通话高清女声 Aoede', lang: 'cmn-CN' },
+  { id: 'cmn-CN-Chirp3-HD-Leda', name: 'cmn-CN-Chirp3-HD-Leda · 普通话高清少女 Leda', lang: 'cmn-CN' },
+  { id: 'cmn-CN-Chirp3-HD-Kore', name: 'cmn-CN-Chirp3-HD-Kore · 普通话高清女声 Kore', lang: 'cmn-CN' },
+  { id: 'cmn-CN-Chirp3-HD-Puck', name: 'cmn-CN-Chirp3-HD-Puck · 普通话高清男声 Puck', lang: 'cmn-CN' },
+  { id: 'cmn-TW-Wavenet-A', name: 'cmn-TW-Wavenet-A · 台湾国语女声 A', lang: 'cmn-TW' },
+  { id: 'cmn-TW-Wavenet-B', name: 'cmn-TW-Wavenet-B · 台湾国语男声 B', lang: 'cmn-TW' },
+  { id: 'cmn-TW-Wavenet-C', name: 'cmn-TW-Wavenet-C · 台湾国语男声 C', lang: 'cmn-TW' },
+  { id: 'yue-HK-Standard-A', name: 'yue-HK-Standard-A · 粤语女声 A', lang: 'yue-HK' },
+  { id: 'yue-HK-Standard-C', name: 'yue-HK-Standard-C · 粤语女声 C', lang: 'yue-HK' },
+  { id: 'yue-HK-Standard-B', name: 'yue-HK-Standard-B · 粤语男声 B', lang: 'yue-HK' },
+  { id: 'yue-HK-Standard-D', name: 'yue-HK-Standard-D · 粤语男声 D', lang: 'yue-HK' },
+]);
+
+export const TTS_ENGINES = Object.freeze(['edge', 'doubao', 'system', 'gemini', 'googlecloud', 'openai', 'gptsovits']);
 
 export const DEFAULT_TTS_CONFIG = Object.freeze({
   enabled: false,
@@ -55,6 +73,14 @@ export const DEFAULT_TTS_CONFIG = Object.freeze({
   geminiBaseUrl: '',
   geminiModel: 'gemini-3.8-flash-lite-tts',
   geminiVoice: 'Kore',
+  googlecloudApiKey: '',
+  googlecloudBaseUrl: '',
+  googlecloudLanguageCode: 'cmn-CN',
+  googlecloudVoice: 'cmn-CN-Wavenet-A',
+  googlecloudSpeakingRate: 1,
+  googlecloudPitch: 0,
+  googlecloudVolumeGainDb: 0,
+  googlecloudEffectsProfile: '',
   openaiBaseUrl: '',
   openaiApiKey: '',
   openaiModel: 'tts-1',
@@ -375,6 +401,14 @@ export function normalizeTtsConfig(raw = {}, prev = null) {
   const doubaoSpeedRatio = Number.isFinite(rawSpeed)
     ? Math.min(2, Math.max(0.5, Number(rawSpeed.toFixed(2))))
     : DEFAULT_TTS_CONFIG.doubaoSpeedRatio;
+  const clampFloat = (v, min, max, def, digits = 2) => {
+    const n = Number(v);
+    return Number.isFinite(n) ? Math.min(max, Math.max(min, Number(n.toFixed(digits)))) : def;
+  };
+  const googlecloudVoice = cleanStr(merged.googlecloudVoice, 100) || DEFAULT_TTS_CONFIG.googlecloudVoice;
+  const rawGcLang = cleanStr(merged.googlecloudLanguageCode, 24);
+  const inferredGcLang = /^([a-z]{2,3}-[A-Z]{2})(?:-|$)/.exec(googlecloudVoice)?.[1] || DEFAULT_TTS_CONFIG.googlecloudLanguageCode;
+  const googlecloudLanguageCode = rawGcLang || inferredGcLang;
 
   return {
     enabled: merged.enabled === true,
@@ -393,6 +427,14 @@ export function normalizeTtsConfig(raw = {}, prev = null) {
     geminiBaseUrl: cleanStr(merged.geminiBaseUrl, 240).replace(/\/+$/, ''),
     geminiModel: cleanStr(merged.geminiModel, 80) || DEFAULT_TTS_CONFIG.geminiModel,
     geminiVoice: cleanStr(merged.geminiVoice, 80) || DEFAULT_TTS_CONFIG.geminiVoice,
+    googlecloudApiKey: pickKey('googlecloudApiKey', 'clearGooglecloudSecret'),
+    googlecloudBaseUrl: cleanStr(merged.googlecloudBaseUrl, 240).replace(/\/+$/, ''),
+    googlecloudLanguageCode,
+    googlecloudVoice,
+    googlecloudSpeakingRate: clampFloat(merged.googlecloudSpeakingRate, 0.25, 4.0, DEFAULT_TTS_CONFIG.googlecloudSpeakingRate, 2),
+    googlecloudPitch: clampFloat(merged.googlecloudPitch, -20.0, 20.0, DEFAULT_TTS_CONFIG.googlecloudPitch, 1),
+    googlecloudVolumeGainDb: clampFloat(merged.googlecloudVolumeGainDb, -96.0, 16.0, DEFAULT_TTS_CONFIG.googlecloudVolumeGainDb, 1),
+    googlecloudEffectsProfile: cleanStr(merged.googlecloudEffectsProfile, 80),
     openaiBaseUrl: cleanStr(merged.openaiBaseUrl, 240).replace(/\/+$/, ''),
     openaiApiKey: pickKey('openaiApiKey', 'clearOpenaiSecret'),
     openaiModel: cleanStr(merged.openaiModel, 80) || DEFAULT_TTS_CONFIG.openaiModel,
@@ -407,11 +449,12 @@ export function normalizeTtsConfig(raw = {}, prev = null) {
 
 export function maskTtsConfig(cfg = {}) {
   const norm = normalizeTtsConfig(cfg);
-  const { doubaoApiKey, geminiApiKey, openaiApiKey, ...rest } = norm;
+  const { doubaoApiKey, geminiApiKey, googlecloudApiKey, openaiApiKey, ...rest } = norm;
   return {
     ...rest,
     hasDoubaoApiKey: Boolean(doubaoApiKey),
     hasGeminiApiKey: Boolean(geminiApiKey),
+    hasGooglecloudApiKey: Boolean(googlecloudApiKey),
     hasOpenaiApiKey: Boolean(openaiApiKey),
   };
 }
@@ -843,6 +886,66 @@ export async function synthesizeGeminiTts(text, cfg, fetchImpl = fetch) {
   return { buffer, mimeType, ext };
 }
 
+export async function synthesizeGoogleCloudTts(text, cfg, fetchImpl = fetch) {
+  const apiKey = String(cfg?.googlecloudApiKey || '').trim();
+  if (!apiKey) throw new Error('Google Cloud TTS 尚未配置 API Key');
+  const rawBase = String(cfg?.googlecloudBaseUrl || '').trim().replace(/\/+$/, '');
+  const base = rawBase || 'https://texttospeech.googleapis.com';
+  const endpoint = /\/text:synthesize$/i.test(base)
+    ? base
+    : (/\/v\d+(?:beta\d*)?$/i.test(base) ? `${base}/text:synthesize` : `${base}/v1/text:synthesize`);
+  const voiceName = String(cfg?.googlecloudVoice || DEFAULT_TTS_CONFIG.googlecloudVoice).trim();
+  const languageCode = String(cfg?.googlecloudLanguageCode || '').trim()
+    || /^([a-z]{2,3}-[A-Z]{2})(?:-|$)/.exec(voiceName)?.[1]
+    || DEFAULT_TTS_CONFIG.googlecloudLanguageCode;
+  const speakingRate = Number.isFinite(Number(cfg?.googlecloudSpeakingRate))
+    ? Math.min(4.0, Math.max(0.25, Number(cfg.googlecloudSpeakingRate)))
+    : 1;
+  const volumeGainDb = Number.isFinite(Number(cfg?.googlecloudVolumeGainDb))
+    ? Math.min(16.0, Math.max(-96.0, Number(cfg.googlecloudVolumeGainDb)))
+    : 0;
+  const pitch = Number.isFinite(Number(cfg?.googlecloudPitch))
+    ? Math.min(20.0, Math.max(-20.0, Number(cfg.googlecloudPitch)))
+    : 0;
+  const effectsProfile = String(cfg?.googlecloudEffectsProfile || '').trim();
+
+  const audioConfig = {
+    audioEncoding: 'MP3',
+    speakingRate,
+    volumeGainDb,
+  };
+  // Chirp3-HD 系列音色不支持 pitch 参数（传入会触发 HTTP 400），仅对非 Chirp3 音色且非 0 时透传
+  if (!/chirp3/i.test(voiceName) && pitch !== 0) {
+    audioConfig.pitch = pitch;
+  }
+  if (effectsProfile) {
+    audioConfig.effectsProfileId = [effectsProfile];
+  }
+
+  const res = await fetchImpl(endpoint, {
+    method: 'POST',
+    headers: {
+      'Content-Type': 'application/json',
+      'X-Goog-Api-Key': apiKey,
+    },
+    body: JSON.stringify({
+      input: { text },
+      voice: { languageCode, name: voiceName },
+      audioConfig,
+    }),
+    signal: AbortSignal.timeout(45_000),
+  });
+  const json = await res.json().catch(() => null);
+  if (!res?.ok) {
+    throw new Error(`Google Cloud TTS 请求失败 (${res?.status || 'err'}): ${json?.error?.message || JSON.stringify(json || {}).slice(0, 180)}`);
+  }
+  const b64 = String(json?.audioContent || '').trim();
+  if (!b64) throw new Error('Google Cloud TTS 响应未包含 audioContent');
+  const buffer = Buffer.from(b64, 'base64');
+  if (buffer.length < 256) throw new Error('Google Cloud TTS 返回音频数据过小');
+  return { buffer, mimeType: 'audio/mpeg', ext: '.mp3' };
+}
+
 export async function synthesizeOpenAiTts(text, cfg, fetchImpl = fetch) {
   const base = String(cfg?.openaiBaseUrl || '').trim().replace(/\/+$/, '');
   const apiKey = String(cfg?.openaiApiKey || '').trim();
@@ -960,6 +1063,8 @@ export async function synthesizeSpeech({
     result = await synthesizeSystemTts(cleanText, cacheDir);
   } else if (cfg.engine === 'gemini') {
     result = await synthesizeGeminiTts(cleanText, cfg, fetchImpl);
+  } else if (cfg.engine === 'googlecloud') {
+    result = await synthesizeGoogleCloudTts(cleanText, cfg, fetchImpl);
   } else if (cfg.engine === 'openai') {
     result = await synthesizeOpenAiTts(cleanText, cfg, fetchImpl);
   } else if (cfg.engine === 'gptsovits') {

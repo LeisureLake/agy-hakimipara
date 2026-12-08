@@ -1891,6 +1891,7 @@ export class AgyApiClient {
     }
     const turnEffort = session.effort ?? this.defaultEffort;
     const startedAt = Date.now();
+    const hadExistingConv = Boolean(session.conversationId);
     const promptPreview = job.promptText.length > 240 ? `${job.promptText.slice(0, 240)}…` : job.promptText;
     const usedConversationId = session.conversationId || null;
 
@@ -2581,6 +2582,7 @@ export class AgyApiClient {
       this.log(`[agy-client] 检测到会话 ${this._resolveSessionKey(sessionId) || sessionId} 模型变更 (${prevBoundModel} -> ${turnModel})，已自动归档旧会话并准备新建会话`);
     }
     const startedAt = Date.now();
+    const hadExistingConv = Boolean(session.conversationId);
     const promptPreview = job.promptText.length > 240 ? `${job.promptText.slice(0, 240)}…` : job.promptText;
     const MAX_PROMPT_CHARS = 28000;
     const promptForLs = job.promptText.length > MAX_PROMPT_CHARS
@@ -2823,7 +2825,30 @@ export class AgyApiClient {
       turnState.finished = true;
       const durationSeconds = Number(((Date.now() - startedAt) / 1000).toFixed(3));
       const errMsg = error?.message || String(error);
-      this._tripCircuitIfMatched(errMsg);
+      const isThirdPartyQuotaOnGemini = hadExistingConv
+        && Boolean(session.conversationId)
+        && /third[-_\s]?party\s+quota|please\s+switch\s+to\s+gemini/i.test(errMsg)
+        && /gemini|flash/i.test(turnModel);
+      if (isThirdPartyQuotaOnGemini) {
+        const staleConvId = session.conversationId;
+        if (!this._hasCustomSpawn) {
+          void archiveClientConversationQuietly(staleConvId, {
+            fetchImpl: this._fetch,
+            homeDir: this._homeDir,
+          });
+        }
+        session.conversationId = null;
+        session.conversationModel = null;
+        session.convTurns = 0;
+        session.lastPromptTokens = 0;
+        session.rotationCount = (Number(session.rotationCount) || 0) + 1;
+        session.lastRotationReason = '第三方模型 429 配额耗尽，自动解绑旧会话并切换至当前模型';
+        session.updatedAt = Date.now();
+        this._saveState();
+        this.log(`[agy-client] 会话 ${this._resolveSessionKey(sessionId) || sessionId} 续聊旧 conversationId (${staleConvId}) 命中第三方模型 429 配额上限，已自动归档并解绑旧会话，下一轮将使用当前模型 (${turnModel}) 重建且不触发全局熔断`);
+      } else {
+        this._tripCircuitIfMatched(errMsg);
+      }
       this._emitLive({
         type: 'turn_error',
         sessionId,

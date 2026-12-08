@@ -1381,12 +1381,13 @@ function syncTtsEnginePanels() {
   show('v2TtsEdgePanel', engine === 'edge');
   show('v2TtsDoubaoPanel', engine === 'doubao');
   show('v2TtsGeminiPanel', engine === 'gemini');
+  show('v2TtsGoogleCloudPanel', engine === 'googlecloud');
   show('v2TtsOpenaiPanel', engine === 'openai');
   show('v2TtsGptPanel', engine === 'gptsovits');
   const pill = document.getElementById('v2TtsStatusPill');
   if (pill) {
     const enabled = document.getElementById('v2TtsEnabled')?.checked === true;
-    const names = { edge: 'Edge-TTS', doubao: '豆包语音', system: '系统语音', gemini: 'Gemini TTS', openai: 'OpenAI 兼容', gptsovits: 'GPT-SoVITS' };
+    const names = { edge: 'Edge-TTS', doubao: '豆包语音', system: '系统语音', gemini: 'Gemini TTS', googlecloud: 'Google Cloud TTS', openai: 'OpenAI 兼容', gptsovits: 'GPT-SoVITS' };
     pill.textContent = `${enabled ? '🟢 已启用' : '⏸ 未启用'} · ${names[engine] || engine}`;
     pill.className = enabled ? 'pill g' : 'pill';
   }
@@ -1442,6 +1443,14 @@ function collectTtsConfigFromForm() {
     geminiBaseUrl: readTrim('v2TtsGeminiBaseUrl'),
     geminiModel: readTrim('v2TtsGeminiModel') || 'gemini-3.8-flash-lite-tts',
     geminiVoice: readTrim('v2TtsGeminiVoice') || 'Kore',
+    googlecloudApiKey: readTrim('v2TtsGcKey'),
+    googlecloudBaseUrl: readTrim('v2TtsGcBaseUrl'),
+    googlecloudVoice: readTrim('v2TtsGcVoice') || 'cmn-CN-Wavenet-A',
+    googlecloudLanguageCode: readTrim('v2TtsGcLang') || 'cmn-CN',
+    googlecloudSpeakingRate: Number(document.getElementById('v2TtsGcRate')?.value ?? 1) || 1,
+    googlecloudPitch: Number.isFinite(Number(document.getElementById('v2TtsGcPitch')?.value)) ? Number(document.getElementById('v2TtsGcPitch').value) : 0,
+    googlecloudVolumeGainDb: Number.isFinite(Number(document.getElementById('v2TtsGcVolumeGain')?.value)) ? Number(document.getElementById('v2TtsGcVolumeGain').value) : 0,
+    googlecloudEffectsProfile: document.getElementById('v2TtsGcEffectsProfile')?.value || '',
     openaiBaseUrl: readTrim('v2TtsOpenaiBaseUrl'),
     openaiApiKey: readTrim('v2TtsOpenaiKey'),
     openaiModel: readTrim('v2TtsOpenaiModel') || 'tts-1',
@@ -1495,6 +1504,21 @@ function fillTtsConfigForm(cfg) {
   }
   const gk = document.getElementById('v2TtsGeminiKey');
   if (gk) gk.placeholder = cfg.hasGeminiApiKey ? '已保存 Key（留空保持不变）' : '输入 Gemini API Key';
+  setVal('v2TtsGcBaseUrl', cfg.googlecloudBaseUrl || '');
+  const targetGcVoice = cfg.googlecloudVoice || 'cmn-CN-Wavenet-A';
+  setVal('v2TtsGcVoice', targetGcVoice);
+  setVal('v2TtsGcLang', cfg.googlecloudLanguageCode || 'cmn-CN');
+  const gcPreset = document.getElementById('v2TtsGcVoicePreset');
+  if (gcPreset) {
+    const matched = Array.from(gcPreset.options).some((o) => o.value === targetGcVoice);
+    if (matched) gcPreset.value = targetGcVoice;
+  }
+  setVal('v2TtsGcRate', cfg.googlecloudSpeakingRate ?? 1);
+  setVal('v2TtsGcPitch', cfg.googlecloudPitch ?? 0);
+  setVal('v2TtsGcVolumeGain', cfg.googlecloudVolumeGainDb ?? 0);
+  setVal('v2TtsGcEffectsProfile', cfg.googlecloudEffectsProfile || '');
+  const gcKeyEl = document.getElementById('v2TtsGcKey');
+  if (gcKeyEl) gcKeyEl.placeholder = cfg.hasGooglecloudApiKey ? '已保存 Key（留空保持不变）' : '输入 Google Cloud Text-to-Speech API Key';
   setVal('v2TtsOpenaiBaseUrl', cfg.openaiBaseUrl || '');
   setVal('v2TtsOpenaiModel', cfg.openaiModel || 'tts-1');
   setVal('v2TtsOpenaiVoice', cfg.openaiVoice || 'alloy');
@@ -1526,6 +1550,14 @@ document.getElementById('v2TtsDoubaoVoicePreset')?.addEventListener('change', fu
 document.getElementById('v2TtsGeminiVoicePreset')?.addEventListener('change', function () {
   const input = document.getElementById('v2TtsGeminiVoice');
   if (input && this.value) input.value = this.value;
+});
+document.getElementById('v2TtsGcVoicePreset')?.addEventListener('change', function () {
+  const voiceEl = document.getElementById('v2TtsGcVoice');
+  const langEl = document.getElementById('v2TtsGcLang');
+  if (voiceEl && this.value) voiceEl.value = this.value;
+  const opt = this.options?.[this.selectedIndex];
+  const lang = opt?.dataset?.lang || /^([a-z]{2,3}-[A-Z]{2})(?:-|$)/.exec(this.value || '')?.[1];
+  if (langEl && lang) langEl.value = lang;
 });
 
 document.getElementById('v2TtsPreviewBtn')?.addEventListener('click', async function () {
