@@ -2422,3 +2422,134 @@ test('loadConfig(): loads bilibili, updater, sharedMemory, genericChannel, compa
     assert.match(loadConfigBody, new RegExp(`\\bfile\\.${key}\\b`), `路由写入了 file.${key}，但 loadConfig() 未读取它`);
   }
 });
+
+test('socialV2 custom preset: save, apply, preserve across config saves & adminOnly guard', async () => {
+  const bridgeSrc = fs.readFileSync(path.join(process.cwd(), 'src', 'bridge.js'), 'utf8');
+  assert.match(bridgeSrc, /adminOnlyV2Paths\s*=\s*\[[^\]]*'\/api\/socialV2\/custom-preset'/);
+
+  const tmpRoot = fs.mkdtempSync(path.join(os.tmpdir(), 'hakimi-custom-preset-'));
+  try {
+    const cfgObj = {
+      agy: { maxConcurrentTurns: 4 },
+      slang: { enabled: true, autoExtract: true, autoResearch: false },
+      socialV2: {
+        enabled: true,
+        provideRecommendations: false,
+        wake: {
+          defaultMode: 'diving',
+          recommendedProbability: 0.06,
+          maxWakePerHour: 18,
+          preSleepWaitEnabled: false,
+          participationHintEnabled: false,
+        },
+        proactive: { enabled: true, ownerPrivateEnabled: false, probability: 0.25 },
+        tools: { sendGroup: true, sendVoice: false },
+        customPreset: null,
+      },
+    };
+    let appliedMaxConc = null;
+    let refreshedCount = 0;
+    const fakeState = { wakeConfig: { confirmedBy: 'custom' } };
+    const handle = createSocialV2CoreRoutes({
+      ROOT: tmpRoot,
+      cfg: cfgObj,
+      api: { setMaxConcurrentTurns: (v) => { appliedMaxConc = v; return v; } },
+      currentMode: 'reserved2',
+      WAKE_TRIGGER_KEYS: ['atMention'],
+      readConfigObject: (fp) => {
+        try { return JSON.parse(fs.readFileSync(fp, 'utf8')); } catch { return JSON.parse(JSON.stringify(cfgObj)); }
+      },
+      atomicWriteJson: (fp, data) => fs.writeFileSync(fp, JSON.stringify(data), 'utf8'),
+      silenceJudge: { updateConfig: (c) => c },
+      socialV2: { conversations: new Map([['group:1001', fakeState]]) },
+      initialPrompts: new Map(),
+      initialPromptMaxChars: () => 2000,
+      initialPromptsWritable: true,
+      getSocialV2State: () => null,
+      cancelReplyCheckV2: () => {},
+      setupSleepTimerV2: () => {},
+      saveSocialV2State: () => {},
+      refreshAllDefaultWakeConfigsV2: () => { refreshedCount += 1; },
+      cancelProactiveCheckV2: () => {},
+      scheduleProactiveCheckV2: () => {},
+      log: () => {},
+    });
+
+    // 1) 未保存前 apply 返回 400
+    let applyEmptyStatus = 200;
+    await handle(
+      { method: 'POST', headers: {} },
+      {},
+      new URL('http://127.0.0.1:3120/api/socialV2/custom-preset'),
+      {
+        readBody: async () => ({ action: 'apply' }),
+        sendJson: (_o, sc = 200) => { applyEmptyStatus = sc; },
+      },
+    );
+    assert.equal(applyEmptyStatus, 400);
+
+    // 2) 保存当前为自定义配置，应落盘且不含嵌套 customPreset
+    let saveRes = null;
+    await handle(
+      { method: 'POST', headers: {} },
+      {},
+      new URL('http://127.0.0.1:3120/api/socialV2/custom-preset'),
+      {
+        readBody: async () => ({ action: 'save' }),
+        sendJson: (o) => { saveRes = o; },
+      },
+    );
+    assert.equal(saveRes?.ok, true);
+    assert.equal(saveRes?.customPreset?.socialV2?.customPreset, undefined);
+    assert.equal(saveRes?.customPreset?.socialV2?.wake?.recommendedProbability, 0.06);
+    assert.equal(saveRes?.customPreset?.maxConcurrentTurns, 4);
+    assert.equal(saveRes?.customPreset?.slang?.autoExtract, true);
+
+    // 3) 切换至内置极简省流参数（POST /api/socialV2/config），不应冲掉既有 customPreset
+    let switchRes = null;
+    await handle(
+      { method: 'POST', headers: {} },
+      {},
+      new URL('http://127.0.0.1:3120/api/socialV2/config'),
+      {
+        readBody: async () => ({
+          maxConcurrentTurns: 2,
+          wake: { recommendedProbability: 0, maxWakePerHour: 10, participationHintEnabled: true },
+          proactive: { enabled: false, ownerPrivateEnabled: false },
+          forceSyncSessions: true,
+        }),
+        sendJson: (o) => { switchRes = o; },
+      },
+    );
+    assert.equal(switchRes?.ok, true);
+    assert.equal(cfgObj.socialV2.wake.recommendedProbability, 0);
+    assert.equal(cfgObj.agy.maxConcurrentTurns, 2);
+    assert.ok(cfgObj.socialV2.customPreset?.socialV2, '切换内置预设不应清除已保存的 customPreset');
+    cfgObj.slang.autoExtract = false;
+
+    // 4) 一键还原自定义配置，所有参数（socialV2 / slang / maxConcurrentTurns）与存量会话均同步恢复
+    fakeState.wakeConfig.confirmedBy = 'custom';
+    let applyRes = null;
+    await handle(
+      { method: 'POST', headers: {} },
+      {},
+      new URL('http://127.0.0.1:3120/api/socialV2/custom-preset'),
+      {
+        readBody: async () => ({ action: 'apply', forceSyncSessions: true }),
+        sendJson: (o) => { applyRes = o; },
+      },
+    );
+    assert.equal(applyRes?.ok, true);
+    assert.equal(applyRes?.forceSyncedCount, 1);
+    assert.equal(fakeState.wakeConfig.confirmedBy, 'default');
+    assert.equal(cfgObj.socialV2.wake.recommendedProbability, 0.06);
+    assert.equal(cfgObj.socialV2.wake.participationHintEnabled, false);
+    assert.equal(cfgObj.socialV2.proactive.enabled, true);
+    assert.equal(cfgObj.slang.autoExtract, true);
+    assert.equal(cfgObj.agy.maxConcurrentTurns, 4);
+    assert.equal(appliedMaxConc, 4);
+    assert.ok(refreshedCount >= 2);
+  } finally {
+    try { fs.rmSync(tmpRoot, { recursive: true, force: true, maxRetries: 5, retryDelay: 40 }); } catch {}
+  }
+});

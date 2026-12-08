@@ -311,7 +311,12 @@ document.getElementById('v2ApplyWakeSlidersBtn')?.addEventListener('click', asyn
       forceSyncSessions: true,
     });
     if (r && r.ok) {
+      try {
+        const cp = await api('/api/socialV2/custom-preset', 'POST', { action: 'save' });
+        if (cp?.ok && typeof renderV2CustomPresetCard === 'function') renderV2CustomPresetCard(cp.customPreset || null);
+      } catch {}
       if (typeof loadV2Config === 'function') await loadV2Config();
+      if (typeof syncV2PresetCards === 'function') syncV2PresetCards('custom');
       if (typeof renderV2WakeMonitor === 'function') void renderV2WakeMonitor();
       const countText = r.forceSyncedCount ? `，已刷新 ${r.forceSyncedCount} 个存量会话` : '';
       const stkText = stickerProb !== null ? ` · 表情 ${Math.round(stickerProb * 100)}%` : '';

@@ -6374,11 +6374,14 @@ button:active:not(:disabled) {
   .danger-zone { display:flex; align-items:center; justify-content:space-between; gap:16px; margin-top:22px; padding:14px 16px; border:1px solid rgba(239,68,68,.32); border-radius:14px; background:rgba(239,68,68,.05); }
   .danger-zone strong { font-size:13px; }
   .quota-preset-bar .eco-head { display:flex; align-items:center; justify-content:space-between; gap:10px; flex-wrap:wrap; flex-basis:100%; width:100%; }
-  .quota-preset-bar .eco-seg { display:grid; grid-template-columns:repeat(4,minmax(0,1fr)); gap:10px; flex-basis:100%; width:100%; }
-  @media (max-width: 960px) {
+  .quota-preset-bar .eco-seg { display:grid; grid-template-columns:repeat(5,minmax(0,1fr)); gap:10px; flex-basis:100%; width:100%; }
+  @media (max-width: 1180px) {
+    .quota-preset-bar .eco-seg { grid-template-columns:repeat(3,minmax(0,1fr)); }
+  }
+  @media (max-width: 760px) {
     .quota-preset-bar .eco-seg { grid-template-columns:repeat(2,minmax(0,1fr)); }
   }
-  @media (max-width: 560px) {
+  @media (max-width: 520px) {
     .quota-preset-bar .eco-seg { grid-template-columns:1fr; }
   }
   #section-social-v2 .quota-preset-bar .eco-seg button.v2-preset-card {
@@ -6456,6 +6459,35 @@ button:active:not(:disabled) {
   .v2-preset-card.primary .v2-preset-action,
   .v2-preset-card.is-active .v2-preset-action {
     color: var(--text-strong);
+  }
+  .v2-inline-toggle-grid {
+    display: grid;
+    grid-template-columns: repeat(auto-fit, minmax(170px, 1fr));
+    gap: 10px;
+    margin: 6px 0;
+  }
+  .v2-inline-toggle-item {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 10px;
+    padding: 8px 12px;
+    margin: 0;
+    border-radius: 10px;
+    border: 1px solid var(--border-subtle);
+    background: var(--surface-sunken);
+    cursor: pointer;
+    font-size: 12.5px;
+    font-weight: 500;
+    color: var(--text);
+  }
+  .v2-inline-toggle-item:hover {
+    border-color: var(--accent);
+  }
+  .v2-inline-toggle-item input[type="checkbox"] {
+    width: auto;
+    flex-shrink: 0;
+    margin: 0;
   }
 
   /* ── 发言模式：全部功能开关面板 ── */
@@ -6898,7 +6930,7 @@ button:active:not(:disabled) {
   <div class="bg-decor" aria-hidden="true"><span class="liquid-orb-c"></span></div>
   <a class="skip-link" href="#mainContent">跳到主要内容</a>
   <aside class="sidebar" aria-label="控制台导航">
-    <a href="#overview" class="brand"><span class="brand-avatar-wrap"><img src="/author-avatar.jpg?v=2" alt="陆嘉静" class="brand-avatar"></span><span class="brand-text-wrap"><span class="brand-title-row"><span class="brand-title">AGY哈基米控制台</span><span class="brand-ver-pill" id="brandVerBadge">v2.5.2</span></span><small id="brandSubtitle">客户端内置引擎工作台</small></span></a>
+    <a href="#overview" class="brand"><span class="brand-avatar-wrap"><img src="/author-avatar.jpg?v=2" alt="陆嘉静" class="brand-avatar"></span><span class="brand-text-wrap"><span class="brand-title-row"><span class="brand-title">AGY哈基米控制台</span><span class="brand-ver-pill" id="brandVerBadge">v2.6</span></span><small id="brandSubtitle">客户端内置引擎工作台</small></span></a>
     <div class="nav-label">日常工作台</div>
     <nav id="mainNav">
       <button data-view="overview" class="nav-item active" aria-current="page"><span class="nav-icon" aria-hidden="true"><svg viewBox="0 0 24 24" width="17" height="17" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" focusable="false"><rect x="3" y="3" width="7" height="9" rx="1.6"/><rect x="14" y="3" width="7" height="5" rx="1.6"/><rect x="14" y="12" width="7" height="9" rx="1.6"/><rect x="3" y="16" width="7" height="5" rx="1.6"/></svg></span>运行总览</button>
@@ -6935,7 +6967,7 @@ button:active:not(:disabled) {
   <div class="workspace">
     <header class="topbar">
       <div class="breadcrumb">工作空间<span>/</span><span id="breadcrumbPage">运行总览</span></div>
-      <div class="topbar-actions"><span class="status-badge" id="statusText" role="status">正在连接…</span><button id="openFeedbackBtn" class="update-pill-btn" type="button" title="加入官方反馈交流 QQ 群 (1139415109)">💬 反馈群</button><button id="openUpdaterBtn" class="update-pill-btn" type="button" title="检查 GitHub 在线更新与一键热升级"><span class="update-dot" id="updateBadgeDot" hidden></span><span id="updateBtnLabel">⬆ v2.5.2</span></button><button id="lgTunerBtn" class="icon-button" type="button" aria-label="调节液态玻璃光学参数" title="调节液态玻璃折射与色散参数" style="font-size:16px" hidden>💧</button><button id="openExternalBrowser" class="icon-button" type="button" aria-label="在系统浏览器中全屏打开" title="在系统浏览器中免密全屏打开">🌐</button><button id="themeToggle" class="icon-button" type="button" aria-label="切换深色模式" aria-pressed="false" title="切换深色 / 浅色主题">☾</button><button id="refreshConsole" class="icon-button" type="button" aria-label="重启插件" title="重启插件">↻</button></div>
+      <div class="topbar-actions"><span class="status-badge" id="statusText" role="status">正在连接…</span><button id="openFeedbackBtn" class="update-pill-btn" type="button" title="加入官方反馈交流 QQ 群 (1139415109)">💬 反馈群</button><button id="openUpdaterBtn" class="update-pill-btn" type="button" title="检查 GitHub 在线更新与一键热升级"><span class="update-dot" id="updateBadgeDot" hidden></span><span id="updateBtnLabel">⬆ v2.6</span></button><button id="lgTunerBtn" class="icon-button" type="button" aria-label="调节液态玻璃光学参数" title="调节液态玻璃折射与色散参数" style="font-size:16px" hidden>💧</button><button id="openExternalBrowser" class="icon-button" type="button" aria-label="在系统浏览器中全屏打开" title="在系统浏览器中免密全屏打开">🌐</button><button id="themeToggle" class="icon-button" type="button" aria-label="切换深色模式" aria-pressed="false" title="切换深色 / 浅色主题">☾</button><button id="refreshConsole" class="icon-button" type="button" aria-label="重启插件" title="重启插件">↻</button></div>
     </header>
     <main id="mainContent" tabindex="-1">
       <div class="page-heading"><div><div class="eyebrow">AGY HAKIMI STUDIO · BY BILIBILI 陆嘉静</div><h1 id="pageTitle">运行总览</h1><p id="pageDescription">掌握 OneBot 机器人与 Antigravity 猫猫的实时状态。</p></div>
@@ -8779,10 +8811,13 @@ button:active:not(:disabled) {
       <div class="quota-preset-bar">
         <div class="eco-head">
           <strong style="font-size:13px">场景预设<span class="meta" style="font-weight:400;margin-left:8px">点选后立即同步到所有群会话并热生效</span></strong>
-          <label style="display:inline-flex;align-items:center;gap:6px;font-size:12.5px;cursor:pointer;margin:0">
-            <input type="checkbox" id="v2LockAgentWakeOverride" checked style="width:auto">
-            <span>锁定档位（禁止猫猫自行调高）</span>
-          </label>
+          <div class="row" style="gap:10px;align-items:center;flex-wrap:wrap">
+            <button type="button" class="small" id="v2SaveCustomPresetBtn">💾 保存当前为自定义</button>
+            <label style="display:inline-flex;align-items:center;gap:6px;font-size:12.5px;cursor:pointer;margin:0">
+              <input type="checkbox" id="v2LockAgentWakeOverride" checked style="width:auto">
+              <span>锁定档位（禁止猫猫自行调高）</span>
+            </label>
+          </div>
         </div>
         <div class="eco-seg" role="group" aria-label="场景预设">
           <button type="button" class="v2-preset-card primary is-active" data-v2-eco-preset="eco">
@@ -8804,6 +8839,11 @@ button:active:not(:disabled) {
             <div class="v2-preset-top"><strong>完整模式</strong><span class="v2-preset-badge">全部开启</span></div>
             <small class="v2-preset-desc">开启全部内置工具、主动冒泡（35%）、5 分钟蹲守、黑话学习与表情/记忆完整能力，获得最完整体验。</small>
             <div class="v2-preset-foot"><span class="v2-preset-cap">每小时最多 30 次</span><span class="v2-preset-action">切换</span></div>
+          </button>
+          <button type="button" class="v2-preset-card" data-v2-eco-preset="custom" id="v2CustomPresetCard">
+            <div class="v2-preset-top"><strong>自定义配置</strong><span class="v2-preset-badge" id="v2CustomPresetBadge">未保存</span></div>
+            <small class="v2-preset-desc" id="v2CustomPresetDesc">保存你手动微调的唤醒频率、功能开关、黑话与主动冒泡设置；切去体验其他预设后可一键还原。</small>
+            <div class="v2-preset-foot"><span class="v2-preset-cap" id="v2CustomPresetCap">点击保存当前</span><span class="v2-preset-action">保存</span></div>
           </button>
         </div>
         <span class="meta" id="v2EcoPresetMsg" style="flex-basis:100%"></span>
@@ -8974,11 +9014,11 @@ button:active:not(:disabled) {
             <div class="row">
               <label style="flex:1">推荐关键词（逗号分隔）</label><input type="text" id="v2RecKeywords" placeholder="哈基米, 小猫, 猫猫, 咪, Gemini" style="flex:1">
             </div>
-            <div class="row">
-              <label style="flex:1">推荐 @ 唤醒</label><input type="checkbox" id="v2RecAt" style="width:auto">
-              <label style="flex:1">推荐名字唤醒</label><input type="checkbox" id="v2RecName" style="width:auto">
-              <label style="flex:1">推荐提问唤醒</label><input type="checkbox" id="v2RecQuestion" style="width:auto">
-              <label style="flex:1">推荐拍一拍唤醒</label><input type="checkbox" id="v2RecPoke" style="width:auto">
+            <div class="v2-inline-toggle-grid">
+              <label class="v2-inline-toggle-item"><span>推荐 @ 唤醒</span><input type="checkbox" id="v2RecAt"></label>
+              <label class="v2-inline-toggle-item"><span>推荐名字唤醒</span><input type="checkbox" id="v2RecName"></label>
+              <label class="v2-inline-toggle-item"><span>推荐提问唤醒</span><input type="checkbox" id="v2RecQuestion"></label>
+              <label class="v2-inline-toggle-item"><span>推荐拍一拍唤醒</span><input type="checkbox" id="v2RecPoke"></label>
             </div>
             <label>唤醒推荐提示（给 AI 看的文字）</label>
             <textarea id="v2WakeHint" rows="2" placeholder="例如：如果你在潜水，推荐 5~120 分钟、普通消息概率 0.05…"></textarea>
@@ -9998,7 +10038,7 @@ button:active:not(:disabled) {
     </section>
       </div>
       <div class="overview-footnote" data-page="overview"><span id="accessSummary">正在读取访问范围…</span><button class="text-button" data-view="sessions">管理访问范围 →</button></div>
-      <footer class="page-footer"><span>AGY哈基米控制台 <b id="footerVerBadge">v2.5.2</b> · 作者：Bilibili 陆嘉静 · <button type="button" class="text-button" id="footerFeedbackBtn" style="padding:0;font-size:inherit">💬 交流反馈 QQ 群：1139415109</button></span><span id="lastUpdated">等待首次同步</span></footer>
+      <footer class="page-footer"><span>AGY哈基米控制台 <b id="footerVerBadge">v2.6</b> · 作者：Bilibili 陆嘉静 · <button type="button" class="text-button" id="footerFeedbackBtn" style="padding:0;font-size:inherit">💬 交流反馈 QQ 群：1139415109</button></span><span id="lastUpdated">等待首次同步</span></footer>
     </main>
   </div>
       <div id="lgTunerPop" class="lg-tuner-pop" hidden>

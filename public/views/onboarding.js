@@ -839,8 +839,74 @@ document.getElementById('obAllowGroups')?.addEventListener('input', evaluateObQu
 
 let v2PresetApplying = false;
 
+async function saveV2CustomPreset({ silent = false } = {}) {
+  try {
+    if (!silent && typeof v2Dirty !== 'undefined' && v2Dirty.size > 0 && typeof saveV2Config === 'function') {
+      await saveV2Config({ syncCustomPreset: false });
+    }
+    const r = await api('/api/socialV2/custom-preset', 'POST', { action: 'save' });
+    if (r && r.ok) {
+      if (typeof renderV2CustomPresetCard === 'function') renderV2CustomPresetCard(r.customPreset || null);
+      if (typeof syncV2PresetCards === 'function' && !silent) syncV2PresetCards('custom');
+      if (!silent) {
+        const v2Msg = document.getElementById('v2EcoPresetMsg');
+        if (v2Msg) {
+          v2Msg.textContent = '✅ 已保存当前发言模式、功能开关与黑话设置至「自定义配置」';
+          v2Msg.className = 'meta ok';
+        }
+        showConsoleToast('✅ 已保存当前配置到「自定义配置」');
+      }
+      return true;
+    }
+    if (!silent) showConsoleToast('❌ 保存自定义配置失败：' + (r?.error || '未知错误'));
+  } catch (err) {
+    if (!silent) showConsoleToast('❌ 保存自定义配置失败：' + (err?.message ?? err));
+  }
+  return false;
+}
+
 async function applyV2WakeEcoPreset(presetId) {
   if (v2PresetApplying) return;
+  if (presetId === 'custom') {
+    if (typeof v2CustomPresetCache === 'undefined' || !v2CustomPresetCache) {
+      await saveV2CustomPreset({ silent: false });
+      return;
+    }
+    v2PresetApplying = true;
+    const presetBtns = Array.from(document.querySelectorAll('[data-v2-eco-preset], #v2SaveCustomPresetBtn'));
+    presetBtns.forEach((b) => { b.disabled = true; });
+    try {
+      const r = await api('/api/socialV2/custom-preset', 'POST', { action: 'apply', forceSyncSessions: true });
+      if (r && r.ok) {
+        if (typeof loadV2Config === 'function') await loadV2Config();
+        if (typeof v2Dirty !== 'undefined' && typeof syncV2SaveBar === 'function') {
+          v2Dirty.clear();
+          syncV2SaveBar();
+        }
+        if (typeof renderV2WakeMonitor === 'function') void renderV2WakeMonitor();
+        if (typeof refreshSlang === 'function') try { await refreshSlang(); } catch {}
+        if (typeof refreshV2HubSlangCfg === 'function') try { await refreshV2HubSlangCfg(); } catch {}
+        await refresh();
+        if (typeof syncV2PresetCards === 'function') syncV2PresetCards('custom');
+        if (typeof updateV2PromptOverheadCard === 'function') updateV2PromptOverheadCard();
+        const syncHint = r.forceSyncedCount ? `（已刷新 ${r.forceSyncedCount} 个存量会话）` : '';
+        const v2Msg = document.getElementById('v2EcoPresetMsg');
+        if (v2Msg) {
+          v2Msg.textContent = `✅ 已切换回 🛠️ 自定义配置${syncHint}`;
+          v2Msg.className = 'meta ok';
+        }
+        showConsoleToast(`✅ 已恢复自定义配置${syncHint}`);
+      } else {
+        showConsoleToast('❌ 恢复自定义配置失败：' + (r?.error || '未知错误'));
+      }
+    } catch (err) {
+      showConsoleToast('❌ 恢复自定义配置失败：' + (err?.message ?? err));
+    } finally {
+      presetBtns.forEach((b) => { b.disabled = false; });
+      v2PresetApplying = false;
+    }
+    return;
+  }
   const presets = {
     eco: {
       label: '🛡️ 极致省流档（推荐）',
@@ -937,9 +1003,13 @@ async function applyV2WakeEcoPreset(presetId) {
   const chosen = presets[presetId];
   if (!chosen) return;
   v2PresetApplying = true;
-  const presetBtns = Array.from(document.querySelectorAll('[data-v2-eco-preset]'));
+  const presetBtns = Array.from(document.querySelectorAll('[data-v2-eco-preset], #v2SaveCustomPresetBtn'));
   presetBtns.forEach((b) => { b.disabled = true; });
   try {
+    let autoBackedUp = false;
+    if (typeof v2CustomPresetCache !== 'undefined' && !v2CustomPresetCache) {
+      autoBackedUp = await saveV2CustomPreset({ silent: true });
+    }
     if (lastKnownStatus && lastKnownStatus.mode !== 'reserved2' && (presetId === 'eco' || presetId === 'full')) {
       await api('/api/mode', 'POST', { mode: 'reserved2' });
     }
@@ -998,8 +1068,8 @@ async function applyV2WakeEcoPreset(presetId) {
         ? '已开启全套工具、5 分钟蹲守与后台黑话'
         : (chosen.disableSlang ? '已同步关闭 5 分钟蹲守、后台黑话' : '已同步关闭 5 分钟蹲守');
       const syncHint = r.forceSyncedCount
-        ? `（${actionSummary}，并刷新 ${r.forceSyncedCount} 个存量会话）`
-        : `（${actionSummary}）`;
+        ? `（${actionSummary}，并刷新 ${r.forceSyncedCount} 个存量会话${autoBackedUp ? '；原配置已自动备份至自定义' : ''}）`
+        : `（${actionSummary}${autoBackedUp ? '；原配置已自动备份至自定义' : ''}）`;
       const v2Msg = document.getElementById('v2EcoPresetMsg');
       if (v2Msg) {
         v2Msg.textContent = `✅ 已切换至 ${chosen.label}${syncHint}`;
@@ -1018,6 +1088,7 @@ async function applyV2WakeEcoPreset(presetId) {
 }
 
 document.getElementById('obApplyEcoPresetBtn')?.addEventListener('click', () => applyV2WakeEcoPreset('eco'));
+document.getElementById('v2SaveCustomPresetBtn')?.addEventListener('click', () => saveV2CustomPreset({ silent: false }));
 document.querySelectorAll('[data-v2-eco-preset]').forEach((btn) => {
   btn.addEventListener('click', () => applyV2WakeEcoPreset(btn.dataset.v2EcoPreset));
 });

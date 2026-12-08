@@ -1,13 +1,71 @@
 // ── 发言模式（reserved2）配置 ─────────────────────────────────────────
 let v2MeasuredInitTokens = null;
+let v2CustomPresetCache = null;
+
+function formatCustomPresetSavedAt(ts) {
+  const n = Number(ts);
+  if (!Number.isFinite(n) || n <= 0) return '';
+  const d = new Date(n);
+  const pad = (x) => String(x).padStart(2, '0');
+  return `${pad(d.getMonth() + 1)}-${pad(d.getDate())} ${pad(d.getHours())}:${pad(d.getMinutes())}`;
+}
+
+function renderV2CustomPresetCard(customPreset) {
+  v2CustomPresetCache = (customPreset && typeof customPreset === 'object' && customPreset.socialV2)
+    ? customPreset
+    : null;
+  const badgeEl = document.getElementById('v2CustomPresetBadge');
+  const descEl = document.getElementById('v2CustomPresetDesc');
+  const capEl = document.getElementById('v2CustomPresetCap');
+  if (!v2CustomPresetCache) {
+    if (badgeEl) badgeEl.textContent = '未保存';
+    if (descEl) descEl.textContent = '保存你手动微调的唤醒频率、功能开关、黑话与主动冒泡设置；切去体验其他预设后可一键还原。';
+    if (capEl) capEl.textContent = '点击保存当前';
+    return;
+  }
+  const cpV2 = v2CustomPresetCache.socialV2 || {};
+  const cpW = cpV2.wake || {};
+  const cpPa = cpV2.proactive || {};
+  const cpSlang = v2CustomPresetCache.slang || {};
+  const probPct = Math.round(Number(cpW.recommendedProbability ?? 0.05) * 100);
+  const hourCap = Number(cpW.maxWakePerHour ?? 12);
+  const paText = cpPa.enabled === true ? `主动冒泡${Math.round(Number(cpPa.probability ?? 0.2) * 100)}%` : '冒泡关';
+  const waitText = cpW.preSleepWaitEnabled === true ? '5分蹲守开' : '蹲守关';
+  const slangText = cpSlang.autoExtract === true || cpSlang.autoResearch === true ? '黑话学习开' : '黑话关';
+  const savedTime = formatCustomPresetSavedAt(v2CustomPresetCache.savedAt);
+  if (badgeEl) badgeEl.textContent = savedTime ? `已存 · ${savedTime}` : '已存快照';
+  if (descEl) descEl.textContent = `${probPct}% 随机接话、${paText}、${waitText}、${slangText}；支持覆盖回所有配置与开关。`;
+  if (capEl) capEl.textContent = `每小时最多 ${hourCap} 次`;
+}
+
+function matchesV2CustomPreset(c, customPreset) {
+  if (!c || !customPreset || typeof customPreset !== 'object' || !customPreset.socialV2) return false;
+  const w = c.wake || {};
+  const pa = c.proactive || {};
+  const stk = c.sticker || {};
+  const cpV2 = customPreset.socialV2 || {};
+  const cpW = cpV2.wake || {};
+  const cpPa = cpV2.proactive || {};
+  const cpStk = cpV2.sticker || {};
+  if (Math.abs(Number(w.recommendedProbability ?? 0.05) - Number(cpW.recommendedProbability ?? 0.05)) > 0.001) return false;
+  if (Number(w.maxWakePerHour ?? 12) !== Number(cpW.maxWakePerHour ?? 12)) return false;
+  if ((w.preSleepWaitEnabled === true) !== (cpW.preSleepWaitEnabled === true)) return false;
+  if ((pa.enabled === true) !== (cpPa.enabled === true)) return false;
+  if ((pa.ownerPrivateEnabled === true) !== (cpPa.ownerPrivateEnabled === true)) return false;
+  if (Math.abs(Number(stk.sendProbability ?? 1) - Number(cpStk.sendProbability ?? 1)) > 0.001) return false;
+  if ((w.participationHintEnabled !== false) !== (cpW.participationHintEnabled !== false)) return false;
+  if ((w.proactiveHintEnabled !== false) !== (cpW.proactiveHintEnabled !== false)) return false;
+  return true;
+}
 
 function syncV2PresetCards(activeId) {
   document.querySelectorAll('[data-v2-eco-preset]').forEach((btn) => {
-    const on = btn.dataset.v2EcoPreset === activeId;
+    const isCustomEmpty = btn.dataset.v2EcoPreset === 'custom' && !v2CustomPresetCache;
+    const on = !isCustomEmpty && btn.dataset.v2EcoPreset === activeId;
     btn.classList.toggle('primary', on);
     btn.classList.toggle('is-active', on);
     const act = btn.querySelector('.v2-preset-action');
-    if (act) act.textContent = on ? '当前生效' : '切换';
+    if (act) act.textContent = isCustomEmpty ? '保存' : (on ? '当前生效' : '切换');
   });
 }
 
@@ -177,12 +235,15 @@ async function loadV2Config() {
     document.getElementById('v2ProactiveIntervalMax').value = Math.round((pa.checkIntervalMaxMs || 5400000) / 60000);
     document.getElementById('v2ProactiveIdleThreshold').value = Math.round((pa.idleThresholdMs || 900000) / 60000);
     document.getElementById('v2ProactiveProbability').value = pa.probability ?? 0.3;
+    renderV2CustomPresetCard(c.customPreset || null);
     const curProb = Number(w.recommendedProbability ?? 0.05);
-    const activeEcoPreset = curProb <= 0.001
-      ? 'eco'
-      : ((w.preSleepWaitEnabled === true || (pa.enabled === true && curProb >= 0.075))
-        ? 'full'
-        : (pa.enabled === true || curProb >= 0.045 ? 'lively' : 'balanced'));
+    const activeEcoPreset = matchesV2CustomPreset(c, c.customPreset)
+      ? 'custom'
+      : (curProb <= 0.001
+        ? 'eco'
+        : ((w.preSleepWaitEnabled === true || (pa.enabled === true && curProb >= 0.075))
+          ? 'full'
+          : (pa.enabled === true || curProb >= 0.045 ? 'lively' : 'balanced')));
     syncV2PresetCards(activeEcoPreset);
     const stk = c.sticker || {};
     document.getElementById('v2StickerEnabled').checked = stk.enabled !== false;
@@ -243,7 +304,8 @@ async function loadV2Config() {
   } catch {}
 }
 
-async function saveV2Config() {
+async function saveV2Config(options = {}) {
+  const shouldSyncCustom = options?.syncCustomPreset !== false;
   const tools = {};
   document.querySelectorAll('[data-v2-tool]').forEach(el => { tools[el.dataset.v2Tool] = el.checked; });
   const body = {
@@ -350,9 +412,31 @@ async function saveV2Config() {
   };
   const r = await api('/api/socialV2/config', 'POST', body);
   const msg = document.getElementById('v2ConfigMsg');
-  msg.textContent = r.ok ? '✅ 已保存' : ('❌ ' + (r.error || '失败'));
+  let syncedToCustom = false;
+  if (r.ok && shouldSyncCustom) {
+    try {
+      const cp = await api('/api/socialV2/custom-preset', 'POST', { action: 'save' });
+      if (cp?.ok) {
+        syncedToCustom = true;
+        renderV2CustomPresetCard(cp.customPreset || null);
+      }
+    } catch {}
+  }
+  msg.textContent = r.ok
+    ? (syncedToCustom ? '✅ 已保存并切换至「自定义配置」' : '✅ 已保存')
+    : ('❌ ' + (r.error || '失败'));
   msg.className = r.ok ? 'meta ok' : 'meta err';
-  if (r.ok) loadV2Config();
+  if (r.ok) {
+    await loadV2Config();
+    if (syncedToCustom) {
+      syncV2PresetCards('custom');
+      const presetMsg = document.getElementById('v2EcoPresetMsg');
+      if (presetMsg) {
+        presetMsg.textContent = '✅ 已保存当前改动并自动切换至 🛠️ 自定义配置';
+        presetMsg.className = 'meta ok';
+      }
+    }
+  }
 }
 
 async function viewV2State() {
@@ -1028,6 +1112,13 @@ async function v2HubToggle(f, input) {
     }
     updateV2PromptOverheadCard();
     renderV2FeatureHub();
+    try {
+      const cp = await api('/api/socialV2/custom-preset', 'POST', { action: 'save' });
+      if (cp?.ok) {
+        renderV2CustomPresetCard(cp.customPreset || null);
+        syncV2PresetCards('custom');
+      }
+    } catch {}
     showConsoleToast(`${on ? '✅ 已开启' : '⏸ 已关闭'}「${f.name}」${f.tool ? '（重启 AGY 后从工具清单生效）' : ''}`);
   } catch (err) {
     input.checked = !on;

@@ -83,6 +83,77 @@ export function createSocialV2CoreRoutes(ctx) {
     };
   }
 
+  const CUSTOM_PRESET_V2_KEYS = [
+    'enabled',
+    'provideRecommendations',
+    'autoReplyCheckMs',
+    'tools',
+    'wake',
+    'send',
+    'wait',
+    'proactive',
+    'sticker',
+    'feedback',
+    'context',
+  ];
+
+  function clonePlainJson(val) {
+    return val === undefined ? undefined : JSON.parse(JSON.stringify(val));
+  }
+
+  function buildCustomPresetSnapshot(file) {
+    const srcV2 = (ctx.cfg?.socialV2 && typeof ctx.cfg.socialV2 === 'object' && !Array.isArray(ctx.cfg.socialV2))
+      ? ctx.cfg.socialV2
+      : ((file?.socialV2 && typeof file.socialV2 === 'object') ? file.socialV2 : {});
+    const v2Snap = {};
+    for (const k of CUSTOM_PRESET_V2_KEYS) {
+      if (srcV2[k] !== undefined) v2Snap[k] = clonePlainJson(srcV2[k]);
+    }
+    const srcSlang = (ctx.cfg?.slang && typeof ctx.cfg.slang === 'object')
+      ? ctx.cfg.slang
+      : ((file?.slang && typeof file.slang === 'object') ? file.slang : {});
+    return {
+      savedAt: Date.now(),
+      socialV2: v2Snap,
+      slang: {
+        enabled: srcSlang.enabled === true,
+        autoExtract: srcSlang.autoExtract === true,
+        autoResearch: srcSlang.autoResearch === true,
+      },
+      maxConcurrentTurns: normalizeMaxConcurrentTurns(ctx.cfg?.agy?.maxConcurrentTurns ?? file?.agy?.maxConcurrentTurns, 2),
+    };
+  }
+
+  function syncRuntimeWakeAndProactiveV2({ forceSync = false, wakeDefaultChanged = false, mergedProactive = null } = {}) {
+    let forceSyncedCount = 0;
+    const convs = ctx.socialV2?.conversations;
+    if (!convs || typeof convs.values !== 'function') return 0;
+    if (forceSync) {
+      for (const st of convs.values()) {
+        if (st && st.wakeConfig) {
+          st.wakeConfig.confirmedBy = 'default';
+          forceSyncedCount += 1;
+        }
+      }
+      ctx.refreshAllDefaultWakeConfigsV2?.();
+    } else if (wakeDefaultChanged) {
+      ctx.refreshAllDefaultWakeConfigsV2?.();
+    }
+    for (const k of convs.keys()) {
+      if (k.startsWith('private:')) {
+        ctx.cancelProactiveCheckV2?.(k);
+      } else if (mergedProactive?.enabled === false) {
+        ctx.cancelProactiveCheckV2?.(k);
+      } else if (mergedProactive?.enabled === true && ctx.currentMode === 'reserved2') {
+        ctx.scheduleProactiveCheckV2?.(k);
+      }
+    }
+    if (mergedProactive?.ownerPrivateEnabled === true && ctx.currentMode === 'reserved2' && ctx.cfg?.ownerQQ) {
+      ctx.scheduleProactiveCheckV2?.(`private:${ctx.cfg.ownerQQ}`);
+    }
+    return forceSyncedCount;
+  }
+
   function resolveAffectionTargetFromSession(st, key, { target = '', replyToMessageId = null, atUserId = null } = {}) {
     if (key.startsWith('private:')) {
       return { groupId: 'private', userId: key.slice(8).replace(/\D/g, ''), nickname: '' };
@@ -331,6 +402,9 @@ export function createSocialV2CoreRoutes(ctx) {
       if (merged.enabled !== undefined) merged.enabled = merged.enabled === true;
       if (merged.provideRecommendations !== undefined) merged.provideRecommendations = merged.provideRecommendations === true;
       if (merged.agentPreset !== undefined) merged.agentPreset = String(merged.agentPreset ?? '');
+      if (body.customPreset === undefined) {
+        merged.customPreset = current.customPreset ?? ctx.cfg.socialV2?.customPreset ?? null;
+      }
       file.socialV2 = merged;
       if (body.maxConcurrentTurns !== undefined) {
         const nextMax = normalizeMaxConcurrentTurns(body.maxConcurrentTurns, 2);
@@ -351,30 +425,11 @@ export function createSocialV2CoreRoutes(ctx) {
       ];
       const wakeDefaultChanged = body.wake && typeof body.wake === 'object' &&
         WAKE_DEFAULT_KEYS.some((k) => Object.prototype.hasOwnProperty.call(body.wake, k));
-      let forceSyncedCount = 0;
-      if (body.forceSyncSessions === true) {
-        for (const st of ctx.socialV2.conversations.values()) {
-          if (st && st.wakeConfig) {
-            st.wakeConfig.confirmedBy = 'default';
-            forceSyncedCount += 1;
-          }
-        }
-        ctx.refreshAllDefaultWakeConfigsV2();
-      } else if (wakeDefaultChanged) {
-        ctx.refreshAllDefaultWakeConfigsV2();
-      }
-      for (const k of ctx.socialV2.conversations.keys()) {
-        if (k.startsWith('private:')) {
-          ctx.cancelProactiveCheckV2(k);
-        } else if (merged.proactive?.enabled === false) {
-          ctx.cancelProactiveCheckV2(k);
-        } else if (merged.proactive?.enabled === true && ctx.currentMode === 'reserved2') {
-          ctx.scheduleProactiveCheckV2(k);
-        }
-      }
-      if (merged.proactive?.ownerPrivateEnabled === true && ctx.currentMode === 'reserved2' && ctx.cfg.ownerQQ) {
-        ctx.scheduleProactiveCheckV2(`private:${ctx.cfg.ownerQQ}`);
-      }
+      const forceSyncedCount = syncRuntimeWakeAndProactiveV2({
+        forceSync: body.forceSyncSessions === true,
+        wakeDefaultChanged,
+        mergedProactive: merged.proactive,
+      });
       ctx.log(`控制台：二代仿真配置已更新${forceSyncedCount ? `（已强制同步 ${forceSyncedCount} 个存量会话唤醒策略）` : ''}`);
       const maxConcurrentTurns = normalizeMaxConcurrentTurns(ctx.cfg.agy?.maxConcurrentTurns, 2);
       sendJson({ ok: true, config: ctx.cfg.socialV2, maxConcurrentTurns, forceSyncedCount });
@@ -433,6 +488,86 @@ export function createSocialV2CoreRoutes(ctx) {
         global: resolved.global,
         overrides: baseOverrides,
       });
+      return true;
+    }
+    if (req.method === 'POST' && url.pathname === '/api/socialV2/custom-preset') {
+      const body = await readBody();
+      const action = String(body?.action || 'save').trim();
+      const configFile = path.join(ctx.ROOT, 'config.json');
+      const file = ctx.readConfigObject(configFile);
+      const fileV2 = (file.socialV2 && typeof file.socialV2 === 'object' && !Array.isArray(file.socialV2)) ? file.socialV2 : {};
+
+      if (action === 'clear') {
+        file.socialV2 = { ...fileV2, customPreset: null };
+        ctx.atomicWriteJson(configFile, file);
+        if (!ctx.cfg.socialV2 || typeof ctx.cfg.socialV2 !== 'object') ctx.cfg.socialV2 = {};
+        ctx.cfg.socialV2.customPreset = null;
+        ctx.log('控制台：已清空「自定义配置」预设快照');
+        sendJson({ ok: true, action: 'clear', customPreset: null });
+        return true;
+      }
+
+      if (action === 'apply') {
+        const snap = fileV2.customPreset ?? ctx.cfg.socialV2?.customPreset ?? null;
+        if (!snap || typeof snap !== 'object' || !snap.socialV2 || typeof snap.socialV2 !== 'object') {
+          sendJson({ ok: false, error: '尚未保存自定义配置，请先点击「保存当前为自定义」' }, 400);
+          return true;
+        }
+        const currentV2 = (ctx.cfg.socialV2 && typeof ctx.cfg.socialV2 === 'object') ? ctx.cfg.socialV2 : fileV2;
+        const restoredV2 = { ...currentV2, ...fileV2 };
+        for (const k of CUSTOM_PRESET_V2_KEYS) {
+          if (snap.socialV2[k] !== undefined) restoredV2[k] = clonePlainJson(snap.socialV2[k]);
+        }
+        restoredV2.customPreset = clonePlainJson(snap);
+        file.socialV2 = restoredV2;
+        ctx.cfg.socialV2 = { ...(ctx.cfg.socialV2 ?? {}), ...restoredV2 };
+
+        if (snap.slang && typeof snap.slang === 'object') {
+          const curSlang = (file.slang && typeof file.slang === 'object') ? file.slang : (ctx.cfg.slang ?? {});
+          const nextSlang = {
+            ...curSlang,
+            enabled: snap.slang.enabled === true,
+            autoExtract: snap.slang.autoExtract === true,
+            autoResearch: snap.slang.autoResearch === true,
+          };
+          file.slang = nextSlang;
+          ctx.cfg.slang = { ...(ctx.cfg.slang ?? {}), ...nextSlang };
+        }
+
+        let maxConcurrentTurns = normalizeMaxConcurrentTurns(ctx.cfg.agy?.maxConcurrentTurns, 2);
+        if (snap.maxConcurrentTurns !== undefined) {
+          maxConcurrentTurns = normalizeMaxConcurrentTurns(snap.maxConcurrentTurns, 2);
+          file.agy = { ...(file.agy && typeof file.agy === 'object' ? file.agy : {}), maxConcurrentTurns };
+          if (ctx.cfg.agy && typeof ctx.cfg.agy === 'object') ctx.cfg.agy.maxConcurrentTurns = maxConcurrentTurns;
+          ctx.api?.setMaxConcurrentTurns?.(maxConcurrentTurns);
+        }
+
+        ctx.atomicWriteJson(configFile, file);
+        const forceSyncedCount = syncRuntimeWakeAndProactiveV2({
+          forceSync: body?.forceSyncSessions !== false,
+          wakeDefaultChanged: true,
+          mergedProactive: restoredV2.proactive,
+        });
+        ctx.log(`控制台：已恢复「自定义配置」预设（刷新 ${forceSyncedCount} 个存量会话）`);
+        sendJson({
+          ok: true,
+          action: 'apply',
+          config: ctx.cfg.socialV2,
+          customPreset: restoredV2.customPreset,
+          maxConcurrentTurns,
+          forceSyncedCount,
+        });
+        return true;
+      }
+
+      // action === 'save'（默认）
+      const snapshot = buildCustomPresetSnapshot(file);
+      file.socialV2 = { ...fileV2, customPreset: snapshot };
+      ctx.atomicWriteJson(configFile, file);
+      if (!ctx.cfg.socialV2 || typeof ctx.cfg.socialV2 !== 'object') ctx.cfg.socialV2 = {};
+      ctx.cfg.socialV2.customPreset = clonePlainJson(snapshot);
+      ctx.log('控制台：已将当前发言模式配置保存至「自定义配置」预设');
+      sendJson({ ok: true, action: 'save', customPreset: snapshot });
       return true;
     }
     if (req.method === 'GET' && url.pathname === '/api/socialV2/activity') {
