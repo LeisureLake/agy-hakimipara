@@ -530,7 +530,7 @@ export async function checkNativeEnvironment(mode = 'auto') {
       const out = await execFileAsync('powershell.exe', [
         '-NoProfile', '-NonInteractive', '-ExecutionPolicy', 'Bypass',
         '-File', WIN_UIA_SCRIPT, '-Action', 'check',
-      ], { timeout: 6000 });
+      ], { timeout: 15000 });
       const parsed = JSON.parse(out.trim());
       return { nodeVersion: process.versions.node, mode: 'win', ...parsed };
     } catch (err) {
