@@ -172,7 +172,7 @@ function renderBiliStatusCard(data) {
   if (diagEl) {
     const parts = [];
     parts.push(`后台监听：${cfg.enabled ? (poller.running ? '运行中' : '待启动') : '已关闭'}`);
-    parts.push(`自主逛片：${cfg.roamEnabled ? `已开启 (${cfg.roamWindow}, 今日 ${st.capabilities?.roamUsedToday || 0}/${cfg.roamDailyMax} 次)` : '已关闭'}`);
+    parts.push(`自主逛片：${cfg.roamEnabled ? `已开启 (${cfg.roamWindow}, 今日 ${st.capabilities?.roamUsedToday || 0}/${cfg.roamDailyMax} 次${cfg.roamCommentEnabled ? ' · 含主动留评' : ''})` : '已关闭'}`);
     if (poller.lastPollAt) {
       parts.push(`最近巡检：${new Date(poller.lastPollAt).toLocaleTimeString('zh-CN', { hour12: false })}`);
     }
@@ -203,6 +203,8 @@ function fillBiliConfigForm(cfg = {}) {
   document.getElementById('biliRoamShareTarget').value = targets;
   const coverChk = document.getElementById('biliRoamShareCover');
   if (coverChk) coverChk.checked = cfg.roamShareCover !== false;
+  const roamCommentChk = document.getElementById('biliRoamCommentEnabled');
+  if (roamCommentChk) roamCommentChk.checked = Boolean(cfg.roamCommentEnabled);
   document.getElementById('biliRoamKeywords').value = Array.isArray(cfg.roamKeywords) ? cfg.roamKeywords.join(', ') : '哈基米, 猫咪, 鬼畜';
   document.getElementById('biliRoamBlacklist').value = Array.isArray(cfg.roamBlacklist) ? cfg.roamBlacklist.join(', ') : '带货, 擦边, 标题党, 纯搬运';
   renderBiliTargetChips();
@@ -392,6 +394,7 @@ async function saveBiliConfig(msgEl) {
       roamShareTarget: rawShareStr,
       roamShareTargets: rawShareList,
       roamShareCover: Boolean(document.getElementById('biliRoamShareCover')?.checked ?? true),
+      roamCommentEnabled: Boolean(document.getElementById('biliRoamCommentEnabled')?.checked),
       roamKeywords: document.getElementById('biliRoamKeywords').value.trim(),
       roamBlacklist: document.getElementById('biliRoamBlacklist').value.trim(),
     };
@@ -422,6 +425,12 @@ document.getElementById('biliSaveConfigBtn')?.addEventListener('click', () => {
 });
 document.getElementById('biliSaveRoamBtn')?.addEventListener('click', () => {
   void saveBiliConfig(document.getElementById('biliSaveRoamMsg'));
+});
+document.getElementById('biliRoamCommentEnabled')?.addEventListener('change', function () {
+  const pubChk = document.getElementById('biliAllowPublicComment');
+  if (this.checked && pubChk && !pubChk.checked) {
+    showConsoleToast('⚠️ 请同步勾选上方「允许发表公开 B 站评论/回复」总开关并保存，否则主动留评不会实际触发');
+  }
 });
 document.getElementById('biliTestDmBtn')?.addEventListener('click', async () => {
   const msgEl = document.getElementById('biliTestDmMsg');

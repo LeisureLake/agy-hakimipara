@@ -65,6 +65,7 @@ export const DEFAULT_BILI_CONFIG = Object.freeze({
   roamShareTarget: '',
   roamShareTargets: [],
   roamShareCover: true,
+  roamCommentEnabled: false,
 });
 
 function parseTagList(raw, fallback = []) {
@@ -192,6 +193,7 @@ export function normalizeBiliConfig(raw = {}) {
     roamShareTargets: parsedShare.targets,
     roamShareTarget: parsedShare.targets.join(', ').slice(0, 256),
     roamShareCover: src.roamShareCover !== undefined ? Boolean(src.roamShareCover) : true,
+    roamCommentEnabled: Boolean(src.roamCommentEnabled),
   };
 }
 
@@ -949,6 +951,42 @@ export function createBiliClient({
     const q = readJsonSafe(quotaFile(), { date: today, comments: 0 });
     const used = q?.date === today ? (Number(q.comments) || 0) : 0;
     atomicWriteSecretJson(quotaFile(), { date: today, comments: used + 1, updatedAt: new Date(now()).toISOString() });
+  }
+
+  function getCommentQuotaStatus(dailyLimit = 10) {
+    const quota = getTodayQuota(dailyLimit);
+    const limit = Math.max(0, Number(quota.commentsLimit) || 0);
+    const used = Math.max(0, Number(quota.commentsUsed) || 0);
+    return {
+      date: quota.date,
+      used,
+      limit,
+      remaining: Math.max(0, limit - used),
+    };
+  }
+
+  function hasCommentedVideo(bvid) {
+    const clean = String(bvid || '').trim();
+    if (!clean) return false;
+    const store = readJsonSafe(roamFile(), { commentedBvids: [] });
+    return Array.isArray(store?.commentedBvids) && store.commentedBvids.includes(clean);
+  }
+
+  function markCommentedVideo(bvid) {
+    const clean = String(bvid || '').trim();
+    if (!clean) return;
+    const todayStr = new Date(now()).toLocaleDateString('sv-SE');
+    const store = readJsonSafe(roamFile(), { date: todayStr, count: 0, seenBvids: [], commentedBvids: [] }) || {};
+    const prevList = Array.isArray(store.commentedBvids) ? store.commentedBvids : [];
+    const nextCommented = [...prevList.filter((id) => id && id !== clean), clean].slice(-500);
+    atomicWriteSecretJson(roamFile(), {
+      date: store.date || todayStr,
+      count: Number(store.count) || 0,
+      ...(store.lastRoamAt ? { lastRoamAt: store.lastRoamAt } : {}),
+      ...(store.lastBvid ? { lastBvid: store.lastBvid } : {}),
+      seenBvids: Array.isArray(store.seenBvids) ? store.seenBvids : [],
+      commentedBvids: nextCommented,
+    });
   }
 
   async function checkRelation(targetMid) {
@@ -1758,6 +1796,10 @@ export function createBiliClient({
     if (resolvedParent && (!resolvedRoot || resolvedRoot === '0')) {
       resolvedRoot = resolvedParent;
     }
+    const isTopLevelVideoComment = !resolvedRoot && !resolvedParent && Boolean(resolvedBvid);
+    if (isTopLevelVideoComment && hasCommentedVideo(resolvedBvid)) {
+      throw new Error(`已对该视频 (${resolvedBvid}) 发表过一级评论，已跳过重复评论`);
+    }
 
     const params = {
       type: String(type || 1),
@@ -1809,6 +1851,9 @@ export function createBiliClient({
     }
     const rpid = String(j?.data?.rpid_str ?? j?.data?.rpid ?? '');
     incrementCommentQuota();
+    if (isTopLevelVideoComment) {
+      markCommentedVideo(resolvedBvid);
+    }
     return {
       ok: true,
       rpid,
@@ -1979,6 +2024,7 @@ export function createBiliClient({
       lastRoamAt: nowDate.toISOString(),
       lastBvid: chosen.bvid,
       seenBvids: nextSeen,
+      commentedBvids: Array.isArray(store.commentedBvids) ? store.commentedBvids : [],
     });
 
     return {
@@ -2004,6 +2050,8 @@ export function createBiliClient({
     uploadImage,
     sendDm,
     sendComment,
+    hasCommentedVideo,
+    getCommentQuotaStatus,
     pollNewEvents,
     runSilentRoamPick,
   };

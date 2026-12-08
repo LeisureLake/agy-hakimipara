@@ -4319,6 +4319,13 @@ async function main() {
       const validBiliDms = [];
       const seenBiliMid = new Set();
 
+      const wantRoamComment = Boolean(bCfg.roamCommentEnabled);
+      const canRoamComment = Boolean(wantRoamComment && bCfg.allowPublicComment);
+      const roamWarnings = [];
+      if (wantRoamComment && !bCfg.allowPublicComment) {
+        roamWarnings.push('已开启逛站主动评论，但尚未开启「允许发表公开 B 站评论/回复」总开关');
+      }
+
       if (hasRawInput) {
         for (const t of parsed.targets) {
           if (t.startsWith('group:') || t.startsWith('private:')) {
@@ -4339,7 +4346,7 @@ async function main() {
             }
           }
         }
-        if (validQqTargets.length === 0 && validBiliDms.length === 0) {
+        if (validQqTargets.length === 0 && validBiliDms.length === 0 && !canRoamComment) {
           const reasonText = rejectedTargets.map((r) => `${r.target}: ${r.reason}`).join('；') || '分享目标格式无效';
           return {
             ok: true,
@@ -4355,7 +4362,7 @@ async function main() {
         }
       } else if (bCfg.ownerMid && bCfg.allowSendDm) {
         validBiliDms.push(bCfg.ownerMid);
-      } else {
+      } else if (!canRoamComment) {
         return {
           ok: true,
           triggered: true,
@@ -4372,6 +4379,14 @@ async function main() {
       const deliveredTargets = [];
       const coverSentTargets = [];
       const isV2 = currentMode === 'reserved2';
+      const videoFacts = [
+        `选题关键词：${pick.keyword}`,
+        `标题：${sanitizeUntrustedText(v.title)}`,
+        `UP主：${sanitizeUntrustedText(v.owner?.name || '')} ｜ 链接：${v.url} ｜ 时长：${v.durationText}`,
+        v.desc ? `简介：${sanitizeUntrustedText(v.desc.slice(0, 300))}` : '',
+        subPreview,
+        cmPreview,
+      ].filter(Boolean);
 
       for (const rawTarget of validQqTargets) {
         let coverSent = false;
@@ -4394,14 +4409,9 @@ async function main() {
           : `说明：你刚刚自己闲逛 B 站刷到了上面这条视频。如果觉得确实有趣、有槽点值得分享，请用你自己的角色语气自然地发到当前会话（带上视频标题或链接 ${v.url}，严禁做客服式摘要，严禁尝试自动点赞）；如果觉得平平无奇不值得水群，${isV2 ? '直接结束回合保持潜水即可' : '直接输出 [SILENT]'}。`;
         const promptText = [
           `${tokenLine}【自主逛 B 站发现的新鲜视频（本地 0-Token 静默选题）】`,
-          `选题关键词：${pick.keyword}`,
-          `标题：${sanitizeUntrustedText(v.title)}`,
-          `UP主：${sanitizeUntrustedText(v.owner?.name || '')} ｜ 链接：${v.url} ｜ 时长：${v.durationText}`,
-          v.desc ? `简介：${sanitizeUntrustedText(v.desc.slice(0, 300))}` : '',
-          subPreview,
-          cmPreview,
+          ...videoFacts,
           shareHint,
-        ].filter(Boolean).join('\n\n');
+        ].join('\n\n');
         await deliverPrompt(rawTarget, promptText, { silent: isV2 });
         deliveredTargets.push(rawTarget);
         log(`[bili-roam] 已刷到视频 ${v.bvid} (${v.title.slice(0, 30)}) 并投递至 QQ 会话 ${rawTarget}${coverSent ? '（含封面图）' : ''}`);
@@ -4412,23 +4422,39 @@ async function main() {
         const dmKey = `bili-dm:${targetMid}`;
         const promptText = [
           `【自主逛 B 站发现的新鲜视频（本地 0-Token 静默选题）】`,
-          `选题关键词：${pick.keyword}`,
-          `标题：${sanitizeUntrustedText(v.title)}`,
-          `UP主：${sanitizeUntrustedText(v.owner?.name || '')} ｜ 链接：${v.url} ｜ 时长：${v.durationText}`,
-          v.desc ? `简介：${sanitizeUntrustedText(v.desc.slice(0, 300))}` : '',
-          subPreview,
-          cmPreview,
+          ...videoFacts,
           `说明：你刚刚闲逛 B 站刷到了上面这条视频。如果觉得有意思，请调用 \`bili_send_dm(toMid="${targetMid}")\` 自然地分享给${bCfg.ownerName || '主人'}（带上 ${v.bvid} 或链接，也可配一张表情包）；如果觉得没意思就不发。`,
-        ].filter(Boolean).join('\n\n');
+        ].join('\n\n');
         await dispatchBiliWakePrompt(dmKey, promptText, { fromAdmin: force });
         deliveredTargets.push(dmKey);
         log(`[bili-roam] 已刷到视频 ${v.bvid} (${v.title.slice(0, 30)}) 并投递至 B 站私信 UID:${targetMid}`);
         appendActivity(`B站逛片 刷到 ${v.bvid} → 私信 UID:${targetMid}`);
       }
 
-      const warn = rejectedTargets.length
-        ? `部分目标未投递：${rejectedTargets.map((r) => `${r.target} (${r.reason})`).join('；')}`
-        : '';
+      if (canRoamComment) {
+        const alreadyCommented = biliClient.hasCommentedVideo(v.bvid);
+        const quota = biliClient.getCommentQuotaStatus(bCfg.dailyCommentLimit);
+        if (alreadyCommented) {
+          roamWarnings.push(`视频 ${v.bvid} 之前已留过一级评论，已跳过主动评论`);
+        } else if (quota.remaining <= 0) {
+          roamWarnings.push(`今日 B 站评论配额已用尽（${quota.used}/${quota.limit}），已跳过主动评论`);
+        } else {
+          const commentPrompt = [
+            `【自主逛 B 站发现的新鲜视频（评论区留评判定 · 今日剩余评论配额 ${quota.remaining}/${quota.limit}）】`,
+            ...videoFacts,
+            `说明：你刚刚在 B 站闲逛刷到这条视频。如果觉得确实有梗、有真情实感或值得吐个槽，请结合视频内容与热评氛围，用你自己的角色语气写 1 条 10~60 字的自然口语短评并调用 \`bili_reply_comment(bvid="${v.bvid}", message="...")\`（不要传 root/parent，可直接发一级评论，也可附带一张合适表情包的 \`stickerId\`）。严禁写“很棒的视频/感谢分享”等 AI 味客服套话，严禁刷屏或尝试自动点赞；如果觉得平平无奇没啥好说的，直接结束回合即可。`,
+          ].join('\n\n');
+          await dispatchBiliWakePrompt('bili-roam-comment', commentPrompt, { fromAdmin: force });
+          deliveredTargets.push(`bili-comment:${v.bvid}`);
+          log(`[bili-roam] 已触发自主逛片评论区品鉴 ${v.bvid} (${v.title.slice(0, 30)})`);
+          appendActivity(`B站逛片 评片唤醒 ${v.bvid}`);
+        }
+      }
+
+      if (rejectedTargets.length) {
+        roamWarnings.unshift(`部分目标未投递：${rejectedTargets.map((r) => `${r.target} (${r.reason})`).join('；')}`);
+      }
+      const warn = roamWarnings.join('；');
 
       return {
         ok: true,

@@ -402,6 +402,27 @@ try {
   const tick3 = await client.pollNewEvents(cfg);
   assert.equal(tick3.dms.length, 0, '已消费过的私信不应重复唤醒');
 
+  // 同视频一级评论永久去重护栏，且二级回复不受限制
+  assert.equal(client.hasCommentedVideo('BV1GJ411x7h7'), true);
+  assert.equal(client.getCommentQuotaStatus(10).used, 1);
+  assert.equal(client.getCommentQuotaStatus(10).remaining, 9);
+  await assert.rejects(
+    () => client.sendComment({ bvid: 'BV1GJ411x7h7', message: '重复一级评论测试', dailyLimit: 10 }),
+    /已对该视频 \(BV1GJ411x7h7\) 发表过一级评论/,
+  );
+  const replyRes = await client.sendComment({
+    bvid: 'BV1GJ411x7h7',
+    root: '99001',
+    parent: '99001',
+    message: '楼层二级回复测试',
+    dailyLimit: 10,
+  });
+  assert.equal(replyRes.ok, true);
+  assert.equal(client.getCommentQuotaStatus(10).used, 2);
+  // 验证再次运行 runSilentRoamPick 时不会丢掉 commentedBvids
+  await client.runSilentRoamPick({ roamEnabled: true, roamDailyMax: 5, roamKeywords: ['哈基米'] }, { force: true });
+  assert.equal(client.hasCommentedVideo('BV1GJ411x7h7'), true, 'runSilentRoamPick 不得清空既有 commentedBvids');
+
   // 退出登录
   client.logout();
   assert.equal((await client.getStatus()).loggedIn, false);
@@ -428,14 +449,17 @@ try {
   const n1 = normalizeBiliConfig({
     roamShareTarget: 'g：223344，B站私信',
     roamShareCover: false,
+    roamCommentEnabled: true,
   });
   assert.deepEqual(n1.roamShareTargets, ['group:223344', 'bili-dm']);
   assert.equal(n1.roamShareTarget, 'group:223344, bili-dm');
   assert.equal(n1.roamShareCover, false);
+  assert.equal(n1.roamCommentEnabled, true);
 
   const n2 = normalizeBiliConfig({});
   assert.deepEqual(n2.roamShareTargets, []);
   assert.equal(n2.roamShareCover, true);
+  assert.equal(n2.roamCommentEnabled, false);
 }
 
 console.log('✅ test-bili-client: 全部测试通过');
