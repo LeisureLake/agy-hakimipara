@@ -27,6 +27,8 @@ let sessionWakeMapCache = new Map();
 let sessionRoleOverridesCache = {};
 let allRoleNamesCache = [];
 let globalRoleNameCache = '';
+let globalPromptHintsCache = { participationHintEnabled: true, proactiveHintEnabled: true };
+let sessionHintOverridesCache = {};
 let lastContextGuardCache = { maxContextTokens: 80000, maxTurnsPerConv: 25, idleResetMinutes: 55, carryoverMessages: 14, enabled: true };
 let activeSessionDrawerKey = '';
 let sessUiFilter = 'enabled';
@@ -874,25 +876,46 @@ function renderDrawerToolLogs(key, entries) {
   box.innerHTML = html + '</table>';
 }
 
+function syncDrawerHintSelects(key) {
+  const ov = (sessionHintOverridesCache && typeof sessionHintOverridesCache === 'object' && sessionHintOverridesCache[key]) || {};
+  const defs = [
+    ['sdParticipationHintSelect', 'participationHintEnabled'],
+    ['sdProactiveHintSelect', 'proactiveHintEnabled'],
+  ];
+  for (const [elId, field] of defs) {
+    const sel = document.getElementById(elId);
+    if (!sel) continue;
+    const globalOn = globalPromptHintsCache[field] !== false;
+    const inheritOpt = sel.querySelector('option[value="inherit"]');
+    if (inheritOpt) inheritOpt.textContent = `跟随全局（当前：${globalOn ? '开启' : '关闭'}）`;
+    if (ov[field] === true) sel.value = 'on';
+    else if (ov[field] === false) sel.value = 'off';
+    else sel.value = 'inherit';
+  }
+}
+
 async function loadSessionDrawerData(key) {
   renderDrawerContextInfo(key);
   syncDrawerWhitelistButton();
   const wakeBox = document.getElementById('sdWakeBody');
   const roleSel = document.getElementById('sdRoleSelect');
   const roleMsg = document.getElementById('sdRoleMsg');
+  const hintMsg = document.getElementById('sdHintMsg');
   const promptEl = document.getElementById('sdInitPromptText');
   const promptMsg = document.getElementById('sdInitPromptMsg');
   const logBox = document.getElementById('sdToolLogBody');
   if (wakeBox) wakeBox.textContent = '读取唤醒状态中…';
   if (logBox) logBox.textContent = '读取日志中…';
   if (roleMsg) { roleMsg.textContent = ''; roleMsg.className = 'meta'; }
+  if (hintMsg) { hintMsg.textContent = ''; hintMsg.className = 'meta'; }
   if (promptMsg) { promptMsg.textContent = ''; promptMsg.className = 'meta'; }
 
-  const [stRes, prRes, logRes, roleRes] = await Promise.allSettled([
+  const [stRes, prRes, logRes, roleRes, cfgRes] = await Promise.allSettled([
     api('/api/socialV2/state?key=' + encodeURIComponent(key)),
     api('/api/socialV2/initial-prompt?key=' + encodeURIComponent(key)),
     api('/api/socialV2/tool-log?limit=200'),
     api('/api/roles'),
+    api('/api/socialV2/config'),
   ]);
   if (activeSessionDrawerKey !== key) return;
   if (roleRes.status === 'fulfilled' && roleRes.value) {
@@ -900,6 +923,15 @@ async function loadSessionDrawerData(key) {
     globalRoleNameCache = String(roleRes.value.current || '');
     sessionRoleOverridesCache = (roleRes.value.overrides && typeof roleRes.value.overrides === 'object') ? roleRes.value.overrides : {};
   }
+  if (cfgRes.status === 'fulfilled' && cfgRes.value?.config?.wake) {
+    const w = cfgRes.value.config.wake;
+    globalPromptHintsCache = {
+      participationHintEnabled: w.participationHintEnabled !== false,
+      proactiveHintEnabled: w.proactiveHintEnabled !== false,
+    };
+    sessionHintOverridesCache = (w.sessionHintOverrides && typeof w.sessionHintOverrides === 'object') ? w.sessionHintOverrides : {};
+  }
+  syncDrawerHintSelects(key);
   if (roleSel) {
     roleSel.replaceChildren();
     const defOpt = document.createElement('option');
@@ -1088,6 +1120,44 @@ document.getElementById('sdRoleSelect')?.addEventListener('change', async functi
     this.disabled = false;
   }
 });
+
+function bindSessionHintSelectChange(elId, fieldKey, labelText) {
+  document.getElementById(elId)?.addEventListener('change', async function () {
+    const key = activeSessionDrawerKey;
+    const msgEl = document.getElementById('sdHintMsg');
+    if (!key) return;
+    const rawVal = this.value;
+    const mapped = rawVal === 'on' ? true : (rawVal === 'off' ? false : null);
+    this.disabled = true;
+    try {
+      const r = await api('/api/socialV2/session-hints', 'POST', { key, [fieldKey]: mapped });
+      if (r?.ok) {
+        if (r.overrides && typeof r.overrides === 'object') sessionHintOverridesCache = r.overrides;
+        if (r.global && typeof r.global === 'object') globalPromptHintsCache = r.global;
+        syncDrawerHintSelects(key);
+        const effText = r.effective?.[fieldKey] !== false ? '开启' : '关闭';
+        const tip = rawVal === 'inherit'
+          ? `✅ ${labelText}已恢复跟随全局（当前：${effText}）`
+          : `✅ 本会话「${labelText}」已设为${effText}（下轮生效）`;
+        if (msgEl) { msgEl.textContent = tip; msgEl.className = 'meta ok'; }
+        showConsoleToast(tip);
+      } else if (msgEl) {
+        msgEl.textContent = '❌ ' + (r?.error || '设置失败');
+        msgEl.className = 'meta err';
+      }
+    } catch (err) {
+      if (msgEl) {
+        msgEl.textContent = '❌ ' + (err?.message ?? err);
+        msgEl.className = 'meta err';
+      }
+    } finally {
+      this.disabled = false;
+    }
+  });
+}
+
+bindSessionHintSelectChange('sdParticipationHintSelect', 'participationHintEnabled', '参与度劝退');
+bindSessionHintSelectChange('sdProactiveHintSelect', 'proactiveHintEnabled', '积极性潜水引导');
 
 document.getElementById('sdInitPromptSave')?.addEventListener('click', async function () {
   const key = activeSessionDrawerKey;

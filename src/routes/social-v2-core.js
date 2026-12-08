@@ -29,6 +29,60 @@ import {
  * @param {object} ctx - 共享桥接上下文
  */
 export function createSocialV2CoreRoutes(ctx) {
+  function canonicalSessionKey(key) {
+    const s = String(key ?? '').trim();
+    if (!s) return null;
+    if (typeof ctx.canonicalV2Key === 'function') return ctx.canonicalV2Key(s);
+    const m = /^(group|private):(\d+)$/.exec(s);
+    if (!m) return null;
+    const id = Number(m[2]);
+    return Number.isSafeInteger(id) && id > 0 ? `${m[1]}:${id}` : null;
+  }
+
+  function normalizeSessionHintOverridesMap(raw) {
+    if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return {};
+    const out = {};
+    for (const [k, v] of Object.entries(raw)) {
+      const ck = canonicalSessionKey(k);
+      if (!ck || !v || typeof v !== 'object' || Array.isArray(v)) continue;
+      const entry = {};
+      if (typeof v.participationHintEnabled === 'boolean') entry.participationHintEnabled = v.participationHintEnabled;
+      if (typeof v.proactiveHintEnabled === 'boolean') entry.proactiveHintEnabled = v.proactiveHintEnabled;
+      if (Object.keys(entry).length) out[ck] = entry;
+    }
+    return out;
+  }
+
+  function parseTriStateHintValue(raw) {
+    if (raw === undefined) return { provided: false, value: undefined };
+    if (raw === null || raw === '' || raw === 'inherit') return { provided: true, value: null };
+    if (typeof raw === 'boolean') return { provided: true, value: raw };
+    if (raw === 'on' || raw === 'true') return { provided: true, value: true };
+    if (raw === 'off' || raw === 'false') return { provided: true, value: false };
+    return { provided: true, invalid: true };
+  }
+
+  function resolveEffectiveSessionHints(key) {
+    if (typeof ctx.resolveSessionPromptHintsV2 === 'function') {
+      return ctx.resolveSessionPromptHintsV2(key);
+    }
+    const ck = canonicalSessionKey(key) || String(key ?? '').trim();
+    const wakeCfg = ctx.cfg?.socialV2?.wake ?? {};
+    const globalParticipation = wakeCfg.participationHintEnabled !== false;
+    const globalProactive = wakeCfg.proactiveHintEnabled !== false;
+    const ovMap = normalizeSessionHintOverridesMap(wakeCfg.sessionHintOverrides);
+    const ov = ck && ovMap[ck] ? ovMap[ck] : null;
+    return {
+      participationHintEnabled: typeof ov?.participationHintEnabled === 'boolean' ? ov.participationHintEnabled : globalParticipation,
+      proactiveHintEnabled: typeof ov?.proactiveHintEnabled === 'boolean' ? ov.proactiveHintEnabled : globalProactive,
+      override: ov,
+      global: {
+        participationHintEnabled: globalParticipation,
+        proactiveHintEnabled: globalProactive,
+      },
+    };
+  }
+
   function resolveAffectionTargetFromSession(st, key, { target = '', replyToMessageId = null, atUserId = null } = {}) {
     if (key.startsWith('private:')) {
       return { groupId: 'private', userId: key.slice(8).replace(/\D/g, ''), nickname: '' };
@@ -146,6 +200,13 @@ export function createSocialV2CoreRoutes(ctx) {
         if (merged.wake.recommendedProbability !== undefined) merged.wake.recommendedProbability = Math.min(1, Math.max(0, Number(merged.wake.recommendedProbability) || 0));
         if (merged.wake.preSleepWaitEnabled !== undefined) merged.wake.preSleepWaitEnabled = merged.wake.preSleepWaitEnabled === true;
         if (merged.wake.lockAgentWakeOverride !== undefined) merged.wake.lockAgentWakeOverride = merged.wake.lockAgentWakeOverride !== false;
+        if (merged.wake.participationHintEnabled !== undefined) merged.wake.participationHintEnabled = merged.wake.participationHintEnabled !== false;
+        if (merged.wake.proactiveHintEnabled !== undefined) merged.wake.proactiveHintEnabled = merged.wake.proactiveHintEnabled !== false;
+        merged.wake.sessionHintOverrides = normalizeSessionHintOverridesMap(
+          body.wake.sessionHintOverrides !== undefined
+            ? body.wake.sessionHintOverrides
+            : (current.wake?.sessionHintOverrides ?? ctx.cfg.socialV2?.wake?.sessionHintOverrides),
+        );
         if (merged.wake.recommendedDefaultInfinite !== undefined) merged.wake.recommendedDefaultInfinite = merged.wake.recommendedDefaultInfinite === true;
         if (merged.wake.recommendedPoke !== undefined) merged.wake.recommendedPoke = merged.wake.recommendedPoke === true;
         if (merged.wake.recommendedKeywords !== undefined) {
@@ -319,6 +380,61 @@ export function createSocialV2CoreRoutes(ctx) {
       sendJson({ ok: true, config: ctx.cfg.socialV2, maxConcurrentTurns, forceSyncedCount });
       return true;
     }
+    if (req.method === 'POST' && url.pathname === '/api/socialV2/session-hints') {
+      const body = await readBody();
+      const canonical = canonicalSessionKey(body?.key);
+      if (!canonical) {
+        sendJson({ ok: false, error: 'key 格式应为 group:群号 或 private:QQ号' }, 400);
+        return true;
+      }
+      const pParsed = parseTriStateHintValue(body?.participationHintEnabled);
+      const rParsed = parseTriStateHintValue(body?.proactiveHintEnabled);
+      if (pParsed.invalid || rParsed.invalid) {
+        sendJson({ ok: false, error: '开关值仅支持 true / false / null / "inherit"' }, 400);
+        return true;
+      }
+      const configFile = path.join(ctx.ROOT, 'config.json');
+      const file = ctx.readConfigObject(configFile);
+      const fileV2 = (file.socialV2 && typeof file.socialV2 === 'object' && !Array.isArray(file.socialV2)) ? file.socialV2 : {};
+      const currentWake = (fileV2.wake && typeof fileV2.wake === 'object' && !Array.isArray(fileV2.wake))
+        ? fileV2.wake
+        : ((ctx.cfg.socialV2?.wake && typeof ctx.cfg.socialV2.wake === 'object') ? ctx.cfg.socialV2.wake : {});
+      const baseOverrides = normalizeSessionHintOverridesMap(
+        currentWake.sessionHintOverrides ?? ctx.cfg.socialV2?.wake?.sessionHintOverrides,
+      );
+      const nextEntry = { ...(baseOverrides[canonical] ?? {}) };
+      if (pParsed.provided) {
+        if (pParsed.value === null) delete nextEntry.participationHintEnabled;
+        else nextEntry.participationHintEnabled = pParsed.value;
+      }
+      if (rParsed.provided) {
+        if (rParsed.value === null) delete nextEntry.proactiveHintEnabled;
+        else nextEntry.proactiveHintEnabled = rParsed.value;
+      }
+      if (Object.keys(nextEntry).length) baseOverrides[canonical] = nextEntry;
+      else delete baseOverrides[canonical];
+
+      const nextWake = { ...currentWake, sessionHintOverrides: baseOverrides };
+      file.socialV2 = { ...fileV2, wake: nextWake };
+      ctx.atomicWriteJson(configFile, file);
+      if (!ctx.cfg.socialV2 || typeof ctx.cfg.socialV2 !== 'object') ctx.cfg.socialV2 = {};
+      ctx.cfg.socialV2.wake = { ...(ctx.cfg.socialV2.wake ?? {}), sessionHintOverrides: baseOverrides };
+
+      const resolved = resolveEffectiveSessionHints(canonical);
+      ctx.log(`控制台：已更新会话提示开关 ${canonical}（参与度=${resolved.participationHintEnabled ? '开' : '关'}，积极性=${resolved.proactiveHintEnabled ? '开' : '关'}）`);
+      sendJson({
+        ok: true,
+        key: canonical,
+        effective: {
+          participationHintEnabled: resolved.participationHintEnabled,
+          proactiveHintEnabled: resolved.proactiveHintEnabled,
+        },
+        override: resolved.override,
+        global: resolved.global,
+        overrides: baseOverrides,
+      });
+      return true;
+    }
     if (req.method === 'GET' && url.pathname === '/api/socialV2/activity') {
       sendJson({ ok: true, paused: ctx.socialV2.paused });
       return true;
@@ -445,7 +561,7 @@ export function createSocialV2CoreRoutes(ctx) {
           section: 'memory',
           time: new Date().toISOString(),
           memory: ctx.formatMemoryV2(st),
-          participation: ctx.formatParticipationV2(st),
+          participation: ctx.formatParticipationV2(st, key),
         });
         return true;
       }
@@ -544,7 +660,7 @@ export function createSocialV2CoreRoutes(ctx) {
         currentWakeConfig: st.wakeConfig,
         wakeSafety: ctx.computeWakeSafetyV2(st.wakeConfig),
         memory: ctx.formatMemoryV2(st),
-        participation: ctx.formatParticipationV2(st),
+        participation: ctx.formatParticipationV2(st, key),
         slang: {
           enabled: ctx.cfg.slang?.enabled !== false,
           entries: slangList,

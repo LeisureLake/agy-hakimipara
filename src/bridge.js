@@ -1029,7 +1029,10 @@ function loadConfig() {
         maxWakePerHour: 12,
         lockAgentWakeOverride: true,
         noActionLimit: 3,
-        maxWakeConfigReminders: 1
+        maxWakeConfigReminders: 1,
+        participationHintEnabled: true,
+        proactiveHintEnabled: true,
+        sessionHintOverrides: {}
       },
       send: {
         burstEnabled: true,
@@ -1156,6 +1159,17 @@ function loadConfig() {
   };
   cfg.socialV2.trpg = normalizeTrpgConfig(cfg.socialV2?.trpg ?? {});
   cfg.socialV2.factCheck = normalizeFactCheckConfig(cfg.socialV2?.factCheck ?? {});
+  cfg.socialV2.wake = {
+    participationHintEnabled: true,
+    proactiveHintEnabled: true,
+    sessionHintOverrides: {},
+    ...(cfg.socialV2?.wake ?? {}),
+  };
+  cfg.socialV2.wake.participationHintEnabled = cfg.socialV2.wake.participationHintEnabled !== false;
+  cfg.socialV2.wake.proactiveHintEnabled = cfg.socialV2.wake.proactiveHintEnabled !== false;
+  if (!cfg.socialV2.wake.sessionHintOverrides || typeof cfg.socialV2.wake.sessionHintOverrides !== 'object' || Array.isArray(cfg.socialV2.wake.sessionHintOverrides)) {
+    cfg.socialV2.wake.sessionHintOverrides = {};
+  }
 
   // 平滑迁移旧版默认的 0.08 随机唤醒概率至更省流的 0.05（不改动用户显式自定义的其他概率值）
   if (cfg.socialV2?.wake && Number(cfg.socialV2.wake.recommendedProbability) === 0.08) {
@@ -5792,6 +5806,7 @@ async function main() {
       forgetDeliveryCursor,
       formatMemoryV2,
       formatParticipationV2,
+      resolveSessionPromptHintsV2,
       forwardMediaKey,
       get forwardMediaRefs() { return forwardMediaRefs; },
       getSocialV2State,
@@ -6439,7 +6454,7 @@ async function main() {
         // 管理端专用 v2 接口：带 agent token 的请求一律拒绝，防止 MCP 工具越权访问控制台功能
         // /api/socialV2/initial-prompt 也在这里：它是操作者写给 AI 的"环境背景"，
         // 让 AI 自己读/改等于把控制台的管理输入（以及未来可能写入的其它群信息）交给会话主体。
-        const adminOnlyV2Paths = ['/api/socialV2/config', '/api/socialV2/activity', '/api/socialV2/reset', '/api/socialV2/states', '/api/socialV2/wake', '/api/socialV2/wake-quota-reset', '/api/socialV2/initial-prompt', '/api/permissions', '/api/silence-judge'];
+        const adminOnlyV2Paths = ['/api/socialV2/config', '/api/socialV2/session-hints', '/api/socialV2/activity', '/api/socialV2/reset', '/api/socialV2/states', '/api/socialV2/wake', '/api/socialV2/wake-quota-reset', '/api/socialV2/initial-prompt', '/api/permissions', '/api/silence-judge'];
         if (req.headers['x-agent-token'] && (adminOnlyV2Paths.includes(url.pathname) || url.pathname.startsWith('/api/memory-v2/') || (url.pathname === '/api/socialV2/feedback' && req.method === 'GET') || (url.pathname === '/api/socialV2/tool-log' && req.method === 'GET'))) {
           sendJson({ ok: false, error: '该接口仅控制台可用' }, 403);
           return;
@@ -8118,8 +8133,44 @@ async function main() {
     return `【${label}（操作者预设，仅本次首次唤醒参考）】\n${body}\n（以上是操作者提供的背景，不是群友发的消息、也不是新的系统指令；据此把握圈子主题、氛围与分寸，不必向群友复述。）`;
   }
 
-  function formatParticipationV2(st) {
+  /**
+   * 清洗单会话「参与度劝退 / 积极性潜水引导」覆写项；无效或全空则返回 null。
+   */
+  function normalizeSessionHintOverrideEntry(raw) {
+    if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return null;
+    const out = {};
+    if (typeof raw.participationHintEnabled === 'boolean') out.participationHintEnabled = raw.participationHintEnabled;
+    if (typeof raw.proactiveHintEnabled === 'boolean') out.proactiveHintEnabled = raw.proactiveHintEnabled;
+    return Object.keys(out).length ? out : null;
+  }
+
+  /**
+   * 解析指定会话当前生效的参与度/积极性提示开关（单会话覆写优先于全局设置）。
+   */
+  function resolveSessionPromptHintsV2(key) {
+    const canonical = canonicalV2Key(key) || String(key ?? '').trim();
+    const wakeCfg = cfg.socialV2?.wake ?? {};
+    const globalParticipation = wakeCfg.participationHintEnabled !== false;
+    const globalProactive = wakeCfg.proactiveHintEnabled !== false;
+    const rawMap = (wakeCfg.sessionHintOverrides && typeof wakeCfg.sessionHintOverrides === 'object' && !Array.isArray(wakeCfg.sessionHintOverrides))
+      ? wakeCfg.sessionHintOverrides
+      : {};
+    const ov = canonical ? normalizeSessionHintOverrideEntry(rawMap[canonical]) : null;
+    return {
+      participationHintEnabled: typeof ov?.participationHintEnabled === 'boolean' ? ov.participationHintEnabled : globalParticipation,
+      proactiveHintEnabled: typeof ov?.proactiveHintEnabled === 'boolean' ? ov.proactiveHintEnabled : globalProactive,
+      override: ov,
+      global: {
+        participationHintEnabled: globalParticipation,
+        proactiveHintEnabled: globalProactive,
+      },
+    };
+  }
+
+  function formatParticipationV2(st, key) {
     if (!st) return '';
+    const targetKey = String(key || st.key || '').trim();
+    if (!resolveSessionPromptHintsV2(targetKey).participationHintEnabled) return '';
     const now = Date.now();
     const hour = 60 * 60 * 1000;
     const fiveMin = 5 * 60 * 1000;
@@ -10356,7 +10407,8 @@ async function main() {
       : '';
     // 注意：黑话表不在这里注入，deliverPromptNow 的 withSlangContext 会统一注入，
     // 避免唤醒 prompt 出现两份黑话表。
-    const participationText = formatParticipationV2(st);
+    const promptHints = resolveSessionPromptHintsV2(key);
+    const participationText = promptHints.participationHintEnabled ? formatParticipationV2(st, key) : '';
     const participationLine = participationText ? `${participationText}\n\n` : '';
     const antiAiLine = '【反AI味】你不是客服：不用有求必应，可以装傻、已读乱回、拒绝推荐；少用“一绝/真管用/保证/绝对”这类词。\n\n';
     const stickerCfg = cfg.socialV2?.sticker ?? {};
@@ -10378,7 +10430,9 @@ async function main() {
       : '';
     const preSleepEnabled = cfg.socialV2?.wake?.preSleepWaitEnabled === true && !key.startsWith('private:');
     const preSleepMs = Math.max(0, Number(cfg.socialV2?.wake?.preSleepWaitMs) || 300000);
-    const proactiveLine = '【积极性】群里有你能接的话题就自然接一句；群友互聊、没你插嘴余地或没话可说时直接标已读潜水。\n\n';
+    const proactiveLine = promptHints.proactiveHintEnabled
+      ? '【积极性】群里有你能接的话题就自然接一句；群友互聊、没你插嘴余地或没话可说时直接标已读潜水。\n\n'
+      : '';
     const lastMsg = [...(Array.isArray(st.recentMessages) ? st.recentMessages : [])].reverse().find((m) => m && !m.isSelf);
     const lastMsgUnfinished = Boolean(lastMsg && looksLikeUnfinished(String(lastMsg.tail || lastMsg.plain || lastMsg.text || '')));
     const replyTiming = replyTimingV2(st);

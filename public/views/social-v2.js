@@ -132,6 +132,10 @@ async function loadV2Config() {
     document.getElementById('v2PreSleepWaitEnabled').checked = w.preSleepWaitEnabled === true;
     document.getElementById('v2PreSleepWaitMin').value = Number.isFinite(Number(w.preSleepWaitMs)) ? Math.round(Number(w.preSleepWaitMs) / 60000) : 5;
     document.getElementById('v2LockAgentWakeOverride').checked = w.lockAgentWakeOverride !== false;
+    const pHintEl = document.getElementById('v2ParticipationHintEnabled');
+    if (pHintEl) pHintEl.checked = w.participationHintEnabled !== false;
+    const prHintEl = document.getElementById('v2ProactiveHintEnabled');
+    if (prHintEl) prHintEl.checked = w.proactiveHintEnabled !== false;
     const probSlider = document.getElementById('v2ProbSlider');
     const hourSlider = document.getElementById('v2HourLimitSlider');
     const concSlider = document.getElementById('v2ConcurrencySlider');
@@ -269,7 +273,9 @@ async function saveV2Config() {
       batchWindowMs: Math.round(Number(document.getElementById('v2BatchWindowMs').value) || 8000),
       noActionLimit: Math.round(Number(document.getElementById('v2NoActionLimit').value) || 3),
       maxWakeConfigReminders: Math.round(Number(document.getElementById('v2MaxWakeConfigReminders').value) || 2),
-      lockAgentWakeOverride: document.getElementById('v2LockAgentWakeOverride').checked
+      lockAgentWakeOverride: document.getElementById('v2LockAgentWakeOverride').checked,
+      participationHintEnabled: document.getElementById('v2ParticipationHintEnabled')?.checked !== false,
+      proactiveHintEnabled: document.getElementById('v2ProactiveHintEnabled')?.checked !== false
     },
     send: {
       burstEnabled: document.getElementById('v2BurstEnabled').checked,

@@ -2222,3 +2222,175 @@ test('sticker includeBuiltinStickers toggle & anti-Matthew rotation sampling', (
   // 冷却期内的 local:custom/01_taffy.gif 不应在 fresh 足额时立刻霸榜复读
   assert.doesNotMatch(ctx, /\(local:custom\/01_taffy\.gif\)/);
 });
+
+test('socialV2 prompt hints: global & per-session participationHintEnabled / proactiveHintEnabled overrides', async () => {
+  const bridgeSrc = fs.readFileSync(path.join(process.cwd(), 'src', 'bridge.js'), 'utf8');
+  assert.match(bridgeSrc, /adminOnlyV2Paths\s*=\s*\[[^\]]*'\/api\/socialV2\/session-hints'/);
+
+  const startIdx = bridgeSrc.indexOf('function normalizeSessionHintOverrideEntry(');
+  const endIdx = bridgeSrc.indexOf('function suggestQuietMsV2(', startIdx);
+  assert.ok(startIdx > 0 && endIdx > startIdx);
+  const helperSrc = bridgeSrc.slice(startIdx, endIdx);
+
+  const wakeIdx = bridgeSrc.indexOf('function buildWakePromptV2(');
+  const wakeEnd = bridgeSrc.indexOf('function buildWakeReminderPromptV2(', wakeIdx);
+  assert.ok(wakeIdx > 0 && wakeEnd > wakeIdx);
+  const wakeSlice = bridgeSrc.slice(wakeIdx, wakeEnd);
+  assert.match(wakeSlice, /const promptHints = resolveSessionPromptHintsV2\(key\)/);
+  assert.match(wakeSlice, /promptHints\.participationHintEnabled \? formatParticipationV2\(st, key\) : ''/);
+  assert.match(wakeSlice, /const proactiveLine = promptHints\.proactiveHintEnabled/);
+
+  const tmpRoot = fs.mkdtempSync(path.join(os.tmpdir(), 'hakimi-session-hints-'));
+  try {
+    const cfgObj = {
+      agy: { maxConcurrentTurns: 2 },
+      socialV2: {
+        wake: {
+          participationHintEnabled: true,
+          proactiveHintEnabled: true,
+          sessionHintOverrides: {},
+        },
+      },
+    };
+    const buildHelpers = new Function(
+      'cfg',
+      'canonicalV2Key',
+      'isDirectedAtAi',
+      `${helperSrc}\nreturn { resolveSessionPromptHintsV2, formatParticipationV2 };`,
+    );
+    const { resolveSessionPromptHintsV2, formatParticipationV2 } = buildHelpers(
+      cfgObj,
+      (k) => {
+        const m = /^(group|private):(\d+)$/.exec(String(k ?? '').trim());
+        return m ? `${m[1]}:${Number(m[2])}` : null;
+      },
+      () => false,
+    );
+
+    const handle = createSocialV2CoreRoutes({
+      ROOT: tmpRoot,
+      cfg: cfgObj,
+      api: { setMaxConcurrentTurns: () => {} },
+      currentMode: 'reserved2',
+      WAKE_TRIGGER_KEYS: ['atMention'],
+      canonicalV2Key: (k) => {
+        const m = /^(group|private):(\d+)$/.exec(String(k ?? '').trim());
+        return m ? `${m[1]}:${Number(m[2])}` : null;
+      },
+      readConfigObject: (fp) => {
+        try { return JSON.parse(fs.readFileSync(fp, 'utf8')); } catch { return { agy: cfgObj.agy, socialV2: cfgObj.socialV2 }; }
+      },
+      atomicWriteJson: (fp, data) => fs.writeFileSync(fp, JSON.stringify(data), 'utf8'),
+      silenceJudge: { updateConfig: (c) => c },
+      socialV2: { conversations: new Map() },
+      initialPrompts: new Map(),
+      initialPromptMaxChars: () => 2000,
+      initialPromptsWritable: true,
+      getSocialV2State: () => null,
+      cancelReplyCheckV2: () => {},
+      setupSleepTimerV2: () => {},
+      saveSocialV2State: () => {},
+      refreshAllDefaultWakeConfigsV2: () => {},
+      cancelProactiveCheckV2: () => {},
+      scheduleProactiveCheckV2: () => {},
+      resolveSessionPromptHintsV2,
+      formatParticipationV2,
+      log: () => {},
+    });
+
+    const now = Date.now();
+    const st = {
+      key: 'group:1001',
+      lastAiReplyAt: now - 30000,
+      unread: [],
+      recentMessages: Array.from({ length: 6 }, (_, i) => ({
+        isSelf: true,
+        time: now - (i + 1) * 300000,
+      })),
+    };
+
+    // 1) 默认开启：返回【参与度参考】
+    assert.match(formatParticipationV2(st, 'group:1001'), /【参与度参考】/);
+    assert.match(formatParticipationV2(st, 'group:1002'), /【参与度参考】/);
+
+    // 2) 单群关闭 group:1001
+    let r1 = null;
+    await handle(
+      { method: 'POST', headers: {} },
+      {},
+      new URL('http://127.0.0.1:3120/api/socialV2/session-hints'),
+      {
+        readBody: async () => ({ key: 'group:1001', participationHintEnabled: false, proactiveHintEnabled: false }),
+        sendJson: (o) => { r1 = o; },
+      },
+    );
+    assert.equal(r1?.ok, true);
+    assert.equal(r1?.effective?.participationHintEnabled, false);
+    assert.equal(r1?.effective?.proactiveHintEnabled, false);
+    assert.equal(formatParticipationV2(st, 'group:1001'), '');
+    assert.match(formatParticipationV2(st, 'group:1002'), /【参与度参考】/);
+
+    // 3) 全局关闭后，保存 /api/socialV2/config 不得丢弃既有 sessionHintOverrides
+    let rCfg = null;
+    await handle(
+      { method: 'POST', headers: {} },
+      {},
+      new URL('http://127.0.0.1:3120/api/socialV2/config'),
+      {
+        readBody: async () => ({ wake: { participationHintEnabled: false, proactiveHintEnabled: false } }),
+        sendJson: (o) => { rCfg = o; },
+      },
+    );
+    assert.equal(rCfg?.ok, true);
+    assert.equal(cfgObj.socialV2.wake.participationHintEnabled, false);
+    assert.equal(cfgObj.socialV2.wake.sessionHintOverrides['group:1001']?.participationHintEnabled, false);
+    assert.equal(formatParticipationV2(st, 'group:1002'), '');
+
+    // 4) 单群覆写强制开启 group:1001（优先于全局关闭）
+    let r2 = null;
+    await handle(
+      { method: 'POST', headers: {} },
+      {},
+      new URL('http://127.0.0.1:3120/api/socialV2/session-hints'),
+      {
+        readBody: async () => ({ key: 'group:1001', participationHintEnabled: true }),
+        sendJson: (o) => { r2 = o; },
+      },
+    );
+    assert.equal(r2?.ok, true);
+    assert.equal(r2?.effective?.participationHintEnabled, true);
+    assert.equal(r2?.effective?.proactiveHintEnabled, false);
+    assert.match(formatParticipationV2(st, 'group:1001'), /【参与度参考】/);
+
+    // 5) 恢复 inherit（清除覆写，回退全局关闭）
+    let r3 = null;
+    await handle(
+      { method: 'POST', headers: {} },
+      {},
+      new URL('http://127.0.0.1:3120/api/socialV2/session-hints'),
+      {
+        readBody: async () => ({ key: 'group:1001', participationHintEnabled: null, proactiveHintEnabled: 'inherit' }),
+        sendJson: (o) => { r3 = o; },
+      },
+    );
+    assert.equal(r3?.ok, true);
+    assert.equal(r3?.override, null);
+    assert.equal(r3?.effective?.participationHintEnabled, false);
+    assert.equal(formatParticipationV2(st, 'group:1001'), '');
+
+    // 6) 非法参数返回 400
+    let errStatus = 200;
+    await handle(
+      { method: 'POST', headers: {} },
+      {},
+      new URL('http://127.0.0.1:3120/api/socialV2/session-hints'),
+      {
+        readBody: async () => ({ key: 'bad-key', participationHintEnabled: true }),
+        sendJson: (_o, sc = 200) => { errStatus = sc; },
+      },
+    );
+    assert.equal(errStatus, 400);
+  } finally {
+    try { fs.rmSync(tmpRoot, { recursive: true, force: true, maxRetries: 5, retryDelay: 40 }); } catch {}
+  }
+});
