@@ -456,7 +456,7 @@ export class AgyApiClient {
     maxConcurrentTurns = 2,
     warmPoolEnabled = undefined,
     maxWarmProcesses = 4,
-    warmIdleTtlMs = 15 * 60 * 1000,
+    warmIdleTtlMs = 2 * 60 * 60 * 1000,
     rateLimitCooldownMs = 45 * 1000,
     fatalAuthCooldownMs = 180 * 1000,
     log = () => {},
@@ -500,7 +500,7 @@ export class AgyApiClient {
     this._hasCustomExecFile = execFileImpl !== nodeExecFile;
     this.warmPoolEnabled = warmPoolEnabled !== undefined ? Boolean(warmPoolEnabled) : !this._hasCustomSpawn;
     this.maxWarmProcesses = Math.max(1, Math.min(12, Math.round(Number(maxWarmProcesses) || 4)));
-    this.warmIdleTtlMs = Math.max(10_000, Number(warmIdleTtlMs) || 15 * 60_000);
+    this.warmIdleTtlMs = Math.max(10_000, Number(warmIdleTtlMs) || 2 * 60 * 60_000);
     this.maxConcurrentTurns = normalizeMaxConcurrentTurns(maxConcurrentTurns, 2);
     this.rateLimitCooldownMs = Math.max(1000, Number(rateLimitCooldownMs) || 45_000);
     this.fatalAuthCooldownMs = Math.max(5000, Number(fatalAuthCooldownMs) || 180_000);

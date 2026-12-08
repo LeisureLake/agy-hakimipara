@@ -819,6 +819,10 @@ function loadConfig() {
         const n = Number(raw);
         return Number.isFinite(n) && n >= 500 ? Math.min(50_000, Math.round(n)) : 5500;
       })(),
+      warmIdleTtlMs: (() => {
+        const n = Number(file.agy?.warmIdleTtlMs);
+        return Number.isFinite(n) && n >= 60_000 ? Math.min(24 * 3600_000, Math.round(n)) : 2 * 60 * 60_000;
+      })(),
       maxConcurrentTurns: normalizeMaxConcurrentTurns(file.agy?.maxConcurrentTurns, 2),
       contextGuard: (file.agy?.contextGuard && typeof file.agy.contextGuard === 'object' && !Array.isArray(file.agy.contextGuard))
         ? { ...file.agy.contextGuard }
@@ -3404,6 +3408,7 @@ async function main() {
     turnTimeoutMs: cfg.agy.turnTimeoutMs,
     maxThinkingMs: cfg.agy.maxThinkingMs,
     maxThinkingChars: cfg.agy.maxThinkingChars,
+    warmIdleTtlMs: cfg.agy.warmIdleTtlMs,
     maxConcurrentTurns: cfg.agy?.maxConcurrentTurns ?? 2,
     contextGuard: cfg.agy.contextGuard,
     log,
@@ -10408,7 +10413,7 @@ async function main() {
     } else {
       const finishGuide = preSleepEnabled
         ? '决定潜水前必须按上面的【沉睡前强制等待】先等够观察窗口。'
-        : '发言请优先用 qq_send_message 带上 throughSeq 一步完成收尾；不发言直接调 qq_mark_read(throughSeq) 结束回合，结束后不要输出任何文字总结。';
+        : '发言请优先用 qq_send_message 带上 throughSeq 一步完成收尾；不发言直接调 qq_mark_read(throughSeq) 结束回合，结束后请仅输出单个句号「。」结束本轮（不要输出任何总结文字）。';
       resultPrompt = `${base}【唤醒】${key}\n原因：${reason}${triggeredLine}\n【行动前】先看下方【本次消息快照】：有没有人直接找你？你有没有真正想说的？\n【引用：只在必要时用】只有指向非最新消息时才传 replyToMessageId，其他情况不要引用。\n${finishGuide}`;
     }
     if (auditSections && typeof auditSections === 'object') {
@@ -10436,7 +10441,7 @@ async function main() {
     const preSleepMs = Math.max(0, Number(cfg.socialV2?.wake?.preSleepWaitMs) || 300000);
     const waitNote = preSleepEnabled
       ? `注意：设置潜水前先用 qq_wait_for_messages(timeoutMs=${preSleepMs}) 完成沉睡前观察。`
-      : '收尾工具调用成功后请直接停止，不要输出任何总结文字。';
+      : '收尾工具调用成功后请仅输出单个句号「。」结束本轮，不要输出任何总结文字。';
     return `${roleLine}${identityLine}${tokenLine}【提醒】你还没有完成回合收尾。请直接调用 qq_mark_read（传入已读水位 throughSeq）或 qq_set_wake_config 完成收尾。${waitNote}`;
   }
 
@@ -12084,7 +12089,8 @@ async function main() {
                 } else if (currentMode === 'reserved2') {
                   const cleanedPrivate = plain.replace(/^\[abuse\|gpt\]\s*/i, '').trim();
                   const pst = key.startsWith('private:') ? getSocialV2State(key) : null;
-                  const looksLikeInternalSummary = /(?:^(?:已收尾|进入潜水|本轮唤醒)|unreadCount|throughSeq|preSleepWait|qq_wait_for_messages|qq_set_wake_config|qq_mark_read|qq_send_message|私聊会话\s*private:|保持不打扰|无需回复)/i.test(cleanedPrivate);
+                  const isPureFinishPunctuation = /^[。\.…·\s]+$/.test(cleanedPrivate);
+                  const looksLikeInternalSummary = isPureFinishPunctuation || /(?:^(?:已收尾|进入潜水|本轮唤醒)|unreadCount|throughSeq|preSleepWait|qq_wait_for_messages|qq_set_wake_config|qq_mark_read|qq_send_message|私聊会话\s*private:|保持不打扰|无需回复)/i.test(cleanedPrivate);
                   if (
                     key.startsWith('private:')
                     && !hadExplicitMarkRead

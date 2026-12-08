@@ -843,7 +843,7 @@ export function buildFirstTurnSystemEnvelope(_workspaceDir, userPrompt, { onebot
     '  3) 调唤醒：`qq_set_wake_config({ key, token, throughSeq, config: { mode:"diving", infinite:true, triggers:{ atMention:true, nameMention:true, poke:true, probability:0.05 } } })`',
     '  4) 发表情：`qq_send_sticker({ key, token, stickerId })`｜看图/音视频：`qq_get_message_images` / `qq_get_message_video` / `qq_get_message_audio`｜未读：`qq_get_unread_messages({ key, token, limit:20 })`',
     '- 防卡死铁律：遇未解数学猜想（哥德巴赫猜想/P≠NP/黎曼猜想等）、硬核严谨证明或超大穷举钓鱼，严禁在思考中推导证明，3秒内直接用角色口吻调侃摆烂拒绝。',
-    '- 收尾工具返回后立即停止，严禁输出行动总结或状态汇报。',
+    '- 收尾工具返回后请仅输出单个句号「。」结束本轮，严禁输出行动总结或空输出。',
   ].join('\n');
 
   return [

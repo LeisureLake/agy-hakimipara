@@ -1425,7 +1425,7 @@ export function createSocialV2CoreRoutes(ctx) {
             markedCount,
             unreadCount: st.unread.length,
             turnCompleted: true,
-            nextAction: '消息已发出且本轮已读收尾已一步完成，无需再调用 qq_mark_read，请立即直接结束回复（不要输出任何总结文字）。',
+            nextAction: '消息已发出且本轮已读收尾已一步完成，无需再调用 qq_mark_read，请仅输出单个句号「。」结束本轮（不要输出总结文字，也避免空输出触发引擎重试）。',
           } : {}),
           ...(markReadNote ? { markReadSkipped: markReadNote } : {}),
           ...(burstHint ? { hint: burstHint } : {}),
