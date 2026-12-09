@@ -2840,10 +2840,12 @@ async function main() {
       }
       try {
         const st = getSocialV2State(key);
-        if (isSleepingConfigV2(st.wakeConfig) && preSleepWaitBlockedV2(st)) {
-          return { markedRead: false, markedCount: 0 };
-        }
+        const canAutoFinish = !(isSleepingConfigV2(st.wakeConfig) && preSleepWaitBlockedV2(st, key));
         const markedCount = acknowledgeMessagesV2(st, seqNum);
+        if (!canAutoFinish) {
+          saveSocialV2State();
+          return { markedRead: false, markedCount };
+        }
         if (!st.wakeConfig.infinite && !st.wakeConfig.sleepUntil) st.wakeConfig.infinite = true;
         ensureWakeableV2(st, { key });
         st.wakeConfig.confirmedAt = Date.now();
@@ -4569,14 +4571,24 @@ async function main() {
 
   function getGroupRecentMessagesForStyle(groupKey) {
     const key = String(groupKey || '').trim();
-    const m = /^group:(\d{1,20})$/.exec(key);
-    if (!m) return [];
-    const st = socialV2.conversations.get(key);
+    const parsed = parsePlatformKey(key);
+    if (!parsed || parsed.kind !== 'group') return [];
+    const scopedKey = makePlatformKey(parsed.platform, 'group', parsed.id);
+    const st = socialV2.conversations.get(scopedKey)
+      || socialV2.conversations.get(key)
+      || (parsed.platform === 'qq' ? socialV2.conversations.get(`group:${parsed.id}`) : null);
     const liveMsgs = Array.isArray(st?.recentMessages) ? st.recentMessages.slice(-40) : [];
     if (liveMsgs.length >= 6) return liveMsgs;
     try {
-      const l0 = sqliteMemory.listMemberEvents({ groupId: m[1], limit: 40 });
-      const mapped = (Array.isArray(l0) ? l0 : []).reverse().map((ev) => ({
+      const l0 = sqliteMemory.listMemberEvents({ groupId: parsed.id, limit: 40 });
+      const filteredL0 = (Array.isArray(l0) ? l0 : []).filter((ev) => {
+        const evScope = String(ev?.scope || '').trim().toLowerCase();
+        if (parsed.platform === 'wechat') {
+          return evScope === `wechat:group:${parsed.id}`;
+        }
+        return !evScope || evScope === `qq:group:${parsed.id}` || evScope === `group:${parsed.id}`;
+      });
+      const mapped = filteredL0.reverse().map((ev) => ({
         isSelf: Boolean(ev.is_self),
         sender: ev.nickname || String(ev.user_id || ''),
         text: ev.text || '',
@@ -9365,8 +9377,10 @@ async function main() {
     return true; // diving 且不是 anyMessage 都视为“沉睡/潜水”，需要先观察
   }
 
-  function preSleepWaitBlockedV2(st) {
+  function preSleepWaitBlockedV2(st, key = '') {
     if (!st) return false;
+    const effectiveKey = String(key || st?.key || '').trim();
+    if (effectiveKey && isPrivateSessionKey(effectiveKey)) return false;
     const w = cfg.socialV2?.wake ?? {};
     if (w.preSleepWaitEnabled === false) return false;
     if (hasExplicitEndV2(st)) return false;

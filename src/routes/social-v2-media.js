@@ -296,10 +296,10 @@ export function createSocialV2MediaRoutes(ctx) {
         let markedCount = 0;
         if (body.throughSeq !== undefined && body.throughSeq !== null) {
           try {
-            const canAutoFinish = !(ctx.isSleepingConfigV2(st.wakeConfig) && ctx.preSleepWaitBlockedV2(st));
+            const reqSeq = ctx.requestedReadThroughSeqV2(st, body, true);
+            markedCount = ctx.acknowledgeMessagesV2(st, reqSeq);
+            const canAutoFinish = !(ctx.isSleepingConfigV2(st.wakeConfig) && ctx.preSleepWaitBlockedV2(st, key));
             if (canAutoFinish) {
-              const reqSeq = ctx.requestedReadThroughSeqV2(st, body, true);
-              markedCount = ctx.acknowledgeMessagesV2(st, reqSeq);
               if (!st.wakeConfig.infinite && !st.wakeConfig.sleepUntil) st.wakeConfig.infinite = true;
               ctx.ensureWakeableV2(st, { key });
               st.wakeConfig.confirmedAt = Date.now();
@@ -1305,7 +1305,7 @@ export function createSocialV2MediaRoutes(ctx) {
         }
         st.preSleepWaitAccumMs = 0;
       }
-      const preSleepBlocked = ctx.preSleepWaitBlockedV2(st);
+      const preSleepBlocked = ctx.preSleepWaitBlockedV2(st, key);
       const preSleepRemainingMs = preSleepBlocked
         ? Math.max(0, preSleepWaitMs - ((st.lastIncomingAt || 0) ? Date.now() - st.lastIncomingAt : 0))
         : 0;

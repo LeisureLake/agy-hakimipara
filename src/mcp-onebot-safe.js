@@ -82,6 +82,21 @@ function preservePlatformKey(value) {
   return '';
 }
 
+const SELF_KEY_PRESERVED = preservePlatformKey(RAW_SELF_KEY_ENV) || '';
+
+/**
+ * 将合法会话 key 对齐到当前已绑定的 SELF_KEY 形态（例如在 qq:private:<id> 会话里
+ * 模型若传了裸 private:<id>，自动补齐为 qq:private:<id> 再发往桥接，防止 403）。
+ */
+function resolveBoundKey(value) {
+  const preserved = preservePlatformKey(value);
+  if (!preserved) return '';
+  if (SELF_KEY_PRESERVED && SELF_KEY && canonicalKey(preserved) === SELF_KEY) {
+    return SELF_KEY_PRESERVED;
+  }
+  return preserved;
+}
+
 /**
  * 校验一次带 key 的调用是否指向当前会话。
  * 若显式注入了非 QQ 会话身份（如 B站唤醒会话 bili-dm:*），fail-closed 拦截所有 QQ 会话工具以防串台。
@@ -436,7 +451,7 @@ async function legacyReadToolAllowed() {
   return String(status?.mode ?? '') === 'closed-agent';
 }
 
-const server = new McpServer({ name: 'onebot-safe', version: '3.0.9' });
+const server = new McpServer({ name: 'onebot-safe', version: '3.0.10' });
 
 // ── 工具开关必须在**注册期**生效，而不是只在校验期 ──────────────────────────
 //
@@ -520,7 +535,7 @@ function foldArgumentAliases(args, aliases, required = new Set()) {
     if (supplied.some((field) => comparable(args[field]) !== comparable(args[supplied[0]]))) {
       throw new Error(`参数 ${canonical} 与其别名 ${alternatives.join('/')} 冲突，请只传一种写法`);
     }
-    next[canonical] = canonical === 'key' ? (preservePlatformKey(args[supplied[0]]) || args[supplied[0]]) : args[supplied[0]];
+    next[canonical] = canonical === 'key' ? (resolveBoundKey(args[supplied[0]]) || args[supplied[0]]) : args[supplied[0]];
     for (const field of alternatives) delete next[field];
   }
   return next;
@@ -2988,7 +3003,7 @@ server.tool(
     const denied = sharedMemoryKeyGuard(key);
     if (denied) return { content: [{ type: 'text', text: denied }], isError: true };
     try {
-      const q = new URLSearchParams({ key: preservePlatformKey(key) || canonicalSharedMemoryKey(key), keyword });
+      const q = new URLSearchParams({ key: resolveBoundKey(key) || canonicalSharedMemoryKey(key), keyword });
       const data = await agentApi(`/api/socialV2/shared-memory?${q.toString()}`, {
         headers: { 'x-agent-token': token },
       });
@@ -3016,7 +3031,7 @@ server.tool(
       const data = await agentApi('/api/socialV2/shared-memory-add', {
         method: 'POST',
         headers: { 'x-agent-token': token },
-        body: JSON.stringify({ key: preservePlatformKey(key) || canonicalSharedMemoryKey(key), content, visibility, category }),
+        body: JSON.stringify({ key: resolveBoundKey(key) || canonicalSharedMemoryKey(key), content, visibility, category }),
       });
       return { content: [{ type: 'text', text: serializeModelData(data) }] };
     } catch (error) {
@@ -3043,7 +3058,7 @@ if (cfg.socialV2?.tools?.reminders !== false) {
         const data = await agentApi('/api/socialV2/reminders/add', {
           method: 'POST',
           headers: { 'x-agent-token': token },
-          body: JSON.stringify({ key: preservePlatformKey(key) || canonicalKey(key), scheduleType, time, message, date, speakVoice: Boolean(speakVoice) }),
+          body: JSON.stringify({ key: resolveBoundKey(key) || canonicalKey(key), scheduleType, time, message, date, speakVoice: Boolean(speakVoice) }),
         });
         return { content: [{ type: 'text', text: serializeModelData(data) }] };
       } catch (error) {
@@ -3061,7 +3076,7 @@ if (cfg.socialV2?.tools?.reminders !== false) {
     },
     async ({ key, token }) => {
       try {
-        const q = new URLSearchParams({ key: preservePlatformKey(key) || canonicalKey(key) });
+        const q = new URLSearchParams({ key: resolveBoundKey(key) || canonicalKey(key) });
         const data = await agentApi(`/api/socialV2/reminders?${q.toString()}`, {
           headers: { 'x-agent-token': token },
         });
@@ -3085,7 +3100,7 @@ if (cfg.socialV2?.tools?.reminders !== false) {
         const data = await agentApi('/api/socialV2/reminders/remove', {
           method: 'POST',
           headers: { 'x-agent-token': token },
-          body: JSON.stringify({ key: preservePlatformKey(key) || canonicalKey(key), id: String(id || '').trim() }),
+          body: JSON.stringify({ key: resolveBoundKey(key) || canonicalKey(key), id: String(id || '').trim() }),
         });
         return { content: [{ type: 'text', text: serializeModelData(data) }] };
       } catch (error) {
@@ -3106,7 +3121,7 @@ if (cfg.socialV2?.enabled !== false) {
     },
     async ({ key, token, day = 'today' }) => {
       try {
-        const q = new URLSearchParams({ key: preservePlatformKey(key) || canonicalKey(key), day });
+        const q = new URLSearchParams({ key: resolveBoundKey(key) || canonicalKey(key), day });
         const data = await agentApi(`/api/socialV2/schedule-view?${q.toString()}`, {
           headers: { 'x-agent-token': token },
         });
@@ -3133,7 +3148,7 @@ if (cfg.socialV2?.enabled !== false) {
     },
     async ({ key, token, activity, start, end, scene, outfit, outfitNote, reason }) => {
       try {
-        const payload = { key: preservePlatformKey(key) || canonicalKey(key), activity };
+        const payload = { key: resolveBoundKey(key) || canonicalKey(key), activity };
         if (start !== undefined) payload.start = start;
         if (end !== undefined) payload.end = end;
         if (scene !== undefined) payload.scene = scene;

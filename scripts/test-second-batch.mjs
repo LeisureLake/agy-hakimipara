@@ -9229,7 +9229,7 @@ test('bridge scope regression: seedContactsCacheFromDisk 定义于 startConsoleS
 test('mcp-onebot-safe preservePlatformKey: 保留 qq:/wechat: 前缀避免发往桥接报 agent token 无效', () => {
   const mcpSrc = fs.readFileSync(path.join(process.cwd(), 'src', 'mcp-onebot-safe.js'), 'utf8');
   assert.match(mcpSrc, /function preservePlatformKey\(value\)/);
-  assert.match(mcpSrc, /next\[canonical\]\s*=\s*canonical === 'key'\s*\?\s*\(preservePlatformKey\(args\[supplied\[0\]\]\)\s*\|\|\s*args\[supplied\[0\]\]\)/);
+  assert.match(mcpSrc, /next\[canonical\]\s*=\s*canonical === 'key'\s*\?\s*\((?:preservePlatformKey|resolveBoundKey)\(args\[supplied\[0\]\]\)\s*\|\|\s*args\[supplied\[0\]\]\)/);
   assert.doesNotMatch(mcpSrc, /new URLSearchParams\(\{\s*key:\s*canonical(?:SharedMemory)?Key\(key\)/);
 
   const fnMatch = mcpSrc.match(/function preservePlatformKey\(value\)\s*\{[\s\S]*?\n\}/);
@@ -9286,4 +9286,50 @@ test('v3.0.9 hotfix regressions: agy-client createHash, state-acl path import & 
       );
     }
   }
+});
+
+test('v3.0.10 regressions: private preSleepWait bypass, send-message throughSeq advance, groupStyle multi-platform & resolveBoundKey', () => {
+  const bridgeSrc = fs.readFileSync(path.join(process.cwd(), 'src', 'bridge.js'), 'utf8');
+  const coreSrc = fs.readFileSync(path.join(process.cwd(), 'src', 'routes', 'social-v2-core.js'), 'utf8');
+  const mediaSrc = fs.readFileSync(path.join(process.cwd(), 'src', 'routes', 'social-v2-media.js'), 'utf8');
+  const mcpSrc = fs.readFileSync(path.join(process.cwd(), 'src', 'mcp-onebot-safe.js'), 'utf8');
+
+  // 1. preSleepWaitBlockedV2 必须放行私聊，且所有调用点均传入 key
+  assert.match(
+    bridgeSrc,
+    /function preSleepWaitBlockedV2\(st,\s*key\s*=\s*''\)\s*\{[\s\S]{0,160}isPrivateSessionKey\(effectiveKey\)/,
+  );
+  for (const [label, src] of [['bridge.js', bridgeSrc], ['social-v2-core.js', coreSrc], ['social-v2-media.js', mediaSrc]]) {
+    assert.doesNotMatch(src, /preSleepWaitBlockedV2\(st\)/, `${label} 不得存在未传 key 的 preSleepWaitBlockedV2(st) 调用`);
+  }
+
+  // 2. send-message 在通过 throughSeq 校验时，即使 !canAutoFinish 也必须先推进 acknowledgeMessagesV2
+  const sendMsgIdx = coreSrc.indexOf("url.pathname === '/api/socialV2/send-message'");
+  assert.ok(sendMsgIdx > 0);
+  const sendMsgTail = coreSrc.slice(sendMsgIdx, sendMsgIdx + 22000);
+  const ackIdx = sendMsgTail.indexOf('markedCount = ctx.acknowledgeMessagesV2(st, reqSeq);');
+  const autoIdx = sendMsgTail.indexOf('const canAutoFinish =');
+  assert.ok(ackIdx > 0 && autoIdx > 0 && ackIdx < autoIdx, 'send-message 应先推进已读水位再判定 canAutoFinish');
+
+  // 3. getGroupRecentMessagesForStyle 支持 qq:group: / wechat:group: 并按 scope 严格隔离
+  const styleFnIdx = bridgeSrc.indexOf('function getGroupRecentMessagesForStyle(groupKey)');
+  assert.ok(styleFnIdx > 0);
+  const styleFnBody = bridgeSrc.slice(styleFnIdx, styleFnIdx + 1200);
+  assert.match(styleFnBody, /parsePlatformKey\(key\)/);
+  assert.match(styleFnBody, /wechat:group:\$\{parsed\.id\}/);
+  assert.match(styleFnBody, /qq:group:\$\{parsed\.id\}/);
+
+  // 4. resolveBoundKey 将同 QQ 会话的裸 key 自动对齐到 qq: 前缀，且隔离 wechat:
+  const fnMatch = mcpSrc.match(/function resolveBoundKey\(value\)\s*\{[\s\S]*?\n\}/);
+  const preserveMatch = mcpSrc.match(/function preservePlatformKey\(value\)\s*\{[\s\S]*?\n\}/);
+  const canonMatch = mcpSrc.match(/function canonicalKey\(value\)\s*\{[\s\S]*?\n\}/);
+  assert.ok(fnMatch && preserveMatch && canonMatch);
+  const ctx = {};
+  vm.runInNewContext(
+    `${canonMatch[0]}\n${preserveMatch[0]}\nconst SELF_KEY = canonicalKey('qq:private:3900487628');\nconst SELF_KEY_PRESERVED = preservePlatformKey('qq:private:3900487628');\n${fnMatch[0]}\nthis.resolveBoundKey = resolveBoundKey;`,
+    ctx,
+  );
+  assert.equal(ctx.resolveBoundKey('private:3900487628'), 'qq:private:3900487628');
+  assert.equal(ctx.resolveBoundKey('qq:private:3900487628'), 'qq:private:3900487628');
+  assert.equal(ctx.resolveBoundKey('wechat:private:3900487628'), 'wechat:private:3900487628');
 });

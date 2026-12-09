@@ -1176,7 +1176,7 @@ export function createSocialV2CoreRoutes(ctx) {
       const throughSeq = ctx.requestedReadThroughSeqV2(st, body, !!req.headers['x-agent-token']);
       // 如果当前已经是“潜水”唤醒配置，且最近还有对话/刚被唤醒，不允许用 mark_read 直接回到潜水；
       // 必须先等够沉睡前观察窗口，避免“聊两句又去潜水”。
-      if (ctx.isSleepingConfigV2(st.wakeConfig) && ctx.preSleepWaitBlockedV2(st)) {
+      if (ctx.isSleepingConfigV2(st.wakeConfig) && ctx.preSleepWaitBlockedV2(st, key)) {
         const preSleepMs = Math.max(0, Number(ctx.cfg.socialV2?.wake?.preSleepWaitMs) || 300000);
         const remaining = Math.max(0, preSleepMs - ((st.lastIncomingAt || 0) ? Date.now() - st.lastIncomingAt : 0));
         const remainMin = Math.ceil(remaining / 60000);
@@ -1329,7 +1329,7 @@ export function createSocialV2CoreRoutes(ctx) {
         }
       }
       // 沉睡前强制观察窗口：除非对方明确结束、或已经安静/等待足够时间，否则不允许 AI 聊两句就设置潜水。
-      if (ctx.isSleepingConfigV2(next) && ctx.preSleepWaitBlockedV2(st)) {
+      if (ctx.isSleepingConfigV2(next) && ctx.preSleepWaitBlockedV2(st, key)) {
         const preSleepMs = Math.max(0, Number(ctx.cfg.socialV2?.wake?.preSleepWaitMs) || 300000);
         const remaining = Math.max(0, preSleepMs - ((st.lastIncomingAt || 0) ? Date.now() - st.lastIncomingAt : 0));
         const remainMin = Math.ceil(remaining / 60000);
@@ -1965,10 +1965,10 @@ export function createSocialV2CoreRoutes(ctx) {
         let markReadNote = '';
         if (body.throughSeq !== undefined && body.throughSeq !== null && sentMessages.length > 0) {
           try {
-            const canAutoFinish = !(ctx.isSleepingConfigV2(st.wakeConfig) && ctx.preSleepWaitBlockedV2(st));
+            const reqSeq = ctx.requestedReadThroughSeqV2(st, body, !!req.headers['x-agent-token']);
+            markedCount = ctx.acknowledgeMessagesV2(st, reqSeq);
+            const canAutoFinish = !(ctx.isSleepingConfigV2(st.wakeConfig) && ctx.preSleepWaitBlockedV2(st, key));
             if (canAutoFinish) {
-              const reqSeq = ctx.requestedReadThroughSeqV2(st, body, !!req.headers['x-agent-token']);
-              markedCount = ctx.acknowledgeMessagesV2(st, reqSeq);
               if (!st.wakeConfig.infinite && !st.wakeConfig.sleepUntil) st.wakeConfig.infinite = true;
               ctx.ensureWakeableV2(st, { key });
               st.wakeConfig.confirmedAt = Date.now();
@@ -1976,6 +1976,8 @@ export function createSocialV2CoreRoutes(ctx) {
               ctx.cancelReplyCheckV2(key);
               ctx.markReadCalledKeys.add(key);
               autoMarkedRead = true;
+            } else {
+              markReadNote = '已推进已读水位，但群聊尚在沉睡前观察窗口内，暂未自动进入沉睡';
             }
           } catch (markErr) {
             // 隔离保护：文字消息已成功发出，绝不能因 throughSeq 传错（如误传 QQ messageId）返回 500 导致模型重发复读！
@@ -2066,7 +2068,11 @@ export function createSocialV2CoreRoutes(ctx) {
             unreadCount: st.unread.length,
             turnCompleted: true,
             nextAction: '消息已发出且本轮已读收尾已一步完成，无需再调用 qq_mark_read，请仅输出单个句号「。」结束本轮（不要输出总结文字，也避免空输出触发引擎重试）。',
-          } : {}),
+          } : (markedCount > 0 ? {
+            waterMarkAdvanced: true,
+            markedCount,
+            unreadCount: st.unread.length,
+          } : {})),
           ...(markReadNote ? { markReadSkipped: markReadNote } : {}),
           ...(burstHint ? { hint: burstHint } : {}),
           ...(spaceWarn ? { warn: spaceWarn } : {}),
