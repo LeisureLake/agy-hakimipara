@@ -164,7 +164,29 @@ export function loadSlang(file, { onCorrupt } = {}) {
     onCorrupt?.(message);
     throw new Error(message);
   }
-  return parsed.map(normalizeSlangEntry).filter((e) => e.content);
+  let entries;
+  let migrated = false;
+  try {
+    entries = [];
+    for (const rawItem of parsed) {
+      const normalized = normalizeSlangEntry(rawItem);
+      if (!normalized?.content) continue;
+      if (rawItem && typeof rawItem === 'object') {
+        const rawScope = String(rawItem.scope ?? '').trim();
+        if (rawScope.startsWith(SCOPE_QUARANTINE) && !String(normalized.scope).startsWith(SCOPE_QUARANTINE)) {
+          migrated = true;
+        }
+      }
+      entries.push(normalized);
+    }
+  } catch (error) {
+    throw error;
+  }
+  if (migrated) {
+    // 一次性将历史误隔离的 invalid:qq:... / invalid:wechat:... 黑话作用域修复落盘
+    try { saveSlang(file, entries); } catch {}
+  }
+  return entries;
 }
 
 export function saveSlang(file, entries, { max = SLANG_MAX_ENTRIES } = {}) {
@@ -281,14 +303,41 @@ export function buildSlangContext(entries, max = 8, currentKey = '') {
 const SCOPE_QUARANTINE = 'invalid:';
 const QUARANTINED_SCOPE_MAX = SCOPE_QUARANTINE.length + 40;
 
-/** 归一化黑话条目的会话归属：`'global'` 或 `'group:<id>'` / `'private:<id>'`；无法识别时隔离。 */
+/**
+ * 解析合法的黑话会话归属：
+ * - `group:<id>` / `qq:group:<id>` / `private:<id>` / `qq:private:<id>` -> `group:<id>` / `private:<id>`
+ * - `wechat:group:<id>` / `wechat:private:<id>` -> `wechat:<kind>:<id>`（与 QQ 数字 ID 严格隔离）
+ */
+function parseValidSlangScope(raw) {
+  const s = String(raw ?? '').trim();
+  const qqMatch = /^(?:qq:)?(group|private):(\d{1,20})$/.exec(s);
+  if (qqMatch) {
+    const id = Number(qqMatch[2]);
+    if (Number.isSafeInteger(id) && id > 0) return `${qqMatch[1]}:${id}`;
+    return '';
+  }
+  const wxMatch = /^wechat:(group|private):(\d{1,20})$/.exec(s);
+  if (wxMatch) {
+    const id = Number(wxMatch[2]);
+    if (Number.isSafeInteger(id) && id > 0) return `wechat:${wxMatch[1]}:${id}`;
+  }
+  return '';
+}
+
+/** 归一化黑话条目的会话归属：`'global'`、`'group:<id>'`/`'private:<id>'` 或 `'wechat:<kind>:<id>'`；无法识别时隔离，并自动修复历史 `invalid:qq:`/`invalid:wechat:` 误隔离条目。 */
 export function normalizeSlangScope(value) {
   const s = String(value ?? '').trim();
   if (!s || s === 'global') return 'global';
-  if (s.startsWith(SCOPE_QUARANTINE)) return s.slice(0, QUARANTINED_SCOPE_MAX);
-  const m = /^(group|private):(\d{1,20})$/.exec(s);
-  const id = m ? Number(m[2]) : 0;
-  if (m && Number.isSafeInteger(id) && id > 0) return `${m[1]}:${id}`;
+  if (s.startsWith(SCOPE_QUARANTINE)) {
+    const inner = s.slice(SCOPE_QUARANTINE.length);
+    if (/^(?:qq|wechat):/.test(inner)) {
+      const recovered = parseValidSlangScope(inner);
+      if (recovered) return recovered;
+    }
+    return s.slice(0, QUARANTINED_SCOPE_MAX);
+  }
+  const parsed = parseValidSlangScope(s);
+  if (parsed) return parsed;
   return `${SCOPE_QUARANTINE}${s.slice(0, 40)}`;
 }
 

@@ -165,9 +165,9 @@ const ROOT = RUNTIME_PATHS.dataDir;
 const PLUGIN_VERSION = (() => {
   try {
     const pkg = JSON.parse(fs.readFileSync(path.join(CODE_ROOT, 'package.json'), 'utf8'));
-    return String(pkg?.version || '').trim() || '3.0.5';
+    return String(pkg?.version || '').trim() || '3.0.6';
   } catch {
-    return '3.0.5';
+    return '3.0.6';
   }
 })();
 let _cachedConsoleAssetVer = null;

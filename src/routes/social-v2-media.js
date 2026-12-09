@@ -1036,9 +1036,14 @@ export function createSocialV2MediaRoutes(ctx) {
       if (!ctx.stickerEnabled()) { sendJson({ ok: false, error: '表情包体系已关闭' }, 403); return true; }
       const key = String(url.searchParams.get('key') ?? '').trim();
       const query = String(url.searchParams.get('query') ?? '').trim();
+      const pack = String(url.searchParams.get('pack') ?? '').trim();
+      const isAgent = Boolean(req.headers['x-agent-token']);
+      const compact = isAgent || url.searchParams.get('compact') === 'true' || url.searchParams.get('compact') === '1';
       const maxCount = Math.max(1, Number(ctx.cfg.socialV2?.sticker?.maxListCount) || 250);
       const rawCount = url.searchParams.get('count') ?? url.searchParams.get('limit');
-      const count = Math.min(500, Math.max(1, Math.min(Number(rawCount) || 30, maxCount)));
+      const count = compact
+        ? Math.min(Math.min(maxCount, 40), Math.max(1, Number(rawCount) || (query ? 15 : 20)))
+        : Math.min(500, Math.max(1, Math.min(Number(rawCount) || 30, maxCount)));
       // GET 上**不再支持** refresh：强制同步是有副作用的写操作（拉 OneBot 收藏表情并落盘），
       // 挂在 GET 上会绕开「非 GET 必须 application/json + 同源 Origin」的 CSRF 防护。
       // 需要强制同步时请用同一路径的 POST，或控制台的 POST /api/stickers/sync。
@@ -1052,7 +1057,7 @@ export function createSocialV2MediaRoutes(ctx) {
         const visible = typeof ctx.getVisibleStickerEntries === 'function'
           ? ctx.getVisibleStickerEntries(synced?.entries ?? ctx.stickerEntries, key)
           : filterStickerEntries(synced?.entries ?? ctx.stickerEntries, { includeBuiltin: ctx.cfg.socialV2?.sticker?.includeBuiltinStickers !== false, currentKey: key });
-        const list = formatStickerList(visible, query, count, key);
+        const list = formatStickerList(visible, query, count, key, compact ? { pack, compact: true, maxChars: 6000 } : { pack });
         sendJson({ ok: true, key, ...list, syncedAt: synced?.syncedAt ?? ctx.stickerSyncedAt, fromCache: synced?.fromCache ?? false });
       } catch (error) {
         sendJson({ ok: false, error: `获取表情列表失败：${error?.message ?? error}` }, 500);
@@ -1064,9 +1069,14 @@ export function createSocialV2MediaRoutes(ctx) {
       const body = await readBody();
       const key = String(body.key ?? '').trim();
       const query = String(body.query ?? '').trim();
+      const pack = String(body.pack ?? '').trim();
+      const isAgent = Boolean(req.headers['x-agent-token']);
+      const compact = isAgent || body.compact === true;
       const maxCount = Math.max(1, Number(ctx.cfg.socialV2?.sticker?.maxListCount) || 250);
       const rawCount = body.count ?? body.limit;
-      const count = Math.min(500, Math.max(1, Math.min(Number(rawCount) || 30, maxCount)));
+      const count = compact
+        ? Math.min(Math.min(maxCount, 40), Math.max(1, Number(rawCount) || (query ? 15 : 20)))
+        : Math.min(500, Math.max(1, Math.min(Number(rawCount) || 30, maxCount)));
       let force = body.refresh === true;
       if (!key) { sendJson({ ok: false, error: 'key 不能为空' }, 400); return true; }
       if (req.headers['x-agent-token'] && !ctx.agentTokenOk(key, req.headers['x-agent-token'])) { sendJson({ ok: false, error: 'agent token 无效' }, 403); return true; }
@@ -1083,7 +1093,7 @@ export function createSocialV2MediaRoutes(ctx) {
         const visible = typeof ctx.getVisibleStickerEntries === 'function'
           ? ctx.getVisibleStickerEntries(synced?.entries ?? ctx.stickerEntries, key)
           : filterStickerEntries(synced?.entries ?? ctx.stickerEntries, { includeBuiltin: ctx.cfg.socialV2?.sticker?.includeBuiltinStickers !== false, currentKey: key });
-        const list = formatStickerList(visible, query, count, key);
+        const list = formatStickerList(visible, query, count, key, compact ? { pack, compact: true, maxChars: 6000 } : { pack });
         sendJson({ ok: true, key, ...list, syncedAt: synced?.syncedAt ?? ctx.stickerSyncedAt, fromCache: synced?.fromCache ?? false });
       } catch (error) {
         sendJson({ ok: false, error: `获取表情列表失败：${error?.message ?? error}` }, 500);
@@ -1093,6 +1103,7 @@ export function createSocialV2MediaRoutes(ctx) {
     // 管理端表情库接口（控制台）
     if (req.method === 'GET' && url.pathname === '/api/stickers') {
       const query = String(url.searchParams.get('query') ?? '').trim();
+      const pack = String(url.searchParams.get('pack') ?? '').trim();
       const maxCount = Math.max(1, Number(ctx.cfg.socialV2?.sticker?.maxListCount) || 250);
       const rawCount = url.searchParams.get('count') ?? url.searchParams.get('limit');
       const count = Math.min(500, Math.max(1, Math.min(Number(rawCount) || 30, maxCount)));
@@ -1102,7 +1113,7 @@ export function createSocialV2MediaRoutes(ctx) {
         const visible = typeof ctx.getVisibleStickerEntries === 'function'
           ? ctx.getVisibleStickerEntries(synced?.entries ?? ctx.stickerEntries)
           : filterStickerEntries(synced?.entries ?? ctx.stickerEntries, { includeBuiltin: ctx.cfg.socialV2?.sticker?.includeBuiltinStickers !== false });
-        const list = formatStickerList(visible, query, count);
+        const list = formatStickerList(visible, query, count, '', { pack });
         sendJson({ ok: true, ...list, syncedAt: synced?.syncedAt ?? ctx.stickerSyncedAt, fromCache: synced?.fromCache ?? false, writable: ctx.stickerStoreWritable });
       } catch (error) {
         sendJson({ ok: false, error: `获取表情失败：${error?.message ?? error}` }, 500);

@@ -173,17 +173,52 @@ const NOTE_SCOPE_QUARANTINE = 'invalid:';
 const QUARANTINED_NOTE_SCOPE_MAX = NOTE_SCOPE_QUARANTINE.length + 40;
 
 /**
- * 归一化备注的会话归属：`'global'` 或 `'group:<id>'` / `'private:<id>'`。
+ * 解析合法的备注会话归属（内部辅助）：
+ * - `group:<id>` / `qq:group:<id>` / `private:<id>` / `qq:private:<id>` -> `group:<id>` / `private:<id>`
+ * - `wechat:group:<id>` / `wechat:private:<id>` -> `wechat:<kind>:<id>`（与 QQ 数字 ID 严格隔离）
+ */
+function parseValidNoteScope(raw) {
+  const s = String(raw ?? '').trim();
+  const qqMatch = /^(?:qq:)?(group|private):(\d{1,20})$/.exec(s);
+  if (qqMatch) {
+    const id = Number(qqMatch[2]);
+    if (Number.isSafeInteger(id) && id > 0) return `${qqMatch[1]}:${id}`;
+    return '';
+  }
+  const wxMatch = /^wechat:(group|private):(\d{1,20})$/.exec(s);
+  if (wxMatch) {
+    const id = Number(wxMatch[2]);
+    if (Number.isSafeInteger(id) && id > 0) return `wechat:${wxMatch[1]}:${id}`;
+  }
+  return '';
+}
+
+/**
+ * 判断隔离态 scope 是否属于历史 `qq:`/`wechat:` 前缀误隔离条目（可自动迁移恢复）。
+ */
+function recoverQuarantinedNoteScope(rawScope) {
+  const s = String(rawScope ?? '').trim();
+  if (!s.startsWith(NOTE_SCOPE_QUARANTINE)) return '';
+  const inner = s.slice(NOTE_SCOPE_QUARANTINE.length);
+  if (!/^(?:qq|wechat):/.test(inner)) return '';
+  return parseValidNoteScope(inner);
+}
+
+/**
+ * 归一化备注的会话归属：`'global'`、`'group:<id>'`/`'private:<id>'` 或 `'wechat:group:<id>'`/`'wechat:private:<id>'`。
  * 缺失/空值沿用旧语义视为 `'global'`；**无法识别**的值一律隔离（fail-closed），
- * 且归一化保持幂等，避免加载时再次写回全局。
+ * 历史因平台前缀被误隔离为 `invalid:qq:...` / `invalid:wechat:...` 的合法作用域会自动恢复，其余隔离值保持幂等。
  */
 export function normalizeNoteScope(value) {
   const s = String(value ?? '').trim();
   if (!s || s === 'global') return 'global';
-  if (s.startsWith(NOTE_SCOPE_QUARANTINE)) return s.slice(0, QUARANTINED_NOTE_SCOPE_MAX);
-  const m = /^(group|private):(\d{1,20})$/.exec(s);
-  const id = m ? Number(m[2]) : 0;
-  if (m && Number.isSafeInteger(id) && id > 0) return `${m[1]}:${id}`;
+  if (s.startsWith(NOTE_SCOPE_QUARANTINE)) {
+    const recovered = recoverQuarantinedNoteScope(s);
+    if (recovered) return recovered;
+    return s.slice(0, QUARANTINED_NOTE_SCOPE_MAX);
+  }
+  const parsed = parseValidNoteScope(s);
+  if (parsed) return parsed;
   return `${NOTE_SCOPE_QUARANTINE}${s.slice(0, 40)}`;
 }
 
@@ -216,14 +251,36 @@ export function loadStickerStore(file) {
     if (error?.code === 'ENOENT') return []; // 还没有库文件 = 首次使用
     throw new Error(`表情库读取失败（${error?.message ?? error}）`);
   }
+  let entries;
+  let migrated = false;
   try {
     if (text.charCodeAt(0) === 0xfeff) text = text.slice(1);
     const parsed = JSON.parse(text);
     if (!Array.isArray(parsed)) throw new Error('顶层不是数组');
-    return parsed.map(normalizeStickerEntry).filter(Boolean);
+    entries = [];
+    for (const rawItem of parsed) {
+      const normalized = normalizeStickerEntry(rawItem);
+      if (!normalized) continue;
+      if (rawItem && typeof rawItem === 'object') {
+        const rawNote = String(rawItem.noteScope ?? '').trim();
+        const rawCollected = String(rawItem.collectedScope ?? '').trim();
+        if (
+          (rawNote.startsWith(NOTE_SCOPE_QUARANTINE) && !String(normalized.noteScope).startsWith(NOTE_SCOPE_QUARANTINE))
+          || (rawCollected.startsWith(NOTE_SCOPE_QUARANTINE) && !String(normalized.collectedScope || '').startsWith(NOTE_SCOPE_QUARANTINE))
+        ) {
+          migrated = true;
+        }
+      }
+      entries.push(normalized);
+    }
   } catch (error) {
     throw new Error(`表情库内容损坏（${error?.message ?? error}），已拒绝按空库继续以免覆盖已有收藏`);
   }
+  if (migrated) {
+    // 一次性把历史误隔离的 invalid:qq:... / invalid:wechat:... 作用域修复落盘；写回失败不阻断只读加载
+    try { saveStickerStore(file, entries); } catch {}
+  }
+  return entries;
 }
 
 export function saveStickerStore(file, entries) {
@@ -484,22 +541,82 @@ function interleaveStickerPacks(items) {
 }
 
 // 先净化再搜索，防止通过 query 的命中数探测其他会话的私有备注。
-// 不指定 currentKey 的管理端保留查看完整库的能力。
-export function formatStickerList(entries, query = '', limit = 120, currentKey = '') {
+// 不指定 currentKey 的管理端保留查看完整库的能力；compact=true 时为模型端精简字段并控制字符预算防宿主截断。
+export function formatStickerList(entries, query = '', limit = 120, currentKey = '', options = {}) {
+  const opts = options && typeof options === 'object' ? options : {};
+  const compact = opts.compact === true;
+  const maxChars = Math.max(0, Number(opts.maxChars) || 0);
+  const packFilter = String(opts.pack ?? '').trim().toLowerCase();
+
   const list = (Array.isArray(entries) ? entries : []).map((e) => stickerForScope(e, currentKey)).filter(Boolean);
+  const packs = {};
+  for (const e of list) {
+    const p = getStickerPack(e).toLowerCase() || 'custom';
+    packs[p] = (packs[p] || 0) + 1;
+  }
+
+  const packFiltered = (packFilter && packFilter !== 'all' && packFilter !== '*')
+    ? list.filter((e) => getStickerPack(e).toLowerCase() === packFilter)
+    : list;
+
   const q = String(query ?? '').trim().toLowerCase();
   const filtered = q
-    ? list.filter((e) => {
-        const haystack = [e.desc, e.localNote, e.usage, e.id, e.resId, e.md5, ...(e.tags || [])].join(' ').toLowerCase();
+    ? packFiltered.filter((e) => {
+        const haystack = [e.desc, e.localNote, e.usage, e.id, e.resId, e.md5, getStickerPack(e), ...(e.tags || [])].join(' ').toLowerCase();
         return haystack.includes(q);
       })
-    : interleaveStickerPacks(list);
-  const max = Math.max(1, Math.min(500, Number(limit) || 120));
-  const items = filtered.slice(0, max).map((e) => ({
+    : interleaveStickerPacks(packFiltered);
+
+  const defaultLimit = compact ? 20 : 120;
+  const max = Math.max(1, Math.min(500, Number(limit) || defaultLimit));
+  const sliced = filtered.slice(0, max);
+
+  let items = [];
+  let budgetTruncated = false;
+  if (compact) {
+    let usedChars = 0;
+    for (const e of sliced) {
+      const desc = truncateText(e.desc || '', 80);
+      const localNote = truncateText(e.localNote || '', 80);
+      const usage = truncateText(e.usage || '', 80);
+      const tags = Array.isArray(e.tags) ? e.tags.slice(0, 6) : [];
+      const item = {
+        id: e.id,
+        pack: getStickerPack(e),
+        ...(desc ? { desc } : {}),
+        ...(localNote ? { localNote } : {}),
+        ...(tags.length > 0 ? { tags } : {}),
+        ...(usage ? { usage } : {}),
+      };
+      if (maxChars > 0) {
+        const len = JSON.stringify(item).length + 2;
+        if (items.length > 0 && (usedChars + len) > maxChars) {
+          budgetTruncated = true;
+          break;
+        }
+        usedChars += len;
+      }
+      items.push(item);
+    }
+    const isTruncated = filtered.length > items.length || budgetTruncated;
+    return {
+      total: list.length,
+      matched: filtered.length,
+      returned: items.length,
+      truncated: isTruncated,
+      ...(packFilter && packFilter !== 'all' && packFilter !== '*' ? { pack: packFilter } : {}),
+      packs,
+      stickers: items,
+      ...(isTruncated ? { hint: '结果已精简截断，请传 query 或 pack（见 packs 分组）缩小范围，勿读取外部截断文件' } : {}),
+    };
+  }
+
+  items = sliced.map((e) => ({
     id: e.id,
     resId: e.resId,
     md5: e.md5,
     url: e.url,
+    pack: getStickerPack(e),
     desc: e.desc || '',
     localNote: e.localNote || '',
     tags: e.tags || [],
@@ -512,6 +629,8 @@ export function formatStickerList(entries, query = '', limit = 120, currentKey =
     total: list.length,
     matched: filtered.length,
     truncated: filtered.length > max,
+    ...(packFilter && packFilter !== 'all' && packFilter !== '*' ? { pack: packFilter } : {}),
+    packs,
     stickers: items
   };
 }

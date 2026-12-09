@@ -399,7 +399,7 @@ async function legacyReadToolAllowed() {
   return String(status?.mode ?? '') === 'closed-agent';
 }
 
-const server = new McpServer({ name: 'onebot-safe', version: '3.0.5' });
+const server = new McpServer({ name: 'onebot-safe', version: '3.0.6' });
 
 // ── 工具开关必须在**注册期**生效，而不是只在校验期 ──────────────────────────
 //
@@ -1677,25 +1677,34 @@ if (cfg.socialV2?.tools?.getImages !== false) {
 if (cfg.socialV2?.sticker?.enabled !== false && cfg.socialV2?.tools?.listStickers !== false) {
   server.tool(
     'qq_list_stickers',
-    '查看可用表情包列表（开箱内置 206 张贴图：Gemini猫娘 54 张 + 哈基米 64 张 + Gemini Flash 配字表情 88 张，并自动合并 QQ 账号收藏表情）：包含 id、备注 desc、标签 tags、用法 usage 等。可通过 query 按情绪/场景/角色搜索（如 "开心"、"无语"、"傲娇"、"猫娘"、"哈基米"、"摸鱼"）；直接将返回的 id（如 local:gemini-neko/...）传给 qq_send_sticker 即可发出。无备注的 QQ 收藏表情可先调用 qq_get_sticker_image 看图理解，再用 qq_sticker_note 记下含义。',
+    '查看可用表情包列表（开箱内置 206 张贴图：Gemini猫娘 54 张 + 哈基米 64 张 + Gemini Flash 配字表情 88 张，并自动合并 QQ 账号收藏表情）：返回精简字段（id、pack、desc、localNote、tags、usage）及各分组数量 packs，避免响应过长被宿主截断。可通过 query 按情绪/场景/角色搜索，或传 pack 按分组筛选（如 qq / gemini-neko / hakimi / gemini-flash / collected / custom）；直接将返回的 id传给 qq_send_sticker 即可发出。无备注的 QQ 收藏表情可先调用 qq_get_sticker_image 看图理解，再用 qq_sticker_note 记下含义。',
     {
       key: z.string().describe('会话 key，格式 group:群号 或 private:QQ号'),
       token: z.string().describe('会话令牌（见唤醒提示中的【会话令牌】）'),
       query: z.string().optional().describe('可选搜索词，按情绪/场景/备注/标签过滤（如 开心 / 无语 / 震惊 / 猫娘 / 哈基米）'),
-      count: z.number().optional().describe('最多返回条数，默认 30（带搜索词时 20），受 socialV2.sticker.maxListCount 配置上限约束'),
+      pack: z.string().optional().describe('可选分组筛选，如 qq / gemini-neko / hakimi / gemini-flash / collected / custom'),
+      count: z.number().optional().describe('最多返回条数，默认 20（带搜索词时 15），单次最多 40（精简防截断）'),
       limit: z.number().optional().describe('count 的兼容别名，最多返回条数'),
       refresh: z.boolean().optional().describe('是否强制从 QQ 重新同步收藏表情，默认 false（走缓存）')
     },
-    async ({ key, token, query, count, limit, refresh }) => {
+    async ({ key, token, query, pack, count, limit, refresh }) => {
       try {
         // 强制同步走 POST：GET 上的 refresh 参数会让「读接口」产生写副作用
         // （真的去问 OneBot 拉收藏表情并落盘 state/stickers.json），
         // 从而绕开控制台对所有非 GET 请求的 CSRF 防护（一个 <img src=...> 就能触发）。
-        const effectiveCount = count ?? limit ?? (query ? 20 : 30);
+        const effectiveCount = count ?? limit ?? (query ? 15 : 20);
         const data = await agentApi('/api/socialV2/sticker-list', {
           method: 'POST',
           headers: { 'x-agent-token': token },
-          body: JSON.stringify({ key, query: query ? String(query) : '', count: effectiveCount, refresh: refresh === true, token })
+          body: JSON.stringify({
+            key,
+            query: query ? String(query) : '',
+            pack: pack ? String(pack).trim() : '',
+            count: effectiveCount,
+            compact: true,
+            refresh: refresh === true,
+            token
+          })
         });
         return { content: [{ type: 'text', text: serializeModelData(data) }] };
       } catch (error) {

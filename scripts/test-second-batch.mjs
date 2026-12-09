@@ -39,7 +39,7 @@ import {
 } from '../src/message-merge.js';
 import { checkPluginUpdate, clearLocalVersionInfoCache, copyTreeSafeSync, getLocalVersionInfo, parseGitProgressChunk, performOnlineUpdate } from '../src/self-updater.js';
 import { createTokenLedger } from '../src/token-ledger.js';
-import { loadSlang } from '../src/slang-learner.js';
+import { loadSlang, normalizeSlangScope, slangScopeVisible } from '../src/slang-learner.js';
 import { attachOneBotEventDispatch } from '../src/events/onebot-dispatch.js';
 import { clearImageSearchCache, parseBingImagesHtml, webImageSearch } from '../src/web-search.js';
 import { createExtensionManager } from '../src/extensions-loader.js';
@@ -52,7 +52,10 @@ import {
   getStickerPrivacyScope,
   inferStickerPack,
   isBuiltinStickerEntry,
+  loadStickerStore,
   mergeStickerLibrary,
+  normalizeNoteScope,
+  noteScopeVisible,
   stickerForScope,
 } from '../src/sticker-lib.js';
 import { createExtensionsAndStickersRoutes } from '../src/routes/extensions-and-stickers.js';
@@ -8156,4 +8159,159 @@ test('updater preserves existing user roles/custom role cards and runs pre-updat
   } finally {
     try { fs.rmSync(tmpBase, { recursive: true, force: true, maxRetries: 5, retryDelay: 40 }); } catch {}
   }
+});
+
+test('sticker-lib & slang-learner: 兼容 qq:/wechat: 前缀并自动迁移误隔离 invalid:qq: 条目', async () => {
+  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'hakimi-scope-fix-'));
+  try {
+    // 1. normalizeNoteScope / noteScopeVisible 兼容性与跨平台隔离
+    assert.equal(normalizeNoteScope('qq:group:12345'), 'group:12345');
+    assert.equal(normalizeNoteScope('group:12345'), 'group:12345');
+    assert.equal(normalizeNoteScope('qq:private:10001'), 'private:10001');
+    assert.equal(normalizeNoteScope('wechat:group:12345'), 'wechat:group:12345');
+    assert.equal(normalizeNoteScope('wechat:private:10001'), 'wechat:private:10001');
+
+    assert.equal(noteScopeVisible('qq:group:12345', 'group:12345'), true);
+    assert.equal(noteScopeVisible('group:12345', 'qq:group:12345'), true);
+    assert.equal(noteScopeVisible('qq:group:12345', 'qq:group:12345'), true);
+    assert.equal(noteScopeVisible('qq:group:12345', 'wechat:group:12345'), false);
+    assert.equal(noteScopeVisible('wechat:group:12345', 'qq:group:12345'), false);
+    assert.equal(noteScopeVisible('qq:group:12345', 'qq:group:99999'), false);
+    assert.equal(noteScopeVisible('invalid:pending-sync-unverified', 'qq:group:12345'), false);
+    assert.equal(noteScopeVisible('invalid:bad-scope', 'qq:group:12345'), false);
+    assert.equal(normalizeNoteScope('invalid:qq:group:0'), 'invalid:qq:group:0');
+
+    // 2. filterStickerEntries & stickerForScope 在 qq:group:<群号> 下正常命中 QQ 收藏表情
+    const entries = [
+      { id: 'st_qq_scope', source: 'qq', pack: 'collected', noteScope: 'qq:group:12345', collectedScope: 'qq:group:12345', localNote: 'QQ群收集' },
+      { id: 'st_quarantined', source: 'qq', pack: 'collected', noteScope: 'invalid:qq:group:12345', collectedScope: 'invalid:qq:group:12345', localNote: '历史误隔离' },
+      { id: 'st_wechat', source: 'qq', pack: 'collected', noteScope: 'wechat:group:12345', collectedScope: 'wechat:group:12345', localNote: '微信群收集' },
+      { id: 'st_unverified', source: 'qq', pack: 'collected', noteScope: 'invalid:pending-sync-unverified', collectedScope: 'invalid:pending-sync-unverified' },
+    ];
+    const visibleIds = filterStickerEntries(entries, { currentKey: 'qq:group:12345' }).map((e) => e.id);
+    assert.deepEqual(visibleIds, ['st_qq_scope', 'st_quarantined']);
+    assert.ok(stickerForScope(entries[0], 'qq:group:12345'));
+    assert.ok(stickerForScope(entries[1], 'qq:group:12345'));
+    assert.equal(stickerForScope(entries[2], 'qq:group:12345'), null);
+    assert.equal(stickerForScope(entries[3], 'qq:group:12345'), null);
+
+    // 3. loadStickerStore 落盘自动迁移恢复 invalid:qq:* 与 invalid:wechat:*，同时保住真实隔离条目
+    const stickerFile = path.join(tmpDir, 'stickers.json');
+    fs.writeFileSync(stickerFile, JSON.stringify([
+      { id: 's1', source: 'qq', pack: 'collected', noteScope: 'invalid:qq:group:12345', collectedScope: 'invalid:qq:group:12345' },
+      { id: 's2', source: 'qq', pack: 'collected', noteScope: 'invalid:qq:private:10001', collectedScope: 'invalid:qq:private:10001' },
+      { id: 's3', source: 'qq', pack: 'collected', noteScope: 'invalid:wechat:group:700000001', collectedScope: 'invalid:wechat:group:700000001' },
+      { id: 's4', source: 'qq', pack: 'collected', noteScope: 'invalid:pending-sync-unverified', collectedScope: 'invalid:pending-sync-unverified' },
+      { id: 's5', source: 'qq', pack: 'collected', noteScope: 'invalid:bad-scope', collectedScope: 'invalid:bad-scope' },
+    ], null, 2), 'utf8');
+
+    const loadedStickers = loadStickerStore(stickerFile);
+    const byId = new Map(loadedStickers.map((x) => [x.id, x]));
+    assert.equal(byId.get('s1').noteScope, 'group:12345');
+    assert.equal(byId.get('s1').collectedScope, 'group:12345');
+    assert.equal(byId.get('s2').noteScope, 'private:10001');
+    assert.equal(byId.get('s2').collectedScope, 'private:10001');
+    assert.equal(byId.get('s3').noteScope, 'wechat:group:700000001');
+    assert.equal(byId.get('s3').collectedScope, 'wechat:group:700000001');
+    assert.equal(byId.get('s4').noteScope, 'invalid:pending-sync-unverified');
+    assert.equal(byId.get('s5').noteScope, 'invalid:bad-scope');
+
+    const persistedStickers = JSON.parse(fs.readFileSync(stickerFile, 'utf8'));
+    assert.equal(persistedStickers.find((x) => x.id === 's1').noteScope, 'group:12345');
+    assert.equal(persistedStickers.find((x) => x.id === 's3').collectedScope, 'wechat:group:700000001');
+    assert.equal(persistedStickers.find((x) => x.id === 's4').noteScope, 'invalid:pending-sync-unverified');
+
+    // 4. normalizeSlangScope / slangScopeVisible / loadSlang 同步修复与落盘迁移
+    assert.equal(normalizeSlangScope('qq:group:12345'), 'group:12345');
+    assert.equal(normalizeSlangScope('wechat:group:12345'), 'wechat:group:12345');
+    assert.equal(slangScopeVisible('qq:group:12345', 'group:12345'), true);
+    assert.equal(slangScopeVisible('qq:group:12345', 'wechat:group:12345'), false);
+
+    const slangFile = path.join(tmpDir, 'slang.json');
+    fs.writeFileSync(slangFile, JSON.stringify([
+      { content: '好梗A', scope: 'invalid:qq:group:12345' },
+      { content: '微信梗B', scope: 'invalid:wechat:group:700000001' },
+      { content: '隔离梗C', scope: 'invalid:bad-slang' },
+    ], null, 2), 'utf8');
+    const loadedSlang = loadSlang(slangFile);
+    assert.equal(loadedSlang.find((x) => x.content === '好梗A').scope, 'group:12345');
+    assert.equal(loadedSlang.find((x) => x.content === '微信梗B').scope, 'wechat:group:700000001');
+    assert.equal(loadedSlang.find((x) => x.content === '隔离梗C').scope, 'invalid:bad-slang');
+
+    const persistedSlang = JSON.parse(fs.readFileSync(slangFile, 'utf8'));
+    assert.equal(persistedSlang.find((x) => x.content === '好梗A').scope, 'group:12345');
+    assert.equal(persistedSlang.find((x) => x.content === '隔离梗C').scope, 'invalid:bad-slang');
+  } finally {
+    try { fs.rmSync(tmpDir, { recursive: true, force: true, maxRetries: 5, retryDelay: 40 }); } catch {}
+  }
+});
+
+test('qq_list_stickers: compact 精简字段/预算防截断与 pack 分组筛选', () => {
+  const longUrl = 'https://multimedia.nt.qq.com.cn/download?appid=1407&fileid=' + 'a'.repeat(280);
+  const sampleEntries = [];
+  for (let i = 0; i < 80; i += 1) {
+    sampleEntries.push({
+      id: `qq_${i}`,
+      resId: `res_${i}`,
+      md5: `ABCDEF00000000${String(i).padStart(2, '0')}`,
+      url: longUrl,
+      source: 'qq',
+      pack: 'qq',
+      desc: `QQ表情说明_${i}_${'长描述'.repeat(18)}`,
+      localNote: `本地笔记_${i}_${'备注文本'.repeat(18)}`,
+      tags: ['标签1', '标签2', '标签3', '标签4', '标签5', '标签6', '标签7'],
+      usage: `使用场景_${i}_${'说明'.repeat(20)}`,
+    });
+    sampleEntries.push({
+      id: `local:gemini-neko/cat_${i}.png`,
+      source: 'manual',
+      pack: 'gemini-neko',
+      desc: `猫娘表情_${i}`,
+      tags: ['猫娘', '可爱'],
+    });
+    sampleEntries.push({
+      id: `local:hakimi/hkm_${i}.png`,
+      source: 'manual',
+      pack: 'hakimi',
+      desc: `哈基米表情_${i}`,
+      tags: ['哈基米'],
+    });
+  }
+
+  // 1. 240 条超长 URL 表情开启 compact + maxChars=6000，总序列化体积严格小于 7000 字符且不含冗长字段
+  const compactRes = formatStickerList(sampleEntries, '', 100, 'qq:group:12345', { compact: true, maxChars: 6000 });
+  assert.equal(compactRes.total, 240);
+  assert.equal(compactRes.matched, 240);
+  assert.equal(compactRes.truncated, true);
+  assert.ok(compactRes.stickers.length >= 1);
+  assert.equal(compactRes.packs.qq, 80);
+  assert.equal(compactRes.packs['gemini-neko'], 80);
+  assert.equal(compactRes.packs.hakimi, 80);
+  assert.ok(JSON.stringify(compactRes).length < 7000, 'compact 输出应控制在预算内防宿主截断');
+  const firstCompact = compactRes.stickers[0];
+  assert.ok(firstCompact.id);
+  assert.ok(firstCompact.pack);
+  assert.equal('url' in firstCompact, false);
+  assert.equal('md5' in firstCompact, false);
+  assert.equal('resId' in firstCompact, false);
+
+  // 2. pack 分组筛选精确过滤
+  const qqOnly = formatStickerList(sampleEntries, '', 20, 'qq:group:12345', { pack: 'qq', compact: true });
+  assert.equal(qqOnly.matched, 80);
+  assert.equal(qqOnly.pack, 'qq');
+  assert.ok(qqOnly.stickers.length > 0 && qqOnly.stickers.every((s) => s.pack === 'qq'));
+
+  const nekoOnly = formatStickerList(sampleEntries, '', 20, 'qq:group:12345', { pack: 'gemini-neko', compact: true });
+  assert.equal(nekoOnly.matched, 80);
+  assert.equal(nekoOnly.pack, 'gemini-neko');
+  assert.ok(nekoOnly.stickers.length > 0 && nekoOnly.stickers.every((s) => s.pack === 'gemini-neko'));
+
+  // 3. MCP 与路由接线验证
+  const mcpSrc = fs.readFileSync(path.join(process.cwd(), 'src', 'mcp-onebot-safe.js'), 'utf8');
+  assert.match(mcpSrc, /'qq_list_stickers'[\s\S]{0,1200}pack:\s*z\.string\(\)\.optional\(\)/);
+  assert.match(mcpSrc, /'qq_list_stickers'[\s\S]{0,1800}compact:\s*true/);
+  const mediaSrc = fs.readFileSync(path.join(process.cwd(), 'src', 'routes', 'social-v2-media.js'), 'utf8');
+  const routeSlice = mediaSrc.slice(mediaSrc.indexOf("'/api/socialV2/sticker-list'"), mediaSrc.indexOf("'/api/stickers'"));
+  assert.match(routeSlice, /pack/);
+  assert.match(routeSlice, /maxChars:\s*6000/);
 });
