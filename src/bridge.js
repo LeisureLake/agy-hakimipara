@@ -4559,8 +4559,6 @@ async function main() {
     atomicWriteJson,
     log,
   });
-  agyDailySchedule.startAutoScheduler();
-  globalThis.__qqCatStopAgySchedule = () => agyDailySchedule.stopAutoScheduler();
 
   cfg.groupStyle = normalizeGroupStyleConfig(cfg.groupStyle);
   const groupStyleManager = createGroupStyleManager({
@@ -4658,6 +4656,8 @@ async function main() {
     },
     log,
   });
+  agyDailySchedule.startAutoScheduler();
+  globalThis.__qqCatStopAgySchedule = () => agyDailySchedule.stopAutoScheduler();
 
   function currentEmbeddingModelLabel() {
     const sc = cfg.semanticAux || {};

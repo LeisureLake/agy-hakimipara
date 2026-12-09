@@ -1356,7 +1356,7 @@ export class AgyApiClient {
   _getOrSpawnWarmProcess(sessionId, { turnModel, turnEffort, usedConversationId }) {
     const boundKey = this._resolveSessionKey(sessionId);
     const boundToken = this._resolveSessionToken(sessionId);
-    const tokSig = boundToken ? crypto.createHash('sha256').update(boundToken).digest('hex').slice(0, 12) : '';
+    const tokSig = boundToken ? createHash('sha256').update(boundToken).digest('hex').slice(0, 12) : '';
     const configSig = `${turnModel}|${turnEffort || ''}|${boundKey || ''}|${tokSig}`;
     const existing = this._warmPool.get(sessionId);
     if (

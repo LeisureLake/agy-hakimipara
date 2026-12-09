@@ -9243,3 +9243,47 @@ test('mcp-onebot-safe preservePlatformKey: 保留 qq:/wechat: 前缀避免发往
   assert.equal(ctx.preservePlatformKey('bili-dm:987654'), 'bili-dm:987654');
   assert.equal(ctx.preservePlatformKey('invalid:0'), '');
 });
+
+test('v3.0.9 hotfix regressions: agy-client createHash, state-acl path import & semanticAux init order', () => {
+  const agyClientSrc = fs.readFileSync(path.join(process.cwd(), 'src', 'agy-client.js'), 'utf8');
+  assert.equal(agyClientSrc.includes('crypto.createHash('), false, 'src/agy-client.js 未默认导入 crypto，不能调用 crypto.createHash');
+  assert.match(agyClientSrc, /createHash\('sha256'\)\.update\(boundToken\)/);
+
+  const stateAclSrc = fs.readFileSync(path.join(process.cwd(), 'src', 'state-acl.mjs'), 'utf8');
+  assert.match(stateAclSrc, /import\s+path\s+from\s+['"]node:path['"]/);
+
+  const bridgeSrc = fs.readFileSync(path.join(process.cwd(), 'src', 'bridge.js'), 'utf8');
+  const semanticIdx = bridgeSrc.indexOf('const semanticAux = createSemanticAuxClient(');
+  const startSchedIdx = bridgeSrc.indexOf('agyDailySchedule.startAutoScheduler();');
+  assert.ok(semanticIdx > 0 && startSchedIdx > 0);
+  assert.ok(startSchedIdx > semanticIdx, 'agyDailySchedule.startAutoScheduler 必须在 semanticAux 初始化之后调用');
+
+  // 静态护栏：扫描 src/ 下所有 js/mjs，防止再次出现 Web Crypto 遮蔽或 path 未导入
+  const scanDir = (dir) => {
+    const out = [];
+    for (const ent of fs.readdirSync(dir, { withFileTypes: true })) {
+      const full = path.join(dir, ent.name);
+      if (ent.isDirectory()) out.push(...scanDir(full));
+      else if (/\.(?:js|mjs)$/.test(ent.name)) out.push(full);
+    }
+    return out;
+  };
+  for (const file of scanDir(path.join(process.cwd(), 'src'))) {
+    const code = fs.readFileSync(file, 'utf8');
+    const rel = path.relative(process.cwd(), file);
+    if (/(?<![.\w$])crypto\.(?:createHash|createHmac|randomBytes|timingSafeEqual)\s*\(/.test(code)) {
+      assert.match(
+        code,
+        /import\s+(?:\*\s+as\s+)?crypto\b[\s\S]{0,60}from\s+['"]node:crypto['"]/,
+        `${rel} 调用了 crypto.* 但未默认/命名空间导入 node:crypto`,
+      );
+    }
+    if (/(?<![.\w$])path\.(?:join|resolve|dirname|basename|extname)\s*\(/.test(code)) {
+      assert.match(
+        code,
+        /import\s+(?:\*\s+as\s+)?path\b[\s\S]{0,60}from\s+['"]node:path['"]/,
+        `${rel} 调用了 path.* 但未导入 node:path`,
+      );
+    }
+  }
+});
