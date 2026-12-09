@@ -18,6 +18,7 @@ import {
   nowIso,
   sanitizeStickerText,
 } from '../sticker-lib.js';
+import { probeLocalComfyUi, probeOpenAiCompatModels, validateLocalComfyUiUrl } from '../ref-image-lib.js';
 
 function readJsonBodyWithLimit(req, maxBytes = 20 * 1024 * 1024, timeoutMs = 30_000) {
   return new Promise((resolve, reject) => {
@@ -878,10 +879,56 @@ export function createExtensionsAndStickersRoutes(ctx) {
       if (req.method === 'POST' && url.pathname === '/api/ref-images/studio-config') {
         try {
           const body = await readBody();
-          const next = refImageStore.updateStudioConfig(body || {}, { clearApiKey: body?.clearApiKey === true });
+          const patch = body && typeof body === 'object' ? { ...body } : {};
+          if (patch.provider === 'comfyui' || (patch.comfyuiBaseUrl !== undefined && String(patch.comfyuiBaseUrl).trim())) {
+            patch.comfyuiBaseUrl = validateLocalComfyUiUrl(
+              patch.comfyuiBaseUrl || refImageStore.getStudioConfig({ maskSecret: false }).comfyuiBaseUrl,
+            );
+          }
+          if (patch.comfyuiWorkflowJson !== undefined && String(patch.comfyuiWorkflowJson || '').trim()) {
+            let parsedWf;
+            try {
+              parsedWf = JSON.parse(String(patch.comfyuiWorkflowJson));
+            } catch {
+              throw new Error('自定义 ComfyUI 工作流 JSON 格式无效，请粘贴 ComfyUI Save (API Format) 导出的 JSON');
+            }
+            if (!parsedWf || typeof parsedWf !== 'object' || Array.isArray(parsedWf)) {
+              throw new Error('自定义 ComfyUI 工作流 JSON 必须是节点对象');
+            }
+          }
+          const next = refImageStore.updateStudioConfig(patch, { clearApiKey: body?.clearApiKey === true });
           clearSelfRefShownSessions?.();
           log(`控制台：已更新 AGY 生图工作室配置 (provider=${next.provider}, autoSelfRef=${next.autoSelfRefInImages}, strategy=${next.proactiveStrategy})`);
           sendJson({ ok: true, config: next });
+        } catch (err) {
+          sendJson({ ok: false, error: err?.message ?? String(err) }, 400, { safeError: true });
+        }
+        return true;
+      }
+      if (req.method === 'POST' && url.pathname === '/api/ref-images/comfyui-test') {
+        try {
+          const body = await readBody();
+          const curCfg = refImageStore.getStudioConfig({ maskSecret: false });
+          const targetUrl = String(body?.comfyuiBaseUrl || curCfg.comfyuiBaseUrl || '').trim();
+          const probe = await probeLocalComfyUi({ baseUrl: targetUrl, timeoutMs: 5000 });
+          sendJson(probe);
+        } catch (err) {
+          sendJson({ ok: false, error: err?.message ?? String(err) }, 400, { safeError: true });
+        }
+        return true;
+      }
+      if (req.method === 'POST' && url.pathname === '/api/ref-images/openai-models') {
+        try {
+          const body = await readBody();
+          const curCfg = refImageStore.getStudioConfig({ maskSecret: false });
+          const targetBase = String(body?.apiBaseUrl || curCfg.apiBaseUrl || '').trim();
+          const targetKey = String(body?.apiKey || curCfg.apiKey || '').trim();
+          const res = await probeOpenAiCompatModels({
+            baseUrl: targetBase,
+            apiKey: targetKey,
+            timeoutMs: 12_000,
+          });
+          sendJson(res);
         } catch (err) {
           sendJson({ ok: false, error: err?.message ?? String(err) }, 400, { safeError: true });
         }

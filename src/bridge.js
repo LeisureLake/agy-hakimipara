@@ -12279,7 +12279,8 @@ async function main() {
     const studioCfg = refImageStore.getStudioConfig({ maskSecret: false });
     const isAgyNativeStudio = studioCfg.provider === 'agy-native';
     const hasOpenAiStudio = studioCfg.provider === 'openai-compat' && Boolean(studioCfg.apiBaseUrl && studioCfg.apiKey);
-    const hasCodexOrApi = v2ToolEnabled('codexGenerateImage') && (Boolean(resolveCodexBinary()) || hasOpenAiStudio);
+    const hasComfyUiStudio = studioCfg.provider === 'comfyui' && Boolean(studioCfg.comfyuiBaseUrl);
+    const hasCodexOrApi = v2ToolEnabled('codexGenerateImage') && (Boolean(resolveCodexBinary()) || hasOpenAiStudio || hasComfyUiStudio);
     const proactiveImageHint = studioCfg.proactiveStrategy === 'contextual'
       ? '；当聊到穿搭、自拍或适合配图的场景时，可主动调画图或自拍工具分享一张图（保持克制，不刷屏）'
       : '';

@@ -812,6 +812,34 @@ function Send-ToFocusedInput([IntPtr]$expectHwnd, $winEl, $editEl, [string]$expe
     }
     if (-not $submitted) {
       Invoke-WxSendKeys -keys '{ENTER}' -Ops $Ops
+      Invoke-WxSleep -Ms 120 -Ops $Ops
+    } else {
+      Invoke-WxSleep -Ms 120 -Ops $Ops
+      if ($null -ne $editEl) {
+        $leftVal = $null
+        try { $leftVal = $editEl.TryGetValue() } catch {}
+        if (-not [string]::IsNullOrWhiteSpace($leftVal)) {
+          try { $editEl.Focus() } catch {}
+          Invoke-WxSleep -Ms 40 -Ops $Ops
+          Invoke-WxSendKeys -keys '{ENTER}' -Ops $Ops
+          Invoke-WxSleep -Ms 120 -Ops $Ops
+        }
+      }
+    }
+    if ($null -ne $editEl) {
+      $stillLeft = $null
+      try { $stillLeft = $editEl.TryGetValue() } catch {}
+      if (-not [string]::IsNullOrWhiteSpace($stillLeft)) {
+        try {
+          if ((Get-WxForegroundHwnd -Ops $Ops) -eq $expectHwnd) {
+            $editEl.Focus()
+            Invoke-WxSleep -Ms 30 -Ops $Ops
+            Invoke-WxSendKeys -keys '^a' -Ops $Ops
+            Invoke-WxSendKeys -keys '{BACKSPACE}' -Ops $Ops
+          }
+        } catch {}
+        throw "提交发送后输入框仍未清空（已自动清理本次残留，防止卡死后续消息）: $expectChat"
+      }
     }
   }
   $textSent = $false
@@ -860,13 +888,6 @@ function Send-ToFocusedInput([IntPtr]$expectHwnd, $winEl, $editEl, [string]$expe
       Assert-TargetContext -expectHwnd $expectHwnd -editEl $editEl -expectChat $expectChat -isDetached $isDetached -RequireFocused -Ops $Ops
       & $submitWxInput
       Invoke-WxSleep -Ms 150 -Ops $Ops
-      if ($null -ne $winEl) {
-        $leftVal = $editEl.TryGetValue()
-        if (-not [string]::IsNullOrWhiteSpace($leftVal)) {
-          Invoke-WxSendKeys -keys '{ENTER}' -Ops $Ops
-          Invoke-WxSleep -Ms 120 -Ops $Ops
-        }
-      }
       $imageSent = $true
     } catch {
       try {

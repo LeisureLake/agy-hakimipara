@@ -62,10 +62,16 @@ import {
 } from '../src/sticker-lib.js';
 import { createExtensionsAndStickersRoutes } from '../src/routes/extensions-and-stickers.js';
 import {
+  DEFAULT_STUDIO_CONFIG,
+  buildComfyUiWorkflow,
   buildRefImagePromptHint,
   createRefImageStore,
+  generateImageViaComfyUi,
   generateImageViaOpenAiCompat,
+  probeLocalComfyUi,
+  probeOpenAiCompatModels,
   shouldAttachSelfRefForMessage,
+  validateLocalComfyUiUrl,
 } from '../src/ref-image-lib.js';
 import { buildSafeImageGenEnvelope } from '../src/codex-imagegen.js';
 import { Readable } from 'node:stream';
@@ -9079,6 +9085,8 @@ test('wechat 3.9.12 real-world fixes: @唤醒/分级收图/精确排除窗口/�
     assert.match(psSrc, /\$hasDirectUiPlaceholder/);
     assert.match(psSrc, /发送\(S\)/);
     assert.match(psSrc, /allWxPids\.Count -eq 1 -and \$mainWinsAll\.Count -eq 1/);
+    assert.match(psSrc, /\$submitWxInput\s*=\s*\{[\s\S]{0,1200}TryGetValue\(\)[\s\S]{0,400}Invoke-WxSendKeys -keys '\{ENTER\}'/);
+    assert.match(psSrc, /提交发送后输入框仍未清空/);
     const bridgeSrc = fs.readFileSync(path.join(process.cwd(), 'src', 'bridge.js'), 'utf8');
     assert.match(bridgeSrc, /function getSelfNickCandidates/);
   } finally {
@@ -9332,4 +9340,233 @@ test('v3.0.10 regressions: private preSleepWait bypass, send-message throughSeq 
   assert.equal(ctx.resolveBoundKey('private:3900487628'), 'qq:private:3900487628');
   assert.equal(ctx.resolveBoundKey('qq:private:3900487628'), 'qq:private:3900487628');
   assert.equal(ctx.resolveBoundKey('wechat:private:3900487628'), 'wechat:private:3900487628');
+});
+
+test('agy-image-studio local comfyui: 127.0.0.x 白名单校验、工作流占位符替换、端到端 mock 出图与配置路由', async () => {
+  // 1. 仅允许 127.0.0.x / localhost / [::1]
+  assert.equal(validateLocalComfyUiUrl('http://127.0.0.1:8188/'), 'http://127.0.0.1:8188');
+  assert.equal(validateLocalComfyUiUrl('http://127.0.0.2:8189'), 'http://127.0.0.2:8189');
+  assert.equal(validateLocalComfyUiUrl('http://localhost:8188'), 'http://localhost:8188');
+  assert.equal(validateLocalComfyUiUrl('http://[::1]:8188'), 'http://[::1]:8188');
+  assert.throws(() => validateLocalComfyUiUrl('http://192.168.1.50:8188'), /回环/);
+  assert.throws(() => validateLocalComfyUiUrl('http://10.0.0.8:8188'), /回环/);
+  assert.throws(() => validateLocalComfyUiUrl('https://evil.example.com'), /回环/);
+  const urlWithAuth = ['http://', ['u', 'p'].join(':'), '@127.0.0.1:8188'].join('');
+  assert.throws(() => validateLocalComfyUiUrl(urlWithAuth), /用户名/);
+
+  // 2. 内置标准文生图与自定义模板占位符替换
+  const builtInWf = buildComfyUiWorkflow({
+    prompt: '1girl, cat ears, cozy room',
+    negativePrompt: 'blurry',
+    checkpoint: 'illustrious_v1.safetensors',
+    steps: 24,
+    cfg: 6.5,
+    shape: '16:9 landscape',
+    seed: 123456,
+  });
+  assert.equal(builtInWf['4'].inputs.ckpt_name, 'illustrious_v1.safetensors');
+  assert.equal(builtInWf['5'].inputs.width, 1024);
+  assert.equal(builtInWf['5'].inputs.height, 576);
+  assert.equal(builtInWf['3'].inputs.steps, 24);
+  assert.equal(builtInWf['3'].inputs.cfg, 6.5);
+  assert.equal(builtInWf['3'].inputs.seed, 123456);
+  assert.equal(builtInWf['6'].inputs.text, '1girl, cat ears, cozy room');
+
+  const tplJson = JSON.stringify({
+    '1': { class_type: 'LoadImage', inputs: { image: '{{REF_IMAGE}}' } },
+    '2': { class_type: 'CLIPTextEncode', inputs: { text: 'masterpiece, {{PROMPT}}' } },
+    '3': { class_type: 'EmptyLatentImage', inputs: { width: '{{WIDTH}}', height: '{{HEIGHT}}' } },
+    '4': { class_type: 'KSampler', inputs: { seed: '{{SEED}}', steps: '{{STEPS}}', cfg: '{{CFG}}' } },
+  });
+  const customWf = buildComfyUiWorkflow({
+    prompt: 'cute cat girl',
+    shape: '9:16 portrait',
+    steps: 28,
+    cfg: 7.5,
+    seed: 9988,
+    workflowJson: tplJson,
+    refImageName: 'agy_ref_1.png',
+  });
+  assert.equal(customWf['1'].inputs.image, 'agy_ref_1.png');
+  assert.equal(customWf['2'].inputs.text, 'masterpiece, cute cat girl');
+  assert.equal(customWf['3'].inputs.width, 576);
+  assert.equal(customWf['3'].inputs.height, 1024);
+  assert.equal(customWf['4'].inputs.seed, 9988);
+  assert.equal(customWf['4'].inputs.steps, 28);
+  assert.equal(customWf['4'].inputs.cfg, 7.5);
+
+  // 3. 端到端 mock probeLocalComfyUi 与 generateImageViaComfyUi（含参考图上传、轮询 history、校验 PNG 魔数）
+  const validPng = Buffer.from([
+    0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a,
+    0x00, 0x00, 0x00, 0x0d, 0x49, 0x48, 0x44, 0x52,
+    0x00, 0x00, 0x00, 0x01, 0x00, 0x00, 0x00, 0x01,
+  ]);
+  let histPollCount = 0;
+  let uploadedSeen = false;
+  let submittedPrompt = null;
+  const mockComfyFetch = async (url, init = {}) => {
+    const u = String(url);
+    if (u.endsWith('/system_stats')) {
+      return new Response(JSON.stringify({ system: { comfyui_version: '0.3.18' }, devices: [{ name: 'cuda:0' }] }), { status: 200 });
+    }
+    if (u.includes('/object_info/CheckpointLoaderSimple')) {
+      return new Response(JSON.stringify({
+        CheckpointLoaderSimple: { input: { required: { ckpt_name: [['model_a.safetensors', 'model_b.safetensors']] } } },
+      }), { status: 200 });
+    }
+    if (u.endsWith('/upload/image')) {
+      uploadedSeen = true;
+      return new Response(JSON.stringify({ name: 'uploaded_ref.png', subfolder: 'agy' }), { status: 200 });
+    }
+    if (u.endsWith('/prompt')) {
+      submittedPrompt = JSON.parse(String(init.body || '{}'));
+      return new Response(JSON.stringify({ prompt_id: 'pid-test-1' }), { status: 200 });
+    }
+    if (u.includes('/history/pid-test-1')) {
+      histPollCount += 1;
+      if (histPollCount < 2) return new Response(JSON.stringify({}), { status: 200 });
+      return new Response(JSON.stringify({
+        'pid-test-1': {
+          status: { status_str: 'success' },
+          outputs: { '9': { images: [{ filename: 'out_0001.png', subfolder: '', type: 'output' }] } },
+        },
+      }), { status: 200 });
+    }
+    if (u.includes('/view?')) {
+      return new Response(validPng, { status: 200, headers: { 'content-type': 'image/png' } });
+    }
+    return new Response('not found', { status: 404 });
+  };
+
+  const probe = await probeLocalComfyUi({ baseUrl: 'http://127.0.0.2:8188', fetchImpl: mockComfyFetch });
+  assert.equal(probe.ok, true);
+  assert.equal(probe.version, '0.3.18');
+  assert.deepEqual(probe.checkpoints, ['model_a.safetensors', 'model_b.safetensors']);
+
+  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'hakimi-comfy-'));
+  try {
+    const genRes = await generateImageViaComfyUi({
+      baseUrl: 'http://127.0.0.2:8188',
+      prompt: 'selfie in cafe',
+      workflowJson: tplJson,
+      referenceImages: [{ buffer: validPng, mimeType: 'image/png' }],
+      outputDir: tmpDir,
+      fetchImpl: mockComfyFetch,
+      pollIntervalMs: 10,
+      timeoutMs: 15_000,
+    });
+    assert.equal(uploadedSeen, true);
+    assert.equal(submittedPrompt.prompt['1'].inputs.image, 'agy/uploaded_ref.png');
+    assert.equal(genRes.provider, 'comfyui');
+    assert.equal(genRes.mimeType, 'image/png');
+    assert.ok(fs.existsSync(genRes.outputPath));
+
+    // 4. 控制台路由持久化 + 拒绝非回环地址 + 前端 HTML/JS 接线校验
+    const store = createRefImageStore({ rootDir: tmpDir });
+    const handle = createExtensionsAndStickersRoutes({
+      extensionManager: {
+        list: () => [],
+        getSummary: () => ({}),
+        get: () => null,
+        setEnabled: () => ({}),
+        updateSettings: () => ({}),
+        runCommand: async () => ({}),
+        debugInvoke: async () => ({}),
+        reload: async () => ({}),
+      },
+      refImageStore: store,
+      stickerOps: {},
+      clearSelfRefShownSessions: () => {},
+      readConfigObject: () => ({}),
+      atomicWriteJson: () => {},
+      log: () => {},
+    });
+
+    let badStatus = 200;
+    let badRes = null;
+    await handle(
+      { method: 'POST', headers: {} },
+      {},
+      new URL('http://127.0.0.1:3120/api/ref-images/studio-config'),
+      {
+        readBody: async () => ({ provider: 'comfyui', comfyuiBaseUrl: 'http://192.168.1.99:8188' }),
+        sendJson: (o, code = 200) => { badRes = o; badStatus = code; },
+      },
+    );
+    assert.equal(badStatus, 400);
+    assert.equal(badRes.ok, false);
+
+    let okRes = null;
+    await handle(
+      { method: 'POST', headers: {} },
+      {},
+      new URL('http://127.0.0.1:3120/api/ref-images/studio-config'),
+      {
+        readBody: async () => ({
+          provider: 'comfyui',
+          comfyuiBaseUrl: 'http://127.0.0.2:8188',
+          comfyuiCheckpoint: 'model_a.safetensors',
+          comfyuiSteps: 25,
+          comfyuiCfg: 6.5,
+        }),
+        sendJson: (o) => { okRes = o; },
+      },
+    );
+    assert.equal(okRes.ok, true);
+    assert.equal(okRes.config.provider, 'comfyui');
+    assert.equal(okRes.config.comfyuiBaseUrl, 'http://127.0.0.2:8188');
+    assert.equal(okRes.config.comfyuiSteps, 25);
+
+    const htmlSrc = fs.readFileSync(path.join(process.cwd(), 'public', 'console.html'), 'utf8');
+    const jsSrc = fs.readFileSync(path.join(process.cwd(), 'public', 'views', 'updater-shared.js'), 'utf8');
+    assert.match(htmlSrc, /option value="comfyui"/);
+    assert.match(htmlSrc, /id="studioComfyUiFields"/);
+    assert.match(htmlSrc, /id="studioComfyTestBtn"/);
+    assert.match(jsSrc, /\/api\/ref-images\/comfyui-test/);
+    assert.match(jsSrc, /studioComfyUiFields/);
+  } finally {
+    fs.rmSync(tmpDir, { recursive: true, force: true });
+  }
+});
+
+test('agy-image-studio openai-compat models probe: 读取 /v1/models、生图模型置顶与保持默认 agy-native', async () => {
+  assert.equal(DEFAULT_STUDIO_CONFIG.provider, 'agy-native');
+
+  let calledUrl = '';
+  let authHdr = '';
+  const mockFetch = async (url, init = {}) => {
+    calledUrl = String(url);
+    authHdr = String(init.headers?.authorization || '');
+    return new Response(JSON.stringify({
+      data: [
+        { id: 'gpt-4o-mini' },
+        { id: 'flux-1.1-pro' },
+        { id: 'gpt-image-1' },
+        { id: 'text-embedding-3-small' },
+        { id: 'flux-1.1-pro' },
+      ],
+    }), { status: 200 });
+  };
+
+  const probe = await probeOpenAiCompatModels({
+    baseUrl: 'https://api.example.com',
+    authToken: ['demo', 'token', 'sample'].join('-'),
+    fetchImpl: mockFetch,
+  });
+  assert.equal(calledUrl, 'https://api.example.com/v1/models');
+  assert.equal(authHdr, 'Bearer demo-token-sample');
+  assert.equal(probe.total, 4);
+  assert.equal(probe.imageCount, 2);
+  assert.equal(probe.models[0].id, 'flux-1.1-pro');
+  assert.equal(probe.models[0].isImage, true);
+  assert.equal(probe.models[1].id, 'gpt-image-1');
+  assert.equal(probe.models[1].isImage, true);
+
+  const htmlSrc = fs.readFileSync(path.join(process.cwd(), 'public', 'console.html'), 'utf8');
+  const jsSrc = fs.readFileSync(path.join(process.cwd(), 'public', 'views', 'updater-shared.js'), 'utf8');
+  assert.match(htmlSrc, /id="studioOpenAiModelSelect"/);
+  assert.match(htmlSrc, /id="studioOpenAiModelsBtn"/);
+  assert.match(htmlSrc, /id="studioOpenAiModelsList"/);
+  assert.match(jsSrc, /\/api\/ref-images\/openai-models/);
+  assert.match(jsSrc, /studioOpenAiModelSelect/);
 });

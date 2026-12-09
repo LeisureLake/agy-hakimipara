@@ -2542,6 +2542,8 @@ function syncStudioProviderUi() {
   const prov = document.getElementById('studioProvider')?.value || 'agy-native';
   const row = document.getElementById('studioOpenAiFields');
   if (row) row.hidden = prov !== 'openai-compat';
+  const comfyBox = document.getElementById('studioComfyUiFields');
+  if (comfyBox) comfyBox.hidden = prov !== 'comfyui';
 }
 
 async function loadAgyStudioConfig() {
@@ -2566,10 +2568,116 @@ async function loadAgyStudioConfig() {
       keyEl.value = '';
       keyEl.placeholder = c.hasApiKey ? '已配置密钥（留空保持不变）' : '输入 OpenAI 兼容接口密钥…';
     }
+    const comfyUrlEl = document.getElementById('studioComfyBaseUrl');
+    if (comfyUrlEl) comfyUrlEl.value = c.comfyuiBaseUrl || 'http://127.0.0.1:8188';
+    const comfyCkptEl = document.getElementById('studioComfyCheckpoint');
+    if (comfyCkptEl) comfyCkptEl.value = c.comfyuiCheckpoint || '';
+    const comfyStepsEl = document.getElementById('studioComfySteps');
+    if (comfyStepsEl) comfyStepsEl.value = String(c.comfyuiSteps ?? 20);
+    const comfyCfgEl = document.getElementById('studioComfyCfg');
+    if (comfyCfgEl) comfyCfgEl.value = String(c.comfyuiCfg ?? 7);
+    const comfyNegEl = document.getElementById('studioComfyNegPrompt');
+    if (comfyNegEl) comfyNegEl.value = c.comfyuiNegativePrompt ?? '';
+    const comfyWfEl = document.getElementById('studioComfyWorkflowJson');
+    if (comfyWfEl) comfyWfEl.value = c.comfyuiWorkflowJson || '';
   } catch {}
 }
 
 document.getElementById('studioProvider')?.addEventListener('change', syncStudioProviderUi);
+document.getElementById('studioOpenAiModelSelect')?.addEventListener('change', function () {
+  const val = String(this.value || '').trim();
+  const modelEl = document.getElementById('studioModel');
+  if (val && modelEl) modelEl.value = val;
+});
+document.getElementById('studioOpenAiModelsBtn')?.addEventListener('click', async function () {
+  const msgEl = document.getElementById('studioOpenAiModelsMsg');
+  const selEl = document.getElementById('studioOpenAiModelSelect');
+  const dlEl = document.getElementById('studioOpenAiModelsList');
+  const modelEl = document.getElementById('studioModel');
+  const apiBaseUrl = document.getElementById('studioApiBaseUrl')?.value?.trim() || '';
+  const keyInput = document.getElementById('studioApiKey')?.value?.trim() || '';
+  this.disabled = true;
+  if (msgEl) { msgEl.textContent = '读取模型列表…'; msgEl.className = 'meta'; }
+  try {
+    const payload = { apiBaseUrl };
+    if (keyInput) payload.apiKey = keyInput;
+    const r = await api('/api/ref-images/openai-models', 'POST', payload);
+    if (!r?.ok) {
+      if (msgEl) { msgEl.textContent = '❌ ' + (r?.error || '读取失败'); msgEl.className = 'meta err'; }
+      return;
+    }
+    const models = Array.isArray(r.models) ? r.models : [];
+    if (dlEl && models.length > 0) {
+      dlEl.replaceChildren(...models.map((m) => {
+        const opt = document.createElement('option');
+        opt.value = m.id;
+        return opt;
+      }));
+    }
+    if (selEl) {
+      if (models.length > 0) {
+        const ph = document.createElement('option');
+        ph.value = '';
+        ph.textContent = `选择模型（共 ${models.length} 个）…`;
+        const opts = models.map((m) => {
+          const opt = document.createElement('option');
+          opt.value = m.id;
+          opt.textContent = m.isImage ? `🎨 ${m.id}` : m.id;
+          return opt;
+        });
+        selEl.replaceChildren(ph, ...opts);
+        const curModel = modelEl?.value?.trim() || '';
+        if (curModel && models.some((m) => m.id === curModel)) {
+          selEl.value = curModel;
+        }
+        selEl.hidden = false;
+      } else {
+        selEl.hidden = true;
+      }
+    }
+    if (msgEl) {
+      msgEl.textContent = models.length > 0
+        ? `✅ 已读取 ${models.length} 个模型${r.imageCount ? `（含 ${r.imageCount} 个生图模型）` : ''}`
+        : '⚠️ 接口返回空模型列表，请手动填写';
+      msgEl.className = models.length > 0 ? 'meta ok' : 'meta';
+    }
+  } catch (err) {
+    if (msgEl) { msgEl.textContent = '❌ ' + (err?.message ?? err); msgEl.className = 'meta err'; }
+  } finally {
+    this.disabled = false;
+  }
+});
+document.getElementById('studioComfyTestBtn')?.addEventListener('click', async function () {
+  const msgEl = document.getElementById('studioComfyTestMsg');
+  const dl = document.getElementById('studioComfyCheckpointsList');
+  const baseUrl = document.getElementById('studioComfyBaseUrl')?.value?.trim() || 'http://127.0.0.1:8188';
+  this.disabled = true;
+  if (msgEl) { msgEl.textContent = '探测本机 ComfyUI 中…'; msgEl.className = 'meta'; }
+  try {
+    const r = await api('/api/ref-images/comfyui-test', 'POST', { comfyuiBaseUrl: baseUrl });
+    if (!r?.ok) {
+      if (msgEl) { msgEl.textContent = '❌ ' + (r?.error || '连接失败'); msgEl.className = 'meta err'; }
+      return;
+    }
+    const ckpts = Array.isArray(r.checkpoints) ? r.checkpoints : [];
+    if (dl) {
+      dl.replaceChildren(...ckpts.map((name) => {
+        const opt = document.createElement('option');
+        opt.value = name;
+        return opt;
+      }));
+    }
+    const verTxt = r.version ? `v${r.version}` : '在线';
+    if (msgEl) {
+      msgEl.textContent = `✅ 已连接（${verTxt} · 找到 ${ckpts.length} 个模型${ckpts[0] ? `，默认将用 ${ckpts[0]}` : ''}）`;
+      msgEl.className = 'meta ok';
+    }
+  } catch (err) {
+    if (msgEl) { msgEl.textContent = '❌ ' + (err?.message ?? err); msgEl.className = 'meta err'; }
+  } finally {
+    this.disabled = false;
+  }
+});
 
 async function loadRefImages() {
   const grid = document.getElementById('refImageGrid');
@@ -2618,6 +2726,12 @@ document.getElementById('studioSaveCfgBtn')?.addEventListener('click', async fun
       proactiveStrategy: document.getElementById('studioProactiveStrategy')?.value || 'on_request',
       apiBaseUrl: document.getElementById('studioApiBaseUrl')?.value?.trim() || '',
       model: document.getElementById('studioModel')?.value?.trim() || 'gpt-image-1',
+      comfyuiBaseUrl: document.getElementById('studioComfyBaseUrl')?.value?.trim() || 'http://127.0.0.1:8188',
+      comfyuiCheckpoint: document.getElementById('studioComfyCheckpoint')?.value?.trim() || '',
+      comfyuiSteps: Number(document.getElementById('studioComfySteps')?.value || 20),
+      comfyuiCfg: Number(document.getElementById('studioComfyCfg')?.value || 7),
+      comfyuiNegativePrompt: document.getElementById('studioComfyNegPrompt')?.value?.trim() ?? '',
+      comfyuiWorkflowJson: document.getElementById('studioComfyWorkflowJson')?.value?.trim() || '',
     };
     const keyInput = document.getElementById('studioApiKey')?.value?.trim() || '';
     if (keyInput) body.apiKey = keyInput;
