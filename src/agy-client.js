@@ -22,6 +22,13 @@ export const DEFAULT_CONTEXT_GUARD = Object.freeze({
   idleResetMinutes: 55,
   idleMinTokens: 25000,
   carryoverMessages: 14,
+  privateOverride: Object.freeze({
+    enabled: false,
+    maxContextTokens: 120000,
+    maxTurnsPerConv: 35,
+    carryoverMessages: 16,
+    compressMode: 'auto',
+  }),
 });
 
 export function normalizeContextGuardConfig(raw = {}) {
@@ -30,6 +37,12 @@ export function normalizeContextGuardConfig(raw = {}) {
     const n = Number(val);
     return Number.isFinite(n) ? Math.min(max, Math.max(min, Math.round(n))) : def;
   };
+  const privRaw = (src.privateOverride && typeof src.privateOverride === 'object' && !Array.isArray(src.privateOverride))
+    ? src.privateOverride
+    : {};
+  const defPriv = DEFAULT_CONTEXT_GUARD.privateOverride;
+  const rawMode = String(privRaw.compressMode ?? defPriv.compressMode).trim();
+  const compressMode = (rawMode === 'zero_token' || rawMode === 'auto') ? rawMode : defPriv.compressMode;
   return {
     enabled: src.enabled !== undefined ? Boolean(src.enabled) : DEFAULT_CONTEXT_GUARD.enabled,
     maxContextTokens: clampInt(src.maxContextTokens, DEFAULT_CONTEXT_GUARD.maxContextTokens, 15000, 500000),
@@ -37,6 +50,38 @@ export function normalizeContextGuardConfig(raw = {}) {
     idleResetMinutes: clampInt(src.idleResetMinutes, DEFAULT_CONTEXT_GUARD.idleResetMinutes, 0, 1440),
     idleMinTokens: clampInt(src.idleMinTokens, DEFAULT_CONTEXT_GUARD.idleMinTokens, 5000, 300000),
     carryoverMessages: clampInt(src.carryoverMessages, DEFAULT_CONTEXT_GUARD.carryoverMessages, 0, 100),
+    privateOverride: {
+      enabled: privRaw.enabled !== undefined ? Boolean(privRaw.enabled) : defPriv.enabled,
+      maxContextTokens: clampInt(privRaw.maxContextTokens, defPriv.maxContextTokens, 15000, 500000),
+      maxTurnsPerConv: clampInt(privRaw.maxTurnsPerConv, defPriv.maxTurnsPerConv, 3, 500),
+      carryoverMessages: clampInt(privRaw.carryoverMessages, defPriv.carryoverMessages, 0, 100),
+      compressMode,
+    },
+  };
+}
+
+/**
+ * 解析指定会话实际生效的上下文瘦身阈值：
+ * 当开启「单人私聊长会话独立自动压缩」且当前为 private 会话时，应用私聊覆盖参数。
+ */
+export function resolveEffectiveContextGuard(cg, sessionId) {
+  const norm = normalizeContextGuardConfig(cg || {});
+  const sid = String(sessionId || '').trim();
+  const isPrivate = /^(?:(?:qq|wechat):)?private:/i.test(sid);
+  if (isPrivate && norm.privateOverride?.enabled) {
+    return {
+      ...norm,
+      maxContextTokens: norm.privateOverride.maxContextTokens,
+      maxTurnsPerConv: norm.privateOverride.maxTurnsPerConv,
+      carryoverMessages: norm.privateOverride.carryoverMessages,
+      compressMode: norm.privateOverride.compressMode,
+      isPrivateOverride: true,
+    };
+  }
+  return {
+    ...norm,
+    compressMode: 'zero_token',
+    isPrivateOverride: false,
   };
 }
 
@@ -803,7 +848,7 @@ export class AgyApiClient {
   }
 
   checkAndRotateIfNeeded(sessionId, nowMs = Date.now()) {
-    const cg = this.contextGuard;
+    const cg = resolveEffectiveContextGuard(this.contextGuard, sessionId);
     if (!cg || !cg.enabled) return { rotated: false };
     const s = this._sessions.get(String(sessionId || ''));
     if (!s || s.running || !s.conversationId) return { rotated: false };
@@ -816,12 +861,13 @@ export class AgyApiClient {
     const turns = Number(s.convTurns) || 0;
     const lastEnd = Number(s.lastTurnEndedAt) || Number(s.updatedAt) || 0;
     const idleMin = lastEnd > 0 ? Math.max(0, (nowMs - lastEnd) / 60_000) : 0;
+    const scopeTag = cg.isPrivateOverride ? '私聊长会话' : '上下文';
 
     if (cg.maxContextTokens > 0 && promptTokens >= cg.maxContextTokens) {
-      return this.rotateSessionConversation(sessionId, `上下文达 ${(promptTokens / 1000).toFixed(1)}k ≥ 上限 ${(cg.maxContextTokens / 1000).toFixed(0)}k`);
+      return this.rotateSessionConversation(sessionId, `${scopeTag}达 ${(promptTokens / 1000).toFixed(1)}k ≥ 上限 ${(cg.maxContextTokens / 1000).toFixed(0)}k`);
     }
     if (cg.maxTurnsPerConv > 0 && turns >= cg.maxTurnsPerConv) {
-      return this.rotateSessionConversation(sessionId, `连续对话达 ${turns} 轮 ≥ 上限 ${cg.maxTurnsPerConv} 轮`);
+      return this.rotateSessionConversation(sessionId, `${cg.isPrivateOverride ? '私聊长会话' : '连续对话'}达 ${turns} 轮 ≥ 上限 ${cg.maxTurnsPerConv} 轮`);
     }
     if (cg.idleResetMinutes > 0 && idleMin >= cg.idleResetMinutes && promptTokens >= cg.idleMinTokens) {
       return this.rotateSessionConversation(sessionId, `空闲 ${Math.round(idleMin)} 分钟防缓存过期全价重算 (${(promptTokens / 1000).toFixed(1)}k)`);

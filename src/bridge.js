@@ -18,7 +18,7 @@ import {
   normalizeOneBotLauncherConfig,
 } from './onebot-launcher.js';
 import { unwrap, createTurnCollector } from './turn-collector.js';
-import { AgyApiClient, AGY_EFFORT_OPTIONS, DEFAULT_AGY_MODEL, executeAgyCliPrintTurn, normalizeContextGuardConfig, normalizeMaxConcurrentTurns, resolveAgyBinary, validateSafeAgyBinaryPath } from './agy-client.js';
+import { AgyApiClient, AGY_EFFORT_OPTIONS, DEFAULT_AGY_MODEL, executeAgyCliPrintTurn, normalizeContextGuardConfig, normalizeMaxConcurrentTurns, resolveAgyBinary, resolveEffectiveContextGuard, validateSafeAgyBinaryPath } from './agy-client.js';
 import { CODE_ROOT, ensureRuntimeInitialized } from './runtime-paths.js';
 import { resolveCodexBinary } from './codex-imagegen.js';
 import { BiliAuthError, createBiliClient, normalizeBiliConfig, parseRoamShareTargets } from './bili-client.js';
@@ -165,9 +165,9 @@ const ROOT = RUNTIME_PATHS.dataDir;
 const PLUGIN_VERSION = (() => {
   try {
     const pkg = JSON.parse(fs.readFileSync(path.join(CODE_ROOT, 'package.json'), 'utf8'));
-    return String(pkg?.version || '').trim() || '3.0.1';
+    return String(pkg?.version || '').trim() || '3.0.2';
   } catch {
-    return '3.0.1';
+    return '3.0.2';
   }
 })();
 let _cachedConsoleAssetVer = null;
@@ -10329,8 +10329,15 @@ async function main() {
       const autoRot = api.checkAndRotateIfNeeded(sessionId);
       if (autoRot.rotated) {
         rotatedReason = autoRot.reason;
-        log(`[context-guard] 🧹 会话 ${key} 触发 AstrBot 定量换新 (${autoRot.reason})，已归档旧上下文并无缝接力角色卡与长期记忆（第 ${autoRot.rotationCount} 次瘦身）`);
-        appendActivity(`${key} 上下文定量换新瘦身（${autoRot.reason}）`);
+        const stPre = getSocialV2State(key);
+        const effCg = resolveEffectiveContextGuard(cfg.agy?.contextGuard, key);
+        if (effCg.isPrivateOverride) {
+          stPre.carryoverSummary = await compressPrivateSessionSummaryV2(key, stPre, effCg);
+        } else {
+          stPre.carryoverSummary = '';
+        }
+        log(`[context-guard] 🧹 会话 ${key} 触发定量换新 (${autoRot.reason})，已归档旧上下文并无缝接力（第 ${autoRot.rotationCount} 次瘦身${stPre.carryoverSummary ? '，已压缩前情摘要' : ''}）`);
+        appendActivity(`${key} 上下文定量换新瘦身（${autoRot.reason}${stPre.carryoverSummary ? ' · 已生成压缩摘要' : ''}）`);
       }
     }
     // 跨进程重启幂等保障：只要底层 conversationId 当前为空（新建或瘦身后重启尚未首轮唤醒），
@@ -12048,25 +12055,60 @@ async function main() {
   }
 
   /**
+   * 为超长单人私聊（如管理员私聊）生成简洁的前情压缩摘要（若启用语义辅助模型则调用轻量摘要，超时或失败则静默降级为 0 Token 截断）。
+   */
+  async function compressPrivateSessionSummaryV2(key, st, effCg) {
+    if (!st || !effCg?.isPrivateOverride || effCg.compressMode === 'zero_token') return '';
+    if (!cfg.semanticAux?.enabled || typeof semanticAux?.chatJson !== 'function') return '';
+    const unreadSeqs = new Set((Array.isArray(st.unread) ? st.unread : []).map((u) => u?.seq).filter(Boolean));
+    const readHistory = (Array.isArray(st.recentMessages) ? st.recentMessages : []).filter((m) => m && !unreadSeqs.has(m.seq)).slice(-36);
+    if (readHistory.length < 4) return '';
+    const dialogLines = readHistory.map((m) => {
+      const who = m.isSelf ? '猫猫' : (m.isOwner ? '管理员' : sanitizeUntrustedText(m.sender || '对方'));
+      const txt = truncateText(sanitizeUntrustedText(String(m.plain || m.text || '')), 180);
+      return txt ? `${who}: ${txt}` : '';
+    }).filter(Boolean);
+    if (dialogLines.length < 4) return '';
+    try {
+      const res = await semanticAux.chatJson({
+        systemPrompt: '你是对话上下文压缩助手。请将下方私聊记录浓缩成简洁准确的中文前情摘要，输出 JSON：{"summary":"200字以内摘要，重点保留当前话题、双方约定/待办、对方态度与关键细节"}。禁止编造对话里没有的信息。',
+        userPrompt: `会话: ${key}\n对话片段:\n${dialogLines.join('\n')}`,
+        timeoutMs: 4000,
+      });
+      const summary = String(res?.summary || '').trim();
+      return summary ? truncateText(summary, 600) : '';
+    } catch {
+      return '';
+    }
+  }
+
+  /**
    * 构建 AstrBot 式滑动窗口前情对话接力摘要：
    * 当底层旧超长会话被定量归档换新时，从本地 recentMessages 中提取最近 N 条已读对话（自动剔除未读快照避免重复），
    * 让新会话首轮零成本承接刚刚聊过的语境，实现「砍掉 85%+ 历史包袱且完全不失忆」。
    */
   function buildCarryoverDigestV2(st, maxMessages = 14) {
-    const count = Math.min(40, Math.max(0, Number(maxMessages) || 0));
-    if (count <= 0 || !st || !Array.isArray(st.recentMessages) || !st.recentMessages.length) return '';
-    const unreadSeqs = new Set((Array.isArray(st.unread) ? st.unread : []).map((u) => u?.seq).filter(Boolean));
-    const readHistory = st.recentMessages.filter((m) => m && !unreadSeqs.has(m.seq));
-    const slice = readHistory.slice(-count);
-    if (!slice.length) return '';
-    const lines = [];
-    for (const m of slice) {
-      const who = m.isSelf ? '【你】' : `${m.isOwner ? '[管理员]' : ''}${sanitizeUntrustedText(m.sender || '群友')}`;
-      const body = truncateText(sanitizeUntrustedText(String(m.plain || m.text || '')), 140);
-      if (body) lines.push(`- ${who}：${body}`);
+    const sections = [];
+    const compressed = String(st?.carryoverSummary || '').trim();
+    if (compressed) {
+      sections.push(`【上一段长会话自动压缩摘要（供无损衔接长对话）】\n${truncateText(compressed, 700)}`);
     }
-    if (!lines.length) return '';
-    return `【前情对话接力（上一段超长上下文已自动归档瘦身，以下是最近 ${lines.length} 条已读对话供承接语境）】\n${truncateText(lines.join('\n'), 2200)}\n\n`;
+    const count = Math.min(40, Math.max(0, Number(maxMessages) || 0));
+    if (count > 0 && st && Array.isArray(st.recentMessages) && st.recentMessages.length) {
+      const unreadSeqs = new Set((Array.isArray(st.unread) ? st.unread : []).map((u) => u?.seq).filter(Boolean));
+      const readHistory = st.recentMessages.filter((m) => m && !unreadSeqs.has(m.seq));
+      const slice = readHistory.slice(-count);
+      const lines = [];
+      for (const m of slice) {
+        const who = m.isSelf ? '【你】' : `${m.isOwner ? '[管理员]' : ''}${sanitizeUntrustedText(m.sender || '群友')}`;
+        const body = truncateText(sanitizeUntrustedText(String(m.plain || m.text || '')), 140);
+        if (body) lines.push(`- ${who}：${body}`);
+      }
+      if (lines.length) {
+        sections.push(`【前情对话接力（上一段超长上下文已自动归档瘦身，以下是最近 ${lines.length} 条已读对话供承接语境）】\n${truncateText(lines.join('\n'), 2200)}`);
+      }
+    }
+    return sections.length ? `${sections.join('\n\n')}\n\n` : '';
   }
 
   function buildWakePromptV2(key, reason, { rotatedReason = '', auditSections = null, precomputedFacts = null } = {}) {
@@ -12240,8 +12282,9 @@ async function main() {
     // 后续唤醒不再带它 —— 那时它已经在这条 DSH 会话的上下文里了。
     const initialPromptText = (reason === 'bootstrap' || isFreshRotation) ? formatInitialPromptV2(key) : '';
     const initialPromptLine = initialPromptText ? `${initialPromptText}\n\n` : '';
+    const effCgForKey = resolveEffectiveContextGuard(cfg.agy?.contextGuard, key);
     const carryoverLine = isFreshRotation
-      ? buildCarryoverDigestV2(st, cfg.agy?.contextGuard?.carryoverMessages ?? 14)
+      ? buildCarryoverDigestV2(st, effCgForKey.carryoverMessages ?? 14)
       : '';
     // 时间感放在 base 的最末尾：紧接着就是【唤醒】原因与行动指令，位置最显眼。
     const timeSenseLine = buildTimeSenseLine(st);

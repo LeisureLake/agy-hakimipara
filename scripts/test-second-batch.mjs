@@ -8029,3 +8029,63 @@ test('studio default provider agy-native & live-watch decision box UI wiring', a
   assert.ok(componentsCss.includes('#liveTimeline[data-view-mode="simple"]'));
   assert.ok(componentsCss.includes('.live-tools-summary'));
 });
+
+test('hot-update MCP race fix, live watch liquid slider & overflow polish, private long-session contextGuard', async () => {
+  const { normalizeContextGuardConfig, resolveEffectiveContextGuard } = await import('../src/agy-client.js');
+  const norm = normalizeContextGuardConfig({
+    enabled: true,
+    maxContextTokens: 80000,
+    maxTurnsPerConv: 25,
+    privateOverride: { enabled: true, maxContextTokens: 130000, maxTurnsPerConv: 40, carryoverMessages: 20, compressMode: 'auto' },
+  });
+  assert.equal(norm.privateOverride.enabled, true);
+  assert.equal(norm.privateOverride.maxContextTokens, 130000);
+  assert.equal(norm.privateOverride.maxTurnsPerConv, 40);
+  assert.equal(norm.privateOverride.carryoverMessages, 20);
+  assert.equal(norm.privateOverride.compressMode, 'auto');
+
+  const groupEff = resolveEffectiveContextGuard(norm, 'qq:group:888');
+  assert.equal(groupEff.isPrivateOverride, false);
+  assert.equal(groupEff.maxContextTokens, 80000);
+
+  const privEff = resolveEffectiveContextGuard(norm, 'qq:private:10001');
+  assert.equal(privEff.isPrivateOverride, true);
+  assert.equal(privEff.maxContextTokens, 130000);
+  assert.equal(privEff.carryoverMessages, 20);
+
+  // 用真实 AgyApiClient 验证私聊与群聊独立阈值轮换触发
+  const cgApi = new AgyApiClient({ contextGuard: norm });
+  const now = Date.now();
+  cgApi._sessions.set('qq:group:888', {
+    conversationId: 'c-grp', lastPromptTokens: 90000, convTurns: 10, updatedAt: now, lastTurnEndedAt: now, queue: [],
+  });
+  cgApi._sessions.set('qq:private:10001', {
+    conversationId: 'c-prv', lastPromptTokens: 90000, convTurns: 10, updatedAt: now, lastTurnEndedAt: now, queue: [],
+  });
+  assert.equal(cgApi.checkAndRotateIfNeeded('qq:group:888', now).rotated, true);
+  assert.equal(cgApi.checkAndRotateIfNeeded('qq:private:10001', now).rotated, false);
+  cgApi._sessions.get('qq:private:10001').lastPromptTokens = 135000;
+  const privRot = cgApi.checkAndRotateIfNeeded('qq:private:10001', now);
+  assert.equal(privRot.rotated, true);
+  assert.match(privRot.reason, /私聊长会话/);
+
+  // 静态接线断言：热更新先 sendJson 后刷新且不刷新 console MCP；实时围观去横滚与液态滑块；私聊长会话前后端接线
+  const usageSysSrc = fs.readFileSync(path.join(process.cwd(), 'src', 'routes', 'usage-and-system.js'), 'utf8');
+  assert.equal(usageSysSrc.includes("'agy-hakimipara_console'"), false, '热更新不得强杀控制台自身 MCP');
+  assert.ok(usageSysSrc.indexOf('sendJson({') < usageSysSrc.indexOf('RefreshMcpServers'), '必须先 sendJson 再异步刷新后台 MCP');
+
+  const lgJs = fs.readFileSync(path.join(process.cwd(), 'public', 'views', 'liquid-glass.js'), 'utf8');
+  const css = fs.readFileSync(path.join(process.cwd(), 'public', 'styles', 'components.css'), 'utf8');
+  const html = fs.readFileSync(path.join(process.cwd(), 'public', 'console.html'), 'utf8');
+  const liveJs = fs.readFileSync(path.join(process.cwd(), 'public', 'views', 'live.js'), 'utf8');
+  const sessionsJs = fs.readFileSync(path.join(process.cwd(), 'public', 'views', 'sessions.js'), 'utf8');
+  const bridgeSrc = fs.readFileSync(path.join(process.cwd(), 'src', 'bridge.js'), 'utf8');
+  assert.ok(lgJs.includes(':not(.live-tools-summary)'));
+  assert.match(css, /\.live-timeline\s*\{[\s\S]*?overflow-x:\s*hidden/);
+  assert.ok(css.includes('.v2-main-tabs.live-mode-switch'));
+  assert.ok(html.includes('id="liveViewModeGroup" class="v2-main-tabs live-mode-switch"'));
+  assert.ok(liveJs.includes('mountLiquidSegmented(modeGroup'));
+  assert.ok(html.includes('id="cgPrivateEnabled"') && html.includes('id="cgPrivCompressMode"'));
+  assert.ok(sessionsJs.includes('cgPrivMaxTokens'));
+  assert.ok(bridgeSrc.includes('compressPrivateSessionSummaryV2'));
+});

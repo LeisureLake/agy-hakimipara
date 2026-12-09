@@ -747,25 +747,20 @@ button:active:not(:disabled) {
   border-color:rgba(255,255,255,0.28);
   color:inherit
 }
-.live-mode-switch {
+.v2-main-tabs.live-mode-switch {
   display:inline-flex;
-  align-items:center;
+  width:auto;
+  max-width:100%;
+  margin:0;
+  padding:3px;
   gap:4px;
-  padding:2px;
-  border-radius:var(--radius-sm);
-  border:1px solid var(--border-chip);
-  background:var(--surface-sunken)
+  flex-shrink:0
 }
-.live-mode-switch button {
-  border-color:transparent;
-  background:transparent;
-  color:var(--muted)
-}
-.live-mode-switch button.is-active {
-  background:var(--accent-soft-bg);
-  border-color:var(--accent-border-active);
-  color:var(--accent-soft-fg);
-  font-weight:600
+.v2-main-tabs.live-mode-switch .v2-main-tab {
+  flex:0 0 auto;
+  padding:4px 11px;
+  font-size:12px;
+  min-height:28px
 }
 .live-outcome-bar {
   display:flex;
@@ -803,6 +798,7 @@ button:active:not(:disabled) {
   height:520px;
   max-height:62vh;
   min-height:300px;
+  overflow-x:hidden;
   overflow-y:auto;
   background:var(--surface-sunken);
   border:1px solid var(--border-subtle);
@@ -822,7 +818,10 @@ button:active:not(:disabled) {
   display:flex;
   flex-direction:column;
   gap:8px;
-  min-width:0
+  min-width:0;
+  max-width:100%;
+  box-sizing:border-box;
+  overflow:hidden
 }
 .live-turn.is-running {
   border-left-color:var(--accent)
@@ -882,25 +881,40 @@ button:active:not(:disabled) {
   color:var(--accent);
   border:1px solid var(--accent-border-soft)
 }
-.live-tools-summary {
+.live-turn button.live-tools-summary {
   display:flex;
   align-items:center;
   justify-content:space-between;
   gap:8px;
+  width:100%;
+  max-width:100%;
+  box-sizing:border-box;
   padding:5px 10px;
   border-radius:8px;
   border:1px dashed var(--border-dashed);
   background:var(--surface-subtle);
+  backdrop-filter:none;
+  -webkit-backdrop-filter:none;
+  box-shadow:none;
+  transform:none !important;
   color:var(--muted);
   font-size:11.5px;
   cursor:pointer;
-  text-align:left
+  text-align:left;
+  overflow:hidden;
+  text-overflow:ellipsis;
+  white-space:nowrap;
+  transition:background .16s ease, border-color .16s ease, color .16s ease
 }
-.live-tools-summary:hover {
+.live-turn button.live-tools-summary:hover {
   border-color:var(--accent-border-hover);
+  background:var(--surface-hover);
   color:var(--text-secondary)
 }
-.live-tools-summary[hidden] {
+.live-turn button.live-tools-summary:active {
+  background:var(--surface-hover)
+}
+.live-turn button.live-tools-summary[hidden] {
   display:none
 }
 .live-turn-time {

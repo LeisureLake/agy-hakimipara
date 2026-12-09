@@ -106,7 +106,7 @@
   }
 
   // 二阶欠阻尼胡克弹簧求解器：统一赋能左侧导航与右侧全部按钮、模式选择卡、基座模型卡、指标链接卡、预设卡、人格项及开关
-  var SPRING_SEL = 'button:not(:disabled):not(.ms-effort-pill), .metric-link, .persona-item, .tag, input[type="checkbox"]:not(:disabled)';
+  var SPRING_SEL = 'button:not(:disabled):not(.ms-effort-pill):not(.live-tools-summary), .metric-link, .persona-item, .tag, input[type="checkbox"]:not(:disabled)';
   var SPRING_CARD_BTN_SEL = '.mode-row > button, .ms-model-card, .metric-link, .ob-preset-card, .ob-mode-tabs > button, .persona-item';
   var CARD_EASE_OUT_SEL = '.card, .ms-effort-pill, .v2-tool-item';
   function isCardEaseElement(el) {

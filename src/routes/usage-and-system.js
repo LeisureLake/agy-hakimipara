@@ -245,37 +245,41 @@ export function createUsageAndSystemRoutes(ctx) {
             },
           });
 
-          setProgress({ running: true, stage: 'mcp', percent: 94, detail: '刷新客户端 MCP 工具清单…', speedBps: 0 });
-          try {
-            const ep = await discoverClientLanguageServer({ force: true });
-            if (ep) {
-              for (const sName of [
-                'agy-hakimipara_console',
-                'agy-hakimipara_onebot',
-                'agy-hakimipara_onebot-host',
-                'agy-hakimipara_web-search-safe',
-              ]) {
-                await callClientLsRpc(ep, 'exa.language_server_pb.LanguageServerService/RefreshMcpServers', { serverName: sName });
-              }
-            }
-          } catch {}
-
           appendActivity(`插件已在线更新至 v${res.current.version} (${res.current.shortSha})`);
           const shouldRecycle = body?.restart !== false;
           setProgress({
             running: shouldRecycle,
             stage: shouldRecycle ? 'restart' : 'done',
             percent: shouldRecycle ? 97 : 100,
-            detail: shouldRecycle ? '桥接正在平滑热重启…' : '更新完成',
+            detail: shouldRecycle ? '桥接正在平滑热重启…' : '更新完成（重开控制台标签页即自动加载新版界面）',
             ok: shouldRecycle ? null : true,
           });
+          // 先回包彻底结束当前控制台 MCP 代理请求；切勿同步强杀 agy-hakimipara_console 自身导致客户端 MCP error 无法重开
           sendJson({
             ...res,
             restarting: shouldRecycle,
             message: shouldRecycle
-              ? `已成功更新至 v${res.current.version} (${res.current.shortSha})，桥接正在热重启生效…`
+              ? `已成功更新至 v${res.current.version} (${res.current.shortSha})，桥接正在热重启生效（重开控制台标签页即可体验新版界面）…`
               : `已成功更新至 v${res.current.version} (${res.current.shortSha})`,
           });
+
+          setTimeout(() => {
+            void (async () => {
+              try {
+                const ep = await discoverClientLanguageServer({ force: true });
+                if (ep) {
+                  // 仅刷新后台业务 MCP；控制台本身每次读取资源都会按磁盘重新构建，无需自杀重连
+                  for (const sName of [
+                    'agy-hakimipara_onebot',
+                    'agy-hakimipara_onebot-host',
+                    'agy-hakimipara_web-search-safe',
+                  ]) {
+                    await callClientLsRpc(ep, 'exa.language_server_pb.LanguageServerService/RefreshMcpServers', { serverName: sName });
+                  }
+                }
+              } catch {}
+            })();
+          }, 250);
 
           if (shouldRecycle) {
             setTimeout(() => {

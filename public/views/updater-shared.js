@@ -1265,12 +1265,20 @@ document.getElementById('cgSaveBtn')?.addEventListener('click', async function (
   try {
     const rawIdle = String(document.getElementById('cgIdleMinutes')?.value ?? '').trim();
     const rawCarry = String(document.getElementById('cgCarryover')?.value ?? '').trim();
+    const rawPrivCarry = String(document.getElementById('cgPrivCarryover')?.value ?? '').trim();
     const payload = {
       enabled: document.getElementById('cgEnabled').checked,
       maxContextTokens: Number(document.getElementById('cgMaxTokens').value) || 80000,
       maxTurnsPerConv: Number(document.getElementById('cgMaxTurns').value) || 25,
       idleResetMinutes: rawIdle === '' ? 55 : Number(rawIdle),
       carryoverMessages: rawCarry === '' ? 14 : Number(rawCarry),
+      privateOverride: {
+        enabled: Boolean(document.getElementById('cgPrivateEnabled')?.checked),
+        maxContextTokens: Number(document.getElementById('cgPrivMaxTokens')?.value) || 120000,
+        maxTurnsPerConv: Number(document.getElementById('cgPrivMaxTurns')?.value) || 35,
+        carryoverMessages: rawPrivCarry === '' ? 16 : Number(rawPrivCarry),
+        compressMode: document.getElementById('cgPrivCompressMode')?.value || 'auto',
+      },
     };
     const r = await api('/api/context-guard', 'POST', { contextGuard: payload });
     if (r.ok && r.contextGuard) {

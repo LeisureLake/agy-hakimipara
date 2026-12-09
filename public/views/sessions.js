@@ -266,11 +266,15 @@ function updateContextGuardSummary(cg) {
   }
   const idleMin = Number(cg.idleResetMinutes ?? 55);
   const idleText = idleMin > 0 ? ` · 空闲 ${idleMin} 分钟换新` : '';
-  el.textContent = `上限 ${fmtCtxTokens(cg.maxContextTokens || 80000)} · ${Number(cg.maxTurnsPerConv) || 25} 轮${idleText} · 接力 ${Number(cg.carryoverMessages ?? 14)} 条`;
+  const priv = cg.privateOverride;
+  const privText = (priv && priv.enabled)
+    ? ` · 私聊独立 ${fmtCtxTokens(priv.maxContextTokens || 120000)}/${Number(priv.maxTurnsPerConv) || 35}轮`
+    : '';
+  el.textContent = `上限 ${fmtCtxTokens(cg.maxContextTokens || 80000)} · ${Number(cg.maxTurnsPerConv) || 25} 轮${idleText} · 接力 ${Number(cg.carryoverMessages ?? 14)} 条${privText}`;
 }
 
 /**
- * 同步上下文瘦身护栏 4 个液态玻璃滑动条的读数标签与进度位置。
+ * 同步上下文瘦身护栏各液态玻璃滑动条的读数标签与进度位置。
  */
 function syncContextGuardSlidersUi() {
   const fmt = (id, labelId, formatFn) => {
@@ -285,11 +289,24 @@ function syncContextGuardSlidersUi() {
   fmt('cgMaxTurns', 'cgMaxTurnsVal', (v) => `${v} 轮`);
   fmt('cgIdleMinutes', 'cgIdleMinutesVal', (v) => (v <= 0 ? '关闭' : `${v} 分钟`));
   fmt('cgCarryover', 'cgCarryoverVal', (v) => (v <= 0 ? '不接力' : `${v} 条`));
+  fmt('cgPrivMaxTokens', 'cgPrivMaxTokensVal', (v) => fmtCtxTokens(v));
+  fmt('cgPrivMaxTurns', 'cgPrivMaxTurnsVal', (v) => `${v} 轮`);
+  fmt('cgPrivCarryover', 'cgPrivCarryoverVal', (v) => (v <= 0 ? '不接力' : `${v} 条`));
+
+  const privEnabled = Boolean(document.getElementById('cgPrivateEnabled')?.checked);
+  const privFields = document.getElementById('cgPrivateOverrideFields');
+  if (privFields) {
+    privFields.style.opacity = privEnabled ? '' : '0.55';
+    privFields.querySelectorAll('input, select').forEach((inp) => {
+      inp.disabled = !privEnabled;
+    });
+  }
 }
 
-['cgMaxTokens', 'cgMaxTurns', 'cgIdleMinutes', 'cgCarryover'].forEach((id) => {
+['cgMaxTokens', 'cgMaxTurns', 'cgIdleMinutes', 'cgCarryover', 'cgPrivMaxTokens', 'cgPrivMaxTurns', 'cgPrivCarryover'].forEach((id) => {
   document.getElementById(id)?.addEventListener('input', syncContextGuardSlidersUi);
 });
+document.getElementById('cgPrivateEnabled')?.addEventListener('change', syncContextGuardSlidersUi);
 
 /**
  * 为护栏滑块读数绑定点击/回车原地数字输入，提交后自动夹逼并同步滑块推杆。
@@ -300,6 +317,9 @@ function bindContextGuardEditableValues() {
     ['cgMaxTurns', 'cgMaxTurnsVal', false],
     ['cgIdleMinutes', 'cgIdleMinutesVal', false],
     ['cgCarryover', 'cgCarryoverVal', false],
+    ['cgPrivMaxTokens', 'cgPrivMaxTokensVal', true],
+    ['cgPrivMaxTurns', 'cgPrivMaxTurnsVal', false],
+    ['cgPrivCarryover', 'cgPrivCarryoverVal', false],
   ];
   const parseInputNum = (raw, allowK) => {
     const s = String(raw || '').trim();
@@ -380,6 +400,16 @@ function fillContextGuardForm(cg) {
   setNum('cgMaxTurns', cg.maxTurnsPerConv || 25);
   setNum('cgIdleMinutes', cg.idleResetMinutes ?? 55);
   setNum('cgCarryover', cg.carryoverMessages ?? 14);
+  const priv = (cg.privateOverride && typeof cg.privateOverride === 'object') ? cg.privateOverride : {};
+  const privEn = document.getElementById('cgPrivateEnabled');
+  if (privEn && document.activeElement !== privEn) privEn.checked = Boolean(priv.enabled);
+  setNum('cgPrivMaxTokens', priv.maxContextTokens || 120000);
+  setNum('cgPrivMaxTurns', priv.maxTurnsPerConv || 35);
+  setNum('cgPrivCarryover', priv.carryoverMessages ?? 16);
+  const privMode = document.getElementById('cgPrivCompressMode');
+  if (privMode && document.activeElement !== privMode) {
+    privMode.value = (priv.compressMode === 'zero_token' || priv.compressMode === 'auto') ? priv.compressMode : 'auto';
+  }
   cgFormInitialized = true;
   updateContextGuardSummary(cg);
   syncContextGuardSlidersUi();

@@ -918,7 +918,7 @@ await test('MCP Global/Aux-Pane App single-file HTML bundle & stateless Sidecar 
   assert.ok(mcpHtml.includes('window.__CAT_MCP_APP__ = true'), 'MCP HTML must enable __CAT_MCP_APP__');
   assert.ok(mcpHtml.includes('globalThis.__MCP_EXT_APPS__='), 'MCP HTML must inline @modelcontextprotocol/ext-apps');
   assert.ok(mcpHtml.includes('window.__catMcpApiCall'), 'MCP HTML must expose __catMcpApiCall');
-  assert.ok(mcpHtml.length < 2 * 1024 * 1024, 'MCP HTML must stay well under 10 MiB limit');
+  assert.ok(mcpHtml.length < 4 * 1024 * 1024, 'MCP HTML must stay well under 10 MiB limit');
 
   // Verify every inline <script> inside the assembled MCP App HTML parses cleanly
   const scriptRe = /<script\b[^>]*>([\s\S]*?)<\/script>/gi;

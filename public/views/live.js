@@ -1472,8 +1472,12 @@ function setLiveViewMode(mode) {
   document.querySelectorAll('#liveViewModeGroup [data-live-mode]').forEach((btn) => {
     const active = btn.dataset.liveMode === liveViewMode;
     btn.classList.toggle('is-active', active);
-    btn.setAttribute('aria-pressed', String(active));
+    btn.setAttribute('aria-selected', String(active));
   });
+  const seg = document.getElementById('liveViewModeGroup')?.__lgSeg;
+  if (seg && typeof seg.sync === 'function') {
+    requestAnimationFrame(() => seg.sync());
+  }
 }
 
 (() => {
@@ -1488,6 +1492,14 @@ function setLiveViewMode(mode) {
       const btn = ev.target?.closest?.('[data-live-mode]');
       if (btn) setLiveViewMode(btn.dataset.liveMode);
     });
+    if (typeof mountLiquidSegmented === 'function') {
+      const seg = mountLiquidSegmented(modeGroup, {
+        itemSelector: '[data-live-mode]',
+        activeClass: 'is-active',
+        onPick: (btn) => setLiveViewMode(btn.dataset.liveMode),
+      });
+      if (seg) requestAnimationFrame(() => seg.sync({ immediate: true }));
+    }
   }
   const outcomeBar = document.getElementById('liveOutcomeBar');
   if (outcomeBar) {

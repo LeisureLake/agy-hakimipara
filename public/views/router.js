@@ -317,6 +317,11 @@ function setConsolePage(page, { updateHash = true, focus = false, target = '' } 
   if (page === 'persona' && typeof refreshRoles === 'function') {
     void refreshRoles({ force: true });
   }
+  if (page === 'live') {
+    requestAnimationFrame(() => {
+      document.getElementById('liveViewModeGroup')?.__lgSeg?.sync({ immediate: true });
+    });
+  }
   if (page === 'memory') {
     if (typeof refreshSqliteMemoryOverview === 'function') void refreshSqliteMemoryOverview();
     if (typeof refreshSharedMemory === 'function') void refreshSharedMemory({ fillForm: !smFormInitialized });
