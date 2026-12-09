@@ -34,11 +34,13 @@ export function normalizeFactCheckConfig(raw = {}, existing = DEFAULT_FACT_CHECK
   const parseGroups = (val) => {
     const arr = Array.isArray(val)
       ? val
-      : (typeof val === 'string' ? val.split(/[\s,，、;；]+/) : []);
-    return [...new Set(
-      arr.map((x) => String(x || '').trim().replace(/^group:/i, ''))
+      : (typeof val === 'string' ? val.split(/[\s,，、;；]+/).filter(Boolean) : []);
+    const parsed = [...new Set(
+      arr.map((x) => String(x || '').trim().replace(/^(?:(?:qq|wechat):)?group:/i, ''))
         .filter((x) => /^\d{4,20}$/.test(x))
     )].slice(0, 100);
+    if (arr.length > 0 && parsed.length === 0) return ['__invalid_none__'];
+    return parsed;
   };
 
   const parseKeywords = (val) => {

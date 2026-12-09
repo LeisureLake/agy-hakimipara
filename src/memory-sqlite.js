@@ -847,7 +847,7 @@ export function createSqliteMemoryEngine({ stateDir = '', affectionConfig = DEFA
 
   function validateHistoryScope(scope = '') {
     const sc = String(scope || '').trim();
-    return /^(group|private):\d{1,24}$/.test(sc) ? sc : '';
+    return /^(?:(?:qq|wechat):)?(group|private):\d{1,24}$/i.test(sc) ? sc : '';
   }
 
   function searchHistory({
@@ -2131,8 +2131,8 @@ export function createSqliteMemoryEngine({ stateDir = '', affectionConfig = DEFA
   function buildPromptInjection({ scope = '', query = '', speakerId = '', maxChars = 420, recordTrace = false, precomputedFacts = null } = {}) {
     if (closed) return '';
     const sc = String(scope || '');
-    const gm = /^(group|private):(\d+)$/.exec(sc);
-    const isPrivate = Boolean(gm && gm[1] === 'private');
+    const gm = /^(?:(?:qq|wechat):)?(group|private):(\d+)$/i.exec(sc);
+    const isPrivate = Boolean(gm && gm[1].toLowerCase() === 'private');
     const cleanSpeaker = String(speakerId || '').replace(/\D/g, '');
     const facts = Array.isArray(precomputedFacts)
       ? precomputedFacts
@@ -2382,7 +2382,11 @@ export function createSqliteMemoryEngine({ stateDir = '', affectionConfig = DEFA
       const scopeCap = Math.min(10, Math.max(1, Math.round(Number(maxScopes) || 4)));
       const activeScopes = db.prepare(`
         SELECT scope, COUNT(*) AS cnt FROM raw_events
-        WHERE created_at >= ? AND (scope LIKE 'group:%' OR scope LIKE 'private:%')
+        WHERE created_at >= ? AND (
+          scope LIKE 'group:%' OR scope LIKE 'private:%'
+          OR scope LIKE 'qq:group:%' OR scope LIKE 'qq:private:%'
+          OR scope LIKE 'wechat:group:%' OR scope LIKE 'wechat:private:%'
+        )
         GROUP BY scope
         HAVING cnt >= 6
         ORDER BY cnt DESC
@@ -2572,7 +2576,7 @@ export function createSqliteMemoryEngine({ stateDir = '', affectionConfig = DEFA
     const dmScope = `private:${uid}`;
     const publicFacts = db.prepare(`
       SELECT * FROM memory_facts
-      WHERE archived = 0 AND COALESCE(visibility, 'public') <> 'dm' AND scope NOT LIKE 'private:%'
+      WHERE archived = 0 AND COALESCE(visibility, 'public') <> 'dm' AND scope NOT LIKE 'private:%' AND scope NOT LIKE '%:private:%'
         AND owner_uid = ?
       ORDER BY CASE WHEN scope = ? THEN 0 ELSE 1 END, importance DESC, updated_at DESC
       LIMIT 80
@@ -3137,7 +3141,7 @@ export function createSqliteMemoryEngine({ stateDir = '', affectionConfig = DEFA
               : db.prepare(`
                   SELECT category, fact_key AS factKey, content FROM memory_facts
                   WHERE archived = 0 AND owner_uid = ? AND scope IN (?, 'global')
-                    AND COALESCE(visibility, 'public') <> 'dm' AND scope NOT LIKE 'private:%'
+                    AND COALESCE(visibility, 'public') <> 'dm' AND scope NOT LIKE 'private:%' AND scope NOT LIKE '%:private:%'
                   ORDER BY importance DESC, updated_at DESC LIMIT 20
                 `).all(uid, scopeKey);
             llmResult = await llmConsolidate({
@@ -3207,7 +3211,7 @@ export function createSqliteMemoryEngine({ stateDir = '', affectionConfig = DEFA
       ? recall({ scope: groupId ? `group:${groupId}` : 'global', query: factQuery, limit: 35, includeDm: false })
       : db.prepare(`
           SELECT * FROM memory_facts
-          WHERE archived = 0 AND COALESCE(visibility, 'public') <> 'dm' AND scope NOT LIKE 'private:%'
+          WHERE archived = 0 AND COALESCE(visibility, 'public') <> 'dm' AND scope NOT LIKE 'private:%' AND scope NOT LIKE '%:private:%'
           ORDER BY updated_at DESC LIMIT 50
         `).all();
     const profiles = listProfiles({ groupId, limit: 60 });

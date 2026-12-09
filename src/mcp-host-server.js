@@ -34,7 +34,7 @@ function readConsoleToken(cfg) {
 }
 
 async function queryViaBridge(cfg) {
-  const port = Number(cfg?.consolePort) || 3100;
+  const port = Number(cfg?.consolePort) || 3120;
   const token = readConsoleToken(cfg);
   if (!token) return null;
   try {
@@ -76,7 +76,7 @@ async function gatewayInfo() {
   if (!httpUrl) {
     return {
       reachable: false,
-      hint: '桥接服务尚未连接 OneBot 机器人。请打开本地控制台 http://127.0.0.1:3100/#onboarding 配置 NapCat / Lagrange / LLOneBot 等 OneBot v11 客户端。',
+      hint: '桥接服务尚未连接 OneBot 机器人。请打开本地控制台 http://127.0.0.1:3120/#onboarding 配置 NapCat / Lagrange / LLOneBot 等 OneBot v11 客户端。',
     };
   }
   try {
@@ -102,7 +102,7 @@ async function gatewayInfo() {
   }
 }
 
-const server = new McpServer({ name: 'onebot-host', version: '3.0.6' });
+const server = new McpServer({ name: 'onebot-host', version: '3.0.7' });
 
 server.registerTool(
   'onebot_status',

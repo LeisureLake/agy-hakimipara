@@ -674,16 +674,40 @@ export function createAgyDailySchedule({
       adjusted: true,
     });
 
-    if (targetIdx >= 0 && (!reqStart || reqStart === baseSlot.start)) {
-      day.slots[targetIdx] = updatedSlot;
-    } else {
-      day.slots.push(updatedSlot);
+    const newStartMin = toMinutes(updatedSlot.start);
+    const newEndRaw = toMinutes(updatedSlot.end);
+    const newEndMin = newEndRaw <= newStartMin ? 24 * 60 : newEndRaw;
+    const minToTime = (m) => {
+      const clamped = Math.max(0, Math.min(24 * 60 - 1, m));
+      return `${String(Math.floor(clamped / 60)).padStart(2, '0')}:${String(clamped % 60).padStart(2, '0')}`;
+    };
+
+    const nextSlots = [];
+    for (const s of day.slots) {
+      const stMin = toMinutes(s.start);
+      const edRaw = toMinutes(s.end);
+      const edMin = edRaw <= stMin ? 24 * 60 : edRaw;
+      // 与新区间完全不重叠，直接保留
+      if (edMin <= newStartMin || stMin >= newEndMin) {
+        nextSlots.push(s);
+        continue;
+      }
+      // 原槽前半截剩余 [stMin, newStartMin)
+      if (stMin < newStartMin) {
+        nextSlots.push(normalizeSlot({ ...s, end: updatedSlot.start }));
+      }
+      // 原槽后半截剩余 [newEndMin, edMin)
+      if (edMin > newEndMin) {
+        nextSlots.push(normalizeSlot({ ...s, start: updatedSlot.end, end: minToTime(edMin) }));
+      }
     }
+    nextSlots.push(updatedSlot);
+    nextSlots.sort((a, b) => toMinutes(a.start) - toMinutes(b.start));
 
     const saved = saveDay(targetDate, {
       ...day,
       source: day.source || 'adjusted',
-      slots: day.slots,
+      slots: nextSlots,
     });
     log(`[agy-schedule] 角色已临时调整 ${targetDate} 日程 (${updatedSlot.start}-${updatedSlot.end}): ${updatedSlot.activity}${reason ? ` [${cleanText(reason, 60)}]` : ''}`);
     return { ok: true, date: targetDate, slot: updatedSlot, day: saved };

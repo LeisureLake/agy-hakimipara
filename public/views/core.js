@@ -21,6 +21,7 @@ function safeStorageRemove(k) {
   const token = qs.get('token');
   if (token) {
     safeStorageSet('consoleToken', token);
+    safeStorageSet('qq_bridge_console_token', token);
     try { history.replaceState({}, '', location.pathname + location.hash); } catch (_) {}
   }
 })();
@@ -109,7 +110,7 @@ async function api(path, method, body, _retried = 0) {
 
   const headers = body ? {'content-type':'application/json'} : {};
   const sidecarBoot = window.__CAT_SIDECAR__ || null;
-  const token = (sidecarBoot && sidecarBoot.consoleToken) || safeStorageGet('consoleToken');
+  const token = (sidecarBoot && sidecarBoot.consoleToken) || safeStorageGet('consoleToken') || safeStorageGet('qq_bridge_console_token');
   if (token) headers['x-console-token'] = token;
   if (sidecarBoot && sidecarBoot.sidecarToken) headers['x-sidecar-token'] = sidecarBoot.sidecarToken;
   const fetchFn = (window.sidecar && typeof window.sidecar.fetch === 'function')
@@ -133,14 +134,18 @@ async function api(path, method, body, _retried = 0) {
   if (res.status === 401) {
     if (_retried >= 2) {
       safeStorageRemove('consoleToken');
+      safeStorageRemove('qq_bridge_console_token');
       throw new Error('未授权');
     }
     const t = await uiPrompt('请输入控制台访问令牌：', '');
     if (t) {
-      safeStorageSet('consoleToken', t.trim());
+      const cleanT = t.trim();
+      safeStorageSet('consoleToken', cleanT);
+      safeStorageSet('qq_bridge_console_token', cleanT);
       return api(path, method, body, _retried + 1);
     }
     safeStorageRemove('consoleToken');
+    safeStorageRemove('qq_bridge_console_token');
     throw new Error('未授权');
   }
   const textBody = await res.text();

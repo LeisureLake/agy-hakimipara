@@ -49,12 +49,16 @@ export function normalizeSemanticAuxConfig(raw = {}, existing = DEFAULT_SEMANTIC
     ? Math.min(60_000, Math.max(1500, Math.round(rawTimeout)))
     : DEFAULT_SEMANTIC_AUX_CONFIG.timeoutMs;
 
-  const nextOpenaiKey = src.openaiApiKey !== undefined
-    ? (String(src.openaiApiKey || '').trim() || String(prev.openaiApiKey || '').trim())
-    : String(prev.openaiApiKey || '').trim();
-  const nextEmbedKey = src.embeddingApiKey !== undefined
-    ? (String(src.embeddingApiKey || '').trim() || String(prev.embeddingApiKey || '').trim())
-    : String(prev.embeddingApiKey || '').trim();
+  const nextOpenaiKey = src.clearOpenaiApiKey === true
+    ? ''
+    : (src.openaiApiKey !== undefined
+      ? (String(src.openaiApiKey || '').trim() || String(prev.openaiApiKey || '').trim())
+      : String(prev.openaiApiKey || '').trim());
+  const nextEmbedKey = src.clearEmbeddingApiKey === true
+    ? ''
+    : (src.embeddingApiKey !== undefined
+      ? (String(src.embeddingApiKey || '').trim() || String(prev.embeddingApiKey || '').trim())
+      : String(prev.embeddingApiKey || '').trim());
 
   const k1 = nextOpenaiKey.slice(0, 240);
   const k2 = nextEmbedKey.slice(0, 240);

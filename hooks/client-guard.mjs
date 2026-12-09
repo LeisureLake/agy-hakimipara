@@ -167,7 +167,11 @@ function evaluatePrivateBiliDouyinHookAccess(bareTool, ctx, args = {}) {
   const sk = String(ctx?.sessionKey || '').trim();
   const ownerQQ = String(ctx?.ownerQQ || '').trim();
   const ownerMid = String(ctx?.ownerMid || '').trim();
-  const isOwnerSession = Boolean((ownerQQ && sk === `private:${ownerQQ}`) || (ownerMid && sk === `bili-dm:${ownerMid}`));
+  const ownerRe = ownerQQ ? new RegExp(`^qqb-p-${ownerQQ.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}-[0-9a-f]{8,}$`, 'i') : null;
+  const isOwnerSession = Boolean(
+    (ownerQQ && (sk === `private:${ownerQQ}` || sk === `qq:private:${ownerQQ}` || (ownerRe && ownerRe.test(sk))))
+    || (ownerMid && sk === `bili-dm:${ownerMid}`)
+  );
   if (isOwnerSession) return null;
 
   if (sk === 'douyin-watch' || sk.startsWith('douyin-')) {
@@ -303,8 +307,11 @@ if (isMain) {
       const out = evaluateClientHook(payload);
       process.stdout.write(JSON.stringify(out));
     } catch {
-      // 解析异常时返回 ask 交由客户端原有权限裁决，绝不输出缺少 decision 的空对象
-      process.stdout.write('{"decision":"ask"}');
+      if (raw.includes(SANDBOX_PROMPT_MARKER)) {
+        process.stdout.write(JSON.stringify({ decision: 'deny', reason: '安全守卫解析异常，按 fail-closed 拦截' }));
+      } else {
+        process.stdout.write('{"decision":"ask"}');
+      }
     }
   });
 }

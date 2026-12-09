@@ -438,7 +438,10 @@ async function fetchContactsQuietly({ manual = false } = {}) {
       const gid = String(g.group_id || '').trim();
       if (!gid) continue;
       obLoadedGroupsMeta.set(gid, g);
-      if (g.group_name) namePatch[`group:${gid}`] = g.group_name;
+      if (g.group_name) {
+        namePatch[`group:${gid}`] = g.group_name;
+        namePatch[`qq:group:${gid}`] = g.group_name;
+      }
     }
     for (const f of (r.friends || [])) {
       const uid = String(f.user_id || '').trim();
@@ -446,7 +449,10 @@ async function fetchContactsQuietly({ manual = false } = {}) {
       if (r.self && String(r.self.user_id) === uid) continue;
       obLoadedFriendsMeta.set(uid, f);
       const fname = f.remark || f.nickname;
-      if (fname) namePatch[`private:${uid}`] = fname;
+      if (fname) {
+        namePatch[`private:${uid}`] = fname;
+        namePatch[`qq:private:${uid}`] = fname;
+      }
     }
     if (typeof applyLiveSessionNames === 'function' && Object.keys(namePatch).length > 0) {
       applyLiveSessionNames(namePatch);
@@ -1813,13 +1819,49 @@ let stickerMgrLastData = null;
 const stickerMgrSelectedIds = new Set();
 let stickerMgrQueryTimer = null;
 
+const stickerDataUrlCache = new Map();
+
 function buildStickerImageSrc(id) {
-  const token = (typeof sidecarBoot !== 'undefined' && sidecarBoot && sidecarBoot.consoleToken)
+  const sidecarObj = typeof window !== 'undefined' ? (window.__CAT_SIDECAR__ || null) : null;
+  const token = (sidecarObj && sidecarObj.consoleToken)
     || (typeof safeStorageGet === 'function' ? safeStorageGet('consoleToken') : '')
     || '';
   const q = new URLSearchParams({ id: String(id || '') });
   if (token) q.set('token', token);
   return `/api/stickers/image?${q.toString()}`;
+}
+
+function attachStickerImageThumb(imgEl, id) {
+  if (!imgEl || !id) return;
+  imgEl.dataset.stickerId = String(id);
+  imgEl.dataset.fallbackTried = '';
+  const cached = stickerDataUrlCache.get(id);
+  if (cached) {
+    imgEl.src = cached;
+    return;
+  }
+  const loadViaApi = () => {
+    if (imgEl.dataset.fallbackTried === '1') return;
+    imgEl.dataset.fallbackTried = '1';
+    void api(`/api/stickers/image?id=${encodeURIComponent(id)}&format=json`).then((r) => {
+      if (r?.ok && r.dataUrl) {
+        if (stickerDataUrlCache.size >= 200) {
+          const oldestKey = stickerDataUrlCache.keys().next().value;
+          if (oldestKey !== undefined) stickerDataUrlCache.delete(oldestKey);
+        }
+        stickerDataUrlCache.set(id, r.dataUrl);
+        if (imgEl.dataset.stickerId === String(id)) {
+          imgEl.src = r.dataUrl;
+        }
+      }
+    }).catch(() => {});
+  };
+  if (window.__CAT_MCP_APP__ || window.__CAT_SIDECAR__?.embedded) {
+    loadViaApi();
+    return;
+  }
+  imgEl.addEventListener('error', loadViaApi, { once: true });
+  imgEl.src = buildStickerImageSrc(id);
 }
 
 function updateStickerSelBadge() {
@@ -1881,7 +1923,7 @@ function openStickerEditModal(item) {
   overlay.dataset.origTags = Array.isArray(item.tags) ? item.tags.join(', ') : '';
   overlay.dataset.origUsage = item.usage || '';
   const img = document.getElementById('stickerEditPreview');
-  if (img) img.src = buildStickerImageSrc(item.id);
+  if (img) attachStickerImageThumb(img, item.id);
   const meta = document.getElementById('stickerEditMeta');
   if (meta) {
     const originName = item.origin === 'builtin' ? '内置表情' : (item.origin === 'user' ? '用户导入' : 'QQ 收藏');
@@ -1966,7 +2008,7 @@ function renderStickerManageGrid(data) {
       imgBox.addEventListener('click', () => openStickerEditModal(item));
       const img = document.createElement('img');
       img.loading = 'lazy';
-      img.src = buildStickerImageSrc(item.id);
+      attachStickerImageThumb(img, item.id);
       img.alt = item.desc || item.id;
       img.style.cssText = 'max-width:100%;max-height:88px;object-fit:contain';
       imgBox.appendChild(img);
@@ -2114,7 +2156,7 @@ document.getElementById('stickerBatchEnableBtn')?.addEventListener('click', () =
 document.getElementById('stickerBatchDisableBtn')?.addEventListener('click', () => void runStickerBatchManage('disable'));
 document.getElementById('stickerBatchPackBtn')?.addEventListener('click', async () => {
   if (!stickerMgrSelectedIds.size) { showConsoleToast('请先勾选至少一张表情'); return; }
-  const pack = await uiPrompt('请输入目标分组名称（例如 custom / meme / favorite）：', { defaultValue: 'custom' });
+  const pack = await uiPrompt('请输入目标分组名称（例如 custom / meme / favorite）：', 'custom');
   if (pack && pack.trim()) void runStickerBatchManage('setPack', { pack: pack.trim() });
 });
 document.getElementById('stickerBatchDeleteBtn')?.addEventListener('click', async () => {
@@ -2278,7 +2320,8 @@ const REF_CAT_LABEL_MAP = {
 };
 
 function buildRefImageSrc(id) {
-  const token = (typeof sidecarBoot !== 'undefined' && sidecarBoot && sidecarBoot.consoleToken)
+  const sidecarObj = typeof window !== 'undefined' ? (window.__CAT_SIDECAR__ || null) : null;
+  const token = (sidecarObj && sidecarObj.consoleToken)
     || (typeof safeStorageGet === 'function' ? safeStorageGet('consoleToken') : '')
     || '';
   const q = new URLSearchParams({ id: String(id || '') });
@@ -2298,6 +2341,10 @@ function attachRefImageThumb(imgEl, id) {
     imgEl.dataset.fallbackTried = '1';
     void api(`/api/ref-images/image?id=${encodeURIComponent(id)}&format=json`).then((r) => {
       if (r?.ok && r.dataUrl) {
+        if (refImageDataUrlCache.size >= 120) {
+          const oldestKey = refImageDataUrlCache.keys().next().value;
+          if (oldestKey !== undefined) refImageDataUrlCache.delete(oldestKey);
+        }
         refImageDataUrlCache.set(id, r.dataUrl);
         imgEl.src = r.dataUrl;
       }

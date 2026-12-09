@@ -88,7 +88,7 @@ function tryDecodePngTo9x8Gray(buf) {
     const bpp = channelsMap[colorType];
     if (!bpp) return null;
 
-    const raw = zlib.inflateSync(Buffer.concat(idatChunks));
+    const raw = zlib.inflateSync(Buffer.concat(idatChunks), { maxOutputLength: 32 * 1024 * 1024 });
     const stride = width * bpp;
     if (raw.length < (stride + 1) * height) return null;
 

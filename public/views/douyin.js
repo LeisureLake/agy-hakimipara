@@ -698,6 +698,7 @@ async function runDouyinAction(action, extra = {}, triggerBtn = null) {
     const errMsg = err?.message ?? String(err);
     setDouyinFeedback('err', `❌ ${nowTimeStr()} 「${label}」异常：${errMsg}`);
     showConsoleToast('❌ ' + errMsg);
+    await refreshDouyinAdmin({ fillForm: false }).catch(() => {});
     return null;
   } finally {
     dyActionBusy = false;
@@ -705,8 +706,6 @@ async function runDouyinAction(action, extra = {}, triggerBtn = null) {
       triggerBtn.disabled = false;
       triggerBtn.textContent = prevBtnText;
     }
-    // 刷新按钮激活态文案（如 🟢 ▶ 播放中 / 🟡 ⏸ 已暂停）
-    await refreshDouyinAdmin({ fillForm: false });
   }
 }
 

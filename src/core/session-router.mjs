@@ -410,7 +410,14 @@ export class SessionRouter {
     // introduce a privileged default — `defaults` is validated above and
     // `closed-agent` is refused there.
     const dm = normalizeMode(defaultMode);
-    if (dm !== 'closed-agent') this.#state.defaults.mode = LEGACY_TO_CANONICAL[dm];
+    if (dm !== 'closed-agent') {
+      const targetMode = LEGACY_TO_CANONICAL[dm];
+      this.#state.defaults.mode = targetMode;
+      const allowedPresets = Array.isArray(this.#modePresets?.[targetMode]) ? this.#modePresets[targetMode] : [];
+      if (allowedPresets.length > 0 && !allowedPresets.includes(this.#state.defaults.preset)) {
+        this.#state.defaults.preset = allowedPresets[0];
+      }
+    }
     this.#defaultMode = this.#state.defaults.mode;
   }
 

@@ -643,7 +643,7 @@ document.getElementById('obSaveConnectBtn').addEventListener('click', async func
 });
 
 document.getElementById('obResetConnBtn').addEventListener('click', async function () {
-  const confirmed = confirm('确定要断开当前 OneBot 连接并清空之前保存的连接方式、端口与 Access Token 吗？\n\n（不会影响白名单、AI 引擎、角色卡与聊天记忆）');
+  const confirmed = await uiConfirm('确定要断开当前 OneBot 连接并清空之前保存的连接方式、端口与 Access Token 吗？\n\n（不会影响白名单、AI 引擎、角色卡与聊天记忆）');
   if (!confirmed) return;
 
   this.disabled = true;

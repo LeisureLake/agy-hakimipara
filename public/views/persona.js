@@ -523,9 +523,12 @@ async function refreshRoles({ force = false } = {}) {
     const hint = document.getElementById('roleListHint');
     if (hint) hint.textContent = roleCache.length ? `共 ${roleCache.length} 个 · 当前启用：${r.current || '无'}` : '';
     renderRoleEditor();
-    // 首次进入页面时默认预载当前启用角色的内容到编辑器，点开就能直接改
-    if (roleEditorState.mode === 'new' && !document.getElementById('newRoleName').value && r.current && names.includes(r.current)) {
+    // 仅在首次进入页面时默认预载当前启用角色到编辑器；手动点击清空/新建后不被 4 秒轮询覆盖
+    if (!window.__initialRolePreloaded && roleEditorState.mode === 'new' && !document.getElementById('newRoleName').value && r.current && names.includes(r.current)) {
+      window.__initialRolePreloaded = true;
       void openRoleForEdit(r.current, { scrollToEditor: false });
+    } else if (names.length > 0) {
+      window.__initialRolePreloaded = true;
     }
   } catch (error) {
     document.getElementById('roleList').textContent = '加载失败：' + (error?.message ?? error);

@@ -1749,12 +1749,12 @@ function syncReminderKeyPicker() {
     if (!r?.key || r.key.startsWith('bili-')) continue;
     const opt = document.createElement('option');
     opt.value = r.key;
-    opt.textContent = `${r.displayName ? `${r.displayName} (${r.key})` : r.key}${r.enabled ? '' : ' [未入白名单]'}`;
+    opt.textContent = `${r.displayName ? `${r.displayName} (${r.key})` : r.key}${r.whitelisted ? '' : ' [未入白名单]'}`;
     picker.appendChild(opt);
   }
   if (prev && rows.some((r) => r.key === prev)) picker.value = prev;
   if (keyInput && !keyInput.value.trim()) {
-    const firstPriv = rows.find((r) => r.enabled && parseUnifiedSessionKey(r.key)?.kind === 'private');
+    const firstPriv = rows.find((r) => r.whitelisted && parseUnifiedSessionKey(r.key)?.kind === 'private');
     if (firstPriv) keyInput.value = firstPriv.key;
   }
 }

@@ -230,7 +230,7 @@ export function createBotPermissionsManager({ stateDir = '', atomicWriteJson = n
       };
     }
 
-    if (action === 'atMention' && config.limits.maxAtsPerMessage > 0 && Number(atCount) > config.limits.maxAtsPerMessage) {
+    if (action === 'atMention' && config.limits.maxAtsPerMessage >= 0 && Number(atCount) > config.limits.maxAtsPerMessage) {
       return {
         allowed: false,
         source: 'limit:maxAtsPerMessage',
@@ -254,7 +254,7 @@ export function createBotPermissionsManager({ stateDir = '', atomicWriteJson = n
       if (commit) lastPokeByGroup.set(scopeKey, nowMs);
     }
 
-    if (action === 'sendImage' && config.limits.maxImagesPerTurn > 0) {
+    if (action === 'sendImage' && config.limits.maxImagesPerTurn >= 0) {
       const used = imageCountBySession.get(scopeKey) || 0;
       if (used >= config.limits.maxImagesPerTurn) {
         return {

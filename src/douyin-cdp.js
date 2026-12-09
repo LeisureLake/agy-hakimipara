@@ -641,6 +641,13 @@ export function createDouyinCdpController({
   let ensureReadyInFlight = null;
   let windowState = 'normal';
   let lastError = '';
+  let pageLockTail = Promise.resolve();
+
+  function withPageLock(fn) {
+    const run = pageLockTail.then(() => fn());
+    pageLockTail = run.catch(() => {});
+    return run;
+  }
 
   function killPidSafely(pid) {
     const num = Number(pid) || 0;
@@ -1759,23 +1766,23 @@ export function createDouyinCdpController({
     ensureBrowserReady,
     setWindowState,
     getRuntimeStatus,
-    getPageState,
-    search,
-    openVideo,
-    openLiveRoom,
-    nextVideo,
-    previousVideo,
-    pause,
-    play,
-    setMuted,
-    capturePreviewFrame,
-    observeVideo,
-    captureVideoAudio,
-    listChatContacts,
-    forwardCurrentVideo,
-    sendDirectMessage,
-    readUnreadDirectMessages,
-    postVideoComment,
+    getPageState: (...a) => withPageLock(() => getPageState(...a)),
+    search: (...a) => withPageLock(() => search(...a)),
+    openVideo: (...a) => withPageLock(() => openVideo(...a)),
+    openLiveRoom: (...a) => withPageLock(() => openLiveRoom(...a)),
+    nextVideo: (...a) => withPageLock(() => nextVideo(...a)),
+    previousVideo: (...a) => withPageLock(() => previousVideo(...a)),
+    pause: (...a) => withPageLock(() => pause(...a)),
+    play: (...a) => withPageLock(() => play(...a)),
+    setMuted: (...a) => withPageLock(() => setMuted(...a)),
+    capturePreviewFrame: (...a) => withPageLock(() => capturePreviewFrame(...a)),
+    observeVideo: (...a) => withPageLock(() => observeVideo(...a)),
+    captureVideoAudio: (...a) => withPageLock(() => captureVideoAudio(...a)),
+    listChatContacts: (...a) => withPageLock(() => listChatContacts(...a)),
+    forwardCurrentVideo: (...a) => withPageLock(() => forwardCurrentVideo(...a)),
+    sendDirectMessage: (...a) => withPageLock(() => sendDirectMessage(...a)),
+    readUnreadDirectMessages: (...a) => withPageLock(() => readUnreadDirectMessages(...a)),
+    postVideoComment: (...a) => withPageLock(() => postVideoComment(...a)),
     closeBrowser,
   };
 }

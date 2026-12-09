@@ -10,6 +10,42 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import crypto from 'node:crypto';
+import { safeFetchBuffer, validateFetchUrl } from './safe-fetch.js';
+
+async function readResponseBytesLimited(res, maxBytes, label = '响应体') {
+  const limit = Math.max(1024, Number(maxBytes) || (15 * 1024 * 1024));
+  const lenHdr = Number(res?.headers?.get?.('content-length') || 0);
+  if (Number.isFinite(lenHdr) && lenHdr > limit) {
+    try { await res?.body?.cancel?.(); } catch {}
+    throw new Error(`${label}超出 ${Math.round(limit / (1024 * 1024))}MB 限制`);
+  }
+  const reader = res?.body?.getReader?.();
+  if (!reader) {
+    const ab = await res.arrayBuffer();
+    if (ab.byteLength > limit) {
+      throw new Error(`${label}超出 ${Math.round(limit / (1024 * 1024))}MB 限制`);
+    }
+    return Buffer.from(ab);
+  }
+  const chunks = [];
+  let total = 0;
+  try {
+    while (true) {
+      const { done, value } = await reader.read();
+      if (done) break;
+      const buf = Buffer.isBuffer(value) ? value : Buffer.from(value);
+      total += buf.length;
+      if (total > limit) {
+        try { await reader.cancel(); } catch {}
+        throw new Error(`${label}超出 ${Math.round(limit / (1024 * 1024))}MB 限制`);
+      }
+      chunks.push(buf);
+    }
+  } finally {
+    try { reader.releaseLock?.(); } catch {}
+  }
+  return Buffer.concat(chunks, total);
+}
 
 export const MAX_REF_IMAGE_BYTES = 8 * 1024 * 1024;
 export const MAX_REF_IMAGE_COUNT = 100;
@@ -305,7 +341,8 @@ export async function generateImageViaOpenAiCompat({
     });
   }
 
-  const rawText = await res.text();
+  const rawBuf = await readResponseBytesLimited(res, 32 * 1024 * 1024, '生图接口响应');
+  const rawText = rawBuf.toString('utf8');
   let json = null;
   try {
     json = rawText ? JSON.parse(rawText) : {};
@@ -326,17 +363,21 @@ export async function generateImageViaOpenAiCompat({
     if (imgUrl.protocol !== 'http:' && imgUrl.protocol !== 'https:') {
       throw new Error('生图接口返回了不支持的 URL 协议');
     }
-    const imgRes = await fetchImpl(imgUrl.href, {
-      redirect: 'manual',
-      signal: AbortSignal.timeout(30_000),
-    });
-    if (!imgRes.ok) {
-      try { await imgRes.body?.cancel?.(); } catch {}
-      throw new Error(`拉取生成图片失败 (HTTP ${imgRes.status})`);
+    if (fetchImpl === fetch) {
+      const fetched = await safeFetchBuffer(imgUrl.href, 15 * 1024 * 1024, { timeoutMs: 30_000 });
+      outBuf = fetched.buffer;
+    } else {
+      await validateFetchUrl(imgUrl.href);
+      const imgRes = await fetchImpl(imgUrl.href, {
+        redirect: 'manual',
+        signal: AbortSignal.timeout(30_000),
+      });
+      if (!imgRes.ok) {
+        try { await imgRes.body?.cancel?.(); } catch {}
+        throw new Error(`拉取生成图片失败 (HTTP ${imgRes.status})`);
+      }
+      outBuf = await readResponseBytesLimited(imgRes, 15 * 1024 * 1024, '生成图片');
     }
-    const ab = await imgRes.arrayBuffer();
-    if (ab.byteLength > 15 * 1024 * 1024) throw new Error('生成图片超出 15MB 限制');
-    outBuf = Buffer.from(ab);
   }
   if (!Buffer.isBuffer(outBuf) || outBuf.length === 0) {
     throw new Error('生图接口未返回有效图片数据');
@@ -368,8 +409,8 @@ export function buildRefImagePromptHint(matchedItems, { provider = 'agy-native' 
   const isAgyNative = provider === 'agy-native';
   const lines = [
     isAgyNative
-      ? '【AGY 生图工作室·本地参考图（标签已自动命中）】当前对话关键词命中了以下参考图；调用 AGY 原生 `image-generator` 子代理时，请把对应本地路径与参考说明一并传给它，成图后调用 `qq_send_generated_image` 发出：'
-      : '【AGY 生图工作室·本地参考图（标签已自动命中）】当前对话关键词命中了以下参考图（调 `qq_codex_generate_image` 时会自动附带；若用 `image-generator` 子代理，请参考对应本地路径与说明）：',
+      ? '【AGY 生图工作室·本地参考图（标签已自动命中）】当前对话关键词命中了以下参考图；调用 AGY 原生 `image-generator` 子代理或 `generate_image` 时，请把对应本地路径与参考说明一并传给它，成图后必须立即调用 `qq_send_generated_image` 把图片发出去（绝对不能只口头回复画好了）：'
+      : '【AGY 生图工作室·本地参考图（标签已自动命中）】当前对话关键词命中了以下参考图（调 `qq_codex_generate_image` 时会自动附带；若用 `image-generator` 子代理，请参考对应本地路径与说明并在成图后立即调用 `qq_send_generated_image` 发出）：',
   ];
   for (let i = 0; i < matchedItems.length; i += 1) {
     const item = matchedItems[i];

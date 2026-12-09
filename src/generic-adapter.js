@@ -187,8 +187,16 @@ export function createGenericChannelAdapter({
       }
     }
     const now = Date.now();
+    if (rateBuckets.size > 500) {
+      for (const [k, arr] of rateBuckets.entries()) {
+        const alive = arr.filter((t) => now - t < 60_000);
+        if (!alive.length) rateBuckets.delete(k);
+        else rateBuckets.set(k, alive);
+      }
+    }
     const bucket = (rateBuckets.get(channelId) || []).filter((t) => now - t < 60_000);
     if (bucket.length >= cfg.maxRequestsPerMinute) {
+      rateBuckets.set(channelId, bucket);
       return { ok: false, status: 429, error: `频道 "${channelId}" 请求过于频繁（上限 ${cfg.maxRequestsPerMinute} 次/分钟）` };
     }
     bucket.push(now);
@@ -294,15 +302,21 @@ export function createGenericChannelAdapter({
     ].join('\r\n'));
 
     wsClients.add(socket);
+    socket.setKeepAlive?.(true, 30_000);
+    socket.__lastSeenAt = Date.now();
     log(`[generic-ws] 外部标准桥接客户端已连入 (当前在线 ${wsClients.size})`);
     sendWsJson(socket, { type: 'connected', protocol: 'hakimipara-generic-v1', time: Date.now() });
 
     let recvBuf = head && head.length ? Buffer.from(head) : Buffer.alloc(0);
+    let fragChunks = [];
+    let fragOpcode = 0;
+    let fragBytes = 0;
 
     const processFrames = () => {
       while (recvBuf.length >= 2) {
         const b0 = recvBuf[0];
         const b1 = recvBuf[1];
+        const fin = (b0 & 0x80) !== 0;
         const opcode = b0 & 0x0f;
         const masked = (b1 & 0x80) !== 0;
         let payloadLen = b1 & 0x7f;
@@ -353,11 +367,42 @@ export function createGenericChannelAdapter({
           try { socket.write(encodeWsFrame(0xa, rawPayload)); } catch {}
           continue;
         }
-        if (opcode !== 0x1) continue;
+        if (opcode === 0xa) {
+          continue;
+        }
+
+        let assembled = rawPayload;
+        if (opcode === 0x0) {
+          if (!fragOpcode) continue;
+          fragBytes += rawPayload.length;
+          if (fragBytes > MAX_WS_FRAME_BYTES) {
+            fragChunks = [];
+            fragOpcode = 0;
+            fragBytes = 0;
+            socket.destroy();
+            return;
+          }
+          fragChunks.push(rawPayload);
+          if (!fin) continue;
+          assembled = Buffer.concat(fragChunks, fragBytes);
+          const origOpcode = fragOpcode;
+          fragChunks = [];
+          fragOpcode = 0;
+          fragBytes = 0;
+          if (origOpcode !== 0x1) continue;
+        } else if (!fin) {
+          if (opcode !== 0x1 && opcode !== 0x2) continue;
+          fragOpcode = opcode;
+          fragChunks = [rawPayload];
+          fragBytes = rawPayload.length;
+          continue;
+        } else if (opcode !== 0x1) {
+          continue;
+        }
 
         let msg;
         try {
-          msg = JSON.parse(rawPayload.toString('utf8'));
+          msg = JSON.parse(assembled.toString('utf8'));
         } catch {
           sendWsJson(socket, { type: 'error', ok: false, error: '无效的 JSON 消息体' });
           continue;
@@ -391,7 +436,16 @@ export function createGenericChannelAdapter({
       }
     };
 
+    const idleTimer = setInterval(() => {
+      if (socket.destroyed) return;
+      if (Date.now() - (socket.__lastSeenAt || 0) > 180_000) {
+        try { socket.destroy(); } catch {}
+      }
+    }, 60_000);
+    idleTimer.unref?.();
+
     socket.on('data', (chunk) => {
+      socket.__lastSeenAt = Date.now();
       recvBuf = Buffer.concat([recvBuf, chunk]);
       if (recvBuf.length > MAX_WS_FRAME_BYTES * 2) {
         socket.destroy();
@@ -400,6 +454,8 @@ export function createGenericChannelAdapter({
       processFrames();
     });
     const cleanup = () => {
+      clearInterval(idleTimer);
+      fragChunks = [];
       if (wsClients.delete(socket)) {
         log(`[generic-ws] 外部标准桥接客户端已断开 (当前在线 ${wsClients.size})`);
       }

@@ -2131,6 +2131,10 @@ export function createSocialV2MediaRoutes(ctx) {
         sendJson({ ok: false, error: `reserved2 模式读取${isVideo ? '视频' : '音频'}必须携带 agent token` }, 403);
         return true;
       }
+      if (ctx.currentMode === 'chat' || ctx.currentMode === 'reserved') {
+        sendJson({ ok: false, error: `一代 chat/reserved 模式禁止通过按需接口读取${isVideo ? '视频' : '音频'}` }, 403);
+        return true;
+      }
       if (agentToken && !ctx.agentTokenOk(key, agentToken)) {
         sendJson({ ok: false, error: 'agent token 无效' }, 403);
         return true;
@@ -2175,18 +2179,18 @@ export function createSocialV2MediaRoutes(ctx) {
           }
           if (isVideo) {
             if (mode === 'grid') {
-              const grid = extractVideoStoryboardGrid({ buffer: fetched.buffer });
+              const grid = await extractVideoStoryboardGrid({ buffer: fetched.buffer });
               results.push(grid.ok
                 ? { index: i + 1, ok: true, mode: 'grid', mimeType: grid.mimeType, data: grid.data, bytes: grid.bytes }
                 : { index: i + 1, ok: false, error: grid.error });
             } else {
-              const prep = prepareNativeVideoFile({ buffer: fetched.buffer, cacheDir });
+              const prep = await prepareNativeVideoFile({ buffer: fetched.buffer, cacheDir });
               results.push(prep.ok
                 ? { index: i + 1, ok: true, mode: 'native', filePath: prep.filePath, mimeType: prep.mimeType, bytes: prep.bytes, transcoded: prep.transcoded }
                 : { index: i + 1, ok: false, error: prep.error });
             }
           } else {
-            const prep = prepareNativeAudioFile({ buffer: fetched.buffer, cacheDir });
+            const prep = await prepareNativeAudioFile({ buffer: fetched.buffer, cacheDir });
             results.push(prep.ok
               ? { index: i + 1, ok: true, filePath: prep.filePath, mimeType: prep.mimeType, bytes: prep.bytes, transcoded: prep.transcoded }
               : { index: i + 1, ok: false, error: prep.error });
@@ -2363,13 +2367,23 @@ export function createSocialV2MediaRoutes(ctx) {
       const body = await readBody();
       const key = String(body?.key ?? '').trim();
       if (!key) { sendJson({ ok: false, error: 'key 不能为空' }, 400); return true; }
-      if (req.headers['x-agent-token'] && !ctx.agentTokenOk(key, req.headers['x-agent-token'])) {
-        sendJson({ ok: false, error: 'agent token 无效' }, 403);
-        return true;
-      }
-      if (req.headers['x-agent-token'] && !ctx.v2SessionAllowed(key)) {
-        sendJson({ ok: false, error: '目标不在当前模式允许范围内' }, 403);
-        return true;
+      const agentTok = String(req.headers['x-agent-token'] ?? '').trim();
+      if (req.headers['x-agent-call'] !== undefined || req.headers['x-agent-token'] !== undefined) {
+        if (!agentTok || !ctx.agentTokenOk(key, agentTok)) {
+          sendJson({ ok: false, error: 'agent token 无效' }, 403);
+          return true;
+        }
+        if (!ctx.v2SessionAllowed(key)) {
+          sendJson({ ok: false, error: '目标不在当前模式允许范围内' }, 403);
+          return true;
+        }
+        const ownerOk = typeof ctx.isOwnerAgentToken === 'function'
+          ? ctx.isOwnerAgentToken(agentTok)
+          : Boolean(ctx.isOwnerSessionKey?.(key));
+        if (!ownerOk) {
+          sendJson({ ok: false, error: '仅允许主人私聊或控制台调整每日日程' }, 403);
+          return true;
+        }
       }
       if (!ctx.agyDailySchedule) {
         sendJson({ ok: false, error: 'AGY 每日日程引擎未初始化' }, 503);

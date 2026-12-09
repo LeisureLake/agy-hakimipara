@@ -378,9 +378,14 @@ class Rfc6455Connection extends EventEmitter {
     this._fragmentBytes = 0;
     this._closeSent = false;
     this._closeEmitted = false;
+    this.lastInboundAt = Date.now();
 
     socket.setNoDelay?.(true);
-    socket.on('data', (chunk) => this._onData(chunk));
+    socket.setKeepAlive?.(true, 15_000);
+    socket.on('data', (chunk) => {
+      this.lastInboundAt = Date.now();
+      this._onData(chunk);
+    });
     socket.on('error', (err) => {
       if (this._closeSent && (err?.code === 'ECONNRESET' || err?.code === 'EPIPE')) return;
       if (this.listenerCount('error') > 0) this.emit('error', err);
@@ -1011,6 +1016,7 @@ export class OneBotClient extends EventEmitter {
     conn.on('error', (err) => this._emitError(err));
     conn.on('close', (info) => {
       if (!this._reverseClients.delete(entry)) return;
+      this._rejectPendingForPeer(entry.peerId, new Error('OneBot 反向 WebSocket 连接已断开'));
       if (!this.isConnected) {
         this._rejectAllPending(new Error('OneBot 反向 WebSocket 连接已断开'));
         this.emit('close', info);
@@ -1726,11 +1732,37 @@ export class OneBotClient extends EventEmitter {
   }
 
   _sendHeartbeatPing() {
+    const now = Date.now();
+    const staleMs = 90_000;
     if (this._forwardConn?.readyState === 1) {
-      this._forwardConn.ping?.();
+      if (this._forwardConn.lastInboundAt && (now - this._forwardConn.lastInboundAt) > staleMs) {
+        try { this._forwardConn.socket?.destroy(); } catch {}
+      } else {
+        this._forwardConn.ping?.();
+      }
     }
-    for (const c of this._reverseClients) {
-      if (c.conn?.readyState === 1) c.conn.ping?.();
+    for (const c of [...this._reverseClients]) {
+      if (c.conn?.readyState === 1) {
+        if (c.conn.lastInboundAt && (now - c.conn.lastInboundAt) > staleMs) {
+          try { c.conn.socket?.destroy(); } catch {}
+        } else {
+          c.conn.ping?.();
+        }
+      }
+    }
+  }
+
+  _rejectPendingForPeer(peerId, err, reasonCode = 'ONEBOT_PEER_DISCONNECTED') {
+    if (!peerId) return;
+    if (err && typeof err === 'object' && !err.code) {
+      err.code = reasonCode;
+    }
+    for (const [key, p] of [...this._pending.entries()]) {
+      if (p.peerId === peerId) {
+        clearTimeout(p.timer);
+        this._pending.delete(key);
+        p.reject(err);
+      }
     }
   }
 

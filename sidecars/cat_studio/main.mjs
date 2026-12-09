@@ -200,11 +200,37 @@ export function createSidecarRequestHandler({
       return;
     }
 
-    if (req.method === 'GET' && pathname === '/author-avatar.jpg') {
+    if (req.method === 'GET' && (pathname === '/author-avatar.jpg' || pathname === '/feedback-qq-qr.jpg')) {
+      const names = pathname === '/feedback-qq-qr.jpg' ? ['feedback-qq-group-qr.jpg', 'feedback-qq-qr.jpg'] : ['author-avatar.jpg'];
+      const candidates = names.flatMap((n) => [path.join(codeRoot, 'assets', n), path.join(codeRoot, 'public', n)]);
+      const hitPath = candidates.find((p) => fs.existsSync(p));
+      if (!hitPath) {
+        res.writeHead(404, BASE_SECURITY_HEADERS);
+        res.end();
+        return;
+      }
       try {
-        const buf = fs.readFileSync(path.join(codeRoot, 'assets', 'author-avatar.jpg'));
+        const buf = fs.readFileSync(hitPath);
         res.writeHead(200, { 'content-type': 'image/jpeg', 'cache-control': 'public, max-age=86400', 'x-content-type-options': 'nosniff' });
         res.end(buf);
+      } catch {
+        res.writeHead(404, BASE_SECURITY_HEADERS);
+        res.end();
+      }
+      return;
+    }
+
+    if (req.method === 'GET' && pathname.startsWith('/styles/')) {
+      const fileName = pathname.slice(8);
+      if (!/^[a-z0-9-]+\.css$/i.test(fileName)) {
+        res.writeHead(404, BASE_SECURITY_HEADERS);
+        res.end();
+        return;
+      }
+      try {
+        const cssBuf = fs.readFileSync(path.join(codeRoot, 'public', 'styles', fileName));
+        res.writeHead(200, { 'content-type': 'text/css; charset=utf-8', ...BASE_SECURITY_HEADERS, ...trustedCorsHeaders });
+        res.end(cssBuf);
       } catch {
         res.writeHead(404, BASE_SECURITY_HEADERS);
         res.end();
@@ -452,14 +478,21 @@ if (isMainEntry) {
 
   // 若用户直接将源码克隆至 plugins/agy-hakimipara 而未手动运行 npm install，在后台异步自动补装生产依赖
   if (!fs.existsSync(path.join(CODE_ROOT, 'node_modules', '@modelcontextprotocol', 'sdk')) && fs.existsSync(path.join(CODE_ROOT, 'package.json'))) {
-    const npmCmd = process.platform === 'win32' ? 'npm.cmd' : 'npm';
-    const installer = spawn(npmCmd, ['install', '--omit=dev', '--no-audit', '--no-fund'], {
-      cwd: CODE_ROOT,
-      stdio: 'ignore',
-      windowsHide: true,
-    });
-    installer.on('error', () => {});
-    installer.unref?.();
+    try {
+      const installer = process.platform === 'win32'
+        ? spawn(process.env.ComSpec || 'cmd.exe', ['/d', '/s', '/c', 'npm.cmd install --omit=dev --no-audit --no-fund --ignore-scripts'], {
+            cwd: CODE_ROOT,
+            stdio: 'ignore',
+            windowsHide: true,
+          })
+        : spawn('npm', ['install', '--omit=dev', '--no-audit', '--no-fund', '--ignore-scripts'], {
+            cwd: CODE_ROOT,
+            stdio: 'ignore',
+            windowsHide: true,
+          });
+      installer.on('error', () => {});
+      installer.unref?.();
+    } catch {}
   }
 
   const sidecarPortRaw = parseInt(

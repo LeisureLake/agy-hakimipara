@@ -58,7 +58,12 @@ function readJsonBodyWithLimit(req, maxBytes = 20 * 1024 * 1024, timeoutMs = 30_
         return;
       }
       try {
-        resolve(JSON.parse(raw));
+        const parsed = JSON.parse(raw);
+        if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) {
+          reject(new Error('JSON 请求体必须是纯对象'));
+          return;
+        }
+        resolve(parsed);
       } catch {
         reject(new Error('JSON 请求体格式无效'));
       }
@@ -562,6 +567,15 @@ export function createExtensionsAndStickersRoutes(ctx) {
           return true;
         }
         const mime = detectStickerMime(buf);
+        if (url.searchParams.get('format') === 'json') {
+          sendJson({
+            ok: true,
+            id,
+            mimeType: mime,
+            dataUrl: `data:${mime};base64,${buf.toString('base64')}`,
+          });
+          return true;
+        }
         res.writeHead(200, {
           'content-type': mime,
           'content-length': buf.length,

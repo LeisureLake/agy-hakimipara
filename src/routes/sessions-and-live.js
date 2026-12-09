@@ -19,6 +19,106 @@ const REASONING_EFFORT_DEFAULT = 'max';
 const REASONING_EFFORT_NONE = 'none';
 const AGY_DEFAULT_MODEL = DEFAULT_AGY_MODEL;
 const AGY_DEFAULT_EFFORT = 'low';
+const LIVE_TRANSLATE_CACHE_MAX = 200;
+
+function shouldTranslateThinkingText(text) {
+  const s = String(text || '').trim();
+  if (!s) return false;
+  const latinCount = (s.match(/[A-Za-z]/g) || []).length;
+  const cjkCount = (s.match(/[\u4e00-\u9fff]/g) || []).length;
+  if (latinCount < 12) return false;
+  if (cjkCount >= 8 && cjkCount * 2 >= latinCount) return false;
+  return true;
+}
+
+function splitTranslateChunks(text, maxLen = 1200) {
+  const clean = String(text || '').trim();
+  if (!clean) return [];
+  if (clean.length <= maxLen) return [clean];
+  const chunks = [];
+  let buf = '';
+  for (const para of clean.split(/\n+/)) {
+    if ((buf ? buf.length + 1 : 0) + para.length <= maxLen) {
+      buf = buf ? `${buf}\n${para}` : para;
+      continue;
+    }
+    if (buf) {
+      chunks.push(buf);
+      buf = '';
+    }
+    if (para.length <= maxLen) {
+      buf = para;
+      continue;
+    }
+    for (let i = 0; i < para.length; i += maxLen) {
+      chunks.push(para.slice(i, i + maxLen));
+    }
+  }
+  if (buf) chunks.push(buf);
+  return chunks;
+}
+
+async function translateChunkViaClients5(chunk, fetchFn) {
+  const url = `https://clients5.google.com/translate_a/t?client=dict-chrome-ex&sl=auto&tl=zh-CN&q=${encodeURIComponent(chunk)}`;
+  const res = await fetchFn(url, { signal: AbortSignal.timeout(4500) });
+  if (!res?.ok) throw new Error(`clients5 HTTP ${res?.status || 'err'}`);
+  const data = await res.json();
+  if (Array.isArray(data)) {
+    if (typeof data[0] === 'string') return data[0];
+    if (Array.isArray(data[0])) {
+      return data.map((seg) => (Array.isArray(seg) ? String(seg[0] || '') : String(seg || ''))).join('');
+    }
+  }
+  if (typeof data?.sentences?.[0]?.trans === 'string') {
+    return data.sentences.map((s) => String(s?.trans || '')).join('');
+  }
+  throw new Error('clients5 invalid payload');
+}
+
+async function translateChunkViaGoogleApis(chunk, fetchFn) {
+  const url = `https://translate.googleapis.com/translate_a/single?client=gtx&sl=auto&tl=zh-CN&dt=t&q=${encodeURIComponent(chunk)}`;
+  const res = await fetchFn(url, { signal: AbortSignal.timeout(4500) });
+  if (!res?.ok) throw new Error(`googleapis HTTP ${res?.status || 'err'}`);
+  const data = await res.json();
+  if (Array.isArray(data?.[0])) {
+    const joined = data[0].map((seg) => (Array.isArray(seg) ? String(seg[0] || '') : '')).join('');
+    if (joined.trim()) return joined;
+  }
+  throw new Error('googleapis invalid payload');
+}
+
+async function translateChunkViaMyMemory(chunk, fetchFn) {
+  const part = String(chunk || '').slice(0, 480);
+  const url = `https://api.mymemory.translated.net/get?q=${encodeURIComponent(part)}&langpair=en|zh-CN`;
+  const res = await fetchFn(url, { signal: AbortSignal.timeout(4500) });
+  if (!res?.ok) throw new Error(`mymemory HTTP ${res?.status || 'err'}`);
+  const data = await res.json();
+  const translated = String(data?.responseData?.translatedText || '').trim();
+  if (!translated || Number(data?.responseStatus) >= 400) {
+    throw new Error('mymemory invalid payload');
+  }
+  return translated;
+}
+
+async function translateThinkingMultiProvider(text, fetchFn = fetch) {
+  const providers = [
+    { name: 'clients5', maxChunk: 1200, fn: translateChunkViaClients5 },
+    { name: 'googleapis', maxChunk: 1200, fn: translateChunkViaGoogleApis },
+    { name: 'mymemory', maxChunk: 480, fn: translateChunkViaMyMemory },
+  ];
+  for (const p of providers) {
+    try {
+      const chunks = splitTranslateChunks(text, p.maxChunk);
+      const out = [];
+      for (const ch of chunks) {
+        out.push(await p.fn(ch, fetchFn));
+      }
+      const merged = out.join('\n').trim();
+      if (merged) return { ok: true, text: merged, provider: p.name };
+    } catch {}
+  }
+  return { ok: false, text, provider: '' };
+}
 
 /**
  * 创建会话查看、上下文换新护栏、引擎模型管理、实时围观与重置路由处理器。
@@ -27,6 +127,7 @@ const AGY_DEFAULT_EFFORT = 'low';
 export function createSessionsAndLiveRoutes(ctx) {
   let modelCatalogInFlight = null;
   const modelCatalogErrorLogged = new Set();
+  const liveTranslateCache = new Map(); // origText -> { text, provider } (LRU max 200)
 
   return async function handleSessionsAndLiveRoutes(req, res, url, { readBody, sendJson }) {
     const cfg = ctx.cfg;
@@ -452,6 +553,33 @@ export function createSessionsAndLiveRoutes(ctx) {
       }
       req.socket?.setTimeout?.(0);
       res.setTimeout?.(0);
+      let closed = false;
+      let unsubscribe = null;
+      let pingTimer = null;
+      let streamRecord = null;
+      const cleanup = () => {
+        if (closed) return;
+        closed = true;
+        if (streamRecord) activeStreams.delete(streamRecord);
+        if (pingTimer) { clearInterval(pingTimer); pingTimer = null; }
+        if (unsubscribe) {
+          try { unsubscribe(); } catch {}
+          unsubscribe = null;
+        }
+      };
+      req.on('close', cleanup);
+      req.on('aborted', cleanup);
+      res.on('close', cleanup);
+      res.on('error', cleanup);
+      streamRecord = {
+        openedAt: Date.now(),
+        evict: () => {
+          cleanup();
+          try { res.end(); } catch {}
+        },
+      };
+      activeStreams.add(streamRecord);
+
       res.writeHead(200, {
         'Content-Type': 'text/event-stream; charset=utf-8',
         'Cache-Control': 'no-cache',
@@ -474,31 +602,13 @@ export function createSessionsAndLiveRoutes(ctx) {
           new Promise((resolve) => setTimeout(() => resolve(ctx.memContactsCache), 600)),
         ]);
       } catch {}
+      if (closed || res.writableEnded || res.destroyed) {
+        cleanup();
+        return true;
+      }
       const { status: enrichedInitStatus, sessionNames } = ctx.buildLiveSessionDisplayPayload(rawInitStatus, initHistory, initContacts);
       const initPayload = { status: enrichedInitStatus, history: initHistory, sessionNames };
       res.write(`event: init\ndata: ${JSON.stringify(initPayload)}\n\n`);
-      let closed = false;
-      let unsubscribe = null;
-      let pingTimer = null;
-      let streamRecord = null;
-      const cleanup = () => {
-        if (closed) return;
-        closed = true;
-        if (streamRecord) activeStreams.delete(streamRecord);
-        if (pingTimer) { clearInterval(pingTimer); pingTimer = null; }
-        if (unsubscribe) {
-          try { unsubscribe(); } catch {}
-          unsubscribe = null;
-        }
-      };
-      streamRecord = {
-        openedAt: Date.now(),
-        evict: () => {
-          cleanup();
-          try { res.end(); } catch {}
-        },
-      };
-      activeStreams.add(streamRecord);
       if (isAgyBackend && typeof api.subscribeLive === 'function') {
         unsubscribe = api.subscribeLive((entry) => {
           if (closed || res.writableEnded || res.destroyed) { cleanup(); return; }
@@ -514,10 +624,37 @@ export function createSessionsAndLiveRoutes(ctx) {
         if (closed || res.writableEnded || res.destroyed) { cleanup(); return; }
         try { res.write(': ping\n\n'); } catch { cleanup(); }
       }, 15_000);
-      req.on('close', cleanup);
-      req.on('aborted', cleanup);
-      res.on('close', cleanup);
-      res.on('error', cleanup);
+      return true;
+    }
+
+    if (req.method === 'POST' && url.pathname === '/api/live/translate') {
+      const body = await readBody();
+      const text = String(body?.text ?? '').trim().slice(0, 6000);
+      if (!text || !shouldTranslateThinkingText(text)) {
+        sendJson({ ok: true, translated: false, cached: false, text });
+        return true;
+      }
+      if (liveTranslateCache.has(text)) {
+        const hit = liveTranslateCache.get(text);
+        // 刷新 LRU 位置
+        liveTranslateCache.delete(text);
+        liveTranslateCache.set(text, hit);
+        sendJson({ ok: true, translated: true, cached: true, text: hit.text, provider: hit.provider });
+        return true;
+      }
+      const fetchFn = typeof ctx.fetchImpl === 'function' ? ctx.fetchImpl : fetch;
+      const result = await translateThinkingMultiProvider(text, fetchFn);
+      if (result.ok && result.text) {
+        liveTranslateCache.set(text, { text: result.text, provider: result.provider });
+        while (liveTranslateCache.size > LIVE_TRANSLATE_CACHE_MAX) {
+          const oldest = liveTranslateCache.keys().next().value;
+          if (oldest === undefined) break;
+          liveTranslateCache.delete(oldest);
+        }
+        sendJson({ ok: true, translated: true, cached: false, text: result.text, provider: result.provider });
+        return true;
+      }
+      sendJson({ ok: true, translated: false, cached: false, text, fallback: true });
       return true;
     }
 

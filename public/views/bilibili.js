@@ -47,6 +47,8 @@ function renderBiliTargetPicker(candidates = []) {
   biliShareCandidatesCache = Array.isArray(candidates) ? candidates : [];
   const picker = document.getElementById('biliRoamTargetPicker');
   if (!picker) return;
+  const nextSig = biliShareCandidatesCache.map((item) => `${item.key}=${item.label || item.key}`).join('\n');
+  if (picker.dataset.optSig === nextSig) return;
   const prevVal = picker.value;
   const opts = ['<option value="">-- 从白名单选择 QQ 群 / 私聊 / B 站私信 --</option>'];
   for (const item of biliShareCandidatesCache) {
@@ -54,6 +56,7 @@ function renderBiliTargetPicker(candidates = []) {
   }
   opts.push('<option value="bili-dm">📺 B站主人私信 (bili-dm)</option>');
   picker.innerHTML = opts.join('');
+  picker.dataset.optSig = nextSig;
   if (prevVal && [...picker.options].some((o) => o.value === prevVal)) {
     picker.value = prevVal;
   }

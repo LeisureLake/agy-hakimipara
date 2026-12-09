@@ -864,6 +864,17 @@ button:active:not(:disabled) {
 #liveTimeline[data-view-mode="simple"] .live-turn:not(.is-tools-expanded) .live-tool-card:not(.is-error) {
   display:none
 }
+#liveTimeline[data-view-mode="simple"] .live-turn:not(.is-tools-expanded) .live-tools-list:not(:has(.live-tool-card.is-error)) {
+  display:none
+}
+.live-tools-list {
+  display:flex;
+  flex-direction:column;
+  gap:6px
+}
+.live-tools-list:empty {
+  display:none
+}
 #liveTimeline[data-view-mode="simple"] .live-turn.has-decision .live-block-text {
   display:none
 }

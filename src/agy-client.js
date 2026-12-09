@@ -641,6 +641,7 @@ export class AgyApiClient {
       }
       this._sessions.set(sessionId, {
         sessionId,
+        sessionKey: typeof rec.sessionKey === 'string' ? rec.sessionKey : '',
         workspaceId: String(rec.workspaceId || 'ws-default'),
         cwd: String(rec.cwd || this.workspaceDir),
         agentPreset: String(rec.agentPreset || 'qq-chat-v2'),
@@ -670,7 +671,12 @@ export class AgyApiClient {
     if (!this.stateFile) return;
     const sessions = {};
     for (const [sessionId, s] of this._sessions.entries()) {
+      let resolvedKey = String(s.sessionKey || '').trim();
+      if (!resolvedKey && typeof this.resolveKey === 'function') {
+        try { resolvedKey = String(this.resolveKey(sessionId) || '').trim(); } catch {}
+      }
       sessions[sessionId] = {
+        sessionKey: resolvedKey,
         conversationId: s.conversationId || null,
         conversationModel: s.conversationId ? (s.conversationModel || null) : null,
         lastBackend: s.lastBackend || '',
@@ -1339,7 +1345,9 @@ export class AgyApiClient {
 
   _getOrSpawnWarmProcess(sessionId, { turnModel, turnEffort, usedConversationId }) {
     const boundKey = this._resolveSessionKey(sessionId);
-    const configSig = `${turnModel}|${turnEffort || ''}|${boundKey || ''}`;
+    const boundToken = this._resolveSessionToken(sessionId);
+    const tokSig = boundToken ? crypto.createHash('sha256').update(boundToken).digest('hex').slice(0, 12) : '';
+    const configSig = `${turnModel}|${turnEffort || ''}|${boundKey || ''}|${tokSig}`;
     const existing = this._warmPool.get(sessionId);
     if (
       existing
@@ -1380,7 +1388,6 @@ export class AgyApiClient {
     }
     cliArgs.push('--dangerously-skip-permissions', '--disable-slash-commands');
 
-    const boundToken = this._resolveSessionToken(sessionId);
     const child = this._spawn(this.binaryPath, cliArgs, {
       cwd: this.workspaceDir,
       stdio: ['pipe', 'pipe', 'pipe'],
@@ -2317,6 +2324,11 @@ export class AgyApiClient {
             } else {
               if (session.conversationId) entry.conversationId = session.conversationId;
               this._touchWarmIdleTimer(sessionId, entry);
+              while (this._warmPool.size > this.maxWarmProcesses) {
+                const oldestIdle = [...this._warmPool.entries()].find(([k, v]) => k !== sessionId && !v.busy);
+                if (!oldestIdle) break;
+                this._closeWarmProcess(oldestIdle[0]);
+              }
             }
             resolve(code);
           };

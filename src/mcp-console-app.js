@@ -37,9 +37,9 @@ function getPluginVersion() {
   try {
     const pkg = JSON.parse(fs.readFileSync(path.join(CODE_ROOT, 'package.json'), 'utf8'));
     const ver = String(pkg?.version || '').trim();
-    return ver || '3.0.6';
+    return ver || '3.0.7';
   } catch {
-    return '3.0.6';
+    return '3.0.7';
   }
 }
 
@@ -352,8 +352,9 @@ export function buildMcpConsoleHtml() {
     if (!isBlank && !isExternalHost) return;
     e.preventDefault();
     window.__catMcpOpenExternalUrl(anchor.href).catch(function (err) {
-      if (typeof window.showToast === 'function') {
-        window.showToast('打开外部链接失败：' + (err && err.message ? err.message : err), 'error');
+      var toastFn = typeof window.showConsoleToast === 'function' ? window.showConsoleToast : (typeof showConsoleToast === 'function' ? showConsoleToast : null);
+      if (toastFn) {
+        toastFn('❌ 打开外部链接失败：' + (err && err.message ? err.message : err));
       }
     });
   });
@@ -372,7 +373,7 @@ export function buildMcpConsoleHtml() {
   });
   outHtml = outHtml.replace(/<script\s+src="\/views\/([a-z0-9-]+\.js)(?:\?[^"]*)?"(?:\s+defer)?\s*><\/script>/gi, (_m, fileName) => {
     try {
-      const viewSrc = fs.readFileSync(path.join(CODE_ROOT, 'public', 'views', fileName), 'utf8');
+      const viewSrc = fs.readFileSync(path.join(CODE_ROOT, 'public', 'views', fileName), 'utf8').replace(/<\/script/gi, '<\\/script');
       return `<script>\n${viewSrc}\n</script>`;
     } catch {
       return '';

@@ -401,7 +401,32 @@ export function createExtensionManager({ extensionsDir = '', stateDir = '', log 
       if (fn.startsWith('_') || fn.startsWith('.') || /\.example\./i.test(fn)) continue;
       if (!/\.(?:mjs|js)$/i.test(fn)) continue;
 
+      const fileStemId = fn.replace(/\.(?:mjs|js)$/i, '');
       const fullPath = path.join(extDir, fn);
+      if (disabledIds.has(fileStemId)) {
+        const prev = prevStats.get(fileStemId);
+        nextMap.set(fileStemId, {
+          id: fileStemId,
+          name: prev?.name || fileStemId,
+          version: prev?.version || '-',
+          description: prev?.description || '已停用（未加载）',
+          fileName: fn,
+          filePath: fullPath,
+          commands: {},
+          hooks: {},
+          settings: prev?.settings || [],
+          defaultConfig: prev?.defaultConfig || {},
+          actions: {},
+          onConfigChange: null,
+          loadedAt: Date.now(),
+          enabled: false,
+          errorCount: prev?.errorCount || 0,
+          lastError: prev?.lastError || '',
+          hitCount: prev?.hitCount || 0,
+          loadFailed: false,
+        });
+        continue;
+      }
       let mtimeMs = Date.now();
       try {
         mtimeMs = Math.round(fs.statSync(fullPath).mtimeMs) || Date.now();
@@ -415,12 +440,17 @@ export function createExtensionManager({ extensionsDir = '', stateDir = '', log 
           throw new Error('扩展未导出有效默认对象');
         }
         const prev = prevStats.get(norm.id);
+        const isDisabled = disabledIds.has(norm.id);
         nextMap.set(norm.id, {
           ...norm,
+          commands: isDisabled ? {} : norm.commands,
+          hooks: isDisabled ? {} : norm.hooks,
+          actions: isDisabled ? {} : norm.actions,
+          onConfigChange: isDisabled ? null : norm.onConfigChange,
           fileName: fn,
           filePath: fullPath,
           loadedAt: Date.now(),
-          enabled: !disabledIds.has(norm.id),
+          enabled: !isDisabled,
           errorCount: prev?.errorCount || 0,
           lastError: prev?.lastError || '',
           hitCount: prev?.hitCount || 0,
@@ -601,6 +631,7 @@ export function createExtensionManager({ extensionsDir = '', stateDir = '', log 
     const actKey = String(actionId || '').trim();
     const rec = registry.get(clean);
     if (!rec) return { ok: false, status: 404, error: '扩展不存在' };
+    if (disabledIds.has(clean) || !rec.enabled) return { ok: false, status: 403, error: '扩展已停用，请先启用后再试' };
     if (rec.loadFailed) return { ok: false, status: 400, error: '扩展加载失败，无法执行调试动作' };
     const action = rec.actions?.[actKey];
     if (!action || typeof action.run !== 'function') {
@@ -642,6 +673,7 @@ export function createExtensionManager({ extensionsDir = '', stateDir = '', log 
     const clean = String(id || '').trim();
     const rec = registry.get(clean);
     if (!rec) return { ok: false, status: 404, error: '扩展不存在' };
+    if (disabledIds.has(clean) || !rec.enabled) return { ok: false, status: 403, error: '扩展已停用，无法试跑命令' };
     if (rec.loadFailed) return { ok: false, status: 400, error: '扩展加载失败，无法试跑命令' };
     const raw = String(rawText ?? '').trim();
     if (!raw.startsWith('/')) return { ok: false, status: 400, error: '测试指令必须以 / 开头' };

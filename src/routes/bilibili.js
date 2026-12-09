@@ -228,9 +228,23 @@ export function createBilibiliRoutes(ctx) {
       };
 
       const ownerOrConsoleKinds = new Set(['console', 'desktop-owner', 'qq-owner', 'bili-owner-dm']);
+      const rejectIfBiliDisabledOrInvalid = () => {
+        const caller = resolveBiliCaller();
+        if (!caller?.valid) {
+          sendJson({ ok: false, error: 'agent token 无效或未授权' }, 403);
+          return null;
+        }
+        const roamCaller = caller.kind === 'bili-roam' || caller.kind === 'bili-roam-comment';
+        if (caller.kind !== 'console' && !bCfg.enabled && !(bCfg.roamEnabled && roamCaller)) {
+          sendJson({ ok: false, error: 'B 站联动功能未启用' }, 403);
+          return null;
+        }
+        return caller;
+      };
 
       if (req.method === 'GET' && url.pathname === '/api/bili/agent/status') {
-        const caller = resolveBiliCaller();
+        const caller = rejectIfBiliDisabledOrInvalid();
+        if (!caller) return true;
         const isFullOwner = typeof resolveAgentTokenIdentity === 'function'
           ? Boolean(caller?.valid && ownerOrConsoleKinds.has(caller.kind))
           : true;
@@ -254,7 +268,7 @@ export function createBilibiliRoutes(ctx) {
         sendJson({
           ok: true,
           loggedIn: st.loggedIn,
-          account: st.account ? { uname: st.account.uname } : null,
+          account: (isFriend && st.account) ? { uname: st.account.uname } : null,
           ...(isFriend ? { selfMid: caller.mid } : {}),
           allowSendDm: bCfg.allowSendDm,
           allowPublicComment: bCfg.allowPublicComment,
@@ -264,6 +278,8 @@ export function createBilibiliRoutes(ctx) {
         return true;
       }
       if (req.method === 'GET' && url.pathname === '/api/bili/agent/video') {
+        const caller = rejectIfBiliDisabledOrInvalid();
+        if (!caller) return true;
         try {
           const target = String(url.searchParams.get('target') || '').trim();
           const page = Number(url.searchParams.get('page')) || 0;
@@ -287,6 +303,8 @@ export function createBilibiliRoutes(ctx) {
         return true;
       }
       if (req.method === 'GET' && url.pathname === '/api/bili/agent/search') {
+        const caller = rejectIfBiliDisabledOrInvalid();
+        if (!caller) return true;
         try {
           const kw = String(url.searchParams.get('keyword') || '').trim();
           const page = Number(url.searchParams.get('page')) || 1;

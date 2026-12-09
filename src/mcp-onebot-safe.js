@@ -41,13 +41,22 @@ const SELF_KEY = canonicalKey(RAW_SELF_KEY_ENV) || '';
 /** 所有「非当前会话」的拒绝共用同一句文案：不可区分，避免群号枚举 oracle。 */
 const SELF_KEY_DENIAL = '该会话不可用';
 
-/** 归一化会话 key（与桥接 canonicalKey 同口径：去掉前导零、校验正整数）。 */
+/** 归一化会话 key（支持 qq:group / qq:private / bare group|private 与 wechat:group|private）。 */
 function canonicalKey(value) {
-  const m = /^(group|private):(\d{1,20})$/.exec(String(value ?? '').trim());
-  if (!m) return '';
-  const id = Number(m[2]);
-  if (!Number.isSafeInteger(id) || id <= 0) return '';
-  return `${m[1]}:${id}`;
+  const s = String(value ?? '').trim();
+  const qqMatch = /^(?:qq:)?(group|private):(\d{1,20})$/i.exec(s);
+  if (qqMatch) {
+    const id = Number(qqMatch[2]);
+    if (!Number.isSafeInteger(id) || id <= 0) return '';
+    return `${qqMatch[1].toLowerCase()}:${id}`;
+  }
+  const wxMatch = /^wechat:(group|private):(\d{1,20})$/i.exec(s);
+  if (wxMatch) {
+    const id = Number(wxMatch[2]);
+    if (!Number.isSafeInteger(id) || id <= 0) return '';
+    return `wechat:${wxMatch[1].toLowerCase()}:${id}`;
+  }
+  return '';
 }
 
 /**
@@ -268,20 +277,25 @@ function readDesktopOwnerToken() {
   }
 }
 
+function desktopOwnerHeaders() {
+  const desktopToken = readDesktopOwnerToken();
+  return desktopToken ? { 'x-desktop-token': desktopToken } : {};
+}
+
 /**
  * 桥接 API 请求头（含控制台令牌、x-agent-call 与调用方附加头）。
  * 拆出来是为了长轮询通道复用同一套鉴权，避免两条通路口径漂移。
+ * 注意：绝不在此通用函数里自动注入 `x-desktop-token`，仅在三个 `desktop_hakimi_memory_*`
+ * 桌面专属工具中通过 `desktopOwnerHeaders()` 显式传递，防止普通会话漏传 token 时隐式提权。
  */
 function agentHeaders(extra = {}) {
   const consoleToken = readConsoleToken();
   const extraObj = extra && typeof extra === 'object' ? { ...extra } : {};
   const explicitAgentTok = String(extraObj['x-agent-token'] ?? '').trim();
   const effectiveAgentTok = explicitAgentTok || BOUND_AGENT_TOKEN_ENV;
-  const desktopToken = (!RAW_SELF_KEY_ENV && !effectiveAgentTok) ? readDesktopOwnerToken() : '';
   const headers = {
     'content-type': 'application/json',
     ...(consoleToken ? { 'x-console-token': consoleToken } : {}),
-    ...(desktopToken ? { 'x-desktop-token': desktopToken } : {}),
     ...(RAW_SELF_KEY_ENV ? { 'x-agent-self-key': RAW_SELF_KEY_ENV } : {}),
     ...extraObj,
     ...(effectiveAgentTok && !explicitAgentTok ? { 'x-agent-token': effectiveAgentTok } : {}),
@@ -399,7 +413,7 @@ async function legacyReadToolAllowed() {
   return String(status?.mode ?? '') === 'closed-agent';
 }
 
-const server = new McpServer({ name: 'onebot-safe', version: '3.0.6' });
+const server = new McpServer({ name: 'onebot-safe', version: '3.0.7' });
 
 // ── 工具开关必须在**注册期**生效，而不是只在校验期 ──────────────────────────
 //
@@ -2880,7 +2894,10 @@ if (!RAW_SELF_KEY_ENV && !BOUND_AGENT_TOKEN_ENV) {
       if (RAW_SELF_KEY_ENV || BOUND_AGENT_TOKEN_ENV) return { content: [{ type: 'text', text: SELF_KEY_DENIAL }], isError: true };
       try {
         const q = new URLSearchParams({ visibility, category, keyword, limit: String(limit) });
-        const data = await agentApi(`/api/shared-memory/desktop/list?${q.toString()}`, { timeoutMs: 15000 });
+        const data = await agentApi(`/api/shared-memory/desktop/list?${q.toString()}`, {
+          headers: desktopOwnerHeaders(),
+          timeoutMs: 15000,
+        });
         return { content: [{ type: 'text', text: serializeModelData(data) }] };
       } catch (error) {
         return { content: [{ type: 'text', text: `读取跨端共享记忆失败：${error?.message ?? error}` }], isError: true };
@@ -2902,6 +2919,7 @@ if (!RAW_SELF_KEY_ENV && !BOUND_AGENT_TOKEN_ENV) {
       try {
         const data = await agentApi('/api/shared-memory/desktop/add', {
           method: 'POST',
+          headers: desktopOwnerHeaders(),
           body: JSON.stringify({ content, visibility, category, pinned }),
           timeoutMs: 15000,
         });
@@ -2923,6 +2941,7 @@ if (!RAW_SELF_KEY_ENV && !BOUND_AGENT_TOKEN_ENV) {
       try {
         const data = await agentApi('/api/shared-memory/desktop/delete', {
           method: 'POST',
+          headers: desktopOwnerHeaders(),
           body: JSON.stringify({ id: String(id || '') }),
           timeoutMs: 15000,
         });

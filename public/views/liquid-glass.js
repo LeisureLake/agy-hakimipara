@@ -768,12 +768,11 @@
   var glRaf = 0;
 
   function renderFrame(now) {
-    if (isGoogleDarkTheme()) {
+    if (isGoogleDarkTheme() || document.hidden) {
       glRaf = 0;
       return;
     }
     glRaf = requestAnimationFrame(renderFrame);
-    if (document.hidden) return;
     if (now - lastGlDraw < 15.2) return;
     lastGlDraw = now;
     syncCanvasSize();
@@ -841,7 +840,7 @@
     if (isMagneticDisabled()) {
       resetAllSprings();
     }
-    if (isGoogleDarkTheme()) {
+    if (isGoogleDarkTheme() || document.hidden) {
       clearLitHighlights();
       if (glRaf) {
         cancelAnimationFrame(glRaf);
@@ -852,6 +851,7 @@
     }
   }
   syncEngineWithThemeVariant();
+  document.addEventListener('visibilitychange', syncEngineWithThemeVariant);
   if (typeof MutationObserver === 'function') {
     new MutationObserver(syncEngineWithThemeVariant).observe(document.documentElement, {
       attributes: true,

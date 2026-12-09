@@ -42,15 +42,19 @@ async function refreshSocialStatus() {
     const phaseClass = { idle: 'pill g', active: 'pill b', probing: 'pill r', exiting: 'pill' };
     const stateEntries = Object.entries(s.states || {});
     const sel = document.getElementById('sStateKey');
-    const prevSel = sel.value;
-    sel.innerHTML = '<option value="">选择会话</option>';
-    for (const [k] of stateEntries) {
-      const opt = document.createElement('option');
-      opt.value = k;
-      opt.textContent = k;
-      sel.appendChild(opt);
+    const nextSig = stateEntries.map(([k]) => k).join('\n');
+    if (sel && sel.dataset.optSig !== nextSig) {
+      const prevSel = sel.value;
+      sel.innerHTML = '<option value="">选择会话</option>';
+      for (const [k] of stateEntries) {
+        const opt = document.createElement('option');
+        opt.value = k;
+        opt.textContent = k;
+        sel.appendChild(opt);
+      }
+      sel.dataset.optSig = nextSig;
+      if (prevSel && [...sel.options].some(o => o.value === prevSel)) sel.value = prevSel;
     }
-    if (prevSel && [...sel.options].some(o => o.value === prevSel)) sel.value = prevSel;
     let html = '摘要缓冲: ' + esc(buff) + '<br>状态:';
     if (!stateEntries.length) html += ' 暂无（发过消息的群会显示状态）';
     for (const [k, v] of stateEntries) {
@@ -586,8 +590,9 @@ async function changeConsoleToken(generate) {
     msg.className = 'meta err';
     return;
   }
-  // 保存到安全存储，当前页面继续使用新令牌
+  // 保存到安全存储，当前页面继续使用新令牌并同步 401 登录页缓存键
   safeStorageSet('consoleToken', r.token);
+  safeStorageSet('qq_bridge_console_token', r.token);
   input.value = r.token;
   msg.textContent = r.generated ? '已生成随机令牌，当前页面已自动使用。可点击显示后复制。' : '已保存新令牌';
   msg.className = 'meta ok';

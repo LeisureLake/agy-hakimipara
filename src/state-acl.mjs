@@ -104,15 +104,24 @@ export function isHardened(target) {
  */
 export function hardenDir(dir) {
   if (process.platform !== 'win32') {
-    try { fs.chmodSync(dir, 0o700); return { ok: true, detail: 'chmod 700' }; }
+    const chmodTree = (curDir) => {
+      fs.chmodSync(curDir, 0o700);
+      for (const ent of fs.readdirSync(curDir, { withFileTypes: true })) {
+        if (ent.isSymbolicLink()) continue;
+        const sub = path.join(curDir, ent.name);
+        if (ent.isDirectory()) chmodTree(sub);
+        else fs.chmodSync(sub, 0o600);
+      }
+    };
+    try { chmodTree(dir); return { ok: true, detail: 'chmod 700/600 recursive' }; }
     catch (error) { return { ok: false, detail: error?.message ?? String(error) }; }
   }
   const user = process.env.USERNAME;
   if (!user) return { ok: false, detail: '无法确定当前用户名（%USERNAME% 为空）' };
   const steps = [
-    [dir, '/T', '/Q', '/grant', `${user}:F`, '/grant', '*S-1-5-18:F', '/grant', '*S-1-5-32-544:F'],
-    [dir, '/inheritance:r', '/Q', '/grant', `${user}:(OI)(CI)F`, '/grant', '*S-1-5-18:(OI)(CI)F', '/grant', '*S-1-5-32-544:(OI)(CI)F'],
-    [dir, '/remove:g', ...PERMISSIVE_SIDS, '/T', '/Q']
+    [dir, '/T', '/L', '/Q', '/grant', `${user}:F`, '/grant', '*S-1-5-18:F', '/grant', '*S-1-5-32-544:F'],
+    [dir, '/inheritance:r', '/L', '/Q', '/grant', `${user}:(OI)(CI)F`, '/grant', '*S-1-5-18:(OI)(CI)F', '/grant', '*S-1-5-32-544:(OI)(CI)F'],
+    [dir, '/remove:g', ...PERMISSIVE_SIDS, '/T', '/L', '/Q']
   ];
   for (const [index, args] of steps.entries()) {
     const res = icacls(args);

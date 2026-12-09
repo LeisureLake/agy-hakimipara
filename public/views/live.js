@@ -1,6 +1,7 @@
 // ── AGY CLI 实时围观与管理员插话（fetch ReadableStream SSE，带 x-console-token）──
 const LIVE_MAX_NODES = 200;
 const LIVE_EXPAND_THINKING_STORAGE_KEY = 'qqcat_live_expand_thinking';
+const LIVE_TRANSLATE_THINKING_STORAGE_KEY = 'qqcat_live_translate_thinking';
 const LIVE_VIEW_MODE_STORAGE_KEY = 'qqcat_live_view_mode';
 let liveStreamStarted = false;
 let liveStreamAbort = null;
@@ -22,6 +23,74 @@ const liveTurnViews = new Map();   // turnKey -> { el, bodyEl, keyPill, statusPi
 function shouldExpandLiveThinking() {
   const el = document.getElementById('liveExpandThinking');
   return el ? Boolean(el.checked) : true;
+}
+
+function shouldTranslateLiveThinking() {
+  const el = document.getElementById('liveTranslateThinking');
+  return el ? Boolean(el.checked) : true;
+}
+
+function looksLikeEnglishThinking(text) {
+  const s = String(text || '').trim();
+  if (!s) return false;
+  const latinCount = (s.match(/[A-Za-z]/g) || []).length;
+  const cjkCount = (s.match(/[\u4e00-\u9fff]/g) || []).length;
+  if (latinCount < 12) return false;
+  if (cjkCount >= 8 && cjkCount * 2 >= latinCount) return false;
+  return true;
+}
+
+const thinkingTranslateTimers = new WeakMap();
+let nextThinkingTranslateSeq = 0;
+
+function applyThinkingBlockDisplay(preEl, previewEl) {
+  if (!preEl) return;
+  const orig = preEl.dataset?.origText ?? preEl.textContent ?? '';
+  const zh = preEl.dataset?.zhText ?? '';
+  const useZh = shouldTranslateLiveThinking() && Boolean(zh);
+  const shown = useZh ? zh : orig;
+  preEl.textContent = shown;
+  if (previewEl) {
+    previewEl.textContent = summarizeLiveThinkingTail(shown);
+  }
+}
+
+function requestThinkingBlockTranslate(preEl, previewEl, { immediate = false } = {}) {
+  if (!preEl || !shouldTranslateLiveThinking()) return;
+  const orig = String(preEl.dataset?.origText ?? preEl.textContent ?? '');
+  if (!looksLikeEnglishThinking(orig)) return;
+  if (preEl.dataset?.zhOrigSnapshot === orig && preEl.dataset?.zhText) {
+    applyThinkingBlockDisplay(preEl, previewEl);
+    return;
+  }
+  const prevTimer = thinkingTranslateTimers.get(preEl);
+  if (prevTimer) {
+    clearTimeout(prevTimer);
+    thinkingTranslateTimers.delete(preEl);
+  }
+  const run = async () => {
+    thinkingTranslateTimers.delete(preEl);
+    if (!shouldTranslateLiveThinking()) return;
+    const latestOrig = String(preEl.dataset?.origText ?? preEl.textContent ?? '');
+    if (!looksLikeEnglishThinking(latestOrig)) return;
+    const seq = ++nextThinkingTranslateSeq;
+    preEl.dataset.trSeq = String(seq);
+    try {
+      const r = await api('/api/live/translate', 'POST', { text: latestOrig });
+      if (preEl.dataset.trSeq !== String(seq)) return;
+      if (r?.ok && r.translated && r.text) {
+        preEl.dataset.zhText = r.text;
+        preEl.dataset.zhOrigSnapshot = latestOrig;
+        applyThinkingBlockDisplay(preEl, previewEl);
+      }
+    } catch {}
+  };
+  if (immediate) {
+    void run();
+    return;
+  }
+  const timer = setTimeout(() => { void run(); }, 1400);
+  thinkingTranslateTimers.set(preEl, timer);
 }
 
 function summarizeLiveThinkingTail(text) {
@@ -91,9 +160,22 @@ const LIVE_TOOL_LABELS = Object.freeze({
   bili_reply_comment: '📺 回复B站评论',
   douyin_comment_video: '🎵 评论抖音视频',
   douyin_reply_dm: '🎵 回复抖音私信',
+  invoke_subagent: '🤖 调度子代理',
 });
 
-function translateLiveToolName(raw) {
+function isImageSubagentCall(toolName, rawArgs) {
+  const norm = normalizeLiveToolName(toolName);
+  if (norm !== 'invoke_subagent') return false;
+  let args = rawArgs;
+  if (typeof args === 'string') {
+    try { args = JSON.parse(args); } catch { args = {}; }
+  }
+  const tn = String(args?.TypeName || args?.typeName || args?.type_name || '').trim().toLowerCase();
+  return tn === 'image-generator';
+}
+
+function translateLiveToolName(raw, rawArgs = null) {
+  if (isImageSubagentCall(raw, rawArgs)) return '🎨 派发画图子代理';
   const norm = normalizeLiveToolName(raw);
   return LIVE_TOOL_LABELS[norm] || String(raw || 'tool');
 }
@@ -176,28 +258,16 @@ function updateLiveToolsSummary(view) {
   el.textContent = `🔧 内部动作 ${list.length} 步（${preview || '工具调用'}）${failCount ? ` · 失败 ${failCount}` : ''} · ${expanded ? '点击收起' : '点击展开详情'}`;
 }
 
-function extractLiveSpokenEntry(toolName, rawArgs) {
+function extractLiveSpokenEntries(toolName, rawArgs) {
   const name = normalizeLiveToolName(toolName);
   let args = rawArgs;
   if (typeof args === 'string') {
     try { args = JSON.parse(args); } catch { args = {}; }
   }
   if (!args || typeof args !== 'object') args = {};
-  if (name === 'qq_send_burst') {
-    const list = Array.isArray(args.messages) ? args.messages : [];
-    const lines = list.map((item) => {
-      if (typeof item === 'string') return item.trim();
-      if (item && typeof item === 'object') return String(item.text || item.message || item.content || '').trim();
-      return '';
-    }).filter(Boolean);
-    if (!lines.length && (args.text || args.message)) {
-      const single = String(args.text || args.message).trim();
-      if (single) lines.push(single);
-    }
-    return lines.length ? lines.join('\n') : '（发送消息组）';
-  }
   if (
-    name === 'qq_send_message'
+    name === 'qq_send_burst'
+    || name === 'qq_send_message'
     || name === 'qq_send_group_message'
     || name === 'qq_send_private_message'
     || name === 'qq_reply'
@@ -206,16 +276,45 @@ function extractLiveSpokenEntry(toolName, rawArgs) {
     || name === 'douyin_comment_video'
     || name === 'douyin_reply_dm'
   ) {
-    const text = String(args.text || args.message || args.content || args.reply || '').trim();
-    return text || '（发送文字回复）';
+    const out = [];
+    let msgList = args.messages;
+    if (typeof msgList === 'string') {
+      const trimmed = msgList.trim();
+      if (trimmed.startsWith('[')) {
+        try { msgList = JSON.parse(trimmed); } catch {}
+      }
+      if (typeof msgList === 'string' && trimmed) {
+        out.push(trimmed);
+      }
+    }
+    if (Array.isArray(msgList)) {
+      for (const item of msgList) {
+        if (typeof item === 'string') {
+          const t = item.trim();
+          if (t) out.push(t);
+        } else if (item && typeof item === 'object') {
+          const t = String(item.text || item.message || item.content || '').trim();
+          if (t) out.push(t);
+        }
+      }
+    }
+    if (!out.length) {
+      const single = String(args.text || args.message || args.content || args.reply || '').trim();
+      if (single) out.push(single);
+    }
+    const stickerTag = String(args.stickerId || '').trim();
+    if (stickerTag) {
+      out.push(`🖼️ 附带表情：${stickerTag}`);
+    }
+    return out.length ? out : ['（发送文字回复）'];
   }
   if (name === 'qq_speak') {
     const text = String(args.text || '').trim();
-    return text ? `🔊 语音：${text}` : '🔊 发送语音条';
+    return [text ? `🔊 语音：${text}` : '🔊 发送语音条'];
   }
   if (name === 'qq_send_sticker') {
-    const tag = String(args.id || args.keyword || args.name || args.emotion || '').trim();
-    return `🖼️ 发送表情：${tag || '表情包'}`;
+    const tag = String(args.stickerId || args.id || args.keyword || args.name || args.emotion || '').trim();
+    return [`🖼️ 发送表情：${tag || '表情包'}`];
   }
   if (
     name === 'qq_send_self_image'
@@ -224,15 +323,20 @@ function extractLiveSpokenEntry(toolName, rawArgs) {
     || name === 'qq_codex_generate_image'
   ) {
     const desc = String(args.caption || args.text || args.prompt || args.query || args.scene || '').trim();
-    return desc ? `🎨 发送图片：${desc}` : '🎨 发送图片';
+    return [desc ? `🎨 发送图片：${desc}` : '🎨 发送图片'];
   }
   if (name === 'qq_send_poke') {
-    return '👉 戳了戳对方';
+    return ['👉 戳了戳对方'];
   }
   if (name === 'qq_react_emoji') {
-    return '✨ 贴了表情回应';
+    return ['✨ 贴了表情回应'];
   }
-  return null;
+  return [];
+}
+
+function extractLiveSpokenEntry(toolName, rawArgs) {
+  const entries = extractLiveSpokenEntries(toolName, rawArgs);
+  return entries.length ? entries.join('\n') : null;
 }
 
 function renderLiveDecisionBox(view, { final = false, aborted = false } = {}) {
@@ -279,11 +383,11 @@ function renderLiveDecisionBox(view, { final = false, aborted = false } = {}) {
     head.className = 'live-decision-head';
     const title = document.createElement('span');
     title.className = 'live-decision-title';
-    title.textContent = '⏳ 思考结果 · 正在思考决定…';
+    title.textContent = view.imageSubagentCalled ? '🎨 思考结果 · 正在画图中…' : '⏳ 思考结果 · 正在思考决定…';
     head.appendChild(title);
     const body = document.createElement('div');
     body.className = 'live-decision-body';
-    body.textContent = '正在决定是否说话…';
+    body.textContent = view.imageSubagentCalled ? '已派发画图子代理，正在等待成图后发送…' : '正在决定是否说话…';
     box.append(head, body);
     view.el.hidden = shouldHideLiveNode(view.el);
     return;
@@ -296,11 +400,15 @@ function renderLiveDecisionBox(view, { final = false, aborted = false } = {}) {
   head.className = 'live-decision-head';
   const title = document.createElement('span');
   title.className = 'live-decision-title';
-  title.textContent = aborted ? '⏹ 思考结果 · 未发言' : '🤫 思考结果 · 决定不说话';
+  title.textContent = aborted
+    ? '⏹ 思考结果 · 未发言'
+    : (view.imageSubagentCalled ? '🎨 思考结果 · 已画图但未发送图片' : '🤫 思考结果 · 决定不说话');
   head.appendChild(title);
   const body = document.createElement('div');
   body.className = 'live-decision-body';
-  body.textContent = aborted ? '本轮中止或出错，未对外发言。' : '本轮决定不说话（潜水观望）。';
+  body.textContent = aborted
+    ? '本轮中止或出错，未对外发言。'
+    : (view.imageSubagentCalled ? '本轮调用了异步画图子代理，但结束前未调用发图工具。' : '本轮决定不说话（潜水观望）。');
   box.append(head, body);
   view.el.hidden = shouldHideLiveNode(view.el);
   updateLiveOutcomeCounts();
@@ -351,7 +459,12 @@ function ensureLiveActivityTicker() {
 
 function finalizeActiveThinkingBlock(view) {
   if (!view) return;
-  if (view.activeThinkingEl) view.activeThinkingEl.classList.remove('live-streaming');
+  const activeEl = view.activeThinkingEl;
+  const previewEl = view.activeThinkingPreviewEl;
+  if (activeEl) {
+    activeEl.classList.remove('live-streaming');
+    requestThinkingBlockTranslate(activeEl, previewEl, { immediate: true });
+  }
   if (view.activeThinkingDetails) view.activeThinkingDetails.classList.remove('is-thinking');
   if (view.activeThinkingTitleEl) view.activeThinkingTitleEl.textContent = '💭 思考过程';
 }
@@ -644,6 +757,7 @@ function applyLiveStatusSnapshot(status) {
     updateLiveModelChip(status.defaultModel || currentLiveModel, status.defaultEffort !== undefined ? status.defaultEffort : currentLiveEffort);
   }
   const sessions = Array.isArray(status.sessions) ? status.sessions : [];
+  const activeSessionKeys = new Set();
   let runningCount = 0;
   for (const s of sessions) {
     const key = String(s.key || s.sessionId || '');
@@ -652,6 +766,7 @@ function applyLiveStatusSnapshot(status) {
       liveSessionsMap.delete(key);
       continue;
     }
+    activeSessionKeys.add(key);
     if (s.running) runningCount += 1;
     const dn = String(s.displayName || '').trim();
     if (dn) liveSessionNames.set(key, dn);
@@ -667,6 +782,9 @@ function applyLiveStatusSnapshot(status) {
       updatedAt: Number(s.updatedAt) || Date.now(),
       displayName: dn || getLiveSessionDisplayName(key),
     });
+  }
+  for (const existingKey of [...liveSessionsMap.keys()]) {
+    if (!activeSessionKeys.has(existingKey)) liveSessionsMap.delete(existingKey);
   }
   const activeTurns = Number.isFinite(Number(status.activeTurns)) ? Number(status.activeTurns) : runningCount;
   updateLiveActiveBadge(activeTurns);
@@ -750,11 +868,14 @@ function getOrCreateLiveTurn(ev) {
   toolsSummaryEl.className = 'live-tools-summary';
   toolsSummaryEl.hidden = true;
 
+  const toolsListEl = document.createElement('div');
+  toolsListEl.className = 'live-tools-list';
+
   const footerEl = document.createElement('div');
   footerEl.className = 'live-turn-footer';
   footerEl.hidden = true;
 
-  card.append(head, promptEl, bodyEl, activityEl, decisionEl, toolsSummaryEl, footerEl);
+  card.append(head, promptEl, bodyEl, activityEl, decisionEl, toolsSummaryEl, toolsListEl, footerEl);
   box.appendChild(card);
   pruneLiveTimelineIfNeeded();
   updateLiveEmptyVisibility();
@@ -773,6 +894,7 @@ function getOrCreateLiveTurn(ev) {
     activityElapsedEl,
     decisionEl,
     toolsSummaryEl,
+    toolsListEl,
     footerEl,
     startedAt: Number(ev.ts) || Date.now(),
     running: true,
@@ -945,6 +1067,7 @@ function handleLiveEvent(ev) {
       details.append(summary, body);
       view.bodyEl.appendChild(details);
       view.activeThinkingEl = body;
+      view.activeThinkingEl.dataset.origText = '';
       view.activeThinkingDetails = details;
       view.activeThinkingTitleEl = titleEl;
       view.activeThinkingPreviewEl = previewEl;
@@ -953,15 +1076,17 @@ function handleLiveEvent(ev) {
       view.activeTextEl = null;
       view.lastBlockType = 'thinking';
     }
-    view.activeThinkingEl.textContent += delta;
-    view.activeThinkingChars = view.activeThinkingEl.textContent.length;
+    const nextOrig = (view.activeThinkingEl.dataset.origText || '') + delta;
+    view.activeThinkingEl.dataset.origText = nextOrig;
+    view.activeThinkingChars = nextOrig.length;
+    applyThinkingBlockDisplay(view.activeThinkingEl, view.activeThinkingPreviewEl);
     if (view.activeThinkingMetaEl) {
       view.activeThinkingMetaEl.textContent = `${view.activeThinkingChars} 字`;
     }
-    if (view.activeThinkingPreviewEl) {
-      view.activeThinkingPreviewEl.textContent = summarizeLiveThinkingTail(view.activeThinkingEl.textContent);
-    }
     view.activeThinkingEl.scrollTop = view.activeThinkingEl.scrollHeight;
+    if (shouldTranslateLiveThinking() && !thinkingTranslateTimers.has(view.activeThinkingEl)) {
+      requestThinkingBlockTranslate(view.activeThinkingEl, view.activeThinkingPreviewEl, { immediate: false });
+    }
     updateLiveTurnActivityBar(view, `正在思考中（已生成 ${view.activeThinkingChars} 字）`, { show: true });
     ensureLiveActivityTicker();
   } else if (type === 'text_delta') {
@@ -999,7 +1124,11 @@ function handleLiveEvent(ev) {
     view.activeThinkingMetaEl = null;
     view.statusPill.className = 'pill b';
     view.statusPill.textContent = '工具中';
-    const toolLabel = translateLiveToolName(ev.toolName);
+    const toolLabel = translateLiveToolName(ev.toolName, ev.args);
+    if (isImageSubagentCall(ev.toolName, ev.args)) {
+      view.imageSubagentCalled = true;
+      renderLiveDecisionBox(view, { final: false });
+    }
     updateLiveTurnActivityBar(view, `正在执行：${toolLabel}…`, { show: true });
     ensureLiveActivityTicker();
     const card = document.createElement('details');
@@ -1028,17 +1157,17 @@ function handleLiveEvent(ev) {
     detail.append(argLabel, argPre);
 
     card.append(summary, detail);
-    view.bodyEl.appendChild(card);
-    const spokenText = extractLiveSpokenEntry(ev.toolName, ev.args);
-    let spokenRef = null;
-    if (spokenText) {
-      spokenRef = { text: spokenText, failed: false };
-      view.spokenEntries.push(spokenRef);
+    (view.toolsListEl || view.bodyEl).appendChild(card);
+    const spokenTexts = extractLiveSpokenEntries(ev.toolName, ev.args);
+    const spokenRefs = spokenTexts.map((text) => ({ text, failed: false }));
+    if (spokenRefs.length) {
+      view.spokenEntries.push(...spokenRefs);
+      renderLiveDecisionBox(view, { final: false });
     }
     const toolMeta = { rawName: String(ev.toolName || ''), label: toolLabel, done: false, isError: false };
     view.toolsList.push(toolMeta);
     updateLiveToolsSummary(view);
-    view.openTools.push({ toolName: String(ev.toolName || ''), card, pill, durEl, detail, done: false, spokenRef, toolMeta });
+    view.openTools.push({ toolName: String(ev.toolName || ''), card, pill, durEl, detail, done: false, spokenRefs, toolMeta });
   } else if (type === 'tool_result') {
     const tName = String(ev.toolName || '');
     let entry = [...view.openTools].reverse().find((x) => !x.done && (!tName || x.toolName === tName));
@@ -1052,8 +1181,8 @@ function handleLiveEvent(ev) {
         entry.toolMeta.done = true;
         entry.toolMeta.isError = isErr;
       }
-      if (entry.spokenRef) {
-        entry.spokenRef.failed = isErr;
+      if (Array.isArray(entry.spokenRefs) && entry.spokenRefs.length) {
+        for (const ref of entry.spokenRefs) ref.failed = isErr;
         renderLiveDecisionBox(view, { final: !view.running });
       }
       entry.pill.className = 'pill ' + (isErr ? 'r' : 'g');
@@ -1092,7 +1221,7 @@ function handleLiveEvent(ev) {
       resPre.textContent = outText || '（空）';
       detail.appendChild(resPre);
       card.append(summary, detail);
-      view.bodyEl.appendChild(card);
+      (view.toolsListEl || view.bodyEl).appendChild(card);
       view.toolsList.push({ rawName: tName, label: toolLabel, done: true, isError: isErr });
       updateLiveToolsSummary(view);
     }
@@ -1106,7 +1235,8 @@ function handleLiveEvent(ev) {
     view.running = false;
     updateLiveTurnActivityBar(view, '', { show: false });
     stopLiveActivityTickerIfIdle();
-    view.el.className = 'live-turn is-done';
+    view.el.classList?.remove('is-running', 'is-error', 'is-aborted');
+    view.el.classList?.add('is-done');
     view.statusPill.className = 'pill g';
     view.statusPill.textContent = ev.status === 'ABORTED' ? '已中止' : '已完成';
     if (!view.hasTextDelta && ev.response) {
@@ -1128,7 +1258,8 @@ function handleLiveEvent(ev) {
     view.running = false;
     updateLiveTurnActivityBar(view, '', { show: false });
     stopLiveActivityTickerIfIdle();
-    view.el.className = 'live-turn is-error';
+    view.el.classList?.remove('is-running', 'is-done', 'is-aborted');
+    view.el.classList?.add('is-error');
     view.statusPill.className = 'pill r';
     view.statusPill.textContent = '出错';
     const errBox = document.createElement('div');
@@ -1141,7 +1272,8 @@ function handleLiveEvent(ev) {
     view.running = false;
     updateLiveTurnActivityBar(view, '', { show: false });
     stopLiveActivityTickerIfIdle();
-    view.el.className = 'live-turn is-aborted';
+    view.el.classList?.remove('is-running', 'is-done', 'is-error');
+    view.el.classList?.add('is-aborted');
     view.statusPill.className = 'pill r';
     view.statusPill.textContent = '已中止';
     const abortBox = document.createElement('div');
@@ -1198,7 +1330,7 @@ function applyLiveSnapshot(payload) {
     if (!view.running || runningKeys.has(view.el.dataset.sessionKey)) continue;
     clearLiveStreamingMarkers(view);
     view.running = false;
-    view.el.className = 'live-turn';
+    view.el.classList?.remove('is-running');
     view.statusPill.className = 'pill';
     view.statusPill.textContent = '已结束';
     updateLiveTurnActivityBar(view, '', { show: false });
@@ -1371,6 +1503,31 @@ document.getElementById('liveAutoScroll').addEventListener('change', () => {
       details.open = open;
     });
   });
+
+  const translateEl = document.getElementById('liveTranslateThinking');
+  if (translateEl) {
+    try {
+      const savedTr = typeof safeStorageGet === 'function' ? safeStorageGet(LIVE_TRANSLATE_THINKING_STORAGE_KEY) : '';
+      if (savedTr === '0') translateEl.checked = false;
+      else if (savedTr === '1') translateEl.checked = true;
+    } catch {}
+    translateEl.addEventListener('change', () => {
+      const enabled = Boolean(translateEl.checked);
+      try {
+        if (typeof safeStorageSet === 'function') safeStorageSet(LIVE_TRANSLATE_THINKING_STORAGE_KEY, enabled ? '1' : '0');
+      } catch {}
+      document.querySelectorAll('#liveTimeline details.live-block-thinking').forEach((details) => {
+        const body = details.querySelector('.live-block-thinking-body');
+        const preview = details.querySelector('.live-thinking-preview');
+        if (!body) return;
+        if (!body.dataset.origText) body.dataset.origText = body.textContent || '';
+        applyThinkingBlockDisplay(body, preview);
+        if (enabled && !body.dataset.zhText) {
+          requestThinkingBlockTranslate(body, preview, { immediate: true });
+        }
+      });
+    });
+  }
 })();
 
 document.getElementById('liveClearBtn').addEventListener('click', () => {
@@ -1417,11 +1574,12 @@ document.getElementById('liveInjectSelect').addEventListener('change', (ev) => {
 });
 
 async function sendLiveInject() {
+  const btn = document.getElementById('liveInjectSend');
+  if (btn?.disabled) return;
   const key = document.getElementById('liveInjectKey').value.trim();
   const textEl = document.getElementById('liveInjectText');
   const text = textEl.value.trim();
   const msg = document.getElementById('liveInjectMsg');
-  const btn = document.getElementById('liveInjectSend');
   if (!key) {
     msg.textContent = '❌ 请先选择或输入目标会话 key（如 group:123456）';
     msg.className = 'meta err';

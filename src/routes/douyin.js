@@ -224,10 +224,11 @@ export function createDouyinRoutes(ctx) {
       if (req.method === 'POST' && url.pathname === '/api/douyin/report/generate') {
         try {
           const body = await readBody();
-          const report = douyinWatch.generateDailyReport(String(body?.date || '').trim());
+          const report = douyinWatch.generateDailyReport(String(body?.date || '').trim(), Date.now(), { persist: true });
           sendJson({ ok: true, report });
         } catch (err) {
-          sendJson({ ok: false, error: err?.message ?? String(err) }, 500, { safeError: true });
+          const status = Number(err?.statusCode) === 400 ? 400 : 500;
+          sendJson({ ok: false, error: err?.message ?? String(err) }, status, { safeError: status !== 400 });
         }
         return true;
       }
@@ -235,10 +236,11 @@ export function createDouyinRoutes(ctx) {
       if (req.method === 'GET' && url.pathname === '/api/douyin/report') {
         try {
           const date = String(url.searchParams.get('date') || '').trim();
-          const report = douyinWatch.generateDailyReport(date);
+          const report = douyinWatch.generateDailyReport(date, Date.now(), { persist: false });
           sendJson({ ok: true, report });
         } catch (err) {
-          sendJson({ ok: false, error: err?.message ?? String(err) }, 500, { safeError: true });
+          const status = Number(err?.statusCode) === 400 ? 400 : 500;
+          sendJson({ ok: false, error: err?.message ?? String(err) }, status, { safeError: status !== 400 });
         }
         return true;
       }
@@ -415,7 +417,7 @@ export function createDouyinRoutes(ctx) {
             const { lastStoryboardBase64: _dropImg, ...watchLite } = watch;
             sendJson({ ok: true, watch: watchLite });
           } else if (action === 'report') {
-            const report = douyinWatch.generateDailyReport(String(body?.date || '').trim());
+            const report = douyinWatch.generateDailyReport(String(body?.date || '').trim(), Date.now(), { persist: true });
             sendJson({ ok: true, report });
           } else {
             sendJson({ ok: false, error: `不支持的自主观看动作: ${action}` }, 400);
@@ -429,10 +431,11 @@ export function createDouyinRoutes(ctx) {
       if (req.method === 'GET' && url.pathname === '/api/douyin/agent/report') {
         try {
           const date = String(url.searchParams.get('date') || '').trim();
-          const report = douyinWatch.generateDailyReport(date);
+          const report = douyinWatch.generateDailyReport(date, Date.now(), { persist: false });
           sendJson({ ok: true, report });
         } catch (err) {
-          sendJson({ ok: false, error: err?.message ?? String(err) }, 500, { safeError: true });
+          const status = Number(err?.statusCode) === 400 ? 400 : 500;
+          sendJson({ ok: false, error: err?.message ?? String(err) }, status, { safeError: status !== 400 });
         }
         return true;
       }

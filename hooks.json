@@ -2,7 +2,7 @@
   "qq-cat-client-sandbox": {
     "PreToolUse": [
       {
-        "matcher": "run_command|write_file|edit_file|write_to_file|replace_file_content|multi_replace_file_content|delete_file|read_file|view_file|list_dir|find_by_name|grep_search|call_mcp_tool|invoke_subagent|define_subagent|generate_image|run_workflow|swarm|schedule|manage_task|browser_.*|mcp_.*",
+        "matcher": "*",
         "hooks": [
           {
             "type": "command",

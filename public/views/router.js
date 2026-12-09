@@ -1280,7 +1280,7 @@ function renderSidebarServiceMonitor(status) {
 }
 
 document.getElementById('sidebarServiceMonitor')?.addEventListener('click', () => {
-  if (typeof setActivePage === 'function') setActivePage('overview');
+  if (typeof setConsolePage === 'function') setConsolePage('overview');
 });
 
 let lastOverviewCostFetchAt = 0;

@@ -165,9 +165,9 @@ const ROOT = RUNTIME_PATHS.dataDir;
 const PLUGIN_VERSION = (() => {
   try {
     const pkg = JSON.parse(fs.readFileSync(path.join(CODE_ROOT, 'package.json'), 'utf8'));
-    return String(pkg?.version || '').trim() || '3.0.6';
+    return String(pkg?.version || '').trim() || '3.0.7';
   } catch {
-    return '3.0.6';
+    return '3.0.7';
   }
 })();
 let _cachedConsoleAssetVer = null;
@@ -3669,30 +3669,33 @@ async function main() {
     try { fs.unlinkSync(SLANG_SESSION_FILE); } catch {}
   }
 
+  let nextLearnerWaiterId = 0;
+
   function waitLearnerTurn(sessionId, timeoutMs = 120000) {
     let cancelFn = () => {};
+    const waiterId = ++nextLearnerWaiterId;
     const promise = new Promise((resolve, reject) => {
-      const removeWaiter = (targetTimer) => {
+      const removeWaiter = (targetId) => {
         const arr = learnerWaiters.get(sessionId) ?? [];
-        const idx = arr.findIndex((w) => w.timer === targetTimer);
+        const idx = arr.findIndex((w) => w.waiterId === targetId);
         if (idx >= 0) arr.splice(idx, 1);
         if (arr.length === 0) learnerWaiters.delete(sessionId);
       };
       const timer = setTimeout(() => {
-        removeWaiter(timer);
+        removeWaiter(waiterId);
         reject(new Error(`等待学习会话 turn 超时(${timeoutMs}ms)`));
       }, timeoutMs);
-      const waiter = { resolve, reject, timer };
+      const waiter = { waiterId, resolve, reject, timer };
       const arr = learnerWaiters.get(sessionId) ?? [];
       arr.push(waiter);
       learnerWaiters.set(sessionId, arr);
       cancelFn = (reason = 'cancelled') => {
         clearTimeout(timer);
-        removeWaiter(timer);
+        removeWaiter(waiterId);
         reject(new Error(reason));
       };
     });
-    return Object.assign(promise, { cancel: cancelFn });
+    return Object.assign(promise, { cancel: cancelFn, waiterId });
   }
 
   async function runSlangExtraction(key) {
@@ -4416,7 +4419,9 @@ async function main() {
       ].filter(Boolean).join('\n\n');
 
       const timeoutMs = payload.timeoutMs || gCfg.replyTimeoutMs || 120000;
+      learnerCollectors.delete(sessionId);
       const waitP = waitLearnerTurn(sessionId, timeoutMs);
+      let needStopTurn = true;
       let accepted;
       try {
         accepted = await api.sessions.prompt({
@@ -4432,10 +4437,21 @@ async function main() {
       if (!accepted?.result?.ok) {
         waitP.cancel?.('prompt rejected');
         waitP.catch(() => {});
+        needStopTurn = false;
         return { ok: false, status: 500, error: accepted?.result?.error?.message || '提交外部消息失败' };
       }
 
-      const rawReply = await waitP;
+      let rawReply;
+      try {
+        rawReply = await waitP;
+        needStopTurn = false;
+      } catch (waitErr) {
+        waitP.cancel?.('wait aborted');
+        if (needStopTurn) {
+          try { await api.stopSessionWork?.(sessionId); } catch {}
+        }
+        throw waitErr;
+      }
       const plain = mdToPlain(String(rawReply || '')).trim();
       if (!plain || isSilentMarker(plain)) {
         return { ok: true, replyText: '', segments: [], silent: true };
@@ -4570,63 +4586,69 @@ async function main() {
 
   const SEMANTIC_AUX_WS_DIR = path.join(STATE_DIR, 'semantic-aux-workspace');
   try { fs.mkdirSync(SEMANTIC_AUX_WS_DIR, { recursive: true }); } catch {}
+  let activeSemanticAuxTurns = 0;
 
   const semanticAux = createSemanticAuxClient({
     getConfig: () => cfg.semanticAux,
     antigravityChatFn: async ({ model, prompt, timeoutMs }) => {
-      const targetModel = model || cfg.agy?.model || DEFAULT_AGY_MODEL;
-      const backendMode = String(cfg.agy?.backendMode || 'auto').toLowerCase();
-      const cliBin = resolveAgyBinary(cfg.agy?.binaryPath || '', { dataDir: ROOT });
-      const runCliFallback = () => executeAgyCliPrintTurn({
-        binaryPath: cliBin,
-        dataDir: ROOT,
-        workspaceDir: SEMANTIC_AUX_WS_DIR,
-        botAgyHome: cfg.agy?.botAgyHome || process.env.BOT_AGY_HOME || '',
-        model: targetModel,
-        effort: cfg.agy?.effort || 'low',
-        promptText: prompt,
-        timeoutMs: timeoutMs || 45_000,
-      });
-      const runClientLs = async () => {
-        let convId = '';
-        try {
-          try { fs.mkdirSync(SEMANTIC_AUX_WS_DIR, { recursive: true }); } catch {}
-          const res = await executeClientLsTurn({
-            workspaceDir: SEMANTIC_AUX_WS_DIR,
-            stateDir: STATE_DIR,
-            sessionKey: 'semantic-aux',
-            model: targetModel,
-            promptText: prompt,
-            timeoutMs: timeoutMs || 45_000,
-            log: () => {},
-            onConversationId: (id) => { convId = id; },
-          });
-          convId = res?.conversationId || convId;
-          return res?.response || '';
-        } finally {
-          if (convId) {
-            void archiveClientConversationQuietly(convId, { tags: ['qq-cat', 'semantic-aux'] }).catch(() => {});
-          }
-        }
-      };
-
-      try { fs.mkdirSync(SEMANTIC_AUX_WS_DIR, { recursive: true }); } catch {}
-      if (backendMode === 'agy-cli') {
-        const cliRes = await runCliFallback();
-        return cliRes?.response || '';
-      }
-      if (backendMode === 'client-ls') {
-        return runClientLs();
-      }
+      activeSemanticAuxTurns += 1;
       try {
-        return await runClientLs();
-      } catch (lsErr) {
-        if (cliBin) {
-          log(`[semantic-aux] 客户端 LS 不可用 (${lsErr?.message ?? lsErr})，自动回退 agy --print 单轮执行`);
+        const targetModel = model || cfg.agy?.model || DEFAULT_AGY_MODEL;
+        const backendMode = String(cfg.agy?.backendMode || 'auto').toLowerCase();
+        const cliBin = resolveAgyBinary(cfg.agy?.binaryPath || '', { dataDir: ROOT });
+        const runCliFallback = () => executeAgyCliPrintTurn({
+          binaryPath: cliBin,
+          dataDir: ROOT,
+          workspaceDir: SEMANTIC_AUX_WS_DIR,
+          botAgyHome: cfg.agy?.botAgyHome || process.env.BOT_AGY_HOME || '',
+          model: targetModel,
+          effort: cfg.agy?.effort || 'low',
+          promptText: prompt,
+          timeoutMs: timeoutMs || 45_000,
+        });
+        const runClientLs = async () => {
+          let convId = '';
+          try {
+            try { fs.mkdirSync(SEMANTIC_AUX_WS_DIR, { recursive: true }); } catch {}
+            const res = await executeClientLsTurn({
+              workspaceDir: SEMANTIC_AUX_WS_DIR,
+              stateDir: STATE_DIR,
+              sessionKey: 'semantic-aux',
+              model: targetModel,
+              promptText: prompt,
+              timeoutMs: timeoutMs || 45_000,
+              log: () => {},
+              onConversationId: (id) => { convId = id; },
+            });
+            convId = res?.conversationId || convId;
+            return res?.response || '';
+          } finally {
+            if (convId) {
+              void archiveClientConversationQuietly(convId, { tags: ['qq-cat', 'semantic-aux'] }).catch(() => {});
+            }
+          }
+        };
+
+        try { fs.mkdirSync(SEMANTIC_AUX_WS_DIR, { recursive: true }); } catch {}
+        if (backendMode === 'agy-cli') {
           const cliRes = await runCliFallback();
           return cliRes?.response || '';
         }
-        throw lsErr;
+        if (backendMode === 'client-ls') {
+          return await runClientLs();
+        }
+        try {
+          return await runClientLs();
+        } catch (lsErr) {
+          if (cliBin) {
+            log(`[semantic-aux] 客户端 LS 不可用 (${lsErr?.message ?? lsErr})，自动回退 agy --print 单轮执行`);
+            const cliRes = await runCliFallback();
+            return cliRes?.response || '';
+          }
+          throw lsErr;
+        }
+      } finally {
+        activeSemanticAuxTurns = Math.max(0, activeSemanticAuxTurns - 1);
       }
     },
     log,
@@ -5128,7 +5150,16 @@ async function main() {
       promptBody,
     ].filter(Boolean).join('\n\n');
 
-    biliRuntime.activeTurns.set(sessionId, Date.now());
+    const prevActive = biliRuntime.activeTurns.get(sessionId);
+    const prevCount = typeof prevActive === 'object' ? (Number(prevActive?.count) || 0) : (prevActive ? 1 : 0);
+    biliRuntime.activeTurns.set(sessionId, { count: prevCount + 1, updatedAt: Date.now() });
+    const releaseActiveBiliTurn = () => {
+      const cur = biliRuntime.activeTurns.get(sessionId);
+      if (!cur) return;
+      const nextCount = (typeof cur === 'object' ? (Number(cur.count) || 0) : 1) - 1;
+      if (nextCount <= 0) biliRuntime.activeTurns.delete(sessionId);
+      else biliRuntime.activeTurns.set(sessionId, { count: nextCount, updatedAt: Date.now() });
+    };
     try {
       api.events.follow?.(sessionId);
       await ensureChatModel(sessionId);
@@ -5138,10 +5169,10 @@ async function main() {
         content: [{ type: 'text', text: fullPrompt }],
       });
       if (qRes?.result && qRes.result.ok === false) {
-        biliRuntime.activeTurns.delete(sessionId);
+        releaseActiveBiliTurn();
       }
     } catch (err) {
-      biliRuntime.activeTurns.delete(sessionId);
+      releaseActiveBiliTurn();
       log(`[bili] 唤醒会话 ${sessionId} 失败:`, err?.message ?? err);
     }
   }
@@ -5744,6 +5775,8 @@ async function main() {
     wakeConfigMissCount.delete(key);
     wakeConfigUpdatedKeys.delete(key);
     markReadCalledKeys.delete(key);
+    genericWakeCounter.delete(key);
+    genericChannelLocks.delete(key);
   }
 
   function retireSession(key) {
@@ -6341,16 +6374,18 @@ async function main() {
     };
     const hasActiveNonOwnerCatTurn = () => {
       const now = Date.now();
+      if (activeSemanticAuxTurns > 0) return true;
       for (const sid of v2TurnStartAt.keys()) {
         const k = resolveKeyBySessionId(sid);
         if (!k || !isOwnerQqSessionKey(k)) return true;
       }
       for (const sid of learnerCollectors.keys()) {
-        if (sid === slangLearnerSessionId) continue;
         if (!isOwnerBiliSessionKey(sid)) return true;
       }
-      for (const [sid, ts] of biliRuntime.activeTurns.entries()) {
-        if (typeof ts === 'number' && ts > 0 && now - ts < 15 * 60_000 && !isOwnerBiliSessionKey(sid)) {
+      for (const [sid, val] of biliRuntime.activeTurns.entries()) {
+        const count = typeof val === 'object' ? (Number(val?.count) || 0) : (val ? 1 : 0);
+        const ts = typeof val === 'object' ? (Number(val?.updatedAt) || 0) : Number(val);
+        if (count > 0 && ts > 0 && now - ts < 15 * 60_000 && !isOwnerBiliSessionKey(sid)) {
           return true;
         }
       }
@@ -7334,6 +7369,7 @@ async function main() {
             'Referrer-Policy': 'no-referrer',
           };
       const sendJson = (obj, status = 200, { safeError = false } = {}) => {
+        if (res.headersSent || res.writableEnded || res.destroyed) return;
         // 内部异常只写本机日志；上游错误和文件系统错误可能含路径、响应体或堆栈。
         if (status >= 500 && obj?.ok === false && !safeError) {
           log(`控制台请求失败 ${req.method} ${url.pathname}:`, obj.error);
@@ -7368,6 +7404,8 @@ async function main() {
         // 提前按 Content-Length 拒绝超限请求体
         const declared = Number(req.headers['content-length']);
         if (Number.isFinite(declared) && declared > MAX_BODY_BYTES) {
+          try { res.setHeader('Connection', 'close'); } catch {}
+          try { req.destroy?.(); } catch {}
           fail(413, '请求体过大（超过 1MB）');
           return;
         }
@@ -7377,7 +7415,9 @@ async function main() {
           const buf = Buffer.isBuffer(c) ? c : Buffer.from(c);
           total += buf.length;
           if (total > MAX_BODY_BYTES) {
-            req.pause();
+            try { res.setHeader('Connection', 'close'); } catch {}
+            try { req.pause(); } catch {}
+            try { req.destroy?.(); } catch {}
             fail(413, '请求体过大（超过 1MB）');
             return;
           }
@@ -10087,13 +10127,23 @@ async function main() {
     return social.states.get(key);
   }
 
+  function getSelfNickCandidates(sessionKey = '') {
+    const k = String(sessionKey || '').trim().toLowerCase();
+    const rawList = k.startsWith('wechat:')
+      ? [wechatHealth?.nickname, cfg.wechat?.selfName, selfNickname]
+      : [selfNickname];
+    return [...new Set(rawList.map((n) => String(n || '').trim().toLowerCase()).filter(Boolean))];
+  }
+
   // 启动阶段的"明确与 AI 有关"：@ / 提到名字 / 必回关键词 / 管理员私聊
-  function isDirectAddress(textContent, event, kind) {
+  function isDirectAddress(textContent, event, kind, key = '') {
     if (kind !== 'group') return true;
     const lower = String(textContent ?? '').toLowerCase();
     const selfId = String(event?.self_id ?? '');
     if (selfId && lower.includes('@' + selfId)) return true;
-    if (selfNickname && (lower.includes('@' + selfNickname) || lower.includes(selfNickname))) return true;
+    for (const nick of getSelfNickCandidates(key)) {
+      if (lower.includes('@' + nick) || lower.includes(nick)) return true;
+    }
     for (const kw of (cfg.social?.mustReplyKeywords ?? [])) {
       if (lower.includes(String(kw).toLowerCase())) return true;
     }
@@ -11728,11 +11778,12 @@ async function main() {
     if (tr.atMention) {
       if (explicitAtSelf || quoteTargetIsSelf) return 'atMention';
     }
-    if (tr.nameMention && selfNickname) {
+    const activeNicks = getSelfNickCandidates(key);
+    if (tr.nameMention && activeNicks.length > 0) {
       // 用 plainContent（当前消息自己的文字）：textContent 含 `[引用 某人：原文]`，
       // 引用一条恰好提到机器人昵称的旧消息不该算「叫了名字」（那是被动触发的付费回合）。
       const lower = String(plainContent ?? '').toLowerCase();
-      if (lower.includes('@' + selfNickname.toLowerCase()) || lower.includes(selfNickname.toLowerCase())) return 'nameMention';
+      if (activeNicks.some((nick) => lower.includes('@' + nick) || lower.includes(nick))) return 'nameMention';
     }
     if (Array.isArray(tr.keywords) && tr.keywords.length) {
       const lower = String(plainContent ?? '').toLowerCase();
@@ -12209,11 +12260,11 @@ async function main() {
       ? '；当聊到穿搭、自拍或适合配图的场景时，可主动调画图或自拍工具分享一张图（保持克制，不刷屏）'
       : '';
     const imageGenLine = (isAgyNativeStudio && v2ToolEnabled('sendGeneratedImage'))
-      ? `【AI 画图与改图（AGY 原生生图）】当有人让你画图、发自拍或参考图片二创时，优先调用内置 \`image-generator\` 子代理生图（命中本地参考图时把对应本地路径一并传给它），生成完成后立即调用 \`qq_send_generated_image(key, imagePath, token, replyToMessageId?)\` 发出${proactiveImageHint}。\n\n`
+      ? `【AI 画图与改图（AGY 原生生图）】当有人让你画图、发自拍或参考图片二创时：若当前环境提供同步 \`generate_image\` 工具请优先同步生图；若使用 \`invoke_subagent(TypeName="image-generator")\` 异步生图，可先调 \`qq_send_message\` 回一句简短等待（如“稍等我画一下～”），**收到生图路径后必须立即调用 \`qq_send_generated_image(key, imagePath, token, replyToMessageId?)\` 把图实际发到 QQ，绝对不能只口头回复“画好了”而不发图！**（命中本地参考图时把对应本地路径一并传给生图工具）${proactiveImageHint}。\n\n`
       : (hasCodexOrApi
-        ? `【AI 画图与改图】当有人让你用画图/生图，或参考群内某张图改图/二创时，直接调用 qq_codex_generate_image(key, prompt, token, referenceMessageIds?, shape?, replyToMessageId?) 即可一步生成并发出（无需再调 qq_send_generated_image）${proactiveImageHint}；普通生图也可用 image-generator 子代理配合 qq_send_generated_image。\n\n`
+        ? `【AI 画图与改图】当有人让你用画图/生图，或参考群内某张图改图/二创时，直接调用 qq_codex_generate_image(key, prompt, token, referenceMessageIds?, shape?, replyToMessageId?) 即可一步生成并发出（无需再调 qq_send_generated_image）${proactiveImageHint}；若用 image-generator 子代理画图，收到成图路径后必须紧接着调用 \`qq_send_generated_image\` 发出，绝对不能只说“画好了”而不发图。\n\n`
         : (v2ToolEnabled('sendGeneratedImage')
-          ? `【AI 画图与改图】需要画图或生成图片时，可调用内置 \`image-generator\` 子代理生图并配合 \`qq_send_generated_image\` 发出${proactiveImageHint}。\n\n`
+          ? `【AI 画图与改图】需要画图或生成图片时，若用同步 \`generate_image\` 或异步 \`image-generator\` 子代理画完后，收到成图路径必须立即调用 \`qq_send_generated_image(key, imagePath, token)\` 实际发到 QQ，绝对不能只说“画好了”而不发图${proactiveImageHint}。\n\n`
           : ''));
     const refImageLine = (v2ToolEnabled('sendGeneratedImage') || v2ToolEnabled('codexGenerateImage'))
       ? (() => {
@@ -12224,6 +12275,20 @@ async function main() {
           const hint = buildRefImagePromptHint(matchedRefs, { provider: studioCfg.provider });
           return hint ? `${hint}\n\n` : '';
         })()
+      : '';
+    const canStealSticker = cfg.socialV2?.sticker?.enabled !== false && v2ToolEnabled('collectSticker');
+    const unreadImgIds = canStealSticker
+      ? [...new Set(
+          (Array.isArray(st.unread) ? st.unread : [])
+            .filter((m) => m && !m.isSelf && m.messageId && (
+              (Array.isArray(m.media) && m.media.some((x) => x?.kind === 'image'))
+              || /\[(?:图片|动画表情|表情)\]/.test(String(m.text || m.plain || ''))
+            ))
+            .map((m) => String(m.messageId)),
+        )].slice(-2)
+      : [];
+    const collectStickerHintLine = unreadImgIds.length > 0
+      ? `【偷图小提醒】本轮群友发了图片/表情（messageId=${unreadImgIds.join(', ')}）：用 qq_get_message_images 看完后，如果觉得搞笑、魔性或有梗，非常鼓励顺手调一次 qq_collect_sticker(key, messageId, token, remark, tags) 偷进本群表情库，以后聊天直接拿群友的图用 qq_send_sticker 反杀/玩梗会超像活人（挑真正好玩的偷，普通截图/二维码/广告不偷，单轮最多偷 1 张）。\n\n`
       : '';
     const ttsLine = (cfg.socialV2?.voice?.tts?.enabled === true && v2ToolEnabled('sendVoice'))
       ? '【语音条回复】你可以调用 qq_speak(key, token, text, throughSeq) 把口语短句直接念成 QQ 语音条发出去并同步收尾（适合撒娇、晚安、玩梗或对方要求发语音时偶尔使用，每次 10~45 字口语，勿写括号动作与表情符号，不要每轮刷屏）。\n\n'
@@ -12288,7 +12353,7 @@ async function main() {
       : '';
     // 时间感放在 base 的最末尾：紧接着就是【唤醒】原因与行动指令，位置最显眼。
     const timeSenseLine = buildTimeSenseLine(st);
-    const base = roleLine + identityLine + tokenLine + initialPromptLine + antiAiLine + chineseThinkingLine + proactiveLine + stickerLine + kaomojiLine + imageGenLine + refImageLine + ttsLine + reminderLine + replyLine + companionLine + scheduleLine + groupStyleLine + statusLine + wakeLine + sharedMemLine + sqliteMemLine + affectionGuideLine + memoryLine + crossGroupLine + carryoverLine + participationLine + preSleepLine + timeSenseLine;
+    const base = roleLine + identityLine + tokenLine + initialPromptLine + antiAiLine + chineseThinkingLine + proactiveLine + stickerLine + collectStickerHintLine + kaomojiLine + imageGenLine + refImageLine + ttsLine + reminderLine + replyLine + companionLine + scheduleLine + groupStyleLine + statusLine + wakeLine + sharedMemLine + sqliteMemLine + affectionGuideLine + memoryLine + crossGroupLine + carryoverLine + participationLine + preSleepLine + timeSenseLine;
     // 唤醒原因里的那条消息本身多旧：`atMention@seq194` 这种形态能反查到原消息。
     const triggeredSeq = wakeReasonSeq(reason);
     const triggeredMsg = triggeredSeq ? findV2MessageBySeq(st, triggeredSeq) : null;
@@ -12344,7 +12409,7 @@ async function main() {
       auditSections.sqliteMemory = sqliteMemLine;
       auditSections.sharedMemory = sharedMemLine;
       auditSections.legacyMemory = memoryLine + crossGroupLine + carryoverLine;
-      auditSections.stickers = stickerLine;
+      auditSections.stickers = stickerLine + collectStickerHintLine;
       auditSections.systemGuide = guideParts;
     }
     return resultPrompt;
@@ -13238,7 +13303,7 @@ async function main() {
           if (r?.reply) await sendToQQ(key, r.reply);
         }
       }
-      if (msgHook?.block) {
+      if (msgHook?.blocked || msgHook?.block) {
         log(`[extensions] 消息已被扩展钩子拦截 ${key}`);
         return;
       }
@@ -13529,7 +13594,7 @@ async function main() {
 
       // 启动阶段（观望）：触发条件 ① 明确对 AI 说（含引用机器人自己） ② 普通消息小概率
       // 指向性判断只基于当前消息自己的文字，不把引用原文算作“在叫 AI”
-      const direct = isDirectAddress(plainContent, event, kind) || quoteTargetIsSelf;
+      const direct = isDirectAddress(plainContent, event, kind, key) || quoteTargetIsSelf;
       const randomTrigger = Math.random() < Number(cfg.social?.triggerProbability ?? 0.15);
       if (!direct && !randomTrigger) {
         appendSummary(key, sender, textContent, plainContent, isOwner, mediaList, messageRef);
@@ -13878,7 +13943,10 @@ async function main() {
             // 花掉的钱都是真的，都必须入账（归属由 resolveKey 决定）。
             recordSessionUsage(frame.sessionId, frame.event);
             if (biliRuntime.activeTurns.has(frame.sessionId) && frame.event?.type === 'turn/end') {
-              biliRuntime.activeTurns.delete(frame.sessionId);
+              const cur = biliRuntime.activeTurns.get(frame.sessionId);
+              const nextCount = (typeof cur === 'object' ? (Number(cur?.count) || 0) : 1) - 1;
+              if (nextCount <= 0) biliRuntime.activeTurns.delete(frame.sessionId);
+              else biliRuntime.activeTurns.set(frame.sessionId, { count: nextCount, updatedAt: Date.now() });
             }
             const key = reverse.get(frame.sessionId);
             if (!key) {
@@ -13912,8 +13980,8 @@ async function main() {
                       waiter.reject(new Error(`学习会话 turn 未正常完成：${errDetail}`));
                     }
                   }
-                  // 旧学习会话 turn 结束后从集合移除，避免残留
-                  if (frame.sessionId !== slangLearnerSessionId) {
+                  // 旧学习会话 turn 结束后仅在无挂起等待者时移除监听，避免迟到 turn/end 破坏后续请求
+                  if (frame.sessionId !== slangLearnerSessionId && !(learnerWaiters.get(frame.sessionId)?.length > 0)) {
                     learnerSessions.delete(frame.sessionId);
                     api.events.forget?.(frame.sessionId);
                     modelAppliedSessions.delete(frame.sessionId);
@@ -14258,7 +14326,7 @@ async function main() {
                   if (currentMode === 'reserved2') {
                     const guardSt = getSocialV2State(key);
                     acknowledgeMessagesV2(guardSt, readThroughSeqV2(guardSt));
-                    guardSt.wakeConfig = defaultWakeConfigV2();
+                    guardSt.wakeConfig = defaultWakeConfigV2(key);
                     saveSocialV2State();
                     if (!sendToolSucceeded && !shouldBlockSilentReply(key) && !socialV2.paused) {
                       const bailoutMsg = '差点被这道难题把 CPU 想冒烟了…这种硬核证明还是交给人类科学家吧，本猫不推了！';
@@ -14377,6 +14445,14 @@ async function main() {
         // 否则重连后旧 collector/标记残留会导致回复重复累加或误判。
         collectors.clear(); // 清除旧 turn collector，避免重连后残留导致重复累加
         learnerCollectors.clear();
+        biliRuntime.activeTurns.clear();
+        for (const [, waiters] of learnerWaiters.entries()) {
+          for (const w of (Array.isArray(waiters) ? waiters : [])) {
+            try { clearTimeout(w.timer); } catch {}
+            try { w.reject?.(new Error('事件流已断开')); } catch {}
+          }
+        }
+        learnerWaiters.clear();
         social.silentTurns.clear(); // 清除未消费的摘要静默名额，避免重连后吞掉正常回复
         sendToolSucceededSessions.clear();
         pendingSendToolCalls.clear();

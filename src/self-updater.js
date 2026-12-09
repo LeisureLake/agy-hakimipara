@@ -493,7 +493,7 @@ function readTarOctalOrBinarySize(block, start, length) {
  * 报 `Invalid empty pathname: Unknown error` 导致在线更新中断的系统级缺陷！
  */
 export function extractTarGzBufferSync(gzBuf, destDir, { stripComponents = 1 } = {}) {
-  const tarBuf = zlib.gunzipSync(gzBuf);
+  const tarBuf = zlib.gunzipSync(gzBuf, { maxOutputLength: 64 * 1024 * 1024 });
   const rootResolved = path.resolve(destDir);
   fs.mkdirSync(rootResolved, { recursive: true });
 
@@ -1110,7 +1110,7 @@ export async function performOnlineUpdate({
     );
     if (!depsUnchanged && !prebuiltOfflineMods) {
       emit('deps', 70, '检测到依赖变更，正在预安装并校验依赖…');
-      const npmArgs = ['install', '--omit=dev', '--no-audit', '--no-fund'];
+      const npmArgs = ['install', '--omit=dev', '--no-audit', '--no-fund', '--ignore-scripts'];
       const npmRes = process.platform === 'win32'
         ? await runCommandAsync(process.env.ComSpec || 'cmd.exe', ['/d', '/s', '/c', `"npm.cmd ${npmArgs.join(' ')}"`], {
             cwd: stagingDir,
@@ -1172,7 +1172,7 @@ export async function performOnlineUpdate({
           try {
             fs.renameSync(stageMods, dstMods);
           } catch {
-            const npmArgs = ['install', '--omit=dev', '--no-audit', '--no-fund', '--prefer-offline'];
+            const npmArgs = ['install', '--omit=dev', '--no-audit', '--no-fund', '--prefer-offline', '--ignore-scripts'];
             const npmRes2 = process.platform === 'win32'
               ? await runCommandAsync(process.env.ComSpec || 'cmd.exe', ['/d', '/s', '/c', `"npm.cmd ${npmArgs.join(' ')}"`], {
                   cwd: dstDir,

@@ -591,10 +591,14 @@ try {
       [{ toolCall: { name: 'invoke_subagent', args: { TypeName: 'research', Role: 'Searcher', Prompt: 'read files' } } }, 'deny'],
       [{ toolCall: { name: 'invoke_subagent', args: { TypeName: 'browser', Role: 'Web', Prompt: 'open' } } }, 'deny'],
       [{ toolCall: { name: 'generate_image', args: { Prompt: 'cute cat', ImageName: 'cat' } } }, 'allow'],
-      [{ toolCall: { name: 'generate_image', args: { Prompt: 'edit', ImageName: 'cat', ImagePaths: [path.join(os.homedir(), '.gemini', 'antigravity-cli', 'brain', 'abc', 'cat.png')] } } }, 'allow'],
+      [{ conversationId: 'abc', toolCall: { name: 'generate_image', args: { Prompt: 'edit', ImageName: 'cat', ImagePaths: [path.join(os.homedir(), '.gemini', 'antigravity-cli', 'brain', 'abc', 'cat.png')] } } }, 'allow'],
+      [{ conversationId: 'other-conv', toolCall: { name: 'generate_image', args: { Prompt: 'cross-conv', ImageName: 'cat', ImagePaths: [path.join(os.homedir(), '.gemini', 'antigravity-cli', 'brain', 'abc', 'cat.png')] } } }, 'deny'],
       [{ toolCall: { name: 'generate_image', args: { Prompt: 'steal', ImageName: 'cat', ImagePaths: [path.join(ROOT, 'config.json')] } } }, 'deny'],
-      [{ toolCall: { name: 'read_file', args: { Path: path.join(os.homedir(), '.gemini', 'antigravity-cli', 'brain', convUuid, '.system_generated', 'steps', '162', 'media_0.jpg') } } }, 'allow'],
-      [{ toolCall: { name: 'read_file', args: { Path: path.join(os.homedir(), '.gemini', 'antigravity-cli', 'brain', convUuid, 'test_cat_123.jpg') } } }, 'allow'],
+      [{ conversationId: convUuid, toolCall: { name: 'read_file', args: { Path: path.join(os.homedir(), '.gemini', 'antigravity-cli', 'brain', convUuid, '.system_generated', 'steps', '162', 'media_0.jpg') } } }, 'allow'],
+      [{ conversationId: convUuid, toolCall: { name: 'read_file', args: { Path: path.join(os.homedir(), '.gemini', 'antigravity-cli', 'brain', convUuid, 'test_cat_123.jpg') } } }, 'allow'],
+      [{ conversationId: 'other-conv-id', toolCall: { name: 'read_file', args: { Path: path.join(os.homedir(), '.gemini', 'antigravity-cli', 'brain', convUuid, 'test_cat_123.jpg') } } }, 'deny'],
+      [{ toolCall: { name: 'read_file', args: { Path: path.join(os.homedir(), '.gemini', 'antigravity-cli', 'brain', convUuid, 'test_cat_123.jpg') } } }, 'deny'],
+      [{ conversationId: convUuid, toolCall: { name: 'read_file', args: { AbsolutePath: path.join(os.homedir(), '.gemini', 'antigravity-cli', 'brain', convUuid, 'test_cat_123.jpg'), Path: path.join(ROOT, 'config.json') } } }, 'deny'],
       [{ toolCall: { name: 'read_file', args: { Path: path.join(os.homedir(), '.gemini', 'antigravity-cli', 'brain', convUuid, '.system_generated', 'logs', 'transcript.jsonl') } } }, 'deny'],
       [{ toolCall: { name: 'read_file', args: { Path: path.join(os.homedir(), '.gemini', 'antigravity-cli', 'brain', convUuid, '.system_generated', 'steps', '162', 'output.txt') } } }, 'deny'],
     ];
@@ -616,7 +620,7 @@ try {
       [{ toolCall: { name: 'call_mcp_tool', args: { ServerName: 'agy-hakimipara_console', ToolName: 'qq_cat_api_proxy' } } }, 'deny'],
       [{ toolCall: { name: 'call_mcp_tool', args: { ServerName: 'console', ToolName: 'open_qq_cat_console' } } }, 'deny'],
       [{ toolCall: { name: 'read_file', args: { Path: path.join(clientMcpBase, 'agy-hakimipara_onebot', 'qq_send_message.json') } } }, 'allow'],
-      [{ toolCall: { name: 'read_file', args: { Path: path.join(os.homedir(), '.gemini', 'antigravity', 'brain', convUuid, 'cat_gen.png') } } }, 'allow'],
+      [{ conversationId: convUuid, toolCall: { name: 'read_file', args: { Path: path.join(os.homedir(), '.gemini', 'antigravity', 'brain', convUuid, 'cat_gen.png') } } }, 'allow'],
       [{ toolCall: { name: 'read_file', args: { Path: path.join(os.homedir(), '.gemini', 'antigravity', 'brain', convUuid, '.system_generated', 'logs', 'transcript_full.jsonl') } } }, 'deny'],
     ];
     for (const [payload, expected] of clientCases) {

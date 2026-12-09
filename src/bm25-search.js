@@ -251,9 +251,10 @@ export function buildPrivateCrossGroupMemory({
   maxChars = 900,
   nowMs = Date.now(),
 } = {}) {
-  const m = /^private:(\d+)$/.exec(String(privateKey ?? '').trim());
+  const m = /^(?:(qq|wechat):)?private:(\d+)$/i.exec(String(privateKey ?? '').trim());
   if (!m) return '';
-  const targetUid = m[1];
+  const targetPlat = (m[1] || 'qq').toLowerCase();
+  const targetUid = m[2];
   const groupLimit = Math.max(1, Math.min(8, Number(maxGroups) || 3));
   const msgLimit = Math.max(1, Math.min(8, Number(maxMessages) || 4));
   const charBudget = Math.max(200, Math.min(2500, Number(maxChars) || 900));
@@ -261,10 +262,12 @@ export function buildPrivateCrossGroupMemory({
   const candidates = [];
   for (const entry of (Array.isArray(groupEntries) ? groupEntries : [])) {
     const key = String(entry?.key ?? '');
-    const gm = /^group:(\d+)$/.exec(key);
+    const gm = /^(?:(qq|wechat):)?group:(\d+)$/i.exec(key);
     const st = entry?.state;
     if (!gm || !st || typeof st !== 'object') continue;
-    const groupId = gm[1];
+    const groupPlat = (gm[1] || 'qq').toLowerCase();
+    if (groupPlat !== targetPlat) continue;
+    const groupId = gm[2];
 
     const recent = Array.isArray(st.recentMessages) ? st.recentMessages.filter((x) => x && (x.plain || x.text)) : [];
     const topics = Array.isArray(st.activeTopics) ? st.activeTopics.filter((t) => t && t.text) : [];
@@ -273,7 +276,7 @@ export function buildPrivateCrossGroupMemory({
     let userMessages = [];
     let userNames = new Set();
     if (!isOwner) {
-      userMessages = recent.filter((x) => !x.isSelf && String(x.senderId ?? '') === targetUid);
+      userMessages = recent.filter((x) => !x.isSelf && String(x.userId ?? x.senderId ?? '') === targetUid);
       if (userMessages.length === 0) continue; // 强隔离：非主人只能看自己发过言的共同群
       for (const um of userMessages) {
         const nm = String(um.sender ?? '').trim();
@@ -359,7 +362,7 @@ export function buildPrivateCrossGroupMemory({
       const rel = [];
       for (let i = 0; i < g.recent.length; i += 1) {
         const cur = g.recent[i];
-        const isTargetUser = !cur.isSelf && String(cur.senderId ?? '') === targetUid;
+        const isTargetUser = !cur.isSelf && String(cur.userId ?? cur.senderId ?? '') === targetUid;
         if (isTargetUser) {
           rel.push(cur);
           const next = g.recent[i + 1];

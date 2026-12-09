@@ -17,11 +17,20 @@ const MAX_GLOBAL = 100;
 const TRIGGER_GRACE_MINUTES = 5;
 
 export function normalizeReminderKey(raw) {
-  const m = /^(group|private):(\d+)$/.exec(String(raw ?? '').trim());
-  if (!m) return null;
-  const id = Number(m[2]);
-  if (!Number.isSafeInteger(id) || id <= 0) return null;
-  return `${m[1]}:${id}`;
+  const s = String(raw ?? '').trim();
+  const qqMatch = /^(?:qq:)?(group|private):(\d{1,20})$/i.exec(s);
+  if (qqMatch) {
+    const id = Number(qqMatch[2]);
+    if (!Number.isSafeInteger(id) || id <= 0) return null;
+    return `${qqMatch[1].toLowerCase()}:${id}`;
+  }
+  const wxMatch = /^wechat:(group|private):(\d{1,20})$/i.exec(s);
+  if (wxMatch) {
+    const id = Number(wxMatch[2]);
+    if (!Number.isSafeInteger(id) || id <= 0) return null;
+    return `wechat:${wxMatch[1].toLowerCase()}:${id}`;
+  }
+  return null;
 }
 
 export function normalizeReminderTime(raw) {
@@ -222,15 +231,19 @@ export function createReminderStore({ filePath, log = () => {} } = {}) {
     }
   }
 
+  function clearPendingFlushState() {
+    pendingFlush = false;
+    for (const k of pendingFlushKeys) inFlight.delete(k);
+    pendingFlushKeys.clear();
+  }
+
   function flushPending() {
     load();
     if (!pendingFlush) return { ok: true, flushed: false };
     if (!writable) return { ok: false, error: '定时提醒存储处于只读保护状态，暂无法补偿刷盘' };
     const saveRes = saveItems(items);
     if (!saveRes.ok) return saveRes;
-    pendingFlush = false;
-    for (const k of pendingFlushKeys) inFlight.delete(k);
-    pendingFlushKeys.clear();
+    clearPendingFlushState();
     return { ok: true, flushed: true };
   }
 
@@ -322,8 +335,7 @@ export function createReminderStore({ filePath, log = () => {} } = {}) {
       return { ok: false, status: 500, error: saveRes.error || '写入定时提醒失败' };
     }
     items = nextItems;
-    pendingFlush = false;
-    pendingFlushKeys.clear();
+    clearPendingFlushState();
     return { ok: true, reminder: { ...entry } };
   }
 
@@ -346,8 +358,7 @@ export function createReminderStore({ filePath, log = () => {} } = {}) {
       return { ok: false, status: 500, error: saveRes.error || '保存定时提醒状态失败' };
     }
     items = nextItems;
-    pendingFlush = false;
-    pendingFlushKeys.clear();
+    clearPendingFlushState();
     return { ok: true, reminder: { ...updated } };
   }
 
@@ -369,8 +380,7 @@ export function createReminderStore({ filePath, log = () => {} } = {}) {
       return { ok: false, status: 500, error: saveRes.error || '删除定时提醒持久化失败' };
     }
     items = nextItems;
-    pendingFlush = false;
-    pendingFlushKeys.clear();
+    clearPendingFlushState();
     return { ok: true, removed };
   }
 

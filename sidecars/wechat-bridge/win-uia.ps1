@@ -744,6 +744,10 @@ function Test-WxAttachReady($winEl, $editEl, [string[]]$ExpectedImages, $Ops = $
   $attCount = if ($hasCount) { [int]$previewState.attachmentCount } else { $null }
 
   if (-not $hasPreviewControl -and $rawFiles.Count -eq 0 -and -not $hasCount) {
+    $hasDirectUiPlaceholder = ($draftVal -match '[\uFFFC]') -or ($draftVal -match '\[图片\]')
+    if ($hasDirectUiPlaceholder -and $draftIsAttachmentMarker) {
+      return @{ ok = $true; reason = '' }
+    }
     return @{ ok = $false; reason = 'UIA 未检测到任何图片附件预览、文件名或附件数量证据' }
   }
   if ($hasCount -and $attCount -ne $ExpectedImages.Count) {
@@ -790,6 +794,26 @@ function Send-ToFocusedInput([IntPtr]$expectHwnd, $winEl, $editEl, [string]$expe
   $editEl.Focus()
   Invoke-WxSleep -Ms 60 -Ops $Ops
   Assert-TargetContext -expectHwnd $expectHwnd -editEl $editEl -expectChat $expectChat -isDetached $isDetached -RequireFocused -Ops $Ops
+  $submitWxInput = {
+    $submitted = $false
+    if ($null -ne $winEl) {
+      try {
+        $btns = @($winEl.FindByType([WxWin32Native]::ScopeDescendants, [WxWin32Native]::CtButton))
+        for ($bi = $btns.Count - 1; $bi -ge 0; $bi--) {
+          $bn = ($btns[$bi].Name + '').Trim()
+          if ($bn -eq '发送(S)' -or $bn -eq '发送') {
+            if ($btns[$bi].InvokeOrSelect()) {
+              $submitted = $true
+              break
+            }
+          }
+        }
+      } catch {}
+    }
+    if (-not $submitted) {
+      Invoke-WxSendKeys -keys '{ENTER}' -Ops $Ops
+    }
+  }
   $textSent = $false
   $imageSent = $false
   if ($txt) {
@@ -808,7 +832,7 @@ function Send-ToFocusedInput([IntPtr]$expectHwnd, $winEl, $editEl, [string]$expe
     if ($normActual -ne $normExpect) {
       throw "粘贴后输入框文本校验不匹配（疑似存在残留内容或切窗），已中止发送: $expectChat"
     }
-    Invoke-WxSendKeys -keys '{ENTER}' -Ops $Ops
+    & $submitWxInput
     Invoke-WxSleep -Ms 120 -Ops $Ops
     $textSent = $true
   }
@@ -834,10 +858,25 @@ function Send-ToFocusedInput([IntPtr]$expectHwnd, $winEl, $editEl, [string]$expe
         throw "粘贴图片后附件校验失败，已禁止发送回车（$($attachCheck.reason)）: $expectChat"
       }
       Assert-TargetContext -expectHwnd $expectHwnd -editEl $editEl -expectChat $expectChat -isDetached $isDetached -RequireFocused -Ops $Ops
-      Invoke-WxSendKeys -keys '{ENTER}' -Ops $Ops
+      & $submitWxInput
       Invoke-WxSleep -Ms 150 -Ops $Ops
+      if ($null -ne $winEl) {
+        $leftVal = $editEl.TryGetValue()
+        if (-not [string]::IsNullOrWhiteSpace($leftVal)) {
+          Invoke-WxSendKeys -keys '{ENTER}' -Ops $Ops
+          Invoke-WxSleep -Ms 120 -Ops $Ops
+        }
+      }
       $imageSent = $true
     } catch {
+      try {
+        if ((Get-WxForegroundHwnd -Ops $Ops) -eq $expectHwnd) {
+          $editEl.Focus()
+          Invoke-WxSleep -Ms 30 -Ops $Ops
+          Invoke-WxSendKeys -keys '^a' -Ops $Ops
+          Invoke-WxSendKeys -keys '{BACKSPACE}' -Ops $Ops
+        }
+      } catch {}
       if ($textSent) {
         return @{ ok = $false; partial = $true; textSent = $true; imageSent = $false; error = $_.Exception.Message }
       }
@@ -906,12 +945,12 @@ if ($Action -eq 'diagnose-chat') {
       [WxWin32Native]::EnsureUia()
       $wins = @(Get-DetachedChatWindows | Where-Object { $_.Item2 -eq $ChatName })
       if ($wins.Count -gt 0) {
-        $wRoot = [WxUIAElement]::FromHwnd($wins[0].Item1)
+        $wRoot = [WxWin32Native]::FromHandle($wins[0].Item1)
         $diagChatId = Get-NodeChatId -Node $wRoot
       }
       if (-not $diagChatId) {
-        foreach ($mw in @(Get-MainWeChatWindows)) {
-          $mRoot = [WxUIAElement]::FromHwnd($mw.Item1)
+        foreach ($mw in @(Get-MainWindowHandles)) {
+          $mRoot = [WxWin32Native]::FromHandle($mw.Item1)
           if ($null -eq $mRoot) { continue }
           foreach ($l in @($mRoot.FindByType([WxWin32Native]::ScopeDescendants, [WxWin32Native]::CtList))) {
             if ($l.Name -eq '会话') {
@@ -938,6 +977,7 @@ if ($Action -eq 'diagnose-chat') {
 [WxWin32Native]::EnsureUia()
 
 if ($Action -eq 'poll') {
+  $pollWxPids = Get-WeChatPidSet
   $watchSet = New-Object System.Collections.Generic.HashSet[string]
   if ($WatchCsv) {
     foreach ($part in ($WatchCsv -split ',')) {
@@ -993,6 +1033,7 @@ if ($Action -eq 'poll') {
         } else { '' }
         $rawAttachFile = if ($isImageLike) { Get-NodeAttachFileName -Node $li } else { '' }
         $imgMeta = Build-IncomingImageMeta -IsImageLike $isImageLike -AccountId $AccountName -ChatId $nodeChatId -RawFileName $rawAttachFile
+        $winIsAtMe = ($raw -match '\[有人@我\]') -or ($msgText -match '\[有人@我\]')
         [void]$items.Add(@{
           source = 'window'
           accountId = $AccountName
@@ -1000,8 +1041,10 @@ if ($Action -eq 'poll') {
           chatKey = $chatKeyStr
           chatName = $title
           isGroup = $isGroup
+          isAtMe = [bool]$winIsAtMe
           senderName = $senderName
           text = $msgText
+          isImageLike = [bool]$isImageLike
           isImageMessage = $imgMeta.isImageMessage
           attachmentAccountId = $imgMeta.attachmentAccountId
           attachmentChatHash = $imgMeta.attachmentChatHash
@@ -1075,7 +1118,9 @@ if ($Action -eq 'poll') {
         if ($watchSet.Count -gt 0 -and -not $watchSet.Contains($cname)) { continue }
 
         $cleanPreview = $preview.Trim()
+        $sessIsAtMe = $false
         while ($cleanPreview -match '^\[(?:\d+条|有人@我|有全体消息)\]\s*') {
+          if ($cleanPreview -match '^\[有人@我\]') { $sessIsAtMe = $true }
           $cleanPreview = ($cleanPreview -replace '^\[(?:\d+条|有人@我|有全体消息)\]\s*', '').Trim()
         }
         # 仅当剥离角标后预览明确以 [草稿] 开头时才跳过；正文中出现的“[草稿]”不得误丢弃来信
@@ -1092,7 +1137,13 @@ if ($Action -eq 'poll') {
         }
         $mainHwndStr = "$($mw.Item1.ToInt64())"
         $winIdStr = "main:$mainHwndStr"
-        $chatKeyStr = if ($AccountName) { "$AccountName|$cname" } else { "$winIdStr|$cname" }
+        $chatKeyStr = if ($AccountName) {
+          "$AccountName|$cname"
+        } elseif ($pollWxPids.Count -gt 1) {
+          "$winIdStr|$cname"
+        } else {
+          $cname
+        }
         $isImageLike = ($txt -match '^\[(图片|动画表情)\]$')
         $nodeChatId = if ($isImageLike) { Get-NodeChatId -Node $rowEl } else { '' }
         $rawAttachFile = if ($isImageLike) { Get-NodeAttachFileName -Node $rowEl } else { '' }
@@ -1104,9 +1155,11 @@ if ($Action -eq 'poll') {
           chatKey = $chatKeyStr
           chatName = $cname
           isGroup = $isGroup
+          isAtMe = [bool]$sessIsAtMe
           senderName = $senderName
           text = $txt
           rawSummary = $rawSummary
+          isImageLike = [bool]$isImageLike
           isImageMessage = $imgMeta.isImageMessage
           attachmentAccountId = $imgMeta.attachmentAccountId
           attachmentChatHash = $imgMeta.attachmentChatHash
@@ -1177,8 +1230,13 @@ if ($Action -eq 'send') {
   # 2. 回退主窗口 UIA3 切会话 + 剪贴板粘贴发送（严格绑定 WindowId / 账号，遇多开无法区分或同名歧义立即中止）
   $mainWins = $mainWinsAll
   if ($expectedWinType -eq 'main') {
-    $mainWins = @($mainWins | Where-Object { $_.Item1.ToInt64() -eq $expectedWinHwnd })
-    if ($mainWins.Count -eq 0) {
+    $matchedMain = @($mainWins | Where-Object { $_.Item1.ToInt64() -eq $expectedWinHwnd })
+    if ($matchedMain.Count -gt 0) {
+      $mainWins = $matchedMain
+    } elseif (-not $AccountName -and $allWxPids.Count -eq 1 -and $mainWinsAll.Count -eq 1) {
+      # 单开单窗口重启微信后 HWND 变化：确认唯一进程+唯一主窗口时安全回退
+      $mainWins = $mainWinsAll
+    } else {
       throw "未找到绑定主窗口 ($WindowId)，已中止发送以防跨号误发: $ChatName"
     }
   } elseif ($AccountName) {

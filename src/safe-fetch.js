@@ -126,12 +126,14 @@ export function isPrivateIp(ip) {
     if (h.startsWith('fec') || h.startsWith('fed') || h.startsWith('fee') || h.startsWith('fef')) return true;
     // 本地 NAT64 前缀的 IPv4 位布局不等同 /96；整个本地前缀均不可供公网抓取。
     if (h.startsWith('64:ff9b:1:')) return true;
-    const embedded = parseEmbeddedIpv4(h);
-    if (embedded) return isPrivateIp(embedded);
     if (h.startsWith('2001:db8')) return true;
     if (h.startsWith('2001:2:') || h.startsWith('2001:10:') || h.startsWith('2001:20:')) return true;
+    if (h.startsWith('ff')) return true;
+
     const groups = expandIpv6Groups(h);
     if (!groups) return true;
+    // RFC 6666 Discard-Only (100::/64)
+    if (groups[0] === 0x0100 && groups[1] === 0 && groups[2] === 0 && groups[3] === 0) return true;
     // Teredo 隧道 (2001::/32)：可封装任意内网地址或反射，禁止公网抓取
     if (groups[0] === 0x2001 && groups[1] === 0x0000) return true;
     // 6to4 隧道 (2002::/16)：无论是否经过 RFC 5952 零压缩，展开后精准提取内嵌 IPv4
@@ -140,7 +142,19 @@ export function isPrivateIp(ip) {
       const ipv4 = `${(num >>> 24) & 255}.${(num >>> 16) & 255}.${(num >>> 8) & 255}.${num & 255}`;
       if (isPrivateIp(ipv4)) return true;
     }
-    if (h.startsWith('ff')) return true;
+    // 统一展开检查 IPv4-compatible (::/96)、IPv4-mapped (::ffff:0:0/96)、
+    // IPv4-translated (::ffff:0:0:0/96) 与 NAT64 well-known (64:ff9b::/96)，彻底免疫 RFC 5952 零压缩绕过
+    const isIpv4Compat = groups[0] === 0 && groups[1] === 0 && groups[2] === 0 && groups[3] === 0 && groups[4] === 0 && groups[5] === 0;
+    const isIpv4Mapped = groups[0] === 0 && groups[1] === 0 && groups[2] === 0 && groups[3] === 0 && groups[4] === 0 && groups[5] === 0xffff;
+    const isIpv4Trans = groups[0] === 0 && groups[1] === 0 && groups[2] === 0 && groups[3] === 0 && groups[4] === 0xffff && groups[5] === 0;
+    const isNat64Wk = groups[0] === 0x0064 && groups[1] === 0xff9b && groups[2] === 0 && groups[3] === 0 && groups[4] === 0 && groups[5] === 0;
+    if (isIpv4Compat || isIpv4Mapped || isIpv4Trans || isNat64Wk) {
+      const num = (groups[6] << 16) + groups[7];
+      const ipv4 = `${(num >>> 24) & 255}.${(num >>> 16) & 255}.${(num >>> 8) & 255}.${num & 255}`;
+      return isPrivateIp(ipv4);
+    }
+    const embedded = parseEmbeddedIpv4(h);
+    if (embedded) return isPrivateIp(embedded);
     return false;
   }
 

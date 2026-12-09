@@ -574,28 +574,49 @@ export async function discoverClientLanguageServer({ force = false, fetchImpl = 
   return null;
 }
 
+const registeredCatConvMemory = new Set();
+
 /**
  * 将猫猫会话 ID 登记到 state/client-ls-registry.json，供插件级 PreToolUse 钩子毫秒级识别。
  */
 export function registerCatClientConversation(stateDir, conversationId) {
   const cid = String(conversationId || '').trim();
   if (!stateDir || !cid) return;
+  registeredCatConvMemory.add(cid);
   const regFile = path.join(stateDir, 'client-ls-registry.json');
-  let list = [];
+  let diskList = [];
   try {
     if (fs.existsSync(regFile)) {
       const parsed = JSON.parse(fs.readFileSync(regFile, 'utf8'));
-      if (Array.isArray(parsed?.conversationIds)) list = parsed.conversationIds;
+      if (Array.isArray(parsed?.conversationIds)) diskList = parsed.conversationIds;
     }
   } catch {}
-  if (!list.includes(cid)) {
-    list.push(cid);
-    if (list.length > 500) list = list.slice(-500);
+  const merged = [...new Set([...diskList, ...registeredCatConvMemory])];
+  if (merged.length > 500) {
+    const trimmed = merged.slice(-500);
+    merged.length = 0;
+    merged.push(...trimmed);
+  }
+  const shouldWrite = !diskList.includes(cid) || merged.length !== diskList.length;
+  if (shouldWrite) {
     const tmp = `${regFile}.${process.pid}.${crypto.randomBytes(3).toString('hex')}.tmp`;
     try {
       fs.mkdirSync(stateDir, { recursive: true });
-      fs.writeFileSync(tmp, `${JSON.stringify({ updatedAt: Date.now(), conversationIds: list }, null, 2)}\n`, 'utf8');
-      fs.renameSync(tmp, regFile);
+      fs.writeFileSync(tmp, `${JSON.stringify({ updatedAt: Date.now(), conversationIds: merged }, null, 2)}\n`, 'utf8');
+      for (let attempt = 0; attempt < 3; attempt += 1) {
+        try {
+          fs.renameSync(tmp, regFile);
+          break;
+        } catch (renErr) {
+          const code = String(renErr?.code || '');
+          if (attempt < 2 && (code === 'EPERM' || code === 'EBUSY')) {
+            const end = Date.now() + 20 * (attempt + 1);
+            while (Date.now() < end) {}
+            continue;
+          }
+          throw renErr;
+        }
+      }
     } catch {
       // 并发写锁或只读环境下不阻塞主会话流程
     } finally {
@@ -1174,6 +1195,7 @@ export async function executeClientLsTurn({
   liveThinkingProbeIntervalMs = 550,
   maxThinkingMs = 75_000,
   maxThinkingChars = 5500,
+  asyncImageGraceMs = 120_000,
   log = () => {},
 }) {
   let endpoint = await discoverClientLanguageServer({ force: false, fetchImpl, homeDir });
@@ -1385,6 +1407,12 @@ export async function executeClientLsTurn({
   let totalOutputTokens = 0;
   let lastStepPromptTokens = 0;
   let actualModel = effectiveModel;
+  let invokedAsyncImageSubagent = false;
+  let asyncImageWaitStartedAt = 0;
+  let waitingForAsyncImageSubagent = false;
+  let asyncImageSubagentWoke = false;
+  let sentGeneratedImageInTurn = false;
+  const effAsyncImageGraceMs = Math.min(120_000, Math.max(50, Number(asyncImageGraceMs) || 120_000));
 
   const tripThinkingGuard = (stepIdx, chars, startedAt) => {
     if (thinkingGuardReason) return;
@@ -1481,6 +1509,16 @@ export async function executeClientLsTurn({
           const syntheticStep = stepNo * 100 + i + 1;
           const rawName = String(tc.name || '');
           const argsObj = tc.args && typeof tc.args === 'object' ? tc.args : {};
+          if (rawName === 'invoke_subagent' && String(argsObj.TypeName || argsObj.typeName || argsObj.type_name || '').trim() === 'image-generator') {
+            invokedAsyncImageSubagent = true;
+            if (!asyncImageWaitStartedAt) asyncImageWaitStartedAt = Date.now();
+          }
+          const innerToolName = rawName === 'call_mcp_tool'
+            ? String(argsObj.ToolName || argsObj.toolName || argsObj.tool_name || '').trim()
+            : rawName;
+          if (/qq_(?:send_generated_image|codex_generate_image)$/i.test(innerToolName)) {
+            sentGeneratedImageInTurn = true;
+          }
           onToolCall?.(syntheticStep, rawName, { name: rawName, parameters: argsObj });
           pendingToolBatch.push({ syntheticStep, rawName });
         }
@@ -1645,6 +1683,11 @@ export async function executeClientLsTurn({
       if (runState === 'RUN_STATE_RUNNING' || waitingApproval) {
         sawRunningOrNewStep = true;
         idlePollsAfterNewUserInput = 0;
+        if (waitingForAsyncImageSubagent) {
+          waitingForAsyncImageSubagent = false;
+          asyncImageSubagentWoke = true;
+          idleDeadline = Math.min(absoluteMaxDeadline, Date.now() + stepIdleTimeoutMs);
+        }
         if (!waitingApproval && !unarchivedForApproval) {
           if (!wasCreatedFresh && !followUpRunningReArchived) {
             followUpRunningReArchived = true;
@@ -1670,6 +1713,21 @@ export async function executeClientLsTurn({
           // 再读一次落盘末尾，确保最后一个 PLANNER_RESPONSE 完整写入
           await sleep(80);
           consumeAvailableSteps(latestTrajSteps);
+          if (invokedAsyncImageSubagent && !sentGeneratedImageInTurn && !asyncImageSubagentWoke) {
+            const waitedMs = Date.now() - (asyncImageWaitStartedAt || Date.now());
+            if (waitedMs < effAsyncImageGraceMs) {
+              if (!waitingForAsyncImageSubagent) {
+                waitingForAsyncImageSubagent = true;
+                log('[client-ls] 本轮已派发异步 image-generator 子代理且尚未发图，保持监听等待成图回调并继续发送…');
+                idleDeadline = Math.min(
+                  absoluteMaxDeadline,
+                  Math.max(idleDeadline, (asyncImageWaitStartedAt || Date.now()) + effAsyncImageGraceMs),
+                );
+              }
+              await sleep(pollIntervalMs);
+              continue;
+            }
+          }
           break;
         }
         idlePollsAfterNewUserInput += 1;

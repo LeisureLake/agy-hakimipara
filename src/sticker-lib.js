@@ -730,7 +730,18 @@ export function buildStickerContext(entries, max = 8, currentKey = '', options =
     }
   }
 
-  // 3) 常用代表保底（最多占 2 席，彻底打破 Top8 马太效应垄断）
+  // 3) 偷图优先保底（最多占 2 席）：优先把刚从本群友偷来的梗图摆出来，方便下轮直接反杀/玩梗
+  const collectedCap = Math.min(2, Math.max(1, Math.floor(targetMax * 0.25)));
+  const collectedCandidates = freshPool
+    .filter((e) => !pickedIds.has(e.id) && (e.pack === 'collected' || e.source === 'ai'))
+    .sort((a, b) => (a.useCount || 0) - (b.useCount || 0) || String(b.createdAt || '').localeCompare(String(a.createdAt || '')));
+  let collectedAdded = 0;
+  for (const e of collectedCandidates) {
+    if (collectedAdded >= collectedCap || picked.length >= targetMax) break;
+    if (pickItem(e)) collectedAdded += 1;
+  }
+
+  // 4) 常用代表保底（最多占 2 席，彻底打破 Top8 马太效应垄断）
   const favCap = Math.min(2, Math.max(1, Math.floor(targetMax * 0.25)));
   const favCandidates = freshPool
     .filter((e) => !pickedIds.has(e.id) && (e.useCount || 0) > 0)
@@ -770,9 +781,10 @@ export function buildStickerContext(entries, max = 8, currentKey = '', options =
     const label = (cleanDesc && e.localNote && cleanDesc !== e.localNote)
       ? `${cleanDesc}（${e.localNote}）`
       : (e.localNote || cleanDesc || '（无备注，可先看图）');
+    const stolenTag = (e.pack === 'collected' || e.source === 'ai') ? '[偷来的图] ' : '';
     const extra = e.tags?.length ? ` [${e.tags.slice(0, 6).join('/')}]` : '';
     const usedText = e.useCount ? `（用过${e.useCount}次）` : '';
-    return `- (${e.id}) ${label}${extra}${usedText}`;
+    return `- (${e.id}) ${stolenTag}${label}${extra}${usedText}`;
   });
   const originDesc = includeBuiltin === false
     ? '仅用户自存与 QQ 收藏，已禁用插件内置表情'
@@ -845,7 +857,7 @@ export function buildStickerStrategyHint(sendProbability = 1) {
     '- 频率：普通闲聊约 3~5 轮一张就够，热闹/玩梗可以更密；斗图时可以连续发，但不要每条都只发表情，也不要一轮连发多张。',
     '- 选择：优先用备注（desc）和你的记忆（localNote/tags）能对上语境的；没备注/不确定的先用 qq_get_sticker_image 看图，别瞎发；别总用同一张。',
     '- 发送：qq_send_sticker 一条只能一张，不能在同一气泡里附带文字；想说的话先用 qq_send_message / qq_reply 单独发一句，再单独发表情；需要引用/点名时传 replyToMessageId / atUserId。',
-    '- 学习：看到新表情不确定含义，先 qq_get_sticker_image 看图，再用 qq_sticker_note 记下自己的理解；别人的好图可以先 qq_collect_sticker 收藏（先看图，别频繁）。',
+    '- 偷图与学习：看到群友发了搞笑/魔性/好用的表情或梗图（先 qq_get_message_images 看图确认，普通截图/二维码/广告不偷），非常鼓励顺手调用 qq_collect_sticker 偷进表情库（写上短备注/标签，每轮最多偷 1 张）；以后聊天或斗图时优先拿 `[偷来的图]` 用 qq_send_sticker 反杀，会特别有群友活人感！对没备注的已有表情可先 qq_get_sticker_image 看图再 qq_sticker_note 记含义。',
     '- 不要：严肃话题硬塞、一轮连发好几张、把表情当唯一回复（斗图/纯表情回应除外）、文字和表情混在同一个气泡里。',
   ];
   if (prob > 0 && prob < 1) {

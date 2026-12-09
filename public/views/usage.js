@@ -262,7 +262,7 @@ function renderUsageConversations(r) {
     const key = String(c.key ?? '');
     const isInternal = key.startsWith('internal:');
     const type = isInternal ? '<span class="pill b">内部</span>'
-      : (key.startsWith('private:') ? '<span class="pill b">私聊</span>' : '<span class="pill g">群</span>');
+      : (/^(?:(?:qq|wechat):)?private:/i.test(key) ? '<span class="pill b">私聊</span>' : '<span class="pill g">群</span>');
     const b = c.buckets || {};
     const dn = usageSessionDisplayName(key);
     const label = dn || key;
@@ -426,10 +426,7 @@ async function refreshUsage() {
     document.getElementById('metricUsageCostHint').textContent = usageIsFlatPricing
       ? `全天统一单价（${pt.currency || 'USD'}）`
       : `高峰 ${usageMoney(t.byTier?.peak, sym)} ｜ 空闲 ${usageMoney(t.byTier?.off, sym)}`;
-    const ovCost = document.getElementById('metricOverviewCost');
-    const ovHint = document.getElementById('metricOverviewCostHint');
-    if (ovCost) ovCost.textContent = usageMoney(t.cost, sym);
-    if (ovHint) ovHint.textContent = `缓存命中 ${usagePct(t.cacheHitRate)} ↗`;
+    // 仅统计「今日」视图由 refreshOverviewCostMetric() 负责更新 #metricOverviewCost，避免历史累计值覆写总览页「今日花费」
     document.getElementById('metricUsageTokens').textContent = usageNum(t.totalTokens);
     document.getElementById('metricUsageTokensHint').textContent =
       `输入 ${usageNum(t.inputTokens)} ｜ 输出 ${usageNum(b.output)}`;

@@ -11,7 +11,7 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import crypto from 'node:crypto';
-import { spawnSync } from 'node:child_process';
+import { spawn } from 'node:child_process';
 import { resolveFfmpeg } from './voice-core.js';
 
 export const NATIVE_VIDEO_DEFAULTS = Object.freeze({
@@ -128,12 +128,55 @@ export function pruneMediaCache(
   return { removed, remaining, totalBytes };
 }
 
-function runFfmpegSync(ffmpegPath, args, timeoutMs) {
-  return spawnSync(ffmpegPath, args, {
-    stdio: 'ignore',
-    timeout: timeoutMs,
-    windowsHide: true,
+let activeFfmpegJobs = 0;
+const ffmpegWaiters = [];
+
+function withFfmpegSlot(taskFn) {
+  return new Promise((resolve, reject) => {
+    const start = () => {
+      activeFfmpegJobs += 1;
+      Promise.resolve()
+        .then(taskFn)
+        .then(resolve, reject)
+        .finally(() => {
+          activeFfmpegJobs = Math.max(0, activeFfmpegJobs - 1);
+          const next = ffmpegWaiters.shift();
+          if (next) next();
+        });
+    };
+    if (activeFfmpegJobs < 2) start();
+    else ffmpegWaiters.push(start);
   });
+}
+
+function runFfmpegAsync(ffmpegPath, args, timeoutMs) {
+  return withFfmpegSlot(() => new Promise((resolve) => {
+    let settled = false;
+    let timer = null;
+    let proc;
+    try {
+      proc = spawn(ffmpegPath, args, {
+        stdio: 'ignore',
+        windowsHide: true,
+      });
+    } catch {
+      resolve({ status: -1 });
+      return;
+    }
+    const finish = (code) => {
+      if (settled) return;
+      settled = true;
+      if (timer) clearTimeout(timer);
+      resolve({ status: typeof code === 'number' ? code : -1 });
+    };
+    timer = setTimeout(() => {
+      try { proc.kill('SIGKILL'); } catch {}
+      finish(-1);
+    }, Math.max(1000, Number(timeoutMs) || 35_000));
+    timer.unref?.();
+    proc.on('error', () => finish(-1));
+    proc.on('close', (code) => finish(code));
+  }));
 }
 
 function atomicWriteBuffer(targetPath, buffer) {
@@ -151,7 +194,7 @@ function atomicWriteBuffer(targetPath, buffer) {
 /**
  * 准备可直接供 Antigravity `read_file` 原生观看的视频文件。
  */
-export function prepareNativeVideoFile({
+export async function prepareNativeVideoFile({
   buffer,
   cacheDir,
   maxSeconds = NATIVE_VIDEO_DEFAULTS.maxSeconds,
@@ -197,7 +240,7 @@ export function prepareNativeVideoFile({
     const outFile = path.join(tmpDir, 'out.mp4');
     try {
       fs.writeFileSync(inFile, buffer);
-      const runPass = (h, targetFps, crf) => runFfmpegSync(
+      const runPass = (h, targetFps, crf) => runFfmpegAsync(
         ff,
         [
           '-y', '-v', 'error',
@@ -217,11 +260,11 @@ export function prepareNativeVideoFile({
         NATIVE_VIDEO_DEFAULTS.timeoutMs,
       );
 
-      let res = runPass(maxHeight, fps, 30);
+      let res = await runPass(maxHeight, fps, 30);
       if (res.status === 0 && fs.existsSync(outFile)) {
         let outStat = fs.statSync(outFile);
         if (outStat.size > maxBytes) {
-          res = runPass(360, 4, 34);
+          res = await runPass(360, 4, 34);
           if (res.status === 0 && fs.existsSync(outFile)) {
             outStat = fs.statSync(outFile);
           }
@@ -267,7 +310,7 @@ export function prepareNativeVideoFile({
 /**
  * 兜底/九宫格模式：从视频抽取 9 帧拼成 3×3 JPEG 雪碧图。
  */
-export function extractVideoStoryboardGrid({ buffer, ffmpegPath = '', tileWidth = 320 } = {}) {
+export async function extractVideoStoryboardGrid({ buffer, ffmpegPath = '', tileWidth = 320 } = {}) {
   const ff = ffmpegPath || resolveFfmpeg();
   if (!ff) return { ok: false, error: '未检测到 ffmpeg，无法抽取视频九宫格画面' };
   const ext = detectVideoFormat(buffer) || '.mp4';
@@ -276,7 +319,7 @@ export function extractVideoStoryboardGrid({ buffer, ffmpegPath = '', tileWidth 
   const outFile = path.join(tmpDir, 'grid.jpg');
   try {
     fs.writeFileSync(inFile, buffer);
-    const res = runFfmpegSync(
+    const res = await runFfmpegAsync(
       ff,
       [
         '-y', '-v', 'error',
@@ -305,7 +348,7 @@ export function extractVideoStoryboardGrid({ buffer, ffmpegPath = '', tileWidth 
 /**
  * 准备可直接供 Antigravity `read_file` 原生收听的音频文件。
  */
-export function prepareNativeAudioFile({
+export async function prepareNativeAudioFile({
   buffer,
   cacheDir,
   maxSeconds = NATIVE_AUDIO_DEFAULTS.maxSeconds,
@@ -349,7 +392,7 @@ export function prepareNativeAudioFile({
     const outFile = path.join(tmpDir, 'out.mp3');
     try {
       fs.writeFileSync(inFile, buffer);
-      const res = runFfmpegSync(
+      const res = await runFfmpegAsync(
         ff,
         [
           '-y', '-v', 'error',

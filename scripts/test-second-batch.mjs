@@ -769,7 +769,7 @@ test('sessions & live API & UI: resolves group/contact display names with disk c
 
   const liveStreamIdx = sessionsLiveSrc.indexOf("url.pathname === '/api/live/stream'");
   assert.ok(liveStreamIdx > 0);
-  const liveStreamSlice = sessionsLiveSrc.slice(liveStreamIdx, liveStreamIdx + 2400);
+  const liveStreamSlice = sessionsLiveSrc.slice(liveStreamIdx, liveStreamIdx + 3200);
   assert.match(liveStreamSlice, /(?:ctx\.)?buildLiveSessionDisplayPayload\(/);
   assert.match(liveStreamSlice, /sessionNames/);
 
@@ -1375,7 +1375,7 @@ test('/api/semantic-aux 路由鉴权、脱敏与更新保留密钥', async () =>
   }
 });
 
-test('native-media: MP4/MP3 魔数校验、受控缓存落盘复用、非法字节拒绝与容量清理', () => {
+test('native-media: MP4/MP3 魔数校验、受控缓存落盘复用、非法字节拒绝与容量清理', async () => {
   const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'hakimi-native-media-'));
   const cacheDir = path.join(tmpDir, 'media-cache');
   try {
@@ -1394,24 +1394,24 @@ test('native-media: MP4/MP3 魔数校验、受控缓存落盘复用、非法字�
     assert.equal(detectAudioFormat(fakeSilk), '.silk');
     assert.equal(detectAudioFormat(badBuf), '');
 
-    const vid1 = prepareNativeVideoFile({ buffer: fakeMp4, cacheDir });
+    const vid1 = await prepareNativeVideoFile({ buffer: fakeMp4, cacheDir });
     assert.equal(vid1.ok, true);
     assert.match(path.basename(vid1.filePath), /^vid_[0-9a-f]{16}\.mp4$/);
     assert.equal(vid1.fromCache, false);
-    const vid2 = prepareNativeVideoFile({ buffer: fakeMp4, cacheDir });
+    const vid2 = await prepareNativeVideoFile({ buffer: fakeMp4, cacheDir });
     assert.equal(vid2.ok, true);
     assert.equal(vid2.fromCache, true);
     assert.equal(vid2.filePath, vid1.filePath);
 
-    const aud1 = prepareNativeAudioFile({ buffer: fakeMp3, cacheDir });
+    const aud1 = await prepareNativeAudioFile({ buffer: fakeMp3, cacheDir });
     assert.equal(aud1.ok, true);
     assert.match(path.basename(aud1.filePath), /^aud_[0-9a-f]{16}\.mp3$/);
 
-    const silkReject = prepareNativeAudioFile({ buffer: fakeSilk, cacheDir });
+    const silkReject = await prepareNativeAudioFile({ buffer: fakeSilk, cacheDir });
     assert.equal(silkReject.ok, false);
     assert.match(silkReject.error, /SILK/);
 
-    const badVid = prepareNativeVideoFile({ buffer: badBuf, cacheDir });
+    const badVid = await prepareNativeVideoFile({ buffer: badBuf, cacheDir });
     assert.equal(badVid.ok, false);
 
     // 过期清理
@@ -8314,4 +8314,815 @@ test('qq_list_stickers: compact 精简字段/预算防截断与 pack 分组筛�
   const routeSlice = mediaSrc.slice(mediaSrc.indexOf("'/api/socialV2/sticker-list'"), mediaSrc.indexOf("'/api/stickers'"));
   assert.match(routeSlice, /pack/);
   assert.match(routeSlice, /maxChars:\s*6000/);
+});
+
+test('live.js: 内部动作挂载到工具列表容器且提取 qq_send_message 多条消息到思考结果框', () => {
+  const livePath = path.join(process.cwd(), 'public', 'views', 'live.js');
+  const liveSrc = fs.readFileSync(livePath, 'utf8');
+  const cssSrc = fs.readFileSync(path.join(process.cwd(), 'public', 'styles', 'components.css'), 'utf8');
+
+  // 1. 布局顺序：decisionEl -> toolsSummaryEl -> toolsListEl -> footerEl，且工具卡挂载到 view.toolsListEl
+  assert.match(liveSrc, /card\.append\(head,\s*promptEl,\s*bodyEl,\s*activityEl,\s*decisionEl,\s*toolsSummaryEl,\s*toolsListEl,\s*footerEl\)/);
+  assert.match(liveSrc, /\(view\.toolsListEl \|\| view\.bodyEl\)\.appendChild\(card\)/);
+  assert.match(cssSrc, /\.live-tools-list\s*\{/);
+
+  // 2. 通过 vm 实测 extractLiveSpokenEntries 对 qq_send_message / qq_send_sticker / 非说话工具的提取结果
+  const noopEl = () => ({ addEventListener: () => {}, classList: { add: () => {}, remove: () => {}, toggle: () => {} }, dataset: {}, style: {}, appendChild: () => {}, append: () => {}, replaceChildren: () => {}, children: [] });
+  const ctx = vm.createContext({
+    document: { getElementById: () => noopEl(), querySelectorAll: () => [] },
+    window: { addEventListener: () => {} },
+    localStorage: { getItem: () => '', setItem: () => {} },
+    requestAnimationFrame: (fn) => fn(),
+    setInterval: () => 0,
+    clearInterval: () => {},
+    Map,
+    Set,
+    Array,
+    Object,
+    String,
+    Number,
+    Boolean,
+    JSON,
+    Date,
+  });
+  vm.runInContext(liveSrc, ctx, { filename: 'live.js' });
+
+  const multiMsgs = [...ctx.extractLiveSpokenEntries('qq_send_message', {
+    messages: ['哥哥', '在吗', '哇这娃好大一只，放车后座带出门兜风呢？'],
+    gapMode: 'auto',
+  })];
+  assert.deepEqual(multiMsgs, ['哥哥', '在吗', '哇这娃好大一只，放车后座带出门兜风呢？']);
+
+  const jsonStrMsgs = [...ctx.extractLiveSpokenEntries('qq_send_message', JSON.stringify({
+    messages: JSON.stringify(['第一条', '第二条']),
+    stickerId: 'local:hakimi/01_wave.png',
+  }))];
+  assert.deepEqual(jsonStrMsgs, ['第一条', '第二条', '🖼️ 附带表情：local:hakimi/01_wave.png']);
+
+  const stickerMsg = [...ctx.extractLiveSpokenEntries('qq_send_sticker', { stickerId: 'local:hakimi/01.png' })];
+  assert.deepEqual(stickerMsg, ['🖼️ 发送表情：local:hakimi/01.png']);
+
+  const nonSpeech = [...ctx.extractLiveSpokenEntries('read_file', { Path: 'a.png' })];
+  assert.deepEqual(nonSpeech, []);
+});
+
+test('security P0 batch (P0-1 ~ P0-6): 全量钩子、会话隔离、防隐式提权、日报穿越、生图SSRF、通用通道超时止血', async () => {
+  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'hakimi-p0-sec-'));
+  try {
+    // P0-1: 根目录 hooks.json 必须全匹配 *
+    const rootHooks = JSON.parse(fs.readFileSync(path.join(process.cwd(), 'hooks.json'), 'utf8'));
+    const preMatcher = rootHooks?.['qq-cat-client-sandbox']?.PreToolUse?.[0]?.matcher;
+    assert.equal(preMatcher, '*');
+
+    // P0-2: guard-hook.mjs 跨会话 brain 读取拒止 + AbsolutePath/Path 遮蔽拒止
+    const cidA = '11111111-2222-3333-4444-555555555555';
+    const cidB = 'aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee';
+    const myBrainImg = path.join(os.homedir(), '.gemini', 'antigravity', 'brain', cidA, 'cat.png');
+    const otherBrainImg = path.join(os.homedir(), '.gemini', 'antigravity', 'brain', cidB, 'secret.png');
+    assert.equal(guardDecide({
+      conversationId: cidA,
+      toolCall: { name: 'read_file', args: { Path: myBrainImg } },
+    }).decision, 'allow');
+    assert.equal(guardDecide({
+      conversationId: cidA,
+      toolCall: { name: 'read_file', args: { Path: otherBrainImg } },
+    }).decision, 'deny');
+    assert.equal(guardDecide({
+      toolCall: { name: 'read_file', args: { Path: myBrainImg } },
+    }).decision, 'deny');
+    assert.equal(guardDecide({
+      conversationId: cidA,
+      toolCall: {
+        name: 'read_file',
+        args: { AbsolutePath: myBrainImg, Path: path.join(process.cwd(), 'package.json') },
+      },
+    }).decision, 'deny');
+
+    // P0-3: mcp-onebot-safe.js 通用 agentHeaders 不得隐式带 x-desktop-token；bridge.js 补齐三盲区
+    const mcpSrc = fs.readFileSync(path.join(process.cwd(), 'src', 'mcp-onebot-safe.js'), 'utf8');
+    const agentHeadersBlock = mcpSrc.slice(mcpSrc.indexOf('function agentHeaders('), mcpSrc.indexOf('function agentApiLongPoll('));
+    assert.equal(/readDesktopOwnerToken|x-desktop-token/.test(agentHeadersBlock), false);
+    assert.match(mcpSrc, /function desktopOwnerHeaders\(/);
+    const dListSlice = mcpSrc.slice(mcpSrc.indexOf("'desktop_hakimi_memory_list'"), mcpSrc.indexOf("'desktop_hakimi_memory_add'"));
+    assert.match(dListSlice, /desktopOwnerHeaders\(\)/);
+
+    const bridgeSrc = fs.readFileSync(path.join(process.cwd(), 'src', 'bridge.js'), 'utf8');
+    assert.match(bridgeSrc, /if \(activeSemanticAuxTurns > 0\) return true;/);
+    assert.equal(bridgeSrc.includes('if (sid === slangLearnerSessionId) continue;'), false);
+    assert.match(bridgeSrc, /biliRuntime\.activeTurns\.clear\(\);/);
+
+    // P0-4: 抖音日报严格校验 YYYY-MM-DD，GET 只读不写盘
+    const dw = createDouyinWatchManager({
+      stateDir: path.join(tmpDir, 'dw'),
+      getConfig: () => ({ enabled: true }),
+      cdp: {},
+      decideFn: async () => ({ action: 'next' }),
+    });
+    assert.throws(() => dw.generateDailyReport('../../cat-workspace/AGENTS'), /YYYY-MM-DD/);
+    const roReport = dw.generateDailyReport('2026-12-09', Date.now(), { persist: false });
+    assert.equal(roReport.ok, true);
+    assert.equal(roReport.path, '');
+    assert.equal(fs.existsSync(path.join(tmpDir, 'dw', 'douyin-reports', '2026-12-09.md')), false);
+
+    // P0-5: OpenAI 兼容生图 item.url 禁止私网/环回 SSRF
+    let ssrfFetched = false;
+    await assert.rejects(
+      generateImageViaOpenAiCompat({
+        baseUrl: 'https://img.example.test',
+        apiKey: 'k1',
+        prompt: 'test',
+        outputDir: path.join(tmpDir, 'img-out'),
+        fetchImpl: async (urlStr) => {
+          const u = String(urlStr);
+          if (u.endsWith('/images/generations')) {
+            return new Response(JSON.stringify({ data: [{ url: 'http://127.0.0.1:3120/api/status' }] }), {
+              status: 200,
+              headers: { 'content-type': 'application/json' },
+            });
+          }
+          ssrfFetched = true;
+          return new Response(Buffer.from([1, 2, 3]), { status: 200 });
+        },
+      }),
+      /内网|回环|禁止|Private|loopback/i,
+    );
+    assert.equal(ssrfFetched, false);
+
+    // P0-6: 通用通道超时中止底层回合且 pumpMux 仅在无等待者时清理 listener
+    assert.match(bridgeSrc, /await api\.stopSessionWork\?\.\(sessionId\)/);
+    assert.match(bridgeSrc, /frame\.sessionId !== slangLearnerSessionId && !\(learnerWaiters\.get\(frame\.sessionId\)\?\.length > 0\)/);
+  } finally {
+    try { fs.rmSync(tmpDir, { recursive: true, force: true, maxRetries: 5, retryDelay: 40 }); } catch {}
+  }
+});
+
+test('security P1 batch-1: 跨平台前缀闭环、client-guard主人兼容、B站/日程/音视频鉴权、NAT64/100::/64、扩展/画像/熔断修复', async () => {
+  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'hakimi-p1-b1-'));
+  try {
+    // P1-1: reminders & bm25 & fact-check & trpg & mcp-onebot-safe 兼容 qq:/wechat:
+    const { normalizeReminderKey } = await import('../src/reminders.js');
+    assert.equal(normalizeReminderKey('qq:group:12345'), 'group:12345');
+    assert.equal(normalizeReminderKey('qq:private:10001'), 'private:10001');
+    assert.equal(normalizeReminderKey('wechat:group:700001'), 'wechat:group:700001');
+
+    const { buildPrivateCrossGroupMemory } = await import('../src/bm25-search.js');
+    const bm25Ctx = buildPrivateCrossGroupMemory({
+      privateKey: 'qq:private:10001',
+      isOwner: false,
+      groupEntries: [
+        {
+          key: 'qq:group:2001',
+          state: { recentMessages: [{ isSelf: false, userId: '10001', sender: '小白', plain: '周末想去露营烤肉', time: Date.now() }] },
+        },
+        {
+          key: 'wechat:group:2001',
+          state: { recentMessages: [{ isSelf: false, userId: '10001', sender: '微信号', plain: '微信群专属秘密', time: Date.now() }] },
+        },
+      ],
+      contextQuery: '露营',
+    });
+    assert.ok(bm25Ctx.includes('露营烤肉'));
+    assert.equal(bm25Ctx.includes('微信群专属秘密'), false);
+
+    const { normalizeFactCheckConfig, isFactCheckSessionAllowed } = await import('../src/fact-check.js');
+    const fcCfg1 = normalizeFactCheckConfig({ enabled: true, allowGroups: ['qq:group:12345'] });
+    assert.equal(isFactCheckSessionAllowed('qq:group:12345', fcCfg1), true);
+    const fcBad = normalizeFactCheckConfig({ enabled: true, allowGroups: ['invalid_only'] });
+    assert.equal(isFactCheckSessionAllowed('qq:group:12345', fcBad), false);
+
+    const { normalizeTrpgConfig, isTrpgSessionAllowed } = await import('../src/trpg-dice.js');
+    const trBad = normalizeTrpgConfig({ enabled: true, allowGroups: 'badgroup' });
+    assert.equal(isTrpgSessionAllowed('qq:group:12345', trBad), false);
+
+    // P1-2: client-guard 兼容 qq:private:<ownerQQ> 与 qqb-p-<ownerQQ>-* & AgyApiClient._saveState 保存 sessionKey
+    const agyDir = path.join(tmpDir, 'agy');
+    fs.mkdirSync(path.join(agyDir, 'state'), { recursive: true });
+    fs.writeFileSync(path.join(agyDir, 'config.json'), JSON.stringify({ ownerQQ: '10001' }));
+    fs.writeFileSync(path.join(agyDir, 'state', 'agy-sessions.json'), JSON.stringify({
+      sessions: {
+        s1: { conversationId: 'cid-owner-1', sessionKey: 'qq:private:10001' },
+        s2: { conversationId: 'cid-owner-2', sessionKey: 'qqb-p-10001-0123456789abcdef' },
+      },
+    }));
+    const { evaluateClientHook } = await import('../hooks/client-guard.mjs');
+    const ownerAllow1 = evaluateClientHook({
+      conversationId: 'cid-owner-1',
+      toolCall: { name: 'mcp_onebot_bili_get_inbox', args: {} },
+    }, [agyDir]);
+    assert.equal(ownerAllow1.decision, 'allow');
+    const ownerAllow2 = evaluateClientHook({
+      conversationId: 'cid-owner-2',
+      toolCall: { name: 'mcp_onebot_bili_get_inbox', args: {} },
+    }, [agyDir]);
+    assert.equal(ownerAllow2.decision, 'allow');
+
+    // P1-6: NAT64 / IPv4-compatible / RFC 6666 100::/64 全部拦截
+    assert.equal(isPrivateIp('64:ff9b::'), true);
+    assert.equal(isPrivateIp('64:ff9b::1'), true);
+    assert.equal(isPrivateIp('::101'), true);
+    assert.equal(isPrivateIp('100::1'), true);
+    assert.equal(isPrivateIp('64:ff9b::0808:0808'), false);
+
+    // P1-8: extensions-loader 停用扩展跳过 import，runAction 拒绝停用扩展，bridge 兼容 blocked
+    const extDir = path.join(tmpDir, 'ext');
+    const extStateDir = path.join(tmpDir, 'ext-state');
+    fs.mkdirSync(extDir, { recursive: true });
+    fs.mkdirSync(extStateDir, { recursive: true });
+    const flagFile = path.join(tmpDir, 'ext-ran.txt');
+    fs.writeFileSync(path.join(extDir, 'demo-ext.mjs'), `
+      import fs from 'node:fs';
+      fs.writeFileSync(${JSON.stringify(flagFile)}, 'RAN');
+      export default { id: 'demo-ext', name: 'Demo', actions: { ping: { label: 'P', run: () => 'ok' } } };
+    `);
+    fs.writeFileSync(path.join(extStateDir, 'extensions-state.json'), JSON.stringify({ disabled: ['demo-ext'] }));
+    const extMgrDisabled = createExtensionManager({
+      extensionsDir: extDir,
+      stateDir: extStateDir,
+    });
+    await extMgrDisabled.reload();
+    assert.equal(fs.existsSync(flagFile), false, '已停用扩展不应执行 top-level import');
+    const actRes = await extMgrDisabled.runAction('demo-ext', 'ping');
+    assert.equal(actRes.ok, false);
+    assert.equal(actRes.status, 403);
+
+    // P1-3/4/5/9/11/14 静态边界及端点校验
+    const biliSrc = fs.readFileSync(path.join(process.cwd(), 'src', 'routes', 'bilibili.js'), 'utf8');
+    assert.match(biliSrc, /rejectIfBiliDisabledOrInvalid/);
+    const mediaSrc = fs.readFileSync(path.join(process.cwd(), 'src', 'routes', 'social-v2-media.js'), 'utf8');
+    assert.match(mediaSrc, /仅允许主人私聊或控制台调整每日日程/);
+    assert.match(mediaSrc, /一代 chat\/reserved 模式禁止通过按需接口读取/);
+    const hostSrc = fs.readFileSync(path.join(process.cwd(), 'src', 'mcp-host-server.js'), 'utf8');
+    assert.equal(hostSrc.includes('3100'), false);
+    const bridgeSrc = fs.readFileSync(path.join(process.cwd(), 'src', 'bridge.js'), 'utf8');
+    assert.match(bridgeSrc, /msgHook\?\.blocked \|\| msgHook\?\.block/);
+    assert.match(bridgeSrc, /guardSt\.wakeConfig = defaultWakeConfigV2\(key\)/);
+
+    // P1-11: memory-sqlite getOverview/getMemberDetail/consolidateMember 过滤 qq:private:
+    const mem = createSqliteMemoryEngine({ stateDir: path.join(tmpDir, 'mem') });
+    mem.addFact({ scope: 'qq:private:10001', ownerUid: '10001', visibility: 'public', content: '主人私密银行卡尾号1234', category: 'fact' });
+    mem.addFact({ scope: 'qq:group:2001', ownerUid: '10001', visibility: 'public', content: '群里爱喝乌龙茶', category: 'preference' });
+    const det = mem.getMemberDetail({ groupId: '2001', userId: '10001' });
+    const factTexts = (det?.publicFacts || []).map((f) => f.content).join('\n');
+    assert.ok(factTexts.includes('乌龙茶'));
+    assert.equal(factTexts.includes('银行卡尾号'), false);
+    mem.close();
+  } finally {
+    try { fs.rmSync(tmpDir, { recursive: true, force: true, maxRetries: 5, retryDelay: 40 }); } catch {}
+  }
+});
+
+test('security P1 batch-2: state-acl/native-media异步/onebot断连清理/日程裁剪/WS分片/reminders/抖音锁/TRPG与SSE/win-uia', async () => {
+  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'hakimi-p1-b2-'));
+  try {
+    // P1-10: state-acl.mjs 带 /L 标志与 POSIX 递归 chmod
+    const aclSrc = fs.readFileSync(path.join(process.cwd(), 'src', 'state-acl.mjs'), 'utf8');
+    assert.match(aclSrc, /'\/T',\s*'\/L'/);
+    assert.match(aclSrc, /chmodTree/);
+
+    // P1-13: cat_studio Windows cmd.exe 包装 + --ignore-scripts
+    const catStudioSrc = fs.readFileSync(path.join(process.cwd(), 'sidecars', 'cat_studio', 'main.mjs'), 'utf8');
+    assert.match(catStudioSrc, /cmd\.exe/);
+    assert.match(catStudioSrc, /--ignore-scripts/);
+
+    // P1-15: OneBotClient _rejectPendingForPeer 与 setKeepAlive
+    const obSrc = fs.readFileSync(path.join(process.cwd(), 'src', 'onebot-client.js'), 'utf8');
+    assert.match(obSrc, /_rejectPendingForPeer/);
+    assert.match(obSrc, /setKeepAlive\?\.\(true/);
+
+    // P1-16: agy-daily-schedule 微调子时间段裁剪重叠旧槽
+    const schDir = path.join(tmpDir, 'sch');
+    const sch = createAgyDailySchedule({
+      rootDir: schDir,
+    });
+    const todayStr = getBeijingParts(Date.now()).dateStr;
+    const adj1 = sch.adjustCurrentOrUpcoming({ dateStr: todayStr, start: '14:00', end: '18:00', activity: '长时段A' });
+    assert.equal(adj1.ok, true);
+    const adj2 = sch.adjustCurrentOrUpcoming({ dateStr: todayStr, start: '15:30', end: '16:30', activity: '插播B' });
+    assert.equal(adj2.ok, true);
+    const slots = adj2.day.slots;
+    const hitB = slots.find((s) => s.activity === '插播B');
+    assert.ok(hitB);
+    assert.equal(slots.some((s) => s.activity === '长时段A' && s.start === '14:00' && s.end === '15:30'), true);
+    assert.equal(slots.some((s) => s.activity === '长时段A' && s.start === '16:30' && s.end === '18:00'), true);
+    assert.equal(slots.some((s) => s.activity === '长时段A' && s.start === '14:00' && s.end === '18:00'), false);
+
+    // P1-17: generic-adapter WS FIN/continuation 分片重组 & 限流桶淘汰
+    const gaSrc = fs.readFileSync(path.join(process.cwd(), 'src', 'generic-adapter.js'), 'utf8');
+    assert.match(gaSrc, /fragChunks/);
+    assert.match(gaSrc, /opcode === 0x0/);
+
+    // P1-18: reminders clearPendingFlushState
+    const remSrc = fs.readFileSync(path.join(process.cwd(), 'src', 'reminders.js'), 'utf8');
+    assert.match(remSrc, /function clearPendingFlushState\(\)/);
+
+    // P1-19: douyin-cdp withPageLock 互斥锁
+    const dyCdpSrc = fs.readFileSync(path.join(process.cwd(), 'src', 'douyin-cdp.js'), 'utf8');
+    assert.match(dyCdpSrc, /function withPageLock\(fn\)/);
+
+    // P1-20: trpg .sc # 与畸形 .st 安全拦截 + SSE cleanup 先注册 + sendJson headersSent 守卫
+    const { handleTrpgCommand } = await import('../src/trpg-dice.js');
+    const scHashRes = handleTrpgCommand({ text: '.sc 2#1d6/1d6 60', sessionKey: 'qq:group:101', userId: '1', senderName: 'A', config: { enabled: true } });
+    assert.equal(scHashRes.handled, true);
+    assert.match(scHashRes.publicReply, /不支持 #/);
+    const stBadRes = handleTrpgCommand({ text: '.st hp+999d999', sessionKey: 'qq:group:101', userId: '1', senderName: 'A', config: { enabled: true } });
+    assert.equal(stBadRes.handled, true);
+
+    const sseSrc = fs.readFileSync(path.join(process.cwd(), 'src', 'routes', 'sessions-and-live.js'), 'utf8');
+    const ssePos = sseSrc.indexOf("'/api/live/stream'");
+    const reqClosePos = sseSrc.indexOf("req.on('close', cleanup)", ssePos);
+    const awaitRacePos = sseSrc.indexOf('await Promise.race', ssePos);
+    assert.ok(reqClosePos > ssePos && reqClosePos < awaitRacePos, 'SSE close 监听必须在 await Promise.race 之前绑定');
+
+    const bridgeSrc = fs.readFileSync(path.join(process.cwd(), 'src', 'bridge.js'), 'utf8');
+    assert.match(bridgeSrc, /if \(res\.headersSent \|\| res\.writableEnded \|\| res\.destroyed\) return;/);
+
+    // P1-21: win-uia.ps1 修复类名与函数名 + bridge.mjs 临时图清理与缓存上限
+    const psSrc = fs.readFileSync(path.join(process.cwd(), 'sidecars', 'wechat-bridge', 'win-uia.ps1'), 'utf8');
+    assert.equal(psSrc.includes('[WxUIAElement]::FromHwnd'), false);
+    assert.equal(psSrc.includes('Get-MainWeChatWindows'), false);
+    const wxBridgeSrc = fs.readFileSync(path.join(process.cwd(), 'sidecars', 'wechat-bridge', 'bridge.mjs'), 'utf8');
+    assert.match(wxBridgeSrc, /seenHashes\.size > 2000/);
+    assert.match(wxBridgeSrc, /_pruneTempImages/);
+  } finally {
+    try { fs.rmSync(tmpDir, { recursive: true, force: true, maxRetries: 5, retryDelay: 40 }); } catch {}
+  }
+});
+
+test('security P1 batch-3: bot-permissions 0配额 & cat_studio静态白名单 & 前端5大交互/令牌/草稿/竞态修复', () => {
+  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'hakimi-p1-b3-'));
+  try {
+    // P1-7: 配额填 0 严格生效，不再退化为无上限
+    const permMgr = createBotPermissionsManager({ stateDir: tmpDir });
+    permMgr.updateConfig({ limits: { maxImagesPerTurn: 0, maxAtsPerMessage: 0 } });
+    assert.equal(permMgr.evaluate({ action: 'sendImage', groupId: '1001', sessionKey: 'qq:group:1001' }).allowed, false);
+    assert.equal(permMgr.evaluate({ action: 'atMention', groupId: '1001', atCount: 1 }).allowed, false);
+
+    // P1-22: cat_studio 放行 /styles/*.css & /feedback-qq-qr.jpg；updater-shared 不含裸 sidecarBoot
+    const catStudio = fs.readFileSync(path.join(process.cwd(), 'sidecars', 'cat_studio', 'main.mjs'), 'utf8');
+    assert.match(catStudio, /pathname\.startsWith\('\/styles\/'\)/);
+    assert.match(catStudio, /feedback-qq-qr\.jpg/);
+    const updShared = fs.readFileSync(path.join(process.cwd(), 'public', 'views', 'updater-shared.js'), 'utf8');
+    assert.equal(/\btypeof sidecarBoot\b/.test(updShared), false);
+    assert.equal(updShared.includes("{ defaultValue: 'custom' }"), false);
+
+    // P1-23 ~ P1-26: 令牌同步、一次预载、选择器签名、正确函数/字段名、防重入、overview.profiles
+    const coreSrc = fs.readFileSync(path.join(process.cwd(), 'public', 'views', 'core.js'), 'utf8');
+    assert.match(coreSrc, /qq_bridge_console_token/);
+    const slangSecSrc = fs.readFileSync(path.join(process.cwd(), 'public', 'views', 'slang-security.js'), 'utf8');
+    assert.match(slangSecSrc, /qq_bridge_console_token/);
+    assert.match(slangSecSrc, /sel\.dataset\.optSig/);
+
+    const personaSrc = fs.readFileSync(path.join(process.cwd(), 'public', 'views', 'persona.js'), 'utf8');
+    assert.match(personaSrc, /window\.__initialRolePreloaded/);
+    const biliUiSrc = fs.readFileSync(path.join(process.cwd(), 'public', 'views', 'bilibili.js'), 'utf8');
+    assert.match(biliUiSrc, /picker\.dataset\.optSig/);
+    const sessUiSrc = fs.readFileSync(path.join(process.cwd(), 'public', 'views', 'sessions.js'), 'utf8');
+    assert.equal(sessUiSrc.includes('r.enabled'), false);
+    assert.match(sessUiSrc, /r\.whitelisted/);
+    const routerUiSrc = fs.readFileSync(path.join(process.cwd(), 'public', 'views', 'router.js'), 'utf8');
+    assert.equal(routerUiSrc.includes('setActivePage('), false);
+    assert.match(routerUiSrc, /setConsolePage\('overview'\)/);
+    const mcpAppSrc = fs.readFileSync(path.join(process.cwd(), 'src', 'mcp-console-app.js'), 'utf8');
+    assert.equal(mcpAppSrc.includes('window.showToast'), false);
+    const obUiSrc = fs.readFileSync(path.join(process.cwd(), 'public', 'views', 'onboarding.js'), 'utf8');
+    assert.equal(/\bconfirm\(/.test(obUiSrc), false);
+    assert.match(obUiSrc, /await uiConfirm\(/);
+    const usageUiSrc = fs.readFileSync(path.join(process.cwd(), 'public', 'views', 'usage.js'), 'utf8');
+    assert.equal(usageUiSrc.includes("getElementById('metricOverviewCost')"), false);
+    const liveUiSrc = fs.readFileSync(path.join(process.cwd(), 'public', 'views', 'live.js'), 'utf8');
+    assert.match(liveUiSrc, /if \(btn\?\.disabled\) return;/);
+    const memUiSrc = fs.readFileSync(path.join(process.cwd(), 'public', 'views', 'memory.js'), 'utf8');
+    assert.equal(memUiSrc.includes('memUiState.profiles'), false);
+    assert.match(memUiSrc, /memUiState\.overview\?\.profiles/);
+  } finally {
+    try { fs.rmSync(tmpDir, { recursive: true, force: true, maxRetries: 5, retryDelay: 40 }); } catch {}
+  }
+});
+
+test('security P2 batch (P2-1 ~ P2-11): 架构迁移/缓存淘汰/解压限制/脱敏扩展/前端停帧与转义', async () => {
+  // P2-1: SessionRouter 迁移旧 defaults.preset
+  const { SessionRouter } = await import('../src/core/session-router.mjs');
+  const router = new SessionRouter({
+    ownerQQ: '10001',
+    defaultMode: 'simulation',
+    modePresets: {
+      'closed-agent': ['owner-direct'],
+      simulation: ['qq-chat-v2'],
+      chat: ['qq-chat'],
+    },
+    state: {
+      version: 1,
+      defaults: { mode: 'chat', preset: 'qq-chat', updatedAt: 1, updatedBy: 'migration' },
+      conversations: {},
+    },
+  });
+  const snap = router.snapshot();
+  assert.equal(snap.defaults.mode, 'simulation');
+  assert.equal(snap.defaults.preset, 'qq-chat-v2');
+  const setRes = router.setConversation('group:12345', { mode: 'simulation', preset: 'qq-chat-v2', updatedBy: 'console' });
+  assert.equal(setRes.key, 'group:12345');
+
+  // P2-2: registerCatClientConversation 内存 Set + renameSync 重试
+  const lsSrc = fs.readFileSync(path.join(process.cwd(), 'src', 'client-ls-runner.js'), 'utf8');
+  assert.match(lsSrc, /registeredCatConvMemory/);
+  assert.match(lsSrc, /EPERM/);
+
+  // P2-3: agy-client warmPool configSig 含 token 摘要并超限淘汰
+  const agySrc = fs.readFileSync(path.join(process.cwd(), 'src', 'agy-client.js'), 'utf8');
+  assert.match(agySrc, /tokSig/);
+  assert.match(agySrc, /this\._warmPool\.size > this\.maxWarmProcesses/);
+
+  // P2-4 & P2-9: forgetConversationCaches 与 413 Connection: close & extensions-and-stickers 纯对象校验
+  const bridgeSrc = fs.readFileSync(path.join(process.cwd(), 'src', 'bridge.js'), 'utf8');
+  assert.match(bridgeSrc, /genericWakeCounter\.delete\(key\)/);
+  assert.match(bridgeSrc, /res\.setHeader\('Connection', 'close'\)/);
+  const extStickersSrc = fs.readFileSync(path.join(process.cwd(), 'src', 'routes', 'extensions-and-stickers.js'), 'utf8');
+  assert.match(extStickersSrc, /Array\.isArray\(parsed\)/);
+
+  // P2-5: hooks/client-guard.mjs 异常含 SANDBOX_PROMPT_MARKER 时 deny
+  const cgSrc = fs.readFileSync(path.join(process.cwd(), 'hooks', 'client-guard.mjs'), 'utf8');
+  assert.match(cgSrc, /raw\.includes\(SANDBOX_PROMPT_MARKER\)/);
+
+  // P2-6 & P2-10: self-updater 与 sticker-ops 解压上限 + --ignore-scripts + semantic-backend clearOpenaiApiKey
+  const updSrc = fs.readFileSync(path.join(process.cwd(), 'src', 'self-updater.js'), 'utf8');
+  assert.match(updSrc, /maxOutputLength:\s*64 \* 1024 \* 1024/);
+  assert.match(updSrc, /--ignore-scripts/);
+  const stickerOpsSrc = fs.readFileSync(path.join(process.cwd(), 'src', 'sticker-ops.js'), 'utf8');
+  assert.match(stickerOpsSrc, /maxOutputLength:\s*32 \* 1024 \* 1024/);
+
+  const clearedSem = normalizeSemanticAuxConfig(
+    { clearOpenaiApiKey: true },
+    { openaiApiKey: 'sk-old', embeddingApiKey: 'sk-emb' },
+  );
+  assert.equal(clearedSem.openaiApiKey, '');
+  assert.equal(clearedSem.embeddingApiKey, 'sk-emb');
+
+  // P2-7: sensitive.js 覆盖常见裸前缀与 cookie
+  const { SENSITIVE_RE } = await import('../src/sensitive.js');
+  assert.equal(SENSITIVE_RE.test('Cookie: session_id=abcdefghijklmnop'), true);
+  assert.equal(SENSITIVE_RE.test('AIzaSyA' + '1'.repeat(30)), true);
+
+  // P2-8: tts-engine & wechat-bridge WS 限制
+  const ttsSrc = fs.readFileSync(path.join(process.cwd(), 'src', 'tts-engine.js'), 'utf8');
+  assert.match(ttsSrc, /readLimitedResponseBuffer\(res,\s*MAX_TTS_RESPONSE_BYTES,\s*'OpenAI TTS'\)/);
+  const wxBridgeSrc = fs.readFileSync(path.join(process.cwd(), 'sidecars', 'wechat-bridge', 'bridge.mjs'), 'utf8');
+  assert.match(wxBridgeSrc, /frame too large/);
+
+  // P2-11: liquid-glass 隐藏停帧 + mcp-console-app script 转义
+  const lgSrc = fs.readFileSync(path.join(process.cwd(), 'public', 'views', 'liquid-glass.js'), 'utf8');
+  assert.match(lgSrc, /if \(isGoogleDarkTheme\(\) \|\| document\.hidden\)/);
+  assert.match(lgSrc, /visibilitychange/);
+  const mcpAppSrc = fs.readFileSync(path.join(process.cwd(), 'src', 'mcp-console-app.js'), 'utf8');
+  assert.match(mcpAppSrc, /replace\(\/<\\\/script\/gi,\s*'<\\\\\/script'\)/);
+});
+
+test('live-translate: 实时围观思考中译多路容错、LRU缓存、纯中文跳过与前端接线', async () => {
+  const { createSessionsAndLiveRoutes } = await import('../src/routes/sessions-and-live.js');
+  const fetchedUrls = [];
+  let clients5ShouldFail = false;
+  const routeHandler = createSessionsAndLiveRoutes({
+    cfg: {},
+    state: { sessions: {}, sessionPolicies: {} },
+    currentMode: 'reserved2',
+    isAgyBackend: true,
+    api: {},
+    ROOT: process.cwd(),
+    fetchImpl: async (urlStr) => {
+      const u = String(urlStr);
+      fetchedUrls.push(u);
+      if (u.includes('clients5.google.com')) {
+        if (clients5ShouldFail) return { ok: false, status: 503 };
+        return {
+          ok: true,
+          status: 200,
+          json: async () => [['你好，这是一只猫的思考过程', 'Hello, this is cat thinking']],
+        };
+      }
+      if (u.includes('translate.googleapis.com')) {
+        return {
+          ok: true,
+          status: 200,
+          json: async () => [[['降级通道翻译成功', 'Fallback path test']]],
+        };
+      }
+      return { ok: false, status: 404 };
+    },
+  });
+
+  const callTranslate = async (body) => {
+    let statusCode = 200;
+    let payload = null;
+    const req = { method: 'POST', headers: {} };
+    const res = {};
+    const url = new URL('http://127.0.0.1:3120/api/live/translate');
+    await routeHandler(req, res, url, {
+      readBody: async () => body,
+      sendJson: (obj, status = 200) => {
+        statusCode = status;
+        payload = obj;
+      },
+    });
+    return { statusCode, payload };
+  };
+
+  // 1. 英文思考内容正常翻译
+  const r1 = await callTranslate({ text: 'Analyzing the user message carefully before replying.' });
+  assert.equal(r1.statusCode, 200);
+  assert.equal(r1.payload.ok, true);
+  assert.equal(r1.payload.translated, true);
+  assert.equal(r1.payload.cached, false);
+  assert.equal(r1.payload.text, '你好，这是一只猫的思考过程');
+  assert.equal(fetchedUrls.length, 1);
+
+  // 2. 二次相同英文命中 LRU 缓存，不发上游请求
+  const r2 = await callTranslate({ text: 'Analyzing the user message carefully before replying.' });
+  assert.equal(r2.payload.translated, true);
+  assert.equal(r2.payload.cached, true);
+  assert.equal(r2.payload.text, '你好，这是一只猫的思考过程');
+  assert.equal(fetchedUrls.length, 1);
+
+  // 3. 主通道 clients5 失败时自动降级到 translate.googleapis.com
+  clients5ShouldFail = true;
+  const r3 = await callTranslate({ text: 'Second thought block testing provider fallback behavior.' });
+  assert.equal(r3.payload.translated, true);
+  assert.equal(r3.payload.provider, 'googleapis');
+  assert.equal(r3.payload.text, '降级通道翻译成功');
+
+  // 4. 纯中文思考内容自动跳过，不发起网络请求
+  const beforeCnCount = fetchedUrls.length;
+  const r4 = await callTranslate({ text: '这段话本身就是纯中文的思考内容，不需要再去调外部翻译接口啦。' });
+  assert.equal(r4.payload.translated, false);
+  assert.equal(r4.payload.cached, false);
+  assert.equal(fetchedUrls.length, beforeCnCount);
+
+  // 5. console.html 与 live.js 接线检查
+  const html = fs.readFileSync(path.join(process.cwd(), 'public', 'console.html'), 'utf8');
+  assert.match(html, /id="liveTranslateThinking"/);
+  const liveJs = fs.readFileSync(path.join(process.cwd(), 'public', 'views', 'live.js'), 'utf8');
+  assert.match(liveJs, /LIVE_TRANSLATE_THINKING_STORAGE_KEY/);
+  assert.match(liveJs, /\/api\/live\/translate/);
+  assert.match(liveJs, /1400/);
+  assert.match(liveJs, /dataset\.origText/);
+  assert.match(liveJs, /dataset\.zhText/);
+});
+
+test('async image-generator subagent wait loop: 首轮进入 IDLE 不提前退出，等待子代理唤醒并完成发图', async () => {
+  const { executeClientLsTurn } = await import('../src/client-ls-runner.js');
+  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'hakimi-imgwait-'));
+  try {
+    const fakeHome = path.join(tmpDir, 'fake-home');
+    const daemonDir = path.join(fakeHome, '.gemini', 'antigravity', 'daemon');
+    fs.mkdirSync(daemonDir, { recursive: true });
+    fs.writeFileSync(
+      path.join(daemonDir, 'hub_59999.json'),
+      JSON.stringify({ pid: process.pid, httpPort: 59999, csrfToken: 'tok-xyz', lsVersion: '1.99.0' }),
+    );
+    const convId = 'img-conv-0001';
+    const logDir = path.join(fakeHome, '.gemini', 'antigravity', 'brain', convId, '.system_generated', 'logs');
+    fs.mkdirSync(logDir, { recursive: true });
+    const transcriptFile = path.join(logDir, 'transcript_full.jsonl');
+    const appendEntries = (arr) => fs.appendFileSync(transcriptFile, arr.map((x) => JSON.stringify(x)).join('\n') + '\n');
+
+    let pollCount = 0;
+    const seenTools = [];
+    const mockFetch = async (url, init = {}) => {
+      const body = init.body ? JSON.parse(init.body) : {};
+      const parts = String(url).split('/');
+      const method = `${parts[parts.length - 2].split('.').pop()}/${parts[parts.length - 1]}`;
+      const jsonRes = (obj) => ({ ok: true, status: 200, text: async () => JSON.stringify(obj) });
+      if (method === 'LanguageServerService/GetWorkspaceInfos') return jsonRes({ workspaceInfos: [] });
+      if (method === 'LanguageServerService/GetAllCascadeTrajectories') return jsonRes({ trajectorySummaries: [] });
+      if (method === 'ConversationService/CreateConversation') {
+        appendEntries([
+          { type: 'USER_INPUT', step_index: 0, content: body.prompt?.[0]?.text || '' },
+          {
+            type: 'PLANNER_RESPONSE',
+            step_index: 1,
+            model: 'gemini-3-flash',
+            tool_calls: [{ id: 't1', name: 'invoke_subagent', args: { TypeName: 'image-generator', Prompt: 'draw nailong' } }],
+          },
+          { type: 'GENERIC', step_index: 2, status: 'DONE', content: 'created subagent' },
+        ]);
+        return jsonRes({ conversation: { conversationId: convId } });
+      }
+      if (method === 'ConversationService/GetConversation') {
+        pollCount += 1;
+        // 前 2 次返回 IDLE（模拟子代理正在后台生成，主会话暂空闲）
+        if (pollCount <= 2) return jsonRes({ state: { runState: 'RUN_STATE_IDLE' } });
+        // 第 3 次模拟子代理画完重新唤醒主会话并执行发图工具
+        if (pollCount === 3) {
+          appendEntries([
+            {
+              type: 'PLANNER_RESPONSE',
+              step_index: 3,
+              model: 'gemini-3-flash',
+              tool_calls: [{
+                id: 't2',
+                name: 'call_mcp_tool',
+                args: { ServerName: 'agy-hakimipara_onebot', ToolName: 'qq_send_generated_image', Arguments: { imagePath: 'nailong.png' } },
+              }],
+            },
+            { type: 'GENERIC', step_index: 4, status: 'DONE', content: '{"ok":true}' },
+          ]);
+          return jsonRes({ state: { runState: 'RUN_STATE_RUNNING' } });
+        }
+        return jsonRes({ state: { runState: 'RUN_STATE_IDLE' } });
+      }
+      if (method === 'LanguageServerService/GetCascadeTrajectory') return jsonRes({ trajectory: { steps: [] } });
+      return jsonRes({});
+    };
+
+    const res = await executeClientLsTurn({
+      workspaceDir: tmpDir,
+      stateDir: tmpDir,
+      sessionKey: 'qq:group:12345',
+      model: 'gemini-3-flash',
+      promptText: '画个奶龙',
+      fetchImpl: mockFetch,
+      homeDir: fakeHome,
+      pollIntervalMs: 15,
+      approvalCheckIntervalMs: 200,
+      asyncImageGraceMs: 2000,
+      onToolCall: (_step, name) => seenTools.push(name),
+    });
+
+    assert.equal(res.conversationId, convId);
+    assert.ok(seenTools.includes('invoke_subagent'));
+    assert.ok(seenTools.includes('call_mcp_tool'), '应等待子代理唤醒后捕获 qq_send_generated_image 调用');
+
+    // 验证提示词强约束与 live.js 状态文案
+    const bridgeSrc = fs.readFileSync(path.join(process.cwd(), 'src', 'bridge.js'), 'utf8');
+    assert.match(bridgeSrc, /绝对不能只口头回复“画好了”而不发图/);
+    const liveSrc = fs.readFileSync(path.join(process.cwd(), 'public', 'views', 'live.js'), 'utf8');
+    assert.match(liveSrc, /已画图但未发送图片/);
+    assert.match(liveSrc, /正在画图中/);
+  } finally {
+    try { fs.rmSync(tmpDir, { recursive: true, force: true, maxRetries: 5, retryDelay: 40 }); } catch {}
+  }
+});
+
+test('wechat 3.9.12 real-world fixes: @唤醒/分级收图/精确排除窗口/单账号兜底/私聊去重/互斥与角标消失', async () => {
+  const { WinUiaDriver, WeChatOneBotBridge } = await import('../sidecars/wechat-bridge/bridge.mjs');
+  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'hakimi-wx3912-'));
+  try {
+    const xorDat = (buf, key = 0x55) => {
+      const out = Buffer.allocUnsafe(buf.length);
+      for (let i = 0; i < buf.length; i += 1) out[i] = buf[i] ^ key;
+      return out;
+    };
+    const fakePng = Buffer.concat([Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a, 0x00, 0x00, 0x00, 0x0d, 0x49, 0x48, 0x44, 0x52]), Buffer.alloc(64, 1)]);
+    const fakeJpg = Buffer.concat([Buffer.from([0xff, 0xd8, 0xff, 0xe0, 0x00, 0x10, 0x4a, 0x46, 0x49, 0x46, 0x00, 0x01, 0x01, 0x01, 0x00, 0x48]), Buffer.alloc(64, 2)]);
+
+    const wxRoot = path.join(tmpDir, 'WeChat Files');
+    const chatHash = '0123456789abcdef0123456789abcdef';
+    const now = Date.now();
+    const dt = new Date(now);
+    const ym = `${dt.getFullYear()}-${String(dt.getMonth() + 1).padStart(2, '0')}`;
+    const imgDir = path.join(wxRoot, 'wxid_single_acc', 'FileStorage', 'MsgAttach', chatHash, 'Image', ym);
+    const thDir = path.join(wxRoot, 'wxid_single_acc', 'FileStorage', 'MsgAttach', chatHash, 'Thumb', ym);
+    fs.mkdirSync(imgDir, { recursive: true });
+    fs.mkdirSync(thDir, { recursive: true });
+
+    // Image 原图与 Thumb 缩略图不同 MD5 stem；应优先选中唯一原图而不是混判放弃
+    const origDat = path.join(imgDir, 'aaaabbbbccccdddd.dat');
+    const thumbDat = path.join(thDir, 'eeeeffff11112222_t.dat');
+    fs.writeFileSync(origDat, xorDat(fakePng, 0x33));
+    fs.writeFileSync(thumbDat, xorDat(fakeJpg, 0x44));
+
+    const drv = new WinUiaDriver({ selfName: '小哈微信' });
+    // 模拟 3.5 秒前完成了一次自发图发送（发送区间 [now-4000, now-3600]），当前新图不应被误判自发
+    drv.lastSelfImageSendStartAt = now - 4000;
+    drv.lastSelfImageSendEndAt = now - 3600;
+    drv.lastSelfImageSendAt = now - 3600;
+
+    const wxBridge = new WeChatOneBotBridge({
+      wsUrl: 'ws://127.0.0.1:0/invalid',
+      stateDir: path.join(tmpDir, 'state'),
+      driver: drv,
+      selfId: '990000001',
+      selfName: '小哈微信',
+      weChatFilesRoots: [wxRoot],
+    });
+    // 关闭真实 ws 定时器
+    clearInterval(wxBridge._tempPruneTimer);
+
+    // 单账号缺省 attachmentChatHash 兜底 + Image/Thumb 分级校验优先选中原图 png
+    const resolvedRef = await wxBridge._resolveIncomingImageForMessage({
+      isImageMessage: false,
+      isImageLike: true,
+      attachmentAccountId: '',
+      attachmentChatHash: '',
+      tsMs: now,
+    });
+    assert.ok(resolvedRef && resolvedRef.endsWith('.png'), '应优先选中唯一 Image 原图并返回 .png');
+
+    // flushOnce: 群聊 isAtMe 补 at 段、私聊不给 chatKey 分配多余虚拟号
+    const sentPayloads = [];
+    wxBridge.ws = { connected: true, sendJson: (p) => sentPayloads.push(p) };
+    drv.pollIncoming = async () => ([
+      {
+        source: 'session',
+        chatKey: '测试群',
+        chatName: '测试群',
+        isGroup: true,
+        isAtMe: true,
+        senderName: '张三',
+        senderId: '张三',
+        text: '在吗',
+        ts: Math.floor(now / 1000),
+      },
+      {
+        source: 'session',
+        chatKey: 'main:1001|李四',
+        chatName: '李四',
+        isGroup: false,
+        senderName: '李四',
+        senderId: '李四',
+        text: '私聊你好',
+        ts: Math.floor(now / 1000),
+      },
+    ]);
+    await wxBridge.flushOnce();
+    assert.equal(sentPayloads.length, 2);
+    assert.equal(sentPayloads[0].message[0].type, 'at');
+    assert.equal(sentPayloads[0].message[0].data.qq, '990000001');
+    assert.match(sentPayloads[0].raw_message, /\[CQ:at,qq=990000001\]/);
+    const mapKeys = Object.keys(wxBridge.idMap.map || {});
+    assert.equal(mapKeys.some((k) => k.startsWith('p:main:1001|李四')), false, '私聊不应为 chatKey 分配重复虚拟号');
+
+    // _sending 互斥与角标消失跳过
+    let pollScriptIdx = 0;
+    const drvMutex = new WinUiaDriver({
+      selfName: '小哈微信',
+      execFileFn: async () => {
+        pollScriptIdx += 1;
+        if (pollScriptIdx === 1) {
+          return JSON.stringify([{ source: 'session', chatKey: 'G', chatName: 'G', isGroup: true, senderName: 'A', text: 'Hi', rawSummary: 'G|A: Hi|1' }]);
+        }
+        if (pollScriptIdx === 2) {
+          return JSON.stringify([{ source: 'session', chatKey: 'G', chatName: 'G', isGroup: true, senderName: 'A', text: 'Hi', rawSummary: 'G|A: Hi|2' }]);
+        }
+        return JSON.stringify([{ source: 'session', chatKey: 'G', chatName: 'G', isGroup: true, senderName: 'A', text: 'Hi', rawSummary: 'G|A: Hi|' }]);
+      },
+    });
+    assert.deepEqual(await drvMutex.pollIncoming(), []); // prime
+    drvMutex._sending = true;
+    assert.deepEqual(await drvMutex.pollIncoming(), []); // 发送期间跳过不调 execFileFn
+    drvMutex._sending = false;
+    assert.equal((await drvMutex.pollIncoming()).length, 1); // |2 新消息入队
+    assert.equal((await drvMutex.pollIncoming()).length, 0); // |2 -> | 角标消失但正文未变应跳过
+
+    // 源码与 PS1 校验
+    const psSrc = fs.readFileSync(path.join(process.cwd(), 'sidecars', 'wechat-bridge', 'win-uia.ps1'), 'utf8');
+    assert.match(psSrc, /\$hasDirectUiPlaceholder/);
+    assert.match(psSrc, /发送\(S\)/);
+    assert.match(psSrc, /allWxPids\.Count -eq 1 -and \$mainWinsAll\.Count -eq 1/);
+    const bridgeSrc = fs.readFileSync(path.join(process.cwd(), 'src', 'bridge.js'), 'utf8');
+    assert.match(bridgeSrc, /function getSelfNickCandidates/);
+  } finally {
+    try { fs.rmSync(tmpDir, { recursive: true, force: true, maxRetries: 5, retryDelay: 40 }); } catch {}
+  }
+});
+
+test('stickers image thumb: 支持 /api/stickers/image?format=json 并在 Sidecar/MCP 下自动走鉴权 DataURL', () => {
+  const extStickersSrc = fs.readFileSync(path.join(process.cwd(), 'src', 'routes', 'extensions-and-stickers.js'), 'utf8');
+  assert.match(extStickersSrc, /url\.pathname === '\/api\/stickers\/image'[\s\S]{0,1600}url\.searchParams\.get\('format'\) === 'json'/);
+  const updSharedSrc = fs.readFileSync(path.join(process.cwd(), 'public', 'views', 'updater-shared.js'), 'utf8');
+  assert.match(updSharedSrc, /function attachStickerImageThumb\(imgEl, id\)/);
+  assert.match(updSharedSrc, /\/api\/stickers\/image\?id=\$\{encodeURIComponent\(id\)\}&format=json/);
+  assert.equal(updSharedSrc.includes('buildStickerImageSrc(item.id)'), false, '表情网格和弹窗应统一走 attachStickerImageThumb');
+});
+
+test('steal-meme boost: 偷图优先槽位、[偷来的图]标注与未读图片偷图提示', () => {
+  const entries = [];
+  for (let i = 0; i < 12; i += 1) {
+    entries.push({
+      id: `local:hakimi/b_${i}.png`,
+      origin: 'builtin',
+      source: 'manual',
+      pack: 'hakimi',
+      desc: `内置常用${i}`,
+      useCount: 20 - i,
+      noteScope: 'global',
+    });
+  }
+  entries.push({
+    id: 'local:collected/stolen_1.gif',
+    origin: 'user',
+    source: 'ai',
+    pack: 'collected',
+    localNote: '群友猫猫无语图',
+    tags: ['无语', '好笑'],
+    useCount: 0,
+    noteScope: 'qq:group:1001',
+    collectedScope: 'qq:group:1001',
+  });
+  const ctxText = buildStickerContext(entries, 6, 'qq:group:1001', { includeBuiltin: true });
+  assert.match(ctxText, /\[偷来的图\]\s*群友猫猫无语图/);
+  const hintText = buildStickerStrategyHint(1);
+  assert.match(hintText, /qq_collect_sticker/);
+  assert.match(hintText, /\[偷来的图\]/);
+
+  const bridgeSrc = fs.readFileSync(path.join(process.cwd(), 'src', 'bridge.js'), 'utf8');
+  assert.match(bridgeSrc, /【偷图小提醒】/);
 });

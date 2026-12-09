@@ -664,8 +664,8 @@ async function persistDraftJokesAndRefresh(prof, nextJokes, toastText) {
     && String(memUiState.memberDetail.profile.userId) === String(prof.userId)) {
     memUiState.memberDetail.profile.jokes = [...cleanJokes];
   }
-  if (Array.isArray(memUiState.profiles)) {
-    const targetProf = memUiState.profiles.find(
+  if (Array.isArray(memUiState.overview?.profiles)) {
+    const targetProf = memUiState.overview.profiles.find(
       (item) => String(item.groupId) === String(prof.groupId) && String(item.userId) === String(prof.userId),
     );
     if (targetProf) targetProf.jokes = [...cleanJokes];

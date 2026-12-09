@@ -369,8 +369,14 @@ export function createDouyinWatchManager({
     return entry;
   }
 
-  function generateDailyReport(targetDate = '', nowMs = Date.now()) {
-    const dateStr = String(targetDate || '').trim() || getBeijingDateParts(nowMs).dateStr;
+  function generateDailyReport(targetDate = '', nowMs = Date.now(), options = {}) {
+    const rawDate = String(targetDate || '').trim();
+    if (rawDate && !/^\d{4}-\d{2}-\d{2}$/.test(rawDate)) {
+      const err = new Error('日期格式无效，必须为 YYYY-MM-DD');
+      err.statusCode = 400;
+      throw err;
+    }
+    const dateStr = rawDate || getBeijingDateParts(nowMs).dateStr;
     const rows = state.history.filter((h) => h.dateStr === dateStr).reverse();
     const lines = [
       `# ${getRoleName()} 刷抖音观看日报 (${dateStr})`,
@@ -394,12 +400,22 @@ export function createDouyinWatchManager({
       });
     }
     const markdown = lines.join('\n');
-    fs.mkdirSync(reportsDir, { recursive: true });
-    const filePath = path.join(reportsDir, `${dateStr}.md`);
-    fs.writeFileSync(filePath, markdown, 'utf8');
-    state.lastReportDate = dateStr;
-    state.lastReportPath = filePath;
-    saveState();
+    const persist = options?.persist !== false;
+    let filePath = '';
+    if (persist) {
+      const baseReportsDir = path.resolve(reportsDir);
+      filePath = path.resolve(baseReportsDir, `${path.basename(dateStr)}.md`);
+      if (!filePath.startsWith(baseReportsDir + path.sep)) {
+        const err = new Error('日报保存路径非法');
+        err.statusCode = 400;
+        throw err;
+      }
+      fs.mkdirSync(baseReportsDir, { recursive: true });
+      fs.writeFileSync(filePath, markdown, 'utf8');
+      state.lastReportDate = dateStr;
+      state.lastReportPath = filePath;
+      saveState();
+    }
     return {
       ok: true,
       date: dateStr,

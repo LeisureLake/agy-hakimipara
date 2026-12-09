@@ -1219,10 +1219,12 @@ export async function synthesizeOpenAiTts(text, cfg, fetchImpl = fetch) {
     const errText = await readLimitedErrorSnippet(res, 2048);
     throw new Error(`OpenAI TTS 请求失败 (${res?.status || 'err'}): ${errText.slice(0, 180)}`);
   }
-  const ab = await res.arrayBuffer();
-  const buffer = Buffer.from(ab);
+  const buffer = await readLimitedResponseBuffer(res, MAX_TTS_RESPONSE_BYTES, 'OpenAI TTS');
   if (buffer.length < 256) throw new Error('OpenAI TTS 返回音频为空');
-  return { buffer, mimeType: 'audio/mpeg', ext: '.mp3' };
+  const ct = String(res.headers?.get?.('content-type') || '').toLowerCase();
+  const detected = detectTtsAudioFormat(buffer, ct, { strict: true });
+  if (!detected) throw new Error('OpenAI TTS 返回非有效音频数据');
+  return { buffer, mimeType: detected.mimeType || 'audio/mpeg', ext: detected.ext || '.mp3' };
 }
 
 export async function synthesizeGptSovitsTts(text, cfg, fetchImpl = fetch) {
@@ -1249,12 +1251,13 @@ export async function synthesizeGptSovitsTts(text, cfg, fetchImpl = fetch) {
     const errText = await readLimitedErrorSnippet(res, 2048);
     throw new Error(`GPT-SoVITS 请求失败 (${res?.status || 'err'}): ${errText.slice(0, 180)}`);
   }
-  const ab = await res.arrayBuffer();
-  const buffer = Buffer.from(ab);
+  const buffer = await readLimitedResponseBuffer(res, MAX_TTS_RESPONSE_BYTES, 'GPT-SoVITS TTS');
   if (buffer.length < 256) throw new Error('GPT-SoVITS 返回音频为空');
   const ct = String(res.headers?.get?.('content-type') || '').toLowerCase();
-  const isMp3 = ct.includes('mpeg') || ct.includes('mp3');
-  return { buffer, mimeType: isMp3 ? 'audio/mpeg' : 'audio/wav', ext: isMp3 ? '.mp3' : '.wav' };
+  const detected = detectTtsAudioFormat(buffer, ct, { strict: true });
+  if (!detected) throw new Error('GPT-SoVITS 返回非有效音频数据');
+  const isMp3 = detected.ext === '.mp3' || ct.includes('mpeg') || ct.includes('mp3');
+  return { buffer, mimeType: detected.mimeType || (isMp3 ? 'audio/mpeg' : 'audio/wav'), ext: detected.ext || (isMp3 ? '.mp3' : '.wav') };
 }
 
 function pruneVoiceCache(cacheDir, maxAgeMs = 86_400_000, maxFiles = 60) {

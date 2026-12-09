@@ -89,7 +89,21 @@ function getMcpRoots() {
   return PRODUCT_DIRS.map((d) => path.resolve(home, '.gemini', d, 'mcp'));
 }
 
-function isAllowedGenerateImageRef(rawPath) {
+function parseSafeConversationId(raw) {
+  const s = String(raw || '').trim();
+  return /^[0-9a-z_-]{3,80}$/i.test(s) ? s.toLowerCase() : '';
+}
+
+function isBrainPathWithinCurrentConv(brainRoot, candidate, currentConvId) {
+  if (!currentConvId) return false;
+  const rel = path.relative(brainRoot, candidate);
+  if (!rel || rel.startsWith('..') || path.isAbsolute(rel)) return false;
+  const posixRel = rel.replace(/\\/g, '/');
+  const firstSeg = posixRel.split('/')[0] || '';
+  return Boolean(firstSeg) && firstSeg.toLowerCase() === currentConvId;
+}
+
+function isAllowedGenerateImageRef(rawPath, currentConvId = '') {
   if (typeof rawPath !== 'string') return false;
   const trimmed = rawPath.trim();
   if (!trimmed || trimmed.includes('\0')) return false;
@@ -97,7 +111,7 @@ function isAllowedGenerateImageRef(rawPath) {
   if (!ALLOWED_GEN_IMG_EXT_RE.test(resolved)) return false;
   const brainRoots = getBrainRoots();
   const check = (candidate) => {
-    const inBrain = brainRoots.some((root) => isWithinDir(root, candidate))
+    const inBrain = brainRoots.some((root) => isBrainPathWithinCurrentConv(root, candidate, currentConvId))
       && !candidate.split(/[\\/]+/).includes('.system_generated');
     const inRepoAssets = isWithinDir(REPO_ASSETS_DIR, candidate);
     return inBrain || inRepoAssets;
@@ -201,7 +215,7 @@ function isAllowedNativeMediaCachePath(rawPath) {
   return true;
 }
 
-function isAllowedOffloadedMediaPath(rawPath) {
+function isAllowedOffloadedMediaPath(rawPath, currentConvId = '') {
   if (typeof rawPath !== 'string') return false;
   const trimmed = rawPath.trim();
   if (!trimmed || trimmed.includes('\0')) return false;
@@ -210,8 +224,8 @@ function isAllowedOffloadedMediaPath(rawPath) {
   const resolved = path.resolve(trimmed);
 
   const checkResolved = (candidate) => brainRoots.some((brainRoot) => {
+    if (!isBrainPathWithinCurrentConv(brainRoot, candidate, currentConvId)) return false;
     const rel = path.relative(brainRoot, candidate);
-    if (!rel || rel.startsWith('..') || path.isAbsolute(rel)) return false;
     const posixRel = rel.replace(/\\/g, '/');
     return ALLOWED_OFFLOADED_MEDIA_RE.test(posixRel);
   });
@@ -261,6 +275,9 @@ function parseArgsObject(raw) {
 }
 
 export function decide(payload) {
+  const currentConvId = parseSafeConversationId(
+    payload?.conversationId || payload?.conversation_id || payload?.sessionId || payload?.session_id
+  );
   const toolCall = payload?.toolCall && typeof payload.toolCall === 'object' ? payload.toolCall : {};
   const toolName = String(toolCall.name || payload?.tool_name || payload?.name || '').trim();
   const args = parseArgsObject(toolCall.args)
@@ -290,10 +307,10 @@ export function decide(payload) {
     }
     if (Array.isArray(imgPaths) && imgPaths.length > 0) {
       for (const p of imgPaths) {
-        if (!isAllowedGenerateImageRef(p)) {
+        if (!isAllowedGenerateImageRef(p, currentConvId)) {
           return {
             decision: 'deny',
-            reason: 'QQ 聊天安全边界：generate_image 参考图路径不在允许目录内。',
+            reason: 'QQ 聊天安全边界：generate_image 参考图路径不在当前会话允许目录内。',
           };
         }
       }
@@ -338,11 +355,39 @@ export function decide(payload) {
   }
 
   if (SCHEMA_READ_TOOLS.has(toolName)) {
-    const targetPath = args.AbsolutePath ?? args.Path ?? args.path ?? args.file_path ?? args.filePath ?? args.TargetFile ?? '';
-    if (isAllowedMcpSchemaPath(targetPath) || isAllowedOffloadedMediaPath(targetPath) || isAllowedNativeMediaCachePath(targetPath)) {
+    const pathFieldKeys = ['AbsolutePath', 'Path', 'path', 'file_path', 'filePath', 'TargetFile'];
+    const rawCandidates = [];
+    for (const k of pathFieldKeys) {
+      const val = args[k];
+      if (val === undefined || val === null) continue;
+      if (typeof val !== 'string') {
+        return { decision: 'deny', reason: 'QQ 聊天安全边界：文件路径参数类型无效。' };
+      }
+      const trimmed = val.trim();
+      if (trimmed) rawCandidates.push(trimmed);
+    }
+    const distinctCandidates = [...new Set(rawCandidates)];
+    if (distinctCandidates.length === 0) {
+      return {
+        decision: 'deny',
+        reason: 'QQ 聊天安全边界：缺少有效文件路径参数。',
+      };
+    }
+    if (distinctCandidates.length > 1) {
+      return {
+        decision: 'deny',
+        reason: 'QQ 聊天安全边界：检测到多个冲突路径参数，拒绝读取。',
+      };
+    }
+    const targetPath = distinctCandidates[0];
+    if (
+      isAllowedMcpSchemaPath(targetPath)
+      || isAllowedOffloadedMediaPath(targetPath, currentConvId)
+      || isAllowedNativeMediaCachePath(targetPath)
+    ) {
       return { decision: 'allow' };
     }
-    if (/skill\.md$/i.test(String(targetPath || '').trim())) {
+    if (/skill\.md$/i.test(targetPath)) {
       return {
         decision: 'deny',
         reason: 'QQ 聊天安全边界：聊天沙盒禁止加载外部技能文档 (SKILL.md) 或执行视频制作/剪辑/工程任务。严禁重试或换工具，请立刻用角色口吻通过 qq_send_message 吐槽婉拒并结束本轮。',

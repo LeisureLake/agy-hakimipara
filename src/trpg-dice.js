@@ -122,11 +122,13 @@ export function normalizeTrpgConfig(raw = {}, existing = DEFAULT_TRPG_CONFIG) {
   const parseGroups = (val) => {
     const arr = Array.isArray(val)
       ? val
-      : (typeof val === 'string' ? val.split(/[\s,，、;；]+/) : []);
-    return [...new Set(
-      arr.map((x) => String(x || '').trim().replace(/^group:/i, ''))
+      : (typeof val === 'string' ? val.split(/[\s,，、;；]+/).filter(Boolean) : []);
+    const parsed = [...new Set(
+      arr.map((x) => String(x || '').trim().replace(/^(?:(?:qq|wechat):)?group:/i, ''))
         .filter((x) => /^\d{4,20}$/.test(x))
     )].slice(0, 100);
+    if (arr.length > 0 && parsed.length === 0) return ['__invalid_none__'];
+    return parsed;
   };
 
   const ruleRaw = String(src.ruleSet !== undefined ? src.ruleSet : (prev.ruleSet || 'coc7')).trim().toLowerCase();
@@ -1021,7 +1023,13 @@ export function handleTrpgCommand({
         critEvent: null,
       };
     }
-    const { attrs, deltaOps } = parseStAssignments(rest);
+    let attrs = {};
+    let deltaOps = [];
+    try {
+      ({ attrs, deltaOps } = parseStAssignments(rest));
+    } catch (err) {
+      return { handled: true, publicReply: `⚠️ 录卡表达式有误：${err?.message ?? String(err)}`, critEvent: null };
+    }
     if (!Object.keys(attrs).length && !deltaOps.length) {
       return { handled: true, publicReply: '⚠️ 未识别到属性修改，示例：.st 侦查70 hp12 或 .st hp-3', critEvent: null };
     }
@@ -1031,8 +1039,12 @@ export function handleTrpgCommand({
       msgs.push(`录入 ${Object.entries(attrs).map(([k, v]) => `${k}=${v}`).join(' ')}`);
     }
     for (const op of deltaOps) {
-      const adj = store?.adjustAttr?.(sessionKey, uid, op.name, op.expr, { name: who });
-      if (adj) msgs.push(`${adj.attr} ${adj.before} → ${adj.after}`);
+      try {
+        const adj = store?.adjustAttr?.(sessionKey, uid, op.name, op.expr, { name: who });
+        if (adj) msgs.push(`${adj.attr} ${adj.before} → ${adj.after}`);
+      } catch (err) {
+        return { handled: true, publicReply: `⚠️ 调整属性 ${op.name} 失败：${err?.message ?? String(err)}`, critEvent: null };
+      }
     }
     return { handled: true, publicReply: `📇 ${who} 人物卡更新：${msgs.join('；')}`, critEvent: null };
   }
@@ -1135,6 +1147,9 @@ export function handleTrpgCommand({
     }
     const succExpr = scMatch[1];
     const failExpr = scMatch[2];
+    if (succExpr.includes('#') || failExpr.includes('#')) {
+      return { handled: true, publicReply: '⚠️ .sc 理智检定不支持 # 多轮骰表达式，请写如 .sc 1/1d6', critEvent: null };
+    }
     const curSan = scMatch[3] !== undefined ? Number(scMatch[3]) : Number(sheetForWho?.attrs?.san);
     if (!Number.isFinite(curSan) || curSan < 0) {
       return { handled: true, publicReply: '⚠️ 未找到当前 SAN 值，请先 .st san60 或写 .sc 1/1d6 60', critEvent: null };
@@ -1153,7 +1168,12 @@ export function handleTrpgCommand({
     } else if (/^\d+$/.test(lossExpr)) {
       lossVal = Number(lossExpr);
     } else {
-      lossVal = Math.max(0, Number(rollDiceExpression(lossExpr).total) || 0);
+      try {
+        const resLoss = rollDiceExpression(lossExpr);
+        lossVal = Math.max(0, Number(resLoss?.total) || 0);
+      } catch (err) {
+        return { handled: true, publicReply: `⚠️ 理智损失表达式无效：${err?.message ?? String(err)}`, critEvent: null };
+      }
     }
 
     const nextSan = Math.max(0, curSan - lossVal);
