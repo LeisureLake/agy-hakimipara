@@ -308,44 +308,50 @@ export function createUsageAndSystemRoutes(ctx) {
 
           setTimeout(() => {
             void (async () => {
-              try {
-                const ep = await discoverClientLanguageServer({ force: true });
-                if (ep) {
+              const refreshMcp = async () => {
+                try {
+                  const ep = await discoverClientLanguageServer({ force: true });
+                  if (!ep) return;
                   // 仅刷新后台业务 MCP；控制台本身每次读取资源都会按磁盘重新构建，无需自杀重连
-                  for (const sName of [
+                  await Promise.allSettled([
                     'agy-hakimipara_onebot',
                     'agy-hakimipara_onebot-host',
                     'agy-hakimipara_web-search-safe',
-                  ]) {
-                    await callClientLsRpc(ep, 'exa.language_server_pb.LanguageServerService/RefreshMcpServers', { serverName: sName });
-                  }
+                  ].map((sName) => callClientLsRpc(
+                    ep,
+                    'exa.language_server_pb.LanguageServerService/RefreshMcpServers',
+                    { serverName: sName },
+                    3500,
+                  )));
+                } catch {}
+              };
+              await Promise.race([
+                refreshMcp(),
+                new Promise((resolve) => setTimeout(resolve, 4500)),
+              ]);
+
+              if (shouldRecycle) {
+                log('[updater] 在线更新完成，正在平滑退出子进程以便守护器加载新版代码…');
+                try { saveState(); } catch {}
+                try { saveSocialV2State(); } catch {}
+                releaseLock();
+                if (!process.env.QQ_CAT_SIDECAR_MODE) {
+                  try {
+                    const nextBridge = path.join(fs.existsSync(targetPluginDir) ? targetPluginDir : CODE_ROOT, 'src', 'bridge.js');
+                    const bootExpr = `setTimeout(() => { import(${JSON.stringify(pathToFileURL(nextBridge).href)}).catch(() => {}); }, 450);`;
+                    spawnDetached(process.execPath, ['-e', bootExpr], {
+                      cwd: ROOT,
+                      env: { ...process.env, QQ_CAT_DATA_DIR: ROOT },
+                      detached: true,
+                      stdio: 'ignore',
+                      windowsHide: true,
+                    }).unref();
+                  } catch {}
                 }
-              } catch {}
+                process.exit(0);
+              }
             })();
           }, 250);
-
-          if (shouldRecycle) {
-            setTimeout(() => {
-              log('[updater] 在线更新完成，正在平滑退出子进程以便守护器加载新版代码…');
-              try { saveState(); } catch {}
-              try { saveSocialV2State(); } catch {}
-              releaseLock();
-              if (!process.env.QQ_CAT_SIDECAR_MODE) {
-                try {
-                  const nextBridge = path.join(fs.existsSync(targetPluginDir) ? targetPluginDir : CODE_ROOT, 'src', 'bridge.js');
-                  const bootExpr = `setTimeout(() => { import(${JSON.stringify(pathToFileURL(nextBridge).href)}).catch(() => {}); }, 450);`;
-                  spawnDetached(process.execPath, ['-e', bootExpr], {
-                    cwd: ROOT,
-                    env: { ...process.env, QQ_CAT_DATA_DIR: ROOT },
-                    detached: true,
-                    stdio: 'ignore',
-                    windowsHide: true,
-                  }).unref();
-                } catch {}
-              }
-              process.exit(0);
-            }, 900);
-          }
         } catch (err) {
           log('[updater] 在线更新失败:', err?.message ?? err);
           setProgress({

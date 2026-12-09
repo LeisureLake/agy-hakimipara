@@ -1978,19 +1978,25 @@ function renderStickerManageGrid(data) {
     for (const item of items) {
       const card = document.createElement('div');
       const isOff = item.effectiveDisabled === true;
+      const isSelected = stickerMgrSelectedIds.has(item.id);
+      card.className = `sticker-mgr-card${isSelected ? ' is-selected' : ''}`;
       card.style.cssText = `display:flex;flex-direction:column;gap:6px;padding:10px;border-radius:12px;border:1px solid var(--border-subtle);background:var(--surface-sunken);opacity:${isOff ? '0.62' : '1'}`;
 
       const topRow = document.createElement('div');
       topRow.style.cssText = 'display:flex;justify-content:space-between;align-items:center;gap:6px';
       const chkLabel = document.createElement('label');
-      chkLabel.style.cssText = 'display:inline-flex;align-items:center;gap:5px;margin:0;cursor:pointer;font-size:11.5px';
+      chkLabel.style.cssText = 'display:inline-flex;align-items:center;gap:6px;margin:0;cursor:pointer;font-size:11.5px';
       const chk = document.createElement('input');
       chk.type = 'checkbox';
-      chk.style.width = 'auto';
-      chk.checked = stickerMgrSelectedIds.has(item.id);
+      chk.className = 'sticker-select-check';
+      chk.dataset.stickerSelect = '1';
+      chk.title = '勾选以批量操作';
+      chk.setAttribute('aria-label', `勾选表情 ${item.desc || item.id}`);
+      chk.checked = isSelected;
       chk.addEventListener('change', () => {
         if (chk.checked) stickerMgrSelectedIds.add(item.id);
         else stickerMgrSelectedIds.delete(item.id);
+        card.classList.toggle('is-selected', chk.checked);
         updateStickerSelBadge();
       });
       const originLabel = item.origin === 'builtin' ? '内置' : (item.origin === 'user' ? '导入' : 'QQ');

@@ -586,6 +586,19 @@ function Invoke-WxSendKeys([string]$keys, $Ops = $null) {
   [System.Windows.Forms.SendKeys]::SendWait($keys)
 }
 
+function Invoke-WxNativeCtrlV($Ops = $null) {
+  if ($Ops -and $Ops.NativeCtrlV) { & $Ops.NativeCtrlV; return }
+  # 释放 ForceForeground 或用户输入法可能残留的 Alt/Shift 修饰键，用 Win32 keybd_event 原生触发 Ctrl+V
+  [WxWin32Native]::keybd_event(0x12, 0, 2, [UIntPtr]::Zero)
+  [WxWin32Native]::keybd_event(0x10, 0, 2, [UIntPtr]::Zero)
+  Start-Sleep -Milliseconds 20
+  [WxWin32Native]::keybd_event(0x11, 0, 0, [UIntPtr]::Zero)
+  [WxWin32Native]::keybd_event(0x56, 0, 0, [UIntPtr]::Zero)
+  Start-Sleep -Milliseconds 20
+  [WxWin32Native]::keybd_event(0x56, 0, 2, [UIntPtr]::Zero)
+  [WxWin32Native]::keybd_event(0x11, 0, 2, [UIntPtr]::Zero)
+}
+
 function Invoke-WxSleep([int]$ms, $Ops = $null) {
   if ($Ops -and $Ops.SleepMs) { & $Ops.SleepMs $ms; return }
   if ($ms -gt 0) { Start-Sleep -Milliseconds $ms }
@@ -857,8 +870,27 @@ function Send-ToFocusedInput([IntPtr]$expectHwnd, $winEl, $editEl, [string]$expe
     }
     $normActual = ($afterPaste -replace "`r`n", "`n").Trim()
     $normExpect = ($txt -replace "`r`n", "`n").Trim()
+    if ([string]::IsNullOrWhiteSpace($normActual)) {
+      # 首次 SendKeys('^v') 被吞键时，重聚焦并用 Win32 原生 keybd_event 重发 Ctrl+V
+      try { $editEl.Focus() } catch {}
+      Invoke-WxSleep -Ms 40 -Ops $Ops
+      Set-WxClipboardText -txt $txt -Ops $Ops
+      Invoke-WxSleep -Ms 40 -Ops $Ops
+      Invoke-WxNativeCtrlV -Ops $Ops
+      Invoke-WxSleep -Ms 150 -Ops $Ops
+      Assert-TargetContext -expectHwnd $expectHwnd -editEl $editEl -expectChat $expectChat -isDetached $isDetached -RequireFocused -Ops $Ops
+      $afterPaste = $editEl.TryGetValue()
+      if ($null -eq $afterPaste) {
+        throw "原生重试粘贴后仍无法读取输入框内容进行校验，已中止发送: $expectChat"
+      }
+      $normActual = ($afterPaste -replace "`r`n", "`n").Trim()
+    }
     if ($normActual -ne $normExpect) {
-      throw "粘贴后输入框文本校验不匹配（疑似存在残留内容或切窗），已中止发送: $expectChat"
+      $actualPreview = ($normActual -replace "`n", '\n')
+      if ($actualPreview.Length -gt 80) { $actualPreview = $actualPreview.Substring(0, 80) + '...' }
+      $expectPreview = ($normExpect -replace "`n", '\n')
+      if ($expectPreview.Length -gt 80) { $expectPreview = $expectPreview.Substring(0, 80) + '...' }
+      throw "粘贴后输入框文本校验不匹配（疑似存在残留内容或切窗），实际='$actualPreview'，期望='$expectPreview'，已中止发送: $expectChat"
     }
     & $submitWxInput
     Invoke-WxSleep -Ms 120 -Ops $Ops

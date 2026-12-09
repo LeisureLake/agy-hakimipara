@@ -7734,7 +7734,7 @@ test('phase-2 agy-daily-schedule: 动态人设日程生成、工作室穿搭场�
       { readBody: async () => ({}), sendJson: (o, code = 200) => { stOut = o; stCode = code; } },
     );
     assert.equal(stOut?.ok, true);
-    assert.equal(stOut?.today?.date, todayStr);
+    assert.equal(stOut?.today?.date, getBeijingParts(Date.now(), 0).dateStr);
 
     const { createSocialV2MediaRoutes } = await import('../src/routes/social-v2-media.js');
     const mediaHandle = createSocialV2MediaRoutes({
@@ -7753,7 +7753,7 @@ test('phase-2 agy-daily-schedule: 动态人设日程生成、工作室穿搭场�
       { readBody: async () => ({}), sendJson: (o) => { v2View = o; } },
     );
     assert.equal(v2View?.ok, true);
-    assert.equal(v2View?.day?.date, todayStr);
+    assert.equal(v2View?.day?.date, getBeijingParts(Date.now(), 0).dateStr);
   } finally {
     try { fs.rmSync(tmpRoot, { recursive: true, force: true, maxRetries: 5, retryDelay: 40 }); } catch {}
   }
@@ -8840,14 +8840,15 @@ test('live-translate: 实时围观思考中译多路容错、LRU缓存、纯中�
   assert.equal(r1.payload.translated, true);
   assert.equal(r1.payload.cached, false);
   assert.equal(r1.payload.text, '你好，这是一只猫的思考过程');
-  assert.equal(fetchedUrls.length, 1);
+  const hitsAfterFirst = fetchedUrls.length;
+  assert.ok(hitsAfterFirst >= 1 && hitsAfterFirst <= 2);
 
   // 2. 二次相同英文命中 LRU 缓存，不发上游请求
   const r2 = await callTranslate({ text: 'Analyzing the user message carefully before replying.' });
   assert.equal(r2.payload.translated, true);
   assert.equal(r2.payload.cached, true);
   assert.equal(r2.payload.text, '你好，这是一只猫的思考过程');
-  assert.equal(fetchedUrls.length, 1);
+  assert.equal(fetchedUrls.length, hitsAfterFirst);
 
   // 3. 主通道 clients5 失败时自动降级到 translate.googleapis.com
   clients5ShouldFail = true;
@@ -9569,4 +9570,215 @@ test('agy-image-studio openai-compat models probe: 读取 /v1/models、生图模
   assert.match(htmlSrc, /id="studioOpenAiModelsList"/);
   assert.match(jsSrc, /\/api\/ref-images\/openai-models/);
   assert.match(jsSrc, /studioOpenAiModelSelect/);
+});
+
+test('issue #16 分群冒泡：只调度选中的白名单群、管理员私聊独立、逐群保存与白名单联动清理', async () => {
+  const bridgeSrc = fs.readFileSync(path.join(process.cwd(), 'src', 'bridge.js'), 'utf8');
+  const from = bridgeSrc.indexOf('  function isGroupInProactiveSelection(');
+  const to = bridgeSrc.indexOf('    st.proactiveTimer.unref?.();', from);
+  assert.ok(from >= 0 && to > from);
+  const timers = new Map();
+  const states = new Map();
+  const cfg = {
+    ownerQQ: '30001',
+    allow: { groups: [10001, '10002'], private: [] },
+    proactiveGroupIds: [],
+    socialV2: { proactive: { enabled: true, ownerPrivateEnabled: true, probability: 1 } },
+  };
+  const wakes = [];
+  const sandbox = {
+    cfg,
+    currentMode: 'reserved2',
+    socialV2: { paused: false },
+    parsePlatformKey: (k) => {
+      const m = /^(?:(qq|wechat):)?(group|private):(\d+)$/i.exec(String(k || '').trim());
+      if (!m) return null;
+      return { platform: (m[1] || 'qq').toLowerCase(), kind: m[2].toLowerCase(), id: m[3], explicit: Boolean(m[1]) };
+    },
+    isOwnerQqSessionKey: (k) => k === 'qq:private:30001' || k === 'private:30001',
+    resolveSessionWakeOverrideV2: () => null,
+    isSessionAllowedInCurrentMode: (k) => {
+      const m = /(?:qq:)?(group|private):(\d+)/.exec(String(k || ''));
+      if (!m) return false;
+      if (m[1] === 'private') return m[2] === '30001';
+      return cfg.allow.groups.some((g) => String(g) === m[2]);
+    },
+    convKey: (kind, id, platform = 'qq') => `${platform}:${kind}:${id}`,
+    getSocialV2State(key) {
+      if (!states.has(key)) states.set(key, {});
+      return states.get(key);
+    },
+    setTimeout(cb) { const handle = { unref() {} }; timers.set(handle, cb); return handle; },
+    ensureWakeableV2() {},
+    isConversationBusyV2: () => false,
+    boundedTimerDelay: (n) => n,
+    log() {},
+    sendWakePromptV2: async (key) => { wakes.push(key); },
+  };
+  vm.runInNewContext(bridgeSrc.slice(from, bridgeSrc.indexOf('\n  }', to) + 4) + '\nMath.random = () => 0;', sandbox);
+  sandbox.syncProactiveTimersV2();
+  assert.deepEqual([...states.keys()], ['qq:private:30001']);
+  cfg.proactiveGroupIds = ['10001', '99999'];
+  sandbox.syncProactiveTimersV2();
+  sandbox.scheduleProactiveCheckV2('qq:group:10002');
+  sandbox.scheduleProactiveCheckV2('qq:private:30002');
+  assert.deepEqual([...states.keys()], ['qq:private:30001', 'qq:group:10001']);
+  const groupState = states.get('qq:group:10001');
+  timers.get(groupState.proactiveTimer)();
+  assert.deepEqual(wakes, ['qq:group:10001']);
+  cfg.socialV2.proactive.enabled = false;
+  timers.get(groupState.proactiveTimer)();
+  assert.equal(groupState.proactiveTimer, null);
+  timers.get(states.get('qq:private:30001').proactiveTimer)();
+  assert.deepEqual(wakes, ['qq:group:10001', 'qq:private:30001']);
+  cfg.socialV2.proactive.enabled = true;
+  sandbox.syncProactiveTimersV2();
+  cfg.proactiveGroupIds = [];
+  timers.get(groupState.proactiveTimer)();
+  assert.equal(groupState.proactiveTimer, null);
+  assert.equal(wakes.length, 2);
+
+  // 路由逐群保存/撤销/失败回滚/白名单删群联动
+  const routeCfg = { allow: { groups: [10001, '10002'], private: [] }, proactiveGroupIds: [], socialV2: { proactive: { enabled: false } } };
+  let disk = structuredClone(routeCfg);
+  const scheduled = [];
+  const cancelled = [];
+  let failWrite = false;
+  const router = createConsoleAdminRoutes({
+    cfg: routeCfg,
+    ROOT: '.',
+    log() {},
+    reconcileSessionPolicies() {},
+    seedContactsCacheFromDisk() {},
+    resolveSessionDisplayMeta: () => ({ groupName: '测试群' }),
+    readConfigObject: () => structuredClone(disk),
+    atomicWriteJson(_p, value) {
+      if (failWrite) throw new Error('write failed');
+      disk = structuredClone(value);
+    },
+    scheduleProactiveCheckV2: (k) => scheduled.push(k),
+    cancelProactiveCheckV2: (k) => cancelled.push(k),
+  });
+  const call = async (body, endpoint = '/api/whitelist/proactive-groups') => {
+    let reply;
+    const matched = await router(
+      { method: body ? 'POST' : 'GET', headers: {} },
+      {},
+      new URL(endpoint, 'http://localhost'),
+      { readBody: async () => body, sendJson: (val) => { reply = val; } },
+    );
+    assert.equal(matched, true);
+    return reply;
+  };
+  assert.deepEqual((await call()).groups.map((g) => g.enabled), [false, false]);
+  await Promise.all(['10001', '10002'].map((groupId) => call({ groupId, enabled: true })));
+  assert.deepEqual(disk.proactiveGroupIds.sort(), ['10001', '10002']);
+  assert.equal((await call()).masterEnabled, false);
+  await call({ groupId: '10001', enabled: false });
+  assert.deepEqual((await call()).groups.map((g) => g.enabled), [false, true]);
+  assert.deepEqual(scheduled, ['qq:group:10001', 'qq:group:10002']);
+  assert.equal((await call({ groupId: '99999', enabled: true })).ok, false);
+  assert.equal((await call({ groupId: '10001', enabled: 'false' })).ok, false);
+  failWrite = true;
+  await assert.rejects(call({ groupId: '10002', enabled: false }), /write failed/);
+  assert.deepEqual(routeCfg.proactiveGroupIds, ['10002']);
+  failWrite = false;
+  await call({ allow: { groups: [10001] } }, '/api/whitelist');
+  assert.deepEqual(disk.proactiveGroupIds, []);
+  assert.ok(cancelled.includes('qq:group:10002'));
+  assert.deepEqual((await call()).groups.map((g) => g.id), ['10001']);
+
+  const htmlSrc = fs.readFileSync(path.join(process.cwd(), 'public', 'console.html'), 'utf8');
+  const socialJs = fs.readFileSync(path.join(process.cwd(), 'public', 'views', 'social-v2.js'), 'utf8');
+  const routerJs = fs.readFileSync(path.join(process.cwd(), 'public', 'views', 'router.js'), 'utf8');
+  assert.match(htmlSrc, /id="v2GroupProactivePage"/);
+  assert.match(socialJs, /data-open-proactive-groups/);
+  assert.match(socialJs, /openProactiveGroups/);
+  assert.match(routerJs, /closeProactiveGroups/);
+});
+
+test('win-uia.ps1 增强: 原生 keybd_event Ctrl+V 重试与实际/期望对照报错', () => {
+  const psSrc = fs.readFileSync(path.join(process.cwd(), 'sidecars', 'wechat-bridge', 'win-uia.ps1'), 'utf8');
+  assert.match(psSrc, /function Invoke-WxNativeCtrlV/);
+  assert.match(psSrc, /keybd_event\(0x11,\s*0,\s*0/);
+  assert.match(psSrc, /实际='\$actualPreview'，期望='\$expectPreview'/);
+});
+
+test('issue #18 长期记忆 qq: 前缀兼容、L0 历史跨前缀连续、wechat 严格隔离与画像 aliases_json 注入', async () => {
+  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'hakimi-i18-'));
+  let mem = null;
+  try {
+    mem = createSqliteMemoryEngine({ stateDir: tmpDir });
+    const now = Date.now();
+    // 旧版裸 group:20001 的 L1 事实 + L0 历史
+    mem.addFact({ scope: 'group:20001', category: '偏好', ownerUid: '5501', content: '阿明最喜欢冰美式不加糖', importance: 4 });
+    mem.recordEvent({ scope: 'group:20001', groupId: '20001', userId: '5501', nickname: '阿明', text: '旧前缀历史消息：今天喝了冰美式', ts: now - 5000 });
+    // 新版 qq:group:20001 的 L0 历史
+    mem.recordEvent({ scope: 'qq:group:20001', groupId: '20001', userId: '5501', nickname: '阿明', text: '新前缀历史消息：晚上打排位', ts: now - 1000 });
+    // 同数字 ID 微信群必须严格隔离
+    mem.addFact({ scope: 'wechat:group:20001', category: '偏好', ownerUid: '5501', content: '微信群专属秘密约定不能串到QQ', importance: 5 });
+    mem.recordEvent({ scope: 'wechat:group:20001', groupId: '20001', userId: '5501', nickname: '微信阿明', text: '微信群历史隔离测试文本', ts: now - 2000 });
+    mem.upsertProfile({
+      groupId: '20001',
+      userId: '5501',
+      nickname: '阿明',
+      relation: '熟人',
+      aliases: ['明哥', '大明白'],
+      summary: '咖啡重度爱好者',
+      affinity: 35,
+    });
+
+    const recalled = mem.recall({ scope: 'qq:group:20001', query: '冰美式', ownerUid: '5501', limit: 6 });
+    assert.ok(recalled.some((f) => f.content.includes('冰美式不加糖')), 'qq:group 应召回旧版 group: 下的 L1 事实');
+    assert.equal(recalled.some((f) => f.content.includes('微信群专属')), false, 'wechat:group 不得泄露到 qq:group');
+
+    const asyncRecalled = await mem.recallAsync({ scope: 'qq:group:20001', query: '冰美式', ownerUid: '5501', embedFn: async () => [0.1, 0.2] });
+    assert.ok(asyncRecalled.some((f) => f.content.includes('冰美式不加糖')));
+    assert.equal(asyncRecalled.some((f) => f.content.includes('微信群专属')), false);
+
+    const histSearch = mem.searchHistory({ scope: 'qq:group:20001', query: '历史消息' });
+    assert.equal(histSearch.ok, true);
+    assert.equal(histSearch.items.length, 2, 'searchHistory 应连续查到新旧 QQ 前缀下的两条历史');
+    assert.equal(histSearch.items.some((x) => x.text.includes('微信群历史')), false);
+
+    const histPage = mem.listHistoryPage({ scope: 'group:20001', limit: 10 });
+    assert.equal(histPage.items.length, 2);
+    const oldEvent = histPage.items.find((x) => x.text.includes('旧前缀'));
+    assert.ok(oldEvent?.id);
+    const ctxRes = mem.getHistoryContext({ scope: 'qq:group:20001', eventId: oldEvent.id, before: 2, after: 2 });
+    assert.equal(ctxRes.ok, true);
+    assert.equal(ctxRes.items.length, 2, 'getHistoryContext 应能跨越新旧 QQ 前缀拼接上下文');
+
+    // 私聊 L0 历史也兼容互通
+    mem.recordEvent({ scope: 'qq:private:5501', groupId: 'private', userId: '5501', nickname: '阿明', text: '新私聊记录', ts: now });
+    const privHist = mem.listHistoryPage({ scope: 'private:5501', limit: 10 });
+    assert.equal(privHist.items.length, 1);
+
+    const inj = mem.buildPromptInjection({ scope: 'qq:group:20001', query: '冰美式', speakerId: '5501' });
+    assert.match(inj, /称呼:明哥\/大明白/);
+    assert.match(inj, /冰美式不加糖/);
+  } finally {
+    try { mem?.close?.(); } catch {}
+    try { fs.rmSync(tmpDir, { recursive: true, force: true, maxRetries: 5, retryDelay: 40 }); } catch {}
+  }
+});
+
+test('issue #17 热更新 MCP 刷新顺序、agentTokenOk 裸 key 解析与私聊报错拦截', () => {
+  const usageSrc = fs.readFileSync(path.join(process.cwd(), 'src', 'routes', 'usage-and-system.js'), 'utf8');
+  const exitPos = usageSrc.indexOf('process.exit(0);');
+  const racePos = usageSrc.indexOf('Promise.race([');
+  assert.ok(racePos > 0 && exitPos > racePos, 'process.exit(0) 必须在 await Promise.race([refreshMcp(), ...]) 之后执行');
+
+  const bridgeSrc = fs.readFileSync(path.join(process.cwd(), 'src', 'bridge.js'), 'utf8');
+  assert.match(bridgeSrc, /const agentTokenOk = \(key, token\) => \{[\s\S]{0,400}resolveSessionPlatform\(key\)/);
+  assert.match(bridgeSrc, /looksLikeInternalSummary[\s\S]{0,300}发送失败[\s\S]{0,200}agent\\s\*token/);
+
+  const mcpSrc = fs.readFileSync(path.join(process.cwd(), 'src', 'mcp-onebot-safe.js'), 'utf8');
+  assert.equal(mcpSrc.includes("'会话 key，格式 group:群号 或 private:QQ号'"), false, 'MCP schema 应更新为带 qq: 前缀示例');
+
+  // 活跃群聊 lively 概率提升至 0.3，思考中译接入国内 Bing CN 通道
+  assert.match(bridgeSrc, /lively:\s*Object\.freeze\(\{[\s\S]{0,220}probability:\s*0\.3,/);
+  const liveRouteSrc = fs.readFileSync(path.join(process.cwd(), 'src', 'routes', 'sessions-and-live.js'), 'utf8');
+  assert.match(liveRouteSrc, /function translateChunkViaBingCn/);
+  assert.match(liveRouteSrc, /name:\s*'bing-cn'/);
 });

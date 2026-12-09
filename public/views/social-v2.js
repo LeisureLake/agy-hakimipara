@@ -966,7 +966,7 @@ const V2_HUB_CATS = [
 ];
 const V2_HUB_COST_LABEL = { high: '高耗', mid: '中耗', low: '低耗', zero: '0 Token' };
 const V2_HUB_FEATURES = [
-  { id: 'proactive', cat: 'trigger', name: '群聊主动冒泡', cost: 'high', short: '冷场后按概率主动开话题', desc: '群里安静一段时间后按概率主动开话题，最像活人但最费额度。', el: 'v2ProactiveEnabled', body: (on) => ({ proactive: { enabled: on } }) },
+  { id: 'proactive', cat: 'trigger', name: '群聊主动冒泡', cost: 'high', short: '在已开启的群里按概率主动开话题', desc: '在已开启的群里，冷场一段时间后按概率主动开话题。点右侧齿轮按白名单群独立开关。', el: 'v2ProactiveEnabled', body: (on) => ({ proactive: { enabled: on } }) },
   { id: 'proactiveOwner', cat: 'trigger', name: '管理员私聊主动搭话', cost: 'mid', short: '私聊冷场后主动找你搭话', desc: '仅在你（ownerQQ）的 QQ 私聊冷场一段时间后主动找你聊天或问候近况，不打扰其他好友，可独立于群聊冒泡开启。', el: 'v2ProactiveOwnerPrivate', body: (on) => ({ proactive: { ownerPrivateEnabled: on } }) },
   { id: 'preSleep', cat: 'trigger', name: '结束前蹲守', cost: 'high', short: '回合结束前等一下续话', desc: '回合结束前多等一会儿看有没有人接话，对话更连贯但会拉长占用。', el: 'v2PreSleepWaitEnabled', body: (on) => ({ wake: { preSleepWaitEnabled: on } }) },
   { id: 'recQuestion', cat: 'trigger', name: '提问唤醒', cost: 'mid', short: '群里有人提问时主动唤醒', desc: '群里出现疑似提问时也唤醒猫猫回答。', el: 'v2RecQuestion', body: (on) => ({ wake: { recommendedQuestion: on } }) },
@@ -1064,6 +1064,7 @@ function v2HubCardHtml(f) {
   return `<div class="v2-feat${on ? '' : ' is-off'}" data-feat-id="${esc(f.id)}">`
     + `<div class="v2-feat-main"><div class="v2-feat-top">${title}<span class="v2-feat-cost ${f.cost}">${V2_HUB_COST_LABEL[f.cost] || ''}</span></div>`
     + `<div class="v2-feat-desc-row"><div class="v2-feat-desc" title="${esc(descStr)}">${esc(shortStr)}</div>${infoTag}</div><div class="v2-feat-extra"></div></div>`
+    + (f.id === 'proactive' ? '<button type="button" class="v2-group-gear" data-open-proactive-groups aria-label="分群主动冒泡设置" title="按群独立设置主动冒泡" aria-controls="v2GroupProactivePage"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linejoin="round" aria-hidden="true"><path d="m10 2-.5 2.4-2 .9-2.2-.8-2 3.5L5 9.6v2.8L3.3 14l2 3.5 2.2-.8 2 .9.5 2.4h4l.5-2.4 2-.9 2.2.8 2-3.5-1.7-1.6V9.6L20.7 8l-2-3.5-2.2.8-2-.9L14 2z"/><circle cx="12" cy="11" r="3"/></svg></button>' : '')
     + `<label class="v2-switch" title="${on ? '点击关闭' : '点击开启'}"><input type="checkbox" role="switch" aria-checked="${on ? 'true' : 'false'}" data-feat-toggle="${esc(f.id)}"${on ? ' checked' : ''} aria-label="${esc(f.name)}"><span></span></label>`
     + '</div>';
 }
@@ -1321,6 +1322,89 @@ document.getElementById('v2HubTabs')?.addEventListener('click', (ev) => {
   v2HubTab = btn.dataset.hubTab;
   renderV2FeatureHub({ animate: true });
 });
+
+const proactiveGroupsApi = '/api/whitelist/proactive-groups';
+const proactiveGroupWrites = new Set();
+let proactiveGroupPageVersion = 0;
+
+async function openProactiveGroups() {
+  const version = ++proactiveGroupPageVersion;
+  const hub = document.getElementById('v2FeatureHub');
+  const page = document.getElementById('v2GroupProactivePage');
+  const status = document.getElementById('v2GroupProactiveStatus');
+  const list = document.getElementById('v2GroupProactiveList');
+  if (!hub || !page || !status || !list) return;
+  hub.hidden = true;
+  page.hidden = false;
+  list.replaceChildren();
+  status.textContent = '正在读取群白名单…';
+  document.getElementById('v2GroupProactiveBack')?.focus({ preventScroll: true });
+  window.animateSubPanel?.(page);
+  try {
+    await Promise.allSettled([...proactiveGroupWrites]);
+    const r = await api(proactiveGroupsApi);
+    if (version !== proactiveGroupPageVersion) return;
+    if (!r?.ok) throw new Error(r?.error || '读取失败');
+    if (!Array.isArray(r.groups) || !r.groups.length) {
+      status.textContent = '群白名单为空。请先到「群聊与好友」添加白名单群聊。';
+      return;
+    }
+    status.textContent = r.masterEnabled
+      ? '只在下方已开启的群里主动冒泡（即时保存生效）。'
+      : '总开关已关闭。可预先选群，打开「群聊主动冒泡」总开关后生效。';
+    list.innerHTML = r.groups.map(({ id, name, enabled }) =>
+      `<div class="v2-feat${enabled ? '' : ' is-off'}"><div class="v2-feat-main"><strong>${esc(name || ('群 ' + id))}</strong>`
+      + `<div class="v2-feat-desc">${esc(name ? `群号 ${id}` : id)}</div>`
+      + `</div><label class="v2-switch" title="${enabled ? '点击关闭' : '点击开启'}"><input type="checkbox" role="switch" aria-checked="${enabled ? 'true' : 'false'}" data-proactive-group="${esc(id)}" aria-label="${esc((name || '群') + ' ' + id + ' 主动冒泡')}"${enabled ? ' checked' : ''}><span></span></label></div>`
+    ).join('');
+    window.staggerRevealCards?.(Array.from(list.children).slice(0, 24), { baseDelay: 0, stepMs: 20, maxDelay: 180 });
+  } catch (err) {
+    if (version === proactiveGroupPageVersion) status.textContent = '读取群白名单失败：' + (err?.message ?? err);
+  }
+}
+
+function closeProactiveGroups(restoreFocus = true) {
+  ++proactiveGroupPageVersion;
+  const page = document.getElementById('v2GroupProactivePage');
+  const hub = document.getElementById('v2FeatureHub');
+  if (page) page.hidden = true;
+  if (hub) hub.hidden = false;
+  if (restoreFocus && hub) {
+    window.animateSubPanel?.(hub);
+    hub.querySelector('[data-open-proactive-groups]')?.focus({ preventScroll: true });
+  }
+}
+
+async function saveProactiveGroup(input) {
+  const enabled = input.checked;
+  input.disabled = true;
+  input.setAttribute('aria-checked', String(enabled));
+  input.closest('.v2-feat')?.classList.toggle('is-off', !enabled);
+  try {
+    const r = await api(proactiveGroupsApi, 'POST', { groupId: input.dataset.proactiveGroup, enabled });
+    if (!r?.ok) throw new Error(r?.error || '保存失败');
+    showConsoleToast(enabled ? '✅ 已开启该群主动冒泡' : '⏸ 已关闭该群主动冒泡');
+  } catch (err) {
+    input.checked = !enabled;
+    input.setAttribute('aria-checked', String(!enabled));
+    input.closest('.v2-feat')?.classList.toggle('is-off', enabled);
+    showConsoleToast('❌ 分群主动冒泡保存失败：' + (err?.message ?? err));
+  } finally {
+    input.disabled = false;
+  }
+}
+
+document.getElementById('v2HubBody')?.addEventListener('click', (ev) => {
+  if (ev.target.closest('[data-open-proactive-groups]')) void openProactiveGroups();
+});
+document.getElementById('v2GroupProactiveBack')?.addEventListener('click', () => closeProactiveGroups());
+document.getElementById('v2GroupProactiveList')?.addEventListener('change', (ev) => {
+  const input = ev.target.closest('[data-proactive-group]');
+  if (!input) return;
+  const write = saveProactiveGroup(input);
+  proactiveGroupWrites.add(write);
+  void write.finally(() => proactiveGroupWrites.delete(write));
+});
 document.getElementById('v2HubFilters')?.addEventListener('click', (ev) => {
   const btn = ev.target.closest('[data-hub-filter]');
   if (!btn) return;
@@ -1379,12 +1463,14 @@ for (const id of ['v2MessageMergeWaitSec', 'v2MessageMergeMaxWaitSec']) {
 }
 // 高级参数里直接改源开关时，同步刷新功能卡片状态。
 document.getElementById('section-social-v2')?.addEventListener('change', (ev) => {
-  if (ev.target?.closest?.('#v2FeatureHub')) return;
+  if (ev.target?.closest?.('#v2FeatureHub, #v2GroupProactivePage')) return;
   if (ev.target?.type === 'checkbox') renderV2FeatureHub();
 });
 
 // 一级 3 标签切换（唤醒与频率 / 功能与工具开关 / 高级行为参数）
 function setV2MainTab(targetTab) {
+  const gpPage = document.getElementById('v2GroupProactivePage');
+  if (gpPage && !gpPage.hidden) closeProactiveGroups(false);
   document.querySelectorAll('#v2MainTabs [data-v2-main-tab]').forEach((b) => {
     const active = b.dataset.v2MainTab === targetTab;
     b.classList.toggle('is-active', active);

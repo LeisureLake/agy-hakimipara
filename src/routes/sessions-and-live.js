@@ -88,6 +88,75 @@ async function translateChunkViaGoogleApis(chunk, fetchFn) {
   throw new Error('googleapis invalid payload');
 }
 
+let bingCnSessionCache = null; // { ig, iid, key, token, cookie, expiresAt }
+const BING_CN_UA = 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36';
+
+async function fetchBingCnTranslatorSession(fetchFn, { force = false } = {}) {
+  const now = Date.now();
+  if (!force && bingCnSessionCache && bingCnSessionCache.expiresAt > now) {
+    return bingCnSessionCache;
+  }
+  const page = await fetchFn('https://cn.bing.com/translator', {
+    headers: { 'user-agent': BING_CN_UA },
+    signal: AbortSignal.timeout(4500),
+  });
+  if (!page?.ok) throw new Error(`bing-cn page HTTP ${page?.status || 'err'}`);
+  const html = await page.text();
+  const ig = html.match(/IG:"([^"]+)"/)?.[1] || '';
+  const params = html.match(/params_AbusePreventionHelper\s*=\s*\[(\d+),"([^"]+)"/)
+    || html.match(/params_RichTranslateHelper\s*=\s*\[(\d+),"([^"]+)"/);
+  const iid = html.match(/data-iid="(translator\.\d+)"/)?.[1] || 'translator.5028';
+  const rawSetCookie = typeof page.headers?.getSetCookie === 'function' ? page.headers.getSetCookie() : [];
+  const cookie = Array.isArray(rawSetCookie) ? rawSetCookie.map((c) => String(c).split(';')[0]).filter(Boolean).join('; ') : '';
+  if (!ig || !params) throw new Error('bing-cn missing token');
+  bingCnSessionCache = {
+    ig,
+    iid,
+    key: params[1],
+    token: params[2],
+    cookie,
+    expiresAt: now + 5 * 60_000,
+  };
+  return bingCnSessionCache;
+}
+
+async function translateChunkViaBingCn(chunk, fetchFn) {
+  const directFn = fetchFn === proxyAwareFetch ? fetch : fetchFn;
+  for (let attempt = 0; attempt < 2; attempt += 1) {
+    const sess = await fetchBingCnTranslatorSession(directFn, { force: attempt > 0 });
+    const url = `https://cn.bing.com/ttranslatev3?isVertical=1&IG=${encodeURIComponent(sess.ig)}&IID=${encodeURIComponent(sess.iid)}.1`;
+    const headers = {
+      'content-type': 'application/x-www-form-urlencoded',
+      'user-agent': BING_CN_UA,
+      referer: 'https://cn.bing.com/translator',
+      origin: 'https://cn.bing.com',
+      ...(sess.cookie ? { cookie: sess.cookie } : {}),
+    };
+    const res = await directFn(url, {
+      method: 'POST',
+      headers,
+      body: new URLSearchParams({
+        fromLang: 'en',
+        text: String(chunk || ''),
+        to: 'zh-Hans',
+        token: sess.token,
+        key: sess.key,
+      }),
+      signal: AbortSignal.timeout(4500),
+    });
+    if ((res?.status === 401 || res?.status === 403) && attempt === 0) {
+      bingCnSessionCache = null;
+      continue;
+    }
+    if (!res?.ok) throw new Error(`bing-cn HTTP ${res?.status || 'err'}`);
+    const data = await res.json();
+    const translated = String(data?.[0]?.translations?.[0]?.text || '').trim();
+    if (!translated) throw new Error('bing-cn empty translation');
+    return translated;
+  }
+  throw new Error('bing-cn auth retry failed');
+}
+
 async function translateChunkViaMyMemory(chunk, fetchFn) {
   const part = String(chunk || '').slice(0, 480);
   const url = `https://api.mymemory.translated.net/get?q=${encodeURIComponent(part)}&langpair=en|zh-CN`;
@@ -103,6 +172,7 @@ async function translateChunkViaMyMemory(chunk, fetchFn) {
 
 async function translateThinkingMultiProvider(text, fetchFn = proxyAwareFetch) {
   const providers = [
+    { name: 'bing-cn', maxChunk: 900, fn: translateChunkViaBingCn },
     { name: 'clients5', maxChunk: 1200, fn: translateChunkViaClients5 },
     { name: 'googleapis', maxChunk: 1200, fn: translateChunkViaGoogleApis },
     { name: 'mymemory', maxChunk: 480, fn: translateChunkViaMyMemory },

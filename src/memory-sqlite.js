@@ -845,6 +845,25 @@ export function createSqliteMemoryEngine({ stateDir = '', affectionConfig = DEFA
     };
   }
 
+  function expandQqCompatibleScopes(scope = '') {
+    const sc = String(scope || '').trim();
+    if (!sc) return [];
+    if (/^wechat:/i.test(sc)) return [sc];
+    const qqPrefixed = /^qq:(group|private):(\d{1,24})$/i.exec(sc);
+    if (qqPrefixed) {
+      const kind = qqPrefixed[1].toLowerCase();
+      const id = qqPrefixed[2];
+      return [`qq:${kind}:${id}`, `${kind}:${id}`];
+    }
+    const bare = /^(group|private):(\d{1,24})$/i.exec(sc);
+    if (bare) {
+      const kind = bare[1].toLowerCase();
+      const id = bare[2];
+      return [`${kind}:${id}`, `qq:${kind}:${id}`];
+    }
+    return [sc];
+  }
+
   function validateHistoryScope(scope = '') {
     const sc = String(scope || '').trim();
     return /^(?:(?:qq|wechat):)?(group|private):\d{1,24}$/i.test(sc) ? sc : '';
@@ -863,6 +882,8 @@ export function createSqliteMemoryEngine({ stateDir = '', affectionConfig = DEFA
     if (closed) return { ok: false, error: 'closed', items: [] };
     const sc = validateHistoryScope(scope);
     if (!sc) return { ok: false, error: 'invalid_scope', items: [] };
+    const compatScopes = expandQqCompatibleScopes(sc);
+    const scopePlaceholders = compatScopes.map(() => '?').join(', ');
 
     const q = String(query ?? '').trim();
     const cleanSender = String(sender ?? '').trim().slice(0, 40);
@@ -872,8 +893,8 @@ export function createSqliteMemoryEngine({ stateDir = '', affectionConfig = DEFA
     const lim = Math.min(50, Math.max(1, Math.round(Number(limit) || 15)));
     const off = Math.max(0, Math.round(Number(offset) || 0));
 
-    const baseClauses = ['e.scope = ?'];
-    const baseParams = [sc];
+    const baseClauses = [`e.scope IN (${scopePlaceholders})`];
+    const baseParams = [...compatScopes];
     if (cleanUid) {
       baseClauses.push('e.user_id = ?');
       baseParams.push(cleanUid);
@@ -976,8 +997,10 @@ export function createSqliteMemoryEngine({ stateDir = '', affectionConfig = DEFA
     if (!Number.isSafeInteger(anchorId) || anchorId <= 0) {
       return { ok: false, error: 'invalid_event_id', items: [] };
     }
+    const compatScopes = expandQqCompatibleScopes(sc);
+    const scopePlaceholders = compatScopes.map(() => '?').join(', ');
 
-    const anchor = db.prepare(`SELECT * FROM raw_events WHERE id = ? AND scope = ?`).get(anchorId, sc);
+    const anchor = db.prepare(`SELECT * FROM raw_events WHERE id = ? AND scope IN (${scopePlaceholders})`).get(anchorId, ...compatScopes);
     if (!anchor) {
       return { ok: false, error: 'event_not_found_in_scope', items: [] };
     }
@@ -987,10 +1010,10 @@ export function createSqliteMemoryEngine({ stateDir = '', affectionConfig = DEFA
     const befLim = Math.min(20, Math.max(0, Number.isFinite(rawBef) ? Math.round(rawBef) : 6));
     const aftLim = Math.min(20, Math.max(0, Number.isFinite(rawAft) ? Math.round(rawAft) : 6));
     const prevRows = befLim > 0
-      ? db.prepare(`SELECT * FROM raw_events WHERE scope = ? AND id < ? ORDER BY id DESC LIMIT ?`).all(sc, anchorId, befLim).reverse()
+      ? db.prepare(`SELECT * FROM raw_events WHERE scope IN (${scopePlaceholders}) AND id < ? ORDER BY id DESC LIMIT ?`).all(...compatScopes, anchorId, befLim).reverse()
       : [];
     const nextRows = aftLim > 0
-      ? db.prepare(`SELECT * FROM raw_events WHERE scope = ? AND id > ? ORDER BY id ASC LIMIT ?`).all(sc, anchorId, aftLim)
+      ? db.prepare(`SELECT * FROM raw_events WHERE scope IN (${scopePlaceholders}) AND id > ? ORDER BY id ASC LIMIT ?`).all(...compatScopes, anchorId, aftLim)
       : [];
 
     return {
@@ -1005,13 +1028,15 @@ export function createSqliteMemoryEngine({ stateDir = '', affectionConfig = DEFA
     if (closed) return { ok: false, error: 'closed', items: [] };
     const sc = validateHistoryScope(scope);
     if (!sc) return { ok: false, error: 'invalid_scope', items: [] };
+    const compatScopes = expandQqCompatibleScopes(sc);
+    const scopePlaceholders = compatScopes.map(() => '?').join(', ');
 
     const lim = Math.min(50, Math.max(1, Math.round(Number(limit) || 20)));
     const bId = Math.max(0, Math.round(Number(beforeId) || 0));
     const bTs = Math.max(0, Number(beforeTs) || 0);
 
-    const clauses = ['scope = ?'];
-    const params = [sc];
+    const clauses = [`scope IN (${scopePlaceholders})`];
+    const params = [...compatScopes];
     if (bId > 0) {
       clauses.push('id < ?');
       params.push(bId);
@@ -1927,7 +1952,9 @@ export function createSqliteMemoryEngine({ stateDir = '', affectionConfig = DEFA
     const isPrivate = /^(?:(?:qq|wechat):)?private:/i.test(String(scope || ''));
     const allowDm = Boolean(includeDm || isPrivate);
     const cleanOwner = String(ownerUid || '').trim();
-    const scopes = scope && scope !== 'global' ? [scope, 'global'] : ['global'];
+    const scopes = scope && scope !== 'global'
+      ? [...new Set([...expandQqCompatibleScopes(scope), 'global'])]
+      : ['global'];
     const placeholders = scopes.map(() => '?').join(', ');
     const visClause = allowDm ? '1 = 1' : "(COALESCE(f.visibility, 'public') <> 'dm' AND f.scope NOT LIKE 'private:%' AND f.scope NOT LIKE '%:private:%')";
     const visClausePlain = allowDm ? '1 = 1' : "(COALESCE(visibility, 'public') <> 'dm' AND scope NOT LIKE 'private:%' AND scope NOT LIKE '%:private:%')";
@@ -2059,7 +2086,9 @@ export function createSqliteMemoryEngine({ stateDir = '', affectionConfig = DEFA
     const isPrivate = /^(?:(?:qq|wechat):)?private:/i.test(String(scope || ''));
     const allowDm = Boolean(includeDm || isPrivate);
     const cleanOwner = String(ownerUid || '').trim();
-    const scopes = scope && scope !== 'global' ? [scope, 'global'] : ['global'];
+    const scopes = scope && scope !== 'global'
+      ? [...new Set([...expandQqCompatibleScopes(scope), 'global'])]
+      : ['global'];
     const placeholders = scopes.map(() => '?').join(', ');
     const visClause = allowDm ? '1 = 1' : "(COALESCE(f.visibility, 'public') <> 'dm' AND f.scope NOT LIKE 'private:%' AND f.scope NOT LIKE '%:private:%')";
     const ownerClause = (isPrivate && cleanOwner) ? `OR (f.owner_uid = ? AND f.archived = 0 AND ${visClause})` : '';
@@ -2128,7 +2157,7 @@ export function createSqliteMemoryEngine({ stateDir = '', affectionConfig = DEFA
     );
   }
 
-  function buildPromptInjection({ scope = '', query = '', speakerId = '', maxChars = 420, recordTrace = false, precomputedFacts = null } = {}) {
+  function buildPromptInjection({ scope = '', query = '', speakerId = '', maxChars = 640, recordTrace = false, precomputedFacts = null } = {}) {
     if (closed) return '';
     const sc = String(scope || '');
     const gm = /^(?:(?:qq|wechat):)?(group|private):(\d+)$/i.exec(sc);
@@ -2185,6 +2214,7 @@ export function createSqliteMemoryEngine({ stateDir = '', affectionConfig = DEFA
         if (crossProf) prof = crossProf;
       }
       if (prof) {
+        const aliases = safeParseJsonArray(prof.aliases_json, 6);
         const tags = safeParseJsonArray(prof.tags_json, 8);
         const jokes = safeParseJsonArray(prof.jokes_json, 4);
         const affScore = roundAffectionScore(prof.affinity);
@@ -2199,9 +2229,10 @@ export function createSqliteMemoryEngine({ stateDir = '', affectionConfig = DEFA
           const nick = prof.dm_nickname || prof.nickname || uid;
           const rel = prof.dm_relation || prof.relation;
           const sum = prof.dm_summary || prof.summary;
-          if (sum || rel || hasMeaningfulAffection || tags.length) {
+          if (sum || rel || hasMeaningfulAffection || tags.length || aliases.length) {
             const desc = [
               nick,
+              aliases.length ? `称呼:${aliases.slice(0, 4).join('/')}` : '',
               rel ? `关系:${rel}` : '',
               affLine,
               tags.length ? `兴趣:${tags.slice(0, 3).join('/')}` : '',
@@ -2209,9 +2240,10 @@ export function createSqliteMemoryEngine({ stateDir = '', affectionConfig = DEFA
             ].filter(Boolean).join(' · ');
             lines.push(`- [私聊画像] ${desc}`);
           }
-        } else if (prof.summary || prof.relation || hasMeaningfulAffection || tags.length || jokes.length) {
+        } else if (prof.summary || prof.relation || hasMeaningfulAffection || tags.length || jokes.length || aliases.length) {
           const desc = [
             prof.nickname || uid,
+            aliases.length ? `称呼:${aliases.slice(0, 4).join('/')}` : '',
             prof.relation ? `关系:${prof.relation}` : '',
             affLine,
             tags.length ? `兴趣:${tags.slice(0, 3).join('/')}` : '',
@@ -2225,7 +2257,7 @@ export function createSqliteMemoryEngine({ stateDir = '', affectionConfig = DEFA
     if (!lines.length) return '';
     const header = isPrivate ? '【L1/L2 私聊与跨场景记忆召回】' : '【L1/L2 分层长期记忆召回】';
     const rawText = `${header}\n${lines.join('\n')}`;
-    const cap = Math.max(150, Math.min(1200, Number(maxChars) || 420));
+    const cap = Math.max(150, Math.min(1200, Number(maxChars) || 640));
     const finalText = rawText.length <= cap ? rawText : `${rawText.slice(0, cap - 1)}…`;
     if (recordTrace) {
       try {
@@ -2499,8 +2531,15 @@ export function createSqliteMemoryEngine({ stateDir = '', affectionConfig = DEFA
   function getGroupMemory(scope = 'global') {
     if (closed) return { scope, summary: '', updatedAt: 0 };
     const sc = String(scope || 'global').trim() || 'global';
-    const row = db.prepare(`SELECT scope, summary, updated_at FROM group_memories WHERE scope = ?`).get(sc);
-    return row ? { scope: row.scope, summary: row.summary || '', updatedAt: row.updated_at || 0 } : { scope: sc, summary: '', updatedAt: 0 };
+    const compatScopes = expandQqCompatibleScopes(sc);
+    const scopePlaceholders = compatScopes.map(() => '?').join(', ');
+    const row = db.prepare(`
+      SELECT scope, summary, updated_at FROM group_memories
+      WHERE scope IN (${scopePlaceholders})
+      ORDER BY (CASE WHEN summary <> '' THEN 0 ELSE 1 END), updated_at DESC
+      LIMIT 1
+    `).get(...compatScopes);
+    return row ? { scope: sc, summary: row.summary || '', updatedAt: row.updated_at || 0 } : { scope: sc, summary: '', updatedAt: 0 };
   }
 
   function saveGroupMemory({ scope = 'global', summary = '', nowMs = Date.now() } = {}) {
@@ -2518,15 +2557,17 @@ export function createSqliteMemoryEngine({ stateDir = '', affectionConfig = DEFA
   function getGroupDetail(scope = 'global') {
     if (closed) return { ok: false };
     const sc = String(scope || 'global').trim() || 'global';
+    const compatScopes = expandQqCompatibleScopes(sc);
+    const scopePlaceholders = compatScopes.map(() => '?').join(', ');
     const meta = getGroupMemory(sc);
     const facts = db.prepare(`
-      SELECT * FROM memory_facts WHERE scope = ? AND archived = 0 AND COALESCE(visibility, 'public') <> 'dm'
+      SELECT * FROM memory_facts WHERE scope IN (${scopePlaceholders}) AND archived = 0 AND COALESCE(visibility, 'public') <> 'dm'
       ORDER BY importance DESC, updated_at DESC LIMIT 120
-    `).all(sc);
+    `).all(...compatScopes);
     const archivedFacts = db.prepare(`
-      SELECT * FROM memory_facts WHERE scope = ? AND archived = 1
+      SELECT * FROM memory_facts WHERE scope IN (${scopePlaceholders}) AND archived = 1
       ORDER BY updated_at DESC LIMIT 80
-    `).all(sc);
+    `).all(...compatScopes);
     return {
       ok: true,
       scope: sc,

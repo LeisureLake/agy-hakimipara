@@ -811,8 +811,8 @@ export function createConsoleAdminRoutes(ctx) {
       if (requestedMode === 'reserved2') {
         for (const key of ctx.socialV2.conversations.keys()) {
           ctx.setupSleepTimerV2(key);
-          ctx.scheduleProactiveCheckV2(key);
         }
+        ctx.syncProactiveTimersV2?.();
         log('控制台：模式进入二代仿真模式，重建有限睡眠定时器');
       }
       log(`控制台：模式已设置为 ${requestedMode}${next.closedAgentPreset ? `（closed-agent preset: ${next.closedAgentPreset}）` : ''}${dshSynced ? '' : ' [仅本地，DSH 未同步]'}`);
@@ -1377,6 +1377,56 @@ export function createConsoleAdminRoutes(ctx) {
     }
 
     // ── 白名单可视化编辑 ──────────────────────────────────────────────────
+    if (url.pathname === '/api/whitelist/proactive-groups' && req.method === 'GET') {
+      ctx.seedContactsCacheFromDisk();
+      const rawGroups = Array.isArray(cfg.allow?.groups) ? cfg.allow.groups.map(String) : [];
+      const curSelected = Array.isArray(cfg.proactiveGroupIds) ? cfg.proactiveGroupIds.map(String) : [];
+      const groups = [...new Set(rawGroups)].map((id) => {
+        const lookupKey = /^(?:qq|wechat):group:/i.test(id) ? id : `qq:group:${id}`;
+        const meta = ctx.resolveSessionDisplayMeta(lookupKey) || ctx.resolveSessionDisplayMeta(`group:${id}`);
+        const enabled = curSelected.includes(id)
+          || (/^\d+$/.test(id) && curSelected.includes(`qq:group:${id}`))
+          || (/^qq:group:(\d+)$/i.test(id) && curSelected.includes(id.slice(9)));
+        return {
+          id,
+          name: meta?.groupName || '',
+          enabled,
+        };
+      });
+      sendJson({ ok: true, masterEnabled: cfg.socialV2?.proactive?.enabled === true, groups });
+      return true;
+    }
+    if (url.pathname === '/api/whitelist/proactive-groups' && req.method === 'POST') {
+      const body = await readBody();
+      const id = String(body?.groupId ?? '').trim();
+      const allowGroups = Array.isArray(cfg.allow?.groups) ? cfg.allow.groups.map(String) : [];
+      if (!id || !allowGroups.includes(id) || typeof body?.enabled !== 'boolean') {
+        sendJson({ ok: false, error: '请选择当前白名单中的群并指定开关状态' }, 400);
+        return true;
+      }
+      const selected = new Set(Array.isArray(cfg.proactiveGroupIds) ? cfg.proactiveGroupIds.map(String) : []);
+      if (body.enabled) selected.add(id);
+      else {
+        selected.delete(id);
+        if (/^\d+$/.test(id)) selected.delete(`qq:group:${id}`);
+        if (/^qq:group:(\d+)$/i.test(id)) selected.delete(id.slice(9));
+      }
+      const configFile = path.join(ROOT, 'config.json');
+      const file = readConfigObject(configFile);
+      file.proactiveGroupIds = [...selected];
+      atomicWriteJson(configFile, file);
+      cfg.proactiveGroupIds = file.proactiveGroupIds;
+      const targetKeys = /^(?:qq|wechat):group:/i.test(id)
+        ? [id, ...(id.toLowerCase().startsWith('qq:group:') ? [`group:${id.slice(9)}`] : [])]
+        : [`qq:group:${id}`, `group:${id}`];
+      if (!body.enabled) {
+        for (const k of targetKeys) ctx.cancelProactiveCheckV2(k);
+      } else {
+        ctx.scheduleProactiveCheckV2(targetKeys[0]);
+      }
+      sendJson({ ok: true, enabled: body.enabled });
+      return true;
+    }
     if (req.method === 'GET' && url.pathname === '/api/whitelist') {
       sendJson({ allow: cfg.allow ?? { private: [], groups: [] }, deny: cfg.deny ?? { private: [], groups: [] }, ownerQQ: cfg.ownerQQ ?? null });
       return true;
@@ -1412,7 +1462,25 @@ export function createConsoleAdminRoutes(ctx) {
       file.allow = allow;
       file.deny = deny;
       file.ownerQQ = ownerQQ;
+      const allowedGroups = new Set(allow.groups.map(String));
+      const curProactive = Array.isArray(cfg.proactiveGroupIds) ? cfg.proactiveGroupIds.map(String) : [];
+      const removed = curProactive.filter((id) => !allowedGroups.has(id));
+      if (removed.length) {
+        file.proactiveGroupIds = curProactive.filter((id) => allowedGroups.has(id));
+      }
       atomicWriteJson(configFile, file);
+      if (removed.length) {
+        cfg.proactiveGroupIds = file.proactiveGroupIds;
+        for (const id of removed) {
+          if (/^(?:qq|wechat):group:/i.test(id)) {
+            ctx.cancelProactiveCheckV2(id);
+            if (id.toLowerCase().startsWith('qq:group:')) ctx.cancelProactiveCheckV2(`group:${id.slice(9)}`);
+          } else {
+            ctx.cancelProactiveCheckV2(`qq:group:${id}`);
+            ctx.cancelProactiveCheckV2(`group:${id}`);
+          }
+        }
+      }
       cfg.allow = { private: allow.private, groups: allow.groups };
       cfg.deny = { private: deny.private, groups: deny.groups };
       cfg.ownerQQ = ownerQQ;

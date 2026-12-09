@@ -451,7 +451,7 @@ async function legacyReadToolAllowed() {
   return String(status?.mode ?? '') === 'closed-agent';
 }
 
-const server = new McpServer({ name: 'onebot-safe', version: '3.0.11' });
+const server = new McpServer({ name: 'onebot-safe', version: '3.0.12' });
 
 // ── 工具开关必须在**注册期**生效，而不是只在校验期 ──────────────────────────
 //
@@ -790,7 +790,7 @@ server.tool(
   'qq_get_group_members',
   '列出指定群的成员（只读）：QQ 号、昵称、群名片。等特定的人、要 @ 某个人、或需要确认谁在群里时用；QQ 号取返回里的 userId。只返回白名单群，且只读取桥接允许的会话。',
   {
-    key: z.string().describe('会话 key，格式 group:群号'),
+    key: z.string().describe('会话 key，格式 qq:group:群号（仅支持群聊）'),
     token: z.string().optional().describe('会话令牌（见唤醒提示中的【会话令牌】；closed-agent 模式不需要）'),
     limit: z.number().optional().describe('最多返回多少成员，默认 50，最大 100')
   },
@@ -917,7 +917,7 @@ server.tool(
   'qq_get_prompt',
   '查看当前二代仿真模式的提示词/角色/推荐值/可用工具/当前唤醒配置（只读）。',
   {
-    key: z.string().describe('会话 key，格式 group:群号 或 private:QQ号'),
+    key: z.string().describe('会话 key，格式 qq:group:群号、qq:private:QQ号 或 wechat:group:ID（原样透传唤醒消息里的会话 key）'),
     token: z.string().describe('会话令牌（见唤醒提示中的【会话令牌】）'),
     section: z.enum(['all', 'role', 'config', 'memory']).optional().describe('按需只读取指定分块，避免单次返回过长被截断：回顾角色卡/人设请传 "role"；查唤醒与工具配置传 "config"；查会话记忆传 "memory"；默认 "all"')
   },
@@ -936,7 +936,7 @@ server.tool(
   'qq_get_unread_messages',
   '查看未读消息，不自动标记已读。大量积压或快照 partial=true 时，用 afterSeq=readThroughSeq 从水位后按时间顺序补读；从最早未读开始传 0。',
   {
-    key: z.string().describe('会话 key，格式 group:群号 或 private:QQ号'),
+    key: z.string().describe('会话 key，格式 qq:group:群号、qq:private:QQ号 或 wechat:group:ID（原样透传唤醒消息里的会话 key）'),
     token: z.string().describe('会话令牌（见唤醒提示中的【会话令牌】）'),
     limit: z.number().optional().describe('最多返回条数，默认 30，最大 100'),
     afterSeq: z.number().int().nonnegative().max(Number.MAX_SAFE_INTEGER).optional().describe('读取本地 seq 大于此水位的最早一页；省略则沿用返回最新一页的旧行为')
@@ -955,7 +955,7 @@ server.tool(
   'qq_get_recent_messages',
   '查看指定会话的最近消息（只读），支持 offset 扩大范围；若需按关键词/发言人/时间翻查更早历史聊天，请使用 qq_search_history / qq_get_history_context。',
   {
-    key: z.string().describe('会话 key，格式 group:群号 或 private:QQ号'),
+    key: z.string().describe('会话 key，格式 qq:group:群号、qq:private:QQ号 或 wechat:group:ID（原样透传唤醒消息里的会话 key）'),
     token: z.string().describe('会话令牌（见唤醒提示中的【会话令牌】）'),
     limit: z.number().optional().describe('最多返回条数，默认 20，最大 100'),
     offset: z.number().optional().describe('跳过最近 N 条，用于向前翻看更早消息，默认 0')
@@ -986,7 +986,7 @@ server.tool(
   'qq_search_history',
   '在当前会话的更早历史聊天记录中按关键词、发言人或时间范围分页检索（只读，严格单会话隔离）。命中后可拿条目的 id 传给 qq_get_history_context 查看前后完整上下文。',
   {
-    key: z.string().describe('会话 key，格式 group:群号 或 private:QQ号'),
+    key: z.string().describe('会话 key，格式 qq:group:群号、qq:private:QQ号 或 wechat:group:ID（原样透传唤醒消息里的会话 key）'),
     token: z.string().describe('会话令牌（见唤醒提示中的【会话令牌】）'),
     query: z.string().optional().describe('检索关键词（可选；省略时按时间倒序浏览历史记录）'),
     sender: z.string().optional().describe('按发言人昵称模糊过滤（可选）'),
@@ -1022,7 +1022,7 @@ server.tool(
   'qq_get_history_context',
   '按历史消息 eventId 还原前后上下文对话，或传 beforeId/limit 沿时间轴继续向前翻页查老聊天（只读，严格单会话隔离）。',
   {
-    key: z.string().describe('会话 key，格式 group:群号 或 private:QQ号'),
+    key: z.string().describe('会话 key，格式 qq:group:群号、qq:private:QQ号 或 wechat:group:ID（原样透传唤醒消息里的会话 key）'),
     token: z.string().describe('会话令牌（见唤醒提示中的【会话令牌】）'),
     eventId: z.number().optional().describe('来自 qq_search_history 的历史消息 id；传入时返回该条前后的对话上下文'),
     before: z.number().optional().describe('与 eventId 配合：锚点前取几条，默认 6，最大 20'),
@@ -1049,7 +1049,7 @@ server.tool(
 server.tool(
   'qq_social_state',
   '查看指定会话的二代仿真状态：WakeConfig、未读数、上次唤醒原因、上次发言时间等（只读）。',
-  { key: z.string().describe('会话 key，格式 group:群号 或 private:QQ号'), token: z.string().describe('会话令牌（见唤醒提示中的【会话令牌】）') },
+  { key: z.string().describe('会话 key，格式 qq:group:群号、qq:private:QQ号 或 wechat:group:ID（原样透传唤醒消息里的会话 key）'), token: z.string().describe('会话令牌（见唤醒提示中的【会话令牌】）') },
   async ({ key, token }) => {
     try {
       const data = await agentApi(`/api/socialV2/state?key=${encodeURIComponent(key)}`, { headers: { 'x-agent-token': token } });
@@ -1064,7 +1064,7 @@ server.tool(
   'qq_mark_read',
   '将指定会话已查看的未读消息标记为已读。throughSeq 使用最近读取结果的 readThroughSeq，避免清除读取后才到达的新消息；省略 throughSeq 会按旧行为清空当前全部未读，因此推荐始终带上水位。注意：每次设置潜水/下一次唤醒前，桥接要求先用 qq_wait_for_messages(timeoutMs=300000) 完成一次沉睡前观察：5 分钟内没人说话可 mark_read 收尾沉睡；期间有人发新消息则先查看 newMessages，判断不需要你参与也可直接 mark_read 收尾；若你参与了回复，则下次想睡需重新等待观察窗口。',
   {
-    key: z.string().describe('会话 key，格式 group:群号 或 private:QQ号'),
+    key: z.string().describe('会话 key，格式 qq:group:群号、qq:private:QQ号 或 wechat:group:ID（原样透传唤醒消息里的会话 key）'),
     token: z.string().describe('会话令牌（见唤醒提示中的【会话令牌】）'),
     throughSeq: z.number().int().nonnegative().max(Number.MAX_SAFE_INTEGER).optional().describe('本次确认已读的消息水位，使用已查看结果中的 readThroughSeq；不会清除更晚到达的消息')
   },
@@ -1082,7 +1082,7 @@ server.tool(
   'qq_set_wake_config',
   '设置指定会话的二代唤醒条件（仅支持无限潜水 + 条件触发，已移除有限定时自唤醒闹钟）：可配置 mode（diving/active）与触发条件（@、名字、关键词、提问、拍一拍、概率、anyMessage、指定成员 speakerIds）。若同时传入 throughSeq 可一步完成标已读收尾；普通回复优先直接用 qq_send_message(throughSeq=...) 一步收尾，无需额外调用本工具。',
   {
-    key: z.string().describe('会话 key，格式 group:群号 或 private:QQ号'),
+    key: z.string().describe('会话 key，格式 qq:group:群号、qq:private:QQ号 或 wechat:group:ID（原样透传唤醒消息里的会话 key）'),
     token: z.string().describe('会话令牌（见唤醒提示中的【会话令牌】）'),
     throughSeq: z.number().int().nonnegative().max(Number.MAX_SAFE_INTEGER).optional().describe('可同时确认已读：使用已查看结果中的 readThroughSeq，省去额外 qq_mark_read；不传则只设置唤醒配置。若 markRead 工具被关闭，该水位会被忽略，本工具只设置唤醒配置'),
     config: z.object({
@@ -1164,7 +1164,7 @@ server.tool(
   'qq_send_message',
   '统一发送工具（强烈推荐一步到位用法）：可发一条或多条文字，同时可顺带传 stickerId 配发一张独立气泡表情包，并传 throughSeq（快照里的 readThroughSeq）一步完成已读收尾（无需再额外调用 qq_send_sticker 与 qq_mark_read，大幅节省回合步数）。二代仿真模式专用。注意：字符串=一条消息，数组=多条消息；每个字符串内部不要用空格分隔中文短句；只有指向非最新消息时才需传 replyToMessageId 引用。',
   {
-    key: z.string().describe('会话 key，格式 group:群号 或 private:QQ号'),
+    key: z.string().describe('会话 key，格式 qq:group:群号、qq:private:QQ号 或 wechat:group:ID（原样透传唤醒消息里的会话 key）'),
     token: z.string().describe('会话令牌（见唤醒提示中的【会话令牌】）'),
     messages: z.union([z.string(), z.array(z.string()).min(1)]).describe('要发送的内容：字符串=一条；数组=分多条'),
     throughSeq: z.union([z.number(), z.string()]).optional().describe('推荐必传：顺带确认已读的水位 readThroughSeq（见唤醒快照），发完即自动完成本轮已读收尾，免去再调 qq_mark_read'),
@@ -1234,7 +1234,7 @@ server.tool(
   'qq_adjust_affection',
   '独立调整指定会话目标成员的六级好感度（-20~100：不喜/正常/熟悉/亲近/亲密/思慕）。平时若发文字回复，优先直接在 qq_send_message 中顺带传 affectionDelta 一步完成；仅在不回文字直接潜水扣分、只发表情包/拍一拍或需对多位群友分别评估时调用本工具。后端自带高好感阻尼防崩与条目锁定保护。',
   {
-    key: z.string().describe('会话 key，格式 group:群号 或 private:QQ号'),
+    key: z.string().describe('会话 key，格式 qq:group:群号、qq:private:QQ号 或 wechat:group:ID（原样透传唤醒消息里的会话 key）'),
     token: z.string().describe('会话令牌（见唤醒提示中的【会话令牌】）'),
     delta: z.number().min(-10).max(10).describe('好感度变动值（推荐 -8 ~ +6，支持 0.5 步进）'),
     reason: z.string().min(1).max(100).describe('好感度变动简短原因（如“真诚帮忙解答”“无礼刷屏挑衅”“熟人玩梗斗嘴”）'),
@@ -1267,7 +1267,7 @@ if (cfg.socialV2?.tools?.sendPoke !== false) {
     'qq_send_poke',
     '发送 QQ 拍一拍（群聊/私聊）。适合用“戳一下”代替一句废话、提醒对方、自然回应别人的拍一拍，或偶尔主动戳一下正在聊的人/熟人——这样更拟真；但别频繁，真人不会一直戳人。群聊必须传 targetUserId（要拍的群友 QQ 号，可从 qq_get_active_members / qq_get_message_detail 的 userId 获取）；私聊可不传 targetUserId（默认拍当前私聊对象）。reserved2 下必须携带会话令牌 token，发送会受桥接白名单与发送频率限制。',
     {
-      key: z.string().describe('会话 key，格式 group:群号 或 private:QQ号'),
+      key: z.string().describe('会话 key，格式 qq:group:群号、qq:private:QQ号 或 wechat:group:ID（原样透传唤醒消息里的会话 key）'),
       token: z.string().describe('会话令牌（见唤醒提示中的【会话令牌】）'),
       targetUserId: z.union([z.number(), z.string()]).optional().describe('要拍的群友 QQ 号（群聊必填；私聊可选）')
     },
@@ -1292,7 +1292,7 @@ if (cfg.socialV2?.tools?.reactEmoji !== false) {
     'qq_react_emoji',
     '对指定 QQ 消息贴表情回应（类似点赞/哈哈/吃瓜，不发送新消息，也不打断群聊）。适合不想发言时随手互动，或认同群友发言。messageId 支持真实 QQ message_id 或最近消息里的 seq；常见表情 ID 示例：76(赞)、66(爱心)、14(微笑)、5(流泪)、176(点赞)、128077(👍)、128514(😂)。需协议端支持（如 NapCat / LLOneBot）。',
     {
-      key: z.string().describe('会话 key，格式 group:群号 或 private:QQ号'),
+      key: z.string().describe('会话 key，格式 qq:group:群号、qq:private:QQ号 或 wechat:group:ID（原样透传唤醒消息里的会话 key）'),
       token: z.string().describe('会话令牌（见唤醒提示中的【会话令牌】）'),
       messageId: z.union([z.number(), z.string()]).describe('目标消息 ID（真实 messageId 或消息序号 seq）'),
       emojiId: z.union([z.number(), z.string()]).describe('QQ 表情 ID 或 Unicode 码点数字（如 76、66、128077、128514）'),
@@ -1324,7 +1324,7 @@ if (cfg.socialV2?.tools?.recallMessage !== false) {
     'qq_recall_message',
     '撤回机器人自己近期发出的 QQ 消息。安全限制：仅允许撤回你自己刚刚发出的消息（从 qq_get_my_recent_messages / 返回的 messageIds 获取），严禁尝试撤回群友消息。',
     {
-      key: z.string().describe('会话 key，格式 group:群号 或 private:QQ号'),
+      key: z.string().describe('会话 key，格式 qq:group:群号、qq:private:QQ号 或 wechat:group:ID（原样透传唤醒消息里的会话 key）'),
       token: z.string().describe('会话令牌（见唤醒提示中的【会话令牌】）'),
       messageId: z.union([z.number(), z.string()]).describe('要撤回的自己刚发出的消息 messageId 或序号 seq')
     },
@@ -1351,7 +1351,7 @@ server.tool(
   'qq_wait_for_messages',
   '等待分两种用途。首答前已读消息、只想确认有没有补充：用 purpose="reply"，按最后来信时间补足 quietMs 静默，已安静足够就立即返回；读取/思考时新到的消息也会返回，新消息重算静默。timeoutMs 是最长预算，不要求等满；预算到但 quiet=false 不代表对方已说完。此用途绝不代替沉睡前观察。等对方继续说、等回复或睡前观察：用默认 purpose="messages"；先等新消息，收到后才按 quietMs 等静默，没有新消息会等到 timeoutMs，单传 quietMs 不会缩短总等待。静默下限由后台配置，默认 10000ms。**返回里的 canSleepNow / countsAsObservation / hint 直接告诉你现在能不能收尾、该用多大的 timeoutMs——照它做，不要反复试**：canSleepNow=true 就可以直接 mark_read / set_wake_config；false 时按 hint 给的 timeoutMs 一次等满（更短的等待不算沉睡前观察，满足不了闸门）。直接看 newMessages、unreadCount 和 readThroughSeq，返回消息无需重复查询；仍有未展示未读才补读。决定潜水/收尾时才用默认用途加 timeoutMs=300000 完成沉睡前观察，不能把 5 分钟观察放在首答之前；短等待不能代替。全程无人说话返回 preSleepWaitSatisfied=true；观察期间来了新消息返回 preSleepWaitObserved=true，读后不需参与可收尾，参与回复则下次收尾重新观察。',
   {
-    key: z.string().describe('会话 key，格式 group:群号 或 private:QQ号'),
+    key: z.string().describe('会话 key，格式 qq:group:群号、qq:private:QQ号 或 wechat:group:ID（原样透传唤醒消息里的会话 key）'),
     token: z.string().describe('会话令牌（见唤醒提示中的【会话令牌】）'),
     purpose: z.enum(['messages', 'reply']).optional().describe('默认 messages：等新消息/回复/睡前观察；reply：回复前短静默，计入最后来信后已过去的时间，绝不授予睡前观察资格'),
     timeoutMs: z.number().optional().describe('等待预算毫秒数，默认 30000、最大 600000；reply 达到静默即返回，不必等满；沉睡前观察用 messages 并传 300000'),
@@ -1379,7 +1379,7 @@ server.tool(
   'qq_report_feedback',
   '向控制台/管理端反馈 AI 遇到的问题、困惑或需要管理员介入的情况。',
   {
-    key: z.string().describe('会话 key，格式 group:群号 或 private:QQ号'),
+    key: z.string().describe('会话 key，格式 qq:group:群号、qq:private:QQ号 或 wechat:group:ID（原样透传唤醒消息里的会话 key）'),
     token: z.string().describe('会话令牌（见唤醒提示中的【会话令牌】）'),
     level: z.enum(['info', 'warning', 'error']).optional().describe('反馈级别，默认 info'),
     message: z.string().describe('反馈内容')
@@ -1402,7 +1402,7 @@ server.tool(
   'qq_get_my_recent_messages',
   '查看自己最近发过的消息（只读），避免重复/保持人设。',
   {
-    key: z.string().describe('会话 key，格式 group:群号 或 private:QQ号'),
+    key: z.string().describe('会话 key，格式 qq:group:群号、qq:private:QQ号 或 wechat:group:ID（原样透传唤醒消息里的会话 key）'),
     token: z.string().describe('会话令牌（见唤醒提示中的【会话令牌】）'),
     limit: z.number().optional().describe('最多返回条数，默认 10，最大 50')
   },
@@ -1420,7 +1420,7 @@ server.tool(
   'qq_get_message_detail',
   '按 message_id / 本地 seq 查看单条消息的发送者、引用信息与正文（只读）。注意：正文最多返回 200 字符，textTruncated=true 表示被截断，这里不是读取长消息全文的入口。',
   {
-    key: z.string().describe('会话 key，格式 group:群号 或 private:QQ号'),
+    key: z.string().describe('会话 key，格式 qq:group:群号、qq:private:QQ号 或 wechat:group:ID（原样透传唤醒消息里的会话 key）'),
     token: z.string().describe('会话令牌（见唤醒提示中的【会话令牌】）'),
     messageId: z.union([z.number(), z.string()]).describe('要查看的消息 id（QQ 消息 id 可能为负数）')
   },
@@ -1438,7 +1438,7 @@ server.tool(
   'qq_get_active_members',
   '查看最近活跃成员列表（只读），帮助判断话题参与者。',
   {
-    key: z.string().describe('会话 key，格式 group:群号 或 private:QQ号'),
+    key: z.string().describe('会话 key，格式 qq:group:群号、qq:private:QQ号 或 wechat:group:ID（原样透传唤醒消息里的会话 key）'),
     token: z.string().describe('会话令牌（见唤醒提示中的【会话令牌】）'),
     limit: z.number().optional().describe('最多返回人数，默认 10，最大 20')
   },
@@ -1456,7 +1456,7 @@ server.tool(
   'qq_memory_append',
   '记录一条轻量记忆：activeTopic=进行中的话题；pendingThought=你想说但还没说的话；memberImpression=对某位群友的印象。记忆会持久化，并在后续唤醒/qq_get_prompt 中自动出现。',
   {
-    key: z.string().describe('会话 key，格式 group:群号 或 private:QQ号'),
+    key: z.string().describe('会话 key，格式 qq:group:群号、qq:private:QQ号 或 wechat:group:ID（原样透传唤醒消息里的会话 key）'),
     token: z.string().describe('会话令牌（见唤醒提示中的【会话令牌】）'),
     category: z.enum(['activeTopic', 'pendingThought', 'memberImpression']).describe('记忆类别'),
     content: z.string().describe('记忆内容，例如话题、想说的话、对某人的印象标签'),
@@ -1486,7 +1486,7 @@ server.tool(
   'qq_memory_query',
   '查看当前会话的轻量记忆：进行中的话题、你想说但还没说的话、对群友的印象（只读）。',
   {
-    key: z.string().describe('会话 key，格式 group:群号 或 private:QQ号'),
+    key: z.string().describe('会话 key，格式 qq:group:群号、qq:private:QQ号 或 wechat:group:ID（原样透传唤醒消息里的会话 key）'),
     token: z.string().describe('会话令牌（见唤醒提示中的【会话令牌】）'),
     category: z.enum(['activeTopic', 'pendingThought', 'memberImpression']).optional().describe('可选：只看某一类记忆')
   },
@@ -1506,7 +1506,7 @@ server.tool(
   'qq_memory_remove',
   '删除一条轻量记忆：activeTopic/pendingThought 用 content 匹配原文删除；memberImpression 用 target 参数指定群友名字删除。',
   {
-    key: z.string().describe('会话 key，格式 group:群号 或 private:QQ号'),
+    key: z.string().describe('会话 key，格式 qq:group:群号、qq:private:QQ号 或 wechat:group:ID（原样透传唤醒消息里的会话 key）'),
     token: z.string().describe('会话令牌（见唤醒提示中的【会话令牌】）'),
     category: z.enum(['activeTopic', 'pendingThought', 'memberImpression']).describe('记忆类别'),
     content: z.string().optional().describe('要删除的话题/想法原文（memberImpression 不需要）'),
@@ -1530,7 +1530,7 @@ server.tool(
   'qq_memory_clear',
   '清空轻量记忆：不传 category 清空全部；传 activeTopic/pendingThought/memberImpression 只清空对应类别。',
   {
-    key: z.string().describe('会话 key，格式 group:群号 或 private:QQ号'),
+    key: z.string().describe('会话 key，格式 qq:group:群号、qq:private:QQ号 或 wechat:group:ID（原样透传唤醒消息里的会话 key）'),
     token: z.string().describe('会话令牌（见唤醒提示中的【会话令牌】）'),
     category: z.enum(['activeTopic', 'pendingThought', 'memberImpression']).optional().describe('要清空的类别，缺省清空全部')
   },
@@ -1552,7 +1552,7 @@ server.tool(
   'qq_slang_query',
   '查看当前已确认的群聊黑话/梗/网络表达（只读）。返回已确认词条列表和格式化黑话表；遇到不熟悉的词可先查这里，再决定是否搜索/使用。',
   {
-    key: z.string().describe('会话 key，格式 group:群号 或 private:QQ号'),
+    key: z.string().describe('会话 key，格式 qq:group:群号、qq:private:QQ号 或 wechat:group:ID（原样透传唤醒消息里的会话 key）'),
     token: z.string().min(1).describe('会话令牌（见唤醒提示中的【会话令牌】）'),
     q: z.string().optional().describe('可选搜索词，按词条/含义/用法/示例过滤')
   },
@@ -1571,7 +1571,7 @@ server.tool(
   'qq_slang_submit',
   '把你在群里经常看到但不确定含义/用法的陌生词、黑话、梗或网络表达提交给管理员筛选。提交后进入候选库，管理员确认后会被写入黑话提示词，成为你后续可查询和使用的记忆。',
   {
-    key: z.string().describe('会话 key，格式 group:群号 或 private:QQ号'),
+    key: z.string().describe('会话 key，格式 qq:group:群号、qq:private:QQ号 或 wechat:group:ID（原样透传唤醒消息里的会话 key）'),
     token: z.string().describe('会话令牌（见唤醒提示中的【会话令牌】）'),
     content: z.string().describe('要提交的陌生词/黑话/梗（最多 50 字）'),
     context: z.string().optional().describe('可选：你是在什么语境/哪条消息里看到的，帮助管理员判断')
@@ -1596,7 +1596,7 @@ if (cfg.socialV2?.tools?.getImages !== false) {
     'qq_get_message_images',
     '获取指定 QQ 消息中的图片/表情，并直接以图像内容返回给模型（视觉模型可“看懂”）。当消息文本里出现 [图片]、[表情] 或 hasMedia=true 时调用。支持一条消息里的多张图片/表情；二代模式下必须携带会话令牌。**动图（GIF/动态表情）会被桥接抽帧拼成多格图再给你**：说明里会写「动图 N 帧/…s，已抽 X 帧拼成 A×B 网格，行优先 左上→右下」——按格子顺序理解动作即可，不要把它当成一张九宫格照片；没有这类说明就是静态图。体积过大的图会被自动缩放/重编码，说明里会给出原始尺寸与体积；如果真的压不到可用体积，返回里会直接写明原因（例如「超过上限」），此时如实告诉对方你看不到，不要编造画面。',
     {
-      key: z.string().describe('会话 key，格式 group:群号 或 private:QQ号'),
+      key: z.string().describe('会话 key，格式 qq:group:群号、qq:private:QQ号 或 wechat:group:ID（原样透传唤醒消息里的会话 key）'),
       messageId: z.union([z.number(), z.string()]).describe('要查看的消息 id（QQ 消息 id 可为负数；二代也可用本地 seq）'),
       token: z.string().optional().describe('二代会话令牌（reserved2 下必填，见唤醒提示中的【会话令牌】）')
     },
@@ -1652,7 +1652,7 @@ if (cfg.socialV2?.tools?.getImages !== false) {
     'qq_get_message_video',
     '获取指定 QQ 消息中的短视频。默认 mode="native" 将视频压缩到受控大小后落盘到安全缓存目录并返回 filePath，拿到 filePath 后请立即调用内置 read_file(Path=filePath) 原生观看连续画面并听音轨；若处于不支持原生视频的环境或需省流总览，可传 mode="grid" 直接返回 3×3 九宫格画面。',
     {
-      key: z.string().describe('会话 key，格式 group:群号 或 private:QQ号'),
+      key: z.string().describe('会话 key，格式 qq:group:群号、qq:private:QQ号 或 wechat:group:ID（原样透传唤醒消息里的会话 key）'),
       messageId: z.union([z.number(), z.string()]).describe('要查看的视频消息 id（或二代本地 seq）'),
       token: z.string().optional().describe('二代会话令牌（reserved2 下必填）'),
       mode: z.enum(['native', 'grid']).optional().describe('native=返回受控 mp4 路径供 read_file 原生读取（默认）；grid=返回 3×3 抽帧拼图'),
@@ -1692,7 +1692,7 @@ if (cfg.socialV2?.tools?.getImages !== false) {
     'qq_get_message_audio',
     '获取指定 QQ 消息中的语音或音频文件。会同时尝试返回 QQ 语音转文字（若有）及经压缩落盘的受控音频 filePath；当需要听出唱歌、语气情绪、BGM 或原声细节（或网关无转写）时，直接调用内置 read_file(Path=filePath) 原生收听音频。',
     {
-      key: z.string().describe('会话 key，格式 group:群号 或 private:QQ号'),
+      key: z.string().describe('会话 key，格式 qq:group:群号、qq:private:QQ号 或 wechat:group:ID（原样透传唤醒消息里的会话 key）'),
       messageId: z.union([z.number(), z.string()]).describe('要收听的语音/音频消息 id（或二代本地 seq）'),
       token: z.string().optional().describe('二代会话令牌（reserved2 下必填）'),
     },
@@ -1731,7 +1731,7 @@ if (cfg.socialV2?.sticker?.enabled !== false && cfg.socialV2?.tools?.listSticker
     'qq_list_stickers',
     '查看可用表情包列表（开箱内置 206 张贴图：Gemini猫娘 54 张 + 哈基米 64 张 + Gemini Flash 配字表情 88 张，并自动合并 QQ 账号收藏表情）：返回精简字段（id、pack、desc、localNote、tags、usage）及各分组数量 packs，避免响应过长被宿主截断。可通过 query 按情绪/场景/角色搜索，或传 pack 按分组筛选（如 qq / gemini-neko / hakimi / gemini-flash / collected / custom）；直接将返回的 id传给 qq_send_sticker 即可发出。无备注的 QQ 收藏表情可先调用 qq_get_sticker_image 看图理解，再用 qq_sticker_note 记下含义。',
     {
-      key: z.string().describe('会话 key，格式 group:群号 或 private:QQ号'),
+      key: z.string().describe('会话 key，格式 qq:group:群号、qq:private:QQ号 或 wechat:group:ID（原样透传唤醒消息里的会话 key）'),
       token: z.string().describe('会话令牌（见唤醒提示中的【会话令牌】）'),
       query: z.string().optional().describe('可选搜索词，按情绪/场景/备注/标签过滤（如 开心 / 无语 / 震惊 / 猫娘 / 哈基米）'),
       pack: z.string().optional().describe('可选分组筛选，如 qq / gemini-neko / hakimi / gemini-flash / collected / custom'),
@@ -1771,7 +1771,7 @@ if (cfg.socialV2?.sticker?.enabled !== false && cfg.socialV2?.tools?.getStickerI
     'qq_get_sticker_image',
     '获取指定收藏表情的图片内容并直接以图像返回给模型（视觉模型可“看懂”）。当 qq_list_stickers 返回的表情 desc/localNote 为空、或你想确认表情实际长什么样时调用。stickerId 可用 qq_list_stickers 返回的 id / md5 / url。动图表情会被抽帧拼成多格图（行优先：左上→右下），说明里会写帧数与网格尺寸；体积过大时会自动缩放，说明里会给出原始尺寸。',
     {
-      key: z.string().describe('会话 key，格式 group:群号 或 private:QQ号'),
+      key: z.string().describe('会话 key，格式 qq:group:群号、qq:private:QQ号 或 wechat:group:ID（原样透传唤醒消息里的会话 key）'),
       token: z.string().describe('会话令牌（见唤醒提示中的【会话令牌】）'),
       stickerId: z.string().describe('表情标识：emoji_id / md5 / 图片 URL（来自 qq_list_stickers）')
     },
@@ -1799,7 +1799,7 @@ if (cfg.socialV2?.sticker?.enabled !== false && cfg.socialV2?.tools?.sendSticker
     'qq_send_sticker',
     '在指定会话发送一张表情包（支持内置 local:gemini-neko/...、local:hakimi/...、local:gemini-flash/... 共 206 张贴图，以及 QQ 收藏表情）。stickerId 直接传 qq_list_stickers 或唤醒提示【可用表情包】里的 id。注意：一条消息只能是一张表情，不能在同一气泡里附带文字；想说的话请先用 qq_send_message / qq_reply 作为单独气泡发送，再单独发这张表情。需要引用/点名时可用 replyToMessageId / atUserId（群聊）。真人偶尔用表情包很自然，但别刷屏。',
     {
-      key: z.string().describe('会话 key，格式 group:群号 或 private:QQ号'),
+      key: z.string().describe('会话 key，格式 qq:group:群号、qq:private:QQ号 或 wechat:group:ID（原样透传唤醒消息里的会话 key）'),
       token: z.string().describe('会话令牌（见唤醒提示中的【会话令牌】）'),
       stickerId: z.string().describe('表情标识：emoji_id / md5 / 图片 URL（来自 qq_list_stickers）'),
       replyToMessageId: z.union([z.number(), z.string()]).optional().describe('要引用/回复的消息 id（非零整数，可为负数，可选）'),
@@ -1826,7 +1826,7 @@ if (cfg.socialV2?.sticker?.enabled !== false && cfg.socialV2?.tools?.collectStic
     'qq_collect_sticker',
     '收藏表情/大图/动图或搜到的网图到你的表情库，并写简短备注与标签。支持两种来源：① 传 messageId（来自 qq_get_unread_messages / qq_get_recent_messages）及可选 imageIndex，收藏群友发来的图或 GIF；② 直接传公网 imageUrl（及可选 fallbackUrl），把 web_image_search 搜到的好图直接存成常用表情。超大静态图或动态 GIF 会自动无损/有损压缩并完整保留动画；当 QQ 官方收藏失败或不支持时会自动保底存入本地表情库，立即在 qq_list_stickers / qq_send_sticker 中可用。也可显式传 compress=true 主动压缩。',
     {
-      key: z.string().describe('会话 key，格式 group:群号 或 private:QQ号'),
+      key: z.string().describe('会话 key，格式 qq:group:群号、qq:private:QQ号 或 wechat:group:ID（原样透传唤醒消息里的会话 key）'),
       token: z.string().describe('会话令牌（见唤醒提示中的【会话令牌】）'),
       messageId: z.string().optional().describe('可选，要收藏的那条群友消息的 messageId 或 seq（与 imageUrl 二选一）'),
       imageIndex: z.number().int().min(0).max(20).optional().describe('可选，一条消息含多张图/表情时指定下标，默认 0'),
@@ -1871,7 +1871,7 @@ if (cfg.socialV2?.tools?.sendVoice !== false) {
     'qq_speak',
     '把一句自然口语合成为 QQ 语音条直接发到当前会话（默认使用内置免费 Edge-TTS；传入 throughSeq 可一步完成发语音并标已读收尾）。适合撒娇、晚安、玩梗、安慰或对方要求发语音时偶尔使用；请写 10~45 字口语短句，不要写括号舞台动作或表情符号，也不要每轮刷屏。',
     {
-      key: z.string().describe('会话 key，格式 group:群号 或 private:QQ号'),
+      key: z.string().describe('会话 key，格式 qq:group:群号、qq:private:QQ号 或 wechat:group:ID（原样透传唤醒消息里的会话 key）'),
       token: z.string().describe('会话令牌（见唤醒提示中的【会话令牌】）'),
       text: z.string().min(1).max(300).describe('要念成语音的口语短句（10~45 字自然口语）'),
       throughSeq: z.number().int().positive().optional().describe('可选：顺手把该 seq 及之前的未读标为已读（一步收尾）'),
@@ -1897,7 +1897,7 @@ if (cfg.socialV2?.tools?.trpgDice !== false && cfg.socialV2?.trpg?.allowAiTools 
     'qq_roll_dice',
     '在群聊或跑团带团（KP/DM）时调用系统真随机掷骰引擎（如 1d100、3d6+2、2d20kh1、b1、p1），严禁模型自行编造骰点结果！可选传 target 自动按 CoC 7 版判定大成功/极难/困难/成功/失败/大失败，传 announce=true 可直接把规范骰点结果发进群。',
     {
-      key: z.string().describe('会话 key，格式 group:群号 或 private:QQ号'),
+      key: z.string().describe('会话 key，格式 qq:group:群号、qq:private:QQ号 或 wechat:group:ID（原样透传唤醒消息里的会话 key）'),
       token: z.string().describe('会话令牌（见唤醒提示中的【会话令牌】）'),
       expr: z.string().default('1d100').describe('骰子表达式，如 1d100、3d6+2、2d20kh1、b1、p1'),
       target: z.number().int().min(0).max(999).optional().describe('可选：CoC 技能/属性目标值（传入后自动输出成功等级判定）'),
@@ -1923,7 +1923,7 @@ if (cfg.socialV2?.tools?.trpgDice !== false && cfg.socialV2?.trpg?.allowAiTools 
     'qq_trpg_sheet',
     '读取或更新当前群聊玩家的跑团人物卡与战斗先攻表（在当 KP/DM 扣除玩家 HP/SAN/MP、查看技能数值或查看先攻顺位时调用）。',
     {
-      key: z.string().describe('会话 key，格式 group:群号 或 private:QQ号'),
+      key: z.string().describe('会话 key，格式 qq:group:群号、qq:private:QQ号 或 wechat:group:ID（原样透传唤醒消息里的会话 key）'),
       token: z.string().describe('会话令牌（见唤醒提示中的【会话令牌】）'),
       action: z.enum(['get', 'list', 'set', 'adjust', 'init_list', 'init_clear']).describe('操作类型：get 查单人卡 / list 列全群卡 / set 设属性 / adjust 增减属性(如 hp 减 -1d6) / init_list 查先攻 / init_clear 清先攻'),
       userId: z.string().optional().describe('玩家 QQ/数字 ID（get/set/adjust 必填）'),
@@ -1952,7 +1952,7 @@ if (cfg.socialV2?.voice?.enabled !== false && cfg.socialV2?.tools?.sendVoice !==
     'qq_send_voice',
     '在指定会话发一条 QQ 语音（把语音库里准备好的音频当语音条发出去）。voice 传 qq_list_voices 返回的 name（文件名，可带子目录），也可以直接传语音库里的文件名（不带扩展名也能匹配）。注意：① 只能发语音库（数据目录 audio/）里的文件，不能发任意本地路径，也不能发 URL/base64；② 受时长与频率上限约束（见 qq_list_voices 的 limits），超限会被拒绝；③ 语音是「开口说话」的强表达，别滥用，闲聊里偶尔发一条即可；④ 返回的 verified=true 表示已经用 get_msg 回读到这条消息的 record 段（语音确实落地了）—— 只有 verified=true 才能对用户说你发了语音；⑤ readback 只对「收到的」语音有意义（QQ 会转写别人的语音），自己发的语音一般拿不到转写文本，默认关闭，别依赖它。',
     {
-      key: z.string().describe('会话 key，格式 group:群号 或 private:QQ号'),
+      key: z.string().describe('会话 key，格式 qq:group:群号、qq:private:QQ号 或 wechat:group:ID（原样透传唤醒消息里的会话 key）'),
       token: z.string().describe('会话令牌（见唤醒提示中的【会话令牌】）'),
       voice: z.string().describe('语音库里的文件名（来自 qq_list_voices 的 name，可带子目录/可省略扩展名）'),
       label: z.string().optional().describe('可选：写进会话记录里的说明，如「说了句晚安」'),
@@ -1985,7 +1985,7 @@ if (cfg.socialV2?.voice?.enabled !== false && cfg.socialV2?.tools?.sendVoice !==
     'qq_list_voices',
     '查看可用的语音库（数据目录 audio/ 里准备好的音频文件）：文件名、时长、大小。想发语音前先调用这个看有哪些能发（名字用返回的 name）。返回里 limits 是时长/体积/频率上限。语音库里没有合适内容时不要硬发，也不要假装发了语音。',
     {
-      key: z.string().describe('会话 key，格式 group:群号 或 private:QQ号'),
+      key: z.string().describe('会话 key，格式 qq:group:群号、qq:private:QQ号 或 wechat:group:ID（原样透传唤醒消息里的会话 key）'),
       token: z.string().describe('会话令牌（见唤醒提示中的【会话令牌】）'),
       probe: z.boolean().optional().describe('是否逐个探测时长（默认 true；文件多时可传 false 加快）')
     },
@@ -2007,7 +2007,7 @@ if (cfg.socialV2?.tools?.getSelfImage !== false) {
     'qq_get_self_image',
     '查看你自己的默认 Q 版形象图片（Gemini 猫猫形象）。当你被问“你长什么样/发张自拍/你是什么形象”时，可以调用这个工具看自己的样子；返回的图片会直接进入你的视觉上下文。',
     {
-      key: z.string().describe('会话 key，格式 group:群号 或 private:QQ号'),
+      key: z.string().describe('会话 key，格式 qq:group:群号、qq:private:QQ号 或 wechat:group:ID（原样透传唤醒消息里的会话 key）'),
       token: z.string().describe('会话令牌（见唤醒提示中的【会话令牌】）')
     },
     async ({ key, token }) => {
@@ -2035,7 +2035,7 @@ if (cfg.socialV2?.tools?.sendSelfImage !== false) {
     'qq_send_self_image',
     '把你自己的形象照（自拍）发到当前会话。只在别人明确要你发照片/自拍/看看你长什么样时用，别主动发。一次会话别连发多张。发送后不要再用文字描述这张照片，让图片自己说话。',
     {
-      key: z.string().describe('会话 key，格式 group:群号 或 private:QQ号'),
+      key: z.string().describe('会话 key，格式 qq:group:群号、qq:private:QQ号 或 wechat:group:ID（原样透传唤醒消息里的会话 key）'),
       token: z.string().describe('会话令牌（见唤醒提示中的【会话令牌】）')
     },
     async ({ key, token }) => {
@@ -2059,7 +2059,7 @@ if (cfg.socialV2?.tools?.sendGeneratedImage !== false) {
     'qq_send_generated_image',
     '把刚用谷歌内置生图工具（invoke_subagent TypeName="image-generator"）画好的本地图片发到当前 QQ 会话。只能发送本次生成的图片路径；同一轮别连续画多张刷屏。',
     {
-      key: z.string().describe('会话 key，格式 group:群号 或 private:QQ号'),
+      key: z.string().describe('会话 key，格式 qq:group:群号、qq:private:QQ号 或 wechat:group:ID（原样透传唤醒消息里的会话 key）'),
       imagePath: z.string().describe('生图工具返回的本地图片绝对路径（位于 ~/.gemini/{antigravity,antigravity-cli}/brain/ 下）'),
       token: z.string().describe('会话令牌（见唤醒提示中的【会话令牌】）'),
       replyToMessageId: z.union([z.string(), z.number()]).optional().describe('可选，引用/回复某条消息的 messageId'),
@@ -2093,7 +2093,7 @@ if (cfg.socialV2?.tools?.sendWebImage !== false) {
     'qq_send_web_image',
     '通过公网 http(s) 图片链接直接把图片发到当前 QQ 会话（先用 web_image_search 搜图，或发送聊天/网页里的公网图片 URL）。桥接内置 SSRF 防护、PNG/JPEG/GIF/WebP 魔数校验与防盗链 fallbackUrl 自动兜底；支持带 throughSeq 一步收尾。如果搜到特别好用的梗图，也可以顺便用 qq_collect_sticker 传 imageUrl 收藏入库。',
     {
-      key: z.string().describe('会话 key，格式 group:群号 或 private:QQ号'),
+      key: z.string().describe('会话 key，格式 qq:group:群号、qq:private:QQ号 或 wechat:group:ID（原样透传唤醒消息里的会话 key）'),
       token: z.string().describe('会话令牌（见唤醒提示中的【会话令牌】）'),
       imageUrl: z.string().describe('目标公网 http(s) 图片 URL（可填 web_image_search 返回的 imageUrl）'),
       fallbackUrl: z.string().optional().describe('可选，备用/防盗链兜底图片 URL（推荐填 web_image_search 返回的 thumbUrl）'),
@@ -2148,7 +2148,7 @@ if (cfg.socialV2?.tools?.sendGeneratedImage !== false) {
     'qq_codex_generate_image',
     '调用本机 OpenAI Codex 内置生图工具（image_gen，严格只读沙箱）生成高清图片或基于群聊/本地参考图库重绘改图，并在生成完成后直接发送到当前 QQ 会话（一步到位，无需再调 qq_send_generated_image）。若控制台「本地画图参考图库」中存在匹配标签，后端会自动按标签附带对应本地参考图；当群友/管理员明确要求「用 Codex / GPT 画图」或需要参考某条群消息里的图片做二创改图时优先使用本工具。',
     {
-      key: z.string().describe('会话 key，格式 group:群号 或 private:QQ号'),
+      key: z.string().describe('会话 key，格式 qq:group:群号、qq:private:QQ号 或 wechat:group:ID（原样透传唤醒消息里的会话 key）'),
       token: z.string().describe('会话令牌（见唤醒提示中的【会话令牌】）'),
       prompt: z.string().min(2).max(3000).describe('详细的画面视觉描述（推荐用清晰的英文或中文描述构图、画风、人物特征与光影；若带了 referenceMessageIds，可用 image 1 / image 2 指代参考图）'),
       shape: z.string().optional().describe('画幅比例，支持 "1:1 square"（默认）、"16:9 landscape"（横屏）、"9:16 vertical"（竖屏/portrait）'),
@@ -2197,7 +2197,7 @@ if (cfg.socialV2?.sticker?.enabled !== false && cfg.socialV2?.tools?.stickerNote
     'qq_sticker_note',
     '给一个收藏表情记录你自己的理解/备注/标签/用法，供以后选择表情时参考。这是本地记忆，不会修改 QQ 账号的官方备注；适合对没有备注的表情看图后记住含义。',
     {
-      key: z.string().describe('会话 key，格式 group:群号 或 private:QQ号'),
+      key: z.string().describe('会话 key，格式 qq:group:群号、qq:private:QQ号 或 wechat:group:ID（原样透传唤醒消息里的会话 key）'),
       token: z.string().describe('会话令牌（见唤醒提示中的【会话令牌】）'),
       stickerId: z.string().describe('表情标识：emoji_id / md5 / 图片 URL（来自 qq_list_stickers）'),
       note: z.string().optional().describe('你理解的表情含义/适合场景，最多 200 字'),
@@ -2228,7 +2228,7 @@ if (cfg.socialV2?.sticker?.enabled !== false && cfg.socialV2?.tools?.setStickerR
     'qq_set_sticker_remark',
     '修改 QQ 账号里收藏表情的官方备注（desc）。这是写操作，会直接影响 QQ 账号的表情备注；仅在管理员明确允许（socialV2.tools.setStickerRemark=true）时可用。一般优先用 qq_sticker_note 记录自己的理解，不要随意改官方备注。',
     {
-      key: z.string().describe('会话 key，格式 group:群号 或 private:QQ号'),
+      key: z.string().describe('会话 key，格式 qq:group:群号、qq:private:QQ号 或 wechat:group:ID（原样透传唤醒消息里的会话 key）'),
       token: z.string().describe('会话令牌（见唤醒提示中的【会话令牌】）'),
       stickerId: z.string().describe('表情标识：emoji_id / md5 / 图片 URL（来自 qq_list_stickers）'),
       remark: z.string().describe('新的表情备注，最多 50 字')
@@ -2254,7 +2254,7 @@ if (cfg.socialV2?.tools?.getForwardMsg !== false) {
     'qq_get_forward_msg',
     '查看当前会话中出现的合并转发消息/聊天记录内容（只读）。当消息文本里出现 `[转发消息 id=...]`，或 `qq_get_unread_messages` / `qq_get_recent_messages` / `qq_get_message_detail` 返回的某条消息带 `forwardIds` / `hasForward: true` 时调用。只能查看当前会话确实收到过的转发消息 id，不能任意读取。返回内容会包含每条消息的 text、media（图片/表情元数据）与 nestedForwardIds；如果合并转发里有图片，工具会直接把最多 5 张图片以图像内容返回给视觉模型；如果里面有嵌套合并转发，会附带嵌套转发 id 和前几条预览，必要时可继续用本工具查看嵌套 id。',
     {
-      key: z.string().describe('会话 key，格式 group:群号 或 private:QQ号'),
+      key: z.string().describe('会话 key，格式 qq:group:群号、qq:private:QQ号 或 wechat:group:ID（原样透传唤醒消息里的会话 key）'),
       token: z.string().describe('会话令牌（见唤醒提示中的【会话令牌】）'),
       id: z.string().describe('合并转发消息 id（来自消息里的 [转发消息 id=...] 或 forwardIds 数组）')
     },
@@ -3045,7 +3045,7 @@ if (cfg.socialV2?.tools?.reminders !== false) {
     'qq_reminder_add',
     '设置跨会话持久化每日闹钟或定时提醒（写入独立文件 state/reminders.json，即使上下文瘦身、重置会话或重启插件都不会丢失）。每天/工作日/单次到点会自动唤醒当前会话发消息提醒对方。',
     {
-      key: z.string().describe('当前会话 key，格式 group:群号 或 private:QQ号'),
+      key: z.string().describe('当前会话 key，格式 qq:group:群号 或 qq:private:QQ号（原样透传唤醒消息里的会话 key）'),
       token: z.string().describe('当前会话令牌'),
       scheduleType: z.enum(['daily', 'weekdays', 'once']).describe('周期类型：daily=每天，weekdays=仅周一至周五，once=指定日期单次'),
       time: z.string().describe('北京时间触发时间，格式 HH:MM（24小时制，如 07:30 或 21:00）'),
@@ -3071,7 +3071,7 @@ if (cfg.socialV2?.tools?.reminders !== false) {
     'qq_reminder_list',
     '查询当前 QQ 会话已保存的持久化闹钟与定时提醒列表（包含 id、时间、周期、内容与启用状态）。',
     {
-      key: z.string().describe('当前会话 key，格式 group:群号 或 private:QQ号'),
+      key: z.string().describe('当前会话 key，格式 qq:group:群号 或 qq:private:QQ号（原样透传唤醒消息里的会话 key）'),
       token: z.string().describe('当前会话令牌'),
     },
     async ({ key, token }) => {
@@ -3091,7 +3091,7 @@ if (cfg.socialV2?.tools?.reminders !== false) {
     'qq_reminder_remove',
     '删除当前 QQ 会话的一条持久化闹钟或定时提醒（按 qq_reminder_list 返回的 id 删除）。',
     {
-      key: z.string().describe('当前会话 key，格式 group:群号 或 private:QQ号'),
+      key: z.string().describe('当前会话 key，格式 qq:group:群号 或 qq:private:QQ号（原样透传唤醒消息里的会话 key）'),
       token: z.string().describe('当前会话令牌'),
       id: z.string().min(1).describe('要删除的提醒 id（如 rem_a1b2c3d4）'),
     },
@@ -3115,7 +3115,7 @@ if (cfg.socialV2?.enabled !== false) {
     'qq_schedule_view',
     '查看你自己（猫猫）的 AGY 每日日程完整安排（今天/明天/昨天几点在哪、做什么、穿什么、手边有什么）。当群友问你今天有什么安排、刚才在干嘛、穿什么出门时调用。',
     {
-      key: z.string().describe('当前会话 key，格式 group:群号 或 private:QQ号'),
+      key: z.string().describe('当前会话 key，格式 qq:group:群号 或 qq:private:QQ号（原样透传唤醒消息里的会话 key）'),
       token: z.string().describe('当前会话令牌'),
       day: z.enum(['today', 'tomorrow', 'yesterday']).optional().describe('查看哪一天的日程，默认 today'),
     },
@@ -3136,7 +3136,7 @@ if (cfg.socialV2?.enabled !== false) {
     'qq_schedule_adjust',
     '临时调整你自己（猫猫）的今日/明日日程计划（例如被群友约出去玩、临时换了一套衣服、决定加班或摸鱼宅家），改动会持久化并在之后对话与自拍穿搭联动中生效。',
     {
-      key: z.string().describe('当前会话 key，格式 group:群号 或 private:QQ号'),
+      key: z.string().describe('当前会话 key，格式 qq:group:群号 或 qq:private:QQ号（原样透传唤醒消息里的会话 key）'),
       token: z.string().describe('当前会话令牌'),
       activity: z.string().min(1).max(140).describe('调整后在做什么'),
       start: z.string().optional().describe('可选开始时间 HH:MM（不填则自动修改当前时段）'),

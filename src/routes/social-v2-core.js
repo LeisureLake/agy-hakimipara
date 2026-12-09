@@ -224,12 +224,10 @@ export function createSocialV2CoreRoutes(ctx) {
         ctx.cancelProactiveCheckV2?.(k);
       } else if (mergedProactive?.enabled === false) {
         ctx.cancelProactiveCheckV2?.(k);
-      } else if (mergedProactive?.enabled === true && ctx.currentMode === 'reserved2') {
-        ctx.scheduleProactiveCheckV2?.(k);
       }
     }
-    if (mergedProactive?.ownerPrivateEnabled === true && ctx.currentMode === 'reserved2' && ctx.cfg?.ownerQQ) {
-      ctx.scheduleProactiveCheckV2?.(`qq:private:${ctx.cfg.ownerQQ}`);
+    if (ctx.currentMode === 'reserved2') {
+      ctx.syncProactiveTimersV2?.();
     }
     return forceSyncedCount;
   }
@@ -796,11 +794,8 @@ export function createSocialV2CoreRoutes(ctx) {
         ctx.log('控制台：二代 AI 已恢复');
         for (const key of ctx.socialV2.conversations.keys()) {
           ctx.setupSleepTimerV2(key);
-          ctx.scheduleProactiveCheckV2(key);
         }
-        if (ctx.cfg.socialV2?.proactive?.ownerPrivateEnabled === true && ctx.cfg.ownerQQ) {
-          ctx.scheduleProactiveCheckV2(`private:${ctx.cfg.ownerQQ}`);
-        }
+        ctx.syncProactiveTimersV2?.();
       }
       ctx.saveSocialV2State();
       sendJson({ ok: true, paused: ctx.socialV2.paused });

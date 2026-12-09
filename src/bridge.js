@@ -1064,6 +1064,7 @@ function loadConfig() {
     agentPreset: file.agentPreset ?? 'qq-chat',
     workspaceTitle: file.workspaceTitle ?? 'QQ 聊天',
     ownerQQ: normalizeOwnerQQ(file.ownerQQ),
+    proactiveGroupIds: normalizeIdList(file.proactiveGroupIds),
     allow: {
       private: normalizeIdList(file.allow?.private ?? file.allow?.privates ?? []),
       groups: normalizeIdList(file.allow?.groups ?? file.allow?.group ?? [])
@@ -5995,11 +5996,8 @@ async function main() {
           // 避免在 initial chat 模式下设置定时器导致 timeout 唤醒被模式守卫吞掉。
           for (const key of socialV2.conversations.keys()) {
             setupSleepTimerV2(key);
-            scheduleProactiveCheckV2(key);
           }
-          if (cfg.socialV2?.proactive?.ownerPrivateEnabled === true && cfg.ownerQQ) {
-            scheduleProactiveCheckV2(convKey('private', cfg.ownerQQ, 'qq'));
-          }
+          syncProactiveTimersV2();
           log('桥接模式已确定为 reserved2，恢复有限睡眠定时器');
         }
         try { await flushQueue(); } catch (error) { log('补投队列异常:', error?.message ?? error); }
@@ -6018,11 +6016,8 @@ async function main() {
         if (currentMode === 'reserved2' && lastMode !== 'reserved2') {
           for (const key of socialV2.conversations.keys()) {
             setupSleepTimerV2(key);
-            scheduleProactiveCheckV2(key);
           }
-          if (cfg.socialV2?.proactive?.ownerPrivateEnabled === true && cfg.ownerQQ) {
-            scheduleProactiveCheckV2(convKey('private', cfg.ownerQQ, 'qq'));
-          }
+          syncProactiveTimersV2();
           log('桥接模式已进入二代仿真模式，重建有限睡眠定时器');
         }
         log(`桥接模式已切换为: ${currentMode}`);
@@ -6563,7 +6558,16 @@ async function main() {
     };
     const agentTokenOk = (key, token) => {
       const canonical = canonicalV2Key(key);
-      const st = socialV2.conversations.get(canonical ?? key);
+      let st = socialV2.conversations.get(canonical ?? key);
+      if (!st) {
+        const parsed = parsePlatformKey(key);
+        if (parsed && !parsed.explicit) {
+          const resolved = resolveSessionPlatform(key);
+          if (resolved.ok && resolved.key) {
+            st = socialV2.conversations.get(resolved.key);
+          }
+        }
+      }
       return !!st && !!st.agentToken && tokenEq(token, st.agentToken);
     };
     /**
@@ -7285,6 +7289,7 @@ async function main() {
       triggerReminderNow,
       sendVoiceV2,
       sendWakePromptV2,
+      syncProactiveTimersV2,
       sendWebImageV2,
       resolveSessionRole,
       setSessionRoleOverride,
@@ -9197,7 +9202,7 @@ async function main() {
       question: true,
       poke: true,
       anyMessage: false,
-      probability: 0.15,
+      probability: 0.3,
       proactiveDisabled: false,
     }),
   });
@@ -10358,7 +10363,8 @@ async function main() {
     if (!isSessionAllowedInCurrentMode(key)) throw new Error(`当前模式不允许会话 ${key}`);
     // Recheck queued wakes at dispatch time: no model call while paused/disabled
     // and no reserved2 prompt leaking into an ordinary chat after a mode switch.
-    const wakeBlocked = () => opts.wakeReason && (currentMode !== 'reserved2' || socialV2.paused || cfg.socialV2?.enabled === false);
+    const wakeBlocked = () => opts.wakeReason && (currentMode !== 'reserved2' || socialV2.paused || cfg.socialV2?.enabled === false
+      || (opts.wakeReason === 'proactiveCheck' && !proactiveTargetEnabled(key)));
     const skipWake = () => {
       pendingWakeKeys.delete(key);
       disarmPendingWakeLease(key);
@@ -10506,6 +10512,7 @@ async function main() {
     }
     // 媒体解析成功后再标记退场，避免解析异常时残留退场标记。
     if (!isCurrentSession(key, sessionId)) throw new Error('投递前会话已重置或权限已变化');
+    if (wakeBlocked()) return skipWake();
     if (typeof opts.beforeDispatch === 'function' && opts.beforeDispatch() === false) {
       return opts.wakeReason ? skipWake() : { ok: true, skipped: true };
     }
@@ -12475,6 +12482,10 @@ async function main() {
       log(`[reserved2] 跳过唤醒 ${key}（${reason}）：该群当前处于禁言退避期`);
       return;
     }
+    if (reason === 'proactiveCheck' && !proactiveTargetEnabled(key)) {
+      rollbackFactCheckAutoCooldown(key, reason);
+      return;
+    }
     const st = getSocialV2State(key);
     // 防空转闸门：非定时器、非拍一拍的普通/点名消息唤醒，若此时未读列表已被上一轮顺手读空处理，直接跳过，避免 unreadCount=0 空唤醒白烧额度！
     if (!isTimerWakeReason(reason) && String(reason ?? '').split(':')[0] !== 'poke' && !(Array.isArray(st.unread) && st.unread.length > 0)) {
@@ -12988,17 +12999,47 @@ async function main() {
     st.proactiveTimer = null;
   }
 
-  function scheduleProactiveCheckV2(key) {
-    const isPrivate = isPrivateSessionKey(key);
-    const isOwnerPrivate = isPrivate && isOwnerQqSessionKey(key);
-    if (isPrivate) {
-      // 仅允许对管理员私聊（ownerQQ）主动搭话，绝不打扰其他普通好友
-      if (!isOwnerPrivate || cfg.socialV2?.proactive?.ownerPrivateEnabled !== true) return;
-    } else if (cfg.socialV2?.proactive?.enabled !== true || resolveSessionWakeOverrideV2(key)?.proactiveDisabled) {
-      return;
+  function isGroupInProactiveSelection(parsed) {
+    if (!parsed || parsed.kind !== 'group') return false;
+    const list = Array.isArray(cfg.proactiveGroupIds) ? cfg.proactiveGroupIds : [];
+    const scoped = `${parsed.platform}:group:${parsed.id}`;
+    return list.some((entry) => {
+      const s = String(entry ?? '').trim().toLowerCase();
+      if (s === scoped) return true;
+      return parsed.platform === 'qq' && s === parsed.id;
+    });
+  }
+
+  function proactiveTargetEnabled(key) {
+    const p = cfg.socialV2?.proactive;
+    const parsed = parsePlatformKey(key);
+    if (!parsed) return false;
+    if (parsed.kind === 'private') {
+      return p?.ownerPrivateEnabled === true && isOwnerQqSessionKey(key);
     }
+    if (parsed.kind !== 'group' || p?.enabled !== true) return false;
+    if (resolveSessionWakeOverrideV2(key)?.proactiveDisabled) return false;
+    if (!isGroupInProactiveSelection(parsed)) return false;
+    return isSessionAllowedInCurrentMode(key);
+  }
+
+  function syncProactiveTimersV2() {
+    if (cfg.socialV2?.proactive?.enabled === true) {
+      for (const rawEntry of (Array.isArray(cfg.proactiveGroupIds) ? cfg.proactiveGroupIds : [])) {
+        const s = String(rawEntry ?? '').trim();
+        if (!s) continue;
+        const targetKey = /^\d+$/.test(s) ? convKey('group', s, 'qq') : s;
+        scheduleProactiveCheckV2(targetKey);
+      }
+    }
+    if (cfg.socialV2?.proactive?.ownerPrivateEnabled === true && cfg.ownerQQ) {
+      scheduleProactiveCheckV2(convKey('private', cfg.ownerQQ, 'qq'));
+    }
+  }
+
+  function scheduleProactiveCheckV2(key) {
+    if (!proactiveTargetEnabled(key) || cfg.socialV2?.enabled === false) return;
     if (socialV2.paused || currentMode !== 'reserved2') return;
-    if (!isSessionAllowedInCurrentMode(key)) return;
     const st = getSocialV2State(key);
     if (st.notInGroup || st.proactiveTimer) return;
     const p = cfg.socialV2?.proactive ?? {};
@@ -13007,6 +13048,7 @@ async function main() {
     const delay = boundedTimerDelay(Math.floor(min + Math.random() * (max - min)), min, 60000);
     st.proactiveTimer = setTimeout(() => {
       st.proactiveTimer = null;
+      if (!proactiveTargetEnabled(key)) return;
       ensureWakeableV2(st, { key });
       const idleThreshold = Number(p.idleThresholdMs) || 15 * 60 * 1000;
       const idle = Date.now() - (st.lastIncomingAt || 0);
@@ -14307,7 +14349,7 @@ async function main() {
                   const cleanedPrivate = plain.replace(/^\[abuse\|gpt\]\s*/i, '').trim();
                   const pst = isPrivateSessionKey(key) ? getSocialV2State(key) : null;
                   const isPureFinishPunctuation = /^[。\.…·\s]+$/.test(cleanedPrivate);
-                  const looksLikeInternalSummary = isPureFinishPunctuation || /(?:^(?:已收尾|进入潜水|本轮唤醒)|unreadCount|throughSeq|preSleepWait|qq_wait_for_messages|qq_set_wake_config|qq_mark_read|qq_send_message|私聊会话\s*(?:qq:|wechat:)?private:|保持不打扰|无需回复)/i.test(cleanedPrivate);
+                  const looksLikeInternalSummary = isPureFinishPunctuation || /(?:^(?:已收尾|进入潜水|本轮唤醒|发送失败|调用失败|操作失败)|unreadCount|throughSeq|preSleepWait|qq_wait_for_messages|qq_set_wake_config|qq_mark_read|qq_send_message|私聊会话\s*(?:qq:|wechat:)?private:|保持不打扰|无需回复|agent\s*token|会话令牌|token\s*无效|未授权|Encountered error|403\s*Forbidden)/i.test(cleanedPrivate);
                   if (
                     isPrivateSessionKey(key)
                     && !hadExplicitMarkRead

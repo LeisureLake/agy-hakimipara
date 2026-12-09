@@ -284,6 +284,10 @@ window.ensurePageBootLoaded = ensurePageBootLoaded;
 
 function setConsolePage(page, { updateHash = true, focus = false, target = '' } = {}) {
   page = normalizeConsolePage(page);
+  const gpPage = document.getElementById('v2GroupProactivePage');
+  if (currentConsolePage === 'social-v2' && page !== currentConsolePage && gpPage && !gpPage.hidden) {
+    if (typeof closeProactiveGroups === 'function') closeProactiveGroups(false);
+  }
   currentConsolePage = page;
   ensurePageBootLoaded(page);
   document.querySelectorAll('[data-page]').forEach(el => { el.hidden = el.dataset.page !== page; });

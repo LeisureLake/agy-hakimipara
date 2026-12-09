@@ -1348,7 +1348,7 @@
   }
 
   /* 液态胶囊弹簧拨杆开关（浅色模式使用清爽浅蓝白槽，绝不发黑） */
-  input[type="checkbox"]:not([data-slang-select]):not(#slangCandidateSelectAll):not(#slangConfirmedSelectAll):not(#slangRejectedSelectAll) {
+  input[type="checkbox"]:not([data-slang-select]):not([data-sticker-select]):not(#slangCandidateSelectAll):not(#slangConfirmedSelectAll):not(#slangRejectedSelectAll) {
     -webkit-appearance: none;
     appearance: none;
     position: relative;
@@ -1371,14 +1371,14 @@
       border-color 0.24s ease,
       box-shadow 0.24s ease !important;
   }
-  [data-theme="dark"] input[type="checkbox"]:not([data-slang-select]):not(#slangCandidateSelectAll):not(#slangConfirmedSelectAll):not(#slangRejectedSelectAll) {
+  [data-theme="dark"] input[type="checkbox"]:not([data-slang-select]):not([data-sticker-select]):not(#slangCandidateSelectAll):not(#slangConfirmedSelectAll):not(#slangRejectedSelectAll) {
     background: rgba(148, 163, 184, 0.24);
     border-color: var(--card-border);
     box-shadow:
       inset 0 1.5px 3px rgba(0, 0, 0, 0.42),
       0 1px 0.5px rgba(255, 255, 255, 0.12);
   }
-  input[type="checkbox"]:not([data-slang-select]):not(#slangCandidateSelectAll):not(#slangConfirmedSelectAll):not(#slangRejectedSelectAll)::after {
+  input[type="checkbox"]:not([data-slang-select]):not([data-sticker-select]):not(#slangCandidateSelectAll):not(#slangConfirmedSelectAll):not(#slangRejectedSelectAll)::after {
     content: "";
     position: absolute;
     top: 2px;
@@ -1396,20 +1396,20 @@
       transform 0.38s cubic-bezier(0.32, 1.72, 0.38, 1);
   }
   /* 按住开关瞬间水滴珠横向蓄力拉长 */
-  input[type="checkbox"]:not([data-slang-select]):not(#slangCandidateSelectAll):not(#slangConfirmedSelectAll):not(#slangRejectedSelectAll):active::after {
+  input[type="checkbox"]:not([data-slang-select]):not([data-sticker-select]):not(#slangCandidateSelectAll):not(#slangConfirmedSelectAll):not(#slangRejectedSelectAll):active::after {
     width: 20px;
   }
-  input[type="checkbox"]:not([data-slang-select]):not(#slangCandidateSelectAll):not(#slangConfirmedSelectAll):not(#slangRejectedSelectAll):checked {
+  input[type="checkbox"]:not([data-slang-select]):not([data-sticker-select]):not(#slangCandidateSelectAll):not(#slangConfirmedSelectAll):not(#slangRejectedSelectAll):checked {
     background: linear-gradient(135deg, #3568f7 0%, #5240e0 100%);
     border-color: rgba(37, 78, 226, 0.55);
     box-shadow:
       inset 0 1px 1px rgba(255, 255, 255, 0.42),
       0 4px 12px -2px rgba(59, 102, 245, 0.38);
   }
-  input[type="checkbox"]:not([data-slang-select]):not(#slangCandidateSelectAll):not(#slangConfirmedSelectAll):not(#slangRejectedSelectAll):checked::after {
+  input[type="checkbox"]:not([data-slang-select]):not([data-sticker-select]):not(#slangCandidateSelectAll):not(#slangConfirmedSelectAll):not(#slangRejectedSelectAll):checked::after {
     left: 18px;
   }
-  input[type="checkbox"]:not([data-slang-select]):not(#slangCandidateSelectAll):not(#slangConfirmedSelectAll):not(#slangRejectedSelectAll):checked:active::after {
+  input[type="checkbox"]:not([data-slang-select]):not([data-sticker-select]):not(#slangCandidateSelectAll):not(#slangConfirmedSelectAll):not(#slangRejectedSelectAll):checked:active::after {
     left: 14px;
     width: 20px;
   }
@@ -1425,6 +1425,52 @@
   }
   .ob-contact-item input[type="checkbox"]::after {
     display: none !important;
+  }
+  /* 表情包卡片批量选中：圆形空心勾选框，选中后实心打勾，避免误解成开关滑块 */
+  input[type="checkbox"].sticker-select-check {
+    -webkit-appearance: none;
+    appearance: none;
+    position: relative;
+    flex-shrink: 0;
+    width: 18px !important;
+    height: 18px !important;
+    min-width: 18px !important;
+    margin: 0 !important;
+    padding: 0 !important;
+    border-radius: 50% !important;
+    border: 1.5px solid rgba(148, 163, 184, 0.65);
+    background: rgba(15, 23, 42, 0.14);
+    cursor: pointer;
+    transition: border-color 140ms ease, background 160ms ease, transform 160ms cubic-bezier(0.34, 1.56, 0.64, 1);
+  }
+  input[type="checkbox"].sticker-select-check:hover {
+    border-color: var(--accent);
+  }
+  input[type="checkbox"].sticker-select-check:checked {
+    border-color: var(--accent, #6366f1);
+    background: var(--accent, #6366f1);
+    transform: scale(1.06);
+  }
+  input[type="checkbox"].sticker-select-check::after {
+    content: '';
+    position: absolute;
+    left: 5px;
+    top: 2px;
+    width: 5px;
+    height: 9px;
+    border: solid #ffffff;
+    border-width: 0 2px 2px 0;
+    transform: rotate(45deg) scale(0.4);
+    opacity: 0;
+    transition: opacity 120ms ease, transform 160ms cubic-bezier(0.34, 1.56, 0.64, 1);
+  }
+  input[type="checkbox"].sticker-select-check:checked::after {
+    opacity: 1;
+    transform: rotate(45deg) scale(1);
+  }
+  .sticker-mgr-card.is-selected {
+    border-color: var(--accent, #6366f1) !important;
+    box-shadow: 0 0 0 1px rgba(99, 102, 241, 0.35);
   }
 
   /* 浅色与深色双向纯净度加固：消除浅色模式黑底残留 + 原生下拉框实色托底 */
@@ -3675,6 +3721,19 @@
   .v2-switch input:checked + span::after { transform: translateX(15px); }
   .v2-switch input:disabled + span { opacity: 0.55; }
   .v2-switch input:focus-visible + span { outline: 2px solid var(--accent); outline-offset: 2px; }
+  #section-social-v2 .v2-group-gear {
+    display: inline-grid; place-items: center; flex: none;
+    width: 28px; height: 28px; padding: 0; border-radius: 8px;
+    border: 1px solid var(--border-subtle, var(--card-border)); background: var(--surface); color: var(--muted);
+    cursor: pointer;
+    transition: color 160ms ease, border-color 160ms ease, transform 220ms cubic-bezier(0.34, 1.56, 0.64, 1);
+  }
+  #section-social-v2 .v2-group-gear:hover { color: var(--accent); border-color: currentColor; transform: rotate(24deg) scale(1.06); }
+  .v2-group-gear svg { width: 15px; height: 15px; }
+  .v2-group-heading { display: flex; align-items: center; gap: 10px; margin-bottom: 10px; }
+  .v2-group-list { display: grid; gap: 8px; margin-top: 12px; }
+  .v2-group-list .v2-feat { align-items: center; }
+  .v2-group-list strong { overflow-wrap: anywhere; }
   .v2-hub-empty { padding: 22px 0 6px; text-align: center; font-size: 12.5px; color: var(--muted); }
   .slang-quick { margin: 12px 0 4px; }
 

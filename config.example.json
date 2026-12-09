@@ -43,6 +43,7 @@
   "sessionCwd": "",
   "agentPreset": "qq-chat-v2",
   "workspaceTitle": "QQ 猫猫",
+  "proactiveGroupIds": [],
   "allow": {
     "private": [],
     "groups": []
