@@ -383,26 +383,27 @@ export function buildResearchPrompt(candidates) {
       return `${i + 1}. ${escapeLearnerText(String(e.content || '').slice(0, 50))}${evidence}`;
     })
     .join('\n');
-  return `你是群聊黑话研究员。请针对以下候选网络用语/黑话做**深度联网考究**：先结合给出的群友语境判断可能含义，再使用 web_search 搜索确认，并对最相关的 1~2 个结果用 web_fetch 抓取正文阅读（只读搜索/抓取，不要执行任何本地操作）。不要只依赖搜索摘要。
+  return `你是群聊黑话研究员。请结合群友聊天语境与你的常识，为下列候选词条填写准确简洁的网络用法解释。
+- 若你结合语境与已有知识已能确认含义（绝大多数常用梗/简称/二次元或游戏术语），直接给出清晰解释并把 confirmed 设为 true，无需反复调用耗时工具。
+- 只有遇到极冷门或最近才出现的新梗且语境不足以判断时，才使用 web_search 快速查 1 次确认（避免逐条长时间抓网页）。
 
 候选：
 ${list}
 
-请输出 JSON 数组，每个元素：
+请输出 JSON 数组，每个元素（content 必须与上面候选原文一致）：
 {
   "content": "词条",
-  "meaning": "含义（简洁，适合群友理解，必须基于真实网络用法）",
+  "meaning": "含义（简洁准确，适合群友理解，必须基于真实用法）",
   "usage": "使用场景/语气（可选，说明在什么语境下用）",
   "example": "一个自然短句示例（可选）",
   "risk": "是否有敏感/慎用风险（可选，没有就留空）",
-  "sources": ["参考来源URL1", "参考来源URL2"],
+  "sources": ["参考来源URL（如有搜索可填，否则留空数组）"],
   "confirmed": true 或 false
 }
 
 注意：
-- 不确定是否为网络用语的普通词，confirmed 设为 false。
-- 不要编造离谱含义；搜不到就写“不确定”并把 confirmed 设为 false。
-- 只输出 JSON 数组。`;
+- 确认不是黑话或毫无头绪的普通残词，把 confirmed 设为 false，不要编造。
+- 只输出 JSON 数组，不要附带额外长篇分析。`;
 }
 
 /**
@@ -481,7 +482,13 @@ export function parseExtractionJson(text) {
   const data = extractJsonArray(text);
   if (!Array.isArray(data)) return [];
   return data
-    .filter((item) => item && typeof item === 'object' && String(item.content ?? '').trim())
+    .filter((item) => {
+      if (!item || typeof item !== 'object') return false;
+      const content = String(item.content ?? '').trim();
+      if (!content) return false;
+      if (/^[a-z0-9]$/i.test(content)) return false;
+      return true;
+    })
     .map((item) => ({
       content: String(item.content).trim(),
       source_id: String(item.source_id ?? '').trim(),

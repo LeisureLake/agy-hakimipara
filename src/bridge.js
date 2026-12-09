@@ -3740,6 +3740,7 @@ async function main() {
       let updated = 0;
       const researchCandidates = [];
       const thresholds = Array.isArray(cfg.slang?.inferenceThresholds) ? cfg.slang.inferenceThresholds.map(Number).filter(Boolean) : [2, 4, 8];
+      const minThreshold = thresholds.length ? Math.min(...thresholds) : 2;
       const seenContents = new Set();
       for (const item of items) {
         if (seenContents.has(item.content)) continue;
@@ -3749,7 +3750,14 @@ async function main() {
         const evidence = src ? [{ key, sender: src.sender, text: src.text, time: src.time }] : [];
         const result = upsertSlangEntry(slangEntries, item.content, { evidence, countIncrement: 1, scope: canonicalV2Key(key) || 'global' });
         if (result.created) added += 1; else updated += 1;
-        if (result.entry && result.entry.status === SLANG_STATUS.CANDIDATE && thresholds.includes(result.entry.count) && result.entry.count > result.entry.lastInferenceCount) {
+        const noMeaningYet = !String(result.entry?.meaning || '').trim();
+        if (
+          result.entry
+          && result.entry.status === SLANG_STATUS.CANDIDATE
+          && noMeaningYet
+          && result.entry.count >= minThreshold
+          && result.entry.count > result.entry.lastInferenceCount
+        ) {
           researchCandidates.push(result.entry);
         }
       }
@@ -3796,6 +3804,13 @@ async function main() {
     // 过滤掉已经在研究队列里的候选，避免同一批被重复排队研究。
     const targets = candidates.filter((e) => e && !slangResearchingIds.has(e.id));
     if (!targets.length) return;
+    const MAX_RESEARCH_BATCH = 3;
+    if (targets.length > MAX_RESEARCH_BATCH) {
+      for (let i = 0; i < targets.length; i += MAX_RESEARCH_BATCH) {
+        await runSlangResearch(targets.slice(i, i + MAX_RESEARCH_BATCH));
+      }
+      return;
+    }
     for (const e of targets) slangResearchingIds.add(e.id);
     let sessionId;
     try {
@@ -3805,6 +3820,7 @@ async function main() {
       log('黑话研究会话创建失败:', error?.message ?? error);
       return;
     }
+    const normMatchKey = (s) => String(s ?? '').trim().replace(/^["'「『【]+|["'」』】]+$/g, '').toLowerCase();
     const promptText = buildResearchPrompt(targets);
     try {
       const accepted = await api.sessions.prompt({ sessionId, mode: 'queue', content: [{ type: 'text', text: promptText }] });
@@ -3812,17 +3828,21 @@ async function main() {
         log(`黑话研究被拒: ${accepted.result.error.code}: ${accepted.result.error.message}`);
         return;
       }
-      const output = await waitLearnerTurn(sessionId);
+      const output = await waitLearnerTurn(sessionId, 180000);
       const results = parseResearchJson(output);
+      let updatedCount = 0;
       for (const r of results) {
-        const target = targets.find((e) => e.content === r.content);
+        const target = targets.find((e) => e.content === r.content)
+          || targets.find((e) => normMatchKey(e.content) === normMatchKey(r.content));
         const entry = target && slangEntries.find((e) => e.id === target.id
           && normalizeSlangScope(e.scope) === normalizeSlangScope(target.scope));
         if (!entry) continue;
         // 只有明确确认（confirmed: true）的结果才写入解释字段；
-        // 不确定/未确认的结果保留原状，允许后续再次研究。
+        // 未确认词条推进 lastInferenceCount 避免同一轮次反复死磕浪费额度。
         if (r.confirmed !== true) {
-          log(`黑话研究：${r.content} 未确认，保留候选待后续研究`);
+          entry.lastInferenceCount = entry.count;
+          entry.updatedAt = new Date().toISOString();
+          log(`黑话研究：${entry.content} 未确认，保留候选待后续积累`);
           continue;
         }
         if (r.meaning) entry.meaning = r.meaning;
@@ -3832,6 +3852,7 @@ async function main() {
         if (Array.isArray(r.sources) && r.sources.length) entry.sources = r.sources.map((s) => String(s ?? '').trim()).filter(Boolean).slice(0, 10);
         entry.lastInferenceCount = entry.count;
         entry.updatedAt = new Date().toISOString();
+        updatedCount += 1;
         if (
           cfg.slang?.autoConfirm === true
           && entry.meaning
@@ -3843,12 +3864,19 @@ async function main() {
         }
       }
       saveSlangStore();
-      log(`黑话研究：已更新 ${results.length} 条候选解释`);
+      if (results.length > 0 && updatedCount === 0) {
+        log(`黑话研究：解析到 ${results.length} 条结果但均未填写有效解释或未匹配到候选词`);
+      } else {
+        log(`黑话研究：已更新 ${updatedCount} 条候选解释`);
+      }
     } catch (error) {
-      if (/会话|session|not found|404/i.test(String(error?.message ?? error))) {
+      const errMsg = String(error?.message ?? error);
+      if (/turn 超时|timeout/i.test(errMsg)) {
+        try { await api.stopSessionWork?.(sessionId); } catch {}
+      } else if (/会话不存在|session.*not found|unknown session|404/i.test(errMsg)) {
         invalidateSlangLearnerSession();
       }
-      log('黑话研究失败:', error?.message ?? error);
+      log('黑话研究失败:', errMsg);
     } finally {
       for (const e of targets) slangResearchingIds.delete(e.id);
       if (isAgyBackend && sessionId) {
@@ -12351,8 +12379,11 @@ async function main() {
     const stickerStepDesc = stickerGate.allowed
       ? '与可选 `stickerId`，1 次调用同步完成「发文字 + 配表情 + 标已读收尾」'
       : '，1 次调用同步完成「发文字 + 标已读收尾」（本轮不附带表情包）';
+    const preSleepDurationLabel = preSleepMs < 60000
+      ? `${Math.max(1, Math.round(preSleepMs / 1000))} 秒`
+      : `${Math.round((preSleepMs / 60000) * 10) / 10} 分钟`;
     const preSleepLine = preSleepEnabled
-      ? `【沉睡前强制等待】这是决定潜水收尾时的步骤，不是首回复的前置条件。除非对方明确说“不聊了/晚安/下了/拜拜”等结束语，否则每次设置潜水/下一次唤醒前，必须先调用 qq_wait_for_messages(timeoutMs=${preSleepMs}) 完成一次沉睡前观察；回复前 purpose="reply" 的短静默不能代替这次完整观察。若 ${Math.round(preSleepMs / 60000)} 分钟内没人说话，返回 preSleepWaitSatisfied=true，可以设置下一次唤醒并沉睡；若期间有人发新消息，先查看返回的 newMessages——判断不需要你参与就可以直接沉睡，若你选择参与回复，则下次想睡时需要重新等待观察窗口。\n\n`
+      ? `【沉睡前强制等待】这是决定潜水收尾时的步骤，不是首回复的前置条件。除非对方明确说“不聊了/晚安/下了/拜拜”等结束语，否则每次设置潜水/下一次唤醒前，必须先调用 qq_wait_for_messages(timeoutMs=${preSleepMs}) 完成一次沉睡前观察；回复前 purpose="reply" 的短静默不能代替这次完整观察。若 ${preSleepDurationLabel}内没人说话，返回 preSleepWaitSatisfied=true，可以设置下一次唤醒并沉睡；若期间有人发新消息，先查看返回的 newMessages——判断不需要你参与就可以直接沉睡，若你选择参与回复，则下次想睡时需要重新等待观察窗口。\n\n`
       : `【一步极速省流协议】① 发言时必须在 \`qq_send_message\` 中直接传入 \`throughSeq\`（取下方快照的 \`readThroughSeq\`）${stickerStepDesc}，严禁发完后再单独调 \`qq_mark_read\`！② 决定不发言潜水时，直接调 1 次 \`qq_mark_read(throughSeq)\` 即可结束回合，**严禁调用 \`qq_wait_for_messages\` 长等待蹲守**！③ 工具收尾完成后立即停止输出，**严禁在普通文本中输出任何行动总结或状态汇报**！\n\n`;
     const lastAiMin = st.lastAiReplyAt ? Math.max(0, Math.round((Date.now() - Number(st.lastAiReplyAt)) / 60000)) : null;
     const statusBits = [`未读 ${(st.unread || []).length} 条`];

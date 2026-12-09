@@ -881,6 +881,46 @@ export async function generateImageViaComfyUi({
   };
 }
 
+export const OUTFIT_EXTRACT_STYLES = Object.freeze({
+  flatlay: {
+    label: '平铺拆解图',
+    desc: 'overhead studio flat-lay garment photography on pure seamless white (#FFFFFF) background, neatly arranged clothing items with crisp folds and clear silhouette',
+  },
+  sheet: {
+    label: '服装设定图',
+    desc: 'clean anime/illustration fashion design reference sheet on pure seamless white (#FFFFFF) background, front garment presentation isolating all clothing layers clearly',
+  },
+  mannequin: {
+    label: '无头人台展示',
+    desc: 'invisible ghost mannequin product studio shot on pure seamless white (#FFFFFF) background, three-dimensional tailored garment silhouette with zero human body parts',
+  },
+});
+
+/**
+ * 构建“一键扒衣 / 提取服饰”提示词：剥离原图人物与背景，生成纯白底无人物服装参考图。
+ */
+export function buildOutfitExtractionPrompt({
+  style = 'flatlay',
+  includeAccessories = true,
+  extraHint = '',
+} = {}) {
+  const styleKey = Object.hasOwn(OUTFIT_EXTRACT_STYLES, style) ? style : 'flatlay';
+  const spec = OUTFIT_EXTRACT_STYLES[styleKey];
+  const accLine = includeAccessories
+    ? 'Include all visible clothing layers, shoes, socks, headwear, ribbons, belts, bags, and outfit accessories neatly laid out together.'
+    : 'Focus strictly on the main garments (top, bottom, dress, outerwear) and omit unrelated props or accessories.';
+  const cleanExtra = sanitizeRefText(extraHint, 180);
+  return [
+    'Extract ONLY the outfit and clothing worn by the character in the reference image.',
+    'Completely remove the person, face, head, hair, skin, body, hands, pose, and original background.',
+    `Render as a ${spec.desc}.`,
+    accLine,
+    'Faithfully preserve exact colors, patterns, fabric textures, seams, trim, emblems, and proportions from the reference outfit.',
+    'Pure white background, no text labels, no watermarks, no borders, no human anatomy.',
+    cleanExtra ? `Additional requirement: ${cleanExtra}.` : '',
+  ].filter(Boolean).join(' ');
+}
+
 /**
  * 构建用于注入主模型上下文的本地画图参考图提示块。
  * 无命中时返回空字符串，零额外 Token 开销。

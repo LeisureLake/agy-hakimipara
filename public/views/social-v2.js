@@ -194,7 +194,11 @@ async function loadV2Config() {
     document.getElementById('v2NoActionLimit').value = w.noActionLimit ?? 3;
     document.getElementById('v2MaxWakeConfigReminders').value = w.maxWakeConfigReminders ?? 2;
     document.getElementById('v2PreSleepWaitEnabled').checked = w.preSleepWaitEnabled === true;
-    document.getElementById('v2PreSleepWaitMin').value = Number.isFinite(Number(w.preSleepWaitMs)) ? Math.round(Number(w.preSleepWaitMs) / 60000) : 5;
+    const preSleepMinVal = Number.isFinite(Number(w.preSleepWaitMs)) && Number(w.preSleepWaitMs) > 0
+      ? Math.min(30, Math.max(0.5, Math.round((Number(w.preSleepWaitMs) / 60000) * 10) / 10))
+      : 5;
+    document.getElementById('v2PreSleepWaitMin').value = String(preSleepMinVal);
+    syncPreSleepWaitUi(preSleepMinVal);
     document.getElementById('v2LockAgentWakeOverride').checked = w.lockAgentWakeOverride !== false;
     const pHintEl = document.getElementById('v2ParticipationHintEnabled');
     if (pHintEl) pHintEl.checked = w.participationHintEnabled !== false;
@@ -357,7 +361,11 @@ async function saveV2Config(options = {}) {
       defaultMode: document.getElementById('v2WakeDefaultMode').value,
       recommendedDefaultInfinite: document.getElementById('v2RecDefaultInfinite').checked,
       preSleepWaitEnabled: document.getElementById('v2PreSleepWaitEnabled').checked,
-      preSleepWaitMs: (Number.isFinite(Number(document.getElementById('v2PreSleepWaitMin').value)) && Number(document.getElementById('v2PreSleepWaitMin').value) >= 0 ? Math.round(Number(document.getElementById('v2PreSleepWaitMin').value)) : 5) * 60000,
+      preSleepWaitMs: (() => {
+        const raw = Number(document.getElementById('v2PreSleepWaitMin').value);
+        const minVal = Number.isFinite(raw) && raw > 0 ? Math.min(30, Math.max(0.5, Math.round(raw * 10) / 10)) : 5;
+        return Math.round(minVal * 60000);
+      })(),
       recommendedSleepMinMs: (Math.round(Number(document.getElementById('v2RecSleepMin').value) || 5)) * 60000,
       recommendedSleepMaxMs: (Math.round(Number(document.getElementById('v2RecSleepMax').value) || 120)) * 60000,
       recommendedProbability: Number(document.getElementById('v2RecProb').value) || 0,
@@ -968,7 +976,7 @@ const V2_HUB_COST_LABEL = { high: '高耗', mid: '中耗', low: '低耗', zero: 
 const V2_HUB_FEATURES = [
   { id: 'proactive', cat: 'trigger', name: '群聊主动冒泡', cost: 'high', short: '在已开启的群里按概率主动开话题', desc: '在已开启的群里，冷场一段时间后按概率主动开话题。点右侧齿轮按白名单群独立开关。', el: 'v2ProactiveEnabled', body: (on) => ({ proactive: { enabled: on } }) },
   { id: 'proactiveOwner', cat: 'trigger', name: '管理员私聊主动搭话', cost: 'mid', short: '私聊冷场后主动找你搭话', desc: '仅在你（ownerQQ）的 QQ 私聊冷场一段时间后主动找你聊天或问候近况，不打扰其他好友，可独立于群聊冒泡开启。', el: 'v2ProactiveOwnerPrivate', body: (on) => ({ proactive: { ownerPrivateEnabled: on } }) },
-  { id: 'preSleep', cat: 'trigger', name: '结束前蹲守', cost: 'high', short: '回合结束前等一下续话', desc: '回合结束前多等一会儿看有没有人接话，对话更连贯但会拉长占用。', el: 'v2PreSleepWaitEnabled', body: (on) => ({ wake: { preSleepWaitEnabled: on } }) },
+  { id: 'preSleep', cat: 'trigger', name: '结束前蹲守', cost: 'high', short: '回合结束前等一下续话', desc: '回合结束前多等一会儿看有没有人接话，对话更连贯但会拉长占用。', el: 'v2PreSleepWaitEnabled', body: (on) => ({ wake: { preSleepWaitEnabled: on } }), extra: 'preSleep' },
   { id: 'recQuestion', cat: 'trigger', name: '提问唤醒', cost: 'mid', short: '群里有人提问时主动唤醒', desc: '群里出现疑似提问时也唤醒猫猫回答。', el: 'v2RecQuestion', body: (on) => ({ wake: { recommendedQuestion: on } }) },
   { id: 'recPoke', cat: 'trigger', name: '拍一拍唤醒', cost: 'low', short: '被拍一拍时唤醒回应', desc: '有人拍一拍猫猫时唤醒回应。', el: 'v2RecPoke', body: (on) => ({ wake: { recommendedPoke: on } }) },
   { id: 'burst', cat: 'trigger', name: '多条连发', cost: 'low', short: '一次回复按间隔分条发出', desc: '允许一次回复拆成多条，带真人化间隔依次发出。', el: 'v2BurstEnabled', body: (on) => ({ send: { burstEnabled: on } }) },
@@ -1101,6 +1109,21 @@ function v2HubBindToggles(container) {
 
 let v2HubWelcomeStash = null;
 let v2HubMessageMergeStash = null;
+let v2HubPreSleepStash = null;
+
+function formatPreSleepHintText(minVal) {
+  const secs = Math.round(minVal * 60);
+  return minVal < 1 ? `${secs}秒` : `${minVal}分钟 (${secs}秒)`;
+}
+
+function syncPreSleepWaitUi(minVal) {
+  const advEl = document.getElementById('v2PreSleepWaitMin');
+  const cardEl = document.getElementById('v2PreSleepWaitCardMin');
+  const hintEl = document.getElementById('v2PreSleepWaitCardHint');
+  if (advEl) advEl.value = String(minVal);
+  if (cardEl) cardEl.value = String(minVal);
+  if (hintEl) hintEl.textContent = formatPreSleepHintText(minVal);
+}
 
 // 重绘前把欢迎模式/模板控件收回原位，避免 innerHTML 重写时把带事件的原始控件一起销毁。
 function v2HubStashWelcomeExtra() {
@@ -1123,6 +1146,23 @@ function v2HubStashMessageMergeExtra() {
 function v2HubMountMessageMergeExtra(container) {
   const slot = container.querySelector('[data-feat-id="messageMerge"] .v2-feat-extra');
   const wrap = document.getElementById('v2MessageMergeExtraWrap');
+  if (!slot || !wrap) return;
+  wrap.hidden = false;
+  slot.append(wrap);
+}
+
+// 重绘前把结束前蹲守的时长控件收回原位并隐藏，避免被 innerHTML 销毁。
+function v2HubStashPreSleepExtra() {
+  const wrap = document.getElementById('v2PreSleepExtraWrap');
+  if (!wrap) return;
+  if (!v2HubPreSleepStash) v2HubPreSleepStash = wrap.parentElement;
+  wrap.hidden = true;
+  if (v2HubPreSleepStash && wrap.parentElement !== v2HubPreSleepStash) v2HubPreSleepStash.append(wrap);
+}
+
+function v2HubMountPreSleepExtra(container) {
+  const slot = container.querySelector('[data-feat-id="preSleep"] .v2-feat-extra');
+  const wrap = document.getElementById('v2PreSleepExtraWrap');
   if (!slot || !wrap) return;
   wrap.hidden = false;
   slot.append(wrap);
@@ -1170,6 +1210,7 @@ function renderV2FeatureHub({ animate = false, force = false } = {}) {
 
   v2HubStashWelcomeExtra();
   v2HubStashMessageMergeExtra();
+  v2HubStashPreSleepExtra();
 
   const groups = V2_HUB_CATS.map((cat) => {
     const inCat = all.filter((f) => f.cat === cat.id);
@@ -1186,6 +1227,7 @@ function renderV2FeatureHub({ animate = false, force = false } = {}) {
   body.innerHTML = groups || '<div class="v2-hub-empty">没有符合条件的功能</div>';
   v2HubMountWelcomeExtra(body);
   v2HubMountMessageMergeExtra(body);
+  v2HubMountPreSleepExtra(body);
   renderSlangQuickSwitches();
   if (animate) {
     const nodes = Array.from(body.querySelectorAll('.v2-hub-group-head, .v2-feat')).slice(0, 24);
@@ -1456,6 +1498,23 @@ for (const id of ['v2MessageMergeWaitSec', 'v2MessageMergeMaxWaitSec']) {
         },
       });
       showConsoleToast(r?.ok ? `✅ 对话合并窗口已保存（等待 ${waitSec}s / 最长 ${maxSec}s）` : ('❌ 保存失败：' + (r?.error || '未知错误')));
+    } catch (err) {
+      showConsoleToast('❌ 保存失败：' + (err?.message ?? err));
+    }
+  });
+}
+// 结束前蹲守观察时长：边界修正后单独即时保存，卡片框与高级设置框双向联动。
+for (const id of ['v2PreSleepWaitCardMin', 'v2PreSleepWaitMin']) {
+  document.getElementById(id)?.addEventListener('change', async (ev) => {
+    let minVal = Number(ev.target?.value);
+    if (!Number.isFinite(minVal) || minVal <= 0) minVal = 5;
+    minVal = Math.min(30, Math.max(0.5, Math.round(minVal * 10) / 10));
+    syncPreSleepWaitUi(minVal);
+    try {
+      const r = await api('/api/socialV2/config', 'POST', {
+        wake: { preSleepWaitMs: Math.round(minVal * 60000) },
+      });
+      showConsoleToast(r?.ok ? `✅ 结束前蹲守时长已设为 ${formatPreSleepHintText(minVal)}` : ('❌ 保存失败：' + (r?.error || '未知错误')));
     } catch (err) {
       showConsoleToast('❌ 保存失败：' + (err?.message ?? err));
     }

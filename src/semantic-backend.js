@@ -17,7 +17,7 @@ export const DEFAULT_SEMANTIC_AUX_CONFIG = Object.freeze({
   openaiApiKey: '',
   openaiChatModel: '',
   embeddingEnabled: false,
-  embeddingBackend: 'openai-compatible', // 'openai-compatible' | 'local-hash'
+  embeddingBackend: 'local-hash', // 'local-hash' | 'openai-compatible'
   embeddingBaseUrl: '',
   embeddingApiKey: '',
   embeddingModel: '',
@@ -231,8 +231,8 @@ export function createSemanticAuxClient({
     return String(content || '');
   }
 
-  async function chatJson({ systemPrompt = '', userPrompt = '', timeoutMs } = {}) {
-    const cfg = readCfg();
+  async function chatJson({ systemPrompt = '', userPrompt = '', timeoutMs, configOverride = null } = {}) {
+    const cfg = configOverride ? normalizeSemanticAuxConfig(configOverride, readCfg()) : readCfg();
     const effTimeout = Math.min(60_000, Math.max(1500, Number(timeoutMs) || cfg.timeoutMs));
     let raw = '';
     if (cfg.backend === 'openai-compatible') {
@@ -250,8 +250,8 @@ export function createSemanticAuxClient({
     return parseStrictJsonObject(raw);
   }
 
-  async function embedText(text, { timeoutMs } = {}) {
-    const cfg = readCfg();
+  async function embedText(text, { timeoutMs, configOverride = null } = {}) {
+    const cfg = configOverride ? normalizeSemanticAuxConfig(configOverride, readCfg()) : readCfg();
     const clean = String(text ?? '').trim().slice(0, 2000);
     if (!clean) return [];
     if (cfg.embeddingBackend === 'local-hash') {
@@ -260,6 +260,9 @@ export function createSemanticAuxClient({
 
     const effTimeout = Math.min(30_000, Math.max(1500, Number(timeoutMs) || cfg.timeoutMs));
     const base = cfg.embeddingBaseUrl || cfg.openaiBaseUrl;
+    if (!base) {
+      throw new Error('未配置 Embedding API Base URL（若无外部向量接口，请切换为「纯本地 256 维多粒度特征向量」）');
+    }
     const tok = cfg.embeddingApiKey || cfg.openaiApiKey;
     const model = cfg.embeddingModel || 'text-embedding-3-small';
     const endpoint = buildApiUrl(base, '/embeddings');
@@ -485,8 +488,11 @@ export function createSemanticAuxClient({
     };
   }
 
-  async function testConnectivity() {
-    const cfg = readCfg();
+  async function testConnectivity(rawOverride = null) {
+    const baseCfg = readCfg();
+    const cfg = rawOverride && typeof rawOverride === 'object' && Object.keys(rawOverride).length > 0
+      ? normalizeSemanticAuxConfig(rawOverride, baseCfg)
+      : baseCfg;
     const out = { ok: true, chat: null, embedding: null };
     try {
       const t0 = Date.now();
@@ -494,6 +500,7 @@ export function createSemanticAuxClient({
         systemPrompt: '仅输出 {"pong": true}',
         userPrompt: 'ping',
         timeoutMs: cfg.timeoutMs,
+        configOverride: cfg,
       });
       out.chat = {
         ok: Boolean(chatRes && typeof chatRes === 'object'),
@@ -513,7 +520,7 @@ export function createSemanticAuxClient({
     if (cfg.embeddingEnabled) {
       try {
         const t0 = Date.now();
-        const vec = await embedText('connectivity test');
+        const vec = await embedText('connectivity test', { configOverride: cfg });
         out.embedding = {
           ok: vec.length > 0,
           backend: cfg.embeddingBackend,

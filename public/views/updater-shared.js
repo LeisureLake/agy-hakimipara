@@ -2319,6 +2319,10 @@ let refImagePendingDataUrl = '';
 let refImagePendingFileName = '';
 let refImageCurrentFilterCat = 'all';
 let refImageLastPayload = { items: [], total: 0, enabledCount: 0 };
+let refOutfitSourceRefId = '';
+let refOutfitPendingDataUrl = '';
+let refOutfitPendingFileName = '';
+let refOutfitPreviewPayload = null;
 const refImageDataUrlCache = new Map();
 const REF_CAT_LABEL_MAP = {
   character: '🧑 人物',
@@ -2483,6 +2487,33 @@ function renderRefImages(items, stats = {}) {
         }
       });
       ops.appendChild(selfBtn);
+    }
+
+    if ((item.category || 'character') !== 'outfit' && !item.missing) {
+      const outfitBtn = document.createElement('button');
+      outfitBtn.type = 'button';
+      outfitBtn.className = 'small';
+      outfitBtn.textContent = '👗 扒衣';
+      outfitBtn.title = '从这张图中剥离人物与背景，单独提取纯白底服饰参考图';
+      outfitBtn.addEventListener('click', () => {
+        refOutfitSourceRefId = item.id;
+        refOutfitPendingDataUrl = '';
+        refOutfitPendingFileName = '';
+        const srcEl = document.getElementById('refOutfitSourceLabel');
+        const clrBtn = document.getElementById('refOutfitClearSourceBtn');
+        const nameEl = document.getElementById('refOutfitName');
+        const tagsEl = document.getElementById('refOutfitTags');
+        const detailsEl = document.getElementById('refOutfitExtractDetails');
+        if (srcEl) srcEl.textContent = `📚 库内原图：${item.name || item.id}`;
+        if (clrBtn) clrBtn.hidden = false;
+        if (nameEl && !nameEl.value.trim()) nameEl.value = `${item.name || '同款'}·套装`;
+        if (tagsEl && !tagsEl.value.trim()) tagsEl.value = Array.isArray(item.tags) && item.tags.length ? item.tags.slice(0, 3).join(', ') : '';
+        if (detailsEl) {
+          detailsEl.open = true;
+          detailsEl.scrollIntoView({ behavior: 'smooth', block: 'nearest' });
+        }
+      });
+      ops.appendChild(outfitBtn);
     }
 
     const toggleBtn = document.createElement('button');
@@ -2857,6 +2888,144 @@ document.getElementById('refImageTestBtn')?.addEventListener('click', async func
       }
     } else if (out) {
       out.textContent = '❌ ' + (r?.error || '试测失败');
+    }
+  } finally {
+    this.disabled = false;
+  }
+});
+
+function clearRefOutfitSourceSelection() {
+  refOutfitSourceRefId = '';
+  refOutfitPendingDataUrl = '';
+  refOutfitPendingFileName = '';
+  const fEl = document.getElementById('refOutfitFileInput');
+  const lbl = document.getElementById('refOutfitSourceLabel');
+  const clr = document.getElementById('refOutfitClearSourceBtn');
+  if (fEl) fEl.value = '';
+  if (lbl) lbl.textContent = '未选择源图';
+  if (clr) clr.hidden = true;
+}
+
+document.getElementById('refOutfitPickBtn')?.addEventListener('click', () => {
+  document.getElementById('refOutfitFileInput')?.click();
+});
+document.getElementById('refOutfitClearSourceBtn')?.addEventListener('click', clearRefOutfitSourceSelection);
+document.getElementById('refOutfitFileInput')?.addEventListener('change', async (ev) => {
+  const file = ev.target?.files?.[0];
+  if (!file) return;
+  const msgEl = document.getElementById('refOutfitMsg');
+  const lblEl = document.getElementById('refOutfitSourceLabel');
+  const clrBtn = document.getElementById('refOutfitClearSourceBtn');
+  try {
+    if (file.size > 10 * 1024 * 1024) {
+      if (msgEl) { msgEl.textContent = '❌ 原图不能超过 10MB'; msgEl.className = 'meta err'; }
+      return;
+    }
+    refOutfitPendingDataUrl = await readFileAsDataUrl(file);
+    refOutfitPendingFileName = file.name || 'outfit-src.png';
+    refOutfitSourceRefId = '';
+    if (lblEl) lblEl.textContent = `${refOutfitPendingFileName} (${Math.max(1, Math.round(file.size / 1024))}KB)`;
+    if (clrBtn) clrBtn.hidden = false;
+    const nameEl = document.getElementById('refOutfitName');
+    if (nameEl && !nameEl.value.trim()) {
+      nameEl.value = `${refOutfitPendingFileName.replace(/\.[^.]+$/, '').slice(0, 32)}·套装`;
+    }
+    if (msgEl) { msgEl.textContent = ''; msgEl.className = 'meta'; }
+  } catch (err) {
+    if (msgEl) { msgEl.textContent = '❌ 读取图片失败：' + (err?.message ?? err); msgEl.className = 'meta err'; }
+  }
+});
+
+document.getElementById('refOutfitExtractBtn')?.addEventListener('click', async function () {
+  const msgEl = document.getElementById('refOutfitMsg');
+  const wrapEl = document.getElementById('refOutfitResultWrap');
+  const prevImg = document.getElementById('refOutfitPreviewImg');
+  const infoEl = document.getElementById('refOutfitResultInfo');
+  const saveBtn = document.getElementById('refOutfitSaveBtn');
+  if (!refOutfitSourceRefId && !refOutfitPendingDataUrl) {
+    if (msgEl) { msgEl.textContent = '⚠ 请先选择一张人物穿搭图，或点击下方卡片上的「👗 扒衣」'; msgEl.className = 'meta err'; }
+    return;
+  }
+  const style = document.getElementById('refOutfitStyle')?.value || 'flatlay';
+  const name = document.getElementById('refOutfitName')?.value?.trim() || '';
+  const tags = document.getElementById('refOutfitTags')?.value?.trim() || '';
+  const extraHint = document.getElementById('refOutfitExtraHint')?.value?.trim() || '';
+  const includeAccessories = document.getElementById('refOutfitIncludeAcc')?.checked !== false;
+  const autoSave = document.getElementById('refOutfitAutoSave')?.checked !== false;
+
+  this.disabled = true;
+  if (msgEl) { msgEl.textContent = '⏳ 正在剥离人物背景并生成纯白底服饰参考图…'; msgEl.className = 'meta'; }
+  try {
+    const r = await api('/api/ref-images/extract-outfit', 'POST', {
+      ...(refOutfitSourceRefId ? { sourceRefId: refOutfitSourceRefId } : { dataBase64: refOutfitPendingDataUrl, fileName: refOutfitPendingFileName }),
+      style,
+      name,
+      tags,
+      extraHint,
+      includeAccessories,
+      autoSave,
+    });
+    if (!r?.ok) {
+      if (msgEl) { msgEl.textContent = '❌ ' + (r?.error || '提取失败'); msgEl.className = 'meta err'; }
+      return;
+    }
+    if (wrapEl) wrapEl.hidden = false;
+    if (prevImg && r.previewDataUrl) prevImg.src = r.previewDataUrl;
+    if (r.saved) {
+      refOutfitPreviewPayload = null;
+      if (saveBtn) saveBtn.hidden = true;
+      const savedTags = Array.isArray(r.item?.tags) ? r.item.tags.join(', ') : '';
+      if (infoEl) infoEl.textContent = `✅ 已存进「👗 服饰」库：${r.item?.name || ''} · 触发标签：${savedTags || '无'} · 引擎：${r.engineLabel || ''}`;
+      if (msgEl) { msgEl.textContent = `✅ 提取并入库完成（${r.engineLabel || ''}），生图时提到标签即可直接换装调用！`; msgEl.className = 'meta ok'; }
+      showConsoleToast('👗 服饰提取完成并已入库');
+      clearRefOutfitSourceSelection();
+      await loadRefImages();
+    } else {
+      refOutfitPreviewPayload = {
+        dataBase64: r.previewDataUrl,
+        name: r.suggestedName || name || '提取服饰',
+        tags: Array.isArray(r.suggestedTags) ? r.suggestedTags.join(', ') : tags,
+        note: r.suggestedNote || '',
+      };
+      if (saveBtn) saveBtn.hidden = false;
+      if (infoEl) infoEl.textContent = `已生成纯白底服饰预览（引擎：${r.engineLabel || ''}），确认无误可点右侧按钮存进「👗 服饰」库。`;
+      if (msgEl) { msgEl.textContent = '✅ 预览已生成，可检查效果后点击保存入库'; msgEl.className = 'meta ok'; }
+    }
+  } catch (err) {
+    if (msgEl) { msgEl.textContent = '❌ ' + (err?.message ?? err); msgEl.className = 'meta err'; }
+  } finally {
+    this.disabled = false;
+  }
+});
+
+document.getElementById('refOutfitSaveBtn')?.addEventListener('click', async function () {
+  if (!refOutfitPreviewPayload?.dataBase64) return;
+  const msgEl = document.getElementById('refOutfitMsg');
+  const infoEl = document.getElementById('refOutfitResultInfo');
+  const name = document.getElementById('refOutfitName')?.value?.trim() || refOutfitPreviewPayload.name;
+  const tags = document.getElementById('refOutfitTags')?.value?.trim() || refOutfitPreviewPayload.tags;
+  this.disabled = true;
+  try {
+    const r = await api('/api/ref-images', 'POST', {
+      name,
+      category: 'outfit',
+      isSelf: false,
+      tags,
+      note: refOutfitPreviewPayload.note,
+      dataBase64: refOutfitPreviewPayload.dataBase64,
+      fileName: 'outfit-extracted.png',
+    });
+    if (r?.ok) {
+      refOutfitPreviewPayload = null;
+      this.hidden = true;
+      if (infoEl) infoEl.textContent = `✅ 已保存为「👗 服饰」：${r.item?.name || ''}`;
+      if (msgEl) { msgEl.textContent = '✅ 已存入「👗 服饰」库，后续生图提到对应标签即可调用'; msgEl.className = 'meta ok'; }
+      showConsoleToast('👗 已存入服饰库');
+      clearRefOutfitSourceSelection();
+      await loadRefImages();
+    } else if (msgEl) {
+      msgEl.textContent = '❌ ' + (r?.error || '保存失败');
+      msgEl.className = 'meta err';
     }
   } finally {
     this.disabled = false;

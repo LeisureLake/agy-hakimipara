@@ -102,10 +102,22 @@ export function createMemoryV2Routes(ctx) {
         file.semanticAux = next;
         atomicWriteJson(configFile, file);
         cfg.semanticAux = next;
+        let autoSynced = null;
+        if (next.enabled && next.embeddingEnabled && next.embeddingBackend === 'local-hash' && semanticAux && typeof sqliteMemory?.syncMissingEmbeddings === 'function') {
+          try {
+            const modelLabel = typeof currentEmbeddingModelLabel === 'function' ? currentEmbeddingModelLabel() : 'local-hash-256d';
+            autoSynced = await sqliteMemory.syncMissingEmbeddings({
+              embedFn: (txt) => semanticAux.embedText(txt),
+              modelName: modelLabel,
+              limit: 200,
+            });
+          } catch {}
+        }
         log(`控制台：可选语义增强配置已更新 (enabled=${next.enabled}, backend=${next.backend}, embed=${next.embeddingEnabled ? next.embeddingBackend : 'off'})`);
         sendJson({
           ok: true,
           config: maskFn(next),
+          autoSynced,
           embeddingStats: sqliteMemory?.getEmbeddingStats?.() || { totalFacts: 0, embeddedFacts: 0, missingFacts: 0, models: [] },
         });
         return true;
@@ -115,8 +127,11 @@ export function createMemoryV2Routes(ctx) {
           sendJson({ ok: false, error: '语义辅助客户端未初始化' }, 503);
           return true;
         }
-        const testRes = await semanticAux.testConnectivity();
-        sendJson(testRes, testRes.ok ? 200 : 502);
+        let body = {};
+        try { body = await readBody(); } catch { body = {}; }
+        const overrideCfg = body && typeof body === 'object' && Object.keys(body).length > 0 ? body : null;
+        const testRes = await semanticAux.testConnectivity(overrideCfg);
+        sendJson(testRes, 200);
         return true;
       }
       if (req.method === 'POST' && url.pathname === '/api/semantic-aux/sync-embeddings') {
@@ -221,6 +236,7 @@ export function createMemoryV2Routes(ctx) {
         eventDate: String(body?.eventDate || '').trim(),
         ownerUid: String(body?.ownerUid || '').trim(),
         visibility: String(body?.visibility || 'public').trim(),
+        noInject: Boolean(body?.noInject),
         content: String(body?.content || '').trim(),
         importance: Number(body?.importance) || 3,
       });
@@ -242,6 +258,7 @@ export function createMemoryV2Routes(ctx) {
         factKey: body?.factKey,
         eventDate: body?.eventDate,
         visibility: body?.visibility,
+        noInject: body?.noInject !== undefined ? Boolean(body.noInject) : undefined,
       });
       sendJson(res, res.ok ? 200 : 400);
       return true;
@@ -370,7 +387,9 @@ export function createMemoryV2Routes(ctx) {
       if (!cfg.socialV2 || typeof cfg.socialV2 !== 'object') cfg.socialV2 = {};
       cfg.socialV2.affection = next;
       sqliteMemory.setAffectionConfig?.(next);
-      if (next.mergeOwnerAffection !== false) {
+      if (next.mergeAllUserAffection !== false) {
+        try { sqliteMemory.mergeAllUsersAffectionNow?.(); } catch {}
+      } else if (next.mergeOwnerAffection !== false) {
         try { sqliteMemory.mergeOwnerAffectionNow?.(); } catch {}
       }
       log(`控制台：好感度系统参数已更新 (enabled=${next.enabled}, llm=${next.llmEvalEnabled}, damper>=${next.highDamperThreshold}×${next.highDamperMultiplier}, dailyMaxDrop=${next.dailyMaxDrop})`);

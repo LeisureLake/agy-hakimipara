@@ -501,14 +501,19 @@ function renderFactRowHtml(f, { allowArchive = true } = {}) {
   const catOpts = MEM_CATS.map((c) => `<option value="${esc(c)}"${(f.category || '其他') === c ? ' selected' : ''}>${esc(c)}</option>`).join('');
   const impOpts = [5, 4, 3, 2, 1].map((n) => `<option value="${n}"${Number(f.importance) === n ? ' selected' : ''}>★${n}</option>`).join('');
   const isEpisodic = String(f.kind || '').toLowerCase() === 'episodic';
+  const isNoInject = Boolean(f.noInject || f.no_inject);
   const kindPill = `<span class="mem-kind-pill${isEpisodic ? ' is-episodic' : ''}">${isEpisodic ? '短期事件' : '长期特征'}</span>`;
+  const noInjectPill = isNoInject
+    ? '<span class="mem-kind-pill" style="background:rgba(99,102,241,0.16);color:#818cf8" title="永久保留、永不自动清理，且绝不自动注入对话上下文（0 Token）">📌 永久不注入</span>'
+    : '';
   return `<div class="mem-fact-item" data-fact-id="${f.id}">
     <div class="mem-fact-main">
       <div style="flex:1;min-width:0">
-        <div><span class="mem-cat-pill">${esc(f.category || '其他')}</span>${kindPill}${f.visibility === 'dm' ? '<span class="mem-remark-badge">私聊</span> ' : ''}${esc(f.content)}</div>
+        <div><span class="mem-cat-pill">${esc(f.category || '其他')}</span>${kindPill}${noInjectPill}${f.visibility === 'dm' ? '<span class="mem-remark-badge">私聊</span> ' : ''}${esc(f.content)}</div>
         <div class="meta">★${f.importance || 3} · 印证 ×${f.hits || 1}${f.fact_key ? ` · 键:${esc(f.fact_key)}` : ''}${f.event_date ? ` · 日期:${esc(f.event_date)}` : ''} · 更新 ${formatMemTime(f.updated_at)}</div>
       </div>
       <div class="row" style="gap:4px;flex-shrink:0">
+        <button type="button" class="small" data-fact-noinject="${f.id}" data-noinject="${isNoInject ? '1' : '0'}" title="${isNoInject ? '恢复允许按相关度自动注入上下文' : '设为永久记忆卡：永不清理且绝不自动注入（0 Token）'}">${isNoInject ? '📤 恢复注入' : '📌 不注入'}</button>
         <button type="button" class="small" data-fact-meta-toggle="${f.id}">元信息</button>
         ${allowArchive ? `<button type="button" class="small danger" data-fact-archive="${f.id}">归档</button>` : ''}
       </div>
@@ -523,6 +528,7 @@ function renderFactRowHtml(f, { allowArchive = true } = {}) {
       <input type="text" data-fedit-key="${f.id}" value="${esc(f.fact_key || '')}" placeholder="属性键 (如 情感.状态)">
       <input type="text" data-fedit-date="${f.id}" value="${esc(f.event_date || '')}" placeholder="发生日期 (YYYY-MM-DD)">
       <input type="text" data-fedit-content="${f.id}" value="${esc(f.content)}" style="grid-column:span 2">
+      <label style="display:inline-flex;align-items:center;gap:4px;font-size:12px;cursor:pointer;grid-column:span 2"><input type="checkbox" data-fedit-noinject="${f.id}"${isNoInject ? ' checked' : ''} style="width:auto"> 📌 永久不注入（仅按需检索可见，0 自动注入且永不清理）</label>
       <button type="button" class="small primary" data-fact-save="${f.id}">保存条目</button>
     </div>
   </div>`;
@@ -530,6 +536,24 @@ function renderFactRowHtml(f, { allowArchive = true } = {}) {
 
 function bindFactRowActions(root, onReload) {
   if (!root) return;
+  root.querySelectorAll('[data-fact-noinject]').forEach((btn) => {
+    btn.addEventListener('click', async () => {
+      const fid = Number(btn.dataset.factNoinject);
+      const nextNoInject = btn.dataset.noinject !== '1';
+      btn.disabled = true;
+      try {
+        const r = await api('/api/memory-v2/fact-update', 'POST', { id: fid, noInject: nextNoInject });
+        if (r?.ok) {
+          showConsoleToast(nextNoInject ? '📌 已设为永久记忆卡（0 自动注入且永不清理）' : '📤 已恢复自动按需注入');
+          onReload?.();
+        } else {
+          showConsoleToast('⚠️ 操作失败');
+        }
+      } finally {
+        btn.disabled = false;
+      }
+    });
+  });
   root.querySelectorAll('[data-fact-meta-toggle]').forEach((btn) => {
     btn.addEventListener('click', () => {
       const box = root.querySelector(`[data-fact-meta-box="${btn.dataset.factMetaToggle}"]`);
@@ -547,6 +571,7 @@ function bindFactRowActions(root, onReload) {
         factKey: root.querySelector(`[data-fedit-key="${fid}"]`)?.value?.trim() || '',
         eventDate: root.querySelector(`[data-fedit-date="${fid}"]`)?.value?.trim() || '',
         content: root.querySelector(`[data-fedit-content="${fid}"]`)?.value?.trim() || '',
+        noInject: Boolean(root.querySelector(`[data-fedit-noinject="${fid}"]`)?.checked),
       });
       if (r?.ok) {
         showConsoleToast('✅ 已更新记忆条目');
@@ -792,7 +817,7 @@ function renderMemDetailPane(overrideProfile = null, fetchDetail = true, preserv
             <strong>💗 三维好感度与关系态度</strong>
             <span id="memDetailAffBadge">${renderAffectionBadgeHtml(affScoreVal, Boolean(prof.affinityLocked), true)}</span>
             ${affComp ? `<span class="mem-cat-pill" style="background:rgba(139,92,246,0.16);color:#a78bfa" title="${esc(affComp.hint || '')}">${affComp.icon || '✨'} ${esc(affComp.label)}</span>` : ''}
-            ${prof.isOwnerMerged ? '<span class="mem-cat-pill" style="background:rgba(245,158,11,0.16);color:#f59e0b" title="管理员私聊与所有群聊好感度已自动合并同步">👑 私聊/群聊合并</span>' : ''}
+            ${prof.isOwnerMerged ? '<span class="mem-cat-pill" style="background:rgba(245,158,11,0.16);color:#f59e0b" title="管理员私聊与所有群聊好感度已自动合并同步">👑 私聊/群聊合并</span>' : (prof.isAffectionMerged ? '<span class="mem-cat-pill" style="background:rgba(59,130,246,0.16);color:#60a5fa" title="该成员私聊与各群好感度已按账号合并互通">🔗 跨群/私聊互通</span>' : '')}
             ${Number(prof.streakDays) >= 2 ? `<span class="mem-cat-pill" style="background:rgba(249,115,22,0.16);color:#fb923c">🔥 连续 ${Number(prof.streakDays)} 天</span>` : ''}
             <span class="meta" id="memDetailAffHint">${esc(affComp?.hint || affStageObj.hint)}</span>
           </div>
@@ -1378,7 +1403,7 @@ function renderMemMemberList() {
         </div>
         <div class="mem-member-badges" style="display:flex;align-items:center;gap:5px;flex-wrap:wrap;margin-top:4px">
           ${renderAffectionBadgeHtml(p.affinity, Boolean(p.affinityLocked), true)}
-          ${p.isOwnerMerged ? '<span class="mem-cat-pill" style="background:rgba(245,158,11,0.16);color:#f59e0b">👑 互通</span>' : ''}
+          ${p.isOwnerMerged ? '<span class="mem-cat-pill" style="background:rgba(245,158,11,0.16);color:#f59e0b">👑 互通</span>' : (p.isAffectionMerged ? '<span class="mem-cat-pill" style="background:rgba(59,130,246,0.16);color:#60a5fa">🔗 互通</span>' : '')}
           ${p.remark ? '<span class="mem-remark-badge">备注</span>' : ''}
           ${p.isFriend && !p.remark ? '<span class="mem-friend-badge">好友</span>' : ''}
           ${p.hasDm ? '<span class="mem-remark-badge">私聊</span>' : ''}
@@ -1726,6 +1751,7 @@ async function loadMemAffectionTab({ fillConfig = false } = {}) {
       setChk('affCfgInjectStyle', ac.injectPromptStyle !== false);
       setChk('affCfgAutoBg', ac.autoBackgroundEval === true);
       setChk('affCfgMergeOwner', ac.mergeOwnerAffection !== false);
+      setChk('affCfgMergeAllUsers', ac.mergeAllUserAffection !== false);
       setChk('affCfgMoodLink', ac.moodLinkEnabled !== false);
       setChk('affCfgAntiSpam', ac.antiSpamDiminish !== false);
       setChk('affCfgDecayEnabled', ac.decayEnabled !== false);
@@ -1791,7 +1817,7 @@ async function loadMemAffectionTab({ fillConfig = false } = {}) {
             <div style="display:flex;align-items:center;gap:8px">
               ${renderMemAvatarHtml(p.userId, title, false)}
               <div style="min-width:0">
-                <div style="font-weight:600;display:flex;align-items:center;gap:4px;flex-wrap:wrap">${esc(title)}${p.isOwnerMerged ? '<span class="mem-cat-pill" style="background:rgba(245,158,11,0.16);color:#f59e0b">👑 合并互通</span>' : ''}</div>
+                <div style="font-weight:600;display:flex;align-items:center;gap:4px;flex-wrap:wrap">${esc(title)}${p.isOwnerMerged ? '<span class="mem-cat-pill" style="background:rgba(245,158,11,0.16);color:#f59e0b">👑 合并互通</span>' : (p.isAffectionMerged ? '<span class="mem-cat-pill" style="background:rgba(59,130,246,0.16);color:#60a5fa">🔗 跨群互通</span>' : '')}</div>
                 <div class="meta">${esc(p.userId)} · ${esc(scopeText)}${Number(p.streakDays) >= 2 ? ` · 🔥${Number(p.streakDays)}天` : ''}</div>
                 ${impTag ? `<div style="margin-top:2px">${impTag}</div>` : ''}
               </div>
@@ -2010,6 +2036,7 @@ document.getElementById('affCfgSaveBtn')?.addEventListener('click', async functi
       injectPromptStyle: Boolean(document.getElementById('affCfgInjectStyle')?.checked),
       autoBackgroundEval: Boolean(document.getElementById('affCfgAutoBg')?.checked),
       mergeOwnerAffection: Boolean(document.getElementById('affCfgMergeOwner')?.checked),
+      mergeAllUserAffection: Boolean(document.getElementById('affCfgMergeAllUsers')?.checked),
       moodLinkEnabled: Boolean(document.getElementById('affCfgMoodLink')?.checked),
       antiSpamDiminish: Boolean(document.getElementById('affCfgAntiSpam')?.checked),
       decayEnabled: Boolean(document.getElementById('affCfgDecayEnabled')?.checked),
@@ -2070,13 +2097,16 @@ document.getElementById('memV2AddFactBtn')?.addEventListener('click', async () =
   const importance = Number(document.getElementById('memV2FactImportance')?.value) || 4;
   const factKey = document.getElementById('memV2FactKey')?.value?.trim() || '';
   const content = document.getElementById('memV2FactContent')?.value?.trim() || '';
+  const noInject = Boolean(document.getElementById('memV2FactNoInject')?.checked);
   if (!content) return;
-  const r = await api('/api/memory-v2/fact', 'POST', { scope, category, factKey, content, importance });
+  const r = await api('/api/memory-v2/fact', 'POST', { scope, category, factKey, content, importance, noInject });
   if (r && r.ok) {
     document.getElementById('memV2FactContent').value = '';
     const keyEl = document.getElementById('memV2FactKey');
     if (keyEl) keyEl.value = '';
-    showConsoleToast(r.conflictCreated ? '⚠ 已写入事实（检测到疑似冲突，已加入冲突裁决队列）' : (r.merged ? '✅ 已与相似事实自动合并去重' : '✅ 已写入客观事实库'));
+    const noInjEl = document.getElementById('memV2FactNoInject');
+    if (noInjEl) noInjEl.checked = false;
+    showConsoleToast(r.conflictCreated ? '⚠ 已写入事实（检测到疑似冲突，已加入冲突裁决队列）' : (r.merged ? '✅ 已与相似事实自动合并去重' : (noInject ? '📌 已写入永久不注入记忆卡' : '✅ 已写入客观事实库')));
     void refreshSqliteMemoryOverview();
     if (memUiState.topTab === 'groups') void loadMemGroupTab();
   } else {
@@ -2125,7 +2155,7 @@ document.getElementById('v2LockAgentWakeOverride')?.addEventListener('change', a
 // ── 可选语义增强配置面板（双后端：Antigravity 轻量模型 / OpenAI 兼容 & Ollama）──
 function syncSemanticAuxVisibility() {
   const backend = document.getElementById('semAuxBackend')?.value || 'antigravity';
-  const embedBackend = document.getElementById('semAuxEmbedBackend')?.value || 'openai-compatible';
+  const embedBackend = document.getElementById('semAuxEmbedBackend')?.value || 'local-hash';
   const openaiBox = document.getElementById('semAuxOpenaiFields');
   const embedBox = document.getElementById('semAuxEmbedRemoteFields');
   if (openaiBox) openaiBox.hidden = backend !== 'openai-compatible';
@@ -2169,7 +2199,7 @@ async function loadSemanticAuxPanel() {
     setVal('semAuxAgyModel', c.antigravityModel || 'gemini-4-hydrogen-low');
     setVal('semAuxOpenaiUrl', c.openaiBaseUrl || '');
     setVal('semAuxOpenaiModel', c.openaiChatModel || '');
-    setVal('semAuxEmbedBackend', c.embeddingBackend || 'openai-compatible');
+    setVal('semAuxEmbedBackend', c.embeddingBackend || 'local-hash');
     setVal('semAuxEmbedUrl', c.embeddingBaseUrl || '');
     setVal('semAuxEmbedModel', c.embeddingModel || '');
     const okEl = document.getElementById('semAuxOpenaiKey');
@@ -2184,33 +2214,38 @@ async function loadSemanticAuxPanel() {
 document.getElementById('semAuxBackend')?.addEventListener('change', syncSemanticAuxVisibility);
 document.getElementById('semAuxEmbedBackend')?.addEventListener('change', syncSemanticAuxVisibility);
 
+function collectSemanticAuxFormPayload() {
+  const kOpenai = document.getElementById('semAuxOpenaiKey')?.value?.trim() || '';
+  const kEmbed = document.getElementById('semAuxEmbedKey')?.value?.trim() || '';
+  return {
+    enabled: Boolean(document.getElementById('semAuxEnabled')?.checked),
+    llmSilenceJudgeEnabled: Boolean(document.getElementById('semAuxSilenceLlm')?.checked),
+    sleepLlmEnabled: Boolean(document.getElementById('semAuxSleepLlm')?.checked),
+    embeddingEnabled: Boolean(document.getElementById('semAuxEmbedEnabled')?.checked),
+    backend: document.getElementById('semAuxBackend')?.value || 'antigravity',
+    antigravityModel: document.getElementById('semAuxAgyModel')?.value?.trim() || 'gemini-4-hydrogen-low',
+    openaiBaseUrl: document.getElementById('semAuxOpenaiUrl')?.value?.trim() || '',
+    openaiApiKey: kOpenai,
+    openaiChatModel: document.getElementById('semAuxOpenaiModel')?.value?.trim() || '',
+    embeddingBackend: document.getElementById('semAuxEmbedBackend')?.value || 'local-hash',
+    embeddingBaseUrl: document.getElementById('semAuxEmbedUrl')?.value?.trim() || '',
+    embeddingApiKey: kEmbed,
+    embeddingModel: document.getElementById('semAuxEmbedModel')?.value?.trim() || '',
+  };
+}
+
 document.getElementById('semAuxSaveBtn')?.addEventListener('click', async function () {
   this.disabled = true;
   const msg = document.getElementById('semAuxStatusMsg');
   try {
-    const kOpenai = document.getElementById('semAuxOpenaiKey')?.value?.trim() || '';
-    const kEmbed = document.getElementById('semAuxEmbedKey')?.value?.trim() || '';
-    const payload = {
-      enabled: Boolean(document.getElementById('semAuxEnabled')?.checked),
-      llmSilenceJudgeEnabled: Boolean(document.getElementById('semAuxSilenceLlm')?.checked),
-      sleepLlmEnabled: Boolean(document.getElementById('semAuxSleepLlm')?.checked),
-      embeddingEnabled: Boolean(document.getElementById('semAuxEmbedEnabled')?.checked),
-      backend: document.getElementById('semAuxBackend')?.value || 'antigravity',
-      antigravityModel: document.getElementById('semAuxAgyModel')?.value?.trim() || 'gemini-4-hydrogen-low',
-      openaiBaseUrl: document.getElementById('semAuxOpenaiUrl')?.value?.trim() || '',
-      openaiApiKey: kOpenai,
-      openaiChatModel: document.getElementById('semAuxOpenaiModel')?.value?.trim() || '',
-      embeddingBackend: document.getElementById('semAuxEmbedBackend')?.value || 'openai-compatible',
-      embeddingBaseUrl: document.getElementById('semAuxEmbedUrl')?.value?.trim() || '',
-      embeddingApiKey: kEmbed,
-      embeddingModel: document.getElementById('semAuxEmbedModel')?.value?.trim() || '',
-    };
+    const payload = collectSemanticAuxFormPayload();
     const r = await api('/api/semantic-aux', 'POST', payload);
     if (r?.ok) {
       if (document.getElementById('semAuxOpenaiKey')) document.getElementById('semAuxOpenaiKey').value = '';
       if (document.getElementById('semAuxEmbedKey')) document.getElementById('semAuxEmbedKey').value = '';
       renderSemanticAuxStatus(r);
-      showConsoleToast('✅ 已保存语义增强配置');
+      const syncedTip = r.autoSynced?.embedded ? `（已自动补全 ${r.autoSynced.embedded} 条本地向量）` : '';
+      showConsoleToast(`✅ 已保存语义增强配置${syncedTip}`);
       await loadSemanticAuxPanel();
     } else if (msg) {
       msg.textContent = '❌ ' + (r?.error || '保存失败');
@@ -2224,9 +2259,9 @@ document.getElementById('semAuxSaveBtn')?.addEventListener('click', async functi
 document.getElementById('semAuxTestBtn')?.addEventListener('click', async function () {
   this.disabled = true;
   const msg = document.getElementById('semAuxStatusMsg');
-  if (msg) { msg.textContent = '正在测试模型与 Embedding 连通性…'; msg.className = 'meta'; }
+  if (msg) { msg.textContent = '正在按当前表单配置测试模型与 Embedding 连通性…'; msg.className = 'meta'; }
   try {
-    const r = await api('/api/semantic-aux/test', 'POST', {});
+    const r = await api('/api/semantic-aux/test', 'POST', collectSemanticAuxFormPayload());
     const chatPart = r?.chat?.ok ? `对话连通(${r.chat.model}, ${r.chat.latencyMs}ms)` : `对话失败(${r?.chat?.error || 'err'})`;
     const embPart = r?.embedding
       ? (r.embedding.ok ? ` · 向量连通(${r.embedding.dim}维, ${r.embedding.latencyMs}ms)` : ` · 向量失败(${r.embedding.error})`)

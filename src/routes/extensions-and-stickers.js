@@ -2,6 +2,7 @@
  * 热插拔扩展与表情包批量运维 HTTP 路由模块 (src/routes/extensions-and-stickers.js)
  */
 import fs from 'node:fs';
+import os from 'node:os';
 import path from 'node:path';
 import crypto from 'node:crypto';
 import {
@@ -18,7 +19,18 @@ import {
   nowIso,
   sanitizeStickerText,
 } from '../sticker-lib.js';
-import { probeLocalComfyUi, probeOpenAiCompatModels, validateLocalComfyUiUrl } from '../ref-image-lib.js';
+import {
+  buildOutfitExtractionPrompt,
+  detectRefImageMime,
+  generateImageViaComfyUi,
+  generateImageViaOpenAiCompat,
+  normalizeRefTags,
+  probeLocalComfyUi,
+  probeOpenAiCompatModels,
+  sanitizeRefText,
+  validateLocalComfyUiUrl,
+} from '../ref-image-lib.js';
+import { generateImageWithCodex } from '../codex-imagegen.js';
 
 function readJsonBodyWithLimit(req, maxBytes = 20 * 1024 * 1024, timeoutMs = 30_000) {
   return new Promise((resolve, reject) => {
@@ -126,6 +138,7 @@ export function createExtensionsAndStickersRoutes(ctx) {
     ROOT,
     readConfigObject,
     atomicWriteJson,
+    extractImageImpl,
     log = () => {},
   } = ctx;
 
@@ -989,6 +1002,167 @@ export function createExtensionsAndStickersRoutes(ctx) {
             note: h.note,
           })),
         });
+        return true;
+      }
+      if (req.method === 'POST' && url.pathname === '/api/ref-images/extract-outfit') {
+        let tempOutFile = '';
+        try {
+          const body = await readJsonBodyWithLimit(req, 15 * 1024 * 1024, 60_000);
+          let sourceBuf = null;
+          let sourceEntry = null;
+          const sourceRefId = sanitizeRefText(body?.sourceRefId, 64);
+          if (sourceRefId) {
+            const loaded = refImageStore.readFileBuffer(sourceRefId);
+            sourceBuf = loaded.buffer;
+            sourceEntry = loaded.entry;
+          } else {
+            const rawB64 = String(body?.dataBase64 ?? '').trim();
+            if (!rawB64) {
+              throw new Error('请先选择参考图卡片或上传一张带人物穿搭的图片');
+            }
+            const stripped = rawB64.replace(/^data:image\/[a-z0-9.+-]+;base64,/i, '');
+            const decoded = Buffer.from(stripped, 'base64');
+            if (!Buffer.isBuffer(decoded) || decoded.length === 0 || !detectRefImageMime(decoded)) {
+              throw new Error('仅支持有效的 PNG / JPG / WEBP 图片');
+            }
+            if (decoded.length > 10 * 1024 * 1024) {
+              throw new Error('单张原图不能超过 10MB');
+            }
+            sourceBuf = decoded;
+          }
+
+          const style = String(body?.style || 'flatlay').trim() || 'flatlay';
+          const includeAccessories = body?.includeAccessories !== false;
+          const extraHint = String(body?.extraHint || '').trim();
+          const promptUsed = buildOutfitExtractionPrompt({ style, includeAccessories, extraHint });
+          const studioCfg = refImageStore.getStudioConfig({ maskSecret: false });
+          const outDir = ROOT
+            ? path.join(ROOT, 'cat-workspace', 'outfit-extract')
+            : path.join(os.tmpdir(), 'hakimi-outfit-extract');
+          fs.mkdirSync(outDir, { recursive: true });
+
+          const useComfyUi = studioCfg?.provider === 'comfyui' && Boolean(studioCfg.comfyuiBaseUrl);
+          const useOpenAi = studioCfg?.provider === 'openai-compat' && Boolean(studioCfg.apiBaseUrl && studioCfg.apiKey);
+          let engineLabel = 'Codex';
+          let genRes;
+          if (typeof extractImageImpl === 'function') {
+            engineLabel = 'Custom';
+            genRes = await extractImageImpl({
+              prompt: promptUsed,
+              referenceImages: [sourceBuf],
+              outputDir: outDir,
+              shape: '3:4 portrait',
+              style,
+              includeAccessories,
+              studioConfig: studioCfg,
+            });
+          } else if (useComfyUi) {
+            engineLabel = '本地 ComfyUI';
+            genRes = await generateImageViaComfyUi({
+              baseUrl: studioCfg.comfyuiBaseUrl,
+              checkpoint: studioCfg.comfyuiCheckpoint || '',
+              negativePrompt: studioCfg.comfyuiNegativePrompt,
+              steps: studioCfg.comfyuiSteps,
+              cfg: studioCfg.comfyuiCfg,
+              workflowJson: studioCfg.comfyuiWorkflowJson || '',
+              prompt: promptUsed,
+              referenceImages: [sourceBuf],
+              shape: '3:4 portrait',
+              outputDir: outDir,
+              timeoutMs: 180_000,
+            });
+          } else if (useOpenAi) {
+            engineLabel = 'OpenAI 兼容接口';
+            genRes = await generateImageViaOpenAiCompat({
+              baseUrl: studioCfg.apiBaseUrl,
+              authToken: studioCfg.apiKey,
+              model: studioCfg.model || 'gpt-image-1',
+              prompt: promptUsed,
+              referenceImages: [sourceBuf],
+              shape: '3:4 portrait',
+              outputDir: outDir,
+              timeoutMs: 90_000,
+            });
+          } else {
+            try {
+              genRes = await generateImageWithCodex({
+                prompt: promptUsed,
+                referenceImages: [sourceBuf],
+                shape: '3:4 portrait',
+                outputDir: outDir,
+                timeoutMs: 135_000,
+              });
+            } catch (codexErr) {
+              const msg = String(codexErr?.message ?? codexErr);
+              if (/未检测到 OpenAI Codex CLI|codex/i.test(msg)) {
+                throw new Error(`${msg}；控制台直接扒衣需使用本机 Codex CLI、OpenAI 兼容接口或本地 ComfyUI（可在上方工作室设置里切换）`);
+              }
+              throw codexErr;
+            }
+          }
+
+          tempOutFile = String(genRes?.outputPath || '').trim();
+          if (!tempOutFile || !fs.existsSync(tempOutFile)) {
+            throw new Error('服饰提取未返回有效图片文件');
+          }
+          const outBuf = fs.readFileSync(tempOutFile);
+          const outMime = detectRefImageMime(outBuf) || 'image/png';
+          const previewDataUrl = `data:${outMime};base64,${outBuf.toString('base64')}`;
+
+          const rawBaseName = sanitizeRefText(String(body?.fileName || '').replace(/\.[^.]+$/, ''), 36);
+          const fallbackName = sourceEntry?.name
+            ? `${sourceEntry.name}·套装`
+            : (rawBaseName ? `${rawBaseName}·套装` : '提取服饰');
+          const finalName = sanitizeRefText(body?.name, 60) || fallbackName;
+          let finalTags = normalizeRefTags(body?.tags);
+          if (finalTags.length === 0) {
+            finalTags = normalizeRefTags([finalName, '套装', '穿搭']);
+          }
+          const finalNote = sanitizeRefText(body?.note, 240)
+            || '仅参考这套纯白底服装的颜色、版型、纹样与配饰细节换装穿着，不参考原人物长相';
+          const autoSave = body?.autoSave !== false;
+
+          if (autoSave) {
+            const savedItem = refImageStore.add({
+              name: finalName,
+              category: 'outfit',
+              isSelf: false,
+              tags: finalTags,
+              note: finalNote,
+              dataBase64: previewDataUrl,
+              fileName: 'outfit-extracted.png',
+            });
+            log(`控制台：一键提取服饰入库 [${savedItem.name}] (${engineLabel})，标签=${savedItem.tags.join(',') || '无'}`);
+            sendJson({
+              ok: true,
+              saved: true,
+              item: savedItem,
+              previewDataUrl,
+              engineLabel,
+              elapsedMs: Number(genRes?.elapsedMs) || 0,
+              promptUsed,
+            });
+          } else {
+            log(`控制台：一键提取服饰预览完成 [${finalName}] (${engineLabel})`);
+            sendJson({
+              ok: true,
+              saved: false,
+              previewDataUrl,
+              suggestedName: finalName,
+              suggestedTags: finalTags,
+              suggestedNote: finalNote,
+              engineLabel,
+              elapsedMs: Number(genRes?.elapsedMs) || 0,
+              promptUsed,
+            });
+          }
+        } catch (err) {
+          sendJson({ ok: false, error: err?.message ?? String(err) }, 400, { safeError: true });
+        } finally {
+          if (tempOutFile) {
+            try { fs.unlinkSync(tempOutFile); } catch {}
+          }
+        }
         return true;
       }
       sendJson({ ok: false, error: '未知的参考图库接口' }, 404);

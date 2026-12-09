@@ -515,10 +515,26 @@ export function createSqliteMemoryEngine({
     }
   }
 
+  function isNumericUserUid(uid) {
+    const s = String(uid || '').trim();
+    return /^\d+$/.test(s) && s !== '0';
+  }
+
+  function isWechatGroupId(gid) {
+    return String(gid || '').trim().toLowerCase().startsWith('wechat:');
+  }
+
   function isMergedOwner(uid) {
     if (affCfg.mergeOwnerAffection === false) return false;
     const owner = resolveOwnerQq();
     return Boolean(owner && String(uid || '').trim() === owner);
+  }
+
+  function isMergedUser(uid) {
+    const clean = String(uid || '').trim();
+    if (!isNumericUserUid(clean)) return false;
+    if (affCfg.mergeAllUserAffection !== false) return true;
+    return isMergedOwner(clean);
   }
 
   function getAffectionConfig() {
@@ -725,6 +741,7 @@ export function createSqliteMemoryEngine({
     ['event_date', "TEXT NOT NULL DEFAULT ''"],
     ['owner_uid', "TEXT NOT NULL DEFAULT ''"],
     ['visibility', "TEXT NOT NULL DEFAULT 'public'"],
+    ['no_inject', 'INTEGER NOT NULL DEFAULT 0'],
     ['archived', 'INTEGER NOT NULL DEFAULT 0'],
   ]);
 
@@ -814,10 +831,15 @@ export function createSqliteMemoryEngine({
     }
   }
 
-  function syncOwnerAffectionRows(uid, snapshot = {}) {
-    if (closed || !isMergedOwner(uid)) return 0;
+  function syncUserAffectionRows(uid, snapshot = {}, sourceGroupId = '') {
+    if (closed || !isMergedUser(uid)) return 0;
     const cleanUid = String(uid).trim();
-    const rows = db.prepare(`SELECT group_id FROM member_profiles WHERE user_id = ?`).all(cleanUid);
+    const wcFlag = isWechatGroupId(sourceGroupId) ? 1 : 0;
+    const rows = db.prepare(`
+      SELECT group_id FROM member_profiles
+      WHERE user_id = ?
+        AND ((? = 1 AND LOWER(group_id) LIKE 'wechat:%') OR (? = 0 AND LOWER(group_id) NOT LIKE 'wechat:%'))
+    `).all(cleanUid, wcFlag, wcFlag);
     if (!rows.length) return 0;
     const aff = roundAffectionScore(snapshot.affinity ?? 0);
     const tru = roundDimensionScore(snapshot.trust ?? 0);
@@ -846,15 +868,24 @@ export function createSqliteMemoryEngine({
         emotion_imprint_json = ?,
         milestones_json = ?
       WHERE user_id = ?
-    `).run(aff, tru, intm, locked, note, updatedAt, streakDays, lastDate, impJson, msJson, cleanUid);
+        AND ((? = 1 AND LOWER(group_id) LIKE 'wechat:%') OR (? = 0 AND LOWER(group_id) NOT LIKE 'wechat:%'))
+    `).run(aff, tru, intm, locked, note, updatedAt, streakDays, lastDate, impJson, msJson, cleanUid, wcFlag, wcFlag);
     return Number(res.changes) || 0;
   }
 
-  function mergeOwnerAffectionNow() {
-    if (closed || affCfg.mergeOwnerAffection === false) return { ok: true, mergedCount: 0 };
-    const owner = resolveOwnerQq();
-    if (!owner) return { ok: true, mergedCount: 0 };
-    const rows = db.prepare(`SELECT * FROM member_profiles WHERE user_id = ?`).all(owner);
+  function syncOwnerAffectionRows(uid, snapshot = {}, sourceGroupId = '') {
+    return syncUserAffectionRows(uid, snapshot, sourceGroupId);
+  }
+
+  function mergeUserAffectionGroup(uid, isWechat = false) {
+    const cleanUid = String(uid || '').trim();
+    if (closed || !isNumericUserUid(cleanUid)) return { ok: true, mergedCount: 0 };
+    const wcFlag = isWechat ? 1 : 0;
+    const rows = db.prepare(`
+      SELECT * FROM member_profiles
+      WHERE user_id = ?
+        AND ((? = 1 AND LOWER(group_id) LIKE 'wechat:%') OR (? = 0 AND LOWER(group_id) NOT LIKE 'wechat:%'))
+    `).all(cleanUid, wcFlag, wcFlag);
     if (rows.length <= 1) return { ok: true, mergedCount: 0 };
 
     const lockedRows = rows.filter((r) => Boolean(r.affinity_locked));
@@ -897,7 +928,7 @@ export function createSqliteMemoryEngine({
       .sort((a, b) => (Number(a.createdAt) || 0) - (Number(b.createdAt) || 0))
       .slice(-12);
 
-    const changed = syncOwnerAffectionRows(owner, {
+    const changed = syncUserAffectionRows(cleanUid, {
       affinity: bestAff,
       trust: bestTrust,
       intimacy: bestIntimacy,
@@ -908,8 +939,46 @@ export function createSqliteMemoryEngine({
       last_interaction_date: bestDate,
       emotion_imprint_json: JSON.stringify(latestImp),
       milestones_json: JSON.stringify(mergedMilestones),
-    });
+    }, isWechat ? 'wechat:merged' : '');
     return { ok: true, mergedCount: changed, affinity: bestAff, trust: bestTrust, intimacy: bestIntimacy };
+  }
+
+  function mergeOwnerAffectionNow() {
+    if (closed || (affCfg.mergeOwnerAffection === false && affCfg.mergeAllUserAffection === false)) {
+      return { ok: true, mergedCount: 0 };
+    }
+    const owner = resolveOwnerQq();
+    if (!owner) return { ok: true, mergedCount: 0 };
+    return mergeUserAffectionGroup(owner, false);
+  }
+
+  function mergeAllUsersAffectionNow() {
+    if (closed) return { ok: true, mergedUsers: 0, mergedCount: 0 };
+    if (affCfg.mergeAllUserAffection === false) {
+      const owRes = mergeOwnerAffectionNow();
+      return { ok: true, mergedUsers: owRes.mergedCount > 0 ? 1 : 0, mergedCount: owRes.mergedCount || 0 };
+    }
+    const dupUsers = db.prepare(`
+      SELECT DISTINCT user_id
+      FROM member_profiles
+      GROUP BY user_id
+      HAVING COUNT(*) > 1
+    `).all();
+    let mergedUsers = 0;
+    let mergedCount = 0;
+    for (const row of dupUsers) {
+      const uid = String(row?.user_id || '').trim();
+      if (!isNumericUserUid(uid)) continue;
+      let userSynced = 0;
+      const rStd = mergeUserAffectionGroup(uid, false);
+      const rWc = mergeUserAffectionGroup(uid, true);
+      userSynced = (rStd.mergedCount || 0) + (rWc.mergedCount || 0);
+      if (userSynced > 0) {
+        mergedUsers += 1;
+        mergedCount += userSynced;
+      }
+    }
+    return { ok: true, mergedUsers, mergedCount };
   }
 
   function writeAudit(action, targetType, scope = '', targetId = '', detail = '', nowMs = Date.now()) {
@@ -955,15 +1024,15 @@ export function createSqliteMemoryEngine({
       updated_at = excluded.updated_at
   `);
   const stmtSelectScopeFacts = db.prepare(`
-    SELECT id, scope, kind, category, fact_key, event_date, owner_uid, visibility, content, importance, hits, created_at, updated_at
+    SELECT id, scope, kind, category, fact_key, event_date, owner_uid, visibility, no_inject, content, importance, hits, created_at, updated_at
     FROM memory_facts WHERE scope = ? AND archived = 0 ORDER BY updated_at DESC LIMIT 150
   `);
   const stmtInsertFact = db.prepare(`
-    INSERT INTO memory_facts(scope, kind, category, fact_key, event_date, owner_uid, visibility, archived, content, importance, hits, created_at, updated_at)
-    VALUES (?, ?, ?, ?, ?, ?, ?, 0, ?, ?, 1, ?, ?)
+    INSERT INTO memory_facts(scope, kind, category, fact_key, event_date, owner_uid, visibility, no_inject, archived, content, importance, hits, created_at, updated_at)
+    VALUES (?, ?, ?, ?, ?, ?, ?, ?, 0, ?, ?, 1, ?, ?)
   `);
   const stmtBumpFact = db.prepare(`
-    UPDATE memory_facts SET hits = hits + 1, importance = MAX(importance, ?), updated_at = ? WHERE id = ?
+    UPDATE memory_facts SET hits = hits + 1, importance = MAX(importance, ?), no_inject = MAX(COALESCE(no_inject, 0), ?), updated_at = ? WHERE id = ?
   `);
   const stmtDeleteFact = db.prepare(`DELETE FROM memory_facts WHERE id = ?`);
 
@@ -1233,9 +1302,17 @@ export function createSqliteMemoryEngine({
     try {
       stmtInsertEvent.run(sc, profileGid, uid, cleanName, cleanText, isSelf ? 1 : 0, now);
       if (!isSelf && profileGid && uid) {
-        const mergedOwner = isMergedOwner(uid);
+        const mergedUser = isMergedUser(uid);
+        const wcFlag = isWechatGroupId(profileGid) ? 1 : 0;
         const curRow = db.prepare(`SELECT * FROM member_profiles WHERE group_id = ? AND user_id = ?`).get(profileGid, uid)
-          || (mergedOwner ? db.prepare(`SELECT * FROM member_profiles WHERE user_id = ? ORDER BY affinity DESC, updated_at DESC LIMIT 1`).get(uid) : null);
+          || (mergedUser
+            ? db.prepare(`
+                SELECT * FROM member_profiles
+                WHERE user_id = ?
+                  AND ((? = 1 AND LOWER(group_id) LIKE 'wechat:%') OR (? = 0 AND LOWER(group_id) NOT LIKE 'wechat:%'))
+                ORDER BY affinity_locked DESC, affinity DESC, updated_at DESC LIMIT 1
+              `).get(uid, wcFlag, wcFlag)
+            : null);
 
         // 1. 长期未互动温和衰减（仅未锁定且启用时触发，信任度永不衰减）
         if (curRow && affCfg.enabled && !curRow.affinity_locked) {
@@ -1252,7 +1329,7 @@ export function createSqliteMemoryEngine({
               .run(dec.afterAffinity, dec.afterIntimacy, curRow.group_id, uid);
             curRow.affinity = dec.afterAffinity;
             curRow.intimacy = dec.afterIntimacy;
-            if (mergedOwner) syncOwnerAffectionRows(uid, curRow);
+            if (mergedUser) syncUserAffectionRows(uid, curRow, profileGid);
             const stDec = resolveAffectionStage(dec.afterAffinity);
             insertAffectionLog({
               scope: sc,
@@ -1279,7 +1356,7 @@ export function createSqliteMemoryEngine({
         const warmCap = affCfg.enabled ? affCfg.passiveWarmupCap : 0;
         stmtUpsertActivity.run(profileGid, uid, cleanName, interDelta, warmCap, affDelta, now, now, warmCap, warmCap, warmCap);
 
-        // 2. 跨天连续陪伴天数 + 亲密度被动滋养（受 passiveWarmupCap 封顶与锁定保护）
+        // 2. 跨天连续陪伴天数 + 亲密度被动滋养（受 passiveWarmupCap 封顶与锁定保护，并完整继承跨群初始档案）
         const updatedCur = db.prepare(`SELECT * FROM member_profiles WHERE group_id = ? AND user_id = ?`).get(profileGid, uid);
         if (updatedCur) {
           const todayDate = getAffectionBeijingDate(now);
@@ -1290,34 +1367,62 @@ export function createSqliteMemoryEngine({
           if (isNewDay) {
             nextStreak = prevDate === yesterdayDate ? nextStreak + 1 : 1;
           }
-          const streakBonus = affCfg.enabled && !updatedCur.affinity_locked
+          const isLockedNow = Boolean(curRow ? curRow.affinity_locked : updatedCur.affinity_locked);
+          const streakBonus = affCfg.enabled && !isLockedNow
             ? computeStreakBonus({ streakDays: nextStreak, isNewDay })
             : 0;
           const meaningfulMsg = !TRIVIAL_NOISE_RE.test(cleanText) && cleanText.length >= 6;
           let nextIntimacy = roundDimensionScore(curRow?.intimacy ?? updatedCur.intimacy ?? 0);
-          if (affCfg.enabled && !updatedCur.affinity_locked) {
+          if (affCfg.enabled && !isLockedNow) {
             const intGain = streakBonus + (meaningfulMsg && nextIntimacy < warmCap ? (isDirectToBot ? 0.5 : 0.2) : 0);
             if (intGain > 0) {
               const intCap = Math.max(nextIntimacy, warmCap + (streakBonus > 0 ? 15 : 0));
               nextIntimacy = roundDimensionScore(Math.min(100, Math.min(intCap, nextIntimacy + intGain)));
             }
           }
-          const finalAff = mergedOwner && curRow && !updatedCur.affinity_locked
-            ? roundAffectionScore(Math.min(Math.max(roundAffectionScore(curRow.affinity), warmCap), roundAffectionScore(curRow.affinity) + (roundAffectionScore(curRow.affinity) < warmCap ? affDelta : 0)))
+          const curAffBase = curRow ? roundAffectionScore(curRow.affinity) : 0;
+          const finalAff = mergedUser && curRow && !isLockedNow
+            ? (curAffBase < 0
+                ? curAffBase
+                : roundAffectionScore(Math.min(Math.max(curAffBase, warmCap), curAffBase + (curAffBase < warmCap ? affDelta : 0))))
             : roundAffectionScore(updatedCur.affinity);
-          const effectiveAff = mergedOwner && curRow
-            ? (curRow.affinity_locked ? roundAffectionScore(curRow.affinity) : Math.max(roundAffectionScore(updatedCur.affinity), finalAff))
+          const effectiveAff = mergedUser && curRow
+            ? (isLockedNow ? curAffBase : (curAffBase < 0 ? curAffBase : Math.max(roundAffectionScore(updatedCur.affinity), finalAff)))
             : roundAffectionScore(updatedCur.affinity);
+          const nextTrust = roundDimensionScore(curRow ? curRow.trust : updatedCur.trust);
+          const nextNote = curRow ? String(curRow.affinity_note || '') : String(updatedCur.affinity_note || '');
+          const nextUpdatedAt = Math.max(Number(curRow?.affinity_updated_at) || 0, Number(updatedCur.affinity_updated_at) || 0);
+          const nextImpJson = curRow?.emotion_imprint_json && curRow.emotion_imprint_json !== '{}'
+            ? curRow.emotion_imprint_json
+            : (updatedCur.emotion_imprint_json || '{}');
+          const nextMsJson = curRow?.milestones_json && curRow.milestones_json !== '[]'
+            ? curRow.milestones_json
+            : (updatedCur.milestones_json || '[]');
 
           db.prepare(`
             UPDATE member_profiles
-            SET affinity = ?, intimacy = ?, streak_days = ?, last_interaction_date = ?
+            SET affinity = ?, trust = ?, intimacy = ?, affinity_locked = ?, affinity_note = ?,
+                affinity_updated_at = ?, streak_days = ?, last_interaction_date = ?,
+                emotion_imprint_json = ?, milestones_json = ?
             WHERE group_id = ? AND user_id = ?
-          `).run(effectiveAff, nextIntimacy, nextStreak, todayDate, profileGid, uid);
+          `).run(
+            effectiveAff,
+            nextTrust,
+            nextIntimacy,
+            isLockedNow ? 1 : 0,
+            nextNote,
+            nextUpdatedAt,
+            nextStreak,
+            todayDate,
+            nextImpJson,
+            nextMsJson,
+            profileGid,
+            uid,
+          );
 
-          if (mergedOwner) {
+          if (mergedUser) {
             const freshRow = db.prepare(`SELECT * FROM member_profiles WHERE group_id = ? AND user_id = ?`).get(profileGid, uid);
-            if (freshRow) syncOwnerAffectionRows(uid, freshRow);
+            if (freshRow) syncUserAffectionRows(uid, freshRow, profileGid);
           }
         }
       }
@@ -1372,6 +1477,7 @@ export function createSqliteMemoryEngine({
     eventDate = '',
     ownerUid = '',
     visibility = 'public',
+    noInject = false,
     content = '',
     importance = 3,
     nowMs = Date.now(),
@@ -1385,6 +1491,7 @@ export function createSqliteMemoryEngine({
     const privM = /^(?:(?:qq|wechat):)?private:(\d+)$/i.exec(sc);
     const isPrivScope = Boolean(privM) || sc.startsWith('private:');
     const vis = (isPrivScope || String(visibility || 'public').trim() === 'dm') ? 'dm' : 'public';
+    const noInj = noInject ? 1 : 0;
     const cleanKind = String(kind || 'fact').slice(0, 24);
     const cleanCat = String(category || '其他').trim().slice(0, 16) || '其他';
     const cleanKey = String(factKey || '').trim().slice(0, 48);
@@ -1397,11 +1504,11 @@ export function createSqliteMemoryEngine({
     );
     for (const row of existing) {
       if (row.content === clean || jaccardBigram(row.content, clean) >= 0.78) {
-        stmtBumpFact.run(imp, nowMs, row.id);
+        stmtBumpFact.run(imp, noInj, nowMs, row.id);
         return { ok: true, id: row.id, merged: true };
       }
     }
-    const res = stmtInsertFact.run(sc, cleanKind, cleanCat, cleanKey, cleanDate, cleanOwner, vis, clean, imp, nowMs, nowMs);
+    const res = stmtInsertFact.run(sc, cleanKind, cleanCat, cleanKey, cleanDate, cleanOwner, vis, noInj, clean, imp, nowMs, nowMs);
     const newId = Number(res.lastInsertRowid);
     const conflictCount = maybeRecordConflict({
       id: newId,
@@ -1424,6 +1531,7 @@ export function createSqliteMemoryEngine({
     factKey,
     eventDate,
     visibility,
+    noInject,
     nowMs = Date.now(),
   } = {}) {
     if (closed) return { ok: false, reason: 'closed' };
@@ -1442,10 +1550,11 @@ export function createSqliteMemoryEngine({
     const nextVis = isCurPriv
       ? 'dm'
       : (visibility !== undefined ? (String(visibility) === 'dm' ? 'dm' : 'public') : (cur.visibility || 'public'));
+    const nextNoInject = noInject !== undefined ? (noInject ? 1 : 0) : (Number(cur.no_inject) ? 1 : 0);
     db.prepare(`
-      UPDATE memory_facts SET content = ?, category = ?, kind = ?, importance = ?, fact_key = ?, event_date = ?, visibility = ?, updated_at = ?
+      UPDATE memory_facts SET content = ?, category = ?, kind = ?, importance = ?, fact_key = ?, event_date = ?, visibility = ?, no_inject = ?, updated_at = ?
       WHERE id = ?
-    `).run(nextContent, nextCat, nextKind, nextImp, nextKey, nextDate, nextVis, nowMs, numId);
+    `).run(nextContent, nextCat, nextKind, nextImp, nextKey, nextDate, nextVis, nextNoInject, nowMs, numId);
     if (nextContent !== cur.content) {
       try { db.prepare(`DELETE FROM memory_embeddings WHERE fact_id = ?`).run(numId); } catch {}
     }
@@ -1791,6 +1900,7 @@ export function createSqliteMemoryEngine({
         activeImprint: resolveActiveEmotionImprint(r.emotion_imprint_json),
         milestones: safeParseJsonArray(r.milestones_json, 12),
         isOwnerMerged: isMergedOwner(r.user_id),
+        isAffectionMerged: isMergedUser(r.user_id),
         lastSeenAt: r.last_seen_at,
         updatedAt: r.updated_at,
       };
@@ -1915,9 +2025,14 @@ export function createSqliteMemoryEngine({
     const uid = rawUid.startsWith('name:') ? rawUid : rawUid.replace(/\D/g, '');
     const clauses = [];
     const params = [];
-    if (gid && !(uid && isMergedOwner(uid))) {
+    if (gid && !(uid && isMergedUser(uid))) {
       clauses.push('group_id = ?');
       params.push(gid);
+    }
+    if (gid && uid && isMergedUser(uid)) {
+      const wcFlag = isWechatGroupId(gid) ? 1 : 0;
+      clauses.push("((? = 1 AND LOWER(group_id) LIKE 'wechat:%') OR (? = 0 AND LOWER(group_id) NOT LIKE 'wechat:%'))");
+      params.push(wcFlag, wcFlag);
     }
     if (uid) {
       clauses.push('user_id = ?');
@@ -1967,18 +2082,28 @@ export function createSqliteMemoryEngine({
     const target = resolveTargetMember({ groupId, userId, nickname });
     if (!target) return { ok: false, error: 'missing_target' };
     const { gid, uid, cur } = target;
-    const beforeScore = roundAffectionScore(cur?.affinity ?? 0);
+    const mergedUser = isMergedUser(uid);
+    const wcFlag = isWechatGroupId(gid) ? 1 : 0;
+    const authCur = cur || (mergedUser
+      ? db.prepare(`
+          SELECT * FROM member_profiles
+          WHERE user_id = ?
+            AND ((? = 1 AND LOWER(group_id) LIKE 'wechat:%') OR (? = 0 AND LOWER(group_id) NOT LIKE 'wechat:%'))
+          ORDER BY affinity_locked DESC, affinity DESC, updated_at DESC LIMIT 1
+        `).get(uid, wcFlag, wcFlag)
+      : null);
+    const beforeScore = roundAffectionScore(authCur?.affinity ?? 0);
     const afterScore = affinity !== undefined && affinity !== null && affinity !== ''
       ? roundAffectionScore(affinity)
       : beforeScore;
     const afterTrust = trust !== undefined && trust !== null && trust !== ''
       ? roundDimensionScore(trust)
-      : roundDimensionScore(cur?.trust ?? 0);
+      : roundDimensionScore(authCur?.trust ?? 0);
     const afterIntimacy = intimacy !== undefined && intimacy !== null && intimacy !== ''
       ? roundDimensionScore(intimacy)
-      : roundDimensionScore(cur?.intimacy ?? 0);
-    const nextLocked = locked !== undefined ? Boolean(locked) : Boolean(cur?.affinity_locked);
-    const nextNote = note !== undefined ? String(note || '').trim().slice(0, 120) : String(cur?.affinity_note || '');
+      : roundDimensionScore(authCur?.intimacy ?? 0);
+    const nextLocked = locked !== undefined ? Boolean(locked) : Boolean(authCur?.affinity_locked);
+    const nextNote = note !== undefined ? String(note || '').trim().slice(0, 120) : String(authCur?.affinity_note || '');
 
     upsertProfile({
       groupId: gid,
@@ -1989,12 +2114,18 @@ export function createSqliteMemoryEngine({
       affinityNote: nextNote,
       nowMs,
     });
-    const nextImpJson = clearImprint ? '{}' : String(cur?.emotion_imprint_json || '{}');
-    db.prepare(`UPDATE member_profiles SET trust = ?, intimacy = ?, emotion_imprint_json = ? WHERE group_id = ? AND user_id = ?`)
-      .run(afterTrust, afterIntimacy, nextImpJson, gid, uid);
-    if (isMergedOwner(uid)) {
+    const nextImpJson = clearImprint ? '{}' : String(authCur?.emotion_imprint_json || '{}');
+    const nextMsJson = String(authCur?.milestones_json || '[]');
+    const nextStreak = Math.max(0, Number(authCur?.streak_days) || 0);
+    const nextLastDate = String(authCur?.last_interaction_date || '');
+    db.prepare(`
+      UPDATE member_profiles
+      SET trust = ?, intimacy = ?, emotion_imprint_json = ?, milestones_json = ?, streak_days = ?, last_interaction_date = ?
+      WHERE group_id = ? AND user_id = ?
+    `).run(afterTrust, afterIntimacy, nextImpJson, nextMsJson, nextStreak, nextLastDate, gid, uid);
+    if (mergedUser) {
       const syncedRow = db.prepare(`SELECT * FROM member_profiles WHERE group_id = ? AND user_id = ?`).get(gid, uid);
-      if (syncedRow) syncOwnerAffectionRows(uid, syncedRow);
+      if (syncedRow) syncUserAffectionRows(uid, syncedRow, gid);
     }
 
     const stage = resolveAffectionStage(afterScore);
@@ -2043,6 +2174,7 @@ export function createSqliteMemoryEngine({
       stage,
       compositeProfile: resolveCompositeRelationshipProfile({ affinity: afterScore, trust: afterTrust, intimacy: afterIntimacy }),
       isOwnerMerged: isMergedOwner(uid),
+      isAffectionMerged: mergedUser,
     };
   }
 
@@ -2073,9 +2205,15 @@ export function createSqliteMemoryEngine({
     const target = resolveTargetMember({ groupId, userId, nickname });
     if (!target) return { ok: false, error: 'target_not_found' };
     const { gid, uid, cur } = target;
-    const mergedOwner = isMergedOwner(uid);
-    const authCur = cur || (mergedOwner
-      ? db.prepare(`SELECT * FROM member_profiles WHERE user_id = ? ORDER BY affinity_locked DESC, affinity DESC, updated_at DESC LIMIT 1`).get(uid)
+    const mergedUser = isMergedUser(uid);
+    const wcFlag = isWechatGroupId(gid) ? 1 : 0;
+    const authCur = cur || (mergedUser
+      ? db.prepare(`
+          SELECT * FROM member_profiles
+          WHERE user_id = ?
+            AND ((? = 1 AND LOWER(group_id) LIKE 'wechat:%') OR (? = 0 AND LOWER(group_id) NOT LIKE 'wechat:%'))
+          ORDER BY affinity_locked DESC, affinity DESC, updated_at DESC LIMIT 1
+        `).get(uid, wcFlag, wcFlag)
       : null);
     const curScore = roundAffectionScore(authCur?.affinity ?? 0);
     const curTrust = roundDimensionScore(authCur?.trust ?? 0);
@@ -2206,9 +2344,9 @@ export function createSqliteMemoryEngine({
         gid,
         uid,
       );
-      if (mergedOwner) {
+      if (mergedUser) {
         const latestRow = db.prepare(`SELECT * FROM member_profiles WHERE group_id = ? AND user_id = ?`).get(gid, uid);
-        if (latestRow) syncOwnerAffectionRows(uid, latestRow);
+        if (latestRow) syncUserAffectionRows(uid, latestRow, gid);
       }
     }
 
@@ -2266,7 +2404,8 @@ export function createSqliteMemoryEngine({
       damped: dampedAny,
       damperNote,
       reason: cleanReason,
-      isOwnerMerged: mergedOwner,
+      isOwnerMerged: isMergedOwner(uid),
+      isAffectionMerged: mergedUser,
     };
   }
 
@@ -2308,7 +2447,7 @@ export function createSqliteMemoryEngine({
     };
   }
 
-  function recall({ scope = '', query = '', limit = 6, includeDm = false, ownerUid = '' } = {}) {
+  function recall({ scope = '', query = '', limit = 6, includeDm = false, includeNoInject = false, ownerUid = '' } = {}) {
     if (closed) return [];
     const lim = Math.min(20, Math.max(1, Number(limit) || 6));
     const q = String(query ?? '').trim();
@@ -2321,6 +2460,8 @@ export function createSqliteMemoryEngine({
     const placeholders = scopes.map(() => '?').join(', ');
     const visClause = allowDm ? '1 = 1' : "(COALESCE(f.visibility, 'public') <> 'dm' AND f.scope NOT LIKE 'private:%' AND f.scope NOT LIKE '%:private:%')";
     const visClausePlain = allowDm ? '1 = 1' : "(COALESCE(visibility, 'public') <> 'dm' AND scope NOT LIKE 'private:%' AND scope NOT LIKE '%:private:%')";
+    const noInjectClauseF = includeNoInject ? '1 = 1' : 'COALESCE(f.no_inject, 0) = 0';
+    const noInjectClausePlain = includeNoInject ? '1 = 1' : 'COALESCE(no_inject, 0) = 0';
     // 仅私聊模式允许跨群召回本人 owner_uid 事实；群聊严格隔离在本群 + global 内防止跨群串台
     const crossScopeOwnerFts = (isPrivate && cleanOwner) ? ' OR f.owner_uid = ?' : '';
     const crossScopeOwnerPlain = (isPrivate && cleanOwner) ? ' OR owner_uid = ?' : '';
@@ -2335,7 +2476,7 @@ export function createSqliteMemoryEngine({
           const ftsRows = db.prepare(`
             SELECT f.* FROM memory_facts f
             JOIN memory_facts_fts fts ON f.id = fts.rowid
-            WHERE memory_facts_fts MATCH ? AND f.archived = 0 AND ${visClause}
+            WHERE memory_facts_fts MATCH ? AND f.archived = 0 AND ${noInjectClauseF} AND ${visClause}
               AND (f.scope IN (${placeholders})${crossScopeOwnerFts})
             LIMIT 40
           `).all(matchExpr, ...scopes, ...crossOwnerArgs);
@@ -2348,7 +2489,7 @@ export function createSqliteMemoryEngine({
         try {
           const likeRows = db.prepare(`
             SELECT * FROM memory_facts
-            WHERE archived = 0 AND ${visClausePlain}
+            WHERE archived = 0 AND ${noInjectClausePlain} AND ${visClausePlain}
               AND (scope IN (${placeholders})${crossScopeOwnerPlain})
               AND (${likeOrSql})
             ORDER BY importance DESC, updated_at DESC
@@ -2369,7 +2510,7 @@ export function createSqliteMemoryEngine({
     const recentOwnerArgs = (!isPrivate && cleanOwner) ? [cleanOwner] : [];
     const recentRows = db.prepare(`
       SELECT * FROM memory_facts
-      WHERE archived = 0 AND ${visClausePlain}
+      WHERE archived = 0 AND ${noInjectClausePlain} AND ${visClausePlain}
         AND (scope IN (${placeholders})${crossScopeOwnerPlain})
         ${recentOwnerFilter}
       ORDER BY importance DESC, updated_at DESC LIMIT 60
@@ -2423,6 +2564,7 @@ export function createSqliteMemoryEngine({
     query = '',
     limit = 6,
     includeDm = false,
+    includeNoInject = false,
     ownerUid = '',
     embedFn = null,
     vectorWeight = 0.35,
@@ -2431,11 +2573,11 @@ export function createSqliteMemoryEngine({
     const lim = Math.min(20, Math.max(1, Number(limit) || 6));
     const q = String(query ?? '').trim();
     if (!q || typeof embedFn !== 'function') {
-      return recall({ scope, query, limit: lim, includeDm, ownerUid });
+      return recall({ scope, query, limit: lim, includeDm, includeNoInject, ownerUid });
     }
 
     const poolSize = Math.max(12, lim * 3);
-    const textHits = recall({ scope, query: q, limit: poolSize, includeDm, ownerUid });
+    const textHits = recall({ scope, query: q, limit: poolSize, includeDm, includeNoInject, ownerUid });
     let queryVec = [];
     try {
       queryVec = await embedFn(q);
@@ -2454,13 +2596,14 @@ export function createSqliteMemoryEngine({
       : ['global'];
     const placeholders = scopes.map(() => '?').join(', ');
     const visClause = allowDm ? '1 = 1' : "(COALESCE(f.visibility, 'public') <> 'dm' AND f.scope NOT LIKE 'private:%' AND f.scope NOT LIKE '%:private:%')";
-    const ownerClause = (isPrivate && cleanOwner) ? `OR (f.owner_uid = ? AND f.archived = 0 AND ${visClause})` : '';
+    const noInjectClauseF = includeNoInject ? '1 = 1' : 'COALESCE(f.no_inject, 0) = 0';
+    const ownerClause = (isPrivate && cleanOwner) ? `OR (f.owner_uid = ? AND f.archived = 0 AND ${noInjectClauseF} AND ${visClause})` : '';
     const ownerArgs = (isPrivate && cleanOwner) ? [cleanOwner] : [];
 
     const embRows = db.prepare(`
       SELECT f.*, e.vector_json, e.dim FROM memory_facts f
       JOIN memory_embeddings e ON f.id = e.fact_id
-      WHERE f.archived = 0 AND ${visClause}
+      WHERE f.archived = 0 AND ${noInjectClauseF} AND ${visClause}
         AND (f.scope IN (${placeholders}) ${ownerClause})
         AND e.dim = ?
       ORDER BY f.importance DESC, f.updated_at DESC
@@ -2527,12 +2670,13 @@ export function createSqliteMemoryEngine({
     const isPrivate = Boolean(gm && gm[1].toLowerCase() === 'private');
     const cleanSpeaker = String(speakerId || '').replace(/\D/g, '');
     const facts = Array.isArray(precomputedFacts)
-      ? precomputedFacts
+      ? precomputedFacts.filter((f) => f && !f.no_inject && !f.noInject)
       : recall({
         scope: sc,
         query,
         limit: 4,
         includeDm: isPrivate,
+        includeNoInject: false,
         ownerUid: cleanSpeaker || (isPrivate ? gm[2] : ''),
       });
     const ownerNickCache = new Map();
@@ -2675,10 +2819,10 @@ export function createSqliteMemoryEngine({
 
     db.exec('BEGIN IMMEDIATE');
     try {
-      // 1. 清理 30 天以上且重要性 <= 2、命中仅 1 次的低价值事实
+      // 1. 清理 30 天以上且重要性 <= 2、命中仅 1 次的低价值事实（跳过永久不注入记忆卡 no_inject=1）
       const staleCutoff = nowMs - 30 * 24 * 60 * 60 * 1000;
       const delRes = db.prepare(`
-        DELETE FROM memory_facts WHERE importance <= 2 AND hits <= 1 AND updated_at < ? AND archived = 0
+        DELETE FROM memory_facts WHERE importance <= 2 AND hits <= 1 AND updated_at < ? AND archived = 0 AND COALESCE(no_inject, 0) = 0
       `).run(staleCutoff);
       prunedFacts += Number(delRes.changes) || 0;
 
@@ -2691,6 +2835,10 @@ export function createSqliteMemoryEngine({
         `).all(sc);
         const kept = [];
         for (const r of rows) {
+          if (Number(r.no_inject) === 1) {
+            kept.push(r);
+            continue;
+          }
           const dup = kept.find(
             (k) => (k.visibility || 'public') === (r.visibility || 'public')
               && String(k.owner_uid || '').trim() === String(r.owner_uid || '').trim()
@@ -2993,6 +3141,7 @@ export function createSqliteMemoryEngine({
           activeImprint: resolveActiveEmotionImprint(profRow.emotion_imprint_json),
           milestones: safeParseJsonArray(profRow.milestones_json, 12),
           isOwnerMerged: isMergedOwner(profRow.user_id),
+          isAffectionMerged: isMergedUser(profRow.user_id),
           lastSeenAt: profRow.last_seen_at,
           updatedAt: profRow.updated_at,
         }
@@ -3633,7 +3782,7 @@ export function createSqliteMemoryEngine({
     const dmProfCount = Number(db.prepare(`SELECT COUNT(*) AS c FROM member_profiles WHERE dm_summary <> '' OR dm_nickname <> '' OR dm_relation <> ''`).get()?.c) || 0;
     const lastSleep = db.prepare(`SELECT * FROM sleep_runs ORDER BY id DESC LIMIT 1`).get() || null;
     const facts = factQuery
-      ? recall({ scope: groupId ? `group:${groupId}` : 'global', query: factQuery, limit: 35, includeDm: false })
+      ? recall({ scope: groupId ? `group:${groupId}` : 'global', query: factQuery, limit: 35, includeDm: false, includeNoInject: true })
       : db.prepare(`
           SELECT * FROM memory_facts
           WHERE archived = 0 AND COALESCE(visibility, 'public') <> 'dm' AND scope NOT LIKE 'private:%' AND scope NOT LIKE '%:private:%'
@@ -3829,7 +3978,10 @@ export function createSqliteMemoryEngine({
     return { skipped: false, eventsAdded, factsAdded, profilesAdded, ranSleep };
   }
 
-  try { mergeOwnerAffectionNow(); } catch {}
+  try {
+    if (affCfg.mergeAllUserAffection !== false) mergeAllUsersAffectionNow();
+    else mergeOwnerAffectionNow();
+  } catch {}
 
   function close() {
     if (closed) return;
@@ -3874,6 +4026,7 @@ export function createSqliteMemoryEngine({
     getAffectionConfig,
     setAffectionConfig,
     mergeOwnerAffectionNow,
+    mergeAllUsersAffectionNow,
     setMemberAffection,
     applyAffectionDelta,
     listAffectionLogs,

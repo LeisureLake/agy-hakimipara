@@ -24,6 +24,7 @@ import {
 } from '../src/semantic-backend.js';
 import { buildMcpConsoleHtml, getConsoleUiHash, normalizeBridgeProxyPath } from '../src/mcp-console-app.js';
 import { createConsoleAdminRoutes } from '../src/routes/console-admin.js';
+import { createMemoryV2Routes } from '../src/routes/memory-v2.js';
 import { createAgyDailySchedule, getBeijingParts } from '../src/agy-daily-schedule.js';
 import { createSharedMemoryAndGenericRoutes } from '../src/routes/shared-memory.js';
 import { computePercentile, createRuntimeMetrics } from '../src/runtime-metrics.js';
@@ -41,7 +42,14 @@ import {
 } from '../src/message-merge.js';
 import { checkPluginUpdate, clearLocalVersionInfoCache, copyTreeSafeSync, getLocalVersionInfo, parseGitProgressChunk, performOnlineUpdate } from '../src/self-updater.js';
 import { createTokenLedger } from '../src/token-ledger.js';
-import { loadSlang, normalizeSlangScope, slangScopeVisible } from '../src/slang-learner.js';
+import {
+  buildResearchPrompt,
+  loadSlang,
+  normalizeSlangScope,
+  parseExtractionJson,
+  parseResearchJson,
+  slangScopeVisible,
+} from '../src/slang-learner.js';
 import { attachOneBotEventDispatch } from '../src/events/onebot-dispatch.js';
 import { clearImageSearchCache, parseBingImagesHtml, webImageSearch } from '../src/web-search.js';
 import { createExtensionManager } from '../src/extensions-loader.js';
@@ -63,7 +71,9 @@ import {
 import { createExtensionsAndStickersRoutes } from '../src/routes/extensions-and-stickers.js';
 import {
   DEFAULT_STUDIO_CONFIG,
+  OUTFIT_EXTRACT_STYLES,
   buildComfyUiWorkflow,
+  buildOutfitExtractionPrompt,
   buildRefImagePromptHint,
   createRefImageStore,
   generateImageViaComfyUi,
@@ -9797,4 +9807,256 @@ test('at_only 仅@唤醒群严禁被 replyCheck、trpg_crit 与基米求真 auto
   assert.match(bridgeSrc, /function scheduleReplyCheckV2\(key\) \{[\s\S]{0,220}resolveSessionWakeOverrideV2\(key\)\?\.preset === 'at_only'/);
   assert.match(bridgeSrc, /if \(trpgCritEvent && !\(kind === 'group' && resolveSessionWakeOverrideV2\(key\)\?\.preset === 'at_only'\)\)/);
   assert.match(bridgeSrc, /isAtOnlyForFc[\s\S]{0,260}autoSniff:\s*false/);
+});
+
+test('slang-learner & runSlangResearch: 单字符噪音过滤、轻量化研究提示词、3条分批与超时停转保护', () => {
+  const extracted = parseExtractionJson('[{"content":"n","source_id":"1"},{"content":"h","source_id":"2"},{"content":"哈基米","source_id":"3"}]');
+  assert.deepEqual(extracted.map((x) => x.content), ['哈基米']);
+
+  const prompt = buildResearchPrompt([{ content: '中转站', evidence: [{ text: '中转站又炸了' }] }]);
+  assert.doesNotMatch(prompt, /web_fetch\s*抓取正文阅读/);
+  assert.match(prompt, /直接给出清晰解释/);
+
+  const parsedRes = parseResearchJson('[{"content":"中转站","meaning":"AI API 转发代理服务","confirmed":true}]');
+  assert.equal(parsedRes.length, 1);
+  assert.equal(parsedRes[0].confirmed, true);
+
+  const bridgeSrc = fs.readFileSync(path.join(process.cwd(), 'src', 'bridge.js'), 'utf8');
+  const rsIdx = bridgeSrc.indexOf('async function runSlangResearch(candidates)');
+  assert.ok(rsIdx > 0);
+  const block = bridgeSrc.slice(rsIdx, rsIdx + 4600);
+  assert.match(block, /MAX_RESEARCH_BATCH = 3/);
+  assert.match(block, /waitLearnerTurn\(sessionId,\s*180000\)/);
+  assert.match(block, /stopSessionWork\?\.\(sessionId\)/);
+  assert.match(block, /normMatchKey/);
+});
+
+test('agy-image-studio outfit extraction: 扒衣提示词、上传/库内提取路由自动入库与后续换装命中', async () => {
+  assert.ok(OUTFIT_EXTRACT_STYLES.flatlay && OUTFIT_EXTRACT_STYLES.sheet && OUTFIT_EXTRACT_STYLES.mannequin);
+  const pFlat = buildOutfitExtractionPrompt({ style: 'flatlay', includeAccessories: true, extraHint: '保留蓝色蝴蝶结' });
+  assert.match(pFlat, /flat-lay/);
+  assert.match(pFlat, /Completely remove the person/);
+  assert.match(pFlat, /保留蓝色蝴蝶结/);
+  const pNoAcc = buildOutfitExtractionPrompt({ style: 'mannequin', includeAccessories: false });
+  assert.match(pNoAcc, /ghost mannequin/);
+  assert.match(pNoAcc, /omit unrelated props/);
+
+  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'hakimi-outfit-extract-'));
+  try {
+    const validPng = Buffer.from(
+      '89504e470d0a1a0a0000000d49484452000000010000000108060000001f15c4890000000d49444154789c6360606060000000050001a5f645400000000049454e44ae426082',
+      'hex',
+    );
+    const store = createRefImageStore({ rootDir: tmpDir });
+    const srcChar = store.add({
+      name: '小猫日常立绘',
+      category: 'character',
+      tags: '日常立绘',
+      dataBase64: validPng.toString('base64'),
+      fileName: 'char.png',
+    });
+
+    const extractCalls = [];
+    let generatedOutPath = '';
+    const handle = createExtensionsAndStickersRoutes({
+      extensionManager: {
+        list: () => [],
+        getSummary: () => ({}),
+        get: () => null,
+        setEnabled: () => ({}),
+        updateSettings: () => ({}),
+        runCommand: async () => ({}),
+        debugInvoke: async () => ({}),
+        reload: async () => ({}),
+      },
+      refImageStore: store,
+      stickerOps: {},
+      clearSelfRefShownSessions: () => {},
+      ROOT: tmpDir,
+      readConfigObject: () => ({}),
+      atomicWriteJson: () => {},
+      extractImageImpl: async ({ prompt, referenceImages, outputDir, style }) => {
+        extractCalls.push({ prompt, refLen: referenceImages?.length || 0, style });
+        fs.mkdirSync(outputDir, { recursive: true });
+        generatedOutPath = path.join(outputDir, `out-${extractCalls.length}.png`);
+        fs.writeFileSync(generatedOutPath, validPng);
+        return { outputPath: generatedOutPath, elapsedMs: 120 };
+      },
+      log: () => {},
+    });
+
+    const jsonReq = (payload) => {
+      const req = Readable.from([Buffer.from(JSON.stringify(payload))]);
+      req.method = 'POST';
+      req.headers = {};
+      return req;
+    };
+
+    // 1) 从上传图直接扒衣并自动入库「👗 服饰」
+    let res1 = null;
+    await handle(
+      jsonReq({
+        dataBase64: `data:image/png;base64,${validPng.toString('base64')}`,
+        fileName: 'sailor.png',
+        style: 'sheet',
+        name: '蓝白水手服',
+        tags: '水手服, 校服',
+        autoSave: true,
+      }),
+      {},
+      new URL('http://127.0.0.1:3120/api/ref-images/extract-outfit'),
+      { readBody: async () => ({}), sendJson: (o) => { res1 = o; } },
+    );
+    assert.equal(res1?.ok, true);
+    assert.equal(res1?.saved, true);
+    assert.equal(res1?.item?.category, 'outfit');
+    assert.equal(res1?.item?.isSelf, false);
+    assert.match(res1?.previewDataUrl || '', /^data:image\/png;base64,/);
+    assert.equal(fs.existsSync(generatedOutPath), false, '临时出图文件应已被自动清理');
+    assert.equal(extractCalls.length, 1);
+    assert.equal(extractCalls[0].refLen, 1);
+    assert.match(extractCalls[0].prompt, /fashion design reference sheet/);
+
+    // 入库后生图匹配直接命中该服饰
+    const hits = store.matchByText('穿蓝白水手服自拍', { maxCount: 3 });
+    assert.ok(hits.some((h) => h.id === res1.item.id && h.category === 'outfit'));
+
+    // 2) 从库内已有参考图卡片扒衣并仅预览不入库 (autoSave: false)
+    let res2 = null;
+    await handle(
+      jsonReq({
+        sourceRefId: srcChar.id,
+        style: 'flatlay',
+        autoSave: false,
+      }),
+      {},
+      new URL('http://127.0.0.1:3120/api/ref-images/extract-outfit'),
+      { readBody: async () => ({}), sendJson: (o) => { res2 = o; } },
+    );
+    assert.equal(res2?.ok, true);
+    assert.equal(res2?.saved, false);
+    assert.equal(res2?.suggestedName, '小猫日常立绘·套装');
+    assert.equal(store.list().filter((x) => x.category === 'outfit').length, 1);
+
+    // 3) 前端 HTML / JS 接线校验
+    const htmlSrc = fs.readFileSync(path.join(process.cwd(), 'public', 'console.html'), 'utf8');
+    const uiSrc = fs.readFileSync(path.join(process.cwd(), 'public', 'views', 'updater-shared.js'), 'utf8');
+    assert.match(htmlSrc, /id="refOutfitExtractDetails"/);
+    assert.match(htmlSrc, /id="refOutfitExtractBtn"/);
+    assert.match(htmlSrc, /id="refOutfitSaveBtn"/);
+    assert.match(uiSrc, /\/api\/ref-images\/extract-outfit/);
+    assert.match(uiSrc, /👗 扒衣/);
+  } finally {
+    try { fs.rmSync(tmpDir, { recursive: true, force: true, maxRetries: 5, retryDelay: 40 }); } catch {}
+  }
+});
+
+test('preSleep 结束前蹲守卡片内置时长调节 (0.5~30分钟)、即时保存与亚分钟提示词兼容', () => {
+  const htmlSrc = fs.readFileSync(path.join(process.cwd(), 'public', 'console.html'), 'utf8');
+  const v2JsSrc = fs.readFileSync(path.join(process.cwd(), 'public', 'views', 'social-v2.js'), 'utf8');
+  const bridgeSrc = fs.readFileSync(path.join(process.cwd(), 'src', 'bridge.js'), 'utf8');
+  assert.match(htmlSrc, /id="v2PreSleepExtraWrap"/);
+  assert.match(htmlSrc, /id="v2PreSleepWaitCardMin"/);
+  assert.match(htmlSrc, /id="v2PreSleepWaitCardHint"/);
+  assert.match(v2JsSrc, /extra:\s*'preSleep'/);
+  assert.match(v2JsSrc, /v2HubMountPreSleepExtra/);
+  assert.match(v2JsSrc, /preSleepWaitMs:\s*Math\.round\(minVal \* 60000\)/);
+  assert.match(bridgeSrc, /preSleepDurationLabel/);
+});
+
+test('semantic-aux 默认 local-hash 向量 + 即时测试表单覆盖 + no_inject 永久不注入记忆卡', async () => {
+  assert.equal(DEFAULT_SEMANTIC_AUX_CONFIG.embeddingBackend, 'local-hash');
+
+  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'hakimi-vec-noinj-'));
+  const mem = createSqliteMemoryEngine({ stateDir: tmpDir });
+  try {
+    const oldMs = Date.now() - 45 * 24 * 60 * 60 * 1000;
+    // 1) 写入 1 条永久不注入记忆卡（故意设为低重要度 + 老时间）和 1 条普通可注入记忆
+    const permRes = mem.addFact({
+      scope: 'group:4001',
+      category: '群规',
+      content: '这是永久归档群规卡：绝对不自动注入但永久保留',
+      importance: 1,
+      noInject: true,
+      nowMs: oldMs,
+    });
+    assert.equal(permRes.ok, true);
+
+    const normRes = mem.addFact({
+      scope: 'group:4001',
+      category: '喜好',
+      content: '管理员最喜欢喝冰美式和撸布偶猫',
+      importance: 4,
+      noInject: false,
+    });
+    assert.equal(normRes.ok, true);
+
+    // 2) 自动提示词注入与默认 recall 绝不拉出 no_inject=1 记忆卡（0 自动注入 Token）
+    const injected = mem.buildPromptInjection({ scope: 'group:4001', query: '永久归档群规卡', maxChars: 640 });
+    assert.doesNotMatch(injected, /永久归档群规卡/);
+
+    const hiddenByDefault = mem.recall({ scope: 'group:4001', query: '永久归档群规卡', limit: 6 });
+    assert.equal(hiddenByDefault.some((r) => r.id === permRes.id), false);
+
+    // 3) 开启 includeNoInject: true 按需检索可见，且夜间 Sleep 清理绝不删掉/合并它
+    const sleepRes = mem.runSleepConsolidation({ nowMs: Date.now() });
+    assert.ok(sleepRes.ranAt > 0);
+    const onDemandHits = mem.recall({ scope: 'group:4001', query: '永久归档群规卡', limit: 6, includeNoInject: true });
+    assert.equal(onDemandHits.some((r) => r.id === permRes.id && Number(r.no_inject) === 1), true);
+
+    // 4) /api/semantic-aux/test 接收前端未保存覆盖参数并固定返回 HTTP 200 详细诊断
+    let savedCfg = { ...DEFAULT_SEMANTIC_AUX_CONFIG };
+    const semClient = createSemanticAuxClient({
+      getConfig: () => savedCfg,
+      antigravityChatFn: async () => '{"pong":true}',
+    });
+    const route = createMemoryV2Routes({
+      getCfg: () => ({ semanticAux: savedCfg }),
+      ROOT: tmpDir,
+      readConfigObject: () => ({}),
+      atomicWriteJson: () => {},
+      botPermissions: { getConfig: () => ({}), updateConfig: (x) => x },
+      silenceJudge: { getStats: () => ({}), getConfig: () => ({}), updateConfig: (x) => x },
+      sqliteMemory: mem,
+      semanticAux: semClient,
+      normalizeSemanticAuxConfig,
+      maskSemanticAuxConfig,
+      getMemContactsCached: async () => ({ friends: [], friendMap: new Map(), groupMap: new Map() }),
+      sanitizeDisplayName: (s) => String(s || '').trim(),
+      getRoleName: () => '哈基米',
+    });
+
+    // 测试未保存的本地向量覆盖参数 -> HTTP 200 且 dim=256
+    let testStatus = 0;
+    let testPayload = null;
+    await route({ method: 'POST', headers: {} }, {}, new URL('http://127.0.0.1:3120/api/semantic-aux/test'), {
+      readBody: async () => ({ enabled: true, backend: 'antigravity', embeddingEnabled: true, embeddingBackend: 'local-hash' }),
+      sendJson: (o, code = 200) => { testPayload = o; testStatus = code; },
+    });
+    assert.equal(testStatus, 200);
+    assert.equal(testPayload?.ok, true);
+    assert.equal(testPayload?.embedding?.ok, true);
+    assert.equal(testPayload?.embedding?.dim, 256);
+
+    // 测试缺少 Base URL 的 openai-compatible -> 仍返回 HTTP 200 带明文诊断（不再抛 502 吞错）
+    let errStatus = 0;
+    let errPayload = null;
+    await route({ method: 'POST', headers: {} }, {}, new URL('http://127.0.0.1:3120/api/semantic-aux/test'), {
+      readBody: async () => ({ enabled: true, backend: 'antigravity', embeddingEnabled: true, embeddingBackend: 'openai-compatible', embeddingBaseUrl: '' }),
+      sendJson: (o, code = 200) => { errPayload = o; errStatus = code; },
+    });
+    assert.equal(errStatus, 200);
+    assert.equal(errPayload?.ok, false);
+    assert.match(errPayload?.embedding?.error || '', /Embedding API Base URL/);
+
+    // 5) 前端 UI 接线校验
+    const htmlSrc = fs.readFileSync(path.join(process.cwd(), 'public', 'console.html'), 'utf8');
+    const memJsSrc = fs.readFileSync(path.join(process.cwd(), 'public', 'views', 'memory.js'), 'utf8');
+    assert.match(htmlSrc, /id="memV2FactNoInject"/);
+    assert.match(memJsSrc, /data-fact-noinject/);
+    assert.match(memJsSrc, /collectSemanticAuxFormPayload/);
+  } finally {
+    mem.close();
+    try { fs.rmSync(tmpDir, { recursive: true, force: true, maxRetries: 5, retryDelay: 40 }); } catch {}
+  }
 });

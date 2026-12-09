@@ -421,7 +421,7 @@ test('memory-sqlite 3D & ownerQQ 合并：管理员私聊/群聊双向合并、�
     stateDir: tmpDir,
     getOwnerQq: () => ownerQq,
     getMoodState: () => currentMood,
-    affectionConfig: { ...DEFAULT_AFFECTION_CONFIG },
+    affectionConfig: { ...DEFAULT_AFFECTION_CONFIG, mergeAllUserAffection: false },
   });
   try {
     const now = Date.now();
@@ -527,10 +527,92 @@ test('memory-sqlite 3D & ownerQQ 合并：管理员私聊/群聊双向合并、�
     assert.match(mcpSrc, /affectionTrustDelta/);
     assert.match(mcpSrc, /affectionIntimacyDelta/);
     assert.match(htmlSrc, /affCfgMergeOwner/);
+    assert.match(htmlSrc, /affCfgMergeAllUsers/);
     assert.match(htmlSrc, /affCfgMoodLink/);
     assert.match(memViewSrc, /memEditTrustInput/);
     assert.match(memViewSrc, /memClearImprintBtn/);
     assert.match(adminSrc, /mergeOwnerAffectionNow/);
+  } finally {
+    mem.close();
+    try { fs.rmSync(tmpDir, { recursive: true, force: true, maxRetries: 5, retryDelay: 40 }); } catch {}
+  }
+});
+
+test('memory-sqlite 默认全员跨私聊/群聊合并好感：普通群友按账号互通、新群发言无缝继承、名称兜底不串通', () => {
+  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'hakimi-aff-allmerge-'));
+  const mem = createSqliteMemoryEngine({
+    stateDir: tmpDir,
+    getOwnerQq: () => '999001',
+    affectionConfig: { ...DEFAULT_AFFECTION_CONFIG },
+  });
+  try {
+    const now = Date.now();
+    // 1) 模拟升级前普通群友 777001 在私聊与两个群各有独立旧分，随后启用 mergeAllUserAffection 并执行 mergeAllUsersAffectionNow 对齐
+    mem.setAffectionConfig({ mergeAllUserAffection: false });
+    mem.setMemberAffection({ groupId: 'private', userId: '777001', nickname: '普通群友甲', affinity: 58, trust: 65, intimacy: 40, note: '私聊老熟人', nowMs: now });
+    mem.setMemberAffection({ groupId: '1001', userId: '777001', nickname: '普通群友甲', affinity: 18, trust: 20, intimacy: 52, nowMs: now + 100 });
+    mem.setMemberAffection({ groupId: '1002', userId: '777001', nickname: '普通群友甲', affinity: 10, trust: 15, intimacy: 12, nowMs: now + 200 });
+    mem.setAffectionConfig({ mergeAllUserAffection: true });
+
+    const mergeAllRes = mem.mergeAllUsersAffectionNow();
+    assert.equal(mergeAllRes.ok, true);
+    assert.ok(mergeAllRes.mergedUsers >= 1);
+
+    const detPriv = mem.getMemberDetail({ groupId: 'private', userId: '777001' });
+    const detG1 = mem.getMemberDetail({ groupId: '1001', userId: '777001' });
+    const detG2 = mem.getMemberDetail({ groupId: '1002', userId: '777001' });
+    assert.equal(detPriv.profile.affinity, 58);
+    assert.equal(detG1.profile.affinity, 58);
+    assert.equal(detG2.profile.affinity, 58);
+    assert.equal(detG2.profile.trust, 65);
+    assert.equal(detG1.profile.intimacy, 52);
+    assert.equal(detG1.profile.isAffectionMerged, true);
+    assert.equal(detG1.profile.isOwnerMerged, false);
+
+    // 2) 在 1001 群动态加分/信任/亲密/情绪烙印/里程碑，私聊与 1002 群实时同步
+    const dRes = mem.applyAffectionDelta({
+      groupId: '1001',
+      userId: '777001',
+      delta: 4,
+      trustDelta: 3,
+      intimacyDelta: 2,
+      emotionTag: 'happy',
+      emotionLabel: '一起开黑超开心',
+      milestone: '群内并肩五杀',
+      reason: '开黑默契配合',
+      nowMs: now + 1000,
+    });
+    assert.equal(dRes.ok, true);
+    assert.equal(dRes.isAffectionMerged, true);
+    assert.equal(mem.getMemberDetail({ groupId: 'private', userId: '777001' }).profile.affinity, dRes.afterScore);
+    assert.equal(mem.getMemberDetail({ groupId: '1002', userId: '777001' }).profile.trust, 68);
+    assert.equal(mem.getMemberDetail({ groupId: 'private', userId: '777001' }).profile.activeImprint?.label, '一起开黑超开心');
+    assert.ok(mem.getMemberDetail({ groupId: 'private', userId: '777001' }).profile.milestones.some((m) => m.text === '群内并肩五杀'));
+
+    // 3) 777001 首次在全新群 1003 发一条消息（recordEvent），必须完整继承好感/信任/烙印/里程碑，不能归零覆写
+    mem.recordEvent({
+      scope: 'group:1003',
+      groupId: '1003',
+      userId: '777001',
+      nickname: '普通群友甲',
+      text: '我也在这个新群里呀哈哈哈哈',
+      isSelf: false,
+      isDirectToBot: false,
+      ts: now + 2000,
+    });
+    const detG3 = mem.getMemberDetail({ groupId: '1003', userId: '777001' });
+    assert.equal(detG3.profile.affinity, dRes.afterScore);
+    assert.equal(detG3.profile.trust, 68);
+    assert.equal(detG3.profile.activeImprint?.label, '一起开黑超开心');
+    assert.ok(detG3.profile.milestones.some((m) => m.text === '群内并肩五杀'));
+    assert.equal(mem.getMemberDetail({ groupId: 'private', userId: '777001' }).profile.trust, 68);
+
+    // 4) 无数字 UID 的纯昵称兜底（name:路人）在两个群绝不串通合并
+    mem.recordEvent({ scope: 'group:1001', groupId: '1001', nickname: '同名路人', text: '测试发言', isSelf: false, isDirectToBot: true, ts: now + 3000 });
+    mem.recordEvent({ scope: 'group:1002', groupId: '1002', nickname: '同名路人', text: '另一句消息', isSelf: false, isDirectToBot: false, ts: now + 4000 });
+    assert.equal(mem.getMemberDetail({ groupId: '1001', userId: 'name:同名路人' }).profile.affinity, 3);
+    assert.equal(mem.getMemberDetail({ groupId: '1002', userId: 'name:同名路人' }).profile.affinity, 1);
+    assert.equal(mem.getMemberDetail({ groupId: '1001', userId: 'name:同名路人' }).profile.isAffectionMerged, false);
   } finally {
     mem.close();
     try { fs.rmSync(tmpDir, { recursive: true, force: true, maxRetries: 5, retryDelay: 40 }); } catch {}
