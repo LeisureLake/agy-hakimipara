@@ -9126,3 +9126,177 @@ test('steal-meme boost: 偷图优先槽位、[偷来的图]标注与未读图片
   const bridgeSrc = fs.readFileSync(path.join(process.cwd(), 'src', 'bridge.js'), 'utf8');
   assert.match(bridgeSrc, /【偷图小提醒】/);
 });
+
+test('state-acl: hardenDir works recursively on POSIX and imports node:path', async () => {
+  const aclSrc = fs.readFileSync(path.join(process.cwd(), 'src', 'state-acl.mjs'), 'utf8');
+  assert.match(aclSrc, /import path from ['"]node:path['"];/);
+  const { hardenDir, isHardened } = await import('../src/state-acl.mjs');
+  if (process.platform === 'win32') {
+    assert.equal(typeof hardenDir, 'function');
+    return;
+  }
+  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'hakimi-acl-posix-'));
+  try {
+    const subDir = path.join(tmpDir, 'nested');
+    const subFile = path.join(subDir, 'secret.json');
+    fs.mkdirSync(subDir, { recursive: true, mode: 0o755 });
+    fs.writeFileSync(subFile, '{}', { mode: 0o644 });
+    fs.chmodSync(tmpDir, 0o755);
+    fs.chmodSync(subDir, 0o755);
+    fs.chmodSync(subFile, 0o644);
+    const res = hardenDir(tmpDir);
+    assert.equal(res.ok, true, res.detail);
+    assert.equal(fs.statSync(tmpDir).mode & 0o777, 0o700);
+    assert.equal(fs.statSync(subDir).mode & 0o777, 0o700);
+    assert.equal(fs.statSync(subFile).mode & 0o777, 0o600);
+    assert.equal(isHardened(tmpDir), true);
+  } finally {
+    fs.rmSync(tmpDir, { recursive: true, force: true });
+  }
+});
+
+test('mcp-onebot-safe: preserves qq: namespace, aligns bare keys to SELF_KEY, isolates wechat:, and keeps ownerQQ privileges', async () => {
+  const http = await import('node:http');
+  const { spawn } = await import('node:child_process');
+  const tmpRoot = fs.mkdtempSync(path.join(os.tmpdir(), 'hakimi-mcp-qq-ns-'));
+  const captured = [];
+  const server = http.createServer(async (req, res) => {
+    const chunks = [];
+    for await (const ch of req) chunks.push(ch);
+    const raw = Buffer.concat(chunks).toString('utf8');
+    let parsedBody = null;
+    try { parsedBody = raw ? JSON.parse(raw) : null; } catch {}
+    captured.push({ method: req.method, url: req.url, body: parsedBody });
+    res.writeHead(200, { 'content-type': 'application/json' });
+    res.end(JSON.stringify({ ok: true, items: [] }));
+  });
+  await new Promise((r) => server.listen(0, '127.0.0.1', r));
+  const { port } = server.address();
+  fs.writeFileSync(
+    path.join(tmpRoot, 'config.json'),
+    JSON.stringify({ consolePort: port, consoleToken: 'c-tok-1', ownerQQ: '10001' }),
+    'utf8',
+  );
+
+  const runMcpChild = (envExtra, scriptBody) => new Promise((resolve, reject) => {
+    const child = spawn(process.execPath, ['--input-type=module', '-e', scriptBody], {
+      cwd: process.cwd(),
+      env: { ...process.env, QQ_CAT_DATA_DIR: tmpRoot, ...envExtra },
+      stdio: ['ignore', 'pipe', 'pipe'],
+    });
+    let out = '';
+    let err = '';
+    child.stdout.on('data', (d) => { out += d; });
+    child.stderr.on('data', (d) => { err += d; });
+    child.on('close', (code) => {
+      if (code !== 0) return reject(new Error(`child exit ${code}: ${err}\n${out}`));
+      resolve(JSON.parse(out.trim().split(/\r?\n/).pop()));
+    });
+  });
+
+  try {
+    const grpRes = await runMcpChild(
+      { QQ_BRIDGE_SELF_KEY: 'qq:group:12345', QQ_BRIDGE_AGENT_TOKEN: 'tok-1' },
+      `
+        import { registeredTools } from './src/mcp-onebot-safe.js';
+        const r1 = await registeredTools.get('qq_send_message')({ key: 'qq:group:12345', token: 'tok-1', messages: 'hi1' });
+        const r2 = await registeredTools.get('qq_send_message')({ key: 'group:12345', token: 'tok-1', messages: 'hi2' });
+        const r3 = await registeredTools.get('qq_send_burst')({ groupId: '12345', token: 'tok-1', messages: ['b1'] });
+        const r4 = await registeredTools.get('qq_reminder_list')({ key: 'qq:group:12345', token: 'tok-1' });
+        const rWx = await registeredTools.get('qq_send_message')({ key: 'wechat:group:12345', token: 'tok-1', messages: 'x' });
+        const rOther = await registeredTools.get('qq_send_message')({ key: 'qq:group:67890', token: 'tok-1', messages: 'y' });
+        console.log(JSON.stringify({
+          e1: Boolean(r1.isError),
+          e2: Boolean(r2.isError),
+          e3: Boolean(r3.isError),
+          e4: Boolean(r4.isError),
+          eWx: Boolean(rWx.isError),
+          eOther: Boolean(rOther.isError),
+        }));
+      `,
+    );
+    assert.deepEqual(grpRes, { e1: false, e2: false, e3: false, e4: false, eWx: true, eOther: true });
+    assert.equal(captured.length, 4);
+    assert.equal(captured[0].body.key, 'qq:group:12345');
+    assert.equal(captured[1].body.key, 'qq:group:12345');
+    assert.equal(captured[2].body.key, 'qq:group:12345');
+    assert.equal(new URL(captured[3].url, 'http://127.0.0.1').searchParams.get('key'), 'qq:group:12345');
+
+    const ownerRes = await runMcpChild(
+      { QQ_BRIDGE_SELF_KEY: 'qq:private:10001', QQ_BRIDGE_AGENT_TOKEN: 'tok-2' },
+      `
+        import { registeredTools } from './src/mcp-onebot-safe.js';
+        const hasInbox = registeredTools.has('bili_get_inbox');
+        const schRes = await registeredTools.get('qq_schedule_view')({ key: 'private:10001', token: 'tok-2' });
+        console.log(JSON.stringify({ hasInbox, schErr: Boolean(schRes.isError) }));
+      `,
+    );
+    assert.deepEqual(ownerRes, { hasInbox: true, schErr: false });
+    assert.equal(new URL(captured[4].url, 'http://127.0.0.1').searchParams.get('key'), 'qq:private:10001');
+
+    const wxOwnerSpoof = await runMcpChild(
+      { QQ_BRIDGE_SELF_KEY: 'wechat:private:10001', QQ_BRIDGE_AGENT_TOKEN: 'tok-3' },
+      `
+        import { registeredTools } from './src/mcp-onebot-safe.js';
+        const hasInbox = registeredTools.has('bili_get_inbox');
+        const qqBareDenied = await registeredTools.get('qq_send_message')({ key: 'private:10001', token: 'tok-3', messages: 'x' });
+        const qqExplicitDenied = await registeredTools.get('qq_send_message')({ key: 'qq:private:10001', token: 'tok-3', messages: 'x' });
+        console.log(JSON.stringify({
+          hasInbox,
+          qqBareDenied: Boolean(qqBareDenied.isError),
+          qqExplicitDenied: Boolean(qqExplicitDenied.isError),
+        }));
+      `,
+    );
+    assert.deepEqual(wxOwnerSpoof, { hasInbox: false, qqBareDenied: true, qqExplicitDenied: true });
+    assert.equal(captured.length, 5);
+  } finally {
+    try { server.closeAllConnections?.(); } catch {}
+    await new Promise((r) => server.close(r));
+    fs.rmSync(tmpRoot, { recursive: true, force: true });
+  }
+});
+
+test('bridge startup & group-style: seedContactsCacheFromDisk scope, semanticAux init order, and multi-platform isolation', async () => {
+  const { parsePlatformKey } = await import('../src/platform-key.js');
+  const bridgeSrc = fs.readFileSync(path.join(process.cwd(), 'src', 'bridge.js'), 'utf8');
+
+  const seedDeclIdx = bridgeSrc.indexOf('function seedContactsCacheFromDisk(');
+  const startConsoleIdx = bridgeSrc.indexOf('function startConsoleServer(');
+  const loadV2Idx = bridgeSrc.indexOf('function loadSocialV2State(');
+  assert.ok(seedDeclIdx > 0 && startConsoleIdx > 0 && loadV2Idx > 0);
+  assert.ok(seedDeclIdx < startConsoleIdx, 'seedContactsCacheFromDisk 必须在 startConsoleServer 之前声明以供 loadSocialV2State 调用');
+
+  const semanticAuxInitIdx = bridgeSrc.indexOf('const semanticAux = createSemanticAuxClient(');
+  const startSchedIdx = bridgeSrc.indexOf('agyDailySchedule.startAutoScheduler();');
+  assert.ok(semanticAuxInitIdx > 0 && startSchedIdx > 0);
+  assert.ok(semanticAuxInitIdx < startSchedIdx, 'agyDailySchedule.startAutoScheduler() 必须在 semanticAux 初始化之后调用');
+
+  const fnStart = bridgeSrc.indexOf('function getGroupRecentMessagesForStyle(groupKey) {');
+  const fnEnd = bridgeSrc.indexOf('\n  const SEMANTIC_AUX_WS_DIR =', fnStart);
+  assert.ok(fnStart > 0 && fnEnd > fnStart);
+  const fnCode = bridgeSrc.slice(fnStart, fnEnd);
+
+  const conversations = new Map([
+    ['qq:group:12345', { recentMessages: [{ isSelf: false, sender: 'Q1', text: 'qq live only' }] }],
+    ['wechat:group:12345', { recentMessages: [{ isSelf: false, sender: 'W1', text: 'wx live only' }] }],
+  ]);
+  const sqliteEvents = [
+    { scope: 'qq:group:12345', nickname: 'Q0', text: 'qq sqlite old', is_self: 0, user_id: '201' },
+    { scope: 'wechat:group:12345', nickname: 'W0', text: 'wx sqlite old', is_self: 0, user_id: '301' },
+    { scope: 'group:12345', nickname: 'Legacy', text: 'legacy sqlite', is_self: 0, user_id: '202' },
+    { scope: 'qq:group:67890', nickname: 'Other', text: 'other group', is_self: 0, user_id: '203' },
+  ];
+  const ctx = {
+    parsePlatformKey,
+    socialV2: { conversations },
+    sqliteMemory: {
+      listMemberEvents: ({ groupId }) => sqliteEvents.filter((ev) => parsePlatformKey(ev.scope)?.id === groupId),
+    },
+  };
+  vm.runInNewContext(`${fnCode}\nthis.fn = getGroupRecentMessagesForStyle;`, ctx);
+  assert.deepEqual(Array.from(ctx.fn('qq:group:12345'), (m) => m.text), ['legacy sqlite', 'qq sqlite old', 'qq live only']);
+  assert.deepEqual(Array.from(ctx.fn('wechat:group:12345'), (m) => m.text), ['wx sqlite old', 'wx live only']);
+  assert.deepEqual(Array.from(ctx.fn('group:12345'), (m) => m.text), ['legacy sqlite', 'qq sqlite old', 'qq live only']);
+  assert.deepEqual(Array.from(ctx.fn('invalid-key')), []);
+});

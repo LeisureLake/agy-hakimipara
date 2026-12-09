@@ -41,22 +41,32 @@ const SELF_KEY = canonicalKey(RAW_SELF_KEY_ENV) || '';
 /** 所有「非当前会话」的拒绝共用同一句文案：不可区分，避免群号枚举 oracle。 */
 const SELF_KEY_DENIAL = '该会话不可用';
 
-/** 归一化会话 key（支持 qq:group / qq:private / bare group|private 与 wechat:group|private）。 */
+/** 归一化会话 key（保留显式 qq:/wechat: 前缀，兼容旧版裸 group|private）。 */
 function canonicalKey(value) {
   const s = String(value ?? '').trim();
-  const qqMatch = /^(?:qq:)?(group|private):(\d{1,20})$/i.exec(s);
-  if (qqMatch) {
-    const id = Number(qqMatch[2]);
-    if (!Number.isSafeInteger(id) || id <= 0) return '';
-    return `${qqMatch[1].toLowerCase()}:${id}`;
+  const m = /^(?:(qq|wechat):)?(group|private):(\d{1,20})$/i.exec(s);
+  if (!m) return '';
+  const id = Number(m[3]);
+  if (!Number.isSafeInteger(id) || id <= 0) return '';
+  const platform = m[1] ? `${m[1].toLowerCase()}:` : '';
+  return `${platform}${m[2].toLowerCase()}:${id}`;
+}
+
+/** 用于会话归属比对的等价规范化：允许 qq: 与裸 QQ key 互认，但严格隔离 wechat:。 */
+function comparableSessionKey(value) {
+  const canonical = canonicalKey(value);
+  if (!canonical) return '';
+  return canonical.startsWith('qq:') ? canonical.slice(3) : canonical;
+}
+
+/** 将合法会话 key 对齐到当前已绑定的 SELF_KEY 形态（例如将裸 group:<id> 对齐为 qq:group:<id>），避免桥接 agentTokenOk 403。 */
+function resolveBoundKey(value) {
+  const canonical = canonicalKey(value);
+  if (!canonical) return '';
+  if (SELF_KEY && comparableSessionKey(canonical) === comparableSessionKey(SELF_KEY)) {
+    return SELF_KEY;
   }
-  const wxMatch = /^wechat:(group|private):(\d{1,20})$/i.exec(s);
-  if (wxMatch) {
-    const id = Number(wxMatch[2]);
-    if (!Number.isSafeInteger(id) || id <= 0) return '';
-    return `wechat:${wxMatch[1].toLowerCase()}:${id}`;
-  }
-  return '';
+  return canonical;
 }
 
 /**
@@ -67,8 +77,9 @@ function canonicalKey(value) {
 function selfKeyGuard(key) {
   if (!RAW_SELF_KEY_ENV) return '';
   if (!SELF_KEY) return SELF_KEY_DENIAL;
-  const canonical = canonicalKey(key);
-  if (!canonical || canonical !== SELF_KEY) return SELF_KEY_DENIAL;
+  const target = comparableSessionKey(key);
+  const bound = comparableSessionKey(SELF_KEY);
+  if (!target || !bound || target !== bound) return SELF_KEY_DENIAL;
   return '';
 }
 
@@ -81,11 +92,17 @@ function canonicalSharedMemoryKey(value) {
   return '';
 }
 
+function comparableSharedMemoryKey(value) {
+  const canonical = canonicalSharedMemoryKey(value);
+  if (!canonical) return '';
+  return canonical.startsWith('qq:') ? canonical.slice(3) : canonical;
+}
+
 function sharedMemoryKeyGuard(key) {
-  const target = canonicalSharedMemoryKey(key);
+  const target = comparableSharedMemoryKey(key);
   if (!target) return SELF_KEY_DENIAL;
   if (!RAW_SELF_KEY_ENV) return '';
-  const bound = canonicalSharedMemoryKey(RAW_SELF_KEY_ENV);
+  const bound = comparableSharedMemoryKey(RAW_SELF_KEY_ENV);
   if (!bound || bound !== target) return SELF_KEY_DENIAL;
   return '';
 }
@@ -493,11 +510,11 @@ function foldArgumentAliases(args, aliases, required = new Set()) {
       if (required.has(canonical)) throw new Error(`缺少参数 ${canonical}（也可使用 ${alternatives.join('/')}）`);
       continue;
     }
-    const comparable = (value) => canonical === 'key' ? (canonicalKey(value) || String(value)) : JSON.stringify(value);
+    const comparable = (value) => canonical === 'key' ? (comparableSessionKey(value) || String(value)) : JSON.stringify(value);
     if (supplied.some((field) => comparable(args[field]) !== comparable(args[supplied[0]]))) {
       throw new Error(`参数 ${canonical} 与其别名 ${alternatives.join('/')} 冲突，请只传一种写法`);
     }
-    next[canonical] = canonical === 'key' ? (canonicalKey(args[supplied[0]]) || args[supplied[0]]) : args[supplied[0]];
+    next[canonical] = canonical === 'key' ? (resolveBoundKey(args[supplied[0]]) || args[supplied[0]]) : args[supplied[0]];
     for (const field of alternatives) delete next[field];
   }
   return next;
@@ -544,7 +561,7 @@ function isPrivateBiliDouyinTool(name) {
 function isPrivateBiliDouyinToolAllowedForSelfEnv(name) {
   if (!isPrivateBiliDouyinTool(name)) return true;
   if (!RAW_SELF_KEY_ENV) return true;
-  const isOwnerQq = Boolean(RAW_OWNER_QQ_FOR_MCP) && SELF_KEY === `private:${RAW_OWNER_QQ_FOR_MCP}`;
+  const isOwnerQq = Boolean(RAW_OWNER_QQ_FOR_MCP) && comparableSessionKey(SELF_KEY) === comparableSessionKey(`private:${RAW_OWNER_QQ_FOR_MCP}`);
   const isOwnerBili = Boolean(RAW_OWNER_BILI_MID) && RAW_SELF_KEY_ENV === `bili-dm:${RAW_OWNER_BILI_MID}`;
   if (isOwnerQq || isOwnerBili) return true;
   if (RAW_SELF_KEY_ENV === 'douyin-watch' || RAW_SELF_KEY_ENV.startsWith('douyin-')) {
@@ -567,7 +584,7 @@ function isPrivateBiliDouyinToolAllowedForSelfEnv(name) {
 
 function enforcePrivateBiliDouyinSelfScope(name, canonicalArgs) {
   if (!RAW_SELF_KEY_ENV || !isPrivateBiliDouyinTool(name)) return null;
-  const isOwnerQq = Boolean(RAW_OWNER_QQ_FOR_MCP) && SELF_KEY === `private:${RAW_OWNER_QQ_FOR_MCP}`;
+  const isOwnerQq = Boolean(RAW_OWNER_QQ_FOR_MCP) && comparableSessionKey(SELF_KEY) === comparableSessionKey(`private:${RAW_OWNER_QQ_FOR_MCP}`);
   const isOwnerBili = Boolean(RAW_OWNER_BILI_MID) && RAW_SELF_KEY_ENV === `bili-dm:${RAW_OWNER_BILI_MID}`;
   if (isOwnerQq || isOwnerBili) return null;
   const dmMatch = /^bili-dm:(\d{1,20})$/.exec(RAW_SELF_KEY_ENV);
@@ -644,10 +661,16 @@ export const registeredTools = new Map();
       if (SHARED_MEMORY_KEY_TOOLS.has(name)) {
         const denial = sharedMemoryKeyGuard(canonicalArgs?.key);
         if (denial) return { content: [{ type: 'text', text: denial }], isError: true };
+        if (canonicalArgs?.key !== undefined) {
+          canonicalArgs.key = resolveBoundKey(canonicalArgs.key) || canonicalSharedMemoryKey(canonicalArgs.key) || canonicalArgs.key;
+        }
       } else if (Object.prototype.hasOwnProperty.call(schema, 'key')) {
         const denial = selfKeyGuard(canonicalArgs?.key);
         if (denial) {
           return { content: [{ type: 'text', text: denial }], isError: true };
+        }
+        if (canonicalArgs?.key !== undefined) {
+          canonicalArgs.key = resolveBoundKey(canonicalArgs.key) || canonicalArgs.key;
         }
       } else if (Object.prototype.hasOwnProperty.call(schema, 'groupId')) {
         const denial = selfKeyGuard(`group:${canonicalArgs?.groupId ?? ''}`);
@@ -1090,7 +1113,7 @@ server.tool(
   },
   async ({ groupId, token, messages }) => {
     try {
-      const key = `group:${groupId}`;
+      const key = resolveBoundKey(`group:${groupId}`) || `group:${groupId}`;
       let finalMessages = messages;
       if (typeof finalMessages === 'string') {
         const trimmed = finalMessages.trim();
@@ -2965,7 +2988,7 @@ server.tool(
     const denied = sharedMemoryKeyGuard(key);
     if (denied) return { content: [{ type: 'text', text: denied }], isError: true };
     try {
-      const q = new URLSearchParams({ key: canonicalSharedMemoryKey(key), keyword });
+      const q = new URLSearchParams({ key: resolveBoundKey(key) || canonicalSharedMemoryKey(key), keyword });
       const data = await agentApi(`/api/socialV2/shared-memory?${q.toString()}`, {
         headers: { 'x-agent-token': token },
       });
@@ -2993,7 +3016,7 @@ server.tool(
       const data = await agentApi('/api/socialV2/shared-memory-add', {
         method: 'POST',
         headers: { 'x-agent-token': token },
-        body: JSON.stringify({ key: canonicalSharedMemoryKey(key), content, visibility, category }),
+        body: JSON.stringify({ key: resolveBoundKey(key) || canonicalSharedMemoryKey(key), content, visibility, category }),
       });
       return { content: [{ type: 'text', text: serializeModelData(data) }] };
     } catch (error) {
@@ -3020,7 +3043,7 @@ if (cfg.socialV2?.tools?.reminders !== false) {
         const data = await agentApi('/api/socialV2/reminders/add', {
           method: 'POST',
           headers: { 'x-agent-token': token },
-          body: JSON.stringify({ key: canonicalKey(key), scheduleType, time, message, date, speakVoice: Boolean(speakVoice) }),
+          body: JSON.stringify({ key: resolveBoundKey(key), scheduleType, time, message, date, speakVoice: Boolean(speakVoice) }),
         });
         return { content: [{ type: 'text', text: serializeModelData(data) }] };
       } catch (error) {
@@ -3038,7 +3061,7 @@ if (cfg.socialV2?.tools?.reminders !== false) {
     },
     async ({ key, token }) => {
       try {
-        const q = new URLSearchParams({ key: canonicalKey(key) });
+        const q = new URLSearchParams({ key: resolveBoundKey(key) });
         const data = await agentApi(`/api/socialV2/reminders?${q.toString()}`, {
           headers: { 'x-agent-token': token },
         });
@@ -3062,7 +3085,7 @@ if (cfg.socialV2?.tools?.reminders !== false) {
         const data = await agentApi('/api/socialV2/reminders/remove', {
           method: 'POST',
           headers: { 'x-agent-token': token },
-          body: JSON.stringify({ key: canonicalKey(key), id: String(id || '').trim() }),
+          body: JSON.stringify({ key: resolveBoundKey(key), id: String(id || '').trim() }),
         });
         return { content: [{ type: 'text', text: serializeModelData(data) }] };
       } catch (error) {
@@ -3083,7 +3106,7 @@ if (cfg.socialV2?.enabled !== false) {
     },
     async ({ key, token, day = 'today' }) => {
       try {
-        const q = new URLSearchParams({ key: canonicalKey(key), day });
+        const q = new URLSearchParams({ key: resolveBoundKey(key), day });
         const data = await agentApi(`/api/socialV2/schedule-view?${q.toString()}`, {
           headers: { 'x-agent-token': token },
         });
@@ -3110,7 +3133,7 @@ if (cfg.socialV2?.enabled !== false) {
     },
     async ({ key, token, activity, start, end, scene, outfit, outfitNote, reason }) => {
       try {
-        const payload = { key: canonicalKey(key), activity };
+        const payload = { key: resolveBoundKey(key), activity };
         if (start !== undefined) payload.start = start;
         if (end !== undefined) payload.end = end;
         if (scene !== undefined) payload.scene = scene;
