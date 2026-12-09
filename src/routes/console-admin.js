@@ -4,7 +4,7 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import crypto from 'node:crypto';
-import { execFile, spawn as spawnDetached } from 'node:child_process';
+import { execFile, execFileSync, spawn as spawnDetached } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
 import {
   ONEBOT_PRESETS,
@@ -47,6 +47,53 @@ const AGY_DEFAULT_EFFORT = 'low';
  * 创建控制台管理与 OneBot 配置路由处理器。
  * @param {object} ctx - 共享桥接上下文（可变状态实时读取 ctx 属性）
  */
+function resolveWindowsDefaultBrowserExe() {
+  if (process.platform !== 'win32') return '';
+  const expandWinEnv = (s) => String(s || '').replace(/%([^%]+)%/g, (_m, k) => process.env[k] || '');
+  const regKeys = [
+    'HKCU\\Software\\Microsoft\\Windows\\Shell\\Associations\\UrlAssociations\\https\\UserChoiceLatest\\ProgId',
+    'HKCU\\Software\\Microsoft\\Windows\\Shell\\Associations\\UrlAssociations\\http\\UserChoiceLatest\\ProgId',
+    'HKCU\\Software\\Microsoft\\Windows\\Shell\\Associations\\UrlAssociations\\https\\UserChoice',
+    'HKCU\\Software\\Microsoft\\Windows\\Shell\\Associations\\UrlAssociations\\http\\UserChoice',
+  ];
+  for (const regKey of regKeys) {
+    try {
+      const q1 = execFileSync(
+        'reg.exe',
+        ['query', regKey, '/v', 'ProgId'],
+        { encoding: 'utf8', windowsHide: true, timeout: 1500 },
+      );
+      const m1 = /\bProgId\s+REG_(?:SZ|EXPAND_SZ)\s+([^\r\n]+)/i.exec(q1);
+      const progId = String(m1?.[1] || '').trim();
+      if (progId && !/[\s\\/]/.test(progId)) {
+        const q2 = execFileSync(
+          'reg.exe',
+          ['query', `HKCR\\${progId}\\shell\\open\\command`, '/ve'],
+          { encoding: 'utf8', windowsHide: true, timeout: 1500 },
+        );
+        const m2 = /REG_(?:SZ|EXPAND_SZ)\s+([^\r\n]+)/i.exec(q2);
+        const cmdRaw = String(m2?.[1] || '').trim();
+        const exeMatch = /"([^"]+?\.exe)"/i.exec(cmdRaw) || /^([^\s"]+?\.exe)\b/i.exec(cmdRaw);
+        const exePath = expandWinEnv(exeMatch?.[1] || '').trim();
+        if (exePath && fs.existsSync(exePath)) return exePath;
+      }
+    } catch {}
+  }
+  const fallbacks = [
+    path.join(process.env['ProgramFiles(x86)'] || 'C:\\Program Files (x86)', 'Microsoft', 'Edge', 'Application', 'msedge.exe'),
+    path.join(process.env.ProgramFiles || 'C:\\Program Files', 'Microsoft', 'Edge', 'Application', 'msedge.exe'),
+    path.join(process.env.ProgramFiles || 'C:\\Program Files', 'Google', 'Chrome', 'Application', 'chrome.exe'),
+    path.join(process.env['ProgramFiles(x86)'] || 'C:\\Program Files (x86)', 'Google', 'Chrome', 'Application', 'chrome.exe'),
+    process.env.LOCALAPPDATA ? path.join(process.env.LOCALAPPDATA, 'Google', 'Chrome', 'Application', 'chrome.exe') : '',
+  ].filter(Boolean);
+  for (const p of fallbacks) {
+    try {
+      if (fs.existsSync(p)) return p;
+    } catch {}
+  }
+  return '';
+}
+
 export function createConsoleAdminRoutes(ctx) {
   return async function handleConsoleAdminRoutes(req, _res, url, { readBody, sendJson }) {
     const cfg = ctx.cfg;
@@ -1778,30 +1825,44 @@ export function createConsoleAdminRoutes(ctx) {
         ? `http://127.0.0.1:${ctx.boundBridgePort}/?token=${encodeURIComponent(ctx.consoleToken)}`
         : `http://127.0.0.1:${ctx.boundBridgePort}/`;
       if (process.platform === 'win32') {
-        const psChild = spawnDetached('powershell.exe', [
-          '-NoProfile',
-          '-NonInteractive',
-          '-WindowStyle',
-          'Hidden',
-          '-Command',
-          'Start-Process -FilePath $env:HAKIMI_OPEN_URL',
-        ], {
-          detached: true,
-          stdio: 'ignore',
-          windowsHide: true,
-          env: { ...process.env, HAKIMI_OPEN_URL: targetUrl },
-        });
-        psChild.on('error', () => {
+        const launchPsFallback = () => {
           try {
-            spawnDetached('explorer.exe', [targetUrl], { detached: true, stdio: 'ignore', windowsHide: true }).unref();
+            spawnDetached('powershell.exe', [
+              '-NoProfile',
+              '-NonInteractive',
+              '-WindowStyle',
+              'Hidden',
+              '-Command',
+              'Start-Process -FilePath $env:HAKIMI_OPEN_URL',
+            ], {
+              detached: true,
+              stdio: 'ignore',
+              windowsHide: true,
+              env: { ...process.env, HAKIMI_OPEN_URL: targetUrl },
+            }).unref();
           } catch {}
-        });
-        psChild.unref();
+        };
+        const browserExe = resolveWindowsDefaultBrowserExe();
+        if (browserExe) {
+          try {
+            const bChild = spawnDetached(browserExe, [targetUrl], {
+              detached: true,
+              stdio: 'ignore',
+            });
+            bChild.on('error', launchPsFallback);
+            bChild.unref();
+          } catch {
+            launchPsFallback();
+          }
+        } else {
+          launchPsFallback();
+        }
       } else if (process.platform === 'darwin') {
         spawnDetached('open', [targetUrl], { detached: true, stdio: 'ignore' }).unref();
       } else {
         spawnDetached('xdg-open', [targetUrl], { detached: true, stdio: 'ignore' }).unref();
       }
+      log(`[open-browser] 已尝试在系统默认浏览器打开控制台 (127.0.0.1:${ctx.boundBridgePort})`);
       sendJson({ ok: true, port: ctx.boundBridgePort, url: targetUrl });
       return true;
     }

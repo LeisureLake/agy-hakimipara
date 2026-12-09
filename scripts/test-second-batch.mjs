@@ -9793,12 +9793,18 @@ test('issue #17 热更新 MCP 刷新顺序、agentTokenOk 裸 key 解析与私�
   assert.match(liveRouteSrc, /name:\s*'bing-cn'/);
 });
 
-test('open-browser windows launcher: 使用 PowerShell Start-Process 与 $env:HAKIMI_OPEN_URL 避免 cmd 静默失效', () => {
+test('open-browser windows launcher: 读取系统默认浏览器可执行文件直接拉起并以 PowerShell Start-Process 兜底，绝不调用 explorer.exe', () => {
   const adminSrc = fs.readFileSync(path.join(process.cwd(), 'src', 'routes', 'console-admin.js'), 'utf8');
+  assert.match(adminSrc, /function resolveWindowsDefaultBrowserExe\(\)/);
+  const idxLatest = adminSrc.indexOf('UserChoiceLatest');
+  const idxLegacy = adminSrc.indexOf("http\\\\UserChoice'");
+  assert.ok(idxLatest > 0 && idxLegacy > idxLatest, 'Win11 UserChoiceLatest 必须优先于旧 UserChoice 键');
   const openIdx = adminSrc.indexOf("url.pathname === '/api/open-browser'");
   assert.ok(openIdx > 0);
-  const block = adminSrc.slice(openIdx, openIdx + 950);
+  const block = adminSrc.slice(openIdx, openIdx + 1200);
+  assert.match(block, /resolveWindowsDefaultBrowserExe\(\)/);
   assert.match(block, /Start-Process -FilePath \$env:HAKIMI_OPEN_URL/);
+  assert.equal(block.includes('explorer.exe'), false);
   assert.equal(block.includes('windowsVerbatimArguments'), false);
 });
 

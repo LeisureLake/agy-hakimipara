@@ -17,7 +17,7 @@ import fs from 'node:fs';
 import net from 'node:net';
 import path from 'node:path';
 import crypto from 'node:crypto';
-import { spawn } from 'node:child_process';
+import { execFileSync, spawn } from 'node:child_process';
 import { createRequire } from 'node:module';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import { McpServer, ResourceTemplate } from '@modelcontextprotocol/sdk/server/mcp.js';
@@ -534,25 +534,88 @@ export function validateExternalHttpUrl(rawUrl) {
   return { ok: true, url: parsed.href };
 }
 
+export function resolveWindowsDefaultBrowserExe() {
+  if (process.platform !== 'win32') return '';
+  const expandWinEnv = (s) => String(s || '').replace(/%([^%]+)%/g, (_m, k) => process.env[k] || '');
+  const regKeys = [
+    'HKCU\\Software\\Microsoft\\Windows\\Shell\\Associations\\UrlAssociations\\https\\UserChoiceLatest\\ProgId',
+    'HKCU\\Software\\Microsoft\\Windows\\Shell\\Associations\\UrlAssociations\\http\\UserChoiceLatest\\ProgId',
+    'HKCU\\Software\\Microsoft\\Windows\\Shell\\Associations\\UrlAssociations\\https\\UserChoice',
+    'HKCU\\Software\\Microsoft\\Windows\\Shell\\Associations\\UrlAssociations\\http\\UserChoice',
+  ];
+  for (const regKey of regKeys) {
+    try {
+      const q1 = execFileSync(
+        'reg.exe',
+        ['query', regKey, '/v', 'ProgId'],
+        { encoding: 'utf8', windowsHide: true, timeout: 1500 },
+      );
+      const m1 = /\bProgId\s+REG_(?:SZ|EXPAND_SZ)\s+([^\r\n]+)/i.exec(q1);
+      const progId = String(m1?.[1] || '').trim();
+      if (progId && !/[\s\\/]/.test(progId)) {
+        const q2 = execFileSync(
+          'reg.exe',
+          ['query', `HKCR\\${progId}\\shell\\open\\command`, '/ve'],
+          { encoding: 'utf8', windowsHide: true, timeout: 1500 },
+        );
+        const m2 = /REG_(?:SZ|EXPAND_SZ)\s+([^\r\n]+)/i.exec(q2);
+        const cmdRaw = String(m2?.[1] || '').trim();
+        const exeMatch = /"([^"]+?\.exe)"/i.exec(cmdRaw) || /^([^\s"]+?\.exe)\b/i.exec(cmdRaw);
+        const exePath = expandWinEnv(exeMatch?.[1] || '').trim();
+        if (exePath && fs.existsSync(exePath)) return exePath;
+      }
+    } catch {}
+  }
+  const fallbacks = [
+    path.join(process.env['ProgramFiles(x86)'] || 'C:\\Program Files (x86)', 'Microsoft', 'Edge', 'Application', 'msedge.exe'),
+    path.join(process.env.ProgramFiles || 'C:\\Program Files', 'Microsoft', 'Edge', 'Application', 'msedge.exe'),
+    path.join(process.env.ProgramFiles || 'C:\\Program Files', 'Google', 'Chrome', 'Application', 'chrome.exe'),
+    path.join(process.env['ProgramFiles(x86)'] || 'C:\\Program Files (x86)', 'Google', 'Chrome', 'Application', 'chrome.exe'),
+    process.env.LOCALAPPDATA ? path.join(process.env.LOCALAPPDATA, 'Google', 'Chrome', 'Application', 'chrome.exe') : '',
+  ].filter(Boolean);
+  for (const p of fallbacks) {
+    try {
+      if (fs.existsSync(p)) return p;
+    } catch {}
+  }
+  return '';
+}
+
 export function launchSystemBrowserUrl(url) {
   const target = String(url || '').trim();
   if (!/^https?:\/\//i.test(target) || /[\u0000-\u001f\u007f]/.test(target)) return false;
   if (process.platform === 'win32') {
-    // 严禁使用 rundll32 url.dll,FileProtocolHandler（在 Windows 11 下会截断 ?token= 查询参数导致免密失效！）
-    // 通过环境变量传参给 PowerShell Start-Process，避免 cmd.exe 元字符（&、|、^、%）注入并完整保留查询参数
-    spawn('powershell.exe', [
-      '-NoProfile',
-      '-NonInteractive',
-      '-WindowStyle',
-      'Hidden',
-      '-Command',
-      'Start-Process -FilePath $env:HAKIMI_OPEN_URL',
-    ], {
-      detached: true,
-      stdio: 'ignore',
-      windowsHide: true,
-      env: { ...process.env, HAKIMI_OPEN_URL: target },
-    }).unref();
+    // 严禁使用 rundll32（截断 ?token= 参数）或 explorer.exe（Windows 11 会误开文件管理器）；
+    // 直接从注册表读取系统默认浏览器 .exe 拉起，失败回退 PowerShell Start-Process。
+    const launchPsFallback = () => {
+      try {
+        spawn('powershell.exe', [
+          '-NoProfile',
+          '-NonInteractive',
+          '-WindowStyle',
+          'Hidden',
+          '-Command',
+          'Start-Process -FilePath $env:HAKIMI_OPEN_URL',
+        ], {
+          detached: true,
+          stdio: 'ignore',
+          windowsHide: true,
+          env: { ...process.env, HAKIMI_OPEN_URL: target },
+        }).unref();
+      } catch {}
+    };
+    const browserExe = resolveWindowsDefaultBrowserExe();
+    if (browserExe) {
+      try {
+        const bChild = spawn(browserExe, [target], { detached: true, stdio: 'ignore' });
+        bChild.on('error', launchPsFallback);
+        bChild.unref();
+      } catch {
+        launchPsFallback();
+      }
+    } else {
+      launchPsFallback();
+    }
   } else if (process.platform === 'darwin') {
     spawn('open', [target], { detached: true, stdio: 'ignore' }).unref();
   } else {
