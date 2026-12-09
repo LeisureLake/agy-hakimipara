@@ -60,6 +60,29 @@ function canonicalKey(value) {
 }
 
 /**
+ * 规范化发往桥接的会话 key，但完整保留 `qq:` / `wechat:` 平台前缀
+ * （避免剥离 `qq:` 后导致桥接按 key 查不到带前缀会话或校验 agentToken 失败）。
+ */
+function preservePlatformKey(value) {
+  const s = String(value ?? '').trim();
+  const explicit = /^(qq|wechat):(group|private):(\d{1,20})$/i.exec(s);
+  if (explicit) {
+    const id = Number(explicit[3]);
+    if (!Number.isSafeInteger(id) || id <= 0) return '';
+    return `${explicit[1].toLowerCase()}:${explicit[2].toLowerCase()}:${id}`;
+  }
+  const bare = /^(group|private):(\d{1,20})$/i.exec(s);
+  if (bare) {
+    const id = Number(bare[2]);
+    if (!Number.isSafeInteger(id) || id <= 0) return '';
+    return `${bare[1].toLowerCase()}:${id}`;
+  }
+  const mBili = /^bili-dm:(\d{1,20})$/i.exec(s);
+  if (mBili) return `bili-dm:${mBili[1]}`;
+  return '';
+}
+
+/**
  * 校验一次带 key 的调用是否指向当前会话。
  * 若显式注入了非 QQ 会话身份（如 B站唤醒会话 bili-dm:*），fail-closed 拦截所有 QQ 会话工具以防串台。
  * @returns {string} 拒绝理由；空串表示放行。
@@ -413,7 +436,7 @@ async function legacyReadToolAllowed() {
   return String(status?.mode ?? '') === 'closed-agent';
 }
 
-const server = new McpServer({ name: 'onebot-safe', version: '3.0.7' });
+const server = new McpServer({ name: 'onebot-safe', version: '3.0.8' });
 
 // ── 工具开关必须在**注册期**生效，而不是只在校验期 ──────────────────────────
 //
@@ -497,7 +520,7 @@ function foldArgumentAliases(args, aliases, required = new Set()) {
     if (supplied.some((field) => comparable(args[field]) !== comparable(args[supplied[0]]))) {
       throw new Error(`参数 ${canonical} 与其别名 ${alternatives.join('/')} 冲突，请只传一种写法`);
     }
-    next[canonical] = canonical === 'key' ? (canonicalKey(args[supplied[0]]) || args[supplied[0]]) : args[supplied[0]];
+    next[canonical] = canonical === 'key' ? (preservePlatformKey(args[supplied[0]]) || args[supplied[0]]) : args[supplied[0]];
     for (const field of alternatives) delete next[field];
   }
   return next;
@@ -2965,7 +2988,7 @@ server.tool(
     const denied = sharedMemoryKeyGuard(key);
     if (denied) return { content: [{ type: 'text', text: denied }], isError: true };
     try {
-      const q = new URLSearchParams({ key: canonicalSharedMemoryKey(key), keyword });
+      const q = new URLSearchParams({ key: preservePlatformKey(key) || canonicalSharedMemoryKey(key), keyword });
       const data = await agentApi(`/api/socialV2/shared-memory?${q.toString()}`, {
         headers: { 'x-agent-token': token },
       });
@@ -2993,7 +3016,7 @@ server.tool(
       const data = await agentApi('/api/socialV2/shared-memory-add', {
         method: 'POST',
         headers: { 'x-agent-token': token },
-        body: JSON.stringify({ key: canonicalSharedMemoryKey(key), content, visibility, category }),
+        body: JSON.stringify({ key: preservePlatformKey(key) || canonicalSharedMemoryKey(key), content, visibility, category }),
       });
       return { content: [{ type: 'text', text: serializeModelData(data) }] };
     } catch (error) {
@@ -3020,7 +3043,7 @@ if (cfg.socialV2?.tools?.reminders !== false) {
         const data = await agentApi('/api/socialV2/reminders/add', {
           method: 'POST',
           headers: { 'x-agent-token': token },
-          body: JSON.stringify({ key: canonicalKey(key), scheduleType, time, message, date, speakVoice: Boolean(speakVoice) }),
+          body: JSON.stringify({ key: preservePlatformKey(key) || canonicalKey(key), scheduleType, time, message, date, speakVoice: Boolean(speakVoice) }),
         });
         return { content: [{ type: 'text', text: serializeModelData(data) }] };
       } catch (error) {
@@ -3038,7 +3061,7 @@ if (cfg.socialV2?.tools?.reminders !== false) {
     },
     async ({ key, token }) => {
       try {
-        const q = new URLSearchParams({ key: canonicalKey(key) });
+        const q = new URLSearchParams({ key: preservePlatformKey(key) || canonicalKey(key) });
         const data = await agentApi(`/api/socialV2/reminders?${q.toString()}`, {
           headers: { 'x-agent-token': token },
         });
@@ -3062,7 +3085,7 @@ if (cfg.socialV2?.tools?.reminders !== false) {
         const data = await agentApi('/api/socialV2/reminders/remove', {
           method: 'POST',
           headers: { 'x-agent-token': token },
-          body: JSON.stringify({ key: canonicalKey(key), id: String(id || '').trim() }),
+          body: JSON.stringify({ key: preservePlatformKey(key) || canonicalKey(key), id: String(id || '').trim() }),
         });
         return { content: [{ type: 'text', text: serializeModelData(data) }] };
       } catch (error) {
@@ -3083,7 +3106,7 @@ if (cfg.socialV2?.enabled !== false) {
     },
     async ({ key, token, day = 'today' }) => {
       try {
-        const q = new URLSearchParams({ key: canonicalKey(key), day });
+        const q = new URLSearchParams({ key: preservePlatformKey(key) || canonicalKey(key), day });
         const data = await agentApi(`/api/socialV2/schedule-view?${q.toString()}`, {
           headers: { 'x-agent-token': token },
         });
@@ -3110,7 +3133,7 @@ if (cfg.socialV2?.enabled !== false) {
     },
     async ({ key, token, activity, start, end, scene, outfit, outfitNote, reason }) => {
       try {
-        const payload = { key: canonicalKey(key), activity };
+        const payload = { key: preservePlatformKey(key) || canonicalKey(key), activity };
         if (start !== undefined) payload.start = start;
         if (end !== undefined) payload.end = end;
         if (scene !== undefined) payload.scene = scene;

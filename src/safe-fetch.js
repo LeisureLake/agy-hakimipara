@@ -9,7 +9,9 @@ import dns from 'node:dns';
 import net from 'node:net';
 import http from 'node:http';
 import https from 'node:https';
+import tls from 'node:tls';
 import { StringDecoder } from 'node:string_decoder';
+import { detectSystemProxy, openProxyTunnel, proxyAwareFetch, shouldBypassProxy } from './system-proxy.js';
 
 const dnsLookup = dns.promises.lookup;
 
@@ -196,7 +198,7 @@ async function resolveViaDoh(hostname) {
   }
   for (const endpoint of DOH_ENDPOINTS) {
     try {
-      const res = await fetch(`${endpoint}?name=${encodeURIComponent(hostname)}&type=A`, {
+      const res = await proxyAwareFetch(`${endpoint}?name=${encodeURIComponent(hostname)}&type=A`, {
         headers: { accept: 'application/dns-json' },
         signal: AbortSignal.timeout(3500)
       });
@@ -310,6 +312,81 @@ function validateLimit(value, name) {
   if (!Number.isSafeInteger(value) || value <= 0) throw new Error(`${name} 必须为正整数`);
 }
 
+function buildSafeRequestHeaders(url, binary) {
+  return {
+    host: url.host,
+    'user-agent': 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/122.0 Safari/537.36',
+    accept: binary ? 'image/*,*/*;q=0.8' : 'text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8',
+    'accept-language': 'zh-CN,zh;q=0.9',
+  };
+}
+
+function attachSafeResponseHandler({
+  limit,
+  binary,
+  attemptStartedAt,
+  totalBudgetMs,
+  armTimer,
+  setResponse,
+  getRequest,
+  fail,
+  done,
+  isSettled,
+}) {
+  return (res) => {
+    setResponse(res);
+    // 收到响应头说明建连成功，改用剩余总预算完成正文下载，避免多 IP 站点在响应流阶段被 8s 建连预算重复腰斩
+    const bodyBudgetMs = Math.max(1000, totalBudgetMs - (Date.now() - attemptStartedAt));
+    armTimer(bodyBudgetMs);
+    try { getRequest()?.setTimeout?.(bodyBudgetMs); } catch {}
+    res.on('error', (error) => fail(error, true));
+    res.on('aborted', () => fail(new Error('响应体读取中断'), true));
+    res.on('close', () => {
+      if (!res.complete) fail(new Error('响应体读取中断'), true);
+    });
+    if (isSettled()) { res.destroy(); return; }
+    const statusCode = res.statusCode || 0;
+    if (REDIRECT_STATUSES.has(statusCode)) {
+      done({ statusCode, redirect: String(res.headers.location || '') });
+      // 不下载重定向正文：攻击者可以发送无限正文消耗连接和带宽。
+      res.destroy();
+      return;
+    }
+    const chunks = [];
+    const decoder = binary ? null : new StringDecoder('utf8');
+    let size = 0;
+    const appendText = (text) => {
+      const points = Array.from(text);
+      const remaining = limit - size;
+      chunks.push(points.slice(0, remaining).join(''));
+      size += Math.min(points.length, remaining);
+      if (size >= limit) {
+        done({ statusCode, body: chunks.join(''), truncated: true });
+        res.destroy();
+      }
+    };
+    res.on('data', (chunk) => {
+      if (isSettled()) return;
+      if (!binary) { appendText(decoder.write(chunk)); return; }
+      size += chunk.length;
+      if (size > limit) {
+        fail(new Error(`图片超过大小限制（${limit} 字节）`), false);
+        res.destroy();
+        return;
+      }
+      chunks.push(chunk);
+    });
+    res.on('end', () => {
+      if (isSettled()) return;
+      if (binary) done({ statusCode, buffer: Buffer.concat(chunks) });
+      else {
+        appendText(decoder.end());
+        done({ statusCode, body: chunks.join(''), truncated: false });
+      }
+    });
+  };
+}
+
 /**
  * 用**一个**已校验的地址发起一次尝试，保留原始 Host/SNI（禁止重新解析 DNS）。
  * 返回 `{ok:true,result}` 或 `{ok:false,error,retryable}`；retryable 只标记网络层失败
@@ -342,73 +419,29 @@ function attemptOnce(url, address, limit, binary, headerBudgetMs, totalBudgetMs 
     armTimer(headerBudgetMs);
     const mod = url.protocol === 'https:' ? https : http;
     const hostname = url.hostname.replace(/^\[|\]$/g, '');
+    const onResponse = attachSafeResponseHandler({
+      limit,
+      binary,
+      attemptStartedAt,
+      totalBudgetMs,
+      armTimer,
+      setResponse: (res) => { response = res; },
+      getRequest: () => req,
+      fail,
+      done,
+      isSettled: () => settled,
+    });
     try {
       req = mod.request({
         hostname: address,
         port: url.port || (url.protocol === 'https:' ? 443 : 80),
         path: url.pathname + url.search,
         method: 'GET',
-        headers: {
-          host: url.host,
-          'user-agent': 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/122.0 Safari/537.36',
-          accept: binary ? 'image/*,*/*;q=0.8' : 'text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8',
-          'accept-language': 'zh-CN,zh;q=0.9',
-        },
+        headers: buildSafeRequestHeaders(url, binary),
         servername: url.protocol === 'https:' && !net.isIP(hostname) ? hostname : undefined,
         rejectUnauthorized: url.protocol === 'https:',
         timeout: headerBudgetMs,
-      }, (res) => {
-        response = res;
-        // 收到响应头说明建连成功，改用剩余总预算完成正文下载，避免多 IP 站点在响应流阶段被 8s 建连预算重复腰斩
-        const bodyBudgetMs = Math.max(1000, totalBudgetMs - (Date.now() - attemptStartedAt));
-        armTimer(bodyBudgetMs);
-        try { req.setTimeout?.(bodyBudgetMs); } catch {}
-        res.on('error', (error) => fail(error, true));
-        res.on('aborted', () => fail(new Error('响应体读取中断'), true));
-        res.on('close', () => {
-          if (!res.complete) fail(new Error('响应体读取中断'), true);
-        });
-        if (settled) { res.destroy(); return; }
-        const statusCode = res.statusCode || 0;
-        if (REDIRECT_STATUSES.has(statusCode)) {
-          done({ statusCode, redirect: String(res.headers.location || '') });
-          // 不下载重定向正文：攻击者可以发送无限正文消耗连接和带宽。
-          res.destroy();
-          return;
-        }
-        const chunks = [];
-        const decoder = binary ? null : new StringDecoder('utf8');
-        let size = 0;
-        const appendText = (text) => {
-          const points = Array.from(text);
-          const remaining = limit - size;
-          chunks.push(points.slice(0, remaining).join(''));
-          size += Math.min(points.length, remaining);
-          if (size >= limit) {
-            done({ statusCode, body: chunks.join(''), truncated: true });
-            res.destroy();
-          }
-        };
-        res.on('data', (chunk) => {
-          if (settled) return;
-          if (!binary) { appendText(decoder.write(chunk)); return; }
-          size += chunk.length;
-          if (size > limit) {
-            fail(new Error(`图片超过大小限制（${limit} 字节）`), false);
-            res.destroy();
-            return;
-          }
-          chunks.push(chunk);
-        });
-        res.on('end', () => {
-          if (settled) return;
-          if (binary) done({ statusCode, buffer: Buffer.concat(chunks) });
-          else {
-            appendText(decoder.end());
-            done({ statusCode, body: chunks.join(''), truncated: false });
-          }
-        });
-      });
+      }, onResponse);
       req.on('timeout', () => {
         const error = new Error(`请求超时：${url.hostname}`);
         fail(error, true);
@@ -425,12 +458,129 @@ function attemptOnce(url, address, limit, binary, headerBudgetMs, totalBudgetMs 
 }
 
 /**
+ * 在直连全部公网地址失败后（目标已通过 SSRF 校验且非内网/回环），通过系统 HTTP 代理补试一次。
+ */
+async function attemptViaSystemProxy(url, proxyUrl, limit, binary, headerBudgetMs, totalBudgetMs = headerBudgetMs) {
+  let proxyParsed;
+  try {
+    proxyParsed = new URL(proxyUrl);
+  } catch (err) {
+    return { ok: false, error: err, retryable: false };
+  }
+
+  const attemptStartedAt = Date.now();
+  const hostname = url.hostname.replace(/^\[|\]$/g, '');
+  const targetPort = Number(url.port) || (url.protocol === 'https:' ? 443 : 80);
+  let tunnelSocket = null;
+  if (url.protocol === 'https:') {
+    try {
+      tunnelSocket = await openProxyTunnel({
+        proxyUrl,
+        targetHost: hostname,
+        targetPort,
+        timeoutMs: headerBudgetMs,
+      });
+    } catch (err) {
+      return { ok: false, error: err, retryable: true };
+    }
+  }
+
+  return new Promise((resolve) => {
+    let settled = false;
+    let req;
+    let response;
+    let tlsSocket = null;
+    let timer = null;
+    const armTimer = (ms) => {
+      if (timer) clearTimeout(timer);
+      timer = setTimeout(() => {
+        const error = new Error(`代理请求超时：${url.hostname}`);
+        fail(error, true);
+        req?.destroy(error);
+        response?.destroy();
+        try { tlsSocket?.destroy(); } catch {}
+        try { tunnelSocket?.destroy(); } catch {}
+      }, Math.max(500, ms));
+    };
+    const settle = (outcome) => {
+      if (settled) return;
+      settled = true;
+      if (timer) clearTimeout(timer);
+      try { tlsSocket?.destroy(); } catch {}
+      try { tunnelSocket?.destroy(); } catch {}
+      resolve(outcome);
+    };
+    const fail = (error, retryable) => settle({ ok: false, error, retryable: retryable === true });
+    const done = (result) => settle({ ok: true, result });
+    armTimer(Math.max(1000, totalBudgetMs - (Date.now() - attemptStartedAt)));
+
+    const onResponse = attachSafeResponseHandler({
+      limit,
+      binary,
+      attemptStartedAt,
+      totalBudgetMs,
+      armTimer,
+      setResponse: (res) => { response = res; },
+      getRequest: () => req,
+      fail,
+      done,
+      isSettled: () => settled,
+    });
+
+    try {
+      const headers = { ...buildSafeRequestHeaders(url, binary), connection: 'close' };
+      if (url.protocol === 'https:') {
+        tlsSocket = tls.connect({
+          socket: tunnelSocket,
+          servername: !net.isIP(hostname) ? hostname : undefined,
+          rejectUnauthorized: true,
+        });
+        tlsSocket.on('error', (error) => fail(error, true));
+        req = https.request({
+          host: hostname,
+          port: targetPort,
+          path: url.pathname + url.search,
+          method: 'GET',
+          headers,
+          agent: false,
+          createConnection: () => tlsSocket,
+        }, onResponse);
+      } else {
+        if (proxyParsed.username || proxyParsed.password) {
+          const auth = Buffer.from(
+            `${decodeURIComponent(proxyParsed.username || '')}:${decodeURIComponent(proxyParsed.password || '')}`,
+            'utf8',
+          ).toString('base64');
+          headers['proxy-authorization'] = `Basic ${auth}`;
+        }
+        const proxyMod = proxyParsed.protocol === 'https:' ? https : http;
+        req = proxyMod.request({
+          host: proxyParsed.hostname.replace(/^\[|\]$/g, ''),
+          port: Number(proxyParsed.port) || (proxyParsed.protocol === 'https:' ? 443 : 80),
+          path: url.toString(),
+          method: 'GET',
+          headers,
+          agent: false,
+        }, onResponse);
+      }
+      req.on('error', (error) => fail(error, true));
+      req.end();
+    } catch (error) {
+      fail(error, true);
+      try { req?.destroy(); } catch {}
+      try { tlsSocket?.destroy(); } catch {}
+      try { tunnelSocket?.destroy(); } catch {}
+    }
+  });
+}
+
+/**
  * 依次尝试已校验的地址（IPv4 优先，见 orderAddresses）。
  *
  * 单地址时沿用原来的「整个 20 秒总预算」，多地址时才启用单次尝试预算与失败切换：
  * 这样「只有一个地址、对方慢慢滴流」仍然会等满总时限（由总 deadline 兜底），
  * 而「第一个地址是坏的 IPv6」不会再白等 20 秒。
- * 所有地址都失败时抛最后一个错误（保留原始错误文案，便于日志排查）。
+ * 所有直连地址均因网络层失败时，若系统代理开启且目标不在直连名单内，自动走系统代理补试一次。
  */
 async function requestOnce(url, addresses, limit, binary = false) {
   const list = (Array.isArray(addresses) ? addresses : [addresses]).filter(Boolean);
@@ -452,6 +602,13 @@ async function requestOnce(url, addresses, limit, binary = false) {
       // 换地址重试：只换连接目标，Host/SNI/路径全部不变（同一个站点）。
       continue;
     }
+  }
+  const proxyInfo = detectSystemProxy();
+  if (proxyInfo?.proxyUrl && !shouldBypassProxy(url, proxyInfo.noProxy)) {
+    const proxyBudget = Math.max(ATTEMPT_TIMEOUT_MS, Math.min(REQUEST_TIMEOUT_MS, deadline - Date.now() + ATTEMPT_TIMEOUT_MS));
+    const proxyOutcome = await attemptViaSystemProxy(url, proxyInfo.proxyUrl, limit, binary, proxyBudget, proxyBudget);
+    if (proxyOutcome.ok) return proxyOutcome.result;
+    if (!proxyOutcome.retryable) throw proxyOutcome.error;
   }
   if (lastError && attempts > 1) {
     lastError.message = `${lastError.message}（已尝试 ${attempts} 个地址）`;

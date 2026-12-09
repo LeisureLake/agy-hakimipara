@@ -3,6 +3,7 @@
  */
 import fs from 'node:fs';
 import path from 'node:path';
+import { proxyAwareFetch } from '../system-proxy.js';
 import {
   AGY_EFFORT_OPTIONS,
   DEFAULT_AGY_MODEL,
@@ -100,7 +101,7 @@ async function translateChunkViaMyMemory(chunk, fetchFn) {
   return translated;
 }
 
-async function translateThinkingMultiProvider(text, fetchFn = fetch) {
+async function translateThinkingMultiProvider(text, fetchFn = proxyAwareFetch) {
   const providers = [
     { name: 'clients5', maxChunk: 1200, fn: translateChunkViaClients5 },
     { name: 'googleapis', maxChunk: 1200, fn: translateChunkViaGoogleApis },

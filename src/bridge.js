@@ -48,6 +48,7 @@ import { DEFAULT_AFFECTION_CONFIG, normalizeAffectionConfig } from './affection-
 import { createSqliteMemoryEngine, sanitizeDisplayName } from './memory-sqlite.js';
 import { parseQqJsonCard, parseQqXmlCard } from './qq-card-parser.js';
 import { checkPluginUpdate, getInstalledPluginDir, getLocalVersionInfo, performOnlineUpdate } from './self-updater.js';
+import { applySystemProxyToEnv, proxyAwareFetch } from './system-proxy.js';
 import { archiveClientConversationQuietly, callClientLsRpc, discoverClientLanguageServer, executeClientLsTurn } from './client-ls-runner.js';
 import { mdToPlain, splitForQQ, truncateText, truncateTextTail } from './md-to-plain.js';
 import {
@@ -2052,10 +2053,14 @@ let stateDirHardened = null;
 
 // ── 主流程 ──────────────────────────────────────────────────────────────────
 async function main() {
+  const proxyBoot = applySystemProxyToEnv(process.env, { includeNodeUseEnvProxy: true });
   const cfg = loadConfig();
   fs.mkdirSync(STATE_DIR, { recursive: true });
   hardenStateDirAcl();
   acquireLock();
+  if (proxyBoot?.applied && proxyBoot.proxyUrl) {
+    log(`[proxy] 已自动继承系统代理 ${proxyBoot.proxyUrl}（来源=${proxyBoot.source}，本地回环与内网直连）`);
+  }
   loadState();
 
   // ── 群聊黑话/网络用语学习（slang） ──────────────────────────────────────
@@ -6260,6 +6265,261 @@ async function main() {
     return cfg.socialV2?.tools?.[flag] !== false;
   }
 
+  const CONTACTS_CACHE_FILE = path.join(STATE_DIR, 'contacts-cache.json');
+  const WECHAT_ID_MAP_FILE = path.join(STATE_DIR, 'wechat-id-map.json');
+  const memContactsCache = {
+    at: 0,
+    hydrated: false,
+    friends: [],
+    groups: [],
+    friendMap: new Map(),
+    groupMap: new Map(),
+    friendPlatformMap: new Map(),
+    groupPlatformMap: new Map(),
+    dismissedFriendUids: new Set(),
+    quarantinedContacts: [],
+  };
+
+  function seedWechatEntityIdsFromIdMap() {
+    const idMapData = readJsonSafe(WECHAT_ID_MAP_FILE, null);
+    const entries = idMapData?.entries;
+    if (!entries || typeof entries !== 'object') return;
+    for (const [k, item] of Object.entries(entries)) {
+      if (!item || typeof item !== 'object') continue;
+      const numId = String(item.id ?? '').trim();
+      if (!/^\d+$/.test(numId)) continue;
+      const isGroup = item.is_group === true || String(k).startsWith('g:');
+      if (isGroup) wechatEntityIds.groups.add(numId);
+      else wechatEntityIds.friends.add(numId);
+    }
+  }
+
+  function persistContactsCacheSnapshot() {
+    try {
+      atomicWriteJson(CONTACTS_CACHE_FILE, {
+        updatedAt: Date.now(),
+        friends: memContactsCache.friends,
+        groups: [...memContactsCache.groupPlatformMap.entries()].map(([ck, group_name]) => {
+          const sep = ck.indexOf(':');
+          const platform = sep > 0 ? ck.slice(0, sep) : 'qq';
+          const group_id = sep > 0 ? ck.slice(sep + 1) : ck;
+          return {
+            group_id,
+            group_name,
+            platform,
+            sessionKey: `${platform}:group:${group_id}`,
+          };
+        }),
+        dismissedFriendUids: [...memContactsCache.dismissedFriendUids],
+        qqGroups: [...qqEntityIds.groups],
+        qqFriends: [...qqEntityIds.friends],
+        wechatGroups: [...wechatEntityIds.groups],
+        wechatFriends: [...wechatEntityIds.friends],
+        quarantinedContacts: memContactsCache.quarantinedContacts,
+      });
+    } catch {}
+  }
+
+  function friendsListChanged(prevList, nextList) {
+    if (prevList.length !== nextList.length) return true;
+    for (let i = 0; i < nextList.length; i += 1) {
+      const a = prevList[i];
+      const b = nextList[i];
+      if (
+        !a || !b
+        || a.user_id !== b.user_id
+        || (a.platform || '') !== (b.platform || '')
+        || a.nickname !== b.nickname
+        || a.remark !== b.remark
+      ) {
+        return true;
+      }
+    }
+    return false;
+  }
+
+  function applyContactsSnapshot({ friends = null, groups = null, dismissedFriendUids = null, persist = true } = {}) {
+    let changed = false;
+    if (Array.isArray(friends)) {
+      const nextFriends = [];
+      const nextFriendPlatMap = new Map();
+      const uidCounts = new Map();
+      for (const f of filterRealFriends(friends)) {
+        const uid = String(f?.user_id ?? '').trim();
+        if (!uid) continue;
+        const pRaw = String(f?.platform ?? '').trim().toLowerCase();
+        const platform = SUPPORTED_PLATFORMS.includes(pRaw) ? pRaw : 'qq';
+        const cKey = contactCompositeKey(platform, uid);
+        if (!cKey || nextFriendPlatMap.has(cKey)) continue;
+        if (platform === 'qq') qqEntityIds.friends.add(uid);
+        else if (platform === 'wechat') wechatEntityIds.friends.add(uid);
+        const info = {
+          user_id: uid,
+          platform,
+          contactKey: cKey,
+          sessionKey: makePlatformKey(platform, 'private', uid),
+          nickname: sanitizeDisplayName(f?.nickname ?? '', 40),
+          remark: sanitizeDisplayName(f?.remark ?? '', 40),
+        };
+        nextFriends.push(info);
+        nextFriendPlatMap.set(cKey, info);
+        uidCounts.set(uid, (uidCounts.get(uid) || 0) + 1);
+      }
+      const nextFriendMap = new Map();
+      for (const info of nextFriends) {
+        // 仅在单一平台存在且无撞号时写入裸 ID 兜底索引，防止 QQ/微信撞号互相覆盖
+        if ((uidCounts.get(info.user_id) || 0) === 1) {
+          nextFriendMap.set(info.user_id, info);
+        }
+      }
+      if (friendsListChanged(memContactsCache.friends, nextFriends)) {
+        memContactsCache.friends = nextFriends;
+        memContactsCache.friendPlatformMap = nextFriendPlatMap;
+        memContactsCache.friendMap = nextFriendMap;
+        changed = true;
+      }
+    }
+    if (Array.isArray(groups) && groups.length > 0) {
+      const nextGroups = [];
+      const nextGroupPlatMap = new Map();
+      const gidCounts = new Map();
+      for (const g of groups) {
+        const gid = String(g?.group_id ?? '').trim();
+        if (!gid) continue;
+        const pRaw = String(g?.platform ?? '').trim().toLowerCase();
+        const platform = SUPPORTED_PLATFORMS.includes(pRaw) ? pRaw : 'qq';
+        const cKey = contactCompositeKey(platform, gid);
+        const gName = sanitizeDisplayName(g?.group_name ?? '', 50);
+        if (platform === 'qq') qqEntityIds.groups.add(gid);
+        else if (platform === 'wechat') wechatEntityIds.groups.add(gid);
+        if (!gName || !cKey || nextGroupPlatMap.has(cKey)) continue;
+        nextGroupPlatMap.set(cKey, gName);
+        nextGroups.push({
+          group_id: gid,
+          group_name: gName,
+          platform,
+          contactKey: cKey,
+          sessionKey: makePlatformKey(platform, 'group', gid),
+        });
+        gidCounts.set(gid, (gidCounts.get(gid) || 0) + 1);
+      }
+      const nextGroupMap = new Map();
+      for (const g of nextGroups) {
+        if ((gidCounts.get(g.group_id) || 0) === 1) {
+          nextGroupMap.set(g.group_id, g.group_name);
+        }
+      }
+      if (nextGroupPlatMap.size > 0) {
+        memContactsCache.groups = nextGroups;
+        memContactsCache.groupPlatformMap = nextGroupPlatMap;
+        memContactsCache.groupMap = nextGroupMap;
+        changed = true;
+      }
+    }
+    if (Array.isArray(dismissedFriendUids)) {
+      const nextDismissed = new Set(
+        dismissedFriendUids.map((u) => String(u ?? '').trim()).filter(Boolean),
+      );
+      const sameSize = nextDismissed.size === memContactsCache.dismissedFriendUids.size;
+      const allMatch = sameSize && [...nextDismissed].every((u) => memContactsCache.dismissedFriendUids.has(u));
+      if (!allMatch) {
+        memContactsCache.dismissedFriendUids = nextDismissed;
+        changed = true;
+      }
+    }
+    if (changed && persist) {
+      persistContactsCacheSnapshot();
+    }
+    return changed;
+  }
+
+  function seedContactsCacheFromDisk() {
+    if (memContactsCache.hydrated) return;
+    memContactsCache.hydrated = true;
+    seedWechatEntityIdsFromIdMap();
+    const saved = readJsonSafe(CONTACTS_CACHE_FILE, null);
+    if (saved && typeof saved === 'object') {
+      if (Array.isArray(saved.qqGroups)) {
+        for (const gid of saved.qqGroups) {
+          const clean = String(gid ?? '').trim();
+          if (clean) qqEntityIds.groups.add(clean);
+        }
+      }
+      if (Array.isArray(saved.qqFriends)) {
+        for (const uid of saved.qqFriends) {
+          const clean = String(uid ?? '').trim();
+          if (clean) qqEntityIds.friends.add(clean);
+        }
+      }
+      if (Array.isArray(saved.wechatGroups)) {
+        for (const gid of saved.wechatGroups) {
+          const clean = String(gid ?? '').trim();
+          if (clean) wechatEntityIds.groups.add(clean);
+        }
+      }
+      if (Array.isArray(saved.wechatFriends)) {
+        for (const uid of saved.wechatFriends) {
+          const clean = String(uid ?? '').trim();
+          if (clean) wechatEntityIds.friends.add(clean);
+        }
+      }
+      const quarantined = [];
+      const rawFriends = Array.isArray(saved.friends) ? saved.friends : null;
+      const hadVirtualFriends = Boolean(rawFriends && filterRealFriends(rawFriends).length !== rawFriends.length);
+      const resolvedFriends = rawFriends ? [] : null;
+      if (rawFriends) {
+        for (const f of filterRealFriends(rawFriends)) {
+          const uid = String(f?.user_id ?? '').trim();
+          if (!uid) continue;
+          const pRaw = String(f?.platform ?? '').trim().toLowerCase();
+          if (SUPPORTED_PLATFORMS.includes(pRaw)) {
+            resolvedFriends.push({ ...f, platform: pRaw });
+            continue;
+          }
+          const inQq = qqEntityIds.friends.has(uid);
+          const inWx = wechatEntityIds.friends.has(uid);
+          if (inWx && !inQq) {
+            resolvedFriends.push({ ...f, platform: 'wechat' });
+          } else if (inQq && !inWx) {
+            resolvedFriends.push({ ...f, platform: 'qq' });
+          } else {
+            // 无法确定归属平台或双平台撞号：隔离，绝不默默猜测
+            quarantined.push({ kind: 'friend', id: uid, reason: (inQq && inWx) ? 'ambiguous' : 'unknown', nickname: sanitizeDisplayName(f?.nickname ?? '', 40) });
+          }
+        }
+      }
+      const rawGroups = Array.isArray(saved.groups) ? saved.groups : null;
+      const resolvedGroups = rawGroups ? [] : null;
+      if (rawGroups) {
+        for (const g of rawGroups) {
+          const gid = String(g?.group_id ?? '').trim();
+          if (!gid) continue;
+          const pRaw = String(g?.platform ?? '').trim().toLowerCase();
+          if (SUPPORTED_PLATFORMS.includes(pRaw)) {
+            resolvedGroups.push({ ...g, platform: pRaw });
+            continue;
+          }
+          const inQq = qqEntityIds.groups.has(gid);
+          const inWx = wechatEntityIds.groups.has(gid);
+          if (inWx && !inQq) {
+            resolvedGroups.push({ ...g, platform: 'wechat' });
+          } else if (inQq && !inWx) {
+            resolvedGroups.push({ ...g, platform: 'qq' });
+          } else {
+            quarantined.push({ kind: 'group', id: gid, reason: (inQq && inWx) ? 'ambiguous' : 'unknown', group_name: sanitizeDisplayName(g?.group_name ?? '', 50) });
+          }
+        }
+      }
+      memContactsCache.quarantinedContacts = quarantined;
+      applyContactsSnapshot({
+        friends: resolvedFriends,
+        groups: resolvedGroups,
+        dismissedFriendUids: Array.isArray(saved.dismissedFriendUids) ? saved.dismissedFriendUids : null,
+        persist: hadVirtualFriends || quarantined.length > 0,
+      });
+    }
+  }
+
   function startConsoleServer() {
     const port = cfg.consolePort ?? 3100;
     // 控制台鉴权：优先用 config.consoleToken，未配置则自动生成并持久化，不再默认无鉴权。
@@ -6433,260 +6693,6 @@ async function main() {
     };
 
     const qqAvatarCache = new Map();
-    const CONTACTS_CACHE_FILE = path.join(STATE_DIR, 'contacts-cache.json');
-    const WECHAT_ID_MAP_FILE = path.join(STATE_DIR, 'wechat-id-map.json');
-    const memContactsCache = {
-      at: 0,
-      hydrated: false,
-      friends: [],
-      groups: [],
-      friendMap: new Map(),
-      groupMap: new Map(),
-      friendPlatformMap: new Map(),
-      groupPlatformMap: new Map(),
-      dismissedFriendUids: new Set(),
-      quarantinedContacts: [],
-    };
-
-    function seedWechatEntityIdsFromIdMap() {
-      const idMapData = readJsonSafe(WECHAT_ID_MAP_FILE, null);
-      const entries = idMapData?.entries;
-      if (!entries || typeof entries !== 'object') return;
-      for (const [k, item] of Object.entries(entries)) {
-        if (!item || typeof item !== 'object') continue;
-        const numId = String(item.id ?? '').trim();
-        if (!/^\d+$/.test(numId)) continue;
-        const isGroup = item.is_group === true || String(k).startsWith('g:');
-        if (isGroup) wechatEntityIds.groups.add(numId);
-        else wechatEntityIds.friends.add(numId);
-      }
-    }
-
-    function persistContactsCacheSnapshot() {
-      try {
-        atomicWriteJson(CONTACTS_CACHE_FILE, {
-          updatedAt: Date.now(),
-          friends: memContactsCache.friends,
-          groups: [...memContactsCache.groupPlatformMap.entries()].map(([ck, group_name]) => {
-            const sep = ck.indexOf(':');
-            const platform = sep > 0 ? ck.slice(0, sep) : 'qq';
-            const group_id = sep > 0 ? ck.slice(sep + 1) : ck;
-            return {
-              group_id,
-              group_name,
-              platform,
-              sessionKey: `${platform}:group:${group_id}`,
-            };
-          }),
-          dismissedFriendUids: [...memContactsCache.dismissedFriendUids],
-          qqGroups: [...qqEntityIds.groups],
-          qqFriends: [...qqEntityIds.friends],
-          wechatGroups: [...wechatEntityIds.groups],
-          wechatFriends: [...wechatEntityIds.friends],
-          quarantinedContacts: memContactsCache.quarantinedContacts,
-        });
-      } catch {}
-    }
-
-    function friendsListChanged(prevList, nextList) {
-      if (prevList.length !== nextList.length) return true;
-      for (let i = 0; i < nextList.length; i += 1) {
-        const a = prevList[i];
-        const b = nextList[i];
-        if (
-          !a || !b
-          || a.user_id !== b.user_id
-          || (a.platform || '') !== (b.platform || '')
-          || a.nickname !== b.nickname
-          || a.remark !== b.remark
-        ) {
-          return true;
-        }
-      }
-      return false;
-    }
-
-    function applyContactsSnapshot({ friends = null, groups = null, dismissedFriendUids = null, persist = true } = {}) {
-      let changed = false;
-      if (Array.isArray(friends)) {
-        const nextFriends = [];
-        const nextFriendPlatMap = new Map();
-        const uidCounts = new Map();
-        for (const f of filterRealFriends(friends)) {
-          const uid = String(f?.user_id ?? '').trim();
-          if (!uid) continue;
-          const pRaw = String(f?.platform ?? '').trim().toLowerCase();
-          const platform = SUPPORTED_PLATFORMS.includes(pRaw) ? pRaw : 'qq';
-          const cKey = contactCompositeKey(platform, uid);
-          if (!cKey || nextFriendPlatMap.has(cKey)) continue;
-          if (platform === 'qq') qqEntityIds.friends.add(uid);
-          else if (platform === 'wechat') wechatEntityIds.friends.add(uid);
-          const info = {
-            user_id: uid,
-            platform,
-            contactKey: cKey,
-            sessionKey: makePlatformKey(platform, 'private', uid),
-            nickname: sanitizeDisplayName(f?.nickname ?? '', 40),
-            remark: sanitizeDisplayName(f?.remark ?? '', 40),
-          };
-          nextFriends.push(info);
-          nextFriendPlatMap.set(cKey, info);
-          uidCounts.set(uid, (uidCounts.get(uid) || 0) + 1);
-        }
-        const nextFriendMap = new Map();
-        for (const info of nextFriends) {
-          // 仅在单一平台存在且无撞号时写入裸 ID 兜底索引，防止 QQ/微信撞号互相覆盖
-          if ((uidCounts.get(info.user_id) || 0) === 1) {
-            nextFriendMap.set(info.user_id, info);
-          }
-        }
-        if (friendsListChanged(memContactsCache.friends, nextFriends)) {
-          memContactsCache.friends = nextFriends;
-          memContactsCache.friendPlatformMap = nextFriendPlatMap;
-          memContactsCache.friendMap = nextFriendMap;
-          changed = true;
-        }
-      }
-      if (Array.isArray(groups) && groups.length > 0) {
-        const nextGroups = [];
-        const nextGroupPlatMap = new Map();
-        const gidCounts = new Map();
-        for (const g of groups) {
-          const gid = String(g?.group_id ?? '').trim();
-          if (!gid) continue;
-          const pRaw = String(g?.platform ?? '').trim().toLowerCase();
-          const platform = SUPPORTED_PLATFORMS.includes(pRaw) ? pRaw : 'qq';
-          const cKey = contactCompositeKey(platform, gid);
-          const gName = sanitizeDisplayName(g?.group_name ?? '', 50);
-          if (platform === 'qq') qqEntityIds.groups.add(gid);
-          else if (platform === 'wechat') wechatEntityIds.groups.add(gid);
-          if (!gName || !cKey || nextGroupPlatMap.has(cKey)) continue;
-          nextGroupPlatMap.set(cKey, gName);
-          nextGroups.push({
-            group_id: gid,
-            group_name: gName,
-            platform,
-            contactKey: cKey,
-            sessionKey: makePlatformKey(platform, 'group', gid),
-          });
-          gidCounts.set(gid, (gidCounts.get(gid) || 0) + 1);
-        }
-        const nextGroupMap = new Map();
-        for (const g of nextGroups) {
-          if ((gidCounts.get(g.group_id) || 0) === 1) {
-            nextGroupMap.set(g.group_id, g.group_name);
-          }
-        }
-        if (nextGroupPlatMap.size > 0) {
-          memContactsCache.groups = nextGroups;
-          memContactsCache.groupPlatformMap = nextGroupPlatMap;
-          memContactsCache.groupMap = nextGroupMap;
-          changed = true;
-        }
-      }
-      if (Array.isArray(dismissedFriendUids)) {
-        const nextDismissed = new Set(
-          dismissedFriendUids.map((u) => String(u ?? '').trim()).filter(Boolean),
-        );
-        const sameSize = nextDismissed.size === memContactsCache.dismissedFriendUids.size;
-        const allMatch = sameSize && [...nextDismissed].every((u) => memContactsCache.dismissedFriendUids.has(u));
-        if (!allMatch) {
-          memContactsCache.dismissedFriendUids = nextDismissed;
-          changed = true;
-        }
-      }
-      if (changed && persist) {
-        persistContactsCacheSnapshot();
-      }
-      return changed;
-    }
-
-    function seedContactsCacheFromDisk() {
-      if (memContactsCache.hydrated) return;
-      memContactsCache.hydrated = true;
-      seedWechatEntityIdsFromIdMap();
-      const saved = readJsonSafe(CONTACTS_CACHE_FILE, null);
-      if (saved && typeof saved === 'object') {
-        if (Array.isArray(saved.qqGroups)) {
-          for (const gid of saved.qqGroups) {
-            const clean = String(gid ?? '').trim();
-            if (clean) qqEntityIds.groups.add(clean);
-          }
-        }
-        if (Array.isArray(saved.qqFriends)) {
-          for (const uid of saved.qqFriends) {
-            const clean = String(uid ?? '').trim();
-            if (clean) qqEntityIds.friends.add(clean);
-          }
-        }
-        if (Array.isArray(saved.wechatGroups)) {
-          for (const gid of saved.wechatGroups) {
-            const clean = String(gid ?? '').trim();
-            if (clean) wechatEntityIds.groups.add(clean);
-          }
-        }
-        if (Array.isArray(saved.wechatFriends)) {
-          for (const uid of saved.wechatFriends) {
-            const clean = String(uid ?? '').trim();
-            if (clean) wechatEntityIds.friends.add(clean);
-          }
-        }
-        const quarantined = [];
-        const rawFriends = Array.isArray(saved.friends) ? saved.friends : null;
-        const hadVirtualFriends = Boolean(rawFriends && filterRealFriends(rawFriends).length !== rawFriends.length);
-        const resolvedFriends = rawFriends ? [] : null;
-        if (rawFriends) {
-          for (const f of filterRealFriends(rawFriends)) {
-            const uid = String(f?.user_id ?? '').trim();
-            if (!uid) continue;
-            const pRaw = String(f?.platform ?? '').trim().toLowerCase();
-            if (SUPPORTED_PLATFORMS.includes(pRaw)) {
-              resolvedFriends.push({ ...f, platform: pRaw });
-              continue;
-            }
-            const inQq = qqEntityIds.friends.has(uid);
-            const inWx = wechatEntityIds.friends.has(uid);
-            if (inWx && !inQq) {
-              resolvedFriends.push({ ...f, platform: 'wechat' });
-            } else if (inQq && !inWx) {
-              resolvedFriends.push({ ...f, platform: 'qq' });
-            } else {
-              // 无法确定归属平台或双平台撞号：隔离，绝不默默猜测
-              quarantined.push({ kind: 'friend', id: uid, reason: (inQq && inWx) ? 'ambiguous' : 'unknown', nickname: sanitizeDisplayName(f?.nickname ?? '', 40) });
-            }
-          }
-        }
-        const rawGroups = Array.isArray(saved.groups) ? saved.groups : null;
-        const resolvedGroups = rawGroups ? [] : null;
-        if (rawGroups) {
-          for (const g of rawGroups) {
-            const gid = String(g?.group_id ?? '').trim();
-            if (!gid) continue;
-            const pRaw = String(g?.platform ?? '').trim().toLowerCase();
-            if (SUPPORTED_PLATFORMS.includes(pRaw)) {
-              resolvedGroups.push({ ...g, platform: pRaw });
-              continue;
-            }
-            const inQq = qqEntityIds.groups.has(gid);
-            const inWx = wechatEntityIds.groups.has(gid);
-            if (inWx && !inQq) {
-              resolvedGroups.push({ ...g, platform: 'wechat' });
-            } else if (inQq && !inWx) {
-              resolvedGroups.push({ ...g, platform: 'qq' });
-            } else {
-              quarantined.push({ kind: 'group', id: gid, reason: (inQq && inWx) ? 'ambiguous' : 'unknown', group_name: sanitizeDisplayName(g?.group_name ?? '', 50) });
-            }
-          }
-        }
-        memContactsCache.quarantinedContacts = quarantined;
-        applyContactsSnapshot({
-          friends: resolvedFriends,
-          groups: resolvedGroups,
-          dismissedFriendUids: Array.isArray(saved.dismissedFriendUids) ? saved.dismissedFriendUids : null,
-          persist: hadVirtualFriends || quarantined.length > 0,
-        });
-      }
-    }
 
     function dismissFriendProfile(userId) {
       seedContactsCacheFromDisk();
@@ -7592,7 +7598,7 @@ async function main() {
           return;
         }
         try {
-          const upstream = await fetch(`https://q1.qlogo.cn/g?b=qq&nk=${uid}&s=100`, {
+          const upstream = await proxyAwareFetch(`https://q1.qlogo.cn/g?b=qq&nk=${uid}&s=100`, {
             signal: AbortSignal.timeout(5000),
           });
           const ct = String(upstream.headers.get('content-type') || 'image/jpeg').split(';')[0].trim().toLowerCase();
@@ -9468,7 +9474,11 @@ async function main() {
 
   function loadSocialV2State() {
     try {
-      seedContactsCacheFromDisk();
+      try {
+        seedContactsCacheFromDisk();
+      } catch (seedErr) {
+        log(`⚠️ 预加载联系人缓存失败（不影响社会化状态加载）: ${seedErr?.message ?? seedErr}`);
+      }
       // 记下读取时刻的文件指纹。加载末尾会统一落盘一次（为了让 ensureWakeableV2
       // 中途的改动不丢），但如果这期间**别的进程**已经写过这个文件，我们手上的
       // 内存态就是旧的 —— 再写回去等于把它那份更新的状态覆盖掉。

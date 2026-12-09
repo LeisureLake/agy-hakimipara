@@ -15,6 +15,7 @@ import zlib from 'node:zlib';
 import crypto from 'node:crypto';
 import { execFileSync, spawn, spawnSync } from 'node:child_process';
 import { CODE_ROOT } from './runtime-paths.js';
+import { applySystemProxyToEnv, proxyAwareFetch } from './system-proxy.js';
 
 export const DEFAULT_GITHUB_REPO = 'LeisureLake/agy-hakimipara';
 export const DEFAULT_BRANCH = 'main';
@@ -221,7 +222,7 @@ export function getLocalVersionInfo(codeRoot = CODE_ROOT, { force = false } = {}
 export async function fetchRemoteLatestInfo({
   repo = DEFAULT_GITHUB_REPO,
   branch = DEFAULT_BRANCH,
-  fetchImpl = fetch,
+  fetchImpl = proxyAwareFetch,
   timeoutMs = 12_000,
 } = {}) {
   const slug = resolveRepoSlug(CODE_ROOT, repo);
@@ -358,7 +359,7 @@ export async function checkPluginUpdate({
   codeRoot = CODE_ROOT,
   repo = '',
   branch = DEFAULT_BRANCH,
-  fetchImpl = fetch,
+  fetchImpl = proxyAwareFetch,
 } = {}) {
   const local = getLocalVersionInfo(codeRoot);
   const remote = await fetchRemoteLatestInfo({
@@ -841,8 +842,12 @@ export function runCommandAsync(cmd, args, { cwd, timeoutMs = 90_000, windowsVer
     let settled = false;
     let timedOut = false;
 
+    const childEnv = { ...process.env };
+    applySystemProxyToEnv(childEnv, { includeNodeUseEnvProxy: false });
+
     const child = spawn(cmd, args, {
       cwd,
+      env: childEnv,
       stdio: ['ignore', 'pipe', 'pipe'],
       windowsHide: true,
       windowsVerbatimArguments,
@@ -882,7 +887,7 @@ export function runCommandAsync(cmd, args, { cwd, timeoutMs = 90_000, windowsVer
   });
 }
 
-async function downloadSourceToStaging({ slug, branch, tmpBase, fetchImpl = fetch, onDownloadProgress = null }) {
+async function downloadSourceToStaging({ slug, branch, tmpBase, fetchImpl = proxyAwareFetch, onDownloadProgress = null }) {
   // 方式 A：在独立子目录 staging-git 中异步执行 git shallow clone（带低速超时与实时 --progress）
   const gitStagingDir = path.join(tmpBase, 'staging-git');
   let gitLastBytes = 0;
@@ -1019,7 +1024,7 @@ export async function performOnlineUpdate({
   targetPluginDir = '',
   repo = '',
   branch = DEFAULT_BRANCH,
-  fetchImpl = fetch,
+  fetchImpl = proxyAwareFetch,
   sourceTarballDir = '', // 仅供离线单元测试注入本地模拟上游目录
   onProgress = null,
   _beforeFinalizeTestHook = null,

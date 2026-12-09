@@ -3,6 +3,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { createHash, randomUUID } from 'node:crypto';
 import { spawn as nodeSpawn, execFile as nodeExecFile } from 'node:child_process';
+import { applySystemProxyToEnv } from './system-proxy.js';
 import {
   archiveClientConversationQuietly,
   discoverClientLanguageServer,
@@ -457,7 +458,13 @@ function readJsonSafe(filePath) {
   }
 }
 
-export function buildAgyCliEnv({ botAgyHome = '', boundKey = '', boundToken = '', baseEnv = process.env } = {}) {
+export function buildAgyCliEnv({
+  botAgyHome = '',
+  boundKey = '',
+  boundToken = '',
+  baseEnv = process.env,
+  injectSystemProxy = true,
+} = {}) {
   const safeBase = baseEnv && typeof baseEnv === 'object' ? { ...baseEnv } : { ...process.env };
   const effectiveHome = String(botAgyHome || safeBase.BOT_AGY_HOME || '').trim();
   if (effectiveHome) {
@@ -475,6 +482,9 @@ export function buildAgyCliEnv({ botAgyHome = '', boundKey = '', boundToken = ''
   }
   if (boundToken) {
     safeBase.QQ_BRIDGE_AGENT_TOKEN = String(boundToken);
+  }
+  if (injectSystemProxy !== false) {
+    applySystemProxyToEnv(safeBase, { includeNodeUseEnvProxy: true });
   }
   return safeBase;
 }

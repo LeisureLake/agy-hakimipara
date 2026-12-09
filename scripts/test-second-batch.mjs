@@ -1,12 +1,14 @@
 // 第二批核心能力单测：三维细粒度权限矩阵、沉默轮旁路判官与 SQLite 分层记忆 + 夜间 Sleep 整理。
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
+import http from 'node:http';
 import os from 'node:os';
 import path from 'node:path';
 import vm from 'node:vm';
 import zlib from 'node:zlib';
 import crypto from 'node:crypto';
 import { test } from 'node:test';
+import { applySystemProxyToEnv, parseWindowsProxyServer, proxyAwareFetch, shouldBypassProxy } from '../src/system-proxy.js';
 import { createBotPermissionsManager } from '../src/bot-permissions.js';
 import { createSilenceJudge } from '../src/silence-judge.js';
 import { createSqliteMemoryEngine, extractMemberFactsFromTexts, passesMemoryQualityGate, cosineSimilarity } from '../src/memory-sqlite.js';
@@ -9125,4 +9127,119 @@ test('steal-meme boost: 偷图优先槽位、[偷来的图]标注与未读图片
 
   const bridgeSrc = fs.readFileSync(path.join(process.cwd(), 'src', 'bridge.js'), 'utf8');
   assert.match(bridgeSrc, /【偷图小提醒】/);
+});
+
+test('system-proxy: 解析 Windows ProxyServer、回环与内网直连、子进程环境变量注入与代理转发/回退', async () => {
+  assert.equal(parseWindowsProxyServer('127.0.0.1:7897'), 'http://127.0.0.1:7897');
+  assert.equal(parseWindowsProxyServer('http://127.0.0.1:7890'), 'http://127.0.0.1:7890');
+  assert.equal(parseWindowsProxyServer('http=127.0.0.1:7897;https=127.0.0.1:7898;socks=127.0.0.1:7899'), 'http://127.0.0.1:7898');
+  assert.equal(parseWindowsProxyServer('socks=127.0.0.1:1080'), '');
+  assert.equal(parseWindowsProxyServer('127.0.0.1:99999'), '');
+
+  assert.equal(shouldBypassProxy('http://127.0.0.1:3120/api/status'), true);
+  assert.equal(shouldBypassProxy('http://localhost:3001/get_login_info'), true);
+  assert.equal(shouldBypassProxy('http://[::1]:58139/rpc'), true);
+  assert.equal(shouldBypassProxy('http://192.168.1.10:8080/'), true);
+  assert.equal(shouldBypassProxy('https://printer.local/status'), true);
+  assert.equal(shouldBypassProxy('https://clients5.google.com/translate_a/t', ['localhost', '*.corp.com']), false);
+  assert.equal(shouldBypassProxy('https://api.corp.com/v1', ['*.corp.com']), true);
+
+  const explicitEnv = { HTTP_PROXY: 'http://127.0.0.1:9999' };
+  const resExplicit = applySystemProxyToEnv(explicitEnv);
+  assert.equal(resExplicit.source, 'env');
+  assert.equal(explicitEnv.HTTP_PROXY, 'http://127.0.0.1:9999');
+  assert.match(explicitEnv.NO_PROXY, /127\.0\.0\.1/);
+  assert.match(explicitEnv.NO_PROXY, /localhost/);
+
+  const cliEnv = buildAgyCliEnv({
+    baseEnv: { PATH: process.env.PATH || '', HTTPS_PROXY: 'http://127.0.0.1:8888' },
+  });
+  assert.equal(cliEnv.HTTPS_PROXY, 'http://127.0.0.1:8888');
+  assert.match(cliEnv.NO_PROXY, /127\.0\.0\.1/);
+  assert.equal(cliEnv.NODE_USE_ENV_PROXY, '1');
+
+  // 验证代理转发 + 代理端口拒绝时平滑回退直连（测试中用可路由公网域名但拦截至本地 mock 代理）
+  let proxiedTargetUrl = '';
+  const mockProxy = http.createServer((req, res) => {
+    proxiedTargetUrl = String(req.url || '');
+    res.writeHead(200, { 'content-type': 'application/json' });
+    res.end(JSON.stringify({ ok: true, via: 'mock-proxy', url: proxiedTargetUrl }));
+  });
+  await new Promise((resolve) => mockProxy.listen(0, '127.0.0.1', resolve));
+  const proxyPort = mockProxy.address().port;
+  try {
+    const proxiedRes = await proxyAwareFetch(
+      'http://example.com/proxy-check',
+      { method: 'GET' },
+      { proxyUrl: `http://127.0.0.1:${proxyPort}`, fallbackDirect: false },
+    );
+    assert.equal(proxiedRes.status, 200);
+    const body = await proxiedRes.json();
+    assert.equal(body.via, 'mock-proxy');
+    assert.equal(proxiedTargetUrl, 'http://example.com/proxy-check');
+
+    // 本地回环地址绝不走代理
+    let directCalled = false;
+    await proxyAwareFetch(
+      'http://127.0.0.1:3120/ping',
+      {},
+      {
+        proxyUrl: `http://127.0.0.1:${proxyPort}`,
+        directFetch: async (u) => {
+          directCalled = true;
+          return new Response(`direct:${u}`, { status: 200 });
+        },
+      },
+    );
+    assert.equal(directCalled, true);
+  } finally {
+    await new Promise((resolve) => mockProxy.close(resolve));
+  }
+
+  // 当代理端口未监听时，应自动回退直连
+  let fallbackDirectUsed = false;
+  const fallbackRes = await proxyAwareFetch(
+    'http://example.com/fallback-test',
+    {},
+    {
+      proxyUrl: `http://127.0.0.1:${proxyPort}`, // 已关闭端口
+      fallbackDirect: true,
+      directFetch: async () => {
+        fallbackDirectUsed = true;
+        return new Response('ok-direct', { status: 200 });
+      },
+    },
+  );
+  assert.equal(fallbackDirectUsed, true);
+  assert.equal(await fallbackRes.text(), 'ok-direct');
+});
+
+test('bridge scope regression: seedContactsCacheFromDisk 定义于 startConsoleServer 之前且 loadSocialV2State 可正常访问', () => {
+  const bridgeSrc = fs.readFileSync(path.join(process.cwd(), 'src', 'bridge.js'), 'utf8');
+  const seedPos = bridgeSrc.indexOf('  function seedContactsCacheFromDisk()');
+  const consoleStartPos = bridgeSrc.indexOf('  function startConsoleServer()');
+  const loadSv2Pos = bridgeSrc.indexOf('  function loadSocialV2State()');
+  assert.ok(seedPos > 0, '应存在外层 seedContactsCacheFromDisk()');
+  assert.ok(consoleStartPos > 0, '应存在 startConsoleServer()');
+  assert.ok(loadSv2Pos > 0, '应存在 loadSocialV2State()');
+  assert.ok(seedPos < consoleStartPos, 'seedContactsCacheFromDisk 必须定义在 startConsoleServer 之前，否则 loadSocialV2State 会报未定义');
+  assert.equal(bridgeSrc.includes('    function seedContactsCacheFromDisk()'), false, '不应再在 startConsoleServer 内部重复定义 seedContactsCacheFromDisk');
+});
+
+test('mcp-onebot-safe preservePlatformKey: 保留 qq:/wechat: 前缀避免发往桥接报 agent token 无效', () => {
+  const mcpSrc = fs.readFileSync(path.join(process.cwd(), 'src', 'mcp-onebot-safe.js'), 'utf8');
+  assert.match(mcpSrc, /function preservePlatformKey\(value\)/);
+  assert.match(mcpSrc, /next\[canonical\]\s*=\s*canonical === 'key'\s*\?\s*\(preservePlatformKey\(args\[supplied\[0\]\]\)\s*\|\|\s*args\[supplied\[0\]\]\)/);
+  assert.doesNotMatch(mcpSrc, /new URLSearchParams\(\{\s*key:\s*canonical(?:SharedMemory)?Key\(key\)/);
+
+  const fnMatch = mcpSrc.match(/function preservePlatformKey\(value\)\s*\{[\s\S]*?\n\}/);
+  assert.ok(fnMatch, '应提取到 preservePlatformKey 函数体');
+  const ctx = {};
+  vm.runInNewContext(`${fnMatch[0]}\nthis.preservePlatformKey = preservePlatformKey;`, ctx);
+  assert.equal(ctx.preservePlatformKey('qq:private:3900487628'), 'qq:private:3900487628');
+  assert.equal(ctx.preservePlatformKey('QQ:GROUP:1311277'), 'qq:group:1311277');
+  assert.equal(ctx.preservePlatformKey('wechat:group:12345'), 'wechat:group:12345');
+  assert.equal(ctx.preservePlatformKey('group:12345'), 'group:12345');
+  assert.equal(ctx.preservePlatformKey('bili-dm:987654'), 'bili-dm:987654');
+  assert.equal(ctx.preservePlatformKey('invalid:0'), '');
 });
