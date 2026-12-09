@@ -5754,13 +5754,24 @@ test('Issue #13: UTF-16 surrogate-safe truncation in bridge/bm25 + EPIPE & EADDR
 });
 
 test('contacts-filter & memory-v2: filter QQ virtual device entries and allow deleting 0-msg friend profiles persistently', async () => {
-  const { isVirtualSystemFriend, filterRealFriends } = await import('../src/contacts-filter.js');
+  const { isVirtualSystemFriend, isVirtualSystemUid, filterRealFriends } = await import('../src/contacts-filter.js');
   const { createMemoryV2Routes } = await import('../src/routes/memory-v2.js');
+
+  assert.equal(isVirtualSystemUid('2113929217'), true);
+  assert.equal(isVirtualSystemUid('2113929218'), true);
+  assert.equal(isVirtualSystemUid('2113929219'), true);
+  assert.equal(isVirtualSystemUid('88881234'), false);
+  assert.equal(isVirtualSystemFriend({ user_id: 2113929217, nickname: '自定义', remark: '备注' }), true);
+  assert.equal(isVirtualSystemFriend({ user_id: '2113929218' }), true);
+  assert.equal(isVirtualSystemFriend({ user_id: '2113929219' }), true);
+  const bridgeSrcForAvatar = fs.readFileSync(path.join(process.cwd(), 'src', 'bridge.js'), 'utf8');
+  assert.match(bridgeSrcForAvatar, /if \(isVirtualSystemUid\(uid\)\)/);
 
   const rawFriends = [
     { user_id: '2110000001', nickname: '我的电脑', remark: '' },
     { user_id: '2110000002', nickname: '我的手机', remark: '我的手机' },
     { user_id: '2110000003', nickname: '我的Pad', remark: '' },
+    { user_id: '2113929217', nickname: '自定义名字', remark: '我的备注' },
     { user_id: '66600000', nickname: 'QZone', remark: '' },
     { user_id: '9912345', nickname: '某设备', is_device: true },
     { user_id: '9912346', nickname: '分组外', categoryId: -1 },
@@ -5774,8 +5785,9 @@ test('contacts-filter & memory-v2: filter QQ virtual device entries and allow de
   assert.equal(isVirtualSystemFriend(rawFriends[3]), true);
   assert.equal(isVirtualSystemFriend(rawFriends[4]), true);
   assert.equal(isVirtualSystemFriend(rawFriends[5]), true);
-  assert.equal(isVirtualSystemFriend(rawFriends[6]), false, '有真实自定义备注的好友不得误杀');
-  assert.equal(isVirtualSystemFriend(rawFriends[7]), false);
+  assert.equal(isVirtualSystemFriend(rawFriends[6]), true);
+  assert.equal(isVirtualSystemFriend(rawFriends[7]), false, '有真实自定义备注的好友不得误杀');
+  assert.equal(isVirtualSystemFriend(rawFriends[8]), false);
 
   const realFriends = filterRealFriends(rawFriends);
   assert.deepEqual(realFriends.map((f) => f.user_id), ['55566677', '88881234']);
@@ -7994,12 +8006,26 @@ test('studio default provider agy-native & live-watch decision box UI wiring', a
   assert.ok(updaterSharedJs.includes("|| 'agy-native'"));
 
   const liveJs = fs.readFileSync(path.join(process.cwd(), 'public', 'views', 'live.js'), 'utf8');
+  const consoleHtml = fs.readFileSync(path.join(process.cwd(), 'public', 'console.html'), 'utf8');
   const componentsCss = fs.readFileSync(path.join(process.cwd(), 'public', 'styles', 'components.css'), 'utf8');
   assert.match(liveJs, /function extractLiveSpokenEntry\(/);
   assert.match(liveJs, /function renderLiveDecisionBox\(/);
+  assert.match(liveJs, /function translateLiveToolName\(/);
+  assert.match(liveJs, /function formatLivePromptPreview\(/);
+  assert.match(liveJs, /function updateLiveToolsSummary\(/);
+  assert.match(liveJs, /function updateLiveOutcomeCounts\(/);
   assert.ok(liveJs.includes('决定说话'));
   assert.ok(liveJs.includes('决定不说话'));
+  assert.ok(liveJs.includes('正在决定是否说话'));
   assert.ok(liveJs.includes('live-decision-box'));
+  assert.match(liveJs, /\(\?:qq\|bili\|douyin\|web\|desktop\)_\[a-z0-9_\]\+/);
+  assert.match(liveJs, /renderLiveDecisionBox\(view,\s*\{\s*final:\s*true\s*\}\)/);
+  assert.ok(consoleHtml.includes('id="liveViewModeGroup"'));
+  assert.ok(consoleHtml.includes('id="liveOutcomeBar"'));
+  assert.ok(consoleHtml.includes('data-view-mode="simple"'));
   assert.ok(componentsCss.includes('.live-decision-box.is-spoke'));
   assert.ok(componentsCss.includes('.live-decision-box.is-silent'));
+  assert.ok(componentsCss.includes('.live-decision-box.is-pending'));
+  assert.ok(componentsCss.includes('#liveTimeline[data-view-mode="simple"]'));
+  assert.ok(componentsCss.includes('.live-tools-summary'));
 });

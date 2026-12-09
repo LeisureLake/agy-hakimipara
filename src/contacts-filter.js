@@ -31,7 +31,16 @@ const SYSTEM_VIRTUAL_UIDS = new Set([
   '66600000',
   '2854196310',
   '80000000',
+  // SnowLuma DataLine 虚拟设备 UIN (0x7E000001~0x7E000003: 我的电脑/我的手机/我的Pad)
+  '2113929217',
+  '2113929218',
+  '2113929219',
 ]);
+
+export function isVirtualSystemUid(uid) {
+  const s = String(uid ?? '').trim();
+  return Boolean(s && SYSTEM_VIRTUAL_UIDS.has(s));
+}
 
 function normalizeContactLabel(value) {
   return String(value ?? '').trim().toLowerCase();
@@ -53,7 +62,7 @@ export function isVirtualSystemFriend(friend) {
   }
 
   const uid = String(friend.user_id ?? friend.userId ?? '').trim();
-  if (uid && SYSTEM_VIRTUAL_UIDS.has(uid)) return true;
+  if (isVirtualSystemUid(uid)) return true;
 
   const nick = normalizeContactLabel(friend.nickname ?? friend.qqNickname ?? '');
   const remark = normalizeContactLabel(friend.remark ?? '');

@@ -1,6 +1,7 @@
 // ── AGY CLI 实时围观与管理员插话（fetch ReadableStream SSE，带 x-console-token）──
 const LIVE_MAX_NODES = 200;
 const LIVE_EXPAND_THINKING_STORAGE_KEY = 'qqcat_live_expand_thinking';
+const LIVE_VIEW_MODE_STORAGE_KEY = 'qqcat_live_view_mode';
 let liveStreamStarted = false;
 let liveStreamAbort = null;
 let liveReconnectTimer = null;
@@ -9,6 +10,8 @@ let liveLastSeq = 0;
 let liveLastEventAt = 0;
 let liveStatusInFlight = false;
 let liveFilterKey = '';
+let liveViewMode = 'simple';
+let liveOutcomeFilter = 'all';
 let liveScrollRaf = 0;
 let liveActivityTicker = null;
 let liveWhitelistKeys = [];
@@ -30,12 +33,147 @@ function summarizeLiveThinkingTail(text) {
 }
 
 function normalizeLiveToolName(raw) {
-  return String(raw || '')
+  const s = String(raw || '')
     .trim()
     .replace(/^mcp_(?:[a-z0-9-]+_)?/, '')
     .replace(/^(?:qq-cat-runtime|agy-hakimipara_onebot|onebot)_/i, '')
     .replace(/^[^:]+:/, '')
     .toLowerCase();
+  const tail = /(?:^|[_:])((?:qq|bili|douyin|web|desktop)_[a-z0-9_]+)$/i.exec(s);
+  return tail ? tail[1].toLowerCase() : s;
+}
+
+const LIVE_TOOL_LABELS = Object.freeze({
+  qq_get_recent_messages: '📖 读取群聊记录',
+  qq_get_unread_messages: '📬 读取未读消息',
+  qq_get_prompt: '🪪 加载角色与设定',
+  qq_get_message_images: '🖼️ 查看图片',
+  qq_get_message_video: '🎬 查看视频',
+  qq_get_message_audio: '🎧 听取语音',
+  qq_get_forward_msg: '📑 展开合并转发',
+  qq_search_history: '🔎 检索历史消息',
+  qq_get_history_context: '🕒 回溯上下文',
+  qq_send_burst: '💬 发送回复',
+  qq_send_message: '💬 发送消息',
+  qq_send_group_message: '💬 发送群消息',
+  qq_send_private_message: '💬 发送私聊消息',
+  qq_reply: '💬 引用回复',
+  qq_speak: '🔊 发送语音',
+  qq_send_sticker: '🖼️ 发送表情包',
+  qq_send_self_image: '📸 发送自拍图',
+  qq_send_generated_image: '🎨 发送生成图',
+  qq_send_web_image: '🖼️ 发送网络图',
+  qq_codex_generate_image: '🎨 绘制图片',
+  qq_list_stickers: '🗂️ 查看可用表情',
+  qq_collect_sticker: '⭐ 收藏群友表情',
+  qq_send_poke: '👉 拍一拍',
+  qq_react_emoji: '✨ 回应表情',
+  qq_mark_read: '✅ 标记已读',
+  qq_set_wake_config: '🌙 调整潜水状态',
+  qq_wait_for_messages: '👂 沉睡前观察',
+  qq_social_state: '📊 查看会话状态',
+  qq_memory_append: '📝 写入记忆',
+  qq_memory_query: '🧠 回忆检索',
+  qq_shared_memory_list: '🔗 读取共享记忆',
+  qq_shared_memory_add: '🔗 写入共享记忆',
+  qq_slang_query: '🗣️ 查询群黑话',
+  qq_slang_submit: '📚 提交新黑话',
+  qq_roll_dice: '🎲 跑团掷骰',
+  qq_trpg_sheet: '📜 读写跑团卡',
+  qq_schedule_view: '🗓️ 查看今日日程',
+  qq_schedule_adjust: '🗓️ 调整今日安排',
+  qq_reminder_add: '⏰ 添加提醒',
+  qq_reminder_list: '⏰ 查看提醒',
+  qq_reminder_remove: '⏰ 移除提醒',
+  web_search: '🌐 联网求真搜索',
+  web_fetch: '🌐 读取网页内容',
+  bili_send_dm: '📺 发送B站私信',
+  bili_reply_comment: '📺 回复B站评论',
+  douyin_comment_video: '🎵 评论抖音视频',
+  douyin_reply_dm: '🎵 回复抖音私信',
+});
+
+function translateLiveToolName(raw) {
+  const norm = normalizeLiveToolName(raw);
+  return LIVE_TOOL_LABELS[norm] || String(raw || 'tool');
+}
+
+function formatLivePromptPreview(raw) {
+  let s = String(raw || '').trim();
+  if (!s) return { badge: '', text: '' };
+  s = s.replace(/^\[reserved2\]\s*/i, '');
+  let badge = '';
+  if (/^管理员插话/.test(s) || s.includes('[管理员插话')) {
+    badge = '管理员插话';
+    s = s.replace(/^管理员插话[：:]\s*/, '');
+  } else if (/^\[?(?:atMention|被\s*@|直接\s*@)/.test(s) || /@提及/.test(s)) {
+    badge = '被 @';
+  } else if (/fact_check|基米求真/.test(s)) {
+    badge = '基米求真';
+  } else if (/proactive|主动冒泡/.test(s)) {
+    badge = '主动冒泡';
+  } else if (/probability|随机/.test(s)) {
+    badge = '随机接话';
+  } else if (/private|私聊/.test(s)) {
+    badge = '私聊';
+  } else if (/poke|拍一拍/.test(s)) {
+    badge = '拍一拍';
+  } else if (/bootstrap|首次/.test(s)) {
+    badge = '首次引导';
+  } else {
+    badge = '消息触发';
+  }
+  s = s.replace(/^(?:触发[：:]\s*)+/, '').trim();
+  return { badge, text: s };
+}
+
+function shouldHideLiveNode(el) {
+  if (!el || el.id === 'liveEmptyState') return false;
+  const k = el.dataset.sessionKey || '';
+  if (liveFilterKey && k !== '*' && k !== liveFilterKey) return true;
+  if (liveOutcomeFilter && liveOutcomeFilter !== 'all') {
+    if (k === '*') return true;
+    const outcome = el.dataset.outcome || 'running';
+    if (outcome !== liveOutcomeFilter) return true;
+  }
+  return false;
+}
+
+function updateLiveOutcomeCounts() {
+  const statsEl = document.getElementById('liveOutcomeStats');
+  const box = document.getElementById('liveTimeline');
+  if (!box) return;
+  let spoke = 0;
+  let silent = 0;
+  let err = 0;
+  for (const child of box.children) {
+    if (!child.classList?.contains('live-turn')) continue;
+    const k = child.dataset.sessionKey || '';
+    if (liveFilterKey && k !== liveFilterKey) continue;
+    const outcome = child.dataset.outcome || 'running';
+    if (outcome === 'spoke') spoke += 1;
+    else if (outcome === 'silent') silent += 1;
+    else if (outcome === 'error') err += 1;
+  }
+  if (statsEl) {
+    statsEl.textContent = `发言 ${spoke} · 潜水 ${silent}${err ? ` · 异常 ${err}` : ''}`;
+  }
+}
+
+function updateLiveToolsSummary(view) {
+  const el = view?.toolsSummaryEl;
+  if (!el) return;
+  const list = Array.isArray(view.toolsList) ? view.toolsList : [];
+  if (!list.length) {
+    el.hidden = true;
+    return;
+  }
+  el.hidden = false;
+  const expanded = Boolean(view.el?.classList.contains('is-tools-expanded'));
+  const labels = [...new Set(list.map((t) => String(t.label || '').replace(/^[^\u4e00-\u9fa5A-Za-z0-9]+/, '').trim()).filter(Boolean))];
+  const preview = labels.slice(0, 4).join(' · ') + (labels.length > 4 ? ' …' : '');
+  const failCount = list.filter((t) => t.isError).length;
+  el.textContent = `🔧 内部动作 ${list.length} 步（${preview || '工具调用'}）${failCount ? ` · 失败 ${failCount}` : ''} · ${expanded ? '点击收起' : '点击展开详情'}`;
 }
 
 function extractLiveSpokenEntry(toolName, rawArgs) {
@@ -105,6 +243,8 @@ function renderLiveDecisionBox(view, { final = false, aborted = false } = {}) {
     : [];
   box.replaceChildren();
   if (entries.length > 0) {
+    view.el.dataset.outcome = 'spoke';
+    view.el.classList.add('has-decision');
     box.hidden = false;
     box.className = 'live-decision-box is-spoke';
     const head = document.createElement('div');
@@ -125,12 +265,31 @@ function renderLiveDecisionBox(view, { final = false, aborted = false } = {}) {
       body.appendChild(row);
     }
     box.append(head, body);
+    view.el.hidden = shouldHideLiveNode(view.el);
+    updateLiveOutcomeCounts();
+    updateLiveEmptyVisibility();
     return;
   }
   if (!final) {
-    box.hidden = true;
+    view.el.dataset.outcome = 'running';
+    view.el.classList.remove('has-decision');
+    box.hidden = false;
+    box.className = 'live-decision-box is-pending';
+    const head = document.createElement('div');
+    head.className = 'live-decision-head';
+    const title = document.createElement('span');
+    title.className = 'live-decision-title';
+    title.textContent = '⏳ 思考结果 · 正在思考决定…';
+    head.appendChild(title);
+    const body = document.createElement('div');
+    body.className = 'live-decision-body';
+    body.textContent = '正在决定是否说话…';
+    box.append(head, body);
+    view.el.hidden = shouldHideLiveNode(view.el);
     return;
   }
+  view.el.dataset.outcome = aborted ? 'error' : 'silent';
+  view.el.classList.add('has-decision');
   box.hidden = false;
   box.className = aborted ? 'live-decision-box is-aborted' : 'live-decision-box is-silent';
   const head = document.createElement('div');
@@ -143,6 +302,9 @@ function renderLiveDecisionBox(view, { final = false, aborted = false } = {}) {
   body.className = 'live-decision-body';
   body.textContent = aborted ? '本轮中止或出错，未对外发言。' : '本轮决定不说话（潜水观望）。';
   box.append(head, body);
+  view.el.hidden = shouldHideLiveNode(view.el);
+  updateLiveOutcomeCounts();
+  updateLiveEmptyVisibility();
 }
 
 function updateLiveTurnActivityBar(view, text, { show = true } = {}) {
@@ -304,10 +466,10 @@ function applyLiveFilter() {
   if (box) {
     for (const child of box.children) {
       if (child.id === 'liveEmptyState') continue;
-      const k = child.dataset.sessionKey || '';
-      child.hidden = Boolean(liveFilterKey && k !== '*' && k !== liveFilterKey);
+      child.hidden = shouldHideLiveNode(child);
     }
   }
+  updateLiveOutcomeCounts();
   updateLiveEmptyVisibility();
   renderLiveSessionChips();
   scheduleLiveAutoScroll();
@@ -435,7 +597,7 @@ function renderLiveSessionChips() {
     btn.className = 'live-session-chip' + (s.running ? ' running' : '') + (liveFilterKey === key ? ' active' : '');
     const displayName = getLiveSessionDisplayName(key);
     const statusText = (s.running && s.currentTool)
-      ? `工具: ${s.currentTool}`
+      ? `${translateLiveToolName(s.currentTool)}`
       : (s.running ? '思考中' : (Number(s.queued) > 0 ? `排队 ${s.queued}` : '空闲'));
     const modelText = s.model || currentLiveModel || '';
     const titleParts = [displayName || key];
@@ -529,13 +691,14 @@ function getOrCreateLiveTurn(ev) {
   card.className = 'live-turn is-running';
   card.dataset.sessionKey = sessionKey;
   card.dataset.turnKey = turnKey;
-  if (liveFilterKey && sessionKey !== liveFilterKey) card.hidden = true;
+  card.dataset.outcome = 'running';
+  card.hidden = shouldHideLiveNode(card);
 
   const head = document.createElement('div');
   head.className = 'live-turn-head';
 
   const keyPill = document.createElement('span');
-  keyPill.className = 'pill ' + ((sessionKey.startsWith('private:') || sessionKey.startsWith('bili-')) ? 'b' : 'g');
+  keyPill.className = 'pill live-turn-session ' + ((sessionKey.startsWith('private:') || sessionKey.startsWith('bili-')) ? 'b' : 'g');
   keyPill.textContent = formatLiveTurnKeyPillText(sessionKey);
   keyPill.title = sessionKey;
 
@@ -544,10 +707,11 @@ function getOrCreateLiveTurn(ev) {
   statusPill.textContent = '思考中';
 
   const modelEl = document.createElement('code');
+  modelEl.className = 'live-turn-tech';
   modelEl.textContent = formatModelBadge(ev.model || currentLiveModel, ev.effort || currentLiveEffort);
 
   const convEl = document.createElement('span');
-  convEl.className = 'meta';
+  convEl.className = 'meta live-turn-tech';
   convEl.style.margin = '0';
   if (ev.conversationId) convEl.textContent = 'conv:' + String(ev.conversationId).slice(0, 8);
 
@@ -581,11 +745,16 @@ function getOrCreateLiveTurn(ev) {
   decisionEl.className = 'live-decision-box';
   decisionEl.hidden = true;
 
+  const toolsSummaryEl = document.createElement('button');
+  toolsSummaryEl.type = 'button';
+  toolsSummaryEl.className = 'live-tools-summary';
+  toolsSummaryEl.hidden = true;
+
   const footerEl = document.createElement('div');
   footerEl.className = 'live-turn-footer';
   footerEl.hidden = true;
 
-  card.append(head, promptEl, bodyEl, activityEl, decisionEl, footerEl);
+  card.append(head, promptEl, bodyEl, activityEl, decisionEl, toolsSummaryEl, footerEl);
   box.appendChild(card);
   pruneLiveTimelineIfNeeded();
   updateLiveEmptyVisibility();
@@ -603,6 +772,7 @@ function getOrCreateLiveTurn(ev) {
     activityTextEl,
     activityElapsedEl,
     decisionEl,
+    toolsSummaryEl,
     footerEl,
     startedAt: Number(ev.ts) || Date.now(),
     running: true,
@@ -615,10 +785,16 @@ function getOrCreateLiveTurn(ev) {
     activeThinkingMetaEl: null,
     activeThinkingChars: 0,
     openTools: [],
+    toolsList: [],
     spokenEntries: [],
     hasTextDelta: false,
   };
+  toolsSummaryEl.addEventListener('click', () => {
+    card.classList.toggle('is-tools-expanded');
+    updateLiveToolsSummary(view);
+  });
   liveTurnViews.set(turnKey, view);
+  renderLiveDecisionBox(view, { final: false });
   return view;
 }
 
@@ -716,14 +892,27 @@ function handleLiveEvent(ev) {
 
   if (type === 'turn_start') {
     view.el.className = 'live-turn is-running';
+    view.el.dataset.outcome = 'running';
+    view.el.hidden = shouldHideLiveNode(view.el);
     view.running = true;
     view.startedAt = Number(ev.ts) || view.startedAt || Date.now();
     view.statusPill.className = 'pill b';
     view.statusPill.textContent = '思考中';
+    renderLiveDecisionBox(view, { final: false });
     updateLiveTurnActivityBar(view, '正在等待模型思考…', { show: true });
     ensureLiveActivityTicker();
     if (ev.promptPreview) {
-      view.promptEl.textContent = '触发：' + String(ev.promptPreview);
+      const parsedPrompt = formatLivePromptPreview(ev.promptPreview);
+      view.promptEl.replaceChildren();
+      if (parsedPrompt.badge) {
+        const badgeEl = document.createElement('span');
+        badgeEl.className = 'live-trigger-badge';
+        badgeEl.textContent = parsedPrompt.badge;
+        view.promptEl.appendChild(badgeEl);
+      }
+      const txtEl = document.createElement('span');
+      txtEl.textContent = parsedPrompt.text || String(ev.promptPreview);
+      view.promptEl.appendChild(txtEl);
       view.promptEl.hidden = false;
     }
   } else if (type === 'init') {
@@ -810,16 +999,18 @@ function handleLiveEvent(ev) {
     view.activeThinkingMetaEl = null;
     view.statusPill.className = 'pill b';
     view.statusPill.textContent = '工具中';
-    updateLiveTurnActivityBar(view, `正在调用工具 ${String(ev.toolName || 'tool')}…`, { show: true });
+    const toolLabel = translateLiveToolName(ev.toolName);
+    updateLiveTurnActivityBar(view, `正在执行：${toolLabel}…`, { show: true });
     ensureLiveActivityTicker();
     const card = document.createElement('details');
     card.className = 'live-tool-card';
     const summary = document.createElement('summary');
     const pill = document.createElement('span');
     pill.className = 'pill b';
-    pill.textContent = '调用中';
+    pill.textContent = '执行中';
     const nameEl = document.createElement('code');
-    nameEl.textContent = String(ev.toolName || 'tool');
+    nameEl.textContent = toolLabel;
+    nameEl.title = String(ev.toolName || 'tool');
     const argPreview = document.createElement('span');
     argPreview.className = 'live-tool-summary-arg';
     argPreview.textContent = liveSummarizeArgs(ev.toolName, ev.args);
@@ -844,7 +1035,10 @@ function handleLiveEvent(ev) {
       spokenRef = { text: spokenText, failed: false };
       view.spokenEntries.push(spokenRef);
     }
-    view.openTools.push({ toolName: String(ev.toolName || ''), card, pill, durEl, detail, done: false, spokenRef });
+    const toolMeta = { rawName: String(ev.toolName || ''), label: toolLabel, done: false, isError: false };
+    view.toolsList.push(toolMeta);
+    updateLiveToolsSummary(view);
+    view.openTools.push({ toolName: String(ev.toolName || ''), card, pill, durEl, detail, done: false, spokenRef, toolMeta });
   } else if (type === 'tool_result') {
     const tName = String(ev.toolName || '');
     let entry = [...view.openTools].reverse().find((x) => !x.done && (!tName || x.toolName === tName));
@@ -854,12 +1048,16 @@ function handleLiveEvent(ev) {
     const outText = ev.error ? (typeof ev.error === 'string' ? ev.error : liveFormatJson(ev.error)) : liveFormatJson(ev.output);
     if (entry) {
       entry.done = true;
+      if (entry.toolMeta) {
+        entry.toolMeta.done = true;
+        entry.toolMeta.isError = isErr;
+      }
       if (entry.spokenRef) {
         entry.spokenRef.failed = isErr;
         renderLiveDecisionBox(view, { final: !view.running });
       }
       entry.pill.className = 'pill ' + (isErr ? 'r' : 'g');
-      entry.pill.textContent = isErr ? '失败/拦截' : '成功';
+      entry.pill.textContent = isErr ? '失败/拦截' : '完成';
       if (durText) entry.durEl.textContent = durText;
       if (isErr) {
         entry.card.classList.add('is-error');
@@ -871,7 +1069,9 @@ function handleLiveEvent(ev) {
       const resPre = document.createElement('pre');
       resPre.textContent = outText || '（空）';
       entry.detail.append(resLabel, resPre);
+      updateLiveToolsSummary(view);
     } else {
+      const toolLabel = translateLiveToolName(tName);
       const card = document.createElement('details');
       card.className = 'live-tool-card' + (isErr ? ' is-error' : '');
       if (isErr) card.open = true;
@@ -880,7 +1080,8 @@ function handleLiveEvent(ev) {
       pill.className = 'pill ' + (isErr ? 'r' : 'g');
       pill.textContent = isErr ? '失败/拦截' : '返回';
       const nameEl = document.createElement('code');
-      nameEl.textContent = tName || 'tool';
+      nameEl.textContent = toolLabel;
+      nameEl.title = tName || 'tool';
       const durEl = document.createElement('span');
       durEl.className = 'live-tool-dur';
       durEl.textContent = durText;
@@ -892,11 +1093,13 @@ function handleLiveEvent(ev) {
       detail.appendChild(resPre);
       card.append(summary, detail);
       view.bodyEl.appendChild(card);
+      view.toolsList.push({ rawName: tName, label: toolLabel, done: true, isError: isErr });
+      updateLiveToolsSummary(view);
     }
     if (view.running && !view.openTools.some((x) => !x.done)) {
       view.statusPill.className = 'pill b';
       view.statusPill.textContent = '思考中';
-      updateLiveTurnActivityBar(view, `工具 ${tName || 'tool'} 已返回，继续思考中…`, { show: true });
+      updateLiveTurnActivityBar(view, `${translateLiveToolName(tName)}已完成，继续思考中…`, { show: true });
     }
   } else if (type === 'turn_end') {
     clearLiveStreamingMarkers(view);
@@ -960,6 +1163,7 @@ function clearLiveTimelineDom() {
       if (child !== empty) child.remove();
     }
   }
+  updateLiveOutcomeCounts();
   updateLiveEmptyVisibility();
 }
 
@@ -998,6 +1202,7 @@ function applyLiveSnapshot(payload) {
     view.statusPill.className = 'pill';
     view.statusPill.textContent = '已结束';
     updateLiveTurnActivityBar(view, '', { show: false });
+    renderLiveDecisionBox(view, { final: true });
   }
   stopLiveActivityTickerIfIdle();
 }
@@ -1251,10 +1456,51 @@ async function sendLiveInject() {
 
 document.getElementById('liveInjectSend').addEventListener('click', sendLiveInject);
 document.getElementById('liveInjectText').addEventListener('keydown', (ev) => {
-  if ((ev.ctrlKey || ev.metaKey) && ev.key === 'Enter') {
+  if ((ev.ctrlKey || ev.metaKey || (!ev.shiftKey && !ev.isComposing)) && ev.key === 'Enter') {
     ev.preventDefault();
     sendLiveInject();
   }
 });
+
+function setLiveViewMode(mode) {
+  liveViewMode = mode === 'debug' ? 'debug' : 'simple';
+  try {
+    if (typeof safeStorageSet === 'function') safeStorageSet(LIVE_VIEW_MODE_STORAGE_KEY, liveViewMode);
+  } catch {}
+  const tl = document.getElementById('liveTimeline');
+  if (tl) tl.dataset.viewMode = liveViewMode;
+  document.querySelectorAll('#liveViewModeGroup [data-live-mode]').forEach((btn) => {
+    const active = btn.dataset.liveMode === liveViewMode;
+    btn.classList.toggle('is-active', active);
+    btn.setAttribute('aria-pressed', String(active));
+  });
+}
+
+(() => {
+  const modeGroup = document.getElementById('liveViewModeGroup');
+  if (modeGroup) {
+    try {
+      const saved = typeof safeStorageGet === 'function' ? safeStorageGet(LIVE_VIEW_MODE_STORAGE_KEY) : '';
+      if (saved === 'debug' || saved === 'simple') liveViewMode = saved;
+    } catch {}
+    setLiveViewMode(liveViewMode);
+    modeGroup.addEventListener('click', (ev) => {
+      const btn = ev.target?.closest?.('[data-live-mode]');
+      if (btn) setLiveViewMode(btn.dataset.liveMode);
+    });
+  }
+  const outcomeBar = document.getElementById('liveOutcomeBar');
+  if (outcomeBar) {
+    outcomeBar.addEventListener('click', (ev) => {
+      const btn = ev.target?.closest?.('[data-live-outcome]');
+      if (!btn) return;
+      liveOutcomeFilter = btn.dataset.liveOutcome || 'all';
+      outcomeBar.querySelectorAll('[data-live-outcome]').forEach((b) => {
+        b.classList.toggle('is-active', b === btn);
+      });
+      applyLiveFilter();
+    });
+  }
+})();
 
 

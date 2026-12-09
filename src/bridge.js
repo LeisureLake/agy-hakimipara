@@ -42,7 +42,7 @@ import {
 } from './group-enhancements.js';
 import { createBotPermissionsManager } from './bot-permissions.js';
 import { createSilenceJudge } from './silence-judge.js';
-import { filterRealFriends, isVirtualSystemFriend } from './contacts-filter.js';
+import { filterRealFriends, isVirtualSystemFriend, isVirtualSystemUid } from './contacts-filter.js';
 import { createRuntimeMetrics } from './runtime-metrics.js';
 import { DEFAULT_AFFECTION_CONFIG, normalizeAffectionConfig } from './affection-system.js';
 import { createSqliteMemoryEngine, sanitizeDisplayName } from './memory-sqlite.js';
@@ -165,9 +165,9 @@ const ROOT = RUNTIME_PATHS.dataDir;
 const PLUGIN_VERSION = (() => {
   try {
     const pkg = JSON.parse(fs.readFileSync(path.join(CODE_ROOT, 'package.json'), 'utf8'));
-    return String(pkg?.version || '').trim() || '3.0.0';
+    return String(pkg?.version || '').trim() || '3.0.1';
   } catch {
-    return '3.0.0';
+    return '3.0.1';
   }
 })();
 let _cachedConsoleAssetVer = null;
@@ -7540,6 +7540,11 @@ async function main() {
           });
           res.end(buf);
         };
+        if (isVirtualSystemUid(uid)) {
+          if (asJson) sendJson({ ok: false, error: '系统虚拟设备不支持拉取头像' }, 404);
+          else { res.writeHead(404); res.end(); }
+          return;
+        }
         const now = Date.now();
         const cached = qqAvatarCache.get(uid);
         if (cached && now - cached.at < 6 * 3600_000) {

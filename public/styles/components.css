@@ -747,6 +747,58 @@ button:active:not(:disabled) {
   border-color:rgba(255,255,255,0.28);
   color:inherit
 }
+.live-mode-switch {
+  display:inline-flex;
+  align-items:center;
+  gap:4px;
+  padding:2px;
+  border-radius:var(--radius-sm);
+  border:1px solid var(--border-chip);
+  background:var(--surface-sunken)
+}
+.live-mode-switch button {
+  border-color:transparent;
+  background:transparent;
+  color:var(--muted)
+}
+.live-mode-switch button.is-active {
+  background:var(--accent-soft-bg);
+  border-color:var(--accent-border-active);
+  color:var(--accent-soft-fg);
+  font-weight:600
+}
+.live-outcome-bar {
+  display:flex;
+  align-items:center;
+  flex-wrap:wrap;
+  gap:6px;
+  margin-bottom:10px
+}
+.live-outcome-chip {
+  padding:4px 10px;
+  border-radius:999px;
+  border:1px solid var(--border-chip);
+  background:var(--surface-subtle);
+  color:var(--muted);
+  font-size:11.5px;
+  cursor:pointer
+}
+.live-outcome-chip:hover {
+  border-color:var(--accent-border-hover);
+  color:var(--text)
+}
+.live-outcome-chip.is-active {
+  background:var(--accent-soft-bg);
+  border-color:var(--accent-border-active);
+  color:var(--accent-soft-fg);
+  font-weight:600
+}
+.live-outcome-stats {
+  margin-left:auto;
+  font-size:11.5px;
+  color:var(--muted-soft);
+  font-variant-numeric:tabular-nums
+}
 .live-timeline {
   height:520px;
   max-height:62vh;
@@ -792,12 +844,64 @@ button:active:not(:disabled) {
   font-size:12px;
   color:var(--muted)
 }
+.live-turn-session {
+  font-size:12.5px;
+  font-weight:600
+}
 .live-turn-head code {
   font-size:11.5px;
   padding:1px 6px;
   border-radius:var(--radius-xs);
   background:var(--surface-chip);
   border:1px solid var(--border-chip)
+}
+.live-turn-tech {
+  opacity:.85
+}
+#liveTimeline[data-view-mode="simple"] .live-turn-tech {
+  display:none
+}
+#liveTimeline[data-view-mode="simple"] .live-turn:not(.is-tools-expanded) .live-tool-card:not(.is-error) {
+  display:none
+}
+#liveTimeline[data-view-mode="simple"] .live-turn.has-decision .live-block-text {
+  display:none
+}
+#liveTimeline[data-view-mode="debug"] .live-tools-summary {
+  display:none
+}
+.live-trigger-badge {
+  display:inline-flex;
+  align-items:center;
+  padding:1px 7px;
+  margin-right:6px;
+  border-radius:999px;
+  font-size:11px;
+  font-weight:600;
+  background:var(--accent-soft-bg);
+  color:var(--accent);
+  border:1px solid var(--accent-border-soft)
+}
+.live-tools-summary {
+  display:flex;
+  align-items:center;
+  justify-content:space-between;
+  gap:8px;
+  padding:5px 10px;
+  border-radius:8px;
+  border:1px dashed var(--border-dashed);
+  background:var(--surface-subtle);
+  color:var(--muted);
+  font-size:11.5px;
+  cursor:pointer;
+  text-align:left
+}
+.live-tools-summary:hover {
+  border-color:var(--accent-border-hover);
+  color:var(--text-secondary)
+}
+.live-tools-summary[hidden] {
+  display:none
 }
 .live-turn-time {
   margin-left:auto;
@@ -904,6 +1008,14 @@ button:active:not(:disabled) {
   border-color:rgba(239, 68, 68, .35);
   border-left:3px solid #ef4444;
   background:color-mix(in srgb, rgba(239, 68, 68, .1) 55%, var(--surface-subtle))
+}
+.live-decision-box.is-pending {
+  border-color:var(--border-dashed);
+  border-left:3px solid var(--accent);
+  background:color-mix(in srgb, var(--accent-soft-bg) 28%, var(--surface-subtle))
+}
+.live-decision-box.is-pending .live-decision-body {
+  color:var(--muted)
 }
 .live-decision-head {
   display:flex;
@@ -1077,16 +1189,27 @@ button:active:not(:disabled) {
   overflow-wrap:anywhere
 }
 .live-inject-bar {
-  margin-top:14px;
-  padding-top:14px;
+  margin-top:10px;
+  padding-top:10px;
   border-top:1px solid var(--card-border);
   display:flex;
   flex-direction:column;
-  gap:10px
+  gap:8px
+}
+.live-inject-compose {
+  display:flex;
+  align-items:flex-end;
+  gap:8px
 }
 .live-inject-bar textarea {
-  min-height:68px;
-  max-height:220px
+  flex:1 1 auto;
+  min-height:38px;
+  max-height:140px;
+  resize:vertical
+}
+.live-inject-compose button {
+  flex-shrink:0;
+  height:38px
 }
 .live-inject-targets {
   display:flex;
