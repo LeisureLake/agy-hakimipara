@@ -5,6 +5,7 @@
  * 根据当前群聊/私聊正在讨论的实时上下文（contextQuery），零外部模型消耗地在毫秒内
  * 混合召回「📌 置顶常驻 + 🎯 BM25 当前话题高相关老记忆 + 🕒 最新近期记忆」。
  */
+import { truncateText } from './md-to-plain.js';
 
 const ASCII_WORD_RE = /[a-z0-9_]{2,}/g;
 const CJK_RUN_RE = /[\u3400-\u9fff\uf900-\ufaff\u3040-\u30ff\uac00-\ud7af]+/g;
@@ -215,10 +216,10 @@ export function selectHybridMemories(allItems, opts = {}) {
   return chosen;
 }
 
-function compactOneLine(text, maxLen = 64) {
+export function compactOneLine(text, maxLen = 64) {
   const s = String(text ?? '').replace(/[\r\n]+/g, ' ').replace(/\s+/g, ' ').trim();
   if (!s) return '';
-  return s.length > maxLen ? `${s.slice(0, maxLen)}…` : s;
+  return s.length > maxLen ? `${truncateText(s, maxLen)}…` : s;
 }
 
 function formatAgeBrief(ts, nowMs) {

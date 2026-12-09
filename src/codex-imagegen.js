@@ -83,13 +83,20 @@ function killProcessTree(child) {
   } catch {}
 }
 
-function buildSafeImageGenEnvelope({ prompt, refFiles, shape = '1:1 square', transparent = false }) {
+export function buildSafeImageGenEnvelope({ prompt, refFiles, shape = '1:1 square', transparent = false }) {
   const cleanShape = String(shape || '1:1 square').replace(/[\r\n]/g, ' ').slice(0, 60);
   const transNote = transparent ? ' Request a transparent background and preserve alpha.' : '';
   const bodyPrompt = String(prompt || '').trim().slice(0, 3000);
 
   if (refFiles.length > 0) {
-    const refLines = refFiles.map((r, i) => `${i + 1}. ${r.filePath} — reference image ${i + 1}`).join('\n');
+    const refLines = refFiles.map((r, i) => {
+      const label = String(r?.label || '').replace(/[\r\n]/g, ' ').trim();
+      const note = String(r?.note || '').replace(/[\r\n]/g, ' ').trim();
+      const desc = [label, note].filter(Boolean).join('：');
+      return desc
+        ? `${i + 1}. ${r.filePath} — reference image ${i + 1} (${desc})`
+        : `${i + 1}. ${r.filePath} — reference image ${i + 1}`;
+    }).join('\n');
     return [
       `IMMEDIATELY call your built-in \`image_gen\` tool on your very first turn to create an edited/redrawn image based on the ${refFiles.length} attached reference image(s).`,
       'Do NOT read any files and do NOT run any shell commands. Stop immediately as soon as `image_gen` finishes.',
@@ -161,7 +168,11 @@ export async function generateImageWithCodex({
       const ext = item.mimeType === 'image/png' ? '.png' : (item.mimeType === 'image/webp' ? '.webp' : '.jpg');
       const refPath = path.join(tmpRefDir, `ref_${i + 1}${ext}`);
       fs.writeFileSync(refPath, item.buffer);
-      refFiles.push({ filePath: refPath });
+      refFiles.push({
+        filePath: refPath,
+        label: String(item.label || '').trim(),
+        note: String(item.note || '').trim(),
+      });
     }
 
     const fullPrompt = buildSafeImageGenEnvelope({

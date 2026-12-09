@@ -8,10 +8,17 @@ function showConsoleToast(message) {
 }
 // ── 全局界面卡片交错缓出级联弹出引擎（Staggered Card Cascade Engine）──────────────
 const __staggerTimers = new WeakMap();
+const isStreamlinedMotionTheme = () => document.documentElement.dataset.themeVariant === 'google-dark';
 
 function staggerRevealCards(nodeList, { baseDelay = 0, stepMs = 50, maxDelay = 480, sortVisual = true } = {}) {
   if (__reducedMotionQuery && __reducedMotionQuery.matches) return;
   if (!nodeList) return;
+  // Google 暗色：保留轻量级联，但压到 32ms 间隔 / 160ms 上限，避免大量合成层同时入场
+  if (isStreamlinedMotionTheme()) {
+    stepMs = Math.min(stepMs, 32);
+    maxDelay = Math.min(maxDelay, 160);
+    baseDelay = Math.min(baseDelay, 160);
+  }
   let items = Array.from(nodeList).filter((el) => el && !el.hidden && el.offsetParent !== null);
   if (!items.length) return;
 
@@ -55,6 +62,7 @@ window.staggerRevealCards = staggerRevealCards;
 
 function triggerPageCardCascade(page) {
   if (__reducedMotionQuery && __reducedMotionQuery.matches) return;
+  const streamlined = isStreamlinedMotionTheme();
   const heading = document.querySelector('.page-heading');
   if (heading) {
     heading.style.animation = 'none';
@@ -83,8 +91,13 @@ function triggerPageCardCascade(page) {
 
   staggerRevealCards(
     measuredTop.map((x) => x.el),
-    { baseDelay: 0, stepMs: 45, maxDelay: 320, sortVisual: false }
+    streamlined
+      ? { baseDelay: 0, stepMs: 32, maxDelay: 160, sortVisual: false }
+      : { baseDelay: 0, stepMs: 45, maxDelay: 320, sortVisual: false }
   );
+
+  // Google 暗色只做顶层标题与主卡片的一轮轻量入场，跳过大量细碎子按钮的级联动画
+  if (streamlined) return;
 
   // 二级子卡片矩阵紧随所属大卡片之后级联交错弹出
   measuredTop.forEach((entry, pIdx) => {
@@ -147,6 +160,7 @@ document.addEventListener('click', (ev) => {
     content.style.overflow = '';
   };
 
+  const fastMotion = isStreamlinedMotionTheme();
   if (isClosing) {
     const startH = content.offsetHeight;
     det.classList.add('is-closing');
@@ -156,17 +170,20 @@ document.addEventListener('click', (ev) => {
     content.style.opacity = '1';
     content.style.transform = 'translate3d(0, 0, 0)';
     void content.offsetHeight;
-    content.style.transition = 'height 0.26s cubic-bezier(0.16, 1, 0.3, 1), opacity 0.20s ease, transform 0.26s cubic-bezier(0.16, 1, 0.3, 1)';
+    const dur = fastMotion ? 115 : 260;
+    content.style.transition = fastMotion
+      ? `height ${dur}ms cubic-bezier(0.2, 0, 0, 1), opacity ${dur}ms ease`
+      : 'height 0.26s cubic-bezier(0.16, 1, 0.3, 1), opacity 0.20s ease, transform 0.26s cubic-bezier(0.16, 1, 0.3, 1)';
     content.style.height = '0px';
     content.style.opacity = '0';
-    content.style.transform = 'translate3d(0, -6px, 0)';
+    if (!fastMotion) content.style.transform = 'translate3d(0, -6px, 0)';
 
     const timer = setTimeout(() => {
       det.open = false;
       det.classList.remove('is-closing');
       clearInline();
       __detailsState.delete(det);
-    }, 275);
+    }, dur + 15);
     __detailsState.set(det, { timer });
   } else {
     const curH = det.open ? content.offsetHeight : 0;
@@ -178,9 +195,12 @@ document.addEventListener('click', (ev) => {
     content.style.overflow = 'hidden';
     content.style.height = `${curH}px`;
     content.style.opacity = curH > 0 ? '0.7' : '0';
-    content.style.transform = 'translate3d(0, -6px, 0)';
+    if (!fastMotion) content.style.transform = 'translate3d(0, -6px, 0)';
     void content.offsetHeight;
-    content.style.transition = 'height 0.34s cubic-bezier(0.16, 1, 0.3, 1), opacity 0.26s ease, transform 0.34s cubic-bezier(0.16, 1, 0.3, 1)';
+    const dur = fastMotion ? 130 : 340;
+    content.style.transition = fastMotion
+      ? `height ${dur}ms cubic-bezier(0.2, 0, 0, 1), opacity ${dur}ms ease`
+      : 'height 0.34s cubic-bezier(0.16, 1, 0.3, 1), opacity 0.26s ease, transform 0.34s cubic-bezier(0.16, 1, 0.3, 1)';
     content.style.height = `${endH}px`;
     content.style.opacity = '1';
     content.style.transform = 'translate3d(0, 0, 0)';
@@ -188,15 +208,17 @@ document.addEventListener('click', (ev) => {
     const timer = setTimeout(() => {
       clearInline();
       __detailsState.delete(det);
-    }, 355);
+    }, dur + 15);
     __detailsState.set(det, { timer });
 
-    const innerCards = det.querySelectorAll('.v2-tool-item');
-    if (innerCards.length > 0) {
-      staggerRevealCards(Array.from(innerCards).slice(0, 32), { baseDelay: 15, stepMs: 18, maxDelay: 340, sortVisual: true });
-    } else if (det.classList.contains('settings-group')) {
-      const rows = det.querySelectorAll(':scope > .settings-content > .row, :scope > .settings-content > pre, :scope > .settings-content > .tool-log-table');
-      staggerRevealCards(Array.from(rows).slice(0, 14), { baseDelay: 15, stepMs: 24, maxDelay: 280, sortVisual: false });
+    if (!fastMotion) {
+      const innerCards = det.querySelectorAll('.v2-tool-item');
+      if (innerCards.length > 0) {
+        staggerRevealCards(Array.from(innerCards).slice(0, 32), { baseDelay: 15, stepMs: 18, maxDelay: 340, sortVisual: true });
+      } else if (det.classList.contains('settings-group')) {
+        const rows = det.querySelectorAll(':scope > .settings-content > .row, :scope > .settings-content > pre, :scope > .settings-content > .tool-log-table');
+        staggerRevealCards(Array.from(rows).slice(0, 14), { baseDelay: 15, stepMs: 24, maxDelay: 280, sortVisual: false });
+      }
     }
   }
 });
@@ -217,9 +239,53 @@ function normalizeConsolePage(page) {
 }
 window.setConsolePage = setConsolePage;
 
+const __bootLoadedPages = new Set();
+function ensurePageBootLoaded(page) {
+  page = normalizeConsolePage(page);
+  if (!window.__allViewsBootstrapped || __bootLoadedPages.has(page)) return;
+  __bootLoadedPages.add(page);
+  if (page === 'overview') {
+    if (typeof refreshSessions === 'function') void refreshSessions();
+    if (typeof refreshOverviewLivePreview === 'function') void refreshOverviewLivePreview();
+  } else if (page === 'persona') {
+    if (typeof refreshRoles === 'function') void refreshRoles();
+    if (typeof refreshSharedMemory === 'function') void refreshSharedMemory({ fillForm: true });
+  } else if (page === 'memory') {
+    if (typeof refreshSqliteMemoryOverview === 'function') void refreshSqliteMemoryOverview();
+    if (typeof refreshSharedMemory === 'function') void refreshSharedMemory({ fillForm: true });
+  } else if (page === 'bilibili') {
+    if (typeof refreshBiliAdmin === 'function') void refreshBiliAdmin({ fillForm: true });
+  } else if (page === 'sessions') {
+    if (typeof refreshWhitelist === 'function') void refreshWhitelist();
+    if (typeof refreshSessions === 'function') void refreshSessions();
+    if (document.getElementById('pendingList') && typeof refreshPending === 'function') void refreshPending();
+  } else if (page === 'social-v2') {
+    if (typeof loadV2Config === 'function') void loadV2Config();
+    if (typeof refreshV2Activity === 'function') void refreshV2Activity();
+    if (typeof loadV2ToolLog === 'function') void loadV2ToolLog();
+    if (typeof loadV2SessionOptions === 'function') void loadV2SessionOptions();
+  } else if (page === 'social-v1') {
+    if (typeof loadSocialForm === 'function') void loadSocialForm();
+  } else if (page === 'slang') {
+    if (typeof refreshSlang === 'function') void refreshSlang();
+    if (typeof loadSlangConfig === 'function') void loadSlangConfig();
+  } else if (page === 'access') {
+    if (typeof loadSecurity === 'function') void loadSecurity();
+  } else if (page === 'operations') {
+    if (typeof refreshPresets === 'function') void refreshPresets();
+    if (typeof refreshSimPrompt === 'function') void refreshSimPrompt();
+  } else if (page === 'usage') {
+    if (typeof refreshUsage === 'function') void refreshUsage();
+    if (typeof refreshUsageChart === 'function') void refreshUsageChart();
+    if (typeof refreshUsageRecent === 'function') void refreshUsageRecent();
+  }
+}
+window.ensurePageBootLoaded = ensurePageBootLoaded;
+
 function setConsolePage(page, { updateHash = true, focus = false, target = '' } = {}) {
   page = normalizeConsolePage(page);
   currentConsolePage = page;
+  ensurePageBootLoaded(page);
   document.querySelectorAll('[data-page]').forEach(el => { el.hidden = el.dataset.page !== page; });
   document.querySelectorAll('#mainNav [data-view]').forEach(button => {
     const selected = button.dataset.view === page;
@@ -227,7 +293,8 @@ function setConsolePage(page, { updateHash = true, focus = false, target = '' } 
     if (selected) button.setAttribute('aria-current', 'page');
     else button.removeAttribute('aria-current');
   });
-  document.getElementById('breadcrumbPage').textContent = consolePages[page][0];
+  const bc = document.getElementById('breadcrumbPage');
+  if (bc) bc.textContent = consolePages[page][0];
   document.getElementById('pageTitle').textContent = consolePages[page][0];
   document.getElementById('pageDescription').textContent = consolePages[page][2];
   document.title = consolePages[page][0] + ' · AGY哈基米控制台';
@@ -236,24 +303,46 @@ function setConsolePage(page, { updateHash = true, focus = false, target = '' } 
   // 触发当前页面所有顶层卡片与二级子卡片波浪式交错缓出弹出
   triggerPageCardCascade(page);
   if (page === 'overview') {
+    tickBridgeUptimeDisplay();
     requestAnimationFrame(() => syncLiquidEffortThumb({ immediate: true }));
     if (typeof loadOnboardingConfig === 'function') void loadOnboardingConfig();
     void refreshOverviewCostMetric();
+    void refreshOverviewLivePreview();
+    void refreshOverviewExtras(lastKnownStatus, { force: true });
   }
-  if (page === 'slang') requestAnimationFrame(syncSlangTabIndicator);
+  if (page === 'slang') {
+    requestAnimationFrame(syncSlangTabIndicator);
+    if (typeof refreshSlang === 'function') void refreshSlang();
+  }
   if (page === 'persona' && typeof refreshRoles === 'function') {
     void refreshRoles({ force: true });
   }
   if (page === 'memory') {
     if (typeof refreshSqliteMemoryOverview === 'function') void refreshSqliteMemoryOverview();
     if (typeof refreshSharedMemory === 'function') void refreshSharedMemory({ fillForm: !smFormInitialized });
+    requestAnimationFrame(() => {
+      document.getElementById('memMainTabs')?.__lgSeg?.sync({ immediate: true });
+    });
   }
   if (page === 'access') {
     if (typeof loadBotPermissions === 'function') void loadBotPermissions();
     if (typeof loadGenericChannelConfig === 'function') void loadGenericChannelConfig();
   }
-  if (page === 'operations' && typeof refreshExtensionsPanel === 'function') {
-    void refreshExtensionsPanel();
+  if (page === 'operations') {
+    if (typeof refreshExtensionsPanel === 'function') void refreshExtensionsPanel();
+    requestAnimationFrame(() => {
+      const nav = document.getElementById('opsJumpNav');
+      if (nav) {
+        if (target) {
+          nav.querySelectorAll('[data-jump-target]').forEach((b) => {
+            const on = b.dataset.jumpTarget === target;
+            b.classList.toggle('is-active', on);
+            b.setAttribute('aria-selected', String(on));
+          });
+        }
+        nav.__lgSeg?.sync({ immediate: true });
+      }
+    });
   }
   if (page === 'bilibili' && typeof refreshBiliAdmin === 'function') void refreshBiliAdmin({ fillForm: !biliFormLoaded });
   if (page !== 'bilibili' && typeof stopBiliQrPollLoop === 'function') stopBiliQrPollLoop();
@@ -273,13 +362,39 @@ function setConsolePage(page, { updateHash = true, focus = false, target = '' } 
     if (typeof renderV2WakeMonitor === 'function') void renderV2WakeMonitor();
     if (typeof loadSilenceJudge === 'function') void loadSilenceJudge();
     if (!cgFormInitialized && typeof refreshSessions === 'function') void refreshSessions();
+    requestAnimationFrame(() => {
+      document.getElementById('v2MainTabs')?.__lgSeg?.sync({ immediate: true });
+    });
   }
   if (page === 'persona') {
+    if (typeof currentPersonaTab === 'string' && currentPersonaTab === 'studio') {
+      if (typeof loadRefImages === 'function') void loadRefImages();
+    }
+    if (typeof currentPersonaTab === 'string' && currentPersonaTab === 'stickers') {
+      if (typeof loadStickerManager === 'function') void loadStickerManager();
+      if (typeof loadKaomojiConfig === 'function') void loadKaomojiConfig();
+    }
     requestAnimationFrame(() => {
       document.getElementById('personaMainTabs')?.__lgSeg?.sync({ immediate: true });
     });
   }
-  if (page === 'onboarding' && typeof loadOnboardingConfig === 'function') loadOnboardingConfig();
+  if (page === 'onboarding') {
+    if (typeof loadOnboardingConfig === 'function') loadOnboardingConfig();
+    requestAnimationFrame(() => {
+      const nav = document.getElementById('obJumpNav');
+      if (nav) {
+        if (target) {
+          nav.querySelectorAll('[data-jump-target]').forEach((b) => {
+            const on = b.dataset.jumpTarget === target;
+            b.classList.toggle('is-active', on);
+            b.setAttribute('aria-selected', String(on));
+          });
+        }
+        nav.__lgSeg?.sync({ immediate: true });
+      }
+      document.getElementById('obModeTabs')?.__lgSeg?.sync({ immediate: true });
+    });
+  }
   // 实时围观仅在 live 页且前台可见时建立 SSE 流，切离页面立即释放连接，杜绝占满 Chromium 同源 6 连接上限。
   if (page === 'live' && !document.hidden && typeof ensureLiveStream === 'function') {
     ensureLiveStream();
@@ -334,7 +449,7 @@ function renderObservabilityCard(obs) {
   const memDetEl = document.getElementById('obsMemoryDetail');
   const modBox = document.getElementById('obsModulesGrid');
 
-  if (upEl) upEl.textContent = `运行时长 ${formatObsUptime(obs.uptimeSec)}`;
+  if (upEl) upEl.textContent = formatObsUptime(obs.uptimeSec);
   const t = obs.turns || {};
   const totalTurns = Number(t.totalTurns) || 0;
   const judgeBlocked = Number(t.judgeBlocked) || 0;
@@ -381,11 +496,651 @@ function renderObservabilityCard(obs) {
     const mods = Array.isArray(obs.modules) ? obs.modules : [];
     if (!mods.length) {
       modBox.innerHTML = '<span class="meta">暂无模块状态</span>';
-      return;
+    } else {
+      modBox.innerHTML = mods.map((m) => (
+        `<span class="obs-dot ${m.ok ? '' : 'bad'}" title="${esc(m.state)}（${esc(m.detail || '')}）"><i></i><b>${esc(m.name)}</b>${esc(m.state)}</span>`
+      )).join('');
     }
-    modBox.innerHTML = mods.map((m) => (
-      `<span class="obs-dot ${m.ok ? '' : 'bad'}" title="${esc(m.state)}（${esc(m.detail || '')}）"><i></i><b>${esc(m.name)}</b>${esc(m.state)}</span>`
-    )).join('');
+  }
+
+  const statMemEl = document.getElementById('ovStatMem');
+  if (statMemEl) {
+    statMemEl.textContent = Number.isFinite(Number(mem.rssMb)) && Number(mem.rssMb) > 0
+      ? `${Number(mem.rssMb).toFixed(0)}MB`
+      : '—';
+  }
+  const statTurnsEl = document.getElementById('ovStatTurns');
+  if (statTurnsEl) {
+    statTurnsEl.textContent = `${t.replied || 0} / ${t.silent || 0}`;
+  }
+  const statRateEl = document.getElementById('ovStatRate');
+  if (statRateEl) {
+    statRateEl.textContent = t.replyRatePct != null ? `${t.replyRatePct}%` : '—';
+  }
+  const statLatEl = document.getElementById('ovStatLat');
+  if (statLatEl) {
+    statLatEl.textContent = lat.sampleCount > 0 ? formatObsMs(lat.avgMs) : '—';
+  }
+}
+
+let __ovLivePreviewInFlight = false;
+let __lastOvLivePreviewHtml = '';
+let __ovExtrasFetchAt = 0;
+let __ovExtrasInFlight = false;
+let __ovLastSocialV2Config = null;
+let __ovLastSocialV2Slang = null;
+let __ovLastWakeHourly = null;
+let __ovLastDouyinStatus = null;
+let __ovSelectedPresetId = '';
+
+const OV_PRESET_LABELS = Object.freeze({
+  eco: '极简省流',
+  balanced: '日常均衡',
+  lively: '活跃群聊',
+  full: '完整模式',
+  custom: '自定义配置',
+});
+
+function syncOverviewPresetFromV2(activeId) {
+  const id = String(activeId || '').trim();
+  __ovSelectedPresetId = OV_PRESET_LABELS[id] ? id : '';
+  __ovExtrasFetchAt = 0;
+  const nameEl = document.getElementById('ovPresetName');
+  if (nameEl && __ovSelectedPresetId) {
+    nameEl.textContent = OV_PRESET_LABELS[__ovSelectedPresetId];
+  }
+}
+
+function matchesOvCustomPreset(c, customPreset) {
+  if (!c || !customPreset || typeof customPreset !== 'object' || !customPreset.socialV2) return false;
+  const w = c.wake || {};
+  const pa = c.proactive || {};
+  const stk = c.sticker || {};
+  const cpV2 = customPreset.socialV2 || {};
+  const cpW = cpV2.wake || {};
+  const cpPa = cpV2.proactive || {};
+  const cpStk = cpV2.sticker || {};
+  if (Math.abs(Number(w.recommendedProbability ?? 0.05) - Number(cpW.recommendedProbability ?? 0.05)) > 0.001) return false;
+  if (Number(w.maxWakePerHour ?? 12) !== Number(cpW.maxWakePerHour ?? 12)) return false;
+  if ((w.preSleepWaitEnabled === true) !== (cpW.preSleepWaitEnabled === true)) return false;
+  if ((pa.enabled === true) !== (cpPa.enabled === true)) return false;
+  if ((pa.ownerPrivateEnabled === true) !== (cpPa.ownerPrivateEnabled === true)) return false;
+  if (Math.abs(Number(stk.sendProbability ?? 1) - Number(cpStk.sendProbability ?? 1)) > 0.001) return false;
+  if ((w.participationHintEnabled !== false) !== (cpW.participationHintEnabled !== false)) return false;
+  if ((w.proactiveHintEnabled !== false) !== (cpW.proactiveHintEnabled !== false)) return false;
+  return true;
+}
+
+function detectOverviewPresetLabel(c) {
+  if (c && typeof c === 'object') {
+    const saved = String(c.activePreset || '').trim();
+    const explicitValid = ['eco', 'balanced', 'lively', 'full'].includes(saved)
+      || (saved === 'custom' && Boolean(c.customPreset));
+    if (explicitValid && OV_PRESET_LABELS[saved]) {
+      __ovSelectedPresetId = saved;
+      return OV_PRESET_LABELS[saved];
+    }
+  }
+  if (__ovSelectedPresetId && OV_PRESET_LABELS[__ovSelectedPresetId]) {
+    return OV_PRESET_LABELS[__ovSelectedPresetId];
+  }
+  if (!c || typeof c !== 'object') return '默认配置';
+  if (matchesOvCustomPreset(c, c.customPreset)) return '自定义配置';
+  const w = c.wake || {};
+  const pa = c.proactive || {};
+  const curProb = Number(w.recommendedProbability ?? 0.05);
+  if (curProb <= 0.001) return '极简省流';
+  if (w.preSleepWaitEnabled === true || (pa.enabled === true && curProb >= 0.075)) return '完整模式';
+  if (pa.enabled === true || curProb >= 0.045) return '活跃群聊';
+  return '日常均衡';
+}
+
+function setOvFlag(id, label, isOn) {
+  const el = document.getElementById(id);
+  if (!el) return;
+  el.classList.toggle('is-on', Boolean(isOn));
+  el.title = `${label}：${isOn ? '已开启' : '已关闭'}`;
+}
+
+function renderOverviewPresetTile(cfg, paused, extra = {}) {
+  const nameEl = document.getElementById('ovPresetName');
+  const dotEl = document.getElementById('ovPresetDot');
+  const metaEl = document.getElementById('ovPresetMeta');
+  const toolsEl = document.getElementById('ovPresetTools');
+  const quotaTextEl = document.getElementById('ovPresetQuotaText');
+  const quotaFillEl = document.getElementById('ovPresetQuotaFill');
+  if (!nameEl || !dotEl || !metaEl) return;
+  if (!cfg || typeof cfg !== 'object') {
+    dotEl.className = paused ? 'ov-dot is-err' : 'ov-dot is-idle';
+    if (paused) nameEl.textContent = '已暂停';
+    return;
+  }
+  const w = cfg.wake || {};
+  const pa = cfg.proactive || {};
+  const stk = cfg.sticker || {};
+  const ttsOn = cfg.voice?.tts?.enabled === true;
+  const stkOn = stk.enabled !== false;
+  const kmOn = cfg.kaomoji?.enabled === true;
+  const paOn = pa.enabled === true;
+  const waitOn = w.preSleepWaitEnabled === true;
+  const slangCfg = extra.slang || __ovLastSocialV2Slang || {};
+  const slangOn = Boolean(slangCfg.autoExtract || slangCfg.autoResearch);
+  const probPct = Math.round(Number(w.recommendedProbability ?? 0.05) * 100);
+  const hourCap = Number(w.maxWakePerHour ?? 12);
+  nameEl.textContent = detectOverviewPresetLabel(cfg);
+  if (paused || cfg.enabled === false) {
+    dotEl.className = 'ov-dot is-err';
+  } else {
+    dotEl.className = 'ov-dot is-ok';
+  }
+  metaEl.textContent = `接话 ${probPct}% · 限 ${hourCap}次/时`;
+  metaEl.title = `随机接话概率 ${probPct}%，每小时最多唤醒 ${hourCap} 次`;
+
+  if (toolsEl) {
+    const vals = (cfg.tools && typeof cfg.tools === 'object') ? Object.values(cfg.tools) : [];
+    const total = vals.length;
+    const onCount = vals.filter((v) => v === true).length;
+    toolsEl.textContent = total > 0 ? `工具 ${onCount}/${total}` : '工具 —';
+    toolsEl.title = total > 0 ? `已开启 ${onCount} / ${total} 个工具` : '';
+  }
+
+  setOvFlag('ovFlagSticker', '表情包', stkOn);
+  setOvFlag('ovFlagKaomoji', '颜文字', kmOn);
+  setOvFlag('ovFlagTts', '语音', ttsOn);
+  setOvFlag('ovFlagProactive', '主动冒泡', paOn);
+  setOvFlag('ovFlagSlang', '黑话学习', slangOn);
+  setOvFlag('ovFlagWait', '5分蹲守', waitOn);
+
+  const wh = extra.wakeHourly || __ovLastWakeHourly;
+  if (quotaTextEl && quotaFillEl) {
+    if (wh && typeof wh === 'object') {
+      const used = Number(wh.usedMax) || 0;
+      const limit = Number(wh.limit) || hourCap;
+      quotaTextEl.textContent = limit > 0 ? `本小时唤醒 ${used}/${limit}` : `本小时唤醒 ${used} 次`;
+      quotaTextEl.title = `单会话过去 1 小时最高 ${used} 次，全部会话共 ${Number(wh.usedTotal) || 0} 次`;
+      const pct = limit > 0 ? Math.min(100, Math.max(0, Math.round((used / limit) * 100))) : 0;
+      quotaFillEl.style.width = `${pct}%`;
+      quotaFillEl.className = 'ov-quota-fill'
+        + (limit > 0 && used >= limit ? ' is-full' : (limit > 0 && used / limit >= 0.8 ? ' is-warn' : ''));
+    } else {
+      quotaTextEl.textContent = hourCap > 0 ? `本小时上限 ${hourCap} 次` : '本小时唤醒 —';
+      quotaFillEl.style.width = '0%';
+      quotaFillEl.className = 'ov-quota-fill';
+    }
+  }
+}
+
+function formatOvRelativeTime(ts) {
+  const n = Number(ts);
+  if (!Number.isFinite(n) || n <= 0) return '';
+  const diffSec = Math.max(0, Math.floor((Date.now() - n) / 1000));
+  if (diffSec < 60) return '刚刚有消息';
+  if (diffSec < 3600) return `${Math.floor(diffSec / 60)}分钟前有消息`;
+  if (diffSec < 86400) return `${Math.floor(diffSec / 3600)}小时前有消息`;
+  return `${Math.floor(diffSec / 86400)}天前有消息`;
+}
+
+function setOvChannelRowState(chipId, dotId, detailId, label, text, tone) {
+  const dot = document.getElementById(dotId);
+  const chip = document.getElementById(chipId);
+  const detail = document.getElementById(detailId);
+  if (dot) dot.className = `ov-dot ${tone || 'is-idle'}`;
+  if (detail) detail.textContent = String(text || '—');
+  if (chip) chip.title = `${label}：${text || '—'}（点击配置）`;
+}
+
+function renderOverviewChannelsTile(status, douyinData) {
+  const sumEl = document.getElementById('ovChannelsSummary');
+  const st = status && typeof status === 'object' ? status : {};
+  const bili = st.bilibili || {};
+  let biliText = '未登录';
+  let biliTone = 'is-idle';
+  if (bili.loggedIn) {
+    const base = bili.enabled ? '监听中' : '已连接';
+    const q = bili.quota;
+    biliText = (q && Number.isFinite(Number(q.commentsLimit)))
+      ? `${base} · 评论 ${Number(q.commentsUsed || 0)}/${Number(q.commentsLimit)}`
+      : base;
+    biliTone = 'is-ok';
+  }
+  setOvChannelRowState('ovChBiliChip', 'ovChBiliDot', 'ovChBiliDetail', 'B站', biliText, biliTone);
+
+  let dyText = '空闲';
+  let dyTone = 'is-idle';
+  if (douyinData && typeof douyinData === 'object') {
+    if (douyinData.watch?.running) {
+      dyText = '刷片中';
+      dyTone = 'is-active is-pulse';
+    } else if (douyinData.runtime?.connected) {
+      const playing = douyinData.runtime?.state?.hasVideo && douyinData.runtime?.state?.paused === false;
+      if (playing) {
+        dyText = '播放中';
+        dyTone = 'is-active is-pulse';
+      } else {
+        dyText = douyinData.runtime?.windowState === 'minimized' ? '后台待命' : '已就绪';
+        dyTone = 'is-ok';
+      }
+    }
+  } else {
+    const navDy = document.getElementById('navDouyinBadge')?.textContent?.trim();
+    if (navDy) {
+      dyText = navDy;
+      if (navDy === '刷片中' || navDy === '播放中') dyTone = 'is-active is-pulse';
+      else if (navDy === '已就绪' || navDy === '后台待命') dyTone = 'is-ok';
+    }
+  }
+  setOvChannelRowState('ovChDouyinChip', 'ovChDouyinDot', 'ovChDouyinDetail', '抖音', dyText, dyTone);
+
+  const wc = st.wechat || {};
+  let wcText = '去接入 →';
+  let wcTone = 'is-idle';
+  if (wc.enabled) {
+    if (wc.connected) {
+      const rel = wc.lastPacketAt > 0 ? formatOvRelativeTime(wc.lastPacketAt) : '';
+      wcText = rel ? `已连接 · ${rel}` : '已连接';
+      wcTone = 'is-ok';
+    } else {
+      wcText = '待连接';
+      wcTone = 'is-idle';
+    }
+  }
+  setOvChannelRowState('ovChWechatChip', 'ovChWechatDot', 'ovChWechatDetail', '微信', wcText, wcTone);
+
+  const activeCount = [biliTone, dyTone, wcTone].filter((t) => t !== 'is-idle').length;
+  if (sumEl) sumEl.textContent = activeCount > 0 ? `${activeCount} / 3 活跃` : '均空闲';
+}
+
+async function refreshOverviewExtras(status, { force = false } = {}) {
+  const hasTiles = document.getElementById('ovPresetTile') || document.getElementById('ovChannelsTile');
+  if (!hasTiles) return;
+  const paused = Boolean(status?.socialV2Paused);
+  if (__ovLastSocialV2Config) {
+    renderOverviewPresetTile(__ovLastSocialV2Config, paused, {
+      slang: __ovLastSocialV2Slang,
+      wakeHourly: __ovLastWakeHourly,
+    });
+  }
+  renderOverviewChannelsTile(status, __ovLastDouyinStatus);
+
+  const now = Date.now();
+  if (__ovExtrasInFlight || document.hidden) return;
+  if (!force && __ovExtrasFetchAt > 0 && now - __ovExtrasFetchAt < 15_000) return;
+  __ovExtrasFetchAt = now;
+  __ovExtrasInFlight = true;
+  try {
+    const [cfgSettled, dySettled] = await Promise.allSettled([
+      api('/api/socialV2/config'),
+      api('/api/douyin/status'),
+    ]);
+    if (cfgSettled.status === 'fulfilled' && cfgSettled.value?.config) {
+      __ovLastSocialV2Config = cfgSettled.value.config;
+      if (cfgSettled.value.slang) __ovLastSocialV2Slang = cfgSettled.value.slang;
+      if (cfgSettled.value.wakeHourly) __ovLastWakeHourly = cfgSettled.value.wakeHourly;
+      renderOverviewPresetTile(__ovLastSocialV2Config, Boolean(lastKnownStatus?.socialV2Paused), {
+        slang: __ovLastSocialV2Slang,
+        wakeHourly: __ovLastWakeHourly,
+      });
+    }
+    if (dySettled.status === 'fulfilled' && dySettled.value?.ok) {
+      __ovLastDouyinStatus = dySettled.value;
+      renderOverviewChannelsTile(lastKnownStatus || status, __ovLastDouyinStatus);
+    }
+  } finally {
+    __ovExtrasInFlight = false;
+  }
+}
+
+function formatOvLiveClock(ts) {
+  const n = Number(ts);
+  if (!Number.isFinite(n) || n <= 0) return '—';
+  try {
+    return new Date(n).toLocaleTimeString('zh-CN', { hour12: false });
+  } catch {
+    return '—';
+  }
+}
+
+function summarizeOvLiveSessionName(key, sessionNames) {
+  const mapped = sessionNames && typeof sessionNames === 'object' ? sessionNames[key] : '';
+  if (mapped) return String(mapped);
+  return String(key || '未知会话').replace(/^(qq|wechat):(group|private):/, '');
+}
+
+const OV_LIVE_TOOL_LABELS = Object.freeze({
+  qq_send_message: '发送消息',
+  qq_send_group_message: '发送消息',
+  qq_send_private_message: '发送私聊',
+  qq_reply: '引用回复',
+  qq_send_burst: '分段连发',
+  qq_mark_read: '标记已读',
+  qq_send_sticker: '表情包',
+  qq_list_stickers: '挑选表情',
+  qq_get_sticker_image: '查看表情',
+  qq_collect_sticker: '收藏表情',
+  qq_get_unread_messages: '查看未读',
+  qq_get_recent_messages: '查看消息',
+  qq_get_message_detail: '查看详情',
+  qq_get_message_images: '看图',
+  qq_get_message_video: '看视频',
+  qq_get_message_audio: '听语音',
+  qq_get_forward_msg: '看转发',
+  qq_speak: '发送语音',
+  qq_send_poke: '拍一拍',
+  qq_react_emoji: '贴表情',
+  qq_memory_append: '写入记忆',
+  qq_memory_query: '回忆记忆',
+  qq_memory_remove: '清理记忆',
+  qq_shared_memory_list: '查看共享记忆',
+  qq_shared_memory_add: '写入共享记忆',
+  qq_search_history: '查历史',
+  qq_get_history_context: '翻聊天记录',
+  qq_send_self_image: '发自拍',
+  qq_send_generated_image: '生成图片',
+  qq_send_web_image: '搜图发送',
+  qq_codex_generate_image: '绘图',
+  qq_set_wake_config: '调整潜水',
+  qq_social_state: '查看群态',
+  qq_get_active_members: '查看活跃群友',
+  qq_get_group_members: '查看群成员',
+  qq_slang_query: '查黑话',
+  qq_slang_submit: '记录黑话',
+  qq_trpg_sheet: 'TRPG 跑团',
+  qq_roll_dice: '掷骰子',
+  bili_read_video: '看B站视频',
+  bili_search_videos: '搜B站',
+  bili_reply_comment: 'B站回复',
+  bili_send_dm: 'B站私信',
+  douyin_open: '看抖音',
+  douyin_open_video: '刷抖音',
+  douyin_observe: '看抖音画面',
+  douyin_comment_video: '抖音评论',
+});
+
+const OV_LIVE_REPLY_TOOLS = new Set([
+  'qq_send_message',
+  'qq_send_group_message',
+  'qq_send_private_message',
+  'qq_reply',
+  'qq_send_burst',
+  'qq_send_sticker',
+  'qq_speak',
+  'qq_send_poke',
+  'qq_react_emoji',
+  'qq_send_self_image',
+  'qq_send_generated_image',
+  'qq_send_web_image',
+]);
+
+function normalizeOvLiveToolName(toolName) {
+  const raw = String(toolName || '').trim();
+  if (!raw) return '';
+  const idx = raw.lastIndexOf('__');
+  return idx >= 0 ? raw.slice(idx + 2) : raw;
+}
+
+function translateOvLiveTool(toolName) {
+  const base = normalizeOvLiveToolName(toolName);
+  if (!base) return '调用工具';
+  if (OV_LIVE_TOOL_LABELS[base]) return OV_LIVE_TOOL_LABELS[base];
+  if (base.startsWith('bili_')) return 'B站互动';
+  if (base.startsWith('douyin_')) return '刷抖音';
+  if (base.includes('memory')) return '读写记忆';
+  if (base.includes('history')) return '查历史';
+  if (base.includes('sticker')) return '表情包';
+  if (base.includes('image')) return '处理图片';
+  return '调用工具';
+}
+
+function isOvReplyTool(toolName) {
+  return OV_LIVE_REPLY_TOOLS.has(normalizeOvLiveToolName(toolName));
+}
+
+function cleanOvLiveSnippet(raw, maxLen = 60) {
+  let text = String(raw ?? '');
+  if (!text) return '';
+  // 1) 移除完整或未闭合思考块
+  text = text.replace(/<think>[\s\S]*?<\/think>/gi, ' ').replace(/<think>[\s\S]*$/gi, ' ');
+  // 2) CQ 码转可读标识
+  text = text
+    .replace(/\[CQ:image(?:,[^\]]*)?\]/gi, '[图片]')
+    .replace(/\[CQ:(?:m?face|bface|sface)(?:,[^\]]*)?\]/gi, '[表情]')
+    .replace(/\[CQ:record(?:,[^\]]*)?\]/gi, '[语音]')
+    .replace(/\[CQ:video(?:,[^\]]*)?\]/gi, '[视频]')
+    .replace(/\[CQ:at(?:,[^\]]*)?\]/gi, '@某人')
+    .replace(/\[CQ:[^\]]*\]/gi, '');
+  // 3) 清理 JSON 对象碎片与字面转义换行
+  for (let i = 0; i < 3; i += 1) {
+    const next = text.replace(/\{[^{}]*"[^"]+"\s*:[^{}]*\}/g, ' ');
+    if (next === text) break;
+    text = next;
+  }
+  text = text.replace(/\\[nrt]/g, ' ');
+  // 4) 清理 Markdown 标记
+  text = text
+    .replace(/```[a-zA-Z0-9_-]*/g, ' ')
+    .replace(/[`*_~]+/g, '')
+    .replace(/^[ \t]*[#>]+/gm, ' ');
+  // 5) 压缩空白并按码点安全截断（不劈开 emoji 代理对）
+  text = text.replace(/\s+/g, ' ').trim();
+  if (!text) return '';
+  const chars = Array.from(text);
+  if (chars.length <= maxLen) return text;
+  return `${chars.slice(0, maxLen).join('').trim()}…`;
+}
+
+function extractOvToolReplyText(args) {
+  let obj = args;
+  if (typeof obj === 'string') {
+    try { obj = JSON.parse(obj); } catch { return ''; }
+  }
+  if (!obj || typeof obj !== 'object') return '';
+  if (typeof obj.text === 'string' && obj.text.trim()) return cleanOvLiveSnippet(obj.text);
+  if (typeof obj.message === 'string' && obj.message.trim()) return cleanOvLiveSnippet(obj.message);
+  if (Array.isArray(obj.messages) && obj.messages.length) {
+    const first = obj.messages.find((m) => typeof m === 'string' && m.trim());
+    if (first) return cleanOvLiveSnippet(first);
+  }
+  if (typeof obj.content === 'string' && obj.content.trim()) return cleanOvLiveSnippet(obj.content);
+  return '';
+}
+
+function isOvDivingReceipt(text) {
+  if (!text) return true;
+  return /^(?:已标记已读|标记已读|已进入?潜水|选择潜水|继续潜水|保持潜水|保持沉默|不回复|本轮潜水|潜水|silent|ok|done)[。！!.\s]*$/i.test(text);
+}
+
+async function refreshOverviewLivePreview() {
+  const box = document.getElementById('overviewLivePreviewList');
+  if (!box || document.hidden || currentConsolePage !== 'overview' || __ovLivePreviewInFlight) return;
+  if (!box.__catOvLiveDelegated) {
+    box.__catOvLiveDelegated = true;
+    box.addEventListener('click', (ev) => {
+      const btn = ev.target?.closest?.('.ov-live-item[data-live-key], .ov-live-item[data-live-open]');
+      if (!btn) return;
+      const targetKey = btn.dataset.liveKey || '';
+      setConsolePage('live', { focus: true });
+      const sel = document.getElementById('liveSessionFilter');
+      if (sel && targetKey) {
+        const hasOpt = Array.from(sel.options || []).some((opt) => opt.value === targetKey);
+        if (hasOpt) {
+          sel.value = targetKey;
+          sel.dispatchEvent(new Event('change'));
+        }
+      }
+    });
+  }
+
+  __ovLivePreviewInFlight = true;
+  try {
+    const r = await api('/api/live/status');
+    if (!r || typeof r !== 'object') return;
+    const sessionNames = r.sessionNames || {};
+    const byTurn = new Map();
+    const history = Array.isArray(r.history) ? r.history : [];
+    for (const ev of history) {
+      if (!ev || typeof ev !== 'object' || ev.type === 'model_changed') continue;
+      const sessionKey = String(ev.key || ev.sessionId || '').trim();
+      if (!sessionKey) continue;
+      const turnKey = ev.turnId ? String(ev.turnId) : `${sessionKey}:turn`;
+      let item = byTurn.get(turnKey);
+      if (!item) {
+        item = {
+          turnKey,
+          sessionKey,
+          model: ev.model ? String(ev.model) : '',
+          ts: Number(ev.ts) || 0,
+          state: 'running',
+          stateLabel: '思考中',
+          didReply: false,
+          replyPreview: '',
+          replyText: '',
+          displayLine: '🤔 正在思考…',
+        };
+        byTurn.set(turnKey, item);
+      }
+      if (ev.model) item.model = String(ev.model);
+      const ts = Number(ev.ts) || 0;
+      if (ts > item.ts) item.ts = ts;
+      const type = String(ev.type || '');
+      if (type === 'turn_start' || type === 'init' || type === 'thinking_delta') {
+        item.state = 'running';
+        item.stateLabel = '思考中';
+        if (!item.replyText && !item.replyPreview) {
+          item.displayLine = '🤔 正在思考…';
+        }
+      } else if (type === 'text_delta') {
+        const delta = String(ev.delta ?? '');
+        if (delta) {
+          item.state = 'running';
+          item.stateLabel = '回复中';
+          item.replyText = (item.replyText + delta).slice(-180);
+          const cleaned = cleanOvLiveSnippet(item.replyText);
+          if (cleaned) item.replyPreview = cleaned;
+          item.displayLine = `💬 ${cleaned || '正在组织回复…'}`;
+        }
+      } else if (type === 'tool_call') {
+        item.state = 'running';
+        const toolLabel = translateOvLiveTool(ev.tool);
+        item.stateLabel = toolLabel;
+        if (isOvReplyTool(ev.tool)) {
+          item.didReply = true;
+          const argText = extractOvToolReplyText(ev.args);
+          if (argText) item.replyPreview = argText;
+        }
+        item.displayLine = `🛠 正在${toolLabel}…`;
+      } else if (type === 'tool_result') {
+        const toolLabel = translateOvLiveTool(ev.tool);
+        if (ev.isError) {
+          item.displayLine = `⚠️ ${toolLabel}出错`;
+        } else if (item.state === 'running') {
+          item.stateLabel = '思考中';
+          item.displayLine = item.replyPreview ? `💬 ${item.replyPreview}` : '🤔 正在思考…';
+        }
+      } else if (type === 'turn_end') {
+        item.state = 'done';
+        if (ev.status === 'ABORTED') {
+          item.stateLabel = '已中止';
+          item.displayLine = '⏹ 本轮已中止';
+        } else {
+          const respClean = cleanOvLiveSnippet(ev.response);
+          const candidate = item.replyPreview || cleanOvLiveSnippet(item.replyText) || respClean;
+          if (item.didReply || (candidate && !isOvDivingReceipt(candidate))) {
+            item.stateLabel = '已回复';
+            item.displayLine = `💬 ${candidate && !isOvDivingReceipt(candidate) ? candidate : '已完成本轮回复'}`;
+          } else {
+            item.stateLabel = '潜水';
+            item.displayLine = '🌊 本轮选择潜水';
+          }
+        }
+      } else if (type === 'turn_error') {
+        item.state = 'error';
+        item.stateLabel = '出错';
+        const errClean = cleanOvLiveSnippet(ev.error, 50);
+        item.displayLine = `⚠️ ${errClean || '回合执行出错'}`;
+      } else if (type === 'turn_aborted') {
+        item.state = 'error';
+        item.stateLabel = '已中止';
+        item.displayLine = '⏹ 回合已被中止';
+      }
+    }
+
+    const sessions = Array.isArray(r.status?.sessions) ? r.status.sessions : [];
+    const runningKeys = new Set();
+    for (const s of sessions) {
+      if (!s || !s.running) continue;
+      const sk = String(s.key || s.sessionId || '').trim();
+      if (!sk) continue;
+      runningKeys.add(sk);
+      const hasTurn = Array.from(byTurn.values()).some((it) => it.sessionKey === sk && it.state === 'running');
+      if (!hasTurn) {
+        const toolLabel = s.currentTool ? translateOvLiveTool(s.currentTool) : '';
+        byTurn.set(`status:${sk}`, {
+          turnKey: `status:${sk}`,
+          sessionKey: sk,
+          model: s.model ? String(s.model) : '',
+          ts: Number(s.updatedAt) || Date.now(),
+          state: 'running',
+          stateLabel: toolLabel || '思考中',
+          didReply: false,
+          replyPreview: '',
+          replyText: '',
+          displayLine: toolLabel ? `🛠 正在${toolLabel}…` : '🤔 正在思考…',
+        });
+      }
+    }
+
+    for (const it of byTurn.values()) {
+      if (it.state === 'running' && !runningKeys.has(it.sessionKey)) {
+        it.state = 'done';
+        const candidate = it.replyPreview || cleanOvLiveSnippet(it.replyText);
+        if (it.didReply || (candidate && !isOvDivingReceipt(candidate))) {
+          it.stateLabel = '已回复';
+          it.displayLine = `💬 ${candidate && !isOvDivingReceipt(candidate) ? candidate : '已完成本轮回复'}`;
+        } else {
+          it.stateLabel = '潜水';
+          it.displayLine = '🌊 本轮选择潜水';
+        }
+      }
+    }
+
+    const items = Array.from(byTurn.values())
+      .sort((a, b) => (b.ts - a.ts))
+      .slice(0, 1);
+    const activeCount = Number.isFinite(Number(r.status?.activeTurns))
+      ? Number(r.status.activeTurns)
+      : runningKeys.size;
+
+    const headBadge = document.getElementById('ovLiveBadge');
+    if (headBadge) {
+      headBadge.className = activeCount > 0 ? 'pill b' : 'pill';
+      headBadge.textContent = activeCount > 0 ? `思考中 (${activeCount})` : '待命中';
+    }
+
+    const nextHtml = items.length
+      ? items.map((it) => {
+          const name = summarizeOvLiveSessionName(it.sessionKey, sessionNames);
+          const itemCls = it.state === 'running' ? ' is-running' : (it.state === 'error' ? ' is-error' : '');
+          const dotCls = it.state === 'running'
+            ? 'ov-dot is-active is-pulse'
+            : (it.state === 'error' ? 'ov-dot is-err' : 'ov-dot is-ok');
+          return `<button type="button" class="ov-live-item${itemCls}" data-live-key="${esc(it.sessionKey)}" title="点击进入实时围观（${esc(it.stateLabel)}）">`
+            + `<div class="ov-tile-kicker"><span>💬 最新动态</span><span class="ov-tile-kicker-right"><span class="ov-tile-time">${esc(formatOvLiveClock(it.ts))}</span><span class="ov-tile-arrow" aria-hidden="true">↗</span></span></div>`
+            + `<div class="ov-tile-main"><i class="${dotCls}"></i><span class="ov-tile-val">${esc(name)}</span><span class="ov-tile-state">${esc(it.stateLabel)}</span></div>`
+            + `<div class="ov-tile-sub"><span class="ov-tile-ellipsis">${esc(it.displayLine || '—')}</span></div>`
+            + `</button>`;
+        }).join('')
+      : '<button type="button" class="ov-live-item is-idle" data-live-open="1" title="点击进入实时围观">'
+        + '<div class="ov-tile-kicker"><span>💬 最新动态</span><span class="ov-tile-kicker-right"><span class="ov-tile-time">—</span><span class="ov-tile-arrow" aria-hidden="true">↗</span></span></div>'
+        + '<div class="ov-tile-main"><i class="ov-dot is-idle"></i><span class="ov-tile-val">安静待命中</span></div>'
+        + '<div class="ov-tile-sub"><span class="ov-tile-ellipsis">收到消息后在此实时预览最新动态</span></div>'
+        + '</button>';
+
+    if (nextHtml !== __lastOvLivePreviewHtml) {
+      __lastOvLivePreviewHtml = nextHtml;
+      box.innerHTML = nextHtml;
+    }
+  } catch {} finally {
+    __ovLivePreviewInFlight = false;
   }
 }
 
@@ -422,9 +1177,8 @@ function tickBridgeUptimeDisplay() {
   const smVal = document.getElementById('smValBridge');
   if (smVal && smVal.textContent !== formatted) smVal.textContent = formatted;
   const obsUp = document.getElementById('obsUptimeText');
-  if (obsUp) {
-    const nextObs = `运行时长 ${formatted}`;
-    if (obsUp.textContent !== nextObs) obsUp.textContent = nextObs;
+  if (obsUp && currentConsolePage === 'overview') {
+    if (obsUp.textContent !== formatted) obsUp.textContent = formatted;
   }
 }
 
@@ -439,13 +1193,23 @@ function syncBridgeUptimeClock(uptimeSec) {
   }
   bridgeUptimeBaseSec = Math.max(0, Math.floor(Number(uptimeSec)));
   bridgeUptimeSyncedAtMs = Date.now();
-  if (!bridgeUptimeTicker) {
+  if (!document.hidden && !bridgeUptimeTicker) {
     bridgeUptimeTicker = setInterval(tickBridgeUptimeDisplay, 1000);
   }
 }
 
 document.addEventListener('visibilitychange', () => {
-  if (!document.hidden) tickBridgeUptimeDisplay();
+  if (document.hidden) {
+    if (bridgeUptimeTicker) {
+      clearInterval(bridgeUptimeTicker);
+      bridgeUptimeTicker = null;
+    }
+  } else if (bridgeUptimeBaseSec !== null) {
+    tickBridgeUptimeDisplay();
+    if (!bridgeUptimeTicker) {
+      bridgeUptimeTicker = setInterval(tickBridgeUptimeDisplay, 1000);
+    }
+  }
 });
 
 function setSidebarMonitorPill(state, text) {
@@ -524,17 +1288,42 @@ async function refreshOverviewCostMetric({ force = false } = {}) {
   if (!force && lastOverviewCostFetchAt > 0 && now - lastOverviewCostFetchAt < 10_000) return;
   lastOverviewCostFetchAt = now;
   try {
-    const r = await api('/api/tokens/summary?limit=1');
+    const [sumSettled, seriesSettled] = await Promise.allSettled([
+      api('/api/tokens/summary?limit=1'),
+      api('/api/tokens/series?hours=24&buckets=48'),
+    ]);
+    if (sumSettled.status !== 'fulfilled' || !sumSettled.value) {
+      throw new Error('summary failed');
+    }
+    const r = sumSettled.value;
     const t = r?.totals || {};
     const sym = r?.symbol || '$';
-    const costText = typeof usageMoney === 'function'
+    const totalCostText = typeof usageMoney === 'function'
       ? usageMoney(t.cost, sym)
       : `${sym}${Number(t.cost || 0).toFixed(2)}`;
-    const pctText = typeof usagePct === 'function'
-      ? usagePct(t.cacheHitRate)
-      : `${(Number(t.cacheHitRate || 0) * 100).toFixed(1)}%`;
-    costEl.textContent = costText;
-    hintEl.textContent = `缓存命中 ${pctText} ↗`;
+
+    const seriesRes = seriesSettled.status === 'fulfilled' ? seriesSettled.value : null;
+    let todayCost = null;
+    if (seriesRes && Array.isArray(seriesRes.buckets)) {
+      const startOfDay = new Date();
+      startOfDay.setHours(0, 0, 0, 0);
+      const todayMs = startOfDay.getTime();
+      let sum = 0;
+      for (const b of seriesRes.buckets) {
+        const bt = Number(b?.t);
+        if (Number.isFinite(bt) && bt >= todayMs) {
+          sum += Number(b?.cost) || 0;
+        }
+      }
+      todayCost = sum;
+    }
+    const todaySym = seriesRes?.symbol || sym;
+    const todayCostText = todayCost !== null
+      ? (typeof usageMoney === 'function' ? usageMoney(todayCost, todaySym) : `${todaySym}${Number(todayCost).toFixed(2)}`)
+      : totalCostText;
+
+    costEl.textContent = todayCostText;
+    hintEl.textContent = `累计花费 ${totalCostText} ↗`;
   } catch {
     if (costEl.textContent === '—') hintEl.textContent = '查看用量详情 ↗';
   }
@@ -542,6 +1331,17 @@ async function refreshOverviewCostMetric({ force = false } = {}) {
 
 function updateOverview(status, modeLabel) {
   lastKnownStatus = status;
+  const runtimeVer = String(status?.version || status?.pluginVersion?.version || '').trim();
+  if (runtimeVer) {
+    const brandBadge = document.getElementById('brandVerBadge');
+    if (brandBadge) brandBadge.textContent = `v${runtimeVer}`;
+    const footerBadge = document.getElementById('footerVerBadge');
+    if (footerBadge) footerBadge.textContent = `v${runtimeVer}`;
+    const updLabel = document.getElementById('updateBtnLabel');
+    if (updLabel && /^⬆\s*v[0-9.]+$/i.test(updLabel.textContent.trim())) {
+      updLabel.textContent = `⬆ v${runtimeVer}`;
+    }
+  }
   if (status.backend) currentBackend = String(status.backend);
   const isAgy = currentBackend === 'agy-cli';
   applyBackendBranding(status);
@@ -594,6 +1394,10 @@ function updateOverview(status, modeLabel) {
   renderOnebotHealth(obStatus);
   renderObservabilityCard(status.observability);
   if (typeof renderBiliNavBadge === 'function') renderBiliNavBadge(status.bilibili);
+  const wxWsEl = document.getElementById('wxDualWsUrl');
+  if (wxWsEl && status.wechat?.wsUrl) {
+    wxWsEl.textContent = String(status.wechat.wsUrl);
+  }
   if (typeof evaluateObQuotaRisk === 'function') evaluateObQuotaRisk();
   const banner = document.getElementById('onboardingQuickBanner');
   if (banner) {
@@ -629,6 +1433,9 @@ function updateOverview(status, modeLabel) {
   }
   if (currentConsolePage === 'overview' || lastOverviewCostFetchAt === 0) {
     void refreshOverviewCostMetric();
+  }
+  if (currentConsolePage === 'overview' || __ovExtrasFetchAt === 0) {
+    void refreshOverviewExtras(status);
   }
   document.getElementById('accessSummary').textContent = '管理员 ' + (status.ownerQQ || '未设置') + ' · ' + (status.allowGroups || []).length + ' 个白名单群 · ' + (status.allowPrivate || []).length + ' 位白名单好友';
   document.getElementById('lastUpdated').textContent = '状态同步于 ' + new Date().toLocaleTimeString('zh-CN', { hour12: false });
@@ -814,4 +1621,105 @@ tokenToggle.addEventListener('click', () => {
   tokenToggle.textContent = visible ? '隐藏令牌' : '显示令牌';
   tokenToggle.setAttribute('aria-pressed',String(visible));
 });
+
+document.addEventListener('click', async (event) => {
+  const triggerBtn = event.target?.closest?.('[data-trigger-click]');
+  if (triggerBtn) {
+    const target = document.getElementById(triggerBtn.dataset.triggerClick || '');
+    if (target) target.click();
+    return;
+  }
+  const btn = event.target?.closest?.('button.console-log-copy[data-copy-pre]');
+  if (!btn) return;
+  const targetId = btn.dataset.copyPre || '';
+  const pre = targetId ? document.getElementById(targetId) : null;
+  const text = (pre?.textContent || '').trim();
+  if (!text) return;
+  let copied = false;
+  if (typeof copyTextWithFallback === 'function') {
+    copied = await copyTextWithFallback(text);
+  } else if (navigator.clipboard && typeof navigator.clipboard.writeText === 'function') {
+    try {
+      await navigator.clipboard.writeText(text);
+      copied = true;
+    } catch {}
+  }
+  if (copied) {
+    const prev = btn.textContent;
+    btn.textContent = '已复制';
+    if (typeof showConsoleToast === 'function') showConsoleToast('✅ 已复制日志内容');
+    setTimeout(() => {
+      if (btn.textContent === '已复制') btn.textContent = prev || '复制';
+    }, 1500);
+  } else if (typeof showConsoleToast === 'function') {
+    showConsoleToast('⚠️ 复制失败，请手动选中复制');
+  }
+});
+
+// 全局快捷键：Ctrl+K / / 快速聚焦搜索；Esc 关闭抽屉或弹窗
+document.addEventListener('keydown', (event) => {
+  const key = String(event.key || '');
+  const lowKey = key.toLowerCase();
+  if ((event.ctrlKey || event.metaKey) && lowKey === 'k') {
+    if (searchInput) {
+      event.preventDefault();
+      searchInput.focus();
+      searchInput.select?.();
+    }
+    return;
+  }
+  const activeTag = document.activeElement?.tagName;
+  const isEditable = activeTag === 'INPUT' || activeTag === 'TEXTAREA' || activeTag === 'SELECT' || document.activeElement?.isContentEditable;
+  if (key === '/' && !event.ctrlKey && !event.metaKey && !event.altKey && !isEditable) {
+    if (searchInput) {
+      event.preventDefault();
+      searchInput.focus();
+    }
+    return;
+  }
+  if (key === 'Escape') {
+    if (searchResults && !searchResults.hidden) {
+      closeConsoleSearch();
+      return;
+    }
+    const drawer = document.getElementById('sessionDetailDrawer');
+    if (drawer && drawer.classList.contains('is-open') && typeof closeSessionDetailDrawer === 'function') {
+      closeSessionDetailDrawer();
+      return;
+    }
+    const stickerOverlay = document.getElementById('stickerEditModalOverlay');
+    if (stickerOverlay && stickerOverlay.classList.contains('open') && typeof closeStickerEditModal === 'function') {
+      closeStickerEditModal();
+      return;
+    }
+    for (const overlayId of ['feedbackModalOverlay', 'updateModalOverlay']) {
+      const ov = document.getElementById(overlayId);
+      if (ov && ov.classList.contains('open')) {
+        ov.classList.remove('open');
+        return;
+      }
+    }
+  }
+});
+
+// 独立配置页表单改动微提示
+function bindSectionDirtyButton(sectionId, btnId) {
+  const sec = document.getElementById(sectionId);
+  const btn = document.getElementById(btnId);
+  if (!sec || !btn || btn.__catDirtyBound) return;
+  btn.__catDirtyBound = true;
+  const markDirty = (ev) => {
+    if (!ev.isTrusted) return;
+    if (ev.target && ev.target.closest('button')) return;
+    btn.classList.add('is-dirty-hint');
+  };
+  sec.addEventListener('input', markDirty);
+  sec.addEventListener('change', markDirty);
+  btn.addEventListener('click', () => btn.classList.remove('is-dirty-hint'));
+}
+bindSectionDirtyButton('section-bilibili', 'biliSaveConfigBtn');
+bindSectionDirtyButton('section-douyin', 'dySaveCfgBtn');
+bindSectionDirtyButton('section-shared-memory', 'smSaveCfgBtn');
+bindSectionDirtyButton('section-permissions', 'permSaveBtn');
+
 document.getElementById('consoleTokenInput').after(tokenToggle);

@@ -180,6 +180,7 @@ class CdpSessionClient {
         }
       });
       ws.addEventListener('close', () => {
+        if (this.ws && this.ws !== ws) return;
         this.closed = true;
         for (const entry of this.pending.values()) {
           clearTimeout(entry.timer);
@@ -188,6 +189,7 @@ class CdpSessionClient {
         this.pending.clear();
       });
       ws.addEventListener('message', (ev) => {
+        if (this.ws !== ws) return;
         try {
           const msg = JSON.parse(String(ev.data || ''));
           if (msg.id && this.pending.has(msg.id)) {
@@ -635,8 +637,22 @@ export function createDouyinCdpController({
   let lastPageId = '';
   let lastSearchResults = [];
   let launchedBySelf = false;
+  let launchedChildPid = 0;
+  let ensureReadyInFlight = null;
   let windowState = 'normal';
   let lastError = '';
+
+  function killPidSafely(pid) {
+    const num = Number(pid) || 0;
+    if (!num) return;
+    try {
+      if (process.platform === 'win32') {
+        spawn('taskkill', ['/F', '/T', '/PID', String(num)], { stdio: 'ignore', windowsHide: true }).unref();
+      } else {
+        process.kill(num, 'SIGKILL');
+      }
+    } catch {}
+  }
 
   function getDebugPort() {
     const p = Number(getConfig()?.debugPort);
@@ -682,7 +698,17 @@ export function createDouyinCdpController({
     return { ok: true, windowId: win.windowId, windowState: normalized };
   }
 
-  async function ensureBrowserReady({ openHome = true, pauseOnOpen = true, mute = false, minimize = false } = {}) {
+  async function ensureBrowserReady(opts = {}) {
+    if (ensureReadyInFlight) return ensureReadyInFlight;
+    ensureReadyInFlight = ensureBrowserReadyInner(opts);
+    try {
+      return await ensureReadyInFlight;
+    } finally {
+      ensureReadyInFlight = null;
+    }
+  }
+
+  async function ensureBrowserReadyInner({ openHome = true, pauseOnOpen = true, mute = false, minimize = false } = {}) {
     let ver = await probeCdpVersion(1000);
     if (!ver) {
       const cfg = getConfig() || {};
@@ -715,6 +741,7 @@ export function createDouyinCdpController({
       });
       child.unref();
       launchedBySelf = true;
+      launchedChildPid = Number(child.pid) || 0;
 
       for (let i = 0; i < 30; i += 1) {
         await sleep(500);
@@ -724,6 +751,11 @@ export function createDouyinCdpController({
       if (!ver) {
         const msg = `专用浏览器启动后端口 127.0.0.1:${port} 未就绪，请检查调试端口是否被占用`;
         lastError = msg;
+        if (launchedChildPid) {
+          killPidSafely(launchedChildPid);
+          launchedChildPid = 0;
+        }
+        launchedBySelf = false;
         throw new Error(msg);
       }
       log(`[douyin-cdp] 已启动专用浏览器 (${path.basename(browserBin)}, port=${port})`);
@@ -1713,6 +1745,10 @@ export function createDouyinCdpController({
     if (session) {
       session.close();
       session = null;
+    }
+    if (launchedChildPid) {
+      killPidSafely(launchedChildPid);
+      launchedChildPid = 0;
     }
     launchedBySelf = false;
     windowState = 'normal';

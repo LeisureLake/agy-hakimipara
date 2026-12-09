@@ -120,6 +120,7 @@ export function createMediaPipeline(ctx) {
     getCfg,
     getCurrentMode,
     getBot,
+    getBotForMedia = null,
     getSocialV2,
     getSocialV2State,
     getMessageMediaStore,
@@ -182,7 +183,8 @@ export function createMediaPipeline(ctx) {
   }
 
   async function fetchOneBotImage(media, opts = {}) {
-    const bot = getBot();
+    const bot = typeof getBotForMedia === 'function' ? getBotForMedia(media, opts) : getBot();
+    if (typeof getBotForMedia === 'function' && !bot) return null;
     const limitBytes = Math.min(25 * 1024 * 1024, Math.max(MAX_MEDIA_BYTES, Number(opts?.maxBytes) || MAX_MEDIA_BYTES));
     const emojiId = String(media.emojiId || emojiIdFromFileName(media.file) || '');
     const isSticker = media.kind === 'sticker' || !!emojiId || String(media.subType || '') === '1';
@@ -212,6 +214,7 @@ export function createMediaPipeline(ctx) {
     };
 
     const tryGetImage = async () => {
+      if (!bot) return null;
       if (!(media.kind === 'image' || media.kind === 'sticker')) return null;
       if (!media.file || !isProbablySafeImageFileRef(media.file)) return null;
       try {
@@ -260,8 +263,11 @@ export function createMediaPipeline(ctx) {
     return null;
   }
 
-  async function fetchOneBotAvBuffer(media, { messageId = '' } = {}) {
-    const bot = getBot();
+  async function fetchOneBotAvBuffer(media, { messageId = '', sessionKey = '' } = {}) {
+    const bot = typeof getBotForMedia === 'function' ? getBotForMedia(media, { messageId, sessionKey }) : getBot();
+    if (typeof getBotForMedia === 'function' && !bot) {
+      return { error: '媒体所属通道与当前会话平台不匹配，已拒绝跨平台读取' };
+    }
     const urls = [];
     const pushUrl = (raw) => {
       const s = String(raw ?? '').trim();
@@ -310,7 +316,7 @@ export function createMediaPipeline(ctx) {
     }
 
     const fileRef = String(media?.file || media?.fileId || '').trim();
-    if (fileRef && isProbablySafeImageFileRef(fileRef)) {
+    if (bot && fileRef && isProbablySafeImageFileRef(fileRef)) {
       if (media?.kind === 'audio') {
         try {
           const rec = await bot.call('get_record', { file: fileRef, out_format: 'mp3' }, { timeoutMs: 12000 });
@@ -326,7 +332,7 @@ export function createMediaPipeline(ctx) {
     }
 
     const numMid = Number(messageId);
-    if (Number.isSafeInteger(numMid)) {
+    if (bot && Number.isSafeInteger(numMid)) {
       try {
         const rawMsg = await bot.getMessage(numMid);
         const extracted = extractMediaFromSegments(rawMsg?.message ?? []).filter((m) => m.kind === media?.kind);
@@ -346,11 +352,11 @@ export function createMediaPipeline(ctx) {
     return { error: 'OneBot 网关未提供可读取的音视频下载链接或本地文件' };
   }
 
-  async function fetchFaceMedia(media) {
-    const bot = getBot();
+  async function fetchFaceMedia(media, opts = {}) {
+    const bot = typeof getBotForMedia === 'function' ? getBotForMedia(media, opts) : getBot();
     const faceId = Number(media.faceId);
     const fallbackText = media.summary ? `[表情:${media.summary}]` : `[表情#${media.faceId}]`;
-    if (!Number.isInteger(faceId)) return { text: fallbackText };
+    if (!bot || !Number.isInteger(faceId)) return { text: fallbackText };
     try {
       const face = await bot.fetchFaceEntity(faceId);
       if (face && typeof face === 'object') {
@@ -372,7 +378,7 @@ export function createMediaPipeline(ctx) {
     return { text: fallbackText };
   }
 
-  async function resolveMediaList(mediaList) {
+  async function resolveMediaList(mediaList, opts = {}) {
     const parts = [];
     let index = 0;
     let totalBytes = 0;
@@ -385,7 +391,7 @@ export function createMediaPipeline(ctx) {
       if (!media || typeof media !== 'object') continue;
       if (media.kind === 'video' || media.kind === 'audio') continue;
       if (media.kind === 'face') {
-        const face = await fetchFaceMedia(media);
+        const face = await fetchFaceMedia(media, opts);
         const prep = face.buffer ? await toModelMedia(face.buffer, face.mimeType, `表情#${media.faceId ?? index}`) : null;
         if (prep?.ok) {
           if (totalBytes + prep.buffer.length > MAX_MEDIA_BYTES) {
@@ -402,7 +408,7 @@ export function createMediaPipeline(ctx) {
           parts.push({ type: 'text', text: face.text || `[表情#${media.faceId}]` });
         }
       } else {
-        const img = await fetchOneBotImage(media);
+        const img = await fetchOneBotImage(media, opts);
         const sticker = media.kind === 'sticker';
         const summary = sticker && media.summary ? `:${String(media.summary).slice(0, 20)}` : '';
         const label = sticker ? (summary ? `[表情${summary}]` : `[表情${index}]`) : `[图片${index}]`;
@@ -426,7 +432,7 @@ export function createMediaPipeline(ctx) {
     return parts;
   }
 
-  async function fetchMediaData(mediaList) {
+  async function fetchMediaData(mediaList, opts = {}) {
     const out = [];
     let index = 0;
     let totalBytes = 0;
@@ -439,7 +445,7 @@ export function createMediaPipeline(ctx) {
       if (!media || typeof media !== 'object') continue;
       if (media.kind === 'video' || media.kind === 'audio') continue;
       if (media.kind === 'face') {
-        const face = await fetchFaceMedia(media);
+        const face = await fetchFaceMedia(media, opts);
         const prep = face.buffer ? await toModelMedia(face.buffer, face.mimeType, `表情#${media.faceId ?? index}`) : null;
         if (prep?.ok) {
           if (totalBytes + prep.buffer.length > MAX_MEDIA_BYTES) {
@@ -461,7 +467,7 @@ export function createMediaPipeline(ctx) {
           out.push({ index, kind: 'face', faceId: media.faceId ? String(media.faceId) : undefined, text: face.text || `[表情#${media.faceId}]` });
         }
       } else {
-        const img = await fetchOneBotImage(media);
+        const img = await fetchOneBotImage(media, opts);
         const kind = media.kind === 'sticker' ? 'sticker' : 'image';
         const noun = kind === 'sticker' ? '表情' : '图片';
         const base = {

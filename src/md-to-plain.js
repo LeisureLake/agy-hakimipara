@@ -78,11 +78,18 @@ export function splitForQQ(text, max = 4000) {
  * 判据与同文件的 splitForQQ、以及 src/forward.js 的预览截断保持一致。
  * `max` 非有限数时返回空串 —— 与 `slice(0, NaN)` 的既有行为一致，不做静默放宽。
  */
+/** 将文本中任何孤立 UTF-16 代理码元规范化为 U+FFFD，确保序列化后可通过 Go protojson 等严格 UTF-8 校验。 */
+export function toWellFormedString(value) {
+  const s = String(value ?? '');
+  if (typeof s.toWellFormed === 'function') return s.toWellFormed();
+  return s.replace(/([\ud800-\udbff])(?![\udc00-\udfff])|(?<![\ud800-\udbff])([\udc00-\udfff])/g, '\ufffd');
+}
+
 export function truncateText(value, max) {
   const s = String(value ?? '');
   const limit = Number.isFinite(Number(max)) ? Math.max(0, Math.floor(Number(max))) : 0;
   if (limit === 0) return '';
-  if (s.length <= limit) return s;
+  if (s.length <= limit) return toWellFormedString(s);
   let cut = limit;
   const code = s.charCodeAt(cut - 1);
   if (code >= 0xd800 && code <= 0xdbff) cut -= 1; // 切在高代理上：前移一个码元
@@ -91,8 +98,10 @@ export function truncateText(value, max) {
     const second = s.charCodeAt(1);
     cut = (first >= 0xd800 && first <= 0xdbff && second >= 0xdc00 && second <= 0xdfff) ? 2 : 1;
   }
-  return s.slice(0, cut);
+  return toWellFormedString(s.slice(0, cut));
 }
+
+export const safeSliceUtf16 = truncateText;
 
 /**
  * {@link truncateText} 的尾部版本：保留**最后** `max` 个字符。

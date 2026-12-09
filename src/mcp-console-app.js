@@ -33,6 +33,16 @@ ensureRuntimeInitialized(resolveDataDir());
 let cachedExtAppsIife = null;
 let spawnInFlight = null;
 
+function getPluginVersion() {
+  try {
+    const pkg = JSON.parse(fs.readFileSync(path.join(CODE_ROOT, 'package.json'), 'utf8'));
+    const ver = String(pkg?.version || '').trim();
+    return ver || '3.0.0';
+  } catch {
+    return '3.0.0';
+  }
+}
+
 function loadRuntimeConfig() {
   try {
     const raw = fs.readFileSync(path.join(resolveDataDir(), 'config.json'), 'utf8').replace(/^\uFEFF/, '');
@@ -135,10 +145,18 @@ export function getExtAppsInlineIife() {
   return cachedExtAppsIife;
 }
 
+let cachedMcpHtmlKey = '';
+let cachedMcpHtmlBody = '';
+
 /**
- * 构建自包含的 MCP App 单文件 HTML（动态读取最新 public/console.html 并注入 JSON-RPC 桥接层）。
+ * 构建自包含的 MCP App 单文件 HTML（动态读取最新 public/console.html 并注入 JSON-RPC 桥接层；按 UI 哈希 + 端口缓存）。
  */
 export function buildMcpConsoleHtml() {
+  const port = getBridgePort();
+  const cacheKey = `${getConsoleUiHash()}:${port}`;
+  if (cachedMcpHtmlBody && cachedMcpHtmlKey === cacheKey) {
+    return cachedMcpHtmlBody;
+  }
   const htmlPath = path.join(CODE_ROOT, 'public', 'console.html');
   const rawHtml = fs.readFileSync(htmlPath, 'utf8');
   const extAppsIife = getExtAppsInlineIife();
@@ -156,7 +174,7 @@ export function buildMcpConsoleHtml() {
   var applyHostStyleVariables = ext.applyHostStyleVariables;
   if (!AppClass) return;
 
-  var app = new AppClass({ name: 'AGY哈基米控制台', version: '2.7.4' }, {}, { autoResize: false });
+  var app = new AppClass({ name: 'AGY哈基米控制台', version: ${JSON.stringify(getPluginVersion())} }, {}, { autoResize: false });
   window.__catMcpAppInstance = app;
 
   function syncTheme(_ctx) {
@@ -263,12 +281,96 @@ export function buildMcpConsoleHtml() {
       pumpQueue();
     });
   };
+
+  window.__catMcpOpenExternalUrl = function (rawUrl) {
+    var targetUrl = String(rawUrl || '').trim();
+    if (!targetUrl) {
+      return Promise.reject(new Error('仅支持打开 https:// 外部链接'));
+    }
+    for (var i = 0; i < targetUrl.length; i += 1) {
+      var code = targetUrl.charCodeAt(i);
+      if (code <= 31 || code === 127) {
+        return Promise.reject(new Error('外部链接包含非法控制字符'));
+      }
+    }
+    var parsedExternal;
+    try {
+      parsedExternal = new URL(targetUrl);
+    } catch (_) {
+      return Promise.reject(new Error('仅支持打开 https:// 外部链接'));
+    }
+    if (parsedExternal.protocol !== 'https:') {
+      return Promise.reject(new Error('仅支持打开 https:// 外部链接'));
+    }
+    var safeUrl = parsedExternal.href;
+
+    function fallbackToServer() {
+      return new Promise(function (resolve, reject) {
+        queue.push({
+          toolName: 'qq_cat_open_external_url',
+          args: { url: safeUrl },
+          resolve: function (res) {
+            if (!res || res.ok === false) {
+              reject(new Error((res && res.error) || '服务端打开外部链接失败'));
+              return;
+            }
+            resolve(res);
+          },
+          reject: reject,
+        });
+        pumpQueue();
+      });
+    }
+
+    if (app && typeof app.openLink === 'function') {
+      return readyPromise
+        .then(function () {
+          return app.openLink({ url: safeUrl });
+        })
+        .then(function (linkRes) {
+          if (linkRes && linkRes.isError) {
+            return fallbackToServer();
+          }
+          return { ok: true, url: safeUrl, openedByHost: true };
+        })
+        .catch(function () {
+          return fallbackToServer();
+        });
+    }
+    return fallbackToServer();
+  };
+
+  document.addEventListener('click', function (e) {
+    if (!e || e.defaultPrevented || e.button !== 0 || e.metaKey || e.ctrlKey || e.shiftKey || e.altKey) return;
+    var targetEl = e.target;
+    var anchor = targetEl && typeof targetEl.closest === 'function' ? targetEl.closest('a[href]') : null;
+    if (!anchor) return;
+    var rawHref = String(anchor.getAttribute('href') || '').trim();
+    if (rawHref.slice(0, 8).toLowerCase() !== 'https://') return;
+    var isBlank = String(anchor.getAttribute('target') || '').toLowerCase() === '_blank';
+    var isExternalHost = !!(anchor.hostname && anchor.hostname !== window.location.hostname);
+    if (!isBlank && !isExternalHost) return;
+    e.preventDefault();
+    window.__catMcpOpenExternalUrl(anchor.href).catch(function (err) {
+      if (typeof window.showToast === 'function') {
+        window.showToast('打开外部链接失败：' + (err && err.message ? err.message : err), 'error');
+      }
+    });
+  });
 })();
 </script>`;
 
   let outHtml = rawHtml.replace('<head>', () => `<head>\n${adapterScript}`);
-  // 单文件内联打包兼容：将拆分后的 <script src="/views/*.js"></script> 全部内联进单文件 HTML，保证 MCP App 零外链自包含。
-  outHtml = outHtml.replace(/<script\s+src="\/views\/([a-z0-9-]+\.js)"><\/script>/gi, (_m, fileName) => {
+  // 单文件内联打包兼容：将拆分后的 <link rel="stylesheet" href="/styles/*.css"> 与 <script src="/views/*.js"> 全部内联进单文件 HTML，保证 MCP App 零外链自包含。
+  outHtml = outHtml.replace(/<link\s+rel="stylesheet"\s+href="\/styles\/([a-z0-9-]+\.css)(?:\?[^"]*)?"\s*\/?>/gi, (_m, fileName) => {
+    try {
+      const cssSrc = fs.readFileSync(path.join(CODE_ROOT, 'public', 'styles', fileName), 'utf8').replace(/<\/style/gi, '<\\/style');
+      return `<style>\n${cssSrc}\n</style>`;
+    } catch {
+      return '';
+    }
+  });
+  outHtml = outHtml.replace(/<script\s+src="\/views\/([a-z0-9-]+\.js)(?:\?[^"]*)?"(?:\s+defer)?\s*><\/script>/gi, (_m, fileName) => {
     try {
       const viewSrc = fs.readFileSync(path.join(CODE_ROOT, 'public', 'views', fileName), 'utf8');
       return `<script>\n${viewSrc}\n</script>`;
@@ -286,6 +388,8 @@ export function buildMcpConsoleHtml() {
     const qrUri = `data:image/jpeg;base64,${qrBuf.toString('base64')}`;
     outHtml = outHtml.replace(/\/feedback-qq-qr\.jpg(?:\?[^"'\s)]*)?/g, qrUri);
   } catch {}
+  cachedMcpHtmlKey = cacheKey;
+  cachedMcpHtmlBody = outHtml;
   return outHtml;
 }
 
@@ -295,13 +399,40 @@ function getBridgeProxyTimeoutMs(cleanPath) {
   return 30_000;
 }
 
+export function normalizeBridgeProxyPath(reqPath) {
+  const raw = String(reqPath || '');
+  if (/[\u0000-\u001f\u007f\\]/.test(raw)) {
+    return { ok: false, status: 403, error: 'Forbidden path' };
+  }
+  const trimmedRaw = raw.trim();
+  if (trimmedRaw.startsWith('//') || /^[a-z][a-z0-9+.-]*:/i.test(trimmedRaw)) {
+    return { ok: false, status: 403, error: 'Forbidden path' };
+  }
+  const stripped = trimmedRaw.replace(/^\/+/, '');
+  let parsed;
+  try {
+    parsed = new URL(`/${stripped}`, 'http://127.0.0.1');
+  } catch {
+    return { ok: false, status: 403, error: 'Forbidden path' };
+  }
+  if (parsed.origin !== 'http://127.0.0.1') {
+    return { ok: false, status: 403, error: 'Forbidden path' };
+  }
+  const normPath = parsed.pathname.toLowerCase();
+  if (normPath === '/onebot' || normPath.startsWith('/onebot/')) {
+    return { ok: false, status: 403, error: 'Forbidden path' };
+  }
+  return { ok: true, cleanPath: parsed.pathname.replace(/^\/+/, '') + parsed.search };
+}
+
 async function forwardToLocalBridge({ reqPath, method = 'GET', rawBody }) {
   const port = await ensureBridgeRunning();
   const token = readConsoleToken();
-  const cleanPath = String(reqPath || '').replace(/^\/+/, '');
-  if (cleanPath.startsWith('onebot/')) {
-    return { ok: false, status: 403, json: { ok: false, error: 'Forbidden path' } };
+  const norm = normalizeBridgeProxyPath(reqPath);
+  if (!norm.ok) {
+    return { ok: false, status: norm.status || 403, json: { ok: false, error: norm.error || 'Forbidden path' } };
   }
+  const { cleanPath } = norm;
   const url = `http://127.0.0.1:${port}/${cleanPath}`;
   const upperMethod = String(method || 'GET').toUpperCase();
   const headers = {};
@@ -338,17 +469,56 @@ async function forwardToLocalBridge({ reqPath, method = 'GET', rawBody }) {
   }
 }
 
+export function validateExternalHttpUrl(rawUrl) {
+  const raw = String(rawUrl ?? '').trim();
+  if (!raw) {
+    return { ok: false, error: '外部链接不能为空' };
+  }
+  if (/[\u0000-\u001f\u007f]/.test(raw)) {
+    return { ok: false, error: '外部链接包含非法控制字符' };
+  }
+  let parsed;
+  try {
+    parsed = new URL(raw);
+  } catch {
+    return { ok: false, error: '外部链接格式无效' };
+  }
+  if (parsed.protocol !== 'https:') {
+    return { ok: false, error: '仅允许打开 https:// 外部链接' };
+  }
+  const host = String(parsed.hostname || '').toLowerCase().replace(/^\[|\]$/g, '');
+  if (
+    !host
+    || host === 'localhost'
+    || host.endsWith('.localhost')
+    || host === '0.0.0.0'
+    || host === '::'
+    || host === '::1'
+    || /^127\./.test(host)
+  ) {
+    return { ok: false, error: '禁止通过外链工具访问本地或回环地址' };
+  }
+  return { ok: true, url: parsed.href };
+}
+
 export function launchSystemBrowserUrl(url) {
   const target = String(url || '').trim();
-  if (!/^https?:\/\//i.test(target)) return false;
+  if (!/^https?:\/\//i.test(target) || /[\u0000-\u001f\u007f]/.test(target)) return false;
   if (process.platform === 'win32') {
     // 严禁使用 rundll32 url.dll,FileProtocolHandler（在 Windows 11 下会截断 ?token= 查询参数导致免密失效！）
-    const safeCmdUrl = target.replace(/"/g, '%22');
-    spawn(process.env.ComSpec || 'cmd.exe', ['/d', '/s', '/c', `"start "" "${safeCmdUrl}""`], {
+    // 通过环境变量传参给 PowerShell Start-Process，避免 cmd.exe 元字符（&、|、^、%）注入并完整保留查询参数
+    spawn('powershell.exe', [
+      '-NoProfile',
+      '-NonInteractive',
+      '-WindowStyle',
+      'Hidden',
+      '-Command',
+      'Start-Process -FilePath $env:HAKIMI_OPEN_URL',
+    ], {
       detached: true,
       stdio: 'ignore',
       windowsHide: true,
-      windowsVerbatimArguments: true,
+      env: { ...process.env, HAKIMI_OPEN_URL: target },
     }).unref();
   } else if (process.platform === 'darwin') {
     spawn('open', [target], { detached: true, stdio: 'ignore' }).unref();
@@ -384,6 +554,16 @@ export function getConsoleUiHash() {
     const h = crypto.createHash('sha256');
     const htmlPath = path.join(CODE_ROOT, 'public', 'console.html');
     h.update(fs.readFileSync(htmlPath));
+    const mcpAppPath = path.join(CODE_ROOT, 'src', 'mcp-console-app.js');
+    if (fs.existsSync(mcpAppPath)) {
+      h.update(fs.readFileSync(mcpAppPath));
+    }
+    const stylesDir = path.join(CODE_ROOT, 'public', 'styles');
+    if (fs.existsSync(stylesDir)) {
+      for (const name of fs.readdirSync(stylesDir).filter((f) => f.endsWith('.css')).sort()) {
+        h.update(fs.readFileSync(path.join(stylesDir, name)));
+      }
+    }
     const viewsDir = path.join(CODE_ROOT, 'public', 'views');
     if (fs.existsSync(viewsDir)) {
       for (const name of fs.readdirSync(viewsDir).filter((f) => f.endsWith('.js')).sort()) {
@@ -418,7 +598,7 @@ export function createConsoleMcpServer() {
 
   const server = new McpServer({
     name: 'agy-hakimipara-console',
-    version: '2.7.4',
+    version: getPluginVersion(),
     ...(avatarIcons ? { icons: avatarIcons } : {}),
   });
 
@@ -572,6 +752,40 @@ export function createConsoleMcpServer() {
     },
     async ({ clientHandlesOpen = false } = {}) => {
       const res = await openExternalBrowserConsole({ clientHandlesOpen });
+      return {
+        content: [{ type: 'text', text: JSON.stringify(res) }],
+        structuredContent: res,
+      };
+    },
+  );
+
+  server.registerTool(
+    'qq_cat_open_external_url',
+    {
+      title: 'Open External HTTPS URL',
+      description: 'Internal app-only helper to open an external HTTPS link in the system browser.',
+      inputSchema: z.object({
+        url: z.string(),
+      }),
+      _meta: {
+        ui: {
+          visibility: ['app'],
+        },
+      },
+    },
+    async ({ url }) => {
+      const check = validateExternalHttpUrl(url);
+      if (!check.ok) {
+        const errRes = { ok: false, error: check.error };
+        return {
+          content: [{ type: 'text', text: JSON.stringify(errRes) }],
+          structuredContent: errRes,
+        };
+      }
+      const launched = launchSystemBrowserUrl(check.url);
+      const res = launched
+        ? { ok: true, url: check.url, openedByServer: true }
+        : { ok: false, error: '无法在系统浏览器中打开该链接' };
       return {
         content: [{ type: 'text', text: JSON.stringify(res) }],
         structuredContent: res,

@@ -21,8 +21,24 @@ import {
   buildStickerStrategyHint,
   evaluateStickerTurnGate,
   filterStickerEntries,
+  normalizeDisabledPacks,
   normalizeStickerSendProbability,
 } from '../sticker-lib.js';
+import {
+  DEFAULT_KAOMOJI_CONFIG,
+  normalizeKaomojiConfig,
+  evaluateKaomojiTurnGate,
+  buildKaomojiPromptLine,
+  pickKaomojiSample,
+  stripKaomojiFromText,
+} from '../kaomoji-lib.js';
+import {
+  parsePlatformKey,
+  isPrivateSessionKey,
+  validateRouteSessionTarget,
+} from '../platform-key.js';
+
+const VALID_SOCIAL_V2_PRESETS = new Set(['eco', 'balanced', 'lively', 'full', 'custom']);
 
 /**
  * 创建二代自主社交核心配置、读写、唤醒控制与交互路由处理器。
@@ -33,10 +49,8 @@ export function createSocialV2CoreRoutes(ctx) {
     const s = String(key ?? '').trim();
     if (!s) return null;
     if (typeof ctx.canonicalV2Key === 'function') return ctx.canonicalV2Key(s);
-    const m = /^(group|private):(\d+)$/.exec(s);
-    if (!m) return null;
-    const id = Number(m[2]);
-    return Number.isSafeInteger(id) && id > 0 ? `${m[1]}:${id}` : null;
+    const parsed = parsePlatformKey(s);
+    return parsed ? parsed.key : null;
   }
 
   function normalizeSessionHintOverridesMap(raw) {
@@ -49,6 +63,23 @@ export function createSocialV2CoreRoutes(ctx) {
       if (typeof v.participationHintEnabled === 'boolean') entry.participationHintEnabled = v.participationHintEnabled;
       if (typeof v.proactiveHintEnabled === 'boolean') entry.proactiveHintEnabled = v.proactiveHintEnabled;
       if (Object.keys(entry).length) out[ck] = entry;
+    }
+    return out;
+  }
+
+  const VALID_SESSION_WAKE_PRESETS = new Set(['at_only', 'eco', 'balanced', 'lively']);
+  function normalizeSessionWakeOverridesMap(raw) {
+    if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return {};
+    const out = {};
+    for (const [k, v] of Object.entries(raw)) {
+      const ck = canonicalSessionKey(k);
+      if (!ck) continue;
+      const preset = typeof v === 'string'
+        ? v.trim()
+        : (v && typeof v === 'object' ? String(v.preset || '').trim() : '');
+      if (VALID_SESSION_WAKE_PRESETS.has(preset)) {
+        out[ck] = { preset };
+      }
     }
     return out;
   }
@@ -156,6 +187,7 @@ export function createSocialV2CoreRoutes(ctx) {
     }
     if (isPlainObj(v2Snap.wake)) {
       delete v2Snap.wake.sessionHintOverrides;
+      delete v2Snap.wake.sessionWakeOverrides;
     }
     const srcSlang = (ctx.cfg?.slang && typeof ctx.cfg.slang === 'object')
       ? ctx.cfg.slang
@@ -188,7 +220,7 @@ export function createSocialV2CoreRoutes(ctx) {
       ctx.refreshAllDefaultWakeConfigsV2?.();
     }
     for (const k of convs.keys()) {
-      if (k.startsWith('private:')) {
+      if (isPrivateSessionKey(k)) {
         ctx.cancelProactiveCheckV2?.(k);
       } else if (mergedProactive?.enabled === false) {
         ctx.cancelProactiveCheckV2?.(k);
@@ -197,16 +229,17 @@ export function createSocialV2CoreRoutes(ctx) {
       }
     }
     if (mergedProactive?.ownerPrivateEnabled === true && ctx.currentMode === 'reserved2' && ctx.cfg?.ownerQQ) {
-      ctx.scheduleProactiveCheckV2?.(`private:${ctx.cfg.ownerQQ}`);
+      ctx.scheduleProactiveCheckV2?.(`qq:private:${ctx.cfg.ownerQQ}`);
     }
     return forceSyncedCount;
   }
 
   function resolveAffectionTargetFromSession(st, key, { target = '', replyToMessageId = null, atUserId = null } = {}) {
-    if (key.startsWith('private:')) {
-      return { groupId: 'private', userId: key.slice(8).replace(/\D/g, ''), nickname: '' };
+    const parsedKey = parsePlatformKey(key);
+    if (parsedKey?.kind === 'private') {
+      return { groupId: 'private', userId: parsedKey.id, nickname: '' };
     }
-    const gid = key.startsWith('group:') ? key.slice(6).replace(/\D/g, '') : '';
+    const gid = parsedKey?.kind === 'group' ? parsedKey.id : '';
     const rawTarget = String(target || '').trim();
     const recent = Array.isArray(st?.recentMessages) ? st.recentMessages : [];
     if (rawTarget) {
@@ -247,7 +280,34 @@ export function createSocialV2CoreRoutes(ctx) {
     // ── 二代仿真模式（reserved2）内部 Agent API ─────────────────────────
     if (req.method === 'GET' && url.pathname === '/api/socialV2/config') {
       const maxConcurrentTurns = normalizeMaxConcurrentTurns(ctx.cfg.agy?.maxConcurrentTurns, 2);
-      sendJson({ ok: true, config: ctx.cfg.socialV2 ?? {}, maxConcurrentTurns });
+      const nowMs = Date.now();
+      let usedMax = 0;
+      let usedTotal = 0;
+      let activeSessions = 0;
+      const convs = ctx.socialV2?.conversations;
+      if (convs && typeof convs.values === 'function') {
+        for (const st of convs.values()) {
+          if (!st || !Array.isArray(st.wakeTimes)) continue;
+          const cnt = st.wakeTimes.filter((t) => nowMs - Number(t) < 3_600_000).length;
+          if (cnt > 0) {
+            activeSessions += 1;
+            usedTotal += cnt;
+            if (cnt > usedMax) usedMax = cnt;
+          }
+        }
+      }
+      const wakeHourly = {
+        usedMax,
+        usedTotal,
+        activeSessions,
+        limit: Number(ctx.cfg.socialV2?.wake?.maxWakePerHour) || 0,
+      };
+      const slang = {
+        enabled: ctx.cfg.slang?.enabled === true,
+        autoExtract: ctx.cfg.slang?.autoExtract === true,
+        autoResearch: ctx.cfg.slang?.autoResearch === true,
+      };
+      sendJson({ ok: true, config: ctx.cfg.socialV2 ?? {}, maxConcurrentTurns, slang, wakeHourly });
       return true;
     }
     if (req.method === 'POST' && url.pathname === '/api/socialV2/config') {
@@ -266,6 +326,8 @@ export function createSocialV2CoreRoutes(ctx) {
       const fileV2 = isPlainObj(file.socialV2) ? file.socialV2 : null;
       const current = mergeBaseSocialV2(ctx.cfg.socialV2, fileV2);
       const merged = { ...current, ...body };
+      delete merged.forceSyncSessions;
+      delete merged.maxConcurrentTurns;
       // 子对象必须是非 null 对象；null/数组/基本类型会覆盖默认值导致工具开关被绕过，这里直接保留当前值。
       for (const sub of SOCIAL_V2_SUB_OBJECTS) {
         if (body[sub] !== undefined && !isPlainObj(body[sub])) {
@@ -317,7 +379,7 @@ export function createSocialV2CoreRoutes(ctx) {
         }
       }
       // wake：数值与字符串数组归一化
-      if (body.wake && typeof body.wake === 'object') {
+      if (isPlainObj(body.wake)) {
         merged.wake = { ...(current.wake ?? {}), ...body.wake };
         for (const k of ['sleepMinMs', 'sleepMaxMs', 'recommendedSleepMinMs', 'recommendedSleepMaxMs', 'recommendedProbability', 'batchWindowMs', 'directBatchWindowMs', 'messageMergeWaitMs', 'messageMergeMaxWaitMs', 'maxWakePerMinute', 'maxWakePerHour', 'noActionLimit', 'maxWakeConfigReminders', 'preSleepWaitMs']) {
           if (merged.wake[k] !== undefined) {
@@ -340,10 +402,16 @@ export function createSocialV2CoreRoutes(ctx) {
         if (merged.wake.lockAgentWakeOverride !== undefined) merged.wake.lockAgentWakeOverride = merged.wake.lockAgentWakeOverride !== false;
         if (merged.wake.participationHintEnabled !== undefined) merged.wake.participationHintEnabled = merged.wake.participationHintEnabled !== false;
         if (merged.wake.proactiveHintEnabled !== undefined) merged.wake.proactiveHintEnabled = merged.wake.proactiveHintEnabled !== false;
+        if (merged.wake.chineseThinkingEnabled !== undefined) merged.wake.chineseThinkingEnabled = merged.wake.chineseThinkingEnabled !== false;
         merged.wake.sessionHintOverrides = normalizeSessionHintOverridesMap(
           body.wake.sessionHintOverrides !== undefined
             ? body.wake.sessionHintOverrides
             : (current.wake?.sessionHintOverrides ?? ctx.cfg.socialV2?.wake?.sessionHintOverrides),
+        );
+        merged.wake.sessionWakeOverrides = normalizeSessionWakeOverridesMap(
+          body.wake.sessionWakeOverrides !== undefined
+            ? body.wake.sessionWakeOverrides
+            : (current.wake?.sessionWakeOverrides ?? ctx.cfg.socialV2?.wake?.sessionWakeOverrides),
         );
         if (merged.wake.recommendedDefaultInfinite !== undefined) merged.wake.recommendedDefaultInfinite = merged.wake.recommendedDefaultInfinite === true;
         if (merged.wake.recommendedPoke !== undefined) merged.wake.recommendedPoke = merged.wake.recommendedPoke === true;
@@ -354,7 +422,7 @@ export function createSocialV2CoreRoutes(ctx) {
         if (merged.wake.recommendedHint !== undefined) merged.wake.recommendedHint = String(merged.wake.recommendedHint ?? '');
       }
       // send：数值归一化
-      if (body.send && typeof body.send === 'object') {
+      if (isPlainObj(body.send)) {
         merged.send = { ...(current.send ?? {}), ...body.send };
         for (const k of ['burstMaxMessages', 'burstIntervalMinMs', 'burstIntervalMaxMs', 'longGapProbability', 'longGapMinMs', 'longGapMaxMs', 'maxSendPerMinute', 'maxSendPerHour', 'maxMessageChars', 'maxGapMs', 'gapBaseMs', 'gapPerCharMs']) {
           if (merged.send[k] !== undefined) {
@@ -369,7 +437,7 @@ export function createSocialV2CoreRoutes(ctx) {
         if (merged.send.recommendedHint !== undefined) merged.send.recommendedHint = String(merged.send.recommendedHint ?? '');
       }
       // wait：数值归一化
-      if (body.wait && typeof body.wait === 'object') {
+      if (isPlainObj(body.wait)) {
         merged.wait = { ...(current.wait ?? {}), ...body.wait };
         for (const k of ['defaultMs', 'minMs', 'maxMs', 'defaultQuietMs', 'minQuietAfterNewMs']) {
           if (merged.wait[k] !== undefined) {
@@ -379,7 +447,7 @@ export function createSocialV2CoreRoutes(ctx) {
         }
       }
       // proactive：主动机会参数
-      if (body.proactive && typeof body.proactive === 'object') {
+      if (isPlainObj(body.proactive)) {
         merged.proactive = { ...(current.proactive ?? {}), ...body.proactive };
         for (const k of ['checkIntervalMinMs', 'checkIntervalMaxMs', 'idleThresholdMs', 'probability']) {
           if (merged.proactive[k] !== undefined) {
@@ -394,7 +462,7 @@ export function createSocialV2CoreRoutes(ctx) {
         if (merged.proactive.probability !== undefined) merged.proactive.probability = Math.min(1, Math.max(0, Number(merged.proactive.probability) || 0));
       }
       // sticker：表情包体系参数归一化
-      if (body.sticker && typeof body.sticker === 'object') {
+      if (isPlainObj(body.sticker)) {
         merged.sticker = { ...(current.sticker ?? {}), ...body.sticker };
         if (merged.sticker.enabled !== undefined) merged.sticker.enabled = merged.sticker.enabled === true;
         for (const k of ['syncTtlMs', 'maxListCount', 'promptMaxStickers']) {
@@ -407,13 +475,14 @@ export function createSocialV2CoreRoutes(ctx) {
         if (merged.sticker.promptMaxStickers !== undefined) merged.sticker.promptMaxStickers = Math.min(30, Math.max(1, merged.sticker.promptMaxStickers));
         if (merged.sticker.includeInPrompt !== undefined) merged.sticker.includeInPrompt = merged.sticker.includeInPrompt === true;
         if (merged.sticker.includeBuiltinStickers !== undefined) merged.sticker.includeBuiltinStickers = merged.sticker.includeBuiltinStickers === true;
+        if (merged.sticker.disabledPacks !== undefined) merged.sticker.disabledPacks = normalizeDisabledPacks(merged.sticker.disabledPacks);
         if (merged.sticker.sendProbability !== undefined) {
           merged.sticker.sendProbability = normalizeStickerSendProbability(
             merged.sticker.sendProbability,
             current.sticker?.sendProbability ?? 1,
           );
         }
-        if (body.sticker.collect && typeof body.sticker.collect === 'object') {
+        if (isPlainObj(body.sticker.collect)) {
           merged.sticker.collect = { ...(current.sticker?.collect ?? {}), ...body.sticker.collect };
           if (merged.sticker.collect.enabled !== undefined) merged.sticker.collect.enabled = merged.sticker.collect.enabled === true;
           for (const k of ['maxPerMinute', 'maxPerHour', 'maxRemarkChars']) {
@@ -422,10 +491,16 @@ export function createSocialV2CoreRoutes(ctx) {
               merged.sticker.collect[k] = Number.isFinite(n) ? Math.max(0, Math.round(n)) : current.sticker?.collect?.[k] ?? 0;
             }
           }
+        } else if (body.sticker.collect !== undefined) {
+          merged.sticker.collect = current.sticker?.collect ?? {};
         }
       }
+      // kaomoji：颜文字开关与发送频率归一化
+      if (isPlainObj(body.kaomoji)) {
+        merged.kaomoji = normalizeKaomojiConfig(body.kaomoji, current.kaomoji ?? DEFAULT_KAOMOJI_CONFIG);
+      }
       // feedback：数值/布尔归一化
-      if (body.feedback && typeof body.feedback === 'object') {
+      if (isPlainObj(body.feedback)) {
         merged.feedback = { ...(current.feedback ?? {}), ...body.feedback };
         if (merged.feedback.maxLength !== undefined) {
           const n = Number(merged.feedback.maxLength);
@@ -434,7 +509,7 @@ export function createSocialV2CoreRoutes(ctx) {
         if (merged.feedback.notifyOwnerOnError !== undefined) merged.feedback.notifyOwnerOnError = merged.feedback.notifyOwnerOnError === true;
       }
       // context：数值归一化
-      if (body.context && typeof body.context === 'object') {
+      if (isPlainObj(body.context)) {
         merged.context = { ...(current.context ?? {}), ...body.context };
         for (const k of ['recentLimit', 'unreadLimit', 'contextWindow']) {
           if (merged.context[k] !== undefined) {
@@ -448,21 +523,27 @@ export function createSocialV2CoreRoutes(ctx) {
         }
         if (merged.context.inlineWakeMessages !== undefined) merged.context.inlineWakeMessages = merged.context.inlineWakeMessages === true;
       }
-      if (body.repeatChain && typeof body.repeatChain === 'object') {
+      if (isPlainObj(body.repeatChain)) {
         merged.repeatChain = normalizeRepeatChainConfig({ ...(current.repeatChain ?? {}), ...body.repeatChain });
       }
-      if (body.longForward && typeof body.longForward === 'object') {
+      if (isPlainObj(body.longForward)) {
         merged.longForward = normalizeLongForwardConfig({ ...(current.longForward ?? {}), ...body.longForward });
       }
-      if (body.groupWelcome && typeof body.groupWelcome === 'object') {
+      if (isPlainObj(body.groupWelcome)) {
         merged.groupWelcome = normalizeGroupWelcomeConfig({ ...(current.groupWelcome ?? {}), ...body.groupWelcome });
       }
-      if (body.silenceJudge && typeof body.silenceJudge === 'object') {
+      if (isPlainObj(body.silenceJudge)) {
         merged.silenceJudge = ctx.silenceJudge.updateConfig({ ...(current.silenceJudge ?? {}), ...body.silenceJudge });
       }
       if (merged.enabled !== undefined) merged.enabled = merged.enabled === true;
       if (merged.provideRecommendations !== undefined) merged.provideRecommendations = merged.provideRecommendations === true;
       if (merged.agentPreset !== undefined) merged.agentPreset = String(merged.agentPreset ?? '');
+      if (body.activePreset !== undefined) {
+        const nextPreset = String(body.activePreset || '').trim();
+        merged.activePreset = VALID_SOCIAL_V2_PRESETS.has(nextPreset) ? nextPreset : '';
+      } else {
+        merged.activePreset = current.activePreset ?? ctx.cfg.socialV2?.activePreset ?? '';
+      }
       if (body.customPreset === undefined) {
         merged.customPreset = current.customPreset ?? ctx.cfg.socialV2?.customPreset ?? null;
       }
@@ -551,6 +632,50 @@ export function createSocialV2CoreRoutes(ctx) {
       });
       return true;
     }
+    if (req.method === 'POST' && url.pathname === '/api/socialV2/session-wake') {
+      const body = await readBody();
+      const canonical = canonicalSessionKey(body?.key);
+      if (!canonical) {
+        sendJson({ ok: false, error: 'key 格式应为 group:群号 或 private:QQ号' }, 400);
+        return true;
+      }
+      const rawPreset = body?.preset;
+      const nextPreset = (rawPreset === null || rawPreset === undefined || rawPreset === '' || rawPreset === 'inherit')
+        ? ''
+        : String(rawPreset).trim();
+      if (nextPreset && !VALID_SESSION_WAKE_PRESETS.has(nextPreset)) {
+        sendJson({ ok: false, error: `无效的活跃度预设: ${nextPreset}` }, 400);
+        return true;
+      }
+
+      const configFile = path.join(ctx.ROOT, 'config.json');
+      const file = ctx.readConfigObject(configFile);
+      const fileV2 = (file.socialV2 && typeof file.socialV2 === 'object' && !Array.isArray(file.socialV2)) ? file.socialV2 : {};
+      const currentWake = (fileV2.wake && typeof fileV2.wake === 'object' && !Array.isArray(fileV2.wake))
+        ? fileV2.wake
+        : ((ctx.cfg.socialV2?.wake && typeof ctx.cfg.socialV2.wake === 'object') ? ctx.cfg.socialV2.wake : {});
+      const baseOverrides = normalizeSessionWakeOverridesMap(
+        currentWake.sessionWakeOverrides ?? ctx.cfg.socialV2?.wake?.sessionWakeOverrides,
+      );
+      if (nextPreset) baseOverrides[canonical] = { preset: nextPreset };
+      else delete baseOverrides[canonical];
+
+      const nextWake = { ...currentWake, sessionWakeOverrides: baseOverrides };
+      file.socialV2 = { ...fileV2, wake: nextWake };
+      ctx.atomicWriteJson(configFile, file);
+      if (!ctx.cfg.socialV2 || typeof ctx.cfg.socialV2 !== 'object') ctx.cfg.socialV2 = {};
+      ctx.cfg.socialV2.wake = { ...(ctx.cfg.socialV2.wake ?? {}), sessionWakeOverrides: baseOverrides };
+
+      ctx.applySessionWakeOverrideNowV2?.(canonical);
+      ctx.log(`控制台：已更新会话 ${canonical} 活跃度预设 -> ${nextPreset || '跟随全局'}`);
+      sendJson({
+        ok: true,
+        key: canonical,
+        preset: nextPreset,
+        overrides: baseOverrides,
+      });
+      return true;
+    }
     if (req.method === 'POST' && url.pathname === '/api/socialV2/custom-preset') {
       const body = await readBody();
       const action = String(body?.action || 'save').trim();
@@ -559,12 +684,15 @@ export function createSocialV2CoreRoutes(ctx) {
       const fileV2 = (file.socialV2 && typeof file.socialV2 === 'object' && !Array.isArray(file.socialV2)) ? file.socialV2 : {};
 
       if (action === 'clear') {
-        file.socialV2 = { ...fileV2, customPreset: null };
+        const prevActive = fileV2.activePreset ?? ctx.cfg.socialV2?.activePreset ?? '';
+        const nextActive = prevActive === 'custom' ? '' : prevActive;
+        file.socialV2 = { ...fileV2, customPreset: null, activePreset: nextActive };
         ctx.atomicWriteJson(configFile, file);
         if (!ctx.cfg.socialV2 || typeof ctx.cfg.socialV2 !== 'object') ctx.cfg.socialV2 = {};
         ctx.cfg.socialV2.customPreset = null;
+        ctx.cfg.socialV2.activePreset = nextActive;
         ctx.log('控制台：已清空「自定义配置」预设快照');
-        sendJson({ ok: true, action: 'clear', customPreset: null });
+        sendJson({ ok: true, action: 'clear', customPreset: null, activePreset: nextActive });
         return true;
       }
 
@@ -576,6 +704,7 @@ export function createSocialV2CoreRoutes(ctx) {
         }
         const restoredV2 = mergeBaseSocialV2(ctx.cfg.socialV2, fileV2);
         const liveSessionHints = normalizeSessionHintOverridesMap(restoredV2.wake?.sessionHintOverrides);
+        const liveSessionWakes = normalizeSessionWakeOverridesMap(restoredV2.wake?.sessionWakeOverrides);
         for (const k of CUSTOM_PRESET_V2_KEYS) {
           if (snap.socialV2[k] === undefined) continue;
           const snapVal = clonePlainJson(snap.socialV2[k]);
@@ -594,8 +723,10 @@ export function createSocialV2CoreRoutes(ctx) {
         }
         if (isPlainObj(restoredV2.wake)) {
           restoredV2.wake.sessionHintOverrides = liveSessionHints;
+          restoredV2.wake.sessionWakeOverrides = liveSessionWakes;
         }
         restoredV2.customPreset = clonePlainJson(snap);
+        restoredV2.activePreset = 'custom';
         file.socialV2 = restoredV2;
         ctx.cfg.socialV2 = { ...(ctx.cfg.socialV2 ?? {}), ...restoredV2 };
 
@@ -639,12 +770,15 @@ export function createSocialV2CoreRoutes(ctx) {
 
       // action === 'save'（默认）
       const snapshot = buildCustomPresetSnapshot(file);
-      file.socialV2 = { ...fileV2, customPreset: snapshot };
+      const setActive = body?.setActive !== false;
+      const nextActive = setActive ? 'custom' : (fileV2.activePreset ?? ctx.cfg.socialV2?.activePreset ?? '');
+      file.socialV2 = { ...fileV2, customPreset: snapshot, activePreset: nextActive };
       ctx.atomicWriteJson(configFile, file);
       if (!ctx.cfg.socialV2 || typeof ctx.cfg.socialV2 !== 'object') ctx.cfg.socialV2 = {};
       ctx.cfg.socialV2.customPreset = clonePlainJson(snapshot);
+      ctx.cfg.socialV2.activePreset = nextActive;
       ctx.log('控制台：已将当前发言模式配置保存至「自定义配置」预设');
-      sendJson({ ok: true, action: 'save', customPreset: snapshot });
+      sendJson({ ok: true, action: 'save', customPreset: snapshot, activePreset: nextActive });
       return true;
     }
     if (req.method === 'GET' && url.pathname === '/api/socialV2/activity') {
@@ -895,8 +1029,8 @@ export function createSocialV2CoreRoutes(ctx) {
             };
           }
           const visibleEntries = typeof ctx.getVisibleStickerEntries === 'function'
-            ? ctx.getVisibleStickerEntries()
-            : filterStickerEntries(ctx.stickerEntries, { includeBuiltin: ctx.cfg.socialV2?.sticker?.includeBuiltinStickers !== false });
+            ? ctx.getVisibleStickerEntries(ctx.stickerEntries, key)
+            : filterStickerEntries(ctx.stickerEntries, { includeBuiltin: ctx.cfg.socialV2?.sticker?.includeBuiltinStickers !== false, currentKey: key });
           return {
             enabled: stickerAllowed,
             probability: stickerGate.probability,
@@ -907,6 +1041,15 @@ export function createSocialV2CoreRoutes(ctx) {
               })
               : '',
             strategy: ctx.cfg.socialV2?.sticker?.includeInPrompt !== false ? buildStickerStrategyHint(stickerGate.probability) : '',
+          };
+        })(),
+        kaomoji: (() => {
+          const kaomojiGate = evaluateKaomojiTurnGate(st, ctx.cfg.socialV2?.kaomoji);
+          return {
+            enabled: kaomojiGate.enabled,
+            allowed: kaomojiGate.allowed,
+            probability: kaomojiGate.probability,
+            hint: buildKaomojiPromptLine(kaomojiGate),
           };
         })(),
         // 语音库摘要：让 AI 一开始就知道有哪些语音可发（真发之前用 qq_list_voices 看详情）。
@@ -1144,7 +1287,7 @@ export function createSocialV2CoreRoutes(ctx) {
         next.maxWakePerHour = Math.min(200, Math.round(Number(current.maxWakePerHour)));
       }
       // 控制台档位锁定：禁止智能体在群聊里自己切回 active / anyMessage=true 或擅自调高随机概率导致 100% 参团刷屏。
-      if (req.headers['x-agent-token'] && ctx.cfg.socialV2?.wake?.lockAgentWakeOverride !== false && !key.startsWith('private:')) {
+      if (req.headers['x-agent-token'] && ctx.cfg.socialV2?.wake?.lockAgentWakeOverride !== false && !isPrivateSessionKey(key)) {
         if (next.mode === 'active') next.mode = 'diving';
         next.triggers.anyMessage = false;
         const recProb = Math.min(1, Math.max(0, Number(ctx.cfg.socialV2?.wake?.recommendedProbability ?? 0.05) || 0));
@@ -1168,7 +1311,7 @@ export function createSocialV2CoreRoutes(ctx) {
       // null/undefined/非法值统一清空，避免“null”被当成有效唤醒条件绕过防永眠。
       next.triggers.speakerIds = ctx.normalizeSpeakerIdsV2(next.triggers.speakerIds);
       // 私聊不适用“指定成员发言醒来”：清除以免误导/脏数据（私聊仍按原有逻辑每次消息都唤醒）。
-      if (key.startsWith('private:')) {
+      if (isPrivateSessionKey(key)) {
         next.triggers.speakerIds = [];
       }
       // 防止 AI 永眠：无限期潜水必须至少有一个可触发条件；
@@ -1198,6 +1341,33 @@ export function createSocialV2CoreRoutes(ctx) {
         }, 400);
         return true;
       }
+      const activeWakeOverride = typeof ctx.resolveSessionWakeOverrideV2 === 'function'
+        ? ctx.resolveSessionWakeOverrideV2(key)
+        : (() => {
+            const ck = canonicalSessionKey(key) || key;
+            const ovMap = normalizeSessionWakeOverridesMap(ctx.cfg?.socialV2?.wake?.sessionWakeOverrides);
+            return ovMap[ck] || null;
+          })();
+      if (req.headers['x-agent-token'] && activeWakeOverride) {
+        const markedCount = acknowledgeOnClose ? ctx.acknowledgeMessagesV2(st, throughSeq) : 0;
+        st.lastActionAt = Date.now();
+        st.preSleepWaitSatisfiedAt = 0;
+        st.preSleepWaitObservedAt = 0;
+        st.preSleepWaitAccumMs = 0;
+        ctx.saveSocialV2State();
+        ctx.wakeConfigUpdatedKeys.add(key);
+        ctx.wakeConfigMissCount.delete(key);
+        sendJson({
+          ok: true,
+          key,
+          lockedBySessionPreset: activeWakeOverride.preset,
+          wakeConfig: st.wakeConfig,
+          markedRead: markedCount,
+          note: `当前群已由管理员锁定分群预设（${activeWakeOverride.preset}），已保留原触发条件并完成标已读收尾`,
+        });
+        return true;
+      }
+
       const markedCount = acknowledgeOnClose ? ctx.acknowledgeMessagesV2(st, throughSeq) : 0;
       st.wakeConfig = next;
       st.wakeConfig.lastWakeAt = st.wakeConfig.lastWakeAt || 0;
@@ -1225,14 +1395,27 @@ export function createSocialV2CoreRoutes(ctx) {
     }
     if (req.method === 'GET' && url.pathname === '/api/socialV2/states') {
       const list = [];
+      const seenKeys = new Set();
       const nowTs = Date.now();
+      const addSeen = (k) => {
+        const s = String(k ?? '').trim();
+        if (!s) return;
+        seenKeys.add(s);
+        if (typeof ctx.canonicalV2Key === 'function') {
+          const ck = String(ctx.canonicalV2Key(s) || '').trim();
+          if (ck) seenKeys.add(ck);
+        }
+      };
       for (const [key, st] of ctx.socialV2.conversations) {
+        addSeen(key);
         const wakeTimes = Array.isArray(st.wakeTimes) ? st.wakeTimes : [];
         const wakesLastMinute = wakeTimes.filter((t) => nowTs - t < 60000).length;
         const wakesLastHour = wakeTimes.filter((t) => nowTs - t < 3600000).length;
+        const wakeOverride = typeof ctx.resolveSessionWakeOverrideV2 === 'function' ? ctx.resolveSessionWakeOverrideV2(key) : null;
         list.push({
           key,
           wakeConfig: st.wakeConfig,
+          sessionWakePreset: wakeOverride?.preset || '',
           unreadCount: st.unread.length,
           recentCount: st.recentMessages.length,
           lastWakeReason: st.lastWakeReason,
@@ -1244,9 +1427,72 @@ export function createSocialV2CoreRoutes(ctx) {
           postMuteWaitExplicitAt: Boolean(st.postMuteWaitExplicitAt),
         });
       }
+      // 重启桥接后尚未收到新消息的白名单群与已配置单群预设的群也需在监控列表可见，方便随时原地切换档位
+      const candidateGroupKeys = [];
+      const normalizeAllowGroup = (raw) => {
+        const s = String(raw ?? '').trim();
+        if (!s || s === '*') return '';
+        let m = /^(qq|wechat):group:(\S+)$/i.exec(s);
+        if (m) return `${m[1].toLowerCase()}:group:${m[2]}`;
+        m = /^(qq|wechat):(\d+)$/i.exec(s);
+        if (m) return `${m[1].toLowerCase()}:group:${m[2]}`;
+        m = /^group:(\S+)$/i.exec(s);
+        const bareId = m ? m[1] : (/^\d+$/.test(s) ? s : '');
+        if (!bareId) return '';
+        const cand = typeof ctx.canonicalV2Key === 'function'
+          ? String(ctx.canonicalV2Key(`group:${bareId}`) || '').trim()
+          : '';
+        if (/^(?:qq|wechat):group:/i.test(cand)) return cand;
+        return `qq:group:${bareId}`;
+      };
+      for (const g of (Array.isArray(ctx.cfg?.allow?.groups) ? ctx.cfg.allow.groups : [])) {
+        const gk = normalizeAllowGroup(g);
+        if (gk) candidateGroupKeys.push(gk);
+      }
+      const overridesObj = ctx.cfg.socialV2?.wake?.sessionWakeOverrides;
+      if (overridesObj && typeof overridesObj === 'object') {
+        for (const rawK of Object.keys(overridesObj)) {
+          const ck = typeof ctx.canonicalV2Key === 'function'
+            ? String(ctx.canonicalV2Key(rawK) || '').trim()
+            : String(rawK || '').trim();
+          if (/^(?:(?:qq|wechat):)?group:\S+$/i.test(ck)) candidateGroupKeys.push(ck);
+        }
+      }
+      for (const gKey of candidateGroupKeys) {
+        if (seenKeys.has(gKey)) continue;
+        addSeen(gKey);
+        const wakeOverride = typeof ctx.resolveSessionWakeOverrideV2 === 'function' ? ctx.resolveSessionWakeOverrideV2(gKey) : null;
+        const wakeConfig = typeof ctx.defaultWakeConfigV2 === 'function'
+          ? ctx.defaultWakeConfigV2(gKey)
+          : {
+              mode: 'diving',
+              triggers: {
+                atMention: true,
+                nameMention: true,
+                poke: true,
+                probability: Number(ctx.cfg.socialV2?.wake?.recommendedProbability ?? 0.05) || 0,
+              },
+            };
+        list.push({
+          key: gKey,
+          wakeConfig,
+          sessionWakePreset: wakeOverride?.preset || '',
+          unreadCount: 0,
+          recentCount: 0,
+          lastWakeReason: '',
+          lastAiReplyAt: 0,
+          noActionCount: 0,
+          wakesLastMinute: 0,
+          wakesLastHour: 0,
+          mutedUntil: 0,
+          postMuteWaitExplicitAt: false,
+          idle: true,
+        });
+      }
       sendJson({
         ok: true,
         conversations: list,
+        sessionWakeOverrides: ctx.cfg.socialV2?.wake?.sessionWakeOverrides || {},
         limits: {
           maxWakePerMinute: Number(ctx.cfg.socialV2?.wake?.maxWakePerMinute) || 0,
           maxWakePerHour: Number(ctx.cfg.socialV2?.wake?.maxWakePerHour) || 0,
@@ -1259,9 +1505,13 @@ export function createSocialV2CoreRoutes(ctx) {
     if (req.method === 'POST' && url.pathname === '/api/socialV2/wake-quota-reset') {
       const body = await readBody();
       const key = String(body?.key ?? '').trim();
-      const st = ctx.socialV2.conversations.get(key);
+      let st = ctx.socialV2.conversations.get(key);
+      if (!st && typeof ctx.canonicalV2Key === 'function') {
+        const ck = String(ctx.canonicalV2Key(key) || '').trim();
+        if (ck) st = ctx.socialV2.conversations.get(ck);
+      }
       if (!st) {
-        sendJson({ ok: false, error: `未找到会话 ${key}` }, 404);
+        sendJson({ ok: true, key, alreadyZero: true });
         return true;
       }
       st.wakeTimes = [];
@@ -1280,15 +1530,15 @@ export function createSocialV2CoreRoutes(ctx) {
       const reason = String(body.reason ?? 'admin').trim() || 'admin';
       if (!key) { sendJson({ ok: false, error: 'key 不能为空' }, 400); return true; }
       if (ctx.currentMode !== 'reserved2') { sendJson({ ok: false, error: '该接口仅 reserved2 模式可用' }, 403); return true; }
-      const keyMatch = /^(group|private):(\d+)$/.exec(key);
-      if (!keyMatch) { sendJson({ ok: false, error: 'key 格式应为 group:群号 或 private:QQ号' }, 400); return true; }
-      const kind = keyMatch[1];
-      const id = Number(keyMatch[2]);
-      if (!Number.isFinite(id) || id <= 0 || !ctx.modeAllowed(key, kind, id, ctx.cfg, ctx.currentMode)) {
+      const target = validateRouteSessionTarget(key, body.platform ?? body.channel, ctx);
+      if (!target.ok) { sendJson({ ok: false, error: target.error }, target.status); return true; }
+      const { kind, id, platform } = target;
+      const resolvedKey = target.key || key;
+      if (!ctx.modeAllowed(resolvedKey, kind, id, ctx.cfg, ctx.currentMode, platform)) {
         sendJson({ ok: false, error: '目标不在当前模式允许范围内' }, 403);
         return true;
       }
-      const st = ctx.getSocialV2State(key);
+      const st = ctx.getSocialV2State(resolvedKey);
       if (st.pendingWakeTimer) {
         clearTimeout(st.pendingWakeTimer);
         st.pendingWakeTimer = null;
@@ -1304,9 +1554,9 @@ export function createSocialV2CoreRoutes(ctx) {
       // 等一个可能卡几十秒的模型回合），但必须挂 catch。裸调用一旦 reject 就是
       // unhandledRejection：Node 会打警告甚至按配置退出进程，而 HTTP 那边已经回了 {ok:true}，
       // 表面上"唤醒成功"，实际上谁也不知道它失败了。
-      void ctx.sendWakePromptV2(key, effectiveReason).catch((error) => ctx.log(`[reserved2] 手动唤醒异常 ${key}:`, error?.message ?? error));
-      ctx.log(`控制台：手动唤醒 ${key}（${effectiveReason}${firstWake && reason !== effectiveReason ? `，首次唤醒，请求原因 ${reason} 已升级为 bootstrap` : ''}）`);
-      sendJson({ ok: true, key, reason: effectiveReason, requestedReason: reason, firstWake });
+      void ctx.sendWakePromptV2(resolvedKey, effectiveReason).catch((error) => ctx.log(`[reserved2] 手动唤醒异常 ${resolvedKey}:`, error?.message ?? error));
+      ctx.log(`控制台：手动唤醒 ${resolvedKey}（${effectiveReason}${firstWake && reason !== effectiveReason ? `，首次唤醒，请求原因 ${reason} 已升级为 bootstrap` : ''}）`);
+      sendJson({ ok: true, key: resolvedKey, reason: effectiveReason, requestedReason: reason, firstWake });
       return true;
     }
     // 操作者预写的「会话初始提示词」：控制台专用（AI 既读不到也改不了 —— adminOnlyV2Paths）。
@@ -1367,7 +1617,8 @@ export function createSocialV2CoreRoutes(ctx) {
     }
     if (req.method === 'POST' && url.pathname === '/api/socialV2/send-burst') {
       const body = await readBody();
-      const key = String(body.key ?? '').trim();
+      const rawKey = String(body.key ?? '').trim();
+      const key = typeof ctx.canonicalV2Key === 'function' ? (ctx.canonicalV2Key(rawKey) || rawKey) : rawKey;
       let rawMessages = body.messages;
       if (typeof rawMessages === 'string') {
         const trimmed = rawMessages.trim();
@@ -1385,10 +1636,11 @@ export function createSocialV2CoreRoutes(ctx) {
           } catch {}
         }
       }
-      const messages = Array.isArray(rawMessages)
+      let messages = Array.isArray(rawMessages)
         ? rawMessages.map((m) => String(m ?? '').trim()).filter(Boolean)
         : (typeof rawMessages === 'string' ? [String(rawMessages).trim()].filter(Boolean) : []);
       const replyToMessageId = body.replyToMessageId;
+      const optKaomoji = typeof body.kaomoji === 'string' ? body.kaomoji.trim() : '';
       if (replyToMessageId !== undefined && replyToMessageId !== null && String(replyToMessageId).trim() !== '') {
         sendJson({ ok: false, error: 'qq_send_burst 暂不支持引用，请使用 qq_reply' }, 400);
         return true;
@@ -1410,20 +1662,23 @@ export function createSocialV2CoreRoutes(ctx) {
         return true;
       }
       if (!req.headers['x-agent-token']) { sendJson({ ok: false, error: 'reserved2 模式发送必须携带 agent token' }, 403); return true; }
-      const keyMatch = /^(group|private):(\d+)$/.exec(key);
-      if (!keyMatch) {
-        sendJson({ ok: false, error: 'key 格式应为 group:群号 或 private:QQ号' }, 400);
+      const target = validateRouteSessionTarget(key, body.platform ?? body.channel, ctx);
+      if (!target.ok) {
+        sendJson({ ok: false, error: target.error }, target.status);
         return true;
       }
-      const kind = keyMatch[1];
-      const id = Number(keyMatch[2]);
-      if (!Number.isFinite(id) || id <= 0 || !ctx.modeAllowed(key, kind, id, ctx.cfg, ctx.currentMode)) {
+      const { kind, id, platform } = target;
+      if (!ctx.modeAllowed(key, kind, id, ctx.cfg, ctx.currentMode, platform)) {
         sendJson({ ok: false, error: '目标不在当前模式允许范围内' }, 403);
         return true;
       }
       if (ctx.shouldBlockSilentReply(key)) {
         sendJson({ ok: false, error: '静默模式已开启，当前不允许发送' }, 403);
         return true;
+      }
+      if (kind === 'group') {
+        const pText = ctx.botPermissions.evaluate({ action: 'sendText', actorRole: 'autonomous', groupId: String(id), sessionKey: key, commit: true });
+        if (!pText.allowed) { sendJson({ ok: false, error: pText.reason }, 403); return true; }
       }
       const sendCfg = ctx.cfg.socialV2?.send ?? {};
       const maxMsgs = Math.max(1, Number(sendCfg.burstMaxMessages) || 8);
@@ -1443,6 +1698,30 @@ export function createSocialV2CoreRoutes(ctx) {
         }
       }
       const st = ctx.getSocialV2State(key);
+      const kaomojiCfg = normalizeKaomojiConfig(ctx.cfg.socialV2?.kaomoji ?? DEFAULT_KAOMOJI_CONFIG);
+      let kaomojiApplied = '';
+      let kaomojiSkippedByProbability = false;
+      if (!kaomojiCfg.enabled) {
+        messages = messages.map((m) => {
+          const stripped = stripKaomojiFromText(m);
+          return stripped || m;
+        });
+      } else if (optKaomoji && messages.length > 0) {
+        const kaomojiGate = evaluateKaomojiTurnGate(st, kaomojiCfg);
+        if (!kaomojiGate.allowed) {
+          kaomojiSkippedByProbability = true;
+        } else {
+          const picked = pickKaomojiSample(optKaomoji);
+          if (picked) {
+            const lastIdx = messages.length - 1;
+            const lastText = messages[lastIdx];
+            if (!lastText.includes(picked) && (lastText.length + 1 + picked.length) <= maxChars) {
+              messages[lastIdx] = `${lastText} ${picked}`;
+              kaomojiApplied = picked;
+            }
+          }
+        }
+      }
       const now = Date.now();
       try {
         const maxPerMinute = Number(sendCfg.maxSendPerMinute) || 0;
@@ -1490,7 +1769,8 @@ export function createSocialV2CoreRoutes(ctx) {
     }
     if (req.method === 'POST' && url.pathname === '/api/socialV2/send-message') {
       const body = await readBody();
-      const key = String(body.key ?? '').trim();
+      const rawKey = String(body.key ?? '').trim();
+      const key = typeof ctx.canonicalV2Key === 'function' ? (ctx.canonicalV2Key(rawKey) || rawKey) : rawKey;
       let rawMessages = body.messages;
       if (typeof rawMessages === 'string') {
         const trimmed = rawMessages.trim();
@@ -1510,11 +1790,12 @@ export function createSocialV2CoreRoutes(ctx) {
         }
       }
       const isRawString = typeof rawMessages === 'string';
-      const messages = Array.isArray(rawMessages)
+      let messages = Array.isArray(rawMessages)
         ? rawMessages.map((m) => String(m ?? '').trim()).filter(Boolean)
         : (isRawString ? [String(rawMessages).trim()].filter(Boolean) : []);
       const replyToMessageId = body.replyToMessageId;
       const atUserId = body.atUserId ?? null;
+      const optKaomoji = typeof body.kaomoji === 'string' ? body.kaomoji.trim() : '';
       // 二代不再按空格自动分条：字符串就是一条消息，数组模式原样使用调用方间隔。
       // 旧写法是 `(isRawString && messages.length > 1) ? 'auto' : ...` —— 上面 messages 的构造
       // 保证 isRawString 为真时 length 恒为 1，这个分支永远不可达，留着只会让人以为
@@ -1536,11 +1817,10 @@ export function createSocialV2CoreRoutes(ctx) {
       if (req.headers['x-agent-token'] && !ctx.v2ToolEnabled('sendMessage')) { sendJson({ ok: false, error: '工具未启用：qq_send_message' }, 403); return true; }
       if (ctx.currentMode !== 'reserved2') { sendJson({ ok: false, error: '该接口仅 reserved2 模式可用' }, 403); return true; }
       if (!req.headers['x-agent-token']) { sendJson({ ok: false, error: 'reserved2 模式发送必须携带 agent token' }, 403); return true; }
-      const keyMatch = /^(group|private):(\d+)$/.exec(key);
-      if (!keyMatch) { sendJson({ ok: false, error: 'key 格式应为 group:群号 或 private:QQ号' }, 400); return true; }
-      const kind = keyMatch[1];
-      const id = Number(keyMatch[2]);
-      if (!Number.isFinite(id) || id <= 0 || !ctx.modeAllowed(key, kind, id, ctx.cfg, ctx.currentMode)) {
+      const target = validateRouteSessionTarget(key, body.platform ?? body.channel, ctx);
+      if (!target.ok) { sendJson({ ok: false, error: target.error }, target.status); return true; }
+      const { kind, id, platform } = target;
+      if (!ctx.modeAllowed(key, kind, id, ctx.cfg, ctx.currentMode, platform)) {
         sendJson({ ok: false, error: '目标不在当前模式允许范围内' }, 403);
         return true;
       }
@@ -1573,9 +1853,41 @@ export function createSocialV2CoreRoutes(ctx) {
           return true;
         }
       }
+      if (kind === 'group') {
+        const pText = ctx.botPermissions.evaluate({ action: 'sendText', actorRole: 'autonomous', groupId: String(id), sessionKey: key, commit: true });
+        if (!pText.allowed) { sendJson({ ok: false, error: pText.reason }, 403); return true; }
+        if (atUserId) {
+          const pAt = ctx.botPermissions.evaluate({ action: 'atMention', actorRole: 'autonomous', groupId: String(id), atCount: 1, sessionKey: key, commit: true });
+          if (!pAt.allowed) { sendJson({ ok: false, error: pAt.reason }, 403); return true; }
+        }
+      }
       const delays = ctx.computeGapsV2(messages, gapMode, gapMs, gaps, sendCfg);
       // 先做发送频率检查并预占额度，再解析引用目标，避免未限流的引用查询打爆 OneBot。
       const st = ctx.getSocialV2State(key);
+      const kaomojiCfg = normalizeKaomojiConfig(ctx.cfg.socialV2?.kaomoji ?? DEFAULT_KAOMOJI_CONFIG);
+      let kaomojiApplied = '';
+      let kaomojiSkippedByProbability = false;
+      if (!kaomojiCfg.enabled) {
+        messages = messages.map((m) => {
+          const stripped = stripKaomojiFromText(m);
+          return stripped || m;
+        });
+      } else if (optKaomoji && messages.length > 0) {
+        const kaomojiGate = evaluateKaomojiTurnGate(st, kaomojiCfg);
+        if (!kaomojiGate.allowed) {
+          kaomojiSkippedByProbability = true;
+        } else {
+          const picked = pickKaomojiSample(optKaomoji);
+          if (picked) {
+            const lastIdx = messages.length - 1;
+            const lastText = messages[lastIdx];
+            if (!lastText.includes(picked) && (lastText.length + 1 + picked.length) <= maxChars) {
+              messages[lastIdx] = `${lastText} ${picked}`;
+              kaomojiApplied = picked;
+            }
+          }
+        }
+      }
       const now = Date.now();
       const maxPerMinute = Number(sendCfg.maxSendPerMinute) || 0;
       const maxPerHour = Number(sendCfg.maxSendPerHour) || 0;
@@ -1588,18 +1900,10 @@ export function createSocialV2CoreRoutes(ctx) {
       // 先预占发送额度，避免并发绕过限频
       for (let i = 0; i < messages.length; i++) st.sendTimes.push(now);
       if (st.sendTimes.length > 500) st.sendTimes = st.sendTimes.slice(-500);
-      if (kind === 'group') {
-        const pText = ctx.botPermissions.evaluate({ action: 'sendText', actorRole: 'autonomous', groupId: String(id), sessionKey: key, commit: true });
-        if (!pText.allowed) { sendJson({ ok: false, error: pText.reason }, 403); return true; }
-        if (atUserId) {
-          const pAt = ctx.botPermissions.evaluate({ action: 'atMention', actorRole: 'autonomous', groupId: String(id), atCount: 1, sessionKey: key, commit: true });
-          if (!pAt.allowed) { sendJson({ ok: false, error: pAt.reason }, 403); return true; }
-        }
-      }
       let quotedInfo = null;
       let actualReplyToMessageId = replyToMessageId;
       if (replyToMessageId !== undefined && replyToMessageId !== null && String(replyToMessageId).trim() !== '') {
-        const resolved = await ctx.resolveReplyTargetV2(st, kind, id, String(replyToMessageId).trim());
+        const resolved = await ctx.resolveReplyTargetV2(st, kind, id, String(replyToMessageId).trim(), platform);
         if (!resolved) {
           // 引用解析失败：回滚已预占的发送额度
           for (let i = 0; i < messages.length; i++) {
@@ -1650,7 +1954,6 @@ export function createSocialV2CoreRoutes(ctx) {
               });
               const rLim = Number(ctx.cfg.socialV2?.context?.recentLimit) || 100;
               if (st.recentMessages.length > rLim) st.recentMessages.splice(0, st.recentMessages.length - rLim);
-              st.sendTimes.push(Date.now());
             } catch (sErr) {
               ctx.log(`[reserved2] qq_send_message 附带表情 ${optStickerId} 发送失败: ${sErr?.message ?? sErr}`);
             }
@@ -1744,6 +2047,8 @@ export function createSocialV2CoreRoutes(ctx) {
           quoted: quotedInfo,
           ...(sentStickerEntry ? { sticker: sentStickerEntry } : {}),
           ...(stickerSkippedByProbability ? { stickerSkippedByProbability: true, stickerProbability: stickerGateProb } : {}),
+          ...(kaomojiApplied ? { kaomoji: kaomojiApplied } : {}),
+          ...(kaomojiSkippedByProbability ? { kaomojiSkippedByProbability: true, kaomojiProbability: kaomojiCfg.sendProbability } : {}),
           ...(affectionApplied ? {
             affection: {
               ok: affectionApplied.ok,
@@ -1796,11 +2101,10 @@ export function createSocialV2CoreRoutes(ctx) {
       if (!ctx.v2SessionAllowed(key)) { sendJson({ ok: false, error: '目标不在当前模式允许范围内' }, 403); return true; }
       if (!ctx.v2ToolEnabled('sendPoke')) { sendJson({ ok: false, error: '工具未启用：qq_send_poke' }, 403); return true; }
       if (ctx.socialV2.paused) { sendJson({ ok: false, error: '二代 AI 已暂停，不能发送拍一拍' }, 403); return true; }
-      const keyMatch = /^(group|private):(\d+)$/.exec(key);
-      if (!keyMatch) { sendJson({ ok: false, error: 'key 格式应为 group:群号 或 private:QQ号' }, 400); return true; }
-      const kind = keyMatch[1];
-      const id = Number(keyMatch[2]);
-      if (!Number.isFinite(id) || id <= 0 || !ctx.modeAllowed(key, kind, id, ctx.cfg, ctx.currentMode)) {
+      const target = validateRouteSessionTarget(key, body.platform ?? body.channel, ctx);
+      if (!target.ok) { sendJson({ ok: false, error: target.error }, target.status); return true; }
+      const { kind, id, platform } = target;
+      if (!ctx.modeAllowed(key, kind, id, ctx.cfg, ctx.currentMode, platform)) {
         sendJson({ ok: false, error: '当前模式不允许操作该会话' }, 403);
         return true;
       }
@@ -1816,7 +2120,7 @@ export function createSocialV2CoreRoutes(ctx) {
       const sendGuard = ctx.captureSendGuard(key, { ai: true });
       // 群聊必须确认目标确实是本群成员（私聊天然只有双方，无需校验）。
       if (kind === 'group') {
-        const memberError = await ctx.assertGroupMember(id, targetUserId);
+        const memberError = await ctx.assertGroupMember(id, targetUserId, platform);
         if (memberError) { sendJson({ ok: false, error: memberError }, 403); return true; }
       }
       if (kind === 'group') {
@@ -1845,11 +2149,12 @@ export function createSocialV2CoreRoutes(ctx) {
           blocked.statusCode = 403;
           throw blocked;
         }
+        const targetBot = ctx.getBotForKey ? ctx.getBotForKey(key) : ctx.bot;
         if (kind === 'group') {
-          await ctx.bot.raw('group_poke', { group_id: id, user_id: Number(targetUserId) });
+          await targetBot.raw('group_poke', { group_id: id, user_id: Number(targetUserId) });
         } else {
           // 私聊拍一拍：send_poke 自动路由到当前私聊对象
-          await ctx.bot.raw('send_poke', { user_id: id });
+          await targetBot.raw('send_poke', { user_id: id });
         }
         st.lastActionAt = now;
         st.lastAiReplyAt = now;
@@ -1907,11 +2212,10 @@ export function createSocialV2CoreRoutes(ctx) {
       if (!ctx.v2ToolEnabled('reactEmoji')) { sendJson({ ok: false, error: '工具未启用：qq_react_emoji' }, 403); return true; }
       if (ctx.socialV2.paused) { sendJson({ ok: false, error: '二代 AI 已暂停，不能贴表情' }, 403); return true; }
       if (!/^\d+$/.test(emojiId)) { sendJson({ ok: false, error: 'emojiId 必须是正整数表情 ID 或 Unicode 码点' }, 400); return true; }
-      const keyMatch = /^(group|private):(\d+)$/.exec(key);
-      if (!keyMatch) { sendJson({ ok: false, error: 'key 格式应为 group:群号 或 private:QQ号' }, 400); return true; }
-      const kind = keyMatch[1];
-      const id = Number(keyMatch[2]);
-      if (!Number.isFinite(id) || id <= 0 || !ctx.modeAllowed(key, kind, id, ctx.cfg, ctx.currentMode)) {
+      const target = validateRouteSessionTarget(key, body.platform ?? body.channel, ctx);
+      if (!target.ok) { sendJson({ ok: false, error: target.error }, target.status); return true; }
+      const { kind, id, platform } = target;
+      if (!ctx.modeAllowed(key, kind, id, ctx.cfg, ctx.currentMode, platform)) {
         sendJson({ ok: false, error: '当前模式不允许操作该会话' }, 403);
         return true;
       }
@@ -1932,17 +2236,19 @@ export function createSocialV2CoreRoutes(ctx) {
       const sendCfg = ctx.cfg.socialV2?.send ?? {};
       const maxPerMinute = Number(sendCfg.maxSendPerMinute) || 0;
       const maxPerHour = Number(sendCfg.maxSendPerHour) || 0;
-      const recentMinute = (st.sendTimes || []).filter((t) => now - t < 60000).length;
-      const recentHour = (st.sendTimes || []).filter((t) => now - t < 3600000).length;
+      if (!Array.isArray(st.reactionTimes)) st.reactionTimes = [];
+      const recentMinute = st.reactionTimes.filter((t) => now - t < 60000).length;
+      const recentHour = st.reactionTimes.filter((t) => now - t < 3600000).length;
       if ((maxPerMinute > 0 && recentMinute + 1 > maxPerMinute) || (maxPerHour > 0 && recentHour + 1 > maxPerHour)) {
         sendJson({ ok: false, error: '互动频率超限，请稍后再试' }, 429);
         return true;
       }
-      st.sendTimes.push(now);
-      if (st.sendTimes.length > 500) st.sendTimes = st.sendTimes.slice(-500);
+      st.reactionTimes.push(now);
+      if (st.reactionTimes.length > 200) st.reactionTimes = st.reactionTimes.slice(-200);
       try {
         sendGuard();
-        await ctx.withTimeout(ctx.bot.setMsgEmojiLike(targetMsgId, emojiId, setLike), 15000, '贴表情回应');
+        const targetBot = ctx.getBotForKey ? ctx.getBotForKey(key) : ctx.bot;
+        await ctx.withTimeout(targetBot.setMsgEmojiLike(targetMsgId, emojiId, setLike), 15000, '贴表情回应');
         st.lastActionAt = now;
         st.wakeConfig.noActionCount = 0;
         ctx.saveSocialV2State();
@@ -1950,8 +2256,8 @@ export function createSocialV2CoreRoutes(ctx) {
         ctx.appendActivity(`${key} [reserved2] 贴表情回应：msg=${targetMsgId} emoji=${emojiId}`);
         sendJson({ ok: true, key, messageId: targetMsgId, emojiId, set: setLike });
       } catch (error) {
-        const idx = st.sendTimes.indexOf(now);
-        if (idx >= 0) st.sendTimes.splice(idx, 1);
+        const idx = st.reactionTimes.indexOf(now);
+        if (idx >= 0) st.reactionTimes.splice(idx, 1);
         const rawMsg = String(error?.message ?? error ?? '');
         const unsupported = /unsupported|unknown action|not found|404|未实现|不支持/i.test(rawMsg);
         const hintMsg = unsupported
@@ -1973,11 +2279,10 @@ export function createSocialV2CoreRoutes(ctx) {
       if (!ctx.v2SessionAllowed(key)) { sendJson({ ok: false, error: '目标不在当前模式允许范围内' }, 403); return true; }
       if (!ctx.v2ToolEnabled('recallMessage')) { sendJson({ ok: false, error: '工具未启用：qq_recall_message' }, 403); return true; }
       if (ctx.socialV2.paused) { sendJson({ ok: false, error: '二代 AI 已暂停，不能撤回消息' }, 403); return true; }
-      const keyMatch = /^(group|private):(\d+)$/.exec(key);
-      if (!keyMatch) { sendJson({ ok: false, error: 'key 格式应为 group:群号 或 private:QQ号' }, 400); return true; }
-      const kind = keyMatch[1];
-      const id = Number(keyMatch[2]);
-      if (!Number.isFinite(id) || id <= 0 || !ctx.modeAllowed(key, kind, id, ctx.cfg, ctx.currentMode)) {
+      const target = validateRouteSessionTarget(key, body.platform ?? body.channel, ctx);
+      if (!target.ok) { sendJson({ ok: false, error: target.error }, target.status); return true; }
+      const { kind, id, platform } = target;
+      if (!ctx.modeAllowed(key, kind, id, ctx.cfg, ctx.currentMode, platform)) {
         sendJson({ ok: false, error: '当前模式不允许操作该会话' }, 403);
         return true;
       }
@@ -1999,7 +2304,8 @@ export function createSocialV2CoreRoutes(ctx) {
       const sendGuard = ctx.captureSendGuard(key, { ai: true });
       try {
         sendGuard();
-        await ctx.withTimeout(ctx.bot.deleteMsg(targetMsgId), 15000, '撤回消息');
+        const targetBot = ctx.getBotForKey ? ctx.getBotForKey(key) : ctx.bot;
+        await ctx.withTimeout(targetBot.deleteMsg(targetMsgId), 15000, '撤回消息');
         if (selfSeqMatch) {
           selfSeqMatch.recalled = true;
           if (selfSeqMatch.text && !String(selfSeqMatch.text).startsWith('[已撤回]')) {

@@ -160,15 +160,25 @@ function setSlangMsg(text, ok = true) {
 }
 function syncSlangTabIndicator() {
   const bar = document.querySelector('.slang-tabs');
-  const activeBtn = bar && bar.querySelector('.slang-tab.active');
-  if (!bar || !activeBtn || activeBtn.offsetParent === null) return;
+  if (!bar) return;
+  if (bar.__lgSeg) {
+    bar.__lgSeg.sync();
+    return;
+  }
+  const activeBtn = bar.querySelector('.slang-tab.active');
+  if (!activeBtn || activeBtn.offsetParent === null) return;
   bar.classList.add('has-slider');
   bar.style.setProperty('--slang-x', `${activeBtn.offsetLeft}px`);
   bar.style.setProperty('--slang-w', `${activeBtn.offsetWidth}px`);
 }
 function setSlangTab(tab) {
   slangActiveTab = tab;
-  document.querySelectorAll('.slang-tab').forEach((btn) => btn.classList.toggle('active', btn.dataset.slangTab === tab));
+  document.querySelectorAll('.slang-tab').forEach((btn) => {
+    const on = btn.dataset.slangTab === tab;
+    btn.classList.toggle('active', on);
+    btn.classList.toggle('is-active', on);
+    btn.setAttribute('aria-selected', String(on));
+  });
   document.querySelectorAll('.slang-panel').forEach((panel) => panel.classList.toggle('active', panel.id === 'slangPanel' + tab[0].toUpperCase() + tab.slice(1)));
   syncSlangTabIndicator();
   renderSlangPanel();
@@ -188,78 +198,120 @@ function updateSlangSelectAll(status) {
   el.indeterminate = filtered.some((e) => slangSelected.has(e.id)) && !el.checked;
 }
 
+function ensureSlangListDelegation(box) {
+  if (!box || box.__catSlangDelegated) return;
+  box.__catSlangDelegated = true;
+
+  box.addEventListener('change', (ev) => {
+    const cb = ev.target?.closest?.('[data-slang-select]');
+    if (!cb) return;
+    const id = cb.dataset.slangSelect;
+    if (cb.checked) slangSelected.add(id);
+    else slangSelected.delete(id);
+    updateSlangSelectAll(box.dataset.slangStatus || slangActiveTab);
+  });
+
+  box.addEventListener('click', async (ev) => {
+    const confirmBtn = ev.target?.closest?.('[data-slang-confirm]');
+    if (confirmBtn) {
+      openSlangModal(confirmBtn.dataset.slangConfirm, 'confirm');
+      return;
+    }
+    const editBtn = ev.target?.closest?.('[data-slang-edit]');
+    if (editBtn) {
+      openSlangModal(editBtn.dataset.slangEdit, 'edit');
+      return;
+    }
+    const rejectBtn = ev.target?.closest?.('[data-slang-reject]');
+    if (rejectBtn) {
+      const r2 = await api('/api/slang/' + rejectBtn.dataset.slangReject + '/reject', 'POST', {});
+      if (!r2.ok) uiAlert(r2.error || '拒绝失败');
+      setSlangMsg(r2.ok ? '✅ 已拒绝' : ('❌ ' + (r2.error || '失败')), r2.ok);
+      refreshSlang();
+      return;
+    }
+    const restoreBtn = ev.target?.closest?.('[data-slang-restore]');
+    if (restoreBtn) {
+      const e = slangEntriesCache.find((x) => x.id === restoreBtn.dataset.slangRestore);
+      if (!e) return;
+      const r2 = await api('/api/slang/' + e.id, 'PATCH', { status: 'candidate' });
+      if (!r2.ok) uiAlert(r2.error || '恢复失败');
+      setSlangMsg(r2.ok ? '✅ 已恢复为候选' : ('❌ ' + (r2.error || '失败')), r2.ok);
+      refreshSlang();
+      return;
+    }
+    const delBtn = ev.target?.closest?.('[data-slang-del]');
+    if (delBtn) {
+      if (!(await uiConfirm('确定删除该黑话？'))) return;
+      const id = delBtn.dataset.slangDel;
+      const r2 = await api('/api/slang/' + id, 'DELETE', {});
+      if (!r2.ok) uiAlert(r2.error || '删除失败');
+      setSlangMsg(r2.ok ? '✅ 已删除' : ('❌ ' + (r2.error || '失败')), r2.ok);
+      slangSelected.delete(id);
+      refreshSlang();
+    }
+  });
+}
+
 function renderSlangPanel() {
   const status = slangActiveTab;
   const containerId = status === 'candidate' ? 'slangCandidateList' : status === 'confirmed' ? 'slangConfirmedList' : 'slangRejectedList';
   const box = document.getElementById(containerId);
   if (!box) return;
+  box.dataset.slangStatus = status;
+  ensureSlangListDelegation(box);
   const list = slangEntriesCache.filter((e) => e.status === status);
   const q = getSlangSearch();
   const filtered = q ? list.filter((e) => slangSearchFields(e).includes(q)) : list;
   if (!filtered.length) {
-    box.innerHTML = '<div class="meta" style="padding:8px">' + (list.length ? '没有符合条件的词条' : (status === 'candidate' ? '暂无候选黑话，等 AGY 自动提取、AI 提交或手动添加' : status === 'confirmed' ? '暂无已确认黑话' : '暂无已拒绝词条')) + '</div>';
+    const emptyTitle = list.length
+      ? '没有符合条件的词条'
+      : (status === 'candidate' ? '暂无候选黑话' : (status === 'confirmed' ? '暂无已确认黑话' : '暂无已拒绝词条'));
+    const emptyDesc = list.length
+      ? '试试清空搜索关键词或切换到其他状态页签。'
+      : (status === 'candidate' ? '等待自动提取、AI 提交，或在下方手动添加黑话词条。' : '当前分类还没有记录。');
+    box.innerHTML = `<div class="empty-state is-compact"><div class="empty-state-icon">📖</div><strong>${esc(emptyTitle)}</strong><div class="empty-state-desc">${esc(emptyDesc)}</div></div>`;
     updateSlangSelectAll(status);
     return;
   }
   const limit = getSlangLimit();
   const shown = filtered.slice(0, limit);
   let html = `<div class="meta" style="padding:6px 8px">共 ${filtered.length} 条，显示 ${shown.length} 条（可滚动查找）</div>`;
-  html += '<table><tr><th>选择</th><th>词条</th><th>次数</th><th>来源</th><th>含义 / 用法 / 示例</th><th>参考来源</th><th>语境证据</th><th>操作</th></tr>';
+  html += '<table class="slang-table"><thead><tr>'
+    + '<th class="slang-col-sel">选择</th>'
+    + '<th class="slang-col-term">词条</th>'
+    + '<th class="slang-col-count">次数</th>'
+    + '<th class="slang-col-source">来源</th>'
+    + '<th class="slang-col-meaning">含义 / 用法</th>'
+    + '<th class="slang-col-evidence">语境证据</th>'
+    + '<th class="slang-col-actions">操作</th>'
+    + '</tr></thead><tbody>';
   for (const e of shown) {
     const meaning = e.meaning ? esc(e.meaning) : (status === 'candidate' ? '<span class="meta">待研究</span>' : '<span class="meta">无</span>');
     const checked = slangSelected.has(e.id) ? ' checked' : '';
+    const srcHtml = slangSourcesHtml(e);
     const actions = [];
     if (status === 'candidate') {
-      actions.push(`<button class="small" data-slang-confirm="${esc(e.id)}">确认</button>`);
-      actions.push(`<button class="small" data-slang-edit="${esc(e.id)}">编辑</button>`);
-      actions.push(`<button class="small" data-slang-reject="${esc(e.id)}">拒绝</button>`);
+      actions.push(`<button type="button" class="small" data-slang-confirm="${esc(e.id)}">确认</button>`);
+      actions.push(`<button type="button" class="small" data-slang-edit="${esc(e.id)}">编辑</button>`);
+      actions.push(`<button type="button" class="small" data-slang-reject="${esc(e.id)}">拒绝</button>`);
     } else if (status === 'confirmed') {
-      actions.push(`<button class="small" data-slang-edit="${esc(e.id)}">编辑</button>`);
+      actions.push(`<button type="button" class="small" data-slang-edit="${esc(e.id)}">编辑</button>`);
     } else {
-      actions.push(`<button class="small" data-slang-restore="${esc(e.id)}">恢复候选</button>`);
+      actions.push(`<button type="button" class="small" data-slang-restore="${esc(e.id)}">恢复候选</button>`);
     }
-    actions.push(`<button class="small danger" data-slang-del="${esc(e.id)}">删</button>`);
+    actions.push(`<button type="button" class="small danger" data-slang-del="${esc(e.id)}">删</button>`);
     html += `<tr>
-      <td><input type="checkbox" data-slang-select="${esc(e.id)}"${checked}></td>
-      <td><b>${esc(e.content)}</b><br><span class="${slangStatusClass(status)}">${slangStatusLabel(status)}</span></td>
-      <td>${esc(e.count)}</td>
-      <td>${esc(slangSourceLabel(e))}</td>
-      <td>${meaning}${e.usage ? '<br><span class="meta">用法：' + esc(e.usage) + '</span>' : ''}${e.example ? '<br><span class="meta">例：' + esc(e.example) + '</span>' : ''}${e.risk ? '<br><span class="meta">风险：' + esc(e.risk) + '</span>' : ''}</td>
-      <td>${slangSourcesHtml(e) || '<span class="meta">—</span>'}</td>
-      <td>${slangEvidenceHtml(e)}</td>
-      <td class="row">${actions.join('')}</td>
+      <td class="slang-col-sel"><input type="checkbox" data-slang-select="${esc(e.id)}"${checked}></td>
+      <td class="slang-col-term"><b>${esc(e.content)}</b><br><span class="${slangStatusClass(status)}">${slangStatusLabel(status)}</span></td>
+      <td class="slang-col-count">${esc(e.count)}</td>
+      <td class="slang-col-source">${esc(slangSourceLabel(e))}</td>
+      <td class="slang-col-meaning">${meaning}${e.usage ? '<br><span class="meta">用法：' + esc(e.usage) + '</span>' : ''}${e.example ? '<br><span class="meta">例：' + esc(e.example) + '</span>' : ''}${e.risk ? '<br><span class="meta">风险：' + esc(e.risk) + '</span>' : ''}${srcHtml ? '<br>' + srcHtml : ''}</td>
+      <td class="slang-col-evidence">${slangEvidenceHtml(e)}</td>
+      <td class="slang-col-actions"><div class="slang-actions">${actions.join('')}</div></td>
     </tr>`;
   }
-  box.innerHTML = html + '</table>';
-  box.querySelectorAll('[data-slang-select]').forEach((cb) => cb.addEventListener('change', () => {
-    const id = cb.dataset.slangSelect;
-    if (cb.checked) slangSelected.add(id); else slangSelected.delete(id);
-    updateSlangSelectAll(status);
-  }));
-  box.querySelectorAll('[data-slang-confirm]').forEach((btn) => btn.addEventListener('click', () => openSlangModal(btn.dataset.slangConfirm, 'confirm')));
-  box.querySelectorAll('[data-slang-edit]').forEach((btn) => btn.addEventListener('click', () => openSlangModal(btn.dataset.slangEdit, 'edit')));
-  box.querySelectorAll('[data-slang-reject]').forEach((btn) => btn.addEventListener('click', async () => {
-    const r2 = await api('/api/slang/' + btn.dataset.slangReject + '/reject', 'POST', {});
-    if (!r2.ok) uiAlert(r2.error || '拒绝失败');
-    setSlangMsg(r2.ok ? '✅ 已拒绝' : ('❌ ' + (r2.error || '失败')), r2.ok);
-    refreshSlang();
-  }));
-  box.querySelectorAll('[data-slang-restore]').forEach((btn) => btn.addEventListener('click', async () => {
-    const e = slangEntriesCache.find((x) => x.id === btn.dataset.slangRestore);
-    if (!e) return;
-    const r2 = await api('/api/slang/' + e.id, 'PATCH', { status: 'candidate' });
-    if (!r2.ok) uiAlert(r2.error || '恢复失败');
-    setSlangMsg(r2.ok ? '✅ 已恢复为候选' : ('❌ ' + (r2.error || '失败')), r2.ok);
-    refreshSlang();
-  }));
-  box.querySelectorAll('[data-slang-del]').forEach((btn) => btn.addEventListener('click', async () => {
-    if (!(await uiConfirm('确定删除该黑话？'))) return;
-    const r2 = await api('/api/slang/' + btn.dataset.slangDel, 'DELETE', {});
-    if (!r2.ok) uiAlert(r2.error || '删除失败');
-    setSlangMsg(r2.ok ? '✅ 已删除' : ('❌ ' + (r2.error || '失败')), r2.ok);
-    slangSelected.delete(btn.dataset.slangDel);
-    refreshSlang();
-  }));
+  box.innerHTML = html + '</tbody></table>';
   updateSlangSelectAll(status);
 }
 
@@ -453,6 +505,8 @@ function loadSlangConfig() {
     document.getElementById('slangLearnerPreset').value = c.learnerPreset || 'qq-chat';
     document.getElementById('slangWorkspaceTitle').value = c.workspaceTitle || 'QQ 黑话学习';
     document.getElementById('slangAutoResearch').checked = c.autoResearch === true;
+    const autoConfirmEl = document.getElementById('slangAutoConfirm');
+    if (autoConfirmEl) autoConfirmEl.checked = c.autoConfirm === true;
     if (typeof v2HubSlangCfg !== 'undefined') v2HubSlangCfg = c;
     if (typeof renderV2FeatureHub === 'function') renderV2FeatureHub();
     else if (typeof renderSlangQuickSwitches === 'function') renderSlangQuickSwitches();
@@ -468,7 +522,8 @@ document.getElementById('slangConfigSave').addEventListener('click', async () =>
     injectMax: Number(document.getElementById('slangInjectMax').value) || 8,
     learnerPreset: document.getElementById('slangLearnerPreset').value.trim(),
     workspaceTitle: document.getElementById('slangWorkspaceTitle').value.trim(),
-    autoResearch: document.getElementById('slangAutoResearch').checked
+    autoResearch: document.getElementById('slangAutoResearch').checked,
+    autoConfirm: document.getElementById('slangAutoConfirm')?.checked === true,
   });
   const msg = document.getElementById('slangConfigMsg');
   msg.textContent = r.ok ? '✅ 已保存' : ('❌ ' + (r.error || '失败'));
@@ -543,19 +598,19 @@ document.getElementById('consoleTokenRandom').addEventListener('click', () => ch
 
 // Presentation layer: keep every existing control mounted so drafts and API contracts survive navigation.
 const consolePages = {
-  onboarding: ['机器人接入', '三步接入 OneBot，在反重力里开始养猫。', '支持 NapCatQQ、LLOneBot、Lagrange 等任意标准 OneBot v11 协议端，可视化配置连接与推理引擎。'],
-  bilibili: ['B站接入', '扫码连上哔哩哔哩，陪你一起看片聊天。', '零依赖扫码接入 B 站账号，支持群聊直接读懂 BV 视频字幕与热评，以及私信与评论安全互动。'],
-  douyin: ['刷抖音', '在专用浏览器里自己刷抖音、看画面、写日报。', '零外部依赖驱动本机 Edge/Chrome 浏览抖音网页版，支持 6 格故事板看图、限时自主观看、兴趣沉淀与 QQ 群聊见闻互通。'],
-  overview: ['运行总览', '让每一次连接，都自然发生。', '掌握 OneBot 机器人与 Antigravity 猫猫的实时状态。'],
-  live: ['实时围观', '所思所行，尽收眼底。', '实时观看 AGY CLI 的流式思考、工具调用与回复，并随时向任意会话插话或中止回合。'],
-  sessions: ['群聊与白名单', '一处管理允许发言的群/好友与实时对话上下文。', '统一开关群聊与私聊白名单、配置管理员 QQ、查看上下文水位与会话详情。'],
-  persona: ['人设与声线', '赋予伙伴独特灵魂与声音。', '定制角色卡人设、专属声线与语音合成、日常心情作息及各群说话画风。'],
-  memory: ['长期记忆', '记住每一份默契，也守住边界。', '群友立体画像、客观事实与偏好沉淀、原始消息流与夜间 Sleep 整理。'],
-  'social-v2': ['发言模式', '自主参与，恰到好处。', '查看每轮提示词开销、一键切换场景预设，或按需微调唤醒、工具与发言节奏。'],
-  'social-v1': ['一代仿真', '为自然对话，设定合适的节奏。', '调整参与概率、活跃周期和分条发送；所有配置项完整保留。'],
-  slang: ['黑话词库', '读懂群聊里的，言外之意。', '从候选到确认，让 AI 逐渐熟悉大家的表达习惯。'],
-  usage: ['令牌与花费', '每一次思考，都算得清楚。', '实时查看 AI 的 token 消耗与花费，可下钻到每个群、每个好友、每一轮对话。'],
-  access: ['访问与安全', '明确边界，安心连接。', '管理允许对话的对象、管理员权限与控制台访问凭证。'],
-  operations: ['调试与运维', '让桥接，始终井然有序。', '测试消息、引导 AI，或维护桥接进程与会话工作区。'],
-  reference: ['工具参考', '每一种能力，都清晰可见。', '查看桥接提供给哈基米的全部安全 MCP 工具与用途。']
+  onboarding: ['机器人接入', '三步接入 OneBot，在反重力里开始养猫。', '配置 OneBot v11 连接方式与推理引擎。'],
+  bilibili: ['B站接入', '扫码连上哔哩哔哩，陪你一起看片聊天。', '扫码绑定 B 站账号，开启视频读取与私信评论。'],
+  douyin: ['刷抖音', '在专用浏览器里自己刷抖音、看画面、写日报。', '打开专用浏览器自主浏览，并生成兴趣与日报。'],
+  overview: ['运行总览', '让每一次连接，都自然发生。', '实时查看 OneBot 网关、推理引擎与会话状态。'],
+  live: ['实时围观', '所思所行，尽收眼底。', '实时查看模型思考流、工具调用，支持随时插话。'],
+  sessions: ['群聊与白名单', '一处管理允许发言的群/好友与实时对话上下文。', '管理允许发言的群和好友，查看上下文水位。'],
+  persona: ['猫猫形象', '赋予伙伴独特灵魂与声音。', '配置猫猫的角色设定、语音声线、表情包颜文字，日常心情作息及各群说话画风。'],
+  memory: ['长期记忆', '记住每一份默契，也守住边界。', '查看群友画像、事实偏好记录与离线睡眠整理。'],
+  'social-v2': ['发言模式', '自主参与，恰到好处。', '一键切换聊天节奏预设，按需开关触发与工具。'],
+  'social-v1': ['一代仿真', '为自然对话，设定合适的节奏。', '调整一代仿真参与概率、周期与分条发送。'],
+  slang: ['黑话词库', '读懂群聊里的，言外之意。', '审核与维护群聊黑话，控制候选词自动学习。'],
+  usage: ['令牌与花费', '每一次思考，都算得清楚。', '按会话与单轮统计 Token 消耗及估算花费。'],
+  access: ['访问与安全', '明确边界，安心连接。', '管理允许对话范围、管理员 QQ 与访问令牌。'],
+  operations: ['调试与运维', '让桥接，始终井然有序。', '发送测试消息、管理扩展插件与桥接维护。'],
+  reference: ['工具参考', '每一种能力，都清晰可见。', '查看提供给猫猫的全部内置工具与用途说明。']
 };

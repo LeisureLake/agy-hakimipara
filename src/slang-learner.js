@@ -111,6 +111,33 @@ export function capSlangEntries(entries, max = SLANG_MAX_ENTRIES) {
  * 学到的词条（花 LLM 钱研究出来的、不可复现）永久消失。
  * 现在：解析失败时把原始文件另存为 `.corrupt-<时间戳>` 并抛错，让上层决定是否继续。
  */
+function writeCorruptBackupLimited(file, text) {
+  try {
+    const dir = path.dirname(file);
+    const prefix = `${path.basename(file)}.corrupt-`;
+    const existing = fs.readdirSync(dir)
+      .filter((name) => name.startsWith(prefix))
+      .map((name) => {
+        const full = path.join(dir, name);
+        let mtimeMs = 0;
+        try { mtimeMs = fs.statSync(full).mtimeMs || 0; } catch {}
+        return { name, full, mtimeMs };
+      })
+      .sort((a, b) => b.mtimeMs - a.mtimeMs);
+    if (existing[0] && (Date.now() - existing[0].mtimeMs) < 60_000) {
+      return existing[0].full;
+    }
+    const quarantine = `${file}.corrupt-${Date.now()}`;
+    fs.writeFileSync(quarantine, text, { encoding: 'utf8', mode: 0o600 });
+    for (const stale of existing.slice(2)) {
+      try { fs.unlinkSync(stale.full); } catch {}
+    }
+    return quarantine;
+  } catch {
+    return `${file}.corrupt-${Date.now()}`;
+  }
+}
+
 export function loadSlang(file, { onCorrupt } = {}) {
   let text;
   try {
@@ -126,15 +153,13 @@ export function loadSlang(file, { onCorrupt } = {}) {
   try {
     parsed = JSON.parse(text);
   } catch (error) {
-    const quarantine = `${file}.corrupt-${Date.now()}`;
-    try { fs.writeFileSync(quarantine, text, { encoding: 'utf8', mode: 0o600 }); } catch {}
+    const quarantine = writeCorruptBackupLimited(file, text);
     const message = `黑话库 JSON 解析失败，原文已另存为 ${quarantine}：${error?.message ?? error}`;
     onCorrupt?.(message);
     throw new Error(message);
   }
   if (!Array.isArray(parsed)) {
-    const quarantine = `${file}.corrupt-${Date.now()}`;
-    try { fs.writeFileSync(quarantine, text, { encoding: 'utf8', mode: 0o600 }); } catch {}
+    const quarantine = writeCorruptBackupLimited(file, text);
     const message = `黑话库顶层不是数组，原文已另存为 ${quarantine}`;
     onCorrupt?.(message);
     throw new Error(message);

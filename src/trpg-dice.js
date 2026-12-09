@@ -1,9 +1,10 @@
 /**
  * TRPG 跑团骰娘引擎 & 人物卡持久化 (src/trpg-dice.js)
  *
- * - 零 Token 加密真随机指令（.r/.rb/.rp/.rh/.ra/.rc/.sc/.st/.coc/.dnd/.ri/.jrrp/.trpg）
+ * - 零 Token 加密真随机指令（.r/.rb/.rp/.rh/.ra/.rc/.rah/.rab/.rap/.sc/.st/.coc/.dnd/.ri/.ti/.li/.en/.setcoc/.nn/.jrrp/.trpg）
+ * - 全指令支持无空格连写（如 .ra力量60、.r1d6+2伤害、.sc1/1d6、.st力量60hp12）
  * - 使用 node:crypto.randomInt 保证真随机，严禁 Math.random
- * - 支持按 (sessionKey, userId) 隔离持久化人物卡与战斗先攻表
+ * - 支持按 (sessionKey, userId) 隔离持久化人物卡、自定义角色名、战斗先攻表与分群房规
  * - 支持大成功 / 大失败导出 critEvent，触发 AI 人设吐槽联动
  */
 
@@ -11,7 +12,7 @@ import crypto from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
 
-export const TRPG_RULE_SETS = ['coc7', 'coc7-strict', 'dnd5e'];
+export const TRPG_RULE_SETS = ['coc7', 'coc7-strict', 'coc7-0', 'coc7-1', 'coc7-2', 'coc7-3', 'coc7-4', 'dnd5e'];
 
 export const DEFAULT_TRPG_CONFIG = Object.freeze({
   enabled: false,
@@ -24,8 +25,8 @@ export const DEFAULT_TRPG_CONFIG = Object.freeze({
 const ATTR_ALIASES = new Map([
   ['hp', 'hp'], ['生命', 'hp'], ['体力', 'hp'], ['生命值', 'hp'],
   ['mp', 'mp'], ['魔法', 'mp'], ['魔法值', 'mp'], ['魔力', 'mp'],
-  ['san', 'san'], ['理智', 'san'], ['理智值', 'san'],
-  ['luck', 'luck'], ['lck', 'luck'], ['幸运', 'luck'],
+  ['san', 'san'], ['理智', 'san'], ['理智值', 'san'], ['san值', 'san'],
+  ['luck', 'luck'], ['lck', 'luck'], ['幸运', 'luck'], ['运气', 'luck'],
   ['str', 'str'], ['力量', 'str'],
   ['con', 'con'], ['体质', 'con'],
   ['siz', 'siz'], ['体型', 'siz'],
@@ -35,12 +36,76 @@ const ATTR_ALIASES = new Map([
   ['pow', 'pow'], ['意志', 'pow'],
   ['edu', 'edu'], ['教育', 'edu'],
   ['db', 'db'], ['体格', 'build'], ['build', 'build'],
-  ['mov', 'mov'], ['移动', 'mov'],
+  ['mov', 'mov'], ['移动', 'mov'], ['移动力', 'mov'],
+  ['cm', '克苏鲁神话'], ['克苏鲁神话', '克苏鲁神话'], ['克苏鲁', '克苏鲁神话'],
   ['侦查', '侦查'], ['聆听', '聆听'], ['心理学', '心理学'],
   ['图书馆', '图书馆'], ['图书馆使用', '图书馆'],
   ['话术', '话术'], ['说服', '说服'], ['魅惑', '魅惑'], ['恐吓', '恐吓'],
-  ['潜行', '潜行'], ['闪避', '闪避'], ['斗殴', '斗殴'], ['射击', '射击'],
-  ['急救', '急救'], ['医学', '医学'], ['信用', '信用评级'], ['信用评级', '信用评级'],
+  ['潜行', '潜行'], ['闪避', '闪避'], ['斗殴', '斗殴'], ['格斗', '斗殴'], ['射击', '射击'],
+  ['手枪', '手枪'], ['步枪', '步枪'],
+  ['急救', '急救'], ['医学', '医学'], ['精神分析', '精神分析'],
+  ['信用', '信用评级'], ['信誉', '信用评级'], ['信用评级', '信用评级'],
+  ['计算机', '计算机使用'], ['电脑', '计算机使用'], ['计算机使用', '计算机使用'],
+  ['机械维修', '机械维修'], ['电器维修', '电器维修'], ['汽车驾驶', '驾驶'], ['驾驶', '驾驶'],
+  ['开锁', '锁匠'], ['撬锁', '锁匠'], ['锁匠', '锁匠'], ['妙手', '妙手'],
+  ['乔装', '乔装'], ['导航', '导航'], ['博物学', '博物学'], ['神秘学', '神秘学'],
+  ['追踪', '追踪'], ['投掷', '投掷'], ['攀爬', '攀爬'], ['跳跃', '跳跃'], ['游泳', '游泳'],
+  ['估价', '估价'], ['会计', '会计'], ['历史', '历史'], ['法律', '法律'],
+  ['考古学', '考古学'], ['人类学', '人类学'], ['生存', '生存'], ['领航', '导航'],
+]);
+
+const COC7_HOUSE_RULES = Object.freeze({
+  '0': {
+    id: 'coc7-strict',
+    name: '0 - CoC 7 官方严格规则',
+    desc: '出目 1 为大成功；目标值 < 50 时 96~100 为大失败，否则仅 100 为大失败',
+  },
+  '1': {
+    id: 'coc7',
+    name: '1 - 默认常用村规',
+    desc: '出目 1~5 且 ≤ 目标值为大成功；目标值 < 50 时 96~100 为大失败，否则仅 100 为大失败',
+  },
+  '2': {
+    id: 'coc7-2',
+    name: '2 - 严格惩罚村规',
+    desc: '出目 1~5 且 ≤ 目标值为大成功；无论目标值大小，96~100 均判定为大失败',
+  },
+  '3': {
+    id: 'coc7-3',
+    name: '3 - 宽松爽团村规',
+    desc: '出目 1~5 无条件大成功（即使技能不足 5）；96~100 无条件大失败',
+  },
+  '4': {
+    id: 'coc7-4',
+    name: '4 - 极严村规',
+    desc: '仅出目 1 为大成功；96~100 均判定为大失败',
+  },
+});
+
+const TI_SYMPTOMS = Object.freeze([
+  '失忆：调查员回想不起离开安全地点后的任何事件，只记得自己身处此刻（持续 1d10 轮）',
+  '假性残疾：调查员陷入心理性失明、失聪或某条肢体失去知觉（持续 1d10 轮）',
+  '暴力倾向：陷入红眼狂暴状态，对周围所有人（无论敌友）无差别发起攻击（持续 1d10 轮）',
+  '偏执：调查员对所有人充满猜忌，坚信周围正有人密谋加害自己（持续 1d10 轮）',
+  '人际依赖：对某位在场角色或关键物品产生病态依恋，不愿离开其半步（持续 1d10 轮）',
+  '昏厥：调查员当场昏厥倒地，失去意识直至清醒（持续 1d10 轮）',
+  '逃避行为：强烈恐慌驱使调查员不顾一切逃离当前位置（持续 1d10 轮）',
+  '歇斯底里：失控大笑、痛哭或尖叫胡言乱语，无法正常沟通（持续 1d10 轮）',
+  '恐惧症：陷入特定恐惧发作（如黑暗/幽闭/血液/尖锐物等）并本能躲避（持续 1d10 轮）',
+  '躁狂症：陷入强迫性亢奋行为（如反复计数/擦拭/大声念诵）难以自控（持续 1d10 轮）',
+]);
+
+const LI_SYMPTOMS = Object.freeze([
+  '失忆：醒来后身处陌生之处，完全忘记了近一段时间里自己的身份与经历（持续 1d10 小时）',
+  '被窃：清醒后发现身上贵重物品遗失，但毫无被盗过程记忆（持续 1d10 小时）',
+  '遍体鳞伤：HP 降至一半或满身淤痕，却无法回忆伤势从何而来（持续 1d10 小时）',
+  '暴力倾向：醒来时身边物品狼藉甚至有人受伤，手中握着凶器却无印象（持续 1d10 小时）',
+  '极端信念：对某一事物或执念产生极端狂热或虚无偏执的信仰（持续 1d10 小时）',
+  '重要之人：不顾当前危险一心试图寻找或保护心目中的重要之人（持续 1d10 小时）',
+  '被收容：在警局拘留室、精神病院或病房的约束床上醒来，记忆支离破碎（持续 1d10 小时）',
+  '逃避现实：发现自己已经身处远离案发现场的车站、旅馆或公路上（持续 1d10 小时）',
+  '恐惧症：留下强烈的恐惧症后遗症，遇到相关刺激即极度失态（持续 1d10 小时）',
+  '躁狂症：留下明显的强迫性躁狂表现，伴随短暂的失控期（持续 1d10 小时）',
 ]);
 
 export function normalizeAttrName(rawName = '') {
@@ -86,9 +151,10 @@ export function isTrpgSessionAllowed(sessionKey, config = DEFAULT_TRPG_CONFIG) {
   const k = String(sessionKey || '').trim();
   if (!k) return false;
   if (!cfg.allowGroups.length) return true;
-  if (k.startsWith('group:')) {
-    const gid = k.slice('group:'.length);
-    return cfg.allowGroups.includes(gid);
+  const m = /^(?:(?:qq|wechat):)?group:(\d+)$/i.exec(k);
+  if (m) {
+    const gid = m[1];
+    return cfg.allowGroups.includes(gid) || cfg.allowGroups.includes(k);
   }
   return false;
 }
@@ -98,11 +164,32 @@ function rollSingleDie(sides) {
 }
 
 /**
- * 解析并投掷一次表达式（不含 `#` 重复前缀）：支持 `d100`, `3d6+2`, `2d20kh1`, `2d20kl1`, `b1`, `p2`。
+ * 投掷一次 CoC 7 奖惩骰（b/b1~b5 奖励骰，p/p1~p5 惩罚骰）。
+ */
+function rollBonusOrPenaltyDie(kind, count = 1) {
+  const cnt = Math.max(1, Math.min(5, Math.round(Number(count) || 1)));
+  const units = crypto.randomInt(0, 10);
+  const tensRolls = [];
+  for (let i = 0; i < cnt + 1; i += 1) {
+    tensRolls.push(crypto.randomInt(0, 10) * 10);
+  }
+  const candidates = tensRolls.map((t) => (t === 0 && units === 0 ? 100 : t + units));
+  const total = kind === 'b' ? Math.min(...candidates) : Math.max(...candidates);
+  const label = kind === 'b' ? `奖励骰(${cnt})` : `惩罚骰(${cnt})`;
+  return {
+    total,
+    candidates,
+    detail: `${label}[${candidates.join(', ')}] → ${total}`,
+  };
+}
+
+/**
+ * 解析并投掷一次表达式（不含 `#` 重复前缀）：支持 `d100`, `d`, `3d6+2`, `2d20kh1`, `4d6k3`, `2d20kl1`, `b1`, `p2`。
  */
 function rollOnceExpression(singleExpr) {
-  const clean = String(singleExpr || '').replace(/\s+/g, '').toLowerCase();
+  let clean = String(singleExpr || '').replace(/\s+/g, '').toLowerCase();
   if (!clean) throw new Error('骰子表达式不能为空');
+  if (clean === 'd') clean = '1d100';
 
   // CoC 7 奖惩骰快捷写法：b / b1 / b2 / p / p1 / p2
   const bpMatch = /^([bp])(\d*)$/.exec(clean);
@@ -112,18 +199,11 @@ function rollOnceExpression(singleExpr) {
     if (!Number.isInteger(cnt) || cnt < 1 || cnt > 5) {
       throw new Error('奖惩骰数量需在 1~5 之间');
     }
-    const units = crypto.randomInt(0, 10);
-    const tensRolls = [];
-    for (let i = 0; i < cnt + 1; i += 1) {
-      tensRolls.push(crypto.randomInt(0, 10) * 10);
-    }
-    const candidates = tensRolls.map((t) => (t === 0 && units === 0 ? 100 : t + units));
-    const total = kind === 'b' ? Math.min(...candidates) : Math.max(...candidates);
-    const label = kind === 'b' ? `奖励骰(${cnt})` : `惩罚骰(${cnt})`;
+    const bp = rollBonusOrPenaltyDie(kind, cnt);
     return {
       expr: clean,
-      total,
-      detail: `${label}[${candidates.join(', ')}] → ${total}`,
+      total: bp.total,
+      detail: bp.detail,
     };
   }
 
@@ -155,14 +235,14 @@ function rollOnceExpression(singleExpr) {
       continue;
     }
 
-    const dm = /^(\d*)d(\d+)(?:(kh|kl)(\d+))?$/.exec(body);
+    const dm = /^(\d*)d(\d+)(?:(kh|kl|k)(\d+))?$/.exec(body);
     if (!dm) {
       throw new Error(`非法骰子项：${body}`);
     }
     hasDice = true;
     const count = dm[1] ? Number(dm[1]) : 1;
     const sides = Number(dm[2]);
-    const keepMode = dm[3] || '';
+    const keepMode = dm[3] === 'k' ? 'kh' : (dm[3] || '');
     const keepCount = dm[4] ? Number(dm[4]) : 0;
 
     if (!Number.isInteger(count) || count < 1 || count > 100) {
@@ -240,19 +320,48 @@ export function rollDiceExpression(rawExpr = '1d100') {
 }
 
 /**
- * CoC 7 版成功率判定（含通用规则与严格房规）。
+ * 归一化房规 ID（支持 0~4 / strict / coc7）。
+ */
+export function resolveCoc7RuleId(ruleSet = 'coc7') {
+  const raw = String(ruleSet || 'coc7').trim().toLowerCase();
+  if (raw === '0' || raw === 'strict' || raw === 'coc7-0' || raw === 'coc7-strict') return 'coc7-strict';
+  if (raw === '1' || raw === 'coc7-1' || raw === 'coc7' || raw === 'default') return 'coc7';
+  if (raw === '2' || raw === 'coc7-2') return 'coc7-2';
+  if (raw === '3' || raw === 'coc7-3') return 'coc7-3';
+  if (raw === '4' || raw === 'coc7-4') return 'coc7-4';
+  return 'coc7';
+}
+
+/**
+ * CoC 7 版成功率判定（含通用规则与 0~4 房规）。
  */
 export function judgeCoc7(roll, target, ruleSet = 'coc7') {
   const r = Number(roll);
   const t = Math.max(0, Math.min(999, Math.round(Number(target) || 0)));
-  const strict = ruleSet === 'coc7-strict';
+  const rule = resolveCoc7RuleId(ruleSet);
 
-  if (r === 1 || (!strict && r <= 5 && t >= 5 && r <= t)) {
+  let isCritSuccess = false;
+  if (rule === 'coc7-strict' || rule === 'coc7-4') {
+    isCritSuccess = r === 1;
+  } else if (rule === 'coc7-3') {
+    isCritSuccess = r >= 1 && r <= 5;
+  } else {
+    isCritSuccess = r === 1 || (r <= 5 && t >= 5 && r <= t);
+  }
+  if (isCritSuccess) {
     return { tier: 'crit_success', label: '🌟 大成功', success: true, isCrit: true };
   }
-  if (r === 100 || (t < 50 && r >= 96) || (strict && r >= 96)) {
+
+  let isFumble = false;
+  if (rule === 'coc7-2' || rule === 'coc7-3' || rule === 'coc7-4') {
+    isFumble = r >= 96;
+  } else {
+    isFumble = r === 100 || (t < 50 && r >= 96);
+  }
+  if (isFumble) {
     return { tier: 'fumble', label: '💀 大失败', success: false, isCrit: true };
   }
+
   if (r <= Math.floor(t / 5) && r <= t) {
     return { tier: 'extreme', label: '✨ 极难成功', success: true, isCrit: false };
   }
@@ -263,6 +372,22 @@ export function judgeCoc7(roll, target, ruleSet = 'coc7') {
     return { tier: 'regular', label: '✅ 成功', success: true, isCrit: false };
   }
   return { tier: 'fail', label: '❌ 失败', success: false, isCrit: false };
+}
+
+function calcCocDbAndBuild(str, siz) {
+  const sum = str + siz;
+  if (sum <= 64) return { db: '-2', build: -2 };
+  if (sum <= 84) return { db: '-1', build: -1 };
+  if (sum <= 124) return { db: '0', build: 0 };
+  if (sum <= 164) return { db: '+1d4', build: 1 };
+  if (sum <= 204) return { db: '+1d6', build: 2 };
+  return { db: '+2d6', build: 3 };
+}
+
+function calcCocMov(str, dex, siz) {
+  if (dex < siz && str < siz) return 7;
+  if (dex > siz && str > siz) return 9;
+  return 8;
 }
 
 function formatCocAttributeRoll() {
@@ -280,9 +405,11 @@ function formatCocAttributeRoll() {
   const hp = Math.floor((con + siz) / 10);
   const mp = Math.floor(pow / 5);
   const san = pow;
+  const { db, build } = calcCocDbAndBuild(str, siz);
+  const mov = calcCocMov(str, dex, siz);
   const sumNoLuck = str + con + siz + dex + app + intVal + pow + edu;
   return {
-    attrs: { str, con, siz, dex, app, int: intVal, pow, edu, luck, hp, mp, san },
+    attrs: { str, con, siz, dex, app, int: intVal, pow, edu, luck, hp, mp, san, db, build, mov },
     total: sumNoLuck,
     totalWithLuck: sumNoLuck + luck,
   };
@@ -299,11 +426,11 @@ function formatDndArray() {
 }
 
 /**
- * 持久化 TRPG 人物卡与先攻状态库（<stateDir>/trpg-state.json）。
+ * 持久化 TRPG 人物卡、先攻表与分群房规（<stateDir>/trpg-state.json）。
  */
 export function createTrpgStore(stateDir) {
   const file = path.join(stateDir, 'trpg-state.json');
-  let data = { sheets: {}, initiatives: {} };
+  let data = { sheets: {}, initiatives: {}, roomRules: {} };
 
   const load = () => {
     if (!fs.existsSync(file)) return;
@@ -313,6 +440,7 @@ export function createTrpgStore(stateDir) {
         data = {
           sheets: parsed.sheets && typeof parsed.sheets === 'object' ? parsed.sheets : {},
           initiatives: parsed.initiatives && typeof parsed.initiatives === 'object' ? parsed.initiatives : {},
+          roomRules: parsed.roomRules && typeof parsed.roomRules === 'object' ? parsed.roomRules : {},
         };
       }
     } catch {}
@@ -334,6 +462,26 @@ export function createTrpgStore(stateDir) {
     return s ? { ...s, attrs: { ...(s.attrs || {}) } } : null;
   }
 
+  function setSheetName(sessionKey, userId, customName = '') {
+    const sk = sheetKey(sessionKey, userId);
+    const prev = data.sheets[sk] || {
+      sessionKey: String(sessionKey),
+      userId: String(userId),
+      name: String(userId),
+      attrs: {},
+      updatedAt: Date.now(),
+    };
+    const clean = String(customName || '').trim().slice(0, 32);
+    data.sheets[sk] = {
+      ...prev,
+      customName: clean,
+      name: clean || prev.name || String(userId),
+      updatedAt: Date.now(),
+    };
+    save();
+    return { ...data.sheets[sk], attrs: { ...(data.sheets[sk].attrs || {}) } };
+  }
+
   function setAttrs(sessionKey, userId, attrsObj, { name = '' } = {}) {
     const sk = sheetKey(sessionKey, userId);
     const prev = data.sheets[sk] || {
@@ -352,12 +500,26 @@ export function createTrpgStore(stateDir) {
     }
     data.sheets[sk] = {
       ...prev,
-      name: name ? String(name) : prev.name,
+      name: prev.customName ? prev.customName : (name ? String(name) : prev.name),
       attrs: nextAttrs,
       updatedAt: Date.now(),
     };
     save();
     return { ...data.sheets[sk], attrs: { ...nextAttrs } };
+  }
+
+  function deleteAttr(sessionKey, userId, attrRaw) {
+    const attr = normalizeAttrName(attrRaw);
+    if (!attr) return false;
+    const sk = sheetKey(sessionKey, userId);
+    const cur = data.sheets[sk];
+    if (!cur || !cur.attrs || !Object.prototype.hasOwnProperty.call(cur.attrs, attr)) {
+      return false;
+    }
+    delete cur.attrs[attr];
+    cur.updatedAt = Date.now();
+    save();
+    return true;
   }
 
   function adjustAttr(sessionKey, userId, attrRaw, deltaExpr, { name = '' } = {}) {
@@ -419,15 +581,37 @@ export function createTrpgStore(stateDir) {
     return [];
   }
 
+  function getRoomRule(sessionKey) {
+    const sk = String(sessionKey || '').trim();
+    return sk && data.roomRules?.[sk] ? String(data.roomRules[sk]) : '';
+  }
+
+  function setRoomRule(sessionKey, ruleKey) {
+    const sk = String(sessionKey || '').trim();
+    if (!sk) return '';
+    if (!data.roomRules || typeof data.roomRules !== 'object') data.roomRules = {};
+    if (!ruleKey) {
+      delete data.roomRules[sk];
+    } else {
+      data.roomRules[sk] = String(ruleKey);
+    }
+    save();
+    return getRoomRule(sk);
+  }
+
   return {
     getSheet,
+    setSheetName,
     setAttrs,
+    deleteAttr,
     adjustAttr,
     deleteSheet,
     listSheets,
     setInitiative,
     listInitiative,
     clearInitiative,
+    getRoomRule,
+    setRoomRule,
   };
 }
 
@@ -450,17 +634,193 @@ function parseStAssignments(body) {
   return { attrs, deltaOps };
 }
 
+// 指令列表按长度降序排列，用于无空格连写时的最长前缀切分
+const KNOWN_TRPG_COMMANDS = [
+  'setcoc', 'trpg', 'dice', 'help', 'jrrp', 'init', 'coc7', 'name',
+  'coc', 'dnd', 'rah', 'rch', 'rab', 'rap', 'rcb', 'rcp',
+  'ra', 'rc', 'rb', 'rp', 'rh', 'rd', 'sc', 'st', 'ti', 'li', 'en', 'ri', 'nn', 'r',
+];
+
+const ASCII_SKILL_PREFIX_RE = /^(?:str|con|siz|dex|app|int|pow|edu|luck|lck|hp|mp|san|db|build|mov|cm)(?=$|[^a-zA-Z])/i;
+
+/**
+ * 词法切分跑团指令与参数，支持无空格连写并防止误伤普通英文单词（如 .com / .readme）。
+ */
+function parseTrpgCommandPrefix(body) {
+  const lower = body.toLowerCase();
+  for (const c of KNOWN_TRPG_COMMANDS) {
+    if (!lower.startsWith(c)) continue;
+    const after = body.slice(c.length);
+    if (after === '' || /^\s/.test(after)) {
+      return { cmd: c === 'rd' ? 'r' : c, rest: after.trim() };
+    }
+    // 非空白紧跟参数：做边界判定防止误触常规英文单词
+    if (c === 'rd') {
+      if (/^(?:\d|#|[^\x00-\x7f])/.test(after)) {
+        return { cmd: 'r', rest: `d${after}`.trim() };
+      }
+      continue;
+    }
+    if (c === 'r') {
+      if (/^(?:\d+#|\d*d\d+|d(?:\d|$|\s|[^\x00-\x7f])|[bp]\d*(?:$|\s|[^\x00-\x7f])|[^\x00-\x7f])/i.test(after)) {
+        return { cmd: 'r', rest: after.trim() };
+      }
+      continue;
+    }
+    if (c === 'rh' || c === 'rb' || c === 'rp') {
+      if (/^(?:\d|\s|[^\x00-\x7f])/.test(after) || (c === 'rh' && /^\d*d\d+/i.test(after))) {
+        return { cmd: c, rest: after.trim() };
+      }
+      continue;
+    }
+    if (['ra', 'rc', 'rah', 'rch', 'rab', 'rap', 'rcb', 'rcp', 'en', 'st'].includes(c)) {
+      if (/^(?:[^\x00-\x7f]|\d|[+-:]|#)/.test(after) || ASCII_SKILL_PREFIX_RE.test(after)) {
+        return { cmd: c, rest: after.trim() };
+      }
+      // 兼容 `.ra b2侦查` 等无空格写法时已走 rab；再兜底 `.en show`（空白分支已处理）
+      continue;
+    }
+    if (c === 'sc') {
+      if (/^(?:\d|d\d+|[^\x00-\x7f])/i.test(after)) {
+        return { cmd: 'sc', rest: after.trim() };
+      }
+      continue;
+    }
+    if (c === 'coc7' || c === 'coc' || c === 'dnd') {
+      if (/^(?:\d|[^\x00-\x7f])/.test(after)) {
+        return { cmd: c === 'coc7' ? 'coc' : c, rest: after.trim() };
+      }
+      continue;
+    }
+    if (c === 'ri' || c === 'setcoc' || c === 'nn') {
+      if (/^(?:[+-]|\d|[^\x00-\x7f])/.test(after)) {
+        return { cmd: c, rest: after.trim() };
+      }
+      continue;
+    }
+    if (/^(?:[^\x00-\x7f]|\d)/.test(after)) {
+      return { cmd: c, rest: after.trim() };
+    }
+  }
+  return null;
+}
+
+/**
+ * 切分 `.r` 表达式与后续原因（支持无空格 `.r1d6+2伤害` 或空格 `.r 3d6 攻击`）。
+ */
+function splitRollExprAndReason(rest) {
+  const s = String(rest || '').trim();
+  if (!s) return { expr: '1d100', reason: '' };
+  const leadRe = /^((?:\d+\s*#\s*)?(?:[+-]?\s*(?:\d*d\d+(?:(?:kh|kl|k)\d+)?|[bp]\d*(?=\s|$|[^\x00-\x7f])|d(?=[\s+\-#]|$)|(?<=[+-])\s*\d+))(?:\s*[+-]\s*(?:\d*d\d+(?:(?:kh|kl|k)\d+)?|\d+))*)\s*(.*)$/is;
+  const m = leadRe.exec(s);
+  if (m && m[1]) {
+    const candidateExpr = m[1].trim();
+    const tailReason = String(m[2] || '').trim();
+    if (/[dbp]/i.test(candidateExpr)) {
+      return { expr: candidateExpr, reason: tailReason };
+    }
+  }
+  return { expr: '1d100', reason: s };
+}
+
+/**
+ * 解析 `.ra` / `.rc` 及衍生命令参数（支持无空格、多重#、奖惩骰、难度前缀、临时加减、显式目标与原因）。
+ */
+function parseRaCommandArgs(cmd, rest) {
+  let s = String(rest || '').trim();
+  if (!s) return null;
+
+  let isHidden = cmd === 'rah' || cmd === 'rch';
+  let bpKind = '';
+  let bpCount = 0;
+  if (cmd === 'rab' || cmd === 'rcb') bpKind = 'b';
+  if (cmd === 'rap' || cmd === 'rcp') bpKind = 'p';
+
+  let repeat = 1;
+  const repM = /^(\d+)\s*#\s*(.+)$/s.exec(s);
+  if (repM) {
+    repeat = Number(repM[1]);
+    if (!Number.isInteger(repeat) || repeat < 1 || repeat > 10) {
+      return { error: '重复检定次数必须在 1~10 之间' };
+    }
+    s = repM[2].trim();
+  }
+
+  // 解析内置在指令或参数前缀里的奖惩骰数量（如 .rab2侦查 或 .ra b2 侦查）
+  if (bpKind) {
+    const bpNum = /^(\d+)\s*(.+)$/s.exec(s);
+    if (bpNum) {
+      bpCount = Number(bpNum[1]);
+      s = bpNum[2].trim();
+    } else {
+      bpCount = 1;
+    }
+  } else {
+    const prefBp = /^([bp])(\d*)(?:\s+|(?=\d|[^\x00-\x7f]))(.+)$/is.exec(s);
+    if (prefBp) {
+      bpKind = prefBp[1].toLowerCase();
+      bpCount = prefBp[2] ? Number(prefBp[2]) : 1;
+      s = prefBp[3].trim();
+    }
+  }
+
+  if (bpKind && (!Number.isInteger(bpCount) || bpCount < 1 || bpCount > 5)) {
+    return { error: '奖惩骰数量需在 1~5 之间' };
+  }
+
+  let difficulty = '';
+  const diffM = /^(困难|极难|常规|普通)\s*(.+)$/s.exec(s);
+  if (diffM) {
+    difficulty = diffM[1];
+    s = diffM[2].trim();
+  }
+
+  // 技能名：支持中英文属性/技能，遇到数字、空格、正负号或等号停止
+  const skillM = /^([^\d\s+=-]+)(?:\s*([+-]\d+))?(?:\s*(\d+))?(?:\s*(.+))?$/s.exec(s);
+  if (!skillM) return null;
+
+  return {
+    isHidden,
+    bpKind,
+    bpCount,
+    repeat,
+    difficulty,
+    skillRaw: skillM[1].trim(),
+    modDelta: skillM[2] ? Number(skillM[2]) : 0,
+    explicitTarget: skillM[3] !== undefined ? Number(skillM[3]) : null,
+    reason: String(skillM[4] || '').trim(),
+  };
+}
+
+function formatEffectiveJudge(rolled, rawTarget, difficulty, ruleSet) {
+  let effectiveTarget = rawTarget;
+  let targetLabel = `${rawTarget}`;
+  if (difficulty === '困难') {
+    effectiveTarget = Math.floor(rawTarget / 2);
+    targetLabel = `${effectiveTarget}(困难,原${rawTarget})`;
+  } else if (difficulty === '极难') {
+    effectiveTarget = Math.floor(rawTarget / 5);
+    targetLabel = `${effectiveTarget}(极难,原${rawTarget})`;
+  }
+  const j = judgeCoc7(rolled, effectiveTarget, ruleSet);
+  return { j, effectiveTarget, targetLabel };
+}
+
 function buildTrpgHelpText() {
   return [
-    '🎲 跑团骰娘指令速查（零 Token 真随机）：',
-    '• .r [表达式] [原因]：掷骰（如 .r 1d100、.r 3d6+2、.r 3#1d100、.r 2d20kh1）',
-    '• .rb [n] / .rp [n]：CoC 7 奖励骰 / 惩罚骰',
-    '• .rh [表达式] [原因]：暗骰（私聊发送真实点数）',
-    '• .ra <技能/属性> [目标值]：CoC 7 技能检定（不填目标值则自动读人物卡）',
-    '• .sc <成功扣>/<失败扣> [理智值]：CoC 7 理智检定并自动扣 SAN',
-    '• .st <属性数值...> | show | clr：录入/查看/清空人物卡（如 .st 侦查70 hp12 san60）',
-    '• .coc [次数] / .dnd [次数]：快速车卡生成属性',
-    '• .ri [加值/名字] / .init [clr]：先攻投掷与战斗顺序表',
+    '🎲 跑团骰娘指令速查（零 Token 真随机，支持无空格连写）：',
+    '• .r [表达式][原因]：掷骰（如 .r1d100、.r1d6+2伤害、.r3#1d100、.r4d6k3、.rd100）',
+    '• .rb[n] / .rp[n]：CoC 7 奖励骰 / 惩罚骰（如 .rb2）',
+    '• .rh [表达式][原因]：暗骰（私聊发送真实点数）',
+    '• .ra/.rc [N#][b/p[n]][困难/极难]<技能>[+-修正][目标][原因]：技能检定（如 .ra力量60、.rab侦查、.ra困难侦查、.rah力量）',
+    '• .sc <成功>/<失败> [当前SAN]：理智检定并自动扣 SAN（如 .sc1/1d6）',
+    '• .ti / .li：CoC 7 即时疯狂 / 总结性疯狂症状表',
+    '• .en <技能> [当前值]：技能成长检定并自动加点（如 .en侦查）',
+    '• .st <属性数值...> | show | del <属性> | clr：人物卡管理（如 .st力量60hp12）',
+    '• .nn [角色名|clr]：设置当前会话调查员名称',
+    '• .coc[N] / .dnd[N]：快速车卡（含 DB / 体格 / MOV）',
+    '• .setcoc [0~4|details]：查看或切换本群 CoC 7 房规',
+    '• .ri [+-加值][名字] / .init [clr]：先攻投掷与顺位表',
     '• .jrrp：今日人品值（1~100）',
   ].join('\n');
 }
@@ -492,15 +852,107 @@ export function handleTrpgCommand({
     return { handled: false };
   }
 
-  const mCmd = /^([a-zA-Z]+)(?:\s*(.*))?$/s.exec(body);
-  if (!mCmd) return { handled: false };
-  const cmd = mCmd[1].toLowerCase();
-  const rest = String(mCmd[2] || '').trim();
-  const who = String(senderName || userId || '调查员').trim();
-  const uid = String(userId || who).trim();
+  const parsedCmd = parseTrpgCommandPrefix(body);
+  if (!parsedCmd) return { handled: false };
+  const cmd = parsedCmd.cmd;
+  const rest = parsedCmd.rest;
+  const uid = String(userId || senderName || '调查员').trim();
+  const sheetForWho = store?.getSheet?.(sessionKey, uid);
+  const who = String(sheetForWho?.customName || senderName || userId || '调查员').trim();
+  const activeRuleSet = store?.getRoomRule?.(sessionKey) || cfg.ruleSet || 'coc7';
 
   if (cmd === 'dice' || cmd === 'trpg' || cmd === 'help') {
     return { handled: true, publicReply: buildTrpgHelpText(), critEvent: null };
+  }
+
+  if (cmd === 'nn' || cmd === 'name') {
+    if (!rest || rest.toLowerCase() === 'show') {
+      const curName = sheetForWho?.customName || who;
+      return { handled: true, publicReply: `🎭 当前调查员名称为：${curName}`, critEvent: null };
+    }
+    if (rest.toLowerCase() === 'clr' || rest.toLowerCase() === 'clear') {
+      store?.setSheetName?.(sessionKey, uid, '');
+      const fallback = String(senderName || userId || '调查员').trim();
+      return { handled: true, publicReply: `🎭 已清除自定义角色名，恢复默认称呼：${fallback}`, critEvent: null };
+    }
+    const newName = rest.slice(0, 32);
+    store?.setSheetName?.(sessionKey, uid, newName);
+    return { handled: true, publicReply: `🎭 已将当前调查员名称设为：${newName}`, critEvent: null };
+  }
+
+  if (cmd === 'setcoc') {
+    const low = rest.toLowerCase();
+    if (!low || low === 'details' || low === 'detail' || low === 'list') {
+      const curId = resolveCoc7RuleId(activeRuleSet);
+      const rows = Object.values(COC7_HOUSE_RULES).map((r) => `${r.id === curId ? '👉 ' : '• '}${r.name}：${r.desc}`);
+      return {
+        handled: true,
+        publicReply: `⚖️ CoC 7 房规说明（当前生效：${curId}）：\n${rows.join('\n')}\n发送 .setcoc 0~4 即可切换本群房规。`,
+        critEvent: null,
+      };
+    }
+    const matchedEntry = COC7_HOUSE_RULES[low]
+      || Object.values(COC7_HOUSE_RULES).find((r) => r.id === low)
+      || (low === 'strict' ? COC7_HOUSE_RULES['0'] : (low === 'coc7' ? COC7_HOUSE_RULES['1'] : null));
+    if (!matchedEntry) {
+      return { handled: true, publicReply: '⚠️ 未知房规编号，请发送 .setcoc details 查看 0~4 规则说明', critEvent: null };
+    }
+    store?.setRoomRule?.(sessionKey, matchedEntry.id);
+    return {
+      handled: true,
+      publicReply: `⚖️ 已将当前会话 CoC 7 房规切换为：${matchedEntry.name}\n（${matchedEntry.desc}）`,
+      critEvent: null,
+    };
+  }
+
+  if (cmd === 'ti' || cmd === 'li') {
+    const table = cmd === 'ti' ? TI_SYMPTOMS : LI_SYMPTOMS;
+    const rollIdx = crypto.randomInt(0, table.length);
+    const dur = rollSingleDie(10);
+    const title = cmd === 'ti' ? '🌀 即时疯狂发作 (TI)' : '🌀 总结性疯狂症状 (LI)';
+    const unit = cmd === 'ti' ? '轮' : '小时';
+    const symptom = table[rollIdx].replace('1d10', `${dur}`);
+    return {
+      handled: true,
+      publicReply: `${title} [${who}]（条目 #${rollIdx + 1}，随机持续 ${dur} ${unit}）：\n${symptom}`,
+      critEvent: null,
+    };
+  }
+
+  if (cmd === 'en') {
+    const enM = /^([^\d\s]+)(?:\s*(\d+))?/.exec(rest);
+    if (!enM) {
+      return { handled: true, publicReply: '⚠️ 用法：.en <技能名> [当前值]，例如 .en侦查 或 .en 图书馆 50', critEvent: null };
+    }
+    const skillRaw = enM[1].trim();
+    const normSkill = normalizeAttrName(skillRaw);
+    const curVal = enM[2] !== undefined
+      ? Number(enM[2])
+      : Number(sheetForWho?.attrs?.[normSkill] ?? sheetForWho?.attrs?.[skillRaw]);
+    if (!Number.isFinite(curVal) || curVal < 0) {
+      return { handled: true, publicReply: `⚠️ 未找到「${skillRaw}」的数值，请先用 .st ${skillRaw}50 录卡，或直接写 .en ${skillRaw} 50`, critEvent: null };
+    }
+    const rolled = rollSingleDie(100);
+    const succeeded = rolled > curVal || rolled > 95;
+    if (!succeeded) {
+      return {
+        handled: true,
+        publicReply: `📘 ${who} 进行「${skillRaw}」成长检定：1d100=${rolled} / 当前 ${curVal} → ❌ 未能成功成长（需 > ${curVal} 或 ≥ 96）`,
+        critEvent: null,
+      };
+    }
+    const gain = rollSingleDie(10);
+    const nextVal = curVal + gain;
+    let persistedNote = '';
+    if (store?.setAttrs && sheetForWho) {
+      store.setAttrs(sessionKey, uid, { [normSkill]: nextVal }, { name: who });
+      persistedNote = '（已自动写入人物卡）';
+    }
+    return {
+      handled: true,
+      publicReply: `📘 ${who} 进行「${skillRaw}」成长检定：1d100=${rolled} / 当前 ${curVal} → 🌟 成长成功！+1d10(${gain})，${curVal} → ${nextVal}${persistedNote}`,
+      critEvent: null,
+    };
   }
 
   if (cmd === 'jrrp') {
@@ -525,7 +977,7 @@ export function handleTrpgCommand({
       const c = formatCocAttributeRoll();
       const a = c.attrs;
       lines.push(
-        `#${i + 1} 力量:${a.str} 体质:${a.con} 体型:${a.siz} 敏捷:${a.dex} 外貌:${a.app} 智力:${a.int} 意志:${a.pow} 教育:${a.edu} 幸运:${a.luck} | HP:${a.hp} MP:${a.mp} SAN:${a.san}（不含运总计:${c.total} / 含运:${c.totalWithLuck}）`
+        `#${i + 1} 力量:${a.str} 体质:${a.con} 体型:${a.siz} 敏捷:${a.dex} 外貌:${a.app} 智力:${a.int} 意志:${a.pow} 教育:${a.edu} 幸运:${a.luck} | HP:${a.hp} MP:${a.mp} SAN:${a.san} DB:${a.db} 体格:${a.build} MOV:${a.mov}（不含运:${c.total} / 含运:${c.totalWithLuck}）`
       );
     }
     return { handled: true, publicReply: lines.join('\n'), critEvent: null };
@@ -554,6 +1006,21 @@ export function handleTrpgCommand({
       store?.deleteSheet?.(sessionKey, uid);
       return { handled: true, publicReply: `🗑️ 已清空 ${who} 在当前会话的人物卡。`, critEvent: null };
     }
+    const delMatch = /^(?:del|rm|delete)\s+(.+)$/i.exec(rest);
+    if (delMatch) {
+      const targets = delMatch[1].split(/[\s,，、]+/).filter(Boolean);
+      const removed = [];
+      for (const t of targets) {
+        if (store?.deleteAttr?.(sessionKey, uid, t)) removed.push(normalizeAttrName(t));
+      }
+      return {
+        handled: true,
+        publicReply: removed.length
+          ? `🗑️ 已从 ${who} 的人物卡移除属性：${removed.join('、')}`
+          : `⚠️ 未在 ${who} 的人物卡中找到待删除的属性。`,
+        critEvent: null,
+      };
+    }
     const { attrs, deltaOps } = parseStAssignments(rest);
     if (!Object.keys(attrs).length && !deltaOps.length) {
       return { handled: true, publicReply: '⚠️ 未识别到属性修改，示例：.st 侦查70 hp12 或 .st hp-3', critEvent: null };
@@ -581,10 +1048,10 @@ export function handleTrpgCommand({
       const rows = list.map((it, idx) => `${idx + 1}. ${it.name} (${it.score})`);
       return { handled: true, publicReply: `⚔️ 当前先攻顺序：\n${rows.join('\n')}`, critEvent: null };
     }
-    // .ri +2 哥布林 或 .ri 3
+    // 支持 .ri+2哥布林、.ri +2 哥布林、.ri 3
     let mod = 0;
     let actor = who;
-    const riMatch = /^([+-]?\d+)(?:\s+(.+))?$/.exec(rest);
+    const riMatch = /^([+-]?\d+)\s*(.+)?$/.exec(rest);
     if (riMatch) {
       mod = Number(riMatch[1]) || 0;
       if (riMatch[2]) actor = riMatch[2].trim();
@@ -602,52 +1069,86 @@ export function handleTrpgCommand({
     };
   }
 
-  if (cmd === 'ra' || cmd === 'rc') {
-    const raMatch = /^([^\d\s]+)(?:\s+(\d+))?(?:\s+(.+))?$/.exec(rest);
-    if (!raMatch) {
-      return { handled: true, publicReply: '⚠️ 用法：.ra <技能名> [目标数值]，例如 .ra 侦查 65', critEvent: null };
+  if (['ra', 'rc', 'rah', 'rch', 'rab', 'rap', 'rcb', 'rcp'].includes(cmd)) {
+    const parsedRa = parseRaCommandArgs(cmd, rest);
+    if (!parsedRa) {
+      return { handled: true, publicReply: '⚠️ 用法：.ra <技能名>[目标数值]，例如 .ra力量60、.ra侦查、.rab侦查、.ra困难侦查', critEvent: null };
     }
-    const skillRaw = raMatch[1];
+    if (parsedRa.error) {
+      return { handled: true, publicReply: `⚠️ ${parsedRa.error}`, critEvent: null };
+    }
+    const { isHidden, bpKind, bpCount, repeat, difficulty, skillRaw, modDelta, explicitTarget, reason } = parsedRa;
     const normSkill = normalizeAttrName(skillRaw);
-    const sheet = store?.getSheet?.(sessionKey, uid);
-    const target = raMatch[2] !== undefined
-      ? Number(raMatch[2])
-      : Number(sheet?.attrs?.[normSkill] ?? sheet?.attrs?.[skillRaw]);
-    if (!Number.isFinite(target) || target <= 0) {
-      return { handled: true, publicReply: `⚠️ 未找到「${skillRaw}」的数值，请先用 .st ${skillRaw}60 录卡，或直接写 .ra ${skillRaw} 60`, critEvent: null };
+    const baseTarget = explicitTarget !== null
+      ? explicitTarget
+      : Number(sheetForWho?.attrs?.[normSkill] ?? sheetForWho?.attrs?.[skillRaw]);
+    if (!Number.isFinite(baseTarget) || baseTarget <= 0) {
+      return { handled: true, publicReply: `⚠️ 未找到「${skillRaw}」的数值，请先用 .st ${skillRaw}60 录卡，或直接写 .ra${skillRaw}60`, critEvent: null };
     }
-    const rolled = rollSingleDie(100);
-    const j = judgeCoc7(rolled, target, cfg.ruleSet);
-    const reasonText = raMatch[3] ? `（${raMatch[3].trim()}）` : '';
+    const finalRawTarget = Math.max(1, baseTarget + modDelta);
+    const modDesc = modDelta ? `(${baseTarget}${modDelta > 0 ? `+${modDelta}` : modDelta})` : '';
+    const reasonText = reason ? `（${reason}）` : '';
+
+    const rollResults = [];
+    let firstCritEvent = null;
+    for (let i = 0; i < repeat; i += 1) {
+      let rolled;
+      let bpText = '';
+      if (bpKind) {
+        const bp = rollBonusOrPenaltyDie(bpKind, bpCount);
+        rolled = bp.total;
+        bpText = `[${bp.detail}] `;
+      } else {
+        rolled = rollSingleDie(100);
+      }
+      const { j, targetLabel } = formatEffectiveJudge(rolled, finalRawTarget, difficulty, activeRuleSet);
+      rollResults.push({ rolled, bpText, j, targetLabel });
+      if (j.isCrit && !firstCritEvent) {
+        firstCritEvent = { type: 'coc_check', skill: skillRaw, roll: rolled, target: finalRawTarget, label: j.label, who };
+      }
+    }
+
+    const detailBody = repeat === 1
+      ? `${rollResults[0].bpText}1d100=${rollResults[0].rolled} / ${rollResults[0].targetLabel}${modDesc} → ${rollResults[0].j.label}`
+      : '\n' + rollResults.map((x, idx) => `#${idx + 1}: ${x.bpText}1d100=${x.rolled} / ${x.targetLabel} → ${x.j.label}`).join('\n');
+
+    if (isHidden) {
+      return {
+        handled: true,
+        publicReply: `🤫 ${who} 进行了「${skillRaw}」暗检定${reasonText}，结果已私聊发送。`,
+        privateReply: `🤫 ${who} 的「${skillRaw}」暗检定结果${reasonText}：${detailBody}`,
+        critEvent: null,
+      };
+    }
+
     return {
       handled: true,
-      publicReply: `🎲 ${who} 进行「${skillRaw}」检定${reasonText}：1d100=${rolled} / ${target} → ${j.label}`,
-      critEvent: j.isCrit ? { type: 'coc_check', skill: skillRaw, roll: rolled, target, label: j.label, who } : null,
+      publicReply: `🎲 ${who} 进行「${skillRaw}」检定${reasonText}：${detailBody}`,
+      critEvent: firstCritEvent,
     };
   }
 
   if (cmd === 'sc') {
-    const scMatch = /^([^\s/]+)\/([^\s]+)(?:\s+(\d+))?$/.exec(rest);
+    const scMatch = /^([^\s/]+)\/([^\s]+)(?:\s+(\d+))?(?:\s+(.+))?$/.exec(rest);
     if (!scMatch) {
-      return { handled: true, publicReply: '⚠️ 用法：.sc <成功扣>/<失败扣> [当前理智]，例如 .sc 1/1d6', critEvent: null };
+      return { handled: true, publicReply: '⚠️ 用法：.sc <成功扣>/<失败扣> [当前理智]，例如 .sc1/1d6', critEvent: null };
     }
     const succExpr = scMatch[1];
     const failExpr = scMatch[2];
-    const sheet = store?.getSheet?.(sessionKey, uid);
-    const curSan = scMatch[3] !== undefined ? Number(scMatch[3]) : Number(sheet?.attrs?.san);
+    const curSan = scMatch[3] !== undefined ? Number(scMatch[3]) : Number(sheetForWho?.attrs?.san);
     if (!Number.isFinite(curSan) || curSan < 0) {
       return { handled: true, publicReply: '⚠️ 未找到当前 SAN 值，请先 .st san60 或写 .sc 1/1d6 60', critEvent: null };
     }
     const rolled = rollSingleDie(100);
-    const j = judgeCoc7(rolled, curSan, cfg.ruleSet);
-    let lossExpr = j.success ? succExpr : failExpr;
+    const j = judgeCoc7(rolled, curSan, activeRuleSet);
+    const lossExpr = j.success ? succExpr : failExpr;
     let lossVal = 0;
     let extraNote = '';
 
-    // 大失败直接取失败表达式满值
-    if (j.tier === 'fumble' && /^\d*d\d+$/i.test(failExpr)) {
-      const dm = /^(\d*)d(\d+)$/i.exec(failExpr);
-      lossVal = (Number(dm[1] || 1)) * Number(dm[2]);
+    // 大失败直接取失败表达式最大可能损失（支持 XdY[+-Z]）
+    const fumbleDice = /^(\d*)d(\d+)([+-]\d+)?$/i.exec(failExpr);
+    if (j.tier === 'fumble' && fumbleDice) {
+      lossVal = Math.max(0, (Number(fumbleDice[1] || 1) * Number(fumbleDice[2])) + Number(fumbleDice[3] || 0));
       extraNote = '（大失败按满值损失！）';
     } else if (/^\d+$/.test(lossExpr)) {
       lossVal = Number(lossExpr);
@@ -660,7 +1161,7 @@ export function handleTrpgCommand({
       store.setAttrs(sessionKey, uid, { san: nextSan }, { name: who });
     }
     if (lossVal >= 5 && nextSan > 0) {
-      extraNote += ' ⚠️ 单次损失 ≥ 5，触发临时疯狂检定！';
+      extraNote += ' ⚠️ 单次损失 ≥ 5，触发临时疯狂检定（可用 .ti 查看症状）！';
     } else if (nextSan === 0) {
       extraNote += ' 💀 理智归零，陷入永久疯狂！';
     }
@@ -673,8 +1174,9 @@ export function handleTrpgCommand({
   }
 
   if (cmd === 'rb' || cmd === 'rp') {
-    const cnt = /^\d+$/.test(rest.split(/\s+/)[0] || '') ? Number(rest.split(/\s+/)[0]) : 1;
-    const reason = rest.replace(/^\d+\s*/, '').trim();
+    const bpM = /^(\d*)\s*(.*)$/s.exec(rest);
+    const cnt = bpM && bpM[1] ? Number(bpM[1]) : 1;
+    const reason = bpM ? String(bpM[2] || '').trim() : '';
     const expr = `${cmd === 'rb' ? 'b' : 'p'}${Math.min(5, Math.max(1, cnt))}`;
     try {
       const res = rollDiceExpression(expr);
@@ -689,23 +1191,9 @@ export function handleTrpgCommand({
     }
   }
 
-  if (cmd === 'r' || cmd === 'rd' || cmd === 'rh') {
+  if (cmd === 'r' || cmd === 'rh') {
     const isHidden = cmd === 'rh';
-    let exprPart = '1d100';
-    let reason = '';
-    if (rest) {
-      const sp = /^([^\s]+)(?:\s+(.*))?$/s.exec(rest);
-      if (sp) {
-        const first = sp[1];
-        // 允许直接 .r 原因（没有数字/d/b/p 则默认 1d100）
-        if (/(?:^\d*#|^\d*d\d+|^[bp]\d*$)/i.test(first)) {
-          exprPart = first;
-          reason = String(sp[2] || '').trim();
-        } else {
-          reason = rest;
-        }
-      }
-    }
+    const { expr: exprPart, reason } = splitRollExprAndReason(rest);
     try {
       const res = rollDiceExpression(exprPart);
       const resultText = res.repeat === 1

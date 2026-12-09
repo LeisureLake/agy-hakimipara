@@ -383,10 +383,32 @@ function startImmortalSidecarProxy(sidecarPort, sidecarToken) {
     return bootPromise;
   };
 
-  // 启动时立即确保桥接后端就绪，并每 5 秒后台巡检自愈
+  for (const stream of [process.stdout, process.stderr]) {
+    stream?.on?.('error', (err) => {
+      if (err?.code === 'EPIPE' || err?.code === 'ERR_STREAM_DESTROYED') return;
+      throw err;
+    });
+  }
+
+  // 启动时立即确保桥接后端就绪，并每 5 秒后台巡检自愈与宿主存活检测（防孤儿 Sidecar 残留竞争）
   void ensureBackendAlive();
+  const isParentDead = () => {
+    const ppid = Number(process.ppid);
+    if (!Number.isInteger(ppid) || ppid <= 1) return false;
+    try {
+      process.kill(ppid, 0);
+      return false;
+    } catch (err) {
+      return err?.code === 'ESRCH';
+    }
+  };
   const watchdog = setInterval(() => {
-    if (!shuttingDown) void ensureBackendAlive();
+    if (shuttingDown) return;
+    if (isParentDead()) {
+      cleanup();
+      return;
+    }
+    void ensureBackendAlive();
   }, 5000);
   watchdog.unref?.();
 
@@ -417,6 +439,11 @@ function startImmortalSidecarProxy(sidecarPort, sidecarToken) {
 
   process.once('SIGINT', cleanup);
   process.once('SIGTERM', cleanup);
+  if (process.stdin && !process.stdin.isTTY) {
+    process.stdin.once('end', cleanup);
+    process.stdin.once('close', cleanup);
+    process.stdin.resume?.();
+  }
 }
 
 const isMainEntry = process.argv[1] && path.resolve(process.argv[1]) === path.resolve(fileURLToPath(import.meta.url));

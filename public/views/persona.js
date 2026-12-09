@@ -660,6 +660,7 @@ function renderCompanionState(data, { fillForm = false } = {}) {
 }
 
 async function refreshCompanionState({ fillForm = false } = {}) {
+  if (typeof loadAgySchedule === 'function') void loadAgySchedule({ fillForm });
   try {
     const r = await api('/api/companion/status');
     if (r?.ok) renderCompanionState(r, { fillForm });
@@ -713,6 +714,136 @@ document.getElementById('compRegenScheduleBtn')?.addEventListener('click', async
     if (r?.ok) {
       renderCompanionState(r, { fillForm: false });
       showConsoleToast('📅 已重新生成今日生活日程');
+    }
+  } finally {
+    this.disabled = false;
+  }
+});
+
+// ── AGY 每日日程（全天时间线 · 联动 AGY 生图工作室穿搭/场景） ─────────────────
+let agySchActiveDay = 'today';
+let agySchLastStatus = null;
+let agySchCfgLoaded = false;
+
+function renderAgySchedule(data, { fillForm = false } = {}) {
+  if (data) agySchLastStatus = data;
+  const st = agySchLastStatus;
+  if (!st) return;
+
+  const cfg = st.config || {};
+  if (fillForm || !agySchCfgLoaded) {
+    agySchCfgLoaded = true;
+    const enEl = document.getElementById('agySchEnabled');
+    if (enEl) enEl.checked = cfg.enabled !== false;
+    const linkEl = document.getElementById('agySchLinkStudio');
+    if (linkEl) linkEl.checked = cfg.linkImageStudio !== false;
+    const hourEl = document.getElementById('agySchGenHour');
+    if (hourEl) hourEl.value = String(cfg.generateHour ?? 22);
+    const bgEl = document.getElementById('agySchFixedBg');
+    if (bgEl && document.activeElement !== bgEl) bgEl.value = cfg.fixedBackground || '';
+  }
+
+  document.getElementById('agySchTodayBtn')?.classList.toggle('primary', agySchActiveDay === 'today');
+  document.getElementById('agySchTomorrowBtn')?.classList.toggle('primary', agySchActiveDay === 'tomorrow');
+
+  const dayObj = agySchActiveDay === 'tomorrow' ? st.tomorrow : st.today;
+  const badgeEl = document.getElementById('agySchDayTypeBadge');
+  if (badgeEl) {
+    if (dayObj) {
+      badgeEl.textContent = `${dayObj.date} ${dayObj.weekday || ''} · ${dayObj.dayTypeName || '日常'} (${dayObj.source === 'llm' ? 'AI生成' : '本地生成'})`;
+    } else {
+      badgeEl.textContent = agySchActiveDay === 'tomorrow' ? '明日日程尚未生成（可点击重新生成）' : '暂无日程';
+    }
+  }
+
+  const timelineEl = document.getElementById('agySchTimeline');
+  if (!timelineEl) return;
+  const slots = Array.isArray(dayObj?.slots) ? dayObj.slots : [];
+  if (!slots.length) {
+    timelineEl.innerHTML = `<div class="meta" style="grid-column:1/-1;padding:8px 0">${agySchActiveDay === 'tomorrow' ? '明天日程尚未自动生成（每晚定时生成，或直接点上方「✨ 重新生成当前页日程」）。' : '暂无今天日程记录。'}</div>`;
+    return;
+  }
+
+  const curStart = agySchActiveDay === 'today' ? st.currentSlot?.start : '';
+  const escHtml = typeof esc === 'function' ? esc : (s) => String(s ?? '').replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
+  timelineEl.innerHTML = slots.map((s) => {
+    const isNow = Boolean(curStart && s.start === curStart);
+    const outfitLine = [s.outfit, s.outfitNote].filter(Boolean).join(' · ');
+    return `<div style="padding:10px;border-radius:10px;border:1px solid ${isNow ? 'var(--accent, #60a5fa)' : 'var(--border-subtle)'};background:var(--surface)">
+      <div class="row" style="justify-content:space-between;align-items:center;gap:6px">
+        <strong style="font-size:12px">${escHtml(s.start)} ~ ${escHtml(s.end)}</strong>
+        <div class="row" style="gap:4px">
+          ${isNow ? '<span class="pill g" style="font-size:10.5px">此刻</span>' : ''}
+          ${s.adjusted ? '<span class="pill b" style="font-size:10.5px">已微调</span>' : ''}
+          ${s.mood ? `<span class="pill" style="font-size:10.5px">${escHtml(s.mood)}</span>` : ''}
+        </div>
+      </div>
+      <div style="font-size:12.5px;margin-top:6px;font-weight:500">${escHtml(s.activity)}</div>
+      ${s.scene ? `<div class="meta" style="font-size:11px;margin-top:4px">📍 场景：${escHtml(s.scene)}</div>` : ''}
+      ${outfitLine ? `<div class="meta" style="font-size:11px">👗 穿搭：${escHtml(outfitLine)}</div>` : ''}
+      ${s.props ? `<div class="meta" style="font-size:11px">🎒 手边：${escHtml(s.props)}</div>` : ''}
+      ${s.withWhom ? `<div class="meta" style="font-size:11px">👥 同伴：${escHtml(s.withWhom)}</div>` : ''}
+    </div>`;
+  }).join('');
+}
+
+async function loadAgySchedule({ fillForm = false } = {}) {
+  if (!document.getElementById('agySchTimeline')) return;
+  try {
+    const r = await api('/api/agy-schedule/status');
+    if (r?.ok) renderAgySchedule(r, { fillForm });
+  } catch {}
+}
+
+document.getElementById('agySchTodayBtn')?.addEventListener('click', () => {
+  agySchActiveDay = 'today';
+  renderAgySchedule(null);
+});
+document.getElementById('agySchTomorrowBtn')?.addEventListener('click', () => {
+  agySchActiveDay = 'tomorrow';
+  renderAgySchedule(null);
+});
+document.getElementById('agySchSaveCfgBtn')?.addEventListener('click', async function () {
+  const msgEl = document.getElementById('agySchMsg');
+  this.disabled = true;
+  if (msgEl) { msgEl.textContent = '保存中…'; msgEl.className = 'meta'; }
+  try {
+    const payload = {
+      enabled: document.getElementById('agySchEnabled')?.checked !== false,
+      linkImageStudio: document.getElementById('agySchLinkStudio')?.checked !== false,
+      generateHour: Number(document.getElementById('agySchGenHour')?.value ?? 22),
+      fixedBackground: document.getElementById('agySchFixedBg')?.value?.trim() || '',
+    };
+    const r = await api('/api/agy-schedule/config', 'POST', { config: payload });
+    if (r?.ok) {
+      if (msgEl) { msgEl.textContent = '✅ 已保存'; msgEl.className = 'meta ok'; }
+      showConsoleToast('✅ AGY 每日日程配置已保存');
+      await loadAgySchedule({ fillForm: true });
+    } else if (msgEl) {
+      msgEl.textContent = '❌ ' + (r?.error || '保存失败');
+      msgEl.className = 'meta err';
+    }
+  } finally {
+    this.disabled = false;
+  }
+});
+document.getElementById('agySchRegenBtn')?.addEventListener('click', async function () {
+  const msgEl = document.getElementById('agySchMsg');
+  this.disabled = true;
+  if (msgEl) { msgEl.textContent = '生成中…'; msgEl.className = 'meta'; }
+  try {
+    const reqText = document.getElementById('agySchSpecialReq')?.value?.trim() || '';
+    const r = await api('/api/agy-schedule/generate', 'POST', {
+      day: agySchActiveDay,
+      specialRequest: reqText,
+    });
+    if (r?.ok) {
+      if (msgEl) { msgEl.textContent = `✅ 已生成 ${r.date} 日程`; msgEl.className = 'meta ok'; }
+      showConsoleToast(`🗓️ 已生成 ${r.date} 日程`);
+      await loadAgySchedule();
+    } else if (msgEl) {
+      msgEl.textContent = '❌ ' + (r?.error || '生成失败');
+      msgEl.className = 'meta err';
     }
   } finally {
     this.disabled = false;
@@ -893,11 +1024,11 @@ const PERSONA_TAB_KEY = 'hakimi_persona_tab';
 let currentPersonaTab = 'role';
 try {
   const savedTab = localStorage.getItem(PERSONA_TAB_KEY);
-  if (['role', 'voice', 'mood', 'style', 'all'].includes(savedTab)) currentPersonaTab = savedTab;
+  if (['role', 'studio', 'voice', 'mood', 'style', 'stickers'].includes(savedTab)) currentPersonaTab = savedTab;
 } catch {}
 
 function setPersonaMainTab(tab) {
-  const valid = ['role', 'voice', 'mood', 'style', 'all'];
+  const valid = ['role', 'studio', 'voice', 'mood', 'style', 'stickers'];
   currentPersonaTab = valid.includes(tab) ? tab : 'role';
   try { localStorage.setItem(PERSONA_TAB_KEY, currentPersonaTab); } catch {}
   document.querySelectorAll('#personaMainTabs [data-persona-tab]').forEach((btn) => {
@@ -907,14 +1038,24 @@ function setPersonaMainTab(tab) {
   });
   document.querySelectorAll('[data-persona-panel]').forEach((panel) => {
     const k = panel.dataset.personaPanel;
-    const visible = currentPersonaTab === 'all' || k === currentPersonaTab;
+    const visible = k === currentPersonaTab;
     panel.classList.toggle('persona-tab-hidden', !visible);
-    if (k === 'voice' || k === 'mood') {
-      panel.classList.toggle('span-all', currentPersonaTab !== 'all');
+    if (k === 'studio' || k === 'voice' || k === 'mood' || k === 'stickers') {
+      panel.classList.add('span-all');
     }
   });
+  if (currentPersonaTab === 'studio' && typeof loadRefImages === 'function') {
+    void loadRefImages();
+  }
   if (currentPersonaTab === 'voice' && typeof syncTtsEnginePanels === 'function') {
     syncTtsEnginePanels();
+  }
+  if (currentPersonaTab === 'mood' && typeof loadAgySchedule === 'function') {
+    void loadAgySchedule();
+  }
+  if (currentPersonaTab === 'stickers') {
+    if (typeof loadStickerManager === 'function') void loadStickerManager();
+    if (typeof loadKaomojiConfig === 'function') void loadKaomojiConfig();
   }
   const seg = document.getElementById('personaMainTabs')?.__lgSeg;
   if (seg && typeof seg.sync === 'function') {

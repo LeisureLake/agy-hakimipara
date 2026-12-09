@@ -54,7 +54,7 @@ export const GOOGLECLOUD_TTS_VOICES = Object.freeze([
   { id: 'yue-HK-Standard-D', name: 'yue-HK-Standard-D · 粤语男声 D', lang: 'yue-HK' },
 ]);
 
-export const TTS_ENGINES = Object.freeze(['edge', 'doubao', 'system', 'gemini', 'googlecloud', 'openai', 'gptsovits']);
+export const TTS_ENGINES = Object.freeze(['edge', 'doubao', 'system', 'gemini', 'googlecloud', 'breeze', 'openai', 'gptsovits']);
 
 export const DEFAULT_TTS_CONFIG = Object.freeze({
   enabled: false,
@@ -81,6 +81,14 @@ export const DEFAULT_TTS_CONFIG = Object.freeze({
   googlecloudPitch: 0,
   googlecloudVolumeGainDb: 0,
   googlecloudEffectsProfile: '',
+  breezeApiKey: '',
+  breezeBaseUrl: '',
+  breezeVoiceId: '',
+  breezeModelId: 'breeze-tts-2',
+  breezeOutputFormat: 'mp3',
+  breezeInstructions: '',
+  breezeGuidanceScale: 1,
+  breezeSpeakerBoost: true,
   openaiBaseUrl: '',
   openaiApiKey: '',
   openaiModel: 'tts-1',
@@ -435,6 +443,14 @@ export function normalizeTtsConfig(raw = {}, prev = null) {
     googlecloudPitch: clampFloat(merged.googlecloudPitch, -20.0, 20.0, DEFAULT_TTS_CONFIG.googlecloudPitch, 1),
     googlecloudVolumeGainDb: clampFloat(merged.googlecloudVolumeGainDb, -96.0, 16.0, DEFAULT_TTS_CONFIG.googlecloudVolumeGainDb, 1),
     googlecloudEffectsProfile: cleanStr(merged.googlecloudEffectsProfile, 80),
+    breezeApiKey: pickKey('breezeApiKey', 'clearBreezeSecret'),
+    breezeBaseUrl: cleanStr(merged.breezeBaseUrl, 240).replace(/\/+$/, ''),
+    breezeVoiceId: cleanStr(merged.breezeVoiceId, 120),
+    breezeModelId: cleanStr(merged.breezeModelId, 80) || DEFAULT_TTS_CONFIG.breezeModelId,
+    breezeOutputFormat: cleanStr(merged.breezeOutputFormat, 16).toLowerCase() === 'wav' ? 'wav' : 'mp3',
+    breezeInstructions: cleanStr(merged.breezeInstructions, 300),
+    breezeGuidanceScale: clampFloat(merged.breezeGuidanceScale, 1.0, 10.0, DEFAULT_TTS_CONFIG.breezeGuidanceScale, 1),
+    breezeSpeakerBoost: merged.breezeSpeakerBoost !== false,
     openaiBaseUrl: cleanStr(merged.openaiBaseUrl, 240).replace(/\/+$/, ''),
     openaiApiKey: pickKey('openaiApiKey', 'clearOpenaiSecret'),
     openaiModel: cleanStr(merged.openaiModel, 80) || DEFAULT_TTS_CONFIG.openaiModel,
@@ -449,12 +465,13 @@ export function normalizeTtsConfig(raw = {}, prev = null) {
 
 export function maskTtsConfig(cfg = {}) {
   const norm = normalizeTtsConfig(cfg);
-  const { doubaoApiKey, geminiApiKey, googlecloudApiKey, openaiApiKey, ...rest } = norm;
+  const { doubaoApiKey, geminiApiKey, googlecloudApiKey, breezeApiKey, openaiApiKey, ...rest } = norm;
   return {
     ...rest,
     hasDoubaoApiKey: Boolean(doubaoApiKey),
     hasGeminiApiKey: Boolean(geminiApiKey),
     hasGooglecloudApiKey: Boolean(googlecloudApiKey),
+    hasBreezeApiKey: Boolean(breezeApiKey),
     hasOpenaiApiKey: Boolean(openaiApiKey),
   };
 }
@@ -526,21 +543,27 @@ function runEdgeWsOnce(text, { voice, rate, pitch, timeoutMs = 15000 }) {
     });
 
     let settled = false;
+    let upgradedSocket = null;
+    let sawTurnEnd = false;
     const finishErr = (err) => {
       if (settled) return;
       settled = true;
+      clearTimeout(timer);
       reject(err);
     };
     const finishOk = (buf) => {
       if (settled) return;
       settled = true;
+      clearTimeout(timer);
       resolve(buf);
     };
 
     const timer = setTimeout(() => {
       try { req.destroy(); } catch {}
+      try { upgradedSocket?.destroy(); } catch {}
       finishErr(new Error('Edge-TTS WebSocket 超时'));
     }, timeoutMs);
+    timer.unref?.();
 
     req.on('response', (res) => {
       clearTimeout(timer);
@@ -553,24 +576,26 @@ function runEdgeWsOnce(text, { voice, rate, pitch, timeoutMs = 15000 }) {
 
     req.on('error', (err) => {
       clearTimeout(timer);
+      try { upgradedSocket?.destroy(); } catch {}
       finishErr(err);
     });
 
     req.on('upgrade', (_res, socket, head) => {
-      const sendFrame = (msg) => {
-        const payload = Buffer.from(msg, 'utf8');
+      upgradedSocket = socket;
+      const sendFrame = (msg, opcode = 0x81) => {
+        const payload = Buffer.isBuffer(msg) ? msg : Buffer.from(msg, 'utf8');
         const mask = crypto.randomBytes(4);
         let header;
         if (payload.length < 126) {
-          header = Buffer.from([0x81, 0x80 | payload.length]);
+          header = Buffer.from([opcode, 0x80 | payload.length]);
         } else if (payload.length < 65536) {
           header = Buffer.alloc(4);
-          header[0] = 0x81;
+          header[0] = opcode;
           header[1] = 0x80 | 126;
           header.writeUInt16BE(payload.length, 2);
         } else {
           header = Buffer.alloc(10);
-          header[0] = 0x81;
+          header[0] = opcode;
           header[1] = 0x80 | 127;
           header.writeBigUInt64BE(BigInt(payload.length), 2);
         }
@@ -583,13 +608,35 @@ function runEdgeWsOnce(text, { voice, rate, pitch, timeoutMs = 15000 }) {
 
       let buf = head && head.length ? Buffer.from(head) : Buffer.alloc(0);
       const chunks = [];
+      let fragOpcode = 0;
+      let fragParts = [];
+
+      const handleMessageFrame = (msgOpcode, payload) => {
+        if (msgOpcode === 0x01) {
+          if (payload.toString('utf8').includes('Path:turn.end')) {
+            sawTurnEnd = true;
+            clearTimeout(timer);
+            try { socket.end(); } catch {}
+            finishOk(Buffer.concat(chunks));
+            return true;
+          }
+        } else if (msgOpcode === 0x02 && payload.length > 2) {
+          const hLen = payload.readUInt16BE(0);
+          if (payload.length > 2 + hLen) {
+            chunks.push(payload.subarray(2 + hLen));
+          }
+        }
+        return false;
+      };
 
       socket.on('data', (chunk) => {
         buf = Buffer.concat([buf, chunk]);
         while (buf.length >= 2) {
           const b0 = buf[0];
           const b1 = buf[1];
+          const fin = (b0 & 0x80) !== 0;
           const opcode = b0 & 0x0F;
+          const masked = (b1 & 0x80) !== 0;
           let len = b1 & 0x7F;
           let off = 2;
           if (len === 126) {
@@ -601,28 +648,48 @@ function runEdgeWsOnce(text, { voice, rate, pitch, timeoutMs = 15000 }) {
             len = Number(buf.readBigUInt64BE(2));
             off = 10;
           }
-          if (buf.length < off + len) break;
-          const payload = buf.subarray(off, off + len);
-          buf = buf.subarray(off + len);
-          if (opcode === 0x01) {
-            if (payload.toString('utf8').includes('Path:turn.end')) {
-              clearTimeout(timer);
-              try { socket.end(); } catch {}
-              finishOk(Buffer.concat(chunks));
-              return;
-            }
-          } else if (opcode === 0x02 && payload.length > 2) {
-            const hLen = payload.readUInt16BE(0);
-            if (payload.length > 2 + hLen) {
-              chunks.push(payload.subarray(2 + hLen));
-            }
-          } else if (opcode === 0x08) {
+          const maskLen = masked ? 4 : 0;
+          if (buf.length < off + maskLen + len) break;
+          let payload = buf.subarray(off + maskLen, off + maskLen + len);
+          if (masked) {
+            const maskKey = buf.subarray(off, off + 4);
+            const unmasked = Buffer.allocUnsafe(len);
+            for (let i = 0; i < len; i += 1) unmasked[i] = payload[i] ^ maskKey[i & 3];
+            payload = unmasked;
+          }
+          buf = buf.subarray(off + maskLen + len);
+
+          if (opcode === 0x08) {
             clearTimeout(timer);
             try { socket.end(); } catch {}
-            const combined = Buffer.concat(chunks);
-            if (combined.length > 256) finishOk(combined);
-            else finishErr(new Error('Edge-TTS 提前关闭连接且未收到完整音频'));
+            if (sawTurnEnd) finishOk(Buffer.concat(chunks));
+            else finishErr(new Error('Edge-TTS 提前关闭连接且未收到完整结束标记'));
             return;
+          }
+          if (opcode === 0x09) {
+            try { sendFrame(payload.subarray(0, Math.min(payload.length, 125)), 0x8A); } catch {}
+            continue;
+          }
+          if (opcode === 0x0A) continue;
+          if (opcode === 0x00) {
+            if (fragOpcode === 0) continue;
+            fragParts.push(payload);
+            if (fin) {
+              const full = Buffer.concat(fragParts);
+              const doneOp = fragOpcode;
+              fragOpcode = 0;
+              fragParts = [];
+              if (handleMessageFrame(doneOp, full)) return;
+            }
+            continue;
+          }
+          if (opcode === 0x01 || opcode === 0x02) {
+            if (fin) {
+              if (handleMessageFrame(opcode, payload)) return;
+            } else {
+              fragOpcode = opcode;
+              fragParts = [payload];
+            }
           }
         }
       });
@@ -633,9 +700,8 @@ function runEdgeWsOnce(text, { voice, rate, pitch, timeoutMs = 15000 }) {
       });
       socket.on('close', () => {
         clearTimeout(timer);
-        const combined = Buffer.concat(chunks);
-        if (combined.length > 256) finishOk(combined);
-        else finishErr(new Error('Edge-TTS 连接关闭，未收到音频数据'));
+        if (sawTurnEnd) finishOk(Buffer.concat(chunks));
+        else finishErr(new Error('Edge-TTS 连接中断，音频未合成完毕'));
       });
 
       const ts = new Date().toUTCString();
@@ -667,6 +733,7 @@ export async function synthesizeEdgeTts(text, { voice = DEFAULT_TTS_CONFIG.voice
         if (retryBuf && retryBuf.length >= 256) {
           return { buffer: retryBuf, mimeType: 'audio/mpeg', ext: '.mp3' };
         }
+        throw new Error('Edge-TTS 重试后返回空音频');
       }
     }
     throw err;
@@ -687,27 +754,33 @@ export async function synthesizeSystemTts(text, outDir, { timeoutMs = 25000 } = 
       '$s.Speak($t);',
       '$s.Dispose();',
     ].join('');
-    await execFileAsync('powershell.exe', ['-NoProfile', '-NonInteractive', '-Command', psScript], {
-      timeout: timeoutMs,
-      windowsHide: true,
-      env: { ...process.env, HAKIMI_TTS_TEXT: text, HAKIMI_TTS_OUT: outFile },
-    });
-    if (!fs.existsSync(outFile) || fs.statSync(outFile).size < 512) {
-      throw new Error('Windows 系统语音生成失败');
+    try {
+      await execFileAsync('powershell.exe', ['-NoProfile', '-NonInteractive', '-Command', psScript], {
+        timeout: timeoutMs,
+        windowsHide: true,
+        env: { ...process.env, HAKIMI_TTS_TEXT: text, HAKIMI_TTS_OUT: outFile },
+      });
+      if (!fs.existsSync(outFile) || fs.statSync(outFile).size < 512) {
+        throw new Error('Windows 系统语音生成失败');
+      }
+      const buffer = fs.readFileSync(outFile);
+      return { buffer, mimeType: 'audio/wav', ext: '.wav' };
+    } finally {
+      try { if (fs.existsSync(outFile)) fs.unlinkSync(outFile); } catch {}
     }
-    const buffer = fs.readFileSync(outFile);
-    try { fs.unlinkSync(outFile); } catch {}
-    return { buffer, mimeType: 'audio/wav', ext: '.wav' };
   }
   if (process.platform === 'darwin') {
     const outFile = path.join(outDir, `${id}.m4a`);
-    await execFileAsync('say', ['-o', outFile, '--data-format=aac', text], { timeout: timeoutMs });
-    if (!fs.existsSync(outFile) || fs.statSync(outFile).size < 256) {
-      throw new Error('macOS say 语音生成失败');
+    try {
+      await execFileAsync('say', ['-o', outFile, '--data-format=aac', text], { timeout: timeoutMs });
+      if (!fs.existsSync(outFile) || fs.statSync(outFile).size < 256) {
+        throw new Error('macOS say 语音生成失败');
+      }
+      const buffer = fs.readFileSync(outFile);
+      return { buffer, mimeType: 'audio/mp4', ext: '.m4a' };
+    } finally {
+      try { if (fs.existsSync(outFile)) fs.unlinkSync(outFile); } catch {}
     }
-    const buffer = fs.readFileSync(outFile);
-    try { fs.unlinkSync(outFile); } catch {}
-    return { buffer, mimeType: 'audio/mp4', ext: '.m4a' };
   }
   throw new Error('当前平台未提供系统语音兜底');
 }
@@ -797,14 +870,15 @@ export async function synthesizeDoubaoTts(text, cfg, fetchImpl = fetch) {
     }),
     signal: AbortSignal.timeout(45_000),
   });
-  const raw = await res.text();
   if (!res?.ok) {
+    const rawErr = await readLimitedErrorSnippet(res, 4096);
     let parsed = null;
-    try { parsed = JSON.parse(raw); } catch {}
+    try { parsed = JSON.parse(rawErr); } catch {}
     const code = parsed?.header?.code ?? parsed?.code;
-    const msg = parsed?.header?.message ?? parsed?.message ?? raw;
+    const msg = parsed?.header?.message ?? parsed?.message ?? rawErr;
     throw new Error(volcanoHint(code, msg) || `豆包语音请求失败 (${res?.status || 'err'}): ${String(msg).slice(0, 160)}`);
   }
+  const raw = await res.text();
 
   const parts = [];
   let firstError = '';
@@ -856,10 +930,13 @@ export async function synthesizeGeminiTts(text, cfg, fetchImpl = fetch) {
     }),
     signal: AbortSignal.timeout(45_000),
   });
-  const json = await res.json().catch(() => null);
   if (!res?.ok) {
-    throw new Error(`Gemini TTS 请求失败 (${res?.status || 'err'}): ${json?.error?.message || JSON.stringify(json || {}).slice(0, 160)}`);
+    const errText = await readLimitedErrorSnippet(res, 2048);
+    let errJson = null;
+    try { errJson = JSON.parse(errText); } catch {}
+    throw new Error(`Gemini TTS 请求失败 (${res?.status || 'err'}): ${errJson?.error?.message || errText.slice(0, 160)}`);
   }
+  const json = await res.json().catch(() => null);
   const isAudioObj = (o) => o && typeof o === 'object' && o.data && (o.type === 'audio' || String(o.mime_type || o.mimeType || '').startsWith('audio/'));
   const stepParts = [];
   if (Array.isArray(json?.steps)) {
@@ -935,15 +1012,186 @@ export async function synthesizeGoogleCloudTts(text, cfg, fetchImpl = fetch) {
     }),
     signal: AbortSignal.timeout(45_000),
   });
-  const json = await res.json().catch(() => null);
   if (!res?.ok) {
-    throw new Error(`Google Cloud TTS 请求失败 (${res?.status || 'err'}): ${json?.error?.message || JSON.stringify(json || {}).slice(0, 180)}`);
+    const errText = await readLimitedErrorSnippet(res, 2048);
+    let errJson = null;
+    try { errJson = JSON.parse(errText); } catch {}
+    throw new Error(`Google Cloud TTS 请求失败 (${res?.status || 'err'}): ${errJson?.error?.message || errText.slice(0, 180)}`);
   }
+  const json = await res.json().catch(() => null);
   const b64 = String(json?.audioContent || '').trim();
   if (!b64) throw new Error('Google Cloud TTS 响应未包含 audioContent');
   const buffer = Buffer.from(b64, 'base64');
   if (buffer.length < 256) throw new Error('Google Cloud TTS 返回音频数据过小');
   return { buffer, mimeType: 'audio/mpeg', ext: '.mp3' };
+}
+
+export const MAX_TTS_RESPONSE_BYTES = 15 * 1024 * 1024;
+
+export function detectTtsAudioFormat(buffer, contentType = '', { strict = false } = {}) {
+  if (Buffer.isBuffer(buffer) && buffer.length >= 12) {
+    if (buffer.subarray(0, 4).toString('ascii') === 'RIFF' && buffer.subarray(8, 12).toString('ascii') === 'WAVE') {
+      return { mimeType: 'audio/wav', ext: '.wav', byMagic: true };
+    }
+    if (buffer.subarray(0, 3).toString('ascii') === 'ID3' || (buffer[0] === 0xff && (buffer[1] & 0xe0) === 0xe0)) {
+      return { mimeType: 'audio/mpeg', ext: '.mp3', byMagic: true };
+    }
+    if (buffer.subarray(0, 4).toString('ascii') === 'OggS') {
+      return { mimeType: 'audio/ogg', ext: '.ogg', byMagic: true };
+    }
+    if (buffer.subarray(0, 4).toString('ascii') === 'fLaC') {
+      return { mimeType: 'audio/flac', ext: '.flac', byMagic: true };
+    }
+  }
+  const respType = String(contentType || '').toLowerCase();
+  const isTextOrHtml = /(?:text\/html|application\/json|text\/plain|application\/xml|text\/xml)/i.test(respType);
+  const headText = Buffer.isBuffer(buffer) ? buffer.subarray(0, 32).toString('utf8').trimStart() : '';
+  const looksLikeMarkupOrJson = headText.startsWith('<') || headText.startsWith('{') || headText.startsWith('[');
+  if (isTextOrHtml || looksLikeMarkupOrJson || strict) {
+    return null;
+  }
+  if (respType.includes('wav')) return { mimeType: 'audio/wav', ext: '.wav', byMagic: false };
+  if (respType.includes('ogg')) return { mimeType: 'audio/ogg', ext: '.ogg', byMagic: false };
+  if (respType.includes('flac')) return { mimeType: 'audio/flac', ext: '.flac', byMagic: false };
+  return { mimeType: 'audio/mpeg', ext: '.mp3', byMagic: false };
+}
+
+async function readLimitedErrorSnippet(res, maxBytes = 2048) {
+  const reader = res?.body?.getReader?.();
+  if (reader) {
+    const chunks = [];
+    let total = 0;
+    try {
+      for (;;) {
+        const { done, value } = await reader.read();
+        if (done) break;
+        const part = Buffer.from(value);
+        if (total + part.length >= maxBytes) {
+          const remain = Math.max(0, maxBytes - total);
+          if (remain > 0) chunks.push(part.subarray(0, remain));
+          try { await reader.cancel(); } catch {}
+          break;
+        }
+        chunks.push(part);
+        total += part.length;
+      }
+      return Buffer.concat(chunks).toString('utf8');
+    } catch {
+      try { await reader.cancel(); } catch {}
+      return Buffer.concat(chunks).toString('utf8');
+    } finally {
+      try { reader.releaseLock?.(); } catch {}
+    }
+  }
+  try {
+    const txt = await res?.text?.();
+    return String(txt || '').slice(0, maxBytes);
+  } catch {
+    return '';
+  }
+}
+
+async function readLimitedResponseBuffer(res, maxBytes = MAX_TTS_RESPONSE_BYTES, label = 'TTS') {
+  const declaredLen = Number(res?.headers?.get?.('content-length'));
+  if (Number.isFinite(declaredLen) && declaredLen > maxBytes) {
+    try { await res?.body?.cancel?.(); } catch {}
+    throw new Error(`${label} 响应体积超限 (${declaredLen} > ${maxBytes} 字节)`);
+  }
+  const reader = res?.body?.getReader?.();
+  if (reader) {
+    const chunks = [];
+    let total = 0;
+    try {
+      for (;;) {
+        const { done, value } = await reader.read();
+        if (done) break;
+        const part = Buffer.from(value);
+        total += part.length;
+        if (total > maxBytes) {
+          try { await reader.cancel(); } catch {}
+          throw new Error(`${label} 响应体积超限 (>${maxBytes} 字节)`);
+        }
+        chunks.push(part);
+      }
+      return Buffer.concat(chunks);
+    } finally {
+      try { reader.releaseLock?.(); } catch {}
+    }
+  }
+  const ab = await res.arrayBuffer();
+  const buffer = Buffer.from(ab);
+  if (buffer.length > maxBytes) {
+    throw new Error(`${label} 响应体积超限 (${buffer.length} > ${maxBytes} 字节)`);
+  }
+  return buffer;
+}
+
+export async function synthesizeBreezeTts(text, cfg, fetchImpl = fetch) {
+  const apiKey = String(cfg?.breezeApiKey || '').trim();
+  if (!apiKey) throw new Error('BreezeBlue 云端语音尚未配置 API Key（xi-api-key）');
+  const voiceId = String(cfg?.breezeVoiceId || '').trim();
+  if (!voiceId) throw new Error('BreezeBlue 云端语音尚未配置 Voice ID（如 voc_...）');
+
+  const rawBase = String(cfg?.breezeBaseUrl || '').trim().replace(/\/+$/, '') || 'https://api.breeze.blue/v1';
+  const outputFormat = String(cfg?.breezeOutputFormat || DEFAULT_TTS_CONFIG.breezeOutputFormat).trim().toLowerCase() === 'wav'
+    ? 'wav'
+    : 'mp3';
+  const encodedVoice = encodeURIComponent(voiceId);
+  const baseEndpoint = /\/text-to-speech\/[^/?]+/i.test(rawBase)
+    ? rawBase
+    : (/\/v\d+$/i.test(rawBase) ? `${rawBase}/text-to-speech/${encodedVoice}` : `${rawBase}/v1/text-to-speech/${encodedVoice}`);
+  const endpoint = /[?&]output_format=/i.test(baseEndpoint)
+    ? baseEndpoint
+    : `${baseEndpoint}${baseEndpoint.includes('?') ? '&' : '?'}output_format=${encodeURIComponent(outputFormat)}`;
+
+  const modelId = String(cfg?.breezeModelId || DEFAULT_TTS_CONFIG.breezeModelId).trim() || 'breeze-tts-2';
+  const instructions = String(cfg?.breezeInstructions || '').trim();
+  const guidanceScale = Number.isFinite(Number(cfg?.breezeGuidanceScale))
+    ? Math.min(10.0, Math.max(1.0, Number(cfg.breezeGuidanceScale)))
+    : 1.0;
+  const useSpeakerBoost = cfg?.breezeSpeakerBoost !== false;
+
+  const res = await fetchImpl(endpoint, {
+    method: 'POST',
+    redirect: 'error',
+    headers: {
+      'Content-Type': 'application/json',
+      'xi-api-key': apiKey,
+      Accept: 'audio/*',
+    },
+    body: JSON.stringify({
+      text,
+      model_id: modelId,
+      ...(instructions ? { instructions } : {}),
+      voice_settings: {
+        guidance_scale: guidanceScale,
+        use_speaker_boost: useSpeakerBoost,
+      },
+    }),
+    signal: AbortSignal.timeout(45_000),
+  });
+  if (res?.status >= 300 && res?.status < 400) {
+    throw new Error(`BreezeBlue TTS 拒绝重定向响应 (${res.status})，防止 xi-api-key 随跨源跳转泄露`);
+  }
+  if (!res?.ok) {
+    const errText = await readLimitedErrorSnippet(res, 2048);
+    throw new Error(`BreezeBlue TTS 请求失败 (${res?.status || 'err'}): ${errText.slice(0, 200)}`);
+  }
+  const respType = String(res.headers?.get?.('content-type') || '');
+  if (/(?:text\/html|application\/json|text\/plain|application\/xml|text\/xml)/i.test(respType)) {
+    throw new Error(`BreezeBlue TTS 返回非音频内容类型 (${respType})`);
+  }
+  const buffer = await readLimitedResponseBuffer(res, MAX_TTS_RESPONSE_BYTES, 'BreezeBlue TTS');
+  if (buffer.length < 256) throw new Error('BreezeBlue TTS 返回音频数据过小');
+  const detected = detectTtsAudioFormat(buffer, respType, { strict: true });
+  if (!detected) {
+    throw new Error('BreezeBlue TTS 响应体未命中有效音频格式签名（已拒绝 HTML/JSON 或损坏响应）');
+  }
+  return {
+    buffer,
+    mimeType: detected.mimeType,
+    ext: detected.ext,
+  };
 }
 
 export async function synthesizeOpenAiTts(text, cfg, fetchImpl = fetch) {
@@ -968,7 +1216,7 @@ export async function synthesizeOpenAiTts(text, cfg, fetchImpl = fetch) {
     signal: AbortSignal.timeout(45_000),
   });
   if (!res?.ok) {
-    const errText = await res?.text?.().catch(() => '') || '';
+    const errText = await readLimitedErrorSnippet(res, 2048);
     throw new Error(`OpenAI TTS 请求失败 (${res?.status || 'err'}): ${errText.slice(0, 180)}`);
   }
   const ab = await res.arrayBuffer();
@@ -998,7 +1246,7 @@ export async function synthesizeGptSovitsTts(text, cfg, fetchImpl = fetch) {
     signal: AbortSignal.timeout(60_000),
   });
   if (!res?.ok) {
-    const errText = await res?.text?.().catch(() => '') || '';
+    const errText = await readLimitedErrorSnippet(res, 2048);
     throw new Error(`GPT-SoVITS 请求失败 (${res?.status || 'err'}): ${errText.slice(0, 180)}`);
   }
   const ab = await res.arrayBuffer();
@@ -1065,6 +1313,8 @@ export async function synthesizeSpeech({
     result = await synthesizeGeminiTts(cleanText, cfg, fetchImpl);
   } else if (cfg.engine === 'googlecloud') {
     result = await synthesizeGoogleCloudTts(cleanText, cfg, fetchImpl);
+  } else if (cfg.engine === 'breeze') {
+    result = await synthesizeBreezeTts(cleanText, cfg, fetchImpl);
   } else if (cfg.engine === 'openai') {
     result = await synthesizeOpenAiTts(cleanText, cfg, fetchImpl);
   } else if (cfg.engine === 'gptsovits') {

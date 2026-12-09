@@ -208,6 +208,106 @@ try {
   assert.equal(cStore.query({ canReadOwner: true }).items.length, 0);
   const bakFiles = fs.readdirSync(tmpDir).filter((f) => f.startsWith('corrupt-mem.json.corrupt.') && f.endsWith('.bak'));
   assert.equal(bakFiles.length, 1, '损坏的非空记忆文件必须自动生成 .bak 备份');
+
+  // 11. 写盘失败后内存缓存保持未变更（不会将未落盘的写入暴露给后续读取或二次保存）
+  const failMemFile = path.join(tmpDir, 'fail-cache-mem.json');
+  const fStore = createSharedMemoryStore({ filePath: failMemFile });
+  fStore.upsert({ content: '已落盘的原始记忆', visibility: 'owner', source: 'desktop', canWriteOwner: true });
+  assert.equal(fStore.query({ canReadOwner: true }).items.length, 1);
+  // 将目标路径替换为目录，使下一次 renameSync 必定失败
+  fs.rmSync(failMemFile);
+  fs.mkdirSync(failMemFile);
+  assert.throws(() => {
+    fStore.upsert({ content: '不应留存在缓存里的失败记忆', visibility: 'owner', source: 'desktop', canWriteOwner: true });
+  });
+  const afterFail = fStore.query({ canReadOwner: true }).items;
+  assert.equal(afterFail.length, 1);
+  assert.equal(afterFail[0].content, '已落盘的原始记忆');
+
+  // 12. 群聊写入写盘失败时不消耗 groupWriteBuckets 限频额度；磁盘恢复后可立即重试成功
+  const grpQuotaFile = path.join(tmpDir, 'group-fail-quota.json');
+  const gqStore = createSharedMemoryStore({ filePath: grpQuotaFile });
+  gqStore.upsert({ content: '群友第1条成功记忆', visibility: 'public', source: 'group:300001', canWriteOwner: false });
+  // 阻塞写盘
+  const snapJson = fs.readFileSync(grpQuotaFile, 'utf8');
+  fs.rmSync(grpQuotaFile);
+  fs.mkdirSync(grpQuotaFile);
+  for (let attempt = 0; attempt < 3; attempt++) {
+    assert.throws(() => {
+      gqStore.upsert({ content: `写盘失败第${attempt}次`, visibility: 'public', source: 'group:300001', canWriteOwner: false });
+    }, (err) => !/频繁/.test(String(err?.message || '')));
+  }
+  // 恢复磁盘文件，原额度应保留，第2条有效写入必须立即成功，第3条才触发限频
+  fs.rmdirSync(grpQuotaFile);
+  fs.writeFileSync(grpQuotaFile, snapJson, 'utf8');
+  const retryOk = gqStore.upsert({ content: '恢复磁盘后重试写入成功', visibility: 'public', source: 'group:300001', canWriteOwner: false });
+  assert.equal(retryOk.ok, true);
+  assert.throws(
+    () => gqStore.upsert({ content: '超过窗口成功配额', visibility: 'public', source: 'group:300001', canWriteOwner: false }),
+    /频繁/,
+  );
+
+  // 13. B5 回归：全部为置顶记忆（满 20 条上限）导致新条目被容量裁剪时，不得落盘、不得消耗群写入限频、且必须显式报错
+  const pinCapFile = path.join(tmpDir, 'pin-full.json');
+  const pinStore = createSharedMemoryStore({
+    filePath: pinCapFile,
+    getConfig: () => ({ maxEntries: 20 }),
+  });
+  const pinnedEntries = [];
+  for (let i = 0; i < 20; i += 1) {
+    pinnedEntries.push(
+      pinStore.upsert({ content: `置顶记忆 #${i}`, visibility: 'public', source: 'desktop', pinned: true, canWriteOwner: true }),
+    );
+  }
+  assert.throws(
+    () => pinStore.upsert({ content: '群友挤不进去的非置顶记忆', visibility: 'public', source: 'group:888001', canWriteOwner: false }),
+    /置顶/,
+  );
+  // 磁盘只剩 20 条置顶记忆
+  const savedAfterPinFailRaw = JSON.parse(fs.readFileSync(pinCapFile, 'utf8'));
+  const savedAfterPinFail = Array.isArray(savedAfterPinFailRaw) ? savedAfterPinFailRaw : savedAfterPinFailRaw.entries;
+  assert.equal(savedAfterPinFail.length, 20);
+  assert.deepEqual(
+    savedAfterPinFail.map((e) => e.id).sort(),
+    pinnedEntries.map((p) => p.entry.id).sort(),
+  );
+  // 取消一条置顶后，群聊写入立即成功且没有因刚才失败浪费限频配额（两连写都应成功）
+  pinStore.updateById(pinnedEntries[1].entry.id, { pinned: false }, { canWriteOwner: true });
+  const w1 = pinStore.upsert({ content: '解绑置顶后第1条成功', visibility: 'public', source: 'group:888001', canWriteOwner: false });
+  const w2 = pinStore.upsert({ content: '解绑置顶后第2条成功', visibility: 'public', source: 'group:888001', canWriteOwner: false });
+  assert.equal(w1.ok, true);
+  assert.equal(w2.ok, true);
+
+  // 14. Astra #11 回归：20 条上限被**未置顶的主人记忆**占满时，群聊写 public 报错绝不能提示“全为置顶条目”，且原主人记录完整、群配额不被消耗
+  const ownerFullFile = path.join(tmpDir, 'owner-unpinned-full.json');
+  const ownerFullStore = createSharedMemoryStore({
+    filePath: ownerFullFile,
+    getConfig: () => ({ maxEntries: 20 }),
+  });
+  const ownerIds = [];
+  for (let i = 0; i < 20; i += 1) {
+    ownerIds.push(
+      ownerFullStore.upsert({ content: `主人未置顶私密记忆 #${i}`, visibility: 'owner', source: 'desktop', pinned: false, canWriteOwner: true }).entry.id,
+    );
+  }
+  assert.throws(
+    () => ownerFullStore.upsert({ content: '群友尝试写入公开见闻', visibility: 'public', source: 'group:777001', canWriteOwner: false }),
+    (err) => {
+      const msg = String(err?.message || '');
+      assert.equal(/全为置顶条目/.test(msg), false, `非置顶占满时不得误报“全为置顶条目”：${msg}`);
+      assert.match(msg, /容量上限|主人/);
+      return true;
+    },
+  );
+  const diskOwnerRaw = JSON.parse(fs.readFileSync(ownerFullFile, 'utf8'));
+  const diskOwnerList = Array.isArray(diskOwnerRaw) ? diskOwnerRaw : diskOwnerRaw.entries;
+  assert.equal(diskOwnerList.length, 20);
+  assert.deepEqual(diskOwnerList.map((e) => e.id).sort(), ownerIds.sort(), '20条未置顶主人记忆必须完整无损');
+  // 删掉 2 条主人记忆后，群 777001 的两连写配额完好无损（刚才失败未扣配额）
+  assert.equal(ownerFullStore.removeById(ownerIds[0], { canWriteOwner: true }).ok, true);
+  assert.equal(ownerFullStore.removeById(ownerIds[1], { canWriteOwner: true }).ok, true);
+  assert.equal(ownerFullStore.upsert({ content: '群777001第1条成功', visibility: 'public', source: 'group:777001', canWriteOwner: false }).ok, true);
+  assert.equal(ownerFullStore.upsert({ content: '群777001第2条成功', visibility: 'public', source: 'group:777001', canWriteOwner: false }).ok, true);
 } finally {
   fs.rmSync(tmpDir, { recursive: true, force: true });
 }

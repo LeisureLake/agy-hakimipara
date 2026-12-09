@@ -26,6 +26,7 @@ export function createSharedMemoryAndGenericRoutes(ctx) {
     tokenEq,
     v2SessionAllowed,
     isOwnerQqSessionKey,
+    verifyDesktopOwnerCall,
     getBoundBridgePort,
     appendActivity,
     log,
@@ -110,6 +111,16 @@ export function createSharedMemoryAndGenericRoutes(ctx) {
 
     // 桌面客户端日常会话专属通道
     if (url.pathname.startsWith('/api/shared-memory/desktop/')) {
+      if (req.headers['x-agent-token']) {
+        sendJson({ ok: false, error: '未授权：普通会话令牌不可访问桌面共享记忆' }, 403);
+        return true;
+      }
+      if (req.headers['x-agent-call'] !== undefined) {
+        if (typeof verifyDesktopOwnerCall !== 'function' || !verifyDesktopOwnerCall(req)) {
+          sendJson({ ok: false, error: '未授权：桌面共享记忆仅限本机桌面主人通道调用' }, 403);
+          return true;
+        }
+      }
       if (req.method === 'GET' && url.pathname === '/api/shared-memory/desktop/list') {
         const visibility = String(url.searchParams.get('visibility') || 'all');
         const category = String(url.searchParams.get('category') || 'all');

@@ -377,6 +377,7 @@ class Rfc6455Connection extends EventEmitter {
     this._fragmentOpcode = 0;
     this._fragmentBytes = 0;
     this._closeSent = false;
+    this._closeEmitted = false;
 
     socket.setNoDelay?.(true);
     socket.on('data', (chunk) => this._onData(chunk));
@@ -385,17 +386,26 @@ class Rfc6455Connection extends EventEmitter {
       if (this.listenerCount('error') > 0) this.emit('error', err);
     });
     socket.on('close', () => {
-      const wasOpen = this.readyState !== 3;
       this.readyState = 3;
-      if (wasOpen) this.emit('close', { code: this._closeCode ?? 1006, reason: this._closeReason ?? '' });
+      this._buffer = Buffer.alloc(0);
+      this._fragments = [];
+      this._fragmentOpcode = 0;
+      this._fragmentBytes = 0;
+      this._emitCloseOnce({ code: this._closeCode ?? 1006, reason: this._closeReason ?? '' });
     });
     socket.on('end', () => {
       try { socket.end(); } catch {}
     });
 
     if (this._buffer.length > 0) {
-      queueMicrotask(() => this._drainFrames());
+      setImmediate(() => this._drainFrames());
     }
+  }
+
+  _emitCloseOnce(info) {
+    if (this._closeEmitted) return;
+    this._closeEmitted = true;
+    this.emit('close', info);
   }
 
   send(data) {
@@ -464,12 +474,16 @@ class Rfc6455Connection extends EventEmitter {
   }
 
   _onData(chunk) {
+    if (this.readyState >= 3) {
+      this._buffer = Buffer.alloc(0);
+      return;
+    }
     this._buffer = this._buffer.length === 0 ? chunk : Buffer.concat([this._buffer, chunk]);
     this._drainFrames();
   }
 
   _drainFrames() {
-    while (this._buffer.length >= 2) {
+    while (this.readyState < 3 && this._buffer.length >= 2) {
       const b0 = this._buffer[0];
       const b1 = this._buffer[1];
       const fin = (b0 & 0x80) !== 0;
@@ -528,9 +542,21 @@ class Rfc6455Connection extends EventEmitter {
           try { this._writeFrame(0x08, payload.subarray(0, Math.min(payload.length, 125))); } catch {}
         }
         this.readyState = 3;
+        this._buffer = Buffer.alloc(0);
+        this._fragments = [];
+        this._fragmentOpcode = 0;
+        this._fragmentBytes = 0;
+        const destroyTimer = setTimeout(() => {
+          try { this.socket.destroy(); } catch {}
+        }, 1000);
+        destroyTimer.unref?.();
         try { this.socket.end(); } catch {}
-        this.emit('close', { code, reason });
+        this._emitCloseOnce({ code, reason });
         return;
+      }
+
+      if (this.readyState !== 1) {
+        continue;
       }
 
       if (opcode === 0x09) {
@@ -731,12 +757,17 @@ export class OneBotClient extends EventEmitter {
     this.tokenInQuery = norm.tokenInQuery;
     this.requestTimeoutMs = Number(options.requestTimeoutMs) > 0 ? Number(options.requestTimeoutMs) : 30_000;
     this.reconnect = options.reconnect !== false;
+    this.strictReversePath = Boolean(options.strictReversePath);
     this.lastError = null;
 
     this._echoSeq = 0;
+    this._peerSeq = 0;
+    this._connectionEpoch = 0;
+    this._httpEpoch = 0;
     this._pending = new Map();
     this._middlewares = [];
     this._forwardConn = null;
+    this._forwardPeer = null;
     this._connectPromise = null;
     this._reconnectTimer = null;
     this._reconnectAttempts = 0;
@@ -854,19 +885,20 @@ export class OneBotClient extends EventEmitter {
           tokenInQuery: this.tokenInQuery,
           timeoutMs: 10_000,
         });
-        // 若连接握手期间用户又切了配置，立即丢弃过期连接并避免触发旧重连。
-        if (this._connectPromise !== connPromise) {
-          try { conn.close(1000, 'superseded'); } catch {}
+        // 若连接握手期间用户又切了配置或关闭了客户端，立即丢弃并销毁过期连接，避免半开 socket 残留或触发旧重连。
+        if (this._closedByUser || this._connectPromise !== connPromise) {
+          try { conn.close(1000, this._closedByUser ? 'closed' : 'superseded'); } catch {}
+          try { conn.socket.destroy(); } catch {}
           return;
         }
         this._forwardConn = conn;
         this._reconnectAttempts = 0;
         this.lastError = null;
         this._bindForwardConn(conn);
-        this.emit('open', { mode: this.mode, url: this.url });
-        await this._refreshPeerMetadata();
+        this.emit('open', { mode: this.mode, url: this.url, peerId: this._forwardPeer?.peerId || '' });
+        await this._refreshPeerMetadata(conn);
       } catch (err) {
-        if (this._connectPromise !== connPromise) return;
+        if (this._closedByUser || this._connectPromise !== connPromise) return;
         this._forwardConn = null;
         this.lastError = err?.message ?? String(err);
         this._emitError(err);
@@ -890,6 +922,7 @@ export class OneBotClient extends EventEmitter {
    * @returns {boolean} 若路径匹配并已接管该 socket 则返回 true
    */
   handleUpgrade(req, socket, head) {
+    if (this._closedByUser || this.mode !== 'ws-reverse') return false;
     let parsedUrl;
     try {
       parsedUrl = new URL(req.url || '/', 'http://127.0.0.1');
@@ -898,25 +931,33 @@ export class OneBotClient extends EventEmitter {
     }
     const pathname = parsedUrl.pathname.replace(/\/+$/, '') || '/';
     const base = this.reversePath.replace(/\/+$/, '') || '/onebot/v11/ws';
-    const hasOneBotHeaders = Boolean(req.headers['x-self-id'] || req.headers['x-client-role']);
-    const allowedPaths = new Set([
-      base,
-      `${base}/universal`,
-      `${base}/api`,
-      `${base}/event`,
-      '/onebot/v11/ws',
-      '/onebot/v11/ws/universal',
-      '/onebot/v11/ws/api',
-      '/onebot/v11/ws/event',
-      '/onebot/v11',
-      '/onebot/ws',
-      '/onebot',
-      '/qqbot',
-      '/ws',
-      '/',
-    ]);
-    const isOneBotPath = allowedPaths.has(pathname) || pathname.startsWith('/onebot/') || pathname.startsWith('/ws/');
-    if (!isOneBotPath && !hasOneBotHeaders) return false;
+    if (this.strictReversePath) {
+      const strictAllowedPaths = new Set([
+        base,
+        `${base}/universal`,
+        `${base}/api`,
+        `${base}/event`,
+      ]);
+      if (!strictAllowedPaths.has(pathname)) return false;
+    } else {
+      const hasOneBotHeaders = Boolean(req.headers['x-self-id'] || req.headers['x-client-role']);
+      const allowedPaths = new Set([
+        base,
+        `${base}/universal`,
+        `${base}/api`,
+        `${base}/event`,
+        '/onebot/v11/ws',
+        '/onebot/v11/ws/universal',
+        '/onebot/v11/ws/api',
+        '/onebot/v11/ws/event',
+        '/onebot/v11',
+        '/onebot/ws',
+        '/onebot',
+        '/qqbot',
+      ]);
+      const isOneBotPath = allowedPaths.has(pathname) || pathname.startsWith('/onebot/');
+      if (!isOneBotPath && !hasOneBotHeaders) return false;
+    }
 
     // 校验是否为本机或允许的来源（OneBot 反向连接默认校验 Token）
     if (this.accessToken) {
@@ -954,19 +995,22 @@ export class OneBotClient extends EventEmitter {
     const wasConnected = this.isConnected;
     const conn = new Rfc6455Connection(socket, { isServer: true, head });
     const entry = {
+      peerId: `rev-${++this._peerSeq}`,
       conn,
       role,
       selfId,
+      verifiedSelfId: '',
       pathname,
       remoteAddress: socket.remoteAddress || '127.0.0.1',
       connectedAt: Date.now(),
     };
+    const connEpoch = this._connectionEpoch;
     this._reverseClients.add(entry);
 
-    conn.on('message', (data) => this._handleIncomingRaw(data));
+    conn.on('message', (data) => this._handleIncomingRaw(data, connEpoch, entry));
     conn.on('error', (err) => this._emitError(err));
     conn.on('close', (info) => {
-      this._reverseClients.delete(entry);
+      if (!this._reverseClients.delete(entry)) return;
       if (!this.isConnected) {
         this._rejectAllPending(new Error('OneBot 反向 WebSocket 连接已断开'));
         this.emit('close', info);
@@ -974,9 +1018,9 @@ export class OneBotClient extends EventEmitter {
     });
 
     if (!wasConnected || role === 'universal' || role === 'api') {
-      this.emit('open', { mode: 'ws-reverse', path: pathname, role, selfId });
+      this.emit('open', { mode: 'ws-reverse', path: pathname, role, selfId, peerId: entry.peerId });
       if (role === 'universal' || role === 'api') {
-        void this._refreshPeerMetadata();
+        void this._refreshPeerMetadata(conn);
       }
     }
     return true;
@@ -997,6 +1041,12 @@ export class OneBotClient extends EventEmitter {
       tokenInQuery: this.tokenInQuery,
     });
 
+    const prevAccessToken = this.accessToken;
+    const prevReversePath = this.reversePath;
+    const prevHttpUrl = this.httpUrl;
+    const prevHttpAccessToken = this.httpAccessToken;
+    const wasConnected = this.isConnected;
+
     this.preset = norm.preset;
     this.mode = norm.mode;
     this.url = norm.wsUrl;
@@ -1005,8 +1055,9 @@ export class OneBotClient extends EventEmitter {
     this.accessToken = norm.accessToken;
     this.httpAccessToken = norm.httpAccessToken;
     this.tokenInQuery = norm.tokenInQuery;
-    this.peerImplementation = null;
-    this.selfInfo = null;
+    if (nextOptions.strictReversePath !== undefined) {
+      this.strictReversePath = Boolean(nextOptions.strictReversePath);
+    }
     this.lastError = null;
 
     // 清理旧的正向连接与反向连接，立即释放挂起请求，使新配置和鉴权即时生效
@@ -1015,18 +1066,42 @@ export class OneBotClient extends EventEmitter {
       this._reconnectTimer = null;
     }
     this._reconnectAttempts = 0;
-    this._rejectAllPending(new Error('OneBot 配置已切换，已中止旧请求'));
+    const reverseAuthChanged = prevAccessToken !== this.accessToken || prevReversePath !== this.reversePath;
+    const httpChanged = prevHttpUrl !== this.httpUrl || prevHttpAccessToken !== this.httpAccessToken;
+    const keepReverseClients = this.mode === 'ws-reverse' && !reverseAuthChanged && this._reverseClients.size > 0;
+    if (httpChanged) {
+      this._httpEpoch += 1;
+      this._rejectAllPending(new Error('OneBot HTTP 兜底配置已切换，已中止旧请求'), 'ONEBOT_RECONFIGURED');
+    }
+    if (!keepReverseClients) {
+      this.peerImplementation = null;
+      this.selfInfo = null;
+      this._connectionEpoch += 1;
+      this._rejectAllPending(new Error('OneBot 配置已切换，已中止旧请求'), 'ONEBOT_RECONFIGURED');
+    }
     this._connectPromise = null;
+    let disconnectReason = 'reconfigure';
     if (this._forwardConn) {
       const old = this._forwardConn;
       this._forwardConn = null;
+      this._forwardPeer = null;
+      if (keepReverseClients) {
+        this._connectionEpoch += 1;
+      }
+      try { old.removeAllListeners?.('message'); } catch {}
       try { old.close(1000, 'reconfigure'); } catch {}
     }
-    if (this.mode !== 'ws-reverse' && this._reverseClients.size > 0) {
+    if ((this.mode !== 'ws-reverse' || reverseAuthChanged) && this._reverseClients.size > 0) {
+      const closeReason = this.mode !== 'ws-reverse' ? 'mode-switched' : 'auth-rotated';
+      disconnectReason = closeReason;
       for (const c of [...this._reverseClients]) {
         this._reverseClients.delete(c);
-        try { c.conn.close(1000, 'mode-switched'); } catch {}
+        try { c.conn.removeAllListeners?.('message'); } catch {}
+        try { c.conn.close(1000, closeReason); } catch {}
       }
+    }
+    if (wasConnected && !this.isConnected) {
+      this.emit('close', { code: 1000, reason: disconnectReason });
     }
 
     this._closedByUser = false;
@@ -1036,7 +1111,7 @@ export class OneBotClient extends EventEmitter {
         await Promise.race([
           this.connect(),
           new Promise((_, reject) => {
-            timer = setTimeout(() => reject(new Error('OneBot 连接建连超时（10s）')), 10_000);
+            timer = setTimeout(() => reject(new Error('OneBot 连接建连超时（25s）')), 25_000);
           }),
         ]);
       } catch (err) {
@@ -1069,25 +1144,34 @@ export class OneBotClient extends EventEmitter {
       silenceWarnMs: options.silenceWarnMs,
     });
 
+    const wasConnected = this.isConnected;
     this._closedByUser = true;
     if (this._reconnectTimer) {
       clearTimeout(this._reconnectTimer);
       this._reconnectTimer = null;
     }
     this._reconnectAttempts = 0;
-    this._rejectAllPending(new Error('OneBot 连接配置已清理重置'));
+    this._connectionEpoch += 1;
+    this._httpEpoch += 1;
+    this._rejectAllPending(new Error('OneBot 连接配置已清理重置'), 'ONEBOT_RESET');
     this._connectPromise = null;
 
     if (this._forwardConn) {
       const old = this._forwardConn;
       this._forwardConn = null;
+      this._forwardPeer = null;
+      try { old.removeAllListeners?.('message'); } catch {}
       try { old.close(1000, 'reset'); } catch {}
     }
     if (this._reverseClients.size > 0) {
       for (const entry of [...this._reverseClients]) {
         this._reverseClients.delete(entry);
+        try { entry.conn.removeAllListeners?.('message'); } catch {}
         try { entry.conn.close(1000, 'reset'); } catch {}
       }
+    }
+    if (wasConnected && !this.isConnected) {
+      this.emit('close', { code: 1000, reason: 'reset' });
     }
 
     this.preset = norm.preset;
@@ -1114,7 +1198,10 @@ export class OneBotClient extends EventEmitter {
   }
 
   close(code = 1000, reason = 'normal') {
+    const wasConnected = this.isConnected;
     this._closedByUser = true;
+    this._connectionEpoch += 1;
+    this._connectPromise = null;
     if (this._pingTimer) {
       clearInterval(this._pingTimer);
       this._pingTimer = null;
@@ -1123,36 +1210,146 @@ export class OneBotClient extends EventEmitter {
       clearTimeout(this._reconnectTimer);
       this._reconnectTimer = null;
     }
-    this._rejectAllPending(new Error('OneBot 客户端已关闭'));
+    this._rejectAllPending(new Error('OneBot 客户端已关闭'), 'ONEBOT_CLOSED');
     if (this._forwardConn) {
       const c = this._forwardConn;
       this._forwardConn = null;
+      this._forwardPeer = null;
+      try { c.removeAllListeners?.('message'); } catch {}
       try { c.close(code, reason); } catch {}
     }
     for (const entry of [...this._reverseClients]) {
       this._reverseClients.delete(entry);
+      try { entry.conn.removeAllListeners?.('message'); } catch {}
       try { entry.conn.close(code, reason); } catch {}
+    }
+    if (wasConnected && !this.isConnected) {
+      this.emit('close', { code, reason });
     }
   }
 
   // ── OneBot v11 动作调用（WS 优先 + HTTP 自动兜底） ─────────────────────────
 
-  _pickActionSocket() {
+  _getActiveActionPeer() {
     if (this.mode === 'ws-reverse') {
       const list = [...this._reverseClients].filter((c) => c.conn.readyState === 1);
       // 优先挑选最新连入的 api 或 universal 通道
       const apiCapable = list.filter((c) => c.role === 'universal' || c.role === 'api');
-      if (apiCapable.length > 0) return apiCapable[apiCapable.length - 1].conn;
+      if (apiCapable.length > 0) return apiCapable[apiCapable.length - 1];
       return null;
     }
-    if (this._forwardConn?.readyState === 1) return this._forwardConn;
+    if (this._forwardConn?.readyState === 1) {
+      return this._forwardPeer || { peerId: 'fwd-active', conn: this._forwardConn, role: 'universal', selfId: '', verifiedSelfId: '' };
+    }
     return null;
+  }
+
+  _getPeerByConn(conn) {
+    if (!conn) return null;
+    if (this.mode === 'ws-reverse') {
+      for (const c of this._reverseClients) {
+        if (c.conn === conn) return c;
+      }
+      return null;
+    }
+    if (this._forwardConn === conn) return this._forwardPeer;
+    return null;
+  }
+
+  getActivePeerIdentity() {
+    const p = this._getActiveActionPeer();
+    if (!p) return null;
+    return {
+      peerId: p.peerId || '',
+      role: p.role || 'universal',
+      selfId: String(p.verifiedSelfId || p.selfId || '').trim(),
+    };
+  }
+
+  /**
+   * 校验入站事件来源 peer 是否与当前活动账号/API 通道匹配。
+   * 规则：
+   * - 非活跃的旧 universal/api peer 必须拦截（防止 A 账号推送事件走 B 账号 API 回复）；
+   * - 拆分 event peer 必须明确声明且匹配当前活动 API peer 的 selfId；
+   * - 同一连接上若握手/登录 selfId 与帧内 self_id 矛盾，一律拦截。
+   */
+  isEventPeerMatched(sourcePeer, event = null) {
+    if (!this.isConnected || this._closedByUser) return false;
+    const evSelf = (event?.self_id !== undefined && event?.self_id !== null && String(event.self_id).trim() !== '')
+      ? String(event.self_id).trim()
+      : '';
+
+    if (this.mode !== 'ws-reverse') {
+      if (sourcePeer?.peerId && this._forwardPeer?.peerId && sourcePeer.peerId !== this._forwardPeer.peerId) {
+        return false;
+      }
+      const fwdSelf = String(this._forwardPeer?.verifiedSelfId || '').trim();
+      if (evSelf && fwdSelf && evSelf !== fwdSelf) return false;
+      return true;
+    }
+
+    if (!sourcePeer || !sourcePeer.peerId) {
+      // 仅用于测试脚本直接调用 _handleIncomingRaw 而不传 sourcePeer 的向后兼容场景
+      return Boolean(this._getActiveActionPeer());
+    }
+
+    let entry = null;
+    for (const c of this._reverseClients) {
+      if (c.peerId === sourcePeer.peerId) {
+        entry = c;
+        break;
+      }
+    }
+    if (!entry || entry.conn.readyState !== 1) return false;
+
+    const handSelf = String(entry.selfId || '').trim();
+    const verSelf = String(entry.verifiedSelfId || '').trim();
+    // 握手 X-Self-ID 与登录回执 verifiedSelfId 同时存在时必须彼此一致
+    if (handSelf && verSelf && handSelf !== verSelf) {
+      return false;
+    }
+
+    const entrySelf = verSelf || handSelf;
+    if (evSelf && entrySelf && evSelf !== entrySelf) {
+      return false;
+    }
+
+    const activeApi = this._getActiveActionPeer();
+    if (!activeApi) {
+      // 当前没有 API peer 时（仅存在 event peer），要求至少自身握手/登录身份未矛盾（且存在一定身份信息或单通道正常行为）
+      return true;
+    }
+
+    if (entry.peerId === activeApi.peerId) {
+      return true;
+    }
+
+    // 多条反向连接并存时：只有明确标注 role==='event' 且拥有明确连接身份并与活动 API peer 完全一致的拆分通道才允许进入业务处理
+    if (entry.role !== 'event') {
+      return false;
+    }
+    const apiHandSelf = String(activeApi.selfId || '').trim();
+    const apiVerSelf = String(activeApi.verifiedSelfId || '').trim();
+    if (apiHandSelf && apiVerSelf && apiHandSelf !== apiVerSelf) {
+      return false;
+    }
+    const apiSelf = apiVerSelf || apiHandSelf;
+    if (!apiSelf || !entrySelf || apiSelf !== entrySelf) {
+      return false;
+    }
+    return true;
+  }
+
+  _pickActionSocket() {
+    const active = this._getActiveActionPeer();
+    return active?.conn || null;
   }
 
   async requestViaWs(conn, action, params = {}, options = {}) {
     const echo = options.echo ?? `ob-${process.pid}-${++this._echoSeq}-${Date.now().toString(36)}`;
     const key = String(echo);
     const timeoutMs = Number(options.timeoutMs) > 0 ? Number(options.timeoutMs) : this.requestTimeoutMs;
+    const targetPeer = this._getPeerByConn(conn);
 
     const promise = new Promise((resolve, reject) => {
       const timer = setTimeout(() => {
@@ -1160,7 +1357,7 @@ export class OneBotClient extends EventEmitter {
         reject(new Error(`OneBot WS 请求 ${action} 超时 (${timeoutMs}ms)`));
       }, timeoutMs);
       timer.unref?.();
-      this._pending.set(key, { resolve, reject, timer });
+      this._pending.set(key, { resolve, reject, timer, peerId: targetPeer?.peerId || '' });
     });
 
     try {
@@ -1175,6 +1372,7 @@ export class OneBotClient extends EventEmitter {
         clearTimeout(p.timer);
         this._pending.delete(key);
       }
+      if (err && typeof err === 'object') err._notSentOverWs = true;
       throw err;
     }
     return promise;
@@ -1219,11 +1417,28 @@ export class OneBotClient extends EventEmitter {
    * 发送一个 OneBot v11 动作并返回原始信封 `{ status, retcode, data, wording, echo }`
    */
   async request(action, params = {}, options = {}) {
+    const startEpoch = this._connectionEpoch;
+    const startHttpEpoch = this._httpEpoch;
+    const cleanAction = String(action || '').replace(/^\/+/, '');
+    const safeReadActions = OneBotClient.SAFE_HTTP_FALLBACK_READ_ACTIONS;
     const sock = this._pickActionSocket();
     if (sock) {
       try {
         return await this.requestViaWs(sock, action, params, options);
       } catch (wsErr) {
+        const abortedByLifecycle = this._connectionEpoch !== startEpoch
+          || this._httpEpoch !== startHttpEpoch
+          || this._closedByUser
+          || wsErr?.code === 'ONEBOT_RECONFIGURED'
+          || wsErr?.code === 'ONEBOT_RESET'
+          || wsErr?.code === 'ONEBOT_CLOSED';
+        if (abortedByLifecycle) {
+          throw wsErr;
+        }
+        // 已发出且非安全只读动作，结果未知时严禁自动 HTTP 重放（防止重复发消息/跨账号重放）
+        if (!wsErr?._notSentOverWs && !safeReadActions.has(cleanAction)) {
+          throw wsErr;
+        }
         if (this.httpUrl) {
           return await this.requestViaHttp(action, params, options);
         }
@@ -1233,15 +1448,40 @@ export class OneBotClient extends EventEmitter {
 
     // 若为正向模式且当前未连接，尝试快速重连一次，失败则走 HTTP 兜底
     if (this.mode !== 'ws-reverse' && !this._closedByUser) {
+      let afterSock = null;
       try {
         await this.connect();
-        const afterSock = this._pickActionSocket();
+        if (this._connectionEpoch !== startEpoch || this._httpEpoch !== startHttpEpoch || this._closedByUser) {
+          const e = new Error('OneBot 连接已切换或关闭，已取消旧请求');
+          e.code = 'ONEBOT_RECONFIGURED';
+          throw e;
+        }
+        afterSock = this._pickActionSocket();
         if (afterSock) {
           return await this.requestViaWs(afterSock, action, params, options);
         }
-      } catch {
+      } catch (connErr) {
+        const abortedByLifecycle = this._connectionEpoch !== startEpoch
+          || this._httpEpoch !== startHttpEpoch
+          || this._closedByUser
+          || connErr?.code === 'ONEBOT_RECONFIGURED'
+          || connErr?.code === 'ONEBOT_RESET'
+          || connErr?.code === 'ONEBOT_CLOSED';
+        if (abortedByLifecycle) {
+          throw connErr;
+        }
+        // 已通过重连后的 WS 发送且非安全只读动作，结果未知时严禁再用 HTTP 重放
+        if (afterSock && !connErr?._notSentOverWs && !safeReadActions.has(cleanAction)) {
+          throw connErr;
+        }
         // 若配置了 httpUrl，允许通过 HTTP 兜底执行
       }
+    }
+
+    if (this._connectionEpoch !== startEpoch || this._httpEpoch !== startHttpEpoch || this._closedByUser) {
+      const e = new Error('OneBot 连接已切换或关闭，已取消旧请求');
+      e.code = 'ONEBOT_RECONFIGURED';
+      throw e;
     }
 
     if (this.httpUrl) {
@@ -1362,12 +1602,21 @@ export class OneBotClient extends EventEmitter {
   }
 
   _bindForwardConn(conn) {
-    conn.on('message', (data) => this._handleIncomingRaw(data));
+    const connEpoch = this._connectionEpoch;
+    const peer = {
+      peerId: `fwd-${++this._peerSeq}`,
+      conn,
+      role: 'universal',
+      selfId: '',
+      verifiedSelfId: '',
+    };
+    this._forwardPeer = peer;
+    conn.on('message', (data) => this._handleIncomingRaw(data, connEpoch, peer));
     conn.on('error', (err) => this._emitError(err));
     conn.on('close', (info) => {
-      if (this._forwardConn === conn) {
-        this._forwardConn = null;
-      }
+      if (this._forwardConn !== conn) return;
+      this._forwardConn = null;
+      this._forwardPeer = null;
       this._rejectAllPending(new Error('OneBot WebSocket 已断开'));
       this.emit('close', info);
       if (!this._closedByUser && this.reconnect && this.mode !== 'ws-reverse') {
@@ -1376,7 +1625,8 @@ export class OneBotClient extends EventEmitter {
     });
   }
 
-  _handleIncomingRaw(raw) {
+  _handleIncomingRaw(raw, connEpoch = this._connectionEpoch, sourcePeer = null) {
+    if (this._closedByUser || connEpoch !== this._connectionEpoch) return;
     const str = typeof raw === 'string' ? raw : Buffer.from(raw).toString('utf8');
     this.emit('raw', str);
     let parsed;
@@ -1392,6 +1642,9 @@ export class OneBotClient extends EventEmitter {
       const key = typeof parsed.echo === 'object' ? JSON.stringify(parsed.echo) : String(parsed.echo);
       const pending = this._pending.get(key);
       if (pending) {
+        if (pending.peerId && (!sourcePeer?.peerId || pending.peerId !== sourcePeer.peerId)) {
+          return;
+        }
         this._pending.delete(key);
         clearTimeout(pending.timer);
         pending.resolve(parsed);
@@ -1401,29 +1654,63 @@ export class OneBotClient extends EventEmitter {
 
     // 2) OneBot 事件包（message / notice / request / meta_event）
     if (typeof parsed.post_type === 'string') {
-      void this._dispatchEvent(parsed).catch((err) => this._emitError(err));
+      if (sourcePeer && !this.isEventPeerMatched(sourcePeer, parsed)) return;
+      void this._dispatchEvent(parsed, connEpoch, sourcePeer).catch((err) => this._emitError(err));
     }
   }
 
-  async _dispatchEvent(event) {
+  async _dispatchEvent(event, connEpoch = this._connectionEpoch, sourcePeer = null) {
+    if (this._closedByUser || connEpoch !== this._connectionEpoch) return;
+    if (sourcePeer) {
+      if (!this.isEventPeerMatched(sourcePeer, event)) return;
+      Object.defineProperty(event, '_peer', {
+        value: {
+          peerId: sourcePeer.peerId || '',
+          role: sourcePeer.role || 'universal',
+          selfId: String(sourcePeer.verifiedSelfId || sourcePeer.selfId || '').trim(),
+        },
+        enumerable: false,
+        configurable: true,
+        writable: true,
+      });
+    }
     normalizeIncomingOneBotPayload(event);
     let idx = -1;
     const next = async () => {
+      if (this._closedByUser || connEpoch !== this._connectionEpoch) return;
+      if (sourcePeer && !this.isEventPeerMatched(sourcePeer, event)) return;
       idx += 1;
       const mw = this._middlewares[idx];
       if (!mw) return;
       await mw(event, next);
     };
     await next();
+    if (this._closedByUser || connEpoch !== this._connectionEpoch) return;
+    if (sourcePeer && !this.isEventPeerMatched(sourcePeer, event)) return;
     this.emit('event', event);
   }
 
-  async _refreshPeerMetadata() {
+  async _refreshPeerMetadata(expectedSock = null) {
+    const startEpoch = this._connectionEpoch;
+    const pinnedSock = expectedSock || this._pickActionSocket();
+    const pinnedPeer = pinnedSock ? this._getPeerByConn(pinnedSock) : this._getActiveActionPeer();
     const [loginRes, verRes] = await Promise.allSettled([
       this.getLoginInfo({ timeoutMs: 3500 }),
       this.getVersionInfo({ timeoutMs: 3500 }),
     ]);
+    if (this._closedByUser || this._connectionEpoch !== startEpoch) return;
+    if (pinnedSock && this._pickActionSocket() !== pinnedSock) return;
+    if (pinnedPeer && this._getActiveActionPeer()?.peerId !== pinnedPeer.peerId) return;
     if (loginRes.status === 'fulfilled' && loginRes.value && typeof loginRes.value === 'object') {
+      const loginUid = loginRes.value.user_id != null ? String(loginRes.value.user_id).trim() : '';
+      const handSelf = String(pinnedPeer?.selfId || '').trim();
+      if (handSelf && loginUid && handSelf !== loginUid) {
+        // 握手声称身份与登录回执矛盾，拒绝写入不一致身份
+        return;
+      }
+      if (pinnedPeer && loginUid) {
+        pinnedPeer.verifiedSelfId = loginUid;
+      }
       this.selfInfo = {
         user_id: loginRes.value.user_id,
         nickname: loginRes.value.nickname || '',
@@ -1440,10 +1727,10 @@ export class OneBotClient extends EventEmitter {
 
   _sendHeartbeatPing() {
     if (this._forwardConn?.readyState === 1) {
-      this._forwardConn.ping();
+      this._forwardConn.ping?.();
     }
     for (const c of this._reverseClients) {
-      if (c.conn.readyState === 1) c.conn.ping();
+      if (c.conn?.readyState === 1) c.conn.ping?.();
     }
   }
 
@@ -1459,7 +1746,10 @@ export class OneBotClient extends EventEmitter {
     this._reconnectTimer.unref?.();
   }
 
-  _rejectAllPending(err) {
+  _rejectAllPending(err, reasonCode = 'ONEBOT_DISCONNECTED') {
+    if (err && typeof err === 'object' && !err.code) {
+      err.code = reasonCode;
+    }
     for (const [, p] of this._pending.entries()) {
       clearTimeout(p.timer);
       p.reject(err);
@@ -1467,6 +1757,25 @@ export class OneBotClient extends EventEmitter {
     this._pending.clear();
   }
 }
+
+OneBotClient.SAFE_HTTP_FALLBACK_READ_ACTIONS = new Set([
+  'get_login_info',
+  'get_status',
+  'get_version_info',
+  'get_group_list',
+  'get_friend_list',
+  'get_group_info',
+  'get_group_member_list',
+  'get_group_member_info',
+  'get_stranger_info',
+  'get_msg',
+  'get_forward_msg',
+  'get_image',
+  'get_record',
+  'fetch_custom_face',
+  'fetch_custom_face_detail',
+  'fetch_ptt_text',
+]);
 
 /**
  * 在线测试任意候选 OneBot 配置（供控制台「测试连接」按钮使用，不影响当前运行实例）

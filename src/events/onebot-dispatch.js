@@ -30,7 +30,13 @@ export function attachOneBotEventDispatch(bot, ctx) {
     log,
   } = ctx;
 
+  const eventFromMatchedPeer = (event) => (
+    typeof bot?.isEventPeerMatched !== 'function'
+    || bot.isEventPeerMatched(event?._peer, event)
+  );
+
   bot.onPrivateMessage(async (event) => {
+    if (!eventFromMatchedPeer(event)) return;
     if (String(event?.user_id ?? '') === String(event?.self_id ?? '')) return;
     try {
       await handleIncoming('private', event.user_id, event, getCfg());
@@ -40,6 +46,7 @@ export function attachOneBotEventDispatch(bot, ctx) {
   });
 
   bot.onGroupMessage(async (event) => {
+    if (!eventFromMatchedPeer(event)) return;
     if (
       String(event?.sender?.user_id ?? '') === String(event?.self_id ?? '')
       || String(event?.user_id ?? '') === String(event?.self_id ?? '')
@@ -54,6 +61,7 @@ export function attachOneBotEventDispatch(bot, ctx) {
   });
 
   bot.onNotice('notify', async (event) => {
+    if (!eventFromMatchedPeer(event)) return;
     try {
       await handlePokeNotice(event);
     } catch (error) {
@@ -62,6 +70,7 @@ export function attachOneBotEventDispatch(bot, ctx) {
   });
 
   bot.onNotice('group_ban', (event) => {
+    if (!eventFromMatchedPeer(event)) return;
     try {
       handleGroupBanNotice(event);
     } catch (error) {
@@ -70,6 +79,7 @@ export function attachOneBotEventDispatch(bot, ctx) {
   });
 
   bot.onNotice('group_increase', async (event) => {
+    if (!eventFromMatchedPeer(event)) return;
     try {
       await handleGroupIncreaseNotice(event);
     } catch (error) {
@@ -79,6 +89,7 @@ export function attachOneBotEventDispatch(bot, ctx) {
 
   for (const noticeType of ['group_recall', 'friend_recall']) {
     bot.onNotice(noticeType, async (event) => {
+      if (!eventFromMatchedPeer(event)) return;
       try {
         handleRecallNotice({ ...event, notice_type: noticeType });
       } catch (error) {
@@ -88,6 +99,7 @@ export function attachOneBotEventDispatch(bot, ctx) {
   }
 
   bot.onEvent((event) => {
+    if (!eventFromMatchedPeer(event)) return;
     const post = event?.post_type;
     noteUpstreamPacket?.(
       post
@@ -105,6 +117,7 @@ export function attachOneBotEventDispatch(bot, ctx) {
   });
 
   bot.onBotStatus((event) => {
+    if (!eventFromMatchedPeer(event)) return;
     noteUpstreamPacket?.('notice/bot_status');
     const sub = String(event?.sub_type ?? '');
     onebotHealth.accountOnline = sub === 'online';
@@ -118,6 +131,9 @@ export function attachOneBotEventDispatch(bot, ctx) {
   let lastOnebotOpenAt = 0;
 
   bot.on('open', (info) => {
+    const openEpoch = Number(bot?._connectionEpoch ?? 0);
+    const openSock = typeof bot?._pickActionSocket === 'function' ? bot._pickActionSocket() : null;
+    const openPeerId = String(info?.peerId || bot?.getActivePeerIdentity?.()?.peerId || '');
     const cfg = getCfg();
     lastOnebotOpenAt = Date.now();
     onebotHealth.connected = true;
@@ -132,11 +148,17 @@ export function attachOneBotEventDispatch(bot, ctx) {
     void pollOnebotStatus?.();
     bot.getLoginInfo({ timeoutMs: 6000 })
       .then((login) => {
+        if (Number(bot?._connectionEpoch ?? 0) !== openEpoch) return;
+        if (openSock && typeof bot?._pickActionSocket === 'function' && bot._pickActionSocket() !== openSock) return;
+        if (openPeerId && bot?.getActivePeerIdentity?.()?.peerId && bot.getActivePeerIdentity().peerId !== openPeerId) return;
+        const loginUid = login?.user_id != null ? String(login.user_id).trim() : '';
+        const handSelf = String(info?.selfId || '').trim();
+        if (handSelf && loginUid && handSelf !== loginUid) return;
         if (login?.nickname) {
           setSelfIdentity?.(String(login.nickname));
           log?.(`机器人账号已识别: ${login.nickname} (${login.user_id ?? ''})`);
         }
-        if (login?.user_id != null) setSelfUserId?.(String(login.user_id));
+        if (loginUid) setSelfUserId?.(loginUid);
       })
       .catch(() => {});
   });

@@ -133,7 +133,7 @@ export function createRepeatChainTracker() {
     const cfg = normalizeRepeatChainConfig(rawCfg);
     if (!cfg.enabled) return { shouldRepeat: false };
     const key = String(groupKey || '').trim();
-    if (!key.startsWith('group:')) return { shouldRepeat: false };
+    if (!/^(?:(?:qq|wechat):)?group:\d+$/i.test(key)) return { shouldRepeat: false };
 
     let st = groups.get(key);
     if (!st) {

@@ -25,6 +25,7 @@ function fmtCtxTokens(n) {
 let sessionListCache = [];
 let sessionWakeMapCache = new Map();
 let sessionRoleOverridesCache = {};
+let sessionWakeOverridesCache = {};
 let allRoleNamesCache = [];
 let globalRoleNameCache = '';
 let globalPromptHintsCache = { participationHintEnabled: true, proactiveHintEnabled: true };
@@ -515,9 +516,86 @@ function syncSessTabIndicators({ immediate = false } = {}) {
 }
 window.addEventListener('resize', () => syncSessTabIndicators({ immediate: true }));
 
+let __lastUnifiedSessionsHtml = '';
+
+function ensureSessionListDelegation(box) {
+  if (!box || box.__catSessDelegated) return;
+  box.__catSessDelegated = true;
+
+  box.addEventListener('change', (ev) => {
+    const input = ev.target?.closest?.('[data-wl-toggle-key]');
+    if (!input) return;
+    input.setAttribute('aria-checked', String(input.checked));
+    toggleKeyInWhitelistDraft(input.dataset.wlToggleKey, input.checked);
+  });
+
+  box.addEventListener('click', async (ev) => {
+    const showAllBtn = ev.target?.closest?.('#sessEmptyShowAllBtn');
+    if (showAllBtn) {
+      sessUiFilter = 'all';
+      sessFilterUserTouched = true;
+      sessAnimateNextRender = true;
+      renderUnifiedSessionsTable();
+      return;
+    }
+
+    const ownerBtn = ev.target?.closest?.('[data-set-owner]');
+    if (ownerBtn) {
+      const uid = ownerBtn.dataset.setOwner;
+      if (!uid) return;
+      const ownerEl = document.getElementById('obOwnerQQ');
+      if (ownerEl) ownerEl.value = uid;
+      const pSet = readDraftIdSetSafe('obAllowPrivate');
+      pSet.add(uid);
+      writeDraftIdSetSafe('obAllowPrivate', pSet);
+      if (typeof syncWlSaveBar === 'function') syncWlSaveBar();
+      if (typeof evaluateObQuotaRisk === 'function') evaluateObQuotaRisk();
+      renderUnifiedSessionsTable();
+      syncDrawerWhitelistButton();
+      showConsoleToast(`已将 ${uid} 设为管理员并加入私聊白名单，请点击底部「保存白名单」生效`);
+      return;
+    }
+
+    const detailBtn = ev.target?.closest?.('[data-detail-key]');
+    if (detailBtn) {
+      const k = detailBtn.dataset.detailKey;
+      if (k) void openSessionDetailDrawer(k);
+      return;
+    }
+
+    const compactBtn = ev.target?.closest?.('[data-compact-key]');
+    if (compactBtn) {
+      const key = compactBtn.dataset.compactKey;
+      const label = compactBtn.dataset.compactLabel || key;
+      compactBtn.disabled = true;
+      try {
+        const r = await api('/api/context-guard/compact', 'POST', { key });
+        if (r.ok) {
+          const item = (r.compacted || [])[0];
+          showConsoleToast(item
+            ? `🧹 ${label} 已无损瘦身（释放 ${fmtCtxTokens(item.prevTokens)} 上下文，记忆已保留）`
+            : `✨ ${label} 当前已是干净新会话，无需瘦身`);
+          await refreshSessions();
+          if (activeSessionDrawerKey === key) void loadSessionDrawerData(key);
+        } else {
+          uiAlert('❌ ' + (r.error || '瘦身失败'));
+        }
+      } finally {
+        compactBtn.disabled = false;
+      }
+      return;
+    }
+
+    if (ev.target?.closest?.('button, label.v2-switch, input')) return;
+    const tr = ev.target?.closest?.('tr.sess-row');
+    if (tr?.dataset.sessionKey) void openSessionDetailDrawer(tr.dataset.sessionKey);
+  });
+}
+
 function renderUnifiedSessionsTableCore() {
   const box = document.getElementById('sessionList');
   if (!box) return;
+  ensureSessionListDelegation(box);
   const cg = lastContextGuardCache || { maxContextTokens: 80000, maxTurnsPerConv: 25 };
   renderOwnerPicker();
   const everyRow = buildUnifiedTargetRows();
@@ -544,22 +622,22 @@ function renderUnifiedSessionsTableCore() {
     return hay.includes(q);
   });
 
+  let nextHtml = '';
   if (!allRows.length) {
-    box.innerHTML = `<div class="empty-state"><strong>暂无${kindName}数据</strong><p>点击上方「🔄 从机器人拉取群与好友」一键加载，或展开「手动输入群号 / 私聊 QQ 号」填入。</p></div>`;
-    return;
-  }
-  if (!filtered.length) {
+    nextHtml = `<div class="empty-state"><div class="empty-state-icon">👥</div><strong>暂无${kindName}数据</strong><div class="empty-state-desc">从机器人一键拉取群聊与好友列表，或展开下方手动填入群号 / 私聊 QQ 号。</div><div class="empty-state-actions"><button type="button" class="small primary" data-trigger-click="obLoadContactsBtn">从机器人拉取群与好友</button></div></div>`;
+  } else if (!filtered.length) {
     if (!q && sessUiFilter === 'enabled' && disabledCount > 0) {
-      box.innerHTML = `<div class="empty-state"><strong>当前尚未启用任何${kindName}白名单</strong><p>已从机器人同步到 ${disabledCount} 个${kindName}，开启行首开关并点击底部保存即可生效。</p><button type="button" class="small primary" id="sessEmptyShowAllBtn" style="margin-top:8px">查看全部 ${allRows.length} 个${kindName} →</button></div>`;
-      document.getElementById('sessEmptyShowAllBtn')?.addEventListener('click', () => {
-        sessUiFilter = 'all';
-        sessFilterUserTouched = true;
-        sessAnimateNextRender = true;
-        renderUnifiedSessionsTable();
-      });
-      return;
+      nextHtml = `<div class="empty-state"><div class="empty-state-icon">🔒</div><strong>当前尚未启用任何${kindName}白名单</strong><div class="empty-state-desc">已同步到 ${disabledCount} 个${kindName}，开启行首开关并保存即可生效。</div><div class="empty-state-actions"><button type="button" class="small primary" id="sessEmptyShowAllBtn">查看全部 ${allRows.length} 个${kindName} →</button></div></div>`;
+    } else {
+      nextHtml = '<div class="empty-state"><div class="empty-state-icon">🔍</div><strong>没有匹配的条目</strong><div class="empty-state-desc">试试切换上方「已启用 / 未启用 / 全部」筛选或清空搜索关键词。</div></div>';
     }
-    box.innerHTML = '<div class="empty-state"><strong>没有匹配的条目</strong><p>试试切换上方「已启用 / 未启用 / 全部」筛选或清空搜索关键词。</p></div>';
+  }
+
+  if (nextHtml) {
+    if (__lastUnifiedSessionsHtml !== nextHtml) {
+      __lastUnifiedSessionsHtml = nextHtml;
+      box.innerHTML = nextHtml;
+    }
     return;
   }
 
@@ -572,6 +650,14 @@ function renderUnifiedSessionsTableCore() {
     const ownerTag = x.isOwner ? ' <span class="pill r">管理员</span>' : '';
     const customRole = sessionRoleOverridesCache[x.key] || '';
     const roleTag = customRole ? ` <span class="pill b" style="font-size:10.5px;padding:1px 6px" title="本会话专属人设">🎭 ${esc(customRole)}</span>` : '';
+    const wakeOv = x.kind === 'group' ? resolveWakeOverrideEntry(x.key) : null;
+    const wakeBadgeMap = {
+      at_only: '<span class="pill y" style="font-size:10.5px;padding:1px 6px" title="本群已锁定：仅@唤醒">🔕 仅@</span>',
+      eco: '<span class="pill" style="font-size:10.5px;padding:1px 6px" title="本群活跃度：极简省流">🌱 省流</span>',
+      balanced: '<span class="pill g" style="font-size:10.5px;padding:1px 6px" title="本群活跃度：日常均衡">⚖️ 均衡</span>',
+      lively: '<span class="pill r" style="font-size:10.5px;padding:1px 6px" title="本群活跃度：活跃群聊">🔥 活跃</span>',
+    };
+    const wakeOvTag = wakeOv?.preset && wakeBadgeMap[wakeOv.preset] ? ` ${wakeBadgeMap[wakeOv.preset]}` : '';
     const countNote = (x.kind === 'group' && x.memberCount > 0)
       ? ` <span class="meta" style="font-size:12px">(${x.memberCount}人)</span>`
       : '';
@@ -579,8 +665,8 @@ function renderUnifiedSessionsTableCore() {
       ? ` <span class="meta" style="font-size:12px">(${esc(x.nickname)})</span>`
       : '';
     const mainTitle = x.displayName
-      ? `<strong>${esc(x.displayName)}</strong>${countNote}${nickNote} ${typeTag}${ownerTag}${roleTag}`
-      : `<strong>${esc(x.rawId)}</strong>${countNote} ${typeTag}${ownerTag}${roleTag}`;
+      ? `<strong>${esc(x.displayName)}</strong>${countNote}${nickNote} ${typeTag}${ownerTag}${roleTag}${wakeOvTag}`
+      : `<strong>${esc(x.rawId)}</strong>${countNote} ${typeTag}${ownerTag}${roleTag}${wakeOvTag}`;
     const subParts = [esc(x.key)];
     if (s?.sessionId) subParts.push(`<code>${esc(s.sessionId)}</code>`);
     const subHtml = subParts.join(' · ');
@@ -588,7 +674,7 @@ function renderUnifiedSessionsTableCore() {
 
     const wlCell = x.isBili
       ? '<span class="pill b" title="B 站通道独立管理">B站</span>'
-      : `<label class="v2-switch" title="${x.whitelisted ? '白名单已开启（点击关闭）' : '未加入白名单（点击开启）'}"><input type="checkbox" data-wl-toggle-key="${esc(x.key)}"${x.whitelisted ? ' checked' : ''} aria-label="切换 ${esc(compactLabel)} 白名单"><span></span></label>`;
+      : `<label class="v2-switch" title="${x.whitelisted ? '白名单已开启（点击关闭）' : '未加入白名单（点击开启）'}"><input type="checkbox" role="switch" aria-checked="${x.whitelisted ? 'true' : 'false'}" data-wl-toggle-key="${esc(x.key)}"${x.whitelisted ? ' checked' : ''} aria-label="切换 ${esc(compactLabel)} 白名单"><span></span></label>`;
 
     let ctxCell = '';
     if (s) {
@@ -626,7 +712,7 @@ function renderUnifiedSessionsTableCore() {
       actionBtns.push(`<button type="button" class="small" data-set-owner="${esc(x.rawId)}" title="设为管理员 QQ 并加入私聊白名单">设为管理员</button>`);
     }
     if (s) {
-      actionBtns.push(`<button type="button" class="small primary" data-compact-key="${esc(x.key)}" data-compact-label="${esc(compactLabel)}" title="归档旧长上下文，保留猫猫记忆、角色卡与近期前情">🧹 瘦身</button>`);
+      actionBtns.push(`<button type="button" class="small primary" data-compact-key="${esc(x.key)}" data-compact-label="${esc(compactLabel)}" title="归档旧长上下文，保留猫猫记忆、角色卡与近期前情">瘦身</button>`);
     }
     actionBtns.push(`<button type="button" class="small" data-detail-key="${esc(x.key)}">详情 →</button>`);
 
@@ -645,79 +731,29 @@ function renderUnifiedSessionsTableCore() {
       + `<td style="white-space:nowrap">${actionBtns.join(' ')}</td>`
       + '</tr>';
   }
-  box.innerHTML = html + '</table>';
-
-  box.querySelectorAll('[data-wl-toggle-key]').forEach((input) => {
-    input.addEventListener('change', () => {
-      toggleKeyInWhitelistDraft(input.dataset.wlToggleKey, input.checked);
-    });
-  });
-
-  box.querySelectorAll('[data-set-owner]').forEach((btn) => {
-    btn.addEventListener('click', () => {
-      const uid = btn.dataset.setOwner;
-      if (!uid) return;
-      const ownerEl = document.getElementById('obOwnerQQ');
-      if (ownerEl) ownerEl.value = uid;
-      const pSet = readDraftIdSetSafe('obAllowPrivate');
-      pSet.add(uid);
-      writeDraftIdSetSafe('obAllowPrivate', pSet);
-      if (typeof syncWlSaveBar === 'function') syncWlSaveBar();
-      if (typeof evaluateObQuotaRisk === 'function') evaluateObQuotaRisk();
-      renderUnifiedSessionsTable();
-      syncDrawerWhitelistButton();
-      showConsoleToast(`已将 ${uid} 设为管理员并加入私聊白名单，请点击底部「保存白名单」生效`);
-    });
-  });
-
-  box.querySelectorAll('tr.sess-row').forEach((tr) => {
-    tr.addEventListener('click', (ev) => {
-      if (ev.target.closest('button, label.v2-switch, input')) return;
-      const k = tr.dataset.sessionKey;
-      if (k) void openSessionDetailDrawer(k);
-    });
-  });
-
-  box.querySelectorAll('[data-detail-key]').forEach((btn) => {
-    btn.addEventListener('click', () => {
-      const k = btn.dataset.detailKey;
-      if (k) void openSessionDetailDrawer(k);
-    });
-  });
-
-  box.querySelectorAll('[data-compact-key]').forEach((btn) => btn.addEventListener('click', async () => {
-    const key = btn.dataset.compactKey;
-    const label = btn.dataset.compactLabel || key;
-    btn.disabled = true;
-    try {
-      const r = await api('/api/context-guard/compact', 'POST', { key });
-      if (r.ok) {
-        const item = (r.compacted || [])[0];
-        showConsoleToast(item
-          ? `🧹 ${label} 已无损瘦身（释放 ${fmtCtxTokens(item.prevTokens)} 上下文，记忆已保留）`
-          : `✨ ${label} 当前已是干净新会话，无需瘦身`);
-        await refreshSessions();
-        if (activeSessionDrawerKey === key) void loadSessionDrawerData(key);
-      } else {
-        uiAlert('❌ ' + (r.error || '瘦身失败'));
-      }
-    } finally {
-      btn.disabled = false;
-    }
-  }));
+  const finalTableHtml = html + '</table>';
+  if (__lastUnifiedSessionsHtml !== finalTableHtml) {
+    __lastUnifiedSessionsHtml = finalTableHtml;
+    box.innerHTML = finalTableHtml;
+  }
 }
 
 async function refreshSessions() {
   try {
-    const [sessRes, wakeRes, roleRes] = await Promise.allSettled([
+    const [sessRes, wakeRes, roleRes, cfgRes] = await Promise.allSettled([
       api('/api/sessions'),
       api('/api/socialV2/states'),
       api('/api/roles'),
+      api('/api/socialV2/config'),
     ]);
     if (roleRes.status === 'fulfilled' && roleRes.value) {
       allRoleNamesCache = Array.isArray(roleRes.value.roles) ? roleRes.value.roles : [];
       globalRoleNameCache = String(roleRes.value.current || '');
       sessionRoleOverridesCache = (roleRes.value.overrides && typeof roleRes.value.overrides === 'object') ? roleRes.value.overrides : {};
+    }
+    if (cfgRes.status === 'fulfilled' && cfgRes.value?.config?.wake) {
+      const w = cfgRes.value.config.wake;
+      sessionWakeOverridesCache = (w.sessionWakeOverrides && typeof w.sessionWakeOverrides === 'object') ? w.sessionWakeOverrides : {};
     }
     if (sessRes.status !== 'fulfilled' || !sessRes.value) return;
     const s = sessRes.value;
@@ -859,7 +895,7 @@ function renderDrawerToolLogs(key, entries) {
     .filter((e) => String(e?.key || '') === key)
     .slice(0, 40);
   if (!filtered.length) {
-    box.innerHTML = '<span class="meta">该会话暂无工具调用记录</span>';
+    box.innerHTML = '<div class="empty-state is-compact"><div class="empty-state-icon">🛠</div><strong>暂无工具调用记录</strong><div class="empty-state-desc">该会话触发 AI 调用工具后将在此展示轨迹。</div></div>';
     return;
   }
   const statusFn = typeof v2ToolLogStatus === 'function'
@@ -876,6 +912,27 @@ function renderDrawerToolLogs(key, entries) {
     html += `<tr><td>${esc(time)}</td><td><code>${esc(e.tool || '-')}</code></td><td>${statusFn(e)}</td><td>${detail}</td></tr>`;
   }
   box.innerHTML = html + '</table>';
+}
+
+function resolveWakeOverrideEntry(key) {
+  const k = String(key || '').trim();
+  if (!k || !sessionWakeOverridesCache || typeof sessionWakeOverridesCache !== 'object') return null;
+  if (sessionWakeOverridesCache[k]) return sessionWakeOverridesCache[k];
+  if (!k.includes(':', k.indexOf(':') + 1)) {
+    const qqKey = `qq:${k}`;
+    if (sessionWakeOverridesCache[qqKey]) return sessionWakeOverridesCache[qqKey];
+  }
+  return null;
+}
+
+function syncDrawerWakePresetSelect(key) {
+  const wrap = document.getElementById('sdWakePresetWrap');
+  const sel = document.getElementById('sdWakePresetSelect');
+  const isGroup = /^(?:(?:qq|wechat):)?group:/i.test(String(key || ''));
+  if (wrap) wrap.hidden = !isGroup;
+  if (!sel || !isGroup) return;
+  const ov = resolveWakeOverrideEntry(key);
+  sel.value = ov?.preset || 'inherit';
 }
 
 function syncDrawerHintSelects(key) {
@@ -899,7 +956,7 @@ function syncDrawerHintSelects(key) {
 let sessionDrawerLoadSeq = 0;
 
 function setDrawerFormControlsDisabled(disabled) {
-  for (const id of ['sdRoleSelect', 'sdParticipationHintSelect', 'sdProactiveHintSelect', 'sdInitPromptText', 'sdInitPromptSave', 'sdInitPromptClear']) {
+  for (const id of ['sdWakePresetSelect', 'sdRoleSelect', 'sdParticipationHintSelect', 'sdProactiveHintSelect', 'sdInitPromptText', 'sdInitPromptSave', 'sdInitPromptClear']) {
     const el = document.getElementById(id);
     if (el) el.disabled = Boolean(disabled);
   }
@@ -913,6 +970,7 @@ async function loadSessionDrawerData(key) {
   const wakeBox = document.getElementById('sdWakeBody');
   const roleSel = document.getElementById('sdRoleSelect');
   const roleMsg = document.getElementById('sdRoleMsg');
+  const wakePresetMsg = document.getElementById('sdWakePresetMsg');
   const hintMsg = document.getElementById('sdHintMsg');
   const promptEl = document.getElementById('sdInitPromptText');
   const promptMsg = document.getElementById('sdInitPromptMsg');
@@ -920,6 +978,7 @@ async function loadSessionDrawerData(key) {
   if (wakeBox) wakeBox.textContent = '读取唤醒状态中…';
   if (logBox) logBox.textContent = '读取日志中…';
   if (roleMsg) { roleMsg.textContent = ''; roleMsg.className = 'meta'; }
+  if (wakePresetMsg) { wakePresetMsg.textContent = ''; wakePresetMsg.className = 'meta'; }
   if (hintMsg) { hintMsg.textContent = ''; hintMsg.className = 'meta'; }
   if (promptMsg) { promptMsg.textContent = ''; promptMsg.className = 'meta'; }
   setDrawerFormControlsDisabled(true);
@@ -945,7 +1004,9 @@ async function loadSessionDrawerData(key) {
       proactiveHintEnabled: w.proactiveHintEnabled !== false,
     };
     sessionHintOverridesCache = (w.sessionHintOverrides && typeof w.sessionHintOverrides === 'object') ? w.sessionHintOverrides : {};
+    sessionWakeOverridesCache = (w.sessionWakeOverrides && typeof w.sessionWakeOverrides === 'object') ? w.sessionWakeOverrides : {};
   }
+  syncDrawerWakePresetSelect(key);
   syncDrawerHintSelects(key);
   if (roleSel) {
     roleSel.replaceChildren();
@@ -1180,6 +1241,40 @@ function bindSessionHintSelectChange(elId, fieldKey, labelText) {
 
 bindSessionHintSelectChange('sdParticipationHintSelect', 'participationHintEnabled', '参与度劝退');
 bindSessionHintSelectChange('sdProactiveHintSelect', 'proactiveHintEnabled', '积极性潜水引导');
+
+document.getElementById('sdWakePresetSelect')?.addEventListener('change', async function () {
+  const key = activeSessionDrawerKey;
+  const msgEl = document.getElementById('sdWakePresetMsg');
+  if (!key) return;
+  const preset = this.value || 'inherit';
+  this.disabled = true;
+  try {
+    const r = await api('/api/socialV2/session-wake', 'POST', { key, preset });
+    if (r?.ok) {
+      if (r.overrides && typeof r.overrides === 'object') sessionWakeOverridesCache = r.overrides;
+      const tip = preset === 'inherit'
+        ? '✅ 已恢复本群跟随全局活跃度'
+        : `✅ 本群活跃度已设为「${this.options[this.selectedIndex]?.textContent?.split('（')[0] || preset}」并立即生效`;
+      if (activeSessionDrawerKey === key && msgEl) {
+        msgEl.textContent = tip;
+        msgEl.className = 'meta ok';
+      }
+      showConsoleToast(tip);
+      await refreshSessions();
+      if (activeSessionDrawerKey === key) void loadSessionDrawerData(key);
+    } else if (activeSessionDrawerKey === key && msgEl) {
+      msgEl.textContent = '❌ ' + (r?.error || '保存失败');
+      msgEl.className = 'meta err';
+    }
+  } catch (err) {
+    if (activeSessionDrawerKey === key && msgEl) {
+      msgEl.textContent = '❌ ' + (err?.message ?? err);
+      msgEl.className = 'meta err';
+    }
+  } finally {
+    this.disabled = false;
+  }
+});
 
 document.getElementById('sdInitPromptSave')?.addEventListener('click', async function () {
   const key = activeSessionDrawerKey;
@@ -1458,8 +1553,27 @@ document.getElementById('tsSend').addEventListener('click', async () => {
 });
 document.getElementById('restartBtn').addEventListener('click', async () => {
   if (!(await uiConfirm('确定重启桥接？'))) return;
+  const msgEl = document.getElementById('restartMsg');
   const r = await api('/api/restart', 'POST', {});
-  document.getElementById('restartMsg').textContent = r.message || '正在重启…';
+  msgEl.textContent = r.message || '正在重启…';
+  if (window.__CAT_MCP_APP__) {
+    setTimeout(() => { if (typeof refresh === 'function') void refresh(); }, 1200);
+    return;
+  }
+  for (let i = 0; i < 15; i += 1) {
+    await new Promise((resolve) => setTimeout(resolve, 1000));
+    try {
+      const st = await api('/api/status');
+      if (st && st.mode) {
+        try {
+          window.location.reload();
+        } catch {
+          if (typeof showUiStaleBanner === 'function') showUiStaleBanner();
+        }
+        return;
+      }
+    } catch {}
+  }
 });
 document.getElementById('clearWsBtn').addEventListener('click', async () => {
   if (!(await uiConfirm('确定清空整个「QQ 聊天」工作区？\n将归档全部 QQ 会话、清除所有上下文映射、清空活动日志。\n此操作不可撤销。'))) return;
@@ -1626,7 +1740,10 @@ function renderRemindersList() {
       testBtn.disabled = true;
       try {
         const r = await api('/api/reminders/trigger', 'POST', { id: rem.id });
-        showConsoleToast(r?.ok ? '✅ 已立即唤醒哈基米测试触发闹钟' : ('❌ ' + (r?.error || r?.reason || '触发失败')));
+        const okMsg = r?.deliveryState === 'queued_in_bridge'
+          ? '⏳ 闹钟已暂存到桥接离线队列（等待引擎就绪）'
+          : '✅ 闹钟已由 AI 引擎接单执行（QQ 实际送达以会话消息为准）';
+        showConsoleToast(r?.ok ? okMsg : ('❌ ' + (r?.error || r?.reason || '触发失败')));
       } finally {
         testBtn.disabled = false;
       }

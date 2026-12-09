@@ -114,7 +114,6 @@ export function createSharedMemoryStore({ filePath, getConfig = () => DEFAULT_SH
   }
 
   function saveAll(entries) {
-    cache = entries;
     fs.mkdirSync(path.dirname(filePath), { recursive: true });
     if (fs.existsSync(filePath) && fs.lstatSync(filePath).isSymbolicLink()) {
       throw new Error('拒绝写入符号链接文件');
@@ -128,6 +127,7 @@ export function createSharedMemoryStore({ filePath, getConfig = () => DEFAULT_SH
       );
       try { fs.chmodSync(tmp, 0o600); } catch {}
       fs.renameSync(tmp, filePath);
+      cache = entries;
     } finally {
       try { if (fs.existsSync(tmp)) fs.unlinkSync(tmp); } catch {}
     }
@@ -138,7 +138,7 @@ export function createSharedMemoryStore({ filePath, getConfig = () => DEFAULT_SH
     // 配额隔离保护：群聊来源（group:*）最多只允许占用总容量的 40%（至少 8 条），
     // 彻底防止活跃大群高频记录趣事把主人的未置顶 owner 私密记忆挤出账本！
     const maxGroupPool = Math.max(8, Math.floor(cap * 0.4));
-    const isGroupSourced = (e) => !e.pinned && String(e.source || '').startsWith('group:');
+    const isGroupSourced = (e) => !e.pinned && /^(?:(?:qq|wechat):)?group:/i.test(String(e.source || ''));
     const groupItems = entries.filter(isGroupSourced).sort((a, b) => b.updatedAt - a.updatedAt);
     const keptGroupIds = new Set(groupItems.slice(0, maxGroupPool).map((e) => e.id));
     const poolFiltered = entries.filter((e) => !isGroupSourced(e) || keptGroupIds.has(e.id));
@@ -181,7 +181,7 @@ export function createSharedMemoryStore({ filePath, getConfig = () => DEFAULT_SH
       scopeFiltered.sort((a, b) => (Number(b.pinned) - Number(a.pinned)) || (b.updatedAt - a.updatedAt));
       return {
         totalVisible: scopeFiltered.length,
-        items: scopeFiltered.slice(0, maxOut),
+        items: scopeFiltered.slice(0, maxOut).map((x) => ({ ...x })),
       };
     }
 
@@ -205,7 +205,7 @@ export function createSharedMemoryStore({ filePath, getConfig = () => DEFAULT_SH
     const combined = [...exactHits, ...bm25Hits];
     return {
       totalVisible: combined.length,
-      items: combined.slice(0, maxOut),
+      items: combined.slice(0, maxOut).map((x) => ({ ...x })),
     };
   }
 
@@ -258,13 +258,13 @@ export function createSharedMemoryStore({ filePath, getConfig = () => DEFAULT_SH
       (e) => e.visibility === finalVis && e.content.toLowerCase() === cleaned.toLowerCase(),
     );
 
+    let groupBucketForCommit = null;
     if (!canWriteOwner && dupIdx < 0) {
       const bucket = (groupWriteBuckets.get(finalSource) || []).filter((ts) => now - ts < GROUP_WRITE_WINDOW_MS);
       if (bucket.length >= GROUP_WRITE_MAX_PER_WINDOW) {
         throw new Error('当前群聊短时间内记录共享记忆过于频繁，请稍后再记');
       }
-      bucket.push(now);
-      groupWriteBuckets.set(finalSource, bucket);
+      groupBucketForCommit = bucket;
     }
 
     let record;
@@ -294,16 +294,29 @@ export function createSharedMemoryStore({ filePath, getConfig = () => DEFAULT_SH
     }
 
     const trimmed = enforceCapacity(list, cfg.maxEntries);
+    if (!trimmed.some((e) => e && e.id === record.id)) {
+      const allPinned = trimmed.length >= cfg.maxEntries && trimmed.every((e) => e?.pinned);
+      throw new Error(
+        allPinned
+          ? '共享记忆条目已达上限且全为置顶条目，无法写入新记忆'
+          : '共享记忆条目已达容量上限（已被更高优先级的主人或置顶记忆占满），无法写入新的公开记忆',
+      );
+    }
     saveAll(trimmed);
+    if (groupBucketForCommit) {
+      groupBucketForCommit.push(now);
+      groupWriteBuckets.set(finalSource, groupBucketForCommit);
+    }
     return {
       ok: true,
-      entry: record,
+      entry: { ...record },
       updatedExisting,
       downgradedToOwner,
     };
   }
 
   function updateById(id, patch = {}, { canWriteOwner = false } = {}) {
+    const cfg = normalizeSharedMemoryConfig(getConfig());
     const targetId = String(id || '').trim();
     const list = [...loadAll()];
     const idx = list.findIndex((e) => e.id === targetId);
@@ -312,6 +325,9 @@ export function createSharedMemoryStore({ filePath, getConfig = () => DEFAULT_SH
     if (cur.visibility === 'owner' && !canWriteOwner) {
       throw new Error('无权修改主人私密记忆');
     }
+    if (!canWriteOwner && !cfg.allowCatWritePublic) {
+      throw new Error('控制台已关闭聊天侧改写公开共享记忆权限');
+    }
 
     const nextVis = patch.visibility !== undefined
       ? (patch.visibility === 'public' ? 'public' : 'owner')
@@ -319,7 +335,7 @@ export function createSharedMemoryStore({ filePath, getConfig = () => DEFAULT_SH
     if (nextVis === 'owner' && !canWriteOwner) {
       throw new Error('无权设置为主人私密记忆');
     }
-    const nextContent = patch.content !== undefined ? cleanText(patch.content, 360) : cur.content;
+    const nextContent = patch.content !== undefined ? cleanText(patch.content, 360, { untrusted: !canWriteOwner }) : cur.content;
     if (!nextContent) throw new Error('记忆内容不能为空');
     if (nextVis === 'public' && SENSITIVE_RE.test(nextContent)) {
       throw new Error('公开日常记忆不能包含疑似路径或凭据文本');
@@ -335,7 +351,7 @@ export function createSharedMemoryStore({ filePath, getConfig = () => DEFAULT_SH
     };
     list[idx] = updated;
     saveAll(list);
-    return { ok: true, entry: updated };
+    return { ok: true, entry: { ...updated } };
   }
 
   function removeById(id, { canWriteOwner = false } = {}) {
@@ -348,7 +364,7 @@ export function createSharedMemoryStore({ filePath, getConfig = () => DEFAULT_SH
     }
     const next = list.filter((e) => e.id !== targetId);
     saveAll(next);
-    return { ok: true, removed: hit };
+    return { ok: true, removed: { ...hit } };
   }
 
   function clear({ visibility = 'all', category = 'all', canWriteOwner = false } = {}) {

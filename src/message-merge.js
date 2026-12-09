@@ -10,7 +10,7 @@ export const DEFAULT_MESSAGE_MERGE_WAIT_MS = 2000;
 export const DEFAULT_MESSAGE_MERGE_MAX_WAIT_MS = 10000;
 
 /** 系统/定时/即时类唤醒原因不参与对话合并防抖等待 */
-const IMMEDIATE_WAKE_REASON_RE = /^(?:bootstrap|admin|reminder|proactiveCheck|timeout|replyCheck|fact_check|trpg_crit|group_increase)\b/i;
+const IMMEDIATE_WAKE_REASON_RE = /^(?:bootstrap|admin|reminder|proactiveCheck|timeout|replyCheck|fact_check(?:_auto)?|trpg_crit|group_increase)\b/i;
 
 /**
  * 归一化对话合并配置，确保等待期与最长等待上限处于安全范围。
@@ -70,4 +70,83 @@ export function computeMessageMergeDelay({
     reset: true,
     capped: remainingCap < cleanWait,
   };
+}
+
+/**
+ * 已有待唤醒定时器时，综合原原因、新到达原因与剩余截止时间决策是否顺延或提前收口。
+ * 核心约束：已经排定的即时/系统唤醒绝不会被后续普通消息延后。
+ * @param {object} params
+ * @returns {{ action: 'keep'|'defer'|'shorten', finalReason: string, delayMs?: number, resetFirstAt?: boolean }}
+ */
+export function resolveExistingWakeUpdate({
+  curReason = '',
+  nextReason = '',
+  curPriority = 0,
+  nextPriority = 0,
+  nowMs = Date.now(),
+  firstMessageAt = 0,
+  deadlineAt = 0,
+  immediateDeadlineAt = 0,
+  mergeEnabled = true,
+  waitMs = DEFAULT_MESSAGE_MERGE_WAIT_MS,
+  maxWaitMs = DEFAULT_MESSAGE_MERGE_MAX_WAIT_MS,
+  normalTargetMs = 500,
+  normalBatchMs = 2800,
+  curIsDirect = false,
+  nextIsDirect = false,
+} = {}) {
+  const upgraded = Number(nextPriority) > Number(curPriority);
+  const finalReason = String(upgraded ? nextReason : (curReason || nextReason)).trim();
+  const curImmediate = !shouldApplyMessageMerge(curReason);
+  const nextImmediate = !shouldApplyMessageMerge(nextReason);
+  const finalImmediate = !shouldApplyMessageMerge(finalReason);
+  const alreadyLockedImmediate = curImmediate || Number(immediateDeadlineAt) > 0;
+  const anyImmediate = alreadyLockedImmediate || nextImmediate || finalImmediate;
+  const curRemaining = deadlineAt > 0 ? Math.max(0, deadlineAt - nowMs) : Infinity;
+  const immRemaining = Number(immediateDeadlineAt) > 0 ? Math.max(0, Number(immediateDeadlineAt) - nowMs) : Infinity;
+  const effectiveRemaining = Math.min(curRemaining, immRemaining);
+
+  if (!alreadyLockedImmediate && (finalImmediate || nextImmediate)) {
+    const clampedDelay = Number.isFinite(effectiveRemaining)
+      ? Math.min(normalTargetMs, effectiveRemaining)
+      : normalTargetMs;
+    return {
+      action: 'shorten',
+      finalReason,
+      delayMs: clampedDelay,
+      resetFirstAt: true,
+      lockImmediate: true,
+    };
+  }
+
+  if (anyImmediate) {
+    if ((finalImmediate || nextImmediate || nextIsDirect) && normalTargetMs + 20 < effectiveRemaining) {
+      return {
+        action: 'shorten',
+        finalReason,
+        delayMs: normalTargetMs,
+        resetFirstAt: true,
+        lockImmediate: true,
+      };
+    }
+    return { action: 'keep', finalReason, lockImmediate: true };
+  }
+
+  if (mergeEnabled) {
+    const { delayMs, reset } = computeMessageMergeDelay({
+      nowMs,
+      firstMessageAt: firstMessageAt || nowMs,
+      waitMs,
+      maxWaitMs,
+    });
+    if (reset) {
+      return { action: 'defer', finalReason, delayMs, resetFirstAt: false };
+    }
+    return { action: 'keep', finalReason };
+  }
+
+  if (nextIsDirect && !curIsDirect && normalBatchMs > normalTargetMs + 500 && normalTargetMs + 20 < effectiveRemaining) {
+    return { action: 'shorten', finalReason, delayMs: normalTargetMs, resetFirstAt: true };
+  }
+  return { action: 'keep', finalReason };
 }

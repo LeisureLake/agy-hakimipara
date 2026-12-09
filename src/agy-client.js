@@ -334,7 +334,7 @@ function sanitizeForLive(value, depth = 0) {
   return String(value);
 }
 
-function normalizeAgyUsage(raw, model) {
+export function normalizeAgyUsage(raw, model) {
   if (!raw || typeof raw !== 'object') return undefined;
   const inputRaw = Number(raw.input_tokens ?? raw.inputTokens ?? 0) || 0;
   const cacheRead = Number(raw.cache_read_tokens ?? raw.cacheReadTokens ?? 0) || 0;
@@ -412,7 +412,7 @@ function readJsonSafe(filePath) {
   }
 }
 
-export function buildAgyCliEnv({ botAgyHome = '', boundKey = '', baseEnv = process.env } = {}) {
+export function buildAgyCliEnv({ botAgyHome = '', boundKey = '', boundToken = '', baseEnv = process.env } = {}) {
   const safeBase = baseEnv && typeof baseEnv === 'object' ? { ...baseEnv } : { ...process.env };
   const effectiveHome = String(botAgyHome || safeBase.BOT_AGY_HOME || '').trim();
   if (effectiveHome) {
@@ -427,6 +427,9 @@ export function buildAgyCliEnv({ botAgyHome = '', boundKey = '', baseEnv = proce
   }
   if (boundKey) {
     safeBase.QQ_BRIDGE_SELF_KEY = String(boundKey);
+  }
+  if (boundToken) {
+    safeBase.QQ_BRIDGE_AGENT_TOKEN = String(boundToken);
   }
   return safeBase;
 }
@@ -461,6 +464,7 @@ export class AgyApiClient {
     fatalAuthCooldownMs = 180 * 1000,
     log = () => {},
     resolveKey = () => '',
+    resolveSessionToken = () => '',
     spawnImpl = nodeSpawn,
     execFileImpl = nodeExecFile,
     fetchImpl = fetch,
@@ -492,6 +496,7 @@ export class AgyApiClient {
     this.contextGuard = normalizeContextGuardConfig(contextGuard);
     this.log = typeof log === 'function' ? log : () => {};
     this.resolveKey = typeof resolveKey === 'function' ? resolveKey : () => '';
+    this.resolveSessionToken = typeof resolveSessionToken === 'function' ? resolveSessionToken : () => '';
     this._spawn = spawnImpl;
     this._execFile = execFileImpl;
     this._fetch = fetchImpl;
@@ -560,6 +565,15 @@ export class AgyApiClient {
     if (!sessionId) return '';
     try {
       return String(this.resolveKey(sessionId) || '');
+    } catch {
+      return '';
+    }
+  }
+
+  _resolveSessionToken(sessionId) {
+    if (!sessionId) return '';
+    try {
+      return String(this.resolveSessionToken(sessionId) || '').trim();
     } catch {
       return '';
     }
@@ -1289,7 +1303,7 @@ export class AgyApiClient {
       && existing.child.exitCode === null
       && existing.child.signalCode === null
       && existing.configSig === configSig
-      && (!usedConversationId || !existing.conversationId || existing.conversationId === usedConversationId)
+      && (existing.conversationId || '') === (usedConversationId || '')
     ) {
       // Refresh LRU order
       this._warmPool.delete(sessionId);
@@ -1320,11 +1334,12 @@ export class AgyApiClient {
     }
     cliArgs.push('--dangerously-skip-permissions', '--disable-slash-commands');
 
+    const boundToken = this._resolveSessionToken(sessionId);
     const child = this._spawn(this.binaryPath, cliArgs, {
       cwd: this.workspaceDir,
       stdio: ['pipe', 'pipe', 'pipe'],
       windowsHide: true,
-      env: buildAgyCliEnv({ botAgyHome: this.botAgyHome, boundKey }),
+      env: buildAgyCliEnv({ botAgyHome: this.botAgyHome, boundKey, boundToken }),
     });
 
     const entry = {
@@ -1368,7 +1383,13 @@ export class AgyApiClient {
     child.stdin?.on('error', () => {});
     child.on('error', (err) => {
       entry.closed = true;
-      this._warmPool.delete(sessionId);
+      if (entry.idleTimer) {
+        clearTimeout(entry.idleTimer);
+        entry.idleTimer = null;
+      }
+      if (this._warmPool.get(sessionId) === entry) {
+        this._warmPool.delete(sessionId);
+      }
       if (typeof entry.closeListener === 'function') entry.closeListener(-1, err);
     });
     child.on('close', (code) => {
@@ -1835,11 +1856,15 @@ export class AgyApiClient {
       const waitTurnStub = { aborted: false, finished: false, cancelSlotWait: ( () => { if (cancelWaitFn) cancelWaitFn(); } ) };
       session.activeTurn = waitTurnStub;
       const granted = await this._acquireGlobalSlot((cancelFn) => { cancelWaitFn = cancelFn; });
-      if (!granted || waitTurnStub.aborted) {
+      if (!granted) {
         waitTurnStub.finished = true;
         return;
       }
       try {
+        if (waitTurnStub.aborted) {
+          waitTurnStub.finished = true;
+          return;
+        }
         return await this._runTurnWithSlot(session, job, false);
       } finally {
         this._releaseGlobalSlot();
@@ -1856,6 +1881,10 @@ export class AgyApiClient {
       }
     }
     const chosenBackend = await this._selectTurnBackend();
+    if (session.activeTurn?.aborted) {
+      session.activeTurn.finished = true;
+      return;
+    }
     if (session.lastBackend && session.lastBackend !== chosenBackend && session.conversationId) {
       this.log(`[agy-client] 会话 ${session.sessionId} 推理引擎从 ${session.lastBackend} 切换至 ${chosenBackend}，已重置会话绑定`);
       session.conversationId = null;
@@ -1880,6 +1909,10 @@ export class AgyApiClient {
       && (/^gemini-3\.8-flash/i.test(turnModel) || /^gemini-4-argon-(?:low|medium|high)$/i.test(turnModel))
     ) {
       try { await this.fetchAvailableModels({ force: false }); } catch {}
+    }
+    if (session.activeTurn?.aborted) {
+      session.activeTurn.finished = true;
+      return;
     }
     if (Array.isArray(this._modelsCache) && this._modelsCache.length > 0 && this._modelsProbed) {
       const compatModel = pickBestAvailableAgyModel(turnModel, this._modelsCache);
@@ -1928,7 +1961,7 @@ export class AgyApiClient {
       child: null,
       aborted: false,
       finished: false,
-      donePromise: null,
+      donePromise: session.activeTurn?.donePromise || null,
     };
     session.activeTurn = turnState;
 
@@ -2320,11 +2353,12 @@ export class AgyApiClient {
         let child;
         try {
           const boundKey = this._resolveSessionKey(sessionId);
+          const boundToken = this._resolveSessionToken(sessionId);
           child = this._spawn(this.binaryPath, cliArgs, {
             cwd: this.workspaceDir,
             stdio: ['pipe', 'pipe', 'pipe'],
             windowsHide: true,
-            env: buildAgyCliEnv({ botAgyHome: this.botAgyHome, boundKey }),
+            env: buildAgyCliEnv({ botAgyHome: this.botAgyHome, boundKey, boundToken }),
           });
         } catch (error) {
           spawnError = error;
@@ -2589,6 +2623,10 @@ export class AgyApiClient {
       ? `${job.promptText.slice(0, MAX_PROMPT_CHARS)}\n\n[提示：上下文过长已截断，未读消息请调用 qq_get_unread_messages 读取]`
       : job.promptText;
 
+    if (session.activeTurn?.aborted) {
+      session.activeTurn.finished = true;
+      return;
+    }
     const turnState = {
       turnNumber,
       turnId,
@@ -2596,7 +2634,7 @@ export class AgyApiClient {
       cancelClientLs: null,
       aborted: false,
       finished: false,
-      donePromise: null,
+      donePromise: session.activeTurn?.donePromise || null,
     };
     session.activeTurn = turnState;
 

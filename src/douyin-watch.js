@@ -264,12 +264,18 @@ export function createDouyinWatchManager({
   }
 
   function saveState() {
+    const tmp = `${storePath}.${process.pid}.tmp`;
     try {
       fs.mkdirSync(path.dirname(storePath), { recursive: true });
-      const tmp = `${storePath}.${process.pid}.tmp`;
       fs.writeFileSync(tmp, JSON.stringify(state, null, 2), 'utf8');
       fs.renameSync(tmp, storePath);
-    } catch {}
+    } catch {
+      // 保留上次成功持久化文件，不向上抛出
+    } finally {
+      try {
+        if (fs.existsSync(tmp)) fs.unlinkSync(tmp);
+      } catch {}
+    }
   }
 
   loadState();
@@ -289,6 +295,7 @@ export function createDouyinWatchManager({
   };
   let loopTimer = null;
   let stepBusy = false;
+  let startingPromise = null;
   const chatPoller = {
     running: false,
     busy: false,
@@ -300,6 +307,7 @@ export function createDouyinWatchManager({
     handledCount: 0,
   };
   let chatPollTimer = null;
+  let chatPollEpoch = 0;
 
   function recordObservation({
     url = '',
@@ -417,6 +425,7 @@ export function createDouyinWatchManager({
     stepBusy = true;
     try {
       const obs = await cdp.observeVideo({ seconds: 3, frames: 6 });
+      if (!runtime.running) return;
       runtime.lastStepAt = Date.now();
       runtime.lastState = obs?.state || null;
       if (obs?.storyboardBase64) {
@@ -449,6 +458,7 @@ export function createDouyinWatchManager({
             state: obs.state || {},
             storyboardBase64: obs.storyboardBase64 || '',
           });
+          if (!runtime.running) return;
           if (llmOut && typeof llmOut === 'object') {
             const act = ['next', 'continue', 'search', 'stop'].includes(llmOut.action) ? llmOut.action : 'next';
             decision = {
@@ -465,6 +475,7 @@ export function createDouyinWatchManager({
         }
       }
 
+      if (!runtime.running) return;
       runtime.lastDecision = decision;
       runtime.stepsDone += 1;
 
@@ -526,31 +537,46 @@ export function createDouyinWatchManager({
     if (runtime.running) {
       return getWatchSnapshot();
     }
+    if (startingPromise) {
+      return startingPromise;
+    }
 
-    await cdp.ensureBrowserReady({
-      openHome: true,
-      pauseOnOpen: false,
-      mute: cfg.muteOnLaunch,
-      minimize: cfg.silentMinimize,
-    });
-    await cdp.play().catch(() => {});
+    startingPromise = (async () => {
+      await cdp.ensureBrowserReady({
+        openHome: true,
+        pauseOnOpen: false,
+        mute: cfg.muteOnLaunch,
+        minimize: cfg.silentMinimize,
+      });
+      await cdp.play().catch(() => {});
 
-    runtime.running = true;
-    runtime.startedAt = nowMs;
-    runtime.expiresAt = nowMs + cfg.sessionMinutes * 60_000;
-    runtime.stepsDone = 0;
-    runtime.stopReason = '';
-    runtime.lastError = '';
+      if (loopTimer) {
+        clearInterval(loopTimer);
+        loopTimer = null;
+      }
+      runtime.running = true;
+      runtime.startedAt = nowMs;
+      runtime.expiresAt = nowMs + cfg.sessionMinutes * 60_000;
+      runtime.stepsDone = 0;
+      runtime.stopReason = '';
+      runtime.lastError = '';
 
-    const intervalMs = Math.max(8000, cfg.stepIntervalSec * 1000);
-    loopTimer = setInterval(() => {
-      void runOneWatchStep();
-    }, intervalMs);
-    loopTimer.unref?.();
+      const intervalMs = Math.max(8000, cfg.stepIntervalSec * 1000);
+      loopTimer = setInterval(() => {
+        void runOneWatchStep();
+      }, intervalMs);
+      loopTimer.unref?.();
 
-    log(`[douyin-watch] 已开始有限自主刷抖音（单轮上限 ${cfg.sessionMinutes} 分钟，间隔 ${cfg.stepIntervalSec} 秒）`);
-    void runOneWatchStep(nowMs);
-    return getWatchSnapshot();
+      log(`[douyin-watch] 已开始有限自主刷抖音（单轮上限 ${cfg.sessionMinutes} 分钟，间隔 ${cfg.stepIntervalSec} 秒）`);
+      void runOneWatchStep(nowMs);
+      return getWatchSnapshot();
+    })();
+
+    try {
+      return await startingPromise;
+    } finally {
+      startingPromise = null;
+    }
   }
 
   async function stopAutonomousWatch(reason = '管理员手动停止', { pauseBrowser = true } = {}) {
@@ -930,6 +956,7 @@ export function createDouyinWatchManager({
   }
 
   function syncChatPoller() {
+    const myEpoch = ++chatPollEpoch;
     if (chatPollTimer) {
       clearTimeout(chatPollTimer);
       chatPollTimer = null;
@@ -942,13 +969,14 @@ export function createDouyinWatchManager({
     }
     chatPoller.running = true;
     const scheduleNext = () => {
-      if (!chatPoller.running) return;
+      if (myEpoch !== chatPollEpoch || !chatPoller.running) return;
       const latest = normalizeDouyinConfig(getConfig());
       const delayMs = Math.max(15, latest.replyPollIntervalSec || 25) * 1000;
       chatPollTimer = setTimeout(async () => {
         chatPollTimer = null;
-        if (!chatPoller.running) return;
+        if (myEpoch !== chatPollEpoch || !chatPoller.running) return;
         await pollChatOnce({ force: false }).catch(() => {});
+        if (myEpoch !== chatPollEpoch) return;
         const curCfg = normalizeDouyinConfig(getConfig());
         const curLedger = ensureLedgerToday();
         if (chatPoller.running && curCfg.enabled && curCfg.allowAutoReply && curCfg.allowedFriends.length && !curLedger.pausedReason) {

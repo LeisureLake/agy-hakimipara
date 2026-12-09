@@ -9,6 +9,10 @@ import {
   normalizeContextGuardConfig,
   pickBestAvailableAgyModel,
 } from '../agy-client.js';
+import {
+  parsePlatformKey,
+  validateRouteSessionTarget,
+} from '../platform-key.js';
 
 const REASONING_EFFORT_OPTIONS = ['low', 'high', 'max'];
 const REASONING_EFFORT_DEFAULT = 'max';
@@ -45,8 +49,9 @@ export function createSessionsAndLiveRoutes(ctx) {
       try {
         contacts = await ctx.getMemContactsCached();
         const missingGids = Object.keys(state.sessions)
-          .filter((k) => k.startsWith('group:'))
-          .map((k) => k.slice('group:'.length));
+          .map((k) => parsePlatformKey(k))
+          .filter((p) => p && p.kind === 'group' && (!p.explicit || p.platform === 'qq'))
+          .map((p) => p.id);
         await ctx.ensureMissingGroupNames(missingGids);
       } catch {}
       const overviewCacheRef = { profiles: null };
@@ -110,6 +115,7 @@ export function createSessionsAndLiveRoutes(ctx) {
       const file = readConfigObject(configFile);
       file.agy = { ...(file.agy ?? {}), contextGuard: nextGuard };
       atomicWriteJson(configFile, file);
+      if (!cfg.agy || typeof cfg.agy !== 'object') cfg.agy = {};
       cfg.agy.contextGuard = nextGuard;
       if (isAgyBackend && typeof api.setContextGuard === 'function') {
         api.setContextGuard(nextGuard);
@@ -413,8 +419,9 @@ export function createSessionsAndLiveRoutes(ctx) {
           new Promise((resolve) => setTimeout(() => resolve(ctx.memContactsCache), 600)),
         ]);
         const missingGids = Object.keys(state.sessions)
-          .filter((k) => k.startsWith('group:'))
-          .map((k) => k.slice('group:'.length));
+          .map((k) => parsePlatformKey(k))
+          .filter((p) => p && p.kind === 'group' && (!p.explicit || p.platform === 'qq'))
+          .map((p) => p.id);
         await Promise.race([
           ctx.ensureMissingGroupNames(missingGids),
           new Promise((resolve) => setTimeout(resolve, 600)),
@@ -539,22 +546,18 @@ export function createSessionsAndLiveRoutes(ctx) {
         sendJson({ ok: true, key });
         return true;
       }
-      const keyMatch = /^(group|private):(\d+)$/.exec(key);
-      if (!keyMatch) {
-        sendJson({ ok: false, error: 'key 格式应为 group:群号、private:QQ号 或 bili-dm:UID' }, 400);
+      const target = validateRouteSessionTarget(key, body.platform ?? body.channel, ctx);
+      if (!target.ok) {
+        sendJson({ ok: false, error: target.error }, target.status);
         return true;
       }
-      const kind = keyMatch[1];
-      const id = Number(keyMatch[2]);
-      if (!Number.isFinite(id) || id <= 0) {
-        sendJson({ ok: false, error: 'id 无效' }, 400);
-        return true;
-      }
-      if (!ctx.modeAllowed(key, kind, id, cfg, currentMode)) {
+      const { kind, id, platform } = target;
+      const targetKey = target.key || key;
+      if (!ctx.modeAllowed(targetKey, kind, id, cfg, currentMode, platform)) {
         sendJson({ ok: false, error: `该会话不在当前模式（${currentMode}）允许范围内` }, 403);
         return true;
       }
-      if (!state.sessions[key] && !ctx.allowed(kind, id, cfg)) {
+      if (!state.sessions[targetKey] && !state.sessions[key] && !ctx.allowed(kind, id, cfg, platform)) {
         sendJson({ ok: false, error: '该会话不在白名单内，且尚未创建' }, 403);
         return true;
       }
@@ -636,22 +639,18 @@ export function createSessionsAndLiveRoutes(ctx) {
         sendJson({ ok: false, error: 'key 和 message 不能为空' }, 400);
         return true;
       }
-      const keyMatch = /^(group|private):(\d+)$/.exec(key);
-      if (!keyMatch) {
-        sendJson({ ok: false, error: 'key 格式应为 group:群号 或 private:QQ号' }, 400);
+      const target = validateRouteSessionTarget(key, body.platform ?? body.channel, ctx);
+      if (!target.ok) {
+        sendJson({ ok: false, error: target.error }, target.status);
         return true;
       }
-      const kind = keyMatch[1];
-      const id = Number(keyMatch[2]);
-      if (!Number.isFinite(id) || id <= 0) {
-        sendJson({ ok: false, error: 'id 无效' }, 400);
-        return true;
-      }
-      if (!ctx.modeAllowed(key, kind, id, cfg, currentMode)) {
+      const { kind, id, platform } = target;
+      const targetKey = target.key || key;
+      if (!ctx.modeAllowed(targetKey, kind, id, cfg, currentMode, platform)) {
         sendJson({ ok: false, error: `该会话不在当前模式（${currentMode}）允许范围内` }, 403);
         return true;
       }
-      if (!state.sessions[key] && !ctx.allowed(kind, id, cfg)) {
+      if (!state.sessions[targetKey] && !state.sessions[key] && !ctx.allowed(kind, id, cfg, platform)) {
         sendJson({ ok: false, error: '该会话不在白名单内，且尚未创建' }, 403);
         return true;
       }

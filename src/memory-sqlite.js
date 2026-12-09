@@ -290,7 +290,7 @@ function extractMemberAliasesFromContext({
     .slice(0, limit);
 }
 
-function extractMemberFactsFromTexts(texts = [], limit = 5) {
+export function extractMemberFactsFromTexts(texts = [], limit = 5) {
   const out = [];
   const seen = new Set();
   const pushFact = (content, category, factKey, kind = 'fact') => {
@@ -314,7 +314,7 @@ function extractMemberFactsFromTexts(texts = [], limit = 5) {
     }
     m = s.match(/我不?(?:太)?(?:爱|喜欢)吃([^\n，。！？,.!?；;]{1,14})/);
     if (m && m[1]) {
-      const neg = s.includes('不');
+      const neg = m[0].includes('不');
       pushFact(`${neg ? '不太吃 ' : '爱吃 '}${m[1].trim()}`, '喜好', '');
     }
     if (/(?:我女朋友|女朋友说的|陪女朋友|跟女朋友)/.test(s)) {
@@ -724,6 +724,8 @@ export function createSqliteMemoryEngine({ stateDir = '', affectionConfig = DEFA
 
   db.exec(`
     CREATE INDEX IF NOT EXISTS idx_facts_active_vis ON memory_facts(archived, scope, visibility, owner_uid);
+    CREATE INDEX IF NOT EXISTS idx_raw_events_scope_id ON raw_events(scope, id);
+    CREATE INDEX IF NOT EXISTS idx_raw_events_group_id ON raw_events(group_id, id);
   `);
 
   // 清洗早期从协议端带入的 NTQQ 群名片 Protobuf 扩展字节与控制字符（如 □□□、$²、$®）
@@ -811,7 +813,7 @@ export function createSqliteMemoryEngine({ stateDir = '', affectionConfig = DEFA
   `);
   const stmtSelectScopeFacts = db.prepare(`
     SELECT id, scope, kind, category, fact_key, event_date, owner_uid, visibility, content, importance, hits, created_at, updated_at
-    FROM memory_facts WHERE scope = ? AND COALESCE(archived, 0) = 0 ORDER BY updated_at DESC LIMIT 150
+    FROM memory_facts WHERE scope = ? AND archived = 0 ORDER BY updated_at DESC LIMIT 150
   `);
   const stmtInsertFact = db.prepare(`
     INSERT INTO memory_facts(scope, kind, category, fact_key, event_date, owner_uid, visibility, archived, content, importance, hits, created_at, updated_at)
@@ -877,8 +879,8 @@ export function createSqliteMemoryEngine({ stateDir = '', affectionConfig = DEFA
       baseParams.push(cleanUid);
     }
     if (cleanSender) {
-      baseClauses.push('e.nickname LIKE ?');
-      baseParams.push(`%${cleanSender}%`);
+      baseClauses.push("e.nickname LIKE ? ESCAPE '\\'");
+      baseParams.push(`%${cleanSender.replace(/[\\%_]/g, '\\$&')}%`);
     }
     if (after > 0) {
       baseClauses.push('e.created_at >= ?');
@@ -928,8 +930,8 @@ export function createSqliteMemoryEngine({ stateDir = '', affectionConfig = DEFA
     // 针对无空格连续中文长词（unicode61 切整串可能不中），补充子串 LIKE 召回兜底
     const likeFragments = [q, ...ftsTokens.filter((t) => /[\u4e00-\u9fff]/.test(t) || t.length >= 3)].slice(0, 4);
     if (likeFragments.length > 0) {
-      const likeOr = likeFragments.map(() => 'e.text LIKE ?').join(' OR ');
-      const likeArgs = likeFragments.map((f) => `%${f}%`);
+      const likeOr = likeFragments.map(() => "e.text LIKE ? ESCAPE '\\'").join(' OR ');
+      const likeArgs = likeFragments.map((f) => `%${f.replace(/[\\%_]/g, '\\$&')}%`);
       try {
         const likeRows = db.prepare(`
           SELECT e.* FROM raw_events e
@@ -1050,13 +1052,16 @@ export function createSqliteMemoryEngine({ stateDir = '', affectionConfig = DEFA
     if (closed) return;
     const cleanText = String(text ?? '').trim().slice(0, 600);
     if (!cleanText) return;
-    const gid = String(groupId || '').replace(/\D/g, '') || (String(scope).startsWith('group:') ? String(scope).slice(6).replace(/\D/g, '') : '');
+    const scRaw = String(scope || '').trim();
+    const gm = /^(?:(?:qq|wechat):)?group:(\d+)/i.exec(scRaw);
+    const pm = /^(?:(?:qq|wechat):)?private:(\d+)/i.exec(scRaw);
+    const gid = String(groupId || '').replace(/\D/g, '') || (gm ? gm[1] : '');
     let uid = String(userId || '').replace(/\D/g, '');
     const cleanName = sanitizeDisplayName(nickname, 40);
     if (!uid && cleanName) uid = `name:${cleanName}`;
     const now = Number(ts) || Date.now();
     const sc = String(scope || (gid ? `group:${gid}` : (uid ? `private:${uid}` : 'global')));
-    const profileGid = gid || (sc.startsWith('private:') ? 'private' : '');
+    const profileGid = gid || (pm ? 'private' : '');
     try {
       stmtInsertEvent.run(sc, profileGid, uid, cleanName, cleanText, isSelf ? 1 : 0, now);
       if (!isSelf && profileGid && uid) {
@@ -1126,14 +1131,15 @@ export function createSqliteMemoryEngine({ stateDir = '', affectionConfig = DEFA
       return { ok: false, reason: 'rejected_by_quality_gate' };
     }
     const sc = String(scope || 'global').trim() || 'global';
-    const isPrivScope = sc.startsWith('private:');
+    const privM = /^(?:(?:qq|wechat):)?private:(\d+)$/i.exec(sc);
+    const isPrivScope = Boolean(privM) || sc.startsWith('private:');
     const vis = (isPrivScope || String(visibility || 'public').trim() === 'dm') ? 'dm' : 'public';
     const cleanKind = String(kind || 'fact').slice(0, 24);
     const cleanCat = String(category || '其他').trim().slice(0, 16) || '其他';
     const cleanKey = String(factKey || '').trim().slice(0, 48);
     const cleanDate = String(eventDate || '').trim().slice(0, 24);
     const rawOwner = String(ownerUid || '').trim();
-    const cleanOwner = (rawOwner || (isPrivScope ? sc.slice('private:'.length).replace(/\D/g, '') : '')).slice(0, 48);
+    const cleanOwner = (rawOwner || (privM ? privM[1] : '')).slice(0, 48);
     const imp = Math.min(5, Math.max(1, Math.round(Number(importance) || 3)));
     const existing = stmtSelectScopeFacts.all(sc).filter(
       (r) => (r.visibility || 'public') === vis && String(r.owner_uid || '').trim() === cleanOwner,
@@ -1181,7 +1187,7 @@ export function createSqliteMemoryEngine({ stateDir = '', affectionConfig = DEFA
     const nextImp = importance !== undefined ? Math.min(5, Math.max(1, Math.round(Number(importance) || 3))) : cur.importance;
     const nextKey = factKey !== undefined ? String(factKey).trim().slice(0, 48) : (cur.fact_key || '');
     const nextDate = eventDate !== undefined ? String(eventDate).trim().slice(0, 24) : (cur.event_date || '');
-    const isCurPriv = String(cur.scope || '').startsWith('private:');
+    const isCurPriv = /^(?:(?:qq|wechat):)?private:/i.test(String(cur.scope || ''));
     const nextVis = isCurPriv
       ? 'dm'
       : (visibility !== undefined ? (String(visibility) === 'dm' ? 'dm' : 'public') : (cur.visibility || 'public'));
@@ -1189,6 +1195,9 @@ export function createSqliteMemoryEngine({ stateDir = '', affectionConfig = DEFA
       UPDATE memory_facts SET content = ?, category = ?, kind = ?, importance = ?, fact_key = ?, event_date = ?, visibility = ?, updated_at = ?
       WHERE id = ?
     `).run(nextContent, nextCat, nextKind, nextImp, nextKey, nextDate, nextVis, nowMs, numId);
+    if (nextContent !== cur.content) {
+      try { db.prepare(`DELETE FROM memory_embeddings WHERE fact_id = ?`).run(numId); } catch {}
+    }
     writeAudit('update', 'fact', cur.scope, String(numId), `[${nextCat}] ${nextContent.slice(0, 80)}`, nowMs);
     return { ok: true, id: numId };
   }
@@ -1198,7 +1207,7 @@ export function createSqliteMemoryEngine({ stateDir = '', affectionConfig = DEFA
     const numId = Number(id);
     if (!Number.isSafeInteger(numId) || numId <= 0) return false;
     const cur = db.prepare(`SELECT scope, content FROM memory_facts WHERE id = ?`).get(numId);
-    const res = db.prepare(`UPDATE memory_facts SET archived = 1, updated_at = ? WHERE id = ? AND COALESCE(archived, 0) = 0`).run(nowMs, numId);
+    const res = db.prepare(`UPDATE memory_facts SET archived = 1, updated_at = ? WHERE id = ? AND archived = 0`).run(nowMs, numId);
     if (res.changes > 0 && cur) writeAudit('archive', 'fact', cur.scope, String(numId), cur.content.slice(0, 80), nowMs);
     return res.changes > 0;
   }
@@ -1208,7 +1217,7 @@ export function createSqliteMemoryEngine({ stateDir = '', affectionConfig = DEFA
     const numId = Number(id);
     if (!Number.isSafeInteger(numId) || numId <= 0) return false;
     const cur = db.prepare(`SELECT scope, content FROM memory_facts WHERE id = ?`).get(numId);
-    const res = db.prepare(`UPDATE memory_facts SET archived = 0, updated_at = ? WHERE id = ? AND COALESCE(archived, 0) = 1`).run(nowMs, numId);
+    const res = db.prepare(`UPDATE memory_facts SET archived = 0, updated_at = ? WHERE id = ? AND archived = 1`).run(nowMs, numId);
     if (res.changes > 0 && cur) writeAudit('restore', 'fact', cur.scope, String(numId), cur.content.slice(0, 80), nowMs);
     return res.changes > 0;
   }
@@ -1220,6 +1229,7 @@ export function createSqliteMemoryEngine({ stateDir = '', affectionConfig = DEFA
     const cur = db.prepare(`SELECT scope, content FROM memory_facts WHERE id = ?`).get(numId);
     const res = stmtDeleteFact.run(numId);
     try { db.prepare(`DELETE FROM memory_embeddings WHERE fact_id = ?`).run(numId); } catch {}
+    try { db.prepare(`DELETE FROM memory_conflicts WHERE left_fact_id = ? OR right_fact_id = ?`).run(numId, numId); } catch {}
     if (res.changes > 0 && cur) writeAudit('delete', 'fact', cur.scope, String(numId), cur.content.slice(0, 80));
     return res.changes > 0;
   }
@@ -1243,11 +1253,11 @@ export function createSqliteMemoryEngine({ stateDir = '', affectionConfig = DEFA
 
   function getEmbeddingStats() {
     if (closed) return { totalFacts: 0, embeddedFacts: 0, missingFacts: 0, models: [] };
-    const totalFacts = Number(db.prepare(`SELECT COUNT(*) AS c FROM memory_facts WHERE COALESCE(archived, 0) = 0`).get()?.c) || 0;
+    const totalFacts = Number(db.prepare(`SELECT COUNT(*) AS c FROM memory_facts WHERE archived = 0`).get()?.c) || 0;
     const embeddedFacts = Number(db.prepare(`
       SELECT COUNT(*) AS c FROM memory_embeddings e
       JOIN memory_facts f ON f.id = e.fact_id
-      WHERE COALESCE(f.archived, 0) = 0
+      WHERE f.archived = 0
     `).get()?.c) || 0;
     const models = db.prepare(`SELECT DISTINCT model, dim FROM memory_embeddings`).all().map((r) => ({
       model: String(r.model || ''),
@@ -1269,7 +1279,7 @@ export function createSqliteMemoryEngine({ stateDir = '', affectionConfig = DEFA
     const rows = db.prepare(`
       SELECT f.id, f.content FROM memory_facts f
       LEFT JOIN memory_embeddings e ON f.id = e.fact_id
-      WHERE COALESCE(f.archived, 0) = 0 AND e.fact_id IS NULL
+      WHERE f.archived = 0 AND e.fact_id IS NULL
       ORDER BY f.importance DESC, f.updated_at DESC
       LIMIT ?
     `).all(lim);
@@ -1484,7 +1494,7 @@ export function createSqliteMemoryEngine({ stateDir = '', affectionConfig = DEFA
 
   function listProfiles({ groupId = '', limit = 40 } = {}) {
     if (closed) return [];
-    const lim = Math.min(100, Math.max(1, Number(limit) || 40));
+    const lim = Math.min(300, Math.max(1, Number(limit) || 40));
     const gid = normalizeProfileGroupId(groupId);
     const rows = gid
       ? db.prepare(`SELECT * FROM member_profiles WHERE group_id = ? ORDER BY affinity DESC, msg_count DESC, last_seen_at DESC LIMIT ?`).all(gid, lim)
@@ -1492,11 +1502,11 @@ export function createSqliteMemoryEngine({ stateDir = '', affectionConfig = DEFA
     return rows.map((r) => {
       const dmFactsRow = db.prepare(`
         SELECT COUNT(*) AS c FROM memory_facts
-        WHERE COALESCE(archived, 0) = 0 AND visibility = 'dm' AND (owner_uid = ? OR scope = ?)
+        WHERE archived = 0 AND visibility = 'dm' AND (owner_uid = ? OR scope = ?)
       `).get(r.user_id, `private:${r.user_id}`);
       const factCntRow = db.prepare(`
         SELECT COUNT(*) AS c FROM memory_facts
-        WHERE COALESCE(archived, 0) = 0 AND (owner_uid = ? OR scope = ?)
+        WHERE archived = 0 AND (owner_uid = ? OR scope = ?)
       `).get(r.user_id, `private:${r.user_id}`);
       return {
         groupId: r.group_id,
@@ -1914,13 +1924,13 @@ export function createSqliteMemoryEngine({ stateDir = '', affectionConfig = DEFA
     if (closed) return [];
     const lim = Math.min(20, Math.max(1, Number(limit) || 6));
     const q = String(query ?? '').trim();
-    const isPrivate = String(scope || '').startsWith('private:');
+    const isPrivate = /^(?:(?:qq|wechat):)?private:/i.test(String(scope || ''));
     const allowDm = Boolean(includeDm || isPrivate);
     const cleanOwner = String(ownerUid || '').trim();
     const scopes = scope && scope !== 'global' ? [scope, 'global'] : ['global'];
     const placeholders = scopes.map(() => '?').join(', ');
-    const visClause = allowDm ? '1 = 1' : "(COALESCE(f.visibility, 'public') <> 'dm' AND f.scope NOT LIKE 'private:%')";
-    const visClausePlain = allowDm ? '1 = 1' : "(COALESCE(visibility, 'public') <> 'dm' AND scope NOT LIKE 'private:%')";
+    const visClause = allowDm ? '1 = 1' : "(COALESCE(f.visibility, 'public') <> 'dm' AND f.scope NOT LIKE 'private:%' AND f.scope NOT LIKE '%:private:%')";
+    const visClausePlain = allowDm ? '1 = 1' : "(COALESCE(visibility, 'public') <> 'dm' AND scope NOT LIKE 'private:%' AND scope NOT LIKE '%:private:%')";
     // 仅私聊模式允许跨群召回本人 owner_uid 事实；群聊严格隔离在本群 + global 内防止跨群串台
     const crossScopeOwnerFts = (isPrivate && cleanOwner) ? ' OR f.owner_uid = ?' : '';
     const crossScopeOwnerPlain = (isPrivate && cleanOwner) ? ' OR owner_uid = ?' : '';
@@ -1935,7 +1945,7 @@ export function createSqliteMemoryEngine({ stateDir = '', affectionConfig = DEFA
           const ftsRows = db.prepare(`
             SELECT f.* FROM memory_facts f
             JOIN memory_facts_fts fts ON f.id = fts.rowid
-            WHERE memory_facts_fts MATCH ? AND COALESCE(f.archived, 0) = 0 AND ${visClause}
+            WHERE memory_facts_fts MATCH ? AND f.archived = 0 AND ${visClause}
               AND (f.scope IN (${placeholders})${crossScopeOwnerFts})
             LIMIT 40
           `).all(matchExpr, ...scopes, ...crossOwnerArgs);
@@ -1948,7 +1958,7 @@ export function createSqliteMemoryEngine({ stateDir = '', affectionConfig = DEFA
         try {
           const likeRows = db.prepare(`
             SELECT * FROM memory_facts
-            WHERE COALESCE(archived, 0) = 0 AND ${visClausePlain}
+            WHERE archived = 0 AND ${visClausePlain}
               AND (scope IN (${placeholders})${crossScopeOwnerPlain})
               AND (${likeOrSql})
             ORDER BY importance DESC, updated_at DESC
@@ -1969,7 +1979,7 @@ export function createSqliteMemoryEngine({ stateDir = '', affectionConfig = DEFA
     const recentOwnerArgs = (!isPrivate && cleanOwner) ? [cleanOwner] : [];
     const recentRows = db.prepare(`
       SELECT * FROM memory_facts
-      WHERE COALESCE(archived, 0) = 0 AND ${visClausePlain}
+      WHERE archived = 0 AND ${visClausePlain}
         AND (scope IN (${placeholders})${crossScopeOwnerPlain})
         ${recentOwnerFilter}
       ORDER BY importance DESC, updated_at DESC LIMIT 60
@@ -2046,19 +2056,19 @@ export function createSqliteMemoryEngine({ stateDir = '', affectionConfig = DEFA
       return textHits.slice(0, lim);
     }
 
-    const isPrivate = String(scope || '').startsWith('private:');
+    const isPrivate = /^(?:(?:qq|wechat):)?private:/i.test(String(scope || ''));
     const allowDm = Boolean(includeDm || isPrivate);
     const cleanOwner = String(ownerUid || '').trim();
     const scopes = scope && scope !== 'global' ? [scope, 'global'] : ['global'];
     const placeholders = scopes.map(() => '?').join(', ');
-    const visClause = allowDm ? '1 = 1' : "(COALESCE(f.visibility, 'public') <> 'dm' AND f.scope NOT LIKE 'private:%')";
-    const ownerClause = (isPrivate && cleanOwner) ? `OR (f.owner_uid = ? AND COALESCE(f.archived, 0) = 0 AND ${visClause})` : '';
+    const visClause = allowDm ? '1 = 1' : "(COALESCE(f.visibility, 'public') <> 'dm' AND f.scope NOT LIKE 'private:%' AND f.scope NOT LIKE '%:private:%')";
+    const ownerClause = (isPrivate && cleanOwner) ? `OR (f.owner_uid = ? AND f.archived = 0 AND ${visClause})` : '';
     const ownerArgs = (isPrivate && cleanOwner) ? [cleanOwner] : [];
 
     const embRows = db.prepare(`
       SELECT f.*, e.vector_json, e.dim FROM memory_facts f
       JOIN memory_embeddings e ON f.id = e.fact_id
-      WHERE COALESCE(f.archived, 0) = 0 AND ${visClause}
+      WHERE f.archived = 0 AND ${visClause}
         AND (f.scope IN (${placeholders}) ${ownerClause})
         AND e.dim = ?
       ORDER BY f.importance DESC, f.updated_at DESC
@@ -2258,83 +2268,95 @@ export function createSqliteMemoryEngine({ stateDir = '', affectionConfig = DEFA
     let updatedProfiles = 0;
     let trimmedEvents = 0;
 
-    // 1. 清理 30 天以上且重要性 <= 2、命中仅 1 次的低价值事实
-    const staleCutoff = nowMs - 30 * 24 * 60 * 60 * 1000;
-    const delRes = db.prepare(`
-      DELETE FROM memory_facts WHERE importance <= 2 AND hits <= 1 AND updated_at < ? AND COALESCE(archived, 0) = 0
-    `).run(staleCutoff);
-    prunedFacts += Number(delRes.changes) || 0;
-
-    // 2. 合并同一 scope + visibility 下高相似度重复事实
-    const scopes = db.prepare(`SELECT DISTINCT scope FROM memory_facts WHERE COALESCE(archived, 0) = 0`).all().map((r) => r.scope);
-    for (const sc of scopes) {
-      const rows = db.prepare(`
-        SELECT * FROM memory_facts WHERE scope = ? AND COALESCE(archived, 0) = 0
-        ORDER BY importance DESC, hits DESC, updated_at DESC
-      `).all(sc);
-      const kept = [];
-      for (const r of rows) {
-        const dup = kept.find(
-          (k) => (k.visibility || 'public') === (r.visibility || 'public')
-            && String(k.owner_uid || '').trim() === String(r.owner_uid || '').trim()
-            && jaccardBigram(k.content, r.content) >= 0.78,
-        );
-        if (dup) {
-          db.prepare(`UPDATE memory_facts SET hits = hits + ?, updated_at = MAX(updated_at, ?) WHERE id = ?`).run(r.hits, r.updated_at, dup.id);
-          db.prepare(`DELETE FROM memory_facts WHERE id = ?`).run(r.id);
-          mergedFacts += 1;
-        } else {
-          kept.push(r);
-        }
-      }
-    }
-
-    // 3. 根据 L0 最近对话提炼群友高频兴趣标签补充到 L2 画像
-    const activeMembers = db.prepare(`
-      SELECT DISTINCT group_id, user_id FROM raw_events
-      WHERE is_self = 0 AND group_id <> '' AND user_id <> ''
-      ORDER BY created_at DESC LIMIT 80
-    `).all();
-    for (const pair of activeMembers) {
-      const msgs = db.prepare(`
-        SELECT text FROM raw_events WHERE group_id = ? AND user_id = ? AND is_self = 0
-        ORDER BY created_at DESC LIMIT 60
-      `).all(pair.group_id, pair.user_id).map((m) => m.text);
-      const tags = extractInterestTagsFromTexts(msgs, 5);
-      const cur = db.prepare(`SELECT nickname, tags_json, aliases_json FROM member_profiles WHERE group_id = ? AND user_id = ?`).get(pair.group_id, pair.user_id);
-      if (cur) {
-        const cleanOld = safeParseJsonArray(cur.tags_json, 8).filter((t) => isCleanTagToken(t));
-        const mergedTags = [...new Set([...cleanOld, ...tags])].slice(0, 6);
-        if (JSON.stringify(mergedTags) !== (cur.tags_json || '[]')) {
-          db.prepare(`UPDATE member_profiles SET tags_json = ?, updated_at = ? WHERE group_id = ? AND user_id = ?`)
-            .run(JSON.stringify(mergedTags), nowMs, pair.group_id, pair.user_id);
-          updatedProfiles += 1;
-        }
-      }
-    }
-
-    // 4. 裁剪过旧的 L0 原始流，保留最近 maxRawEvents 条
-    const cntRow = db.prepare(`SELECT COUNT(*) AS cnt FROM raw_events`).get();
-    const total = Number(cntRow?.cnt) || 0;
-    const keepLimit = Math.max(200, Number(maxRawEvents) || 3000);
-    if (total > keepLimit) {
-      const cutoffRow = db.prepare(`
-        SELECT id FROM raw_events ORDER BY id DESC LIMIT 1 OFFSET ?
-      `).get(keepLimit - 1);
-      if (cutoffRow?.id) {
-        const trimRes = db.prepare(`DELETE FROM raw_events WHERE id < ?`).run(cutoffRow.id);
-        trimmedEvents += Number(trimRes.changes) || 0;
-      }
-    }
-
-    db.prepare(`
-      INSERT INTO sleep_runs(ran_at, merged_facts, pruned_facts, updated_profiles, trimmed_events)
-      VALUES (?, ?, ?, ?, ?)
-    `).run(nowMs, mergedFacts, prunedFacts, updatedProfiles, trimmedEvents);
-
+    db.exec('BEGIN IMMEDIATE');
     try {
-      db.prepare(`DELETE FROM memory_embeddings WHERE fact_id NOT IN (SELECT id FROM memory_facts)`).run();
-    } catch {}
+      // 1. 清理 30 天以上且重要性 <= 2、命中仅 1 次的低价值事实
+      const staleCutoff = nowMs - 30 * 24 * 60 * 60 * 1000;
+      const delRes = db.prepare(`
+        DELETE FROM memory_facts WHERE importance <= 2 AND hits <= 1 AND updated_at < ? AND archived = 0
+      `).run(staleCutoff);
+      prunedFacts += Number(delRes.changes) || 0;
+
+      // 2. 合并同一 scope + visibility 下高相似度重复事实
+      const scopes = db.prepare(`SELECT DISTINCT scope FROM memory_facts WHERE archived = 0`).all().map((r) => r.scope);
+      for (const sc of scopes) {
+        const rows = db.prepare(`
+          SELECT * FROM memory_facts WHERE scope = ? AND archived = 0
+          ORDER BY importance DESC, hits DESC, updated_at DESC
+        `).all(sc);
+        const kept = [];
+        for (const r of rows) {
+          const dup = kept.find(
+            (k) => (k.visibility || 'public') === (r.visibility || 'public')
+              && String(k.owner_uid || '').trim() === String(r.owner_uid || '').trim()
+              && jaccardBigram(k.content, r.content) >= 0.78,
+          );
+          if (dup) {
+            db.prepare(`UPDATE memory_facts SET hits = hits + ?, updated_at = MAX(updated_at, ?) WHERE id = ?`).run(r.hits, r.updated_at, dup.id);
+            db.prepare(`DELETE FROM memory_facts WHERE id = ?`).run(r.id);
+            try { db.prepare(`DELETE FROM memory_embeddings WHERE fact_id = ?`).run(r.id); } catch {}
+            mergedFacts += 1;
+          } else {
+            kept.push(r);
+          }
+        }
+      }
+      try {
+        db.prepare(`DELETE FROM memory_conflicts WHERE left_fact_id NOT IN (SELECT id FROM memory_facts) OR right_fact_id NOT IN (SELECT id FROM memory_facts)`).run();
+      } catch {}
+
+      // 3. 根据 L0 最近对话提炼群友高频兴趣标签补充到 L2 画像
+      const activeMembers = db.prepare(`
+        SELECT DISTINCT group_id, user_id FROM raw_events
+        WHERE is_self = 0 AND group_id <> '' AND user_id <> ''
+        ORDER BY created_at DESC LIMIT 80
+      `).all();
+      for (const pair of activeMembers) {
+        const msgs = db.prepare(`
+          SELECT text FROM raw_events WHERE group_id = ? AND user_id = ? AND is_self = 0
+          ORDER BY created_at DESC LIMIT 60
+        `).all(pair.group_id, pair.user_id).map((m) => m.text);
+        const tags = extractInterestTagsFromTexts(msgs, 5);
+        const cur = db.prepare(`SELECT nickname, tags_json, aliases_json FROM member_profiles WHERE group_id = ? AND user_id = ?`).get(pair.group_id, pair.user_id);
+        if (cur) {
+          const cleanOld = safeParseJsonArray(cur.tags_json, 8).filter((t) => isCleanTagToken(t));
+          const mergedTags = [...new Set([...cleanOld, ...tags])].slice(0, 6);
+          if (JSON.stringify(mergedTags) !== (cur.tags_json || '[]')) {
+            db.prepare(`UPDATE member_profiles SET tags_json = ?, updated_at = ? WHERE group_id = ? AND user_id = ?`)
+              .run(JSON.stringify(mergedTags), nowMs, pair.group_id, pair.user_id);
+            updatedProfiles += 1;
+          }
+        }
+      }
+
+      // 4. 裁剪过旧的 L0 原始流，保留最近 maxRawEvents 条
+      const cntRow = db.prepare(`SELECT COUNT(*) AS cnt FROM raw_events`).get();
+      const total = Number(cntRow?.cnt) || 0;
+      const keepLimit = Math.max(200, Number(maxRawEvents) || 3000);
+      if (total > keepLimit) {
+        const cutoffRow = db.prepare(`
+          SELECT id FROM raw_events ORDER BY id DESC LIMIT 1 OFFSET ?
+        `).get(keepLimit - 1);
+        if (cutoffRow?.id) {
+          const trimRes = db.prepare(`DELETE FROM raw_events WHERE id < ?`).run(cutoffRow.id);
+          trimmedEvents += Number(trimRes.changes) || 0;
+        }
+      }
+
+      db.prepare(`
+        INSERT INTO sleep_runs(ran_at, merged_facts, pruned_facts, updated_profiles, trimmed_events)
+        VALUES (?, ?, ?, ?, ?)
+      `).run(nowMs, mergedFacts, prunedFacts, updatedProfiles, trimmedEvents);
+
+      try {
+        db.prepare(`DELETE FROM memory_embeddings WHERE fact_id NOT IN (SELECT id FROM memory_facts)`).run();
+      } catch {}
+
+      db.exec('COMMIT');
+    } catch (err) {
+      try { db.exec('ROLLBACK'); } catch {}
+      throw err;
+    }
 
     log(`[memory-sqlite] 夜间 Sleep 整理完成: 合并=${mergedFacts}, 清理=${prunedFacts}, 更新画像=${updatedProfiles}, 裁剪L0=${trimmedEvents}`);
     return { ranAt: nowMs, mergedFacts, prunedFacts, updatedProfiles, trimmedEvents };
@@ -2381,8 +2403,9 @@ export function createSqliteMemoryEngine({ stateDir = '', affectionConfig = DEFA
         try {
           const out = await llmConsolidate({ scope: sc, events });
           llmScopesProcessed += 1;
-          const isPriv = sc.startsWith('private:');
-          const ownerUid = isPriv ? sc.slice('private:'.length) : '';
+          const privM = /^(?:(?:qq|wechat):)?private:(\d+)/i.exec(sc);
+          const isPriv = Boolean(privM);
+          const ownerUid = privM ? privM[1] : '';
           for (const f of (Array.isArray(out?.facts) ? out.facts : [])) {
             const added = addFact({
               scope: sc,
@@ -2493,11 +2516,11 @@ export function createSqliteMemoryEngine({ stateDir = '', affectionConfig = DEFA
     const sc = String(scope || 'global').trim() || 'global';
     const meta = getGroupMemory(sc);
     const facts = db.prepare(`
-      SELECT * FROM memory_facts WHERE scope = ? AND COALESCE(archived, 0) = 0 AND COALESCE(visibility, 'public') <> 'dm'
+      SELECT * FROM memory_facts WHERE scope = ? AND archived = 0 AND COALESCE(visibility, 'public') <> 'dm'
       ORDER BY importance DESC, updated_at DESC LIMIT 120
     `).all(sc);
     const archivedFacts = db.prepare(`
-      SELECT * FROM memory_facts WHERE scope = ? AND COALESCE(archived, 0) = 1
+      SELECT * FROM memory_facts WHERE scope = ? AND archived = 1
       ORDER BY updated_at DESC LIMIT 80
     `).all(sc);
     return {
@@ -2549,7 +2572,7 @@ export function createSqliteMemoryEngine({ stateDir = '', affectionConfig = DEFA
     const dmScope = `private:${uid}`;
     const publicFacts = db.prepare(`
       SELECT * FROM memory_facts
-      WHERE COALESCE(archived, 0) = 0 AND COALESCE(visibility, 'public') <> 'dm' AND scope NOT LIKE 'private:%'
+      WHERE archived = 0 AND COALESCE(visibility, 'public') <> 'dm' AND scope NOT LIKE 'private:%'
         AND owner_uid = ?
       ORDER BY CASE WHEN scope = ? THEN 0 ELSE 1 END, importance DESC, updated_at DESC
       LIMIT 80
@@ -2557,7 +2580,7 @@ export function createSqliteMemoryEngine({ stateDir = '', affectionConfig = DEFA
 
     const dmFacts = db.prepare(`
       SELECT * FROM memory_facts
-      WHERE COALESCE(archived, 0) = 0 AND (visibility = 'dm' OR scope = ?)
+      WHERE archived = 0 AND (visibility = 'dm' OR scope = ?)
         AND (owner_uid = ? OR scope = ?)
       ORDER BY importance DESC, updated_at DESC
       LIMIT 80
@@ -2565,7 +2588,7 @@ export function createSqliteMemoryEngine({ stateDir = '', affectionConfig = DEFA
 
     const archivedFacts = db.prepare(`
       SELECT * FROM memory_facts
-      WHERE COALESCE(archived, 0) = 1
+      WHERE archived = 1
         AND (owner_uid = ? OR (scope = ? AND COALESCE(owner_uid, '') = ''))
       ORDER BY updated_at DESC LIMIT 60
     `).all(uid, dmScope);
@@ -3108,12 +3131,12 @@ export function createSqliteMemoryEngine({ stateDir = '', affectionConfig = DEFA
             const existingFacts = isPrivate
               ? db.prepare(`
                   SELECT category, fact_key AS factKey, content FROM memory_facts
-                  WHERE COALESCE(archived, 0) = 0 AND (owner_uid = ? OR scope = ?) AND COALESCE(visibility, 'public') = 'dm'
+                  WHERE archived = 0 AND (owner_uid = ? OR scope = ?) AND COALESCE(visibility, 'public') = 'dm'
                   ORDER BY importance DESC, updated_at DESC LIMIT 20
                 `).all(uid, scopeKey)
               : db.prepare(`
                   SELECT category, fact_key AS factKey, content FROM memory_facts
-                  WHERE COALESCE(archived, 0) = 0 AND owner_uid = ? AND scope IN (?, 'global')
+                  WHERE archived = 0 AND owner_uid = ? AND scope IN (?, 'global')
                     AND COALESCE(visibility, 'public') <> 'dm' AND scope NOT LIKE 'private:%'
                   ORDER BY importance DESC, updated_at DESC LIMIT 20
                 `).all(uid, scopeKey);
@@ -3157,10 +3180,10 @@ export function createSqliteMemoryEngine({ stateDir = '', affectionConfig = DEFA
     if (closed) return { ok: false };
     const sleep = runSleepConsolidation({ nowMs });
     let newConflicts = 0;
-    const scopes = db.prepare(`SELECT DISTINCT scope FROM memory_facts WHERE COALESCE(archived, 0) = 0`).all().map((r) => r.scope);
+    const scopes = db.prepare(`SELECT DISTINCT scope FROM memory_facts WHERE archived = 0`).all().map((r) => r.scope);
     for (const sc of scopes) {
       const rows = db.prepare(`
-        SELECT * FROM memory_facts WHERE scope = ? AND COALESCE(archived, 0) = 0
+        SELECT * FROM memory_facts WHERE scope = ? AND archived = 0
         ORDER BY updated_at DESC LIMIT 120
       `).all(sc);
       for (let i = 0; i < rows.length; i += 1) {
@@ -3174,17 +3197,17 @@ export function createSqliteMemoryEngine({ stateDir = '', affectionConfig = DEFA
   function getOverview({ groupId = '', factQuery = '' } = {}) {
     if (closed) return { ok: false };
     const l0Count = Number(db.prepare(`SELECT COUNT(*) AS c FROM raw_events`).get()?.c) || 0;
-    const l1Count = Number(db.prepare(`SELECT COUNT(*) AS c FROM memory_facts WHERE COALESCE(archived, 0) = 0`).get()?.c) || 0;
+    const l1Count = Number(db.prepare(`SELECT COUNT(*) AS c FROM memory_facts WHERE archived = 0`).get()?.c) || 0;
     const l2Count = Number(db.prepare(`SELECT COUNT(*) AS c FROM member_profiles`).get()?.c) || 0;
     const conflictCount = Number(db.prepare(`SELECT COUNT(*) AS c FROM memory_conflicts WHERE status = 'pending'`).get()?.c) || 0;
-    const archivedCount = Number(db.prepare(`SELECT COUNT(*) AS c FROM memory_facts WHERE COALESCE(archived, 0) = 1`).get()?.c) || 0;
+    const archivedCount = Number(db.prepare(`SELECT COUNT(*) AS c FROM memory_facts WHERE archived = 1`).get()?.c) || 0;
     const dmProfCount = Number(db.prepare(`SELECT COUNT(*) AS c FROM member_profiles WHERE dm_summary <> '' OR dm_nickname <> '' OR dm_relation <> ''`).get()?.c) || 0;
     const lastSleep = db.prepare(`SELECT * FROM sleep_runs ORDER BY id DESC LIMIT 1`).get() || null;
     const facts = factQuery
       ? recall({ scope: groupId ? `group:${groupId}` : 'global', query: factQuery, limit: 35, includeDm: false })
       : db.prepare(`
           SELECT * FROM memory_facts
-          WHERE COALESCE(archived, 0) = 0 AND COALESCE(visibility, 'public') <> 'dm' AND scope NOT LIKE 'private:%'
+          WHERE archived = 0 AND COALESCE(visibility, 'public') <> 'dm' AND scope NOT LIKE 'private:%'
           ORDER BY updated_at DESC LIMIT 50
         `).all();
     const profiles = listProfiles({ groupId, limit: 60 });
@@ -3229,8 +3252,9 @@ export function createSqliteMemoryEngine({ stateDir = '', affectionConfig = DEFA
       for (const [rawKey, st] of entries) {
         if (!st || typeof st !== 'object') continue;
         const scope = String(rawKey || '').trim();
-        if (!scope.startsWith('private:')) continue;
-        const uid = scope.slice(8).replace(/\D/g, '');
+        const privM = /^(?:(?:qq|wechat):)?private:(\d+)/i.exec(scope);
+        if (!privM) continue;
+        const uid = privM[1];
         if (!uid) continue;
         const exists = db.prepare(`SELECT 1 FROM member_profiles WHERE group_id = 'private' AND user_id = ? LIMIT 1`).get(uid);
         if (exists) continue;
@@ -3268,7 +3292,7 @@ export function createSqliteMemoryEngine({ stateDir = '', affectionConfig = DEFA
         if (msgCount > 0 || lastNick) {
           if (hasRaw) {
             const nowTs = Date.now();
-            const warmCap = affCfg.enabled ? affCfg.passiveWarmupCap : 24;
+            const warmCap = affCfg.enabled ? affCfg.passiveWarmupCap : 0;
             stmtUpsertActivity.run('private', uid, lastNick, interCount, warmCap, affinity, lastSeenAt || nowTs, nowTs, warmCap, warmCap, warmCap);
             if (msgCount > 1) {
               db.prepare(`UPDATE member_profiles SET msg_count = MAX(msg_count, ?) WHERE group_id = 'private' AND user_id = ?`)
@@ -3294,9 +3318,9 @@ export function createSqliteMemoryEngine({ stateDir = '', affectionConfig = DEFA
         if (!st || typeof st !== 'object') continue;
         const scope = String(rawKey || '').trim();
         if (!scope) continue;
-        const groupId = scope.startsWith('group:')
-          ? scope.slice(6).replace(/\D/g, '')
-          : (scope.startsWith('private:') ? 'private' : '');
+        const gm = /^(?:(?:qq|wechat):)?group:(\d+)/i.exec(scope);
+        const pm = /^(?:(?:qq|wechat):)?private:(\d+)/i.exec(scope);
+        const groupId = gm ? gm[1] : (pm ? 'private' : '');
         const nameToUid = new Map();
 
         const msgs = Array.isArray(st.recentMessages) ? st.recentMessages : [];

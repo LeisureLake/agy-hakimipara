@@ -5,6 +5,8 @@
  * - 智能体对话端：/api/socialV2/reminders*（校验 x-agent-token 与目标会话归属）
  */
 
+import { normalizeReminderKey } from '../reminders.js';
+
 export function createReminderRoutes(ctx) {
   const { reminderStore } = ctx;
 
@@ -20,6 +22,10 @@ export function createReminderRoutes(ctx) {
     const cleanKey = String(key || '').trim();
     if (!cleanKey) {
       sendJson({ ok: false, error: 'key 不能为空' }, 400);
+      return false;
+    }
+    if (!normalizeReminderKey(cleanKey)) {
+      sendJson({ ok: false, error: 'key 格式应为 group:群号 或 private:QQ号' }, 400);
       return false;
     }
     if (req.headers['x-agent-token'] && !ctx.agentTokenOk?.(cleanKey, req.headers['x-agent-token'])) {
@@ -61,7 +67,7 @@ export function createReminderRoutes(ctx) {
         createdBy: 'console',
       });
       if (!resAdd.ok) {
-        sendJson({ ok: false, error: resAdd.error || '添加提醒失败' }, 400);
+        sendJson({ ok: false, error: resAdd.error || '添加提醒失败' }, resAdd.status || 400);
         return true;
       }
       ctx.log?.(`控制台：新增定时提醒 ${resAdd.reminder.key} [${resAdd.reminder.scheduleType} ${resAdd.reminder.time}] ${resAdd.reminder.message.slice(0, 40)}`);
@@ -74,7 +80,7 @@ export function createReminderRoutes(ctx) {
       const body = await readBody();
       const resToggle = reminderStore.toggle(body?.id, body?.enabled);
       if (!resToggle.ok) {
-        sendJson({ ok: false, error: resToggle.error }, 404);
+        sendJson({ ok: false, error: resToggle.error }, resToggle.status || 404);
         return true;
       }
       sendJson({ ok: true, reminder: resToggle.reminder, reminders: reminderStore.list() });
@@ -86,7 +92,7 @@ export function createReminderRoutes(ctx) {
       const body = await readBody();
       const resDel = reminderStore.remove(body?.id);
       if (!resDel.ok) {
-        sendJson({ ok: false, error: resDel.error }, 404);
+        sendJson({ ok: false, error: resDel.error }, resDel.status || 404);
         return true;
       }
       ctx.log?.(`控制台：删除定时提醒 ${resDel.removed?.key || ''} (${body?.id})`);
@@ -107,7 +113,13 @@ export function createReminderRoutes(ctx) {
         return true;
       }
       const resTrig = await ctx.triggerReminderNow(hit, { manual: true });
-      sendJson({ ok: Boolean(resTrig?.ok), ...(resTrig || {}) });
+      if (!resTrig?.ok) {
+        const msg = resTrig?.error || (resTrig?.reason === 'not_allowed' ? '目标会话不在当前运行模式白名单内' : (resTrig?.reason === 'paused' ? 'AI 已暂停' : '触发闹钟失败'));
+        const sc = resTrig?.reason === 'paused' || resTrig?.reason === 'not_allowed' ? 409 : 503;
+        sendJson({ ok: false, error: msg, ...(resTrig || {}) }, sc);
+        return true;
+      }
+      sendJson({ ok: true, ...(resTrig || {}) });
       return true;
     }
 
@@ -133,7 +145,7 @@ export function createReminderRoutes(ctx) {
         createdBy: 'agent',
       });
       if (!resAdd.ok) {
-        sendJson({ ok: false, error: resAdd.error }, 400);
+        sendJson({ ok: false, error: resAdd.error }, resAdd.status || 400);
         return true;
       }
       ctx.log?.(`[reminder] AI 为 ${resAdd.reminder.key} 设定闹钟 [${resAdd.reminder.scheduleType} ${resAdd.reminder.time}] ${resAdd.reminder.message.slice(0, 40)}`);
@@ -148,7 +160,7 @@ export function createReminderRoutes(ctx) {
       if (!requireAgentKey(req, key, sendJson)) return true;
       const resDel = reminderStore.remove(body?.id, { key });
       if (!resDel.ok) {
-        sendJson({ ok: false, error: resDel.error }, 404);
+        sendJson({ ok: false, error: resDel.error }, resDel.status || 404);
         return true;
       }
       ctx.log?.(`[reminder] AI 删除 ${key} 闹钟 (${body?.id})`);

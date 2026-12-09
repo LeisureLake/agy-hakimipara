@@ -1,6 +1,12 @@
 // ================= True Optical Liquid Glass Engine (WebGL Snell + BK7 Dispersion + SVG SDF Displacement + Jelly Spring) =================
 (function initTrueLiquidGlassEngine() {
   var reducedMotion = window.matchMedia && window.matchMedia('(prefers-reduced-motion: reduce)').matches;
+  function isGoogleDarkTheme() {
+    return document.documentElement.dataset.themeVariant === 'google-dark';
+  }
+  function isMagneticDisabled() {
+    return isGoogleDarkTheme() || document.documentElement.dataset.noMagnetic === '1';
+  }
   var opts = { refract: 1.20, disp: 0.32, rim: 0.82, mag: 0.28, svgScale: 22 };
   try {
     var savedOpts = JSON.parse(localStorage.getItem('agy-hakimi-optics') || 'null');
@@ -86,7 +92,7 @@
   }
   var vlWrap = document.getElementById('lgVolumetric');
   function emitVolumetricLight(btn) {
-    if (reducedMotion || !vlWrap || !btn || !btn.getBoundingClientRect) return;
+    if (reducedMotion || isGoogleDarkTheme() || !vlWrap || !btn || !btn.getBoundingClientRect) return;
     var r = btn.getBoundingClientRect();
     if (r.width < 10 || r.height < 10) return;
     vlWrap.style.left = Math.round(r.left + r.width / 2) + 'px';
@@ -234,12 +240,32 @@
   }
 
   function wakeSpring(st) {
-    if (reducedMotion || !st || !st.el) return;
+    if (reducedMotion || isMagneticDisabled() || !st || !st.el) return;
     activeSprings.add(st);
     if (!springRaf) {
       springLastT = performance.now();
       springRaf = requestAnimationFrame(stepSprings);
     }
+  }
+
+  function resetAllSprings() {
+    if (springRaf) {
+      cancelAnimationFrame(springRaf);
+      springRaf = 0;
+    }
+    hoveredSpringEl = null;
+    activeSprings.forEach(function (st) {
+      if (st.el) {
+        st.el.style.transform = '';
+        st.el.removeAttribute('data-spring-pressed');
+      }
+      st.tx = 0; st.ty = 0; st.sx = 1; st.sy = 1;
+      st.vx = 0; st.vy = 0; st.vsx = 0; st.vsy = 0;
+      st.magOx = 0; st.magOy = 0;
+      st.hovered = false;
+      st.pressed = false;
+    });
+    activeSprings.clear();
   }
 
   function stepSprings(now) {
@@ -307,7 +333,7 @@
   }
 
   document.addEventListener('pointerover', function (ev) {
-    if (reducedMotion || ev.pointerType === 'touch' || !ev.target || !ev.target.closest) return;
+    if (reducedMotion || isMagneticDisabled() || ev.pointerType === 'touch' || !ev.target || !ev.target.closest) return;
     var btn = ev.target.closest(SPRING_SEL);
     if (!btn || isCardEaseElement(btn)) return;
     if (ev.relatedTarget && btn.contains(ev.relatedTarget)) return;
@@ -327,7 +353,7 @@
   }, { passive: true });
 
   document.addEventListener('pointerout', function (ev) {
-    if (reducedMotion || !ev.target || !ev.target.closest) return;
+    if (reducedMotion || isMagneticDisabled() || !ev.target || !ev.target.closest) return;
     var btn = ev.target.closest(SPRING_SEL);
     if (!btn || isCardEaseElement(btn)) return;
     if (ev.relatedTarget && btn.contains(ev.relatedTarget)) return;
@@ -342,7 +368,7 @@
   }, { passive: true });
 
   document.addEventListener('pointerdown', function (ev) {
-    if (ev.button !== 0 || !ev.target || !ev.target.closest) return;
+    if (isGoogleDarkTheme() || ev.button !== 0 || !ev.target || !ev.target.closest) return;
     var btn = ev.target.closest(SPRING_SEL);
     if (!btn || isCardEaseElement(btn)) return;
     if (
@@ -352,7 +378,7 @@
     ) {
       emitVolumetricLight(btn);
     }
-    if (reducedMotion) return;
+    if (reducedMotion || isMagneticDisabled()) return;
 
     btn.classList.remove('is-stagger-pop');
     var st = ensureSpring(btn);
@@ -391,7 +417,7 @@
 
   // 键盘 Space / Enter 操作按钮时同步触发弹簧按压与回弹
   document.addEventListener('keydown', function (ev) {
-    if (reducedMotion || ev.repeat || (ev.key !== 'Enter' && ev.key !== ' ')) return;
+    if (reducedMotion || isMagneticDisabled() || ev.repeat || (ev.key !== 'Enter' && ev.key !== ' ')) return;
     var el = document.activeElement;
     if (!el || !el.matches || !el.matches(SPRING_SEL)) return;
     var st = ensureSpring(el);
@@ -404,7 +430,7 @@
     wakeSpring(st);
   });
   document.addEventListener('keyup', function (ev) {
-    if (reducedMotion || (ev.key !== 'Enter' && ev.key !== ' ')) return;
+    if (reducedMotion || isMagneticDisabled() || (ev.key !== 'Enter' && ev.key !== ' ')) return;
     var el = document.activeElement;
     if (!el || !el.matches || !el.matches(SPRING_SEL)) return;
     var st = springStates.get(el);
@@ -436,11 +462,12 @@
   document.addEventListener('pointerleave', clearLitHighlights);
   window.addEventListener('blur', clearLitHighlights);
   document.addEventListener('pointermove', function (ev) {
+    if (isGoogleDarkTheme()) return;
     ptrClient.x = ev.clientX;
     ptrClient.y = ev.clientY;
     ptrClient.active = 1;
     ptrTarget = ev.target;
-    if (!reducedMotion && hoveredSpringEl && hoveredSpringEl.isConnected) {
+    if (!reducedMotion && !isMagneticDisabled() && hoveredSpringEl && hoveredSpringEl.isConnected) {
       var hst = springStates.get(hoveredSpringEl);
       if (hst && hst.hovered && (hst.prof.hover.magX || hst.prof.hover.magY)) {
         var hr = hoveredSpringEl.getBoundingClientRect();
@@ -738,9 +765,14 @@
 
   var startT = performance.now();
   var lastGlDraw = 0;
+  var glRaf = 0;
 
   function renderFrame(now) {
-    requestAnimationFrame(renderFrame);
+    if (isGoogleDarkTheme()) {
+      glRaf = 0;
+      return;
+    }
+    glRaf = requestAnimationFrame(renderFrame);
     if (document.hidden) return;
     if (now - lastGlDraw < 15.2) return;
     lastGlDraw = now;
@@ -805,7 +837,27 @@
       gl.drawArrays(gl.TRIANGLES, 0, 6);
     }
   }
-  requestAnimationFrame(renderFrame);
+  function syncEngineWithThemeVariant() {
+    if (isMagneticDisabled()) {
+      resetAllSprings();
+    }
+    if (isGoogleDarkTheme()) {
+      clearLitHighlights();
+      if (glRaf) {
+        cancelAnimationFrame(glRaf);
+        glRaf = 0;
+      }
+    } else if (!glRaf) {
+      glRaf = requestAnimationFrame(renderFrame);
+    }
+  }
+  syncEngineWithThemeVariant();
+  if (typeof MutationObserver === 'function') {
+    new MutationObserver(syncEngineWithThemeVariant).observe(document.documentElement, {
+      attributes: true,
+      attributeFilter: ['data-theme-variant', 'data-no-magnetic'],
+    });
+  }
 })();
 // ── Auroraqua-UI 冰态果冻自定义下拉升级引擎 (无侵入兼容所有动态/静态 <select>) ──
 (function () {

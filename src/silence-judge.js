@@ -65,7 +65,7 @@ export function createSilenceJudge(initialConfig = DEFAULT_SILENCE_JUDGE_CONFIG)
     nowMs = Date.now(),
   } = {}) {
     const cleanText = String(text ?? '').trim();
-    const isPrivate = String(key).startsWith('private:');
+    const isPrivate = /^(?:(?:qq|wechat):)?private:/i.test(String(key || ''));
 
     // 直接点名唤醒、私聊与判官关闭时永远直通
     if (isDirect || isPrivate || config.mode === 'off') {

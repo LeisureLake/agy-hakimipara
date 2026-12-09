@@ -358,7 +358,7 @@ export function parseExactJson(rawText) {
       }
       const token = src.slice(i, end);
       const digits = ch === '-' ? token.slice(1) : token;
-      if (digits.length >= 16 || (digits.length === 16 && BigInt(digits) > 9007199254740991n)) {
+      if (digits.length > 16 || (digits.length === 16 && BigInt(digits) > 9007199254740991n)) {
         out += `"${token}"`;
       } else {
         out += token;
@@ -640,6 +640,25 @@ export function createBiliClient({
     return mins;
   }
 
+  function assertNotBanned() {
+    if (banState.until > now()) {
+      const leftMin = Math.max(1, Math.ceil((banState.until - now()) / 60_000));
+      throw new Error(`B站风控退避保护中（${banState.why}），约 ${leftMin} 分钟后自动恢复`);
+    }
+  }
+
+  function handleBiliWriteOrPollFailure(res, json, actionLabel) {
+    if (res && (res.status === 412 || res.status === 429)) {
+      const mins = recordBan(`HTTP ${res.status}`);
+      throw new Error(`${actionLabel}触发 B 站限流（HTTP ${res.status}），已自动熔断保护 ${mins} 分钟`);
+    }
+    const code = Number(json?.code);
+    if (BAN_CODES.has(code)) {
+      const mins = recordBan(`code=${code}`);
+      throw new Error(`${actionLabel}受风控限制：${json?.message || `code=${code}`}（已自动退避 ${mins} 分钟）`);
+    }
+  }
+
   async function apiGetJson(urlStr, { cred = loadStoredCred(), referer = 'https://www.bilibili.com/', useCache = false, signal } = {}) {
     if (banState.until > now()) {
       const leftMin = Math.max(1, Math.ceil((banState.until - now()) / 60_000));
@@ -658,10 +677,12 @@ export function createBiliClient({
       signal: signal || AbortSignal.timeout(20_000),
     });
     if (res.status === 412 || res.status === 429) {
+      try { await res.body?.cancel?.(); } catch {}
       const mins = recordBan(`HTTP ${res.status}`);
       return { code: -412, message: `触发 B 站限流（HTTP ${res.status}），已自动熔断保护 ${mins} 分钟` };
     }
     if (!res.ok) {
+      try { await res.body?.cancel?.(); } catch {}
       return { code: -1, message: `HTTP ${res.status}` };
     }
     const text = await res.text();
@@ -1098,19 +1119,46 @@ export function createBiliClient({
     if (!SAFE_BILI_MEDIA_HOST_RE.test(u.hostname)) {
       throw new Error(`安全拦截：非 B 站官方媒体域名 (${u.hostname})`);
     }
-    u.protocol = 'https:';
-    const headers = {
-      'user-agent': DEFAULT_UA,
-      referer,
-      ...(rangeBytes > 0 ? { range: `bytes=0-${rangeBytes - 1}` } : {}),
-    };
-    await throttle();
-    const res = await fetchImpl(u.href, {
-      headers,
-      signal: AbortSignal.timeout(25_000),
-    });
-    if (!res.ok && res.status !== 206) {
-      throw new Error(`媒体拉取失败 HTTP ${res.status}`);
+    let currentUrl = u;
+    let res = null;
+    for (let hop = 0; hop < 4; hop += 1) {
+      if (currentUrl.protocol !== 'https:' && currentUrl.protocol !== 'http:') {
+        throw new Error('不支持的媒体协议');
+      }
+      if (!SAFE_BILI_MEDIA_HOST_RE.test(currentUrl.hostname)) {
+        throw new Error(`安全拦截：非 B 站官方媒体域名 (${currentUrl.hostname})`);
+      }
+      currentUrl.protocol = 'https:';
+      const headers = {
+        'user-agent': DEFAULT_UA,
+        referer,
+        ...(rangeBytes > 0 ? { range: `bytes=0-${rangeBytes - 1}` } : {}),
+      };
+      await throttle();
+      res = await fetchImpl(currentUrl.href, {
+        headers,
+        redirect: 'manual',
+        signal: AbortSignal.timeout(25_000),
+      });
+      if (res.status >= 300 && res.status < 400) {
+        const loc = res.headers?.get?.('location') || '';
+        try { await res.body?.cancel?.(); } catch {}
+        if (!loc) throw new Error(`媒体重定向缺少 Location (HTTP ${res.status})`);
+        let nextUrl;
+        try {
+          nextUrl = new URL(loc, currentUrl.href);
+        } catch {
+          throw new Error('媒体重定向地址无效');
+        }
+        currentUrl = nextUrl;
+        if (hop === 3) throw new Error('媒体重定向次数过多');
+        continue;
+      }
+      break;
+    }
+    if (!res || (!res.ok && res.status !== 206)) {
+      try { await res?.body?.cancel?.(); } catch {}
+      throw new Error(`媒体拉取失败 HTTP ${res?.status ?? 'unknown'}`);
     }
     const contentType = String(res.headers?.get?.('content-type') || '');
     if (!res.body || typeof res.body.getReader !== 'function') {
@@ -1571,6 +1619,7 @@ export function createBiliClient({
     if (!nav?.data?.wbi_img) {
       throw new Error(`无法获取私信签名密钥：${nav?.message || '登录态可能已失效'}`);
     }
+    assertNotBanned();
     const size = Math.min(50, Math.max(5, Number(limit) || 20));
     const q = signWbi({ talker_id: mid, session_type: 1, size, begin_seqno: 0 }, nav.data.wbi_img, now());
     const headers = await buildHeaders(cred, 'https://message.bilibili.com/');
@@ -1579,11 +1628,20 @@ export function createBiliClient({
       headers,
       signal: AbortSignal.timeout(20_000),
     });
-    if (!res.ok) throw new Error(`读取私信失败（HTTP ${res.status}）`);
+    if (res.status === 412 || res.status === 429) {
+      try { await res.body?.cancel?.(); } catch {}
+      handleBiliWriteOrPollFailure(res, null, '读取私信');
+    }
+    if (!res.ok) {
+      try { await res.body?.cancel?.(); } catch {}
+      throw new Error(`读取私信失败（HTTP ${res.status}）`);
+    }
     const body = await readResponseExactJson(res);
+    handleBiliWriteOrPollFailure(res, body, '读取私信');
     if (body?.code !== 0) {
       throw new Error(`读取私信失败：${body?.message || `code=${body?.code}`}`);
     }
+    banState.streak = 0;
     const rawList = Array.isArray(body?.data?.messages) ? body.data.messages : [];
     const normalized = rawList.map(normalizeDmRow);
     const withdrawnSet = new Set(normalized.filter((r) => r.type === 5 && r.withdrawnKey).map((r) => r.withdrawnKey));
@@ -1621,6 +1679,7 @@ export function createBiliClient({
       return hit;
     }
 
+    assertNotBanned();
     const headers = await buildHeaders(cred, 'https://t.bilibili.com/');
     const fd = new FormData();
     fd.append('csrf', cred.bili_jct);
@@ -1635,10 +1694,16 @@ export function createBiliClient({
       body: fd,
       signal: AbortSignal.timeout(30_000),
     });
+    if (res.status === 412 || res.status === 429) {
+      try { await res.body?.cancel?.(); } catch {}
+      handleBiliWriteOrPollFailure(res, null, '上传图片至 B 站');
+    }
     const j = await readResponseExactJson(res).catch(() => ({}));
+    handleBiliWriteOrPollFailure(res, j, '上传图片至 B 站');
     if (!res.ok || j?.code !== 0 || !j?.data?.image_url) {
       throw new Error(`上传图片至 B 站失败：${j?.message || `HTTP ${res.status} code=${j?.code}`}`);
     }
+    banState.streak = 0;
     const imgUrl = String(j.data.image_url).replace(/^http:\/\//i, 'https://');
     const record = {
       at: now(),
@@ -1712,6 +1777,7 @@ export function createBiliClient({
       form.set('csrf', cred.bili_jct);
       form.set('csrf_token', cred.bili_jct);
 
+      assertNotBanned();
       await throttle();
       const res = await fetchImpl(`${VC_ORIGIN}/web_im/v1/web_im/send_msg`, {
         method: 'POST',
@@ -1719,10 +1785,16 @@ export function createBiliClient({
         body: form.toString(),
         signal: AbortSignal.timeout(20_000),
       });
+      if (res.status === 412 || res.status === 429) {
+        try { await res.body?.cancel?.(); } catch {}
+        handleBiliWriteOrPollFailure(res, null, 'B站私信发送');
+      }
       const j = await readResponseExactJson(res).catch(() => ({}));
+      handleBiliWriteOrPollFailure(res, j, 'B站私信发送');
       if (!res.ok || j?.code !== 0) {
         throw new Error(`B站私信发送失败：${j?.message || `HTTP ${res.status} code=${j?.code}`}`);
       }
+      banState.streak = 0;
       return String(j?.data?.msg_key ?? j?.data?.msg_seqno ?? 'ok');
     };
 
@@ -1838,6 +1910,7 @@ export function createBiliClient({
       'content-type': 'application/x-www-form-urlencoded',
     };
 
+    assertNotBanned();
     await throttle();
     const res = await fetchImpl(postUrl, {
       method: 'POST',
@@ -1845,10 +1918,16 @@ export function createBiliClient({
       body: new URLSearchParams(params).toString(),
       signal: AbortSignal.timeout(20_000),
     });
+    if (res.status === 412 || res.status === 429) {
+      try { await res.body?.cancel?.(); } catch {}
+      handleBiliWriteOrPollFailure(res, null, 'B站评论发送');
+    }
     const j = await readResponseExactJson(res).catch(() => ({}));
+    handleBiliWriteOrPollFailure(res, j, 'B站评论发送');
     if (!res.ok || j?.code !== 0) {
       throw new Error(`评论发送失败：${j?.message || `HTTP ${res.status} code=${j?.code}`}`);
     }
+    banState.streak = 0;
     const rpid = String(j?.data?.rpid_str ?? j?.data?.rpid ?? '');
     incrementCommentQuota();
     if (isTopLevelVideoComment) {
@@ -2054,5 +2133,6 @@ export function createBiliClient({
     getCommentQuotaStatus,
     pollNewEvents,
     runSilentRoamPick,
+    fetchSafeBiliBytes,
   };
 }

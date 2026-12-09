@@ -18,8 +18,14 @@ import {
   DEFAULT_ONEBOT_LAUNCHER_CONFIG,
   normalizeOneBotLauncherConfig,
 } from '../onebot-launcher.js';
+import {
+  makePlatformKey,
+  contactCompositeKey,
+  validateRouteSessionTarget,
+} from '../platform-key.js';
 import { DEFAULT_AGY_MODEL, normalizeMaxConcurrentTurns, validateSafeAgyBinaryPath } from '../agy-client.js';
 import { normalizeBiliConfig } from '../bili-client.js';
+import { getBeijingParts } from '../agy-daily-schedule.js';
 import { normalizeCompanionConfig } from '../companion-state.js';
 import { STYLE_STATUS, normalizeGroupStyleConfig } from '../group-style.js';
 import {
@@ -32,6 +38,7 @@ import {
 import { manualDirCommand } from '../state-acl.mjs';
 import { SENSITIVE_RE } from '../sensitive.js';
 import { createSlangEntry, normalizeSlangScope, SLANG_STATUS } from '../slang-learner.js';
+import { filterRealFriends } from '../contacts-filter.js';
 
 const AGY_DEFAULT_MODEL = DEFAULT_AGY_MODEL;
 const AGY_DEFAULT_EFFORT = 'low';
@@ -182,9 +189,21 @@ export function createConsoleAdminRoutes(ctx) {
 
       const configFile = path.join(ROOT, 'config.json');
       const file = readConfigObject(configFile);
-      file.onebot = nextOb;
+      const existingLauncher = file.onebot && typeof file.onebot === 'object' ? file.onebot.launcher : undefined;
+      file.onebot = existingLauncher !== undefined ? { ...nextOb, launcher: existingLauncher } : nextOb;
       atomicWriteJson(configFile, file);
       cfg.onebot = nextOb;
+      if (ctx.wechatBot && prev.accessToken !== nextOb.accessToken) {
+        try {
+          const { accessToken } = nextOb;
+          await ctx.wechatBot.reconfigure({
+            mode: 'ws-reverse',
+            reversePath: cfg.wechat?.reversePath || '/onebot/v11/wechat',
+            strictReversePath: true,
+            accessToken,
+          });
+        } catch {}
+      }
       ctx.onebotHealth.connected = Boolean(bot.isConnected);
       if (bot.selfInfo?.nickname) {
         ctx.selfNickname = String(bot.selfInfo.nickname).toLowerCase();
@@ -219,7 +238,8 @@ export function createConsoleAdminRoutes(ctx) {
 
       const configFile = path.join(ROOT, 'config.json');
       const file = readConfigObject(configFile);
-      file.onebot = cleanOb;
+      const existingLauncher = file.onebot && typeof file.onebot === 'object' ? file.onebot.launcher : undefined;
+      file.onebot = existingLauncher !== undefined ? { ...cleanOb, launcher: existingLauncher } : cleanOb;
       atomicWriteJson(configFile, file);
       cfg.onebot = cleanOb;
 
@@ -297,42 +317,113 @@ export function createConsoleAdminRoutes(ctx) {
     }
 
     if (req.method === 'GET' && url.pathname === '/api/onebot/contacts') {
-      if (!bot.isConnected && !cfg.onebot?.httpUrl) {
-        sendJson({ ok: false, connected: false, error: 'OneBot 机器人尚未连接，请先完成第 2 步连接后再拉取群与好友列表' });
+      const qqAvailable = Boolean(bot.isConnected || cfg.onebot?.httpUrl);
+      const wxAvailable = Boolean(ctx.wechatBot?.isConnected);
+      if (!qqAvailable && !wxAvailable) {
+        sendJson({ ok: false, connected: false, error: 'QQ 与微信均尚未连接，请先完成第 2 步连接或启动微信通道后再拉取列表' });
         return true;
       }
       let groups = [];
       let friends = [];
-      const [gRes, fRes] = await Promise.allSettled([
-        bot.getGroupList({ timeoutMs: 5000 }),
-        bot.getFriendList({ timeoutMs: 5000 }),
+      const [gRes, fRes, wxGRes, wxFRes] = await Promise.allSettled([
+        qqAvailable ? bot.getGroupList({ timeoutMs: 5000 }) : Promise.resolve(null),
+        qqAvailable ? bot.getFriendList({ timeoutMs: 5000 }) : Promise.resolve(null),
+        wxAvailable ? ctx.wechatBot.getGroupList({ timeoutMs: 5000 }) : Promise.resolve(null),
+        wxAvailable ? ctx.wechatBot.getFriendList({ timeoutMs: 5000 }) : Promise.resolve(null),
       ]);
+      const seenGroupKeys = new Set();
       if (gRes.status === 'fulfilled' && Array.isArray(gRes.value)) {
-        groups = gRes.value.map((g) => ({
-          group_id: String(g.group_id ?? ''),
-          group_name: String(g.group_name ?? ''),
-          member_count: Number(g.member_count) || 0,
-        })).filter((g) => g.group_id);
+        for (const g of gRes.value) {
+          const gid = String(g.group_id ?? '').trim();
+          if (!gid) continue;
+          ctx.qqEntityIds?.groups?.add(gid);
+          const cKey = contactCompositeKey('qq', gid);
+          if (!cKey || seenGroupKeys.has(cKey)) continue;
+          seenGroupKeys.add(cKey);
+          groups.push({
+            group_id: gid,
+            group_name: String(g.group_name ?? ''),
+            member_count: Number(g.member_count) || 0,
+            platform: 'qq',
+            contactKey: cKey,
+            sessionKey: makePlatformKey('qq', 'group', gid),
+          });
+        }
       }
+      if (wxGRes.status === 'fulfilled' && Array.isArray(wxGRes.value)) {
+        for (const g of wxGRes.value) {
+          const gid = String(g.group_id ?? '').trim();
+          if (!gid) continue;
+          ctx.wechatEntityIds?.groups?.add(gid);
+          const cKey = contactCompositeKey('wechat', gid);
+          if (!cKey || seenGroupKeys.has(cKey)) continue;
+          seenGroupKeys.add(cKey);
+          groups.push({
+            group_id: gid,
+            group_name: `[微信] ${String(g.group_name ?? '')}`.trim(),
+            member_count: Number(g.member_count) || 0,
+            platform: 'wechat',
+            contactKey: cKey,
+            sessionKey: makePlatformKey('wechat', 'group', gid),
+          });
+        }
+      }
+      const seenFriendKeys = new Set();
       if (fRes.status === 'fulfilled' && Array.isArray(fRes.value)) {
-        friends = fRes.value.map((f) => ({
-          user_id: String(f.user_id ?? ''),
-          nickname: String(f.nickname ?? ''),
-          remark: String(f.remark ?? ''),
-        })).filter((f) => f.user_id);
+        for (const f of filterRealFriends(
+          fRes.value.map((item) => ({
+            user_id: String(item.user_id ?? '').trim(),
+            nickname: String(item.nickname ?? ''),
+            remark: String(item.remark ?? ''),
+            is_device: item.is_device,
+            isDevice: item.isDevice,
+            categoryId: item.categoryId,
+            category_id: item.category_id,
+          })).filter((item) => item.user_id),
+        )) {
+          ctx.qqEntityIds?.friends?.add(f.user_id);
+          const cKey = contactCompositeKey('qq', f.user_id);
+          if (!cKey || seenFriendKeys.has(cKey)) continue;
+          seenFriendKeys.add(cKey);
+          friends.push({
+            ...f,
+            platform: 'qq',
+            contactKey: cKey,
+            sessionKey: makePlatformKey('qq', 'private', f.user_id),
+          });
+        }
       }
-      if (gRes.status === 'rejected' && fRes.status === 'rejected') {
+      if (wxFRes.status === 'fulfilled' && Array.isArray(wxFRes.value)) {
+        for (const f of wxFRes.value) {
+          const uid = String(f.user_id ?? '').trim();
+          if (!uid) continue;
+          ctx.wechatEntityIds?.friends?.add(uid);
+          const cKey = contactCompositeKey('wechat', uid);
+          if (!cKey || seenFriendKeys.has(cKey)) continue;
+          seenFriendKeys.add(cKey);
+          friends.push({
+            user_id: uid,
+            nickname: `[微信] ${String(f.nickname ?? '')}`.trim(),
+            remark: String(f.remark ?? ''),
+            platform: 'wechat',
+            contactKey: cKey,
+            sessionKey: makePlatformKey('wechat', 'private', uid),
+          });
+        }
+      }
+      const anyFulfilled = [gRes, fRes, wxGRes, wxFRes].some((r) => r.status === 'fulfilled' && r.value !== null);
+      if (!anyFulfilled) {
         sendJson({
           ok: false,
-          connected: Boolean(bot.isConnected),
+          connected: Boolean(bot.isConnected || ctx.wechatBot?.isConnected),
           error: 'OneBot 协议端响应超时或鉴权未通过，请检查 Access Token 与连接状态',
         });
         return true;
       }
-      if (groups.length > 0 || friends.length > 0) {
+      if (anyFulfilled) {
         ctx.applyContactsSnapshot({
-          friends: friends.length > 0 ? friends : null,
-          groups: groups.length > 0 ? groups : null,
+          friends: (fRes.status === 'fulfilled' || wxFRes.status === 'fulfilled') ? friends : null,
+          groups: ((gRes.status === 'fulfilled' || wxGRes.status === 'fulfilled') && groups.length > 0) ? groups : null,
           persist: true,
         });
         ctx.memContactsCache.at = Date.now();
@@ -340,7 +431,10 @@ export function createConsoleAdminRoutes(ctx) {
       sendJson({
         ok: true,
         connected: true,
+        qqConnected: Boolean(bot.isConnected),
+        wechatConnected: Boolean(ctx.wechatBot?.isConnected),
         self: bot.selfInfo || (ctx.selfUserId ? { user_id: ctx.selfUserId, nickname: ctx.selfDisplayName } : null),
+        wechatSelf: ctx.wechatBot?.selfInfo || null,
         groups,
         friends,
       });
@@ -409,6 +503,10 @@ export function createConsoleAdminRoutes(ctx) {
         '--config-file', q(configFile),
       ].join(' ');
 
+      const dualRevRaw = String(cfg.wechat?.reversePath || '/onebot/v11/wechat').trim();
+      const dualRevPath = (dualRevRaw.startsWith('/') ? dualRevRaw : `/${dualRevRaw}`).replace(/\/+$/, '') || '/onebot/v11/wechat';
+      const dualWsUrl = `ws://127.0.0.1:${port}${dualRevPath}`;
+
       sendJson({
         ok: true,
         platform: process.platform,
@@ -418,6 +516,7 @@ export function createConsoleAdminRoutes(ctx) {
         args,
         cwd: bridgeDir,
         wsUrl,
+        dualWsUrl,
         env: envInfo || {
           ok: true,
           platform: process.platform,
@@ -428,6 +527,120 @@ export function createConsoleAdminRoutes(ctx) {
           wechatProcess: '',
         },
       });
+      return true;
+    }
+
+    // ── 微信独立双通道管理 API（可与 QQ 同时登录在线） ────────────────────
+    if (req.method === 'GET' && url.pathname === '/api/wechat/status') {
+      if (req.headers['x-agent-token'] || req.headers['x-agent-call'] !== undefined) {
+        sendJson({ ok: false, error: '该接口仅控制台管理员可用' }, 403);
+        return true;
+      }
+      let envInfo = null;
+      if (url.searchParams.get('probeEnv') === '1') {
+        const routeDir = path.dirname(fileURLToPath(import.meta.url));
+        const bridgeScript = path.resolve(routeDir, '..', '..', 'sidecars', 'wechat-bridge', 'bridge.mjs');
+        envInfo = await new Promise((resolve) => {
+          execFile(process.execPath, [bridgeScript, '--check-env'], { timeout: 7000, windowsHide: true }, (err, stdout) => {
+            if (err || !stdout) { resolve(null); return; }
+            try {
+              const parsed = JSON.parse(String(stdout).trim());
+              resolve(parsed && typeof parsed === 'object' ? parsed : null);
+            } catch {
+              resolve(null);
+            }
+          });
+        });
+      }
+      const snap = ctx.wechatHealthSnapshot ? ctx.wechatHealthSnapshot() : { connected: false };
+      sendJson({
+        ok: true,
+        config: ctx.normalizeWechatConfig ? ctx.normalizeWechatConfig(cfg.wechat ?? {}) : (cfg.wechat || {}),
+        health: snap,
+        status: ctx.wechatLauncher ? ctx.wechatLauncher.getStatus() : { running: false, pid: null, logCount: 0 },
+        logs: ctx.wechatLauncher ? ctx.wechatLauncher.getLogs(120) : [],
+        env: envInfo,
+      });
+      return true;
+    }
+
+    if (req.method === 'POST' && url.pathname === '/api/wechat/config') {
+      if (req.headers['x-agent-token'] || req.headers['x-agent-call'] !== undefined) {
+        sendJson({ ok: false, error: '该接口仅控制台管理员可用' }, 403);
+        return true;
+      }
+      const body = await readBody();
+      const incoming = (body && typeof body.config === 'object' && body.config) ? body.config : body;
+      const next = ctx.normalizeWechatConfig
+        ? ctx.normalizeWechatConfig(incoming, cfg.wechat ?? {})
+        : { ...(cfg.wechat || {}), ...incoming };
+      const configFile = path.join(ROOT, 'config.json');
+      const file = readConfigObject(configFile);
+      file.wechat = next;
+      atomicWriteJson(configFile, file);
+      cfg.wechat = next;
+      if (ctx.wechatBot) {
+        try {
+          await ctx.wechatBot.reconfigure({
+            mode: 'ws-reverse',
+            reversePath: next.reversePath || '/onebot/v11/wechat',
+            strictReversePath: true,
+            accessToken: cfg.onebot?.accessToken || '',
+          });
+        } catch {}
+      }
+      log(`控制台：已更新微信双端通道配置 (enabled=${next.enabled}, autoStart=${next.autoStart}, selfName=${next.selfName})`);
+      sendJson({
+        ok: true,
+        config: next,
+        health: ctx.wechatHealthSnapshot ? ctx.wechatHealthSnapshot() : { connected: false },
+        status: ctx.wechatLauncher ? ctx.wechatLauncher.getStatus() : { running: false },
+      });
+      return true;
+    }
+
+    if (req.method === 'POST' && url.pathname === '/api/wechat/action') {
+      if (req.headers['x-agent-token'] || req.headers['x-agent-call'] !== undefined) {
+        sendJson({ ok: false, error: '该接口仅控制台管理员可用' }, 403);
+        return true;
+      }
+      if (!ctx.wechatLauncher) {
+        sendJson({ ok: false, error: '微信并发通道托管器未初始化' }, 503);
+        return true;
+      }
+      const body = await readBody();
+      const action = String(body?.action || '').trim();
+      try {
+        if ((action === 'start' || action === 'restart') && !cfg.wechat?.enabled) {
+          const next = ctx.normalizeWechatConfig
+            ? ctx.normalizeWechatConfig({ ...(cfg.wechat || {}), enabled: true }, cfg.wechat ?? {})
+            : { ...(cfg.wechat || {}), enabled: true };
+          const configFile = path.join(ROOT, 'config.json');
+          const file = readConfigObject(configFile);
+          file.wechat = next;
+          atomicWriteJson(configFile, file);
+          cfg.wechat = next;
+        }
+        let res;
+        if (action === 'start') res = await ctx.wechatLauncher.start({ manual: true });
+        else if (action === 'stop') res = await ctx.wechatLauncher.stop();
+        else if (action === 'restart') res = await ctx.wechatLauncher.restart();
+        else if (action === 'clear_logs') res = ctx.wechatLauncher.clearLogs();
+        else {
+          sendJson({ ok: false, error: `未知微信通道动作: ${action}` }, 400);
+          return true;
+        }
+        sendJson({
+          ok: true,
+          action,
+          ...(res && typeof res === 'object' ? res : {}),
+          health: ctx.wechatHealthSnapshot ? ctx.wechatHealthSnapshot() : { connected: false },
+          status: ctx.wechatLauncher.getStatus(),
+          logs: ctx.wechatLauncher.getLogs(120),
+        });
+      } catch (err) {
+        sendJson({ ok: false, error: err?.message ?? String(err) }, 400, { safeError: true });
+      }
       return true;
     }
 
@@ -521,11 +734,13 @@ export function createConsoleAdminRoutes(ctx) {
       if (body.maxConcurrentTurns !== undefined) {
         const nextMax = normalizeMaxConcurrentTurns(body.maxConcurrentTurns, 2);
         nextAgy.maxConcurrentTurns = nextMax;
+        if (!cfg.agy || typeof cfg.agy !== 'object') cfg.agy = {};
         cfg.agy.maxConcurrentTurns = nextMax;
         api.setMaxConcurrentTurns?.(nextMax);
       }
       file.agy = nextAgy;
       atomicWriteJson(configFile, file);
+      if (!cfg.agy || typeof cfg.agy !== 'object') cfg.agy = {};
       cfg.agy.backendMode = nextBackendMode;
       cfg.agy.binaryPath = resolvedBin;
       api.setBackendMode(nextBackendMode);
@@ -1064,6 +1279,7 @@ export function createConsoleAdminRoutes(ctx) {
       if (merged.extractCooldownMs !== undefined) merged.extractCooldownMs = Math.max(0, Math.round(Number(merged.extractCooldownMs) || 0));
       if (merged.injectMax !== undefined) merged.injectMax = Math.min(30, Math.max(1, Math.round(Number(merged.injectMax) || 1)));
       if (merged.autoResearch !== undefined) merged.autoResearch = merged.autoResearch === true;
+      if (merged.autoConfirm !== undefined) merged.autoConfirm = merged.autoConfirm === true;
       if (merged.learnerPreset !== undefined) merged.learnerPreset = String(merged.learnerPreset ?? '').trim();
       if (merged.workspaceTitle !== undefined) merged.workspaceTitle = String(merged.workspaceTitle ?? '').trim() || 'QQ 黑话学习';
       if (body.inferenceThresholds !== undefined) {
@@ -1167,7 +1383,13 @@ export function createConsoleAdminRoutes(ctx) {
     }
     if (req.method === 'POST' && url.pathname === '/api/whitelist') {
       const body = await readBody();
-      const toNum = (arr) => Array.isArray(arr) ? [...new Set(arr.map((x) => Number(String(x).trim())).filter((n) => Number.isFinite(n)))] : undefined;
+      const toNum = (arr) => Array.isArray(arr)
+        ? [...new Set(arr
+            .map((x) => String(x ?? '').trim())
+            .filter(Boolean)
+            .map((s) => (/^\d+$/.test(s) ? Number(s) : NaN))
+            .filter((n) => Number.isSafeInteger(n) && n > 0))]
+        : undefined;
       const configFile = path.join(ROOT, 'config.json');
       const file = readConfigObject(configFile);
       const allow = {
@@ -1282,24 +1504,28 @@ export function createConsoleAdminRoutes(ctx) {
     // ── 测试发送消息（强制走白名单校验） ──────────────────────────────────
     if (req.method === 'POST' && url.pathname === '/api/test-send') {
       const body = await readBody();
-      const kind = body.kind === 'private' ? 'private' : 'group';
-      const id = Number(body.id);
+      const rawKind = body.kind === 'private' ? 'private' : 'group';
+      const rawId = String(body.id ?? '').trim();
+      const rawKey = String(body.key ?? '').trim() || (rawId ? `${rawKind}:${rawId}` : '');
       const message = String(body.message ?? '').trim();
-      if (!Number.isFinite(id) || id <= 0) { sendJson({ ok: false, error: '目标 id 无效' }, 400); return true; }
       if (!message) { sendJson({ ok: false, error: '消息不能为空' }, 400); return true; }
+      const target = validateRouteSessionTarget(rawKey, body.platform ?? body.channel, ctx);
+      if (!target.ok) { sendJson({ ok: false, error: target.error }, target.status); return true; }
+      const { kind, id, key, platform } = target;
       if (SENSITIVE_RE.test(message)) { sendJson({ ok: false, error: '消息含敏感信息，已阻止发送' }, 403); return true; }
-      if (!ctx.allowed(kind, id, cfg)) { sendJson({ ok: false, error: `目标不在白名单内（${kind} ${id}），请先加入白名单` }, 403); return true; }
-      if (!ctx.modeAllowed(`${kind}:${id}`, kind, id, cfg, ctx.currentMode)) {
-        sendJson({ ok: false, error: `当前模式（${ctx.currentMode}）不允许向 ${kind}:${id} 发送测试消息` }, 403);
+      if (!ctx.allowed(kind, id, cfg, platform)) { sendJson({ ok: false, error: `目标不在白名单内（${key}），请先加入白名单` }, 403); return true; }
+      if (!ctx.modeAllowed(key, kind, id, cfg, ctx.currentMode, platform)) {
+        sendJson({ ok: false, error: `当前模式（${ctx.currentMode}）不允许向 ${key} 发送测试消息` }, 403);
         return true;
       }
       try {
         const safeMessage = ctx.escapeCqText(ctx.redactKnownTokensOnly(message));
+        const targetBot = ctx.getBotForKey ? ctx.getBotForKey(key) : bot;
         const result = kind === 'private'
-          ? await bot.sendPrivateMessage(id, text(safeMessage))
-          : await bot.sendGroupMessage(id, text(safeMessage));
-        log(`控制台：测试发送 ${kind}:${id} 成功`);
-        sendJson({ ok: true, kind, id, message_id: result?.message_id ?? result });
+          ? await targetBot.sendPrivateMessage(id, text(safeMessage))
+          : await targetBot.sendGroupMessage(id, text(safeMessage));
+        log(`控制台：测试发送 ${key} 成功`);
+        sendJson({ ok: true, key, platform, kind, id, message_id: result?.message_id ?? result });
       } catch (error) {
         sendJson({ ok: false, error: `发送失败: ${error?.message ?? error}` }, 500);
       }
@@ -1343,34 +1569,62 @@ export function createConsoleAdminRoutes(ctx) {
       const body = await readBody();
       const configFile = path.join(ROOT, 'config.json');
       const file = readConfigObject(configFile);
-      const merged = { ...(file.social ?? {}), ...body };
-      for (const k of ['burstProbability', 'burstMaxMessages', 'followUpEnabled', 'followUpProbability', 'followUpDelayMinMs', 'followUpDelayMaxMs', 'followUpCooldownMs']) {
-        delete merged[k];
+      const prevSocial = (file.social && typeof file.social === 'object' && !Array.isArray(file.social)) ? file.social : {};
+      const numKeys = ['activeCheckMinMs', 'activeCheckMaxMs', 'activeReplyDelayMinMs', 'activeReplyDelayMaxMs', 'activeDurationMinMs', 'activeDurationMaxMs', 'idleWindowMs', 'idleRetryWaitMs', 'proactiveIdleThresholdMs', 'proactiveCheckMinMs', 'proactiveCheckMaxMs', 'maxReplyChars', 'burstIntervalMinMs', 'burstIntervalMaxMs', 'longGapMinMs', 'longGapMaxMs'];
+      const probKeys = ['triggerProbability', 'idleRetryProbability', 'proactiveProbability', 'skipProbability', 'surrenderProbability', 'longGapProbability'];
+      const boolKeys = ['enabled', 'activeDurationEnabled', 'proactiveEnabled', 'burstEnabled'];
+      const allowedKeys = new Set([...numKeys, ...probKeys, ...boolKeys, 'contextWindow', 'mustReplyKeywords']);
+      const merged = {};
+      for (const [k, v] of Object.entries(prevSocial)) {
+        if (allowedKeys.has(k)) merged[k] = v;
       }
-      for (const k of ['triggerProbability', 'activeCheckMinMs', 'activeCheckMaxMs', 'activeReplyDelayMinMs', 'activeReplyDelayMaxMs', 'activeDurationMinMs', 'activeDurationMaxMs', 'idleWindowMs', 'idleRetryProbability', 'idleRetryWaitMs', 'proactiveIdleThresholdMs', 'proactiveCheckMinMs', 'proactiveCheckMaxMs', 'proactiveProbability', 'maxReplyChars', 'contextWindow', 'burstIntervalMinMs', 'burstIntervalMaxMs', 'longGapMinMs', 'longGapMaxMs']) {
-        if (merged[k] !== undefined) {
-          const n = Number(merged[k]);
-          if (Number.isFinite(n) && n >= 0) merged[k] = n;
+      if (body && typeof body === 'object' && !Array.isArray(body)) {
+        for (const k of numKeys) {
+          if (body[k] !== undefined) {
+            const n = Number(body[k]);
+            if (Number.isFinite(n) && n >= 0) merged[k] = n;
+          } else if (merged[k] !== undefined) {
+            const n = Number(merged[k]);
+            if (Number.isFinite(n) && n >= 0) merged[k] = n;
+            else delete merged[k];
+          }
         }
-      }
-      for (const k of ['burstIntervalMinMs', 'burstIntervalMaxMs', 'longGapMinMs', 'longGapMaxMs']) {
-        if (merged[k] !== undefined) merged[k] = Math.max(0, Number(merged[k]) || 0);
-      }
-      for (const k of ['triggerProbability', 'idleRetryProbability', 'proactiveProbability', 'skipProbability', 'surrenderProbability', 'longGapProbability']) {
-        if (merged[k] !== undefined) merged[k] = Math.min(1, Math.max(0, Number(merged[k])));
-      }
-      if (merged.contextWindow !== undefined) {
-        merged.contextWindow = Math.min(100, Math.max(1, Math.round(Number(merged.contextWindow))));
-      }
-      for (const k of ['activeDurationEnabled', 'proactiveEnabled', 'burstEnabled']) {
-        if (merged[k] !== undefined) merged[k] = Boolean(merged[k]);
+        for (const k of probKeys) {
+          const srcVal = body[k] !== undefined ? body[k] : merged[k];
+          if (srcVal !== undefined) {
+            const n = Number(srcVal);
+            if (Number.isFinite(n)) merged[k] = Math.min(1, Math.max(0, n));
+            else if (prevSocial[k] !== undefined && Number.isFinite(Number(prevSocial[k]))) {
+              merged[k] = Math.min(1, Math.max(0, Number(prevSocial[k])));
+            } else {
+              delete merged[k];
+            }
+          }
+        }
+        const rawWin = body.contextWindow !== undefined ? body.contextWindow : merged.contextWindow;
+        if (rawWin !== undefined) {
+          const n = Number(rawWin);
+          if (Number.isFinite(n)) {
+            merged.contextWindow = Math.min(100, Math.max(1, Math.round(n)));
+          } else if (prevSocial.contextWindow !== undefined && Number.isFinite(Number(prevSocial.contextWindow))) {
+            merged.contextWindow = Math.min(100, Math.max(1, Math.round(Number(prevSocial.contextWindow))));
+          } else {
+            delete merged.contextWindow;
+          }
+        }
+        for (const k of boolKeys) {
+          if (body[k] !== undefined) merged[k] = Boolean(body[k]);
+          else if (merged[k] !== undefined) merged[k] = Boolean(merged[k]);
+        }
+        if (Array.isArray(body.mustReplyKeywords)) {
+          merged.mustReplyKeywords = body.mustReplyKeywords.map(String);
+        }
       }
       for (const [minK, maxK] of [['activeCheckMinMs', 'activeCheckMaxMs'], ['activeReplyDelayMinMs', 'activeReplyDelayMaxMs'], ['activeDurationMinMs', 'activeDurationMaxMs'], ['proactiveCheckMinMs', 'proactiveCheckMaxMs'], ['burstIntervalMinMs', 'burstIntervalMaxMs'], ['longGapMinMs', 'longGapMaxMs']]) {
         if (merged[minK] !== undefined && merged[maxK] !== undefined && Number(merged[minK]) > Number(merged[maxK])) {
           [merged[minK], merged[maxK]] = [merged[maxK], merged[minK]];
         }
       }
-      if (Array.isArray(body.mustReplyKeywords)) merged.mustReplyKeywords = body.mustReplyKeywords.map(String);
       file.social = merged;
       atomicWriteJson(configFile, file);
       cfg.social = { ...cfg.social, ...merged };
@@ -1474,13 +1728,16 @@ export function createConsoleAdminRoutes(ctx) {
     if (req.method === 'POST' && url.pathname === '/api/restart') {
       if (process.env.QQ_CAT_SIDECAR_MODE && url.searchParams.get('recycle') !== '1') {
         try { ctx.saveState(); } catch {}
-        try { ctx.saveSocialV2State(); } catch {}
+        try { ctx.saveSocialV2State({ immediate: true }); } catch {}
         try {
           const fresh = readConfigObject(path.join(ROOT, 'config.json'));
           if (fresh.onebot) {
             cfg.onebot = normalizeOneBotConfig(fresh.onebot);
             await bot.reconfigure(cfg.onebot);
             ctx.onebotHealth.connected = Boolean(bot.isConnected);
+          }
+          if (fresh.onebot?.launcher !== undefined || fresh.onebotLauncher !== undefined) {
+            cfg.onebotLauncher = normalizeOneBotLauncherConfig(fresh.onebot?.launcher ?? fresh.onebotLauncher ?? cfg.onebotLauncher);
           }
           if (fresh.bilibili) {
             cfg.bilibili = normalizeBiliConfig(fresh.bilibili);
@@ -1497,8 +1754,10 @@ export function createConsoleAdminRoutes(ctx) {
       setTimeout(async () => {
         log('控制台：重启桥接');
         try { await ctx.onebotLauncher?.stop?.(); } catch {}
+        try { await ctx.wechatLauncher?.stop?.(); } catch {}
+        try { ctx.wechatBot?.close?.(); } catch {}
         try { ctx.saveState(); } catch (error) { log('重启前保存会话映射失败:', error?.message ?? error); }
-        try { ctx.saveSocialV2State(); } catch (error) { log('重启前保存二代会话状态失败:', error?.message ?? error); }
+        try { ctx.saveSocialV2State({ immediate: true }); } catch (error) { log('重启前保存二代会话状态失败:', error?.message ?? error); }
         ctx.releaseLock();
         process.exit(0);
       }, 500);
@@ -1567,6 +1826,75 @@ export function createConsoleAdminRoutes(ctx) {
       const snap = cs.regenerateSchedule();
       log?.(`控制台：已重新生成今日生活日程 (${snap.schedule?.dateStr || ''})`);
       sendJson({ ok: true, ...snap });
+      return true;
+    }
+
+    // ── AGY 每日日程管理接口（仅控制台管理员） ──────────────────────────────
+    if (url.pathname.startsWith('/api/agy-schedule/')) {
+      if (req.headers['x-agent-token'] || req.headers['x-agent-call'] !== undefined) {
+        sendJson({ ok: false, error: '该接口仅控制台管理员可用' }, 403);
+        return true;
+      }
+      const sch = ctx.agyDailySchedule;
+      if (!sch) {
+        sendJson({ ok: false, error: 'AGY 每日日程引擎尚未初始化' }, 503);
+        return true;
+      }
+      if (req.method === 'GET' && url.pathname === '/api/agy-schedule/status') {
+        const nowSlot = sch.getCurrentSlot();
+        const tmrDate = getBeijingParts(Date.now(), 1).dateStr;
+        const tomorrow = sch.getDay(tmrDate);
+        const cfgObj = sch.getConfig();
+        sendJson({
+          ok: true,
+          config: cfgObj,
+          today: nowSlot.day,
+          tomorrow,
+          currentSlot: nowSlot.current,
+          timeStr: nowSlot.timeStr,
+          recentDays: sch.listRecentDays(7).map((d) => ({ date: d.date, weekday: d.weekday, dayTypeName: d.dayTypeName })),
+        });
+        return true;
+      }
+      if (req.method === 'POST' && url.pathname === '/api/agy-schedule/config') {
+        const body = await readBody();
+        const incoming = (body && typeof body.config === 'object' && body.config) ? body.config : body;
+        const next = sch.updateConfig(incoming || {});
+        log?.(`控制台：已更新 AGY 每日日程配置 (enabled=${next.enabled}, linkImageStudio=${next.linkImageStudio}, generateHour=${next.generateHour})`);
+        sendJson({ ok: true, config: next });
+        return true;
+      }
+      if (req.method === 'POST' && url.pathname === '/api/agy-schedule/generate') {
+        try {
+          const body = await readBody();
+          const dayArg = String(body?.day || 'today').trim().toLowerCase();
+          const dateStr = /^\d{4}-\d{2}-\d{2}$/.test(dayArg)
+            ? dayArg
+            : getBeijingParts(Date.now(), dayArg === 'tomorrow' ? 1 : 0).dateStr;
+          const generated = await sch.generateDay({
+            dateStr,
+            specialRequest: String(body?.specialRequest || '').trim(),
+            dayTypeId: String(body?.dayTypeId || '').trim(),
+            force: true,
+          });
+          sendJson({ ok: true, date: dateStr, day: generated });
+        } catch (err) {
+          sendJson({ ok: false, error: err?.message ?? String(err) }, 400, { safeError: true });
+        }
+        return true;
+      }
+      if (req.method === 'POST' && url.pathname === '/api/agy-schedule/save-day') {
+        try {
+          const body = await readBody();
+          const saved = sch.saveDay(body?.date, body || {});
+          log?.(`控制台：已保存 ${saved.date} 手动编辑日程`);
+          sendJson({ ok: true, day: saved });
+        } catch (err) {
+          sendJson({ ok: false, error: err?.message ?? String(err) }, 400, { safeError: true });
+        }
+        return true;
+      }
+      sendJson({ ok: false, error: '未知的日程管理接口' }, 404);
       return true;
     }
 

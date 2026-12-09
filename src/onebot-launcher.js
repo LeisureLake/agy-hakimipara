@@ -209,15 +209,19 @@ export function createOneBotLauncher({
 
     manualStop = false;
     lastError = '';
+    const quoteWinCmdArg = (s) => `"${String(s).replace(/"/g, '""')}"`;
     const argv = parseLaunchArgs(cfg.args);
     const isWinBatch = process.platform === 'win32' && /\.(?:bat|cmd)$/i.test(cfg.executablePath);
-    const spawnBin = isWinBatch ? 'cmd.exe' : cfg.executablePath;
-    const spawnArgs = isWinBatch ? ['/d', '/s', '/c', cfg.executablePath, ...argv] : argv;
+    const spawnBin = isWinBatch ? (process.env.ComSpec || 'cmd.exe') : cfg.executablePath;
+    const spawnArgs = isWinBatch
+      ? ['/d', '/s', '/c', `"${[cfg.executablePath, ...argv].map(quoteWinCmdArg).join(' ')}"`]
+      : argv;
 
     const proc = spawnImpl(spawnBin, spawnArgs, {
       cwd: workDir,
       stdio: ['ignore', 'pipe', 'pipe'],
       windowsHide: true,
+      ...(isWinBatch ? { windowsVerbatimArguments: true } : {}),
     });
     child = proc;
     startedAt = Date.now();

@@ -63,6 +63,37 @@ function parseEmbeddedIpv4(h) {
   return null;
 }
 
+function expandIpv6Groups(rawIp) {
+  let clean = String(rawIp || '').toLowerCase().replace(/^\[|\]$/g, '');
+  const zoneIdx = clean.indexOf('%');
+  if (zoneIdx >= 0) clean = clean.slice(0, zoneIdx);
+  if (!clean.includes(':')) return null;
+  // 若末尾是 dotted IPv4，转换为最后两组 16-bit hex
+  const dotted = clean.match(/^(.*:)(\d+\.\d+\.\d+\.\d+)$/);
+  if (dotted) {
+    const octets = dotted[2].split('.').map(Number);
+    if (octets.length !== 4 || octets.some((n) => !Number.isInteger(n) || n < 0 || n > 255)) return null;
+    const hi = ((octets[0] << 8) | octets[1]).toString(16);
+    const lo = ((octets[2] << 8) | octets[3]).toString(16);
+    clean = `${dotted[1]}${hi}:${lo}`;
+  }
+  const halves = clean.split('::');
+  if (halves.length > 2) return null;
+  const left = halves[0] ? halves[0].split(':').filter(Boolean) : [];
+  const right = halves.length === 2 && halves[1] ? halves[1].split(':').filter(Boolean) : [];
+  const missing = 8 - (left.length + right.length);
+  if (halves.length === 1 && missing !== 0) return null;
+  if (halves.length === 2 && missing < 0) return null;
+  const full = [...left, ...Array(Math.max(0, missing)).fill('0'), ...right];
+  if (full.length !== 8) return null;
+  const nums = [];
+  for (const g of full) {
+    if (!/^[0-9a-f]{1,4}$/i.test(g)) return null;
+    nums.push(parseInt(g, 16));
+  }
+  return nums;
+}
+
 export function isPrivateIp(ip) {
   let h = String(ip || '').toLowerCase().replace(/^\[|\]$/g, '');
   const family = net.isIP(h);
@@ -99,9 +130,13 @@ export function isPrivateIp(ip) {
     if (embedded) return isPrivateIp(embedded);
     if (h.startsWith('2001:db8')) return true;
     if (h.startsWith('2001:2:') || h.startsWith('2001:10:') || h.startsWith('2001:20:')) return true;
-    const sixth4 = h.match(/^2002:([0-9a-f]{1,4}):([0-9a-f]{1,4}):/i);
-    if (sixth4) {
-      const num = (parseInt(sixth4[1], 16) << 16) + parseInt(sixth4[2], 16);
+    const groups = expandIpv6Groups(h);
+    if (!groups) return true;
+    // Teredo 隧道 (2001::/32)：可封装任意内网地址或反射，禁止公网抓取
+    if (groups[0] === 0x2001 && groups[1] === 0x0000) return true;
+    // 6to4 隧道 (2002::/16)：无论是否经过 RFC 5952 零压缩，展开后精准提取内嵌 IPv4
+    if (groups[0] === 0x2002) {
+      const num = (groups[1] << 16) + groups[2];
       const ipv4 = `${(num >>> 24) & 255}.${(num >>> 16) & 255}.${(num >>> 8) & 255}.${num & 255}`;
       if (isPrivateIp(ipv4)) return true;
     }
@@ -162,6 +197,16 @@ async function resolveViaDoh(hostname) {
       }
       if (ips.length > 0) {
         const addresses = ips.map((address) => ({ address, family: 4 }));
+        if (dohCache.size >= 500) {
+          for (const [k, v] of dohCache.entries()) {
+            if (v.expiresAt <= now) dohCache.delete(k);
+          }
+          while (dohCache.size >= 500) {
+            const oldestKey = dohCache.keys().next().value;
+            if (oldestKey === undefined) break;
+            dohCache.delete(oldestKey);
+          }
+        }
         dohCache.set(hostname, { expiresAt: now + DOH_CACHE_TTL_MS, addresses });
         return addresses;
       }
@@ -256,25 +301,31 @@ function validateLimit(value, name) {
  * 返回 `{ok:true,result}` 或 `{ok:false,error,retryable}`；retryable 只标记网络层失败
  * （连接失败/超时/正文中断），大小与图片签名等策略性拒绝不重试。
  */
-function attemptOnce(url, address, limit, binary, budgetMs) {
+function attemptOnce(url, address, limit, binary, headerBudgetMs, totalBudgetMs = headerBudgetMs) {
   return new Promise((resolve) => {
+    const attemptStartedAt = Date.now();
     let settled = false;
     let req;
     let response;
+    let timer = null;
+    const armTimer = (ms) => {
+      if (timer) clearTimeout(timer);
+      timer = setTimeout(() => {
+        const error = new Error(`请求超时：${url.hostname}`);
+        fail(error, true);
+        req?.destroy(error);
+        response?.destroy();
+      }, Math.max(500, ms));
+    };
     const settle = (outcome) => {
       if (settled) return;
       settled = true;
-      clearTimeout(timer);
+      if (timer) clearTimeout(timer);
       resolve(outcome);
     };
     const fail = (error, retryable) => settle({ ok: false, error, retryable: retryable === true });
     const done = (result) => settle({ ok: true, result });
-    const timer = setTimeout(() => {
-      const error = new Error(`请求超时：${url.hostname}`);
-      fail(error, true);
-      req?.destroy(error);
-      response?.destroy();
-    }, budgetMs);
+    armTimer(headerBudgetMs);
     const mod = url.protocol === 'https:' ? https : http;
     const hostname = url.hostname.replace(/^\[|\]$/g, '');
     try {
@@ -291,9 +342,13 @@ function attemptOnce(url, address, limit, binary, budgetMs) {
         },
         servername: url.protocol === 'https:' && !net.isIP(hostname) ? hostname : undefined,
         rejectUnauthorized: url.protocol === 'https:',
-        timeout: budgetMs,
+        timeout: headerBudgetMs,
       }, (res) => {
         response = res;
+        // 收到响应头说明建连成功，改用剩余总预算完成正文下载，避免多 IP 站点在响应流阶段被 8s 建连预算重复腰斩
+        const bodyBudgetMs = Math.max(1000, totalBudgetMs - (Date.now() - attemptStartedAt));
+        armTimer(bodyBudgetMs);
+        try { req.setTimeout?.(bodyBudgetMs); } catch {}
         res.on('error', (error) => fail(error, true));
         res.on('aborted', () => fail(new Error('响应体读取中断'), true));
         res.on('close', () => {
@@ -372,10 +427,10 @@ async function requestOnce(url, addresses, limit, binary = false) {
   for (let i = 0; i < attempts; i += 1) {
     const remaining = deadline - Date.now();
     if (remaining <= 250) break;
-    const budget = list.length === 1
-      ? REQUEST_TIMEOUT_MS
+    const headerBudget = list.length === 1
+      ? remaining
       : Math.min(ATTEMPT_TIMEOUT_MS, remaining);
-    const outcome = await attemptOnce(url, list[i], limit, binary, budget);
+    const outcome = await attemptOnce(url, list[i], limit, binary, headerBudget, remaining);
     if (outcome.ok) return outcome.result;
     lastError = outcome.error;
     if (!outcome.retryable) throw outcome.error;

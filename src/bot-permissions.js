@@ -90,7 +90,11 @@ export function normalizeBotPermissions(raw = {}) {
   const groups = {};
   const rawGroups = src.groups && typeof src.groups === 'object' && !Array.isArray(src.groups) ? src.groups : {};
   for (const [gid, gVal] of Object.entries(rawGroups)) {
-    const cleanGid = String(gid || '').replace(/\D/g, '');
+    const rawStr = String(gid || '').trim();
+    const platM = /^(qq|wechat):(?:group:)?(\d+)$/i.exec(rawStr);
+    const cleanGid = platM
+      ? `${platM[1].toLowerCase()}:${platM[2]}`
+      : rawStr.replace(/\D/g, '');
     if (!cleanGid) continue;
     const picked = pickActionMap(gVal, {});
     if (Object.keys(picked).length > 0) groups[cleanGid] = picked;
@@ -113,6 +117,7 @@ export function createBotPermissionsManager({ stateDir = '', atomicWriteJson = n
   let config = normalizeBotPermissions({});
   const lastPokeByGroup = new Map(); // scopeKey -> ts
   const imageCountBySession = new Map(); // sessionKey -> number
+  const turnEpochBySession = new Map(); // sessionKey -> monotonic turn epoch
 
   function load() {
     if (!filePath || !fs.existsSync(filePath)) return;
@@ -157,8 +162,13 @@ export function createBotPermissionsManager({ stateDir = '', atomicWriteJson = n
     return getConfig();
   }
 
-  function resolveActionAllowed(action, actorRole = 'autonomous', groupId = '') {
+  function resolveActionAllowed(action, actorRole = 'autonomous', groupId = '', platform = '') {
+    const cleanPlat = String(platform || '').trim().toLowerCase();
     const gid = String(groupId || '').replace(/\D/g, '');
+    const platGid = cleanPlat && gid ? `${cleanPlat}:${gid}` : '';
+    if (platGid && config.groups[platGid] && typeof config.groups[platGid][action] === 'boolean') {
+      return { allowed: config.groups[platGid][action], source: `group:${platGid}` };
+    }
     if (gid && config.groups[gid] && typeof config.groups[gid][action] === 'boolean') {
       return { allowed: config.groups[gid][action], source: `group:${gid}` };
     }
@@ -170,9 +180,32 @@ export function createBotPermissionsManager({ stateDir = '', atomicWriteJson = n
     return { allowed: gVal, source: 'global' };
   }
 
+  function canonicalScopeKey(sessionKey = '', groupId = '') {
+    const raw = String(sessionKey || '').trim();
+    const m = /^(?:(qq|wechat):)?(group|private):0*(\d{1,20})$/i.exec(raw);
+    if (m) {
+      const idNum = Number(m[3]);
+      if (Number.isSafeInteger(idNum) && idNum > 0) {
+        const prefix = m[1] ? `${m[1].toLowerCase()}:` : '';
+        return `${prefix}${m[2].toLowerCase()}:${idNum}`;
+      }
+    }
+    if (raw) return raw;
+    const gid = String(groupId || '').replace(/\D/g, '').replace(/^0+(?=\d)/, '');
+    return gid ? `group:${gid}` : 'global';
+  }
+
   function resetTurnCounters(sessionKey) {
-    if (sessionKey) imageCountBySession.delete(String(sessionKey));
-    else imageCountBySession.clear();
+    if (sessionKey) {
+      const k = canonicalScopeKey(sessionKey);
+      imageCountBySession.delete(k);
+      turnEpochBySession.set(k, (turnEpochBySession.get(k) || 0) + 1);
+    } else {
+      imageCountBySession.clear();
+      for (const k of turnEpochBySession.keys()) {
+        turnEpochBySession.set(k, (turnEpochBySession.get(k) || 0) + 1);
+      }
+    }
   }
 
   function evaluate({
@@ -187,7 +220,8 @@ export function createBotPermissionsManager({ stateDir = '', atomicWriteJson = n
     if (!PERMISSION_ACTIONS.includes(action)) {
       return { allowed: true, source: 'unknown_action' };
     }
-    const base = resolveActionAllowed(action, actorRole, groupId);
+    const platMatch = /^(qq|wechat):/i.exec(String(sessionKey || '').trim());
+    const base = resolveActionAllowed(action, actorRole, groupId, platMatch ? platMatch[1].toLowerCase() : '');
     if (!base.allowed) {
       return {
         allowed: false,
@@ -204,7 +238,7 @@ export function createBotPermissionsManager({ stateDir = '', atomicWriteJson = n
       };
     }
 
-    const scopeKey = sessionKey || (groupId ? `group:${String(groupId).replace(/\D/g, '')}` : 'global');
+    const scopeKey = canonicalScopeKey(sessionKey, groupId);
 
     if (action === 'sendPoke' && config.limits.pokeCooldownSec > 0) {
       const lastTs = lastPokeByGroup.get(scopeKey) || 0;
@@ -229,16 +263,48 @@ export function createBotPermissionsManager({ stateDir = '', atomicWriteJson = n
           reason: `本轮发图已达权限上限（${used}/${config.limits.maxImagesPerTurn}）`,
         };
       }
-      if (commit) imageCountBySession.set(scopeKey, used + 1);
+      if (commit) {
+        imageCountBySession.set(scopeKey, used + 1);
+        const turnEpoch = turnEpochBySession.get(scopeKey) || 0;
+        return {
+          allowed: true,
+          source: base.source,
+          reservation: { scopeKey, turnEpoch, released: false },
+        };
+      }
     }
 
     return { allowed: true, source: base.source };
+  }
+
+  function releaseImageQuota({ groupId = '', sessionKey = '', reservation = null } = {}) {
+    if (reservation && typeof reservation === 'object') {
+      if (reservation.released) return imageCountBySession.get(reservation.scopeKey) || 0;
+      const curEpoch = turnEpochBySession.get(reservation.scopeKey) || 0;
+      if (reservation.turnEpoch !== curEpoch) return imageCountBySession.get(reservation.scopeKey) || 0;
+      reservation.released = true;
+      const used = imageCountBySession.get(reservation.scopeKey) || 0;
+      const next = Math.max(0, used - 1);
+      if (next <= 0) imageCountBySession.delete(reservation.scopeKey);
+      else imageCountBySession.set(reservation.scopeKey, next);
+      return next;
+    }
+    const scopeKey = canonicalScopeKey(sessionKey, groupId);
+    const used = imageCountBySession.get(scopeKey) || 0;
+    const next = Math.max(0, used - 1);
+    if (next <= 0) {
+      imageCountBySession.delete(scopeKey);
+    } else {
+      imageCountBySession.set(scopeKey, next);
+    }
+    return next;
   }
 
   return {
     getConfig,
     updateConfig,
     evaluate,
+    releaseImageQuota,
     resetTurnCounters,
     resolveActionAllowed,
   };

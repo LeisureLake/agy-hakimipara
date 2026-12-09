@@ -75,9 +75,10 @@ export function isFactCheckSessionAllowed(sessionKey, config = DEFAULT_FACT_CHEC
   const k = String(sessionKey || '').trim();
   if (!k) return false;
   if (!cfg.allowGroups.length) return true;
-  if (k.startsWith('group:')) {
-    const gid = k.slice('group:'.length);
-    return cfg.allowGroups.includes(gid);
+  const m = /^(?:(?:qq|wechat):)?group:(\d+)$/i.exec(k);
+  if (m) {
+    const gid = m[1];
+    return cfg.allowGroups.includes(gid) || cfg.allowGroups.includes(k);
   }
   return false;
 }

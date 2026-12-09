@@ -137,7 +137,7 @@ test('quota_error_hidden: 识别上游 429/鉴权/熔断/超时且不误伤正�
 
   const bridgeSrc = fs.readFileSync(new URL('../src/bridge.js', import.meta.url), 'utf8');
   assert.ok(
-    /if\s*\(\s*key\.startsWith\('group:'\)\s*\|\|\s*isUpstreamQuotaOrAuthError\(detailStr\)\s*\)\s*return false;/.test(bridgeSrc),
+    /if\s*\(\s*(?:key\.startsWith\('group:'\)|isGroupSessionKey\(key\))\s*\|\|\s*isUpstreamQuotaOrAuthError\(detailStr\)\s*\)\s*return false;/.test(bridgeSrc),
     'reportTurnFailure 必须对群聊和上游配额/鉴权报错返回 false 阻止透传到 QQ',
   );
 });

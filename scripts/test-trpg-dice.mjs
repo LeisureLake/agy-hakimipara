@@ -24,6 +24,12 @@ function runSyncTests() {
   const rAdv = rollDiceExpression('2d20kh1');
   assert.ok(rAdv.total >= 1 && rAdv.total <= 20);
 
+  const rKeepShort = rollDiceExpression('4d6k3');
+  assert.ok(rKeepShort.total >= 3 && rKeepShort.total <= 18);
+
+  const rSingleD = rollDiceExpression('d');
+  assert.ok(rSingleD.total >= 1 && rSingleD.total <= 100);
+
   const rRep = rollDiceExpression('3#1d6');
   assert.equal(rRep.repeat, 3);
   assert.equal(rRep.total.length, 3);
@@ -46,6 +52,10 @@ function runSyncTests() {
   assert.equal(judgeCoc7(70, 50, 'coc7').tier, 'fail');
   assert.equal(judgeCoc7(98, 40, 'coc7').tier, 'fumble');
   assert.equal(judgeCoc7(100, 90, 'coc7').tier, 'fumble');
+  assert.equal(judgeCoc7(97, 80, 'coc7-2').tier, 'fumble');
+  assert.equal(judgeCoc7(4, 2, 'coc7-3').tier, 'crit_success');
+  assert.equal(judgeCoc7(5, 50, 'coc7-4').tier, 'extreme');
+  assert.equal(judgeCoc7(96, 80, 'coc7-4').tier, 'fumble');
 
   // 3. 配置归一化与群组隔离
   const cfgDefault = normalizeTrpgConfig({});
@@ -156,6 +166,131 @@ async function runStoreAndRoutesTests() {
     });
     assert.equal(agentAdj.status, 200);
     assert.equal(agentAdj.data.after, 9);
+
+    // 4. 无空格连写 + 防误触 + 主流骰娘新指令测试（学习 SealDice / Dice! / DSH）
+    // 4a) 防误触普通英文单词与多点前缀
+    for (const nonCmd of ['.readme', '.com', '.txt', '.start', '.script', '.time', '.link', '..ra力量60', '。']) {
+      assert.equal(
+        handleTrpgCommand({ text: nonCmd, sessionKey: 'group:1001', userId: '102', senderName: '测试员', store, config: cfg }).handled,
+        false,
+        `不应误触非指令文本: ${nonCmd}`,
+      );
+    }
+
+    // 4b) 无空格 .st 录卡与 .st del 删除属性
+    const stCompact = handleTrpgCommand({ text: '.st力量60hp14san65侦查70', sessionKey: 'group:1001', userId: '102', senderName: '怀瑾', store, config: cfg });
+    assert.equal(stCompact.handled, true);
+    assert.equal(store.getSheet('group:1001', '102')?.attrs?.str, 60);
+    assert.equal(store.getSheet('group:1001', '102')?.attrs?.hp, 14);
+    assert.equal(store.getSheet('group:1001', '102')?.attrs?.san, 65);
+    assert.equal(store.getSheet('group:1001', '102')?.attrs?.['侦查'], 70);
+
+    // 4c) .ra/.rc 无空格检定：.ra力量60、.ra力量、.ra力量60推门、.rastr60、.ra困难侦查、.ra极难力量60、.ra侦查+10
+    const raNoSpaceVal = handleTrpgCommand({ text: '.ra力量60', sessionKey: 'group:1001', userId: '102', senderName: '怀瑾', store, config: cfg });
+    assert.equal(raNoSpaceVal.handled, true);
+    assert.match(raNoSpaceVal.publicReply, /进行「力量」检定.*1d100=\d+ \/ 60 →/);
+
+    const raNoSpaceSheet = handleTrpgCommand({ text: '.ra力量', sessionKey: 'group:1001', userId: '102', senderName: '怀瑾', store, config: cfg });
+    assert.equal(raNoSpaceSheet.handled, true);
+    assert.match(raNoSpaceSheet.publicReply, /进行「力量」检定.*\/ 60 →/);
+
+    const raNoSpaceReason = handleTrpgCommand({ text: '.ra力量60推门', sessionKey: 'group:1001', userId: '102', senderName: '怀瑾', store, config: cfg });
+    assert.equal(raNoSpaceReason.handled, true);
+    assert.ok(raNoSpaceReason.publicReply.includes('（推门）'));
+    assert.ok(raNoSpaceReason.publicReply.includes('/ 60'));
+
+    const raAscii = handleTrpgCommand({ text: '.rastr60', sessionKey: 'group:1001', userId: '102', senderName: '怀瑾', store, config: cfg });
+    assert.equal(raAscii.handled, true);
+    assert.match(raAscii.publicReply, /进行「str」检定.*\/ 60 →/);
+
+    const raHard = handleTrpgCommand({ text: '.ra困难侦查', sessionKey: 'group:1001', userId: '102', senderName: '怀瑾', store, config: cfg });
+    assert.equal(raHard.handled, true);
+    assert.ok(raHard.publicReply.includes('35(困难,原70)'));
+
+    const raExtreme = handleTrpgCommand({ text: '.ra极难力量60', sessionKey: 'group:1001', userId: '102', senderName: '怀瑾', store, config: cfg });
+    assert.equal(raExtreme.handled, true);
+    assert.ok(raExtreme.publicReply.includes('12(极难,原60)'));
+
+    const raMod = handleTrpgCommand({ text: '.ra侦查+10', sessionKey: 'group:1001', userId: '102', senderName: '怀瑾', store, config: cfg });
+    assert.equal(raMod.handled, true);
+    assert.ok(raMod.publicReply.includes('/ 80(70+10)'));
+
+    // 4d) 奖惩骰检定 .rab/.rap/.ra b/p、多重检定 3#、暗骰检定 .rah/.rch
+    const raBonus = handleTrpgCommand({ text: '.rab侦查', sessionKey: 'group:1001', userId: '102', senderName: '怀瑾', store, config: cfg });
+    assert.equal(raBonus.handled, true);
+    assert.ok(raBonus.publicReply.includes('奖励骰(1)'));
+
+    const raPenalty = handleTrpgCommand({ text: '.rap2力量60', sessionKey: 'group:1001', userId: '102', senderName: '怀瑾', store, config: cfg });
+    assert.equal(raPenalty.handled, true);
+    assert.ok(raPenalty.publicReply.includes('惩罚骰(2)'));
+
+    const raMulti = handleTrpgCommand({ text: '.ra3#力量60', sessionKey: 'group:1001', userId: '102', senderName: '怀瑾', store, config: cfg });
+    assert.equal(raMulti.handled, true);
+    assert.ok(raMulti.publicReply.includes('#1:') && raMulti.publicReply.includes('#3:'));
+
+    const raHidden = handleTrpgCommand({ text: '.rah侦查', sessionKey: 'group:1001', userId: '102', senderName: '怀瑾', store, config: cfg });
+    assert.equal(raHidden.handled, true);
+    assert.ok(raHidden.publicReply.includes('暗检定'));
+    assert.ok(raHidden.privateReply && raHidden.privateReply.includes('1d100=') && raHidden.privateReply.includes('/ 70'));
+
+    // 4e) 无空格 .r / .rd / .sc / .coc / .dnd / .ri / .st del
+    const rNoSpace = handleTrpgCommand({ text: '.r1d6+2伤害', sessionKey: 'group:1001', userId: '102', senderName: '怀瑾', store, config: cfg });
+    assert.equal(rNoSpace.handled, true);
+    assert.ok(rNoSpace.publicReply.includes('伤害') && rNoSpace.publicReply.includes('1d6+2'));
+
+    const rdCompact = handleTrpgCommand({ text: '.rd100', sessionKey: 'group:1001', userId: '102', senderName: '怀瑾', store, config: cfg });
+    assert.equal(rdCompact.handled, true);
+    assert.ok(rdCompact.publicReply.includes('d100'));
+
+    const scCompact = handleTrpgCommand({ text: '.sc1/1d6', sessionKey: 'group:1001', userId: '102', senderName: '怀瑾', store, config: cfg });
+    assert.equal(scCompact.handled, true);
+    assert.match(scCompact.publicReply, /SAN：65 → \d+/);
+
+    const coc2 = handleTrpgCommand({ text: '.coc2', sessionKey: 'group:1001', userId: '102', senderName: '怀瑾', store, config: cfg });
+    assert.equal(coc2.handled, true);
+    assert.ok(coc2.publicReply.includes('#1') && coc2.publicReply.includes('#2') && coc2.publicReply.includes('DB:') && coc2.publicReply.includes('MOV:'));
+
+    const dnd2 = handleTrpgCommand({ text: '.dnd2', sessionKey: 'group:1001', userId: '102', senderName: '怀瑾', store, config: cfg });
+    assert.equal(dnd2.handled, true);
+    assert.ok(dnd2.publicReply.includes('#1') && dnd2.publicReply.includes('#2'));
+
+    const riCompact = handleTrpgCommand({ text: '.ri+3哥布林', sessionKey: 'group:1001', userId: '102', senderName: '怀瑾', store, config: cfg });
+    assert.equal(riCompact.handled, true);
+    assert.ok(riCompact.publicReply.includes('哥布林') && riCompact.publicReply.includes('+3'));
+
+    const stDel = handleTrpgCommand({ text: '.st del 力量', sessionKey: 'group:1001', userId: '102', senderName: '怀瑾', store, config: cfg });
+    assert.equal(stDel.handled, true);
+    assert.equal(store.getSheet('group:1001', '102')?.attrs?.str, undefined);
+
+    // 4f) .ti / .li / .en / .setcoc / .nn
+    const ti = handleTrpgCommand({ text: '.ti', sessionKey: 'group:1001', userId: '102', senderName: '怀瑾', store, config: cfg });
+    assert.equal(ti.handled, true);
+    assert.ok(ti.publicReply.includes('即时疯狂发作'));
+
+    const li = handleTrpgCommand({ text: '.li', sessionKey: 'group:1001', userId: '102', senderName: '怀瑾', store, config: cfg });
+    assert.equal(li.handled, true);
+    assert.ok(li.publicReply.includes('总结性疯狂症状'));
+
+    const en = handleTrpgCommand({ text: '.en侦查', sessionKey: 'group:1001', userId: '102', senderName: '怀瑾', store, config: cfg });
+    assert.equal(en.handled, true);
+    assert.match(en.publicReply, /成长检定：1d100=\d+ \/ 当前 70/);
+
+    const setcocDet = handleTrpgCommand({ text: '.setcoc details', sessionKey: 'group:1001', userId: '102', senderName: '怀瑾', store, config: cfg });
+    assert.equal(setcocDet.handled, true);
+    assert.ok(setcocDet.publicReply.includes('房规说明'));
+
+    const setcoc3 = handleTrpgCommand({ text: '.setcoc 3', sessionKey: 'group:1001', userId: '102', senderName: '怀瑾', store, config: cfg });
+    assert.equal(setcoc3.handled, true);
+    const storeReloaded2 = createTrpgStore(tmpDir);
+    assert.equal(storeReloaded2.getRoomRule('group:1001'), 'coc7-3');
+
+    const nnSet = handleTrpgCommand({ text: '.nn 亚瑟', sessionKey: 'group:1001', userId: '102', senderName: '怀瑾', store, config: cfg });
+    assert.equal(nnSet.handled, true);
+    const raWithNn = handleTrpgCommand({ text: '.ra侦查', sessionKey: 'group:1001', userId: '102', senderName: '怀瑾', store, config: cfg });
+    assert.ok(raWithNn.publicReply.includes('亚瑟'), '设置 .nn 后播报应优先使用角色名');
+    handleTrpgCommand({ text: '.nn clr', sessionKey: 'group:1001', userId: '102', senderName: '怀瑾', store, config: cfg });
+    const raAfterNnClr = handleTrpgCommand({ text: '.ra侦查', sessionKey: 'group:1001', userId: '102', senderName: '怀瑾', store, config: cfg });
+    assert.ok(raAfterNnClr.publicReply.includes('怀瑾'), '清除 .nn 后应恢复原本昵称');
 
     console.log('PASS: TRPG dice engine, CoC7 judgement, persistent sheets/initiative & routes tests');
   } finally {

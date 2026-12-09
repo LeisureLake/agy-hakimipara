@@ -239,7 +239,8 @@ function scoreKeepPriority(entry) {
  * 按 MD5 与 dHash 汉明距离聚类检测重复表情包。
  */
 export function findDuplicateStickers(entries = [], { maxDistance = 6 } = {}) {
-  const threshold = Math.min(16, Math.max(0, Math.round(Number(maxDistance) ?? 6)));
+  const parsedDist = Number(maxDistance);
+  const threshold = Math.min(16, Math.max(0, Math.round(Number.isFinite(parsedDist) ? parsedDist : 6)));
   const list = Array.isArray(entries) ? entries.filter((e) => e && e.id) : [];
   const sorted = [...list].sort((a, b) => scoreKeepPriority(b) - scoreKeepPriority(a));
 
@@ -331,7 +332,8 @@ export function importStickerBatch({
   fs.mkdirSync(targetDir, { recursive: true });
 
   const inputList = Array.isArray(files) ? files.slice(0, MAX_IMPORT_FILES) : [];
-  const threshold = Math.min(16, Math.max(0, Math.round(Number(maxDistance) ?? 6)));
+  const parsedDist = Number(maxDistance);
+  const threshold = Math.min(16, Math.max(0, Math.round(Number.isFinite(parsedDist) ? parsedDist : 6)));
   const pool = [...(Array.isArray(existingEntries) ? existingEntries : [])];
 
   const imported = [];

@@ -51,8 +51,15 @@ const ALLOWED_TOOL_PREFIXES = [
   'mcp__agy-hakimipara_onebot-host__',
   'mcp_agy-hakimipara_web-search-safe_',
   'mcp__agy-hakimipara_web-search-safe__',
+  'mcp_antigravity-qq-cat_onebot_',
+  'mcp__antigravity-qq-cat_onebot__',
+  'mcp_antigravity-qq-cat_onebot-host_',
+  'mcp__antigravity-qq-cat_onebot-host__',
+  'mcp_antigravity-qq-cat_web-search-safe_',
+  'mcp__antigravity-qq-cat_web-search-safe__',
   'qq_',
   'bili_',
+  'douyin_',
 ];
 
 const ALLOWED_EXACT_TOOLS = new Set([
@@ -112,7 +119,7 @@ const SCHEMA_READ_TOOLS = new Set([
   'read_file',
 ]);
 
-const ALLOWED_SCHEMA_REL_RE = /^(?:qq-cat-runtime_|agy-hakimipara_)?(onebot|onebot-host|web-search-safe)\/[^/\\]+\.(json|md)$/i;
+const ALLOWED_SCHEMA_REL_RE = /^(?:qq-cat-runtime_|agy-hakimipara_|antigravity-qq-cat_)?(onebot|onebot-host|web-search-safe)\/[^/\\]+\.(json|md)$/i;
 
 function isAllowedMcpSchemaPath(rawPath) {
   if (typeof rawPath !== 'string') return false;
@@ -275,6 +282,12 @@ export function decide(payload) {
 
   if (toolName === 'generate_image') {
     const imgPaths = args.ImagePaths ?? args.imagePaths ?? args.image_paths;
+    if (imgPaths !== undefined && imgPaths !== null && !Array.isArray(imgPaths)) {
+      return {
+        decision: 'deny',
+        reason: 'QQ 聊天安全边界：generate_image 参考图参数格式无效（必须为路径数组）。',
+      };
+    }
     if (Array.isArray(imgPaths) && imgPaths.length > 0) {
       for (const p of imgPaths) {
         if (!isAllowedGenerateImageRef(p)) {

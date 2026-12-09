@@ -731,26 +731,33 @@ document.getElementById('openExternalBrowser').addEventListener('click', async f
         notifyOwnerChk.checked = r.notifyOwnerQQ === true;
       }
       const rem = r.remote || {};
-      const remDisp = rem.displayVersion || fmtVer(rem.version);
+      const remDisp = rem.displayVersion ? rem.displayVersion : (rem.version ? fmtVer(rem.version) : '');
+      const remVerLabel = remDisp ? `v${remDisp}` : '未知版本';
       const locDisp = r.local?.displayVersion || fmtVer(r.local?.version);
-      remoteVerEl.textContent = `v${remDisp}${rem.shortSha ? ' · ' + rem.shortSha : ''}`;
+      remoteVerEl.textContent = `${remVerLabel}${rem.shortSha ? ' · ' + rem.shortSha : ''}`;
       const remBits = [];
       if (rem.commitMessage) remBits.push(rem.commitMessage);
       if (rem.commitDate) remBits.push(new Date(rem.commitDate).toLocaleString('zh-CN', { hour12: false }));
       remoteMetaEl.textContent = remBits.join(' ｜ ') || rem.repo || '';
 
       if (r.hasUpdate) {
-        currentRemoteUpdateKey = `v${remDisp}@${rem.shortSha || ''}`;
+        currentRemoteUpdateKey = `${remDisp ? `v${remDisp}` : 'commit'}@${rem.shortSha || ''}`;
         openBtn.classList.add('has-update');
         badgeDot.hidden = false;
-        btnLabel.textContent = r.versionBump ? `⬆ 发现新版 v${remDisp}` : `⬆ 发现更新 v${remDisp}`;
-        applyBtn.textContent = `🚀 立即升级至 v${remDisp} 并热重启`;
+        btnLabel.textContent = remDisp
+          ? (r.versionBump ? `⬆ 发现新版 v${remDisp}` : `⬆ 发现更新 v${remDisp}`)
+          : `⬆ 发现更新 (${rem.shortSha || '新提交'})`;
+        applyBtn.textContent = remDisp
+          ? `🚀 立即升级至 v${remDisp} 并热重启`
+          : '🚀 立即升级至最新版本并热重启';
         if (bannerEl) {
           const isDismissed = readDismissedUpdateKey() === currentRemoteUpdateKey;
           if (bannerTitleEl) {
-            bannerTitleEl.textContent = r.versionBump
-              ? `🚀 发现插件新版本 v${remDisp}（当前本机 v${locDisp}）`
-              : `🔔 发现 v${remDisp} 新补丁（${rem.shortSha || '最新提交'}）`;
+            bannerTitleEl.textContent = remDisp
+              ? (r.versionBump
+                ? `🚀 发现插件新版本 v${remDisp}（当前本机 v${locDisp}）`
+                : `🔔 发现 v${remDisp} 新补丁（${rem.shortSha || '最新提交'}）`)
+              : `🔔 发现新提交（${rem.shortSha || '最新提交'}）`;
           }
           if (bannerDescEl) {
             const summary = rem.commitMessage ? `更新内容：${rem.commitMessage}` : '点击右侧按钮即可一键无损热更新';
@@ -760,13 +767,17 @@ document.getElementById('openExternalBrowser').addEventListener('click', async f
           bannerEl.hidden = isDismissed;
           if (!isDismissed && lastToastedUpdateKey !== currentRemoteUpdateKey && typeof showConsoleToast === 'function') {
             lastToastedUpdateKey = currentRemoteUpdateKey;
-            showConsoleToast(`🚀 发现插件新版本 v${remDisp}，点击顶部横幅或右上角按钮即可一键热更新！`);
+            showConsoleToast(remDisp
+              ? `🚀 发现插件新版本 v${remDisp}，点击顶部横幅或右上角按钮即可一键热更新！`
+              : `🚀 发现 GitHub 新提交 (${rem.shortSha || '最新'})，点击顶部横幅或右上角按钮即可一键热更新！`);
           }
         }
         if (!silent) {
-          statusMsgEl.textContent = r.versionBump
-            ? `🔔 发现新版本 v${remDisp}：${rem.commitMessage || '点击右侧按钮即可一键无损升级'}`
-            : `🔔 发现 v${remDisp} 新补丁 (${rem.shortSha || ''})：${rem.commitMessage || '点击右侧按钮即可一键无损升级'}`;
+          statusMsgEl.textContent = remDisp
+            ? (r.versionBump
+              ? `🔔 发现新版本 v${remDisp}：${rem.commitMessage || '点击右侧按钮即可一键无损升级'}`
+              : `🔔 发现 v${remDisp} 新补丁 (${rem.shortSha || ''})：${rem.commitMessage || '点击右侧按钮即可一键无损升级'}`)
+            : `🔔 发现新提交 (${rem.shortSha || ''})：${rem.commitMessage || '点击右侧按钮即可一键无损升级'}`;
           statusMsgEl.className = 'meta ok';
         }
       } else {
@@ -999,7 +1010,19 @@ async function runPeriodicConsolePoll() {
   if (document.hidden || pollBusy) return;
   pollBusy = true;
   try {
-    const tasks = [refresh(), refreshSessions(), refreshPending(), refreshSocialStatus(), refreshSlang()];
+    const tasks = [refresh(), refreshSocialStatus()];
+    if (currentConsolePage === 'overview' && typeof refreshOverviewLivePreview === 'function') {
+      tasks.push(refreshOverviewLivePreview());
+    }
+    if (currentConsolePage === 'overview' || currentConsolePage === 'sessions' || currentConsolePage === 'live') {
+      tasks.push(refreshSessions());
+    }
+    if ((currentConsolePage === 'overview' || currentConsolePage === 'sessions') && document.getElementById('pendingList')) {
+      tasks.push(refreshPending());
+    }
+    if (currentConsolePage === 'slang' && typeof refreshSlang === 'function') {
+      tasks.push(refreshSlang());
+    }
     if (currentConsolePage === 'persona') tasks.push(refreshRoles());
     if (currentConsolePage === 'bilibili' && typeof refreshBiliAdmin === 'function') tasks.push(refreshBiliAdmin({ fillForm: false }));
     await Promise.allSettled(tasks);
@@ -1297,6 +1320,118 @@ document.getElementById('cgCompactAllBtn')?.addEventListener('click', async func
 
 
 // ── 热插拔扩展插件 & 表情包批量运维面板（operations 页签）────────────────────
+const extExpandedIds = new Set();
+
+function renderExtensionDetailRow(ext) {
+  const id = esc(ext.id);
+  const settings = Array.isArray(ext.settings) ? ext.settings : [];
+  const cfg = ext.config && typeof ext.config === 'object' ? ext.config : {};
+  const secretMap = ext.secretConfigured && typeof ext.secretConfigured === 'object' ? ext.secretConfigured : {};
+  const actions = Array.isArray(ext.actions) ? ext.actions : [];
+  const cmds = Array.isArray(ext.commands) ? ext.commands : [];
+
+  let settingsHtml = '';
+  if (settings.length > 0) {
+    const fieldsHtml = settings.map((s) => {
+      const k = esc(s.key);
+      const val = cfg[s.key];
+      const fieldId = `ext_cfg_${id}_${k}`;
+      const descHtml = s.description ? `<div class="meta" style="margin-top:2px">${esc(s.description)}</div>` : '';
+      if (s.type === 'boolean') {
+        return `<div style="display:flex;align-items:center;justify-content:space-between;gap:10px;padding:6px 8px;border-radius:8px;background:var(--surface)">
+          <div><label for="${fieldId}" style="margin:0;cursor:pointer;font-weight:500">${esc(s.label)}</label>${descHtml}</div>
+          <input type="checkbox" id="${fieldId}" data-ext-field="${k}" data-ext-type="boolean" style="width:auto"${val === true ? ' checked' : ''}>
+        </div>`;
+      }
+      if (s.type === 'select') {
+        const optsHtml = (Array.isArray(s.options) ? s.options : []).map((o) => {
+          const ov = String(o.value ?? '');
+          return `<option value="${esc(ov)}"${String(val ?? '') === ov ? ' selected' : ''}>${esc(o.label ?? ov)}</option>`;
+        }).join('');
+        return `<div style="padding:6px 8px;border-radius:8px;background:var(--surface)">
+          <label for="${fieldId}" style="font-size:12px;font-weight:500">${esc(s.label)}</label>
+          <select id="${fieldId}" data-ext-field="${k}" data-ext-type="select" style="margin-top:4px;width:100%">${optsHtml}</select>
+          ${descHtml}
+        </div>`;
+      }
+      if (s.type === 'textarea') {
+        return `<div style="padding:6px 8px;border-radius:8px;background:var(--surface);grid-column:1 / -1">
+          <label for="${fieldId}" style="font-size:12px;font-weight:500">${esc(s.label)}</label>
+          <textarea id="${fieldId}" data-ext-field="${k}" data-ext-type="textarea" rows="3" placeholder="${esc(s.placeholder || '')}" style="margin-top:4px;width:100%">${esc(val ?? '')}</textarea>
+          ${descHtml}
+        </div>`;
+      }
+      if (s.type === 'number') {
+        const minAttr = s.min !== undefined ? ` min="${esc(s.min)}"` : '';
+        const maxAttr = s.max !== undefined ? ` max="${esc(s.max)}"` : '';
+        const stepAttr = s.step !== undefined ? ` step="${esc(s.step)}"` : '';
+        return `<div style="padding:6px 8px;border-radius:8px;background:var(--surface)">
+          <label for="${fieldId}" style="font-size:12px;font-weight:500">${esc(s.label)}</label>
+          <input type="number" id="${fieldId}" data-ext-field="${k}" data-ext-type="number" value="${esc(val ?? 0)}"${minAttr}${maxAttr}${stepAttr} style="margin-top:4px;width:100%">
+          ${descHtml}
+        </div>`;
+      }
+      const isSecret = s.type === 'password' || s.secret === true;
+      const ph = isSecret && secretMap[s.key]
+        ? '已配置密钥（留空则保持不变）'
+        : (s.placeholder || (isSecret ? '输入密钥/Token…' : ''));
+      return `<div style="padding:6px 8px;border-radius:8px;background:var(--surface)">
+        <label for="${fieldId}" style="font-size:12px;font-weight:500">${esc(s.label)}${isSecret && secretMap[s.key] ? ' <span class="pill g" style="font-size:10px">已配</span>' : ''}</label>
+        <input type="${isSecret ? 'password' : 'text'}" id="${fieldId}" data-ext-field="${k}" data-ext-type="${isSecret ? 'password' : 'text'}" value="${isSecret ? '' : esc(val ?? '')}" placeholder="${esc(ph)}" autocomplete="off" style="margin-top:4px;width:100%">
+        ${descHtml}
+      </div>`;
+    }).join('');
+    settingsHtml = `
+      <div style="margin-bottom:10px">
+        <div class="row" style="justify-content:space-between;align-items:center;margin-bottom:6px">
+          <strong style="font-size:12.5px">⚙️ 插件设置（实时生效）</strong>
+          <div class="row" style="gap:6px">
+            <button type="button" class="small primary" data-ext-save-cfg="${id}">💾 保存设置</button>
+          </div>
+        </div>
+        <div style="display:grid;grid-template-columns:repeat(auto-fill,minmax(220px,1fr));gap:8px" data-ext-form="${id}">${fieldsHtml}</div>
+      </div>`;
+  } else {
+    const rawJsonText = JSON.stringify(cfg || {}, null, 2);
+    settingsHtml = `
+      <div style="margin-bottom:10px">
+        <div class="row" style="justify-content:space-between;align-items:center;margin-bottom:6px">
+          <strong style="font-size:12.5px">⚙️ 自定义 JSON 配置（该扩展未声明可视化字段，可直接编辑持久化配置）</strong>
+          <button type="button" class="small primary" data-ext-save-json="${id}">💾 保存 JSON 配置</button>
+        </div>
+        <textarea rows="4" data-ext-json-input="${id}" spellcheck="false" style="width:100%;font-family:ui-monospace,Consolas,monospace;font-size:12px">${esc(rawJsonText)}</textarea>
+      </div>`;
+  }
+
+  const actionsHtml = actions.length > 0
+    ? `<div style="margin-bottom:10px">
+        <div style="font-size:12.5px;font-weight:600;margin-bottom:6px">⚡ 快捷调试动作</div>
+        <div class="row" style="gap:6px;flex-wrap:wrap">
+          ${actions.map((a) => `<button type="button" class="small" data-ext-action="${id}" data-ext-action-id="${esc(a.id)}" title="${esc(a.description || a.id)}">${esc(a.label || a.id)}</button>`).join('')}
+        </div>
+      </div>`
+    : '';
+
+  const cmdHtml = cmds.length > 0
+    ? `<div>
+        <div style="font-size:12.5px;font-weight:600;margin-bottom:6px">🧪 试跑斜杠命令</div>
+        <div class="row" style="gap:6px;flex-wrap:wrap;align-items:center">
+          <input type="text" data-ext-test-input="${id}" value="${esc(cmds[0])}" placeholder="输入测试指令，例如 ${esc(cmds[0])} 参数" style="flex:1;min-width:200px">
+          <button type="button" class="small" data-ext-test-run="${id}">▶ 试跑</button>
+        </div>
+      </div>`
+    : '';
+
+  return `<tr class="ext-detail-row" data-ext-detail="${id}">
+    <td colspan="6" style="padding:10px 12px;background:var(--surface-sunken)">
+      ${settingsHtml}
+      ${actionsHtml}
+      ${cmdHtml}
+      <div class="meta" data-ext-debug-out="${id}" style="margin-top:8px;white-space:pre-wrap;word-break:break-word"></div>
+    </td>
+  </tr>`;
+}
+
 function renderExtensionsTable(data) {
   const listEl = document.getElementById('extList');
   const dirEl = document.getElementById('extDirHint');
@@ -1314,22 +1449,39 @@ function renderExtensionsTable(data) {
     const caps = [
       ...(ext.commands || []).map((c) => `<code>${esc(c)}</code>`),
       ...(ext.hooks || []).map((h) => `<span class="pill b">${esc(h)}</span>`),
+      ...(ext.actions || []).length ? [`<span class="pill">${ext.actions.length} 动作</span>`] : [],
+      ...(ext.settings || []).length ? [`<span class="pill">${ext.settings.length} 配置项</span>`] : [],
     ].join(' ') || '<span class="meta">无</span>';
     const stateBadge = ext.loadFailed
       ? '<span class="pill r">加载失败</span>'
       : (ext.enabled ? '<span class="pill g">已启用</span>' : '<span class="pill y">已停用</span>');
     const statLine = `命中 ${Number(ext.hitCount) || 0} · 异常 ${Number(ext.errorCount) || 0}`
       + (ext.lastError ? `<div class="meta err">${esc(ext.lastError)}</div>` : '');
+    const expanded = extExpandedIds.has(ext.id);
     html += '<tr>'
       + `<td><b>${esc(ext.name)}</b> <code style="font-size:11px">${esc(ext.id)}</code><div class="meta">${esc(ext.description || ext.fileName || '')}</div></td>`
       + `<td>${esc(ext.version || '1.0.0')}</td>`
       + `<td>${caps}</td>`
       + `<td>${stateBadge}</td>`
       + `<td class="meta">${statLine}</td>`
-      + `<td><button type="button" class="small" data-ext-toggle="${esc(ext.id)}" data-ext-next="${ext.enabled ? '0' : '1'}" ${ext.loadFailed ? 'disabled' : ''}>${ext.enabled ? '停用' : '启用'}</button></td>`
+      + `<td style="white-space:nowrap"><div class="row" style="gap:6px;flex-wrap:nowrap">`
+      + `<button type="button" class="small${expanded ? ' primary' : ''}" data-ext-expand="${esc(ext.id)}" ${ext.loadFailed ? 'disabled' : ''}>${expanded ? '收起' : '⚙️ 设置/调试'}</button>`
+      + `<button type="button" class="small" data-ext-toggle="${esc(ext.id)}" data-ext-next="${ext.enabled ? '0' : '1'}" ${ext.loadFailed ? 'disabled' : ''}>${ext.enabled ? '停用' : '启用'}</button>`
+      + `</div></td>`
       + '</tr>';
+    if (expanded && !ext.loadFailed) {
+      html += renderExtensionDetailRow(ext);
+    }
   }
   listEl.innerHTML = html + '</table>';
+
+  listEl.querySelectorAll('[data-ext-expand]').forEach((btn) => btn.addEventListener('click', () => {
+    const id = btn.dataset.extExpand;
+    if (extExpandedIds.has(id)) extExpandedIds.delete(id);
+    else extExpandedIds.add(id);
+    renderExtensionsTable(data);
+  }));
+
   listEl.querySelectorAll('[data-ext-toggle]').forEach((btn) => btn.addEventListener('click', async () => {
     const id = btn.dataset.extToggle;
     const enabled = btn.dataset.extNext === '1';
@@ -1341,6 +1493,117 @@ function renderExtensionsTable(data) {
         showConsoleToast(`扩展 ${id} 已${enabled ? '启用' : '停用'}`);
       } else {
         uiAlert('❌ ' + (r?.error || '操作失败'));
+      }
+    } finally {
+      btn.disabled = false;
+    }
+  }));
+
+  listEl.querySelectorAll('[data-ext-save-cfg]').forEach((btn) => btn.addEventListener('click', async () => {
+    const id = btn.dataset.extSaveCfg;
+    const form = listEl.querySelector(`[data-ext-form="${CSS.escape(id)}"]`);
+    const outEl = listEl.querySelector(`[data-ext-debug-out="${CSS.escape(id)}"]`);
+    if (!form) return;
+    const patch = {};
+    form.querySelectorAll('[data-ext-field]').forEach((el) => {
+      const k = el.dataset.extField;
+      const t = el.dataset.extType;
+      if (t === 'boolean') patch[k] = Boolean(el.checked);
+      else if (t === 'number') patch[k] = Number(el.value);
+      else if (t === 'password') {
+        const s = String(el.value || '').trim();
+        if (s) patch[k] = s;
+      } else {
+        patch[k] = el.value;
+      }
+    });
+    btn.disabled = true;
+    try {
+      const r = await api('/api/extensions/config', 'POST', { id, config: patch });
+      if (r?.ok) {
+        renderExtensionsTable(r);
+        showConsoleToast(r.hookError ? `⚠️ 设置已保存，但回调报错：${r.hookError}` : `✅ 扩展 ${id} 设置已保存并生效`);
+      } else if (outEl) {
+        outEl.textContent = '❌ ' + (r?.error || '保存失败');
+        outEl.className = 'meta err';
+      }
+    } finally {
+      btn.disabled = false;
+    }
+  }));
+
+  listEl.querySelectorAll('[data-ext-save-json]').forEach((btn) => btn.addEventListener('click', async () => {
+    const id = btn.dataset.extSaveJson;
+    const ta = listEl.querySelector(`[data-ext-json-input="${CSS.escape(id)}"]`);
+    const outEl = listEl.querySelector(`[data-ext-debug-out="${CSS.escape(id)}"]`);
+    if (!ta) return;
+    let parsed;
+    try {
+      parsed = JSON.parse(ta.value || '{}');
+    } catch (err) {
+      if (outEl) { outEl.textContent = '❌ JSON 格式无效：' + (err?.message ?? err); outEl.className = 'meta err'; }
+      return;
+    }
+    if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) {
+      if (outEl) { outEl.textContent = '❌ 配置顶层必须是 JSON 对象 {...}'; outEl.className = 'meta err'; }
+      return;
+    }
+    btn.disabled = true;
+    try {
+      const r = await api('/api/extensions/config', 'POST', { id, config: parsed, replaceAll: true });
+      if (r?.ok) {
+        renderExtensionsTable(r);
+        showConsoleToast(`✅ 扩展 ${id} JSON 配置已保存`);
+      } else if (outEl) {
+        outEl.textContent = '❌ ' + (r?.error || '保存失败');
+        outEl.className = 'meta err';
+      }
+    } finally {
+      btn.disabled = false;
+    }
+  }));
+
+  listEl.querySelectorAll('[data-ext-action]').forEach((btn) => btn.addEventListener('click', async () => {
+    const id = btn.dataset.extAction;
+    const action = btn.dataset.extActionId;
+    const outEl = listEl.querySelector(`[data-ext-debug-out="${CSS.escape(id)}"]`);
+    btn.disabled = true;
+    if (outEl) { outEl.textContent = `正在执行 ${action}…`; outEl.className = 'meta'; }
+    try {
+      const r = await api('/api/extensions/action', 'POST', { id, action });
+      if (outEl) {
+        const resultText = typeof r?.result === 'string' ? r.result : JSON.stringify(r?.result ?? null, null, 2);
+        if (r?.ok) {
+          outEl.textContent = `✅ 动作「${action}」(${r.elapsedMs ?? 0}ms)：\n${resultText}`;
+          outEl.className = 'meta ok';
+        } else {
+          outEl.textContent = `❌ 动作「${action}」失败：${r?.error || '未知错误'}`;
+          outEl.className = 'meta err';
+        }
+      }
+    } finally {
+      btn.disabled = false;
+    }
+  }));
+
+  listEl.querySelectorAll('[data-ext-test-run]').forEach((btn) => btn.addEventListener('click', async () => {
+    const id = btn.dataset.extTestRun;
+    const inp = listEl.querySelector(`[data-ext-test-input="${CSS.escape(id)}"]`);
+    const outEl = listEl.querySelector(`[data-ext-debug-out="${CSS.escape(id)}"]`);
+    const text = inp?.value?.trim() || '';
+    if (!text) return;
+    btn.disabled = true;
+    if (outEl) { outEl.textContent = `正在试跑 ${text}…`; outEl.className = 'meta'; }
+    try {
+      const r = await api('/api/extensions/test-command', 'POST', { id, text });
+      if (outEl) {
+        if (r?.ok) {
+          outEl.textContent = `✅ 试跑成功 (${r.elapsedMs ?? 0}ms · handled=${Boolean(r.handled)})：\n${r.reply || JSON.stringify(r.rawResult ?? null)}`;
+          outEl.className = 'meta ok';
+        } else {
+          outEl.textContent = `❌ 试跑失败：${r?.error || '未知错误'}`;
+          outEl.className = 'meta err';
+        }
       }
     } finally {
       btn.disabled = false;
@@ -1399,6 +1662,7 @@ async function uploadStickerBatchFiles(fileList) {
           + (skippedHtml ? `<ul style="margin:6px 0 0 18px;font-size:12px">${skippedHtml}</ul>` : '');
       }
       showConsoleToast(`成功入库 ${r.importedCount} 张表情包`);
+      if (typeof loadStickerManager === 'function') void loadStickerManager({ page: 1 });
     } else if (outEl) {
       outEl.innerHTML = `<span class="meta err">❌ ${esc(r?.error || '入库失败')}</span>`;
     }
@@ -1427,6 +1691,7 @@ async function runStickerDedup(dryRun) {
         + `</div>`
         + (groupsHtml ? `<ul style="margin:6px 0 0 18px;font-size:12px">${groupsHtml}</ul>` : '');
     }
+    if (!dryRun && r.removedCount > 0 && typeof loadStickerManager === 'function') void loadStickerManager();
   } catch (err) {
     if (outEl) outEl.innerHTML = `<span class="meta err">❌ ${esc(err?.message ?? err)}</span>`;
   }
@@ -1466,6 +1731,7 @@ document.getElementById('stickerAutoTagBtn')?.addEventListener('click', async fu
           + (sample ? `<ul style="margin:6px 0 0 18px;font-size:12px">${sample}</ul>` : '');
       }
       showConsoleToast(`已自动打标 ${r.updatedCount} 条表情`);
+      if (r.updatedCount > 0 && typeof loadStickerManager === 'function') void loadStickerManager();
     } else if (outEl) {
       outEl.innerHTML = `<span class="meta err">❌ ${esc(r?.error || '自动打标失败')}</span>`;
     }
@@ -1531,3 +1797,891 @@ document.getElementById('stickerAutoTagBtn')?.addEventListener('click', async fu
     void copyGroupId(this);
   });
 })();
+
+// ── 全量表情可视化管理面板 (Issue #9) ─────────────────────────────────────────
+let stickerMgrPage = 1;
+let stickerMgrReqSeq = 0;
+let stickerMgrLastData = null;
+const stickerMgrSelectedIds = new Set();
+let stickerMgrQueryTimer = null;
+
+function buildStickerImageSrc(id) {
+  const token = (typeof sidecarBoot !== 'undefined' && sidecarBoot && sidecarBoot.consoleToken)
+    || (typeof safeStorageGet === 'function' ? safeStorageGet('consoleToken') : '')
+    || '';
+  const q = new URLSearchParams({ id: String(id || '') });
+  if (token) q.set('token', token);
+  return `/api/stickers/image?${q.toString()}`;
+}
+
+function updateStickerSelBadge() {
+  const el = document.getElementById('stickerSelCount');
+  if (el) el.textContent = `已选 ${stickerMgrSelectedIds.size} 张`;
+}
+
+function renderStickerPackChips(data) {
+  const chipsEl = document.getElementById('stickerPackChips');
+  const packSel = document.getElementById('stickerFilterPack');
+  const packs = Array.isArray(data?.packs) ? data.packs : [];
+  if (packSel) {
+    const prev = packSel.value || 'all';
+    packSel.innerHTML = '<option value="all">全部分组</option>'
+      + packs.map((p) => `<option value="${esc(p.name)}">${esc(p.name)} (${p.enabled}/${p.total})</option>`).join('');
+    if ([...packSel.options].some((o) => o.value === prev)) packSel.value = prev;
+  }
+  if (!chipsEl) return;
+  if (!packs.length) {
+    chipsEl.innerHTML = '<span class="meta">暂无分组</span>';
+    return;
+  }
+  chipsEl.replaceChildren();
+  for (const p of packs) {
+    const btn = document.createElement('button');
+    btn.type = 'button';
+    btn.className = `small${p.packDisabled ? '' : ' primary'}`;
+    btn.title = p.packDisabled ? '点击启用整个分组' : '点击禁用整个分组（不改代码目录，热更新保留）';
+    btn.textContent = `${p.packDisabled ? '⏸ ' : '✅ '}${p.name} (${p.enabled}/${p.total})`;
+    btn.addEventListener('click', async () => {
+      btn.disabled = true;
+      try {
+        const r = await api('/api/stickers/batch-action', 'POST', {
+          action: 'togglePack',
+          pack: p.name,
+          enabled: p.packDisabled,
+        });
+        if (r?.ok) {
+          showConsoleToast(`${p.packDisabled ? '✅ 已启用' : '⏸ 已禁用'}分组「${p.name}」`);
+          await loadStickerManager();
+        } else {
+          showConsoleToast('❌ ' + (r?.error || '切换分组失败'));
+        }
+      } finally {
+        btn.disabled = false;
+      }
+    });
+    chipsEl.appendChild(btn);
+  }
+}
+
+function openStickerEditModal(item) {
+  const overlay = document.getElementById('stickerEditModalOverlay');
+  if (!overlay || !item) return;
+  overlay.dataset.editId = item.id;
+  overlay.dataset.origPack = item.pack || '';
+  overlay.dataset.origDesc = item.desc || '';
+  overlay.dataset.origLocalNote = item.localNote || '';
+  overlay.dataset.origTags = Array.isArray(item.tags) ? item.tags.join(', ') : '';
+  overlay.dataset.origUsage = item.usage || '';
+  const img = document.getElementById('stickerEditPreview');
+  if (img) img.src = buildStickerImageSrc(item.id);
+  const meta = document.getElementById('stickerEditMeta');
+  if (meta) {
+    const originName = item.origin === 'builtin' ? '内置表情' : (item.origin === 'user' ? '用户导入' : 'QQ 收藏');
+    meta.textContent = `${originName} · ${item.id} · 已用 ${Number(item.useCount) || 0} 次`;
+  }
+  const en = document.getElementById('stickerEditEnabled');
+  if (en) en.checked = item.disabled !== true;
+  const pk = document.getElementById('stickerEditPack');
+  if (pk) pk.value = item.pack || '';
+  const ds = document.getElementById('stickerEditDesc');
+  if (ds) ds.value = item.desc || '';
+  const ln = document.getElementById('stickerEditLocalNote');
+  if (ln) ln.value = item.localNote || '';
+  const tg = document.getElementById('stickerEditTags');
+  if (tg) tg.value = Array.isArray(item.tags) ? item.tags.join(', ') : '';
+  const us = document.getElementById('stickerEditUsage');
+  if (us) us.value = item.usage || '';
+  const resetBtn = document.getElementById('stickerEditResetBtn');
+  if (resetBtn) resetBtn.hidden = item.origin !== 'builtin';
+  overlay.classList.add('open');
+}
+
+function closeStickerEditModal() {
+  const overlay = document.getElementById('stickerEditModalOverlay');
+  if (!overlay) return;
+  overlay.classList.remove('open');
+  delete overlay.dataset.editId;
+  delete overlay.dataset.origPack;
+  delete overlay.dataset.origDesc;
+  delete overlay.dataset.origLocalNote;
+  delete overlay.dataset.origTags;
+  delete overlay.dataset.origUsage;
+}
+
+function renderStickerManageGrid(data) {
+  const grid = document.getElementById('stickerManageGrid');
+  const pager = document.getElementById('stickerManagePager');
+  const statsEl = document.getElementById('stickerManageStats');
+  if (!grid) return;
+
+  const st = data?.stats || {};
+  if (statsEl) {
+    const builtinOffHint = data?.includeBuiltinStickers === false ? ' · ⚠ 全局内置总开关当前已关闭' : '';
+    statsEl.textContent = `总计 ${st.total || 0} 张（启用 ${st.enabled || 0} / 禁用 ${st.disabled || 0} · 内置 ${st.builtin || 0} / 用户 ${st.user || 0} / QQ ${st.qq || 0}）${builtinOffHint}`;
+  }
+
+  const items = Array.isArray(data?.items) ? data.items : [];
+  if (!items.length) {
+    grid.innerHTML = '<div class="meta" style="grid-column:1/-1;padding:18px 0">当前筛选条件下没有匹配的表情</div>';
+  } else {
+    grid.replaceChildren();
+    for (const item of items) {
+      const card = document.createElement('div');
+      const isOff = item.effectiveDisabled === true;
+      card.style.cssText = `display:flex;flex-direction:column;gap:6px;padding:10px;border-radius:12px;border:1px solid var(--border-subtle);background:var(--surface-sunken);opacity:${isOff ? '0.62' : '1'}`;
+
+      const topRow = document.createElement('div');
+      topRow.style.cssText = 'display:flex;justify-content:space-between;align-items:center;gap:6px';
+      const chkLabel = document.createElement('label');
+      chkLabel.style.cssText = 'display:inline-flex;align-items:center;gap:5px;margin:0;cursor:pointer;font-size:11.5px';
+      const chk = document.createElement('input');
+      chk.type = 'checkbox';
+      chk.style.width = 'auto';
+      chk.checked = stickerMgrSelectedIds.has(item.id);
+      chk.addEventListener('change', () => {
+        if (chk.checked) stickerMgrSelectedIds.add(item.id);
+        else stickerMgrSelectedIds.delete(item.id);
+        updateStickerSelBadge();
+      });
+      const originLabel = item.origin === 'builtin' ? '内置' : (item.origin === 'user' ? '导入' : 'QQ');
+      chkLabel.append(chk, document.createTextNode(`${originLabel} · ${item.pack || '-'}`));
+
+      const statusBadge = document.createElement('span');
+      statusBadge.className = `pill ${isOff ? '' : 'g'}`;
+      statusBadge.style.fontSize = '11px';
+      statusBadge.textContent = item.packDisabled ? '组禁' : (item.disabled ? '已禁' : '启用');
+      topRow.append(chkLabel, statusBadge);
+
+      const imgBox = document.createElement('div');
+      imgBox.style.cssText = 'height:92px;display:flex;align-items:center;justify-content:center;background:var(--surface);border-radius:8px;overflow:hidden;cursor:pointer';
+      imgBox.title = '点击编辑此表情';
+      imgBox.addEventListener('click', () => openStickerEditModal(item));
+      const img = document.createElement('img');
+      img.loading = 'lazy';
+      img.src = buildStickerImageSrc(item.id);
+      img.alt = item.desc || item.id;
+      img.style.cssText = 'max-width:100%;max-height:88px;object-fit:contain';
+      imgBox.appendChild(img);
+
+      const title = document.createElement('div');
+      title.style.cssText = 'font-size:12px;font-weight:600;white-space:nowrap;overflow:hidden;text-overflow:ellipsis';
+      title.title = item.desc || item.localNote || item.id;
+      title.textContent = item.desc || item.localNote || item.id;
+
+      const sub = document.createElement('div');
+      sub.className = 'meta';
+      sub.style.cssText = 'font-size:11px;min-height:16px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis';
+      const tagTxt = Array.isArray(item.tags) && item.tags.length ? item.tags.slice(0, 4).join(' / ') : '无标签';
+      sub.textContent = `${tagTxt} · 用${Number(item.useCount) || 0}次`;
+
+      const ops = document.createElement('div');
+      ops.className = 'row';
+      ops.style.cssText = 'gap:4px;margin-top:auto';
+      const toggleBtn = document.createElement('button');
+      toggleBtn.type = 'button';
+      toggleBtn.className = 'small';
+      toggleBtn.textContent = item.disabled ? '▶ 启用' : '⏸ 禁用';
+      toggleBtn.addEventListener('click', async () => {
+        toggleBtn.disabled = true;
+        try {
+          const r = await api('/api/stickers/update', 'POST', { id: item.id, disabled: !item.disabled });
+          if (r?.ok) void loadStickerManager();
+          else showConsoleToast('❌ ' + (r?.error || '操作失败'));
+        } finally {
+          toggleBtn.disabled = false;
+        }
+      });
+      const editBtn = document.createElement('button');
+      editBtn.type = 'button';
+      editBtn.className = 'small';
+      editBtn.textContent = '✎ 编辑';
+      editBtn.addEventListener('click', () => openStickerEditModal(item));
+
+      const delBtn = document.createElement('button');
+      delBtn.type = 'button';
+      delBtn.className = 'small danger';
+      delBtn.textContent = item.origin === 'builtin' ? '🙈 隐藏' : '🗑';
+      delBtn.title = item.origin === 'builtin' ? '内置表情不可删源文件，点击转为持久化隐藏' : '删除此表情';
+      delBtn.addEventListener('click', async () => {
+        const msg = item.origin === 'builtin'
+          ? `确定隐藏内置表情「${item.desc || item.id}」吗？可在已禁用列表随时恢复，热更新不会丢失。`
+          : `确定删除表情「${item.desc || item.id}」吗？`;
+        if (!(await uiConfirm(msg))) return;
+        delBtn.disabled = true;
+        try {
+          const r = await api('/api/stickers/delete', 'POST', { id: item.id });
+          if (r?.ok) {
+            stickerMgrSelectedIds.delete(item.id);
+            showConsoleToast(r.message || '已处理该表情');
+            void loadStickerManager();
+          } else {
+            showConsoleToast('❌ ' + (r?.error || '删除失败'));
+          }
+        } finally {
+          delBtn.disabled = false;
+        }
+      });
+
+      ops.append(toggleBtn, editBtn, delBtn);
+      card.append(topRow, imgBox, title, sub, ops);
+      grid.appendChild(card);
+    }
+  }
+
+  if (pager) {
+    const page = Number(data?.page) || 1;
+    const totalPages = Number(data?.totalPages) || 1;
+    pager.innerHTML = `<span class="meta">当前筛选共 ${data?.total || 0} 条 · 第 ${page} / ${totalPages} 页</span>`
+      + '<div class="row" style="gap:6px">'
+      + `<button type="button" class="small" id="stickerPrevPageBtn"${page <= 1 ? ' disabled' : ''}>上一页</button>`
+      + `<button type="button" class="small" id="stickerNextPageBtn"${page >= totalPages ? ' disabled' : ''}>下一页</button>`
+      + '</div>';
+    document.getElementById('stickerPrevPageBtn')?.addEventListener('click', () => void loadStickerManager({ page: Math.max(1, page - 1) }));
+    document.getElementById('stickerNextPageBtn')?.addEventListener('click', () => void loadStickerManager({ page: Math.min(totalPages, page + 1) }));
+  }
+  updateStickerSelBadge();
+}
+
+async function loadStickerManager({ page } = {}) {
+  const grid = document.getElementById('stickerManageGrid');
+  if (!grid) return;
+  if (typeof page === 'number' && page >= 1) stickerMgrPage = page;
+  const seq = ++stickerMgrReqSeq;
+  const q = new URLSearchParams({
+    source: document.getElementById('stickerFilterSource')?.value || 'all',
+    pack: document.getElementById('stickerFilterPack')?.value || 'all',
+    status: document.getElementById('stickerFilterStatus')?.value || 'all',
+    query: (document.getElementById('stickerFilterQuery')?.value || '').trim(),
+    page: String(stickerMgrPage),
+    pageSize: '36',
+  });
+  try {
+    const r = await api(`/api/stickers/manage?${q.toString()}`);
+    if (seq !== stickerMgrReqSeq || !r?.ok) return;
+    stickerMgrLastData = r;
+    stickerMgrPage = r.page || 1;
+    renderStickerPackChips(r);
+    renderStickerManageGrid(r);
+  } catch (err) {
+    if (seq === stickerMgrReqSeq) {
+      grid.innerHTML = `<div class="meta err">加载表情库失败：${esc(err?.message ?? err)}</div>`;
+    }
+  }
+}
+
+document.getElementById('stickerManageRefreshBtn')?.addEventListener('click', () => void loadStickerManager());
+for (const id of ['stickerFilterSource', 'stickerFilterPack', 'stickerFilterStatus']) {
+  document.getElementById(id)?.addEventListener('change', () => void loadStickerManager({ page: 1 }));
+}
+document.getElementById('stickerFilterQuery')?.addEventListener('input', () => {
+  if (stickerMgrQueryTimer) clearTimeout(stickerMgrQueryTimer);
+  stickerMgrQueryTimer = setTimeout(() => void loadStickerManager({ page: 1 }), 220);
+});
+document.getElementById('stickerSelectAllBtn')?.addEventListener('click', () => {
+  for (const item of stickerMgrLastData?.items || []) stickerMgrSelectedIds.add(item.id);
+  if (stickerMgrLastData) renderStickerManageGrid(stickerMgrLastData);
+});
+document.getElementById('stickerClearSelBtn')?.addEventListener('click', () => {
+  stickerMgrSelectedIds.clear();
+  if (stickerMgrLastData) renderStickerManageGrid(stickerMgrLastData);
+});
+
+async function runStickerBatchManage(action, extra = {}) {
+  const ids = [...stickerMgrSelectedIds];
+  if (!ids.length) {
+    showConsoleToast('请先勾选至少一张表情');
+    return;
+  }
+  const r = await api('/api/stickers/batch-action', 'POST', { action, ids, ...extra });
+  if (r?.ok) {
+    if (action === 'delete') stickerMgrSelectedIds.clear();
+    showConsoleToast(`✅ 批量操作完成，共处理 ${r.changedCount || ids.length} 张`);
+    await loadStickerManager();
+  } else {
+    showConsoleToast('❌ ' + (r?.error || '批量操作失败'));
+  }
+}
+
+document.getElementById('stickerBatchEnableBtn')?.addEventListener('click', () => void runStickerBatchManage('enable'));
+document.getElementById('stickerBatchDisableBtn')?.addEventListener('click', () => void runStickerBatchManage('disable'));
+document.getElementById('stickerBatchPackBtn')?.addEventListener('click', async () => {
+  if (!stickerMgrSelectedIds.size) { showConsoleToast('请先勾选至少一张表情'); return; }
+  const pack = await uiPrompt('请输入目标分组名称（例如 custom / meme / favorite）：', { defaultValue: 'custom' });
+  if (pack && pack.trim()) void runStickerBatchManage('setPack', { pack: pack.trim() });
+});
+document.getElementById('stickerBatchDeleteBtn')?.addEventListener('click', async () => {
+  if (!stickerMgrSelectedIds.size) { showConsoleToast('请先勾选至少一张表情'); return; }
+  if (!(await uiConfirm(`确定批量处理已勾选的 ${stickerMgrSelectedIds.size} 张表情吗？用户导入/QQ 收藏将移除，内置表情将自动转为持久化禁用。`))) return;
+  void runStickerBatchManage('delete');
+});
+
+document.getElementById('stickerEditCancelBtn')?.addEventListener('click', closeStickerEditModal);
+document.getElementById('stickerEditModalOverlay')?.addEventListener('click', (ev) => {
+  if (ev.target === ev.currentTarget) closeStickerEditModal();
+});
+document.getElementById('stickerEditSaveBtn')?.addEventListener('click', async function () {
+  const overlay = document.getElementById('stickerEditModalOverlay');
+  const id = overlay?.dataset?.editId;
+  if (!id) return;
+  this.disabled = true;
+  try {
+    const patch = {
+      id,
+      disabled: !(document.getElementById('stickerEditEnabled')?.checked !== false),
+    };
+    const packVal = document.getElementById('stickerEditPack')?.value?.trim() ?? '';
+    const descVal = document.getElementById('stickerEditDesc')?.value ?? '';
+    const localNoteVal = document.getElementById('stickerEditLocalNote')?.value ?? '';
+    const tagsVal = document.getElementById('stickerEditTags')?.value ?? '';
+    const usageVal = document.getElementById('stickerEditUsage')?.value ?? '';
+    if (packVal && packVal !== (overlay.dataset.origPack ?? '')) patch.pack = packVal;
+    if (descVal !== (overlay.dataset.origDesc ?? '')) patch.desc = descVal;
+    if (localNoteVal !== (overlay.dataset.origLocalNote ?? '')) patch.localNote = localNoteVal;
+    if (tagsVal !== (overlay.dataset.origTags ?? '')) patch.tags = tagsVal;
+    if (usageVal !== (overlay.dataset.origUsage ?? '')) patch.usage = usageVal;
+    const r = await api('/api/stickers/update', 'POST', patch);
+    if (r?.ok) {
+      closeStickerEditModal();
+      showConsoleToast('✅ 表情信息已更新');
+      await loadStickerManager();
+    } else {
+      showConsoleToast('❌ ' + (r?.error || '保存失败'));
+    }
+  } finally {
+    this.disabled = false;
+  }
+});
+document.getElementById('stickerEditResetBtn')?.addEventListener('click', async function () {
+  const overlay = document.getElementById('stickerEditModalOverlay');
+  const id = overlay?.dataset?.editId;
+  if (!id) return;
+  this.disabled = true;
+  try {
+    const r = await api('/api/stickers/update', 'POST', { id, resetBuiltin: true });
+    if (r?.ok) {
+      closeStickerEditModal();
+      showConsoleToast('↩ 已恢复该内置表情默认设定并启用');
+      await loadStickerManager();
+    } else {
+      showConsoleToast('❌ ' + (r?.error || '恢复失败'));
+    }
+  } finally {
+    this.disabled = false;
+  }
+});
+
+// ── 颜文字发送开关与频率设置 ──────────────────────────────────────────────
+function syncKaomojiProbUi(rawVal) {
+  const enabled = document.getElementById('kaomojiEnabled')?.checked === true;
+  const n = Number(rawVal);
+  const prob = Number.isFinite(n) ? Math.min(1, Math.max(0, Math.round(n * 100) / 100)) : 0.3;
+  const slider = document.getElementById('kaomojiProbSlider');
+  const numInput = document.getElementById('kaomojiSendProb');
+  const hint = document.getElementById('kaomojiProbHint');
+  if (slider) {
+    slider.value = String(Math.round(prob * 100));
+    slider.disabled = !enabled;
+  }
+  if (numInput) {
+    numInput.value = String(prob);
+    numInput.disabled = !enabled;
+  }
+  if (hint) {
+    hint.textContent = enabled ? `${Math.round(prob * 100)}%` : '已关闭 (0%)';
+    hint.className = enabled ? 'pill g' : 'pill';
+  }
+}
+
+async function loadKaomojiConfig() {
+  const chk = document.getElementById('kaomojiEnabled');
+  if (!chk) return;
+  try {
+    const r = await api('/api/socialV2/config');
+    const km = r?.config?.kaomoji || {};
+    chk.checked = km.enabled === true;
+    syncKaomojiProbUi(km.sendProbability !== undefined ? km.sendProbability : 0.3);
+  } catch {}
+}
+
+async function saveKaomojiConfig(btnEl = null) {
+  const msgEl = document.getElementById('kaomojiSaveMsg');
+  if (btnEl) btnEl.disabled = true;
+  if (msgEl) { msgEl.textContent = '保存中…'; msgEl.className = 'meta'; }
+  try {
+    const enabled = document.getElementById('kaomojiEnabled')?.checked === true;
+    const rawProb = Number(document.getElementById('kaomojiSendProb')?.value);
+    const sendProbability = Number.isFinite(rawProb)
+      ? Math.min(1, Math.max(0, Math.round(rawProb * 100) / 100))
+      : 0.3;
+    const r = await api('/api/socialV2/config', 'POST', {
+      kaomoji: { enabled, sendProbability },
+    });
+    if (r?.ok) {
+      const saved = r.config?.kaomoji || { enabled, sendProbability };
+      const chk = document.getElementById('kaomojiEnabled');
+      if (chk) chk.checked = saved.enabled === true;
+      syncKaomojiProbUi(saved.sendProbability ?? sendProbability);
+      if (msgEl) {
+        msgEl.textContent = saved.enabled === true
+          ? `✅ 已保存（开启 · 频率 ${Math.round((saved.sendProbability ?? sendProbability) * 100)}%）`
+          : '✅ 已保存（已关闭颜文字）';
+        msgEl.className = 'meta ok';
+      }
+      showConsoleToast('✨ 颜文字设置已保存并热生效');
+    } else if (msgEl) {
+      msgEl.textContent = '❌ ' + (r?.error || '保存失败');
+      msgEl.className = 'meta err';
+    }
+  } catch (err) {
+    if (msgEl) {
+      msgEl.textContent = '❌ ' + (err?.message ?? err);
+      msgEl.className = 'meta err';
+    }
+  } finally {
+    if (btnEl) btnEl.disabled = false;
+  }
+}
+
+document.getElementById('kaomojiEnabled')?.addEventListener('change', () => {
+  syncKaomojiProbUi(document.getElementById('kaomojiSendProb')?.value);
+});
+document.getElementById('kaomojiProbSlider')?.addEventListener('input', function () {
+  const prob = Math.min(1, Math.max(0, Number(this.value) / 100));
+  syncKaomojiProbUi(prob);
+});
+document.getElementById('kaomojiSendProb')?.addEventListener('input', function () {
+  syncKaomojiProbUi(this.value);
+});
+document.getElementById('kaomojiSaveBtn')?.addEventListener('click', function () {
+  void saveKaomojiConfig(this);
+});
+
+// ── AGY 生图工作室：四分类参考库、主角自设图与工作室设置 ───────────────────────
+let refImagePendingDataUrl = '';
+let refImagePendingFileName = '';
+let refImageCurrentFilterCat = 'all';
+let refImageLastPayload = { items: [], total: 0, enabledCount: 0 };
+const refImageDataUrlCache = new Map();
+const REF_CAT_LABEL_MAP = {
+  character: '🧑 人物',
+  outfit: '👗 服饰',
+  scene: '🏞️ 场景',
+  prop: '🎒 道具',
+};
+
+function buildRefImageSrc(id) {
+  const token = (typeof sidecarBoot !== 'undefined' && sidecarBoot && sidecarBoot.consoleToken)
+    || (typeof safeStorageGet === 'function' ? safeStorageGet('consoleToken') : '')
+    || '';
+  const q = new URLSearchParams({ id: String(id || '') });
+  if (token) q.set('token', token);
+  return `/api/ref-images/image?${q.toString()}`;
+}
+
+function attachRefImageThumb(imgEl, id) {
+  if (!imgEl || !id) return;
+  const cached = refImageDataUrlCache.get(id);
+  if (cached) {
+    imgEl.src = cached;
+    return;
+  }
+  const loadViaApi = () => {
+    if (imgEl.dataset.fallbackTried === '1') return;
+    imgEl.dataset.fallbackTried = '1';
+    void api(`/api/ref-images/image?id=${encodeURIComponent(id)}&format=json`).then((r) => {
+      if (r?.ok && r.dataUrl) {
+        refImageDataUrlCache.set(id, r.dataUrl);
+        imgEl.src = r.dataUrl;
+      }
+    }).catch(() => {});
+  };
+  if (window.__CAT_MCP_APP__) {
+    loadViaApi();
+    return;
+  }
+  imgEl.addEventListener('error', loadViaApi, { once: true });
+  imgEl.src = buildRefImageSrc(id);
+}
+
+function readFileAsDataUrl(file) {
+  return new Promise((resolve, reject) => {
+    const reader = new FileReader();
+    reader.onload = () => resolve(String(reader.result || ''));
+    reader.onerror = () => reject(reader.error || new Error('读取文件失败'));
+    reader.readAsDataURL(file);
+  });
+}
+
+function syncRefCatTabUi() {
+  document.querySelectorAll('#refImageCatTabs [data-ref-cat]').forEach((btn) => {
+    const on = btn.dataset.refCat === refImageCurrentFilterCat;
+    btn.classList.toggle('primary', on);
+  });
+}
+
+function renderRefImages(items, stats = {}) {
+  const grid = document.getElementById('refImageGrid');
+  const statsEl = document.getElementById('refImageStats');
+  const allItems = Array.isArray(items) ? items : [];
+  refImageLastPayload = { items: allItems, total: stats.total ?? allItems.length, enabledCount: stats.enabledCount ?? 0 };
+  const selfItem = allItems.find((x) => x.isSelf === true);
+  if (statsEl) {
+    const total = Number(stats.total ?? allItems.length) || 0;
+    const enabledCount = Number(stats.enabledCount ?? 0) || 0;
+    statsEl.textContent = `共 ${total} 张 · 已启用 ${enabledCount}${selfItem ? ` · ⭐ 主角：${selfItem.name}` : ' · 主角：默认内置形象'}`;
+  }
+  syncRefCatTabUi();
+  if (!grid) return;
+  const list = refImageCurrentFilterCat === 'all'
+    ? allItems
+    : allItems.filter((x) => (x.category || 'character') === refImageCurrentFilterCat);
+  if (!list.length) {
+    grid.innerHTML = `<div class="meta" style="grid-column:1/-1;padding:10px 0">${allItems.length ? '当前分类下暂无参考图' : '暂无本地画图参考图，在上方选图并填写触发标签即可启用自动参考。'}</div>`;
+    return;
+  }
+  grid.replaceChildren();
+  for (const item of list) {
+    const card = document.createElement('div');
+    const isOff = item.enabled === false || item.missing === true;
+    const isSelf = item.isSelf === true;
+    card.style.cssText = `display:flex;flex-direction:column;gap:6px;padding:10px;border-radius:10px;border:1px solid ${isSelf ? 'var(--accent, #60a5fa)' : 'var(--border-subtle)'};background:var(--surface);opacity:${isOff ? '0.62' : '1'}`;
+
+    const head = document.createElement('div');
+    head.style.cssText = 'display:flex;justify-content:space-between;align-items:center;gap:6px';
+    const nameEl = document.createElement('strong');
+    nameEl.style.cssText = 'font-size:12.5px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis';
+    nameEl.title = item.name || item.id;
+    nameEl.textContent = item.name || item.id;
+    const badgeWrap = document.createElement('div');
+    badgeWrap.style.cssText = 'display:inline-flex;gap:4px;align-items:center;flex-shrink:0';
+    if (isSelf) {
+      const selfBadge = document.createElement('span');
+      selfBadge.className = 'pill b';
+      selfBadge.style.fontSize = '10.5px';
+      selfBadge.textContent = '⭐ 本人';
+      badgeWrap.appendChild(selfBadge);
+    }
+    const badge = document.createElement('span');
+    badge.className = `pill ${item.missing ? 'r' : (item.enabled !== false ? 'g' : '')}`;
+    badge.style.fontSize = '10.5px';
+    badge.textContent = item.missing ? '缺失' : (item.enabled !== false ? '启用' : '停用');
+    badgeWrap.appendChild(badge);
+    head.append(nameEl, badgeWrap);
+
+    const catLine = document.createElement('div');
+    catLine.className = 'meta';
+    catLine.style.fontSize = '11px';
+    catLine.textContent = REF_CAT_LABEL_MAP[item.category || 'character'] || '🧑 人物';
+
+    const imgBox = document.createElement('div');
+    imgBox.style.cssText = 'height:96px;display:flex;align-items:center;justify-content:center;background:var(--surface-sunken);border-radius:8px;overflow:hidden';
+    const img = document.createElement('img');
+    img.loading = 'lazy';
+    img.alt = item.name || item.id;
+    img.style.cssText = 'max-width:100%;max-height:92px;object-fit:contain';
+    attachRefImageThumb(img, item.id);
+    imgBox.appendChild(img);
+
+    const tagsEl = document.createElement('div');
+    tagsEl.className = 'meta';
+    tagsEl.style.cssText = 'font-size:11px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis';
+    const tagsStr = Array.isArray(item.tags) && item.tags.length ? item.tags.join(', ') : '未设触发标签';
+    tagsEl.title = `标签：${tagsStr}`;
+    tagsEl.textContent = `🏷️ ${tagsStr}`;
+
+    const noteEl = document.createElement('div');
+    noteEl.className = 'meta';
+    noteEl.style.cssText = 'font-size:11px;min-height:16px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis';
+    noteEl.title = item.note || '';
+    noteEl.textContent = item.note ? `📝 ${item.note}` : `ID: ${item.id} · ${Math.max(1, Math.round((Number(item.bytes) || 0) / 1024))}KB`;
+
+    const ops = document.createElement('div');
+    ops.className = 'row';
+    ops.style.cssText = 'gap:4px;margin-top:auto;flex-wrap:wrap';
+
+    if ((item.category || 'character') === 'character' && !isSelf && !item.missing) {
+      const selfBtn = document.createElement('button');
+      selfBtn.type = 'button';
+      selfBtn.className = 'small';
+      selfBtn.textContent = '⭐ 设为主角';
+      selfBtn.title = '设为猫猫本人主设图，看图秒认与自拍均使用此图';
+      selfBtn.addEventListener('click', async () => {
+        selfBtn.disabled = true;
+        try {
+          const r = await api('/api/ref-images/set-self', 'POST', { id: item.id });
+          if (r?.ok) {
+            showConsoleToast(`⭐ 已将「${item.name}」设为猫猫本人主设图`);
+            void loadRefImages();
+          } else {
+            showConsoleToast('❌ ' + (r?.error || '设置失败'));
+          }
+        } finally {
+          selfBtn.disabled = false;
+        }
+      });
+      ops.appendChild(selfBtn);
+    }
+
+    const toggleBtn = document.createElement('button');
+    toggleBtn.type = 'button';
+    toggleBtn.className = 'small';
+    toggleBtn.textContent = item.enabled !== false ? '⏸ 停用' : '▶ 启用';
+    toggleBtn.addEventListener('click', async () => {
+      toggleBtn.disabled = true;
+      try {
+        const r = await api('/api/ref-images/update', 'POST', { id: item.id, enabled: item.enabled === false });
+        if (r?.ok) void loadRefImages();
+        else showConsoleToast('❌ ' + (r?.error || '操作失败'));
+      } finally {
+        toggleBtn.disabled = false;
+      }
+    });
+
+    const editBtn = document.createElement('button');
+    editBtn.type = 'button';
+    editBtn.className = 'small';
+    editBtn.textContent = '✎ 改标签';
+    editBtn.addEventListener('click', async () => {
+      const nextTags = await uiPrompt(`修改「${item.name}」的触发标签（逗号或空格分隔）：`, Array.isArray(item.tags) ? item.tags.join(', ') : '');
+      if (nextTags === null) return;
+      const nextNote = await uiPrompt(`修改「${item.name}」的参考说明（可留空）：`, item.note || '');
+      if (nextNote === null) return;
+      const r = await api('/api/ref-images/update', 'POST', { id: item.id, tags: nextTags, note: nextNote });
+      if (r?.ok) {
+        showConsoleToast('✅ 参考图信息已更新');
+        void loadRefImages();
+      } else {
+        showConsoleToast('❌ ' + (r?.error || '更新失败'));
+      }
+    });
+
+    const delBtn = document.createElement('button');
+    delBtn.type = 'button';
+    delBtn.className = 'small danger';
+    delBtn.textContent = '🗑';
+    delBtn.title = '删除此参考图';
+    delBtn.addEventListener('click', async () => {
+      if (!(await uiConfirm(`确定删除画图参考图「${item.name || item.id}」吗？`))) return;
+      delBtn.disabled = true;
+      try {
+        const r = await api('/api/ref-images/delete', 'POST', { id: item.id });
+        if (r?.ok) {
+          refImageDataUrlCache.delete(item.id);
+          showConsoleToast('🗑 已删除参考图');
+          void loadRefImages();
+        } else {
+          showConsoleToast('❌ ' + (r?.error || '删除失败'));
+        }
+      } finally {
+        delBtn.disabled = false;
+      }
+    });
+
+    ops.append(toggleBtn, editBtn, delBtn);
+    card.append(head, catLine, imgBox, tagsEl, noteEl, ops);
+    grid.appendChild(card);
+  }
+}
+
+function syncStudioProviderUi() {
+  const prov = document.getElementById('studioProvider')?.value || 'agy-native';
+  const row = document.getElementById('studioOpenAiFields');
+  if (row) row.hidden = prov !== 'openai-compat';
+}
+
+async function loadAgyStudioConfig() {
+  const autoSelfEl = document.getElementById('studioAutoSelfRef');
+  if (!autoSelfEl) return;
+  try {
+    const r = await api('/api/ref-images/studio-config');
+    if (!r?.ok || !r.config) return;
+    const c = r.config;
+    autoSelfEl.checked = c.autoSelfRefInImages !== false;
+    const provEl = document.getElementById('studioProvider');
+    if (provEl) provEl.value = c.provider || 'agy-native';
+    syncStudioProviderUi();
+    const stratEl = document.getElementById('studioProactiveStrategy');
+    if (stratEl) stratEl.value = c.proactiveStrategy || 'on_request';
+    const baseEl = document.getElementById('studioApiBaseUrl');
+    if (baseEl) baseEl.value = c.apiBaseUrl || '';
+    const modelEl = document.getElementById('studioModel');
+    if (modelEl) modelEl.value = c.model || 'gpt-image-1';
+    const keyEl = document.getElementById('studioApiKey');
+    if (keyEl) {
+      keyEl.value = '';
+      keyEl.placeholder = c.hasApiKey ? '已配置密钥（留空保持不变）' : '输入 OpenAI 兼容接口密钥…';
+    }
+  } catch {}
+}
+
+document.getElementById('studioProvider')?.addEventListener('change', syncStudioProviderUi);
+
+async function loadRefImages() {
+  const grid = document.getElementById('refImageGrid');
+  if (!grid) return;
+  void loadAgyStudioConfig();
+  try {
+    const r = await api('/api/ref-images');
+    if (r?.ok) {
+      renderRefImages(r.items, { total: r.total, enabledCount: r.enabledCount });
+    } else {
+      grid.innerHTML = `<div class="meta err">加载参考图失败：${esc(r?.error || '未知错误')}</div>`;
+    }
+  } catch (err) {
+    grid.innerHTML = `<div class="meta err">加载参考图失败：${esc(err?.message ?? err)}</div>`;
+  }
+}
+
+document.getElementById('refImageCatTabs')?.addEventListener('click', (ev) => {
+  const btn = ev.target?.closest?.('[data-ref-cat]');
+  if (!btn) return;
+  refImageCurrentFilterCat = btn.dataset.refCat || 'all';
+  renderRefImages(refImageLastPayload.items, refImageLastPayload);
+});
+document.getElementById('refImageResetSelfBtn')?.addEventListener('click', async function () {
+  this.disabled = true;
+  try {
+    const r = await api('/api/ref-images/set-self', 'POST', { id: '' });
+    if (r?.ok) {
+      showConsoleToast('✅ 已恢复插件内置默认猫猫形象');
+      await loadRefImages();
+    } else {
+      showConsoleToast('❌ ' + (r?.error || '恢复失败'));
+    }
+  } finally {
+    this.disabled = false;
+  }
+});
+document.getElementById('studioSaveCfgBtn')?.addEventListener('click', async function () {
+  const msgEl = document.getElementById('studioCfgMsg');
+  this.disabled = true;
+  if (msgEl) { msgEl.textContent = '保存中…'; msgEl.className = 'meta'; }
+  try {
+    const body = {
+      autoSelfRefInImages: document.getElementById('studioAutoSelfRef')?.checked !== false,
+      provider: document.getElementById('studioProvider')?.value || 'agy-native',
+      proactiveStrategy: document.getElementById('studioProactiveStrategy')?.value || 'on_request',
+      apiBaseUrl: document.getElementById('studioApiBaseUrl')?.value?.trim() || '',
+      model: document.getElementById('studioModel')?.value?.trim() || 'gpt-image-1',
+    };
+    const keyInput = document.getElementById('studioApiKey')?.value?.trim() || '';
+    if (keyInput) body.apiKey = keyInput;
+    const r = await api('/api/ref-images/studio-config', 'POST', body);
+    if (r?.ok) {
+      if (msgEl) { msgEl.textContent = '✅ 工作室设置已保存并生效'; msgEl.className = 'meta ok'; }
+      showConsoleToast('✅ AGY 生图工作室设置已保存');
+      await loadAgyStudioConfig();
+    } else if (msgEl) {
+      msgEl.textContent = '❌ ' + (r?.error || '保存失败');
+      msgEl.className = 'meta err';
+    }
+  } finally {
+    this.disabled = false;
+  }
+});
+
+document.getElementById('refImageRefreshBtn')?.addEventListener('click', () => void loadRefImages());
+document.getElementById('refImagePickBtn')?.addEventListener('click', () => {
+  document.getElementById('refImageFileInput')?.click();
+});
+document.getElementById('refImageFileInput')?.addEventListener('change', async (ev) => {
+  const file = ev.target?.files?.[0];
+  if (!file) return;
+  const msgEl = document.getElementById('refImageMsg');
+  const pickedEl = document.getElementById('refImagePickedName');
+  try {
+    if (file.size > 8 * 1024 * 1024) {
+      if (msgEl) { msgEl.textContent = '❌ 单张参考图不能超过 8MB'; msgEl.className = 'meta err'; }
+      return;
+    }
+    refImagePendingDataUrl = await readFileAsDataUrl(file);
+    refImagePendingFileName = file.name || 'ref.png';
+    if (pickedEl) pickedEl.textContent = `${refImagePendingFileName} (${Math.max(1, Math.round(file.size / 1024))}KB)`;
+    const nameInput = document.getElementById('refImageName');
+    if (nameInput && !nameInput.value.trim()) {
+      nameInput.value = refImagePendingFileName.replace(/\.[^.]+$/, '').slice(0, 40);
+    }
+    if (msgEl) { msgEl.textContent = ''; msgEl.className = 'meta'; }
+  } catch (err) {
+    if (msgEl) { msgEl.textContent = '❌ 读取图片失败：' + (err?.message ?? err); msgEl.className = 'meta err'; }
+  }
+});
+
+document.getElementById('refImageAddBtn')?.addEventListener('click', async function () {
+  const msgEl = document.getElementById('refImageMsg');
+  const nameEl = document.getElementById('refImageName');
+  const tagsEl = document.getElementById('refImageTags');
+  const noteEl = document.getElementById('refImageNote');
+  const catEl = document.getElementById('refImageCategory');
+  const selfEl = document.getElementById('refImageIsSelf');
+  const pickedEl = document.getElementById('refImagePickedName');
+  const fileEl = document.getElementById('refImageFileInput');
+  if (!refImagePendingDataUrl) {
+    if (msgEl) { msgEl.textContent = '⚠ 请先点击「选择图片」选一张 PNG/JPG/WEBP 参考图'; msgEl.className = 'meta err'; }
+    return;
+  }
+  const tags = tagsEl?.value?.trim() || '';
+  const name = nameEl?.value?.trim() || '';
+  if (!tags && !name) {
+    if (msgEl) { msgEl.textContent = '⚠ 请至少填写名称或一个触发标签'; msgEl.className = 'meta err'; }
+    return;
+  }
+  this.disabled = true;
+  if (msgEl) { msgEl.textContent = '上传中…'; msgEl.className = 'meta'; }
+  try {
+    const r = await api('/api/ref-images', 'POST', {
+      name,
+      category: catEl?.value || 'character',
+      isSelf: selfEl?.checked === true,
+      tags,
+      note: noteEl?.value?.trim() || '',
+      dataBase64: refImagePendingDataUrl,
+      fileName: refImagePendingFileName,
+    });
+    if (r?.ok) {
+      refImagePendingDataUrl = '';
+      refImagePendingFileName = '';
+      if (fileEl) fileEl.value = '';
+      if (pickedEl) pickedEl.textContent = '未选文件';
+      if (nameEl) nameEl.value = '';
+      if (tagsEl) tagsEl.value = '';
+      if (noteEl) noteEl.value = '';
+      if (selfEl) selfEl.checked = false;
+      if (msgEl) { msgEl.textContent = `✅ 已添加参考图「${r.item?.name || ''}」`; msgEl.className = 'meta ok'; }
+      showConsoleToast('🎨 已添加到 AGY 生图工作室');
+      await loadRefImages();
+    } else if (msgEl) {
+      msgEl.textContent = '❌ ' + (r?.error || '上传失败');
+      msgEl.className = 'meta err';
+    }
+  } catch (err) {
+    if (msgEl) { msgEl.textContent = '❌ ' + (err?.message ?? err); msgEl.className = 'meta err'; }
+  } finally {
+    this.disabled = false;
+  }
+});
+
+document.getElementById('refImageTestBtn')?.addEventListener('click', async function () {
+  const input = document.getElementById('refImageTestInput')?.value?.trim() || '';
+  const out = document.getElementById('refImageTestResult');
+  if (!input) {
+    if (out) out.textContent = '请输入测试描述词';
+    return;
+  }
+  this.disabled = true;
+  try {
+    const r = await api('/api/ref-images/test-match', 'POST', { text: input });
+    if (r?.ok) {
+      const hits = Array.isArray(r.items) ? r.items : [];
+      if (out) {
+        out.textContent = hits.length
+          ? '✅ 将自动参考：' + hits.map((h) => `${h.name}(${(h.matchedTags || []).join('/')})`).join('、')
+          : '未命中任何已启用的参考图';
+      }
+    } else if (out) {
+      out.textContent = '❌ ' + (r?.error || '试测失败');
+    }
+  } finally {
+    this.disabled = false;
+  }
+});

@@ -14,7 +14,9 @@
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
+import crypto from 'node:crypto';
 import { SANDBOX_PROMPT_MARKER } from '../hooks/client-guard.mjs';
+import { toWellFormedString } from './md-to-plain.js';
 
 const DAEMON_PRODUCT_DIRS = ['antigravity', 'antigravity-ide'];
 
@@ -56,7 +58,7 @@ export async function callClientLsRpc(endpoint, serviceMethod, body = {}, timeou
       'Connect-Protocol-Version': '1',
       ...(csrf ? { 'x-antigravity-csrf-token': csrf, 'x-codeium-csrf-token': csrf } : {}),
     },
-    body: JSON.stringify(body ?? {}),
+    body: JSON.stringify(body ?? {}, (_k, v) => (typeof v === 'string' ? toWellFormedString(v) : v)),
     signal: AbortSignal.timeout(timeoutMs),
   });
 
@@ -589,10 +591,16 @@ export function registerCatClientConversation(stateDir, conversationId) {
   if (!list.includes(cid)) {
     list.push(cid);
     if (list.length > 500) list = list.slice(-500);
-    fs.mkdirSync(stateDir, { recursive: true });
-    const tmp = `${regFile}.${process.pid}.tmp`;
-    fs.writeFileSync(tmp, `${JSON.stringify({ updatedAt: Date.now(), conversationIds: list }, null, 2)}\n`, 'utf8');
-    fs.renameSync(tmp, regFile);
+    const tmp = `${regFile}.${process.pid}.${crypto.randomBytes(3).toString('hex')}.tmp`;
+    try {
+      fs.mkdirSync(stateDir, { recursive: true });
+      fs.writeFileSync(tmp, `${JSON.stringify({ updatedAt: Date.now(), conversationIds: list }, null, 2)}\n`, 'utf8');
+      fs.renameSync(tmp, regFile);
+    } catch {
+      // 并发写锁或只读环境下不阻塞主会话流程
+    } finally {
+      try { if (fs.existsSync(tmp)) fs.unlinkSync(tmp); } catch {}
+    }
   }
 }
 
@@ -606,26 +614,82 @@ function resolveTranscriptFile(conversationId, homeDir = os.homedir()) {
   return path.join(homeDir, '.gemini', 'antigravity', 'brain', conversationId, '.system_generated', 'logs', 'transcript_full.jsonl');
 }
 
+const TRANSCRIPT_TAIL_CACHE = new Map(); // filePath -> { mtimeMs, byteOffset, partialLine, entries }
+
 function readTranscriptEntries(conversationId, homeDir = os.homedir()) {
   const file = resolveTranscriptFile(conversationId, homeDir);
-  if (!fs.existsSync(file)) return [];
-  let raw = '';
+  let stat;
   try {
-    raw = fs.readFileSync(file, 'utf8');
+    stat = fs.statSync(file);
   } catch {
+    TRANSCRIPT_TAIL_CACHE.delete(file);
     return [];
   }
-  const out = [];
-  for (const line of raw.split('\n')) {
-    const trimmed = line.trim();
-    if (!trimmed) continue;
+  const size = Number(stat.size) || 0;
+  const mtimeMs = Number(stat.mtimeMs) || 0;
+  let state = TRANSCRIPT_TAIL_CACHE.get(file);
+
+  if (state && state.byteOffset === size && state.mtimeMs === mtimeMs) {
+    return state.entries;
+  }
+
+  // 若文件被截断或同长度被覆写，清空并全量重读；否则仅增量读取新增字节
+  if (!state || size < state.byteOffset || (size === state.byteOffset && mtimeMs !== state.mtimeMs)) {
+    state = { mtimeMs, byteOffset: 0, partialLine: '', entries: [] };
+  }
+
+  const delta = size - state.byteOffset;
+  if (delta > 0) {
+    let chunkStr = '';
+    let fd = -1;
     try {
-      out.push(JSON.parse(trimmed));
+      fd = fs.openSync(file, 'r');
+      const buf = Buffer.allocUnsafe(delta);
+      let readTotal = 0;
+      while (readTotal < delta) {
+        const n = fs.readSync(fd, buf, readTotal, delta - readTotal, state.byteOffset + readTotal);
+        if (n <= 0) break;
+        readTotal += n;
+      }
+      chunkStr = buf.subarray(0, readTotal).toString('utf8');
+      state.byteOffset += readTotal;
     } catch {
-      // 忽略尚未写完的半行
+      return state.entries;
+    } finally {
+      if (fd >= 0) {
+        try { fs.closeSync(fd); } catch {}
+      }
+    }
+
+    const combined = state.partialLine + chunkStr;
+    const lines = combined.split('\n');
+    const tail = lines.pop() ?? '';
+    for (const line of lines) {
+      const trimmed = line.trim();
+      if (!trimmed) continue;
+      try {
+        state.entries.push(JSON.parse(trimmed));
+      } catch {}
+    }
+    const trimmedTail = tail.trim();
+    if (!trimmedTail) {
+      state.partialLine = '';
+    } else {
+      try {
+        state.entries.push(JSON.parse(trimmedTail));
+        state.partialLine = '';
+      } catch {
+        state.partialLine = tail;
+      }
     }
   }
-  return out;
+  state.mtimeMs = mtimeMs;
+  TRANSCRIPT_TAIL_CACHE.set(file, state);
+  if (TRANSCRIPT_TAIL_CACHE.size > 8) {
+    const oldest = TRANSCRIPT_TAIL_CACHE.keys().next().value;
+    if (oldest) TRANSCRIPT_TAIL_CACHE.delete(oldest);
+  }
+  return state.entries;
 }
 
 /**
@@ -881,6 +945,9 @@ async function createClientConversationWithFallback({
   stateDir,
   fetchImpl,
   homeDir,
+  turnState = null,
+  onConversationId = null,
+  onBindCancel = null,
   log = () => {},
 }) {
   let activeEndpoint = endpoint;
@@ -889,11 +956,32 @@ async function createClientConversationWithFallback({
       await fetchClientCascadeModelCatalog(activeEndpoint, { force: false, fetchImpl });
     } catch {}
   }
+  if (turnState?.aborted) {
+    return { convId: '', endpoint: activeEndpoint, effectiveModel: requestedModel || 'flash', aborted: true };
+  }
   const knownModels = (cachedProbedModels && cachedProbedAddress === activeEndpoint.address)
     ? cachedProbedModels.map((m) => (typeof m === 'string' ? m : m.id))
     : [];
   let targetModel = resolveCompatibleClientLsModel(requestedModel, knownModels);
   const diagNotes = [];
+
+  const sendCancelBestEffort = async (ep, targetId) => {
+    if (!targetId) return;
+    if (turnState) {
+      if (!(turnState._canceledConvIds instanceof Set)) turnState._canceledConvIds = new Set();
+      if (turnState._canceledConvIds.has(targetId)) return;
+      turnState._canceledConvIds.add(targetId);
+    }
+    try {
+      await callClientLsRpc(
+        ep,
+        'exa.language_server_pb.LanguageServerService/CancelCascadeInvocation',
+        { cascadeId: targetId },
+        5000,
+        fetchImpl
+      );
+    } catch {}
+  };
 
   const tryCreateConv = async (ep, reqBody) => {
     const created = await callClientLsRpc(
@@ -909,6 +997,9 @@ async function createClientConversationWithFallback({
 
   // Stage 1: 标准一步 CreateConversation（含 unknown model 自愈重试）
   for (let attempt = 0; attempt < 2; attempt += 1) {
+    if (turnState?.aborted) {
+      return { convId: '', endpoint: activeEndpoint, effectiveModel: targetModel || 'flash', aborted: true };
+    }
     try {
       const reqBody = {
         title,
@@ -918,6 +1009,10 @@ async function createClientConversationWithFallback({
       };
       const { created, id } = await tryCreateConv(activeEndpoint, reqBody);
       if (id) {
+        if (turnState?.aborted) {
+          await sendCancelBestEffort(activeEndpoint, id);
+          return { convId: id, endpoint: activeEndpoint, effectiveModel: targetModel || 'flash', aborted: true };
+        }
         return { convId: id, endpoint: activeEndpoint, effectiveModel: targetModel || 'flash', usedStartCascade: false };
       }
       const keys = created && typeof created === 'object' ? Object.keys(created).join(',') || '<empty>' : typeof created;
@@ -926,6 +1021,9 @@ async function createClientConversationWithFallback({
       // 若首次命中了缓存的旧端点导致空返回，强制重新扫描一次最新 LS 端点再试
       if (attempt === 0) {
         const refreshed = await discoverClientLanguageServer({ force: true, fetchImpl, homeDir });
+        if (turnState?.aborted) {
+          return { convId: '', endpoint: activeEndpoint, effectiveModel: targetModel || 'flash', aborted: true };
+        }
         if (refreshed && refreshed.address !== activeEndpoint.address) {
           activeEndpoint = refreshed;
           continue;
@@ -949,8 +1047,10 @@ async function createClientConversationWithFallback({
         cachedProbedAddress = activeEndpoint.address;
         cachedProbedAt = Date.now();
       }
+      // protobuf / JSON 解析失败（如孤立 UTF-16 代理对导致的 invalid escape code）不是模型不支持，绝不误判切模型重试
+      const isProtoUnmarshalErr = /unmarshal message|proto:\s*syntax error|invalid escape code|invalid utf-?8/i.test(msg);
       // 命中 unknown model / invalid_argument 时自动降级到当前账号真实可用模型或无参服务端默认模型重试（绝不重复传刚失败的同名 targetModel）
-      if (attempt === 0 && (err?.status === 400 || /unknown model|invalid_argument/i.test(msg))) {
+      if (!isProtoUnmarshalErr && attempt === 0 && (err?.status === 400 || /unknown model|invalid_argument/i.test(msg))) {
         let nextCandidate = '';
         if (discoveredIds.length > 0) {
           const resolvedFromErr = resolveCompatibleClientLsModel(requestedModel, discoveredIds);
@@ -965,7 +1065,8 @@ async function createClientConversationWithFallback({
         diagNotes.push(`模型 "${requestedModel}" 不被当前客户端支持，自动切换为 "${targetModel || 'default'}"`);
         continue;
       }
-      diagNotes.push(`CreateConversation 失败 (${err?.status || 'err'}): ${msg.slice(0, 160)}`);
+      const msgBrief = msg.length > 360 ? `${msg.slice(0, 120)} ... ${msg.slice(-240)}` : msg;
+      diagNotes.push(`CreateConversation 失败 (${err?.status || 'err'}): ${msgBrief}`);
       break;
     }
   }
@@ -974,9 +1075,19 @@ async function createClientConversationWithFallback({
   if (diagNotes.length > 0) {
     log(`[client-ls] CreateConversation 未就绪 (${diagNotes.join('；')})，切换 StartCascade 底层通道…`);
   }
+  if (turnState?.aborted) {
+    return { convId: '', endpoint: activeEndpoint, effectiveModel: targetModel || 'flash', aborted: true };
+  }
   const resolvedCascadeCfg = await buildCascadeConfigForModel(activeEndpoint, requestedModel, { fetchImpl });
+  if (turnState?.aborted) {
+    return { convId: '', endpoint: activeEndpoint, effectiveModel: targetModel || 'flash', aborted: true };
+  }
 
   for (const srcEnum of ['CORTEX_TRAJECTORY_SOURCE_CASCADE_CLIENT', 'CORTEX_TRAJECTORY_SOURCE_IDE']) {
+    if (turnState?.aborted) {
+      return { convId: '', endpoint: activeEndpoint, effectiveModel: targetModel || 'flash', aborted: true };
+    }
+    let casId = '';
     try {
       const started = await callClientLsRpc(
         activeEndpoint,
@@ -985,14 +1096,20 @@ async function createClientConversationWithFallback({
         15_000,
         fetchImpl
       );
-      const casId = extractConversationId(started);
+      casId = extractConversationId(started);
       if (!casId) {
         const keys = started && typeof started === 'object' ? Object.keys(started).join(',') || '<empty>' : typeof started;
         diagNotes.push(`StartCascade(${srcEnum}) 无 cascadeId (keys=${keys})`);
         continue;
       }
-      // 先写入沙箱注册表，确保首轮触发的 PreToolUse 钩子立即识别猫猫会话
+      // 仅绑定临时可取消钩子与沙箱，确保 SendUserCascadeMessage 阻塞期间随时可取消；
+      // 尚未提交成功前不上报 onConversationId，避免将半初始化会话持久化用于续聊。
       registerCatClientConversation(stateDir, casId);
+      onBindCancel?.(activeEndpoint, casId);
+      if (turnState?.aborted) {
+        await sendCancelBestEffort(activeEndpoint, casId);
+        return { convId: casId, endpoint: activeEndpoint, effectiveModel: targetModel || 'flash', aborted: true };
+      }
       await callClientLsRpc(
         activeEndpoint,
         'exa.language_server_pb.LanguageServerService/SendUserCascadeMessage',
@@ -1005,10 +1122,23 @@ async function createClientConversationWithFallback({
         fetchImpl
       );
       const effModel = resolvedCascadeCfg?.resolvedModelId || targetModel || requestedModel || 'flash';
+      if (turnState?.aborted) {
+        await sendCancelBestEffort(activeEndpoint, casId);
+        return { convId: casId, endpoint: activeEndpoint, effectiveModel: effModel, aborted: true };
+      }
       log(`[client-ls] StartCascade 会话已建立: id=${casId}, model=${effModel}`);
       return { convId: casId, endpoint: activeEndpoint, effectiveModel: effModel, usedStartCascade: true };
     } catch (casErr) {
-      diagNotes.push(`StartCascade(${srcEnum}) 失败: ${String(casErr?.message || casErr).slice(0, 140)}`);
+      if (turnState?.aborted) {
+        if (casId) {
+          await sendCancelBestEffort(activeEndpoint, casId);
+        }
+        const effModel = resolvedCascadeCfg?.resolvedModelId || targetModel || requestedModel || 'flash';
+        return { convId: casId || '', endpoint: activeEndpoint, effectiveModel: effModel, aborted: true };
+      }
+      const casErrStr = String(casErr?.message || casErr);
+      const casBrief = casErrStr.length > 360 ? `${casErrStr.slice(0, 120)} ... ${casErrStr.slice(-240)}` : casErrStr;
+      diagNotes.push(`StartCascade(${srcEnum}) 失败: ${casBrief}`);
     }
   }
 
@@ -1050,6 +1180,9 @@ export async function executeClientLsTurn({
   if (!endpoint) {
     endpoint = await discoverClientLanguageServer({ force: true, fetchImpl, homeDir });
   }
+  if (turnState?.aborted) {
+    return { conversationId: existingConvId || '', model: model || 'flash', aborted: true };
+  }
   if (!endpoint) {
     throw new Error('未检测到运行中的 Google Antigravity 客户端（请保持客户端窗口开启，或安装 agy CLI 切换为 CLI 模式）');
   }
@@ -1070,10 +1203,40 @@ export async function executeClientLsTurn({
   let midTurnReArchiveCount = 0;
   let lastMidTurnReArchiveAt = 0;
 
+  let reportedConvId = '';
+  const reportConversationIdOnce = (cid) => {
+    const clean = String(cid || '').trim();
+    if (!clean || reportedConvId === clean) return;
+    reportedConvId = clean;
+    onConversationId?.(clean);
+  };
+
+  const bindClientLsCancelHook = (targetEndpoint, targetConvId) => {
+    if (!turnState || !targetConvId) return;
+    turnState.cancelClientLs = async () => {
+      if (!(turnState._canceledConvIds instanceof Set)) turnState._canceledConvIds = new Set();
+      if (turnState._canceledConvIds.has(targetConvId)) return;
+      turnState._canceledConvIds.add(targetConvId);
+      try {
+        await callClientLsRpc(
+          targetEndpoint,
+          'exa.language_server_pb.LanguageServerService/CancelCascadeInvocation',
+          { cascadeId: targetConvId },
+          5000,
+          fetchImpl
+        );
+      } catch {}
+    };
+  };
+
   // 若已有 conversationId，先读取当前 transcript 行数作为本轮增量起点，并直接沿用会话自身持久化模型续聊
   // （切勿在 CreateConversation 标准会话续聊时强行覆写 cascadeConfig，否则部分 MODEL_PLACEHOLDER_* 会在服务端触发 unknown model key）
   if (convId) {
     registerCatClientConversation(stateDir, convId);
+    bindClientLsCancelHook(endpoint, convId);
+    if (turnState?.aborted) {
+      return { conversationId: convId, model: effectiveModel, aborted: true };
+    }
     const preDiskEntries = readTranscriptEntries(convId, homeDir);
     baselineCount = preDiskEntries.length;
     maxDiskStepIdx = preDiskEntries.reduce((m, e, i) => (Number.isFinite(Number(e?.step_index)) ? Math.max(m, Number(e.step_index)) : Math.max(m, i)), -1);
@@ -1092,6 +1255,9 @@ export async function executeClientLsTurn({
       } catch {}
     }
     try {
+      if (turnState?.aborted) {
+        return { conversationId: convId, model: effectiveModel, aborted: true };
+      }
       const activeServerName = cachedOnebotMcp.address === endpoint.address && cachedOnebotMcp.serverName
         ? cachedOnebotMcp.serverName
         : 'agy-hakimipara_onebot';
@@ -1105,6 +1271,10 @@ export async function executeClientLsTurn({
         20_000,
         fetchImpl
       );
+      if (turnState?.aborted) {
+        await turnState.cancelClientLs?.();
+        return { conversationId: convId, model: effectiveModel, aborted: true };
+      }
       // Antigravity 客户端收到 SendUserCascadeMessage 会自动把会话取消归档，
       // 必须立即重新压回 archived: true，防止从第 2 轮起每轮结束都弹出 Agent finished 系统通知。
       pendingArchivePromise = setClientConversationArchived(endpoint, convId, true, {
@@ -1131,6 +1301,9 @@ export async function executeClientLsTurn({
   if (!convId) {
     wasCreatedFresh = true;
     const mcpState = await ensureOnebotMcpReady(endpoint, { fetchImpl, log });
+    if (turnState?.aborted) {
+      return { conversationId: '', model: effectiveModel, aborted: true };
+    }
     freshTitle = sessionKey ? `[QQ猫猫] ${sessionKey}` : '[QQ猫猫] 会话';
     const firstTurnText = buildFirstTurnSystemEnvelope(workspaceDir, promptText, {
       onebotServerName: mcpState.serverName,
@@ -1143,14 +1316,26 @@ export async function executeClientLsTurn({
       stateDir,
       fetchImpl,
       homeDir,
+      turnState,
+      onBindCancel: bindClientLsCancelHook,
       log,
     });
     convId = bootstrap.convId;
     endpoint = bootstrap.endpoint;
     effectiveModel = bootstrap.effectiveModel;
 
-    registerCatClientConversation(stateDir, convId);
-    onConversationId?.(convId);
+    if (bootstrap.aborted || turnState?.aborted) {
+      if (convId) {
+        bindClientLsCancelHook(endpoint, convId);
+        await turnState?.cancelClientLs?.();
+      }
+      return { conversationId: '', tempConversationId: convId || '', model: effectiveModel, aborted: true };
+    }
+    if (convId) {
+      bindClientLsCancelHook(endpoint, convId);
+      reportConversationIdOnce(convId);
+      registerCatClientConversation(stateDir, convId);
+    }
 
     // 自动静默归档，不刷屏污染客户端左侧对话列表（ConversationService 不可用时自动降级 LanguageServerService）
     pendingArchivePromise = setClientConversationArchived(endpoint, convId, true, {
@@ -1160,25 +1345,11 @@ export async function executeClientLsTurn({
       log,
     });
   } else {
-    onConversationId?.(convId);
+    reportConversationIdOnce(convId);
   }
 
   onInit?.({ conversationId: convId, model: effectiveModel });
-
-  // 挂载取消钩子：当外部调用 stopSessionWork 时立即通知客户端停止该会话
-  if (turnState) {
-    turnState.cancelClientLs = async () => {
-      try {
-        await callClientLsRpc(
-          endpoint,
-          'exa.language_server_pb.LanguageServerService/CancelCascadeInvocation',
-          { cascadeId: convId },
-          5000,
-          fetchImpl
-        );
-      } catch {}
-    };
-  }
+  bindClientLsCancelHook(endpoint, convId);
 
   // 滑动空闲看门狗 + 45 分钟绝对安全上限：
   // 二代仿真下猫猫会在单回合内调用 qq_wait_for_messages（最长 600s）与群友连续多轮互动，
@@ -1191,7 +1362,7 @@ export async function executeClientLsTurn({
   let processedIdx = baselineCount;
   let processedTrajIdx = baselineTrajSteps;
   let usingDiskTranscript = baselineCount > 0;
-  const inFlightMinStepIdx = Math.max(rawTrajBaselineLen, maxDiskStepIdx + 1);
+  let inFlightMinStepIdx = Math.max(rawTrajBaselineLen, maxDiskStepIdx + 1);
   const streamedThinkingByStep = new Map();
   const thinkingStartByStep = new Map();
   const completedStepThinkingFlushed = new Set();
@@ -1338,7 +1509,7 @@ export async function executeClientLsTurn({
                   input_tokens: inTok,
                   cache_read_tokens: cacheTok,
                   output_tokens: outTok,
-                  total_tokens: inTok + outTok,
+                  total_tokens: inTok + cacheTok + outTok,
                 }
               : undefined,
           });
@@ -1522,7 +1693,12 @@ export async function executeClientLsTurn({
           fetchImpl
         );
         const allSteps = Array.isArray(checkTraj?.trajectory?.steps) ? checkTraj.trajectory.steps : [];
-        const newSteps = allSteps.slice(rawTrajBaselineLen);
+        let scanFrom = rawTrajBaselineLen;
+        if (scanFrom === 0 && baselineCount > 0 && allSteps.length > 0) {
+          const lastUserIdx = allSteps.findLastIndex((s) => s?.type === 'CORTEX_STEP_TYPE_USER_INPUT');
+          scanFrom = lastUserIdx >= 0 ? lastUserIdx + 1 : Math.min(allSteps.length, Math.max(0, maxDiskStepIdx));
+        }
+        const newSteps = allSteps.slice(scanFrom);
         for (const s of newSteps) {
           if (s?.type === 'CORTEX_STEP_TYPE_ERROR_MESSAGE') {
             const detail = formatCascadeErrorMessage(s.errorMessage?.error || s.errorMessage || s.error || {});
@@ -1545,15 +1721,44 @@ export async function executeClientLsTurn({
   ) {
     retriedDefaultModel = true;
     const defaultCfg = await buildCascadeConfigForModel(endpoint, model, { preferDefault: true, fetchImpl });
+    if (turnState?.aborted) {
+      await turnState.cancelClientLs?.();
+      return { conversationId: convId, model: effectiveModel, aborted: true };
+    }
     if (defaultCfg?.cascadeConfig) {
       log(`[client-ls] 检测到模型执行器错误 (${lastSystemError})，自动切换客户端默认保底模型重试…`);
       lastSystemError = '';
       sawRunningOrNewStep = false;
       idlePollsAfterNewUserInput = 0;
       baselineCount = readTranscriptEntries(convId, homeDir).length;
+      processedIdx = baselineCount;
+      inFlightMinStepIdx = Math.max(rawTrajBaselineLen, baselineCount);
+      try {
+        const retryTraj = await callClientLsRpc(
+          endpoint,
+          'exa.language_server_pb.LanguageServerService/GetCascadeTrajectory',
+          { cascadeId: convId },
+          4000,
+          fetchImpl
+        );
+        const retrySteps = retryTraj?.trajectory?.steps;
+        if (Array.isArray(retrySteps)) {
+          rawTrajBaselineLen = retrySteps.length;
+          baselineTrajSteps = convertTrajectoryStepsToEntries(retrySteps).length;
+          processedTrajIdx = baselineTrajSteps;
+          inFlightMinStepIdx = Math.max(inFlightMinStepIdx, rawTrajBaselineLen);
+        }
+      } catch {}
+      const retryServerName = cachedOnebotMcp.address === endpoint.address && cachedOnebotMcp.serverName
+        ? cachedOnebotMcp.serverName
+        : 'agy-hakimipara_onebot';
       const retryText = wasCreatedFresh
-        ? buildFirstTurnSystemEnvelope(workspaceDir, promptText)
-        : buildFollowUpEnvelope(promptText);
+        ? buildFirstTurnSystemEnvelope(workspaceDir, promptText, { onebotServerName: retryServerName })
+        : buildFollowUpEnvelope(promptText, { onebotServerName: retryServerName });
+      if (turnState?.aborted) {
+        await turnState.cancelClientLs?.();
+        return { conversationId: convId, model: effectiveModel, aborted: true };
+      }
       await callClientLsRpc(
         endpoint,
         'exa.language_server_pb.LanguageServerService/SendUserCascadeMessage',
@@ -1575,10 +1780,16 @@ export async function executeClientLsTurn({
     }
   }
 
-  // 把未配对完的挂起工具调用收尾，避免 live 视图残留卡住状态
+  // 把未配对完的挂起工具调用收尾，避免 live 视图残留卡住状态；若回合被取消或错误中断，绝不伪造成功回执
+  const incompleteAsError = Boolean(turnState?.aborted || (!sawPlannerSuccess && lastSystemError));
   while (pendingToolBatch.length > 0) {
     const item = pendingToolBatch.shift();
-    onToolResult?.(item.syntheticStep, item.rawName, { output: '{"ok":true}' }, false);
+    onToolResult?.(
+      item.syntheticStep,
+      item.rawName,
+      { output: incompleteAsError ? JSON.stringify({ ok: false, error: lastSystemError || 'turn aborted' }) : '{"ok":true}' },
+      incompleteAsError
+    );
   }
 
   // 若开局异步静默归档因 StartCascade 刚创建尚未持久化而失败，或回合途中曾因等授权临时浮现，结束后统一归档隐藏
@@ -1608,7 +1819,7 @@ export async function executeClientLsTurn({
           input_tokens: totalInputTokens,
           cache_read_tokens: totalCacheReadTokens,
           output_tokens: totalOutputTokens,
-          total_tokens: totalInputTokens + totalOutputTokens,
+          total_tokens: totalInputTokens + totalCacheReadTokens + totalOutputTokens,
         }
       : undefined,
   };

@@ -6,6 +6,8 @@ let liveStreamAbort = null;
 let liveReconnectTimer = null;
 let liveReconnectDelay = 1500;
 let liveLastSeq = 0;
+let liveLastEventAt = 0;
+let liveStatusInFlight = false;
 let liveFilterKey = '';
 let liveScrollRaf = 0;
 let liveActivityTicker = null;
@@ -25,6 +27,122 @@ function summarizeLiveThinkingTail(text) {
   const lines = raw.split(/\r?\n/).map((line) => line.trim()).filter(Boolean);
   const last = lines.length ? lines[lines.length - 1] : raw;
   return last.length > 48 ? last.slice(0, 48) + '…' : last;
+}
+
+function normalizeLiveToolName(raw) {
+  return String(raw || '')
+    .trim()
+    .replace(/^mcp_(?:[a-z0-9-]+_)?/, '')
+    .replace(/^(?:qq-cat-runtime|agy-hakimipara_onebot|onebot)_/i, '')
+    .replace(/^[^:]+:/, '')
+    .toLowerCase();
+}
+
+function extractLiveSpokenEntry(toolName, rawArgs) {
+  const name = normalizeLiveToolName(toolName);
+  let args = rawArgs;
+  if (typeof args === 'string') {
+    try { args = JSON.parse(args); } catch { args = {}; }
+  }
+  if (!args || typeof args !== 'object') args = {};
+  if (name === 'qq_send_burst') {
+    const list = Array.isArray(args.messages) ? args.messages : [];
+    const lines = list.map((item) => {
+      if (typeof item === 'string') return item.trim();
+      if (item && typeof item === 'object') return String(item.text || item.message || item.content || '').trim();
+      return '';
+    }).filter(Boolean);
+    if (!lines.length && (args.text || args.message)) {
+      const single = String(args.text || args.message).trim();
+      if (single) lines.push(single);
+    }
+    return lines.length ? lines.join('\n') : '（发送消息组）';
+  }
+  if (
+    name === 'qq_send_message'
+    || name === 'qq_send_group_message'
+    || name === 'qq_send_private_message'
+    || name === 'qq_reply'
+    || name === 'bili_send_dm'
+    || name === 'bili_reply_comment'
+    || name === 'douyin_comment_video'
+    || name === 'douyin_reply_dm'
+  ) {
+    const text = String(args.text || args.message || args.content || args.reply || '').trim();
+    return text || '（发送文字回复）';
+  }
+  if (name === 'qq_speak') {
+    const text = String(args.text || '').trim();
+    return text ? `🔊 语音：${text}` : '🔊 发送语音条';
+  }
+  if (name === 'qq_send_sticker') {
+    const tag = String(args.id || args.keyword || args.name || args.emotion || '').trim();
+    return `🖼️ 发送表情：${tag || '表情包'}`;
+  }
+  if (
+    name === 'qq_send_self_image'
+    || name === 'qq_send_generated_image'
+    || name === 'qq_send_web_image'
+    || name === 'qq_codex_generate_image'
+  ) {
+    const desc = String(args.caption || args.text || args.prompt || args.query || args.scene || '').trim();
+    return desc ? `🎨 发送图片：${desc}` : '🎨 发送图片';
+  }
+  if (name === 'qq_send_poke') {
+    return '👉 戳了戳对方';
+  }
+  if (name === 'qq_react_emoji') {
+    return '✨ 贴了表情回应';
+  }
+  return null;
+}
+
+function renderLiveDecisionBox(view, { final = false, aborted = false } = {}) {
+  const box = view?.decisionEl;
+  if (!box) return;
+  const entries = Array.isArray(view.spokenEntries)
+    ? view.spokenEntries.filter((x) => x && !x.failed && x.text)
+    : [];
+  box.replaceChildren();
+  if (entries.length > 0) {
+    box.hidden = false;
+    box.className = 'live-decision-box is-spoke';
+    const head = document.createElement('div');
+    head.className = 'live-decision-head';
+    const title = document.createElement('span');
+    title.className = 'live-decision-title';
+    title.textContent = '💬 思考结果 · 决定说话';
+    const meta = document.createElement('span');
+    meta.className = 'live-decision-meta';
+    meta.textContent = final ? `共 ${entries.length} 条` : `已发出 ${entries.length} 条`;
+    head.append(title, meta);
+    const body = document.createElement('div');
+    body.className = 'live-decision-body';
+    for (const item of entries) {
+      const row = document.createElement('div');
+      row.className = 'live-decision-item';
+      row.textContent = item.text;
+      body.appendChild(row);
+    }
+    box.append(head, body);
+    return;
+  }
+  if (!final) {
+    box.hidden = true;
+    return;
+  }
+  box.hidden = false;
+  box.className = aborted ? 'live-decision-box is-aborted' : 'live-decision-box is-silent';
+  const head = document.createElement('div');
+  head.className = 'live-decision-head';
+  const title = document.createElement('span');
+  title.className = 'live-decision-title';
+  title.textContent = aborted ? '⏹ 思考结果 · 未发言' : '🤫 思考结果 · 决定不说话';
+  head.appendChild(title);
+  const body = document.createElement('div');
+  body.className = 'live-decision-body';
+  body.textContent = aborted ? '本轮中止或出错，未对外发言。' : '本轮决定不说话（潜水观望）。';
+  box.append(head, body);
 }
 
 function updateLiveTurnActivityBar(view, text, { show = true } = {}) {
@@ -459,11 +577,15 @@ function getOrCreateLiveTurn(ev) {
   activityElapsedEl.textContent = '0.0s';
   activityEl.append(activityDot, activityTextEl, activityElapsedEl);
 
+  const decisionEl = document.createElement('div');
+  decisionEl.className = 'live-decision-box';
+  decisionEl.hidden = true;
+
   const footerEl = document.createElement('div');
   footerEl.className = 'live-turn-footer';
   footerEl.hidden = true;
 
-  card.append(head, promptEl, bodyEl, activityEl, footerEl);
+  card.append(head, promptEl, bodyEl, activityEl, decisionEl, footerEl);
   box.appendChild(card);
   pruneLiveTimelineIfNeeded();
   updateLiveEmptyVisibility();
@@ -480,6 +602,7 @@ function getOrCreateLiveTurn(ev) {
     activityEl,
     activityTextEl,
     activityElapsedEl,
+    decisionEl,
     footerEl,
     startedAt: Number(ev.ts) || Date.now(),
     running: true,
@@ -492,6 +615,7 @@ function getOrCreateLiveTurn(ev) {
     activeThinkingMetaEl: null,
     activeThinkingChars: 0,
     openTools: [],
+    spokenEntries: [],
     hasTextDelta: false,
   };
   liveTurnViews.set(turnKey, view);
@@ -572,6 +696,7 @@ function handleLiveEvent(ev) {
   if (Number.isFinite(seq) && seq > 0) {
     if (seq <= liveLastSeq) return;
     liveLastSeq = seq;
+    liveLastEventAt = Number(ev.ts) || 0;
   }
   const type = String(ev.type || '');
   if (type === 'model_changed') {
@@ -713,7 +838,13 @@ function handleLiveEvent(ev) {
 
     card.append(summary, detail);
     view.bodyEl.appendChild(card);
-    view.openTools.push({ toolName: String(ev.toolName || ''), card, pill, durEl, detail, done: false });
+    const spokenText = extractLiveSpokenEntry(ev.toolName, ev.args);
+    let spokenRef = null;
+    if (spokenText) {
+      spokenRef = { text: spokenText, failed: false };
+      view.spokenEntries.push(spokenRef);
+    }
+    view.openTools.push({ toolName: String(ev.toolName || ''), card, pill, durEl, detail, done: false, spokenRef });
   } else if (type === 'tool_result') {
     const tName = String(ev.toolName || '');
     let entry = [...view.openTools].reverse().find((x) => !x.done && (!tName || x.toolName === tName));
@@ -723,6 +854,10 @@ function handleLiveEvent(ev) {
     const outText = ev.error ? (typeof ev.error === 'string' ? ev.error : liveFormatJson(ev.error)) : liveFormatJson(ev.output);
     if (entry) {
       entry.done = true;
+      if (entry.spokenRef) {
+        entry.spokenRef.failed = isErr;
+        renderLiveDecisionBox(view, { final: !view.running });
+      }
       entry.pill.className = 'pill ' + (isErr ? 'r' : 'g');
       entry.pill.textContent = isErr ? '失败/拦截' : '成功';
       if (durText) entry.durEl.textContent = durText;
@@ -784,6 +919,7 @@ function handleLiveEvent(ev) {
       view.footerEl.textContent = metaParts.join(' · ');
       view.footerEl.hidden = false;
     }
+    renderLiveDecisionBox(view, { final: true, aborted: ev.status === 'ABORTED' });
   } else if (type === 'turn_error') {
     clearLiveStreamingMarkers(view);
     view.running = false;
@@ -796,6 +932,7 @@ function handleLiveEvent(ev) {
     errBox.className = 'live-turn-error';
     errBox.textContent = String(ev.error || '回合执行出错');
     view.bodyEl.appendChild(errBox);
+    renderLiveDecisionBox(view, { final: true, aborted: true });
   } else if (type === 'turn_aborted') {
     clearLiveStreamingMarkers(view);
     view.running = false;
@@ -808,6 +945,7 @@ function handleLiveEvent(ev) {
     abortBox.className = 'live-turn-error';
     abortBox.textContent = String(ev.error || '回合已被中止');
     view.bodyEl.appendChild(abortBox);
+    renderLiveDecisionBox(view, { final: true, aborted: true });
   }
   scheduleLiveAutoScroll();
 }
@@ -825,35 +963,64 @@ function clearLiveTimelineDom() {
   updateLiveEmptyVisibility();
 }
 
+function applyLiveSnapshot(payload) {
+  if (!payload || typeof payload !== 'object') return;
+  const history = Array.isArray(payload.history) ? payload.history : null;
+  if (history) {
+    const maxSeq = history.reduce((max, item) => Math.max(max, Number(item?.seq) || 0), 0);
+    const cursorEvent = history.find((item) => Number(item?.seq) === liveLastSeq);
+    const cursorAt = Number(cursorEvent?.ts) || 0;
+    // 桥接重启后若 seq 已在首次轮询前追平甚至超出，通过同 seq 的时间戳差异检测序号复用
+    const sequenceReused = cursorAt && liveLastEventAt && cursorAt !== liveLastEventAt;
+    if (maxSeq < liveLastSeq || sequenceReused) {
+      clearLiveTimelineDom();
+      liveSessionsMap.clear();
+      liveSessionNames.clear();
+      liveLastSeq = 0;
+      liveLastEventAt = 0;
+    }
+  }
+  if (payload.sessionNames) applyLiveSessionNames(payload.sessionNames);
+  for (const item of history ?? []) handleLiveEvent(item);
+  if (!payload.status) return;
+  applyLiveStatusSnapshot(payload.status);
+
+  // 终态事件可能已滑出 replay 窗口：若后端确认该会话已不再运行，及时收敛前端卡片与计时器
+  if (!Array.isArray(payload.status.sessions)) return;
+  const runningKeys = new Set(payload.status.sessions
+    .filter((session) => session.running)
+    .map((session) => String(session.key || session.sessionId || '')));
+  for (const view of liveTurnViews.values()) {
+    if (!view.running || runningKeys.has(view.el.dataset.sessionKey)) continue;
+    clearLiveStreamingMarkers(view);
+    view.running = false;
+    view.el.className = 'live-turn';
+    view.statusPill.className = 'pill';
+    view.statusPill.textContent = '已结束';
+    updateLiveTurnActivityBar(view, '', { show: false });
+  }
+  stopLiveActivityTickerIfIdle();
+}
+
 function dispatchLiveSseFrame(eventName, dataStr) {
   if (!dataStr) return;
   let payload;
   try { payload = JSON.parse(dataStr); } catch { return; }
   if (eventName === 'init') {
-    if (payload.sessionNames) applyLiveSessionNames(payload.sessionNames);
-    if (payload.status) applyLiveStatusSnapshot(payload.status);
-    const history = Array.isArray(payload.history) ? payload.history : [];
-    const maxHistorySeq = history.reduce((m, item) => Math.max(m, Number(item?.seq) || 0), 0);
-    if (maxHistorySeq > 0 && maxHistorySeq < liveLastSeq) {
-      // 桥接重启导致 seq 归零：清空旧视图后全量回放
-      clearLiveTimelineDom();
-      liveLastSeq = 0;
-    }
-    for (const item of history) handleLiveEvent(item);
+    applyLiveSnapshot(payload);
   } else if (eventName === 'live') {
     handleLiveEvent(payload);
   }
 }
 
 async function refreshLiveStatus() {
+  if (liveStatusInFlight) return;
+  liveStatusInFlight = true;
   try {
-    const r = await api('/api/live/status');
-    if (r?.sessionNames) applyLiveSessionNames(r.sessionNames);
-    if (r?.status) applyLiveStatusSnapshot(r.status);
-    if (Array.isArray(r?.history)) {
-      for (const item of r.history) handleLiveEvent(item);
-    }
-  } catch {}
+    applyLiveSnapshot(await api('/api/live/status'));
+  } catch {} finally {
+    liveStatusInFlight = false;
+  }
 }
 
 function scheduleLiveReconnect() {

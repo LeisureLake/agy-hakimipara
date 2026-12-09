@@ -68,6 +68,9 @@ function syncV2PresetCards(activeId) {
     const act = btn.querySelector('.v2-preset-action');
     if (act) act.textContent = isCustomEmpty ? '保存' : (on ? '当前生效' : '切换');
   });
+  if (typeof syncOverviewPresetFromV2 === 'function') {
+    syncOverviewPresetFromV2(activeId);
+  }
 }
 
 function updateV2PromptOverheadCard() {
@@ -197,6 +200,8 @@ async function loadV2Config() {
     if (pHintEl) pHintEl.checked = w.participationHintEnabled !== false;
     const prHintEl = document.getElementById('v2ProactiveHintEnabled');
     if (prHintEl) prHintEl.checked = w.proactiveHintEnabled !== false;
+    const cnThinkEl = document.getElementById('v2ChineseThinkingEnabled');
+    if (cnThinkEl) cnThinkEl.checked = w.chineseThinkingEnabled !== false;
     const mmEl = document.getElementById('v2MessageMergeEnabled');
     if (mmEl) mmEl.checked = w.messageMergeEnabled !== false;
     const mmWaitEl = document.getElementById('v2MessageMergeWaitSec');
@@ -222,8 +227,8 @@ async function loadV2Config() {
     document.getElementById('v2LongGapProb').value = s.longGapProbability ?? 0.2;
     document.getElementById('v2LongGapMin').value = s.longGapMinMs ?? 5000;
     document.getElementById('v2LongGapMax').value = s.longGapMaxMs ?? 10000;
-    document.getElementById('v2MaxSendMin').value = s.maxSendPerMinute ?? 8;
-    document.getElementById('v2MaxSendHour').value = s.maxSendPerHour ?? 60;
+    document.getElementById('v2MaxSendMin').value = s.maxSendPerMinute ?? 20;
+    document.getElementById('v2MaxSendHour').value = s.maxSendPerHour ?? 150;
     document.getElementById('v2MaxMsgChars').value = s.maxMessageChars ?? 500;
     document.getElementById('v2MaxGapMs').value = s.maxGapMs ?? 10000;
     document.getElementById('v2GapBaseMs').value = s.gapBaseMs ?? 800;
@@ -246,13 +251,18 @@ async function loadV2Config() {
     document.getElementById('v2ProactiveProbability').value = pa.probability ?? 0.3;
     renderV2CustomPresetCard(c.customPreset || null);
     const curProb = Number(w.recommendedProbability ?? 0.05);
-    const activeEcoPreset = matchesV2CustomPreset(c, c.customPreset)
-      ? 'custom'
-      : (curProb <= 0.001
-        ? 'eco'
-        : ((w.preSleepWaitEnabled === true || (pa.enabled === true && curProb >= 0.075))
-          ? 'full'
-          : (pa.enabled === true || curProb >= 0.045 ? 'lively' : 'balanced')));
+    const savedPreset = String(c.activePreset || '').trim();
+    const hasExplicitPreset = ['eco', 'balanced', 'lively', 'full'].includes(savedPreset)
+      || (savedPreset === 'custom' && Boolean(c.customPreset));
+    const activeEcoPreset = hasExplicitPreset
+      ? savedPreset
+      : (matchesV2CustomPreset(c, c.customPreset)
+        ? 'custom'
+        : (curProb <= 0.001
+          ? 'eco'
+          : ((w.preSleepWaitEnabled === true || (pa.enabled === true && curProb >= 0.075))
+            ? 'full'
+            : (pa.enabled === true || curProb >= 0.045 ? 'lively' : 'balanced'))));
     syncV2PresetCards(activeEcoPreset);
     const stk = c.sticker || {};
     document.getElementById('v2StickerEnabled').checked = stk.enabled !== false;
@@ -292,6 +302,12 @@ async function loadV2Config() {
   }
   if (typeof fillFactCheckConfigForm === 'function' && c.factCheck) {
     fillFactCheckConfigForm(c.factCheck);
+  }
+  const kmEl = document.getElementById('kaomojiEnabled');
+  const kmCfg = c.kaomoji || {};
+  if (kmEl) kmEl.checked = kmCfg.enabled === true;
+  if (typeof syncKaomojiProbUi === 'function') {
+    syncKaomojiProbUi(kmCfg.sendProbability !== undefined ? kmCfg.sendProbability : 0.3);
   }
   const rc = c.repeatChain || {};
     const lf = c.longForward || {};
@@ -361,6 +377,7 @@ async function saveV2Config(options = {}) {
       lockAgentWakeOverride: document.getElementById('v2LockAgentWakeOverride').checked,
       participationHintEnabled: document.getElementById('v2ParticipationHintEnabled')?.checked !== false,
       proactiveHintEnabled: document.getElementById('v2ProactiveHintEnabled')?.checked !== false,
+      chineseThinkingEnabled: document.getElementById('v2ChineseThinkingEnabled')?.checked !== false,
       messageMergeEnabled: document.getElementById('v2MessageMergeEnabled')?.checked !== false,
       messageMergeWaitMs: Math.min(30000, Math.max(500, Math.round((Number(document.getElementById('v2MessageMergeWaitSec')?.value) || 2) * 1000))),
       messageMergeMaxWaitMs: Math.min(60000, Math.max(1000, Math.round((Number(document.getElementById('v2MessageMergeMaxWaitSec')?.value) || 10) * 1000)))
@@ -942,35 +959,36 @@ document.getElementById('v2ToolLogClear').addEventListener('click', async () => 
 
 // ── 发言模式：全部功能开关面板（拨动即保存、分类/状态筛选与搜索） ──────────────
 const V2_HUB_CATS = [
-  { id: 'trigger', name: '群聊触发与互动', desc: '控制主动冒泡、蹲守、复读与 QQ 动作；关闭后可明显减少群聊调用次数。', icon: '<path d="M21 14.5a2 2 0 0 1-2 2H8l-5 4V5a2 2 0 0 1 2-2h14a2 2 0 0 1 2 2z"/>' },
-  { id: 'memory', name: '记忆与黑话', desc: '黑话词库注入、后台自动学习与唤醒推荐值引导。', icon: '<ellipse cx="12" cy="5.5" rx="8" ry="2.8"/><path d="M4 5.5v6c0 1.6 3.6 2.8 8 2.8s8-1.2 8-2.8v-6"/><path d="M4 11.5v6c0 1.6 3.6 2.8 8 2.8s8-1.2 8-2.8v-6"/>' },
-  { id: 'media', name: '表情与多媒体', desc: 'QQ 收藏表情体系与表情摘要注入。', icon: '<circle cx="12" cy="12" r="9"/><path d="M8.5 14.5a4.5 4.5 0 0 0 7 0M9 9.5h.01M15 9.5h.01"/>' },
-  { id: 'tools', name: 'AI 工具', desc: '猫猫可调用的 QQ MCP 工具；关闭后重启 AGY 即从工具清单移除，省下每轮 Schema Token。', icon: '<path d="M14.7 6.3a4 4 0 0 0-5.4 5.4L3 18v3h3l6.3-6.3a4 4 0 0 0 5.4-5.4l-2.5 2.5-2.5-.5-.5-2.5z"/>' },
+  { id: 'trigger', name: '群聊触发与互动', desc: '主动冒泡、蹲守、复读与入群欢迎。', icon: '<path d="M21 14.5a2 2 0 0 1-2 2H8l-5 4V5a2 2 0 0 1 2-2h14a2 2 0 0 1 2 2z"/>' },
+  { id: 'memory', name: '记忆与黑话', desc: '黑话词库注入与唤醒参数引导。', icon: '<ellipse cx="12" cy="5.5" rx="8" ry="2.8"/><path d="M4 5.5v6c0 1.6 3.6 2.8 8 2.8s8-1.2 8-2.8v-6"/><path d="M4 11.5v6c0 1.6 3.6 2.8 8 2.8s8-1.2 8-2.8v-6"/>' },
+  { id: 'media', name: '表情与多媒体', desc: '收藏表情、语音条与求真跑团。', icon: '<circle cx="12" cy="12" r="9"/><path d="M8.5 14.5a4.5 4.5 0 0 0 7 0M9 9.5h.01M15 9.5h.01"/>' },
+  { id: 'tools', name: 'AI 工具', desc: '关闭可省 Token，重启 AGY 生效。', icon: '<path d="M14.7 6.3a4 4 0 0 0-5.4 5.4L3 18v3h3l6.3-6.3a4 4 0 0 0 5.4-5.4l-2.5 2.5-2.5-.5-.5-2.5z"/>' },
 ];
 const V2_HUB_COST_LABEL = { high: '高耗', mid: '中耗', low: '低耗', zero: '0 Token' };
 const V2_HUB_FEATURES = [
-  { id: 'proactive', cat: 'trigger', name: '群聊主动冒泡', cost: 'high', desc: '群里安静一段时间后按概率主动开话题，最像活人但最费额度。', el: 'v2ProactiveEnabled', body: (on) => ({ proactive: { enabled: on } }) },
-  { id: 'proactiveOwner', cat: 'trigger', name: '管理员私聊主动搭话', cost: 'mid', desc: '仅在你（ownerQQ）的 QQ 私聊冷场一段时间后主动找你聊天或问候近况，不打扰其他好友，可独立于群聊冒泡开启。', el: 'v2ProactiveOwnerPrivate', body: (on) => ({ proactive: { ownerPrivateEnabled: on } }) },
-  { id: 'preSleep', cat: 'trigger', name: '结束前蹲守', cost: 'high', desc: '回合结束前多等一会儿看有没有人接话，对话更连贯但会拉长占用。', el: 'v2PreSleepWaitEnabled', body: (on) => ({ wake: { preSleepWaitEnabled: on } }) },
-  { id: 'recQuestion', cat: 'trigger', name: '提问唤醒', cost: 'mid', desc: '群里出现疑似提问时也唤醒猫猫回答。', el: 'v2RecQuestion', body: (on) => ({ wake: { recommendedQuestion: on } }) },
-  { id: 'recPoke', cat: 'trigger', name: '拍一拍唤醒', cost: 'low', desc: '有人拍一拍猫猫时唤醒回应。', el: 'v2RecPoke', body: (on) => ({ wake: { recommendedPoke: on } }) },
-  { id: 'burst', cat: 'trigger', name: '多条连发', cost: 'low', desc: '允许一次回复拆成多条，带真人化间隔依次发出。', el: 'v2BurstEnabled', body: (on) => ({ send: { burstEnabled: on } }) },
-  { id: 'repeat', cat: 'trigger', name: '跟风复读', cost: 'zero', desc: '3 位以上群友连发相同短句时由网关直接复读一句，单群 3 分钟冷却。', el: 'v2RepeatChainEnabled', body: (on) => ({ repeatChain: { enabled: on } }) },
-  { id: 'welcome', cat: 'trigger', name: '新人入群欢迎', cost: 'zero', desc: '自动欢迎新群友，单群 60 秒冷却；可选 0 Token 模板或 AI 人设欢迎。', el: 'v2GroupWelcomeEnabled', body: (on) => ({ groupWelcome: { enabled: on } }), extra: 'welcome' },
-  { id: 'longForward', cat: 'trigger', name: '长回复合并转发', cost: 'zero', desc: '回复超过 280 字或 8 行时打包成合并转发卡片，避免刷屏。', el: 'v2LongForwardEnabled', body: (on) => ({ longForward: { enabled: on } }) },
-  { id: 'reminders', cat: 'trigger', name: '持久化每日闹钟与定时提醒', cost: 'zero', desc: '直接对猫猫说「每天 7:30 叫我起床」即可写入本地持久化闹钟，跨会话/重启不掉，平时 0 Token 消耗，到点自动唤醒。', el: 'v2RemindersEnabled', body: (on) => ({ tools: { reminders: on } }) },
-  { id: 'messageMerge', cat: 'trigger', name: '对话合并（防抖等待）', cost: 'zero', desc: '收到消息后先等待几秒，期间连发的多条消息会自动顺延并一并交给猫猫，避免拆开刷屏并节省额度。', el: 'v2MessageMergeEnabled', body: (on) => ({ wake: { messageMergeEnabled: on } }), extra: 'messageMerge' },
-  { id: 'slangInject', cat: 'memory', name: '黑话词库注入', cost: 'mid', desc: '把已确认的群黑话注入聊天上下文，让猫猫听得懂梗。', slang: 'enabled' },
-  { id: 'slangExtract', cat: 'memory', name: '后台自动学黑话', cost: 'high', desc: '定时开后台学习会话，从群聊里提取疑似黑话候选。', slang: 'autoExtract' },
-  { id: 'slangResearch', cat: 'memory', name: '黑话自动联网研究', cost: 'high', desc: '候选词达到阈值后自动联网查含义，结果回到黑话词库待你确认。', slang: 'autoResearch' },
-  { id: 'recs', cat: 'memory', name: '唤醒推荐值引导', cost: 'mid', desc: '在提示词里附带推荐的潜水/唤醒参数；关闭后猫猫完全自主判断。', el: 'v2ProvideRecommendations', body: (on) => ({ provideRecommendations: on }) },
-  { id: 'sticker', cat: 'media', name: '表情包体系', cost: 'mid', desc: '同步 QQ 收藏表情，让猫猫能看懂并发送表情包。', el: 'v2StickerEnabled', body: (on) => ({ sticker: { enabled: on } }) },
-  { id: 'stickerBuiltin', cat: 'media', name: '启用内置表情包', cost: 'low', desc: '启用插件自带内置表情（哈基米 / Gemini猫娘 / Flash）；关闭后仅用自定义目录与 QQ 收藏。', el: 'v2StickerIncludeBuiltin', body: (on) => ({ sticker: { includeBuiltinStickers: on } }) },
-  { id: 'voiceTts', cat: 'media', name: 'AI 语音条合成 (TTS)', cost: 'low', desc: '默认内置免费 Edge-TTS，让猫猫把口语念成 QQ 语音条发出（支持豆包 / Gemini / GPT-SoVITS）。', el: 'v2TtsEnabled', body: (on) => ({ voice: { tts: { enabled: on } } }) },
-  { id: 'factCheck', cat: 'media', name: '基米求真（辟谣检测）', cost: 'low', desc: '引用消息/图片/合并转发说「基米求真」自动联网核验辟谣，支持可选自动嗅探与 24h 零 Token 缓存。', el: 'v2FcEnabled', body: (on) => ({ factCheck: { enabled: on } }) },
-  { id: 'trpgDice', cat: 'media', name: 'TRPG 跑团骰娘 & AI KP', cost: 'low', desc: '零 Token 真随机指令（.r/.ra/.sc/.st/.coc/.dnd/.jrrp）+ 大成功/大失败人设吐槽 + AI 带团工具。', el: 'v2TrpgEnabled', body: (on) => ({ trpg: { enabled: on } }) },
-  { id: 'stickerPrompt', cat: 'media', name: '表情摘要注入提示词', cost: 'mid', desc: '每次唤醒附带常用表情摘要，发表情更准但会增加提示词体积。', el: 'v2StickerIncludePrompt', body: (on) => ({ sticker: { includeInPrompt: on } }) },
-  { id: 'stickerCollect', cat: 'media', name: 'AI 收藏表情', cost: 'low', desc: '猫猫偶尔收藏群友发的表情并写简短备注。', el: 'v2StickerCollectEnabled', body: (on) => ({ sticker: { collect: { enabled: on } } }) },
+  { id: 'proactive', cat: 'trigger', name: '群聊主动冒泡', cost: 'high', short: '冷场后按概率主动开话题', desc: '群里安静一段时间后按概率主动开话题，最像活人但最费额度。', el: 'v2ProactiveEnabled', body: (on) => ({ proactive: { enabled: on } }) },
+  { id: 'proactiveOwner', cat: 'trigger', name: '管理员私聊主动搭话', cost: 'mid', short: '私聊冷场后主动找你搭话', desc: '仅在你（ownerQQ）的 QQ 私聊冷场一段时间后主动找你聊天或问候近况，不打扰其他好友，可独立于群聊冒泡开启。', el: 'v2ProactiveOwnerPrivate', body: (on) => ({ proactive: { ownerPrivateEnabled: on } }) },
+  { id: 'preSleep', cat: 'trigger', name: '结束前蹲守', cost: 'high', short: '回合结束前等一下续话', desc: '回合结束前多等一会儿看有没有人接话，对话更连贯但会拉长占用。', el: 'v2PreSleepWaitEnabled', body: (on) => ({ wake: { preSleepWaitEnabled: on } }) },
+  { id: 'recQuestion', cat: 'trigger', name: '提问唤醒', cost: 'mid', short: '群里有人提问时主动唤醒', desc: '群里出现疑似提问时也唤醒猫猫回答。', el: 'v2RecQuestion', body: (on) => ({ wake: { recommendedQuestion: on } }) },
+  { id: 'recPoke', cat: 'trigger', name: '拍一拍唤醒', cost: 'low', short: '被拍一拍时唤醒回应', desc: '有人拍一拍猫猫时唤醒回应。', el: 'v2RecPoke', body: (on) => ({ wake: { recommendedPoke: on } }) },
+  { id: 'burst', cat: 'trigger', name: '多条连发', cost: 'low', short: '一次回复按间隔分条发出', desc: '允许一次回复拆成多条，带真人化间隔依次发出。', el: 'v2BurstEnabled', body: (on) => ({ send: { burstEnabled: on } }) },
+  { id: 'repeat', cat: 'trigger', name: '跟风复读', cost: 'zero', short: '多人同句时零耗时跟风复读', desc: '3 位以上群友连发相同短句时由网关直接复读一句，单群 3 分钟冷却。', el: 'v2RepeatChainEnabled', body: (on) => ({ repeatChain: { enabled: on } }) },
+  { id: 'welcome', cat: 'trigger', name: '新人入群欢迎', cost: 'zero', short: '新群友进群时自动欢迎', desc: '自动欢迎新群友，单群 60 秒冷却；可选 0 Token 模板或 AI 人设欢迎。', el: 'v2GroupWelcomeEnabled', body: (on) => ({ groupWelcome: { enabled: on } }), extra: 'welcome' },
+  { id: 'longForward', cat: 'trigger', name: '长回复合并转发', cost: 'zero', short: '长文本自动打包合并转发', desc: '回复超过 280 字或 8 行时打包成合并转发卡片，避免刷屏。', el: 'v2LongForwardEnabled', body: (on) => ({ longForward: { enabled: on } }) },
+  { id: 'reminders', cat: 'trigger', name: '持久化每日闹钟与定时提醒', cost: 'zero', short: '聊天一句话设跨重启定时提醒', desc: '直接对猫猫说「每天 7:30 叫我起床」即可写入本地持久化闹钟，跨会话/重启不掉，平时 0 Token 消耗，到点自动唤醒。', el: 'v2RemindersEnabled', body: (on) => ({ tools: { reminders: on } }) },
+  { id: 'messageMerge', cat: 'trigger', name: '对话合并（防抖等待）', cost: 'zero', short: '防抖合并连发消息再回复', desc: '收到消息后先等待几秒，期间连发的多条消息会自动顺延并一并交给猫猫，避免拆开刷屏并节省额度。', el: 'v2MessageMergeEnabled', body: (on) => ({ wake: { messageMergeEnabled: on } }), extra: 'messageMerge' },
+  { id: 'slangInject', cat: 'memory', name: '黑话词库注入', cost: 'mid', short: '将已确认群黑话注入上下文', desc: '把已确认的群黑话注入聊天上下文，让猫猫听得懂梗。', slang: 'enabled' },
+  { id: 'slangExtract', cat: 'memory', name: '后台自动学黑话', cost: 'high', short: '定期从群聊提取候选黑话', desc: '定时开后台学习会话，从群聊里提取疑似黑话候选。', slang: 'autoExtract' },
+  { id: 'slangResearch', cat: 'memory', name: '黑话自动联网研究', cost: 'high', short: '自动联网查释义供你确认', desc: '候选词达到阈值后自动联网查含义，结果回到黑话词库待你确认。', slang: 'autoResearch' },
+  { id: 'slangAutoConfirm', cat: 'memory', name: '黑话自动确认入库', cost: 'mid', short: '研究确认后自动生效注入聊天', desc: '自动联网研究确认有明确释义且非高风险词条后，自动置为已确认并生效（完整模式默认开启）。', slang: 'autoConfirm' },
+  { id: 'recs', cat: 'memory', name: '唤醒推荐值引导', cost: 'mid', short: '在提示词附带潜水与唤醒参考', desc: '在提示词里附带推荐的潜水/唤醒参数；关闭后猫猫完全自主判断。', el: 'v2ProvideRecommendations', body: (on) => ({ provideRecommendations: on }) },
+  { id: 'sticker', cat: 'media', name: '表情包体系', cost: 'mid', short: '识别并发送群聊表情包', desc: '同步 QQ 收藏表情，让猫猫能看懂并发送表情包。', el: 'v2StickerEnabled', body: (on) => ({ sticker: { enabled: on } }) },
+  { id: 'stickerBuiltin', cat: 'media', name: '启用内置表情包', cost: 'low', short: '附带插件内置三套表情包', desc: '启用插件自带内置表情（哈基米 / Gemini猫娘 / Flash）；关闭后仅用自定义目录与 QQ 收藏。', el: 'v2StickerIncludeBuiltin', body: (on) => ({ sticker: { includeBuiltinStickers: on } }) },
+  { id: 'voiceTts', cat: 'media', name: 'AI 语音条合成 (TTS)', cost: 'low', short: '把回复合成为 QQ 语音条', desc: '默认内置免费 Edge-TTS，让猫猫把口语念成 QQ 语音条发出（支持豆包 / Gemini / GPT-SoVITS）。', el: 'v2TtsEnabled', body: (on) => ({ voice: { tts: { enabled: on } } }) },
+  { id: 'factCheck', cat: 'media', name: '基米求真（辟谣检测）', cost: 'low', short: '联网核验消息/图片真伪', desc: '引用消息/图片/合并转发说「基米求真」自动联网核验辟谣，支持可选自动嗅探与 24h 零 Token 缓存。', el: 'v2FcEnabled', body: (on) => ({ factCheck: { enabled: on } }) },
+  { id: 'trpgDice', cat: 'media', name: 'TRPG 跑团骰娘 & AI KP', cost: 'low', short: '支持骰点指令与 AI 带团', desc: '零 Token 真随机指令（.r/.ra/.sc/.st/.coc/.dnd/.jrrp）+ 大成功/大失败人设吐槽 + AI 带团工具。', el: 'v2TrpgEnabled', body: (on) => ({ trpg: { enabled: on } }) },
+  { id: 'stickerPrompt', cat: 'media', name: '表情摘要注入提示词', cost: 'mid', short: '附带常用表情摘要提高命中率', desc: '每次唤醒附带常用表情摘要，发表情更准但会增加提示词体积。', el: 'v2StickerIncludePrompt', body: (on) => ({ sticker: { includeInPrompt: on } }) },
+  { id: 'stickerCollect', cat: 'media', name: 'AI 收藏表情', cost: 'low', short: '自动收藏群友常用表情', desc: '猫猫偶尔收藏群友发的表情并写简短备注。', el: 'v2StickerCollectEnabled', body: (on) => ({ sticker: { collect: { enabled: on } } }) },
 ];
 let v2HubTab = 'all';
 let v2HubFilter = 'all';
@@ -1017,13 +1035,36 @@ function v2HubMatches(f) {
   return true;
 }
 
+let __v2HubLastTabsHtml = '';
+let __v2HubLastFiltersHtml = '';
+let __v2HubLastBodySig = '';
+let __v2HubLastSlangHtml = '';
+
+function v2HubMergeConfigPatch(target, src) {
+  for (const [k, v] of Object.entries(src || {})) {
+    if (v && typeof v === 'object' && !Array.isArray(v)) {
+      if (!target[k] || typeof target[k] !== 'object' || Array.isArray(target[k])) target[k] = {};
+      v2HubMergeConfigPatch(target[k], v);
+    } else {
+      target[k] = v;
+    }
+  }
+  return target;
+}
+
 function v2HubCardHtml(f) {
   const on = v2HubIsOn(f);
   const title = f.tool ? `<code>${esc(f.name)}</code>` : `<strong>${esc(f.name)}</strong>`;
+  const descStr = String(f.desc || '').trim();
+  const shortStr = String(f.short || descStr).trim();
+  const needInfo = descStr.length > shortStr.length || descStr.length > 20;
+  const infoTag = needInfo
+    ? `<span class="v2-feat-info" tabindex="0" title="${esc(descStr)}" aria-label="${esc(descStr)}">ⓘ</span>`
+    : '';
   return `<div class="v2-feat${on ? '' : ' is-off'}" data-feat-id="${esc(f.id)}">`
     + `<div class="v2-feat-main"><div class="v2-feat-top">${title}<span class="v2-feat-cost ${f.cost}">${V2_HUB_COST_LABEL[f.cost] || ''}</span></div>`
-    + `<div class="v2-feat-desc">${esc(f.desc)}</div><div class="v2-feat-extra"></div></div>`
-    + `<label class="v2-switch" title="${on ? '点击关闭' : '点击开启'}"><input type="checkbox" data-feat-toggle="${esc(f.id)}"${on ? ' checked' : ''} aria-label="${esc(f.name)}"><span></span></label>`
+    + `<div class="v2-feat-desc-row"><div class="v2-feat-desc" title="${esc(descStr)}">${esc(shortStr)}</div>${infoTag}</div><div class="v2-feat-extra"></div></div>`
+    + `<label class="v2-switch" title="${on ? '点击关闭' : '点击开启'}"><input type="checkbox" role="switch" aria-checked="${on ? 'true' : 'false'}" data-feat-toggle="${esc(f.id)}"${on ? ' checked' : ''} aria-label="${esc(f.name)}"><span></span></label>`
     + '</div>';
 }
 
@@ -1038,13 +1079,22 @@ function v2HubMountWelcomeExtra(container) {
   slot.append(modeEl, tplEl);
 }
 
-function v2HubBindToggles(container, features) {
-  const map = new Map(features.map((f) => [f.id, f]));
-  container.querySelectorAll('[data-feat-toggle]').forEach((input) => {
-    input.addEventListener('change', () => {
-      const f = map.get(input.dataset.featToggle);
-      if (f) void v2HubToggle(f, input);
-    });
+function v2HubBindToggles(container) {
+  if (!container || container.__v2HubDelegated) return;
+  container.__v2HubDelegated = true;
+  container.addEventListener('change', (ev) => {
+    const input = ev.target?.closest?.('[data-feat-toggle]');
+    if (!input) return;
+    input.setAttribute('aria-checked', String(input.checked));
+    const id = input.dataset.featToggle;
+    const f = v2HubAllFeatures().find((item) => item.id === id);
+    if (f) void v2HubToggle(f, input);
+  });
+  container.addEventListener('click', (ev) => {
+    const groupBtn = ev.target?.closest?.('[data-hub-group-toggle]');
+    if (!groupBtn) return;
+    const catId = groupBtn.dataset.hubGroupToggle;
+    if (catId) void v2HubToggleGroup(catId, groupBtn);
   });
 }
 
@@ -1077,11 +1127,10 @@ function v2HubMountMessageMergeExtra(container) {
   slot.append(wrap);
 }
 
-function renderV2FeatureHub({ animate = false } = {}) {
+function renderV2FeatureHub({ animate = false, force = false } = {}) {
   const body = document.getElementById('v2HubBody');
   if (!body) return;
-  v2HubStashWelcomeExtra();
-  v2HubStashMessageMergeExtra();
+  v2HubBindToggles(body);
   const all = v2HubAllFeatures();
   const totalEl = document.getElementById('v2HubTotal');
   if (totalEl) totalEl.textContent = String(all.length);
@@ -1089,7 +1138,11 @@ function renderV2FeatureHub({ animate = false } = {}) {
   const tabsEl = document.getElementById('v2HubTabs');
   if (tabsEl) {
     const tabs = [{ id: 'all', name: '全部' }, ...V2_HUB_CATS];
-    tabsEl.innerHTML = tabs.map((t) => `<button type="button" role="tab" data-hub-tab="${t.id}" class="${v2HubTab === t.id ? 'is-active' : ''}" aria-selected="${v2HubTab === t.id}">${esc(t.name)}</button>`).join('');
+    const nextTabsHtml = tabs.map((t) => `<button type="button" role="tab" data-hub-tab="${t.id}" class="${v2HubTab === t.id ? 'is-active' : ''}" aria-selected="${v2HubTab === t.id}">${esc(t.name)}</button>`).join('');
+    if (nextTabsHtml !== __v2HubLastTabsHtml) {
+      __v2HubLastTabsHtml = nextTabsHtml;
+      tabsEl.innerHTML = nextTabsHtml;
+    }
   }
   const filtersEl = document.getElementById('v2HubFilters');
   if (filtersEl) {
@@ -1100,24 +1153,38 @@ function renderV2FeatureHub({ animate = false } = {}) {
       { id: 'on', name: `已启用 ${onCount}` },
       { id: 'off', name: `已关闭 ${all.length - onCount}` },
     ];
-    filtersEl.innerHTML = filters.map((x) => `<button type="button" data-hub-filter="${x.id}" class="${v2HubFilter === x.id ? 'is-active' : ''}">${esc(x.name)}</button>`).join('');
+    const nextFiltersHtml = filters.map((x) => `<button type="button" data-hub-filter="${x.id}" class="${v2HubFilter === x.id ? 'is-active' : ''}">${esc(x.name)}</button>`).join('');
+    if (nextFiltersHtml !== __v2HubLastFiltersHtml) {
+      __v2HubLastFiltersHtml = nextFiltersHtml;
+      filtersEl.innerHTML = nextFiltersHtml;
+    }
   }
+
+  const nextBodySig = JSON.stringify([v2HubTab, v2HubFilter, v2HubQuery, all.map((f) => [f.id, v2HubIsOn(f)])]);
+  if (!animate && !force && nextBodySig === __v2HubLastBodySig && body.children.length > 0) {
+    renderSlangQuickSwitches();
+    return;
+  }
+  __v2HubLastBodySig = nextBodySig;
+
+  v2HubStashWelcomeExtra();
+  v2HubStashMessageMergeExtra();
 
   const groups = V2_HUB_CATS.map((cat) => {
     const inCat = all.filter((f) => f.cat === cat.id);
     const shown = inCat.filter(v2HubMatches);
     if (!shown.length) return '';
     const onInCat = inCat.filter(v2HubIsOn).length;
+    const allOn = onInCat === inCat.length;
     return `<div class="v2-hub-group"><div class="v2-hub-group-head"><div>`
       + `<div class="v2-hub-group-title"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">${cat.icon}</svg>${esc(cat.name)}</div>`
       + `<div class="v2-hub-group-desc">${esc(cat.desc)}</div></div>`
-      + `<span class="v2-hub-group-count">${onInCat} / ${inCat.length} 已启用</span></div>`
+      + `<button type="button" class="v2-hub-group-count" data-hub-group-toggle="${esc(cat.id)}" title="点击一键${allOn ? '关闭' : '开启'}本组全部 ${inCat.length} 项功能">${onInCat} / ${inCat.length} 已启用</button></div>`
       + `<div class="v2-hub-grid">${shown.map(v2HubCardHtml).join('')}</div></div>`;
   }).join('');
   body.innerHTML = groups || '<div class="v2-hub-empty">没有符合条件的功能</div>';
   v2HubMountWelcomeExtra(body);
   v2HubMountMessageMergeExtra(body);
-  v2HubBindToggles(body, all);
   renderSlangQuickSwitches();
   if (animate) {
     const nodes = Array.from(body.querySelectorAll('.v2-hub-group-head, .v2-feat')).slice(0, 24);
@@ -1132,9 +1199,70 @@ function renderV2FeatureHub({ animate = false } = {}) {
 function renderSlangQuickSwitches() {
   const box = document.getElementById('slangQuickSwitches');
   if (!box) return;
+  v2HubBindToggles(box);
   const feats = V2_HUB_FEATURES.filter((f) => f.slang);
-  box.innerHTML = feats.map(v2HubCardHtml).join('');
-  v2HubBindToggles(box, feats);
+  const nextHtml = feats.map(v2HubCardHtml).join('');
+  if (nextHtml === __v2HubLastSlangHtml) return;
+  __v2HubLastSlangHtml = nextHtml;
+  box.innerHTML = nextHtml;
+}
+
+async function v2HubToggleGroup(catId, btn) {
+  const cat = V2_HUB_CATS.find((c) => c.id === catId);
+  const all = v2HubAllFeatures();
+  const inCat = all.filter((f) => f.cat === catId);
+  if (!inCat.length) return;
+  const nextOn = inCat.some((f) => !v2HubIsOn(f));
+  const targets = inCat.filter((f) => v2HubIsOn(f) !== nextOn);
+  if (!targets.length) return;
+  if (btn) btn.disabled = true;
+  try {
+    const slangPatch = {};
+    const v2Patch = {};
+    let hasSlang = false;
+    let hasV2 = false;
+    for (const f of targets) {
+      if (f.slang) {
+        slangPatch[f.slang] = nextOn;
+        hasSlang = true;
+      } else {
+        v2HubMergeConfigPatch(v2Patch, f.body(nextOn));
+        hasV2 = true;
+      }
+    }
+    if (hasSlang) {
+      const r = await api('/api/slang/config', 'POST', slangPatch);
+      if (!r || !r.ok) throw new Error(r?.error || '黑话配置保存失败');
+    }
+    if (hasV2) {
+      const r = await api('/api/socialV2/config', 'POST', v2Patch);
+      if (!r || !r.ok) throw new Error(r?.error || '功能开关批量保存失败');
+    }
+    for (const f of targets) {
+      if (f.slang) {
+        v2HubSlangCfg = { ...(v2HubSlangCfg || {}), [f.slang]: nextOn };
+        const pageEl = document.getElementById({ enabled: 'slangEnabled', autoExtract: 'slangAutoExtract', autoResearch: 'slangAutoResearch', autoConfirm: 'slangAutoConfirm' }[f.slang]);
+        if (pageEl) pageEl.checked = nextOn;
+      } else {
+        const src = f.input || document.getElementById(f.el);
+        if (src) src.checked = nextOn;
+      }
+    }
+    updateV2PromptOverheadCard();
+    renderV2FeatureHub({ force: true });
+    try {
+      const cp = await api('/api/socialV2/custom-preset', 'POST', { action: 'save' });
+      if (cp?.ok) {
+        renderV2CustomPresetCard(cp.customPreset || null);
+        syncV2PresetCards('custom');
+      }
+    } catch {}
+    showConsoleToast(`${nextOn ? '✅ 已整组开启' : '⏸ 已整组关闭'}「${cat?.name || catId}」(${targets.length} 项)${catId === 'tools' ? '（重启 AGY 后生效）' : ''}`);
+  } catch (err) {
+    showConsoleToast('❌ 整组切换失败：' + (err?.message ?? err));
+  } finally {
+    if (btn) btn.disabled = false;
+  }
 }
 
 async function refreshV2HubSlangCfg() {
@@ -1151,6 +1279,7 @@ async function refreshV2HubSlangCfg() {
 async function v2HubToggle(f, input) {
   const on = input.checked;
   input.disabled = true;
+  input.setAttribute('aria-checked', String(on));
   try {
     let r;
     if (f.slang) {
@@ -1161,7 +1290,7 @@ async function v2HubToggle(f, input) {
     if (!r || !r.ok) throw new Error(r?.error || '保存失败');
     if (f.slang) {
       v2HubSlangCfg = { ...(v2HubSlangCfg || {}), [f.slang]: on };
-      const pageEl = document.getElementById({ enabled: 'slangEnabled', autoExtract: 'slangAutoExtract', autoResearch: 'slangAutoResearch' }[f.slang]);
+      const pageEl = document.getElementById({ enabled: 'slangEnabled', autoExtract: 'slangAutoExtract', autoResearch: 'slangAutoResearch', autoConfirm: 'slangAutoConfirm' }[f.slang]);
       if (pageEl) pageEl.checked = on;
     } else {
       const src = f.input || document.getElementById(f.el);
@@ -1179,8 +1308,10 @@ async function v2HubToggle(f, input) {
     showConsoleToast(`${on ? '✅ 已开启' : '⏸ 已关闭'}「${f.name}」${f.tool ? '（重启 AGY 后从工具清单生效）' : ''}`);
   } catch (err) {
     input.checked = !on;
-    input.disabled = false;
+    input.setAttribute('aria-checked', String(!on));
     showConsoleToast('❌ 切换失败：' + (err?.message ?? err));
+  } finally {
+    input.disabled = false;
   }
 }
 
@@ -1419,6 +1550,27 @@ function mountLiquidSegmented(track, { itemSelector, activeClass, onPick }) {
     window.addEventListener('pointercancel', onUp);
   });
 
+  track.addEventListener('keydown', (ev) => {
+    const key = ev.key;
+    if (key !== 'ArrowRight' && key !== 'ArrowLeft' && key !== 'Home' && key !== 'End') return;
+    const list = items().filter((el) => !el.disabled && el.offsetParent !== null);
+    if (list.length < 2) return;
+    const focusedIdx = list.indexOf(document.activeElement);
+    const activeIdx = list.findIndex((el) => el.classList.contains(activeClass));
+    const curIdx = focusedIdx >= 0 ? focusedIdx : (activeIdx >= 0 ? activeIdx : 0);
+    let nextIdx = curIdx;
+    if (key === 'ArrowRight') nextIdx = (curIdx + 1) % list.length;
+    else if (key === 'ArrowLeft') nextIdx = (curIdx - 1 + list.length) % list.length;
+    else if (key === 'Home') nextIdx = 0;
+    else if (key === 'End') nextIdx = list.length - 1;
+    const next = list[nextIdx];
+    if (!next) return;
+    ev.preventDefault();
+    next.focus();
+    onPick(next);
+    sync();
+  });
+
   track.__lgSeg = { sync };
   return track.__lgSeg;
 }
@@ -1452,6 +1604,85 @@ function mountLiquidSegmented(track, { itemSelector, activeClass, onPick }) {
   if (seg) requestAnimationFrame(() => seg.sync({ immediate: true }));
 })();
 
+(function mountSlangLiquidTabs() {
+  const tabs = document.getElementById('slangMainTabs');
+  if (!tabs || tabs.__lgSeg) return;
+  const seg = mountLiquidSegmented(tabs, {
+    itemSelector: '[data-slang-tab]',
+    activeClass: 'is-active',
+    onPick: (btn) => {
+      if (typeof setSlangTab === 'function') setSlangTab(btn.dataset.slangTab);
+    },
+  });
+  if (seg) requestAnimationFrame(() => seg.sync({ immediate: true }));
+})();
+
+(function mountPageJumpNavs() {
+  document.querySelectorAll('.page-jump-nav').forEach((nav) => {
+    if (!nav || nav.__lgSeg) return;
+    const activateJump = (btn, { scroll = true } = {}) => {
+      const targetId = btn?.dataset?.jumpTarget || '';
+      nav.querySelectorAll('[data-jump-target]').forEach((b) => {
+        const on = b === btn;
+        b.classList.toggle('is-active', on);
+        b.setAttribute('aria-selected', String(on));
+      });
+      nav.__lgSeg?.sync();
+      if (!scroll || !targetId) return;
+      let el = document.getElementById(targetId);
+      if (!el) return;
+      if (targetId === 'section-onboarding-step2' && el.hidden) {
+        document.getElementById('obStatusEditBtn')?.click();
+      }
+      requestAnimationFrame(() => {
+        el = document.getElementById(targetId);
+        if (!el || el.hidden) return;
+        el.scrollIntoView({ behavior: 'smooth', block: 'start' });
+        el.classList.add('search-highlight');
+        setTimeout(() => el.classList.remove('search-highlight'), 1200);
+      });
+    };
+    nav.addEventListener('click', (ev) => {
+      const btn = ev.target?.closest?.('[data-jump-target]');
+      if (btn) activateJump(btn, { scroll: true });
+    });
+    const seg = mountLiquidSegmented(nav, {
+      itemSelector: '[data-jump-target]',
+      activeClass: 'is-active',
+      onPick: (btn) => activateJump(btn, { scroll: true }),
+    });
+    if (seg) requestAnimationFrame(() => seg.sync({ immediate: true }));
+  });
+})();
+
+(function mountMemoryLiquidTabs() {
+  const tabs = document.getElementById('memMainTabs');
+  if (!tabs || tabs.__lgSeg) return;
+  const seg = mountLiquidSegmented(tabs, {
+    itemSelector: '[data-mem-top]',
+    activeClass: 'is-active',
+    onPick: (btn) => {
+      if (typeof setMemTopTab === 'function') setMemTopTab(btn.dataset.memTop);
+    },
+  });
+  if (seg) requestAnimationFrame(() => seg.sync({ immediate: true }));
+})();
+
+(function mountOnboardingModeTabs() {
+  const tabs = document.getElementById('obModeTabs');
+  if (!tabs || tabs.__lgSeg) return;
+  const seg = mountLiquidSegmented(tabs, {
+    itemSelector: '[data-ob-mode]',
+    activeClass: 'is-active',
+    onPick: (btn) => {
+      if (typeof syncObModeVisibility === 'function') {
+        syncObModeVisibility(btn.dataset.obMode, { animate: true });
+      }
+    },
+  });
+  if (seg) requestAnimationFrame(() => seg.sync({ immediate: true }));
+})();
+
 document.getElementById('v2StickerSendProb')?.addEventListener('input', function () {
   const n = Number(this.value);
   const clamped = Number.isFinite(n) ? Math.min(1, Math.max(0, n)) : 1;
@@ -1469,12 +1700,13 @@ function syncTtsEnginePanels() {
   show('v2TtsDoubaoPanel', engine === 'doubao');
   show('v2TtsGeminiPanel', engine === 'gemini');
   show('v2TtsGoogleCloudPanel', engine === 'googlecloud');
+  show('v2TtsBreezePanel', engine === 'breeze');
   show('v2TtsOpenaiPanel', engine === 'openai');
   show('v2TtsGptPanel', engine === 'gptsovits');
   const pill = document.getElementById('v2TtsStatusPill');
   if (pill) {
     const enabled = document.getElementById('v2TtsEnabled')?.checked === true;
-    const names = { edge: 'Edge-TTS', doubao: '豆包语音', system: '系统语音', gemini: 'Gemini TTS', googlecloud: 'Google Cloud TTS', openai: 'OpenAI 兼容', gptsovits: 'GPT-SoVITS' };
+    const names = { edge: 'Edge-TTS', doubao: '豆包语音', system: '系统语音', gemini: 'Gemini TTS', googlecloud: 'Google Cloud TTS', breeze: 'BreezeBlue 云端语音', openai: 'OpenAI 兼容', gptsovits: 'GPT-SoVITS' };
     pill.textContent = `${enabled ? '🟢 已启用' : '⏸ 未启用'} · ${names[engine] || engine}`;
     pill.className = enabled ? 'pill g' : 'pill';
   }
@@ -1538,6 +1770,14 @@ function collectTtsConfigFromForm() {
     googlecloudPitch: Number.isFinite(Number(document.getElementById('v2TtsGcPitch')?.value)) ? Number(document.getElementById('v2TtsGcPitch').value) : 0,
     googlecloudVolumeGainDb: Number.isFinite(Number(document.getElementById('v2TtsGcVolumeGain')?.value)) ? Number(document.getElementById('v2TtsGcVolumeGain').value) : 0,
     googlecloudEffectsProfile: document.getElementById('v2TtsGcEffectsProfile')?.value || '',
+    breezeApiKey: readTrim('v2TtsBreezeApiKey'),
+    breezeBaseUrl: readTrim('v2TtsBreezeBaseUrl'),
+    breezeVoiceId: readTrim('v2TtsBreezeVoiceId'),
+    breezeModelId: readTrim('v2TtsBreezeModelId') || 'breeze-tts-2',
+    breezeOutputFormat: document.getElementById('v2TtsBreezeOutputFormat')?.value === 'wav' ? 'wav' : 'mp3',
+    breezeInstructions: readTrim('v2TtsBreezeInstructions'),
+    breezeGuidanceScale: Number.isFinite(Number(document.getElementById('v2TtsBreezeGuidanceScale')?.value)) ? Number(document.getElementById('v2TtsBreezeGuidanceScale').value) : 1,
+    breezeSpeakerBoost: document.getElementById('v2TtsBreezeSpeakerBoost')?.checked !== false,
     openaiBaseUrl: readTrim('v2TtsOpenaiBaseUrl'),
     openaiApiKey: readTrim('v2TtsOpenaiKey'),
     openaiModel: readTrim('v2TtsOpenaiModel') || 'tts-1',
@@ -1606,6 +1846,15 @@ function fillTtsConfigForm(cfg) {
   setVal('v2TtsGcEffectsProfile', cfg.googlecloudEffectsProfile || '');
   const gcKeyEl = document.getElementById('v2TtsGcKey');
   if (gcKeyEl) gcKeyEl.placeholder = cfg.hasGooglecloudApiKey ? '已保存 Key（留空保持不变）' : '输入 Google Cloud Text-to-Speech API Key';
+  setVal('v2TtsBreezeBaseUrl', cfg.breezeBaseUrl || '');
+  setVal('v2TtsBreezeVoiceId', cfg.breezeVoiceId || '');
+  setVal('v2TtsBreezeModelId', cfg.breezeModelId || 'breeze-tts-2');
+  setVal('v2TtsBreezeOutputFormat', cfg.breezeOutputFormat === 'wav' ? 'wav' : 'mp3');
+  setVal('v2TtsBreezeGuidanceScale', cfg.breezeGuidanceScale ?? 1);
+  setChk('v2TtsBreezeSpeakerBoost', cfg.breezeSpeakerBoost !== false);
+  setVal('v2TtsBreezeInstructions', cfg.breezeInstructions || '');
+  const brzKeyEl = document.getElementById('v2TtsBreezeApiKey');
+  if (brzKeyEl) brzKeyEl.placeholder = cfg.hasBreezeApiKey ? '已保存 Key（留空保持不变）' : '输入 brz_...（留空保持已存 Key）';
   setVal('v2TtsOpenaiBaseUrl', cfg.openaiBaseUrl || '');
   setVal('v2TtsOpenaiModel', cfg.openaiModel || 'tts-1');
   setVal('v2TtsOpenaiVoice', cfg.openaiVoice || 'alloy');
@@ -1685,7 +1934,7 @@ document.getElementById('v2TtsSaveBtn')?.addEventListener('click', async functio
   try {
     const r = await api('/api/voice/tts/config', 'POST', { config: collectTtsConfigFromForm() });
     if (r?.ok && r.config) {
-      for (const kid of ['v2TtsDoubaoKey', 'v2TtsGeminiKey', 'v2TtsGcKey', 'v2TtsOpenaiKey']) {
+      for (const kid of ['v2TtsDoubaoKey', 'v2TtsGeminiKey', 'v2TtsGcKey', 'v2TtsBreezeApiKey', 'v2TtsOpenaiKey']) {
         const kel = document.getElementById(kid);
         if (kel) kel.value = '';
       }

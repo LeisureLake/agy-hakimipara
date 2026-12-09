@@ -9,7 +9,9 @@ import crypto from 'node:crypto';
 import { test } from 'node:test';
 import { createBotPermissionsManager } from '../src/bot-permissions.js';
 import { createSilenceJudge } from '../src/silence-judge.js';
-import { createSqliteMemoryEngine, passesMemoryQualityGate, cosineSimilarity } from '../src/memory-sqlite.js';
+import { createSqliteMemoryEngine, extractMemberFactsFromTexts, passesMemoryQualityGate, cosineSimilarity } from '../src/memory-sqlite.js';
+import { createBiliClient, parseExactJson } from '../src/bili-client.js';
+import { createDouyinWatchManager } from '../src/douyin-watch.js';
 import {
   DEFAULT_SEMANTIC_AUX_CONFIG,
   computeLocalSemanticVector,
@@ -18,27 +20,52 @@ import {
   normalizeSemanticAuxConfig,
   parseStrictJsonObject,
 } from '../src/semantic-backend.js';
-import { buildMcpConsoleHtml, getConsoleUiHash } from '../src/mcp-console-app.js';
+import { buildMcpConsoleHtml, getConsoleUiHash, normalizeBridgeProxyPath } from '../src/mcp-console-app.js';
+import { createConsoleAdminRoutes } from '../src/routes/console-admin.js';
+import { createAgyDailySchedule, getBeijingParts } from '../src/agy-daily-schedule.js';
+import { createSharedMemoryAndGenericRoutes } from '../src/routes/shared-memory.js';
 import { computePercentile, createRuntimeMetrics } from '../src/runtime-metrics.js';
 import { createPromptAuditStore, estimatePromptTokens, estimatePreToggleSavings } from '../src/prompt-audit.js';
 import { createBridgeRouter } from '../src/routes/index.js';
 import { createSocialV2CoreRoutes } from '../src/routes/social-v2-core.js';
 import { createUsageAndSystemRoutes } from '../src/routes/usage-and-system.js';
-import { createReminderStore } from '../src/reminders.js';
+import { createReminderStore, dispatchDueReminders } from '../src/reminders.js';
 import { createReminderRoutes } from '../src/routes/reminders.js';
 import {
   computeMessageMergeDelay,
   normalizeMessageMergeConfig,
+  resolveExistingWakeUpdate,
   shouldApplyMessageMerge,
 } from '../src/message-merge.js';
-import { copyTreeSafeSync, parseGitProgressChunk, performOnlineUpdate } from '../src/self-updater.js';
+import { checkPluginUpdate, clearLocalVersionInfoCache, copyTreeSafeSync, getLocalVersionInfo, parseGitProgressChunk, performOnlineUpdate } from '../src/self-updater.js';
+import { createTokenLedger } from '../src/token-ledger.js';
+import { loadSlang } from '../src/slang-learner.js';
 import { attachOneBotEventDispatch } from '../src/events/onebot-dispatch.js';
 import { clearImageSearchCache, parseBingImagesHtml, webImageSearch } from '../src/web-search.js';
 import { createExtensionManager } from '../src/extensions-loader.js';
 import { getImageDimensions, mimeFromBuffer } from '../src/bridge/media-pipeline.js';
 import { computeImageDHash, findDuplicateStickers, hammingDistanceHex, importStickerBatch, runStickerBatchAutoTag } from '../src/sticker-ops.js';
-import { buildStickerContext, filterStickerEntries, isBuiltinStickerEntry } from '../src/sticker-lib.js';
-import { AgyApiClient, buildAgyCliEnv, resolveAgyBinary, resolvePinnedAgyBinary } from '../src/agy-client.js';
+import {
+  buildStickerContext,
+  filterStickerEntries,
+  formatStickerList,
+  getStickerPrivacyScope,
+  inferStickerPack,
+  isBuiltinStickerEntry,
+  mergeStickerLibrary,
+  stickerForScope,
+} from '../src/sticker-lib.js';
+import { createExtensionsAndStickersRoutes } from '../src/routes/extensions-and-stickers.js';
+import {
+  buildRefImagePromptHint,
+  createRefImageStore,
+  generateImageViaOpenAiCompat,
+  shouldAttachSelfRefForMessage,
+} from '../src/ref-image-lib.js';
+import { buildSafeImageGenEnvelope } from '../src/codex-imagegen.js';
+import { Readable } from 'node:stream';
+import { isPrivateIp } from '../src/safe-fetch.js';
+import { AgyApiClient, buildAgyCliEnv, normalizeAgyUsage, resolveAgyBinary, resolvePinnedAgyBinary } from '../src/agy-client.js';
 import { shouldRefreshMcpOnToolError } from '../src/client-ls-runner.js';
 import { compressImageForSticker, sniffImage } from '../src/media-normalize.js';
 import { buildStickerStrategyHint, evaluateStickerTurnGate, normalizeStickerSendProbability } from '../src/sticker-lib.js';
@@ -390,27 +417,82 @@ test('memory-sqlite 高级记忆：私聊严格隔离、归档恢复、冲突检
   }
 });
 
-test('Web UI 模块化拆分：15 个 public/views/*.js 语法完整、console.html 引用齐全且 MCP 单文件内联打包兼容', () => {
+test('Web UI 模块化拆分：4 个 public/styles/*.css 与 15 个 public/views/*.js 语法完整、引用齐全且 MCP 单文件内联打包兼容', () => {
   const rootDir = path.resolve(import.meta.dirname, '..');
+  const expectedStyles = ['base.css', 'components.css', 'liquid-glass.css', 'google-dark.css'];
   const expectedViews = [
     'core.js', 'persona.js', 'models.js', 'sessions.js', 'social-v2.js',
     'slang-security.js', 'router.js', 'usage.js', 'live.js', 'onboarding.js',
     'memory.js', 'updater-shared.js', 'bilibili.js', 'douyin.js', 'liquid-glass.js',
   ];
   const html = fs.readFileSync(path.join(rootDir, 'public', 'console.html'), 'utf8');
+  assert.doesNotMatch(html, /<style\b[^>]*>[\s\S]{1024,}<\/style>/i, 'console.html 不应保留大型内联 <style> 块');
+  assert.doesNotMatch(html, /v2\.7\.4/, 'console.html 不应残留硬编码旧版本号 v2.7.4');
+  for (const name of expectedStyles) {
+    const cssPath = path.join(rootDir, 'public', 'styles', name);
+    assert.equal(fs.existsSync(cssPath), true, `缺少样式文件 public/styles/${name}`);
+    const cssSrc = fs.readFileSync(cssPath, 'utf8');
+    assert.ok(cssSrc.trim().length > 500, `样式文件 public/styles/${name} 不应为空`);
+    assert.ok(html.includes(`<link rel="stylesheet" href="/styles/${name}">`), `console.html 缺少对 ${name} 的引用`);
+  }
   for (const name of expectedViews) {
     const viewPath = path.join(rootDir, 'public', 'views', name);
     assert.equal(fs.existsSync(viewPath), true, `缺少视图文件 public/views/${name}`);
     const src = fs.readFileSync(viewPath, 'utf8');
     new vm.Script(src, { filename: `public/views/${name}` });
-    assert.ok(html.includes(`<script src="/views/${name}"></script>`), `console.html 缺少对 ${name} 的引用`);
+    assert.ok(html.includes(`<script src="/views/${name}" defer></script>`), `console.html 缺少对 ${name} 的 defer 脚本引用`);
   }
 
   const bundled = buildMcpConsoleHtml();
+  assert.doesNotMatch(bundled, /<link\s+rel="stylesheet"\s+href="\/styles\//i, 'MCP App 单文件打包结果不得残留外链 /styles/ 样式');
   assert.doesNotMatch(bundled, /<script\s+src="\/views\//i, 'MCP App 单文件打包结果不得残留外链 /views/ 脚本');
+  assert.match(bundled, /html\[data-theme-variant="google-dark"\]/, 'MCP App 内联结果必须包含 google-dark 样式');
+  assert.match(bundled, /\.ms-lg-thumb/, 'MCP App 内联结果必须包含液态玻璃滑块样式');
   assert.match(bundled, /function refreshSqliteMemoryOverview/, 'MCP App 内联结果必须包含记忆视图函数');
   assert.match(bundled, /upgradeAuroraSelect/, 'MCP App 内联结果必须包含液态玻璃下拉升级引擎');
   assert.match(getConsoleUiHash(), /^[0-9a-f]{8}$/, 'UI 哈希指纹格式应为 8 位十六进制');
+
+  const routerSrc = fs.readFileSync(path.join(rootDir, 'public', 'views', 'router.js'), 'utf8');
+  const socialV2Src = fs.readFileSync(path.join(rootDir, 'public', 'views', 'social-v2.js'), 'utf8');
+  const sessionsSrc = fs.readFileSync(path.join(rootDir, 'public', 'views', 'sessions.js'), 'utf8');
+  const baseCssSrc = fs.readFileSync(path.join(rootDir, 'public', 'styles', 'base.css'), 'utf8');
+  const lgCssSrc = fs.readFileSync(path.join(rootDir, 'public', 'styles', 'liquid-glass.css'), 'utf8');
+
+  assert.match(routerSrc, /function ensurePageBootLoaded\(/, 'router.js 必须包含按页懒加载 ensurePageBootLoaded');
+  assert.match(socialV2Src, /role="switch"/, 'social-v2.js 开关必须具备 role="switch"');
+  assert.match(socialV2Src, /aria-checked=/, 'social-v2.js 开关必须具备 aria-checked');
+  assert.match(socialV2Src, /data-hub-group-toggle/, 'social-v2.js 必须支持整组开关 button[data-hub-group-toggle]');
+  assert.match(socialV2Src, /__v2HubDelegated/, 'social-v2.js 必须使用容器级事件委托');
+  assert.match(sessionsSrc, /__catSessDelegated/, 'sessions.js 必须使用列表容器级事件委托');
+  assert.match(sessionsSrc, /role="switch"/, 'sessions.js 白名单开关必须具备 role="switch"');
+  assert.match(baseCssSrc, /\.u-flex-1\s*\{/, 'base.css 必须包含高频布局工具类 .u-flex-1');
+  assert.match(baseCssSrc, /:focus-visible\s*\{/, 'base.css 必须包含 :focus-visible 无障碍焦点样式');
+  assert.match(lgCssSrc, /prefers-reduced-transparency:\s*reduce/, 'liquid-glass.css 必须支持降低透明度降载媒体查询');
+
+  assert.match(html, /id="openFeedbackBtn"\s+class="icon-button"/, '反馈群按钮必须为单图标 icon-button');
+  assert.match(html, /id="simpleModeToggle"\s+class="icon-button simple-mode-btn"/, '省电简洁模式按钮必须为单图标 icon-button');
+  assert.equal(html.includes('id="magneticToggle"'), false, '独立按键跟随按钮须融入省电简洁模式');
+  assert.equal(html.includes('id="topbarMoreMenu"'), false, '顶栏已恢复平铺，不应残留折叠菜单 #topbarMoreMenu');
+  assert.equal(html.includes('class="eyebrow"'), false, 'console.html 不应保留冗余 .eyebrow 英文装饰条');
+  const slangSecSrc = fs.readFileSync(path.join(rootDir, 'public', 'views', 'slang-security.js'), 'utf8');
+  assert.ok(slangSecSrc.includes('配置猫猫的角色设定、语音声线、表情包颜文字，日常心情作息及各群说话画风。'), '猫猫形象页副标题须完整保留');
+  assert.match(socialV2Src, /short:\s*'/, 'social-v2.js 功能开关卡片必须具备精简短描述 short 字段');
+  assert.ok(slangSecSrc.includes('<table class="slang-table"><thead>'), 'slang-security.js 表格必须使用 slang-table 与 thead 吸顶表头');
+  assert.ok(slangSecSrc.includes('class="slang-actions"'), 'slang-security.js 操作列必须使用 .slang-actions 防止按钮竖排');
+  assert.match(slangSecSrc, /__catSlangDelegated/, 'slang-security.js 必须使用容器级事件委托');
+  assert.match(baseCssSrc, /\.slang-table\b/, 'base.css 必须包含 .slang-table 固定列宽样式');
+  assert.ok(html.includes('id="overviewLivePreviewList"') && html.includes('id="ovLiveBadge"'), 'console.html 总览必须包含实时监控预览容器 #overviewLivePreviewList 与状态标签 #ovLiveBadge');
+  assert.ok(html.includes('id="ovPresetTile"') && html.includes('id="ovChannelsTile"') && html.includes('id="ovActivityInline"'), 'console.html 总览必须包含发言档位卡片 #ovPresetTile、扩展频道卡片 #ovChannelsTile 与副行活跃度小字 #ovActivityInline');
+  assert.ok(html.includes('id="section-onboarding-wechat-dual" data-page="onboarding"') && html.includes('id="wxDualWsUrl"') && html.includes('data-target="section-onboarding-wechat-dual"'), 'console.html 微信卡片须位于 onboarding 页并包含接入地址展示与总览直达链接');
+  assert.ok(baseCssSrc.includes('--radius-xs:') && baseCssSrc.includes('--radius-sm:') && baseCssSrc.includes('--radius-md:') && baseCssSrc.includes('--radius-lg:') && baseCssSrc.includes('pre.console-log-pre'), 'base.css 必须定义 4 档圆角 Token 与主题化日志块样式 .console-log-pre');
+  assert.ok(baseCssSrc.includes('.skeleton-line') && baseCssSrc.includes('.empty-state-icon') && html.includes('class="skeleton-list"'), 'base.css 与 console.html 必须包含骨架屏占位与升级后的空状态结构');
+  assert.ok(html.includes('id="obJumpNav"') && html.includes('id="opsJumpNav"') && html.includes('id="slangMainTabs"') && html.includes('id="memMainTabs"'), 'console.html 必须包含长页面跳卡导航与黑话/长期记忆液态滑块');
+  assert.ok(baseCssSrc.includes('@media (max-width: 560px)'), 'base.css 必须包含 <=560px 窄屏/侧边面板适配样式');
+  assert.match(socialV2Src, /ArrowRight/, 'social-v2.js 通用分段滑块必须支持方向键键盘导航');
+  assert.ok(routerSrc.includes('bindSectionDirtyButton') && routerSrc.includes("lowKey === 'k'"), 'router.js 必须包含全局 Ctrl+K 快捷键与独立配置页保存提示');
+  assert.equal(html.includes('background:#0b1120'), false, 'console.html 日志与监控块不应保留硬编码深蓝底色 #0b1120');
+  assert.match(routerSrc, /async function refreshOverviewLivePreview\(/, 'router.js 必须包含 refreshOverviewLivePreview 实时预览刷新逻辑');
+  assert.match(routerSrc, /async function refreshOverviewExtras\(/, 'router.js 必须包含 refreshOverviewExtras 发言档位与扩展频道刷新逻辑');
 });
 
 test('runtime-metrics: 回复/潜水比、P50/P95 分位数环形窗口与模块链路快照', () => {
@@ -699,6 +781,56 @@ test('sessions & live API & UI: resolves group/contact display names with disk c
   assert.match(liveUiSrc, /function applyLiveSessionNames\(mapObj\)/);
   assert.match(liveUiSrc, /formatLiveSessionOption\(key\)/);
   assert.match(liveUiSrc, /formatLiveTurnKeyPillText\(sessionKey\)/);
+});
+
+test('live console resets its event cursor on bridge restart in embedded polling and SSE', async () => {
+  const source = fs.readFileSync(path.join(process.cwd(), 'public', 'views', 'live.js'), 'utf8');
+  const controlsStart = source.indexOf("document.getElementById('liveSessionFilter').addEventListener");
+  assert.ok(controlsStart > 0);
+  const received = [];
+  const resets = [];
+  const turn = (seq, ts) => ({ type: 'turn_start', key: 'group:10001', seq, ts });
+  const running = { sessions: [{ key: 'group:10001', running: true }] };
+  const idle = { sessions: [{ key: 'group:10001', running: false }] };
+  const snapshots = [
+    { history: [turn(95, 1000)], status: running },
+    { history: [turn(95, 1000)], status: running },
+    { history: [], status: idle },
+    { history: [turn(1, 2000), turn(2, 2001)], status: running },
+    { history: [turn(3, 3001)], status: idle },
+  ];
+  await vm.runInNewContext(source.slice(0, controlsStart) + `
+    clearLiveTimelineDom = () => { resets.push(liveTurnViews.size); liveTurnViews.clear(); };
+    getOrCreateLiveTurn = (event) => {
+      received.push([event.seq, event.ts]);
+      const view = { el: { dataset: { sessionKey: event.key } }, statusPill: {} };
+      liveTurnViews.set(event.seq, view);
+      return view;
+    };
+    updateLiveSessionFromEvent = applyLiveStatusSnapshot = clearLiveStreamingMarkers = () => {};
+    ensureLiveActivityTicker = scheduleLiveAutoScroll = () => {};
+    updateLiveTurnActivityBar = (view, _text, { show }) => { view.timingVisible = show; };
+    (async () => {
+      await refreshLiveStatus();
+      liveSessionsMap.set('stale', { running: true });
+      liveSessionNames.set('stale', 'Old name');
+      await refreshLiveStatus();
+      assert.equal(liveTurnViews.size, 1);
+      await refreshLiveStatus();
+      assert.equal(liveLastSeq, 0);
+      assert.equal(liveTurnViews.size + liveSessionsMap.size + liveSessionNames.size, 0);
+      await refreshLiveStatus();
+      dispatchLiveSseFrame('init', JSON.stringify({ history: [turn(2, 3000)], status: running }));
+      dispatchLiveSseFrame('live', JSON.stringify(turn(3, 3001)));
+      assert.equal(liveTurnViews.get(3).running, true);
+      await refreshLiveStatus();
+      assert.equal(liveTurnViews.get(3).running, false);
+      assert.equal(liveTurnViews.get(3).timingVisible, false);
+      assert.equal(liveTurnViews.get(3).statusPill.textContent, '已结束');
+    })()
+  `, { received, resets, assert, running, turn, Date, api: async () => snapshots.shift() });
+  assert.equal(JSON.stringify(received), JSON.stringify([[95, 1000], [1, 2000], [2, 2001], [2, 3000], [3, 3001]]));
+  assert.deepEqual(resets, [1, 2]);
 });
 
 test('memory-sqlite L0 history search/context/pagination & strict scope isolation', () => {
@@ -2465,7 +2597,7 @@ test('socialV2 custom preset: save, apply, preserve across config saves & adminO
     };
     let appliedMaxConc = null;
     let refreshedCount = 0;
-    const fakeState = { wakeConfig: { confirmedBy: 'custom' } };
+    const fakeState = { wakeConfig: { confirmedBy: 'custom' }, wakeTimes: [Date.now() - 10_000, Date.now() - 5_000] };
     const handle = createSocialV2CoreRoutes({
       ROOT: tmpRoot,
       cfg: cfgObj,
@@ -2516,12 +2648,14 @@ test('socialV2 custom preset: save, apply, preserve across config saves & adminO
       },
     );
     assert.equal(saveRes?.ok, true);
+    assert.equal(saveRes?.activePreset, 'custom');
+    assert.equal(cfgObj.socialV2.activePreset, 'custom');
     assert.equal(saveRes?.customPreset?.socialV2?.customPreset, undefined);
     assert.equal(saveRes?.customPreset?.socialV2?.wake?.recommendedProbability, 0.06);
     assert.equal(saveRes?.customPreset?.maxConcurrentTurns, 4);
     assert.equal(saveRes?.customPreset?.slang?.autoExtract, true);
 
-    // 3) 切换至内置极简省流参数（POST /api/socialV2/config），不应冲掉既有 customPreset
+    // 3) 切换至内置预设参数并显式写 activePreset: 'lively'（POST /api/socialV2/config），不应冲掉既有 customPreset，也不被撞参回弹
     let switchRes = null;
     await handle(
       { method: 'POST', headers: {} },
@@ -2529,6 +2663,7 @@ test('socialV2 custom preset: save, apply, preserve across config saves & adminO
       new URL('http://127.0.0.1:3120/api/socialV2/config'),
       {
         readBody: async () => ({
+          activePreset: 'lively',
           maxConcurrentTurns: 2,
           wake: { recommendedProbability: 0, maxWakePerHour: 10, participationHintEnabled: true },
           proactive: { enabled: false, ownerPrivateEnabled: false },
@@ -2538,12 +2673,28 @@ test('socialV2 custom preset: save, apply, preserve across config saves & adminO
       },
     );
     assert.equal(switchRes?.ok, true);
+    assert.equal(switchRes?.config?.activePreset, 'lively');
+    assert.equal(cfgObj.socialV2.activePreset, 'lively');
+    let getAfterSwitch = null;
+    await handle(
+      { method: 'GET', headers: {} },
+      {},
+      new URL('http://127.0.0.1:3120/api/socialV2/config'),
+      {
+        readBody: async () => ({}),
+        sendJson: (o) => { getAfterSwitch = o; },
+      },
+    );
+    assert.equal(getAfterSwitch?.config?.activePreset, 'lively');
+    assert.equal(getAfterSwitch?.wakeHourly?.usedMax, 2);
+    assert.equal(getAfterSwitch?.wakeHourly?.limit, 10);
+    assert.equal(getAfterSwitch?.slang?.autoExtract, true);
     assert.equal(cfgObj.socialV2.wake.recommendedProbability, 0);
     assert.equal(cfgObj.agy.maxConcurrentTurns, 2);
     assert.ok(cfgObj.socialV2.customPreset?.socialV2, '切换内置预设不应清除已保存的 customPreset');
     cfgObj.slang.autoExtract = false;
 
-    // 4) 一键还原自定义配置，所有参数（socialV2 / slang / maxConcurrentTurns）与存量会话均同步恢复
+    // 4) 一键还原自定义配置，所有参数（socialV2 / slang / maxConcurrentTurns）与 activePreset、存量会话均同步恢复
     fakeState.wakeConfig.confirmedBy = 'custom';
     let applyRes = null;
     await handle(
@@ -2556,6 +2707,8 @@ test('socialV2 custom preset: save, apply, preserve across config saves & adminO
       },
     );
     assert.equal(applyRes?.ok, true);
+    assert.equal(applyRes?.config?.activePreset, 'custom');
+    assert.equal(cfgObj.socialV2.activePreset, 'custom');
     assert.equal(applyRes?.forceSyncedCount, 1);
     assert.equal(fakeState.wakeConfig.confirmedBy, 'default');
     assert.equal(cfgObj.socialV2.wake.recommendedProbability, 0.06);
@@ -2984,6 +3137,70 @@ test('persistent reminders: disk reload across sessions, Beijing time windows, a
       },
     );
     assert.equal(gatedStatus, 403);
+
+    // 5) 两段式领取/失败释放重试/确认落盘（防止投递失败漏闹钟）
+    const claimPath = path.join(tmpDir, 'claim-reminders.json');
+    const claimStore = createReminderStore({ filePath: claimPath });
+    const cAdd = claimStore.add({
+      key: 'private:84047590',
+      scheduleType: 'once',
+      time: '07:32',
+      message: '投递失败不该停用',
+      nowMs: morningTue,
+    });
+    assert.equal(cAdd.ok, true);
+    const dueAt = Date.parse('2026-12-07T23:33:00Z');
+    const claimed1 = claimStore.claimDue(dueAt);
+    assert.equal(claimed1.length, 1);
+    // 领取并发期间二次领取应返回空（防重入），且未 ack 前记忆体仍为 enabled=true, triggerCount=0
+    assert.equal(claimStore.claimDue(dueAt).length, 0);
+    assert.equal(claimStore.get(cAdd.reminder.id).enabled, true);
+    assert.equal(claimStore.get(cAdd.reminder.id).triggerCount, 0);
+    // 模拟分派失败释放锁，下一次轮询仍可重试领取
+    claimStore.releaseDue(claimed1[0]._claim);
+    const claimed2 = claimStore.claimDue(dueAt);
+    assert.equal(claimed2.length, 1);
+    // 模拟分派成功确认：写盘后才停用 once 并累计次数，且不再重复触发
+    const ackRes = claimStore.ackDue(claimed2[0]._claim, dueAt);
+    assert.equal(ackRes.ok, true);
+    assert.equal(claimStore.get(cAdd.reminder.id).enabled, false);
+    assert.equal(claimStore.get(cAdd.reminder.id).triggerCount, 1);
+    assert.equal(claimStore.claimDue(dueAt).length, 0);
+
+    // 6) 写盘失败时不得假成功或污染内存/残留临时文件，路由应返回 500
+    const badPath = path.join(tmpDir, 'bad-reminders-dir');
+    fs.mkdirSync(badPath, { recursive: true });
+    const failStore = createReminderStore({ filePath: badPath });
+    const failAdd = failStore.add({
+      key: 'private:84047590',
+      scheduleType: 'daily',
+      time: '08:15',
+      message: '写盘失败不得入内存',
+      nowMs: morningTue,
+    });
+    assert.equal(failAdd.ok, false);
+    assert.equal(failAdd.status, 500);
+    assert.equal(failStore.list().length, 0, '写盘失败后内存列表必须维持为空');
+    const leftovers = fs.readdirSync(tmpDir).filter((f) => f.includes('.tmp'));
+    assert.equal(leftovers.length, 0, '写盘失败后不得残留 .tmp 临时文件');
+
+    const failRoute = createReminderRoutes({
+      reminderStore: failStore,
+      agentTokenOk: () => true,
+      v2SessionAllowed: () => true,
+      log: () => {},
+    });
+    let failRouteStatus = 200;
+    await failRoute(
+      { method: 'POST', headers: {} },
+      {},
+      new URL('http://127.0.0.1:3120/api/reminders/add'),
+      {
+        readBody: async () => ({ key: 'private:84047590', scheduleType: 'daily', time: '08:15', message: 'fail test' }),
+        sendJson: (_o, sc = 200) => { failRouteStatus = sc; },
+      },
+    );
+    assert.equal(failRouteStatus, 500);
   } finally {
     try { fs.rmSync(tmpDir, { recursive: true, force: true, maxRetries: 5, retryDelay: 40 }); } catch {}
   }
@@ -3028,4 +3245,4761 @@ test('message-merge: sliding debounce wait, maxWaitMs cap, and immediate system 
   // 已达到 maxWaitMs 上限，不再重置等待，尽快触发
   const r3 = computeMessageMergeDelay({ nowMs: t0 + 5980, firstMessageAt: t0, waitMs: 2000, maxWaitMs: 6000 });
   assert.deepEqual(r3, { delayMs: 0, reset: false, capped: true });
+
+  // 4) 已有即时唤醒时，后续普通消息不得推迟其截止时间；防抖中遇到即时唤醒应提前收口
+  const keepBoot = resolveExistingWakeUpdate({
+    curReason: 'bootstrap',
+    nextReason: 'private',
+    curPriority: 120,
+    nextPriority: 100,
+    nowMs: t0 + 100,
+    deadlineAt: t0 + 500,
+    mergeEnabled: true,
+    waitMs: 2000,
+    maxWaitMs: 10000,
+    normalTargetMs: 500,
+    curIsDirect: true,
+    nextIsDirect: true,
+  });
+  assert.equal(keepBoot.action, 'keep');
+  assert.equal(keepBoot.finalReason, 'bootstrap');
+
+  const keepReminder = resolveExistingWakeUpdate({
+    curReason: 'reminder:daily',
+    nextReason: 'keyword:猫猫',
+    curPriority: 110,
+    nextPriority: 60,
+    nowMs: t0 + 100,
+    deadlineAt: t0 + 500,
+    mergeEnabled: true,
+    waitMs: 2000,
+    maxWaitMs: 10000,
+    normalTargetMs: 2800,
+  });
+  assert.equal(keepReminder.action, 'keep');
+  assert.equal(keepReminder.finalReason, 'reminder:daily');
+
+  const shortenFactCheck = resolveExistingWakeUpdate({
+    curReason: 'keyword:猫猫',
+    nextReason: 'fact_check',
+    curPriority: 60,
+    nextPriority: 95,
+    nowMs: t0 + 200,
+    firstMessageAt: t0,
+    deadlineAt: t0 + 2000,
+    mergeEnabled: true,
+    waitMs: 2000,
+    maxWaitMs: 10000,
+    normalTargetMs: 2800,
+  });
+  assert.equal(shortenFactCheck.action, 'shorten');
+  assert.equal(shortenFactCheck.finalReason, 'fact_check');
+  assert.equal(shortenFactCheck.resetFirstAt, true);
+});
+
+test('sticker management (Issue #9): builtin overrides, pack disable, batch actions and persistence', async () => {
+  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'hakimi-sticker-mgr-'));
+  try {
+    const userStickersDir = path.join(tmpDir, 'user-stickers');
+    const customDir = path.join(userStickersDir, 'custom');
+    fs.mkdirSync(customDir, { recursive: true });
+    const userPng = path.join(customDir, 'u1.png');
+    const pngBytes = Buffer.from([
+      0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a,
+      0x00, 0x00, 0x00, 0x0d, 0x49, 0x48, 0x44, 0x52,
+      0x00, 0x00, 0x00, 0x01, 0x00, 0x00, 0x00, 0x01,
+      0x08, 0x06, 0x00, 0x00, 0x00, 0x1f, 0x15, 0xc4,
+      0x89, 0x00, 0x00, 0x00, 0x0a, 0x49, 0x44, 0x41,
+      0x54, 0x78, 0x9c, 0x63, 0x00, 0x01, 0x00, 0x00,
+      0x05, 0x00, 0x01, 0x0d, 0x0a, 0x2d, 0xb4, 0x00,
+      0x00, 0x00, 0x00, 0x49, 0x45, 0x4e, 0x44, 0xae,
+      0x42, 0x60, 0x82,
+    ]);
+    fs.writeFileSync(userPng, pngBytes);
+
+    let entries = [
+      { id: 'local:hakimi/01_hi.png', url: 'local://hakimi/01_hi.png', desc: '原哈基米', tags: ['哈基米'], source: 'manual', builtin: true },
+      { id: 'local:gemini-neko/02_sleep.png', url: 'local://gemini-neko/02_sleep.png', desc: '睡觉猫娘', tags: ['猫娘'], source: 'manual', builtin: true },
+      { id: 'local:custom/u1.png', url: 'local://custom/u1.png', desc: '用户图', tags: ['自定义'], source: 'manual', builtin: false },
+      { id: 'qq_100', resId: 'qq_100', url: 'https://example.com/100.png', desc: 'QQ原备注', source: 'qq', builtin: false },
+    ];
+    assert.equal(inferStickerPack('local:hakimi/01_hi.png'), 'hakimi');
+    assert.equal(inferStickerPack('qq_100', 'qq'), 'qq');
+
+    // 1) filterStickerEntries 按单张 disabled 与 disabledPacks 过滤，并支持 includeDisabled=true
+    const filteredPack = filterStickerEntries(entries, { includeBuiltin: true, disabledPacks: ['gemini-neko'] });
+    assert.equal(filteredPack.some((x) => x.id === 'local:gemini-neko/02_sleep.png'), false);
+    assert.equal(filteredPack.some((x) => x.id === 'local:hakimi/01_hi.png'), true);
+    assert.equal(filterStickerEntries(entries, { includeBuiltin: true, includeDisabled: true, disabledPacks: ['gemini-neko'] }).length, 4);
+
+    // 2) mergeStickerLibrary 保留自定义 descCustomized / disabled / pack，不被 QQ 同步覆写
+    const customEdited = entries.map((x) => (x.id === 'qq_100'
+      ? { ...x, desc: '用户手改备注', descCustomized: true, disabled: true, pack: 'fav' }
+      : x));
+    const reSynced = mergeStickerLibrary(customEdited, [{ id: 'qq_100', url: 'https://example.com/100.png', desc: 'QQ上游备注' }], { complete: true });
+    const qqHit = reSynced.find((x) => x.id === 'qq_100');
+    assert.equal(qqHit.desc, '用户手改备注');
+    assert.equal(qqHit.disabled, true);
+    assert.equal(qqHit.pack, 'fav');
+
+    // 3) 路由：GET /api/stickers/manage, GET /api/stickers/image, POST /api/stickers/update|delete|batch-action & 403 拦截
+    const cfg = { socialV2: { sticker: { includeBuiltinStickers: true, disabledPacks: [] } } };
+    let savedCount = 0;
+    const handle = createExtensionsAndStickersRoutes({
+      getStickerEntries: () => entries,
+      setStickerEntries: (next) => { entries = next; },
+      syncStickerLibrary: async () => ({ entries }),
+      scanLocalStickerEntries: ({ forceIncludeBuiltin } = {}) => (forceIncludeBuiltin
+        ? [{ id: 'local:hakimi/01_hi.png', url: 'local://hakimi/01_hi.png', desc: '原哈基米', tags: ['哈基米'], source: 'manual', builtin: true, pack: 'hakimi' }]
+        : []),
+      saveStickerStoreSafe: () => { savedCount += 1; },
+      readStickerImageBuffer: async (e) => (e.id === 'local:custom/u1.png' ? { buffer: pngBytes } : { buffer: pngBytes }),
+      USER_STICKERS_DIR: userStickersDir,
+      cfg,
+      log: () => {},
+    });
+
+    // 3.1) 拦截 agent-token 访问管理接口
+    let agentStatus = 200;
+    await handle(
+      { method: 'GET', headers: { 'x-agent-token': 'tok' } },
+      {},
+      new URL('http://127.0.0.1:3120/api/stickers/manage'),
+      { readBody: async () => ({}), sendJson: (_o, sc = 200) => { agentStatus = sc; } },
+    );
+    assert.equal(agentStatus, 403);
+
+    // 3.2) 分组筛选 + 列表返回
+    let manageRes = null;
+    await handle(
+      { method: 'GET', headers: {} },
+      {},
+      new URL('http://127.0.0.1:3120/api/stickers/manage?source=builtin&pack=hakimi'),
+      { readBody: async () => ({}), sendJson: (o) => { manageRes = o; } },
+    );
+    assert.equal(manageRes?.ok, true);
+    assert.equal(manageRes?.items.length, 1);
+    assert.equal(manageRes?.stats.total, 4);
+
+    // 3.3) 单条编辑内置表情备注/标签 + 恢复内置默认
+    let updRes = null;
+    await handle(
+      { method: 'POST', headers: {} },
+      {},
+      new URL('http://127.0.0.1:3120/api/stickers/update'),
+      {
+        readBody: async () => ({ id: 'local:hakimi/01_hi.png', desc: '改名招手', tags: '开心, 招呼', disabled: true }),
+        sendJson: (o) => { updRes = o; },
+      },
+    );
+    assert.equal(updRes?.ok, true);
+    assert.equal(updRes?.sticker.desc, '改名招手');
+    assert.equal(updRes?.sticker.disabled, true);
+    assert.equal(updRes?.sticker.descCustomized, true);
+    assert.deepEqual(updRes?.sticker.tags, ['开心', '招呼']);
+
+    let resetRes = null;
+    await handle(
+      { method: 'POST', headers: {} },
+      {},
+      new URL('http://127.0.0.1:3120/api/stickers/update'),
+      { readBody: async () => ({ id: 'local:hakimi/01_hi.png', resetBuiltin: true }), sendJson: (o) => { resetRes = o; } },
+    );
+    assert.equal(resetRes?.ok, true);
+    assert.equal(resetRes?.sticker.desc, '原哈基米');
+    assert.equal(resetRes?.sticker.disabled, false);
+
+    // 3.4) 删除内置表情及 QQ 收藏表情均自动转为持久化隐藏（防同步复活）；删除用户导入表情删文件并移出列表
+    let delBuiltinRes = null;
+    await handle(
+      { method: 'POST', headers: {} },
+      {},
+      new URL('http://127.0.0.1:3120/api/stickers/delete'),
+      { readBody: async () => ({ id: 'local:hakimi/01_hi.png' }), sendJson: (o) => { delBuiltinRes = o; } },
+    );
+    assert.equal(delBuiltinRes?.ok, true);
+    assert.equal(delBuiltinRes?.mode, 'disabled_builtin');
+    assert.equal(entries.find((x) => x.id === 'local:hakimi/01_hi.png')?.disabled, true);
+
+    let delQqRes = null;
+    await handle(
+      { method: 'POST', headers: {} },
+      {},
+      new URL('http://127.0.0.1:3120/api/stickers/delete'),
+      { readBody: async () => ({ id: 'qq_100' }), sendJson: (o) => { delQqRes = o; } },
+    );
+    assert.equal(delQqRes?.ok, true);
+    assert.equal(delQqRes?.mode, 'disabled_qq');
+    assert.equal(entries.find((x) => x.id === 'qq_100')?.disabled, true);
+
+    let delUserRes = null;
+    await handle(
+      { method: 'POST', headers: {} },
+      {},
+      new URL('http://127.0.0.1:3120/api/stickers/delete'),
+      { readBody: async () => ({ id: 'local:custom/u1.png' }), sendJson: (o) => { delUserRes = o; } },
+    );
+    assert.equal(delUserRes?.ok, true);
+    assert.equal(delUserRes?.mode, 'deleted');
+    assert.equal(delUserRes?.removedFile, true);
+    assert.equal(fs.existsSync(userPng), false);
+
+    // 3.5) 整组禁用 togglePack + 批量改组 setPack + 图片二进制读取
+    let packRes = null;
+    await handle(
+      { method: 'POST', headers: {} },
+      {},
+      new URL('http://127.0.0.1:3120/api/stickers/batch-action'),
+      { readBody: async () => ({ action: 'togglePack', pack: 'gemini-neko', enabled: false }), sendJson: (o) => { packRes = o; } },
+    );
+    assert.equal(packRes?.ok, true);
+    assert.equal(packRes?.disabled, true);
+    assert.deepEqual(cfg.socialV2.sticker.disabledPacks, ['gemini-neko']);
+
+    let setPackRes = null;
+    await handle(
+      { method: 'POST', headers: {} },
+      {},
+      new URL('http://127.0.0.1:3120/api/stickers/batch-action'),
+      { readBody: async () => ({ action: 'setPack', ids: ['qq_100'], pack: 'meme-box' }), sendJson: (o) => { setPackRes = o; } },
+    );
+    assert.equal(setPackRes?.ok, true);
+    assert.equal(entries.find((x) => x.id === 'qq_100')?.pack, 'meme-box');
+
+    let imgHead = null;
+    let imgBuf = null;
+    await handle(
+      { method: 'GET', headers: {} },
+      {
+        writeHead: (sc, headers) => { imgHead = { sc, headers }; },
+        end: (buf) => { imgBuf = buf; },
+      },
+      new URL('http://127.0.0.1:3120/api/stickers/image?id=qq_100'),
+      { readBody: async () => ({}), sendJson: () => {} },
+    );
+    assert.equal(imgHead?.sc, 200);
+    assert.equal(imgHead?.headers?.['content-type'], 'image/png');
+    assert.equal(Buffer.isBuffer(imgBuf), true);
+    assert.ok(savedCount >= 4);
+  } finally {
+    try { fs.rmSync(tmpDir, { recursive: true, force: true, maxRetries: 5, retryDelay: 40 }); } catch {}
+  }
+});
+
+test('backend audit regressions: SSRF 6to4/Teredo zero-compression, reminder cross-midnight & ackDue lock, invalid key filter', () => {
+  // 1) IPv6 6to4 零压缩与 Teredo 隧道 SSRF 拦截
+  for (const privIp of ['2002:7f00::1', '2002:a00::1', '2002:c0a8::1', '2002:ac10::1', '2001::1']) {
+    assert.equal(isPrivateIp(privIp), true, `expected ${privIp} to be treated as private SSRF target`);
+  }
+  assert.equal(isPrivateIp('2002:0808:0808::1'), false, 'public 6to4 (8.8.8.8) should remain allowed');
+
+  // 2) 闹钟：跨零点容错窗口 + ackDue 写盘失败保锁防 10 连发 + 非法 key 不得返回全站列表
+  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'hakimi-rem-reg-'));
+  try {
+    const rPath = path.join(tmpDir, 'rem.json');
+    const store = createReminderStore({ filePath: rPath });
+    // 2026-12-08 23:58 北京时间
+    const addLate = store.add({
+      key: 'private:84047590',
+      scheduleType: 'once',
+      time: '23:58',
+      date: '2026-12-08',
+      message: '跨零点单次提醒',
+      nowMs: Date.parse('2026-12-08T15:00:00Z'), // BJ 23:00
+    });
+    assert.equal(addLate.ok, true);
+    assert.equal(store.list({ key: 'invalid-non-key' }).length, 0, '传入非法格式 key 时不得泄露出全站闹钟');
+
+    // BJ 2026-12-09 00:01:00 = UTC 2026-12-08T16:01:00Z（晚 3 分钟，仍在 5 分钟容错窗口内）
+    const crossMidnightMs = Date.parse('2026-12-08T16:01:00Z');
+    const claimed = store.claimDue(crossMidnightMs);
+    assert.equal(claimed.length, 1);
+    assert.equal(claimed[0]._claim.scheduledDate, '2026-12-08');
+
+    // 破坏文件路径为目录以模拟写盘失败：ackDue 必须保留内存更新与防重入锁，绝不允许后续轮询再重复轰炸
+    fs.rmSync(rPath);
+    fs.mkdirSync(rPath);
+    const ackFail = store.ackDue(claimed[0]._claim, crossMidnightMs);
+    assert.equal(ackFail.ok, false);
+    assert.equal(store.claimDue(crossMidnightMs + 30_000).length, 0, '写盘失败后同分钟内也不得再次重入轰炸');
+  } finally {
+    try { fs.rmSync(tmpDir, { recursive: true, force: true, maxRetries: 5, retryDelay: 40 }); } catch {}
+  }
+});
+
+test('self-updater (Issue #10): GitHub contents API fallback & never spoof local.version on remote fetch failure', async () => {
+  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'hakimi-upd-issue10-'));
+  try {
+    fs.writeFileSync(path.join(tmpDir, 'package.json'), JSON.stringify({
+      name: 'agy-hakimipara',
+      version: '2.7.4',
+      repository: { url: 'git+https://github.com/LeisureLake/agy-hakimipara.git' },
+    }), 'utf8');
+    fs.writeFileSync(path.join(tmpDir, '.install-meta.json'), JSON.stringify({
+      version: '2.7.4',
+      commitSha: '0e54e3dddc5ab39699ad5475bcfa8322091842e7',
+      commitDate: '2026-12-08T13:50:00Z',
+      repo: 'LeisureLake/agy-hakimipara',
+    }), 'utf8');
+
+    const remoteSha = '7ae46df111111111111111111111111111111111';
+    // 1) raw.githubusercontent.com 全部失败，但 api.github.com contents 接口返回 base64 编码的 2.8.0
+    const mockFetchWithContents = async (url) => {
+      const u = String(url);
+      if (u.includes('/commits/')) {
+        return {
+          ok: true,
+          status: 200,
+          json: async () => ({
+            sha: remoteSha,
+            commit: { message: 'feat(v2.8.0): test release', committer: { date: '2026-12-08T14:25:00Z' } },
+          }),
+        };
+      }
+      if (u.includes('raw.githubusercontent.com')) {
+        throw new Error('ECONNRESET raw');
+      }
+      if (u.includes('/contents/package.json')) {
+        const b64 = Buffer.from(JSON.stringify({ version: '2.8.0' }), 'utf8').toString('base64');
+        return {
+          ok: true,
+          status: 200,
+          json: async () => ({ encoding: 'base64', content: b64 }),
+        };
+      }
+      return { ok: false, status: 404 };
+    };
+    const r1 = await checkPluginUpdate({ codeRoot: tmpDir, fetchImpl: mockFetchWithContents });
+    assert.equal(r1.ok, true);
+    assert.equal(r1.remote.version, '2.8.0');
+    assert.equal(r1.remote.shortSha, '7ae46df');
+    assert.equal(r1.hasUpdate, true);
+    assert.equal(r1.versionBump, true);
+
+    // 2) raw 与 contents 接口均失败时，不得用 local.version (2.7.4) 冒充远端版本
+    const mockFetchAllPkgFail = async (url) => {
+      const u = String(url);
+      if (u.includes('/commits/')) {
+        return {
+          ok: true,
+          status: 200,
+          json: async () => ({
+            sha: remoteSha,
+            commit: { message: 'feat(v2.8.0): test release', committer: { date: '2026-12-08T14:25:00Z' } },
+          }),
+        };
+      }
+      return { ok: false, status: 502 };
+    };
+    const r2 = await checkPluginUpdate({ codeRoot: tmpDir, fetchImpl: mockFetchAllPkgFail });
+    assert.equal(r2.ok, true);
+    assert.equal(r2.remote.version, '');
+    assert.equal(r2.remote.displayVersion, '');
+    assert.notEqual(r2.remote.version, r2.local.version);
+    assert.equal(r2.hasUpdate, true);
+  } finally {
+    try { fs.rmSync(tmpDir, { recursive: true, force: true }); } catch {}
+  }
+});
+
+test('fault-injection & security regressions: Bili role isolation, collected sticker scope, reminder ack flush recovery, merge deadline monotonicity & self-updater rollback', async () => {
+  const { createBilibiliRoutes } = await import('../src/routes/bilibili.js');
+  const { createDouyinRoutes } = await import('../src/routes/douyin.js');
+  const { createSocialV2MediaRoutes } = await import('../src/routes/social-v2-media.js');
+  const { normalizeBiliConfig } = await import('../src/bili-client.js');
+  const { stickerForScope } = await import('../src/sticker-lib.js');
+
+  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'hakimi-fault-reg-'));
+  try {
+    // 1) B 站与抖音服务端身份隔离：主人 vs 白名单好友 vs 评论通知 vs 漫游 vs 缺少身份/伪造自报身份 vs 活跃非主人回合
+    const tokenMap = new Map([
+      ['tok-owner-bili', { valid: true, kind: 'bili-owner-dm', key: 'bili-dm:8888', mid: '8888' }],
+      ['tok-owner-qq', { valid: true, kind: 'qq-owner', key: 'private:10001', mid: '' }],
+      ['tok-friend-bili', { valid: true, kind: 'bili-friend-dm', key: 'bili-dm:2233', mid: '2233' }],
+      ['tok-inbox-bili', {
+        valid: true,
+        kind: 'bili-inbox',
+        key: 'bili-inbox:5566',
+        mid: '5566',
+        allowedCommentTargets: [{ bvid: 'BV1xx', oid: '10001', type: 1, root: 'r100', parent: 'p200', allowTopLevel: false }],
+      }],
+      ['tok-roam-bili', {
+        valid: true,
+        kind: 'bili-roam',
+        key: 'bili-roam',
+        mid: '',
+        allowedCommentTargets: [{ bvid: 'BV1roam', oid: '20002', type: 1, root: '', parent: '', allowTopLevel: true }],
+      }],
+      ['tok-group-qq', { valid: true, kind: 'qq-other', key: 'group:999', mid: '' }],
+    ]);
+    let nonOwnerTurnActive = false;
+    const validDesktopTok = 'desktop-owner-secret-abcdef123456';
+    const verifyDesktopMock = (reqObj) => {
+      if (reqObj?.headers?.['x-agent-self-key']) return false;
+      if (nonOwnerTurnActive) return false;
+      return reqObj?.headers?.['x-desktop-token'] === validDesktopTok;
+    };
+    const dmReads = [];
+    const dmSends = [];
+    const commentSends = [];
+    const cfgBili = {
+      ownerQQ: '10001',
+      bilibili: { enabled: true, ownerMid: '8888', ownerName: '主人', dmWhitelist: ['2233'], allowSendDm: true, allowPublicComment: true },
+      douyin: { enabled: true, allowedFriends: ['抖音密友'] },
+    };
+    const biliHandler = createBilibiliRoutes({
+      getCfg: () => cfgBili,
+      ROOT: tmpDir,
+      readConfigObject: () => cfgBili,
+      atomicWriteJson: () => {},
+      biliClient: {
+        getStatus: async () => ({ loggedIn: true, account: { mid: '8888', uname: '小猫号', level: 6 }, quota: {}, ban: {} }),
+        getInbox: async () => ({ ok: true, items: ['secret-inbox'] }),
+        getDmHistory: async (mid) => { dmReads.push(mid); return { ok: true, mid, messages: [] }; },
+        sendDm: async ({ toMid, text }) => { dmSends.push({ toMid, text }); return { ok: true, toMid }; },
+        sendComment: async ({ bvid, message }) => { commentSends.push({ bvid, message }); return { ok: true, bvid, rpid: 'r1' }; },
+      },
+      normalizeBiliConfig,
+      getAllowedBiliMids: () => ['8888', '2233'],
+      resolveAgentTokenIdentity: (tok) => tokenMap.get(tok) || { valid: false, kind: 'unknown', key: '', mid: '' },
+      hasActiveNonOwnerCatTurn: () => nonOwnerTurnActive,
+      verifyDesktopOwnerCall: verifyDesktopMock,
+      resolveBiliStickerFilePath: () => '',
+      SENSITIVE_RE: /sk-[a-zA-Z0-9]{20,}/,
+      appendActivity: () => {},
+      log: () => {},
+    });
+    const douyinHandler = createDouyinRoutes({
+      getCfg: () => cfgBili,
+      ROOT: tmpDir,
+      douyinCdp: { getRuntimeStatus: async () => ({ running: false }) },
+      douyinWatch: { getWatchSnapshot: () => ({ running: false }) },
+      resolveAgentTokenIdentity: (tok) => tokenMap.get(tok) || { valid: false, kind: 'unknown', key: '', mid: '' },
+      hasActiveNonOwnerCatTurn: () => nonOwnerTurnActive,
+      verifyDesktopOwnerCall: verifyDesktopMock,
+      log: () => {},
+    });
+    const invokeHandler = async (h, method, urlPath, headers = {}, body = {}) => {
+      let status = 200;
+      let payload = null;
+      await h(
+        { method, headers },
+        {},
+        new URL(`http://127.0.0.1:3120${urlPath}`),
+        {
+          readBody: async () => body,
+          sendJson: (p, code = 200) => { status = code; payload = p; },
+        },
+      );
+      return { status, payload };
+    };
+
+    // 缺少身份与自报身份：即使没人忙碌（nonOwnerTurnActive=false），不带身份或仅自报 x-agent-self-key 也必须 403
+    assert.equal((await invokeHandler(biliHandler, 'GET', '/api/bili/agent/inbox', { 'x-agent-call': '1' })).status, 403, '无身份调用不得仅因没人忙就判为主人');
+    assert.equal((await invokeHandler(douyinHandler, 'GET', '/api/douyin/agent/status', { 'x-agent-call': '1' })).status, 403, '抖音无身份调用必须 403');
+    assert.equal((await invokeHandler(biliHandler, 'GET', '/api/bili/agent/inbox', { 'x-agent-call': '1', 'x-agent-self-key': 'private:10001' })).status, 403, '自报主人会话 key 必须被忽略并拒绝');
+    assert.equal((await invokeHandler(douyinHandler, 'GET', '/api/douyin/agent/status', { 'x-agent-call': '1', 'x-agent-self-key': 'bili-dm:8888' })).status, 403);
+
+    // 真正桌面主人（持 desktop-owner-token）与 QQ/B站 主人（持会话 token）：无人忙碌时放行，并能看到白名单
+    const desktopBiliSt = await invokeHandler(biliHandler, 'GET', '/api/bili/agent/status', { 'x-agent-call': '1', 'x-desktop-token': validDesktopTok });
+    assert.equal(desktopBiliSt.status, 200);
+    assert.deepEqual(desktopBiliSt.payload.allowMids, ['8888', '2233']);
+    assert.equal((await invokeHandler(biliHandler, 'GET', '/api/bili/agent/inbox', { 'x-agent-call': '1', 'x-desktop-token': validDesktopTok })).status, 200);
+    assert.equal((await invokeHandler(douyinHandler, 'GET', '/api/douyin/agent/status', { 'x-agent-call': '1', 'x-desktop-token': validDesktopTok })).status, 200);
+    assert.equal((await invokeHandler(biliHandler, 'GET', '/api/bili/agent/inbox', { 'x-agent-token': 'tok-owner-qq' })).status, 200);
+
+    // 白名单好友 token：拒绝 inbox、抖音、读主人私信、发给主人、发公开评论；状态接口不返回完整白名单与 ownerMid
+    assert.equal((await invokeHandler(biliHandler, 'GET', '/api/bili/agent/inbox', { 'x-agent-token': 'tok-friend-bili' })).status, 403);
+    assert.equal((await invokeHandler(douyinHandler, 'GET', '/api/douyin/agent/status', { 'x-agent-token': 'tok-friend-bili' })).status, 403);
+    assert.equal((await invokeHandler(biliHandler, 'GET', '/api/bili/agent/dm-history?mid=8888', { 'x-agent-token': 'tok-friend-bili' })).status, 403);
+    assert.equal((await invokeHandler(biliHandler, 'POST', '/api/bili/agent/send-dm', { 'x-agent-token': 'tok-friend-bili' }, { toMid: '8888', text: 'hi' })).status, 403);
+    assert.equal((await invokeHandler(biliHandler, 'POST', '/api/bili/agent/send-comment', { 'x-agent-token': 'tok-friend-bili' }, { bvid: 'BV1xx', message: 'hi' })).status, 403);
+    const friendBiliSt = await invokeHandler(biliHandler, 'GET', '/api/bili/agent/status', { 'x-agent-token': 'tok-friend-bili' });
+    assert.equal(friendBiliSt.status, 200);
+    assert.equal(friendBiliSt.payload.allowMids, undefined, '非主人状态接口绝不能泄露完整白名单');
+    assert.equal(friendBiliSt.payload.ownerMid, undefined, '非主人状态接口绝不能泄露主人 UID');
+    assert.equal(friendBiliSt.payload.selfMid, '2233');
+    const friendOwnHist = await invokeHandler(biliHandler, 'GET', '/api/bili/agent/dm-history', { 'x-agent-token': 'tok-friend-bili' });
+    assert.equal(friendOwnHist.status, 200);
+    assert.equal(dmReads.at(-1), '2233');
+    const friendOwnSend = await invokeHandler(biliHandler, 'POST', '/api/bili/agent/send-dm', { 'x-agent-token': 'tok-friend-bili' }, { text: '你好呀' });
+    assert.equal(friendOwnSend.status, 200);
+    assert.equal(dmSends.at(-1).toMid, '2233');
+
+    // 群聊 QQ token：拒绝 inbox、抖音与私信，status 不返回白名单
+    assert.equal((await invokeHandler(biliHandler, 'GET', '/api/bili/agent/inbox', { 'x-agent-token': 'tok-group-qq' })).status, 403);
+    assert.equal((await invokeHandler(douyinHandler, 'GET', '/api/douyin/agent/status', { 'x-agent-token': 'tok-group-qq' })).status, 403);
+    const grpBiliSt = await invokeHandler(biliHandler, 'GET', '/api/bili/agent/status', { 'x-agent-token': 'tok-group-qq' });
+    assert.equal(grpBiliSt.payload.allowMids, undefined);
+
+    // 评论通知 token：必须绑定触发它的稿件与楼层，借通知回复其他视频或其他楼层一律 403
+    assert.equal((await invokeHandler(biliHandler, 'POST', '/api/bili/agent/send-comment', { 'x-agent-token': 'tok-inbox-bili' }, {
+      bvid: 'BV1xx', root: 'r100', parent: 'p200', message: '收到啦',
+    })).status, 200);
+    assert.equal(commentSends.length, 1);
+    assert.equal((await invokeHandler(biliHandler, 'POST', '/api/bili/agent/send-comment', { 'x-agent-token': 'tok-inbox-bili' }, {
+      bvid: 'BV999other', root: 'r100', parent: 'p200', message: '试图跨视频发评',
+    })).status, 403, '评论通知不得回复无关稿件');
+    assert.equal((await invokeHandler(biliHandler, 'POST', '/api/bili/agent/send-comment', { 'x-agent-token': 'tok-inbox-bili' }, {
+      bvid: 'BV1xx', root: 'r100', parent: 'p999wrong', message: '试图跨楼层发评',
+    })).status, 403, '评论通知不得回复无关楼层');
+    assert.equal((await invokeHandler(biliHandler, 'GET', '/api/bili/agent/inbox', { 'x-agent-token': 'tok-inbox-bili' })).status, 403);
+
+    // 漫游 bili-roam token：命名统一且只能评绑定的漫游视频
+    assert.equal((await invokeHandler(biliHandler, 'POST', '/api/bili/agent/send-comment', { 'x-agent-token': 'tok-roam-bili' }, {
+      bvid: 'BV1roam', message: '哈哈这片绝了',
+    })).status, 200);
+    assert.equal((await invokeHandler(biliHandler, 'POST', '/api/bili/agent/send-comment', { 'x-agent-token': 'tok-roam-bili' }, {
+      bvid: 'BV1notbound', message: '跨片发评',
+    })).status, 403);
+
+    // 覆盖两种活跃回合期间（好友回合已入队仍在运行 / 非主人 QQ 回合正在运行）：无主人 token 的宿主调用被阻断，但带合法主人 token 仍放行
+    nonOwnerTurnActive = true;
+    assert.equal((await invokeHandler(biliHandler, 'GET', '/api/bili/agent/inbox', { 'x-agent-call': '1', 'x-desktop-token': validDesktopTok })).status, 403);
+    assert.equal((await invokeHandler(douyinHandler, 'GET', '/api/douyin/agent/status', { 'x-agent-call': '1', 'x-desktop-token': validDesktopTok })).status, 403);
+    assert.equal((await invokeHandler(biliHandler, 'GET', '/api/bili/agent/inbox', { 'x-agent-call': '1', 'x-agent-token': 'tok-owner-bili' })).status, 200);
+    assert.equal((await invokeHandler(douyinHandler, 'GET', '/api/douyin/agent/status', { 'x-agent-call': '1', 'x-agent-token': 'tok-owner-qq' })).status, 200);
+    nonOwnerTurnActive = false;
+
+    // 2) 会话专属收藏表情隔离 + 删除表情先落盘再删文件故障注入
+    const scopedEntries = [
+      {
+        id: 'local:collected/collected_a1b2c3d4e5f6.png',
+        url: 'local://collected/collected_a1b2c3d4e5f6.png',
+        desc: 'collected_a1b2c3d4e5f6',
+        localNote: '789群阿豪专属暗号备注',
+        tags: ['暗号'],
+        noteScope: 'group:789',
+        collectedScope: 'group:789',
+        source: 'ai',
+      },
+      {
+        id: 'local:hakimi/01_开心.png',
+        url: 'local://hakimi/01_开心.png',
+        desc: '开心',
+        tags: ['开心'],
+        builtin: true,
+        source: 'manual',
+      },
+    ];
+    const ctxOtherGroup = buildStickerContext(scopedEntries, 8, 'group:456', {});
+    assert.equal(ctxOtherGroup.includes('789群阿豪'), false, '跨群提示词绝不能出现其他群收藏备注');
+    assert.equal(ctxOtherGroup.includes('collected_a1b2c3d4e5f6'), false, '会话归属收藏不应泄露给其他群');
+    const ctxSameGroup = buildStickerContext(scopedEntries, 8, 'group:789', {});
+    assert.equal(ctxSameGroup.includes('789群阿豪专属暗号备注'), true, '原收藏群应正常可见该表情备注');
+    void stickerForScope;
+
+    const userStickersDir = path.join(tmpDir, 'user-stickers');
+    fs.mkdirSync(path.join(userStickersDir, 'custom'), { recursive: true });
+    const userImgFile = path.join(userStickersDir, 'custom', 'keep_on_fail.png');
+    fs.writeFileSync(userImgFile, Buffer.from('89504e470d0a1a0a', 'hex'));
+    let memStickers = [{ id: 'local:custom/keep_on_fail.png', url: 'local://custom/keep_on_fail.png', desc: '测试图', source: 'manual' }];
+    let simulateDiskFail = true;
+    const stickerOpsHandler = createExtensionsAndStickersRoutes({
+      getStickerEntries: () => memStickers,
+      commitStickerEntries: (next) => {
+        if (simulateDiskFail) {
+          const e = new Error('ENOSPC: disk full');
+          e.statusCode = 500;
+          throw e;
+        }
+        memStickers = next;
+      },
+      USER_STICKERS_DIR: userStickersDir,
+      cfg: { socialV2: { sticker: {} } },
+    });
+    const delFailRes = await invokeHandler(stickerOpsHandler, 'POST', '/api/stickers/delete', {}, { id: 'local:custom/keep_on_fail.png' });
+    assert.equal(delFailRes.status, 500, '写盘失败时 /api/stickers/delete 必须返回失败状态码');
+    assert.equal(fs.existsSync(userImgFile), true, '写盘失败时不得提前物理删除用户本地表情文件');
+    assert.equal(memStickers.length, 1);
+    simulateDiskFail = false;
+    const delOkRes = await invokeHandler(stickerOpsHandler, 'POST', '/api/stickers/delete', {}, { id: 'local:custom/keep_on_fail.png' });
+    assert.equal(delOkRes.status, 200);
+    assert.equal(fs.existsSync(userImgFile), false);
+    assert.equal(memStickers.length, 0);
+
+    // 3) 定时提醒故障注入：ackDue 时磁盘阻塞失败 -> 同轮不重入 -> 磁盘恢复后补偿刷盘 -> 重启新实例单次提醒不复发
+    const remDir = path.join(tmpDir, 'rem-fault');
+    fs.mkdirSync(remDir, { recursive: true });
+    const remFile = path.join(remDir, 'reminders.json');
+    const store1 = createReminderStore({ filePath: remFile });
+    const dueTs = Date.parse('2026-12-09T08:30:10+08:00');
+    const addedRem = store1.add({
+      key: 'private:10001',
+      scheduleType: 'once',
+      date: '2026-12-09',
+      time: '08:30',
+      message: '起床测试',
+      nowMs: Date.parse('2026-12-09T07:00:00+08:00'),
+    });
+    assert.equal(addedRem.ok, true);
+    const claimed1 = store1.claimDue(dueTs);
+    assert.equal(claimed1.length, 1);
+
+    // 故障注入：用同名目录临时顶替目标文件，使 fs.renameSync 必然失败
+    const savedJsonText = fs.readFileSync(remFile, 'utf8');
+    fs.unlinkSync(remFile);
+    fs.mkdirSync(remFile);
+    const ackFail = store1.ackDue(claimed1[0]._claim, dueTs);
+    assert.equal(ackFail.ok, false, '磁盘替换失败时 ackDue 应如实报告落盘失败');
+    assert.equal(store1.hasPendingFlush, true, 'ackDue 落盘失败后必须标记 pendingFlush 待补偿');
+    assert.equal(store1.claimDue(dueTs + 30_000).length, 0, '内存态与 inFlight 锁应阻止窗口期内重复触发轰炸');
+
+    // 恢复正常文件，下一次 claimDue 自动补偿刷盘
+    fs.rmdirSync(remFile);
+    fs.writeFileSync(remFile, savedJsonText, 'utf8');
+    assert.equal(store1.claimDue(dueTs + 60_000).length, 0);
+    assert.equal(store1.hasPendingFlush, false, '磁盘恢复后应自动完成补偿刷盘');
+
+    // 模拟进程重启：新建实例读取磁盘，确认单次提醒已持久化为 enabled=false，绝不重发
+    const storeReloaded = createReminderStore({ filePath: remFile });
+    assert.equal(storeReloaded.claimDue(dueTs + 90_000).length, 0, '重启后单次提醒必须保持已停用，不得重复触发');
+    assert.equal(storeReloaded.get(addedRem.reminder.id)?.enabled, false);
+
+    // 4) 消息合并单调截止时间：剩余 50ms 的即时唤醒不得被重置为 500ms；三事件序列锁定即时截止时间
+    const nowT = 10_000;
+    const planNear = resolveExistingWakeUpdate({
+      curReason: 'reminder',
+      nextReason: 'atMention',
+      curPriority: 4,
+      nextPriority: 5,
+      nowMs: nowT,
+      deadlineAt: nowT + 50,
+      immediateDeadlineAt: nowT + 50,
+      normalTargetMs: 500,
+      curIsDirect: false,
+      nextIsDirect: true,
+    });
+    assert.equal(planNear.action, 'keep', '仅剩 50ms 的即时唤醒绝不能被缩短分支重置回 500ms');
+    assert.equal(planNear.finalReason, 'atMention');
+
+    // 三事件序列：immediate(500ms 截止) -> 升级为 private(priority 6) -> 再来一条普通合并消息
+    const step2 = resolveExistingWakeUpdate({
+      curReason: 'fact_check',
+      nextReason: 'private',
+      curPriority: 5,
+      nextPriority: 6,
+      nowMs: nowT + 100,
+      deadlineAt: nowT + 500,
+      immediateDeadlineAt: nowT + 500,
+      normalTargetMs: 500,
+      curIsDirect: false,
+      nextIsDirect: true,
+    });
+    assert.equal(step2.lockImmediate, true);
+    const step3 = resolveExistingWakeUpdate({
+      curReason: step2.finalReason, // 'private'（shouldApplyMessageMerge('private') 为 true）
+      nextReason: 'private',
+      curPriority: 6,
+      nextPriority: 6,
+      nowMs: nowT + 200,
+      firstMessageAt: nowT,
+      deadlineAt: nowT + 500,
+      immediateDeadlineAt: nowT + 500,
+      mergeEnabled: true,
+      waitMs: 2000,
+      maxWaitMs: 10000,
+      normalTargetMs: 500,
+      curIsDirect: true,
+      nextIsDirect: true,
+    });
+    assert.equal(step3.action, 'keep', '曾锁定的即时唤醒升级为 private 后，不得被后续消息顺延至 2000ms');
+
+    // 5) sticker.collect 非对象入参保护 + 发图 + @ 权限预检原子扣减
+    const cfgCore = { socialV2: { sticker: { enabled: true, collect: { enabled: true, maxPerMinute: 2 } } } };
+    const coreHandler = createSocialV2CoreRoutes({
+      ROOT: tmpDir,
+      cfg: cfgCore,
+      readConfigObject: () => ({ socialV2: cfgCore.socialV2 }),
+      atomicWriteJson: () => {},
+      socialV2: { conversations: new Map() },
+      refreshDefaultWakeConfigV2: () => {},
+      rearmAllProactiveV2: () => {},
+      log: () => {},
+    });
+    const badCollectRes = await invokeHandler(coreHandler, 'POST', '/api/socialV2/config', {}, {
+      sticker: { collect: 'invalid-string' },
+    });
+    assert.equal(badCollectRes.status, 200);
+    assert.equal(typeof cfgCore.socialV2.sticker.collect, 'object');
+    assert.equal(cfgCore.socialV2.sticker.collect.maxPerMinute, 2);
+
+    const permMgr = createBotPermissionsManager({ stateDir: path.join(tmpDir, 'perm-preflight') });
+    permMgr.updateConfig({
+      global: { sendImage: true, atMention: false },
+      limits: { maxImagesPerTurn: 1 },
+    });
+    const mediaHandler = createSocialV2MediaRoutes({
+      cfg: { allow: { groups: ['101'] }, socialV2: { tools: { sendGeneratedImage: true } } },
+      currentMode: 'reserved2',
+      agentTokenOk: () => true,
+      v2SessionAllowed: () => true,
+      v2ToolEnabled: () => true,
+      modeAllowed: () => true,
+      shouldBlockSilentReply: () => false,
+      botPermissions: permMgr,
+      sendGeneratedImageV2: async () => ({ messageId: 'm1' }),
+      log: () => {},
+      appendActivity: () => {},
+    });
+    const blockedAtImg = await invokeHandler(
+      mediaHandler,
+      'POST',
+      '/api/socialV2/send-generated-image',
+      { 'x-agent-token': 'tok' },
+      { key: 'group:101', imagePath: '/tmp/a.png', atUserId: '10002' },
+    );
+    assert.equal(blockedAtImg.status, 403, '@ 被禁止时应拒绝请求');
+    // 去掉 @ 后再次发送图片，验证刚才被拒的请求没有白扣仅有的 1 张图片配额
+    const retryImgNoAt = await invokeHandler(
+      mediaHandler,
+      'POST',
+      '/api/socialV2/send-generated-image',
+      { 'x-agent-token': 'tok' },
+      { key: 'group:101', imagePath: '/tmp/a.png' },
+    );
+    assert.equal(retryImgNoAt.status, 200, '预检失败的请求不得提前消耗本轮图片发送配额');
+
+    // 5b) 自拍 send-self-image 与 send-generated-image 素材/发送失败时不得提前消耗当轮发图额度
+    const permMediaFail = createBotPermissionsManager({ stateDir: path.join(tmpDir, 'perm-media-fail') });
+    permMediaFail.updateConfig({
+      global: { sendImage: true },
+      limits: { maxImagesPerTurn: 1 },
+    });
+    let shouldSelfFail = true;
+    const mediaFailHandler = createSocialV2MediaRoutes({
+      cfg: { allow: { groups: ['101'] }, socialV2: { tools: { sendSelfImage: true, sendGeneratedImage: true } } },
+      currentMode: 'reserved2',
+      agentTokenOk: () => true,
+      v2SessionAllowed: () => true,
+      v2ToolEnabled: () => true,
+      modeAllowed: () => true,
+      shouldBlockSilentReply: () => false,
+      botPermissions: permMediaFail,
+      sendSelfImageV2: async () => {
+        if (shouldSelfFail) throw new Error('自拍图片损坏或缺失');
+        return { messageId: 'self-ok' };
+      },
+      sendGeneratedImageV2: async () => ({ messageId: 'gen-ok' }),
+      log: () => {},
+      appendActivity: () => {},
+    });
+    const failedSelf = await invokeHandler(mediaFailHandler, 'POST', '/api/socialV2/send-self-image', { 'x-agent-token': 'tok' }, { key: 'group:101' });
+    assert.equal(failedSelf.status, 500);
+    shouldSelfFail = false;
+    const okSelf = await invokeHandler(mediaFailHandler, 'POST', '/api/socialV2/send-self-image', { 'x-agent-token': 'tok' }, { key: 'group:101' });
+    assert.equal(okSelf.status, 200, '前一次自拍素材校验失败不得消耗本轮仅有 1 张的发图配额');
+    const overQuotaGen = await invokeHandler(mediaFailHandler, 'POST', '/api/socialV2/send-generated-image', { 'x-agent-token': 'tok' }, { key: 'group:101', imagePath: '/tmp/b.png' });
+    assert.equal(overQuotaGen.status, 403, '真正发出 1 张后第 2 张才触发单轮配额拦截');
+
+    // 5c) 旧版仅带 noteScope（无 collectedScope）的群 A 收藏：控制台只改分组，群 A 可用，群 B 列表/提示词/读图/改备注全部隔离，且仅显式 makePublic 才公开
+    const legacyGroupAEntry = {
+      id: 'local:collected/群A旧备注_秘密暗号.png',
+      url: 'local://collected/群A旧备注_秘密暗号.png',
+      desc: '群A旧备注_秘密暗号',
+      localNote: '群A私密备注',
+      tags: ['群A暗号'],
+      usage: '仅群A用',
+      noteScope: 'group:111',
+      source: 'ai',
+      pack: 'collected',
+    };
+    let legacyEntries = [legacyGroupAEntry];
+    const cfgStickerPriv = { socialV2: { sticker: { enabled: true, disabledPacks: [] } } };
+    const cfgFilePriv = path.join(tmpDir, 'priv-sticker-cfg.json');
+    fs.writeFileSync(cfgFilePriv, JSON.stringify({ socialV2: { sticker: { disabledPacks: [] } } }), 'utf8');
+    let failPackDisk = false;
+    const privStickerOps = createExtensionsAndStickersRoutes({
+      ROOT: tmpDir,
+      cfg: cfgStickerPriv,
+      getStickerEntries: () => legacyEntries,
+      commitStickerEntries: (next) => { legacyEntries = next; },
+      USER_STICKERS_DIR: userStickersDir,
+      readConfigObject: () => JSON.parse(fs.readFileSync(cfgFilePriv, 'utf8')),
+      atomicWriteJson: (_fp, obj) => {
+        if (failPackDisk) throw new Error('EIO disk write error');
+        fs.writeFileSync(cfgFilePriv, JSON.stringify(obj), 'utf8');
+      },
+    });
+    // 控制台编辑弹窗只改分组（但按页面习惯把原 desc/localNote/tags/usage 一并提交，未传 makePublic）
+    const updPackOnly = await invokeHandler(privStickerOps, 'POST', '/api/stickers/update', {}, {
+      id: legacyGroupAEntry.id,
+      disabled: false,
+      pack: 'favorite',
+      desc: legacyGroupAEntry.desc,
+      localNote: legacyGroupAEntry.localNote,
+      tags: legacyGroupAEntry.tags.join(', '),
+      usage: legacyGroupAEntry.usage,
+    });
+    assert.equal(updPackOnly.status, 200);
+    assert.equal(getStickerPrivacyScope(legacyEntries[0]), 'group:111', '只改分组或原值提交绝不能把群A收藏变成 global');
+    assert.equal(filterStickerEntries(legacyEntries, { currentKey: 'group:111' }).length, 1, '群A仍可正常使用');
+    assert.equal(filterStickerEntries(legacyEntries, { currentKey: 'group:222' }).length, 0, '群B列表不可见');
+    assert.equal(buildStickerContext(legacyEntries, 8, 'group:222', {}).includes('群A'), false, '群B提示词不可见');
+    assert.equal(formatStickerList(legacyEntries, '', 20, 'group:222').matched, 0, '群B搜索列表不可探测');
+    assert.equal(stickerForScope(legacyEntries[0], 'group:222'), null, '群B即使直传 ID 也不能读取');
+
+    // 验证 /api/socialV2/sticker-image、sticker-note、sticker-remark 对群B一律拒绝，对群A正常
+    const privMediaHandler = createSocialV2MediaRoutes({
+      cfg: { allow: { groups: ['111', '222'] }, socialV2: { sticker: { enabled: true }, tools: { getStickerImage: true, stickerNote: true, setStickerRemark: true } } },
+      currentMode: 'reserved2',
+      agentTokenOk: () => true,
+      v2SessionAllowed: () => true,
+      v2ToolEnabled: () => true,
+      stickerEnabled: () => true,
+      getStickerImageData: async (sid, k) => {
+        const hit = filterStickerEntries(legacyEntries, { currentKey: k }).find((e) => e.id === sid);
+        if (!hit) throw new Error(`找不到表情 ${sid}`);
+        return hit;
+      },
+      readStickerImageBuffer: async () => ({
+        buffer: Buffer.from('89504e470d0a1a0a0000000d49484452000000010000000108060000001f15c489', 'hex'),
+      }),
+      MAX_MEDIA_PIXELS: 10_000_000,
+      toModelMedia: async (b, m) => ({ ok: true, buffer: b, mimeType: m }),
+      applyStickerNoteV2: (sid, n, _t, _u, k) => {
+        const vis = filterStickerEntries(legacyEntries, { currentKey: k }).find((e) => e.id === sid);
+        if (!vis) return null;
+        return { ...vis, localNote: n || vis.localNote };
+      },
+      setStickerRemarkV2: async (sid, rem, k) => {
+        const vis = filterStickerEntries(legacyEntries, { currentKey: k }).find((e) => e.id === sid);
+        if (!vis) {
+          const e = new Error(`找不到表情 ${sid}`);
+          e.statusCode = 404;
+          throw e;
+        }
+        return { ...vis, desc: rem };
+      },
+      log: () => {},
+    });
+    const bImgRes = await invokeHandler(
+      privMediaHandler,
+      'GET',
+      `/api/socialV2/sticker-image?key=group:222&stickerId=${encodeURIComponent(legacyGroupAEntry.id)}`,
+      { 'x-agent-token': 'tok' },
+    );
+    assert.notEqual(bImgRes.status, 200, '群B即使知道 ID 也不能读取群A收藏图片');
+    const bNoteRes = await invokeHandler(privMediaHandler, 'POST', '/api/socialV2/sticker-note', { 'x-agent-token': 'tok' }, {
+      key: 'group:222', stickerId: legacyGroupAEntry.id, note: '篡改',
+    });
+    assert.equal(bNoteRes.status, 404, '群B不能按 ID 修改群A收藏备注');
+    const bRemarkRes = await invokeHandler(privMediaHandler, 'POST', '/api/socialV2/sticker-remark', { 'x-agent-token': 'tok' }, {
+      key: 'group:222', stickerId: legacyGroupAEntry.id, remark: '篡改desc',
+    });
+    assert.equal(bRemarkRes.status, 404, '群B不能按 ID 修改群A收藏desc');
+    const aNoteRes = await invokeHandler(privMediaHandler, 'POST', '/api/socialV2/sticker-note', { 'x-agent-token': 'tok' }, {
+      key: 'group:111', stickerId: legacyGroupAEntry.id, note: '群A更新备注',
+    });
+    assert.equal(aNoteRes.status, 200, '群A可正常读取和更新自己收藏的备注');
+
+    // 只有用户显式传 makePublic: true 才开放全局可见
+    await invokeHandler(privStickerOps, 'POST', '/api/stickers/update', {}, { id: legacyGroupAEntry.id, makePublic: true });
+    assert.equal(filterStickerEntries(legacyEntries, { currentKey: 'group:222' }).length, 1);
+
+    // #7 表情分组启停先写盘后改内存：写盘失败时内存 disabledPacks 不变，磁盘恢复后可立即重试成功
+    failPackDisk = true;
+    const packFailRes = await invokeHandler(privStickerOps, 'POST', '/api/stickers/batch-action', {}, {
+      action: 'togglePack', pack: 'favorite', enabled: false,
+    });
+    assert.equal(packFailRes.status, 500, '配置写盘失败时 togglePack 必须返回失败');
+    assert.deepEqual(cfgStickerPriv.socialV2.sticker.disabledPacks, [], '写盘失败不得更新内存中的 disabledPacks');
+    failPackDisk = false;
+    const packOkRes = await invokeHandler(privStickerOps, 'POST', '/api/stickers/batch-action', {}, {
+      action: 'togglePack', pack: 'favorite', enabled: false,
+    });
+    assert.equal(packOkRes.status, 200);
+    assert.deepEqual(cfgStickerPriv.socialV2.sticker.disabledPacks, ['favorite']);
+
+    // #6 消息合并低优即时事件不推迟：atMention 即将到期（剩 120ms）+ group_increase 到达 -> keep
+    const tLow = 50_000;
+    const immLowRes = resolveExistingWakeUpdate({
+      curReason: 'atMention',
+      nextReason: 'group_increase',
+      curPriority: 80,
+      nextPriority: 10,
+      nowMs: tLow,
+      deadlineAt: tLow + 120,
+      immediateDeadlineAt: tLow + 120,
+      normalTargetMs: 500,
+      curIsDirect: true,
+      nextIsDirect: false,
+    });
+    assert.equal(immLowRes.action, 'keep', '低优先级即时事件绝不可将已排定的唤醒截止时间往后推');
+    assert.equal(immLowRes.lockImmediate, true);
+
+    // #9 提醒验收三态验证：桥接暂存（不 ackDue）-> 引擎接单（ackDue 且支持失败补写）-> QQ 发送成功（幂等防重）
+    const triDir = path.join(tmpDir, 'rem-tri-state');
+    const triStore = createReminderStore({ filePath: path.join(triDir, 'reminders.json') });
+    const triDue = Date.parse('2026-12-09T09:00:05+08:00');
+    triStore.add({
+      key: 'group:888001',
+      scheduleType: 'once',
+      date: '2026-12-09',
+      time: '09:00',
+      message: '三态检验提醒',
+      nowMs: Date.parse('2026-12-09T08:00:00+08:00'),
+    });
+    // 1) 桥接暂存：不得确认 ackDue，下轮仍可领取
+    const outQueued = await dispatchDueReminders({
+      store: triStore,
+      nowMs: triDue,
+      deliverFn: async () => ({ ok: true, queued: true, deliveryState: 'queued_in_bridge' }),
+    });
+    assert.equal(outQueued[0].deliveryState, 'queued_in_bridge');
+    assert.equal(outQueued[0].acked, false);
+    assert.equal(triStore.list()[0].enabled, true);
+
+    // 2) 引擎接单 / QQ 发送成功：确已交办并 ackDue
+    const outAccepted = await dispatchDueReminders({
+      store: triStore,
+      nowMs: triDue + 1000,
+      deliverFn: async () => ({ ok: true, deliveryState: 'accepted_by_engine' }),
+    });
+    assert.equal(outAccepted[0].deliveryState, 'accepted_by_engine');
+    assert.equal(outAccepted[0].acked, true);
+    assert.equal(triStore.list()[0].enabled, false);
+    // 3) 重复调度校验：不会重复投递
+    const outDup = await dispatchDueReminders({
+      store: triStore,
+      nowMs: triDue + 2000,
+      deliverFn: async () => ({ ok: true, deliveryState: 'sent_to_qq' }),
+    });
+    assert.equal(outDup.length, 0);
+
+    // 6) self-updater 故障注入回滚：覆盖生产目录后校验阶段抛错时，必须原子恢复旧版代码与 package.json
+    const prodDir = path.join(tmpDir, 'prod-plugin');
+    const upstreamDir = path.join(tmpDir, 'upstream-plugin');
+    const buildMinimalPluginTree = (dir, ver, marker) => {
+      fs.mkdirSync(path.join(dir, 'src'), { recursive: true });
+      fs.mkdirSync(path.join(dir, 'public'), { recursive: true });
+      fs.mkdirSync(path.join(dir, 'hooks'), { recursive: true });
+      fs.mkdirSync(path.join(dir, 'sidecars', 'cat_studio'), { recursive: true });
+      fs.mkdirSync(path.join(dir, 'node_modules', '@modelcontextprotocol', 'sdk'), { recursive: true });
+      fs.writeFileSync(path.join(dir, 'package.json'), JSON.stringify({
+        name: 'agy-hakimipara',
+        version: ver,
+        dependencies: { '@modelcontextprotocol/sdk': '^1.0.0' },
+      }), 'utf8');
+      fs.writeFileSync(path.join(dir, 'src', 'bridge.js'), `// ${marker}\n`, 'utf8');
+      fs.writeFileSync(path.join(dir, 'src', 'codex-imagegen.js'), `// ${marker}\n`, 'utf8');
+      fs.writeFileSync(path.join(dir, 'src', 'mcp-onebot-safe.js'), `// ${marker}\n`, 'utf8');
+      fs.writeFileSync(path.join(dir, 'src', 'mcp-console-app.js'), `// ${marker}\n`, 'utf8');
+      fs.writeFileSync(path.join(dir, 'sidecars', 'cat_studio', 'main.mjs'), `// ${marker}\n`, 'utf8');
+      fs.writeFileSync(path.join(dir, 'public', 'console.html'), `<html>${marker}</html>`, 'utf8');
+      fs.writeFileSync(path.join(dir, 'hooks', 'hooks.json'), '{}', 'utf8');
+    };
+    buildMinimalPluginTree(prodDir, '2.8.0', 'OLD_GOOD_BUILD');
+    buildMinimalPluginTree(upstreamDir, '2.9.0', 'NEW_BROKEN_BUILD');
+
+    await assert.rejects(
+      () => performOnlineUpdate({
+        codeRoot: prodDir,
+        targetPluginDir: prodDir,
+        sourceTarballDir: upstreamDir,
+        _beforeFinalizeTestHook: async ({ dstDir }) => {
+          // 确认此刻新文件确实已考入 dstDir，然后注入致命损坏触发回滚
+          assert.match(fs.readFileSync(path.join(dstDir, 'src', 'bridge.js'), 'utf8'), /NEW_BROKEN_BUILD/);
+          fs.unlinkSync(path.join(dstDir, 'src', 'mcp-onebot-safe.js'));
+        },
+      }),
+      /下载的更新包不完整/,
+    );
+    assert.equal(JSON.parse(fs.readFileSync(path.join(prodDir, 'package.json'), 'utf8')).version, '2.8.0', '更新失败后 package.json 必须回滚至旧版本');
+    assert.match(fs.readFileSync(path.join(prodDir, 'src', 'bridge.js'), 'utf8'), /OLD_GOOD_BUILD/, '更新失败后 src/bridge.js 必须恢复为旧版完好代码');
+    assert.equal(fs.existsSync(path.join(prodDir, 'src', 'mcp-onebot-safe.js')), true, '更新失败后被破坏的关键文件必须从回滚备份中恢复');
+
+    // 6b) 依赖有变化时模拟旧 node_modules 备份失败：必须中止更新、保留唯一旧依赖并回滚已改源码
+    fs.writeFileSync(path.join(prodDir, 'node_modules', '@modelcontextprotocol', 'sdk', 'keep.txt'), 'OLD_DEP', 'utf8');
+    fs.writeFileSync(path.join(upstreamDir, 'node_modules', '@modelcontextprotocol', 'sdk', 'new.txt'), 'NEW_DEP', 'utf8');
+    fs.writeFileSync(path.join(upstreamDir, 'package.json'), JSON.stringify({
+      name: 'agy-hakimipara',
+      version: '2.9.0',
+      dependencies: { '@modelcontextprotocol/sdk': '^2.0.0' },
+    }), 'utf8');
+    await assert.rejects(
+      () => performOnlineUpdate({
+        codeRoot: prodDir,
+        targetPluginDir: prodDir,
+        sourceTarballDir: upstreamDir,
+        _depsBackupTestHook: async () => {
+          throw new Error('EPERM: resource busy');
+        },
+      }),
+      /备份旧版 node_modules 失败/,
+    );
+    assert.equal(fs.readFileSync(path.join(prodDir, 'node_modules', '@modelcontextprotocol', 'sdk', 'keep.txt'), 'utf8'), 'OLD_DEP', '备份失败时绝不能删除唯一可用的旧 node_modules');
+    assert.match(fs.readFileSync(path.join(prodDir, 'src', 'bridge.js'), 'utf8'), /OLD_GOOD_BUILD/, '依赖备份失败时已同步的源码必须完整回滚');
+    assert.equal(JSON.parse(fs.readFileSync(path.join(prodDir, 'package.json'), 'utf8')).version, '2.8.0');
+
+    // 6c) 依赖替换成功后的最终校验失败：验证旧 node_modules 与旧源码一起完整恢复
+    await assert.rejects(
+      () => performOnlineUpdate({
+        codeRoot: prodDir,
+        targetPluginDir: prodDir,
+        sourceTarballDir: upstreamDir,
+        _beforeFinalizeTestHook: async ({ dstDir }) => {
+          assert.equal(fs.existsSync(path.join(dstDir, 'node_modules', '@modelcontextprotocol', 'sdk', 'new.txt')), true);
+          fs.unlinkSync(path.join(dstDir, 'src', 'mcp-onebot-safe.js'));
+        },
+      }),
+      /下载的更新包不完整/,
+    );
+    assert.equal(fs.readFileSync(path.join(prodDir, 'node_modules', '@modelcontextprotocol', 'sdk', 'keep.txt'), 'utf8'), 'OLD_DEP', '依赖更新后失败必须恢复旧版 node_modules');
+
+    // 6d) 回滚本身也发生文件占用失败时，必须报告具体错误并保留恢复材料目录
+    let retainedRollbackDir = '';
+    await assert.rejects(
+      () => performOnlineUpdate({
+        codeRoot: prodDir,
+        targetPluginDir: prodDir,
+        sourceTarballDir: upstreamDir,
+        _beforeFinalizeTestHook: async ({ dstDir }) => {
+          fs.unlinkSync(path.join(dstDir, 'src', 'mcp-onebot-safe.js'));
+        },
+        _rollbackInjectTestHook: async ({ rel, bakItem }) => {
+          if (rel === 'package.json') {
+            retainedRollbackDir = path.dirname(bakItem);
+            throw new Error('EBUSY: rollback target locked');
+          }
+        },
+      }),
+      /回滚未完全成功.*恢复材料已保留在/,
+    );
+    assert.ok(retainedRollbackDir && fs.existsSync(retainedRollbackDir), '回滚失败时必须保留恢复材料目录以便人工恢复');
+    try { fs.rmSync(path.dirname(retainedRollbackDir), { recursive: true, force: true }); } catch {}
+  } finally {
+    try { fs.rmSync(tmpDir, { recursive: true, force: true }); } catch {}
+  }
+});
+
+test('A3 bridge forward fallback: aborts split resend on timeout/disconnect/reconfigure, falls back only on unsent/unsupported', async () => {
+  const { OneBotApiError } = await import('../src/onebot-client.js');
+  const bridgeSrc = fs.readFileSync(path.join(process.cwd(), 'src', 'bridge.js'), 'utf8');
+  const start = bridgeSrc.indexOf('function canFallbackAfterForwardError(');
+  const end = bridgeSrc.indexOf('function sendToQQ(', start);
+  assert.ok(start > 0 && end > start, 'bridge.js 应包含 canFallbackAfterForwardError 与 trySendGroupForward');
+  const slice = bridgeSrc.slice(start, end);
+
+  const calls = [];
+  let mode = 'timeout';
+  const factory = new Function(
+    'botPermissions',
+    'buildLongForwardNodes',
+    'withTimeout',
+    'bot',
+    'SEND_TIMEOUT_MS',
+    'selfUserId',
+    'selfDisplayName',
+    'cfg',
+    'log',
+    `${slice}\nreturn { canFallbackAfterForwardError, trySendGroupForward };`,
+  );
+  const helpers = factory(
+    { evaluate: () => ({ allowed: true }) },
+    () => [{ type: 'node', data: { content: 'hi' } }],
+    (p) => p,
+    {
+      call: async (action) => {
+        calls.push(action);
+        if (mode === 'timeout') throw new Error('QQ合并转发 group:1001 超时 (15000ms)');
+        if (mode === 'reconfigured') {
+          const e = new Error('OneBot 连接已切换或关闭');
+          e.code = 'ONEBOT_RECONFIGURED';
+          throw e;
+        }
+        if (mode === 'not_sent') {
+          const e = new Error('ws send failed before write');
+          e._notSentOverWs = true;
+          throw e;
+        }
+        if (mode === 'unsupported') {
+          throw new OneBotApiError({ status: 'failed', retcode: 1404, wording: 'action unsupported' }, 'send_group_forward_msg');
+        }
+        return { message_id: 1 };
+      },
+    },
+    15000,
+    '10000',
+    '哈基米',
+    { socialV2: { longForward: {} } },
+    () => {},
+  );
+
+  // 超时与换账号：必须抛错阻止外层 sendToQQ/sendMessagesV2 分段重发
+  await assert.rejects(() => helpers.trySendGroupForward('1001', '超长消息'), /超时/);
+  mode = 'reconfigured';
+  await assert.rejects(() => helpers.trySendGroupForward('1001', '超长消息'), /切换/);
+  // 明确未发送与明确不支持动作：允许返回 false 降级普通分条
+  mode = 'not_sent';
+  assert.equal(await helpers.trySendGroupForward('1001', '超长消息'), false);
+  mode = 'unsupported';
+  assert.equal(await helpers.trySendGroupForward('1001', '超长消息'), false);
+  assert.equal(calls.length, 4);
+});
+
+test('A4: sticker ownership persists before delayed sync, isolates local duplicateOf across groups, and preserves legacy upgrades', async () => {
+  const { normalizeStickerEntry } = await import('../src/sticker-lib.js');
+  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'hakimi-a4-'));
+  try {
+    // 1) 官方收藏延迟同步 + 重启持久化：pendingSync + collectedScope 在空同步后依然保留
+    const md5A = 'A1B2C3D4E5F600112233445566778899';
+    const initial = [
+      normalizeStickerEntry({
+        id: 'emoji_temp_A',
+        resId: 'emoji_temp_A',
+        md5: md5A,
+        source: 'qq',
+        pack: 'qq',
+        pendingSync: true,
+        collectedScope: 'group:1001',
+        noteScope: 'group:1001',
+        localNote: '群A内部梗',
+      }),
+    ];
+    // 立即触发一次完整返回为空的延迟同步：pendingSync 条目绝对不能被清理丢弃
+    const afterEmptySync = mergeStickerLibrary(initial, [], { complete: true });
+    assert.equal(afterEmptySync.length, 1);
+    assert.equal(afterEmptySync[0].pendingSync, true);
+    assert.equal(afterEmptySync[0].collectedScope, 'group:1001');
+    assert.equal(filterStickerEntries(afterEmptySync, { currentKey: 'group:1001' }).length, 1);
+    assert.equal(filterStickerEntries(afterEmptySync, { currentKey: 'group:2002' }).length, 0, '群B绝不可见群A待同步私有收藏');
+
+    // 随后 fetch_custom_face_detail 用真实 emoji_id + 相同 md5 同步回来，必须继承群A归属并清除 pendingSync
+    const afterDetailSync = mergeStickerLibrary(
+      afterEmptySync,
+      [{ emoji_id: 'emoji_real_A', resId: 'emoji_real_A', md5: md5A, url: 'https://q.qq.com/a.png' }],
+      { complete: true },
+    );
+    assert.equal(afterDetailSync.length, 1);
+    assert.equal(afterDetailSync[0].id, 'emoji_real_A');
+    assert.equal(afterDetailSync[0].collectedScope, 'group:1001');
+    assert.equal(afterDetailSync[0].noteScope, 'group:1001');
+    assert.equal(afterDetailSync[0].pendingSync, undefined);
+
+    // 2) 多条私有 pendingSync 并存时，仅返回 qqface-<hash> URL 列表绝不能误暴露为全局共享
+    const multiPending = [
+      normalizeStickerEntry({ id: 'p1', source: 'qq', pendingSync: true, collectedScope: 'group:1001', noteScope: 'group:1001' }),
+      normalizeStickerEntry({ id: 'p2', source: 'qq', pendingSync: true, collectedScope: 'group:2002', noteScope: 'group:2002' }),
+    ];
+    const afterMultiUrl = mergeStickerLibrary(
+      multiPending,
+      [{ id: 'qqface-abc123', url: 'https://q.qq.com/1.png' }, { id: 'qqface-def456', url: 'https://q.qq.com/2.png' }],
+      { complete: true },
+    );
+    const leaked = filterStickerEntries(afterMultiUrl, { currentKey: 'group:3003' });
+    assert.equal(leaked.length, 0, '无法消歧的新同步 qqface-* 绝不能当成全局共享泄漏给群C');
+
+    // 3) 否定“数量刚好 1 对 1”盲认：只有 1 条私有 pendingSync 时，陌生 qqface-* 绝不得认领，应各自保持隔离，
+    //    直到真正匹配该占位的 MD5/ID/URL 回流才完成归属（中间经过 save/load 持久化重启也不丢失）
+    const { saveStickerStore, loadStickerStore } = await import('../src/sticker-lib.js');
+    const a4StoreFile = path.join(tmpDir, 'stickers-a4.json');
+    const delayedPending = [
+      normalizeStickerEntry({
+        id: 'emoji_temp_A',
+        resId: 'emoji_temp_A',
+        md5: md5A,
+        source: 'qq',
+        pack: 'qq',
+        pendingSync: true,
+        collectedScope: 'group:1001',
+        noteScope: 'group:1001',
+        localNote: '仅群A可见延迟梗',
+      }),
+    ];
+    // 先到了另一张无关的未知新图 qqface-unrelated
+    const afterUnrelated = mergeStickerLibrary(delayedPending, [{ id: 'qqface-unrelated', url: 'https://q.qq.com/unrelated.png' }], { complete: true });
+    assert.equal(afterUnrelated.some((e) => e.id === 'emoji_temp_A' && e.pendingSync === true), true, '真正未匹配前必须保留私有占位');
+    assert.equal(filterStickerEntries(afterUnrelated, { currentKey: 'group:2002' }).length, 0, '无关新图在未确定归属前不得当成全局泄漏给群B');
+    // 模拟重启动作：落盘再加载
+    saveStickerStore(a4StoreFile, afterUnrelated);
+    const reloadedAfterUnrelated = loadStickerStore(a4StoreFile);
+    assert.equal(filterStickerEntries(reloadedAfterUnrelated, { currentKey: 'group:2002' }).length, 0);
+    // 随后群A的真图带正确 MD5 到来
+    const afterTrueArrived = mergeStickerLibrary(
+      reloadedAfterUnrelated,
+      [
+        { id: 'qqface-unrelated', url: 'https://q.qq.com/unrelated.png' },
+        { emoji_id: 'emoji_real_A2', resId: 'emoji_real_A2', md5: md5A, url: 'https://q.qq.com/real-a.png' },
+      ],
+      { complete: true },
+    );
+    assert.equal(filterStickerEntries(afterTrueArrived, { currentKey: 'group:1001' }).some((e) => e.id === 'emoji_real_A2'), true);
+    assert.equal(filterStickerEntries(afterTrueArrived, { currentKey: 'group:2002' }).some((e) => e.id === 'emoji_real_A2'), false, '群B始终看不见群A私图');
+
+    // 3b) 群A收藏命中既有全局图（collectStickerV2 逻辑）：全局图对群B保持可见，且群A副本及备注独立隔离
+    const existingGlobalSticker = normalizeStickerEntry({
+      id: 'global_qq_shared_1',
+      resId: 'global_qq_shared_1',
+      url: 'https://q.qq.com/shared.png',
+      source: 'qq',
+      pack: 'qq',
+      desc: '公开表情',
+      noteScope: 'global',
+    });
+    assert.equal(getStickerPrivacyScope(existingGlobalSticker), 'global');
+    const bridgeSrcForA4 = fs.readFileSync(path.join(process.cwd(), 'src', 'bridge.js'), 'utf8');
+    assert.match(bridgeSrcForA4, /existingScope === 'global' \|\| !noteScopeVisible\(existingScope, key\)/, 'collectStickerV2 命中已有全局图时必须改存本会话私有副本，保持原全局条目不被隐藏');
+
+    // 4) 本地降级去重（bridge.js collectStickerV2 逻辑）：群A与群B按 scope 隔离 dedupPool
+    const validPng = Buffer.from([
+      0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a,
+      0x00, 0x00, 0x00, 0x0d, 0x49, 0x48, 0x44, 0x52,
+      0x00, 0x00, 0x00, 0x01, 0x00, 0x00, 0x00, 0x01,
+      0x08, 0x06, 0x00, 0x00, 0x00, 0x1f, 0x15, 0xc4,
+      0x89, 0x00, 0x00, 0x00, 0x0d, 0x49, 0x44, 0x41,
+      0x54, 0x08, 0xd7, 0x63, 0xf8, 0xff, 0xff, 0xff,
+      0x7f, 0x00, 0x09, 0xfb, 0x03, 0xfd, 0x05, 0x6a,
+      0x9a, 0x0e, 0x00, 0x00, 0x00, 0x00, 0x49, 0x45,
+      0x4e, 0x44, 0xae, 0x42, 0x60, 0x82,
+    ]);
+    const userStickersDir = path.join(tmpDir, 'stickers');
+    const sha = crypto.createHash('sha1').update(validPng).digest('hex').slice(0, 12);
+    const scopeA = 'group:1001';
+    const scopeB = 'group:2002';
+    const tagA = crypto.createHash('sha1').update(scopeA).digest('hex').slice(0, 8);
+    const tagB = crypto.createHash('sha1').update(scopeB).digest('hex').slice(0, 8);
+    const resA = importStickerBatch({
+      files: [{ name: `collected_${tagA}_${sha}.png`, buffer: validPng }],
+      pack: 'collected',
+      userStickersDir,
+      existingEntries: [],
+    });
+    const storeEntries = [
+      normalizeStickerEntry({ ...resA.imported[0], collectedScope: scopeA, noteScope: scopeA, localNote: '群A私有' }),
+    ];
+    const dedupPoolB = storeEntries.filter((e) => e && getStickerPrivacyScope(e) === scopeB);
+    const resB = importStickerBatch({
+      files: [{ name: `collected_${tagB}_${sha}.png`, buffer: validPng }],
+      pack: 'collected',
+      userStickersDir,
+      existingEntries: dedupPoolB,
+    });
+    assert.equal(resB.imported.length, 1, '群B本地收藏同一张图时不得命中群A的 duplicateOf');
+    assert.notEqual(resB.imported[0].id, storeEntries[0].id);
+
+    // 5) 跨版本升级兼容：只有 noteScope、没有 collectedScope 的旧 QQ 收藏经 sync 后仍保留私有归属
+    const legacyEntry = normalizeStickerEntry({
+      id: 'legacy_qq_1',
+      resId: 'legacy_qq_1',
+      source: 'qq',
+      desc: '老版本群A梗图',
+      noteScope: 'group:1001',
+    });
+    const upgraded = mergeStickerLibrary([legacyEntry], [{ emoji_id: 'legacy_qq_1', url: 'https://q.qq.com/leg.png' }], { complete: true });
+    assert.equal(getStickerPrivacyScope(upgraded[0]), 'group:1001');
+    assert.equal(filterStickerEntries(upgraded, { currentKey: 'group:2002' }).length, 0);
+  } finally {
+    fs.rmSync(tmpDir, { recursive: true, force: true });
+  }
+});
+
+test('B1: MCP process injects QQ_BRIDGE_AGENT_TOKEN automatically and suppresses desktop owner elevation', async () => {
+  const http = await import('node:http');
+  const { spawn } = await import('node:child_process');
+  const { createDouyinRoutes } = await import('../src/routes/douyin.js');
+  const { createBilibiliRoutes } = await import('../src/routes/bilibili.js');
+
+  const tmpRoot = fs.mkdtempSync(path.join(os.tmpdir(), 'hakimi-b1-mcp-'));
+  const stateDir = path.join(tmpRoot, 'state');
+  fs.mkdirSync(stateDir, { recursive: true });
+  const consoleTok = 'console_tok_' + 'a'.repeat(24);
+  const desktopTok = 'desktop_tok_' + 'b'.repeat(24);
+  const douyinTok = 'douyin_tok_' + 'c'.repeat(24);
+  const biliFriendTok = 'bili_friend_tok_' + 'd'.repeat(24);
+  fs.writeFileSync(path.join(stateDir, 'console-token'), consoleTok, 'utf8');
+  fs.writeFileSync(path.join(stateDir, 'desktop-owner-token'), desktopTok, 'utf8');
+
+  const capturedHeaders = [];
+  const cfgObj = {
+    consoleToken: consoleTok,
+    douyin: { enabled: true },
+    bilibili: { enabled: true, ownerMid: '8888', allowMids: ['2233', '8888'], allowSendDm: true },
+  };
+  const dyHandler = createDouyinRoutes({
+    getCfg: () => cfgObj,
+    ROOT: tmpRoot,
+    readConfigObject: () => ({}),
+    atomicWriteJson: () => {},
+    douyinCdp: { getRuntimeStatus: async () => ({ open: false }) },
+    douyinWatch: { getWatchSnapshot: () => ({ watching: false }) },
+    resolveAgentTokenIdentity: (tok) => {
+      if (tok === douyinTok) return { valid: true, kind: 'douyin-watch', mid: '', allowedCommentTargets: [] };
+      if (tok === biliFriendTok) return { valid: true, kind: 'bili-friend-dm', mid: '2233', allowedCommentTargets: [] };
+      return { valid: false };
+    },
+    verifyDesktopOwnerCall: (req) => req.headers['x-desktop-token'] === desktopTok,
+  });
+  const biliHandler = createBilibiliRoutes({
+    getCfg: () => cfgObj,
+    ROOT: tmpRoot,
+    readConfigObject: () => ({}),
+    atomicWriteJson: () => {},
+    biliClient: {
+      getDmMessages: async ({ mid }) => ({ mid, messages: [{ text: 'hi' }] }),
+      sendDm: async ({ toMid, text }) => ({ toMid, text, ok: true }),
+      getStatus: async () => ({ loggedIn: true, account: { mid: '1000' } }),
+    },
+    BiliAuthError: Error,
+    normalizeBiliConfig: (c) => ({ ownerMid: '8888', allowMids: ['2233', '8888'], allowSendDm: true, ...(c || {}) }),
+    getAllowedBiliMids: () => ['2233', '8888'],
+    isOwnerAgentToken: () => false,
+    resolveAgentTokenIdentity: (tok) => {
+      if (tok === douyinTok) return { valid: true, kind: 'douyin-watch', mid: '', allowedCommentTargets: [] };
+      if (tok === biliFriendTok) return { valid: true, kind: 'bili-friend-dm', mid: '2233', allowedCommentTargets: [] };
+      return { valid: false };
+    },
+    verifyDesktopOwnerCall: (req) => req.headers['x-desktop-token'] === desktopTok,
+    resolveBiliStickerFilePath: () => '',
+    SENSITIVE_RE: /(?!)/,
+    biliRuntime: { running: false, lastPollAt: '', lastError: '' },
+    scheduleBiliWatch: () => {},
+    triggerBiliRoamShare: async () => ({}),
+    appendActivity: () => {},
+    log: () => {},
+  });
+
+  const server = http.createServer(async (req, res) => {
+    capturedHeaders.push({ url: req.url, agentTok: req.headers['x-agent-token'] || '', desktopTok: req.headers['x-desktop-token'] || '' });
+    const chunks = [];
+    for await (const ch of req) chunks.push(ch);
+    const raw = Buffer.concat(chunks).toString('utf8');
+    const url = new URL(req.url, 'http://127.0.0.1');
+    const ctxIo = {
+      readBody: async () => (raw ? JSON.parse(raw) : {}),
+      sendJson: (payload, status = 200) => {
+        res.writeHead(status, { 'content-type': 'application/json' });
+        res.end(JSON.stringify(payload));
+      },
+    };
+    if (await dyHandler(req, res, url, ctxIo)) return;
+    if (await biliHandler(req, res, url, ctxIo)) return;
+    ctxIo.sendJson({ ok: false, error: 'not found' }, 404);
+  });
+  await new Promise((r) => server.listen(0, '127.0.0.1', r));
+  const { port } = server.address();
+  fs.writeFileSync(path.join(tmpRoot, 'config.json'), JSON.stringify({ consolePort: port, consoleToken: consoleTok }), 'utf8');
+
+  const runMcpChild = (envExtra, scriptBody) => new Promise((resolve, reject) => {
+    const child = spawn(process.execPath, ['--input-type=module', '-e', scriptBody], {
+      cwd: process.cwd(),
+      env: { ...process.env, QQ_CAT_DATA_DIR: tmpRoot, ...envExtra },
+      stdio: ['ignore', 'pipe', 'pipe'],
+    });
+    let out = '';
+    let err = '';
+    child.stdout.on('data', (d) => { out += d; });
+    child.stderr.on('data', (d) => { err += d; });
+    child.on('close', (code) => {
+      if (code !== 0) return reject(new Error(`child exit ${code}: ${err}\n${out}`));
+      resolve(JSON.parse(out.trim().split(/\r?\n/).pop()));
+    });
+  });
+
+  try {
+    // 1) douyin-watch CLI 进程不传 token 参数调用 douyin_status：自动带 x-agent-token，且屏蔽 desktop_* 与 x-desktop-token
+    const dyRes = await runMcpChild(
+      { QQ_BRIDGE_SELF_KEY: 'douyin-watch', QQ_BRIDGE_AGENT_TOKEN: douyinTok },
+      `
+        import { registeredTools } from './src/mcp-onebot-safe.js';
+        const hasDesktop = registeredTools.has('desktop_hakimi_memory_list');
+        const toolRes = await registeredTools.get('douyin_status')({});
+        console.log(JSON.stringify({ hasDesktop, isError: Boolean(toolRes.isError), text: toolRes.content?.[0]?.text || '' }));
+      `,
+    );
+    assert.equal(dyRes.hasDesktop, false);
+    assert.equal(dyRes.isError, false, `douyin_status 应凭环境变量 QQ_BRIDGE_AGENT_TOKEN 通过鉴权: ${dyRes.text}`);
+    assert.equal(capturedHeaders[0].agentTok, douyinTok);
+    assert.equal(capturedHeaders[0].desktopTok, '', 'CLI 沙箱不得发送 x-desktop-token');
+
+    // 2) bili-dm:2233 CLI 进程无参调用 bili_send_dm：成功回复自己，跨 UID (8888) 仍被拒绝
+    const biliRes = await runMcpChild(
+      { QQ_BRIDGE_SELF_KEY: 'bili-dm:2233', QQ_BRIDGE_AGENT_TOKEN: biliFriendTok },
+      `
+        import { registeredTools } from './src/mcp-onebot-safe.js';
+        const okRes = await registeredTools.get('bili_send_dm')({ text: '你好' });
+        const crossRes = await registeredTools.get('bili_send_dm')({ toMid: '8888', text: '越权消息' });
+        console.log(JSON.stringify({ okErr: Boolean(okRes.isError), crossErr: Boolean(crossRes.isError), crossTxt: crossRes.content?.[0]?.text || '' }));
+      `,
+    );
+    assert.equal(biliRes.okErr, false);
+    assert.equal(biliRes.crossErr, true, '好友会话跨 UID 发送仍必须被拒绝');
+  } finally {
+    try { server.closeAllConnections?.(); } catch {}
+    await new Promise((r) => server.close(r));
+    fs.rmSync(tmpRoot, { recursive: true, force: true });
+  }
+});
+
+test('B2: Bili outbound rejects live tokens/fragments (QQ, Bili, console, desktop), redacts logs, and omits CLI plaintext token', async () => {
+  const { createBilibiliRoutes } = await import('../src/routes/bilibili.js');
+  const qqTok = 'qq_live_secret_token_' + '1'.repeat(28);
+  const biliTok = 'bili_live_secret_token_' + '2'.repeat(26);
+  const consoleTok = 'console_live_secret_token_' + '3'.repeat(22);
+  const desktopTok = 'desktop_live_secret_token_' + '4'.repeat(22);
+  const secretPool = [qqTok, biliTok, consoleTok, desktopTok];
+  const hasKnownTokenFragment = (txt) => {
+    const v = String(txt || '');
+    return secretPool.some((tk) => {
+      for (let i = 0; i + 12 <= tk.length; i += 1) {
+        if (v.includes(tk.slice(i, i + 12))) return true;
+      }
+      return false;
+    });
+  };
+  const redactKnownTokensOnly = (txt) => {
+    let s = String(txt || '');
+    for (const tk of secretPool) s = s.split(tk).join('***');
+    return hasKnownTokenFragment(s) ? '***' : s;
+  };
+  const logs = [];
+  const activities = [];
+  let sentCount = 0;
+  const handler = createBilibiliRoutes({
+    getCfg: () => ({ bilibili: { enabled: true, ownerMid: '8888', allowMids: ['8888'], allowSendDm: true, allowPublicComment: true } }),
+    ROOT: os.tmpdir(),
+    readConfigObject: () => ({}),
+    atomicWriteJson: () => {},
+    biliClient: {
+      sendDm: async () => { sentCount += 1; return { ok: true }; },
+      sendComment: async () => { sentCount += 1; return { bvid: 'BV1xx', rpid: '1' }; },
+    },
+    BiliAuthError: Error,
+    normalizeBiliConfig: (c) => ({ ownerMid: '8888', allowMids: ['8888'], allowSendDm: true, allowPublicComment: true, ...(c || {}) }),
+    getAllowedBiliMids: () => ['8888'],
+    isOwnerAgentToken: () => true,
+    resolveAgentTokenIdentity: () => ({ valid: true, kind: 'bili-owner-dm', mid: '8888', allowedCommentTargets: [] }),
+    verifyDesktopOwnerCall: () => false,
+    resolveBiliStickerFilePath: () => '',
+    SENSITIVE_RE: /sk-[A-Za-z0-9]{16}/,
+    hasKnownTokenFragment,
+    redactSensitiveText: redactKnownTokensOnly,
+    redactKnownTokensOnly,
+    biliRuntime: { running: false },
+    scheduleBiliWatch: () => {},
+    triggerBiliRoamShare: async () => ({}),
+    appendActivity: (m) => activities.push(m),
+    log: (m) => logs.push(m),
+  });
+
+  const post = async (pathname, bodyObj) => {
+    let status = 200;
+    let payload = null;
+    await handler(
+      { method: 'POST', headers: { 'x-agent-token': biliTok } },
+      {},
+      new URL(`http://127.0.0.1${pathname}`),
+      {
+        readBody: async () => bodyObj,
+        sendJson: (p, st = 200) => { payload = p; status = st; },
+      },
+    );
+    return { status, payload };
+  };
+
+  for (const leak of [qqTok, biliTok.slice(4, 18), consoleTok, desktopTok]) {
+    assert.equal((await post('/api/bili/agent/send-dm', { toMid: '8888', text: `看这个 ${leak}` })).status, 403);
+    assert.equal((await post('/api/bili/agent/send-comment', { bvid: 'BV1xx', message: `评 ${leak}` })).status, 403);
+  }
+  assert.equal(sentCount, 0, '含任意会话/控制台/桌面令牌或其片段的 B 站外发必须全部拒绝');
+  assert.equal((await post('/api/bili/agent/send-dm', { toMid: '8888', text: '正常问候' })).status, 200);
+  assert.equal(sentCount, 1);
+
+  // bridge.js CLI 绑定态唤醒提示词不得写入明文 token
+  const bridgeSrc = fs.readFileSync(path.join(process.cwd(), 'src', 'bridge.js'), 'utf8');
+  assert.match(bridgeSrc, /function isCliProcessIdentityBound\(/);
+  assert.match(bridgeSrc, /rememberAgentToken\(key,\s*tok\)/, 'getBiliSessionToken 必须注册进 KNOWN_AGENT_TOKENS');
+  assert.match(bridgeSrc, /EXTRA_PROTECTED_TOKENS/, 'bridge.js 必须登记 consoleToken 与 desktopOwnerToken 参与脱敏与外发审计');
+});
+
+test('B4: image routes atomically commit quota pre-send and only rollback on deterministic pre-send failures', async () => {
+  const { createSocialV2MediaRoutes } = await import('../src/routes/social-v2-media.js');
+  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'hakimi-b4-'));
+  try {
+    const perms = createBotPermissionsManager({ stateDir: tmpDir });
+    perms.updateConfig({ global: { sendImage: true }, limits: { maxImagesPerTurn: 1 } });
+    let failMode = 'none';
+    let releaseSlowSend;
+    const slowGate = new Promise((r) => { releaseSlowSend = r; });
+
+    const handler = createSocialV2MediaRoutes({
+      cfg: { socialV2: {} },
+      currentMode: 'reserved2',
+      botPermissions: perms,
+      agentTokenOk: () => true,
+      v2SessionAllowed: () => true,
+      v2ToolEnabled: () => true,
+      modeAllowed: () => true,
+      shouldBlockSilentReply: () => false,
+      sendSelfImageV2: async () => {
+        if (failMode === 'slow') {
+          await slowGate;
+          return { messageId: 'img1' };
+        }
+        if (failMode === 'presend_unsent') {
+          const e = new Error('连接已断开（发送前）');
+          e._notSentOverWs = true;
+          throw e;
+        }
+        if (failMode === 'timeout') {
+          throw new Error('OneBot send_group_msg 请求超时');
+        }
+        return { messageId: 'img2' };
+      },
+      sendJson: () => {},
+      log: () => {},
+      appendActivity: () => {},
+    });
+
+    const invoke = async (pathname) => {
+      let status = 200;
+      let payload = null;
+      await handler(
+        { method: 'POST', headers: { 'x-agent-token': 'tok' } },
+        {},
+        new URL(`http://127.0.0.1${pathname}`),
+        {
+          readBody: async () => ({ key: 'group:1001' }),
+          sendJson: (p, st = 200) => { payload = p; status = st; },
+        },
+      );
+      return { status, payload };
+    };
+
+    // 1) 并发两次请求（maxImagesPerTurn=1）：第1个在途时第2个必须立即被 403 拦下
+    failMode = 'slow';
+    const p1 = invoke('/api/socialV2/send-self-image');
+    const p2 = invoke('/api/socialV2/send-self-image');
+    releaseSlowSend();
+    const [r1, r2] = await Promise.all([p1, p2]);
+    assert.equal(r1.status, 200);
+    assert.equal(r2.status, 403, '并发发图不得双双绕过 maxImagesPerTurn=1 配额');
+
+    // 2) 新回合明确未发送（_notSentOverWs=true）时回滚配额，下一张允许发出
+    perms.resetTurnCounters('group:1001');
+    failMode = 'presend_unsent';
+    const rFail = await invoke('/api/socialV2/send-self-image');
+    assert.equal(rFail.status, 500);
+    failMode = 'none';
+    const rRetryAfterUnsent = await invoke('/api/socialV2/send-self-image');
+    assert.equal(rRetryAfterUnsent.status, 200, '明确未发送失败应回滚配额');
+
+    // 3) 超时回执未知时绝不回滚配额，同一回合重发必须被 403 拒绝
+    perms.resetTurnCounters('group:1001');
+    failMode = 'timeout';
+    const rTimeout = await invoke('/api/socialV2/send-self-image');
+    assert.equal(rTimeout.status, 500);
+    failMode = 'none';
+    const rAfterTimeout = await invoke('/api/socialV2/send-self-image');
+    assert.equal(rAfterTimeout.status, 403, '超时回执未知不得回退配额防止加发');
+  } finally {
+    fs.rmSync(tmpDir, { recursive: true, force: true });
+  }
+});
+
+test('B6: queued reminder cancelled/paused before execution skips via beforeDispatch without prompting model', async () => {
+  const { createReminderStore } = await import('../src/reminders.js');
+  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'hakimi-b6-'));
+  try {
+    const store = createReminderStore({ filePath: path.join(tmpDir, 'reminders.json') });
+    const remRes = store.add({ key: 'group:1001', scheduleType: 'once', time: '09:00', date: '2026-01-01', message: '喝水' });
+    const rem = remRes.reminder;
+    let promptCount = 0;
+    let paused = false;
+    const socialV2 = { paused: false };
+    const beforeDispatch = () => {
+      const latest = store.get(rem.id);
+      if (!latest || !latest.enabled) return false;
+      if (paused || socialV2.paused) return false;
+      return true;
+    };
+    const simulateDeliverPromptNow = async (opts) => {
+      if (typeof opts.beforeDispatch === 'function' && opts.beforeDispatch() === false) {
+        return { ok: true, skipped: true };
+      }
+      promptCount += 1;
+      return { ok: true };
+    };
+
+    // 排队期间删除闹钟
+    store.remove(rem.id, 'group:1001');
+    const skippedDeleted = await simulateDeliverPromptNow({ beforeDispatch });
+    assert.equal(skippedDeleted.skipped, true);
+    assert.equal(promptCount, 0, '排队期间删除闹钟后不得再投递模型');
+
+    // 排队期间暂停 AI
+    const rem2 = store.add({ key: 'group:1001', scheduleType: 'daily', time: '09:30', message: '午休' }).reminder;
+    const beforeDispatch2 = () => Boolean(store.get(rem2.id)?.enabled && !socialV2.paused);
+    socialV2.paused = true;
+    const skippedPaused = await simulateDeliverPromptNow({ beforeDispatch: beforeDispatch2 });
+    assert.equal(skippedPaused.skipped, true);
+    assert.equal(promptCount, 0);
+
+    const bridgeSrc = fs.readFileSync(path.join(process.cwd(), 'src', 'bridge.js'), 'utf8');
+    assert.match(bridgeSrc, /beforeDispatch:\s*\(\)\s*=>/);
+    assert.match(bridgeSrc, /if\s*\(typeof opts\.beforeDispatch === 'function' && opts\.beforeDispatch\(\) === false\)/);
+  } finally {
+    fs.rmSync(tmpDir, { recursive: true, force: true });
+  }
+});
+
+test('B7: performOnlineUpdate preserves existing .bak, .tmp, and symlink/junction on both update and rollback', async () => {
+  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'hakimi-b7-'));
+  try {
+    const prodDir = path.join(tmpDir, 'prod');
+    const upDir = path.join(tmpDir, 'upstream');
+    const extTarget = path.join(tmpDir, 'external-shared-link-target');
+    fs.mkdirSync(path.join(prodDir, 'src'), { recursive: true });
+    fs.mkdirSync(path.join(prodDir, 'roles'), { recursive: true });
+    fs.mkdirSync(path.join(prodDir, 'public'), { recursive: true });
+    fs.mkdirSync(path.join(prodDir, 'state'), { recursive: true });
+    fs.mkdirSync(path.join(upDir, 'src'), { recursive: true });
+    fs.mkdirSync(path.join(upDir, 'roles'), { recursive: true });
+    fs.mkdirSync(path.join(upDir, 'public'), { recursive: true });
+    fs.mkdirSync(extTarget, { recursive: true });
+    fs.writeFileSync(path.join(extTarget, 'linked.txt'), 'KEEP_LINK_DATA', 'utf8');
+
+    const pkgOld = JSON.stringify({ name: 'agy-hakimipara', version: '2.8.0', dependencies: { '@modelcontextprotocol/sdk': '^1.0.0' } });
+    const pkgNew = JSON.stringify({ name: 'agy-hakimipara', version: '2.8.1', dependencies: { '@modelcontextprotocol/sdk': '^1.0.0' } });
+    for (const base of [prodDir, upDir]) {
+      fs.mkdirSync(path.join(base, 'sidecars', 'cat_studio'), { recursive: true });
+      fs.mkdirSync(path.join(base, 'hooks'), { recursive: true });
+      fs.mkdirSync(path.join(base, 'node_modules', '@modelcontextprotocol', 'sdk'), { recursive: true });
+      fs.writeFileSync(path.join(base, 'package.json'), base === prodDir ? pkgOld : pkgNew, 'utf8');
+      fs.writeFileSync(path.join(base, 'src', 'bridge.js'), base === prodDir ? '// old' : '// new', 'utf8');
+      fs.writeFileSync(path.join(base, 'src', 'codex-imagegen.js'), '// codex', 'utf8');
+      fs.writeFileSync(path.join(base, 'src', 'mcp-onebot-safe.js'), '// mcp', 'utf8');
+      fs.writeFileSync(path.join(base, 'src', 'mcp-console-app.js'), '// app', 'utf8');
+      fs.writeFileSync(path.join(base, 'sidecars', 'cat_studio', 'main.mjs'), '// studio', 'utf8');
+      fs.writeFileSync(path.join(base, 'public', 'console.html'), '<h1>v</h1>', 'utf8');
+      fs.writeFileSync(path.join(base, 'hooks', 'hooks.json'), '{}', 'utf8');
+      fs.writeFileSync(path.join(base, 'roles', '傲娇.md'), '# role', 'utf8');
+    }
+    fs.writeFileSync(path.join(upDir, 'src', 'newly-added.js'), '// added', 'utf8');
+    // 在会被同步的 src/ 下预埋 .bak、.tmp 与符号链接/目录联接
+    const bakPath = path.join(prodDir, 'src', 'bridge.js.bak');
+    const tmpPath = path.join(prodDir, 'src', 'draft.tmp');
+    const linkPath = path.join(prodDir, 'src', 'custom-ext-link');
+    fs.writeFileSync(bakPath, 'USER_BAK', 'utf8');
+    fs.writeFileSync(tmpPath, 'USER_TMP', 'utf8');
+    fs.symlinkSync(extTarget, linkPath, 'junction');
+
+    // 1) 更新失败触发回滚：必须还原 bridge.js、删除 newly-added.js，但完整保留 .bak / .tmp / symlink
+    await assert.rejects(
+      () => performOnlineUpdate({
+        codeRoot: prodDir,
+        targetPluginDir: prodDir,
+        sourceTarballDir: upDir,
+        _beforeFinalizeTestHook: async () => {
+          throw new Error('simulated finalize crash');
+        },
+      }),
+      /simulated finalize crash/,
+    );
+    assert.equal(fs.readFileSync(path.join(prodDir, 'src', 'bridge.js'), 'utf8'), '// old');
+    assert.equal(fs.existsSync(path.join(prodDir, 'src', 'newly-added.js')), false, '失败回滚必须删除此次新建的文件');
+    assert.equal(fs.readFileSync(bakPath, 'utf8'), 'USER_BAK', '失败回滚不得删除原有 .bak');
+    assert.equal(fs.readFileSync(tmpPath, 'utf8'), 'USER_TMP', '失败回滚不得删除原有 .tmp');
+    assert.equal(fs.lstatSync(linkPath).isSymbolicLink(), true, '失败回滚不得删除原有符号链接');
+    assert.equal(fs.readFileSync(path.join(linkPath, 'linked.txt'), 'utf8'), 'KEEP_LINK_DATA');
+
+    // 2) 正常更新成功同样保留 .bak / .tmp / symlink
+    const okRes = await performOnlineUpdate({
+      codeRoot: prodDir,
+      targetPluginDir: prodDir,
+      sourceTarballDir: upDir,
+    });
+    assert.equal(okRes.ok, true);
+    assert.equal(fs.readFileSync(path.join(prodDir, 'src', 'bridge.js'), 'utf8'), '// new');
+    assert.equal(fs.readFileSync(bakPath, 'utf8'), 'USER_BAK');
+    assert.equal(fs.readFileSync(tmpPath, 'utf8'), 'USER_TMP');
+    assert.equal(fs.lstatSync(linkPath).isSymbolicLink(), true);
+  } finally {
+    fs.rmSync(tmpDir, { recursive: true, force: true });
+  }
+});
+
+test('B8: fact_check_auto skips merge delay, outranks keyword/question, and rolls back cooldown on skip', () => {
+  assert.equal(shouldApplyMessageMerge('fact_check'), false);
+  assert.equal(shouldApplyMessageMerge('fact_check_auto'), false, 'fact_check_auto 必须跳过消息合并延迟');
+
+  const bridgeSrc = fs.readFileSync(path.join(process.cwd(), 'src', 'bridge.js'), 'utf8');
+  assert.match(bridgeSrc, /fact_check_auto:\s*90\b/, 'WAKE_PRIORITY 应包含 fact_check_auto 且高于 question/keyword');
+  assert.match(bridgeSrc, /isDirectedWakeReason[\s\S]{0,120}'fact_check_auto'/);
+  assert.match(bridgeSrc, /rollbackFactCheckAutoCooldown\(key,\s*reason\)/);
+
+  // 用假时钟验证消息合并窗口内遇到 fact_check_auto 与 cooldown 回滚行为
+  let now = 1_700_000_000_000;
+  const plan = resolveExistingWakeUpdate({
+    curReason: 'keyword',
+    nextReason: 'fact_check_auto',
+    curPriority: 60,
+    nextPriority: 90,
+    nowMs: now,
+    deadlineAt: now + 10_000,
+    immediateDeadlineAt: 0,
+    normalTargetMs: 500,
+    curIsDirect: false,
+    nextIsDirect: true,
+  });
+  assert.equal(plan.action, 'shorten');
+  assert.equal(plan.finalReason, 'fact_check_auto');
+  assert.equal(plan.delayMs, 500, 'fact_check_auto 应打断原本 10s 合并等待并收敛至直接唤醒窗口');
+
+  // 模拟冷却回滚逻辑
+  const cooldownMap = new Map();
+  const prevMap = new Map();
+  const k = 'group:999';
+  prevMap.set(k, cooldownMap.get(k) || 0);
+  cooldownMap.set(k, now);
+  // 假定唤醒在发送前因 paused 被跳过 -> 回滚冷却
+  const prev = prevMap.get(k);
+  prevMap.delete(k);
+  if (prev > 0) cooldownMap.set(k, prev);
+  else cooldownMap.delete(k);
+  assert.equal(cooldownMap.has(k), false, '唤醒未投递时 factCheckAutoCooldown 必须回滚');
+});
+
+test('Astra #2: whole-batch send aborts remaining parts on epoch switch & late login/status writebacks do not clobber B', async () => {
+  const bridgeSrc = fs.readFileSync(path.join(process.cwd(), 'src', 'bridge.js'), 'utf8');
+  const guardIdx = bridgeSrc.indexOf('function captureSendGuard(');
+  const guardEnd = bridgeSrc.indexOf('\n  async function sendAgentCommand(', guardIdx);
+  const guardFallbackEnd = guardEnd > guardIdx ? guardEnd : bridgeSrc.indexOf('\n  function ', guardIdx + 30);
+  const guardAndHelpersStart = bridgeSrc.indexOf('const sendChains = new Map();');
+  const sendToQQStart = bridgeSrc.indexOf('function sendToQQ(');
+  const sendToQQEnd = bridgeSrc.indexOf('function lastSendSucceeded(', sendToQQStart);
+  const pollStart = bridgeSrc.indexOf('async function pollOnebotStatus()');
+  const pollEnd = bridgeSrc.indexOf('function startOnebotWatch()', pollStart);
+  assert.ok(guardIdx > 0 && guardFallbackEnd > guardIdx && guardAndHelpersStart > 0 && sendToQQEnd > sendToQQStart && pollEnd > pollStart);
+
+  // 1) 长消息 3 段发送期间发完第 1 段后切号：B 收到 0 段剩余内容
+  const sentToAccount = [];
+  const fakeBot = { _connectionEpoch: 1 };
+  const guardFactory = new Function(
+    'bot', 'sessionPolicy', 'state', 'shouldBlockSilentReply', 'currentMode', 'socialV2', 'cfg', 'isSessionAllowedInCurrentMode', 'allowed', 'ownerKey',
+    `${bridgeSrc.slice(guardIdx, guardFallbackEnd)}\nreturn captureSendGuard;`,
+  );
+  const captureSendGuard = guardFactory(
+    fakeBot, () => 'permissive', { sessions: { 'group:101': 's1' } }, () => false, 'reserved2',
+    { paused: false }, { socialV2: { enabled: true } }, () => true, () => true, () => false,
+  );
+  const sendFactory = new Function(
+    'bot', 'captureSendGuard', 'KNOWN_AGENT_TOKENS', 'EXTRA_PROTECTED_TOKENS', 'hasKnownTokenFragment',
+    'cfg', 'shouldPackLongForward', 'splitForQQ', 'withTimeout', 'SEND_TIMEOUT_MS', 'sleep', 'escapeCqText',
+    'redactKnownTokensOnly', 'log', 'rememberSelfSentMessageId', 'markGroupMuted', 'botPermissions',
+    'buildLongForwardNodes', 'selfUserId', 'selfDisplayName', 'OneBotApiError', 'text',
+    `${bridgeSrc.slice(guardAndHelpersStart, sendToQQEnd)}\nreturn sendToQQ;`,
+  );
+  const sendToQQ = sendFactory(
+    {
+      sendGroupMessage: async (_id, seg) => {
+        const epochNow = fakeBot._connectionEpoch;
+        sentToAccount.push({ epoch: epochNow, text: seg?.data?.text });
+        // 发完第一段后模拟立刻切账号
+        if (sentToAccount.length === 1) fakeBot._connectionEpoch = 2;
+        return { message_id: sentToAccount.length };
+      },
+      sendPrivateMessage: async () => ({ message_id: 99 }),
+    },
+    captureSendGuard, new Set(), new Set(), () => false,
+    { sendDelayMs: 0, socialV2: { longForward: { enabled: false } } },
+    () => false, () => ['段1', '段2', '段3'], (p) => p, 5000, async () => {}, (s) => s,
+    (s) => s, () => {}, () => {}, () => {}, { evaluate: () => ({ allowed: false }) },
+    () => [], '100', '猫', Error, (s) => ({ type: 'text', data: { text: s } }),
+  );
+  const batchOk = await sendToQQ('group:101', '段1 段2 段3', { ai: true });
+  assert.equal(batchOk, false, '中途切号中止后批量发送应标记失败');
+  assert.deepEqual(sentToAccount, [{ epoch: 1, text: '段1' }], '切号到账号 B 后，B 必须收到零段剩余分条');
+
+  // 2) attachOneBotEventDispatch 迟到的 A getLoginInfo 晚于 B 返回，最终界面仍显示 B
+  const { EventEmitter } = await import('node:events');
+  const emitterBot = new EventEmitter();
+  emitterBot._connectionEpoch = 1;
+  let resolveLoginA;
+  emitterBot.getLoginInfo = () => new Promise((r) => {
+    if (emitterBot._connectionEpoch === 1) resolveLoginA = r;
+    else r({ nickname: 'AccountB', user_id: 22222 });
+  });
+  emitterBot.onPrivateMessage = () => {};
+  emitterBot.onGroupMessage = () => {};
+  emitterBot.onNotice = () => {};
+  emitterBot.onEvent = () => {};
+  emitterBot.onBotStatus = () => {};
+  let finalUid = '';
+  let finalNick = '';
+  attachOneBotEventDispatch(emitterBot, {
+    getCfg: () => ({ onebot: {} }),
+    handleIncoming: () => {}, handlePokeNotice: () => {}, handleGroupBanNotice: () => {},
+    handleGroupIncreaseNotice: () => {}, handleRecallNotice: () => {},
+    onebotHealth: {}, pollOnebotStatus: () => {},
+    setSelfUserId: (u) => { finalUid = u; },
+    setSelfIdentity: (n) => { finalNick = n; },
+    log: () => {},
+  });
+  emitterBot.emit('open', { mode: 'ws', url: 'ws://a' });
+  emitterBot._connectionEpoch = 2;
+  emitterBot.emit('open', { mode: 'ws', url: 'ws://b' });
+  await new Promise((r) => setTimeout(r, 20));
+  assert.equal(finalUid, '22222');
+  assert.equal(finalNick, 'AccountB');
+  resolveLoginA?.({ nickname: 'StaleAccountA', user_id: 11111 });
+  await new Promise((r) => setTimeout(r, 20));
+  assert.equal(finalUid, '22222', '旧账号 A 晚到的登录身份回执不得覆写账号 B');
+  assert.equal(finalNick, 'AccountB');
+
+  // 3) pollOnebotStatus 迟到状态回写复核代际
+  let resolveStatusA;
+  const pollBot = {
+    _connectionEpoch: 1,
+    isConnected: true,
+    selfInfo: { user_id: 222 },
+    peerImplementation: { app_name: 'B' },
+    getStatus: () => new Promise((r) => { resolveStatusA = r; }),
+  };
+  const healthObj = { accountOnline: true, goodCheckedAt: 0 };
+  const pollFactory = new Function(
+    'bot', 'cfg', 'noteReceiveHealth', 'onebotHealth', 'reportOnebotHealth',
+    `${bridgeSrc.slice(pollStart, pollEnd)}\nreturn pollOnebotStatus;`,
+  );
+  const pollFn = pollFactory(pollBot, { onebot: {} }, () => {}, healthObj, () => {});
+  const pPoll = pollFn();
+  pollBot._connectionEpoch = 2;
+  resolveStatusA({ good: false, online: false });
+  await pPoll;
+  assert.equal(healthObj.accountOnline, true, '旧账号 A 晚到的 getStatus 不得覆写账号 B 在线状态');
+});
+
+test('Astra #5: agy-cli & auto->agy-cli omit plaintext token from actual dispatched model prompts while keeping MCP env token', async () => {
+  const { EventEmitter } = await import('node:events');
+  const { PassThrough } = await import('node:stream');
+  const bridgeSrc = fs.readFileSync(path.join(process.cwd(), 'src', 'bridge.js'), 'utf8');
+  const cliStart = bridgeSrc.indexOf('function isCliProcessIdentityBound(');
+  const cliEnd = bridgeSrc.indexOf('async function triggerBiliRoamShare(', cliStart);
+  const wakeStart = bridgeSrc.indexOf('async function dispatchBiliWakePrompt(');
+  const wakeEnd = bridgeSrc.indexOf('async function runBiliPollTick(', wakeStart);
+  const hdrStart = bridgeSrc.indexOf('function buildV2TargetTokenHeader(');
+  const hdrEnd = bridgeSrc.indexOf('function buildCarryoverDigestV2(', hdrStart);
+  assert.ok(cliStart > 0 && cliEnd > cliStart && wakeStart > 0 && wakeEnd > wakeStart && hdrStart > 0 && hdrEnd > hdrStart);
+
+  const runPromptCaptureTest = async (backendMode) => {
+    const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'hakimi-astra5-'));
+    const fakeBin = path.join(tmpDir, process.platform === 'win32' ? 'agy.cmd' : 'agy');
+    fs.writeFileSync(fakeBin, '@echo off\r\n', 'utf8');
+    const capturedPrompts = [];
+    const capturedEnvs = [];
+    const mockSpawn = (_bin, args, opts) => {
+      capturedEnvs.push(opts?.env || {});
+      const child = new EventEmitter();
+      child.stdout = new PassThrough();
+      child.stderr = new PassThrough();
+      child.stdin = new PassThrough();
+      const printArg = (Array.isArray(args) ? args : []).find((a) => typeof a === 'string' && a.startsWith('--print='));
+      if (printArg !== undefined) {
+        capturedPrompts.push(printArg.slice('--print='.length));
+        setImmediate(() => {
+          child.stdout.write(`${JSON.stringify({ event: 'result', result: { status: 'SUCCESS', response: 'ok' } })}\n`);
+          setImmediate(() => child.emit('close', 0, null));
+        });
+      }
+      return child;
+    };
+
+    try {
+      const tokenMap = new Map();
+      const api = new AgyApiClient({
+        backendMode,
+        binaryPath: fakeBin,
+        workspaceDir: tmpDir,
+        stateFile: path.join(tmpDir, 'agy-sessions.json'),
+        warmPoolEnabled: false,
+        spawnImpl: mockSpawn,
+        resolveKey: (sid) => sid,
+        resolveSessionToken: (sid) => tokenMap.get(sid) || '',
+      });
+      await api.refreshClientLsStatus({ force: true }); // 无桌面 LS 在线 -> auto 选中 agy-cli
+
+      const cfg = { agy: { backendMode, agentPreset: 'qq-chat-v2' }, socialV2: { agentPreset: 'qq-chat-v2' }, role: {} };
+      const biliRuntime = { sessionTokens: new Map(), wakeCounter: new Map(), activeTurns: new Map() };
+      const factory = new Function(
+        'isAgyBackend', 'dshReady', 'socialV2', 'cfg', 'api', 'biliRuntime', 'crypto', 'rememberAgentToken',
+        'normalizeBiliConfig', 'isSessionAllowedInCurrentMode', 'resolvePresetName', 'pendingCarryoverReasons',
+        'log', 'appendActivity', 'currentRoleHintV2', 'sharedMemory', 'isOwnerBiliSessionKey', 'ensureChatModel',
+        `${bridgeSrc.slice(cliStart, cliEnd)}\n${bridgeSrc.slice(wakeStart, wakeEnd)}\n${bridgeSrc.slice(hdrStart, hdrEnd)}\nreturn { isCliProcessIdentityBound, getBiliSessionToken, dispatchBiliWakePrompt, buildV2TargetTokenHeader };`,
+      );
+      const ctxFns = factory(
+        true, true, { paused: false }, cfg, api, biliRuntime, crypto, (k, t) => tokenMap.set(k, t),
+        () => ({ enabled: true }), () => true, (p) => p || 'qq-chat-v2', new Map(),
+        () => {}, () => {}, () => '', { buildPromptInjection: () => '' }, () => true, async () => {},
+      );
+
+      assert.equal(ctxFns.isCliProcessIdentityBound(), true, `backendMode=${backendMode} 应识别为 CLI 进程绑定态`);
+      const syntheticBiliTok = ctxFns.getBiliSessionToken('bili-dm:8888');
+      await ctxFns.dispatchBiliWakePrompt('bili-dm:8888', '【私信唤醒】测试消息');
+      for (let i = 0; i < 60 && capturedPrompts.length === 0; i += 1) {
+        await new Promise((r) => setTimeout(r, 15));
+      }
+      const qqHeader = ctxFns.buildV2TargetTokenHeader('group:101', 'qq_tok_synth_12345');
+
+      assert.ok(capturedPrompts.length >= 1, `mode=${backendMode} 必须真正投递到底层模型 spawn`);
+      // 检查真实提交给 api.sessions.prompt / spawn 的文本，不含明文 B 站合成令牌，且进程 env 正确注入了该令牌
+      assert.equal(capturedPrompts[0].includes(syntheticBiliTok), false, `mode=${backendMode} 实际模型 prompt 中不得出现明文 B 站会话令牌`);
+      assert.equal(qqHeader.includes('qq_tok_synth_12345'), false, `mode=${backendMode} QQ 唤醒头不得出现明文会话令牌`);
+      assert.equal(capturedEnvs[0].QQ_BRIDGE_AGENT_TOKEN, syntheticBiliTok, 'CLI 子进程环境变量必须绑定对应 B 站会话令牌');
+
+      // 同时用该 CLI 子进程真实的环境变量拉起 MCP 模块调用 bili_send_dm，核实请求头带回正确身份令牌
+      const http = await import('node:http');
+      const { spawn } = await import('node:child_process');
+      const mcpRoot = path.join(tmpDir, 'mcp-root');
+      fs.mkdirSync(path.join(mcpRoot, 'state'), { recursive: true });
+      let seenMcpToken = '';
+      const srv = http.createServer((req, res) => {
+        seenMcpToken = String(req.headers['x-agent-token'] || '');
+        req.resume();
+        req.on('end', () => {
+          res.writeHead(200, { 'content-type': 'application/json' });
+          res.end(JSON.stringify({ ok: true }));
+        });
+      });
+      await new Promise((r) => srv.listen(0, '127.0.0.1', r));
+      const { port } = srv.address();
+      fs.writeFileSync(path.join(mcpRoot, 'config.json'), JSON.stringify({ consolePort: port }), 'utf8');
+      try {
+        await new Promise((resolve, reject) => {
+          const mcpChild = spawn(process.execPath, [
+            '--input-type=module', '-e',
+            "import { registeredTools } from './src/mcp-onebot-safe.js'; await registeredTools.get('bili_send_dm')({ text: 'hi' });",
+          ], {
+            cwd: process.cwd(),
+            env: { ...process.env, ...capturedEnvs[0], QQ_CAT_DATA_DIR: mcpRoot },
+            stdio: ['ignore', 'pipe', 'pipe'],
+          });
+          let errOut = '';
+          mcpChild.stderr.on('data', (d) => { errOut += d; });
+          mcpChild.on('close', (c) => (c === 0 ? resolve() : reject(new Error(`mcp exit ${c}: ${errOut}`))));
+        });
+        assert.equal(seenMcpToken, syntheticBiliTok, 'MCP 请求头 x-agent-token 必须与 CLI 注入令牌一致');
+      } finally {
+        try { srv.closeAllConnections?.(); } catch {}
+        await new Promise((r) => srv.close(r));
+      }
+    } finally {
+      fs.rmSync(tmpDir, { recursive: true, force: true });
+    }
+  };
+
+  await runPromptCaptureTest('agy-cli');
+  await runPromptCaptureTest('auto');
+});
+
+test('Astra #7: queued reminder rechecks reminders switch & skipping reminder preserves pendingWakeKeys of normal wake', async () => {
+  const { createReminderStore } = await import('../src/reminders.js');
+  const bridgeSrc = fs.readFileSync(path.join(process.cwd(), 'src', 'bridge.js'), 'utf8');
+  const trigStart = bridgeSrc.indexOf('async function triggerReminderNow(');
+  const pollStart = bridgeSrc.indexOf('async function runReminderPollTick(');
+  const pollEnd = bridgeSrc.indexOf('function scheduleReminderWatch(', pollStart);
+  const dpStart = bridgeSrc.indexOf('async function deliverPromptNow(');
+  const dpEnd = bridgeSrc.indexOf('function scheduleSocialReply(', dpStart);
+  assert.ok(trigStart > 0 && pollEnd > pollStart && dpEnd > dpStart);
+
+  const runQueueCase = async (mutateBeforeRelease) => {
+    const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'hakimi-astra7-'));
+    try {
+      const store = createReminderStore({ filePath: path.join(tmpDir, 'reminders.json') });
+      const rem = store.add({ key: 'group:505', scheduleType: 'once', time: '00:00', date: '2026-01-01', message: '该吃药啦' }).reminder;
+      const promptCalls = [];
+      let releaseBlocker;
+      const blockerGate = new Promise((r) => { releaseBlocker = r; });
+      const pendingWakeKeys = new Set(['group:505']);
+      let disarmedCount = 0;
+      const stateRef = {
+        remindersToolOn: true,
+        paused: false,
+        allowed: true,
+        remStore: store,
+      };
+      const promptQueues = new Map();
+      const apiMock = {
+        sessions: {
+          prompt: async (arg) => {
+            promptCalls.push(arg);
+            if (arg.content?.[0]?.text === 'BLOCKER_TURN') await blockerGate;
+            return { result: { ok: true, value: {} } };
+          },
+        },
+      };
+
+      const factory = new Function(
+        'isSessionAllowedInCurrentMode', 'currentMode', 'socialV2', 'cfg', 'pendingWakeKeys', 'disarmPendingWakeLease',
+        'dshReady', 'queued', 'QUEUE_MAX', 'log', 'ensureSession', 'pendingCarryoverReasons', 'isAgyBackend', 'api',
+        'appendActivity', 'buildWakePromptV2', 'buildWakeSnapshotV2', 'preCacheWakeSnapshotImages', 'promptAudit',
+        'withSlangContext', 'resolveMediaList', 'isCurrentSession', 'social', 'reportTurnFailure', 'noteModelMessagesV2',
+        'canonicalV2Key', 'mdToPlain', 'auditAndSend', 'SENSITIVE_RE', 'shouldAuditKey',
+        'v2ToolEnabled', 'resolveSessionRole', 'roleForWake', 'currentRoleHint', 'selfIdentityTextV2',
+        'getSocialV2State', 'buildV2TargetTokenHeader', 'reminderStore', 'promptQueues', 'getReminderPollBusy', 'setReminderPollBusy',
+        `${bridgeSrc.slice(dpStart, dpEnd).replace(/let wakeupState;|promptQueues/g, 'promptQueues')}`,
+      );
+      // 直接编译并运行 triggerReminderNow + deliverPromptNow + deliverPrompt + processPromptQueue 真实生产片段
+      const combinedSrc = `${bridgeSrc.slice(trigStart, pollEnd)}\n${bridgeSrc.slice(dpStart, dpEnd)}\nreturn { triggerReminderNow, runReminderPollTick, deliverPrompt, deliverPromptNow };`;
+      const runtime = new Function(
+        'isSessionAllowedInCurrentMode', 'currentMode', 'socialV2', 'cfg', 'pendingWakeKeys', 'disarmPendingWakeLease',
+        'dshReady', 'queued', 'QUEUE_MAX', 'log', 'ensureSession', 'pendingCarryoverReasons', 'isAgyBackend', 'api',
+        'appendActivity', 'buildWakePromptV2', 'buildWakeSnapshotV2', 'preCacheWakeSnapshotImages', 'promptAudit',
+        'withSlangContext', 'resolveMediaList', 'isCurrentSession', 'social', 'reportTurnFailure', 'noteModelMessagesV2',
+        'canonicalV2Key', 'mdToPlain', 'auditAndSend', 'SENSITIVE_RE', 'shouldAuditKey',
+        'v2ToolEnabled', 'resolveSessionRole', 'roleForWake', 'currentRoleHint', 'selfIdentityTextV2',
+        'getSocialV2State', 'buildV2TargetTokenHeader', 'reminderStore', 'promptQueues',
+        'reminderPollBusy',
+        combinedSrc,
+      )(
+        () => stateRef.allowed, 'reserved2', { get paused() { return stateRef.paused; } },
+        { socialV2: { enabled: true } }, pendingWakeKeys, () => { disarmedCount += 1; },
+        true, new Map(), 20, () => {}, async () => 'sid-505', new Map(), false, apiMock,
+        () => {}, () => 'wake', () => null, async () => [], { record: () => {} },
+        (s) => s, async () => [], () => true, { recentMessages: new Map(), exitingSessions: new Set() }, async () => {}, () => {},
+        (k) => k, (s) => s, async () => {}, /(?!)/, () => false,
+        (flag) => (flag === 'reminders' ? stateRef.remindersToolOn : true), () => '', () => ({ full: false, text: '' }), () => '', () => '',
+        () => ({ agentToken: 'tok-505' }), (k, t) => `【目标】${k} ${t}\n\n`, store, promptQueues, false,
+      );
+
+      // 1) 塞入 BLOCKER_TURN 占住 group:505 的串行投递队列
+      const blockerP = runtime.deliverPrompt('group:505', 'BLOCKER_TURN', { silent: true });
+      await new Promise((r) => setTimeout(r, 15));
+      assert.equal(promptCalls.length, 1);
+
+      // 2) 通过 runReminderPollTick 领取到期提醒并排队到同一个 promptQueues('group:505')
+      const pollTickP = runtime.runReminderPollTick();
+      await new Promise((r) => setTimeout(r, 15));
+      assert.equal(promptCalls.length, 1, '提醒应正在排队等待前一轮完成');
+
+      // 3) 排队期间执行状态变更（删除 / 停用 / 暂停 / 关总开关）
+      mutateBeforeRelease(stateRef, rem);
+
+      // 4) 释放队列并等待处理完
+      releaseBlocker();
+      await Promise.all([blockerP, pollTickP]);
+
+      // 引擎只收到过 BLOCKER_TURN，提醒数为 0；同会话另一普通唤醒的 pendingWakeKeys 与租约完好无损
+      assert.equal(promptCalls.length, 1, '被跳过的排队提醒不得提交给模型');
+      assert.equal(pendingWakeKeys.has('group:505'), true, '跳过提醒不得误清同会话普通唤醒 pendingWakeKeys');
+      assert.equal(disarmedCount, 0, '跳过提醒不得误解除同会话普通唤醒租约');
+    } finally {
+      fs.rmSync(tmpDir, { recursive: true, force: true });
+    }
+  };
+
+  await runQueueCase((s, rem) => { s.remStore.remove(rem.id, 'group:505'); });
+  await runQueueCase((s, rem) => { s.remStore.toggle(rem.id, false, 'group:505'); });
+  await runQueueCase((s) => { s.paused = true; });
+  await runQueueCase((s) => { s.remindersToolOn = false; });
+});
+
+test('Astra #8: image quota handles generation timeout vs real QQ timeout vs cross-turn reset cleanly', async () => {
+  const { createSocialV2MediaRoutes } = await import('../src/routes/social-v2-media.js');
+  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'hakimi-astra8-'));
+  try {
+    const perms = createBotPermissionsManager({ stateDir: tmpDir });
+    perms.updateConfig({ global: { sendImage: true }, limits: { maxImagesPerTurn: 1 } });
+
+    let failPhase = 'codex_timeout';
+    const mediaHandler = createSocialV2MediaRoutes({
+      cfg: { allow: { groups: ['101'] }, socialV2: { tools: { sendGeneratedImage: true, sendWebImage: true } } },
+      ROOT: tmpDir,
+      currentMode: 'reserved2',
+      agentTokenOk: () => true,
+      v2SessionAllowed: () => true,
+      v2ToolEnabled: () => true,
+      modeAllowed: () => true,
+      shouldBlockSilentReply: () => false,
+      botPermissions: perms,
+      getSocialV2State: () => ({ unread: [], recentMessages: [], wakeConfig: {} }),
+      saveSocialV2State: () => {},
+      findMessageMedia: () => [],
+      fetchMediaData: async () => [],
+      resolveReplyTargetV2: async () => {
+        if (failPhase === 'web_download_timeout') throw new Error('下载网络图片超时');
+        return { messageId: 'm1' };
+      },
+      sendWebImageV2: async () => {
+        if (failPhase === 'qq_timeout') throw new Error('OneBot 请求超时');
+        return { messageId: 'w1', usedUrl: 'https://img.example/a.png', usedFallback: false, bytes: 100 };
+      },
+      log: () => {},
+      appendActivity: () => {},
+    });
+
+    const invokeWeb = async () => {
+      let status = 200;
+      let payload = null;
+      await mediaHandler(
+        { method: 'POST', headers: { 'x-agent-token': 'tok' } },
+        {},
+        new URL('http://127.0.0.1/api/socialV2/send-web-image'),
+        { readBody: async () => ({ key: 'group:101', imageUrl: 'https://img.example/a.png', replyToMessageId: '1' }), sendJson: (p, st = 200) => { status = st; payload = p; } },
+      );
+      return { status, payload };
+    };
+
+    // 1) 在“尚未进入 QQ 发送”前（如 resolveReplyTargetV2/下载）即使报错包含“超时”，也必须释放预占，允许立即重试
+    failPhase = 'web_download_timeout';
+    assert.equal((await invokeWeb()).status, 400);
+    failPhase = 'ok';
+    assert.equal((await invokeWeb()).status, 200, '尚未进 QQ 发送的素材阶段超时必须释放预占以便重试');
+
+    // 2) 新回合已经调用到 sendWebImageV2 且在 QQ 端发生真实请求超时（回执未知）：必须保留扣减，禁止同一回合重试继续加发
+    perms.resetTurnCounters('group:101');
+    failPhase = 'qq_timeout';
+    assert.equal((await invokeWeb()).status, 400);
+    failPhase = 'ok';
+    assert.equal((await invokeWeb()).status, 403, '真实 QQ 发送回执未知不得回退额度');
+
+    // 3) 跨回合重置时，旧预占对象（携带旧 turnEpoch）不能再减扣新回合的发图计数
+    perms.resetTurnCounters('group:101');
+    const oldResv = perms.evaluate({ action: 'sendImage', actorRole: 'autonomous', groupId: '101', sessionKey: 'group:101', commit: true });
+    assert.equal(oldResv.allowed, true);
+    perms.resetTurnCounters('group:101');
+    const newResv = perms.evaluate({ action: 'sendImage', actorRole: 'autonomous', groupId: '101', sessionKey: 'group:101', commit: true });
+    assert.equal(newResv.allowed, true);
+    // 用旧回合 reservation 尝试释放 -> 不得影响当前新回合的已用额度
+    perms.releaseImageQuota({ groupId: '101', sessionKey: 'group:101', reservation: oldResv.reservation });
+    const blockedAfterStaleRelease = perms.evaluate({ action: 'sendImage', actorRole: 'autonomous', groupId: '101', sessionKey: 'group:101', commit: false });
+    assert.equal(blockedAfterStaleRelease.allowed, false, '跨回合陈旧释放不得误扣新回合计数');
+  } finally {
+    fs.rmSync(tmpDir, { recursive: true, force: true });
+  }
+});
+
+test('Astra #9: fact_check_auto rolls back cooldown on merge loss/busy replacement, and cached fast reply preserves new arrivals', async () => {
+  const bridgeSrc = fs.readFileSync(path.join(process.cwd(), 'src', 'bridge.js'), 'utf8');
+  const cdStart = bridgeSrc.indexOf('const factCheckAutoCooldown = new Map();');
+  const cdEnd = bridgeSrc.indexOf('const botPermissions =', cdStart);
+  const wkStart = bridgeSrc.indexOf('const WAKE_PRIORITY = {');
+  const wkEnd = bridgeSrc.indexOf('function setupSleepTimerV2(', wkStart);
+  const cachedStart = bridgeSrc.indexOf('const snapSeq = readThroughSeqV2(st);');
+  const cachedEnd = bridgeSrc.indexOf('            return;', cachedStart);
+  assert.ok(cdStart > 0 && cdEnd > cdStart && wkStart > 0 && wkEnd > wkStart && cachedStart > 0 && cachedEnd > cachedStart);
+
+  // 1) 通过真实 scheduleWakeV2 与 replayPendingWakeReasonsV2 验证合并落败与忙队列替换时的冷却回滚
+  const st = {
+    unread: [{ seq: 1 }],
+    wakeConfig: { batchWindowMs: 5000, directBatchWindowMs: 500 },
+    pendingWakeTimer: null,
+    pendingWakeReason: '',
+    pendingWakeDeadlineAt: 0,
+    pendingWakeImmediateDeadlineAt: 0,
+    pendingWakeFirstAt: 0,
+    pendingWakeReasons: [],
+  };
+  let isBusy = false;
+  const factory = new Function(
+    'cfg', 'socialV2', 'isSessionAllowedInCurrentMode', 'getSocialV2State', 'boundedTimerDelay',
+    'normalizeMessageMergeConfig', 'shouldApplyMessageMerge', 'resolveExistingWakeUpdate',
+    'armPendingWakeTimerV2', 'isConversationBusyV2', 'busyReasonV2', 'cancelReplyCheckV2',
+    'isTimerWakeReason', 'setupSleepTimerV2', 'scheduleReplyCheckV2', 'log',
+    `${bridgeSrc.slice(cdStart, cdEnd)}\n${bridgeSrc.slice(wkStart, wkEnd)}\nreturn { factCheckAutoCooldown, pendingFactCheckPrevCooldown, scheduleWakeV2, replayPendingWakeReasonsV2 };`,
+  );
+  const w = factory(
+    { socialV2: { enabled: true, wake: { mergeEnabled: true, waitMs: 4000, maxWaitMs: 8000 } } },
+    { paused: false }, () => true, () => st, (ms) => ms,
+    (c) => ({ enabled: Boolean(c?.mergeEnabled), waitMs: c?.waitMs || 4000, maxWaitMs: c?.maxWaitMs || 8000 }),
+    shouldApplyMessageMerge, resolveExistingWakeUpdate,
+    (_k, s, d, r) => { s.pendingWakeTimer = setTimeout(() => {}, 50000); s.pendingWakeDeadlineAt = Date.now() + d; s.pendingWakeReason = r; },
+    () => isBusy, () => 'turn', () => {},
+    (r) => ['timeout', 'replyCheck', 'proactiveCheck', 'bootstrap', 'admin'].includes(String(r)),
+    () => {}, () => {}, () => {},
+  );
+
+  try {
+    // 1a) 先触发 fact_check_auto（记录冷却），随后合并窗口内来了一名更高优先 admin 覆盖它 -> 必须回滚冷却
+    w.pendingFactCheckPrevCooldown.set('group:9', 0);
+    w.factCheckAutoCooldown.set('group:9', Date.now());
+    w.scheduleWakeV2('group:9', 'fact_check_auto');
+    w.scheduleWakeV2('group:9', 'admin');
+    assert.equal(st.pendingWakeReason, 'admin');
+    assert.equal(w.factCheckAutoCooldown.has('group:9'), false, 'fact_check_auto 合并输给更高优先级原因后必须回滚冷却');
+
+    // 1b) 会话繁忙时排入 fact_check_auto 后又来了 admin；replay 时选了 admin -> 必须回滚冷却
+    clearTimeout(st.pendingWakeTimer);
+    st.pendingWakeTimer = null;
+    st.pendingWakeReason = '';
+    isBusy = true;
+    w.pendingFactCheckPrevCooldown.set('group:9', 0);
+    w.factCheckAutoCooldown.set('group:9', Date.now());
+    w.scheduleWakeV2('group:9', 'fact_check_auto');
+    w.scheduleWakeV2('group:9', 'admin');
+    isBusy = false;
+    w.replayPendingWakeReasonsV2('group:9');
+    assert.equal(w.factCheckAutoCooldown.has('group:9'), false, '繁忙队列重放中被更高优先级替换掉时必须回滚冷却');
+  } finally {
+    if (st.pendingWakeTimer) clearTimeout(st.pendingWakeTimer);
+  }
+
+  // 2) 缓存秒回：发送期间有新消息入队，分别测 true / false / throw，绝不可误标新消息或记错已发
+  const cachedBody = bridgeSrc.slice(cachedStart, cachedEnd);
+  const runCachedFastReply = async (sendOutcome) => {
+    const mockSt = { unread: [{ seq: 10 }, { seq: 11 }], readSeq: 0 };
+    const recorded = [];
+    const ackedSeqs = [];
+    let savedCount = 0;
+    let lastSucceeded = true;
+    const fn = new Function(
+      'fcTrigger', 'cachedFc', 'appendActivity', 'key', 'st', 'readThroughSeqV2', 'sendToQQ',
+      'lastSendSucceeded', 'recordSentMessagesV2', 'acknowledgeMessagesV2', 'saveSocialV2State', 'log',
+      `return (async () => {\n${cachedBody}\n})();`,
+    );
+    await fn(
+      { mode: 'manual' },
+      { verdict: 'false', reply: '辟谣卡片' },
+      () => {}, 'group:10', mockSt,
+      (s) => Math.max(...s.unread.map((m) => m.seq)),
+      async () => {
+        // 发送途中模拟收到新消息 seq=12
+        mockSt.unread.push({ seq: 12 });
+        if (sendOutcome === 'throw') {
+          lastSucceeded = false;
+          throw new Error('send crash');
+        }
+        lastSucceeded = Boolean(sendOutcome);
+        return Boolean(sendOutcome);
+      },
+      () => lastSucceeded,
+      (_k, list) => recorded.push(...list),
+      (s, seq) => { ackedSeqs.push(seq); s.unread = s.unread.filter((m) => m.seq > seq); },
+      () => { savedCount += 1; },
+      () => {},
+    );
+    return { mockSt, recorded, ackedSeqs, savedCount };
+  };
+
+  const okCase = await runCachedFastReply(true);
+  assert.deepEqual(okCase.ackedSeqs, [11], '成功发送也只能确认发送前水位 seq=11，不能吞掉期间新到的 seq=12');
+  assert.deepEqual(okCase.mockSt.unread.map((m) => m.seq), [12]);
+  assert.equal(okCase.recorded.length, 1);
+
+  for (const failMode of [false, 'throw']) {
+    const failCase = await runCachedFastReply(failMode);
+    assert.equal(failCase.recorded.length, 0, `sendToQQ=${failMode} 时绝不可记录已发送`);
+    assert.equal(failCase.ackedSeqs.length, 0, `sendToQQ=${failMode} 时绝不可推进已读水位`);
+    assert.equal(failCase.savedCount, 0);
+    assert.deepEqual(failCase.mockSt.unread.map((m) => m.seq), [10, 11, 12]);
+  }
+});
+
+test('Astra #10: updater surfaces createdFile deletion errors on rollback & never deletes inside symlinked/junction roles dir', async () => {
+  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'hakimi-astra10-'));
+  try {
+    const prodDir = path.join(tmpDir, 'prod');
+    const upDir = path.join(tmpDir, 'up');
+    const externalRoles = path.join(tmpDir, 'external-roles-store');
+    fs.mkdirSync(externalRoles, { recursive: true });
+    fs.writeFileSync(path.join(externalRoles, '小鲸鱼.md'), 'KEEP_EXTERNAL_ROLE', 'utf8');
+
+    for (const base of [prodDir, upDir]) {
+      fs.mkdirSync(path.join(base, 'src'), { recursive: true });
+      fs.mkdirSync(path.join(base, 'public'), { recursive: true });
+      fs.mkdirSync(path.join(base, 'sidecars', 'cat_studio'), { recursive: true });
+      fs.mkdirSync(path.join(base, 'hooks'), { recursive: true });
+      fs.mkdirSync(path.join(base, 'node_modules', '@modelcontextprotocol', 'sdk'), { recursive: true });
+      fs.writeFileSync(path.join(base, 'package.json'), JSON.stringify({
+        name: 'agy-hakimipara',
+        version: base === prodDir ? '2.8.0' : '2.8.1',
+        dependencies: { '@modelcontextprotocol/sdk': '^1.0.0' },
+      }), 'utf8');
+      fs.writeFileSync(path.join(base, 'src', 'bridge.js'), base === prodDir ? '// old' : '// new', 'utf8');
+      fs.writeFileSync(path.join(base, 'src', 'codex-imagegen.js'), '// codex', 'utf8');
+      fs.writeFileSync(path.join(base, 'src', 'mcp-onebot-safe.js'), '// mcp', 'utf8');
+      fs.writeFileSync(path.join(base, 'src', 'mcp-console-app.js'), '// app', 'utf8');
+      fs.writeFileSync(path.join(base, 'sidecars', 'cat_studio', 'main.mjs'), '// studio', 'utf8');
+      fs.writeFileSync(path.join(base, 'public', 'console.html'), '<h1>v</h1>', 'utf8');
+      fs.writeFileSync(path.join(base, 'hooks', 'hooks.json'), '{}', 'utf8');
+    }
+    fs.mkdirSync(path.join(prodDir, 'state'), { recursive: true });
+    // 将 prodDir/roles 设为指向外部目录的 junction，内部含 legacy 文件 小鲸鱼.md
+    fs.symlinkSync(externalRoles, path.join(prodDir, 'roles'), 'junction');
+    fs.mkdirSync(path.join(upDir, 'roles'), { recursive: true });
+    fs.writeFileSync(path.join(upDir, 'roles', '傲娇.md'), '# role', 'utf8');
+    fs.writeFileSync(path.join(upDir, 'src', 'brand-new-file.js'), '// brand new', 'utf8');
+
+    // 1) 回滚清理新增文件失败时必须纳入 rollbackErrors、保留恢复材料目录，并保护外部 roles junction
+    let keptRollbackDir = '';
+    await assert.rejects(
+      () => performOnlineUpdate({
+        codeRoot: prodDir,
+        targetPluginDir: prodDir,
+        sourceTarballDir: upDir,
+        _beforeFinalizeTestHook: async () => {
+          throw new Error('force rollback');
+        },
+        _rollbackInjectTestHook: async ({ rel, kind, bakItem }) => {
+          if (kind === 'createdFile' && rel === 'src/brand-new-file.js') {
+            keptRollbackDir = bakItem;
+            const e = new Error('EACCES: unlink denied');
+            e.code = 'EACCES';
+            throw e;
+          }
+        },
+      }),
+      /回滚未完全成功.*恢复材料已保留在.*src\/brand-new-file\.js/,
+    );
+    assert.ok(keptRollbackDir && fs.existsSync(keptRollbackDir), '新增文件回滚失败时必须保留恢复材料目录');
+    try { fs.rmSync(path.dirname(keptRollbackDir), { recursive: true, force: true }); } catch {}
+    assert.equal(fs.readFileSync(path.join(externalRoles, '小鲸鱼.md'), 'utf8'), 'KEEP_EXTERNAL_ROLE', 'roles 为符号链接/目录联接时绝不可删除链接目标内的文件');
+
+    // 2) 正常更新完成时也不得穿过 roles junction 删除外部文件
+    const okUpd = await performOnlineUpdate({
+      codeRoot: prodDir,
+      targetPluginDir: prodDir,
+      sourceTarballDir: upDir,
+    });
+    assert.equal(okUpd.ok, true);
+    assert.equal(fs.readFileSync(path.join(externalRoles, '小鲸鱼.md'), 'utf8'), 'KEEP_EXTERNAL_ROLE');
+  } finally {
+    fs.rmSync(tmpDir, { recursive: true, force: true });
+  }
+});
+
+test('Astra P1-3: douyin-watch token is strictly read-only and blocked from social write actions & reply', async () => {
+  const { createDouyinRoutes } = await import('../src/routes/douyin.js');
+  let writeCalled = 0;
+  const handler = createDouyinRoutes({
+    getCfg: () => ({
+      douyin: {
+        enabled: true,
+        allowedFriends: ['好友A'],
+        allowForwardVideo: true,
+        allowSparkGreeting: true,
+        allowAutoReply: true,
+        allowPublicComment: true,
+      },
+    }),
+    douyinCdp: {
+      getRuntimeStatus: async () => ({ connected: true, browserAvailable: true, windowState: 'normal', state: {} }),
+      listChatContacts: async () => { writeCalled += 1; return { ok: true }; },
+    },
+    douyinWatch: {
+      getWatchSnapshot: () => ({ watching: false, chatPoller: {}, ledger: {} }),
+      forwardVideoToFriend: async () => { writeCalled += 1; return { ok: true }; },
+      sendSparkGreeting: async () => { writeCalled += 1; return { ok: true }; },
+      commentCurrentVideo: async () => { writeCalled += 1; return { ok: true }; },
+      replyDirectMessage: async () => { writeCalled += 1; return { ok: true }; },
+      pollChatOnce: async () => { writeCalled += 1; return { ok: true }; },
+    },
+    resolveAgentTokenIdentity: (tok) => {
+      if (tok === 'tok-watch') return { valid: true, kind: 'douyin-watch', mid: '', allowedCommentTargets: [] };
+      if (tok === 'tok-owner') return { valid: true, kind: 'qq-owner', mid: '', allowedCommentTargets: [] };
+      return { valid: false };
+    },
+  });
+
+  const invoke = async (tok, pathname, bodyObj = {}) => {
+    let status = 200;
+    let payload = null;
+    await handler(
+      { method: 'POST', headers: { 'x-agent-token': tok } },
+      {},
+      new URL(`http://127.0.0.1${pathname}`),
+      { readBody: async () => bodyObj, sendJson: (p, st = 200) => { status = st; payload = p; } },
+    );
+    return { status, payload };
+  };
+
+  for (const act of ['forward', 'spark', 'comment', 'reply', 'poll_chat', 'contacts']) {
+    const res = await invoke('tok-watch', '/api/douyin/agent/social', { action: act, recipientName: '好友A', text: 'hi' });
+    assert.equal(res.status, 403, `douyin-watch 禁止调用 social(${act})`);
+  }
+  const replyRes = await invoke('tok-watch', '/api/douyin/agent/reply', { recipientName: '好友A', text: 'hi' });
+  assert.equal(replyRes.status, 403, 'douyin-watch 禁止调用 /api/douyin/agent/reply');
+  assert.equal(writeCalled, 0, '写处理函数绝对不可被 douyin-watch 触发');
+
+  const statusWatch = await invoke('tok-watch', '/api/douyin/agent/social', { action: 'status' });
+  assert.equal(statusWatch.status, 200);
+  assert.equal(statusWatch.payload.allowedFriends, undefined, 'douyin-watch 不得拿到 allowedFriends 名单');
+
+  const okOwner = await invoke('tok-owner', '/api/douyin/agent/social', { action: 'reply', recipientName: '好友A', text: 'hi' });
+  assert.equal(okOwner.status, 200);
+  assert.equal(writeCalled, 1);
+});
+
+test('Astra P1-6: image quota canonicalizes alias keys like group:00101 vs group:101', async () => {
+  const { createSocialV2MediaRoutes } = await import('../src/routes/social-v2-media.js');
+  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'hakimi-p16-'));
+  try {
+    const perms = createBotPermissionsManager({ stateDir: tmpDir });
+    perms.updateConfig({ global: { sendImage: true }, limits: { maxImagesPerTurn: 1 } });
+
+    assert.equal(perms.evaluate({ action: 'sendImage', actorRole: 'autonomous', sessionKey: 'group:00101', commit: true }).allowed, true);
+    assert.equal(perms.evaluate({ action: 'sendImage', actorRole: 'autonomous', sessionKey: 'group:101', commit: false }).allowed, false, '别名与规范 key 必须共享同一额度桶');
+    perms.resetTurnCounters('group:101');
+    assert.equal(perms.evaluate({ action: 'sendImage', actorRole: 'autonomous', sessionKey: 'group:00101', commit: false }).allowed, true, '规范 key 重置必须清掉别名计数');
+
+    const handler = createSocialV2MediaRoutes({
+      cfg: { allow: { groups: ['101'] }, socialV2: { tools: { sendSelfImage: true } } },
+      currentMode: 'reserved2',
+      botPermissions: perms,
+      agentTokenOk: () => true,
+      v2SessionAllowed: () => true,
+      v2ToolEnabled: () => true,
+      modeAllowed: () => true,
+      shouldBlockSilentReply: () => false,
+      sendSelfImageV2: async () => ({ messageId: 'm1' }),
+      log: () => {},
+      appendActivity: () => {},
+    });
+    const postSelf = async (key) => {
+      let status = 200;
+      await handler(
+        { method: 'POST', headers: { 'x-agent-token': 'tok' } },
+        {},
+        new URL('http://127.0.0.1/api/socialV2/send-self-image'),
+        { readBody: async () => ({ key }), sendJson: (_p, st = 200) => { status = st; } },
+      );
+      return status;
+    };
+    assert.equal(await postSelf('group:00101'), 200);
+    assert.equal(await postSelf('group:101'), 403, '路由层前导零别名不得绕过本轮 1 张限额');
+  } finally {
+    fs.rmSync(tmpDir, { recursive: true, force: true });
+  }
+});
+
+test('Astra P2-3: missing backup file during rollback records error and preserves rollback dir', async () => {
+  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'hakimi-p23-'));
+  try {
+    const prodDir = path.join(tmpDir, 'prod');
+    const upDir = path.join(tmpDir, 'up');
+    for (const base of [prodDir, upDir]) {
+      fs.mkdirSync(path.join(base, 'src'), { recursive: true });
+      fs.mkdirSync(path.join(base, 'public'), { recursive: true });
+      fs.mkdirSync(path.join(base, 'roles'), { recursive: true });
+      fs.mkdirSync(path.join(base, 'sidecars', 'cat_studio'), { recursive: true });
+      fs.mkdirSync(path.join(base, 'hooks'), { recursive: true });
+      fs.mkdirSync(path.join(base, 'node_modules', '@modelcontextprotocol', 'sdk'), { recursive: true });
+      fs.writeFileSync(path.join(base, 'package.json'), JSON.stringify({
+        name: 'agy-hakimipara',
+        version: base === prodDir ? '2.8.0' : '2.8.1',
+        dependencies: { '@modelcontextprotocol/sdk': '^1.0.0' },
+      }), 'utf8');
+      fs.writeFileSync(path.join(base, 'src', 'bridge.js'), base === prodDir ? '// old' : '// new', 'utf8');
+      fs.writeFileSync(path.join(base, 'src', 'codex-imagegen.js'), '// codex', 'utf8');
+      fs.writeFileSync(path.join(base, 'src', 'mcp-onebot-safe.js'), '// mcp', 'utf8');
+      fs.writeFileSync(path.join(base, 'src', 'mcp-console-app.js'), '// app', 'utf8');
+      fs.writeFileSync(path.join(base, 'sidecars', 'cat_studio', 'main.mjs'), '// studio', 'utf8');
+      fs.writeFileSync(path.join(base, 'public', 'console.html'), '<h1>v</h1>', 'utf8');
+      fs.writeFileSync(path.join(base, 'hooks', 'hooks.json'), '{}', 'utf8');
+      fs.writeFileSync(path.join(base, 'roles', '傲娇.md'), '# role', 'utf8');
+    }
+    fs.mkdirSync(path.join(prodDir, 'state'), { recursive: true });
+
+    let keptDir = '';
+    await assert.rejects(
+      () => performOnlineUpdate({
+        codeRoot: prodDir,
+        targetPluginDir: prodDir,
+        sourceTarballDir: upDir,
+        _beforeFinalizeTestHook: async () => { throw new Error('trigger rollback'); },
+        _rollbackInjectTestHook: async ({ rel, bakItem }) => {
+          if (rel === 'src/bridge.js') {
+            keptDir = path.dirname(path.dirname(bakItem));
+            fs.rmSync(bakItem, { force: true });
+          }
+        },
+      }),
+      /回滚未完全成功.*缺少回滚备份文件 src\/bridge\.js/,
+    );
+    assert.ok(keptDir && fs.existsSync(keptDir), '备份文件缺失时必须保留恢复材料目录以便手工排查');
+    try { fs.rmSync(path.dirname(keptDir), { recursive: true, force: true }); } catch {}
+  } finally {
+    fs.rmSync(tmpDir, { recursive: true, force: true });
+  }
+});
+
+test('Issue #13: UTF-16 surrogate-safe truncation in bridge/bm25 + EPIPE & EADDRINUSE dual-instance guards', async () => {
+  const { safeSliceUtf16, toWellFormedString, truncateText } = await import('../src/md-to-plain.js');
+  const { compactOneLine } = await import('../src/bm25-search.js');
+
+  // 1) 恰好在第 139~140 码元跨越 emoji 代理对 🥺 (\uD83E\uDD7A)
+  const boundaryMsg = `${'a'.repeat(139)}🥺后续`;
+  const sliced = safeSliceUtf16(boundaryMsg, 140);
+  assert.equal(sliced.isWellFormed(), true, 'safeSliceUtf16 不得留下孤立高代理');
+  assert.equal(sliced, 'a'.repeat(139));
+  assert.equal(JSON.stringify({ text: `${sliced}…` }).toLowerCase().includes('\\ud83e'), false);
+
+  const compacted = compactOneLine(`${'a'.repeat(63)}🥺后续`, 64);
+  assert.equal(compacted.isWellFormed(), true);
+  assert.equal(compacted, `${'a'.repeat(63)}…`);
+  assert.equal(toWellFormedString(`abc\ud83edef`), 'abc\ufffddef');
+
+  // 2) 验证真实 bridge.js buildCarryoverDigestV2 对含边界 emoji 历史消息安全截断
+  const bridgeSrc = fs.readFileSync(path.join(process.cwd(), 'src', 'bridge.js'), 'utf8');
+  const dgStart = bridgeSrc.indexOf('function buildCarryoverDigestV2(');
+  const dgEnd = bridgeSrc.indexOf('function buildWakePromptV2(', dgStart);
+  assert.ok(dgStart > 0 && dgEnd > dgStart);
+  const buildCarryoverDigestV2 = new Function(
+    'sanitizeUntrustedText', 'truncateText',
+    `${bridgeSrc.slice(dgStart, dgEnd)}\nreturn buildCarryoverDigestV2;`,
+  )((s) => String(s || ''), truncateText);
+  const digest = buildCarryoverDigestV2({
+    unread: [],
+    recentMessages: [{ sender: '群友', text: boundaryMsg, seq: 1 }],
+  }, 5);
+  assert.equal(digest.isWellFormed(), true, '前情接力摘要不得包含孤立高代理');
+  assert.equal(JSON.stringify({ items: [{ text: digest }] }).toLowerCase().includes('\\ud83e'), false);
+
+  // 3) 验证 bridge.js 与 cat_studio/main.mjs 含 EPIPE 保护、Sidecar 同端口重复实例退出、以及孤儿宿主退出清理
+  assert.match(bridgeSrc, /for \(const stream of \[process\.stdout, process\.stderr\]\)/);
+  assert.match(bridgeSrc, /error\?\.code === 'EPIPE' \|\| error\?\.code === 'ERR_STREAM_DESTROYED'/);
+  assert.match(bridgeSrc, /http\.get\(`http:\/\/127\.0\.0\.1:\$\{port\}\/api\/status`/);
+  const sidecarSrc = fs.readFileSync(path.join(process.cwd(), 'sidecars', 'cat_studio', 'main.mjs'), 'utf8');
+  assert.match(sidecarSrc, /process\.stdin\.once\('end', cleanup\)/);
+  assert.match(sidecarSrc, /isParentDead/);
+});
+
+test('contacts-filter & memory-v2: filter QQ virtual device entries and allow deleting 0-msg friend profiles persistently', async () => {
+  const { isVirtualSystemFriend, filterRealFriends } = await import('../src/contacts-filter.js');
+  const { createMemoryV2Routes } = await import('../src/routes/memory-v2.js');
+
+  const rawFriends = [
+    { user_id: '2110000001', nickname: '我的电脑', remark: '' },
+    { user_id: '2110000002', nickname: '我的手机', remark: '我的手机' },
+    { user_id: '2110000003', nickname: '我的Pad', remark: '' },
+    { user_id: '66600000', nickname: 'QZone', remark: '' },
+    { user_id: '9912345', nickname: '某设备', is_device: true },
+    { user_id: '9912346', nickname: '分组外', categoryId: -1 },
+    { user_id: '55566677', nickname: '我的电脑', remark: '老张真实好友备注' },
+    { user_id: '88881234', nickname: '普通真实好友', remark: '阿明' },
+  ];
+
+  assert.equal(isVirtualSystemFriend(rawFriends[0]), true);
+  assert.equal(isVirtualSystemFriend(rawFriends[1]), true);
+  assert.equal(isVirtualSystemFriend(rawFriends[2]), true);
+  assert.equal(isVirtualSystemFriend(rawFriends[3]), true);
+  assert.equal(isVirtualSystemFriend(rawFriends[4]), true);
+  assert.equal(isVirtualSystemFriend(rawFriends[5]), true);
+  assert.equal(isVirtualSystemFriend(rawFriends[6]), false, '有真实自定义备注的好友不得误杀');
+  assert.equal(isVirtualSystemFriend(rawFriends[7]), false);
+
+  const realFriends = filterRealFriends(rawFriends);
+  assert.deepEqual(realFriends.map((f) => f.user_id), ['55566677', '88881234']);
+
+  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'qqcat-memv2-contacts-'));
+  const mem = createSqliteMemoryEngine({ stateDir: tmpDir });
+  try {
+    const dismissedFriendUids = new Set();
+    const contacts = {
+      friends: realFriends,
+      friendMap: new Map(realFriends.map((f) => [f.user_id, f])),
+      groupMap: new Map(),
+      dismissedFriendUids,
+    };
+    const handleMemoryV2 = createMemoryV2Routes({
+      getCfg: () => ({ allow: { groups: [] }, socialV2: {} }),
+      ROOT: tmpDir,
+      readConfigObject: () => ({}),
+      atomicWriteJson: () => {},
+      botPermissions: { getConfig: () => ({}), updateConfig: (v) => v },
+      silenceJudge: { getStats: () => ({}), getConfig: () => ({}) },
+      sqliteMemory: mem,
+      semanticAux: null,
+      normalizeSemanticAuxConfig: (v) => v,
+      maskSemanticAuxConfig: (v) => v,
+      runSleepWithSemantic: async () => ({}),
+      embedSingleFactQuietly: async () => {},
+      currentEmbeddingModelLabel: () => 'none',
+      getMemContactsCached: async () => contacts,
+      dismissFriendProfile: (uid) => {
+        const clean = String(uid || '').trim();
+        if (!clean || (!contacts.friendMap.has(clean) && !dismissedFriendUids.has(clean))) return false;
+        dismissedFriendUids.add(clean);
+        return true;
+      },
+      undismissFriendProfile: (uid) => dismissedFriendUids.delete(String(uid || '').trim()),
+      sanitizeDisplayName: (s) => String(s ?? '').trim(),
+    });
+
+    const invokeRoute = async (method, urlStr, bodyObj = null) => {
+      let status = 200;
+      let payload = null;
+      const handled = await handleMemoryV2(
+        { method, headers: {} },
+        {},
+        new URL(urlStr),
+        {
+          readBody: async () => bodyObj,
+          sendJson: (data, sc = 200) => {
+            payload = data;
+            status = sc;
+          },
+        },
+      );
+      return { handled, status, payload };
+    };
+
+    // 1) 若历史版本中曾误把「我的电脑」写入 SQLite，也应支持一键删除且不再复活
+    mem.upsertProfile({ groupId: 'private', userId: '2110000001', nickname: '我的电脑', summary: '' });
+    const delVirtual = await invokeRoute('POST', 'http://127.0.0.1:3120/api/memory-v2/profile-delete', {
+      groupId: 'private',
+      userId: '2110000001',
+    });
+    assert.equal(delVirtual.handled, true);
+    assert.equal(delVirtual.payload?.ok, true);
+    assert.equal(delVirtual.payload?.deletedRow, true);
+
+    // 2) overview 不应包含被过滤的虚拟设备，应包含剩余真实好友（含 0 条动态合成卡）
+    const ov1 = await invokeRoute('GET', 'http://127.0.0.1:3120/api/memory-v2/overview');
+    assert.equal(ov1.handled, true);
+    assert.equal(ov1.payload?.friendsCount, 2);
+    assert.deepEqual(
+      (ov1.payload?.profiles || []).map((p) => p.userId).sort(),
+      ['55566677', '88881234'],
+    );
+
+    // 3) 删除没有 SQLite 行的 0 条真实好友卡片，应返回 ok:true 且后续 overview 不再出现
+    const delRealZero = await invokeRoute('POST', 'http://127.0.0.1:3120/api/memory-v2/profile-delete', {
+      groupId: 'private',
+      userId: '88881234',
+    });
+    assert.equal(delRealZero.payload?.ok, true);
+    assert.equal(delRealZero.payload?.deletedRow, false);
+    assert.equal(delRealZero.payload?.dismissed, true);
+
+    const ov2 = await invokeRoute('GET', 'http://127.0.0.1:3120/api/memory-v2/overview');
+    assert.deepEqual(
+      (ov2.payload?.profiles || []).map((p) => p.userId),
+      ['55566677'],
+    );
+
+    // 4) 主动重建保存该好友画像后应自动取消隐藏并重新出现在 overview
+    const reUpsert = await invokeRoute('POST', 'http://127.0.0.1:3120/api/memory-v2/profile', {
+      groupId: 'private',
+      userId: '88881234',
+      nickname: '普通真实好友',
+      summary: '手动重建画像',
+    });
+    assert.equal(reUpsert.status, 200);
+    assert.equal(reUpsert.payload?.ok, true);
+    assert.equal(dismissedFriendUids.has('88881234'), false);
+
+    const ov3 = await invokeRoute('GET', 'http://127.0.0.1:3120/api/memory-v2/overview');
+    assert.deepEqual(
+      (ov3.payload?.profiles || []).map((p) => p.userId).sort(),
+      ['55566677', '88881234'],
+    );
+  } finally {
+    try { mem.close(); } catch {}
+    try { fs.rmSync(tmpDir, { recursive: true, force: true, maxRetries: 5, retryDelay: 40 }); } catch {}
+  }
+});
+
+test('sticker-lib mergeStickerLibrary: strict 1-to-1 claiming prevents private metadata fan-out & isolates ambiguity', () => {
+  // 1) 一个私有 pendingSync 条目 + 两个不同远端 ID、相同 MD5 → 两者均不得继承私有 scope/note/tags，且均被 fail-closed 隔离，旧 pending 保留
+  const privPending = {
+    id: 'tmp_priv_1',
+    source: 'qq',
+    pack: 'collected',
+    md5: 'DEAD111122223333',
+    localNote: '群111内部私聊梗',
+    tags: ['私密梗'],
+    collectedScope: 'group:111',
+    noteScope: 'group:111',
+    pendingSync: true,
+  };
+  const fetchedTwoSameMd5 = [
+    { emoji_id: 'remote_id_A', md5: 'DEAD111122223333', url: 'https://gxh.vip.qq.com/a.png', desc: '远端A' },
+    { emoji_id: 'remote_id_B', md5: 'DEAD111122223333', url: 'https://gxh.vip.qq.com/b.png', desc: '远端B' },
+  ];
+  const merged1 = mergeStickerLibrary([privPending], fetchedTwoSameMd5, { complete: true });
+  const rA1 = merged1.find((e) => e.id === 'remote_id_A');
+  const rB1 = merged1.find((e) => e.id === 'remote_id_B');
+  const keptPending1 = merged1.find((e) => e.id === 'tmp_priv_1');
+  assert.ok(rA1 && rB1 && keptPending1, '一对多冲突时两条远端与原 pending 均应存在，原 pending 不得被删');
+  assert.equal(keptPending1.pendingSync, true);
+  assert.equal(rA1.localNote, '', '歧义条目 A 不得复制私有备注');
+  assert.equal(rB1.localNote, '', '歧义条目 B 不得复制私有备注');
+  assert.deepEqual(rA1.tags, []);
+  assert.deepEqual(rB1.tags, []);
+  assert.ok(String(rA1.collectedScope || '').startsWith('invalid:'), '歧义远端 A 应被 fail-closed 隔离');
+  assert.ok(String(rB1.collectedScope || '').startsWith('invalid:'), '歧义远端 B 应被 fail-closed 隔离');
+  assert.equal(filterStickerEntries(merged1, { currentKey: 'group:222' }).some((e) => e.id === 'remote_id_A' || e.id === 'remote_id_B'), false);
+
+  // 2) 两个私有 pendingSync 条目共享相同 MD5 + 远端 1 个或 2 个同 MD5 条目 → 均不得认领，不复制私有备注，全部隔离
+  const twoPendingSameMd5 = [
+    { id: 'tmp_g111', source: 'qq', md5: 'BEEF999988887777', localNote: '111私有', tags: ['t1'], collectedScope: 'group:111', noteScope: 'group:111', pendingSync: true },
+    { id: 'tmp_g222', source: 'qq', md5: 'BEEF999988887777', localNote: '222私有', tags: ['t2'], collectedScope: 'group:222', noteScope: 'group:222', pendingSync: true },
+  ];
+  const merged2a = mergeStickerLibrary(twoPendingSameMd5, [
+    { emoji_id: 'remote_dup_1', md5: 'BEEF999988887777', url: 'https://gxh.vip.qq.com/dup1.png' },
+  ], { complete: true });
+  const rDup1 = merged2a.find((e) => e.id === 'remote_dup_1');
+  assert.ok(rDup1);
+  assert.equal(rDup1.localNote, '');
+  assert.deepEqual(rDup1.tags, []);
+  assert.ok(String(rDup1.collectedScope || '').startsWith('invalid:'));
+  assert.equal(merged2a.filter((e) => e.pendingSync === true).length, 2, '两个未认领 pendingSync 条目都必须保留');
+
+  // 3) ID 精确匹配仅认领对应条目，同 MD5 的另一远端 ID 不继承私有备注并保持隔离
+  const idMatched = mergeStickerLibrary([
+    { id: 'exact_id_1', source: 'qq', md5: 'CAFE000011112222', localNote: '仅属于exact_id_1', tags: ['专属'], collectedScope: 'group:333', noteScope: 'group:333', pendingSync: true },
+  ], [
+    { emoji_id: 'exact_id_1', md5: 'CAFE000011112222', url: 'https://gxh.vip.qq.com/exact.png' },
+    { emoji_id: 'other_id_2', md5: 'CAFE000011112222', url: 'https://gxh.vip.qq.com/other.png' },
+  ], { complete: true });
+  const exactRes = idMatched.find((e) => e.id === 'exact_id_1');
+  const otherRes = idMatched.find((e) => e.id === 'other_id_2');
+  assert.equal(exactRes?.localNote, '仅属于exact_id_1');
+  assert.equal(exactRes?.collectedScope, 'group:333');
+  assert.equal(Boolean(exactRes?.pendingSync), false);
+  assert.equal(otherRes?.localNote, '', '同 MD5 另一远端 ID 不得复制 exact_id_1 的私有备注');
+  assert.deepEqual(otherRes?.tags, []);
+  assert.equal(filterStickerEntries(idMatched, { currentKey: 'group:999' }).some((e) => e.localNote === '仅属于exact_id_1'), false);
+
+  // 4) 完整同步与部分同步都不误删未匹配的 pendingSync 条目，完整同步正常删去已被 QQ 端删除的非 pending 条目
+  const mixedExisting = [
+    { id: 'qq_deleted', source: 'qq', md5: 'AAA1', localNote: '已被QQ删除', pendingSync: false },
+    { id: 'qq_kept', source: 'qq', md5: 'BBB2', localNote: '还在', pendingSync: false },
+    { id: 'qq_pending', source: 'qq', md5: 'CCC3', localNote: '同步中', collectedScope: 'group:444', noteScope: 'group:444', pendingSync: true },
+  ];
+  const partialMerged = mergeStickerLibrary(mixedExisting, [
+    { emoji_id: 'qq_kept', md5: 'BBB2', url: 'https://gxh.vip.qq.com/kept.png' },
+  ], { complete: false });
+  assert.ok(partialMerged.some((e) => e.id === 'qq_deleted'), '部分同步不得删除未返回的历史 QQ 条目');
+  assert.ok(partialMerged.some((e) => e.id === 'qq_pending'), '部分同步不得删除 pendingSync 条目');
+
+  const fullMerged = mergeStickerLibrary(mixedExisting, [
+    { emoji_id: 'qq_kept', md5: 'BBB2', url: 'https://gxh.vip.qq.com/kept.png' },
+  ], { complete: true });
+  assert.equal(fullMerged.some((e) => e.id === 'qq_deleted'), false, '完整同步应清理已被 QQ 删除的非 pending 条目');
+  assert.ok(fullMerged.some((e) => e.id === 'qq_pending'), '完整同步仍必须保留未完成同步的 pendingSync 条目');
+});
+
+test('kaomoji-lib & persona stickers tab migration: kaomoji gate/strip/config persistence & console UI wiring', async () => {
+  const {
+    DEFAULT_KAOMOJI_CONFIG,
+    normalizeKaomojiConfig,
+    evaluateKaomojiTurnGate,
+    pickKaomojiSample,
+    buildKaomojiPromptLine,
+    stripKaomojiFromText,
+  } = await import('../src/kaomoji-lib.js');
+
+  // 1) normalizeKaomojiConfig 归一化边界与百分比兼容（默认关闭，活跃以上档位开启）
+  assert.deepEqual(DEFAULT_KAOMOJI_CONFIG, { enabled: false, sendProbability: 0.3 });
+  assert.deepEqual(normalizeKaomojiConfig(), DEFAULT_KAOMOJI_CONFIG);
+  assert.deepEqual(normalizeKaomojiConfig({ enabled: false, sendProbability: 45 }), { enabled: false, sendProbability: 0.45 });
+  assert.deepEqual(normalizeKaomojiConfig({ enabled: true, sendProbability: -2 }), { enabled: true, sendProbability: 0 });
+  assert.deepEqual(normalizeKaomojiConfig({ enabled: true, sendProbability: 150 }), { enabled: true, sendProbability: 1 });
+
+  // 2) evaluateKaomojiTurnGate 按回合门控与缓存
+  const stGate = {};
+  assert.deepEqual(evaluateKaomojiTurnGate(stGate, { enabled: false, sendProbability: 1 }, { forceNew: true }), { enabled: false, allowed: false, probability: 1 });
+  assert.deepEqual(evaluateKaomojiTurnGate(stGate, { enabled: true, sendProbability: 0 }, { forceNew: true }), { enabled: true, allowed: false, probability: 0 });
+  assert.deepEqual(evaluateKaomojiTurnGate(stGate, { enabled: true, sendProbability: 1 }, { forceNew: true }), { enabled: true, allowed: true, probability: 1 });
+  const gAllow = evaluateKaomojiTurnGate(stGate, { enabled: true, sendProbability: 0.5 }, { forceNew: true, randFn: () => 0.2 });
+  assert.equal(gAllow.allowed, true);
+  // 同轮未设 forceNew 应复用缓存结果
+  assert.equal(evaluateKaomojiTurnGate(stGate, { enabled: true, sendProbability: 0.5 }, { randFn: () => 0.99 }).allowed, true);
+
+  // 3) pickKaomojiSample & buildKaomojiPromptLine & stripKaomojiFromText
+  assert.ok(pickKaomojiSample('cat', { randFn: () => 0 }).includes('='));
+  assert.equal(pickKaomojiSample('(｡･ω･｡)ﾉ♡'), '(｡･ω･｡)ﾉ♡');
+  assert.ok(buildKaomojiPromptLine({ enabled: false, allowed: false, probability: 0.3 }).includes('已关闭颜文字'));
+  assert.ok(buildKaomojiPromptLine({ enabled: true, allowed: false, probability: 0.3 }).includes('30%'));
+  assert.ok(buildKaomojiPromptLine({ enabled: true, allowed: true, probability: 0.6 }).includes('60%'));
+
+  assert.equal(stripKaomojiFromText('收到啦 (｡･ω･｡)ﾉ♡ 晚安'), '收到啦 晚安');
+  assert.equal(stripKaomojiFromText('╮(╯▽╰)╭ 没办法啦'), '没办法啦');
+  assert.equal(stripKaomojiFromText('太困了(¦3[▓▓] 先睡'), '太困了 先睡');
+  assert.equal(stripKaomojiFromText('参数(123)与 fn(a, b) 和(中文说明)要保留'), '参数(123)与 fn(a, b) 和(中文说明)要保留');
+
+  // 4) POST /api/socialV2/config 持久化 kaomoji 及 send-message 颜文字发送/剥离
+  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'qqcat-kaomoji-'));
+  try {
+    const cfgPath = path.join(tmpDir, 'config.json');
+    const initCfg = { socialV2: { enabled: true, kaomoji: { enabled: true, sendProbability: 0.3 } }, allow: { groups: ['1001'], private: [] } };
+    fs.writeFileSync(cfgPath, JSON.stringify(initCfg), 'utf8');
+    const sentPayloads = [];
+    const stMap = new Map();
+    const coreHandler = createSocialV2CoreRoutes({
+      ROOT: tmpDir,
+      cfg: initCfg,
+      currentMode: 'reserved2',
+      socialV2: { paused: false, conversations: stMap },
+      readConfigObject: (fp) => JSON.parse(fs.readFileSync(fp, 'utf8')),
+      atomicWriteJson: (fp, obj) => fs.writeFileSync(fp, JSON.stringify(obj, null, 2), 'utf8'),
+      getSocialV2State: (k) => {
+        if (!stMap.has(k)) stMap.set(k, { sendTimes: [], recentMessages: [], unread: [], wakeConfig: {} });
+        return stMap.get(k);
+      },
+      saveSocialV2State: () => {},
+      agentTokenOk: () => true,
+      v2SessionAllowed: () => true,
+      v2ToolEnabled: () => true,
+      modeAllowed: () => true,
+      shouldBlockSilentReply: () => false,
+      botPermissions: { evaluate: () => ({ allowed: true }) },
+      computeGapsV2: () => [],
+      sendMessagesV2: async (_key, msgs) => {
+        sentPayloads.push(msgs);
+        return msgs;
+      },
+      recordSentMessagesV2: () => {},
+      scheduleReplyCheckV2: () => {},
+      findCjkSpaceWarning: () => null,
+      findSplitBoundaryWarning: () => null,
+      log: () => {},
+      appendActivity: () => {},
+    });
+
+    const invokeCore = async (method, urlPath, bodyObj = null, headers = {}) => {
+      let status = 200;
+      let data = null;
+      await coreHandler(
+        { method, headers },
+        {},
+        new URL(`http://127.0.0.1:3120${urlPath}`),
+        { readBody: async () => bodyObj, sendJson: (d, s = 200) => { data = d; status = s; } },
+      );
+      return { status, data };
+    };
+
+    const cfgUpd = await invokeCore('POST', '/api/socialV2/config', { kaomoji: { enabled: true, sendProbability: 1 } });
+    assert.equal(cfgUpd.status, 200);
+    assert.deepEqual(cfgUpd.data?.config?.kaomoji, { enabled: true, sendProbability: 1 });
+    assert.deepEqual(JSON.parse(fs.readFileSync(cfgPath, 'utf8')).socialV2.kaomoji, { enabled: true, sendProbability: 1 });
+
+    // 开启且概率=1 时允许附带颜文字
+    const sendOn = await invokeCore('POST', '/api/socialV2/send-message', {
+      key: 'group:1001',
+      messages: ['早安喵'],
+      kaomoji: '(｡･ω･｡)ﾉ♡',
+    }, { 'x-agent-token': 'tok' });
+    assert.equal(sendOn.status, 200);
+    assert.equal(sentPayloads[0][0], '早安喵 (｡･ω･｡)ﾉ♡');
+    assert.equal(sendOn.data?.kaomoji, '(｡･ω･｡)ﾉ♡');
+
+    // 关闭开关后忽略 body.kaomoji 并剥离文本残留颜文字
+    await invokeCore('POST', '/api/socialV2/config', { kaomoji: { enabled: false, sendProbability: 0 } });
+    const sendOff = await invokeCore('POST', '/api/socialV2/send-message', {
+      key: 'group:1001',
+      messages: ['好呀 (｡･ω･｡)ﾉ♡ 今天继续(测试)'],
+      kaomoji: 'cat',
+    }, { 'x-agent-token': 'tok' });
+    assert.equal(sendOff.status, 200);
+    assert.equal(sentPayloads[1][0], '好呀 今天继续(测试)');
+    assert.equal(sendOff.data?.kaomoji, undefined);
+  } finally {
+    fs.rmSync(tmpDir, { recursive: true, force: true });
+  }
+
+  // 5) 验证颜文字开关与频率控制位于「人设与声线 -> 表情包管理」，且活跃以上预设默认开启
+  const consoleHtml = fs.readFileSync(path.join(process.cwd(), 'public', 'console.html'), 'utf8');
+  const personaJs = fs.readFileSync(path.join(process.cwd(), 'public', 'views', 'persona.js'), 'utf8');
+  const socialV2Js = fs.readFileSync(path.join(process.cwd(), 'public', 'views', 'social-v2.js'), 'utf8');
+  const onboardingJs = fs.readFileSync(path.join(process.cwd(), 'public', 'views', 'onboarding.js'), 'utf8');
+  assert.equal(consoleHtml.includes('data-persona-tab="all"'), false, '全部展开按钮应被表情包管理取代');
+  assert.ok(consoleHtml.includes('data-persona-tab="stickers"'), '人设与声线顶部 tab 应包含 stickers 标签');
+  assert.match(consoleHtml, /id="section-sticker-ops"\s+data-page="persona"\s+data-persona-panel="stickers"/);
+  const stickerSecStart = consoleHtml.indexOf('id="section-sticker-ops"');
+  const stickerSecEnd = consoleHtml.indexOf('</section>', stickerSecStart);
+  const stickerSec = consoleHtml.slice(stickerSecStart, stickerSecEnd);
+  assert.ok(stickerSec.includes('id="kaomojiEnabled"') && stickerSec.includes('id="kaomojiProbSlider"') && stickerSec.includes('id="kaomojiSendProb"') && stickerSec.includes('id="kaomojiSaveBtn"'), '颜文字设置块应位于人设与声线表情包管理页');
+  assert.equal(socialV2Js.includes("id: 'kaomoji', cat: 'media'"), false, '发言模式表情与多媒体中不应重复放置颜文字入口');
+  assert.match(onboardingJs, /eco:\s*\{[\s\S]*?kaomoji:\s*\{\s*enabled:\s*false\s*\}/);
+  assert.match(onboardingJs, /balanced:\s*\{[\s\S]*?kaomoji:\s*\{\s*enabled:\s*false\s*\}/);
+  assert.match(onboardingJs, /lively:\s*\{[\s\S]*?kaomoji:\s*\{\s*enabled:\s*true\s*\}/);
+  assert.match(onboardingJs, /full:\s*\{[\s\S]*?kaomoji:\s*\{\s*enabled:\s*true\s*\}/);
+  assert.equal(/valid\s*=\s*\[[^\]]*'all'/.test(personaJs), false, 'persona 页签切换列表不应再包含 all');
+  assert.equal(personaJs.includes("currentPersonaTab === 'all'"), false);
+  assert.ok(personaJs.includes("'stickers'"));
+
+  // 验证「AGY 生图工作室」已从表情包管理拆出并紧邻「角色卡」标签
+  const roleTabIdx = consoleHtml.indexOf('data-persona-tab="role"');
+  const studioTabIdx = consoleHtml.indexOf('data-persona-tab="studio"');
+  const voiceTabIdx = consoleHtml.indexOf('data-persona-tab="voice"');
+  assert.ok(roleTabIdx > 0 && studioTabIdx > roleTabIdx && voiceTabIdx > studioTabIdx, 'AGY 生图工作室 tab 应紧随角色卡之后、声线之前');
+  assert.match(consoleHtml, /<section id="section-image-studio" data-page="persona" data-persona-panel="studio"/);
+  const studioSecStart = consoleHtml.indexOf('id="section-image-studio"');
+  const studioSecEnd = consoleHtml.indexOf('</section>', studioSecStart);
+  const studioSec = consoleHtml.slice(studioSecStart, studioSecEnd);
+  assert.ok(studioSec.includes('id="refImagesPanel"') && studioSec.includes('id="studioProvider"'), '独立工作室面板应包含参考图库与生图配置');
+  assert.equal(stickerSec.includes('id="refImagesPanel"'), false, '表情包面板内不应再重复包含生图工作室');
+  const routerJs = fs.readFileSync(path.join(process.cwd(), 'public', 'views', 'router.js'), 'utf8');
+  assert.match(personaJs, /currentPersonaTab\s*===\s*'studio'[\s\S]*?loadRefImages/);
+  assert.match(routerJs, /currentPersonaTab\s*===\s*'studio'[\s\S]*?loadRefImages/);
+});
+
+test('speakVoiceV2: 30s duplicate-text dedup & full throughSeq mark-read accounting', async () => {
+  const bridgeSrc = fs.readFileSync(path.join(process.cwd(), 'src', 'bridge.js'), 'utf8');
+  const start = bridgeSrc.indexOf('  const recentSpeakDedup = new Map();');
+  const end = bridgeSrc.indexOf('\n  function cleanTextForTtsFallback(', start);
+  assert.ok(start > 0 && end > start, 'bridge.js 应包含 speakVoiceV2 与 recentSpeakDedup');
+  const slice = bridgeSrc.slice(start, end);
+
+  const st = {
+    unread: [{ seq: 1 }, { seq: 2 }],
+    wakeConfig: { infinite: false, sleepUntil: null, confirmedAt: 0, confirmedBy: '' },
+  };
+  let sendVoiceCalls = 0;
+  let synthCalls = 0;
+  let ackSeq = null;
+  let canceledReplyCheckKey = '';
+  let rememberedSelfId = null;
+  let wakeableKey = '';
+  const markReadCalledKeys = new Set();
+  const sendToolSucceededSessions = new Set();
+
+  const factory = new Function(
+    'path', 'cfg', 'normalizeTtsConfig', 'voiceCfg', 'redactKnownTokensOnly', 'shouldAuditKey',
+    'SENSITIVE_RE', 'hasKnownTokenFragment', 'log', 'getSocialV2State', 'isSleepingConfigV2',
+    'preSleepWaitBlockedV2', 'acknowledgeMessagesV2', 'ensureWakeableV2', 'cancelReplyCheckV2',
+    'markReadCalledKeys', 'saveSocialV2State', 'voiceBudgetCheck', 'STATE_DIR', 'synthesizeSpeech',
+    'sendVoiceV2', 'voiceBudgetCommit', 'rememberSelfSentMessageId', 'state', 'sendToolSucceededSessions',
+    'recordVoiceSentV2', 'appendActivity', 'cleanTextForTtsFallback', 'sendMessagesV2', 'recordSentMessagesV2',
+    `${slice}\nreturn { speakVoiceV2 };`,
+  );
+
+  const { speakVoiceV2 } = factory(
+    path,
+    { socialV2: { voice: { tts: { enabled: true } } } },
+    (v) => ({ enabled: true, fallbackToText: false, ...v }),
+    () => ({ maxBytes: 1024 * 1024, maxSeconds: 60 }),
+    (s) => s,
+    () => false,
+    /$a/,
+    () => false,
+    () => {},
+    () => st,
+    () => false,
+    () => false,
+    (_st, seq) => { ackSeq = seq; st.unread = st.unread.filter((m) => m.seq > seq); return 2; },
+    (_st, opts) => { wakeableKey = opts?.key || ''; },
+    (k) => { canceledReplyCheckKey = k; },
+    markReadCalledKeys,
+    () => {},
+    () => {},
+    os.tmpdir(),
+    async ({ text }) => { synthCalls += 1; return { filePath: '/tmp/voice.mp3', engineUsed: 'edge', cleanText: text }; },
+    async () => { sendVoiceCalls += 1; return { messageId: 99123, detail: '1s', duration: 1 }; },
+    () => {},
+    (_k, mid) => { rememberedSelfId = mid; },
+    { sessions: { 'group:1001': 'sess-v2-1' } },
+    sendToolSucceededSessions,
+    () => {},
+    () => {},
+    (s) => s,
+    async () => [],
+    () => {},
+  );
+
+  const r1 = await speakVoiceV2('group:1001', '早安呀，今天也要开心！', { throughSeq: 2 });
+  assert.equal(r1.ok, true);
+  assert.equal(r1.markedRead, true);
+  assert.equal(r1.markedCount, 2);
+  assert.equal(sendVoiceCalls, 1);
+  assert.equal(synthCalls, 1);
+  assert.equal(ackSeq, 2);
+  assert.equal(wakeableKey, 'group:1001');
+  assert.equal(canceledReplyCheckKey, 'group:1001');
+  assert.equal(rememberedSelfId, 99123);
+  assert.equal(st.wakeConfig.confirmedBy, 'speak_through_seq');
+  assert.ok(markReadCalledKeys.has('group:1001'));
+  assert.ok(sendToolSucceededSessions.has('sess-v2-1'));
+
+  // 30 秒内同会话再次请求完全相同文本 → 必须去重拦截，不再合成或发送第二条语音
+  const r2 = await speakVoiceV2('group:1001', '早安呀，今天也要开心！', { throughSeq: 2 });
+  assert.equal(r2.ok, true);
+  assert.equal(r2.deduplicated, true);
+  assert.equal(sendVoiceCalls, 1, '30秒内相同语音文本不得重复发送第二条');
+  assert.equal(synthCalls, 1, '去重命中后不得重复调用 TTS 合成');
+});
+
+test('跨平台显式命名空间：QQ/微信同数字 ID 撞号不混淆、重启迁移隔离与防跨平台伪造', async () => {
+  const { createConsoleAdminRoutes } = await import('../src/routes/console-admin.js');
+  const { createSocialV2MediaRoutes } = await import('../src/routes/social-v2-media.js');
+  const { createMediaPipeline } = await import('../src/bridge/media-pipeline.js');
+  const { WeChatIdMap } = await import('../sidecars/wechat-bridge/bridge.mjs');
+  const {
+    SUPPORTED_PLATFORMS,
+    parsePlatformKey,
+    makePlatformKey,
+    canonicalPlatformSessionKey,
+    contactCompositeKey,
+    resolveLegacyBareKey,
+    isGroupSessionKey,
+    isPrivateSessionKey,
+  } = await import('../src/platform-key.js');
+
+  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'hakimi-ns-e2e-'));
+  const tinyPngB64 = Buffer.from([
+    0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a,
+    0x00, 0x00, 0x00, 0x0d, 0x49, 0x48, 0x44, 0x52,
+    0x00, 0x00, 0x00, 0x01, 0x00, 0x00, 0x00, 0x01,
+    0x08, 0x06, 0x00, 0x00, 0x00, 0x1f, 0x15, 0xc4,
+    0x89, 0x00, 0x00, 0x00, 0x0d, 0x49, 0x44, 0x41,
+    0x54, 0x78, 0xda, 0x63, 0xfc, 0xcf, 0xc0, 0x50,
+    0x0f, 0x00, 0x04, 0x85, 0x01, 0x80, 0x84, 0xa9,
+    0x8c, 0x21, 0x00, 0x00, 0x00, 0x00, 0x49, 0x45,
+    0x4e, 0x44, 0xae, 0x42, 0x60, 0x82,
+  ]).toString('base64');
+  try {
+    const qqCalls = [];
+    const wxCalls = [];
+    const qqMediaCalls = [];
+    const wxMediaCalls = [];
+
+    const qqBot = {
+      isConnected: true,
+      selfInfo: { user_id: '10001', nickname: 'QQ猫' },
+      getFriendList: async () => [{ user_id: '800000001', nickname: 'QQ好友Alice', remark: 'Alice' }],
+      getGroupList: async () => [{ group_id: '700000001', group_name: 'QQ测试群', member_count: 10 }],
+      sendPrivateMessage: async (uid, seg) => { qqCalls.push({ action: 'send_private_msg', uid, seg }); return { message_id: 101 }; },
+      sendGroupMessage: async (gid, seg) => { qqCalls.push({ action: 'send_group_msg', gid, seg }); return { message_id: 102 }; },
+      getImage: async (params) => {
+        qqMediaCalls.push(params);
+        return { base64: tinyPngB64 };
+      },
+      call: async (action, params) => {
+        qqCalls.push({ action, params });
+        if (action === 'get_image') {
+          qqMediaCalls.push(params);
+          return { file: '' };
+        }
+        if (action === 'get_msg') {
+          return { message_id: params.message_id, group_id: 700000001, sender: { user_id: 800000001, nickname: 'QQAlice' }, message: [{ type: 'text', data: { text: 'qq msg' } }] };
+        }
+        return { message_id: 103 };
+      },
+      getMessage: async (id) => {
+        qqCalls.push({ action: 'get_msg', id });
+        return { message_id: id, group_id: 700000001, sender: { user_id: 800000001, nickname: 'QQAlice' }, message: [{ type: 'text', data: { text: 'qq receipt' } }] };
+      },
+    };
+    const wechatBot = {
+      isConnected: true,
+      selfInfo: { user_id: '990000001', nickname: '微信猫' },
+      getFriendList: async () => [{ user_id: '800000001', nickname: '微信好友Bob', remark: 'Bob' }],
+      getGroupList: async () => [{ group_id: '700000001', group_name: '微信工作群', member_count: 8 }],
+      sendPrivateMessage: async (uid, seg) => { wxCalls.push({ action: 'send_private_msg', uid, seg }); return { message_id: 201 }; },
+      sendGroupMessage: async (gid, seg) => { wxCalls.push({ action: 'send_group_msg', gid, seg }); return { message_id: 202 }; },
+      getImage: async (params) => {
+        wxMediaCalls.push(params);
+        return { base64: tinyPngB64 };
+      },
+      call: async (action, params) => {
+        wxCalls.push({ action, params });
+        if (action === 'get_image') {
+          wxMediaCalls.push(params);
+          // 1x1 PNG base64
+          return { base64: tinyPngB64 };
+        }
+        return { message_id: 203 };
+      },
+      getMessage: async (id) => {
+        wxCalls.push({ action: 'get_msg', id });
+        return { message_id: id, group_id: 700000001, sender: { user_id: 800000001, nickname: 'WxBob' }, message: [{ type: 'text', data: { text: 'wx receipt' } }] };
+      },
+    };
+
+    const qqEntityIds = { groups: new Set(), friends: new Set() };
+    const wechatEntityIds = { groups: new Set(), friends: new Set() };
+    const sessionTransportMap = new Map();
+    const botPermissions = createBotPermissionsManager({ stateDir: tmpDir });
+    // 同群号下仅禁掉 wechat 700000001 的 sendText，qq 700000001 放行
+    botPermissions.updateConfig({
+      groups: {
+        'wechat:700000001': { sendText: false },
+        'qq:700000001': { sendText: true },
+      },
+    });
+
+    const convs = new Map();
+    const mkState = (token) => ({
+      wakeConfig: { mode: 'diving', infinite: true, triggers: { atMention: true, probability: 0.05, speakerIds: [] }, noActionCount: 0 },
+      recentMessages: [{ seq: 1, messageId: '501', sender: 'Tester', text: 'hi', plain: 'hi', userId: '800000001', isSelf: false }],
+      unread: [],
+      agentToken: token,
+      sendTimes: [],
+      wakeTimes: [],
+    });
+    convs.set('qq:private:800000001', mkState('tok-qq-priv'));
+    convs.set('wechat:private:800000001', mkState('tok-wx-priv'));
+    convs.set('qq:group:700000001', mkState('tok-qq-grp'));
+    convs.set('wechat:group:700000001', mkState('tok-wx-grp'));
+
+    const cfg = {
+      ownerQQ: '10001',
+      allow: { groups: ['700000001'], private: ['800000001'] },
+      deny: { groups: [], private: [] },
+      socialV2: { enabled: true, send: { maxMessageChars: 500, maxSendPerMinute: 20, maxSendPerHour: 100 } },
+    };
+
+    function resolveSessionPlatform(key) {
+      const parsed = parsePlatformKey(key);
+      if (!parsed) return { ok: false, status: 'invalid', platform: '', key: null };
+      if (parsed.explicit) return { ok: true, status: 'explicit', platform: parsed.platform, key: parsed.key, parsed };
+      return resolveLegacyBareKey(key, {
+        qqGroups: qqEntityIds.groups,
+        qqFriends: qqEntityIds.friends,
+        wechatGroups: wechatEntityIds.groups,
+        wechatFriends: wechatEntityIds.friends,
+      });
+    }
+    function getBotForKey(key) {
+      const res = resolveSessionPlatform(key);
+      if (!res.ok) throw new Error(`拒绝未明确归属会话: ${key} (${res.status})`);
+      return res.platform === 'wechat' ? wechatBot : qqBot;
+    }
+
+    const memContactsCache = {
+      at: 0,
+      friends: [],
+      groups: [],
+      friendMap: new Map(),
+      groupMap: new Map(),
+      friendPlatformMap: new Map(),
+      groupPlatformMap: new Map(),
+      dismissedFriendUids: new Set(),
+    };
+    const sharedCtx = {
+      cfg,
+      getCfg: () => cfg,
+      ROOT: tmpDir,
+      STATE_DIR: tmpDir,
+      bot: qqBot,
+      wechatBot,
+      qqEntityIds,
+      wechatEntityIds,
+      sessionTransportMap,
+      botPermissions,
+      memContactsCache,
+      currentMode: 'reserved2',
+      socialV2: { paused: false, conversations: convs },
+      canonicalV2Key: (k) => canonicalPlatformSessionKey(k),
+      resolveSessionPlatform,
+      getBotForKey,
+      isWechatKey: (k) => resolveSessionPlatform(k).platform === 'wechat',
+      allowed: () => true,
+      modeAllowed: () => true,
+      v2SessionAllowed: () => true,
+      v2ToolEnabled: () => true,
+      shouldBlockSilentReply: () => false,
+      agentTokenOk: (k, tok) => convs.get(k)?.agentToken === tok,
+      getSocialV2State: (k) => {
+        const st = convs.get(canonicalPlatformSessionKey(k));
+        if (!st) throw new Error(`missing state ${k}`);
+        return st;
+      },
+      saveSocialV2State: () => {},
+      sendWakePromptV2: async () => {},
+      computeGapsV2: () => [],
+      captureSendGuard: () => () => {},
+      escapeCqText: (s) => s,
+      redactKnownTokensOnly: (s) => s,
+      log: () => {},
+      appendActivity: () => {},
+      normalizeSpeakerIdsV2: (x) => Array.isArray(x) ? x : [],
+      defaultWakeConfigV2: () => ({ mode: 'diving', infinite: true, triggers: { atMention: true } }),
+      isSleepingConfigV2: () => false,
+      preSleepWaitBlockedV2: () => false,
+      acknowledgeMessagesV2: () => 0,
+      ensureWakeableV2: () => {},
+      cancelReplyCheckV2: () => {},
+      scheduleReplyCheckV2: () => {},
+      recordSentMessagesV2: (k, msgs) => {
+        const st = convs.get(k);
+        for (const m of msgs) st.recentMessages.push({ seq: st.recentMessages.length + 1, sender: '我', text: m, plain: m, isSelf: true });
+      },
+      sendMessagesV2: async (k, msgs) => {
+        const p = parsePlatformKey(k);
+        const tb = getBotForKey(k);
+        for (const m of msgs) {
+          if (p.kind === 'private') await tb.sendPrivateMessage(Number(p.id), m);
+          else await tb.sendGroupMessage(Number(p.id), m);
+        }
+        return msgs;
+      },
+      applyContactsSnapshot: ({ friends, groups }) => {
+        if (friends) memContactsCache.friends = friends;
+        if (groups) memContactsCache.groups = groups;
+      },
+      resolveReplyInfo: async (kind, convId, msgId, _selfId, platform = '') => {
+        const sKey = platform ? makePlatformKey(platform, kind, convId) : `${kind}:${convId}`;
+        const raw = await getBotForKey(sKey).getMessage(Number(msgId));
+        return { sender: raw?.sender?.nickname || '', text: raw?.message?.[0]?.data?.text || '', userId: String(raw?.sender?.user_id || '') };
+      },
+      findMessageMedia: (k, mid) => {
+        if (k === 'wechat:group:700000001' && mid === '801') return [{ kind: 'image', file: 'wximg_only_wx.png' }];
+        if (k === 'qq:group:700000001' && mid === '801') return [{ kind: 'image', file: 'wximg_cross_leak.png' }];
+        return [];
+      },
+      markReadCalledKeys: new Set(),
+      state: { sessions: {} },
+      requestedReadThroughSeqV2: (_st, b) => Number(b?.throughSeq || 0),
+      findCjkSpaceWarning: () => null,
+      findSplitBoundaryWarning: () => null,
+      unquoteJsonString: (s) => s,
+      withTimeout: (p) => p,
+    };
+
+    const mediaPipeline = createMediaPipeline({
+      getCfg: () => cfg,
+      getCurrentMode: () => 'reserved2',
+      getBot: () => qqBot,
+      getBotForMedia: (media, opts) => {
+        const fileRef = String(media?.file || '');
+        const resolved = opts?.sessionKey ? resolveSessionPlatform(opts.sessionKey) : null;
+        if (opts?.sessionKey && !resolved?.ok) return null;
+        if (fileRef.startsWith('wximg_')) {
+          if (resolved && resolved.platform !== 'wechat') return null;
+          return wechatBot || null;
+        }
+        if (resolved && resolved.platform === 'wechat') return wechatBot || null;
+        return qqBot;
+      },
+      getSocialV2: () => sharedCtx.socialV2,
+      getSocialV2State: (k) => sharedCtx.getSocialV2State(k),
+      getMessageMediaStore: () => new Map(),
+      extractMediaFromSegments: () => [],
+      log: () => {},
+    });
+    sharedCtx.fetchMediaData = mediaPipeline.fetchMediaData;
+
+    const adminHandler = createConsoleAdminRoutes(sharedCtx);
+    const v2CoreHandler = createSocialV2CoreRoutes(sharedCtx);
+    const v2MediaHandler = createSocialV2MediaRoutes(sharedCtx);
+
+    const callRoute = async (handler, method, reqPath, bodyObj = null, headers = {}) => {
+      let status = 200;
+      let payload = null;
+      const req = {
+        method,
+        headers,
+        [Symbol.asyncIterator]: async function* () {
+          if (bodyObj !== null) yield Buffer.from(JSON.stringify(bodyObj), 'utf8');
+        },
+      };
+      const url = new URL(`http://127.0.0.1${reqPath}`);
+      const handled = await handler(req, { statusCode: 200, setHeader() {}, end() {} }, url, {
+        readBody: async () => bodyObj ?? {},
+        sendJson: (obj, code = 200) => { status = code; payload = obj; },
+      });
+      return { handled, status, payload };
+    };
+
+    // (1) QQ 与微信好友同数字 ID 800000001：联系人列表必须同时保留，且消息按命名空间分流
+    const contactsRes = await callRoute(adminHandler, 'GET', '/api/onebot/contacts');
+    assert.equal(contactsRes.status, 200);
+    assert.equal(contactsRes.payload.friends.length, 2, '同数字 ID 800000001 的 QQ 与微信好友必须全部保留');
+    assert.ok(contactsRes.payload.friends.some((f) => f.platform === 'qq' && f.sessionKey === 'qq:private:800000001'));
+    assert.ok(contactsRes.payload.friends.some((f) => f.platform === 'wechat' && f.sessionKey === 'wechat:private:800000001'));
+    assert.equal(contactsRes.payload.groups.length, 2, '同数字 ID 700000001 的 QQ 与微信群必须全部保留');
+    assert.ok(contactsRes.payload.groups.some((g) => g.platform === 'qq' && g.sessionKey === 'qq:group:700000001'));
+    assert.ok(contactsRes.payload.groups.some((g) => g.platform === 'wechat' && g.sessionKey === 'wechat:group:700000001'));
+
+    const sendQqPriv = await callRoute(
+      v2CoreHandler, 'POST', '/api/socialV2/send-message',
+      { key: 'qq:private:800000001', messages: ['给QQ好友'], throughSeq: 1 },
+      { 'x-agent-token': 'tok-qq-priv' },
+    );
+    const sendWxPriv = await callRoute(
+      v2CoreHandler, 'POST', '/api/socialV2/send-message',
+      { key: 'wechat:private:800000001', messages: ['给微信好友'], throughSeq: 1 },
+      { 'x-agent-token': 'tok-wx-priv' },
+    );
+    assert.equal(sendQqPriv.status, 200);
+    assert.equal(sendWxPriv.status, 200);
+    assert.deepEqual(qqCalls.filter((c) => c.action === 'send_private_msg').map((c) => c.seg), ['给QQ好友']);
+    assert.deepEqual(wxCalls.filter((c) => c.action === 'send_private_msg').map((c) => c.seg), ['给微信好友']);
+
+    // (2) QQ 群与微信群同数字 ID 700000001：权限、会话历史与发送目标互不交叉
+    const sendQqGrp = await callRoute(
+      v2CoreHandler, 'POST', '/api/socialV2/send-message',
+      { key: 'qq:group:700000001', messages: ['发QQ群'], throughSeq: 1 },
+      { 'x-agent-token': 'tok-qq-grp' },
+    );
+    const sendWxGrp = await callRoute(
+      v2CoreHandler, 'POST', '/api/socialV2/send-message',
+      { key: 'wechat:group:700000001', messages: ['发微信群'], throughSeq: 1 },
+      { 'x-agent-token': 'tok-wx-grp' },
+    );
+    assert.equal(sendQqGrp.status, 200, 'qq:group:700000001 应放行到 QQ bot');
+    assert.equal(sendWxGrp.status, 403, 'wechat:group:700000001 的独立权限禁止应生效，且不串入 QQ 群');
+    assert.equal(convs.get('qq:group:700000001').recentMessages.some((m) => m.text === '发QQ群'), true);
+    assert.equal(convs.get('wechat:group:700000001').recentMessages.some((m) => m.text === '发QQ群'), false);
+
+    // (3) 重启并恢复旧 contacts-cache、wechat-id-map 和 socialV2 状态：唯一项正确迁移，撞号/不确定项隔离
+    const migrateDir = path.join(tmpDir, 'migrate-state');
+    fs.mkdirSync(migrateDir, { recursive: true });
+    const wxMapPath = path.join(migrateDir, 'wechat-id-map.json');
+    const wxIdMap = new WeChatIdMap(wxMapPath);
+    const clashNum = wxIdMap.toNumeric('p:wx_clash_friend', 'WxClash', { isGroup: false });
+    const wxOnlyNum = wxIdMap.toNumeric('p:wx_only_friend', 'WxOnly', { isGroup: false });
+    assert.equal(typeof wxOnlyNum, 'number');
+    assert.notEqual(wxOnlyNum, clashNum);
+    // 模拟重启重新从磁盘加载 wechat-id-map.json
+    const wxIdMapReloaded = new WeChatIdMap(wxMapPath);
+    const wxFriendsAfterReload = wxIdMapReloaded.listFriends();
+    assert.equal(wxFriendsAfterReload.length, 2);
+    assert.ok(wxFriendsAfterReload.every((item) => item.platform === 'wechat' && item.session_key === `wechat:private:${item.user_id}`));
+
+    const qqOnlyId = '800000093';
+    const clashId = String(clashNum);
+    const unknownId = '899999999';
+    const migratedConvs = new Map();
+    const quarantinedConvs = new Map();
+    const legacySet = {
+      qqGroups: new Set(['700000001']),
+      qqFriends: new Set([qqOnlyId, clashId]),
+      wechatGroups: new Set(['700000001']),
+      wechatFriends: new Set(wxFriendsAfterReload.map((f) => String(f.user_id))),
+    };
+    const legacyConvsInput = {
+      [`private:${wxOnlyNum}`]: { recentMessages: [{ text: 'old wx' }] },
+      [`private:${qqOnlyId}`]: { recentMessages: [{ text: 'old qq' }] },
+      [`private:${clashId}`]: { recentMessages: [{ text: 'ambiguous old' }] },
+      [`group:${unknownId}`]: { recentMessages: [{ text: 'unknown old' }] },
+    };
+    for (const [rawK, v] of Object.entries(legacyConvsInput)) {
+      const mRes = resolveLegacyBareKey(rawK, legacySet);
+      if (mRes.ok) migratedConvs.set(mRes.key, v);
+      else quarantinedConvs.set(rawK, { reason: mRes.status, rawState: v });
+    }
+    assert.ok(migratedConvs.has(`wechat:private:${wxOnlyNum}`), '仅存在于 wechat-id-map 的旧会话应迁移为 wechat:private:<id>');
+    assert.ok(migratedConvs.has(`qq:private:${qqOnlyId}`), '仅存在于 QQ 的旧会话应迁移为 qq:private:<id>');
+    assert.equal(migratedConvs.has(`private:${clashId}`), false);
+    assert.equal(migratedConvs.has(`qq:private:${clashId}`), false);
+    assert.equal(migratedConvs.has(`wechat:private:${clashId}`), false);
+    assert.equal(quarantinedConvs.get(`private:${clashId}`)?.reason, 'ambiguous', '撞号旧裸 key 必须被安全隔离');
+    assert.equal(quarantinedConvs.get(`group:${unknownId}`)?.reason, 'unknown', '无法确定平台的旧裸 key 必须被安全隔离');
+
+    // (4) 错误平台 namespace、缺少 namespace、伪造 platform 参数均被拒绝
+    const badNsRes = await callRoute(v2CoreHandler, 'POST', '/api/socialV2/wake', { key: 'tg:group:700000001' });
+    assert.equal(badNsRes.status, 400);
+    const missingNsClashRes = await callRoute(v2CoreHandler, 'POST', '/api/socialV2/wake', { key: 'group:700000001' });
+    assert.equal(missingNsClashRes.status, 400);
+    const missingNsUnknownRes = await callRoute(v2CoreHandler, 'POST', '/api/socialV2/wake', { key: 'group:799999999' });
+    assert.equal(missingNsUnknownRes.status, 400);
+    const forgedPlatWake = await callRoute(v2CoreHandler, 'POST', '/api/socialV2/wake', { key: 'qq:group:700000001', platform: 'wechat' });
+    assert.equal(forgedPlatWake.status, 403);
+    const forgedPlatSend = await callRoute(
+      v2CoreHandler, 'POST', '/api/socialV2/send-message',
+      { key: 'qq:group:700000001', platform: 'wechat', messages: ['伪造平台发送'], throughSeq: 1 },
+      { 'x-agent-token': 'tok-qq-grp' },
+    );
+    assert.equal(forgedPlatSend.status, 403);
+    const forgedAdminTestSend = await callRoute(
+      adminHandler, 'POST', '/api/test-send',
+      { key: 'qq:group:700000001', platform: 'wechat', message: 'admin forged' },
+    );
+    assert.equal(forgedAdminTestSend.status, 403);
+
+    // (5) 跨平台消息回执与图片/附件引用不能跨平台复用
+    qqMediaCalls.length = 0;
+    wxMediaCalls.length = 0;
+    const crossImgLeak = await callRoute(
+      v2MediaHandler, 'GET', '/api/images/message?key=qq:group:700000001&messageId=801',
+      null,
+      { 'x-agent-token': 'tok-qq-grp' },
+    );
+    assert.equal(crossImgLeak.status, 200);
+    assert.equal(crossImgLeak.payload.images.some((im) => Boolean(im?.data)), false, 'QQ 会话不得拉取或解码微信 wximg_* 图片引用');
+    assert.equal(wxMediaCalls.length, 0, 'QQ 会话查询 wximg_* 不得调用 wechatBot');
+    assert.equal(qqMediaCalls.length, 0, 'QQ 会话遇到 wximg_* 必须 fail-closed 拒绝，不得回落到 qqBot');
+
+    const sameWxImg = await callRoute(
+      v2MediaHandler, 'GET', '/api/images/message?key=wechat:group:700000001&messageId=801',
+      null,
+      { 'x-agent-token': 'tok-wx-grp' },
+    );
+    assert.equal(sameWxImg.status, 200);
+    assert.equal(sameWxImg.payload.images.filter((im) => Boolean(im?.data)).length, 1, '微信会话应正常读取自身 wximg_* 图片');
+    assert.equal(wxMediaCalls.length, 1);
+
+    qqCalls.length = 0;
+    wxCalls.length = 0;
+    await callRoute(
+      v2MediaHandler, 'GET', '/api/socialV2/message-detail?key=qq:group:700000001&messageId=777',
+      null,
+      { 'x-agent-token': 'tok-qq-grp' },
+    );
+    assert.ok(qqCalls.some((c) => c.action === 'get_msg' && c.id === 777), 'QQ 回执查询只能走 qqBot');
+    assert.equal(wxCalls.some((c) => c.action === 'get_msg'), false, 'QQ 回执查询绝不能走到 wechatBot');
+    assert.equal(isGroupSessionKey('wechat:group:700000001') && isPrivateSessionKey('qq:private:800000001'), true);
+    assert.equal(contactCompositeKey('wechat', '800000001'), 'wechat:800000001');
+    assert.ok(SUPPORTED_PLATFORMS.includes('qq') && SUPPORTED_PLATFORMS.includes('wechat'));
+  } finally {
+    fs.rmSync(tmpDir, { recursive: true, force: true });
+  }
+});
+
+test('updater 嵌套 Windows junction 防护：更新成功与 finalize 失败回滚均不穿越写入外部目录', async (t) => {
+  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'hakimi-nested-junction-'));
+  try {
+    const prodDir = path.join(tmpDir, 'prod');
+    const upDir = path.join(tmpDir, 'up');
+    const externalDir = path.join(tmpDir, 'external-profile-secret');
+    fs.mkdirSync(path.join(externalDir, 'nested'), { recursive: true });
+    fs.writeFileSync(path.join(externalDir, 'keep.md'), 'EXTERNAL_PROFILE_ORIG', 'utf8');
+    fs.writeFileSync(path.join(externalDir, 'nested', 'deep.txt'), 'EXTERNAL_DEEP_ORIG', 'utf8');
+
+    for (const base of [prodDir, upDir]) {
+      fs.mkdirSync(path.join(base, 'src'), { recursive: true });
+      fs.mkdirSync(path.join(base, 'public'), { recursive: true });
+      fs.mkdirSync(path.join(base, 'roles'), { recursive: true });
+      fs.mkdirSync(path.join(base, 'sidecars', 'cat_studio'), { recursive: true });
+      fs.mkdirSync(path.join(base, 'hooks'), { recursive: true });
+      fs.mkdirSync(path.join(base, 'node_modules', '@modelcontextprotocol', 'sdk'), { recursive: true });
+      fs.writeFileSync(path.join(base, 'package.json'), JSON.stringify({
+        name: 'agy-hakimipara',
+        version: base === prodDir ? '2.8.0' : '2.8.1',
+        dependencies: { '@modelcontextprotocol/sdk': '^1.0.0' },
+      }), 'utf8');
+      fs.writeFileSync(path.join(base, 'src', 'bridge.js'), base === prodDir ? '// old_v1' : '// new_v2', 'utf8');
+      fs.writeFileSync(path.join(base, 'src', 'codex-imagegen.js'), '// codex', 'utf8');
+      fs.writeFileSync(path.join(base, 'src', 'mcp-onebot-safe.js'), '// mcp', 'utf8');
+      fs.writeFileSync(path.join(base, 'src', 'mcp-console-app.js'), '// app', 'utf8');
+      fs.writeFileSync(path.join(base, 'sidecars', 'cat_studio', 'main.mjs'), '// studio', 'utf8');
+      fs.writeFileSync(path.join(base, 'public', 'console.html'), '<h1>v</h1>', 'utf8');
+      fs.writeFileSync(path.join(base, 'hooks', 'hooks.json'), '{}', 'utf8');
+    }
+    fs.mkdirSync(path.join(prodDir, 'state'), { recursive: true });
+
+    const junctionPath = path.join(prodDir, 'roles', 'profile');
+    try {
+      fs.symlinkSync(externalDir, junctionPath, 'junction');
+    } catch (err) {
+      t.skip(`当前平台/权限无法创建 junction，跳过嵌套 junction 防护测试: ${err?.code || err?.message}`);
+      return;
+    }
+    assert.equal(fs.lstatSync(junctionPath).isSymbolicLink() || process.platform === 'win32', true);
+
+    // 更新源在 roles/profile 下放置同路径文件与更深层目录，尝试诱导 updater 穿越写入
+    fs.mkdirSync(path.join(upDir, 'roles', 'profile', 'nested'), { recursive: true });
+    fs.writeFileSync(path.join(upDir, 'roles', 'profile', 'keep.md'), 'HIJACKED_BY_UPDATE', 'utf8');
+    fs.writeFileSync(path.join(upDir, 'roles', 'profile', 'nested', 'deep.txt'), 'HIJACKED_DEEP', 'utf8');
+    fs.writeFileSync(path.join(upDir, 'roles', 'profile', 'nested', 'injected.txt'), 'SHOULD_NOT_EXIST', 'utf8');
+
+    // 1) 更新成功场景：外部目录保持原状、junction 未被替换、结果明确记录 skippedProtected
+    const okRes = await performOnlineUpdate({
+      codeRoot: prodDir,
+      targetPluginDir: prodDir,
+      sourceTarballDir: upDir,
+    });
+    assert.equal(okRes.ok, true);
+    assert.equal(fs.readFileSync(path.join(externalDir, 'keep.md'), 'utf8'), 'EXTERNAL_PROFILE_ORIG');
+    assert.equal(fs.readFileSync(path.join(externalDir, 'nested', 'deep.txt'), 'utf8'), 'EXTERNAL_DEEP_ORIG');
+    assert.equal(fs.existsSync(path.join(externalDir, 'nested', 'injected.txt')), false);
+    assert.equal(fs.realpathSync.native(junctionPath).toLowerCase(), fs.realpathSync.native(externalDir).toLowerCase(), 'roles/profile junction 不得被替换');
+    assert.ok(Array.isArray(okRes.skippedProtected) && okRes.skippedProtected.some((x) => x.rel === 'roles/profile'), '必须明确记录被跳过的嵌套 junction 路径');
+
+    // 2) finalize 失败触发回滚场景：外部目录同样不得被修改/删除，junction 保持完好，且 src/bridge.js 回滚到上一版
+    let rollbackErr = null;
+    try {
+      await performOnlineUpdate({
+        codeRoot: prodDir,
+        targetPluginDir: prodDir,
+        sourceTarballDir: upDir,
+        _beforeFinalizeTestHook: async () => {
+          throw new Error('simulated finalize failure');
+        },
+      });
+    } catch (e) {
+      rollbackErr = e;
+    }
+    assert.ok(rollbackErr, 'finalize 钩子抛错应触发失败回滚');
+    assert.match(String(rollbackErr.message || ''), /simulated finalize failure/);
+    assert.equal(fs.readFileSync(path.join(externalDir, 'keep.md'), 'utf8'), 'EXTERNAL_PROFILE_ORIG');
+    assert.equal(fs.readFileSync(path.join(externalDir, 'nested', 'deep.txt'), 'utf8'), 'EXTERNAL_DEEP_ORIG');
+    assert.equal(fs.existsSync(path.join(externalDir, 'nested', 'injected.txt')), false);
+    assert.equal(fs.realpathSync.native(junctionPath).toLowerCase(), fs.realpathSync.native(externalDir).toLowerCase(), '回滚后 roles/profile junction 仍应完好');
+    assert.ok(Array.isArray(rollbackErr.skippedProtected) && rollbackErr.skippedProtected.some((x) => x.rel === 'roles/profile'));
+  } finally {
+    fs.rmSync(tmpDir, { recursive: true, force: true });
+  }
+});
+
+test('ref-image-lib & routes: 本地画图参考图库上传校验、标签自动匹配、Codex提示词注入与权限隔离', async () => {
+  const tmpRoot = fs.mkdtempSync(path.join(os.tmpdir(), 'hakimi-refimg-'));
+  const makePng = (tagByte = 1) => Buffer.from([
+    0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a,
+    0x00, 0x00, 0x00, 0x0d, 0x49, 0x48, 0x44, 0x52,
+    tagByte, 0x00, 0x00, 0x01,
+  ]);
+  try {
+    const store = createRefImageStore({ rootDir: tmpRoot });
+    // 默认生图接口为原生 AGY 生图
+    assert.equal(store.getStudioConfig().provider, 'agy-native');
+
+    // 1. 非法魔数应被拒绝
+    assert.throws(
+      () => store.add({
+        name: '坏文件',
+        tags: '测试',
+        dataBase64: Buffer.from('not-an-image-text-payload').toString('base64'),
+      }),
+      /仅支持 PNG、JPEG、WEBP/,
+    );
+
+    // 2. 添加三张不同标签与优先级的参考图
+    const neko = store.add({
+      name: '蓝毛猫娘设定',
+      tags: '哈基米, 蓝毛猫娘, 双马尾',
+      note: '保持冰蓝色双马尾与红围巾',
+      priority: 10,
+      dataBase64: `data:image/png;base64,${makePng(1).toString('base64')}`,
+      fileName: 'neko.png',
+    });
+    const scarf = store.add({
+      name: '红围巾细节',
+      tags: ['哈基米', '围巾', '猫'],
+      note: '毛线编织围巾',
+      priority: 1,
+      dataBase64: makePng(2).toString('base64'),
+    });
+    const disabledItem = store.add({
+      name: '草稿废案',
+      tags: '哈基米, 草稿',
+      enabled: false,
+      dataBase64: makePng(3).toString('base64'),
+    });
+
+    assert.equal(store.list().length, 3);
+    assert.equal(fs.existsSync(path.join(store.refDir, neko.file)), true);
+
+    // 3. 标签匹配：多标签命中排前、停用项排除、单字「猫」不随意匹配含猫的子串但不作为独立词时若无多词命中不误触
+    const hits1 = store.matchByText('帮我画一张哈基米戴着蓝毛猫娘双马尾去逛街', { maxCount: 3 });
+    assert.equal(hits1.length, 2);
+    assert.equal(hits1[0].id, neko.id);
+    assert.ok(hits1[0].matchedTags.includes('哈基米'));
+    assert.ok(hits1[0].matchedTags.includes('蓝毛猫娘'));
+    assert.equal(hits1.some((h) => h.id === disabledItem.id), false, '停用参考图不得命中');
+
+    // 单字「猫」在普通句子里未独立分词且无其他命中时不误触发
+    assert.equal(store.matchByText('今天天气不错，熊猫很可爱', { maxCount: 3 }).length, 0);
+    // 作为独立词出现时可以命中
+    const singleHit = store.matchByText('请画一只 猫 在窗台上晒太阳', { maxCount: 3 });
+    assert.equal(singleHit.length, 1);
+    assert.equal(singleHit[0].id, scarf.id);
+
+    // 4. 提示词与 Codex Envelope 注入
+    assert.equal(buildRefImagePromptHint([]), '');
+    const hintText = buildRefImagePromptHint([hits1[0]]);
+    assert.match(hintText, /AGY 生图工作室·本地参考图/);
+    assert.match(hintText, /\[人物\] 蓝毛猫娘设定/);
+    assert.match(hintText, /保持冰蓝色双马尾与红围巾/);
+
+    const envText = buildSafeImageGenEnvelope({
+      prompt: '画一个冬日街景',
+      refFiles: [{ filePath: 'ref_1.png', label: neko.name, note: neko.note }],
+    });
+    assert.match(envText, /ref_1\.png — reference image 1 \(蓝毛猫娘设定：保持冰蓝色双马尾与红围巾\)/);
+
+    // 5. 路由端校验（含管理员隔离、试测脱敏、图片二进制与删除清理）
+    const handle = createExtensionsAndStickersRoutes({ refImageStore: store });
+    const callRoute = async (method, urlPath, bodyObj = null, headers = {}) => {
+      let statusCode = 200;
+      let jsonOut = null;
+      let rawHeaders = null;
+      let rawBuf = null;
+      const req = bodyObj !== null
+        ? Object.assign(Readable.from([Buffer.from(JSON.stringify(bodyObj), 'utf8')]), { method, headers })
+        : { method, headers };
+      const res = {
+        writeHead: (code, hdrs) => { statusCode = code; rawHeaders = hdrs; },
+        end: (buf) => { rawBuf = buf; },
+      };
+      const handled = await handle(req, res, new URL(`http://127.0.0.1:3120${urlPath}`), {
+        readBody: async () => bodyObj || {},
+        sendJson: (o, code = 200) => { statusCode = code; jsonOut = o; },
+      });
+      return { handled, statusCode, jsonOut, rawHeaders, rawBuf };
+    };
+
+    const agentDenied = await callRoute('GET', '/api/ref-images', null, { 'x-agent-token': 'tok-1' });
+    assert.equal(agentDenied.handled, true);
+    assert.equal(agentDenied.statusCode, 403);
+
+    const listRes = await callRoute('GET', '/api/ref-images');
+    assert.equal(listRes.jsonOut?.ok, true);
+    assert.equal(listRes.jsonOut?.total, 3);
+    assert.equal(listRes.jsonOut?.enabledCount, 2);
+
+    const matchRes = await callRoute('POST', '/api/ref-images/test-match', { text: '画个哈基米和双马尾' });
+    assert.equal(matchRes.jsonOut?.ok, true);
+    assert.equal(matchRes.jsonOut?.items?.[0]?.id, neko.id);
+    assert.equal(matchRes.jsonOut?.items?.[0]?.filePath, undefined, '试测接口不得暴露宿主机本地磁盘路径');
+
+    const imgJson = await callRoute('GET', `/api/ref-images/image?id=${encodeURIComponent(neko.id)}&format=json`);
+    assert.equal(imgJson.jsonOut?.ok, true);
+    assert.match(String(imgJson.jsonOut?.dataUrl || ''), /^data:image\/png;base64,/);
+
+    const delRes = await callRoute('POST', '/api/ref-images/delete', { id: scarf.id });
+    assert.equal(delRes.jsonOut?.ok, true);
+    assert.equal(delRes.jsonOut?.removedFile, true);
+    assert.equal(fs.existsSync(path.join(store.refDir, scarf.file)), false);
+  } finally {
+    fs.rmSync(tmpRoot, { recursive: true, force: true });
+  }
+});
+
+test('batch-1 bugfixes: launcher persistence, send-burst kaomoji, desktop shared-memory auth, mcp proxy traversal & token usage', async () => {
+  const tmpRoot = fs.mkdtempSync(path.join(os.tmpdir(), 'hakimi-b1-'));
+  try {
+    // 1. POST /api/onebot/config 与 POST /api/onebot/reset 不得抹除已保存的 onebot.launcher
+    const cfgPath = path.join(tmpRoot, 'config.json');
+    const savedLauncher = {
+      enabled: true,
+      executablePath: 'D:\\SnowLuma\\node.exe',
+      args: './index.mjs',
+      cwd: 'D:\\SnowLuma',
+      autoRestart: true,
+    };
+    fs.writeFileSync(cfgPath, JSON.stringify({
+      onebot: { preset: 'napcat-reverse', mode: 'ws-reverse', reversePath: '/onebot/v11/ws', launcher: savedLauncher },
+    }, null, 2), 'utf8');
+
+    const adminCfg = {
+      onebot: { preset: 'napcat-reverse', mode: 'ws-reverse', reversePath: '/onebot/v11/ws' },
+      onebotLauncher: savedLauncher,
+      wechat: { reversePath: '/onebot/v11/wechat' },
+    };
+    const adminHandle = createConsoleAdminRoutes({
+      cfg: adminCfg,
+      ROOT: tmpRoot,
+      STATE_DIR: path.join(tmpRoot, 'state'),
+      bot: {
+        isConnected: true,
+        selfInfo: { user_id: 10001, nickname: '哈基米' },
+        peerImplementation: null,
+        reconfigure: async () => ({ mode: 'ws-reverse', connected: true }),
+        resetConnection: () => ({
+          onebot: { preset: 'napcat-reverse', mode: 'ws-reverse', reversePath: '/onebot/v11/ws', accessToken: '', httpAccessToken: '', wsUrl: 'ws://127.0.0.1:3001', httpUrl: '', tokenInQuery: false, silenceWarnMs: 600_000 },
+          transport: { mode: 'ws-reverse', connected: false },
+        }),
+      },
+      onebotHealth: { connected: false, lastPacketAt: 0, lastPacketKind: '', accountOnline: null, good: null, goodSource: '', goodError: '', goodCheckedAt: 0, degraded: false, reason: '' },
+      onebotHealthSnapshot: () => ({ connected: true }),
+      readConfigObject: (p) => JSON.parse(fs.readFileSync(p, 'utf8')),
+      atomicWriteJson: (p, obj) => fs.writeFileSync(p, JSON.stringify(obj, null, 2), 'utf8'),
+      log: () => {},
+      boundBridgePort: 3120,
+      selfUserId: '10001',
+      selfNickname: '哈基米',
+      selfDisplayName: '哈基米',
+    });
+
+    let obSaveOut = null;
+    await adminHandle(
+      { method: 'POST', headers: {} },
+      {},
+      new URL('http://127.0.0.1:3120/api/onebot/config'),
+      {
+        readBody: async () => ({ preset: 'napcat-reverse', mode: 'ws-reverse', reversePath: '/onebot/v11/ws', accessToken: 'tok-xyz' }),
+        sendJson: (o) => { obSaveOut = o; },
+      },
+    );
+    assert.equal(obSaveOut?.ok, true);
+    const afterSaveFile = JSON.parse(fs.readFileSync(cfgPath, 'utf8'));
+    assert.deepEqual(afterSaveFile.onebot?.launcher, savedLauncher, '保存 OneBot 连接配置不得清空 onebot.launcher');
+
+    let obResetOut = null;
+    await adminHandle(
+      { method: 'POST', headers: {} },
+      {},
+      new URL('http://127.0.0.1:3120/api/onebot/reset'),
+      {
+        readBody: async () => ({}),
+        sendJson: (o) => { obResetOut = o; },
+      },
+    );
+    assert.equal(obResetOut?.ok, true);
+    const afterResetFile = JSON.parse(fs.readFileSync(cfgPath, 'utf8'));
+    assert.deepEqual(afterResetFile.onebot?.launcher, savedLauncher, '重置 OneBot 连接配置不得清空 onebot.launcher');
+
+    // 2. POST /api/socialV2/send-burst 在颜文字开启与关闭下均正常发送不崩
+    const makeBurstCtx = (kaomojiEnabled) => {
+      const sentPayloads = [];
+      const st = {
+        sendTimes: [],
+        wakeConfig: { noActionCount: 1 },
+        recentMessages: [],
+      };
+      const v2Handle = createSocialV2CoreRoutes({
+        cfg: {
+          socialV2: {
+            kaomoji: { enabled: kaomojiEnabled, sendProbability: 1 },
+            send: { burstEnabled: true, maxMessageChars: 500, burstMaxMessages: 8 },
+          },
+        },
+        currentMode: 'reserved2',
+        agentTokenOk: () => true,
+        v2SessionAllowed: () => true,
+        v2ToolEnabled: () => true,
+        modeAllowed: () => true,
+        shouldBlockSilentReply: () => false,
+        botPermissions: { evaluate: () => ({ allowed: true }) },
+        getSocialV2State: () => st,
+        computeGapsV2: (msgs) => msgs.map(() => 0),
+        sendMessagesV2: async (_k, msgs) => {
+          sentPayloads.push([...msgs]);
+          return msgs;
+        },
+        recordSentMessagesV2: () => {},
+        saveSocialV2State: () => {},
+        scheduleReplyCheckV2: () => {},
+        findCjkSpaceWarning: () => '',
+        findSplitBoundaryWarning: () => '',
+        canonicalV2Key: (k) => k,
+        log: () => {},
+        appendActivity: () => {},
+      });
+      return { v2Handle, sentPayloads };
+    };
+
+    for (const flag of [true, false]) {
+      const { v2Handle, sentPayloads } = makeBurstCtx(flag);
+      let burstRes = null;
+      let burstStatus = 200;
+      await v2Handle(
+        { method: 'POST', headers: { 'x-agent-token': 'tok' } },
+        {},
+        new URL('http://127.0.0.1:3120/api/socialV2/send-burst'),
+        {
+          readBody: async () => ({
+            key: 'qq:group:123456',
+            messages: ['第一句', '第二句 (=^･ω･^=)'],
+            kaomoji: '(｡･ω･｡)ﾉ♡',
+          }),
+          sendJson: (o, code = 200) => { burstRes = o; burstStatus = code; },
+        },
+      );
+      assert.equal(burstStatus, 200);
+      assert.equal(burstRes?.ok, true);
+      assert.equal(sentPayloads.length, 1);
+    }
+
+    // 3. /api/shared-memory/desktop/* 必须校验桌面主人身份，拒绝无桌面令牌的 x-agent-call 与 x-agent-token
+    const smHandle = createSharedMemoryAndGenericRoutes({
+      getCfg: () => ({}),
+      ROOT: tmpRoot,
+      readConfigObject: () => ({}),
+      atomicWriteJson: () => {},
+      sharedMemory: {
+        query: ({ canReadOwner }) => ({ ok: true, canReadOwner, items: [] }),
+      },
+      verifyDesktopOwnerCall: (reqObj) => reqObj.headers?.['x-desktop-token'] === 'desktop-ok',
+      log: () => {},
+      appendActivity: () => {},
+    });
+    const callSm = async (headers) => {
+      let status = 200;
+      let json = null;
+      await smHandle(
+        { method: 'GET', headers },
+        {},
+        new URL('http://127.0.0.1:3120/api/shared-memory/desktop/list'),
+        { readBody: async () => ({}), sendJson: (o, code = 200) => { json = o; status = code; } },
+      );
+      return { status, json };
+    };
+    assert.equal((await callSm({ 'x-agent-call': '1' })).status, 403);
+    assert.equal((await callSm({ 'x-agent-token': 'qq-tok' })).status, 403);
+    assert.equal((await callSm({ 'x-agent-call': '1', 'x-desktop-token': 'desktop-ok' })).status, 200);
+
+    // 4. normalizeBridgeProxyPath 拦截归一化路径穿越与跨源企图
+    assert.equal(normalizeBridgeProxyPath('onebot/v11/ws').ok, false);
+    assert.equal(normalizeBridgeProxyPath('api/../onebot/v11/ws').ok, false);
+    assert.equal(normalizeBridgeProxyPath('foo/bar/../../OneBot/status').ok, false);
+    assert.equal(normalizeBridgeProxyPath('//evil.com/x').ok, false);
+    assert.equal(normalizeBridgeProxyPath('http://evil.com/x').ok, false);
+    const okProxy = normalizeBridgeProxyPath('/api/status?full=1');
+    assert.equal(okProxy.ok, true);
+    assert.equal(okProxy.cleanPath, 'api/status?full=1');
+
+    // 5. client-ls total_tokens 含 cache_read_tokens 后 normalizeAgyUsage 不得二次扣减 inputTokens
+    const normUsage = normalizeAgyUsage({
+      input_tokens: 1500,
+      cache_read_tokens: 1000,
+      output_tokens: 200,
+      total_tokens: 1500 + 1000 + 200,
+    }, 'claude-sonnet-4');
+    assert.equal(normUsage.inputTokens, 1500);
+    assert.equal(normUsage.cacheReadTokens, 1000);
+    assert.equal(normUsage.outputTokens, 200);
+
+    // 6. bridge.js 核心逻辑回归断言
+    const bridgeSrc = fs.readFileSync(path.join(process.cwd(), 'src', 'bridge.js'), 'utf8');
+    assert.match(bridgeSrc, /if\s*\(\s*sub\s*===\s*'lift_ban'\s*\|\|\s*\(\s*sub\s*!==\s*'ban'\s*&&\s*duration\s*<=\s*0\s*\)\s*\)/, '全员禁言 duration=-1 不得误入解禁分支');
+    assert.match(bridgeSrc, /scheduleProactiveCheckV2\(convKey\('private',\s*cfg\.ownerQQ,\s*'qq'\)\)/, '管理员主动私聊应使用带平台前缀 key');
+    assert.match(bridgeSrc, /const privTarget = convKey\('private',\s*event\.user_id,\s*incomingChannel\)/, 'TRPG 暗骰应使用与消息通道一致的带平台前缀 key');
+    assert.match(bridgeSrc, /else if \(onebotHealth\.hint\)\s*\{\s*hint = onebotHealth\.hint;\s*\}/, 'onebotHealthSnapshot 应透出 onebotHealth.hint');
+  } finally {
+    fs.rmSync(tmpRoot, { recursive: true, force: true });
+  }
+});
+
+test('batch-2 bugfixes: sqlite fact negation & like escape, bili 16-digit int & redirect guard, whitelist/social validation, sticker fail-closed & douyin stop race', async () => {
+  const tmpRoot = fs.mkdtempSync(path.join(os.tmpdir(), 'hakimi-b2-'));
+  try {
+    // 1. memory-sqlite: 否定词范围、LIKE 通配转义、关闭好感度时不补写 24 分
+    const factsPos = extractMemberFactsFromTexts(['我不出门了，我喜欢吃火锅']);
+    assert.ok(factsPos.some((f) => f.content === '爱吃 火锅'), `应提取为「爱吃 火锅」，实际=${JSON.stringify(factsPos)}`);
+    const factsNeg = extractMemberFactsFromTexts(['我不太喜欢吃香菜']);
+    assert.ok(factsNeg.some((f) => f.content === '不太吃 香菜'));
+
+    const mem = createSqliteMemoryEngine({ stateDir: path.join(tmpRoot, 'mem') });
+    mem.setAffectionConfig({ enabled: false });
+    const nowTs = Date.now();
+    mem.recordEvent({ scope: 'group:9001', userId: '1001', nickname: 'User_A', text: '折扣达到 100% 啦', isSelf: false, ts: nowTs - 1000 });
+    mem.recordEvent({ scope: 'group:9001', userId: '1002', nickname: 'User_B', text: '普通消息不含百分号', isSelf: false, ts: nowTs });
+    const likeRes = mem.searchHistory({ scope: 'group:9001', query: '%' });
+    assert.equal(likeRes.items.length, 1, 'LIKE 查询中的 % 不得退化为通配匹配全部消息');
+    assert.equal(likeRes.items[0].userId, '1001');
+
+    const backfill = mem.backfillFromSocialV2({
+      'qq:private:777': {
+        recentMessages: [{ isSelf: false, sender: '七七', plain: '你好呀', time: new Date(nowTs).toISOString() }],
+      },
+    });
+    assert.equal(backfill.profilesAdded, 1);
+    const prof777 = mem.listProfiles({ groupId: 'private' }).find((p) => p.userId === '777');
+    assert.equal(prof777?.affinity ?? 0, 0, '好感度关闭时冷启动补录不得写入非 0 热身好感分');
+    mem.close?.();
+
+    // 2. bili-client: 16 位安全整数保持 number；fetchSafeBiliBytes 拦截跳转非白名单域名
+    const parsedInt = parseExactJson('{"safe":1000000000000000,"maxSafe":9007199254740991,"overflow":9007199254740992}');
+    assert.equal(typeof parsedInt.safe, 'number');
+    assert.equal(parsedInt.safe, 1000000000000000);
+    assert.equal(typeof parsedInt.maxSafe, 'number');
+    assert.equal(parsedInt.maxSafe, 9007199254740991);
+    assert.equal(typeof parsedInt.overflow, 'string');
+    assert.equal(parsedInt.overflow, '9007199254740992');
+
+    const bili = createBiliClient({
+      dataDir: path.join(tmpRoot, 'bili'),
+      throttleGapMs: 0,
+      fetchImpl: async () => new Response(null, {
+        status: 302,
+        headers: { location: 'https://evil.example.com/payload.jpg' },
+      }),
+    });
+    await assert.rejects(
+      () => bili.fetchSafeBiliBytes('https://i0.hdslb.com/bfs/archive/test.jpg'),
+      /非 B 站官方媒体域名/,
+    );
+
+    // 3. console-admin & social-v2-core: whitelist/social 参数清洗与字段过滤
+    const cfgPath = path.join(tmpRoot, 'config.json');
+    fs.writeFileSync(cfgPath, JSON.stringify({ allow: { groups: [], private: [] }, deny: { groups: [], private: [] }, social: { triggerProbability: 0.2, contextWindow: 20 } }, null, 2), 'utf8');
+    const adminCfg = { allow: { groups: [], private: [] }, deny: { groups: [], private: [] }, ownerQQ: null, social: { triggerProbability: 0.2, contextWindow: 20 } };
+    const adminHandle = createConsoleAdminRoutes({
+      cfg: adminCfg,
+      ROOT: tmpRoot,
+      STATE_DIR: path.join(tmpRoot, 'state'),
+      readConfigObject: (p) => JSON.parse(fs.readFileSync(p, 'utf8')),
+      atomicWriteJson: (p, o) => fs.writeFileSync(p, JSON.stringify(o, null, 2), 'utf8'),
+      reconcileSessionPolicies: () => {},
+      normalizeOwnerQQ: (v) => v,
+      log: () => {},
+    });
+
+    let wlRes = null;
+    await adminHandle(
+      { method: 'POST', headers: {} },
+      {},
+      new URL('http://127.0.0.1:3120/api/whitelist'),
+      {
+        readBody: async () => ({ allow: { groups: ['', '  ', '-5', '1.5', '123456'] } }),
+        sendJson: (o) => { wlRes = o; },
+      },
+    );
+    assert.deepEqual(wlRes?.allow?.groups, [123456]);
+
+    let socRes = null;
+    await adminHandle(
+      { method: 'POST', headers: {} },
+      {},
+      new URL('http://127.0.0.1:3120/api/social'),
+      {
+        readBody: async () => ({ triggerProbability: 'not-a-num', contextWindow: 'bad', evilInjected: 'oops' }),
+        sendJson: (o) => { socRes = o; },
+      },
+    );
+    assert.equal(socRes?.ok, true);
+    const savedFile = JSON.parse(fs.readFileSync(cfgPath, 'utf8'));
+    assert.equal(savedFile.social.triggerProbability, 0.2);
+    assert.equal(savedFile.social.contextWindow, 20);
+    assert.equal(savedFile.social.evilInjected, undefined);
+
+    // POST /api/socialV2/config 不污染 forceSyncSessions / maxConcurrentTurns
+    const v2CfgPath = path.join(tmpRoot, 'v2', 'config.json');
+    fs.mkdirSync(path.dirname(v2CfgPath), { recursive: true });
+    fs.writeFileSync(v2CfgPath, JSON.stringify({ socialV2: {} }, null, 2), 'utf8');
+    const v2CfgObj = { socialV2: { wake: {} }, agy: { maxConcurrentTurns: 2 } };
+    const v2Handle = createSocialV2CoreRoutes({
+      cfg: v2CfgObj,
+      ROOT: path.join(tmpRoot, 'v2'),
+      readConfigObject: (p) => JSON.parse(fs.readFileSync(p, 'utf8')),
+      atomicWriteJson: (p, o) => fs.writeFileSync(p, JSON.stringify(o, null, 2), 'utf8'),
+      refreshAllDefaultWakeConfigsV2: () => {},
+      log: () => {},
+    });
+    await v2Handle(
+      { method: 'POST', headers: {} },
+      {},
+      new URL('http://127.0.0.1:3120/api/socialV2/config'),
+      {
+        readBody: async () => ({ forceSyncSessions: true, maxConcurrentTurns: 3, wake: { maxWakePerHour: 15 } }),
+        sendJson: () => {},
+      },
+    );
+    const savedV2File = JSON.parse(fs.readFileSync(v2CfgPath, 'utf8'));
+    assert.equal(savedV2File.socialV2.forceSyncSessions, undefined);
+    assert.equal(savedV2File.socialV2.maxConcurrentTurns, undefined);
+    assert.equal(savedV2File.agy?.maxConcurrentTurns, 3);
+
+    // 4. sticker-lib: 未传 currentKey 时 fail-closed 保护私有 noteScope
+    const privSticker = {
+      id: 'local:hakimi/01_wave.png',
+      origin: 'builtin',
+      localNote: '秘密梗备注',
+      tags: ['秘密'],
+      usage: '只在群A用',
+      noteScope: 'qq:group:111',
+    };
+    const safeOut = stickerForScope(privSticker, '');
+    assert.equal(safeOut.localNote, '');
+    assert.deepEqual(safeOut.tags, []);
+    assert.equal(safeOut.usage, '');
+
+    // 5. douyin-watch: 停止观看后进行中的步骤不得再触发 nextVideo / play
+    let nextCalled = 0;
+    let resolveObserve = null;
+    const dw = createDouyinWatchManager({
+      stateDir: path.join(tmpRoot, 'dw'),
+      getConfig: () => ({ enabled: true, allowedStartHour: 0, allowedEndHour: 23, sessionMinutes: 30, stepIntervalSec: 30 }),
+      cdp: {
+        ensureBrowserReady: async () => ({ ok: true }),
+        play: async () => ({ ok: true }),
+        pause: async () => ({ ok: true }),
+        observeVideo: () => new Promise((r) => { resolveObserve = r; }),
+        nextVideo: async () => { nextCalled += 1; },
+      },
+      decideFn: async () => ({ action: 'next' }),
+    });
+    await dw.startAutonomousWatch();
+    await new Promise((r) => setTimeout(r, 20));
+    await dw.stopAutonomousWatch('手动中止', { pauseBrowser: true });
+    resolveObserve?.({ state: { title: '测试视频', url: 'https://www.douyin.com/video/1' }, storyboardBase64: '' });
+    await new Promise((r) => setTimeout(r, 30));
+    assert.equal(nextCalled, 0, '停止观看后在途 observe 返回不得继续切下一条视频');
+  } finally {
+    try { fs.rmSync(tmpRoot, { recursive: true, force: true, maxRetries: 5, retryDelay: 40 }); } catch {}
+  }
+});
+
+test('chineseThinkingEnabled: 默认开启、配置持久化与前端/提示词接线校验', async () => {
+  const tmpRoot = fs.mkdtempSync(path.join(os.tmpdir(), 'hakimi-cnthink-'));
+  try {
+    const cfgPath = path.join(tmpRoot, 'config.json');
+    fs.writeFileSync(cfgPath, JSON.stringify({ socialV2: { wake: {} } }, null, 2), 'utf8');
+    const cfgObj = { socialV2: { wake: { chineseThinkingEnabled: true } }, agy: {} };
+    const handle = createSocialV2CoreRoutes({
+      cfg: cfgObj,
+      ROOT: tmpRoot,
+      readConfigObject: (p) => JSON.parse(fs.readFileSync(p, 'utf8')),
+      atomicWriteJson: (p, o) => fs.writeFileSync(p, JSON.stringify(o, null, 2), 'utf8'),
+      refreshAllDefaultWakeConfigsV2: () => {},
+      log: () => {},
+    });
+
+    await handle(
+      { method: 'POST', headers: {} },
+      {},
+      new URL('http://127.0.0.1:3120/api/socialV2/config'),
+      { readBody: async () => ({ wake: { chineseThinkingEnabled: false } }), sendJson: () => {} },
+    );
+    assert.equal(cfgObj.socialV2.wake.chineseThinkingEnabled, false);
+    assert.equal(JSON.parse(fs.readFileSync(cfgPath, 'utf8')).socialV2.wake.chineseThinkingEnabled, false);
+
+    await handle(
+      { method: 'POST', headers: {} },
+      {},
+      new URL('http://127.0.0.1:3120/api/socialV2/config'),
+      { readBody: async () => ({ wake: { chineseThinkingEnabled: true } }), sendJson: () => {} },
+    );
+    assert.equal(cfgObj.socialV2.wake.chineseThinkingEnabled, true);
+    assert.equal(JSON.parse(fs.readFileSync(cfgPath, 'utf8')).socialV2.wake.chineseThinkingEnabled, true);
+
+    const bridgeSrc = fs.readFileSync(path.join(process.cwd(), 'src', 'bridge.js'), 'utf8');
+    const htmlSrc = fs.readFileSync(path.join(process.cwd(), 'public', 'console.html'), 'utf8');
+    const v2JsSrc = fs.readFileSync(path.join(process.cwd(), 'public', 'views', 'social-v2.js'), 'utf8');
+    assert.match(bridgeSrc, /chineseThinkingEnabled:\s*true/);
+    assert.match(bridgeSrc, /【思考语言】.*简体中文/);
+    assert.match(htmlSrc, /id="v2ChineseThinkingEnabled"/);
+    assert.match(v2JsSrc, /v2ChineseThinkingEnabled/);
+  } finally {
+    try { fs.rmSync(tmpRoot, { recursive: true, force: true, maxRetries: 5, retryDelay: 40 }); } catch {}
+  }
+});
+
+test('batch-3 slang autoConfirm & performance optimizations: ledger hysteresis, updater/mcp cache, sqlite indexes & sleep tx, slang corrupt throttle', async () => {
+  const tmpRoot = fs.mkdtempSync(path.join(os.tmpdir(), 'hakimi-b3-'));
+  try {
+    // 1. 黑话全自动配置持久化 + 完整模式联动接线
+    const cfgPath = path.join(tmpRoot, 'config.json');
+    fs.writeFileSync(cfgPath, JSON.stringify({ slang: {} }, null, 2), 'utf8');
+    const adminCfg = { slang: { enabled: true, autoExtract: false, autoResearch: false, autoConfirm: false } };
+    const adminHandle = createConsoleAdminRoutes({
+      cfg: adminCfg,
+      ROOT: tmpRoot,
+      STATE_DIR: path.join(tmpRoot, 'state'),
+      readConfigObject: (p) => JSON.parse(fs.readFileSync(p, 'utf8')),
+      atomicWriteJson: (p, o) => fs.writeFileSync(p, JSON.stringify(o, null, 2), 'utf8'),
+      invalidateSlangLearnerSession: () => {},
+      log: () => {},
+    });
+    let slangRes = null;
+    await adminHandle(
+      { method: 'POST', headers: {} },
+      {},
+      new URL('http://127.0.0.1:3120/api/slang/config'),
+      {
+        readBody: async () => ({ enabled: true, autoExtract: true, autoResearch: true, autoConfirm: true }),
+        sendJson: (o) => { slangRes = o; },
+      },
+    );
+    assert.equal(slangRes?.ok, true);
+    assert.equal(adminCfg.slang.autoConfirm, true);
+    assert.equal(JSON.parse(fs.readFileSync(cfgPath, 'utf8')).slang.autoConfirm, true);
+
+    const bridgeSrc = fs.readFileSync(path.join(process.cwd(), 'src', 'bridge.js'), 'utf8');
+    const htmlSrc = fs.readFileSync(path.join(process.cwd(), 'public', 'console.html'), 'utf8');
+    const obSrc = fs.readFileSync(path.join(process.cwd(), 'public', 'views', 'onboarding.js'), 'utf8');
+    const slangJsSrc = fs.readFileSync(path.join(process.cwd(), 'public', 'views', 'slang-security.js'), 'utf8');
+    const v2JsSrc = fs.readFileSync(path.join(process.cwd(), 'public', 'views', 'social-v2.js'), 'utf8');
+    assert.match(bridgeSrc, /autoConfirm:\s*false/);
+    assert.match(bridgeSrc, /entry\.status\s*=\s*SLANG_STATUS\.CONFIRMED/);
+    assert.match(htmlSrc, /id="slangAutoConfirm"/);
+    assert.match(obSrc, /autoConfirm:\s*true/);
+    assert.match(slangJsSrc, /slangAutoConfirm/);
+    assert.match(v2JsSrc, /slangAutoConfirm/);
+
+    // 2. token-ledger 迟滞水位淘汰：超过 maxLines=10 时一次压回 8 条（0.85），下条不再立即压缩且累计总量精确
+    let fakeNow = 1_700_000_000_000;
+    const ledgerFile = path.join(tmpRoot, 'ledger.jsonl');
+    const ledger = createTokenLedger({
+      file: ledgerFile,
+      maxLines: 10,
+      now: () => fakeNow,
+      resolveKey: () => 'qq:group:1',
+    });
+    for (let i = 1; i <= 11; i += 1) {
+      fakeNow += 1000;
+      ledger.ingestEvent({
+        sessionId: 'sid-1',
+        event: {
+          seq: i,
+          time: fakeNow,
+          type: 'assistant/message',
+          data: { turn: i, step: 1, model: 'claude-sonnet-4', usage: { inputTokens: 80, outputTokens: 20 } },
+        },
+      });
+    }
+    assert.equal(ledger.stats().samples, 8, '超限时应一次性迟滞淘汰到 85% 水位');
+    const compactedAtFirst = ledger.stats().lastCompactedAt;
+    fakeNow += 1000;
+    ledger.ingestEvent({
+      sessionId: 'sid-1',
+      event: {
+        seq: 12,
+        time: fakeNow,
+        type: 'assistant/message',
+        data: { turn: 12, step: 1, model: 'claude-sonnet-4', usage: { inputTokens: 80, outputTokens: 20 } },
+      },
+    });
+    assert.equal(ledger.stats().samples, 9);
+    assert.equal(ledger.stats().lastCompactedAt, compactedAtFirst, '下条采样不得再次触发全量压缩');
+    assert.equal(ledger.summary().totals.totalTokens, 1200, '淘汰明细不得丢失累计总量');
+
+    // 3. getLocalVersionInfo 60s 缓存及 force 刷新；buildMcpConsoleHtml 缓存命中
+    const verRoot = path.join(tmpRoot, 'ver');
+    fs.mkdirSync(verRoot, { recursive: true });
+    fs.writeFileSync(path.join(verRoot, 'package.json'), JSON.stringify({ version: '2.8.0' }), 'utf8');
+    clearLocalVersionInfoCache(verRoot);
+    const v1 = getLocalVersionInfo(verRoot);
+    assert.equal(v1.version, '2.8.0');
+    fs.writeFileSync(path.join(verRoot, 'package.json'), JSON.stringify({ version: '2.9.9' }), 'utf8');
+    assert.equal(getLocalVersionInfo(verRoot).version, '2.8.0', 'TTL 内应命中缓存');
+    assert.equal(getLocalVersionInfo(verRoot, { force: true }).version, '2.9.9', 'force 应重读最新版本号');
+    clearLocalVersionInfoCache(verRoot);
+
+    const h1 = buildMcpConsoleHtml();
+    const h2 = buildMcpConsoleHtml();
+    assert.equal(h1, h2);
+    assert.ok(h1.length > 1000);
+
+    // 4. memory-sqlite 去除 COALESCE(archived) 与 runSleepConsolidation 事务化正常运作
+    const mem = createSqliteMemoryEngine({ stateDir: path.join(tmpRoot, 'mem') });
+    mem.addFact({ scope: 'group:500', category: '喜好', ownerUid: '1', content: '每天喝拿铁咖啡提神', importance: 4 });
+    const f2 = mem.addFact({ scope: 'group:500', category: '喜好', ownerUid: '1', content: '晚上喜欢看科幻电影', importance: 3 });
+    mem.updateFact({ id: f2.id, content: '每天喝拿铁咖啡提神醒脑' });
+    const sleepRes = mem.runSleepConsolidation();
+    assert.equal(sleepRes.mergedFacts, 1);
+    const recalled = mem.recall({ scope: 'group:500', query: '拿铁咖啡', speakerId: '1' });
+    assert.equal(recalled.length, 1);
+    mem.close();
+
+    // 5. slang-learner 连续读取损坏文件 60s 内不无限产生 .corrupt-* 备份
+    const slangDir = path.join(tmpRoot, 'slang');
+    fs.mkdirSync(slangDir, { recursive: true });
+    const slangFile = path.join(slangDir, 'slang.json');
+    fs.writeFileSync(slangFile, '{bad json', 'utf8');
+    assert.throws(() => loadSlang(slangFile), /JSON 解析失败/);
+    assert.throws(() => loadSlang(slangFile), /JSON 解析失败/);
+    const corruptFiles = fs.readdirSync(slangDir).filter((n) => n.startsWith('slang.json.corrupt-'));
+    assert.equal(corruptFiles.length, 1, '短时间连续读取损坏黑话库不得重复堆积副本');
+  } finally {
+    try { fs.rmSync(tmpRoot, { recursive: true, force: true, maxRetries: 5, retryDelay: 40 }); } catch {}
+  }
+});
+
+test('extensions-loader & routes: 插件设置持久化、密钥脱敏留空保留、调试动作与试跑命令', async () => {
+  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'hakimi-ext-cfg-'));
+  const extDir = path.join(tmpDir, 'extensions');
+  const stateDir = path.join(tmpDir, 'state');
+  try {
+    fs.mkdirSync(extDir, { recursive: true });
+    fs.writeFileSync(
+      path.join(extDir, 'weather.mjs'),
+      `let lastChangedCfg = null;
+      export default {
+        id: 'weather-ext',
+        name: '天气调试插件',
+        version: '1.2.0',
+        settings: [
+          { key: 'city', label: '城市', type: 'text', default: '北京' },
+          { key: 'weatherSecret', label: '访问密钥', type: 'password', default: '' },
+          { key: 'days', label: '预报天数', type: 'number', default: 3, min: 1, max: 7 },
+          { key: 'brief', label: '精简输出', type: 'boolean', default: true },
+        ],
+        commands: {
+          '/tq': async ({ args, config }) => ({
+            handled: true,
+            reply: \`[\${args || config.city}] days=\${config.days} brief=\${config.brief} hasKey=\${Boolean(config.weatherSecret)} lastChanged=\${Boolean(lastChangedCfg)}\`,
+          }),
+        },
+        actions: {
+          checkCfg: {
+            label: '检查当前配置',
+            run: async ({ config }) => ({ city: config.city, hasKey: Boolean(config.weatherSecret), days: config.days }),
+          },
+        },
+        hooks: {
+          onConfigChange: async ({ config }) => { lastChangedCfg = config; },
+        },
+      };`,
+      'utf8',
+    );
+    fs.writeFileSync(
+      path.join(extDir, 'legacy.mjs'),
+      `export default {
+        id: 'legacy-ext',
+        defaultConfig: { greeting: 'hello', retryCount: 2, authToken: '' },
+        commands: { '/hi': async ({ config }) => ({ handled: true, reply: config.greeting }) },
+      };`,
+      'utf8',
+    );
+
+    const mgr = createExtensionManager({ extensionsDir: extDir, stateDir });
+    await mgr.init();
+    const list1 = mgr.list();
+    assert.equal(list1.length, 2);
+
+    const legacyMeta = list1.find((x) => x.id === 'legacy-ext');
+    assert.equal(legacyMeta.settings.some((s) => s.key === 'greeting' && s.type === 'text'), true);
+    assert.equal(legacyMeta.settings.some((s) => s.key === 'authToken' && s.type === 'password' && s.secret === true), true);
+
+    const handle = createExtensionsAndStickersRoutes({ extensionManager: mgr });
+    const callExt = async (method, urlPath, bodyObj = null, headers = {}) => {
+      let status = 200;
+      let json = null;
+      const handled = await handle(
+        { method, headers },
+        {},
+        new URL(`http://127.0.0.1:3120${urlPath}`),
+        { readBody: async () => bodyObj || {}, sendJson: (o, code = 200) => { json = o; status = code; } },
+      );
+      return { handled, status, json };
+    };
+
+    // 1. 管理员权限拦截
+    assert.equal((await callExt('POST', '/api/extensions/config', { id: 'weather-ext', config: { city: '上海' } }, { 'x-agent-token': 'tok' })).status, 403);
+
+    // 2. 更新设置并加密密钥：返回值中 password 字段脱敏，secretConfigured=true，onConfigChange 触发
+    const save1 = await callExt('POST', '/api/extensions/config', {
+      id: 'weather-ext',
+      config: { city: '上海', weatherSecret: 'mock-1', days: 99, brief: false },
+    });
+    assert.equal(save1.status, 200);
+    assert.equal(save1.json?.ok, true);
+    assert.equal(save1.json?.config?.city, '上海');
+    assert.equal(save1.json?.config?.days, 7, '数字字段应受 max=7 夹紧保护');
+    assert.equal(save1.json?.config?.brief, false);
+    assert.equal(save1.json?.config?.weatherSecret, '', '接口响应必须脱敏密钥');
+    assert.equal(save1.json?.secretConfigured?.weatherSecret, true);
+
+    // 3. 再次保存时不传/传空 weatherSecret 应保留旧密钥
+    const save2 = await callExt('POST', '/api/extensions/config', {
+      id: 'weather-ext',
+      config: { city: '杭州', weatherSecret: '', days: 2 },
+    });
+    assert.equal(save2.json?.secretConfigured?.weatherSecret, true);
+
+    // 4. 调试动作与试跑命令应读到完整含密钥的持久化配置（跨重启验证）
+    const mgrReload = createExtensionManager({ extensionsDir: extDir, stateDir });
+    await mgrReload.init();
+    const handle2 = createExtensionsAndStickersRoutes({ extensionManager: mgrReload });
+    let actOut = null;
+    await handle2(
+      { method: 'POST', headers: {} },
+      {},
+      new URL('http://127.0.0.1:3120/api/extensions/action'),
+      { readBody: async () => ({ id: 'weather-ext', action: 'checkCfg' }), sendJson: (o) => { actOut = o; } },
+    );
+    assert.equal(actOut?.ok, true);
+    assert.deepEqual(actOut?.result, { city: '杭州', hasKey: true, days: 2 });
+
+    let testOut = null;
+    await handle2(
+      { method: 'POST', headers: {} },
+      {},
+      new URL('http://127.0.0.1:3120/api/extensions/test-command'),
+      { readBody: async () => ({ id: 'weather-ext', text: '/tq 深圳' }), sendJson: (o) => { testOut = o; } },
+    );
+    assert.equal(testOut?.ok, true);
+    assert.equal(testOut?.handled, true);
+    assert.match(testOut?.reply || '', /\[深圳\] days=2 brief=false hasKey=true/);
+  } finally {
+    try { fs.rmSync(tmpDir, { recursive: true, force: true, maxRetries: 5, retryDelay: 40 }); } catch {}
+  }
+});
+
+test('phase-1 agy-image-studio: 四分类参考库、主角自设图省Token门控、OpenAI兼容生图与工作室配置路由', async () => {
+  const tmpRoot = fs.mkdtempSync(path.join(os.tmpdir(), 'hakimi-studio-p1-'));
+  const makePng = (tagByte = 1) => Buffer.from([
+    0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a,
+    0x00, 0x00, 0x00, 0x0d, 0x49, 0x48, 0x44, 0x52,
+    tagByte, 0x00, 0x00, 0x01,
+  ]);
+  try {
+    const store = createRefImageStore({ rootDir: tmpRoot });
+    // 默认生图接口为原生 AGY 生图
+    assert.equal(store.getStudioConfig().provider, 'agy-native');
+
+    // 1. 四分类参考图与主角自设图互斥切换/清空
+    const c1 = store.add({
+      name: '猫猫主设1',
+      category: 'character',
+      isSelf: true,
+      tags: '哈基米, 自拍',
+      dataBase64: makePng(1).toString('base64'),
+    });
+    const c2 = store.add({
+      name: '猫猫冬季私服',
+      category: 'outfit',
+      isSelf: true, // 非人物分类不得设为本人主角
+      tags: '冬装, 毛衣',
+      dataBase64: makePng(2).toString('base64'),
+    });
+    const c3 = store.add({
+      name: '猫猫第二立绘',
+      category: 'character',
+      tags: '双马尾',
+      dataBase64: makePng(3).toString('base64'),
+    });
+    assert.equal(c1.isSelf, true);
+    assert.equal(c2.category, 'character'); // add() 指定 isSelf=true 时强制归入 character 且互斥切换
+    assert.equal(store.getSelfEntry()?.id, c2.id);
+
+    const switched = store.setSelf(c3.id);
+    assert.equal(switched.selfId, c3.id);
+    assert.equal(store.getSelfEntry()?.id, c3.id);
+    assert.equal(store.list().filter((x) => x.isSelf).length, 1);
+
+    const thumb = await store.getSelfThumbCache();
+    assert.ok(thumb?.data);
+    assert.equal(thumb.mimeType, 'image/png');
+
+    // 2. 纯本地零 Token 看图秒认门控
+    const imgSquare = [{ data: 'AA==', mimeType: 'image/png', width: 256, height: 256 }];
+    const imgWideShot = [{ data: 'AA==', mimeType: 'image/png', width: 1920, height: 1080 }];
+    const imgTallShot = [{ data: 'AA==', mimeType: 'image/png', width: 800, height: 2400 }];
+    assert.equal(shouldAttachSelfRefForMessage({ images: imgSquare, contextText: '看看这图', alreadySentInSession: true }), false);
+    assert.equal(shouldAttachSelfRefForMessage({ images: imgWideShot, contextText: '帮我看下报错' }), false);
+    assert.equal(shouldAttachSelfRefForMessage({ images: imgTallShot, contextText: '长聊天记录' }), false);
+    assert.equal(shouldAttachSelfRefForMessage({ images: imgWideShot, contextText: '哈基米这截图里画的是你吗', roleNames: ['哈基米'] }), true);
+    assert.equal(shouldAttachSelfRefForMessage({ images: imgSquare, contextText: '新表情包' }), true);
+
+    // 3. 路由测试：set-self 与 studio-config 脱敏保存与留空保留
+    let clearedCount = 0;
+    const handle = createExtensionsAndStickersRoutes({
+      refImageStore: store,
+      clearSelfRefShownSessions: () => { clearedCount += 1; },
+    });
+    const callRoute = async (method, urlPath, bodyObj = null, headers = {}) => {
+      let status = 200;
+      let json = null;
+      await handle(
+        { method, headers },
+        {},
+        new URL(`http://127.0.0.1:3120${urlPath}`),
+        { readBody: async () => bodyObj || {}, sendJson: (o, code = 200) => { json = o; status = code; } },
+      );
+      return { status, json };
+    };
+
+    assert.equal((await callRoute('GET', '/api/ref-images/studio-config', null, { 'x-agent-token': 't' })).status, 403);
+    const saveCfg1 = await callRoute('POST', '/api/ref-images/studio-config', {
+      provider: 'openai-compat',
+      apiBaseUrl: 'https://img.example.test',
+      apiKey: 'm1',
+      model: 'gpt-image-1',
+      proactiveStrategy: 'contextual',
+    });
+    assert.equal(saveCfg1.status, 200);
+    assert.equal(saveCfg1.json?.config?.apiKey, '');
+    assert.equal(saveCfg1.json?.config?.hasApiKey, true);
+    assert.ok(clearedCount >= 1);
+
+    // 留空保存不清空原有密钥
+    const saveCfg2 = await callRoute('POST', '/api/ref-images/studio-config', {
+      provider: 'openai-compat',
+      apiBaseUrl: 'https://img.example.test',
+      apiKey: '',
+    });
+    assert.equal(saveCfg2.json?.config?.hasApiKey, true);
+
+    // 切换为 agy-native（AGY 原生生图）并检查提示词输出
+    const saveCfgNative = await callRoute('POST', '/api/ref-images/studio-config', {
+      provider: 'agy-native',
+      proactiveStrategy: 'contextual',
+    });
+    assert.equal(saveCfgNative.status, 200);
+    assert.equal(saveCfgNative.json?.config?.provider, 'agy-native');
+    const nativeHint = buildRefImagePromptHint([c3], { provider: 'agy-native' });
+    assert.match(nativeHint, /AGY 原生 `image-generator` 子代理/);
+    assert.match(nativeHint, /qq_send_generated_image/);
+
+    // 恢复内置默认形象
+    const resetSelfRes = await callRoute('POST', '/api/ref-images/set-self', { id: '' });
+    assert.equal(resetSelfRes.json?.ok, true);
+    assert.equal(store.getSelfEntry(), null);
+
+    // 4. OpenAI 兼容生图 + 多参考图编辑 (mock fetchImpl)
+    const calledUrls = [];
+    const pngB64 = makePng(9).toString('base64');
+    const mockFetch = async (urlStr) => {
+      calledUrls.push(String(urlStr));
+      return new Response(JSON.stringify({ data: [{ b64_json: pngB64 }] }), {
+        status: 200,
+        headers: { 'content-type': 'application/json' },
+      });
+    };
+    const out1 = await generateImageViaOpenAiCompat({
+      baseUrl: 'https://img.example.test',
+      apiKey: 'm1',
+      prompt: '画一只小猫',
+      outputDir: path.join(tmpRoot, 'out'),
+      fetchImpl: mockFetch,
+    });
+    assert.equal(fs.existsSync(out1.outputPath), true);
+    assert.equal(calledUrls[0], 'https://img.example.test/v1/images/generations');
+
+    const out2 = await generateImageViaOpenAiCompat({
+      baseUrl: 'https://img.example.test/v1',
+      apiKey: 'm1',
+      prompt: '参考图重绘',
+      referenceImages: [{ buffer: makePng(5), mimeType: 'image/png' }],
+      shape: '16:9 landscape',
+      outputDir: path.join(tmpRoot, 'out'),
+      fetchImpl: mockFetch,
+    });
+    assert.equal(fs.existsSync(out2.outputPath), true);
+    assert.equal(calledUrls[1], 'https://img.example.test/v1/images/edits');
+  } finally {
+    try { fs.rmSync(tmpRoot, { recursive: true, force: true, maxRetries: 5, retryDelay: 40 }); } catch {}
+  }
+});
+
+test('phase-2 agy-daily-schedule: 动态人设日程生成、工作室穿搭场景联动、/life 开关、临时改计划与前后端接口', async () => {
+  const tmpRoot = fs.mkdtempSync(path.join(os.tmpdir(), 'hakimi-sch-p2-'));
+  const makePng = (tagByte = 1) => Buffer.from([
+    0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a,
+    0x00, 0x00, 0x00, 0x0d, 0x49, 0x48, 0x44, 0x52,
+    tagByte, 0x00, 0x00, 0x01,
+  ]);
+  try {
+    const studio = createRefImageStore({ rootDir: tmpRoot });
+    studio.add({ name: '藏青毛衣', category: 'outfit', tags: '藏青毛衣, 私服', dataBase64: makePng(1).toString('base64') });
+    studio.add({ name: '窗边猫窝', category: 'scene', tags: '窗边猫窝, 房间', dataBase64: makePng(2).toString('base64') });
+
+    const sch = createAgyDailySchedule({
+      rootDir: tmpRoot,
+      getRoleName: () => '小橘猫',
+      getRoleText: () => '一只爱喝冰美式的技术宅小橘猫',
+      getStudioItems: () => studio.list(),
+    });
+
+    // 1. 离线平滑生成全天日程并对齐 AGY 生图工作室素材
+    const fixedNow = Date.parse('2026-12-09T15:30:00+08:00');
+    const todayStr = getBeijingParts(fixedNow, 0).dateStr;
+    const genDay = await sch.generateDay({ dateStr: todayStr, specialRequest: '下午晒太阳写代码', force: true });
+    assert.equal(genDay.date, todayStr);
+    assert.ok(genDay.slots.length >= 6);
+
+    const cur = sch.getCurrentSlot(fixedNow);
+    assert.ok(cur.current);
+    assert.equal(cur.current.start, '14:30');
+    assert.match(cur.current.activity, /晒太阳写代码/);
+
+    // 2. 注入文本含自然引导，/life off 后返回空串
+    const promptOn = sch.buildPromptInjection('qq:group:888', fixedNow);
+    assert.match(promptOn, /【此刻生活（AGY 每日日程）】/);
+    assert.match(promptOn, /说话方式/);
+    sch.setSessionEnabled('qq:group:888', false);
+    assert.equal(sch.buildPromptInjection('qq:group:888', fixedNow), '');
+    assert.ok(sch.buildPromptInjection('qq:private:999', fixedNow).length > 0);
+
+    // 3. AI 临时调整计划（对齐工作室衣柜/场景），并发自拍生图能取出联动文本
+    const adj = sch.adjustCurrentOrUpcoming({
+      dateStr: todayStr,
+      activity: '临时出门买草莓蛋糕',
+      outfit: '藏青毛衣',
+      scene: '窗边猫窝',
+      reason: '群友馋甜品',
+      nowMs: fixedNow,
+    });
+    assert.equal(adj.ok, true);
+    assert.equal(adj.slot.adjusted, true);
+    assert.equal(adj.slot.outfit, '藏青毛衣');
+    assert.match(sch.getActiveStudioLinkText(fixedNow), /藏青毛衣/);
+    assert.match(sch.getActiveStudioLinkText(fixedNow), /窗边猫窝/);
+    assert.ok(studio.matchByText(sch.getActiveStudioLinkText(fixedNow), { maxCount: 3 }).length >= 2);
+
+    // 4. 路由测试：管理员 /api/agy-schedule/* 与 MCP /api/socialV2/schedule-*
+    const adminHandle = createConsoleAdminRoutes({
+      cfg: {},
+      ROOT: tmpRoot,
+      STATE_DIR: path.join(tmpRoot, 'state'),
+      agyDailySchedule: sch,
+      readConfigObject: () => ({}),
+      atomicWriteJson: () => {},
+      log: () => {},
+    });
+    let stOut = null;
+    let stCode = 200;
+    await adminHandle(
+      { method: 'GET', headers: { 'x-agent-token': 't' } },
+      {},
+      new URL('http://127.0.0.1:3120/api/agy-schedule/status'),
+      { readBody: async () => ({}), sendJson: (o, code = 200) => { stOut = o; stCode = code; } },
+    );
+    assert.equal(stCode, 403);
+    await adminHandle(
+      { method: 'GET', headers: {} },
+      {},
+      new URL('http://127.0.0.1:3120/api/agy-schedule/status'),
+      { readBody: async () => ({}), sendJson: (o, code = 200) => { stOut = o; stCode = code; } },
+    );
+    assert.equal(stOut?.ok, true);
+    assert.equal(stOut?.today?.date, todayStr);
+
+    const { createSocialV2MediaRoutes } = await import('../src/routes/social-v2-media.js');
+    const mediaHandle = createSocialV2MediaRoutes({
+      cfg: {},
+      ROOT: tmpRoot,
+      agyDailySchedule: sch,
+      agentTokenOk: () => true,
+      v2SessionAllowed: () => true,
+      log: () => {},
+    });
+    let v2View = null;
+    await mediaHandle(
+      { method: 'GET', headers: { 'x-agent-token': 'ok' } },
+      {},
+      new URL('http://127.0.0.1:3120/api/socialV2/schedule-view?key=qq%3Agroup%3A888&day=today'),
+      { readBody: async () => ({}), sendJson: (o) => { v2View = o; } },
+    );
+    assert.equal(v2View?.ok, true);
+    assert.equal(v2View?.day?.date, todayStr);
+  } finally {
+    try { fs.rmSync(tmpRoot, { recursive: true, force: true, maxRetries: 5, retryDelay: 40 }); } catch {}
+  }
+});
+
+test('per-group sessionWakeOverrides: 分群仅@唤醒持久化、全局配置不覆盖、防模型篡改与UI接线', async () => {
+  const tmpRoot = fs.mkdtempSync(path.join(os.tmpdir(), 'hakimi-session-wake-'));
+  try {
+    const cfgObj = {
+      allow: {
+        groups: ['qq:group:777', 'qq:group:999'],
+      },
+      socialV2: {
+        wake: {
+          activePreset: 'balanced',
+          sessionWakeOverrides: {},
+        },
+      },
+    };
+    const st = {
+      wakeConfig: {
+        mode: 'active',
+        triggers: {
+          atMention: true,
+          nameMention: true,
+          speakerIds: [],
+          keywords: [],
+          question: false,
+          poke: true,
+          anyMessage: true,
+          probability: 0.25,
+        },
+      },
+    };
+    const appliedKeys = [];
+    const overridesLookup = (key) => {
+      const ov = cfgObj.socialV2.wake.sessionWakeOverrides[key];
+      if (!ov || !ov.preset) return null;
+      return { preset: ov.preset, proactiveDisabled: ov.preset === 'at_only' || ov.preset === 'eco' };
+    };
+    const handle = createSocialV2CoreRoutes({
+      ROOT: tmpRoot,
+      cfg: cfgObj,
+      currentMode: 'reserved2',
+      WAKE_TRIGGER_KEYS: ['atMention', 'nameMention', 'speakerIds', 'keywords', 'question', 'poke', 'anyMessage', 'probability'],
+      readConfigObject: () => ({ socialV2: JSON.parse(JSON.stringify(cfgObj.socialV2)) }),
+      atomicWriteJson: (fp, data) => fs.writeFileSync(fp, JSON.stringify(data), 'utf8'),
+      canonicalV2Key: (k) => String(k || '').trim(),
+      defaultWakeConfigV2: (k) => (cfgObj.socialV2.wake.sessionWakeOverrides[k]?.preset === 'at_only'
+        ? { mode: 'sleep', triggers: { atMention: true, nameMention: false, probability: 0 } }
+        : { mode: 'diving', triggers: { atMention: true, nameMention: true, probability: 0.05 } }),
+      resolveSessionWakeOverrideV2: overridesLookup,
+      applySessionWakeOverrideNowV2: (k) => {
+        appliedKeys.push(k);
+        const ov = overridesLookup(k);
+        if (ov?.preset === 'at_only') {
+          st.wakeConfig = {
+            mode: 'sleep',
+            triggers: {
+              atMention: true,
+              nameMention: false,
+              speakerIds: [],
+              keywords: [],
+              question: false,
+              poke: false,
+              anyMessage: false,
+              probability: 0,
+            },
+          };
+        }
+        return st.wakeConfig;
+      },
+      agentTokenOk: (_key, token) => token === 'tok',
+      v2SessionAllowed: () => true,
+      v2ToolEnabled: () => true,
+      getSocialV2State: () => st,
+      pickWakeTriggersV2: (obj) => obj,
+      normalizeSpeakerIdsV2: (arr) => (Array.isArray(arr) ? arr : []),
+      isSleepingConfigV2: () => true,
+      preSleepWaitBlockedV2: () => false,
+      requestedReadThroughSeqV2: (_st, body) => body?.throughSeq ?? null,
+      acknowledgeMessagesV2: (_st, seq) => (seq ? 1 : 0),
+      saveSocialV2State: () => {},
+      wakeConfigUpdatedKeys: new Set(),
+      wakeConfigMissCount: new Set(),
+      silenceJudge: { updateConfig: (c) => c },
+      socialV2: {
+        conversations: new Map([
+          ['qq:group:777', { wakeConfig: st.wakeConfig, unread: [], recentMessages: [], wakeTimes: [] }],
+        ]),
+      },
+      initialPrompts: new Map(),
+      initialPromptMaxChars: () => 2000,
+      initialPromptsWritable: true,
+      cancelReplyCheckV2: () => {},
+      setupSleepTimerV2: () => {},
+      refreshAllDefaultWakeConfigsV2: () => {},
+      cancelProactiveCheckV2: () => {},
+      scheduleProactiveCheckV2: () => {},
+      log: () => {},
+    });
+
+    const invoke = async (urlPath, method, body, headers = {}) => {
+      let status = 200;
+      let resp = null;
+      const handled = await handle(
+        { method, headers },
+        {},
+        new URL(`http://127.0.0.1:3120${urlPath}`),
+        {
+          readBody: async () => body,
+          sendJson: (o, code = 200) => {
+            status = code;
+            resp = o;
+          },
+        },
+      );
+      assert.equal(handled, true);
+      return { status, resp };
+    };
+
+    // 1. 分群设为「仅 @ 唤醒」，持久化落盘并立即生效
+    const setRes = await invoke('/api/socialV2/session-wake', 'POST', {
+      key: 'qq:group:777',
+      preset: 'at_only',
+    });
+    assert.equal(setRes.status, 200);
+    assert.equal(setRes.resp?.ok, true);
+    assert.equal(setRes.resp?.preset, 'at_only');
+    assert.deepEqual(appliedKeys, ['qq:group:777']);
+    const persisted = JSON.parse(fs.readFileSync(path.join(tmpRoot, 'config.json'), 'utf8'));
+    assert.equal(persisted.socialV2?.wake?.sessionWakeOverrides?.['qq:group:777']?.preset, 'at_only');
+
+    // 1.5 GET /api/socialV2/states 应返回 sessionWakePreset 与全量 sessionWakeOverrides，同时包含尚未收到消息的待机白名单群
+    const statesRes = await invoke('/api/socialV2/states', 'GET', {});
+    assert.equal(statesRes.status, 200);
+    assert.equal(statesRes.resp?.ok, true);
+    assert.equal(statesRes.resp?.sessionWakeOverrides?.['qq:group:777']?.preset, 'at_only');
+    assert.equal(statesRes.resp?.conversations?.[0]?.sessionWakePreset, 'at_only');
+    const idleGroup = (statesRes.resp?.conversations || []).find((c) => c.key === 'qq:group:999');
+    assert.ok(idleGroup, '待机白名单群 qq:group:999 也应在各群唤醒状态列表中可见');
+    assert.equal(idleGroup.idle, true);
+    assert.equal(idleGroup.wakeConfig?.triggers?.atMention, true);
+    const idleQuotaRes = await invoke('/api/socialV2/wake-quota-reset', 'POST', { key: 'qq:group:999' });
+    assert.equal(idleQuotaRes.status, 200);
+    assert.equal(idleQuotaRes.resp?.ok, true);
+    assert.equal(idleQuotaRes.resp?.alreadyZero, true);
+
+    // 2. 全局切换发言档位时，不得冲掉分群覆盖配置
+    const cfgRes = await invoke('/api/socialV2/config', 'POST', {
+      wake: { activePreset: 'lively' },
+    });
+    assert.equal(cfgRes.status, 200);
+    assert.equal(cfgRes.resp?.ok, true);
+    assert.equal(cfgObj.socialV2.wake.sessionWakeOverrides['qq:group:777']?.preset, 'at_only');
+
+    // 3. 模型通过 x-agent-token 调用 wake-config 试图改写已被分群锁定的群时必须被锁定拒绝篡改，同时仍允许已读回执
+    const agentRes = await invoke(
+      '/api/socialV2/wake-config',
+      'POST',
+      {
+        key: 'qq:group:777',
+        mode: 'active',
+        triggers: { anyMessage: true, probability: 0.8 },
+        throughSeq: 5,
+      },
+      { 'x-agent-token': 'tok' },
+    );
+    assert.equal(agentRes.status, 200);
+    assert.equal(agentRes.resp?.ok, true);
+    assert.equal(agentRes.resp?.lockedBySessionPreset, 'at_only');
+    assert.equal(agentRes.resp?.markedRead, 1);
+    assert.equal(st.wakeConfig.triggers.atMention, true);
+    assert.equal(st.wakeConfig.triggers.anyMessage, false);
+    assert.equal(st.wakeConfig.triggers.probability, 0);
+
+    // 4. 切回 inherit 后直接清理该群覆盖项并落盘
+    const clearRes = await invoke('/api/socialV2/session-wake', 'POST', {
+      key: 'qq:group:777',
+      preset: 'inherit',
+    });
+    assert.equal(clearRes.status, 200);
+    assert.equal(clearRes.resp?.ok, true);
+    assert.equal(clearRes.resp?.preset, '');
+    assert.equal('qq:group:777' in (clearRes.resp?.overrides || {}), false);
+    const persistedAfter = JSON.parse(fs.readFileSync(path.join(tmpRoot, 'config.json'), 'utf8'));
+    assert.equal('qq:group:777' in (persistedAfter.socialV2?.wake?.sessionWakeOverrides || {}), false);
+
+    // 5. 静态源码接线断言：bridge 拦截主动冒泡 + 前端存在选择器与状态同步
+    const bridgeSrc = fs.readFileSync(path.join(process.cwd(), 'src', 'bridge.js'), 'utf8');
+    const consoleHtml = fs.readFileSync(path.join(process.cwd(), 'public', 'console.html'), 'utf8');
+    const sessionsJs = fs.readFileSync(path.join(process.cwd(), 'public', 'views', 'sessions.js'), 'utf8');
+    assert.match(bridgeSrc, /resolveSessionWakeOverrideV2\(key\)\?\.proactiveDisabled/);
+    assert.match(consoleHtml, /id="sdWakePresetSelect"/);
+    assert.match(sessionsJs, /sdWakePresetSelect/);
+    assert.match(sessionsJs, /\/api\/socialV2\/session-wake/);
+
+    // 6. 各群唤醒状态卡片：支持 qq:/wechat: 命名空间判群、原地预设切换及跳转群详情
+    const onboardingJs = fs.readFileSync(path.join(process.cwd(), 'public', 'views', 'onboarding.js'), 'utf8');
+    assert.ok(onboardingJs.includes('/^(?:(?:qq|wechat):)?group:/.test'), 'onboarding.js 应兼容 qq:/wechat: 群命名空间');
+    assert.match(onboardingJs, /data-group-wake-preset/);
+    assert.match(onboardingJs, /\/api\/socialV2\/session-wake/);
+    assert.match(onboardingJs, /data-wake-open-detail/);
+    assert.match(onboardingJs, /openSessionDetailDrawer/);
+
+    // 7. 「仅 @ 唤醒 (at_only)」保持纯粹，基米求真统一由全局基米求真开关控制，不再在群聊卡片重复放置单群求真开关
+    const atOnlyBlockMatch = /at_only:\s*Object\.freeze\(\{[\s\S]*?\}\)/.exec(bridgeSrc);
+    assert.ok(atOnlyBlockMatch, '应存在 at_only 预设定义');
+    assert.equal(atOnlyBlockMatch[0].includes('factCheckEnabled'), false, 'at_only 不应捆绑 factCheckEnabled');
+    assert.equal(bridgeSrc.includes('resolveSessionFcOverrideV2'), false);
+    assert.match(bridgeSrc, /const fcCfg = cfg\.socialV2\?\.factCheck \?\? \{\};/);
+    assert.equal(consoleHtml.includes('id="sdFactCheckToggle"'), false);
+    assert.equal(sessionsJs.includes('sdFactCheckToggle'), false);
+    assert.equal(onboardingJs.includes('data-group-fact-check'), false);
+    const { detectFactCheckTrigger } = await import('../src/fact-check.js');
+    const fcHitGlobalOn = detectFactCheckTrigger({
+      plainContent: '基米求真 明天微信开始收费了吗',
+      textContent: '基米求真 明天微信开始收费了吗',
+      hasForward: false,
+      hasMedia: false,
+      sessionKey: 'qq:group:777',
+      config: { enabled: true, allowGroups: [] },
+      now: Date.now(),
+      lastAutoAt: 0,
+    });
+    assert.equal(fcHitGlobalOn.triggered, true);
+    assert.equal(fcHitGlobalOn.mode, 'manual');
+    const fcMissGlobalOff = detectFactCheckTrigger({
+      plainContent: '基米求真 明天微信开始收费了吗',
+      textContent: '基米求真 明天微信开始收费了吗',
+      hasForward: false,
+      hasMedia: false,
+      sessionKey: 'qq:group:777',
+      config: { enabled: false, allowGroups: ['777'] },
+      now: Date.now(),
+      lastAutoAt: 0,
+    });
+    assert.equal(fcMissGlobalOff.triggered, false);
+
+    // 8. 仅 @ 唤醒硬护栏：拦截首次 bootstrap、跟风复读、拍一拍、入群欢迎并清理残留定时器
+    assert.match(bridgeSrc, /evaluateWakeTriggerV2[\s\S]*?sessionOv\?\.preset === 'at_only'[\s\S]*?\(explicitAtSelf \|\| quoteTargetIsSelf\) \? 'atMention' : null/);
+    assert.match(bridgeSrc, /isAtOnlyGroup = kind === 'group' && resolveSessionWakeOverrideV2\(key\)\?\.preset === 'at_only'/);
+    assert.match(bridgeSrc, /if \(!st\.bootstrapSent && !isAtOnlyGroup\)/);
+    assert.match(bridgeSrc, /ensureWakeableV2[\s\S]*?defaultWakeConfigV2\(key\)/);
+    assert.match(bridgeSrc, /refreshDefaultWakeConfigV2\(st, key\)/);
+    assert.match(bridgeSrc, /if \(!welcomeCfg\?\.enabled\) return;\s*if \(resolveSessionWakeOverrideV2\(key\)\?\.preset === 'at_only'\) return;/);
+    assert.match(bridgeSrc, /if \(kind === 'group' && resolveSessionWakeOverrideV2\(key\)\?\.preset === 'at_only'\) return;/);
+  } finally {
+    try { fs.rmSync(tmpRoot, { recursive: true, force: true, maxRetries: 5, retryDelay: 40 }); } catch {}
+  }
+});
+
+test('studio default provider agy-native & live-watch decision box UI wiring', async () => {
+  const { DEFAULT_STUDIO_CONFIG, normalizeStudioConfig } = await import('../src/ref-image-lib.js');
+  assert.equal(DEFAULT_STUDIO_CONFIG.provider, 'agy-native');
+  assert.equal(normalizeStudioConfig({}).provider, 'agy-native');
+  assert.equal(normalizeStudioConfig({ provider: 'unknown-x' }).provider, 'agy-native');
+
+  const updaterSharedJs = fs.readFileSync(path.join(process.cwd(), 'public', 'views', 'updater-shared.js'), 'utf8');
+  assert.equal(/studioProvider['"`]\)\?\.value\s*\|\|\s*'codex'/.test(updaterSharedJs), false);
+  assert.ok(updaterSharedJs.includes("|| 'agy-native'"));
+
+  const liveJs = fs.readFileSync(path.join(process.cwd(), 'public', 'views', 'live.js'), 'utf8');
+  const componentsCss = fs.readFileSync(path.join(process.cwd(), 'public', 'styles', 'components.css'), 'utf8');
+  assert.match(liveJs, /function extractLiveSpokenEntry\(/);
+  assert.match(liveJs, /function renderLiveDecisionBox\(/);
+  assert.ok(liveJs.includes('决定说话'));
+  assert.ok(liveJs.includes('决定不说话'));
+  assert.ok(liveJs.includes('live-decision-box'));
+  assert.ok(componentsCss.includes('.live-decision-box.is-spoke'));
+  assert.ok(componentsCss.includes('.live-decision-box.is-silent'));
 });

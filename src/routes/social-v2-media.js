@@ -4,6 +4,8 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import { generateImageWithCodex } from '../codex-imagegen.js';
+import { getBeijingParts } from '../agy-daily-schedule.js';
+import { generateImageViaOpenAiCompat } from '../ref-image-lib.js';
 import { formatForwardResponse } from '../forward.js';
 import { getImageDimensions, mimeFromBuffer, mimeFromUrl } from '../bridge/media-pipeline.js';
 import { truncateText } from '../md-to-plain.js';
@@ -34,6 +36,42 @@ import {
   resolveAudioProcessing,
 } from '../send-voice-lib.js';
 import { looksLikeUnfinished } from '../v2-wait.js';
+import {
+  parsePlatformKey,
+  isGroupSessionKey,
+  validateRouteSessionTarget,
+} from '../platform-key.js';
+
+const PRE_SEND_IMAGE_ERR_RE = /(?:找不到|不存在|缺失|损坏|为空|目录之外|禁止访问|未配置|未设置|未选中|未启用|无法读取|空图|不支持|格式|不能为空|下载.*失败|网络图片.*失败|Codex.*失败|未生成|unsafe|invalid|unsupported|ENOTFOUND|ECONNREFUSED)/i;
+const AMBIGUOUS_SEND_ERR_RE = /(?:超时|timeout|timed?\s*out|ETIMEDOUT|AbortError|ONEBOT_RECONFIGURED|ONEBOT_RESET|ONEBOT_CLOSED|WebSocket 已断开|已断开|socket|ECONNRESET|EPIPE)/i;
+
+function shouldRollbackImageQuota(err, { qqSendStarted = false } = {}) {
+  // 还在下载、校验或生成素材（尚未实际进入 QQ 发送调用）时发生的任何失败/超时都必须释放本次预占。
+  if (!qqSendStarted) return true;
+  if (!err || typeof err !== 'object') return false;
+  if (err._notSentOverWs === true) return true;
+  const code = String(err.code || '').trim();
+  if (code === 'ONEBOT_RECONFIGURED' || code === 'ONEBOT_RESET' || code === 'ONEBOT_CLOSED' || code === 'ETIMEDOUT' || code === 'ABORT_ERR') {
+    return false;
+  }
+  const msg = String(err.message ?? err ?? '');
+  if (AMBIGUOUS_SEND_ERR_RE.test(msg)) return false;
+  return PRE_SEND_IMAGE_ERR_RE.test(msg);
+}
+
+function reserveGroupImageQuotaSync(ctx, kind, id, key, hasAt = false) {
+  if (kind !== 'group') return { allowed: true, committed: false, reservation: null };
+  if (hasAt) {
+    const preAt = ctx.botPermissions.evaluate({ action: 'atMention', actorRole: 'autonomous', groupId: String(id), sessionKey: key, atCount: 1, commit: false });
+    if (!preAt.allowed) return { allowed: false, reason: preAt.reason, committed: false, reservation: null };
+  }
+  const pImg = ctx.botPermissions.evaluate({ action: 'sendImage', actorRole: 'autonomous', groupId: String(id), sessionKey: key, commit: true });
+  if (!pImg.allowed) return { allowed: false, reason: pImg.reason, committed: false, reservation: null };
+  if (hasAt) {
+    ctx.botPermissions.evaluate({ action: 'atMention', actorRole: 'autonomous', groupId: String(id), sessionKey: key, atCount: 1, commit: true });
+  }
+  return { allowed: true, committed: true, reservation: pImg.reservation || null };
+}
 
 /**
  * 创建二代贴图、语音、长等待、工具日志、记忆、转发与媒体发送路由处理器。
@@ -53,7 +91,11 @@ export function createSocialV2MediaRoutes(ctx) {
       if (req.headers['x-agent-token'] && !ctx.v2SessionAllowed(key)) { sendJson({ ok: false, error: '目标不在当前模式允许范围内' }, 403); return true; }
       if (req.headers['x-agent-token'] && !ctx.v2ToolEnabled('getStickerImage')) { sendJson({ ok: false, error: '工具未启用：qq_get_sticker_image' }, 403); return true; }
       try {
-        const entry = stickerForScope(await ctx.getStickerImageData(stickerId), key);
+        const entry = stickerForScope(await ctx.getStickerImageData(stickerId, key), key);
+        if (!entry) {
+          sendJson({ ok: false, error: `找不到表情 ${stickerId}` }, 404);
+          return true;
+        }
         const fetched = await ctx.readStickerImageBuffer(entry);
         const dims = getImageDimensions(fetched.buffer);
         if (dims && dims.width * dims.height > ctx.MAX_MEDIA_PIXELS) {
@@ -111,19 +153,25 @@ export function createSocialV2MediaRoutes(ctx) {
       if (req.headers['x-agent-token'] && !ctx.v2ToolEnabled('sendSelfImage')) { sendJson({ ok: false, error: '工具未启用：qq_send_self_image' }, 403); return true; }
       if (ctx.currentMode !== 'reserved2') { sendJson({ ok: false, error: '该接口仅 reserved2 模式可用' }, 403); return true; }
       if (!req.headers['x-agent-token']) { sendJson({ ok: false, error: 'reserved2 模式发送必须携带 agent token' }, 403); return true; }
-      const keyMatch = /^(group|private):(\d+)$/.exec(key);
-      if (!keyMatch) { sendJson({ ok: false, error: 'key 格式应为 group:群号 或 private:QQ号' }, 400); return true; }
-      const kind = keyMatch[1];
-      const id = Number(keyMatch[2]);
-      if (!Number.isFinite(id) || id <= 0 || !ctx.modeAllowed(key, kind, id, ctx.cfg, ctx.currentMode)) {
+      const target = validateRouteSessionTarget(key, body.platform ?? body.channel, ctx);
+      if (!target.ok) { sendJson({ ok: false, error: target.error }, target.status); return true; }
+      const { kind, id, platform } = target;
+      const canonicalKey = target.key || key;
+      if (!ctx.modeAllowed(canonicalKey, kind, id, ctx.cfg, ctx.currentMode, platform)) {
         sendJson({ ok: false, error: '目标不在当前模式允许范围内' }, 403);
         return true;
       }
-      if (ctx.shouldBlockSilentReply(key)) { sendJson({ ok: false, error: '静默模式已开启，当前不允许发送' }, 403); return true; }
+      if (ctx.shouldBlockSilentReply(canonicalKey)) { sendJson({ ok: false, error: '静默模式已开启，当前不允许发送' }, 403); return true; }
+      const imgReserve = reserveGroupImageQuotaSync(ctx, kind, id, canonicalKey, false);
+      if (!imgReserve.allowed) { sendJson({ ok: false, error: imgReserve.reason }, 403); return true; }
+      const qqSendStarted = true;
       try {
         const result = await ctx.sendSelfImageV2(key);
         sendJson({ ok: true, key, messageId: result.messageId });
       } catch (error) {
+        if (imgReserve.committed && shouldRollbackImageQuota(error, { qqSendStarted })) {
+          ctx.botPermissions.releaseImageQuota?.({ groupId: String(id), sessionKey: key, reservation: imgReserve.reservation });
+        }
         sendJson({ ok: false, error: `发送形象图片失败：${error?.message ?? error}` }, 500);
       }
       return true;
@@ -138,19 +186,19 @@ export function createSocialV2MediaRoutes(ctx) {
       if (req.headers['x-agent-token'] && !ctx.v2ToolEnabled('sendGeneratedImage')) { sendJson({ ok: false, error: '工具未启用：qq_send_generated_image' }, 403); return true; }
       if (ctx.currentMode !== 'reserved2') { sendJson({ ok: false, error: '该接口仅 reserved2 模式可用' }, 403); return true; }
       if (!req.headers['x-agent-token']) { sendJson({ ok: false, error: 'reserved2 模式发送必须携带 agent token' }, 403); return true; }
-      const keyMatch = /^(group|private):(\d+)$/.exec(key);
-      if (!keyMatch) { sendJson({ ok: false, error: 'key 格式应为 group:群号 或 private:QQ号' }, 400); return true; }
-      const kind = keyMatch[1];
-      const id = Number(keyMatch[2]);
-      if (!Number.isFinite(id) || id <= 0 || !ctx.modeAllowed(key, kind, id, ctx.cfg, ctx.currentMode)) {
+      const target = validateRouteSessionTarget(key, body.platform ?? body.channel, ctx);
+      if (!target.ok) { sendJson({ ok: false, error: target.error }, target.status); return true; }
+      const { kind, id, platform } = target;
+      const canonicalKey = target.key || key;
+      if (!ctx.modeAllowed(canonicalKey, kind, id, ctx.cfg, ctx.currentMode, platform)) {
         sendJson({ ok: false, error: '目标不在当前模式允许范围内' }, 403);
         return true;
       }
-      if (ctx.shouldBlockSilentReply(key)) { sendJson({ ok: false, error: '静默模式已开启，当前不允许发送' }, 403); return true; }
-      if (kind === 'group') {
-        const pImg = ctx.botPermissions.evaluate({ action: 'sendImage', actorRole: 'autonomous', groupId: String(id), sessionKey: key, commit: true });
-        if (!pImg.allowed) { sendJson({ ok: false, error: pImg.reason }, 403); return true; }
-      }
+      if (ctx.shouldBlockSilentReply(canonicalKey)) { sendJson({ ok: false, error: '静默模式已开启，当前不允许发送' }, 403); return true; }
+      const hasGenAt = body.atUserId !== undefined && body.atUserId !== null && String(body.atUserId).trim() !== '';
+      const genReserve = reserveGroupImageQuotaSync(ctx, kind, id, canonicalKey, hasGenAt);
+      if (!genReserve.allowed) { sendJson({ ok: false, error: genReserve.reason }, 403); return true; }
+      const qqSendStarted = true;
       try {
         const result = await ctx.sendGeneratedImageV2(key, imagePath, {
           replyToMessageId: body.replyToMessageId,
@@ -160,6 +208,9 @@ export function createSocialV2MediaRoutes(ctx) {
         ctx.appendActivity(`${key} [reserved2] 发送 AI 生成图片`);
         sendJson({ ok: true, key, messageId: result.messageId });
       } catch (error) {
+        if (genReserve.committed && shouldRollbackImageQuota(error, { qqSendStarted })) {
+          ctx.botPermissions.releaseImageQuota?.({ groupId: String(id), sessionKey: key, reservation: genReserve.reservation });
+        }
         sendJson({ ok: false, error: `发送生成图片失败：${error?.message ?? error}` }, 500);
       }
       return true;
@@ -176,34 +227,38 @@ export function createSocialV2MediaRoutes(ctx) {
       if (req.headers['x-agent-token'] && !ctx.v2ToolEnabled('sendWebImage')) { sendJson({ ok: false, error: '工具未启用：qq_send_web_image' }, 403); return true; }
       if (ctx.currentMode !== 'reserved2') { sendJson({ ok: false, error: '该接口仅 reserved2 模式可用' }, 403); return true; }
       if (!req.headers['x-agent-token']) { sendJson({ ok: false, error: 'reserved2 模式发送必须携带 agent token' }, 403); return true; }
-      const keyMatch = /^(group|private):(\d+)$/.exec(key);
-      if (!keyMatch) { sendJson({ ok: false, error: 'key 格式应为 group:群号 或 private:QQ号' }, 400); return true; }
-      const kind = keyMatch[1];
-      const id = Number(keyMatch[2]);
-      if (!Number.isFinite(id) || id <= 0 || !ctx.modeAllowed(key, kind, id, ctx.cfg, ctx.currentMode)) {
+      const target = validateRouteSessionTarget(key, body.platform ?? body.channel, ctx);
+      if (!target.ok) { sendJson({ ok: false, error: target.error }, target.status); return true; }
+      const { kind, id, platform } = target;
+      const canonicalKey = target.key || key;
+      if (!ctx.modeAllowed(canonicalKey, kind, id, ctx.cfg, ctx.currentMode, platform)) {
         sendJson({ ok: false, error: '目标不在当前模式允许范围内' }, 403);
         return true;
       }
-      if (ctx.shouldBlockSilentReply(key)) { sendJson({ ok: false, error: '静默模式已开启，当前不允许发送' }, 403); return true; }
+      if (ctx.shouldBlockSilentReply(canonicalKey)) { sendJson({ ok: false, error: '静默模式已开启，当前不允许发送' }, 403); return true; }
       if (caption && SENSITIVE_RE.test(caption)) {
         sendJson({ ok: false, error: '安全审计拦截：配文包含疑似敏感凭据，已拒绝发送' }, 403);
         return true;
       }
-      if (kind === 'group') {
-        const pImg = ctx.botPermissions.evaluate({ action: 'sendImage', actorRole: 'autonomous', groupId: String(id), sessionKey: key, commit: true });
-        if (!pImg.allowed) { sendJson({ ok: false, error: pImg.reason }, 403); return true; }
-      }
-      const st = ctx.getSocialV2State(key);
+      const st = ctx.getSocialV2State(canonicalKey);
+      const hasWebAt = body.atUserId !== undefined && body.atUserId !== null && String(body.atUserId).trim() !== '';
+      const webReserve = reserveGroupImageQuotaSync(ctx, kind, id, canonicalKey, hasWebAt);
+      if (!webReserve.allowed) { sendJson({ ok: false, error: webReserve.reason }, 403); return true; }
       let actualReplyToMessageId = null;
-      if (body.replyToMessageId !== undefined && body.replyToMessageId !== null && String(body.replyToMessageId).trim() !== '') {
-        const resolved = await ctx.resolveReplyTargetV2(st, kind, id, String(body.replyToMessageId).trim());
-        if (!resolved) {
-          sendJson({ ok: false, error: `找不到要引用的消息 ${body.replyToMessageId}` }, 400);
-          return true;
-        }
-        actualReplyToMessageId = resolved.messageId;
-      }
+      let qqSendStarted = false;
       try {
+        if (body.replyToMessageId !== undefined && body.replyToMessageId !== null && String(body.replyToMessageId).trim() !== '') {
+          const resolved = await ctx.resolveReplyTargetV2(st, kind, id, String(body.replyToMessageId).trim());
+          if (!resolved) {
+            if (webReserve.committed) {
+              ctx.botPermissions.releaseImageQuota?.({ groupId: String(id), sessionKey: key, reservation: webReserve.reservation });
+            }
+            sendJson({ ok: false, error: `找不到要引用的消息 ${body.replyToMessageId}` }, 400);
+            return true;
+          }
+          actualReplyToMessageId = resolved.messageId;
+        }
+        qqSendStarted = true;
         const result = await ctx.sendWebImageV2(key, {
           imageUrl,
           fallbackUrl,
@@ -273,6 +328,9 @@ export function createSocialV2MediaRoutes(ctx) {
           } : {}),
         });
       } catch (error) {
+        if (webReserve.committed && shouldRollbackImageQuota(error, { qqSendStarted })) {
+          ctx.botPermissions.releaseImageQuota?.({ groupId: String(id), sessionKey: key, reservation: webReserve.reservation });
+        }
         sendJson({ ok: false, error: `发送网络图片失败：${error?.message ?? error}` }, 400);
       }
       return true;
@@ -287,21 +345,21 @@ export function createSocialV2MediaRoutes(ctx) {
       if (req.headers['x-agent-token'] && !ctx.v2ToolEnabled('sendGeneratedImage')) { sendJson({ ok: false, error: '工具未启用：生图发送已关闭' }, 403); return true; }
       if (ctx.currentMode !== 'reserved2') { sendJson({ ok: false, error: '该接口仅 reserved2 模式可用' }, 403); return true; }
       if (!req.headers['x-agent-token']) { sendJson({ ok: false, error: 'reserved2 模式发送必须携带 agent token' }, 403); return true; }
-      const keyMatch = /^(group|private):(\d+)$/.exec(key);
-      if (!keyMatch) { sendJson({ ok: false, error: 'key 格式应为 group:群号 或 private:QQ号' }, 400); return true; }
-      const kind = keyMatch[1];
-      const id = Number(keyMatch[2]);
-      if (!Number.isFinite(id) || id <= 0 || !ctx.modeAllowed(key, kind, id, ctx.cfg, ctx.currentMode)) {
+      const target = validateRouteSessionTarget(key, body.platform ?? body.channel, ctx);
+      if (!target.ok) { sendJson({ ok: false, error: target.error }, target.status); return true; }
+      const { kind, id, platform } = target;
+      const canonicalKey = target.key || key;
+      if (!ctx.modeAllowed(canonicalKey, kind, id, ctx.cfg, ctx.currentMode, platform)) {
         sendJson({ ok: false, error: '目标不在当前模式允许范围内' }, 403);
         return true;
       }
-      if (ctx.shouldBlockSilentReply(key)) { sendJson({ ok: false, error: '静默模式已开启，当前不允许发送' }, 403); return true; }
-      if (kind === 'group') {
-        const pImg = ctx.botPermissions.evaluate({ action: 'sendImage', actorRole: 'autonomous', groupId: String(id), sessionKey: key, commit: true });
-        if (!pImg.allowed) { sendJson({ ok: false, error: pImg.reason }, 403); return true; }
-      }
+      if (ctx.shouldBlockSilentReply(canonicalKey)) { sendJson({ ok: false, error: '静默模式已开启，当前不允许发送' }, 403); return true; }
+      const hasCodexAt = body.atUserId !== undefined && body.atUserId !== null && String(body.atUserId).trim() !== '';
+      const codexReserve = reserveGroupImageQuotaSync(ctx, kind, id, canonicalKey, hasCodexAt);
+      if (!codexReserve.allowed) { sendJson({ ok: false, error: codexReserve.reason }, 403); return true; }
 
       let outFile = '';
+      let qqSendStarted = false;
       try {
         const refIds = Array.isArray(body.referenceMessageIds)
           ? body.referenceMessageIds.map((x) => String(x ?? '').trim()).filter(Boolean).slice(0, 3)
@@ -324,21 +382,77 @@ export function createSocialV2MediaRoutes(ctx) {
           if (refBuffers.length >= 3) break;
         }
 
-        const genRes = await generateImageWithCodex({
-          prompt: promptText,
-          referenceImages: refBuffers,
-          shape: String(body.shape || '1:1 square').trim(),
-          transparent: Boolean(body.transparent),
-          outputDir: path.join(ctx.ROOT, 'cat-workspace', 'codex-out'),
-          timeoutMs: 135_000,
-        });
+        const appliedRefImages = [];
+        if (refBuffers.length < 3 && body.disableAutoRef !== true && ctx.refImageStore) {
+          const stForRef = typeof ctx.getSocialV2State === 'function' ? ctx.getSocialV2State(canonicalKey) : null;
+          const recentUserTexts = Array.isArray(stForRef?.recentMessages)
+            ? stForRef.recentMessages
+                .filter((m) => m && !m.isSelf)
+                .slice(-3)
+                .map((m) => String(m.plain || m.text || '').trim())
+                .filter(Boolean)
+            : [];
+          const baseText = [promptText, ...recentUserTexts].filter(Boolean).join('\n');
+          const needScheduleLink = ctx.agyDailySchedule && /自拍|自设|本人|穿搭|衣服|此刻|现在|在哪|日常|照片|cat|猫猫|哈基米/i.test(baseText);
+          const linkText = needScheduleLink ? String(ctx.agyDailySchedule.getActiveStudioLinkText() || '') : '';
+          const matchText = [baseText, linkText].filter(Boolean).join('\n');
+          const explicitTagIds = Array.isArray(body.referenceTagIds)
+            ? body.referenceTagIds.map((x) => String(x ?? '').trim()).filter(Boolean)
+            : [];
+          const matchedRefs = ctx.refImageStore.matchByText(matchText, {
+            maxCount: Math.max(0, 3 - refBuffers.length),
+            explicitIds: explicitTagIds,
+          });
+          for (const m of matchedRefs) {
+            if (refBuffers.length >= 3) break;
+            try {
+              const fileData = ctx.refImageStore.readFileBuffer(m.id);
+              refBuffers.push({
+                buffer: fileData.buffer,
+                mimeType: fileData.mimeType || 'image/png',
+                label: m.name,
+                note: m.note,
+              });
+              appliedRefImages.push({
+                id: m.id,
+                name: m.name,
+                matchedTags: Array.isArray(m.matchedTags) ? m.matchedTags : [],
+              });
+            } catch (refErr) {
+              ctx.log(`[codex-imagegen] 跳过无效本地参考图 ${m.id}: ${refErr?.message ?? refErr}`);
+            }
+          }
+        }
+
+        const studioCfg = ctx.refImageStore?.getStudioConfig?.({ maskSecret: false });
+        const useOpenAiStudio = studioCfg?.provider === 'openai-compat' && Boolean(studioCfg.apiBaseUrl && studioCfg.apiKey);
+        const genRes = useOpenAiStudio
+          ? await generateImageViaOpenAiCompat({
+              baseUrl: studioCfg.apiBaseUrl,
+              authToken: studioCfg.apiKey,
+              model: studioCfg.model || 'gpt-image-1',
+              prompt: promptText,
+              referenceImages: refBuffers,
+              shape: String(body.shape || '1:1 square').trim(),
+              outputDir: path.join(ctx.ROOT, 'cat-workspace', 'codex-out'),
+              timeoutMs: 90_000,
+            })
+          : await generateImageWithCodex({
+              prompt: promptText,
+              referenceImages: refBuffers,
+              shape: String(body.shape || '1:1 square').trim(),
+              transparent: Boolean(body.transparent),
+              outputDir: path.join(ctx.ROOT, 'cat-workspace', 'codex-out'),
+              timeoutMs: 135_000,
+            });
         outFile = genRes.outputPath;
 
+        qqSendStarted = true;
         const sendRes = await ctx.sendGeneratedImageV2(key, outFile, {
           replyToMessageId: body.replyToMessageId,
           atUserId: body.atUserId,
         });
-        ctx.log(`[codex-imagegen] 已通过 Codex 生成并发送图片 ${key} (${Math.round(genRes.elapsedMs / 1000)}s, ${Math.round(genRes.bytes / 1024)}KB)`);
+        ctx.log(`[codex-imagegen] 已通过 Codex 生成并发送图片 ${key} (${Math.round(genRes.elapsedMs / 1000)}s, ${Math.round(genRes.bytes / 1024)}KB${appliedRefImages.length ? `, 自动命中参考图=${appliedRefImages.map((x) => x.name).join('/')}` : ''})`);
         ctx.appendActivity(`${key} [reserved2] 发送 Codex 生成图片`);
         sendJson({
           ok: true,
@@ -346,8 +460,12 @@ export function createSocialV2MediaRoutes(ctx) {
           messageId: sendRes.messageId,
           elapsedMs: genRes.elapsedMs,
           referenceCount: refBuffers.length,
+          matchedRefImages: appliedRefImages,
         });
       } catch (error) {
+        if (codexReserve.committed && shouldRollbackImageQuota(error, { qqSendStarted })) {
+          ctx.botPermissions.releaseImageQuota?.({ groupId: String(id), sessionKey: key, reservation: codexReserve.reservation });
+        }
         ctx.log(`[codex-imagegen] 失败 ${key}:`, error?.message ?? error);
         sendJson({ ok: false, error: `Codex 生图发送失败：${error?.message ?? error}` }, 500, { safeError: true });
       } finally {
@@ -370,7 +488,7 @@ export function createSocialV2MediaRoutes(ctx) {
       const tags = body.tags !== undefined && body.tags !== null ? (Array.isArray(body.tags) ? body.tags.map(String).map((s) => s.trim()).filter(Boolean).slice(0, 20) : []) : undefined;
       const usage = body.usage !== undefined && body.usage !== null ? String(body.usage).trim().slice(0, 200) : undefined;
       const entry = ctx.applyStickerNoteV2(stickerId, note, tags, usage, key);
-      if (!entry) { sendJson({ ok: false, error: `找不到表情 ${stickerId}` }, 404); return true; }
+      if (!entry) { sendJson({ ok: false, error: `找不到表情 ${stickerId} 或无权访问该表情` }, 404); return true; }
       ctx.log(`[sticker] 更新表情本地认知 ${key}: ${entry.id}`);
       sendJson({ ok: true, key, sticker: stickerForScope(entry, key) });
       return true;
@@ -385,11 +503,11 @@ export function createSocialV2MediaRoutes(ctx) {
       if (req.headers['x-agent-token'] && !ctx.v2SessionAllowed(key)) { sendJson({ ok: false, error: '目标不在当前模式允许范围内' }, 403); return true; }
       if (req.headers['x-agent-token'] && !ctx.v2ToolEnabled('setStickerRemark')) { sendJson({ ok: false, error: '工具未启用：qq_set_sticker_remark' }, 403); return true; }
       try {
-        const entry = await ctx.setStickerRemarkV2(stickerId, String(body.remark ?? ''));
+        const entry = await ctx.setStickerRemarkV2(stickerId, String(body.remark ?? ''), key);
         ctx.log(`[sticker] 修改 QQ 收藏表情备注 ${key}: ${entry.id} -> ${entry.desc}`);
         sendJson({ ok: true, key, sticker: stickerForScope(entry, key) });
       } catch (error) {
-        sendJson({ ok: false, error: `修改备注失败：${error?.message ?? error}` }, 500);
+        sendJson({ ok: false, error: `修改备注失败：${error?.message ?? error}` }, error?.statusCode || 500);
       }
       return true;
     }
@@ -400,17 +518,13 @@ export function createSocialV2MediaRoutes(ctx) {
     if (req.method === 'POST' && (url.pathname === '/api/voice/send' || url.pathname === '/api/send/voice')) {
       const body = await readBody();
       const agentToken = String(req.headers['x-agent-token'] ?? '').trim();
+      const isAgentCall = Boolean(agentToken) || req.headers['x-agent-call'] !== undefined;
       const voice = ctx.voiceCfg();
-      // 注意：这里是**操作者通道**（CLI / 控制台面板 / 图形界面），由控制台令牌鉴权。
-      // socialV2.voice.enabled 是「AI 能不能发语音」的总闸，不该连你手动试发一起关掉——
-      // 否则"默认不启用"会变成"谁都发不了"，连放音频试一下都做不到。
-      // AI 通道的开关在 /api/socialV2/send-voice 里单独判定。
-      // /api/send/voice 是 AI 工具入口：带 agent token 时一律按 agent 规则走，
-      // 避免 AI 借用操作者通道绕过「只能发自己会话」的限制。
-      if (url.pathname === '/api/send/voice' && agentToken) {
+      // 严禁任何智能体调用（含仅带 x-agent-call 的无 token 调用）借用操作者语音发送通道读宿主机任意路径！
+      if (isAgentCall) {
         sendJson({
           ok: false,
-          error: 'AI 请改用 /api/socialV2/send-voice（带 key + token）'
+          error: 'AI 请改用 /api/socialV2/send-voice（带 key + token），禁止使用操作者语音发送通道'
         }, 403);
         return true;
       }
@@ -517,11 +631,10 @@ export function createSocialV2MediaRoutes(ctx) {
       if (!ctx.v2ToolEnabled('sendVoice')) { sendJson({ ok: false, error: '工具未启用：qq_send_voice' }, 403); return true; }
       if (!ctx.v2SessionAllowed(key)) { sendJson({ ok: false, error: '目标不在当前模式允许范围内' }, 403); return true; }
       if (ctx.shouldBlockSilentReply(key)) { sendJson({ ok: false, error: '静默模式已开启，当前不允许发送' }, 403); return true; }
-      const keyMatch = /^(group|private):(\d+)$/.exec(key);
-      if (!keyMatch) { sendJson({ ok: false, error: 'key 格式应为 group:群号 或 private:QQ号' }, 400); return true; }
-      const kind = keyMatch[1];
-      const id = Number(keyMatch[2]);
-      if (!Number.isFinite(id) || id <= 0 || !ctx.modeAllowed(key, kind, id, ctx.cfg, ctx.currentMode)) {
+      const target = validateRouteSessionTarget(key, body.platform ?? body.channel, ctx);
+      if (!target.ok) { sendJson({ ok: false, error: target.error }, target.status); return true; }
+      const { kind, id, platform } = target;
+      if (!ctx.modeAllowed(key, kind, id, ctx.cfg, ctx.currentMode, platform)) {
         sendJson({ ok: false, error: '目标不在当前模式允许范围内' }, 403);
         return true;
       }
@@ -695,11 +808,10 @@ export function createSocialV2MediaRoutes(ctx) {
       if (req.headers['x-agent-token'] && !ctx.v2ToolEnabled('sendSticker')) { sendJson({ ok: false, error: '工具未启用：qq_send_sticker' }, 403); return true; }
       if (ctx.currentMode !== 'reserved2' && !closedAgentMedia) { sendJson({ ok: false, error: '该接口仅 reserved2 或管理员私聊模式可用' }, 403); return true; }
       if (!req.headers['x-agent-token']) { sendJson({ ok: false, error: '发送表情必须携带 agent token' }, 403); return true; }
-      const keyMatch = /^(group|private):(\d+)$/.exec(key);
-      if (!keyMatch) { sendJson({ ok: false, error: 'key 格式应为 group:群号 或 private:QQ号' }, 400); return true; }
-      const kind = keyMatch[1];
-      const id = Number(keyMatch[2]);
-      if (!Number.isFinite(id) || id <= 0 || !ctx.modeAllowed(key, kind, id, ctx.cfg, ctx.currentMode)) {
+      const target = validateRouteSessionTarget(key, body.platform ?? body.channel, ctx);
+      if (!target.ok) { sendJson({ ok: false, error: target.error }, target.status); return true; }
+      const { kind, id, platform } = target;
+      if (!ctx.modeAllowed(key, kind, id, ctx.cfg, ctx.currentMode, platform)) {
         sendJson({ ok: false, error: '目标不在当前模式允许范围内' }, 403);
         return true;
       }
@@ -713,13 +825,17 @@ export function createSocialV2MediaRoutes(ctx) {
       let actualReplyToMessageId = replyToMessageId;
       if (replyToMessageId !== undefined && replyToMessageId !== null && String(replyToMessageId).trim() !== '') {
         const stForReply = ctx.getSocialV2State(key);
-        const resolved = await ctx.resolveReplyTargetV2(stForReply, kind, id, String(replyToMessageId).trim());
+        const resolved = await ctx.resolveReplyTargetV2(stForReply, kind, id, String(replyToMessageId).trim(), platform);
         if (!resolved) {
           sendJson({ ok: false, error: '无法解析被引用消息，请确认 message id 正确且属于当前会话（可用 qq_get_message_detail 查看）' }, 400);
           return true;
         }
         quotedInfo = resolved.info;
         actualReplyToMessageId = resolved.messageId;
+      }
+      if (kind === 'group' && atUserId !== undefined && atUserId !== null && String(atUserId).trim() !== '') {
+        const pAt = ctx.botPermissions.evaluate({ action: 'atMention', actorRole: 'autonomous', groupId: String(id), sessionKey: key, atCount: 1, commit: true });
+        if (!pAt.allowed) { sendJson({ ok: false, error: pAt.reason }, 403); return true; }
       }
       const sendCfg = ctx.cfg.socialV2?.send ?? {};
       const now = Date.now();
@@ -815,8 +931,8 @@ export function createSocialV2MediaRoutes(ctx) {
       if (req.headers['x-agent-token'] && !ctx.agentTokenOk(key, req.headers['x-agent-token'])) { sendJson({ ok: false, error: 'agent token 无效' }, 403); return true; }
       if (req.headers['x-agent-token'] && !ctx.v2SessionAllowed(key)) { sendJson({ ok: false, error: '目标不在当前模式允许范围内' }, 403); return true; }
       if (req.headers['x-agent-token'] && !ctx.v2ToolEnabled('collectSticker')) { sendJson({ ok: false, error: '工具未启用：qq_collect_sticker' }, 403); return true; }
-      const keyMatch = /^(group|private):(\d+)$/.exec(key);
-      if (!keyMatch) { sendJson({ ok: false, error: 'key 格式应为 group:群号 或 private:QQ号' }, 400); return true; }
+      const target = validateRouteSessionTarget(key, body.platform ?? body.channel, ctx);
+      if (!target.ok) { sendJson({ ok: false, error: target.error }, target.status); return true; }
       const st = ctx.getSocialV2State(key);
       const collectCfg = ctx.cfg.socialV2?.sticker?.collect ?? {};
       if (collectCfg.enabled === false) { sendJson({ ok: false, error: 'AI 收藏表情功能已关闭' }, 403); return true; }
@@ -934,8 +1050,8 @@ export function createSocialV2MediaRoutes(ctx) {
       try {
         const synced = await ctx.syncStickerLibrary(force);
         const visible = typeof ctx.getVisibleStickerEntries === 'function'
-          ? ctx.getVisibleStickerEntries(synced?.entries ?? ctx.stickerEntries)
-          : filterStickerEntries(synced?.entries ?? ctx.stickerEntries, { includeBuiltin: ctx.cfg.socialV2?.sticker?.includeBuiltinStickers !== false });
+          ? ctx.getVisibleStickerEntries(synced?.entries ?? ctx.stickerEntries, key)
+          : filterStickerEntries(synced?.entries ?? ctx.stickerEntries, { includeBuiltin: ctx.cfg.socialV2?.sticker?.includeBuiltinStickers !== false, currentKey: key });
         const list = formatStickerList(visible, query, count, key);
         sendJson({ ok: true, key, ...list, syncedAt: synced?.syncedAt ?? ctx.stickerSyncedAt, fromCache: synced?.fromCache ?? false });
       } catch (error) {
@@ -965,8 +1081,8 @@ export function createSocialV2MediaRoutes(ctx) {
       try {
         const synced = await ctx.syncStickerLibrary(force);
         const visible = typeof ctx.getVisibleStickerEntries === 'function'
-          ? ctx.getVisibleStickerEntries(synced?.entries ?? ctx.stickerEntries)
-          : filterStickerEntries(synced?.entries ?? ctx.stickerEntries, { includeBuiltin: ctx.cfg.socialV2?.sticker?.includeBuiltinStickers !== false });
+          ? ctx.getVisibleStickerEntries(synced?.entries ?? ctx.stickerEntries, key)
+          : filterStickerEntries(synced?.entries ?? ctx.stickerEntries, { includeBuiltin: ctx.cfg.socialV2?.sticker?.includeBuiltinStickers !== false, currentKey: key });
         const list = formatStickerList(visible, query, count, key);
         sendJson({ ok: true, key, ...list, syncedAt: synced?.syncedAt ?? ctx.stickerSyncedAt, fromCache: synced?.fromCache ?? false });
       } catch (error) {
@@ -1317,7 +1433,8 @@ export function createSocialV2MediaRoutes(ctx) {
     }
     if (req.method === 'POST' && url.pathname === '/api/socialV2/feedback') {
       const body = await readBody();
-      const key = String(body.key ?? '').trim();
+      const rawKey = String(body.key ?? '').trim();
+      const key = typeof ctx.canonicalV2Key === 'function' ? (ctx.canonicalV2Key(rawKey) || rawKey) : rawKey;
       const level = body.level === 'warning' || body.level === 'error' ? body.level : 'info';
       const rawMessage = String(body.message ?? '').trim();
       if (!key || !rawMessage) { sendJson({ ok: false, error: 'key 和 message 不能为空' }, 400); return true; }
@@ -1370,10 +1487,9 @@ export function createSocialV2MediaRoutes(ctx) {
       if (req.headers['x-agent-token'] && !ctx.agentTokenOk(key, req.headers['x-agent-token'])) { sendJson({ ok: false, error: 'agent token 无效' }, 403); return true; }
       if (req.headers['x-agent-token'] && !ctx.v2SessionAllowed(key)) { sendJson({ ok: false, error: '目标不在当前模式允许范围内' }, 403); return true; }
       if (req.headers['x-agent-token'] && !ctx.v2ToolEnabled('getMessageDetail')) { sendJson({ ok: false, error: '工具未启用：qq_get_message_detail' }, 403); return true; }
-      const keyMatch = /^(group|private):(\d+)$/.exec(key);
-      if (!keyMatch) { sendJson({ ok: false, error: 'key 格式应为 group:群号 或 private:QQ号' }, 400); return true; }
-      const kind = keyMatch[1];
-      const id = Number(keyMatch[2]);
+      const target = validateRouteSessionTarget(key, url.searchParams.get('platform'), ctx);
+      if (!target.ok) { sendJson({ ok: false, error: target.error }, target.status); return true; }
+      const { kind, id, platform } = target;
       try {
       const st = ctx.getSocialV2State(key);
         const found = (st.recentMessages || []).find((m) => m && (String(m.seq) === messageId || (m.messageId && String(m.messageId) === messageId)));
@@ -1392,7 +1508,7 @@ export function createSocialV2MediaRoutes(ctx) {
             seq: found.seq
           };
         } else {
-          info = await ctx.resolveReplyInfo(kind, id, messageId);
+          info = await ctx.resolveReplyInfo(kind, id, messageId, null, platform);
           if (!info && found) {
             info = {
               sender: String(found.sender || ''),
@@ -1418,8 +1534,8 @@ export function createSocialV2MediaRoutes(ctx) {
       const key = String(url.searchParams.get('key') ?? '').trim();
       const id = String(url.searchParams.get('id') ?? '').trim();
       const agentToken = String(req.headers['x-agent-token'] ?? '').trim();
-      const keyMatch = /^(group|private):(\d+)$/.exec(key);
-      if (!keyMatch) { sendJson({ ok: false, error: 'key 格式应为 group:群号 或 private:QQ号' }, 400); return true; }
+      const target = validateRouteSessionTarget(key, url.searchParams.get('platform'), ctx);
+      if (!target.ok) { sendJson({ ok: false, error: target.error }, target.status); return true; }
       if (!id) { sendJson({ ok: false, error: 'id 不能为空' }, 400); return true; }
       if (ctx.currentMode !== 'reserved2') {
         sendJson({ ok: false, error: '合并转发查看仅 reserved2 模式可用' }, 403);
@@ -1433,9 +1549,8 @@ export function createSocialV2MediaRoutes(ctx) {
         sendJson({ ok: false, error: 'agent token 无效' }, 403);
         return true;
       }
-      const kind = keyMatch[1];
-      const num = Number(keyMatch[2]);
-      if (!Number.isFinite(num) || num <= 0 || !ctx.modeAllowed(key, kind, num, ctx.cfg, ctx.currentMode)) {
+      const { kind, id: num, platform } = target;
+      if (!ctx.modeAllowed(key, kind, num, ctx.cfg, ctx.currentMode, platform)) {
         sendJson({ ok: false, error: '当前模式不允许读取该会话' }, 403);
         return true;
       }
@@ -1453,7 +1568,8 @@ export function createSocialV2MediaRoutes(ctx) {
         return true;
       }
       try {
-        const data = await ctx.bot.raw('get_forward_msg', { id });
+        const fwdBot = ctx.getBotForKey ? ctx.getBotForKey(target.key) : ctx.bot;
+        const data = await fwdBot.raw('get_forward_msg', { id });
         const formatted = formatForwardResponse(data);
         const remember = (fid) => {
           if (!fid) return;
@@ -1488,7 +1604,7 @@ export function createSocialV2MediaRoutes(ctx) {
         }
         for (const fid of nestedIds) {
           try {
-            const ndata = await ctx.bot.raw('get_forward_msg', { id: fid });
+            const ndata = await fwdBot.raw('get_forward_msg', { id: fid });
             const nfmt = formatForwardResponse(ndata, { maxMessages: 3, maxCharsPerMessage: 120 });
             for (const nm of nfmt.messages || []) {
               for (const nfid of nm.nestedForwardIds || []) remember(nfid);
@@ -1649,8 +1765,9 @@ export function createSocialV2MediaRoutes(ctx) {
       const st = ctx.getSocialV2State(key);
       ctx.appendMemoryV2(st, category, content, extra);
       if (ctx.cfg.socialV2?.memoryV2?.enabled !== false) {
-        if (category === 'memberImpression' && key.startsWith('group:')) {
-          ctx.sqliteMemory.upsertProfile({ groupId: key.slice(6), userId: String(extra.target || ''), nickname: String(extra.target || ''), summary: content });
+        if (category === 'memberImpression' && isGroupSessionKey(key)) {
+          const parsedImp = parsePlatformKey(key);
+          ctx.sqliteMemory.upsertProfile({ groupId: parsedImp?.id || '', userId: String(extra.target || ''), nickname: String(extra.target || ''), summary: content });
         } else {
           const addRes = ctx.sqliteMemory.addFact({ scope: key, kind: category, content, importance: 3 });
           if (addRes?.ok && addRes?.id) void ctx.embedSingleFactQuietly(addRes.id, content);
@@ -1797,7 +1914,8 @@ export function createSocialV2MediaRoutes(ctx) {
     }
     // ── 二代黑话学习（reserved2）：AI 查询/提交黑话候选 ─────────────────
     if (req.method === 'GET' && url.pathname === '/api/socialV2/slang/query') {
-      const key = String(url.searchParams.get('key') ?? '').trim();
+      const rawKey = String(url.searchParams.get('key') ?? '').trim();
+      const key = typeof ctx.canonicalV2Key === 'function' ? (ctx.canonicalV2Key(rawKey) || rawKey) : rawKey;
       const q = String(url.searchParams.get('q') ?? '').trim().toLowerCase();
       if (!key) { sendJson({ ok: false, error: 'key 不能为空' }, 400); return true; }
       if (req.headers['x-agent-token'] && !ctx.agentTokenOk(key, req.headers['x-agent-token'])) { sendJson({ ok: false, error: 'agent token 无效' }, 403); return true; }
@@ -1821,7 +1939,8 @@ export function createSocialV2MediaRoutes(ctx) {
     }
     if (req.method === 'POST' && url.pathname === '/api/socialV2/slang/submit') {
       const body = await readBody();
-      const key = String(body.key ?? '').trim();
+      const rawKey = String(body.key ?? '').trim();
+      const key = typeof ctx.canonicalV2Key === 'function' ? (ctx.canonicalV2Key(rawKey) || rawKey) : rawKey;
       const token = String(body.token ?? '').trim();
       const content = ctx.redactKnownTokensOnly(String(body.content ?? '')).trim();
       const context = ctx.redactKnownTokensOnly(String(body.context ?? '')).trim();
@@ -1882,8 +2001,8 @@ export function createSocialV2MediaRoutes(ctx) {
       const body = await readBody();
       const key = String(body.key ?? '').trim();
       const token = String(body.token ?? '').trim();
-      const keyMatch = /^(group|private):(\d+)$/.exec(key);
-      if (!keyMatch) { sendJson({ ok: false, error: 'key 格式应为 group:群号 或 private:QQ号' }, 400); return true; }
+      const target = validateRouteSessionTarget(key, body.platform ?? body.channel, ctx);
+      if (!target.ok) { sendJson({ ok: false, error: target.error }, target.status); return true; }
       if (!token || !ctx.agentTokenOk(key, token)) {
         // 空 token 一律拒绝：该端点对 agent 流量开放（见 startConsoleServer 里的
         // agent 白名单），而 MCP 的 agentApi 总是带着真实控制台令牌，
@@ -1891,9 +2010,8 @@ export function createSocialV2MediaRoutes(ctx) {
         sendJson({ ok: false, error: token ? 'agent token 无效' : '缺少会话令牌；旧只读工具在需要令牌的模式下不可用，请改用带会话令牌的 v2 读工具' }, 403);
         return true;
       }
-      const kind = keyMatch[1];
-      const id = Number(keyMatch[2]);
-      if (!Number.isFinite(id) || id <= 0 || !ctx.modeAllowed(key, kind, id, ctx.cfg, ctx.currentMode)) {
+      const { kind, id, platform } = target;
+      if (!ctx.modeAllowed(key, kind, id, ctx.cfg, ctx.currentMode, platform)) {
         sendJson({ ok: false, error: '当前模式不允许读取该会话' }, 403);
         return true;
       }
@@ -1905,8 +2023,8 @@ export function createSocialV2MediaRoutes(ctx) {
       const key = String(url.searchParams.get('key') ?? '').trim();
       const messageId = String(url.searchParams.get('messageId') ?? '').trim();
       const agentToken = String(req.headers['x-agent-token'] ?? '').trim();
-      const keyMatch = /^(group|private):(\d+)$/.exec(key);
-      if (!keyMatch) { sendJson({ ok: false, error: 'key 格式应为 group:群号 或 private:QQ号' }, 400); return true; }
+      const target = validateRouteSessionTarget(key, url.searchParams.get('platform'), ctx);
+      if (!target.ok) { sendJson({ ok: false, error: target.error }, target.status); return true; }
       if (!messageId) { sendJson({ ok: false, error: 'messageId 不能为空' }, 400); return true; }
       if (ctx.currentMode === 'reserved2' && !agentToken) {
         sendJson({ ok: false, error: 'reserved2 模式读取图片必须携带 agent token' }, 403);
@@ -1920,9 +2038,8 @@ export function createSocialV2MediaRoutes(ctx) {
         sendJson({ ok: false, error: 'agent token 无效' }, 403);
         return true;
       }
-      const kind = keyMatch[1];
-      const id = Number(keyMatch[2]);
-      if (!Number.isFinite(id) || id <= 0 || !ctx.modeAllowed(key, kind, id, ctx.cfg, ctx.currentMode)) {
+      const { kind, id, platform } = target;
+      if (!ctx.modeAllowed(key, kind, id, ctx.cfg, ctx.currentMode, platform)) {
         sendJson({ ok: false, error: '当前模式不允许读取该会话' }, 403);
         return true;
       }
@@ -1963,8 +2080,24 @@ export function createSocialV2MediaRoutes(ctx) {
         return true;
       }
       try {
-        const images = await ctx.fetchMediaData(media);
-        sendJson({ ok: true, messageId, media, images, ...(unreadSummary || {}) });
+        const images = await ctx.fetchMediaData(media, { sessionKey: target.key });
+        const recentMsgText = Array.isArray(v2State?.recentMessages)
+          ? v2State.recentMessages.filter((m) => m && !m.isSelf).slice(-3).map((m) => String(m.plain || m.text || '')).join('\n')
+          : '';
+        let selfReferenceImage = null;
+        if (typeof ctx.getSelfAvatarThumbForSession === 'function') {
+          try {
+            selfReferenceImage = await ctx.getSelfAvatarThumbForSession(target.key, images, recentMsgText);
+          } catch {}
+        }
+        sendJson({
+          ok: true,
+          messageId,
+          media,
+          images,
+          ...(selfReferenceImage ? { selfReferenceImage } : {}),
+          ...(unreadSummary || {}),
+        });
       } catch (error) {
         ctx.log(`图片查询失败 ${key} ${messageId}: ${error?.message ?? error}`);
         sendJson({ ok: false, error: `图片查询失败：${error?.message ?? error}` }, 500);
@@ -1980,8 +2113,8 @@ export function createSocialV2MediaRoutes(ctx) {
       const messageId = String(url.searchParams.get('messageId') ?? '').trim();
       const mode = String(url.searchParams.get('mode') ?? 'native').trim().toLowerCase();
       const agentToken = String(req.headers['x-agent-token'] ?? '').trim();
-      const keyMatch = /^(group|private):(\d+)$/.exec(key);
-      if (!keyMatch) { sendJson({ ok: false, error: 'key 格式应为 group:群号 或 private:QQ号' }, 400); return true; }
+      const target = validateRouteSessionTarget(key, url.searchParams.get('platform'), ctx);
+      if (!target.ok) { sendJson({ ok: false, error: target.error }, target.status); return true; }
       if (!messageId) { sendJson({ ok: false, error: 'messageId 不能为空' }, 400); return true; }
       if (ctx.currentMode === 'reserved2' && !agentToken) {
         sendJson({ ok: false, error: `reserved2 模式读取${isVideo ? '视频' : '音频'}必须携带 agent token` }, 403);
@@ -1991,9 +2124,8 @@ export function createSocialV2MediaRoutes(ctx) {
         sendJson({ ok: false, error: 'agent token 无效' }, 403);
         return true;
       }
-      const kind = keyMatch[1];
-      const id = Number(keyMatch[2]);
-      if (!Number.isFinite(id) || id <= 0 || !ctx.modeAllowed(key, kind, id, ctx.cfg, ctx.currentMode)) {
+      const { kind, id, platform } = target;
+      if (!ctx.modeAllowed(key, kind, id, ctx.cfg, ctx.currentMode, platform)) {
         sendJson({ ok: false, error: '当前模式不允许读取该会话' }, 403);
         return true;
       }
@@ -2012,9 +2144,10 @@ export function createSocialV2MediaRoutes(ctx) {
       }
 
       let transcript = '';
-      if (!isVideo && ctx.bot?.isConnected) {
+      const avBot = ctx.getBotForKey ? ctx.getBotForKey(target.key) : ctx.bot;
+      if (!isVideo && avBot?.isConnected) {
         try {
-          const ptt = await ctx.bot.call('fetch_ptt_text', { message_id: String(messageId) }, { timeoutMs: 4000 });
+          const ptt = await avBot.call('fetch_ptt_text', { message_id: String(messageId) }, { timeoutMs: 4000 });
           transcript = String(ptt?.text || ptt?.data?.text || '').trim().slice(0, 800);
         } catch {}
       }
@@ -2024,7 +2157,7 @@ export function createSocialV2MediaRoutes(ctx) {
       for (let i = 0; i < Math.min(2, mediaList.length); i += 1) {
         const item = mediaList[i];
         try {
-          const fetched = await ctx.fetchOneBotAvBuffer(item, { messageId });
+          const fetched = await ctx.fetchOneBotAvBuffer(item, { messageId, sessionKey: target.key });
           if (!fetched?.buffer) {
             results.push({ index: i + 1, ok: false, error: fetched?.error || '未能从 OneBot 获取媒体文件' });
             continue;
@@ -2063,25 +2196,34 @@ export function createSocialV2MediaRoutes(ctx) {
     // ── 统一发送端点（MCP 旧发送工具也走这里） ───────────────────────────
     if (req.method === 'POST' && (url.pathname === '/api/send/group' || url.pathname === '/api/send/private' || url.pathname === '/api/send/reply')) {
       const body = await readBody();
-      const token = String(body.token ?? '').trim();
+      const headerTok = String(req.headers['x-agent-token'] ?? '').trim();
+      const bodyTok = String(body.token ?? '').trim();
+      if (headerTok && bodyTok && headerTok !== bodyTok) {
+        sendJson({ ok: false, error: 'agent token 与请求体 token 不一致' }, 403);
+        return true;
+      }
+      const token = headerTok || bodyTok;
+      const isAgentTraffic = Boolean(token) || req.headers['x-agent-call'] !== undefined;
       const isPrivate = url.pathname === '/api/send/private';
       const isReply = url.pathname === '/api/send/reply';
       const targetId = isPrivate ? String(body.userId ?? '').trim() : String(body.groupId ?? '').trim();
       const message = ctx.unquoteJsonString(String(body.message ?? '').trim());
-      // 引用 id 与端点无关：/api/send/reply 与另两个端点都允许带（是否真的引用由下游按 id 判断）。
-      // 旧写法 `isReply ? body.replyToMessageId : body.replyToMessageId` 两个分支一模一样，
-      // 保留 isReply 变量只是为了下面的端点语义判断，别再让人以为这里有过分支逻辑。
       const replyToMessageId = body.replyToMessageId;
       const atUserId = body.atUserId ?? null;
-      const key = isPrivate ? `private:${targetId}` : `group:${targetId}`;
+      const rawKey = String(body.key ?? '').trim() || (isPrivate ? `private:${targetId}` : `group:${targetId}`);
+      const key = typeof ctx.canonicalV2Key === 'function' ? (ctx.canonicalV2Key(rawKey) || rawKey) : rawKey;
       // 安全边界：发送工具只允许在 closed-agent（管理员私聊）或 reserved2（二代 AI 带会话令牌）下使用；
       // chat/reserved 的自动转发已覆盖正常回复，MCP 发送工具不应成为 prompt injection 的越权出口。
       if (ctx.currentMode === 'chat' || ctx.currentMode === 'reserved') {
         sendJson({ ok: false, error: '发送工具仅限 closed-agent / reserved2 模式使用' }, 403);
         return true;
       }
-      if (ctx.socialV2.paused && token) {
+      if (isAgentTraffic && ctx.socialV2.paused) {
         sendJson({ ok: false, error: 'AI 已暂停，当前不允许执行发送工具' }, 403);
+        return true;
+      }
+      if (isAgentTraffic && ctx.currentMode === 'reserved2' && ctx.cfg.socialV2?.enabled === false) {
+        sendJson({ ok: false, error: '二代模式已关闭，当前不允许执行发送工具' }, 403);
         return true;
       }
       if (!targetId || !message) { sendJson({ ok: false, error: '目标 id 和 message 不能为空' }, 400); return true; }
@@ -2098,13 +2240,20 @@ export function createSocialV2MediaRoutes(ctx) {
         sendJson({ ok: false, error: '静默模式已开启，当前不允许发送' }, 403);
         return true;
       }
-      const keyMatch = /^(group|private):(\d+)$/.exec(key);
-      if (!keyMatch) { sendJson({ ok: false, error: 'key 格式无效' }, 400); return true; }
-      const kind = keyMatch[1];
-      const id = Number(keyMatch[2]);
-      if (!Number.isFinite(id) || id <= 0 || !ctx.modeAllowed(key, kind, id, ctx.cfg, ctx.currentMode)) {
+      const target = validateRouteSessionTarget(key, body.platform ?? body.channel, ctx);
+      if (!target.ok) { sendJson({ ok: false, error: target.error }, target.status); return true; }
+      const { kind, id, platform } = target;
+      if (!ctx.modeAllowed(key, kind, id, ctx.cfg, ctx.currentMode, platform)) {
         sendJson({ ok: false, error: '目标不在当前模式允许范围内' }, 403);
         return true;
+      }
+      if (kind === 'group') {
+        const pTxt = ctx.botPermissions.evaluate({ action: 'sendText', actorRole: 'autonomous', groupId: String(id), sessionKey: key, commit: true });
+        if (!pTxt.allowed) { sendJson({ ok: false, error: pTxt.reason }, 403); return true; }
+        if (atUserId !== undefined && atUserId !== null && String(atUserId).trim() !== '') {
+          const pAt = ctx.botPermissions.evaluate({ action: 'atMention', actorRole: 'autonomous', groupId: String(id), sessionKey: key, atCount: 1, commit: true });
+          if (!pAt.allowed) { sendJson({ ok: false, error: pAt.reason }, 403); return true; }
+        }
       }
       if (replyToMessageId !== undefined && replyToMessageId !== null && String(replyToMessageId).trim() !== '' && !/^-?[1-9]\d*$/.test(String(replyToMessageId).trim())) {
         sendJson({ ok: false, error: 'replyToMessageId 必须是非零整数（消息 id 可能为负数）' }, 400);
@@ -2114,7 +2263,7 @@ export function createSocialV2MediaRoutes(ctx) {
       let actualReplyToMessageId = replyToMessageId;
       if (replyToMessageId !== undefined && replyToMessageId !== null && String(replyToMessageId).trim() !== '') {
         const stForReply = ctx.getSocialV2State(key);
-        const resolved = await ctx.resolveReplyTargetV2(stForReply, kind, id, String(replyToMessageId).trim());
+        const resolved = await ctx.resolveReplyTargetV2(stForReply, kind, id, String(replyToMessageId).trim(), platform);
         if (!resolved) {
           sendJson({ ok: false, error: '无法解析被引用消息，请确认 message id 正确且属于当前会话（可用 qq_get_message_detail 查看）' }, 400);
           return true;
@@ -2172,6 +2321,70 @@ export function createSocialV2MediaRoutes(ctx) {
       }
       return true;
     }
+
+    // ── AGY 每日日程查询与临时调整（MCP qq_schedule_view / qq_schedule_adjust） ──
+    if (req.method === 'GET' && url.pathname === '/api/socialV2/schedule-view') {
+      const key = String(url.searchParams.get('key') ?? '').trim();
+      if (!key) { sendJson({ ok: false, error: 'key 不能为空' }, 400); return true; }
+      if (req.headers['x-agent-token'] && !ctx.agentTokenOk(key, req.headers['x-agent-token'])) {
+        sendJson({ ok: false, error: 'agent token 无效' }, 403);
+        return true;
+      }
+      if (req.headers['x-agent-token'] && !ctx.v2SessionAllowed(key)) {
+        sendJson({ ok: false, error: '目标不在当前模式允许范围内' }, 403);
+        return true;
+      }
+      if (!ctx.agyDailySchedule) {
+        sendJson({ ok: false, error: 'AGY 每日日程引擎未初始化' }, 503);
+        return true;
+      }
+      const dayArg = String(url.searchParams.get('day') || 'today').trim().toLowerCase();
+      const offset = dayArg === 'tomorrow' ? 1 : (dayArg === 'yesterday' ? -1 : 0);
+      const targetInfo = getBeijingParts(Date.now(), offset);
+      const dayData = offset === 0
+        ? ctx.agyDailySchedule.getCurrentSlot()
+        : { enabled: ctx.agyDailySchedule.getConfig().enabled, date: targetInfo.dateStr, weekday: targetInfo.weekdayLabel, day: ctx.agyDailySchedule.getDay(targetInfo.dateStr) };
+      sendJson({ ok: true, requestedDay: dayArg, ...dayData });
+      return true;
+    }
+
+    if (req.method === 'POST' && url.pathname === '/api/socialV2/schedule-adjust') {
+      const body = await readBody();
+      const key = String(body?.key ?? '').trim();
+      if (!key) { sendJson({ ok: false, error: 'key 不能为空' }, 400); return true; }
+      if (req.headers['x-agent-token'] && !ctx.agentTokenOk(key, req.headers['x-agent-token'])) {
+        sendJson({ ok: false, error: 'agent token 无效' }, 403);
+        return true;
+      }
+      if (req.headers['x-agent-token'] && !ctx.v2SessionAllowed(key)) {
+        sendJson({ ok: false, error: '目标不在当前模式允许范围内' }, 403);
+        return true;
+      }
+      if (!ctx.agyDailySchedule) {
+        sendJson({ ok: false, error: 'AGY 每日日程引擎未初始化' }, 503);
+        return true;
+      }
+      try {
+        const res = ctx.agyDailySchedule.adjustCurrentOrUpcoming({
+          dateStr: body?.date,
+          start: body?.start,
+          end: body?.end,
+          activity: body?.activity,
+          scene: body?.scene,
+          outfit: body?.outfit,
+          outfitNote: body?.outfitNote,
+          props: body?.props,
+          withWhom: body?.withWhom,
+          mood: body?.mood,
+          reason: body?.reason,
+        });
+        sendJson(res);
+      } catch (err) {
+        sendJson({ ok: false, error: err?.message ?? String(err) }, 400, { safeError: true });
+      }
+      return true;
+    }
+
     return false;
   };
 }

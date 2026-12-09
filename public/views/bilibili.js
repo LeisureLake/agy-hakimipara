@@ -537,50 +537,174 @@ document.getElementById('biliPreviewBtn')?.addEventListener('click', async funct
     this.disabled = false;
   }
 });
-refresh(); refreshRoles(); refreshSharedMemory({ fillForm: true }); refreshSqliteMemoryOverview(); refreshBiliAdmin({ fillForm: true }); refreshWhitelist(); refreshSessions(); refreshPending(); refreshPresets(); loadSocialForm(); loadV2Config(); refreshV2Activity(); loadV2ToolLog(); loadV2SessionOptions(); refreshSocialStatus(); refreshSlang(); loadSlangConfig(); loadSecurity(); refreshSimPrompt(); refreshDshModel(); refreshUsage(); refreshUsageChart(); refreshUsageRecent();
-setInterval(runPeriodicConsolePoll, 4000);
-// 用量看板只在本页可见且面板处于前台时轮询，防止隐藏 iframe 耗尽 Electron 连接池
-setInterval(() => { if (document.hidden || currentConsolePage !== 'usage') return; refreshUsage(); refreshUsageChart(); refreshUsageRecent(); }, 4000);
+window.__allViewsBootstrapped = true;
+refresh(); refreshSocialStatus(); refreshDshModel();
+if (typeof ensurePageBootLoaded === 'function') ensurePageBootLoaded(currentConsolePage);
+let periodicPollTimer = null;
+let usagePollTimer = null;
+
+function runPeriodicUsagePoll() {
+  if (document.hidden || currentConsolePage !== 'usage') return;
+  refreshUsage();
+  refreshUsageChart();
+  refreshUsageRecent();
+}
+
+function stopPeriodicTimers() {
+  if (periodicPollTimer) {
+    clearInterval(periodicPollTimer);
+    periodicPollTimer = null;
+  }
+  if (usagePollTimer) {
+    clearInterval(usagePollTimer);
+    usagePollTimer = null;
+  }
+}
+
+function startPeriodicTimers() {
+  if (document.hidden) return;
+  if (!periodicPollTimer) {
+    periodicPollTimer = setInterval(runPeriodicConsolePoll, 4000);
+  }
+  // 用量看板只在本页可见且面板处于前台时轮询，防止隐藏 iframe 耗尽 Electron 连接池
+  if (!usagePollTimer) {
+    usagePollTimer = setInterval(runPeriodicUsagePoll, 4000);
+  }
+}
+
+startPeriodicTimers();
 document.addEventListener('visibilitychange', () => {
   if (document.hidden) {
+    stopPeriodicTimers();
     teardownLiveStream();
   } else {
+    startPeriodicTimers();
     if (currentConsolePage === 'live') ensureLiveStream();
     void runPeriodicConsolePoll();
+    runPeriodicUsagePoll();
   }
 });
-window.addEventListener('pagehide', teardownLiveStream);
-window.addEventListener('beforeunload', teardownLiveStream);
-// 主题切换（纯前端，默认深色模式；手动切换后写入 localStorage）
+window.addEventListener('pagehide', () => {
+  stopPeriodicTimers();
+  teardownLiveStream();
+});
+window.addEventListener('beforeunload', () => {
+  stopPeriodicTimers();
+  teardownLiveStream();
+});
+// 主题切换与简洁模式（Material 3 低开销暗色）：保留原有深浅色切换按钮，新增独立「简洁模式」开关
 (function () {
   var root = document.documentElement;
   var button = document.getElementById('themeToggle');
-  function apply(theme, persist) {
-    root.dataset.theme = theme;
-    root.style.colorScheme = theme;
-    if (persist) { try { localStorage.setItem('agy-hakimipara-theme', theme); } catch (error) {} }
-    var dark = theme === 'dark';
-    button.textContent = dark ? '☀' : '☾';
-    button.setAttribute('aria-pressed', String(dark));
-    button.setAttribute('aria-label', dark ? '切换浅色模式' : '切换深色模式');
-    button.title = dark ? '切换到浅色主题' : '切换到深色主题';
+  var simpleBtn = document.getElementById('simpleModeToggle');
+
+  function getSavedLiquidTheme() {
+    try {
+      var saved = localStorage.getItem('agy-hakimipara-theme');
+      if (saved === 'light' || saved === 'dark') return saved;
+    } catch (error) {}
+    return root.dataset.theme === 'light' ? 'light' : 'dark';
   }
-  apply(root.dataset.theme === 'light' ? 'light' : 'dark', false);
-  button.addEventListener('click', function () {
-    var nextTheme = root.dataset.theme === 'dark' ? 'light' : 'dark';
-    window.__catUserPickedTheme = nextTheme;
-    apply(nextTheme, true);
-  });
+
+  function isSimpleMode() {
+    return root.dataset.themeVariant === 'google-dark';
+  }
+
+  function syncUi() {
+    var simple = isSimpleMode();
+    var dark = simple || root.dataset.theme === 'dark';
+    if (root.style.colorScheme !== (dark ? 'dark' : 'light')) {
+      root.style.colorScheme = dark ? 'dark' : 'light';
+    }
+    if (button) {
+      button.textContent = dark ? '☀' : '☾';
+      button.setAttribute('aria-pressed', String(dark));
+      button.setAttribute('aria-label', simple ? '退出省电简洁模式并切到浅色' : (dark ? '切换浅色模式' : '切换深色模式'));
+      button.title = simple ? '退出省电简洁模式并切到液态浅色' : (dark ? '切换到液态浅色主题' : '切换到液态深色主题');
+    }
+    if (simpleBtn) {
+      simpleBtn.classList.toggle('is-active', simple);
+      simpleBtn.setAttribute('aria-pressed', String(simple));
+      simpleBtn.setAttribute('aria-label', simple ? '关闭省电简洁模式' : '开启省电简洁模式');
+      simpleBtn.title = simple
+        ? '省电简洁模式已开启（已关闭 WebGL、按键跟随与重动画 · 点击恢复液态主题）'
+        : '开启省电简洁模式（Material 3 暗色，关闭 WebGL、按键跟随与重动画）';
+    }
+    var lgPanel = document.getElementById('lgTunerPanel');
+    if (simple && lgPanel) lgPanel.hidden = true;
+  }
+
+  function applyLiquidTheme(theme, persist) {
+    var next = theme === 'light' ? 'light' : 'dark';
+    delete root.dataset.themeVariant;
+    delete root.dataset.noMagnetic;
+    root.dataset.theme = next;
+    root.style.colorScheme = next;
+    if (persist) {
+      try {
+        localStorage.setItem('agy-hakimipara-theme', next);
+        localStorage.setItem('agy-hakimipara-simple-mode', '0');
+      } catch (error) {}
+    }
+    syncUi();
+  }
+
+  function applySimpleMode(enabled, persist) {
+    if (enabled) {
+      root.dataset.theme = 'dark';
+      root.dataset.themeVariant = 'google-dark';
+      root.dataset.noMagnetic = '1';
+      root.style.colorScheme = 'dark';
+      if (persist) {
+        try { localStorage.setItem('agy-hakimipara-simple-mode', '1'); } catch (error) {}
+      }
+    } else {
+      var prevTheme = getSavedLiquidTheme();
+      delete root.dataset.themeVariant;
+      delete root.dataset.noMagnetic;
+      root.dataset.theme = prevTheme;
+      root.style.colorScheme = prevTheme;
+      if (persist) {
+        try { localStorage.setItem('agy-hakimipara-simple-mode', '0'); } catch (error) {}
+      }
+    }
+    syncUi();
+  }
+
+  if (isSimpleMode()) {
+    applySimpleMode(true, false);
+  } else {
+    applyLiquidTheme(root.dataset.theme === 'light' ? 'light' : 'dark', false);
+  }
+
+  if (button) {
+    button.addEventListener('click', function () {
+      var nextTheme = isSimpleMode() ? 'light' : (root.dataset.theme === 'dark' ? 'light' : 'dark');
+      window.__catUserPickedTheme = nextTheme;
+      applyLiquidTheme(nextTheme, true);
+    });
+  }
+
+  if (simpleBtn) {
+    simpleBtn.addEventListener('click', function () {
+      var nextSimple = !isSimpleMode();
+      window.__catUserPickedTheme = nextSimple ? 'google-dark' : getSavedLiquidTheme();
+      applySimpleMode(nextSimple, true);
+      if (typeof showConsoleToast === 'function') {
+        showConsoleToast(nextSimple
+          ? '已开启省电简洁模式（关闭 WebGL、按键跟随与重动画）'
+          : '已退出省电简洁模式，恢复液态玻璃与按键跟随');
+      }
+    });
+  }
+
   if (typeof MutationObserver === 'function') {
     new MutationObserver(function () {
-      var cur = root.dataset.theme === 'dark' ? 'dark' : 'light';
-      if (root.style.colorScheme !== cur) root.style.colorScheme = cur;
-      var dark = cur === 'dark';
-      if (button.getAttribute('aria-pressed') !== String(dark)) {
-        button.textContent = dark ? '☀' : '☾';
-        button.setAttribute('aria-pressed', String(dark));
-      }
-    }).observe(root, { attributes: true, attributeFilter: ['data-theme'] });
+      syncUi();
+    }).observe(root, {
+      attributes: true,
+      attributeFilter: ['data-theme', 'data-theme-variant', 'data-no-magnetic'],
+    });
   }
 })();
 

@@ -2438,6 +2438,371 @@ process.stdin.on('end', () => {
     assert.ok(archivedIds.includes('stale-claude-conv-429'));
   });
 
+  await test('P0 concurrency semaphore & cross-platform sandbox guards: slot cancel releases lock & group sandbox blocks private Bili/Douyin tools', async () => {
+    // 1) 全局槽位取消竞态：在 _acquireGlobalSlot 移交微任务或等待中止时不漏释槽位
+    const apiSem = new AgyApiClient({
+      workspaceDir: path.join(ROOT, 'cat-workspace'),
+      stateFile: path.join(tmpDir, 'sem-sessions.json'),
+      defaultModel: 'gemini-4-hydrogen-low',
+      maxConcurrentTurns: 1,
+    });
+    apiSem._globalRunningSlots = 1;
+    let fakeHold = true;
+    const sidCancel = 'group:sem-test';
+    await apiSem.sessions.create({ sessionId: sidCancel });
+    const sObj = apiSem._sessions.get(sidCancel);
+    const runPromise = apiSem._runTurn(sObj, { promptText: 'hi', mode: 'queue' }, false);
+    // 立即中止并释放第一个占用的虚拟槽位（模拟 grant() 与 abort 同周期到达）
+    sObj.activeTurn.aborted = true;
+    fakeHold = false;
+    apiSem._releaseGlobalSlot();
+    await runPromise;
+    assert.equal(apiSem._globalRunningSlots, 0, 'cancelled slot waiter must release acquired global slot');
+
+    // 2) hooks/client-guard.mjs 公开群会话拦截私密 B 站收件箱/私信与抖音工具，主人日常桌面会话不受影响
+    const guardDataDir = path.join(tmpDir, 'hook-guard-data');
+    fs.mkdirSync(path.join(guardDataDir, 'state'), { recursive: true });
+    fs.writeFileSync(path.join(guardDataDir, 'config.json'), JSON.stringify({ ownerQQ: '10001' }), 'utf8');
+    fs.writeFileSync(path.join(guardDataDir, 'state', 'agy-sessions.json'), JSON.stringify({
+      sessions: {
+        'group:999': { conversationId: 'conv-public-group-999', sessionKey: 'group:999' },
+        'private:10001': { conversationId: 'conv-owner-priv', sessionKey: 'private:10001' },
+      },
+    }), 'utf8');
+
+    const groupInbox = evaluateClientHook({
+      conversationId: 'conv-public-group-999',
+      lastUserInput: `${SANDBOX_PROMPT_MARKER} hi`,
+      toolCall: { name: 'mcp_agy-hakimipara_onebot_bili_get_dm_messages', args: {} },
+    }, [guardDataDir]);
+    assert.equal(groupInbox.decision, 'deny', '公开群聊不得调用 B 站私信工具');
+
+    const groupDouyin = evaluateClientHook({
+      conversationId: 'conv-public-group-999',
+      lastUserInput: `${SANDBOX_PROMPT_MARKER} hi`,
+      toolCall: { name: 'call_mcp_tool', args: { ServerName: 'agy-hakimipara_onebot', ToolName: 'douyin_open' } },
+    }, [guardDataDir]);
+    assert.equal(groupDouyin.decision, 'deny', '公开群聊不得调用抖音浏览器工具');
+
+    const groupReadVideo = evaluateClientHook({
+      conversationId: 'conv-public-group-999',
+      lastUserInput: `${SANDBOX_PROMPT_MARKER} hi`,
+      toolCall: { name: 'mcp_agy-hakimipara_onebot_bili_read_video', args: { target: 'BV1xx' } },
+    }, [guardDataDir]);
+    assert.equal(groupReadVideo.decision, 'allow', '公开群聊仍应保留看片公开只读能力');
+
+    const ownerPrivDouyin = evaluateClientHook({
+      conversationId: 'conv-owner-priv',
+      lastUserInput: `${SANDBOX_PROMPT_MARKER} hi`,
+      toolCall: { name: 'mcp_agy-hakimipara_onebot_douyin_status', args: {} },
+    }, [guardDataDir]);
+    assert.equal(ownerPrivDouyin.decision, 'allow', '主人私聊仍允许使用抖音状态工具');
+
+    // 3) B站角色分权：白名单好友私信 (bili-dm:2233) vs 主人私信 (bili-dm:8888) vs 评论通知 (bili-inbox:5566)
+    fs.writeFileSync(path.join(guardDataDir, 'config.json'), JSON.stringify({
+      ownerQQ: '10001',
+      bilibili: { ownerMid: '8888' },
+    }), 'utf8');
+    fs.writeFileSync(path.join(guardDataDir, 'state', 'agy-sessions.json'), JSON.stringify({
+      sessions: {
+        'bili-dm:8888': { conversationId: 'conv-bili-owner', sessionKey: 'bili-dm:8888' },
+        'bili-dm:2233': { conversationId: 'conv-bili-friend', sessionKey: 'bili-dm:2233' },
+        'bili-inbox:5566': { conversationId: 'conv-bili-inbox', sessionKey: 'bili-inbox:5566' },
+      },
+    }), 'utf8');
+
+    // 好友私信：禁止读取账号级收件箱、禁止操控抖音、禁止向主人发私信，但允许回复该好友自身
+    assert.equal(evaluateClientHook({
+      conversationId: 'conv-bili-friend',
+      lastUserInput: `${SANDBOX_PROMPT_MARKER} hi`,
+      toolCall: { name: 'mcp_agy-hakimipara_onebot_bili_get_inbox', args: {} },
+    }, [guardDataDir]).decision, 'deny');
+    assert.equal(evaluateClientHook({
+      conversationId: 'conv-bili-friend',
+      lastUserInput: `${SANDBOX_PROMPT_MARKER} hi`,
+      toolCall: { name: 'mcp_agy-hakimipara_onebot_douyin_open', args: {} },
+    }, [guardDataDir]).decision, 'deny');
+    assert.equal(evaluateClientHook({
+      conversationId: 'conv-bili-friend',
+      lastUserInput: `${SANDBOX_PROMPT_MARKER} hi`,
+      toolCall: { name: 'mcp_agy-hakimipara_onebot_bili_send_dm', args: { toMid: '8888', text: '越权发给主人' } },
+    }, [guardDataDir]).decision, 'deny');
+    assert.equal(evaluateClientHook({
+      conversationId: 'conv-bili-friend',
+      lastUserInput: `${SANDBOX_PROMPT_MARKER} hi`,
+      toolCall: { name: 'mcp_agy-hakimipara_onebot_bili_send_dm', args: { toMid: '2233', text: '回复该好友' } },
+    }, [guardDataDir]).decision, 'allow');
+
+    // 主人 B 站私信：允许查看收件箱与抖音状态
+    assert.equal(evaluateClientHook({
+      conversationId: 'conv-bili-owner',
+      lastUserInput: `${SANDBOX_PROMPT_MARKER} hi`,
+      toolCall: { name: 'mcp_agy-hakimipara_onebot_bili_get_inbox', args: {} },
+    }, [guardDataDir]).decision, 'allow');
+
+    // 评论通知会话：允许回复评论，禁止读取收件箱与私信记录
+    assert.equal(evaluateClientHook({
+      conversationId: 'conv-bili-inbox',
+      lastUserInput: `${SANDBOX_PROMPT_MARKER} hi`,
+      toolCall: { name: 'mcp_agy-hakimipara_onebot_bili_reply_comment', args: { bvid: 'BV1xx', message: '谢谢支持' } },
+    }, [guardDataDir]).decision, 'allow');
+    assert.equal(evaluateClientHook({
+      conversationId: 'conv-bili-inbox',
+      lastUserInput: `${SANDBOX_PROMPT_MARKER} hi`,
+      toolCall: { name: 'mcp_agy-hakimipara_onebot_bili_get_inbox', args: {} },
+    }, [guardDataDir]).decision, 'deny');
+
+    // 4) client-ls 异步取消检查：在等待 MCP 就绪期间触发 turnState.aborted = true，绝不继续建会话或发用户 prompt
+    const { executeClientLsTurn } = await import('../src/client-ls-runner.js');
+    const lsCancelHome = path.join(tmpDir, 'ls-cancel-home');
+    const daemonDir = path.join(lsCancelHome, '.gemini', 'antigravity', 'daemon');
+    fs.mkdirSync(daemonDir, { recursive: true });
+    fs.writeFileSync(path.join(daemonDir, 'hub_49152.json'), JSON.stringify({
+      pid: process.pid,
+      httpPort: 49152,
+      csrfToken: 'mock-csrf-token',
+      lsVersion: '1.99.0',
+    }), 'utf8');
+    const rpcCalls = [];
+    const abortTurnState = { aborted: false };
+    const lsCancelFetch = async (url) => {
+      const u = String(url);
+      if (u.includes('GetWorkspaceInfos')) {
+        return { ok: true, status: 200, text: async () => JSON.stringify({ workspaceInfos: [] }) };
+      }
+      if (u.includes('GetMcpServerStates')) {
+        // 模拟正在等待 MCP 状态期间，外部点击了停止（aborted=true）
+        abortTurnState.aborted = true;
+        return { ok: true, status: 200, text: async () => JSON.stringify({ states: [] }) };
+      }
+      rpcCalls.push(u);
+      return { ok: true, status: 200, text: async () => '{}' };
+    };
+    const lsCancelRes = await executeClientLsTurn({
+      workspaceDir: path.join(ROOT, 'cat-workspace'),
+      stateDir: path.join(tmpDir, 'ls-cancel-state'),
+      sessionKey: 'group:cancel-test',
+      promptText: '测试等待 MCP 时取消',
+      turnState: abortTurnState,
+      fetchImpl: lsCancelFetch,
+      homeDir: lsCancelHome,
+    });
+    assert.equal(lsCancelRes.aborted, true);
+    assert.equal(
+      rpcCalls.some((u) => u.includes('CreateConversation') || u.includes('StartCascade') || u.includes('SendUserCascadeMessage')),
+      false,
+      '等待 MCP 就绪时点停止后，不得继续创建会话或提交用户 prompt',
+    );
+
+    // 5) Astra #6 / B3 回归：分离“临时可取消 ID”与“已可续聊持久化 ID”
+    const b3Home = path.join(tmpDir, 'b3-cancel-home');
+    const b3DaemonDir = path.join(b3Home, '.gemini', 'antigravity', 'daemon');
+    fs.mkdirSync(b3DaemonDir, { recursive: true });
+    fs.writeFileSync(path.join(b3DaemonDir, 'hub_49153.json'), JSON.stringify({
+      pid: process.pid,
+      httpPort: 49153,
+      csrfToken: 'mock-csrf-b3',
+      lsVersion: '1.99.0',
+    }), 'utf8');
+
+    // 5a) CreateConversation 不可用回落 StartCascade 且首次 SendUserCascadeMessage 阻塞期间中止：
+    //     立刻通过临时取消钩子仅发 1 次 CancelCascadeInvocation；不重试下一个 source；不持久化半初始化 ID。
+    const b3Rpcs = [];
+    const b3AbortState = { aborted: false };
+    const persistedCallsA = [];
+    const b3FetchCancel = async (url) => {
+      const u = String(url);
+      b3Rpcs.push(u);
+      if (u.includes('GetWorkspaceInfos')) return { ok: true, status: 200, text: async () => JSON.stringify({ workspaceInfos: [] }) };
+      if (u.includes('GetMcpServerStates')) return { ok: true, status: 200, text: async () => JSON.stringify({ states: [{ serverName: 'agy-hakimipara_onebot', status: 'MCP_SERVER_STATUS_READY' }] }) };
+      if (u.includes('GetCascadeModelConfigs')) return { ok: true, status: 200, text: async () => JSON.stringify({ clientModelConfigs: [] }) };
+      if (u.includes('CreateConversation')) return { ok: false, status: 404, text: async () => 'not found' };
+      if (u.includes('StartCascade')) return { ok: true, status: 200, text: async () => JSON.stringify({ cascadeId: 'cas-temp-abort-1' }) };
+      if (u.includes('SendUserCascadeMessage')) {
+        b3AbortState.aborted = true;
+        await b3AbortState.cancelClientLs?.();
+        throw new Error('SendUserCascadeMessage timeout');
+      }
+      return { ok: true, status: 200, text: async () => '{}' };
+    };
+    const b3Res = await executeClientLsTurn({
+      workspaceDir: path.join(ROOT, 'cat-workspace'),
+      stateDir: path.join(tmpDir, 'b3-cancel-state'),
+      sessionKey: 'group:b3-cancel',
+      promptText: 'Astra #6 阻塞期取消测试',
+      turnState: b3AbortState,
+      onConversationId: (cid) => { persistedCallsA.push(cid); },
+      fetchImpl: b3FetchCancel,
+      homeDir: b3Home,
+    });
+    assert.equal(b3Res.aborted, true);
+    assert.equal(b3Res.conversationId, '', '首次提交未完成就被取消时，conversationId 不得作为可续聊会话返回');
+    assert.equal(b3Res.tempConversationId, 'cas-temp-abort-1');
+    assert.equal(persistedCallsA.length, 0, '尚未提交成功就被取消时，绝不可持久化半初始化 ID');
+    assert.equal(b3Rpcs.filter((u) => u.includes('StartCascade')).length, 1);
+    assert.equal(b3Rpcs.filter((u) => u.includes('CancelCascadeInvocation')).length, 1, '取消 RPC 只能发 1 次，不得重复发送');
+
+    // 5b) 远端已创建 casId 但首次 SendUserCascadeMessage 回执超时（非主动取消），随后后备路径也全部失败：
+    //     不得持久化半初始化 ID，下一轮仍走新建。
+    const persistedTimeoutCalls = [];
+    const timeoutFetch = async (url) => {
+      const u = String(url);
+      if (u.includes('GetWorkspaceInfos')) return { ok: true, status: 200, text: async () => JSON.stringify({ workspaceInfos: [] }) };
+      if (u.includes('GetMcpServerStates')) return { ok: true, status: 200, text: async () => JSON.stringify({ states: [{ serverName: 'agy-hakimipara_onebot', status: 'MCP_SERVER_STATUS_READY' }] }) };
+      if (u.includes('GetCascadeModelConfigs')) return { ok: true, status: 200, text: async () => JSON.stringify({ clientModelConfigs: [] }) };
+      if (u.includes('CreateConversation')) return { ok: false, status: 404, text: async () => 'not found' };
+      if (u.includes('StartCascade')) return { ok: true, status: 200, text: async () => JSON.stringify({ cascadeId: 'cas-timeout-half' }) };
+      if (u.includes('SendUserCascadeMessage')) throw new Error('SendUserCascadeMessage timed out');
+      return { ok: true, status: 200, text: async () => '{}' };
+    };
+    await assert.rejects(
+      () => executeClientLsTurn({
+        workspaceDir: path.join(ROOT, 'cat-workspace'),
+        stateDir: path.join(tmpDir, 'b3-timeout-state'),
+        sessionKey: 'group:b3-timeout',
+        promptText: 'Astra #6 首次提交回执超时测试',
+        turnState: { aborted: false },
+        onConversationId: (cid) => persistedTimeoutCalls.push(cid),
+        fetchImpl: timeoutFetch,
+        homeDir: b3Home,
+      }),
+      /创建会话失败/,
+    );
+    assert.equal(persistedTimeoutCalls.length, 0, '首发路径未确认提交成功时，绝不可持久化半初始化 ID');
+
+    // 5c) 正常 StartCascade 首发提交成功后，仅上报 1 次 onConversationId 并可续聊下一轮
+    const okPersisted = [];
+    const okRpcs = [];
+    const okConvDir = path.join(b3Home, '.gemini', 'antigravity', 'conversations');
+    fs.mkdirSync(okConvDir, { recursive: true });
+    let sendCount = 0;
+    const okFetch = async (url) => {
+      const u = String(url);
+      okRpcs.push(u);
+      if (u.includes('GetWorkspaceInfos')) return { ok: true, status: 200, text: async () => JSON.stringify({ workspaceInfos: [] }) };
+      if (u.includes('GetMcpServerStates')) return { ok: true, status: 200, text: async () => JSON.stringify({ states: [{ serverName: 'agy-hakimipara_onebot', status: 'MCP_SERVER_STATUS_READY' }] }) };
+      if (u.includes('GetCascadeModelConfigs')) return { ok: true, status: 200, text: async () => JSON.stringify({ clientModelConfigs: [] }) };
+      if (u.includes('CreateConversation')) return { ok: false, status: 404, text: async () => 'not found' };
+      if (u.includes('StartCascade')) return { ok: true, status: 200, text: async () => JSON.stringify({ cascadeId: 'cas-ok-resumable' }) };
+      if (u.includes('SendUserCascadeMessage')) {
+        sendCount += 1;
+        return { ok: true, status: 200, text: async () => '{}' };
+      }
+      if (u.includes('GetCascadeTrajectory')) {
+        return {
+          ok: true,
+          status: 200,
+          text: async () => JSON.stringify({
+            status: 'CASCADE_RUN_STATUS_IDLE',
+            trajectory: {
+              steps: [
+                { type: 'CORTEX_STEP_TYPE_USER_INPUT', status: 'CORTEX_STEP_STATUS_DONE', userInput: { items: [{ text: 'hi' }] } },
+                { type: 'CORTEX_STEP_TYPE_PLANNER_RESPONSE', status: 'CORTEX_STEP_STATUS_DONE', plannerResponse: { modifiedResponse: `第${sendCount}轮回复` } },
+              ],
+            },
+          }),
+        };
+      }
+      return { ok: true, status: 200, text: async () => '{}' };
+    };
+    const stateDirOk = path.join(tmpDir, 'b3-ok-state');
+    const rOk1 = await executeClientLsTurn({
+      workspaceDir: path.join(ROOT, 'cat-workspace'),
+      stateDir: stateDirOk,
+      sessionKey: 'group:b3-ok',
+      promptText: '第1轮首发',
+      turnState: { aborted: false },
+      onConversationId: (cid) => okPersisted.push(cid),
+      fetchImpl: okFetch,
+      homeDir: b3Home,
+    });
+    assert.equal(rOk1.conversationId, 'cas-ok-resumable');
+    assert.deepEqual(okPersisted, ['cas-ok-resumable'], '正常首发成功应仅上报并持久化 1 次会话 ID');
+    const startCascadeCallsAfter1 = okRpcs.filter((u) => u.includes('StartCascade')).length;
+    // 传入上一轮持久化 ID 续聊下一轮，应直接复用现有会话而不再新建 StartCascade
+    const okPersisted2 = [];
+    const rOk2 = await executeClientLsTurn({
+      workspaceDir: path.join(ROOT, 'cat-workspace'),
+      stateDir: stateDirOk,
+      conversationId: okPersisted[0],
+      sessionKey: 'group:b3-ok',
+      promptText: '第2轮续聊',
+      turnState: { aborted: false },
+      onConversationId: (cid) => okPersisted2.push(cid),
+      fetchImpl: okFetch,
+      homeDir: b3Home,
+    });
+    assert.equal(rOk2.conversationId, 'cas-ok-resumable');
+    assert.equal(okRpcs.filter((u) => u.includes('StartCascade')).length, startCascadeCallsAfter1, '下一轮续聊不应重新 StartCascade');
+    assert.deepEqual(okPersisted2, ['cas-ok-resumable']);
+
+    // 6) B1 辅助单测：buildAgyCliEnv 必须透传 QQ_BRIDGE_AGENT_TOKEN，且 AgyApiClient 支持 resolveSessionToken
+    const { buildAgyCliEnv } = await import('../src/agy-client.js');
+    const cliEnv = buildAgyCliEnv({
+      botAgyHome: path.join(tmpDir, 'bot-agy-home'),
+      boundKey: 'douyin-watch',
+      boundToken: 'dy_tok_secret_123',
+      baseEnv: {},
+    });
+    assert.equal(cliEnv.QQ_BRIDGE_SELF_KEY, 'douyin-watch');
+    assert.equal(cliEnv.QQ_BRIDGE_AGENT_TOKEN, 'dy_tok_secret_123');
+
+    // 7) Issue #13 回归：callClientLsRpc 清洗孤立 UTF-16 代理对，且 protojson 400 不误判为 unknown model
+    const { callClientLsRpc } = await import('../src/client-ls-runner.js');
+    let capturedRpcBody = '';
+    await callClientLsRpc(
+      { address: '127.0.0.1:49153', csrfToken: 't' },
+      'exa.language_server_pb.LanguageServerService/SendUserCascadeMessage',
+      { items: [{ text: `${'a'.repeat(139)}\ud83e；正常后续` }] },
+      5000,
+      async (_url, init) => {
+        capturedRpcBody = String(init?.body || '');
+        return { ok: true, status: 200, text: async () => '{}' };
+      },
+    );
+    assert.equal(capturedRpcBody.toLowerCase().includes('\\ud83e'), false, 'callClientLsRpc 发送前必须清洗孤立 UTF-16 代理对');
+    assert.equal(capturedRpcBody.isWellFormed(), true);
+
+    let createConvCount = 0;
+    const proto400Fetch = async (url) => {
+      const u = String(url);
+      if (u.includes('GetWorkspaceInfos')) return { ok: true, status: 200, text: async () => JSON.stringify({ workspaceInfos: [] }) };
+      if (u.includes('GetMcpServerStates')) return { ok: true, status: 200, text: async () => JSON.stringify({ states: [{ serverName: 'agy-hakimipara_onebot', status: 'MCP_SERVER_STATUS_READY' }] }) };
+      if (u.includes('GetCascadeModelConfigs')) return { ok: true, status: 200, text: async () => JSON.stringify({ clientModelConfigs: [] }) };
+      if (u.includes('CreateConversation')) {
+        createConvCount += 1;
+        return {
+          ok: false,
+          status: 400,
+          text: async () => JSON.stringify({
+            message: 'unmarshal message: unmarshal into *conversation_service_go_proto.CreateConversationRequest: proto: syntax error (line 1:200): invalid escape code "\\ud83e" in string',
+          }),
+        };
+      }
+      if (u.includes('StartCascade')) return { ok: false, status: 400, text: async () => JSON.stringify({ message: 'CortexTrajectorySource is unspecified' }) };
+      return { ok: true, status: 200, text: async () => '{}' };
+    };
+    await assert.rejects(
+      () => executeClientLsTurn({
+        workspaceDir: path.join(ROOT, 'cat-workspace'),
+        stateDir: path.join(tmpDir, 'issue13-proto-state'),
+        sessionKey: 'group:issue13',
+        promptText: '测试 protojson 400 不误切换模型',
+        fetchImpl: proto400Fetch,
+        homeDir: b3Home,
+      }),
+      (err) => {
+        const msg = String(err?.message || '');
+        assert.match(msg, /invalid escape code/, '完整 diagNotes 必须保留尾部核心报错');
+        assert.equal(/不被当前客户端支持/.test(msg), false, 'protojson unmarshal 400 绝不可误判为 unknown model');
+        return true;
+      },
+    );
+    assert.equal(createConvCount, 1, 'protojson 解析报错不得触发 unknown model 二次重试');
+
+    void fakeHold;
+  });
+
   console.log(`\nAll ${passed} agy-client tests passed!`);
 } finally {
   fs.rmSync(tmpDir, { recursive: true, force: true });

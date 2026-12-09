@@ -7,6 +7,7 @@ let obAutoRedirectDone = false;
 let obEditExpanded = false;
 let obLastConnected = false;
 let obLauncherFormLoaded = false;
+let wxDualFormLoaded = false;
 
 const OB_MCP_DONE_STORAGE_KEY = 'hakimi.onboarding.mcpAllowDone';
 
@@ -173,8 +174,12 @@ function renderObStatusCard(r, w) {
 function syncObModeVisibility(mode, { animate = false } = {}) {
   obCurrentMode = mode || 'ws-reverse';
   document.querySelectorAll('#obModeTabs [data-ob-mode]').forEach((btn) => {
-    btn.classList.toggle('active', btn.dataset.obMode === obCurrentMode);
+    const active = btn.dataset.obMode === obCurrentMode;
+    btn.classList.toggle('active', active);
+    btn.classList.toggle('is-active', active);
+    btn.setAttribute('aria-selected', String(active));
   });
+  document.getElementById('obModeTabs')?.__lgSeg?.sync();
   const revBox = document.getElementById('obReverseBox');
   const fwdBox = document.getElementById('obForwardBox');
   const httpBox = document.getElementById('obHttpBox');
@@ -332,6 +337,7 @@ async function loadGenericChannelConfig() {
     }
   } catch {}
   void loadOneBotLauncherPanel({ fillForm: !obLauncherFormLoaded });
+  void loadWechatDualPanel({ fillForm: !wxDualFormLoaded });
 }
 
 function renderOneBotLauncher(data, { fillForm = false } = {}) {
@@ -911,6 +917,7 @@ async function applyV2WakeEcoPreset(presetId) {
     eco: {
       label: '🛡️ 极致省流档（推荐）',
       disableSlang: true,
+      kaomoji: { enabled: false },
       wake: {
         defaultMode: 'diving',
         preSleepWaitEnabled: false,
@@ -927,10 +934,15 @@ async function applyV2WakeEcoPreset(presetId) {
         enabled: false,
         ownerPrivateEnabled: false,
       },
+      send: {
+        maxSendPerMinute: 12,
+        maxSendPerHour: 90,
+      },
     },
     balanced: {
       label: '⚖️ 均衡群友档',
       disableSlang: true,
+      kaomoji: { enabled: false },
       wake: {
         defaultMode: 'diving',
         preSleepWaitEnabled: false,
@@ -947,11 +959,16 @@ async function applyV2WakeEcoPreset(presetId) {
         enabled: false,
         ownerPrivateEnabled: false,
       },
+      send: {
+        maxSendPerMinute: 20,
+        maxSendPerHour: 150,
+      },
     },
     lively: {
       label: '🔥 活跃群聊档（互动 + 控耗）',
       disableSlang: false,
       enableSlang: true,
+      kaomoji: { enabled: true },
       wake: {
         defaultMode: 'diving',
         preSleepWaitEnabled: false,
@@ -969,6 +986,10 @@ async function applyV2WakeEcoPreset(presetId) {
         ownerPrivateEnabled: true,
         probability: 0.2,
       },
+      send: {
+        maxSendPerMinute: 28,
+        maxSendPerHour: 210,
+      },
     },
     full: {
       label: '🚀 全功能完整模式',
@@ -976,6 +997,7 @@ async function applyV2WakeEcoPreset(presetId) {
       enableSlang: true,
       enableAllTools: true,
       provideRecommendations: true,
+      kaomoji: { enabled: true },
       sticker: {
         enabled: true,
         includeInPrompt: true,
@@ -997,6 +1019,10 @@ async function applyV2WakeEcoPreset(presetId) {
         enabled: true,
         ownerPrivateEnabled: true,
         probability: 0.35,
+      },
+      send: {
+        maxSendPerMinute: 36,
+        maxSendPerHour: 280,
       },
     },
   };
@@ -1026,13 +1052,14 @@ async function applyV2WakeEcoPreset(presetId) {
     // 黑话开关走 /api/slang/config（/api/slang 的 POST 是「新增词条」接口，传 enabled 会被当成空词条拒绝）。
     // 省流档只关后台学习与联网研究，保留已确认词库注入，避免误伤你手动维护的黑话。
     if (chosen.disableSlang) {
-      try { await api('/api/slang/config', 'POST', { autoExtract: false, autoResearch: false }); } catch {}
+      try { await api('/api/slang/config', 'POST', { autoExtract: false, autoResearch: false, autoConfirm: false }); } catch {}
     } else if (chosen.enableSlang) {
-      try { await api('/api/slang/config', 'POST', { enabled: true, autoExtract: true, autoResearch: true }); } catch {}
+      try { await api('/api/slang/config', 'POST', { enabled: true, autoExtract: true, autoResearch: true, autoConfirm: true }); } catch {}
     }
     const ecoHintText = '推荐一步省流收尾：发言时在 qq_send_message 中直接传入 throughSeq（及可选 stickerId）一步完成回复与已读收尾；不发言则直接调用 qq_mark_read(throughSeq) 结束回合。潜水建议设 infinite: true，保留 @/名字/关键词/拍一拍唤醒。';
     const payload = {
       enabled: true,
+      activePreset: presetId,
       wake: { ...chosen.wake, recommendedHint: ecoHintText },
       proactive: chosen.proactive,
       forceSyncSessions: true,
@@ -1042,6 +1069,12 @@ async function applyV2WakeEcoPreset(presetId) {
     }
     if (chosen.sticker) {
       payload.sticker = chosen.sticker;
+    }
+    if (chosen.kaomoji) {
+      payload.kaomoji = chosen.kaomoji;
+    }
+    if (chosen.send) {
+      payload.send = chosen.send;
     }
     if (chosen.enableAllTools) {
       const tools = {};
@@ -1127,21 +1160,31 @@ async function renderV2WakeMonitor() {
       listEl.innerHTML = '<div class="meta">暂无群聊/私聊唤醒状态记录，群里发一条消息后即在此实时显示。</div>';
       return;
     }
+    const isGroupWakeKey = (k) => /^(?:(?:qq|wechat):)?group:/.test(String(k || ''));
+    const sessionOverrides = r.sessionWakeOverrides && typeof r.sessionWakeOverrides === 'object' ? r.sessionWakeOverrides : {};
+    const presetBadgeMap = {
+      at_only: '<span class="pill" style="background:rgba(245,158,11,.18);color:#fbbf24;border-color:rgba(245,158,11,.4)">🔕 仅 @ 唤醒</span>',
+      eco: '<span class="pill">🌱 省流预设</span>',
+      balanced: '<span class="pill">⚖️ 均衡预设</span>',
+      lively: '<span class="pill b">🔥 活跃预设</span>',
+    };
     // 群聊排前面，按本小时唤醒数倒序
     convs.sort((a, b) => {
-      const ag = String(a.key).startsWith('group:') ? 0 : 1;
-      const bg = String(b.key).startsWith('group:') ? 0 : 1;
+      const ag = isGroupWakeKey(a.key) ? 0 : 1;
+      const bg = isGroupWakeKey(b.key) ? 0 : 1;
       if (ag !== bg) return ag - bg;
       return (Number(b.wakesLastHour) || 0) - (Number(a.wakesLastHour) || 0);
     });
     listEl.innerHTML = convs.map((c) => {
       const wc = c.wakeConfig || {};
       const tr = wc.triggers || {};
-      const isGroup = String(c.key).startsWith('group:');
+      const isGroup = isGroupWakeKey(c.key);
+      const wakePreset = String(c.sessionWakePreset || sessionOverrides[c.key]?.preset || '').trim();
       const isActiveAll = wc.mode === 'active' || tr.anyMessage === true;
       const modePill = isActiveAll
         ? '<span class="pill r">活跃</span>'
         : '<span class="pill g">潜水</span>';
+      const presetPill = isGroup && presetBadgeMap[wakePreset] ? presetBadgeMap[wakePreset] : '';
       const customGroupHour = Number(wc.maxWakePerHour) || 0;
       const effMaxHour = customGroupHour > 0 ? customGroupHour : maxHour;
       const usedHr = Number(c.wakesLastHour) || 0;
@@ -1158,7 +1201,23 @@ async function renderV2WakeMonitor() {
       if (tr.anyMessage) triggers.push('全部消息');
       const probPct = Math.min(30, Math.max(0, Math.round((Number(tr.probability) || 0) * 100)));
       const probZeroHint = isGroup ? `接话概率: ${Math.round((Number(tr.probability) || 0) * 100)}%` : '私聊每条必醒';
-      const customTuneHtml = isGroup
+      const wakePresetBarHtml = isGroup
+        ? `<div class="wake-group-tune" style="margin-top:8px">`
+          + `<div class="wake-group-tune-row" style="gap:8px;align-items:center">`
+          + `<label style="margin:0;flex:0 0 auto;font-weight:600">🎚️ 本群活跃度：</label>`
+          + `<select data-group-wake-preset="${esc(c.key)}" data-prev-preset="${esc(wakePreset || 'inherit')}" style="flex:1;min-width:165px;padding:4px 8px;font-size:12px" aria-label="本群活跃度">`
+          + `<option value="inherit"${!wakePreset ? ' selected' : ''}>跟随全局档位</option>`
+          + `<option value="at_only"${wakePreset === 'at_only' ? ' selected' : ''}>🔕 仅 @ 唤醒（不随机插话、不主动冒泡）</option>`
+          + `<option value="eco"${wakePreset === 'eco' ? ' selected' : ''}>🌱 省流潜水（约 3% · 10 次/时）</option>`
+          + `<option value="balanced"${wakePreset === 'balanced' ? ' selected' : ''}>⚖️ 均衡默认（约 5% · 15 次/时）</option>`
+          + `<option value="lively"${wakePreset === 'lively' ? ' selected' : ''}>🔥 活跃互动（约 12% · 25 次/时）</option>`
+          + `</select></div>`
+          + (wakePreset === 'at_only'
+            ? `<div class="meta" style="margin-top:4px">已锁定为「仅 @ 唤醒」：仅在被直接 @ 或引用回复时触发，已关闭随机插话与主动冒泡。</div>`
+            : '')
+          + `</div>`
+        : '';
+      const customTuneHtml = isGroup && wakePreset !== 'at_only'
         ? `<div class="wake-group-tune">`
           + `<div class="wake-group-tune-row"><span style="flex:1">本群随机概率：<b data-group-prob-label="${esc(c.key)}" style="color:var(--accent)">${probPct}%</b></span><span class="meta">0%=仅@与叫名字</span></div>`
           + `<input type="range" class="lg-slider" data-group-prob-slider="${esc(c.key)}" min="0" max="30" step="1" value="${probPct}" style="--pct:${(probPct / 30 * 100).toFixed(1)}%">`
@@ -1167,14 +1226,56 @@ async function renderV2WakeMonitor() {
         : '';
       const dn = typeof getLiveSessionDisplayName === 'function' ? getLiveSessionDisplayName(c.key) : '';
       return `<div class="wake-monitor-item">`
-        + `<div class="wake-monitor-top"><strong>${esc(dn || c.key)}${dn ? `<span class="wm-key">${esc(c.key)}</span>` : ''}</strong><div style="display:flex;gap:4px;flex-wrap:wrap">${modePill}${quotaPill}</div></div>`
+        + `<div class="wake-monitor-top"><strong>${esc(dn || c.key)}${dn ? `<span class="wm-key">${esc(c.key)}</span>` : ''}</strong><div style="display:flex;gap:4px;flex-wrap:wrap">${modePill}${presetPill}${quotaPill}</div></div>`
         + `<div class="meta">触发：${esc(triggers.join(' / ') || '无')} · ${esc(probZeroHint)} · 上次唤醒：${esc(c.lastWakeReason || '无')}</div>`
+        + wakePresetBarHtml
         + customTuneHtml
         + `<div class="wake-monitor-actions">`
-        + (isGroup ? `<button type="button" class="small" data-wake-reset-diving="${esc(c.key)}" data-wake-prob="${recProb}">切回潜水</button>` : '')
+        + (isGroup && wakePreset !== 'at_only' ? `<button type="button" class="small" data-wake-reset-diving="${esc(c.key)}" data-wake-prob="${recProb}">切回潜水</button>` : '')
+        + (isGroup ? `<button type="button" class="small" data-wake-open-detail="${esc(c.key)}">⚙️ 群详情</button>` : '')
         + `<button type="button" class="small" data-wake-reset-quota="${esc(c.key)}">清零计数</button>`
         + `</div></div>`;
     }).join('');
+
+    listEl.querySelectorAll('[data-group-wake-preset]').forEach((sel) => {
+      sel.addEventListener('change', async () => {
+        const key = sel.dataset.groupWakePreset;
+        const preset = String(sel.value || 'inherit').trim() || 'inherit';
+        const prev = sel.dataset.prevPreset || 'inherit';
+        const labelMap = { inherit: '跟随全局档位', at_only: '🔕 仅 @ 唤醒', eco: '🌱 省流潜水', balanced: '⚖️ 均衡默认', lively: '🔥 活跃互动' };
+        sel.disabled = true;
+        try {
+          const res = await api('/api/socialV2/session-wake', 'POST', { key, preset });
+          if (res && res.ok) {
+            showConsoleToast(`✅ 已将 ${key} 设为「${labelMap[preset] || preset}」`);
+            if (typeof refreshSessions === 'function') void refreshSessions();
+            void renderV2WakeMonitor();
+          } else {
+            sel.value = prev;
+            showConsoleToast('❌ 切换失败：' + (res?.error || '未知错误'));
+          }
+        } catch (err) {
+          sel.value = prev;
+          showConsoleToast('❌ 切换失败：' + (err?.message || err));
+        } finally {
+          sel.disabled = false;
+        }
+      });
+    });
+
+    listEl.querySelectorAll('[data-wake-open-detail]').forEach((btn) => {
+      btn.addEventListener('click', async () => {
+        const key = btn.dataset.wakeOpenDetail;
+        if (!key) return;
+        if (typeof setConsolePage === 'function') setConsolePage('sessions', { focus: true });
+        if (typeof refreshSessions === 'function') {
+          try { await refreshSessions(); } catch {}
+        }
+        if (typeof openSessionDetailDrawer === 'function') {
+          void openSessionDetailDrawer(key);
+        }
+      });
+    });
 
     upgradeLgGlassSliders(listEl);
     listEl.querySelectorAll('[data-group-prob-slider]').forEach((sl) => {
@@ -1458,6 +1559,181 @@ document.getElementById('obLauncherWechatBtn')?.addEventListener('click', async 
     showConsoleToast('已填入微信 3.9 本地桥参数');
   } catch (err) {
     if (msgEl) { msgEl.textContent = '❌ ' + (err?.message ?? err); msgEl.className = 'meta err'; }
+  } finally {
+    this.disabled = false;
+  }
+});
+
+function renderWechatDualPanel(data, { fillForm = false } = {}) {
+  const cfg = data?.config || {};
+  const health = data?.health || {};
+  const st = data?.status || {};
+  const logs = Array.isArray(data?.logs) ? data.logs : [];
+
+  const connBadge = document.getElementById('wxDualConnBadge');
+  if (connBadge) {
+    if (health.connected) {
+      connBadge.textContent = `已在线 (${health.nickname || cfg.selfName || '微信'})`;
+      connBadge.className = 'pill g';
+    } else if (cfg.enabled) {
+      connBadge.textContent = '等待微信桥连入';
+      connBadge.className = 'pill y';
+    } else {
+      connBadge.textContent = '未连接';
+      connBadge.className = 'pill';
+    }
+  }
+  const wsUrlEl = document.getElementById('wxDualWsUrl');
+  const nextWsUrl = String(health.wsUrl || cfg.wsUrl || '').trim();
+  if (wsUrlEl && nextWsUrl) {
+    wsUrlEl.textContent = nextWsUrl;
+  }
+
+  const procBadge = document.getElementById('wxDualProcBadge');
+  if (procBadge) {
+    if (st.running) {
+      procBadge.textContent = `进程运行中 (PID ${st.pid || '?'})`;
+      procBadge.className = 'pill g';
+    } else if (st.lastError) {
+      procBadge.textContent = '启动异常';
+      procBadge.className = 'pill y';
+    } else {
+      procBadge.textContent = '未启动';
+      procBadge.className = 'pill';
+    }
+  }
+
+  const logBox = document.getElementById('wxDualLogs');
+  if (logBox) {
+    if (logs.length) {
+      logBox.textContent = logs.map((l) => {
+        const t = l.ts ? new Date(l.ts).toLocaleTimeString('zh-CN', { hour12: false }) : '';
+        return `[${t}][${l.stream || 'out'}] ${l.text}`;
+      }).join('\n');
+      logBox.scrollTop = logBox.scrollHeight;
+    } else {
+      logBox.textContent = '暂无微信并发通道日志（点击「▶ 一键启动微信通道」即可与 QQ 同时在线）。';
+    }
+  }
+
+  if (fillForm || !wxDualFormLoaded) {
+    wxDualFormLoaded = true;
+    const autoEl = document.getElementById('wxDualAutoStart');
+    if (autoEl) autoEl.checked = cfg.autoStart === true;
+    const nameEl = document.getElementById('wxDualSelfName');
+    if (nameEl && cfg.selfName !== undefined) nameEl.value = String(cfg.selfName || '');
+    const watchEl = document.getElementById('wxDualWatch');
+    if (watchEl && cfg.watch !== undefined) watchEl.value = String(cfg.watch || '');
+  }
+}
+
+async function loadWechatDualPanel({ fillForm = false, probeEnv = false } = {}) {
+  try {
+    const qs = probeEnv ? '?probeEnv=1' : '';
+    const r = await api('/api/wechat/status' + qs);
+    if (r?.ok) {
+      renderWechatDualPanel(r, { fillForm });
+      if (probeEnv && r.env) {
+        const envBox = document.getElementById('wxDualEnvBox');
+        const env = r.env;
+        if (envBox) {
+          envBox.hidden = false;
+          const nodeBadge = `✅ Node ${esc(env.nodeVersion || '22+')}`;
+          const engineLabel = env.nativeEngine === 'dotnet-uia'
+            ? 'Windows .NET UIA'
+            : (env.nativeEngine === 'macos-ax' ? 'macOS 辅助功能' : '不支持的系统');
+          const engineBadge = env.nativeReady ? `✅ 原生驱动就绪 (${engineLabel})` : `⚠️ ${engineLabel} 未就绪`;
+          const wxBadge = env.wechatRunning
+            ? (env.wechatIs4x ? `⚠️ 检测到 ${esc(env.wechatProcess || '微信 4.x')}（不兼容）` : `✅ 已运行 ${esc(env.wechatProcess || '微信 3.9')}`)
+            : '⚠️ 未检测到运行中的桌面微信（需 3.9.x）';
+          envBox.innerHTML = `<div><b>微信并发通道检测：</b>${nodeBadge} · ${engineBadge} · ${wxBadge} · 独立网关 <code>${esc(r.health?.wsUrl || '')}</code></div>`;
+        }
+      }
+    }
+  } catch {}
+}
+
+async function saveWechatDualConfig({ silent = false } = {}) {
+  const msgEl = document.getElementById('wxDualMsg');
+  if (msgEl && !silent) { msgEl.textContent = '保存中…'; msgEl.className = 'meta'; }
+  const payload = {
+    enabled: true,
+    autoStart: Boolean(document.getElementById('wxDualAutoStart')?.checked),
+    selfName: document.getElementById('wxDualSelfName')?.value?.trim() || '微信哈基米',
+    watch: document.getElementById('wxDualWatch')?.value?.trim() || '',
+  };
+  const r = await api('/api/wechat/config', 'POST', { config: payload });
+  if (r?.ok) {
+    renderWechatDualPanel(r, { fillForm: true });
+    if (msgEl && !silent) {
+      msgEl.textContent = '✅ 微信并发通道配置已保存（不覆盖 QQ 配置）';
+      msgEl.className = 'meta ok';
+    }
+    if (!silent) showConsoleToast('已保存微信并发通道配置');
+    return true;
+  }
+  if (msgEl) {
+    msgEl.textContent = '❌ ' + (r?.error || '保存失败');
+    msgEl.className = 'meta err';
+  }
+  return false;
+}
+
+async function runWechatDualAction(action, triggerBtn) {
+  const msgEl = document.getElementById('wxDualMsg');
+  if (triggerBtn) triggerBtn.disabled = true;
+  if (msgEl) {
+    const labelMap = { start: '正在启动微信并发通道…', stop: '正在停止微信并发通道…', restart: '正在重启微信并发通道…', clear_logs: '清理日志中…' };
+    msgEl.textContent = labelMap[action] || '执行中…';
+    msgEl.className = 'meta';
+  }
+  try {
+    if (action === 'start' || action === 'restart') {
+      await saveWechatDualConfig({ silent: true });
+    }
+    const r = await api('/api/wechat/action', 'POST', { action });
+    if (r?.ok) {
+      renderWechatDualPanel(r, { fillForm: false });
+      const textMap = {
+        start: '✅ 微信并发通道已在后台启动，可与 QQ 同时在线收发',
+        stop: '⏹ 已停止微信并发通道（QQ 不受影响）',
+        restart: '🔄 已重启微信并发通道',
+        clear_logs: '🧹 已清空微信通道日志',
+      };
+      if (msgEl) { msgEl.textContent = textMap[action] || '✅ 已完成'; msgEl.className = 'meta ok'; }
+      setTimeout(() => void loadWechatDualPanel({ fillForm: false }), 1500);
+    } else if (msgEl) {
+      msgEl.textContent = '❌ ' + (r?.error || '操作失败');
+      msgEl.className = 'meta err';
+    }
+  } finally {
+    if (triggerBtn) triggerBtn.disabled = false;
+  }
+}
+
+document.getElementById('wxDualSaveBtn')?.addEventListener('click', () => void saveWechatDualConfig());
+document.getElementById('wxDualStartBtn')?.addEventListener('click', function () { void runWechatDualAction('start', this); });
+document.getElementById('wxDualRestartBtn')?.addEventListener('click', function () { void runWechatDualAction('restart', this); });
+document.getElementById('wxDualStopBtn')?.addEventListener('click', function () { void runWechatDualAction('stop', this); });
+document.getElementById('wxDualRefreshBtn')?.addEventListener('click', () => void loadWechatDualPanel({ fillForm: false }));
+document.getElementById('wxDualClearLogBtn')?.addEventListener('click', function () { void runWechatDualAction('clear_logs', this); });
+document.getElementById('wxDualCopyWsBtn')?.addEventListener('click', async () => {
+  const urlText = (document.getElementById('wxDualWsUrl')?.textContent || '').trim();
+  if (!urlText) return;
+  const ok = await copyTextWithFallback(urlText);
+  if (ok) {
+    showConsoleToast(`✅ 已复制微信反向 WS 接入地址：${urlText}`);
+  } else {
+    showConsoleToast('⚠️ 自动复制失败，请手动选中上方地址复制');
+  }
+});
+document.getElementById('wxDualCheckEnvBtn')?.addEventListener('click', async function () {
+  this.disabled = true;
+  const msgEl = document.getElementById('wxDualMsg');
+  if (msgEl) { msgEl.textContent = '正在检测本机微信环境…'; msgEl.className = 'meta'; }
+  try {
+    await loadWechatDualPanel({ fillForm: false, probeEnv: true });
+    if (msgEl) { msgEl.textContent = '✅ 已完成本机微信并发环境检测'; msgEl.className = 'meta ok'; }
   } finally {
     this.disabled = false;
   }

@@ -246,6 +246,29 @@ export function createDouyinRoutes(ctx) {
 
     // ── 智能体 / MCP 安全代理接口 (/api/douyin/agent/*) ──────────────────────
     if (url.pathname.startsWith('/api/douyin/agent/')) {
+      let douyinCallerKind = 'console';
+      if (typeof ctx?.resolveAgentTokenIdentity === 'function') {
+        const rawTok = req.headers['x-agent-token'] !== undefined ? String(req.headers['x-agent-token'] || '').trim() : null;
+        let allowedCaller = false;
+        if (rawTok !== null) {
+          const idInfo = ctx.resolveAgentTokenIdentity(rawTok);
+          allowedCaller = Boolean(idInfo?.valid && (idInfo.kind === 'qq-owner' || idInfo.kind === 'bili-owner-dm' || idInfo.kind === 'douyin-watch'));
+          if (allowedCaller) douyinCallerKind = idInfo.kind;
+        } else if (req.headers['x-agent-call'] !== undefined) {
+          allowedCaller = Boolean(typeof ctx?.verifyDesktopOwnerCall === 'function' && ctx.verifyDesktopOwnerCall(req));
+          if (allowedCaller) douyinCallerKind = 'desktop-owner';
+        } else {
+          allowedCaller = true;
+          douyinCallerKind = 'console';
+        }
+        if (!allowedCaller) {
+          sendJson({ ok: false, error: '抖音控制接口仅主人会话可用，好友私信、无身份调用及公开群禁止访问' }, 403);
+          return true;
+        }
+      } else if (req.headers['x-agent-token'] && typeof ctx?.isOwnerAgentToken === 'function' && !ctx.isOwnerAgentToken(req.headers['x-agent-token'])) {
+        sendJson({ ok: false, error: '抖音控制接口仅主人会话可用，公开群禁止访问' }, 403);
+        return true;
+      }
       if (!ensureEnabled({ douyin: dCfg }, sendJson)) return true;
 
       if (req.method === 'GET' && url.pathname === '/api/douyin/agent/status') {
@@ -253,6 +276,7 @@ export function createDouyinRoutes(ctx) {
           const runtime = await douyinCdp.getRuntimeStatus();
           const watch = douyinWatch.getWatchSnapshot();
           const { lastStoryboardBase64: _dropImg, ...watchLite } = watch;
+          const isOwnerCaller = douyinCallerKind !== 'douyin-watch';
           sendJson({
             ok: true,
             config: {
@@ -263,7 +287,7 @@ export function createDouyinRoutes(ctx) {
               allowedEndHour: dCfg.allowedEndHour,
               sessionMinutes: dCfg.sessionMinutes,
               syncToSharedMemory: dCfg.syncToSharedMemory,
-              allowedFriends: dCfg.allowedFriends,
+              ...(isOwnerCaller ? { allowedFriends: dCfg.allowedFriends } : {}),
               allowForwardVideo: dCfg.allowForwardVideo,
               allowSparkGreeting: dCfg.allowSparkGreeting,
               allowAutoReply: dCfg.allowAutoReply,
@@ -441,6 +465,10 @@ export function createDouyinRoutes(ctx) {
       }
 
       if (req.method === 'POST' && url.pathname === '/api/douyin/agent/reply') {
+        if (douyinCallerKind === 'douyin-watch') {
+          sendJson({ ok: false, error: '权限拒绝：抖音观看会话仅限只读操作，禁止发送私信/回复' }, 403);
+          return true;
+        }
         try {
           const body = await readBody();
           const res = await douyinWatch.replyDirectMessage({
@@ -462,11 +490,16 @@ export function createDouyinRoutes(ctx) {
         try {
           const body = await readBody();
           const action = String(body?.action || 'status').trim();
+          const isWatchOnlyCaller = douyinCallerKind === 'douyin-watch';
+          if (isWatchOnlyCaller && action !== 'status') {
+            sendJson({ ok: false, error: `权限拒绝：抖音观看会话仅限只读操作，禁止执行社交写入 (${action})` }, 403);
+            return true;
+          }
           let res;
           if (action === 'status') {
             res = {
               ok: true,
-              allowedFriends: dCfg.allowedFriends,
+              ...(!isWatchOnlyCaller ? { allowedFriends: dCfg.allowedFriends } : {}),
               switches: {
                 allowForwardVideo: dCfg.allowForwardVideo,
                 allowSparkGreeting: dCfg.allowSparkGreeting,

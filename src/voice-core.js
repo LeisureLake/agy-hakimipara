@@ -265,9 +265,11 @@ export function describeAudio(info) {
  * 非零开头同时也挡住了 `group:007` 这种写法。
  */
 export function parseTargetKey(key) {
-  const m = /^(group|private):([1-9]\d*)$/.exec(String(key ?? '').trim());
+  const m = /^(?:(qq|wechat):)?(group|private):([1-9]\d*)$/i.exec(String(key ?? '').trim());
   if (!m) return null;
-  return { kind: m[1], id: m[2], key: `${m[1]}:${m[2]}` };
+  const platform = m[1] ? m[1].toLowerCase() : '';
+  const kind = m[2].toLowerCase();
+  return { platform, kind, id: m[3], key: platform ? `${platform}:${kind}:${m[3]}` : `${kind}:${m[3]}` };
 }
 
 /** 上传文件名净化：去掉路径、控制字符、Windows 保留字符，保留中文。 */

@@ -216,9 +216,72 @@ function renderOnebotHealth(sl) {
   el.style.display = '';
 }
 
+let __initialUiAssetVer = '';
+let __uiReloadScheduled = false;
+let __uiStaleBannerShown = false;
+
+function showUiStaleBanner() {
+  if (__uiStaleBannerShown || !document.body) return;
+  __uiStaleBannerShown = true;
+  if (document.getElementById('catUiStaleBanner')) return;
+  const bar = document.createElement('div');
+  bar.id = 'catUiStaleBanner';
+  bar.setAttribute('role', 'status');
+  bar.style.cssText = 'position:sticky;top:0;z-index:9999;display:flex;align-items:center;justify-content:space-between;gap:10px;flex-wrap:wrap;padding:10px 14px;background:linear-gradient(90deg,#1d4ed8,#4f46e5);color:#fff;font-size:12.5px;box-shadow:0 4px 16px rgba(0,0,0,.28)';
+  const msg = document.createElement('span');
+  msg.textContent = '✨ 控制台前端代码已更新，当前标签页仍运行旧版缓存；请关闭并重开左侧栏「AGY哈基米控制台」标签页（或点右侧在浏览器打开新版）。';
+  const actions = document.createElement('div');
+  actions.style.cssText = 'display:inline-flex;gap:8px;align-items:center';
+  if (typeof window.__catMcpOpenBrowser === 'function') {
+    const openBtn = document.createElement('button');
+    openBtn.type = 'button';
+    openBtn.className = 'small';
+    openBtn.style.cssText = 'background:#fff;color:#1e293b;border:0;font-weight:600';
+    openBtn.textContent = '🌐 在浏览器打开新版';
+    openBtn.addEventListener('click', () => { void window.__catMcpOpenBrowser(); });
+    actions.appendChild(openBtn);
+  }
+  const closeBtn = document.createElement('button');
+  closeBtn.type = 'button';
+  closeBtn.className = 'small';
+  closeBtn.style.cssText = 'background:rgba(255,255,255,.18);color:#fff;border:1px solid rgba(255,255,255,.35)';
+  closeBtn.textContent = '知道了';
+  closeBtn.addEventListener('click', () => bar.remove());
+  actions.appendChild(closeBtn);
+  bar.append(msg, actions);
+  document.body.prepend(bar);
+}
+
+function checkConsoleUiFreshness(serverVer) {
+  const nextVer = String(serverVer || '').trim();
+  if (!nextVer) return;
+  if (!__initialUiAssetVer) {
+    __initialUiAssetVer = nextVer;
+    return;
+  }
+  if (nextVer === __initialUiAssetVer) return;
+  if (window.__CAT_MCP_APP__) {
+    showUiStaleBanner();
+    return;
+  }
+  if (__uiReloadScheduled) return;
+  __uiReloadScheduled = true;
+  if (typeof showConsoleToast === 'function') {
+    showConsoleToast('✨ 检测到控制台前端已更新，正在加载新版界面…');
+  }
+  setTimeout(() => {
+    try {
+      window.location.reload();
+    } catch {
+      showUiStaleBanner();
+    }
+  }, 600);
+}
+
 async function refresh() {
   try {
     const s = await api('/api/status');
+    checkConsoleUiFreshness(s?.uiAssetVer);
     document.querySelectorAll('#modeRow button').forEach(b => (b.classList.toggle('active', b.dataset.mode === s.mode), b.setAttribute('aria-pressed', String(b.dataset.mode === s.mode))));
     document.getElementById('roleText').textContent = s.role || '无';
     document.getElementById('roleModeText').textContent = s.roleMode === 'silent' ? '静默' : '正常';

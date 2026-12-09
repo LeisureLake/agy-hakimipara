@@ -2,33 +2,52 @@
  * 统一热插拔扩展加载器 (src/extensions-loader.js)
  *
  * 允许用户在 `<DATA_DIR>/extensions/` 放入独立 `.mjs` / `.js` 扩展插件文件，
- * 实现自动热重载、自定义 `/` 命令拦截（0-Token 秒回）以及安全隔离的消息/唤醒/回复生命周期钩子。
+ * 实现自动热重载、自定义 `/` 命令拦截（0-Token 秒回）、消息/唤醒/回复生命周期钩子，
+ * 以及控制台可视化设置表单（settings）、自定义调试动作（actions）与指令试跑。
  */
+import crypto from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
 import { pathToFileURL } from 'node:url';
 
 const HOOK_TIMEOUT_MS = 3000;
+const ACTION_TIMEOUT_MS = 10_000;
+const VALID_SETTING_TYPES = new Set(['boolean', 'text', 'password', 'number', 'textarea', 'select']);
 
 const EXAMPLE_EXTENSION_SOURCE = `// 示例热插拔扩展模板：将本文件重命名为 ping.mjs 即可自动热加载生效！
 export default {
   id: 'example-ping',
   name: '示例 Ping 扩展',
   version: '1.0.0',
-  description: '收到 /ping 时直接 0-Token 秒回 pong（可自由改名扩展实现自定义指令与消息过滤）。',
+  description: '收到 /ping 时直接 0-Token 秒回 pong，支持控制台动态修改回复文案与试跑调试。',
+  settings: [
+    { key: 'prefix', label: '回复前缀', type: 'text', default: 'pong!', description: '收到 /ping 时返回的开头文本' },
+    { key: 'showSession', label: '附带会话标识', type: 'boolean', default: true },
+  ],
   commands: {
-    '/ping': async ({ sessionKey }) => ({
+    '/ping': async ({ sessionKey, config }) => ({
       handled: true,
-      reply: \`pong! (来自热插拔扩展 · \${sessionKey})\`,
+      reply: \`\${config?.prefix || 'pong!'} (来自热插拔扩展\${config?.showSession !== false ? \` · \${sessionKey}\` : ''})\`,
     }),
   },
+  actions: {
+    preview: {
+      label: '预览回复效果',
+      run: async ({ config }) => ({ preview: \`\${config?.prefix || 'pong!'} (来自热插拔扩展)\` }),
+    },
+  },
   hooks: {
-    // onMessage: async ({ sessionKey, text }) => ({ block: false }),
-    // onBeforeWake: async ({ sessionKey, reason }) => ({ skip: false }),
-    // onAfterReply: async ({ sessionKey, text }) => {},
+    // onMessage: async ({ sessionKey, text, config }) => ({ block: false }),
+    // onBeforeWake: async ({ sessionKey, reason, config }) => ({ skip: false }),
+    // onAfterReply: async ({ sessionKey, text, config }) => {},
+    // onConfigChange: async ({ config }) => {},
   },
 };
 `;
+
+function isPlainObject(v) {
+  return Boolean(v) && typeof v === 'object' && !Array.isArray(v);
+}
 
 function withTimeout(promise, ms, label) {
   let timer = null;
@@ -41,6 +60,95 @@ function withTimeout(promise, ms, label) {
   ]).finally(() => {
     if (timer) clearTimeout(timer);
   });
+}
+
+function normalizeSettingOptions(rawOpts) {
+  if (!Array.isArray(rawOpts)) return [];
+  const out = [];
+  for (const item of rawOpts.slice(0, 50)) {
+    if (typeof item === 'string' || typeof item === 'number') {
+      const val = String(item);
+      out.push({ label: val, value: val });
+    } else if (isPlainObject(item) && item.value !== undefined) {
+      const val = String(item.value);
+      out.push({ label: String(item.label ?? val).slice(0, 60), value: val });
+    }
+  }
+  return out;
+}
+
+function normalizeSettingField(raw) {
+  if (!isPlainObject(raw)) return null;
+  const key = String(raw.key || '').trim().replace(/[^\w.-]/g, '').slice(0, 64);
+  if (!key) return null;
+  let type = String(raw.type || '').trim().toLowerCase();
+  if (!VALID_SETTING_TYPES.has(type)) {
+    if (typeof raw.default === 'boolean') type = 'boolean';
+    else if (typeof raw.default === 'number') type = 'number';
+    else if (Array.isArray(raw.options) && raw.options.length > 0) type = 'select';
+    else type = 'text';
+  }
+  const secret = raw.secret === true || type === 'password';
+  let defVal = raw.default;
+  if (type === 'boolean') defVal = Boolean(defVal);
+  else if (type === 'number') defVal = Number.isFinite(Number(defVal)) ? Number(defVal) : 0;
+  else defVal = defVal !== undefined && defVal !== null ? String(defVal) : '';
+
+  const out = {
+    key,
+    label: String(raw.label || key).trim().slice(0, 60),
+    type,
+    secret,
+    default: defVal,
+    description: String(raw.description || '').trim().slice(0, 200),
+    placeholder: String(raw.placeholder || '').trim().slice(0, 120),
+  };
+  if (type === 'number') {
+    if (Number.isFinite(Number(raw.min))) out.min = Number(raw.min);
+    if (Number.isFinite(Number(raw.max))) out.max = Number(raw.max);
+    if (Number.isFinite(Number(raw.step)) && Number(raw.step) > 0) out.step = Number(raw.step);
+  }
+  if (type === 'select') {
+    out.options = normalizeSettingOptions(raw.options);
+  }
+  return out;
+}
+
+function inferSettingsFromDefaultConfig(defaultCfg) {
+  if (!isPlainObject(defaultCfg)) return [];
+  const inferred = [];
+  for (const [rawK, rawV] of Object.entries(defaultCfg).slice(0, 40)) {
+    const key = String(rawK || '').trim().replace(/[^\w.-]/g, '').slice(0, 64);
+    if (!key) continue;
+    let type = 'text';
+    if (typeof rawV === 'boolean') type = 'boolean';
+    else if (typeof rawV === 'number') type = 'number';
+    else if (/(?:key|secret|token|password|cookie)/i.test(key)) type = 'password';
+    else if (typeof rawV === 'string' && rawV.includes('\n')) type = 'textarea';
+    else if (typeof rawV !== 'string') continue;
+    inferred.push(normalizeSettingField({ key, label: key, type, default: rawV }));
+  }
+  return inferred.filter(Boolean);
+}
+
+function normalizeActionDefs(rawActions) {
+  const out = {};
+  if (!isPlainObject(rawActions)) return out;
+  for (const [rawId, rawSpec] of Object.entries(rawActions).slice(0, 20)) {
+    const id = String(rawId || '').trim().replace(/[^\w.-]/g, '').slice(0, 48);
+    if (!id) continue;
+    if (typeof rawSpec === 'function') {
+      out[id] = { id, label: id, description: '', run: rawSpec };
+    } else if (isPlainObject(rawSpec) && typeof rawSpec.run === 'function') {
+      out[id] = {
+        id,
+        label: String(rawSpec.label || id).trim().slice(0, 48),
+        description: String(rawSpec.description || '').trim().slice(0, 160),
+        run: rawSpec.run,
+      };
+    }
+  }
+  return out;
 }
 
 function normalizeExtensionDef(rawMod, fileName) {
@@ -68,6 +176,27 @@ function normalizeExtensionDef(rawMod, fileName) {
     }
   }
 
+  const onConfigChange = typeof rawHooks?.onConfigChange === 'function'
+    ? rawHooks.onConfigChange
+    : (typeof def.onConfigChange === 'function' ? def.onConfigChange : null);
+
+  const defaultConfig = isPlainObject(def.defaultConfig) ? { ...def.defaultConfig } : {};
+  let settings = [];
+  if (Array.isArray(def.settings)) {
+    const seenKeys = new Set();
+    for (const item of def.settings) {
+      const norm = normalizeSettingField(item);
+      if (norm && !seenKeys.has(norm.key)) {
+        seenKeys.add(norm.key);
+        settings.push(norm);
+      }
+    }
+  } else if (Object.keys(defaultConfig).length > 0) {
+    settings = inferSettingsFromDefaultConfig(defaultConfig);
+  }
+
+  const actions = normalizeActionDefs(def.actions);
+
   return {
     id,
     name: String(def.name || id).trim().slice(0, 60),
@@ -75,7 +204,38 @@ function normalizeExtensionDef(rawMod, fileName) {
     description: String(def.description || '').trim().slice(0, 200),
     commands,
     hooks,
+    settings,
+    defaultConfig,
+    actions,
+    onConfigChange,
   };
+}
+
+function coerceSettingValue(setting, rawVal, prevVal) {
+  if (setting.type === 'boolean') {
+    if (rawVal === undefined) return Boolean(prevVal);
+    if (typeof rawVal === 'string') return rawVal === 'true' || rawVal === '1';
+    return Boolean(rawVal);
+  }
+  if (setting.type === 'number') {
+    if (rawVal === undefined || rawVal === '') return Number.isFinite(Number(prevVal)) ? Number(prevVal) : setting.default;
+    let n = Number(rawVal);
+    if (!Number.isFinite(n)) return Number.isFinite(Number(prevVal)) ? Number(prevVal) : setting.default;
+    if (setting.min !== undefined) n = Math.max(setting.min, n);
+    if (setting.max !== undefined) n = Math.min(setting.max, n);
+    return n;
+  }
+  if (setting.type === 'select') {
+    if (rawVal === undefined) return prevVal !== undefined ? String(prevVal) : String(setting.default ?? '');
+    const nextStr = String(rawVal);
+    if (Array.isArray(setting.options) && setting.options.length > 0) {
+      const allowed = new Set(setting.options.map((o) => String(o.value)));
+      if (!allowed.has(nextStr)) return prevVal !== undefined ? String(prevVal) : String(setting.options[0].value);
+    }
+    return nextStr;
+  }
+  if (rawVal === undefined) return prevVal !== undefined ? String(prevVal) : String(setting.default ?? '');
+  return String(rawVal ?? '').slice(0, 4000);
 }
 
 /**
@@ -85,7 +245,9 @@ function normalizeExtensionDef(rawMod, fileName) {
 export function createExtensionManager({ extensionsDir = '', stateDir = '', log = () => {} } = {}) {
   const extDir = path.resolve(extensionsDir || path.join(stateDir || process.cwd(), 'extensions'));
   const stateFile = stateDir ? path.join(path.resolve(stateDir), 'extensions-state.json') : '';
+  const configFile = stateDir ? path.join(path.resolve(stateDir), 'extensions-config.json') : '';
   const disabledIds = new Set();
+  const configsById = new Map(); // id -> plain config object
   const registry = new Map(); // id -> record
   let watcher = null;
   let reloadTimer = null;
@@ -120,6 +282,87 @@ export function createExtensionManager({ extensionsDir = '', stateDir = '', log 
     }
   }
 
+  function loadConfigStore() {
+    configsById.clear();
+    if (!configFile) return;
+    try {
+      if (!fs.existsSync(configFile)) return;
+      const raw = JSON.parse(fs.readFileSync(configFile, 'utf8').replace(/^\uFEFF/, ''));
+      if (isPlainObject(raw?.configs)) {
+        for (const [id, cfgObj] of Object.entries(raw.configs)) {
+          const cleanId = String(id || '').trim();
+          if (cleanId && isPlainObject(cfgObj)) {
+            configsById.set(cleanId, { ...cfgObj });
+          }
+        }
+      }
+    } catch (err) {
+      log(`[extensions] 读取扩展配置失败: ${err?.message ?? err}`);
+    }
+  }
+
+  function saveConfigStore() {
+    if (!configFile) return;
+    const tmp = `${configFile}.${process.pid}.${crypto.randomBytes(4).toString('hex')}.tmp`;
+    try {
+      fs.mkdirSync(path.dirname(configFile), { recursive: true });
+      const out = Object.create(null);
+      for (const [id, cfgObj] of configsById.entries()) {
+        out[id] = cfgObj;
+      }
+      fs.writeFileSync(
+        tmp,
+        `${JSON.stringify({ updatedAt: Date.now(), configs: out }, null, 2)}\n`,
+        { encoding: 'utf8', mode: 0o600 },
+      );
+      fs.renameSync(tmp, configFile);
+    } catch (err) {
+      log(`[extensions] 保存扩展配置失败: ${err?.message ?? err}`);
+    } finally {
+      try {
+        if (fs.existsSync(tmp)) fs.unlinkSync(tmp);
+      } catch {}
+    }
+  }
+
+  function getConfig(id, { maskSecrets = false } = {}) {
+    const clean = String(id || '').trim();
+    const rec = registry.get(clean);
+    const persisted = configsById.get(clean) || {};
+    const merged = { ...(rec?.defaultConfig || {}) };
+    if (Array.isArray(rec?.settings)) {
+      for (const s of rec.settings) {
+        if (merged[s.key] === undefined) merged[s.key] = s.default;
+      }
+    }
+    for (const [k, v] of Object.entries(persisted)) {
+      merged[k] = v;
+    }
+    if (!maskSecrets) return merged;
+
+    const secretSet = new Set(
+      (rec?.settings || []).filter((s) => s.secret).map((s) => s.key),
+    );
+    const out = {};
+    for (const [k, v] of Object.entries(merged)) {
+      out[k] = secretSet.has(k) ? '' : v;
+    }
+    return out;
+  }
+
+  function getSecretConfiguredMap(id) {
+    const clean = String(id || '').trim();
+    const rec = registry.get(clean);
+    const full = getConfig(clean, { maskSecrets: false });
+    const map = {};
+    for (const s of rec?.settings || []) {
+      if (s.secret) {
+        map[s.key] = Boolean(String(full[s.key] ?? '').trim());
+      }
+    }
+    return map;
+  }
+
   function ensureDirAndTemplate() {
     fs.mkdirSync(extDir, { recursive: true });
     const tplPath = path.join(extDir, '_example-ping.example.mjs');
@@ -133,6 +376,7 @@ export function createExtensionManager({ extensionsDir = '', stateDir = '', log 
   async function doReload() {
     ensureDirAndTemplate();
     loadDisabledState();
+    loadConfigStore();
     const prevStats = new Map();
     for (const [id, rec] of registry.entries()) {
       prevStats.set(id, {
@@ -195,6 +439,10 @@ export function createExtensionManager({ extensionsDir = '', stateDir = '', log 
           filePath: fullPath,
           commands: {},
           hooks: {},
+          settings: [],
+          defaultConfig: {},
+          actions: {},
+          onConfigChange: null,
           loadedAt: Date.now(),
           enabled: false,
           errorCount: (prevStats.get(failId)?.errorCount || 0) + 1,
@@ -263,6 +511,15 @@ export function createExtensionManager({ extensionsDir = '', stateDir = '', log 
       loadFailed: Boolean(r.loadFailed),
       commands: Object.keys(r.commands || {}),
       hooks: Object.keys(r.hooks || {}),
+      settings: Array.isArray(r.settings) ? r.settings : [],
+      hasCustomSettings: Array.isArray(r.settings) && r.settings.length > 0,
+      config: getConfig(r.id, { maskSecrets: true }),
+      secretConfigured: getSecretConfiguredMap(r.id),
+      actions: Object.values(r.actions || {}).map((a) => ({
+        id: a.id,
+        label: a.label,
+        description: a.description,
+      })),
       errorCount: r.errorCount || 0,
       lastError: r.lastError || '',
       hitCount: r.hitCount || 0,
@@ -281,6 +538,159 @@ export function createExtensionManager({ extensionsDir = '', stateDir = '', log 
     return { ok: true, id: clean, enabled: rec.enabled };
   }
 
+  async function updateConfig(id, patch = {}, { clearSecrets = [], replaceAll = false } = {}) {
+    const clean = String(id || '').trim();
+    const rec = registry.get(clean);
+    if (!rec) return { ok: false, status: 404, error: '扩展不存在' };
+    if (!isPlainObject(patch)) return { ok: false, status: 400, error: 'config 必须是 JSON 对象' };
+
+    const prevFull = getConfig(clean, { maskSecrets: false });
+    const clearSet = new Set(Array.isArray(clearSecrets) ? clearSecrets.map((x) => String(x || '').trim()) : []);
+    let nextFull;
+
+    if (Array.isArray(rec.settings) && rec.settings.length > 0) {
+      nextFull = replaceAll ? {} : { ...prevFull };
+      for (const s of rec.settings) {
+        const hasVal = Object.hasOwn(patch, s.key);
+        if (s.secret) {
+          if (clearSet.has(s.key)) {
+            nextFull[s.key] = '';
+          } else if (hasVal && String(patch[s.key] ?? '').trim() !== '') {
+            nextFull[s.key] = String(patch[s.key]).trim().slice(0, 4000);
+          } else {
+            nextFull[s.key] = prevFull[s.key] ?? '';
+          }
+        } else {
+          nextFull[s.key] = coerceSettingValue(s, hasVal ? patch[s.key] : undefined, prevFull[s.key]);
+        }
+      }
+    } else {
+      nextFull = replaceAll ? { ...patch } : { ...prevFull, ...patch };
+    }
+
+    configsById.set(clean, nextFull);
+    saveConfigStore();
+
+    let hookError = '';
+    if (typeof rec.onConfigChange === 'function') {
+      try {
+        await withTimeout(
+          rec.onConfigChange({ config: { ...nextFull }, log }),
+          HOOK_TIMEOUT_MS,
+          `ext:${clean}:onConfigChange`,
+        );
+      } catch (err) {
+        hookError = String(err?.message || err).slice(0, 200);
+        rec.errorCount = (rec.errorCount || 0) + 1;
+        rec.lastError = hookError;
+        log(`[extensions] 扩展 ${clean} onConfigChange 异常: ${hookError}`);
+      }
+    }
+
+    return {
+      ok: true,
+      id: clean,
+      config: getConfig(clean, { maskSecrets: true }),
+      secretConfigured: getSecretConfiguredMap(clean),
+      ...(hookError ? { hookError } : {}),
+    };
+  }
+
+  async function runAction(id, actionId, payload = {}) {
+    const clean = String(id || '').trim();
+    const actKey = String(actionId || '').trim();
+    const rec = registry.get(clean);
+    if (!rec) return { ok: false, status: 404, error: '扩展不存在' };
+    if (rec.loadFailed) return { ok: false, status: 400, error: '扩展加载失败，无法执行调试动作' };
+    const action = rec.actions?.[actKey];
+    if (!action || typeof action.run !== 'function') {
+      return { ok: false, status: 404, error: `未知调试动作: ${actKey}` };
+    }
+    const startedAt = Date.now();
+    try {
+      const cfg = getConfig(clean, { maskSecrets: false });
+      const result = await withTimeout(
+        action.run({ config: cfg, payload: isPlainObject(payload) ? payload : {}, log }),
+        ACTION_TIMEOUT_MS,
+        `ext:${clean}:action:${actKey}`,
+      );
+      rec.hitCount = (rec.hitCount || 0) + 1;
+      return {
+        ok: true,
+        id: clean,
+        action: actKey,
+        result: result === undefined ? null : result,
+        elapsedMs: Date.now() - startedAt,
+      };
+    } catch (err) {
+      const msg = String(err?.message || err).slice(0, 200);
+      rec.errorCount = (rec.errorCount || 0) + 1;
+      rec.lastError = msg;
+      log(`[extensions] 动作 ${actKey} 执行异常 (${clean}): ${msg}`);
+      return {
+        ok: false,
+        status: 500,
+        id: clean,
+        action: actKey,
+        error: msg,
+        elapsedMs: Date.now() - startedAt,
+      };
+    }
+  }
+
+  async function testCommand(id, rawText, ctx = {}) {
+    const clean = String(id || '').trim();
+    const rec = registry.get(clean);
+    if (!rec) return { ok: false, status: 404, error: '扩展不存在' };
+    if (rec.loadFailed) return { ok: false, status: 400, error: '扩展加载失败，无法试跑命令' };
+    const raw = String(rawText ?? '').trim();
+    if (!raw.startsWith('/')) return { ok: false, status: 400, error: '测试指令必须以 / 开头' };
+    const [cmdToken, ...restParts] = raw.split(/\s+/);
+    const handler = rec.commands?.[cmdToken];
+    if (typeof handler !== 'function') {
+      return { ok: false, status: 404, error: `扩展 ${clean} 未注册命令 ${cmdToken}` };
+    }
+    const startedAt = Date.now();
+    try {
+      const cfg = getConfig(clean, { maskSecrets: false });
+      const res = await withTimeout(
+        handler({
+          ...ctx,
+          command: cmdToken,
+          args: restParts.join(' '),
+          rawText: raw,
+          config: cfg,
+          getConfig: () => getConfig(clean, { maskSecrets: false }),
+        }),
+        HOOK_TIMEOUT_MS,
+        `ext:${clean}:${cmdToken}`,
+      );
+      rec.hitCount = (rec.hitCount || 0) + 1;
+      return {
+        ok: true,
+        extensionId: clean,
+        command: cmdToken,
+        handled: Boolean(res && (res.handled || res.reply)),
+        reply: typeof res?.reply === 'string' ? res.reply : '',
+        rawResult: res ?? null,
+        elapsedMs: Date.now() - startedAt,
+      };
+    } catch (err) {
+      const msg = String(err?.message || err).slice(0, 200);
+      rec.errorCount = (rec.errorCount || 0) + 1;
+      rec.lastError = msg;
+      return {
+        ok: false,
+        status: 500,
+        extensionId: clean,
+        command: cmdToken,
+        handled: false,
+        error: msg,
+        elapsedMs: Date.now() - startedAt,
+      };
+    }
+  }
+
   async function runCommand(text, ctx = {}) {
     const raw = String(text ?? '').trim();
     if (!raw.startsWith('/')) return { handled: false };
@@ -291,8 +701,16 @@ export function createExtensionManager({ extensionsDir = '', stateDir = '', log 
       const handler = rec.commands?.[cmdToken];
       if (typeof handler !== 'function') continue;
       try {
+        const cfg = getConfig(rec.id, { maskSecrets: false });
         const res = await withTimeout(
-          handler({ ...ctx, command: cmdToken, args: argsText, rawText: raw }),
+          handler({
+            ...ctx,
+            command: cmdToken,
+            args: argsText,
+            rawText: raw,
+            config: cfg,
+            getConfig: () => getConfig(rec.id, { maskSecrets: false }),
+          }),
           HOOK_TIMEOUT_MS,
           `ext:${rec.id}:${cmdToken}`,
         );
@@ -322,7 +740,12 @@ export function createExtensionManager({ extensionsDir = '', stateDir = '', log 
       const fn = rec.hooks?.[hookName];
       if (typeof fn !== 'function') continue;
       try {
-        const res = await withTimeout(fn(ctx), HOOK_TIMEOUT_MS, `ext:${rec.id}:${hookName}`);
+        const cfg = getConfig(rec.id, { maskSecrets: false });
+        const res = await withTimeout(
+          fn({ ...ctx, config: cfg, getConfig: () => getConfig(rec.id, { maskSecrets: false }) }),
+          HOOK_TIMEOUT_MS,
+          `ext:${rec.id}:${hookName}`,
+        );
         rec.hitCount = (rec.hitCount || 0) + 1;
         if (res && typeof res === 'object') {
           if (res.block === true) blocked = true;
@@ -358,6 +781,10 @@ export function createExtensionManager({ extensionsDir = '', stateDir = '', log 
     stopWatch,
     list,
     setEnabled,
+    getConfig,
+    updateConfig,
+    runAction,
+    testCommand,
     runCommand,
     runHook,
     getStats,

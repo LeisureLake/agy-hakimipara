@@ -3,6 +3,7 @@
  */
 import path from 'node:path';
 import { normalizeAffectionConfig } from '../affection-system.js';
+import { isVirtualSystemFriend } from '../contacts-filter.js';
 
 /**
  * 创建权限矩阵 / 沉默判官 / SQLite 记忆路由处理器。
@@ -24,6 +25,8 @@ export function createMemoryV2Routes(ctx) {
     embedSingleFactQuietly,
     currentEmbeddingModelLabel,
     getMemContactsCached,
+    dismissFriendProfile = () => false,
+    undismissFriendProfile = () => false,
     sanitizeDisplayName,
     getRoleName = () => '哈基米',
     log = () => {},
@@ -67,6 +70,7 @@ export function createMemoryV2Routes(ctx) {
         const file = readConfigObject(configFile);
         file.socialV2 = { ...(file.socialV2 ?? {}), silenceJudge: next };
         atomicWriteJson(configFile, file);
+        if (!cfg.socialV2 || typeof cfg.socialV2 !== 'object') cfg.socialV2 = {};
         cfg.socialV2.silenceJudge = next;
         log(`控制台：沉默轮旁路判官已更新 (mode=${next.mode}, threshold=${next.threshold})`);
         sendJson({ ok: true, config: next, stats: silenceJudge.getStats() });
@@ -147,7 +151,8 @@ export function createMemoryV2Routes(ctx) {
       const query = String(url.searchParams.get('q') ?? '').trim();
       const forceContacts = url.searchParams.get('refresh') === '1';
       const ov = sqliteMemory.getOverview({ groupId, factQuery: query });
-      const { friends, friendMap, groupMap } = await getMemContactsCached(forceContacts);
+      const { friends, friendMap, groupMap, dismissedFriendUids } = await getMemContactsCached(forceContacts);
+      const visibleFriends = (Array.isArray(friends) ? friends : []).filter((f) => !isVirtualSystemFriend(f));
       const rawProfiles = Array.isArray(ov.profiles) ? ov.profiles : [];
       const uidFallbackNick = new Map();
       for (const p of rawProfiles) {
@@ -155,7 +160,8 @@ export function createMemoryV2Routes(ctx) {
         if (p?.userId && n && n !== '私聊') uidFallbackNick.set(String(p.userId), n);
       }
       const enriched = rawProfiles.map((p) => {
-        const fInfo = friendMap.get(String(p.userId || ''));
+        const rawFriendInfo = friendMap.get(String(p.userId || ''));
+        const fInfo = rawFriendInfo && !isVirtualSystemFriend(rawFriendInfo) ? rawFriendInfo : null;
         const gName = p.groupId === 'private' ? '私聊好友' : (groupMap.get(String(p.groupId || '')) || '');
         const curNick = sanitizeDisplayName(p.nickname, 40);
         const resolvedNick = (curNick && curNick !== '私聊')
@@ -174,12 +180,13 @@ export function createMemoryV2Routes(ctx) {
         const existingPrivUids = new Set(
           enriched.filter((p) => p.groupId === 'private').map((p) => String(p.userId || '')),
         );
-        for (const f of friends) {
-          if (existingPrivUids.has(f.user_id)) continue;
+        for (const f of visibleFriends) {
+          const uid = String(f.user_id || '').trim();
+          if (!uid || existingPrivUids.has(uid) || dismissedFriendUids?.has(uid)) continue;
           enriched.push({
             groupId: 'private',
-            userId: f.user_id,
-            nickname: f.nickname || f.user_id,
+            userId: uid,
+            nickname: f.nickname || uid,
             summary: '',
             tags: [],
             msgCount: 0,
@@ -199,7 +206,7 @@ export function createMemoryV2Routes(ctx) {
         profiles: enriched,
         groups: cfg.allow?.groups || [],
         groupNames: Object.fromEntries(groupMap.entries()),
-        friendsCount: friends.length,
+        friendsCount: visibleFriends.length,
       });
       return true;
     }
@@ -298,9 +305,11 @@ export function createMemoryV2Routes(ctx) {
 
     if (req.method === 'POST' && url.pathname === '/api/memory-v2/profile') {
       const body = await readBody();
+      const targetGroupId = String(body?.groupId || '').trim();
+      const targetUserId = String(body?.userId || '').trim();
       const ok = sqliteMemory.upsertProfile({
-        groupId: String(body?.groupId || '').trim(),
-        userId: String(body?.userId || '').trim(),
+        groupId: targetGroupId,
+        userId: targetUserId,
         nickname: String(body?.nickname || '').trim(),
         summary: body?.summary !== undefined ? String(body.summary || '').trim() : '',
         tags: Array.isArray(body?.tags) ? body.tags : null,
@@ -314,6 +323,9 @@ export function createMemoryV2Routes(ctx) {
         affinityLocked: body?.affinityLocked,
         affinityNote: body?.affinityNote,
       });
+      if (ok && targetGroupId === 'private' && targetUserId) {
+        undismissFriendProfile(targetUserId);
+      }
       sendJson({ ok }, ok ? 200 : 400);
       return true;
     }
@@ -445,11 +457,13 @@ export function createMemoryV2Routes(ctx) {
 
     if (req.method === 'POST' && url.pathname === '/api/memory-v2/profile-delete') {
       const body = await readBody();
-      const ok = sqliteMemory.deleteProfile({
-        groupId: String(body?.groupId || '').trim(),
-        userId: String(body?.userId || '').trim(),
-      });
-      sendJson({ ok });
+      const groupId = String(body?.groupId || '').trim();
+      const userId = String(body?.userId || '').trim();
+      const deletedRow = sqliteMemory.deleteProfile({ groupId, userId });
+      const dismissed = (groupId === 'private' && userId)
+        ? Boolean(dismissFriendProfile(userId))
+        : false;
+      sendJson({ ok: Boolean(deletedRow || dismissed), deletedRow, dismissed });
       return true;
     }
 
@@ -576,9 +590,11 @@ export function createMemoryV2Routes(ctx) {
       const speakerId = String(url.searchParams.get('speakerId') ?? '').trim();
       const mode = String(url.searchParams.get('mode') ?? '').trim();
       if (mode === 'both' || mode === 'group' || mode === 'dm') {
-        const uid = speakerId || (scope.startsWith('private:') ? scope.slice(8) : '');
-        const groupScope = scope.startsWith('group:') ? scope : 'global';
-        const dmScope = uid ? `private:${uid}` : scope;
+        const privM = /^(?:(?:qq|wechat):)?private:(\d+)$/i.exec(scope);
+        const grpM = /^((?:qq|wechat):)?group:(\d+)$/i.exec(scope);
+        const uid = speakerId || (privM ? privM[1] : '');
+        const groupScope = grpM ? scope : 'global';
+        const dmScope = uid ? (privM ? scope : `private:${uid}`) : scope;
         const groupPrompt = sqliteMemory.buildPromptInjection({ scope: groupScope, query, speakerId: uid });
         const dmPrompt = sqliteMemory.buildPromptInjection({ scope: dmScope, query, speakerId: uid });
         sendJson({

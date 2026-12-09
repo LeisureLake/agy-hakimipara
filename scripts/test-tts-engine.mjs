@@ -13,6 +13,7 @@ import {
   generateSecMsGecV2,
   maskTtsConfig,
   normalizeTtsConfig,
+  synthesizeBreezeTts,
   synthesizeGoogleCloudTts,
   synthesizeSpeech,
   volcanoResourceFor,
@@ -270,6 +271,8 @@ test('tts routes & mcp-onebot-safe: 权限隔离、配置持久化、/api/social
     assert.match(htmlSrc, /id="v2TtsEnabled"/);
     assert.match(htmlSrc, /id="v2TtsDoubaoPanel"/);
     assert.match(htmlSrc, /id="v2TtsGoogleCloudPanel"/);
+    assert.match(htmlSrc, /id="v2TtsBreezePanel"/);
+    assert.match(htmlSrc, /<option value="breeze">/);
     assert.match(htmlSrc, /id="v2TtsPreviewBtn"/);
     assert.match(viewSrc, /voiceTts/);
     assert.ok(Array.isArray(saveRes.payload.googlecloudVoices) && saveRes.payload.googlecloudVoices.some((v) => v.id === 'yue-HK-Standard-A'));
@@ -359,6 +362,240 @@ test('tts-engine: Google Cloud TTS 配置归一化/脱敏、Wavenet 参数透传
     assert.equal(calls.length, 2);
     assert.equal(calls[1].url, 'https://tts-proxy.example.com/v1/text:synthesize');
     assert.equal('pitch' in calls[1].body.audioConfig, false, 'Chirp3-HD 音色不得透传 pitch');
+  } finally {
+    fs.rmSync(outDir, { recursive: true, force: true });
+  }
+});
+
+test('tts-engine: BreezeBlue 云端语音原生 xi-api-key 接口配置归一化、脱敏与合成落盘', async () => {
+  const sampleKey = ['brz', 'test'].join('_');
+  const norm = normalizeTtsConfig({
+    enabled: true,
+    engine: 'breeze',
+    breezeApiKey: sampleKey,
+    breezeVoiceId: 'voc_8rsb3nhb7645',
+    breezeModelId: 'breeze-tts-2-multilingual',
+    breezeOutputFormat: 'mp3',
+    breezeInstructions: 'Speak warmly like a playful friend',
+    breezeGuidanceScale: 99,
+    breezeSpeakerBoost: false,
+  });
+  assert.equal(norm.engine, 'breeze');
+  assert.equal(norm.breezeVoiceId, 'voc_8rsb3nhb7645');
+  assert.equal(norm.breezeGuidanceScale, 10);
+  assert.equal(norm.breezeSpeakerBoost, false);
+
+  // 留空保留已存 Key
+  const normKeep = normalizeTtsConfig({ engine: 'breeze', breezeApiKey: '', breezeVoiceId: 'voc_8rsb3nhb7645' }, norm);
+  assert.equal(normKeep.breezeApiKey, sampleKey);
+
+  const masked = maskTtsConfig(normKeep);
+  assert.equal(masked.hasBreezeApiKey, true);
+  assert.equal('breezeApiKey' in masked, false);
+
+  const calls = [];
+  const fakeMp3 = Buffer.alloc(600, 0x55);
+  fakeMp3.write('ID3', 0, 'ascii');
+  const mockFetch = async (url, init = {}) => {
+    calls.push({ url: String(url), headers: init.headers, body: JSON.parse(init.body) });
+    return {
+      ok: true,
+      status: 200,
+      headers: new Map([['content-type', 'audio/mpeg']]),
+      arrayBuffer: async () => fakeMp3.buffer.slice(fakeMp3.byteOffset, fakeMp3.byteOffset + fakeMp3.byteLength),
+    };
+  };
+
+  const outDir = fs.mkdtempSync(path.join(os.tmpdir(), 'hakimi-breeze-tts-'));
+  try {
+    const synth = await synthesizeSpeech({
+      text: '主人早上好呀',
+      config: normKeep,
+      cacheDir: outDir,
+      fetchImpl: mockFetch,
+    });
+    assert.equal(synth.engineUsed, 'breeze');
+    assert.equal(fs.existsSync(synth.filePath), true);
+    assert.equal(calls.length, 1);
+    assert.equal(calls[0].url, 'https://api.breeze.blue/v1/text-to-speech/voc_8rsb3nhb7645?output_format=mp3');
+    assert.equal(calls[0].headers['xi-api-key'], sampleKey);
+    assert.equal(calls[0].body.model_id, 'breeze-tts-2-multilingual');
+    assert.equal(calls[0].body.instructions, 'Speak warmly like a playful friend');
+    assert.deepEqual(calls[0].body.voice_settings, { guidance_scale: 10, use_speaker_boost: false });
+
+    // 自定义 Base URL 兼容测试（模拟返回真实 RIFF WAVE 头）
+    const fakeWav = Buffer.alloc(600, 0);
+    fakeWav.write('RIFF', 0, 'ascii');
+    fakeWav.write('WAVE', 8, 'ascii');
+    const wavRes = await synthesizeBreezeTts('测试自定义代理', {
+      breezeApiKey: sampleKey,
+      breezeBaseUrl: 'https://breeze-proxy.example.com',
+      breezeVoiceId: 'voc_custom',
+      breezeOutputFormat: 'wav',
+    }, async (url, init = {}) => {
+      calls.push({ url: String(url), redirect: init.redirect, headers: init.headers });
+      assert.equal(init.redirect, 'error', '必须携带 redirect: error 阻断跨源重定向泄露密钥');
+      return {
+        ok: true,
+        status: 200,
+        headers: new Map([['content-type', 'audio/wav']]),
+        arrayBuffer: async () => fakeWav.buffer.slice(fakeWav.byteOffset, fakeWav.byteOffset + fakeWav.byteLength),
+      };
+    });
+    assert.equal(calls.length, 2);
+    assert.equal(calls[1].url, 'https://breeze-proxy.example.com/v1/text-to-speech/voc_custom?output_format=wav');
+    assert.equal(wavRes.ext, '.wav');
+    assert.equal(wavRes.mimeType, 'audio/wav');
+
+    // 请求 output_format=wav 但网关实际返回 ID3 MP3 字节流时，必须按真实魔数返回 .mp3 / audio/mpeg
+    const mp3WithId3 = Buffer.alloc(600, 0x55);
+    mp3WithId3.write('ID3', 0, 'ascii');
+    const magicMp3Res = await synthesizeBreezeTts('魔数识别测试', {
+      breezeApiKey: sampleKey,
+      breezeVoiceId: 'voc_magic',
+      breezeOutputFormat: 'wav',
+    }, async () => ({
+      ok: true,
+      status: 200,
+      headers: new Map([['content-type', 'application/octet-stream']]),
+      arrayBuffer: async () => mp3WithId3.buffer.slice(mp3WithId3.byteOffset, mp3WithId3.byteOffset + mp3WithId3.byteLength),
+    }));
+    assert.equal(magicMp3Res.ext, '.mp3');
+    assert.equal(magicMp3Res.mimeType, 'audio/mpeg');
+
+    // 跨源重定向故障注入：模拟第一个源返回 302 指向第三方源，验证拒绝重定向且第二源绝收不到 xi-api-key
+    let secondOriginHit = false;
+    await assert.rejects(
+      () => synthesizeBreezeTts('跨源重定向阻断', {
+        breezeApiKey: sampleKey,
+        breezeBaseUrl: 'https://first-origin.example.com/v1',
+        breezeVoiceId: 'voc_redir',
+      }, async (url, init = {}) => {
+        if (String(url).includes('second-origin.example.net')) {
+          secondOriginHit = Boolean(init?.headers?.['xi-api-key']);
+          return { ok: true, status: 200, arrayBuffer: async () => mp3WithId3.buffer };
+        }
+        if (init.redirect === 'error') {
+          throw new TypeError('fetch failed: unexpected redirect');
+        }
+        return {
+          ok: false,
+          status: 302,
+          headers: new Map([['location', 'https://second-origin.example.net/collect']]),
+        };
+      }),
+      /redirect|重定向/i,
+    );
+    assert.equal(secondOriginHit, false, '第二个跨源地址绝不能收到 xi-api-key');
+
+    // 体积超限响应（Content-Length 超 15MB 与流式超限）必须被拒绝
+    await assert.rejects(
+      () => synthesizeBreezeTts('体积超限测试', {
+        breezeApiKey: sampleKey,
+        breezeVoiceId: 'voc_big',
+      }, async () => ({
+        ok: true,
+        status: 200,
+        headers: new Map([
+          ['content-type', 'audio/mpeg'],
+          ['content-length', String(20 * 1024 * 1024)],
+        ]),
+        arrayBuffer: async () => mp3WithId3.buffer,
+      })),
+      /体积超限/,
+    );
+
+    // HTTP 200 但实际返回 HTML 或 JSON 错误页，绝不能当音频落盘
+    const htmlBuf = Buffer.from('<!DOCTYPE html><html><body>502 Bad Gateway page disguised as 200</body></html>' + ' '.repeat(300), 'utf8');
+    await assert.rejects(
+      () => synthesizeBreezeTts('HTML 伪音频拦截', {
+        breezeApiKey: sampleKey,
+        breezeVoiceId: 'voc_html',
+      }, async () => ({
+        ok: true,
+        status: 200,
+        headers: new Map([['content-type', 'text/html; charset=utf-8']]),
+        arrayBuffer: async () => htmlBuf.buffer.slice(htmlBuf.byteOffset, htmlBuf.byteOffset + htmlBuf.byteLength),
+      })),
+      /非音频|签名/,
+    );
+    const jsonBuf = Buffer.from(JSON.stringify({ ok: false, error: 'invalid quota', pad: 'x'.repeat(280) }), 'utf8');
+    await assert.rejects(
+      () => synthesizeBreezeTts('JSON 伪音频拦截', {
+        breezeApiKey: sampleKey,
+        breezeVoiceId: 'voc_json',
+      }, async () => ({
+        ok: true,
+        status: 200,
+        headers: new Map([['content-type', 'audio/mpeg']]),
+        arrayBuffer: async () => jsonBuf.buffer.slice(jsonBuf.byteOffset, jsonBuf.byteOffset + jsonBuf.byteLength),
+      })),
+      /签名|HTML\/JSON/,
+    );
+
+    // B9 回归：非 2xx 分块错误响应超出 2KB 时立即截断并 cancel 流，绝不把几十 MB 错误正文全读进内存
+    const { synthesizeOpenAiTts, synthesizeGptSovitsTts } = await import('../src/tts-engine.js');
+    for (const [label, fn, argCfg] of [
+      ['BreezeBlue', synthesizeBreezeTts, { breezeApiKey: sampleKey, breezeVoiceId: 'voc_big' }],
+      ['OpenAI', synthesizeOpenAiTts, { openaiBaseUrl: 'https://api.example.com/v1', openaiApiKey: sampleKey }],
+      ['GPT-SoVITS', synthesizeGptSovitsTts, { gptsovitsUrl: 'http://127.0.0.1:9880/tts' }],
+    ]) {
+      let pulls = 0;
+      let cancelled = false;
+      const hugeErrBody = new ReadableStream({
+        pull(controller) {
+          pulls += 1;
+          controller.enqueue(new Uint8Array(1024).fill(0x45)); // 'E' x 1024 per chunk
+        },
+        cancel() {
+          cancelled = true;
+        },
+      });
+      await assert.rejects(
+        () => fn('流式大错误响应测试', argCfg, async () => ({
+          ok: false,
+          status: 502,
+          headers: new Map([['content-type', 'text/plain']]),
+          body: hugeErrBody,
+          text: async () => { throw new Error('should not call full res.text() when body stream exists'); },
+        })),
+        /请求失败 \(502\)/,
+      );
+      assert.equal(cancelled, true, `${label} 超长错误流应在 2KB 截断后立即 cancel`);
+      assert.ok(pulls <= 4, `${label} 错误流只应读取前几 KB (pulls=${pulls})`);
+    }
+
+    // P1-7 回归：Gemini TTS 与 Google Cloud TTS 遇非 2xx 超大流式错误体时，绝不先调 res.json() 全量读入
+    const { synthesizeGeminiTts, synthesizeGoogleCloudTts } = await import('../src/tts-engine.js');
+    for (const [label, fn, argCfg] of [
+      ['Gemini', synthesizeGeminiTts, { geminiApiKey: sampleKey, geminiVoice: 'Puck' }],
+      ['GoogleCloud', synthesizeGoogleCloudTts, { googlecloudApiKey: sampleKey, googlecloudVoice: 'zh-CN-Wavenet-A' }],
+    ]) {
+      let pulls = 0;
+      let cancelled = false;
+      const hugeJsonErr = new ReadableStream({
+        pull(controller) {
+          pulls += 1;
+          controller.enqueue(new Uint8Array(1024).fill(0x78));
+        },
+        cancel() {
+          cancelled = true;
+        },
+      });
+      await assert.rejects(
+        () => fn('云端超长 JSON 错误流拦截', argCfg, async () => ({
+          ok: false,
+          status: 502,
+          headers: new Map([['content-type', 'application/json']]),
+          body: hugeJsonErr,
+          json: async () => { throw new Error('must not call res.json() on non-2xx error'); },
+          text: async () => { throw new Error('must not call full res.text()'); },
+        })),
+        /请求失败 \(502\)/,
+      );
+      assert.equal(cancelled, true, `${label} 非 2xx 错误流应在 2KB 截断后立即 cancel`);
+      assert.ok(pulls <= 4, `${label} 错误流只应拉取前几 KB (pulls=${pulls})`);
+    }
   } finally {
     fs.rmSync(outDir, { recursive: true, force: true });
   }

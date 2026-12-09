@@ -133,10 +133,21 @@ export function createTrpgRoutes(ctx) {
         const judgeText = judgement ? ` / 目标 ${targetRaw} → ${judgement.label}` : '';
         const formatted = `🎲 ${reason ? `${reason}：` : ''}${summary}${judgeText}`;
 
+        let announced = false;
         if (announce && !isHidden && !ctx.shouldBlockSilentReply?.(key)) {
-          await ctx.sendToQQ?.(key, formatted, { ai: true });
+          let allowed = true;
+          const gm = /^(?:(?:qq|wechat):)?group:(\d+)$/i.exec(String(key || ''));
+          if (gm && ctx.botPermissions) {
+            const groupId = gm[1];
+            const pTxt = ctx.botPermissions.evaluate({ action: 'sendText', actorRole: 'autonomous', groupId, sessionKey: key, commit: true });
+            if (!pTxt.allowed) allowed = false;
+          }
+          if (allowed && typeof ctx.sendToQQ === 'function') {
+            const sentOk = await ctx.sendToQQ(key, formatted, { ai: true });
+            announced = sentOk !== false && (typeof ctx.lastSendSucceeded === 'function' ? Boolean(ctx.lastSendSucceeded(key)) : true);
+          }
         }
-        sendJson({ ok: true, ...rolled, judgement, formatted, announced: Boolean(announce && !isHidden) });
+        sendJson({ ok: true, ...rolled, judgement, formatted, announced });
       } catch (err) {
         sendJson({ ok: false, error: err?.message ?? String(err) }, 400);
       }

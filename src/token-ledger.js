@@ -292,9 +292,9 @@ export function createTokenLedger({
         estimated: e.estimated, dropped: e.dropped, maxSeq: Number(e.maxSeq) >= 0 ? Number(e.maxSeq) : -1
       });
     }
+    const tmp = `${file}.${process.pid}.${Math.random().toString(16).slice(2, 10)}.tmp`;
     try {
       fs.mkdirSync(path.dirname(file), { recursive: true });
-      const tmp = `${file}.${process.pid}.${Math.random().toString(16).slice(2, 10)}.tmp`;
       fs.writeFileSync(tmp, out.map((r) => `${JSON.stringify(r)}\n`).join(''), { encoding: 'utf8', mode: 0o600 });
       fs.renameSync(tmp, file);
       journalLines = out.length;
@@ -304,6 +304,10 @@ export function createTokenLedger({
     } catch (error) {
       log('token 账本：压缩失败', error?.message ?? error);
       return false;
+    } finally {
+      try {
+        if (fs.existsSync(tmp)) fs.unlinkSync(tmp);
+      } catch {}
     }
   }
 
@@ -319,10 +323,12 @@ export function createTokenLedger({
    * 把它归进「未逐轮归属」。这样即使某个会话还没有投影基线，总量也依然精确。
    */
   function evictOldestSamples() {
-    const overflow = samples.size - maxLines;
-    if (overflow <= 0) return 0;
+    if (samples.size <= maxLines) return 0;
+    const targetSize = Math.max(1, Math.floor(maxLines * 0.85));
+    const dropCount = Math.max(0, samples.size - targetSize);
+    if (dropCount <= 0) return 0;
     const ordered = [...samples.entries()].sort((a, b) => a[1].t - b[1].t);
-    for (let i = 0; i < overflow; i += 1) {
+    for (let i = 0; i < dropCount; i += 1) {
       const [sampleId, sample] = ordered[i];
       samples.delete(sampleId);
       const acc = evicted.get(sample.sessionId) ?? {
@@ -351,7 +357,7 @@ export function createTokenLedger({
       evicted.set(sample.sessionId, acc);
       evictedDirty = true;
     }
-    return overflow;
+    return dropCount;
   }
 
   /**
@@ -464,6 +470,7 @@ export function createTokenLedger({
       && prev.buckets.cacheMiss === buckets.cacheMiss
       && prev.buckets.cacheHit === buckets.cacheHit
       && prev.buckets.cacheWrite === buckets.cacheWrite
+      && prev.buckets.reasoning === buckets.reasoning
       && prev.buckets.output === buckets.output;
     baselines.set(sessionId, { sessionId, key, seq, t, model, provider, buckets });
     if (t > (sessionSeen.get(sessionId) ?? 0)) sessionSeen.set(sessionId, t);

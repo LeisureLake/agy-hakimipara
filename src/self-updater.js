@@ -128,21 +128,43 @@ export function getInstalledPluginDir() {
   return path.join(pluginsRoot, 'agy-hakimipara');
 }
 
-/** 读取本地已安装插件的版本与 Commit 状态 */
-export function getLocalVersionInfo(codeRoot = CODE_ROOT) {
+const LOCAL_VER_CACHE_TTL_MS = 60_000;
+const localVersionInfoCache = new Map();
+
+/** 清空本地版本信息缓存（供更新完成后或测试强制刷新） */
+export function clearLocalVersionInfoCache(codeRoot = '') {
+  if (!codeRoot) {
+    localVersionInfoCache.clear();
+    return;
+  }
+  localVersionInfoCache.delete(path.resolve(codeRoot));
+}
+
+/** 读取本地已安装插件的版本与 Commit 状态（带 60s 内存缓存避免状态轮询高频阻塞） */
+export function getLocalVersionInfo(codeRoot = CODE_ROOT, { force = false } = {}) {
+  const rootKey = path.resolve(codeRoot || CODE_ROOT);
+  const nowMs = Date.now();
+  if (!force) {
+    const cached = localVersionInfoCache.get(rootKey);
+    if (cached && nowMs - cached.at < LOCAL_VER_CACHE_TTL_MS) {
+      return { ...cached.value };
+    }
+  }
+
   let version = '2.0.0';
   try {
-    const pkg = JSON.parse(fs.readFileSync(path.join(codeRoot, 'package.json'), 'utf8'));
+    const pkg = JSON.parse(fs.readFileSync(path.join(rootKey, 'package.json'), 'utf8'));
     if (pkg?.version) version = String(pkg.version);
   } catch {}
 
-  const repo = resolveRepoSlug(codeRoot);
-  const metaPath = path.join(codeRoot, INSTALL_META_FILE);
+  const repo = resolveRepoSlug(rootKey);
+  const metaPath = path.join(rootKey, INSTALL_META_FILE);
+  let result = null;
   if (fs.existsSync(metaPath)) {
     try {
       const meta = JSON.parse(fs.readFileSync(metaPath, 'utf8'));
       const ver = String(meta.version || version);
-      return {
+      result = {
         version: ver,
         displayVersion: formatDisplayVersion(ver),
         commitSha: String(meta.commitSha || '').trim(),
@@ -151,37 +173,48 @@ export function getLocalVersionInfo(codeRoot = CODE_ROOT) {
         commitMessage: String(meta.commitMessage || ''),
         installedAt: String(meta.installedAt || ''),
         repo: String(meta.repo || repo),
-        isGitRepo: fs.existsSync(path.join(codeRoot, '.git')),
+        isGitRepo: fs.existsSync(path.join(rootKey, '.git')),
       };
     } catch {}
   }
 
-  const gitMeta = readGitHeadMeta(codeRoot);
-  if (gitMeta?.commitSha) {
-    return {
+  if (!result) {
+    const gitMeta = readGitHeadMeta(rootKey);
+    if (gitMeta?.commitSha) {
+      result = {
+        version,
+        displayVersion: formatDisplayVersion(version),
+        commitSha: gitMeta.commitSha,
+        shortSha: gitMeta.commitSha.slice(0, 7),
+        commitDate: gitMeta.commitDate,
+        commitMessage: gitMeta.commitMessage,
+        installedAt: '',
+        repo,
+        isGitRepo: true,
+      };
+    }
+  }
+
+  if (!result) {
+    result = {
       version,
       displayVersion: formatDisplayVersion(version),
-      commitSha: gitMeta.commitSha,
-      shortSha: gitMeta.commitSha.slice(0, 7),
-      commitDate: gitMeta.commitDate,
-      commitMessage: gitMeta.commitMessage,
+      commitSha: '',
+      shortSha: '',
+      commitDate: '',
+      commitMessage: '',
       installedAt: '',
       repo,
-      isGitRepo: true,
+      isGitRepo: false,
     };
   }
 
-  return {
-    version,
-    displayVersion: formatDisplayVersion(version),
-    commitSha: '',
-    shortSha: '',
-    commitDate: '',
-    commitMessage: '',
-    installedAt: '',
-    repo,
-    isGitRepo: false,
-  };
+  localVersionInfoCache.set(rootKey, { at: nowMs, value: result });
+  if (localVersionInfoCache.size > 16) {
+    const oldest = localVersionInfoCache.keys().next().value;
+    if (oldest) localVersionInfoCache.delete(oldest);
+  }
+  return { ...result };
 }
 
 /** 查询远端最新 Commit 与版本号 */
@@ -280,6 +313,35 @@ export async function fetchRemoteLatestInfo({
     } catch {}
   }
 
+  // raw.githubusercontent.com 不通时回退到同源 GitHub Contents API（与上方 commits API 同域，避免跨域名代理阻断导致版本号丢失）
+  if (!remoteVersion) {
+    for (const ref of [commitSha, branch]) {
+      try {
+        const apiPkgRes = await fetchImpl(
+          `https://api.github.com/repos/${slug}/contents/package.json?ref=${encodeURIComponent(ref)}`,
+          {
+            headers: {
+              Accept: 'application/vnd.github+json',
+              'User-Agent': 'agy-hakimipara-updater',
+            },
+            signal: AbortSignal.timeout(timeoutMs),
+          }
+        );
+        if (apiPkgRes && apiPkgRes.ok) {
+          const apiJson = await apiPkgRes.json();
+          const b64 = String(apiJson?.content || '').replace(/\s+/g, '');
+          if (b64) {
+            const pJson = JSON.parse(Buffer.from(b64, 'base64').toString('utf8'));
+            if (pJson?.version) {
+              remoteVersion = String(pJson.version);
+              break;
+            }
+          }
+        }
+      } catch {}
+    }
+  }
+
   return {
     repo: slug,
     branch,
@@ -306,8 +368,8 @@ export async function checkPluginUpdate({
   });
 
   const sameSha = Boolean(local.commitSha) && local.commitSha.toLowerCase() === remote.commitSha.toLowerCase();
-  const effectiveRemoteVer = sameSha ? local.version : (remote.version || local.version);
-  const verCmp = sameSha ? 0 : compareVersions(effectiveRemoteVer, local.version);
+  const effectiveRemoteVer = sameSha ? local.version : (remote.version || '');
+  const verCmp = (sameSha || !effectiveRemoteVer) ? 0 : compareVersions(effectiveRemoteVer, local.version);
   const localTs = local.commitDate ? Date.parse(local.commitDate) : NaN;
   const remoteTs = remote.commitDate ? Date.parse(remote.commitDate) : NaN;
 
@@ -335,7 +397,7 @@ export async function checkPluginUpdate({
     remote: {
       ...remote,
       version: effectiveRemoteVer,
-      displayVersion: formatDisplayVersion(effectiveRemoteVer),
+      displayVersion: effectiveRemoteVer ? formatDisplayVersion(effectiveRemoteVer) : '',
       commitMessage: remote.commitMessage || (sameSha ? local.commitMessage : ''),
       commitDate: remote.commitDate || (sameSha ? local.commitDate : ''),
     },
@@ -523,33 +585,100 @@ export function extractTarGzBufferSync(gzBuf, destDir, { stripComponents = 1 } =
   return { extractedFiles };
 }
 
+function isReparsePathSegmentSync(curPath, expectedRealPath = null) {
+  let st = null;
+  try {
+    st = fs.lstatSync(curPath);
+  } catch (err) {
+    if (err?.code === 'ENOENT') return { exists: false, blocked: false };
+    return { exists: true, blocked: true, reason: 'lstat_error' };
+  }
+  if (st.isSymbolicLink()) {
+    return { exists: true, blocked: true, reason: 'symlink_or_junction' };
+  }
+  if (process.platform === 'win32') {
+    try {
+      const actualReal = path.resolve(fs.realpathSync.native(curPath)).toLowerCase();
+      const expected = path.resolve(expectedRealPath || curPath).toLowerCase();
+      if (actualReal !== expected) {
+        return { exists: true, blocked: true, reason: 'reparse_point' };
+      }
+    } catch {
+      // lstat 成功但 realpath 失败：悬空 junction / 无效重解析点，禁止穿越写入
+      return { exists: true, blocked: true, reason: 'dangling_reparse_point' };
+    }
+  }
+  return { exists: true, blocked: false };
+}
+
+export function findReparsePointInPath(rootDir, targetPath) {
+  const absRoot = path.resolve(rootDir);
+  const absTarget = path.resolve(targetPath);
+  const rel = path.relative(absRoot, absTarget);
+  if (rel.startsWith('..') || path.isAbsolute(rel)) {
+    return { blocked: true, path: absTarget, reason: 'outside_root' };
+  }
+  let rootReal = absRoot;
+  if (process.platform === 'win32') {
+    try {
+      const rootCheck = isReparsePathSegmentSync(absRoot);
+      if (rootCheck.exists) {
+        const rootLstat = fs.lstatSync(absRoot);
+        if (rootLstat.isSymbolicLink()) {
+          return { blocked: true, path: absRoot, reason: 'root_symlink_or_junction' };
+        }
+        rootReal = path.resolve(fs.realpathSync.native(absRoot));
+      }
+    } catch {
+      return { blocked: true, path: absRoot, reason: 'root_reparse_error' };
+    }
+  }
+  const segments = rel ? rel.split(/[\\/]+/).filter(Boolean) : [];
+  let cur = absRoot;
+  let expectedReal = rootReal;
+  for (const seg of segments) {
+    cur = path.join(cur, seg);
+    expectedReal = path.join(expectedReal, seg);
+    const check = isReparsePathSegmentSync(cur, expectedReal);
+    if (!check.exists) break;
+    if (check.blocked) {
+      return { blocked: true, path: cur, reason: check.reason };
+    }
+  }
+  return null;
+}
+
 /**
  * 纯 JS 递归文件/目录复制器（基于内容比对跳写 + 临时文件原子替换）。
  * 1. 内容完全一致的文件直接跳过，不触碰句柄与 mtime，防止无故触发客户端目录监听卸载插件；
- * 2. 变更文件先写入临时文件再 renameSync 原子替换，彻底避免半写瞬间及 Node v24 fs.cpSync 中文/并发崩溃。
+ * 2. 变更文件先写入临时文件再 renameSync 原子替换，彻底避免半写瞬间及 Node v24 fs.cpSync 中文/并发崩溃；
+ * 3. 逐级检测符号链接与 Windows junction / reparse point，绝不穿越写入外部位置。
  */
-export function copyTreeSafeSync(src, dst, { filter } = {}) {
+export function copyTreeSafeSync(src, dst, { filter, guardRoot = '' } = {}) {
   if (typeof filter === 'function' && !filter(src)) return;
-  const st = fs.statSync(src);
+  const st = fs.lstatSync(src);
+  if (st.isSymbolicLink()) return;
+  const rootForGuard = guardRoot || dst;
+  if (findReparsePointInPath(rootForGuard, dst)) return;
+  let dstLstat = null;
+  try { dstLstat = fs.lstatSync(dst); } catch {}
+  if (dstLstat?.isSymbolicLink()) return;
   if (st.isDirectory()) {
     fs.mkdirSync(dst, { recursive: true });
     for (const entry of fs.readdirSync(src, { withFileTypes: true })) {
       const childSrc = path.join(src, entry.name);
       if (typeof filter === 'function' && !filter(childSrc)) continue;
       const childDst = path.join(dst, entry.name);
-      copyTreeSafeSync(childSrc, childDst, { filter });
+      copyTreeSafeSync(childSrc, childDst, { filter, guardRoot: rootForGuard });
     }
     return;
   }
   if (st.isFile()) {
     const srcBuf = fs.readFileSync(src);
-    try {
-      const dstStat = fs.statSync(dst);
-      if (dstStat.isFile() && dstStat.size === srcBuf.length) {
-        const dstBuf = fs.readFileSync(dst);
-        if (Buffer.compare(dstBuf, srcBuf) === 0) return;
-      }
-    } catch {}
+    if (dstLstat && dstLstat.isFile() && dstLstat.size === srcBuf.length) {
+      const dstBuf = fs.readFileSync(dst);
+      if (Buffer.compare(dstBuf, srcBuf) === 0) return;
+    }
     fs.mkdirSync(path.dirname(dst), { recursive: true });
     const tmpPath = `${dst}.upd-${process.pid}-${Date.now()}.tmp`;
     try {
@@ -559,6 +688,97 @@ export function copyTreeSafeSync(src, dst, { filter } = {}) {
       try { fs.rmSync(tmpPath, { force: true }); } catch {}
       fs.copyFileSync(src, dst);
     }
+  }
+}
+
+function recordProtectedSkip(tracker, relPosix, hit, phase = 'sync') {
+  if (!tracker || !hit) return;
+  if (!Array.isArray(tracker.skippedProtected)) tracker.skippedProtected = [];
+  const item = { path: hit.path, rel: relPosix, reason: hit.reason, phase };
+  if (!tracker.skippedProtected.some((x) => x.path === item.path && x.rel === item.rel && x.phase === item.phase)) {
+    tracker.skippedProtected.push(item);
+  }
+}
+
+function writeFileAtomicWithBackupSync(dstPath, writeFn, rollbackRoot, relPosix, tracker, { guardRoot = '' } = {}) {
+  const rootForGuard = guardRoot || path.dirname(dstPath);
+  const reparseHit = findReparsePointInPath(rootForGuard, dstPath);
+  if (reparseHit) {
+    recordProtectedSkip(tracker, relPosix, reparseHit, 'sync');
+    return;
+  }
+  let dstLstat = null;
+  try { dstLstat = fs.lstatSync(dstPath); } catch {}
+  if (dstLstat?.isSymbolicLink()) {
+    recordProtectedSkip(tracker, relPosix, { path: dstPath, reason: 'symlink_or_junction' }, 'sync');
+    return;
+  }
+  if (dstLstat && dstLstat.isFile()) {
+    const bakPath = path.join(rollbackRoot, relPosix);
+    fs.mkdirSync(path.dirname(bakPath), { recursive: true });
+    fs.copyFileSync(dstPath, bakPath);
+    tracker.overwritten.push({ rel: relPosix, dstPath, bakPath });
+  } else if (!dstLstat) {
+    tracker.createdFiles.push(dstPath);
+  }
+  fs.mkdirSync(path.dirname(dstPath), { recursive: true });
+  writeFn(dstPath);
+}
+
+function syncTreeTrackedSync(src, dst, rollbackRoot, relBase, tracker, { filter, guardRoot = '' } = {}) {
+  if (typeof filter === 'function' && !filter(src)) return;
+  const st = fs.lstatSync(src);
+  if (st.isSymbolicLink()) return;
+  const rootForGuard = guardRoot || dst;
+  const reparseHit = findReparsePointInPath(rootForGuard, dst);
+  // 逐级检查目标路径（含祖先目录）：若是 symlink / Windows junction / reparse point，绝不覆盖或穿越写入
+  if (reparseHit) {
+    recordProtectedSkip(tracker, relBase || dst, reparseHit, 'sync');
+    return;
+  }
+  let dstLstat = null;
+  try { dstLstat = fs.lstatSync(dst); } catch {}
+  if (dstLstat?.isSymbolicLink()) {
+    recordProtectedSkip(tracker, relBase || dst, { path: dst, reason: 'symlink_or_junction' }, 'sync');
+    return;
+  }
+  if (st.isDirectory()) {
+    if (!dstLstat) {
+      fs.mkdirSync(dst, { recursive: true });
+      tracker.createdDirs.push(dst);
+    }
+    for (const entry of fs.readdirSync(src, { withFileTypes: true })) {
+      const childSrc = path.join(src, entry.name);
+      if (typeof filter === 'function' && !filter(childSrc)) continue;
+      const childDst = path.join(dst, entry.name);
+      const childRel = relBase ? `${relBase}/${entry.name}` : entry.name;
+      syncTreeTrackedSync(childSrc, childDst, rollbackRoot, childRel, tracker, { filter, guardRoot: rootForGuard });
+    }
+    return;
+  }
+  if (st.isFile()) {
+    const srcBuf = fs.readFileSync(src);
+    if (dstLstat && dstLstat.isFile() && dstLstat.size === srcBuf.length) {
+      const dstBuf = fs.readFileSync(dst);
+      if (Buffer.compare(dstBuf, srcBuf) === 0) return;
+    }
+    writeFileAtomicWithBackupSync(
+      dst,
+      (targetPath) => {
+        const tmpPath = `${targetPath}.upd-${process.pid}-${Date.now()}.tmp`;
+        try {
+          fs.writeFileSync(tmpPath, srcBuf);
+          fs.renameSync(tmpPath, targetPath);
+        } catch {
+          try { fs.rmSync(tmpPath, { force: true }); } catch {}
+          fs.copyFileSync(src, targetPath);
+        }
+      },
+      rollbackRoot,
+      relBase,
+      tracker,
+      { guardRoot: rootForGuard },
+    );
   }
 }
 
@@ -797,6 +1017,9 @@ export async function performOnlineUpdate({
   fetchImpl = fetch,
   sourceTarballDir = '', // 仅供离线单元测试注入本地模拟上游目录
   onProgress = null,
+  _beforeFinalizeTestHook = null,
+  _depsBackupTestHook = null,
+  _rollbackInjectTestHook = null,
 } = {}) {
   const emit = (stage, percent, detail, extra = {}) => {
     try {
@@ -816,12 +1039,13 @@ export async function performOnlineUpdate({
   emit('prepare', 8, '校验磁盘空间与本地版本…');
   assertSufficientDiskSpace(path.dirname(dstDir), 150);
 
-  const localBefore = getLocalVersionInfo(dstDir);
+  const localBefore = getLocalVersionInfo(dstDir, { force: true });
   const slug = resolveRepoSlug(codeRoot, repo || localBefore.repo);
   let remoteInfo = null;
 
   const tmpBase = fs.mkdtempSync(path.join(os.tmpdir(), 'hakimipara-online-update-'));
   let stagingDir = path.join(tmpBase, 'staging-mock');
+  let keepRollbackMaterial = false;
 
   try {
     let method = 'local-mock';
@@ -876,56 +1100,230 @@ export async function performOnlineUpdate({
     const depsUnchanged = fs.existsSync(path.join(dstDir, 'node_modules', '@modelcontextprotocol', 'sdk'))
       && sameDependencies(path.join(dstDir, 'package.json'), path.join(stagingDir, 'package.json'));
 
-    for (let idx = 0; idx < ITEMS_TO_SYNC.length; idx += 1) {
-      const rel = ITEMS_TO_SYNC[idx];
-      const pct = 72 + Math.round(((idx + 1) / Math.max(1, ITEMS_TO_SYNC.length)) * 14);
-      emit('sync', pct, `同步目录 (${idx + 1}/${ITEMS_TO_SYNC.length})：${rel}`);
-      const srcItem = path.join(stagingDir, rel);
-      if (!fs.existsSync(srcItem)) continue;
-      copyTreeSafeSync(srcItem, path.join(dstDir, rel), {
-        filter: (p) => !p.includes('node_modules') && !p.endsWith('.tmp') && !p.endsWith('.bak'),
-      });
-    }
-    try { fs.rmSync(path.join(dstDir, 'roles', '小鲸鱼.md'), { force: true }); } catch {}
-
-    if (!depsUnchanged) {
-      emit('deps', 88, '检测到依赖变更，正在安装依赖…');
+    const prebuiltOfflineMods = Boolean(
+      sourceTarballDir && fs.existsSync(path.join(stagingDir, 'node_modules', '@modelcontextprotocol', 'sdk')),
+    );
+    if (!depsUnchanged && !prebuiltOfflineMods) {
+      emit('deps', 70, '检测到依赖变更，正在预安装并校验依赖…');
       const npmArgs = ['install', '--omit=dev', '--no-audit', '--no-fund'];
       const npmRes = process.platform === 'win32'
         ? await runCommandAsync(process.env.ComSpec || 'cmd.exe', ['/d', '/s', '/c', `"npm.cmd ${npmArgs.join(' ')}"`], {
-            cwd: dstDir,
+            cwd: stagingDir,
             timeoutMs: 180_000,
             windowsVerbatimArguments: true,
           })
         : await runCommandAsync('npm', npmArgs, {
-            cwd: dstDir,
+            cwd: stagingDir,
             timeoutMs: 180_000,
           });
       if (npmRes.status !== 0) {
-        throw new Error(`安装更新后的 npm 依赖失败：${(npmRes.stderr || npmRes.stdout || '').slice(0, 300)}`);
+        throw new Error(`安装更新后的 npm 依赖失败（已中止覆盖生产目录）：${(npmRes.stderr || npmRes.stdout || '').slice(0, 300)}`);
       }
     }
 
-    emit('finalize', 92, '写入版本元信息并复核完整性…');
-    let finalVersion = remoteInfo.version || localBefore.version || '2.0.0';
-    try {
-      const newPkg = JSON.parse(fs.readFileSync(path.join(dstDir, 'package.json'), 'utf8'));
-      if (newPkg?.version) finalVersion = String(newPkg.version);
-    } catch {}
-
-    const metaPayload = {
-      version: finalVersion,
-      commitSha: remoteInfo.commitSha,
-      commitDate: remoteInfo.commitDate,
-      commitMessage: remoteInfo.commitMessage,
-      installedAt: new Date().toISOString(),
-      repo: slug,
-      branch,
-      method,
+    const rollbackDir = path.join(tmpBase, 'rollback');
+    fs.mkdirSync(rollbackDir, { recursive: true });
+    const tracker = {
+      overwritten: [],
+      createdFiles: [],
+      createdDirs: [],
+      skippedProtected: [],
     };
-    fs.writeFileSync(path.join(dstDir, INSTALL_META_FILE), `${JSON.stringify(metaPayload, null, 2)}\n`, 'utf8');
+    const syncFilter = (p) => !p.includes('node_modules') && !p.endsWith('.tmp') && !p.endsWith('.bak');
 
-    verifyStagingIntegrity(dstDir);
+    const dstMods = path.join(dstDir, 'node_modules');
+    const backupMods = path.join(dstDir, `.node_modules.rollback-${process.pid}-${Date.now()}`);
+    let movedOldModsToBackup = false;
+
+    try {
+      for (let idx = 0; idx < ITEMS_TO_SYNC.length; idx += 1) {
+        const rel = ITEMS_TO_SYNC[idx];
+        const pct = 74 + Math.round(((idx + 1) / Math.max(1, ITEMS_TO_SYNC.length)) * 14);
+        emit('sync', pct, `同步目录 (${idx + 1}/${ITEMS_TO_SYNC.length})：${rel}`);
+        const srcItem = path.join(stagingDir, rel);
+        if (!fs.existsSync(srcItem)) continue;
+        syncTreeTrackedSync(srcItem, path.join(dstDir, rel), rollbackDir, rel, tracker, {
+          filter: syncFilter,
+          guardRoot: dstDir,
+        });
+      }
+      const rolesDir = path.join(dstDir, 'roles');
+      const rolesReparse = findReparsePointInPath(dstDir, rolesDir);
+      const legacyRolePath = path.join(rolesDir, '小鲸鱼.md');
+      if (!rolesReparse && !findReparsePointInPath(dstDir, legacyRolePath)) {
+        try {
+          const legSt = fs.lstatSync(legacyRolePath);
+          if (legSt.isFile() && !legSt.isSymbolicLink()) {
+            const bakLeg = path.join(rollbackDir, 'roles', '小鲸鱼.md');
+            fs.mkdirSync(path.dirname(bakLeg), { recursive: true });
+            fs.copyFileSync(legacyRolePath, bakLeg);
+            tracker.overwritten.push({ rel: 'roles/小鲸鱼.md', dstPath: legacyRolePath, bakPath: bakLeg });
+            fs.rmSync(legacyRolePath, { force: true });
+          }
+        } catch {}
+      }
+
+      if (!depsUnchanged) {
+        emit('deps', 89, '同步更新后的依赖目录…');
+        const stageMods = path.join(stagingDir, 'node_modules');
+        if (fs.existsSync(stageMods)) {
+          if (fs.existsSync(dstMods)) {
+            try {
+              if (typeof _depsBackupTestHook === 'function') {
+                await _depsBackupTestHook({ dstMods, backupMods });
+              }
+              fs.renameSync(dstMods, backupMods);
+              movedOldModsToBackup = true;
+            } catch (backupErr) {
+              throw new Error(`备份旧版 node_modules 失败（已中止替换依赖并保留原依赖目录）：${backupErr?.message ?? backupErr}`);
+            }
+          }
+          try {
+            fs.renameSync(stageMods, dstMods);
+          } catch {
+            const npmArgs = ['install', '--omit=dev', '--no-audit', '--no-fund', '--prefer-offline'];
+            const npmRes2 = process.platform === 'win32'
+              ? await runCommandAsync(process.env.ComSpec || 'cmd.exe', ['/d', '/s', '/c', `"npm.cmd ${npmArgs.join(' ')}"`], {
+                  cwd: dstDir,
+                  timeoutMs: 180_000,
+                  windowsVerbatimArguments: true,
+                })
+              : await runCommandAsync('npm', npmArgs, { cwd: dstDir, timeoutMs: 180_000 });
+            if (npmRes2.status !== 0) {
+              throw new Error(`同步 npm 依赖到生产目录失败：${(npmRes2.stderr || npmRes2.stdout || '').slice(0, 300)}`);
+            }
+          }
+        }
+      }
+
+      emit('finalize', 92, '写入版本元信息并复核完整性…');
+      if (typeof _beforeFinalizeTestHook === 'function') {
+        await _beforeFinalizeTestHook({ dstDir, stagingDir });
+      }
+      let finalVersion = remoteInfo.version || localBefore.version || '2.0.0';
+      try {
+        const newPkg = JSON.parse(fs.readFileSync(path.join(dstDir, 'package.json'), 'utf8'));
+        if (newPkg?.version) finalVersion = String(newPkg.version);
+      } catch {}
+
+      const metaPayload = {
+        version: finalVersion,
+        commitSha: remoteInfo.commitSha,
+        commitDate: remoteInfo.commitDate,
+        commitMessage: remoteInfo.commitMessage,
+        installedAt: new Date().toISOString(),
+        repo: slug,
+        branch,
+        method,
+      };
+      writeFileAtomicWithBackupSync(
+        path.join(dstDir, INSTALL_META_FILE),
+        (p) => fs.writeFileSync(p, `${JSON.stringify(metaPayload, null, 2)}\n`, 'utf8'),
+        rollbackDir,
+        INSTALL_META_FILE,
+        tracker,
+        { guardRoot: dstDir },
+      );
+
+      verifyStagingIntegrity(dstDir);
+      if (movedOldModsToBackup) {
+        try { fs.rmSync(backupMods, { recursive: true, force: true, maxRetries: 3, retryDelay: 50 }); } catch {}
+      }
+    } catch (applyErr) {
+      const rollbackErrors = [];
+      for (const filePath of [...tracker.createdFiles].reverse()) {
+        try {
+          if (typeof _rollbackInjectTestHook === 'function') {
+            await _rollbackInjectTestHook({ rel: path.relative(dstDir, filePath).replace(/\\/g, '/'), dstItem: filePath, bakItem: rollbackDir, kind: 'createdFile' });
+          }
+          const rbHit = findReparsePointInPath(dstDir, filePath);
+          if (rbHit) {
+            recordProtectedSkip(tracker, path.relative(dstDir, filePath).replace(/\\/g, '/'), rbHit, 'rollback');
+            continue;
+          }
+          const st = fs.lstatSync(filePath);
+          if (!st.isSymbolicLink() && !st.isDirectory()) {
+            fs.rmSync(filePath, { force: true, maxRetries: 2, retryDelay: 30 });
+          }
+        } catch (rbFileErr) {
+          if (rbFileErr?.code !== 'ENOENT') {
+            const relLabel = path.relative(dstDir, filePath).replace(/\\/g, '/') || filePath;
+            rollbackErrors.push(`清理新建文件 ${relLabel}: ${rbFileErr?.message ?? rbFileErr}`);
+          }
+        }
+      }
+      for (const dirPath of [...tracker.createdDirs].reverse()) {
+        try {
+          if (typeof _rollbackInjectTestHook === 'function') {
+            await _rollbackInjectTestHook({ rel: path.relative(dstDir, dirPath).replace(/\\/g, '/'), dstItem: dirPath, bakItem: rollbackDir, kind: 'createdDir' });
+          }
+          const rbHit = findReparsePointInPath(dstDir, dirPath);
+          if (rbHit) {
+            recordProtectedSkip(tracker, path.relative(dstDir, dirPath).replace(/\\/g, '/'), rbHit, 'rollback');
+            continue;
+          }
+          const st = fs.lstatSync(dirPath);
+          if (!st.isSymbolicLink() && st.isDirectory() && fs.readdirSync(dirPath).length === 0) {
+            fs.rmdirSync(dirPath);
+          }
+        } catch (rbDirErr) {
+          if (rbDirErr?.code !== 'ENOENT') {
+            const relLabel = path.relative(dstDir, dirPath).replace(/\\/g, '/') || dirPath;
+            rollbackErrors.push(`清理新建目录 ${relLabel}: ${rbDirErr?.message ?? rbDirErr}`);
+          }
+        }
+      }
+      for (const item of tracker.overwritten) {
+        try {
+          if (typeof _rollbackInjectTestHook === 'function') {
+            await _rollbackInjectTestHook({ rel: item.rel, dstItem: item.dstPath, bakItem: item.bakPath });
+          }
+          const rbHit = findReparsePointInPath(dstDir, item.dstPath);
+          if (rbHit) {
+            recordProtectedSkip(tracker, item.rel, rbHit, 'rollback');
+            continue;
+          }
+          if (fs.existsSync(item.bakPath)) {
+            let dstSt = null;
+            try { dstSt = fs.lstatSync(item.dstPath); } catch {}
+            if (dstSt?.isSymbolicLink()) continue;
+            fs.mkdirSync(path.dirname(item.dstPath), { recursive: true });
+            const tmpPath = `${item.dstPath}.rb-${process.pid}-${Date.now()}.tmp`;
+            try {
+              fs.copyFileSync(item.bakPath, tmpPath);
+              fs.renameSync(tmpPath, item.dstPath);
+            } catch {
+              try { fs.rmSync(tmpPath, { force: true }); } catch {}
+              fs.copyFileSync(item.bakPath, item.dstPath);
+            }
+          } else {
+            rollbackErrors.push(`缺少回滚备份文件 ${item.rel}`);
+          }
+        } catch (rbErr) {
+          rollbackErrors.push(`${item.rel}: ${rbErr?.message ?? rbErr}`);
+        }
+      }
+      if (movedOldModsToBackup && fs.existsSync(backupMods)) {
+        try {
+          if (fs.existsSync(dstMods)) {
+            fs.rmSync(dstMods, { recursive: true, force: true, maxRetries: 2, retryDelay: 30 });
+          }
+          fs.renameSync(backupMods, dstMods);
+        } catch (modsRbErr) {
+          rollbackErrors.push(`node_modules: ${modsRbErr?.message ?? modsRbErr}`);
+        }
+      }
+      if (tracker.skippedProtected.length > 0) {
+        applyErr.skippedProtected = [...tracker.skippedProtected];
+      }
+      if (rollbackErrors.length > 0) {
+        keepRollbackMaterial = true;
+        const wrapped = new Error(`${applyErr?.message ?? applyErr}；回滚未完全成功（恢复材料已保留在 ${rollbackDir}${movedOldModsToBackup ? ` 与 ${backupMods}` : ''}）：${rollbackErrors.join('；')}`);
+        if (tracker.skippedProtected.length > 0) wrapped.skippedProtected = [...tracker.skippedProtected];
+        throw wrapped;
+      }
+      throw applyErr;
+    }
 
     return {
       ok: true,
@@ -934,9 +1332,12 @@ export async function performOnlineUpdate({
       depsReinstalled: !depsUnchanged,
       targetDir: dstDir,
       previous: localBefore,
-      current: getLocalVersionInfo(dstDir),
+      current: getLocalVersionInfo(dstDir, { force: true }),
+      skippedProtected: [...tracker.skippedProtected],
     };
   } finally {
-    try { fs.rmSync(tmpBase, { recursive: true, force: true }); } catch {}
+    if (!keepRollbackMaterial) {
+      try { fs.rmSync(tmpBase, { recursive: true, force: true }); } catch {}
+    }
   }
 }

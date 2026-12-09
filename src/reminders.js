@@ -97,7 +97,10 @@ function sanitizeReminderItem(raw) {
  * 纯函数：按北京时间判定当前时刻应触发的提醒列表，返回 `{ dueItems, nextItems }`。
  */
 export function evaluateDueReminders(items = [], nowMs = Date.now()) {
-  const bj = getBeijingDateTimeParts(nowMs);
+  const ts = Number(nowMs) || Date.now();
+  const bj = getBeijingDateTimeParts(ts);
+  const crossMidnight = bj.minutesOfDay < TRIGGER_GRACE_MINUTES;
+  const prevBj = crossMidnight ? getBeijingDateTimeParts(ts - 86_400_000) : null;
   const dueItems = [];
   const nextItems = [];
 
@@ -106,25 +109,40 @@ export function evaluateDueReminders(items = [], nowMs = Date.now()) {
       if (item) nextItems.push(item);
       continue;
     }
-    if (item.lastTriggeredDate === bj.dateStr) {
-      nextItems.push(item);
-      continue;
-    }
-    if (item.scheduleType === 'weekdays' && (bj.weekday === 0 || bj.weekday === 6)) {
-      nextItems.push(item);
-      continue;
-    }
-    if (item.scheduleType === 'once' && item.date !== bj.dateStr) {
-      nextItems.push(item);
-      continue;
-    }
     const targetMinutes = timeToMinutes(item.time);
-    const delta = bj.minutesOfDay - targetMinutes;
-    if (targetMinutes >= 0 && delta >= 0 && delta <= TRIGGER_GRACE_MINUTES) {
+    let hitDateStr = '';
+
+    // 1) 当天窗口检查
+    if (
+      item.lastTriggeredDate !== bj.dateStr
+      && !(item.scheduleType === 'weekdays' && (bj.weekday === 0 || bj.weekday === 6))
+      && !(item.scheduleType === 'once' && item.date !== bj.dateStr)
+    ) {
+      const deltaToday = bj.minutesOfDay - targetMinutes;
+      if (targetMinutes >= 0 && deltaToday >= 0 && deltaToday <= TRIGGER_GRACE_MINUTES) {
+        hitDateStr = bj.dateStr;
+      }
+    }
+
+    // 2) 跨零点（23:55~23:59 -> 00:00~00:04）容错窗口补检：按昨天日期与星期判定
+    if (
+      !hitDateStr
+      && prevBj
+      && item.lastTriggeredDate !== prevBj.dateStr
+      && !(item.scheduleType === 'weekdays' && (prevBj.weekday === 0 || prevBj.weekday === 6))
+      && !(item.scheduleType === 'once' && item.date !== prevBj.dateStr)
+    ) {
+      const deltaPrev = (bj.minutesOfDay + 1440) - targetMinutes;
+      if (targetMinutes >= 0 && deltaPrev >= 0 && deltaPrev <= TRIGGER_GRACE_MINUTES) {
+        hitDateStr = prevBj.dateStr;
+      }
+    }
+
+    if (hitDateStr) {
       const updated = {
         ...item,
-        lastTriggeredDate: bj.dateStr,
-        lastTriggeredAt: Number(nowMs) || Date.now(),
+        lastTriggeredDate: hitDateStr,
+        lastTriggeredAt: ts,
         triggerCount: (Number(item.triggerCount) || 0) + 1,
         enabled: item.scheduleType === 'once' ? false : true,
       };
@@ -145,6 +163,9 @@ export function createReminderStore({ filePath, log = () => {} } = {}) {
   let items = [];
   let loaded = false;
   let writable = true;
+  let pendingFlush = false;
+  const inFlight = new Set();
+  const pendingFlushKeys = new Set();
 
   function load() {
     if (loaded) return;
@@ -170,25 +191,62 @@ export function createReminderStore({ filePath, log = () => {} } = {}) {
     }
   }
 
-  function save() {
-    if (!filePath || !writable) return false;
+  function saveItems(nextItems) {
+    if (!filePath) return { ok: true };
+    if (!writable) return { ok: false, error: '定时提醒存储处于只读保护状态，无法持久化写入' };
+    const tmp = `${filePath}.${process.pid}.${crypto.randomBytes(3).toString('hex')}.tmp`;
     try {
       fs.mkdirSync(path.dirname(filePath), { recursive: true });
-      const tmp = `${filePath}.${process.pid}.${Date.now()}.tmp`;
-      fs.writeFileSync(tmp, JSON.stringify({ items }, null, 2), 'utf8');
-      fs.renameSync(tmp, filePath);
-      return true;
+      fs.writeFileSync(tmp, JSON.stringify({ items: nextItems }, null, 2), 'utf8');
+      for (let attempt = 0; attempt < 3; attempt++) {
+        try {
+          fs.renameSync(tmp, filePath);
+          return { ok: true };
+        } catch (renameErr) {
+          const code = String(renameErr?.code || '');
+          if (attempt < 2 && (code === 'EPERM' || code === 'EBUSY')) {
+            const end = Date.now() + 25 * (attempt + 1);
+            while (Date.now() < end) {}
+            continue;
+          }
+          throw renameErr;
+        }
+      }
+      return { ok: true };
     } catch (err) {
-      log(`⚠️ 定时提醒文件保存失败：${err?.message ?? err}`);
-      return false;
+      const msg = err?.message ?? String(err);
+      log(`⚠️ 定时提醒文件保存失败：${msg}`);
+      return { ok: false, error: `定时提醒写入磁盘失败：${msg}` };
+    } finally {
+      try { if (fs.existsSync(tmp)) fs.unlinkSync(tmp); } catch {}
     }
+  }
+
+  function flushPending() {
+    load();
+    if (!pendingFlush) return { ok: true, flushed: false };
+    if (!writable) return { ok: false, error: '定时提醒存储处于只读保护状态，暂无法补偿刷盘' };
+    const saveRes = saveItems(items);
+    if (!saveRes.ok) return saveRes;
+    pendingFlush = false;
+    for (const k of pendingFlushKeys) inFlight.delete(k);
+    pendingFlushKeys.clear();
+    return { ok: true, flushed: true };
   }
 
   function list({ key = '' } = {}) {
     load();
-    const filterKey = key ? normalizeReminderKey(key) : '';
-    const out = filterKey ? items.filter((x) => x.key === filterKey) : [...items];
-    return out
+    if (pendingFlush) flushPending();
+    const rawKey = String(key ?? '').trim();
+    if (!rawKey) {
+      return [...items]
+        .map((x) => ({ ...x }))
+        .sort((a, b) => a.time.localeCompare(b.time) || (a.createdAt - b.createdAt));
+    }
+    const filterKey = normalizeReminderKey(rawKey);
+    if (!filterKey) return [];
+    return items
+      .filter((x) => x.key === filterKey)
       .map((x) => ({ ...x }))
       .sort((a, b) => a.time.localeCompare(b.time) || (a.createdAt - b.createdAt));
   }
@@ -258,8 +316,14 @@ export function createReminderStore({ filePath, log = () => {} } = {}) {
       lastTriggeredAt: 0,
       triggerCount: 0,
     };
-    items.push(entry);
-    save();
+    const nextItems = [...items, entry];
+    const saveRes = saveItems(nextItems);
+    if (!saveRes.ok) {
+      return { ok: false, status: 500, error: saveRes.error || '写入定时提醒失败' };
+    }
+    items = nextItems;
+    pendingFlush = false;
+    pendingFlushKeys.clear();
     return { ok: true, reminder: { ...entry } };
   }
 
@@ -273,36 +337,134 @@ export function createReminderStore({ filePath, log = () => {} } = {}) {
     load();
     const targetId = String(id || '').trim();
     const idx = items.findIndex((x) => x.id === targetId);
-    if (idx < 0) return { ok: false, error: '未找到该定时提醒' };
+    if (idx < 0) return { ok: false, status: 404, error: '未找到该定时提醒' };
     const nextEnabled = typeof enabled === 'boolean' ? enabled : !items[idx].enabled;
-    items[idx] = { ...items[idx], enabled: nextEnabled };
-    save();
-    return { ok: true, reminder: { ...items[idx] } };
+    const updated = { ...items[idx], enabled: nextEnabled };
+    const nextItems = items.map((x, i) => (i === idx ? updated : x));
+    const saveRes = saveItems(nextItems);
+    if (!saveRes.ok) {
+      return { ok: false, status: 500, error: saveRes.error || '保存定时提醒状态失败' };
+    }
+    items = nextItems;
+    pendingFlush = false;
+    pendingFlushKeys.clear();
+    return { ok: true, reminder: { ...updated } };
   }
 
   function remove(id, { key = '' } = {}) {
     load();
     const targetId = String(id || '').trim();
     const idx = items.findIndex((x) => x.id === targetId);
-    if (idx < 0) return { ok: false, error: '未找到该定时提醒' };
+    if (idx < 0) return { ok: false, status: 404, error: '未找到该定时提醒' };
     if (key) {
       const canonical = normalizeReminderKey(key);
       if (!canonical || items[idx].key !== canonical) {
-        return { ok: false, error: '无权删除其他会话的定时提醒' };
+        return { ok: false, status: 404, error: '无权删除其他会话的定时提醒' };
       }
     }
-    const [removed] = items.splice(idx, 1);
-    save();
+    const removed = { ...items[idx] };
+    const nextItems = items.filter((_, i) => i !== idx);
+    const saveRes = saveItems(nextItems);
+    if (!saveRes.ok) {
+      return { ok: false, status: 500, error: saveRes.error || '删除定时提醒持久化失败' };
+    }
+    items = nextItems;
+    pendingFlush = false;
+    pendingFlushKeys.clear();
     return { ok: true, removed };
+  }
+
+  /**
+   * 第一阶段领取：筛出到点且尚未被并发占用的提醒，但不提前写触发记录或停用单次提醒。
+   */
+  function claimDue(nowMs = Date.now()) {
+    load();
+    if (pendingFlush) flushPending();
+    if (!items.length) return [];
+    const { dueItems } = evaluateDueReminders(items, nowMs);
+    const claimed = [];
+    for (const due of dueItems) {
+      const scheduledDate = String(due.lastTriggeredDate || getBeijingDateTimeParts(nowMs).dateStr);
+      const occurrenceKey = `${due.id}@${scheduledDate} ${due.time}`;
+      if (inFlight.has(occurrenceKey)) continue;
+      inFlight.add(occurrenceKey);
+      const raw = items.find((x) => x.id === due.id);
+      if (!raw) {
+        inFlight.delete(occurrenceKey);
+        continue;
+      }
+      claimed.push({
+        ...raw,
+        _claim: { id: raw.id, scheduledDate, occurrenceKey },
+      });
+    }
+    return claimed;
+  }
+
+  /**
+   * 第二阶段确认：投递已被接收后再写触发次数、当日已触发标记并停用单次提醒。
+   * 注意：若磁盘保存失败，仍必须更新内存态并保留 inFlight 防重入锁，避免 5 分钟内每 30 秒连发轰炸 10 次！
+   */
+  function ackDue(claimOrId, nowMs = Date.now()) {
+    load();
+    const isObj = claimOrId && typeof claimOrId === 'object';
+    const id = String(isObj ? claimOrId.id : claimOrId || '').trim();
+    const bj = getBeijingDateTimeParts(nowMs);
+    const scheduledDate = String(isObj && claimOrId.scheduledDate ? claimOrId.scheduledDate : bj.dateStr);
+    const occurrenceKey = isObj && claimOrId.occurrenceKey ? String(claimOrId.occurrenceKey) : '';
+    const idx = items.findIndex((x) => x.id === id);
+    if (idx < 0) {
+      if (occurrenceKey) inFlight.delete(occurrenceKey);
+      return { ok: false, error: '提醒已不存在' };
+    }
+    const cur = items[idx];
+    if (cur.lastTriggeredDate === scheduledDate) {
+      if (occurrenceKey) inFlight.delete(occurrenceKey);
+      return { ok: true, duplicate: true, reminder: { ...cur } };
+    }
+    const updated = {
+      ...cur,
+      lastTriggeredDate: scheduledDate,
+      lastTriggeredAt: Number(nowMs) || Date.now(),
+      triggerCount: (Number(cur.triggerCount) || 0) + 1,
+      enabled: cur.scheduleType === 'once' ? false : cur.enabled,
+    };
+    const nextItems = items.map((x, i) => (i === idx ? updated : x));
+    items = nextItems;
+    const saveRes = saveItems(nextItems);
+    if (!saveRes.ok) {
+      pendingFlush = true;
+      if (occurrenceKey) pendingFlushKeys.add(occurrenceKey);
+      return { ok: false, status: 500, error: saveRes.error || '确认定时提醒持久化失败', reminder: { ...updated } };
+    }
+    if (pendingFlush) {
+      pendingFlush = false;
+      for (const k of pendingFlushKeys) inFlight.delete(k);
+      pendingFlushKeys.clear();
+    }
+    if (occurrenceKey) inFlight.delete(occurrenceKey);
+    return { ok: true, reminder: { ...updated } };
+  }
+
+  /**
+   * 释放未成功投递的领取锁，使该提醒可在下次轮询（容错窗口内）继续重试。
+   */
+  function releaseDue(claimOrKey) {
+    const occurrenceKey = (claimOrKey && typeof claimOrKey === 'object')
+      ? String(claimOrKey.occurrenceKey || '')
+      : String(claimOrKey || '');
+    if (occurrenceKey) inFlight.delete(occurrenceKey);
   }
 
   function pollDue(nowMs = Date.now()) {
     load();
+    if (pendingFlush) flushPending();
     if (!items.length) return [];
     const { dueItems, nextItems } = evaluateDueReminders(items, nowMs);
     if (dueItems.length > 0) {
+      const saveRes = saveItems(nextItems);
+      if (!saveRes.ok) return [];
       items = nextItems;
-      save();
     }
     return dueItems;
   }
@@ -313,10 +475,57 @@ export function createReminderStore({ filePath, log = () => {} } = {}) {
     get,
     toggle,
     remove,
+    claimDue,
+    ackDue,
+    releaseDue,
     pollDue,
+    flushPending,
+    get hasPendingFlush() {
+      return pendingFlush;
+    },
     get writable() {
       load();
       return writable;
     },
   };
+}
+
+/**
+ * 协调一轮到点闹钟的领取、投递确认与释放，明确区分：
+ * - queued_in_bridge（仅桥接暂存，不 ackDue）
+ * - accepted_by_engine / sent_to_qq（确已交办或送达，执行 ackDue 并持久化）
+ */
+export async function dispatchDueReminders({ store, deliverFn, nowMs = Date.now(), log = () => {} } = {}) {
+  const dueList = store.claimDue(nowMs);
+  const outcomes = [];
+  for (const rem of dueList) {
+    let acked = false;
+    let deliveryState = 'deferred_retry';
+    try {
+      const fresh = store.get(rem.id);
+      if (!fresh || !fresh.enabled) {
+        outcomes.push({ id: rem.id, acked: false, deliveryState: 'skipped' });
+        continue;
+      }
+      const res = await deliverFn(fresh);
+      if (res?.queued || res?.retried || res?.deliveryState === 'queued_in_bridge') {
+        deliveryState = 'queued_in_bridge';
+      } else if (res?.skipped) {
+        deliveryState = 'skipped';
+      } else if (res?.ok === true && !res.queued && !res.skipped && !res.retried) {
+        deliveryState = res.deliveryState || 'accepted_by_engine';
+        const ackRes = store.ackDue(rem._claim, nowMs);
+        acked = true;
+        outcomes.push({ id: rem.id, acked: ackRes?.ok === true, pendingFlush: !ackRes?.ok, deliveryState });
+        continue;
+      }
+      outcomes.push({ id: rem.id, acked: false, deliveryState });
+    } catch (err) {
+      log(`[reminder] 调度异常 (${rem.key} ${rem.time}): ${err?.message ?? err}`);
+      outcomes.push({ id: rem.id, acked: false, deliveryState: 'error', error: err?.message ?? String(err) });
+    } finally {
+      if (!acked) store.releaseDue(rem._claim);
+    }
+  }
+  return outcomes;
 }

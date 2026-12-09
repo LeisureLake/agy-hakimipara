@@ -167,10 +167,14 @@ export class WeChatIdMap {
         const isGroup = Boolean(item.is_group);
         const rec = {
           id: numId,
+          platform: 'wechat',
+          sessionKey: isGroup ? `wechat:group:${numId}` : `wechat:private:${numId}`,
           key: String(item.key || k),
           scopedKey: String(k),
           name: String(item.name || item.key || k),
           is_group: isGroup,
+          accountId: String(item.accountId || ''),
+          windowId: String(item.windowId || ''),
         };
         this.byKey.set(String(k), rec);
         this.byId.set(numId, rec);
@@ -194,24 +198,40 @@ export class WeChatIdMap {
     fs.renameSync(tmp, this.path);
   }
 
-  toNumeric(wxKey, displayName = '', { isGroup = false } = {}) {
+  toNumeric(wxKey, displayName = '', { isGroup = false, accountId = '', windowId = '' } = {}) {
     const cleanKey = String(wxKey || '').trim();
     if (!cleanKey) throw new Error('wxKey 不能为空');
     const prefix = isGroup ? 'g:' : 'p:';
     const scopedKey = (cleanKey.startsWith('g:') || cleanKey.startsWith('p:')) ? cleanKey : `${prefix}${cleanKey}`;
     const cleanName = String(displayName || cleanKey).trim() || cleanKey;
+    const cleanAcc = String(accountId || '').trim();
+    const cleanWin = String(windowId || '').trim();
 
     const existing = this.byKey.get(scopedKey);
     if (existing) {
-      if (cleanName && existing.name !== cleanName) {
-        existing.name = cleanName;
-        this._save();
-      }
+      let dirty = false;
+      if (existing.platform !== 'wechat') { existing.platform = 'wechat'; dirty = true; }
+      const expectedSessionKey = isGroup ? `wechat:group:${existing.id}` : `wechat:private:${existing.id}`;
+      if (existing.sessionKey !== expectedSessionKey) { existing.sessionKey = expectedSessionKey; dirty = true; }
+      if (cleanName && existing.name !== cleanName) { existing.name = cleanName; dirty = true; }
+      if (cleanAcc && existing.accountId !== cleanAcc) { existing.accountId = cleanAcc; dirty = true; }
+      if (cleanWin && existing.windowId !== cleanWin) { existing.windowId = cleanWin; dirty = true; }
+      if (dirty) this._save();
       return existing.id;
     }
 
     const numId = isGroup ? this.nextGroup++ : this.nextFriend++;
-    const rec = { id: numId, key: cleanKey, scopedKey, name: cleanName, is_group: Boolean(isGroup) };
+    const rec = {
+      id: numId,
+      platform: 'wechat',
+      sessionKey: isGroup ? `wechat:group:${numId}` : `wechat:private:${numId}`,
+      key: cleanKey,
+      scopedKey,
+      name: cleanName,
+      is_group: Boolean(isGroup),
+      accountId: cleanAcc,
+      windowId: cleanWin,
+    };
     this.byKey.set(scopedKey, rec);
     this.byId.set(numId, rec);
     this._save();
@@ -232,6 +252,8 @@ export class WeChatIdMap {
         out.push({
           group_id: rec.id,
           group_name: rec.name || rec.key,
+          platform: 'wechat',
+          session_key: rec.sessionKey || `wechat:group:${rec.id}`,
           member_count: 0,
           max_member_count: 500,
         });
@@ -245,7 +267,13 @@ export class WeChatIdMap {
     for (const rec of this.byKey.values()) {
       if (!rec.is_group) {
         const name = rec.name || rec.key;
-        out.push({ user_id: rec.id, nickname: name, remark: name });
+        out.push({
+          user_id: rec.id,
+          nickname: name,
+          remark: name,
+          platform: 'wechat',
+          session_key: rec.sessionKey || `wechat:private:${rec.id}`,
+        });
       }
     }
     return out;
@@ -582,18 +610,92 @@ export async function checkNativeEnvironment(mode = 'auto') {
 }
 
 class WinUiaDriver {
-  constructor({ selfName = '我', watchCsv = '' } = {}) {
+  constructor({ selfName = '我', watchCsv = '', accountName = '', execFileFn = null, sendRunner = null } = {}) {
     this.selfName = selfName;
     this.watchCsv = watchCsv;
+    this.accountName = String(accountName || '').trim();
+    this.execFileFn = typeof execFileFn === 'function' ? execFileFn : execFileAsync;
+    this.sendRunner = typeof sendRunner === 'function' ? sendRunner : null;
     this.primed = false;
     this.seenHashes = new Set();
     this.seenQueue = [];
     this.lastSessionRaw = new Map();
     this.recentSent = [];
+    this.lastSelfImageSendAt = 0;
+    this._sendQueue = Promise.resolve();
     this.busy = false;
   }
 
   seedKnownChats() { return []; }
+
+  _normEcho(s) {
+    return String(s || '').replace(/\s+/g, ' ').trim();
+  }
+
+  _stripScopePrefix(chatKeyOrName) {
+    const s = String(chatKeyOrName || '').trim();
+    const pipe = s.indexOf('|');
+    return pipe >= 0 ? s.slice(pipe + 1).trim() : s;
+  }
+
+  _extractWindowIdFromKey(chatKeyOrName) {
+    const s = String(chatKeyOrName || '').trim();
+    const m = /^((?:main|detached):-?\d+)\|/.exec(s);
+    return m ? m[1] : '';
+  }
+
+  _selfSentScopeKey(chatKeyOrName, accountName = '') {
+    const cleanChat = String(chatKeyOrName || '').trim();
+    const cleanAcc = String(accountName || this.accountName || '').trim();
+    if (!cleanChat) return '';
+    if (cleanAcc && !cleanChat.includes('|')) return `${cleanAcc}|${cleanChat}`;
+    return cleanChat;
+  }
+
+  _recordSelfSent(chatKeyOrName, text, { isMedia = false, accountName = '', windowId = '', chatName = '', msgId = '' } = {}) {
+    const now = Date.now();
+    const norm = this._normEcho(text);
+    const scopeKey = this._selfSentScopeKey(chatKeyOrName, accountName);
+    if (!norm || !scopeKey) return;
+    const bareChatName = String(chatName || '').trim() || this._stripScopePrefix(chatKeyOrName);
+    const cleanAcc = String(accountName || this.accountName || '').trim();
+    const cleanWin = String(windowId || '').trim() || this._extractWindowIdFromKey(chatKeyOrName);
+    const baseId = msgId || `${now}_${this.recentSent.length}`;
+    this.recentSent.push({
+      ts: now,
+      chatKey: scopeKey,
+      chatName: bareChatName,
+      accountId: cleanAcc,
+      windowId: cleanWin,
+      text: norm,
+      isMedia: Boolean(isMedia),
+      msgId: baseId,
+      consumed: false,
+      seenEchoFps: new Set(),
+    });
+    if (!isMedia && String(text || '').includes('\n')) {
+      for (const line of String(text).split(/\r?\n/)) {
+        const ln = this._normEcho(line);
+        if (ln && ln.length >= 2) {
+          this.recentSent.push({
+            ts: now,
+            chatKey: scopeKey,
+            chatName: bareChatName,
+            accountId: cleanAcc,
+            windowId: cleanWin,
+            text: ln,
+            isMedia: false,
+            msgId: `${baseId}_ln`,
+            consumed: false,
+            seenEchoFps: new Set(),
+          });
+        }
+      }
+    }
+    if (this.recentSent.length > 160) {
+      this.recentSent = this.recentSent.slice(-120);
+    }
+  }
 
   _remember(fp) {
     if (this.seenHashes.has(fp)) return false;
@@ -606,12 +708,42 @@ class WinUiaDriver {
     return true;
   }
 
-  _isSelfSent(chatName, txt) {
+  _isSelfSent(chatKeyOrName, txt, { senderName = '', chatName = '', accountName = '', windowId = '', msgFp = '' } = {}) {
     const now = Date.now();
-    const clean = String(txt || '').trim();
+    const clean = this._normEcho(txt);
     if (!clean) return false;
-    this.recentSent = this.recentSent.filter((x) => now - x.ts <= 15000);
-    return this.recentSent.some((x) => x.chatName === chatName && x.text === clean);
+    const cleanSender = String(senderName || '').trim();
+    const displayChat = String(chatName || '').trim() || this._stripScopePrefix(chatKeyOrName);
+    // 若来信自带明确且不同于机器人和会话展示名的发送者（如群聊他人发言），绝不当成自发回弹
+    if (cleanSender && cleanSender !== this.selfName && cleanSender !== displayChat && cleanSender !== '我') {
+      return false;
+    }
+    const cleanAcc = String(accountName || this.accountName || '').trim();
+    const cleanWin = String(windowId || '').trim() || this._extractWindowIdFromKey(chatKeyOrName);
+    const scopeKey = this._selfSentScopeKey(chatKeyOrName, accountName);
+    // 文字保留 30 分钟防止跨分钟/跨午夜时钟跳变引发旧回复回弹；图片/表情占位保留 45 秒避免挡住用户稍后发的新图
+    this.recentSent = this.recentSent.filter((x) => (now - x.ts) <= (x.isMedia ? 45000 : 1800000));
+    const hasEllipsis = /(?:\.{3}|…)$/.test(clean);
+    const stripped = clean.replace(/(?:\.{3}|…)+$/, '').trim();
+    for (const x of this.recentSent) {
+      if (cleanAcc && x.accountId && x.accountId !== cleanAcc) continue;
+      if (cleanWin && x.windowId && x.windowId !== cleanWin) continue;
+      const sameTarget = x.chatKey === scopeKey || (x.chatName && x.chatName === displayChat);
+      if (!sameTarget) continue;
+      // msgFp 已匹配过同一个回弹：静态重复轮询继续屏蔽；若是新的来信指纹且该次发出已被消费一次，则放行对方回复相同短句
+      if (msgFp && x.seenEchoFps?.has(msgFp)) return true;
+      if (msgFp && x.consumed) continue;
+      const exactMatch = x.text === clean;
+      const ellipsisMatch = !x.isMedia && hasEllipsis && stripped.length >= 6 && x.text.length > stripped.length && x.text.startsWith(stripped);
+      if (exactMatch || ellipsisMatch) {
+        if (msgFp && x.seenEchoFps) {
+          x.seenEchoFps.add(msgFp);
+          x.consumed = true;
+        }
+        return true;
+      }
+    }
+    return false;
   }
 
   async pollIncoming() {
@@ -622,8 +754,9 @@ class WinUiaDriver {
         '-NoProfile', '-NonInteractive', '-ExecutionPolicy', 'Bypass',
         '-File', WIN_UIA_SCRIPT, '-Action', 'poll',
       ];
+      if (this.accountName) args.push('-AccountName', this.accountName);
       if (this.watchCsv) args.push('-WatchCsv', this.watchCsv);
-      const rawOut = await execFileAsync('powershell.exe', args, { timeout: 6000 });
+      const rawOut = await this.execFileFn('powershell.exe', args, { timeout: 6000 });
       const parsed = JSON.parse(rawOut.trim() || '[]');
       const rows = Array.isArray(parsed) ? parsed : (parsed && typeof parsed === 'object' ? [parsed] : []);
       if (rows.length === 0) return [];
@@ -631,26 +764,43 @@ class WinUiaDriver {
       const incoming = [];
       for (const item of rows) {
         if (!item || !item.chatName || !item.text) continue;
+        const resolvedChatKey = item.chatKey || item.chatName;
+        const resolvedAcc = typeof item.accountId === 'string' && item.accountId.trim() ? item.accountId.trim() : this.accountName;
+        const resolvedWin = typeof item.windowId === 'string' && item.windowId.trim() ? item.windowId.trim() : '';
         if (item.source === 'session') {
-          const prev = this.lastSessionRaw.get(item.chatName);
-          this.lastSessionRaw.set(item.chatName, item.rawSummary || item.text);
+          const prev = this.lastSessionRaw.get(resolvedChatKey);
+          this.lastSessionRaw.set(resolvedChatKey, item.rawSummary || item.text);
           if (!this.primed || prev === undefined || prev === (item.rawSummary || item.text)) continue;
         }
-        if (item.senderName === this.selfName || this._isSelfSent(item.chatName, item.text)) continue;
-        const fp = crypto.createHash('sha1').update(`${item.source}:${item.chatName}:${item.senderName}:${item.text}`).digest('hex');
+        const fpSeed = `${item.source}:${resolvedChatKey}:${item.senderName}:${item.rawSummary || item.text}`;
+        const fp = crypto.createHash('sha1').update(fpSeed).digest('hex');
+        if (item.senderName === this.selfName || this._isSelfSent(resolvedChatKey, item.text, {
+          senderName: item.senderName,
+          chatName: item.chatName,
+          accountName: resolvedAcc,
+          windowId: resolvedWin,
+          msgFp: fp,
+        })) continue;
         if (!this.primed) {
           this._remember(fp);
           continue;
         }
         if (this._remember(fp)) {
           incoming.push({
-            chatKey: item.chatKey || item.chatName,
+            chatKey: resolvedChatKey,
             chatName: item.chatName,
+            accountId: resolvedAcc,
+            windowId: resolvedWin,
             isGroup: Boolean(item.isGroup),
             senderId: item.senderName,
             senderName: item.senderName,
             text: item.text,
             ts: Math.floor(Date.now() / 1000),
+            tsMs: Number.isFinite(Number(item.tsMs)) ? Number(item.tsMs) : Date.now(),
+            isImageMessage: Boolean(item.isImageMessage),
+            attachmentAccountId: typeof item.attachmentAccountId === 'string' ? item.attachmentAccountId.trim() : '',
+            attachmentChatHash: typeof item.attachmentChatHash === 'string' ? item.attachmentChatHash.trim() : '',
+            attachmentFileName: typeof item.attachmentFileName === 'string' ? item.attachmentFileName.trim() : '',
           });
         }
       }
@@ -666,19 +816,54 @@ class WinUiaDriver {
     }
   }
 
-  async sendMessage(chatName, text, images = []) {
-    if (text) this.recentSent.push({ ts: Date.now(), chatName, text: String(text).trim() });
-    const args = [
-      '-STA', '-NoProfile', '-NonInteractive', '-ExecutionPolicy', 'Bypass',
-      '-File', WIN_UIA_SCRIPT, '-Action', 'send',
-      '-ChatName', chatName,
-    ];
-    if (text) args.push('-TextBase64', Buffer.from(String(text), 'utf8').toString('base64'));
-    if (images.length > 0) args.push('-ImagesJsonBase64', Buffer.from(JSON.stringify(images), 'utf8').toString('base64'));
-    const out = await execFileAsync('powershell.exe', args, { timeout: 12000 });
-    const res = JSON.parse(out.trim() || '{}');
-    if (!res.ok) throw new Error(res.error || `微信发送失败: ${chatName}`);
-    return { message_id: Date.now(), channel: res.channel || 'uia' };
+  async sendMessage(chatName, text, images = [], options = {}) {
+    const run = () => this._sendMessageOnce(chatName, text, images, options);
+    const task = this._sendQueue.then(run, run);
+    this._sendQueue = task.catch(() => {});
+    return task;
+  }
+
+  async _sendMessageOnce(chatName, text, images = [], options = {}) {
+    const imgs = Array.isArray(images) ? images : [];
+    const accountName = String(options?.accountName || this.accountName || '').trim();
+    const chatKey = String(options?.chatKey || chatName || '').trim();
+    const windowId = String(options?.windowId || '').trim() || this._extractWindowIdFromKey(chatKey);
+    let res;
+    if (this.sendRunner) {
+      res = await this.sendRunner({ chatName, chatKey, text, images: imgs, accountName, windowId });
+    } else {
+      const args = [
+        '-STA', '-NoProfile', '-NonInteractive', '-ExecutionPolicy', 'Bypass',
+        '-File', WIN_UIA_SCRIPT, '-Action', 'send',
+        '-ChatName', chatName,
+      ];
+      if (accountName) args.push('-AccountName', accountName);
+      if (windowId) args.push('-WindowId', windowId);
+      if (text) args.push('-TextBase64', Buffer.from(String(text), 'utf8').toString('base64'));
+      if (imgs.length > 0) args.push('-ImagesJsonBase64', Buffer.from(JSON.stringify(imgs), 'utf8').toString('base64'));
+      const out = await this.execFileFn('powershell.exe', args, { timeout: 12000 });
+      res = JSON.parse(String(out || '').trim() || '{}');
+    }
+    if (res?.partial && res?.textSent && text) {
+      const msgId = Number(res.message_id) || Date.now();
+      this._recordSelfSent(chatKey, text, { isMedia: false, accountName, windowId, chatName, msgId: String(msgId) });
+      const partialErr = new Error(res.error || `微信图文仅文字部分发出，图片发送失败: ${chatName}`);
+      partialErr.partial = true;
+      partialErr.textSent = true;
+      partialErr.imageSent = Boolean(res.imageSent);
+      partialErr.message_id = msgId;
+      throw partialErr;
+    }
+    if (!res?.ok) throw new Error(res?.error || `微信发送失败: ${chatName}`);
+    const msgId = Number(res.message_id) || Date.now();
+    // 仅在真正发送成功后登记自发过滤记录，避免失败发送污染去重状态
+    if (text) this._recordSelfSent(chatKey, text, { isMedia: false, accountName, windowId, chatName, msgId: String(msgId) });
+    if (imgs.length > 0) {
+      this.lastSelfImageSendAt = Date.now();
+      this._recordSelfSent(chatKey, '[图片]', { isMedia: true, accountName, windowId, chatName, msgId: `${msgId}_img` });
+      this._recordSelfSent(chatKey, '[动画表情]', { isMedia: true, accountName, windowId, chatName, msgId: `${msgId}_emo` });
+    }
+    return { message_id: msgId, channel: res.channel || 'uia' };
   }
 }
 
@@ -777,8 +962,39 @@ class MockWeChatDriver {
   }
 }
 
+export function decodeWeChatDat(buf) {
+  if (!buf || buf.length < 16) return null;
+  const sigs = [
+    { ext: 'jpg', bytes: [0xff, 0xd8, 0xff] },
+    { ext: 'png', bytes: [0x89, 0x50, 0x4e, 0x47] },
+    { ext: 'gif', bytes: [0x47, 0x49, 0x46, 0x38] },
+    { ext: 'webp', bytes: [0x52, 0x49, 0x46, 0x46] },
+  ];
+  for (const s of sigs) {
+    const key = buf[0] ^ s.bytes[0];
+    let ok = true;
+    for (let i = 1; i < s.bytes.length; i += 1) {
+      if ((buf[i] ^ key) !== s.bytes[i]) { ok = false; break; }
+    }
+    if (!ok) continue;
+    if (s.ext === 'webp' && buf.length >= 12) {
+      const webpTag = [0x57, 0x45, 0x42, 0x50];
+      let wOk = true;
+      for (let i = 0; i < 4; i += 1) {
+        if ((buf[8 + i] ^ key) !== webpTag[i]) { wOk = false; break; }
+      }
+      if (!wOk) continue;
+    }
+    if (key === 0) return { buffer: buf, ext: s.ext };
+    const out = Buffer.allocUnsafe(buf.length);
+    for (let i = 0; i < buf.length; i += 1) out[i] = buf[i] ^ key;
+    return { buffer: out, ext: s.ext };
+  }
+  return null;
+}
+
 class WeChatOneBotBridge {
-  constructor({ wsUrl, authSecret = '', stateDir, driver, selfId = '990000001', selfName = '微信哈基米', pollMs = 800 }) {
+  constructor({ wsUrl, authSecret = '', stateDir, driver, selfId = '990000001', selfName = '微信哈基米', pollMs = 800, weChatFilesRoots = null }) {
     this.stateDir = path.resolve(stateDir);
     fs.mkdirSync(this.stateDir, { recursive: true });
     this.tempDir = path.join(os.tmpdir(), 'hakimi-wechat-bridge');
@@ -787,8 +1003,14 @@ class WeChatOneBotBridge {
     this.selfId = String(selfId || '990000001').trim() || '990000001';
     this.selfName = String(selfName || '微信哈基米').trim() || '微信哈基米';
     this.pollMs = Math.max(250, Number(pollMs) || 800);
-    this.msgSeq = 1000;
+    // 用当前 Unix 秒时间戳作起点，防止重启微信桥后 message_id 重置回 1001 被 social-v2 当成历史重复消息丢弃
+    this.msgSeq = Math.floor(Date.now() / 1000);
     this._pollTimer = null;
+    this.imageCache = new Map();
+    this.seenImagePaths = new Set();
+    this._testWeChatFilesRoots = Array.isArray(weChatFilesRoots) ? weChatFilesRoots.map((x) => String(x || '').trim()).filter(Boolean) : null;
+    this._wxFilesRootsCache = null;
+    this._wxFilesRootsAt = 0;
 
     for (const [k, name, isGroup] of (this.driver.seedKnownChats?.() || [])) {
       this.idMap.toNumeric(k, name, { isGroup });
@@ -836,6 +1058,17 @@ class WeChatOneBotBridge {
     }
     if (action === 'get_group_member_list') return [];
 
+    if (action === 'get_image') {
+      const ref = String(params.file || '').trim();
+      const hit = this.imageCache.get(ref);
+      if (hit && hit.buffer) {
+        return {
+          file: ref,
+          base64: `base64://${hit.buffer.toString('base64')}`,
+        };
+      }
+      throw new Error(`未找到微信图片缓存: ${ref}`);
+    }
     if (action === 'send_group_msg' || action === 'send_private_msg' || action === 'send_msg') {
       const msgType = String(params.message_type || '').toLowerCase();
       const isGroup = action === 'send_group_msg' || (action === 'send_msg' && (msgType === 'group' || Boolean(params.group_id)));
@@ -846,11 +1079,152 @@ class WeChatOneBotBridge {
       }
       const { text, images } = parseOneBotMessage(params.message, this.tempDir);
       if (!text && !images.length) return { message_id: ++this.msgSeq };
-      const res = await this.driver.sendMessage(rec.name || rec.key, text, images, { isGroup });
+      const res = await this.driver.sendMessage(rec.name || rec.key, text, images, {
+        isGroup,
+        chatKey: rec.key,
+        accountName: rec.accountId || this.driver.accountName || '',
+        windowId: rec.windowId || '',
+      });
       return { message_id: Number(res?.message_id) || (++this.msgSeq) };
     }
 
     throw new Error(`微信本地桥暂不支持 OneBot 动作: ${action}`);
+  }
+
+  async _getWeChatFilesRoots() {
+    if (process.platform !== 'win32') return [];
+    const now = Date.now();
+    if (this._wxFilesRootsCache && now - this._wxFilesRootsAt < 300000) {
+      return this._wxFilesRootsCache;
+    }
+    const candidates = [];
+    try {
+      // 使用 PowerShell 强制 UTF-8 输出读取注册表，避免 reg.exe 在中文 Windows 下输出 GBK 导致含中文路径（如 F:\微信记录）乱码
+      const out = await execFileAsync('powershell.exe', [
+        '-NoProfile', '-NonInteractive', '-Command',
+        "[Console]::OutputEncoding=[System.Text.Encoding]::UTF8; (Get-ItemProperty -Path 'HKCU:\\Software\\Tencent\\WeChat' -Name FileSavePath -ErrorAction SilentlyContinue).FileSavePath",
+      ], { timeout: 4000 });
+      const raw = String(out || '').trim();
+      if (raw && raw !== 'MyDocument:') {
+        candidates.push(path.join(raw, 'WeChat Files'), raw);
+      }
+    } catch {}
+    candidates.push(path.join(os.homedir(), 'Documents', 'WeChat Files'));
+    const roots = [];
+    for (const c of [...new Set(candidates)]) {
+      try {
+        if (fs.existsSync(c) && fs.statSync(c).isDirectory()) roots.push(c);
+      } catch {}
+    }
+    this._wxFilesRootsCache = roots;
+    this._wxFilesRootsAt = now;
+    return roots;
+  }
+
+  async _resolveIncomingImageForMessage(msg) {
+    if (process.platform !== 'win32' && !this._testWeChatFilesRoots) return null;
+    if (!(this.driver instanceof WinUiaDriver) && !this._testWeChatFilesRoots) return null;
+    if (!msg || msg.isImageMessage !== true) return null;
+
+    const accountId = String(msg.attachmentAccountId || '').trim();
+    const chatHash = String(msg.attachmentChatHash || '').trim();
+    const exactFileName = String(msg.attachmentFileName || '').trim();
+    const isSafeSegment = (s) => Boolean(s) && s !== '.' && s !== '..' && !/[\\/]/.test(s) && !s.includes('\0');
+    if (!isSafeSegment(accountId) || !isSafeSegment(chatHash) || !/^[0-9a-f]{32}$/i.test(chatHash)) {
+      return null;
+    }
+
+    const roots = Array.isArray(this._testWeChatFilesRoots)
+      ? this._testWeChatFilesRoots
+      : await this._getWeChatFilesRoots();
+    if (roots.length === 0) return null;
+
+    const now = Number(msg.tsMs) || (Number(msg.ts) ? Number(msg.ts) * 1000 : Date.now());
+    const selfImgTs = Number(this.driver?.lastSelfImageSendAt) || 0;
+    const dt = new Date(now);
+    const ym = `${dt.getFullYear()}-${String(dt.getMonth() + 1).padStart(2, '0')}`;
+
+    const scopedDirs = [];
+    for (const root of roots) {
+      const msgAttachChat = path.join(root, accountId, 'FileStorage', 'MsgAttach', chatHash);
+      const imgYm = path.join(msgAttachChat, 'Image', ym);
+      const thYm = path.join(msgAttachChat, 'Thumb', ym);
+      try { if (fs.existsSync(imgYm) && fs.statSync(imgYm).isDirectory()) scopedDirs.push({ dir: imgYm, priority: 2 }); } catch {}
+      try { if (fs.existsSync(thYm) && fs.statSync(thYm).isDirectory()) scopedDirs.push({ dir: thYm, priority: 1 }); } catch {}
+    }
+    if (scopedDirs.length === 0) return null;
+
+    const candidates = [];
+    for (const { dir, priority } of scopedDirs) {
+      if (exactFileName) {
+        if (!isSafeSegment(exactFileName) || !exactFileName.endsWith('.dat')) continue;
+        const exactFull = path.join(dir, exactFileName);
+        if (this.seenImagePaths.has(exactFull)) continue;
+        try {
+          const st = fs.statSync(exactFull);
+          if (!st.isFile() || st.size < 64 || st.size > 8 * 1024 * 1024) continue;
+          candidates.push({ full: exactFull, stem: exactFileName.replace(/(?:_t)?\.dat$/i, ''), mtimeMs: st.mtimeMs, size: st.size, priority });
+        } catch {}
+        continue;
+      }
+      let files = [];
+      try { files = fs.readdirSync(dir, { withFileTypes: true }); } catch { continue; }
+      for (const f of files) {
+        if (!f.isFile() || !f.name.endsWith('.dat')) continue;
+        const full = path.join(dir, f.name);
+        if (this.seenImagePaths.has(full)) continue;
+        try {
+          const st = fs.statSync(full);
+          if (st.size < 64 || st.size > 8 * 1024 * 1024) continue;
+          const ageMs = now - st.mtimeMs;
+          if (ageMs < -5000 || ageMs > 15000) continue;
+          if (selfImgTs && Math.abs(st.mtimeMs - selfImgTs) < 4000) continue;
+          candidates.push({
+            full,
+            stem: f.name.replace(/(?:_t)?\.dat$/i, ''),
+            mtimeMs: st.mtimeMs,
+            size: st.size,
+            priority,
+          });
+        } catch {}
+      }
+    }
+
+    if (candidates.length === 0) return null;
+    // 同会话目录下若同时出现多张不同图片，缺少精确文件名时拒绝猜图
+    const distinctStems = new Set(candidates.map((c) => c.stem));
+    if (!exactFileName && distinctStems.size !== 1) {
+      return null;
+    }
+
+    candidates.sort((a, b) => (b.priority - a.priority) || (b.mtimeMs - a.mtimeMs));
+    for (const cand of candidates) {
+      try {
+        const raw = fs.readFileSync(cand.full);
+        const decoded = decodeWeChatDat(raw);
+        if (!decoded) continue;
+        this.seenImagePaths.add(cand.full);
+        if (this.seenImagePaths.size > 400) {
+          const first = this.seenImagePaths.values().next().value;
+          if (first) this.seenImagePaths.delete(first);
+        }
+        const hash = crypto.createHash('sha1').update(decoded.buffer).digest('hex').slice(0, 10);
+        const ref = `wximg_${Date.now()}_${hash}.${decoded.ext}`;
+        this.imageCache.set(ref, {
+          buffer: decoded.buffer,
+          ext: decoded.ext,
+          accountId,
+          chatKey: msg.chatKey || msg.chatName || '',
+          ts: Date.now(),
+        });
+        if (this.imageCache.size > 40) {
+          const oldestKey = this.imageCache.keys().next().value;
+          if (oldestKey) this.imageCache.delete(oldestKey);
+        }
+        return ref;
+      } catch {}
+    }
+    return null;
   }
 
   async flushOnce() {
@@ -863,8 +1237,36 @@ class WeChatOneBotBridge {
     }
     const selfNum = /^\d+$/.test(this.selfId) ? Number(this.selfId) : 990000001;
     for (const m of list) {
-      const chatNum = this.idMap.toNumeric(m.chatKey, m.chatName, { isGroup: m.isGroup });
+      const chatNum = this.idMap.toNumeric(m.chatKey, m.chatName, {
+        isGroup: m.isGroup,
+        accountId: m.accountId || '',
+        windowId: m.windowId || '',
+      });
       const senderNum = this.idMap.toNumeric(m.senderId || m.senderName, m.senderName, { isGroup: false });
+
+      const segments = [];
+      let rawMsg = m.text;
+      const canResolveAttachment = m?.isImageMessage === true
+        && Boolean(String(m?.attachmentAccountId || '').trim())
+        && Boolean(String(m?.attachmentChatHash || '').trim());
+      if (canResolveAttachment) {
+        let imgRef = await this._resolveIncomingImageForMessage(m);
+        if (!imgRef) {
+          await new Promise((r) => setTimeout(r, 250));
+          imgRef = await this._resolveIncomingImageForMessage(m);
+        }
+        const strippedText = String(m.text || '').replace(/\[图片\]/g, '').trim();
+        if (strippedText) segments.push({ type: 'text', data: { text: strippedText } });
+        if (imgRef) {
+          segments.push({ type: 'image', data: { file: imgRef, summary: '[图片]' } });
+          rawMsg = strippedText ? `${strippedText} [CQ:image,file=${imgRef}]` : `[CQ:image,file=${imgRef}]`;
+        } else if (!strippedText) {
+          segments.push({ type: 'text', data: { text: '[图片]' } });
+        }
+      } else {
+        segments.push({ type: 'text', data: { text: m.text } });
+      }
+
       const payload = {
         time: Number(m.ts) || Math.floor(Date.now() / 1000),
         self_id: selfNum,
@@ -873,8 +1275,8 @@ class WeChatOneBotBridge {
         sub_type: m.isGroup ? 'normal' : 'friend',
         message_id: ++this.msgSeq,
         user_id: senderNum,
-        message: [{ type: 'text', data: { text: m.text } }],
-        raw_message: m.text,
+        message: segments,
+        raw_message: rawMsg,
         font: 0,
         sender: {
           user_id: senderNum,
@@ -990,6 +1392,8 @@ async function main() {
   process.on('SIGINT', shutdown);
   process.on('SIGTERM', shutdown);
 }
+
+export { WinUiaDriver, WeChatOneBotBridge };
 
 const isEntry = process.argv[1] && path.resolve(process.argv[1]) === path.resolve(fileURLToPath(import.meta.url));
 if (isEntry) {

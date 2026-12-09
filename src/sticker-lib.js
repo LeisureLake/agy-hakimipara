@@ -56,10 +56,69 @@ export function isBuiltinStickerEntry(entry) {
   return BUILTIN_STICKER_ID_RE.test(String(entry.id || ''));
 }
 
-export function filterStickerEntries(entries, { includeBuiltin = true } = {}) {
+/**
+ * 推断表情所属分组名称：
+ * - `local:<pack>/...` -> `<pack>`（如 `hakimi` / `gemini-neko` / `gemini-flash` / `custom`）
+ * - 无目录前缀的 `local:xxx.png` -> `custom`
+ * - QQ 收藏或非本地路径 -> `qq`
+ */
+export function inferStickerPack(id, source = '') {
+  const cleanId = String(id || '').trim();
+  if (cleanId.startsWith('local:')) {
+    const rel = cleanId.slice('local:'.length).replace(/^\/+/, '');
+    if (rel.includes('/')) {
+      return sanitizeStickerText(rel.split('/')[0], 40) || 'custom';
+    }
+    return 'custom';
+  }
+  return source === 'qq' || !cleanId.startsWith('local:') ? 'qq' : 'custom';
+}
+
+export function getStickerPack(entry) {
+  if (!entry || typeof entry !== 'object') return 'custom';
+  return sanitizeStickerText(entry.pack || inferStickerPack(entry.id, entry.source), 40) || 'custom';
+}
+
+export function normalizeDisabledPacks(list) {
+  if (!Array.isArray(list)) return [];
+  const seen = new Set();
+  const out = [];
+  for (const item of list) {
+    const clean = sanitizeStickerText(item, 40).toLowerCase();
+    if (!clean || seen.has(clean)) continue;
+    seen.add(clean);
+    out.push(clean);
+  }
+  return out;
+}
+
+export function getStickerPrivacyScope(entry) {
+  if (!entry || typeof entry !== 'object') return 'global';
+  if (entry.collectedScope && entry.collectedScope !== 'global') {
+    return normalizeNoteScope(entry.collectedScope);
+  }
+  const nScope = normalizeNoteScope(entry.noteScope);
+  if (nScope !== 'global' && (entry.source === 'ai' || entry.pack === 'collected' || !isBuiltinStickerEntry(entry))) {
+    return nScope;
+  }
+  return 'global';
+}
+
+export function filterStickerEntries(entries, { includeBuiltin = true, includeDisabled = false, disabledPacks = [], currentKey = '' } = {}) {
   const list = (Array.isArray(entries) ? entries : []).map(normalizeStickerEntry).filter(Boolean);
-  if (includeBuiltin !== false) return list;
-  return list.filter((e) => !isBuiltinStickerEntry(e));
+  const disabledPackSet = new Set(normalizeDisabledPacks(disabledPacks));
+  return list.filter((e) => {
+    if (includeBuiltin === false && isBuiltinStickerEntry(e)) return false;
+    if (includeDisabled !== true) {
+      if (e.disabled === true) return false;
+      if (disabledPackSet.size > 0 && disabledPackSet.has(getStickerPack(e).toLowerCase())) return false;
+      const scope = getStickerPrivacyScope(e);
+      if (scope !== 'global') {
+        if (!currentKey || !noteScopeVisible(scope, currentKey)) return false;
+      }
+    }
+    return true;
+  });
 }
 
 export function normalizeStickerEntry(raw) {
@@ -70,6 +129,8 @@ export function normalizeStickerEntry(raw) {
     ? entry.tags.map((t) => sanitizeStickerText(t, 24)).filter(Boolean).slice(0, 20)
     : [];
   const dhash = String(entry.dhash || '').trim().toLowerCase().replace(/[^0-9a-f]/g, '').slice(0, 16);
+  const source = entry.source === 'manual' ? 'manual' : (entry.source === 'ai' ? 'ai' : 'qq');
+  const pack = sanitizeStickerText(entry.pack || inferStickerPack(id, source), 40) || inferStickerPack(id, source);
   return {
     id,
     resId: String(entry.resId || entry.emoji_id || id).trim(),
@@ -80,7 +141,11 @@ export function normalizeStickerEntry(raw) {
     localNote: sanitizeStickerText(entry.localNote, 200),
     tags,
     usage: sanitizeStickerText(entry.usage, 200),
-    source: entry.source === 'manual' ? 'manual' : (entry.source === 'ai' ? 'ai' : 'qq'),
+    pack,
+    disabled: entry.disabled === true,
+    ...(entry.descCustomized === true ? { descCustomized: true } : {}),
+    ...(entry.tagsCustomized === true ? { tagsCustomized: true } : {}),
+    source,
     ...(entry.builtin === true ? { builtin: true } : (entry.builtin === false ? { builtin: false } : {})),
     // ── 备注的会话归属 ──────────────────────────────────────────────────────
     //
@@ -93,6 +158,8 @@ export function normalizeStickerEntry(raw) {
     // 兼容：**没有** noteScope 的旧条目一律视为 'global'（保持既有行为不变，
     // 不因为升级让已有备注突然消失）。
     noteScope: normalizeNoteScope(entry.noteScope),
+    ...(entry.collectedScope ? { collectedScope: normalizeNoteScope(entry.collectedScope) } : {}),
+    ...(entry.pendingSync === true ? { pendingSync: true } : {}),
     useCount: Math.max(0, Number(entry.useCount) || 0),
     lastUsedAt: Number(entry.lastUsedAt) || 0,
     lastContext: sanitizeStickerText(entry.lastContext, 200),
@@ -177,29 +244,122 @@ export function saveStickerStore(file, entries) {
 // 把 OneBot 网关返回的 QQ 收藏表情详情合并进本地库。
 // 保留本地 AI 认知字段（localNote/tags/usage/useCount/lastUsedAt/lastContext），
 // 只更新 QQ 侧字段（id/resId/url/md5/desc）。
+// 严格执行“一对一”认领：同一本地条目绝不会被多个远端条目同时认领，出现多候选歧义时按 fail-closed 隔离。
 export function mergeStickerLibrary(existing, fetched, { complete = true } = {}) {
   const out = existing.map(normalizeStickerEntry).filter(Boolean);
   const byId = new Map(out.map((e) => [e.id, e]));
+  const qqEntries = out.filter((e) => e.source === 'qq');
+
+  const fetchedList = Array.isArray(fetched) ? fetched.filter((x) => x && typeof x === 'object') : [];
   const fetchedIds = new Set();
-  for (const item of Array.isArray(fetched) ? fetched : []) {
-    const id = String(item?.emoji_id || item?.resId || item?.id || '').trim();
-    if (id) fetchedIds.add(id);
-  }
-  for (const item of Array.isArray(fetched) ? fetched : []) {
-    if (!item || typeof item !== 'object') continue;
+  const fetchedMeta = fetchedList.map((item, idx) => {
     const id = String(item.emoji_id || item.resId || item.id || '').trim();
+    if (id) fetchedIds.add(id);
+    return {
+      idx,
+      item,
+      id,
+      resId: String(item.resId || item.emoji_id || id).trim(),
+      md5: String(item.md5 || '').trim().toUpperCase(),
+      urlKey: stickerUrlKey(item.url),
+    };
+  });
+
+  const claimedOldIds = new Set();
+  const supersededIds = new Set();
+  const resolvedOldForIdx = new Map();
+  const ambiguousFetchedIdx = new Set();
+
+  const hasPrivateOrAnnotatedData = (e) => Boolean(
+    e && (
+      getStickerPrivacyScope(e) !== 'global'
+      || normalizeNoteScope(e.noteScope) !== 'global'
+      || String(e.localNote || '').trim()
+      || (Array.isArray(e.tags) && e.tags.length > 0)
+    ),
+  );
+
+  // 第 1 轮：按精确 ID 一对一匹配（每个旧条目最多被认领一次）
+  for (const meta of fetchedMeta) {
+    if (!meta.id) continue;
+    const old = byId.get(meta.id);
+    if (!old || claimedOldIds.has(old.id)) continue;
+    if (old.source !== 'qq' && old.id !== meta.id) continue;
+    claimedOldIds.add(old.id);
+    resolvedOldForIdx.set(meta.idx, old);
+  }
+
+  // 第 2~4 轮：依次按 resId、MD5、归一化 URL 进行严格一对一匹配；遇到一对多/多对一/多对多歧义时拒绝认领并隔离私有来源冲突项
+  const matchUniqueByField = (extractOldKey, extractFetchedKey) => {
+    const oldGroups = new Map();
+    for (const e of qqEntries) {
+      if (claimedOldIds.has(e.id)) continue;
+      const k = extractOldKey(e);
+      if (!k) continue;
+      const arr = oldGroups.get(k);
+      if (arr) arr.push(e);
+      else oldGroups.set(k, [e]);
+    }
+    const fetchedGroups = new Map();
+    for (const meta of fetchedMeta) {
+      if (!meta.id || resolvedOldForIdx.has(meta.idx)) continue;
+      const k = extractFetchedKey(meta);
+      if (!k) continue;
+      const arr = fetchedGroups.get(k);
+      if (arr) arr.push(meta);
+      else fetchedGroups.set(k, [meta]);
+    }
+    for (const [k, fGroup] of fetchedGroups.entries()) {
+      const oGroup = (oldGroups.get(k) || []).filter((e) => !claimedOldIds.has(e.id));
+      if (!oGroup.length) continue;
+      if (oGroup.length === 1 && fGroup.length === 1) {
+        const chosenOld = oGroup[0];
+        const chosenFetched = fGroup[0];
+        claimedOldIds.add(chosenOld.id);
+        resolvedOldForIdx.set(chosenFetched.idx, chosenOld);
+      } else if (oGroup.some(hasPrivateOrAnnotatedData)) {
+        for (const fm of fGroup) {
+          ambiguousFetchedIdx.add(fm.idx);
+        }
+      }
+    }
+  };
+
+  matchUniqueByField((e) => String(e.resId || '').trim(), (m) => m.resId);
+  matchUniqueByField((e) => String(e.md5 || '').trim().toUpperCase(), (m) => m.md5);
+  matchUniqueByField((e) => stickerUrlKey(e.url), (m) => m.urlKey);
+
+  const unmatchedPending = qqEntries.filter((e) => e.pendingSync === true && !claimedOldIds.has(e.id));
+  // 只要存在尚未确定归属的私有 pendingSync 占位，任何无法通过唯一映射可靠认领的新图
+  // 都不得凭“数量刚好 1 对 1”或存在歧义的二级字段直接归并，也不得作为全局共享图放出，统一先隔离待查。
+  const hasUnresolvedPrivatePending = unmatchedPending.some((p) => getStickerPrivacyScope(p) !== 'global');
+
+  for (const meta of fetchedMeta) {
+    const { idx, item, id } = meta;
     if (!id) continue;
-    const old = byId.get(id);
+    const old = resolvedOldForIdx.get(idx) || null;
+    if (old && old.id && old.id !== id) {
+      supersededIds.add(old.id);
+    }
+    const quarantineUnverified = !old && (hasUnresolvedPrivatePending || ambiguousFetchedIdx.has(idx));
     const merged = normalizeStickerEntry({
       ...(old || {}),
       id,
-      resId: String(item.resId || item.emoji_id || id).trim(),
+      resId: String(item.resId || item.emoji_id || old?.resId || id).trim(),
       url: String(item.url || old?.url || '').trim(),
       md5: String(item.md5 || old?.md5 || '').trim().toUpperCase(),
-      desc: String(item.desc ?? old?.desc ?? '').trim(),
+      ...(old?.dhash ? { dhash: old.dhash } : {}),
+      desc: old?.descCustomized ? old.desc : String(item.desc ?? old?.desc ?? '').trim(),
       localNote: old?.localNote || '',
       tags: old?.tags || [],
       usage: old?.usage || '',
+      pack: old?.pack || 'qq',
+      disabled: old?.disabled === true,
+      ...(old?.descCustomized === true ? { descCustomized: true } : {}),
+      ...(old?.tagsCustomized === true ? { tagsCustomized: true } : {}),
+      ...(old?.collectedScope ? { collectedScope: old.collectedScope } : {}),
+      ...(quarantineUnverified ? { collectedScope: 'invalid:pending-sync-unverified', noteScope: 'invalid:pending-sync-unverified' } : {}),
+      pendingSync: false,
       source: old?.source || 'qq',
       useCount: old?.useCount || 0,
       lastUsedAt: old?.lastUsedAt || 0,
@@ -212,14 +372,14 @@ export function mergeStickerLibrary(existing, fetched, { complete = true } = {})
       out.push(merged);
       byId.set(id, merged);
     } else {
-      const idx = out.findIndex((e) => e.id === id);
-      if (idx >= 0) out[idx] = merged;
+      const existingIdx = out.findIndex((e) => e.id === id);
+      if (existingIdx >= 0) out[existingIdx] = merged;
       byId.set(id, merged);
     }
   }
-  // 清理已被 QQ 端删除的收藏表情（保留手动/本地新增的非 qq 来源条目）。
+  // 清理已被 QQ 端删除的收藏表情（保留手动/本地新增的非 qq 来源条目，以及刚上传尚未同步落库的 pendingSync 条目）。
   // count 限制导致的部分结果不能证明其他表情已被删除。
-  return out.filter((e) => !complete || e.source !== 'qq' || fetchedIds.has(e.id));
+  return out.filter((e) => !supersededIds.has(e.id) && (!complete || e.source !== 'qq' || fetchedIds.has(e.id) || e.pendingSync === true));
 }
 
 function stickerUrlKey(value) {
@@ -265,13 +425,24 @@ export function findSticker(entries, ref) {
   return (urlNormalized && list.find((e) => e && stickerUrlKey(e.url) === urlNormalized)) || null;
 }
 
-/** QQ 收藏元数据共享；某个会话写下的认知只能在该会话读取。 */
+/** QQ 收藏元数据共享；会话专属收藏或带有历史 noteScope 的收藏在跨会话读取时一并保护。 */
 export function stickerForScope(entry, currentKey = '') {
   const sticker = normalizeStickerEntry(entry);
-  if (!sticker || !currentKey) return sticker;
+  if (!sticker) return null;
+  const privScope = getStickerPrivacyScope(sticker);
+  if (!currentKey) {
+    if (privScope !== 'global') return null;
+    if (sticker.noteScope && sticker.noteScope !== 'global') {
+      return { ...sticker, desc: '', localNote: '', tags: [], usage: '', lastContext: '', noteScope: 'global' };
+    }
+    return { ...sticker, lastContext: '' };
+  }
+  if (privScope !== 'global' && !noteScopeVisible(privScope, currentKey)) {
+    return null;
+  }
   // 使用语境没有独立 scope 元数据，不能因为备注恰好可见就公开最近一次使用的群聊内容。
   if (noteScopeVisible(sticker.noteScope, currentKey)) return { ...sticker, lastContext: '' };
-  return { ...sticker, localNote: '', tags: [], usage: '', lastContext: '', noteScope: 'global' };
+  return { ...sticker, desc: '', localNote: '', tags: [], usage: '', lastContext: '', noteScope: 'global' };
 }
 
 function interleaveStickerPacks(items) {
@@ -383,14 +554,14 @@ export function buildStickerContext(entries, max = 8, currentKey = '', options =
     nowMs = Date.now(),
     cooldownMs = 10 * 60 * 1000,
     includeBuiltin = true,
+    disabledPacks = [],
     rng = Math.random,
   } = options && typeof options === 'object' ? options : {};
 
-  const filteredByOrigin = filterStickerEntries(entries, { includeBuiltin });
+  const filteredByOrigin = filterStickerEntries(entries, { includeBuiltin, includeDisabled: false, disabledPacks, currentKey });
   if (!filteredByOrigin.length) return '';
-  // 只注入「全局备注 + 当前会话备注」：备注里可能带群号/人名/话题，
-  // 让它跨会话出现等于一条不需要知道任何群号就能成立的信息流。
-  const visible = filteredByOrigin.filter((e) => noteScopeVisible(e.noteScope, currentKey));
+  // 对公共表情保留本体与主备注 desc，仅对其私有 noteScope（localNote/tags/usage）做跨会话隔离脱敏
+  const visible = filteredByOrigin.map((e) => stickerForScope(e, currentKey)).filter(Boolean);
   if (!visible.length) return '';
   const targetMax = Math.max(1, Math.min(30, Number(max) || 8));
 
@@ -476,7 +647,10 @@ export function buildStickerContext(entries, max = 8, currentKey = '', options =
   }
 
   const lines = picked.map((e) => {
-    const label = e.desc || e.localNote || '（无备注，可先看图）';
+    const cleanDesc = /^collected_[0-9a-f]{8,}$/i.test(String(e.desc || '').trim()) ? '' : (e.desc || '');
+    const label = (cleanDesc && e.localNote && cleanDesc !== e.localNote)
+      ? `${cleanDesc}（${e.localNote}）`
+      : (e.localNote || cleanDesc || '（无备注，可先看图）');
     const extra = e.tags?.length ? ` [${e.tags.slice(0, 6).join('/')}]` : '';
     const usedText = e.useCount ? `（用过${e.useCount}次）` : '';
     return `- (${e.id}) ${label}${extra}${usedText}`;
