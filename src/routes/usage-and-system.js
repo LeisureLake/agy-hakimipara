@@ -7,6 +7,48 @@ import { pathToFileURL } from 'node:url';
 import { estimatePreToggleSavings } from '../prompt-audit.js';
 
 /**
+ * 在线热更新前静默备份用户配置、角色状态与角色卡，防止升级中断或外部覆盖导致配置丢失。
+ * 保留最近 5 份快照。
+ */
+function backupUserDataBeforeUpdate(dataDir, log) {
+  if (!dataDir) return;
+  try {
+    const backupsRoot = path.join(dataDir, 'state', 'update-backups');
+    const stamp = new Date().toISOString().replace(/[:.]/g, '-').slice(0, 19);
+    const snapDir = path.join(backupsRoot, `backup-${stamp}-${process.pid}`);
+    fs.mkdirSync(snapDir, { recursive: true });
+    for (const rel of ['config.json', path.join('state', 'current-role.json'), path.join('state', 'mode.json')]) {
+      const src = path.join(dataDir, rel);
+      if (fs.existsSync(src)) {
+        const dst = path.join(snapDir, rel);
+        fs.mkdirSync(path.dirname(dst), { recursive: true });
+        fs.copyFileSync(src, dst);
+      }
+    }
+    const rolesSrcDir = path.join(dataDir, 'roles');
+    if (fs.existsSync(rolesSrcDir)) {
+      const rolesDstDir = path.join(snapDir, 'roles');
+      fs.mkdirSync(rolesDstDir, { recursive: true });
+      for (const entry of fs.readdirSync(rolesSrcDir, { withFileTypes: true })) {
+        if (!entry.isFile() || !entry.name.endsWith('.md')) continue;
+        fs.copyFileSync(path.join(rolesSrcDir, entry.name), path.join(rolesDstDir, entry.name));
+      }
+    }
+    const allSnaps = fs.readdirSync(backupsRoot, { withFileTypes: true })
+      .filter((d) => d.isDirectory() && d.name.startsWith('backup-'))
+      .map((d) => d.name)
+      .sort();
+    while (allSnaps.length > 5) {
+      const oldest = allSnaps.shift();
+      try { fs.rmSync(path.join(backupsRoot, oldest), { recursive: true, force: true }); } catch {}
+    }
+    log?.(`[updater] 已在更新前自动备份用户配置与角色卡 -> ${snapDir}`);
+  } catch (err) {
+    log?.(`[updater] 更新前自动备份警告（已忽略，继续更新）: ${err?.message ?? err}`);
+  }
+}
+
+/**
  * 创建用量账本、Prompt 构成剖析与系统热更新路由处理器。
  * @param {object} ctx
  */
@@ -223,6 +265,7 @@ export function createUsageAndSystemRoutes(ctx) {
           const body = await readBody();
           const targetPluginDir = getInstalledPluginDir();
           log('[updater] 管理员触发在线更新...');
+          backupUserDataBeforeUpdate(ROOT, log);
           const res = await performOnlineUpdate({
             codeRoot: CODE_ROOT,
             targetPluginDir,

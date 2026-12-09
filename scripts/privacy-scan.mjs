@@ -266,8 +266,8 @@ for (const rel of files) {
 }
 
 const HISTORY_RULES = [
-  { name: '本机绝对路径（Windows 用户目录）', check: /[A-Za-z]:\\Users\\[^\\"'`<>]{2,}/, reject: rejectUserDirPath },
-  { name: '本机绝对路径（非系统盘）', check: /[A-Za-z]:\\[^\\"<>]+\\[^\\"<>]+\\/, reject: (v) => (/^[Cc]:/.test(v) || rejectWindowsPathShape(v)) },
+  { name: '本机绝对路径（Windows 用户目录）', check: /(?<![A-Za-z0-9_])[A-Za-z]:\\Users\\[^\\"'`<>]{2,}/, reject: rejectUserDirPath },
+  { name: '本机绝对路径（非系统盘）', check: /(?<![A-Za-z0-9_])[A-Za-z]:\\[^\\"'`|<>]+\\[^\\"'`|<>]+\\/, reject: (v) => (/^[Cc]:/.test(v) || rejectWindowsPathShape(v)) },
   { name: '私钥头', check: /-----BEGIN [A-Z ]*PRIVATE KEY-----/ },
   {
     name: '带凭据的 URL',

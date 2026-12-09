@@ -654,7 +654,7 @@ export function findReparsePointInPath(rootDir, targetPath) {
  * 2. 变更文件先写入临时文件再 renameSync 原子替换，彻底避免半写瞬间及 Node v24 fs.cpSync 中文/并发崩溃；
  * 3. 逐级检测符号链接与 Windows junction / reparse point，绝不穿越写入外部位置。
  */
-export function copyTreeSafeSync(src, dst, { filter, guardRoot = '' } = {}) {
+export function copyTreeSafeSync(src, dst, { filter, guardRoot = '', skipExisting = false } = {}) {
   if (typeof filter === 'function' && !filter(src)) return;
   const st = fs.lstatSync(src);
   if (st.isSymbolicLink()) return;
@@ -669,11 +669,12 @@ export function copyTreeSafeSync(src, dst, { filter, guardRoot = '' } = {}) {
       const childSrc = path.join(src, entry.name);
       if (typeof filter === 'function' && !filter(childSrc)) continue;
       const childDst = path.join(dst, entry.name);
-      copyTreeSafeSync(childSrc, childDst, { filter, guardRoot: rootForGuard });
+      copyTreeSafeSync(childSrc, childDst, { filter, guardRoot: rootForGuard, skipExisting });
     }
     return;
   }
   if (st.isFile()) {
+    if (skipExisting && dstLstat && dstLstat.isFile()) return;
     const srcBuf = fs.readFileSync(src);
     if (dstLstat && dstLstat.isFile() && dstLstat.size === srcBuf.length) {
       const dstBuf = fs.readFileSync(dst);
@@ -725,7 +726,7 @@ function writeFileAtomicWithBackupSync(dstPath, writeFn, rollbackRoot, relPosix,
   writeFn(dstPath);
 }
 
-function syncTreeTrackedSync(src, dst, rollbackRoot, relBase, tracker, { filter, guardRoot = '' } = {}) {
+function syncTreeTrackedSync(src, dst, rollbackRoot, relBase, tracker, { filter, guardRoot = '', skipExisting = false } = {}) {
   if (typeof filter === 'function' && !filter(src)) return;
   const st = fs.lstatSync(src);
   if (st.isSymbolicLink()) return;
@@ -752,11 +753,15 @@ function syncTreeTrackedSync(src, dst, rollbackRoot, relBase, tracker, { filter,
       if (typeof filter === 'function' && !filter(childSrc)) continue;
       const childDst = path.join(dst, entry.name);
       const childRel = relBase ? `${relBase}/${entry.name}` : entry.name;
-      syncTreeTrackedSync(childSrc, childDst, rollbackRoot, childRel, tracker, { filter, guardRoot: rootForGuard });
+      syncTreeTrackedSync(childSrc, childDst, rollbackRoot, childRel, tracker, { filter, guardRoot: rootForGuard, skipExisting });
     }
     return;
   }
   if (st.isFile()) {
+    if (skipExisting && dstLstat && dstLstat.isFile()) {
+      recordProtectedSkip(tracker, relBase || dst, { path: dst, reason: 'preserve_existing_user_file' }, 'sync');
+      return;
+    }
     const srcBuf = fs.readFileSync(src);
     if (dstLstat && dstLstat.isFile() && dstLstat.size === srcBuf.length) {
       const dstBuf = fs.readFileSync(dst);
@@ -1145,22 +1150,8 @@ export async function performOnlineUpdate({
         syncTreeTrackedSync(srcItem, path.join(dstDir, rel), rollbackDir, rel, tracker, {
           filter: syncFilter,
           guardRoot: dstDir,
+          skipExisting: rel === 'roles',
         });
-      }
-      const rolesDir = path.join(dstDir, 'roles');
-      const rolesReparse = findReparsePointInPath(dstDir, rolesDir);
-      const legacyRolePath = path.join(rolesDir, '小鲸鱼.md');
-      if (!rolesReparse && !findReparsePointInPath(dstDir, legacyRolePath)) {
-        try {
-          const legSt = fs.lstatSync(legacyRolePath);
-          if (legSt.isFile() && !legSt.isSymbolicLink()) {
-            const bakLeg = path.join(rollbackDir, 'roles', '小鲸鱼.md');
-            fs.mkdirSync(path.dirname(bakLeg), { recursive: true });
-            fs.copyFileSync(legacyRolePath, bakLeg);
-            tracker.overwritten.push({ rel: 'roles/小鲸鱼.md', dstPath: legacyRolePath, bakPath: bakLeg });
-            fs.rmSync(legacyRolePath, { force: true });
-          }
-        } catch {}
       }
 
       if (!depsUnchanged) {

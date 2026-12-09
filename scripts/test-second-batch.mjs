@@ -8103,5 +8103,57 @@ test('sessions list deduplicates qq:group & group and group-style accepts qq:/we
   assert.match(sessionsJs, /function parseUnifiedSessionKey\(rawKey\)/);
   assert.equal(sessionsJs.includes("key.startsWith('group:')"), false, 'sessions.js 不应再硬写裸 group: 前缀判重');
   assert.equal(sessionsJs.includes("key.startsWith('private:')"), false, 'sessions.js 不应再硬写裸 private: 前缀判重');
-  assert.match(sessionsJs, /ensureRow\(`\$\{plat\}:group:\$\{cleanId\}`\)/);
+  assert.ok(sessionsJs.includes('ensureRow(`${plat}:group:${cleanId}`)'));
+});
+
+test('updater preserves existing user roles/custom role cards and runs pre-update snapshot backup', async () => {
+  const { performOnlineUpdate } = await import('../src/self-updater.js');
+  const tmpBase = fs.mkdtempSync(path.join(os.tmpdir(), 'hakimi-roles-preserve-'));
+  try {
+    const prodDir = path.join(tmpBase, 'prod');
+    const upstreamDir = path.join(tmpBase, 'upstream');
+    const makeTree = (dir, ver, bridgeMarker) => {
+      for (const sub of ['src', 'public/views', 'sidecars/cat_studio', 'hooks', 'roles', 'node_modules/@modelcontextprotocol/sdk']) {
+        fs.mkdirSync(path.join(dir, sub), { recursive: true });
+      }
+      fs.writeFileSync(path.join(dir, 'package.json'), JSON.stringify({ name: 'agy-hakimipara', version: ver, dependencies: { '@modelcontextprotocol/sdk': '^1.0.0' } }));
+      fs.writeFileSync(path.join(dir, 'plugin.json'), JSON.stringify({ name: 'agy-hakimipara', version: ver }));
+      for (const fn of ['bridge.js', 'self-updater.js', 'bili-client.js', 'bili-qr.js', 'shared-memory.js', 'bm25-search.js', 'qq-card-parser.js', 'generic-adapter.js', 'group-enhancements.js', 'bot-permissions.js', 'silence-judge.js', 'memory-sqlite.js', 'codex-imagegen.js', 'mcp-onebot-safe.js', 'mcp-console-app.js']) {
+        fs.writeFileSync(path.join(dir, 'src', fn), `// ${fn === 'bridge.js' ? bridgeMarker : ver}\n`);
+      }
+      fs.writeFileSync(path.join(dir, 'sidecars', 'cat_studio', 'main.mjs'), '// ok\n');
+      fs.writeFileSync(path.join(dir, 'public', 'console.html'), '<html></html>');
+      for (const fn of ['core.js', 'router.js', 'memory.js', 'liquid-glass.js']) {
+        fs.writeFileSync(path.join(dir, 'public', 'views', fn), '// ok\n');
+      }
+      fs.writeFileSync(path.join(dir, 'hooks', 'hooks.json'), '{}');
+    };
+    makeTree(prodDir, '3.0.4', 'OLD_BRIDGE');
+    makeTree(upstreamDir, '3.0.5', 'NEW_BRIDGE');
+
+    fs.writeFileSync(path.join(prodDir, 'roles', '星空猫娘.md'), 'USER_EDITED_NEKO_CARD');
+    fs.writeFileSync(path.join(prodDir, 'roles', '我的自建角色.md'), 'MY_CUSTOM_ROLE_CARD');
+    fs.writeFileSync(path.join(prodDir, 'roles', '小鲸鱼.md'), 'USER_KEPT_WHALE_CARD');
+
+    fs.writeFileSync(path.join(upstreamDir, 'roles', '星空猫娘.md'), 'UPSTREAM_TEMPLATE_SHOULD_NOT_OVERWRITE');
+    fs.writeFileSync(path.join(upstreamDir, 'roles', '新增官方角色.md'), 'NEW_UPSTREAM_ROLE');
+
+    const upd = await performOnlineUpdate({
+      codeRoot: prodDir,
+      targetPluginDir: prodDir,
+      sourceTarballDir: upstreamDir,
+    });
+    assert.equal(upd.ok, true);
+    assert.match(fs.readFileSync(path.join(prodDir, 'src', 'bridge.js'), 'utf8'), /NEW_BRIDGE/);
+    assert.equal(fs.readFileSync(path.join(prodDir, 'roles', '星空猫娘.md'), 'utf8'), 'USER_EDITED_NEKO_CARD');
+    assert.equal(fs.readFileSync(path.join(prodDir, 'roles', '我的自建角色.md'), 'utf8'), 'MY_CUSTOM_ROLE_CARD');
+    assert.equal(fs.readFileSync(path.join(prodDir, 'roles', '小鲸鱼.md'), 'utf8'), 'USER_KEPT_WHALE_CARD');
+    assert.equal(fs.readFileSync(path.join(prodDir, 'roles', '新增官方角色.md'), 'utf8'), 'NEW_UPSTREAM_ROLE');
+
+    const usageSysSrc = fs.readFileSync(path.join(process.cwd(), 'src', 'routes', 'usage-and-system.js'), 'utf8');
+    assert.match(usageSysSrc, /function backupUserDataBeforeUpdate\(/);
+    assert.ok(usageSysSrc.includes('update-backups'));
+  } finally {
+    try { fs.rmSync(tmpBase, { recursive: true, force: true, maxRetries: 5, retryDelay: 40 }); } catch {}
+  }
 });

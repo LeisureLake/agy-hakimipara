@@ -78,10 +78,10 @@ export function installLocalPlugin({ destRoot = '' } = {}) {
     if (!fs.existsSync(src)) continue;
     copyTreeSafeSync(src, path.join(dstDir, rel), {
       filter: (p) => !p.includes('node_modules') && !p.endsWith('.tmp') && !p.endsWith('.bak'),
+      skipExisting: rel === 'roles',
     });
   }
-  // 清理历史版本遗留的废弃文件
-  try { fs.rmSync(path.join(dstDir, 'roles', '小鲸鱼.md'), { force: true }); } catch {}
+  // 清理历史版本遗留的废弃微信桥脚本
   for (const oldWxFile of ['bridge.py', 'id_map.py', 'ws_client.py', 'wx_driver.py', 'requirements.txt']) {
     try { fs.rmSync(path.join(dstDir, 'sidecars', 'wechat-bridge', oldWxFile), { force: true }); } catch {}
   }
