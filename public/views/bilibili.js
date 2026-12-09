@@ -595,108 +595,278 @@ window.addEventListener('beforeunload', () => {
   stopPeriodicTimers();
   teardownLiveStream();
 });
-// 主题切换与简洁模式（Material 3 低开销暗色）：保留原有深浅色切换按钮，新增独立「简洁模式」开关
+// 主题切换（液态玻璃 / 清透磨砂 / 省电简洁，均支持深/浅色）+ 单调柔和整页过渡 + 自定义背景图片管理
 (function () {
   var root = document.documentElement;
   var button = document.getElementById('themeToggle');
-  var simpleBtn = document.getElementById('simpleModeToggle');
+  var themeHubBtn = document.getElementById('simpleModeToggle');
+  var bgPopover = document.getElementById('bgSettingsPopover');
+  var bgCloseBtn = document.getElementById('bgSettingsClose');
+  var bgStyleTabs = document.getElementById('bgStyleModeTabs');
+  var bgColorToneTabs = document.getElementById('bgColorToneTabs');
+  var themeModeSummary = document.getElementById('themeModeSummary');
+  var frostedCardAlphaWrap = document.getElementById('frostedCardAlphaWrap');
+  var frostedPanelBlurWrap = document.getElementById('frostedPanelBlurWrap');
+  var simpleCardAlphaWrap = document.getElementById('simpleCardAlphaWrap');
+  var bgFileInput = document.getElementById('customBgFileInput');
+  var bgDropzone = document.getElementById('customBgDropzone');
+  var bgUploadBtn = document.getElementById('customBgUploadBtn');
+  var bgResetBtn = document.getElementById('customBgResetBtn');
+  var bgPreviewWrap = document.getElementById('customBgPreview');
+  var bgPreviewImg = document.getElementById('customBgPreviewImg');
+  var bgEmptyWrap = document.getElementById('customBgEmpty');
+  var bgMetaTag = document.getElementById('customBgMeta');
+  var bgBlurRange = document.getElementById('customBgBlurRange');
+  var bgBlurVal = document.getElementById('customBgBlurVal');
+  var bgScrimRange = document.getElementById('customBgScrimRange');
+  var bgScrimVal = document.getElementById('customBgScrimVal');
+  var cardAlphaRange = document.getElementById('frostedCardAlphaRange');
+  var cardAlphaVal = document.getElementById('frostedCardAlphaVal');
+  var frostedBlurRange = document.getElementById('frostedPanelBlurRange');
+  var frostedBlurVal = document.getElementById('frostedPanelBlurVal');
+  var simpleAlphaRange = document.getElementById('simpleCardAlphaRange');
+  var simpleAlphaVal = document.getElementById('simpleCardAlphaVal');
+  var bgFitTabs = document.getElementById('customBgFitTabs');
 
-  function getSavedLiquidTheme() {
+  function getSavedColorTheme() {
     try {
       var saved = localStorage.getItem('agy-hakimipara-theme');
-      if (saved === 'light' || saved === 'dark') return saved;
+      if (saved === 'light' || saved === 'google-light' || saved === 'google-frosted-light') return 'light';
+      if (saved === 'dark' || saved === 'google-dark' || saved === 'google-frosted-dark') return 'dark';
     } catch (error) {}
     return root.dataset.theme === 'light' ? 'light' : 'dark';
   }
 
-  function isSimpleMode() {
-    return root.dataset.themeVariant === 'google-dark';
+  function getCurrentStyleMode() {
+    var v = root.dataset.themeVariant || '';
+    if (v === 'google-frosted-dark' || v === 'google-frosted-light') return 'frosted';
+    if (v === 'google-dark' || v === 'google-light') return 'simple';
+    return 'liquid';
   }
 
   function syncUi() {
-    var simple = isSimpleMode();
-    var dark = simple || root.dataset.theme === 'dark';
+    var styleMode = getCurrentStyleMode();
+    var simple = styleMode === 'simple';
+    var frosted = styleMode === 'frosted';
+    var dark = root.dataset.theme !== 'light';
     if (root.style.colorScheme !== (dark ? 'dark' : 'light')) {
       root.style.colorScheme = dark ? 'dark' : 'light';
     }
+    var modeLabel = frosted ? '清透磨砂' : (simple ? '省电简洁' : '液态玻璃');
+    var toneLabel = dark ? '深色' : '浅色';
     if (button) {
       button.textContent = dark ? '☀' : '☾';
       button.setAttribute('aria-pressed', String(dark));
-      button.setAttribute('aria-label', simple ? '退出省电简洁模式并切到浅色' : (dark ? '切换浅色模式' : '切换深色模式'));
-      button.title = simple ? '退出省电简洁模式并切到液态浅色' : (dark ? '切换到液态浅色主题' : '切换到液态深色主题');
+      button.setAttribute('aria-label', dark ? '切换浅色模式' : '切换深色模式');
+      button.title = dark ? ('切换到' + modeLabel + '浅色') : ('切换到' + modeLabel + '深色');
     }
-    if (simpleBtn) {
-      simpleBtn.classList.toggle('is-active', simple);
-      simpleBtn.setAttribute('aria-pressed', String(simple));
-      simpleBtn.setAttribute('aria-label', simple ? '关闭省电简洁模式' : '开启省电简洁模式');
-      simpleBtn.title = simple
-        ? '省电简洁模式已开启（已关闭 WebGL、按键跟随与重动画 · 点击恢复液态主题）'
-        : '开启省电简洁模式（Material 3 暗色，关闭 WebGL、按键跟随与重动画）';
+    if (themeHubBtn) {
+      var popOpen = Boolean(bgPopover && !bgPopover.hidden);
+      themeHubBtn.classList.toggle('is-active', popOpen);
+      themeHubBtn.setAttribute('aria-expanded', String(popOpen));
+      themeHubBtn.title = '主题与界面设置（当前：' + modeLabel + ' · ' + toneLabel + '）';
+    }
+    if (themeModeSummary) {
+      themeModeSummary.textContent = modeLabel + ' · ' + toneLabel;
+    }
+    if (frostedCardAlphaWrap) {
+      frostedCardAlphaWrap.hidden = !frosted;
+    }
+    if (frostedPanelBlurWrap) {
+      frostedPanelBlurWrap.hidden = !frosted;
+    }
+    if (simpleCardAlphaWrap) {
+      simpleCardAlphaWrap.hidden = !simple;
+    }
+    if (bgStyleTabs) {
+      var tabs = bgStyleTabs.querySelectorAll('[data-style-mode]');
+      for (var i = 0; i < tabs.length; i++) {
+        var active = tabs[i].getAttribute('data-style-mode') === styleMode;
+        tabs[i].classList.toggle('is-active', active);
+        tabs[i].setAttribute('aria-pressed', String(active));
+      }
+    }
+    if (bgColorToneTabs) {
+      var toneBtns = bgColorToneTabs.querySelectorAll('[data-color-tone]');
+      var curTone = dark ? 'dark' : 'light';
+      for (var j = 0; j < toneBtns.length; j++) {
+        var toneOn = toneBtns[j].getAttribute('data-color-tone') === curTone;
+        toneBtns[j].classList.toggle('is-active', toneOn);
+        toneBtns[j].setAttribute('aria-pressed', String(toneOn));
+      }
     }
     var lgPanel = document.getElementById('lgTunerPanel');
-    if (simple && lgPanel) lgPanel.hidden = true;
+    if ((simple || frosted) && lgPanel) lgPanel.hidden = true;
   }
 
-  function applyLiquidTheme(theme, persist) {
-    var next = theme === 'light' ? 'light' : 'dark';
-    delete root.dataset.themeVariant;
-    delete root.dataset.noMagnetic;
-    root.dataset.theme = next;
-    root.style.colorScheme = next;
+  function applyThemeState(styleMode, theme, persist) {
+    var nextTheme = theme === 'light' ? 'light' : 'dark';
+    var nextStyle = (styleMode === 'frosted' || styleMode === 'simple') ? styleMode : 'liquid';
+    root.dataset.theme = nextTheme;
+    root.style.colorScheme = nextTheme;
+    if (nextStyle === 'frosted') {
+      root.dataset.themeVariant = nextTheme === 'light' ? 'google-frosted-light' : 'google-frosted-dark';
+      root.dataset.noMagnetic = '1';
+      window.__catUserPickedTheme = root.dataset.themeVariant;
+    } else if (nextStyle === 'simple') {
+      root.dataset.themeVariant = nextTheme === 'light' ? 'google-light' : 'google-dark';
+      root.dataset.noMagnetic = '1';
+      window.__catUserPickedTheme = root.dataset.themeVariant;
+    } else {
+      delete root.dataset.themeVariant;
+      delete root.dataset.noMagnetic;
+      window.__catUserPickedTheme = nextTheme;
+    }
     if (persist) {
       try {
-        localStorage.setItem('agy-hakimipara-theme', next);
-        localStorage.setItem('agy-hakimipara-simple-mode', '0');
+        localStorage.setItem('agy-hakimipara-theme', nextTheme);
+        localStorage.setItem('agy-hakimipara-style-mode', nextStyle);
+        localStorage.setItem('agy-hakimipara-simple-mode', nextStyle === 'simple' ? '1' : '0');
       } catch (error) {}
     }
     syncUi();
   }
 
-  function applySimpleMode(enabled, persist) {
-    if (enabled) {
-      root.dataset.theme = 'dark';
-      root.dataset.themeVariant = 'google-dark';
-      root.dataset.noMagnetic = '1';
-      root.style.colorScheme = 'dark';
-      if (persist) {
-        try { localStorage.setItem('agy-hakimipara-simple-mode', '1'); } catch (error) {}
-      }
-    } else {
-      var prevTheme = getSavedLiquidTheme();
-      delete root.dataset.themeVariant;
-      delete root.dataset.noMagnetic;
-      root.dataset.theme = prevTheme;
-      root.style.colorScheme = prevTheme;
-      if (persist) {
-        try { localStorage.setItem('agy-hakimipara-simple-mode', '0'); } catch (error) {}
-      }
-    }
-    syncUi();
+  applyThemeState(getCurrentStyleMode(), getSavedColorTheme(), false);
+
+  // ── 整页统一柔和过渡（单调旧色调淡出：0ms 响应、零黑屏顿挫、零子模块异步闪烁）──
+  var themeFadeVeil = null;
+  var themeFadeTimer = 0;
+  var themeFadeRaf = 0;
+  var themeFadeGen = 0;
+
+  function ensureThemeFadeVeil() {
+    if (themeFadeVeil && themeFadeVeil.parentNode) return themeFadeVeil;
+    var el = document.createElement('div');
+    el.className = 'theme-fade-veil';
+    el.setAttribute('aria-hidden', 'true');
+    document.body.appendChild(el);
+    themeFadeVeil = el;
+    return el;
   }
 
-  if (isSimpleMode()) {
-    applySimpleMode(true, false);
-  } else {
-    applyLiquidTheme(root.dataset.theme === 'light' ? 'light' : 'dark', false);
+  function clearThemeFadeTimers() {
+    if (themeFadeTimer) { clearTimeout(themeFadeTimer); themeFadeTimer = 0; }
+    if (themeFadeRaf) { cancelAnimationFrame(themeFadeRaf); themeFadeRaf = 0; }
+  }
+
+  function getAmbientTint(theme, styleMode) {
+    if (theme === 'light') {
+      return styleMode === 'liquid'
+        ? 'linear-gradient(180deg, #edf3fc 0%, #f6f9fe 100%)'
+        : 'linear-gradient(180deg, #f4f7fb 0%, #eef2f8 100%)';
+    }
+    return styleMode === 'liquid'
+      ? 'linear-gradient(180deg, #141b2c 0%, #192238 100%)'
+      : 'linear-gradient(180deg, #1a1c20 0%, #1e2026 100%)';
+  }
+
+  function runUnifiedThemeTransition(nextStyle, nextTheme) {
+    var prevTheme = root.dataset.theme === 'light' ? 'light' : 'dark';
+    var prevStyle = getCurrentStyleMode();
+    var gen = ++themeFadeGen;
+    clearThemeFadeTimers();
+
+    var reducedMotion = window.matchMedia && window.matchMedia('(prefers-reduced-motion: reduce)').matches;
+    var brightnessChanged = prevTheme !== nextTheme;
+
+    // 1. 同一帧冻结所有子模块独立过渡，原子切换全部配色与 WebGL 画布
+    root.classList.add('theme-switching');
+    applyThemeState(nextStyle, nextTheme, true);
+    void root.offsetWidth;
+    if (typeof window.__lgRenderNow === 'function') {
+      try { window.__lgRenderNow(); } catch (e) {}
+    }
+
+    if (reducedMotion || !document.body) {
+      themeFadeRaf = requestAnimationFrame(function () {
+        themeFadeRaf = 0;
+        if (gen === themeFadeGen) root.classList.remove('theme-switching');
+      });
+      return;
+    }
+
+    // 2. 用“旧主题”柔和半透明色幕覆盖并单调淡出至 0：
+    //    浅→深时由浅灰平滑暗下，深→浅时由柔暗平滑亮起，亮度严格单调，彻底避免“黑一下”的视觉闪烁
+    var veil = ensureThemeFadeVeil();
+    var startOpacity = brightnessChanged ? 0.66 : 0.26;
+    var durationMs = brightnessChanged ? 460 : 300;
+
+    veil.style.transition = 'none';
+    veil.style.background = getAmbientTint(prevTheme, prevStyle);
+    veil.style.opacity = String(startOpacity);
+    veil.classList.add('is-active');
+    void veil.offsetWidth;
+
+    var started = false;
+    function startDissolve() {
+      if (started || gen !== themeFadeGen) return;
+      started = true;
+      if (themeFadeRaf) { cancelAnimationFrame(themeFadeRaf); themeFadeRaf = 0; }
+      if (themeFadeTimer) { clearTimeout(themeFadeTimer); themeFadeTimer = 0; }
+      root.classList.remove('theme-switching');
+
+      veil.style.transition = 'opacity ' + durationMs + 'ms cubic-bezier(0.22, 0.85, 0.32, 1)';
+      void veil.offsetWidth;
+      veil.style.opacity = '0';
+
+      themeFadeTimer = setTimeout(function () {
+        themeFadeTimer = 0;
+        if (gen !== themeFadeGen) return;
+        veil.style.transition = 'none';
+        veil.style.opacity = '0';
+        veil.classList.remove('is-active');
+      }, durationMs + 30);
+    }
+
+    themeFadeRaf = requestAnimationFrame(startDissolve);
+    themeFadeTimer = setTimeout(startDissolve, 48);
+  }
+
+  function switchStyleMode(targetStyle, showToast) {
+    var curTheme = root.dataset.theme === 'light' ? 'light' : 'dark';
+    var curStyle = getCurrentStyleMode();
+    if (curStyle === targetStyle) return;
+    runUnifiedThemeTransition(targetStyle, curTheme);
+    if (showToast && typeof showConsoleToast === 'function') {
+      var toneLabel = curTheme === 'light' ? '浅色' : '深色';
+      if (targetStyle === 'frosted') {
+        showConsoleToast('已开启清透磨砂主题 · ' + toneLabel + '（简洁排版 + 半透明磨砂质感）');
+      } else if (targetStyle === 'simple') {
+        showConsoleToast('已开启省电简洁模式 · ' + toneLabel + '（关闭 WebGL、按键跟随与重动画）');
+      } else {
+        showConsoleToast('已切换为液态玻璃主题 · ' + toneLabel);
+      }
+    }
   }
 
   if (button) {
     button.addEventListener('click', function () {
-      var nextTheme = isSimpleMode() ? 'light' : (root.dataset.theme === 'dark' ? 'light' : 'dark');
-      window.__catUserPickedTheme = nextTheme;
-      applyLiquidTheme(nextTheme, true);
+      var curTheme = root.dataset.theme === 'light' ? 'light' : 'dark';
+      var nextTheme = curTheme === 'dark' ? 'light' : 'dark';
+      runUnifiedThemeTransition(getCurrentStyleMode(), nextTheme);
     });
   }
 
-  if (simpleBtn) {
-    simpleBtn.addEventListener('click', function () {
-      var nextSimple = !isSimpleMode();
-      window.__catUserPickedTheme = nextSimple ? 'google-dark' : getSavedLiquidTheme();
-      applySimpleMode(nextSimple, true);
-      if (typeof showConsoleToast === 'function') {
-        showConsoleToast(nextSimple
-          ? '已开启省电简洁模式（关闭 WebGL、按键跟随与重动画）'
-          : '已退出省电简洁模式，恢复液态玻璃与按键跟随');
+  if (bgStyleTabs) {
+    bgStyleTabs.addEventListener('click', function (ev) {
+      var targetBtn = ev.target && ev.target.closest ? ev.target.closest('[data-style-mode]') : null;
+      if (!targetBtn) return;
+      var mode = targetBtn.getAttribute('data-style-mode');
+      if (mode === 'frosted' || mode === 'simple' || mode === 'liquid') {
+        switchStyleMode(mode, true);
+      }
+    });
+  }
+
+  if (bgColorToneTabs) {
+    bgColorToneTabs.addEventListener('click', function (ev) {
+      var targetBtn = ev.target && ev.target.closest ? ev.target.closest('[data-color-tone]') : null;
+      if (!targetBtn) return;
+      var targetTone = targetBtn.getAttribute('data-color-tone');
+      var curTone = root.dataset.theme === 'light' ? 'light' : 'dark';
+      if ((targetTone === 'dark' || targetTone === 'light') && targetTone !== curTone) {
+        runUnifiedThemeTransition(getCurrentStyleMode(), targetTone);
       }
     });
   }
@@ -709,5 +879,343 @@ window.addEventListener('beforeunload', () => {
       attributeFilter: ['data-theme', 'data-theme-variant', 'data-no-magnetic'],
     });
   }
+
+  // ── 自定义上传背景图片管理（IndexedDB 持久化 + localStorage 参数同步）──
+  var BG_PREFS_KEY = 'agy-hakimipara-bg-prefs';
+  var BG_FALLBACK_KEY = 'agy-hakimipara-bg-image-fallback';
+  var BG_DB_NAME = 'agy-hakimipara-ui-db';
+  var BG_STORE_NAME = 'assets';
+  var BG_RECORD_KEY = 'custom-wallpaper';
+  var currentObjectUrl = null;
+  var hasCustomBg = false;
+
+  var bgPrefs = { blur: 0, scrim: 28, cardOpacity: 62, frostedBlur: 20, simpleCardOpacity: 92, fit: 'cover', fileName: '' };
+  try {
+    var rawPrefs = JSON.parse(localStorage.getItem(BG_PREFS_KEY) || 'null');
+    if (rawPrefs && typeof rawPrefs === 'object') {
+      if (Number.isFinite(Number(rawPrefs.blur))) bgPrefs.blur = Math.max(0, Math.min(24, Number(rawPrefs.blur)));
+      if (Number.isFinite(Number(rawPrefs.scrim))) bgPrefs.scrim = Math.max(0, Math.min(85, Number(rawPrefs.scrim)));
+      if (Number.isFinite(Number(rawPrefs.cardOpacity))) bgPrefs.cardOpacity = Math.max(36, Math.min(90, Number(rawPrefs.cardOpacity)));
+      if (Number.isFinite(Number(rawPrefs.frostedBlur))) bgPrefs.frostedBlur = Math.max(0, Math.min(40, Number(rawPrefs.frostedBlur)));
+      if (Number.isFinite(Number(rawPrefs.simpleCardOpacity))) bgPrefs.simpleCardOpacity = Math.max(20, Math.min(100, Number(rawPrefs.simpleCardOpacity)));
+      if (rawPrefs.fit === 'contain' || rawPrefs.fit === 'cover') bgPrefs.fit = rawPrefs.fit;
+      if (typeof rawPrefs.fileName === 'string') bgPrefs.fileName = rawPrefs.fileName;
+    }
+  } catch (e) {}
+
+  function saveBgPrefs() {
+    try { localStorage.setItem(BG_PREFS_KEY, JSON.stringify(bgPrefs)); } catch (e) {}
+  }
+
+  function applyBgPrefsToDom() {
+    root.style.setProperty('--custom-bg-blur', bgPrefs.blur + 'px');
+    root.style.setProperty('--custom-bg-scrim-alpha', String(bgPrefs.scrim / 100));
+    root.style.setProperty('--frosted-card-alpha', String(bgPrefs.cardOpacity / 100));
+    root.style.setProperty('--frosted-panel-blur', bgPrefs.frostedBlur + 'px');
+    root.style.setProperty('--simple-card-alpha', String(bgPrefs.simpleCardOpacity / 100));
+    root.style.setProperty('--custom-bg-fit', bgPrefs.fit);
+    if (bgBlurRange) bgBlurRange.value = String(bgPrefs.blur);
+    if (bgBlurVal) bgBlurVal.textContent = bgPrefs.blur + ' px';
+    if (bgScrimRange) bgScrimRange.value = String(bgPrefs.scrim);
+    if (bgScrimVal) bgScrimVal.textContent = bgPrefs.scrim + '%';
+    if (cardAlphaRange) cardAlphaRange.value = String(bgPrefs.cardOpacity);
+    if (cardAlphaVal) cardAlphaVal.textContent = bgPrefs.cardOpacity + '%';
+    if (frostedBlurRange) frostedBlurRange.value = String(bgPrefs.frostedBlur);
+    if (frostedBlurVal) frostedBlurVal.textContent = bgPrefs.frostedBlur + ' px';
+    if (simpleAlphaRange) simpleAlphaRange.value = String(bgPrefs.simpleCardOpacity);
+    if (simpleAlphaVal) simpleAlphaVal.textContent = bgPrefs.simpleCardOpacity + '%';
+    if (bgFitTabs) {
+      var fitBtns = bgFitTabs.querySelectorAll('[data-bg-fit]');
+      for (var i = 0; i < fitBtns.length; i++) {
+        var on = fitBtns[i].getAttribute('data-bg-fit') === bgPrefs.fit;
+        fitBtns[i].classList.toggle('is-active', on);
+        fitBtns[i].setAttribute('aria-pressed', String(on));
+      }
+    }
+  }
+
+  function applyCustomBgUrl(url, labelText) {
+    if (currentObjectUrl && currentObjectUrl !== url && currentObjectUrl.indexOf('blob:') === 0) {
+      try { URL.revokeObjectURL(currentObjectUrl); } catch (e) {}
+    }
+    currentObjectUrl = url || null;
+    hasCustomBg = Boolean(url);
+    if (hasCustomBg) {
+      root.style.setProperty('--custom-bg-image', 'url("' + String(url).replace(/"/g, '\\"') + '")');
+      root.dataset.hasCustomBg = '1';
+      if (bgPreviewImg) bgPreviewImg.src = url;
+      if (bgPreviewWrap) bgPreviewWrap.hidden = false;
+      if (bgEmptyWrap) bgEmptyWrap.hidden = true;
+      if (bgMetaTag) bgMetaTag.textContent = labelText || bgPrefs.fileName || '已启用';
+      if (bgResetBtn) bgResetBtn.disabled = false;
+    } else {
+      root.style.removeProperty('--custom-bg-image');
+      delete root.dataset.hasCustomBg;
+      if (bgPreviewImg) bgPreviewImg.removeAttribute('src');
+      if (bgPreviewWrap) bgPreviewWrap.hidden = true;
+      if (bgEmptyWrap) bgEmptyWrap.hidden = false;
+      if (bgResetBtn) bgResetBtn.disabled = true;
+    }
+  }
+
+  function openBgDb() {
+    return new Promise(function (resolve, reject) {
+      if (typeof indexedDB === 'undefined') return reject(new Error('no-idb'));
+      try {
+        var req = indexedDB.open(BG_DB_NAME, 1);
+        req.onupgradeneeded = function () {
+          var db = req.result;
+          if (!db.objectStoreNames.contains(BG_STORE_NAME)) {
+            db.createObjectStore(BG_STORE_NAME);
+          }
+        };
+        req.onsuccess = function () { resolve(req.result); };
+        req.onerror = function () { reject(req.error || new Error('idb-open-error')); };
+      } catch (err) {
+        reject(err);
+      }
+    });
+  }
+
+  function persistBgData(blobOrDataUrl) {
+    return openBgDb().then(function (db) {
+      return new Promise(function (resolve, reject) {
+        var tx = db.transaction(BG_STORE_NAME, 'readwrite');
+        tx.objectStore(BG_STORE_NAME).put(blobOrDataUrl, BG_RECORD_KEY);
+        tx.oncomplete = function () { db.close(); resolve(true); };
+        tx.onerror = function () { db.close(); reject(tx.error || new Error('idb-put-error')); };
+      });
+    }).catch(function () {
+      if (typeof blobOrDataUrl === 'string' && blobOrDataUrl.length < 3500000) {
+        try { localStorage.setItem(BG_FALLBACK_KEY, blobOrDataUrl); } catch (e) {}
+      }
+    });
+  }
+
+  function clearPersistedBgData() {
+    try { localStorage.removeItem(BG_FALLBACK_KEY); } catch (e) {}
+    return openBgDb().then(function (db) {
+      return new Promise(function (resolve) {
+        var tx = db.transaction(BG_STORE_NAME, 'readwrite');
+        tx.objectStore(BG_STORE_NAME).delete(BG_RECORD_KEY);
+        tx.oncomplete = function () { db.close(); resolve(); };
+        tx.onerror = function () { db.close(); resolve(); };
+      });
+    }).catch(function () {});
+  }
+
+  function loadPersistedBgData() {
+    return openBgDb().then(function (db) {
+      return new Promise(function (resolve) {
+        var tx = db.transaction(BG_STORE_NAME, 'readonly');
+        var req = tx.objectStore(BG_STORE_NAME).get(BG_RECORD_KEY);
+        req.onsuccess = function () { db.close(); resolve(req.result || null); };
+        req.onerror = function () { db.close(); resolve(null); };
+      });
+    }).catch(function () {
+      try { return localStorage.getItem(BG_FALLBACK_KEY) || null; } catch (e) { return null; }
+    });
+  }
+
+  function normalizeImageFile(file) {
+    return new Promise(function (resolve, reject) {
+      if (!file || !file.type || file.type.indexOf('image/') !== 0) {
+        return reject(new Error('请选择 PNG / JPG / WebP / GIF 等图片文件'));
+      }
+      if (file.size > 20 * 1024 * 1024) {
+        return reject(new Error('图片体积超过 20MB，请压缩后再上传'));
+      }
+      var reader = new FileReader();
+      reader.onerror = function () { reject(new Error('读取图片文件失败')); };
+      reader.onload = function () {
+        var dataUrl = String(reader.result || '');
+        if (file.type === 'image/gif' || file.size <= 1.8 * 1024 * 1024) {
+          return resolve({ stored: dataUrl, url: dataUrl });
+        }
+        var img = new Image();
+        img.onload = function () {
+          var maxEdge = 2560;
+          var w = img.naturalWidth || img.width;
+          var h = img.naturalHeight || img.height;
+          if (!w || !h || (w <= maxEdge && h <= maxEdge)) {
+            return resolve({ stored: dataUrl, url: dataUrl });
+          }
+          var scale = maxEdge / Math.max(w, h);
+          var tw = Math.max(1, Math.round(w * scale));
+          var th = Math.max(1, Math.round(h * scale));
+          try {
+            var canvas = document.createElement('canvas');
+            canvas.width = tw;
+            canvas.height = th;
+            var ctx = canvas.getContext('2d');
+            ctx.drawImage(img, 0, 0, tw, th);
+            var compressed = canvas.toDataURL('image/webp', 0.9);
+            if (!compressed || compressed.indexOf('data:image/') !== 0) {
+              compressed = canvas.toDataURL('image/jpeg', 0.9);
+            }
+            resolve({ stored: compressed, url: compressed });
+          } catch (err) {
+            resolve({ stored: dataUrl, url: dataUrl });
+          }
+        };
+        img.onerror = function () { resolve({ stored: dataUrl, url: dataUrl }); };
+        img.src = dataUrl;
+      };
+      reader.readAsDataURL(file);
+    });
+  }
+
+  function handleBgFile(file) {
+    normalizeImageFile(file).then(function (res) {
+      bgPrefs.fileName = file.name || '自定义背景';
+      saveBgPrefs();
+      applyCustomBgUrl(res.url, bgPrefs.fileName);
+      return persistBgData(res.stored).then(function () {
+        if (typeof showConsoleToast === 'function') {
+          var tip = getCurrentStyleMode() === 'frosted'
+            ? '背景图片已更新，已与清透磨砂融合'
+            : '背景图片已应用 · 可在面板内切换「清透磨砂」获得通透质感';
+          showConsoleToast(tip);
+        }
+      });
+    }).catch(function (err) {
+      if (typeof showConsoleToast === 'function') {
+        showConsoleToast(err && err.message ? err.message : '背景图片上传失败');
+      }
+    });
+  }
+
+  function setBgPopoverOpen(open) {
+    if (!bgPopover || !themeHubBtn) return;
+    bgPopover.hidden = !open;
+    syncUi();
+  }
+
+  if (themeHubBtn && bgPopover) {
+    themeHubBtn.addEventListener('click', function (ev) {
+      ev.stopPropagation();
+      setBgPopoverOpen(bgPopover.hidden);
+    });
+    if (bgCloseBtn) {
+      bgCloseBtn.addEventListener('click', function () { setBgPopoverOpen(false); });
+    }
+    document.addEventListener('click', function (ev) {
+      if (bgPopover.hidden) return;
+      if (bgPopover.contains(ev.target) || themeHubBtn.contains(ev.target)) return;
+      setBgPopoverOpen(false);
+    });
+    document.addEventListener('keydown', function (ev) {
+      if (ev.key === 'Escape' && !bgPopover.hidden) setBgPopoverOpen(false);
+    });
+  }
+
+  function openBgFilePicker() {
+    if (!bgFileInput) return;
+    bgFileInput.value = '';
+    bgFileInput.click();
+  }
+  if (bgUploadBtn) bgUploadBtn.addEventListener('click', openBgFilePicker);
+  if (bgDropzone) {
+    bgDropzone.addEventListener('click', openBgFilePicker);
+    bgDropzone.addEventListener('keydown', function (ev) {
+      if (ev.key === 'Enter' || ev.key === ' ') {
+        ev.preventDefault();
+        openBgFilePicker();
+      }
+    });
+    ['dragenter', 'dragover'].forEach(function (evtName) {
+      bgDropzone.addEventListener(evtName, function (ev) {
+        ev.preventDefault();
+        ev.stopPropagation();
+        bgDropzone.classList.add('is-dragover');
+      });
+    });
+    ['dragleave', 'drop'].forEach(function (evtName) {
+      bgDropzone.addEventListener(evtName, function (ev) {
+        ev.preventDefault();
+        ev.stopPropagation();
+        bgDropzone.classList.remove('is-dragover');
+      });
+    });
+    bgDropzone.addEventListener('drop', function (ev) {
+      var files = ev.dataTransfer && ev.dataTransfer.files;
+      if (files && files[0]) handleBgFile(files[0]);
+    });
+  }
+  if (bgFileInput) {
+    bgFileInput.addEventListener('change', function () {
+      if (bgFileInput.files && bgFileInput.files[0]) {
+        handleBgFile(bgFileInput.files[0]);
+      }
+    });
+  }
+  if (bgResetBtn) {
+    bgResetBtn.addEventListener('click', function () {
+      bgPrefs.fileName = '';
+      saveBgPrefs();
+      applyCustomBgUrl(null, '');
+      clearPersistedBgData();
+      if (typeof showConsoleToast === 'function') {
+        showConsoleToast('已恢复默认背景');
+      }
+    });
+  }
+  if (bgBlurRange) {
+    bgBlurRange.addEventListener('input', function () {
+      bgPrefs.blur = Math.max(0, Math.min(24, Number(bgBlurRange.value) || 0));
+      applyBgPrefsToDom();
+      saveBgPrefs();
+    });
+  }
+  if (bgScrimRange) {
+    bgScrimRange.addEventListener('input', function () {
+      bgPrefs.scrim = Math.max(0, Math.min(85, Number(bgScrimRange.value) || 0));
+      applyBgPrefsToDom();
+      saveBgPrefs();
+    });
+  }
+  if (cardAlphaRange) {
+    cardAlphaRange.addEventListener('input', function () {
+      bgPrefs.cardOpacity = Math.max(36, Math.min(90, Number(cardAlphaRange.value) || 62));
+      applyBgPrefsToDom();
+      saveBgPrefs();
+    });
+  }
+  if (frostedBlurRange) {
+    frostedBlurRange.addEventListener('input', function () {
+      bgPrefs.frostedBlur = Math.max(0, Math.min(40, Number(frostedBlurRange.value) || 0));
+      applyBgPrefsToDom();
+      saveBgPrefs();
+    });
+  }
+  if (simpleAlphaRange) {
+    simpleAlphaRange.addEventListener('input', function () {
+      bgPrefs.simpleCardOpacity = Math.max(20, Math.min(100, Number(simpleAlphaRange.value) || 92));
+      applyBgPrefsToDom();
+      saveBgPrefs();
+    });
+  }
+  if (bgFitTabs) {
+    bgFitTabs.addEventListener('click', function (ev) {
+      var btn = ev.target && ev.target.closest ? ev.target.closest('[data-bg-fit]') : null;
+      if (!btn) return;
+      var fit = btn.getAttribute('data-bg-fit');
+      if (fit === 'cover' || fit === 'contain') {
+        bgPrefs.fit = fit;
+        applyBgPrefsToDom();
+        saveBgPrefs();
+      }
+    });
+  }
+
+  applyBgPrefsToDom();
+  loadPersistedBgData().then(function (stored) {
+    if (!stored) return;
+    if (typeof stored === 'string') {
+      applyCustomBgUrl(stored, bgPrefs.fileName);
+    } else if (typeof Blob !== 'undefined' && stored instanceof Blob) {
+      applyCustomBgUrl(URL.createObjectURL(stored), bgPrefs.fileName);
+    }
+  });
 })();
 

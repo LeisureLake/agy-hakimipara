@@ -8,7 +8,10 @@ function showConsoleToast(message) {
 }
 // ── 全局界面卡片交错缓出级联弹出引擎（Staggered Card Cascade Engine）──────────────
 const __staggerTimers = new WeakMap();
-const isStreamlinedMotionTheme = () => document.documentElement.dataset.themeVariant === 'google-dark';
+const isStreamlinedMotionTheme = () => {
+  const v = document.documentElement.dataset.themeVariant;
+  return typeof v === 'string' && v.startsWith('google-');
+};
 
 function staggerRevealCards(nodeList, { baseDelay = 0, stepMs = 50, maxDelay = 480, sortVisual = true } = {}) {
   if (__reducedMotionQuery && __reducedMotionQuery.matches) return;

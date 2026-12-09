@@ -2,7 +2,8 @@
 (function initTrueLiquidGlassEngine() {
   var reducedMotion = window.matchMedia && window.matchMedia('(prefers-reduced-motion: reduce)').matches;
   function isGoogleDarkTheme() {
-    return document.documentElement.dataset.themeVariant === 'google-dark';
+    var v = document.documentElement.dataset.themeVariant;
+    return typeof v === 'string' && v.startsWith('google-');
   }
   function isMagneticDisabled() {
     return isGoogleDarkTheme() || document.documentElement.dataset.noMagnetic === '1';
@@ -767,13 +768,7 @@
   var lastGlDraw = 0;
   var glRaf = 0;
 
-  function renderFrame(now) {
-    if (isGoogleDarkTheme() || document.hidden) {
-      glRaf = 0;
-      return;
-    }
-    glRaf = requestAnimationFrame(renderFrame);
-    if (now - lastGlDraw < 15.2) return;
+  function drawWebglFrame(now) {
     lastGlDraw = now;
     syncCanvasSize();
 
@@ -836,6 +831,19 @@
       gl.drawArrays(gl.TRIANGLES, 0, 6);
     }
   }
+  function renderFrame(now) {
+    if (isGoogleDarkTheme() || document.hidden) {
+      glRaf = 0;
+      return;
+    }
+    glRaf = requestAnimationFrame(renderFrame);
+    if (now - lastGlDraw < 15.2) return;
+    drawWebglFrame(now);
+  }
+  window.__lgRenderNow = function () {
+    if (isGoogleDarkTheme() || document.hidden) return;
+    drawWebglFrame(performance.now());
+  };
   function syncEngineWithThemeVariant() {
     if (isMagneticDisabled()) {
       resetAllSprings();

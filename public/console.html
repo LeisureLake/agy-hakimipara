@@ -6,27 +6,48 @@
 <meta name="color-scheme" content="dark light">
 <title>AGY哈基米控制台 · Bilibili 陆嘉静</title>
 <script>
-// 主题与交互引导：支持 dark（液态深色，默认）/ light（液态浅色），以及省电简洁模式（google-dark Material 3 暗色，默认关闭按键跟随）。
+// 主题与交互引导：支持液态玻璃、清透磨砂、省电简洁三种模式（均支持深/浅色）以及自定义背景参数预加载
 (function () {
   var saved = null;
   var simpleFlag = null;
+  var styleMode = null;
+  var bgPrefsRaw = null;
   try {
     saved = localStorage.getItem('agy-hakimipara-theme');
     simpleFlag = localStorage.getItem('agy-hakimipara-simple-mode');
+    styleMode = localStorage.getItem('agy-hakimipara-style-mode');
+    bgPrefsRaw = localStorage.getItem('agy-hakimipara-bg-prefs');
   } catch (error) {}
   var root = document.documentElement;
-  var isSimple = simpleFlag === '1' || (simpleFlag !== '0' && saved === 'google-dark');
-  if (isSimple) {
-    root.dataset.theme = 'dark';
-    root.dataset.themeVariant = 'google-dark';
+  var theme = (saved === 'light' || saved === 'google-light' || saved === 'google-frosted-light') ? 'light' : 'dark';
+  if (styleMode !== 'liquid' && styleMode !== 'frosted' && styleMode !== 'simple') {
+    var isLegacySimple = simpleFlag === '1' || (simpleFlag !== '0' && (saved === 'google-dark' || saved === 'google-light'));
+    styleMode = isLegacySimple ? 'simple' : 'liquid';
+  }
+  root.dataset.theme = theme;
+  root.style.colorScheme = theme;
+  if (styleMode === 'frosted') {
+    root.dataset.themeVariant = theme === 'light' ? 'google-frosted-light' : 'google-frosted-dark';
     root.dataset.noMagnetic = '1';
-    root.style.colorScheme = 'dark';
+  } else if (styleMode === 'simple') {
+    root.dataset.themeVariant = theme === 'light' ? 'google-light' : 'google-dark';
+    root.dataset.noMagnetic = '1';
   } else {
-    var theme = saved === 'light' || saved === 'dark' ? saved : 'dark';
-    root.dataset.theme = theme;
     delete root.dataset.themeVariant;
     delete root.dataset.noMagnetic;
-    root.style.colorScheme = theme;
+  }
+  if (bgPrefsRaw) {
+    try {
+      var bp = JSON.parse(bgPrefsRaw);
+      if (bp && typeof bp === 'object') {
+        if (Number.isFinite(Number(bp.blur))) root.style.setProperty('--custom-bg-blur', Math.max(0, Math.min(28, Number(bp.blur))) + 'px');
+        if (Number.isFinite(Number(bp.scrim))) root.style.setProperty('--custom-bg-scrim-alpha', String(Math.max(0, Math.min(0.88, Number(bp.scrim) / 100))));
+        if (Number.isFinite(Number(bp.cardOpacity))) root.style.setProperty('--frosted-card-alpha', String(Math.max(0.32, Math.min(0.92, Number(bp.cardOpacity) / 100))));
+        if (Number.isFinite(Number(bp.frostedBlur))) root.style.setProperty('--frosted-panel-blur', Math.max(0, Math.min(40, Number(bp.frostedBlur))) + 'px');
+        if (Number.isFinite(Number(bp.simpleCardOpacity))) root.style.setProperty('--simple-card-alpha', String(Math.max(0.2, Math.min(1, Number(bp.simpleCardOpacity) / 100))));
+        if (bp.fit === 'contain' || bp.fit === 'cover') root.style.setProperty('--custom-bg-fit', bp.fit);
+      }
+    } catch (e) {}
   }
 })();
 </script>
@@ -36,6 +57,7 @@
 <link rel="stylesheet" href="/styles/google-dark.css">
 </head>
 <body>
+  <div id="customBgLayer" class="custom-bg-layer" aria-hidden="true"></div>
   <canvas id="lgWebglCanvas" aria-hidden="true"></canvas>
   <svg id="lgSvgDefs" aria-hidden="true"><defs><filter id="lg-disp-capsule" x="0%" y="0%" width="100%" height="100%" color-interpolation-filters="sRGB"><feImage id="lgDispImg" x="0" y="0" width="100%" height="100%" preserveAspectRatio="none" result="dispMap"/><feDisplacementMap id="lgDispNode" in="SourceGraphic" in2="dispMap" xChannelSelector="R" yChannelSelector="G" scale="18"/></filter></defs></svg>
   <div id="lgVolumetric" class="lg-volumetric-wrap" aria-hidden="true"><div class="lg-volumetric-core"></div><div class="lg-volumetric-rays"></div></div>
@@ -79,12 +101,17 @@
   <div class="workspace">
     <header class="topbar">
       <div class="breadcrumb">工作空间<span>/</span><span id="breadcrumbPage">运行总览</span></div>
-      <div class="topbar-actions"><span class="status-badge" id="statusText" role="status">正在连接…</span><button id="openFeedbackBtn" class="icon-button" type="button" aria-label="加入官方反馈交流 QQ 群 (1139415109)" title="加入官方反馈交流 QQ 群 (1139415109)"><svg viewBox="0 0 24 24" width="17" height="17" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M21 15a2 2 0 0 1-2 2H7l-4 4V5a2 2 0 0 1 2-2h14a2 2 0 0 1 2 2z"/></svg></button><button id="openUpdaterBtn" class="update-pill-btn" type="button" title="检查 GitHub 在线更新与一键热升级"><span class="update-dot" id="updateBadgeDot" hidden></span><span id="updateBtnLabel">⬆ v3.1.1</span></button><button id="lgTunerBtn" class="icon-button" type="button" aria-label="调节液态玻璃光学参数" title="调节液态玻璃折射与色散参数" style="font-size:16px" hidden>💧</button><button id="openExternalBrowser" class="icon-button" type="button" aria-label="在系统浏览器中全屏打开" title="在系统浏览器中免密全屏打开">🌐</button><button id="simpleModeToggle" class="icon-button simple-mode-btn" type="button" aria-label="开启省电简洁模式" aria-pressed="false" title="开启省电简洁模式（Material 3 暗色，关闭 WebGL、按键跟随与重动画）"><svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="2" y="7" width="18" height="10" rx="2"/><path d="M22 11v2"/><path d="M11.5 9.5L9.5 12h3l-2 2.5"/></svg></button><button id="themeToggle" class="icon-button" type="button" aria-label="切换深色模式" aria-pressed="false" title="切换深色 / 浅色主题">☾</button><button id="refreshConsole" class="icon-button" type="button" aria-label="重启插件" title="重启插件">↻</button></div>
+      <div class="search-wrap topbar-search">
+        <label class="sr-only" for="consoleSearch">搜索功能或参数</label>
+        <span class="search-ico" aria-hidden="true"><svg viewBox="0 0 24 24" width="15" height="15" fill="none" stroke="currentColor" stroke-width="2.1" stroke-linecap="round" stroke-linejoin="round"><circle cx="11" cy="11" r="7"/><path d="m20 20-3.8-3.8"/></svg></span>
+        <input id="consoleSearch" type="search" placeholder="搜索功能或参数…" autocomplete="off" aria-controls="searchResults" aria-expanded="false">
+        <kbd class="search-kbd" aria-hidden="true">Ctrl K</kbd>
+        <div id="searchResults" class="search-results" hidden></div>
+      </div>
+      <div class="topbar-actions"><span class="status-badge" id="statusText" role="status">正在连接…</span><button id="openFeedbackBtn" class="icon-button" type="button" aria-label="加入官方反馈交流 QQ 群 (1139415109)" title="加入官方反馈交流 QQ 群 (1139415109)"><svg viewBox="0 0 24 24" width="17" height="17" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M21 15a2 2 0 0 1-2 2H7l-4 4V5a2 2 0 0 1 2-2h14a2 2 0 0 1 2 2z"/></svg></button><button id="openUpdaterBtn" class="update-pill-btn" type="button" title="检查 GitHub 在线更新与一键热升级"><span class="update-dot" id="updateBadgeDot" hidden></span><span id="updateBtnLabel">⬆ v3.1.1</span></button><button id="lgTunerBtn" class="icon-button" type="button" aria-label="调节液态玻璃光学参数" title="调节液态玻璃折射与色散参数" style="font-size:16px" hidden>💧</button><button id="openExternalBrowser" class="icon-button" type="button" aria-label="在系统浏览器中全屏打开" title="在系统浏览器中免密全屏打开">🌐</button><button id="simpleModeToggle" class="icon-button simple-mode-btn" type="button" aria-label="主题与界面设置" aria-haspopup="dialog" aria-expanded="false" aria-controls="bgSettingsPopover" title="主题风格、明暗外观与背景图片设置"><svg viewBox="0 0 24 24" width="17" height="17" fill="none" stroke="currentColor" stroke-width="1.85" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="13.5" cy="6.5" r=".75" fill="currentColor"/><circle cx="17.5" cy="10.5" r=".75" fill="currentColor"/><circle cx="8.5" cy="7.5" r=".75" fill="currentColor"/><circle cx="6.5" cy="12.5" r=".75" fill="currentColor"/><path d="M12 2C6.5 2 2 6.5 2 12s4.5 10 10 10c.93 0 1.68-.75 1.68-1.68 0-.44-.17-.84-.44-1.14-.27-.29-.44-.68-.44-1.12 0-.93.75-1.68 1.68-1.68h2c3.04 0 5.52-2.48 5.52-5.52C22 5.96 17.52 2 12 2Z"/></svg></button><button id="themeToggle" class="icon-button" type="button" aria-label="切换深色模式" aria-pressed="false" title="切换深色 / 浅色主题">☾</button><button id="refreshConsole" class="icon-button" type="button" aria-label="重启插件" title="重启插件">↻</button></div>
     </header>
     <main id="mainContent" tabindex="-1">
-      <div class="page-heading"><div><h1 id="pageTitle">运行总览</h1><p id="pageDescription">实时查看 OneBot 网关、推理引擎与会话状态。</p></div>
-        <div class="search-wrap"><label class="sr-only" for="consoleSearch">搜索功能或参数</label><input id="consoleSearch" type="search" placeholder="搜索功能或参数 (Ctrl+K)…" autocomplete="off" aria-controls="searchResults" aria-expanded="false"><div id="searchResults" class="search-results" hidden></div></div>
-      </div>
+      <div class="page-heading"><div><h1 id="pageTitle">运行总览</h1><p id="pageDescription">实时查看 OneBot 网关、推理引擎与会话状态。</p></div></div>
       <div id="connectionAlert" class="connection-alert" role="alert" hidden></div>
       <div id="updateAlertBanner" class="update-alert-banner" role="status" hidden>
         <div class="update-alert-banner-main">
@@ -4000,6 +4027,102 @@
       </div>
     </div>
   </aside>
+
+  <section id="bgSettingsPopover" class="bg-settings-pop" role="dialog" aria-label="主题与界面设置" hidden>
+    <div class="bg-pop-head">
+      <div>
+        <div class="bg-pop-title">主题与界面设置</div>
+        <div class="bg-pop-sub">统一切换界面风格、明暗色调与自定义背景</div>
+      </div>
+      <button type="button" class="icon-button bg-pop-close" id="bgSettingsClose" aria-label="关闭主题设置">✕</button>
+    </div>
+
+    <div class="bg-pop-section">
+      <div class="bg-pop-label-row">
+        <span class="bg-pop-label">界面主题</span>
+        <span class="bg-pop-hint" id="themeModeSummary">液态玻璃</span>
+      </div>
+      <div class="theme-card-grid" id="bgStyleModeTabs" role="group" aria-label="选择界面主题">
+        <button type="button" class="theme-card-opt" data-style-mode="simple" aria-pressed="false">
+          <span class="theme-card-swatch is-simple" aria-hidden="true"><i></i><b></b></span>
+          <span class="theme-card-name">省电简洁</span>
+          <span class="theme-card-desc">轻快零耗电</span>
+        </button>
+        <button type="button" class="theme-card-opt" data-style-mode="frosted" aria-pressed="false">
+          <span class="theme-card-swatch is-frosted" aria-hidden="true"><i></i><b></b></span>
+          <span class="theme-card-name">清透磨砂</span>
+          <span class="theme-card-desc">半透明质感</span>
+        </button>
+        <button type="button" class="theme-card-opt" data-style-mode="liquid" aria-pressed="false">
+          <span class="theme-card-swatch is-liquid" aria-hidden="true"><i></i><b></b></span>
+          <span class="theme-card-name">液态玻璃</span>
+          <span class="theme-card-desc">极光折射</span>
+        </button>
+      </div>
+    </div>
+
+    <div class="bg-pop-section">
+      <div class="bg-pop-fit-row">
+        <span class="bg-pop-label">明暗色调</span>
+        <div class="bg-tone-tabs" id="bgColorToneTabs" role="group" aria-label="切换深色或浅色模式">
+          <button type="button" class="bg-tone-tab" data-color-tone="dark" aria-pressed="true">☾ 深色</button>
+          <button type="button" class="bg-tone-tab" data-color-tone="light" aria-pressed="false">☀ 浅色</button>
+        </div>
+      </div>
+    </div>
+
+    <div class="bg-pop-section bg-pop-divider">
+      <div class="bg-pop-label-row">
+        <span class="bg-pop-label">自定义背景图片</span>
+      </div>
+      <input type="file" id="customBgFileInput" accept="image/*" hidden>
+      <div id="customBgDropzone" class="bg-dropzone" role="button" tabindex="0" aria-label="点击或拖拽上传背景图片">
+        <div id="customBgPreview" class="bg-dropzone-preview" hidden>
+          <img id="customBgPreviewImg" alt="当前自定义背景预览" referrerpolicy="no-referrer">
+          <span class="bg-preview-tag" id="customBgMeta">已启用</span>
+        </div>
+        <div id="customBgEmpty" class="bg-dropzone-empty">
+          <svg viewBox="0 0 24 24" width="22" height="22" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/><polyline points="17 8 12 3 7 8"/><line x1="12" y1="3" x2="12" y2="15"/></svg>
+          <strong>点击选择或拖入背景图片</strong>
+          <span>支持 PNG / JPG / WebP / GIF，仅保存在本机</span>
+        </div>
+      </div>
+      <div class="bg-pop-btn-row">
+        <button type="button" class="small primary" id="customBgUploadBtn">上传背景图片</button>
+        <button type="button" class="small" id="customBgResetBtn" disabled>恢复默认</button>
+      </div>
+    </div>
+
+    <div class="bg-pop-section bg-sliders">
+      <label class="bg-slider-item" for="customBgBlurRange">
+        <span class="bg-slider-head"><span>背景虚化</span><strong id="customBgBlurVal">0 px</strong></span>
+        <input type="range" id="customBgBlurRange" min="0" max="24" step="1" value="0">
+      </label>
+      <label class="bg-slider-item" for="customBgScrimRange">
+        <span class="bg-slider-head"><span>背景遮罩浓度</span><strong id="customBgScrimVal">28%</strong></span>
+        <input type="range" id="customBgScrimRange" min="0" max="85" step="2" value="28">
+      </label>
+      <label class="bg-slider-item" id="frostedCardAlphaWrap" for="frostedCardAlphaRange">
+        <span class="bg-slider-head"><span>磨砂面板不透明度</span><strong id="frostedCardAlphaVal">62%</strong></span>
+        <input type="range" id="frostedCardAlphaRange" min="36" max="90" step="2" value="62">
+      </label>
+      <label class="bg-slider-item" id="frostedPanelBlurWrap" for="frostedPanelBlurRange">
+        <span class="bg-slider-head"><span>磨砂面板模糊度</span><strong id="frostedPanelBlurVal">20 px</strong></span>
+        <input type="range" id="frostedPanelBlurRange" min="0" max="40" step="1" value="20">
+      </label>
+      <label class="bg-slider-item" id="simpleCardAlphaWrap" for="simpleCardAlphaRange" hidden>
+        <span class="bg-slider-head"><span>简洁面板不透明度</span><strong id="simpleCardAlphaVal">92%</strong></span>
+        <input type="range" id="simpleCardAlphaRange" min="20" max="100" step="2" value="92">
+      </label>
+      <div class="bg-pop-fit-row">
+        <span class="bg-pop-label">画面填充</span>
+        <div class="bg-fit-tabs" id="customBgFitTabs" role="group" aria-label="背景图片填充方式">
+          <button type="button" class="bg-fit-tab is-active" data-bg-fit="cover">铺满裁剪</button>
+          <button type="button" class="bg-fit-tab" data-bg-fit="contain">完整居中</button>
+        </div>
+      </div>
+    </div>
+  </section>
 
   <div class="toast" id="consoleToast" role="status" hidden></div>
   <noscript><div class="connection-alert">控制台需要启用 JavaScript 才能加载状态及保存设置。</div></noscript>
