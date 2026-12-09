@@ -282,6 +282,38 @@ export function buildMcpConsoleHtml() {
     });
   };
 
+  window.__catMcpReloadInPlace = function () {
+    return new Promise(function (resolve, reject) {
+      queue.push({
+        toolName: 'qq_cat_get_console_html',
+        args: {},
+        resolve: function (res) {
+          if (!res || res.ok === false || typeof res.html !== 'string' || res.html.indexOf('<!DOCTYPE html>') === -1) {
+            reject(new Error((res && res.error) || '未获取到新版控制台 HTML'));
+            return;
+          }
+          var html = res.html;
+          Promise.resolve().then(function () {
+            if (app && typeof app.close === 'function') {
+              return app.close();
+            }
+          }).catch(function () {}).finally(function () {
+            try {
+              document.open('text/html', 'replace');
+              document.write(html);
+              document.close();
+              resolve({ ok: true, version: res.version || '', uiHash: res.uiHash || '' });
+            } catch (writeErr) {
+              reject(writeErr);
+            }
+          });
+        },
+        reject: reject,
+      });
+      pumpQueue();
+    });
+  };
+
   window.__catMcpOpenExternalUrl = function (rawUrl) {
     var targetUrl = String(rawUrl || '').trim();
     if (!targetUrl) {
@@ -730,6 +762,33 @@ export function createConsoleMcpServer() {
     },
     async ({ path: reqPath, method, body }) => {
       const res = await forwardToLocalBridge({ reqPath, method, rawBody: body });
+      return {
+        content: [{ type: 'text', text: JSON.stringify(res) }],
+        structuredContent: res,
+      };
+    },
+  );
+
+  server.registerTool(
+    'qq_cat_get_console_html',
+    {
+      title: 'Get Latest Embedded Console HTML',
+      description: 'Internal app-only helper to fetch the latest compiled console HTML for in-place UI hot reload.',
+      inputSchema: z.object({}),
+      _meta: {
+        ui: {
+          visibility: ['app'],
+        },
+      },
+    },
+    async () => {
+      const html = buildMcpConsoleHtml();
+      const res = {
+        ok: true,
+        uiHash: getConsoleUiHash(),
+        version: getPluginVersion(),
+        html,
+      };
       return {
         content: [{ type: 'text', text: JSON.stringify(res) }],
         structuredContent: res,

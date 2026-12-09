@@ -10060,3 +10060,17 @@ test('semantic-aux 默认 local-hash 向量 + 即时测试表单覆盖 + no_inje
     try { fs.rmSync(tmpDir, { recursive: true, force: true, maxRetries: 5, retryDelay: 40 }); } catch {}
   }
 });
+
+test('mcp-console-app 原地重载新版界面：qq_cat_get_console_html 工具、__catMcpReloadInPlace 注入与 core.js 提示条按钮', () => {
+  const html = buildMcpConsoleHtml();
+  assert.match(html, /window\.__catMcpReloadInPlace\s*=\s*function/);
+  assert.match(html, /qq_cat_get_console_html/);
+
+  const appSrc = fs.readFileSync(path.join(process.cwd(), 'src', 'mcp-console-app.js'), 'utf8');
+  assert.match(appSrc, /'qq_cat_get_console_html'/);
+  assert.match(appSrc, /visibility:\s*\['app'\]/);
+
+  const coreSrc = fs.readFileSync(path.join(process.cwd(), 'public', 'views', 'core.js'), 'utf8');
+  assert.match(coreSrc, /id\s*=\s*'catUiReloadInPlaceBtn'/);
+  assert.match(coreSrc, /__catMcpReloadInPlace/);
+});
