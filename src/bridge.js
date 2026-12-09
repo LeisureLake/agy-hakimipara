@@ -4523,6 +4523,8 @@ async function main() {
   const sqliteMemory = createSqliteMemoryEngine({
     stateDir: STATE_DIR,
     affectionConfig: cfg.socialV2?.affection,
+    getOwnerQq: () => cfg.ownerQQ,
+    getMoodState: () => (typeof companionState !== 'undefined' ? companionState?.getState?.() : null),
     log,
   });
   globalThis.__sqliteMemoryClose = () => sqliteMemory.close();
@@ -11498,15 +11500,22 @@ async function main() {
               nickname: nick || uid,
               userId: uid,
               currentScore: det?.profile?.affinity ?? 0,
+              currentTrust: det?.profile?.trust ?? 0,
+              currentIntimacy: det?.profile?.intimacy ?? 0,
               currentStage: det?.profile?.affinityStage?.label || '正常',
               dialogueEvents: sliceEvents,
             });
-            if (Math.abs(Number(evalOut?.delta) || 0) >= 0.1) {
+            if (Math.abs(Number(evalOut?.delta) || 0) >= 0.1 || Math.abs(Number(evalOut?.trustDelta) || 0) >= 0.1 || Math.abs(Number(evalOut?.intimacyDelta) || 0) >= 0.1) {
               sqliteMemory.applyAffectionDelta({
                 groupId: gid,
                 userId: uid,
                 nickname: nick,
                 delta: evalOut.delta,
+                trustDelta: evalOut.trustDelta,
+                intimacyDelta: evalOut.intimacyDelta,
+                emotionTag: evalOut.emotionTag,
+                emotionLabel: evalOut.emotionLabel,
+                milestone: evalOut.milestone,
                 isFriendlyBanter: evalOut.isFriendlyBanter,
                 reason: evalOut.reason,
                 source: 'llm_bg',
@@ -12659,6 +12668,7 @@ async function main() {
   function scheduleReplyCheckV2(key) {
     if (cfg.socialV2?.enabled === false) return;
     if (socialV2.paused || currentMode !== 'reserved2') return;
+    if (resolveSessionWakeOverrideV2(key)?.preset === 'at_only') return;
     // 省流默认（preSleepWaitEnabled=false）或私聊会话下不挂 30 秒后的空检查唤醒：有人回复自然会触发新消息唤醒，避免没人回还空跑一轮大模型！
     if (cfg.socialV2?.wake?.preSleepWaitEnabled !== true || isPrivateSessionKey(key)) return;
     const rawCheckMs = Number(cfg.socialV2?.autoReplyCheckMs);
@@ -13429,7 +13439,7 @@ async function main() {
         : (sanitizeDisplayName(event.sender?.nickname || event.sender?.card) || '私聊');
       const allForwardIds = [...new Set([...extractForwardIds(event.message ?? []), ...quotedForwardIds])];
       appendSocialV2Message(key, sender, textContent, plainContent, quoteTargetIsSelf, isOwner, event.message_id ?? event.msg_id ?? null, mediaList, event.user_id ?? null, allForwardIds);
-      if (trpgCritEvent) {
+      if (trpgCritEvent && !(kind === 'group' && resolveSessionWakeOverrideV2(key)?.preset === 'at_only')) {
         const critSummary = `[骰娘刚播报结果] ${trpgCritEvent.publicReply}（玩家刚刚触发了大成功/大失败，你可以用自己的角色口吻简短吐槽或接茬一句）`;
         appendSocialV2Message(key, '系统', critSummary, critSummary, false, false, null, [], null, []);
         const critSt = getSocialV2State(key);
@@ -13451,15 +13461,16 @@ async function main() {
       }
       const st = getSocialV2State(key);
 
-      // 🔍 基米求真：主动召唤（基米求真/求真）与可选自动嗅探转发新闻/疑似谣言，统一由全局基米求真配置控制
+      // 🔍 基米求真：主动召唤（基米求真/求真）与可选自动嗅探转发新闻/疑似谣言，统一由全局基米求真配置控制（仅 @ 唤醒群禁用自动嗅探）
       const fcCfg = cfg.socialV2?.factCheck ?? {};
+      const isAtOnlyForFc = kind === 'group' && resolveSessionWakeOverrideV2(key)?.preset === 'at_only';
       const fcTrigger = detectFactCheckTrigger({
         plainContent,
         textContent,
         hasForward: allForwardIds.length > 0,
         hasMedia: mediaList.length > 0,
         sessionKey: key,
-        config: fcCfg,
+        config: isAtOnlyForFc ? { ...fcCfg, autoSniff: false } : fcCfg,
         now: Date.now(),
         lastAutoAt: factCheckAutoCooldown.get(key) || 0,
       });

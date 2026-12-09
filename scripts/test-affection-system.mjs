@@ -8,10 +8,18 @@ import {
   AFFECTION_STAGES,
   DEFAULT_AFFECTION_CONFIG,
   computeAffectionBarPercent,
+  computeAntiSpamMultiplier,
   computeDampedAffectionDelta,
+  computeInactivityDecay,
+  computeMoodMultiplier,
+  computeStreakBonus,
+  formatMultiDimAffectionPrompt,
   normalizeAffectionConfig,
+  resolveActiveEmotionImprint,
   resolveAffectionStage,
+  resolveCompositeRelationshipProfile,
   roundAffectionScore,
+  roundDimensionScore,
 } from '../src/affection-system.js';
 import { EventEmitter } from 'node:events';
 import { createSqliteMemoryEngine } from '../src/memory-sqlite.js';
@@ -327,4 +335,204 @@ test('executeAgyCliPrintTurn: Linux/无桌面端 agy-cli --print 单轮语义调
   assert.equal(spawned.length, 1);
   assert.equal(spawned[0].bin, '/usr/local/bin/agy');
   assert.ok(spawned[0].args.includes('--print=测试单轮画像整理'));
+});
+
+test('affection-system 3D: 复合关系姿态、心境乘数、防刷递减、连续天数、半衰期烙印与时间衰减', () => {
+  assert.equal(roundDimensionScore(120), 100);
+  assert.equal(roundDimensionScore(-5), 0);
+  assert.equal(resolveCompositeRelationshipProfile({ affinity: 82, trust: 72, intimacy: 68 }).label, '灵魂搭子');
+  assert.equal(resolveCompositeRelationshipProfile({ affinity: 82, trust: 20, intimacy: 30 }).label, '专属偏爱');
+  assert.equal(resolveCompositeRelationshipProfile({ affinity: 55, trust: 58, intimacy: 30 }).label, '信赖挚友');
+  assert.equal(resolveCompositeRelationshipProfile({ affinity: 42, trust: 15, intimacy: 20 }).label, '热闹损友');
+  assert.equal(resolveCompositeRelationshipProfile({ affinity: -10, trust: 45, intimacy: 10 }).label, '别扭疏离');
+  assert.equal(resolveCompositeRelationshipProfile({ affinity: -10, trust: 10, intimacy: 10 }).label, '戒备不喜');
+
+  // 心境乘数：低落时正向安慰 1.25x，好心情时负向缓冲 0.85x，常态 1x
+  assert.equal(computeMoodMultiplier({ rawDelta: 4, moodValence: -30 }).multiplier, 1.25);
+  assert.equal(computeMoodMultiplier({ rawDelta: -4, moodValence: 40 }).multiplier, 0.85);
+  assert.equal(computeMoodMultiplier({ rawDelta: 4, moodValence: 0 }).multiplier, 1);
+
+  // 同日刷屏递减：前4次全额，第5次 0.6x，第9次 0.3x
+  assert.equal(computeAntiSpamMultiplier({ rawDelta: 2, dailyPositiveCount: 3 }).multiplier, 1);
+  assert.equal(computeAntiSpamMultiplier({ rawDelta: 2, dailyPositiveCount: 4 }).multiplier, 0.6);
+  assert.equal(computeAntiSpamMultiplier({ rawDelta: 2, dailyPositiveCount: 8 }).multiplier, 0.3);
+
+  // 跨天连续陪伴奖励
+  assert.equal(computeStreakBonus({ streakDays: 3, isNewDay: false }), 0);
+  assert.equal(computeStreakBonus({ streakDays: 3, isNewDay: true }), 0.3);
+  assert.equal(computeStreakBonus({ streakDays: 7, isNewDay: true }), 0.6);
+  assert.equal(computeStreakBonus({ streakDays: 14, isNewDay: true }), 1.0);
+
+  // 时间衰减（超宽限期后温和衰减，信任度由上层保留永不衰减，已锁定不衰减）
+  const now = 1_760_000_000_000;
+  const withinGrace = computeInactivityDecay({
+    affinity: 50,
+    intimacy: 40,
+    lastInteractionAt: now - 5 * 24 * 3600_000,
+    nowMs: now,
+  });
+  assert.equal(withinGrace.decayed, false);
+
+  const after17d = computeInactivityDecay({
+    affinity: 50,
+    intimacy: 40,
+    lastInteractionAt: now - 17 * 24 * 3600_000,
+    nowMs: now,
+  });
+  assert.equal(after17d.decayed, true);
+  assert.ok(after17d.afterAffinity < 50 && after17d.afterAffinity >= 20);
+  assert.ok(after17d.afterIntimacy < 40);
+
+  const lockedNoDecay = computeInactivityDecay({
+    affinity: 50,
+    intimacy: 40,
+    lastInteractionAt: now - 30 * 24 * 3600_000,
+    nowMs: now,
+    locked: true,
+  });
+  assert.equal(lockedNoDecay.decayed, false);
+
+  // 半衰期情绪印记与多维 Prompt 组装
+  const impJson = JSON.stringify({ tag: 'warm', label: '深夜送来热奶茶很暖心', strength: 0.9, halfLifeHours: 24, createdAt: now });
+  assert.equal(resolveActiveEmotionImprint(impJson, now + 12 * 3600_000)?.label, '深夜送来热奶茶很暖心');
+  assert.equal(resolveActiveEmotionImprint(impJson, now + 96 * 3600_000), null);
+
+  const line = formatMultiDimAffectionPrompt({
+    affinity: 78,
+    trust: 68,
+    intimacy: 70,
+    imprint: impJson,
+    milestones: [{ text: '一起通宵修好线上故障', createdAt: now }],
+    streakDays: 5,
+    nowMs: now,
+  });
+  assert.match(line, /信任:68/);
+  assert.match(line, /亲密:70/);
+  assert.match(line, /连伴:5天/);
+  assert.match(line, /深夜送来热奶茶很暖心/);
+  assert.match(line, /一起通宵修好线上故障/);
+});
+
+test('memory-sqlite 3D & ownerQQ 合并：管理员私聊/群聊双向合并、非管理员严格隔离、情绪烙印与衰减', () => {
+  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'hakimi-aff-3d-'));
+  let ownerQq = '';
+  let currentMood = { valence: -30, arousal: 10 };
+  const mem = createSqliteMemoryEngine({
+    stateDir: tmpDir,
+    getOwnerQq: () => ownerQq,
+    getMoodState: () => currentMood,
+    affectionConfig: { ...DEFAULT_AFFECTION_CONFIG },
+  });
+  try {
+    const now = Date.now();
+    // 1) 先以普通身份分别在私聊与两个群建立不同分数，然后设置 ownerQq 并手动/热同步触发合并
+    mem.setMemberAffection({ groupId: 'private', userId: '999001', nickname: '管理员本尊', affinity: 62, trust: 70, intimacy: 55, note: '私聊备注', nowMs: now });
+    mem.setMemberAffection({ groupId: '1001', userId: '999001', nickname: '管理员本尊', affinity: 28, trust: 30, intimacy: 20, nowMs: now + 100 });
+    mem.setMemberAffection({ groupId: '1002', userId: '999001', nickname: '管理员本尊', affinity: 15, trust: 40, intimacy: 64, nowMs: now + 200 });
+
+    // 同时存在一位非管理员在两个群互动，绝不能串通
+    mem.setMemberAffection({ groupId: '1001', userId: '888002', nickname: '路人乙', affinity: 45, trust: 50, intimacy: 35, nowMs: now + 300 });
+    mem.setMemberAffection({ groupId: '1002', userId: '888002', nickname: '路人乙', affinity: 5, trust: 5, intimacy: 5, nowMs: now + 400 });
+
+    ownerQq = '999001';
+    const mergeRes = mem.mergeOwnerAffectionNow();
+    assert.equal(mergeRes.ok, true);
+    assert.equal(mergeRes.affinity, 62);
+    assert.equal(mergeRes.trust, 70);
+    assert.equal(mergeRes.intimacy, 64);
+
+    // 验证管理员私聊与所有群均已同步为 62 / 70 / 64，且带 isOwnerMerged
+    const detPriv = mem.getMemberDetail({ groupId: 'private', userId: '999001' });
+    const detG1 = mem.getMemberDetail({ groupId: '1001', userId: '999001' });
+    const detG2 = mem.getMemberDetail({ groupId: '1002', userId: '999001' });
+    assert.equal(detPriv.profile.affinity, 62);
+    assert.equal(detG1.profile.affinity, 62);
+    assert.equal(detG2.profile.affinity, 62);
+    assert.equal(detG1.profile.trust, 70);
+    assert.equal(detG2.profile.intimacy, 64);
+    assert.equal(detG1.profile.isOwnerMerged, true);
+
+    // 非管理员依然严格分群隔离
+    assert.equal(mem.getMemberDetail({ groupId: '1001', userId: '888002' }).profile.affinity, 45);
+    assert.equal(mem.getMemberDetail({ groupId: '1002', userId: '888002' }).profile.affinity, 5);
+    assert.equal(mem.getMemberDetail({ groupId: '1001', userId: '888002' }).profile.isOwnerMerged, false);
+
+    // 2) 在 1001 群触发一次带三维变化、情绪烙印和里程碑的评价（心情 valence=-30 -> 正向触发 1.25x），检查私聊与 1002 群同步
+    const dRes = mem.applyAffectionDelta({
+      groupId: '1001',
+      userId: '999001',
+      delta: 4,
+      trustDelta: 3,
+      intimacyDelta: 4,
+      emotionTag: 'touched',
+      emotionLabel: '低谷时一直耐心陪着',
+      milestone: '一起撑过最难的夜晚',
+      reason: '温柔陪伴',
+      nowMs: now + 1000,
+    });
+    assert.equal(dRes.ok, true);
+    assert.equal(dRes.appliedDelta, 4); // 4 * 1.25 (心境) * 0.8 (高位>=60升温平缓) = 4
+    assert.match(dRes.damperNote, /心情低落被暖到/);
+    assert.equal(dRes.afterScore, 66);
+    assert.equal(mem.getMemberDetail({ groupId: 'private', userId: '999001' }).profile.affinity, 66);
+    assert.equal(mem.getMemberDetail({ groupId: '1002', userId: '999001' }).profile.trust, 73);
+    assert.equal(mem.getMemberDetail({ groupId: '1002', userId: '999001' }).profile.intimacy, 68);
+    assert.equal(mem.getMemberDetail({ groupId: '1002', userId: '999001' }).profile.activeImprint?.label, '低谷时一直耐心陪着');
+    assert.ok(mem.getMemberDetail({ groupId: 'private', userId: '999001' }).profile.milestones.some((m) => m.text === '一起撑过最难的夜晚'));
+
+    // 3) 清除情绪烙印并同步到管理员全作用域
+    mem.setMemberAffection({ groupId: 'private', userId: '999001', clearImprint: true, nowMs: now + 2000 });
+    assert.equal(mem.getMemberDetail({ groupId: '1001', userId: '999001' }).profile.activeImprint, null);
+
+    // 4) 同日高频刷屏第 5 次正反馈应触发 0.6x 递减
+    currentMood = { valence: 0, arousal: 0 };
+    for (let i = 0; i < 3; i += 1) {
+      mem.applyAffectionDelta({ groupId: '1001', userId: '888002', delta: 2, reason: `正常夸夸#${i}`, nowMs: now + 3000 + i * 10 });
+    }
+    // 此前 888002 今日尚未正向加分，前面 3 次后 count=3；第 4 次仍 1.0x，第 5 次起触发 0.6x
+    const fourth = mem.applyAffectionDelta({ groupId: '1001', userId: '888002', delta: 2, reason: '第4次正反馈', nowMs: now + 3100 });
+    assert.equal(fourth.appliedDelta, 2);
+    const fifth = mem.applyAffectionDelta({ groupId: '1001', userId: '888002', delta: 2, reason: '第5次刷屏正反馈', nowMs: now + 3200 });
+    assert.equal(fifth.appliedDelta, 1.2);
+    assert.match(fifth.damperNote, /递减|平缓/);
+
+    // 5) 超过宽限期（20天后）普通人触发温柔衰减，信任度保留不掉
+    const trustBeforeDecay = mem.getMemberDetail({ groupId: '1001', userId: '888002' }).profile.trust;
+    const affBeforeDecay = mem.getMemberDetail({ groupId: '1001', userId: '888002' }).profile.affinity;
+    mem.recordEvent({
+      scope: 'group:1001',
+      groupId: '1001',
+      userId: '888002',
+      nickname: '路人乙',
+      text: '好久不见回来冒泡',
+      isSelf: false,
+      isDirectToBot: false,
+      ts: now + 20 * 24 * 3600_000,
+    });
+    const afterReturn = mem.getMemberDetail({ groupId: '1001', userId: '888002' }).profile;
+    assert.ok(afterReturn.affinity < affBeforeDecay);
+    assert.equal(afterReturn.trust, trustBeforeDecay);
+
+    // 6) Prompt 注入包含多维好感摘要
+    const promptBlock = mem.buildPromptInjection({ scope: 'group:1002', query: '晚安', speakerId: '999001' });
+    assert.match(promptBlock, /信任:73/);
+    assert.match(promptBlock, /亲密:68/);
+    assert.match(promptBlock, /一起撑过最难的夜晚/);
+
+    // 7) 额外校验 3D UI/路由接线完整性
+    const mcpSrc = fs.readFileSync(path.join(process.cwd(), 'src', 'mcp-onebot-safe.js'), 'utf8');
+    const htmlSrc = fs.readFileSync(path.join(process.cwd(), 'public', 'console.html'), 'utf8');
+    const memViewSrc = fs.readFileSync(path.join(process.cwd(), 'public', 'views', 'memory.js'), 'utf8');
+    const adminSrc = fs.readFileSync(path.join(process.cwd(), 'src', 'routes', 'console-admin.js'), 'utf8');
+    assert.match(mcpSrc, /affectionTrustDelta/);
+    assert.match(mcpSrc, /affectionIntimacyDelta/);
+    assert.match(htmlSrc, /affCfgMergeOwner/);
+    assert.match(htmlSrc, /affCfgMoodLink/);
+    assert.match(memViewSrc, /memEditTrustInput/);
+    assert.match(memViewSrc, /memClearImprintBtn/);
+    assert.match(adminSrc, /mergeOwnerAffectionNow/);
+  } finally {
+    mem.close();
+    try { fs.rmSync(tmpDir, { recursive: true, force: true, maxRetries: 5, retryDelay: 40 }); } catch {}
+  }
 });

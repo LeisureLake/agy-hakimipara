@@ -370,6 +370,9 @@ export function createMemoryV2Routes(ctx) {
       if (!cfg.socialV2 || typeof cfg.socialV2 !== 'object') cfg.socialV2 = {};
       cfg.socialV2.affection = next;
       sqliteMemory.setAffectionConfig?.(next);
+      if (next.mergeOwnerAffection !== false) {
+        try { sqliteMemory.mergeOwnerAffectionNow?.(); } catch {}
+      }
       log(`控制台：好感度系统参数已更新 (enabled=${next.enabled}, llm=${next.llmEvalEnabled}, damper>=${next.highDamperThreshold}×${next.highDamperMultiplier}, dailyMaxDrop=${next.dailyMaxDrop})`);
       sendJson({ ok: true, config: next });
       return true;
@@ -382,8 +385,11 @@ export function createMemoryV2Routes(ctx) {
         userId: String(body?.userId || '').trim(),
         nickname: String(body?.nickname || '').trim(),
         affinity: body?.affinity,
+        trust: body?.trust,
+        intimacy: body?.intimacy,
         locked: body?.locked,
         note: body?.note,
+        clearImprint: Boolean(body?.clearImprint),
         reason: body?.reason,
       });
       sendJson(res, res?.ok ? 200 : 400);
@@ -436,6 +442,8 @@ export function createMemoryV2Routes(ctx) {
           nickname: det?.profile?.nickname || userId,
           userId,
           currentScore: det?.profile?.affinity ?? 0,
+          currentTrust: det?.profile?.trust ?? 0,
+          currentIntimacy: det?.profile?.intimacy ?? 0,
           currentStage: det?.profile?.affinityStage?.label || '正常',
           dialogueEvents,
         });
@@ -444,6 +452,11 @@ export function createMemoryV2Routes(ctx) {
           userId,
           nickname: det?.profile?.nickname || '',
           delta: evalOut.delta,
+          trustDelta: evalOut.trustDelta,
+          intimacyDelta: evalOut.intimacyDelta,
+          emotionTag: evalOut.emotionTag,
+          emotionLabel: evalOut.emotionLabel,
+          milestone: evalOut.milestone,
           isFriendlyBanter: evalOut.isFriendlyBanter,
           reason: evalOut.reason,
           source: 'llm_webui',

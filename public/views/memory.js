@@ -765,8 +765,13 @@ function renderMemDetailPane(overrideProfile = null, fetchDetail = true, preserv
     const jokeRows = renderJokeRowsHtml(memUiState.draftJokes);
 
     const affScoreVal = Math.min(100, Math.max(-20, Math.round((Number(prof.affinity) || 0) * 10) / 10));
+    const affTrustVal = Math.min(100, Math.max(0, Math.round((Number(prof.trust) || 0) * 10) / 10));
+    const affIntimacyVal = Math.min(100, Math.max(0, Math.round((Number(prof.intimacy) || 0) * 10) / 10));
     const affStageObj = resolveAffectionStageUi(affScoreVal);
+    const affComp = prof.compositeProfile && prof.compositeProfile.label ? prof.compositeProfile : null;
     const affBarPct = computeAffBarPctUi(affScoreVal);
+    const affImprint = prof.activeImprint && prof.activeImprint.label ? prof.activeImprint : null;
+    const affMilestones = Array.isArray(prof.milestones) ? prof.milestones : [];
     const affLogRowsHtml = affectionLogs.length
       ? affectionLogs.slice(0, 6).map((lg) => {
         const sign = lg.appliedDelta > 0 ? '+' : '';
@@ -776,14 +781,20 @@ function renderMemDetailPane(overrideProfile = null, fetchDetail = true, preserv
           + `${dampBadge}${esc(lg.reason || lg.source)} <span class="meta">· ${formatMemTime(lg.createdAt)}</span></div>`;
       }).join('')
       : '<div class="meta">暂无好感度变动记录</div>';
+    const affMilestoneHtml = affMilestones.length
+      ? `<details style="margin-top:6px"><summary class="meta" style="cursor:pointer">🏁 关系里程碑 (${affMilestones.length})</summary><div style="margin-top:4px;display:flex;flex-direction:column;gap:3px">${affMilestones.slice().reverse().map((m) => `<div style="font-size:12px">• <b>${esc(m.text || '')}</b> <span class="meta">[${esc(m.stage || '')}] · ${formatMemTime(m.createdAt)}</span></div>`).join('')}</div></details>`
+      : '';
 
     const affectionControlHtml = `
       <div class="mem-sub-section" style="border:1px solid ${affStageObj.color}38;background:linear-gradient(135deg,${affStageObj.color}0d,transparent)">
         <div class="mem-card-head" style="flex-wrap:wrap;gap:8px">
           <div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap">
-            <strong>💗 六级好感度与关系态度</strong>
+            <strong>💗 三维好感度与关系态度</strong>
             <span id="memDetailAffBadge">${renderAffectionBadgeHtml(affScoreVal, Boolean(prof.affinityLocked), true)}</span>
-            <span class="meta" id="memDetailAffHint">${esc(affStageObj.hint)}</span>
+            ${affComp ? `<span class="mem-cat-pill" style="background:rgba(139,92,246,0.16);color:#a78bfa" title="${esc(affComp.hint || '')}">${affComp.icon || '✨'} ${esc(affComp.label)}</span>` : ''}
+            ${prof.isOwnerMerged ? '<span class="mem-cat-pill" style="background:rgba(245,158,11,0.16);color:#f59e0b" title="管理员私聊与所有群聊好感度已自动合并同步">👑 私聊/群聊合并</span>' : ''}
+            ${Number(prof.streakDays) >= 2 ? `<span class="mem-cat-pill" style="background:rgba(249,115,22,0.16);color:#fb923c">🔥 连续 ${Number(prof.streakDays)} 天</span>` : ''}
+            <span class="meta" id="memDetailAffHint">${esc(affComp?.hint || affStageObj.hint)}</span>
           </div>
           <div class="row" style="gap:6px;flex-wrap:wrap">
             <label class="meta" style="display:inline-flex;align-items:center;gap:4px;cursor:pointer;font-weight:600">
@@ -798,11 +809,15 @@ function renderMemDetailPane(overrideProfile = null, fetchDetail = true, preserv
           <input type="range" id="memEditAffSlider" min="-20" max="100" step="0.5" value="${affScoreVal}" style="flex:1;min-width:160px">
           <span class="meta" style="min-width:28px">100</span>
           <input type="number" id="memEditAffInput" min="-20" max="100" step="0.5" value="${affScoreVal}" style="width:76px">
+          <label class="meta" style="display:inline-flex;align-items:center;gap:4px">🛡️ 信任 <input type="number" id="memEditTrustInput" min="0" max="100" step="0.5" value="${affTrustVal}" style="width:64px"></label>
+          <label class="meta" style="display:inline-flex;align-items:center;gap:4px">💞 亲密 <input type="number" id="memEditIntimacyInput" min="0" max="100" step="0.5" value="${affIntimacyVal}" style="width:64px"></label>
           <input type="text" id="memEditAffNote" value="${esc(prof.affinityNote || '')}" placeholder="锁定/改分备注（可选）" style="width:160px">
         </div>
         <div style="height:6px;border-radius:999px;background:rgba(148,163,184,0.2);overflow:hidden;margin-top:6px">
           <div id="memDetailAffBarFill" style="height:100%;width:${affBarPct}%;background:${affStageObj.color};transition:width .25s ease,background .25s ease"></div>
         </div>
+        ${affImprint ? `<div class="row" style="gap:8px;align-items:center;margin-top:6px;flex-wrap:wrap"><span class="mem-cat-pill" style="background:rgba(236,72,153,0.14);color:#f472b6">🫧 情绪烙印：${esc(affImprint.label)}（强度 ${Math.round((Number(affImprint.strength) || 0) * 100)}%）</span><button type="button" class="small" id="memClearImprintBtn">🧹 清除烙印</button></div>` : ''}
+        ${affMilestoneHtml}
         <details style="margin-top:8px">
           <summary class="meta" style="cursor:pointer">查看最近好感度变动与阻尼记录 (${affectionLogs.length})</summary>
           <div style="margin-top:6px">${affLogRowsHtml}</div>
@@ -1106,6 +1121,8 @@ function renderMemDetailPane(overrideProfile = null, fetchDetail = true, preserv
       this.disabled = true;
       try {
         const score = Number(document.getElementById('memEditAffInput')?.value ?? prof.affinity);
+        const trustVal = Number(document.getElementById('memEditTrustInput')?.value ?? prof.trust ?? 0);
+        const intimacyVal = Number(document.getElementById('memEditIntimacyInput')?.value ?? prof.intimacy ?? 0);
         const locked = Boolean(document.getElementById('memEditAffLocked')?.checked);
         const note = document.getElementById('memEditAffNote')?.value?.trim() || '';
         const r = await api('/api/memory-v2/affection/set', 'POST', {
@@ -1113,15 +1130,37 @@ function renderMemDetailPane(overrideProfile = null, fetchDetail = true, preserv
           userId: prof.userId,
           nickname: prof.nickname,
           affinity: score,
+          trust: trustVal,
+          intimacy: intimacyVal,
           locked,
           note,
           reason: note || '画像页手动调整好感',
         });
         if (r?.ok) {
-          showConsoleToast(`💗 已更新好感度为 ${r.afterScore}【${r.stage?.label || ''}】${r.locked ? ' 🔒已锁定' : ''}`);
+          showConsoleToast(`💗 已更新好感度为 ${r.afterScore}（信任 ${r.trust ?? trustVal} / 亲密 ${r.intimacy ?? intimacyVal}）【${r.stage?.label || ''}】${r.locked ? ' 🔒已锁定' : ''}`);
           reloadMember();
         } else {
           showConsoleToast('❌ ' + (r?.error || '保存好感度失败'));
+        }
+      } finally {
+        this.disabled = false;
+      }
+    });
+    document.getElementById('memClearImprintBtn')?.addEventListener('click', async function () {
+      this.disabled = true;
+      try {
+        const r = await api('/api/memory-v2/affection/set', 'POST', {
+          groupId: prof.groupId,
+          userId: prof.userId,
+          nickname: prof.nickname,
+          clearImprint: true,
+          reason: '控制台手动清除情绪烙印',
+        });
+        if (r?.ok) {
+          showConsoleToast('🧹 已清除当前短时情绪烙印');
+          reloadMember();
+        } else {
+          showConsoleToast('❌ ' + (r?.error || '清除失败'));
         }
       } finally {
         this.disabled = false;
@@ -1339,6 +1378,7 @@ function renderMemMemberList() {
         </div>
         <div class="mem-member-badges" style="display:flex;align-items:center;gap:5px;flex-wrap:wrap;margin-top:4px">
           ${renderAffectionBadgeHtml(p.affinity, Boolean(p.affinityLocked), true)}
+          ${p.isOwnerMerged ? '<span class="mem-cat-pill" style="background:rgba(245,158,11,0.16);color:#f59e0b">👑 互通</span>' : ''}
           ${p.remark ? '<span class="mem-remark-badge">备注</span>' : ''}
           ${p.isFriend && !p.remark ? '<span class="mem-friend-badge">好友</span>' : ''}
           ${p.hasDm ? '<span class="mem-remark-badge">私聊</span>' : ''}
@@ -1685,11 +1725,18 @@ async function loadMemAffectionTab({ fillConfig = false } = {}) {
       setChk('affCfgLlmEval', ac.llmEvalEnabled !== false);
       setChk('affCfgInjectStyle', ac.injectPromptStyle !== false);
       setChk('affCfgAutoBg', ac.autoBackgroundEval === true);
+      setChk('affCfgMergeOwner', ac.mergeOwnerAffection !== false);
+      setChk('affCfgMoodLink', ac.moodLinkEnabled !== false);
+      setChk('affCfgAntiSpam', ac.antiSpamDiminish !== false);
+      setChk('affCfgDecayEnabled', ac.decayEnabled !== false);
       setVal('affCfgHighThreshold', ac.highDamperThreshold ?? 40);
       setVal('affCfgHighMultiplier', ac.highDamperMultiplier ?? 0.5);
       setVal('affCfgSpiralLimit', ac.negativeSpiralLimit ?? 2);
       setVal('affCfgDailyMaxDrop', ac.dailyMaxDrop ?? 12);
       setVal('affCfgWarmupCap', ac.passiveWarmupCap ?? 24);
+      setVal('affCfgDecayGraceDays', ac.decayGraceDays ?? 7);
+      setVal('affCfgDecayDailyRate', ac.decayDailyRate ?? 0.35);
+      setVal('affCfgDecayFloor', ac.decayFloor ?? 20);
       memAffConfigLoaded = true;
     }
 
@@ -1730,24 +1777,38 @@ async function loadMemAffectionTab({ fillConfig = false } = {}) {
         const title = memDisplayTitle(p);
         const scopeText = memScopeLabel(p);
         const score = Math.min(100, Math.max(-20, Math.round((Number(p.affinity) || 0) * 10) / 10));
+        const trustScore = Math.min(100, Math.max(0, Math.round((Number(p.trust) || 0) * 10) / 10));
+        const intimacyScore = Math.min(100, Math.max(0, Math.round((Number(p.intimacy) || 0) * 10) / 10));
+        const comp = p.compositeProfile && p.compositeProfile.label ? p.compositeProfile : null;
         const stObj = resolveAffectionStageUi(score);
         const barPct = computeAffBarPctUi(score);
         const rowId = `affRow_${idx}`;
+        const impTag = p.activeImprint && p.activeImprint.label
+          ? `<span class="mem-cat-pill" style="background:rgba(236,72,153,0.14);color:#f472b6">🫧 ${esc(p.activeImprint.label)}</span>`
+          : '';
         return `<tr data-aff-gid="${esc(p.groupId)}" data-aff-uid="${esc(p.userId)}" data-aff-nick="${esc(title)}" id="${rowId}">
           <td style="min-width:170px">
             <div style="display:flex;align-items:center;gap:8px">
               ${renderMemAvatarHtml(p.userId, title, false)}
               <div style="min-width:0">
-                <div style="font-weight:600">${esc(title)}</div>
-                <div class="meta">${esc(p.userId)} · ${esc(scopeText)}</div>
+                <div style="font-weight:600;display:flex;align-items:center;gap:4px;flex-wrap:wrap">${esc(title)}${p.isOwnerMerged ? '<span class="mem-cat-pill" style="background:rgba(245,158,11,0.16);color:#f59e0b">👑 合并互通</span>' : ''}</div>
+                <div class="meta">${esc(p.userId)} · ${esc(scopeText)}${Number(p.streakDays) >= 2 ? ` · 🔥${Number(p.streakDays)}天` : ''}</div>
+                ${impTag ? `<div style="margin-top:2px">${impTag}</div>` : ''}
               </div>
             </div>
           </td>
-          <td style="min-width:115px" data-aff-cell-badge>${renderAffectionBadgeHtml(score, Boolean(p.affinityLocked), true)}</td>
-          <td style="min-width:250px">
+          <td style="min-width:135px" data-aff-cell-badge>
+            <div>${renderAffectionBadgeHtml(score, Boolean(p.affinityLocked), true)}</div>
+            <div class="meta" style="margin-top:3px">${comp ? `${comp.icon || ''} ${esc(comp.label)} · ` : ''}信任 ${trustScore} · 亲密 ${intimacyScore}</div>
+          </td>
+          <td style="min-width:265px">
             <div style="display:flex;align-items:center;gap:6px">
-              <input type="range" min="-20" max="100" step="0.5" value="${score}" data-aff-slider style="flex:1;min-width:110px">
-              <input type="number" min="-20" max="100" step="0.5" value="${score}" data-aff-num style="width:68px">
+              <input type="range" min="-20" max="100" step="0.5" value="${score}" data-aff-slider style="flex:1;min-width:100px">
+              <input type="number" min="-20" max="100" step="0.5" value="${score}" data-aff-num style="width:66px">
+            </div>
+            <div style="display:flex;align-items:center;gap:6px;margin-top:4px;flex-wrap:wrap">
+              <label class="meta">信任 <input type="number" min="0" max="100" step="0.5" value="${trustScore}" data-aff-trust style="width:54px"></label>
+              <label class="meta">亲密 <input type="number" min="0" max="100" step="0.5" value="${intimacyScore}" data-aff-intimacy style="width:54px"></label>
             </div>
             <div style="height:5px;border-radius:999px;background:rgba(148,163,184,0.2);overflow:hidden;margin-top:4px">
               <div data-aff-bar style="height:100%;width:${barPct}%;background:${stObj.color}"></div>
@@ -1766,7 +1827,7 @@ async function loadMemAffectionTab({ fillConfig = false } = {}) {
           </td>
         </tr>`;
       }).join('');
-      wrap.innerHTML = `<table class="table"><thead><tr><th>成员 / 作用域</th><th>当前关系等级</th><th>好感度调整 (-20 ~ 100)</th><th>备注</th><th>锁定与操作</th></tr></thead><tbody>${rowsHtml}</tbody></table>`;
+      wrap.innerHTML = `<table class="table"><thead><tr><th>成员 / 作用域</th><th>三维关系画像</th><th>好感 / 信任 / 亲密调整</th><th>备注</th><th>锁定与操作</th></tr></thead><tbody>${rowsHtml}</tbody></table>`;
       bindAvatarFallbacks(wrap);
 
       wrap.querySelectorAll('tr[data-aff-uid]').forEach((tr) => {
@@ -1775,6 +1836,8 @@ async function loadMemAffectionTab({ fillConfig = false } = {}) {
         const nick = tr.dataset.affNick;
         const sl = tr.querySelector('[data-aff-slider]');
         const num = tr.querySelector('[data-aff-num]');
+        const trustInp = tr.querySelector('[data-aff-trust]');
+        const intInp = tr.querySelector('[data-aff-intimacy]');
         const noteInp = tr.querySelector('[data-aff-note]');
         const badgeCell = tr.querySelector('[data-aff-cell-badge]');
         const barEl = tr.querySelector('[data-aff-bar]');
@@ -1784,7 +1847,10 @@ async function loadMemAffectionTab({ fillConfig = false } = {}) {
           const s = Math.min(100, Math.max(-20, Math.round((Number(val) || 0) * 10) / 10));
           const st = resolveAffectionStageUi(s);
           const lockedNow = lockBtn?.dataset.locked === '1';
-          if (badgeCell) badgeCell.innerHTML = renderAffectionBadgeHtml(s, lockedNow, true);
+          if (badgeCell) {
+            const firstDiv = badgeCell.querySelector('div');
+            if (firstDiv) firstDiv.innerHTML = renderAffectionBadgeHtml(s, lockedNow, true);
+          }
           if (barEl) {
             barEl.style.width = `${computeAffBarPctUi(s)}%`;
             barEl.style.background = st.color;
@@ -1819,12 +1885,16 @@ async function loadMemAffectionTab({ fillConfig = false } = {}) {
           this.disabled = true;
           try {
             const scoreVal = Number(num?.value ?? 0);
+            const trustVal = Number(trustInp?.value ?? 0);
+            const intimacyVal = Number(intInp?.value ?? 0);
             const noteVal = noteInp?.value?.trim() || '';
             const resp = await api('/api/memory-v2/affection/set', 'POST', {
               groupId: gid,
               userId: uid,
               nickname: nick,
               affinity: scoreVal,
+              trust: trustVal,
+              intimacy: intimacyVal,
               note: noteVal,
               reason: noteVal || '好感度表格手动改分',
             });
@@ -1939,11 +2009,18 @@ document.getElementById('affCfgSaveBtn')?.addEventListener('click', async functi
       llmEvalEnabled: Boolean(document.getElementById('affCfgLlmEval')?.checked),
       injectPromptStyle: Boolean(document.getElementById('affCfgInjectStyle')?.checked),
       autoBackgroundEval: Boolean(document.getElementById('affCfgAutoBg')?.checked),
+      mergeOwnerAffection: Boolean(document.getElementById('affCfgMergeOwner')?.checked),
+      moodLinkEnabled: Boolean(document.getElementById('affCfgMoodLink')?.checked),
+      antiSpamDiminish: Boolean(document.getElementById('affCfgAntiSpam')?.checked),
+      decayEnabled: Boolean(document.getElementById('affCfgDecayEnabled')?.checked),
       highDamperThreshold: Number(document.getElementById('affCfgHighThreshold')?.value ?? 40),
       highDamperMultiplier: Number(document.getElementById('affCfgHighMultiplier')?.value ?? 0.5),
       negativeSpiralLimit: Number(document.getElementById('affCfgSpiralLimit')?.value ?? 2),
       dailyMaxDrop: Number(document.getElementById('affCfgDailyMaxDrop')?.value ?? 12),
       passiveWarmupCap: Number(document.getElementById('affCfgWarmupCap')?.value ?? 24),
+      decayGraceDays: Number(document.getElementById('affCfgDecayGraceDays')?.value ?? 7),
+      decayDailyRate: Number(document.getElementById('affCfgDecayDailyRate')?.value ?? 0.35),
+      decayFloor: Number(document.getElementById('affCfgDecayFloor')?.value ?? 20),
     };
     const r = await api('/api/memory-v2/affection/config', 'POST', body);
     if (r?.ok) {

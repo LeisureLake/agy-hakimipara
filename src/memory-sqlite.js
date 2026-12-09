@@ -23,12 +23,20 @@ import { SENSITIVE_RE } from './sensitive.js';
 import {
   AFFECTION_STAGES,
   DEFAULT_AFFECTION_CONFIG,
+  computeAntiSpamMultiplier,
   computeDampedAffectionDelta,
+  computeInactivityDecay,
+  computeMoodMultiplier,
+  computeStreakBonus,
   formatAffectionAttitudeLine,
+  formatMultiDimAffectionPrompt,
   getAffectionBeijingDate,
   normalizeAffectionConfig,
+  resolveActiveEmotionImprint,
+  resolveCompositeRelationshipProfile,
   resolveAffectionStage,
   roundAffectionScore,
+  roundDimensionScore,
 } from './affection-system.js';
 
 const TRIVIAL_NOISE_RE = /^(?:[哈啊哦嗯哼啧呃额呵嘿嘻呀哇草艹卧槽牛批6？?！!。.、,~～]+|好的|收到|行吧|可以|确实|谢谢|晚安|早安|哈哈+|111+|[\d\s\p{P}]+)$/iu;
@@ -484,12 +492,34 @@ function normalizeProfileGroupId(v) {
   return s.replace(/\D/g, '');
 }
 
-export function createSqliteMemoryEngine({ stateDir = '', affectionConfig = DEFAULT_AFFECTION_CONFIG, log = () => {} } = {}) {
+export function createSqliteMemoryEngine({
+  stateDir = '',
+  affectionConfig = DEFAULT_AFFECTION_CONFIG,
+  getOwnerQq = null,
+  getMoodState = null,
+  log = () => {},
+} = {}) {
   fs.mkdirSync(stateDir, { recursive: true });
   const dbPath = path.join(stateDir, 'memory-v2.sqlite');
   const db = new DatabaseSync(dbPath);
   let closed = false;
   let affCfg = normalizeAffectionConfig(affectionConfig);
+
+  function resolveOwnerQq() {
+    try {
+      const raw = typeof getOwnerQq === 'function' ? getOwnerQq() : getOwnerQq;
+      const clean = String(raw ?? '').trim().replace(/\D/g, '');
+      return /^\d{5,15}$/.test(clean) ? clean : '';
+    } catch {
+      return '';
+    }
+  }
+
+  function isMergedOwner(uid) {
+    if (affCfg.mergeOwnerAffection === false) return false;
+    const owner = resolveOwnerQq();
+    return Boolean(owner && String(uid || '').trim() === owner);
+  }
 
   function getAffectionConfig() {
     return { ...affCfg };
@@ -720,6 +750,12 @@ export function createSqliteMemoryEngine({ stateDir = '', affectionConfig = DEFA
     ['affinity_locked', 'INTEGER NOT NULL DEFAULT 0'],
     ['affinity_note', "TEXT NOT NULL DEFAULT ''"],
     ['affinity_updated_at', 'INTEGER NOT NULL DEFAULT 0'],
+    ['trust', 'REAL NOT NULL DEFAULT 0'],
+    ['intimacy', 'REAL NOT NULL DEFAULT 0'],
+    ['streak_days', 'INTEGER NOT NULL DEFAULT 0'],
+    ['last_interaction_date', "TEXT NOT NULL DEFAULT ''"],
+    ['emotion_imprint_json', "TEXT NOT NULL DEFAULT '{}'"],
+    ['milestones_json', "TEXT NOT NULL DEFAULT '[]'"],
   ]);
 
   db.exec(`
@@ -767,6 +803,113 @@ export function createSqliteMemoryEngine({ stateDir = '', affectionConfig = DEFA
     } catch {
       return [];
     }
+  }
+
+  function safeParseJsonObj(raw) {
+    try {
+      const parsed = JSON.parse(raw || '{}');
+      return parsed && typeof parsed === 'object' && !Array.isArray(parsed) ? parsed : {};
+    } catch {
+      return {};
+    }
+  }
+
+  function syncOwnerAffectionRows(uid, snapshot = {}) {
+    if (closed || !isMergedOwner(uid)) return 0;
+    const cleanUid = String(uid).trim();
+    const rows = db.prepare(`SELECT group_id FROM member_profiles WHERE user_id = ?`).all(cleanUid);
+    if (!rows.length) return 0;
+    const aff = roundAffectionScore(snapshot.affinity ?? 0);
+    const tru = roundDimensionScore(snapshot.trust ?? 0);
+    const intm = roundDimensionScore(snapshot.intimacy ?? 0);
+    const locked = snapshot.affinity_locked ? 1 : 0;
+    const note = String(snapshot.affinity_note || '').slice(0, 120);
+    const updatedAt = Number(snapshot.affinity_updated_at) || 0;
+    const streakDays = Math.max(0, Math.round(Number(snapshot.streak_days) || 0));
+    const lastDate = String(snapshot.last_interaction_date || '').slice(0, 16);
+    const impJson = typeof snapshot.emotion_imprint_json === 'string'
+      ? snapshot.emotion_imprint_json
+      : JSON.stringify(snapshot.emotion_imprint_json || {});
+    const msJson = typeof snapshot.milestones_json === 'string'
+      ? snapshot.milestones_json
+      : JSON.stringify(Array.isArray(snapshot.milestones_json) ? snapshot.milestones_json : []);
+    const res = db.prepare(`
+      UPDATE member_profiles SET
+        affinity = ?,
+        trust = ?,
+        intimacy = ?,
+        affinity_locked = ?,
+        affinity_note = ?,
+        affinity_updated_at = ?,
+        streak_days = ?,
+        last_interaction_date = ?,
+        emotion_imprint_json = ?,
+        milestones_json = ?
+      WHERE user_id = ?
+    `).run(aff, tru, intm, locked, note, updatedAt, streakDays, lastDate, impJson, msJson, cleanUid);
+    return Number(res.changes) || 0;
+  }
+
+  function mergeOwnerAffectionNow() {
+    if (closed || affCfg.mergeOwnerAffection === false) return { ok: true, mergedCount: 0 };
+    const owner = resolveOwnerQq();
+    if (!owner) return { ok: true, mergedCount: 0 };
+    const rows = db.prepare(`SELECT * FROM member_profiles WHERE user_id = ?`).all(owner);
+    if (rows.length <= 1) return { ok: true, mergedCount: 0 };
+
+    const lockedRows = rows.filter((r) => Boolean(r.affinity_locked));
+    const authRow = lockedRows.length > 0
+      ? lockedRows.sort((a, b) => (Number(b.affinity_updated_at) || 0) - (Number(a.affinity_updated_at) || 0))[0]
+      : null;
+
+    const bestAff = authRow
+      ? roundAffectionScore(authRow.affinity)
+      : Math.max(...rows.map((r) => roundAffectionScore(r.affinity)));
+    const bestTrust = Math.max(...rows.map((r) => roundDimensionScore(r.trust)));
+    const bestIntimacy = Math.max(...rows.map((r) => roundDimensionScore(r.intimacy)));
+    const bestStreak = Math.max(...rows.map((r) => Number(r.streak_days) || 0));
+    const dates = rows.map((r) => String(r.last_interaction_date || '')).filter(Boolean).sort();
+    const bestDate = dates.length > 0 ? dates[dates.length - 1] : '';
+    const latestAffTs = Math.max(...rows.map((r) => Number(r.affinity_updated_at) || 0));
+    const bestNote = authRow
+      ? String(authRow.affinity_note || '')
+      : (rows.find((r) => String(r.affinity_note || '').trim())?.affinity_note || '');
+
+    let latestImp = {};
+    let latestImpAt = 0;
+    for (const r of rows) {
+      const imp = safeParseJsonObj(r.emotion_imprint_json);
+      if (imp?.label && (Number(imp.createdAt) || 0) >= latestImpAt) {
+        latestImp = imp;
+        latestImpAt = Number(imp.createdAt) || 0;
+      }
+    }
+
+    const msMap = new Map();
+    for (const r of rows) {
+      for (const m of safeParseJsonArray(r.milestones_json, 24)) {
+        if (!m || !m.text) continue;
+        const k = `${String(m.text).slice(0, 24)}:${Math.floor((Number(m.createdAt) || 0) / 60000)}`;
+        if (!msMap.has(k)) msMap.set(k, m);
+      }
+    }
+    const mergedMilestones = [...msMap.values()]
+      .sort((a, b) => (Number(a.createdAt) || 0) - (Number(b.createdAt) || 0))
+      .slice(-12);
+
+    const changed = syncOwnerAffectionRows(owner, {
+      affinity: bestAff,
+      trust: bestTrust,
+      intimacy: bestIntimacy,
+      affinity_locked: Boolean(authRow),
+      affinity_note: bestNote,
+      affinity_updated_at: latestAffTs,
+      streak_days: bestStreak,
+      last_interaction_date: bestDate,
+      emotion_imprint_json: JSON.stringify(latestImp),
+      milestones_json: JSON.stringify(mergedMilestones),
+    });
+    return { ok: true, mergedCount: changed, affinity: bestAff, trust: bestTrust, intimacy: bestIntimacy };
   }
 
   function writeAudit(action, targetType, scope = '', targetId = '', detail = '', nowMs = Date.now()) {
@@ -1090,10 +1233,93 @@ export function createSqliteMemoryEngine({ stateDir = '', affectionConfig = DEFA
     try {
       stmtInsertEvent.run(sc, profileGid, uid, cleanName, cleanText, isSelf ? 1 : 0, now);
       if (!isSelf && profileGid && uid) {
+        const mergedOwner = isMergedOwner(uid);
+        const curRow = db.prepare(`SELECT * FROM member_profiles WHERE group_id = ? AND user_id = ?`).get(profileGid, uid)
+          || (mergedOwner ? db.prepare(`SELECT * FROM member_profiles WHERE user_id = ? ORDER BY affinity DESC, updated_at DESC LIMIT 1`).get(uid) : null);
+
+        // 1. 长期未互动温和衰减（仅未锁定且启用时触发，信任度永不衰减）
+        if (curRow && affCfg.enabled && !curRow.affinity_locked) {
+          const dec = computeInactivityDecay({
+            affinity: curRow.affinity,
+            intimacy: curRow.intimacy,
+            lastInteractionAt: Number(curRow.last_seen_at) || 0,
+            nowMs: now,
+            locked: false,
+            config: affCfg,
+          });
+          if (dec.decayed) {
+            db.prepare(`UPDATE member_profiles SET affinity = ?, intimacy = ? WHERE group_id = ? AND user_id = ?`)
+              .run(dec.afterAffinity, dec.afterIntimacy, curRow.group_id, uid);
+            curRow.affinity = dec.afterAffinity;
+            curRow.intimacy = dec.afterIntimacy;
+            if (mergedOwner) syncOwnerAffectionRows(uid, curRow);
+            const stDec = resolveAffectionStage(dec.afterAffinity);
+            insertAffectionLog({
+              scope: sc,
+              groupId: profileGid,
+              userId: uid,
+              nickname: cleanName || uid,
+              source: 'decay',
+              rawDelta: dec.affinityDelta,
+              appliedDelta: dec.affinityDelta,
+              beforeScore: roundAffectionScore((dec.afterAffinity || 0) - (dec.affinityDelta || 0)),
+              afterScore: dec.afterAffinity,
+              stageKey: stDec.key,
+              stageLabel: stDec.label,
+              damped: false,
+              damperNote: `久未互动回落(${dec.inactiveDays}天)`,
+              reason: `超过 ${affCfg.decayGraceDays} 天未互动温和衰减`,
+              nowMs: now,
+            });
+          }
+        }
+
         const interDelta = isDirectToBot ? 1 : 0;
         const affDelta = isDirectToBot ? 3 : 1;
         const warmCap = affCfg.enabled ? affCfg.passiveWarmupCap : 0;
         stmtUpsertActivity.run(profileGid, uid, cleanName, interDelta, warmCap, affDelta, now, now, warmCap, warmCap, warmCap);
+
+        // 2. 跨天连续陪伴天数 + 亲密度被动滋养（受 passiveWarmupCap 封顶与锁定保护）
+        const updatedCur = db.prepare(`SELECT * FROM member_profiles WHERE group_id = ? AND user_id = ?`).get(profileGid, uid);
+        if (updatedCur) {
+          const todayDate = getAffectionBeijingDate(now);
+          const prevDate = String(curRow?.last_interaction_date || updatedCur.last_interaction_date || '');
+          const yesterdayDate = getAffectionBeijingDate(now - 24 * 3600_000);
+          const isNewDay = Boolean(todayDate && prevDate !== todayDate);
+          let nextStreak = Math.max(1, Number(curRow?.streak_days ?? updatedCur.streak_days) || 0);
+          if (isNewDay) {
+            nextStreak = prevDate === yesterdayDate ? nextStreak + 1 : 1;
+          }
+          const streakBonus = affCfg.enabled && !updatedCur.affinity_locked
+            ? computeStreakBonus({ streakDays: nextStreak, isNewDay })
+            : 0;
+          const meaningfulMsg = !TRIVIAL_NOISE_RE.test(cleanText) && cleanText.length >= 6;
+          let nextIntimacy = roundDimensionScore(curRow?.intimacy ?? updatedCur.intimacy ?? 0);
+          if (affCfg.enabled && !updatedCur.affinity_locked) {
+            const intGain = streakBonus + (meaningfulMsg && nextIntimacy < warmCap ? (isDirectToBot ? 0.5 : 0.2) : 0);
+            if (intGain > 0) {
+              const intCap = Math.max(nextIntimacy, warmCap + (streakBonus > 0 ? 15 : 0));
+              nextIntimacy = roundDimensionScore(Math.min(100, Math.min(intCap, nextIntimacy + intGain)));
+            }
+          }
+          const finalAff = mergedOwner && curRow && !updatedCur.affinity_locked
+            ? roundAffectionScore(Math.min(Math.max(roundAffectionScore(curRow.affinity), warmCap), roundAffectionScore(curRow.affinity) + (roundAffectionScore(curRow.affinity) < warmCap ? affDelta : 0)))
+            : roundAffectionScore(updatedCur.affinity);
+          const effectiveAff = mergedOwner && curRow
+            ? (curRow.affinity_locked ? roundAffectionScore(curRow.affinity) : Math.max(roundAffectionScore(updatedCur.affinity), finalAff))
+            : roundAffectionScore(updatedCur.affinity);
+
+          db.prepare(`
+            UPDATE member_profiles
+            SET affinity = ?, intimacy = ?, streak_days = ?, last_interaction_date = ?
+            WHERE group_id = ? AND user_id = ?
+          `).run(effectiveAff, nextIntimacy, nextStreak, todayDate, profileGid, uid);
+
+          if (mergedOwner) {
+            const freshRow = db.prepare(`SELECT * FROM member_profiles WHERE group_id = ? AND user_id = ?`).get(profileGid, uid);
+            if (freshRow) syncOwnerAffectionRows(uid, freshRow);
+          }
+        }
       }
     } catch (err) {
       log(`[memory-sqlite] 写入 L0 事件失败: ${err?.message ?? err}`);
@@ -1550,10 +1776,21 @@ export function createSqliteMemoryEngine({ stateDir = '', affectionConfig = DEFA
         msgCount: r.msg_count,
         interactionCount: r.interaction_count,
         affinity: roundAffectionScore(r.affinity),
+        trust: roundDimensionScore(r.trust),
+        intimacy: roundDimensionScore(r.intimacy),
         affinityLocked: Boolean(r.affinity_locked),
         affinityNote: r.affinity_note || '',
         affinityUpdatedAt: Number(r.affinity_updated_at) || 0,
         affinityStage: resolveAffectionStage(r.affinity),
+        compositeProfile: resolveCompositeRelationshipProfile({
+          affinity: r.affinity,
+          trust: r.trust,
+          intimacy: r.intimacy,
+        }),
+        streakDays: Number(r.streak_days) || 0,
+        activeImprint: resolveActiveEmotionImprint(r.emotion_imprint_json),
+        milestones: safeParseJsonArray(r.milestones_json, 12),
+        isOwnerMerged: isMergedOwner(r.user_id),
         lastSeenAt: r.last_seen_at,
         updatedAt: r.updated_at,
       };
@@ -1678,7 +1915,7 @@ export function createSqliteMemoryEngine({ stateDir = '', affectionConfig = DEFA
     const uid = rawUid.startsWith('name:') ? rawUid : rawUid.replace(/\D/g, '');
     const clauses = [];
     const params = [];
-    if (gid) {
+    if (gid && !(uid && isMergedOwner(uid))) {
       clauses.push('group_id = ?');
       params.push(gid);
     }
@@ -1718,8 +1955,11 @@ export function createSqliteMemoryEngine({ stateDir = '', affectionConfig = DEFA
     userId = '',
     nickname = '',
     affinity = undefined,
+    trust = undefined,
+    intimacy = undefined,
     locked = undefined,
     note = undefined,
+    clearImprint = false,
     reason = '控制台手动修改',
     nowMs = Date.now(),
   } = {}) {
@@ -1731,6 +1971,12 @@ export function createSqliteMemoryEngine({ stateDir = '', affectionConfig = DEFA
     const afterScore = affinity !== undefined && affinity !== null && affinity !== ''
       ? roundAffectionScore(affinity)
       : beforeScore;
+    const afterTrust = trust !== undefined && trust !== null && trust !== ''
+      ? roundDimensionScore(trust)
+      : roundDimensionScore(cur?.trust ?? 0);
+    const afterIntimacy = intimacy !== undefined && intimacy !== null && intimacy !== ''
+      ? roundDimensionScore(intimacy)
+      : roundDimensionScore(cur?.intimacy ?? 0);
     const nextLocked = locked !== undefined ? Boolean(locked) : Boolean(cur?.affinity_locked);
     const nextNote = note !== undefined ? String(note || '').trim().slice(0, 120) : String(cur?.affinity_note || '');
 
@@ -1743,11 +1989,20 @@ export function createSqliteMemoryEngine({ stateDir = '', affectionConfig = DEFA
       affinityNote: nextNote,
       nowMs,
     });
+    const nextImpJson = clearImprint ? '{}' : String(cur?.emotion_imprint_json || '{}');
+    db.prepare(`UPDATE member_profiles SET trust = ?, intimacy = ?, emotion_imprint_json = ? WHERE group_id = ? AND user_id = ?`)
+      .run(afterTrust, afterIntimacy, nextImpJson, gid, uid);
+    if (isMergedOwner(uid)) {
+      const syncedRow = db.prepare(`SELECT * FROM member_profiles WHERE group_id = ? AND user_id = ?`).get(gid, uid);
+      if (syncedRow) syncOwnerAffectionRows(uid, syncedRow);
+    }
 
     const stage = resolveAffectionStage(afterScore);
     const scope = gid === 'private' ? `private:${uid}` : `group:${gid}`;
     const delta = Math.round((afterScore - beforeScore) * 10) / 10;
-    const logSource = affinity !== undefined ? 'manual' : (nextLocked ? 'lock' : 'unlock');
+    const logSource = (affinity !== undefined || trust !== undefined || intimacy !== undefined)
+      ? 'manual'
+      : (clearImprint ? 'manual' : (nextLocked ? 'lock' : 'unlock'));
     insertAffectionLog({
       scope,
       groupId: gid,
@@ -1761,7 +2016,7 @@ export function createSqliteMemoryEngine({ stateDir = '', affectionConfig = DEFA
       stageKey: stage.key,
       stageLabel: stage.label,
       damped: false,
-      damperNote: nextLocked ? '🔒条目已锁定' : (locked === false ? '🔓已解除锁定' : ''),
+      damperNote: nextLocked ? '🔒条目已锁定' : (locked === false ? '🔓已解除锁定' : (clearImprint ? '✨已清除情绪印记' : '')),
       reason: String(reason || (nextLocked ? '管理员锁定好感度' : '管理员手动设置')).slice(0, 120),
       nowMs,
     });
@@ -1770,7 +2025,7 @@ export function createSqliteMemoryEngine({ stateDir = '', affectionConfig = DEFA
       'profile',
       scope,
       uid,
-      `手动设置 ${target.nickname}: ${beforeScore} -> ${afterScore} [${stage.label}]${nextLocked ? ' 🔒锁定' : ''}`,
+      `手动设置 ${target.nickname}: 好感 ${beforeScore} -> ${afterScore}, 信任 ${afterTrust}, 亲密 ${afterIntimacy} [${stage.label}]${nextLocked ? ' 🔒锁定' : ''}`,
       nowMs,
     );
     return {
@@ -1780,21 +2035,31 @@ export function createSqliteMemoryEngine({ stateDir = '', affectionConfig = DEFA
       nickname: target.nickname,
       beforeScore,
       afterScore,
+      trust: afterTrust,
+      intimacy: afterIntimacy,
       appliedDelta: delta,
       locked: nextLocked,
       note: nextNote,
       stage,
+      compositeProfile: resolveCompositeRelationshipProfile({ affinity: afterScore, trust: afterTrust, intimacy: afterIntimacy }),
+      isOwnerMerged: isMergedOwner(uid),
     };
   }
 
   /**
-   * 动态应用好感度加减（自动执行锁定拦截 + 高好感阻尼防崩 + 熟人斗嘴免伤 + 同日负面螺旋阻尼 + 单日上限保护）。
+   * 动态应用多维好感度加减（心情效价联动 + 同日防刷边际递减 + 高好感阻尼防崩 + 熟人斗嘴免伤 + 里程碑与情绪印记沉淀 + ownerQQ 同步）。
    */
   function applyAffectionDelta({
     groupId = '',
     userId = '',
     nickname = '',
     delta = 0,
+    trustDelta = undefined,
+    intimacyDelta = undefined,
+    emotionTag = '',
+    emotionLabel = '',
+    emotionHalfLifeHours = 24,
+    milestone = '',
     reason = '',
     source = 'llm',
     isFriendlyBanter = false,
@@ -1808,10 +2073,16 @@ export function createSqliteMemoryEngine({ stateDir = '', affectionConfig = DEFA
     const target = resolveTargetMember({ groupId, userId, nickname });
     if (!target) return { ok: false, error: 'target_not_found' };
     const { gid, uid, cur } = target;
-    const curScore = roundAffectionScore(cur?.affinity ?? 0);
+    const mergedOwner = isMergedOwner(uid);
+    const authCur = cur || (mergedOwner
+      ? db.prepare(`SELECT * FROM member_profiles WHERE user_id = ? ORDER BY affinity_locked DESC, affinity DESC, updated_at DESC LIMIT 1`).get(uid)
+      : null);
+    const curScore = roundAffectionScore(authCur?.affinity ?? 0);
+    const curTrust = roundDimensionScore(authCur?.trust ?? 0);
+    const curIntimacy = roundDimensionScore(authCur?.intimacy ?? 0);
     const curStage = resolveAffectionStage(curScore);
 
-    if (cur?.affinity_locked) {
+    if (authCur?.affinity_locked) {
       return {
         ok: false,
         skipped: true,
@@ -1822,6 +2093,8 @@ export function createSqliteMemoryEngine({ stateDir = '', affectionConfig = DEFA
         nickname: target.nickname,
         beforeScore: curScore,
         afterScore: curScore,
+        trust: curTrust,
+        intimacy: curIntimacy,
         appliedDelta: 0,
         stage: curStage,
       };
@@ -1831,17 +2104,79 @@ export function createSqliteMemoryEngine({ stateDir = '', affectionConfig = DEFA
     const negRow = db.prepare(`
       SELECT COUNT(*) AS cnt, COALESCE(SUM(ABS(applied_delta)), 0) AS dropSum
       FROM member_affection_logs
-      WHERE user_id = ? AND date_str = ? AND applied_delta < 0 AND source NOT IN ('manual', 'lock', 'unlock')
+      WHERE user_id = ? AND date_str = ? AND applied_delta < 0 AND source NOT IN ('manual', 'lock', 'unlock', 'decay')
     `).get(uid, dateStr);
+    const posRow = db.prepare(`
+      SELECT COUNT(*) AS cnt
+      FROM member_affection_logs
+      WHERE user_id = ? AND date_str = ? AND applied_delta > 0 AND source NOT IN ('manual', 'lock', 'unlock', 'decay')
+    `).get(uid, dateStr);
+
+    const moodValence = (() => {
+      try { return Number(getMoodState?.()?.valence) || 0; } catch { return 0; }
+    })();
+    const moodAdj = computeMoodMultiplier({ rawDelta: delta, moodValence, enabled: affCfg.moodLinkEnabled });
+    const spamAdj = computeAntiSpamMultiplier({ rawDelta: delta, dailyPositiveCount: Number(posRow?.cnt) || 0, enabled: affCfg.antiSpamDiminish });
+    const effectiveRaw = Number(delta) * moodAdj.multiplier * spamAdj.multiplier;
 
     const calc = computeDampedAffectionDelta({
       currentScore: curScore,
-      rawDelta: delta,
+      rawDelta: effectiveRaw,
       config: affCfg,
       dailyNegativeCount: Number(negRow?.cnt) || 0,
       dailyNegativeDropUsed: Number(negRow?.dropSum) || 0,
       isFriendlyBanter: Boolean(isFriendlyBanter),
     });
+    const rawDisplay = Math.round((Number(delta) || 0) * 10) / 10;
+    if (moodAdj.note) calc.damperNotes.unshift(moodAdj.note);
+    if (spamAdj.note) calc.damperNotes.unshift(spamAdj.note);
+
+    // 同步计算信任度与亲密度变动
+    const rawTrustD = trustDelta !== undefined && trustDelta !== null && Number.isFinite(Number(trustDelta))
+      ? Math.max(-6, Math.min(5, Number(trustDelta)))
+      : (calc.appliedDelta >= 2 ? 0.5 : (calc.appliedDelta <= -3 && !isFriendlyBanter ? -0.8 : 0));
+    const effTrustD = rawTrustD > 0 ? rawTrustD * spamAdj.multiplier : rawTrustD;
+    const afterTrust = roundDimensionScore(curTrust + effTrustD);
+
+    const rawIntD = intimacyDelta !== undefined && intimacyDelta !== null && Number.isFinite(Number(intimacyDelta))
+      ? Math.max(-5, Math.min(5, Number(intimacyDelta)))
+      : (calc.appliedDelta > 0 ? Math.min(1.5, calc.appliedDelta * 0.4) : 0);
+    const effIntD = rawIntD > 0 ? rawIntD * spamAdj.multiplier : rawIntD;
+    const afterIntimacy = roundDimensionScore(curIntimacy + effIntD);
+
+    // 短期情绪印记 & 关系里程碑
+    const cleanReason = String(reason || '').replace(/[\u0000-\u001f]+/g, ' ').trim().slice(0, 120);
+    const cleanImpLabel = String(emotionLabel || '').replace(/[\u0000-\u001f]+/g, ' ').trim().slice(0, 24);
+    let nextImpJson = String(authCur?.emotion_imprint_json || '{}');
+    if (cleanImpLabel || Math.abs(calc.appliedDelta) >= 2) {
+      const impTag = String(emotionTag || (calc.appliedDelta >= 0 ? 'happy' : 'annoyed')).slice(0, 16);
+      const fallbackLabel = calc.appliedDelta >= 2
+        ? (cleanReason.slice(0, 18) || '近期互动很暖心')
+        : (cleanReason.slice(0, 18) || '对近期态度有点在意');
+      nextImpJson = JSON.stringify({
+        tag: impTag,
+        label: cleanImpLabel || fallbackLabel,
+        strength: Math.min(1, Math.max(0.5, Math.abs(calc.appliedDelta) / 4)),
+        halfLifeHours: Math.max(1, Math.min(168, Number(emotionHalfLifeHours) || 24)),
+        createdAt: nowMs,
+      });
+    }
+
+    const prevMilestones = safeParseJsonArray(authCur?.milestones_json, 12);
+    const cleanMsText = String(milestone || '').replace(/[\u0000-\u001f]+/g, ' ').trim().slice(0, 32);
+    const autoMsText = cleanMsText
+      || ((calc.stageChanged && calc.appliedDelta > 0) ? `关系升至「${calc.afterStage.label}」${cleanReason ? `：${cleanReason.slice(0, 18)}` : ''}` : '')
+      || (Math.abs(calc.appliedDelta) >= 3 && cleanReason ? cleanReason.slice(0, 28) : '');
+    let nextMsJson = JSON.stringify(prevMilestones);
+    if (autoMsText && !prevMilestones.some((m) => m?.text === autoMsText)) {
+      const updatedMs = [...prevMilestones, {
+        text: autoMsText,
+        delta: calc.appliedDelta,
+        stage: calc.afterStage.label,
+        createdAt: nowMs,
+      }].slice(-12);
+      nextMsJson = JSON.stringify(updatedMs);
+    }
 
     if (!cur) {
       upsertProfile({
@@ -1851,37 +2186,55 @@ export function createSqliteMemoryEngine({ stateDir = '', affectionConfig = DEFA
         affinity: calc.afterScore,
         nowMs,
       });
-    } else if (Math.abs(calc.appliedDelta) >= 0.05) {
+    }
+    if (!cur || Math.abs(calc.appliedDelta) >= 0.05 || afterTrust !== curTrust || afterIntimacy !== curIntimacy || cleanImpLabel || autoMsText) {
       db.prepare(`
         UPDATE member_profiles
-        SET affinity = ?, affinity_updated_at = ?, nickname = CASE WHEN ? <> '' THEN ? ELSE nickname END, updated_at = ?
+        SET affinity = ?, trust = ?, intimacy = ?, emotion_imprint_json = ?, milestones_json = ?,
+            affinity_updated_at = ?, nickname = CASE WHEN ? <> '' THEN ? ELSE nickname END, updated_at = ?
         WHERE group_id = ? AND user_id = ?
-      `).run(calc.afterScore, nowMs, target.nickname, target.nickname, nowMs, gid, uid);
+      `).run(
+        calc.afterScore,
+        afterTrust,
+        afterIntimacy,
+        nextImpJson,
+        nextMsJson,
+        nowMs,
+        target.nickname,
+        target.nickname,
+        nowMs,
+        gid,
+        uid,
+      );
+      if (mergedOwner) {
+        const latestRow = db.prepare(`SELECT * FROM member_profiles WHERE group_id = ? AND user_id = ?`).get(gid, uid);
+        if (latestRow) syncOwnerAffectionRows(uid, latestRow);
+      }
     }
 
     const scope = gid === 'private' ? `private:${uid}` : `group:${gid}`;
-    const cleanReason = String(reason || '').replace(/[\u0000-\u001f]+/g, ' ').trim().slice(0, 120);
     const damperNote = calc.damperNotes.join(' + ');
+    const dampedAny = calc.damped || Math.abs(calc.appliedDelta - rawDisplay) >= 0.1;
 
-    if (Math.abs(calc.rawDelta) >= 0.05) {
+    if (Math.abs(rawDisplay) >= 0.05) {
       insertAffectionLog({
         scope,
         groupId: gid,
         userId: uid,
         nickname: target.nickname,
         source,
-        rawDelta: calc.rawDelta,
+        rawDelta: rawDisplay,
         appliedDelta: calc.appliedDelta,
         beforeScore: calc.beforeScore,
         afterScore: calc.afterScore,
         stageKey: calc.afterStage.key,
         stageLabel: calc.afterStage.label,
-        damped: calc.damped,
+        damped: dampedAny,
         damperNote,
         reason: cleanReason,
         nowMs,
       });
-      if (Math.abs(calc.appliedDelta) >= 0.05 || calc.damped) {
+      if (Math.abs(calc.appliedDelta) >= 0.05 || dampedAny) {
         const sign = calc.appliedDelta > 0 ? '+' : '';
         writeAudit(
           'affection',
@@ -1899,11 +2252,21 @@ export function createSqliteMemoryEngine({ stateDir = '', affectionConfig = DEFA
       groupId: gid,
       userId: uid,
       nickname: target.nickname,
-      locked: false,
-      reason: cleanReason,
-      damperNote,
+      rawDelta: rawDisplay,
+      appliedDelta: calc.appliedDelta,
+      beforeScore: calc.beforeScore,
+      afterScore: calc.afterScore,
+      trust: afterTrust,
+      intimacy: afterIntimacy,
       stage: calc.afterStage,
-      ...calc,
+      beforeStage: calc.beforeStage,
+      afterStage: calc.afterStage,
+      stageChanged: calc.stageChanged,
+      compositeProfile: resolveCompositeRelationshipProfile({ affinity: calc.afterScore, trust: afterTrust, intimacy: afterIntimacy }),
+      damped: dampedAny,
+      damperNote,
+      reason: cleanReason,
+      isOwnerMerged: mergedOwner,
     };
   }
 
@@ -2218,13 +2581,23 @@ export function createSqliteMemoryEngine({ stateDir = '', affectionConfig = DEFA
         const tags = safeParseJsonArray(prof.tags_json, 8);
         const jokes = safeParseJsonArray(prof.jokes_json, 4);
         const affScore = roundAffectionScore(prof.affinity);
+        const affTrust = roundDimensionScore(prof.trust);
+        const affIntimacy = roundDimensionScore(prof.intimacy);
+        const affImprint = safeParseJsonObj(prof.emotion_imprint_json);
+        const affMilestones = safeParseJsonArray(prof.milestones_json, 12);
         const affLine = affCfg.enabled
-          ? formatAffectionAttitudeLine(affScore, {
+          ? formatMultiDimAffectionPrompt({
+            affinity: affScore,
+            trust: affTrust,
+            intimacy: affIntimacy,
             locked: Boolean(prof.affinity_locked),
+            imprint: affImprint,
+            milestones: affMilestones,
+            streakDays: Number(prof.streak_days) || 0,
             includeHint: affCfg.injectPromptStyle,
           })
           : `互动好感=${affScore}`;
-        const hasMeaningfulAffection = affScore < 0 || affScore >= 10 || Boolean(prof.affinity_locked);
+        const hasMeaningfulAffection = affScore < 0 || affScore >= 10 || affTrust >= 15 || affIntimacy >= 15 || Boolean(prof.affinity_locked);
         if (isPrivate) {
           const nick = prof.dm_nickname || prof.nickname || uid;
           const rel = prof.dm_relation || prof.relation;
@@ -2605,10 +2978,21 @@ export function createSqliteMemoryEngine({ stateDir = '', affectionConfig = DEFA
           msgCount: profRow.msg_count,
           interactionCount: profRow.interaction_count,
           affinity: roundAffectionScore(profRow.affinity),
+          trust: roundDimensionScore(profRow.trust),
+          intimacy: roundDimensionScore(profRow.intimacy),
           affinityLocked: Boolean(profRow.affinity_locked),
           affinityNote: profRow.affinity_note || '',
           affinityUpdatedAt: Number(profRow.affinity_updated_at) || 0,
           affinityStage: resolveAffectionStage(profRow.affinity),
+          compositeProfile: resolveCompositeRelationshipProfile({
+            affinity: profRow.affinity,
+            trust: profRow.trust,
+            intimacy: profRow.intimacy,
+          }),
+          streakDays: Number(profRow.streak_days) || 0,
+          activeImprint: resolveActiveEmotionImprint(profRow.emotion_imprint_json),
+          milestones: safeParseJsonArray(profRow.milestones_json, 12),
+          isOwnerMerged: isMergedOwner(profRow.user_id),
           lastSeenAt: profRow.last_seen_at,
           updatedAt: profRow.updated_at,
         }
@@ -3445,6 +3829,8 @@ export function createSqliteMemoryEngine({ stateDir = '', affectionConfig = DEFA
     return { skipped: false, eventsAdded, factsAdded, profilesAdded, ranSleep };
   }
 
+  try { mergeOwnerAffectionNow(); } catch {}
+
   function close() {
     if (closed) return;
     closed = true;
@@ -3487,6 +3873,7 @@ export function createSqliteMemoryEngine({ stateDir = '', affectionConfig = DEFA
     listRecentRecalls,
     getAffectionConfig,
     setAffectionConfig,
+    mergeOwnerAffectionNow,
     setMemberAffection,
     applyAffectionDelta,
     listAffectionLogs,

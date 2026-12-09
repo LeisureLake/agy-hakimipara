@@ -451,7 +451,7 @@ async function legacyReadToolAllowed() {
   return String(status?.mode ?? '') === 'closed-agent';
 }
 
-const server = new McpServer({ name: 'onebot-safe', version: '3.0.12' });
+const server = new McpServer({ name: 'onebot-safe', version: '3.1.0' });
 
 // ── 工具开关必须在**注册期**生效，而不是只在校验期 ──────────────────────────
 //
@@ -1176,11 +1176,16 @@ server.tool(
     gapMs: z.number().optional().describe('fixed 模式下的统一间隔（毫秒）'),
     gaps: z.array(z.number()).optional().describe('fixed 模式下逐条间隔（长度=条数-1）'),
     affectionDelta: z.number().min(-10).max(10).optional().describe('可选：根据本轮互动质量对目标发言人动态加减好感度（-8~+6，普通日常不传或填0；暖心投缘+1~+5；熟人善意斗嘴0~-1；冒犯惹厌/骚扰-2~-8；后端自带高好感阻尼防崩）'),
+    affectionTrustDelta: z.number().min(-10).max(10).optional().describe('可选：信任度变动（靠谱守信/深度坦诚 +0.5~+3；背刺爽约/欺骗 -2~-5）'),
+    affectionIntimacyDelta: z.number().min(-10).max(10).optional().describe('可选：亲密度变动（深度交心/专属默契 +0.5~+3；冷漠划清界限 -1~-4）'),
     affectionReason: z.string().max(100).optional().describe('可选：好感度变动简短原因（如“暖心安慰”“熟人互损斗嘴”“故意挑衅”）'),
     affectionTarget: z.string().max(48).optional().describe('可选：群聊多人对话时指定目标群友昵称（私聊或已传 replyToMessageId/atUserId 时自动识别）'),
     affectionFriendlyBanter: z.boolean().optional().describe('可选：若属于熟人之间善意玩梗/傲娇斗嘴设为 true，触发熟人斗嘴免伤保护'),
+    affectionEmotionTag: z.string().max(32).optional().describe('可选：情绪烙印标签（如 warm / happy / annoyed / touched）'),
+    affectionEmotionLabel: z.string().max(40).optional().describe('可选：短时情绪烙印描述（如“因为被贴心记挂而心情变暖”）'),
+    affectionMilestone: z.string().max(60).optional().describe('可选：若本轮达成了显著关系里程碑事件，记录简短一句话'),
   },
-  async ({ key, token, messages, throughSeq, stickerId, kaomoji, replyToMessageId, atUserId, gapMode, gapMs, gaps, affectionDelta, affectionReason, affectionTarget, affectionFriendlyBanter }) => {
+  async ({ key, token, messages, throughSeq, stickerId, kaomoji, replyToMessageId, atUserId, gapMode, gapMs, gaps, affectionDelta, affectionTrustDelta, affectionIntimacyDelta, affectionReason, affectionTarget, affectionFriendlyBanter, affectionEmotionTag, affectionEmotionLabel, affectionMilestone }) => {
     try {
       let finalMessages = messages;
       if (typeof finalMessages === 'string') {
@@ -1216,9 +1221,14 @@ server.tool(
           gapMs,
           gaps,
           ...(affectionDelta !== undefined ? { affectionDelta } : {}),
+          ...(affectionTrustDelta !== undefined ? { affectionTrustDelta } : {}),
+          ...(affectionIntimacyDelta !== undefined ? { affectionIntimacyDelta } : {}),
           ...(affectionReason ? { affectionReason: String(affectionReason).trim() } : {}),
           ...(affectionTarget ? { affectionTarget: String(affectionTarget).trim() } : {}),
           ...(affectionFriendlyBanter !== undefined ? { affectionFriendlyBanter: Boolean(affectionFriendlyBanter) } : {}),
+          ...(affectionEmotionTag ? { affectionEmotionTag: String(affectionEmotionTag).trim() } : {}),
+          ...(affectionEmotionLabel ? { affectionEmotionLabel: String(affectionEmotionLabel).trim() } : {}),
+          ...(affectionMilestone ? { affectionMilestone: String(affectionMilestone).trim() } : {}),
         }),
         headers: { 'x-agent-token': token },
         timeoutMs: 300000
@@ -1237,20 +1247,30 @@ server.tool(
     key: z.string().describe('会话 key，格式 qq:group:群号、qq:private:QQ号 或 wechat:group:ID（原样透传唤醒消息里的会话 key）'),
     token: z.string().describe('会话令牌（见唤醒提示中的【会话令牌】）'),
     delta: z.number().min(-10).max(10).describe('好感度变动值（推荐 -8 ~ +6，支持 0.5 步进）'),
+    trustDelta: z.number().min(-10).max(10).optional().describe('可选：信任度变动（-5 ~ +5）'),
+    intimacyDelta: z.number().min(-10).max(10).optional().describe('可选：亲密度变动（-5 ~ +5）'),
     reason: z.string().min(1).max(100).describe('好感度变动简短原因（如“真诚帮忙解答”“无礼刷屏挑衅”“熟人玩梗斗嘴”）'),
     target: z.string().max(48).optional().describe('群聊中指定目标群友昵称（私聊无需传，不传默认最近一位发言人）'),
     isFriendlyBanter: z.boolean().optional().describe('是否为熟人之间的善意玩梗/日常斗嘴（true 时触发斗嘴免伤保护）'),
+    emotionTag: z.string().max(32).optional().describe('可选：情绪烙印标签'),
+    emotionLabel: z.string().max(40).optional().describe('可选：短时情绪烙印描述'),
+    milestone: z.string().max(60).optional().describe('可选：关系里程碑事件简述'),
   },
-  async ({ key, token, delta, reason, target, isFriendlyBanter }) => {
+  async ({ key, token, delta, trustDelta, intimacyDelta, reason, target, isFriendlyBanter, emotionTag, emotionLabel, milestone }) => {
     try {
       const data = await agentApi('/api/socialV2/affection-adjust', {
         method: 'POST',
         body: JSON.stringify({
           key,
           delta,
+          ...(trustDelta !== undefined ? { trustDelta } : {}),
+          ...(intimacyDelta !== undefined ? { intimacyDelta } : {}),
           reason: String(reason || '').trim(),
           ...(target ? { target: String(target).trim() } : {}),
           isFriendlyBanter: Boolean(isFriendlyBanter),
+          ...(emotionTag ? { emotionTag: String(emotionTag).trim() } : {}),
+          ...(emotionLabel ? { emotionLabel: String(emotionLabel).trim() } : {}),
+          ...(milestone ? { milestone: String(milestone).trim() } : {}),
         }),
         headers: { 'x-agent-token': token },
         timeoutMs: 15000,

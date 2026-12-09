@@ -1982,12 +1982,13 @@ export function createSocialV2CoreRoutes(ctx) {
         }
 
         let affectionApplied = null;
+        const hasAffDelta = body.affectionDelta !== undefined && body.affectionDelta !== null && Number.isFinite(Number(body.affectionDelta)) && Math.abs(Number(body.affectionDelta)) >= 0.05;
+        const hasTrustDelta = body.affectionTrustDelta !== undefined && body.affectionTrustDelta !== null && Number.isFinite(Number(body.affectionTrustDelta)) && Math.abs(Number(body.affectionTrustDelta)) >= 0.05;
+        const hasIntimacyDelta = body.affectionIntimacyDelta !== undefined && body.affectionIntimacyDelta !== null && Number.isFinite(Number(body.affectionIntimacyDelta)) && Math.abs(Number(body.affectionIntimacyDelta)) >= 0.05;
+        const hasAffEvent = Boolean(String(body.affectionEmotionLabel || '').trim() || String(body.affectionMilestone || '').trim());
         if (
           sentMessages.length > 0
-          && body.affectionDelta !== undefined
-          && body.affectionDelta !== null
-          && Number.isFinite(Number(body.affectionDelta))
-          && Math.abs(Number(body.affectionDelta)) >= 0.05
+          && (hasAffDelta || hasTrustDelta || hasIntimacyDelta || hasAffEvent)
           && typeof ctx.sqliteMemory?.applyAffectionDelta === 'function'
         ) {
           try {
@@ -2001,7 +2002,12 @@ export function createSocialV2CoreRoutes(ctx) {
                 groupId: tgt.groupId,
                 userId: tgt.userId,
                 nickname: tgt.nickname,
-                delta: Number(body.affectionDelta),
+                delta: Number.isFinite(Number(body.affectionDelta)) ? Number(body.affectionDelta) : 0,
+                trustDelta: Number.isFinite(Number(body.affectionTrustDelta)) ? Number(body.affectionTrustDelta) : 0,
+                intimacyDelta: Number.isFinite(Number(body.affectionIntimacyDelta)) ? Number(body.affectionIntimacyDelta) : 0,
+                emotionTag: String(body.affectionEmotionTag || '').trim().slice(0, 32),
+                emotionLabel: String(body.affectionEmotionLabel || '').trim().slice(0, 40),
+                milestone: String(body.affectionMilestone || '').trim().slice(0, 60),
                 reason: String(body.affectionReason || '对话互动好感动态评估').slice(0, 100),
                 isFriendlyBanter: Boolean(body.affectionFriendlyBanter),
                 source: 'llm_turn',
@@ -2349,6 +2355,11 @@ export function createSocialV2CoreRoutes(ctx) {
         userId: tgt.userId,
         nickname: tgt.nickname,
         delta: rawDelta,
+        trustDelta: Number.isFinite(Number(body?.trustDelta)) ? Number(body.trustDelta) : 0,
+        intimacyDelta: Number.isFinite(Number(body?.intimacyDelta)) ? Number(body.intimacyDelta) : 0,
+        emotionTag: String(body?.emotionTag || '').trim().slice(0, 32),
+        emotionLabel: String(body?.emotionLabel || '').trim().slice(0, 40),
+        milestone: String(body?.milestone || '').trim().slice(0, 60),
         reason: String(body?.reason || '对话互动好感调整').slice(0, 100),
         isFriendlyBanter: Boolean(body?.isFriendlyBanter),
         source: 'llm_tool',

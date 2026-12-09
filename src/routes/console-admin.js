@@ -1485,6 +1485,7 @@ export function createConsoleAdminRoutes(ctx) {
       cfg.deny = { private: deny.private, groups: deny.groups };
       cfg.ownerQQ = ownerQQ;
       ctx.reconcileSessionPolicies();
+      try { ctx.sqliteMemory?.mergeOwnerAffectionNow?.(); } catch {}
       log(`控制台：白名单已更新（群: ${allow.groups.join(',') || '无'}，私聊: ${allow.private.join(',') || '无'}，管理员: ${ownerQQ ?? '未设置'}）`);
       sendJson({ ok: true, allow, deny, ownerQQ });
       return true;
@@ -1777,13 +1778,25 @@ export function createConsoleAdminRoutes(ctx) {
         ? `http://127.0.0.1:${ctx.boundBridgePort}/?token=${encodeURIComponent(ctx.consoleToken)}`
         : `http://127.0.0.1:${ctx.boundBridgePort}/`;
       if (process.platform === 'win32') {
-        const safeCmdUrl = targetUrl.replace(/"/g, '%22');
-        spawnDetached(process.env.ComSpec || 'cmd.exe', ['/d', '/s', '/c', `"start "" "${safeCmdUrl}""`], {
+        const psChild = spawnDetached('powershell.exe', [
+          '-NoProfile',
+          '-NonInteractive',
+          '-WindowStyle',
+          'Hidden',
+          '-Command',
+          'Start-Process -FilePath $env:HAKIMI_OPEN_URL',
+        ], {
           detached: true,
           stdio: 'ignore',
           windowsHide: true,
-          windowsVerbatimArguments: true,
-        }).unref();
+          env: { ...process.env, HAKIMI_OPEN_URL: targetUrl },
+        });
+        psChild.on('error', () => {
+          try {
+            spawnDetached('explorer.exe', [targetUrl], { detached: true, stdio: 'ignore', windowsHide: true }).unref();
+          } catch {}
+        });
+        psChild.unref();
       } else if (process.platform === 'darwin') {
         spawnDetached('open', [targetUrl], { detached: true, stdio: 'ignore' }).unref();
       } else {

@@ -568,9 +568,11 @@ document.getElementById('openExternalBrowser').addEventListener('click', async f
   this.disabled = true;
   try {
     if (window.__CAT_MCP_APP__ && typeof window.__catMcpOpenBrowser === 'function') {
-      await window.__catMcpOpenBrowser();
+      const mcpRes = await window.__catMcpOpenBrowser();
+      if (mcpRes && mcpRes.ok === false) throw new Error(mcpRes.error || '打开失败');
     } else {
-      await api('/api/open-browser', 'POST', {});
+      const r = await api('/api/open-browser', 'POST', {});
+      if (!r?.ok) throw new Error(r?.error || '打开失败');
     }
     showConsoleToast('🌐 已在系统默认浏览器免密打开全屏控制台');
   } catch (err) {

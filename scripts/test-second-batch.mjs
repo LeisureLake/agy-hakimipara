@@ -9782,3 +9782,19 @@ test('issue #17 热更新 MCP 刷新顺序、agentTokenOk 裸 key 解析与私�
   assert.match(liveRouteSrc, /function translateChunkViaBingCn/);
   assert.match(liveRouteSrc, /name:\s*'bing-cn'/);
 });
+
+test('open-browser windows launcher: 使用 PowerShell Start-Process 与 $env:HAKIMI_OPEN_URL 避免 cmd 静默失效', () => {
+  const adminSrc = fs.readFileSync(path.join(process.cwd(), 'src', 'routes', 'console-admin.js'), 'utf8');
+  const openIdx = adminSrc.indexOf("url.pathname === '/api/open-browser'");
+  assert.ok(openIdx > 0);
+  const block = adminSrc.slice(openIdx, openIdx + 950);
+  assert.match(block, /Start-Process -FilePath \$env:HAKIMI_OPEN_URL/);
+  assert.equal(block.includes('windowsVerbatimArguments'), false);
+});
+
+test('at_only 仅@唤醒群严禁被 replyCheck、trpg_crit 与基米求真 autoSniff 绕过', () => {
+  const bridgeSrc = fs.readFileSync(path.join(process.cwd(), 'src', 'bridge.js'), 'utf8');
+  assert.match(bridgeSrc, /function scheduleReplyCheckV2\(key\) \{[\s\S]{0,220}resolveSessionWakeOverrideV2\(key\)\?\.preset === 'at_only'/);
+  assert.match(bridgeSrc, /if \(trpgCritEvent && !\(kind === 'group' && resolveSessionWakeOverrideV2\(key\)\?\.preset === 'at_only'\)\)/);
+  assert.match(bridgeSrc, /isAtOnlyForFc[\s\S]{0,260}autoSniff:\s*false/);
+});

@@ -75,6 +75,13 @@ export const DEFAULT_AFFECTION_CONFIG = Object.freeze({
   llmEvalEnabled: true,
   autoBackgroundEval: false,
   injectPromptStyle: true,
+  mergeOwnerAffection: true,
+  moodLinkEnabled: true,
+  antiSpamDiminish: true,
+  decayEnabled: true,
+  decayGraceDays: 7,
+  decayDailyRate: 0.35,
+  decayFloor: 20,
   passiveWarmupCap: 24,
   maxStepGain: 6,
   maxStepDrop: 8,
@@ -108,6 +115,13 @@ export function normalizeAffectionConfig(raw = {}, existing = DEFAULT_AFFECTION_
     llmEvalEnabled: pickBool('llmEvalEnabled', DEFAULT_AFFECTION_CONFIG.llmEvalEnabled),
     autoBackgroundEval: pickBool('autoBackgroundEval', DEFAULT_AFFECTION_CONFIG.autoBackgroundEval),
     injectPromptStyle: pickBool('injectPromptStyle', DEFAULT_AFFECTION_CONFIG.injectPromptStyle),
+    mergeOwnerAffection: pickBool('mergeOwnerAffection', DEFAULT_AFFECTION_CONFIG.mergeOwnerAffection),
+    moodLinkEnabled: pickBool('moodLinkEnabled', DEFAULT_AFFECTION_CONFIG.moodLinkEnabled),
+    antiSpamDiminish: pickBool('antiSpamDiminish', DEFAULT_AFFECTION_CONFIG.antiSpamDiminish),
+    decayEnabled: pickBool('decayEnabled', DEFAULT_AFFECTION_CONFIG.decayEnabled),
+    decayGraceDays: Math.round(clampNum(src.decayGraceDays ?? prev.decayGraceDays, DEFAULT_AFFECTION_CONFIG.decayGraceDays, 1, 60)),
+    decayDailyRate: Math.round(clampNum(src.decayDailyRate ?? prev.decayDailyRate, DEFAULT_AFFECTION_CONFIG.decayDailyRate, 0.05, 2) * 100) / 100,
+    decayFloor: Math.round(clampNum(src.decayFloor ?? prev.decayFloor, DEFAULT_AFFECTION_CONFIG.decayFloor, 0, 60)),
     passiveWarmupCap: Math.round(clampNum(src.passiveWarmupCap ?? prev.passiveWarmupCap, DEFAULT_AFFECTION_CONFIG.passiveWarmupCap, 0, 40)),
     maxStepGain: Math.round(clampNum(src.maxStepGain ?? prev.maxStepGain, DEFAULT_AFFECTION_CONFIG.maxStepGain, 1, 20) * 10) / 10,
     maxStepDrop: Math.round(clampNum(src.maxStepDrop ?? prev.maxStepDrop, DEFAULT_AFFECTION_CONFIG.maxStepDrop, 1, 25) * 10) / 10,
@@ -271,4 +285,179 @@ export function formatAffectionAttitudeLine(rawScore = 0, { locked = false, incl
   const base = `好感:${score}【${stage.icon}${stage.label}${lockTag}】`;
   if (!includeHint) return base;
   return `${base}（态度指引：${stage.promptHint}）`;
+}
+
+export function roundDimensionScore(val) {
+  const n = Number(val);
+  if (!Number.isFinite(n)) return 0;
+  const clamped = Math.min(100, Math.max(0, n));
+  const rounded = Math.round(clamped * 10) / 10;
+  return Object.is(rounded, -0) ? 0 : rounded;
+}
+
+/**
+ * 结合好感度、信任度与亲密度判定复合关系姿态，让不同维度组合呈现差异化相处质感。
+ */
+export function resolveCompositeRelationshipProfile({ affinity = 0, trust = 0, intimacy = 0 } = {}) {
+  const aff = roundAffectionScore(affinity);
+  const tru = roundDimensionScore(trust);
+  const intm = roundDimensionScore(intimacy);
+
+  if (aff < 0) {
+    return {
+      key: 'wary',
+      label: tru >= 35 ? '别扭疏离' : '戒备不喜',
+      icon: '💢',
+      hint: tru >= 35 ? '虽然有点不爽但并非彻底不信任，会别扭嘴硬但保留底线' : '明显疏离防备，只做冷淡简短回应',
+    };
+  }
+  if (aff >= 75 && tru >= 65 && intm >= 65) {
+    return { key: 'soulmate', label: '灵魂搭子', icon: '💞', hint: '极度信赖与依赖，能说真心话、毫无保留地偏心护短' };
+  }
+  if (aff >= 75) {
+    return { key: 'devoted', label: '专属偏爱', icon: '💗', hint: '满心偏爱且容易心软，格外包容主动' };
+  }
+  if (aff >= 45 && tru >= 50) {
+    return { key: 'confidant', label: '信赖挚友', icon: '💜', hint: '既亲近又值得托付秘密，愿意深度倾诉和帮忙' };
+  }
+  if (aff >= 35 && tru < 25) {
+    return { key: 'playmate', label: '热闹损友', icon: '😜', hint: '很爱玩梗接茬、气氛热络，但还没聊到交心的程度' };
+  }
+  if (aff >= 20 || intm >= 25) {
+    return { key: 'companion', label: '熟络伙伴', icon: '😊', hint: '日常相处轻松自然，记得对方的常见习惯与梗' };
+  }
+  return { key: 'acquaintance', label: '初识群友', icon: '🙂', hint: '保持普通社交礼貌与观察距离' };
+}
+
+/**
+ * 结合猫猫当前心情效价（valence -100..+100）计算互动倍率：低落时安慰雪中送炭放大正向，心情好时轻微冒犯更宽容。
+ */
+export function computeMoodMultiplier({ rawDelta = 0, moodValence = 0, enabled = true } = {}) {
+  if (!enabled) return { multiplier: 1, note: '' };
+  const d = Number(rawDelta) || 0;
+  const v = Number(moodValence);
+  if (!Number.isFinite(v) || Math.abs(d) < 0.05) return { multiplier: 1, note: '' };
+  if (d > 0 && v <= -15) return { multiplier: 1.25, note: '心情低落被暖到(×1.25)' };
+  if (d < 0 && v <= -20) return { multiplier: 1.15, note: '情绪低谷敏感(×1.15)' };
+  if (d < 0 && v >= 25) return { multiplier: 0.85, note: '好心情缓冲(×0.85)' };
+  return { multiplier: 1, note: '' };
+}
+
+/**
+ * 同日高频正向刷屏防刷边际递减：同日前 4 次全额，5~8 次 0.6x，9 次及以上 0.3x。
+ */
+export function computeAntiSpamMultiplier({ rawDelta = 0, dailyPositiveCount = 0, enabled = true } = {}) {
+  if (!enabled || (Number(rawDelta) || 0) <= 0) return { multiplier: 1, note: '' };
+  const cnt = Math.max(0, Math.floor(Number(dailyPositiveCount) || 0));
+  if (cnt >= 8) return { multiplier: 0.3, note: '同日高频互动边际递减(×0.3)' };
+  if (cnt >= 4) return { multiplier: 0.6, note: '同日多次升温平缓(×0.6)' };
+  return { multiplier: 1, note: '' };
+}
+
+/**
+ * 跨天连续陪伴奖励：仅在跨入新自然日时触发一次，连续 3 / 7 / 14 天额外滋养亲密度。
+ */
+export function computeStreakBonus({ streakDays = 0, isNewDay = false } = {}) {
+  if (!isNewDay) return 0;
+  const s = Math.max(0, Math.floor(Number(streakDays) || 0));
+  if (s >= 14) return 1.0;
+  if (s >= 7) return 0.6;
+  if (s >= 3) return 0.3;
+  return 0;
+}
+
+/**
+ * 长期不互动时间衰减：超过 graceDays 未互动时，好感与亲密温和向基线回落（信任度永不衰减，已锁定不衰减）。
+ */
+export function computeInactivityDecay({
+  affinity = 0,
+  intimacy = 0,
+  lastInteractionAt = 0,
+  nowMs = Date.now(),
+  locked = false,
+  config = DEFAULT_AFFECTION_CONFIG,
+} = {}) {
+  const cfg = normalizeAffectionConfig(config);
+  const curAff = roundAffectionScore(affinity);
+  const curInt = roundDimensionScore(intimacy);
+  if (locked || !cfg.decayEnabled || !lastInteractionAt) {
+    return { decayed: false, affinityDelta: 0, intimacyDelta: 0, afterAffinity: curAff, afterIntimacy: curInt, inactiveDays: 0 };
+  }
+  const elapsedMs = Math.max(0, (Number(nowMs) || Date.now()) - Number(lastInteractionAt));
+  const inactiveDays = elapsedMs / (24 * 3600_000);
+  if (inactiveDays <= cfg.decayGraceDays) {
+    return { decayed: false, affinityDelta: 0, intimacyDelta: 0, afterAffinity: curAff, afterIntimacy: curInt, inactiveDays: Math.floor(inactiveDays) };
+  }
+  const decayDays = inactiveDays - cfg.decayGraceDays;
+  const maxDrop = Math.round(decayDays * cfg.decayDailyRate * 10) / 10;
+  const floor = Math.min(curAff, cfg.decayFloor);
+  const afterAff = curAff > floor ? roundAffectionScore(Math.max(floor, curAff - maxDrop)) : curAff;
+  const intFloor = Math.min(curInt, Math.max(10, cfg.decayFloor * 0.7));
+  const afterInt = curInt > intFloor ? roundDimensionScore(Math.max(intFloor, curInt - maxDrop * 0.8)) : curInt;
+  const affDelta = Math.round((afterAff - curAff) * 10) / 10;
+  const intDelta = Math.round((afterInt - curInt) * 10) / 10;
+  return {
+    decayed: affDelta < 0 || intDelta < 0,
+    affinityDelta: affDelta,
+    intimacyDelta: intDelta,
+    afterAffinity: afterAff,
+    afterIntimacy: afterInt,
+    inactiveDays: Math.floor(inactiveDays),
+  };
+}
+
+/**
+ * 解析带半衰期的短期情绪印记（如「刚被暖心夸奖」「有点小别扭」），强度衰减到 0.15 以下视为已消散。
+ */
+export function resolveActiveEmotionImprint(rawImprint, nowMs = Date.now()) {
+  let obj = rawImprint;
+  if (typeof rawImprint === 'string') {
+    try { obj = JSON.parse(rawImprint); } catch { return null; }
+  }
+  if (!obj || typeof obj !== 'object' || !obj.label) return null;
+  const createdAt = Number(obj.createdAt) || 0;
+  const halfLifeHours = Math.max(1, Math.min(168, Number(obj.halfLifeHours) || 24));
+  const initStrength = Math.min(1, Math.max(0.1, Number(obj.strength) || 0.8));
+  if (!createdAt) return null;
+  const elapsedHours = Math.max(0, ((Number(nowMs) || Date.now()) - createdAt) / 3600_000);
+  const strength = Math.round(initStrength * Math.pow(0.5, elapsedHours / halfLifeHours) * 100) / 100;
+  if (strength < 0.15) return null;
+  return {
+    tag: String(obj.tag || 'neutral'),
+    label: String(obj.label || '').slice(0, 24),
+    strength,
+    halfLifeHours,
+    createdAt,
+  };
+}
+
+/**
+ * 组装注入给对话模型的多维好感与关系姿态摘要（含三维分、复合姿态、活跃情绪印记与最新里程碑）。
+ */
+export function formatMultiDimAffectionPrompt({
+  affinity = 0,
+  trust = 0,
+  intimacy = 0,
+  locked = false,
+  imprint = null,
+  milestones = [],
+  streakDays = 0,
+  includeHint = true,
+  nowMs = Date.now(),
+} = {}) {
+  const aff = roundAffectionScore(affinity);
+  const tru = roundDimensionScore(trust);
+  const intm = roundDimensionScore(intimacy);
+  const stage = resolveAffectionStage(aff);
+  const comp = resolveCompositeRelationshipProfile({ affinity: aff, trust: tru, intimacy: intm });
+  const lockTag = locked ? '🔒' : '';
+  const dimSeg = (tru > 0 || intm > 0) ? ` 信任:${tru} 亲密:${intm}` : '';
+  const streakSeg = Number(streakDays) >= 3 ? ` 连伴:${streakDays}天` : '';
+  const activeImp = resolveActiveEmotionImprint(imprint, nowMs);
+  const impSeg = activeImp ? ` · 近期印象:${activeImp.label}` : '';
+  const lastMs = Array.isArray(milestones) && milestones.length > 0 ? milestones[milestones.length - 1] : null;
+  const msSeg = lastMs?.text ? ` · 记忆点:${String(lastMs.text).slice(0, 22)}` : '';
+  const base = `好感:${aff}${dimSeg}【${stage.icon}${stage.label}/${comp.label}${lockTag}${streakSeg}】${impSeg}${msSeg}`;
+  if (!includeHint) return base;
+  return `${base}（态度指引：${stage.promptHint}${comp.hint ? `；${comp.hint}` : ''}）`;
 }
