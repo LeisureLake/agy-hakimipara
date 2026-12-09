@@ -8082,6 +8082,7 @@ test('hot-update MCP race fix, live watch liquid slider & overflow polish, priva
   const bridgeSrc = fs.readFileSync(path.join(process.cwd(), 'src', 'bridge.js'), 'utf8');
   assert.ok(lgJs.includes(':not(.live-tools-summary)'));
   assert.match(css, /\.live-timeline\s*\{[\s\S]*?overflow-x:\s*hidden/);
+  assert.match(css, /\.live-turn\s*\{[\s\S]*?flex:\s*0\s+0\s+auto/);
   assert.ok(css.includes('.v2-main-tabs.live-mode-switch'));
   assert.ok(html.includes('id="liveViewModeGroup" class="v2-main-tabs live-mode-switch"'));
   assert.ok(liveJs.includes('mountLiquidSegmented(modeGroup'));

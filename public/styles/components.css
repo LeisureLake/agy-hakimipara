@@ -817,11 +817,12 @@ button:active:not(:disabled) {
   padding:12px 14px;
   display:flex;
   flex-direction:column;
+  flex:0 0 auto;
   gap:8px;
   min-width:0;
   max-width:100%;
   box-sizing:border-box;
-  overflow:hidden
+  overflow-x:hidden
 }
 .live-turn.is-running {
   border-left-color:var(--accent)
