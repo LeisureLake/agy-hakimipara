@@ -118,13 +118,37 @@ function writeDraftIdSetSafe(inputId, idSet) {
   if (el) el.value = [...idSet].join(', ');
 }
 
+function parseUnifiedSessionKey(rawKey) {
+  const k = String(rawKey || '').trim();
+  if (!k) return null;
+  if (k.startsWith('bili-')) {
+    return { isBili: true, platform: 'bili', kind: 'bili', rawId: k, key: k, mapKey: k, hasPlatformPrefix: true };
+  }
+  const mPlat = /^(qq|wechat):(group|private):(\S+)$/i.exec(k);
+  if (mPlat) {
+    const platform = mPlat[1].toLowerCase();
+    const kind = mPlat[2].toLowerCase();
+    const rawId = mPlat[3];
+    const normKey = `${platform}:${kind}:${rawId}`;
+    return { isBili: false, platform, kind, rawId, key: normKey, mapKey: normKey, hasPlatformPrefix: true };
+  }
+  const mBare = /^(group|private):(\S+)$/i.exec(k);
+  if (mBare) {
+    const kind = mBare[1].toLowerCase();
+    const rawId = mBare[2];
+    const normKey = `${kind}:${rawId}`;
+    return { isBili: false, platform: 'qq', kind, rawId, key: normKey, mapKey: `qq:${kind}:${rawId}`, hasPlatformPrefix: false };
+  }
+  return { isBili: false, platform: 'qq', kind: 'group', rawId: k, key: k, mapKey: k, hasPlatformPrefix: false };
+}
+
 function toggleKeyInWhitelistDraft(key, nextChecked) {
-  const isPrivate = key.startsWith('private:');
-  const isGroup = key.startsWith('group:');
-  if (!isPrivate && !isGroup) return;
-  const rawId = key.replace(/^(group|private):/, '').trim();
+  const parsed = parseUnifiedSessionKey(key);
+  if (!parsed || parsed.isBili || (parsed.kind !== 'group' && parsed.kind !== 'private')) return;
+  if (parsed.platform === 'wechat') return;
+  const rawId = parsed.rawId;
   if (!/^\d+$/.test(rawId)) return;
-  const inputId = isGroup ? 'obAllowGroups' : 'obAllowPrivate';
+  const inputId = parsed.kind === 'group' ? 'obAllowGroups' : 'obAllowPrivate';
   const set = readDraftIdSetSafe(inputId);
   const enable = typeof nextChecked === 'boolean' ? nextChecked : !set.has(rawId);
   if (enable) set.add(rawId);
@@ -157,48 +181,66 @@ function buildUnifiedTargetRows() {
   const draftOwner = String(document.getElementById('obOwnerQQ')?.value || '').trim();
   const map = new Map();
 
-  const ensureRow = (key) => {
-    let row = map.get(key);
+  const ensureRow = (rawKey) => {
+    const parsed = parseUnifiedSessionKey(rawKey);
+    if (!parsed) return null;
+    let row = map.get(parsed.mapKey);
     if (!row) {
-      const isBili = key.startsWith('bili-');
-      const kind = isBili ? 'bili' : (key.startsWith('private:') ? 'private' : 'group');
-      const rawId = isBili ? key : key.replace(/^(group|private):/, '');
       row = {
-        key,
-        kind,
-        rawId,
-        isBili,
+        key: parsed.key,
+        platform: parsed.platform,
+        kind: parsed.kind,
+        rawId: parsed.rawId,
+        isBili: parsed.isBili,
+        hasPlatformPrefix: parsed.hasPlatformPrefix,
         session: null,
         groupMeta: null,
         friendMeta: null,
       };
-      map.set(key, row);
+      map.set(parsed.mapKey, row);
+    } else if (parsed.hasPlatformPrefix && !row.hasPlatformPrefix) {
+      // 裸 key 与带平台前缀的 qq: key 合并时，优先升级为带平台的规范 key
+      row.key = parsed.key;
+      row.hasPlatformPrefix = true;
     }
-    return row;
+    return { row, parsed };
   };
 
   for (const s of sessionListCache) {
     if (!s || !s.key) continue;
-    const row = ensureRow(s.key);
-    row.session = s;
+    const res = ensureRow(s.key);
+    if (!res) continue;
+    const { row, parsed } = res;
     if (s.bili) row.isBili = true;
+    const prevAt = Number(row.session?.context?.lastTurnEndedAt || row.session?.updatedAt || 0);
+    const nextAt = Number(s?.context?.lastTurnEndedAt || s?.updatedAt || 0);
+    const prevHasPrefix = Boolean(parseUnifiedSessionKey(row.session?.key)?.hasPlatformPrefix);
+    if (!row.session || nextAt > prevAt || (nextAt === prevAt && parsed.hasPlatformPrefix && !prevHasPrefix)) {
+      row.session = s;
+    }
   }
   for (const gid of draftGroups) {
-    ensureRow(`group:${gid}`);
+    ensureRow(`qq:group:${gid}`);
   }
   for (const uid of draftPrivate) {
-    ensureRow(`private:${uid}`);
+    ensureRow(`qq:private:${uid}`);
   }
   if (obLoadedGroupsMeta instanceof Map) {
     for (const [gid, g] of obLoadedGroupsMeta.entries()) {
-      const row = ensureRow(`group:${gid}`);
-      row.groupMeta = g;
+      const gidStr = String(gid || '').trim();
+      const plat = (g?.platform === 'wechat' || gidStr.startsWith('wechat:')) ? 'wechat' : 'qq';
+      const cleanId = gidStr.replace(/^(?:qq|wechat):(?:group:)?/i, '');
+      const res = ensureRow(`${plat}:group:${cleanId}`);
+      if (res) res.row.groupMeta = g;
     }
   }
   if (typeof obLoadedFriendsMeta !== 'undefined' && obLoadedFriendsMeta instanceof Map) {
     for (const [uid, f] of obLoadedFriendsMeta.entries()) {
-      const row = ensureRow(`private:${uid}`);
-      row.friendMeta = f;
+      const uidStr = String(uid || '').trim();
+      const plat = (f?.platform === 'wechat' || uidStr.startsWith('wechat:')) ? 'wechat' : 'qq';
+      const cleanId = uidStr.replace(/^(?:qq|wechat):(?:private:)?/i, '');
+      const res = ensureRow(`${plat}:private:${cleanId}`);
+      if (res) res.row.friendMeta = f;
     }
   }
 
@@ -209,21 +251,23 @@ function buildUnifiedTargetRows() {
     const f = row.friendMeta;
     const whitelisted = row.isBili
       ? true
-      : (row.kind === 'group' ? draftGroups.has(row.rawId) : draftPrivate.has(row.rawId));
+      : (row.platform === 'wechat'
+        ? Boolean(s)
+        : (row.kind === 'group' ? draftGroups.has(row.rawId) : draftPrivate.has(row.rawId)));
     const inEnabledBucket = whitelisted || Boolean(s);
-    const isOwner = (row.kind === 'private' && Boolean(draftOwner) && row.rawId === draftOwner) || Boolean(s?.owner);
+    const isOwner = (row.kind === 'private' && row.platform !== 'wechat' && Boolean(draftOwner) && row.rawId === draftOwner) || Boolean(s?.owner);
 
     let displayName = String(s?.displayName || '').trim();
     if (!displayName && row.kind === 'group' && g?.group_name) displayName = String(g.group_name).trim();
     if (!displayName && row.kind === 'private' && f) displayName = String(f.remark || f.nickname || '').trim();
     if (!displayName && typeof getLiveSessionDisplayName === 'function') {
-      displayName = String(getLiveSessionDisplayName(row.key) || '').trim();
+      displayName = String(getLiveSessionDisplayName(row.key) || (!row.isBili ? getLiveSessionDisplayName(`${row.kind}:${row.rawId}`) : '') || '').trim();
     }
 
     const nickname = String(s?.nickname || f?.nickname || '').trim();
     const remark = String(s?.remark || f?.remark || '').trim();
     const memberCount = Number(g?.member_count) || 0;
-    const v2State = sessionWakeMapCache.get(row.key);
+    const v2State = sessionWakeMapCache.get(row.key) || (!row.isBili ? sessionWakeMapCache.get(`${row.kind}:${row.rawId}`) : null);
     const lastSpokeAt = Number(v2State?.lastAiReplyAt) || Number(s?.context?.lastTurnEndedAt) || 0;
 
     rows.push({
@@ -869,9 +913,14 @@ function syncDrawerWhitelistButton() {
     btn.hidden = true;
     return;
   }
+  const parsed = parseUnifiedSessionKey(key);
+  if (!parsed || parsed.isBili || parsed.platform === 'wechat') {
+    btn.hidden = true;
+    return;
+  }
   btn.hidden = false;
-  const isGroup = key.startsWith('group:');
-  const rawId = key.replace(/^(group|private):/, '');
+  const isGroup = parsed.kind === 'group';
+  const rawId = parsed.rawId;
   const set = readDraftIdSetSafe(isGroup ? 'obAllowGroups' : 'obAllowPrivate');
   const on = set.has(rawId);
   btn.textContent = on ? '移出白名单' : '+ 加入白名单';
@@ -879,7 +928,9 @@ function syncDrawerWhitelistButton() {
 }
 
 function renderDrawerContextInfo(key) {
-  const item = sessionListCache.find((x) => x.key === key);
+  const targetParsed = parseUnifiedSessionKey(key);
+  const item = sessionListCache.find((x) => x.key === key)
+    || (targetParsed ? sessionListCache.find((x) => parseUnifiedSessionKey(x?.key)?.mapKey === targetParsed.mapKey) : null);
   const detailEl = document.getElementById('sdCtxDetail');
   const meterEl = document.getElementById('sdCtxMeter');
   const rotEl = document.getElementById('sdRotationNote');
@@ -1703,7 +1754,7 @@ function syncReminderKeyPicker() {
   }
   if (prev && rows.some((r) => r.key === prev)) picker.value = prev;
   if (keyInput && !keyInput.value.trim()) {
-    const firstPriv = rows.find((r) => r.enabled && r.key.startsWith('private:'));
+    const firstPriv = rows.find((r) => r.enabled && parseUnifiedSessionKey(r.key)?.kind === 'private');
     if (firstPriv) keyInput.value = firstPriv.key;
   }
 }

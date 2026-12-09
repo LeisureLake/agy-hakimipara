@@ -34,7 +34,9 @@ export function normalizeGroupStyleScope(raw = '') {
   const s = String(raw ?? '').trim();
   if (!s) return '';
   if (/^\d{1,20}$/.test(s)) return `group:${s}`;
-  const m = /^group:(\d{1,20})$/.exec(s);
+  const mw = /^wechat:group:(\d{1,20})$/i.exec(s);
+  if (mw) return `wechat:group:${mw[1]}`;
+  const m = /^(?:qq:)?group:(\d{1,20})$/i.exec(s);
   return m ? `group:${m[1]}` : '';
 }
 

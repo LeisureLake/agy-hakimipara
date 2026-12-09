@@ -8090,3 +8090,18 @@ test('hot-update MCP race fix, live watch liquid slider & overflow polish, priva
   assert.ok(sessionsJs.includes('cgPrivMaxTokens'));
   assert.ok(bridgeSrc.includes('compressPrivateSessionSummaryV2'));
 });
+
+test('sessions list deduplicates qq:group & group and group-style accepts qq:/wechat: scopes', async () => {
+  const { normalizeGroupStyleScope } = await import('../src/group-style.js');
+  assert.equal(normalizeGroupStyleScope('1311277'), 'group:1311277');
+  assert.equal(normalizeGroupStyleScope('group:1311277'), 'group:1311277');
+  assert.equal(normalizeGroupStyleScope('qq:group:1311277'), 'group:1311277');
+  assert.equal(normalizeGroupStyleScope('wechat:group:1311277'), 'wechat:group:1311277');
+  assert.equal(normalizeGroupStyleScope('private:10001'), '');
+
+  const sessionsJs = fs.readFileSync(path.join(process.cwd(), 'public', 'views', 'sessions.js'), 'utf8');
+  assert.match(sessionsJs, /function parseUnifiedSessionKey\(rawKey\)/);
+  assert.equal(sessionsJs.includes("key.startsWith('group:')"), false, 'sessions.js 不应再硬写裸 group: 前缀判重');
+  assert.equal(sessionsJs.includes("key.startsWith('private:')"), false, 'sessions.js 不应再硬写裸 private: 前缀判重');
+  assert.match(sessionsJs, /ensureRow\(`\$\{plat\}:group:\$\{cleanId\}`\)/);
+});

@@ -37,9 +37,9 @@ function getPluginVersion() {
   try {
     const pkg = JSON.parse(fs.readFileSync(path.join(CODE_ROOT, 'package.json'), 'utf8'));
     const ver = String(pkg?.version || '').trim();
-    return ver || '3.0.3';
+    return ver || '3.0.4';
   } catch {
-    return '3.0.3';
+    return '3.0.4';
   }
 }
 
