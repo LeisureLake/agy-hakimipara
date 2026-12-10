@@ -155,7 +155,8 @@ let cachedMcpHtmlBody = '';
  */
 export function buildMcpConsoleHtml() {
   const port = getBridgePort();
-  const cacheKey = `${getConsoleUiHash()}:${port}`;
+  const pluginVer = getPluginVersion();
+  const cacheKey = `${getConsoleUiHash()}:${pluginVer}:${port}`;
   if (cachedMcpHtmlBody && cachedMcpHtmlKey === cacheKey) {
     return cachedMcpHtmlBody;
   }
@@ -164,20 +165,69 @@ export function buildMcpConsoleHtml() {
   const extAppsIife = getExtAppsInlineIife();
 
   const adapterScript = `
-<script>${extAppsIife}</script>
+<script>if (!window.__MCP_EXT_APPS__) { ${extAppsIife} }</script>
 <script>
 (function () {
   window.__CAT_MCP_APP__ = true;
-  window.__CAT_SIDECAR__ = { embedded: true, mcpApp: true, consoleToken: 'mcp-app-managed', bridgePort: ${getBridgePort()} };
+  window.__CAT_SIDECAR__ = { embedded: true, mcpApp: true, consoleToken: 'mcp-app-managed', bridgePort: ${port} };
+
+  if (!window.__catMcpLifecycleHooked) {
+    window.__catMcpLifecycleHooked = true;
+    var rawSetInterval = window.setInterval.bind(window);
+    var rawClearInterval = window.clearInterval.bind(window);
+    var rawAddWinListener = window.addEventListener.bind(window);
+    var rawRemoveWinListener = window.removeEventListener.bind(window);
+    var trackedIntervals = new Set();
+    var trackedWinListeners = [];
+    window.__catMcpRawAddWinListener = rawAddWinListener;
+    window.__catMcpRawRemoveWinListener = rawRemoveWinListener;
+    window.setInterval = function (fn, delay) {
+      var args = Array.prototype.slice.call(arguments);
+      var id = rawSetInterval.apply(window, args);
+      trackedIntervals.add(id);
+      return id;
+    };
+    window.clearInterval = function (id) {
+      trackedIntervals.delete(id);
+      return rawClearInterval(id);
+    };
+    window.addEventListener = function (type, listener, options) {
+      var mcpMsgFn = window.__catMcpAppInstance && window.__catMcpAppInstance.transport && window.__catMcpAppInstance.transport.messageListener;
+      if (typeof listener === 'function' && listener !== mcpMsgFn) {
+        trackedWinListeners.push({ type: type, listener: listener, options: options });
+      }
+      return rawAddWinListener(type, listener, options);
+    };
+    window.removeEventListener = function (type, listener, options) {
+      for (var i = trackedWinListeners.length - 1; i >= 0; i -= 1) {
+        var it = trackedWinListeners[i];
+        if (it.type === type && it.listener === listener) {
+          trackedWinListeners.splice(i, 1);
+        }
+      }
+      return rawRemoveWinListener(type, listener, options);
+    };
+    window.__catMcpCleanupBeforeReload = function () {
+      trackedIntervals.forEach(function (id) {
+        try { rawClearInterval(id); } catch (_) {}
+      });
+      trackedIntervals.clear();
+      while (trackedWinListeners.length > 0) {
+        var entry = trackedWinListeners.pop();
+        try { rawRemoveWinListener(entry.type, entry.listener, entry.options); } catch (_) {}
+      }
+      window.__allViewsBootstrapped = false;
+      window.__initialRolePreloaded = false;
+      window.__msCatalogLoaded = false;
+      window.__msInitialStaggered = false;
+      window.__rolesInitialStaggered = false;
+      window.__ncmFormLoaded = false;
+    };
+  }
 
   var ext = window.__MCP_EXT_APPS__ || {};
   var AppClass = ext.App;
-  var applyDocumentTheme = ext.applyDocumentTheme;
-  var applyHostStyleVariables = ext.applyHostStyleVariables;
   if (!AppClass) return;
-
-  var app = new AppClass({ name: 'AGY哈基米控制台', version: ${JSON.stringify(getPluginVersion())} }, {}, { autoResize: false });
-  window.__catMcpAppInstance = app;
 
   function syncTheme(_ctx) {
     // 默认保持控制台深色模式，不被浅色宿主自动覆盖；用户可通过顶栏按钮随时手动切换深浅色
@@ -185,6 +235,20 @@ export function buildMcpConsoleHtml() {
       document.documentElement.dataset.theme = 'dark';
       document.documentElement.style.colorScheme = 'dark';
     }
+  }
+
+  var app = window.__catMcpAppInstance;
+  var readyPromise = window.__catMcpReadyPromise;
+  var reusingConnectedApp = Boolean(app && app.transport && readyPromise);
+  if (reusingConnectedApp) {
+    app._appInfo = { name: 'AGY哈基米控制台', version: ${JSON.stringify(pluginVer)} };
+    if (typeof app.transport.messageListener === 'function' && typeof window.__catMcpRawAddWinListener === 'function') {
+      try { window.__catMcpRawRemoveWinListener('message', app.transport.messageListener); } catch (_) {}
+      window.__catMcpRawAddWinListener('message', app.transport.messageListener);
+    }
+  } else {
+    app = new AppClass({ name: 'AGY哈基米控制台', version: ${JSON.stringify(pluginVer)} }, {}, { autoResize: false });
+    window.__catMcpAppInstance = app;
   }
 
   app.ontoolinput = function (params) {
@@ -201,13 +265,22 @@ export function buildMcpConsoleHtml() {
   };
   app.onhostcontextchanged = function (ctx) { syncTheme(ctx); };
 
-  var readyPromise = app.connect().then(function () {
-    syncTheme(app.getHostContext());
-    return app;
-  }).catch(function (err) {
-    console.error('[qq-cat-mcp-app] connect failed:', err);
-    throw err;
-  });
+  if (!reusingConnectedApp) {
+    readyPromise = app.connect().then(function () {
+      syncTheme(app.getHostContext());
+      return app;
+    }).catch(function (err) {
+      if (window.__catMcpAppInstance === app) {
+        window.__catMcpAppInstance = null;
+        window.__catMcpReadyPromise = null;
+      }
+      console.error('[qq-cat-mcp-app] connect failed:', err);
+      throw err;
+    });
+    window.__catMcpReadyPromise = readyPromise;
+  } else {
+    syncTheme(typeof app.getHostContext === 'function' ? app.getHostContext() : null);
+  }
 
   // 严格遵守 Antigravity MCP App 单视图最多 4 个在途 serverTool 调用的限制（限流并发数为 3）
   var MAX_CONCURRENT = 3;
@@ -290,25 +363,25 @@ export function buildMcpConsoleHtml() {
         toolName: 'qq_cat_get_console_html',
         args: {},
         resolve: function (res) {
-          if (!res || res.ok === false || typeof res.html !== 'string' || !/<!doctype\s+html>/i.test(res.html)) {
+          if (!res || res.ok === false || typeof res.html !== 'string' || !/<!doctype\\s+html>/i.test(res.html)) {
             reject(new Error((res && res.error) || '未获取到新版控制台 HTML'));
             return;
           }
           var html = res.html;
-          Promise.resolve().then(function () {
-            if (app && typeof app.close === 'function') {
-              return app.close();
+          try {
+            var prevPage = (typeof window.__catMcpGetCurrentPage === 'function' ? window.__catMcpGetCurrentPage() : '')
+              || (window.location && window.location.hash ? window.location.hash.slice(1) : '');
+            if (prevPage) window.__catMcpRestorePage = prevPage;
+            if (typeof window.__catMcpCleanupBeforeReload === 'function') {
+              window.__catMcpCleanupBeforeReload();
             }
-          }).catch(function () {}).finally(function () {
-            try {
-              document.open('text/html', 'replace');
-              document.write(html);
-              document.close();
-              resolve({ ok: true, version: res.version || '', uiHash: res.uiHash || '' });
-            } catch (writeErr) {
-              reject(writeErr);
-            }
-          });
+            document.open('text/html', 'replace');
+            document.write(html);
+            document.close();
+            resolve({ ok: true, version: res.version || '', uiHash: res.uiHash || '' });
+          } catch (writeErr) {
+            reject(writeErr);
+          }
         },
         reject: reject,
       });
@@ -405,13 +478,25 @@ export function buildMcpConsoleHtml() {
       return '';
     }
   });
-  outHtml = outHtml.replace(/<script\s+src="\/views\/([a-z0-9-]+\.js)(?:\?[^"]*)?"(?:\s+defer)?\s*><\/script>/gi, (_m, fileName) => {
-    try {
-      const viewSrc = fs.readFileSync(path.join(CODE_ROOT, 'public', 'views', fileName), 'utf8').replace(/<\/script/gi, '<\\/script');
-      return `<script>\n${viewSrc}\n</script>`;
-    } catch {
-      return '';
+  // 将连续的 /views/*.js 合并包裹进单个经典 IIFE 作用域，避免 document.open/write 原地热重载时复用的 Window 全局词法环境报顶层 let/const 重复声明 SyntaxError。
+  outHtml = outHtml.replace(/(?:<script\s+src="\/views\/[a-z0-9-]+\.js(?:\?[^"]*)?"(?:\s+defer)?\s*><\/script>\s*)+/gi, (block) => {
+    const chunks = [];
+    const tagRe = /<script\s+src="\/views\/([a-z0-9-]+\.js)(?:\?[^"]*)?"(?:\s+defer)?\s*><\/script>/gi;
+    let m;
+    while ((m = tagRe.exec(block)) !== null) {
+      const fileName = m[1];
+      try {
+        const viewSrc = fs.readFileSync(path.join(CODE_ROOT, 'public', 'views', fileName), 'utf8').replace(/<\/script/gi, '<\\/script');
+        chunks.push(`// === view: ${fileName} ===\n${viewSrc}`);
+      } catch {}
     }
+    if (!chunks.length) return '';
+    const postBoot = [
+      'if (typeof showConsoleToast === "function") window.showConsoleToast = showConsoleToast;',
+      'window.__catMcpGetCurrentPage = function () { return typeof currentConsolePage === "string" ? currentConsolePage : ""; };',
+      'if (window.__catMcpRestorePage && typeof setConsolePage === "function") { var __rp = window.__catMcpRestorePage; window.__catMcpRestorePage = ""; if (typeof obAutoRedirectDone !== "undefined") obAutoRedirectDone = true; setConsolePage(__rp, { updateHash: false }); }',
+    ].join('\n');
+    return `<script>\n(function () {\n${chunks.join('\n;\n')}\n;\n${postBoot}\n})();\n</script>\n`;
   });
   try {
     const avatarBuf = fs.readFileSync(path.join(CODE_ROOT, 'assets', 'author-avatar.jpg'));

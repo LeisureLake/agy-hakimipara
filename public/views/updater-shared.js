@@ -950,13 +950,32 @@ document.getElementById('openExternalBrowser').addEventListener('click', async f
             renderLocalInfo(verRes.local);
             openBtn.classList.remove('has-update');
             badgeDot.hidden = true;
+            if (bannerEl) bannerEl.hidden = true;
             btnLabel.textContent = `⬆ v${verRes.local.version}${verRes.local.shortSha ? ' (' + verRes.local.shortSha + ')' : ''}`;
             setUpdateProgress(100, `热重启完成（v${verRes.local.version}），正在刷新界面…`, { state: 'done', step: 'restart' });
             statusMsgEl.textContent = `✅ 热重启完成！当前已运行最新版 v${verRes.local.version} (${verRes.local.shortSha || ''})，正在自动刷新控制台…`;
             showConsoleToast('🎉 插件已完成在线热更新，正在自动刷新界面…');
-            await refresh();
+            const canReloadInPlace = typeof window.__catMcpReloadInPlace === 'function';
+            if (!canReloadInPlace) {
+              await refresh();
+            }
             restarted = true;
             setTimeout(() => {
+              if (typeof window.__catMcpReloadInPlace === 'function') {
+                Promise.resolve()
+                  .then(() => window.__catMcpReloadInPlace())
+                  .catch((reloadErr) => {
+                    void refresh();
+                    if (typeof showConsoleToast === 'function') {
+                      showConsoleToast('⚠️ 内嵌界面原地刷新失败，后端已升至新版，可重开左侧控制台标签页：' + (reloadErr?.message ?? reloadErr));
+                    }
+                  });
+                return;
+              }
+              if (window.__CAT_MCP_APP__) {
+                void refresh();
+                return;
+              }
               try {
                 if (/^https?:$/i.test(window.location.protocol)) {
                   const nextUrl = new URL(window.location.href);

@@ -10085,10 +10085,12 @@ test('semantic-aux 默认 local-hash 向量 + 即时测试表单覆盖 + no_inje
   }
 });
 
-test('mcp-console-app 原地重载新版界面：qq_cat_get_console_html 工具、__catMcpReloadInPlace 注入与 core.js 提示条按钮', () => {
+test('mcp-console-app 原地重载新版界面：qq_cat_get_console_html 工具、__catMcpReloadInPlace 注入、updater-shared 热更直调与同上下文二次重载无词法冲突', async () => {
   const html = buildMcpConsoleHtml();
   assert.match(html, /window\.__catMcpReloadInPlace\s*=\s*function/);
   assert.match(html, /qq_cat_get_console_html/);
+  assert.match(html, /reusingConnectedApp/);
+  assert.doesNotMatch(html, /app\.close\(\)/, '原地重载严禁调用 app.close() 断开宿主 MCP postMessage 会话');
 
   const appSrc = fs.readFileSync(path.join(process.cwd(), 'src', 'mcp-console-app.js'), 'utf8');
   assert.match(appSrc, /'qq_cat_get_console_html'/);
@@ -10097,6 +10099,159 @@ test('mcp-console-app 原地重载新版界面：qq_cat_get_console_html 工具�
   const coreSrc = fs.readFileSync(path.join(process.cwd(), 'public', 'views', 'core.js'), 'utf8');
   assert.match(coreSrc, /id\s*=\s*'catUiReloadInPlaceBtn'/);
   assert.match(coreSrc, /__catMcpReloadInPlace/);
+
+  const updaterSrc = fs.readFileSync(path.join(process.cwd(), 'public', 'views', 'updater-shared.js'), 'utf8');
+  const reloadInPlaceIdx = updaterSrc.indexOf('window.__catMcpReloadInPlace');
+  const locReplaceIdx = updaterSrc.indexOf('window.location.replace');
+  const locReloadIdx = updaterSrc.indexOf('window.location.reload');
+  assert.ok(reloadInPlaceIdx > 0, 'updater-shared.js 应在热更新完成后检测并调用 window.__catMcpReloadInPlace');
+  assert.ok(reloadInPlaceIdx < locReplaceIdx && reloadInPlaceIdx < locReloadIdx, '__catMcpReloadInPlace 分支必须优先于 window.location.replace / reload');
+
+  // 在同一个 V8 vm.Context 中模拟完整的初始加载 + window.__catMcpReloadInPlace() 二次 document.write 原地热重载：
+  // 1) 验证全部 4 段内联脚本（含 16 个前端视图合并包）二次执行绝不抛 V8 顶层 let/const 重复声明 SyntaxError；
+  // 2) 验证 MCP App 实例与已建立的 postMessage transport 被无损复用（connect 仅握手 1 次，close 0 次）；
+  // 3) 验证旧页面的 setInterval 轮询定时器在原地重载前被清理干净，且重载后自动恢复原先所在页签。
+  const scripts = [...html.matchAll(/<script>([\s\S]*?)<\/script>/gi)].map((m) => m[1]);
+  assert.equal(scripts.length, 4, '打包后的 MCP HTML 应仅含 4 个 IIFE 隔离的内联 <script> 块');
+
+  const makeStubEl = () => {
+    const fn = function () { return stubEl; };
+    const styleObj = new Proxy({
+      setProperty() {},
+      removeProperty() {},
+      getPropertyValue() { return ''; },
+    }, { get: (t, p) => (p in t ? t[p] : ''), set: () => true });
+    const stubEl = new Proxy(fn, {
+      get(_t, prop) {
+        if (prop === Symbol.toPrimitive) return () => '';
+        if (prop === 'then') return undefined;
+        if (prop === 'length') return 0;
+        if (prop === Symbol.iterator) return function* () {};
+        if (prop === 'classList') return { add() {}, remove() {}, toggle() { return false; }, contains() { return false; } };
+        if (prop === 'style') return styleObj;
+        if (prop === 'dataset') return new Proxy({}, { get: () => '', set: () => true });
+        if (prop === 'value' || prop === 'textContent' || prop === 'innerHTML' || prop === 'id' || prop === 'tagName') return '';
+        if (prop === 'hidden' || prop === 'checked' || prop === 'disabled' || prop === 'open') return false;
+        if (prop === 'options' || prop === 'children' || prop === 'childNodes' || prop === 'files' || prop === 'labels') return [];
+        if (prop === 'getBoundingClientRect') return () => ({ top: 0, left: 0, width: 100, height: 30, right: 100, bottom: 30 });
+        if (prop === 'getClientRects') return () => [];
+        if (prop === 'getContext') return () => null;
+        if (prop === 'querySelectorAll') return () => [];
+        if (prop === 'querySelector') return () => stubEl;
+        if (prop === 'closest' || prop === 'previousElementSibling' || prop === 'nextElementSibling') return () => null;
+        if (prop === 'matches' || prop === 'hasAttribute') return () => false;
+        if (prop === 'getAttribute') return () => '';
+        return stubEl;
+      },
+      set() { return true; },
+      apply() { return stubEl; },
+    });
+    return stubEl;
+  };
+
+  const el = makeStubEl();
+  let connectCount = 0;
+  let closeCount = 0;
+  let rawIntervalSeq = 0;
+  let writtenHtml = '';
+  const activeIntervals = new Set();
+  const winListeners = new Map();
+
+  const doc = new Proxy({}, {
+    get(_t, prop) {
+      if (prop === 'documentElement' || prop === 'body' || prop === 'head' || prop === 'activeElement') return el;
+      if (prop === 'hidden') return true;
+      if (prop === 'getElementById' || prop === 'createElement' || prop === 'createTextNode' || prop === 'querySelector') return () => el;
+      if (prop === 'querySelectorAll') return () => [];
+      if (prop === 'open' || prop === 'close' || prop === 'addEventListener' || prop === 'removeEventListener') return () => {};
+      if (prop === 'write') return (chunk) => { writtenHtml = chunk; };
+      return el;
+    },
+    set() { return true; },
+  });
+
+  const win = {
+    document: doc,
+    console: { log() {}, info() {}, warn() {}, error() {}, debug() {} },
+    location: { protocol: 'https:', hostname: 'mcp.local', href: 'https://mcp.local/', search: '', hash: '' },
+    history: { replaceState() {}, pushState() {} },
+    localStorage: { getItem() { return null; }, setItem() {}, removeItem() {} },
+    navigator: { clipboard: {} },
+    CSS: { escape: (s) => String(s), supports: () => true },
+    HTMLElement: class {},
+    HTMLSelectElement: class {},
+    HTMLInputElement: class {},
+    Event: class { constructor(t) { this.type = t; } },
+    CustomEvent: class { constructor(t) { this.type = t; } },
+    URL, URLSearchParams, Promise, Map, Set, WeakMap, WeakSet, Array, Object, Number, String, Boolean, Math, Date, RegExp, Error, TypeError, JSON,
+    parseInt, parseFloat, isNaN, isFinite, encodeURIComponent, decodeURIComponent,
+    setTimeout: () => 1,
+    clearTimeout: () => {},
+    setInterval: () => { const id = ++rawIntervalSeq; activeIntervals.add(id); return id; },
+    clearInterval: (id) => { activeIntervals.delete(id); },
+    requestAnimationFrame: () => 1,
+    cancelAnimationFrame: () => {},
+    addEventListener: (type, fn) => {
+      if (!winListeners.has(type)) winListeners.set(type, new Set());
+      winListeners.get(type).add(fn);
+    },
+    removeEventListener: (type, fn) => {
+      winListeners.get(type)?.delete(fn);
+    },
+    matchMedia: () => ({ matches: false, addEventListener() {} }),
+    getComputedStyle: () => ({ getPropertyValue: () => '' }),
+    MutationObserver: class { observe() {} disconnect() {} },
+    ResizeObserver: class { observe() {} disconnect() {} },
+    IntersectionObserver: class { observe() {} disconnect() {} },
+    performance: { now: () => 0 },
+    fetch: async () => ({ ok: true, status: 200, text: async () => '{}' }),
+    __MCP_EXT_APPS__: {
+      App: class MockApp {
+        constructor(info) { this._appInfo = info; this.transport = null; }
+        async connect() {
+          connectCount += 1;
+          const msgFn = () => {};
+          this.transport = { messageListener: msgFn };
+          win.addEventListener('message', msgFn);
+        }
+        async close() { closeCount += 1; this.transport = null; }
+        getHostContext() { return {}; }
+        async callServerTool({ name }) {
+          if (name === 'qq_cat_get_console_html') {
+            return { structuredContent: { ok: true, version: '3.2.0', uiHash: 'test3200', html } };
+          }
+          return { structuredContent: { ok: true, json: { ok: true } } };
+        }
+      },
+    },
+  };
+  win.window = win;
+  win.globalThis = win;
+  win.self = win;
+  const ctx = vm.createContext(win);
+
+  // 第 1 次加载并切到 operations 页签
+  for (const code of scripts) vm.runInContext(code, ctx);
+  await new Promise((r) => setImmediate(r));
+  win.setConsolePage('operations', { updateHash: false });
+  assert.equal(connectCount, 1, '首次加载应建立 1 次 MCP App 连接');
+  assert.ok(activeIntervals.size > 0, '首次加载应注册控制台后台轮询定时器');
+  assert.equal(win.__catMcpGetCurrentPage(), 'operations');
+
+  // 调用 window.__catMcpReloadInPlace()，并在同一 vm.Context 中执行写回的新 HTML 脚本
+  const reloadRes = await win.__catMcpReloadInPlace();
+  assert.equal(reloadRes.ok, true);
+  assert.equal(writtenHtml, html);
+  assert.equal(activeIntervals.size, 0, 'document.write 前应清空旧页面的轮询定时器避免双倍轮询泄漏');
+  // 模拟 Chromium document.open 清空 window 事件监听器的场景，验证重载脚本会自动重绑 MCP messageListener
+  winListeners.clear();
+
+  for (const code of scripts) vm.runInContext(code, ctx);
+  await new Promise((r) => setImmediate(r));
+  assert.equal(connectCount, 1, '原地热重载必须复用已连接的 MCP App 实例，不得重复发起 ui/initialize');
+  assert.equal(closeCount, 0, '原地热重载不得调用 app.close()');
+  assert.equal(winListeners.get('message')?.has(win.__catMcpAppInstance.transport.messageListener), true, '原地热重载后应确保 MCP postMessage 监听器处于挂载状态');
+  assert.equal(win.__catMcpGetCurrentPage(), 'operations', '原地热重载后应无缝停留在用户先前的页签');
 });
 
 test('console-admin 外观偏好与自定义背景持久化：/api/ui-prefs 范围裁剪、魔数校验、旧扩展名清理、流式读取与前端同步接线', async () => {
