@@ -681,6 +681,7 @@ async function sendSingleProxiedHttpRequest(targetUrl, init, proxyUrl) {
     try {
       tlsSocket = tls.connect({
         socket: tunnelSocket,
+        host: cleanHost,
         servername: !net.isIP(cleanHost) ? cleanHost : undefined,
         rejectUnauthorized: true,
       });

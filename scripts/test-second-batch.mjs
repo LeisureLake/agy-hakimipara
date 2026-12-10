@@ -9233,6 +9233,58 @@ test('system-proxy: 解析 Windows ProxyServer、回环与内网直连、子进�
   assert.equal(await fallbackRes.text(), 'ok-direct');
 });
 
+test('system-proxy & safe-fetch: 代理 CONNECT 隧道对纯 IP HTTPS 传递 host 校验证书，且 DoH 包含域名备用端点', async () => {
+  const sysProxySrc = fs.readFileSync(path.join(process.cwd(), 'src', 'system-proxy.js'), 'utf8');
+  const sendSingleFn = sysProxySrc.slice(
+    sysProxySrc.indexOf('async function sendSingleProxiedHttpRequest'),
+    sysProxySrc.indexOf('function stripSensitiveCrossOriginHeaders'),
+  );
+  assert.match(
+    sendSingleFn,
+    /tls\.connect\(\{\s*socket:\s*tunnelSocket,\s*host:\s*cleanHost,\s*servername:\s*!net\.isIP\(cleanHost\)\s*\?\s*cleanHost\s*:\s*undefined,\s*rejectUnauthorized:\s*true,\s*\}\)/,
+    'sendSingleProxiedHttpRequest 的 tls.connect 必须传入 host: cleanHost，避免纯 IP 目标校验证书时回退到 localhost',
+  );
+
+  const safeFetchSrc = fs.readFileSync(path.join(process.cwd(), 'src', 'safe-fetch.js'), 'utf8');
+  const attemptProxyFn = safeFetchSrc.slice(
+    safeFetchSrc.indexOf('async function attemptViaSystemProxy'),
+    safeFetchSrc.indexOf('async function requestOnce'),
+  );
+  assert.match(
+    attemptProxyFn,
+    /tls\.connect\(\{\s*socket:\s*tunnelSocket,\s*host:\s*hostname,\s*servername:\s*!net\.isIP\(hostname\)\s*\?\s*hostname\s*:\s*undefined,\s*rejectUnauthorized:\s*true,\s*\}\)/,
+    'attemptViaSystemProxy 的 tls.connect 必须传入 host: hostname，避免纯 IP 目标校验证书时回退到 localhost',
+  );
+  assert.match(safeFetchSrc, /const DOH_ENDPOINTS\s*=\s*\[[\s\S]*?'https:\/\/223\.5\.5\.5\/resolve'[\s\S]*?'https:\/\/223\.6\.6\.6\/resolve'[\s\S]*?'https:\/\/dns\.alidns\.com\/resolve'[\s\S]*?\]/);
+
+  // 离线验证：访问纯 IP HTTPS 时会先经系统代理发起 CONNECT 223.5.5.5:443 隧道握手
+  let connectAuthority = '';
+  const mockConnectProxy = http.createServer((_req, res) => {
+    res.writeHead(405);
+    res.end();
+  });
+  mockConnectProxy.on('connect', (req, socket) => {
+    connectAuthority = String(req.url || '');
+    socket.write('HTTP/1.1 502 Bad Gateway\r\n\r\n');
+    socket.end();
+  });
+  await new Promise((resolve) => mockConnectProxy.listen(0, '127.0.0.1', resolve));
+  const proxyPort = mockConnectProxy.address().port;
+  try {
+    await assert.rejects(
+      () => proxyAwareFetch(
+        'https://223.5.5.5/resolve?name=example.com&type=A',
+        { method: 'GET' },
+        { proxyUrl: `http://127.0.0.1:${proxyPort}`, fallbackDirect: false },
+      ),
+      /CONNECT 握手失败/,
+    );
+    assert.equal(connectAuthority, '223.5.5.5:443');
+  } finally {
+    await new Promise((resolve) => mockConnectProxy.close(resolve));
+  }
+});
+
 test('bridge scope regression: seedContactsCacheFromDisk 定义于 startConsoleServer 之前且 loadSocialV2State 可正常访问', () => {
   const bridgeSrc = fs.readFileSync(path.join(process.cwd(), 'src', 'bridge.js'), 'utf8');
   const seedPos = bridgeSrc.indexOf('  function seedContactsCacheFromDisk()');
