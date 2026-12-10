@@ -812,7 +812,9 @@
     // 仅对 position: fixed 且不随页面滚动的面板（侧边坞）在底层 WebGL 画布上绘制 Snell 折射透镜；
     // 随滚动条滚动的 .metric 指标卡改由 GPU 合成器锁帧的 CSS backdrop-filter 呈现，避免固定画布 rAF 追赶滚动产生 1-2 帧拖影。
     var sb = document.querySelector('.sidebar');
-    if (sb && sb.offsetParent !== null) panels.push({ el: sb, rad: 30, mag: 0.16 });
+    if (sb && window.getComputedStyle(sb).position === 'fixed' && sb.getClientRects().length > 0) {
+      panels.push({ el: sb, rad: 30, mag: 0.16 });
+    }
 
     for (var j = 0; j < panels.length; j++) {
       var item = panels[j];

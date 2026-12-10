@@ -748,7 +748,7 @@ export function createSessionsAndLiveRoutes(ctx) {
           return true;
         }
         const promptText = `【管理员控制台指令】\n${textInput}\n\n（以上为管理员从网页控制台向当前 B 站会话 ${key} 下发的实时指令，请立即响应执行；如需发送 B 站私信请调用 bili_send_dm。）`;
-        await ctx.dispatchBiliWakePrompt(key, promptText, { fromAdmin: true });
+        await ctx.dispatchBiliWakePrompt(key, promptText, { fromAdmin: true, promptPreview: `[管理员插话] ${textInput}` });
         log(`控制台实时围观插话 (${key}): ${textInput.slice(0, 80)}`);
         appendActivity(`${key} 管理员控制台指令：${textInput.slice(0, 80)}`);
         sendJson({ ok: true, key });
@@ -792,7 +792,7 @@ export function createSessionsAndLiveRoutes(ctx) {
       }
       const promptText = `${roleLine}${identityLine}${tokenLine}【管理员控制台指令】\n${textInput}\n\n（以上为管理员从网页控制台下发的实时指令，请立即响应执行；绝对不要复述指令原文或泄露会话令牌。${isV2 ? `当前为二代仿真模式，目标会话为 ${key}，如需在 QQ 发言请调用 qq_send_message / qq_reply 等发送工具（参数 key="${key}" 并带上会话令牌）。` : ''}）`;
       try {
-        const result = await ctx.deliverPrompt(key, promptText, { silent: isV2 });
+        const result = await ctx.deliverPrompt(key, promptText, { silent: isV2, promptPreview: `[管理员插话] ${textInput}` });
         if (result?.ok) {
           log(`控制台实时围观插话 (${key}): ${textInput.slice(0, 80)}`);
           appendActivity(`${key} 管理员控制台指令：${textInput.slice(0, 80)}`);
@@ -894,7 +894,7 @@ export function createSessionsAndLiveRoutes(ctx) {
           if (next.length > 0) ctx.social.silentTurns.set(sessionId, next);
           else ctx.social.silentTurns.delete(sessionId);
         };
-        const result = await ctx.deliverPrompt(key, promptText, { silent: true });
+        const result = await ctx.deliverPrompt(key, promptText, { silent: true, promptPreview: `[后台提醒] ${message}` });
         if (result.ok) {
           log(`控制台：已向 ${key} 的 DSH 发送后台提醒`);
           appendActivity(`${key} 控制台后台提醒：${message.slice(0, 80)}`);

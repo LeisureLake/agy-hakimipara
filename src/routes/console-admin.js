@@ -2,6 +2,7 @@
  * 控制台管理、OneBot 接入、人格/预设/黑话管理、白名单、安全设置与工作区控制路由 (src/routes/console-admin.js)
  */
 import fs from 'node:fs';
+import os from 'node:os';
 import path from 'node:path';
 import crypto from 'node:crypto';
 import { execFile, execFileSync, spawn as spawnDetached } from 'node:child_process';
@@ -23,7 +24,18 @@ import {
   contactCompositeKey,
   validateRouteSessionTarget,
 } from '../platform-key.js';
-import { DEFAULT_AGY_MODEL, normalizeMaxConcurrentTurns, validateSafeAgyBinaryPath } from '../agy-client.js';
+import {
+  buildIsolatedAgyLoginCommand,
+  DEFAULT_AGY_MODEL,
+  inspectBotAgyHomeCredentials,
+  normalizeMaxConcurrentTurns,
+  resolveDefaultBotAgyHome,
+  resolveEffectiveBotAgyHome,
+  syncBotAgyHomeCredentials,
+  validateSafeAgyBinaryPath,
+  validateSafeBotAgyHomePath,
+} from '../agy-client.js';
+import { resolveNodeRuntimeExecutable } from '../runtime-paths.js';
 import { normalizeBiliConfig } from '../bili-client.js';
 import { getBeijingParts } from '../agy-daily-schedule.js';
 import { normalizeCompanionConfig } from '../companion-state.js';
@@ -42,6 +54,145 @@ import { filterRealFriends } from '../contacts-filter.js';
 
 const AGY_DEFAULT_MODEL = DEFAULT_AGY_MODEL;
 const AGY_DEFAULT_EFFORT = 'low';
+
+const MAX_UI_CUSTOM_BG_BYTES = 8 * 1024 * 1024;
+const UI_CUSTOM_BG_TYPES = Object.freeze([
+  { ext: 'png', mime: 'image/png' },
+  { ext: 'jpg', mime: 'image/jpeg' },
+  { ext: 'webp', mime: 'image/webp' },
+  { ext: 'gif', mime: 'image/gif' },
+]);
+const DEFAULT_UI_PREFS = Object.freeze({
+  styleMode: 'liquid',
+  theme: 'dark',
+  blur: 0,
+  scrim: 28,
+  cardOpacity: 62,
+  frostedBlur: 20,
+  simpleCardOpacity: 92,
+  fit: 'cover',
+  fileName: '',
+});
+
+function clampRoundedNumber(raw, min, max, fallback) {
+  const n = Number(raw);
+  if (!Number.isFinite(n)) return fallback;
+  return Math.min(max, Math.max(min, Math.round(n)));
+}
+
+function normalizeUiPrefs(input = {}, base = DEFAULT_UI_PREFS) {
+  const src = (input && typeof input === 'object' && !Array.isArray(input)) ? input : {};
+  const fallback = (base && typeof base === 'object' && !Array.isArray(base)) ? base : DEFAULT_UI_PREFS;
+
+  let styleMode = fallback.styleMode || 'liquid';
+  const rawStyle = typeof src.styleMode === 'string' ? src.styleMode.trim().toLowerCase() : '';
+  if (rawStyle === 'liquid' || rawStyle === 'frosted' || rawStyle === 'simple') {
+    styleMode = rawStyle;
+  } else if (typeof src.themeVariant === 'string') {
+    const tv = src.themeVariant.trim().toLowerCase();
+    if (tv === 'google-frosted-dark' || tv === 'google-frosted-light') styleMode = 'frosted';
+    else if (tv === 'google-dark' || tv === 'google-light') styleMode = 'simple';
+  }
+
+  let theme = fallback.theme === 'light' ? 'light' : 'dark';
+  const rawTheme = typeof src.theme === 'string' ? src.theme.trim().toLowerCase() : '';
+  if (rawTheme === 'light' || rawTheme === 'google-light' || rawTheme === 'google-frosted-light') {
+    theme = 'light';
+  } else if (rawTheme === 'dark' || rawTheme === 'google-dark' || rawTheme === 'google-frosted-dark') {
+    theme = 'dark';
+  }
+
+  const fit = src.fit === 'contain'
+    ? 'contain'
+    : (src.fit === 'cover' ? 'cover' : (fallback.fit === 'contain' ? 'contain' : 'cover'));
+  const fileName = typeof src.fileName === 'string'
+    ? src.fileName.replace(/[\u0000-\u001f\u007f]/g, '').trim().slice(0, 120)
+    : (typeof fallback.fileName === 'string' ? fallback.fileName.slice(0, 120) : '');
+
+  return {
+    styleMode,
+    theme,
+    blur: clampRoundedNumber(src.blur, 0, 24, clampRoundedNumber(fallback.blur, 0, 24, DEFAULT_UI_PREFS.blur)),
+    scrim: clampRoundedNumber(src.scrim, 0, 85, clampRoundedNumber(fallback.scrim, 0, 85, DEFAULT_UI_PREFS.scrim)),
+    cardOpacity: clampRoundedNumber(src.cardOpacity, 36, 90, clampRoundedNumber(fallback.cardOpacity, 36, 90, DEFAULT_UI_PREFS.cardOpacity)),
+    frostedBlur: clampRoundedNumber(src.frostedBlur, 0, 40, clampRoundedNumber(fallback.frostedBlur, 0, 40, DEFAULT_UI_PREFS.frostedBlur)),
+    simpleCardOpacity: clampRoundedNumber(src.simpleCardOpacity, 20, 100, clampRoundedNumber(fallback.simpleCardOpacity, 20, 100, DEFAULT_UI_PREFS.simpleCardOpacity)),
+    fit,
+    fileName,
+  };
+}
+
+function sniffUiBgMagic(buf) {
+  if (!Buffer.isBuffer(buf) || buf.length < 4) return null;
+  if (
+    buf.length >= 8
+    && buf[0] === 0x89
+    && buf[1] === 0x50
+    && buf[2] === 0x4e
+    && buf[3] === 0x47
+    && buf[4] === 0x0d
+    && buf[5] === 0x0a
+    && buf[6] === 0x1a
+    && buf[7] === 0x0a
+  ) {
+    return { ext: 'png', mime: 'image/png' };
+  }
+  if (buf.length >= 3 && buf[0] === 0xff && buf[1] === 0xd8 && buf[2] === 0xff) {
+    return { ext: 'jpg', mime: 'image/jpeg' };
+  }
+  if (buf.length >= 6) {
+    const gifHdr = buf.subarray(0, 6).toString('ascii');
+    if (gifHdr === 'GIF87a' || gifHdr === 'GIF89a') {
+      return { ext: 'gif', mime: 'image/gif' };
+    }
+  }
+  if (
+    buf.length >= 12
+    && buf.subarray(0, 4).toString('ascii') === 'RIFF'
+    && buf.subarray(8, 12).toString('ascii') === 'WEBP'
+  ) {
+    return { ext: 'webp', mime: 'image/webp' };
+  }
+  return null;
+}
+
+function findPersistedUiBgFile(stateDir) {
+  if (!stateDir) return null;
+  for (const item of UI_CUSTOM_BG_TYPES) {
+    const fp = path.join(stateDir, `ui-custom-bg.${item.ext}`);
+    try {
+      const st = fs.statSync(fp);
+      if (st.isFile() && st.size > 0 && st.size <= MAX_UI_CUSTOM_BG_BYTES) {
+        return {
+          filePath: fp,
+          ext: item.ext,
+          mime: item.mime,
+          bytes: st.size,
+          mtimeMs: Math.round(st.mtimeMs),
+        };
+      }
+    } catch {}
+  }
+  return null;
+}
+
+function atomicWriteBinaryFile(filePath, buf) {
+  const dir = path.dirname(filePath);
+  fs.mkdirSync(dir, { recursive: true });
+  const tmpPath = `${filePath}.${process.pid}.${crypto.randomBytes(4).toString('hex')}.tmp`;
+  fs.writeFileSync(tmpPath, buf, { mode: 0o600 });
+  try {
+    fs.renameSync(tmpPath, filePath);
+  } catch (err) {
+    try { fs.rmSync(filePath, { force: true }); } catch {}
+    try {
+      fs.renameSync(tmpPath, filePath);
+    } catch (renameErr) {
+      try { fs.rmSync(tmpPath, { force: true }); } catch {}
+      throw renameErr || err;
+    }
+  }
+}
 
 /**
  * 创建控制台管理与 OneBot 配置路由处理器。
@@ -137,6 +288,14 @@ export function createConsoleAdminRoutes(ctx) {
         agy: await (async () => {
           const ls = await api.refreshClientLsStatus({ force: false });
           const live = api.getLiveStatus?.() || {};
+          const iso = resolveEffectiveBotAgyHome(cfg.agy || {}, { dataDir: ROOT });
+          const targetHome = iso.effectiveHome || iso.defaultHome;
+          const targetCreds = inspectBotAgyHomeCredentials(targetHome);
+          const desktopCreds = inspectBotAgyHomeCredentials(os.homedir());
+          const loginCommand = buildIsolatedAgyLoginCommand({
+            binaryPath: live.binaryPath || cfg.agy?.binaryPath || '',
+            botAgyHome: targetHome,
+          });
           return {
             backendMode: api.backendMode || cfg.agy?.backendMode || 'auto',
             activeBackend: live.backend || 'client-ls',
@@ -147,6 +306,24 @@ export function createConsoleAdminRoutes(ctx) {
             binaryExists: Boolean(live.binaryExists),
             model: cfg.agy?.model || AGY_DEFAULT_MODEL,
             effort: cfg.agy?.effort || AGY_DEFAULT_EFFORT,
+            botAgyHomeEnabled: iso.enabled,
+            botAgyHome: iso.effectiveHome,
+            botAgyHomePath: iso.customPath,
+            botAgyHomeDefault: iso.defaultHome,
+            botAgyHomeStatus: {
+              isolated: iso.enabled,
+              effectiveHome: iso.effectiveHome,
+              targetHome,
+              exists: targetCreds.exists,
+              hasCredentials: targetCreds.hasCredentials,
+              credentialFilesCount: targetCreds.credentialFiles.length,
+              credentialFiles: targetCreds.credentialFiles,
+              hasThirdPartyPluginsOrHooks: targetCreds.hasThirdPartyPluginsOrHooks,
+              lastSyncedAt: targetCreds.lastSyncedAt,
+              desktopHasCredentials: desktopCreds.hasCredentials,
+              desktopCredentialFilesCount: desktopCreds.credentialFiles.length,
+              loginCommand,
+            },
           };
         })(),
         dataDir: ROOT,
@@ -525,8 +702,13 @@ export function createConsoleAdminRoutes(ctx) {
       const revPath = (revPathRaw.startsWith('/') ? revPathRaw : `/${revPathRaw}`).replace(/\/+$/, '') || '/onebot/v11/ws';
       const wsUrl = `ws://127.0.0.1:${port}${revPath}`;
 
+      const nodeRuntime = resolveNodeRuntimeExecutable();
       const envInfo = await new Promise((resolve) => {
-        execFile(process.execPath, [bridgeScript, '--check-env'], { timeout: 7000, windowsHide: true }, (err, stdout) => {
+        execFile(nodeRuntime.command, [bridgeScript, '--check-env'], {
+          timeout: 7000,
+          windowsHide: true,
+          env: { ...process.env, ...nodeRuntime.env },
+        }, (err, stdout) => {
           if (err || !stdout) {
             resolve(null);
             return;
@@ -540,7 +722,7 @@ export function createConsoleAdminRoutes(ctx) {
         });
       });
 
-      const executablePath = process.execPath;
+      const executablePath = nodeRuntime.command;
       const q = (s) => (/\s/.test(s) ? `"${s}"` : s);
       const args = [
         q(bridgeScript),
@@ -587,8 +769,13 @@ export function createConsoleAdminRoutes(ctx) {
       if (url.searchParams.get('probeEnv') === '1') {
         const routeDir = path.dirname(fileURLToPath(import.meta.url));
         const bridgeScript = path.resolve(routeDir, '..', '..', 'sidecars', 'wechat-bridge', 'bridge.mjs');
+        const nodeRuntime = resolveNodeRuntimeExecutable();
         envInfo = await new Promise((resolve) => {
-          execFile(process.execPath, [bridgeScript, '--check-env'], { timeout: 7000, windowsHide: true }, (err, stdout) => {
+          execFile(nodeRuntime.command, [bridgeScript, '--check-env'], {
+            timeout: 7000,
+            windowsHide: true,
+            env: { ...process.env, ...nodeRuntime.env },
+          }, (err, stdout) => {
             if (err || !stdout) { resolve(null); return; }
             try {
               const parsed = JSON.parse(String(stdout).trim());
@@ -763,6 +950,10 @@ export function createConsoleAdminRoutes(ctx) {
     }
 
     if (req.method === 'POST' && url.pathname === '/api/agy/config') {
+      if (req.headers['x-agent-token'] || req.headers['x-agent-call'] !== undefined) {
+        sendJson({ ok: false, error: '该接口仅控制台管理员可用' }, 403);
+        return true;
+      }
       const body = await readBody();
       const rawBin = body.binaryPath !== undefined ? String(body.binaryPath ?? '').trim() : String(cfg.agy?.binaryPath ?? '').trim();
       const binCheck = validateSafeAgyBinaryPath(rawBin, { checkExists: Boolean(rawBin && /[\\/]/.test(rawBin)) });
@@ -770,6 +961,31 @@ export function createConsoleAdminRoutes(ctx) {
         sendJson({ ok: false, error: binCheck.error }, 400);
         return true;
       }
+      const prevIso = resolveEffectiveBotAgyHome(cfg.agy || {}, { dataDir: ROOT });
+      const defaultIsoHome = resolveDefaultBotAgyHome(ROOT);
+      let nextIsoEnabled = prevIso.enabled;
+      if (body.botAgyHomeEnabled !== undefined) {
+        nextIsoEnabled = Boolean(body.botAgyHomeEnabled);
+      } else if (body.botAgyHome !== undefined && body.botAgyHomePath === undefined) {
+        nextIsoEnabled = Boolean(String(body.botAgyHome ?? '').trim());
+      }
+      let rawCustomHome = prevIso.customPath;
+      if (body.botAgyHomePath !== undefined) {
+        rawCustomHome = String(body.botAgyHomePath ?? '').trim();
+      } else if (body.botAgyHome !== undefined) {
+        rawCustomHome = String(body.botAgyHome ?? '').trim();
+      }
+      const homeCheck = validateSafeBotAgyHomePath(rawCustomHome, {
+        dataDir: ROOT,
+        workspaceDir: cfg.agy?.workspaceDir || path.join(ROOT, 'cat-workspace'),
+      });
+      if (!homeCheck.ok) {
+        sendJson({ ok: false, error: homeCheck.error }, 400);
+        return true;
+      }
+      const normalizedCustomPath = (homeCheck.value && homeCheck.value !== defaultIsoHome) ? rawCustomHome : '';
+      const effectiveBotHome = nextIsoEnabled ? (homeCheck.value || defaultIsoHome) : '';
+
       const validModes = ['auto', 'client-ls', 'agy-cli'];
       const nextBackendMode = validModes.includes(String(body.backendMode || '').trim())
         ? String(body.backendMode).trim()
@@ -777,7 +993,14 @@ export function createConsoleAdminRoutes(ctx) {
       const resolvedBin = ctx.safeResolveAgyBinary(rawBin);
       const configFile = path.join(ROOT, 'config.json');
       const file = readConfigObject(configFile);
-      const nextAgy = { ...(file.agy ?? {}), backendMode: nextBackendMode, binaryPath: rawBin };
+      const nextAgy = {
+        ...(file.agy ?? {}),
+        backendMode: nextBackendMode,
+        binaryPath: rawBin,
+        botAgyHomeEnabled: nextIsoEnabled,
+        botAgyHomePath: normalizedCustomPath,
+        botAgyHome: effectiveBotHome,
+      };
       if (body.maxConcurrentTurns !== undefined) {
         const nextMax = normalizeMaxConcurrentTurns(body.maxConcurrentTurns, 2);
         nextAgy.maxConcurrentTurns = nextMax;
@@ -790,12 +1013,45 @@ export function createConsoleAdminRoutes(ctx) {
       if (!cfg.agy || typeof cfg.agy !== 'object') cfg.agy = {};
       cfg.agy.backendMode = nextBackendMode;
       cfg.agy.binaryPath = resolvedBin;
+      cfg.agy.botAgyHomeEnabled = nextIsoEnabled;
+      cfg.agy.botAgyHomePath = normalizedCustomPath;
+      cfg.agy.botAgyHome = effectiveBotHome;
       api.setBackendMode(nextBackendMode);
       api.binaryPath = resolvedBin;
+      api.setBotAgyHome?.(effectiveBotHome);
+
+      let credentialSync = null;
+      if (nextIsoEnabled && effectiveBotHome && body.autoSyncCredentials !== false) {
+        const existingCreds = inspectBotAgyHomeCredentials(effectiveBotHome);
+        if (!existingCreds.hasCredentials || body.syncCredentials === true) {
+          const syncRes = syncBotAgyHomeCredentials({
+            targetHomeDir: effectiveBotHome,
+            dataDir: ROOT,
+            workspaceDir: cfg.agy?.workspaceDir || path.join(ROOT, 'cat-workspace'),
+          });
+          if (syncRes.ok) {
+            credentialSync = {
+              syncedCount: syncRes.syncedCount,
+              hasCredentials: syncRes.hasCredentials,
+              desktopHasCredentials: syncRes.desktopHasCredentials,
+              syncedAt: syncRes.syncedAt,
+            };
+            log(`控制台：已为独立隔离目录同步桌面端登录凭据 (synced=${syncRes.syncedCount}, hasCreds=${syncRes.hasCredentials})`);
+          }
+        }
+      }
+
       const ls = await api.refreshClientLsStatus({ force: true });
       await ctx.checkDsh();
       const live = api.getLiveStatus?.() || {};
-      log(`控制台：已更新 AI 推理引擎 -> mode=${nextBackendMode}, active=${live.backend}, clientLs=${ls.connected ? ls.address : 'offline'}, cli=${live.binaryExists ? 'ready' : 'missing'}`);
+      const targetHomeForStatus = effectiveBotHome || defaultIsoHome;
+      const targetCreds = inspectBotAgyHomeCredentials(targetHomeForStatus);
+      const desktopCreds = inspectBotAgyHomeCredentials(os.homedir());
+      const loginCommand = buildIsolatedAgyLoginCommand({
+        binaryPath: resolvedBin || rawBin || '',
+        botAgyHome: targetHomeForStatus,
+      });
+      log(`控制台：已更新 AI 推理引擎 -> mode=${nextBackendMode}, active=${live.backend}, isolatedHome=${nextIsoEnabled ? 'on' : 'off'}, clientLs=${ls.connected ? ls.address : 'offline'}, cli=${live.binaryExists ? 'ready' : 'missing'}`);
       sendJson({
         ok: true,
         backendMode: nextBackendMode,
@@ -803,9 +1059,163 @@ export function createConsoleAdminRoutes(ctx) {
         clientLsConnected: Boolean(ls.connected),
         clientLsAddress: ls.address || '',
         binaryPath: resolvedBin,
+        resolvedBinaryPath: live.binaryPath || resolvedBin,
         configuredPath: rawBin,
         binaryExists: Boolean(live.binaryExists),
         maxConcurrentTurns: cfg.agy.maxConcurrentTurns ?? 2,
+        botAgyHomeEnabled: nextIsoEnabled,
+        botAgyHome: effectiveBotHome,
+        botAgyHomePath: normalizedCustomPath,
+        botAgyHomeDefault: defaultIsoHome,
+        credentialSync,
+        botAgyHomeStatus: {
+          isolated: nextIsoEnabled,
+          effectiveHome: effectiveBotHome,
+          targetHome: targetHomeForStatus,
+          exists: targetCreds.exists,
+          hasCredentials: targetCreds.hasCredentials,
+          credentialFilesCount: targetCreds.credentialFiles.length,
+          credentialFiles: targetCreds.credentialFiles,
+          hasThirdPartyPluginsOrHooks: targetCreds.hasThirdPartyPluginsOrHooks,
+          lastSyncedAt: targetCreds.lastSyncedAt,
+          desktopHasCredentials: desktopCreds.hasCredentials,
+          desktopCredentialFilesCount: desktopCreds.credentialFiles.length,
+          loginCommand,
+        },
+      });
+      return true;
+    }
+
+    if (req.method === 'POST' && url.pathname === '/api/agy/bot-home/sync') {
+      if (req.headers['x-agent-token'] || req.headers['x-agent-call'] !== undefined) {
+        sendJson({ ok: false, error: '该接口仅控制台管理员可用' }, 403);
+        return true;
+      }
+      const body = await readBody();
+      const iso = resolveEffectiveBotAgyHome(cfg.agy || {}, { dataDir: ROOT });
+      const rawTarget = body?.botAgyHomePath !== undefined
+        ? String(body.botAgyHomePath ?? '').trim()
+        : (iso.effectiveHome || iso.customPath || '');
+      const targetCandidate = rawTarget || iso.defaultHome;
+      const syncRes = syncBotAgyHomeCredentials({
+        targetHomeDir: targetCandidate,
+        dataDir: ROOT,
+        workspaceDir: cfg.agy?.workspaceDir || path.join(ROOT, 'cat-workspace'),
+      });
+      if (!syncRes.ok) {
+        sendJson({ ok: false, error: syncRes.error || '凭据同步失败' }, 400);
+        return true;
+      }
+      if (api.botAgyHome && path.resolve(api.botAgyHome) === path.resolve(syncRes.targetHomeDir)) {
+        api._modelsCache = null;
+        api._modelsFetchedAt = 0;
+        for (const [sid, entry] of [...(api._warmPool?.entries?.() || [])]) {
+          if (!entry?.busy) api._closeWarmProcess?.(sid);
+        }
+      }
+      const targetCreds = inspectBotAgyHomeCredentials(syncRes.targetHomeDir);
+      const desktopCreds = inspectBotAgyHomeCredentials(os.homedir());
+      const live = api.getLiveStatus?.() || {};
+      const loginCommand = buildIsolatedAgyLoginCommand({
+        binaryPath: live.binaryPath || cfg.agy?.binaryPath || '',
+        botAgyHome: syncRes.targetHomeDir,
+      });
+      log(`控制台：手动同步桌面端登录凭据至 botAgyHome (files=${syncRes.syncedCount}, hasCredentials=${syncRes.hasCredentials})`);
+      sendJson({
+        ok: true,
+        syncedCount: syncRes.syncedCount,
+        syncedFiles: syncRes.syncedFiles,
+        syncedAt: syncRes.syncedAt,
+        hasCredentials: syncRes.hasCredentials,
+        desktopHasCredentials: syncRes.desktopHasCredentials,
+        botAgyHomeStatus: {
+          isolated: iso.enabled,
+          effectiveHome: iso.effectiveHome,
+          targetHome: syncRes.targetHomeDir,
+          exists: targetCreds.exists,
+          hasCredentials: targetCreds.hasCredentials,
+          credentialFilesCount: targetCreds.credentialFiles.length,
+          credentialFiles: targetCreds.credentialFiles,
+          hasThirdPartyPluginsOrHooks: targetCreds.hasThirdPartyPluginsOrHooks,
+          lastSyncedAt: targetCreds.lastSyncedAt,
+          desktopHasCredentials: desktopCreds.hasCredentials,
+          desktopCredentialFilesCount: desktopCreds.credentialFiles.length,
+          loginCommand,
+        },
+      });
+      return true;
+    }
+
+    if (req.method === 'POST' && url.pathname === '/api/agy/bot-home/login') {
+      if (req.headers['x-agent-token'] || req.headers['x-agent-call'] !== undefined) {
+        sendJson({ ok: false, error: '该接口仅控制台管理员可用' }, 403);
+        return true;
+      }
+      const body = await readBody();
+      const iso = resolveEffectiveBotAgyHome(cfg.agy || {}, { dataDir: ROOT });
+      const rawTarget = body?.botAgyHomePath !== undefined
+        ? String(body.botAgyHomePath ?? '').trim()
+        : (iso.effectiveHome || iso.customPath || '');
+      const check = validateSafeBotAgyHomePath(rawTarget || iso.defaultHome, {
+        dataDir: ROOT,
+        workspaceDir: cfg.agy?.workspaceDir || path.join(ROOT, 'cat-workspace'),
+      });
+      if (!check.ok || !check.value) {
+        sendJson({ ok: false, error: check.error || '隔离目录路径无效' }, 400);
+        return true;
+      }
+      const targetHome = check.value;
+      fs.mkdirSync(path.join(targetHome, '.gemini'), { recursive: true, mode: 0o700 });
+      const live = api.getLiveStatus?.() || {};
+      const binPath = live.binaryPath || cfg.agy?.binaryPath || '';
+      const loginCommand = buildIsolatedAgyLoginCommand({
+        binaryPath: binPath,
+        botAgyHome: targetHome,
+      });
+      if (!live.binaryExists || !binPath) {
+        sendJson({
+          ok: false,
+          error: '未检测到本机 agy CLI 可执行文件，请先安装 agy CLI 或在上方填写路径',
+          loginCommand,
+        }, 400);
+        return true;
+      }
+      let launched = false;
+      try {
+        if (process.platform === 'win32') {
+          spawnDetached('cmd.exe', [
+            '/c',
+            'start',
+            '"AGY Isolated Login"',
+            'powershell.exe',
+            '-NoExit',
+            '-NoProfile',
+            '-Command',
+            loginCommand,
+          ], {
+            detached: true,
+            stdio: 'ignore',
+            windowsHide: false,
+          }).unref();
+          launched = true;
+        } else if (process.platform === 'darwin') {
+          const osaScript = `tell application "Terminal"\nactivate\ndo script ${JSON.stringify(loginCommand)}\nend tell`;
+          spawnDetached('osascript', ['-e', osaScript], {
+            detached: true,
+            stdio: 'ignore',
+          }).unref();
+          launched = true;
+        }
+      } catch {
+        launched = false;
+      }
+      log(`控制台：请求在隔离目录拉起终端引导 agy login (launched=${launched})`);
+      sendJson({
+        ok: true,
+        launched,
+        fallbackCopy: !launched,
+        targetHome,
+        loginCommand,
       });
       return true;
     }
@@ -1480,22 +1890,48 @@ export function createConsoleAdminRoutes(ctx) {
     }
     if (req.method === 'POST' && url.pathname === '/api/whitelist') {
       const body = await readBody();
-      const toNum = (arr) => Array.isArray(arr)
-        ? [...new Set(arr
-            .map((x) => String(x ?? '').trim())
-            .filter(Boolean)
-            .map((s) => (/^\d+$/.test(s) ? Number(s) : NaN))
-            .filter((n) => Number.isSafeInteger(n) && n > 0))]
-        : undefined;
+      const normalizeWlList = (arr, expectedKind) => {
+        if (!Array.isArray(arr)) return undefined;
+        const out = [];
+        const seen = new Set();
+        for (const x of arr) {
+          const s = String(x ?? '').trim();
+          if (!s) continue;
+          if (/^\d+$/.test(s)) {
+            const n = Number(s);
+            if (!Number.isSafeInteger(n) || n <= 0) continue;
+            const key = String(n);
+            if (!seen.has(key)) {
+              seen.add(key);
+              out.push(n);
+            }
+            continue;
+          }
+          const m = /^(qq|wechat):(?:(group|private):)?(\d+)$/i.exec(s);
+          if (m) {
+            const plat = m[1].toLowerCase();
+            const kind = m[2] ? m[2].toLowerCase() : '';
+            const n = Number(m[3]);
+            if (!Number.isSafeInteger(n) || n <= 0) continue;
+            if (kind && expectedKind && kind !== expectedKind) continue;
+            const val = kind ? `${plat}:${kind}:${n}` : `${plat}:${n}`;
+            if (!seen.has(val)) {
+              seen.add(val);
+              out.push(val);
+            }
+          }
+        }
+        return out;
+      };
       const configFile = path.join(ROOT, 'config.json');
       const file = readConfigObject(configFile);
       const allow = {
-        private: toNum(body.allow?.private) ?? (file.allow?.private ?? []),
-        groups: toNum(body.allow?.groups) ?? (file.allow?.groups ?? []),
+        private: normalizeWlList(body.allow?.private, 'private') ?? (file.allow?.private ?? []),
+        groups: normalizeWlList(body.allow?.groups, 'group') ?? (file.allow?.groups ?? []),
       };
       const deny = {
-        private: toNum(body.deny?.private) ?? (file.deny?.private ?? []),
-        groups: toNum(body.deny?.groups) ?? (file.deny?.groups ?? []),
+        private: normalizeWlList(body.deny?.private, 'private') ?? (file.deny?.private ?? []),
+        groups: normalizeWlList(body.deny?.groups, 'group') ?? (file.deny?.groups ?? []),
       };
       let ownerQQ = cfg.ownerQQ ?? null;
       if (body.ownerQQ !== undefined) {
@@ -1510,10 +1946,19 @@ export function createConsoleAdminRoutes(ctx) {
       file.deny = deny;
       file.ownerQQ = ownerQQ;
       const allowedGroups = new Set(allow.groups.map(String));
+      const isProactiveGroupAllowed = (id) => {
+        if (allowedGroups.has(id)) return true;
+        if (/^\d+$/.test(id)) return allowedGroups.has(`qq:group:${id}`) || allowedGroups.has(`qq:${id}`);
+        const mq = /^qq:(?:group:)?(\d+)$/i.exec(id);
+        if (mq) return allowedGroups.has(mq[1]) || allowedGroups.has(`qq:group:${mq[1]}`) || allowedGroups.has(`qq:${mq[1]}`);
+        const mw = /^wechat:(?:group:)?(\d+)$/i.exec(id);
+        if (mw) return allowedGroups.has(`wechat:group:${mw[1]}`) || allowedGroups.has(`wechat:${mw[1]}`);
+        return false;
+      };
       const curProactive = Array.isArray(cfg.proactiveGroupIds) ? cfg.proactiveGroupIds.map(String) : [];
-      const removed = curProactive.filter((id) => !allowedGroups.has(id));
+      const removed = curProactive.filter((id) => !isProactiveGroupAllowed(id));
       if (removed.length) {
-        file.proactiveGroupIds = curProactive.filter((id) => allowedGroups.has(id));
+        file.proactiveGroupIds = curProactive.filter((id) => isProactiveGroupAllowed(id));
       }
       atomicWriteJson(configFile, file);
       if (removed.length) {
@@ -2141,6 +2586,203 @@ export function createConsoleAdminRoutes(ctx) {
       else if (action === 'delete') res = gm.remove(id);
       else res = { ok: false, error: `未知审核动作: ${action}` };
       sendJson({ ...res, stats: gm.getStats() }, res.ok ? 200 : 400);
+      return true;
+    }
+
+    // ── 控制台外观偏好与自定义背景图后端持久化（仅控制台管理员） ────────────
+    if (url.pathname === '/api/ui-prefs' || url.pathname.startsWith('/api/ui-prefs/')) {
+      if (req.headers['x-agent-token'] || req.headers['x-agent-call'] !== undefined) {
+        sendJson({ ok: false, error: '该接口仅控制台管理员可用' }, 403);
+        return true;
+      }
+      const uiPrefsPath = path.join(STATE_DIR, 'ui-prefs.json');
+
+      if (req.method === 'GET' && url.pathname === '/api/ui-prefs') {
+        const fileExists = fs.existsSync(uiPrefsPath);
+        const raw = fileExists ? readJsonSafe(uiPrefsPath, null) : null;
+        const persisted = Boolean(fileExists && raw && typeof raw === 'object' && !Array.isArray(raw));
+        const prefs = normalizeUiPrefs(persisted ? raw : {}, DEFAULT_UI_PREFS);
+        const bgInfo = findPersistedUiBgFile(STATE_DIR);
+        sendJson({
+          ok: true,
+          persisted,
+          updatedAt: persisted ? (Number(raw.updatedAt) || 0) : 0,
+          hasCustomBg: Boolean(bgInfo),
+          bgExt: bgInfo?.ext || '',
+          bgMime: bgInfo?.mime || '',
+          bgBytes: bgInfo?.bytes || 0,
+          bgUpdatedAt: bgInfo?.mtimeMs || 0,
+          prefs,
+        });
+        return true;
+      }
+
+      if (req.method === 'POST' && url.pathname === '/api/ui-prefs') {
+        const body = await readBody();
+        const incoming = (body && typeof body.prefs === 'object' && !Array.isArray(body.prefs)) ? body.prefs : body;
+        const prevRaw = fs.existsSync(uiPrefsPath) ? readJsonSafe(uiPrefsPath, null) : null;
+        const prevPrefs = normalizeUiPrefs(prevRaw || {}, DEFAULT_UI_PREFS);
+        const nextPrefs = normalizeUiPrefs(incoming || {}, prevPrefs);
+        const updatedAt = Date.now();
+        atomicWriteJson(uiPrefsPath, { ...nextPrefs, updatedAt });
+        const bgInfo = findPersistedUiBgFile(STATE_DIR);
+        sendJson({
+          ok: true,
+          persisted: true,
+          updatedAt,
+          hasCustomBg: Boolean(bgInfo),
+          prefs: nextPrefs,
+        });
+        return true;
+      }
+
+      if (req.method === 'GET' && url.pathname === '/api/ui-prefs/bg') {
+        const bgInfo = findPersistedUiBgFile(STATE_DIR);
+        const rawPrefs = fs.existsSync(uiPrefsPath) ? readJsonSafe(uiPrefsPath, null) : null;
+        const prefs = normalizeUiPrefs(rawPrefs || {}, DEFAULT_UI_PREFS);
+        const wantRaw = url.searchParams.get('raw') === '1';
+        if (!bgInfo) {
+          if (wantRaw && typeof _res?.writeHead === 'function') {
+            _res.writeHead(404, { 'content-type': 'application/json; charset=utf-8', 'cache-control': 'no-store' });
+            _res.end(JSON.stringify({ ok: false, hasBg: false, error: '尚未设置自定义背景' }));
+            return true;
+          }
+          sendJson({ ok: true, hasBg: false, mimeType: '', ext: '', bytes: 0, fileName: '', dataUrl: '' });
+          return true;
+        }
+        let buf;
+        try {
+          buf = fs.readFileSync(bgInfo.filePath);
+        } catch {
+          sendJson({ ok: true, hasBg: false, mimeType: '', ext: '', bytes: 0, fileName: '', dataUrl: '' });
+          return true;
+        }
+        const sniff = sniffUiBgMagic(buf);
+        if (!sniff || buf.length === 0 || buf.length > MAX_UI_CUSTOM_BG_BYTES) {
+          sendJson({ ok: true, hasBg: false, mimeType: '', ext: '', bytes: 0, fileName: '', dataUrl: '' });
+          return true;
+        }
+        if (wantRaw && typeof _res?.writeHead === 'function') {
+          _res.writeHead(200, {
+            'content-type': sniff.mime,
+            'content-length': String(buf.length),
+            'cache-control': 'no-store',
+            'x-content-type-options': 'nosniff',
+          });
+          _res.end(buf);
+          return true;
+        }
+        sendJson({
+          ok: true,
+          hasBg: true,
+          mimeType: sniff.mime,
+          ext: sniff.ext,
+          bytes: buf.length,
+          updatedAt: bgInfo.mtimeMs,
+          fileName: prefs.fileName || `ui-custom-bg.${sniff.ext}`,
+          dataUrl: `data:${sniff.mime};base64,${buf.toString('base64')}`,
+        });
+        return true;
+      }
+
+      if (req.method === 'POST' && url.pathname === '/api/ui-prefs/bg') {
+        const body = await readBody({ maxBytes: 14_000_000 });
+        const rawDataUrl = typeof body?.dataUrl === 'string' ? body.dataUrl.trim() : '';
+        if (!rawDataUrl) {
+          sendJson({ ok: false, error: 'dataUrl 不能为空' }, 400);
+          return true;
+        }
+        const match = /^data:(image\/(?:png|jpeg|jpg|webp|gif));base64,([A-Za-z0-9+/=\r\n\s]+)$/i.exec(rawDataUrl);
+        if (!match) {
+          sendJson({ ok: false, error: '仅支持 PNG / JPG / WebP / GIF 格式的 Base64 DataURL 图片' }, 400);
+          return true;
+        }
+        const declaredMime = match[1].toLowerCase() === 'image/jpg' ? 'image/jpeg' : match[1].toLowerCase();
+        const cleanB64 = match[2].replace(/\s+/g, '');
+        if (!cleanB64 || cleanB64.length % 4 !== 0 || !/^[A-Za-z0-9+/]+={0,2}$/.test(cleanB64)) {
+          sendJson({ ok: false, error: '图片 Base64 编码格式无效' }, 400);
+          return true;
+        }
+        const approxBytes = Math.floor((cleanB64.length * 3) / 4) - (cleanB64.endsWith('==') ? 2 : (cleanB64.endsWith('=') ? 1 : 0));
+        if (approxBytes > MAX_UI_CUSTOM_BG_BYTES) {
+          sendJson({ ok: false, error: '自定义背景图片不能超过 8MB' }, 413);
+          return true;
+        }
+        const buf = Buffer.from(cleanB64, 'base64');
+        if (!buf.length) {
+          sendJson({ ok: false, error: '图片内容不能为空' }, 400);
+          return true;
+        }
+        if (buf.length > MAX_UI_CUSTOM_BG_BYTES) {
+          sendJson({ ok: false, error: '自定义背景图片不能超过 8MB' }, 413);
+          return true;
+        }
+        const sniff = sniffUiBgMagic(buf);
+        if (!sniff) {
+          sendJson({ ok: false, error: '图片文件头魔数校验未通过，仅支持真实 PNG / JPG / WebP / GIF 图片' }, 400);
+          return true;
+        }
+        if (sniff.mime !== declaredMime) {
+          sendJson({ ok: false, error: `图片声明类型 (${declaredMime}) 与文件头实际格式 (${sniff.mime}) 不一致` }, 400);
+          return true;
+        }
+        const targetBgPath = path.join(STATE_DIR, `ui-custom-bg.${sniff.ext}`);
+        atomicWriteBinaryFile(targetBgPath, buf);
+        for (const item of UI_CUSTOM_BG_TYPES) {
+          if (item.ext === sniff.ext) continue;
+          try { fs.rmSync(path.join(STATE_DIR, `ui-custom-bg.${item.ext}`), { force: true }); } catch {}
+        }
+        const prevRaw = fs.existsSync(uiPrefsPath) ? readJsonSafe(uiPrefsPath, null) : null;
+        const prevPrefs = normalizeUiPrefs(prevRaw || {}, DEFAULT_UI_PREFS);
+        const incomingPrefs = (body && typeof body.prefs === 'object' && !Array.isArray(body.prefs)) ? body.prefs : {};
+        const nextFileName = typeof body?.fileName === 'string'
+          ? body.fileName
+          : (typeof incomingPrefs.fileName === 'string' ? incomingPrefs.fileName : (prevPrefs.fileName || `ui-custom-bg.${sniff.ext}`));
+        const nextPrefs = normalizeUiPrefs({ ...incomingPrefs, fileName: nextFileName }, prevPrefs);
+        const updatedAt = Date.now();
+        atomicWriteJson(uiPrefsPath, { ...nextPrefs, updatedAt });
+        log?.(`控制台：已保存自定义背景图片 (${sniff.ext}, ${Math.round(buf.length / 1024)} KB)`);
+        sendJson({
+          ok: true,
+          hasBg: true,
+          hasCustomBg: true,
+          ext: sniff.ext,
+          mimeType: sniff.mime,
+          bytes: buf.length,
+          fileName: nextPrefs.fileName,
+          updatedAt,
+          prefs: nextPrefs,
+        });
+        return true;
+      }
+
+      if (
+        (req.method === 'POST' && url.pathname === '/api/ui-prefs/bg/clear')
+        || (req.method === 'DELETE' && url.pathname === '/api/ui-prefs/bg')
+      ) {
+        let removedCount = 0;
+        for (const item of UI_CUSTOM_BG_TYPES) {
+          const fp = path.join(STATE_DIR, `ui-custom-bg.${item.ext}`);
+          try {
+            if (fs.existsSync(fp)) {
+              fs.rmSync(fp, { force: true });
+              removedCount += 1;
+            }
+          } catch {}
+        }
+        if (fs.existsSync(uiPrefsPath)) {
+          const prevRaw = readJsonSafe(uiPrefsPath, null);
+          const nextPrefs = normalizeUiPrefs({ ...(prevRaw || {}), fileName: '' }, DEFAULT_UI_PREFS);
+          atomicWriteJson(uiPrefsPath, { ...nextPrefs, updatedAt: Date.now() });
+        }
+        if (removedCount > 0) {
+          log?.('控制台：已清除自定义背景图片并恢复默认背景');
+        }
+        sendJson({ ok: true, cleared: removedCount > 0, hasCustomBg: false });
+        return true;
+      }
+
+      sendJson({ ok: false, error: '未知的外观偏好接口' }, 404);
       return true;
     }
 

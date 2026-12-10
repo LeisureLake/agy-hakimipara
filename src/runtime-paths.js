@@ -68,10 +68,122 @@ export function resolveDataDir(explicitDir = '') {
 }
 
 /**
+ * 解析适合后台无界面子进程（如 MCP stdio 服务、Sidecar 守护桥接等）使用的 Node 运行时与环境变量。
+ *
+ * 背景（Windows / 桌面端抢焦点问题）：
+ * 当本模块在 Antigravity / Electron 桌面宿主内被调用时，`process.execPath` 指向 `Antigravity.exe`（或 `Electron.exe`）。
+ * 若直接把 `Antigravity.exe` 写入 `mcp_config.json` 的 `command` 且未附带 `ELECTRON_RUN_AS_NODE=1`，
+ * `agy.exe` 拉起 3 个 MCP 服务时会连续启动 3 个完整 Electron GUI 实例，触发主进程 `second-instance`
+ * （`win.restore(); win.show(); win.focus(); app.focus({ steal: true })`），导致最小化的主窗口反复跳到最前方。
+ *
+ * 策略：
+ * 1. 若当前 `execPath` 本身就是独立 `node` / `node.exe`（且无 `versions.electron`），直接复用 `execPath`；
+ * 2. 若处于 Electron / Antigravity 宿主下，优先从 `PATH` 及常见系统安装目录查找独立 `node` / `node.exe`，从根源彻底脱离桌面主程序；
+ * 3. 若用户机器未安装独立 Node.js，则回退使用宿主 `execPath` 并强制注入 `ELECTRON_RUN_AS_NODE: "1"`，确保以纯无头 Node 模式运行而不唤起 GUI。
+ */
+export function resolveNodeRuntimeExecutable({
+  execPath = process.execPath,
+  versions = process.versions,
+  platform = process.platform,
+  env = process.env,
+  statSyncFn = fs.statSync,
+} = {}) {
+  const isWin = platform === 'win32';
+  const p = isWin ? path.win32 : path.posix;
+  const pathDelim = isWin ? ';' : ':';
+  const binName = isWin ? 'node.exe' : 'node';
+
+  const rawExec = String(execPath || '').trim();
+  const normForBase = isWin ? rawExec.replace(/\//g, '\\') : rawExec;
+  const execBase = normForBase ? p.basename(normForBase).toLowerCase() : '';
+  const isStandaloneNodeExec = !versions?.electron && (execBase === 'node' || execBase === 'node.exe');
+
+  if (rawExec && isStandaloneNodeExec) {
+    return {
+      command: rawExec,
+      env: {},
+      needsElectronRunAsNode: false,
+      isElectronHost: false,
+    };
+  }
+
+  const rawPathVar = String(env?.PATH ?? env?.Path ?? env?.path ?? '');
+  const candidateDirs = rawPathVar
+    .split(pathDelim)
+    .map((dir) => dir.trim().replace(/^"+|"+$/g, ''))
+    .filter((dir) => dir && p.isAbsolute(dir));
+
+  const candidates = candidateDirs.map((dir) => p.join(dir, binName));
+
+  if (isWin) {
+    if (env?.NVM_SYMLINK && p.isAbsolute(String(env.NVM_SYMLINK).trim())) {
+      candidates.push(p.join(String(env.NVM_SYMLINK).trim(), binName));
+    }
+    if (env?.VOLTA_HOME && p.isAbsolute(String(env.VOLTA_HOME).trim())) {
+      candidates.push(p.join(String(env.VOLTA_HOME).trim(), 'bin', binName));
+    }
+    if (env?.ProgramFiles && p.isAbsolute(String(env.ProgramFiles).trim())) {
+      candidates.push(p.join(String(env.ProgramFiles).trim(), 'nodejs', binName));
+    }
+    if (env?.['ProgramFiles(x86)'] && p.isAbsolute(String(env['ProgramFiles(x86)']).trim())) {
+      candidates.push(p.join(String(env['ProgramFiles(x86)']).trim(), 'nodejs', binName));
+    }
+    if (env?.LOCALAPPDATA && p.isAbsolute(String(env.LOCALAPPDATA).trim())) {
+      candidates.push(p.join(String(env.LOCALAPPDATA).trim(), 'Programs', 'nodejs', binName));
+    }
+  } else {
+    if (env?.VOLTA_HOME && p.isAbsolute(String(env.VOLTA_HOME).trim())) {
+      candidates.push(p.join(String(env.VOLTA_HOME).trim(), 'bin', binName));
+    }
+    candidates.push('/opt/homebrew/bin/node', '/usr/local/bin/node', '/usr/bin/node');
+  }
+
+  const normKey = (fp) => (isWin ? p.normalize(fp).toLowerCase() : p.normalize(fp));
+  const selfKey = rawExec ? normKey(normForBase) : '';
+  const seen = new Set();
+
+  for (const cand of candidates) {
+    if (!cand) continue;
+    const key = normKey(cand);
+    if (seen.has(key) || (selfKey && key === selfKey)) continue;
+    seen.add(key);
+    try {
+      const st = statSyncFn(cand);
+      if (st && typeof st.isFile === 'function' && st.isFile() && (st.size === undefined || st.size > 0)) {
+        return {
+          command: cand,
+          env: {},
+          needsElectronRunAsNode: false,
+          isElectronHost: Boolean(rawExec || versions?.electron),
+        };
+      }
+    } catch {
+      // ignore missing/inaccessible candidate
+    }
+  }
+
+  if (rawExec) {
+    return {
+      command: rawExec,
+      env: { ELECTRON_RUN_AS_NODE: '1' },
+      needsElectronRunAsNode: true,
+      isElectronHost: true,
+    };
+  }
+
+  return {
+    command: binName,
+    env: {},
+    needsElectronRunAsNode: false,
+    isElectronHost: Boolean(versions?.electron),
+  };
+}
+
+/**
  * 确保运行时数据目录、默认 config.json、默认角色卡与隔离 cat-workspace 已就绪。
  * 幂等安全：已存在的用户文件绝不覆盖（仅刷新隔离沙箱的 MCP 脚本路径与守卫钩子，确保插件搬迁后仍指向最新代码）。
  */
-export function ensureRuntimeInitialized(dataDir = resolveDataDir()) {
+export function ensureRuntimeInitialized(dataDir = resolveDataDir(), runtimeOpts = {}) {
   fs.mkdirSync(dataDir, { recursive: true });
   fs.mkdirSync(path.join(dataDir, 'state'), { recursive: true });
   fs.mkdirSync(path.join(dataDir, 'audio'), { recursive: true });
@@ -126,10 +238,16 @@ export function ensureRuntimeInitialized(dataDir = resolveDataDir()) {
   const dstAgentsMd = path.join(dstCatWs, 'AGENTS.md');
   if (fs.existsSync(srcAgentsMd)) {
     try {
-      const nextText = fs.readFileSync(srcAgentsMd, 'utf8');
-      const curText = fs.existsSync(dstAgentsMd) ? fs.readFileSync(dstAgentsMd, 'utf8') : '';
-      if (nextText !== curText) {
-        fs.writeFileSync(dstAgentsMd, nextText, 'utf8');
+      const presetBackupDir = path.join(dataDir, 'state', 'preset-backups');
+      const hasUserAgentsBackup = fs.existsSync(dstAgentsMd)
+        && fs.existsSync(presetBackupDir)
+        && fs.readdirSync(presetBackupDir).some((name) => name.includes('.AGENTS.md.'));
+      if (!hasUserAgentsBackup) {
+        const nextText = fs.readFileSync(srcAgentsMd, 'utf8');
+        const curText = fs.existsSync(dstAgentsMd) ? fs.readFileSync(dstAgentsMd, 'utf8') : '';
+        if (nextText !== curText) {
+          fs.writeFileSync(dstAgentsMd, nextText, 'utf8');
+        }
       }
     } catch (err) {
       if (err?.code !== 'ENOSPC' || !fs.existsSync(dstAgentsMd)) throw err;
@@ -152,23 +270,27 @@ export function ensureRuntimeInitialized(dataDir = resolveDataDir()) {
   // 当数据目录就是 CODE_ROOT（仓库源码目录）时保留干净的相对模板，不写本机绝对路径；
   // 当数据目录位于外部（如 ~/.gemini/agy-hakimipara）时写入精确的运行时路由与环境变量。
   if (path.resolve(dataDir) !== path.resolve(CODE_ROOT)) {
-    const nodeCmd = process.execPath || 'node';
+    const nodeRuntime = resolveNodeRuntimeExecutable(runtimeOpts);
+    const mcpEnv = {
+      QQ_CAT_DATA_DIR: dataDir,
+      ...nodeRuntime.env,
+    };
     const mcpConfig = {
       mcpServers: {
         onebot: {
-          command: nodeCmd,
+          command: nodeRuntime.command,
           args: [path.join(CODE_ROOT, 'src', 'mcp-onebot-safe.js')],
-          env: { QQ_CAT_DATA_DIR: dataDir },
+          env: { ...mcpEnv },
         },
         'onebot-host': {
-          command: nodeCmd,
+          command: nodeRuntime.command,
           args: [path.join(CODE_ROOT, 'src', 'mcp-host-server.js')],
-          env: { QQ_CAT_DATA_DIR: dataDir },
+          env: { ...mcpEnv },
         },
         'web-search-safe': {
-          command: nodeCmd,
+          command: nodeRuntime.command,
           args: [path.join(CODE_ROOT, 'src', 'mcp-web-search-safe.js')],
-          env: { QQ_CAT_DATA_DIR: dataDir },
+          env: { ...mcpEnv },
         },
       },
     };

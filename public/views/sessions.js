@@ -50,7 +50,7 @@ function renderOwnerPicker() {
   const sel = document.getElementById('obOwnerPicker');
   if (!wrap || !sel) return;
   const friends = typeof obLoadedFriendsMeta !== 'undefined' && obLoadedFriendsMeta instanceof Map
-    ? [...obLoadedFriendsMeta.values()]
+    ? [...obLoadedFriendsMeta.values()].filter((f) => f && f.platform !== 'wechat')
     : [];
   if (!friends.length) {
     wrap.hidden = true;
@@ -98,15 +98,30 @@ document.getElementById('obOwnerPicker')?.addEventListener('change', function ()
   if (this.value) applyOwnerFromPicker(this.value);
 });
 
+function parseWhitelistDraftToken(rawToken, defaultKind) {
+  const s = String(rawToken || '').trim();
+  if (!s) return null;
+  if (/^\d+$/.test(s)) {
+    return { platform: 'any', kind: defaultKind || '', rawId: s, token: s };
+  }
+  const m = /^(qq|wechat):(?:(group|private):)?(\d+)$/i.exec(s);
+  if (!m) return null;
+  const platform = m[1].toLowerCase();
+  const explicitKind = m[2] ? m[2].toLowerCase() : '';
+  const rawId = m[3];
+  const token = explicitKind ? `${platform}:${explicitKind}:${rawId}` : `${platform}:${rawId}`;
+  return { platform, kind: explicitKind || defaultKind || '', explicitKind, rawId, token };
+}
+
 function readDraftIdSetSafe(inputId) {
   if (typeof parseCsvIdSet === 'function') return parseCsvIdSet(inputId);
   const el = document.getElementById(inputId);
-  return new Set(
-    String(el?.value || '')
-      .split(/[,，\s]+/)
-      .map((s) => s.trim())
-      .filter((s) => /^\d+$/.test(s)),
-  );
+  const out = new Set();
+  for (const part of String(el?.value || '').split(/[,，\s]+/)) {
+    const p = parseWhitelistDraftToken(part);
+    if (p) out.add(p.token);
+  }
+  return out;
 }
 
 function writeDraftIdSetSafe(inputId, idSet) {
@@ -142,17 +157,71 @@ function parseUnifiedSessionKey(rawKey) {
   return { isBili: false, platform: 'qq', kind: 'group', rawId: k, key: k, mapKey: k, hasPlatformPrefix: false };
 }
 
+function hasPeerPlatformEntity(platform, kind, rawId) {
+  const peer = platform === 'wechat' ? 'qq' : 'wechat';
+  const peerMapKey = `${peer}:${kind}:${rawId}`;
+  for (const s of sessionListCache) {
+    if (parseUnifiedSessionKey(s?.key)?.mapKey === peerMapKey) return true;
+  }
+  if (kind === 'group' && typeof obLoadedGroupsMeta !== 'undefined' && obLoadedGroupsMeta instanceof Map) {
+    if (obLoadedGroupsMeta.has(`${peer}:${rawId}`) || obLoadedGroupsMeta.has(`${peer}:group:${rawId}`)) return true;
+    if (peer === 'qq' && obLoadedGroupsMeta.has(rawId)) return true;
+  }
+  if (kind === 'private' && typeof obLoadedFriendsMeta !== 'undefined' && obLoadedFriendsMeta instanceof Map) {
+    if (obLoadedFriendsMeta.has(`${peer}:${rawId}`) || obLoadedFriendsMeta.has(`${peer}:private:${rawId}`)) return true;
+    if (peer === 'qq' && obLoadedFriendsMeta.has(rawId)) return true;
+  }
+  return false;
+}
+
+function draftSetHasSessionTarget(set, platform, kind, rawId) {
+  if (!(set instanceof Set) || !rawId) return false;
+  const normPlat = platform === 'wechat' ? 'wechat' : 'qq';
+  for (const raw of set) {
+    const tok = parseWhitelistDraftToken(raw, kind);
+    if (!tok || tok.rawId !== rawId) continue;
+    if (tok.explicitKind && tok.explicitKind !== kind) continue;
+    if (tok.platform === 'any' || tok.platform === normPlat) return true;
+  }
+  return false;
+}
+
 function toggleKeyInWhitelistDraft(key, nextChecked) {
   const parsed = parseUnifiedSessionKey(key);
   if (!parsed || parsed.isBili || (parsed.kind !== 'group' && parsed.kind !== 'private')) return;
-  if (parsed.platform === 'wechat') return;
+  if (parsed.platform !== 'qq' && parsed.platform !== 'wechat') return;
   const rawId = parsed.rawId;
   if (!/^\d+$/.test(rawId)) return;
   const inputId = parsed.kind === 'group' ? 'obAllowGroups' : 'obAllowPrivate';
   const set = readDraftIdSetSafe(inputId);
-  const enable = typeof nextChecked === 'boolean' ? nextChecked : !set.has(rawId);
-  if (enable) set.add(rawId);
-  else set.delete(rawId);
+  const currentlyOn = draftSetHasSessionTarget(set, parsed.platform, parsed.kind, rawId);
+  const enable = typeof nextChecked === 'boolean' ? nextChecked : !currentlyOn;
+  if (enable) {
+    if (parsed.platform === 'wechat') {
+      set.add(`wechat:${parsed.kind}:${rawId}`);
+    } else if (hasPeerPlatformEntity('qq', parsed.kind, rawId)) {
+      set.add(`qq:${parsed.kind}:${rawId}`);
+    } else {
+      set.add(rawId);
+    }
+  } else {
+    let removedBare = false;
+    for (const entry of [...set]) {
+      const tok = parseWhitelistDraftToken(entry, parsed.kind);
+      if (!tok || tok.rawId !== rawId) continue;
+      if (tok.explicitKind && tok.explicitKind !== parsed.kind) continue;
+      if (tok.platform === parsed.platform) {
+        set.delete(entry);
+      } else if (tok.platform === 'any') {
+        set.delete(entry);
+        removedBare = true;
+      }
+    }
+    if (removedBare && hasPeerPlatformEntity(parsed.platform, parsed.kind, rawId)) {
+      const peer = parsed.platform === 'wechat' ? 'qq' : 'wechat';
+      set.add(`${peer}:${parsed.kind}:${rawId}`);
+    }
+  }
   writeDraftIdSetSafe(inputId, set);
   if (typeof syncWlSaveBar === 'function') syncWlSaveBar();
   if (typeof evaluateObQuotaRisk === 'function') evaluateObQuotaRisk();
@@ -220,10 +289,16 @@ function buildUnifiedTargetRows() {
     }
   }
   for (const gid of draftGroups) {
-    ensureRow(`qq:group:${gid}`);
+    const tok = parseWhitelistDraftToken(gid, 'group');
+    if (!tok || (tok.explicitKind && tok.explicitKind !== 'group')) continue;
+    const plat = tok.platform === 'wechat' ? 'wechat' : 'qq';
+    ensureRow(`${plat}:group:${tok.rawId}`);
   }
   for (const uid of draftPrivate) {
-    ensureRow(`qq:private:${uid}`);
+    const tok = parseWhitelistDraftToken(uid, 'private');
+    if (!tok || (tok.explicitKind && tok.explicitKind !== 'private')) continue;
+    const plat = tok.platform === 'wechat' ? 'wechat' : 'qq';
+    ensureRow(`${plat}:private:${tok.rawId}`);
   }
   if (obLoadedGroupsMeta instanceof Map) {
     for (const [gid, g] of obLoadedGroupsMeta.entries()) {
@@ -251,9 +326,7 @@ function buildUnifiedTargetRows() {
     const f = row.friendMeta;
     const whitelisted = row.isBili
       ? true
-      : (row.platform === 'wechat'
-        ? Boolean(s)
-        : (row.kind === 'group' ? draftGroups.has(row.rawId) : draftPrivate.has(row.rawId)));
+      : draftSetHasSessionTarget(row.kind === 'group' ? draftGroups : draftPrivate, row.platform, row.kind, row.rawId);
     const inEnabledBucket = whitelisted || Boolean(s);
     const isOwner = (row.kind === 'private' && row.platform !== 'wechat' && Boolean(draftOwner) && row.rawId === draftOwner) || Boolean(s?.owner);
 
@@ -782,7 +855,7 @@ function renderUnifiedSessionsTableCore() {
     }
 
     const actionBtns = [];
-    if (x.kind === 'private' && !x.isOwner && /^\d+$/.test(x.rawId)) {
+    if (x.kind === 'private' && x.platform !== 'wechat' && !x.isOwner && /^\d+$/.test(x.rawId)) {
       actionBtns.push(`<button type="button" class="small" data-set-owner="${esc(x.rawId)}" title="设为管理员 QQ 并加入私聊白名单">设为管理员</button>`);
     }
     if (s) {
@@ -914,7 +987,7 @@ function syncDrawerWhitelistButton() {
     return;
   }
   const parsed = parseUnifiedSessionKey(key);
-  if (!parsed || parsed.isBili || parsed.platform === 'wechat') {
+  if (!parsed || parsed.isBili || (parsed.platform !== 'qq' && parsed.platform !== 'wechat') || !/^\d+$/.test(parsed.rawId)) {
     btn.hidden = true;
     return;
   }
@@ -922,7 +995,7 @@ function syncDrawerWhitelistButton() {
   const isGroup = parsed.kind === 'group';
   const rawId = parsed.rawId;
   const set = readDraftIdSetSafe(isGroup ? 'obAllowGroups' : 'obAllowPrivate');
-  const on = set.has(rawId);
+  const on = draftSetHasSessionTarget(set, parsed.platform, parsed.kind, rawId);
   btn.textContent = on ? '移出白名单' : '+ 加入白名单';
   btn.classList.toggle('primary', !on);
 }
@@ -1775,7 +1848,7 @@ function renderRemindersList() {
     row.style.cssText = 'display:flex;justify-content:space-between;align-items:center;gap:10px;flex-wrap:wrap;padding:10px 12px;border-radius:10px;border:1px solid var(--border-subtle);background:var(--surface-sunken);margin-bottom:8px';
 
     const left = document.createElement('div');
-    left.style.cssText = 'flex:1;min-width:240px';
+    left.style.cssText = 'flex:1;min-width:min(220px,100%)';
     const targetName = typeof getLiveSessionDisplayName === 'function' ? getLiveSessionDisplayName(rem.key) : '';
     const titleLine = document.createElement('div');
     titleLine.style.cssText = 'display:flex;align-items:center;gap:6px;flex-wrap:wrap;margin-bottom:4px';

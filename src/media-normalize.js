@@ -33,6 +33,7 @@
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
+import zlib from 'node:zlib';
 import { spawn } from 'node:child_process';
 import { resolveFfmpeg } from './voice-core.js';
 
@@ -251,6 +252,10 @@ export function planNormalization(info, bytes, limits = {}) {
   if (info.animated) {
     return { action: 'animate', maxBytes, maxLongEdge };
   }
+  // 单帧静态 GIF 亦需统一转为 PNG：agy-cli 等内置多模态通道不接受原生 image/gif，原样放行会导致看图失败。
+  if (info.format === 'gif') {
+    return { action: 'gif-static', maxBytes, maxLongEdge };
+  }
   const longEdge = Math.max(info.width, info.height);
   if (bytes <= maxBytes && longEdge <= maxLongEdge) return null;
   return { action: 'shrink', maxBytes, maxLongEdge, bytes, longEdge };
@@ -275,18 +280,317 @@ export function planAnimation(info, limits = {}) {
 
 // ── ffmpeg 调用 ──────────────────────────────────────────────────────────
 
+// ── 纯 Node 零依赖 GIF 首帧 LZW 解码 → PNG 兜底编码（无 ffmpeg 环境下识别 GIF 动图与单帧 GIF） ──
+
+const PNG_CRC_TABLE = (() => {
+  const t = new Uint32Array(256);
+  for (let n = 0; n < 256; n += 1) {
+    let c = n;
+    for (let k = 0; k < 8; k += 1) c = (c & 1) ? (0xedb88320 ^ (c >>> 1)) : (c >>> 1);
+    t[n] = c >>> 0;
+  }
+  return t;
+})();
+
+function pngCrc32(buf) {
+  if (typeof zlib.crc32 === 'function') return zlib.crc32(buf) >>> 0;
+  let c = 0xffffffff;
+  for (let i = 0; i < buf.length; i += 1) c = PNG_CRC_TABLE[(c ^ buf[i]) & 0xff] ^ (c >>> 8);
+  return (c ^ 0xffffffff) >>> 0;
+}
+
+function makePngChunk(typeAscii, dataBuf) {
+  const len = dataBuf.length;
+  const out = Buffer.allocUnsafe(12 + len);
+  out.writeUInt32BE(len, 0);
+  out.write(typeAscii, 4, 4, 'ascii');
+  if (len > 0) dataBuf.copy(out, 8);
+  out.writeUInt32BE(pngCrc32(out.subarray(4, 8 + len)), 8 + len);
+  return out;
+}
+
+function encodeRgbaToPng(rgba, width, height) {
+  const stride = width * 4;
+  const raw = Buffer.allocUnsafe((stride + 1) * height);
+  for (let y = 0; y < height; y += 1) {
+    const rowOff = y * (stride + 1);
+    raw[rowOff] = 0; // filter: None
+    rgba.copy(raw, rowOff + 1, y * stride, (y + 1) * stride);
+  }
+  const ihdr = Buffer.allocUnsafe(13);
+  ihdr.writeUInt32BE(width, 0);
+  ihdr.writeUInt32BE(height, 4);
+  ihdr[8] = 8;  // bit depth
+  ihdr[9] = 6;  // color type: RGBA
+  ihdr[10] = 0; // compression
+  ihdr[11] = 0; // filter
+  ihdr[12] = 0; // interlace
+  const idat = zlib.deflateSync(raw, { level: 6 });
+  return Buffer.concat([
+    Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]),
+    makePngChunk('IHDR', ihdr),
+    makePngChunk('IDAT', idat),
+    makePngChunk('IEND', Buffer.alloc(0)),
+  ]);
+}
+
+function downscaleRgba(src, srcW, srcH, dstW, dstH) {
+  if (srcW === dstW && srcH === dstH) return src;
+  const dst = Buffer.allocUnsafe(dstW * dstH * 4);
+  for (let y = 0; y < dstH; y += 1) {
+    const sy = Math.min(srcH - 1, Math.floor((y + 0.5) * srcH / dstH));
+    for (let x = 0; x < dstW; x += 1) {
+      const sx = Math.min(srcW - 1, Math.floor((x + 0.5) * srcW / dstW));
+      const si = (sy * srcW + sx) * 4;
+      const di = (y * dstW + x) * 4;
+      dst[di] = src[si];
+      dst[di + 1] = src[si + 1];
+      dst[di + 2] = src[si + 2];
+      dst[di + 3] = src[si + 3];
+    }
+  }
+  return dst;
+}
+
+function lzwDecodeGifIndices(minCodeSize, data, pixelCount) {
+  if (minCodeSize < 2 || minCodeSize > 11 || pixelCount <= 0) return null;
+  const MAX_CODES = 4096;
+  const clearCode = 1 << minCodeSize;
+  const eoiCode = clearCode + 1;
+  const prefix = new Int32Array(MAX_CODES);
+  const suffix = new Uint8Array(MAX_CODES);
+  const stack = new Uint8Array(MAX_CODES + 1);
+  const out = new Uint8Array(pixelCount);
+
+  let codeSize = minCodeSize + 1;
+  let codeMask = (1 << codeSize) - 1;
+  let avail = clearCode + 2;
+  let oldCode = -1;
+  let firstChar = 0;
+  for (let i = 0; i < clearCode; i += 1) {
+    prefix[i] = -1;
+    suffix[i] = i & 0xff;
+  }
+
+  let bitBuf = 0;
+  let bitCnt = 0;
+  let bytePos = 0;
+  let outPos = 0;
+
+  while (outPos < pixelCount) {
+    while (bitCnt < codeSize && bytePos < data.length) {
+      bitBuf |= data[bytePos] << bitCnt;
+      bitCnt += 8;
+      bytePos += 1;
+    }
+    if (bitCnt < codeSize) break;
+    const code = bitBuf & codeMask;
+    bitBuf >>>= codeSize;
+    bitCnt -= codeSize;
+
+    if (code === clearCode) {
+      codeSize = minCodeSize + 1;
+      codeMask = (1 << codeSize) - 1;
+      avail = clearCode + 2;
+      oldCode = -1;
+      continue;
+    }
+    if (code === eoiCode) break;
+
+    if (oldCode === -1) {
+      if (code >= clearCode) return null;
+      out[outPos++] = suffix[code];
+      oldCode = code;
+      firstChar = code;
+      continue;
+    }
+
+    let inCode = code;
+    let sp = 0;
+    if (code >= avail) {
+      if (code > avail) break;
+      stack[sp++] = firstChar;
+      inCode = oldCode;
+    }
+    while (inCode >= clearCode) {
+      if (sp >= MAX_CODES || inCode < 0 || inCode >= MAX_CODES) return null;
+      stack[sp++] = suffix[inCode];
+      inCode = prefix[inCode];
+    }
+    if (inCode < 0 || inCode >= clearCode) return null;
+    firstChar = suffix[inCode];
+    stack[sp++] = firstChar;
+
+    while (sp > 0 && outPos < pixelCount) {
+      out[outPos++] = stack[--sp];
+    }
+
+    if (avail < MAX_CODES) {
+      prefix[avail] = oldCode;
+      suffix[avail] = firstChar;
+      avail += 1;
+      if ((avail & codeMask) === 0 && avail < MAX_CODES) {
+        codeSize += 1;
+        codeMask = (1 << codeSize) - 1;
+      }
+    }
+    oldCode = code;
+  }
+  return outPos > 0 ? out : null;
+}
+
 /**
- * 跑一次 ffmpeg：输入/输出都走文件，stdio 全 ignore。
- *
- * 为什么不用管道：受限沙箱里 `spawn` + stdio:'pipe' 会直接 EPERM（voice-core.js 开头有同样记录）。
- * 代价是拿不到 ffmpeg 的 stderr —— 所以调用方只报「退出码 + 动作名」，不假装能诊断具体原因。
+ * 纯内存解码 GIF 第 1 帧并编码为 PNG（零外部依赖，兼容任意体积 GIF 动图与透明帧）。
  */
-function runFfmpeg(ffmpeg, args, { timeoutMs = MEDIA_DEFAULTS.timeoutMs } = {}) {
+export function decodeGifFirstFrameToPng(buf, { maxLongEdge = MEDIA_DEFAULTS.maxLongEdge, maxBytes = MEDIA_DEFAULTS.maxModelBytes } = {}) {
+  if (!Buffer.isBuffer(buf) || buf.length < 14) return null;
+  const hdr = buf.toString('ascii', 0, 6);
+  if (hdr !== 'GIF87a' && hdr !== 'GIF89a') return null;
+  const screenW = buf.readUInt16LE(6);
+  const screenH = buf.readUInt16LE(8);
+  if (!screenW || !screenH || screenW > 8192 || screenH > 8192 || screenW * screenH > 16_000_000) return null;
+
+  const packed = buf[10];
+  let pos = 13;
+  let gct = null;
+  if (packed & 0x80) {
+    const gctBytes = 3 * (2 << (packed & 0x07));
+    if (pos + gctBytes > buf.length) return null;
+    gct = buf.subarray(pos, pos + gctBytes);
+    pos += gctBytes;
+  }
+
+  let transIdx = -1;
+  let guard = 0;
+  while (pos >= 0 && pos < buf.length && ++guard < 100_000) {
+    const block = buf[pos++];
+    if (block === 0x3b) break;
+    if (block === 0x21) {
+      if (pos >= buf.length) break;
+      const label = buf[pos++];
+      if (label === 0xf9 && pos + 5 <= buf.length && buf[pos] === 4) {
+        const gcePacked = buf[pos + 1];
+        transIdx = (gcePacked & 0x01) ? buf[pos + 4] : -1;
+      }
+      pos = skipGifSubBlocks(buf, pos);
+      continue;
+    }
+    if (block === 0x2c) {
+      if (pos + 9 > buf.length) return null;
+      const left = buf.readUInt16LE(pos);
+      const top = buf.readUInt16LE(pos + 2);
+      const fw = buf.readUInt16LE(pos + 4);
+      const fh = buf.readUInt16LE(pos + 6);
+      const ip = buf[pos + 8];
+      pos += 9;
+      if (!fw || !fh || fw * fh > 16_000_000) return null;
+      let palette = gct;
+      if (ip & 0x80) {
+        const lctBytes = 3 * (2 << (ip & 0x07));
+        if (pos + lctBytes > buf.length) return null;
+        palette = buf.subarray(pos, pos + lctBytes);
+        pos += lctBytes;
+      }
+      if (!palette || pos >= buf.length) return null;
+
+      const minCodeSize = buf[pos++];
+      const chunks = [];
+      while (pos < buf.length) {
+        const sz = buf[pos++];
+        if (sz === 0) break;
+        if (pos + sz > buf.length) return null;
+        chunks.push(buf.subarray(pos, pos + sz));
+        pos += sz;
+      }
+      const indices = lzwDecodeGifIndices(minCodeSize, Buffer.concat(chunks), fw * fh);
+      if (!indices) return null;
+
+      const interlaced = Boolean(ip & 0x40);
+      const canvasW = Math.max(screenW, Math.min(8192, left + fw));
+      const canvasH = Math.max(screenH, Math.min(8192, top + fh));
+      const rgba = Buffer.alloc(canvasW * canvasH * 4, 0);
+      const rowMap = new Int32Array(fh);
+      if (interlaced) {
+        let srcRow = 0;
+        for (const [start, step] of [[0, 8], [4, 8], [2, 4], [1, 2]]) {
+          for (let y = start; y < fh; y += step) rowMap[srcRow++] = y;
+        }
+      } else {
+        for (let y = 0; y < fh; y += 1) rowMap[y] = y;
+      }
+
+      const palCount = Math.floor(palette.length / 3);
+      for (let sy = 0; sy < fh; sy += 1) {
+        const dy = top + rowMap[sy];
+        if (dy < 0 || dy >= canvasH) continue;
+        for (let sx = 0; sx < fw; sx += 1) {
+          const dx = left + sx;
+          if (dx < 0 || dx >= canvasW) continue;
+          const idx = indices[sy * fw + sx];
+          if (idx === transIdx || idx >= palCount) continue;
+          const di = (dy * canvasW + dx) * 4;
+          const pi = idx * 3;
+          rgba[di] = palette[pi];
+          rgba[di + 1] = palette[pi + 1];
+          rgba[di + 2] = palette[pi + 2];
+          rgba[di + 3] = 255;
+        }
+      }
+
+      let edge = clampInt(maxLongEdge, 128, 2048, MEDIA_DEFAULTS.maxLongEdge);
+      for (let attempt = 0; attempt < 4; attempt += 1) {
+        const scale = Math.min(1, edge / Math.max(canvasW, canvasH));
+        const outW = Math.max(1, Math.round(canvasW * scale));
+        const outH = Math.max(1, Math.round(canvasH * scale));
+        const scaled = downscaleRgba(rgba, canvasW, canvasH, outW, outH);
+        const png = encodeRgbaToPng(scaled, outW, outH);
+        if (png.length <= maxBytes || edge <= 160) {
+          return { buffer: png, width: outW, height: outH };
+        }
+        edge = Math.max(160, Math.round(edge * 0.68));
+      }
+      return null;
+    }
+    break;
+  }
+  return null;
+}
+
+/**
+ * 跑一次 ffmpeg：输入/输出都走文件，不用管道（受限沙箱里 `spawn` + stdio:'pipe' 会 EPERM）。
+ * 若传入临时 errFile，则通过文件描述符重定向 stderr，在失败时提取末尾具体报错原因。
+ */
+function runFfmpeg(ffmpeg, args, { timeoutMs = MEDIA_DEFAULTS.timeoutMs, errFile = null } = {}) {
   return new Promise((resolve) => {
+    let errFd = null;
+    if (errFile) {
+      try { errFd = fs.openSync(errFile, 'w'); } catch { errFd = null; }
+    }
+    const closeErrFd = () => {
+      if (errFd !== null) {
+        try { fs.closeSync(errFd); } catch {}
+        errFd = null;
+      }
+    };
+    const readErrTail = () => {
+      if (!errFile) return '';
+      try {
+        const raw = fs.readFileSync(errFile, 'utf8').trim();
+        if (!raw) return '';
+        const lines = raw.split(/\r?\n/).map((l) => l.trim()).filter(Boolean);
+        return lines.slice(-2).join(' | ').slice(0, 180);
+      } catch {
+        return '';
+      }
+    };
     let child;
     try {
-      child = spawn(ffmpeg, args, { windowsHide: true, stdio: 'ignore' });
+      child = spawn(ffmpeg, args, {
+        windowsHide: true,
+        stdio: errFd !== null ? ['ignore', 'ignore', errFd] : 'ignore',
+      });
     } catch (error) {
+      closeErrFd();
       resolve({ ok: false, error: `ffmpeg 启动失败：${error?.message ?? error}` });
       return;
     }
@@ -295,6 +599,7 @@ function runFfmpeg(ffmpeg, args, { timeoutMs = MEDIA_DEFAULTS.timeoutMs } = {}) 
       if (settled) return;
       settled = true;
       clearTimeout(timer);
+      closeErrFd();
       resolve(outcome);
     };
     const timer = setTimeout(() => {
@@ -305,9 +610,17 @@ function runFfmpeg(ffmpeg, args, { timeoutMs = MEDIA_DEFAULTS.timeoutMs } = {}) 
       ok: false,
       error: error?.code === 'ENOENT'
         ? '找不到 ffmpeg（设置 FFMPEG_PATH 或 config.json 的 socialV2.voice.ffmpegPath）'
-        : `ffmpeg 不可用：${error?.message ?? error}`
+        : `ffmpeg 不可用：${error?.message ?? error}`,
     }));
-    child.on('close', (code) => settle(code === 0 ? { ok: true } : { ok: false, error: `ffmpeg 退出码 ${code}` }));
+    child.on('close', (code) => {
+      if (code === 0) {
+        settle({ ok: true });
+        return;
+      }
+      closeErrFd();
+      const detail = readErrTail();
+      settle({ ok: false, error: detail ? `ffmpeg 退出码 ${code}：${detail}` : `ffmpeg 退出码 ${code}` });
+    });
   });
 }
 
@@ -360,12 +673,27 @@ export async function normalizeImageForModel(buf, mimeType, opts = {}) {
     return { ok: false, error: plan.reason, skipped: true };
   }
 
-  const ffmpeg = resolveFfmpeg({ ffmpegPath: opts.ffmpegPath ?? null });
   const maxBytes = plan.maxBytes;
   const maxLongEdge = plan.maxLongEdge;
 
+  // 单帧静态 GIF：优先走纯内存零依赖首帧 PNG 转换（零子进程开销，彻底避免向模型原样透传 image/gif）
+  if (plan.action === 'gif-static') {
+    const decoded = decodeGifFirstFrameToPng(buf, { maxLongEdge, maxBytes });
+    if (decoded && decoded.buffer.length <= maxBytes) {
+      return {
+        ok: true,
+        buffer: decoded.buffer,
+        mimeType: 'image/png',
+        note: '',
+      };
+    }
+  }
+
+  const ffmpeg = resolveFfmpeg({ ffmpegPath: opts.ffmpegPath ?? null });
+
   const dir = makeTempWorkspace(opts.tmpDir);
   try {
+    const errFile = path.join(dir, 'ffmpeg-err.log');
     const inExt = info.format === 'jpeg' ? '.jpg' : `.${info.format}`;
     const inFile = path.join(dir, `in${inExt}`);
     fs.writeFileSync(inFile, buf);
@@ -380,7 +708,7 @@ export async function normalizeImageForModel(buf, mimeType, opts = {}) {
         '-v', 'error', '-y', '-i', inFile,
         '-filter_complex', `[0:v]${vf}[out]`, '-map', '[out]',
         '-frames:v', '1', '-q:v', '4', outFile
-      ], { timeoutMs: opts.timeoutMs });
+      ], { timeoutMs: opts.timeoutMs, errFile });
       const out = run.ok ? readIfExists(outFile) : null;
       if (out && out.length <= maxBytes) {
         const seconds = (layout.durationMs / 1000).toFixed(1);
@@ -392,20 +720,35 @@ export async function normalizeImageForModel(buf, mimeType, opts = {}) {
           note: `动图 ${layout.totalFrames} 帧/${seconds}s，已抽 ${layout.sampleFrames} 帧拼成 ${layout.cols}×${layout.rows} 网格，行优先 左上→右下；原图 ${(bytes / 1024 / 1024).toFixed(2)}MB`
         };
       }
-      // 拼图失败（没 ffmpeg / 超时 / 还是太大）：退化到「能看多少算多少」。
-      if (bytes <= maxBytes) {
+      const failReason = (run.ok ? '输出仍超限' : run.error).replace(/[()（）]/g, ' ');
+      // 无 ffmpeg 或抽帧失败（含 >1MB 大动图）：优先使用纯 Node 内置 GIF 解码器提取首帧 PNG，避免透传原生 image/gif 或直接拒发。
+      if (info.format === 'gif') {
+        const firstFrame = decodeGifFirstFrameToPng(buf, {
+          maxLongEdge: Math.min(maxLongEdge, 720),
+          maxBytes,
+        });
+        if (firstFrame && firstFrame.buffer.length <= maxBytes) {
+          return {
+            ok: true,
+            buffer: firstFrame.buffer,
+            mimeType: 'image/png',
+            note: `动图 ${layout.totalFrames} 帧，抽帧拼图未生效：${failReason}，已由内置解码器提取首帧 PNG ${firstFrame.width}×${firstFrame.height}`,
+          };
+        }
+      }
+      if (bytes <= maxBytes && info.format !== 'gif') {
         return {
           ok: true,
           buffer: buf,
-          mimeType: mimeType || 'image/gif',
-          note: `动图 ${layout.totalFrames} 帧（抽帧拼图失败：${run.ok ? '输出仍超限' : run.error}，只提供首帧）`
+          mimeType: mimeType || `image/${info.format}`,
+          note: `动图 ${layout.totalFrames} 帧，抽帧拼图未生效：${failReason}，按原图提供`,
         };
       }
       return { ok: false, error: `动图 ${(bytes / 1024 / 1024).toFixed(2)}MB 无法压缩（${run.ok ? '输出仍超限' : run.error}）` };
     }
 
-    // action === 'shrink'：静态图降采样 + 重编码，最多试三轮（逐步缩小尺寸/降质量）。
-    const outExt = pickOutputExt(info);
+    // action === 'shrink' 或 gif-static 兜底：静态图降采样 + 重编码，最多试三轮（逐步缩小尺寸/降质量）。
+    const outExt = info.format === 'gif' ? '.png' : pickOutputExt(info);
     let edge = maxLongEdge;
     let lastError = '';
     for (let attempt = 0; attempt < 3; attempt += 1) {
@@ -416,7 +759,7 @@ export async function normalizeImageForModel(buf, mimeType, opts = {}) {
       const args = ['-v', 'error', '-y', '-i', inFile, '-vf', `scale=${width}:${height}:flags=lanczos`];
       if (outExt === '.jpg') args.push('-q:v', String(3 + attempt * 3));
       args.push(outFile);
-      const run = await runFfmpeg(ffmpeg, args, { timeoutMs: opts.timeoutMs });
+      const run = await runFfmpeg(ffmpeg, args, { timeoutMs: opts.timeoutMs, errFile });
       if (!run.ok) { lastError = run.error; }
       else {
         const out = readIfExists(outFile);
@@ -432,7 +775,19 @@ export async function normalizeImageForModel(buf, mimeType, opts = {}) {
       }
       edge = Math.max(320, Math.round(edge * 0.7));
     }
-    // 压不动：小图照发，大图明确拒绝（绝不发注定被 DSH 丢掉的东西）。
+    // 压不动：非 GIF 小图照发；GIF 绝不原样透传 image/gif（agy-cli 多模态不支持原生 GIF），兜底再试一次低分辨率首帧 PNG。
+    if (info.format === 'gif') {
+      const fallbackPng = decodeGifFirstFrameToPng(buf, { maxLongEdge: 320, maxBytes });
+      if (fallbackPng && fallbackPng.buffer.length <= maxBytes) {
+        return {
+          ok: true,
+          buffer: fallbackPng.buffer,
+          mimeType: 'image/png',
+          note: `GIF 转码未生效：${(lastError || '缺少 ffmpeg').replace(/[()（）]/g, ' ')}，已由内置解码器提取首帧 PNG ${fallbackPng.width}×${fallbackPng.height}`,
+        };
+      }
+      return { ok: false, error: `GIF 动图无法转换为 PNG（${lastError || '内置解码器不支持该 GIF 结构，建议安装 ffmpeg'}）` };
+    }
     if (bytes <= maxBytes) return { ok: true, buffer: buf, mimeType, note: `压缩失败（${lastError}），按原图提供` };
     return { ok: false, error: `${(bytes / 1024 / 1024).toFixed(2)}MB 压不到 ${(maxBytes / 1024).toFixed(0)}KB 以内（${lastError}）` };
   } finally {

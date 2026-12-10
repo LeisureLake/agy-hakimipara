@@ -488,6 +488,7 @@ export function cleanTextForTts(rawText, maxChars = 180) {
     .replace(/!\[[^\]]*\]\([^)]*\)/g, ' ')
     .replace(/\[([^\]]+)\]\([^)]*\)/g, '$1')
     .replace(/https?:\/\/\S+/gi, ' ')
+    .replace(/\{\{\s*k\s*[:：]\s*[^}]+?\s*\}\}/gi, ' ')
     // 过滤括号舞台动作如 （小声嘀咕） / (笑) / [拍一拍]
     .replace(/[（(][^）()\r\n]{1,30}[）)]/g, ' ')
     .replace(/\[[^\]\r\n]{1,24}\]/g, ' ')

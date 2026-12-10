@@ -365,6 +365,51 @@ export function resolveFfmpeg({ ffmpegPath = null, envVar = 'FFMPEG_PATH' } = {}
   return 'ffmpeg';
 }
 
+let _ffmpegProbeCache = { sig: '', at: 0, result: null };
+
+/**
+ * 零子进程探测本机 ffmpeg 可执行文件是否实际就绪（兼顾显式路径、环境变量与 Windows/POSIX PATH）。
+ * 带 20 秒轻量缓存，适合在 /api/status 与 /api/doctor 高频调用而不产生进程开销。
+ */
+export function probeFfmpegExecutable({ ffmpegPath = null, envVar = 'FFMPEG_PATH' } = {}) {
+  const envVal = String(process.env[envVar] || '').trim();
+  const pathVal = String(process.env.PATH || process.env.Path || '');
+  const sig = `${String(ffmpegPath || '').trim()}|${envVal}|${pathVal}`;
+  const now = Date.now();
+  if (_ffmpegProbeCache.result && _ffmpegProbeCache.sig === sig && (now - _ffmpegProbeCache.at) < 20_000) {
+    return _ffmpegProbeCache.result;
+  }
+
+  const save = (res) => {
+    _ffmpegProbeCache = { sig, at: now, result: res };
+    return res;
+  };
+
+  for (const [raw, via] of [[ffmpegPath, 'config'], [envVal, envVar]]) {
+    const s = String(raw || '').trim();
+    if (!s) continue;
+    try {
+      if (fs.statSync(s).isFile()) return save({ available: true, path: s, via });
+    } catch {}
+  }
+
+  const isWin = process.platform === 'win32';
+  const exts = isWin
+    ? (String(process.env.PATHEXT || '.EXE;.CMD;.BAT').split(';').filter(Boolean).map((e) => e.toLowerCase()))
+    : [''];
+  const dirs = pathVal.split(path.delimiter).map((d) => d.trim().replace(/^"+|"+$/g, '')).filter(Boolean);
+  for (const dir of dirs) {
+    for (const ext of exts) {
+      const full = path.join(dir, isWin ? `ffmpeg${ext.startsWith('.') ? ext : `.${ext}`}` : 'ffmpeg');
+      try {
+        if (fs.statSync(full).isFile()) return save({ available: true, path: full, via: 'PATH' });
+      } catch {}
+    }
+  }
+
+  return save({ available: false, path: '', via: 'missing' });
+}
+
 /**
  * 用 ffmpeg 调整音量/响度，产出**新文件**。
  * 返回 { path, converted, volume, loudness, mode, detail, applied }。

@@ -15,6 +15,7 @@ import {
 
 export const AGY_BACKEND_MODES = ['auto', 'client-ls', 'agy-cli'];
 export const AGY_EFFORT_OPTIONS = ['low', 'medium', 'high', 'xhigh'];
+export const AGY_ACCEPTED_EFFORT_OPTIONS = ['low', 'medium', 'high', 'xhigh', 'max'];
 
 export const DEFAULT_CONTEXT_GUARD = Object.freeze({
   enabled: true,
@@ -418,7 +419,7 @@ function normalizeEffortValue(effort, fallback = '') {
   if (effort === undefined || effort === null) return fallback;
   const s = String(effort).trim().toLowerCase();
   if (!s || s === 'none' || s === 'off' || s === 'default') return 'none';
-  if (AGY_EFFORT_OPTIONS.includes(s)) return s;
+  if (AGY_ACCEPTED_EFFORT_OPTIONS.includes(s)) return s;
   return fallback;
 }
 
@@ -458,14 +459,512 @@ function readJsonSafe(filePath) {
   }
 }
 
+const LIVE_PREVIEW_TOKEN_RE = /(\btoken\s*[=:]\s*["']?)[A-Za-z0-9._-]{10,}(["']?)/gi;
+const LIVE_PREVIEW_HEADER_TOKEN_RE = /(【会话令牌】)\s*[A-Za-z0-9._-]{8,}/g;
+
+function redactLivePreviewSecrets(text) {
+  return String(text || '')
+    .replace(LIVE_PREVIEW_TOKEN_RE, '$1[REDACTED]$2')
+    .replace(LIVE_PREVIEW_HEADER_TOKEN_RE, '$1[REDACTED]');
+}
+
+export function mapWakeReasonToPreviewTag(rawReason = '') {
+  const r = String(rawReason || '').trim();
+  if (!r) return 'message';
+  if (/^atMention\b/i.test(r)) return 'atMention';
+  if (/^nameMention\b/i.test(r)) return 'nameMention';
+  if (/^keyword\b/i.test(r)) return 'keyword';
+  if (/^poke\b/i.test(r) || /拍了一拍|拍一拍/.test(r)) return 'poke';
+  if (/^private\b/i.test(r)) return 'private';
+  if (/^probability\b/i.test(r)) return 'probability';
+  if (/^anyMessage\b/i.test(r)) return 'anyMessage';
+  if (/^proactive/i.test(r) || /主动冒泡|安静了一段时间|一段时间没私聊/.test(r)) return 'proactive';
+  if (/^fact_check/i.test(r) || /基米求真/.test(r)) return 'fact_check';
+  if (/^group_increase\b/i.test(r) || /新成员加入群聊|新人入群/.test(r)) return 'group_increase';
+  if (/^owner(?:Morning|Event)Alarm\b/i.test(r)) return 'alarm';
+  if (/^ncm/i.test(r)) return 'ncm';
+  if (/^replyCheck\b/i.test(r) || /刚刚发送过消息|检查是否有人回复/.test(r)) return 'replyCheck';
+  if (/^timeout\b/i.test(r) || /有限潜水时间已到|潜水时间到期/.test(r)) return 'timeout';
+  if (/^bootstrap\b/i.test(r)) return 'bootstrap';
+  return 'message';
+}
+
+function formatSnapshotMessageForPreview(m) {
+  if (!m || typeof m !== 'object') return '';
+  const sender = String(m.sender || m.nickname || '').trim();
+  const rawText = String(m.text ?? m.plain ?? m.content ?? '').replace(/\s+/g, ' ').trim();
+  if (!rawText) return '';
+  const clippedText = rawText.length > 110 ? `${rawText.slice(0, 110)}…` : rawText;
+  if (!sender || sender === '系统' || sender === '私聊' || /^\[(?:拍一拍|新人入群)\]/.test(clippedText)) {
+    return clippedText;
+  }
+  return `${sender}：${clippedText}`;
+}
+
+/**
+ * 提取供「实时围观」顶部触发卡片直接展示的精简触发消息摘要，
+ * 剥离【当前时间】、【当前角色】、【角色卡】、【你的身份】、【会话令牌】等固定重复前缀。
+ */
+export function summarizePromptForLivePreview(promptText, explicitPreview = '') {
+  const explicit = redactLivePreviewSecrets(String(explicitPreview || '').trim());
+  if (explicit) {
+    return explicit.length > 320 ? `${explicit.slice(0, 320)}…` : explicit;
+  }
+  const raw = redactLivePreviewSecrets(String(promptText || '').trim());
+  if (!raw) return '';
+
+  const adminMatch = /【管理员控制台指令】\s*\n([\s\S]*?)(?:\n\n（以上为管理员|$)/.exec(raw);
+  if (adminMatch && adminMatch[1]?.trim()) {
+    const body = adminMatch[1].trim().replace(/\s*\n+\s*/g, ' ');
+    return `[管理员插话] ${body.length > 240 ? `${body.slice(0, 240)}…` : body}`;
+  }
+
+  const notifyMatch = /【后台控制端提醒】[^\n]*\n([\s\S]*?)(?:\n\n这是后台给你的引导|$)/.exec(raw);
+  if (notifyMatch && notifyMatch[1]?.trim()) {
+    const body = notifyMatch[1].trim().replace(/\s*\n+\s*/g, ' ');
+    return `[后台提醒] ${body.length > 240 ? `${body.slice(0, 240)}…` : body}`;
+  }
+
+  const reminderMatch = /【持久化闹钟到点触发】\s*\n类型：([^\n]+)\n预定内容：([^\n]+)/.exec(raw);
+  if (reminderMatch) {
+    const text = `${reminderMatch[1].trim()}：${reminderMatch[2].trim()}`;
+    return `[定时提醒] ${text.length > 240 ? `${text.slice(0, 240)}…` : text}`;
+  }
+
+  const genericMatch = /【外部通用桥接通道消息】[^\n]*\n([^\n]+)/.exec(raw);
+  if (genericMatch && genericMatch[1]?.trim()) {
+    const line = genericMatch[1].trim();
+    return `[外部通道] ${line.length > 240 ? `${line.slice(0, 240)}…` : line}`;
+  }
+
+  const snapIdx = raw.indexOf('【本次消息快照】');
+  if (snapIdx >= 0) {
+    const afterHeader = raw.slice(snapIdx + '【本次消息快照】'.length).trimStart();
+    let snap = null;
+    if (afterHeader.startsWith('{')) {
+      const nlIdx = afterHeader.indexOf('\n');
+      const jsonLine = nlIdx >= 0 ? afterHeader.slice(0, nlIdx) : afterHeader;
+      try { snap = JSON.parse(jsonLine); } catch {}
+    }
+    let rawReason = '';
+    const reasonLineMatch = /【(?:唤醒(?:\s*·\s*[^】]+)?|回复检查|主动机会)】[^\n]*\n原因：([^\n（]+)/.exec(raw);
+    if (raw.includes('【引导唤醒】')) rawReason = 'bootstrap';
+    else if (raw.includes('【回复检查】')) rawReason = 'replyCheck';
+    else if (raw.includes('【主动机会】') || raw.includes('【主动关怀时段')) rawReason = 'proactiveCheck';
+    else if (raw.includes('【唤醒 · 基米求真任务】')) rawReason = 'fact_check';
+    else if (raw.includes('【唤醒 · 网易云')) rawReason = 'ncm';
+    else if (raw.includes('【早安闹钟') || raw.includes('【约定提醒')) rawReason = 'ownerEventAlarm';
+    else if (reasonLineMatch) rawReason = reasonLineMatch[1].trim();
+
+    const tag = mapWakeReasonToPreviewTag(rawReason);
+    const seqMatch = /@seq(\d+)/i.exec(rawReason);
+    const trigSeq = seqMatch ? Number(seqMatch[1]) : 0;
+    const unreadIncoming = Array.isArray(snap?.messages)
+      ? snap.messages.filter((m) => m && !m.isSelf && !m.self)
+      : [];
+    const recentIncoming = Array.isArray(snap?.recent)
+      ? snap.recent.filter((m) => m && !m.isSelf && !m.self)
+      : [];
+
+    let picked = [];
+    if (unreadIncoming.length > 0) {
+      if (trigSeq > 0) {
+        const hitIdx = unreadIncoming.findIndex((m) => Number(m.seq) === trigSeq);
+        if (hitIdx >= 0) {
+          const start = Math.max(0, Math.min(hitIdx, unreadIncoming.length - 3));
+          picked = unreadIncoming.slice(start, Math.max(hitIdx + 1, start + 3)).slice(-3);
+        }
+      }
+      if (picked.length === 0) picked = unreadIncoming.slice(-3);
+    } else if (recentIncoming.length > 0 && !['proactive', 'timeout', 'replyCheck', 'alarm', 'ncm'].includes(tag)) {
+      picked = recentIncoming.slice(-1);
+    }
+
+    const lines = picked.map(formatSnapshotMessageForPreview).filter(Boolean);
+    if (lines.length > 0) {
+      const extraCount = unreadIncoming.length > picked.length ? `（另有 ${unreadIncoming.length - picked.length} 条未读）` : '';
+      const joined = `${lines.join('\n')}${extraCount}`;
+      return `[${tag}] ${joined.length > 300 ? `${joined.slice(0, 300)}…` : joined}`;
+    }
+    if (tag === 'proactive') return '[proactive] 会话安静了一段时间，触发主动冒泡检查';
+    if (tag === 'replyCheck') return '[replyCheck] 刚发完消息，回看是否有群友接话';
+    if (tag === 'timeout') return '[timeout] 有限潜水时间到期自动唤醒';
+    if (tag === 'alarm') return '[alarm] 预定闹钟/日程提醒到点唤醒';
+    if (tag === 'ncm') {
+      const songMatch = /《([^》]+)》/.exec(raw);
+      return `[ncm] ${songMatch ? `网易云音乐联动：《${songMatch[1]}》` : '网易云音乐事件唤醒'}`;
+    }
+    if (tag === 'bootstrap') return '[bootstrap] 会话首次接入引导唤醒';
+  }
+
+  const v1CurrentMatch = /【当前消息】([^\n]+)/.exec(raw);
+  if (v1CurrentMatch && v1CurrentMatch[1]?.trim()) {
+    const line = v1CurrentMatch[1].trim();
+    return `[message] ${line.length > 260 ? `${line.slice(0, 260)}…` : line}`;
+  }
+
+  // 通用剥离：移除固定黑话、当前时间、角色卡、身份声明、会话令牌与共享记忆头
+  let cleaned = raw
+    .replace(/^【(?:群聊黑话参考|群黑话词典|黑话词典)[^】]*】[\s\S]*?(?:\n\n|$)/, '')
+    .replace(/^【当前时间】[^\n]*\n*/, '')
+    .replace(/^【当前角色】[^\n]*\n(?:【角色卡\s*——[\s\S]*?(?:【角色卡结束】\s*|$))?/, '')
+    .replace(/^【当前角色设定】\s*\n[\s\S]*?(?:\n\n(?=【)|$)/, '')
+    .replace(/^（继续保持角色「[^」]*」[^）]*）\s*/, '')
+    .replace(/^(?:【跨端共享记忆[^】]*】[\s\S]*?\n\n)+/, '')
+    .replace(/^(?:【你的身份】[^\n]*\n+)+/, '')
+    .replace(/^(?:【会话身份与令牌】[^\n]*\n+)+/, '')
+    .replace(/^(?:【目标会话】[^\n]*\n+(?:（会话身份令牌[^\n]*）\n+)?)+/, '')
+    .replace(/^(?:【会话令牌】[^\n]*\n+)+/, '')
+    .replace(/^(?:【前情对话接力[^】]*】[\s\S]*?\n\n)+/, '')
+    .trim();
+
+  if (!cleaned) cleaned = raw;
+  if (/^【B\s*站/.test(cleaned)) {
+    const compactBili = cleaned.replace(/\s*\n+\s*/g, ' ').trim();
+    return `[bili] ${compactBili.length > 260 ? `${compactBili.slice(0, 260)}…` : compactBili}`;
+  }
+  return cleaned.length > 260 ? `${cleaned.slice(0, 260)}…` : cleaned;
+}
+
+// ── botAgyHome 独立运行目录隔离与桌面端登录凭据安全复用 ───────────────────────
+
+const BOT_HOME_CREDENTIAL_FILENAMES = Object.freeze([
+  'oauth_creds.json',
+  'google_accounts.json',
+  'google_account_id',
+  'accounts.json',
+  'credentials.json',
+  'auth.json',
+  'token.json',
+  'account.json',
+  'user_status.json',
+  'hosts.json',
+]);
+
+const BOT_HOME_AUX_STATE_FILENAMES = Object.freeze([
+  'user_id',
+  'installation_id',
+  'state.json',
+  'onboarding.json',
+]);
+
+const BOT_HOME_SANITIZED_SETTINGS_KEYS_TO_STRIP = Object.freeze([
+  'mcpServers',
+  'disabledMcpServers',
+  'hooks',
+  'plugins',
+  'extensions',
+  'contextFileName',
+]);
+
+const BOT_HOME_SYNC_META_REL = path.join('.gemini', '.hakimi-isolation-sync.json');
+
+export function resolveDefaultBotAgyHome(dataDir = '') {
+  const base = String(dataDir || '').trim()
+    ? path.resolve(String(dataDir).trim())
+    : path.join(os.homedir(), '.gemini', 'agy-hakimipara');
+  return path.join(base, 'bot-agy-home');
+}
+
+export function validateSafeBotAgyHomePath(rawPath, {
+  dataDir = '',
+  realHomeDir = os.homedir(),
+  workspaceDir = '',
+} = {}) {
+  const trimmed = String(rawPath ?? '').trim();
+  if (!trimmed) return { ok: true, value: '' };
+  if (trimmed.length > 512 || /[\0\r\n\u0001-\u001f\u007f]/.test(trimmed)) {
+    return { ok: false, error: 'botAgyHome 路径格式无效或包含非法控制字符' };
+  }
+  if (/^(?:\\\\|\/\/)/.test(trimmed)) {
+    return { ok: false, error: '安全拦截：botAgyHome 不允许使用网络共享路径 (UNC)' };
+  }
+  const baseDir = String(dataDir || '').trim() ? path.resolve(String(dataDir).trim()) : process.cwd();
+  const resolved = path.resolve(baseDir, trimmed);
+  const normCmp = (p) => (process.platform === 'win32' ? path.resolve(p).toLowerCase() : path.resolve(p));
+  const targetCmp = normCmp(resolved);
+  const rootCmp = normCmp(path.parse(resolved).root || '/');
+  if (targetCmp === rootCmp) {
+    return { ok: false, error: '安全拦截：botAgyHome 不能指向磁盘或系统根目录' };
+  }
+  if (realHomeDir && targetCmp === normCmp(realHomeDir)) {
+    return { ok: false, error: 'botAgyHome 不能直接指向当前系统用户主目录（会失去插件与钩子隔离效果，请留空使用默认隔离目录或指定独立子目录）' };
+  }
+  if (dataDir && targetCmp === normCmp(baseDir)) {
+    return { ok: false, error: '安全拦截：botAgyHome 不能直接等于插件数据根目录，请使用子目录（如默认 bot-agy-home）' };
+  }
+  if (workspaceDir) {
+    const wsAbs = path.resolve(workspaceDir);
+    const relToWs = path.relative(wsAbs, resolved);
+    if (!relToWs || (!relToWs.startsWith('..') && !path.isAbsolute(relToWs))) {
+      return { ok: false, error: '安全拦截：botAgyHome 严禁位于 cat-workspace 会话沙箱目录内，防止模型读取登录凭据' };
+    }
+  }
+  return { ok: true, value: resolved };
+}
+
+export function resolveEffectiveBotAgyHome(agyCfg = {}, { dataDir = '', env = process.env } = {}) {
+  const defaultHome = resolveDefaultBotAgyHome(dataDir);
+  const rawCustom = typeof agyCfg?.botAgyHomePath === 'string'
+    ? agyCfg.botAgyHomePath.trim()
+    : '';
+  const rawConfiguredHome = typeof agyCfg?.botAgyHome === 'string'
+    ? agyCfg.botAgyHome.trim()
+    : '';
+  const envHome = typeof env?.BOT_AGY_HOME === 'string' ? env.BOT_AGY_HOME.trim() : '';
+  const baseDir = String(dataDir || '').trim() ? path.resolve(String(dataDir).trim()) : process.cwd();
+
+  let enabled;
+  if (typeof agyCfg?.botAgyHomeEnabled === 'boolean') {
+    enabled = agyCfg.botAgyHomeEnabled;
+  } else {
+    enabled = Boolean(rawConfiguredHome || envHome);
+  }
+
+  const customCandidate = rawCustom || (rawConfiguredHome && path.resolve(baseDir, rawConfiguredHome) !== defaultHome ? rawConfiguredHome : '');
+  if (!enabled) {
+    return {
+      enabled: false,
+      effectiveHome: '',
+      defaultHome,
+      customPath: customCandidate,
+      envOverride: envHome || '',
+    };
+  }
+
+  const chosenRaw = customCandidate || rawConfiguredHome || envHome || defaultHome;
+  const effectiveHome = path.resolve(baseDir, chosenRaw);
+  return {
+    enabled: true,
+    effectiveHome,
+    defaultHome,
+    customPath: effectiveHome === defaultHome ? '' : customCandidate || effectiveHome,
+    envOverride: envHome || '',
+  };
+}
+
+export function inspectBotAgyHomeCredentials(homeDir) {
+  const abs = String(homeDir || '').trim() ? path.resolve(String(homeDir).trim()) : '';
+  if (!abs || !fs.existsSync(abs)) {
+    return {
+      exists: false,
+      hasCredentials: false,
+      credentialFiles: [],
+      hasThirdPartyPluginsOrHooks: false,
+      lastSyncedAt: 0,
+    };
+  }
+  const scanDirs = [
+    '.gemini',
+    path.join('.gemini', 'antigravity-cli'),
+    path.join('.gemini', 'antigravity-cli', 'auth'),
+    path.join('.gemini', 'antigravity'),
+    path.join('.gemini', 'antigravity', 'auth'),
+    path.join('.gemini', 'antigravity-ide'),
+    path.join('.gemini', 'antigravity-ide', 'auth'),
+    path.join('.config', 'agy'),
+    path.join('.config', 'antigravity'),
+    path.join('.config', 'antigravity-cli'),
+  ];
+  const found = [];
+  for (const relDir of scanDirs) {
+    const dirPath = path.join(abs, relDir);
+    if (!fs.existsSync(dirPath)) continue;
+    for (const fname of BOT_HOME_CREDENTIAL_FILENAMES) {
+      const fp = path.join(dirPath, fname);
+      try {
+        const st = fs.lstatSync(fp);
+        if (st.isFile() && st.size > 2) {
+          found.push(path.join(relDir, fname).replace(/\\/g, '/'));
+        }
+      } catch {}
+    }
+  }
+  let hasThirdPartyPluginsOrHooks = false;
+  try {
+    const hooksFile = path.join(abs, '.gemini', 'hooks.json');
+    const pluginsDir = path.join(abs, '.gemini', 'config', 'plugins');
+    hasThirdPartyPluginsOrHooks = fs.existsSync(hooksFile) || fs.existsSync(pluginsDir);
+  } catch {}
+  let lastSyncedAt = 0;
+  try {
+    const meta = readJsonSafe(path.join(abs, BOT_HOME_SYNC_META_REL));
+    if (Number.isFinite(Number(meta?.syncedAt))) lastSyncedAt = Number(meta.syncedAt);
+  } catch {}
+  return {
+    exists: true,
+    hasCredentials: found.length > 0,
+    credentialFiles: found,
+    hasThirdPartyPluginsOrHooks,
+    lastSyncedAt,
+  };
+}
+
+function atomicCopyBufferRestricted(destPath, buf) {
+  const dir = path.dirname(destPath);
+  fs.mkdirSync(dir, { recursive: true, mode: 0o700 });
+  const tmp = `${destPath}.${process.pid}.${Math.random().toString(16).slice(2, 10)}.tmp`;
+  fs.writeFileSync(tmp, buf, { mode: 0o600 });
+  try {
+    fs.renameSync(tmp, destPath);
+  } catch {
+    try { fs.rmSync(destPath, { force: true }); } catch {}
+    fs.renameSync(tmp, destPath);
+  }
+}
+
+/**
+ * 从桌面端主目录（~/.gemini 及 ~/.config）按白名单仅同步登录态与认证文件到独立 botAgyHome：
+ * - 严格排除 hooks.json、第三方 MCP 插件、extensions、daemon 套接字与 brain/ 历史会话轨迹；
+ * - 对 settings.json 自动剥离 mcpServers / hooks / plugins / extensions 字段后再写入目标目录（绝不修改源目录文件）。
+ */
+export function syncBotAgyHomeCredentials({
+  sourceHomeDir = os.homedir(),
+  targetHomeDir = '',
+  dataDir = '',
+  workspaceDir = '',
+} = {}) {
+  const check = validateSafeBotAgyHomePath(targetHomeDir, {
+    dataDir,
+    realHomeDir: sourceHomeDir,
+    workspaceDir,
+  });
+  if (!check.ok || !check.value) {
+    return { ok: false, error: check.error || '未指定有效的 botAgyHome 隔离目录' };
+  }
+  const srcHome = path.resolve(String(sourceHomeDir || os.homedir()));
+  const dstHome = check.value;
+  fs.mkdirSync(path.join(dstHome, '.gemini'), { recursive: true, mode: 0o700 });
+
+  const syncedSet = new Set();
+  const copyAllowedFile = (srcRel, dstRel = srcRel) => {
+    const srcFp = path.join(srcHome, srcRel);
+    try {
+      const st = fs.lstatSync(srcFp);
+      if (!st.isFile() || st.isSymbolicLink() || st.size <= 0 || st.size > 2 * 1024 * 1024) return false;
+      const buf = fs.readFileSync(srcFp);
+      const dstFp = path.join(dstHome, dstRel);
+      atomicCopyBufferRestricted(dstFp, buf);
+      syncedSet.add(dstRel.replace(/\\/g, '/'));
+      return true;
+    } catch {
+      return false;
+    }
+  };
+
+  const copySanitizedSettings = (srcRel, dstRel = srcRel) => {
+    const srcFp = path.join(srcHome, srcRel);
+    try {
+      const st = fs.lstatSync(srcFp);
+      if (!st.isFile() || st.isSymbolicLink() || st.size <= 0 || st.size > 2 * 1024 * 1024) return false;
+      const parsed = JSON.parse(fs.readFileSync(srcFp, 'utf8').replace(/^\uFEFF/, ''));
+      if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) return false;
+      const clean = { ...parsed };
+      for (const k of BOT_HOME_SANITIZED_SETTINGS_KEYS_TO_STRIP) {
+        delete clean[k];
+      }
+      const dstFp = path.join(dstHome, dstRel);
+      atomicCopyBufferRestricted(dstFp, Buffer.from(`${JSON.stringify(clean, null, 2)}\n`, 'utf8'));
+      syncedSet.add(dstRel.replace(/\\/g, '/'));
+      return true;
+    } catch {
+      return false;
+    }
+  };
+
+  const dirTargets = [
+    '.gemini',
+    path.join('.gemini', 'antigravity-cli'),
+    path.join('.gemini', 'antigravity-cli', 'auth'),
+    path.join('.gemini', 'antigravity'),
+    path.join('.gemini', 'antigravity', 'auth'),
+    path.join('.gemini', 'antigravity-ide'),
+    path.join('.gemini', 'antigravity-ide', 'auth'),
+    path.join('.config', 'agy'),
+    path.join('.config', 'antigravity'),
+    path.join('.config', 'antigravity-cli'),
+  ];
+
+  for (const relDir of dirTargets) {
+    for (const fname of [...BOT_HOME_CREDENTIAL_FILENAMES, ...BOT_HOME_AUX_STATE_FILENAMES]) {
+      copyAllowedFile(path.join(relDir, fname));
+    }
+  }
+
+  for (const settingsRel of [
+    path.join('.gemini', 'settings.json'),
+    path.join('.gemini', 'antigravity-cli', 'settings.json'),
+    path.join('.gemini', 'antigravity', 'settings.json'),
+    path.join('.config', 'agy', 'settings.json'),
+    path.join('.config', 'agy', 'config.json'),
+    path.join('.config', 'antigravity-cli', 'settings.json'),
+  ]) {
+    copySanitizedSettings(settingsRel);
+  }
+
+  // 若桌面端仅在 .gemini/antigravity/ 或根目录 .gemini/ 下保存了凭据而尚未初始化 antigravity-cli 子目录，自动镜像一份供独立 agy CLI 识别
+  for (const fname of BOT_HOME_CREDENTIAL_FILENAMES) {
+    const cliRel = path.join('.gemini', 'antigravity-cli', fname);
+    if (!fs.existsSync(path.join(dstHome, cliRel))) {
+      if (!copyAllowedFile(path.join('.gemini', 'antigravity', fname), cliRel)) {
+        if (!copyAllowedFile(path.join('.gemini', 'antigravity-ide', fname), cliRel)) {
+          copyAllowedFile(path.join('.gemini', fname), cliRel);
+        }
+      }
+    }
+  }
+
+  const syncedFiles = [...syncedSet];
+  const syncedAt = Date.now();
+  try {
+    atomicWriteJson(path.join(dstHome, BOT_HOME_SYNC_META_REL), {
+      syncedAt,
+      syncedFiles,
+    });
+  } catch {}
+
+  const desktopInspection = inspectBotAgyHomeCredentials(srcHome);
+  const targetInspection = inspectBotAgyHomeCredentials(dstHome);
+  return {
+    ok: true,
+    targetHomeDir: dstHome,
+    syncedFiles,
+    syncedCount: syncedFiles.length,
+    syncedAt,
+    hasCredentials: targetInspection.hasCredentials,
+    credentialFiles: targetInspection.credentialFiles,
+    desktopHasCredentials: desktopInspection.hasCredentials,
+  };
+}
+
+export function buildIsolatedAgyLoginCommand({
+  binaryPath = '',
+  botAgyHome = '',
+  platform = process.platform,
+} = {}) {
+  const bin = String(binaryPath || '').trim() || (platform === 'win32' ? 'agy.exe' : 'agy');
+  const home = String(botAgyHome || '').trim();
+  if (!home) return platform === 'win32' ? `"${bin}" login` : `'${bin.replace(/'/g, "'\\''")}' login`;
+  if (platform === 'win32') {
+    const escPs = (s) => String(s).replace(/"/g, '`"');
+    return `$env:HOME="${escPs(home)}"; $env:USERPROFILE="${escPs(home)}"; $env:AGY_HOME="${escPs(home)}"; $env:BOT_AGY_HOME="${escPs(home)}"; & "${escPs(bin)}" login`;
+  }
+  const shQ = (s) => `'${String(s).replace(/'/g, "'\\''")}'`;
+  return `HOME=${shQ(home)} XDG_CONFIG_HOME=${shQ(path.join(home, '.config'))} AGY_HOME=${shQ(home)} BOT_AGY_HOME=${shQ(home)} ${shQ(bin)} login`;
+}
+
 export function buildAgyCliEnv({
   botAgyHome = '',
+  dataDir = '',
   boundKey = '',
   boundToken = '',
   baseEnv = process.env,
   injectSystemProxy = true,
 } = {}) {
   const safeBase = baseEnv && typeof baseEnv === 'object' ? { ...baseEnv } : { ...process.env };
+  if (dataDir && !safeBase.QQ_CAT_DATA_DIR) {
+    safeBase.QQ_CAT_DATA_DIR = path.resolve(String(dataDir));
+  }
   const effectiveHome = String(botAgyHome || safeBase.BOT_AGY_HOME || '').trim();
   if (effectiveHome) {
     const absHome = path.resolve(effectiveHome);
@@ -1028,7 +1527,7 @@ export class AgyApiClient {
               maxBuffer: 2 * 1024 * 1024,
               windowsHide: true,
               encoding: 'utf8',
-              env: buildAgyCliEnv({ botAgyHome: this.botAgyHome }),
+              env: buildAgyCliEnv({ botAgyHome: this.botAgyHome, dataDir: this.dataDir }),
             },
             (err, out) => {
               if (err) return reject(err);
@@ -1141,6 +1640,20 @@ export class AgyApiClient {
     return this.backendMode;
   }
 
+  setBotAgyHome(nextHome = '') {
+    const normalized = String(nextHome || '').trim() ? path.resolve(String(nextHome).trim()) : '';
+    if (this.botAgyHome === normalized) return this.botAgyHome;
+    this.botAgyHome = normalized;
+    this._modelsCache = null;
+    this._modelsFetchedAt = 0;
+    for (const [sid, entry] of [...this._warmPool.entries()]) {
+      if (!entry?.busy) {
+        this._closeWarmProcess(sid);
+      }
+    }
+    return this.botAgyHome;
+  }
+
   async refreshClientLsStatus({ force = false } = {}) {
     try {
       const ep = await discoverClientLanguageServer({
@@ -1205,6 +1718,8 @@ export class AgyApiClient {
       clientLsVersion: this._clientLsStatus?.lsVersion || '',
       binaryPath: this.binaryPath,
       binaryExists: cliOk,
+      botAgyHome: this.botAgyHome || '',
+      botAgyHomeIsolated: Boolean(this.botAgyHome),
       workspaceDir: this.workspaceDir,
       defaultModel: this.defaultModel,
       defaultEffort: this.defaultEffort,
@@ -1357,7 +1872,8 @@ export class AgyApiClient {
     const boundKey = this._resolveSessionKey(sessionId);
     const boundToken = this._resolveSessionToken(sessionId);
     const tokSig = boundToken ? createHash('sha256').update(boundToken).digest('hex').slice(0, 12) : '';
-    const configSig = `${turnModel}|${turnEffort || ''}|${boundKey || ''}|${tokSig}`;
+    const homeSig = this.botAgyHome ? createHash('sha256').update(path.resolve(this.botAgyHome)).digest('hex').slice(0, 10) : 'shared';
+    const configSig = `${turnModel}|${turnEffort || ''}|${boundKey || ''}|${tokSig}|${homeSig}`;
     const existing = this._warmPool.get(sessionId);
     if (
       existing
@@ -1390,7 +1906,7 @@ export class AgyApiClient {
       '--output-format', 'stream-json',
       '--model', turnModel,
     ];
-    if (!MODEL_HAS_EFFORT_SUFFIX_RE.test(turnModel) && turnEffort && AGY_EFFORT_OPTIONS.includes(turnEffort)) {
+    if (!MODEL_HAS_EFFORT_SUFFIX_RE.test(turnModel) && turnEffort && AGY_ACCEPTED_EFFORT_OPTIONS.includes(turnEffort)) {
       cliArgs.push('--effort', turnEffort);
     }
     if (usedConversationId) {
@@ -1402,7 +1918,7 @@ export class AgyApiClient {
       cwd: this.workspaceDir,
       stdio: ['pipe', 'pipe', 'pipe'],
       windowsHide: true,
-      env: buildAgyCliEnv({ botAgyHome: this.botAgyHome, boundKey, boundToken }),
+      env: buildAgyCliEnv({ botAgyHome: this.botAgyHome, dataDir: this.dataDir, boundKey, boundToken }),
     });
 
     const entry = {
@@ -1504,7 +2020,7 @@ export class AgyApiClient {
 
     if (endpoint === 'session/modelCatalog' || endpoint === 'session/models') {
       const { models } = await this.fetchAvailableModels();
-      const efforts = AGY_EFFORT_OPTIONS.map((id) => ({
+      const efforts = AGY_ACCEPTED_EFFORT_OPTIONS.map((id) => ({
         id,
         name: EFFORT_LABELS[id]?.name || id,
         description: EFFORT_LABELS[id]?.description || '',
@@ -1519,7 +2035,7 @@ export class AgyApiClient {
               name: m.name,
               group: m.group,
               reasoning: {
-                defaultEffort: AGY_EFFORT_OPTIONS.includes(this.defaultEffort) ? this.defaultEffort : 'medium',
+                defaultEffort: AGY_ACCEPTED_EFFORT_OPTIONS.includes(this.defaultEffort) ? this.defaultEffort : 'medium',
                 efforts,
               },
             })),
@@ -1736,6 +2252,7 @@ export class AgyApiClient {
       if (!sessionId) return this._err('session/invalid', 'sessionId is required');
       const promptText = promptContentToText(payload?.content ?? payload?.text ?? '');
       if (!promptText) return this._err('session/empty-prompt', 'prompt content is empty');
+      const promptPreview = typeof payload?.promptPreview === 'string' ? payload.promptPreview.trim() : '';
       const requestId = typeof payload?.requestId === 'string' && payload.requestId
         ? payload.requestId
         : randomUUID();
@@ -1743,6 +2260,7 @@ export class AgyApiClient {
       session.queue.push({
         requestId,
         promptText,
+        promptPreview,
         enqueuedAt: Date.now(),
       });
       session.updatedAt = Date.now();
@@ -1988,7 +2506,7 @@ export class AgyApiClient {
     const turnEffort = session.effort ?? this.defaultEffort;
     const startedAt = Date.now();
     const hadExistingConv = Boolean(session.conversationId);
-    const promptPreview = job.promptText.length > 240 ? `${job.promptText.slice(0, 240)}…` : job.promptText;
+    const promptPreview = summarizePromptForLivePreview(job.promptText, job.promptPreview);
     const usedConversationId = session.conversationId || null;
 
     const MAX_CLI_PROMPT_CHARS = 24000;
@@ -2001,7 +2519,7 @@ export class AgyApiClient {
       '--model', turnModel,
     ];
     // 模型 ID 已携带强度后缀（如 -low/-medium/-high/-xhigh/-max）时不重复传 --effort，避免 agy.exe 冲突报错
-    if (!MODEL_HAS_EFFORT_SUFFIX_RE.test(turnModel) && turnEffort && AGY_EFFORT_OPTIONS.includes(turnEffort)) {
+    if (!MODEL_HAS_EFFORT_SUFFIX_RE.test(turnModel) && turnEffort && AGY_ACCEPTED_EFFORT_OPTIONS.includes(turnEffort)) {
       cliArgs.push('--effort', turnEffort);
     }
     if (usedConversationId) {
@@ -2426,7 +2944,7 @@ export class AgyApiClient {
             cwd: this.workspaceDir,
             stdio: ['pipe', 'pipe', 'pipe'],
             windowsHide: true,
-            env: buildAgyCliEnv({ botAgyHome: this.botAgyHome, boundKey, boundToken }),
+            env: buildAgyCliEnv({ botAgyHome: this.botAgyHome, dataDir: this.dataDir, boundKey, boundToken }),
           });
         } catch (error) {
           spawnError = error;
@@ -2685,7 +3203,7 @@ export class AgyApiClient {
     }
     const startedAt = Date.now();
     const hadExistingConv = Boolean(session.conversationId);
-    const promptPreview = job.promptText.length > 240 ? `${job.promptText.slice(0, 240)}…` : job.promptText;
+    const promptPreview = summarizePromptForLivePreview(job.promptText, job.promptPreview);
     const MAX_PROMPT_CHARS = 28000;
     const promptForLs = job.promptText.length > MAX_PROMPT_CHARS
       ? `${job.promptText.slice(0, MAX_PROMPT_CHARS)}\n\n[提示：上下文过长已截断，未读消息请调用 qq_get_unread_messages 读取]`
@@ -3006,7 +3524,7 @@ export async function executeAgyCliPrintTurn({
     '--output-format', 'stream-json',
     '--model', turnModel,
   ];
-  if (!MODEL_HAS_EFFORT_SUFFIX_RE.test(turnModel) && effort && AGY_EFFORT_OPTIONS.includes(effort)) {
+  if (!MODEL_HAS_EFFORT_SUFFIX_RE.test(turnModel) && effort && AGY_ACCEPTED_EFFORT_OPTIONS.includes(effort)) {
     cliArgs.push('--effort', effort);
   }
   cliArgs.push(
@@ -3023,7 +3541,7 @@ export async function executeAgyCliPrintTurn({
         cwd: workspaceDir || process.cwd(),
         stdio: ['ignore', 'pipe', 'pipe'],
         windowsHide: true,
-        env: buildAgyCliEnv({ botAgyHome, baseEnv: process.env }),
+        env: buildAgyCliEnv({ botAgyHome, dataDir, baseEnv: process.env }),
       });
     } catch (err) {
       reject(err);

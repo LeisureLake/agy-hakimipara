@@ -217,10 +217,15 @@ export function createOneBotLauncher({
       ? ['/d', '/s', '/c', `"${[cfg.executablePath, ...argv].map(quoteWinCmdArg).join(' ')}"`]
       : argv;
 
+    const isNodeScript = !isWinBatch && argv.length > 0 && /\.(?:mjs|cjs|js)$/i.test(argv[0]);
+    const execBase = path.basename(spawnBin.replace(/\\/g, '/')).toLowerCase();
+    const needsElectronNodeEnv = isNodeScript && execBase !== 'node' && execBase !== 'node.exe';
+
     const proc = spawnImpl(spawnBin, spawnArgs, {
       cwd: workDir,
       stdio: ['ignore', 'pipe', 'pipe'],
       windowsHide: true,
+      ...(needsElectronNodeEnv ? { env: { ...process.env, ELECTRON_RUN_AS_NODE: '1' } } : {}),
       ...(isWinBatch ? { windowsVerbatimArguments: true } : {}),
     });
     child = proc;

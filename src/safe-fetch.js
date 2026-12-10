@@ -186,7 +186,7 @@ function orderAddresses(addresses) {
   return ordered;
 }
 
-const DOH_ENDPOINTS = ['https://223.5.5.5/resolve', 'https://223.6.6.6/resolve'];
+const DOH_ENDPOINTS = ['https://223.5.5.5/resolve', 'https://223.6.6.6/resolve', 'https://dns.alidns.com/resolve'];
 const DOH_CACHE_TTL_MS = 60_000;
 const dohCache = new Map(); // hostname -> { expiresAt, addresses }
 
@@ -532,6 +532,7 @@ async function attemptViaSystemProxy(url, proxyUrl, limit, binary, headerBudgetM
       if (url.protocol === 'https:') {
         tlsSocket = tls.connect({
           socket: tunnelSocket,
+          host: hostname,
           servername: !net.isIP(hostname) ? hostname : undefined,
           rejectUnauthorized: true,
         });

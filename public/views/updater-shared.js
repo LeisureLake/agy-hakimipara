@@ -437,21 +437,26 @@ async function fetchContactsQuietly({ manual = false } = {}) {
     for (const g of (r.groups || [])) {
       const gid = String(g.group_id || '').trim();
       if (!gid) continue;
-      obLoadedGroupsMeta.set(gid, g);
+      const plat = g.platform === 'wechat' ? 'wechat' : 'qq';
+      const metaKey = g.contactKey || `${plat}:${gid}`;
+      obLoadedGroupsMeta.set(metaKey, g);
       if (g.group_name) {
-        namePatch[`group:${gid}`] = g.group_name;
-        namePatch[`qq:group:${gid}`] = g.group_name;
+        namePatch[`${plat}:group:${gid}`] = g.group_name;
+        if (plat === 'qq') namePatch[`group:${gid}`] = g.group_name;
       }
     }
     for (const f of (r.friends || [])) {
       const uid = String(f.user_id || '').trim();
       if (!uid) continue;
-      if (r.self && String(r.self.user_id) === uid) continue;
-      obLoadedFriendsMeta.set(uid, f);
+      const plat = f.platform === 'wechat' ? 'wechat' : 'qq';
+      if (plat === 'qq' && r.self && String(r.self.user_id) === uid) continue;
+      if (plat === 'wechat' && r.wechatSelf && String(r.wechatSelf.user_id) === uid) continue;
+      const metaKey = f.contactKey || `${plat}:${uid}`;
+      obLoadedFriendsMeta.set(metaKey, f);
       const fname = f.remark || f.nickname;
       if (fname) {
-        namePatch[`private:${uid}`] = fname;
-        namePatch[`qq:private:${uid}`] = fname;
+        namePatch[`${plat}:private:${uid}`] = fname;
+        if (plat === 'qq') namePatch[`private:${uid}`] = fname;
       }
     }
     if (typeof applyLiveSessionNames === 'function' && Object.keys(namePatch).length > 0) {
@@ -514,8 +519,8 @@ async function saveWhitelistChanges() {
     if (r && r.ok) {
       wlDraftDirty = false;
       applySavedWhitelistSnapshot({
-        ownerQQ: ownerRaw || null,
-        allow: { groups: groupsList, private: privateList },
+        ownerQQ: r.ownerQQ !== undefined ? r.ownerQQ : (ownerRaw || null),
+        allow: r.allow || { groups: groupsList, private: privateList },
       });
       syncWlSaveBar();
       const bar = document.getElementById('wlSaveBar');
@@ -926,26 +931,44 @@ document.getElementById('openExternalBrowser').addEventListener('click', async f
       statusMsgEl.textContent = `🎉 已更新至 v${r.current?.version || '2.0.0'} (${r.current?.shortSha || ''})！正在等待后台桥接平滑热重启（约 3~5 秒）…`;
       statusMsgEl.className = 'meta ok';
 
-      // 等待子进程退出并由守护器拉起新版桥接后自动刷新
+      // 等待旧子进程退出并由守护器拉起新版桥接进程（校验 bootId 变化）后自动刷新页面，消除前端旧缓存
+      const prevBootId = String(r.previousBootId || '').trim();
       let restarted = false;
-      for (let i = 0; i < 15; i += 1) {
-        await new Promise((res) => setTimeout(res, 1200));
+      for (let i = 0; i < 20; i += 1) {
+        await new Promise((res) => setTimeout(res, 1000));
         if (displayPct < 99) {
           displayPct = Math.min(99, displayPct + 1);
           setUpdateProgress(displayPct, '等待新版桥接进程上线…', { state: 'running', step: 'restart' });
         }
         try {
           const verRes = await api('/api/system/version');
-          if (verRes?.ok && verRes.local) {
+          const nextBootId = String(verRes?.bootId || '').trim();
+          const isNewProcess = prevBootId && nextBootId
+            ? nextBootId !== prevBootId
+            : i >= 4;
+          if (verRes?.ok && verRes.local && isNewProcess) {
             renderLocalInfo(verRes.local);
             openBtn.classList.remove('has-update');
             badgeDot.hidden = true;
             btnLabel.textContent = `⬆ v${verRes.local.version}${verRes.local.shortSha ? ' (' + verRes.local.shortSha + ')' : ''}`;
-            setUpdateProgress(100, `热重启完成（v${verRes.local.version}）`, { state: 'done', step: 'restart' });
-            statusMsgEl.textContent = `✅ 热重启完成！当前已运行最新版 v${verRes.local.version} (${verRes.local.shortSha || ''})。`;
-            showConsoleToast('🎉 插件已完成在线热更新！');
+            setUpdateProgress(100, `热重启完成（v${verRes.local.version}），正在刷新界面…`, { state: 'done', step: 'restart' });
+            statusMsgEl.textContent = `✅ 热重启完成！当前已运行最新版 v${verRes.local.version} (${verRes.local.shortSha || ''})，正在自动刷新控制台…`;
+            showConsoleToast('🎉 插件已完成在线热更新，正在自动刷新界面…');
             await refresh();
             restarted = true;
+            setTimeout(() => {
+              try {
+                if (/^https?:$/i.test(window.location.protocol)) {
+                  const nextUrl = new URL(window.location.href);
+                  nextUrl.searchParams.set('_upd', String(Date.now()));
+                  window.location.replace(nextUrl.toString());
+                } else {
+                  window.location.reload();
+                }
+              } catch {
+                try { window.location.reload(); } catch {}
+              }
+            }, 650);
             break;
           }
         } catch {}
@@ -1405,7 +1428,7 @@ function renderExtensionDetailRow(ext) {
             <button type="button" class="small primary" data-ext-save-cfg="${id}">💾 保存设置</button>
           </div>
         </div>
-        <div style="display:grid;grid-template-columns:repeat(auto-fill,minmax(220px,1fr));gap:8px" data-ext-form="${id}">${fieldsHtml}</div>
+        <div style="display:grid;grid-template-columns:repeat(auto-fill,minmax(min(210px,100%),1fr));gap:8px" data-ext-form="${id}">${fieldsHtml}</div>
       </div>`;
   } else {
     const rawJsonText = JSON.stringify(cfg || {}, null, 2);

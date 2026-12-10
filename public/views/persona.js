@@ -908,7 +908,7 @@ function renderGroupStyles(data) {
     btns.push(`<button type="button" class="small danger" data-gs-act="delete" data-gs-id="${esc(it.id)}">🗑️</button>`);
     return (
       `<div style="padding:10px 12px;border-radius:10px;border:1px solid rgba(148,163,184,0.18);background:rgba(148,163,184,0.06);display:flex;justify-content:space-between;gap:10px;flex-wrap:wrap;align-items:center">` +
-      `<div style="flex:1;min-width:240px">` +
+      `<div style="flex:1;min-width:min(220px,100%)">` +
       `<div style="display:flex;align-items:center;gap:6px;flex-wrap:wrap">${statusPill}<code>${esc(it.scope)}</code><strong>${esc(it.situation)}</strong> → <span>${esc(it.expression)}</span></div>` +
       (it.sample ? `<div class="meta" style="margin-top:4px">群友原话参考：${esc(it.sample)}</div>` : '') +
       `</div>` +

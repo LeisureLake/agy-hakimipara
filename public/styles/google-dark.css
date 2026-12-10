@@ -364,65 +364,25 @@
     transform: none !important;
   }
 
-  /* 3. Google Material 3 贴边侧边导航抽屉与顶栏结构 */
+  /* 3. Google Material 3 侧边导航坞与顶栏材质（空间骨架坐标、宽高与内外边距 100% 与液态玻璃对齐，切主题零位移零重排） */
   html[data-theme][data-theme-variant^="google-"] .sidebar,
   html.lg-webgl-on[data-theme][data-theme-variant^="google-"] .sidebar {
-    top: 0;
-    left: 0;
-    bottom: 0;
-    width: 260px;
-    border-radius: 0;
     background: var(--surface);
-    border: 0;
-    border-right: 1px solid var(--m3-divider);
+    border: 1px solid var(--m3-divider);
     box-shadow: none;
-    padding: 16px 12px 14px;
-  }
-  html[data-theme][data-theme-variant^="google-"] .workspace {
-    margin-left: 260px;
-  }
-  @media (max-width: 1120px) {
-    html[data-theme][data-theme-variant^="google-"] .sidebar { width: 236px; }
-    html[data-theme][data-theme-variant^="google-"] .workspace { margin-left: 236px; }
-  }
-  @media (max-width: 860px) {
-    html[data-theme][data-theme-variant^="google-"] .sidebar { width: 264px; border-radius: 0 16px 16px 0; }
-    html[data-theme][data-theme-variant^="google-"] .workspace { margin-left: 0; }
   }
   html[data-theme][data-theme-variant^="google-"] .topbar {
-    position: sticky;
-    top: 0;
-    z-index: 40;
-    margin: 0;
-    height: 60px;
-    padding: 0 28px;
-    border-radius: 0;
     background: var(--topbar-bg);
-    border: 0;
-    border-bottom: 1px solid var(--m3-divider);
+    border: 1px solid var(--m3-divider);
     box-shadow: none;
   }
-  @media (max-width: 860px) {
-    html[data-theme][data-theme-variant^="google-"] .topbar { height: 54px; padding: 0 16px; }
-  }
-  html[data-theme][data-theme-variant^="google-"] main {
-    padding: 24px 32px 32px;
-  }
-  @media (max-width: 860px) {
-    html[data-theme][data-theme-variant^="google-"] main { padding: 18px 16px 24px; }
-  }
 
-  /* 品牌头区与侧边导航项（M3 Navigation Drawer Active Indicator） */
+  /* 品牌头区与侧边导航项（M3 Navigation Drawer Active Indicator，字号与间距与主骨架完全锁齐） */
   html[data-theme][data-theme-variant^="google-"] .brand {
-    padding: 4px 6px 16px;
-    margin-bottom: 8px;
     border-bottom: 1px solid var(--m3-divider);
   }
   html[data-theme][data-theme-variant^="google-"] .brand-avatar-wrap {
-    width: 40px;
-    height: 40px;
-    border-radius: 12px;
-    padding: 0;
+    padding: 1px;
     background: var(--m3-surface-control);
     border: 1px solid var(--border);
     box-shadow: none;
@@ -436,8 +396,6 @@
     -webkit-background-clip: border-box;
     background-clip: border-box;
     color: var(--text-strong);
-    font-weight: 600;
-    letter-spacing: -0.01em;
   }
   html[data-theme][data-theme-variant^="google-"] .brand-ver-pill,
   html[data-theme][data-theme-variant^="google-"] .ob-preset-badge,
@@ -449,17 +407,9 @@
   }
   html[data-theme][data-theme-variant^="google-"] .nav-label {
     color: var(--muted-soft);
-    font-size: 11px;
-    font-weight: 500;
-    letter-spacing: 0.04em;
-    margin: 16px 12px 6px;
   }
   html[data-theme][data-theme-variant^="google-"] .sidebar .nav-item {
-    border-radius: 999px;
-    padding: 10px 14px;
-    margin: 2px 0;
-    font-size: 13.5px;
-    font-weight: 500;
+    border-radius: 16px;
     color: var(--text-secondary);
     border: 1px solid transparent;
     background: transparent;
@@ -474,7 +424,7 @@
     background: var(--m3-tonal-bg);
     border-color: transparent;
     color: var(--m3-tonal-fg);
-    font-weight: 600;
+    font-weight: 680;
     box-shadow: none;
   }
   html[data-theme][data-theme-variant^="google-"] .nav-note {
@@ -519,20 +469,14 @@
     color: var(--warn-fg);
   }
 
-  /* 4. 卡片、指标瓷砖与单一层级描边（无嵌套光晕与毛玻璃） */
+  /* 4. 卡片、指标瓷砖与单一层级描边（无嵌套光晕与毛玻璃，内边距与液态玻璃保持一致） */
   html[data-theme][data-theme-variant^="google-"] .card,
   html[data-theme][data-theme-variant^="google-"] .overview-summary .metric,
   html.lg-webgl-on[data-theme][data-theme-variant^="google-"] .overview-summary .metric {
     background: var(--card) !important;
     border: 1px solid var(--card-border) !important;
-    border-radius: 16px;
+    border-radius: 20px;
     box-shadow: none !important;
-  }
-  html[data-theme][data-theme-variant^="google-"] .card {
-    padding: 22px 24px;
-  }
-  html[data-theme][data-theme-variant^="google-"] .overview-summary .metric {
-    padding: 18px 20px;
   }
   html[data-theme][data-theme-variant^="google-"] .overview-summary .metric strong,
   html[data-theme][data-theme-variant^="google-"] .metric strong,
@@ -904,13 +848,22 @@
     border-color: transparent;
     box-shadow: none;
   }
+  html[data-theme][data-theme-variant^="google-"] button.mem-member-item,
   html[data-theme][data-theme-variant^="google-"] .mem-member-item {
     background: var(--m3-surface-nested);
     border-color: var(--m3-divider);
+    border-radius: 14px;
+    overflow: hidden;
   }
+  html[data-theme][data-theme-variant^="google-"] button.mem-member-item:hover,
   html[data-theme][data-theme-variant^="google-"] .mem-member-item:hover {
     background: var(--m3-surface-hover-alt);
     border-color: var(--border-input);
+    border-radius: 14px;
+  }
+  html[data-theme][data-theme-variant^="google-"] button.role-filter-item,
+  html[data-theme][data-theme-variant^="google-"] .role-filter-item {
+    border-radius: 10px;
   }
   html[data-theme][data-theme-variant^="google-"] .status-badge,
   html[data-theme][data-theme-variant^="google-"] .status-badge.online,
@@ -963,10 +916,13 @@
     border-color: var(--m3-tonal-border) !important;
     color: var(--m3-tonal-fg) !important;
   }
+  html[data-theme][data-theme-variant^="google-"] button.mem-member-item.is-selected,
   html[data-theme][data-theme-variant^="google-"] .mem-member-item.is-selected {
     background: var(--card) !important;
     border-color: var(--accent) !important;
     box-shadow: inset 0 0 0 1px var(--accent) !important;
+    border-radius: 14px;
+    overflow: hidden;
   }
   html[data-theme][data-theme-variant^="google-"] .persona-item.active,
   html[data-theme][data-theme-variant^="google-"] .ob-preset-card.active,

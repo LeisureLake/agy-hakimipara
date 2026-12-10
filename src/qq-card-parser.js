@@ -116,21 +116,21 @@ export function parseQqJsonCard(segData) {
   let title = '';
   let desc = '';
   let url = '';
+  let audioUrl = '';
 
   for (const key of ['detail_1', 'news', 'music', 'video', 'detail', ' trimmed']) {
     const sub = meta[key];
     if (!sub || typeof sub !== 'object') continue;
     if (key === 'detail_1') {
-      // QQ 小程序标准结构（如哔哩哔哩小程序：title="哔哩哔哩", desc="视频标题", qqdocurl="https://b23.tv/..."）
       source = source || cleanCardField(sub.title || sub.appid || '', 50);
       title = title || cleanCardField(sub.desc || sub.prompt || '', 150);
     } else {
       source = source || cleanCardField(sub.tag || sub.source || sub.app_name || '', 50);
       title = title || cleanCardField(sub.title || sub.name || '', 150);
-      desc = desc || cleanCardField(sub.desc || sub.summary || '', 150);
+      desc = desc || cleanCardField(sub.desc || sub.summary || sub.singer || '', 150);
     }
     if (!url) {
-      for (const uKey of ['qqdocurl', 'jumpUrl', 'url', 'targetUrl', 'musicUrl', 'docurl']) {
+      for (const uKey of ['qqdocurl', 'jumpUrl', 'url', 'targetUrl', 'docurl']) {
         const cleanU = sanitizeCardHttpUrl(sub[uKey]);
         if (cleanU) {
           url = cleanU;
@@ -138,27 +138,45 @@ export function parseQqJsonCard(segData) {
         }
       }
     }
+    if (!audioUrl) {
+      for (const aKey of ['musicUrl', 'audio', 'playUrl', 'src']) {
+        const cleanA = sanitizeCardHttpUrl(sub[aKey]);
+        if (cleanA) {
+          audioUrl = cleanA;
+          break;
+        }
+      }
+    }
   }
+  if (!url && audioUrl) url = audioUrl;
 
   if (!title && prompt) {
     title = prompt.replace(/^\[(?:分享|小程序|QQ小程序|链接|音乐|视频)[^\]]*\]\s*/i, '').trim() || prompt;
   }
   if (desc && desc === title) desc = '';
 
+  const isMusicCard = view === 'music'
+    || Boolean(meta.music && typeof meta.music === 'object')
+    || Boolean(audioUrl)
+    || /网易云音乐|QQ音乐|酷狗音乐|酷我音乐|汽水音乐|163cn|songDetail|playsong/i.test(`${source} ${url} ${prompt}`);
+
   const bits = [];
   if (source) bits.push(`来源: ${source}`);
   if (title) bits.push(`标题: ${title}`);
   if (desc) bits.push(`摘要: ${desc}`);
   if (url) bits.push(`链接: ${url}`);
+  if (audioUrl && audioUrl !== url) bits.push(`音源直链: ${audioUrl}`);
 
   if (bits.length === 0) {
-    return { isMultiMsg: false, forwardId: '', text: '[卡片消息]', url: '' };
+    return { isMultiMsg: false, forwardId: '', text: '[卡片消息]', url: '', audioUrl: '' };
   }
+  const tag = isMusicCard ? '音乐分享' : '分享卡片';
   return {
     isMultiMsg: false,
     forwardId: '',
-    text: `[分享卡片 | ${bits.join(' | ')}]`,
+    text: `[${tag} | ${bits.join(' | ')}]`,
     url,
+    audioUrl,
   };
 }
 
@@ -228,24 +246,84 @@ export function parseQqXmlCard(segData) {
   // 2. 普通 XML 链接/音乐分享卡片
   const srcTagMatch = /<source\b([^>]*)>/i.exec(xml);
   const source = srcTagMatch ? cleanCardField(extractXmlAttr(srcTagMatch[1], 'name'), 50) : '';
-  const url = sanitizeCardHttpUrl(extractXmlAttr(msgAttrs, 'url'));
+  const dataTagMatch = /<data\b([^>]*)>/i.exec(xml);
+  let url = sanitizeCardHttpUrl(extractXmlAttr(msgAttrs, 'url'));
+  const audioUrl = sanitizeCardHttpUrl(
+    (dataTagMatch ? extractXmlAttr(dataTagMatch[1], 'url') : '')
+    || extractXmlAttr(msgAttrs, 'audio'),
+  );
+  if (!url && audioUrl) url = audioUrl;
   const title = titles[0] || cleanCardField(extractXmlAttr(msgAttrs, 'brief'), 140);
   let desc = summaries[0] || '';
   if (desc === title) desc = '';
+
+  const isMusicXml = serviceId === '2'
+    || Boolean(audioUrl)
+    || /网易云音乐|QQ音乐|酷狗音乐|酷我音乐|163cn|songDetail|playsong/i.test(`${source} ${url}`);
 
   const bits = [];
   if (source) bits.push(`来源: ${source}`);
   if (title) bits.push(`标题: ${title}`);
   if (desc) bits.push(`摘要: ${desc}`);
   if (url) bits.push(`链接: ${url}`);
+  if (audioUrl && audioUrl !== url) bits.push(`音源直链: ${audioUrl}`);
 
   if (bits.length === 0) {
-    return { isMultiMsg: false, forwardId: '', text: '[卡片消息]', url: '' };
+    return { isMultiMsg: false, forwardId: '', text: '[卡片消息]', url: '', audioUrl: '' };
   }
+  const tag = isMusicXml ? '音乐分享' : '分享卡片';
   return {
     isMultiMsg: false,
     forwardId: '',
-    text: `[分享卡片 | ${bits.join(' | ')}]`,
+    text: `[${tag} | ${bits.join(' | ')}]`,
     url,
+    audioUrl,
+  };
+}
+
+export function parseQqMusicSegment(segData) {
+  const d = (segData && typeof segData === 'object') ? segData : {};
+  const mType = String(d.type ?? '').trim().toLowerCase();
+  const rawId = String(d.id ?? '').trim();
+  const neHost = ['music', '163', 'com'].join('.');
+  const qqHost = ['y', 'qq', 'com'].join('.');
+  const iQqHost = ['i', 'y', 'qq', 'com'].join('.');
+  let source = '';
+  let url = sanitizeCardHttpUrl(d.url || d.jumpUrl || '');
+  const audioUrl = sanitizeCardHttpUrl(d.audio || d.musicUrl || '');
+  const title = cleanCardField(d.title || '', 140);
+  const desc = cleanCardField(d.content || d.singer || d.desc || '', 140);
+
+  if (mType === '163' || mType === 'netease') {
+    source = '网易云音乐';
+    if (!url && /^\d{1,20}$/.test(rawId)) {
+      url = `https://${neHost}/#/song?id=${rawId}`;
+    }
+  } else if (mType === 'qq') {
+    source = 'QQ音乐';
+    if (!url && /^[0-9A-Za-z]{4,24}$/.test(rawId)) {
+      url = /^\d+$/.test(rawId)
+        ? `https://${iQqHost}/v8/playsong.html?songid=${rawId}`
+        : `https://${qqHost}/n/ryqq/songDetail/${rawId}`;
+    }
+  } else if (mType) {
+    source = cleanCardField(d.subtype || mType, 30);
+  }
+
+  const bits = [];
+  if (source) bits.push(`来源: ${source}`);
+  if (title) bits.push(`标题: ${title}`);
+  if (desc && desc !== title) bits.push(`摘要: ${desc}`);
+  if (url) bits.push(`链接: ${url}`);
+  else if (/^[0-9A-Za-z]{1,24}$/.test(rawId)) bits.push(`歌曲ID: ${mType || 'music'}:${rawId}`);
+  if (audioUrl && audioUrl !== url) bits.push(`音源直链: ${audioUrl}`);
+
+  if (bits.length === 0) {
+    return { text: '[音乐分享]', url: '', audioUrl: '' };
+  }
+  return {
+    text: `[音乐分享 | ${bits.join(' | ')}]`,
+    url: url || audioUrl,
+    audioUrl,
   };
 }

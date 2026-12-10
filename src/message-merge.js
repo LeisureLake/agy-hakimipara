@@ -10,7 +10,7 @@ export const DEFAULT_MESSAGE_MERGE_WAIT_MS = 2000;
 export const DEFAULT_MESSAGE_MERGE_MAX_WAIT_MS = 10000;
 
 /** 系统/定时/即时类唤醒原因不参与对话合并防抖等待 */
-const IMMEDIATE_WAKE_REASON_RE = /^(?:bootstrap|admin|reminder|proactiveCheck|timeout|replyCheck|fact_check(?:_auto)?|trpg_crit|group_increase)\b/i;
+const IMMEDIATE_WAKE_REASON_RE = /^(?:bootstrap|admin|reminder|proactiveCheck|ownerMorningAlarm|ownerEventAlarm|timeout|replyCheck|fact_check(?:_auto)?|trpg_crit|group_increase|ncm_track_change|ncm_solo_open|ncm_invite_auto|ncmTrackChange|ncmSoloOpen|ncmInviteAuto)\b/i;
 
 /**
  * 归一化对话合并配置，确保等待期与最长等待上限处于安全范围。

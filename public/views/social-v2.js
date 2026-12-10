@@ -15,13 +15,16 @@ function renderV2CustomPresetCard(customPreset) {
   v2CustomPresetCache = (customPreset && typeof customPreset === 'object' && customPreset.socialV2)
     ? customPreset
     : null;
+  const cardEl = document.getElementById('v2CustomPresetCard');
   const badgeEl = document.getElementById('v2CustomPresetBadge');
   const descEl = document.getElementById('v2CustomPresetDesc');
   const capEl = document.getElementById('v2CustomPresetCap');
   if (!v2CustomPresetCache) {
-    if (badgeEl) badgeEl.textContent = '未保存';
-    if (descEl) descEl.textContent = '保存你手动微调的唤醒频率、功能开关、黑话与主动冒泡设置；切去体验其他预设后可一键还原。';
-    if (capEl) capEl.textContent = '点击保存当前';
+    const emptyDetail = '保存你手动微调的唤醒频率、功能开关、黑话与主动冒泡设置；切去体验其他预设后可一键还原。';
+    if (badgeEl) badgeEl.textContent = '未存';
+    if (descEl) descEl.textContent = '存微调快照 · 一键还原';
+    if (capEl) capEl.textContent = '点此保存';
+    if (cardEl) { cardEl.dataset.fullDesc = emptyDetail; cardEl.title = emptyDetail; }
     return;
   }
   const cpV2 = v2CustomPresetCache.socialV2 || {};
@@ -30,13 +33,15 @@ function renderV2CustomPresetCard(customPreset) {
   const cpSlang = v2CustomPresetCache.slang || {};
   const probPct = Math.round(Number(cpW.recommendedProbability ?? 0.05) * 100);
   const hourCap = Number(cpW.maxWakePerHour ?? 12);
-  const paText = cpPa.enabled === true ? `主动冒泡${Math.round(Number(cpPa.probability ?? 0.2) * 100)}%` : '冒泡关';
-  const waitText = cpW.preSleepWaitEnabled === true ? '5分蹲守开' : '蹲守关';
-  const slangText = cpSlang.autoExtract === true || cpSlang.autoResearch === true ? '黑话学习开' : '黑话关';
+  const paText = cpPa.enabled === true ? `冒泡${Math.round(Number(cpPa.probability ?? 0.2) * 100)}%` : '冒泡关';
+  const waitText = cpW.preSleepWaitEnabled === true ? '蹲守开' : '蹲守关';
+  const slangText = cpSlang.autoExtract === true || cpSlang.autoResearch === true ? '黑话开' : '黑话关';
   const savedTime = formatCustomPresetSavedAt(v2CustomPresetCache.savedAt);
-  if (badgeEl) badgeEl.textContent = savedTime ? `已存 · ${savedTime}` : '已存快照';
-  if (descEl) descEl.textContent = `${probPct}% 随机接话、${paText}、${waitText}、${slangText}；支持覆盖回所有配置与开关。`;
-  if (capEl) capEl.textContent = `每小时最多 ${hourCap} 次`;
+  const fullDetail = `${probPct}% 随机接话、${paText}、${waitText}、${slangText}（每小时最多 ${hourCap} 次${savedTime ? `，保存于 ${savedTime}` : ''}）。`;
+  if (badgeEl) badgeEl.textContent = '已存';
+  if (descEl) descEl.textContent = `${probPct}% 接话 · ${paText} · ${slangText}`;
+  if (capEl) capEl.textContent = `≤ ${hourCap} 次/时`;
+  if (cardEl) { cardEl.dataset.fullDesc = fullDetail; cardEl.title = fullDetail; }
 }
 
 function matchesV2CustomPreset(c, customPreset) {
@@ -60,14 +65,26 @@ function matchesV2CustomPreset(c, customPreset) {
 }
 
 function syncV2PresetCards(activeId) {
+  let activeTitle = '';
+  let activeDetail = '';
   document.querySelectorAll('[data-v2-eco-preset]').forEach((btn) => {
     const isCustomEmpty = btn.dataset.v2EcoPreset === 'custom' && !v2CustomPresetCache;
     const on = !isCustomEmpty && btn.dataset.v2EcoPreset === activeId;
     btn.classList.toggle('primary', on);
     btn.classList.toggle('is-active', on);
     const act = btn.querySelector('.v2-preset-action');
-    if (act) act.textContent = isCustomEmpty ? '保存' : (on ? '当前生效' : '切换');
+    if (act) act.textContent = isCustomEmpty ? '保存' : (on ? '✓ 生效中' : '切换');
+    if (on) {
+      activeTitle = btn.querySelector('.v2-preset-top strong')?.textContent || '';
+      activeDetail = btn.dataset.fullDesc || btn.title || '';
+    }
   });
+  const noteEl = document.getElementById('v2ActivePresetNote');
+  if (noteEl) {
+    noteEl.textContent = activeDetail
+      ? `当前档位（${activeTitle}）：${activeDetail}`
+      : '当前为手动微调状态（可点右上角「保存当前为自定义」存为快照）。';
+  }
   if (typeof syncOverviewPresetFromV2 === 'function') {
     syncOverviewPresetFromV2(activeId);
   }
@@ -174,6 +191,8 @@ async function loadV2Config() {
     });
     const remEl = document.getElementById('v2RemindersEnabled');
     if (remEl) remEl.checked = c.tools?.reminders !== false;
+    const musicEl = document.getElementById('v2MusicEnabled');
+    if (musicEl) musicEl.checked = c.tools?.music !== false;
     const w = c.wake || {};
     document.getElementById('v2WakeDefaultMode').value = w.defaultMode === 'active' ? 'active' : 'diving';
     document.getElementById('v2RecDefaultInfinite').checked = w.recommendedDefaultInfinite !== false;
@@ -210,6 +229,8 @@ async function loadV2Config() {
     if (mmEl) mmEl.checked = w.messageMergeEnabled !== false;
     const mmWaitEl = document.getElementById('v2MessageMergeWaitSec');
     if (mmWaitEl) mmWaitEl.value = String(Math.round(((Number(w.messageMergeWaitMs) || 2000) / 1000) * 10) / 10);
+    const pmWaitEl = document.getElementById('v2PrivateMergeWaitSec');
+    if (pmWaitEl) pmWaitEl.value = String(Math.round(((Number.isFinite(Number(w.privateMessageMergeWaitMs)) ? Number(w.privateMessageMergeWaitMs) : 600) / 1000) * 10) / 10);
     const mmMaxEl = document.getElementById('v2MessageMergeMaxWaitSec');
     if (mmMaxEl) mmMaxEl.value = String(Math.round(((Number(w.messageMergeMaxWaitMs) || 10000) / 1000) * 10) / 10);
     const probSlider = document.getElementById('v2ProbSlider');
@@ -225,19 +246,24 @@ async function loadV2Config() {
     if (typeof syncWakeSliderLabels === 'function') syncWakeSliderLabels();
     const s = c.send || {};
     document.getElementById('v2BurstEnabled').checked = s.burstEnabled !== false;
+    const fastRetEl = document.getElementById('v2FastReturnAfterFirst');
+    if (fastRetEl) fastRetEl.checked = s.fastReturnAfterFirst !== false;
     document.getElementById('v2BurstMax').value = s.burstMaxMessages ?? 8;
-    document.getElementById('v2BurstMin').value = s.burstIntervalMinMs ?? 1000;
-    document.getElementById('v2BurstMaxMs').value = s.burstIntervalMaxMs ?? 3000;
-    document.getElementById('v2LongGapProb').value = s.longGapProbability ?? 0.2;
+    document.getElementById('v2BurstMin').value = s.burstIntervalMinMs ?? 350;
+    document.getElementById('v2BurstMaxMs').value = s.burstIntervalMaxMs ?? 750;
+    const stkGapEl = document.getElementById('v2StickerGapMs');
+    if (stkGapEl) stkGapEl.value = s.stickerGapMs ?? 240;
+    document.getElementById('v2LongGapProb').value = s.longGapProbability ?? 0;
     document.getElementById('v2LongGapMin').value = s.longGapMinMs ?? 5000;
     document.getElementById('v2LongGapMax').value = s.longGapMaxMs ?? 10000;
     document.getElementById('v2MaxSendMin').value = s.maxSendPerMinute ?? 20;
     document.getElementById('v2MaxSendHour').value = s.maxSendPerHour ?? 150;
     document.getElementById('v2MaxMsgChars').value = s.maxMessageChars ?? 500;
     document.getElementById('v2MaxGapMs').value = s.maxGapMs ?? 10000;
-    document.getElementById('v2GapBaseMs').value = s.gapBaseMs ?? 800;
-    document.getElementById('v2GapPerCharMs').value = s.gapPerCharMs ?? 20;
+    document.getElementById('v2GapBaseMs').value = s.gapBaseMs ?? 350;
+    document.getElementById('v2GapPerCharMs').value = s.gapPerCharMs ?? 12;
     document.getElementById('v2SendHint').value = s.recommendedHint || '';
+    if (typeof syncV2ReplySpeedPills === 'function') syncV2ReplySpeedPills(w, s);
     const wt = c.wait || {};
     document.getElementById('v2WaitDefaultMs').value = wt.defaultMs ?? 30000;
     document.getElementById('v2WaitMinMs').value = wt.minMs ?? 5000;
@@ -313,6 +339,8 @@ async function loadV2Config() {
   if (typeof syncKaomojiProbUi === 'function') {
     syncKaomojiProbUi(kmCfg.sendProbability !== undefined ? kmCfg.sendProbability : 0.3);
   }
+  const kmMsgEl = document.getElementById('kaomojiSaveMsg');
+  if (kmMsgEl) kmMsgEl.textContent = '';
   const rc = c.repeatChain || {};
     const lf = c.longForward || {};
     const gw = c.groupWelcome || {};
@@ -341,6 +369,8 @@ async function saveV2Config(options = {}) {
   document.querySelectorAll('[data-v2-tool]').forEach(el => { tools[el.dataset.v2Tool] = el.checked; });
   const remEl = document.getElementById('v2RemindersEnabled');
   if (remEl) tools.reminders = remEl.checked;
+  const musicEl = document.getElementById('v2MusicEnabled');
+  if (musicEl) tools.music = musicEl.checked;
   const concEl = document.getElementById('v2ConcurrencySlider');
   const maxConcurrentTurns = (concEl && concEl.value !== '')
     ? (() => {
@@ -388,22 +418,25 @@ async function saveV2Config(options = {}) {
       chineseThinkingEnabled: document.getElementById('v2ChineseThinkingEnabled')?.checked !== false,
       messageMergeEnabled: document.getElementById('v2MessageMergeEnabled')?.checked !== false,
       messageMergeWaitMs: Math.min(30000, Math.max(500, Math.round((Number(document.getElementById('v2MessageMergeWaitSec')?.value) || 2) * 1000))),
+      privateMessageMergeWaitMs: Math.min(30000, Math.max(200, Math.round((Number(document.getElementById('v2PrivateMergeWaitSec')?.value) || 0.6) * 1000))),
       messageMergeMaxWaitMs: Math.min(60000, Math.max(1000, Math.round((Number(document.getElementById('v2MessageMergeMaxWaitSec')?.value) || 10) * 1000)))
     },
     send: {
       burstEnabled: document.getElementById('v2BurstEnabled').checked,
+      fastReturnAfterFirst: document.getElementById('v2FastReturnAfterFirst')?.checked !== false,
       burstMaxMessages: Math.round(Number(document.getElementById('v2BurstMax').value) || 8),
-      burstIntervalMinMs: Math.round(Number(document.getElementById('v2BurstMin').value) || 1000),
-      burstIntervalMaxMs: Math.round(Number(document.getElementById('v2BurstMaxMs').value) || 3000),
-      longGapProbability: Number(document.getElementById('v2LongGapProb').value) || 0,
+      burstIntervalMinMs: Number.isFinite(Number(document.getElementById('v2BurstMin').value)) && document.getElementById('v2BurstMin').value !== '' ? Math.max(0, Math.round(Number(document.getElementById('v2BurstMin').value))) : 350,
+      burstIntervalMaxMs: Number.isFinite(Number(document.getElementById('v2BurstMaxMs').value)) && document.getElementById('v2BurstMaxMs').value !== '' ? Math.max(0, Math.round(Number(document.getElementById('v2BurstMaxMs').value))) : 750,
+      stickerGapMs: Number.isFinite(Number(document.getElementById('v2StickerGapMs')?.value)) && document.getElementById('v2StickerGapMs')?.value !== '' ? Math.min(3000, Math.max(0, Math.round(Number(document.getElementById('v2StickerGapMs').value)))) : 240,
+      longGapProbability: Number.isFinite(Number(document.getElementById('v2LongGapProb').value)) ? Math.min(1, Math.max(0, Number(document.getElementById('v2LongGapProb').value))) : 0,
       longGapMinMs: Math.round(Number(document.getElementById('v2LongGapMin').value) || 5000),
       longGapMaxMs: Math.round(Number(document.getElementById('v2LongGapMax').value) || 10000),
       maxSendPerMinute: Math.round(Number(document.getElementById('v2MaxSendMin').value) || 0),
       maxSendPerHour: Math.round(Number(document.getElementById('v2MaxSendHour').value) || 0),
       maxMessageChars: Math.round(Number(document.getElementById('v2MaxMsgChars').value) || 500),
       maxGapMs: Math.round(Number(document.getElementById('v2MaxGapMs').value) || 10000),
-      gapBaseMs: Math.round(Number(document.getElementById('v2GapBaseMs').value) || 800),
-      gapPerCharMs: Math.round(Number(document.getElementById('v2GapPerCharMs').value) || 20),
+      gapBaseMs: Number.isFinite(Number(document.getElementById('v2GapBaseMs').value)) && document.getElementById('v2GapBaseMs').value !== '' ? Math.max(0, Math.round(Number(document.getElementById('v2GapBaseMs').value))) : 350,
+      gapPerCharMs: Number.isFinite(Number(document.getElementById('v2GapPerCharMs').value)) && document.getElementById('v2GapPerCharMs').value !== '' ? Math.max(0, Math.round(Number(document.getElementById('v2GapPerCharMs').value))) : 12,
       recommendedHint: document.getElementById('v2SendHint').value
     },
     wait: {
@@ -993,6 +1026,7 @@ const V2_HUB_FEATURES = [
   { id: 'sticker', cat: 'media', name: '表情包体系', cost: 'mid', short: '识别并发送群聊表情包', desc: '同步 QQ 收藏表情，让猫猫能看懂并发送表情包。', el: 'v2StickerEnabled', body: (on) => ({ sticker: { enabled: on } }) },
   { id: 'stickerBuiltin', cat: 'media', name: '启用内置表情包', cost: 'low', short: '附带插件内置三套表情包', desc: '启用插件自带内置表情（哈基米 / Gemini猫娘 / Flash）；关闭后仅用自定义目录与 QQ 收藏。', el: 'v2StickerIncludeBuiltin', body: (on) => ({ sticker: { includeBuiltinStickers: on } }) },
   { id: 'voiceTts', cat: 'media', name: 'AI 语音条合成 (TTS)', cost: 'low', short: '把回复合成为 QQ 语音条', desc: '默认内置免费 Edge-TTS，让猫猫把口语念成 QQ 语音条发出（支持豆包 / Gemini / GPT-SoVITS）。', el: 'v2TtsEnabled', body: (on) => ({ voice: { tts: { enabled: on } } }) },
+  { id: 'music', cat: 'media', name: '网易云 / QQ 音乐听歌与点歌', cost: 'low', short: '原生听歌识旋律歌词，也能搜歌发音乐卡片', desc: '解析网易云音乐与 QQ 音乐长短链/分享卡片，截取精华音轨供猫猫原生多模态收听旋律唱腔（附双语歌词与热评），同时支持猫猫主动搜歌发音乐卡片。点右侧齿轮配置试听参数与可选 VIP Cookie。', el: 'v2MusicEnabled', body: (on) => ({ tools: { music: on } }) },
   { id: 'factCheck', cat: 'media', name: '基米求真（辟谣检测）', cost: 'low', short: '联网核验消息/图片真伪', desc: '引用消息/图片/合并转发说「基米求真」自动联网核验辟谣，支持可选自动嗅探与 24h 零 Token 缓存。', el: 'v2FcEnabled', body: (on) => ({ factCheck: { enabled: on } }) },
   { id: 'trpgDice', cat: 'media', name: 'TRPG 跑团骰娘 & AI KP', cost: 'low', short: '支持骰点指令与 AI 带团', desc: '零 Token 真随机指令（.r/.ra/.sc/.st/.coc/.dnd/.jrrp）+ 大成功/大失败人设吐槽 + AI 带团工具。', el: 'v2TrpgEnabled', body: (on) => ({ trpg: { enabled: on } }) },
   { id: 'stickerPrompt', cat: 'media', name: '表情摘要注入提示词', cost: 'mid', short: '附带常用表情摘要提高命中率', desc: '每次唤醒附带常用表情摘要，发表情更准但会增加提示词体积。', el: 'v2StickerIncludePrompt', body: (on) => ({ sticker: { includeInPrompt: on } }) },
@@ -1073,6 +1107,8 @@ function v2HubCardHtml(f) {
     + `<div class="v2-feat-main"><div class="v2-feat-top">${title}<span class="v2-feat-cost ${f.cost}">${V2_HUB_COST_LABEL[f.cost] || ''}</span></div>`
     + `<div class="v2-feat-desc-row"><div class="v2-feat-desc" title="${esc(descStr)}">${esc(shortStr)}</div>${infoTag}</div><div class="v2-feat-extra"></div></div>`
     + (f.id === 'proactive' ? '<button type="button" class="v2-group-gear" data-open-proactive-groups aria-label="分群主动冒泡设置" title="按群独立设置主动冒泡" aria-controls="v2GroupProactivePage"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linejoin="round" aria-hidden="true"><path d="m10 2-.5 2.4-2 .9-2.2-.8-2 3.5L5 9.6v2.8L3.3 14l2 3.5 2.2-.8 2 .9.5 2.4h4l.5-2.4 2-.9 2.2.8 2-3.5-1.7-1.6V9.6L20.7 8l-2-3.5-2.2.8-2-.9L14 2z"/><circle cx="12" cy="11" r="3"/></svg></button>' : '')
+    + (f.id === 'proactiveOwner' ? '<button type="button" class="v2-group-gear" data-open-proactive-owner aria-label="管理员私聊主动搭话调试" title="打开作息权重与事件闹钟调试页" aria-controls="v2OwnerProactivePage"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linejoin="round" aria-hidden="true"><path d="m10 2-.5 2.4-2 .9-2.2-.8-2 3.5L5 9.6v2.8L3.3 14l2 3.5 2.2-.8 2 .9.5 2.4h4l.5-2.4 2-.9 2.2.8 2-3.5-1.7-1.6V9.6L20.7 8l-2-3.5-2.2.8-2-.9L14 2z"/><circle cx="12" cy="11" r="3"/></svg></button>' : '')
+    + (f.id === 'music' ? '<button type="button" class="v2-group-gear" data-open-music-config aria-label="网易云与 QQ 音乐设置" title="配置试听截取时长、可选 VIP Cookie 与链接测试" aria-controls="v2MusicConfigPage"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linejoin="round" aria-hidden="true"><path d="m10 2-.5 2.4-2 .9-2.2-.8-2 3.5L5 9.6v2.8L3.3 14l2 3.5 2.2-.8 2 .9.5 2.4h4l.5-2.4 2-.9 2.2.8 2-3.5-1.7-1.6V9.6L20.7 8l-2-3.5-2.2.8-2-.9L14 2z"/><circle cx="12" cy="11" r="3"/></svg></button>' : '')
     + `<label class="v2-switch" title="${on ? '点击关闭' : '点击开启'}"><input type="checkbox" role="switch" aria-checked="${on ? 'true' : 'false'}" data-feat-toggle="${esc(f.id)}"${on ? ' checked' : ''} aria-label="${esc(f.name)}"><span></span></label>`
     + '</div>';
 }
@@ -1375,7 +1411,11 @@ async function openProactiveGroups() {
   const page = document.getElementById('v2GroupProactivePage');
   const status = document.getElementById('v2GroupProactiveStatus');
   const list = document.getElementById('v2GroupProactiveList');
+  const opPage = document.getElementById('v2OwnerProactivePage');
+  const mcPage = document.getElementById('v2MusicConfigPage');
   if (!hub || !page || !status || !list) return;
+  if (opPage) { stopOwnerProactiveTimers(); opPage.hidden = true; }
+  if (mcPage) mcPage.hidden = true;
   hub.hidden = true;
   page.hidden = false;
   list.replaceChildren();
@@ -1438,8 +1478,492 @@ async function saveProactiveGroup(input) {
 
 document.getElementById('v2HubBody')?.addEventListener('click', (ev) => {
   if (ev.target.closest('[data-open-proactive-groups]')) void openProactiveGroups();
+  if (ev.target.closest('[data-open-proactive-owner]')) void openOwnerProactivePage();
+  if (ev.target.closest('[data-open-music-config]')) void openMusicConfigPage();
 });
 document.getElementById('v2GroupProactiveBack')?.addEventListener('click', () => closeProactiveGroups());
+
+// ── 管理员私聊主动搭话 · 独立二级调试页 ─────────────────────────────────────
+const ownerProactiveStatusApi = '/api/socialV2/owner-proactive/status';
+const ownerProactiveActionApi = '/api/socialV2/owner-proactive/action';
+let ownerProactivePageVersion = 0;
+let ownerProactiveLastStatus = null;
+let ownerProactiveTickTimer = null;
+let ownerProactivePollTimer = null;
+let ownerProactiveFormHydrated = false;
+
+function formatOpRemain(ms) {
+  const sec = Math.max(0, Math.floor(ms / 1000));
+  const h = Math.floor(sec / 3600);
+  const m = Math.floor((sec % 3600) / 60);
+  const s = sec % 60;
+  if (h > 0) return `${h} 小时 ${m} 分 ${s} 秒`;
+  if (m > 0) return `${m} 分 ${s} 秒`;
+  return `${s} 秒`;
+}
+
+function formatOpBjClock(ts) {
+  if (!ts) return '--';
+  const d = new Date(Number(ts) + 8 * 3600 * 1000);
+  const p = (n) => String(n).padStart(2, '0');
+  return `${p(d.getUTCHours())}:${p(d.getUTCMinutes())}:${p(d.getUTCSeconds())}`;
+}
+
+function renderOwnerProactiveLiveCards(st) {
+  if (!st) return;
+  const now = Date.now();
+  const badge = document.getElementById('v2OpModeBadge');
+  const hint = document.getElementById('v2OpStatusHint');
+  const masterSw = document.getElementById('v2OpMasterSwitch');
+  const nextCd = document.getElementById('v2OpNextCountdown');
+  const nextClk = document.getElementById('v2OpNextClock');
+  const nowPeriod = document.getElementById('v2OpNowPeriod');
+  const nowClk = document.getElementById('v2OpNowClock');
+  const alarmCountEl = document.getElementById('v2OpAlarmCount');
+  const nextAlarmHint = document.getElementById('v2OpNextAlarmHint');
+  const unans = document.getElementById('v2OpUnanswered');
+  const cdHint = document.getElementById('v2OpCooldownHint');
+  const botNote = document.getElementById('v2OpBotAdjustNote');
+  const alarmListEl = document.getElementById('v2OpAlarmList');
+  const logsEl = document.getElementById('v2OpLogs');
+
+  if (masterSw) {
+    masterSw.checked = st.enabled === true;
+    masterSw.setAttribute('aria-checked', String(st.enabled === true));
+  }
+  const modeMap = {
+    disabled: ['已关闭', ''],
+    sleeping: ['休眠中', 'is-sleep'],
+    paused_unanswered: ['读空气已暂停', 'is-paused'],
+    slot_sleep: ['休眠时段', 'is-sleep'],
+    temp_active: [`临时活跃(${st.effectiveTierLabel || '中档'})`, 'is-mid'],
+    active: [`${st.effectiveTierLabel || '活跃'}运行中`, st.effectiveTierKey === 'high' ? 'is-high' : (st.effectiveTierKey === 'low' ? 'is-low' : 'is-mid')],
+  };
+  const [badgeText, badgeCls] = modeMap[st.statusMode] || ['运行中', ''];
+  if (badge) {
+    badge.textContent = badgeText;
+    badge.className = 'v2-op-badge' + (badgeCls ? ' ' + badgeCls : '');
+  }
+  if (hint) {
+    if (!st.configured) {
+      hint.textContent = '尚未配置管理员 QQ（ownerQQ），请先在「基础设置」中填写管理员 QQ。';
+    } else if (!st.enabled) {
+      hint.textContent = `总开关已关闭（管理员 QQ: ${st.ownerQQ}）。可先调好 6 时段作息与闹钟参数，打开右上角开关立即生效。`;
+    } else if (st.statusMode === 'sleeping') {
+      hint.textContent = '当前处于休眠模式，早安催醒闹钟会按设定档位提醒与追催；若你表达不想睡了，模型会自主取消休眠。';
+    } else if (st.statusMode === 'paused_unanswered') {
+      hint.textContent = `连续 ${st.unansweredProactiveCount} 条主动消息未获回复，已自动闭嘴防打扰，你一开口就会自动恢复。`;
+    } else if (st.statusMode === 'temp_active' && st.tempActiveUntil > now) {
+      hint.textContent = `休眠时段开口已解锁临时活跃模式，剩余 ${formatOpRemain(st.tempActiveUntil - now)}。`;
+    } else {
+      hint.textContent = `管理员 QQ: ${st.ownerQQ} · 到点直接唤醒模型结合北京时间、记忆与对话氛围自主决定是否搭话。`;
+    }
+  }
+
+  if (nextCd && nextClk) {
+    if (!st.enabled) {
+      nextCd.textContent = '未开启';
+      nextClk.textContent = '打开右上角开关后自动排期';
+    } else if (st.statusMode === 'sleeping') {
+      nextCd.textContent = st.wakeUpAt > now ? formatOpRemain(st.wakeUpAt - now) : '等待早安唤醒';
+      nextClk.textContent = st.wakeUpAt > 0 ? `早安闹钟：北京时间 ${formatOpBjClock(st.wakeUpAt)}` : '休眠中';
+    } else if (st.statusMode === 'paused_unanswered') {
+      nextCd.textContent = '等待回复解锁';
+      nextClk.textContent = '你发送任意私聊消息后立即恢复循环';
+    } else if (st.nextCheckAt > now) {
+      nextCd.textContent = formatOpRemain(st.nextCheckAt - now);
+      nextClk.textContent = `预计北京时间 ${formatOpBjClock(st.nextCheckAt)}${st.statusMode === 'slot_sleep' ? ' 结束休眠时段' : ' 唤醒思考'}`;
+    } else {
+      nextCd.textContent = '即将检查';
+      nextClk.textContent = '等待下一轮排期…';
+    }
+  }
+
+  if (nowPeriod && nowClk) {
+    const slotName = st.currentSlot?.name || '未知时段';
+    nowPeriod.textContent = st.isTempActive ? `${slotName} · 临时活跃` : `${slotName}（${st.effectiveTierLabel || '--'}）`;
+    nowClk.textContent = `北京时间 ${formatOpBjClock(now)}`;
+  }
+
+  const alarms = Array.isArray(st.eventAlarms) ? st.eventAlarms : [];
+  const tabAlarmBadge = document.getElementById('v2OpTabAlarmBadge');
+  if (tabAlarmBadge) {
+    tabAlarmBadge.textContent = String(alarms.length);
+    tabAlarmBadge.hidden = alarms.length === 0;
+  }
+  if (alarmCountEl && nextAlarmHint) {
+    alarmCountEl.textContent = `${alarms.length} 个`;
+    if (alarms.length > 0) {
+      const sorted = [...alarms].sort((a, b) => (a.nextFireAt || 0) - (b.nextFireAt || 0));
+      const soon = sorted[0];
+      nextAlarmHint.textContent = soon.nextFireAt > now
+        ? `最近：「${soon.title}」${formatOpRemain(soon.nextFireAt - now)}后`
+        : `最近：「${soon.title}」即将触发`;
+    } else {
+      nextAlarmHint.textContent = '暂无待触发闹钟';
+    }
+  }
+
+  if (unans && cdHint) {
+    const silentTxt = (st.consecutiveSilentCount || 0) > 0 ? ` · 连续沉默 ${st.consecutiveSilentCount} 次` : '';
+    unans.textContent = `未回复 ${st.unansweredProactiveCount ?? 0} / ${st.maxUnanswered ?? 2}${silentTxt}`;
+    if (st.cooldownUntil > now) {
+      cdHint.textContent = `冷却中：剩余 ${formatOpRemain(st.cooldownUntil - now)}`;
+    } else if (st.lastChatTime > 0) {
+      cdHint.textContent = `上次聊天 ${formatOpBjClock(st.lastChatTime)}（已过 ${Math.floor((now - st.lastChatTime) / 60000)} 分钟）`;
+    } else {
+      cdHint.textContent = '已过冷却期，可正常唤醒';
+    }
+  }
+
+  const covWarn = document.getElementById('v2OpCoverageWarn');
+  if (covWarn) {
+    const cov = st.coverage;
+    if (cov && !cov.ok) {
+      const parts = [];
+      if (cov.missingHours?.length) parts.push(`漏配小时：${cov.missingHours.map((h) => `${h}:00`).join('、')}`);
+      if (cov.overlapHours?.length) parts.push(`重叠小时：${cov.overlapHours.map((h) => `${h}:00`).join('、')}`);
+      covWarn.textContent = `⚠️ 24 小时时段未完整无缝覆盖（${parts.join('；')}）`;
+      covWarn.hidden = false;
+    } else {
+      covWarn.hidden = true;
+    }
+  }
+
+  if (botNote) {
+    botNote.textContent = st.lastBotSlotAdjustNote
+      ? `最近 Bot 自动调整：${st.lastBotSlotAdjustNote}`
+      : '开启后，Bot 会在聊天中了解你的作息变化时自动微调对应时段权重。';
+  }
+
+  if (alarmListEl) {
+    if (!alarms.length) {
+      alarmListEl.innerHTML = '<div class="meta">暂无进行中的事件闹钟（在私聊中让 Bot 提醒/催促某事、约定稍后陪它、或互道晚安后会自动创建）</div>';
+    } else {
+      const tierBadge = (t) => (t === 'high'
+        ? '<span class="v2-op-badge is-high">高档</span>'
+        : (t === 'mid' ? '<span class="v2-op-badge is-mid">中档</span>' : '<span class="v2-op-badge is-low">低档</span>'));
+      alarmListEl.innerHTML = alarms.map((a) => {
+        const remainText = a.nextFireAt > now ? `${formatOpRemain(a.nextFireAt - now)} 后（${formatOpBjClock(a.nextFireAt)}）` : '即将触发';
+        return `<div class="v2-op-alarm-row">`
+          + `<div class="v2-op-alarm-main">`
+          + `<div class="v2-op-alarm-top">${tierBadge(a.tier)}<strong>${esc(a.title)}</strong><span class="meta">已催 ${a.nagCount || 0}/${a.maxNagCount || 3} 次 · 每 ${a.repeatMin || 20} 分追催</span></div>`
+          + `<div class="meta">下次提醒：${remainText}</div>`
+          + `</div>`
+          + `<button type="button" class="small" data-op-cancel-alarm="${esc(a.id)}">完成/取消</button>`
+          + `</div>`;
+      }).join('');
+    }
+  }
+
+  if (logsEl) {
+    const logs = Array.isArray(st.logs) ? st.logs : [];
+    logsEl.textContent = logs.length
+      ? logs.map((item) => (typeof item === 'string' ? item : item.text)).join('\n')
+      : '暂无大白话运行日志（开启开关或点击上方调试按钮后会实时记录）';
+  }
+}
+
+function hydrateOwnerProactiveForm(sched) {
+  if (!sched) return;
+  const tierList = document.getElementById('v2OpTierList');
+  const slotList = document.getElementById('v2OpSlotList');
+  if (tierList) {
+    const keys = [
+      ['high', '高档'],
+      ['mid', '中档'],
+      ['low', '低档'],
+    ];
+    tierList.innerHTML = keys.map(([k, defLabel]) => {
+      const t = sched.tiers?.[k] || {};
+      const minM = Math.max(1, Math.round((Number(t.minMs) || 60000) / 60000));
+      const maxM = Math.max(minM, Math.round((Number(t.maxMs) || minM * 60000) / 60000));
+      return `<div class="v2-op-tier-row" data-op-tier="${k}">`
+        + `<strong>${esc(t.label || defLabel)}</strong>`
+        + `<label class="v2-op-inline-field"><span>最小间隔(分)</span><input type="number" data-tier-field="minMin" min="1" max="720" value="${minM}"></label>`
+        + `<label class="v2-op-inline-field"><span>最大间隔(分)</span><input type="number" data-tier-field="maxMin" min="1" max="720" value="${maxM}"></label>`
+        + `</div>`;
+    }).join('');
+  }
+  if (slotList) {
+    const slots = Array.isArray(sched.slots) ? sched.slots : [];
+    slotList.innerHTML = slots.map((s, idx) => {
+      const opts = [
+        ['sleep', '休眠'],
+        ['low', '低档'],
+        ['mid', '中档'],
+        ['high', '高档'],
+      ].map(([v, label]) => `<option value="${v}"${s.tier === v ? ' selected' : ''}>${label}</option>`).join('');
+      return `<div class="v2-op-slot-row" data-op-slot="${idx}">`
+        + `<label class="v2-op-inline-field"><span>时段 ${idx + 1} 名称</span><input type="text" data-slot-field="name" value="${esc(s.name || '')}"></label>`
+        + `<label class="v2-op-inline-field"><span>开始(时)</span><input type="number" data-slot-field="startHour" min="0" max="23" value="${Number(s.startHour) || 0}"></label>`
+        + `<label class="v2-op-inline-field"><span>结束(时)</span><input type="number" data-slot-field="endHour" min="0" max="24" value="${Number(s.endHour) || 0}"></label>`
+        + `<label class="v2-op-inline-field"><span>权重档位</span><select data-slot-field="tier">${opts}</select></label>`
+        + `</div>`;
+    }).join('');
+  }
+  const allowBotEl = document.getElementById('v2OpAllowBotAdjust');
+  if (allowBotEl) allowBotEl.checked = sched.allowBotAdjustSlots !== false;
+  const setVal = (id, v) => { const el = document.getElementById(id); if (el) el.value = String(v); };
+  setVal('v2OpAlarmLowRepeatMin', sched.alarms?.lowRepeatMin ?? 20);
+  setVal('v2OpAlarmMidRepeatMin', sched.alarms?.midRepeatMin ?? 15);
+  setVal('v2OpAlarmHighDelayMin', sched.alarms?.highDelayMin ?? 30);
+  setVal('v2OpAlarmHighRepeatMin', sched.alarms?.highRepeatMin ?? 10);
+  setVal('v2OpAlarmMaxNag', sched.alarms?.maxNagCount ?? 3);
+  setVal('v2OpCooldownMin', Math.round((Number(sched.cooldownMs) || 0) / 60000));
+  setVal('v2OpSleepAlarmHours', sched.sleepAlarmHours ?? 6);
+  setVal('v2OpDaytimeUnlockHours', sched.daytimeUnlockHours ?? 3);
+  setVal('v2OpDaytimeUnlockTier', sched.daytimeUnlockTier || 'mid');
+  setVal('v2OpMaxUnanswered', sched.maxUnanswered ?? 2);
+}
+
+function collectOwnerProactiveScheduleFromForm() {
+  const prev = ownerProactiveLastStatus?.schedule || {};
+  const tiers = { ...(prev.tiers || {}), sleep: { label: '休眠', minMs: 0, maxMs: 0 } };
+  document.querySelectorAll('#v2OpTierList [data-op-tier]').forEach((row) => {
+    const k = row.dataset.opTier;
+    const minM = Math.max(1, Number(row.querySelector('[data-tier-field="minMin"]')?.value) || 20);
+    const maxM = Math.max(minM, Number(row.querySelector('[data-tier-field="maxMin"]')?.value) || minM);
+    tiers[k] = {
+      label: prev.tiers?.[k]?.label || (k === 'high' ? '高档' : (k === 'low' ? '低档' : '中档')),
+      minMs: Math.round(minM * 60000),
+      maxMs: Math.round(maxM * 60000),
+    };
+  });
+  const slots = [];
+  document.querySelectorAll('#v2OpSlotList [data-op-slot]').forEach((row) => {
+    slots.push({
+      name: String(row.querySelector('[data-slot-field="name"]')?.value || '').trim() || '自定义时段',
+      startHour: Math.min(23, Math.max(0, Math.round(Number(row.querySelector('[data-slot-field="startHour"]')?.value) || 0))),
+      endHour: Math.min(24, Math.max(0, Math.round(Number(row.querySelector('[data-slot-field="endHour"]')?.value) || 0))),
+      tier: row.querySelector('[data-slot-field="tier"]')?.value || 'mid',
+    });
+  });
+  return {
+    allowBotAdjustSlots: document.getElementById('v2OpAllowBotAdjust')?.checked !== false,
+    cooldownMs: Math.max(0, Math.round((Number(document.getElementById('v2OpCooldownMin')?.value) || 0) * 60000)),
+    sleepAlarmHours: Math.max(0.5, Number(document.getElementById('v2OpSleepAlarmHours')?.value) || 6),
+    daytimeUnlockHours: Math.max(0.5, Number(document.getElementById('v2OpDaytimeUnlockHours')?.value) || 3),
+    daytimeUnlockTier: document.getElementById('v2OpDaytimeUnlockTier')?.value || 'mid',
+    maxUnanswered: Math.max(1, Math.round(Number(document.getElementById('v2OpMaxUnanswered')?.value) || 2)),
+    goodnightKeywords: prev.goodnightKeywords,
+    alarms: {
+      lowRepeatMin: Math.max(1, Math.round(Number(document.getElementById('v2OpAlarmLowRepeatMin')?.value) || 20)),
+      midRepeatMin: Math.max(1, Math.round(Number(document.getElementById('v2OpAlarmMidRepeatMin')?.value) || 15)),
+      highDelayMin: Math.max(1, Math.round(Number(document.getElementById('v2OpAlarmHighDelayMin')?.value) || 30)),
+      highRepeatMin: Math.max(1, Math.round(Number(document.getElementById('v2OpAlarmHighRepeatMin')?.value) || 10)),
+      maxNagCount: Math.max(1, Math.round(Number(document.getElementById('v2OpAlarmMaxNag')?.value) || 3)),
+    },
+    tiers,
+    slots,
+  };
+}
+
+function stopOwnerProactiveTimers() {
+  if (ownerProactiveTickTimer) { clearInterval(ownerProactiveTickTimer); ownerProactiveTickTimer = null; }
+  if (ownerProactivePollTimer) { clearInterval(ownerProactivePollTimer); ownerProactivePollTimer = null; }
+}
+
+async function fetchOwnerProactiveStatus({ hydrateForm = false, version = ownerProactivePageVersion } = {}) {
+  const r = await api(ownerProactiveStatusApi);
+  if (version !== ownerProactivePageVersion) return null;
+  if (!r?.ok) throw new Error(r?.error || '读取状态失败');
+  ownerProactiveLastStatus = r;
+  renderOwnerProactiveLiveCards(r);
+  if (hydrateForm || !ownerProactiveFormHydrated) {
+    hydrateOwnerProactiveForm(r.schedule);
+    ownerProactiveFormHydrated = true;
+  }
+  return r;
+}
+
+async function openOwnerProactivePage() {
+  const version = ++ownerProactivePageVersion;
+  ownerProactiveFormHydrated = false;
+  const hub = document.getElementById('v2FeatureHub');
+  const gpPage = document.getElementById('v2GroupProactivePage');
+  const mcPage = document.getElementById('v2MusicConfigPage');
+  const page = document.getElementById('v2OwnerProactivePage');
+  if (!hub || !page) return;
+  if (gpPage) gpPage.hidden = true;
+  if (mcPage) mcPage.hidden = true;
+  hub.hidden = true;
+  page.hidden = false;
+  document.getElementById('v2OwnerProactiveBack')?.focus({ preventScroll: true });
+  window.animateSubPanel?.(page);
+  stopOwnerProactiveTimers();
+  try {
+    await fetchOwnerProactiveStatus({ hydrateForm: true, version });
+  } catch (err) {
+    const hint = document.getElementById('v2OpStatusHint');
+    if (hint) hint.textContent = '读取状态失败：' + (err?.message ?? err);
+  }
+  if (version !== ownerProactivePageVersion) return;
+  ownerProactiveTickTimer = setInterval(() => {
+    if (ownerProactiveLastStatus && !page.hidden) renderOwnerProactiveLiveCards(ownerProactiveLastStatus);
+  }, 1000);
+  ownerProactivePollTimer = setInterval(() => {
+    if (!page.hidden) void fetchOwnerProactiveStatus({ hydrateForm: false, version }).catch(() => {});
+  }, 5000);
+}
+
+function closeOwnerProactivePage(restoreFocus = true) {
+  ++ownerProactivePageVersion;
+  stopOwnerProactiveTimers();
+  const page = document.getElementById('v2OwnerProactivePage');
+  const hub = document.getElementById('v2FeatureHub');
+  if (page) page.hidden = true;
+  if (hub) hub.hidden = false;
+  if (restoreFocus && hub) {
+    renderV2FeatureHub();
+    window.animateSubPanel?.(hub);
+    hub.querySelector('[data-open-proactive-owner]')?.focus({ preventScroll: true });
+  }
+}
+
+document.getElementById('v2OwnerProactiveBack')?.addEventListener('click', () => closeOwnerProactivePage());
+document.getElementById('v2OpRefreshBtn')?.addEventListener('click', async () => {
+  try {
+    await fetchOwnerProactiveStatus({ hydrateForm: true });
+    showConsoleToast('✅ 已刷新作息与闹钟状态');
+  } catch (err) {
+    showConsoleToast('❌ 刷新失败：' + (err?.message ?? err));
+  }
+});
+document.getElementById('v2OpMasterSwitch')?.addEventListener('change', async (ev) => {
+  const on = ev.target.checked;
+  ev.target.disabled = true;
+  try {
+    const r = await api('/api/socialV2/config', 'POST', { proactive: { ownerPrivateEnabled: on } });
+    if (!r?.ok) throw new Error(r?.error || '保存失败');
+    const srcEl = document.getElementById('v2ProactiveOwnerPrivate');
+    if (srcEl) srcEl.checked = on;
+    await fetchOwnerProactiveStatus({ hydrateForm: false });
+    showConsoleToast(on ? '✅ 已开启管理员私聊主动搭话' : '⏸ 已关闭管理员私聊主动搭话');
+  } catch (err) {
+    ev.target.checked = !on;
+    showConsoleToast('❌ 开关保存失败：' + (err?.message ?? err));
+  } finally {
+    ev.target.disabled = false;
+  }
+});
+function setOwnerProactiveSubTab(tabName) {
+  document.querySelectorAll('#v2OpTabs [data-op-tab]').forEach((b) => {
+    const active = b.dataset.opTab === tabName;
+    b.classList.toggle('is-active', active);
+    b.setAttribute('aria-selected', String(active));
+  });
+  document.querySelectorAll('#v2OwnerProactivePage [data-op-panel]').forEach((p) => {
+    p.hidden = p.dataset.opPanel !== tabName;
+  });
+}
+
+document.getElementById('v2OpTabs')?.addEventListener('click', (ev) => {
+  const btn = ev.target?.closest?.('[data-op-tab]');
+  if (!btn) return;
+  setOwnerProactiveSubTab(btn.dataset.opTab);
+});
+
+async function saveOwnerProactiveScheduleFromUi() {
+  const msg1 = document.getElementById('v2OpSaveMsg');
+  const msg2 = document.getElementById('v2OpAlarmSaveMsg');
+  if (msg1) msg1.textContent = '保存中…';
+  if (msg2) msg2.textContent = '保存中…';
+  try {
+    const ownerSchedule = collectOwnerProactiveScheduleFromForm();
+    const r = await api('/api/socialV2/config', 'POST', { proactive: { ownerSchedule } });
+    if (!r?.ok) throw new Error(r?.error || '保存失败');
+    const st = await fetchOwnerProactiveStatus({ hydrateForm: true });
+    const covWarnTxt = st?.coverage && !st.coverage.ok ? '（注意：24小时时段存在漏配或重叠，请查看上方黄字提示）' : '';
+    const doneTxt = `✅ 已保存并立即重排${covWarnTxt}`;
+    if (msg1) msg1.textContent = doneTxt;
+    if (msg2) msg2.textContent = doneTxt;
+    showConsoleToast(covWarnTxt ? '⚠️ 已保存，但 6 时段存在漏配或重叠' : '✅ 配置已保存并立即生效');
+  } catch (err) {
+    const errTxt = '❌ 保存失败：' + (err?.message ?? err);
+    if (msg1) msg1.textContent = errTxt;
+    if (msg2) msg2.textContent = errTxt;
+    showConsoleToast(errTxt);
+  }
+}
+
+document.getElementById('v2OpResetDefaultBtn')?.addEventListener('click', async () => {
+  if (!(await uiConfirm('确定恢复默认 6 时段作息权重与三档闹钟设置？'))) return;
+  try {
+    const r = await api(ownerProactiveActionApi, 'POST', { action: 'reset_default_schedule' });
+    if (!r?.ok) throw new Error(r?.error || '恢复失败');
+    if (r.status) {
+      ownerProactiveLastStatus = r.status;
+      renderOwnerProactiveLiveCards(r.status);
+      hydrateOwnerProactiveForm(r.status.schedule);
+    } else {
+      await fetchOwnerProactiveStatus({ hydrateForm: true });
+    }
+    showConsoleToast('✅ 已恢复默认作息与闹钟设置');
+  } catch (err) {
+    showConsoleToast('❌ 恢复默认失败：' + (err?.message ?? err));
+  }
+});
+document.getElementById('v2OwnerProactivePage')?.addEventListener('click', async (ev) => {
+  if (ev.target?.closest?.('[data-op-save]')) {
+    void saveOwnerProactiveScheduleFromUi();
+    return;
+  }
+  const cancelBtn = ev.target?.closest?.('[data-op-cancel-alarm]');
+  if (cancelBtn) {
+    const alarmId = cancelBtn.dataset.opCancelAlarm;
+    cancelBtn.disabled = true;
+    try {
+      const r = await api(ownerProactiveActionApi, 'POST', { action: 'cancel_alarm', alarmId });
+      if (!r?.ok) throw new Error(r?.error || '取消失败');
+      if (r.status) {
+        ownerProactiveLastStatus = r.status;
+        renderOwnerProactiveLiveCards(r.status);
+      } else {
+        await fetchOwnerProactiveStatus({ hydrateForm: false });
+      }
+      showConsoleToast('✅ 已结束该事件闹钟');
+    } catch (err) {
+      showConsoleToast('❌ 结束闹钟失败：' + (err?.message ?? err));
+    } finally {
+      cancelBtn.disabled = false;
+    }
+    return;
+  }
+  const btn = ev.target?.closest?.('[data-op-action]');
+  if (!btn) return;
+  const action = btn.dataset.opAction;
+  const msg = document.getElementById('v2OpActionMsg');
+  btn.disabled = true;
+  if (msg) msg.textContent = '执行中…';
+  try {
+    const r = await api(ownerProactiveActionApi, 'POST', { action });
+    if (!r?.ok) throw new Error(r?.error || r?.reason || '执行失败');
+    if (r.status) {
+      ownerProactiveLastStatus = r.status;
+      renderOwnerProactiveLiveCards(r.status);
+    } else {
+      await fetchOwnerProactiveStatus({ hydrateForm: false });
+    }
+    const labels = {
+      reschedule: '已重新随机排期',
+      run_check_now: r.triggered ? '已唤醒模型自主思考' : `本次未唤醒（${r.reason || '不满足条件'}）`,
+      force_trigger: '已强制唤醒模型思考',
+      enter_sleep: '已开启休眠并设早安催醒闹钟',
+      cancel_sleep: '已取消休眠并恢复 6 时段循环',
+      wake_reset: '已重置全部状态并重新排期',
+      clear_logs: '已清空运行日志',
+    };
+    const text = labels[action] || '执行成功';
+    if (msg) msg.textContent = '✅ ' + text;
+    showConsoleToast('✅ ' + text);
+  } catch (err) {
+    if (msg) msg.textContent = '❌ ' + (err?.message ?? err);
+    showConsoleToast('❌ ' + (err?.message ?? err));
+  } finally {
+    btn.disabled = false;
+  }
+});
 document.getElementById('v2GroupProactiveList')?.addEventListener('change', (ev) => {
   const input = ev.target.closest('[data-proactive-group]');
   if (!input) return;
@@ -1521,8 +2045,199 @@ for (const id of ['v2PreSleepWaitCardMin', 'v2PreSleepWaitMin']) {
   });
 }
 // 高级参数里直接改源开关时，同步刷新功能卡片状态。
+// ── 网易云 / QQ 音乐听歌与点歌 · 独立二级设置页 ─────────────────────────────
+function renderMusicConfigStatus(data) {
+  if (!data) return;
+  const enabled = data.enabled !== false;
+  const masterSw = document.getElementById('v2MusicMasterSwitch');
+  const srcEl = document.getElementById('v2MusicEnabled');
+  const badge = document.getElementById('v2MusicStatusBadge');
+  if (masterSw) {
+    masterSw.checked = enabled;
+    masterSw.setAttribute('aria-checked', String(enabled));
+  }
+  if (srcEl) srcEl.checked = enabled;
+  if (badge) {
+    badge.textContent = enabled ? '已开启' : '已关闭';
+    badge.className = 'v2-op-badge' + (enabled ? ' is-mid' : '');
+  }
+  const cfg = data.config || {};
+  const clipEl = document.getElementById('v2MusicClipSec');
+  const platEl = document.getElementById('v2MusicPreferPlatform');
+  const covEl = document.getElementById('v2MusicIncludeCover');
+  const cmEl = document.getElementById('v2MusicIncludeComments');
+  if (clipEl) clipEl.value = String(cfg.defaultClipSec ?? 60);
+  if (platEl) platEl.value = cfg.preferPlatform || 'auto';
+  if (covEl) covEl.checked = cfg.includeCover !== false;
+  if (cmEl) cmEl.checked = cfg.includeComments !== false;
+
+  const cred = data.credentials || {};
+  const neMask = document.getElementById('v2MusicNeMask');
+  const qqMask = document.getElementById('v2MusicQqMask');
+  if (neMask) {
+    neMask.textContent = cred.hasNeteaseCookie ? `已配置 (${cred.neteaseMasked || 'MUSIC_U=***'})` : '未配置（免登录模式）';
+    neMask.className = 'v2-op-badge' + (cred.hasNeteaseCookie ? ' is-high' : '');
+  }
+  if (qqMask) {
+    qqMask.textContent = cred.hasQqMusicCookie ? `已配置 (${cred.qqMasked || '***'})` : '未配置（免登录模式）';
+    qqMask.className = 'v2-op-badge' + (cred.hasQqMusicCookie ? ' is-high' : '');
+  }
+}
+
+async function fetchMusicConfigStatus() {
+  const r = await api('/api/music/status');
+  if (!r?.ok) throw new Error(r?.error || '读取音乐配置失败');
+  renderMusicConfigStatus(r);
+  return r;
+}
+
+async function openMusicConfigPage() {
+  const hub = document.getElementById('v2FeatureHub');
+  const gpPage = document.getElementById('v2GroupProactivePage');
+  const opPage = document.getElementById('v2OwnerProactivePage');
+  const page = document.getElementById('v2MusicConfigPage');
+  if (!hub || !page) return;
+  if (gpPage) gpPage.hidden = true;
+  if (opPage) { stopOwnerProactiveTimers(); opPage.hidden = true; }
+  hub.hidden = true;
+  page.hidden = false;
+  document.getElementById('v2MusicConfigBack')?.focus({ preventScroll: true });
+  window.animateSubPanel?.(page);
+  try {
+    await fetchMusicConfigStatus();
+  } catch (err) {
+    showConsoleToast('❌ 读取音乐配置失败：' + (err?.message ?? err));
+  }
+}
+
+function closeMusicConfigPage(restoreFocus = true) {
+  const page = document.getElementById('v2MusicConfigPage');
+  const hub = document.getElementById('v2FeatureHub');
+  if (page) page.hidden = true;
+  if (hub) hub.hidden = false;
+  if (restoreFocus && hub) {
+    renderV2FeatureHub();
+    window.animateSubPanel?.(hub);
+    hub.querySelector('[data-open-music-config]')?.focus({ preventScroll: true });
+  }
+}
+
+document.getElementById('v2MusicConfigBack')?.addEventListener('click', () => closeMusicConfigPage());
+document.getElementById('v2MusicMasterSwitch')?.addEventListener('change', async (ev) => {
+  const on = ev.target.checked;
+  ev.target.disabled = true;
+  try {
+    const r = await api('/api/music/config', 'POST', { enabled: on });
+    if (!r?.ok) throw new Error(r?.error || '保存失败');
+    renderMusicConfigStatus(r);
+    showConsoleToast(on ? '✅ 已开启网易云 / QQ 音乐功能' : '⏸ 已关闭网易云 / QQ 音乐功能');
+  } catch (err) {
+    ev.target.checked = !on;
+    showConsoleToast('❌ 保存失败：' + (err?.message ?? err));
+  } finally {
+    ev.target.disabled = false;
+  }
+});
+document.getElementById('v2MusicSaveConfigBtn')?.addEventListener('click', async () => {
+  const msg = document.getElementById('v2MusicSaveMsg');
+  if (msg) msg.textContent = '保存中…';
+  try {
+    const clipVal = Math.min(120, Math.max(15, Math.round(Number(document.getElementById('v2MusicClipSec')?.value) || 60)));
+    const r = await api('/api/music/config', 'POST', {
+      config: {
+        defaultClipSec: clipVal,
+        preferPlatform: document.getElementById('v2MusicPreferPlatform')?.value || 'auto',
+        includeCover: document.getElementById('v2MusicIncludeCover')?.checked !== false,
+        includeComments: document.getElementById('v2MusicIncludeComments')?.checked !== false,
+      },
+    });
+    if (!r?.ok) throw new Error(r?.error || '保存失败');
+    renderMusicConfigStatus(r);
+    if (msg) msg.textContent = '✅ 已保存并立即生效';
+    showConsoleToast('✅ 音乐试听与点歌参数已保存');
+  } catch (err) {
+    if (msg) msg.textContent = '❌ ' + (err?.message ?? err);
+    showConsoleToast('❌ 保存失败：' + (err?.message ?? err));
+  }
+});
+document.getElementById('v2MusicSaveNeBtn')?.addEventListener('click', async () => {
+  const inp = document.getElementById('v2MusicNeCookie');
+  const val = String(inp?.value || '').trim();
+  if (!val) { showConsoleToast('⚠️ 请先粘贴网易云 MUSIC_U 或 Cookie'); return; }
+  try {
+    const r = await api('/api/music/config', 'POST', { neteaseCookie: val });
+    if (!r?.ok) throw new Error(r?.error || '保存失败');
+    if (inp) inp.value = '';
+    renderMusicConfigStatus(r);
+    showConsoleToast('✅ 网易云音乐 VIP 凭据已加密保存');
+  } catch (err) {
+    showConsoleToast('❌ 保存失败：' + (err?.message ?? err));
+  }
+});
+document.getElementById('v2MusicClearNeBtn')?.addEventListener('click', async () => {
+  try {
+    const r = await api('/api/music/config', 'POST', { neteaseCookie: '' });
+    if (!r?.ok) throw new Error(r?.error || '清空失败');
+    renderMusicConfigStatus(r);
+    showConsoleToast('✅ 已清空网易云音乐凭据');
+  } catch (err) {
+    showConsoleToast('❌ 清空失败：' + (err?.message ?? err));
+  }
+});
+document.getElementById('v2MusicSaveQqBtn')?.addEventListener('click', async () => {
+  const inp = document.getElementById('v2MusicQqCookie');
+  const val = String(inp?.value || '').trim();
+  if (!val) { showConsoleToast('⚠️ 请先粘贴 QQ 音乐 Cookie'); return; }
+  try {
+    const r = await api('/api/music/config', 'POST', { qqMusicCookie: val });
+    if (!r?.ok) throw new Error(r?.error || '保存失败');
+    if (inp) inp.value = '';
+    renderMusicConfigStatus(r);
+    showConsoleToast('✅ QQ 音乐 VIP 凭据已加密保存');
+  } catch (err) {
+    showConsoleToast('❌ 保存失败：' + (err?.message ?? err));
+  }
+});
+document.getElementById('v2MusicClearQqBtn')?.addEventListener('click', async () => {
+  try {
+    const r = await api('/api/music/config', 'POST', { qqMusicCookie: '' });
+    if (!r?.ok) throw new Error(r?.error || '清空失败');
+    renderMusicConfigStatus(r);
+    showConsoleToast('✅ 已清空 QQ 音乐凭据');
+  } catch (err) {
+    showConsoleToast('❌ 清空失败：' + (err?.message ?? err));
+  }
+});
+document.getElementById('v2MusicTestBtn')?.addEventListener('click', async (ev) => {
+  const inp = document.getElementById('v2MusicTestInput');
+  const out = document.getElementById('v2MusicTestResult');
+  const target = String(inp?.value || '').trim();
+  if (!target) { showConsoleToast('⚠️ 请输入要测试的歌曲链接或关键词'); return; }
+  const btn = ev.currentTarget;
+  btn.disabled = true;
+  if (out) out.textContent = '正在解析歌曲详情、歌词与截取试听音轨…';
+  try {
+    const r = await api('/api/music/test', 'POST', { target });
+    if (!r?.ok) throw new Error(r?.error || '测试失败');
+    const s = r.song || {};
+    const a = r.audio || {};
+    const lines = [
+      `🎵 [${s.platformName || s.platform}] 《${s.title}》 - ${s.artists}${s.album ? `（专辑：${s.album}）` : ''} [${s.durationFormatted || '--'}]${s.isVip ? ' [VIP曲目]' : ' [免费曲目]'}`,
+      `🔗 链接：${s.shareUrl || '--'}`,
+      `🎧 音轨状态：${a.available ? `✅ 已生成原生试听 MP3（${Math.round((a.bytes || 0) / 1024)}KB，从 ${a.startSec || 0}s 截取 ${a.clipSec || 0}s${a.isTrialClip ? ' · 官方试听段' : ''}）` : `⚠️ 无可播音轨（${a.status}）`}`,
+      `📝 双语歌词：${r.lyricsPreview?.length ? `已获取（含翻译：${r.hasTranslation ? '是' : '否'}）` : '纯音乐或暂无歌词'} ｜ 热评：${r.hotCommentsCount || 0} 条`,
+      ...(r.lyricsPreview?.length ? ['--- 歌词前几行预览 ---', ...r.lyricsPreview] : []),
+    ];
+    if (out) out.textContent = lines.join('\n');
+  } catch (err) {
+    if (out) out.textContent = '❌ 解析失败：' + (err?.message ?? err);
+  } finally {
+    btn.disabled = false;
+  }
+});
+
 document.getElementById('section-social-v2')?.addEventListener('change', (ev) => {
-  if (ev.target?.closest?.('#v2FeatureHub, #v2GroupProactivePage')) return;
+  if (ev.target?.closest?.('#v2FeatureHub, #v2GroupProactivePage, #v2OwnerProactivePage, #v2MusicConfigPage')) return;
   if (ev.target?.type === 'checkbox') renderV2FeatureHub();
 });
 
@@ -1530,6 +2245,10 @@ document.getElementById('section-social-v2')?.addEventListener('change', (ev) =>
 function setV2MainTab(targetTab) {
   const gpPage = document.getElementById('v2GroupProactivePage');
   if (gpPage && !gpPage.hidden) closeProactiveGroups(false);
+  const opPage = document.getElementById('v2OwnerProactivePage');
+  if (opPage && !opPage.hidden) closeOwnerProactivePage(false);
+  const mcPage = document.getElementById('v2MusicConfigPage');
+  if (mcPage && !mcPage.hidden) closeMusicConfigPage(false);
   document.querySelectorAll('#v2MainTabs [data-v2-main-tab]').forEach((b) => {
     const active = b.dataset.v2MainTab === targetTab;
     b.classList.toggle('is-active', active);
@@ -2346,3 +3065,89 @@ document.getElementById('v2FcClearBtn')?.addEventListener('click', async () => {
 });
 void loadFactCheckConfig();
 void refreshFactCheckRecords();
+
+// ── 一键回复速度档位（⚡ 极速秒回 / 💬 轻快自然 / 🐢 拟真慢打）──────────────────
+const V2_REPLY_SPEED_PRESETS = {
+  instant: {
+    label: '⚡ 极速秒回',
+    summary: '私聊合并 0.5s / 群聊 0.8s · 条间 0.35~0.75s · 0 长停顿 · 首条即返',
+    wake: { messageMergeWaitMs: 800, privateMessageMergeWaitMs: 500 },
+    send: {
+      burstIntervalMinMs: 350,
+      burstIntervalMaxMs: 750,
+      longGapProbability: 0,
+      gapBaseMs: 300,
+      gapPerCharMs: 10,
+      stickerGapMs: 200,
+      fastReturnAfterFirst: true,
+    },
+  },
+  snappy: {
+    label: '💬 轻快自然',
+    summary: '私聊合并 0.6s / 群聊 1.2s · 条间 0.4~0.9s · 0 长停顿 · 首条即返',
+    wake: { messageMergeWaitMs: 1200, privateMessageMergeWaitMs: 600 },
+    send: {
+      burstIntervalMinMs: 400,
+      burstIntervalMaxMs: 900,
+      longGapProbability: 0,
+      gapBaseMs: 380,
+      gapPerCharMs: 12,
+      stickerGapMs: 240,
+      fastReturnAfterFirst: true,
+    },
+  },
+  realistic: {
+    label: '🐢 拟真慢打',
+    summary: '合并 2.0s · 条间 1.0~2.8s · 15% 长停顿 · 全发完返回',
+    wake: { messageMergeWaitMs: 2000, privateMessageMergeWaitMs: 1500 },
+    send: {
+      burstIntervalMinMs: 1000,
+      burstIntervalMaxMs: 2800,
+      longGapProbability: 0.15,
+      gapBaseMs: 800,
+      gapPerCharMs: 20,
+      stickerGapMs: 800,
+      fastReturnAfterFirst: false,
+    },
+  },
+};
+
+function syncV2ReplySpeedPills(wakeCfg = {}, sendCfg = {}) {
+  const longProb = Number(sendCfg.longGapProbability ?? 0);
+  const maxGap = Number(sendCfg.burstIntervalMaxMs ?? 750);
+  const mergeWait = Number(wakeCfg.messageMergeWaitMs ?? 2000);
+  let activeKey = '';
+  if (longProb <= 0.01 && maxGap <= 780 && mergeWait <= 900) activeKey = 'instant';
+  else if (longProb <= 0.01 && maxGap <= 1000) activeKey = 'snappy';
+  else if (longProb >= 0.1 || maxGap >= 2000) activeKey = 'realistic';
+  document.querySelectorAll('[data-v2-speed-preset]').forEach((btn) => {
+    const on = btn.dataset.v2SpeedPreset === activeKey;
+    btn.classList.toggle('is-active', on);
+    btn.setAttribute('aria-pressed', String(on));
+  });
+  const noteEl = document.getElementById('v2ReplySpeedNote');
+  if (noteEl && activeKey && V2_REPLY_SPEED_PRESETS[activeKey]) {
+    noteEl.textContent = `当前生效：${V2_REPLY_SPEED_PRESETS[activeKey].summary}`;
+  }
+}
+
+document.getElementById('v2ReplySpeedBar')?.addEventListener('click', async (ev) => {
+  const btn = ev.target?.closest?.('[data-v2-speed-preset]');
+  if (!btn) return;
+  const preset = V2_REPLY_SPEED_PRESETS[btn.dataset.v2SpeedPreset];
+  if (!preset) return;
+  btn.disabled = true;
+  try {
+    const r = await api('/api/socialV2/config', 'POST', {
+      wake: preset.wake,
+      send: preset.send,
+    });
+    if (!r?.ok) throw new Error(r?.error || '保存失败');
+    await loadV2Config();
+    showConsoleToast(`✅ 已切换至「${preset.label}」：${preset.summary}`);
+  } catch (err) {
+    showConsoleToast('❌ 切换速度档位失败：' + (err?.message ?? err));
+  } finally {
+    btn.disabled = false;
+  }
+});

@@ -13,6 +13,7 @@ import os from 'node:os';
 import path from 'node:path';
 import crypto from 'node:crypto';
 import { spawn } from 'node:child_process';
+import { resolveNodeRuntimeExecutable } from './runtime-paths.js';
 
 export function resolveCodexBinary(configuredPath = '', envOverrides = {}) {
   const explicit = String(configuredPath || envOverrides.codexBin || process.env.CODEX_BIN || '').trim();
@@ -198,8 +199,12 @@ export async function generateImageWithCodex({
     };
 
     if (/\.(mjs|cjs|js)$/i.test(bin)) {
-      spawnCmd = process.execPath;
+      const nodeRuntime = resolveNodeRuntimeExecutable();
+      spawnCmd = nodeRuntime.command;
       spawnArgs = [bin, ...args];
+      if (nodeRuntime.needsElectronRunAsNode) {
+        spawnOpts.env = { ...process.env, ...nodeRuntime.env };
+      }
     } else if (/\.cmd$/i.test(bin) && process.platform === 'win32') {
       // 安全包装 Windows .cmd，严禁使用 shell: true 以杜绝 DEP0190 与元字符拼接风险
       const q = (s) => `"${String(s).replace(/"/g, '""')}"`;

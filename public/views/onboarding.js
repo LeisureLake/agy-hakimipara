@@ -290,6 +290,7 @@ async function loadOnboardingConfig() {
         const cliRow = document.getElementById('obCliPathRow');
         if (cliRow) cliRow.hidden = bMode !== 'agy-cli';
         document.getElementById('obAgyBinInput').value = r.agy.binaryPath || '';
+        renderBotAgyHomePanel(r.agy);
         renderAgyEngineBadge(r.agy);
       }
     }
@@ -736,13 +737,53 @@ document.getElementById('obStatusTestBtn')?.addEventListener('click', async func
   }
 });
 
+function renderBotAgyHomePanel(agyInfo) {
+  if (!agyInfo) return;
+  const chk = document.getElementById('obBotAgyHomeEnabled');
+  const box = document.getElementById('obBotAgyHomeBox');
+  const inp = document.getElementById('obBotAgyHomeInput');
+  const credEl = document.getElementById('obBotAgyHomeCredStatus');
+  const cmdEl = document.getElementById('obBotAgyHomeLoginCmd');
+  const enabled = Boolean(agyInfo.botAgyHomeEnabled ?? agyInfo.botAgyHome);
+  if (chk) chk.checked = enabled;
+  if (box) box.hidden = !enabled;
+  if (inp) {
+    if (agyInfo.botAgyHomePath !== undefined) {
+      inp.value = agyInfo.botAgyHomePath || '';
+    }
+    if (agyInfo.botAgyHomeDefault) {
+      inp.placeholder = `留空默认使用：${agyInfo.botAgyHomeDefault}`;
+    }
+  }
+  const st = agyInfo.botAgyHomeStatus || {};
+  if (cmdEl && st.loginCommand) {
+    cmdEl.textContent = st.loginCommand;
+  }
+  if (credEl) {
+    const syncTime = st.lastSyncedAt
+      ? ` · 上次同步 ${new Date(st.lastSyncedAt).toLocaleTimeString('zh-CN', { hour12: false })}`
+      : '';
+    if (st.hasCredentials) {
+      credEl.textContent = `✅ 隔离目录登录凭据已就绪（共 ${st.credentialFilesCount || 1} 项认证文件，已自动剥离第三方 MCP 插件与 hooks.json${syncTime}）`;
+      credEl.className = 'meta ok';
+    } else if (st.desktopHasCredentials) {
+      credEl.textContent = '💡 检测到桌面端已有登录态，保存开启时会自动同步（或点击下方「🔄 同步桌面端登录凭据」一键复用）';
+      credEl.className = 'meta';
+    } else {
+      credEl.textContent = '⚠️ 隔离目录与桌面主目录均未检测到 CLI 登录凭据；请点击下方「🔑 终端引导隔离登录」或复制命令完成一次 agy login';
+      credEl.className = 'meta err';
+    }
+  }
+}
+
 function renderAgyEngineBadge(agyInfo) {
   const statusEl = document.getElementById('obAgyBinStatus');
   if (!statusEl || !agyInfo) return;
   const mode = agyInfo.backendMode || 'auto';
+  const isoSuffix = (agyInfo.botAgyHomeEnabled || agyInfo.botAgyHome) ? ' · 🛡️ CLI 独立目录已隔离' : '';
   if (mode === 'client-ls' || (mode === 'auto' && agyInfo.clientLsConnected)) {
     if (agyInfo.clientLsConnected) {
-      statusEl.textContent = `✅ 客户端内置引擎已就绪 (${agyInfo.clientLsAddress || '本地连接'}) · 无需安装 CLI`;
+      statusEl.textContent = `✅ 客户端内置引擎已就绪 (${agyInfo.clientLsAddress || '本地连接'}) · 无需安装 CLI${isoSuffix}`;
       statusEl.className = 'meta ok';
     } else {
       statusEl.textContent = '⚠️ 未检测到运行中的反重力客户端窗口，请保持客户端开启';
@@ -752,7 +793,7 @@ function renderAgyEngineBadge(agyInfo) {
     return;
   }
   statusEl.textContent = agyInfo.binaryExists
-    ? `✅ agy CLI 已就绪 (${agyInfo.resolvedBinaryPath || agyInfo.binaryPath})`
+    ? `✅ agy CLI 已就绪 (${agyInfo.resolvedBinaryPath || agyInfo.binaryPath})${isoSuffix}`
     : `⚠️ 未检测到 agy CLI（推荐切换为「使用客户端内置引擎 · 免装 CLI」）`;
   statusEl.className = agyInfo.binaryExists ? 'meta ok' : 'meta err';
   renderObAgyChecklistItem(agyInfo);
@@ -767,16 +808,35 @@ document.getElementById('obAgyBackendMode').addEventListener('change', function 
   }
 });
 
+document.getElementById('obBotAgyHomeEnabled')?.addEventListener('change', function () {
+  const box = document.getElementById('obBotAgyHomeBox');
+  if (box) {
+    box.hidden = !this.checked;
+    if (this.checked && typeof window.animateSubPanel === 'function') window.animateSubPanel(box);
+  }
+});
+
 document.getElementById('obSaveAgyBinBtn').addEventListener('click', async function () {
   this.disabled = true;
   const statusEl = document.getElementById('obAgyBinStatus');
   try {
     const backendMode = document.getElementById('obAgyBackendMode').value;
     const binaryPath = document.getElementById('obAgyBinInput').value.trim();
-    const r = await api('/api/agy/config', 'POST', { backendMode, binaryPath });
+    const botAgyHomeEnabled = Boolean(document.getElementById('obBotAgyHomeEnabled')?.checked);
+    const botAgyHomePath = document.getElementById('obBotAgyHomeInput')?.value?.trim() || '';
+    const r = await api('/api/agy/config', 'POST', {
+      backendMode,
+      binaryPath,
+      botAgyHomeEnabled,
+      botAgyHomePath,
+    });
     if (r.ok) {
+      renderBotAgyHomePanel(r);
       renderAgyEngineBadge(r);
-      showConsoleToast('✅ AI 推理引擎设置已保存生效');
+      const syncTip = r.credentialSync?.hasCredentials
+        ? `（已自动复用桌面端 ${r.credentialSync.syncedCount || 1} 项登录凭据）`
+        : '';
+      showConsoleToast(`✅ AI 推理引擎设置已保存生效${syncTip}`);
       await loadOnboardingConfig();
       await refresh();
     } else {
@@ -791,13 +851,95 @@ document.getElementById('obSaveAgyBinBtn').addEventListener('click', async funct
   }
 });
 
+document.getElementById('obSyncBotHomeCredsBtn')?.addEventListener('click', async function () {
+  this.disabled = true;
+  const credEl = document.getElementById('obBotAgyHomeCredStatus');
+  if (credEl) {
+    credEl.textContent = '正在从桌面主目录安全同步登录凭据（自动剔除第三方 MCP 与钩子）…';
+    credEl.className = 'meta';
+  }
+  try {
+    const botAgyHomePath = document.getElementById('obBotAgyHomeInput')?.value?.trim() || '';
+    const r = await api('/api/agy/bot-home/sync', 'POST', { botAgyHomePath });
+    if (r?.ok) {
+      renderBotAgyHomePanel({ botAgyHomeEnabled: true, botAgyHomePath, botAgyHomeStatus: r.botAgyHomeStatus });
+      if (r.hasCredentials) {
+        showConsoleToast(`✅ 已同步 ${r.syncedCount || 1} 项登录凭据至独立隔离目录`);
+      } else {
+        showConsoleToast('⚠️ 桌面主目录暂未检测到 CLI 凭据文件，请使用右侧终端引导登录');
+      }
+    } else if (credEl) {
+      credEl.textContent = '❌ ' + (r?.error || '同步凭据失败');
+      credEl.className = 'meta err';
+    }
+  } catch (err) {
+    if (credEl) {
+      credEl.textContent = '❌ ' + (err?.message ?? err);
+      credEl.className = 'meta err';
+    }
+  } finally {
+    this.disabled = false;
+  }
+});
+
+document.getElementById('obLaunchBotHomeLoginBtn')?.addEventListener('click', async function () {
+  this.disabled = true;
+  try {
+    const botAgyHomePath = document.getElementById('obBotAgyHomeInput')?.value?.trim() || '';
+    const r = await api('/api/agy/bot-home/login', 'POST', { botAgyHomePath });
+    if (r?.loginCommand) {
+      const cmdEl = document.getElementById('obBotAgyHomeLoginCmd');
+      if (cmdEl) cmdEl.textContent = r.loginCommand;
+    }
+    if (r?.ok && r.launched) {
+      showConsoleToast('🔑 已拉起独立隔离终端窗口，请在终端中完成 agy login 后回到此处查看状态');
+    } else if (r?.ok && r.fallbackCopy) {
+      await copyTextWithFallback(r.loginCommand || '');
+      showConsoleToast('📋 当前系统无桌面终端窗口，已为你复制隔离目录登录命令');
+    } else {
+      showConsoleToast('❌ ' + (r?.error || '无法启动终端登录，请直接复制下方命令执行'));
+    }
+  } catch (err) {
+    showConsoleToast('❌ ' + (err?.message ?? err));
+  } finally {
+    this.disabled = false;
+  }
+});
+
+document.getElementById('obCopyBotHomeLoginCmdBtn')?.addEventListener('click', async () => {
+  const cmdEl = document.getElementById('obBotAgyHomeLoginCmd');
+  const txt = cmdEl?.textContent || '';
+  if (await copyTextWithFallback(txt)) {
+    showConsoleToast('📋 已复制隔离目录 agy login 命令');
+  } else {
+    selectElementText(cmdEl);
+    showConsoleToast('已选中命令文本，请按 Ctrl+C 复制');
+  }
+});
+
+function normalizeWhitelistDraftToken(raw) {
+  const s = String(raw || '').trim();
+  if (!s) return '';
+  if (/^\d+$/.test(s)) {
+    const n = Number(s);
+    return Number.isSafeInteger(n) && n > 0 ? String(n) : '';
+  }
+  const m = /^(qq|wechat):(?:(group|private):)?(\d+)$/i.exec(s);
+  if (!m) return '';
+  const n = Number(m[3]);
+  if (!Number.isSafeInteger(n) || n <= 0) return '';
+  const plat = m[1].toLowerCase();
+  const kind = m[2] ? m[2].toLowerCase() : '';
+  return kind ? `${plat}:${kind}:${n}` : `${plat}:${n}`;
+}
+
 function parseCsvIdSet(inputId) {
-  return new Set(
-    String(document.getElementById(inputId).value || '')
-      .split(/[,，\s]+/)
-      .map((s) => s.trim())
-      .filter((s) => /^\d+$/.test(s))
-  );
+  const out = new Set();
+  for (const part of String(document.getElementById(inputId)?.value || '').split(/[,，\s]+/)) {
+    const norm = normalizeWhitelistDraftToken(part);
+    if (norm) out.add(norm);
+  }
+  return out;
 }
 
 function writeCsvIdSet(inputId, idSet) {
@@ -815,7 +957,9 @@ function evaluateObQuotaRisk() {
   const ids = [...parseCsvIdSet('obAllowGroups')];
   const bigGroups = [];
   for (const gid of ids) {
-    const meta = obLoadedGroupsMeta.get(gid);
+    const m = /^(qq|wechat):(?:group:)?(\d+)$/i.exec(gid);
+    const lookupKey = m ? `${m[1].toLowerCase()}:${m[2]}` : `qq:${gid}`;
+    const meta = obLoadedGroupsMeta.get(lookupKey) || obLoadedGroupsMeta.get(gid);
     if (meta && meta.member_count >= 80) {
       bigGroups.push(`${meta.group_name || gid} (${meta.member_count}人)`);
     }

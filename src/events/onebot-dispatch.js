@@ -27,6 +27,7 @@ export function attachOneBotEventDispatch(bot, ctx) {
     getSelfUserId,
     setSelfUserId,
     setSelfIdentity,
+    onOnebotConnected,
     log,
   } = ctx;
 
@@ -146,6 +147,7 @@ export function attachOneBotEventDispatch(bot, ctx) {
       : `${bot.url || cfg.onebot.wsUrl}`;
     log?.(`✅ OneBot 机器人已连接：${modeDesc}`);
     void pollOnebotStatus?.();
+    onOnebotConnected?.();
     bot.getLoginInfo({ timeoutMs: 6000 })
       .then((login) => {
         if (Number(bot?._connectionEpoch ?? 0) !== openEpoch) return;

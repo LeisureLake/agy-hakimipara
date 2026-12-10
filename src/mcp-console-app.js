@@ -23,7 +23,7 @@ import { fileURLToPath, pathToFileURL } from 'node:url';
 import { McpServer, ResourceTemplate } from '@modelcontextprotocol/sdk/server/mcp.js';
 import { StdioServerTransport } from '@modelcontextprotocol/sdk/server/stdio.js';
 import { z } from 'zod';
-import { CODE_ROOT, ensureRuntimeInitialized, resolveDataDir } from './runtime-paths.js';
+import { CODE_ROOT, ensureRuntimeInitialized, resolveDataDir, resolveNodeRuntimeExecutable } from './runtime-paths.js';
 
 const require = createRequire(import.meta.url);
 export const CONSOLE_APP_URI = 'ui://qq-cat/console.html';
@@ -97,10 +97,12 @@ export async function ensureBridgeRunning() {
     try {
       const curDir = resolveDataDir();
       const bridgeScript = path.join(CODE_ROOT, 'src', 'bridge.js');
-      const child = spawn(process.execPath, [bridgeScript], {
+      const nodeRuntime = resolveNodeRuntimeExecutable();
+      const child = spawn(nodeRuntime.command, [bridgeScript], {
         cwd: curDir,
         env: {
           ...process.env,
+          ...nodeRuntime.env,
           QQ_CAT_DATA_DIR: curDir,
         },
         detached: true,
@@ -288,7 +290,7 @@ export function buildMcpConsoleHtml() {
         toolName: 'qq_cat_get_console_html',
         args: {},
         resolve: function (res) {
-          if (!res || res.ok === false || typeof res.html !== 'string' || res.html.indexOf('<!DOCTYPE html>') === -1) {
+          if (!res || res.ok === false || typeof res.html !== 'string' || !/<!doctype\s+html>/i.test(res.html)) {
             reject(new Error((res && res.error) || '未获取到新版控制台 HTML'));
             return;
           }
