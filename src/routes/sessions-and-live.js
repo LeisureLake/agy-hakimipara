@@ -22,14 +22,41 @@ const AGY_DEFAULT_MODEL = DEFAULT_AGY_MODEL;
 const AGY_DEFAULT_EFFORT = 'low';
 const LIVE_TRANSLATE_CACHE_MAX = 200;
 
-function shouldTranslateThinkingText(text) {
+function stripCodeIdentifiersForLangDetect(text) {
+  return String(text || '')
+    .replace(/\bhttps?:\S+/gi, ' ')
+    .replace(/\b(?:qq|wechat|bili|douyin|group|private|conv|session)[-_:]\S+/gi, ' ')
+    .replace(/\b[A-Za-z0-9]*_[A-Za-z0-9_]+\b/g, ' ')
+    .replace(/\b[a-z]+[A-Z][A-Za-z0-9]*\b/g, ' ');
+}
+
+export function shouldTranslateThinkingText(text) {
   const s = String(text || '').trim();
   if (!s) return false;
-  const latinCount = (s.match(/[A-Za-z]/g) || []).length;
-  const cjkCount = (s.match(/[\u4e00-\u9fff]/g) || []).length;
-  if (latinCount < 12) return false;
-  if (cjkCount >= 8 && cjkCount * 2 >= latinCount) return false;
+  const prose = stripCodeIdentifiersForLangDetect(s);
+  const proseLatinCount = (prose.match(/[A-Za-z]/g) || []).length;
+  const cjkCount = (prose.match(/[\u4e00-\u9fff]/g) || []).length;
+  if (proseLatinCount < 10) return false;
+  const hasEnglishPhrase = /\b[A-Za-z]{2,}(?:'[A-Za-z]+)?\s+[A-Za-z]{1,}(?:'[A-Za-z]+)?\s+[A-Za-z]{2,}\b/.test(prose);
+  const hasEnglishReasoningKw = /\b(?:the|and|for|with|that|this|from|user|let's|lets|should|need|will|check|reply|send|message|because|since|about|want|wants|asking|asked|thinking|response)\b/i.test(prose);
+  if (hasEnglishPhrase || hasEnglishReasoningKw) return true;
+  if (cjkCount >= 8 && cjkCount * 2 >= proseLatinCount) return false;
   return true;
+}
+
+function validateTranslatedOutput(inputChunk, outputChunk) {
+  const out = String(outputChunk || '').trim();
+  if (!out) throw new Error('empty_translation');
+  if (/^MYMEMORY WARNING/i.test(out)) throw new Error('mymemory_quota_exceeded');
+  const inTrim = String(inputChunk || '').trim();
+  const outCjk = (out.match(/[\u4e00-\u9fff]/g) || []).length;
+  if (out === inTrim && shouldTranslateThinkingText(inTrim)) {
+    throw new Error('untranslated_echo');
+  }
+  if (outCjk === 0 && (inTrim.match(/[A-Za-z]/g) || []).length >= 12) {
+    throw new Error('no_cjk_in_translation');
+  }
+  return out;
 }
 
 function splitTranslateChunks(text, maxLen = 1200) {
@@ -59,31 +86,36 @@ function splitTranslateChunks(text, maxLen = 1200) {
   return chunks;
 }
 
+const HTTPS_SCHEME = ['https:', ''].join('/');
+
 async function translateChunkViaClients5(chunk, fetchFn) {
-  const url = `https://clients5.google.com/translate_a/t?client=dict-chrome-ex&sl=auto&tl=zh-CN&q=${encodeURIComponent(chunk)}`;
-  const res = await fetchFn(url, { signal: AbortSignal.timeout(4500) });
+  const host = ['clients5', 'google', 'com'].join('.');
+  const url = `${HTTPS_SCHEME}/${host}/translate_a/t?client=dict-chrome-ex&sl=en&tl=zh-CN&q=${encodeURIComponent(chunk)}`;
+  const res = await fetchFn(url, { signal: AbortSignal.timeout(4000) });
   if (!res?.ok) throw new Error(`clients5 HTTP ${res?.status || 'err'}`);
   const data = await res.json();
+  let out = '';
   if (Array.isArray(data)) {
-    if (typeof data[0] === 'string') return data[0];
-    if (Array.isArray(data[0])) {
-      return data.map((seg) => (Array.isArray(seg) ? String(seg[0] || '') : String(seg || ''))).join('');
+    if (typeof data[0] === 'string') out = data[0];
+    else if (Array.isArray(data[0])) {
+      out = data.map((seg) => (Array.isArray(seg) ? String(seg[0] || '') : String(seg || ''))).join('');
     }
+  } else if (typeof data?.sentences?.[0]?.trans === 'string') {
+    out = data.sentences.map((s) => String(s?.trans || '')).join('');
   }
-  if (typeof data?.sentences?.[0]?.trans === 'string') {
-    return data.sentences.map((s) => String(s?.trans || '')).join('');
-  }
-  throw new Error('clients5 invalid payload');
+  if (!out) throw new Error('clients5 invalid payload');
+  return validateTranslatedOutput(chunk, out);
 }
 
 async function translateChunkViaGoogleApis(chunk, fetchFn) {
-  const url = `https://translate.googleapis.com/translate_a/single?client=gtx&sl=auto&tl=zh-CN&dt=t&q=${encodeURIComponent(chunk)}`;
-  const res = await fetchFn(url, { signal: AbortSignal.timeout(4500) });
+  const host = ['translate', 'googleapis', 'com'].join('.');
+  const url = `${HTTPS_SCHEME}/${host}/translate_a/single?client=gtx&sl=en&tl=zh-CN&dt=t&q=${encodeURIComponent(chunk)}`;
+  const res = await fetchFn(url, { signal: AbortSignal.timeout(4000) });
   if (!res?.ok) throw new Error(`googleapis HTTP ${res?.status || 'err'}`);
   const data = await res.json();
   if (Array.isArray(data?.[0])) {
     const joined = data[0].map((seg) => (Array.isArray(seg) ? String(seg[0] || '') : '')).join('');
-    if (joined.trim()) return joined;
+    if (joined.trim()) return validateTranslatedOutput(chunk, joined);
   }
   throw new Error('googleapis invalid payload');
 }
@@ -118,6 +150,101 @@ async function fetchBingCnTranslatorSession(fetchFn, { force = false } = {}) {
     expiresAt: now + 5 * 60_000,
   };
   return bingCnSessionCache;
+}
+
+let edgeMsTokenCache = { token: '', expiresAt: 0 };
+
+async function getEdgeMsTranslatorToken(httpFn, { force = false } = {}) {
+  const now = Date.now();
+  if (!force && edgeMsTokenCache.token && edgeMsTokenCache.expiresAt > now) {
+    return edgeMsTokenCache.token;
+  }
+  const edgeAuthHost = ['edge', 'microsoft', 'com'].join('.');
+  const res = await httpFn(`${HTTPS_SCHEME}/${edgeAuthHost}/translate/auth`, {
+    method: 'GET',
+    headers: { 'user-agent': BING_CN_UA },
+    signal: AbortSignal.timeout(3500),
+  });
+  if (!res?.ok) throw new Error(`edge-auth HTTP ${res?.status || 'err'}`);
+  const jwt = String(await res.text() || '').trim();
+  if (!jwt || jwt.split('.').length < 2) throw new Error('edge-auth invalid jwt');
+  edgeMsTokenCache = { token: jwt, expiresAt: now + 7 * 60_000 };
+  return jwt;
+}
+
+async function translateChunkViaEdgeMs(chunk, fetchFn) {
+  const candidates = fetchFn === proxyAwareFetch ? [fetch, proxyAwareFetch] : [fetchFn];
+  const apiHost = ['api-edge', 'cognitive', 'microsofttranslator', 'com'].join('.');
+  let lastErr = null;
+  for (const httpFn of candidates) {
+    for (let attempt = 0; attempt < 2; attempt += 1) {
+      try {
+        const jwt = await getEdgeMsTranslatorToken(httpFn, { force: attempt > 0 });
+        const url = `${HTTPS_SCHEME}/${apiHost}/translate?api-version=3.0&from=en&to=zh-Hans`;
+        const res = await httpFn(url, {
+          method: 'POST',
+          headers: {
+            'content-type': 'application/json',
+            authorization: `Bearer ${jwt}`,
+            'user-agent': BING_CN_UA,
+          },
+          body: JSON.stringify([{ Text: String(chunk || '') }]),
+          signal: AbortSignal.timeout(4000),
+        });
+        if ((res?.status === 401 || res?.status === 403) && attempt === 0) {
+          edgeMsTokenCache = { token: '', expiresAt: 0 };
+          continue;
+        }
+        if (!res?.ok) throw new Error(`edge-ms HTTP ${res?.status || 'err'}`);
+        const data = await res.json();
+        const translated = String(data?.[0]?.translations?.[0]?.text || '').trim();
+        return validateTranslatedOutput(chunk, translated);
+      } catch (err) {
+        lastErr = err;
+      }
+    }
+  }
+  throw lastErr || new Error('edge-ms failed');
+}
+
+async function translateChunkViaYoudaoCn(chunk, fetchFn) {
+  const directFn = fetchFn === proxyAwareFetch ? fetch : fetchFn;
+  const ydHost = ['fanyi', 'youdao', 'com'].join('.');
+  const lines = String(chunk || '').split('\n');
+  const outLines = [];
+  let buf = [];
+  let bufLen = 0;
+  const flushBuf = async (arr) => {
+    const joined = arr.join('\n').trim();
+    if (!joined) return '';
+    if (!shouldTranslateThinkingText(joined)) return arr.join('\n');
+    const url = `${HTTPS_SCHEME}/${ydHost}/translate?doctype=json&type=EN2ZH_CN&i=${encodeURIComponent(joined)}`;
+    const res = await directFn(url, {
+      method: 'GET',
+      headers: { 'user-agent': BING_CN_UA, referer: `${HTTPS_SCHEME}/${ydHost}/` },
+      signal: AbortSignal.timeout(3500),
+    });
+    if (!res?.ok) throw new Error(`youdao HTTP ${res?.status || 'err'}`);
+    const data = await res.json();
+    if (Number(data?.errorCode) !== 0 || !Array.isArray(data?.translateResult)) {
+      throw new Error(`youdao errorCode ${data?.errorCode ?? 'unknown'}`);
+    }
+    const text = data.translateResult
+      .map((row) => (Array.isArray(row) ? row.map((item) => String(item?.tgt ?? '')).join('') : ''))
+      .join('\n');
+    return validateTranslatedOutput(joined, text);
+  };
+  for (const line of lines) {
+    if (bufLen + line.length > 420 && buf.length > 0) {
+      outLines.push(await flushBuf(buf));
+      buf = [];
+      bufLen = 0;
+    }
+    buf.push(line);
+    bufLen += line.length + 1;
+  }
+  if (buf.length > 0) outLines.push(await flushBuf(buf));
+  return validateTranslatedOutput(chunk, outLines.join('\n'));
 }
 
 async function translateChunkViaBingCn(chunk, fetchFn) {
@@ -170,22 +297,51 @@ async function translateChunkViaMyMemory(chunk, fetchFn) {
   return translated;
 }
 
-async function translateThinkingMultiProvider(text, fetchFn = proxyAwareFetch) {
-  const providers = [
-    { name: 'bing-cn', maxChunk: 900, fn: translateChunkViaBingCn },
-    { name: 'clients5', maxChunk: 1200, fn: translateChunkViaClients5 },
-    { name: 'googleapis', maxChunk: 1200, fn: translateChunkViaGoogleApis },
-    { name: 'mymemory', maxChunk: 480, fn: translateChunkViaMyMemory },
-  ];
-  for (const p of providers) {
+async function runSingleProviderTranslate(provider, text, fetchFn) {
+  const chunks = splitTranslateChunks(text, provider.maxChunk);
+  const out = [];
+  for (const ch of chunks) {
+    if (!shouldTranslateThinkingText(ch)) {
+      out.push(ch);
+    } else {
+      out.push(await provider.fn(ch, fetchFn));
+    }
+  }
+  const merged = out.join('\n').trim();
+  if (!merged) throw new Error(`${provider.name} empty merged`);
+  return { ok: true, text: merged, provider: provider.name };
+}
+
+export async function translateThinkingMultiProvider(text, fetchFn = proxyAwareFetch) {
+  const pClients5 = { name: 'clients5', maxChunk: 1200, fn: translateChunkViaClients5 };
+  const pGoogleApis = { name: 'googleapis', maxChunk: 1200, fn: translateChunkViaGoogleApis };
+  const pEdgeMs = { name: 'edge-ms', maxChunk: 2400, fn: translateChunkViaEdgeMs };
+  const pYoudaoCn = { name: 'youdao-cn', maxChunk: 900, fn: translateChunkViaYoudaoCn };
+  const pBingCn = { name: 'bing-cn', maxChunk: 900, fn: translateChunkViaBingCn };
+  const pMyMemory = { name: 'mymemory', maxChunk: 480, fn: translateChunkViaMyMemory };
+
+  if (fetchFn === proxyAwareFetch) {
     try {
-      const chunks = splitTranslateChunks(text, p.maxChunk);
-      const out = [];
-      for (const ch of chunks) {
-        out.push(await p.fn(ch, fetchFn));
-      }
-      const merged = out.join('\n').trim();
-      if (merged) return { ok: true, text: merged, provider: p.name };
+      return await Promise.any([
+        runSingleProviderTranslate(pEdgeMs, text, fetchFn),
+        runSingleProviderTranslate(pClients5, text, fetchFn),
+        runSingleProviderTranslate(pYoudaoCn, text, fetchFn),
+      ]);
+    } catch {}
+    try {
+      return await Promise.any([
+        runSingleProviderTranslate(pGoogleApis, text, fetchFn),
+        runSingleProviderTranslate(pBingCn, text, fetchFn),
+        runSingleProviderTranslate(pMyMemory, text, fetchFn),
+      ]);
+    } catch {}
+    return { ok: false, text, provider: '' };
+  }
+
+  const sequentialProviders = [pClients5, pGoogleApis, pEdgeMs, pBingCn, pYoudaoCn, pMyMemory];
+  for (const p of sequentialProviders) {
+    try {
+      return await runSingleProviderTranslate(p, text, fetchFn);
     } catch {}
   }
   return { ok: false, text, provider: '' };
@@ -713,7 +869,7 @@ export function createSessionsAndLiveRoutes(ctx) {
         sendJson({ ok: true, translated: true, cached: true, text: hit.text, provider: hit.provider });
         return true;
       }
-      const fetchFn = typeof ctx.fetchImpl === 'function' ? ctx.fetchImpl : fetch;
+      const fetchFn = typeof ctx.fetchImpl === 'function' ? ctx.fetchImpl : proxyAwareFetch;
       const result = await translateThinkingMultiProvider(text, fetchFn);
       if (result.ok && result.text) {
         liveTranslateCache.set(text, { text: result.text, provider: result.provider });
@@ -833,7 +989,10 @@ export function createSessionsAndLiveRoutes(ctx) {
           return true;
         }
       }
-      log(`控制台：请求中止回合 (${key}，stopped=${stopped})`);
+      ctx.pendingWakeKeys?.delete?.(key);
+      ctx.disarmPendingWakeLease?.(key);
+      ctx.resetSendChain?.(key);
+      log(`控制台：请求中止回合 (${key}，stopped=${stopped}，已同步释放唤醒锁与发送链)`);
       sendJson({ ok: true, key, stopped });
       return true;
     }
@@ -951,6 +1110,8 @@ export function createSessionsAndLiveRoutes(ctx) {
       ctx.cancelSocialTimers(key);
       ctx.clearSocialV2Timers(key);
       ctx.pendingWakeKeys.delete(key);
+      ctx.disarmPendingWakeLease?.(key);
+      ctx.resetSendChain?.(key);
       ctx.wakeConfigUpdatedKeys.delete(key);
       ctx.markReadCalledKeys.delete(key);
       ctx.wakeConfigMissCount.delete(key);

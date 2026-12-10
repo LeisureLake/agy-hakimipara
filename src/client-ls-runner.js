@@ -21,9 +21,13 @@ import { toWellFormedString } from './md-to-plain.js';
 const DAEMON_PRODUCT_DIRS = ['antigravity', 'antigravity-ide'];
 
 let cachedEndpoint = null;
+let hasCachedEndpointResult = false;
 let cachedHomeDir = '';
 let cachedAt = 0;
+let inFlightDiscovery = null;
+let inFlightDiscoveryHome = '';
 const ENDPOINT_TTL_MS = 15_000;
+const NEGATIVE_ENDPOINT_TTL_MS = 8_000;
 
 let cachedProbedModels = null;
 let cachedDefaultModelOrAlias = null;
@@ -459,9 +463,30 @@ export async function probeClientLsAvailableModels({ force = false, fetchImpl = 
  */
 export async function discoverClientLanguageServer({ force = false, fetchImpl = fetch, homeDir = os.homedir() } = {}) {
   const now = Date.now();
-  if (!force && cachedEndpoint && cachedHomeDir === homeDir && (now - cachedAt) < ENDPOINT_TTL_MS) {
-    return cachedEndpoint;
+  if (!force && hasCachedEndpointResult && cachedHomeDir === homeDir) {
+    const ttl = cachedEndpoint ? ENDPOINT_TTL_MS : NEGATIVE_ENDPOINT_TTL_MS;
+    if ((now - cachedAt) < ttl) {
+      return cachedEndpoint;
+    }
   }
+  if (!force && inFlightDiscovery && inFlightDiscoveryHome === homeDir && fetchImpl === fetch) {
+    return inFlightDiscovery;
+  }
+  const runPromise = _discoverClientLanguageServerUncached({ fetchImpl, homeDir });
+  if (!force && fetchImpl === fetch) {
+    inFlightDiscovery = runPromise;
+    inFlightDiscoveryHome = homeDir;
+    runPromise.finally(() => {
+      if (inFlightDiscovery === runPromise) {
+        inFlightDiscovery = null;
+        inFlightDiscoveryHome = '';
+      }
+    });
+  }
+  return runPromise;
+}
+
+async function _discoverClientLanguageServerUncached({ fetchImpl = fetch, homeDir = os.homedir() } = {}) {
 
   const candidates = [];
   const seenAddresses = new Set();
@@ -524,25 +549,30 @@ export async function discoverClientLanguageServer({ force = false, fetchImpl = 
   }
 
   const verified = [];
-  for (const cand of candidates) {
-    try {
-      const wsInfo = await callClientLsRpc(
-        cand,
-        'exa.language_server_pb.LanguageServerService/GetWorkspaceInfos',
-        {},
-        2000,
-        fetchImpl
-      );
-      if (!isValidWorkspaceInfosPayload(wsInfo)) continue;
-      verified.push(cand);
-      // 若单个最新候选已通过校验且总数仅 1 个，无需继续探测老文件
-      if (candidates.length === 1) break;
-    } catch {
-      // 继续尝试下一个候选端口
+  const BATCH_SIZE = 4;
+  for (let i = 0; i < candidates.length; i += BATCH_SIZE) {
+    const batch = candidates.slice(i, i + BATCH_SIZE);
+    const batchResults = await Promise.all(batch.map(async (cand) => {
+      try {
+        const wsInfo = await callClientLsRpc(
+          cand,
+          'exa.language_server_pb.LanguageServerService/GetWorkspaceInfos',
+          {},
+          1200,
+          fetchImpl
+        );
+        return isValidWorkspaceInfosPayload(wsInfo) ? cand : null;
+      } catch {
+        return null;
+      }
+    }));
+    for (const hit of batchResults) {
+      if (hit) verified.push(hit);
     }
+    if (verified.length > 0) break;
   }
 
-  // 若存在多个存活 LS（例如同时开启了 IDE 窗口与 2.0 主应用），优先选择完整支持 ConversationService 的最新 Hub 端点
+  // 若同一高优批次内存在多个存活 LS（例如同时开启了 IDE 窗口与 2.0 主应用），优先选择完整支持 ConversationService 的最新 Hub 端点
   if (verified.length > 1) {
     for (const cand of verified) {
       try {
@@ -550,11 +580,12 @@ export async function discoverClientLanguageServer({ force = false, fetchImpl = 
           cand,
           'product.v1.ConversationService/ListConversations',
           { pageSize: 1 },
-          1500,
+          1200,
           fetchImpl
         );
         if (listRes && typeof listRes === 'object' && Array.isArray(listRes.conversations)) {
           cachedEndpoint = cand;
+          hasCachedEndpointResult = true;
           cachedHomeDir = homeDir;
           cachedAt = Date.now();
           return cand;
@@ -565,12 +596,16 @@ export async function discoverClientLanguageServer({ force = false, fetchImpl = 
 
   if (verified.length > 0) {
     cachedEndpoint = verified[0];
+    hasCachedEndpointResult = true;
     cachedHomeDir = homeDir;
     cachedAt = Date.now();
     return verified[0];
   }
 
   cachedEndpoint = null;
+  hasCachedEndpointResult = true;
+  cachedHomeDir = homeDir;
+  cachedAt = Date.now();
   return null;
 }
 

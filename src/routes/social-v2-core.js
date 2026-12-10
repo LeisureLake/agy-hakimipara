@@ -8,9 +8,13 @@ import { normalizeFactCheckConfig } from '../fact-check.js';
 import { normalizeMaxConcurrentTurns } from '../agy-client.js';
 import { resolveCodexBinary } from '../codex-imagegen.js';
 import {
+  DEFAULT_SMART_CHIME_CONFIG,
   normalizeGroupWelcomeConfig,
   normalizeLongForwardConfig,
   normalizeRepeatChainConfig,
+  normalizeSmartChimeConfig,
+  pickContextualAutoSticker,
+  shouldConvertReplyToAutoVoice,
 } from '../group-enhancements.js';
 import { truncateText } from '../md-to-plain.js';
 import { normalizeTtsConfig } from '../tts-engine.js';
@@ -138,6 +142,7 @@ export function createSocialV2CoreRoutes(ctx) {
     'kaomoji',
     'feedback',
     'context',
+    'smartChime',
   ];
 
   function clonePlainJson(val) {
@@ -162,6 +167,7 @@ export function createSocialV2CoreRoutes(ctx) {
     'affection',
     'trpg',
     'factCheck',
+    'smartChime',
   ];
 
   function isPlainObj(x) {
@@ -200,6 +206,9 @@ export function createSocialV2CoreRoutes(ctx) {
     }
     if (v2Snap.kaomoji !== undefined) {
       v2Snap.kaomoji = normalizeKaomojiConfig(v2Snap.kaomoji, DEFAULT_KAOMOJI_CONFIG);
+    }
+    if (v2Snap.smartChime !== undefined) {
+      v2Snap.smartChime = normalizeSmartChimeConfig(v2Snap.smartChime, DEFAULT_SMART_CHIME_CONFIG);
     }
     if (isPlainObj(v2Snap.wake)) {
       delete v2Snap.wake.sessionHintOverrides;
@@ -757,6 +766,9 @@ export function createSocialV2CoreRoutes(ctx) {
       if (isPlainObj(body.silenceJudge)) {
         merged.silenceJudge = ctx.silenceJudge.updateConfig({ ...(current.silenceJudge ?? {}), ...body.silenceJudge });
       }
+      if (isPlainObj(body.smartChime)) {
+        merged.smartChime = normalizeSmartChimeConfig(body.smartChime, current.smartChime);
+      }
       if (merged.enabled !== undefined) merged.enabled = merged.enabled === true;
       if (merged.provideRecommendations !== undefined) merged.provideRecommendations = merged.provideRecommendations === true;
       if (merged.agentPreset !== undefined) merged.agentPreset = String(merged.agentPreset ?? '');
@@ -1066,6 +1078,11 @@ export function createSocialV2CoreRoutes(ctx) {
             restoredV2.kaomoji = normalizeKaomojiConfig(
               snapVal,
               isPlainObj(restoredV2.kaomoji) ? restoredV2.kaomoji : DEFAULT_KAOMOJI_CONFIG,
+            );
+          } else if (k === 'smartChime') {
+            restoredV2.smartChime = normalizeSmartChimeConfig(
+              snapVal,
+              isPlainObj(restoredV2.smartChime) ? restoredV2.smartChime : DEFAULT_SMART_CHIME_CONFIG,
             );
           } else if (isPlainObj(snapVal) && isPlainObj(restoredV2[k])) {
             restoredV2[k] = { ...restoredV2[k], ...snapVal };
@@ -2384,21 +2401,50 @@ export function createSocialV2CoreRoutes(ctx) {
         let stickerSkippedByProbability = false;
         let stickerGateProb = 1;
         let shouldSendSticker = false;
-        const optStickerId = typeof body.stickerId === 'string' ? body.stickerId.trim() : '';
-        if (optStickerId && ctx.cfg.socialV2?.sticker?.enabled !== false && ctx.v2ToolEnabled('sendSticker')) {
+        let autoStickerPicked = false;
+        const rawOptStickerId = typeof body.stickerId === 'string' ? body.stickerId.trim() : '';
+        let effectiveStickerId = rawOptStickerId;
+        if (effectiveStickerId && ctx.cfg.socialV2?.sticker?.enabled !== false && ctx.v2ToolEnabled('sendSticker')) {
           const stickerGate = evaluateStickerTurnGate(st, ctx.cfg.socialV2?.sticker?.sendProbability);
           stickerGateProb = stickerGate.probability;
           if (!stickerGate.allowed) {
             stickerSkippedByProbability = true;
-            ctx.log(`[sticker] ${key} qq_send_message 附带表情 ${optStickerId} 未命中发送概率 (${Math.round(stickerGate.probability * 100)}%)，已按硬门控略过`);
+            ctx.log(`[sticker] ${key} qq_send_message 附带表情 ${effectiveStickerId} 未命中发送概率 (${Math.round(stickerGate.probability * 100)}%)，已按硬门控略过`);
           } else {
             shouldSendSticker = true;
           }
+        } else if (
+          !effectiveStickerId
+          && isPlainObj(ctx.cfg.socialV2?.smartChime)
+          && ctx.cfg.socialV2?.sticker?.enabled !== false
+          && ctx.v2ToolEnabled('sendSticker')
+        ) {
+          const visibleStickers = typeof ctx.getVisibleStickerEntries === 'function'
+            ? ctx.getVisibleStickerEntries(ctx.stickerEntries, key)
+            : filterStickerEntries(ctx.stickerEntries, { includeBuiltin: ctx.cfg.socialV2?.sticker?.includeBuiltinStickers !== false, currentKey: key });
+          const pickedSticker = pickContextualAutoSticker({
+            kind,
+            config: ctx.cfg.socialV2.smartChime,
+            stickerEntries: visibleStickers,
+            replyText: messages.join(' '),
+            recentMessages: st.recentMessages,
+            lastStickerId: st.lastAutoStickerId || '',
+          });
+          if (pickedSticker?.id) {
+            const stickerGate = evaluateStickerTurnGate(st, ctx.cfg.socialV2?.sticker?.sendProbability);
+            stickerGateProb = stickerGate.probability;
+            if (stickerGate.allowed) {
+              effectiveStickerId = String(pickedSticker.id);
+              st.lastAutoStickerId = effectiveStickerId;
+              shouldSendSticker = true;
+              autoStickerPicked = true;
+            }
+          }
         }
-        const sendAndRecordTrailingSticker = async () => {
+        const sendAndRecordTrailingSticker = async (inlineOnChain = false) => {
           if (stickerDelayMs > 0) await new Promise((r) => setTimeout(r, stickerDelayMs));
-          const sRes = await ctx.sendStickerV2(key, optStickerId, {});
-          const entry = sRes.entry || { id: optStickerId };
+          const sRes = await ctx.sendStickerV2(key, effectiveStickerId, inlineOnChain ? { inlineOnCurrentChain: true, customDelayMs: 0 } : {});
+          const entry = sRes.entry || { id: effectiveStickerId };
           const sLabel = entry?.desc || entry?.localNote || '表情包';
           st.recentMessages.push({
             messageId: sRes.messageId ? String(sRes.messageId) : null,
@@ -2413,7 +2459,7 @@ export function createSocialV2CoreRoutes(ctx) {
             hasMedia: false,
             forwardIds: [],
             hasForward: false,
-            sticker: { id: entry?.id || optStickerId, desc: entry?.desc || '', localNote: entry?.localNote || '' },
+            sticker: { id: entry?.id || effectiveStickerId, desc: entry?.desc || '', localNote: entry?.localNote || '' },
             time: Date.now(),
           });
           const rLim = Number(ctx.cfg.socialV2?.context?.recentLimit) || 100;
@@ -2421,40 +2467,70 @@ export function createSocialV2CoreRoutes(ctx) {
           ctx.saveSocialV2State();
           return entry;
         };
-        const sentMessages = await ctx.sendMessagesV2(key, messages, delays, actualReplyToMessageId, atUserId, {
-          returnAfterFirst: useFastReturn,
-          onTailBubbleSent: (msg, msgIdStr) => {
-            const single = [msg];
-            single.messageIds = [msgIdStr];
-            ctx.recordSentMessagesV2(key, single);
-          },
-          onTailBubbleFailed: () => {
-            const idx = st.sendTimes.indexOf(now);
-            if (idx >= 0) st.sendTimes.splice(idx, 1);
-            ctx.saveSocialV2State();
-          },
-          ...(useFastReturn && shouldSendSticker ? {
-            afterTail: async () => {
-              try {
-                await sendAndRecordTrailingSticker();
-              } catch (sErr) {
-                ctx.log(`[reserved2] qq_send_message 附带表情 ${optStickerId} 发送失败: ${sErr?.message ?? sErr}`);
+        let sentMessages = null;
+        let autoVoiceResult = null;
+        if (isPlainObj(ctx.cfg.socialV2?.smartChime)) {
+          const autoVoiceCheck = shouldConvertReplyToAutoVoice({
+            kind,
+            messages,
+            config: ctx.cfg.socialV2.smartChime,
+            ttsEnabled: ctx.cfg.socialV2?.voice?.tts?.enabled === true && typeof ctx.speakVoiceV2 === 'function',
+            hasAt: Boolean(atUserId),
+            hasReply: Boolean(actualReplyToMessageId),
+          });
+          if (autoVoiceCheck.convert) {
+            try {
+              const vRes = await ctx.speakVoiceV2(key, messages[0], {});
+              if (vRes?.ok) {
+                autoVoiceResult = vRes;
+                sentMessages = [messages[0]];
               }
+            } catch (vErr) {
+              ctx.log(`[tts] ${key} 自动转语音降级为文字发送（${vErr?.message ?? vErr}）`);
+            }
+          }
+        }
+        if (!sentMessages) {
+          sentMessages = await ctx.sendMessagesV2(key, messages, delays, actualReplyToMessageId, atUserId, {
+            returnAfterFirst: useFastReturn,
+            onTailBubbleSent: (msg, msgIdStr) => {
+              const single = [msg];
+              single.messageIds = [msgIdStr];
+              ctx.recordSentMessagesV2(key, single);
             },
-          } : {}),
-        });
+            onTailBubbleFailed: () => {
+              const idx = st.sendTimes.indexOf(now);
+              if (idx >= 0) st.sendTimes.splice(idx, 1);
+              ctx.saveSocialV2State();
+            },
+            ...(useFastReturn && shouldSendSticker ? {
+              afterTail: async () => {
+                try {
+                  await sendAndRecordTrailingSticker(true);
+                } catch (sErr) {
+                  ctx.log(`[reserved2] qq_send_message 附带表情 ${effectiveStickerId} 发送失败: ${sErr?.message ?? sErr}`);
+                }
+              },
+            } : {}),
+          });
+        }
         if (hasInlineAffection && sentMessages.length > 0) {
           st.lastAffectionEvalAt = now;
         }
-        ctx.recordSentMessagesV2(key, sentMessages);
+        if (!autoVoiceResult) {
+          ctx.recordSentMessagesV2(key, sentMessages);
+        }
         if (shouldSendSticker && sentMessages.length > 0) {
           if (sentMessages?.tailScheduled && useFastReturn) {
-            sentStickerEntry = { id: optStickerId, queued: true };
+            sentStickerEntry = { id: effectiveStickerId, queued: true, ...(autoStickerPicked ? { autoPicked: true } : {}) };
           } else {
             try {
               sentStickerEntry = await sendAndRecordTrailingSticker();
+              if (autoStickerPicked && sentStickerEntry && typeof sentStickerEntry === 'object') {
+                sentStickerEntry = { ...sentStickerEntry, autoPicked: true };
+              }
             } catch (sErr) {
-              ctx.log(`[reserved2] qq_send_message 附带表情 ${optStickerId} 发送失败: ${sErr?.message ?? sErr}`);
+              ctx.log(`[reserved2] qq_send_message 附带表情 ${effectiveStickerId} 发送失败: ${sErr?.message ?? sErr}`);
             }
           }
         }
@@ -2574,6 +2650,7 @@ export function createSocialV2CoreRoutes(ctx) {
             : {}),
           delays,
           quoted: quotedInfo,
+          ...(autoVoiceResult ? { autoVoice: true, voice: autoVoiceResult } : {}),
           ...(sentStickerEntry ? { sticker: sentStickerEntry } : {}),
           ...(stickerSkippedByProbability ? { stickerSkippedByProbability: true, stickerProbability: stickerGateProb } : {}),
           ...(kaomojiApplied ? { kaomoji: kaomojiApplied } : {}),

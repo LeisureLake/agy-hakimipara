@@ -30,18 +30,40 @@ function shouldTranslateLiveThinking() {
   return el ? Boolean(el.checked) : true;
 }
 
+function stripLiveThinkingIdentifiers(text) {
+  return String(text || '')
+    .replace(/\bhttps?:\S+/gi, ' ')
+    .replace(/\b(?:qq|wechat|bili|douyin|group|private|conv|session)[-_:]\S+/gi, ' ')
+    .replace(/\b[A-Za-z0-9]*_[A-Za-z0-9_]+\b/g, ' ')
+    .replace(/\b[a-z]+[A-Z][A-Za-z0-9]*\b/g, ' ');
+}
+
 function looksLikeEnglishThinking(text) {
   const s = String(text || '').trim();
   if (!s) return false;
-  const latinCount = (s.match(/[A-Za-z]/g) || []).length;
-  const cjkCount = (s.match(/[\u4e00-\u9fff]/g) || []).length;
-  if (latinCount < 12) return false;
-  if (cjkCount >= 8 && cjkCount * 2 >= latinCount) return false;
+  const prose = stripLiveThinkingIdentifiers(s);
+  const proseLatinCount = (prose.match(/[A-Za-z]/g) || []).length;
+  const cjkCount = (prose.match(/[\u4e00-\u9fff]/g) || []).length;
+  if (proseLatinCount < 10) return false;
+  const hasEnglishPhrase = /\b[A-Za-z]{2,}(?:'[A-Za-z]+)?\s+[A-Za-z]{1,}(?:'[A-Za-z]+)?\s+[A-Za-z]{2,}\b/.test(prose);
+  const hasEnglishReasoningKw = /\b(?:the|and|for|with|that|this|from|user|let's|lets|should|need|will|check|reply|send|message|because|since|about|want|wants|asking|asked|thinking|response)\b/i.test(prose);
+  if (hasEnglishPhrase || hasEnglishReasoningKw) return true;
+  if (cjkCount >= 8 && cjkCount * 2 >= proseLatinCount) return false;
   return true;
 }
 
+const THINKING_TRANSLATE_DEBOUNCE_MS = 1400;
 const thinkingTranslateTimers = new WeakMap();
 let nextThinkingTranslateSeq = 0;
+
+function updateThinkingTitleBadge(preEl, stateTag = '') {
+  const details = preEl?.closest?.('details.live-block-thinking');
+  const titleEl = details?.querySelector?.('.live-thinking-title');
+  if (!titleEl) return;
+  const isStreaming = Boolean(details?.classList?.contains('is-thinking'));
+  const base = isStreaming ? '🧠 正在思考中…' : '💭 思考过程';
+  titleEl.textContent = stateTag ? `${base} · ${stateTag}` : base;
+}
 
 function applyThinkingBlockDisplay(preEl, previewEl) {
   if (!preEl) return;
@@ -53,9 +75,10 @@ function applyThinkingBlockDisplay(preEl, previewEl) {
   if (previewEl) {
     previewEl.textContent = summarizeLiveThinkingTail(shown);
   }
+  updateThinkingTitleBadge(preEl, useZh ? '已中译' : '');
 }
 
-function requestThinkingBlockTranslate(preEl, previewEl, { immediate = false } = {}) {
+function requestThinkingBlockTranslate(preEl, previewEl, { immediate = false, retryCount = 0 } = {}) {
   if (!preEl || !shouldTranslateLiveThinking()) return;
   const orig = String(preEl.dataset?.origText ?? preEl.textContent ?? '');
   if (!looksLikeEnglishThinking(orig)) return;
@@ -75,6 +98,7 @@ function requestThinkingBlockTranslate(preEl, previewEl, { immediate = false } =
     if (!looksLikeEnglishThinking(latestOrig)) return;
     const seq = ++nextThinkingTranslateSeq;
     preEl.dataset.trSeq = String(seq);
+    if (!preEl.dataset?.zhText) updateThinkingTitleBadge(preEl, '中译中…');
     try {
       const r = await api('/api/live/translate', 'POST', { text: latestOrig });
       if (preEl.dataset.trSeq !== String(seq)) return;
@@ -82,14 +106,32 @@ function requestThinkingBlockTranslate(preEl, previewEl, { immediate = false } =
         preEl.dataset.zhText = r.text;
         preEl.dataset.zhOrigSnapshot = latestOrig;
         applyThinkingBlockDisplay(preEl, previewEl);
+      } else {
+        updateThinkingTitleBadge(preEl, preEl.dataset?.zhText ? '已中译' : '');
+        if (retryCount < 1) {
+          const rt = setTimeout(() => {
+            requestThinkingBlockTranslate(preEl, previewEl, { immediate: true, retryCount: retryCount + 1 });
+          }, 1500);
+          thinkingTranslateTimers.set(preEl, rt);
+        }
       }
-    } catch {}
+    } catch {
+      if (preEl.dataset.trSeq === String(seq)) {
+        updateThinkingTitleBadge(preEl, preEl.dataset?.zhText ? '已中译' : '');
+        if (retryCount < 1) {
+          const rt = setTimeout(() => {
+            requestThinkingBlockTranslate(preEl, previewEl, { immediate: true, retryCount: retryCount + 1 });
+          }, 1500);
+          thinkingTranslateTimers.set(preEl, rt);
+        }
+      }
+    }
   };
-  if (immediate) {
+  if (immediate || (!preEl.dataset?.zhText && !preEl.dataset?.trSeq && orig.length >= 48)) {
     void run();
     return;
   }
-  const timer = setTimeout(() => { void run(); }, 1400);
+  const timer = setTimeout(() => { void run(); }, THINKING_TRANSLATE_DEBOUNCE_MS);
   thinkingTranslateTimers.set(preEl, timer);
 }
 
@@ -537,12 +579,15 @@ function finalizeActiveThinkingBlock(view) {
   if (!view) return;
   const activeEl = view.activeThinkingEl;
   const previewEl = view.activeThinkingPreviewEl;
+  if (view.activeThinkingDetails) view.activeThinkingDetails.classList.remove('is-thinking');
+  if (view.activeThinkingTitleEl) {
+    const hasZh = shouldTranslateLiveThinking() && Boolean(activeEl?.dataset?.zhText);
+    view.activeThinkingTitleEl.textContent = hasZh ? '💭 思考过程 · 已中译' : '💭 思考过程';
+  }
   if (activeEl) {
     activeEl.classList.remove('live-streaming');
     requestThinkingBlockTranslate(activeEl, previewEl, { immediate: true });
   }
-  if (view.activeThinkingDetails) view.activeThinkingDetails.classList.remove('is-thinking');
-  if (view.activeThinkingTitleEl) view.activeThinkingTitleEl.textContent = '💭 思考过程';
 }
 
 function isOrphanIdleAgySession(s) {

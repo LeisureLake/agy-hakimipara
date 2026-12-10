@@ -7,6 +7,7 @@ import os from 'node:os';
 import http from 'node:http';
 import path from 'node:path';
 import crypto from 'node:crypto';
+import { AsyncLocalStorage } from 'node:async_hooks';
 import { execFileSync, spawn as spawnDetached } from 'node:child_process';
 import { GEN1_ROLE_LINE_RE, parseRoleSections, roleCharStats, selectRoleText } from './role-card.js';
 import { createPromptAuditStore } from './prompt-audit.js';
@@ -34,12 +35,21 @@ import {
   DEFAULT_GROUP_WELCOME_CONFIG,
   DEFAULT_LONG_FORWARD_CONFIG,
   DEFAULT_REPEAT_CHAIN_CONFIG,
+  DEFAULT_SMART_CHIME_CONFIG,
   buildLongForwardNodes,
   createGroupWelcomeTracker,
   createRepeatChainTracker,
+  evaluateGroupRhythmGuardrails,
+  evaluateGroupSmartChime,
+  isInNightQuietHours,
   isUpstreamQuotaOrAuthError,
+  normalizeSmartChimeConfig,
+  observeSmartChimeIncoming,
+  recordSmartChimeReply,
   shouldPackLongForward,
+  transcribeIncomingVoiceSegments,
 } from './group-enhancements.js';
+import { detectAudioFormat } from './native-media.js';
 import { createBotPermissionsManager } from './bot-permissions.js';
 import { createSilenceJudge } from './silence-judge.js';
 import { filterRealFriends, isVirtualSystemFriend, isVirtualSystemUid } from './contacts-filter.js';
@@ -1306,6 +1316,7 @@ function loadConfig() {
       repeatChain: { ...DEFAULT_REPEAT_CHAIN_CONFIG },
       longForward: { ...DEFAULT_LONG_FORWARD_CONFIG },
       groupWelcome: { ...DEFAULT_GROUP_WELCOME_CONFIG },
+      smartChime: { ...DEFAULT_SMART_CHIME_CONFIG },
       silenceJudge: { mode: 'shadow', threshold: 0.45 },
       memoryV2: { enabled: true, sleepHour: 3, sleepMinute: 30, injectMaxChars: 420 },
       feedback: {
@@ -1385,6 +1396,7 @@ function loadConfig() {
   cfg.socialV2.music = normalizeMusicConfig(cfg.socialV2?.music ?? DEFAULT_MUSIC_CONFIG);
   cfg.socialV2.trpg = normalizeTrpgConfig(cfg.socialV2?.trpg ?? {});
   cfg.socialV2.factCheck = normalizeFactCheckConfig(cfg.socialV2?.factCheck ?? {});
+  cfg.socialV2.smartChime = normalizeSmartChimeConfig(cfg.socialV2?.smartChime ?? DEFAULT_SMART_CHIME_CONFIG);
   const isPlainCfgObj = (v) => Boolean(v) && typeof v === 'object' && !Array.isArray(v);
   const rawFileV2 = isPlainCfgObj(file.socialV2) ? file.socialV2 : null;
   const rawFileWake = isPlainCfgObj(rawFileV2?.wake) ? rawFileV2.wake : null;
@@ -2782,6 +2794,9 @@ async function main() {
     st.lastAiReplyAt = entry.at;
     st.lastActionAt = entry.at;
     st.wakeConfig.noActionCount = 0;
+    if (isGroupSessionKey(key)) {
+      recordSmartChimeReply(st, { count: 1, now: entry.at });
+    }
     if (isOwnerQqSessionKey(key)) {
       onOwnerPrivateSentV2(key, st, [display]);
     }
@@ -3063,24 +3078,36 @@ async function main() {
     });
     const action = kind === 'private' ? 'send_private_msg' : 'send_group_msg';
     const params = kind === 'private' ? { user_id: Number(id), message: segments } : { group_id: Number(id), message: segments };
-    let sendResolve;
-    let sendReject;
-    const sendResult = new Promise((resolve, reject) => {
-      sendResolve = resolve;
-      sendReject = reject;
-    });
-    let sendChain = sendChainFor(key).then(async () => {
-      try {
-        await sleep(randInt(800, 2000));
-        assertSendAllowed();
-        const data = await getBotForKey(key).call(action, params, { timeoutMs: 20000 });
-        sendResolve(data);
-      } catch (error) {
-        sendReject(error);
-      }
-    });
-    rememberSendChain(key, sendChain);
-    const data = await sendResult;
+    const isInlineChain = options?.inlineOnCurrentChain === true
+      || activeSendChainStore.getStore() === sendChainKey(key);
+    const delayBeforeSendMs = Number.isFinite(Number(options?.customDelayMs))
+      ? Math.max(0, Math.round(Number(options.customDelayMs)))
+      : (isInlineChain ? 0 : randInt(800, 2000));
+    let data;
+    if (isInlineChain) {
+      if (delayBeforeSendMs > 0) await sleep(delayBeforeSendMs);
+      assertSendAllowed();
+      data = await getBotForKey(key).call(action, params, { timeoutMs: 20000 });
+    } else {
+      let sendResolve;
+      let sendReject;
+      const sendResult = new Promise((resolve, reject) => {
+        sendResolve = resolve;
+        sendReject = reject;
+      });
+      let sendChain = sendChainFor(key).then(async () => {
+        try {
+          if (delayBeforeSendMs > 0) await sleep(delayBeforeSendMs);
+          assertSendAllowed();
+          const resp = await getBotForKey(key).call(action, params, { timeoutMs: 20000 });
+          sendResolve(resp);
+        } catch (error) {
+          sendReject(error);
+        }
+      });
+      rememberSendChain(key, sendChain);
+      data = await sendResult;
+    }
     // 更新本地使用统计
     const updated = markStickerUsed(stickerEntries, entry.id, 'sticker');
     stickerEntries = updated.entries;
@@ -5890,15 +5917,19 @@ async function main() {
     log(`重连后恢复了进行中的回合（${sessionId}，turn ${[...open].join(',')}）`);
   }
 
-  // 唤醒“防卡死”租约：正常应在 turn/end 时删除 pendingWakeKeys；若 DSH 接受了但一直没回合结束，
-  // 30 分钟后强制解除 busy 标记，避免该会话永久无法被唤醒。
+  // 唤醒“防卡死”租约：正常应在 turn/end 时删除 pendingWakeKeys；若引擎接受后回合异常中断未收口，
+  // 按 turnTimeoutMs + 90s（封顶 TURN_BUSY_LEASE_MS）自动解除 busy 标记，避免会话长时间阻塞。
   function armPendingWakeLease(key) {
     const old = pendingWakeLeaseTimers.get(key);
     if (old) clearTimeout(old);
+    const leaseMs = Math.min(
+      TURN_BUSY_LEASE_MS,
+      Math.max(120_000, (Number(cfg.agy?.turnTimeoutMs) || 600_000) + 90_000),
+    );
     const timer = setTimeout(() => {
       pendingWakeKeys.delete(key);
       pendingWakeLeaseTimers.delete(key);
-    }, 30 * 60 * 1000);
+    }, leaseMs);
     timer.unref?.();
     pendingWakeLeaseTimers.set(key, timer);
   }
@@ -7485,6 +7516,8 @@ async function main() {
       get checkDsh() { return checkDsh; },
       cleanupSocialForModeChange,
       clearAllPendingWakeLeases,
+      disarmPendingWakeLease,
+      resetSendChain,
       clearAllSocialV2Timers,
       clearSocialV2Timers,
       get closedAgentPreset() { return closedAgentPreset; },
@@ -7512,6 +7545,7 @@ async function main() {
       enterActive,
       escapeCqText,
       get feedbackTimes() { return feedbackTimes; },
+      fetchImpl: proxyAwareFetch,
       get fetchMediaData() { return fetchMediaData; },
       fetchModelCatalog,
       get fetchOneBotAvBuffer() { return fetchOneBotAvBuffer; },
@@ -8358,16 +8392,21 @@ async function main() {
             // 属于管理侧观测，不该进 QQ 会话里那个受限的智能体视图。
             onebot: onebotHealthSnapshot(),
             wechat: wechatHealthSnapshot(),
-            ffmpeg: probeFfmpegExecutable({ ffmpegPath: cfg.socialV2?.voice?.ffmpegPath || null }),
-            observability: runtimeMetrics.getSnapshot({
-              silenceJudgeStats: silenceJudge.getStats(),
-              onebot: { ...onebotHealthSnapshot(), mode: cfg.onebot?.mode || 'hybrid' },
-              agy: agyStatus,
-              ffmpeg: probeFfmpegExecutable({ ffmpegPath: cfg.socialV2?.voice?.ffmpegPath || null }),
-              sseClients: globalThis.__catActiveLiveSseStreams?.size || 0,
-              sqliteDbPath: path.join(STATE_DIR, 'memory-v2.sqlite'),
-              activeSessions: Object.keys(state.sessions || {}).length,
-            }),
+            ...(() => {
+              const ffmpegInfo = probeFfmpegExecutable({ ffmpegPath: cfg.socialV2?.voice?.ffmpegPath || null });
+              return {
+                ffmpeg: ffmpegInfo,
+                observability: runtimeMetrics.getSnapshot({
+                  silenceJudgeStats: silenceJudge.getStats(),
+                  onebot: { ...onebotHealthSnapshot(), mode: cfg.onebot?.mode || 'hybrid' },
+                  agy: agyStatus,
+                  ffmpeg: ffmpegInfo,
+                  sseClients: globalThis.__catActiveLiveSseStreams?.size || 0,
+                  sqliteDbPath: path.join(STATE_DIR, 'memory-v2.sqlite'),
+                  activeSessions: Object.keys(state.sessions || {}).length,
+                }),
+              };
+            })(),
             bilibili: {
               ...(await biliClient.getStatus({
                 verifyOnline: false,
@@ -8594,15 +8633,48 @@ async function main() {
   // 需要保序的只有**同一个会话内部**：`sendToQQ` 的"先文字后表情"、`sendBurst` 的
   // 条间间隔，都是同一 key 内的顺序要求。跨 key 没有任何顺序语义，不需要串。
   const sendChains = new Map();
-  const sendChainKey = (key) => String(key);
-  const sendChainFor = (key) => sendChains.get(sendChainKey(key)) ?? Promise.resolve();
-  /** 记回该会话的链尾；链跑完后若没有新的追加就把条目删掉（避免 Map 无界增长）。 */
+  const activeSendChainStore = typeof AsyncLocalStorage === 'function'
+    ? new AsyncLocalStorage()
+    : { getStore: () => undefined, run: (_store, fn) => fn() };
+  const SEND_CHAIN_SAFETY_TIMEOUT_MS = 90_000;
+  const sendChainKey = (key) => (typeof canonicalV2Key === 'function' ? canonicalV2Key(key) : '') || String(key);
+  const sendChainFor = (key) => {
+    const canonical = sendChainKey(key);
+    if (activeSendChainStore.getStore() === canonical) {
+      return Promise.resolve();
+    }
+    return sendChains.get(canonical) ?? Promise.resolve();
+  };
+  /** 记回该会话的链尾；防同链重入自锁，并带兜底超时自动释放防止异常永久阻塞后续消息。 */
   function rememberSendChain(key, chain) {
     const canonical = sendChainKey(key);
+    if (activeSendChainStore.getStore() === canonical) {
+      return chain;
+    }
     sendChains.set(canonical, chain);
-    const cleanup = () => { if (sendChains.get(canonical) === chain) sendChains.delete(canonical); };
+    let guardTimer = setTimeout(() => {
+      guardTimer = null;
+      if (sendChains.get(canonical) === chain) {
+        sendChains.delete(canonical);
+        if (typeof log === 'function') {
+          log(`[send-chain] 警告：${canonical} 发送链超过 ${Math.round(SEND_CHAIN_SAFETY_TIMEOUT_MS / 1000)}s 未收口，已自动释放队列锁防止消息阻塞`);
+        }
+      }
+    }, SEND_CHAIN_SAFETY_TIMEOUT_MS);
+    guardTimer.unref?.();
+    const cleanup = () => {
+      if (guardTimer) {
+        clearTimeout(guardTimer);
+        guardTimer = null;
+      }
+      if (sendChains.get(canonical) === chain) sendChains.delete(canonical);
+    };
     chain.then(cleanup, cleanup);
     return chain;
+  }
+  function resetSendChain(key) {
+    if (!key) return;
+    sendChains.delete(sendChainKey(key));
   }
   function redactKnownTokensOnly(text) {
     let s = String(text ?? '');
@@ -9154,7 +9226,8 @@ async function main() {
           handleSendFailure(error);
           firstError = error;
         });
-      const tailStep = firstStep.then(async () => {
+      const activeKey = sendChainKey(key);
+      const tailStep = firstStep.then(() => activeSendChainStore.run(activeKey, async () => {
         if (firstError) return;
         for (let i = 1; i < messages.length; i++) {
           const gap = i - 1 < delays.length ? Number(delays[i - 1]) : 0;
@@ -9174,7 +9247,7 @@ async function main() {
             log(`QQ 尾随动作失败 (${key}):`, error?.message ?? error);
           }
         }
-      });
+      }));
       rememberSendChain(key, tailStep);
       return firstStep.then(() => {
         if (firstError) {
@@ -11966,6 +12039,9 @@ async function main() {
     st.preSleepWaitSatisfiedAt = 0;
     st.preSleepWaitObservedAt = 0;
     st.preSleepWaitAccumMs = 0;
+    if (isGroupSessionKey(key) && list.length > 0) {
+      recordSmartChimeReply(st, { count: list.length, now });
+    }
     if (isOwnerQqSessionKey(key) && list.length > 0) {
       onOwnerPrivateSentV2(key, st, list);
     }
@@ -12353,23 +12429,34 @@ async function main() {
       return (explicitAtSelf || quoteTargetIsSelf) ? 'atMention' : null;
     }
     const tr = st.wakeConfig?.triggers ?? {};
-    if (tr.anyMessage) return 'anyMessage';
     if (tr.atMention) {
       if (explicitAtSelf || quoteTargetIsSelf) return 'atMention';
     }
+    const scCfg = cfg.socialV2?.smartChime;
+    const hasSmartChime = Boolean(scCfg && typeof scCfg === 'object' && !Array.isArray(scCfg));
+    const nowMs = Date.now();
+    if (hasSmartChime && isInNightQuietHours(nowMs, scCfg)) {
+      return null;
+    }
+    if (tr.anyMessage) return 'anyMessage';
+    const speakerUid = String(event?.user_id ?? event?.sender?.user_id ?? '');
+    const isOwnerSpeaker = cfg.ownerQQ != null && String(cfg.ownerQQ).trim() !== '' && speakerUid === String(cfg.ownerQQ).trim();
+    const rhythmGuard = hasSmartChime
+      ? evaluateGroupRhythmGuardrails({ st, config: scCfg, isOwner: isOwnerSpeaker, isChimeAttempt: false, now: nowMs })
+      : { allowed: true, blockedReason: null };
     const activeNicks = getSelfNickCandidates(key);
-    if (tr.nameMention && activeNicks.length > 0) {
-      // 用 plainContent（当前消息自己的文字）：textContent 含 `[引用 某人：原文]`，
-      // 引用一条恰好提到机器人昵称的旧消息不该算「叫了名字」（那是被动触发的付费回合）。
+    if (tr.nameMention && activeNicks.length > 0 && rhythmGuard.blockedReason !== 'burst_cap') {
       const lower = String(plainContent ?? '').toLowerCase();
       if (activeNicks.some((nick) => lower.includes('@' + nick) || lower.includes(nick))) return 'nameMention';
+    }
+    if (!rhythmGuard.allowed) {
+      return null;
     }
     if (Array.isArray(tr.keywords) && tr.keywords.length) {
       const lower = String(plainContent ?? '').toLowerCase();
       for (const kw of tr.keywords) {
         const kwStr = String(kw ?? '').toLowerCase();
         if (!kwStr) continue;
-        // 短英文/数字关键词（如 DS/R1）用词边界匹配，避免 ADS/BDSM/DSL 误触发。
         if (/^[a-z0-9]+$/.test(kwStr) && kwStr.length <= 4) {
           if (new RegExp(`\\b${kwStr}\\b`, 'i').test(lower)) return `keyword:${kw}`;
         } else if (lower.includes(kwStr)) {
@@ -12379,11 +12466,32 @@ async function main() {
     }
     if (tr.question && isDirectedAtAi(plainContent)) return 'question';
     if (Array.isArray(tr.speakerIds) && tr.speakerIds.length) {
-      const speakerId = String(event?.user_id ?? event?.sender?.user_id ?? '');
-      if (speakerId && tr.speakerIds.some((id) => String(id) === speakerId)) {
-        const senderLabel = sanitizeDisplayName(event?.sender?.card || event?.sender?.nickname) || speakerId;
+      if (speakerUid && tr.speakerIds.some((id) => String(id) === speakerUid)) {
+        const senderLabel = sanitizeDisplayName(event?.sender?.card || event?.sender?.nickname) || speakerUid;
         return `speaker:${senderLabel}`;
       }
+    }
+    if (hasSmartChime) {
+      const ecoZeroed = (sessionOv?.preset === 'eco' || cfg.socialV2?.activePreset === 'eco') && Number(tr.probability) <= 0;
+      const slangTerms = typeof confirmedSlangListV2 === 'function'
+        ? confirmedSlangListV2(key).map((e) => e?.content).filter(Boolean)
+        : [];
+      const chimeRes = evaluateGroupSmartChime({
+        st,
+        config: scCfg,
+        isOwner: isOwnerSpeaker,
+        plainContent,
+        recentMessages: st.recentMessages,
+        keywords: tr.keywords,
+        slangTerms,
+        forceDisableRandom: ecoZeroed,
+        now: nowMs,
+      });
+      if (chimeRes.allowed) {
+        saveSocialV2State();
+        return 'probability';
+      }
+      return null;
     }
     if (Number(tr.probability) > 0 && Math.random() < Number(tr.probability)) return 'probability';
     return null;
@@ -14469,6 +14577,13 @@ async function main() {
     st.proactiveTimer = setTimeout(() => {
       st.proactiveTimer = null;
       if (!proactiveTargetEnabled(key)) return;
+      const isGrpKey = typeof isGroupSessionKey === 'function'
+        ? isGroupSessionKey(key)
+        : /^(?:(?:qq|wechat):)?group:/.test(String(key));
+      if (isGrpKey && typeof isInNightQuietHours === 'function' && isInNightQuietHours(Date.now(), cfg.socialV2?.smartChime)) {
+        scheduleProactiveCheckV2(key);
+        return;
+      }
       ensureWakeableV2(st, { key });
       const idleThreshold = Number(p.idleThresholdMs) || 15 * 60 * 1000;
       const idle = Date.now() - (st.lastIncomingAt || 0);
@@ -14613,8 +14728,8 @@ async function main() {
     };
     // textContent 带引用对象信息，供 DSH 判断“这句话在对谁说”；
     // plainContent 只保留当前消息自己的文字，用于命令/指向性判断，避免被引用原文干扰。
-    const textContent = await segmentsToText(event.message ?? [], { resolveAtName, resolveReply });
-    const plainContent = await segmentsToText(event.message ?? [], { resolveAtName, includeReply: false });
+    let textContent = await segmentsToText(event.message ?? [], { resolveAtName, resolveReply });
+    let plainContent = await segmentsToText(event.message ?? [], { resolveAtName, includeReply: false });
     const mediaList = [...extractMediaFromSegments(event.message ?? []), ...quotedMediaList].slice(0, MAX_MEDIA_COUNT);
     const messageRef = String(event.message_id ?? event.msg_id ?? event.message_seq ?? '');
     const seqRef = event.message_seq != null ? String(event.message_seq) : '';
@@ -14639,6 +14754,35 @@ async function main() {
     if (!isSessionAllowedInCurrentMode(key)) return;
     if (!plainContent && !quoteTargetIsSelf) return;
     const isOwner = incomingChannel === 'qq' && cfg.ownerQQ != null && String(cfg.ownerQQ).trim() !== '' && String(event.user_id) === String(cfg.ownerQQ).trim();
+    if (cfg.socialV2?.smartChime?.autoAsrEnabled !== false && mediaList.some((m) => m && m.kind === 'audio')) {
+      try {
+        const asrRes = await transcribeIncomingVoiceSegments({
+          segments: event.message ?? [],
+          mediaList,
+          plainContent,
+          textContent,
+          messageId: event.message_id ?? event.msg_id ?? null,
+          sessionKey: key,
+          channel: incomingChannel,
+          bot: incomingChannel === 'wechat' ? wechatBot : bot,
+          config: cfg.socialV2?.smartChime,
+          resolveAudioPayload: async (media, idx) => {
+            const av = await fetchOneBotAvBuffer(media, { messageId: messageRef, sessionKey: key });
+            if (!av?.buffer?.length) return null;
+            const ext = detectAudioFormat(av.buffer) || '.mp3';
+            const mimeType = ext === '.wav' ? 'audio/wav' : (ext === '.ogg' ? 'audio/ogg' : (ext === '.m4a' ? 'audio/mp4' : 'audio/mpeg'));
+            return { buffer: av.buffer, fileName: `qq_voice_${idx}${ext}`, mimeType };
+          },
+          log,
+        });
+        if (asrRes.transcribed) {
+          plainContent = asrRes.plainContent;
+          textContent = asrRes.textContent;
+        }
+      } catch (asrErr) {
+        log(`[asr] ${key} 语音自动转文字处理异常: ${asrErr?.message ?? asrErr}`);
+      }
+    }
     if (kind === 'private' && isOwner && cfg.ncm?.enabled !== false && cfg.ncm?.autoReactOnLink !== false && plainContent && /(?:listen-together|一起听|roomId=|163cn\.tv\/)/i.test(plainContent)) {
       void (async () => {
         try {
@@ -14865,6 +15009,9 @@ async function main() {
         : (sanitizeDisplayName(event.sender?.nickname || event.sender?.card) || '私聊');
       const allForwardIds = [...new Set([...extractForwardIds(event.message ?? []), ...quotedForwardIds])];
       appendSocialV2Message(key, sender, textContent, plainContent, quoteTargetIsSelf, isOwner, event.message_id ?? event.msg_id ?? null, mediaList, event.user_id ?? null, allForwardIds);
+      if (kind === 'group') {
+        observeSmartChimeIncoming(getSocialV2State(key), { isOwner, now: Date.now() });
+      }
       if (trpgCritEvent && !(kind === 'group' && resolveSessionWakeOverrideV2(key)?.preset === 'at_only')) {
         const critSummary = `[骰娘刚播报结果] ${trpgCritEvent.publicReply}（玩家刚刚触发了大成功/大失败，你可以用自己的角色口吻简短吐槽或接茬一句）`;
         appendSocialV2Message(key, '系统', critSummary, critSummary, false, false, null, [], null, []);

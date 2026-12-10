@@ -250,6 +250,107 @@ function syncWakeSliderLabels() {
       }
     }
   }
+  syncSmartChimeSliderLabels();
+}
+
+function syncSmartChimeSliderLabels() {
+  const pctPairs = [
+    ['v2ScChimeProb', 'v2ScChimeProbVal'],
+    ['v2ScPrivVoiceProb', 'v2ScPrivVoiceProbVal'],
+    ['v2ScGroupVoiceProb', 'v2ScGroupVoiceProbVal'],
+    ['v2ScPrivStickerProb', 'v2ScPrivStickerProbVal'],
+    ['v2ScGroupStickerProb', 'v2ScGroupStickerProbVal'],
+  ];
+  for (const [sid, vid] of pctPairs) {
+    const sEl = document.getElementById(sid);
+    const vEl = document.getElementById(vid);
+    if (sEl) setLgSliderPct(sEl);
+    if (sEl && vEl) {
+      const pct = Math.max(0, Math.min(100, Math.round(Number(sEl.value) || 0)));
+      vEl.textContent = `${pct}%`;
+    }
+  }
+  const thEl = document.getElementById('v2ScTopicThreshold');
+  const thValEl = document.getElementById('v2ScTopicThresholdVal');
+  if (thEl) setLgSliderPct(thEl);
+  if (thEl && thValEl) {
+    const th = Math.max(0, Math.min(1, Number(thEl.value) || 0));
+    thValEl.textContent = th === 0 ? '0' : th.toFixed(2);
+  }
+}
+
+function collectSmartChimeFormPayload() {
+  const readPctProb = (id, defPct) => {
+    const el = document.getElementById(id);
+    const raw = (el && el.value !== '' && Number.isFinite(Number(el.value))) ? Number(el.value) : defPct;
+    return Math.min(1, Math.max(0, Math.round(raw) / 100));
+  };
+  const readClampInt = (id, defVal, min, max) => {
+    const el = document.getElementById(id);
+    const raw = (el && el.value !== '' && Number.isFinite(Number(el.value))) ? Number(el.value) : defVal;
+    return Math.min(max, Math.max(min, Math.round(raw)));
+  };
+  const thEl = document.getElementById('v2ScTopicThreshold');
+  const thRaw = (thEl && thEl.value !== '' && Number.isFinite(Number(thEl.value))) ? Number(thEl.value) : 0.25;
+  return {
+    autoAsrEnabled: document.getElementById('v2AutoAsrEnabled')?.checked !== false,
+    chimeProbability: readPctProb('v2ScChimeProb', 20),
+    topicRelevanceThreshold: Math.min(1, Math.max(0, Math.round(thRaw * 100) / 100)),
+    privateAutoVoiceProb: readPctProb('v2ScPrivVoiceProb', 50),
+    groupAutoVoiceProb: readPctProb('v2ScGroupVoiceProb', 50),
+    privateAutoStickerProb: readPctProb('v2ScPrivStickerProb', 25),
+    groupAutoStickerProb: readPctProb('v2ScGroupStickerProb', 20),
+    chimeCooldownSec: readClampInt('v2ScCooldownSec', 30, 0, 3600),
+    nonOwnerHourlyCap: readClampInt('v2ScNonOwnerHourlyCap', 15, 0, 500),
+    streakMaxReplies: readClampInt('v2ScStreakMax', 6, 0, 50),
+    streakWindowSec: readClampInt('v2ScStreakWindowSec', 180, 10, 3600),
+    burstMaxReplies: readClampInt('v2ScBurstMax', 10, 0, 200),
+    burstWindowSec: readClampInt('v2ScBurstWindowSec', 120, 10, 3600),
+    noOwnerStreakBrake: readClampInt('v2ScNoOwnerBrake', 6, 0, 200),
+    autoVoiceMaxChars: readClampInt('v2ScAutoVoiceMaxChars', 60, 5, 300),
+    nightQuietStartHour: readClampInt('v2ScNightStart', 1, 0, 24),
+    nightQuietEndHour: readClampInt('v2ScNightEnd', 8, 0, 24),
+  };
+}
+
+function fillSmartChimeForm(scRaw) {
+  const sc = (scRaw && typeof scRaw === 'object') ? scRaw : {};
+  const asrEl = document.getElementById('v2AutoAsrEnabled');
+  if (asrEl) asrEl.checked = sc.autoAsrEnabled !== false;
+  const setSliderPctVal = (id, prob, defPct) => {
+    const el = document.getElementById(id);
+    if (!el) return;
+    const pct = Number.isFinite(Number(prob)) ? Math.round(Math.min(1, Math.max(0, Number(prob))) * 100) : defPct;
+    el.value = String(pct);
+  };
+  setSliderPctVal('v2ScChimeProb', sc.chimeProbability, 20);
+  setSliderPctVal('v2ScPrivVoiceProb', sc.privateAutoVoiceProb, 50);
+  setSliderPctVal('v2ScGroupVoiceProb', sc.groupAutoVoiceProb, 50);
+  setSliderPctVal('v2ScPrivStickerProb', sc.privateAutoStickerProb, 25);
+  setSliderPctVal('v2ScGroupStickerProb', sc.groupAutoStickerProb, 20);
+  const thEl = document.getElementById('v2ScTopicThreshold');
+  if (thEl) {
+    const th = Number.isFinite(Number(sc.topicRelevanceThreshold))
+      ? Math.min(1, Math.max(0, Number(sc.topicRelevanceThreshold)))
+      : 0.25;
+    thEl.value = String(th);
+  }
+  const setNumVal = (id, val, defVal) => {
+    const el = document.getElementById(id);
+    if (!el) return;
+    el.value = String(Number.isFinite(Number(val)) ? Math.round(Number(val)) : defVal);
+  };
+  setNumVal('v2ScCooldownSec', sc.chimeCooldownSec, 30);
+  setNumVal('v2ScNonOwnerHourlyCap', sc.nonOwnerHourlyCap, 15);
+  setNumVal('v2ScStreakMax', sc.streakMaxReplies, 6);
+  setNumVal('v2ScStreakWindowSec', sc.streakWindowSec, 180);
+  setNumVal('v2ScBurstMax', sc.burstMaxReplies, 10);
+  setNumVal('v2ScBurstWindowSec', sc.burstWindowSec, 120);
+  setNumVal('v2ScNoOwnerBrake', sc.noOwnerStreakBrake, 6);
+  setNumVal('v2ScAutoVoiceMaxChars', sc.autoVoiceMaxChars, 60);
+  setNumVal('v2ScNightStart', sc.nightQuietStartHour, 1);
+  setNumVal('v2ScNightEnd', sc.nightQuietEndHour, 8);
+  syncSmartChimeSliderLabels();
 }
 
 document.getElementById('v2ProbSlider')?.addEventListener('input', function () {
@@ -274,6 +375,58 @@ document.getElementById('v2StickerProbSlider')?.addEventListener('input', functi
 document.getElementById('v2ConcurrencySlider')?.addEventListener('input', function () {
   syncWakeSliderLabels();
 });
+
+(function bindSmartChimeControls() {
+  const sliderIds = [
+    'v2ScChimeProb',
+    'v2ScTopicThreshold',
+    'v2ScPrivVoiceProb',
+    'v2ScGroupVoiceProb',
+    'v2ScPrivStickerProb',
+    'v2ScGroupStickerProb',
+  ];
+  const numIds = [
+    'v2ScCooldownSec',
+    'v2ScNonOwnerHourlyCap',
+    'v2ScStreakMax',
+    'v2ScStreakWindowSec',
+    'v2ScBurstMax',
+    'v2ScBurstWindowSec',
+    'v2ScNoOwnerBrake',
+    'v2ScAutoVoiceMaxChars',
+    'v2ScNightStart',
+    'v2ScNightEnd',
+  ];
+  let saveTimer = null;
+  const scheduleQuickSave = () => {
+    if (saveTimer) clearTimeout(saveTimer);
+    saveTimer = setTimeout(async () => {
+      saveTimer = null;
+      try {
+        const scPayload = collectSmartChimeFormPayload();
+        const r = await api('/api/socialV2/config', 'POST', { smartChime: scPayload });
+        if (r && r.ok) {
+          const msgEl = document.getElementById('v2SliderMsg');
+          if (msgEl) {
+            msgEl.textContent = '✅ 智能插话与语音设置已自动保存';
+            msgEl.className = 'meta ok';
+          }
+        }
+      } catch {}
+    }, 280);
+  };
+  for (const sid of sliderIds) {
+    const el = document.getElementById(sid);
+    if (!el) continue;
+    el.addEventListener('input', syncSmartChimeSliderLabels);
+    el.addEventListener('change', scheduleQuickSave);
+  }
+  for (const nid of numIds) {
+    document.getElementById(nid)?.addEventListener('change', scheduleQuickSave);
+  }
+  document.getElementById('v2AutoAsrEnabled')?.addEventListener('change', scheduleQuickSave);
+  syncSmartChimeSliderLabels();
+})();
 
 document.getElementById('v2ApplyWakeSlidersBtn')?.addEventListener('click', async function () {
   const probSlider = document.getElementById('v2ProbSlider');
@@ -308,6 +461,7 @@ document.getElementById('v2ApplyWakeSlidersBtn')?.addEventListener('click', asyn
       },
       ...(stickerProb !== null ? { sticker: { sendProbability: stickerProb } } : {}),
       ...(concVal !== null ? { maxConcurrentTurns: concVal } : {}),
+      smartChime: collectSmartChimeFormPayload(),
       forceSyncSessions: true,
     });
     if (r && r.ok) {

@@ -12,6 +12,7 @@
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
+import { execFileSync } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
@@ -81,12 +82,42 @@ export function resolveDataDir(explicitDir = '') {
  * 2. 若处于 Electron / Antigravity 宿主下，优先从 `PATH` 及常见系统安装目录查找独立 `node` / `node.exe`，从根源彻底脱离桌面主程序；
  * 3. 若用户机器未安装独立 Node.js，则回退使用宿主 `execPath` 并强制注入 `ELECTRON_RUN_AS_NODE: "1"`，确保以纯无头 Node 模式运行而不唤起 GUI。
  */
+const _validatedNodeBinaryCache = new Map();
+
+function isNodeVersionStringCompatible(verStr) {
+  const parts = String(verStr || '').trim().replace(/^v/i, '').split('.').map(Number);
+  const maj = parts[0] || 0;
+  const min = parts[1] || 0;
+  return maj > 22 || (maj === 22 && min >= 5);
+}
+
+function defaultProbeNodeSqliteCapable(candidatePath, statObj) {
+  const sig = `${candidatePath}|${Number(statObj?.mtimeMs) || 0}|${Number(statObj?.size) || 0}`;
+  if (_validatedNodeBinaryCache.has(sig)) {
+    return _validatedNodeBinaryCache.get(sig);
+  }
+  let ok = false;
+  try {
+    execFileSync(
+      candidatePath,
+      ['-e', 'const [maj,min]=process.versions.node.split(".").map(Number);if(!(maj>22||(maj===22&&min>=5)))process.exit(1);require("node:sqlite");'],
+      { timeout: 1500, windowsHide: true, stdio: 'ignore' },
+    );
+    ok = true;
+  } catch {
+    ok = false;
+  }
+  _validatedNodeBinaryCache.set(sig, ok);
+  return ok;
+}
+
 export function resolveNodeRuntimeExecutable({
   execPath = process.execPath,
   versions = process.versions,
   platform = process.platform,
   env = process.env,
   statSyncFn = fs.statSync,
+  probeNodeFn = null,
 } = {}) {
   const isWin = platform === 'win32';
   const p = isWin ? path.win32 : path.posix;
@@ -96,7 +127,8 @@ export function resolveNodeRuntimeExecutable({
   const rawExec = String(execPath || '').trim();
   const normForBase = isWin ? rawExec.replace(/\//g, '\\') : rawExec;
   const execBase = normForBase ? p.basename(normForBase).toLowerCase() : '';
-  const isStandaloneNodeExec = !versions?.electron && (execBase === 'node' || execBase === 'node.exe');
+  const currentNodeCompatible = !versions?.node || isNodeVersionStringCompatible(versions.node);
+  const isStandaloneNodeExec = !versions?.electron && currentNodeCompatible && (execBase === 'node' || execBase === 'node.exe');
 
   if (rawExec && isStandaloneNodeExec) {
     return {
@@ -141,6 +173,9 @@ export function resolveNodeRuntimeExecutable({
   const normKey = (fp) => (isWin ? p.normalize(fp).toLowerCase() : p.normalize(fp));
   const selfKey = rawExec ? normKey(normForBase) : '';
   const seen = new Set();
+  const checkNodeCompat = typeof probeNodeFn === 'function'
+    ? probeNodeFn
+    : (statSyncFn === fs.statSync ? defaultProbeNodeSqliteCapable : null);
 
   for (const cand of candidates) {
     if (!cand) continue;
@@ -150,6 +185,9 @@ export function resolveNodeRuntimeExecutable({
     try {
       const st = statSyncFn(cand);
       if (st && typeof st.isFile === 'function' && st.isFile() && (st.size === undefined || st.size > 0)) {
+        if (checkNodeCompat && !checkNodeCompat(cand, st)) {
+          continue;
+        }
         return {
           command: cand,
           env: {},

@@ -1186,7 +1186,16 @@ export function createNcmTogetherManager({
       const lyr = lyricsMemCache.get(state.room.songId);
       if (lyr) lyricsWindow = getLyricsWindow(lyr.lines, pos, 5);
       if (state.room.coverUrl) {
-        coverDataUrl = coverMemCache.get(state.room.songId) || await fetchCoverDataUrl(state.room.songId, state.room.coverUrl);
+        const cachedCover = coverMemCache.get(state.room.songId);
+        if (cachedCover) {
+          coverDataUrl = cachedCover;
+        } else {
+          const bgCover = fetchCoverDataUrl(state.room.songId, state.room.coverUrl).catch(() => '');
+          coverDataUrl = await Promise.race([
+            bgCover,
+            new Promise((resolve) => setTimeout(() => resolve(''), 450)),
+          ]);
+        }
       }
     }
     const cardsList = Object.values(state.songCards)

@@ -369,14 +369,14 @@ let _ffmpegProbeCache = { sig: '', at: 0, result: null };
 
 /**
  * 零子进程探测本机 ffmpeg 可执行文件是否实际就绪（兼顾显式路径、环境变量与 Windows/POSIX PATH）。
- * 带 20 秒轻量缓存，适合在 /api/status 与 /api/doctor 高频调用而不产生进程开销。
+ * 带 60 秒轻量缓存，适合在 /api/status 与 /api/doctor 高频调用而不产生进程开销。
  */
 export function probeFfmpegExecutable({ ffmpegPath = null, envVar = 'FFMPEG_PATH' } = {}) {
   const envVal = String(process.env[envVar] || '').trim();
   const pathVal = String(process.env.PATH || process.env.Path || '');
   const sig = `${String(ffmpegPath || '').trim()}|${envVal}|${pathVal}`;
   const now = Date.now();
-  if (_ffmpegProbeCache.result && _ffmpegProbeCache.sig === sig && (now - _ffmpegProbeCache.at) < 20_000) {
+  if (_ffmpegProbeCache.result && _ffmpegProbeCache.sig === sig && (now - _ffmpegProbeCache.at) < 60_000) {
     return _ffmpegProbeCache.result;
   }
 

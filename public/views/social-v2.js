@@ -341,6 +341,9 @@ async function loadV2Config() {
   }
   const kmMsgEl = document.getElementById('kaomojiSaveMsg');
   if (kmMsgEl) kmMsgEl.textContent = '';
+  if (typeof fillSmartChimeForm === 'function') {
+    fillSmartChimeForm(c.smartChime);
+  }
   const rc = c.repeatChain || {};
     const lf = c.longForward || {};
     const gw = c.groupWelcome || {};
@@ -492,7 +495,8 @@ async function saveV2Config(options = {}) {
       enabled: document.getElementById('v2GroupWelcomeEnabled')?.checked === true,
       mode: document.getElementById('v2GroupWelcomeMode')?.value === 'ai' ? 'ai' : 'template',
       template: (document.getElementById('v2GroupWelcomeTemplate')?.value || '').trim() || '欢迎 {name} 进群玩呀~'
-    }
+    },
+    ...(typeof collectSmartChimeFormPayload === 'function' ? { smartChime: collectSmartChimeFormPayload() } : {})
   };
   const r = await api('/api/socialV2/config', 'POST', body);
   const msg = document.getElementById('v2ConfigMsg');
