@@ -613,6 +613,20 @@ test('memory-sqlite 默认全员跨私聊/群聊合并好感：普通群友按�
     assert.equal(mem.getMemberDetail({ groupId: '1001', userId: 'name:同名路人' }).profile.affinity, 3);
     assert.equal(mem.getMemberDetail({ groupId: '1002', userId: 'name:同名路人' }).profile.affinity, 1);
     assert.equal(mem.getMemberDetail({ groupId: '1001', userId: 'name:同名路人' }).profile.isAffectionMerged, false);
+
+    // 5) 全部范围好感度总览下，已合并互通的同账号 QQ（777001）仅展示 1 行并保留 mergedGroupIds；未合并账号仍按群分别展示
+    const ovAll = mem.getAffectionOverview({ groupId: '' });
+    assert.equal(ovAll.ok, true);
+    const mergedRows = ovAll.profiles.filter((p) => p.userId === '777001');
+    assert.equal(mergedRows.length, 1, '已合并互通的同 QQ 在全部范围下只应显示一行');
+    assert.equal(mergedRows[0].groupId, 'private');
+    assert.ok(Array.isArray(mergedRows[0].mergedGroupIds) && mergedRows[0].mergedGroupIds.length >= 3);
+    const unmergedRows = ovAll.profiles.filter((p) => p.userId === 'name:同名路人');
+    assert.equal(unmergedRows.length, 2, '未合并的纯昵称账号仍按群分别展示');
+
+    const ovG2 = mem.getAffectionOverview({ groupId: '1002' });
+    assert.equal(ovG2.profiles.filter((p) => p.userId === '777001').length, 1);
+    assert.equal(ovG2.profiles.find((p) => p.userId === '777001')?.groupId, '1002');
   } finally {
     mem.close();
     try { fs.rmSync(tmpDir, { recursive: true, force: true, maxRetries: 5, retryDelay: 40 }); } catch {}

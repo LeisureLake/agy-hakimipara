@@ -1801,7 +1801,18 @@ async function loadMemAffectionTab({ fillConfig = false } = {}) {
     } else {
       const rowsHtml = profs.map((p, idx) => {
         const title = memDisplayTitle(p);
-        const scopeText = memScopeLabel(p);
+        let scopeText = memScopeLabel(p);
+        let scopeTitle = '';
+        if (Array.isArray(p.mergedScopes) && p.mergedScopes.length > 1) {
+          const hasPrivate = p.mergedScopes.some((s) => s.groupId === 'private');
+          const groupCnt = p.mergedScopes.filter((s) => s.groupId !== 'private').length;
+          if (hasPrivate && groupCnt > 0) {
+            scopeText = `私聊 + ${groupCnt}个群`;
+          } else if (groupCnt > 1) {
+            scopeText = `${groupCnt}个群互通`;
+          }
+          scopeTitle = p.mergedScopes.map((s) => (s.groupId === 'private' ? '私聊好友' : `${s.name} (${s.groupId})`)).join('、');
+        }
         const score = Math.min(100, Math.max(-20, Math.round((Number(p.affinity) || 0) * 10) / 10));
         const trustScore = Math.min(100, Math.max(0, Math.round((Number(p.trust) || 0) * 10) / 10));
         const intimacyScore = Math.min(100, Math.max(0, Math.round((Number(p.intimacy) || 0) * 10) / 10));
@@ -1818,7 +1829,7 @@ async function loadMemAffectionTab({ fillConfig = false } = {}) {
               ${renderMemAvatarHtml(p.userId, title, false)}
               <div style="min-width:0">
                 <div style="font-weight:600;display:flex;align-items:center;gap:4px;flex-wrap:wrap">${esc(title)}${p.isOwnerMerged ? '<span class="mem-cat-pill" style="background:rgba(245,158,11,0.16);color:#f59e0b">👑 合并互通</span>' : (p.isAffectionMerged ? '<span class="mem-cat-pill" style="background:rgba(59,130,246,0.16);color:#60a5fa">🔗 跨群互通</span>' : '')}</div>
-                <div class="meta">${esc(p.userId)} · ${esc(scopeText)}${Number(p.streakDays) >= 2 ? ` · 🔥${Number(p.streakDays)}天` : ''}</div>
+                <div class="meta"${scopeTitle ? ` title="已合并作用域：${esc(scopeTitle)}"` : ''}>${esc(p.userId)} · ${esc(scopeText)}${Number(p.streakDays) >= 2 ? ` · 🔥${Number(p.streakDays)}天` : ''}</div>
                 ${impTag ? `<div style="margin-top:2px">${impTag}</div>` : ''}
               </div>
             </div>

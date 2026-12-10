@@ -2411,7 +2411,68 @@ export function createSqliteMemoryEngine({
 
   function getAffectionOverview({ groupId = '', stage = '', lockedOnly = false, query = '', limit = 120 } = {}) {
     if (closed) return { ok: false };
-    const allProfiles = listProfiles({ groupId, limit: Math.min(300, Math.max(20, Number(limit) || 120)) });
+    const cleanGid = String(groupId || '').trim();
+    const rawProfiles = listProfiles({
+      groupId: cleanGid,
+      limit: cleanGid ? Math.min(300, Math.max(20, Number(limit) || 120)) : 300,
+    });
+    // 全部范围视图下，已开启跨群/私聊合并互通（isOwnerMerged / isAffectionMerged）的同账号条目仅展示一行，避免重复臃肿
+    let allProfiles = rawProfiles;
+    if (!cleanGid) {
+      const deduped = [];
+      const mergedByUid = new Map();
+      for (const p of rawProfiles) {
+        const uid = String(p.userId || '').trim();
+        const isMerged = Boolean(p.isOwnerMerged || p.isAffectionMerged);
+        if (!isMerged || !uid) {
+          deduped.push(p);
+          continue;
+        }
+        const existing = mergedByUid.get(uid);
+        const gid = String(p.groupId || '').trim();
+        if (!existing) {
+          const entry = {
+            ...p,
+            mergedGroupIds: gid ? [gid] : [],
+          };
+          mergedByUid.set(uid, entry);
+          deduped.push(entry);
+        } else {
+          if (gid && !existing.mergedGroupIds.includes(gid)) {
+            existing.mergedGroupIds.push(gid);
+          }
+          // 若存在 private 行，优先将代表作用域设为 private，同时补全最优昵称与连续天数
+          if (gid === 'private' && existing.groupId !== 'private') {
+            const keepGroups = existing.mergedGroupIds;
+            const prevNick = existing.nickname;
+            const prevStreak = Number(existing.streakDays) || 0;
+            const prevImprint = existing.activeImprint;
+            Object.assign(existing, p);
+            existing.mergedGroupIds = keepGroups;
+            if ((!existing.nickname || existing.nickname === '私聊') && prevNick && prevNick !== '私聊') {
+              existing.nickname = prevNick;
+            }
+            if (prevStreak > (Number(existing.streakDays) || 0)) {
+              existing.streakDays = prevStreak;
+            }
+            if (!existing.activeImprint && prevImprint) {
+              existing.activeImprint = prevImprint;
+            }
+          } else {
+            if ((!existing.nickname || existing.nickname === '私聊') && p.nickname && p.nickname !== '私聊') {
+              existing.nickname = p.nickname;
+            }
+            if ((Number(p.streakDays) || 0) > (Number(existing.streakDays) || 0)) {
+              existing.streakDays = Number(p.streakDays) || 0;
+            }
+            if (!existing.activeImprint && p.activeImprint) {
+              existing.activeImprint = p.activeImprint;
+            }
+          }
+        }
+      }
+      allProfiles = deduped;
+    }
     const stageCounts = {
       dislike: 0,
       normal: 0,
@@ -2432,7 +2493,8 @@ export function createSqliteMemoryEngine({
       if (lockedOnly && !p.affinityLocked) return false;
       if (stage && (p.affinityStage?.key || '') !== stage) return false;
       if (q) {
-        const hay = `${p.nickname || ''} ${p.dmNickname || ''} ${p.userId || ''} ${p.groupId || ''} ${p.relation || ''} ${p.affinityNote || ''}`.toLowerCase();
+        const mergedIdsStr = Array.isArray(p.mergedGroupIds) ? p.mergedGroupIds.join(' ') : '';
+        const hay = `${p.nickname || ''} ${p.dmNickname || ''} ${p.userId || ''} ${p.groupId || ''} ${mergedIdsStr} ${p.relation || ''} ${p.affinityNote || ''}`.toLowerCase();
         if (!hay.includes(q)) return false;
       }
       return true;
@@ -2443,7 +2505,7 @@ export function createSqliteMemoryEngine({
       stages: AFFECTION_STAGES,
       stageCounts,
       profiles: filtered,
-      recentLogs: listAffectionLogs({ groupId, limit: 40 }),
+      recentLogs: listAffectionLogs({ groupId: cleanGid, limit: 40 }),
     };
   }
 

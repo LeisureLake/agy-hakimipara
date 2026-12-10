@@ -359,6 +359,12 @@ export function createMemoryV2Routes(ctx) {
         const fInfo = friendMap.get(String(p.userId || ''));
         const gName = p.groupId === 'private' ? '私聊好友' : (groupMap.get(String(p.groupId || '')) || '');
         const curNick = sanitizeDisplayName(p.nickname, 40);
+        const mergedScopes = Array.isArray(p.mergedGroupIds) && p.mergedGroupIds.length > 0
+          ? p.mergedGroupIds.map((gid) => ({
+              groupId: String(gid),
+              name: gid === 'private' ? '私聊好友' : (groupMap.get(String(gid)) || `群 ${gid}`),
+            }))
+          : undefined;
         return {
           ...p,
           nickname: (curNick && curNick !== '私聊') ? curNick : (fInfo?.nickname || p.userId || ''),
@@ -366,6 +372,7 @@ export function createMemoryV2Routes(ctx) {
           remark: fInfo?.remark || '',
           qqNickname: fInfo?.nickname || '',
           groupName: gName,
+          ...(mergedScopes ? { mergedScopes } : {}),
         };
       });
       sendJson({
