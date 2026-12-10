@@ -46,8 +46,10 @@ export function installLocalPlugin({ destRoot = '' } = {}) {
   }
   fs.mkdirSync(dstDir, { recursive: true });
 
-  // 注意顺序：必须先复制 assets 等静态资源，最后写入 plugin.json，
-  // 防止客户端目录监听器在 plugin.json 落盘瞬间扫描时尚未拷入 author-avatar.jpg 导致缓存为默认拼图图标！
+  // 注意顺序：必须先复制 assets 等静态资源并完成 node_modules 依赖安装与校验，最后再写入 plugin.json！
+  // 防止客户端目录监听器在 plugin.json 落盘瞬间立即激活插件：
+  // 1) 避免尚未拷入 author-avatar.jpg 导致缓存为默认拼图图标；
+  // 2) 避免客户端提前拉起 MCP 服务（报 ERR_MODULE_NOT_FOUND）及 sidecar（并发触发第二次 npm install 写坏 node_modules）。
   const itemsToCopy = [
     'package.json',
     'mcp_config.json',
@@ -67,10 +69,13 @@ export function installLocalPlugin({ destRoot = '' } = {}) {
     'sidecars',
     'skills',
     'src',
-    'plugin.json',
   ];
 
-  const depsReusable = fs.existsSync(path.join(dstDir, 'node_modules', '@modelcontextprotocol', 'sdk'))
+  const hasValidDeps = (dir) => (
+    fs.existsSync(path.join(dir, 'node_modules', '@modelcontextprotocol', 'sdk', 'package.json'))
+    && fs.existsSync(path.join(dir, 'node_modules', 'zod', 'package.json'))
+  );
+  const depsReusable = hasValidDeps(dstDir)
     && sameDependencies(path.join(dstDir, 'package.json'), path.join(repoRoot, 'package.json'));
 
   for (const rel of itemsToCopy) {
@@ -91,17 +96,26 @@ export function installLocalPlugin({ destRoot = '' } = {}) {
   const srcNodeModules = path.join(repoRoot, 'node_modules');
   const dstNodeModules = path.join(dstDir, 'node_modules');
   if (!depsReusable) {
+    const lockFile = path.join(dstDir, '.npm-install.lock');
     try {
+      fs.writeFileSync(lockFile, JSON.stringify({ pid: process.pid, startedAt: Date.now() }), 'utf8');
+    } catch {}
+    try {
+      if (fs.existsSync(dstNodeModules)) {
+        fs.rmSync(dstNodeModules, { recursive: true, force: true });
+      }
       execSync('npm install --omit=dev --no-audit --no-fund', {
         cwd: dstDir,
         stdio: 'inherit',
       });
     } catch (npmErr) {
-      if (fs.existsSync(path.join(srcNodeModules, '@modelcontextprotocol', 'sdk'))) {
+      if (hasValidDeps(repoRoot)) {
         copyTreeSafeSync(srcNodeModules, dstNodeModules);
       } else {
         throw npmErr;
       }
+    } finally {
+      try { fs.rmSync(lockFile, { force: true }); } catch {}
     }
   }
 
@@ -131,6 +145,8 @@ export function installLocalPlugin({ destRoot = '' } = {}) {
     ['public', 'views', 'router.js'],
     ['public', 'views', 'memory.js'],
     ['public', 'views', 'liquid-glass.js'],
+    ['node_modules', '@modelcontextprotocol', 'sdk', 'package.json'],
+    ['node_modules', 'zod', 'package.json'],
   ];
   for (const segs of requiredFiles) {
     const f = path.join(dstDir, ...segs);
@@ -155,6 +171,11 @@ export function installLocalPlugin({ destRoot = '' } = {}) {
     };
     fs.writeFileSync(path.join(dstDir, INSTALL_META_FILE), `${JSON.stringify(metaPayload, null, 2)}\n`, 'utf8');
   } catch {}
+
+  // 所有代码、依赖、资源与元数据均就绪后，最后再写入 plugin.json 触发客户端插件加载
+  if (fs.existsSync(path.join(repoRoot, 'plugin.json'))) {
+    copyTreeSafeSync(path.join(repoRoot, 'plugin.json'), path.join(dstDir, 'plugin.json'));
+  }
 
   return { dstDir };
 }

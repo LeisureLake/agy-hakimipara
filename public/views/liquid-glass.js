@@ -809,12 +809,10 @@
     gl.uniform1f(uLnDark, isDark);
 
     var panels = [];
+    // 仅对 position: fixed 且不随页面滚动的面板（侧边坞）在底层 WebGL 画布上绘制 Snell 折射透镜；
+    // 随滚动条滚动的 .metric 指标卡改由 GPU 合成器锁帧的 CSS backdrop-filter 呈现，避免固定画布 rAF 追赶滚动产生 1-2 帧拖影。
     var sb = document.querySelector('.sidebar');
     if (sb && sb.offsetParent !== null) panels.push({ el: sb, rad: 30, mag: 0.16 });
-    var metrics = document.querySelectorAll('#overviewSummary .metric');
-    for (var i = 0; i < metrics.length && panels.length < 7; i++) {
-      if (metrics[i].offsetParent !== null) panels.push({ el: metrics[i], rad: 26, mag: opts.mag });
-    }
 
     for (var j = 0; j < panels.length; j++) {
       var item = panels[j];
@@ -837,7 +835,7 @@
       return;
     }
     glRaf = requestAnimationFrame(renderFrame);
-    if (now - lastGlDraw < 15.2) return;
+    if (now - lastGlDraw < 7.5) return;
     drawWebglFrame(now);
   }
   window.__lgRenderNow = function () {

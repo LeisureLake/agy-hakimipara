@@ -600,18 +600,22 @@
     border: 1px solid var(--card-border) !important;
     box-shadow: var(--jelly-rim), var(--jelly-shadow);
   }
-  /* 当 WebGL Snell 透镜激活时，前 5 张指标卡直接透出底层 GPU 实时折射与 RGB 色散！ */
+  /* 当 WebGL 极光底板激活时，指标卡由 GPU 合成器锁帧的原生液态磨砂与立体边缘高光呈现（与滚动完全同步，零拖影） */
   html.lg-webgl-on .overview-summary .metric {
     background:
       radial-gradient(280px circle at var(--lx, 50%) var(--ly, 0%), rgba(255, 255, 255, calc(var(--lit-o, 0.26) * 1)), transparent 65%),
-      rgba(255, 255, 255, 0.62);
-    backdrop-filter: blur(10px) saturate(160%);
-    -webkit-backdrop-filter: blur(10px) saturate(160%);
+      rgba(255, 255, 255, 0.56);
+    backdrop-filter: blur(20px) saturate(185%) brightness(1.04);
+    -webkit-backdrop-filter: blur(20px) saturate(185%) brightness(1.04);
+    box-shadow: var(--jelly-rim), var(--jelly-shadow);
   }
   html.lg-webgl-on[data-theme="dark"] .overview-summary .metric {
     background:
       radial-gradient(280px circle at var(--lx, 50%) var(--ly, 0%), rgba(255, 255, 255, calc(var(--lit-o, 0.12) * 1)), transparent 65%),
-      rgba(16, 22, 38, 0.18);
+      rgba(18, 25, 46, 0.36);
+    backdrop-filter: blur(20px) saturate(185%) brightness(1.06);
+    -webkit-backdrop-filter: blur(20px) saturate(185%) brightness(1.06);
+    box-shadow: var(--jelly-rim), var(--jelly-shadow);
   }
   .overview-summary .metric {
     --lx: 50%;

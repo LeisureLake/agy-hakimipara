@@ -3,9 +3,11 @@
  */
 
 import assert from 'node:assert/strict';
+import { spawn } from 'node:child_process';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
+import { fileURLToPath } from 'node:url';
 import {
   BiliAuthError,
   createBiliClient,
@@ -20,6 +22,7 @@ import {
 import { renderQrDataUrl, renderQrPng } from '../src/bili-qr.js';
 import { SENSITIVE_RE } from '../src/sensitive.js';
 import { decide } from '../cat-workspace/.agents/plugins/qq-cat-runtime/guard-hook.mjs';
+import { installLocalPlugin } from './install-local.mjs';
 
 const TEST_WBI_IMG = {
   img_url: 'https://i0.hdslb.com/bfs/wbi/7cd084941338484aae1ad9425b84077c.png',
@@ -460,6 +463,86 @@ try {
   assert.deepEqual(n2.roamShareTargets, []);
   assert.equal(n2.roamShareCover, true);
   assert.equal(n2.roamCommentEnabled, false);
+}
+
+// 7. Issue #20：验证 bili_status / bili_read_video / bili_search_videos 的 MCP schema 均声明 token 参数
+{
+  const repoRoot = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
+  const mcpPath = path.join(repoRoot, 'src', 'mcp-onebot-safe.js');
+  const tools = await new Promise((resolve, reject) => {
+    const child = spawn(process.execPath, [mcpPath], {
+      cwd: repoRoot,
+      stdio: ['pipe', 'pipe', 'pipe'],
+      env: { ...process.env },
+    });
+    let buf = '';
+    let settled = false;
+    const done = (err, val) => {
+      if (settled) return;
+      settled = true;
+      clearTimeout(timer);
+      try { child.kill('SIGTERM'); } catch {}
+      if (err) reject(err);
+      else resolve(val);
+    };
+    const timer = setTimeout(() => done(new Error('MCP tools/list 超时')), 10_000);
+    child.on('error', (err) => done(err));
+    child.stdout.on('data', (chunk) => {
+      buf += chunk.toString('utf8');
+      const lines = buf.split('\n');
+      buf = lines.pop() ?? '';
+      for (const line of lines) {
+        const trimmed = line.trim();
+        if (!trimmed) continue;
+        let msg;
+        try { msg = JSON.parse(trimmed); } catch { continue; }
+        if (msg.id === 1 && msg.result) {
+          child.stdin.write(`${JSON.stringify({ jsonrpc: '2.0', method: 'notifications/initialized' })}\n`);
+          child.stdin.write(`${JSON.stringify({ jsonrpc: '2.0', id: 2, method: 'tools/list', params: {} })}\n`);
+        } else if (msg.id === 2 && msg.result) {
+          done(null, msg.result.tools || []);
+        } else if (msg.error) {
+          done(new Error(`MCP 返回错误: ${JSON.stringify(msg.error)}`));
+        }
+      }
+    });
+    child.stdin.write(`${JSON.stringify({
+      jsonrpc: '2.0',
+      id: 1,
+      method: 'initialize',
+      params: { protocolVersion: '2024-11-05', capabilities: {}, clientInfo: { name: 'test-bili', version: '1.0' } },
+    })}\n`);
+  });
+
+  const byName = new Map(tools.map((t) => [t.name, t]));
+  for (const name of ['bili_status', 'bili_read_video', 'bili_search_videos']) {
+    const tool = byName.get(name);
+    assert.ok(tool, `缺少 MCP 工具 ${name}`);
+    assert.equal(tool.inputSchema?.properties?.token?.type, 'string', `${name} 必须暴露 string 类型的 token 参数`);
+  }
+}
+
+// 8. 本地安装器无竞态校验：依赖安装完毕后才写入 plugin.json，且不残留安装锁文件
+{
+  const tmpPluginsRoot = fs.mkdtempSync(path.join(os.tmpdir(), 'hakimi-install-test-'));
+  try {
+    const { dstDir } = installLocalPlugin({ destRoot: tmpPluginsRoot });
+    const pluginJsonPath = path.join(dstDir, 'plugin.json');
+    const sdkPkgPath = path.join(dstDir, 'node_modules', '@modelcontextprotocol', 'sdk', 'package.json');
+    const zodPkgPath = path.join(dstDir, 'node_modules', 'zod', 'package.json');
+    const lockPath = path.join(dstDir, '.npm-install.lock');
+
+    assert.equal(fs.existsSync(pluginJsonPath), true);
+    assert.equal(fs.existsSync(sdkPkgPath), true);
+    assert.equal(fs.existsSync(zodPkgPath), true);
+    assert.equal(fs.existsSync(lockPath), false, '安装结束后不得残留 .npm-install.lock');
+    assert.ok(
+      fs.statSync(pluginJsonPath).mtimeMs >= fs.statSync(sdkPkgPath).mtimeMs,
+      'plugin.json 必须在 node_modules 安装完成后最后写入',
+    );
+  } finally {
+    fs.rmSync(tmpPluginsRoot, { recursive: true, force: true });
+  }
 }
 
 console.log('✅ test-bili-client: 全部测试通过');

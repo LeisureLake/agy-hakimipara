@@ -2345,7 +2345,7 @@ server.tool(
   'bili_status',
   '查看当前 B 站（Bilibili）连接状态、已登录账号（昵称）、私信/评论发送开关与今日配额（只读）。主人会话可额外查看绑定 UID 与白名单。',
   {
-    token: z.string().optional().describe('可选：当前唤醒会话令牌（见提示词【会话身份与令牌】）'),
+    token: z.string().optional().describe('当前唤醒会话令牌（客户端免 CLI 模式下必填，见提示词【会话身份与令牌】）'),
   },
   async ({ token = '' } = {}) => {
     try {
@@ -2372,8 +2372,9 @@ server.tool(
     includeComments: z.boolean().optional().describe('是否拉取热门评论，默认 true'),
     maxSubLines: z.number().int().min(10).max(400).optional().describe('最多返回多少行字幕，默认 120'),
     maxComments: z.number().int().min(1).max(30).optional().describe('最多返回多少条热评，默认 10'),
+    token: z.string().optional().describe('当前唤醒会话令牌（客户端免 CLI 模式下必填，见提示词【会话身份与令牌】）'),
   },
-  async ({ target, page, visual = 'auto', includeSubtitles = true, includeComments = true, maxSubLines = 120, maxComments = 10 }) => {
+  async ({ target, page, visual = 'auto', includeSubtitles = true, includeComments = true, maxSubLines = 120, maxComments = 10, token = '' }) => {
     try {
       const q = new URLSearchParams({
         target: String(target || ''),
@@ -2384,7 +2385,11 @@ server.tool(
         maxSubLines: String(maxSubLines),
         maxComments: String(maxComments),
       });
-      const data = await agentApi(`/api/bili/agent/video?${q.toString()}`, { timeoutMs: 55000 });
+      const tok = String(token || '').trim();
+      const data = await agentApi(`/api/bili/agent/video?${q.toString()}`, {
+        timeoutMs: 55000,
+        ...(tok ? { headers: { 'x-agent-token': tok } } : {}),
+      });
       const visualObj = data?.visual && typeof data.visual === 'object' ? data.visual : null;
       const textPayload = { ...data };
       if (visualObj) {
@@ -2418,15 +2423,20 @@ server.tool(
     keyword: z.string().describe('搜索关键词'),
     page: z.number().int().min(1).max(20).optional().describe('页码，默认 1'),
     limit: z.number().int().min(1).max(25).optional().describe('返回条数，默认 10'),
+    token: z.string().optional().describe('当前唤醒会话令牌（客户端免 CLI 模式下必填，见提示词【会话身份与令牌】）'),
   },
-  async ({ keyword, page = 1, limit = 10 }) => {
+  async ({ keyword, page = 1, limit = 10, token = '' }) => {
     try {
       const q = new URLSearchParams({
         keyword: String(keyword || ''),
         page: String(page),
         limit: String(limit),
       });
-      const data = await agentApi(`/api/bili/agent/search?${q.toString()}`, { timeoutMs: 25000 });
+      const tok = String(token || '').trim();
+      const data = await agentApi(`/api/bili/agent/search?${q.toString()}`, {
+        timeoutMs: 25000,
+        ...(tok ? { headers: { 'x-agent-token': tok } } : {}),
+      });
       return { content: [{ type: 'text', text: serializeModelData(data) }] };
     } catch (error) {
       return { content: [{ type: 'text', text: `搜索 B 站视频失败：${error?.message ?? error}` }], isError: true };

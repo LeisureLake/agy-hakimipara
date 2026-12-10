@@ -182,7 +182,14 @@ function getAllowedMediaCacheDirs() {
   } catch {}
   dirs.push(path.resolve(home, '.gemini', 'agy-hakimipara', 'state', 'media-cache'));
   dirs.push(path.resolve(path.dirname(__filename), '..', '..', '..', '..', 'state', 'media-cache'));
-  return [...new Set(dirs)];
+  const expanded = [];
+  for (const d of dirs) {
+    expanded.push(d);
+    try {
+      if (fs.existsSync(d)) expanded.push(fs.realpathSync(d));
+    } catch {}
+  }
+  return [...new Set(expanded)];
 }
 
 function isAllowedNativeMediaCachePath(rawPath) {

@@ -477,22 +477,53 @@ if (isMainEntry) {
   ensureRuntimeInitialized(resolveDataDir());
 
   // 若用户直接将源码克隆至 plugins/agy-hakimipara 而未手动运行 npm install，在后台异步自动补装生产依赖
-  if (!fs.existsSync(path.join(CODE_ROOT, 'node_modules', '@modelcontextprotocol', 'sdk')) && fs.existsSync(path.join(CODE_ROOT, 'package.json'))) {
+  const needsDeps = !fs.existsSync(path.join(CODE_ROOT, 'node_modules', '@modelcontextprotocol', 'sdk', 'package.json'))
+    || !fs.existsSync(path.join(CODE_ROOT, 'node_modules', 'zod', 'package.json'));
+  if (needsDeps && fs.existsSync(path.join(CODE_ROOT, 'package.json'))) {
+    const lockFile = path.join(CODE_ROOT, '.npm-install.lock');
+    let lockFd = null;
     try {
-      const installer = process.platform === 'win32'
-        ? spawn(process.env.ComSpec || 'cmd.exe', ['/d', '/s', '/c', 'npm.cmd install --omit=dev --no-audit --no-fund --ignore-scripts'], {
-            cwd: CODE_ROOT,
-            stdio: 'ignore',
-            windowsHide: true,
-          })
-        : spawn('npm', ['install', '--omit=dev', '--no-audit', '--no-fund', '--ignore-scripts'], {
-            cwd: CODE_ROOT,
-            stdio: 'ignore',
-            windowsHide: true,
-          });
-      installer.on('error', () => {});
-      installer.unref?.();
-    } catch {}
+      let skipLocked = false;
+      if (fs.existsSync(lockFile)) {
+        try {
+          const st = fs.statSync(lockFile);
+          if (Date.now() - st.mtimeMs < 180_000) {
+            skipLocked = true;
+          } else {
+            fs.rmSync(lockFile, { force: true });
+          }
+        } catch {}
+      }
+      if (!skipLocked) {
+        lockFd = fs.openSync(lockFile, 'wx');
+        fs.writeFileSync(lockFd, JSON.stringify({ pid: process.pid, startedAt: Date.now() }), 'utf8');
+        fs.closeSync(lockFd);
+        lockFd = null;
+
+        const clearLock = () => {
+          try { fs.rmSync(lockFile, { force: true }); } catch {}
+        };
+        const installer = process.platform === 'win32'
+          ? spawn(process.env.ComSpec || 'cmd.exe', ['/d', '/s', '/c', 'npm.cmd install --omit=dev --no-audit --no-fund --ignore-scripts'], {
+              cwd: CODE_ROOT,
+              stdio: 'ignore',
+              windowsHide: true,
+            })
+          : spawn('npm', ['install', '--omit=dev', '--no-audit', '--no-fund', '--ignore-scripts'], {
+              cwd: CODE_ROOT,
+              stdio: 'ignore',
+              windowsHide: true,
+            });
+        installer.on('exit', clearLock);
+        installer.on('error', clearLock);
+        installer.unref?.();
+      }
+    } catch {
+      if (lockFd !== null) {
+        try { fs.closeSync(lockFd); } catch {}
+        try { fs.rmSync(lockFile, { force: true }); } catch {}
+      }
+    }
   }
 
   const sidecarPortRaw = parseInt(
