@@ -102,7 +102,7 @@ async function gatewayInfo() {
   }
 }
 
-const server = new McpServer({ name: 'onebot-host', version: '3.1.3' });
+const server = new McpServer({ name: 'onebot-host', version: '3.1.4' });
 
 server.registerTool(
   'onebot_status',
