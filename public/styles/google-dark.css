@@ -904,13 +904,21 @@
     border-color: transparent;
     box-shadow: none;
   }
+  html[data-theme][data-theme-variant^="google-"] button.mem-member-item,
   html[data-theme][data-theme-variant^="google-"] .mem-member-item {
+    border-radius: 14px;
     background: var(--m3-surface-nested);
     border-color: var(--m3-divider);
+    overflow: hidden;
   }
+  html[data-theme][data-theme-variant^="google-"] button.mem-member-item:hover,
   html[data-theme][data-theme-variant^="google-"] .mem-member-item:hover {
     background: var(--m3-surface-hover-alt);
     border-color: var(--border-input);
+  }
+  html[data-theme][data-theme-variant^="google-"] button.role-filter-item,
+  html[data-theme][data-theme-variant^="google-"] .role-filter-item {
+    border-radius: 10px;
   }
   html[data-theme][data-theme-variant^="google-"] .status-badge,
   html[data-theme][data-theme-variant^="google-"] .status-badge.online,
@@ -963,6 +971,7 @@
     border-color: var(--m3-tonal-border) !important;
     color: var(--m3-tonal-fg) !important;
   }
+  html[data-theme][data-theme-variant^="google-"] button.mem-member-item.is-selected,
   html[data-theme][data-theme-variant^="google-"] .mem-member-item.is-selected {
     background: var(--card) !important;
     border-color: var(--accent) !important;

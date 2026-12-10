@@ -10080,3 +10080,134 @@ test('mcp-console-app 原地重载新版界面：qq_cat_get_console_html 工具�
   assert.match(coreSrc, /id\s*=\s*'catUiReloadInPlaceBtn'/);
   assert.match(coreSrc, /__catMcpReloadInPlace/);
 });
+
+test('ui-prefs 后端持久化与自定义背景图往返、参数裁剪及群聊画像圆角矩形卡片样式回归', async () => {
+  const { Readable } = await import('node:stream');
+  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'hakimi-ui-prefs-'));
+  const stateDir = path.join(tmpDir, 'state');
+  try {
+    const adminHandle = createConsoleAdminRoutes({
+      cfg: {},
+      ROOT: tmpDir,
+      STATE_DIR: stateDir,
+      readJsonSafe: (p, fb) => {
+        try {
+          return fs.existsSync(p) ? JSON.parse(fs.readFileSync(p, 'utf8')) : fb;
+        } catch {
+          return fb;
+        }
+      },
+      atomicWriteJson: (p, obj) => {
+        fs.mkdirSync(path.dirname(p), { recursive: true });
+        fs.writeFileSync(p, JSON.stringify(obj, null, 2), 'utf8');
+      },
+      log: () => {},
+    });
+
+    const invoke = async (method, urlPath, bodyObj, useStream = false) => {
+      let statusCode = 200;
+      let payload = null;
+      const req = useStream
+        ? Object.assign(Readable.from([Buffer.from(JSON.stringify(bodyObj ?? {}), 'utf8')]), { method, headers: {} })
+        : { method, headers: {} };
+      const handled = await adminHandle(req, {}, new URL(`http://127.0.0.1:3120${urlPath}`), {
+        readBody: async () => bodyObj ?? {},
+        sendJson: (obj, code = 200) => {
+          payload = obj;
+          statusCode = code;
+        },
+      });
+      assert.equal(handled, true);
+      return { statusCode, payload };
+    };
+
+    // 1. 初始空白 stateDir：exists=false，默认参数合法
+    const initRes = await invoke('GET', '/api/ui-prefs');
+    assert.equal(initRes.statusCode, 200);
+    assert.equal(initRes.payload?.ok, true);
+    assert.equal(initRes.payload?.exists, false);
+    assert.equal(initRes.payload?.prefs?.styleMode, 'liquid');
+
+    // 2. POST /api/ui-prefs 越界参数裁剪并落盘，GET 可读回
+    const saveRes = await invoke('POST', '/api/ui-prefs', {
+      theme: 'light',
+      styleMode: 'frosted',
+      blur: 999,
+      scrim: -10,
+      cardOpacity: 80,
+      frostedBlur: 28,
+      simpleCardOpacity: 75,
+      fit: 'contain',
+      bgExt: 'exe', // 不应允许通过 /api/ui-prefs 伪造内部扩展名
+    });
+    assert.equal(saveRes.statusCode, 200);
+    assert.equal(saveRes.payload?.prefs?.theme, 'light');
+    assert.equal(saveRes.payload?.prefs?.styleMode, 'frosted');
+    assert.equal(saveRes.payload?.prefs?.blur, 24);
+    assert.equal(saveRes.payload?.prefs?.scrim, 0);
+    assert.equal(saveRes.payload?.prefs?.bgExt, '');
+
+    const reloadRes = await invoke('GET', '/api/ui-prefs');
+    assert.equal(reloadRes.payload?.exists, true);
+    assert.equal(reloadRes.payload?.prefs?.theme, 'light');
+    assert.equal(reloadRes.payload?.prefs?.styleMode, 'frosted');
+    assert.equal(reloadRes.payload?.prefs?.fit, 'contain');
+
+    // 3. POST /api/ui-prefs/bg 拒绝非白名单 MIME / 伪造魔数
+    const svgReject = await invoke('POST', '/api/ui-prefs/bg', {
+      dataUrl: 'data:image/svg+xml;base64,' + Buffer.from('<svg/>').toString('base64'),
+    }, true);
+    assert.equal(svgReject.statusCode, 400);
+
+    const fakePngReject = await invoke('POST', '/api/ui-prefs/bg', {
+      dataUrl: 'data:image/png;base64,' + Buffer.from('not-a-real-png-header-bytes').toString('base64'),
+    }, true);
+    assert.equal(fakePngReject.statusCode, 400);
+
+    // 4. POST /api/ui-prefs/bg 合法 PNG 流式上传并往返读取
+    const pngBytes = Buffer.from([
+      0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a,
+      0x00, 0x00, 0x00, 0x0d, 0x49, 0x48, 0x44, 0x52,
+      0x00, 0x00, 0x00, 0x01, 0x00, 0x00, 0x00, 0x01,
+      0x08, 0x04, 0x00, 0x00, 0x00, 0xb5, 0x1c, 0x0c,
+      0x02, 0x00, 0x00, 0x00, 0x0b, 0x49, 0x44, 0x41,
+      0x54, 0x78, 0xda, 0x63, 0x64, 0xf8, 0x0f, 0x00,
+      0x01, 0x05, 0x01, 0x02, 0x27, 0x35, 0x99, 0xd8,
+      0x00, 0x00, 0x00, 0x00, 0x49, 0x45, 0x4e, 0x44,
+      0xae, 0x42, 0x60, 0x82,
+    ]);
+    const png1x1 = 'data:image/png;base64,' + pngBytes.toString('base64');
+    const uploadRes = await invoke('POST', '/api/ui-prefs/bg', {
+      dataUrl: png1x1,
+      fileName: 'wallpaper.png',
+    }, true);
+    assert.equal(uploadRes.statusCode, 200);
+    assert.equal(uploadRes.payload?.hasCustomBg, true);
+    assert.equal(fs.existsSync(path.join(stateDir, 'ui-custom-bg.png')), true);
+
+    const bgGetRes = await invoke('GET', '/api/ui-prefs/bg');
+    assert.equal(bgGetRes.statusCode, 200);
+    assert.equal(bgGetRes.payload?.hasCustomBg, true);
+    assert.equal(bgGetRes.payload?.fileName, 'wallpaper.png');
+    assert.equal(bgGetRes.payload?.dataUrl, png1x1);
+
+    // 5. POST /api/ui-prefs/bg/clear 清理磁盘图片与标记
+    const clearRes = await invoke('POST', '/api/ui-prefs/bg/clear', {});
+    assert.equal(clearRes.statusCode, 200);
+    assert.equal(clearRes.payload?.hasCustomBg, false);
+    assert.equal(fs.existsSync(path.join(stateDir, 'ui-custom-bg.png')), false);
+    const afterClearPrefs = await invoke('GET', '/api/ui-prefs');
+    assert.equal(afterClearPrefs.payload?.prefs?.hasCustomBg, false);
+
+    // 6. 前端样式与同步接线回归断言
+    const googleCss = fs.readFileSync(path.join(process.cwd(), 'public', 'styles', 'google-dark.css'), 'utf8');
+    const lgCss = fs.readFileSync(path.join(process.cwd(), 'public', 'styles', 'liquid-glass.css'), 'utf8');
+    const biliSrc = fs.readFileSync(path.join(process.cwd(), 'public', 'views', 'bilibili.js'), 'utf8');
+    assert.match(googleCss, /button\.mem-member-item[\s\S]*?border-radius:\s*14px[\s\S]*?overflow:\s*hidden/);
+    assert.match(lgCss, /\.mem-member-item\s*\{[\s\S]*?overflow:\s*hidden/);
+    assert.match(biliSrc, /\/api\/ui-prefs/);
+    assert.match(biliSrc, /\/api\/ui-prefs\/bg/);
+  } finally {
+    try { fs.rmSync(tmpDir, { recursive: true, force: true, maxRetries: 5, retryDelay: 40 }); } catch {}
+  }
+});

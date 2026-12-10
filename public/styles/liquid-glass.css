@@ -2514,6 +2514,7 @@
     border-radius: 16px;
     border: 1px solid rgba(148, 163, 184, 0.22);
     background: rgba(255, 255, 255, 0.36);
+    overflow: hidden;
     transition: background .18s ease, border-color .18s ease, box-shadow .18s ease;
     will-change: transform;
   }
@@ -2572,6 +2573,8 @@
     align-items: baseline;
     justify-content: space-between;
     gap: 8px;
+    min-width: 0;
+    max-width: 100%;
   }
   .mem-member-name-row {
     display: flex;
@@ -2630,6 +2633,8 @@
     -webkit-line-clamp: 2;
     -webkit-box-orient: vertical;
     overflow: hidden;
+    overflow-wrap: anywhere;
+    word-break: break-word;
     line-height: 1.45;
   }
   .mem-detail-pane {

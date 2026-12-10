@@ -43,6 +43,136 @@ import { filterRealFriends } from '../contacts-filter.js';
 const AGY_DEFAULT_MODEL = DEFAULT_AGY_MODEL;
 const AGY_DEFAULT_EFFORT = 'low';
 
+const UI_BG_MIME_TO_EXT = Object.freeze({
+  'image/png': 'png',
+  'image/jpeg': 'jpg',
+  'image/webp': 'webp',
+  'image/gif': 'gif',
+});
+const UI_BG_ALLOWED_EXTS = Object.freeze(['png', 'jpg', 'webp', 'gif']);
+const MAX_UI_BG_BYTES = 8 * 1024 * 1024;
+const MAX_UI_BG_BODY_BYTES = 12 * 1024 * 1024;
+
+function clampUiNum(val, min, max, fallback) {
+  const n = Number(val);
+  return Number.isFinite(n) ? Math.max(min, Math.min(max, n)) : fallback;
+}
+
+function normalizeUiPrefs(raw, prev = null) {
+  const src = raw && typeof raw === 'object' ? raw : {};
+  const base = prev && typeof prev === 'object' ? prev : {};
+  const theme = src.theme === 'light' ? 'light' : 'dark';
+  const styleMode = src.styleMode === 'frosted' || src.styleMode === 'simple' ? src.styleMode : 'liquid';
+  const fit = src.fit === 'contain' ? 'contain' : 'cover';
+  const fileName = typeof src.fileName === 'string'
+    ? src.fileName.trim().slice(0, 120)
+    : (typeof base.fileName === 'string' ? base.fileName.trim().slice(0, 120) : '');
+  const bgMime = typeof base.bgMime === 'string' && UI_BG_MIME_TO_EXT[base.bgMime] ? base.bgMime : '';
+  const bgExt = typeof base.bgExt === 'string' && UI_BG_ALLOWED_EXTS.includes(base.bgExt) ? base.bgExt : '';
+  return {
+    theme,
+    styleMode,
+    blur: clampUiNum(src.blur, 0, 24, 0),
+    scrim: clampUiNum(src.scrim, 0, 85, 28),
+    cardOpacity: clampUiNum(src.cardOpacity, 36, 90, 62),
+    frostedBlur: clampUiNum(src.frostedBlur, 0, 40, 20),
+    simpleCardOpacity: clampUiNum(src.simpleCardOpacity, 20, 100, 92),
+    fit,
+    fileName,
+    hasCustomBg: Boolean(base.hasCustomBg && bgMime && bgExt),
+    bgMime,
+    bgExt,
+    updatedAt: Date.now(),
+  };
+}
+
+function readJsonBodyWithLimit(req, maxBytes = MAX_UI_BG_BODY_BYTES, timeoutMs = 30_000) {
+  return new Promise((resolve, reject) => {
+    const chunks = [];
+    let total = 0;
+    let settled = false;
+    const timer = setTimeout(() => {
+      finishErr(`读取请求超时 (${timeoutMs}ms)`);
+      try { req.pause?.(); } catch {}
+    }, timeoutMs);
+    timer.unref?.();
+    const finishErr = (msg) => {
+      if (settled) return;
+      settled = true;
+      clearTimeout(timer);
+      reject(new Error(msg));
+    };
+    req.on('data', (chunk) => {
+      if (settled) return;
+      total += chunk.length;
+      if (total > maxBytes) {
+        try { req.pause?.(); } catch {}
+        finishErr(`请求体过大（上限 ${Math.round(maxBytes / (1024 * 1024))}MB）`);
+        return;
+      }
+      chunks.push(chunk);
+    });
+    req.on('end', () => {
+      if (settled) return;
+      settled = true;
+      clearTimeout(timer);
+      const raw = Buffer.concat(chunks).toString('utf8').trim();
+      if (!raw) {
+        resolve({});
+        return;
+      }
+      try {
+        const parsed = JSON.parse(raw);
+        if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) {
+          reject(new Error('JSON 请求体必须是纯对象'));
+          return;
+        }
+        resolve(parsed);
+      } catch {
+        reject(new Error('JSON 请求体格式无效'));
+      }
+    });
+    req.on('error', (err) => finishErr(err?.message || '读取请求流失败'));
+  });
+}
+
+function detectImageMagic(buf, declaredMime) {
+  if (!Buffer.isBuffer(buf) || buf.length < 12) return false;
+  if (declaredMime === 'image/png') {
+    return buf[0] === 0x89 && buf[1] === 0x50 && buf[2] === 0x4e && buf[3] === 0x47
+      && buf[4] === 0x0d && buf[5] === 0x0a && buf[6] === 0x1a && buf[7] === 0x0a;
+  }
+  if (declaredMime === 'image/jpeg') {
+    return buf[0] === 0xff && buf[1] === 0xd8 && buf[2] === 0xff;
+  }
+  if (declaredMime === 'image/gif') {
+    const head = buf.subarray(0, 6).toString('ascii');
+    return head === 'GIF87a' || head === 'GIF89a';
+  }
+  if (declaredMime === 'image/webp') {
+    return buf.subarray(0, 4).toString('ascii') === 'RIFF'
+      && buf.subarray(8, 12).toString('ascii') === 'WEBP';
+  }
+  return false;
+}
+
+function removeStoredUiBgFiles(stateDir, keepExt = '') {
+  for (const ext of UI_BG_ALLOWED_EXTS) {
+    if (ext === keepExt) continue;
+    const p = path.join(stateDir, `ui-custom-bg.${ext}`);
+    try {
+      if (fs.existsSync(p)) fs.unlinkSync(p);
+    } catch {}
+  }
+}
+
+function atomicWriteBinary(filePath, buf) {
+  fs.mkdirSync(path.dirname(filePath), { recursive: true });
+  const tmpPath = `${filePath}.tmp.${process.pid}.${Date.now()}`;
+  fs.writeFileSync(tmpPath, buf);
+  fs.renameSync(tmpPath, filePath);
+}
+
 /**
  * 创建控制台管理与 OneBot 配置路由处理器。
  * @param {object} ctx - 共享桥接上下文（可变状态实时读取 ctx 属性）
@@ -2142,6 +2272,136 @@ export function createConsoleAdminRoutes(ctx) {
       else res = { ok: false, error: `未知审核动作: ${action}` };
       sendJson({ ...res, stats: gm.getStats() }, res.ok ? 200 : 400);
       return true;
+    }
+
+    // ── 控制台外观偏好与自定义背景持久化（跨 MCP App / Sidecar / 浏览器同步）──
+    if (url.pathname === '/api/ui-prefs' || url.pathname === '/api/ui-prefs/bg' || url.pathname === '/api/ui-prefs/bg/clear') {
+      const stateDir = STATE_DIR || path.join(ROOT, 'state');
+      const uiPrefsPath = path.join(stateDir, 'ui-prefs.json');
+      const readPrefsRaw = () => {
+        if (typeof readJsonSafe === 'function') return readJsonSafe(uiPrefsPath, null);
+        try {
+          if (!fs.existsSync(uiPrefsPath)) return null;
+          return JSON.parse(fs.readFileSync(uiPrefsPath, 'utf8'));
+        } catch {
+          return null;
+        }
+      };
+      const writePrefs = (obj) => {
+        fs.mkdirSync(stateDir, { recursive: true });
+        if (typeof atomicWriteJson === 'function') {
+          atomicWriteJson(uiPrefsPath, obj);
+        } else {
+          fs.writeFileSync(uiPrefsPath, JSON.stringify(obj, null, 2), 'utf8');
+        }
+      };
+
+      if (req.method === 'GET' && url.pathname === '/api/ui-prefs') {
+        const raw = readPrefsRaw();
+        const prefs = normalizeUiPrefs(raw, raw);
+        if (prefs.hasCustomBg && prefs.bgExt) {
+          const bgFile = path.join(stateDir, `ui-custom-bg.${prefs.bgExt}`);
+          if (!fs.existsSync(bgFile)) {
+            prefs.hasCustomBg = false;
+            prefs.bgMime = '';
+            prefs.bgExt = '';
+          }
+        }
+        sendJson({ ok: true, exists: Boolean(raw && typeof raw === 'object'), prefs });
+        return true;
+      }
+
+      if (req.method === 'POST' && url.pathname === '/api/ui-prefs') {
+        const body = await readBody();
+        const existing = readPrefsRaw();
+        const merged = { ...(existing && typeof existing === 'object' ? existing : {}), ...(body && typeof body === 'object' ? body : {}) };
+        const next = normalizeUiPrefs(merged, existing);
+        writePrefs(next);
+        sendJson({ ok: true, prefs: next });
+        return true;
+      }
+
+      if (req.method === 'GET' && url.pathname === '/api/ui-prefs/bg') {
+        const raw = readPrefsRaw();
+        const prefs = normalizeUiPrefs(raw, raw);
+        if (!prefs.hasCustomBg || !UI_BG_ALLOWED_EXTS.includes(prefs.bgExt) || !UI_BG_MIME_TO_EXT[prefs.bgMime]) {
+          sendJson({ ok: true, hasCustomBg: false, fileName: '', dataUrl: '' });
+          return true;
+        }
+        const bgFile = path.join(stateDir, `ui-custom-bg.${prefs.bgExt}`);
+        try {
+          if (!fs.existsSync(bgFile)) {
+            sendJson({ ok: true, hasCustomBg: false, fileName: '', dataUrl: '' });
+            return true;
+          }
+          const buf = fs.readFileSync(bgFile);
+          sendJson({
+            ok: true,
+            hasCustomBg: true,
+            mime: prefs.bgMime,
+            fileName: prefs.fileName || '',
+            dataUrl: `data:${prefs.bgMime};base64,${buf.toString('base64')}`,
+          });
+        } catch {
+          sendJson({ ok: true, hasCustomBg: false, fileName: '', dataUrl: '' });
+        }
+        return true;
+      }
+
+      if (req.method === 'POST' && url.pathname === '/api/ui-prefs/bg') {
+        let body;
+        try {
+          body = typeof req?.on === 'function'
+            ? await readJsonBodyWithLimit(req, MAX_UI_BG_BODY_BYTES, 30_000)
+            : await readBody();
+        } catch (err) {
+          sendJson({ ok: false, error: err?.message || '读取背景图片请求失败' }, 400);
+          return true;
+        }
+        const dataUrl = typeof body?.dataUrl === 'string' ? body.dataUrl.trim() : '';
+        const match = /^data:(image\/(?:png|jpeg|webp|gif));base64,([A-Za-z0-9+/=\r\n]+)$/.exec(dataUrl);
+        if (!match) {
+          sendJson({ ok: false, error: '仅支持 PNG / JPG / WebP / GIF 格式的 base64 图片' }, 400);
+          return true;
+        }
+        const mime = match[1];
+        const ext = UI_BG_MIME_TO_EXT[mime];
+        const buf = Buffer.from(match[2].replace(/\s+/g, ''), 'base64');
+        if (!buf.length || buf.length > MAX_UI_BG_BYTES) {
+          sendJson({ ok: false, error: `背景图片大小需在 1B ~ ${Math.round(MAX_UI_BG_BYTES / (1024 * 1024))}MB 之间` }, 400);
+          return true;
+        }
+        if (!detectImageMagic(buf, mime)) {
+          sendJson({ ok: false, error: '图片文件头与声明格式不匹配' }, 400);
+          return true;
+        }
+        const bgFile = path.join(stateDir, `ui-custom-bg.${ext}`);
+        atomicWriteBinary(bgFile, buf);
+        removeStoredUiBgFiles(stateDir, ext);
+
+        const existing = readPrefsRaw();
+        const fileName = typeof body?.fileName === 'string' ? body.fileName.trim().slice(0, 120) : (existing?.fileName || '');
+        const next = normalizeUiPrefs(
+          { ...(existing && typeof existing === 'object' ? existing : {}), fileName },
+          { ...(existing && typeof existing === 'object' ? existing : {}), hasCustomBg: true, bgMime: mime, bgExt: ext },
+        );
+        writePrefs(next);
+        sendJson({ ok: true, hasCustomBg: true, fileName: next.fileName, mime });
+        return true;
+      }
+
+      if ((req.method === 'POST' && url.pathname === '/api/ui-prefs/bg/clear')
+        || (req.method === 'DELETE' && url.pathname === '/api/ui-prefs/bg')) {
+        removeStoredUiBgFiles(stateDir);
+        const existing = readPrefsRaw();
+        const next = normalizeUiPrefs(
+          { ...(existing && typeof existing === 'object' ? existing : {}), fileName: '' },
+          { ...(existing && typeof existing === 'object' ? existing : {}), hasCustomBg: false, bgMime: '', bgExt: '' },
+        );
+        writePrefs(next);
+        sendJson({ ok: true, hasCustomBg: false });
+        return true;
+      }
     }
 
     return false;
