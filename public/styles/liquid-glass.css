@@ -238,6 +238,7 @@
   }
   html[data-has-custom-bg="1"] #lgWebglCanvas,
   html[data-has-custom-bg="1"] .bg-decor {
+    display: none !important;
     opacity: 0 !important;
     pointer-events: none;
   }

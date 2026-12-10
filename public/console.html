@@ -45,7 +45,10 @@
         if (Number.isFinite(Number(bp.cardOpacity))) root.style.setProperty('--frosted-card-alpha', String(Math.max(0.32, Math.min(0.92, Number(bp.cardOpacity) / 100))));
         if (Number.isFinite(Number(bp.frostedBlur))) root.style.setProperty('--frosted-panel-blur', Math.max(0, Math.min(40, Number(bp.frostedBlur))) + 'px');
         if (Number.isFinite(Number(bp.simpleCardOpacity))) root.style.setProperty('--simple-card-alpha', String(Math.max(0.2, Math.min(1, Number(bp.simpleCardOpacity) / 100))));
-        if (bp.fit === 'contain' || bp.fit === 'cover') root.style.setProperty('--custom-bg-fit', bp.fit);
+        if (bp.fit === 'contain' || bp.fit === 'cover') {
+          root.style.setProperty('--custom-bg-fit', bp.fit);
+          root.dataset.customBgFit = bp.fit;
+        }
       }
     } catch (e) {}
   }
@@ -57,7 +60,7 @@
 <link rel="stylesheet" href="/styles/google-dark.css">
 </head>
 <body>
-  <div id="customBgLayer" class="custom-bg-layer" aria-hidden="true"></div>
+  <div id="customBgLayer" class="custom-bg-layer" aria-hidden="true"><img id="customBgImg" class="custom-bg-img" alt="" referrerpolicy="no-referrer"></div>
   <canvas id="lgWebglCanvas" aria-hidden="true"></canvas>
   <svg id="lgSvgDefs" aria-hidden="true"><defs><filter id="lg-disp-capsule" x="0%" y="0%" width="100%" height="100%" color-interpolation-filters="sRGB"><feImage id="lgDispImg" x="0" y="0" width="100%" height="100%" preserveAspectRatio="none" result="dispMap"/><feDisplacementMap id="lgDispNode" in="SourceGraphic" in2="dispMap" xChannelSelector="R" yChannelSelector="G" scale="18"/></filter></defs></svg>
   <div id="lgVolumetric" class="lg-volumetric-wrap" aria-hidden="true"><div class="lg-volumetric-core"></div><div class="lg-volumetric-rays"></div></div>

@@ -608,6 +608,8 @@ window.addEventListener('beforeunload', () => {
   var frostedCardAlphaWrap = document.getElementById('frostedCardAlphaWrap');
   var frostedPanelBlurWrap = document.getElementById('frostedPanelBlurWrap');
   var simpleCardAlphaWrap = document.getElementById('simpleCardAlphaWrap');
+  var bgLayer = document.getElementById('customBgLayer');
+  var bgLayerImg = document.getElementById('customBgImg');
   var bgFileInput = document.getElementById('customBgFileInput');
   var bgDropzone = document.getElementById('customBgDropzone');
   var bgUploadBtn = document.getElementById('customBgUploadBtn');
@@ -914,6 +916,7 @@ window.addEventListener('beforeunload', () => {
     root.style.setProperty('--frosted-panel-blur', bgPrefs.frostedBlur + 'px');
     root.style.setProperty('--simple-card-alpha', String(bgPrefs.simpleCardOpacity / 100));
     root.style.setProperty('--custom-bg-fit', bgPrefs.fit);
+    root.dataset.customBgFit = bgPrefs.fit;
     if (bgBlurRange) bgBlurRange.value = String(bgPrefs.blur);
     if (bgBlurVal) bgBlurVal.textContent = bgPrefs.blur + ' px';
     if (bgScrimRange) bgScrimRange.value = String(bgPrefs.scrim);
@@ -934,27 +937,82 @@ window.addEventListener('beforeunload', () => {
     }
   }
 
-  function applyCustomBgUrl(url, labelText) {
-    if (currentObjectUrl && currentObjectUrl !== url && currentObjectUrl.indexOf('blob:') === 0) {
-      try { URL.revokeObjectURL(currentObjectUrl); } catch (e) {}
-    }
+  function ensureBgLayerImg() {
+    if (bgLayerImg && bgLayerImg.isConnected) return bgLayerImg;
+    bgLayerImg = document.getElementById('customBgImg');
+    if (bgLayerImg) return bgLayerImg;
+    if (!bgLayer) bgLayer = document.getElementById('customBgLayer');
+    if (!bgLayer) return null;
+    var img = document.createElement('img');
+    img.id = 'customBgImg';
+    img.className = 'custom-bg-img';
+    img.alt = '';
+    img.setAttribute('referrerpolicy', 'no-referrer');
+    bgLayer.insertBefore(img, bgLayer.firstChild);
+    bgLayerImg = img;
+    return bgLayerImg;
+  }
+
+  function readBlobAsDataUrl(blob) {
+    return new Promise(function (resolve, reject) {
+      var reader = new FileReader();
+      reader.onerror = function () { reject(new Error('读取图片文件失败')); };
+      reader.onload = function () { resolve(String(reader.result || '')); };
+      reader.readAsDataURL(blob);
+    });
+  }
+
+  function applyCustomBgUrl(url, labelText, fallbackBlob) {
+    var prevObjectUrl = currentObjectUrl;
     currentObjectUrl = url || null;
     hasCustomBg = Boolean(url);
+    root.style.removeProperty('--custom-bg-image');
+    var layerImg = ensureBgLayerImg();
     if (hasCustomBg) {
-      root.style.setProperty('--custom-bg-image', 'url("' + String(url).replace(/"/g, '\\"') + '")');
+      if (layerImg) {
+        layerImg.onerror = function () {
+          layerImg.onerror = null;
+          if (fallbackBlob && typeof url === 'string' && url.indexOf('blob:') === 0) {
+            readBlobAsDataUrl(fallbackBlob).then(function (dataUrl) {
+              if (!dataUrl || currentObjectUrl !== url) return;
+              applyCustomBgUrl(dataUrl, labelText, null);
+            }).catch(function () {});
+          }
+        };
+        layerImg.src = url;
+      }
       root.dataset.hasCustomBg = '1';
-      if (bgPreviewImg) bgPreviewImg.src = url;
+      if (bgPreviewImg) {
+        bgPreviewImg.onerror = function () {
+          bgPreviewImg.onerror = null;
+          if (fallbackBlob && typeof url === 'string' && url.indexOf('blob:') === 0) {
+            readBlobAsDataUrl(fallbackBlob).then(function (dataUrl) {
+              if (dataUrl && bgPreviewImg) bgPreviewImg.src = dataUrl;
+            }).catch(function () {});
+          }
+        };
+        bgPreviewImg.src = url;
+      }
       if (bgPreviewWrap) bgPreviewWrap.hidden = false;
       if (bgEmptyWrap) bgEmptyWrap.hidden = true;
       if (bgMetaTag) bgMetaTag.textContent = labelText || bgPrefs.fileName || '已启用';
       if (bgResetBtn) bgResetBtn.disabled = false;
     } else {
-      root.style.removeProperty('--custom-bg-image');
       delete root.dataset.hasCustomBg;
-      if (bgPreviewImg) bgPreviewImg.removeAttribute('src');
+      if (layerImg) {
+        layerImg.onerror = null;
+        layerImg.removeAttribute('src');
+      }
+      if (bgPreviewImg) {
+        bgPreviewImg.onerror = null;
+        bgPreviewImg.removeAttribute('src');
+      }
       if (bgPreviewWrap) bgPreviewWrap.hidden = true;
       if (bgEmptyWrap) bgEmptyWrap.hidden = false;
       if (bgResetBtn) bgResetBtn.disabled = true;
+    }
+    if (prevObjectUrl && prevObjectUrl !== url && prevObjectUrl.indexOf('blob:') === 0) {
+      try { URL.revokeObjectURL(prevObjectUrl); } catch (e) {}
     }
   }
 
@@ -977,17 +1035,46 @@ window.addEventListener('beforeunload', () => {
     });
   }
 
-  function persistBgData(blobOrDataUrl) {
+  function saveBgFallbackLocalStorage(dataStr) {
+    if (typeof dataStr === 'string' && dataStr.length > 0 && dataStr.length < 2400000) {
+      try { localStorage.setItem(BG_FALLBACK_KEY, dataStr); } catch (e) {}
+    }
+  }
+
+  function persistBgData(blobOrDataUrl, fallbackDataUrl) {
     return openBgDb().then(function (db) {
       return new Promise(function (resolve, reject) {
+        var settled = false;
+        var finishOk = function () {
+          if (settled) return;
+          settled = true;
+          try { db.close(); } catch (e) {}
+          try { localStorage.removeItem(BG_FALLBACK_KEY); } catch (e) {}
+          resolve(true);
+        };
+        var finishErr = function (err) {
+          if (settled) return;
+          settled = true;
+          try { db.close(); } catch (e) {}
+          reject(err);
+        };
         var tx = db.transaction(BG_STORE_NAME, 'readwrite');
         tx.objectStore(BG_STORE_NAME).put(blobOrDataUrl, BG_RECORD_KEY);
-        tx.oncomplete = function () { db.close(); resolve(true); };
-        tx.onerror = function () { db.close(); reject(tx.error || new Error('idb-put-error')); };
+        tx.oncomplete = finishOk;
+        tx.onerror = function () { finishErr(tx.error || new Error('idb-put-error')); };
+        tx.onabort = function () { finishErr(tx.error || new Error('idb-abort-error')); };
       });
     }).catch(function () {
-      if (typeof blobOrDataUrl === 'string' && blobOrDataUrl.length < 3500000) {
-        try { localStorage.setItem(BG_FALLBACK_KEY, blobOrDataUrl); } catch (e) {}
+      if (typeof fallbackDataUrl === 'string') {
+        saveBgFallbackLocalStorage(fallbackDataUrl);
+        return;
+      }
+      if (typeof blobOrDataUrl === 'string') {
+        saveBgFallbackLocalStorage(blobOrDataUrl);
+        return;
+      }
+      if (typeof Blob !== 'undefined' && blobOrDataUrl instanceof Blob && blobOrDataUrl.size <= 1700000) {
+        return readBlobAsDataUrl(blobOrDataUrl).then(saveBgFallbackLocalStorage).catch(function () {});
       }
     });
   }
@@ -996,49 +1083,140 @@ window.addEventListener('beforeunload', () => {
     try { localStorage.removeItem(BG_FALLBACK_KEY); } catch (e) {}
     return openBgDb().then(function (db) {
       return new Promise(function (resolve) {
+        var settled = false;
+        var finish = function () {
+          if (settled) return;
+          settled = true;
+          try { db.close(); } catch (e) {}
+          resolve();
+        };
         var tx = db.transaction(BG_STORE_NAME, 'readwrite');
         tx.objectStore(BG_STORE_NAME).delete(BG_RECORD_KEY);
-        tx.oncomplete = function () { db.close(); resolve(); };
-        tx.onerror = function () { db.close(); resolve(); };
+        tx.oncomplete = finish;
+        tx.onerror = finish;
+        tx.onabort = finish;
       });
     }).catch(function () {});
   }
 
   function loadPersistedBgData() {
+    var readFallback = function () {
+      try { return localStorage.getItem(BG_FALLBACK_KEY) || null; } catch (e) { return null; }
+    };
     return openBgDb().then(function (db) {
       return new Promise(function (resolve) {
         var tx = db.transaction(BG_STORE_NAME, 'readonly');
         var req = tx.objectStore(BG_STORE_NAME).get(BG_RECORD_KEY);
-        req.onsuccess = function () { db.close(); resolve(req.result || null); };
-        req.onerror = function () { db.close(); resolve(null); };
+        req.onsuccess = function () {
+          try { db.close(); } catch (e) {}
+          resolve(req.result || readFallback());
+        };
+        req.onerror = function () {
+          try { db.close(); } catch (e) {}
+          resolve(readFallback());
+        };
       });
     }).catch(function () {
-      try { return localStorage.getItem(BG_FALLBACK_KEY) || null; } catch (e) { return null; }
+      return readFallback();
+    });
+  }
+
+  function buildNormalizedResult(blob, knownDataUrl) {
+    if (!window.__CAT_MCP_APP__ && typeof URL !== 'undefined' && typeof URL.createObjectURL === 'function' && typeof Blob !== 'undefined' && blob instanceof Blob) {
+      return Promise.resolve({
+        stored: blob,
+        url: URL.createObjectURL(blob),
+        fallbackBlob: blob,
+        fallbackDataUrl: knownDataUrl || null,
+      });
+    }
+    if (knownDataUrl) {
+      return Promise.resolve({
+        stored: knownDataUrl,
+        url: knownDataUrl,
+        fallbackBlob: null,
+        fallbackDataUrl: knownDataUrl,
+      });
+    }
+    return readBlobAsDataUrl(blob).then(function (dataUrl) {
+      return {
+        stored: blob,
+        url: dataUrl,
+        fallbackBlob: null,
+        fallbackDataUrl: dataUrl,
+      };
+    });
+  }
+
+  function canvasToNormalizedResult(canvas, fallbackBlob) {
+    return new Promise(function (resolve) {
+      if (typeof canvas.toBlob === 'function') {
+        canvas.toBlob(function (webpBlob) {
+          if (webpBlob && webpBlob.size > 0) {
+            buildNormalizedResult(webpBlob, null).then(resolve).catch(function () {
+              buildNormalizedResult(fallbackBlob, null).then(resolve);
+            });
+            return;
+          }
+          canvas.toBlob(function (jpegBlob) {
+            if (jpegBlob && jpegBlob.size > 0) {
+              buildNormalizedResult(jpegBlob, null).then(resolve).catch(function () {
+                buildNormalizedResult(fallbackBlob, null).then(resolve);
+              });
+              return;
+            }
+            buildNormalizedResult(fallbackBlob, null).then(resolve);
+          }, 'image/jpeg', 0.9);
+        }, 'image/webp', 0.9);
+        return;
+      }
+      try {
+        var compressed = canvas.toDataURL('image/webp', 0.9);
+        if (!compressed || compressed.indexOf('data:image/') !== 0) {
+          compressed = canvas.toDataURL('image/jpeg', 0.9);
+        }
+        resolve({ stored: compressed, url: compressed, fallbackBlob: null, fallbackDataUrl: compressed });
+      } catch (err) {
+        buildNormalizedResult(fallbackBlob, null).then(resolve);
+      }
     });
   }
 
   function normalizeImageFile(file) {
-    return new Promise(function (resolve, reject) {
-      if (!file || !file.type || file.type.indexOf('image/') !== 0) {
-        return reject(new Error('请选择 PNG / JPG / WebP / GIF 等图片文件'));
-      }
-      if (file.size > 20 * 1024 * 1024) {
-        return reject(new Error('图片体积超过 20MB，请压缩后再上传'));
-      }
-      var reader = new FileReader();
-      reader.onerror = function () { reject(new Error('读取图片文件失败')); };
-      reader.onload = function () {
-        var dataUrl = String(reader.result || '');
-        if (file.type === 'image/gif' || file.size <= 1.8 * 1024 * 1024) {
-          return resolve({ stored: dataUrl, url: dataUrl });
-        }
+    var isMimeImg = Boolean(file && file.type && file.type.indexOf('image/') === 0);
+    var isExtImg = Boolean(file && !file.type && /\.(png|jpe?g|webp|gif|bmp|avif|jfif)$/i.test(file.name || ''));
+    if (!file || (!isMimeImg && !isExtImg)) {
+      return Promise.reject(new Error('请选择 PNG / JPG / WebP / GIF 等图片文件'));
+    }
+    if (file.size > 20 * 1024 * 1024) {
+      return Promise.reject(new Error('图片体积超过 20MB，请压缩后再上传'));
+    }
+    var isGif = file.type === 'image/gif' || /\.gif$/i.test(file.name || '');
+    if (isGif || file.size <= 1.8 * 1024 * 1024) {
+      return buildNormalizedResult(file, null);
+    }
+    var canObjectUrl = typeof URL !== 'undefined' && typeof URL.createObjectURL === 'function';
+    var prepareProbeUrl = canObjectUrl
+      ? Promise.resolve({ probeUrl: URL.createObjectURL(file), isTempBlob: true, knownDataUrl: null })
+      : readBlobAsDataUrl(file).then(function (dataUrl) {
+          return { probeUrl: dataUrl, isTempBlob: false, knownDataUrl: dataUrl };
+        });
+    return prepareProbeUrl.then(function (probe) {
+      return new Promise(function (resolve) {
         var img = new Image();
+        var cleanupProbe = function () {
+          if (probe.isTempBlob) {
+            try { URL.revokeObjectURL(probe.probeUrl); } catch (e) {}
+          }
+        };
         img.onload = function () {
           var maxEdge = 2560;
           var w = img.naturalWidth || img.width;
           var h = img.naturalHeight || img.height;
           if (!w || !h || (w <= maxEdge && h <= maxEdge)) {
-            return resolve({ stored: dataUrl, url: dataUrl });
+            cleanupProbe();
+            buildNormalizedResult(file, probe.knownDataUrl).then(resolve);
+            return;
           }
           var scale = maxEdge / Math.max(w, h);
           var tw = Math.max(1, Math.round(w * scale));
@@ -1049,19 +1227,19 @@ window.addEventListener('beforeunload', () => {
             canvas.height = th;
             var ctx = canvas.getContext('2d');
             ctx.drawImage(img, 0, 0, tw, th);
-            var compressed = canvas.toDataURL('image/webp', 0.9);
-            if (!compressed || compressed.indexOf('data:image/') !== 0) {
-              compressed = canvas.toDataURL('image/jpeg', 0.9);
-            }
-            resolve({ stored: compressed, url: compressed });
+            cleanupProbe();
+            canvasToNormalizedResult(canvas, file).then(resolve);
           } catch (err) {
-            resolve({ stored: dataUrl, url: dataUrl });
+            cleanupProbe();
+            buildNormalizedResult(file, probe.knownDataUrl).then(resolve);
           }
         };
-        img.onerror = function () { resolve({ stored: dataUrl, url: dataUrl }); };
-        img.src = dataUrl;
-      };
-      reader.readAsDataURL(file);
+        img.onerror = function () {
+          cleanupProbe();
+          buildNormalizedResult(file, probe.knownDataUrl).then(resolve);
+        };
+        img.src = probe.probeUrl;
+      });
     });
   }
 
@@ -1069,8 +1247,8 @@ window.addEventListener('beforeunload', () => {
     normalizeImageFile(file).then(function (res) {
       bgPrefs.fileName = file.name || '自定义背景';
       saveBgPrefs();
-      applyCustomBgUrl(res.url, bgPrefs.fileName);
-      return persistBgData(res.stored).then(function () {
+      applyCustomBgUrl(res.url, bgPrefs.fileName, res.fallbackBlob || null);
+      return persistBgData(res.stored, res.fallbackDataUrl).then(function () {
         if (typeof showConsoleToast === 'function') {
           var tip = getCurrentStyleMode() === 'frosted'
             ? '背景图片已更新，已与清透磨砂融合'
@@ -1214,7 +1392,13 @@ window.addEventListener('beforeunload', () => {
     if (typeof stored === 'string') {
       applyCustomBgUrl(stored, bgPrefs.fileName);
     } else if (typeof Blob !== 'undefined' && stored instanceof Blob) {
-      applyCustomBgUrl(URL.createObjectURL(stored), bgPrefs.fileName);
+      if (!window.__CAT_MCP_APP__ && typeof URL !== 'undefined' && typeof URL.createObjectURL === 'function') {
+        applyCustomBgUrl(URL.createObjectURL(stored), bgPrefs.fileName, stored);
+      } else {
+        readBlobAsDataUrl(stored).then(function (dataUrl) {
+          if (dataUrl) applyCustomBgUrl(dataUrl, bgPrefs.fileName);
+        }).catch(function () {});
+      }
     }
   });
 })();

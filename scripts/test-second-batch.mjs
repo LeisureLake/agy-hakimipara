@@ -10080,3 +10080,35 @@ test('mcp-console-app 原地重载新版界面：qq_cat_get_console_html 工具�
   assert.match(coreSrc, /id\s*=\s*'catUiReloadInPlaceBtn'/);
   assert.match(coreSrc, /__catMcpReloadInPlace/);
 });
+
+test('自定义背景图片渲染：改用 #customBgImg 直出规避 2MB CSS 变量上限，且暂停 WebGL 并兼容兜底存储', () => {
+  const htmlSrc = fs.readFileSync(path.join(process.cwd(), 'public', 'console.html'), 'utf8');
+  assert.match(htmlSrc, /id="customBgImg"/);
+  assert.match(htmlSrc, /root\.dataset\.customBgFit\s*=\s*bp\.fit/);
+
+  const baseCss = fs.readFileSync(path.join(process.cwd(), 'public', 'styles', 'base.css'), 'utf8');
+  assert.match(baseCss, /\.custom-bg-img\s*\{/);
+  assert.match(baseCss, /html\[data-has-custom-bg="1"\]\s+body\s*\{/);
+  assert.match(baseCss, /html\[data-custom-bg-fit="contain"\]\s+\.custom-bg-img\s*\{/);
+  assert.doesNotMatch(baseCss, /var\(--custom-bg-image/);
+
+  const lgCss = fs.readFileSync(path.join(process.cwd(), 'public', 'styles', 'liquid-glass.css'), 'utf8');
+  assert.match(lgCss, /html\[data-has-custom-bg="1"\]\s+#lgWebglCanvas[\s\S]*?display:\s*none\s*!important/);
+
+  const lgJs = fs.readFileSync(path.join(process.cwd(), 'public', 'views', 'liquid-glass.js'), 'utf8');
+  assert.match(lgJs, /function\s+hasCustomBgEnabled\s*\(\)/);
+  assert.match(lgJs, /hasCustomBgEnabled\(\)/);
+  assert.match(lgJs, /'data-has-custom-bg'/);
+
+  const biliJs = fs.readFileSync(path.join(process.cwd(), 'public', 'views', 'bilibili.js'), 'utf8');
+  assert.match(biliJs, /function\s+ensureBgLayerImg\s*\(/);
+  assert.doesNotMatch(biliJs, /setProperty\(\s*['"]--custom-bg-image['"]/);
+  assert.match(biliJs, /\\\.\(png\|jpe\?g\|webp\|gif\|bmp\|avif\|jfif\)\$\/i/);
+  assert.match(biliJs, /tx\.onabort\s*=/);
+  assert.match(biliJs, /dataStr\.length\s*<\s*2400000/);
+
+  const mcpHtml = buildMcpConsoleHtml();
+  assert.match(mcpHtml, /id="customBgImg"/);
+  assert.match(mcpHtml, /ensureBgLayerImg/);
+  assert.doesNotMatch(mcpHtml, /setProperty\(\s*['"]--custom-bg-image['"]/);
+});

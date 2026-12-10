@@ -5,6 +5,9 @@
     var v = document.documentElement.dataset.themeVariant;
     return typeof v === 'string' && v.startsWith('google-');
   }
+  function hasCustomBgEnabled() {
+    return document.documentElement.dataset.hasCustomBg === '1';
+  }
   function isMagneticDisabled() {
     return isGoogleDarkTheme() || document.documentElement.dataset.noMagnetic === '1';
   }
@@ -834,19 +837,23 @@
       glRaf = 0;
       return;
     }
+    if (hasCustomBgEnabled()) {
+      glRaf = 0;
+      return;
+    }
     glRaf = requestAnimationFrame(renderFrame);
     if (now - lastGlDraw < 7.5) return;
     drawWebglFrame(now);
   }
   window.__lgRenderNow = function () {
-    if (isGoogleDarkTheme() || document.hidden) return;
+    if (isGoogleDarkTheme() || document.hidden || hasCustomBgEnabled()) return;
     drawWebglFrame(performance.now());
   };
   function syncEngineWithThemeVariant() {
     if (isMagneticDisabled()) {
       resetAllSprings();
     }
-    if (isGoogleDarkTheme() || document.hidden) {
+    if (isGoogleDarkTheme() || document.hidden || hasCustomBgEnabled()) {
       clearLitHighlights();
       if (glRaf) {
         cancelAnimationFrame(glRaf);
@@ -861,7 +868,7 @@
   if (typeof MutationObserver === 'function') {
     new MutationObserver(syncEngineWithThemeVariant).observe(document.documentElement, {
       attributes: true,
-      attributeFilter: ['data-theme-variant', 'data-no-magnetic'],
+      attributeFilter: ['data-theme-variant', 'data-no-magnetic', 'data-has-custom-bg'],
     });
   }
 })();
