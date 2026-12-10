@@ -17,7 +17,7 @@ import path from 'node:path';
 import crypto from 'node:crypto';
 import { spawn } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
-import { CODE_ROOT, ensureRuntimeInitialized, resolveDataDir, resolveNodeRuntimeExecutable } from '../../src/runtime-paths.js';
+import { CODE_ROOT, ensureRuntimeInitialized, resolveDataDir } from '../../src/runtime-paths.js';
 
 function readBridgePort() {
   try {
@@ -381,12 +381,10 @@ function startImmortalSidecarProxy(sidecarPort, sidecarToken) {
         if (!managedChild || managedChild.exitCode !== null) {
           const curDir = resolveDataDir();
           const bridgeScript = path.join(CODE_ROOT, 'src', 'bridge.js');
-          const nodeRuntime = resolveNodeRuntimeExecutable();
-          managedChild = spawn(nodeRuntime.command, [bridgeScript], {
+          managedChild = spawn(process.execPath, [bridgeScript], {
             cwd: curDir,
             env: {
               ...process.env,
-              ...nodeRuntime.env,
               QQ_CAT_DATA_DIR: curDir,
               QQ_CAT_SIDECAR_MODE: '1',
               QQ_CAT_SIDECAR_TOKEN: effectiveToken,
@@ -467,8 +465,11 @@ function startImmortalSidecarProxy(sidecarPort, sidecarToken) {
 
   process.once('SIGINT', cleanup);
   process.once('SIGTERM', cleanup);
-  // 注意：Antigravity 客户端启动 HTTP Sidecar 时不会保持 stdin 管道打开（启动即收到 EOF），
-  // 宿主存活已由上方 5 秒轮询的 isParentDead() 守护，切勿监听 process.stdin 的 end/close，否则会导致 Sidecar 秒退。
+  if (process.stdin && !process.stdin.isTTY) {
+    process.stdin.once('end', cleanup);
+    process.stdin.once('close', cleanup);
+    process.stdin.resume?.();
+  }
 }
 
 const isMainEntry = process.argv[1] && path.resolve(process.argv[1]) === path.resolve(fileURLToPath(import.meta.url));

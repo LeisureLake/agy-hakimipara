@@ -234,8 +234,6 @@ const consolePageAliases = {
   v1: 'social-v1',
   bili: 'bilibili',
   dy: 'douyin',
-  music: 'ncm',
-  netease: 'ncm',
 };
 function normalizeConsolePage(page) {
   const raw = String(page || '').trim();
@@ -255,14 +253,11 @@ function ensurePageBootLoaded(page) {
   } else if (page === 'persona') {
     if (typeof refreshRoles === 'function') void refreshRoles();
     if (typeof refreshSharedMemory === 'function') void refreshSharedMemory({ fillForm: true });
-    if (typeof refreshSimPrompt === 'function') void refreshSimPrompt();
   } else if (page === 'memory') {
     if (typeof refreshSqliteMemoryOverview === 'function') void refreshSqliteMemoryOverview();
     if (typeof refreshSharedMemory === 'function') void refreshSharedMemory({ fillForm: true });
   } else if (page === 'bilibili') {
     if (typeof refreshBiliAdmin === 'function') void refreshBiliAdmin({ fillForm: true });
-  } else if (page === 'ncm') {
-    if (typeof refreshNcmAdmin === 'function') void refreshNcmAdmin({ fillForm: true });
   } else if (page === 'sessions') {
     if (typeof refreshWhitelist === 'function') void refreshWhitelist();
     if (typeof refreshSessions === 'function') void refreshSessions();
@@ -295,14 +290,6 @@ function setConsolePage(page, { updateHash = true, focus = false, target = '' } 
   const gpPage = document.getElementById('v2GroupProactivePage');
   if (currentConsolePage === 'social-v2' && page !== currentConsolePage && gpPage && !gpPage.hidden) {
     if (typeof closeProactiveGroups === 'function') closeProactiveGroups(false);
-  }
-  const opPage = document.getElementById('v2OwnerProactivePage');
-  if (currentConsolePage === 'social-v2' && page !== currentConsolePage && opPage && !opPage.hidden) {
-    if (typeof closeOwnerProactivePage === 'function') closeOwnerProactivePage(false);
-  }
-  const mcPage = document.getElementById('v2MusicConfigPage');
-  if (currentConsolePage === 'social-v2' && page !== currentConsolePage && mcPage && !mcPage.hidden) {
-    if (typeof closeMusicConfigPage === 'function') closeMusicConfigPage(false);
   }
   currentConsolePage = page;
   ensurePageBootLoaded(page);
@@ -372,7 +359,6 @@ function setConsolePage(page, { updateHash = true, focus = false, target = '' } 
   if (page === 'bilibili' && typeof refreshBiliAdmin === 'function') void refreshBiliAdmin({ fillForm: !biliFormLoaded });
   if (page !== 'bilibili' && typeof stopBiliQrPollLoop === 'function') stopBiliQrPollLoop();
   if (page === 'douyin' && typeof refreshDouyinAdmin === 'function') void refreshDouyinAdmin({ fillForm: !dyFormLoaded });
-  if (page === 'ncm' && typeof refreshNcmAdmin === 'function') void refreshNcmAdmin({ fillForm: !window.__ncmFormLoaded });
   if (page === 'sessions') {
     if (typeof loadOnboardingConfig === 'function') void loadOnboardingConfig();
     if (typeof refreshSessions === 'function') void refreshSessions();
@@ -546,40 +532,6 @@ function renderObservabilityCard(obs) {
   const statLatEl = document.getElementById('ovStatLat');
   if (statLatEl) {
     statLatEl.textContent = lat.sampleCount > 0 ? formatObsMs(lat.avgMs) : '—';
-  }
-  const ffMod = (Array.isArray(obs.modules) ? obs.modules : []).find((m) => m && m.id === 'ffmpeg');
-  if (ffMod) {
-    renderFfmpegCapabilityStatus({ available: Boolean(ffMod.ok), detail: ffMod.detail || '' });
-  }
-}
-
-function renderFfmpegCapabilityStatus(ff) {
-  if (!ff || typeof ff !== 'object') return;
-  const available = Boolean(ff.available);
-  const statEl = document.getElementById('ovStatFfmpeg');
-  const chipEl = document.getElementById('ovStatFfmpegChip');
-  const ovNoticeEl = document.getElementById('ovFfmpegNotice');
-  const stickerNoticeEl = document.getElementById('stickerFfmpegNotice');
-
-  if (statEl) {
-    statEl.textContent = available ? '多帧网格' : '首帧降级';
-    statEl.className = available ? 'ok' : '';
-  }
-  if (chipEl) {
-    chipEl.title = available
-      ? `FFmpeg 已就绪（${ff.path || 'PATH'}）：QQ 动态 GIF 自动抽帧拼成多帧网格识别`
-      : '未检测到本机 ffmpeg：QQ 动态 GIF 已自动启用内置首帧 PNG 解码兜底；安装 ffmpeg 加入 PATH（或在 config.json 配置 socialV2.voice.ffmpegPath）可开启多帧网格识别与语音音量调节';
-  }
-  const missingHtml = '💡 <strong>未检测到 FFmpeg</strong>：QQ 动态 GIF 已自动启用<strong>内置首帧 PNG 识别兜底</strong>（不会报错拒发）；如需开启 GIF 多帧网格拼图识别、动图体积压缩与语音音量处理，请安装 <code>ffmpeg</code> 加入系统 <code>PATH</code> 或在 <code>config.json</code> 配置 <code>socialV2.voice.ffmpegPath</code>。';
-  if (ovNoticeEl) {
-    ovNoticeEl.hidden = available;
-    if (!available) ovNoticeEl.innerHTML = missingHtml;
-  }
-  if (stickerNoticeEl) {
-    stickerNoticeEl.hidden = false;
-    stickerNoticeEl.innerHTML = available
-      ? `✅ <strong>FFmpeg 动图引擎已就绪</strong>${ff.path ? `（<code>${esc(ff.path)}</code>）` : ''}：支持 QQ 动态 GIF 自动抽帧拼成多帧网格供猫猫识别，并支持表情动图压缩。`
-      : missingHtml;
   }
 }
 
@@ -1080,18 +1032,16 @@ async function refreshOverviewLivePreview() {
         }
       } else if (type === 'tool_call') {
         item.state = 'running';
-        const evTool = ev.toolName || ev.tool;
-        const toolLabel = translateOvLiveTool(evTool);
+        const toolLabel = translateOvLiveTool(ev.tool);
         item.stateLabel = toolLabel;
-        if (isOvReplyTool(evTool)) {
+        if (isOvReplyTool(ev.tool)) {
           item.didReply = true;
           const argText = extractOvToolReplyText(ev.args);
           if (argText) item.replyPreview = argText;
         }
         item.displayLine = `🛠 正在${toolLabel}…`;
       } else if (type === 'tool_result') {
-        const evTool = ev.toolName || ev.tool;
-        const toolLabel = translateOvLiveTool(evTool);
+        const toolLabel = translateOvLiveTool(ev.tool);
         if (ev.isError) {
           item.displayLine = `⚠️ ${toolLabel}出错`;
         } else if (item.state === 'running') {
@@ -1423,29 +1373,31 @@ function updateOverview(status, modeLabel) {
     if (!agyReady) {
       connection.textContent = useClientLs ? '客户端引擎未连接' : 'AGY CLI 未就绪';
       connection.className = 'status-badge offline';
-      if (metricDsh) { metricDsh.textContent = '未就绪'; metricDsh.className = 'err'; }
-      if (metricDshHint) {
-        metricDshHint.textContent = useClientLs
-          ? '请保持 Google Antigravity 客户端窗口开启，或在接入页切换引擎'
-          : '未检测到 agy CLI，推荐在「机器人接入」页切换为客户端内置引擎';
-      }
+      metricDsh.textContent = '未就绪';
+      metricDsh.className = 'err';
+      metricDshHint.textContent = useClientLs
+        ? '请保持 Google Antigravity 客户端窗口开启，或在接入页切换引擎'
+        : '未检测到 agy CLI，推荐在「机器人接入」页切换为客户端内置引擎';
     } else if (activeTurns > 0) {
       connection.textContent = `${useClientLs ? '客户端引擎' : 'AGY CLI'} 思考中 (${activeTurns})`;
       connection.className = 'status-badge online';
-      if (metricDsh) { metricDsh.textContent = `思考中 (${activeTurns})`; metricDsh.className = 'ok'; }
-      if (metricDshHint) metricDshHint.textContent = `${agy.defaultModel || currentLiveModel || 'Antigravity'} · ${activeTurns} 个活跃回合`;
+      metricDsh.textContent = `思考中 (${activeTurns})`;
+      metricDsh.className = 'ok';
+      metricDshHint.textContent = `${agy.defaultModel || currentLiveModel || 'Antigravity'} · ${activeTurns} 个活跃回合`;
     } else {
       connection.textContent = useClientLs ? '客户端引擎就绪' : 'AGY CLI (Ultra) 就绪';
       connection.className = 'status-badge online';
-      if (metricDsh) { metricDsh.textContent = useClientLs ? '内置引擎就绪' : 'AGY CLI 就绪'; metricDsh.className = 'ok'; }
-      if (metricDshHint) metricDshHint.textContent = `${agy.defaultModel || currentLiveModel || 'Antigravity'} · ${useClientLs ? '免 CLI 直连' : '随时响应'}`;
+      metricDsh.textContent = useClientLs ? '内置引擎就绪' : 'AGY CLI 就绪';
+      metricDsh.className = 'ok';
+      metricDshHint.textContent = `${agy.defaultModel || currentLiveModel || 'Antigravity'} · ${useClientLs ? '免 CLI 直连' : '随时响应'}`;
     }
     if (currentConsolePage === 'live' && !document.hidden && typeof ensureLiveStream === 'function') ensureLiveStream();
   } else {
     connection.textContent = ready ? '推理引擎已连接' : '推理引擎未连接';
     connection.className = 'status-badge ' + (ready ? 'online' : 'offline');
-    if (metricDsh) { metricDsh.textContent = ready ? '已连接' : '未连接'; metricDsh.className = ready ? 'ok' : 'err'; }
-    if (metricDshHint) metricDshHint.textContent = ready ? '桥接状态已同步' : '请检查客户端推理引擎状态';
+    metricDsh.textContent = ready ? '已连接' : '未连接';
+    metricDsh.className = ready ? 'ok' : 'err';
+    metricDshHint.textContent = ready ? '桥接状态已同步' : '请检查客户端推理引擎状态';
   }
   if (typeof syncLiveInjectWhitelist === 'function') {
     syncLiveInjectWhitelist(status.allowGroups || [], status.allowPrivate || []);
@@ -1453,9 +1405,6 @@ function updateOverview(status, modeLabel) {
   const obStatus = status.onebot || status.onebot;
   renderOnebotHealth(obStatus);
   renderObservabilityCard(status.observability);
-  if (status.ffmpeg && typeof status.ffmpeg === 'object') {
-    renderFfmpegCapabilityStatus(status.ffmpeg);
-  }
   if (typeof renderBiliNavBadge === 'function') renderBiliNavBadge(status.bilibili);
   const wxWsEl = document.getElementById('wxDualWsUrl');
   if (wxWsEl && status.wechat?.wsUrl) {
@@ -1513,10 +1462,9 @@ function updateOverview(status, modeLabel) {
 }
 function setConnectionError(error) {
   document.getElementById('statusText').className = 'status-badge offline';
-  const mDsh = document.getElementById('metricDsh');
-  const mDshHint = document.getElementById('metricDshHint');
-  if (mDsh) { mDsh.textContent = '连接中断'; mDsh.className = 'err'; }
-  if (mDshHint) mDshHint.textContent = '当前状态可能已过期';
+  document.getElementById('metricDsh').textContent = '连接中断';
+  document.getElementById('metricDsh').className = 'err';
+  document.getElementById('metricDshHint').textContent = '当前状态可能已过期';
   // 上游健康也一起过期：桥接都联系不上时，别让上一次的 OneBot 网关 结论继续挂着。
   document.getElementById('metricOnebot').textContent = '未知';
   document.getElementById('metricOnebot').className = '';
@@ -1768,8 +1716,8 @@ document.addEventListener('keydown', (event) => {
 
 // 独立配置页表单改动微提示
 function bindSectionDirtyButton(sectionId, btnId) {
+  const sec = document.getElementById(sectionId);
   const btn = document.getElementById(btnId);
-  const sec = (sectionId ? document.getElementById(sectionId) : null) || btn?.closest?.('section, [data-page]') || null;
   if (!sec || !btn || btn.__catDirtyBound) return;
   btn.__catDirtyBound = true;
   const markDirty = (ev) => {
@@ -1781,10 +1729,9 @@ function bindSectionDirtyButton(sectionId, btnId) {
   sec.addEventListener('change', markDirty);
   btn.addEventListener('click', () => btn.classList.remove('is-dirty-hint'));
 }
-bindSectionDirtyButton('section-bili-config', 'biliSaveConfigBtn');
-bindSectionDirtyButton('section-douyin-config', 'dySaveCfgBtn');
-bindSectionDirtyButton('section-ncm-config', 'ncmSaveCfgBtn');
+bindSectionDirtyButton('section-bilibili', 'biliSaveConfigBtn');
+bindSectionDirtyButton('section-douyin', 'dySaveCfgBtn');
 bindSectionDirtyButton('section-shared-memory', 'smSaveCfgBtn');
-bindSectionDirtyButton('section-bot-permissions', 'permSaveBtn');
+bindSectionDirtyButton('section-permissions', 'permSaveBtn');
 
 document.getElementById('consoleTokenInput').after(tokenToggle);

@@ -5,9 +5,6 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { pathToFileURL } from 'node:url';
 import { estimatePreToggleSavings } from '../prompt-audit.js';
-import { ensureRuntimeInitialized, resolveNodeRuntimeExecutable } from '../runtime-paths.js';
-
-const PROCESS_BOOT_ID = `${process.pid}-${Date.now().toString(36)}`;
 
 /**
  * 在线热更新前静默备份用户配置、角色状态与角色卡，防止升级中断或外部覆盖导致配置丢失。
@@ -174,13 +171,7 @@ export function createUsageAndSystemRoutes(ctx) {
         return true;
       }
       if (req.method === 'GET' && url.pathname === '/api/system/version') {
-        sendJson({
-          ok: true,
-          bootId: PROCESS_BOOT_ID,
-          uiAssetVer: typeof getConsoleAssetVer === 'function' ? getConsoleAssetVer() : '',
-          local: getLocalVersionInfo(CODE_ROOT),
-          installedDir: getInstalledPluginDir(),
-        });
+        sendJson({ ok: true, local: getLocalVersionInfo(CODE_ROOT), installedDir: getInstalledPluginDir() });
         return true;
       }
       if (req.method === 'GET' && url.pathname === '/api/system/update-check') {
@@ -309,16 +300,14 @@ export function createUsageAndSystemRoutes(ctx) {
           // 先回包彻底结束当前控制台 MCP 代理请求；切勿同步强杀 agy-hakimipara_console 自身导致客户端 MCP error 无法重开
           sendJson({
             ...res,
-            previousBootId: PROCESS_BOOT_ID,
             restarting: shouldRecycle,
             message: shouldRecycle
-              ? `已成功更新至 v${res.current.version} (${res.current.shortSha})，桥接正在热重启并自动刷新界面…`
+              ? `已成功更新至 v${res.current.version} (${res.current.shortSha})，桥接正在热重启生效（重开控制台标签页即可体验新版界面）…`
               : `已成功更新至 v${res.current.version} (${res.current.shortSha})`,
           });
 
           setTimeout(() => {
             void (async () => {
-              try { ensureRuntimeInitialized(ROOT); } catch {}
               const refreshMcp = async () => {
                 try {
                   const ep = await discoverClientLanguageServer({ force: true });
@@ -350,10 +339,9 @@ export function createUsageAndSystemRoutes(ctx) {
                   try {
                     const nextBridge = path.join(fs.existsSync(targetPluginDir) ? targetPluginDir : CODE_ROOT, 'src', 'bridge.js');
                     const bootExpr = `setTimeout(() => { import(${JSON.stringify(pathToFileURL(nextBridge).href)}).catch(() => {}); }, 450);`;
-                    const nodeRuntime = resolveNodeRuntimeExecutable();
-                    spawnDetached(nodeRuntime.command, ['-e', bootExpr], {
+                    spawnDetached(process.execPath, ['-e', bootExpr], {
                       cwd: ROOT,
-                      env: { ...process.env, ...nodeRuntime.env, QQ_CAT_DATA_DIR: ROOT },
+                      env: { ...process.env, QQ_CAT_DATA_DIR: ROOT },
                       detached: true,
                       stdio: 'ignore',
                       windowsHide: true,

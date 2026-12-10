@@ -47,7 +47,6 @@ const DEFAULT_RULES = {
     { path: 'src/agy-client.js', rules: ['疑似凭据赋值（有实际值）'] },
     { path: 'src/web-search.js', rules: ['疑似凭据赋值（有实际值）'] },
     { path: 'src/bili-client.js', rules: ['疑似凭据赋值（有实际值）'] },
-    { path: 'src/ncm-together.js', rules: ['疑似令牌/密钥（高熵串）'] },
     { path: 'public/console.html', rules: ['疑似凭据赋值（有实际值）'] },
     { path: 'public/views/onboarding.js', rules: ['疑似凭据赋值（有实际值）'] },
     { path: 'scripts/test-onebot-client.mjs', rules: ['疑似凭据赋值（有实际值）'] },
@@ -183,8 +182,8 @@ function isNoise(value, rule) {
   if (rule.requireNonHex && /^[0-9a-f]+$/i.test(value)) return true;
   if (/^[A-Z0-9_-]+$/.test(value)) return true;
   if (/^[a-z0-9._-]+$/.test(value)) return true;
-  // camelCase / PascalCase 代码标识符（不含数字的纯字母长标识符，或以 V1/V2 结尾的函数名）
-  if (/^[A-Za-z_]+(?:V[12])?$/.test(value)) return true;
+  // camelCase / PascalCase 代码标识符（不含数字的纯字母长标识符，或常见 DOM/JS 方法名）
+  if (/^[A-Za-z_]+$/.test(value)) return true;
   // 纯时间戳/常见端口/示例占位号与公开官方交流反馈群号 (1139415109)
   if (rule.name?.includes('QQ 号') && /^(?:1000000\d{2}|123456789\d?|987654321\d?|10{8,9}|2147483647|1000000000|3600000000|1139415109)$/.test(value)) return true;
   if (/^[A-Za-z0-9]+$/.test(value) && !(/[a-z]/.test(value) && /[A-Z]/.test(value) && /[0-9]/.test(value))) return true;

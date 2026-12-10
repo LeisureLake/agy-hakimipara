@@ -60,8 +60,6 @@ const ALLOWED_TOOL_PREFIXES = [
   'qq_',
   'bili_',
   'douyin_',
-  'music_',
-  'ncm_',
 ];
 
 const ALLOWED_EXACT_TOOLS = new Set([
@@ -105,39 +103,6 @@ function isBrainPathWithinCurrentConv(brainRoot, candidate, currentConvId) {
   return Boolean(firstSeg) && firstSeg.toLowerCase() === currentConvId;
 }
 
-function getAllowedStateSubdirs(subdir) {
-  const dirs = [];
-  const envData = String(process.env.QQ_CAT_DATA_DIR || '').trim();
-  if (envData) dirs.push(path.resolve(envData, 'state', subdir));
-  const home = os.homedir();
-  try {
-    const ptrFile = path.join(home, '.gemini', 'agy-hakimipara-datadir.json');
-    if (fs.existsSync(ptrFile)) {
-      const parsed = JSON.parse(fs.readFileSync(ptrFile, 'utf8').replace(/^\uFEFF/, ''));
-      const dd = String(parsed?.dataDir || '').trim();
-      if (dd) dirs.push(path.resolve(dd, 'state', subdir));
-    }
-  } catch {}
-  dirs.push(path.resolve(home, '.gemini', 'agy-hakimipara', 'state', subdir));
-  dirs.push(path.resolve(path.dirname(__filename), '..', '..', '..', '..', 'state', subdir));
-  const expanded = [];
-  for (const d of dirs) {
-    expanded.push(d);
-    try {
-      if (fs.existsSync(d)) expanded.push(fs.realpathSync(d));
-    } catch {}
-  }
-  return [...new Set(expanded)];
-}
-
-function isDirectChildInAnyDir(dirs, candidate) {
-  return dirs.some((baseDir) => {
-    const rel = path.relative(baseDir, candidate);
-    if (!rel || rel.startsWith('..') || path.isAbsolute(rel)) return false;
-    return !rel.includes('/') && !rel.includes('\\');
-  });
-}
-
 function isAllowedGenerateImageRef(rawPath, currentConvId = '') {
   if (typeof rawPath !== 'string') return false;
   const trimmed = rawPath.trim();
@@ -145,16 +110,11 @@ function isAllowedGenerateImageRef(rawPath, currentConvId = '') {
   const resolved = path.resolve(trimmed);
   if (!ALLOWED_GEN_IMG_EXT_RE.test(resolved)) return false;
   const brainRoots = getBrainRoots();
-  const refImageDirs = getAllowedStateSubdirs('ref-images');
-  const mediaCacheDirs = getAllowedStateSubdirs('media-cache');
   const check = (candidate) => {
-    if (!ALLOWED_GEN_IMG_EXT_RE.test(candidate)) return false;
     const inBrain = brainRoots.some((root) => isBrainPathWithinCurrentConv(root, candidate, currentConvId))
       && !candidate.split(/[\\/]+/).includes('.system_generated');
     const inRepoAssets = isWithinDir(REPO_ASSETS_DIR, candidate);
-    const inRefImages = isDirectChildInAnyDir(refImageDirs, candidate);
-    const inMediaCache = isDirectChildInAnyDir(mediaCacheDirs, candidate);
-    return inBrain || inRepoAssets || inRefImages || inMediaCache;
+    return inBrain || inRepoAssets;
   };
   if (!check(resolved)) return false;
   try {
@@ -208,7 +168,28 @@ const ALLOWED_OFFLOADED_MEDIA_RE = /^(?:[0-9a-f-]+\/\.system_generated\/steps\/\
 const ALLOWED_NATIVE_MEDIA_FILE_RE = /^(?:(?:vid|aud)_[0-9a-f]{12,40}\.(?:mp4|webm|mov|mp3|wav|m4a|ogg|aac)|img_[0-9a-f]{12,40}\.(?:png|jpe?g|webp|gif))$/i;
 
 function getAllowedMediaCacheDirs() {
-  return getAllowedStateSubdirs('media-cache');
+  const dirs = [];
+  const envData = String(process.env.QQ_CAT_DATA_DIR || '').trim();
+  if (envData) dirs.push(path.resolve(envData, 'state', 'media-cache'));
+  const home = os.homedir();
+  try {
+    const ptrFile = path.join(home, '.gemini', 'agy-hakimipara-datadir.json');
+    if (fs.existsSync(ptrFile)) {
+      const parsed = JSON.parse(fs.readFileSync(ptrFile, 'utf8').replace(/^\uFEFF/, ''));
+      const dd = String(parsed?.dataDir || '').trim();
+      if (dd) dirs.push(path.resolve(dd, 'state', 'media-cache'));
+    }
+  } catch {}
+  dirs.push(path.resolve(home, '.gemini', 'agy-hakimipara', 'state', 'media-cache'));
+  dirs.push(path.resolve(path.dirname(__filename), '..', '..', '..', '..', 'state', 'media-cache'));
+  const expanded = [];
+  for (const d of dirs) {
+    expanded.push(d);
+    try {
+      if (fs.existsSync(d)) expanded.push(fs.realpathSync(d));
+    } catch {}
+  }
+  return [...new Set(expanded)];
 }
 
 function isAllowedNativeMediaCachePath(rawPath) {

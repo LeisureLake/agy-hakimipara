@@ -77,7 +77,6 @@ export function createRuntimeMetrics({ maxLatencySamples = 120, startedAt = Date
     silenceJudgeStats = {},
     onebot = {},
     agy = null,
-    ffmpeg = null,
     sseClients = 0,
     sqliteDbPath = '',
     activeSessions = 0,
@@ -142,15 +141,6 @@ export function createRuntimeMetrics({ maxLatencySamples = 120, startedAt = Date
         state: judgeMode === 'active' ? '正式拦截' : (judgeMode === 'shadow' ? '影子统计' : '已关闭'),
         detail: `省流跳过 ${judgeBlocked} 次`,
       },
-      ...(ffmpeg && typeof ffmpeg === 'object' ? [{
-        id: 'ffmpeg',
-        name: 'FFmpeg 动图抽帧',
-        ok: Boolean(ffmpeg.available),
-        state: ffmpeg.available ? '已就绪' : '首帧降级(未装ffmpeg)',
-        detail: ffmpeg.available
-          ? `多帧拼图可用 · ${ffmpeg.path || 'PATH'}`
-          : '未安装 ffmpeg，GIF 已自动由内置解码器提取首帧 PNG；安装 ffmpeg 可看多帧网格',
-      }] : []),
     ];
 
     return {

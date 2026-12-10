@@ -351,7 +351,6 @@ export async function extractVideoStoryboardGrid({ buffer, ffmpegPath = '', tile
 export async function prepareNativeAudioFile({
   buffer,
   cacheDir,
-  startSec = 0,
   maxSeconds = NATIVE_AUDIO_DEFAULTS.maxSeconds,
   maxBytes = NATIVE_AUDIO_DEFAULTS.maxBytes,
   ffmpegPath = '',
@@ -368,30 +367,15 @@ export async function prepareNativeAudioFile({
   fs.mkdirSync(cacheDir, { recursive: true });
   pruneMediaCache(cacheDir);
 
-  const cleanStartSec = Number.isFinite(Number(startSec)) && Number(startSec) > 0
-    ? Math.min(3600, Math.round(Number(startSec) * 10) / 10)
-    : 0;
   const hash = crypto.createHash('sha1').update(buffer).digest('hex').slice(0, 16);
-  const clipSuffix = (cleanStartSec > 0 || maxSeconds !== NATIVE_AUDIO_DEFAULTS.maxSeconds)
-    ? `_s${Math.round(cleanStartSec)}_t${Math.round(maxSeconds)}`
-    : '';
-  const cachedMp3 = path.resolve(cacheDir, `aud_${hash}${clipSuffix}.mp3`);
+  const cachedMp3 = path.resolve(cacheDir, `aud_${hash}.mp3`);
   const directExt = ['.mp3', '.wav', '.ogg', '.m4a', '.aac'].includes(detectedExt) ? detectedExt : '';
-  const cachedDirect = (directExt && cleanStartSec === 0) ? path.resolve(cacheDir, `aud_${hash}${directExt}`) : '';
+  const cachedDirect = directExt ? path.resolve(cacheDir, `aud_${hash}${directExt}`) : '';
 
   if (fs.existsSync(cachedMp3)) {
     const st = fs.statSync(cachedMp3);
     if (st.size > 0 && st.size <= maxBytes) {
-      return {
-        ok: true,
-        filePath: cachedMp3,
-        mimeType: 'audio/mpeg',
-        bytes: st.size,
-        fromCache: true,
-        transcoded: true,
-        startSecApplied: cleanStartSec,
-        maxSecondsApplied: maxSeconds,
-      };
+      return { ok: true, filePath: cachedMp3, mimeType: 'audio/mpeg', bytes: st.size, fromCache: true, transcoded: true };
     }
   }
   if (cachedDirect && fs.existsSync(cachedDirect)) {
@@ -408,27 +392,20 @@ export async function prepareNativeAudioFile({
     const outFile = path.join(tmpDir, 'out.mp3');
     try {
       fs.writeFileSync(inFile, buffer);
-      let appliedStart = cleanStartSec;
-      const buildFfmpegArgs = (seekSec) => [
-        '-y', '-v', 'error',
-        ...(seekSec > 0 ? ['-ss', String(seekSec)] : []),
-        '-t', String(maxSeconds),
-        '-i', inFile,
-        '-vn',
-        '-ac', '1',
-        '-ar', '22050',
-        '-b:a', '64k',
-        outFile,
-      ];
-      let res = await runFfmpegAsync(ff, buildFfmpegArgs(appliedStart), NATIVE_AUDIO_DEFAULTS.timeoutMs);
-      let validOut = res.status === 0 && fs.existsSync(outFile) && fs.statSync(outFile).size >= 1024;
-      // 若音源是 30 秒试听片段而 startSec 超出总长，自动回退到从 0 秒截取
-      if (!validOut && appliedStart > 0) {
-        try { if (fs.existsSync(outFile)) fs.unlinkSync(outFile); } catch {}
-        appliedStart = 0;
-        res = await runFfmpegAsync(ff, buildFfmpegArgs(0), NATIVE_AUDIO_DEFAULTS.timeoutMs);
-        validOut = res.status === 0 && fs.existsSync(outFile) && fs.statSync(outFile).size > 0;
-      }
+      const res = await runFfmpegAsync(
+        ff,
+        [
+          '-y', '-v', 'error',
+          '-t', String(maxSeconds),
+          '-i', inFile,
+          '-vn',
+          '-ac', '1',
+          '-ar', '22050',
+          '-b:a', '64k',
+          outFile,
+        ],
+        NATIVE_AUDIO_DEFAULTS.timeoutMs,
+      );
       if (res.status === 0 && fs.existsSync(outFile)) {
         const outStat = fs.statSync(outFile);
         if (outStat.size > 0 && outStat.size <= maxBytes) {
@@ -440,7 +417,6 @@ export async function prepareNativeAudioFile({
             bytes: outStat.size,
             fromCache: false,
             transcoded: true,
-            startSecApplied: appliedStart,
             maxSecondsApplied: maxSeconds,
           };
         }

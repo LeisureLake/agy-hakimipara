@@ -451,7 +451,7 @@ async function legacyReadToolAllowed() {
   return String(status?.mode ?? '') === 'closed-agent';
 }
 
-const server = new McpServer({ name: 'onebot-safe', version: '3.1.6' });
+const server = new McpServer({ name: 'onebot-safe', version: '3.1.5' });
 
 // ── 工具开关必须在**注册期**生效，而不是只在校验期 ──────────────────────────
 //
@@ -514,30 +514,13 @@ const TOOL_CONFIG_FLAGS = {
   qq_reminder_add: 'reminders',
   qq_reminder_list: 'reminders',
   qq_reminder_remove: 'reminders',
-  music_listen: 'music',
-  music_search: 'music',
-  qq_share_music: 'music',
 };
 const disabledTools = [];
 // 别名必须同时出现在 schema 与规范化入口中，否则 Zod 会先把它丢弃。
 // 只兼容已有的等价参数，不把消息里的空格解释成分条。
 const TOOL_ARGUMENT_ALIASES = {
-  qq_send_message: {
-    key: ['target'],
-    messages: ['message', 'text', 'content'],
-    throughSeq: ['readThroughSeq'],
-    replyToMessageId: ['replyTo'],
-  },
-  qq_get_message_detail: { key: ['target'], messageId: ['id', 'msgId', 'seq'] },
-  qq_get_forward_msg: { key: ['target'], id: ['forwardId', 'messageId', 'msgId'] },
-  qq_get_message_images: { key: ['target'], messageId: ['id', 'msgId', 'seq'] },
-  qq_get_message_video: { key: ['target'], messageId: ['id', 'msgId', 'seq'] },
-  qq_get_message_audio: { key: ['target'], messageId: ['id', 'msgId', 'seq'] },
-  qq_react_emoji: { key: ['target'], messageId: ['id', 'msgId', 'seq'] },
-  qq_recall_message: { key: ['target'], messageId: ['id', 'msgId', 'seq'] },
-  qq_send_poke: { key: ['target'], targetUserId: ['userId', 'qq'] },
-  qq_send_sticker: { key: ['target'], stickerId: ['id', 'emojiId'], replyToMessageId: ['replyTo'] },
-  qq_mark_read: { key: ['target'], throughSeq: ['readThroughSeq', 'seq'] },
+  qq_send_message: { key: ['target'], messages: ['message', 'text', 'content'] },
+  qq_get_message_detail: { key: ['target'] }
 };
 
 function foldArgumentAliases(args, aliases, required = new Set()) {
@@ -591,8 +574,6 @@ const PRIVATE_BILI_DOUYIN_TOOL_NAMES = new Set([
   'bili_get_dm_messages',
   'bili_send_dm',
   'bili_reply_comment',
-  'ncm_room_join',
-  'ncm_queue_control',
 ]);
 function isPrivateBiliDouyinTool(name) {
   return PRIVATE_BILI_DOUYIN_TOOL_NAMES.has(name) || String(name || '').startsWith('douyin_');
@@ -620,13 +601,6 @@ function isPrivateBiliDouyinToolAllowedForSelfEnv(name) {
     return name === 'bili_reply_comment' || name === 'bili_send_dm';
   }
   return false;
-}
-
-function isOwnerProactiveToolAllowedForSelfEnv(name) {
-  if (name !== 'qq_owner_proactive_control') return true;
-  if (!RAW_OWNER_QQ_FOR_MCP) return false;
-  if (!RAW_SELF_KEY_ENV) return true;
-  return SELF_KEY === `private:${RAW_OWNER_QQ_FOR_MCP}`;
 }
 
 function enforcePrivateBiliDouyinSelfScope(name, canonicalArgs) {
@@ -679,7 +653,7 @@ export const registeredTools = new Map();
       disabledTools.push(`${name}(${flag})`);
       return undefined;
     }
-    if (!isPrivateBiliDouyinToolAllowedForSelfEnv(name) || !isOwnerProactiveToolAllowedForSelfEnv(name)) {
+    if (!isPrivateBiliDouyinToolAllowedForSelfEnv(name)) {
       disabledTools.push(`${name}(roleRestricted)`);
       return undefined;
     }
@@ -1195,17 +1169,17 @@ server.tool(
     messages: z.union([z.string(), z.array(z.string()).min(1)]).describe('要发送的内容：字符串=一条；数组=分多条'),
     throughSeq: z.union([z.number(), z.string()]).optional().describe('推荐必传：顺带确认已读的水位 readThroughSeq（见唤醒快照），发完即自动完成本轮已读收尾，免去再调 qq_mark_read'),
     stickerId: z.string().optional().describe('可选：发完文字后顺带作为单独气泡发出的表情包 ID（见唤醒提示中的常用表情列表），免去再调 qq_send_sticker'),
-    kaomoji: z.string().optional().describe('可选：在文字回复末尾点缀一个颜文字（可填 48 类情绪/场景词如 开心/猫猫/傲娇/贴贴/吃瓜/摸鱼/敲代码/打游戏/晚安 或 happy/cat/shy/shrug 等，也可直接在正文中写 {{k:开心}} 自动替换不重样颜文字；受控制台颜文字开关与发送频率控制）'),
+    kaomoji: z.string().optional().describe('可选：在文字回复末尾点缀一个颜文字（填情绪如 happy/cute/cat/shy/sad/shock/shrug/sleep 或具体颜文字；受控制台颜文字开关与发送频率控制）'),
     replyToMessageId: z.union([z.number(), z.string()]).optional().describe('要引用/回复的消息 id（非零整数，可为负数，可选）'),
     atUserId: z.union([z.number(), z.string()]).optional().describe('要 @ 的群成员 QQ 号（群聊中用于点名某个人；与引用二选一即可，不要滥用）'),
     gapMode: z.enum(['auto', 'fixed', 'byLength']).optional().describe('auto=桥接随机；fixed=固定间隔；byLength=按字数计算'),
     gapMs: z.number().optional().describe('fixed 模式下的统一间隔（毫秒）'),
     gaps: z.array(z.number()).optional().describe('fixed 模式下逐条间隔（长度=条数-1）'),
     affectionDelta: z.number().min(-10).max(10).optional().describe('可选：根据本轮互动质量对目标发言人动态加减好感度（-8~+6，普通日常不传或填0；暖心投缘+1~+5；熟人善意斗嘴0~-1；冒犯惹厌/骚扰-2~-8；后端自带高好感阻尼防崩）'),
-    affectionTrustDelta: z.number().min(-10).max(10).optional().describe('可选：信任度变动（护短撑腰/靠谱守信/真心倾诉 +0.5~+3；背刺爽约/欺骗 -2~-5；不传时随正向好感平滑联动）'),
-    affectionIntimacyDelta: z.number().min(-10).max(10).optional().describe('可选：亲密度变动（深度交心/专属默契 +0.5~+3；冷漠划清界限 -1~-4；不传时随正向好感平滑联动）'),
-    affectionReason: z.string().max(100).optional().describe('可选：好感度变动简短原因（如“老大护短安慰”“熟人互损斗嘴”“故意挑衅”）'),
-    affectionTarget: z.string().max(48).optional().describe('群聊强烈推荐必传：指定本次加减好感的目标群友昵称或 QQ 号，严防多人插话时加错对象（私聊自动识别）'),
+    affectionTrustDelta: z.number().min(-10).max(10).optional().describe('可选：信任度变动（靠谱守信/深度坦诚 +0.5~+3；背刺爽约/欺骗 -2~-5）'),
+    affectionIntimacyDelta: z.number().min(-10).max(10).optional().describe('可选：亲密度变动（深度交心/专属默契 +0.5~+3；冷漠划清界限 -1~-4）'),
+    affectionReason: z.string().max(100).optional().describe('可选：好感度变动简短原因（如“暖心安慰”“熟人互损斗嘴”“故意挑衅”）'),
+    affectionTarget: z.string().max(48).optional().describe('可选：群聊多人对话时指定目标群友昵称（私聊或已传 replyToMessageId/atUserId 时自动识别）'),
     affectionFriendlyBanter: z.boolean().optional().describe('可选：若属于熟人之间善意玩梗/傲娇斗嘴设为 true，触发熟人斗嘴免伤保护'),
     affectionEmotionTag: z.string().max(32).optional().describe('可选：情绪烙印标签（如 warm / happy / annoyed / touched）'),
     affectionEmotionLabel: z.string().max(40).optional().describe('可选：短时情绪烙印描述（如“因为被贴心记挂而心情变暖”）'),
@@ -1273,10 +1247,10 @@ server.tool(
     key: z.string().describe('会话 key，格式 qq:group:群号、qq:private:QQ号 或 wechat:group:ID（原样透传唤醒消息里的会话 key）'),
     token: z.string().describe('会话令牌（见唤醒提示中的【会话令牌】）'),
     delta: z.number().min(-10).max(10).describe('好感度变动值（推荐 -8 ~ +6，支持 0.5 步进）'),
-    trustDelta: z.number().min(-10).max(10).optional().describe('可选：信任度变动（-5 ~ +5；护短守信/靠谱倾诉可传 +0.5~+3，不传时按好感变化自动联动）'),
-    intimacyDelta: z.number().min(-10).max(10).optional().describe('可选：亲密度变动（-5 ~ +5；不传时按好感变化自动联动）'),
+    trustDelta: z.number().min(-10).max(10).optional().describe('可选：信任度变动（-5 ~ +5）'),
+    intimacyDelta: z.number().min(-10).max(10).optional().describe('可选：亲密度变动（-5 ~ +5）'),
     reason: z.string().min(1).max(100).describe('好感度变动简短原因（如“真诚帮忙解答”“无礼刷屏挑衅”“熟人玩梗斗嘴”）'),
-    target: z.string().max(48).optional().describe('群聊强烈推荐必传：目标群友昵称或 QQ 号，防止多人发言时加错对象（私聊无需传）'),
+    target: z.string().max(48).optional().describe('群聊中指定目标群友昵称（私聊无需传，不传默认最近一位发言人）'),
     isFriendlyBanter: z.boolean().optional().describe('是否为熟人之间的善意玩梗/日常斗嘴（true 时触发斗嘴免伤保护）'),
     emotionTag: z.string().max(32).optional().describe('可选：情绪烙印标签'),
     emotionLabel: z.string().max(40).optional().describe('可选：短时情绪烙印描述'),
@@ -1915,20 +1889,18 @@ if (cfg.socialV2?.sticker?.enabled !== false && cfg.socialV2?.tools?.collectStic
 if (cfg.socialV2?.tools?.sendVoice !== false) {
   server.tool(
     'qq_speak',
-    '把一句自然口语合成为 QQ 语音条直接发到当前会话（默认使用内置免费 Edge-TTS；传入 throughSeq 可一步完成发语音并标已读收尾；可选传入 instructions 自然语言语气/情绪表演指令，供 BreezeBlue 等表现力引擎按语境演绎）。适合撒娇、晚安、玩梗、安慰或对方要求发语音时偶尔使用；请写 10~45 字口语短句，不要写括号舞台动作或表情符号，也不要每轮刷屏。',
+    '把一句自然口语合成为 QQ 语音条直接发到当前会话（默认使用内置免费 Edge-TTS；传入 throughSeq 可一步完成发语音并标已读收尾）。适合撒娇、晚安、玩梗、安慰或对方要求发语音时偶尔使用；请写 10~45 字口语短句，不要写括号舞台动作或表情符号，也不要每轮刷屏。',
     {
       key: z.string().describe('会话 key，格式 qq:group:群号、qq:private:QQ号 或 wechat:group:ID（原样透传唤醒消息里的会话 key）'),
       token: z.string().describe('会话令牌（见唤醒提示中的【会话令牌】）'),
       text: z.string().min(1).max(300).describe('要念成语音的口语短句（10~45 字自然口语）'),
-      instructions: z.string().max(300).optional().describe('可选：自然语言语气/情绪表演指令（如“傲娇又懒洋洋地吐槽”、“小声委屈地撒娇”），供 BreezeBlue 等支持表演指令的引擎使用；不传则沿用控制台默认设置'),
       throughSeq: z.number().int().positive().optional().describe('可选：顺手把该 seq 及之前的未读标为已读（一步收尾）'),
     },
-    async ({ key, token, text, instructions, throughSeq }) => {
+    async ({ key, token, text, throughSeq }) => {
       try {
-        const inst = typeof instructions === 'string' ? instructions.trim() : '';
         const data = await agentApi('/api/socialV2/speak', {
           method: 'POST',
-          body: JSON.stringify({ key, text, ...(inst ? { instructions: inst } : {}), throughSeq, token }),
+          body: JSON.stringify({ key, text, throughSeq, token }),
           headers: { 'x-agent-token': token },
           timeoutMs: 120000,
         });
@@ -2304,7 +2276,7 @@ if (cfg.socialV2?.tools?.getForwardMsg !== false) {
     {
       key: z.string().describe('会话 key，格式 qq:group:群号、qq:private:QQ号 或 wechat:group:ID（原样透传唤醒消息里的会话 key）'),
       token: z.string().describe('会话令牌（见唤醒提示中的【会话令牌】）'),
-      id: z.union([z.string(), z.number()]).describe('合并转发消息 id（来自消息里的 [转发消息 id=...] 或 forwardIds 数组；也兼容 forwardId/messageId 别名）')
+      id: z.string().describe('合并转发消息 id（来自消息里的 [转发消息 id=...] 或 forwardIds 数组）')
     },
     async ({ key, token, id }) => {
       try {
@@ -3224,314 +3196,7 @@ if (cfg.socialV2?.enabled !== false) {
       }
     },
   );
-
-  server.tool(
-    'qq_owner_proactive_control',
-    '管理员私聊主动搭话、休眠开关、三档事件催促闹钟与 6 时段作息权重自主控制工具（仅管理员 QQ 私聊可用）。',
-    {
-      key: z.string().describe('当前管理员私聊会话 key，格式 qq:private:QQ号'),
-      token: z.string().describe('当前会话令牌'),
-      action: z.enum(['status', 'enter_sleep', 'cancel_sleep', 'create_alarm', 'cancel_alarm', 'adjust_slot']).describe('操作类型：status查看状态 / enter_sleep开启休眠并设早安催醒 / cancel_sleep取消休眠 / create_alarm创建低中高三档催促闹钟 / cancel_alarm结束闹钟 / adjust_slot根据主人作息调整6时段权重'),
-      tier: z.enum(['sleep', 'low', 'mid', 'high']).optional().describe('档位：create_alarm 用 low/mid/high；adjust_slot 用 sleep/low/mid/high'),
-      title: z.string().max(120).optional().describe('闹钟提醒事项内容（create_alarm / enter_sleep 时填）'),
-      delayMin: z.number().min(1).max(1440).optional().describe('几分钟后触发（如十分钟后填 10；高档默认 30 分钟可不填）'),
-      targetTime: z.string().max(32).optional().describe('明确北京时间点，如 "08:00" 或 "2026-12-11 08:00"'),
-      alarmDelayMin: z.number().min(1).max(1440).optional().describe('enter_sleep 时自定义早安闹钟分钟数（不填默认按设置页小时数）'),
-      alarmId: z.string().optional().describe('cancel_alarm 时传入要结束的闹钟 ID'),
-      slotIndex: z.number().int().min(0).max(5).optional().describe('adjust_slot 时传入 0~5 对应 6 个时段'),
-      name: z.string().max(20).optional().describe('adjust_slot 时可选更新时段名称'),
-      reason: z.string().max(100).optional().describe('可选说明原因（写入运行日志）'),
-    },
-    async ({ key, token, action, tier, title, delayMin, targetTime, alarmDelayMin, alarmId, slotIndex, name, reason }) => {
-      try {
-        const payload = { key: resolveBoundKey(key) || canonicalKey(key), action };
-        if (tier !== undefined) payload.tier = tier;
-        if (title !== undefined) payload.title = title;
-        if (delayMin !== undefined) payload.delayMin = delayMin;
-        if (targetTime !== undefined) payload.targetTime = targetTime;
-        if (alarmDelayMin !== undefined) payload.alarmDelayMin = alarmDelayMin;
-        if (alarmId !== undefined) payload.alarmId = alarmId;
-        if (slotIndex !== undefined) payload.slotIndex = slotIndex;
-        if (name !== undefined) payload.name = name;
-        if (reason !== undefined) payload.reason = reason;
-        const data = await agentApi('/api/socialV2/owner-proactive/agent-control', {
-          method: 'POST',
-          headers: { 'x-agent-token': token },
-          body: JSON.stringify(payload),
-        });
-        return { content: [{ type: 'text', text: serializeModelData(data) }] };
-      } catch (error) {
-        return { content: [{ type: 'text', text: `私聊作息/闹钟控制失败：${error?.message ?? error}` }], isError: true };
-      }
-    },
-  );
-
-  server.tool(
-    'music_listen',
-    '收听并解析网易云音乐或 QQ 音乐歌曲（只读）。支持传入网易云/QQ音乐长链、短链、消息里的 [音乐分享 | ...] 卡片文本、163:歌曲ID、qq:songmid 或歌名关键词。返回歌名、歌手、专辑、双语时间轴歌词、热门评论、专辑封面图，以及经 FFmpeg 截取压缩的受控试听 MP3 路径 audio.filePath；当 audio.available 为 true 时，务必紧接着调用内置 read_file(Path=audio.filePath) 原生收听旋律、乐器编曲、节奏与歌手唱腔情绪！',
-    {
-      target: z.string().min(1).max(600).describe('网易云音乐或 QQ 音乐链接、短链、音乐分享卡片文本、163:歌曲ID、qq:songmid，或“歌名 歌手”关键词'),
-      audioUrl: z.string().max(500).optional().describe('可选：若消息卡片中带有「音源直链: ...」，原样传入可直接拉取签名音频流'),
-      startSec: z.number().min(0).max(3600).optional().describe('可选：指定从第几秒开始截取试听（不填则自动切入人声/副歌黄金段；想听前奏传 0）'),
-      clipSec: z.number().int().min(15).max(120).optional().describe('可选：截取试听时长秒数（默认 60 秒）'),
-      includeCover: z.boolean().optional().describe('是否附带专辑封面图片块，默认 true'),
-      token: z.string().optional().describe('当前会话令牌'),
-    },
-    async ({ target, audioUrl, startSec, clipSec, includeCover = true, token = '' }) => {
-      try {
-        const q = new URLSearchParams({ target: String(target || '') });
-        if (audioUrl) q.set('audioUrl', String(audioUrl));
-        if (startSec !== undefined) q.set('startSec', String(startSec));
-        if (clipSec !== undefined) q.set('clipSec', String(clipSec));
-        if (includeCover === false) q.set('cover', '0');
-        const tok = String(token || '').trim();
-        const data = await agentApi(`/api/music/agent/listen?${q.toString()}`, {
-          timeoutMs: 60000,
-          ...(tok ? { headers: { 'x-agent-token': tok } } : {}),
-        });
-        const coverObj = data?.cover && typeof data.cover === 'object' ? data.cover : null;
-        const textPayload = { ...data };
-        if (coverObj) {
-          textPayload.cover = { mimeType: coverObj.mimeType, bytes: coverObj.bytes };
-        }
-        const content = [{ type: 'text', text: serializeModelData(textPayload) }];
-        if (coverObj?.base64 && coverObj?.mimeType) {
-          content.push({
-            type: 'image',
-            mimeType: coverObj.mimeType,
-            data: coverObj.base64,
-          });
-        }
-        return { content };
-      } catch (error) {
-        return { content: [{ type: 'text', text: `听歌解析失败：${error?.message ?? error}` }], isError: true };
-      }
-    },
-  );
-
-  server.tool(
-    'music_search',
-    '在网易云音乐与 QQ 音乐中搜索歌曲（只读），返回候选曲目列表（含平台、歌曲 ID、歌手、专辑、时长、是否 VIP 与分享链接）。',
-    {
-      query: z.string().min(1).max(120).describe('搜歌关键词，如“晴天 周杰伦”或歌词片段'),
-      platform: z.enum(['auto', 'netease', 'qq']).optional().describe('搜索平台：auto（默认双平台聚合，免费可播曲优先）、netease（网易云）、qq（QQ音乐）'),
-      limit: z.number().int().min(1).max(12).optional().describe('返回条数，默认 6'),
-      token: z.string().optional().describe('当前会话令牌'),
-    },
-    async ({ query, platform = 'auto', limit = 6, token = '' }) => {
-      try {
-        const q = new URLSearchParams({
-          query: String(query || ''),
-          platform: String(platform || 'auto'),
-          limit: String(limit),
-        });
-        const tok = String(token || '').trim();
-        const data = await agentApi(`/api/music/agent/search?${q.toString()}`, {
-          timeoutMs: 25000,
-          ...(tok ? { headers: { 'x-agent-token': tok } } : {}),
-        });
-        return { content: [{ type: 'text', text: serializeModelData(data) }] };
-      } catch (error) {
-        return { content: [{ type: 'text', text: `搜歌失败：${error?.message ?? error}` }], isError: true };
-      }
-    },
-  );
-
-  server.tool(
-    'qq_share_music',
-    '在当前聊天会话中搜歌并发送一张可点击播放的网易云音乐 / QQ 音乐分享卡片（若网关未配音乐签名则自动优雅降级为图文链接卡片），可选附带一句推歌短评与 throughSeq 一步标读收尾。',
-    {
-      key: z.string().describe('当前会话 key，格式 qq:group:群号、qq:private:QQ号 或 wechat:group:ID'),
-      token: z.string().describe('当前会话令牌'),
-      target: z.string().min(1).max(300).describe('直接传“歌名 歌手”关键词（会自动搜索最佳曲目），或传网易云/QQ音乐链接、163:歌曲ID、qq:songmid'),
-      platform: z.enum(['auto', 'netease', 'qq']).optional().describe('优先平台：auto（默认优先选非 VIP 可直播版本）、netease、qq'),
-      comment: z.string().max(200).optional().describe('可选：随音乐卡片一起发出的简短推歌话语（无需再额外调用 qq_send_message）'),
-      throughSeq: z.number().int().positive().optional().describe('可选：传入本次快照的 readThroughSeq 一步完成已读收尾'),
-    },
-    async ({ key, token, target, platform, comment, throughSeq }) => {
-      try {
-        const payload = {
-          key: resolveBoundKey(key) || canonicalKey(key),
-          target,
-        };
-        if (platform !== undefined) payload.platform = platform;
-        if (comment !== undefined) payload.comment = comment;
-        if (throughSeq !== undefined) payload.throughSeq = throughSeq;
-        const data = await agentApi('/api/music/agent/share', {
-          method: 'POST',
-          headers: { 'x-agent-token': token },
-          body: JSON.stringify(payload),
-          timeoutMs: 35000,
-        });
-        return { content: [{ type: 'text', text: serializeModelData(data) }] };
-      } catch (error) {
-        return { content: [{ type: 'text', text: `分享音乐卡片失败：${error?.message ?? error}` }], isError: true };
-      }
-    },
-  );
 }
-
-// ── 网易云音乐「一起听」与歌曲链接高潮试听工具集 ──────────────────────────────
-server.tool(
-  'ncm_room_join',
-  '创建网易云音乐「一起听」房间，或接受主人发来的邀请链接/短链/roomId 加入一起听房间（仅主人私聊或桌面端可用）。',
-  {
-    input: z.string().optional().describe('可选：一起听邀请链接、163cn.tv 短链、分享文案或 roomId；留空则主动创建新房间并返回邀请链接'),
-    key: z.string().optional().describe('可选：当前会话 key'),
-    token: z.string().optional().describe('可选：当前会话令牌'),
-  },
-  async ({ input = '', key = '', token = '' } = {}) => {
-    try {
-      const tok = String(token || '').trim();
-      const data = await agentApi('/api/ncm/agent/room-join', {
-        method: 'POST',
-        body: JSON.stringify({ input: String(input || ''), key: key ? (resolveBoundKey(key) || key) : '' }),
-        timeoutMs: 30000,
-        ...(tok ? { headers: { 'x-agent-token': tok } } : {}),
-      });
-      return { content: [{ type: 'text', text: serializeModelData(data) }] };
-    } catch (error) {
-      return { content: [{ type: 'text', text: `网易云一起听进房失败：${error?.message ?? error}` }], isError: true };
-    }
-  },
-);
-
-server.tool(
-  'ncm_room_status',
-  '查询当前网易云小号登录态、「一起听」房间实时曲目、当前播放秒数、当前句前后同步歌词以及本机客户端状态（只读）。',
-  {
-    key: z.string().optional().describe('可选：当前会话 key'),
-    token: z.string().optional().describe('可选：当前会话令牌'),
-  },
-  async ({ key = '', token = '' } = {}) => {
-    try {
-      const tok = String(token || '').trim();
-      const data = await agentApi('/api/ncm/agent/room-status', {
-        method: 'POST',
-        body: JSON.stringify({ key: key ? (resolveBoundKey(key) || key) : '' }),
-        timeoutMs: 15000,
-        ...(tok ? { headers: { 'x-agent-token': tok } } : {}),
-      });
-      return { content: [{ type: 'text', text: serializeModelData(data) }] };
-    } catch (error) {
-      return { content: [{ type: 'text', text: `查询网易云房间状态失败：${error?.message ?? error}` }], isError: true };
-    }
-  },
-);
-
-server.tool(
-  'ncm_queue_control',
-  '在网易云「一起听」房间内搜歌推歌（add）、切下一首（next）或切换播放模式（mode，仅主人私聊或桌面端可用）。',
-  {
-    action: z.enum(['add', 'next', 'mode']).describe('操作：add=搜歌/按 songId 推歌进房间，next=切下一首，mode=切换播放模式'),
-    query: z.string().optional().describe('action="add" 时可选：搜歌关键词（如“晴天 周杰伦”）'),
-    songId: z.union([z.string(), z.number()]).optional().describe('action="add" 时可选：指定网易云 songId'),
-    playMode: z.string().optional().describe('action="mode" 时可选：LIST_LOOP / SINGLE_LOOP / RANDOM'),
-    key: z.string().optional().describe('可选：当前会话 key'),
-    token: z.string().optional().describe('可选：当前会话令牌'),
-  },
-  async ({ action, query = '', songId = '', playMode = '', key = '', token = '' }) => {
-    try {
-      const tok = String(token || '').trim();
-      const data = await agentApi('/api/ncm/agent/queue', {
-        method: 'POST',
-        body: JSON.stringify({
-          action,
-          query: String(query || ''),
-          songId: songId !== undefined && songId !== null ? String(songId) : '',
-          playMode: String(playMode || ''),
-          key: key ? (resolveBoundKey(key) || key) : '',
-        }),
-        timeoutMs: 25000,
-        ...(tok ? { headers: { 'x-agent-token': tok } } : {}),
-      });
-      return { content: [{ type: 'text', text: serializeModelData(data) }] };
-    } catch (error) {
-      return { content: [{ type: 'text', text: `控制网易云一起听歌单失败：${error?.message ?? error}` }], isError: true };
-    }
-  },
-);
-
-server.tool(
-  'ncm_get_lyrics',
-  '读取网易云当前播放歌曲或指定 songId 在某个播放秒数附近的逐字/LRC 歌词窗口（只读）。',
-  {
-    songId: z.union([z.string(), z.number()]).optional().describe('可选：网易云 songId；留空默认取当前一起听房间正在播放的歌曲'),
-    positionSec: z.number().min(0).optional().describe('可选：定位秒数；留空默认取当前房间实时播放进度'),
-    key: z.string().optional().describe('可选：当前会话 key'),
-    token: z.string().optional().describe('可选：当前会话令牌'),
-  },
-  async ({ songId, positionSec, key = '', token = '' } = {}) => {
-    try {
-      const tok = String(token || '').trim();
-      const payload = { key: key ? (resolveBoundKey(key) || key) : '' };
-      if (songId !== undefined && songId !== null && String(songId).trim() !== '') payload.songId = String(songId).trim();
-      if (positionSec !== undefined) payload.positionSec = positionSec;
-      const data = await agentApi('/api/ncm/agent/lyrics', {
-        method: 'POST',
-        body: JSON.stringify(payload),
-        timeoutMs: 15000,
-        ...(tok ? { headers: { 'x-agent-token': tok } } : {}),
-      });
-      return { content: [{ type: 'text', text: serializeModelData(data) }] };
-    } catch (error) {
-      return { content: [{ type: 'text', text: `获取网易云歌词失败：${error?.message ?? error}` }], isError: true };
-    }
-  },
-);
-
-server.tool(
-  'ncm_analyze_track',
-  '解析网易云歌曲（传 songId 或链接）获取高潮 30 秒音频与歌词，或将试听后的结构化听感卡片按 Song ID 永久缓存（已缓存曲目直接返回卡片+歌词，0 音频消耗）。当返回 audioFilePath 时请调用 read_file(Path=audioFilePath) 原生试听，随后调用 action="save_card" 保存听感卡片。',
-  {
-    action: z.enum(['prepare', 'save_card']).optional().describe('prepare=解析歌曲/拉取缓存或高潮试听音频（默认）；save_card=保存试听后的结构化听感卡片'),
-    songId: z.union([z.string(), z.number()]).optional().describe('网易云 songId（prepare 时可留空取当前房间歌曲；save_card 时必填）'),
-    url: z.string().optional().describe('prepare 时可选：网易云歌曲链接或 163cn.tv 短链'),
-    card: z.object({
-      name: z.string().optional(),
-      artist: z.string().optional(),
-      album: z.string().optional(),
-      style: z.string().optional().describe('曲风/流派，如 City Pop / 抒情摇滚'),
-      mood: z.string().optional().describe('情绪氛围，如 温柔治愈 / 燃系热血'),
-      vocals: z.string().optional().describe('人声与唱腔特点'),
-      vocal: z.string().optional().describe('vocals 的兼容别名'),
-      rhythm: z.string().optional().describe('节奏与编曲器乐特点'),
-      highlight: z.string().optional().describe('副歌/记忆点亮点'),
-      highlights: z.string().optional().describe('highlight 的兼容别名'),
-      summary: z.string().optional().describe('一句话听感总结'),
-    }).optional().describe('action="save_card" 时传入结构化听感卡片'),
-    key: z.string().optional().describe('可选：当前会话 key'),
-    token: z.string().optional().describe('可选：当前会话令牌'),
-  },
-  async ({ action = 'prepare', songId, url = '', card, key = '', token = '' } = {}) => {
-    try {
-      const tok = String(token || '').trim();
-      const payload = {
-        action,
-        key: key ? (resolveBoundKey(key) || key) : '',
-      };
-      if (songId !== undefined && songId !== null && String(songId).trim() !== '') payload.songId = String(songId).trim();
-      if (url) payload.url = String(url);
-      if (card) payload.card = card;
-      const data = await agentApi('/api/ncm/agent/analyze', {
-        method: 'POST',
-        body: JSON.stringify(payload),
-        timeoutMs: 60000,
-        ...(tok ? { headers: { 'x-agent-token': tok } } : {}),
-      });
-      const lines = [];
-      const audioPath = data?.audioFilePath || data?.audioFile || '';
-      if (audioPath && !data?.cached) {
-        const resolvedSongId = String(data?.songId || data?.detail?.songId || songId || '');
-        lines.push(`[网易云高潮试听音轨已就绪] 请调用 read_file(Path=${JSON.stringify(audioPath)}) 原生试听，听完后调用 ncm_analyze_track(action="save_card", songId=${JSON.stringify(resolvedSongId)}, card={...}) 永久缓存该 Song ID 听感卡片（下次再听 0 音频消耗）。`);
-      }
-      lines.push(serializeModelData(data));
-      return { content: [{ type: 'text', text: lines.join('\n') }] };
-    } catch (error) {
-      return { content: [{ type: 'text', text: `网易云曲目分析失败：${error?.message ?? error}` }], isError: true };
-    }
-  },
-);
 
 const IS_MAIN = Boolean(process.argv[1] && path.resolve(process.argv[1]) === fileURLToPath(import.meta.url));
 if (IS_MAIN) {

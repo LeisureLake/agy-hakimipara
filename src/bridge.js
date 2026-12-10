@@ -18,8 +18,8 @@ import {
   normalizeOneBotLauncherConfig,
 } from './onebot-launcher.js';
 import { unwrap, createTurnCollector } from './turn-collector.js';
-import { AgyApiClient, AGY_ACCEPTED_EFFORT_OPTIONS, AGY_EFFORT_OPTIONS, DEFAULT_AGY_MODEL, executeAgyCliPrintTurn, inspectBotAgyHomeCredentials, mapWakeReasonToPreviewTag, normalizeContextGuardConfig, normalizeMaxConcurrentTurns, resolveAgyBinary, resolveEffectiveBotAgyHome, resolveEffectiveContextGuard, summarizePromptForLivePreview, syncBotAgyHomeCredentials, validateSafeAgyBinaryPath, validateSafeBotAgyHomePath } from './agy-client.js';
-import { CODE_ROOT, ensureRuntimeInitialized, resolveNodeRuntimeExecutable } from './runtime-paths.js';
+import { AgyApiClient, AGY_EFFORT_OPTIONS, DEFAULT_AGY_MODEL, executeAgyCliPrintTurn, normalizeContextGuardConfig, normalizeMaxConcurrentTurns, resolveAgyBinary, resolveEffectiveContextGuard, validateSafeAgyBinaryPath } from './agy-client.js';
+import { CODE_ROOT, ensureRuntimeInitialized } from './runtime-paths.js';
 import { resolveCodexBinary } from './codex-imagegen.js';
 import { BiliAuthError, createBiliClient, normalizeBiliConfig, parseRoamShareTargets } from './bili-client.js';
 import { createCompanionStateManager, normalizeCompanionConfig } from './companion-state.js';
@@ -46,30 +46,11 @@ import { filterRealFriends, isVirtualSystemFriend, isVirtualSystemUid } from './
 import { createRuntimeMetrics } from './runtime-metrics.js';
 import { DEFAULT_AFFECTION_CONFIG, normalizeAffectionConfig } from './affection-system.js';
 import { createSqliteMemoryEngine, sanitizeDisplayName } from './memory-sqlite.js';
-import { parseQqJsonCard, parseQqMusicSegment, parseQqXmlCard } from './qq-card-parser.js';
-import { DEFAULT_MUSIC_CONFIG, createMusicClient, normalizeMusicConfig } from './music-client.js';
-import { DEFAULT_NCM_CONFIG, createNcmTogetherManager, normalizeNcmConfig } from './ncm-together.js';
+import { parseQqJsonCard, parseQqXmlCard } from './qq-card-parser.js';
 import { checkPluginUpdate, getInstalledPluginDir, getLocalVersionInfo, performOnlineUpdate } from './self-updater.js';
 import { applySystemProxyToEnv, proxyAwareFetch } from './system-proxy.js';
 import { archiveClientConversationQuietly, callClientLsRpc, discoverClientLanguageServer, executeClientLsTurn } from './client-ls-runner.js';
 import { mdToPlain, splitForQQ, truncateText, truncateTextTail } from './md-to-plain.js';
-import {
-  DEFAULT_OWNER_PROACTIVE_SCHEDULE,
-  VALID_ALARM_TIERS,
-  VALID_OWNER_PROACTIVE_TIERS,
-  buildOwnerAlarmPrompt,
-  buildOwnerProactivePrompt,
-  buildOwnerProactiveToolGuide,
-  computeNextNonSleepStartAt,
-  containsGoodnightKeyword,
-  getBeijingTimeParts,
-  normalizeOwnerEventAlarm,
-  normalizeOwnerProactiveSchedule,
-  normalizeOwnerProactiveState,
-  resolveOwnerProactiveSlot,
-  stripHiddenProactiveTags,
-  validateOwnerScheduleCoverage,
-} from './owner-proactive.js';
 import {
   SUPPORTED_PLATFORMS,
   parsePlatformKey,
@@ -102,7 +83,6 @@ import { compactModelMessage, describeAge, sanitizeUntrustedText } from './qq-mo
 import { safeFetchBuffer } from './safe-fetch.js';
 import { createMediaPipeline, getImageDimensions, mimeFromBuffer, mimeFromUrl } from './bridge/media-pipeline.js';
 import { AUDIO_EXTS, cleanupTemp, describeAudio, inspectAudio, listAudioFiles, processAudioVolume, resolveAudioProcessing, resolveAudioSource, safeJoinLibrary } from './send-voice-lib.js';
-import { probeFfmpegExecutable } from './voice-core.js';
 import {
   DEFAULT_TTS_CONFIG,
   DOUBAO_TTS_VOICES,
@@ -172,8 +152,6 @@ import {
   normalizeKaomojiConfig,
   evaluateKaomojiTurnGate,
   buildKaomojiPromptLine,
-  replaceKaomojiPlaceholders,
-  stripKaomojiPlaceholders,
   stripKaomojiFromText,
 } from './kaomoji-lib.js';
 import {
@@ -684,7 +662,7 @@ function isSilentMarker(text) {
 
 // DSH MCP 发送类工具：一旦 AI 在回合里调用过这些工具，说明消息已经由工具发出，
 // 桥接应跳过该回合的自动转发，避免“工具发一条 + 自动转发一条”的重复。
-const SEND_TOOL_RE = /^mcp__(?:onebot|onebot-safe)__qq_(send_group_message|send_private_message|reply|send_burst|send_message|send_sticker|send_self_image|send_generated_image|send_web_image|codex_generate_image|speak|send_voice|share_music)$/;
+const SEND_TOOL_RE = /^mcp__(?:onebot|onebot-safe)__qq_(send_group_message|send_private_message|reply|send_burst|send_message|send_sticker|send_self_image|send_generated_image|send_web_image|codex_generate_image|speak|send_voice)$/;
 function isSendToolName(name) {
   return SEND_TOOL_RE.test(String(name ?? ''));
 }
@@ -761,8 +739,8 @@ const AGY_DEFAULT_MODEL = DEFAULT_AGY_MODEL;
 const AGY_DEFAULT_EFFORT = 'low';
 const AGY_FALLBACK_EFFORT_OPTIONS = ['low', 'medium', 'high', 'xhigh', 'max'];
 function agyEffortOptions() {
-  return (typeof AGY_ACCEPTED_EFFORT_OPTIONS !== 'undefined' && Array.isArray(AGY_ACCEPTED_EFFORT_OPTIONS) && AGY_ACCEPTED_EFFORT_OPTIONS.length > 0)
-    ? AGY_ACCEPTED_EFFORT_OPTIONS
+  return (typeof AGY_EFFORT_OPTIONS !== 'undefined' && Array.isArray(AGY_EFFORT_OPTIONS) && AGY_EFFORT_OPTIONS.length > 0)
+    ? AGY_EFFORT_OPTIONS
     : AGY_FALLBACK_EFFORT_OPTIONS;
 }
 function safeResolveAgyBinary(configuredPath) {
@@ -1044,54 +1022,43 @@ function loadConfig() {
       autoDiscoverPort: true,
       ...(file.dsh ?? {})
     },
-    agy: (() => {
-      const wsDir = file.agy?.workspaceDir ? path.resolve(ROOT, String(file.agy.workspaceDir)) : path.join(ROOT, 'cat-workspace');
-      const iso = resolveEffectiveBotAgyHome(file.agy || {}, { dataDir: ROOT });
-      const safeHomeCheck = iso.effectiveHome
-        ? validateSafeBotAgyHomePath(iso.effectiveHome, { dataDir: ROOT, workspaceDir: wsDir })
-        : { ok: true, value: '' };
-      const effBotHome = safeHomeCheck.ok ? safeHomeCheck.value : '';
-      return {
-        backendMode: ['auto', 'client-ls', 'agy-cli'].includes(String(file.agy?.backendMode || '').trim())
-          ? String(file.agy.backendMode).trim()
-          : 'auto',
-        botAgyHomeEnabled: Boolean(effBotHome) && iso.enabled,
-        botAgyHomePath: safeHomeCheck.ok ? iso.customPath : '',
-        botAgyHome: effBotHome,
-        binaryPath: safeResolveAgyBinary(file.agy?.binaryPath),
-        workspaceDir: wsDir,
-        model: String(file.agy?.model || AGY_DEFAULT_MODEL).trim() || AGY_DEFAULT_MODEL,
-        effort: String(file.agy?.effort || AGY_DEFAULT_EFFORT).trim() || AGY_DEFAULT_EFFORT,
-        turnTimeoutMs: (() => {
-          const n = Number(file.agy?.turnTimeoutMs);
-          return Number.isFinite(n) && n >= 10_000 ? Math.round(n) : 600_000;
-        })(),
-        maxThinkingMs: (() => {
-          const raw = file.agy?.maxThinkingMs;
-          if (raw === 0) return 0;
-          const n = Number(raw);
-          return Number.isFinite(n) && n >= 10_000 ? Math.min(300_000, Math.round(n)) : 75_000;
-        })(),
-        maxThinkingChars: (() => {
-          const raw = file.agy?.maxThinkingChars;
-          if (raw === 0) return 0;
-          const n = Number(raw);
-          return Number.isFinite(n) && n >= 500 ? Math.min(50_000, Math.round(n)) : 5500;
-        })(),
-        warmIdleTtlMs: (() => {
-          const n = Number(file.agy?.warmIdleTtlMs);
-          return Number.isFinite(n) && n >= 60_000 ? Math.min(24 * 3600_000, Math.round(n)) : 2 * 60 * 60_000;
-        })(),
-        maxConcurrentTurns: normalizeMaxConcurrentTurns(file.agy?.maxConcurrentTurns, 2),
-        contextGuard: (file.agy?.contextGuard && typeof file.agy.contextGuard === 'object' && !Array.isArray(file.agy.contextGuard))
-          ? { ...file.agy.contextGuard }
-          : undefined,
-      };
-    })(),
+    agy: {
+      backendMode: ['auto', 'client-ls', 'agy-cli'].includes(String(file.agy?.backendMode || '').trim())
+        ? String(file.agy.backendMode).trim()
+        : 'auto',
+      botAgyHome: typeof file.agy?.botAgyHome === 'string' ? file.agy.botAgyHome.trim() : '',
+      binaryPath: safeResolveAgyBinary(file.agy?.binaryPath),
+      workspaceDir: file.agy?.workspaceDir ? path.resolve(ROOT, String(file.agy.workspaceDir)) : path.join(ROOT, 'cat-workspace'),
+      model: String(file.agy?.model || AGY_DEFAULT_MODEL).trim() || AGY_DEFAULT_MODEL,
+      effort: String(file.agy?.effort || AGY_DEFAULT_EFFORT).trim() || AGY_DEFAULT_EFFORT,
+      turnTimeoutMs: (() => {
+        const n = Number(file.agy?.turnTimeoutMs);
+        return Number.isFinite(n) && n >= 10_000 ? Math.round(n) : 600_000;
+      })(),
+      maxThinkingMs: (() => {
+        const raw = file.agy?.maxThinkingMs;
+        if (raw === 0) return 0;
+        const n = Number(raw);
+        return Number.isFinite(n) && n >= 10_000 ? Math.min(300_000, Math.round(n)) : 75_000;
+      })(),
+      maxThinkingChars: (() => {
+        const raw = file.agy?.maxThinkingChars;
+        if (raw === 0) return 0;
+        const n = Number(raw);
+        return Number.isFinite(n) && n >= 500 ? Math.min(50_000, Math.round(n)) : 5500;
+      })(),
+      warmIdleTtlMs: (() => {
+        const n = Number(file.agy?.warmIdleTtlMs);
+        return Number.isFinite(n) && n >= 60_000 ? Math.min(24 * 3600_000, Math.round(n)) : 2 * 60 * 60_000;
+      })(),
+      maxConcurrentTurns: normalizeMaxConcurrentTurns(file.agy?.maxConcurrentTurns, 2),
+      contextGuard: (file.agy?.contextGuard && typeof file.agy.contextGuard === 'object' && !Array.isArray(file.agy.contextGuard))
+        ? { ...file.agy.contextGuard }
+        : undefined,
+    },
     onebot: normalizeOneBotConfig(file.onebot ?? {}),
     onebotLauncher: normalizeOneBotLauncherConfig(file.onebot?.launcher ?? file.onebotLauncher ?? DEFAULT_ONEBOT_LAUNCHER_CONFIG),
     wechat: normalizeWechatConfig(file.wechat ?? {}),
-    ncm: normalizeNcmConfig(file.ncm ?? {}),
     // 空 => 每个会话在 state/agents/<key> 下建独立工作目录
     sessionCwd: file.sessionCwd ?? '',
     agentPreset: file.agentPreset ?? 'qq-chat',
@@ -1215,10 +1182,8 @@ function loadConfig() {
         sendGeneratedImage: true,
         sendWebImage: true,
         trpgDice: true,
-        reminders: true,
-        music: true
+        reminders: true
       },
-      music: { ...DEFAULT_MUSIC_CONFIG },
       wake: {
         defaultMode: 'diving',
         preSleepWaitEnabled: false,     // 反重力省流默认关闭 5 分钟强制蹲守（避免单轮无限续杯跑 20+ 步烧额度）
@@ -1239,7 +1204,6 @@ function loadConfig() {
         directBatchWindowMs: 500,
         messageMergeEnabled: true,
         messageMergeWaitMs: 2000,
-        privateMessageMergeWaitMs: 600,
         messageMergeMaxWaitMs: 10000,
         maxWakePerMinute: 1,
         maxWakePerHour: 12,
@@ -1256,19 +1220,17 @@ function loadConfig() {
         burstEnabled: true,
         burstMaxMessages: 8,
         burstIntervalMinMs: 350,
-        burstIntervalMaxMs: 750,
-        longGapProbability: 0,
+        burstIntervalMaxMs: 900,
+        longGapProbability: 0.2,
         longGapMinMs: 5000,
         longGapMaxMs: 10000,
         maxSendPerMinute: 20,
         maxSendPerHour: 150,
         maxMessageChars: 500,
         maxGapMs: 10000,
-        gapBaseMs: 350,
-        gapPerCharMs: 12,
-        stickerGapMs: 240,
-        fastReturnAfterFirst: true,
-        recommendedHint: '单条消息不要用空格断句，中文短句用逗号/顿号或直接连写；分条时每条都要读起来完整，不要把同一句话拆到两条里；普通闲聊建议一次 1~2 条，轻快自然不拖沓；不要连续刷屏。'
+        gapBaseMs: 800,
+        gapPerCharMs: 20,
+        recommendedHint: '普通闲聊建议一次 1~3 条，条间 1~3 秒；讲故事/回忆可以 5~10 秒间隔；不要连续刷屏。'
       },
       wait: {
         defaultMs: 30000,
@@ -1300,8 +1262,7 @@ function loadConfig() {
         checkIntervalMinMs: 30 * 60 * 1000,
         checkIntervalMaxMs: 90 * 60 * 1000,
         idleThresholdMs: 15 * 60 * 1000,
-        probability: 0.2,
-        ownerSchedule: normalizeOwnerProactiveSchedule(DEFAULT_OWNER_PROACTIVE_SCHEDULE),
+        probability: 0.2
       },
       repeatChain: { ...DEFAULT_REPEAT_CHAIN_CONFIG },
       longForward: { ...DEFAULT_LONG_FORWARD_CONFIG },
@@ -1379,16 +1340,11 @@ function loadConfig() {
     sendWebImage: true,
     trpgDice: true,
     reminders: true,
-    music: true,
     ...(cfg.socialV2.tools ?? {})
   };
-  cfg.socialV2.music = normalizeMusicConfig(cfg.socialV2?.music ?? DEFAULT_MUSIC_CONFIG);
   cfg.socialV2.trpg = normalizeTrpgConfig(cfg.socialV2?.trpg ?? {});
   cfg.socialV2.factCheck = normalizeFactCheckConfig(cfg.socialV2?.factCheck ?? {});
   const isPlainCfgObj = (v) => Boolean(v) && typeof v === 'object' && !Array.isArray(v);
-  const rawFileV2 = isPlainCfgObj(file.socialV2) ? file.socialV2 : null;
-  const rawFileWake = isPlainCfgObj(rawFileV2?.wake) ? rawFileV2.wake : null;
-  const rawFileSend = isPlainCfgObj(rawFileV2?.send) ? rawFileV2.send : null;
   cfg.socialV2.wake = {
     defaultMode: 'diving',
     preSleepWaitEnabled: false,
@@ -1409,7 +1365,6 @@ function loadConfig() {
     directBatchWindowMs: 500,
     messageMergeEnabled: true,
     messageMergeWaitMs: 2000,
-    privateMessageMergeWaitMs: 600,
     messageMergeMaxWaitMs: 10000,
     maxWakePerMinute: 1,
     maxWakePerHour: 12,
@@ -1425,24 +1380,19 @@ function loadConfig() {
     burstEnabled: true,
     burstMaxMessages: 8,
     burstIntervalMinMs: 350,
-    burstIntervalMaxMs: 750,
-    longGapProbability: 0,
+    burstIntervalMaxMs: 900,
+    longGapProbability: 0.2,
     longGapMinMs: 5000,
     longGapMaxMs: 10000,
     maxSendPerMinute: 20,
     maxSendPerHour: 150,
     maxMessageChars: 500,
     maxGapMs: 10000,
-    gapBaseMs: 350,
-    gapPerCharMs: 12,
-    stickerGapMs: 240,
-    fastReturnAfterFirst: true,
-    recommendedHint: '单条消息不要用空格断句，中文短句用逗号/顿号或直接连写；分条时每条都要读起来完整，不要把同一句话拆到两条里；普通闲聊建议一次 1~2 条，轻快自然不拖沓；不要连续刷屏。',
+    gapBaseMs: 800,
+    gapPerCharMs: 20,
+    recommendedHint: '普通闲聊建议一次 1~3 条，条间 1~3 秒；讲故事/回忆可以 5~10 秒间隔；不要连续刷屏。',
     ...(isPlainCfgObj(cfg.socialV2?.send) ? cfg.socialV2.send : {}),
   };
-  if (rawFileSend && rawFileSend.stickerGapMs === undefined && (rawFileSend.burstIntervalMinMs !== undefined || rawFileSend.gapBaseMs !== undefined)) {
-    cfg.socialV2.send.stickerGapMs = 900;
-  }
   cfg.socialV2.wait = {
     defaultMs: 30000,
     minMs: 5000,
@@ -1459,7 +1409,6 @@ function loadConfig() {
     idleThresholdMs: 15 * 60 * 1000,
     probability: 0.2,
     ...(isPlainCfgObj(cfg.socialV2?.proactive) ? cfg.socialV2.proactive : {}),
-    ownerSchedule: normalizeOwnerProactiveSchedule(cfg.socialV2?.proactive?.ownerSchedule),
   };
   cfg.socialV2.context = {
     recentLimit: 100,
@@ -1479,19 +1428,14 @@ function loadConfig() {
   cfg.socialV2.wake.messageMergeEnabled = normMerge.enabled;
   cfg.socialV2.wake.messageMergeWaitMs = normMerge.waitMs;
   cfg.socialV2.wake.messageMergeMaxWaitMs = normMerge.maxWaitMs;
-  if (rawFileWake && rawFileWake.privateMessageMergeWaitMs === undefined && rawFileWake.messageMergeWaitMs !== undefined) {
-    cfg.socialV2.wake.privateMessageMergeWaitMs = Math.min(30000, Math.max(200, Math.round(Number(cfg.socialV2.wake.messageMergeWaitMs) || 600)));
-  }
   cfg.socialV2.wake.participationHintEnabled = cfg.socialV2.wake.participationHintEnabled !== false;
   cfg.socialV2.wake.proactiveHintEnabled = cfg.socialV2.wake.proactiveHintEnabled !== false;
   if (!cfg.socialV2.wake.sessionHintOverrides || typeof cfg.socialV2.wake.sessionHintOverrides !== 'object' || Array.isArray(cfg.socialV2.wake.sessionHintOverrides)) {
     cfg.socialV2.wake.sessionHintOverrides = {};
   }
 
-  // 平滑迁移旧版默认的 0.08 随机唤醒概率至更省流的 0.05（若用户启用了 custom 自定义预设则原样保留）
-  const preserveCustomWakeProb = rawFileV2?.activePreset === 'custom'
-    || Number(rawFileV2?.customPreset?.socialV2?.wake?.recommendedProbability) === 0.08;
-  if (!preserveCustomWakeProb && cfg.socialV2?.wake && Number(cfg.socialV2.wake.recommendedProbability) === 0.08) {
+  // 平滑迁移旧版默认的 0.08 随机唤醒概率至更省流的 0.05（不改动用户显式自定义的其他概率值）
+  if (cfg.socialV2?.wake && Number(cfg.socialV2.wake.recommendedProbability) === 0.08) {
     cfg.socialV2.wake.recommendedProbability = 0.05;
   }
 
@@ -1609,8 +1553,8 @@ function loadConfig() {
     injectDedupeWindowMs: 8000,
     ...(file.role ?? {})
   };
-  // 平滑迁移旧版默认值为 4 的配置至 12（若用户启用了 custom 自定义预设则原样保留）
-  if (rawFileV2?.activePreset !== 'custom' && Number(cfg.role.injectEveryNWakes) === 4) {
+  // 平滑迁移旧版默认值为 4 的配置至 12（不改动用户显式自定义的其他数值）
+  if (Number(cfg.role.injectEveryNWakes) === 4) {
     cfg.role.injectEveryNWakes = 12;
   }
   roleInjectMaxChars = applyRoleInjectLimit(cfg.role.maxInjectChars);
@@ -1919,7 +1863,6 @@ async function segmentsToText(segments, options = {}) {
       }
       case 'json': out.push(parseQqJsonCard(d).text); break;
       case 'xml': out.push(parseQqXmlCard(d).text); break;
-      case 'music': out.push(parseQqMusicSegment(d).text); break;
       // markdown：OneBot 网关 1.14.9 的线上段落是 `{type:'markdown',data:{content}}`。
       // 上游 1.14.17+（commit 1934e4e7「include text alongside received markdown」）
       // 起还会带上 `data.text`。两个形状都读，这样将来升级 OneBot 网关 运行时不会退化成
@@ -2782,9 +2725,6 @@ async function main() {
     st.lastAiReplyAt = entry.at;
     st.lastActionAt = entry.at;
     st.wakeConfig.noActionCount = 0;
-    if (isOwnerQqSessionKey(key)) {
-      onOwnerPrivateSentV2(key, st, [display]);
-    }
     saveSocialV2State();
     if (cfg.socialV2?.memoryV2?.enabled !== false) {
       sqliteMemory.recordEvent({
@@ -2868,33 +2808,23 @@ async function main() {
    * AI 文本转语音条入口：清洗口语文本 → 调用配置 TTS 引擎合成 → 走 sendVoiceV2 发 QQ 语音条。
    * 支持传 throughSeq 一步发语音并按标准流程标已读收尾；带 30 秒同文案去重；若合成/发送失败且开启 fallbackToText，自动降级发文字。
    */
-  async function speakVoiceV2(key, text, { throughSeq = null, instructions = '' } = {}) {
+  async function speakVoiceV2(key, text, { throughSeq = null } = {}) {
     const ttsCfg = normalizeTtsConfig(cfg.socialV2?.voice?.tts ?? {});
     if (!ttsCfg.enabled) {
       throw new Error('AI 语音合成（TTS）尚未启用，请先在控制台打开「AI 语音条合成」开关');
     }
     const vc = voiceCfg();
-    const origVoiceText = String(text ?? '').trim();
-    if (/\[sleep\]/i.test(origVoiceText)) {
-      onOwnerRawSleepTagV2(key);
-    }
-    const rawText = stripHiddenProactiveTags(origVoiceText);
-    if (!rawText) throw new Error('语音内容不能为空（请勿仅传入 [SKIP]/[SLEEP] 隐藏标记）');
+    const rawText = String(text ?? '').trim();
+    if (!rawText) throw new Error('语音内容不能为空');
     const safeText = redactKnownTokensOnly(rawText);
     if (shouldAuditKey(key) && (SENSITIVE_RE.test(safeText) || hasKnownTokenFragment(safeText))) {
       throw new Error('语音内容疑似包含敏感信息，已拒绝合成发送');
     }
-    const rawInst = typeof instructions === 'string' ? instructions.trim().slice(0, 300) : '';
-    const safeInst = rawInst ? redactKnownTokensOnly(rawInst) : '';
-    if (safeInst && shouldAuditKey(key) && (SENSITIVE_RE.test(safeInst) || hasKnownTokenFragment(safeInst))) {
-      throw new Error('语音表演指令疑似包含敏感信息，已拒绝合成发送');
-    }
 
     const normText = safeText.replace(/\s+/g, ' ').trim();
-    const dedupSig = safeInst ? `${normText}\n__inst__:${safeInst}` : normText;
     const nowMs = Date.now();
     const prevSpeak = recentSpeakDedup.get(key);
-    if (prevSpeak && (nowMs - prevSpeak.at) <= SPEAK_DEDUP_WINDOW_MS && prevSpeak.normText === dedupSig) {
+    if (prevSpeak && (nowMs - prevSpeak.at) <= SPEAK_DEDUP_WINDOW_MS && prevSpeak.normText === normText) {
       log(`[tts] ${key} 30 秒内重复请求相同语音（已拦截防重发）: ${normText.slice(0, 40)}`);
       return {
         ...prevSpeak.result,
@@ -2933,10 +2863,9 @@ async function main() {
     try {
       voiceBudgetCheck(key, vc);
       const cacheDir = path.join(STATE_DIR, 'voice-cache');
-      const effectiveTtsCfg = safeInst ? { ...ttsCfg, breezeInstructions: safeInst } : ttsCfg;
       const synth = await synthesizeSpeech({
         text: safeText,
-        config: effectiveTtsCfg,
+        config: ttsCfg,
         cacheDir,
         log,
       });
@@ -2962,7 +2891,7 @@ async function main() {
         markedRead: readRes.markedRead,
         markedCount: readRes.markedCount,
       };
-      recentSpeakDedup.set(key, { normText: dedupSig, at: Date.now(), result });
+      recentSpeakDedup.set(key, { normText, at: Date.now(), result });
       if (recentSpeakDedup.size > 100) {
         const oldest = recentSpeakDedup.keys().next().value;
         if (oldest) recentSpeakDedup.delete(oldest);
@@ -3089,164 +3018,6 @@ async function main() {
     return { entry: stickerForScope(updated.entry, key), messageId: data?.message_id ?? null };
   }
 
-  async function shareMusicCardV2(key, targetInput, { platform = 'auto', comment = '', throughSeq = null, hasAgentToken = false } = {}) {
-    const assertSendAllowed = captureSendGuard(key, { ai: true, explicitAllow: true });
-    const parsedKey = parsePlatformKey(key);
-    if (!parsedKey) throw new Error(`无效会话 key: ${key}`);
-    const { kind, id, platform: chatPlat } = parsedKey;
-    const st = getSocialV2State(key);
-    const sendCfg = cfg.socialV2?.send ?? {};
-    const now = Date.now();
-    const neededSlots = comment ? 2 : 1;
-    const maxPerMinute = Number(sendCfg.maxSendPerMinute) || 0;
-    const maxPerHour = Number(sendCfg.maxSendPerHour) || 0;
-    const recentMinute = (st.sendTimes || []).filter((t) => now - t < 60000).length;
-    const recentHour = (st.sendTimes || []).filter((t) => now - t < 3600000).length;
-    if ((maxPerMinute > 0 && recentMinute + neededSlots > maxPerMinute) || (maxPerHour > 0 && recentHour + neededSlots > maxPerHour)) {
-      const rateErr = new Error('发送频率超限，请稍后再试');
-      rateErr.statusCode = 429;
-      throw rateErr;
-    }
-
-    const song = await musicClient.resolveSongForShare(targetInput, { platform });
-    for (let i = 0; i < neededSlots; i++) st.sendTimes.push(now);
-    if (st.sendTimes.length > 500) st.sendTimes = st.sendTimes.slice(-500);
-
-    let deliveryMode = 'card';
-    let messageId = null;
-    try {
-      if (chatPlat === 'qq') {
-        const action = kind === 'private' ? 'send_private_msg' : 'send_group_msg';
-        const baseParam = kind === 'private' ? { user_id: Number(id) } : { group_id: Number(id) };
-        let cardData = null;
-        const runCardAttempt = async (segData) => {
-          let resResolve;
-          let resReject;
-          const p = new Promise((resolve, reject) => { resResolve = resolve; resReject = reject; });
-          const chain = sendChainFor(key).then(async () => {
-            try {
-              await sleep(randInt(450, 1100));
-              assertSendAllowed();
-              const resp = await getBotForKey(key).call(action, { ...baseParam, message: [{ type: 'music', data: segData }] }, { timeoutMs: 18000 });
-              resResolve(resp);
-            } catch (err) {
-              resReject(err);
-            }
-          });
-          rememberSendChain(key, chain);
-          return p;
-        };
-
-        if (song.songId && /^\d+$/.test(String(song.songId))) {
-          try {
-            cardData = await runCardAttempt({
-              type: song.platform === 'qq' ? 'qq' : '163',
-              id: String(song.songId),
-            });
-            deliveryMode = `native_${song.platform}_card`;
-          } catch (nativeErr) {
-            log(`[music] ${key} 原生 ${song.platform} 音乐卡片签名未就绪，尝试自定义音乐卡: ${nativeErr?.message ?? nativeErr}`);
-          }
-        }
-        if (!cardData) {
-          try {
-            cardData = await runCardAttempt({
-              type: 'custom',
-              url: song.shareUrl,
-              audio: song.audioStreamUrl || song.shareUrl,
-              title: song.title,
-              content: song.artists,
-              ...(song.coverUrl ? { image: song.coverUrl } : {}),
-            });
-            deliveryMode = 'custom_music_card';
-          } catch (customErr) {
-            log(`[music] ${key} 自定义音乐卡发送受限，自动降级为链接图文消息: ${customErr?.message ?? customErr}`);
-          }
-        }
-        if (cardData) {
-          messageId = cardData?.message_id ?? null;
-          rememberSelfSentMessageId(key, messageId);
-          const cardRecord = [`[音乐卡片:${song.platformName}] 《${song.title}》 - ${song.artists}`];
-          if (messageId != null) cardRecord.messageIds = [messageId];
-          recordSentMessagesV2(key, cardRecord);
-        }
-      }
-
-      if (messageId === null && deliveryMode === 'card' || chatPlat !== 'qq' || (deliveryMode !== 'custom_music_card' && !deliveryMode.startsWith('native_'))) {
-        deliveryMode = 'link_fallback';
-        const fallbackText = `🎵 《${song.title}》 - ${song.artists}${song.album ? `（${song.album}）` : ''}\n${song.shareUrl}`;
-        const sentFallback = await sendMessagesV2(key, [fallbackText], [400]);
-        recordSentMessagesV2(key, sentFallback);
-        messageId = sentFallback?.messageIds?.[0] ?? null;
-      }
-
-      let commentSent = false;
-      if (comment) {
-        const sentComment = await sendMessagesV2(key, [comment], [650]);
-        recordSentMessagesV2(key, sentComment);
-        commentSent = sentComment.length > 0;
-      }
-
-      const doneTs = Date.now();
-      st.lastAiReplyAt = doneTs;
-      st.lastActionAt = doneTs;
-      st.wakeConfig.noActionCount = 0;
-      if (state.sessions?.[key]) {
-        sendToolSucceededSessions.add(state.sessions[key]);
-      }
-
-      let markedRead = false;
-      let markedCount = 0;
-      if (throughSeq !== undefined && throughSeq !== null) {
-        try {
-          const reqSeq = requestedReadThroughSeqV2(st, { throughSeq }, hasAgentToken);
-          markedCount = acknowledgeMessagesV2(st, reqSeq);
-          const canAutoFinish = !(isSleepingConfigV2(st.wakeConfig) && preSleepWaitBlockedV2(st, key));
-          if (canAutoFinish) {
-            if (!st.wakeConfig.infinite && !st.wakeConfig.sleepUntil) st.wakeConfig.infinite = true;
-            ensureWakeableV2(st, { key });
-            st.wakeConfig.confirmedAt = doneTs;
-            st.wakeConfig.confirmedBy = 'share_music_through_seq';
-            cancelReplyCheckV2(key);
-            markReadCalledKeys.add(key);
-            markedRead = true;
-          }
-        } catch (markErr) {
-          log(`[music] qq_share_music 已发出，但顺带 throughSeq 校验未通过: ${markErr?.message ?? markErr}`);
-        }
-      }
-      if (!markedRead) scheduleReplyCheckV2(key);
-      saveSocialV2State();
-      log(`[music] ${key} 已分享音乐 [${song.platformName}] 《${song.title}》 - ${song.artists} (${deliveryMode})`);
-      appendActivity(`${key} [点歌:${song.platformName}] 《${song.title}》 - ${song.artists}`);
-      return {
-        ok: true,
-        key,
-        deliveryMode,
-        messageId,
-        song: {
-          platform: song.platform,
-          platformName: song.platformName,
-          id: song.id,
-          title: song.title,
-          artists: song.artists,
-          album: song.album,
-          shareUrl: song.shareUrl,
-        },
-        commentSent,
-        markedRead,
-        markedCount,
-      };
-    } catch (error) {
-      for (let i = 0; i < neededSlots; i++) {
-        const idx = st.sendTimes.indexOf(now);
-        if (idx >= 0) st.sendTimes.splice(idx, 1);
-      }
-      saveSocialV2State();
-      throw error;
-    }
-  }
-
   // 发送「她自己」的形象图（被要自拍时用）。优先使用 AGY 生图工作室中指定的「猫猫本人主设图」，
   // 未指定时回退本地 assets/cat-avatar.png，不接受任意路径/URL/base64（避免变成任意文件外发口）。
   const selfRefShownSessions = new Set();
@@ -3336,13 +3107,8 @@ async function main() {
         throw new Error('无效的 file:// 图片地址');
       }
     }
-    const candidateHomes = [os.homedir()];
-    const activeBotHome = String(cfg.agy?.botAgyHome || process.env.BOT_AGY_HOME || '').trim();
-    if (activeBotHome) candidateHomes.push(path.resolve(ROOT, activeBotHome));
-    const brainRoots = [...new Set(candidateHomes)].flatMap((hDir) =>
-      ['antigravity', 'antigravity-cli', 'antigravity-ide'].map((d) =>
-        path.resolve(hDir, '.gemini', d, 'brain')
-      )
+    const brainRoots = ['antigravity', 'antigravity-cli', 'antigravity-ide'].map((d) =>
+      path.resolve(os.homedir(), '.gemini', d, 'brain')
     );
     const catWsRoot = path.resolve(ROOT, 'cat-workspace');
     const isInside = (base, target) => {
@@ -4234,27 +4000,11 @@ async function main() {
   }
   cfg.agy.contextGuard = normalizeContextGuardConfig(cfg.agy?.contextGuard);
   const pendingCarryoverReasons = new Map();
-  const startupBotAgyHome = String(cfg.agy?.botAgyHome || process.env.BOT_AGY_HOME || '').trim();
-  if (startupBotAgyHome) {
-    try {
-      const preCreds = inspectBotAgyHomeCredentials(startupBotAgyHome);
-      if (!preCreds.hasCredentials) {
-        const bootSync = syncBotAgyHomeCredentials({
-          targetHomeDir: startupBotAgyHome,
-          dataDir: ROOT,
-          workspaceDir: cfg.agy.workspaceDir,
-        });
-        if (bootSync.ok && bootSync.syncedCount > 0) {
-          log(`[botAgyHome] 已自动为独立隔离目录同步桌面端登录凭据 (files=${bootSync.syncedCount}, hasCreds=${bootSync.hasCredentials})`);
-        }
-      }
-    } catch {}
-  }
   const api = new AgyApiClient({
     backendMode: cfg.agy?.backendMode || 'auto',
     binaryPath: cfg.agy.binaryPath,
     dataDir: ROOT,
-    botAgyHome: startupBotAgyHome,
+    botAgyHome: cfg.agy?.botAgyHome || process.env.BOT_AGY_HOME || '',
     workspaceDir: cfg.agy.workspaceDir,
     stateFile: path.join(STATE_DIR, 'agy-sessions.json'),
     defaultModel: cfg.agy.model,
@@ -4714,7 +4464,6 @@ async function main() {
           sessionId,
           mode: 'queue',
           content: [{ type: 'text', text: fullPrompt }],
-          promptPreview: `[外部通道] ${safeSender}：${safeText}`,
         });
       } catch (promptErr) {
         waitP.cancel?.('prompt failed');
@@ -4770,34 +4519,6 @@ async function main() {
   // ── Bilibili 连接与增量监听运行时状态 ────────────────────────────────────
   cfg.bilibili = normalizeBiliConfig(cfg.bilibili);
   const biliClient = createBiliClient({ dataDir: ROOT });
-  const musicClient = createMusicClient({ dataDir: ROOT, log });
-  cfg.ncm = normalizeNcmConfig(cfg.ncm ?? DEFAULT_NCM_CONFIG);
-  const pendingNcmEventByKey = new Map();
-  const ncmTogether = createNcmTogetherManager({
-    stateFile: path.join(STATE_DIR, 'ncm-together.json'),
-    cacheDir: path.join(STATE_DIR, 'media-cache'),
-    getConfig: () => cfg.ncm,
-    fetchImpl: proxyAwareFetch,
-    log,
-    onSoloClientOpened: async ({ openedAt, track }) => {
-      if (!dshReady || currentMode !== 'reserved2' || socialV2.paused) return;
-      const targetKey = cfg.ownerQQ ? convKey('private', cfg.ownerQQ, 'qq') : '';
-      if (!targetKey || !isSessionAllowedInCurrentMode(targetKey)) return;
-      pendingNcmEventByKey.set(targetKey, { kind: 'solo_open', openedAt, track });
-      ensureWakeableV2(getSocialV2State(targetKey), { key: targetKey });
-      void sendWakePromptV2(targetKey, 'ncmSoloOpen').catch(() => {});
-    },
-    onTrackChanged: async ({ songId, room, cachedCard }) => {
-      if (!dshReady || currentMode !== 'reserved2' || socialV2.paused) return;
-      const targetKey = cfg.ownerQQ ? convKey('private', cfg.ownerQQ, 'qq') : '';
-      if (!targetKey || !isSessionAllowedInCurrentMode(targetKey)) return;
-      pendingNcmEventByKey.set(targetKey, { kind: 'track_change', songId, room, cachedCard });
-      ensureWakeableV2(getSocialV2State(targetKey), { key: targetKey });
-      void sendWakePromptV2(targetKey, 'ncmTrackChange').catch(() => {});
-    },
-  });
-  ncmTogether.syncProcessHook();
-  globalThis.__qqCatStopNcm = () => ncmTogether.stopProcessHook?.();
   const repeatChain = createRepeatChainTracker();
   const groupWelcomeTracker = createGroupWelcomeTracker();
   const trpgStore = createTrpgStore(STATE_DIR);
@@ -5259,27 +4980,12 @@ async function main() {
       }
 
       if (hasRawInput) {
-        const seenQqTarget = new Set();
         for (const t of parsed.targets) {
-          const pk = parsePlatformKey(t);
-          if (pk) {
+          if (parsePlatformKey(t)) {
             if (!isSessionAllowedInCurrentMode(t)) {
               rejectedTargets.push({ target: t, reason: '不在当前模式的白名单内或会话已关闭' });
             } else {
-              let canonicalKey = pk.key;
-              if (!pk.explicit) {
-                const resolved = resolveLegacyBareKey(t, {
-                  qqGroups: qqEntityIds.groups,
-                  qqFriends: qqEntityIds.friends,
-                  wechatGroups: wechatEntityIds.groups,
-                  wechatFriends: wechatEntityIds.friends,
-                });
-                canonicalKey = (resolved.ok && resolved.key) ? resolved.key : `qq:${pk.bareKey}`;
-              }
-              if (!seenQqTarget.has(canonicalKey)) {
-                seenQqTarget.add(canonicalKey);
-                validQqTargets.push(canonicalKey);
-              }
+              validQqTargets.push(t);
             }
           } else if (t === 'bili-dm' || t.startsWith('bili-dm:')) {
             const targetMid = t.startsWith('bili-dm:') ? t.slice('bili-dm:'.length) : bCfg.ownerMid;
@@ -5435,34 +5141,16 @@ async function main() {
   function resolveBiliStickerFilePath(stickerId) {
     const id = String(stickerId || '').trim();
     if (!id) return '';
-    const baseEntries = Array.isArray(stickerEntries) && stickerEntries.length > 0
-      ? stickerEntries
-      : loadStickerStore(STICKER_FILE);
-    const merged = mergeLocalStickersIntoLibrary(baseEntries);
-    const found = findSticker(getVisibleStickerEntries(merged, ''), id);
-    if (!found) return '';
-    if (found.filePath && fs.existsSync(found.filePath)) {
+    const store = loadStickerStore(STICKER_FILE);
+    const merged = mergeStickerLibrary(store, CODE_ROOT);
+    const found = findSticker(merged, id);
+    if (found && found.filePath && fs.existsSync(found.filePath)) {
       return found.filePath;
-    }
-    const url = String(found.url || '').trim();
-    if (url.startsWith('local://')) {
-      const rel = url.slice('local://'.length).replace(/^\/+/, '');
-      if (!rel || rel.includes('\0')) return '';
-      const candidateRoots = [...new Set([USER_STICKERS_DIR, BUILTIN_STICKERS_DIR].map((d) => path.resolve(d)))];
-      for (const rootDir of candidateRoots) {
-        const cand = path.resolve(rootDir, rel);
-        if (!cand.startsWith(rootDir + path.sep)) return '';
-        try {
-          if (fs.existsSync(cand) && fs.statSync(cand).isFile()) {
-            return cand;
-          }
-        } catch {}
-      }
     }
     return '';
   }
 
-  async function dispatchBiliWakePrompt(sessionKey, promptBody, { fromAdmin = false, promptPreview = '' } = {}) {
+  async function dispatchBiliWakePrompt(sessionKey, promptBody, { fromAdmin = false } = {}) {
     if (!dshReady) return;
     if (!fromAdmin && socialV2.paused) {
       log(`[bili] 当前全局 AI 已处于暂停状态，跳过自动唤醒 ${sessionKey}`);
@@ -5523,14 +5211,10 @@ async function main() {
     try {
       api.events.follow?.(sessionId);
       await ensureChatModel(sessionId);
-      const biliPreview = typeof summarizePromptForLivePreview === 'function'
-        ? summarizePromptForLivePreview(promptBody, promptPreview)
-        : String(promptPreview || '').trim();
       const qRes = await api.sessions.prompt({
         sessionId,
         mode: 'queue',
         content: [{ type: 'text', text: fullPrompt }],
-        ...(biliPreview ? { promptPreview: biliPreview } : {}),
       });
       if (qRes?.result && qRes.result.ok === false) {
         releaseActiveBiliTurn();
@@ -5700,7 +5384,6 @@ async function main() {
     const res = await deliverPrompt(rem.key, promptText, {
       silent: isV2,
       noOfflineQueue: !manual,
-      promptPreview: `[定时提醒] ${scheduleLabel}：${rem.message}`,
       beforeDispatch: () => {
         if (manual) return true;
         if (!v2ToolEnabled('reminders')) return false;
@@ -5954,7 +5637,7 @@ async function main() {
         items.shift();
         log(`队列满（${QUEUE_MAX}），丢弃最旧消息 (${key})`);
       }
-      items.push({ promptText, farewell: !!opts.farewell, silent: !!opts.silent, media: opts.media ?? [], wakeReason: opts.wakeReason, promptPreview: opts.promptPreview || '' });
+      items.push({ promptText, farewell: !!opts.farewell, silent: !!opts.silent, media: opts.media ?? [], wakeReason: opts.wakeReason });
       queued.set(key, items);
     }
     queueRetries.delete(key); // 新消息入队视为新的机会，重置退避计数
@@ -6229,7 +5912,7 @@ async function main() {
               log(`补投跳过未授权会话 ${key}（当前模式 ${currentMode}）`);
               continue;
             }
-            const result = await deliverPrompt(key, item.promptText, { farewell: item.farewell, silent: item.silent, media: item.media ?? [], wakeReason: item.wakeReason, promptPreview: item.promptPreview || '' });
+            const result = await deliverPrompt(key, item.promptText, { farewell: item.farewell, silent: item.silent, media: item.media ?? [], wakeReason: item.wakeReason });
             if (!result.ok) {
               log(`补投失败 ${key}: ${result.error || '未知错误'}`);
               failed += 1;
@@ -6345,7 +6028,6 @@ async function main() {
             setupSleepTimerV2(key);
           }
           syncProactiveTimersV2();
-          triggerOwnerStartupProactiveCheckV2('dsh_ready');
           log('桥接模式已确定为 reserved2，恢复有限睡眠定时器');
         }
         try { await flushQueue(); } catch (error) { log('补投队列异常:', error?.message ?? error); }
@@ -6483,7 +6165,7 @@ async function main() {
       ...baseLauncher,
       enabled: Boolean(wc.enabled && wc.autoStart),
       autoRestart: baseLauncher.autoRestart !== false,
-      executablePath: resolveNodeRuntimeExecutable().command,
+      executablePath: process.execPath,
       args: argsParts.join(' '),
       cwd: path.dirname(bridgeScript),
     };
@@ -7635,25 +7317,9 @@ async function main() {
       factCheckStore,
       reminderStore,
       triggerReminderNow,
-      musicClient,
-      ncmTogether,
-      shareMusicCardV2,
       sendVoiceV2,
       sendWakePromptV2,
       syncProactiveTimersV2,
-      getOwnerProactiveStatusV2,
-      scheduleOwnerProactiveV2,
-      runOwnerProactiveCheckNowV2,
-      enterOwnerSleepModeV2,
-      cancelOwnerSleepModeV2,
-      wakeResetOwnerProactiveV2,
-      createOwnerEventAlarmV2,
-      cancelOwnerEventAlarmV2,
-      adjustOwnerSlotByBotV2,
-      clearOwnerProactiveLogsV2,
-      onOwnerRawSleepTagV2,
-      normalizeOwnerProactiveSchedule,
-      stripHiddenProactiveTags,
       sendWebImageV2,
       resolveSessionRole,
       setSessionRoleOverride,
@@ -7768,12 +7434,8 @@ async function main() {
         res.writeHead(status, { 'content-type': 'application/json; charset=utf-8', ...SECURITY_HEADERS });
         res.end(JSON.stringify(obj, null, 2));
       };
-      const readBody = (opts = undefined) => new Promise((resolve, reject) => {
-        const customLimit = typeof opts === 'number' ? opts : opts?.maxBytes;
-        const MAX_BODY_BYTES = Number.isFinite(customLimit) && customLimit > 0
-          ? customLimit
-          : (url.pathname === '/api/ui-prefs/bg' ? 14_000_000 : 1_000_000);
-        const maxLabel = MAX_BODY_BYTES >= 10_000_000 ? `${Math.round(MAX_BODY_BYTES / 1_000_000)}MB` : '1MB';
+      const readBody = () => new Promise((resolve, reject) => {
+        const MAX_BODY_BYTES = 1_000_000;
         const chunks = [];
         let total = 0;
         let settled = false;
@@ -7797,7 +7459,7 @@ async function main() {
         if (Number.isFinite(declared) && declared > MAX_BODY_BYTES) {
           try { res.setHeader('Connection', 'close'); } catch {}
           try { req.destroy?.(); } catch {}
-          fail(413, `请求体过大（超过 ${maxLabel}）`);
+          fail(413, '请求体过大（超过 1MB）');
           return;
         }
         bodyTimer = setTimeout(() => fail(400, '请求体读取超时'), 30000);
@@ -7809,7 +7471,7 @@ async function main() {
             try { res.setHeader('Connection', 'close'); } catch {}
             try { req.pause(); } catch {}
             try { req.destroy?.(); } catch {}
-            fail(413, `请求体过大（超过 ${maxLabel}）`);
+            fail(413, '请求体过大（超过 1MB）');
             return;
           }
           chunks.push(buf);
@@ -8172,7 +7834,6 @@ async function main() {
             || url.pathname.startsWith('/api/images/')
             || url.pathname.startsWith('/api/bili/agent/')
             || url.pathname.startsWith('/api/douyin/agent/')
-            || url.pathname.startsWith('/api/ncm/agent/')
             || url.pathname.startsWith('/api/shared-memory/desktop/');
           if (!tokenlessAgentAllowed) {
             sendJson({ ok: false, error: '未授权：该接口的智能体调用必须携带有效的会话令牌' }, 403);
@@ -8250,7 +7911,6 @@ async function main() {
             || url.pathname.startsWith('/api/images/')
             || url.pathname.startsWith('/api/bili/agent/')
             || url.pathname.startsWith('/api/douyin/agent/')
-            || url.pathname.startsWith('/api/ncm/agent/')
             || url.pathname === '/api/authorize/read';
           if (!agentAllowed) {
             sendJson({ ok: false, error: '该接口仅控制台可用' }, 403);
@@ -8358,12 +8018,10 @@ async function main() {
             // 属于管理侧观测，不该进 QQ 会话里那个受限的智能体视图。
             onebot: onebotHealthSnapshot(),
             wechat: wechatHealthSnapshot(),
-            ffmpeg: probeFfmpegExecutable({ ffmpegPath: cfg.socialV2?.voice?.ffmpegPath || null }),
             observability: runtimeMetrics.getSnapshot({
               silenceJudgeStats: silenceJudge.getStats(),
               onebot: { ...onebotHealthSnapshot(), mode: cfg.onebot?.mode || 'hybrid' },
               agy: agyStatus,
-              ffmpeg: probeFfmpegExecutable({ ffmpegPath: cfg.socialV2?.voice?.ffmpegPath || null }),
               sseClients: globalThis.__catActiveLiveSseStreams?.size || 0,
               sqliteDbPath: path.join(STATE_DIR, 'memory-v2.sqlite'),
               activeSessions: Object.keys(state.sessions || {}).length,
@@ -8428,20 +8086,13 @@ async function main() {
           const agyLive = isAgyBackend ? (api.getLiveStatus?.() || {}) : {};
           const engineReady = isAgyBackend ? (dshReady || isAgyEngineReady(agyLive)) : dshReady;
           const cbOpen = Boolean(agyLive.circuitBreaker?.open);
-          const isoNow = resolveEffectiveBotAgyHome(cfg.agy || {}, { dataDir: ROOT });
-          const isoCreds = isoNow.enabled ? inspectBotAgyHomeCredentials(isoNow.effectiveHome) : null;
-          const isoMissingCliAuth = Boolean(isoNow.enabled && (agyLive.backend === 'agy-cli' || cfg.agy?.backendMode === 'agy-cli') && !isoCreds?.hasCredentials);
           checks.push({
             name: 'AI 推理引擎',
-            status: !engineReady ? 'fail' : ((cbOpen || isoMissingCliAuth) ? 'warn' : 'ok'),
+            status: !engineReady ? 'fail' : (cbOpen ? 'warn' : 'ok'),
             summary: engineReady
-              ? `${agyLive.backend || 'client-ls'} 已就绪（模型=${agyLive.model || cfg.agy?.model || AGY_DEFAULT_MODEL}${isoNow.enabled ? ` · 独立目录隔离${isoCreds?.hasCredentials ? '凭据已就绪' : '待同步凭据'}` : ''}${cbOpen ? '，⚠️ 429 熔断冷却中' : ''}）`
+              ? `${agyLive.backend || 'client-ls'} 已就绪（模型=${agyLive.model || cfg.agy?.model || AGY_DEFAULT_MODEL}${cbOpen ? '，⚠️ 429 熔断冷却中' : ''}）`
               : '未检测到运行中的 Antigravity 客户端或 CLI',
-            advice: !engineReady
-              ? '保持 Antigravity 客户端窗口开启，或前往「模型与思考 → AI 推理引擎」配置 agy CLI。'
-              : (isoMissingCliAuth
-                ? '当前已开启独立 botAgyHome 隔离目录但尚未检测到 CLI 登录凭据，请前往「模型与思考 → AI 推理引擎」点击「同步桌面端登录凭据」或引导登录。'
-                : (cbOpen ? '上游触发 429 限流熔断保护，请稍等冷却结束后自动恢复。' : '')),
+            advice: !engineReady ? '保持 Antigravity 客户端窗口开启，或前往「机器人接入 → 第 3 步」配置 agy CLI。' : (cbOpen ? '上游触发 429 限流熔断保护，请稍等冷却结束后自动恢复。' : ''),
           });
 
           let mcpCheck = { name: '客户端 OneBot MCP', status: 'warn', summary: '尚未探测到客户端 MCP 状态', advice: '如群聊报 call_mcp_tool 无法执行，请在客户端插件页点一次「刷新 MCP」。' };
@@ -8460,18 +8111,6 @@ async function main() {
             }
           } catch {}
           checks.push(mcpCheck);
-
-          const ffProbe = probeFfmpegExecutable({ ffmpegPath: cfg.socialV2?.voice?.ffmpegPath || null });
-          checks.push({
-            name: 'FFmpeg 动图与音频转码',
-            status: ffProbe.available ? 'ok' : 'warn',
-            summary: ffProbe.available
-              ? `已就绪（${ffProbe.path || 'PATH'}）`
-              : '未检测到 ffmpeg（GIF 动图已自动启用内置首帧 PNG 识别兜底）',
-            advice: ffProbe.available
-              ? ''
-              : '安装 ffmpeg 加入系统 PATH（或在 config.json 配置 socialV2.voice.ffmpegPath）后，可解锁 GIF 多帧拼图网格、B 站无字幕九宫格抽帧与语音音量调节。',
-          });
 
           const lockWake = cfg.socialV2?.wake?.lockAgentWakeOverride !== false;
           const preWait = cfg.socialV2?.wake?.preSleepWaitEnabled === true;
@@ -8986,14 +8625,9 @@ async function main() {
       segments.push({ type: 'at', data: { qq: at } });
     }
     let rawMessage = String(message ?? '');
-    if (cfg.socialV2?.kaomoji?.enabled === true) {
-      if (rawMessage.includes('{{')) {
-        rawMessage = replaceKaomojiPlaceholders(rawMessage);
-      }
-    } else if (rawMessage) {
-      const noPh = stripKaomojiPlaceholders(rawMessage);
-      const stripped = stripKaomojiFromText(noPh);
-      rawMessage = stripped || noPh;
+    if (cfg.socialV2?.kaomoji?.enabled !== true && rawMessage) {
+      const stripped = stripKaomojiFromText(rawMessage);
+      if (stripped) rawMessage = stripped;
     }
     const hasKnownToken = hasKnownTokenFragment(rawMessage);
     if (hasKnownToken) {
@@ -9091,7 +8725,7 @@ async function main() {
     return delays;
   }
 
-  function sendMessagesV2(key, messages, delays, replyToMessageId, atUserId = null, opts = null) {
+  function sendMessagesV2(key, messages, delays, replyToMessageId, atUserId = null) {
     // 先审计整批：令牌可被拆成多段，每段都短于逐条闸门的 12 字符窗口。
     // 必须在发送第一段前拒绝；onebotSend 仍会在实际发送时再次检查单条。
     if (hasKnownTokenFragment(messages.join(''))) {
@@ -9103,105 +8737,50 @@ async function main() {
     const partsV2 = parsePlatformKey(key);
     if (!partsV2) return Promise.reject(new Error(`无效会话 key: ${key}`));
     const { kind, id } = partsV2;
-    const handleSendFailure = (error) => {
-      const errMsg = String(error?.message ?? error);
-      log(`QQ 发送失败 (${key}):`, errMsg);
-      if (/已被移出该群|请重新加群|不是群成员|群不存在|result=110\b/i.test(errMsg)) {
-        const st = socialV2.conversations.get(key);
-        if (st && !st.notInGroup) {
-          st.notInGroup = true;
-          cancelProactiveCheckV2(key);
-          log(`[reserved2] 检测到机器人已不在 ${key} 内，已暂停该群主动冒泡定时器（重新入群收到消息后自动恢复）`);
-        }
-      } else if (kind === 'group' && /禁言|shut\s*up|muted|retcode[=:\s]*120\b|result[=:\s]*120\b/i.test(errMsg)) {
-        markGroupMuted(key, 600, '发送触发禁言错误码');
-      }
-    };
-    const sendSingleBubble = async (msg, i) => {
-      const useReply = i === 0 ? replyToMessageId : null;
-      const useAt = i === 0 ? atUserId : null;
-      assertSendAllowed();
-      if (
-        kind === 'group'
-        && !useReply
-        && !useAt
-        && messages.length === 1
-        && shouldPackLongForward(msg, cfg.socialV2?.longForward)
-      ) {
-        const packed = await trySendGroupForward(id, redactKnownTokensOnly(msg), key);
-        if (packed) return null;
-        assertSendAllowed();
-      }
-      const sendRes = await onebotSend(kind, id, msg, useReply, useAt, key);
-      const msgIdStr = sendRes?.message_id != null ? String(sendRes.message_id) : null;
-      if (msgIdStr) rememberSelfSentMessageId(key, msgIdStr);
-      return msgIdStr;
-    };
-
-    // 首条落盘即返回优化（fastReturnAfterFirst）：首条消息真实送达 OneBot 后立刻向模型返回成功，
-    // 让模型提前收尾释放回合锁；第 2..N 条消息及尾随表情包继续在 sendChain 上严格保序后台发出。
-    if (opts?.returnAfterFirst === true && messages.length >= 1 && (messages.length > 1 || typeof opts?.afterTail === 'function')) {
-      const firstSent = [];
-      const firstMessageIds = [];
-      let firstError = null;
-      const firstStep = sendChain
-        .then(async () => {
-          const msgIdStr = await sendSingleBubble(messages[0], 0);
-          firstSent.push(messages[0]);
-          firstMessageIds.push(msgIdStr);
-        })
-        .catch((error) => {
-          handleSendFailure(error);
-          firstError = error;
-        });
-      const tailStep = firstStep.then(async () => {
-        if (firstError) return;
-        for (let i = 1; i < messages.length; i++) {
-          const gap = i - 1 < delays.length ? Number(delays[i - 1]) : 0;
-          if (gap > 0) await sleep(gap);
-          try {
-            const msgIdStr = await sendSingleBubble(messages[i], i);
-            await opts?.onTailBubbleSent?.(messages[i], msgIdStr, i);
-          } catch (error) {
-            handleSendFailure(error);
-            await opts?.onTailBubbleFailed?.(error, messages[i], i);
-          }
-        }
-        if (typeof opts?.afterTail === 'function') {
-          try {
-            await opts.afterTail();
-          } catch (error) {
-            log(`QQ 尾随动作失败 (${key}):`, error?.message ?? error);
-          }
-        }
-      });
-      rememberSendChain(key, tailStep);
-      return firstStep.then(() => {
-        if (firstError) {
-          const err = new Error(`QQ 发送失败 1/${messages.length} 条：${firstError?.message ?? '未知错误'}`);
-          err.sent = Object.assign([], { messageIds: [] });
-          throw err;
-        }
-        firstSent.messageIds = firstMessageIds;
-        firstSent.tailScheduled = true;
-        firstSent.queuedTailCount = Math.max(0, messages.length - 1);
-        return firstSent;
-      });
-    }
-
     const sent = [];
     const sentMessageIds = [];
     const failed = [];
     for (let i = 0; i < messages.length; i++) {
       const msg = messages[i];
+      const useReply = i === 0 ? replyToMessageId : null;
+      const useAt = i === 0 ? atUserId : null;
       sendChain = sendChain
         .then(async () => {
-          const msgIdStr = await sendSingleBubble(msg, i);
+          assertSendAllowed();
+          if (
+            kind === 'group'
+            && !useReply
+            && !useAt
+            && messages.length === 1
+            && shouldPackLongForward(msg, cfg.socialV2?.longForward)
+          ) {
+            const packed = await trySendGroupForward(id, redactKnownTokensOnly(msg), key);
+            if (packed) {
+              sent.push(msg);
+              sentMessageIds.push(null);
+              return;
+            }
+            assertSendAllowed();
+          }
+          const sendRes = await onebotSend(kind, id, msg, useReply, useAt, key);
+          const msgIdStr = sendRes?.message_id != null ? String(sendRes.message_id) : null;
+          if (msgIdStr) rememberSelfSentMessageId(key, msgIdStr);
           sent.push(msg);
           sentMessageIds.push(msgIdStr);
         })
         .catch((error) => {
-          handleSendFailure(error);
+          const errMsg = String(error?.message ?? error);
+          log(`QQ 发送失败 (${key}):`, errMsg);
+          if (/已被移出该群|请重新加群|不是群成员|群不存在|result=110\b/i.test(errMsg)) {
+            const st = socialV2.conversations.get(key);
+            if (st && !st.notInGroup) {
+              st.notInGroup = true;
+              cancelProactiveCheckV2(key);
+              log(`[reserved2] 检测到机器人已不在 ${key} 内，已暂停该群主动冒泡定时器（重新入群收到消息后自动恢复）`);
+            }
+          } else if (kind === 'group' && /禁言|shut\s*up|muted|retcode[=:\s]*120\b|result[=:\s]*120\b/i.test(errMsg)) {
+            markGroupMuted(key, 600, '发送触发禁言错误码');
+          }
           failed.push(error);
         });
       if (i < delays.length) {
@@ -9899,15 +9478,6 @@ async function main() {
       throw err;
     }
     key = canonical;
-    const parsedStKey = parsePlatformKey(key);
-    if (parsedStKey && !parsedStKey.explicit) {
-      const resolvedPlat = resolveSessionPlatform(key);
-      if (resolvedPlat?.ok && resolvedPlat.key) {
-        key = resolvedPlat.key;
-      } else if (socialV2.conversations.has(`qq:${key}`) && !socialV2.conversations.has(`wechat:${key}`)) {
-        key = `qq:${key}`;
-      }
-    }
     let st = socialV2.conversations.get(key);
     if (!st) {
       st = {
@@ -9929,8 +9499,6 @@ async function main() {
         sleepTimer: null,
         replyCheckTimer: null,
         proactiveTimer: null,
-        ownerWakeUpTimer: null,
-        ownerProactive: normalizeOwnerProactiveState(),
         rateLimitRetryTimer: null,
         lastIncomingAt: 0,
         preSleepWaitSatisfiedAt: 0,
@@ -10060,8 +9628,6 @@ async function main() {
             sleepTimer: null,
             replyCheckTimer: null,
             proactiveTimer: null,
-            ownerWakeUpTimer: null,
-            ownerProactive: normalizeOwnerProactiveState(val.ownerProactive),
             lastIncomingAt: Number(val.lastIncomingAt) || 0,
             preSleepWaitSatisfiedAt: Number(val.preSleepWaitSatisfiedAt) || 0,
             preSleepWaitObservedAt: Number(val.preSleepWaitObservedAt) || 0,
@@ -10192,20 +9758,6 @@ async function main() {
           mutedUntil: st.mutedUntil > Date.now() ? st.mutedUntil : 0,
           postMuteWaitExplicitAt: Boolean(st.postMuteWaitExplicitAt),
           memberImpressions: st.memberImpressions && typeof st.memberImpressions === 'object' ? st.memberImpressions : {},
-          ownerProactive: st.ownerProactive ? {
-            lastChatTime: st.ownerProactive.lastChatTime || 0,
-            unansweredProactiveCount: st.ownerProactive.unansweredProactiveCount || 0,
-            consecutiveSilentCount: st.ownerProactive.consecutiveSilentCount || 0,
-            isSleeping: st.ownerProactive.isSleeping === true,
-            wakeUpAt: st.ownerProactive.wakeUpAt || 0,
-            morningAlarmSent: st.ownerProactive.morningAlarmSent === true,
-            tempActiveUntil: st.ownerProactive.tempActiveUntil || 0,
-            proactiveNextAt: st.ownerProactive.proactiveNextAt || 0,
-            ownerGoodnightAt: st.ownerProactive.ownerGoodnightAt || 0,
-            lastBotSlotAdjustNote: st.ownerProactive.lastBotSlotAdjustNote || '',
-            eventAlarms: Array.isArray(st.ownerProactive.eventAlarms) ? st.ownerProactive.eventAlarms.slice(-20) : [],
-            logs: Array.isArray(st.ownerProactive.logs) ? st.ownerProactive.logs.slice(-60) : [],
-          } : undefined,
           seenForwardIds: Array.from(seenForwardIds.get(key) || []).slice(-1000)
         };
       }
@@ -10842,9 +10394,7 @@ async function main() {
     // Recheck queued wakes at dispatch time: no model call while paused/disabled
     // and no reserved2 prompt leaking into an ordinary chat after a mode switch.
     const wakeBlocked = () => opts.wakeReason && (currentMode !== 'reserved2' || socialV2.paused || cfg.socialV2?.enabled === false
-      || ((opts.wakeReason === 'proactiveCheck' || opts.wakeReason === 'ownerEventAlarm' || opts.wakeReason === 'ownerMorningAlarm')
-        && !proactiveTargetEnabled(key)
-        && !(isOwnerQqSessionKey(key) && socialV2.conversations.get(key)?.ownerProactive?.forceTestWake)));
+      || (opts.wakeReason === 'proactiveCheck' && !proactiveTargetEnabled(key)));
     const skipWake = () => {
       pendingWakeKeys.delete(key);
       disarmPendingWakeLease(key);
@@ -10863,7 +10413,7 @@ async function main() {
         items.shift();
         log(`队列满（${QUEUE_MAX}），丢弃最旧消息 (${key})`);
       }
-      items.push({ promptText, farewell: !!opts.farewell, silent: !!opts.silent, media: opts.media ?? [], wakeReason: opts.wakeReason, promptPreview: opts.promptPreview || '' });
+      items.push({ promptText, farewell: !!opts.farewell, silent: !!opts.silent, media: opts.media ?? [], wakeReason: opts.wakeReason });
       queued.set(key, items);
       return { ok: true, queued: true };
     }
@@ -10909,7 +10459,6 @@ async function main() {
       }
     }
     let auditSections = null;
-    let livePromptPreview = typeof opts.promptPreview === 'string' ? opts.promptPreview.trim() : '';
     if (opts.wakeReason) {
       if (typeof opts.beforeDispatch === 'function' && opts.beforeDispatch() === false) {
       return opts.wakeReason ? skipWake() : { ok: true, skipped: true };
@@ -10952,45 +10501,7 @@ async function main() {
         auditSections.snapshot = snapBlock;
         promptText += snapBlock;
       }
-      if (!livePromptPreview) {
-        const tag = typeof mapWakeReasonToPreviewTag === 'function' ? mapWakeReasonToPreviewTag(opts.wakeReason) : 'message';
-        const trigSeq = typeof wakeReasonSeq === 'function' ? wakeReasonSeq(opts.wakeReason) : 0;
-        const unreadIn = (Array.isArray(wakeState?.unread) ? wakeState.unread : []).filter((m) => m && !m.isSelf);
-        const recentIn = (Array.isArray(wakeState?.recentMessages) ? wakeState.recentMessages : []).filter((m) => m && !m.isSelf);
-        let pickedMsgs = [];
-        if (unreadIn.length > 0) {
-          if (trigSeq > 0) {
-            const hitIdx = unreadIn.findIndex((m) => Number(m.seq) === trigSeq);
-            if (hitIdx >= 0) {
-              const start = Math.max(0, Math.min(hitIdx, unreadIn.length - 3));
-              pickedMsgs = unreadIn.slice(start, Math.max(hitIdx + 1, start + 3)).slice(-3);
-            }
-          }
-          if (pickedMsgs.length === 0) pickedMsgs = unreadIn.slice(-3);
-        } else if (recentIn.length > 0 && !['proactive', 'timeout', 'replyCheck', 'alarm', 'ncm'].includes(tag)) {
-          pickedMsgs = recentIn.slice(-1);
-        }
-        const cleanTxt = (s) => (typeof sanitizeUntrustedText === 'function' ? sanitizeUntrustedText(s) : s);
-        const fmtLine = (m) => {
-          const sender = cleanTxt(String(m?.sender || '').trim());
-          const body = cleanTxt(String(m?.text || m?.plain || '').replace(/\s+/g, ' ').trim());
-          if (!body) return '';
-          const clipped = typeof truncateText === 'function' ? truncateText(body, 110) : (body.length > 110 ? `${body.slice(0, 110)}…` : body);
-          if (!sender || sender === '系统' || sender === '私聊' || /^\[(?:拍一拍|新人入群)\]/.test(clipped)) return clipped;
-          return `${sender}：${clipped}`;
-        };
-        const msgLines = pickedMsgs.map(fmtLine).filter(Boolean);
-        if (msgLines.length > 0) {
-          const extraCnt = unreadIn.length > pickedMsgs.length ? `（另有 ${unreadIn.length - pickedMsgs.length} 条未读）` : '';
-          livePromptPreview = `[${tag}] ${msgLines.join('\n')}${extraCnt}`;
-        } else if (typeof summarizePromptForLivePreview === 'function') {
-          livePromptPreview = summarizePromptForLivePreview(promptText);
-        }
-      }
     } else if (!opts.silent) {
-      if (!livePromptPreview && typeof summarizePromptForLivePreview === 'function') {
-        livePromptPreview = summarizePromptForLivePreview(promptText);
-      }
       const isOwnerNow = isOwnerQqSessionKey(key);
       const recentPlainQuery = (social.recentMessages.get(key) || [])
         .slice(-5)
@@ -11017,8 +10528,6 @@ async function main() {
       } else if (sharedMemBlock || closedAgentTokLine) {
         promptText = `${sharedMemBlock}${closedAgentTokLine}${promptText}`;
       }
-    } else if (!livePromptPreview && typeof summarizePromptForLivePreview === 'function') {
-      livePromptPreview = summarizePromptForLivePreview(promptText);
     }
     const finalPromptWithSlang = withSlangContext(promptText, key);
     if (auditSections) {
@@ -11040,12 +10549,7 @@ async function main() {
     if (opts.farewell) social.exitingSessions.add(sessionId);
     let accepted;
     try {
-      accepted = await api.sessions.prompt({
-        sessionId,
-        mode: 'queue',
-        content,
-        ...(livePromptPreview ? { promptPreview: livePromptPreview } : {}),
-      });
+      accepted = await api.sessions.prompt({ sessionId, mode: 'queue', content });
     } catch (error) {
       if (opts.farewell) social.exitingSessions.delete(sessionId);
       throw error;
@@ -11857,9 +11361,6 @@ async function main() {
     };
     st.lastUnreadSeq = msg.seq;
     st.lastIncomingAt = Date.now();
-    if (isOwnerQqSessionKey(key)) {
-      onOwnerPrivateIncomingV2(key, st, plainContent || textContent);
-    }
     if (st.notInGroup) {
       st.notInGroup = false;
       if (currentMode === 'reserved2') scheduleProactiveCheckV2(key);
@@ -11926,9 +11427,6 @@ async function main() {
     };
     st.lastUnreadSeq = msg.seq;
     st.lastIncomingAt = Date.now();
-    if (isOwnerQqSessionKey(key)) {
-      onOwnerPrivateIncomingV2(key, st, text);
-    }
     st.preSleepWaitSatisfiedAt = 0;
     st.preSleepWaitObservedAt = 0;
     st.preSleepWaitAccumMs = 0;
@@ -11966,9 +11464,6 @@ async function main() {
     st.preSleepWaitSatisfiedAt = 0;
     st.preSleepWaitObservedAt = 0;
     st.preSleepWaitAccumMs = 0;
-    if (isOwnerQqSessionKey(key) && list.length > 0) {
-      onOwnerPrivateSentV2(key, st, list);
-    }
     // 仅针对当前待核验的「基米求真」回合写入 24h 去重缓存（命中缓存 0 Token 秒回不重复写库）
     const joinedSent = list.map((x) => String(x ?? '')).join('\n');
     const pendingFc = pendingFactCheckByKey.get(key);
@@ -12008,15 +11503,9 @@ async function main() {
       && now - (Number(st.lastAffectionEvalAt) || 0) > 30_000
       && typeof semanticAux?.evaluateAffectionWithLlm === 'function'
     ) {
-      const maxVisibleSeqBg = readThroughSeqV2(st);
-      const visibleBgPool = (Array.isArray(st.recentMessages) ? st.recentMessages : []).filter(
-        (m) => m && !m.isSelf && (m.userId || m.sender) && !(Number.isSafeInteger(m.seq) && maxVisibleSeqBg > 0 && m.seq > maxVisibleSeqBg),
-      );
-      const recentBgWindow = visibleBgPool.slice(-4);
-      const uniqueBgUids = new Set(recentBgWindow.map((m) => String(m.userId || m.sender || '')).filter(Boolean));
-      const targetMsg = (parsePlatformKey(key)?.kind === 'private' || uniqueBgUids.size === 1)
-        ? recentBgWindow[recentBgWindow.length - 1]
-        : null;
+      const targetMsg = [...(Array.isArray(st.recentMessages) ? st.recentMessages : [])]
+        .reverse()
+        .find((m) => m && !m.isSelf && (m.userId || m.sender));
       if (targetMsg) {
         st.lastAffectionEvalAt = now;
         const parsedAff = parsePlatformKey(key);
@@ -12807,7 +12296,7 @@ async function main() {
       && cfg.socialV2?.affection?.enabled !== false
       && cfg.socialV2?.affection?.llmEvalEnabled !== false
     )
-      ? '【三维六级好感度(-20~100)】关系分 不喜/正常/熟悉/亲近/亲密/思慕 六级（并含信任度与亲密度），请按画像中当前关系姿态展现对应亲疏态度；若本轮对方明显暖心投缘(+1~+5)、护短守信/靠谱交心（可同时传 affectionTrustDelta +0.5~+3）、熟人善意玩梗斗嘴(0~-1且设 affectionFriendlyBanter=true)或无礼冒犯/失信(-2~-8)，可在 qq_send_message 顺带传 affectionDelta、affectionReason，且群聊务必传 affectionTarget="对方昵称或QQ号" 锁定目标防止加错人（不回文字直接潜水扣分可调 qq_adjust_affection 并传 target；普通平淡日常无需传）。\n\n'
+      ? '【六级好感度(-20~100)】关系分 不喜/正常/熟悉/亲近/亲密/思慕 六级，请按画像中当前关系等级展现对应亲疏态度；若本轮对方明显暖心投缘(+1~+5)、熟人善意玩梗斗嘴(0~-1且设 affectionFriendlyBanter=true)或无礼冒犯惹厌(-2~-8)，可在 qq_send_message 顺带传 affectionDelta 与 affectionReason（不回文字直接潜水扣分可调 qq_adjust_affection；普通平淡日常无需传）。\n\n'
       : '';
     // 注意：黑话表不在这里注入，deliverPromptNow 的 withSlangContext 会统一注入，
     // 避免唤醒 prompt 出现两份黑话表。
@@ -12876,9 +12365,6 @@ async function main() {
     const reminderLine = v2ToolEnabled('reminders')
       ? '【持久化闹钟/定时提醒】当对方让你「每天/工作日/某天几点叫起床或提醒某事」时，调用 `qq_reminder_add(key, token, scheduleType="daily|weekdays|once", time="HH:MM", message)`（配套 `qq_reminder_list` / `qq_reminder_remove`），写入跨会话持久化闹钟（重启、换窗均不丢失）。\n\n'
       : '';
-    const musicLine = v2ToolEnabled('music')
-      ? '【听歌与点歌】当消息里出现网易云音乐 / QQ 音乐链接、短链或 `[音乐分享 | ...]` 卡片时，先调 `music_listen(target, audioUrl?, token)` 获取双语歌词、封面、热评与受控音轨 `audio.filePath`，若 `audio.available` 为 true 则紧接着调 `read_file(Path=audio.filePath)` 真用耳朵听旋律、唱腔和编曲后再聊；想主动推歌/点歌时直接调 `qq_share_music(key, token, target="歌名 歌手", comment?, throughSeq?)` 一步发出音乐卡片。\n\n'
-      : '';
     const preSleepEnabled = cfg.socialV2?.wake?.preSleepWaitEnabled === true && !isPrivateSessionKey(key);
     const preSleepMs = Math.max(0, Number(cfg.socialV2?.wake?.preSleepWaitMs) || 300000);
     const proactiveLine = promptHints.proactiveHintEnabled
@@ -12938,13 +12424,8 @@ async function main() {
       ? buildCarryoverDigestV2(st, effCgForKey.carryoverMessages ?? 14)
       : '';
     // 时间感放在 base 的最末尾：紧接着就是【唤醒】原因与行动指令，位置最显眼。
-    // 管理员私聊主动搭话与事件闹钟自带精确北京时间摘要，避免原版群聊“超过 120 分钟默认不回”规则冲突。
-    const skipLegacyTimeSense = isOwnerQqSessionKey(key) && (reason === 'proactiveCheck' || reason === 'ownerEventAlarm' || reason === 'ownerMorningAlarm');
-    const timeSenseLine = skipLegacyTimeSense ? '' : buildTimeSenseLine(st);
-    const ownerProactiveGuideLine = isOwnerQqSessionKey(key)
-      ? buildOwnerProactiveToolGuide(getOwnerProactiveSchedule(), ensureOwnerProactiveState(st))
-      : '';
-    const base = roleLine + identityLine + tokenLine + initialPromptLine + antiAiLine + chineseThinkingLine + proactiveLine + stickerLine + collectStickerHintLine + kaomojiLine + imageGenLine + refImageLine + ttsLine + reminderLine + musicLine + replyLine + companionLine + scheduleLine + groupStyleLine + statusLine + wakeLine + sharedMemLine + sqliteMemLine + affectionGuideLine + memoryLine + crossGroupLine + carryoverLine + participationLine + preSleepLine + ownerProactiveGuideLine + timeSenseLine;
+    const timeSenseLine = buildTimeSenseLine(st);
+    const base = roleLine + identityLine + tokenLine + initialPromptLine + antiAiLine + chineseThinkingLine + proactiveLine + stickerLine + collectStickerHintLine + kaomojiLine + imageGenLine + refImageLine + ttsLine + reminderLine + replyLine + companionLine + scheduleLine + groupStyleLine + statusLine + wakeLine + sharedMemLine + sqliteMemLine + affectionGuideLine + memoryLine + crossGroupLine + carryoverLine + participationLine + preSleepLine + timeSenseLine;
     // 唤醒原因里的那条消息本身多旧：`atMention@seq194` 这种形态能反查到原消息。
     const triggeredSeq = wakeReasonSeq(reason);
     const triggeredMsg = triggeredSeq ? findV2MessageBySeq(st, triggeredSeq) : null;
@@ -12965,47 +12446,11 @@ async function main() {
         : '直接调用 qq_mark_read(throughSeq) 一步收尾结束回合（严禁输出总结文字）。';
       resultPrompt = `${base}【回复检查】${key}\n原因：你刚刚发送过消息，现在回来检查是否有人回复。\n已有回复时直接处理；如果没人回你，不用硬补一句，${checkTail}`;
     } else if (reason === 'proactiveCheck') {
-      if (isOwnerQqSessionKey(key)) {
-        const sched = getOwnerProactiveSchedule();
-        const op = ensureOwnerProactiveState(st);
-        const nowTs = Date.now();
-        const resolved = resolveOwnerProactiveSlot(sched, nowTs);
-        const isTempActive = resolved.tierKey === 'sleep' && op.tempActiveUntil > nowTs;
-        const effTierKey = isTempActive ? sched.daytimeUnlockTier : resolved.tierKey;
-        const effTierCfg = sched.tiers[effTierKey] || sched.tiers.mid;
-        const lastChatTime = Math.max(Number(op.lastChatTime) || 0, Number(st.lastIncomingAt) || 0, Number(st.lastAiReplyAt) || 0);
-        const ownerDirective = buildOwnerProactivePrompt({
-          nowTs,
-          slotName: resolved.slot.name,
-          tierLabel: effTierCfg.label,
-          isTempActive,
-          lastChatTime,
-          lastOwnerAt: Number(st.lastIncomingAt) || 0,
-          lastAiAt: Number(st.lastAiReplyAt) || 0,
-          recentMessages: st.recentMessages,
-        });
-        resultPrompt = `${base}${ownerDirective}`;
-      } else if (isPrivateSessionKey(key)) {
+      if (isPrivateSessionKey(key)) {
         resultPrompt = `${base}【主动机会】${key}\n原因：你和管理员已经有一段时间没私聊了，这是一次你可以主动发消息找他搭话的机会。\n可以自然问候近况、顺口聊聊【跨端共享记忆】里他刚忙完的事、或者分享一个刚想到的趣事/吐槽，像熟悉室友发 1~2 条简短手机消息（可配一张贴切表情包）；不要端着也不要写长文，如果确实没什么好聊也可以直接 qq_mark_read 安静收尾。`;
       } else {
         resultPrompt = `${base}【主动机会】${key}\n原因：群里已经安静了一段时间，这是一次你可以主动冒泡的机会。\n优先主动开个话题、追问上次没聊完的事、分享一个刚想到的想法；如果一时想不到，可以用 mcp__web-search-safe__web_search 搜一下当前热点/时事/网络热梗，再结合记忆里的群友兴趣挑一个自然角度。只要内容自然，就大胆开口；如果实在没话想说，再安静收尾（qq_mark_read 或 qq_set_wake_config）。`;
       }
-    } else if (reason === 'ownerEventAlarm' || reason === 'ownerMorningAlarm') {
-      const op = ensureOwnerProactiveState(st);
-      const nowTs = Date.now();
-      const targetAlarm = (op.eventAlarms || []).find((a) => a.id === op.pendingAlarmId)
-        || (op.eventAlarms || []).find((a) => a.status === 'active')
-        || normalizeOwnerEventAlarm({ kind: 'morning', tier: 'low', title: '早安催醒', nagCount: 1 }, getOwnerProactiveSchedule());
-      const lastChatTime = Math.max(Number(op.lastChatTime) || 0, Number(st.lastIncomingAt) || 0, Number(st.lastAiReplyAt) || 0);
-      const alarmDirective = buildOwnerAlarmPrompt({
-        alarm: targetAlarm,
-        nowTs,
-        lastChatTime,
-        lastOwnerAt: Number(st.lastIncomingAt) || 0,
-        lastAiAt: Number(st.lastAiReplyAt) || 0,
-        recentMessages: st.recentMessages,
-      });
-      resultPrompt = `${base}${alarmDirective}`;
     } else if (reason === 'poke') {
       resultPrompt = `${base}【唤醒】${key}\n原因：有人拍了一拍（可能拍了你，也可能拍了别人）。\n先看未读/最近消息里的 [拍一拍] 事件：如果是拍你，可以自然回应一句，也可以用 qq_send_poke 回一个拍一拍；如果是拍别人，觉得有趣也可以接梗。除了回应，偶尔也可以主动戳一下正在聊的人/熟人，像真人手贱/提醒/逗一下，但别频繁。不想接就安静收尾（qq_mark_read 或 qq_set_wake_config）。`;
     } else if (reason === 'group_increase') {
@@ -13023,21 +12468,6 @@ async function main() {
         hasMedia: recentHasMedia,
       });
       resultPrompt = `${base}【唤醒 · 基米求真任务】${key}\n原因：${reason}\n${directiveText}`;
-    } else if (/^(?:ncmSoloOpen|ncm_solo_open)\b/i.test(reason)) {
-      const ev = pendingNcmEventByKey.get(key) || null;
-      pendingNcmEventByKey.delete(key);
-      const bjFmt = (ts) => (ts ? new Date(Number(ts) + 8 * 3600_000).toISOString().replace('T', ' ').slice(0, 19) : '未知');
-      const trackFact = ev?.track?.title ? `；本机当前曲目：《${ev.track.title}》${ev.track.artist ? ` - ${ev.track.artist}` : ''}` : '';
-      resultPrompt = `${base}【唤醒 · 网易云客观事件】${key}\n客观事实：当前北京时间 ${bjFmt(Date.now())}；上次与主人聊天时间 ${st.lastIncomingAt ? bjFmt(st.lastIncomingAt) : '无近期记录'}；主人刚刚于北京时间 ${bjFmt(ev?.openedAt || Date.now())} 打开了本机网易云音乐客户端（当前尚未在一起听房间中${trackFact}）。\n请结合当前作息时段、上次聊天语境（例如是否刚说过晚安或正在忙碌）以及你的人设自主决定是否主动发消息（或调用 ncm_room_join 创建一起听房间邀请主人）；若判断不宜打扰，直接仅输出单个句号「。」安静结束本轮。`;
-    } else if (/^(?:ncmTrackChange|ncm_track_change|ncmInviteAuto|ncm_invite_auto)\b/i.test(reason)) {
-      const ev = pendingNcmEventByKey.get(key) || null;
-      pendingNcmEventByKey.delete(key);
-      const rm = ev?.room || ncmTogether.getState()?.room || {};
-      const card = ev?.cachedCard || (rm.songId ? ncmTogether.getSongCard(rm.songId) : null);
-      const cacheGuide = card
-        ? `该曲目已命中 Song ID(${rm.songId}) 永久听感卡片缓存（曲风：${card.style || '未知'}；氛围：${card.mood || '未知'}；摘要：${card.summary || card.highlights || '已缓存'}），无需再拉取音频（0 音频消耗），可直接用 ncm_room_status / ncm_get_lyrics 看当前秒数歌词并决定是否和主人聊两句。`
-        : `该曲目 Song ID(${rm.songId || '未知'}) 尚未缓存听感卡片，可调用 ncm_analyze_track(songId="${rm.songId || ''}") 拉取高潮 30 秒试听音频并用 read_file 收听，随后用 save_card 永久保存卡片。`;
-      resultPrompt = `${base}【唤醒 · 网易云一起听切歌同步】${key}\n当前房间正在播放：《${rm.name || '未知曲目'}》 - ${rm.artist || '未知歌手'}（Song ID: ${rm.songId || '未知'}）。\n${cacheGuide}\n你有真正想分享的听感再自然发消息；若只想安静陪听不打断，直接仅输出单个句号「。」结束本轮。`;
     } else {
       const finishGuide = preSleepEnabled
         ? '决定潜水前必须按上面的【沉睡前强制等待】先等够观察窗口。'
@@ -13092,16 +12522,7 @@ async function main() {
       log(`[reserved2] 跳过唤醒 ${key}（${reason}）：该群当前处于禁言退避期`);
       return;
     }
-    if ((reason === 'proactiveCheck' || reason === 'ownerEventAlarm' || reason === 'ownerMorningAlarm')
-      && !proactiveTargetEnabled(key)
-      && !(isOwnerQqSessionKey(key) && getSocialV2State(key)?.ownerProactive?.forceTestWake)) {
-      if (isOwnerQqSessionKey(key)) {
-        const stOwner = socialV2.conversations.get(key);
-        if (stOwner?.ownerProactive) {
-          stOwner.ownerProactive.pendingProactiveTurn = false;
-          stOwner.ownerProactive.pendingProactiveTierLabel = '';
-        }
-      }
+    if (reason === 'proactiveCheck' && !proactiveTargetEnabled(key)) {
       rollbackFactCheckAutoCooldown(key, reason);
       return;
     }
@@ -13355,15 +12776,7 @@ async function main() {
     keyword: 60,
     anyMessage: 50,
     replyCheck: 40,
-    ncmInviteAuto: 35,
-    ncm_invite_auto: 35,
     timeout: 30,
-    ownerEventAlarm: 28,
-    ncmSoloOpen: 27,
-    ncm_solo_open: 27,
-    ownerMorningAlarm: 25,
-    ncmTrackChange: 22,
-    ncm_track_change: 22,
     proactiveCheck: 20
   };
 
@@ -13376,7 +12789,7 @@ async function main() {
   // 与「未读消息」无关的唤醒原因（定时器/引导）。这些原因在会话繁忙时被暂存后，
   // 不能用「unread 里还有没有对应 seq」来判断是否还要补发 —— 那一轮很可能已经把
   // 未读全部标读了，结果就是 timeout 定时器被静默丢掉、会话停在无定时器的静默态。
-  const TIMER_WAKE_REASONS = new Set(['timeout', 'replyCheck', 'proactiveCheck', 'ownerEventAlarm', 'ownerMorningAlarm', 'ncmSoloOpen', 'ncm_solo_open', 'ncmTrackChange', 'ncm_track_change', 'ncmInviteAuto', 'ncm_invite_auto', 'bootstrap', 'admin']);
+  const TIMER_WAKE_REASONS = new Set(['timeout', 'replyCheck', 'proactiveCheck', 'bootstrap', 'admin']);
   function isDirectedWakeReason(reason) {
     return ['private', 'atMention', 'nameMention', 'poke', 'fact_check', 'fact_check_auto', 'trpg_crit'].includes(String(reason ?? '').split(':')[0]);
   }
@@ -13409,29 +12822,16 @@ async function main() {
    * 当对话合并处于等待期且随后收到同一对话的追加消息（即便未再次命中触发词）时，
    * 滑动顺延定时器，把等待期内的多条连发消息合并进同一次唤醒。
    */
-  function resolveEffectiveMergeWaitMsV2(key, mergeCfg) {
-    const isPriv = typeof isPrivateSessionKey === 'function'
-      ? isPrivateSessionKey(key)
-      : /^(?:(?:qq|wechat):)?private:/i.test(String(key ?? ''));
-    if (!isPriv) return mergeCfg.waitMs;
-    const rawPriv = cfg.socialV2?.wake?.privateMessageMergeWaitMs;
-    const privNum = rawPriv !== undefined && rawPriv !== null && rawPriv !== '' ? Number(rawPriv) : 600;
-    if (!Number.isFinite(privNum) || privNum <= 0) return mergeCfg.waitMs;
-    const clampedPriv = Math.min(30000, Math.max(200, Math.round(privNum)));
-    return Math.min(mergeCfg.waitMs, clampedPriv);
-  }
-
   function extendPendingMessageMergeV2(key, st) {
     if (!st || !st.pendingWakeTimer || !st.pendingWakeFirstAt) return false;
     if (st.pendingWakeImmediateDeadlineAt > 0) return false;
     const mergeCfg = normalizeMessageMergeConfig(cfg.socialV2?.wake);
     if (!mergeCfg.enabled) return false;
     if (st.pendingWakeReason && !shouldApplyMessageMerge(st.pendingWakeReason)) return false;
-    const effectiveWaitMs = resolveEffectiveMergeWaitMsV2(key, mergeCfg);
     const { delayMs, reset } = computeMessageMergeDelay({
       nowMs: Date.now(),
       firstMessageAt: st.pendingWakeFirstAt,
-      waitMs: effectiveWaitMs,
+      waitMs: mergeCfg.waitMs,
       maxWaitMs: mergeCfg.maxWaitMs,
     });
     if (!reset) return false;
@@ -13468,10 +12868,9 @@ async function main() {
       8000,
     );
     const mergeCfg = normalizeMessageMergeConfig(cfg.socialV2?.wake);
-    const effectiveWaitMs = resolveEffectiveMergeWaitMsV2(key, mergeCfg);
     const useMerge = mergeCfg.enabled && shouldApplyMessageMerge(reason);
     const targetBatchMs = useMerge
-      ? effectiveWaitMs
+      ? mergeCfg.waitMs
       : (isDirectWake ? Math.min(normalBatchMs, directBatchMs) : normalBatchMs);
 
     if (st.pendingWakeTimer) {
@@ -13489,7 +12888,7 @@ async function main() {
         deadlineAt: st.pendingWakeDeadlineAt || 0,
         immediateDeadlineAt: st.pendingWakeImmediateDeadlineAt || 0,
         mergeEnabled: mergeCfg.enabled,
-        waitMs: effectiveWaitMs,
+        waitMs: mergeCfg.waitMs,
         maxWaitMs: mergeCfg.maxWaitMs,
         normalTargetMs,
         normalBatchMs,
@@ -13679,785 +13078,7 @@ async function main() {
     }
   }
 
-  function getOwnerProactiveSchedule() {
-    return normalizeOwnerProactiveSchedule(cfg.socialV2?.proactive?.ownerSchedule);
-  }
-
-  function ensureOwnerProactiveState(st) {
-    if (!st.ownerProactive || typeof st.ownerProactive !== 'object') {
-      st.ownerProactive = normalizeOwnerProactiveState();
-    }
-    if (!Array.isArray(st.ownerProactive.logs)) st.ownerProactive.logs = [];
-    if (!Array.isArray(st.ownerProactive.eventAlarms)) st.ownerProactive.eventAlarms = [];
-    if (!(st.ownerAlarmTimers instanceof Map)) st.ownerAlarmTimers = new Map();
-    return st.ownerProactive;
-  }
-
-  function pushOwnerProactiveLog(st, message) {
-    const op = ensureOwnerProactiveState(st);
-    const bj = getBeijingTimeParts(Date.now());
-    const line = `[${bj.hhmm}] ${String(message || '').trim()}`;
-    op.logs.push({ ts: Date.now(), time: bj.hhmm, text: line });
-    if (op.logs.length > 60) op.logs.splice(0, op.logs.length - 60);
-    log(`[ownerProactive] ${line}`);
-    saveSocialV2State();
-    return line;
-  }
-
-  function clearOwnerWakeUpTimer(st) {
-    if (st && st.ownerWakeUpTimer) {
-      clearTimeout(st.ownerWakeUpTimer);
-      st.ownerWakeUpTimer = null;
-    }
-  }
-
-  function clearOwnerAlarmTimers(st) {
-    if (st?.ownerAlarmTimers instanceof Map) {
-      for (const timer of st.ownerAlarmTimers.values()) clearTimeout(timer);
-      st.ownerAlarmTimers.clear();
-    }
-  }
-
-  function clearOwnerProactiveTimerOnly(st) {
-    if (st && st.proactiveTimer) {
-      clearTimeout(st.proactiveTimer);
-      st.proactiveTimer = null;
-    }
-    if (st?.ownerProactive) st.ownerProactive.proactiveNextAt = 0;
-  }
-
-  function getOwnerPrivateSessionKey() {
-    if (!cfg.ownerQQ) return '';
-    return convKey('private', cfg.ownerQQ, 'qq');
-  }
-
-  /** 解析北京时间 HH:MM 或 YYYY-MM-DD HH:MM 为目标时间戳 */
-  function parseBeijingTargetTime(rawStr, now = Date.now()) {
-    const s = String(rawStr || '').trim();
-    if (!s) return 0;
-    const fullM = /^(\d{4})-(\d{1,2})-(\d{1,2})[ T](\d{1,2}):(\d{1,2})$/.exec(s);
-    if (fullM) {
-      const ts = Date.UTC(Number(fullM[1]), Number(fullM[2]) - 1, Number(fullM[3]), Number(fullM[4]) - 8, Number(fullM[5]), 0);
-      return Number.isFinite(ts) ? ts : 0;
-    }
-    const hm = /^(\d{1,2}):(\d{1,2})$/.exec(s);
-    if (hm) {
-      const h = Math.min(23, Math.max(0, Number(hm[1])));
-      const m = Math.min(59, Math.max(0, Number(hm[2])));
-      const bj = getBeijingTimeParts(now);
-      let ts = Date.UTC(bj.year, bj.month - 1, bj.day, h - 8, m, 0);
-      if (ts <= now + 30 * 1000) ts += 24 * 3600 * 1000;
-      return ts;
-    }
-    return 0;
-  }
-
-  function scheduleSingleOwnerAlarmTimerV2(key, alarm) {
-    const st = getSocialV2State(key);
-    const op = ensureOwnerProactiveState(st);
-    const prev = st.ownerAlarmTimers.get(alarm.id);
-    if (prev) {
-      clearTimeout(prev);
-      st.ownerAlarmTimers.delete(alarm.id);
-    }
-    if (!alarm || alarm.status !== 'active') return;
-    if (!proactiveTargetEnabled(key) || cfg.socialV2?.enabled === false) return;
-    if (socialV2.paused || currentMode !== 'reserved2') return;
-
-    const now = Date.now();
-    if (alarm.nextFireAt > 0 && now - alarm.nextFireAt > 4 * 3600 * 1000) {
-      alarm.status = 'cancelled';
-      if (alarm.kind === 'morning' && op.isSleeping) {
-        op.isSleeping = false;
-        op.wakeUpAt = 0;
-      }
-      pushOwnerProactiveLog(st, `闹钟「${alarm.title}」已过期超过 4 小时，自动结束并恢复正常作息`);
-      saveSocialV2State();
-      return;
-    }
-
-    const delay = Math.max(2000, (alarm.nextFireAt || now) - now);
-    const timer = setTimeout(() => {
-      st.ownerAlarmTimers.delete(alarm.id);
-      fireOwnerEventAlarmNowV2(key, alarm.id);
-    }, Math.min(delay, 2147483647));
-    timer.unref?.();
-    st.ownerAlarmTimers.set(alarm.id, timer);
-  }
-
-  function syncOwnerEventAlarmsV2(key) {
-    const targetKey = key || getOwnerPrivateSessionKey();
-    if (!targetKey) return;
-    const st = getSocialV2State(targetKey);
-    const op = ensureOwnerProactiveState(st);
-    clearOwnerAlarmTimers(st);
-    clearOwnerWakeUpTimer(st);
-    if (!proactiveTargetEnabled(targetKey) || cfg.socialV2?.enabled === false) return;
-    const sched = getOwnerProactiveSchedule();
-    const now = Date.now();
-
-    const hasMorning = op.eventAlarms.some((a) => a.status === 'active' && a.kind === 'morning');
-    if (op.isSleeping && !hasMorning) {
-      if (op.wakeUpAt > 0 && now - op.wakeUpAt > 4 * 3600 * 1000) {
-        op.isSleeping = false;
-        op.wakeUpAt = 0;
-        pushOwnerProactiveLog(st, '重启检测到休眠早安闹钟已过期超过 4 小时 -> 自动解除休眠，恢复正常作息');
-      } else {
-        const fireAt = op.wakeUpAt > 0 ? op.wakeUpAt : (now + Math.round(sched.sleepAlarmHours * 3600 * 1000));
-        const migrated = normalizeOwnerEventAlarm({
-          kind: 'morning',
-          tier: 'low',
-          title: '早安催醒',
-          nextFireAt: fireAt,
-          repeatMin: sched.alarms.lowRepeatMin,
-          maxNagCount: sched.alarms.maxNagCount,
-        }, sched);
-        op.eventAlarms.push(migrated);
-        op.wakeUpAt = fireAt;
-      }
-    }
-
-    op.eventAlarms = op.eventAlarms.filter((a) => a && a.status === 'active').slice(-20);
-    for (const alarm of op.eventAlarms) {
-      scheduleSingleOwnerAlarmTimerV2(targetKey, alarm);
-    }
-    saveSocialV2State();
-  }
-
-  function fireOwnerEventAlarmNowV2(key, alarmId) {
-    const targetKey = key || getOwnerPrivateSessionKey();
-    if (!targetKey) return { ok: false, error: '未配置 ownerQQ' };
-    const st = getSocialV2State(targetKey);
-    const op = ensureOwnerProactiveState(st);
-    const alarm = op.eventAlarms.find((a) => a.id === alarmId && a.status === 'active');
-    if (!alarm) return { ok: false, error: '闹钟不存在或已结束' };
-    if (!proactiveTargetEnabled(targetKey) || cfg.socialV2?.enabled === false) {
-      return { ok: false, skipped: true, reason: '总开关未开启' };
-    }
-    const now = Date.now();
-    if (!onebotHealth.connected && !bot?.isConnected) {
-      alarm.nextFireAt = now + 60 * 1000;
-      if (alarm.kind === 'morning') op.wakeUpAt = alarm.nextFireAt;
-      scheduleSingleOwnerAlarmTimerV2(targetKey, alarm);
-      pushOwnerProactiveLog(st, `闹钟「${alarm.title}」到点但 OneBot 当前离线 -> 不扣追催次数，顺延 1 分钟后重试`);
-      saveSocialV2State();
-      return { ok: true, deferred: true, alarm };
-    }
-
-    alarm.nagCount = (alarm.nagCount || 0) + 1;
-    alarm.lastFiredAt = now;
-    if (alarm.kind === 'morning') {
-      op.morningAlarmSent = true;
-    }
-
-    const tierName = alarm.tier === 'high' ? '高档' : (alarm.tier === 'mid' ? '中档' : '低档');
-    const reachedMax = alarm.nagCount >= alarm.maxNagCount;
-    if (reachedMax) {
-      alarm.status = 'done';
-      alarm.nextFireAt = 0;
-      if (alarm.kind === 'morning') op.wakeUpAt = 0;
-      pushOwnerProactiveLog(st, `闹钟触发 [${tierName}]「${alarm.title}」（第 ${alarm.nagCount}/${alarm.maxNagCount} 次，已达追催上限，发完后结束）`);
-    } else {
-      alarm.nextFireAt = now + Math.max(1, alarm.repeatMin) * 60 * 1000;
-      if (alarm.kind === 'morning') op.wakeUpAt = alarm.nextFireAt;
-      const nextBj = getBeijingTimeParts(alarm.nextFireAt);
-      pushOwnerProactiveLog(st, `闹钟触发 [${tierName}]「${alarm.title}」（第 ${alarm.nagCount}/${alarm.maxNagCount} 次）-> 若未回复，将于 ${nextBj.hhmm}（${alarm.repeatMin}分钟后）再次提醒`);
-      scheduleSingleOwnerAlarmTimerV2(targetKey, alarm);
-    }
-
-    op.pendingAlarmId = alarm.id;
-    ensureWakeableV2(st, { key: targetKey });
-    void sendWakePromptV2(targetKey, 'ownerEventAlarm').catch((error) => {
-      log(`[ownerProactive] 事件闹钟唤醒异常 ${targetKey}:`, error?.message ?? error);
-    });
-    saveSocialV2State();
-    return { ok: true, alarm };
-  }
-
-  function createOwnerEventAlarmV2(key, { title = '', tier = 'low', delayMin = 0, targetTime = '', kind = 'event' } = {}) {
-    const targetKey = key || getOwnerPrivateSessionKey();
-    if (!targetKey) return { ok: false, error: '未配置 ownerQQ' };
-    const st = getSocialV2State(targetKey);
-    const op = ensureOwnerProactiveState(st);
-    const sched = getOwnerProactiveSchedule();
-    const now = Date.now();
-
-    const cleanTier = VALID_ALARM_TIERS.includes(tier) ? tier : 'low';
-    const cleanTitle = String(title || (cleanTier === 'high' ? '约定来陪你' : '提醒事项')).trim().slice(0, 120);
-    let fireAt = parseBeijingTargetTime(targetTime, now);
-    if (!fireAt) {
-      const dMin = Number(delayMin);
-      if (Number.isFinite(dMin) && dMin > 0) {
-        fireAt = now + Math.round(dMin * 60 * 1000);
-      } else if (cleanTier === 'high') {
-        fireAt = now + Math.round(sched.alarms.highDelayMin * 60 * 1000);
-      } else if (cleanTier === 'mid') {
-        fireAt = now + Math.round(sched.alarms.midRepeatMin * 60 * 1000);
-      } else {
-        fireAt = now + Math.round(sched.alarms.lowRepeatMin * 60 * 1000);
-      }
-    }
-    const repeatMin = cleanTier === 'high'
-      ? sched.alarms.highRepeatMin
-      : (cleanTier === 'mid' ? sched.alarms.midRepeatMin : sched.alarms.lowRepeatMin);
-
-    const alarm = normalizeOwnerEventAlarm({
-      kind: kind === 'morning' ? 'morning' : 'event',
-      tier: cleanTier,
-      title: cleanTitle,
-      createdAt: now,
-      nextFireAt: fireAt,
-      repeatMin,
-      nagCount: 0,
-      maxNagCount: sched.alarms.maxNagCount,
-      status: 'active',
-    }, sched);
-
-    op.eventAlarms = op.eventAlarms.filter((a) => a && a.status === 'active');
-    op.eventAlarms.push(alarm);
-    if (op.eventAlarms.length > 20) op.eventAlarms.splice(0, op.eventAlarms.length - 20);
-    scheduleSingleOwnerAlarmTimerV2(targetKey, alarm);
-
-    const fireBj = getBeijingTimeParts(fireAt);
-    const tierName = cleanTier === 'high' ? '高档' : (cleanTier === 'mid' ? '中档' : '低档');
-    pushOwnerProactiveLog(st, `已创建 [${tierName}] 闹钟「${cleanTitle}」-> 预计 ${fireBj.hhmm} 首次提醒，未回则每 ${repeatMin} 分钟追催（上限 ${alarm.maxNagCount} 次）`);
-    saveSocialV2State();
-    return { ok: true, alarm };
-  }
-
-  function cancelOwnerEventAlarmV2(key, alarmId, reason = '已取消/完成') {
-    const targetKey = key || getOwnerPrivateSessionKey();
-    if (!targetKey) return { ok: false, error: '未配置 ownerQQ' };
-    const st = getSocialV2State(targetKey);
-    const op = ensureOwnerProactiveState(st);
-    const idx = op.eventAlarms.findIndex((a) => a.id === alarmId);
-    if (idx < 0) return { ok: false, error: '未找到对应闹钟' };
-    const [removed] = op.eventAlarms.splice(idx, 1);
-    const t = st.ownerAlarmTimers.get(alarmId);
-    if (t) {
-      clearTimeout(t);
-      st.ownerAlarmTimers.delete(alarmId);
-    }
-    if (removed.kind === 'morning') op.wakeUpAt = 0;
-    pushOwnerProactiveLog(st, `闹钟「${removed.title}」已结束（${reason}）`);
-    saveSocialV2State();
-    return { ok: true, removed };
-  }
-
-  function enterOwnerSleepModeV2(key, reason = '开启休眠', { alarmDelayMin = 0, targetTime = '', tier = 'low', title = '早安催醒' } = {}) {
-    const targetKey = key || getOwnerPrivateSessionKey();
-    if (!targetKey) return { ok: false, error: '未配置 ownerQQ' };
-    const st = getSocialV2State(targetKey);
-    const op = ensureOwnerProactiveState(st);
-    const sched = getOwnerProactiveSchedule();
-    clearOwnerProactiveTimerOnly(st);
-    clearOwnerWakeUpTimer(st);
-    for (const a of op.eventAlarms.filter((x) => x.kind === 'morning')) {
-      const t = st.ownerAlarmTimers.get(a.id);
-      if (t) { clearTimeout(t); st.ownerAlarmTimers.delete(a.id); }
-    }
-    op.eventAlarms = op.eventAlarms.filter((x) => x.kind !== 'morning');
-
-    op.isSleeping = true;
-    op.morningAlarmSent = false;
-    op.tempActiveUntil = 0;
-    op.pendingProactiveTurn = false;
-
-    const delayMin = Number(alarmDelayMin) > 0 ? Number(alarmDelayMin) : Math.round(sched.sleepAlarmHours * 60);
-    const created = createOwnerEventAlarmV2(targetKey, {
-      kind: 'morning',
-      tier: VALID_ALARM_TIERS.includes(tier) ? tier : 'low',
-      title: title || '早安催醒',
-      delayMin: targetTime ? 0 : delayMin,
-      targetTime,
-    });
-    op.wakeUpAt = created?.alarm?.nextFireAt || 0;
-    const wakeBj = op.wakeUpAt ? getBeijingTimeParts(op.wakeUpAt).hhmm : '--';
-    pushOwnerProactiveLog(st, `${reason} -> 进入休眠模式 -> 早安催醒闹钟已定在 ${wakeBj}`);
-    saveSocialV2State();
-    return { ok: true, wakeUpAt: op.wakeUpAt, alarm: created?.alarm };
-  }
-
-  function cancelOwnerSleepModeV2(key, reason = '模型判断取消休眠') {
-    const targetKey = key || getOwnerPrivateSessionKey();
-    if (!targetKey) return { ok: false, error: '未配置 ownerQQ' };
-    const st = getSocialV2State(targetKey);
-    const op = ensureOwnerProactiveState(st);
-    clearOwnerWakeUpTimer(st);
-    for (const a of op.eventAlarms.filter((x) => x.kind === 'morning')) {
-      const t = st.ownerAlarmTimers.get(a.id);
-      if (t) { clearTimeout(t); st.ownerAlarmTimers.delete(a.id); }
-    }
-    op.eventAlarms = op.eventAlarms.filter((x) => x.kind !== 'morning');
-    op.isSleeping = false;
-    op.wakeUpAt = 0;
-    op.morningAlarmSent = false;
-    pushOwnerProactiveLog(st, `${reason} -> 已关闭休眠，恢复 6 时段作息循环`);
-    scheduleOwnerProactiveV2(targetKey, { reschedule: true });
-    saveSocialV2State();
-    return { ok: true };
-  }
-
-  function wakeResetOwnerProactiveV2(key, reason = '手动解除休眠/重置状态') {
-    const targetKey = key || getOwnerPrivateSessionKey();
-    if (!targetKey) return { ok: false, error: '未配置 ownerQQ' };
-    const st = getSocialV2State(targetKey);
-    const op = ensureOwnerProactiveState(st);
-    clearOwnerWakeUpTimer(st);
-    clearOwnerProactiveTimerOnly(st);
-    for (const a of op.eventAlarms.filter((x) => x.kind === 'morning')) {
-      const t = st.ownerAlarmTimers.get(a.id);
-      if (t) { clearTimeout(t); st.ownerAlarmTimers.delete(a.id); }
-    }
-    op.eventAlarms = op.eventAlarms.filter((x) => x.kind !== 'morning');
-    op.isSleeping = false;
-    op.wakeUpAt = 0;
-    op.morningAlarmSent = false;
-    op.unansweredProactiveCount = 0;
-    op.consecutiveSilentCount = 0;
-    op.pendingProactiveTurn = false;
-    pushOwnerProactiveLog(st, `${reason} -> 恢复正常 6 时段作息循环`);
-    scheduleOwnerProactiveV2(targetKey, { reschedule: true });
-    saveSocialV2State();
-    return { ok: true };
-  }
-
-  function adjustOwnerSlotByBotV2(key, { slotIndex, tier, name, reason = '' } = {}) {
-    const targetKey = key || getOwnerPrivateSessionKey();
-    if (!targetKey) return { ok: false, error: '未配置 ownerQQ' };
-    const sched = getOwnerProactiveSchedule();
-    if (!sched.allowBotAdjustSlots) {
-      return { ok: false, error: '控制台已关闭「允许 Bot 自动调整作息权重」' };
-    }
-    const idx = Math.round(Number(slotIndex));
-    if (!Number.isFinite(idx) || idx < 0 || idx >= sched.slots.length) {
-      return { ok: false, error: `slotIndex 必须为 0 ~ ${sched.slots.length - 1}` };
-    }
-    if (!VALID_OWNER_PROACTIVE_TIERS.includes(tier)) {
-      return { ok: false, error: 'tier 必须为 sleep / low / mid / high' };
-    }
-    const nextSlots = sched.slots.map((s, i) => (i === idx
-      ? { ...s, tier, ...(name ? { name: String(name).trim().slice(0, 20) } : {}) }
-      : { ...s }));
-    if (!nextSlots.some((s) => s.tier !== 'sleep')) {
-      return { ok: false, error: '不能将全部 6 个时段均设为休眠，请至少保留 1 个非休眠活跃时段' };
-    }
-    const nextSched = normalizeOwnerProactiveSchedule({ ...sched, slots: nextSlots });
-    try {
-      const configFile = path.join(ROOT, 'config.json');
-      const file = readConfigObject(configFile);
-      const fileV2 = (file.socialV2 && typeof file.socialV2 === 'object' && !Array.isArray(file.socialV2)) ? file.socialV2 : {};
-      file.socialV2 = {
-        ...fileV2,
-        proactive: {
-          ...(fileV2.proactive ?? cfg.socialV2?.proactive ?? {}),
-          ownerSchedule: nextSched,
-        },
-      };
-      atomicWriteJson(configFile, file);
-    } catch (err) {
-      log(`[ownerProactive] 写入 Bot 作息调整失败: ${err?.message ?? err}`);
-    }
-    if (!cfg.socialV2 || typeof cfg.socialV2 !== 'object') cfg.socialV2 = {};
-    if (!cfg.socialV2.proactive || typeof cfg.socialV2.proactive !== 'object') cfg.socialV2.proactive = {};
-    cfg.socialV2.proactive.ownerSchedule = nextSched;
-
-    const st = getSocialV2State(targetKey);
-    const op = ensureOwnerProactiveState(st);
-    const slot = nextSched.slots[idx];
-    const tierLabel = nextSched.tiers[tier]?.label || tier;
-    const note = `Bot 将「${slot.name} (${slot.startHour}:00-${slot.endHour}:00)」调整为 ${tierLabel}${reason ? `（原因：${String(reason).slice(0, 60)}）` : ''}`;
-    op.lastBotSlotAdjustNote = `[${getBeijingTimeParts(Date.now()).full}] ${note}`;
-    pushOwnerProactiveLog(st, note);
-    scheduleOwnerProactiveV2(targetKey, { reschedule: true });
-    return { ok: true, slot, schedule: nextSched };
-  }
-
-  function clearOwnerProactiveLogsV2(key) {
-    const targetKey = key || getOwnerPrivateSessionKey();
-    if (!targetKey) return { ok: false, error: '未配置 ownerQQ' };
-    const st = getSocialV2State(targetKey);
-    const op = ensureOwnerProactiveState(st);
-    op.logs = [];
-    saveSocialV2State();
-    return { ok: true };
-  }
-
-  function onOwnerRawSleepTagV2(key) {
-    if (!isOwnerQqSessionKey(key)) return;
-    enterOwnerSleepModeV2(key, '模型触发隐藏休眠标记 [SLEEP]');
-  }
-
-  function onOwnerPrivateIncomingV2(key, st, msgText) {
-    const op = ensureOwnerProactiveState(st);
-    const sched = getOwnerProactiveSchedule();
-    const now = Date.now();
-    op.lastChatTime = now;
-    op.pendingProactiveTurn = false;
-    const wasPausedByUnanswered = op.unansweredProactiveCount >= sched.maxUnanswered;
-    op.unansweredProactiveCount = 0;
-    op.consecutiveSilentCount = 0;
-
-    if (containsGoodnightKeyword(msgText, sched.goodnightKeywords)) {
-      op.ownerGoodnightAt = now;
-    }
-
-    const respondedAlarms = op.eventAlarms.filter((a) => a.status === 'active' && (a.nagCount || 0) > 0);
-    for (const a of respondedAlarms) {
-      cancelOwnerEventAlarmV2(key, a.id, '主人已回复，自动结束追催');
-    }
-
-    let needReschedule = false;
-    if (op.morningAlarmSent) {
-      op.isSleeping = false;
-      op.wakeUpAt = 0;
-      op.morningAlarmSent = false;
-      pushOwnerProactiveLog(st, '早安提醒后主人已回复 -> 确认醒来，恢复正常 6 时段作息循环');
-      needReschedule = true;
-    } else if (wasPausedByUnanswered) {
-      pushOwnerProactiveLog(st, '主人主动回复 -> 解除读空气暂停，恢复主动搭话');
-      needReschedule = true;
-    }
-
-    const resolved = resolveOwnerProactiveSlot(sched, now);
-    if (resolved.tierKey === 'sleep' && !op.isSleeping) {
-      const unlockMs = Math.max(30 * 60 * 1000, Math.round(sched.daytimeUnlockHours * 3600 * 1000));
-      const wasTemp = op.tempActiveUntil > now;
-      op.tempActiveUntil = now + unlockMs;
-      const tierLabel = sched.tiers[sched.daytimeUnlockTier]?.label || '中档';
-      if (!wasTemp) {
-        pushOwnerProactiveLog(st, `休眠时段检测到主人开口 -> 开启 ${sched.daytimeUnlockHours} 小时临时活跃模式（${tierLabel}）`);
-        needReschedule = true;
-      }
-    }
-
-    if (needReschedule && proactiveTargetEnabled(key)) {
-      scheduleOwnerProactiveV2(key, { reschedule: true });
-    }
-  }
-
-  function onOwnerPrivateSentV2(key, st, sentList) {
-    const op = ensureOwnerProactiveState(st);
-    const sched = getOwnerProactiveSchedule();
-    const now = Date.now();
-    op.lastChatTime = now;
-    const joined = (Array.isArray(sentList) ? sentList : []).map((x) => String(x ?? '')).join('\n');
-
-    const hasSleepTag = /\[sleep\]/i.test(joined);
-    const aiSaidGoodnight = containsGoodnightKeyword(joined, sched.goodnightKeywords);
-    const ownerRecentlyGoodnight = op.ownerGoodnightAt > 0 && (now - op.ownerGoodnightAt) <= 20 * 60 * 1000;
-    if (!op.isSleeping && (hasSleepTag || (aiSaidGoodnight && ownerRecentlyGoodnight))) {
-      op.ownerGoodnightAt = 0;
-      enterOwnerSleepModeV2(key, hasSleepTag ? '模型触发休眠标记' : '检测到互道晚安');
-      return;
-    }
-
-    if (op.pendingProactiveTurn) {
-      op.pendingProactiveTurn = false;
-      op.consecutiveSilentCount = 0;
-      op.unansweredProactiveCount += 1;
-      const tierLabel = op.pendingProactiveTierLabel || '当前档位';
-      op.pendingProactiveTierLabel = '';
-      pushOwnerProactiveLog(st, `${tierLabel} -> 模型决定主动搭话并已发送（连续未回复 ${op.unansweredProactiveCount}/${sched.maxUnanswered}）`);
-      if (op.unansweredProactiveCount >= sched.maxUnanswered) {
-        clearOwnerProactiveTimerOnly(st);
-        pushOwnerProactiveLog(st, `连续 ${op.unansweredProactiveCount} 条主动消息未获回复 -> 读空气自动暂停，等待主人主动开口`);
-      }
-    }
-  }
-
-  /** 仅在真实回合 turn/end 结束后结算“模型保持沉默” */
-  function onOwnerProactiveTurnEndedV2(key, turnReplied) {
-    if (!isOwnerQqSessionKey(key)) return;
-    const st = socialV2.conversations.get(key);
-    if (!st?.ownerProactive) return;
-    const op = st.ownerProactive;
-    op.forceTestWake = false;
-    if (op.pendingProactiveTurn) {
-      const tierLabel = op.pendingProactiveTierLabel || '当前档位';
-      op.pendingProactiveTurn = false;
-      op.pendingProactiveTierLabel = '';
-      if (!turnReplied) {
-        op.consecutiveSilentCount = (op.consecutiveSilentCount || 0) + 1;
-        if (op.consecutiveSilentCount >= 2) {
-          pushOwnerProactiveLog(st, `${tierLabel} -> 模型思考后决定保持沉默（连续沉默 ${op.consecutiveSilentCount} 次，自动拉长下次检查间隔省流）`);
-          scheduleOwnerProactiveV2(key, { reschedule: true, silent: true });
-        } else {
-          pushOwnerProactiveLog(st, `${tierLabel} -> 模型思考后决定保持沉默（跳过打扰）`);
-        }
-      }
-    }
-    if (op.pendingAlarmId) {
-      op.pendingAlarmId = '';
-    }
-  }
-
-  function computeOwnerProactiveEffectiveState(st, sched, now = Date.now()) {
-    const op = ensureOwnerProactiveState(st);
-    const resolved = resolveOwnerProactiveSlot(sched, now);
-    const isTempActive = resolved.tierKey === 'sleep' && op.tempActiveUntil > now;
-    const effectiveTierKey = isTempActive ? sched.daytimeUnlockTier : resolved.tierKey;
-    const effectiveTierCfg = sched.tiers[effectiveTierKey] || sched.tiers.mid;
-    const lastChat = Math.max(Number(op.lastChatTime) || 0, Number(st.lastIncomingAt) || 0, Number(st.lastAiReplyAt) || 0);
-    const cooldownUntil = lastChat > 0 ? lastChat + sched.cooldownMs : 0;
-    let statusMode = 'active';
-    if (cfg.socialV2?.proactive?.ownerPrivateEnabled !== true) statusMode = 'disabled';
-    else if (op.isSleeping) statusMode = 'sleeping';
-    else if (op.unansweredProactiveCount >= sched.maxUnanswered) statusMode = 'paused_unanswered';
-    else if (isTempActive) statusMode = 'temp_active';
-    else if (resolved.tierKey === 'sleep') statusMode = 'slot_sleep';
-    return {
-      op,
-      resolved,
-      isTempActive,
-      effectiveTierKey,
-      effectiveTierCfg,
-      lastChat,
-      cooldownUntil,
-      statusMode,
-    };
-  }
-
-  let ownerStartupCheckDone = false;
-
-  /** 每次打开 AGY 且 QQ 连上后，自动结合当前时间段与上次聊天时间让模型思考一次该不该主动联系（单次进程仅触发一次） */
-  function triggerOwnerStartupProactiveCheckV2(source = 'startup') {
-    if (ownerStartupCheckDone) return;
-    if (!dshReady || currentMode !== 'reserved2' || socialV2.paused || cfg.socialV2?.enabled === false) return;
-    if (!onebotHealth.connected && !bot?.isConnected) return;
-    const targetKey = getOwnerPrivateSessionKey();
-    if (!targetKey || !proactiveTargetEnabled(targetKey)) return;
-
-    ownerStartupCheckDone = true;
-    const timer = setTimeout(() => {
-      if (!proactiveTargetEnabled(targetKey) || socialV2.paused || currentMode !== 'reserved2') return;
-      if (!onebotHealth.connected && !bot?.isConnected) return;
-      const st = getSocialV2State(targetKey);
-      const sched = getOwnerProactiveSchedule();
-      const now = Date.now();
-      const info = computeOwnerProactiveEffectiveState(st, sched, now);
-      const { op, resolved, isTempActive, effectiveTierCfg, cooldownUntil } = info;
-      const periodLabel = isTempActive
-        ? `${resolved.slot.name}·临时活跃(${effectiveTierCfg.label})`
-        : `${resolved.slot.name}·${effectiveTierCfg.label}`;
-
-      if (op.isSleeping) {
-        pushOwnerProactiveLog(st, `启动连上 QQ（${periodLabel}）-> 当前处于晚安休眠中，暂不打扰`);
-        return;
-      }
-      if (op.unansweredProactiveCount >= sched.maxUnanswered) {
-        pushOwnerProactiveLog(st, `启动连上 QQ（${periodLabel}）-> 读空气暂停中（连续 ${op.unansweredProactiveCount} 条未回），等待主人先开口`);
-        return;
-      }
-      if (cooldownUntil > now) {
-        const remainMin = Math.max(1, Math.ceil((cooldownUntil - now) / 60000));
-        pushOwnerProactiveLog(st, `启动连上 QQ（${periodLabel}）-> 距上次聊天未满冷却期（剩约 ${remainMin} 分钟），暂不打扰`);
-        return;
-      }
-      if (isConversationBusyV2(targetKey, st)) {
-        pushOwnerProactiveLog(st, `启动连上 QQ（${periodLabel}）-> 当前对话繁忙，跳过本次启动检查`);
-        return;
-      }
-
-      pushOwnerProactiveLog(st, `启动连上 QQ（${periodLabel}）-> 结合当前时段与上次聊天时间，唤醒模型思考一次是否主动联系`);
-      ensureWakeableV2(st, { key: targetKey });
-      op.pendingProactiveTurn = true;
-      op.pendingProactiveTierLabel = `启动检查(${periodLabel})`;
-      void sendWakePromptV2(targetKey, 'proactiveCheck').catch((error) => {
-        op.pendingProactiveTurn = false;
-        op.pendingProactiveTierLabel = '';
-        log(`[ownerProactive] 启动主动思考唤醒异常 (${source}):`, error?.message ?? error);
-      });
-    }, 3000);
-    timer.unref?.();
-  }
-
-  function runOwnerProactiveCheckNowV2(key, { force = false, ignoreCooldown = false } = {}) {
-    const targetKey = key || getOwnerPrivateSessionKey();
-    if (!targetKey) return { ok: false, error: '未配置 ownerQQ' };
-    const st = getSocialV2State(targetKey);
-    const sched = getOwnerProactiveSchedule();
-    const now = Date.now();
-    const info = computeOwnerProactiveEffectiveState(st, sched, now);
-    const { op, resolved, isTempActive, effectiveTierKey, effectiveTierCfg, cooldownUntil } = info;
-    const tierName = isTempActive ? `临时活跃(${effectiveTierCfg.label})` : `${effectiveTierCfg.label}时段`;
-
-    if (!force) {
-      if (!proactiveTargetEnabled(targetKey)) return { ok: false, skipped: true, reason: '管理员私聊主动搭话未开启' };
-      if (op.isSleeping) return { ok: true, triggered: false, reason: '晚安休眠中' };
-      if (op.unansweredProactiveCount >= sched.maxUnanswered) {
-        pushOwnerProactiveLog(st, `${tierName} -> 读空气暂停中（连续 ${op.unansweredProactiveCount} 条未回复）`);
-        return { ok: true, triggered: false, reason: '读空气暂停中' };
-      }
-      if (effectiveTierKey === 'sleep') {
-        pushOwnerProactiveLog(st, `${resolved.slot.name}（休眠）-> 跳过唤醒`);
-        scheduleOwnerProactiveV2(targetKey, { reschedule: true });
-        return { ok: true, triggered: false, reason: '当前为休眠时段' };
-      }
-      if (!ignoreCooldown && cooldownUntil > now) {
-        const remainMin = Math.max(1, Math.ceil((cooldownUntil - now) / 60000));
-        pushOwnerProactiveLog(st, `${tierName} -> 距上次聊天未满冷却期，${remainMin} 分钟后再检查`);
-        scheduleOwnerProactiveV2(targetKey, { reschedule: true });
-        return { ok: true, triggered: false, reason: `冷却期剩余约 ${remainMin} 分钟` };
-      }
-      if (isConversationBusyV2(targetKey, st)) {
-        pushOwnerProactiveLog(st, `${tierName} -> 当前对话正在处理中，顺延至下一轮`);
-        scheduleOwnerProactiveV2(targetKey, { reschedule: true });
-        return { ok: true, triggered: false, reason: '对话繁忙' };
-      }
-      pushOwnerProactiveLog(st, `${tierName} -> 到达检查时间，唤醒模型自主思考是否搭话`);
-    } else {
-      op.forceTestWake = true;
-      pushOwnerProactiveLog(st, `${tierName} -> 手动立即唤醒模型思考是否搭话`);
-    }
-
-    ensureWakeableV2(st, { key: targetKey });
-    op.pendingProactiveTurn = true;
-    op.pendingProactiveTierLabel = tierName;
-    void sendWakePromptV2(targetKey, 'proactiveCheck').catch((error) => {
-      op.forceTestWake = false;
-      op.pendingProactiveTurn = false;
-      op.pendingProactiveTierLabel = '';
-      log(`[ownerProactive] proactive 唤醒异常 ${targetKey}:`, error?.message ?? error);
-    });
-    scheduleOwnerProactiveV2(targetKey, { reschedule: true, silent: true });
-    return { ok: true, triggered: true };
-  }
-
-  function scheduleOwnerProactiveV2(key, { reschedule = false, silent = false } = {}) {
-    const targetKey = key || getOwnerPrivateSessionKey();
-    if (!targetKey) return 0;
-    const st = getSocialV2State(targetKey);
-    const op = ensureOwnerProactiveState(st);
-    if (!proactiveTargetEnabled(targetKey) || cfg.socialV2?.enabled === false) {
-      clearOwnerProactiveTimerOnly(st);
-      clearOwnerWakeUpTimer(st);
-      clearOwnerAlarmTimers(st);
-      return 0;
-    }
-    if (socialV2.paused || currentMode !== 'reserved2') return 0;
-    syncOwnerEventAlarmsV2(targetKey);
-
-    if (st.proactiveTimer && !reschedule) return Math.max(0, (op.proactiveNextAt || 0) - Date.now());
-    clearOwnerProactiveTimerOnly(st);
-
-    const sched = getOwnerProactiveSchedule();
-    const now = Date.now();
-    if (op.isSleeping || op.unansweredProactiveCount >= sched.maxUnanswered) {
-      return 0;
-    }
-
-    const info = computeOwnerProactiveEffectiveState(st, sched, now);
-    let delay = 0;
-    if (info.effectiveTierKey === 'sleep') {
-      const wakeTs = computeNextNonSleepStartAt(sched, now);
-      delay = Math.max(60 * 1000, wakeTs - now);
-      op.proactiveNextAt = now + delay;
-      st.proactiveTimer = setTimeout(() => {
-        st.proactiveTimer = null;
-        op.proactiveNextAt = 0;
-        if (!proactiveTargetEnabled(targetKey)) return;
-        scheduleOwnerProactiveV2(targetKey, { reschedule: true });
-      }, Math.min(delay, 2147483647));
-      st.proactiveTimer.unref?.();
-      if (!silent) {
-        const wakeBj = getBeijingTimeParts(op.proactiveNextAt);
-        pushOwnerProactiveLog(st, `${info.resolved.slot.name}（休眠）-> 暂不唤醒，将于 ${wakeBj.hhmm} 恢复作息循环`);
-      }
-      saveSocialV2State();
-      return delay;
-    }
-
-    const minMs = Math.max(60 * 1000, Number(info.effectiveTierCfg.minMs) || 20 * 60 * 1000);
-    const maxMs = Math.max(minMs, Number(info.effectiveTierCfg.maxMs) || minMs);
-    delay = Math.floor(minMs + Math.random() * (maxMs - minMs));
-    if ((op.consecutiveSilentCount || 0) >= 2) {
-      const mult = Math.min(4, op.consecutiveSilentCount);
-      delay = Math.min(3 * 3600 * 1000, Math.round(delay * mult));
-    }
-    if (info.cooldownUntil > now + delay) {
-      delay = (info.cooldownUntil - now) + 5000;
-    }
-    op.proactiveNextAt = now + delay;
-    st.proactiveTimer = setTimeout(() => {
-      st.proactiveTimer = null;
-      op.proactiveNextAt = 0;
-      if (!proactiveTargetEnabled(targetKey)) return;
-      runOwnerProactiveCheckNowV2(targetKey);
-    }, Math.min(delay, 2147483647));
-    st.proactiveTimer.unref?.();
-    if (!silent) {
-      const nextMin = Math.max(1, Math.round(delay / 60000));
-      const nextBj = getBeijingTimeParts(op.proactiveNextAt);
-      const tierLabel = info.isTempActive ? `临时活跃(${info.effectiveTierCfg.label})` : `${info.effectiveTierCfg.label}时段`;
-      pushOwnerProactiveLog(st, `${tierLabel} -> 已安排下次唤醒思考：约 ${nextMin} 分钟后（${nextBj.hhmm}）`);
-    }
-    saveSocialV2State();
-    return delay;
-  }
-
-  function getOwnerProactiveStatusV2() {
-    const key = getOwnerPrivateSessionKey();
-    const sched = getOwnerProactiveSchedule();
-    const now = Date.now();
-    const bj = getBeijingTimeParts(now);
-    if (!key) {
-      return {
-        ok: true,
-        configured: false,
-        enabled: cfg.socialV2?.proactive?.ownerPrivateEnabled === true,
-        ownerQQ: '',
-        sessionKey: '',
-        nowTs: now,
-        nowBj: bj.full,
-        schedule: sched,
-        eventAlarms: [],
-        logs: [],
-      };
-    }
-    const st = getSocialV2State(key);
-    const info = computeOwnerProactiveEffectiveState(st, sched, now);
-    const activeAlarms = (info.op.eventAlarms || []).filter((a) => a.status === 'active');
-    return {
-      ok: true,
-      configured: true,
-      enabled: cfg.socialV2?.proactive?.ownerPrivateEnabled === true,
-      ownerQQ: String(cfg.ownerQQ || ''),
-      sessionKey: key,
-      nowTs: now,
-      nowBj: bj.full,
-      statusMode: info.statusMode,
-      currentSlotIndex: info.resolved.slotIndex,
-      currentSlot: info.resolved.slot,
-      currentTierKey: info.resolved.tierKey,
-      effectiveTierKey: info.effectiveTierKey,
-      effectiveTierLabel: info.effectiveTierCfg.label,
-      isTempActive: info.isTempActive,
-      nextCheckAt: info.op.proactiveNextAt || 0,
-      lastChatTime: info.lastChat,
-      lastOwnerAt: Number(st.lastIncomingAt) || 0,
-      lastAiAt: Number(st.lastAiReplyAt) || 0,
-      cooldownUntil: info.cooldownUntil,
-      isSleeping: info.op.isSleeping === true,
-      wakeUpAt: info.op.wakeUpAt || 0,
-      morningAlarmSent: info.op.morningAlarmSent === true,
-      tempActiveUntil: info.op.tempActiveUntil || 0,
-      unansweredProactiveCount: info.op.unansweredProactiveCount || 0,
-      consecutiveSilentCount: info.op.consecutiveSilentCount || 0,
-      maxUnanswered: sched.maxUnanswered,
-      lastBotSlotAdjustNote: info.op.lastBotSlotAdjustNote || '',
-      coverage: validateOwnerScheduleCoverage(sched.slots),
-      eventAlarms: activeAlarms,
-      schedule: sched,
-      logs: Array.isArray(info.op.logs) ? info.op.logs.slice(-60).reverse() : [],
-    };
-  }
-
   function scheduleProactiveCheckV2(key) {
-    if (isOwnerQqSessionKey(key)) {
-      scheduleOwnerProactiveV2(key);
-      return;
-    }
     if (!proactiveTargetEnabled(key) || cfg.socialV2?.enabled === false) return;
     if (socialV2.paused || currentMode !== 'reserved2') return;
     const st = getSocialV2State(key);
@@ -14514,11 +13135,6 @@ async function main() {
       clearTimeout(st.proactiveTimer);
       st.proactiveTimer = null;
     }
-    if (st.ownerWakeUpTimer) {
-      clearTimeout(st.ownerWakeUpTimer);
-      st.ownerWakeUpTimer = null;
-    }
-    clearOwnerAlarmTimers(st);
     if (st.rateLimitRetryTimer) {
       clearTimeout(st.rateLimitRetryTimer);
       st.rateLimitRetryTimer = null;
@@ -14639,17 +13255,6 @@ async function main() {
     if (!isSessionAllowedInCurrentMode(key)) return;
     if (!plainContent && !quoteTargetIsSelf) return;
     const isOwner = incomingChannel === 'qq' && cfg.ownerQQ != null && String(cfg.ownerQQ).trim() !== '' && String(event.user_id) === String(cfg.ownerQQ).trim();
-    if (kind === 'private' && isOwner && cfg.ncm?.enabled !== false && cfg.ncm?.autoReactOnLink !== false && plainContent && /(?:listen-together|一起听|roomId=|163cn\.tv\/)/i.test(plainContent)) {
-      void (async () => {
-        try {
-          const info = await ncmTogether.resolveLinkFromText(plainContent);
-          if (info?.type === 'room' && info.roomId) {
-            const jr = await ncmTogether.createOrJoinRoom({ input: plainContent });
-            if (jr?.ok) log(`[ncm] 已自动识别主人私聊一起听链接并加入房间 ${jr.roomId || info.roomId}`);
-          }
-        } catch {}
-      })();
-    }
     const roleState = readRoleState();
 
     // 若该会话有挂起的提问/审批，先当作回答处理（用当前消息自己的文字，不含引用原文）。
@@ -15619,9 +14224,6 @@ async function main() {
                 disarmPendingWakeLease(key);
                 if (isPrivateSessionKey(key)) {
                   // 私聊每条新消息都会 100% 触发唤醒，无需强制追问唤醒条件或阻塞 5 分钟沉睡观察窗口
-                  const ownerTurnStartAt = v2TurnStartAt.get(frame.sessionId) ?? 0;
-                  const ownerActuallyReplied = sendToolSucceeded && (Number(socialV2.conversations.get(key)?.lastAiReplyAt) || 0) >= ownerTurnStartAt;
-                  onOwnerProactiveTurnEndedV2(key, ownerActuallyReplied);
                   wakeConfigUpdatedKeys.delete(key);
                   markReadCalledKeys.delete(key);
                   wakeConfigMissCount.delete(key);
@@ -16021,7 +14623,6 @@ async function main() {
       selfNickname = String(nick).toLowerCase();
       selfDisplayName = String(nick).trim();
     },
-    onOnebotConnected: () => triggerOwnerStartupProactiveCheckV2('qq_connected'),
     log,
   });
 
@@ -16151,7 +14752,6 @@ process.on('SIGINT', () => {
   try { globalThis.__qqCatStopReminders?.(); } catch {}
   try { globalThis.__qqCatStopAgySchedule?.(); } catch {}
   try { globalThis.__qqCatStopDouyin?.(); } catch {}
-  try { globalThis.__qqCatStopNcm?.(); } catch {}
   try { globalThis.__qqCatStopOnebotLauncher?.(); } catch {}
   try { globalThis.__qqCatStopWechatLauncher?.(); } catch {}
   try { globalThis.__qqCatStopWechatBot?.(); } catch {}
@@ -16167,7 +14767,6 @@ process.on('SIGTERM', () => {
   try { globalThis.__qqCatStopReminders?.(); } catch {}
   try { globalThis.__qqCatStopAgySchedule?.(); } catch {}
   try { globalThis.__qqCatStopDouyin?.(); } catch {}
-  try { globalThis.__qqCatStopNcm?.(); } catch {}
   try { globalThis.__qqCatStopOnebotLauncher?.(); } catch {}
   try { globalThis.__qqCatStopWechatLauncher?.(); } catch {}
   try { globalThis.__qqCatStopWechatBot?.(); } catch {}

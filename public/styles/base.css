@@ -194,7 +194,6 @@ button.planned {
 .brand {
   display:flex;
   align-items:center;
-  flex-shrink:0;
   gap:11px;
   padding:0 10px 24px;
   color:var(--text-strong);
@@ -232,9 +231,8 @@ button.planned {
   color:var(--muted-soft);
   margin:22px 14px 8px
 }
-.sidebar>.nav-label,
-#mainNav>.nav-label:first-child {
-  margin-top:6px
+.sidebar>.nav-label {
+  margin-top:10px
 }
 .nav-item {
   border:0;
@@ -293,8 +291,7 @@ button.planned {
   padding-top:20px;
   font-size:12px;
   color:var(--text-secondary);
-  margin-top:auto;
-  flex-shrink:0
+  margin-top:auto
 }
 .sidebar-bottom small {
   display:block;
@@ -643,7 +640,7 @@ h1 {
 }
 .overview-summary {
   display:grid;
-  grid-template-columns:repeat(auto-fit,minmax(min(168px,100%),1fr));
+  grid-template-columns:repeat(auto-fit,minmax(168px,1fr));
   gap:0;
   background:var(--surface);
   border:1px solid var(--card-border);
@@ -1465,29 +1462,18 @@ tr:last-child td {
     padding-top:15px
   }
 }
-@media(max-width:1120px) {
-  .breadcrumb {
-    display:none
-  }
-  .topbar-actions {
-    gap:8px
-  }
-}
-@media(max-width:860px) {
+@media(max-width:760px) {
   .sidebar {
     position:relative;
-    top:auto;
-    left:auto;
-    bottom:auto;
     width:100%;
-    padding:14px 16px 10px;
+    padding:18px 16px 8px;
     border-right:0;
     border-bottom:1px solid var(--card-border);
     overflow:visible;
     display:block
   }
   .brand {
-    padding:0 4px 10px;
+    padding:0 4px 14px;
     font-size:20px
   }
   .brand-title-row {
@@ -1514,35 +1500,26 @@ tr:last-child td {
   }
   #mainNav {
     display:flex;
-    gap:6px;
+    gap:5px;
     overflow-x:auto;
-    padding-bottom:2px;
-    scrollbar-width:none
+    padding-bottom:6px
   }
-  #mainNav::-webkit-scrollbar {
-    display:none;
-    width:0;
-    height:0
-  }
-  .nav-label,.sidebar-bottom,.service-monitor,.nav-icon,.nav-note,.nav-count {
-    display:none !important
+  .nav-label,.sidebar-bottom,.nav-icon,.nav-note,.nav-count {
+    display:none
   }
   .nav-item {
     width:auto;
-    flex:0 0 auto;
-    padding:8px 12px;
+    flex:none;
+    padding:9px 12px;
     font-size:12px;
-    margin:0;
-    white-space:nowrap
+    margin:0
   }
   .workspace {
     margin-left:0
   }
   .topbar {
-    height:auto;
-    min-height:54px;
-    padding:8px 16px;
-    flex-wrap:wrap
+    height:54px;
+    padding:0 20px
   }
   .breadcrumb {
     font-size:11px
@@ -2359,11 +2336,6 @@ section[data-page].card {
   .card {
     padding: 14px;
   }
-  .modal {
-    width: calc(100vw - 24px);
-    max-height: calc(100vh - 28px);
-    padding: 18px 16px;
-  }
   .ov-stat-chip {
     font-size: 11px;
     padding: 2px 6px;
@@ -2487,13 +2459,6 @@ html[data-theme="light"] .custom-bg-layer::after {
   display: flex;
   flex-direction: column;
   gap: 14px;
-}
-@media (max-width: 860px) {
-  .bg-settings-pop {
-    top: 64px;
-    right: 12px;
-    max-height: calc(100vh - 78px);
-  }
 }
 .bg-settings-pop[hidden] {
   display: none !important;
@@ -2708,12 +2673,6 @@ html[data-theme="light"] .theme-card-swatch.is-liquid {
   line-height: 1.25;
   color: var(--muted);
   white-space: nowrap;
-}
-@media (max-width: 420px) {
-  .theme-card-name,
-  .theme-card-desc {
-    white-space: normal;
-  }
 }
 .bg-tone-tabs,
 .bg-fit-tabs {

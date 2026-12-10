@@ -513,10 +513,6 @@ export function createExtensionManager({ extensionsDir = '', stateDir = '', log 
         }, 200);
         reloadTimer.unref?.();
       });
-      watcher.on('error', (err) => {
-        log(`[extensions] 热监听降级关闭: ${err?.message ?? err}`);
-        stopWatch();
-      });
       watcher.unref?.();
     } catch (err) {
       log(`[extensions] 启动热监听失败: ${err?.message ?? err}`);

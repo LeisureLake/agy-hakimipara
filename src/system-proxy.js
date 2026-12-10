@@ -524,35 +524,16 @@ function normalizeInitHeaders(rawHeaders) {
   return out;
 }
 
-export async function normalizeBodyWithContentType(body) {
-  if (body === undefined || body === null) return { buffer: null, contentType: '' };
-  if (typeof body === 'string') return { buffer: Buffer.from(body, 'utf8'), contentType: '' };
-  if (Buffer.isBuffer(body)) return { buffer: body, contentType: '' };
-  if (body instanceof ArrayBuffer) return { buffer: Buffer.from(body), contentType: '' };
-  if (ArrayBuffer.isView(body)) {
-    return { buffer: Buffer.from(body.buffer, body.byteOffset, body.byteLength), contentType: '' };
-  }
-  const tag = body?.[Symbol.toStringTag];
-  if (
-    (typeof FormData !== 'undefined' && body instanceof FormData)
-    || tag === 'FormData'
-    || (typeof URLSearchParams !== 'undefined' && body instanceof URLSearchParams)
-    || tag === 'URLSearchParams'
-  ) {
-    const encoded = new Response(body);
-    const contentType = encoded.headers.get('content-type') || '';
-    const buffer = Buffer.from(await encoded.arrayBuffer());
-    return { buffer, contentType };
-  }
+async function normalizeBodyToBuffer(body) {
+  if (body === undefined || body === null) return null;
+  if (typeof body === 'string') return Buffer.from(body, 'utf8');
+  if (Buffer.isBuffer(body)) return body;
+  if (body instanceof ArrayBuffer) return Buffer.from(body);
+  if (ArrayBuffer.isView(body)) return Buffer.from(body.buffer, body.byteOffset, body.byteLength);
   if (typeof body.arrayBuffer === 'function') {
-    const contentType = typeof body.type === 'string' ? body.type : '';
-    return { buffer: Buffer.from(await body.arrayBuffer()), contentType };
+    return Buffer.from(await body.arrayBuffer());
   }
-  if (typeof ReadableStream !== 'undefined' && body instanceof ReadableStream) {
-    const encoded = new Response(body);
-    return { buffer: Buffer.from(await encoded.arrayBuffer()), contentType: '' };
-  }
-  return { buffer: Buffer.from(String(body), 'utf8'), contentType: '' };
+  return Buffer.from(String(body), 'utf8');
 }
 
 function incomingHeadersToFetchHeaders(rawHeaders) {
@@ -581,12 +562,7 @@ async function sendSingleProxiedHttpRequest(targetUrl, init, proxyUrl) {
   if (!Object.keys(reqHeaders).some((k) => k.toLowerCase() === 'connection')) {
     reqHeaders.connection = 'close';
   }
-  const { buffer: bodyBuf, contentType: autoContentType } = (method === 'GET' || method === 'HEAD')
-    ? { buffer: null, contentType: '' }
-    : await normalizeBodyWithContentType(init?.body);
-  if (autoContentType && !Object.keys(reqHeaders).some((k) => k.toLowerCase() === 'content-type')) {
-    reqHeaders['content-type'] = autoContentType;
-  }
+  const bodyBuf = (method === 'GET' || method === 'HEAD') ? null : await normalizeBodyToBuffer(init?.body);
   if (bodyBuf && !Object.keys(reqHeaders).some((k) => k.toLowerCase() === 'content-length')) {
     reqHeaders['content-length'] = String(bodyBuf.byteLength);
   }
@@ -705,7 +681,6 @@ async function sendSingleProxiedHttpRequest(targetUrl, init, proxyUrl) {
     try {
       tlsSocket = tls.connect({
         socket: tunnelSocket,
-        host: cleanHost,
         servername: !net.isIP(cleanHost) ? cleanHost : undefined,
         rejectUnauthorized: true,
       });

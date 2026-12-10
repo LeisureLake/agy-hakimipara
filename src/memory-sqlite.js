@@ -488,14 +488,7 @@ export function sanitizeDisplayName(raw = '', maxLen = 40) {
 
 function normalizeProfileGroupId(v) {
   const s = String(v || '').trim();
-  if (!s) return '';
-  const low = s.toLowerCase();
-  if (low === 'private' || low === 'qq:private' || low.startsWith('qq:private:')) return 'private';
-  if (low === 'wechat:private' || low.startsWith('wechat:private:')) return 'wechat:private';
-  const wcMatch = /^wechat:(?:group:)?(\d+)$/i.exec(s);
-  if (wcMatch) return `wechat:${wcMatch[1]}`;
-  const qqMatch = /^qq:(?:group:)?(\d+)$/i.exec(s);
-  if (qqMatch) return qqMatch[1];
+  if (s === 'private') return 'private';
   return s.replace(/\D/g, '');
 }
 
@@ -529,17 +522,6 @@ export function createSqliteMemoryEngine({
 
   function isWechatGroupId(gid) {
     return String(gid || '').trim().toLowerCase().startsWith('wechat:');
-  }
-
-  function isPrivateProfileGroupId(gid) {
-    return gid === 'private' || gid === 'wechat:private';
-  }
-
-  function formatProfileScope(gid, uid) {
-    if (gid === 'wechat:private') return `wechat:private:${uid}`;
-    if (gid === 'private') return `private:${uid}`;
-    if (isWechatGroupId(gid)) return `wechat:group:${String(gid).slice('wechat:'.length)}`;
-    return `group:${gid}`;
   }
 
   function isMergedOwner(uid) {
@@ -1310,14 +1292,13 @@ export function createSqliteMemoryEngine({
     const scRaw = String(scope || '').trim();
     const gm = /^(?:(?:qq|wechat):)?group:(\d+)/i.exec(scRaw);
     const pm = /^(?:(?:qq|wechat):)?private:(\d+)/i.exec(scRaw);
-    const isWc = /^wechat:/i.test(scRaw) || isWechatGroupId(groupId);
-    const rawGid = String(groupId || '').replace(/\D/g, '') || (gm ? gm[1] : '');
+    const gid = String(groupId || '').replace(/\D/g, '') || (gm ? gm[1] : '');
     let uid = String(userId || '').replace(/\D/g, '');
     const cleanName = sanitizeDisplayName(nickname, 40);
     if (!uid && cleanName) uid = `name:${cleanName}`;
     const now = Number(ts) || Date.now();
-    const sc = String(scope || (rawGid ? (isWc ? `wechat:group:${rawGid}` : `group:${rawGid}`) : (uid ? (isWc ? `wechat:private:${uid}` : `private:${uid}`) : 'global')));
-    const profileGid = rawGid ? (isWc ? `wechat:${rawGid}` : rawGid) : (pm ? (isWc ? 'wechat:private' : 'private') : '');
+    const sc = String(scope || (gid ? `group:${gid}` : (uid ? `private:${uid}` : 'global')));
+    const profileGid = gid || (pm ? 'private' : '');
     try {
       stmtInsertEvent.run(sc, profileGid, uid, cleanName, cleanText, isSelf ? 1 : 0, now);
       if (!isSelf && profileGid && uid) {
@@ -1408,17 +1389,7 @@ export function createSqliteMemoryEngine({
           const effectiveAff = mergedUser && curRow
             ? (isLockedNow ? curAffBase : (curAffBase < 0 ? curAffBase : Math.max(roundAffectionScore(updatedCur.affinity), finalAff)))
             : roundAffectionScore(updatedCur.affinity);
-          let nextTrust = roundDimensionScore(curRow ? curRow.trust : updatedCur.trust);
-          if (affCfg.enabled && !isLockedNow && curAffBase >= 0 && warmCap > 0) {
-            const trustWarmCap = Math.max(0, Math.round(warmCap * 0.65));
-            const trustStreakGain = (isNewDay && nextStreak >= 2) ? (nextStreak >= 7 ? 0.6 : 0.3) : 0;
-            const trustDirectGain = (meaningfulMsg && isDirectToBot && nextTrust < trustWarmCap) ? 0.15 : 0;
-            const totalTrustGain = trustStreakGain + trustDirectGain;
-            if (totalTrustGain > 0) {
-              const trustCap = Math.max(nextTrust, trustWarmCap + (trustStreakGain > 0 ? 8 : 0));
-              nextTrust = roundDimensionScore(Math.min(100, Math.min(trustCap, nextTrust + totalTrustGain)));
-            }
-          }
+          const nextTrust = roundDimensionScore(curRow ? curRow.trust : updatedCur.trust);
           const nextNote = curRow ? String(curRow.affinity_note || '') : String(updatedCur.affinity_note || '');
           const nextUpdatedAt = Math.max(Number(curRow?.affinity_updated_at) || 0, Number(updatedCur.affinity_updated_at) || 0);
           const nextImpJson = curRow?.emotion_imprint_json && curRow.emotion_imprint_json !== '{}'
@@ -1796,10 +1767,9 @@ export function createSqliteMemoryEngine({
         nowMs, gid, uid,
       );
     }
-    // 私聊专属字段（dm_*）同步维护到对应平台的 private 权威行（QQ -> private，微信 -> wechat:private），防止跨平台串线
-    const privGid = isWechatGroupId(gid) ? 'wechat:private' : 'private';
-    if (gid !== privGid && (cleanDmNick !== null || cleanDmRel !== null || cleanDmSum !== null)) {
-      const privCur = db.prepare(`SELECT * FROM member_profiles WHERE group_id = ? AND user_id = ?`).get(privGid, uid);
+    // 私聊专属字段（dm_*）同步维护到 group_id = 'private' 权威行，防止跨群编辑与私聊唤醒不一致
+    if (gid !== 'private' && (cleanDmNick !== null || cleanDmRel !== null || cleanDmSum !== null)) {
+      const privCur = db.prepare(`SELECT * FROM member_profiles WHERE group_id = 'private' AND user_id = ?`).get(uid);
       if (!privCur) {
         if (cleanDmNick || cleanDmRel || cleanDmSum) {
           db.prepare(`
@@ -1809,8 +1779,8 @@ export function createSqliteMemoryEngine({
               msg_count, interaction_count, affinity, affinity_locked, affinity_note, affinity_updated_at,
               last_seen_at, updated_at
             )
-            VALUES (?, ?, ?, '', '[]', '[]', '', ?, ?, ?, '[]', 0, 0, 0, 0, '', 0, ?, ?)
-          `).run(privGid, uid, cleanName, cleanDmNick || '', cleanDmRel || '', cleanDmSum || '', nowMs, nowMs);
+            VALUES ('private', ?, ?, '', '[]', '[]', '', ?, ?, ?, '[]', 0, 0, 0, 0, '', 0, ?, ?)
+          `).run(uid, cleanName, cleanDmNick || '', cleanDmRel || '', cleanDmSum || '', nowMs, nowMs);
         }
       } else {
         db.prepare(`
@@ -1819,18 +1789,17 @@ export function createSqliteMemoryEngine({
             dm_relation = ?,
             dm_summary = ?,
             updated_at = ?
-          WHERE group_id = ? AND user_id = ?
+          WHERE group_id = 'private' AND user_id = ?
         `).run(
           cleanDmNick !== null ? cleanDmNick : (privCur.dm_nickname || ''),
           cleanDmRel !== null ? cleanDmRel : (privCur.dm_relation || ''),
           cleanDmSum !== null ? cleanDmSum : (privCur.dm_summary || ''),
           nowMs,
-          privGid,
           uid,
         );
       }
     }
-    writeAudit('update', 'profile', formatProfileScope(gid, uid), uid, `更新画像 ${cleanName || uid}`, nowMs);
+    writeAudit('update', 'profile', gid === 'private' ? `private:${uid}` : `group:${gid}`, uid, `更新画像 ${cleanName || uid}`, nowMs);
     return true;
   }
 
@@ -1853,10 +1822,8 @@ export function createSqliteMemoryEngine({
     const uid = rawUid.startsWith('name:') ? rawUid : (rawUid.replace(/\D/g, '') || rawUid);
     const clauses = [];
     const params = [];
-    if (gid === 'wechat:private') {
-      clauses.push("(group_id = 'wechat:private' OR LOWER(scope) LIKE 'wechat:private:%')");
-    } else if (gid === 'private') {
-      clauses.push("(group_id = 'private' OR LOWER(scope) LIKE 'private:%' OR LOWER(scope) LIKE 'qq:private:%')");
+    if (gid === 'private') {
+      clauses.push("(group_id = 'private' OR scope LIKE 'private:%')");
     } else if (gid) {
       clauses.push('group_id = ?');
       params.push(gid);
@@ -1893,18 +1860,14 @@ export function createSqliteMemoryEngine({
       ? db.prepare(`SELECT * FROM member_profiles WHERE group_id = ? ORDER BY affinity DESC, msg_count DESC, last_seen_at DESC LIMIT ?`).all(gid, lim)
       : db.prepare(`SELECT * FROM member_profiles ORDER BY affinity DESC, msg_count DESC, last_seen_at DESC LIMIT ?`).all(lim);
     return rows.map((r) => {
-      const wcFlag = isWechatGroupId(r.group_id) ? 1 : 0;
-      const dmScope = wcFlag ? `wechat:private:${r.user_id}` : `private:${r.user_id}`;
       const dmFactsRow = db.prepare(`
         SELECT COUNT(*) AS c FROM memory_facts
         WHERE archived = 0 AND visibility = 'dm' AND (owner_uid = ? OR scope = ?)
-          AND ((? = 1 AND LOWER(scope) LIKE 'wechat:%') OR (? = 0 AND LOWER(scope) NOT LIKE 'wechat:%'))
-      `).get(r.user_id, dmScope, wcFlag, wcFlag);
+      `).get(r.user_id, `private:${r.user_id}`);
       const factCntRow = db.prepare(`
         SELECT COUNT(*) AS c FROM memory_facts
         WHERE archived = 0 AND (owner_uid = ? OR scope = ?)
-          AND ((? = 1 AND LOWER(scope) LIKE 'wechat:%') OR (? = 0 AND LOWER(scope) NOT LIKE 'wechat:%'))
-      `).get(r.user_id, dmScope, wcFlag, wcFlag);
+      `).get(r.user_id, `private:${r.user_id}`);
       return {
         groupId: r.group_id,
         userId: r.user_id,
@@ -1969,7 +1932,7 @@ export function createSqliteMemoryEngine({
       `).all(gid);
       const exactMatches = profCandidates.filter((row) => {
         if (row.nickname === cleanNick) return true;
-        if (isPrivateProfileGroupId(gid) && row.dm_nickname === cleanNick) return true;
+        if (gid === 'private' && row.dm_nickname === cleanNick) return true;
         const aliasesArr = safeParseJsonArray(row.aliases_json, 12);
         return aliasesArr.includes(cleanNick);
       });
@@ -2166,7 +2129,7 @@ export function createSqliteMemoryEngine({
     }
 
     const stage = resolveAffectionStage(afterScore);
-    const scope = formatProfileScope(gid, uid);
+    const scope = gid === 'private' ? `private:${uid}` : `group:${gid}`;
     const delta = Math.round((afterScore - beforeScore) * 10) / 10;
     const logSource = (affinity !== undefined || trust !== undefined || intimacy !== undefined)
       ? 'manual'
@@ -2280,14 +2243,12 @@ export function createSqliteMemoryEngine({
       SELECT COUNT(*) AS cnt, COALESCE(SUM(ABS(applied_delta)), 0) AS dropSum
       FROM member_affection_logs
       WHERE user_id = ? AND date_str = ? AND applied_delta < 0 AND source NOT IN ('manual', 'lock', 'unlock', 'decay')
-        AND ((? = 1 AND LOWER(group_id) LIKE 'wechat:%') OR (? = 0 AND LOWER(group_id) NOT LIKE 'wechat:%'))
-    `).get(uid, dateStr, wcFlag, wcFlag);
+    `).get(uid, dateStr);
     const posRow = db.prepare(`
       SELECT COUNT(*) AS cnt
       FROM member_affection_logs
       WHERE user_id = ? AND date_str = ? AND applied_delta > 0 AND source NOT IN ('manual', 'lock', 'unlock', 'decay')
-        AND ((? = 1 AND LOWER(group_id) LIKE 'wechat:%') OR (? = 0 AND LOWER(group_id) NOT LIKE 'wechat:%'))
-    `).get(uid, dateStr, wcFlag, wcFlag);
+    `).get(uid, dateStr);
 
     const moodValence = (() => {
       try { return Number(getMoodState?.()?.valence) || 0; } catch { return 0; }
@@ -2308,36 +2269,21 @@ export function createSqliteMemoryEngine({
     if (moodAdj.note) calc.damperNotes.unshift(moodAdj.note);
     if (spamAdj.note) calc.damperNotes.unshift(spamAdj.note);
 
-    const cleanReason = String(reason || '').replace(/[\u0000-\u001f]+/g, ' ').trim().slice(0, 120);
-
-    // 同步计算信任度与亲密度变动（未显式传值时按实际生效好感增量平滑联动，避免重复叠加防刷阻尼）
-    const hasExplicitTrust = trustDelta !== undefined && trustDelta !== null && trustDelta !== '' && Number.isFinite(Number(trustDelta));
-    const trustKeywordBoost = /守信|靠谱|护短|撑腰|秘密|倾诉|交心|帮忙|兑现|说到做到|保护|救场|安慰|坦诚|偏心|记挂|信任|依赖/.test(cleanReason);
-    let effTrustD = 0;
-    if (hasExplicitTrust) {
-      const clampedTrust = Math.max(-6, Math.min(5, Number(trustDelta)));
-      effTrustD = clampedTrust > 0 ? clampedTrust * spamAdj.multiplier : clampedTrust;
-    } else if (calc.appliedDelta >= 0.25) {
-      const trustRatio = trustKeywordBoost ? 0.55 : 0.35;
-      effTrustD = Math.min(trustKeywordBoost ? 2.0 : 1.6, Math.max(0.1, calc.appliedDelta * trustRatio));
-    } else if (calc.appliedDelta <= -1.5 && !isFriendlyBanter) {
-      effTrustD = Math.max(-2.5, calc.appliedDelta * 0.35);
-    }
+    // 同步计算信任度与亲密度变动
+    const rawTrustD = trustDelta !== undefined && trustDelta !== null && Number.isFinite(Number(trustDelta))
+      ? Math.max(-6, Math.min(5, Number(trustDelta)))
+      : (calc.appliedDelta >= 2 ? 0.5 : (calc.appliedDelta <= -3 && !isFriendlyBanter ? -0.8 : 0));
+    const effTrustD = rawTrustD > 0 ? rawTrustD * spamAdj.multiplier : rawTrustD;
     const afterTrust = roundDimensionScore(curTrust + effTrustD);
 
-    const hasExplicitIntimacy = intimacyDelta !== undefined && intimacyDelta !== null && intimacyDelta !== '' && Number.isFinite(Number(intimacyDelta));
-    let effIntD = 0;
-    if (hasExplicitIntimacy) {
-      const clampedInt = Math.max(-5, Math.min(5, Number(intimacyDelta)));
-      effIntD = clampedInt > 0 ? clampedInt * spamAdj.multiplier : clampedInt;
-    } else if (calc.appliedDelta >= 0.2) {
-      effIntD = Math.min(1.8, Math.max(0.1, calc.appliedDelta * 0.45));
-    } else if (calc.appliedDelta <= -2 && !isFriendlyBanter) {
-      effIntD = Math.max(-1.5, calc.appliedDelta * 0.25);
-    }
+    const rawIntD = intimacyDelta !== undefined && intimacyDelta !== null && Number.isFinite(Number(intimacyDelta))
+      ? Math.max(-5, Math.min(5, Number(intimacyDelta)))
+      : (calc.appliedDelta > 0 ? Math.min(1.5, calc.appliedDelta * 0.4) : 0);
+    const effIntD = rawIntD > 0 ? rawIntD * spamAdj.multiplier : rawIntD;
     const afterIntimacy = roundDimensionScore(curIntimacy + effIntD);
 
     // 短期情绪印记 & 关系里程碑
+    const cleanReason = String(reason || '').replace(/[\u0000-\u001f]+/g, ' ').trim().slice(0, 120);
     const cleanImpLabel = String(emotionLabel || '').replace(/[\u0000-\u001f]+/g, ' ').trim().slice(0, 24);
     let nextImpJson = String(authCur?.emotion_imprint_json || '{}');
     if (cleanImpLabel || Math.abs(calc.appliedDelta) >= 2) {
@@ -2404,7 +2350,7 @@ export function createSqliteMemoryEngine({
       }
     }
 
-    const scope = formatProfileScope(gid, uid);
+    const scope = gid === 'private' ? `private:${uid}` : `group:${gid}`;
     const damperNote = calc.damperNotes.join(' + ');
     const dampedAny = calc.damped || Math.abs(calc.appliedDelta - rawDisplay) >= 0.1;
 
@@ -2482,22 +2428,21 @@ export function createSqliteMemoryEngine({
           deduped.push(p);
           continue;
         }
+        const existing = mergedByUid.get(uid);
         const gid = String(p.groupId || '').trim();
-        const mergeKey = `${isWechatGroupId(gid) ? 'wechat' : 'qq'}:${uid}`;
-        const existing = mergedByUid.get(mergeKey);
         if (!existing) {
           const entry = {
             ...p,
             mergedGroupIds: gid ? [gid] : [],
           };
-          mergedByUid.set(mergeKey, entry);
+          mergedByUid.set(uid, entry);
           deduped.push(entry);
         } else {
           if (gid && !existing.mergedGroupIds.includes(gid)) {
             existing.mergedGroupIds.push(gid);
           }
           // 若存在 private 行，优先将代表作用域设为 private，同时补全最优昵称与连续天数
-          if (isPrivateProfileGroupId(gid) && !isPrivateProfileGroupId(existing.groupId)) {
+          if (gid === 'private' && existing.groupId !== 'private') {
             const keepGroups = existing.mergedGroupIds;
             const prevNick = existing.nickname;
             const prevStreak = Number(existing.streakDays) || 0;
@@ -2579,16 +2524,10 @@ export function createSqliteMemoryEngine({
     const visClausePlain = allowDm ? '1 = 1' : "(COALESCE(visibility, 'public') <> 'dm' AND scope NOT LIKE 'private:%' AND scope NOT LIKE '%:private:%')";
     const noInjectClauseF = includeNoInject ? '1 = 1' : 'COALESCE(f.no_inject, 0) = 0';
     const noInjectClausePlain = includeNoInject ? '1 = 1' : 'COALESCE(no_inject, 0) = 0';
-    const isWechatScope = /^wechat:/i.test(String(scope || ''));
-    const wcScopeFlag = isWechatScope ? 1 : 0;
-    // 仅私聊模式允许同平台跨群召回本人 owner_uid 事实；严禁跨 QQ/微信 平台串台
-    const crossScopeOwnerFts = (isPrivate && cleanOwner)
-      ? " OR (f.owner_uid = ? AND ((? = 1 AND LOWER(f.scope) LIKE 'wechat:%') OR (? = 0 AND LOWER(f.scope) NOT LIKE 'wechat:%')))"
-      : '';
-    const crossScopeOwnerPlain = (isPrivate && cleanOwner)
-      ? " OR (owner_uid = ? AND ((? = 1 AND LOWER(scope) LIKE 'wechat:%') OR (? = 0 AND LOWER(scope) NOT LIKE 'wechat:%')))"
-      : '';
-    const crossOwnerArgs = (isPrivate && cleanOwner) ? [cleanOwner, wcScopeFlag, wcScopeFlag] : [];
+    // 仅私聊模式允许跨群召回本人 owner_uid 事实；群聊严格隔离在本群 + global 内防止跨群串台
+    const crossScopeOwnerFts = (isPrivate && cleanOwner) ? ' OR f.owner_uid = ?' : '';
+    const crossScopeOwnerPlain = (isPrivate && cleanOwner) ? ' OR owner_uid = ?' : '';
+    const crossOwnerArgs = (isPrivate && cleanOwner) ? [cleanOwner] : [];
 
     const pool = new Map();
     if (q) {
@@ -2720,12 +2659,8 @@ export function createSqliteMemoryEngine({
     const placeholders = scopes.map(() => '?').join(', ');
     const visClause = allowDm ? '1 = 1' : "(COALESCE(f.visibility, 'public') <> 'dm' AND f.scope NOT LIKE 'private:%' AND f.scope NOT LIKE '%:private:%')";
     const noInjectClauseF = includeNoInject ? '1 = 1' : 'COALESCE(f.no_inject, 0) = 0';
-    const isWechatScope = /^wechat:/i.test(String(scope || ''));
-    const wcScopeFlag = isWechatScope ? 1 : 0;
-    const ownerClause = (isPrivate && cleanOwner)
-      ? `OR (f.owner_uid = ? AND ((? = 1 AND LOWER(f.scope) LIKE 'wechat:%') OR (? = 0 AND LOWER(f.scope) NOT LIKE 'wechat:%')) AND f.archived = 0 AND ${noInjectClauseF} AND ${visClause})`
-      : '';
-    const ownerArgs = (isPrivate && cleanOwner) ? [cleanOwner, wcScopeFlag, wcScopeFlag] : [];
+    const ownerClause = (isPrivate && cleanOwner) ? `OR (f.owner_uid = ? AND f.archived = 0 AND ${noInjectClauseF} AND ${visClause})` : '';
+    const ownerArgs = (isPrivate && cleanOwner) ? [cleanOwner] : [];
 
     const embRows = db.prepare(`
       SELECT f.*, e.vector_json, e.dim FROM memory_facts f
@@ -2794,8 +2729,6 @@ export function createSqliteMemoryEngine({
     if (closed) return '';
     const sc = String(scope || '');
     const gm = /^(?:(?:qq|wechat):)?(group|private):(\d+)$/i.exec(sc);
-    const isWechatScope = /^wechat:/i.test(sc);
-    const wcFlag = isWechatScope ? 1 : 0;
     const isPrivate = Boolean(gm && gm[1].toLowerCase() === 'private');
     const cleanSpeaker = String(speakerId || '').replace(/\D/g, '');
     const facts = Array.isArray(precomputedFacts)
@@ -2813,19 +2746,12 @@ export function createSqliteMemoryEngine({
       const u = String(fOwnerUid || '').trim();
       if (!u) return '';
       if (ownerNickCache.has(u)) return ownerNickCache.get(u);
-      const profGid = gm
-        ? (isWechatScope ? (isPrivate ? 'wechat:private' : `wechat:${gm[2]}`) : (isPrivate ? 'private' : gm[2]))
-        : '';
+      const profGid = gm ? (isPrivate ? 'private' : gm[2]) : '';
       let row = profGid
         ? db.prepare(`SELECT nickname, dm_nickname FROM member_profiles WHERE group_id = ? AND user_id = ?`).get(profGid, u)
         : null;
       if (!row || !row.nickname) {
-        row = db.prepare(`
-          SELECT nickname, dm_nickname FROM member_profiles
-          WHERE user_id = ? AND nickname <> ''
-            AND ((? = 1 AND LOWER(group_id) LIKE 'wechat:%') OR (? = 0 AND LOWER(group_id) NOT LIKE 'wechat:%'))
-          ORDER BY updated_at DESC LIMIT 1
-        `).get(u, wcFlag, wcFlag) || row;
+        row = db.prepare(`SELECT nickname, dm_nickname FROM member_profiles WHERE user_id = ? AND nickname <> '' ORDER BY updated_at DESC LIMIT 1`).get(u) || row;
       }
       const nick = sanitizeDisplayName((isPrivate ? (row?.dm_nickname || row?.nickname) : row?.nickname) || '', 30) || u;
       ownerNickCache.set(u, nick);
@@ -2845,16 +2771,15 @@ export function createSqliteMemoryEngine({
       lines.push(`- ${dmTag}${ownerTag}${f.content}`);
     }
     if (gm && (speakerId || isPrivate)) {
-      const profGid = isWechatScope ? (isPrivate ? 'wechat:private' : `wechat:${gm[2]}`) : (isPrivate ? 'private' : gm[2]);
+      const profGid = isPrivate ? 'private' : gm[2];
       const uid = cleanSpeaker || (isPrivate ? gm[2] : '');
       let prof = uid ? db.prepare(`SELECT * FROM member_profiles WHERE group_id = ? AND user_id = ?`).get(profGid, uid) : null;
       if (isPrivate && uid && (!prof || (!prof.dm_nickname && !prof.dm_relation && !prof.dm_summary))) {
         const crossProf = db.prepare(`
           SELECT * FROM member_profiles WHERE user_id = ?
-            AND ((? = 1 AND LOWER(group_id) LIKE 'wechat:%') OR (? = 0 AND LOWER(group_id) NOT LIKE 'wechat:%'))
           ORDER BY (CASE WHEN dm_summary <> '' OR dm_nickname <> '' OR dm_relation <> '' THEN 0 ELSE 1 END), updated_at DESC
           LIMIT 1
-        `).get(uid, wcFlag, wcFlag);
+        `).get(uid);
         if (crossProf) prof = crossProf;
       }
       if (prof) {
@@ -3242,14 +3167,10 @@ export function createSqliteMemoryEngine({
     const rawUid = String(userId || '').trim();
     const uid = rawUid.startsWith('name:') ? rawUid : (rawUid.replace(/\D/g, '') || rawUid);
     if (!gid || !uid) return { ok: false };
-    const isWc = isWechatGroupId(gid);
-    const wcFlag = isWc ? 1 : 0;
-    const isPriv = isPrivateProfileGroupId(gid);
-    const privGid = isWc ? 'wechat:private' : 'private';
-    const scopeKey = formatProfileScope(gid, uid);
+    const scopeKey = gid === 'private' ? `private:${uid}` : `group:${gid}`;
     const profRow = db.prepare(`SELECT * FROM member_profiles WHERE group_id = ? AND user_id = ?`).get(gid, uid);
-    const privRow = !isPriv
-      ? db.prepare(`SELECT dm_nickname, dm_relation, dm_summary FROM member_profiles WHERE group_id = ? AND user_id = ?`).get(privGid, uid)
+    const privRow = gid !== 'private'
+      ? db.prepare(`SELECT dm_nickname, dm_relation, dm_summary FROM member_profiles WHERE group_id = 'private' AND user_id = ?`).get(uid)
       : null;
     const profile = profRow
       ? {
@@ -3288,40 +3209,34 @@ export function createSqliteMemoryEngine({
         }
       : null;
 
-    const dmScope = isWc ? `wechat:private:${uid}` : `private:${uid}`;
+    const dmScope = `private:${uid}`;
     const publicFacts = db.prepare(`
       SELECT * FROM memory_facts
       WHERE archived = 0 AND COALESCE(visibility, 'public') <> 'dm' AND scope NOT LIKE 'private:%' AND scope NOT LIKE '%:private:%'
         AND owner_uid = ?
-        AND ((? = 1 AND LOWER(scope) LIKE 'wechat:%') OR (? = 0 AND LOWER(scope) NOT LIKE 'wechat:%'))
       ORDER BY CASE WHEN scope = ? THEN 0 ELSE 1 END, importance DESC, updated_at DESC
       LIMIT 80
-    `).all(uid, wcFlag, wcFlag, scopeKey);
+    `).all(uid, scopeKey);
 
     const dmFacts = db.prepare(`
       SELECT * FROM memory_facts
       WHERE archived = 0 AND (visibility = 'dm' OR scope = ?)
         AND (owner_uid = ? OR scope = ?)
-        AND ((? = 1 AND LOWER(scope) LIKE 'wechat:%') OR (? = 0 AND LOWER(scope) NOT LIKE 'wechat:%'))
       ORDER BY importance DESC, updated_at DESC
       LIMIT 80
-    `).all(dmScope, uid, dmScope, wcFlag, wcFlag);
+    `).all(dmScope, uid, dmScope);
 
     const archivedFacts = db.prepare(`
       SELECT * FROM memory_facts
       WHERE archived = 1
         AND (owner_uid = ? OR (scope = ? AND COALESCE(owner_uid, '') = ''))
-        AND ((? = 1 AND LOWER(scope) LIKE 'wechat:%') OR (? = 0 AND LOWER(scope) NOT LIKE 'wechat:%'))
       ORDER BY updated_at DESC LIMIT 60
-    `).all(uid, dmScope, wcFlag, wcFlag);
+    `).all(uid, dmScope);
 
-    const relations = isPriv
+    const relations = gid === 'private'
       ? db.prepare(`
-          SELECT * FROM member_relations
-          WHERE owner_uid = ?
-            AND ((? = 1 AND LOWER(scope) LIKE 'wechat:%') OR (? = 0 AND LOWER(scope) NOT LIKE 'wechat:%'))
-          ORDER BY updated_at DESC, id DESC LIMIT 40
-        `).all(uid, wcFlag, wcFlag)
+          SELECT * FROM member_relations WHERE owner_uid = ? ORDER BY updated_at DESC, id DESC LIMIT 40
+        `).all(uid)
       : db.prepare(`
           SELECT * FROM member_relations
           WHERE owner_uid = ? AND (scope = ? OR scope = 'global' OR scope = '')
@@ -3401,15 +3316,14 @@ export function createSqliteMemoryEngine({
       createdAt: Number(r.created_at) || 0,
     });
 
-    if (isPrivateProfileGroupId(gid)) {
-      const dmScope = isWechatGroupId(gid) ? `wechat:private:${uid}` : `private:${uid}`;
+    if (gid === 'private') {
       const dmRows = db.prepare(`
         SELECT id, scope, group_id, user_id, nickname, text, is_self, created_at
         FROM raw_events
-        WHERE scope = ? OR (group_id = ? AND user_id = ?)
+        WHERE scope = ? OR (group_id = 'private' AND user_id = ?)
         ORDER BY created_at DESC, id DESC
         LIMIT ?
-      `).all(dmScope, gid, uid, contextLimit).map(mapRow).reverse();
+      `).all(`private:${uid}`, uid, contextLimit).map(mapRow).reverse();
       return {
         ownEvents,
         mentionEvents: dmRows.filter((e) => e.userId !== uid),
@@ -3580,7 +3494,7 @@ export function createSqliteMemoryEngine({
     `).get(gid, uid);
     if (!cur) return { ok: false, tagsAdded: 0 };
 
-    const isPrivate = isPrivateProfileGroupId(gid);
+    const isPrivate = gid === 'private';
     const ctxBundle = collectMemberContextBundle({
       groupId: gid,
       userId: uid,
@@ -3690,7 +3604,7 @@ export function createSqliteMemoryEngine({
     const summaryUpdated = Boolean(inferredSummary) && finalSummary !== existingSummary;
 
     // 4. 客观事实与偏好（支持长期特征 fact 与短期事件 episodic）：LLM 提炼优先 + 0 Token 自述兜底
-    const scope = formatProfileScope(gid, uid);
+    const scope = isPrivate ? `private:${uid}` : `group:${gid}`;
     const visibility = isPrivate ? 'dm' : 'public';
     const candidateFacts = [
       ...(Array.isArray(llmResult?.facts) ? llmResult.facts : []),
@@ -3852,8 +3766,8 @@ export function createSqliteMemoryEngine({
         });
         if (ctxBundle.ownEvents.length >= 1 || ctxBundle.dialogueEvents.length >= 2) {
           try {
-            const isPrivate = isPrivateProfileGroupId(gid);
-            const scopeKey = formatProfileScope(gid, uid);
+            const isPrivate = gid === 'private';
+            const scopeKey = isPrivate ? `private:${uid}` : `group:${gid}`;
             const existingFacts = isPrivate
               ? db.prepare(`
                   SELECT category, fact_key AS factKey, content FROM memory_facts
@@ -3982,8 +3896,7 @@ export function createSqliteMemoryEngine({
         if (!privM) continue;
         const uid = privM[1];
         if (!uid) continue;
-        const privGid = /^wechat:/i.test(scope) ? 'wechat:private' : 'private';
-        const exists = db.prepare(`SELECT 1 FROM member_profiles WHERE group_id = ? AND user_id = ? LIMIT 1`).get(privGid, uid);
+        const exists = db.prepare(`SELECT 1 FROM member_profiles WHERE group_id = 'private' AND user_id = ? LIMIT 1`).get(uid);
         if (exists) continue;
         const hasRaw = Boolean(db.prepare(`SELECT 1 FROM raw_events WHERE scope = ? LIMIT 1`).get(scope));
         const msgs = Array.isArray(st.recentMessages) ? st.recentMessages : [];
@@ -3998,7 +3911,7 @@ export function createSqliteMemoryEngine({
           if (!hasRaw && txt) {
             recordEvent({
               scope,
-              groupId: privGid,
+              groupId: 'private',
               userId: m.userId != null ? String(m.userId) : uid,
               nickname: sender,
               text: txt,
@@ -4020,10 +3933,10 @@ export function createSqliteMemoryEngine({
           if (hasRaw) {
             const nowTs = Date.now();
             const warmCap = affCfg.enabled ? affCfg.passiveWarmupCap : 0;
-            stmtUpsertActivity.run(privGid, uid, lastNick, interCount, warmCap, affinity, lastSeenAt || nowTs, nowTs, warmCap, warmCap, warmCap);
+            stmtUpsertActivity.run('private', uid, lastNick, interCount, warmCap, affinity, lastSeenAt || nowTs, nowTs, warmCap, warmCap, warmCap);
             if (msgCount > 1) {
-              db.prepare(`UPDATE member_profiles SET msg_count = MAX(msg_count, ?) WHERE group_id = ? AND user_id = ?`)
-                .run(msgCount, privGid, uid);
+              db.prepare(`UPDATE member_profiles SET msg_count = MAX(msg_count, ?) WHERE group_id = 'private' AND user_id = ?`)
+                .run(msgCount, uid);
             }
           }
           privateAdded += 1;
@@ -4045,10 +3958,9 @@ export function createSqliteMemoryEngine({
         if (!st || typeof st !== 'object') continue;
         const scope = String(rawKey || '').trim();
         if (!scope) continue;
-        const isWcScope = /^wechat:/i.test(scope);
         const gm = /^(?:(?:qq|wechat):)?group:(\d+)/i.exec(scope);
         const pm = /^(?:(?:qq|wechat):)?private:(\d+)/i.exec(scope);
-        const groupId = gm ? (isWcScope ? `wechat:${gm[1]}` : gm[1]) : (pm ? (isWcScope ? 'wechat:private' : 'private') : '');
+        const groupId = gm ? gm[1] : (pm ? 'private' : '');
         const nameToUid = new Map();
 
         const msgs = Array.isArray(st.recentMessages) ? st.recentMessages : [];

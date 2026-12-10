@@ -104,10 +104,9 @@ export function installLocalPlugin({ destRoot = '' } = {}) {
       if (fs.existsSync(dstNodeModules)) {
         fs.rmSync(dstNodeModules, { recursive: true, force: true });
       }
-      execSync('npm install --omit=dev --no-audit --no-fund --prefer-offline', {
+      execSync('npm install --omit=dev --no-audit --no-fund', {
         cwd: dstDir,
         stdio: 'inherit',
-        timeout: 45_000,
       });
     } catch (npmErr) {
       if (hasValidDeps(repoRoot)) {
@@ -181,85 +180,11 @@ export function installLocalPlugin({ destRoot = '' } = {}) {
   return { dstDir };
 }
 
-async function hotReloadInstalledRuntime(dstDir, dataDir) {
-  const { execFileSync, spawn } = await import('node:child_process');
-  const { ensureRuntimeInitialized, resolveNodeRuntimeExecutable } = await import('../src/runtime-paths.js');
-  try {
-    ensureRuntimeInitialized(dataDir);
-  } catch {}
-
-  // 1. 平滑热重启正在运行的 bridge.js 子进程（Sidecar 守护壳会在 5 秒内自动拉起新版代码；独立运行模式则自动补拉起）
-  const lockFile = path.join(dataDir, 'state', 'bridge.lock');
-  try {
-    if (fs.existsSync(lockFile)) {
-      const lockPid = Number(fs.readFileSync(lockFile, 'utf8').trim());
-      if (Number.isInteger(lockPid) && lockPid > 1 && lockPid !== process.pid) {
-        let cmdLine = '';
-        let parentCmd = '';
-        if (process.platform !== 'win32') {
-          try {
-            cmdLine = execFileSync('ps', ['-p', String(lockPid), '-o', 'command='], { encoding: 'utf8', timeout: 2000 }).trim();
-            const ppid = Number(execFileSync('ps', ['-p', String(lockPid), '-o', 'ppid='], { encoding: 'utf8', timeout: 2000 }).trim());
-            if (Number.isInteger(ppid) && ppid > 1) {
-              parentCmd = execFileSync('ps', ['-p', String(ppid), '-o', 'command='], { encoding: 'utf8', timeout: 2000 }).trim();
-            }
-          } catch {}
-        }
-        if (cmdLine && /(?:^|[\\/])bridge\.js\b/.test(cmdLine)) {
-          const managedBySidecar = /sidecars[\\/]cat_studio[\\/]main\.mjs\b/.test(parentCmd);
-          try { process.kill(lockPid, 'SIGTERM'); } catch {}
-          for (let i = 0; i < 20; i += 1) {
-            await new Promise((r) => setTimeout(r, 150));
-            try { process.kill(lockPid, 0); } catch { break; }
-          }
-          if (managedBySidecar) {
-            console.log(`  桥接热重载    : 已通知 Sidecar 平滑重启旧 bridge.js (PID ${lockPid})，正在自动加载新版代码`);
-          } else {
-            const nodeRt = resolveNodeRuntimeExecutable();
-            const nextBridge = path.join(dstDir, 'src', 'bridge.js');
-            spawn(nodeRt.command, [nextBridge], {
-              cwd: dataDir,
-              env: { ...process.env, ...nodeRt.env, QQ_CAT_DATA_DIR: dataDir },
-              detached: true,
-              stdio: 'ignore',
-              windowsHide: true,
-            }).unref();
-            console.log(`  桥接热重载    : 已重启独立后台 bridge.js（旧 PID ${lockPid}）`);
-          }
-        }
-      }
-    }
-  } catch {}
-
-  // 2. 通知正在运行的 Antigravity 客户端热刷新后台 MCP 服务
-  try {
-    const { discoverClientLanguageServer, callClientLsRpc } = await import('../src/client-ls-runner.js');
-    const ep = await discoverClientLanguageServer({ force: true });
-    if (ep) {
-      await Promise.allSettled([
-        'agy-hakimipara_onebot',
-        'agy-hakimipara_onebot-host',
-        'agy-hakimipara_web-search-safe',
-      ].map((serverName) => callClientLsRpc(
-        ep,
-        'exa.language_server_pb.LanguageServerService/RefreshMcpServers',
-        { serverName },
-        3500,
-      )));
-      console.log('  MCP 热刷新    : 已通知正在运行的 Antigravity 客户端刷新插件 MCP 服务');
-    }
-  } catch {}
-}
-
 if (process.argv[1] && import.meta.url === pathToFileURL(path.resolve(process.argv[1])).href) {
   const { dstDir } = installLocalPlugin();
   const { resolveDataDir } = await import('../src/runtime-paths.js');
-  const dataDir = resolveDataDir();
   console.log(`[install] ✅ 已成功将 AGY哈基米控制台 (agy-hakimipara) 安装至: ${dstDir}`);
   console.log(`  客户端面板入口: [AGY哈基米控制台](sidecar://agy-hakimipara/cat_studio/)`);
   console.log(`  插件管理页入口: [AGY哈基米控制台](customization://agy-hakimipara)`);
-  console.log(`  独立数据目录  : ${dataDir}`);
-  if (!process.argv.includes('--no-reload')) {
-    await hotReloadInstalledRuntime(dstDir, dataDir);
-  }
+  console.log(`  独立数据目录  : ${resolveDataDir()}`);
 }

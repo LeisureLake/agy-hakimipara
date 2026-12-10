@@ -30,8 +30,6 @@ import {
   evaluateKaomojiTurnGate,
   buildKaomojiPromptLine,
   pickKaomojiSample,
-  replaceKaomojiPlaceholders,
-  stripKaomojiPlaceholders,
   stripKaomojiFromText,
 } from '../kaomoji-lib.js';
 import {
@@ -39,15 +37,6 @@ import {
   isPrivateSessionKey,
   validateRouteSessionTarget,
 } from '../platform-key.js';
-import {
-  DEFAULT_OWNER_PROACTIVE_SCHEDULE,
-  normalizeOwnerProactiveSchedule,
-  stripHiddenProactiveTags,
-} from '../owner-proactive.js';
-import {
-  DEFAULT_MUSIC_CONFIG,
-  normalizeMusicConfig,
-} from '../music-client.js';
 
 const VALID_SOCIAL_V2_PRESETS = new Set(['eco', 'balanced', 'lively', 'full', 'custom']);
 
@@ -135,7 +124,6 @@ export function createSocialV2CoreRoutes(ctx) {
     'wait',
     'proactive',
     'sticker',
-    'kaomoji',
     'feedback',
     'context',
   ];
@@ -151,7 +139,6 @@ export function createSocialV2CoreRoutes(ctx) {
     'wait',
     'proactive',
     'sticker',
-    'kaomoji',
     'feedback',
     'context',
     'voice',
@@ -197,9 +184,6 @@ export function createSocialV2CoreRoutes(ctx) {
     const v2Snap = {};
     for (const k of CUSTOM_PRESET_V2_KEYS) {
       if (srcV2[k] !== undefined) v2Snap[k] = clonePlainJson(srcV2[k]);
-    }
-    if (v2Snap.kaomoji !== undefined) {
-      v2Snap.kaomoji = normalizeKaomojiConfig(v2Snap.kaomoji, DEFAULT_KAOMOJI_CONFIG);
     }
     if (isPlainObj(v2Snap.wake)) {
       delete v2Snap.wake.sessionHintOverrides;
@@ -248,22 +232,7 @@ export function createSocialV2CoreRoutes(ctx) {
     return forceSyncedCount;
   }
 
-  function parseOptionalFiniteNumber(raw) {
-    if (raw === undefined || raw === null || raw === '') return undefined;
-    const n = Number(raw);
-    return Number.isFinite(n) ? n : undefined;
-  }
-
-  function resolveAffectionTargetFromSession(st, key, {
-    target = '',
-    replyToMessageId = null,
-    quotedInfo = null,
-    atUserId = null,
-    visibleThroughSeq = null,
-    prevReadThroughSeq = null,
-    reasonText = '',
-    outgoingText = '',
-  } = {}) {
+  function resolveAffectionTargetFromSession(st, key, { target = '', replyToMessageId = null, atUserId = null } = {}) {
     const parsedKey = parsePlatformKey(key);
     if (parsedKey?.kind === 'private') {
       return { groupId: 'private', userId: parsedKey.id, nickname: '' };
@@ -271,217 +240,38 @@ export function createSocialV2CoreRoutes(ctx) {
     const gid = parsedKey?.kind === 'group' ? parsedKey.id : '';
     const rawTarget = String(target || '').trim();
     const recent = Array.isArray(st?.recentMessages) ? st.recentMessages : [];
-    const allIncoming = recent.filter((m) => m && !m.isSelf);
-
-    let maxVisibleSeq = (Number.isSafeInteger(visibleThroughSeq) && visibleThroughSeq > 0)
-      ? visibleThroughSeq
-      : 0;
-    if (!maxVisibleSeq && typeof ctx.readThroughSeqV2 === 'function') {
-      const rts = ctx.readThroughSeqV2(st);
-      if (Number.isSafeInteger(rts) && rts > 0) maxVisibleSeq = rts;
-    }
-    // 严格排除模型在读取快照后、思考回复期间才新插进来的未见消息（seq > maxVisibleSeq），防止快嘴群友或群内其他 Bot 截胡好感。
-    const visibleIncoming = maxVisibleSeq > 0
-      ? allIncoming.filter((m) => !(Number.isSafeInteger(m.seq) && m.seq > maxVisibleSeq))
-      : allIncoming;
-
-    const ownerUidStr = (ctx.cfg?.ownerQQ != null && String(ctx.cfg.ownerQQ).trim() !== '')
-      ? String(ctx.cfg.ownerQQ).trim()
-      : '';
-    const speakerKeyOf = (m) => {
-      const uid = m?.userId != null ? String(m.userId).trim() : '';
-      const nick = String(m?.sender || '').trim();
-      return uid ? `uid:${uid}` : (nick ? `nick:${nick}` : '');
-    };
-    const collectUniqueSpeakers = (msgs) => {
-      const map = new Map();
-      for (let i = msgs.length - 1; i >= 0; i -= 1) {
-        const m = msgs[i];
-        if (!m || m.isSelf) continue;
-        const sk = speakerKeyOf(m);
-        if (!sk) continue;
-        const uid = m.userId != null ? String(m.userId).trim() : '';
-        const nick = String(m.sender || '').trim();
-        const isOwner = Boolean(m.isOwner || (ownerUidStr && uid === ownerUidStr));
-        if (!map.has(sk)) {
-          map.set(sk, { key: sk, userId: uid, nickname: nick, isOwner });
-        } else {
-          const cur = map.get(sk);
-          if (!cur.nickname && nick) cur.nickname = nick;
-          if (isOwner) cur.isOwner = true;
-        }
-      }
-      return [...map.values()];
-    };
-
-    // 1. 显式传入 target / affectionTarget（支持 QQ 号、管理员尊称、精确/忽略大小写/唯一子串昵称匹配）
     if (rawTarget) {
-      const cleanTarget = rawTarget.replace(/^@+/, '').trim();
-      if (/^\d{5,20}$/.test(cleanTarget)) {
-        const hit = [...allIncoming].reverse().find((m) => String(m.userId || '').trim() === cleanTarget);
-        return { groupId: gid, userId: cleanTarget, nickname: hit ? String(hit.sender || '').trim() : '' };
+      if (/^\d{5,20}$/.test(rawTarget)) {
+        return { groupId: gid, userId: rawTarget, nickname: '' };
       }
-      if (/^(?:主人|老大|管理员)$/.test(cleanTarget) && ownerUidStr) {
-        const literalOther = visibleIncoming.some((m) => String(m.sender || '').trim() === cleanTarget && String(m.userId || '').trim() !== ownerUidStr);
-        if (!literalOther) {
-          const ownerHit = [...allIncoming].reverse().find((m) => m.isOwner || String(m.userId || '').trim() === ownerUidStr);
-          return { groupId: gid, userId: ownerUidStr, nickname: ownerHit ? String(ownerHit.sender || '').trim() : '' };
+      for (let i = recent.length - 1; i >= 0; i -= 1) {
+        const m = recent[i];
+        if (!m || m.isSelf) continue;
+        if (String(m.sender || '').trim() === rawTarget) {
+          return { groupId: gid, userId: m.userId != null ? String(m.userId) : '', nickname: rawTarget };
         }
       }
-      for (const pool of [visibleIncoming, allIncoming]) {
-        for (let i = pool.length - 1; i >= 0; i -= 1) {
-          const m = pool[i];
-          const nick = String(m.sender || '').trim();
-          if (nick && nick === cleanTarget) {
-            return { groupId: gid, userId: m.userId != null ? String(m.userId) : '', nickname: nick };
-          }
-        }
-        const lowTarget = cleanTarget.toLowerCase();
-        for (let i = pool.length - 1; i >= 0; i -= 1) {
-          const m = pool[i];
-          const nick = String(m.sender || '').trim();
-          if (nick && nick.toLowerCase() === lowTarget) {
-            return { groupId: gid, userId: m.userId != null ? String(m.userId) : '', nickname: nick };
-          }
-        }
-      }
-      if (cleanTarget.length >= 2) {
-        const lowTarget = cleanTarget.toLowerCase();
-        const subMatches = collectUniqueSpeakers(visibleIncoming).filter((sp) => {
-          const lowNick = sp.nickname.toLowerCase();
-          return lowNick && (lowNick.includes(lowTarget) || (lowNick.length >= 2 && lowTarget.includes(lowNick)));
-        });
-        if (subMatches.length === 1) {
-          return { groupId: gid, userId: subMatches[0].userId, nickname: subMatches[0].nickname };
-        }
-      }
-      return { groupId: gid, userId: '', nickname: cleanTarget };
+      return { groupId: gid, userId: '', nickname: rawTarget };
     }
-
-    // 2. 显式传入 atUserId 或 replyToMessageId 引用
     if (atUserId != null && /^\d{5,20}$/.test(String(atUserId).trim())) {
-      const cleanAt = String(atUserId).trim();
-      const hit = [...allIncoming].reverse().find((m) => String(m.userId || '').trim() === cleanAt);
-      return { groupId: gid, userId: cleanAt, nickname: hit ? String(hit.sender || '').trim() : '' };
+      return { groupId: gid, userId: String(atUserId).trim(), nickname: '' };
     }
     if (replyToMessageId != null && String(replyToMessageId).trim() !== '') {
       const repStr = String(replyToMessageId).trim();
-      const hit = [...allIncoming].reverse().find((m) => String(m.messageId) === repStr || String(m.seq) === repStr);
+      const hit = [...recent].reverse().find((m) => m && !m.isSelf && (String(m.messageId) === repStr || String(m.seq) === repStr));
       if (hit) {
         return { groupId: gid, userId: hit.userId != null ? String(hit.userId) : '', nickname: String(hit.sender || '') };
       }
-      const qUid = quotedInfo?.userId ?? quotedInfo?.senderId;
-      if ((qUid != null && String(qUid).trim() !== '') || quotedInfo?.sender) {
-        return {
-          groupId: gid,
-          userId: qUid != null ? String(qUid).trim() : '',
-          nickname: String(quotedInfo?.sender || '').trim(),
-        };
-      }
     }
-
-    const visibleSpeakers = collectUniqueSpeakers(visibleIncoming);
-    if (!visibleSpeakers.length) {
-      return { groupId: gid, userId: '', nickname: '' };
-    }
-
-    // 3. 从发送正文的 @昵称 或好感原因（如“老大护短”“清风帮忙”）反推唯一目标对象
-    const cleanOut = String(outgoingText || '').trim();
-    if (cleanOut.includes('@')) {
-      const byNickLen = [...visibleSpeakers].filter((s) => s.nickname).sort((a, b) => b.nickname.length - a.nickname.length);
-      const mentioned = byNickLen.filter((s) => cleanOut.includes(`@${s.nickname}`));
-      if (mentioned.length === 1) {
-        return { groupId: gid, userId: mentioned[0].userId, nickname: mentioned[0].nickname };
-      }
-    }
-
-    const cleanReason = String(reasonText || '').trim();
-    if (cleanReason) {
-      if (/(?:主人|老大|管理员)/.test(cleanReason)) {
-        const ownerSpeakers = visibleSpeakers.filter((s) => s.isOwner);
-        const literalNonOwner = visibleSpeakers.some((s) => !s.isOwner && /^(?:主人|老大|管理员)$/.test(s.nickname));
-        if (ownerSpeakers.length === 1 && !literalNonOwner) {
-          return { groupId: gid, userId: ownerSpeakers[0].userId || ownerUidStr, nickname: ownerSpeakers[0].nickname };
-        }
-      }
-      const aliasByUid = new Map();
-      if (gid && typeof ctx.sqliteMemory?.listProfiles === 'function') {
-        try {
-          for (const p of ctx.sqliteMemory.listProfiles({ groupId: gid, limit: 60 })) {
-            if (p?.userId && Array.isArray(p.aliases) && p.aliases.length) {
-              aliasByUid.set(String(p.userId), p.aliases.filter((a) => String(a || '').trim().length >= 2));
-            }
-          }
-        } catch {}
-      }
-      const lowReason = cleanReason.toLowerCase();
-      const reasonMatched = visibleSpeakers.filter((sp) => {
-        if (sp.nickname && sp.nickname.length >= 2 && lowReason.includes(sp.nickname.toLowerCase())) return true;
-        const aliases = sp.userId ? (aliasByUid.get(sp.userId) || []) : [];
-        return aliases.some((al) => lowReason.includes(String(al).toLowerCase()));
-      });
-      if (reasonMatched.length === 1) {
-        return { groupId: gid, userId: reasonMatched[0].userId, nickname: reasonMatched[0].nickname };
-      }
-    }
-
-    // 4. 锁定本轮活跃对话窗口：单人发言直接命中；多人混聊优先唯一直呼猫猫者，仍无法唯一区分时宁可跳过绝不乱加给旁人
-    let turnIncoming = [];
-    if (Number.isSafeInteger(prevReadThroughSeq) && prevReadThroughSeq >= 0 && maxVisibleSeq > prevReadThroughSeq) {
-      turnIncoming = visibleIncoming.filter((m) => Number.isSafeInteger(m.seq) && m.seq > prevReadThroughSeq);
-    }
-    if (!turnIncoming.length) {
-      const lastReplyAt = Number(st?.lastAiReplyAt) || 0;
-      const latestTs = Number(visibleIncoming[visibleIncoming.length - 1]?.time) || 0;
-      turnIncoming = visibleIncoming.filter((m) => {
-        const t = Number(m?.time) || 0;
-        if (lastReplyAt > 0 && t > lastReplyAt) return true;
-        if (latestTs > 0 && t > 0 && (latestTs - t) <= 90_000) return true;
-        return false;
-      });
-      if (!turnIncoming.length) turnIncoming = visibleIncoming.slice(-5);
-    }
-
-    const turnSpeakers = collectUniqueSpeakers(turnIncoming);
-    if (turnSpeakers.length === 1) {
-      return { groupId: gid, userId: turnSpeakers[0].userId, nickname: turnSpeakers[0].nickname };
-    }
-
-    if (turnSpeakers.length > 1) {
-      const botTokens = new Set(
-        [
-          ctx.selfDisplayName,
-          typeof ctx.resolveSessionRole === 'function' ? ctx.resolveSessionRole(key) : '',
-          ...(Array.isArray(st?.wakeConfig?.triggers?.keywords) ? st.wakeConfig.triggers.keywords : []),
-          ...(Array.isArray(ctx.cfg?.socialV2?.wake?.recommendedKeywords) ? ctx.cfg.socialV2.wake.recommendedKeywords : []),
-        ]
-          .map((x) => String(x || '').trim().toLowerCase())
-          .filter((x) => x.length >= 2),
-      );
-      const isDirectToBotMsg = (m) => {
-        if (m?.quoteTargetIsSelf) return true;
-        const txt = String(m?.plain || m?.text || '').toLowerCase();
-        if (!txt) return false;
-        if (ctx.selfUserId && txt.includes(`@${String(ctx.selfUserId)}`)) return true;
-        for (const tk of botTokens) {
-          if (txt.includes(tk)) return true;
-        }
-        return false;
-      };
-      const directSpeakers = collectUniqueSpeakers(turnIncoming.filter(isDirectToBotMsg));
-      if (directSpeakers.length === 1) {
-        return { groupId: gid, userId: directSpeakers[0].userId, nickname: directSpeakers[0].nickname };
-      }
+    const latestIncoming = [...recent].reverse().find((m) => m && !m.isSelf);
+    if (latestIncoming) {
       return {
         groupId: gid,
-        userId: '',
-        nickname: '',
-        ambiguous: true,
-        candidateNames: turnSpeakers.map((s) => s.nickname || s.userId).filter(Boolean).slice(0, 5),
+        userId: latestIncoming.userId != null ? String(latestIncoming.userId) : '',
+        nickname: String(latestIncoming.sender || ''),
       };
     }
-
-    return { groupId: gid, userId: visibleSpeakers[0].userId, nickname: visibleSpeakers[0].nickname };
+    return { groupId: gid, userId: '', nickname: '' };
   }
 
   return async function handleSocialV2CoreRoutes(req, res, url, { readBody, sendJson }) {
@@ -575,7 +365,7 @@ export function createSocialV2CoreRoutes(ctx) {
       }
       // tools：只接受布尔开关（setStickerRemark 与 sendVoice 默认必须为 false）
       const defaultOffTools = new Set(['setStickerRemark', 'sendVoice']);
-      const toolFlags = ['getPrompt', 'getUnread', 'getRecent', 'socialState', 'sendGroup', 'sendPrivate', 'reply', 'sendBurst', 'sendMessage', 'waitMessages', 'feedback', 'getMyRecent', 'getMessageDetail', 'getActiveMembers', 'setWakeConfig', 'markRead', 'memory', 'slangQuery', 'slangSubmit', 'getImages', 'getForwardMsg', 'sendPoke', 'reactEmoji', 'recallMessage', 'listStickers', 'getStickerImage', 'sendSticker', 'setStickerRemark', 'stickerNote', 'collectSticker', 'getSelfImage', 'sendSelfImage', 'sendGeneratedImage', 'sendWebImage', 'sendVoice', 'trpgDice', 'reminders', 'music'];
+      const toolFlags = ['getPrompt', 'getUnread', 'getRecent', 'socialState', 'sendGroup', 'sendPrivate', 'reply', 'sendBurst', 'sendMessage', 'waitMessages', 'feedback', 'getMyRecent', 'getMessageDetail', 'getActiveMembers', 'setWakeConfig', 'markRead', 'memory', 'slangQuery', 'slangSubmit', 'getImages', 'getForwardMsg', 'sendPoke', 'reactEmoji', 'recallMessage', 'listStickers', 'getStickerImage', 'sendSticker', 'setStickerRemark', 'stickerNote', 'collectSticker', 'getSelfImage', 'sendSelfImage', 'sendGeneratedImage', 'sendWebImage', 'sendVoice', 'trpgDice', 'reminders'];
       if (isPlainObj(body.tools)) {
         merged.tools = { ...(current.tools ?? {}), ...body.tools };
         for (const k of toolFlags) {
@@ -589,7 +379,7 @@ export function createSocialV2CoreRoutes(ctx) {
       // wake：数值与字符串数组归一化
       if (isPlainObj(body.wake)) {
         merged.wake = { ...(current.wake ?? {}), ...body.wake };
-        for (const k of ['sleepMinMs', 'sleepMaxMs', 'recommendedSleepMinMs', 'recommendedSleepMaxMs', 'recommendedProbability', 'batchWindowMs', 'directBatchWindowMs', 'messageMergeWaitMs', 'privateMessageMergeWaitMs', 'messageMergeMaxWaitMs', 'maxWakePerMinute', 'maxWakePerHour', 'noActionLimit', 'maxWakeConfigReminders', 'preSleepWaitMs']) {
+        for (const k of ['sleepMinMs', 'sleepMaxMs', 'recommendedSleepMinMs', 'recommendedSleepMaxMs', 'recommendedProbability', 'batchWindowMs', 'directBatchWindowMs', 'messageMergeWaitMs', 'messageMergeMaxWaitMs', 'maxWakePerMinute', 'maxWakePerHour', 'noActionLimit', 'maxWakeConfigReminders', 'preSleepWaitMs']) {
           if (merged.wake[k] !== undefined) {
             const n = Number(merged.wake[k]);
             merged.wake[k] = Number.isFinite(n) ? n : current.wake?.[k] ?? 0;
@@ -600,9 +390,6 @@ export function createSocialV2CoreRoutes(ctx) {
         if (merged.wake.messageMergeEnabled !== undefined) merged.wake.messageMergeEnabled = merged.wake.messageMergeEnabled !== false;
         if (merged.wake.messageMergeWaitMs !== undefined) {
           merged.wake.messageMergeWaitMs = Math.min(30000, Math.max(500, Number(merged.wake.messageMergeWaitMs) || 2000));
-        }
-        if (merged.wake.privateMessageMergeWaitMs !== undefined) {
-          merged.wake.privateMessageMergeWaitMs = Math.min(30000, Math.max(200, Number(merged.wake.privateMessageMergeWaitMs) || 600));
         }
         if (merged.wake.messageMergeMaxWaitMs !== undefined) {
           const waitFloor = Math.max(1000, Number(merged.wake.messageMergeWaitMs ?? current.wake?.messageMergeWaitMs) || 2000);
@@ -635,7 +422,7 @@ export function createSocialV2CoreRoutes(ctx) {
       // send：数值归一化
       if (isPlainObj(body.send)) {
         merged.send = { ...(current.send ?? {}), ...body.send };
-        for (const k of ['burstMaxMessages', 'burstIntervalMinMs', 'burstIntervalMaxMs', 'longGapProbability', 'longGapMinMs', 'longGapMaxMs', 'maxSendPerMinute', 'maxSendPerHour', 'maxMessageChars', 'maxGapMs', 'gapBaseMs', 'gapPerCharMs', 'stickerGapMs']) {
+        for (const k of ['burstMaxMessages', 'burstIntervalMinMs', 'burstIntervalMaxMs', 'longGapProbability', 'longGapMinMs', 'longGapMaxMs', 'maxSendPerMinute', 'maxSendPerHour', 'maxMessageChars', 'maxGapMs', 'gapBaseMs', 'gapPerCharMs']) {
           if (merged.send[k] !== undefined) {
             const n = Number(merged.send[k]);
             merged.send[k] = Number.isFinite(n) ? n : current.send?.[k] ?? 0;
@@ -644,8 +431,6 @@ export function createSocialV2CoreRoutes(ctx) {
           }
         }
         if (merged.send.longGapProbability !== undefined) merged.send.longGapProbability = Math.min(1, Math.max(0, Number(merged.send.longGapProbability) || 0));
-        if (merged.send.stickerGapMs !== undefined) merged.send.stickerGapMs = Math.min(3000, Math.max(0, Number(merged.send.stickerGapMs) || 0));
-        if (merged.send.fastReturnAfterFirst !== undefined) merged.send.fastReturnAfterFirst = merged.send.fastReturnAfterFirst !== false;
         if (merged.send.burstEnabled !== undefined) merged.send.burstEnabled = merged.send.burstEnabled === true;
         if (merged.send.recommendedHint !== undefined) merged.send.recommendedHint = String(merged.send.recommendedHint ?? '');
       }
@@ -673,12 +458,6 @@ export function createSocialV2CoreRoutes(ctx) {
         if (merged.proactive.enabled !== undefined) merged.proactive.enabled = merged.proactive.enabled === true;
         if (merged.proactive.ownerPrivateEnabled !== undefined) merged.proactive.ownerPrivateEnabled = merged.proactive.ownerPrivateEnabled === true;
         if (merged.proactive.probability !== undefined) merged.proactive.probability = Math.min(1, Math.max(0, Number(merged.proactive.probability) || 0));
-        if (body.proactive.ownerSchedule !== undefined) {
-          merged.proactive.ownerSchedule = normalizeOwnerProactiveSchedule(
-            body.proactive.ownerSchedule,
-            current.proactive?.ownerSchedule ?? DEFAULT_OWNER_PROACTIVE_SCHEDULE,
-          );
-        }
       }
       // sticker：表情包体系参数归一化
       if (isPlainObj(body.sticker)) {
@@ -717,9 +496,6 @@ export function createSocialV2CoreRoutes(ctx) {
       // kaomoji：颜文字开关与发送频率归一化
       if (isPlainObj(body.kaomoji)) {
         merged.kaomoji = normalizeKaomojiConfig(body.kaomoji, current.kaomoji ?? DEFAULT_KAOMOJI_CONFIG);
-      }
-      if (isPlainObj(body.music)) {
-        merged.music = normalizeMusicConfig({ ...(current.music ?? DEFAULT_MUSIC_CONFIG), ...body.music });
       }
       // feedback：数值/布尔归一化
       if (isPlainObj(body.feedback)) {
@@ -796,139 +572,7 @@ export function createSocialV2CoreRoutes(ctx) {
       });
       ctx.log(`控制台：二代仿真配置已更新${forceSyncedCount ? `（已强制同步 ${forceSyncedCount} 个存量会话唤醒策略）` : ''}`);
       const maxConcurrentTurns = normalizeMaxConcurrentTurns(ctx.cfg.agy?.maxConcurrentTurns, 2);
-      if (isPlainObj(body.proactive) && (body.proactive.ownerSchedule !== undefined || body.proactive.ownerPrivateEnabled !== undefined)) {
-        ctx.scheduleOwnerProactiveV2?.('', { reschedule: true });
-      }
       sendJson({ ok: true, config: ctx.cfg.socialV2, maxConcurrentTurns, forceSyncedCount });
-      return true;
-    }
-    if (req.method === 'GET' && url.pathname === '/api/socialV2/owner-proactive/status') {
-      const status = typeof ctx.getOwnerProactiveStatusV2 === 'function'
-        ? ctx.getOwnerProactiveStatusV2()
-        : { ok: false, error: '当前运行态未启用管理员私聊主动搭话状态接口' };
-      sendJson(status);
-      return true;
-    }
-    if (req.method === 'POST' && url.pathname === '/api/socialV2/owner-proactive/action') {
-      const body = await readBody();
-      const action = String(body?.action || '').trim();
-      let result = { ok: false, error: `未知操作: ${action}` };
-      if (action === 'reschedule') {
-        const delayMs = ctx.scheduleOwnerProactiveV2?.('', { reschedule: true }) ?? 0;
-        result = { ok: true, action, delayMs };
-      } else if (action === 'run_check_now') {
-        result = ctx.runOwnerProactiveCheckNowV2?.('', { force: false, ignoreCooldown: body?.ignoreCooldown === true }) ?? { ok: false, error: '未就绪' };
-      } else if (action === 'force_trigger') {
-        result = ctx.runOwnerProactiveCheckNowV2?.('', { force: true, ignoreCooldown: true }) ?? { ok: false, error: '未就绪' };
-      } else if (action === 'enter_sleep') {
-        result = ctx.enterOwnerSleepModeV2?.('', '控制台手动开启休眠', {
-          alarmDelayMin: body?.alarmDelayMin,
-          targetTime: body?.targetTime,
-          tier: body?.tier,
-          title: body?.title,
-        }) ?? { ok: false, error: '未就绪' };
-      } else if (action === 'cancel_sleep') {
-        result = ctx.cancelOwnerSleepModeV2?.('', '控制台手动取消休眠') ?? { ok: false, error: '未就绪' };
-      } else if (action === 'wake_reset') {
-        result = ctx.wakeResetOwnerProactiveV2?.('', '控制台手动解除休眠/重置状态') ?? { ok: false, error: '未就绪' };
-      } else if (action === 'create_alarm') {
-        result = ctx.createOwnerEventAlarmV2?.('', {
-          title: body?.title,
-          tier: body?.tier,
-          delayMin: body?.delayMin,
-          targetTime: body?.targetTime,
-          kind: body?.kind,
-        }) ?? { ok: false, error: '未就绪' };
-      } else if (action === 'cancel_alarm') {
-        result = ctx.cancelOwnerEventAlarmV2?.('', String(body?.alarmId || ''), '控制台手动结束') ?? { ok: false, error: '未就绪' };
-      } else if (action === 'adjust_slot') {
-        result = ctx.adjustOwnerSlotByBotV2?.('', {
-          slotIndex: body?.slotIndex,
-          tier: body?.tier,
-          name: body?.name,
-          reason: body?.reason,
-        }) ?? { ok: false, error: '未就绪' };
-      } else if (action === 'clear_logs') {
-        result = ctx.clearOwnerProactiveLogsV2?.('') ?? { ok: false, error: '未就绪' };
-      } else if (action === 'reset_default_schedule') {
-        const configFile = path.join(ctx.ROOT, 'config.json');
-        const file = ctx.readConfigObject(configFile);
-        const fileV2 = (file.socialV2 && typeof file.socialV2 === 'object' && !Array.isArray(file.socialV2)) ? file.socialV2 : {};
-        const defSched = normalizeOwnerProactiveSchedule(DEFAULT_OWNER_PROACTIVE_SCHEDULE);
-        file.socialV2 = {
-          ...fileV2,
-          proactive: {
-            ...(fileV2.proactive ?? ctx.cfg.socialV2?.proactive ?? {}),
-            ownerSchedule: defSched,
-          },
-        };
-        ctx.atomicWriteJson(configFile, file);
-        if (!ctx.cfg.socialV2 || typeof ctx.cfg.socialV2 !== 'object') ctx.cfg.socialV2 = {};
-        if (!ctx.cfg.socialV2.proactive || typeof ctx.cfg.socialV2.proactive !== 'object') ctx.cfg.socialV2.proactive = {};
-        ctx.cfg.socialV2.proactive.ownerSchedule = defSched;
-        ctx.scheduleOwnerProactiveV2?.('', { reschedule: true });
-        result = { ok: true, action, schedule: defSched };
-      }
-      const status = typeof ctx.getOwnerProactiveStatusV2 === 'function' ? ctx.getOwnerProactiveStatusV2() : null;
-      sendJson({ ...result, status });
-      return true;
-    }
-    if (req.method === 'POST' && url.pathname === '/api/socialV2/owner-proactive/agent-control') {
-      const body = await readBody();
-      const key = canonicalSessionKey(body?.key);
-      if (!key) {
-        sendJson({ ok: false, error: 'key 格式无效' }, 400);
-        return true;
-      }
-      if (!req.headers['x-agent-token'] || !ctx.agentTokenOk(key, req.headers['x-agent-token'])) {
-        sendJson({ ok: false, error: 'agent token 无效' }, 403);
-        return true;
-      }
-      const parsed = parsePlatformKey(key);
-      if (!parsed || parsed.kind !== 'private' || parsed.platform !== 'qq' || String(parsed.id) !== String(ctx.cfg.ownerQQ || '')) {
-        sendJson({ ok: false, error: '该工具仅限管理员 QQ 私聊会话调用' }, 403);
-        return true;
-      }
-      const action = String(body?.action || '').trim();
-      let result = { ok: false, error: `未知 action: ${action}` };
-      if (action === 'status') {
-        result = { ok: true };
-      } else if (action === 'enter_sleep') {
-        result = ctx.enterOwnerSleepModeV2?.(key, body?.reason ? `模型开启休眠（${String(body.reason).slice(0, 60)}）` : '模型判断进入休眠', {
-          alarmDelayMin: body?.alarmDelayMin,
-          targetTime: body?.targetTime,
-          tier: body?.tier,
-          title: body?.title,
-        }) ?? { ok: false, error: '未就绪' };
-      } else if (action === 'cancel_sleep') {
-        result = ctx.cancelOwnerSleepModeV2?.(key, body?.reason ? `模型取消休眠（${String(body.reason).slice(0, 60)}）` : '模型判断取消休眠') ?? { ok: false, error: '未就绪' };
-      } else if (action === 'create_alarm') {
-        result = ctx.createOwnerEventAlarmV2?.(key, {
-          title: body?.title,
-          tier: body?.tier,
-          delayMin: body?.delayMin,
-          targetTime: body?.targetTime,
-          kind: body?.kind,
-        }) ?? { ok: false, error: '未就绪' };
-      } else if (action === 'cancel_alarm') {
-        result = ctx.cancelOwnerEventAlarmV2?.(key, String(body?.alarmId || ''), body?.reason || '模型确认已完成/取消') ?? { ok: false, error: '未就绪' };
-      } else if (action === 'adjust_slot') {
-        result = ctx.adjustOwnerSlotByBotV2?.(key, {
-          slotIndex: body?.slotIndex,
-          tier: body?.tier,
-          name: body?.name,
-          reason: body?.reason,
-        }) ?? { ok: false, error: '未就绪' };
-      }
-      const status = typeof ctx.getOwnerProactiveStatusV2 === 'function' ? ctx.getOwnerProactiveStatusV2() : null;
-      sendJson({
-        ...result,
-        summary: status ? {
-          isSleeping: status.isSleeping,
-          currentSlot: status.currentSlot,
-          activeAlarms: (status.eventAlarms || []).map((a) => ({ id: a.id, tier: a.tier, title: a.title, nextFireAt: a.nextFireAt, nagCount: a.nagCount, maxNagCount: a.maxNagCount })),
-        } : null,
-      });
       return true;
     }
     if (req.method === 'POST' && url.pathname === '/api/socialV2/session-hints') {
@@ -1062,12 +706,7 @@ export function createSocialV2CoreRoutes(ctx) {
         for (const k of CUSTOM_PRESET_V2_KEYS) {
           if (snap.socialV2[k] === undefined) continue;
           const snapVal = clonePlainJson(snap.socialV2[k]);
-          if (k === 'kaomoji') {
-            restoredV2.kaomoji = normalizeKaomojiConfig(
-              snapVal,
-              isPlainObj(restoredV2.kaomoji) ? restoredV2.kaomoji : DEFAULT_KAOMOJI_CONFIG,
-            );
-          } else if (isPlainObj(snapVal) && isPlainObj(restoredV2[k])) {
+          if (isPlainObj(snapVal) && isPlainObj(restoredV2[k])) {
             restoredV2[k] = { ...restoredV2[k], ...snapVal };
             if (k === 'sticker' && (isPlainObj(restoredV2.sticker?.collect) || isPlainObj(snapVal.collect))) {
               restoredV2.sticker.collect = {
@@ -1079,12 +718,6 @@ export function createSocialV2CoreRoutes(ctx) {
           } else {
             restoredV2[k] = snapVal;
           }
-        }
-        if (isPlainObj(snap.socialV2.wake) && snap.socialV2.wake.privateMessageMergeWaitMs === undefined && snap.socialV2.wake.messageMergeWaitMs !== undefined && isPlainObj(restoredV2.wake)) {
-          restoredV2.wake.privateMessageMergeWaitMs = Math.min(30000, Math.max(200, Math.round(Number(snap.socialV2.wake.messageMergeWaitMs) || 600)));
-        }
-        if (isPlainObj(snap.socialV2.send) && snap.socialV2.send.stickerGapMs === undefined && (snap.socialV2.send.burstIntervalMinMs !== undefined || snap.socialV2.send.gapBaseMs !== undefined) && isPlainObj(restoredV2.send)) {
-          restoredV2.send.stickerGapMs = 900;
         }
         if (isPlainObj(restoredV2.wake)) {
           restoredV2.wake.sessionHintOverrides = liveSessionHints;
@@ -1310,8 +943,7 @@ export function createSocialV2CoreRoutes(ctx) {
         sendWebImage: 'qq_send_web_image',
         ...(resolveCodexBinary() ? { codexGenerateImage: 'qq_codex_generate_image' } : {}),
         sendVoice: 'qq_send_voice / qq_list_voices',
-        reminders: 'qq_reminder_add / qq_reminder_list / qq_reminder_remove',
-        music: 'music_listen / music_search / qq_share_music'
+        reminders: 'qq_reminder_add / qq_reminder_list / qq_reminder_remove'
       };
       const tools = ctx.cfg.socialV2?.tools ?? {};
       const stickerToolFlags = new Set(['listStickers', 'getStickerImage', 'sendSticker', 'setStickerRemark', 'stickerNote', 'collectSticker']);
@@ -2061,53 +1693,26 @@ export function createSocialV2CoreRoutes(ctx) {
         }
       }
       const st = ctx.getSocialV2State(key);
-      if (messages.some((m) => /\[sleep\]/i.test(String(m || '')))) {
-        ctx.onOwnerRawSleepTagV2?.(key);
-      }
-      messages = messages.map((m) => stripHiddenProactiveTags(m)).filter(Boolean);
-      if (messages.length === 0) {
-        ctx.saveSocialV2State();
-        sendJson({ ok: true, key, sent: 0, failed: 0, skippedByHiddenTag: true });
-        return true;
-      }
       const kaomojiCfg = normalizeKaomojiConfig(ctx.cfg.socialV2?.kaomoji ?? DEFAULT_KAOMOJI_CONFIG);
       let kaomojiApplied = '';
       let kaomojiSkippedByProbability = false;
-      const hasBurstKaomojiPlaceholder = messages.some((m) => /\{\{\s*k\s*[:：]/i.test(m));
       if (!kaomojiCfg.enabled) {
         messages = messages.map((m) => {
-          const noPh = stripKaomojiPlaceholders(m);
-          const stripped = stripKaomojiFromText(noPh);
-          return stripped || noPh;
-        }).filter(Boolean);
-        if (messages.length === 0) {
-          sendJson({ ok: true, key, sent: 0, failed: 0, skippedByKaomojiDisabled: true });
-          return true;
-        }
-      } else if (hasBurstKaomojiPlaceholder || (optKaomoji && messages.length > 0)) {
+          const stripped = stripKaomojiFromText(m);
+          return stripped || m;
+        });
+      } else if (optKaomoji && messages.length > 0) {
         const kaomojiGate = evaluateKaomojiTurnGate(st, kaomojiCfg);
         if (!kaomojiGate.allowed) {
           kaomojiSkippedByProbability = true;
-          if (hasBurstKaomojiPlaceholder) {
-            messages = messages.map((m) => stripKaomojiPlaceholders(m)).filter(Boolean);
-            if (messages.length === 0) {
-              sendJson({ ok: true, key, sent: 0, failed: 0, kaomojiSkippedByProbability: true });
-              return true;
-            }
-          }
         } else {
-          if (hasBurstKaomojiPlaceholder) {
-            messages = messages.map((m) => replaceKaomojiPlaceholders(m));
-          }
-          if (optKaomoji && messages.length > 0 && !hasBurstKaomojiPlaceholder) {
-            const picked = pickKaomojiSample(optKaomoji);
-            if (picked) {
-              const lastIdx = messages.length - 1;
-              const lastText = messages[lastIdx];
-              if (!lastText.includes(picked) && (lastText.length + 1 + picked.length) <= maxChars) {
-                messages[lastIdx] = `${lastText} ${picked}`;
-                kaomojiApplied = picked;
-              }
+          const picked = pickKaomojiSample(optKaomoji);
+          if (picked) {
+            const lastIdx = messages.length - 1;
+            const lastText = messages[lastIdx];
+            if (!lastText.includes(picked) && (lastText.length + 1 + picked.length) <= maxChars) {
+              messages[lastIdx] = `${lastText} ${picked}`;
+              kaomojiApplied = picked;
             }
           }
         }
@@ -2126,34 +1731,19 @@ export function createSocialV2CoreRoutes(ctx) {
         for (let i = 0; i < messages.length; i++) st.sendTimes.push(now);
         if (st.sendTimes.length > 500) st.sendTimes = st.sendTimes.slice(-500);
         const delays = ctx.computeGapsV2(messages, 'auto', undefined, undefined, sendCfg);
-        const useFastReturnBurst = sendCfg.fastReturnAfterFirst !== false;
-        const sentMessages = await ctx.sendMessagesV2(key, messages, delays, null, null, {
-          returnAfterFirst: useFastReturnBurst,
-          onTailBubbleSent: (msg, msgIdStr) => {
-            const single = [msg];
-            single.messageIds = [msgIdStr];
-            ctx.recordSentMessagesV2(key, single);
-          },
-          onTailBubbleFailed: () => {
-            const idx = st.sendTimes.indexOf(now);
-            if (idx >= 0) st.sendTimes.splice(idx, 1);
-            ctx.saveSocialV2State();
-          },
-        });
+        const sentMessages = await ctx.sendMessagesV2(key, messages, delays);
         ctx.recordSentMessagesV2(key, sentMessages);
-        const queuedTailBurst = sentMessages?.tailScheduled ? (Number(sentMessages.queuedTailCount) || 0) : 0;
-        const acceptedBurstCount = sentMessages.length + queuedTailBurst;
         st.lastAiReplyAt = now;
         st.lastActionAt = now;
         st.wakeConfig.noActionCount = 0;
         ctx.saveSocialV2State();
-        ctx.log(`[reserved2] 工具分条发送 ${key}: 成功 ${acceptedBurstCount}/${messages.length} 条${queuedTailBurst > 0 ? `（首条已送达，余 ${queuedTailBurst} 条后台保序连发）` : ''}`);
-        ctx.appendActivity(`${key} [reserved2] 工具分条发送：成功 ${acceptedBurstCount}/${messages.length} 条`);
-        if (acceptedBurstCount > 0) ctx.scheduleReplyCheckV2(key);
+        ctx.log(`[reserved2] 工具分条发送 ${key}: 成功 ${sentMessages.length}/${messages.length} 条`);
+        ctx.appendActivity(`${key} [reserved2] 工具分条发送：成功 ${sentMessages.length}/${messages.length} 条`);
+        if (sentMessages.length > 0) ctx.scheduleReplyCheckV2(key);
         const burstHint = messages.length >= 3 ? '你已经连发了多条，确认是必要的吗？真人很少一口气补完。' : undefined;
         const spaceWarn = ctx.findCjkSpaceWarning(messages);
         const splitWarn = ctx.findSplitBoundaryWarning(messages);
-        sendJson({ ok: true, key, sent: acceptedBurstCount, failed: messages.length - acceptedBurstCount, ...(queuedTailBurst > 0 ? { firstBubbleSent: true, queuedTail: queuedTailBurst } : {}), ...(burstHint ? { hint: burstHint } : {}), ...(spaceWarn ? { warn: spaceWarn } : {}), ...(splitWarn ? { splitWarn } : {}) });
+        sendJson({ ok: true, key, sent: sentMessages.length, failed: messages.length - sentMessages.length, ...(burstHint ? { hint: burstHint } : {}), ...(spaceWarn ? { warn: spaceWarn } : {}), ...(splitWarn ? { splitWarn } : {}) });
       } catch (error) {
         if (error?.sent?.length) {
           ctx.recordSentMessagesV2(key, error.sent);
@@ -2266,78 +1856,33 @@ export function createSocialV2CoreRoutes(ctx) {
           if (!pAt.allowed) { sendJson({ ok: false, error: pAt.reason }, 403); return true; }
         }
       }
+      const delays = ctx.computeGapsV2(messages, gapMode, gapMs, gaps, sendCfg);
+      // 先做发送频率检查并预占额度，再解析引用目标，避免未限流的引用查询打爆 OneBot。
       const st = ctx.getSocialV2State(key);
-      if (messages.some((m) => /\[sleep\]/i.test(String(m || '')))) {
-        ctx.onOwnerRawSleepTagV2?.(key);
-      }
-      messages = messages.map((m) => stripHiddenProactiveTags(m)).filter(Boolean);
-      if (messages.length === 0) {
-        let autoMarkedRead = false;
-        let markedCount = 0;
-        if (body.throughSeq !== undefined && body.throughSeq !== null) {
-          try {
-            const reqSeq = ctx.requestedReadThroughSeqV2(st, body, !!req.headers['x-agent-token']);
-            markedCount = ctx.acknowledgeMessagesV2(st, reqSeq);
-            const canAutoFinish = !(ctx.isSleepingConfigV2(st.wakeConfig) && ctx.preSleepWaitBlockedV2(st, key));
-            if (canAutoFinish) {
-              if (!st.wakeConfig.infinite && !st.wakeConfig.sleepUntil) st.wakeConfig.infinite = true;
-              ctx.ensureWakeableV2(st, { key });
-              st.wakeConfig.confirmedAt = Date.now();
-              st.wakeConfig.confirmedBy = 'send_message_hidden_tag_skip';
-              ctx.cancelReplyCheckV2(key);
-              ctx.markReadCalledKeys.add(key);
-              autoMarkedRead = true;
-            }
-          } catch {}
-        }
-        ctx.saveSocialV2State();
-        sendJson({ ok: true, key, sent: 0, failed: 0, skippedByHiddenTag: true, markedRead: autoMarkedRead, markedCount });
-        return true;
-      }
-      // 先做颜文字门控与 {{k:...}} 占位符展开/清理，再计算字数间隔与预占发送额度。
       const kaomojiCfg = normalizeKaomojiConfig(ctx.cfg.socialV2?.kaomoji ?? DEFAULT_KAOMOJI_CONFIG);
       let kaomojiApplied = '';
       let kaomojiSkippedByProbability = false;
-      const hasMsgKaomojiPlaceholder = messages.some((m) => /\{\{\s*k\s*[:：]/i.test(m));
       if (!kaomojiCfg.enabled) {
         messages = messages.map((m) => {
-          const noPh = stripKaomojiPlaceholders(m);
-          const stripped = stripKaomojiFromText(noPh);
-          return stripped || noPh;
-        }).filter(Boolean);
-        if (messages.length === 0) {
-          sendJson({ ok: true, key, sent: 0, failed: 0, skippedByKaomojiDisabled: true });
-          return true;
-        }
-      } else if (hasMsgKaomojiPlaceholder || (optKaomoji && messages.length > 0)) {
+          const stripped = stripKaomojiFromText(m);
+          return stripped || m;
+        });
+      } else if (optKaomoji && messages.length > 0) {
         const kaomojiGate = evaluateKaomojiTurnGate(st, kaomojiCfg);
         if (!kaomojiGate.allowed) {
           kaomojiSkippedByProbability = true;
-          if (hasMsgKaomojiPlaceholder) {
-            messages = messages.map((m) => stripKaomojiPlaceholders(m)).filter(Boolean);
-            if (messages.length === 0) {
-              sendJson({ ok: true, key, sent: 0, failed: 0, kaomojiSkippedByProbability: true });
-              return true;
-            }
-          }
         } else {
-          if (hasMsgKaomojiPlaceholder) {
-            messages = messages.map((m) => replaceKaomojiPlaceholders(m));
-          }
-          if (optKaomoji && messages.length > 0 && !hasMsgKaomojiPlaceholder) {
-            const picked = pickKaomojiSample(optKaomoji);
-            if (picked) {
-              const lastIdx = messages.length - 1;
-              const lastText = messages[lastIdx];
-              if (!lastText.includes(picked) && (lastText.length + 1 + picked.length) <= maxChars) {
-                messages[lastIdx] = `${lastText} ${picked}`;
-                kaomojiApplied = picked;
-              }
+          const picked = pickKaomojiSample(optKaomoji);
+          if (picked) {
+            const lastIdx = messages.length - 1;
+            const lastText = messages[lastIdx];
+            if (!lastText.includes(picked) && (lastText.length + 1 + picked.length) <= maxChars) {
+              messages[lastIdx] = `${lastText} ${picked}`;
+              kaomojiApplied = picked;
             }
           }
         }
       }
-      const delays = ctx.computeGapsV2(messages, gapMode, gapMs, gaps, sendCfg);
       const now = Date.now();
       const maxPerMinute = Number(sendCfg.maxSendPerMinute) || 0;
       const maxPerHour = Number(sendCfg.maxSendPerHour) || 0;
@@ -2367,102 +1912,48 @@ export function createSocialV2CoreRoutes(ctx) {
         quotedInfo = resolved.info;
         actualReplyToMessageId = resolved.messageId;
       }
-      const reqAffDelta = parseOptionalFiniteNumber(body.affectionDelta);
-      const reqTrustDelta = parseOptionalFiniteNumber(body.affectionTrustDelta);
-      const reqIntimacyDelta = parseOptionalFiniteNumber(body.affectionIntimacyDelta);
-      const hasAffDelta = reqAffDelta !== undefined && Math.abs(reqAffDelta) >= 0.05;
-      const hasTrustDelta = reqTrustDelta !== undefined && Math.abs(reqTrustDelta) >= 0.05;
-      const hasIntimacyDelta = reqIntimacyDelta !== undefined && Math.abs(reqIntimacyDelta) >= 0.05;
-      const hasAffEvent = Boolean(String(body.affectionEmotionLabel || '').trim() || String(body.affectionMilestone || '').trim());
-      const hasInlineAffection = Boolean(hasAffDelta || hasTrustDelta || hasIntimacyDelta || hasAffEvent);
       try {
-        const useFastReturn = sendCfg.fastReturnAfterFirst !== false;
-        const stickerDelayMs = Number.isFinite(Number(sendCfg.stickerGapMs))
-          ? Math.min(3000, Math.max(0, Math.round(Number(sendCfg.stickerGapMs))))
-          : 240;
+        const sentMessages = await ctx.sendMessagesV2(key, messages, delays, actualReplyToMessageId, atUserId);
+        ctx.recordSentMessagesV2(key, sentMessages);
         let sentStickerEntry = null;
         let stickerSkippedByProbability = false;
         let stickerGateProb = 1;
-        let shouldSendSticker = false;
         const optStickerId = typeof body.stickerId === 'string' ? body.stickerId.trim() : '';
-        if (optStickerId && ctx.cfg.socialV2?.sticker?.enabled !== false && ctx.v2ToolEnabled('sendSticker')) {
+        if (optStickerId && sentMessages.length > 0 && ctx.cfg.socialV2?.sticker?.enabled !== false && ctx.v2ToolEnabled('sendSticker')) {
           const stickerGate = evaluateStickerTurnGate(st, ctx.cfg.socialV2?.sticker?.sendProbability);
           stickerGateProb = stickerGate.probability;
           if (!stickerGate.allowed) {
             stickerSkippedByProbability = true;
             ctx.log(`[sticker] ${key} qq_send_message 附带表情 ${optStickerId} 未命中发送概率 (${Math.round(stickerGate.probability * 100)}%)，已按硬门控略过`);
           } else {
-            shouldSendSticker = true;
-          }
-        }
-        const sendAndRecordTrailingSticker = async () => {
-          if (stickerDelayMs > 0) await new Promise((r) => setTimeout(r, stickerDelayMs));
-          const sRes = await ctx.sendStickerV2(key, optStickerId, {});
-          const entry = sRes.entry || { id: optStickerId };
-          const sLabel = entry?.desc || entry?.localNote || '表情包';
-          st.recentMessages.push({
-            messageId: sRes.messageId ? String(sRes.messageId) : null,
-            sender: '我',
-            text: truncateText(`[表情包:${sLabel}]`, 200),
-            plain: truncateText(`[表情包:${sLabel}]`, 200),
-            quoteTargetIsSelf: false,
-            isOwner: false,
-            ownerLabel: '',
-            isSelf: true,
-            media: [],
-            hasMedia: false,
-            forwardIds: [],
-            hasForward: false,
-            sticker: { id: entry?.id || optStickerId, desc: entry?.desc || '', localNote: entry?.localNote || '' },
-            time: Date.now(),
-          });
-          const rLim = Number(ctx.cfg.socialV2?.context?.recentLimit) || 100;
-          if (st.recentMessages.length > rLim) st.recentMessages.splice(0, st.recentMessages.length - rLim);
-          ctx.saveSocialV2State();
-          return entry;
-        };
-        const sentMessages = await ctx.sendMessagesV2(key, messages, delays, actualReplyToMessageId, atUserId, {
-          returnAfterFirst: useFastReturn,
-          onTailBubbleSent: (msg, msgIdStr) => {
-            const single = [msg];
-            single.messageIds = [msgIdStr];
-            ctx.recordSentMessagesV2(key, single);
-          },
-          onTailBubbleFailed: () => {
-            const idx = st.sendTimes.indexOf(now);
-            if (idx >= 0) st.sendTimes.splice(idx, 1);
-            ctx.saveSocialV2State();
-          },
-          ...(useFastReturn && shouldSendSticker ? {
-            afterTail: async () => {
-              try {
-                await sendAndRecordTrailingSticker();
-              } catch (sErr) {
-                ctx.log(`[reserved2] qq_send_message 附带表情 ${optStickerId} 发送失败: ${sErr?.message ?? sErr}`);
-              }
-            },
-          } : {}),
-        });
-        if (hasInlineAffection && sentMessages.length > 0) {
-          st.lastAffectionEvalAt = now;
-        }
-        ctx.recordSentMessagesV2(key, sentMessages);
-        if (shouldSendSticker && sentMessages.length > 0) {
-          if (sentMessages?.tailScheduled && useFastReturn) {
-            sentStickerEntry = { id: optStickerId, queued: true };
-          } else {
             try {
-              sentStickerEntry = await sendAndRecordTrailingSticker();
+              await new Promise((r) => setTimeout(r, 900));
+              const sRes = await ctx.sendStickerV2(key, optStickerId, {});
+              sentStickerEntry = sRes.entry || { id: optStickerId };
+              const sLabel = sentStickerEntry?.desc || sentStickerEntry?.localNote || '表情包';
+              st.recentMessages.push({
+                messageId: sRes.messageId ? String(sRes.messageId) : null,
+                sender: '我',
+                text: truncateText(`[表情包:${sLabel}]`, 200),
+                plain: truncateText(`[表情包:${sLabel}]`, 200),
+                quoteTargetIsSelf: false,
+                isOwner: false,
+                ownerLabel: '',
+                isSelf: true,
+                media: [],
+                hasMedia: false,
+                forwardIds: [],
+                hasForward: false,
+                sticker: { id: sentStickerEntry?.id || optStickerId, desc: sentStickerEntry?.desc || '', localNote: sentStickerEntry?.localNote || '' },
+                time: Date.now(),
+              });
+              const rLim = Number(ctx.cfg.socialV2?.context?.recentLimit) || 100;
+              if (st.recentMessages.length > rLim) st.recentMessages.splice(0, st.recentMessages.length - rLim);
             } catch (sErr) {
               ctx.log(`[reserved2] qq_send_message 附带表情 ${optStickerId} 发送失败: ${sErr?.message ?? sErr}`);
             }
           }
         }
-
-        // 在推进已读水位前先锁存模型本轮真实可见水位与上一轮已读水位，用于群聊精确归属好感对象
-        const preAckPrevReadSeq = Number.isSafeInteger(st.lastReadThroughSeq) ? st.lastReadThroughSeq : 0;
-        const preAckVisibleSeq = typeof ctx.readThroughSeqV2 === 'function' ? ctx.readThroughSeqV2(st) : 0;
-        let effectiveVisibleSeq = preAckVisibleSeq;
 
         let autoMarkedRead = false;
         let markedCount = 0;
@@ -2470,9 +1961,6 @@ export function createSocialV2CoreRoutes(ctx) {
         if (body.throughSeq !== undefined && body.throughSeq !== null && sentMessages.length > 0) {
           try {
             const reqSeq = ctx.requestedReadThroughSeqV2(st, body, !!req.headers['x-agent-token']);
-            if (Number.isSafeInteger(reqSeq) && reqSeq > 0) {
-              effectiveVisibleSeq = preAckVisibleSeq > 0 ? Math.min(reqSeq, preAckVisibleSeq) : reqSeq;
-            }
             markedCount = ctx.acknowledgeMessagesV2(st, reqSeq);
             const canAutoFinish = !(ctx.isSleepingConfigV2(st.wakeConfig) && ctx.preSleepWaitBlockedV2(st, key));
             if (canAutoFinish) {
@@ -2494,30 +1982,29 @@ export function createSocialV2CoreRoutes(ctx) {
         }
 
         let affectionApplied = null;
+        const hasAffDelta = body.affectionDelta !== undefined && body.affectionDelta !== null && Number.isFinite(Number(body.affectionDelta)) && Math.abs(Number(body.affectionDelta)) >= 0.05;
+        const hasTrustDelta = body.affectionTrustDelta !== undefined && body.affectionTrustDelta !== null && Number.isFinite(Number(body.affectionTrustDelta)) && Math.abs(Number(body.affectionTrustDelta)) >= 0.05;
+        const hasIntimacyDelta = body.affectionIntimacyDelta !== undefined && body.affectionIntimacyDelta !== null && Number.isFinite(Number(body.affectionIntimacyDelta)) && Math.abs(Number(body.affectionIntimacyDelta)) >= 0.05;
+        const hasAffEvent = Boolean(String(body.affectionEmotionLabel || '').trim() || String(body.affectionMilestone || '').trim());
         if (
           sentMessages.length > 0
-          && hasInlineAffection
+          && (hasAffDelta || hasTrustDelta || hasIntimacyDelta || hasAffEvent)
           && typeof ctx.sqliteMemory?.applyAffectionDelta === 'function'
         ) {
           try {
             const tgt = resolveAffectionTargetFromSession(st, key, {
               target: body.affectionTarget,
               replyToMessageId,
-              quotedInfo,
               atUserId,
-              visibleThroughSeq: effectiveVisibleSeq,
-              prevReadThroughSeq: preAckPrevReadSeq,
-              reasonText: [body.affectionReason, body.affectionEmotionLabel, body.affectionMilestone].filter(Boolean).join(' '),
-              outgoingText: messages.join(' '),
             });
             if (tgt.userId || tgt.nickname) {
               affectionApplied = ctx.sqliteMemory.applyAffectionDelta({
                 groupId: tgt.groupId,
                 userId: tgt.userId,
                 nickname: tgt.nickname,
-                delta: reqAffDelta !== undefined ? reqAffDelta : 0,
-                trustDelta: reqTrustDelta,
-                intimacyDelta: reqIntimacyDelta,
+                delta: Number.isFinite(Number(body.affectionDelta)) ? Number(body.affectionDelta) : 0,
+                trustDelta: Number.isFinite(Number(body.affectionTrustDelta)) ? Number(body.affectionTrustDelta) : 0,
+                intimacyDelta: Number.isFinite(Number(body.affectionIntimacyDelta)) ? Number(body.affectionIntimacyDelta) : 0,
                 emotionTag: String(body.affectionEmotionTag || '').trim().slice(0, 32),
                 emotionLabel: String(body.affectionEmotionLabel || '').trim().slice(0, 40),
                 milestone: String(body.affectionMilestone || '').trim().slice(0, 60),
@@ -2526,49 +2013,36 @@ export function createSocialV2CoreRoutes(ctx) {
                 source: 'llm_turn',
               });
               st.lastAffectionEvalAt = now;
-              if (affectionApplied?.ok && (Math.abs(affectionApplied.appliedDelta || 0) >= 0.05 || reqTrustDelta !== undefined || reqIntimacyDelta !== undefined)) {
-                const sign = (affectionApplied.appliedDelta || 0) > 0 ? '+' : '';
-                ctx.log(`[affection] ${key} ${affectionApplied.nickname}: 好感 ${affectionApplied.beforeScore} -> ${affectionApplied.afterScore} (${sign}${affectionApplied.appliedDelta ?? 0}), 信任=${affectionApplied.trust ?? 0}, 亲密=${affectionApplied.intimacy ?? 0}${affectionApplied.damperNote ? ` (${affectionApplied.damperNote})` : ''} [${affectionApplied.afterStage?.label}]`);
+              if (affectionApplied?.ok && Math.abs(affectionApplied.appliedDelta || 0) >= 0.05) {
+                const sign = affectionApplied.appliedDelta > 0 ? '+' : '';
+                ctx.log(`[affection] ${key} ${affectionApplied.nickname}: ${affectionApplied.beforeScore} -> ${affectionApplied.afterScore} (${sign}${affectionApplied.appliedDelta}${affectionApplied.damperNote ? `, ${affectionApplied.damperNote}` : ''}) [${affectionApplied.afterStage?.label}]`);
                 try {
                   const ad = Number(affectionApplied.appliedDelta) || 0;
                   if (ad > 0) ctx.companionState?.nudgeMood?.({ dValence: Math.min(10, ad * 2), dArousal: 3, reason: `${affectionApplied.nickname || '群友'}聊得开心`, source: 'qq' });
                   else if (ad < 0 && !body.affectionFriendlyBanter) ctx.companionState?.nudgeMood?.({ dValence: Math.max(-14, ad * 2.5), dArousal: 4, reason: `${affectionApplied.nickname || '群友'}惹猫猫不爽`, source: 'qq' });
                 } catch {}
               }
-            } else if (tgt.ambiguous) {
-              const candStr = (tgt.candidateNames || []).join('、');
-              ctx.log(`[affection] ${key} 本轮群聊有多位成员发言（${candStr}）且未指定 affectionTarget，已跳过好感变更防加错对象`);
-              affectionApplied = {
-                ok: false,
-                skipped: true,
-                ambiguousTarget: true,
-                candidates: tgt.candidateNames || [],
-                note: `本轮群聊有多位成员发言（${candStr}），未传 affectionTarget 无法唯一确认对象，已跳过好感变更防加错人；如需补记请调用 qq_adjust_affection 并传 target`,
-              };
             }
           } catch (affErr) {
             ctx.log(`[affection] ${key} 顺带调整好感度异常（不阻断发消息）: ${affErr?.message ?? affErr}`);
           }
         }
 
-        const queuedTailCount = sentMessages?.tailScheduled ? (Number(sentMessages.queuedTailCount) || 0) : 0;
-        const acceptedCount = sentMessages.length + queuedTailCount;
         st.lastAiReplyAt = now;
         st.lastActionAt = now;
         st.wakeConfig.noActionCount = 0;
         ctx.saveSocialV2State();
-        ctx.log(`[reserved2] 工具统一发送 ${key}: 成功 ${acceptedCount}/${messages.length} 条${queuedTailCount > 0 ? `（首条已送达，余 ${queuedTailCount} 条后台保序连发）` : ''}${sentStickerEntry ? ' (+1表情)' : ''}${autoMarkedRead ? ` (一步标已读 ${markedCount} 条)` : ''}`);
-        ctx.appendActivity(`${key} [reserved2] 工具统一发送：成功 ${acceptedCount}/${messages.length} 条${sentStickerEntry ? ' +表情' : ''}`);
-        if (acceptedCount > 0 && !autoMarkedRead) ctx.scheduleReplyCheckV2(key);
+        ctx.log(`[reserved2] 工具统一发送 ${key}: 成功 ${sentMessages.length}/${messages.length} 条${sentStickerEntry ? ' (+1表情)' : ''}${autoMarkedRead ? ` (一步标已读 ${markedCount} 条)` : ''}`);
+        ctx.appendActivity(`${key} [reserved2] 工具统一发送：成功 ${sentMessages.length}/${messages.length} 条${sentStickerEntry ? ' +表情' : ''}`);
+        if (sentMessages.length > 0 && !autoMarkedRead) ctx.scheduleReplyCheckV2(key);
         const burstHint = messages.length >= 3 ? '你已经连发了多条，确认是必要的吗？真人很少一口气补完。' : undefined;
         const spaceWarn = ctx.findCjkSpaceWarning(messages);
         const splitWarn = ctx.findSplitBoundaryWarning(messages);
         sendJson({
           ok: true,
           key,
-          sent: acceptedCount,
-          failed: messages.length - acceptedCount,
-          ...(queuedTailCount > 0 ? { firstBubbleSent: true, queuedTail: queuedTailCount } : {}),
+          sent: sentMessages.length,
+          failed: messages.length - sentMessages.length,
           ...(Array.isArray(sentMessages.messageIds) && sentMessages.messageIds.some(Boolean)
             ? { messageIds: sentMessages.messageIds.filter(Boolean) }
             : {}),
@@ -2579,26 +2053,15 @@ export function createSocialV2CoreRoutes(ctx) {
           ...(kaomojiApplied ? { kaomoji: kaomojiApplied } : {}),
           ...(kaomojiSkippedByProbability ? { kaomojiSkippedByProbability: true, kaomojiProbability: kaomojiCfg.sendProbability } : {}),
           ...(affectionApplied ? {
-            affection: affectionApplied.ambiguousTarget
-              ? {
-                  ok: false,
-                  skipped: true,
-                  ambiguousTarget: true,
-                  candidates: affectionApplied.candidates,
-                  note: affectionApplied.note,
-                }
-              : {
-                  ok: affectionApplied.ok,
-                  target: affectionApplied.nickname || affectionApplied.userId || '',
-                  locked: Boolean(affectionApplied.locked),
-                  appliedDelta: affectionApplied.appliedDelta ?? 0,
-                  afterScore: affectionApplied.afterScore,
-                  afterTrust: affectionApplied.trust,
-                  afterIntimacy: affectionApplied.intimacy,
-                  stage: affectionApplied.stage?.label || affectionApplied.afterStage?.label || '',
-                  damped: Boolean(affectionApplied.damped),
-                  damperNote: affectionApplied.damperNote || '',
-                },
+            affection: {
+              ok: affectionApplied.ok,
+              locked: Boolean(affectionApplied.locked),
+              appliedDelta: affectionApplied.appliedDelta ?? 0,
+              afterScore: affectionApplied.afterScore,
+              stage: affectionApplied.stage?.label || affectionApplied.afterStage?.label || '',
+              damped: Boolean(affectionApplied.damped),
+              damperNote: affectionApplied.damperNote || '',
+            },
           } : {}),
           ...(autoMarkedRead ? {
             markedRead: true,
@@ -2882,16 +2345,9 @@ export function createSocialV2CoreRoutes(ctx) {
         return true;
       }
       const st = ctx.getSocialV2State(key);
-      const tgt = resolveAffectionTargetFromSession(st, key, {
-        target: body?.target,
-        prevReadThroughSeq: Number.isSafeInteger(st.lastReadThroughSeq) ? st.lastReadThroughSeq : 0,
-        reasonText: [body?.reason, body?.emotionLabel, body?.milestone].filter(Boolean).join(' '),
-      });
+      const tgt = resolveAffectionTargetFromSession(st, key, { target: body?.target });
       if (!tgt.userId && !tgt.nickname) {
-        const errMsg = tgt.ambiguous
-          ? `当前群聊近期有多位成员发言（${(tgt.candidateNames || []).join('、')}），请传入 target（对方昵称或 QQ 号）以防好感度加错对象`
-          : '未能定位要调整好感度的目标成员，请提供 target 昵称或 QQ 号';
-        sendJson({ ok: false, error: errMsg, ...(tgt.ambiguous ? { candidates: tgt.candidateNames } : {}) }, 400);
+        sendJson({ ok: false, error: '未能定位要调整好感度的目标成员，请提供 target 昵称' }, 400);
         return true;
       }
       const resAff = ctx.sqliteMemory?.applyAffectionDelta?.({
@@ -2899,8 +2355,8 @@ export function createSocialV2CoreRoutes(ctx) {
         userId: tgt.userId,
         nickname: tgt.nickname,
         delta: rawDelta,
-        trustDelta: parseOptionalFiniteNumber(body?.trustDelta),
-        intimacyDelta: parseOptionalFiniteNumber(body?.intimacyDelta),
+        trustDelta: Number.isFinite(Number(body?.trustDelta)) ? Number(body.trustDelta) : 0,
+        intimacyDelta: Number.isFinite(Number(body?.intimacyDelta)) ? Number(body.intimacyDelta) : 0,
         emotionTag: String(body?.emotionTag || '').trim().slice(0, 32),
         emotionLabel: String(body?.emotionLabel || '').trim().slice(0, 40),
         milestone: String(body?.milestone || '').trim().slice(0, 60),
@@ -2920,13 +2376,10 @@ export function createSocialV2CoreRoutes(ctx) {
       } catch {}
       sendJson({
         ok: Boolean(resAff.ok || resAff.locked || resAff.skipped),
-        target: resAff.nickname || resAff.userId || '',
         locked: Boolean(resAff.locked),
         skipped: Boolean(resAff.skipped),
         beforeScore: resAff.beforeScore,
         afterScore: resAff.afterScore,
-        afterTrust: resAff.trust,
-        afterIntimacy: resAff.intimacy,
         appliedDelta: resAff.appliedDelta ?? 0,
         stage: resAff.stage?.label || resAff.afterStage?.label || '',
         damped: Boolean(resAff.damped),

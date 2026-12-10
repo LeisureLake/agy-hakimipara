@@ -180,106 +180,30 @@ function translateLiveToolName(raw, rawArgs = null) {
   return LIVE_TOOL_LABELS[norm] || String(raw || 'tool');
 }
 
-const LIVE_TRIGGER_TAG_LABELS = Object.freeze({
-  '管理员插话': '管理员插话',
-  '后台提醒': '后台提醒',
-  '定时提醒': '闹钟提醒',
-  '外部通道': '外部通道',
-  bili: 'B站消息',
-  atmention: '被 @',
-  namemention: '叫名字',
-  keyword: '关键词',
-  poke: '拍一拍',
-  private: '私聊',
-  probability: '随机接话',
-  anymessage: '消息触发',
-  message: '消息触发',
-  proactive: '主动冒泡',
-  fact_check: '基米求真',
-  group_increase: '新人入群',
-  alarm: '闹钟提醒',
-  ncm: '网易云联动',
-  replycheck: '回复检查',
-  timeout: '潜水到期',
-  bootstrap: '首次引导',
-});
-
-function stripLegacyLivePromptBoilerplate(text) {
-  let s = String(text || '').trim();
-  if (!s) return '';
-  const adminMatch = /【管理员控制台指令】\s*\n([\s\S]*?)(?:\n\n（以上为管理员|$)/.exec(s);
-  if (adminMatch && adminMatch[1]?.trim()) {
-    return `[管理员插话] ${adminMatch[1].trim().replace(/\s*\n+\s*/g, ' ')}`;
-  }
-  const notifyMatch = /【后台控制端提醒】[^\n]*\n([\s\S]*?)(?:\n\n这是后台给你的引导|$)/.exec(s);
-  if (notifyMatch && notifyMatch[1]?.trim()) {
-    return `[后台提醒] ${notifyMatch[1].trim().replace(/\s*\n+\s*/g, ' ')}`;
-  }
-  const v1Current = /【当前消息】([^\n]+)/.exec(s);
-  if (v1Current && v1Current[1]?.trim()) {
-    return `[message] ${v1Current[1].trim()}`;
-  }
-  // 若旧历史记录里包含【此刻状态】最近一条来自 xxx：yyy，优先提取该句真实消息，彻底告别截取角色卡前缀
-  const statusLastMsg = /【此刻状态】[^\n]*?最近一条来自\s+([^\n；]+?)(?:（[^）]*前）)?：([^\n；]+)/.exec(s);
-  if (statusLastMsg && statusLastMsg[2]?.trim()) {
-    return `${statusLastMsg[1].trim()}：${statusLastMsg[2].trim()}`;
-  }
-  s = s
-    .replace(/^【(?:群聊黑话参考|群黑话词典|黑话词典)[^】]*】[\s\S]*?(?:\n\n|$)/, '')
-    .replace(/^【当前时间】[^\n]*\n*/, '')
-    .replace(/^【当前角色】[^\n]*\n(?:【角色卡\s*——[\s\S]*?(?:【角色卡结束】\s*|$))?/, '')
-    .replace(/^【当前角色设定】\s*\n[\s\S]*?(?:\n\n(?=【)|$)/, '')
-    .replace(/^（继续保持角色「[^」]*」[^）]*）\s*/, '')
-    .replace(/^(?:【跨端共享记忆[^】]*】[\s\S]*?\n\n)+/, '')
-    .replace(/^(?:【你的身份】[^\n]*\n+)+/, '')
-    .replace(/^(?:【会话身份与令牌】[^\n]*\n+)+/, '')
-    .replace(/^(?:【目标会话】[^\n]*\n+(?:（会话身份令牌[^\n]*）\n+)?)+/, '')
-    .replace(/^(?:【会话令牌】[^\n]*\n+)+/, '')
-    .replace(/^(?:【前情对话接力[^】]*】[\s\S]*?\n\n)+/, '')
-    .trim();
-  return s;
-}
-
 function formatLivePromptPreview(raw) {
   let s = String(raw || '').trim();
   if (!s) return { badge: '', text: '' };
   s = s.replace(/^\[reserved2\]\s*/i, '');
-  s = stripLegacyLivePromptBoilerplate(s) || String(raw || '').trim();
-
   let badge = '';
-  const tagMatch = /^\[([A-Za-z_]+|管理员插话|后台提醒|定时提醒|外部通道)\]\s*/.exec(s);
-  if (tagMatch) {
-    const key = tagMatch[1];
-    const mapped = LIVE_TRIGGER_TAG_LABELS[key] || LIVE_TRIGGER_TAG_LABELS[key.toLowerCase()];
-    if (mapped) {
-      badge = mapped;
-      s = s.slice(tagMatch[0].length).trim();
-    }
-  }
-
-  if (!badge) {
-    if (/^管理员插话/.test(s) || s.includes('[管理员插话')) {
-      badge = '管理员插话';
-      s = s.replace(/^管理员插话[：:]\s*/, '');
-    } else if (/^(?:atMention|被\s*@|直接\s*@)/i.test(s) || /@提及/.test(s)) {
-      badge = '被 @';
-    } else if (/^(?:fact_check|基米求真)/i.test(s) || s.includes('【唤醒 · 基米求真')) {
-      badge = '基米求真';
-    } else if (/^(?:proactive|主动冒泡)/i.test(s) || s.includes('【主动机会】')) {
-      badge = '主动冒泡';
-    } else if (/^(?:probability|随机)/i.test(s)) {
-      badge = '随机接话';
-    } else if (/^(?:private|私聊[：:])/i.test(s)) {
-      badge = '私聊';
-    } else if (/^\[?拍一拍\]?/.test(s) || /^poke\b/i.test(s)) {
-      badge = '拍一拍';
-    } else if (/^\[?新人入群\]?/.test(s)) {
-      badge = '新人入群';
-    } else if (/^(?:bootstrap|首次)/i.test(s) || s.includes('【引导唤醒】')) {
-      badge = '首次引导';
-    } else {
-      badge = '消息触发';
-    }
+  if (/^管理员插话/.test(s) || s.includes('[管理员插话')) {
+    badge = '管理员插话';
+    s = s.replace(/^管理员插话[：:]\s*/, '');
+  } else if (/^\[?(?:atMention|被\s*@|直接\s*@)/.test(s) || /@提及/.test(s)) {
+    badge = '被 @';
+  } else if (/fact_check|基米求真/.test(s)) {
+    badge = '基米求真';
+  } else if (/proactive|主动冒泡/.test(s)) {
+    badge = '主动冒泡';
+  } else if (/probability|随机/.test(s)) {
+    badge = '随机接话';
+  } else if (/private|私聊/.test(s)) {
+    badge = '私聊';
+  } else if (/poke|拍一拍/.test(s)) {
+    badge = '拍一拍';
+  } else if (/bootstrap|首次/.test(s)) {
+    badge = '首次引导';
+  } else {
+    badge = '消息触发';
   }
   s = s.replace(/^(?:触发[：:]\s*)+/, '').trim();
   return { badge, text: s };

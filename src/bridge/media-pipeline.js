@@ -183,17 +183,8 @@ export function createMediaPipeline(ctx) {
   }
 
   async function fetchOneBotImage(media, opts = {}) {
-    const setFail = (reason) => {
-      if (opts && opts.failureInfo && typeof opts.failureInfo === 'object') {
-        const clean = String(reason || '').replace(/\?[^\s|]+/g, '').trim().slice(0, 140);
-        if (clean) opts.failureInfo.reason = clean;
-      }
-    };
     const bot = typeof getBotForMedia === 'function' ? getBotForMedia(media, opts) : getBot();
-    if (typeof getBotForMedia === 'function' && !bot) {
-      setFail('对应平台 OneBot 通道未连接');
-      return null;
-    }
+    if (typeof getBotForMedia === 'function' && !bot) return null;
     const limitBytes = Math.min(25 * 1024 * 1024, Math.max(MAX_MEDIA_BYTES, Number(opts?.maxBytes) || MAX_MEDIA_BYTES));
     const emojiId = String(media.emojiId || emojiIdFromFileName(media.file) || '');
     const isSticker = media.kind === 'sticker' || !!emojiId || String(media.subType || '') === '1';
@@ -268,11 +259,6 @@ export function createMediaPipeline(ctx) {
     if (result) return result;
     if (failures.length) {
       log(`[media] ${label}获取失败（${failures.length} 次尝试）：${failures.slice(0, 3).join(' | ')}`);
-      setFail(failures[0]);
-    } else if (!bot) {
-      setFail('OneBot 未连接且无可用直链');
-    } else {
-      setFail('消息未携带有效图片 URL 或可拉取 file 标识');
     }
     return null;
   }
@@ -422,8 +408,7 @@ export function createMediaPipeline(ctx) {
           parts.push({ type: 'text', text: face.text || `[表情#${media.faceId}]` });
         }
       } else {
-        const failInfo = {};
-        const img = await fetchOneBotImage(media, { ...opts, failureInfo: failInfo });
+        const img = await fetchOneBotImage(media, opts);
         const sticker = media.kind === 'sticker';
         const summary = sticker && media.summary ? `:${String(media.summary).slice(0, 20)}` : '';
         const label = sticker ? (summary ? `[表情${summary}]` : `[表情${index}]`) : `[图片${index}]`;
@@ -440,7 +425,7 @@ export function createMediaPipeline(ctx) {
         } else if (prep && !prep.ok) {
           parts.push({ type: 'text', text: `${label}（${prep.error}）` });
         } else {
-          parts.push({ type: 'text', text: `${label}（获取失败${failInfo.reason ? `：${failInfo.reason}` : ''}）` });
+          parts.push({ type: 'text', text: `${label}（获取失败）` });
         }
       }
     }
@@ -482,8 +467,7 @@ export function createMediaPipeline(ctx) {
           out.push({ index, kind: 'face', faceId: media.faceId ? String(media.faceId) : undefined, text: face.text || `[表情#${media.faceId}]` });
         }
       } else {
-        const failInfo = {};
-        const img = await fetchOneBotImage(media, { ...opts, failureInfo: failInfo });
+        const img = await fetchOneBotImage(media, opts);
         const kind = media.kind === 'sticker' ? 'sticker' : 'image';
         const noun = kind === 'sticker' ? '表情' : '图片';
         const base = {
@@ -511,7 +495,7 @@ export function createMediaPipeline(ctx) {
         } else if (prep && !prep.ok) {
           out.push({ ...base, text: `（${noun}获取失败：${prep.error}）` });
         } else {
-          out.push({ ...base, text: `（${noun}获取失败${failInfo.reason ? `：${failInfo.reason}` : ''}）` });
+          out.push({ ...base, text: `（${noun}获取失败）` });
         }
       }
     }

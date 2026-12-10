@@ -94,7 +94,7 @@ export function resolveNormalSessionPolicy(extraDataDirs = []) {
   return 'permissive';
 }
 
-const PRIVATE_BILI_DOUYIN_TOOL_RE = /(?:^|[_/])(bili_get_inbox|bili_get_dm_messages|bili_send_dm|bili_reply_comment|douyin_[a-z0-9_]+|ncm_room_join|ncm_queue_control)$/i;
+const PRIVATE_BILI_DOUYIN_TOOL_RE = /(?:^|[_/])(bili_get_inbox|bili_get_dm_messages|bili_send_dm|bili_reply_comment|douyin_[a-z0-9_]+)$/i;
 
 export function resolveCatConversationSession(conversationId, extraDataDirs = []) {
   const cid = String(conversationId || '').trim();

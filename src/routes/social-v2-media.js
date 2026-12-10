@@ -783,7 +783,6 @@ export function createSocialV2MediaRoutes(ctx) {
       const token = String(body.token ?? req.headers['x-agent-token'] ?? '').trim();
       const key = String(body.key ?? body.target ?? '').trim();
       const text = String(body.text ?? '').trim();
-      const instructions = typeof body.instructions === 'string' ? body.instructions.trim().slice(0, 300) : '';
       const throughSeq = body.throughSeq ?? null;
       if (!key) { sendJson({ ok: false, error: 'key 不能为空（格式 group:群号 或 private:QQ号）' }, 400); return true; }
       if (!text) { sendJson({ ok: false, error: '语音内容 text 不能为空' }, 400); return true; }
@@ -794,7 +793,7 @@ export function createSocialV2MediaRoutes(ctx) {
       if (!ctx.v2SessionAllowed(key)) { sendJson({ ok: false, error: '目标不在当前模式允许范围内' }, 403); return true; }
       if (ctx.shouldBlockSilentReply(key)) { sendJson({ ok: false, error: '静默模式已开启，当前不允许发送' }, 403); return true; }
       try {
-        const res = await ctx.speakVoiceV2(key, text, { throughSeq, instructions });
+        const res = await ctx.speakVoiceV2(key, text, { throughSeq });
         sendJson(res);
       } catch (error) {
         if (error instanceof ctx.VoiceRateLimitError) {
@@ -1289,11 +1288,7 @@ export function createSocialV2MediaRoutes(ctx) {
         await ctx.sleep(300);
       }
       const waitedMs = Date.now() - start;
-      const canonWaitKey = ctx.canonicalV2Key(key) ?? key;
-      const sameWaitState = ctx.socialV2.conversations.get(canonWaitKey) === st
-        || ctx.socialV2.conversations.get(`qq:${canonWaitKey}`) === st
-        || ctx.socialV2.conversations.get(`wechat:${canonWaitKey}`) === st;
-      if (!sameWaitState ||
+      if (ctx.socialV2.conversations.get(ctx.canonicalV2Key(key)) !== st ||
           (req.headers['x-agent-token'] && (ctx.currentMode !== 'reserved2' || ctx.socialV2.paused || ctx.cfg.socialV2?.enabled === false
             || !ctx.agentTokenOk(key, req.headers['x-agent-token']) || !ctx.v2SessionAllowed(key) || !ctx.v2ToolEnabled('waitMessages')))) {
         finishWait();

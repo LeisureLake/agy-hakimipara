@@ -95,15 +95,7 @@ export function parseRoamShareTargets(raw = '') {
     const cleaned = rawTok.replace(/\s*[：:]\s*/g, ':').trim();
     let normalized = '';
     let m;
-    if ((m = /^(qq|wechat):(?:group|g|群):(\d{1,20})$/i.exec(cleaned))) {
-      normalized = `${m[1].toLowerCase()}:group:${m[2]}`;
-    } else if ((m = /^(qq|wechat):(?:private|p|私聊|好友):(\d{1,20})$/i.exec(cleaned))) {
-      normalized = `${m[1].toLowerCase()}:private:${m[2]}`;
-    } else if ((m = /^(?:微信群):(\d{1,20})$/i.exec(cleaned))) {
-      normalized = `wechat:group:${m[1]}`;
-    } else if ((m = /^(?:微信私聊|微信好友):(\d{1,20})$/i.exec(cleaned))) {
-      normalized = `wechat:private:${m[1]}`;
-    } else if ((m = /^(?:group|g|群|qq群):(\d{1,20})$/i.exec(cleaned))) {
+    if ((m = /^(?:group|g|群|qq群):(\d{1,20})$/i.exec(cleaned))) {
       normalized = `group:${m[1]}`;
     } else if ((m = /^(?:private|p|qq|私聊|好友):(\d{1,20})$/i.exec(cleaned))) {
       normalized = `private:${m[1]}`;
@@ -112,10 +104,10 @@ export function parseRoamShareTargets(raw = '') {
     } else if ((m = /^(?:bili-dm|bili|dm|b站私信):(\d{1,20})$/i.exec(cleaned))) {
       normalized = `bili-dm:${m[1]}`;
     } else if (/^\d{5,20}$/.test(cleaned)) {
-      invalid.push({ raw: rawTok, reason: '纯数字缺少前缀，请写成 qq:group:群号 或 qq:private:QQ号' });
+      invalid.push({ raw: rawTok, reason: '纯数字缺少前缀，请写成 group:群号 或 private:QQ号' });
       continue;
     } else {
-      invalid.push({ raw: rawTok, reason: '格式无效，支持 qq:group:群号、qq:private:QQ号、wechat:group:群ID 或 bili-dm' });
+      invalid.push({ raw: rawTok, reason: '格式无效，支持 group:群号、private:QQ号 或 bili-dm' });
       continue;
     }
 

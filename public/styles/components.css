@@ -595,8 +595,7 @@ button:active:not(:disabled) {
   50% { opacity:.62 }
 }
 .engine-model-row select {
-  min-width:min(220px, 100%);
-  max-width:100%
+  min-width:220px
 }
 .live-toolbar {
   display:flex;
@@ -1250,7 +1249,7 @@ button:active:not(:disabled) {
 .live-inject-targets input[type=text] {
   flex:1 1 200px
 }
-@media(max-width:860px) {
+@media(max-width:760px) {
   .live-timeline {
     height:420px;
     padding:10px
@@ -1264,14 +1263,6 @@ button:active:not(:disabled) {
   .live-inject-targets select,
   .live-inject-targets input[type=text] {
     flex:1 1 100%
-  }
-}
-@media(max-width:520px) {
-  .live-inject-compose {
-    flex-wrap:wrap
-  }
-  .live-inject-compose button {
-    width:100%
   }
 }
 @media(prefers-reduced-motion:reduce) {
@@ -1288,21 +1279,12 @@ button:active:not(:disabled) {
     display: flex;
     align-items: center;
     justify-content: space-between;
-    flex-wrap: wrap;
-    gap: 14px 16px;
+    gap: 16px;
     padding: 16px 20px;
     margin-bottom: 18px;
     border-radius: 16px;
     border: 1px solid rgba(139, 92, 246, 0.35);
     background: linear-gradient(135deg, rgba(99, 102, 241, 0.12), rgba(236, 72, 153, 0.08));
-  }
-  .onboarding-banner > div {
-    flex: 1 1 240px;
-    min-width: 0;
-  }
-  .onboarding-banner > button {
-    flex-shrink: 0;
-    white-space: nowrap;
   }
   .onboarding-banner strong {
     display: block;
@@ -1313,11 +1295,10 @@ button:active:not(:disabled) {
     margin: 0;
     font-size: 12.5px;
     color: var(--muted);
-    overflow-wrap: anywhere;
   }
   .ob-preset-grid {
     display: grid;
-    grid-template-columns: repeat(auto-fill, minmax(min(240px, 100%), 1fr));
+    grid-template-columns: repeat(auto-fill, minmax(248px, 1fr));
     gap: 12px;
     margin: 12px 0 16px;
     align-items: stretch;
@@ -1543,7 +1524,7 @@ button:active:not(:disabled) {
   }
   .ob-contact-grid {
     display: grid;
-    grid-template-columns: repeat(auto-fit, minmax(min(240px, 100%), 1fr));
+    grid-template-columns: repeat(auto-fit, minmax(260px, 1fr));
     gap: 14px;
     margin-top: 12px;
   }
