@@ -5523,7 +5523,9 @@ async function main() {
     try {
       api.events.follow?.(sessionId);
       await ensureChatModel(sessionId);
-      const biliPreview = summarizePromptForLivePreview(promptBody, promptPreview);
+      const biliPreview = typeof summarizePromptForLivePreview === 'function'
+        ? summarizePromptForLivePreview(promptBody, promptPreview)
+        : String(promptPreview || '').trim();
       const qRes = await api.sessions.prompt({
         sessionId,
         mode: 'queue',
@@ -10951,8 +10953,8 @@ async function main() {
         promptText += snapBlock;
       }
       if (!livePromptPreview) {
-        const tag = mapWakeReasonToPreviewTag(opts.wakeReason);
-        const trigSeq = wakeReasonSeq(opts.wakeReason);
+        const tag = typeof mapWakeReasonToPreviewTag === 'function' ? mapWakeReasonToPreviewTag(opts.wakeReason) : 'message';
+        const trigSeq = typeof wakeReasonSeq === 'function' ? wakeReasonSeq(opts.wakeReason) : 0;
         const unreadIn = (Array.isArray(wakeState?.unread) ? wakeState.unread : []).filter((m) => m && !m.isSelf);
         const recentIn = (Array.isArray(wakeState?.recentMessages) ? wakeState.recentMessages : []).filter((m) => m && !m.isSelf);
         let pickedMsgs = [];
@@ -10968,11 +10970,12 @@ async function main() {
         } else if (recentIn.length > 0 && !['proactive', 'timeout', 'replyCheck', 'alarm', 'ncm'].includes(tag)) {
           pickedMsgs = recentIn.slice(-1);
         }
+        const cleanTxt = (s) => (typeof sanitizeUntrustedText === 'function' ? sanitizeUntrustedText(s) : s);
         const fmtLine = (m) => {
-          const sender = sanitizeUntrustedText(String(m?.sender || '').trim());
-          const body = sanitizeUntrustedText(String(m?.text || m?.plain || '').replace(/\s+/g, ' ').trim());
+          const sender = cleanTxt(String(m?.sender || '').trim());
+          const body = cleanTxt(String(m?.text || m?.plain || '').replace(/\s+/g, ' ').trim());
           if (!body) return '';
-          const clipped = truncateText(body, 110);
+          const clipped = typeof truncateText === 'function' ? truncateText(body, 110) : (body.length > 110 ? `${body.slice(0, 110)}…` : body);
           if (!sender || sender === '系统' || sender === '私聊' || /^\[(?:拍一拍|新人入群)\]/.test(clipped)) return clipped;
           return `${sender}：${clipped}`;
         };
@@ -10980,12 +10983,12 @@ async function main() {
         if (msgLines.length > 0) {
           const extraCnt = unreadIn.length > pickedMsgs.length ? `（另有 ${unreadIn.length - pickedMsgs.length} 条未读）` : '';
           livePromptPreview = `[${tag}] ${msgLines.join('\n')}${extraCnt}`;
-        } else {
+        } else if (typeof summarizePromptForLivePreview === 'function') {
           livePromptPreview = summarizePromptForLivePreview(promptText);
         }
       }
     } else if (!opts.silent) {
-      if (!livePromptPreview) {
+      if (!livePromptPreview && typeof summarizePromptForLivePreview === 'function') {
         livePromptPreview = summarizePromptForLivePreview(promptText);
       }
       const isOwnerNow = isOwnerQqSessionKey(key);
@@ -11014,7 +11017,7 @@ async function main() {
       } else if (sharedMemBlock || closedAgentTokLine) {
         promptText = `${sharedMemBlock}${closedAgentTokLine}${promptText}`;
       }
-    } else if (!livePromptPreview) {
+    } else if (!livePromptPreview && typeof summarizePromptForLivePreview === 'function') {
       livePromptPreview = summarizePromptForLivePreview(promptText);
     }
     const finalPromptWithSlang = withSlangContext(promptText, key);
