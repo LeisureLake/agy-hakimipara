@@ -139,6 +139,8 @@
     z-index: 0;
     pointer-events: none;
     display: block;
+    content-visibility: auto;
+    contain-intrinsic-size: 100vw 100vh;
   }
   /* 当 WebGL 启用时隐藏旧静态纯 CSS 漂移圆，完全交由 GPU 极光与折射光路渲染；无 WebGL 环境自动回退 Auroraqua 渐变 */
   .bg-decor {
@@ -149,7 +151,7 @@
     background: radial-gradient(ellipse at 20% 15%, #13254c 0%, #090d1c 55%, #1d1033 100%);
   }
   html.lg-webgl-on .bg-decor {
-    opacity: 0;
+    display: none;
   }
 
   /* 隐藏的 SVG 位移贴图滤镜容器 */
@@ -255,7 +257,7 @@
   }
   html[data-has-custom-bg="1"] #lgWebglCanvas,
   html[data-has-custom-bg="1"] .bg-decor {
-    opacity: 0 !important;
+    display: none !important;
     pointer-events: none;
   }
   .workspace {

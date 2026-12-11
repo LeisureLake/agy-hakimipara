@@ -404,7 +404,15 @@ button.planned {
   background:#4d6bfe18;
   color:#3c59eb;
   font-weight:600;
-  animation:updatePillPulse 2.4s ease-in-out infinite
+}
+@media (prefers-reduced-motion: no-preference) {
+  .update-pill-btn.has-update {
+    animation:updatePillPulse 2.4s ease-in-out infinite;
+  }
+}
+html.cat-window-idle .update-pill-btn.has-update,
+html.cat-window-idle i.ov-dot.is-pulse {
+  animation-play-state:paused;
 }
 [data-theme="dark"] .update-pill-btn.has-update {
   color:#8da2ff;

@@ -11923,3 +11923,266 @@ test('v3.2 live-translate: 夹杂大量中文群聊引用与草稿的英文思�
   const bridgeSrc = fs.readFileSync(path.join(process.cwd(), 'src', 'bridge.js'), 'utf8');
   assert.match(bridgeSrc, /fetchImpl:\s*proxyAwareFetch/);
 });
+
+test('liquid-glass WebGL GPU 降载：失焦停帧、12s 空闲冻结、低频限帧、reduced-motion 单帧与隐藏背景停止空转', async () => {
+  const vm = await import('node:vm');
+  const lgSrc = fs.readFileSync(path.join(process.cwd(), 'public', 'views', 'liquid-glass.js'), 'utf8');
+
+  function runHarness({ reducedMotion = false, initialFocused = true } = {}) {
+    let nowMs = 1000;
+    let nextRafId = 1;
+    let nextTimerId = 1;
+    let focused = initialFocused;
+    let drawCalls = 0;
+    const rafQueue = new Map();
+    const timers = new Map();
+    const winListeners = new Map();
+    const docListeners = new Map();
+    const canvasListeners = new Map();
+    const mqlListeners = [];
+    const observers = [];
+
+    const addL = (map, type, fn) => {
+      if (!map.has(type)) map.set(type, []);
+      map.get(type).push(fn);
+    };
+    const emitL = (map, type, ev = {}) => {
+      for (const fn of (map.get(type) || [])) fn({ type, ...ev });
+    };
+
+    const classSet = new Set();
+    const docEl = {
+      dataset: { theme: 'light' },
+      style: { setProperty() {} },
+      classList: {
+        add: (c) => classSet.add(c),
+        remove: (c) => classSet.delete(c),
+        contains: (c) => classSet.has(c),
+        toggle: (c, force) => {
+          if (force === undefined) {
+            if (classSet.has(c)) classSet.delete(c);
+            else classSet.add(c);
+          } else if (force) {
+            classSet.add(c);
+          } else {
+            classSet.delete(c);
+          }
+        },
+      },
+    };
+
+    const gl = {
+      VERTEX_SHADER: 1, FRAGMENT_SHADER: 2, COMPILE_STATUS: 3, LINK_STATUS: 4,
+      ARRAY_BUFFER: 5, STATIC_DRAW: 6, TEXTURE_2D: 7, RGBA: 8, UNSIGNED_BYTE: 9,
+      TEXTURE_MIN_FILTER: 10, TEXTURE_MAG_FILTER: 11, LINEAR: 12,
+      TEXTURE_WRAP_S: 13, TEXTURE_WRAP_T: 14, CLAMP_TO_EDGE: 15,
+      FRAMEBUFFER: 16, COLOR_ATTACHMENT0: 17, FLOAT: 18, BLEND: 19,
+      TRIANGLES: 20, SRC_ALPHA: 21, ONE_MINUS_SRC_ALPHA: 22, TEXTURE0: 23,
+      createShader: () => ({}),
+      shaderSource() {},
+      compileShader() {},
+      getShaderParameter: () => true,
+      deleteShader() {},
+      createProgram: () => ({}),
+      attachShader() {},
+      bindAttribLocation() {},
+      linkProgram() {},
+      getProgramParameter: () => true,
+      createBuffer: () => ({}),
+      bindBuffer() {},
+      bufferData() {},
+      createTexture: () => ({}),
+      createFramebuffer: () => ({}),
+      bindTexture() {},
+      texImage2D() {},
+      texParameteri() {},
+      bindFramebuffer() {},
+      framebufferTexture2D() {},
+      getUniformLocation: () => ({}),
+      enableVertexAttribArray() {},
+      vertexAttribPointer() {},
+      disable() {},
+      enable() {},
+      blendFunc() {},
+      useProgram() {},
+      uniform1f() {},
+      uniform1i() {},
+      uniform2f() {},
+      viewport() {},
+      activeTexture() {},
+      drawArrays() { drawCalls += 1; },
+    };
+
+    const canvas = {
+      width: 0,
+      height: 0,
+      getContext: (kind) => (kind === 'webgl' ? gl : null),
+      addEventListener: (type, fn) => addL(canvasListeners, type, fn),
+    };
+
+    const mql = {
+      matches: reducedMotion,
+      addEventListener: (_t, fn) => mqlListeners.push(fn),
+    };
+
+    const doc = {
+      hidden: false,
+      documentElement: docEl,
+      body: { addEventListener() {}, appendChild() {} },
+      hasFocus: () => focused,
+      getElementById: (id) => (id === 'lgWebglCanvas' ? canvas : null),
+      querySelector: () => null,
+      querySelectorAll: () => [],
+      addEventListener: (type, fn) => addL(docListeners, type, fn),
+      createElement: () => ({ width: 0, height: 0, getContext: () => null, style: {}, classList: docEl.classList }),
+    };
+
+    const win = {
+      devicePixelRatio: 2,
+      innerWidth: 1440,
+      innerHeight: 900,
+      document: doc,
+      performance: { now: () => nowMs },
+      localStorage: { getItem: () => null, setItem() {} },
+      matchMedia: () => mql,
+      CSS: { supports: () => false },
+      getComputedStyle: () => ({ position: 'static' }),
+      addEventListener: (type, fn) => addL(winListeners, type, fn),
+      requestAnimationFrame: (cb) => {
+        const id = nextRafId++;
+        rafQueue.set(id, cb);
+        return id;
+      },
+      cancelAnimationFrame: (id) => {
+        rafQueue.delete(id);
+      },
+      setTimeout: (fn, delay) => {
+        const id = nextTimerId++;
+        timers.set(id, { fn, due: nowMs + delay });
+        return id;
+      },
+      clearTimeout: (id) => {
+        timers.delete(id);
+      },
+      MutationObserver: class {
+        constructor(cb) { this.cb = cb; this.target = null; observers.push(this); }
+        observe(target) { this.target = target; }
+        trigger() { this.cb([]); }
+      },
+    };
+
+    const ctx = vm.createContext({
+      window: win,
+      document: doc,
+      performance: win.performance,
+      localStorage: win.localStorage,
+      MutationObserver: win.MutationObserver,
+      requestAnimationFrame: win.requestAnimationFrame,
+      cancelAnimationFrame: win.cancelAnimationFrame,
+      setTimeout: win.setTimeout,
+      clearTimeout: win.clearTimeout,
+      HTMLSelectElement: { prototype: {} },
+      WeakMap,
+      Set,
+      Map,
+      Float32Array,
+      Math,
+      Number,
+      String,
+      Boolean,
+      JSON,
+      Object,
+      Array,
+    });
+
+    vm.runInContext(lgSrc, ctx);
+
+    const stepRaf = (deltaMs) => {
+      nowMs += deltaMs;
+      const batch = [...rafQueue.entries()];
+      rafQueue.clear();
+      for (const [, cb] of batch) cb(nowMs);
+    };
+    const advanceTimers = (deltaMs) => {
+      nowMs += deltaMs;
+      for (const [id, t] of [...timers.entries()]) {
+        if (t.due <= nowMs) {
+          timers.delete(id);
+          t.fn();
+        }
+      }
+    };
+
+    return {
+      canvas,
+      doc,
+      docEl,
+      classSet,
+      rafQueue,
+      getDrawCalls: () => drawCalls,
+      resetDraws: () => { drawCalls = 0; },
+      setFocused: (v) => { focused = v; },
+      emitWin: (type, ev) => emitL(winListeners, type, ev),
+      emitDoc: (type, ev) => emitL(docListeners, type, ev),
+      emitCanvas: (type, ev) => emitL(canvasListeners, type, ev),
+      triggerObservers: () => observers.filter((o) => o.target === docEl).forEach((o) => o.trigger()),
+      stepRaf,
+      advanceTimers,
+    };
+  }
+
+  const h = runHarness({ reducedMotion: false, initialFocused: true });
+  assert.equal(h.canvas.width, 1440);
+  assert.equal(h.canvas.height, 900);
+  assert.ok(h.getDrawCalls() > 0, '首帧静态极光应已绘制');
+  assert.equal(h.rafQueue.size, 1, '聚焦且活跃时应排队渲染下一帧');
+
+  h.resetDraws();
+  h.stepRaf(16);
+  assert.equal(h.getDrawCalls(), 0, '16ms 内应命中限帧跳过重绘');
+  h.stepRaf(30);
+  assert.ok(h.getDrawCalls() > 0, '累计超过 42ms 后应绘制一帧');
+
+  h.setFocused(false);
+  h.emitWin('blur');
+  assert.equal(h.rafQueue.size, 0, '窗口失焦必须取消 rAF');
+  assert.equal(h.classSet.has('cat-window-idle'), true);
+  h.emitWin('pointermove');
+  assert.equal(h.rafQueue.size, 0, '失焦窗口上划过鼠标不得误唤醒 WebGL');
+
+  h.setFocused(true);
+  h.emitWin('focus');
+  assert.equal(h.rafQueue.size, 1, '窗口重新聚焦后应恢复 rAF');
+  assert.equal(h.classSet.has('cat-window-idle'), false);
+
+  h.advanceTimers(12500);
+  assert.equal(h.rafQueue.size, 0, '12s 空闲后必须冻结 rAF 停止 GPU 绘制');
+  assert.equal(h.classSet.has('cat-window-idle'), true);
+  h.emitWin('pointermove');
+  assert.equal(h.rafQueue.size, 1, '用户活动应唤醒 rAF');
+
+  h.docEl.dataset.hasCustomBg = '1';
+  h.triggerObservers();
+  assert.equal(h.rafQueue.size, 0, '自定义背景启用时必须停掉 WebGL 循环');
+  delete h.docEl.dataset.hasCustomBg;
+  h.triggerObservers();
+  assert.equal(h.rafQueue.size, 1);
+
+  h.emitCanvas('contentvisibilityautostatechange', { skipped: true });
+  assert.equal(h.rafQueue.size, 0, 'content-visibility 跳过渲染时必须停帧');
+  h.emitCanvas('contentvisibilityautostatechange', { skipped: false });
+  assert.equal(h.rafQueue.size, 1);
+
+  const hReduced = runHarness({ reducedMotion: true, initialFocused: true });
+  assert.ok(hReduced.getDrawCalls() > 0, 'reduced-motion 下仍应绘制首帧静态极光');
+  assert.equal(hReduced.rafQueue.size, 0, 'reduced-motion 下不得启动持续 rAF 循环');
+
+  const lgCss = fs.readFileSync(path.join(process.cwd(), 'public', 'styles', 'liquid-glass.css'), 'utf8');
+  const compCss = fs.readFileSync(path.join(process.cwd(), 'public', 'styles', 'components.css'), 'utf8');
+  const baseCss = fs.readFileSync(path.join(process.cwd(), 'public', 'styles', 'base.css'), 'utf8');
+  assert.match(lgCss, /html\.lg-webgl-on\s+\.bg-decor\s*\{\s*display:\s*none;/);
+  assert.match(lgCss, /#lgWebglCanvas\s*\{[\s\S]*?content-visibility:\s*auto;/);
+  assert.match(compCss, /@media\s*\(prefers-reduced-motion:\s*no-preference\)[\s\S]*?decorDriftA/);
+  assert.match(compCss, /html\.cat-window-idle\s+\.bg-decor::before[\s\S]*?animation-play-state:\s*paused/);
+  assert.match(baseCss, /@media\s*\(prefers-reduced-motion:\s*no-preference\)[\s\S]*?updatePillPulse/);
+});

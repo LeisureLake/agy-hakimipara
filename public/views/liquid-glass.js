@@ -1,6 +1,7 @@
 // ================= True Optical Liquid Glass Engine (WebGL Snell + BK7 Dispersion + SVG SDF Displacement + Jelly Spring) =================
 (function initTrueLiquidGlassEngine() {
-  var reducedMotion = window.matchMedia && window.matchMedia('(prefers-reduced-motion: reduce)').matches;
+  var reducedMotionQuery = window.matchMedia ? window.matchMedia('(prefers-reduced-motion: reduce)') : null;
+  var reducedMotion = Boolean(reducedMotionQuery && reducedMotionQuery.matches);
   function isGoogleDarkTheme() {
     var v = document.documentElement.dataset.themeVariant;
     return typeof v === 'string' && v.startsWith('google-');
@@ -727,7 +728,7 @@
   var fboW = 0, fboH = 0, cssW = 0, cssH = 0, dpr = 1;
 
   function syncCanvasSize() {
-    dpr = Math.min(window.devicePixelRatio || 1, 1.75);
+    dpr = Math.min(window.devicePixelRatio || 1, 1.0);
     var nw = Math.max(1, window.innerWidth);
     var nh = Math.max(1, window.innerHeight);
     var pw = Math.round(nw * dpr);
@@ -746,7 +747,6 @@
     gl.bindFramebuffer(gl.FRAMEBUFFER, null);
   }
   syncCanvasSize();
-  window.addEventListener('resize', syncCanvasSize, { passive: true });
 
   var uBgTime = gl.getUniformLocation(progBg, 'uTime');
   var uBgDark = gl.getUniformLocation(progBg, 'uDark');
@@ -767,6 +767,41 @@
   var startT = performance.now();
   var lastGlDraw = 0;
   var glRaf = 0;
+  var glIdleTimer = 0;
+  var glIdlePaused = false;
+  var glCanvasSkipped = false;
+  var windowFocused = typeof document.hasFocus === 'function' ? document.hasFocus() : true;
+  var hasRenderedStaticFrame = false;
+  var GL_FRAME_INTERVAL_MS = 42;
+  var GL_IDLE_FREEZE_MS = 12000;
+
+  function shouldSkipWebgl() {
+    return document.documentElement.dataset.hasCustomBg === '1' || glCanvasSkipped;
+  }
+  function shouldHoldStaticFrame() {
+    return reducedMotion || !windowFocused || glIdlePaused;
+  }
+  function setWindowIdleClass(idle) {
+    document.documentElement.classList.toggle('cat-window-idle', Boolean(idle));
+  }
+  function stopWebglLoop() {
+    if (glRaf) {
+      cancelAnimationFrame(glRaf);
+      glRaf = 0;
+    }
+    if (glIdleTimer) {
+      clearTimeout(glIdleTimer);
+      glIdleTimer = 0;
+    }
+  }
+  function scheduleIdleFreeze() {
+    if (glIdleTimer) clearTimeout(glIdleTimer);
+    glIdleTimer = setTimeout(function () {
+      glIdleTimer = 0;
+      glIdlePaused = true;
+      syncEngineWithThemeVariant();
+    }, GL_IDLE_FREEZE_MS);
+  }
 
   function drawWebglFrame(now) {
     lastGlDraw = now;
@@ -794,7 +829,6 @@
     gl.viewport(0, 0, fboW, fboH);
     gl.drawArrays(gl.TRIANGLES, 0, 6);
 
-    // Pass 2: 采集关键导航与指标透镜面板（最多 8 块，严格守住 60fps 预算），逐块执行 Snell 折射 + BK7 色散绘制
     gl.enable(gl.BLEND);
     gl.blendFunc(gl.SRC_ALPHA, gl.ONE_MINUS_SRC_ALPHA);
     gl.useProgram(progLens);
@@ -830,40 +864,112 @@
       gl.uniform1f(uLnMag, item.mag);
       gl.drawArrays(gl.TRIANGLES, 0, 6);
     }
+    hasRenderedStaticFrame = true;
   }
   function renderFrame(now) {
     if (isGoogleDarkTheme() || document.hidden) {
       glRaf = 0;
       return;
     }
+    if (shouldSkipWebgl() || shouldHoldStaticFrame()) {
+      glRaf = 0;
+      return;
+    }
     glRaf = requestAnimationFrame(renderFrame);
-    if (now - lastGlDraw < 7.5) return;
+    if (now - lastGlDraw < GL_FRAME_INTERVAL_MS) return;
     drawWebglFrame(now);
   }
   window.__lgRenderNow = function () {
     if (isGoogleDarkTheme() || document.hidden) return;
+    if (shouldSkipWebgl()) return;
     drawWebglFrame(performance.now());
   };
-  function syncEngineWithThemeVariant() {
+  function syncEngineWithThemeVariant(optsArg) {
+    var forceStaticRedraw = Boolean(optsArg && optsArg.redrawOnce);
     if (isMagneticDisabled()) {
       resetAllSprings();
     }
     if (isGoogleDarkTheme() || document.hidden) {
       clearLitHighlights();
-      if (glRaf) {
-        cancelAnimationFrame(glRaf);
-        glRaf = 0;
+      setWindowIdleClass(true);
+      stopWebglLoop();
+      return;
+    }
+    if (shouldSkipWebgl()) {
+      stopWebglLoop();
+      return;
+    }
+    if (shouldHoldStaticFrame()) {
+      setWindowIdleClass(true);
+      stopWebglLoop();
+      if (!hasRenderedStaticFrame || forceStaticRedraw) {
+        drawWebglFrame(performance.now());
       }
-    } else if (!glRaf) {
+      return;
+    }
+    setWindowIdleClass(false);
+    if (forceStaticRedraw) {
+      drawWebglFrame(performance.now());
+    }
+    scheduleIdleFreeze();
+    if (!glRaf) {
       glRaf = requestAnimationFrame(renderFrame);
     }
   }
-  syncEngineWithThemeVariant();
-  document.addEventListener('visibilitychange', syncEngineWithThemeVariant);
+  var lastWakeAt = 0;
+  function wakeFromUserActivity(ev) {
+    if (ev && (ev.type === 'pointermove' || ev.type === 'wheel')) {
+      if (!windowFocused || (typeof document.hasFocus === 'function' && !document.hasFocus())) return;
+    }
+    var now = performance.now();
+    if (now - lastWakeAt < 250) return;
+    lastWakeAt = now;
+    if (typeof document.hasFocus !== 'function' || document.hasFocus()) {
+      windowFocused = true;
+    }
+    glIdlePaused = false;
+    syncEngineWithThemeVariant();
+  }
+  syncEngineWithThemeVariant({ redrawOnce: true });
+  document.addEventListener('visibilitychange', function () {
+    if (!document.hidden && (typeof document.hasFocus !== 'function' || document.hasFocus())) {
+      windowFocused = true;
+      glIdlePaused = false;
+    }
+    syncEngineWithThemeVariant();
+  });
+  window.addEventListener('focus', function () {
+    windowFocused = true;
+    glIdlePaused = false;
+    syncEngineWithThemeVariant();
+  });
+  window.addEventListener('blur', function () {
+    windowFocused = false;
+    syncEngineWithThemeVariant();
+  });
+  window.addEventListener('resize', function () {
+    syncEngineWithThemeVariant({ redrawOnce: true });
+  }, { passive: true });
+  canvas.addEventListener('contentvisibilityautostatechange', function (ev) {
+    glCanvasSkipped = Boolean(ev && ev.skipped);
+    syncEngineWithThemeVariant();
+  });
+  ['pointerdown', 'pointermove', 'wheel', 'keydown'].forEach(function (evName) {
+    window.addEventListener(evName, wakeFromUserActivity, { passive: true });
+  });
+  if (reducedMotionQuery && typeof reducedMotionQuery.addEventListener === 'function') {
+    reducedMotionQuery.addEventListener('change', function (ev) {
+      reducedMotion = Boolean(ev.matches);
+      document.documentElement.classList.toggle('spring-reduced-motion', reducedMotion);
+      syncEngineWithThemeVariant({ redrawOnce: true });
+    });
+  }
   if (typeof MutationObserver === 'function') {
-    new MutationObserver(syncEngineWithThemeVariant).observe(document.documentElement, {
+    new MutationObserver(function () {
+      syncEngineWithThemeVariant({ redrawOnce: true });
+    }).observe(document.documentElement, {
       attributes: true,
-      attributeFilter: ['data-theme-variant', 'data-no-magnetic'],
+      attributeFilter: ['data-theme', 'data-theme-variant', 'data-no-magnetic', 'data-has-custom-bg'],
     });
   }
 })();
