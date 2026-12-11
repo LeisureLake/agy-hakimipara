@@ -429,6 +429,13 @@ test('Batch3-3: createMuxAndNoticeRuntime + createRuntimeMetrics 长单句无 ||
     const partialXml = '<cat-reply seq="88" reply="88099">外面风超大真的挺冷的！我刚把窗户关紧窝在毯子里烤火';
     const fullXml = `${partialXml}呢，你出门一定记得围围巾呀</cat-reply>`;
 
+    const waitForCond = async (pred, timeoutMs = 1500) => {
+      const deadline = Date.now() + timeoutMs;
+      while (!pred() && Date.now() < deadline) {
+        await sleep(12);
+      }
+    };
+
     emitEv('sess-b3-sentence', 'turn/start', { turn: 1 });
     await sleep(30);
     // 第 1 段流式增量：无 ||，但首句以「！」完整收束且后半句已有 >=6 字
@@ -438,7 +445,7 @@ test('Batch3-3: createMuxAndNoticeRuntime + createRuntimeMetrics 长单句无 ||
       delta: partialXml,
       fullText: partialXml,
     });
-    await sleep(55);
+    await waitForCond(() => sentBatches.length >= 1);
 
     assert.equal(sentBatches.length, 1, '无需等待 || 或 </cat-reply>，长单句首句标点收束后应立即流式抢发');
     assert.deepEqual(sentBatches[0].bubbles, ['外面风超大真的挺冷的！']);
@@ -467,7 +474,7 @@ test('Batch3-3: createMuxAndNoticeRuntime + createRuntimeMetrics 长单句无 ||
       },
       reason: { kind: 'completed' },
     });
-    await sleep(60);
+    await waitForCond(() => sentBatches.length >= 2 && acknowledgedSeq === 88);
 
     assert.equal(sentBatches.length, 2, 'turn/end 时应自动补发剩余后半句');
     assert.deepEqual(sentBatches[1].bubbles, ['我刚把窗户关紧窝在毯子里烤火呢，你出门一定记得围围巾呀']);
