@@ -574,11 +574,14 @@ test('Step 3: SQLite user_version=2 自动热备份、无损 CJK 二元 FTS5 超
       mem.close();
     }
 
-    // 6. 验证 CI 工作流双版本矩阵
+    // 6. 验证 CI 工作流跨平台测试与隐私扫描门禁（兼容单版本 '22.x' 与 22.x/24.x 矩阵配置）
     const ciYml = fs.readFileSync(path.join(process.cwd(), '.github', 'workflows', 'ci.yml'), 'utf8');
-    assert.ok(ciYml.includes("node-version: ['22.x', '24.x']"));
-    assert.ok(ciYml.includes('node-version: ${{ matrix.node-version }}'));
+    assert.match(ciYml, /ubuntu-latest/);
+    assert.match(ciYml, /windows-latest/);
+    assert.match(ciYml, /node-version:\s*(?:'22\.x'|\['22\.x',\s*'24\.x'\])/);
+    assert.match(ciYml, /npm test/);
+    assert.match(ciYml, /npm run privacy-scan:history/);
   } finally {
-    await fs.promises.rm(tmpState, { recursive: true, force: true });
+    await fs.promises.rm(tmpState, { recursive: true, force: true, maxRetries: 5, retryDelay: 50 });
   }
 });

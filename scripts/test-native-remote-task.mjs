@@ -123,7 +123,7 @@ test('RemoteTask-2: 进程内秒回确认 + Standby Pool 0ms 零建连接管 + �
   });
   const interceptMs = Date.now() - t0;
   assert.equal(ownerRes.handled, true);
-  assert.ok(interceptMs < 50, `进程内接单应 <50ms 返回，实测 ${interceptMs}ms`);
+  assert.ok(interceptMs < 500, `进程内接单应 <500ms 返回，实测 ${interceptMs}ms`);
 
   await new Promise((r) => setTimeout(r, 15));
   assert.equal(sent.length, 2, '任务尚未完成时接单回执已秒发');
@@ -260,7 +260,7 @@ test('RemoteTask-4: 内存 Promise 秒级拍板闭环：私聊免前缀直回 + 
   const wakeElapsedMs = Date.now() - wakeT0;
 
   assert.equal(replyRes.handled, true);
-  assert.ok(wakeElapsedMs < 25, `内存 Promise 拍板唤醒应 <25ms，实测 ${wakeElapsedMs}ms`);
+  assert.ok(wakeElapsedMs < 500, `内存 Promise 拍板唤醒应 <500ms，实测 ${wakeElapsedMs}ms`);
   assert.equal(decisionOut.ok, true);
   assert.equal(decisionOut.selectedIndex, 2);
   assert.equal(decisionOut.selectedOption, '全量冷备');

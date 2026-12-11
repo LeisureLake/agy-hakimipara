@@ -495,5 +495,5 @@ try {
 
   console.log('✅ test-bug-audit-fixes: 7 项深度审计与语音默认归零回归断言全部通过');
 } finally {
-  fs.rmSync(tmpRoot, { recursive: true, force: true });
+  try { fs.rmSync(tmpRoot, { recursive: true, force: true, maxRetries: 5, retryDelay: 50 }); } catch {}
 }
