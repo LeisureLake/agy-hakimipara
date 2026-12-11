@@ -2273,7 +2273,8 @@ function setV2MainTab(targetTab) {
 }
 
 /**
- * 通用液态玻璃分段滑块：弹簧物理驱动水滴透镜 thumb，支持点选跳档与按住拖拽。
+ * 通用液态玻璃分段滑块（Kyant0 LiquidBottomTabs 物理模型）：
+ * 二阶弹簧驱动水滴透镜 thumb，支持连续 pressProgress 按压鼓起、动量速度倾斜与指数橡皮筋边界阻尼。
  * @param {HTMLElement} track 分段容器
  * @param {{ itemSelector: string, activeClass: string, onPick: (item: HTMLElement) => void }} opts
  */
@@ -2284,48 +2285,106 @@ function mountLiquidSegmented(track, { itemSelector, activeClass, onPick }) {
   thumb.setAttribute('aria-hidden', 'true');
   track.prepend(thumb);
 
-  const st = { x: 0, y: 0, w: 0, h: 0, tx: 0, ty: 0, tw: 0, th: 0, vx: 0, vy: 0, vw: 0, vh: 0, raf: 0, lastT: 0, dragging: false, ready: false };
-  const reduced = () => Boolean(typeof __reducedMotionQuery !== 'undefined' && __reducedMotionQuery && __reducedMotionQuery.matches);
+  const MAX_OVER_PX = 9.5;
+  const OVER_TAU_PX = 38.0;
+  const st = {
+    x: 0, y: 0, w: 0, h: 0,
+    tx: 0, ty: 0, tw: 0, th: 0,
+    vx: 0, vy: 0, vw: 0, vh: 0,
+    pressP: 0, vPress: 0,
+    skew: 0, vSkew: 0,
+    overRatio: 0,
+    raf: 0, lastT: 0,
+    pressed: false, dragging: false, ready: false,
+  };
+  const isBypassed = () => {
+    if (Boolean(typeof __reducedMotionQuery !== 'undefined' && __reducedMotionQuery && __reducedMotionQuery.matches)) return true;
+    const root = document.documentElement;
+    if (!root) return false;
+    if (root.classList?.contains('spring-reduced-motion')) return true;
+    const variant = root.dataset ? root.dataset.themeVariant : root.getAttribute?.('data-theme-variant');
+    return typeof variant === 'string' && variant.startsWith('google-');
+  };
+  const isNoMag = () => {
+    const root = document.documentElement;
+    return Boolean(root && ((root.dataset && root.dataset.noMagnetic === '1') || root.getAttribute?.('data-no-magnetic') === '1'));
+  };
   const items = () => Array.from(track.querySelectorAll(itemSelector));
 
-  const paint = (sx, sy) => {
+  const paint = (sx, sy, liftY = 0, skewDeg = 0) => {
     thumb.style.width = `${Math.max(20, st.w).toFixed(2)}px`;
     thumb.style.height = `${Math.max(20, st.h).toFixed(2)}px`;
-    thumb.style.transform = `translate3d(${st.x.toFixed(2)}px, ${st.y.toFixed(2)}px, 0) scale(${sx.toFixed(4)}, ${sy.toFixed(4)})`;
+    if (Math.abs(skewDeg) < 0.01 && Math.abs(liftY) < 0.01 && Math.abs(sx - 1) < 0.0005 && Math.abs(sy - 1) < 0.0005) {
+      thumb.style.transform = `translate3d(${st.x.toFixed(2)}px, ${st.y.toFixed(2)}px, 0) scale(1, 1)`;
+    } else {
+      thumb.style.transform = `translate3d(${st.x.toFixed(2)}px, ${(st.y + liftY).toFixed(2)}px, 0) scale(${sx.toFixed(4)}, ${sy.toFixed(4)}) skewX(${skewDeg.toFixed(2)}deg)`;
+    }
   };
   const snap = () => {
     st.x = st.tx; st.y = st.ty; st.w = st.tw; st.h = st.th;
     st.vx = 0; st.vy = 0; st.vw = 0; st.vh = 0;
-    paint(1, 1);
+    st.pressP = 0; st.vPress = 0; st.skew = 0; st.vSkew = 0; st.overRatio = 0;
+    track.style?.setProperty?.('--seg-press-p', '0');
+    paint(1, 1, 0, 0);
   };
 
   const step = (now) => {
     if (track.offsetParent === null) { st.raf = 0; return; }
+    if (isBypassed()) { snap(); st.raf = 0; return; }
     const dt = Math.min(0.032, Math.max(0.001, (now - st.lastT) / 1000 || 0.016));
     st.lastT = now;
     const sub = dt * 0.5;
     const k = st.dragging ? 780 : 395;
     const c = st.dragging ? 42 : 22.8;
+    const tPress = (st.pressed || st.dragging) ? 1 : 0;
+    const noMag = isNoMag();
     for (let i = 0; i < 2; i += 1) {
       st.vx += (-k * (st.x - st.tx) - c * st.vx) * sub; st.x += st.vx * sub;
       st.vy += (-k * (st.y - st.ty) - c * st.vy) * sub; st.y += st.vy * sub;
       st.vw += (-k * (st.w - st.tw) - c * st.vw) * sub; st.w += st.vw * sub;
       st.vh += (-k * (st.h - st.th) - c * st.vh) * sub; st.h += st.vh * sub;
+      st.vPress += (-360 * (st.pressP - tPress) - 23.5 * st.vPress) * sub; st.pressP += st.vPress * sub;
+      const tSkew = noMag ? 0 : Math.max(-9.5, Math.min(9.5, -st.vx * 0.0062 - st.overRatio * 4.2));
+      st.vSkew += (-340 * (st.skew - tSkew) - 21 * st.vSkew) * sub; st.skew += st.vSkew * sub;
     }
-    // 速度耦合的水滴拉伸：飞行时横向拉长、纵向收窄，按住拖拽时整体微微鼓起
     const spX = Math.abs(st.vx);
     const spY = Math.abs(st.vy);
-    const boost = st.dragging ? 1.045 : 1;
-    const sx = (1 + Math.min(0.115, spX * 0.000105) - Math.min(0.045, spY * 0.000075)) * boost;
-    const sy = (1 - Math.min(0.068, spX * 0.000065) + Math.min(0.085, spY * 0.00009)) * boost;
-    paint(sx, sy);
-    const settled = !st.dragging
-      && Math.abs(st.x - st.tx) < 0.08 && Math.abs(st.y - st.ty) < 0.08
+    const pClamped = Math.max(0, Math.min(1.12, st.pressP));
+    const absOver = Math.min(1, Math.abs(st.overRatio));
+    const pressSx = 1 + 0.048 * pClamped + absOver * 0.066;
+    const pressSy = 1 + 0.070 * pClamped - absOver * 0.052;
+    const velSx = noMag ? 1 : (1 + Math.min(0.125, spX * 0.000112) - Math.min(0.045, spY * 0.000075));
+    const velSy = noMag ? 1 : (1 - Math.min(0.074, spX * 0.000070) + Math.min(0.085, spY * 0.000090));
+    const sx = Math.max(0.82, Math.min(1.36, velSx * pressSx));
+    const sy = Math.max(0.80, Math.min(1.30, velSy * pressSy));
+    const liftY = -1.15 * pClamped;
+    const skewDeg = Math.max(-12, Math.min(12, st.skew));
+    track.style?.setProperty?.('--seg-press-p', pClamped.toFixed(3));
+    paint(sx, sy, liftY, skewDeg);
+
+    const targetSkewNow = noMag ? 0 : Math.max(-9.5, Math.min(9.5, -st.vx * 0.0062 - st.overRatio * 4.2));
+    const settled = Math.abs(st.x - st.tx) < 0.08 && Math.abs(st.y - st.ty) < 0.08
       && Math.abs(st.w - st.tw) < 0.08 && Math.abs(st.h - st.th) < 0.08
-      && spX < 0.8 && spY < 0.8;
-    if (settled) { snap(); st.raf = 0; } else { st.raf = requestAnimationFrame(step); }
+      && spX < 0.8 && spY < 0.8
+      && Math.abs(st.pressP - tPress) < 0.003 && Math.abs(st.vPress) < 0.02
+      && Math.abs(st.skew - targetSkewNow) < 0.05 && Math.abs(st.vSkew) < 0.15;
+    if (settled) {
+      if (tPress === 0 && Math.abs(targetSkewNow) < 0.01) {
+        snap();
+      } else {
+        st.x = st.tx; st.y = st.ty; st.w = st.tw; st.h = st.th;
+        st.vx = 0; st.vy = 0; st.vw = 0; st.vh = 0;
+        st.pressP = tPress; st.vPress = 0;
+        st.skew = targetSkewNow; st.vSkew = 0;
+        track.style?.setProperty?.('--seg-press-p', tPress.toFixed(3));
+      }
+      st.raf = 0;
+    } else {
+      st.raf = requestAnimationFrame(step);
+    }
   };
   const wake = () => {
+    if (isBypassed()) return;
     if (!st.raf) { st.lastT = performance.now(); st.raf = requestAnimationFrame(step); }
   };
 
@@ -2333,7 +2392,7 @@ function mountLiquidSegmented(track, { itemSelector, activeClass, onPick }) {
     const active = items().find((el) => el.classList.contains(activeClass));
     if (!active || track.offsetParent === null || active.offsetWidth === 0) return;
     st.tx = active.offsetLeft; st.ty = active.offsetTop; st.tw = active.offsetWidth; st.th = active.offsetHeight;
-    if (immediate || !st.ready || reduced()) {
+    if (immediate || !st.ready || isBypassed()) {
       st.ready = true;
       track.classList.add('has-lg-thumb');
       snap();
@@ -2353,17 +2412,28 @@ function mountLiquidSegmented(track, { itemSelector, activeClass, onPick }) {
 
   track.addEventListener('pointerdown', (ev) => {
     if (ev.button !== 0 || !st.ready) return;
-    const list = items();
+    const list = items().filter((el) => !el.disabled);
     if (!list.length) return;
+    const clickedItem = ev.target?.closest?.(itemSelector);
+    if (clickedItem && clickedItem.disabled) return;
     const startX = ev.clientX;
     const startY = ev.clientY;
     let moved = false;
     let nearest = null;
 
+    if (!isBypassed()) {
+      st.pressed = true;
+      st.overRatio = 0;
+      track.classList.add('is-pressing');
+      wake();
+    }
+
     const follow = (clientX, clientY) => {
       const r = track.getBoundingClientRect();
-      const relX = clientX - r.left;
-      const relY = clientY - r.top;
+      const scaleX = track.offsetWidth > 0 ? r.width / track.offsetWidth : 1;
+      const scaleY = track.offsetHeight > 0 ? r.height / track.offsetHeight : 1;
+      const relX = (clientX - r.left) / (scaleX || 1);
+      const relY = (clientY - r.top) / (scaleY || 1);
       let rowTop = list[0].offsetTop;
       let bestDy = Infinity;
       for (const it of list) {
@@ -2384,13 +2454,24 @@ function mountLiquidSegmented(track, { itemSelector, activeClass, onPick }) {
       const rawLeft = relX - w / 2;
       const maxLeft = Math.max(minL, maxR - w);
       let left = rawLeft;
-      if (rawLeft < minL) left = minL - (minL - rawLeft) * 0.2;
-      else if (rawLeft > maxLeft) left = maxLeft + (rawLeft - maxLeft) * 0.2;
+      if (rawLeft < minL) {
+        const excess = minL - rawLeft;
+        const over = -MAX_OVER_PX * (1 - Math.exp(-excess / OVER_TAU_PX));
+        left = minL + over;
+        st.overRatio = over / MAX_OVER_PX;
+      } else if (rawLeft > maxLeft) {
+        const excess = rawLeft - maxLeft;
+        const over = MAX_OVER_PX * (1 - Math.exp(-excess / OVER_TAU_PX));
+        left = maxLeft + over;
+        st.overRatio = over / MAX_OVER_PX;
+      } else {
+        st.overRatio = 0;
+      }
       st.tx = left;
       st.ty = nearest.offsetTop;
       st.tw = w;
       st.th = nearest.offsetHeight;
-      wake();
+      if (isBypassed()) snap(); else wake();
     };
     const onMove = (mv) => {
       if (!moved && Math.hypot(mv.clientX - startX, mv.clientY - startY) > 4) {
@@ -2405,7 +2486,13 @@ function mountLiquidSegmented(track, { itemSelector, activeClass, onPick }) {
       window.removeEventListener('pointermove', onMove);
       window.removeEventListener('pointerup', onUp);
       window.removeEventListener('pointercancel', onUp);
-      if (!moved) return;
+      st.pressed = false;
+      st.overRatio = 0;
+      track.classList.remove('is-pressing');
+      if (!moved) {
+        if (!isBypassed()) wake();
+        return;
+      }
       st.dragging = false;
       track.classList.remove('is-dragging');
       suppressClick = true;
@@ -2439,7 +2526,7 @@ function mountLiquidSegmented(track, { itemSelector, activeClass, onPick }) {
     sync();
   });
 
-  track.__lgSeg = { sync };
+  track.__lgSeg = { sync, _state: st };
   return track.__lgSeg;
 }
 

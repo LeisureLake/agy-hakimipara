@@ -428,15 +428,31 @@ function renderModelStudioUI({ reason = 'init' } = {}) {
   }
 }
 
-// ── Apple iOS 26 液态玻璃水滴滑块物理引擎（2D 二阶胡克弹簧 + 速度耦合水滴拉长 + 无级拖拽吸附）──
+// ── Apple iOS 26 / Kyant0 液态玻璃水滴滑块物理引擎（2D 二阶胡克弹簧 + pressProgress 鼓起浮升 + 速度耦合拉伸倾斜 + 指数橡皮筋边界阻尼）──
 const __lgSlider = {
   ready: false,
   raf: 0,
   lastT: 0,
+  pressed: false,
   dragging: false,
+  pressP: 0, vPress: 0,
+  skew: 0, vSkew: 0,
+  overRatio: 0,
   x: 0, y: 0, w: 0, h: 0,
   vx: 0, vy: 0, vw: 0, vh: 0,
   tx: 0, ty: 0, tw: 0, th: 0,
+  isBypassed() {
+    const root = document.documentElement;
+    if (Boolean(__reducedMotionQuery && __reducedMotionQuery.matches)) return true;
+    if (!root) return false;
+    if (root.classList?.contains('spring-reduced-motion')) return true;
+    const variant = root.dataset ? root.dataset.themeVariant : root.getAttribute?.('data-theme-variant');
+    return typeof variant === 'string' && variant.startsWith('google-');
+  },
+  isNoMagnetic() {
+    const root = document.documentElement;
+    return Boolean(root && ((root.dataset && root.dataset.noMagnetic === '1') || root.getAttribute?.('data-no-magnetic') === '1'));
+  },
 };
 
 function stepLiquidEffortThumb(now) {
@@ -446,14 +462,28 @@ function stepLiquidEffortThumb(now) {
     __lgSlider.raf = 0;
     return;
   }
+  if (__lgSlider.isBypassed()) {
+    __lgSlider.x = __lgSlider.tx; __lgSlider.y = __lgSlider.ty;
+    __lgSlider.w = __lgSlider.tw; __lgSlider.h = __lgSlider.th;
+    __lgSlider.vx = 0; __lgSlider.vy = 0; __lgSlider.vw = 0; __lgSlider.vh = 0;
+    __lgSlider.pressP = 0; __lgSlider.vPress = 0; __lgSlider.skew = 0; __lgSlider.vSkew = 0; __lgSlider.overRatio = 0;
+    track.style?.setProperty?.('--seg-press-p', '0');
+    thumb.style.width = `${Math.max(20, __lgSlider.w).toFixed(2)}px`;
+    thumb.style.height = `${Math.max(20, __lgSlider.h).toFixed(2)}px`;
+    thumb.style.transform = `translate3d(${__lgSlider.x.toFixed(2)}px, ${__lgSlider.y.toFixed(2)}px, 0) scale(1, 1)`;
+    __lgSlider.raf = 0;
+    return;
+  }
 
   const rawDt = (now - __lgSlider.lastT) / 1000;
   __lgSlider.lastT = now;
   const dt = Math.min(0.032, Math.max(0.001, rawDt || 0.016));
   const subDt = dt * 0.5;
-  // 拖拽紧跟指针时采用高刚度跟手参数；松手/点选跳档时采用 iOS 经典柔韧过冲弹簧参数
+  // 拖拽紧跟指针时采用高刚度跟手参数；松手/点选跳档时采用柔韧过冲弹簧参数
   const k = __lgSlider.dragging ? 780 : 395;
   const c = __lgSlider.dragging ? 42 : 22.8;
+  const tPress = (__lgSlider.pressed || __lgSlider.dragging) ? 1 : 0;
+  const noMag = __lgSlider.isNoMagnetic();
 
   for (let s = 0; s < 2; s += 1) {
     __lgSlider.vx += (-k * (__lgSlider.x - __lgSlider.tx) - c * __lgSlider.vx) * subDt;
@@ -464,27 +494,44 @@ function stepLiquidEffortThumb(now) {
     __lgSlider.w += __lgSlider.vw * subDt;
     __lgSlider.vh += (-k * (__lgSlider.h - __lgSlider.th) - c * __lgSlider.vh) * subDt;
     __lgSlider.h += __lgSlider.vh * subDt;
+    __lgSlider.vPress += (-360 * (__lgSlider.pressP - tPress) - 23.5 * __lgSlider.vPress) * subDt;
+    __lgSlider.pressP += __lgSlider.vPress * subDt;
+    const tSkew = noMag ? 0 : Math.max(-9.5, Math.min(9.5, -__lgSlider.vx * 0.0062 - __lgSlider.overRatio * 4.2));
+    __lgSlider.vSkew += (-340 * (__lgSlider.skew - tSkew) - 21 * __lgSlider.vSkew) * subDt;
+    __lgSlider.skew += __lgSlider.vSkew * subDt;
   }
 
-  // 速度耦合液态水滴拉伸形变（飞驰途中横向拉丝、纵向微收，拖拽按住时凸透镜浮起膨胀 4.5%）
+  // 连续 pressProgress 鼓起浮升 + 速度耦合体积守恒拉伸 + 越界张力形变 + 动量倾斜
   const speedX = Math.abs(__lgSlider.vx);
   const speedY = Math.abs(__lgSlider.vy);
-  const dragBoost = __lgSlider.dragging ? 1.045 : 1.0;
-  const sx = (1 + Math.min(0.115, speedX * 0.000105) - Math.min(0.045, speedY * 0.000075)) * dragBoost;
-  const sy = (1 - Math.min(0.068, speedX * 0.000065) + Math.min(0.085, speedY * 0.000090)) * dragBoost;
+  const pClamped = Math.max(0, Math.min(1.12, __lgSlider.pressP));
+  const absOver = Math.min(1, Math.abs(__lgSlider.overRatio));
+  const pressSx = 1 + 0.048 * pClamped + absOver * 0.066;
+  const pressSy = 1 + 0.070 * pClamped - absOver * 0.052;
+  const velSx = noMag ? 1 : (1 + Math.min(0.125, speedX * 0.000112) - Math.min(0.045, speedY * 0.000075));
+  const velSy = noMag ? 1 : (1 - Math.min(0.074, speedX * 0.000070) + Math.min(0.085, speedY * 0.000090));
+  const sx = Math.max(0.82, Math.min(1.36, velSx * pressSx));
+  const sy = Math.max(0.80, Math.min(1.30, velSy * pressSy));
+  const liftY = -1.15 * pClamped;
+  const skewDeg = Math.max(-12, Math.min(12, __lgSlider.skew));
 
+  track.style?.setProperty?.('--seg-press-p', pClamped.toFixed(3));
   thumb.style.width = `${Math.max(20, __lgSlider.w).toFixed(2)}px`;
   thumb.style.height = `${Math.max(20, __lgSlider.h).toFixed(2)}px`;
-  thumb.style.transform = `translate3d(${__lgSlider.x.toFixed(2)}px, ${__lgSlider.y.toFixed(2)}px, 0) scale(${sx.toFixed(4)}, ${sy.toFixed(4)})`;
+  thumb.style.transform = `translate3d(${__lgSlider.x.toFixed(2)}px, ${(__lgSlider.y + liftY).toFixed(2)}px, 0) scale(${sx.toFixed(4)}, ${sy.toFixed(4)}) skewX(${skewDeg.toFixed(2)}deg)`;
 
+  const targetSkewNow = noMag ? 0 : Math.max(-9.5, Math.min(9.5, -__lgSlider.vx * 0.0062 - __lgSlider.overRatio * 4.2));
   const settled =
-    !__lgSlider.dragging &&
     Math.abs(__lgSlider.x - __lgSlider.tx) < 0.08 &&
     Math.abs(__lgSlider.y - __lgSlider.ty) < 0.08 &&
     Math.abs(__lgSlider.w - __lgSlider.tw) < 0.08 &&
     Math.abs(__lgSlider.h - __lgSlider.th) < 0.08 &&
     speedX < 0.8 &&
-    speedY < 0.8;
+    speedY < 0.8 &&
+    Math.abs(__lgSlider.pressP - tPress) < 0.003 &&
+    Math.abs(__lgSlider.vPress) < 0.02 &&
+    Math.abs(__lgSlider.skew - targetSkewNow) < 0.05 &&
+    Math.abs(__lgSlider.vSkew) < 0.15;
 
   if (settled) {
     __lgSlider.x = __lgSlider.tx;
@@ -492,9 +539,14 @@ function stepLiquidEffortThumb(now) {
     __lgSlider.w = __lgSlider.tw;
     __lgSlider.h = __lgSlider.th;
     __lgSlider.vx = 0; __lgSlider.vy = 0; __lgSlider.vw = 0; __lgSlider.vh = 0;
+    __lgSlider.pressP = tPress; __lgSlider.vPress = 0;
+    __lgSlider.skew = targetSkewNow; __lgSlider.vSkew = 0;
+    track.style?.setProperty?.('--seg-press-p', tPress.toFixed(3));
     thumb.style.width = `${__lgSlider.w.toFixed(2)}px`;
     thumb.style.height = `${__lgSlider.h.toFixed(2)}px`;
-    thumb.style.transform = `translate3d(${__lgSlider.x.toFixed(2)}px, ${__lgSlider.y.toFixed(2)}px, 0) scale(1, 1)`;
+    if (tPress === 0 && Math.abs(targetSkewNow) < 0.01) {
+      thumb.style.transform = `translate3d(${__lgSlider.x.toFixed(2)}px, ${__lgSlider.y.toFixed(2)}px, 0) scale(1, 1)`;
+    }
     __lgSlider.raf = 0;
   } else {
     __lgSlider.raf = requestAnimationFrame(stepLiquidEffortThumb);
@@ -502,6 +554,7 @@ function stepLiquidEffortThumb(now) {
 }
 
 function wakeLiquidEffortThumb() {
+  if (__lgSlider.isBypassed()) return;
   if (!__lgSlider.raf) {
     __lgSlider.lastT = performance.now();
     __lgSlider.raf = requestAnimationFrame(stepLiquidEffortThumb);
@@ -525,11 +578,12 @@ function syncLiquidEffortThumb({ immediate = false } = {}) {
   __lgSlider.tw = nw;
   __lgSlider.th = nh;
 
-  const reduced = Boolean(__reducedMotionQuery && __reducedMotionQuery.matches);
-  if (immediate || !track.__lgThumbReady || reduced) {
+  if (immediate || !track.__lgThumbReady || __lgSlider.isBypassed()) {
     track.__lgThumbReady = true;
     __lgSlider.x = nx; __lgSlider.y = ny; __lgSlider.w = nw; __lgSlider.h = nh;
     __lgSlider.vx = 0; __lgSlider.vy = 0; __lgSlider.vw = 0; __lgSlider.vh = 0;
+    __lgSlider.pressP = 0; __lgSlider.vPress = 0; __lgSlider.skew = 0; __lgSlider.vSkew = 0; __lgSlider.overRatio = 0;
+    track.style?.setProperty?.('--seg-press-p', '0');
     thumb.style.width = `${nw}px`;
     thumb.style.height = `${nh}px`;
     thumb.style.transform = `translate3d(${nx}px, ${ny}px, 0) scale(1, 1)`;
@@ -541,6 +595,8 @@ function syncLiquidEffortThumb({ immediate = false } = {}) {
 (function bindLiquidEffortSliderInteractions() {
   const track = document.getElementById('msEffortTrack');
   if (!track) return;
+  const MAX_OVER_PX = 9.5;
+  const OVER_TAU_PX = 38.0;
 
   if (typeof ResizeObserver === 'function') {
     new ResizeObserver(() => {
@@ -558,6 +614,13 @@ function syncLiquidEffortThumb({ immediate = false } = {}) {
     const startClientX = ev.clientX;
     const startClientY = ev.clientY;
     let moved = false;
+
+    if (!__lgSlider.isBypassed()) {
+      __lgSlider.pressed = true;
+      __lgSlider.overRatio = 0;
+      track.classList.add('is-pressing');
+      wakeLiquidEffortThumb();
+    }
 
     const updateDragAt = (clientX, clientY) => {
       const tr = track.getBoundingClientRect();
@@ -580,7 +643,7 @@ function syncLiquidEffortThumb({ immediate = false } = {}) {
       const rowPills = enabledPills.filter((p) => Math.abs(p.offsetTop - bestRowTop) <= 10);
       const candidates = rowPills.length > 0 ? rowPills : enabledPills;
 
-      // 2. 在当前行可用档位内匹配水平最近项，并按当前行的可用区间施加 0.2x 橡皮筋越界阻尼
+      // 2. 在当前行可用档位内匹配水平最近项，并施加指数渐近橡皮筋边界阻尼与张力形变
       let nearest = candidates[0];
       let minDistX = Infinity;
       let rowMinLeft = Infinity;
@@ -602,18 +665,34 @@ function syncLiquidEffortThumb({ immediate = false } = {}) {
       const maxAllowedLeft = Math.max(rowMinLeft, rowMaxRight - targetW);
       let clampedLeft = rawLeft;
       if (rawLeft < rowMinLeft) {
-        clampedLeft = rowMinLeft - (rowMinLeft - rawLeft) * 0.2;
+        const excess = rowMinLeft - rawLeft;
+        const over = -MAX_OVER_PX * (1 - Math.exp(-excess / OVER_TAU_PX));
+        clampedLeft = rowMinLeft + over;
+        __lgSlider.overRatio = over / MAX_OVER_PX;
       } else if (rawLeft > maxAllowedLeft) {
-        clampedLeft = maxAllowedLeft + (rawLeft - maxAllowedLeft) * 0.2;
+        const excess = rawLeft - maxAllowedLeft;
+        const over = MAX_OVER_PX * (1 - Math.exp(-excess / OVER_TAU_PX));
+        clampedLeft = maxAllowedLeft + over;
+        __lgSlider.overRatio = over / MAX_OVER_PX;
+      } else {
+        __lgSlider.overRatio = 0;
       }
       const nearestCenterY = nearest.offsetTop + targetH * 0.5;
-      const dampedTop = nearest.offsetTop + Math.max(-5, Math.min(5, (relY - nearestCenterY) * 0.14));
+      const rawDy = relY - nearestCenterY;
+      const dampedDy = rawDy === 0
+        ? 0
+        : Math.sign(rawDy) * 4.5 * (1 - Math.exp(-Math.abs(rawDy) / 28));
+      const dampedTop = nearest.offsetTop + dampedDy;
 
       __lgSlider.tx = clampedLeft;
       __lgSlider.ty = dampedTop;
       __lgSlider.tw = targetW;
       __lgSlider.th = targetH;
-      wakeLiquidEffortThumb();
+      if (__lgSlider.isBypassed()) {
+        syncLiquidEffortThumb({ immediate: true });
+      } else {
+        wakeLiquidEffortThumb();
+      }
 
       const nextId = nearest.dataset.effortId;
       if (nextId && nextId !== msSelectedEffort) {
@@ -642,6 +721,9 @@ function syncLiquidEffortThumb({ immediate = false } = {}) {
       window.removeEventListener('pointermove', onMove, true);
       window.removeEventListener('pointerup', onUp, true);
       window.removeEventListener('pointercancel', onUp, true);
+      __lgSlider.pressed = false;
+      __lgSlider.overRatio = 0;
+      track.classList.remove('is-pressing');
       if (moved) {
         track.__suppressNextClick = true;
         setTimeout(() => { track.__suppressNextClick = false; }, 0);
@@ -650,6 +732,8 @@ function syncLiquidEffortThumb({ immediate = false } = {}) {
         syncLiquidEffortThumb({ immediate: false });
         const prevEl = document.getElementById('msResolvedIdPreview');
         if (prevEl && typeof window.animateSubPanel === 'function') window.animateSubPanel(prevEl);
+      } else if (!__lgSlider.isBypassed()) {
+        wakeLiquidEffortThumb();
       }
     };
 

@@ -621,9 +621,36 @@
     background: var(--m3-tonal-bg) !important;
     border: 1px solid var(--m3-tonal-border) !important;
     box-shadow: none !important;
+    filter: none !important;
     transition: transform 110ms cubic-bezier(0.2, 0, 0, 1), width 110ms cubic-bezier(0.2, 0, 0, 1) !important;
   }
   html[data-theme][data-theme-variant^="google-"] .ms-lg-thumb::after {
+    display: none !important;
+  }
+  html[data-theme][data-theme-variant^="google-"] .has-lg-thumb .lg-seg-thumb {
+    filter: none !important;
+  }
+  html[data-theme][data-theme-variant^="google-"] .lg-lens-track {
+    background: var(--surface-sunken) !important;
+    border: 1px solid var(--border) !important;
+    box-shadow: none !important;
+    transform: none !important;
+  }
+  html[data-theme][data-theme-variant^="google-"] .lg-lens-fill {
+    background: var(--accent) !important;
+    box-shadow: none !important;
+  }
+  html[data-theme][data-theme-variant^="google-"] .lg-lens-thumb {
+    background: var(--surface) !important;
+    border: 1.5px solid var(--accent) !important;
+    box-shadow: 0 1px 3px rgba(0, 0, 0, 0.24) !important;
+    backdrop-filter: none !important;
+    -webkit-backdrop-filter: none !important;
+    filter: none !important;
+    transform: none !important;
+  }
+  html[data-theme][data-theme-variant^="google-"] .lg-lens-thumb::before,
+  html[data-theme][data-theme-variant^="google-"] .lg-lens-thumb::after {
     display: none !important;
   }
   /* 分段标签统一同心圆角（20px 轨道 - 6px 内边距 = 14px），消除激活按钮与滑块边框重叠 */

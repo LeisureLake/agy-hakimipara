@@ -1227,6 +1227,7 @@
       rgba(255, 255, 255, 0.08) 46%,
       transparent 72%
     );
+    opacity: calc(0.84 + var(--seg-press-p, 0) * 0.16);
     pointer-events: none;
   }
   :root:not([data-theme="dark"]) .ms-lg-thumb::after {
@@ -1253,12 +1254,14 @@
       0 10px 24px -5px rgba(37, 78, 226, 0.22),
       0 2px 6px rgba(15, 23, 42, 0.08);
   }
-  /* 按住拖拽时液态水滴透镜鼓起充能态 */
+  /* 按压 (pressProgress) 与拖拽时液态水滴透镜鼓起充能态 */
   .ms-effort-track.is-dragging {
     cursor: grabbing;
   }
+  .ms-effort-track.is-pressing .ms-lg-thumb,
   .ms-effort-track.is-dragging .ms-lg-thumb {
     border-color: rgba(255, 255, 255, 0.78);
+    filter: brightness(calc(1 + var(--seg-press-p, 1) * 0.10)) saturate(calc(1 + var(--seg-press-p, 1) * 0.11));
     background: linear-gradient(
       172deg,
       rgba(255, 255, 255, 0.34) 0%,
@@ -1273,6 +1276,7 @@
       0 16px 36px -4px rgba(59, 102, 245, 0.55),
       0 6px 14px rgba(0, 0, 0, 0.42);
   }
+  :root:not([data-theme="dark"]) .ms-effort-track.is-pressing .ms-lg-thumb,
   :root:not([data-theme="dark"]) .ms-effort-track.is-dragging .ms-lg-thumb {
     background: linear-gradient(
       175deg,
@@ -2116,6 +2120,11 @@
     user-select: none;
     touch-action: none;
     --pct: 0%;
+    --press-p: 0;
+    --over-x: 0px;
+    --track-over-x: 0px;
+    --track-sx: 1;
+    --track-origin-x: 50%;
     --thumb-sx: 1;
     --thumb-sy: 1;
     --thumb-skew: 0deg;
@@ -2148,7 +2157,8 @@
       inset 0 1.5px 4px rgba(0, 0, 0, 0.36),
       0 1px 0 rgba(255, 255, 255, 0.14);
     overflow: hidden;
-    transform: scaleY(var(--track-sy, 1));
+    transform-origin: var(--track-origin-x, 50%) 50%;
+    transform: translate3d(var(--track-over-x, 0px), 0, 0) scale(var(--track-sx, 1), var(--track-sy, 1));
     pointer-events: none;
   }
   .lg-lens-fill {
@@ -2190,7 +2200,8 @@
       inset -1.5px 0 2px rgba(232, 121, 249, 0.30),
       0 6px 18px -2px rgba(15, 23, 42, 0.48),
       0 2px 6px rgba(15, 23, 42, 0.28);
-    transform: scale(var(--thumb-sx, 1), var(--thumb-sy, 1)) skewX(var(--thumb-skew, 0deg));
+    transform: translate3d(var(--over-x, 0px), calc(var(--press-p, 0) * -1.25px), 0) scale(var(--thumb-sx, 1), var(--thumb-sy, 1)) skewX(var(--thumb-skew, 0deg));
+    filter: brightness(calc(1 + var(--press-p, 0) * 0.08)) saturate(calc(1 + var(--press-p, 0) * 0.10));
     will-change: transform, left;
     transition: box-shadow 0.22s ease, border-color 0.22s ease;
   }
@@ -2200,7 +2211,7 @@
       -webkit-backdrop-filter: url(#lg-disp-capsule) blur(2px) saturate(240%) contrast(1.15) brightness(1.12);
     }
   }
-  /* 顶部弯月镜面高光弧（Specular Reflection） */
+  /* 顶部弯月镜面高光弧（Specular Reflection，随 pressProgress 动态增亮展宽） */
   .lg-lens-thumb::before {
     content: "";
     position: absolute;
@@ -2209,10 +2220,11 @@
     top: 2px;
     height: 7px;
     border-radius: 999px;
-    background: linear-gradient(180deg, rgba(255, 255, 255, 0.88) 0%, rgba(255, 255, 255, 0.0) 100%);
-    opacity: 0.85;
+    background: linear-gradient(180deg, rgba(255, 255, 255, 0.90) 0%, rgba(255, 255, 255, 0.0) 100%);
+    opacity: calc(0.82 + var(--press-p, 0) * 0.18);
+    transform: scaleX(calc(1 + var(--press-p, 0) * 0.06));
   }
-  /* 底部折射焦散亮线（Caustic Bounce Light） */
+  /* 底部折射焦散亮线（Caustic Bounce Light，随 pressProgress 聚光增强） */
   .lg-lens-thumb::after {
     content: "";
     position: absolute;
@@ -2221,9 +2233,10 @@
     bottom: 2px;
     height: 4px;
     border-radius: 999px;
-    background: linear-gradient(90deg, rgba(56, 189, 248, 0.55), rgba(255, 255, 255, 0.85), rgba(232, 121, 249, 0.55));
+    background: linear-gradient(90deg, rgba(56, 189, 248, 0.58), rgba(255, 255, 255, 0.88), rgba(232, 121, 249, 0.58));
     filter: blur(1px);
-    opacity: 0.72;
+    opacity: calc(0.68 + var(--press-p, 0) * 0.28);
+    transform: scaleX(calc(1 + var(--press-p, 0) * 0.12));
   }
   .lg-lens-slider.is-hovered .lg-lens-thumb {
     border-color: rgba(255, 255, 255, 0.82);
@@ -3527,8 +3540,10 @@
   :root:not([data-theme="dark"]) .sess-filter-tabs.has-lg-thumb .sess-filter-tab:hover:not(.is-active) { background:rgba(255,255,255,.42) !important; }
   .sess-filter-tabs.has-lg-thumb .sess-filter-tab.is-active { color:var(--text-strong) !important; transform:scale(1.03); }
   .sess-filter-tabs .lg-seg-thumb { border-radius:11px; }
+  .has-lg-thumb.is-dragging { cursor:grabbing !important; }
+  .has-lg-thumb.is-pressing .lg-seg-thumb, .has-lg-thumb.is-dragging .lg-seg-thumb { border-color:rgba(255,255,255,.78); filter:brightness(calc(1 + var(--seg-press-p, 1) * .12)) saturate(calc(1 + var(--seg-press-p, 1) * .10)); }
   .sess-filter-tabs.is-dragging, .sess-filter-tabs.is-dragging .sess-filter-tab { cursor:grabbing !important; }
-  .sess-filter-tabs.is-dragging .lg-seg-thumb { border-color:rgba(255,255,255,.78); filter:brightness(1.12) saturate(1.1); }
+  .sess-filter-tabs.is-pressing .lg-seg-thumb, .sess-filter-tabs.is-dragging .lg-seg-thumb { border-color:rgba(255,255,255,.78); filter:brightness(calc(1 + var(--seg-press-p, 1) * .12)) saturate(calc(1 + var(--seg-press-p, 1) * .10)); }
   @keyframes sessRowIn { from { opacity:0; transform:translate3d(0, 8px, 0); } to { opacity:1; transform:none; } }
   html:not(.spring-reduced-motion) tr.sess-row.sess-row-enter { animation:sessRowIn .34s cubic-bezier(.16,1,.3,1) var(--row-delay, 0ms) both; }
   @keyframes sessListSwap { from { opacity:0; transform:translate3d(0, 6px, 0); } to { opacity:1; transform:none; } }
@@ -3558,7 +3573,7 @@
   .v2-main-tabs.has-lg-thumb .v2-main-tab.is-active { color:var(--text-strong) !important; transform:scale(1.03); }
   .v2-main-tabs .lg-seg-thumb { border-radius:14px; }
   .v2-main-tabs.is-dragging, .v2-main-tabs.is-dragging .v2-main-tab { cursor:grabbing !important; }
-  .v2-main-tabs.is-dragging .lg-seg-thumb { border-color:rgba(255,255,255,.78); filter:brightness(1.12) saturate(1.1); }
+  .v2-main-tabs.is-pressing .lg-seg-thumb, .v2-main-tabs.is-dragging .lg-seg-thumb { border-color:rgba(255,255,255,.78); filter:brightness(calc(1 + var(--seg-press-p, 1) * .12)) saturate(calc(1 + var(--seg-press-p, 1) * .10)); }
   .v2-main-panel[hidden] { display:none !important; }
   .cg-summary-bar { display:flex; align-items:center; justify-content:space-between; gap:12px; flex-wrap:wrap; }
   .cg-summary-text { display:flex; align-items:center; gap:8px; flex-wrap:wrap; font-size:13px; }

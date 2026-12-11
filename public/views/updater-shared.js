@@ -32,14 +32,39 @@ function setLgSliderPct(el) {
   if (wrap) wrap.style.setProperty('--pct', pctStr);
 }
 
-// ── Apple Liquid Glass 果冻折射透镜滑块 60fps Hooke 物理引擎（含方向性惯性倾斜）──
+// ── Apple Liquid Glass 果冻折射透镜滑块 60fps Hooke 物理引擎（Kyant0 LiquidSlider: pressProgress 鼓起 + 归一化动量倾斜 + 指数橡皮筋越界阻尼）──
 (() => {
   const states = new WeakMap();
   const activeSet = new Set();
+  const pressedSet = new Set();
   let rafId = 0;
   let lastTs = 0;
-  const K = 290;
-  const D = 14.5;
+  let activeDragHost = null;
+  const K = 305;
+  const D = 15.6;
+  const K_SKEW = 255;
+  const D_SKEW = 14.8;
+  const K_PRESS = 340;
+  const D_PRESS = 22.5;
+  const K_OVER = 360;
+  const D_OVER = 23.5;
+  const MAX_OVER_PX = 8.0;
+  const OVER_TAU_PX = 32.0;
+
+  function isBypassed() {
+    const root = document.documentElement;
+    if (!root) return false;
+    if (root.classList?.contains('spring-reduced-motion')) return true;
+    const variant = root.dataset ? root.dataset.themeVariant : root.getAttribute?.('data-theme-variant');
+    if (typeof variant === 'string' && variant.startsWith('google-')) return true;
+    if (typeof __reducedMotionQuery !== 'undefined' && __reducedMotionQuery && __reducedMotionQuery.matches) return true;
+    return false;
+  }
+
+  function isNoMagnetic() {
+    const root = document.documentElement;
+    return Boolean(root && ((root.dataset && root.dataset.noMagnetic === '1') || root.getAttribute?.('data-no-magnetic') === '1'));
+  }
 
   function getHost(target) {
     const input = target?.closest?.('input[type="range"].lg-slider');
@@ -54,18 +79,73 @@ function setLgSliderPct(el) {
       st = {
         sx: 1, sy: 1, vx: 0, vy: 0,
         tx: 1, ty: 1,
-        skew: 0, vSkew: 0,
+        skew: 0, vSkew: 0, tSkew: 0,
         track: 1, vTrack: 0, tTrack: 1,
+        pressP: 0, vPress: 0, tPress: 0,
+        overX: 0, vOverX: 0, tOverX: 0,
         hovered: false, active: false,
         lastVal: Number(input?.value) || 0,
+        lastInputTs: 0,
       };
       states.set(wrap, st);
     }
     return st;
   }
 
+  function syncTargets(st) {
+    const noMag = isNoMagnetic();
+    if (st.active) {
+      const overRatio = Math.min(1, Math.abs(st.tOverX) / MAX_OVER_PX);
+      st.tPress = 1;
+      st.tx = 1.22 + overRatio * 0.14;
+      st.ty = 1.15 - overRatio * 0.17;
+      st.tTrack = 1.26 - overRatio * 0.08;
+      st.tSkew = noMag ? 0 : -(st.tOverX / MAX_OVER_PX) * 5.5;
+    } else if (st.hovered && !noMag) {
+      st.tPress = 0.26;
+      st.tOverX = 0;
+      st.tSkew = 0;
+      st.tx = 1.14;
+      st.ty = 1.12;
+      st.tTrack = 1.16;
+    } else {
+      st.tPress = 0;
+      st.tOverX = 0;
+      st.tSkew = 0;
+      st.tx = 1;
+      st.ty = 1;
+      st.tTrack = 1;
+    }
+  }
+
+  function writeWrapVars(wrap, st) {
+    const overClamped = Math.max(-12, Math.min(12, st.overX));
+    const overRatio = Math.min(1, Math.abs(overClamped) / MAX_OVER_PX);
+    wrap.style.setProperty('--thumb-sx', Math.max(0.76, Math.min(1.56, st.sx)).toFixed(4));
+    wrap.style.setProperty('--thumb-sy', Math.max(0.72, Math.min(1.44, st.sy)).toFixed(4));
+    wrap.style.setProperty('--thumb-skew', Math.max(-18, Math.min(18, st.skew)).toFixed(2) + 'deg');
+    wrap.style.setProperty('--track-sy', Math.max(0.90, Math.min(1.36, st.track)).toFixed(4));
+    wrap.style.setProperty('--press-p', Math.max(0, Math.min(1.12, st.pressP)).toFixed(4));
+    wrap.style.setProperty('--over-x', overClamped.toFixed(2) + 'px');
+    wrap.style.setProperty('--track-over-x', (overClamped * 0.36).toFixed(2) + 'px');
+    wrap.style.setProperty('--track-sx', (1 + overRatio * 0.022).toFixed(4));
+  }
+
+  function resetWrapNeutral(wrap, st) {
+    st.sx = 1; st.sy = 1; st.tx = 1; st.ty = 1; st.vx = 0; st.vy = 0;
+    st.skew = 0; st.vSkew = 0; st.tSkew = 0;
+    st.track = 1; st.vTrack = 0; st.tTrack = 1;
+    st.pressP = 0; st.vPress = 0; st.tPress = 0;
+    st.overX = 0; st.vOverX = 0; st.tOverX = 0;
+    writeWrapVars(wrap, st);
+  }
+
   function kick(wrap) {
-    if (document.documentElement.classList.contains('spring-reduced-motion')) return;
+    if (isBypassed()) {
+      const st = states.get(wrap);
+      if (st) resetWrapNeutral(wrap, st);
+      return;
+    }
     activeSet.add(wrap);
     if (!rafId) {
       lastTs = performance.now();
@@ -74,39 +154,48 @@ function setLgSliderPct(el) {
   }
 
   function step(now) {
-    const dt = Math.min(0.032, Math.max(0.004, (now - lastTs) / 1000));
+    if (isBypassed()) {
+      for (const wrap of [...activeSet]) {
+        const st = states.get(wrap);
+        if (st && wrap.isConnected) resetWrapNeutral(wrap, st);
+      }
+      activeSet.clear();
+      rafId = 0;
+      return;
+    }
+    const dt = Math.min(0.032, Math.max(0.004, (now - lastTs) / 1000 || 0.016));
+    const sub = dt * 0.5;
     lastTs = now;
     for (const wrap of [...activeSet]) {
       if (!wrap.isConnected) { activeSet.delete(wrap); continue; }
       const st = states.get(wrap);
       if (!st) { activeSet.delete(wrap); continue; }
-      const ax = (st.tx - st.sx) * K - st.vx * D;
-      const ay = (st.ty - st.sy) * K - st.vy * D;
-      const aSkew = (0 - st.skew) * 240 - st.vSkew * 13.5;
-      const at = (st.tTrack - st.track) * K - st.vTrack * D;
-      st.vx += ax * dt;
-      st.vy += ay * dt;
-      st.vSkew += aSkew * dt;
-      st.vTrack += at * dt;
-      st.sx += st.vx * dt;
-      st.sy += st.vy * dt;
-      st.skew += st.vSkew * dt;
-      st.track += st.vTrack * dt;
-      wrap.style.setProperty('--thumb-sx', Math.max(0.76, Math.min(1.52, st.sx)).toFixed(4));
-      wrap.style.setProperty('--thumb-sy', Math.max(0.72, Math.min(1.42, st.sy)).toFixed(4));
-      wrap.style.setProperty('--thumb-skew', Math.max(-18, Math.min(18, st.skew)).toFixed(2) + 'deg');
-      wrap.style.setProperty('--track-sy', Math.max(0.92, Math.min(1.36, st.track)).toFixed(4));
+      for (let i = 0; i < 2; i += 1) {
+        st.vx += ((st.tx - st.sx) * K - st.vx * D) * sub;
+        st.vy += ((st.ty - st.sy) * K - st.vy * D) * sub;
+        st.vSkew += ((st.tSkew - st.skew) * K_SKEW - st.vSkew * D_SKEW) * sub;
+        st.vTrack += ((st.tTrack - st.track) * K - st.vTrack * D) * sub;
+        st.vPress += ((st.tPress - st.pressP) * K_PRESS - st.vPress * D_PRESS) * sub;
+        st.vOverX += ((st.tOverX - st.overX) * K_OVER - st.vOverX * D_OVER) * sub;
+        st.sx += st.vx * sub;
+        st.sy += st.vy * sub;
+        st.skew += st.vSkew * sub;
+        st.track += st.vTrack * sub;
+        st.pressP += st.vPress * sub;
+        st.overX += st.vOverX * sub;
+      }
+      writeWrapVars(wrap, st);
       const settled = Math.abs(st.tx - st.sx) < 0.002 && Math.abs(st.vx) < 0.01
         && Math.abs(st.ty - st.sy) < 0.002 && Math.abs(st.vy) < 0.01
-        && Math.abs(st.skew) < 0.05 && Math.abs(st.vSkew) < 0.1
-        && Math.abs(st.tTrack - st.track) < 0.002 && Math.abs(st.vTrack) < 0.01;
+        && Math.abs(st.tSkew - st.skew) < 0.05 && Math.abs(st.vSkew) < 0.12
+        && Math.abs(st.tTrack - st.track) < 0.002 && Math.abs(st.vTrack) < 0.01
+        && Math.abs(st.tPress - st.pressP) < 0.003 && Math.abs(st.vPress) < 0.015
+        && Math.abs(st.tOverX - st.overX) < 0.04 && Math.abs(st.vOverX) < 0.12;
       if (settled) {
-        st.sx = st.tx; st.sy = st.ty; st.skew = 0; st.track = st.tTrack;
-        st.vx = 0; st.vy = 0; st.vSkew = 0; st.vTrack = 0;
-        wrap.style.setProperty('--thumb-sx', st.tx.toFixed(4));
-        wrap.style.setProperty('--thumb-sy', st.ty.toFixed(4));
-        wrap.style.setProperty('--thumb-skew', '0deg');
-        wrap.style.setProperty('--track-sy', st.tTrack.toFixed(4));
+        st.sx = st.tx; st.sy = st.ty; st.skew = st.tSkew; st.track = st.tTrack;
+        st.pressP = st.tPress; st.overX = st.tOverX;
+        st.vx = 0; st.vy = 0; st.vSkew = 0; st.vTrack = 0; st.vPress = 0; st.vOverX = 0;
+        writeWrapVars(wrap, st);
         activeSet.delete(wrap);
       }
     }
@@ -115,13 +204,15 @@ function setLgSliderPct(el) {
 
   document.addEventListener('mouseover', (e) => {
     const host = getHost(e.target);
-    if (!host || host.wrap.contains(e.relatedTarget)) return;
+    if (!host || host.input.disabled || host.wrap.contains(e.relatedTarget)) return;
     const st = getState(host.wrap, host.input);
     st.hovered = true;
     host.wrap.classList.add('is-hovered');
     if (!st.active) {
-      st.tx = 1.15; st.ty = 1.13; st.tTrack = 1.18;
-      st.vx += 3.2; st.vy += 2.8; st.vTrack += 2.0;
+      syncTargets(st);
+      if (!isNoMagnetic()) {
+        st.vx += 2.8; st.vy += 2.4; st.vTrack += 1.8; st.vPress += 1.2;
+      }
     }
     kick(host.wrap);
   });
@@ -133,57 +224,118 @@ function setLgSliderPct(el) {
     st.hovered = false;
     host.wrap.classList.remove('is-hovered');
     if (!st.active) {
-      st.tx = 1; st.ty = 1; st.tTrack = 1;
-      st.vx -= 1.8; st.vy -= 1.4; st.vTrack -= 1.1;
+      syncTargets(st);
+      if (!isNoMagnetic()) {
+        st.vx -= 1.6; st.vy -= 1.3; st.vTrack -= 1.0;
+      }
     }
     kick(host.wrap);
   });
 
   document.addEventListener('pointerdown', (e) => {
+    if (e.button !== undefined && e.button !== 0) return;
     const host = getHost(e.target);
-    if (!host) return;
+    if (!host || host.input.disabled) return;
     const st = getState(host.wrap, host.input);
+    activeDragHost = host;
+    pressedSet.add(host.wrap);
     st.active = true;
+    st.tOverX = 0;
     st.lastVal = Number(host.input.value) || 0;
+    st.lastInputTs = performance.now();
     host.wrap.classList.add('is-active');
-    st.tx = 1.28; st.ty = 0.88; st.tTrack = 1.26;
-    st.vx += 2.6; st.vy -= 3.0; st.vTrack += 1.8;
+    syncTargets(st);
+    st.vx += 2.4; st.vy -= 2.0; st.vTrack += 1.8; st.vPress += 3.0;
     kick(host.wrap);
   });
 
+  window.addEventListener('pointermove', (e) => {
+    if (!activeDragHost) return;
+    const { wrap, input } = activeDragHost;
+    const st = states.get(wrap);
+    if (!st || !st.active || !wrap.isConnected || input.disabled) return;
+    if (isBypassed()) return;
+    const rect = wrap.getBoundingClientRect?.();
+    if (!rect || rect.width <= 4) return;
+    const relX = e.clientX - rect.left;
+    let excess = 0;
+    let sign = 0;
+    if (relX < 0) {
+      excess = -relX;
+      sign = -1;
+    } else if (relX > rect.width) {
+      excess = relX - rect.width;
+      sign = 1;
+    }
+    const nextOver = excess > 0
+      ? sign * MAX_OVER_PX * (1 - Math.exp(-excess / OVER_TAU_PX))
+      : 0;
+    if (Math.abs(nextOver - st.tOverX) > 0.02) {
+      st.tOverX = nextOver;
+      if (sign < 0) wrap.style.setProperty('--track-origin-x', '100%');
+      else if (sign > 0) wrap.style.setProperty('--track-origin-x', '0%');
+      syncTargets(st);
+      kick(wrap);
+    }
+  }, { passive: true });
+
   const releaseAllActive = () => {
-    for (const wrap of document.querySelectorAll('.lg-lens-slider.is-active')) {
+    activeDragHost = null;
+    if (pressedSet.size === 0) return;
+    const list = [...pressedSet];
+    pressedSet.clear();
+    for (const wrap of list) {
       const st = states.get(wrap);
       wrap.classList.remove('is-active');
       if (!st) continue;
       st.active = false;
-      st.tx = st.hovered ? 1.14 : 1;
-      st.ty = st.hovered ? 1.12 : 1;
-      st.tTrack = st.hovered ? 1.15 : 1;
-      st.vx -= 2.8; st.vy += 3.4; st.vTrack -= 1.6;
+      st.tOverX = 0;
+      syncTargets(st);
+      st.vx -= 2.4; st.vy += 2.6; st.vTrack -= 1.5; st.vPress -= 2.2;
       kick(wrap);
     }
   };
   window.addEventListener('pointerup', releaseAllActive);
   window.addEventListener('pointercancel', releaseAllActive);
+  window.addEventListener('blur', releaseAllActive);
 
   document.addEventListener('input', (e) => {
     const host = getHost(e.target);
     if (!host) return;
     setLgSliderPct(host.input);
     const st = getState(host.wrap, host.input);
+    const min = Number(host.input.min);
+    const max = Number(host.input.max);
+    const lo = Number.isFinite(min) ? min : 0;
+    const hi = Number.isFinite(max) ? max : 100;
+    const span = hi > lo ? (hi - lo) : 100;
     const cur = Number(host.input.value) || 0;
-    const signedDelta = cur - st.lastVal;
-    const delta = Math.abs(signedDelta);
+    const normDelta = (cur - st.lastVal) / span;
+    const absNorm = Math.abs(normDelta);
+    const now = performance.now();
+    const dtIn = Math.max(0.008, (now - (st.lastInputTs || now)) / 1000);
     st.lastVal = cur;
-    if (delta > 0) {
-      const dir = signedDelta > 0 ? -1 : 1;
-      st.vx += Math.min(4.2, 0.9 + delta * 0.5);
-      st.vy -= Math.min(2.6, 0.6 + delta * 0.3);
-      st.vSkew += dir * Math.min(115, 38 + delta * 16);
+    st.lastInputTs = now;
+    if (absNorm > 0.00001 && !isBypassed()) {
+      const pctStep = absNorm * 100;
+      const normSpeed = Math.min(6.5, absNorm / dtIn);
+      const dir = normDelta > 0 ? -1 : 1;
+      st.vx += Math.min(4.4, 0.55 + pctStep * 0.24 + normSpeed * 0.42);
+      st.vy -= Math.min(2.8, 0.36 + pctStep * 0.16 + normSpeed * 0.28);
+      if (!isNoMagnetic()) {
+        st.vSkew += dir * Math.min(135, 24 + pctStep * 10.5 + normSpeed * 18);
+      }
       kick(host.wrap);
     }
   });
+
+  if (typeof window !== 'undefined') {
+    window.__lgSliderEngine = {
+      getState: (wrap) => states.get(wrap),
+      isRunning: () => rafId !== 0,
+      activeCount: () => activeSet.size,
+    };
+  }
 
   upgradeLgGlassSliders(document);
 })();
