@@ -261,6 +261,11 @@
     opacity: 0 !important;
     pointer-events: none;
   }
+  html[data-has-custom-bg="1"]:not([data-theme-variant^="google-"]) .sidebar {
+    background: var(--surface);
+    backdrop-filter: var(--lg-card-filter, blur(22px) saturate(185%) brightness(1.04));
+    -webkit-backdrop-filter: var(--lg-card-filter, blur(22px) saturate(185%) brightness(1.04));
+  }
   .workspace {
     margin-left: 292px;
   }
@@ -321,8 +326,8 @@
     padding: 0 22px;
     border-radius: 999px;
     background: var(--topbar-bg);
-    backdrop-filter: var(--lg-capsule-filter, blur(24px) saturate(190%));
-    -webkit-backdrop-filter: var(--lg-capsule-filter, blur(24px) saturate(190%));
+    backdrop-filter: var(--lg-bar-filter, var(--lg-capsule-filter, blur(24px) saturate(190%)));
+    -webkit-backdrop-filter: var(--lg-bar-filter, var(--lg-capsule-filter, blur(24px) saturate(190%)));
     border: 1px solid var(--card-border);
     box-shadow: var(--jelly-rim), var(--jelly-shadow);
   }
@@ -330,8 +335,8 @@
     border-radius: 999px;
     padding: 11px 22px;
     background: var(--save-bar-bg);
-    backdrop-filter: var(--lg-capsule-filter, blur(24px) saturate(190%));
-    -webkit-backdrop-filter: var(--lg-capsule-filter, blur(24px) saturate(190%));
+    backdrop-filter: var(--lg-bar-filter, var(--lg-capsule-filter, blur(24px) saturate(190%)));
+    -webkit-backdrop-filter: var(--lg-bar-filter, var(--lg-capsule-filter, blur(24px) saturate(190%)));
     border: 1px solid var(--card-border);
     box-shadow: var(--jelly-rim), var(--jelly-shadow);
   }
@@ -876,8 +881,8 @@
     border-radius: 24px;
     z-index: 950;
     background: var(--surface-chip-strong);
-    backdrop-filter: blur(36px) saturate(200%);
-    -webkit-backdrop-filter: blur(36px) saturate(200%);
+    backdrop-filter: var(--lg-card-filter, blur(36px) saturate(200%));
+    -webkit-backdrop-filter: var(--lg-card-filter, blur(36px) saturate(200%));
     border: 1px solid var(--card-border);
     box-shadow: var(--jelly-rim), var(--jelly-shadow);
   }
@@ -1189,8 +1194,8 @@
     pointer-events: none;
     transform-origin: center center;
     will-change: transform, width, height;
-    backdrop-filter: var(--lg-capsule-filter, blur(16px) saturate(195%) brightness(1.10));
-    -webkit-backdrop-filter: var(--lg-capsule-filter, blur(16px) saturate(195%) brightness(1.10));
+    backdrop-filter: var(--lg-pill-filter, var(--lg-capsule-filter, blur(16px) saturate(195%) brightness(1.10)));
+    -webkit-backdrop-filter: var(--lg-pill-filter, var(--lg-capsule-filter, blur(16px) saturate(195%) brightness(1.10)));
     background: linear-gradient(
       172deg,
       rgba(255, 255, 255, 0.24) 0%,
@@ -3389,8 +3394,8 @@
     border-radius: 16px;
     background: rgba(255, 255, 255, 0.84);
     border: 1px solid rgba(255, 255, 255, 0.75);
-    backdrop-filter: blur(26px) saturate(195%);
-    -webkit-backdrop-filter: blur(26px) saturate(195%);
+    backdrop-filter: var(--lg-card-filter, blur(26px) saturate(195%));
+    -webkit-backdrop-filter: var(--lg-card-filter, blur(26px) saturate(195%));
     box-shadow:
       inset 0 1px 0 rgba(255, 255, 255, 0.78),
       0 18px 46px rgba(15, 23, 42, 0.18),

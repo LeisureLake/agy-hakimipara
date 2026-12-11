@@ -23,68 +23,148 @@
     }
   } catch (e) {}
 
-  // ── 1. 生成内缩超椭圆 SDF 位移贴图供 Chromium backdrop-filter: url(#lg-disp-capsule) 弯曲真实 DOM 内容 ──
+  // ── 1. 多比例各向同性解析圆角矩形 SDF 位移贴图 + RGB 三通道色散 SVG 滤镜管线（源自 Kyant0 LiquidGlass 光学模型）──
+  var cachedSdfMaps = null;
+  function generateAnalyticalSdfMapUrl(w, h, rRatio, depthMix) {
+    var cvs = document.createElement('canvas');
+    cvs.width = w; cvs.height = h;
+    var ctx = cvs.getContext('2d');
+    if (!ctx) return '';
+    var imgData = ctx.createImageData(w, h);
+    var data = imgData.data;
+    var bx = w * 0.5;
+    var by = h * 0.5;
+    var minHalf = Math.min(bx, by);
+    var inset = Math.max(1.5, minHalf * 0.06);
+    var innerMin = Math.max(2.0, minHalf - inset);
+    var r = Math.max(1.5, Math.min(innerMin, innerMin * rRatio));
+    var hx = (bx - inset) - r;
+    var hy = (by - inset) - r;
+    var band = Math.max(4.0, innerMin * 0.62);
+    var rawDx = new Float32Array(w * h);
+    var rawDy = new Float32Array(w * h);
+    var maxAbs = 0.001;
+    for (var y = 0; y < h; y++) {
+      var py = (y + 0.5) - by;
+      var sy = py >= 0 ? 1 : -1;
+      var qy = Math.abs(py) - hy;
+      for (var x = 0; x < w; x++) {
+        var px = (x + 0.5) - bx;
+        var sx = px >= 0 ? 1 : -1;
+        var qx = Math.abs(px) - hx;
+        var mx = qx > 0 ? qx : 0;
+        var my = qy > 0 ? qy : 0;
+        var outL = Math.hypot(mx, my);
+        var inMax = Math.min(Math.max(qx, qy), 0);
+        var d = outL + inMax - r;
+        // 解析 SDF 梯度法线（消除长宽比悬殊时的转角拉伸伪影）
+        var gx = 0, gy = 0;
+        if (outL > 0.0001) {
+          gx = sx * (mx / outL);
+          gy = sy * (my / outL);
+        } else if (qx > qy) {
+          gx = sx;
+        } else {
+          gy = sy;
+        }
+        // Kyant circleMap 球面曲率轮廓: 1 - sqrt(1 - u^2)，中心平坦零畸变，边缘强折射弯曲
+        var u = Math.max(0, Math.min(1, 1 + d / band));
+        var circleFactor = 1 - Math.sqrt(Math.max(0, 1 - u * u));
+        var feather = 1;
+        if (d > 0) {
+          var ft = Math.max(0, Math.min(1, 1 - d / Math.max(inset, 1)));
+          feather = ft * ft * (3 - 2 * ft);
+        }
+        var mag = circleFactor * feather;
+        var rx = px / Math.max(bx, 1);
+        var ry = py / Math.max(by, 1);
+        var dx = -((1 - depthMix) * gx + depthMix * rx) * mag;
+        var dy = -((1 - depthMix) * gy + depthMix * ry) * mag;
+        var idx = y * w + x;
+        rawDx[idx] = dx;
+        rawDy[idx] = dy;
+        var m = Math.max(Math.abs(dx), Math.abs(dy));
+        if (m > maxAbs) maxAbs = m;
+      }
+    }
+    for (var i = 0; i < w * h; i++) {
+      var rCh = Math.round(Math.max(0, Math.min(1, (rawDx[i] / maxAbs) * 0.5 + 0.5)) * 255);
+      var gCh = Math.round(Math.max(0, Math.min(1, (rawDy[i] / maxAbs) * 0.5 + 0.5)) * 255);
+      var p = i * 4;
+      data[p] = rCh;
+      data[p + 1] = gCh;
+      data[p + 2] = 128;
+      data[p + 3] = 255;
+    }
+    ctx.putImageData(imgData, 0, 0);
+    return cvs.toDataURL('image/png');
+  }
+  function setFeImageHref(id, url) {
+    if (!url) return;
+    var el = document.getElementById(id);
+    if (!el) return;
+    el.setAttribute('href', url);
+    el.setAttributeNS('http://www.w3.org/1999/xlink', 'href', url);
+  }
+  function setChromaticTripletScale(idR, idG, idB, baseScale, chroma) {
+    var gVal = Math.max(0, baseScale);
+    var rVal = Math.max(0, gVal * (1 - chroma));
+    var bVal = Math.max(0, gVal * (1 + chroma));
+    var elR = document.getElementById(idR);
+    var elG = document.getElementById(idG);
+    var elB = document.getElementById(idB);
+    if (elR) elR.setAttribute('scale', rVal.toFixed(2));
+    if (elG) elG.setAttribute('scale', gVal.toFixed(2));
+    if (elB) elB.setAttribute('scale', bVal.toFixed(2));
+  }
   function buildCapsuleDisplacementMap(scaleOverride) {
     try {
       var imgEl = document.getElementById('lgDispImg');
       var dispEl = document.getElementById('lgDispNode');
       if (!imgEl || !dispEl) return;
-      var w = 256, h = 64;
-      var cvs = document.createElement('canvas');
-      cvs.width = w; cvs.height = h;
-      var ctx = cvs.getContext('2d');
-      var imgData = ctx.createImageData(w, h);
-      var data = imgData.data;
-      function smoothStep(a, b, t) {
-        var x = Math.max(0, Math.min(1, (t - a) / (b - a)));
-        return x * x * (3 - 2 * x);
+      if (!cachedSdfMaps) {
+        cachedSdfMaps = {
+          pill: generateAnalyticalSdfMapUrl(192, 96, 0.94, 0.24),
+          bar: generateAnalyticalSdfMapUrl(320, 48, 0.94, 0.16),
+          card: generateAnalyticalSdfMapUrl(160, 200, 0.24, 0.20)
+        };
+        setFeImageHref('lgDispImg', cachedSdfMaps.pill);
+        setFeImageHref('lgDispImgBar', cachedSdfMaps.bar);
+        setFeImageHref('lgDispImgCard', cachedSdfMaps.card);
       }
-      function rrectSDF(px, py, bx, by, r) {
-        var qx = Math.abs(px) - bx + r;
-        var qy = Math.abs(py) - by + r;
-        return Math.hypot(Math.max(qx, 0), Math.max(qy, 0)) + Math.min(Math.max(qx, qy), 0) - r;
-      }
-      var rawDx = new Float32Array(w * h);
-      var rawDy = new Float32Array(w * h);
-      var maxAbs = 0.001;
-      for (var y = 0; y < h; y++) {
-        for (var x = 0; x < w; x++) {
-          var uvx = x / (w - 1), uvy = y / (h - 1);
-          var ix = uvx - 0.5, iy = uvy - 0.5;
-          // 内缩 SDF (0.42, 0.28, r=0.26)：中心平坦放大、边缘一圈强烈透镜弯曲（避免 0.5/0.5 撑满导致折射消失）
-          var d = rrectSDF(ix, iy, 0.42, 0.28, 0.26);
-          var disp = smoothStep(0.45, 0.0, d - 0.06);
-          var sc = smoothStep(0.0, 1.0, disp);
-          var dx = ix * (sc - 1.0);
-          var dy = iy * (sc - 1.0);
-          var idx = y * w + x;
-          rawDx[idx] = dx;
-          rawDy[idx] = dy;
-          var m = Math.max(Math.abs(dx), Math.abs(dy));
-          if (m > maxAbs) maxAbs = m;
-        }
-      }
-      for (var i = 0; i < w * h; i++) {
-        var rCh = Math.round(Math.max(0, Math.min(1, (rawDx[i] / maxAbs) * 0.5 + 0.5)) * 255);
-        var gCh = Math.round(Math.max(0, Math.min(1, (rawDy[i] / maxAbs) * 0.5 + 0.5)) * 255);
-        var p = i * 4;
-        data[p] = rCh;
-        data[p + 1] = gCh;
-        data[p + 2] = 128;
-        data[p + 3] = 255;
-      }
-      ctx.putImageData(imgData, 0, 0);
-      var url = cvs.toDataURL('image/png');
-      imgEl.setAttribute('href', url);
-      imgEl.setAttributeNS('http://www.w3.org/1999/xlink', 'href', url);
-      dispEl.setAttribute('scale', String(scaleOverride !== undefined ? scaleOverride : opts.svgScale));
-      // Chromium 支持 url(#id) 复合滤镜；自动写入 CSS 变量
+      var baseScale = Number(scaleOverride !== undefined ? scaleOverride : opts.svgScale);
+      if (!Number.isFinite(baseScale)) baseScale = 22;
+      var chroma = Math.max(0, Math.min(0.65, opts.disp * 0.68));
+      setChromaticTripletScale('lgDispNodeR', 'lgDispNode', 'lgDispNodeB', baseScale * 0.84, chroma);
+      setChromaticTripletScale('lgDispBarR', 'lgDispBarG', 'lgDispBarB', baseScale, chroma);
+      setChromaticTripletScale('lgDispCardR', 'lgDispCardG', 'lgDispCardB', baseScale * 0.82, chroma);
+      // Chromium 支持 url(#id) 复合滤镜；按胶囊、宽横栏、浮层卡片比例分别写入 CSS 光学变量
       if (window.CSS && CSS.supports && CSS.supports('backdrop-filter', 'url(#lg-disp-capsule) blur(4px)')) {
-        document.documentElement.style.setProperty(
+        var rootStyle = document.documentElement.style;
+        var active = baseScale > 0;
+        rootStyle.setProperty(
           '--lg-capsule-filter',
-          opts.svgScale > 0
+          active
             ? 'url(#lg-disp-capsule) blur(6px) contrast(1.14) brightness(1.04) saturate(1.55)'
             : 'blur(24px) saturate(190%)'
+        );
+        rootStyle.setProperty(
+          '--lg-pill-filter',
+          active
+            ? 'url(#lg-disp-capsule) blur(5px) contrast(1.15) brightness(1.06) saturate(1.65)'
+            : 'blur(16px) saturate(195%) brightness(1.10)'
+        );
+        rootStyle.setProperty(
+          '--lg-bar-filter',
+          active
+            ? 'url(#lg-lens-bar) blur(8px) contrast(1.13) brightness(1.04) saturate(1.55)'
+            : 'blur(24px) saturate(190%)'
+        );
+        rootStyle.setProperty(
+          '--lg-card-filter',
+          active
+            ? 'url(#lg-lens-card) blur(16px) contrast(1.10) brightness(1.04) saturate(1.75)'
+            : 'blur(22px) saturate(185%) brightness(1.04)'
         );
       }
     } catch (e) {}
@@ -551,7 +631,7 @@
       }
     });
     inRef.addEventListener('input', function () { opts.refract = Number(this.value); syncTunerUi(); saveOpts(); });
-    inDisp.addEventListener('input', function () { opts.disp = Number(this.value); syncTunerUi(); saveOpts(); });
+    inDisp.addEventListener('input', function () { opts.disp = Number(this.value); syncTunerUi(); buildCapsuleDisplacementMap(opts.svgScale); saveOpts(); });
     inRim.addEventListener('input', function () { opts.rim = Number(this.value); syncTunerUi(); saveOpts(); });
     inSvg.addEventListener('input', function () { opts.svgScale = Number(this.value); syncTunerUi(); buildCapsuleDisplacementMap(opts.svgScale); saveOpts(); });
     document.getElementById('lgTunerReset').addEventListener('click', function () {
@@ -623,6 +703,19 @@
     '  vec2 q = abs(p) - b + vec2(r);',
     '  return length(max(q, vec2(0.0))) + min(max(q.x, q.y), 0.0) - r;',
     '}',
+    // Kyant0 解析圆角矩形 SDF 梯度法线：消除狭长面板直边对角扭曲
+    'vec2 sdRoundBoxGrad(vec2 p, vec2 b, float r){',
+    '  vec2 q = abs(p) - b + vec2(r);',
+    '  vec2 s = vec2(p.x >= 0.0 ? 1.0 : -1.0, p.y >= 0.0 ? 1.0 : -1.0);',
+    '  vec2 mq = max(q, vec2(0.0));',
+    '  float outL = length(mq);',
+    '  if (outL > 0.0001) return s * (mq / outL);',
+    '  return (q.x > q.y) ? vec2(s.x, 0.0) : vec2(0.0, s.y);',
+    '}',
+    'float circleMap(float u){',
+    '  float c = clamp(u, 0.0, 1.0);',
+    '  return 1.0 - sqrt(max(0.0, 1.0 - c * c));',
+    '}',
     'float Hfun(float x){',
     '  float v = 1.0 - clamp(x, 0.0, 1.0);',
     '  return sqrt(max(0.0, 1.0 - v*v));',
@@ -646,49 +739,61 @@
     '  float aa = smoothstep(-1.0, 1.2, d);',
     '  if (aa > 0.995) discard;',
     '  float mdim = min(uH.x, uH.y);',
-    '  float band = max(6.0, mdim * 0.32);',
+    '  float band = max(8.0, mdim * 0.34);',
     '  float x = clamp(-d / band, 0.0, 1.0);',
+    '  float uEdge = 1.0 - x;',
     '  vec2 q = rel / max(uH, vec2(1.0));',
-    '  vec2 dir = rel / max(length(rel), 0.001);',
-    // Step 1-3: 凸面高度场导数 -> 入射角硬上限 0.62 -> BK7 玻璃折射率 1.5168
+    '  vec2 grad = sdRoundBoxGrad(rel, uH, rad);',
+    '  vec2 radDir = q / max(length(q), 0.001);',
+    // Kyant depthEffect: 融合解析边界法线与三维球体纵深分量
+    '  vec2 refractDir = normalize(mix(grad, radDir, 0.22));',
+    // Step 1-3: 凸面高度场导数 + circleMap 曲率 -> BK7 玻璃折射率 1.5168
     '  float Hd = Hder(x);',
-    '  float sinI = min(Hd / sqrt(1.0 + Hd*Hd), 0.62);',
+    '  float sinI = min(Hd / sqrt(1.0 + Hd*Hd), 0.64);',
     '  float thI = asin(sinI);',
     '  float nGlass = 1.5168;',
     '  float thT = asin(clamp(sinI / nGlass, 0.0, 0.995));',
     '  float cosI = 1.0 / sqrt(1.0 + Hd*Hd);',
     '  float R = fres(cosI, nGlass);',
     '  float Tf = 1.0 - R;',
-    // Step 4-5: 下厚上薄厚度场 + 斯涅尔侧向位移
-    '  float vg = 1.0 + 0.22 * (1.0 - smoothstep(-0.85, 0.35, q.y));',
+    // Step 4-5: 解析 SDF 斯涅尔折射位移 + circleMap 边缘透镜轮廓
+    '  float cProf = circleMap(uEdge);',
+    '  float vg = 1.0 + 0.18 * (1.0 - smoothstep(-0.85, 0.35, q.y));',
     '  float tpx = mdim * (0.06 + 0.28 * Hfun(x)) * vg;',
-    '  vec2 off = -dir * tan(max(thI - thT, 0.0)) * tpx * uRefract * Tf;',
-    '  off += -dir * (1.0 - smoothstep(0.0, 0.28, x)) * tpx * 0.20 * uRefract;',
-    '  off = clamp(off, vec2(-14.0), vec2(14.0));',
-    // Step 6: 中心微放大与苹果透镜外折唇 (1-focal 恒正，绝不翻转)
-    '  float cW = smoothstep(0.10, 0.90, x);',
-    '  float eW = 1.0 - smoothstep(0.0, 0.62, x);',
-    '  float focal = uMag * (0.45 * cW - 0.36 * eW);',
+    '  vec2 off = -refractDir * (tan(max(thI - thT, 0.0)) * tpx * Tf + band * 0.26 * cProf) * uRefract;',
+    '  off = clamp(off, vec2(-18.0), vec2(18.0));',
+    // Step 6: 中心微放大与外折唇 (1-focal 恒正)
+    '  float cW = smoothstep(0.12, 0.90, x);',
+    '  float eW = 1.0 - smoothstep(0.0, 0.64, x);',
+    '  float focal = uMag * (0.42 * cW - 0.32 * eW);',
     '  vec2 sp = clamp(uC + rel * (1.0 - focal) - off, vec2(1.0), uRes - vec2(1.0));',
-    // Step 7: BK7 红绿蓝三通道色散采样（翻转纹理 Y 轴）
-    '  vec2 sc = dir * uDisp * 6.0 * eW * eW;',
+    // Step 7: 能量守恒 7 波长光谱色散采样 (ROYGCBP 权重严格归一为 vec3(1.0))
+    '  vec2 sc = refractDir * uDisp * (5.2 * cProf + 3.4 * eW * eW);',
     '  vec2 uv0 = vec2(sp.x / uRes.x, 1.0 - sp.y / uRes.y);',
     '  vec2 duv = vec2(sc.x / uRes.x, -sc.y / uRes.y);',
-    '  vec3 bg;',
-    '  bg.r = texture2D(uTex, clamp(uv0 - duv * 0.78, vec2(0.0), vec2(1.0))).r;',
-    '  bg.g = texture2D(uTex, uv0).g;',
-    '  bg.b = texture2D(uTex, clamp(uv0 + duv * 0.84, vec2(0.0), vec2(1.0))).b;',
-    // 冰态果冻通透散射与 Fresnel 顶部镜面 + 底部亮弧
-    '  bg = mix(bg, mix(vec3(0.98, 0.99, 1.0), vec3(0.12, 0.16, 0.26), uDark), 0.14);',
+    '  vec3 bg = vec3(0.0);',
+    '  bg += texture2D(uTex, clamp(uv0 - duv * 1.000, vec2(0.0), vec2(1.0))).rgb * vec3(0.42, 0.00, 0.00);',
+    '  bg += texture2D(uTex, clamp(uv0 - duv * 0.667, vec2(0.0), vec2(1.0))).rgb * vec3(0.34, 0.12, 0.00);',
+    '  bg += texture2D(uTex, clamp(uv0 - duv * 0.333, vec2(0.0), vec2(1.0))).rgb * vec3(0.20, 0.30, 0.00);',
+    '  bg += texture2D(uTex, uv0).rgb * vec3(0.04, 0.42, 0.06);',
+    '  bg += texture2D(uTex, clamp(uv0 + duv * 0.333, vec2(0.0), vec2(1.0))).rgb * vec3(0.00, 0.14, 0.26);',
+    '  bg += texture2D(uTex, clamp(uv0 + duv * 0.667, vec2(0.0), vec2(1.0))).rgb * vec3(0.00, 0.02, 0.40);',
+    '  bg += texture2D(uTex, clamp(uv0 + duv * 1.000, vec2(0.0), vec2(1.0))).rgb * vec3(0.00, 0.00, 0.28);',
+    // Step 8: Kyant ColorControls Vibrancy 亮度守恒鲜艳度提振 + 通透冰晶散射
+    '  float luma = dot(bg, vec3(0.2126, 0.7152, 0.0722));',
+    '  bg = clamp(mix(vec3(luma), bg, mix(1.30, 1.40, uDark)), 0.0, 1.0);',
+    '  bg = mix(bg, mix(vec3(0.98, 0.99, 1.0), vec3(0.11, 0.15, 0.25), uDark), 0.13);',
+    // Step 9: Kyant Highlight.Default 方向性 SDF 法线夹角高光 + InteractiveHighlight 指针感应
+    '  vec2 lightDir = normalize(vec2(-0.62, -0.78));',
+    '  float dirSpec = pow(abs(dot(grad, lightDir)), 2.2);',
+    '  float bevelDecay = exp(-max(0.0, -d) * 0.34);',
     '  float rimBand = 1.0 - smoothstep(0.0, 0.40, x);',
-    '  float topW = 1.0 - smoothstep(-0.95, -0.25, q.y);',
     '  float botW = smoothstep(0.25, 0.95, q.y);',
     '  float ptrDist = distance(px, uPtr);',
     '  float ptrGlow = 1.0 - smoothstep(0.0, 320.0, ptrDist);',
-    '  vec3 rimCol = vec3(1.0) * rimBand * (0.30 + R * 0.55) * uRim * mix(0.85, 0.42, uDark);',
-    '  rimCol += vec3(1.0) * topW * rimBand * 0.38 * uRim * mix(0.9, 0.45, uDark);',
-    '  rimCol += mix(vec3(1.0), vec3(0.55, 0.78, 1.0), uDark) * botW * rimBand * 0.52 * uRim;',
-    '  vec3 gcol = bg + rimCol + vec3(1.0) * ptrGlow * rimBand * 0.22 * uRim;',
+    '  vec3 rimCol = vec3(1.0) * (bevelDecay * (0.26 + 0.68 * dirSpec) + rimBand * R * 0.45) * uRim * mix(0.86, 0.46, uDark);',
+    '  rimCol += mix(vec3(1.0), vec3(0.56, 0.80, 1.0), uDark) * botW * bevelDecay * 0.44 * uRim;',
+    '  vec3 gcol = bg + rimCol + vec3(1.0) * ptrGlow * (bevelDecay * 0.30 + rimBand * 0.14) * uRim;',
     '  gl_FragColor = vec4(gcol, 1.0 - aa);',
     '}'
   ].join('\n');
@@ -816,11 +921,19 @@
     gl.uniform1f(uLnDark, isDark);
 
     var panels = [];
-    // 仅对 position: fixed 且不随页面滚动的面板（侧边坞）在底层 WebGL 画布上绘制 Snell 折射透镜；
-    // 随滚动条滚动的 .metric 指标卡改由 GPU 合成器锁帧的 CSS backdrop-filter 呈现，避免固定画布 rAF 追赶滚动产生 1-2 帧拖影。
+    // 仅对 position: fixed 且不随页面滚动的面板（侧边坞与显式标记 .lg-fixed-lens 的固定浮层，上限 4 块）在底层 WebGL 画布绘制 7 波长光谱折射透镜；
+    // sticky 顶栏/底栏与滚动卡片走 Chromium SVG RGB 色散 backdrop-filter，保证滚动零拖影。
     var sb = document.querySelector('.sidebar');
     if (sb && window.getComputedStyle(sb).position === 'fixed' && sb.getClientRects().length > 0) {
       panels.push({ el: sb, rad: 30, mag: 0.16 });
+    }
+    var extraFixed = document.querySelectorAll ? document.querySelectorAll('.lg-fixed-lens') : [];
+    for (var fi = 0; fi < extraFixed.length && panels.length < 4; fi++) {
+      var fxEl = extraFixed[fi];
+      if (fxEl && fxEl !== sb && !fxEl.hidden && window.getComputedStyle(fxEl).position === 'fixed' && fxEl.getClientRects().length > 0) {
+        var fxRad = parseFloat(window.getComputedStyle(fxEl).borderTopLeftRadius) || 24;
+        panels.push({ el: fxEl, rad: Math.min(48, Math.max(12, fxRad)), mag: 0.14 });
+      }
     }
 
     for (var j = 0; j < panels.length; j++) {
@@ -1227,7 +1340,9 @@
       scanAuroraSelects(document);
     });
   });
-  rootObs.observe(document.body, { childList: true, subtree: true });
+  if (document.body) {
+    rootObs.observe(document.body, { childList: true, subtree: true });
+  }
   window.upgradeAuroraSelect = upgradeAuroraSelect;
   window.scanAuroraSelects = scanAuroraSelects;
 })();
