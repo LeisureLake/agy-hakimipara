@@ -632,8 +632,36 @@ async function _discoverClientLanguageServerUncached({ fetchImpl = fetch, homeDi
   return null;
 }
 
-const registeredCatConvMemory = new Set();
+const registeredCatConvMemoryByDir = new Map(); // absStateDir -> Set<cid>
 const registeredCatConvPersistedByDir = new Map(); // absStateDir -> Set<cid>
+
+function writeClientLsRegistryAtomically(absDir, regFile, conversationIds) {
+  const tmp = `${regFile}.${process.pid}.${crypto.randomBytes(3).toString('hex')}.tmp`;
+  try {
+    fs.mkdirSync(absDir, { recursive: true });
+    fs.writeFileSync(tmp, `${JSON.stringify({ updatedAt: Date.now(), conversationIds }, null, 2)}\n`, 'utf8');
+    for (let attempt = 0; attempt < 3; attempt += 1) {
+      try {
+        fs.renameSync(tmp, regFile);
+        registeredCatConvPersistedByDir.set(absDir, new Set(conversationIds));
+        return true;
+      } catch (renErr) {
+        const code = String(renErr?.code || '');
+        if (attempt < 2 && (code === 'EPERM' || code === 'EBUSY')) {
+          const end = Date.now() + 20 * (attempt + 1);
+          while (Date.now() < end) {}
+          continue;
+        }
+        throw renErr;
+      }
+    }
+  } catch {
+    // 并发写锁或只读环境下不阻塞主会话流程
+  } finally {
+    try { if (fs.existsSync(tmp)) fs.unlinkSync(tmp); } catch {}
+  }
+  return false;
+}
 
 /**
  * 将猫猫会话 ID 登记到 state/client-ls-registry.json，供插件级 PreToolUse 钩子毫秒级识别。
@@ -642,7 +670,12 @@ export function registerCatClientConversation(stateDir, conversationId) {
   const cid = String(conversationId || '').trim();
   if (!stateDir || !cid) return;
   const absDir = path.resolve(String(stateDir));
-  registeredCatConvMemory.add(cid);
+  let memSet = registeredCatConvMemoryByDir.get(absDir);
+  if (!memSet) {
+    memSet = new Set();
+    registeredCatConvMemoryByDir.set(absDir, memSet);
+  }
+  memSet.add(cid);
   const regFile = path.join(absDir, 'client-ls-registry.json');
   const persistedSet = registeredCatConvPersistedByDir.get(absDir);
   if (persistedSet && persistedSet.has(cid) && fs.existsSync(regFile)) {
@@ -655,41 +688,48 @@ export function registerCatClientConversation(stateDir, conversationId) {
       if (Array.isArray(parsed?.conversationIds)) diskList = parsed.conversationIds;
     }
   } catch {}
-  const merged = [...new Set([...diskList, ...registeredCatConvMemory])];
+  const merged = [...new Set([...diskList, ...memSet])];
   if (merged.length > 500) {
     const trimmed = merged.slice(-500);
     merged.length = 0;
     merged.push(...trimmed);
+    const keepSet = new Set(trimmed);
+    for (const oldId of [...memSet]) {
+      if (!keepSet.has(oldId)) memSet.delete(oldId);
+    }
   }
   const shouldWrite = !diskList.includes(cid) || merged.length !== diskList.length;
   if (shouldWrite) {
-    const tmp = `${regFile}.${process.pid}.${crypto.randomBytes(3).toString('hex')}.tmp`;
-    try {
-      fs.mkdirSync(absDir, { recursive: true });
-      fs.writeFileSync(tmp, `${JSON.stringify({ updatedAt: Date.now(), conversationIds: merged }, null, 2)}\n`, 'utf8');
-      for (let attempt = 0; attempt < 3; attempt += 1) {
-        try {
-          fs.renameSync(tmp, regFile);
-          registeredCatConvPersistedByDir.set(absDir, new Set(merged));
-          break;
-        } catch (renErr) {
-          const code = String(renErr?.code || '');
-          if (attempt < 2 && (code === 'EPERM' || code === 'EBUSY')) {
-            const end = Date.now() + 20 * (attempt + 1);
-            while (Date.now() < end) {}
-            continue;
-          }
-          throw renErr;
-        }
-      }
-    } catch {
-      // 并发写锁或只读环境下不阻塞主会话流程
-    } finally {
-      try { if (fs.existsSync(tmp)) fs.unlinkSync(tmp); } catch {}
-    }
+    writeClientLsRegistryAtomically(absDir, regFile, merged);
   } else {
     registeredCatConvPersistedByDir.set(absDir, new Set(merged));
   }
+}
+
+/**
+ * 从内存登记集合与 state/client-ls-registry.json 中原子移除指定会话 ID，
+ * 确保 /agy 远程任务接管预热会话或执行原生任务时绝不被 client-guard.mjs 误判为群聊沙盒，
+ * 且后续猫猫聊天写盘时不会从内存缓存中将其“死灰复燃”。
+ */
+export function unregisterCatClientConversation(stateDir, conversationId) {
+  const cid = String(conversationId || '').trim();
+  if (!cid) return false;
+  for (const set of registeredCatConvMemoryByDir.values()) set.delete(cid);
+  for (const set of registeredCatConvPersistedByDir.values()) set.delete(cid);
+  if (!stateDir) return false;
+  const absDir = path.resolve(String(stateDir));
+  const regFile = path.join(absDir, 'client-ls-registry.json');
+  if (!fs.existsSync(regFile)) return false;
+  let diskList = [];
+  try {
+    const parsed = JSON.parse(fs.readFileSync(regFile, 'utf8'));
+    if (Array.isArray(parsed?.conversationIds)) diskList = parsed.conversationIds;
+  } catch {
+    return false;
+  }
+  if (!diskList.includes(cid)) return false;
+  const filtered = diskList.filter((x) => x !== cid);
+  return writeClientLsRegistryAtomically(absDir, regFile, filtered);
 }
 
 const RESOLVED_TRANSCRIPT_PATHS = new Map(); // `${homeDir}::${conversationId}` -> absFullFilePath
@@ -1224,6 +1264,10 @@ export async function createStandbyClientLsCascade({
   stateDir = '',
   sessionKey = '',
   model = 'flash',
+  registerSandbox = true,
+  customTitle = '',
+  customTags = null,
+  archiveConversation = true,
   fetchImpl = fetch,
   homeDir = os.homedir(),
   log = () => {},
@@ -1236,7 +1280,14 @@ export async function createStandbyClientLsCascade({
     ensureOnebotMcpReady(endpoint, { fetchImpl, log, forceRefresh: false }).catch(() => ({ ready: false, serverName: 'agy-hakimipara_onebot' })),
     buildCascadeConfigForModel(endpoint, model, { fetchImpl }).catch(() => null),
   ]);
-  const standbyTitle = sessionKey ? `[QQ猫猫] ${sessionKey}` : '[QQ猫猫] 会话';
+  const shouldRegisterSandbox = registerSandbox !== false;
+  const standbyTitle = String(customTitle || '').trim()
+    || (shouldRegisterSandbox
+      ? (sessionKey ? `[QQ猫猫] ${sessionKey}` : '[QQ猫猫] 会话')
+      : (sessionKey ? `[远程任务预热] ${sessionKey}` : '[远程任务预热] 会话'));
+  const standbyTags = Array.isArray(customTags) && customTags.length > 0
+    ? customTags
+    : (shouldRegisterSandbox ? ['qq-cat', 'standby'] : ['im-task', 'standby']);
   for (const srcEnum of ['CORTEX_TRAJECTORY_SOURCE_CASCADE_CLIENT', 'CORTEX_TRAJECTORY_SOURCE_IDE']) {
     try {
       const started = await callClientLsRpc(
@@ -1248,10 +1299,13 @@ export async function createStandbyClientLsCascade({
       );
       const casId = extractConversationId(started);
       if (!casId) continue;
-      if (stateDir) registerCatClientConversation(stateDir, casId);
-      await setClientConversationArchived(endpoint, casId, true, {
+      if (stateDir) {
+        if (shouldRegisterSandbox) registerCatClientConversation(stateDir, casId);
+        else unregisterCatClientConversation(stateDir, casId);
+      }
+      await setClientConversationArchived(endpoint, casId, archiveConversation !== false, {
         title: standbyTitle,
-        tags: ['qq-cat', 'standby'],
+        tags: standbyTags,
         fetchImpl,
         log,
       }).catch(() => {});
@@ -1446,6 +1500,8 @@ async function createClientConversationWithFallback({
   requestedModel,
   firstTurnText,
   stateDir,
+  registerSandbox = true,
+  tags = null,
   fetchImpl,
   homeDir,
   turnState = null,
@@ -1453,6 +1509,10 @@ async function createClientConversationWithFallback({
   onBindCancel = null,
   log = () => {},
 }) {
+  const shouldRegisterSandbox = registerSandbox !== false;
+  const effectiveTags = Array.isArray(tags) && tags.length > 0
+    ? tags
+    : (shouldRegisterSandbox ? ['qq-cat'] : ['im-task']);
   let activeEndpoint = endpoint;
   if (!cachedProbedModels || cachedProbedAddress !== activeEndpoint.address) {
     try {
@@ -1507,7 +1567,7 @@ async function createClientConversationWithFallback({
       const reqBody = {
         title,
         ...(targetModel ? { model: targetModel } : {}),
-        tags: ['qq-cat'],
+        tags: effectiveTags,
         prompt: [{ text: firstTurnText }],
       };
       const { created, id } = await tryCreateConv(activeEndpoint, reqBody);
@@ -1609,9 +1669,10 @@ async function createClientConversationWithFallback({
         diagNotes.push(`StartCascade(${srcEnum}) 无 cascadeId (keys=${keys})`);
         continue;
       }
-      // 仅绑定临时可取消钩子与沙箱，确保 SendUserCascadeMessage 阻塞期间随时可取消；
+      // 仅绑定临时可取消钩子与沙箱（非沙盒远程任务则确保注销），确保 SendUserCascadeMessage 阻塞期间随时可取消；
       // 尚未提交成功前不上报 onConversationId，避免将半初始化会话持久化用于续聊。
-      registerCatClientConversation(stateDir, casId);
+      if (shouldRegisterSandbox) registerCatClientConversation(stateDir, casId);
+      else unregisterCatClientConversation(stateDir, casId);
       onBindCancel?.(activeEndpoint, casId);
       if (turnState?.aborted) {
         await sendCancelBestEffort(activeEndpoint, casId);
@@ -1686,6 +1747,7 @@ export async function executeClientLsTurn({
   standbyBootstrap = false,
   standbyCascadeConfig = null,
   rawEnvelope = false,
+  registerSandbox = undefined,
   customTitle = '',
   customTags = null,
   archiveConversation = true,
@@ -1722,8 +1784,11 @@ export async function executeClientLsTurn({
   let maxDiskStepIdx = -1;
   let effectiveModel = model || 'flash';
   let wasCreatedFresh = false;
+  const shouldRegisterSandbox = registerSandbox !== undefined ? Boolean(registerSandbox) : !rawEnvelope;
   const shouldArchive = archiveConversation !== false;
-  const effectiveTags = Array.isArray(customTags) && customTags.length > 0 ? customTags : ['qq-cat'];
+  const effectiveTags = Array.isArray(customTags) && customTags.length > 0
+    ? customTags
+    : (shouldRegisterSandbox ? ['qq-cat'] : ['im-task']);
   const convTitle = String(customTitle || '').trim() || (sessionKey ? `[QQ猫猫] ${sessionKey}` : '[QQ猫猫] 会话');
   let freshTitle = '';
   let pendingArchivePromise = null;
@@ -1765,7 +1830,8 @@ export async function executeClientLsTurn({
   let usedCachedTrajBaseline = false;
   let lastObservedTrajSteps = null;
   if (convId) {
-    registerCatClientConversation(stateDir, convId);
+    if (shouldRegisterSandbox) registerCatClientConversation(stateDir, convId);
+    else unregisterCatClientConversation(stateDir, convId);
     bindClientLsCancelHook(endpoint, convId);
     if (turnState?.aborted) {
       return { conversationId: convId, model: effectiveModel, aborted: true };
@@ -1895,6 +1961,8 @@ export async function executeClientLsTurn({
       requestedModel: model,
       firstTurnText,
       stateDir,
+      registerSandbox: shouldRegisterSandbox,
+      tags: effectiveTags,
       fetchImpl,
       homeDir,
       turnState,
@@ -1916,7 +1984,8 @@ export async function executeClientLsTurn({
     if (convId) {
       bindClientLsCancelHook(endpoint, convId);
       reportConversationIdOnce(convId);
-      registerCatClientConversation(stateDir, convId);
+      if (shouldRegisterSandbox) registerCatClientConversation(stateDir, convId);
+      else unregisterCatClientConversation(stateDir, convId);
     }
 
     // 自动设置标题标签与归档状态（猫猫聊天静默归档；远程派活保持左侧栏可见）

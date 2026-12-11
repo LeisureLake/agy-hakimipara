@@ -1724,7 +1724,7 @@ async function main() {
   attachWechatBotDispatch(wechatBot);
 
   startConsoleServer();
-  if (!isAgyBackend && cfg.remoteTask?.enabled === true && cfg.remoteTask?.bootPrewarm !== false) {
+  if (isAgyBackend && cfg.remoteTask?.enabled === true && cfg.remoteTask?.bootPrewarm !== false) {
     setTimeout(() => { remoteTaskRunner.prewarmStandby().catch(() => {}); }, 1500).unref?.();
   }
   startDshWatch();
