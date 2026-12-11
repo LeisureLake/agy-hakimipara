@@ -39,11 +39,67 @@ import {
   roundDimensionScore,
 } from './affection-system.js';
 
+export const MEMORY_SCHEMA_VERSION = 2;
+
+/**
+ * 为 SQLite FTS5 unicode61 构建无损 CJK 二元分词 + 英文数字词元索引串，
+ * 解决原生 unicode61 对无空格连续中文按整句切词导致深层历史检索退化的问题。
+ */
+export function buildCjkFtsTerms(rawText = '') {
+  const clean = String(rawText ?? '')
+    .replace(/[\u0000-\u001f\u007f]+/g, ' ')
+    .trim();
+  if (!clean) return '';
+  const tokens = tokenizeMultilingual(clean);
+  if (!tokens.length) return '';
+  return [...new Set(tokens)].join(' ');
+}
+
 const TRIVIAL_NOISE_RE = /^(?:[哈啊哦嗯哼啧呃额呵嘿嘻呀哇草艹卧槽牛批6？?！!。.、,~～]+|好的|收到|行吧|可以|确实|谢谢|晚安|早安|哈哈+|111+|[\d\s\p{P}]+)$/iu;
 
 /**
  * 写入质量门控：拒绝过短水词、纯标点与含敏感凭据/路径的内容。
  */
+const BOT_SELF_SPECULATION_RE = /(?:\[Bot提问(?:参考|上下文)-[^\]]*\]|我猜你|本喵猜|本猫猜|本喵觉得|本猫觉得|瞎猜|八成是|多半在|口胡|哼，才不是|喵呜~)/i;
+
+/**
+ * 记忆「防反馈防火墙」（Anti-Feedback Firewall）：
+ * 在将对话流送入记忆提炼器前，严格剔除 Bot 自身随口编的傲娇吐槽、口癖与主观臆测，
+ * 仅保留极短提问作为对话上下文对齐（且打上禁止提炼标签），彻底阻断「把自身幻觉写回长期事实账本」的自激循环。
+ */
+export function filterEventsWithAntiFeedbackFirewall(events = []) {
+  const list = Array.isArray(events) ? events : [];
+  const filtered = [];
+  let droppedBotMessages = 0;
+  let taggedBotQuestions = 0;
+  for (const ev of list) {
+    if (!ev || typeof ev !== 'object') continue;
+    const isSelf = Boolean(ev.isSelf || ev.is_self === 1);
+    const rawText = String(ev.text ?? ev.plain ?? '').trim();
+    if (!rawText) continue;
+    if (!isSelf) {
+      filtered.push(ev);
+      continue;
+    }
+    if (BOT_SELF_SPECULATION_RE.test(rawText) || !/[?？]/.test(rawText) || rawText.length > 72) {
+      droppedBotMessages += 1;
+      continue;
+    }
+    taggedBotQuestions += 1;
+    filtered.push({
+      ...ev,
+      isSelf: true,
+      firewallContextOnly: true,
+      text: `[Bot提问参考-严禁作为群友既定事实提炼] ${rawText.slice(0, 60)}`,
+    });
+  }
+  return {
+    events: filtered,
+    droppedBotMessages,
+    taggedBotQuestions,
+  };
+}
+
 export function passesMemoryQualityGate(text) {
   const s = String(text ?? '').trim();
   if (s.length < 4 || s.length > 500) return false;
@@ -742,6 +798,33 @@ export function createSqliteMemoryEngine({
     );
     CREATE INDEX IF NOT EXISTS idx_affection_logs_user_date ON member_affection_logs(user_id, date_str, created_at DESC);
     CREATE INDEX IF NOT EXISTS idx_affection_logs_time ON member_affection_logs(created_at DESC, id DESC);
+
+    CREATE TABLE IF NOT EXISTS memory_dlq (
+      id INTEGER PRIMARY KEY AUTOINCREMENT,
+      task_type TEXT NOT NULL,
+      scope TEXT NOT NULL DEFAULT '',
+      group_id TEXT NOT NULL DEFAULT '',
+      user_id TEXT NOT NULL DEFAULT '',
+      payload_json TEXT NOT NULL DEFAULT '{}',
+      error_message TEXT NOT NULL DEFAULT '',
+      retry_count INTEGER NOT NULL DEFAULT 0,
+      status TEXT NOT NULL DEFAULT 'pending',
+      created_at INTEGER NOT NULL,
+      updated_at INTEGER NOT NULL
+    );
+    CREATE INDEX IF NOT EXISTS idx_memory_dlq_status ON memory_dlq(status, updated_at DESC);
+
+    CREATE TABLE IF NOT EXISTS memory_wiki (
+      wiki_key TEXT PRIMARY KEY,
+      kind TEXT NOT NULL,
+      scope TEXT NOT NULL,
+      title TEXT NOT NULL,
+      markdown TEXT NOT NULL,
+      fact_count INTEGER NOT NULL DEFAULT 0,
+      version INTEGER NOT NULL DEFAULT 1,
+      updated_at INTEGER NOT NULL
+    );
+    CREATE INDEX IF NOT EXISTS idx_memory_wiki_scope ON memory_wiki(scope, kind, updated_at DESC);
   `);
 
   function ensureColumns(table, columnDefs) {
@@ -797,7 +880,99 @@ export function createSqliteMemoryEngine({
     CREATE INDEX IF NOT EXISTS idx_facts_active_vis ON memory_facts(archived, scope, visibility, owner_uid);
     CREATE INDEX IF NOT EXISTS idx_raw_events_scope_id ON raw_events(scope, id);
     CREATE INDEX IF NOT EXISTS idx_raw_events_group_id ON raw_events(group_id, id);
+
+    CREATE VIRTUAL TABLE IF NOT EXISTS raw_events_seg_fts USING fts5(
+      terms,
+      tokenize='unicode61'
+    );
+    CREATE VIRTUAL TABLE IF NOT EXISTS memory_facts_seg_fts USING fts5(
+      terms,
+      tokenize='unicode61'
+    );
+    CREATE TRIGGER IF NOT EXISTS trg_raw_events_seg_ad AFTER DELETE ON raw_events BEGIN
+      DELETE FROM raw_events_seg_fts WHERE rowid = old.id;
+    END;
+    CREATE TRIGGER IF NOT EXISTS trg_memory_facts_seg_ad AFTER DELETE ON memory_facts BEGIN
+      DELETE FROM memory_facts_seg_fts WHERE rowid = old.id;
+    END;
   `);
+
+  function getSchemaVersion() {
+    if (closed) return 0;
+    try {
+      return Number(db.prepare('PRAGMA user_version').get()?.user_version) || 0;
+    } catch {
+      return 0;
+    }
+  }
+
+  function createHotBackup({ reason = 'manual', maxBackups = 3 } = {}) {
+    if (closed) return { ok: false, error: 'closed' };
+    try {
+      const backupsDir = path.join(stateDir, 'backups');
+      fs.mkdirSync(backupsDir, { recursive: true });
+      const curVer = getSchemaVersion();
+      const safeReason = String(reason || 'manual').replace(/[^a-zA-Z0-9_-]+/g, '_').slice(0, 32) || 'manual';
+      const fileName = `memory-v2.v${curVer}-${Date.now()}-${safeReason}.bak.sqlite`;
+      const backupPath = path.join(backupsDir, fileName);
+      const escapedPath = backupPath.replace(/'/g, "''");
+      db.exec(`VACUUM INTO '${escapedPath}';`);
+      const cap = Math.max(1, Math.min(20, Math.round(Number(maxBackups) || 3)));
+      const files = fs.readdirSync(backupsDir)
+        .filter((f) => /^memory-v2\..*\.bak\.sqlite$/i.test(f))
+        .map((f) => {
+          const full = path.join(backupsDir, f);
+          let mtimeMs = 0;
+          try { mtimeMs = fs.statSync(full).mtimeMs || 0; } catch {}
+          return { name: f, full, mtimeMs };
+        })
+        .sort((a, b) => b.mtimeMs - a.mtimeMs || b.name.localeCompare(a.name));
+      for (const stale of files.slice(cap)) {
+        try { fs.rmSync(stale.full, { force: true }); } catch {}
+      }
+      return { ok: true, backupPath, schemaVersion: curVer };
+    } catch (err) {
+      log(`[memory-sqlite] 热备份失败: ${err?.message ?? err}`);
+      return { ok: false, error: err?.message ?? String(err) };
+    }
+  }
+
+  try {
+    const prevSchemaVer = getSchemaVersion();
+    if (prevSchemaVer < MEMORY_SCHEMA_VERSION) {
+      const existingDataCount = (
+        (Number(db.prepare('SELECT COUNT(*) AS c FROM raw_events').get()?.c) || 0)
+        + (Number(db.prepare('SELECT COUNT(*) AS c FROM memory_facts').get()?.c) || 0)
+        + (Number(db.prepare('SELECT COUNT(*) AS c FROM member_profiles').get()?.c) || 0)
+      );
+      if (existingDataCount > 0) {
+        createHotBackup({ reason: `migrate_v${prevSchemaVer}_to_v${MEMORY_SCHEMA_VERSION}` });
+      }
+      db.exec('BEGIN IMMEDIATE');
+      try {
+        db.exec('DELETE FROM raw_events_seg_fts; DELETE FROM memory_facts_seg_fts;');
+        const insRawSeg = db.prepare('INSERT INTO raw_events_seg_fts(rowid, terms) VALUES (?, ?)');
+        const allEvents = db.prepare('SELECT id, nickname, text FROM raw_events').all();
+        for (const ev of allEvents) {
+          const terms = buildCjkFtsTerms(`${ev.nickname || ''} ${ev.text || ''}`);
+          if (terms) insRawSeg.run(ev.id, terms);
+        }
+        const insFactSeg = db.prepare('INSERT INTO memory_facts_seg_fts(rowid, terms) VALUES (?, ?)');
+        const allFacts = db.prepare('SELECT id, content FROM memory_facts').all();
+        for (const fc of allFacts) {
+          const terms = buildCjkFtsTerms(fc.content || '');
+          if (terms) insFactSeg.run(fc.id, terms);
+        }
+        db.exec(`PRAGMA user_version = ${MEMORY_SCHEMA_VERSION};`);
+        db.exec('COMMIT');
+      } catch (migErr) {
+        try { db.exec('ROLLBACK'); } catch {}
+        throw migErr;
+      }
+    }
+  } catch (err) {
+    log(`[memory-sqlite] Schema v${MEMORY_SCHEMA_VERSION} 迁移/CJK FTS 回填失败: ${err?.message ?? err}`);
+  }
 
   // 清洗早期从协议端带入的 NTQQ 群名片 Protobuf 扩展字节与控制字符（如 □□□、$²、$®）
   try {
@@ -1053,6 +1228,30 @@ export function createSqliteMemoryEngine({
     UPDATE memory_facts SET hits = hits + 1, importance = MAX(importance, ?), no_inject = MAX(COALESCE(no_inject, 0), ?), updated_at = ? WHERE id = ?
   `);
   const stmtDeleteFact = db.prepare(`DELETE FROM memory_facts WHERE id = ?`);
+  const stmtDelRawSegFts = db.prepare(`DELETE FROM raw_events_seg_fts WHERE rowid = ?`);
+  const stmtInsRawSegFts = db.prepare(`INSERT INTO raw_events_seg_fts(rowid, terms) VALUES (?, ?)`);
+  const stmtDelFactSegFts = db.prepare(`DELETE FROM memory_facts_seg_fts WHERE rowid = ?`);
+  const stmtInsFactSegFts = db.prepare(`INSERT INTO memory_facts_seg_fts(rowid, terms) VALUES (?, ?)`);
+
+  function upsertRawEventSegFts(rowId, nickname, text) {
+    const id = Number(rowId);
+    if (!Number.isSafeInteger(id) || id <= 0) return;
+    try {
+      stmtDelRawSegFts.run(id);
+      const terms = buildCjkFtsTerms(`${nickname || ''} ${text || ''}`);
+      if (terms) stmtInsRawSegFts.run(id, terms);
+    } catch {}
+  }
+
+  function upsertMemoryFactSegFts(rowId, content) {
+    const id = Number(rowId);
+    if (!Number.isSafeInteger(id) || id <= 0) return;
+    try {
+      stmtDelFactSegFts.run(id);
+      const terms = buildCjkFtsTerms(content || '');
+      if (terms) stmtInsFactSegFts.run(id, terms);
+    } catch {}
+  }
 
   function formatHistoryRow(row) {
     const ms = Number(row?.created_at) || 0;
@@ -1163,9 +1362,35 @@ export function createSqliteMemoryEngine({
     }
 
     const pool = new Map();
-    const ftsTokens = tokenizeMultilingual(q).filter((t) => t.length >= 2).slice(0, 6);
+    const ftsTokens = [...new Set(tokenizeMultilingual(q).filter((t) => t.length >= 2))].slice(0, 8);
     if (ftsTokens.length > 0) {
-      const matchExpr = ftsTokens.map((t) => `"${t.replace(/"/g, '')}"`).join(' OR ');
+      const quotedTokens = ftsTokens.slice(0, 6).map((t) => `"${t.replace(/"/g, '')}"`);
+      const orExpr = quotedTokens.join(' OR ');
+      if (quotedTokens.length >= 2) {
+        const andExpr = quotedTokens.join(' AND ');
+        try {
+          const segAndRows = db.prepare(`
+            SELECT e.* FROM raw_events e
+            JOIN raw_events_seg_fts seg ON e.id = seg.rowid
+            WHERE raw_events_seg_fts MATCH ? AND ${baseWhere}
+            ORDER BY e.created_at DESC, e.id DESC
+            LIMIT 160
+          `).all(andExpr, ...baseParams);
+          for (const r of segAndRows) pool.set(r.id, r);
+        } catch {}
+      }
+      try {
+        const segOrRows = db.prepare(`
+          SELECT e.* FROM raw_events e
+          JOIN raw_events_seg_fts seg ON e.id = seg.rowid
+          WHERE raw_events_seg_fts MATCH ? AND ${baseWhere}
+          ORDER BY e.created_at DESC, e.id DESC
+          LIMIT 160
+        `).all(orExpr, ...baseParams);
+        for (const r of segOrRows) {
+          if (!pool.has(r.id)) pool.set(r.id, r);
+        }
+      } catch {}
       try {
         const ftsRows = db.prepare(`
           SELECT e.* FROM raw_events e
@@ -1173,8 +1398,10 @@ export function createSqliteMemoryEngine({
           WHERE raw_events_fts MATCH ? AND ${baseWhere}
           ORDER BY e.created_at DESC, e.id DESC
           LIMIT 160
-        `).all(matchExpr, ...baseParams);
-        for (const r of ftsRows) pool.set(r.id, r);
+        `).all(orExpr, ...baseParams);
+        for (const r of ftsRows) {
+          if (!pool.has(r.id)) pool.set(r.id, r);
+        }
       } catch {}
     }
 
@@ -1319,7 +1546,8 @@ export function createSqliteMemoryEngine({
     const sc = String(scope || (rawGid ? (isWc ? `wechat:group:${rawGid}` : `group:${rawGid}`) : (uid ? (isWc ? `wechat:private:${uid}` : `private:${uid}`) : 'global')));
     const profileGid = rawGid ? (isWc ? `wechat:${rawGid}` : rawGid) : (pm ? (isWc ? 'wechat:private' : 'private') : '');
     try {
-      stmtInsertEvent.run(sc, profileGid, uid, cleanName, cleanText, isSelf ? 1 : 0, now);
+      const evRes = stmtInsertEvent.run(sc, profileGid, uid, cleanName, cleanText, isSelf ? 1 : 0, now);
+      upsertRawEventSegFts(evRes.lastInsertRowid, cleanName, cleanText);
       if (!isSelf && profileGid && uid) {
         const mergedUser = isMergedUser(uid);
         const wcFlag = isWechatGroupId(profileGid) ? 1 : 0;
@@ -1510,9 +1738,13 @@ export function createSqliteMemoryEngine({
     content = '',
     importance = 3,
     nowMs = Date.now(),
+    source = '',
   } = {}) {
     if (closed) return { ok: false, reason: 'closed' };
     const clean = String(content ?? '').trim();
+    if (source === 'bot_self' || /^\[Bot提问(?:参考|上下文)-/i.test(clean) || (kind === 'llm_sleep' && BOT_SELF_SPECULATION_RE.test(clean))) {
+      return { ok: false, reason: 'rejected_by_anti_feedback_firewall' };
+    }
     if (!passesMemoryQualityGate(clean)) {
       return { ok: false, reason: 'rejected_by_quality_gate' };
     }
@@ -1539,6 +1771,7 @@ export function createSqliteMemoryEngine({
     }
     const res = stmtInsertFact.run(sc, cleanKind, cleanCat, cleanKey, cleanDate, cleanOwner, vis, noInj, clean, imp, nowMs, nowMs);
     const newId = Number(res.lastInsertRowid);
+    upsertMemoryFactSegFts(newId, clean);
     const conflictCount = maybeRecordConflict({
       id: newId,
       scope: sc,
@@ -1585,6 +1818,7 @@ export function createSqliteMemoryEngine({
       WHERE id = ?
     `).run(nextContent, nextCat, nextKind, nextImp, nextKey, nextDate, nextVis, nextNoInject, nowMs, numId);
     if (nextContent !== cur.content) {
+      upsertMemoryFactSegFts(numId, nextContent);
       try { db.prepare(`DELETE FROM memory_embeddings WHERE fact_id = ?`).run(numId); } catch {}
     }
     writeAudit('update', 'fact', cur.scope, String(numId), `[${nextCat}] ${nextContent.slice(0, 80)}`, nowMs);
@@ -2594,7 +2828,35 @@ export function createSqliteMemoryEngine({
     if (q) {
       const tokens = [...new Set(tokenizeMultilingual(q).filter((t) => t.length >= 2))].slice(0, 8);
       if (tokens.length > 0) {
-        const matchExpr = tokens.slice(0, 6).map((t) => `"${t.replace(/"/g, '')}"`).join(' OR ');
+        const quotedTokens = tokens.slice(0, 6).map((t) => `"${t.replace(/"/g, '')}"`);
+        const orExpr = quotedTokens.join(' OR ');
+        if (quotedTokens.length >= 2) {
+          const andExpr = quotedTokens.join(' AND ');
+          try {
+            const segAndRows = db.prepare(`
+              SELECT f.* FROM memory_facts f
+              JOIN memory_facts_seg_fts seg ON f.id = seg.rowid
+              WHERE memory_facts_seg_fts MATCH ? AND f.archived = 0 AND ${noInjectClauseF} AND ${visClause}
+                AND (f.scope IN (${placeholders})${crossScopeOwnerFts})
+              ORDER BY f.importance DESC, f.updated_at DESC
+              LIMIT 60
+            `).all(andExpr, ...scopes, ...crossOwnerArgs);
+            for (const r of segAndRows) pool.set(r.id, r);
+          } catch {}
+        }
+        try {
+          const segOrRows = db.prepare(`
+            SELECT f.* FROM memory_facts f
+            JOIN memory_facts_seg_fts seg ON f.id = seg.rowid
+            WHERE memory_facts_seg_fts MATCH ? AND f.archived = 0 AND ${noInjectClauseF} AND ${visClause}
+              AND (f.scope IN (${placeholders})${crossScopeOwnerFts})
+            ORDER BY f.importance DESC, f.updated_at DESC
+            LIMIT 60
+          `).all(orExpr, ...scopes, ...crossOwnerArgs);
+          for (const r of segOrRows) {
+            if (!pool.has(r.id)) pool.set(r.id, r);
+          }
+        } catch {}
         try {
           const ftsRows = db.prepare(`
             SELECT f.* FROM memory_facts f
@@ -2602,8 +2864,10 @@ export function createSqliteMemoryEngine({
             WHERE memory_facts_fts MATCH ? AND f.archived = 0 AND ${noInjectClauseF} AND ${visClause}
               AND (f.scope IN (${placeholders})${crossScopeOwnerFts})
             LIMIT 40
-          `).all(matchExpr, ...scopes, ...crossOwnerArgs);
-          for (const r of ftsRows) pool.set(r.id, r);
+          `).all(orExpr, ...scopes, ...crossOwnerArgs);
+          for (const r of ftsRows) {
+            if (!pool.has(r.id)) pool.set(r.id, r);
+          }
         } catch {}
 
         // 修复 FTS5 unicode61 中文分词 0 命中：对词元做转义 SQL LIKE 双通道初筛，确保超过 60 条后老中文记忆仍能召回
@@ -2947,23 +3211,348 @@ export function createSqliteMemoryEngine({
     }));
   }
 
+  function upsertWikiPageRow({ wikiKey, kind, scope, title, markdown, factCount = 0, nowMs = Date.now() }) {
+    if (closed || !wikiKey || !markdown) return false;
+    db.prepare(`
+      INSERT INTO memory_wiki(wiki_key, kind, scope, title, markdown, fact_count, version, updated_at)
+      VALUES (?, ?, ?, ?, ?, ?, 1, ?)
+      ON CONFLICT(wiki_key) DO UPDATE SET
+        title = excluded.title,
+        markdown = excluded.markdown,
+        fact_count = excluded.fact_count,
+        version = CASE WHEN memory_wiki.markdown <> excluded.markdown THEN memory_wiki.version + 1 ELSE memory_wiki.version END,
+        updated_at = excluded.updated_at
+    `).run(String(wikiKey), String(kind || 'group'), String(scope || 'global'), String(title || wikiKey), String(markdown), Number(factCount) || 0, nowMs);
+    return true;
+  }
+
+  function synthesizeWikiPagesInTx(nowMs = Date.now(), maxPages = 40) {
+    let updated = 0;
+    // 1) 群组结构化 Wiki 页
+    const groupScopes = db.prepare(`
+      SELECT DISTINCT scope FROM memory_facts
+      WHERE archived = 0 AND (scope LIKE 'group:%' OR scope LIKE 'qq:group:%' OR scope LIKE 'wechat:group:%')
+      LIMIT ?
+    `).all(Math.max(5, Math.floor(maxPages / 2))).map((r) => r.scope);
+    for (const sc of groupScopes) {
+      const facts = db.prepare(`
+        SELECT category, content, importance, hits FROM memory_facts
+        WHERE scope = ? AND archived = 0 AND COALESCE(visibility, 'public') <> 'dm'
+        ORDER BY importance DESC, hits DESC, updated_at DESC LIMIT 18
+      `).all(sc);
+      const gm = db.prepare(`SELECT summary FROM group_memories WHERE scope = ?`).get(sc);
+      if (!facts.length && !gm?.summary) continue;
+      const mdLines = [`# 群组知识页 (${sc})`, ''];
+      if (gm?.summary) {
+        mdLines.push('## 群聊氛围与近期摘要', String(gm.summary).trim(), '');
+      }
+      if (facts.length) {
+        mdLines.push('## 核心沉淀事实');
+        for (const f of facts) {
+          mdLines.push(`- [${f.category || '其他'} · ★${f.importance}] ${f.content}`);
+        }
+        mdLines.push('');
+      }
+      if (upsertWikiPageRow({
+        wikiKey: `group:${sc}`,
+        kind: 'group',
+        scope: sc,
+        title: `群组 Wiki · ${sc}`,
+        markdown: mdLines.join('\n'),
+        factCount: facts.length,
+        nowMs,
+      })) {
+        updated += 1;
+      }
+    }
+    // 2) 活跃成员结构化 Wiki 页
+    const topProfiles = db.prepare(`
+      SELECT group_id, user_id, nickname, summary, dm_summary, tags_json, aliases_json, relation, affinity
+      FROM member_profiles
+      WHERE user_id <> '' AND (msg_count >= 2 OR summary <> '' OR dm_summary <> '')
+      ORDER BY updated_at DESC LIMIT ?
+    `).all(Math.max(8, Math.ceil(maxPages / 2)));
+    for (const p of topProfiles) {
+      const scopeKey = formatProfileScope(p.group_id, p.user_id);
+      const isPriv = isPrivateProfileGroupId(p.group_id);
+      const facts = isPriv
+        ? db.prepare(`
+            SELECT category, content, importance FROM memory_facts
+            WHERE archived = 0 AND (owner_uid = ? OR scope = ?) AND COALESCE(visibility, 'public') = 'dm'
+            ORDER BY importance DESC, updated_at DESC LIMIT 14
+          `).all(p.user_id, scopeKey)
+        : db.prepare(`
+            SELECT category, content, importance FROM memory_facts
+            WHERE archived = 0 AND owner_uid = ? AND COALESCE(visibility, 'public') <> 'dm'
+            ORDER BY importance DESC, updated_at DESC LIMIT 14
+          `).all(p.user_id);
+      const tags = safeParseJsonArray(p.tags_json, 8);
+      const aliases = safeParseJsonArray(p.aliases_json, 8);
+      const summaryTxt = String((isPriv ? p.dm_summary : p.summary) || p.summary || '').trim();
+      if (!facts.length && !summaryTxt && !tags.length) continue;
+      const display = p.nickname || p.user_id;
+      const md = [
+        `# 人物档案 Wiki · ${display} (${p.user_id})`,
+        '',
+        `- **作用域**: ${scopeKey}`,
+        p.relation ? `- **关系定位**: ${p.relation}` : '',
+        aliases.length ? `- **常用称呼**: ${aliases.join('、')}` : '',
+        tags.length ? `- **兴趣标签**: ${tags.join(' / ')}` : '',
+        `- **当前好感度**: ${Number(p.affinity) || 0}`,
+        '',
+      ].filter(Boolean);
+      if (summaryTxt) md.push('## 画像综述', summaryTxt, '');
+      if (facts.length) {
+        md.push('## 已核验长期事实');
+        for (const f of facts) md.push(`- [${f.category || '其他'} · ★${f.importance}] ${f.content}`);
+        md.push('');
+      }
+      if (upsertWikiPageRow({
+        wikiKey: `member:${p.group_id}:${p.user_id}`,
+        kind: 'member',
+        scope: scopeKey,
+        title: `成员 Wiki · ${display}`,
+        markdown: md.join('\n'),
+        factCount: facts.length,
+        nowMs,
+      })) {
+        updated += 1;
+      }
+    }
+    return updated;
+  }
+
+  function enqueueDlq({
+    taskType = 'sleep_scope_llm',
+    scope = '',
+    groupId = '',
+    userId = '',
+    payload = {},
+    errorMessage = '',
+    nowMs = Date.now(),
+  } = {}) {
+    if (closed) return { ok: false };
+    try {
+      const res = db.prepare(`
+        INSERT INTO memory_dlq(task_type, scope, group_id, user_id, payload_json, error_message, retry_count, status, created_at, updated_at)
+        VALUES (?, ?, ?, ?, ?, ?, 0, 'pending', ?, ?)
+      `).run(
+        String(taskType || 'sleep_scope_llm').slice(0, 48),
+        String(scope || '').slice(0, 96),
+        String(groupId || '').slice(0, 64),
+        String(userId || '').slice(0, 64),
+        JSON.stringify(payload ?? {}),
+        String(errorMessage || 'unknown error').slice(0, 500),
+        nowMs,
+        nowMs,
+      );
+      return { ok: true, id: Number(res.lastInsertRowid) };
+    } catch (err) {
+      log(`[memory-sqlite] 写入 DLQ 死信队列失败: ${err?.message ?? err}`);
+      return { ok: false };
+    }
+  }
+
+  function listDlq({ status = 'pending', limit = 50 } = {}) {
+    if (closed) return [];
+    const cap = Math.min(200, Math.max(1, Math.round(Number(limit) || 50)));
+    const cleanSt = String(status || '').trim();
+    const rows = (!cleanSt || cleanSt === 'all')
+      ? db.prepare(`SELECT * FROM memory_dlq ORDER BY id DESC LIMIT ?`).all(cap)
+      : db.prepare(`SELECT * FROM memory_dlq WHERE status = ? ORDER BY id DESC LIMIT ?`).all(cleanSt, cap);
+    return rows.map((r) => {
+      let payload = {};
+      try { payload = JSON.parse(r.payload_json || '{}'); } catch {}
+      return {
+        id: Number(r.id),
+        taskType: r.task_type,
+        scope: r.scope,
+        groupId: r.group_id,
+        userId: r.user_id,
+        errorMessage: r.error_message,
+        retryCount: Number(r.retry_count) || 0,
+        status: r.status,
+        createdAt: Number(r.created_at) || 0,
+        updatedAt: Number(r.updated_at) || 0,
+        payload,
+      };
+    });
+  }
+
+  function getDlqStats() {
+    if (closed) return { pending: 0, replayed: 0, discarded: 0, wikiPages: 0 };
+    const rows = db.prepare(`SELECT status, COUNT(*) AS cnt FROM memory_dlq GROUP BY status`).all();
+    const out = { pending: 0, replayed: 0, discarded: 0, wikiPages: 0 };
+    for (const r of rows) out[r.status] = Number(r.cnt) || 0;
+    const wk = db.prepare(`SELECT COUNT(*) AS cnt FROM memory_wiki`).get();
+    out.wikiPages = Number(wk?.cnt) || 0;
+    return out;
+  }
+
+  function discardDlqItem(id, nowMs = Date.now()) {
+    if (closed) return false;
+    const res = db.prepare(`UPDATE memory_dlq SET status = 'discarded', updated_at = ? WHERE id = ?`).run(nowMs, Number(id));
+    return (Number(res.changes) || 0) > 0;
+  }
+
+  async function replayDlqItem(id, { llmConsolidate = null, llmMemberConsolidate = null, nowMs = Date.now() } = {}) {
+    if (closed) return { ok: false, error: 'closed' };
+    const row = db.prepare(`SELECT * FROM memory_dlq WHERE id = ?`).get(Number(id));
+    if (!row) return { ok: false, error: 'dlq_item_not_found' };
+    let payload = {};
+    try { payload = JSON.parse(row.payload_json || '{}'); } catch {}
+
+    try {
+      let factsAdded = 0;
+      if (row.task_type === 'sleep_scope_llm') {
+        if (typeof llmConsolidate !== 'function') throw new Error('llmConsolidate 未配置');
+        const sc = row.scope || payload.scope || '';
+        const fw = filterEventsWithAntiFeedbackFirewall(payload.events || []);
+        const out = await llmConsolidate({ scope: sc, events: fw.events });
+        const privM = /^(?:(?:qq|wechat):)?private:(\d+)/i.exec(sc);
+        const isPriv = Boolean(privM);
+        const ownerUid = privM ? privM[1] : '';
+        for (const f of (Array.isArray(out?.facts) ? out.facts : [])) {
+          const added = addFact({
+            scope: sc,
+            kind: 'llm_sleep',
+            category: f.category || '其他',
+            factKey: f.factKey || '',
+            ownerUid,
+            visibility: isPriv ? 'dm' : 'public',
+            content: f.content,
+            importance: f.importance || 3,
+            nowMs,
+          });
+          if (added.ok && !added.merged) factsAdded += 1;
+        }
+        if (!isPriv && out?.summary) saveGroupMemory({ scope: sc, summary: out.summary, nowMs });
+      } else if (row.task_type === 'member_consolidate_llm') {
+        const fn = llmMemberConsolidate || llmConsolidate;
+        if (typeof fn !== 'function') throw new Error('llmMemberConsolidate 未配置');
+        const cr = await consolidateMemberAsync({
+          groupId: row.group_id || payload.groupId,
+          userId: row.user_id || payload.userId,
+          nowMs,
+          llmConsolidate: fn,
+          recordDlqOnError: false,
+        });
+        if (cr?.llmFallbackReason) throw new Error(cr.llmFallbackReason);
+        factsAdded = Number(cr?.factsAdded) || 0;
+      } else {
+        throw new Error(`未知 DLQ 任务类型: ${row.task_type}`);
+      }
+
+      db.prepare(`
+        UPDATE memory_dlq SET status = 'replayed', retry_count = retry_count + 1, error_message = '', updated_at = ?
+        WHERE id = ?
+      `).run(nowMs, Number(id));
+      return { ok: true, id: Number(id), factsAdded };
+    } catch (err) {
+      const msg = String(err?.message ?? err).slice(0, 500);
+      db.prepare(`
+        UPDATE memory_dlq SET retry_count = retry_count + 1, error_message = ?, updated_at = ?
+        WHERE id = ?
+      `).run(msg, nowMs, Number(id));
+      return { ok: false, id: Number(id), error: msg };
+    }
+  }
+
+  async function replayAllPendingDlq({ llmConsolidate = null, llmMemberConsolidate = null, limit = 20, nowMs = Date.now() } = {}) {
+    const items = listDlq({ status: 'pending', limit });
+    let replayed = 0;
+    let failed = 0;
+    const results = [];
+    for (const item of items) {
+      const r = await replayDlqItem(item.id, { llmConsolidate, llmMemberConsolidate, nowMs });
+      results.push(r);
+      if (r.ok) replayed += 1;
+      else failed += 1;
+    }
+    return { ok: true, total: items.length, replayed, failed, results };
+  }
+
+  function getWikiPage(wikiKey) {
+    if (closed) return null;
+    const row = db.prepare(`SELECT * FROM memory_wiki WHERE wiki_key = ?`).get(String(wikiKey || '').trim());
+    if (!row) return null;
+    return {
+      wikiKey: row.wiki_key,
+      kind: row.kind,
+      scope: row.scope,
+      title: row.title,
+      markdown: row.markdown,
+      factCount: Number(row.fact_count) || 0,
+      version: Number(row.version) || 1,
+      updatedAt: Number(row.updated_at) || 0,
+    };
+  }
+
+  function listWikiPages({ scope = '', kind = '', limit = 50 } = {}) {
+    if (closed) return [];
+    const cap = Math.min(200, Math.max(1, Math.round(Number(limit) || 50)));
+    const cleanScope = String(scope || '').trim();
+    const cleanKind = String(kind || '').trim();
+    let rows;
+    if (cleanScope && cleanKind) {
+      rows = db.prepare(`SELECT * FROM memory_wiki WHERE scope = ? AND kind = ? ORDER BY updated_at DESC LIMIT ?`).all(cleanScope, cleanKind, cap);
+    } else if (cleanScope) {
+      rows = db.prepare(`SELECT * FROM memory_wiki WHERE scope = ? ORDER BY updated_at DESC LIMIT ?`).all(cleanScope, cap);
+    } else if (cleanKind) {
+      rows = db.prepare(`SELECT * FROM memory_wiki WHERE kind = ? ORDER BY updated_at DESC LIMIT ?`).all(cleanKind, cap);
+    } else {
+      rows = db.prepare(`SELECT * FROM memory_wiki ORDER BY updated_at DESC LIMIT ?`).all(cap);
+    }
+    return rows.map((row) => ({
+      wikiKey: row.wiki_key,
+      kind: row.kind,
+      scope: row.scope,
+      title: row.title,
+      markdown: row.markdown,
+      factCount: Number(row.fact_count) || 0,
+      version: Number(row.version) || 1,
+      updatedAt: Number(row.updated_at) || 0,
+    }));
+  }
+
+  function rebuildWikiPages({ nowMs = Date.now(), maxPages = 60 } = {}) {
+    if (closed) return 0;
+    db.exec('BEGIN IMMEDIATE');
+    try {
+      const n = synthesizeWikiPagesInTx(nowMs, maxPages);
+      db.exec('COMMIT');
+      return n;
+    } catch (err) {
+      try { db.exec('ROLLBACK'); } catch {}
+      throw err;
+    }
+  }
+
+  /**
+   * 夜间 4 阶段记忆巩固引擎（4-Phase Sleep Consolidation）：
+   * - 阶段 1 (Deduplicate)：高相似度与同键重复碎片合并累加命中；
+   * - 阶段 2 (Decay & Prune)：长周期未触达碎片权重温和衰减 + 30天低权重噪音清理 + L0 裁剪；
+   * - 阶段 3 (Conflict Resolve)：对新旧跨度明显、置信权重占优的挂起冲突自动新替旧消解；
+   * - 阶段 4 (Wiki Synthesis)：自动汇总沉淀结构化群组/人物 Markdown Wiki 知识页。
+   */
   function runSleepConsolidation({ nowMs = Date.now(), maxRawEvents = 8000 } = {}) {
-    if (closed) return { mergedFacts: 0, prunedFacts: 0, updatedProfiles: 0, trimmedEvents: 0 };
+    if (closed) {
+      return {
+        mergedFacts: 0, prunedFacts: 0, decayedFacts: 0, resolvedConflicts: 0,
+        updatedProfiles: 0, wikiPagesUpdated: 0, trimmedEvents: 0,
+      };
+    }
     let mergedFacts = 0;
     let prunedFacts = 0;
+    let decayedFacts = 0;
+    let resolvedConflicts = 0;
     let updatedProfiles = 0;
+    let wikiPagesUpdated = 0;
     let trimmedEvents = 0;
 
     db.exec('BEGIN IMMEDIATE');
     try {
-      // 1. 清理 30 天以上且重要性 <= 2、命中仅 1 次的低价值事实（跳过永久不注入记忆卡 no_inject=1）
-      const staleCutoff = nowMs - 30 * 24 * 60 * 60 * 1000;
-      const delRes = db.prepare(`
-        DELETE FROM memory_facts WHERE importance <= 2 AND hits <= 1 AND updated_at < ? AND archived = 0 AND COALESCE(no_inject, 0) = 0
-      `).run(staleCutoff);
-      prunedFacts += Number(delRes.changes) || 0;
-
-      // 2. 合并同一 scope + visibility 下高相似度重复事实
+      // 阶段 1：合并同一 scope + visibility 下高相似度重复事实
       const scopes = db.prepare(`SELECT DISTINCT scope FROM memory_facts WHERE archived = 0`).all().map((r) => r.scope);
       for (const sc of scopes) {
         const rows = db.prepare(`
@@ -2991,11 +3580,50 @@ export function createSqliteMemoryEngine({
           }
         }
       }
+
+      // 阶段 2：时间衰减（>21 天未更新且 hits<=1 的中权重事实温和降权 1 档）+ 30 天低价值噪音清理
+      const decayCutoff = nowMs - 21 * 24 * 60 * 60 * 1000;
+      const decRes = db.prepare(`
+        UPDATE memory_facts SET importance = importance - 1
+        WHERE importance BETWEEN 3 AND 4 AND hits <= 1 AND updated_at < ? AND archived = 0 AND COALESCE(no_inject, 0) = 0
+      `).run(decayCutoff);
+      decayedFacts += Number(decRes.changes) || 0;
+
+      const staleCutoff = nowMs - 30 * 24 * 60 * 60 * 1000;
+      const delRes = db.prepare(`
+        DELETE FROM memory_facts WHERE importance <= 2 AND hits <= 1 AND updated_at < ? AND archived = 0 AND COALESCE(no_inject, 0) = 0
+      `).run(staleCutoff);
+      prunedFacts += Number(delRes.changes) || 0;
+
       try {
         db.prepare(`DELETE FROM memory_conflicts WHERE left_fact_id NOT IN (SELECT id FROM memory_facts) OR right_fact_id NOT IN (SELECT id FROM memory_facts)`).run();
       } catch {}
 
-      // 3. 根据 L0 最近对话提炼群友高频兴趣标签补充到 L2 画像
+      // 阶段 3：陈旧挂起冲突自动消解（新事实比旧事实晚 >=7 天且重要性不低于旧事实，自动采纳新事实并归档旧事实）
+      const pendingConflicts = db.prepare(`
+        SELECT c.id, c.scope, c.left_fact_id, c.right_fact_id,
+               l.importance AS l_imp, l.hits AS l_hits, l.updated_at AS l_ts,
+               r.importance AS r_imp, r.hits AS r_hits, r.updated_at AS r_ts
+        FROM memory_conflicts c
+        JOIN memory_facts l ON l.id = c.left_fact_id
+        JOIN memory_facts r ON r.id = c.right_fact_id
+        WHERE c.status = 'pending' AND l.archived = 0 AND r.archived = 0
+        LIMIT 50
+      `).all();
+      const MIN_SUPERSEDE_GAP_MS = 7 * 24 * 60 * 60 * 1000;
+      for (const cf of pendingConflicts) {
+        const rNewer = (Number(cf.r_ts) - Number(cf.l_ts)) >= MIN_SUPERSEDE_GAP_MS && Number(cf.r_imp) >= Number(cf.l_imp);
+        const lNewer = (Number(cf.l_ts) - Number(cf.r_ts)) >= MIN_SUPERSEDE_GAP_MS && Number(cf.l_imp) >= Number(cf.r_imp);
+        if (rNewer || lNewer) {
+          const dropId = rNewer ? cf.left_fact_id : cf.right_fact_id;
+          const resLabel = rNewer ? 'auto_keep_right' : 'auto_keep_left';
+          db.prepare(`UPDATE memory_facts SET archived = 1, updated_at = ? WHERE id = ?`).run(nowMs, dropId);
+          db.prepare(`UPDATE memory_conflicts SET status = ?, resolved_at = ? WHERE id = ?`).run(resLabel, nowMs, cf.id);
+          resolvedConflicts += 1;
+        }
+      }
+
+      // 根据 L0 最近非自身对话提炼群友高频兴趣标签补充到 L2 画像
       const activeMembers = db.prepare(`
         SELECT DISTINCT group_id, user_id FROM raw_events
         WHERE is_self = 0 AND group_id <> '' AND user_id <> ''
@@ -3019,7 +3647,10 @@ export function createSqliteMemoryEngine({
         }
       }
 
-      // 4. 裁剪过旧的 L0 原始流，保留最近 maxRawEvents 条
+      // 阶段 4：自动汇总生成人物 / 群组结构化 Markdown Wiki 知识页
+      wikiPagesUpdated = synthesizeWikiPagesInTx(nowMs, 40);
+
+      // 裁剪过旧的 L0 原始流，保留最近 maxRawEvents 条
       const cntRow = db.prepare(`SELECT COUNT(*) AS cnt FROM raw_events`).get();
       const total = Number(cntRow?.cnt) || 0;
       const keepLimit = Math.max(200, Number(maxRawEvents) || 3000);
@@ -3048,8 +3679,17 @@ export function createSqliteMemoryEngine({
       throw err;
     }
 
-    log(`[memory-sqlite] 夜间 Sleep 整理完成: 合并=${mergedFacts}, 清理=${prunedFacts}, 更新画像=${updatedProfiles}, 裁剪L0=${trimmedEvents}`);
-    return { ranAt: nowMs, mergedFacts, prunedFacts, updatedProfiles, trimmedEvents };
+    log(`[memory-sqlite] 夜间 4 阶段 Sleep 整理完成: 合并=${mergedFacts}, 衰减=${decayedFacts}, 清理=${prunedFacts}, 消解冲突=${resolvedConflicts}, 画像=${updatedProfiles}, Wiki=${wikiPagesUpdated}, 裁剪L0=${trimmedEvents}`);
+    return {
+      ranAt: nowMs,
+      mergedFacts,
+      prunedFacts,
+      decayedFacts,
+      resolvedConflicts,
+      updatedProfiles,
+      wikiPagesUpdated,
+      trimmedEvents,
+    };
   }
 
   async function runSleepConsolidationAsync({
@@ -3059,26 +3699,29 @@ export function createSqliteMemoryEngine({
     embedFn = null,
     embedModel = '',
     maxScopes = 4,
+    offThreadSanitizeFn = null,
   } = {}) {
     const base = runSleepConsolidation({ nowMs, maxRawEvents });
     if (closed) {
-      return { ...base, llmFactsAdded: 0, llmScopesProcessed: 0, embeddingsSynced: 0 };
+      return { ...base, llmFactsAdded: 0, llmScopesProcessed: 0, embeddingsSynced: 0, dlqEnqueued: 0, firewallDropped: 0 };
     }
 
     let llmFactsAdded = 0;
     let llmScopesProcessed = 0;
+    let dlqEnqueued = 0;
+    let firewallDropped = 0;
     if (typeof llmConsolidate === 'function') {
       const sinceMs = nowMs - 24 * 60 * 60 * 1000;
       const scopeCap = Math.min(10, Math.max(1, Math.round(Number(maxScopes) || 4)));
       const activeScopes = db.prepare(`
         SELECT scope, COUNT(*) AS cnt FROM raw_events
-        WHERE created_at >= ? AND (
+        WHERE created_at >= ? AND is_self = 0 AND (
           scope LIKE 'group:%' OR scope LIKE 'private:%'
           OR scope LIKE 'qq:group:%' OR scope LIKE 'qq:private:%'
           OR scope LIKE 'wechat:group:%' OR scope LIKE 'wechat:private:%'
         )
         GROUP BY scope
-        HAVING cnt >= 6
+        HAVING cnt >= 4
         ORDER BY cnt DESC
         LIMIT ?
       `).all(sinceMs, scopeCap);
@@ -3086,13 +3729,29 @@ export function createSqliteMemoryEngine({
       for (const row of activeScopes) {
         const sc = String(row.scope || '').trim();
         if (!sc) continue;
-        const events = db.prepare(`
+        const rawEvents = db.prepare(`
           SELECT id, user_id AS userId, nickname, text, is_self AS isSelf, created_at AS createdAt
           FROM raw_events
           WHERE scope = ? AND created_at >= ?
-          ORDER BY created_at DESC LIMIT 40
+          ORDER BY created_at DESC LIMIT 45
         `).all(sc, sinceMs).reverse();
-        if (!events.length) continue;
+        let events = [];
+        if (typeof offThreadSanitizeFn === 'function') {
+          try {
+            const off = await offThreadSanitizeFn(rawEvents);
+            events = Array.isArray(off?.events) ? off.events : [];
+            firewallDropped += Number(off?.strippedSelfSpeculation) || 0;
+          } catch {
+            const fw = filterEventsWithAntiFeedbackFirewall(rawEvents);
+            events = fw.events;
+            firewallDropped += fw.droppedBotMessages;
+          }
+        } else {
+          const fw = filterEventsWithAntiFeedbackFirewall(rawEvents);
+          events = fw.events;
+          firewallDropped += fw.droppedBotMessages;
+        }
+        if (!events.some((e) => !e.isSelf)) continue;
 
         try {
           const out = await llmConsolidate({ scope: sc, events });
@@ -3118,8 +3777,20 @@ export function createSqliteMemoryEngine({
             saveGroupMemory({ scope: sc, summary: out.summary, nowMs });
           }
         } catch (err) {
-          log(`[memory-sqlite] Sleep LLM 归纳会话 ${sc} 失败（已跳过）: ${err?.message ?? err}`);
+          const errMsg = err?.message ?? String(err);
+          const dlqRes = enqueueDlq({
+            taskType: 'sleep_scope_llm',
+            scope: sc,
+            payload: { scope: sc, events },
+            errorMessage: errMsg,
+            nowMs,
+          });
+          if (dlqRes.ok) dlqEnqueued += 1;
+          log(`[memory-sqlite] Sleep LLM 归纳会话 ${sc} 失败，已转入 DLQ 死信队列 (#${dlqRes.id ?? '?'}): ${errMsg}`);
         }
+      }
+      if (llmFactsAdded > 0) {
+        try { rebuildWikiPages({ nowMs, maxPages: 30 }); } catch {}
       }
     }
 
@@ -3134,6 +3805,8 @@ export function createSqliteMemoryEngine({
       llmFactsAdded,
       llmScopesProcessed,
       embeddingsSynced,
+      dlqEnqueued,
+      firewallDropped,
     };
   }
 
@@ -3828,6 +4501,8 @@ export function createSqliteMemoryEngine({
     nowMs = Date.now(),
     llmConsolidate = null,
     forceOverwrite = false,
+    recordDlqOnError = true,
+    offThreadSanitizeFn = null,
   } = {}) {
     if (closed) return { ok: false, tagsAdded: 0 };
     const gid = normalizeProfileGroupId(groupId);
@@ -3837,6 +4512,7 @@ export function createSqliteMemoryEngine({
 
     let llmResult = null;
     let llmFallbackReason = '';
+    let dlqId = 0;
     if (typeof llmConsolidate === 'function') {
       const cur = db.prepare(`
         SELECT nickname, relation, aliases_json, tags_json, summary, jokes_json, dm_relation, dm_summary, msg_count, interaction_count, affinity
@@ -3851,9 +4527,17 @@ export function createSqliteMemoryEngine({
           contextLimit: 85,
         });
         if (ctxBundle.ownEvents.length >= 1 || ctxBundle.dialogueEvents.length >= 2) {
+          const scopeKey = formatProfileScope(gid, uid);
+          let fwDialogue = null;
+          if (typeof offThreadSanitizeFn === 'function') {
+            try {
+              const off = await offThreadSanitizeFn(ctxBundle.dialogueEvents);
+              if (Array.isArray(off?.events)) fwDialogue = { events: off.events };
+            } catch {}
+          }
+          if (!fwDialogue) fwDialogue = filterEventsWithAntiFeedbackFirewall(ctxBundle.dialogueEvents);
           try {
             const isPrivate = isPrivateProfileGroupId(gid);
-            const scopeKey = formatProfileScope(gid, uid);
             const existingFacts = isPrivate
               ? db.prepare(`
                   SELECT category, fact_key AS factKey, content FROM memory_facts
@@ -3871,7 +4555,7 @@ export function createSqliteMemoryEngine({
               userId: uid,
               nickname: sanitizeDisplayName(cur.nickname, 40) || uid,
               messages: ctxBundle.ownEvents.map((e) => ({ text: e.text, ts: e.createdAt })),
-              dialogueEvents: ctxBundle.dialogueEvents,
+              dialogueEvents: fwDialogue.events,
               peerDirectory: ctxBundle.peerDirectory,
               existingFacts,
               stats: {
@@ -3890,7 +4574,19 @@ export function createSqliteMemoryEngine({
             });
           } catch (err) {
             llmFallbackReason = String(err?.message ?? err).slice(0, 160);
-            log(`[memory-sqlite] 单人画像语义归纳降级为本地规则: ${llmFallbackReason}`);
+            if (recordDlqOnError) {
+              const dlqRes = enqueueDlq({
+                taskType: 'member_consolidate_llm',
+                scope: scopeKey,
+                groupId: gid,
+                userId: uid,
+                payload: { groupId: gid, userId: uid },
+                errorMessage: llmFallbackReason,
+                nowMs,
+              });
+              if (dlqRes.ok) dlqId = dlqRes.id;
+            }
+            log(`[memory-sqlite] 单人画像语义归纳降级为本地规则${dlqId ? ` (已入 DLQ #${dlqId})` : ''}: ${llmFallbackReason}`);
           }
         }
       }
@@ -3898,7 +4594,9 @@ export function createSqliteMemoryEngine({
     const res = consolidateMember({ groupId: gid, userId: uid, nowMs, llmResult, forceOverwrite });
     if (llmFallbackReason) {
       res.llmFallbackReason = llmFallbackReason;
+      if (dlqId) res.dlqId = dlqId;
     }
+    try { rebuildWikiPages({ nowMs, maxPages: 16 }); } catch {}
     return res;
   }
 
@@ -3928,6 +4626,8 @@ export function createSqliteMemoryEngine({
     const conflictCount = Number(db.prepare(`SELECT COUNT(*) AS c FROM memory_conflicts WHERE status = 'pending'`).get()?.c) || 0;
     const archivedCount = Number(db.prepare(`SELECT COUNT(*) AS c FROM memory_facts WHERE archived = 1`).get()?.c) || 0;
     const dmProfCount = Number(db.prepare(`SELECT COUNT(*) AS c FROM member_profiles WHERE dm_summary <> '' OR dm_nickname <> '' OR dm_relation <> ''`).get()?.c) || 0;
+    const wikiCount = Number(db.prepare(`SELECT COUNT(*) AS c FROM memory_wiki`).get()?.c) || 0;
+    const dlqPendingCount = Number(db.prepare(`SELECT COUNT(*) AS c FROM memory_dlq WHERE status = 'pending'`).get()?.c) || 0;
     const lastSleep = db.prepare(`SELECT * FROM sleep_runs ORDER BY id DESC LIMIT 1`).get() || null;
     const facts = factQuery
       ? recall({ scope: groupId ? `group:${groupId}` : 'global', query: factQuery, limit: 35, includeDm: false, includeNoInject: true })
@@ -3940,6 +4640,7 @@ export function createSqliteMemoryEngine({
     return {
       ok: true,
       dbPath,
+      schemaVersion: getSchemaVersion(),
       counts: {
         l0: l0Count,
         l1: l1Count,
@@ -3947,6 +4648,8 @@ export function createSqliteMemoryEngine({
         conflicts: conflictCount,
         archived: archivedCount,
         dmProfiles: dmProfCount,
+        wikiPages: wikiCount,
+        dlqPending: dlqPendingCount,
       },
       lastSleep,
       facts,
@@ -4141,6 +4844,8 @@ export function createSqliteMemoryEngine({
 
   return {
     dbPath,
+    getSchemaVersion,
+    createHotBackup,
     recordEvent,
     addFact,
     updateFact,
@@ -4183,6 +4888,15 @@ export function createSqliteMemoryEngine({
     getAffectionOverview,
     runSleepConsolidation,
     runSleepConsolidationAsync,
+    enqueueDlq,
+    listDlq,
+    getDlqStats,
+    replayDlqItem,
+    replayAllPendingDlq,
+    discardDlqItem,
+    getWikiPage,
+    listWikiPages,
+    rebuildWikiPages,
     backfillFromSocialV2,
     getOverview,
     close,

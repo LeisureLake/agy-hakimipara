@@ -316,28 +316,52 @@ export function createAgyDailySchedule({
   let schedulerBusy = false;
   let lastAutoAttemptKey = '';
 
+  let cfgCache = { sig: '', value: null };
+  let overridesCache = { sig: '', value: null };
+  const dayCache = new Map(); // fp -> { sig, value }
+
+  function fileStatSig(fp) {
+    try {
+      const st = fs.statSync(fp);
+      return `${st.mtimeMs}:${st.size}`;
+    } catch {
+      return '';
+    }
+  }
+
   function readConfig() {
+    const sig = fileStatSig(configFile);
+    if (!sig) {
+      cfgCache = { sig: 'missing', value: normalizeAgyScheduleConfig({}, DEFAULT_AGY_SCHEDULE_CONFIG) };
+      return cfgCache.value;
+    }
+    if (cfgCache.sig === sig && cfgCache.value) return cfgCache.value;
     let raw = {};
     try {
-      if (fs.existsSync(configFile)) {
-        raw = JSON.parse(fs.readFileSync(configFile, 'utf8'));
-      }
+      raw = JSON.parse(fs.readFileSync(configFile, 'utf8'));
     } catch {}
-    return normalizeAgyScheduleConfig(raw, DEFAULT_AGY_SCHEDULE_CONFIG);
+    const val = normalizeAgyScheduleConfig(raw, DEFAULT_AGY_SCHEDULE_CONFIG);
+    cfgCache = { sig, value: val };
+    return val;
   }
 
   function updateConfig(patch = {}) {
     const prev = readConfig();
     const next = normalizeAgyScheduleConfig(patch, prev);
     atomicWriteJson(configFile, next);
+    cfgCache = { sig: fileStatSig(configFile), value: next };
     return next;
   }
 
   function readSessionOverrides() {
+    const sig = fileStatSig(overridesFile);
+    if (!sig) return {};
+    if (overridesCache.sig === sig && overridesCache.value) return { ...overridesCache.value };
     try {
-      if (!fs.existsSync(overridesFile)) return {};
       const parsed = JSON.parse(fs.readFileSync(overridesFile, 'utf8'));
-      return parsed && typeof parsed === 'object' && !Array.isArray(parsed) ? parsed : {};
+      const val = parsed && typeof parsed === 'object' && !Array.isArray(parsed) ? parsed : {};
+      overridesCache = { sig, value: val };
+      return { ...val };
     } catch {
       return {};
     }
@@ -359,6 +383,7 @@ export function createAgyDailySchedule({
     const map = readSessionOverrides();
     map[key] = Boolean(enabled);
     atomicWriteJson(overridesFile, map);
+    overridesCache = { sig: fileStatSig(overridesFile), value: map };
     return map[key];
   }
 
@@ -371,12 +396,18 @@ export function createAgyDailySchedule({
 
   function getDay(dateStr) {
     const fp = dayFilePath(dateStr);
-    if (!fs.existsSync(fp)) return null;
+    const sig = fileStatSig(fp);
+    if (!sig) {
+      dayCache.delete(fp);
+      return null;
+    }
+    const hit = dayCache.get(fp);
+    if (hit && hit.sig === sig) return hit.value;
     try {
       const parsed = JSON.parse(fs.readFileSync(fp, 'utf8'));
       if (!parsed || typeof parsed !== 'object' || !Array.isArray(parsed.slots)) return null;
       const slots = parsed.slots.map(normalizeSlot).filter(Boolean).sort((a, b) => toMinutes(a.start) - toMinutes(b.start));
-      return {
+      const dayVal = {
         date: String(parsed.date || dateStr),
         weekday: String(parsed.weekday || ''),
         dayTypeId: String(parsed.dayTypeId || 'chill'),
@@ -386,6 +417,12 @@ export function createAgyDailySchedule({
         generatedAt: Number(parsed.generatedAt) || 0,
         slots,
       };
+      dayCache.set(fp, { sig, value: dayVal });
+      if (dayCache.size > 14) {
+        const oldest = dayCache.keys().next().value;
+        if (oldest) dayCache.delete(oldest);
+      }
+      return dayVal;
     } catch {
       return null;
     }
@@ -410,7 +447,9 @@ export function createAgyDailySchedule({
       updatedAt: Date.now(),
       slots,
     };
-    atomicWriteJson(dayFilePath(cleanDate), finalObj);
+    const fp = dayFilePath(cleanDate);
+    atomicWriteJson(fp, finalObj);
+    dayCache.set(fp, { sig: fileStatSig(fp), value: finalObj });
     return finalObj;
   }
 
@@ -713,7 +752,7 @@ export function createAgyDailySchedule({
     return { ok: true, date: targetDate, slot: updatedSlot, day: saved };
   }
 
-  function buildPromptInjection(sessionKey, nowMs = Date.now()) {
+  function buildPromptInjection(sessionKey, nowMs = Date.now(), { compact = false } = {}) {
     const cfg = readConfig();
     if (!cfg.enabled) return '';
     if (sessionKey && !isSessionEnabled(sessionKey)) return '';
@@ -721,6 +760,11 @@ export function createAgyDailySchedule({
     const snap = getCurrentSlot(nowMs);
     if (!snap.current) return '';
     const c = snap.current;
+    if (compact) {
+      const outfitBit = c.outfit ? `（穿${c.outfit}）` : '';
+      const sceneBit = c.scene ? `@${c.scene}` : '';
+      return `【此刻生活】${snap.timeStr} ${c.activity}${sceneBit}${outfitBit}`;
+    }
     const nowInfo = getBeijingParts(nowMs);
 
     const bits = [`${snap.date} ${snap.weekday} ${snap.timeStr}（${snap.day?.dayTypeName || '日常'}）`];

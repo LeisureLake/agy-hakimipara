@@ -1598,6 +1598,61 @@ export class OneBotClient extends EventEmitter {
     return this.call('delete_msg', { message_id: normId }, options);
   }
 
+  /** 处理加群请求／邀群请求（OneBot v11 标准接口）。 */
+  setGroupAddRequest(flag, subType = 'add', approve = true, reason = '', options = {}) {
+    const payload = {
+      flag: String(flag ?? '').trim(),
+      sub_type: String(subType || 'add').trim(),
+      approve: Boolean(approve),
+    };
+    const cleanReason = String(reason ?? '').trim().slice(0, 120);
+    if (!payload.approve && cleanReason) payload.reason = cleanReason;
+    return this.call('set_group_add_request', payload, options);
+  }
+
+  /** 处理加好友请求（OneBot v11 标准接口）。 */
+  setFriendAddRequest(flag, approve = true, remark = '', options = {}) {
+    const payload = {
+      flag: String(flag ?? '').trim(),
+      approve: Boolean(approve),
+    };
+    const cleanRemark = String(remark ?? '').trim().slice(0, 64);
+    if (payload.approve && cleanRemark) payload.remark = cleanRemark;
+    return this.call('set_friend_add_request', payload, options);
+  }
+
+  /** 拉取群系统消息（离线加群/邀群申请对账）。 */
+  getGroupSystemMsg(options = {}) {
+    return this.call('get_group_system_msg', {}, options);
+  }
+
+  /** 单人禁言 / 解禁（durationSec=0 为解禁）。 */
+  setGroupBan(groupId, userId, durationSec = 600, options = {}) {
+    return this.call('set_group_ban', {
+      group_id: Number(groupId),
+      user_id: Number(userId),
+      duration: Math.max(0, Math.min(30 * 86400, Math.round(Number(durationSec) || 0))),
+    }, options);
+  }
+
+  /** 群组踢人。 */
+  setGroupKick(groupId, userId, rejectAddRequest = false, options = {}) {
+    return this.call('set_group_kick', {
+      group_id: Number(groupId),
+      user_id: Number(userId),
+      reject_add_request: Boolean(rejectAddRequest),
+    }, options);
+  }
+
+  /** 设置群名片（card 为空串表示取消群名片）。 */
+  setGroupCard(groupId, userId, card = '', options = {}) {
+    return this.call('set_group_card', {
+      group_id: Number(groupId),
+      user_id: Number(userId),
+      card: String(card ?? '').trim().slice(0, 60),
+    }, options);
+  }
+
   // ── 内部帧分发与重连 ──────────────────────────────────────────────────────
 
   _emitError(err) {

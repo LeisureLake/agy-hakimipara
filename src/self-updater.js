@@ -19,11 +19,108 @@ import { applySystemProxyToEnv, proxyAwareFetch } from './system-proxy.js';
 
 export const DEFAULT_GITHUB_REPO = 'LeisureLake/agy-hakimipara';
 export const DEFAULT_BRANCH = 'main';
+export const DEFAULT_BETA_BRANCH = 'beta';
+export const UPDATE_CHANNELS = ['stable', 'beta'];
 export const INSTALL_META_FILE = '.install-meta.json';
 
-/** 将 2.0.0 规范化展示为清爽的 2.0（保留非零修订号如 2.0.1） */
+/** 校验合法且安全的 Git 分支名（拦截命令选项注入、路径穿越与空控制符） */
+export function isSafeGitBranchName(branch = '') {
+  const s = String(branch ?? '').trim();
+  if (!s || s.length > 80) return false;
+  if (!/^[A-Za-z0-9._/-]+$/.test(s)) return false;
+  if (s.startsWith('-') || s.startsWith('/') || s.startsWith('.')) return false;
+  if (s.endsWith('/') || s.endsWith('.') || s.endsWith('.lock')) return false;
+  if (s.includes('..') || s.includes('//')) return false;
+  return true;
+}
+
+/** 归一化更新通道标识（仅允许 'stable' | 'beta'） */
+export function normalizeUpdateChannel(raw = '', fallback = 'stable') {
+  const s = String(raw ?? '').trim().toLowerCase();
+  if (s === 'beta') return 'beta';
+  if (s === 'stable') return 'stable';
+  return fallback === 'beta' ? 'beta' : 'stable';
+}
+
+/** 根据显式通道、分支名或预发布版本号推断所属通道 */
+export function inferUpdateChannel({ channel = '', branch = '', version = '', betaBranch = DEFAULT_BETA_BRANCH } = {}) {
+  const rawCh = String(channel ?? '').trim().toLowerCase();
+  if (rawCh === 'beta' || rawCh === 'stable') return rawCh;
+  const b = String(branch ?? '').trim().toLowerCase();
+  const betaB = String(betaBranch || DEFAULT_BETA_BRANCH).trim().toLowerCase();
+  if (b) {
+    if (b === betaB || /^beta(?:$|[-/_])/i.test(b)) return 'beta';
+    if (b === 'main' || b === 'master') return 'stable';
+  }
+  if (/-(?:beta|alpha|rc|preview|canary|next)(?:$|[.-])/i.test(String(version ?? '').trim())) {
+    return 'beta';
+  }
+  return 'stable';
+}
+
+/** 归一化 config.updater 配置（兼容旧版仅配 branch='beta' 的写法） */
+export function normalizeUpdaterConfig(raw = {}) {
+  const obj = (raw && typeof raw === 'object' && !Array.isArray(raw)) ? raw : {};
+  const rawChannel = String(obj.channel ?? '').trim().toLowerCase();
+  const rawBranch = String(obj.branch ?? '').trim();
+  const rawBetaBranch = String(obj.betaBranch ?? '').trim();
+  const cleanRepo = String(obj.repo ?? '').trim().replace(/^https?:\/\/github\.com\//i, '').replace(/\.git$/i, '').replace(/^\/+|\/+$/g, '');
+  const repo = /^[A-Za-z0-9_.-]+\/[A-Za-z0-9_.-]+$/.test(cleanRepo) ? cleanRepo : '';
+
+  let channel = 'stable';
+  let branch = isSafeGitBranchName(rawBranch) ? rawBranch : DEFAULT_BRANCH;
+  let betaBranch = isSafeGitBranchName(rawBetaBranch) ? rawBetaBranch : DEFAULT_BETA_BRANCH;
+
+  if (typeof obj.betaEnabled === 'boolean') {
+    channel = obj.betaEnabled ? 'beta' : 'stable';
+    if (rawBranch && /^beta(?:$|[-/_])/i.test(rawBranch) && isSafeGitBranchName(rawBranch)) {
+      if (!rawBetaBranch) betaBranch = rawBranch;
+      branch = DEFAULT_BRANCH;
+    }
+  } else if (rawChannel === 'beta' || rawChannel === 'stable') {
+    channel = rawChannel;
+  } else if (rawBranch && /^beta(?:$|[-/_])/i.test(rawBranch) && isSafeGitBranchName(rawBranch)) {
+    channel = 'beta';
+    betaBranch = rawBranch;
+    branch = DEFAULT_BRANCH;
+  }
+
+  return {
+    betaEnabled: channel === 'beta',
+    channel,
+    branch,
+    betaBranch,
+    repo,
+    notifyOwnerQQ: obj.notifyOwnerQQ === true,
+  };
+}
+
+/** 解析本次检查或升级的目标通道与 Git 分支 */
+export function resolveUpdaterTarget(updaterCfg = {}, overrides = {}) {
+  const norm = normalizeUpdaterConfig(updaterCfg);
+  const ov = (overrides && typeof overrides === 'object') ? overrides : {};
+  const ovChannel = typeof ov.betaEnabled === 'boolean'
+    ? (ov.betaEnabled ? 'beta' : 'stable')
+    : String(ov.channel ?? '').trim().toLowerCase();
+  const ovBranch = String(ov.branch ?? '').trim();
+  const repo = String(ov.repo || norm.repo || '').trim();
+
+  if (ovBranch && isSafeGitBranchName(ovBranch)) {
+    const channel = (ovChannel === 'beta' || ovChannel === 'stable')
+      ? ovChannel
+      : inferUpdateChannel({ branch: ovBranch, betaBranch: norm.betaBranch });
+    return { betaEnabled: channel === 'beta', channel, branch: ovBranch, betaBranch: norm.betaBranch, repo };
+  }
+  const channel = (ovChannel === 'beta' || ovChannel === 'stable') ? ovChannel : norm.channel;
+  const branch = channel === 'beta' ? norm.betaBranch : norm.branch;
+  return { betaEnabled: channel === 'beta', channel, branch, betaBranch: norm.betaBranch, repo };
+}
+
+/** 将 2.0.0 规范化展示为清爽的 2.0（保留非零修订号如 2.0.1 与预发布后缀如 3.3.0-beta.1） */
 export function formatDisplayVersion(ver = '2.0.0') {
-  const clean = String(ver || '2.0.0').trim().replace(/^v/i, '');
+  const clean = String(ver || '2.0.0').trim().replace(/^v/i, '').split('+')[0];
+  if (!clean) return '2.0';
+  if (clean.includes('-')) return clean;
   const parts = clean.split('.');
   if (parts.length === 3 && parts[2] === '0') {
     return `${parts[0]}.${parts[1]}`;
@@ -31,16 +128,53 @@ export function formatDisplayVersion(ver = '2.0.0') {
   return clean || '2.0';
 }
 
-/** 比较两个版本号大小：a > b 返回 1，a < b 返回 -1，相等返回 0 */
+function parseSemverParts(raw = '0.0.0') {
+  const noBuild = String(raw || '0').trim().replace(/^v/i, '').split('+')[0];
+  const dashIdx = noBuild.indexOf('-');
+  const coreStr = dashIdx >= 0 ? noBuild.slice(0, dashIdx) : noBuild;
+  const preStr = dashIdx >= 0 ? noBuild.slice(dashIdx + 1).trim() : '';
+  const nums = coreStr.split('.').map((n) => {
+    const parsed = parseInt(n, 10);
+    return Number.isFinite(parsed) && parsed >= 0 ? parsed : 0;
+  });
+  const pre = preStr ? preStr.split('.').filter(Boolean) : [];
+  return { nums, pre };
+}
+
+/** 按 SemVer 2.0.0 比较两个版本号（支持 -beta.N / -rc.N 预发布优先级：3.3.0 > 3.3.0-beta.2 > 3.3.0-beta.1 > 3.2.0） */
 export function compareVersions(a = '2.0.0', b = '2.0.0') {
-  const pa = String(a || '0').trim().replace(/^v/i, '').split('.').map((n) => parseInt(n, 10) || 0);
-  const pb = String(b || '0').trim().replace(/^v/i, '').split('.').map((n) => parseInt(n, 10) || 0);
-  const len = Math.max(pa.length, pb.length, 3);
+  const pa = parseSemverParts(a);
+  const pb = parseSemverParts(b);
+  const len = Math.max(pa.nums.length, pb.nums.length, 3);
   for (let i = 0; i < len; i += 1) {
-    const va = pa[i] || 0;
-    const vb = pb[i] || 0;
+    const va = pa.nums[i] || 0;
+    const vb = pb.nums[i] || 0;
     if (va > vb) return 1;
     if (va < vb) return -1;
+  }
+  const hasPreA = pa.pre.length > 0;
+  const hasPreB = pb.pre.length > 0;
+  if (!hasPreA && !hasPreB) return 0;
+  if (!hasPreA && hasPreB) return 1;
+  if (hasPreA && !hasPreB) return -1;
+  const preLen = Math.max(pa.pre.length, pb.pre.length);
+  for (let i = 0; i < preLen; i += 1) {
+    const idA = pa.pre[i];
+    const idB = pb.pre[i];
+    if (idA === undefined) return -1;
+    if (idB === undefined) return 1;
+    if (idA === idB) continue;
+    const numA = /^\d+$/.test(idA);
+    const numB = /^\d+$/.test(idB);
+    if (numA && numB) {
+      const na = Number(idA);
+      const nb = Number(idB);
+      if (na !== nb) return na > nb ? 1 : -1;
+    } else if (numA !== numB) {
+      return numA ? -1 : 1;
+    } else {
+      return idA > idB ? 1 : -1;
+    }
   }
   return 0;
 }
@@ -111,10 +245,16 @@ export function readGitHeadMeta(repoDir) {
     if (!fs.existsSync(path.join(repoDir, '.git'))) return null;
     const sha = execFileSync('git', ['rev-parse', 'HEAD'], { cwd: repoDir, encoding: 'utf8', timeout: 5000, windowsHide: true }).trim();
     const info = execFileSync('git', ['log', '-1', '--format=%cI%n%s'], { cwd: repoDir, encoding: 'utf8', timeout: 5000, windowsHide: true }).trim().split(/\r?\n/);
+    let branch = '';
+    try {
+      const rawBranch = execFileSync('git', ['rev-parse', '--abbrev-ref', 'HEAD'], { cwd: repoDir, encoding: 'utf8', timeout: 3000, windowsHide: true }).trim();
+      if (rawBranch && rawBranch !== 'HEAD') branch = rawBranch;
+    } catch {}
     return {
       commitSha: sha,
       commitDate: info[0] || '',
       commitMessage: info[1] || '',
+      branch,
     };
   } catch {
     return null;
@@ -165,9 +305,13 @@ export function getLocalVersionInfo(codeRoot = CODE_ROOT, { force = false } = {}
     try {
       const meta = JSON.parse(fs.readFileSync(metaPath, 'utf8'));
       const ver = String(meta.version || version);
+      const metaBranch = String(meta.branch || DEFAULT_BRANCH).trim() || DEFAULT_BRANCH;
+      const metaChannel = inferUpdateChannel({ channel: meta.channel, branch: metaBranch, version: ver });
       result = {
         version: ver,
         displayVersion: formatDisplayVersion(ver),
+        channel: metaChannel,
+        branch: metaBranch,
         commitSha: String(meta.commitSha || '').trim(),
         shortSha: String(meta.commitSha || '').trim().slice(0, 7),
         commitDate: String(meta.commitDate || ''),
@@ -182,9 +326,12 @@ export function getLocalVersionInfo(codeRoot = CODE_ROOT, { force = false } = {}
   if (!result) {
     const gitMeta = readGitHeadMeta(rootKey);
     if (gitMeta?.commitSha) {
+      const gitBranch = String(gitMeta.branch || DEFAULT_BRANCH).trim() || DEFAULT_BRANCH;
       result = {
         version,
         displayVersion: formatDisplayVersion(version),
+        channel: inferUpdateChannel({ branch: gitBranch, version }),
+        branch: gitBranch,
         commitSha: gitMeta.commitSha,
         shortSha: gitMeta.commitSha.slice(0, 7),
         commitDate: gitMeta.commitDate,
@@ -200,6 +347,8 @@ export function getLocalVersionInfo(codeRoot = CODE_ROOT, { force = false } = {}
     result = {
       version,
       displayVersion: formatDisplayVersion(version),
+      channel: inferUpdateChannel({ version }),
+      branch: DEFAULT_BRANCH,
       commitSha: '',
       shortSha: '',
       commitDate: '',
@@ -225,6 +374,9 @@ export async function fetchRemoteLatestInfo({
   fetchImpl = proxyAwareFetch,
   timeoutMs = 12_000,
 } = {}) {
+  if (!isSafeGitBranchName(branch)) {
+    throw new Error(`非法的更新分支名称：${branch}`);
+  }
   const slug = resolveRepoSlug(CODE_ROOT, repo);
   const headers = {
     'User-Agent': 'agy-hakimipara-updater',
@@ -235,6 +387,7 @@ export async function fetchRemoteLatestInfo({
   let commitDate = '';
   let commitMessage = '';
   let remoteVersion = '';
+  let branchNotFound = false;
 
   // 通道 1：GitHub REST API 获取最新 Commit SHA（随后再按不可变 SHA 拉取 package.json，绕开分支 CDN 缓存）
   try {
@@ -248,11 +401,13 @@ export async function fetchRemoteLatestInfo({
       commitSha = String(cJson?.sha || '').trim();
       commitDate = String(cJson?.commit?.committer?.date || cJson?.commit?.author?.date || '');
       commitMessage = String(cJson?.commit?.message || '').split(/\r?\n/)[0].trim();
+    } else if (commitRes && (commitRes.status === 404 || commitRes.status === 422)) {
+      branchNotFound = true;
     }
   } catch {}
 
   // 通道 2：若 GitHub REST API 触发匿名 IP 限流 (403)，通过免限流的 Commits Atom Feed 获取最新 SHA、标题与时间（无需本机安装 git）
-  if (!commitSha) {
+  if (!commitSha && !branchNotFound) {
     try {
       const atomRes = await fetchImpl(`https://github.com/${slug}/commits/${encodeURIComponent(branch)}.atom`, {
         headers: { 'User-Agent': 'agy-hakimipara-updater' },
@@ -278,22 +433,31 @@ export async function fetchRemoteLatestInfo({
           }
           if (updatedMatch && !commitDate) commitDate = updatedMatch[1].trim();
         }
+      } else if (atomRes && atomRes.status === 404) {
+        branchNotFound = true;
       }
     } catch {}
   }
 
-  // 通道 3：异步非阻塞调用 git ls-remote 兜底（绝不使用同步 spawnSync 阻塞 bridge.js 事件循环）
-  if (!commitSha) {
+  // 通道 3：异步非阻塞调用 git ls-remote 兜底（仅在默认网络模式下启用，避免离线单测发起外部连接）
+  if (!commitSha && !branchNotFound && fetchImpl === proxyAwareFetch) {
     const r = await runCommandAsync('git', ['ls-remote', `https://github.com/${slug}.git`, `refs/heads/${branch}`], {
       timeoutMs,
     });
-    if (r.status === 0 && r.stdout) {
-      const m = r.stdout.trim().match(/^([0-9a-f]{40})\s+/i);
+    if (r.status === 0) {
+      const m = String(r.stdout || '').trim().match(/^([0-9a-f]{40})\s+/i);
       if (m) commitSha = m[1].toLowerCase();
+      else branchNotFound = true;
     }
   }
 
   if (!commitSha) {
+    if (branchNotFound) {
+      const notFoundErr = new Error(`远端仓库 ${slug} 暂未发布分支「${branch}」`);
+      notFoundErr.code = 'BRANCH_NOT_FOUND';
+      notFoundErr.branch = branch;
+      throw notFoundErr;
+    }
     throw new Error(`无法连接 GitHub 获取最新版本信息（仓库 ${slug}），请检查网络或代理设置`);
   }
 
@@ -354,25 +518,70 @@ export async function fetchRemoteLatestInfo({
   };
 }
 
-/** 在线检查是否有可用更新 */
+/** 在线检查是否有可用更新（支持 stable 正式版与 beta 尝鲜版双通道及跨通道回退识别） */
 export async function checkPluginUpdate({
   codeRoot = CODE_ROOT,
   repo = '',
-  branch = DEFAULT_BRANCH,
+  branch = '',
+  channel = '',
+  betaBranch = DEFAULT_BETA_BRANCH,
   fetchImpl = proxyAwareFetch,
 } = {}) {
   const local = getLocalVersionInfo(codeRoot);
-  const remote = await fetchRemoteLatestInfo({
-    repo: repo || local.repo,
-    branch,
-    fetchImpl,
-  });
+  const safeBetaBranch = isSafeGitBranchName(betaBranch) ? String(betaBranch).trim() : DEFAULT_BETA_BRANCH;
+  const explicitBranch = String(branch || '').trim();
+  const effectiveChannel = channel
+    ? normalizeUpdateChannel(channel, 'stable')
+    : (explicitBranch ? inferUpdateChannel({ branch: explicitBranch, betaBranch: safeBetaBranch }) : 'stable');
+  const effectiveBranch = explicitBranch || (effectiveChannel === 'beta' ? safeBetaBranch : DEFAULT_BRANCH);
 
+  let remote;
+  try {
+    remote = await fetchRemoteLatestInfo({
+      repo: repo || local.repo,
+      branch: effectiveBranch,
+      fetchImpl,
+    });
+  } catch (err) {
+    if (err?.code === 'BRANCH_NOT_FOUND' && effectiveChannel === 'beta') {
+      const slug = resolveRepoSlug(codeRoot, repo || local.repo);
+      return {
+        ok: true,
+        channel: 'beta',
+        branch: effectiveBranch,
+        branchExists: false,
+        hasUpdate: false,
+        versionBump: false,
+        aheadOfRemote: false,
+        channelSwitch: false,
+        canSwitchToStable: local.channel === 'beta',
+        checkedAt: new Date().toISOString(),
+        local,
+        remote: {
+          repo: slug,
+          branch: effectiveBranch,
+          channel: 'beta',
+          branchExists: false,
+          version: '',
+          displayVersion: '',
+          commitSha: '',
+          shortSha: '',
+          commitDate: '',
+          commitMessage: '',
+        },
+      };
+    }
+    throw err;
+  }
+
+  const localChannel = local.channel || inferUpdateChannel({ branch: local.branch, version: local.version, betaBranch: safeBetaBranch });
   const sameSha = Boolean(local.commitSha) && local.commitSha.toLowerCase() === remote.commitSha.toLowerCase();
   const effectiveRemoteVer = sameSha ? local.version : (remote.version || '');
   const verCmp = (sameSha || !effectiveRemoteVer) ? 0 : compareVersions(effectiveRemoteVer, local.version);
   const localTs = local.commitDate ? Date.parse(local.commitDate) : NaN;
   const remoteTs = remote.commitDate ? Date.parse(remote.commitDate) : NaN;
+  const channelSwitch = Boolean(local.commitSha) && !sameSha && localChannel !== effectiveChannel;
+  const canSwitchToStable = Boolean(channelSwitch && effectiveChannel === 'stable' && localChannel === 'beta');
 
   let aheadOfRemote = false;
   let hasUpdate = false;
@@ -381,6 +590,10 @@ export async function checkPluginUpdate({
     hasUpdate = false;
   } else if (verCmp > 0) {
     hasUpdate = true;
+  } else if (canSwitchToStable && verCmp <= 0) {
+    // 本机处于 Beta 测试版且远端正式版尚未追平版本号：不弹自动新版本横幅，但允许在弹窗一键切回正式版
+    aheadOfRemote = true;
+    hasUpdate = false;
   } else if (verCmp < 0) {
     aheadOfRemote = true;
   } else {
@@ -390,13 +603,20 @@ export async function checkPluginUpdate({
 
   return {
     ok: true,
+    channel: effectiveChannel,
+    branch: effectiveBranch,
+    branchExists: true,
     hasUpdate,
     versionBump: verCmp > 0,
     aheadOfRemote,
+    channelSwitch,
+    canSwitchToStable,
     checkedAt: new Date().toISOString(),
     local,
     remote: {
       ...remote,
+      channel: effectiveChannel,
+      branchExists: true,
       version: effectiveRemoteVer,
       displayVersion: effectiveRemoteVer ? formatDisplayVersion(effectiveRemoteVer) : '',
       commitMessage: remote.commitMessage || (sameSha ? local.commitMessage : ''),
@@ -1023,7 +1243,9 @@ export async function performOnlineUpdate({
   codeRoot = CODE_ROOT,
   targetPluginDir = '',
   repo = '',
-  branch = DEFAULT_BRANCH,
+  branch = '',
+  channel = '',
+  betaBranch = DEFAULT_BETA_BRANCH,
   fetchImpl = proxyAwareFetch,
   sourceTarballDir = '', // 仅供离线单元测试注入本地模拟上游目录
   onProgress = null,
@@ -1036,6 +1258,15 @@ export async function performOnlineUpdate({
       onProgress?.({ stage, percent, detail, ...extra, at: Date.now() });
     } catch {}
   };
+  const safeBetaBranch = isSafeGitBranchName(betaBranch) ? String(betaBranch).trim() : DEFAULT_BETA_BRANCH;
+  const explicitBranch = String(branch || '').trim();
+  const effectiveChannel = channel
+    ? normalizeUpdateChannel(channel, 'stable')
+    : (explicitBranch ? inferUpdateChannel({ branch: explicitBranch, betaBranch: safeBetaBranch }) : 'stable');
+  const effectiveBranch = explicitBranch || (effectiveChannel === 'beta' ? safeBetaBranch : DEFAULT_BRANCH);
+  if (!isSafeGitBranchName(effectiveBranch)) {
+    throw new Error(`非法的更新分支名称：${effectiveBranch}`);
+  }
   const dstDir = targetPluginDir ? path.resolve(targetPluginDir) : getInstalledPluginDir();
 
   // 安全保护：若当前直接在带有 .git 的本地开发仓库运行且目标也是该开发仓库，检查是否有未提交改动
@@ -1065,7 +1296,7 @@ export async function performOnlineUpdate({
       const pkg = JSON.parse(fs.readFileSync(path.join(stagingDir, 'package.json'), 'utf8'));
       remoteInfo = {
         repo: slug,
-        branch,
+        branch: effectiveBranch,
         version: String(pkg.version || '2.0.0'),
         commitSha: 'ffffffffffffffffffffffffffffffffffffffff',
         shortSha: 'fffffff',
@@ -1074,12 +1305,20 @@ export async function performOnlineUpdate({
       };
       emit('download', 62, '源码就绪，准备校验…');
     } else {
-      emit('remote', 18, '连接 GitHub 获取最新版本信息…');
-      remoteInfo = await fetchRemoteLatestInfo({ repo: slug, branch, fetchImpl });
-      emit('download', 25, '正在从 GitHub 下载最新源码…', { speedBps: 0, downloadedBytes: 0, totalBytes: 0, lastDataAt: Date.now() });
+      const chanLabel = effectiveChannel === 'beta' ? `Beta 分支 (${effectiveBranch})` : `正式版分支 (${effectiveBranch})`;
+      emit('remote', 18, `连接 GitHub 获取 ${chanLabel} 最新版本信息…`);
+      try {
+        remoteInfo = await fetchRemoteLatestInfo({ repo: slug, branch: effectiveBranch, fetchImpl });
+      } catch (err) {
+        if (err?.code === 'BRANCH_NOT_FOUND') {
+          throw new Error(`远端仓库 ${slug} 暂未发布分支「${effectiveBranch}」（当前暂无可用 Beta 尝鲜包，请先推送该分支或切回正式版通道）`);
+        }
+        throw err;
+      }
+      emit('download', 25, `正在从 GitHub 下载 ${chanLabel} 最新源码…`, { speedBps: 0, downloadedBytes: 0, totalBytes: 0, lastDataAt: Date.now() });
       const dl = await downloadSourceToStaging({
         slug,
-        branch,
+        branch: effectiveBranch,
         tmpBase,
         fetchImpl,
         onDownloadProgress: (dp) => {
@@ -1202,14 +1441,21 @@ export async function performOnlineUpdate({
         if (newPkg?.version) finalVersion = String(newPkg.version);
       } catch {}
 
+      const finalChannel = inferUpdateChannel({
+        channel: effectiveChannel,
+        branch: effectiveBranch,
+        version: finalVersion,
+        betaBranch: safeBetaBranch,
+      });
       const metaPayload = {
         version: finalVersion,
+        channel: finalChannel,
         commitSha: remoteInfo.commitSha,
         commitDate: remoteInfo.commitDate,
         commitMessage: remoteInfo.commitMessage,
         installedAt: new Date().toISOString(),
         repo: slug,
-        branch,
+        branch: effectiveBranch,
         method,
       };
       writeFileAtomicWithBackupSync(

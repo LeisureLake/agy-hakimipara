@@ -98,7 +98,7 @@ function requestThinkingBlockTranslate(preEl, previewEl, { immediate = false, re
     if (!looksLikeEnglishThinking(latestOrig)) return;
     const seq = ++nextThinkingTranslateSeq;
     preEl.dataset.trSeq = String(seq);
-    if (!preEl.dataset?.zhText) updateThinkingTitleBadge(preEl, '中译中…');
+    if (!preEl.dataset?.zhText) updateThinkingTitleBadge(preEl, '翻译中…');
     try {
       const r = await api('/api/live/translate', 'POST', { text: latestOrig });
       if (preEl.dataset.trSeq !== String(seq)) return;
@@ -1350,6 +1350,22 @@ function handleLiveEvent(ev) {
       view.statusPill.className = 'pill b';
       view.statusPill.textContent = '思考中';
       updateLiveTurnActivityBar(view, `${translateLiveToolName(tName)}已完成，继续思考中…`, { show: true });
+    }
+  } else if (type === 'fast_reply') {
+    const rawItems = Array.isArray(ev.entries) && ev.entries.length > 0
+      ? ev.entries
+      : (ev.text ? [ev.text] : []);
+    const added = rawItems
+      .map((t) => String(t ?? '').trim())
+      .filter(Boolean)
+      .map((text) => ({ text, failed: false }));
+    if (added.length > 0) {
+      view.spokenEntries.push(...added);
+      renderLiveDecisionBox(view, { final: !view.running });
+      if (view.running) {
+        updateLiveTurnActivityBar(view, `已极速发出 ${view.spokenEntries.length} 条回复…`, { show: true });
+        ensureLiveActivityTicker();
+      }
     }
   } else if (type === 'turn_end') {
     clearLiveStreamingMarkers(view);

@@ -45,7 +45,10 @@
         if (Number.isFinite(Number(bp.cardOpacity))) root.style.setProperty('--frosted-card-alpha', String(Math.max(0.32, Math.min(0.92, Number(bp.cardOpacity) / 100))));
         if (Number.isFinite(Number(bp.frostedBlur))) root.style.setProperty('--frosted-panel-blur', Math.max(0, Math.min(40, Number(bp.frostedBlur))) + 'px');
         if (Number.isFinite(Number(bp.simpleCardOpacity))) root.style.setProperty('--simple-card-alpha', String(Math.max(0.2, Math.min(1, Number(bp.simpleCardOpacity) / 100))));
-        if (bp.fit === 'contain' || bp.fit === 'cover') root.style.setProperty('--custom-bg-fit', bp.fit);
+        if (bp.fit === 'contain' || bp.fit === 'cover') {
+          root.style.setProperty('--custom-bg-fit', bp.fit);
+          root.dataset.customBgFit = bp.fit;
+        }
       }
     } catch (e) {}
   }
@@ -57,14 +60,14 @@
 <link rel="stylesheet" href="/styles/google-dark.css">
 </head>
 <body>
-  <div id="customBgLayer" class="custom-bg-layer" aria-hidden="true"></div>
+  <div id="customBgLayer" class="custom-bg-layer" aria-hidden="true"><img id="customBgImg" class="custom-bg-img" alt="" decoding="async"></div>
   <canvas id="lgWebglCanvas" aria-hidden="true"></canvas>
   <svg id="lgSvgDefs" aria-hidden="true"><defs><filter id="lg-disp-capsule" x="0%" y="0%" width="100%" height="100%" color-interpolation-filters="sRGB"><feImage id="lgDispImg" x="0" y="0" width="100%" height="100%" preserveAspectRatio="none" result="dispMap"/><feDisplacementMap id="lgDispNode" in="SourceGraphic" in2="dispMap" xChannelSelector="R" yChannelSelector="G" scale="18"/></filter></defs></svg>
   <div id="lgVolumetric" class="lg-volumetric-wrap" aria-hidden="true"><div class="lg-volumetric-core"></div><div class="lg-volumetric-rays"></div></div>
   <div class="bg-decor" aria-hidden="true"><span class="liquid-orb-c"></span></div>
   <a class="skip-link" href="#mainContent">跳到主要内容</a>
   <aside class="sidebar" aria-label="控制台导航">
-    <a href="#overview" class="brand"><span class="brand-avatar-wrap"><img src="/author-avatar.jpg?v=2" alt="陆嘉静" class="brand-avatar"></span><span class="brand-text-wrap"><span class="brand-title-row"><span class="brand-title">AGY哈基米控制台</span><span class="brand-ver-pill" id="brandVerBadge">v3.2</span></span><small id="brandSubtitle">客户端内置引擎工作台</small></span></a>
+    <a href="#overview" class="brand"><span class="brand-avatar-wrap"><img src="/author-avatar.jpg?v=2" alt="陆嘉静" class="brand-avatar"></span><span class="brand-text-wrap"><span class="brand-title-row"><span class="brand-title">AGY哈基米控制台</span><span class="brand-ver-pill" id="brandVerBadge">v3.4</span></span><small id="brandSubtitle">客户端内置引擎工作台</small></span></a>
     <nav id="mainNav">
       <div class="nav-label">日常工作台</div>
       <button data-view="overview" class="nav-item active" aria-current="page"><span class="nav-icon" aria-hidden="true"><svg viewBox="0 0 24 24" width="17" height="17" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" focusable="false"><rect x="3" y="3" width="7" height="9" rx="1.6"/><rect x="14" y="3" width="7" height="5" rx="1.6"/><rect x="14" y="12" width="7" height="9" rx="1.6"/><rect x="3" y="16" width="7" height="5" rx="1.6"/></svg></span>运行总览</button>
@@ -109,7 +112,7 @@
         <kbd class="search-kbd" aria-hidden="true">Ctrl K</kbd>
         <div id="searchResults" class="search-results" hidden></div>
       </div>
-      <div class="topbar-actions"><span class="status-badge" id="statusText" role="status">正在连接…</span><button id="openFeedbackBtn" class="icon-button" type="button" aria-label="加入官方反馈交流 QQ 群 (1139415109)" title="加入官方反馈交流 QQ 群 (1139415109)"><svg viewBox="0 0 24 24" width="17" height="17" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M21 15a2 2 0 0 1-2 2H7l-4 4V5a2 2 0 0 1 2-2h14a2 2 0 0 1 2 2z"/></svg></button><button id="openUpdaterBtn" class="update-pill-btn" type="button" title="检查 GitHub 在线更新与一键热升级"><span class="update-dot" id="updateBadgeDot" hidden></span><span id="updateBtnLabel">⬆ v3.2</span></button><button id="lgTunerBtn" class="icon-button" type="button" aria-label="调节液态玻璃光学参数" title="调节液态玻璃折射与色散参数" style="font-size:16px" hidden>💧</button><button id="openExternalBrowser" class="icon-button" type="button" aria-label="在系统浏览器中全屏打开" title="在系统浏览器中免密全屏打开">🌐</button><button id="simpleModeToggle" class="icon-button simple-mode-btn" type="button" aria-label="主题与界面设置" aria-haspopup="dialog" aria-expanded="false" aria-controls="bgSettingsPopover" title="主题风格、明暗外观与背景图片设置"><svg viewBox="0 0 24 24" width="17" height="17" fill="none" stroke="currentColor" stroke-width="1.85" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="13.5" cy="6.5" r=".75" fill="currentColor"/><circle cx="17.5" cy="10.5" r=".75" fill="currentColor"/><circle cx="8.5" cy="7.5" r=".75" fill="currentColor"/><circle cx="6.5" cy="12.5" r=".75" fill="currentColor"/><path d="M12 2C6.5 2 2 6.5 2 12s4.5 10 10 10c.93 0 1.68-.75 1.68-1.68 0-.44-.17-.84-.44-1.14-.27-.29-.44-.68-.44-1.12 0-.93.75-1.68 1.68-1.68h2c3.04 0 5.52-2.48 5.52-5.52C22 5.96 17.52 2 12 2Z"/></svg></button><button id="themeToggle" class="icon-button" type="button" aria-label="切换深色模式" aria-pressed="false" title="切换深色 / 浅色主题">☾</button><button id="refreshConsole" class="icon-button" type="button" aria-label="重启插件" title="重启插件">↻</button></div>
+      <div class="topbar-actions"><span class="status-badge" id="statusText" role="status">正在连接…</span><button id="openFeedbackBtn" class="icon-button" type="button" aria-label="加入官方反馈交流 QQ 群 (1139415109)" title="加入官方反馈交流 QQ 群 (1139415109)"><svg viewBox="0 0 24 24" width="17" height="17" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M21 15a2 2 0 0 1-2 2H7l-4 4V5a2 2 0 0 1 2-2h14a2 2 0 0 1 2 2z"/></svg></button><button id="openUpdaterBtn" class="update-pill-btn" type="button" title="检查 GitHub 在线更新与一键热升级"><span class="update-dot" id="updateBadgeDot" hidden></span><span id="updateBtnLabel">⬆ v3.4</span></button><button id="lgTunerBtn" class="icon-button" type="button" aria-label="调节液态玻璃光学参数" title="调节液态玻璃折射与色散参数" style="font-size:16px" hidden>💧</button><button id="openExternalBrowser" class="icon-button" type="button" aria-label="在系统浏览器中全屏打开" title="在系统浏览器中免密全屏打开">🌐</button><button id="simpleModeToggle" class="icon-button simple-mode-btn" type="button" aria-label="主题与界面设置" aria-haspopup="dialog" aria-expanded="false" aria-controls="bgSettingsPopover" title="主题风格、明暗外观与背景图片设置"><svg viewBox="0 0 24 24" width="17" height="17" fill="none" stroke="currentColor" stroke-width="1.85" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="13.5" cy="6.5" r=".75" fill="currentColor"/><circle cx="17.5" cy="10.5" r=".75" fill="currentColor"/><circle cx="8.5" cy="7.5" r=".75" fill="currentColor"/><circle cx="6.5" cy="12.5" r=".75" fill="currentColor"/><path d="M12 2C6.5 2 2 6.5 2 12s4.5 10 10 10c.93 0 1.68-.75 1.68-1.68 0-.44-.17-.84-.44-1.14-.27-.29-.44-.68-.44-1.12 0-.93.75-1.68 1.68-1.68h2c3.04 0 5.52-2.48 5.52-5.52C22 5.96 17.52 2 12 2Z"/></svg></button><button id="themeToggle" class="icon-button" type="button" aria-label="切换深色模式" aria-pressed="false" title="切换深色 / 浅色主题">☾</button><button id="refreshConsole" class="icon-button" type="button" aria-label="重启插件" title="重启插件">↻</button></div>
     </header>
     <main id="mainContent" tabindex="-1">
       <div class="page-heading"><div><h1 id="pageTitle">运行总览</h1><p id="pageDescription">实时查看 OneBot 网关、推理引擎与会话状态。</p></div></div>
@@ -211,6 +214,55 @@
               </div>
             </div>
           </div>
+          <details id="ovClientLsSpeedupDrawer" class="u-mt-8" style="border-radius:12px;background:var(--surface-sunken);border:1px solid var(--border-subtle);padding:10px 14px">
+            <summary style="cursor:pointer;display:flex;align-items:center;justify-content:space-between;gap:8px;font-weight:600;font-size:13px;user-select:none">
+              <span>⚡ 免 CLI (client-ls) 极速链路监控与一键测速</span>
+              <span class="pill" id="ovClsBadge" style="font-weight:500;font-size:12px">待采样</span>
+            </summary>
+            <div style="margin-top:10px;display:flex;flex-direction:column;gap:10px">
+              <div class="ov-stat-bar" style="margin:0;flex-wrap:wrap;gap:6px">
+                <span class="ov-stat-chip" title="SendUserCascadeMessage RPC 投递中位耗时">🚀 RPC 投递 <strong id="ovClsRpcMs">—</strong></span>
+                <span class="ov-stat-chip" title="模型吐出首包 token 中位耗时 (TTFT)">✨ 首包 Delta <strong id="ovClsFirstDeltaMs">—</strong></span>
+                <span class="ov-stat-chip" title="首条 QQ/微信气泡实际发出中位耗时">💬 首泡发出 <strong id="ovClsFirstBubbleMs">—</strong></span>
+                <span class="ov-stat-chip" title="整轮 Cascade 完成中位总耗时">🏁 整轮完成 <strong id="ovClsTotalMs">—</strong></span>
+                <span class="ov-stat-chip" title="流式抢发相比整轮结束提前送达的中位时间">⏱ 抢发省时 <strong id="ovClsSavedMs">—</strong></span>
+                <span class="ov-stat-chip" title="流式首泡命中率与单句标点切分次数">📈 流式命中 <strong id="ovClsStreamRate">—</strong></span>
+              </div>
+              <div style="display:flex;flex-wrap:wrap;align-items:center;justify-content:space-between;gap:8px">
+                <div style="display:flex;flex-wrap:wrap;gap:12px;font-size:12.5px">
+                  <label style="display:inline-flex;align-items:center;gap:5px;cursor:pointer" title="免 CLI 下自动剥离高开销 MCP 工具与长描述，减少约 66.8% Schema 体积">
+                    <input type="checkbox" data-cls-fp="clientLsSlimMcp" checked />
+                    <span>极速精简 MCP (-66.8%)</span>
+                  </label>
+                  <label style="display:inline-flex;align-items:center;gap:5px;cursor:pointer" title="检测到 <cat-reply> 首段 || 完成即刻发出第一条气泡">
+                    <input type="checkbox" data-cls-fp="streamFirstBubble" checked />
+                    <span>多泡 || 首泡抢发</span>
+                  </label>
+                  <label style="display:inline-flex;align-items:center;gap:5px;cursor:pointer" title="无 || 的长单句在句末标点（。！？～）处安全提前流式抢发">
+                    <input type="checkbox" data-cls-fp="streamSentenceSplit" checked />
+                    <span>长单句标点抢发</span>
+                  </label>
+                  <label style="display:inline-flex;align-items:center;gap:5px;cursor:pointer" title="普通群聊折叠冗长日程与陪伴流水账，缩短约 74% 生活块字符">
+                    <input type="checkbox" data-cls-fp="compactGroupLifePrompt" checked />
+                    <span>群聊日程折叠 (-74%)</span>
+                  </label>
+                  <label style="display:inline-flex;align-items:center;gap:5px;cursor:pointer" title="同一客户端会话续聊（第2~19轮）自动剥离已发送过的重复上下文消息、不变记忆指纹与静态长教学块">
+                    <input type="checkbox" data-cls-fp="promptDiet" checked />
+                    <span>同会话增量瘦身 (-62%)</span>
+                  </label>
+                  <label style="display:inline-flex;align-items:center;gap:5px;cursor:pointer" title="完句终结标点（？/！/。）自动压至 220ms 极速防抖，并在防抖等待期后台抢跑预建冷启动会话">
+                    <input type="checkbox" data-cls-fp="punctFastDebounce" checked />
+                    <span>完句极速防抖 (220ms)</span>
+                  </label>
+                </div>
+                <div style="display:flex;align-items:center;gap:6px">
+                  <button type="button" class="small" id="btnOvClsPing">⚡ 测速 LS RPC</button>
+                  <button type="button" class="small" id="btnOvClsRefreshMcp">🔄 热刷极速 MCP</button>
+                </div>
+              </div>
+              <div id="ovClsBenchResult" class="meta" style="font-size:12px" hidden></div>
+            </div>
+          </details>
         </section>
         <div class="page-jump-nav v2-main-tabs span-all" id="opsJumpNav" data-page="operations" role="tablist" aria-label="调试与运维快速定位">
           <button type="button" class="v2-main-tab is-active" data-jump-target="section-doctor" role="tab" aria-selected="true">🩺 环境体检</button>
@@ -221,16 +273,19 @@
         <section id="section-doctor" data-page="operations" class="card span-all">
           <div class="wake-monitor-head u-mb-6">
             <div>
-              <h2 style="margin:0 0 2px">环境体检</h2>
-              <span class="meta">自动检查数据目录、OneBot 连通、白名单、AI 引擎、MCP 服务就绪态与省流护栏</span>
+              <h2 style="margin:0 0 2px">环境与架构深度体检</h2>
+              <span class="meta">10 项全链路检测：Node/SQLite WAL、端口冲突、NapCat 连通、白名单、Antigravity 引擎与 MCP、FFmpeg、防 SSRF/22 项权限/扩展沙箱、死信队列与弹性会话轮转</span>
             </div>
-            <div style="display:flex;align-items:center;gap:10px;flex-wrap:wrap">
+            <div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap">
               <span class="meta" id="doctorCheckedAt"></span>
-              <button type="button" class="small primary" id="runDoctorBtn">开始体检</button>
+              <button type="button" class="small" id="doctorCopyReportBtn" title="复制已脱敏的 Markdown 体检报告">📋 复制报告</button>
+              <button type="button" class="small" id="doctorAutoHealBtn" title="自动刷新客户端 MCP、重放待处理记忆死信并恢复滞留慢任务">🔧 一键自愈</button>
+              <button type="button" class="small primary" id="runDoctorBtn">🩺 立即全面体检</button>
             </div>
           </div>
+          <div id="doctorScoreBanner" class="wake-monitor-item" style="margin-bottom:10px" hidden></div>
           <div id="doctorReportBox" class="wake-monitor-list">
-            <div class="meta">点击右侧「立即全面体检」或控制台加载后自动完成 6 项诊断（命令行等价：<code>npm run doctor</code>）。</div>
+            <div class="meta">点击右侧「🩺 立即全面体检」或控制台加载后自动完成 10 项深度诊断（命令行等价：<code>npm run doctor</code>）。</div>
           </div>
         </section>
         <div class="page-jump-nav v2-main-tabs span-all" id="obJumpNav" data-page="onboarding" role="tablist" aria-label="机器人接入快速定位">
@@ -2107,6 +2162,8 @@
           <button type="button" class="mem-top-tab v2-main-tab" data-mem-top="conflicts" id="memTabConflicts" role="tab" aria-selected="false">冲突裁决 <span class="mem-tab-badge" id="memTabConflictsCnt">0</span></button>
           <button type="button" class="mem-top-tab v2-main-tab" data-mem-top="events" id="memTabEvents" role="tab" aria-selected="false">原始流 <span class="mem-tab-badge" id="memTabEventsCnt">0</span></button>
           <button type="button" class="mem-top-tab v2-main-tab" data-mem-top="recalls" id="memTabRecalls" role="tab" aria-selected="false">🔍 注入透视 <span class="mem-tab-badge" id="memTabRecallsCnt">0</span></button>
+          <button type="button" class="mem-top-tab v2-main-tab" data-mem-top="wiki" id="memTabWiki" role="tab" aria-selected="false">📚 Wiki 知识页 <span class="mem-tab-badge" id="memTabWikiCnt">0</span></button>
+          <button type="button" class="mem-top-tab v2-main-tab" data-mem-top="dlq" id="memTabDlq" role="tab" aria-selected="false">📮 死信队列 <span class="mem-tab-badge" id="memTabDlqCnt">0</span></button>
         </div>
         <div class="mem-top-metrics">
           <span class="mem-metric-pill" id="memV2CountL2">画像 <b>—</b></span>
@@ -2345,6 +2402,64 @@
           </div>
           <div id="memRecallsList" class="mem-event-timeline" style="max-height:520px;margin-top:10px">
             <div class="mem-empty-hint">切换到此页签后加载最近唤醒注入记录…</div>
+          </div>
+        </div>
+      </div>
+
+      <!-- Tab 7：4 阶段 Sleep 结构化 Wiki 知识页 -->
+      <div class="mem-panel" id="memPaneWiki" hidden>
+        <div class="mem-glass-card">
+          <div class="mem-card-head" style="flex-wrap:wrap;gap:10px">
+            <div>
+              <strong>📚 4 阶段 Sleep 沉淀结构化 Wiki 知识页（人物档案 / 群组知识库）</strong>
+              <div class="meta">由夜间 4 阶段巩固引擎（防反馈防火墙洗白 → 去重衰减 → 冲突消解 → Markdown 汇编）自动生成并持久化。</div>
+            </div>
+            <div class="row" style="gap:8px;flex-wrap:wrap">
+              <select id="memWikiKindSelect" style="width:130px" aria-label="Wiki 类型筛选">
+                <option value="">全部类型</option>
+                <option value="group">群组知识页</option>
+                <option value="member">人物档案页</option>
+              </select>
+              <input type="search" id="memWikiScopeInput" placeholder="按作用域或关键词筛选" style="width:190px">
+              <button type="button" class="small" id="memWikiRefreshBtn">刷新</button>
+              <button type="button" class="small primary" id="memWikiRebuildBtn">🔨 立即重建 Wiki</button>
+            </div>
+          </div>
+          <div class="mem-split" style="margin-top:10px">
+            <aside class="mem-sidebar-pane" style="max-height:480px;overflow-y:auto">
+              <div id="memWikiList" class="mem-member-list">
+                <div class="mem-empty-hint">切换到此页签后加载 Wiki 知识页…</div>
+              </div>
+            </aside>
+            <div class="mem-detail-pane" id="memWikiDetail" style="max-height:480px;overflow-y:auto">
+              <div class="mem-empty-hint">点击左侧任意人物或群组 Wiki 查看完整结构化 Markdown 知识页</div>
+            </div>
+          </div>
+        </div>
+      </div>
+
+      <!-- Tab 8：记忆提炼死信队列（DLQ 可视化重放与清理） -->
+      <div class="mem-panel" id="memPaneDlq" hidden>
+        <div class="mem-glass-card">
+          <div class="mem-card-head" style="flex-wrap:wrap;gap:10px">
+            <div>
+              <strong>📮 记忆提炼死信队列（Dead-Letter Queue · 零丢记忆护栏）</strong>
+              <div class="meta">后台 Sleep 归纳或群友画像 LLM 提炼报错时自动入队保存原始上下文，支持单条或一键批量重放恢复。</div>
+            </div>
+            <div class="row" style="gap:8px;flex-wrap:wrap;align-items:center">
+              <span class="meta" id="memDlqStatsSummary">统计加载中…</span>
+              <select id="memDlqStatusSelect" style="width:135px" aria-label="死信状态筛选">
+                <option value="pending">待重放 (pending)</option>
+                <option value="failed">超限失败 (failed)</option>
+                <option value="replayed">已恢复 (replayed)</option>
+                <option value="discarded">已丢弃 (discarded)</option>
+              </select>
+              <button type="button" class="small" id="memDlqRefreshBtn">刷新</button>
+              <button type="button" class="small primary" id="memDlqReplayAllBtn">⚡ 一键重放全部待处理</button>
+            </div>
+          </div>
+          <div id="memDlqList" class="mem-event-timeline" style="max-height:500px;margin-top:10px">
+            <div class="mem-empty-hint">切换到此页签后加载死信队列…</div>
           </div>
         </div>
       </div>
@@ -2698,18 +2813,18 @@
             <div class="sc-slider-cell">
               <div class="sc-slider-top">
                 <label for="v2ScPrivVoiceProb">私聊自动发语音概率</label>
-                <strong class="sc-slider-val" id="v2ScPrivVoiceProbVal">50%</strong>
+                <strong class="sc-slider-val" id="v2ScPrivVoiceProbVal">0%</strong>
               </div>
-              <input type="range" id="v2ScPrivVoiceProb" class="lg-slider" min="0" max="100" step="1" value="50">
+              <input type="range" id="v2ScPrivVoiceProb" class="lg-slider" min="0" max="100" step="1" value="0">
               <div class="sc-slider-caption">私聊简短回复（≤字数上限）用 TTS 发语音条的概率。</div>
             </div>
 
             <div class="sc-slider-cell">
               <div class="sc-slider-top">
                 <label for="v2ScGroupVoiceProb">群聊自动发语音概率</label>
-                <strong class="sc-slider-val" id="v2ScGroupVoiceProbVal">50%</strong>
+                <strong class="sc-slider-val" id="v2ScGroupVoiceProbVal">0%</strong>
               </div>
-              <input type="range" id="v2ScGroupVoiceProb" class="lg-slider" min="0" max="100" step="1" value="50">
+              <input type="range" id="v2ScGroupVoiceProb" class="lg-slider" min="0" max="100" step="1" value="0">
               <div class="sc-slider-caption">群聊简短回复（≤字数上限）用 TTS 发语音条的概率。</div>
             </div>
 
@@ -3887,11 +4002,179 @@
       </table>
       <div class="meta u-mt-10">发言模式工具：qq_get_prompt / qq_get_unread_messages / qq_get_recent_messages / qq_social_state / qq_send_burst / qq_send_message / qq_wait_for_messages / qq_set_wake_config / qq_mark_read / qq_memory_* / qq_slang_query / qq_slang_submit 等。</div>
     </section>
+    <div class="page-jump-nav v2-main-tabs span-all" id="accessJumpNav" data-page="access" role="tablist" aria-label="访问与安全快速定位">
+      <button type="button" class="v2-main-tab is-active" data-jump-target="section-remote-task" role="tab" aria-selected="true">⚡ 远程派活 (/agy)</button>
+      <button type="button" class="v2-main-tab" data-jump-target="section-join-requests" role="tab" aria-selected="false">📋 入群与好友审批</button>
+      <button type="button" class="v2-main-tab" data-jump-target="section-bot-permissions" role="tab" aria-selected="false">🛡️ 22 项动作权限</button>
+      <button type="button" class="v2-main-tab" data-jump-target="section-security" role="tab" aria-selected="false">🔒 拦截与钩子</button>
+      <button type="button" class="v2-main-tab" data-jump-target="section-token" role="tab" aria-selected="false">🔑 控制台令牌</button>
+      <button type="button" class="v2-main-tab" data-jump-target="section-generic-channel" role="tab" aria-selected="false">🔌 通用桥接</button>
+    </div>
+    <section id="section-remote-task" data-page="access" class="card span-all">
+      <div class="card-head-unified">
+        <div>
+          <h2>反重力远程派活（/agy · #agy）</h2>
+          <div class="meta">物理级硬开关（默认关闭）：关闭时彻底卸载 <code>qq_remote_task</code> MCP 工具、清空预热会话池、吊销全部任务令牌并阻断入站指令；开启后管理员可在 QQ（<code>/agy</code>）或微信（<code>#agy</code>）异步唤醒桌面端完整权限对话，支持 <code>||</code> 首泡流式抢跑、<code>#答</code> 秒级拍板与跨群因果污染强制确认。</div>
+        </div>
+        <div class="card-head-actions" style="display:flex;align-items:center;gap:8px;flex-wrap:wrap">
+          <span class="pill b" id="rtStatusBadge">物理已关闭 · MCP 已卸载</span>
+          <button type="button" class="small" id="rtRefreshBtn">🔄 刷新状态</button>
+          <button type="button" class="small primary" id="rtSaveBtn">保存派活配置</button>
+        </div>
+      </div>
+      <div class="setting-list">
+        <label class="setting-row u-pointer">
+          <div class="setting-row-info">
+            <span class="setting-row-title">启用反重力远程派活（物理总开关）</span>
+            <div class="setting-row-desc">切换即刻落盘热生效：关闭会立即中止运行中远程任务、清空预热池并通知客户端热卸载远程任务工具；日常群聊/私聊零额外 Schema 负担。</div>
+          </div>
+          <div class="setting-row-ctrl"><input type="checkbox" id="rtEnabled"></div>
+        </label>
+      </div>
+      <div id="rtConfigBody" style="margin-top:10px;transition:opacity .18s ease">
+        <div class="row" style="gap:14px;flex-wrap:wrap;align-items:flex-end">
+          <div style="flex:1;min-width:190px">
+            <label for="rtModel">默认任务模型档位</label>
+            <select id="rtModel">
+              <option value="pro">pro（强推理，推荐改代码与排查）</option>
+              <option value="flash">flash（极速响应、省额度）</option>
+              <option value="flash_lite">flash_lite（最省额度轻量任务）</option>
+            </select>
+          </div>
+          <div style="flex:2;min-width:260px">
+            <label for="rtExtraAllowedIds">额外允许的管理员 ID（微信数字 ID / 副管理 QQ，逗号分隔）</label>
+            <input type="text" id="rtExtraAllowedIds" placeholder="QQ 默认放行主人 ownerQQ；微信请填本人微信数字 ID（如 800000001）">
+          </div>
+        </div>
+        <div class="row" style="margin-top:8px;gap:14px;flex-wrap:wrap;align-items:flex-end">
+          <div style="flex:2;min-width:260px">
+            <label for="rtAckText">接单秒回提示语（支持 <code>{taskId}</code> 与 <code>{model}</code> 占位符）</label>
+            <input type="text" id="rtAckText" placeholder="⚡ 已接单 [{taskId}]（{model}），完成后自动直发回传~">
+          </div>
+          <div style="flex:0 0 auto;display:flex;gap:8px;align-items:center">
+            <button type="button" class="small" id="rtPrewarmBtn" title="提前在后台建立一个干净备用会话，使下一发 /agy 享受 0ms 建连直发">🔥 预热备用槽</button>
+          </div>
+        </div>
+        <div class="row u-row-wrap-mt" style="gap:16px">
+          <label style="display:inline-flex;align-items:center;gap:5px;width:auto;cursor:pointer"><input class="u-w-auto" type="checkbox" id="rtAllowWechat">同时允许微信 <code>#agy</code> 触发</label>
+          <label style="display:inline-flex;align-items:center;gap:5px;width:auto;cursor:pointer"><input class="u-w-auto" type="checkbox" id="rtStreamFirstBubble" checked>启用 <code>||</code> 首泡流式抢跑</label>
+          <label style="display:inline-flex;align-items:center;gap:5px;width:auto;cursor:pointer"><input class="u-w-auto" type="checkbox" id="rtBootPrewarm" checked>自动维护 Standby 预热会话池</label>
+          <span class="meta" id="rtSaveMsg" role="status"></span>
+        </div>
+        <div id="rtTaskList" class="meta" style="margin-top:10px;padding:8px 10px;border-radius:8px;background:rgba(127,127,127,.07)">当前处于物理关闭状态。</div>
+      </div>
+    </section>
+    <section id="section-join-requests" data-page="access" class="card span-all">
+      <div class="card-head-unified">
+        <div>
+          <h2>入群 / 邀群 / 好友申请监控与 0-Token 审批</h2>
+          <div class="meta">物理级硬开关（默认关闭）：关闭时不拦截 <code>request</code> 事件、不跑离线对账；开启后外部验证消息直落 <code>runtime.db</code> 绝不唤醒大模型（杜绝验证栏 Prompt 注入），支持防伪造关键词规则预审、<code>group_increase</code> 手机端已批自动收敛、主人私聊 0-Token 秒批（<code>#待审</code> / <code>#准 J1</code> / <code>#拒 J1 理由</code>）及主动群管指令（<code>#禁言</code> / <code>#解禁</code> / <code>#踢</code> / <code>#改名片</code>）。</div>
+        </div>
+        <div class="card-head-actions" style="display:flex;align-items:center;gap:8px;flex-wrap:wrap">
+          <span class="pill b" id="jrStatusBadge">物理已关闭</span>
+          <button type="button" class="small" id="jrSyncBtn" title="向 OneBot 单次拉取 get_group_system_msg 补齐断线期间的未处理加群与邀群请求">🔄 同步离线申请</button>
+          <button type="button" class="small" id="jrRefreshBtn">↻ 刷新队列</button>
+          <button type="button" class="small primary" id="jrSaveBtn">保存审批策略</button>
+        </div>
+      </div>
+      <div class="setting-list">
+        <label class="setting-row u-pointer">
+          <div class="setting-row-info">
+            <span class="setting-row-title">启用入群 / 邀群 / 好友申请监控与 0-Token 审批（物理总开关）</span>
+            <div class="setting-row-desc">切换即刻落盘热生效：开启后自动接管白名单群与好友的 OneBot <code>request</code> 事件，支持规则预审与主人私聊 <code>#待审</code> / <code>#准</code> / <code>#拒</code> 秒级拍板；主动群管（禁言/踢人/改名片）由下方「22 项动作权限」独立门控。</div>
+          </div>
+          <div class="setting-row-ctrl"><input type="checkbox" id="jrEnabled"></div>
+        </label>
+      </div>
+      <div id="jrConfigBody" style="margin-top:10px;transition:opacity .18s ease">
+        <div class="row" style="gap:14px;flex-wrap:wrap;align-items:flex-end">
+          <div style="flex:1;min-width:170px">
+            <label for="jrGroupMode">加群申请策略</label>
+            <select id="jrGroupMode">
+              <option value="manual">manual（人工审批 / 私聊秒批）</option>
+              <option value="keyword">keyword（命中暗号自动过，未中转人工）</option>
+              <option value="auto_all">auto_all（满足门槛自动同意）</option>
+              <option value="auto_reject">auto_reject（自动拒绝）</option>
+            </select>
+          </div>
+          <div style="flex:1;min-width:170px">
+            <label for="jrInviteMode">邀机器人进群策略</label>
+            <select id="jrInviteMode">
+              <option value="manual">manual（人工审批）</option>
+              <option value="auto_all">auto_all（自动同意）</option>
+              <option value="auto_reject">auto_reject（自动拒绝）</option>
+            </select>
+          </div>
+          <div style="flex:1;min-width:170px">
+            <label for="jrFriendMode">好友添加策略</label>
+            <select id="jrFriendMode">
+              <option value="manual">manual（人工审批）</option>
+              <option value="keyword">keyword（命中暗号自动过）</option>
+              <option value="auto_all">auto_all（自动同意）</option>
+              <option value="auto_reject">auto_reject（自动拒绝）</option>
+            </select>
+          </div>
+          <div style="flex:0 0 150px">
+            <label for="jrMinQqLevel">最低 QQ 等级门槛</label>
+            <input type="number" id="jrMinQqLevel" min="0" max="256" value="0" placeholder="0 为不限">
+          </div>
+        </div>
+        <div class="row" style="margin-top:8px;gap:14px;flex-wrap:wrap;align-items:flex-end">
+          <div style="flex:1;min-width:220px">
+            <label for="jrApproveKeywords">自动同意暗号关键词（逗号分隔，防伪造仅匹配 <code>答案：</code> 段）</label>
+            <input type="text" id="jrApproveKeywords" placeholder="例如：哈基米, B站粉丝">
+          </div>
+          <div style="flex:1;min-width:220px">
+            <label for="jrRejectKeywords">优先拒绝黑名单关键词（逗号分隔，全文扫描一票否决）</label>
+            <input type="text" id="jrRejectKeywords" placeholder="例如：兼职, 刷单, 引流">
+          </div>
+        </div>
+        <div class="row" style="margin-top:8px;gap:14px;flex-wrap:wrap;align-items:flex-end">
+          <div style="flex:1;min-width:220px">
+            <label for="jrDefaultRejectReason">默认拒绝理由（选填）</label>
+            <input type="text" id="jrDefaultRejectReason" placeholder="例如：未填写正确入群暗号">
+          </div>
+          <div style="flex:1;min-width:220px">
+            <label for="jrFriendRemarkTemplate">好友通过自动备注模板（选填，支持 <code>{nickname}</code> 与 <code>{qq}</code>）</label>
+            <input type="text" id="jrFriendRemarkTemplate" placeholder="例如：QQ好友-{nickname}">
+          </div>
+        </div>
+        <div class="row u-row-wrap-mt" style="gap:16px">
+          <label style="display:inline-flex;align-items:center;gap:5px;width:auto;cursor:pointer"><input class="u-w-auto" type="checkbox" id="jrNotifyOwner" checked>待审请求 0-Token 私聊推送主人通知卡片</label>
+          <label style="display:inline-flex;align-items:center;gap:5px;width:auto;cursor:pointer"><input class="u-w-auto" type="checkbox" id="jrSyncOnConnect" checked>OneBot 连入/重连时单次自动对账离线系统消息</label>
+          <span class="meta" id="jrSaveMsg" role="status"></span>
+        </div>
+        <div class="row" style="margin-top:12px;gap:10px;flex-wrap:wrap;align-items:center;justify-content:space-between">
+          <div class="row" style="gap:8px;flex-wrap:wrap;align-items:center">
+            <select id="jrFilterStatus" style="width:auto;min-width:130px" aria-label="申请状态筛选">
+              <option value="pending">待审批 (pending)</option>
+              <option value="">全部状态</option>
+              <option value="approved">已同意</option>
+              <option value="rejected">已拒绝</option>
+              <option value="expired">已失效</option>
+            </select>
+            <select id="jrFilterKind" style="width:auto;min-width:130px" aria-label="申请类型筛选">
+              <option value="">全部类型</option>
+              <option value="group_add">加群申请</option>
+              <option value="group_invite">邀群申请</option>
+              <option value="friend_add">好友申请</option>
+            </select>
+            <input type="text" id="jrFilterSearch" placeholder="搜索 QQ 号 / 群号 / 验证消息…" style="width:210px" aria-label="搜索申请记录">
+          </div>
+          <div class="row" style="gap:8px;flex-wrap:wrap;align-items:center">
+            <button type="button" class="small" id="jrBatchApproveBtn">✅ 批量同意待审</button>
+            <button type="button" class="small danger" id="jrBatchRejectBtn">❌ 批量拒绝待审</button>
+            <button type="button" class="small" id="jrClearHandledBtn" title="清理已同意/已拒绝/已失效的历史记录">🧹 清理已处理</button>
+          </div>
+        </div>
+        <div id="jrListContainer" class="meta" style="margin-top:10px;padding:8px 10px;border-radius:8px;background:rgba(127,127,127,.07);overflow-x:auto">当前处于物理关闭状态。</div>
+      </div>
+    </section>
 <section id="section-bot-permissions" data-page="access" class="card span-all">
       <div class="card-head-unified">
         <div>
-          <h2>动作权限与防刷屏</h2>
-          <div class="meta">发言模式决定 AI 看不看得到工具（省 Token）；这里管防刷屏上限、网关实时热拦截与单群独立覆写（保存即时生效，无需重启）。</div>
+          <h2>22 项细粒度动作权限表与防刷屏</h2>
+          <div class="meta">不可变深冻结权限表（22 项细粒度动作，其中踢人、禁言、改名片、入群/好友审批、@全体 6 项高危动作默认全局锁死）；支持单群独立覆写，保存即时热生效。</div>
         </div>
         <div class="card-head-actions">
           <button type="button" class="small primary" id="permSaveBtn">保存权限矩阵</button>
@@ -3913,12 +4196,15 @@
       </div>
       <div id="permMatrixTable" style="margin-top:10px;overflow-x:auto"><div class="skeleton-list" aria-hidden="true"><div class="skeleton-line is-tall is-full"></div><div class="skeleton-line is-mid"></div></div></div>
       <div class="row u-row-wrap-mt">
-        <input type="text" id="permGroupOverrideId" placeholder="可选：输入群号做单群独立覆写，如 1018120664" style="max-width:260px">
+        <input type="text" id="permGroupOverrideId" placeholder="可选：输入群号做单群独立覆写（如 100001）" style="max-width:250px">
         <label style="display:inline-flex;align-items:center;gap:4px;width:auto"><input class="u-w-auto" type="checkbox" id="permGroupSendImage" checked>允许发图</label>
         <label style="display:inline-flex;align-items:center;gap:4px;width:auto"><input class="u-w-auto" type="checkbox" id="permGroupSendPoke" checked>允许拍一拍</label>
         <label style="display:inline-flex;align-items:center;gap:4px;width:auto"><input class="u-w-auto" type="checkbox" id="permGroupAtAll">允许 @全体</label>
+        <label style="display:inline-flex;align-items:center;gap:4px;width:auto"><input class="u-w-auto" type="checkbox" id="permGroupMuteMember">允许禁言</label>
+        <label style="display:inline-flex;align-items:center;gap:4px;width:auto"><input class="u-w-auto" type="checkbox" id="permGroupKickMember">允许踢人</label>
         <span class="meta" id="permSaveMsg" role="status"></span>
       </div>
+      <div id="permGroupOverridesList" class="meta" style="margin-top:8px"></div>
     </section>
 <section id="section-silent" data-page="overview" class="card span-all">
       <div class="wake-monitor-head" style="margin:0;align-items:center">
@@ -4208,8 +4494,9 @@
       </details>
     </section>
 <section id="section-maintenance" data-page="operations" class="card">
-      <h2>桥接控制</h2>
-      <div class="row">
+      <h2>桥接与升级控制</h2>
+      <div class="row" style="gap:8px;flex-wrap:wrap">
+        <button type="button" class="primary" data-trigger-click="openUpdaterBtn">🚀 插件版本与升级控制</button>
         <button id="restartBtn" class="danger">重启桥接</button>
         <span class="meta" id="restartMsg"></span>
       </div>
@@ -4217,7 +4504,7 @@
         <button id="clearWsBtn" class="danger">清空 QQ 聊天工作区</button>
         <span class="meta" id="clearWsMsg"></span>
       </div>
-      <div class="meta">由守护窗口启动时，重启后 5 秒自动恢复；清空工作区会归档全部 QQ 会话并清空活动日志。</div>
+      <div class="meta">在线升级控制支持一键热更新与单独开启 Beta 尝鲜版开关；重启后由守护器自动恢复，清空工作区会归档全部 QQ 会话并清空活动日志。</div>
     </section>
     <section id="section-extensions" data-page="operations" class="card span-all">
       <div class="row" style="justify-content:space-between;align-items:center">
@@ -4294,6 +4581,19 @@
           <div class="tool-log-table" id="usageSavingsEstimate"><span class="meta">加载中…</span></div>
         </div>
       </details>
+      <div class="row" style="justify-content:space-between;align-items:center;flex-wrap:wrap;gap:8px;margin-top:14px">
+        <h3 class="usage-h3" style="margin:0">📅 按日 / 按群 Token 消耗账单（runtime.db WAL）</h3>
+        <div class="row" style="gap:8px;align-items:center;flex-wrap:wrap">
+          <span class="meta" id="usageDailySummaryStrip">读取中…</span>
+          <select id="usageDailyDaysSelect" style="width:120px" aria-label="账单统计天数">
+            <option value="7">最近 7 天</option>
+            <option value="14" selected>最近 14 天</option>
+            <option value="30">最近 30 天</option>
+            <option value="90">最近 90 天</option>
+          </select>
+        </div>
+      </div>
+      <div class="tool-log-table" id="usageDailyBillBox" style="margin-top:6px">加载按日账单中…</div>
       <h3 class="usage-h3">按会话（群 / 私聊）</h3>
       <div class="tool-log-table" id="usageConversations">加载中…</div>
       <h3 class="usage-h3">逐轮花费 <span class="meta" id="usageTurnScope">—</span></h3>
@@ -4312,7 +4612,7 @@
     </section>
       </div>
       <div class="overview-footnote" data-page="overview"><span id="accessSummary">正在读取访问范围…</span><button class="text-button" data-view="sessions">管理访问范围 →</button></div>
-      <footer class="page-footer"><span>AGY哈基米控制台 <b id="footerVerBadge">v3.2</b> · 作者：Bilibili 陆嘉静 · <button type="button" class="text-button" id="footerFeedbackBtn" style="padding:0;font-size:inherit">交流反馈 QQ 群：1139415109</button></span><span id="lastUpdated">等待首次同步</span></footer>
+      <footer class="page-footer"><span>AGY哈基米控制台 <b id="footerVerBadge">v3.4</b> · 作者：Bilibili 陆嘉静 · <button type="button" class="text-button" id="footerFeedbackBtn" style="padding:0;font-size:inherit">交流反馈 QQ 群：1139415109</button></span><span id="lastUpdated">等待首次同步</span></footer>
     </main>
   </div>
       <div id="lgTunerPop" class="lg-tuner-pop" hidden>
@@ -4336,25 +4636,47 @@
       </div>
       <div class="modal-overlay" id="updateModalOverlay">
       <div class="modal" role="dialog" aria-modal="true" aria-labelledby="updateModalTitle" tabindex="-1">
-        <h3 id="updateModalTitle">🚀 插件版本与 GitHub 在线热更新</h3>
+        <h3 id="updateModalTitle">🚀 插件版本与在线升级控制</h3>
         <div class="meta u-mb-8">一键从上游开源仓库拉取最新功能与修复补丁，自动刷新客户端 MCP 并平滑热重启桥接；<b>白名单、Token、角色卡与猫猫记忆保存在独立数据目录，100% 不会丢失。</b></div>
         <div class="update-info-grid">
           <div class="update-info-box">
             <h4>当前本机已装版本</h4>
-            <div class="ver-main" id="updLocalVer">读取中…</div>
+            <div class="ver-main"><span id="updLocalVer">读取中…</span><span id="updLocalChannelBadge" class="upd-beta-pill" hidden>Beta</span></div>
             <div class="meta" id="updLocalMeta">—</div>
           </div>
           <div class="update-info-box">
-            <h4>GitHub 远端最新版本</h4>
+            <h4 id="updRemoteBoxTitle">GitHub 远端最新版本</h4>
             <div class="ver-main" id="updRemoteVer">未检查</div>
             <div class="meta" id="updRemoteMeta">点击「检查更新」获取最新提交</div>
           </div>
         </div>
         <div class="meta u-mb-8" id="updDataDirHint"></div>
-        <label class="meta" style="display:flex;align-items:center;gap:6px;margin-bottom:10px;cursor:pointer;user-select:none">
-          <input class="u-w-auto" type="checkbox" id="updNotifyOwnerChk">
-          <span>📩 有新版本发布时，顺便发一条 QQ 私聊提醒主人（默认关闭，每个版本仅提醒一次）</span>
-        </label>
+        <div class="setting-list" style="margin:0 0 12px">
+          <label class="setting-row u-pointer" for="updBetaEnabledChk">
+            <div class="setting-row-info">
+              <span class="setting-row-title">🧪 接收 Beta 尝鲜版更新 <span class="upd-beta-pill" id="updBetaActiveBadge" hidden>已开启</span></span>
+              <div class="setting-row-desc" id="updChannelBranchHint">默认关闭（跟随稳定正式版 <code>main</code>）；单独打开后将检查并升级 Beta 分支的抢先测试更新，关闭开关即可随时切回正式版。</div>
+            </div>
+            <div class="setting-row-ctrl">
+              <input type="checkbox" role="switch" id="updBetaEnabledChk" aria-label="接收 Beta 尝鲜版更新">
+            </div>
+          </label>
+          <div class="upd-beta-branch-row" id="updBetaBranchRow" hidden>
+            <span>跟踪 Beta 分支：</span>
+            <input type="text" id="updBetaBranchInput" value="beta" placeholder="beta" aria-label="Beta 分支名称">
+            <button type="button" class="small" id="updSaveBetaBranchBtn">保存分支</button>
+            <span class="meta u-m-0">默认 <code>beta</code>，通常无需修改</span>
+          </div>
+          <label class="setting-row u-pointer" for="updNotifyOwnerChk">
+            <div class="setting-row-info">
+              <span class="setting-row-title">📩 新版本 QQ 私聊提醒主人</span>
+              <div class="setting-row-desc">有新版本发布时顺便发一条 QQ 私聊提醒主人（默认关闭，每个版本仅提醒一次）。</div>
+            </div>
+            <div class="setting-row-ctrl">
+              <input type="checkbox" role="switch" id="updNotifyOwnerChk" aria-label="新版本 QQ 私聊提醒主人">
+            </div>
+          </label>
+        </div>
         <div id="updProgressWrap" class="lg-upd-progress" hidden>
           <div class="lg-upd-head">
             <span id="updProgressStage" class="lg-upd-stage">准备更新…</span>

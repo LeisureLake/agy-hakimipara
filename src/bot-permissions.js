@@ -23,6 +23,27 @@ export const PERMISSION_ACTIONS = Object.freeze([
   'deleteMsg',
   'sendForward',
   'webSearch',
+  'sendVoice',
+  'shareMusic',
+  'collectSticker',
+  'fetchExternalMedia',
+  'readBilibili',
+  'trpgRoll',
+  'manageReminders',
+  'kickMember',
+  'muteMember',
+  'setGroupCard',
+  'approveGroupJoin',
+  'approveFriendAdd',
+]);
+
+export const HIGH_RISK_PERMISSION_ACTIONS = Object.freeze([
+  'atAll',
+  'kickMember',
+  'muteMember',
+  'setGroupCard',
+  'approveGroupJoin',
+  'approveFriendAdd',
 ]);
 
 export const PERMISSION_ACTION_LABELS = Object.freeze({
@@ -36,9 +57,38 @@ export const PERMISSION_ACTION_LABELS = Object.freeze({
   deleteMsg: '撤回自发消息',
   sendForward: '打包合并转发',
   webSearch: '只读联网搜索',
+  sendVoice: '发送 TTS / 语音条',
+  shareMusic: '点歌 / 分享音乐卡片',
+  collectSticker: '偷图收藏群表情',
+  fetchExternalMedia: '抓取群外链媒体（防 SSRF）',
+  readBilibili: '解析 B 站视频 / 分镜',
+  trpgRoll: 'TRPG 跑团投骰',
+  manageReminders: '创建 / 管理持久化提醒',
+  kickMember: '踢出群成员（高危禁闭）',
+  muteMember: '禁言群成员（高危管理）',
+  setGroupCard: '修改群名片 / 头衔（高危管理）',
+  approveGroupJoin: '自动审批入群请求（高危管理）',
+  approveFriendAdd: '自动审批好友申请（高危管理）',
 });
 
-export const DEFAULT_BOT_PERMISSIONS = Object.freeze({
+function deepFreeze(obj) {
+  if (!obj || typeof obj !== 'object' || Object.isFrozen(obj)) return obj;
+  for (const val of Object.values(obj)) {
+    if (val && typeof val === 'object') deepFreeze(val);
+  }
+  return Object.freeze(obj);
+}
+
+const DEFAULT_HIGH_RISK_FALSE = Object.freeze({
+  atAll: false,
+  kickMember: false,
+  muteMember: false,
+  setGroupCard: false,
+  approveGroupJoin: false,
+  approveFriendAdd: false,
+});
+
+export const DEFAULT_BOT_PERMISSIONS = deepFreeze({
   global: {
     sendText: true,
     atMention: true,
@@ -50,11 +100,23 @@ export const DEFAULT_BOT_PERMISSIONS = Object.freeze({
     deleteMsg: true,
     sendForward: true,
     webSearch: true,
+    sendVoice: true,
+    shareMusic: true,
+    collectSticker: true,
+    fetchExternalMedia: true,
+    readBilibili: true,
+    trpgRoll: true,
+    manageReminders: true,
+    kickMember: false,
+    muteMember: false,
+    setGroupCard: false,
+    approveGroupJoin: false,
+    approveFriendAdd: false,
   },
   roles: {
-    owner: { atAll: false },
-    member: { atAll: false },
-    autonomous: { atAll: false },
+    owner: { ...DEFAULT_HIGH_RISK_FALSE },
+    member: { ...DEFAULT_HIGH_RISK_FALSE },
+    autonomous: { ...DEFAULT_HIGH_RISK_FALSE },
   },
   groups: {}, // groupId -> { ...actionBools }
   limits: {
@@ -100,7 +162,7 @@ export function normalizeBotPermissions(raw = {}) {
     if (Object.keys(picked).length > 0) groups[cleanGid] = picked;
   }
   const rawLim = src.limits && typeof src.limits === 'object' ? src.limits : {};
-  return {
+  return deepFreeze({
     global: globalMap,
     roles,
     groups,
@@ -109,7 +171,7 @@ export function normalizeBotPermissions(raw = {}) {
       maxAtsPerMessage: clamp(rawLim.maxAtsPerMessage, DEFAULT_BOT_PERMISSIONS.limits.maxAtsPerMessage, 0, 20),
       pokeCooldownSec: clamp(rawLim.pokeCooldownSec, DEFAULT_BOT_PERMISSIONS.limits.pokeCooldownSec, 0, 3600),
     },
-  };
+  });
 }
 
 export function createBotPermissionsManager({ stateDir = '', atomicWriteJson = null } = {}) {
@@ -143,7 +205,7 @@ export function createBotPermissionsManager({ stateDir = '', atomicWriteJson = n
   load();
 
   function getConfig() {
-    return JSON.parse(JSON.stringify(config));
+    return deepFreeze(JSON.parse(JSON.stringify(config)));
   }
 
   function updateConfig(patch = {}) {

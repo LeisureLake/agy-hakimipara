@@ -720,7 +720,6 @@ async function sendSingleProxiedHttpRequest(targetUrl, init, proxyUrl) {
           host: targetUrl.host,
           ...reqHeaders,
         },
-        agent: false,
         createConnection: () => tlsSocket,
       }, (res) => {
         if (settled) {

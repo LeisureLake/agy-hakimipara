@@ -388,7 +388,29 @@ function attachSafeResponseHandler({
 }
 
 /**
- * 用**一个**已校验的地址发起一次尝试，保留原始 Host/SNI（禁止重新解析 DNS）。
+ * 创建固定单公网 IP 的底层 `dns.lookup` 回调：
+ * 确保 Node `net.Socket` / `https.request` 绝不触发二次系统 DNS 解析（彻底免疫 DNS Rebinding TOCTOU）。
+ */
+export function createPinnedLookup(pinnedIp) {
+  const cleanIp = String(pinnedIp || '').replace(/^\[|\]$/g, '').trim();
+  const family = net.isIP(cleanIp);
+  if (!family || isPrivateIp(cleanIp)) {
+    throw new Error(`非法或内网固定 IP，拒绝建连：${cleanIp || '<empty>'}`);
+  }
+  return (_hostname, options, callback) => {
+    const cb = typeof options === 'function' ? options : callback;
+    const opts = (options && typeof options === 'object') ? options : {};
+    if (opts.all) {
+      cb(null, [{ address: cleanIp, family }]);
+    } else {
+      cb(null, cleanIp, family);
+    }
+  };
+}
+
+/**
+ * 用**一个**已校验的地址发起一次尝试，保留原始 Host/SNI（禁止重新解析 DNS），
+ * 并在 Socket 建连瞬间二次校验对端 `remoteAddress`，构成「预解析校验 + Lookup 固定 + Socket 对端核验」三重防 SSRF 锁。
  * 返回 `{ok:true,result}` 或 `{ok:false,error,retryable}`；retryable 只标记网络层失败
  * （连接失败/超时/正文中断），大小与图片签名等策略性拒绝不重试。
  */
@@ -415,10 +437,17 @@ function attemptOnce(url, address, limit, binary, headerBudgetMs, totalBudgetMs 
       resolve(outcome);
     };
     const fail = (error, retryable) => settle({ ok: false, error, retryable: retryable === true });
-    const done = (result) => settle({ ok: true, result });
+    const done = (result) => settle({ ok: true, result: { ...result, pinnedIp: address } });
     armTimer(headerBudgetMs);
     const mod = url.protocol === 'https:' ? https : http;
     const hostname = url.hostname.replace(/^\[|\]$/g, '');
+    let pinnedLookup;
+    try {
+      pinnedLookup = createPinnedLookup(address);
+    } catch (pinErr) {
+      fail(pinErr, false);
+      return;
+    }
     const onResponse = attachSafeResponseHandler({
       limit,
       binary,
@@ -438,10 +467,26 @@ function attemptOnce(url, address, limit, binary, headerBudgetMs, totalBudgetMs 
         path: url.pathname + url.search,
         method: 'GET',
         headers: buildSafeRequestHeaders(url, binary),
+        lookup: pinnedLookup,
+        agent: false,
         servername: url.protocol === 'https:' && !net.isIP(hostname) ? hostname : undefined,
         rejectUnauthorized: url.protocol === 'https:',
         timeout: headerBudgetMs,
       }, onResponse);
+      req.on('socket', (sock) => {
+        const verifyPeer = () => {
+          const peer = String(sock?.remoteAddress || '').trim();
+          if (peer && isPrivateIp(peer)) {
+            const ssrfErr = new Error(`SSRF Socket 对端地址拦截：检测到非公网连接目标 ${peer}`);
+            fail(ssrfErr, false);
+            try { sock.destroy(ssrfErr); } catch {}
+            try { req?.destroy(ssrfErr); } catch {}
+          }
+        };
+        if (sock.remoteAddress) verifyPeer();
+        sock.once('connect', verifyPeer);
+        sock.once('secureConnect', verifyPeer);
+      });
       req.on('timeout', () => {
         const error = new Error(`请求超时：${url.hostname}`);
         fail(error, true);
@@ -543,7 +588,6 @@ async function attemptViaSystemProxy(url, proxyUrl, limit, binary, headerBudgetM
           path: url.pathname + url.search,
           method: 'GET',
           headers,
-          agent: false,
           createConnection: () => tlsSocket,
         }, onResponse);
       } else {
@@ -633,6 +677,7 @@ export async function safeFetch(urlString, maxChars = 50000, opts = {}) {
     return {
       url: url.toString(),
       statusCode: result.statusCode,
+      pinnedIp: result.pinnedIp || addresses[0] || '',
       truncated: result.truncated,
       body,
     };
@@ -669,7 +714,7 @@ export async function safeFetchBuffer(urlString, maxBytes = 8 * 1024 * 1024, opt
     if (opts.requireImage !== false && !looksLikeImageBuffer(result.buffer)) {
       throw new Error(`抓取内容不是有效图片（PNG/JPEG/GIF/WebP）`);
     }
-    return { url: url.toString(), statusCode: result.statusCode, buffer: result.buffer };
+    return { url: url.toString(), statusCode: result.statusCode, pinnedIp: result.pinnedIp || addresses[0] || '', buffer: result.buffer };
   }
   throw new Error('重定向次数过多，已停止');
 }

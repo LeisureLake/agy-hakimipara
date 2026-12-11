@@ -4,6 +4,7 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { test } from 'node:test';
+import { readBridgeSourceTree } from './helpers/read-bridge-source.mjs';
 import {
   isAllowedBrowserBinaryPath,
   isAllowedDouyinPageUrl,
@@ -411,7 +412,7 @@ test('douyin audio listening, window bounds & controlled social outbound guardra
 });
 
 test('bridge & mcp-onebot-safe Douyin wiring completeness', () => {
-  const bridgeSrc = fs.readFileSync(path.join(process.cwd(), 'src', 'bridge.js'), 'utf8');
+  const bridgeSrc = readBridgeSourceTree(process.cwd());
   const mcpSrc = fs.readFileSync(path.join(process.cwd(), 'src', 'mcp-onebot-safe.js'), 'utf8');
   const exampleCfg = JSON.parse(fs.readFileSync(path.join(process.cwd(), 'config.example.json'), 'utf8'));
   assert.match(bridgeSrc, /\/api\/douyin\/agent\//);

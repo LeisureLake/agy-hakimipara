@@ -1,11 +1,18 @@
 /**
- * 用量分析（Token / Prompt Audit）与系统版本热更新 HTTP 路由模块 (src/routes/usage-and-system.js)
+ * 用量分析（Token / Prompt Audit）、环境体检 Doctor 与系统版本热更新 HTTP 路由模块 (src/routes/usage-and-system.js)
  */
 import fs from 'node:fs';
 import path from 'node:path';
 import { pathToFileURL } from 'node:url';
 import { estimatePreToggleSavings } from '../prompt-audit.js';
 import { ensureRuntimeInitialized, resolveNodeRuntimeExecutable } from '../runtime-paths.js';
+import { runSystemDoctor } from '../doctor.js';
+import { probeClientLsSpeedupHealth } from '../client-ls-runner.js';
+import {
+  isSafeGitBranchName,
+  normalizeUpdaterConfig,
+  resolveUpdaterTarget,
+} from '../self-updater.js';
 
 const PROCESS_BOOT_ID = `${process.pid}-${Date.now().toString(36)}`;
 
@@ -63,11 +70,16 @@ export function createUsageAndSystemRoutes(ctx) {
     readConfigObject,
     atomicWriteJson,
     tokenLedger,
+    runtimeDb = null,
+    sqliteMemory = null,
+    elasticRollover = null,
+    isOnebotConnected = null,
     promptAudit,
     runtimeMetrics,
     silenceJudge,
     getDefaultModel,
     priceTable,
+    getConsoleAssetVer = null,
     getLocalVersionInfo,
     getInstalledPluginDir,
     checkPluginUpdate,
@@ -153,6 +165,15 @@ export function createUsageAndSystemRoutes(ctx) {
         sendJson(detail);
         return true;
       }
+      if (req.method === 'GET' && url.pathname === '/api/tokens/daily-bill') {
+        const days = Math.min(365, Math.max(1, Number(url.searchParams.get('days')) || 14));
+        const key = String(url.searchParams.get('key') ?? '').trim();
+        const bill = runtimeDb && typeof runtimeDb.queryDailyBill === 'function'
+          ? runtimeDb.queryDailyBill({ days, sessionKey: key })
+          : { minDay: '', days: [], bySession: [], totals: { turns: 0, inputTokens: 0, cacheReadTokens: 0, outputTokens: 0, cacheHitRatePct: 0, estimatedCost: 0 } };
+        sendJson({ ok: true, symbol: priceTable?.symbol || '¥', ...bill });
+        return true;
+      }
       if (req.method === 'GET' && url.pathname === '/api/tokens/recent') {
         const limit = Math.min(500, Math.max(1, Number(url.searchParams.get('limit')) || 50));
         sendJson({ ok: true, symbol: priceTable.symbol, entries: tokenLedger.recent(limit) });
@@ -160,6 +181,7 @@ export function createUsageAndSystemRoutes(ctx) {
       }
       if (req.method === 'POST' && url.pathname === '/api/tokens/reset') {
         tokenLedger.reset();
+        try { runtimeDb?.resetTokenRollups?.(); } catch {}
         log('控制台：token 用量账本已重置');
         sendJson({ ok: true });
         return true;
@@ -173,45 +195,192 @@ export function createUsageAndSystemRoutes(ctx) {
         sendJson({ ok: false, error: '该接口仅控制台管理员可用' }, 403);
         return true;
       }
+      if (req.method === 'GET' && url.pathname === '/api/system/doctor') {
+        const report = await runSystemDoctor({
+          rootDir: ROOT,
+          cfg,
+          sqliteMemory,
+          runtimeDb,
+          onebotConnected: typeof isOnebotConnected === 'function' ? Boolean(isOnebotConnected()) : null,
+        });
+        sendJson(report);
+        return true;
+      }
+      if (req.method === 'GET' && url.pathname === '/api/system/runtime-queue') {
+        sendJson({
+          ok: true,
+          runtimeQueue: runtimeDb?.getQueueStats?.() || null,
+          elasticRollover: elasticRollover?.getPoolStats?.() || null,
+          memoryDlq: sqliteMemory?.getDlqStats?.() || null,
+        });
+        return true;
+      }
+      const buildFastPathSummary = () => {
+        const fp = cfg?.socialV2?.fastPath && typeof cfg.socialV2.fastPath === 'object' ? cfg.socialV2.fastPath : {};
+        return {
+          enabled: fp.enabled !== false,
+          clientLsSlimMcp: fp.clientLsSlimMcp !== false,
+          streamFirstBubble: fp.streamFirstBubble !== false,
+          streamSentenceSplit: fp.streamSentenceSplit !== false,
+          compactGroupLifePrompt: fp.compactGroupLifePrompt !== false,
+          promptDiet: fp.promptDiet !== false,
+          debouncePrewarm: fp.debouncePrewarm !== false,
+          punctFastDebounce: fp.punctFastDebounce !== false,
+          lazyToolGuides: fp.lazyToolGuides !== false,
+          asyncVisionBackfill: fp.asyncVisionBackfill !== false,
+          scopedReadOnlyMcp: fp.scopedReadOnlyMcp ?? 'auto',
+        };
+      };
+      if (req.method === 'GET' && url.pathname === '/api/system/client-ls-speedup') {
+        sendJson({
+          ok: true,
+          backendMode: String(cfg?.agy?.mode || 'auto'),
+          fastPath: buildFastPathSummary(),
+          metrics: runtimeMetrics?.getSnapshot?.()?.clientLsSpeedup || null,
+        });
+        return true;
+      }
+      if (req.method === 'POST' && url.pathname === '/api/system/client-ls-speedup/bench') {
+        try {
+          let body = {};
+          try {
+            body = (await readBody()) || {};
+          } catch {
+            body = {};
+          }
+          const probe = await probeClientLsSpeedupHealth({
+            refreshMcp: body?.refreshMcp === true,
+            log,
+          });
+          sendJson({
+            ok: true,
+            backendMode: String(cfg?.agy?.mode || 'auto'),
+            fastPath: buildFastPathSummary(),
+            probe,
+            metrics: runtimeMetrics?.getSnapshot?.()?.clientLsSpeedup || null,
+          });
+        } catch (err) {
+          sendJson({ ok: false, error: err?.message ?? String(err) }, 500, { safeError: true });
+        }
+        return true;
+      }
       if (req.method === 'GET' && url.pathname === '/api/system/version') {
         sendJson({
           ok: true,
           bootId: PROCESS_BOOT_ID,
           uiAssetVer: typeof getConsoleAssetVer === 'function' ? getConsoleAssetVer() : '',
           local: getLocalVersionInfo(CODE_ROOT),
+          updaterConfig: normalizeUpdaterConfig(cfg?.updater),
           installedDir: getInstalledPluginDir(),
         });
         return true;
       }
       if (req.method === 'GET' && url.pathname === '/api/system/update-check') {
         try {
+          const qBeta = String(url.searchParams.get('beta') ?? '').trim().toLowerCase();
+          let qChannel = String(url.searchParams.get('channel') ?? '').trim().toLowerCase();
+          if (!qChannel && qBeta) {
+            if (qBeta === '1' || qBeta === 'true') qChannel = 'beta';
+            else if (qBeta === '0' || qBeta === 'false') qChannel = 'stable';
+            else {
+              sendJson({ ok: false, error: '无效的 beta 参数，仅支持 0/1 或 true/false' }, 400, { safeError: true });
+              return true;
+            }
+          }
+          const qBranch = String(url.searchParams.get('branch') ?? '').trim();
+          if (qChannel && qChannel !== 'stable' && qChannel !== 'beta') {
+            sendJson({ ok: false, error: '无效的更新通道，仅支持 stable 或 beta' }, 400, { safeError: true });
+            return true;
+          }
+          if (qBranch && !isSafeGitBranchName(qBranch)) {
+            sendJson({ ok: false, error: `非法的分支名称：${qBranch}` }, 400, { safeError: true });
+            return true;
+          }
+          const updCfg = normalizeUpdaterConfig(cfg?.updater);
+          const target = resolveUpdaterTarget(updCfg, {
+            channel: qChannel,
+            branch: qBranch,
+          });
           const targetRoot = fs.existsSync(getInstalledPluginDir()) ? getInstalledPluginDir() : CODE_ROOT;
           const checkRes = await checkPluginUpdate({
             codeRoot: targetRoot,
-            repo: String(cfg?.updater?.repo || ''),
-            branch: String(cfg?.updater?.branch || 'main'),
+            repo: target.repo,
+            branch: target.branch,
+            channel: target.channel,
+            betaBranch: updCfg.betaBranch,
           });
           sendJson({
             ...checkRes,
-            notifyOwnerQQ: cfg?.updater?.notifyOwnerQQ === true,
+            betaEnabled: checkRes.channel === 'beta',
+            notifyOwnerQQ: updCfg.notifyOwnerQQ,
+            updaterConfig: updCfg,
           });
         } catch (err) {
           sendJson({ ok: false, error: err?.message ?? String(err) }, 502, { safeError: true });
         }
         return true;
       }
-      if (req.method === 'POST' && url.pathname === '/api/system/update-notify-config') {
+      if (req.method === 'POST' && (url.pathname === '/api/system/update-notify-config' || url.pathname === '/api/system/update-channel')) {
         try {
-          const body = await readBody();
-          const notifyOwnerQQ = body?.notifyOwnerQQ === true;
+          const body = (await readBody()) || {};
+          const prevUpd = normalizeUpdaterConfig(cfg?.updater);
+          const nextPatch = { ...prevUpd };
+          if (body.notifyOwnerQQ !== undefined) {
+            nextPatch.notifyOwnerQQ = body.notifyOwnerQQ === true;
+          }
+          if (body.betaEnabled !== undefined) {
+            if (typeof body.betaEnabled !== 'boolean') {
+              sendJson({ ok: false, error: 'betaEnabled 必须为布尔值' }, 400, { safeError: true });
+              return true;
+            }
+            nextPatch.betaEnabled = body.betaEnabled;
+            nextPatch.channel = body.betaEnabled ? 'beta' : 'stable';
+          } else if (body.channel !== undefined) {
+            const rawCh = String(body.channel ?? '').trim().toLowerCase();
+            if (rawCh !== 'stable' && rawCh !== 'beta') {
+              sendJson({ ok: false, error: '无效的更新通道，仅支持 stable 或 beta' }, 400, { safeError: true });
+              return true;
+            }
+            nextPatch.betaEnabled = rawCh === 'beta';
+            nextPatch.channel = rawCh;
+          }
+          if (body.branch !== undefined) {
+            const rawBr = String(body.branch ?? '').trim();
+            if (rawBr && !isSafeGitBranchName(rawBr)) {
+              sendJson({ ok: false, error: `非法的正式版分支名称：${rawBr}` }, 400, { safeError: true });
+              return true;
+            }
+            nextPatch.branch = rawBr || 'main';
+          }
+          if (body.betaBranch !== undefined) {
+            const rawBetaBr = String(body.betaBranch ?? '').trim();
+            if (rawBetaBr && !isSafeGitBranchName(rawBetaBr)) {
+              sendJson({ ok: false, error: `非法的 Beta 分支名称：${rawBetaBr}` }, 400, { safeError: true });
+              return true;
+            }
+            nextPatch.betaBranch = rawBetaBr || 'beta';
+          }
+          const normalized = normalizeUpdaterConfig(nextPatch);
           const configFile = path.join(ROOT, 'config.json');
           const file = readConfigObject(configFile);
-          file.updater = { ...(file.updater && typeof file.updater === 'object' ? file.updater : {}), notifyOwnerQQ };
+          file.updater = {
+            ...(file.updater && typeof file.updater === 'object' && !Array.isArray(file.updater) ? file.updater : {}),
+            ...normalized,
+          };
           atomicWriteJson(configFile, file);
-          if (!cfg.updater || typeof cfg.updater !== 'object') cfg.updater = {};
-          cfg.updater.notifyOwnerQQ = notifyOwnerQQ;
-          log(`控制台：已${notifyOwnerQQ ? '开启' : '关闭'}新版本 QQ 私聊主动提醒`);
-          sendJson({ ok: true, notifyOwnerQQ });
+          cfg.updater = { ...normalized };
+          if (body.betaEnabled !== undefined || body.channel !== undefined || body.betaBranch !== undefined) {
+            log(`控制台：Beta 尝鲜版更新开关已${normalized.betaEnabled ? `开启 (${normalized.betaBranch})` : `关闭 (跟随正式版 ${normalized.branch})`}`);
+          }
+          if (body.notifyOwnerQQ !== undefined) {
+            log(`控制台：已${normalized.notifyOwnerQQ ? '开启' : '关闭'}新版本 QQ 私聊主动提醒`);
+          }
+          sendJson({
+            ok: true,
+            betaEnabled: normalized.betaEnabled,
+            notifyOwnerQQ: normalized.notifyOwnerQQ,
+            updaterConfig: normalized,
+          });
         } catch (err) {
           sendJson({ ok: false, error: err?.message ?? String(err) }, 500, { safeError: true });
         }
@@ -271,15 +440,50 @@ export function createUsageAndSystemRoutes(ctx) {
           error: '',
         });
         try {
-          const body = await readBody();
+          const body = (await readBody()) || {};
+          const reqCh = typeof body?.betaEnabled === 'boolean'
+            ? (body.betaEnabled ? 'beta' : 'stable')
+            : String(body?.channel ?? '').trim().toLowerCase();
+          if (reqCh && reqCh !== 'stable' && reqCh !== 'beta') {
+            sendJson({ ok: false, error: '无效的更新通道，仅支持 stable 或 beta' }, 400, { safeError: true });
+            return true;
+          }
+          const reqBr = String(body?.branch ?? '').trim();
+          if (reqBr && !isSafeGitBranchName(reqBr)) {
+            sendJson({ ok: false, error: `非法的分支名称：${reqBr}` }, 400, { safeError: true });
+            return true;
+          }
+          const updCfg = normalizeUpdaterConfig(cfg?.updater);
+          const target = resolveUpdaterTarget(updCfg, {
+            channel: reqCh,
+            branch: reqBr,
+            repo: body?.repo,
+          });
+          if ((reqCh === 'stable' || reqCh === 'beta') && body?.persistChannel !== false && ROOT && typeof readConfigObject === 'function' && typeof atomicWriteJson === 'function') {
+            try {
+              const configFile = path.join(ROOT, 'config.json');
+              const file = readConfigObject(configFile);
+              const nextUpd = normalizeUpdaterConfig({
+                ...(file.updater && typeof file.updater === 'object' ? file.updater : updCfg),
+                betaEnabled: reqCh === 'beta',
+                channel: reqCh,
+                ...(reqCh === 'beta' && reqBr ? { betaBranch: reqBr } : {}),
+              });
+              file.updater = { ...(file.updater && typeof file.updater === 'object' ? file.updater : {}), ...nextUpd };
+              atomicWriteJson(configFile, file);
+              cfg.updater = { ...nextUpd };
+            } catch {}
+          }
           const targetPluginDir = getInstalledPluginDir();
-          log('[updater] 管理员触发在线更新...');
+          log(`[updater] 管理员触发在线更新（通道: ${target.channel} · 分支: ${target.branch}）...`);
           backupUserDataBeforeUpdate(ROOT, log);
           const res = await performOnlineUpdate({
             codeRoot: CODE_ROOT,
             targetPluginDir,
-            repo: String(body?.repo || cfg?.updater?.repo || ''),
-            branch: String(body?.branch || cfg?.updater?.branch || 'main'),
+            repo: target.repo,
+            branch: target.branch,
+            channel: target.channel,
+            betaBranch: updCfg.betaBranch,
             onProgress: (ev) => {
               if (!ev) return;
               const stage = String(ev.stage || 'sync');

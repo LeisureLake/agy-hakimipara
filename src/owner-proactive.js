@@ -362,6 +362,7 @@ export function validateOwnerScheduleCoverage(slots = []) {
 
 /** 构建主动搭话“找契机”隐形指令 Prompt */
 export function buildOwnerProactivePrompt({
+  sessionKey = '',
   nowTs = Date.now(),
   slotName = '',
   tierLabel = '',
@@ -371,13 +372,15 @@ export function buildOwnerProactivePrompt({
   lastAiAt = 0,
   recentMessages = [],
 }) {
+  const cleanKey = String(sessionKey || '').trim();
+  const keyHeaderLine = cleanKey ? `目标会话 key：${cleanKey}\n` : '';
   const periodDesc = isTempActive
     ? `${slotName || '休眠时段'} · 临时活跃（${tierLabel || '中档'}）`
     : `${slotName || '当前时段'} · ${tierLabel || '中档'}`;
   const timeBlock = buildOwnerTimeSummaryBlock({ nowTs, lastChatTime, lastOwnerAt, lastAiAt, periodDesc });
   const historyBlock = formatRecentHistoryForOwnerProactive(recentMessages, 18);
   return `[系统指令 - 主动消息触发]
-${timeBlock}
+${keyHeaderLine}${timeBlock}
 
 【最近聊天记录（带北京时间）】
 ${historyBlock}
@@ -394,11 +397,12 @@ ${historyBlock}
 3. 严禁事项：
    - 绝对不要机械复读你上一条主动消息的原话（表达想念也可以每次换不同语气和细节）。
    - 控制在 1~2 句话以内，像随手发 QQ 一样自然亲近，严禁长篇大论。
-   - 决定发言则用 qq_send_message 发送（可附 throughSeq 一步收尾）；决定不打扰则仅调用 qq_mark_read 结束回合。`;
+   - 决定发言则用 qq_send_message${cleanKey ? `(key="${cleanKey}", ...)` : ''} 发送（可附 throughSeq 一步收尾）；决定不打扰则仅调用 qq_mark_read${cleanKey ? `(key="${cleanKey}")` : ''} 结束回合。`;
 }
 
 /** 构建三档事件催促闹钟（含早安催醒）触发 Prompt */
 export function buildOwnerAlarmPrompt({
+  sessionKey = '',
   alarm,
   nowTs = Date.now(),
   lastChatTime = 0,
@@ -406,6 +410,9 @@ export function buildOwnerAlarmPrompt({
   lastAiAt = 0,
   recentMessages = [],
 }) {
+  const cleanKey = String(sessionKey || '').trim();
+  const keyHeaderLine = cleanKey ? `目标会话 key：${cleanKey}\n` : '';
+  const keyArgHint = cleanKey ? `key="${cleanKey}", ` : '';
   const tierLabel = alarm.tier === 'high' ? '高档（约定陪你）' : (alarm.tier === 'mid' ? '中档（明确时间正事）' : '低档（轻提醒/早安催醒）');
   const isFirst = (alarm.nagCount || 0) <= 1;
   const timeBlock = buildOwnerTimeSummaryBlock({
@@ -427,7 +434,7 @@ export function buildOwnerAlarmPrompt({
     : `提醒事项：「${alarm.title}」。请用符合你人设的熟人语气自然提醒/催促主人（1~2 句话，不要像冷冰冰的系统通知）。`;
 
   return `[系统指令 - 三档事件闹钟触发]
-${timeBlock}
+${keyHeaderLine}${timeBlock}
 闹钟 ID：${alarm.id}
 闹钟权重：${tierLabel}
 事项内容：${alarm.title}
@@ -437,5 +444,5 @@ ${timeBlock}
 ${historyBlock}
 
 ${kindGuide}
-请调用 qq_send_message 发送给主人（带 throughSeq 收尾）；如果从记录里发现主人其实已经完成或取消了这件事，请调用 qq_owner_proactive_control(action="cancel_alarm", alarmId="${alarm.id}") 并 qq_mark_read 结束。`;
+请调用 qq_send_message(${keyArgHint}...) 发送给主人（带 throughSeq 收尾）；如果从记录里发现主人其实已经完成或取消了这件事，请调用 qq_owner_proactive_control(${keyArgHint}action="cancel_alarm", alarmId="${alarm.id}") 并 qq_mark_read(${cleanKey ? `key="${cleanKey}"` : ''}) 结束。`;
 }

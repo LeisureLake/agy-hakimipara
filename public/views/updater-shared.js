@@ -296,8 +296,8 @@ function collectSmartChimeFormPayload() {
     autoAsrEnabled: document.getElementById('v2AutoAsrEnabled')?.checked !== false,
     chimeProbability: readPctProb('v2ScChimeProb', 20),
     topicRelevanceThreshold: Math.min(1, Math.max(0, Math.round(thRaw * 100) / 100)),
-    privateAutoVoiceProb: readPctProb('v2ScPrivVoiceProb', 50),
-    groupAutoVoiceProb: readPctProb('v2ScGroupVoiceProb', 50),
+    privateAutoVoiceProb: readPctProb('v2ScPrivVoiceProb', 0),
+    groupAutoVoiceProb: readPctProb('v2ScGroupVoiceProb', 0),
     privateAutoStickerProb: readPctProb('v2ScPrivStickerProb', 25),
     groupAutoStickerProb: readPctProb('v2ScGroupStickerProb', 20),
     chimeCooldownSec: readClampInt('v2ScCooldownSec', 30, 0, 3600),
@@ -324,8 +324,8 @@ function fillSmartChimeForm(scRaw) {
     el.value = String(pct);
   };
   setSliderPctVal('v2ScChimeProb', sc.chimeProbability, 20);
-  setSliderPctVal('v2ScPrivVoiceProb', sc.privateAutoVoiceProb, 50);
-  setSliderPctVal('v2ScGroupVoiceProb', sc.groupAutoVoiceProb, 50);
+  setSliderPctVal('v2ScPrivVoiceProb', sc.privateAutoVoiceProb, 0);
+  setSliderPctVal('v2ScGroupVoiceProb', sc.groupAutoVoiceProb, 0);
   setSliderPctVal('v2ScPrivStickerProb', sc.privateAutoStickerProb, 25);
   setSliderPctVal('v2ScGroupStickerProb', sc.groupAutoStickerProb, 20);
   const thEl = document.getElementById('v2ScTopicThreshold');
@@ -748,9 +748,17 @@ document.getElementById('openExternalBrowser').addEventListener('click', async f
   const badgeDot = document.getElementById('updateBadgeDot');
   const overlay = document.getElementById('updateModalOverlay');
   const localVerEl = document.getElementById('updLocalVer');
+  const localChannelBadgeEl = document.getElementById('updLocalChannelBadge');
   const localMetaEl = document.getElementById('updLocalMeta');
+  const remoteTitleEl = document.getElementById('updRemoteBoxTitle');
   const remoteVerEl = document.getElementById('updRemoteVer');
   const remoteMetaEl = document.getElementById('updRemoteMeta');
+  const betaToggleChk = document.getElementById('updBetaEnabledChk');
+  const betaActiveBadgeEl = document.getElementById('updBetaActiveBadge');
+  const channelBranchHintEl = document.getElementById('updChannelBranchHint');
+  const betaBranchRowEl = document.getElementById('updBetaBranchRow');
+  const betaBranchInputEl = document.getElementById('updBetaBranchInput');
+  const saveBetaBranchBtn = document.getElementById('updSaveBetaBranchBtn');
   const dataDirEl = document.getElementById('updDataDirHint');
   const progressWrapEl = document.getElementById('updProgressWrap');
   const progressStageEl = document.getElementById('updProgressStage');
@@ -777,12 +785,52 @@ document.getElementById('openExternalBrowser').addEventListener('click', async f
   let currentRemoteUpdateKey = '';
   let lastToastedUpdateKey = '';
   let lastUpdateCheckAt = 0;
+  let activeChannel = 'stable';
+  let stableBranchName = 'main';
+  let betaBranchName = 'beta';
+  let remoteBranchAvailable = true;
 
   function readDismissedUpdateKey() {
     try { return String(localStorage.getItem(DISMISS_STORAGE_KEY) || ''); } catch { return ''; }
   }
   function saveDismissedUpdateKey(k) {
     try { localStorage.setItem(DISMISS_STORAGE_KEY, String(k || '')); } catch {}
+  }
+
+  function syncChannelUi(updCfg = null) {
+    if (updCfg && typeof updCfg === 'object') {
+      const betaOn = typeof updCfg.betaEnabled === 'boolean'
+        ? updCfg.betaEnabled
+        : updCfg.channel === 'beta';
+      activeChannel = betaOn ? 'beta' : 'stable';
+      stableBranchName = String(updCfg.branch || 'main').trim() || 'main';
+      betaBranchName = String(updCfg.betaBranch || 'beta').trim() || 'beta';
+      if (betaBranchInputEl && document.activeElement !== betaBranchInputEl) {
+        betaBranchInputEl.value = betaBranchName;
+      }
+    }
+    const isBeta = activeChannel === 'beta';
+    const curBranch = isBeta ? betaBranchName : stableBranchName;
+    if (betaToggleChk) {
+      betaToggleChk.checked = isBeta;
+      betaToggleChk.setAttribute('aria-checked', isBeta ? 'true' : 'false');
+    }
+    if (betaActiveBadgeEl) {
+      betaActiveBadgeEl.hidden = !isBeta;
+    }
+    if (channelBranchHintEl) {
+      channelBranchHintEl.innerHTML = isBeta
+        ? `已开启 Beta 尝鲜版更新（当前跟踪分支：<code>${esc(curBranch)}</code>）；关闭此开关即可随时切回正式版 <code>${esc(stableBranchName)}</code>。`
+        : `默认关闭（当前跟随稳定正式版 <code>${esc(curBranch)}</code>）；单独打开后将检查并升级 Beta 分支的抢先测试更新。`;
+    }
+    if (betaBranchRowEl) {
+      betaBranchRowEl.hidden = !isBeta;
+    }
+    if (remoteTitleEl) {
+      remoteTitleEl.textContent = isBeta
+        ? `GitHub 远端最新 Beta 版 (${curBranch})`
+        : `GitHub 远端最新版本 (${curBranch})`;
+    }
   }
 
   const UPD_STEP_ORDER = ['download', 'sync', 'mcp', 'restart'];
@@ -856,7 +904,9 @@ document.getElementById('openExternalBrowser').addEventListener('click', async f
   }
 
   function fmtVer(ver) {
-    const clean = String(ver || '2.0.0').trim().replace(/^v/i, '');
+    const clean = String(ver || '2.0.0').trim().replace(/^v/i, '').split('+')[0];
+    if (!clean) return '2.0';
+    if (clean.includes('-')) return clean;
     const parts = clean.split('.');
     return (parts.length === 3 && parts[2] === '0') ? (parts[0] + '.' + parts[1]) : (clean || '2.0');
   }
@@ -865,12 +915,18 @@ document.getElementById('openExternalBrowser').addEventListener('click', async f
     if (!info) return;
     cachedLocal = info;
     const disp = info.displayVersion || fmtVer(info.version);
+    const isLocalBeta = info.channel === 'beta' || /-(?:beta|alpha|rc|preview)\b/i.test(String(info.version || ''));
     const shaPart = info.shortSha ? ` · ${info.shortSha}` : '';
     localVerEl.textContent = `v${disp}${shaPart}`;
+    if (localChannelBadgeEl) {
+      localChannelBadgeEl.hidden = !isLocalBeta;
+      localChannelBadgeEl.textContent = info.branch && info.branch !== 'main' ? `Beta · ${info.branch}` : 'Beta';
+    }
+    const brandVerTxt = isLocalBeta && !disp.toLowerCase().includes('beta') ? `v${disp}·β` : `v${disp}`;
     const brandBadge = document.getElementById('brandVerBadge');
-    if (brandBadge) brandBadge.textContent = `v${disp}`;
+    if (brandBadge) brandBadge.textContent = brandVerTxt;
     const footerBadge = document.getElementById('footerVerBadge');
-    if (footerBadge) footerBadge.textContent = `v${disp}`;
+    if (footerBadge) footerBadge.textContent = brandVerTxt;
     const msgBits = [];
     if (info.commitMessage) msgBits.push(info.commitMessage);
     if (info.commitDate) msgBits.push(new Date(info.commitDate).toLocaleString('zh-CN', { hour12: false }));
@@ -879,28 +935,60 @@ document.getElementById('openExternalBrowser').addEventListener('click', async f
       dataDirEl.textContent = `📂 独立数据目录（更新期间自动保护）：${dataDir}`;
     }
     if (!openBtn.classList.contains('has-update')) {
-      btnLabel.textContent = `⬆ v${disp}`;
+      btnLabel.textContent = `⬆ ${brandVerTxt}`;
     }
   }
 
-  async function runUpdateCheck({ silent = false } = {}) {
+  async function runUpdateCheck({ silent = false, channelOverride = '' } = {}) {
+    const reqChannel = channelOverride === 'beta' || channelOverride === 'stable' ? channelOverride : '';
     if (!silent) {
       checkBtn.disabled = true;
-      statusMsgEl.textContent = '⏳ 正在连接 GitHub 检查最新版本…';
+      const chanText = (reqChannel || activeChannel) === 'beta' ? 'Beta 尝鲜通道' : '正式版通道';
+      statusMsgEl.textContent = `⏳ 正在连接 GitHub 检查 ${chanText} 最新版本…`;
       statusMsgEl.className = 'meta';
     }
     try {
-      const r = await api('/api/system/update-check');
+      const qs = reqChannel ? `?channel=${encodeURIComponent(reqChannel)}` : '';
+      const r = await api(`/api/system/update-check${qs}`);
       if (!r || !r.ok) throw new Error(r?.error || '检查更新失败');
       lastUpdateCheckAt = Date.now();
+      if (r.updaterConfig) {
+        syncChannelUi(r.updaterConfig);
+      } else if (r.channel) {
+        activeChannel = r.channel === 'beta' ? 'beta' : 'stable';
+        syncChannelUi();
+      }
       renderLocalInfo(r.local);
       if (notifyOwnerChk) {
         notifyOwnerChk.checked = r.notifyOwnerQQ === true;
       }
+      const isBetaChan = (r.channel || activeChannel) === 'beta';
+      const chanPrefix = isBetaChan ? 'Beta ' : '';
+      const locDisp = r.local?.displayVersion || fmtVer(r.local?.version);
+
+      if (r.branchExists === false) {
+        remoteBranchAvailable = false;
+        currentRemoteUpdateKey = '';
+        openBtn.classList.remove('has-update');
+        badgeDot.hidden = true;
+        if (bannerEl) bannerEl.hidden = true;
+        remoteVerEl.textContent = '暂未发布';
+        const targetBr = r.branch || betaBranchName || 'beta';
+        remoteMetaEl.textContent = `远端仓库尚未推送 ${targetBr} 分支`;
+        applyBtn.disabled = true;
+        applyBtn.textContent = `🧪 远端暂无 ${targetBr} 分支`;
+        if (!silent) {
+          statusMsgEl.textContent = `🧪 远端仓库暂未开设或推送「${targetBr}」分支；后续将测试更新推送到该分支后即可在此一键尝鲜（随时可切回正式版）。`;
+          statusMsgEl.className = 'meta';
+        }
+        return;
+      }
+
+      remoteBranchAvailable = true;
+      if (!updateInProgress) applyBtn.disabled = false;
       const rem = r.remote || {};
       const remDisp = rem.displayVersion ? rem.displayVersion : (rem.version ? fmtVer(rem.version) : '');
       const remVerLabel = remDisp ? `v${remDisp}` : '未知版本';
-      const locDisp = r.local?.displayVersion || fmtVer(r.local?.version);
       remoteVerEl.textContent = `${remVerLabel}${rem.shortSha ? ' · ' + rem.shortSha : ''}`;
       const remBits = [];
       if (rem.commitMessage) remBits.push(rem.commitMessage);
@@ -908,23 +996,25 @@ document.getElementById('openExternalBrowser').addEventListener('click', async f
       remoteMetaEl.textContent = remBits.join(' ｜ ') || rem.repo || '';
 
       if (r.hasUpdate) {
-        currentRemoteUpdateKey = `${remDisp ? `v${remDisp}` : 'commit'}@${rem.shortSha || ''}`;
+        currentRemoteUpdateKey = `${isBetaChan ? 'beta' : 'stable'}:${remDisp ? `v${remDisp}` : 'commit'}@${rem.shortSha || ''}`;
         openBtn.classList.add('has-update');
         badgeDot.hidden = false;
         btnLabel.textContent = remDisp
-          ? (r.versionBump ? `⬆ 发现新版 v${remDisp}` : `⬆ 发现更新 v${remDisp}`)
-          : `⬆ 发现更新 (${rem.shortSha || '新提交'})`;
+          ? (isBetaChan ? `🧪 发现 Beta v${remDisp}` : (r.versionBump ? `⬆ 发现新版 v${remDisp}` : `⬆ 发现更新 v${remDisp}`))
+          : `⬆ 发现${chanPrefix}更新 (${rem.shortSha || '新提交'})`;
         applyBtn.textContent = remDisp
-          ? `🚀 立即升级至 v${remDisp} 并热重启`
-          : '🚀 立即升级至最新版本并热重启';
+          ? `🚀 立即升级至 ${chanPrefix}v${remDisp} 并热重启`
+          : `🚀 立即升级至最新 ${chanPrefix}版本并热重启`;
         if (bannerEl) {
           const isDismissed = readDismissedUpdateKey() === currentRemoteUpdateKey;
           if (bannerTitleEl) {
-            bannerTitleEl.textContent = remDisp
-              ? (r.versionBump
-                ? `🚀 发现插件新版本 v${remDisp}（当前本机 v${locDisp}）`
-                : `🔔 发现 v${remDisp} 新补丁（${rem.shortSha || '最新提交'}）`)
-              : `🔔 发现新提交（${rem.shortSha || '最新提交'}）`;
+            bannerTitleEl.textContent = isBetaChan
+              ? `🧪 发现插件 Beta 尝鲜更新 ${remDisp ? `v${remDisp}` : ''}（${rem.shortSha || '最新测试提交'}）`
+              : (remDisp
+                ? (r.versionBump
+                  ? `🚀 发现插件新版本 v${remDisp}（当前本机 v${locDisp}）`
+                  : `🔔 发现 v${remDisp} 新补丁（${rem.shortSha || '最新提交'}）`)
+                : `🔔 发现新提交（${rem.shortSha || '最新提交'}）`);
           }
           if (bannerDescEl) {
             const summary = rem.commitMessage ? `更新内容：${rem.commitMessage}` : '点击右侧按钮即可一键无损热更新';
@@ -934,17 +1024,21 @@ document.getElementById('openExternalBrowser').addEventListener('click', async f
           bannerEl.hidden = isDismissed;
           if (!isDismissed && lastToastedUpdateKey !== currentRemoteUpdateKey && typeof showConsoleToast === 'function') {
             lastToastedUpdateKey = currentRemoteUpdateKey;
-            showConsoleToast(remDisp
-              ? `🚀 发现插件新版本 v${remDisp}，点击顶部横幅或右上角按钮即可一键热更新！`
-              : `🚀 发现 GitHub 新提交 (${rem.shortSha || '最新'})，点击顶部横幅或右上角按钮即可一键热更新！`);
+            showConsoleToast(isBetaChan
+              ? `🧪 发现 Beta 尝鲜版更新 ${remDisp ? `v${remDisp}` : `(${rem.shortSha || '最新'})`}，点击顶部横幅或右上角按钮即可体验！`
+              : (remDisp
+                ? `🚀 发现插件新版本 v${remDisp}，点击顶部横幅或右上角按钮即可一键热更新！`
+                : `🚀 发现 GitHub 新提交 (${rem.shortSha || '最新'})，点击顶部横幅或右上角按钮即可一键热更新！`));
           }
         }
         if (!silent) {
-          statusMsgEl.textContent = remDisp
-            ? (r.versionBump
-              ? `🔔 发现新版本 v${remDisp}：${rem.commitMessage || '点击右侧按钮即可一键无损升级'}`
-              : `🔔 发现 v${remDisp} 新补丁 (${rem.shortSha || ''})：${rem.commitMessage || '点击右侧按钮即可一键无损升级'}`)
-            : `🔔 发现新提交 (${rem.shortSha || ''})：${rem.commitMessage || '点击右侧按钮即可一键无损升级'}`;
+          statusMsgEl.textContent = isBetaChan
+            ? `🧪 发现 Beta 尝鲜更新 ${remDisp ? `v${remDisp} ` : ''}(${rem.shortSha || ''})：${rem.commitMessage || '点击下方按钮即可一键升级尝鲜'}`
+            : (remDisp
+              ? (r.versionBump
+                ? `🔔 发现新版本 v${remDisp}：${rem.commitMessage || '点击下方按钮即可一键无损升级'}`
+                : `🔔 发现 v${remDisp} 新补丁 (${rem.shortSha || ''})：${rem.commitMessage || '点击下方按钮即可一键无损升级'}`)
+              : `🔔 发现新提交 (${rem.shortSha || ''})：${rem.commitMessage || '点击下方按钮即可一键无损升级'}`);
           statusMsgEl.className = 'meta ok';
         }
       } else {
@@ -952,13 +1046,22 @@ document.getElementById('openExternalBrowser').addEventListener('click', async f
         openBtn.classList.remove('has-update');
         badgeDot.hidden = true;
         if (bannerEl) bannerEl.hidden = true;
-        btnLabel.textContent = `⬆ v${locDisp}`;
-        applyBtn.textContent = '🔄 强制从 GitHub 覆盖重装';
-        if (!silent) {
-          statusMsgEl.textContent = r.aheadOfRemote
-            ? `✨ 当前本机版本 (v${locDisp}) 领先于 GitHub 远端（本地新提交尚未推送）`
-            : `✅ 当前 v${locDisp} 已是 GitHub 最新版本！`;
-          statusMsgEl.className = 'meta ok';
+        const isLocBeta = cachedLocal?.channel === 'beta' || /-(?:beta|alpha|rc|preview)\b/i.test(String(cachedLocal?.version || ''));
+        btnLabel.textContent = `⬆ ${isLocBeta && !locDisp.toLowerCase().includes('beta') ? `v${locDisp}·β` : `v${locDisp}`}`;
+        if (r.canSwitchToStable) {
+          applyBtn.textContent = remDisp ? `↩ 切回正式版 v${remDisp} 并热重启` : '↩ 切回正式版并热重启';
+          if (!silent) {
+            statusMsgEl.textContent = `↩ 当前本机运行的是 Beta 测试版（v${locDisp}），点击下方按钮可一键无损切回稳定正式版${remDisp ? ` v${remDisp}` : ''}。`;
+            statusMsgEl.className = 'meta ok';
+          }
+        } else {
+          applyBtn.textContent = isBetaChan ? '🔄 强制从 Beta 分支覆盖重装' : '🔄 强制从 GitHub 覆盖重装';
+          if (!silent) {
+            statusMsgEl.textContent = r.aheadOfRemote
+              ? `✨ 当前本机版本 (v${locDisp}) 领先于远端 ${isBetaChan ? 'Beta' : '正式版'} 分支（本地新提交尚未推送）`
+              : `✅ 当前 v${locDisp} 已是 GitHub ${isBetaChan ? 'Beta 尝鲜通道' : '正式版通道'}最新版本！`;
+            statusMsgEl.className = 'meta ok';
+          }
         }
       }
     } catch (err) {
@@ -970,6 +1073,60 @@ document.getElementById('openExternalBrowser').addEventListener('click', async f
       if (!silent) checkBtn.disabled = false;
     }
   }
+
+  betaToggleChk?.addEventListener('change', async () => {
+    if (updateInProgress) {
+      betaToggleChk.checked = activeChannel === 'beta';
+      return;
+    }
+    const enableBeta = Boolean(betaToggleChk.checked);
+    const nextChannel = enableBeta ? 'beta' : 'stable';
+    activeChannel = nextChannel;
+    syncChannelUi();
+    resetUpdateProgress();
+    betaToggleChk.disabled = true;
+    try {
+      const saved = await api('/api/system/update-channel', 'POST', { betaEnabled: enableBeta });
+      if (saved?.ok && saved.updaterConfig) {
+        syncChannelUi(saved.updaterConfig);
+        if (typeof showConsoleToast === 'function') {
+          showConsoleToast(enableBeta
+            ? `🧪 已开启 Beta 尝鲜版更新（跟踪分支: ${saved.updaterConfig.betaBranch}）`
+            : `🛡️ 已关闭 Beta 尝鲜版开关（恢复跟随正式版: ${saved.updaterConfig.branch}）`);
+        }
+      }
+    } catch (err) {
+      if (typeof showConsoleToast === 'function') {
+        showConsoleToast('⚠️ 保存 Beta 开关失败：' + (err?.message ?? err));
+      }
+    } finally {
+      betaToggleChk.disabled = false;
+    }
+    void runUpdateCheck({ silent: false, channelOverride: nextChannel });
+  });
+
+  saveBetaBranchBtn?.addEventListener('click', async () => {
+    if (updateInProgress) return;
+    const nextBetaBranch = String(betaBranchInputEl?.value || '').trim() || 'beta';
+    saveBetaBranchBtn.disabled = true;
+    try {
+      const r = await api('/api/system/update-channel', 'POST', {
+        betaEnabled: true,
+        betaBranch: nextBetaBranch,
+      });
+      if (!r?.ok) throw new Error(r?.error || '保存分支失败');
+      syncChannelUi(r.updaterConfig);
+      if (typeof showConsoleToast === 'function') {
+        showConsoleToast(`🧪 Beta 跟踪分支已更新为：${r.updaterConfig?.betaBranch || nextBetaBranch}`);
+      }
+      void runUpdateCheck({ silent: false, channelOverride: 'beta' });
+    } catch (err) {
+      statusMsgEl.textContent = '❌ ' + (err?.message ?? err);
+      statusMsgEl.className = 'meta err';
+    } finally {
+      saveBetaBranchBtn.disabled = false;
+    }
+  });
 
   openBtn.addEventListener('click', async () => {
     overlay.classList.add('open');
@@ -995,7 +1152,7 @@ document.getElementById('openExternalBrowser').addEventListener('click', async f
   bannerDetailBtn?.addEventListener('click', () => openBtn.click());
   bannerApplyBtn?.addEventListener('click', () => {
     overlay.classList.add('open');
-    if (!updateInProgress) applyBtn.click();
+    if (!updateInProgress && remoteBranchAvailable) applyBtn.click();
   });
   bannerDismissBtn?.addEventListener('click', () => {
     if (currentRemoteUpdateKey) saveDismissedUpdateKey(currentRemoteUpdateKey);
@@ -1015,6 +1172,7 @@ document.getElementById('openExternalBrowser').addEventListener('click', async f
   });
 
   applyBtn.addEventListener('click', async () => {
+    if (!remoteBranchAvailable) return;
     updateInProgress = true;
     applyBtn.disabled = true;
     checkBtn.disabled = true;
@@ -1023,8 +1181,12 @@ document.getElementById('openExternalBrowser').addEventListener('click', async f
     let lastSeenBytes = 0;
     let lastServerDataAt = 0;
     let lastByteChangeAt = Date.now();
-    setUpdateProgress(displayPct, '正在连接更新服务…', { state: 'running', step: 'download', speedText: '连接测速中…' });
-    statusMsgEl.textContent = '⏳ 正在从 GitHub 下载最新代码、校验完整性并同步插件目录（约需 5~25 秒，请勿关闭）…';
+    const isBetaApply = activeChannel === 'beta';
+    const targetApplyBranch = isBetaApply
+      ? (String(betaBranchInputEl?.value || '').trim() || betaBranchName || 'beta')
+      : (stableBranchName || 'main');
+    setUpdateProgress(displayPct, `正在连接更新服务（${isBetaApply ? `Beta: ${targetApplyBranch}` : `正式版: ${targetApplyBranch}`}）…`, { state: 'running', step: 'download', speedText: '连接测速中…' });
+    statusMsgEl.textContent = `⏳ 正在从 GitHub (${targetApplyBranch}) 下载最新代码、校验完整性并同步插件目录（约需 5~25 秒，请勿关闭）…`;
     statusMsgEl.className = 'meta';
 
     let pollStopped = false;
@@ -1075,7 +1237,12 @@ document.getElementById('openExternalBrowser').addEventListener('click', async f
     }, 350);
 
     try {
-      const r = await api('/api/system/update-apply', 'POST', { restart: true });
+      const r = await api('/api/system/update-apply', 'POST', {
+        restart: true,
+        betaEnabled: activeChannel === 'beta',
+        channel: activeChannel,
+        branch: targetApplyBranch,
+      });
       pollStopped = true;
       clearInterval(progressPollTimer);
       if (!r || !r.ok) throw new Error(r?.error || '在线更新失败');
@@ -1101,11 +1268,12 @@ document.getElementById('openExternalBrowser').addEventListener('click', async f
             ? nextBootId !== prevBootId
             : i >= 4;
           if (verRes?.ok && verRes.local && isNewProcess) {
+            if (verRes.updaterConfig) syncChannelUi(verRes.updaterConfig);
             renderLocalInfo(verRes.local);
             openBtn.classList.remove('has-update');
             badgeDot.hidden = true;
             if (bannerEl) bannerEl.hidden = true;
-            btnLabel.textContent = `⬆ v${verRes.local.version}${verRes.local.shortSha ? ' (' + verRes.local.shortSha + ')' : ''}`;
+            btnLabel.textContent = `⬆ v${verRes.local.version}${verRes.local.channel === 'beta' ? '·β' : ''}${verRes.local.shortSha ? ' (' + verRes.local.shortSha + ')' : ''}`;
             setUpdateProgress(100, `热重启完成（v${verRes.local.version}），正在刷新界面…`, { state: 'done', step: 'restart' });
             statusMsgEl.textContent = `✅ 热重启完成！当前已运行最新版 v${verRes.local.version} (${verRes.local.shortSha || ''})，正在自动刷新控制台…`;
             showConsoleToast('🎉 插件已完成在线热更新，正在自动刷新界面…');
@@ -1157,7 +1325,7 @@ document.getElementById('openExternalBrowser').addEventListener('click', async f
       statusMsgEl.className = 'meta err';
     } finally {
       updateInProgress = false;
-      applyBtn.disabled = false;
+      applyBtn.disabled = !remoteBranchAvailable;
       checkBtn.disabled = false;
     }
   });
@@ -1648,7 +1816,10 @@ function renderExtensionsTable(data) {
   const listEl = document.getElementById('extList');
   const dirEl = document.getElementById('extDirHint');
   if (dirEl && data?.stats?.extensionsDir) {
-    dirEl.textContent = `目录：${data.stats.extensionsDir}`;
+    const sbTag = data.stats.sandboxed
+      ? ` · 🛡️ 无密钥子进程沙箱${data.stats.sandboxPid ? ` (PID ${data.stats.sandboxPid})` : '（按需唤醒）'}`
+      : '';
+    dirEl.textContent = `目录：${data.stats.extensionsDir}${sbTag}`;
   }
   if (!listEl) return;
   const list = Array.isArray(data?.extensions) ? data.extensions : [];

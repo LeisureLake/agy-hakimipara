@@ -7,6 +7,7 @@ import { DEFAULT_MUSIC_CONFIG, normalizeMusicConfig } from '../music-client.js';
 import { stripHiddenProactiveTags } from '../owner-proactive.js';
 import { parsePlatformKey, validateRouteSessionTarget } from '../platform-key.js';
 import { SENSITIVE_RE } from '../sensitive.js';
+import { evaluateReplyGuard } from '../v2-hybrid-speedup.js';
 
 function isPlainObj(v) {
   return Boolean(v) && typeof v === 'object' && !Array.isArray(v);
@@ -136,9 +137,15 @@ export function createMusicRoutes(ctx) {
         ctx.onOwnerRawSleepTagV2?.(resolvedKey);
       }
       rawComment = stripHiddenProactiveTags(rawComment).slice(0, 240);
-      if (rawComment && SENSITIVE_RE.test(rawComment)) {
-        sendJson({ ok: false, error: '附言含敏感信息，已拒绝发送' }, 403);
-        return true;
+      if (rawComment) {
+        const commentGuard = evaluateReplyGuard(rawComment, {
+          shouldAudit: ctx.shouldAuditKey ? ctx.shouldAuditKey(resolvedKey) : true,
+          hasKnownTokenFragment: ctx.hasKnownTokenFragment,
+        });
+        if (!commentGuard.allowed || SENSITIVE_RE.test(rawComment)) {
+          sendJson({ ok: false, error: `附言含敏感信息或违规标记（${commentGuard.reason || 'sensitive_pattern'}），已拒绝发送` }, 403);
+          return true;
+        }
       }
 
       const musicCfg = normalizeMusicConfig(ctx.cfg.socialV2?.music ?? DEFAULT_MUSIC_CONFIG);

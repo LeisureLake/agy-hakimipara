@@ -3,7 +3,7 @@
  */
 import fs from 'node:fs';
 import path from 'node:path';
-import { proxyAwareFetch } from '../system-proxy.js';
+import { detectSystemProxy, proxyAwareFetch } from '../system-proxy.js';
 import {
   AGY_EFFORT_OPTIONS,
   DEFAULT_AGY_MODEL,
@@ -87,11 +87,15 @@ function splitTranslateChunks(text, maxLen = 1200) {
 }
 
 const HTTPS_SCHEME = ['https:', ''].join('/');
+const BING_CN_UA = 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36';
 
 async function translateChunkViaClients5(chunk, fetchFn) {
   const host = ['clients5', 'google', 'com'].join('.');
   const url = `${HTTPS_SCHEME}/${host}/translate_a/t?client=dict-chrome-ex&sl=en&tl=zh-CN&q=${encodeURIComponent(chunk)}`;
-  const res = await fetchFn(url, { signal: AbortSignal.timeout(4000) });
+  const res = await fetchFn(url, {
+    headers: { 'user-agent': BING_CN_UA },
+    signal: AbortSignal.timeout(4000),
+  });
   if (!res?.ok) throw new Error(`clients5 HTTP ${res?.status || 'err'}`);
   const data = await res.json();
   let out = '';
@@ -110,7 +114,10 @@ async function translateChunkViaClients5(chunk, fetchFn) {
 async function translateChunkViaGoogleApis(chunk, fetchFn) {
   const host = ['translate', 'googleapis', 'com'].join('.');
   const url = `${HTTPS_SCHEME}/${host}/translate_a/single?client=gtx&sl=en&tl=zh-CN&dt=t&q=${encodeURIComponent(chunk)}`;
-  const res = await fetchFn(url, { signal: AbortSignal.timeout(4000) });
+  const res = await fetchFn(url, {
+    headers: { 'user-agent': BING_CN_UA },
+    signal: AbortSignal.timeout(4000),
+  });
   if (!res?.ok) throw new Error(`googleapis HTTP ${res?.status || 'err'}`);
   const data = await res.json();
   if (Array.isArray(data?.[0])) {
@@ -121,7 +128,6 @@ async function translateChunkViaGoogleApis(chunk, fetchFn) {
 }
 
 let bingCnSessionCache = null; // { ig, iid, key, token, cookie, expiresAt }
-const BING_CN_UA = 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36';
 
 async function fetchBingCnTranslatorSession(fetchFn, { force = false } = {}) {
   const now = Date.now();
@@ -321,19 +327,16 @@ export async function translateThinkingMultiProvider(text, fetchFn = proxyAwareF
   const pMyMemory = { name: 'mymemory', maxChunk: 480, fn: translateChunkViaMyMemory };
 
   if (fetchFn === proxyAwareFetch) {
+    const hasSystemProxy = Boolean(detectSystemProxy()?.proxyUrl);
+    const tier1 = hasSystemProxy
+      ? [pClients5, pGoogleApis]
+      : [pClients5, pGoogleApis, pBingCn];
     try {
-      return await Promise.any([
-        runSingleProviderTranslate(pEdgeMs, text, fetchFn),
-        runSingleProviderTranslate(pClients5, text, fetchFn),
-        runSingleProviderTranslate(pYoudaoCn, text, fetchFn),
-      ]);
+      return await Promise.any(tier1.map((p) => runSingleProviderTranslate(p, text, fetchFn)));
     } catch {}
+    const tier2 = hasSystemProxy ? [pBingCn, pMyMemory] : [pMyMemory];
     try {
-      return await Promise.any([
-        runSingleProviderTranslate(pGoogleApis, text, fetchFn),
-        runSingleProviderTranslate(pBingCn, text, fetchFn),
-        runSingleProviderTranslate(pMyMemory, text, fetchFn),
-      ]);
+      return await Promise.any(tier2.map((p) => runSingleProviderTranslate(p, text, fetchFn)));
     } catch {}
     return { ok: false, text, provider: '' };
   }

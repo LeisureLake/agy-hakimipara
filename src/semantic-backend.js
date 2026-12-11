@@ -616,6 +616,62 @@ export function createSemanticAuxClient({
     };
   }
 
+  /**
+   * 后台异步视觉摘要器：当已启用 OpenAI 兼容多模态模型时，对群聊图片提取 <=45 字的一句话客观画面摘要；
+   * 未启用或不支持视觉输入时返回空字符串，由上层无缝回退至零 Token 几何特征摘要。
+   */
+  async function describeImageWithLlm({
+    base64Data = '',
+    mimeType = 'image/jpeg',
+    sender = '群友',
+    contextText = '',
+    timeoutMs = 8000,
+  } = {}) {
+    const cfg = readCfg();
+    if (!cfg.enabled || cfg.backend !== 'openai-compatible' || !cfg.openaiBaseUrl || !base64Data) {
+      return '';
+    }
+    const endpoint = buildApiUrl(cfg.openaiBaseUrl, '/chat/completions');
+    const model = cfg.openaiChatModel || 'gpt-4o-mini';
+    const headers = { 'content-type': 'application/json' };
+    if (cfg.openaiApiKey) headers.authorization = `Bearer ${cfg.openaiApiKey}`;
+    const effTimeout = Math.min(20_000, Math.max(2000, Number(timeoutMs) || 8000));
+
+    const res = await fetchImpl(endpoint, {
+      method: 'POST',
+      headers,
+      signal: AbortSignal.timeout(effTimeout),
+      body: JSON.stringify({
+        model,
+        temperature: 0.1,
+        max_tokens: 120,
+        messages: [
+          {
+            role: 'system',
+            content: '你是群聊后台客观图片摘要器。请用一句话（15~45个汉字）客观概括图片核心内容（如截图文字重点、事物、表情包梗点），严禁编造，仅输出 JSON：{"caption":"客观画面摘要"}。',
+          },
+          {
+            role: 'user',
+            content: [
+              { type: 'text', text: `发送者: ${sender}${contextText ? ` | 附文: ${contextText.slice(0, 80)}` : ''}` },
+              { type: 'image_url', image_url: { url: `data:${mimeType};base64,${base64Data}` } },
+            ],
+          },
+        ],
+      }),
+    });
+    if (!res.ok) return '';
+    const json = JSON.parse(await res.text());
+    const content = String(json?.choices?.[0]?.message?.content ?? '').trim();
+    if (!content) return '';
+    try {
+      const obj = parseStrictJsonObject(content);
+      return String(obj?.caption || '').trim().slice(0, 90);
+    } catch {
+      return content.replace(/^["'`]+|["'`]+$/g, '').trim().slice(0, 90);
+    }
+  }
+
   return {
     getConfig: readCfg,
     chatJson,
@@ -624,6 +680,7 @@ export function createSemanticAuxClient({
     consolidateEventsWithLlm,
     consolidateMemberProfileWithLlm,
     evaluateAffectionWithLlm,
+    describeImageWithLlm,
     testConnectivity,
   };
 }

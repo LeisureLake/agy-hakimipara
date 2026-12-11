@@ -51,23 +51,61 @@ export function createRuntimeMetrics({ maxLatencySamples = 120, startedAt = Date
   let repliedTurns = 0;
   let silentTurns = 0;
   const latencies = [];
+  const rpcDispatchSamples = [];
+  const firstDeltaSamples = [];
+  const firstBubbleSamples = [];
+  const clientLsTotalSamples = [];
+  let clientLsTurns = 0;
+  let fastTagTurns = 0;
+  let streamedFirstBubbleTurns = 0;
+  let sentenceSplitStreamTurns = 0;
+  let fsWatchWakeTotal = 0;
   let onebotConnectCount = 0;
   let onebotReconnects = 0;
   let lastTurnAt = 0;
+
+  const pushSample = (arr, rawVal) => {
+    const ms = Number(rawVal);
+    if (Number.isFinite(ms) && ms > 0 && ms <= 600_000) {
+      arr.push(Math.round(ms));
+      if (arr.length > cap) arr.splice(0, arr.length - cap);
+    }
+  };
 
   function noteOneBotOpen() {
     onebotConnectCount += 1;
     if (onebotConnectCount > 1) onebotReconnects += 1;
   }
 
-  function recordTurnOutcome({ replied = false, latencyMs = 0, nowMs = Date.now() } = {}) {
+  function recordTurnOutcome({
+    replied = false,
+    latencyMs = 0,
+    backend = '',
+    stageTimings = null,
+    streamedFirstBubble = false,
+    streamSplitMode = '',
+    fastTagUsed = false,
+    nowMs = Date.now(),
+  } = {}) {
     if (replied) repliedTurns += 1;
     else silentTurns += 1;
-    const ms = Number(latencyMs);
-    if (Number.isFinite(ms) && ms > 0 && ms <= 600_000) {
-      latencies.push(Math.round(ms));
-      if (latencies.length > cap) {
-        latencies.splice(0, latencies.length - cap);
+    pushSample(latencies, latencyMs);
+    if (fastTagUsed) fastTagTurns += 1;
+    if (streamedFirstBubble) {
+      streamedFirstBubbleTurns += 1;
+      if (streamSplitMode === 'sentence') sentenceSplitStreamTurns += 1;
+    }
+    if (backend === 'client-ls' || (stageTimings && typeof stageTimings === 'object')) {
+      if (backend === 'client-ls' || stageTimings?.rpcDispatchMs !== undefined) {
+        clientLsTurns += 1;
+      }
+      if (stageTimings && typeof stageTimings === 'object') {
+        pushSample(rpcDispatchSamples, stageTimings.rpcDispatchMs);
+        pushSample(firstDeltaSamples, stageTimings.firstDeltaMs);
+        if (replied) pushSample(firstBubbleSamples, stageTimings.firstBubbleMs || latencyMs);
+        pushSample(clientLsTotalSamples, stageTimings.totalTurnMs || latencyMs);
+        const fw = Number(stageTimings.fsWatchWakes);
+        if (Number.isFinite(fw) && fw > 0) fsWatchWakeTotal += Math.round(fw);
       }
     }
     lastTurnAt = Number(nowMs) || Date.now();
@@ -153,6 +191,12 @@ export function createRuntimeMetrics({ maxLatencySamples = 120, startedAt = Date
       }] : []),
     ];
 
+    const firstBubbleP50Ms = computePercentile(firstBubbleSamples, 50);
+    const totalTurnP50Ms = computePercentile(clientLsTotalSamples, 50) || p50Ms;
+    const savedLeadMs = (firstBubbleP50Ms > 0 && totalTurnP50Ms > firstBubbleP50Ms)
+      ? (totalTurnP50Ms - firstBubbleP50Ms)
+      : 0;
+
     return {
       uptimeSec: Math.max(0, Math.floor((nowMs - startedAt) / 1000)),
       turns: {
@@ -169,6 +213,27 @@ export function createRuntimeMetrics({ maxLatencySamples = 120, startedAt = Date
         p95Ms,
         avgMs,
         sampleCount: latencies.length,
+      },
+      clientLsSpeedup: {
+        turns: clientLsTurns,
+        fastTagTurns,
+        streamedFirstBubbleTurns,
+        sentenceSplitStreamTurns,
+        fsWatchWakeTotal,
+        streamHitRatePct: repliedTurns > 0 ? Math.round((streamedFirstBubbleTurns / repliedTurns) * 100) : null,
+        fastTagRatePct: totalTurns > 0 ? Math.round((fastTagTurns / totalTurns) * 100) : null,
+        savedLeadMs,
+        stages: {
+          rpcDispatchP50Ms: computePercentile(rpcDispatchSamples, 50),
+          rpcDispatchP95Ms: computePercentile(rpcDispatchSamples, 95),
+          firstDeltaP50Ms: computePercentile(firstDeltaSamples, 50),
+          firstDeltaP95Ms: computePercentile(firstDeltaSamples, 95),
+          firstBubbleP50Ms,
+          firstBubbleP95Ms: computePercentile(firstBubbleSamples, 95),
+          totalTurnP50Ms,
+          totalTurnP95Ms: computePercentile(clientLsTotalSamples, 95) || p95Ms,
+          sampleCount: Math.max(clientLsTotalSamples.length, firstBubbleSamples.length),
+        },
       },
       memory: {
         rssMb: toMb(mem.rss),

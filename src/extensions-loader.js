@@ -4,17 +4,23 @@
  * 允许用户在 `<DATA_DIR>/extensions/` 放入独立 `.mjs` / `.js` 扩展插件文件，
  * 实现自动热重载、自定义 `/` 命令拦截（0-Token 秒回）、消息/唤醒/回复生命周期钩子，
  * 以及控制台可视化设置表单（settings）、自定义调试动作（actions）与指令试跑。
+ *
+ * 安全升级（对标 `qq-bot-hakimi` `plugin_host.py`）：
+ * 默认通过 `createSandboxedPluginHost` 在剥离全部宿主密钥环境变量的独立子进程中加载并执行扩展代码，
+ * 单次超时自动熔断重启沙箱，彻底阻断恶意/缺陷脚本窃取宿主 Token 或卡死 `bridge.js` 主事件循环。
  */
 import crypto from 'node:crypto';
 import fs from 'node:fs';
+import os from 'node:os';
 import path from 'node:path';
 import { pathToFileURL } from 'node:url';
+import { createSandboxedPluginHost } from './plugin-host.js';
 
 const HOOK_TIMEOUT_MS = 3000;
 const ACTION_TIMEOUT_MS = 10_000;
 const VALID_SETTING_TYPES = new Set(['boolean', 'text', 'password', 'number', 'textarea', 'select']);
 
-const EXAMPLE_EXTENSION_SOURCE = `// 示例热插拔扩展模板：将本文件重命名为 ping.mjs 即可自动热加载生效！
+const EXAMPLE_EXTENSION_SOURCE = `// 示例热插拔扩展模板：将本文件重命名为 ping.mjs 即可自动在无密钥沙箱子进程中热加载生效！
 export default {
   id: 'example-ping',
   name: '示例 Ping 扩展',
@@ -27,13 +33,13 @@ export default {
   commands: {
     '/ping': async ({ sessionKey, config }) => ({
       handled: true,
-      reply: \`\${config?.prefix || 'pong!'} (来自热插拔扩展\${config?.showSession !== false ? \` · \${sessionKey}\` : ''})\`,
+      reply: \`\${config?.prefix || 'pong!'} (来自沙箱扩展\${config?.showSession !== false ? \` · \${sessionKey}\` : ''})\`,
     }),
   },
   actions: {
     preview: {
       label: '预览回复效果',
-      run: async ({ config }) => ({ preview: \`\${config?.prefix || 'pong!'} (来自热插拔扩展)\` }),
+      run: async ({ config }) => ({ preview: \`\${config?.prefix || 'pong!'} (来自沙箱扩展)\` }),
     },
   },
   hooks: {
@@ -159,7 +165,14 @@ function normalizeExtensionDef(rawMod, fileName) {
   if (!id) return null;
 
   const commands = {};
-  if (def.commands && typeof def.commands === 'object') {
+  if (Array.isArray(def.commands)) {
+    for (const item of def.commands) {
+      const cleanCmd = String(item?.trigger || '').trim();
+      if (cleanCmd && typeof item?.handler === 'function') {
+        commands[cleanCmd] = item.handler;
+      }
+    }
+  } else if (def.commands && typeof def.commands === 'object') {
     for (const [cmd, fn] of Object.entries(def.commands)) {
       const cleanCmd = String(cmd || '').trim();
       if (cleanCmd && typeof fn === 'function') {
@@ -239,13 +252,35 @@ function coerceSettingValue(setting, rawVal, prevVal) {
 }
 
 /**
- * 创建热插拔扩展管理器。
+ * 创建热插拔扩展管理器（默认运行于无密钥子进程沙箱）。
  * @param {object} opts
  */
-export function createExtensionManager({ extensionsDir = '', stateDir = '', log = () => {} } = {}) {
+export function createExtensionManager({
+  extensionsDir = '',
+  stateDir = '',
+  sandboxHomeDir = '',
+  sandbox = true,
+  baseEnv = process.env,
+  log = () => {},
+} = {}) {
   const extDir = path.resolve(extensionsDir || path.join(stateDir || process.cwd(), 'extensions'));
   const stateFile = stateDir ? path.join(path.resolve(stateDir), 'extensions-state.json') : '';
   const configFile = stateDir ? path.join(path.resolve(stateDir), 'extensions-config.json') : '';
+  const resolvedSandboxHome = sandboxHomeDir
+    ? path.resolve(String(sandboxHomeDir))
+    : (stateDir ? path.join(path.resolve(stateDir), 'plugin-sandbox-home') : path.join(os.tmpdir(), 'qq-cat-plugin-sandbox'));
+  const useSandbox = sandbox !== false;
+
+  const sandboxHost = useSandbox
+    ? createSandboxedPluginHost({
+        extensionsDir: extDir,
+        sandboxHomeDir: resolvedSandboxHome,
+        callTimeoutMs: HOOK_TIMEOUT_MS,
+        baseEnv,
+        log,
+      })
+    : null;
+
   const disabledIds = new Set();
   const configsById = new Map(); // id -> plain config object
   const registry = new Map(); // id -> record
@@ -350,6 +385,14 @@ export function createExtensionManager({ extensionsDir = '', stateDir = '', log 
     return out;
   }
 
+  function getAllConfigsMap() {
+    const out = Object.create(null);
+    for (const id of registry.keys()) {
+      out[id] = getConfig(id, { maskSecrets: false });
+    }
+    return out;
+  }
+
   function getSecretConfiguredMap(id) {
     const clean = String(id || '').trim();
     const rec = registry.get(clean);
@@ -373,26 +416,107 @@ export function createExtensionManager({ extensionsDir = '', stateDir = '', log 
     }
   }
 
-  async function doReload() {
-    ensureDirAndTemplate();
-    loadDisabledState();
-    loadConfigStore();
-    const prevStats = new Map();
-    for (const [id, rec] of registry.entries()) {
-      prevStats.set(id, {
-        errorCount: rec.errorCount || 0,
-        lastError: rec.lastError || '',
-        hitCount: rec.hitCount || 0,
+  async function doReloadSandboxed(prevStats) {
+    const nextMap = new Map();
+    const manifests = await sandboxHost.reload({ disabledIds: [...disabledIds] });
+    for (const m of manifests) {
+      const prev = prevStats.get(m.id);
+      if (m.skippedDisabled) {
+        nextMap.set(m.id, {
+          id: m.id,
+          name: prev?.name || m.name || m.id,
+          version: prev?.version || '-',
+          description: prev?.description || '已停用（未加载）',
+          fileName: m.fileName,
+          filePath: m.filePath,
+          commands: {},
+          hooks: {},
+          settings: prev?.settings || [],
+          defaultConfig: prev?.defaultConfig || {},
+          actions: {},
+          hasOnConfigChange: false,
+          skippedDisabled: true,
+          loadedAt: Date.now(),
+          enabled: false,
+          errorCount: prev?.errorCount || 0,
+          lastError: prev?.lastError || '',
+          hitCount: prev?.hitCount || 0,
+          loadFailed: false,
+        });
+        continue;
+      }
+      if (m.loadFailed) {
+        const msg = String(m.loadError || '扩展加载失败').slice(0, 200);
+        log(`[extensions] 沙箱加载扩展 ${m.fileName} 失败: ${msg}`);
+        nextMap.set(m.id, {
+          id: m.id,
+          name: m.id,
+          version: '-',
+          description: '加载失败',
+          fileName: m.fileName,
+          filePath: m.filePath,
+          commands: {},
+          hooks: {},
+          settings: [],
+          defaultConfig: {},
+          actions: {},
+          hasOnConfigChange: false,
+          skippedDisabled: false,
+          loadedAt: Date.now(),
+          enabled: false,
+          errorCount: (prev?.errorCount || 0) + 1,
+          lastError: msg,
+          hitCount: prev?.hitCount || 0,
+          loadFailed: true,
+        });
+        continue;
+      }
+      const isDisabled = disabledIds.has(m.id);
+      const cmdMap = {};
+      for (const trig of m.commandTriggers || (m.commands || []).map((c) => c.trigger)) {
+        if (trig) cmdMap[trig] = true;
+      }
+      const hookMap = {};
+      for (const hk of m.hooks || []) {
+        if (hk) hookMap[hk] = true;
+      }
+      const actionMap = {};
+      for (const act of m.actions || []) {
+        if (act?.id) actionMap[act.id] = { id: act.id, label: act.label || act.id, description: act.description || '' };
+      }
+      nextMap.set(m.id, {
+        id: m.id,
+        name: m.name || m.id,
+        version: m.version || '1.0.0',
+        description: m.description || '',
+        fileName: m.fileName,
+        filePath: m.filePath,
+        commands: isDisabled ? {} : cmdMap,
+        hooks: isDisabled ? {} : hookMap,
+        settings: Array.isArray(m.settings) ? m.settings : [],
+        defaultConfig: isPlainObject(m.defaultConfig) ? m.defaultConfig : {},
+        actions: isDisabled ? {} : actionMap,
+        hasOnConfigChange: isDisabled ? false : Boolean(m.hasOnConfigChange),
+        skippedDisabled: false,
+        loadedAt: Date.now(),
+        enabled: !isDisabled,
+        errorCount: prev?.errorCount || 0,
+        lastError: prev?.lastError || '',
+        hitCount: prev?.hitCount || 0,
+        loadFailed: false,
       });
     }
+    return nextMap;
+  }
 
+  async function doReloadInProcess(prevStats) {
     const nextMap = new Map();
     let entries = [];
     try {
       entries = fs.readdirSync(extDir, { withFileTypes: true }).sort((a, b) => a.name.localeCompare(b.name));
     } catch (err) {
       log(`[extensions] 读取扩展目录失败: ${err?.message ?? err}`);
-      return list();
+      return nextMap;
     }
 
     for (const entry of entries) {
@@ -418,6 +542,7 @@ export function createExtensionManager({ extensionsDir = '', stateDir = '', log 
           defaultConfig: prev?.defaultConfig || {},
           actions: {},
           onConfigChange: null,
+          skippedDisabled: true,
           loadedAt: Date.now(),
           enabled: false,
           errorCount: prev?.errorCount || 0,
@@ -436,9 +561,7 @@ export function createExtensionManager({ extensionsDir = '', stateDir = '', log 
         const href = `${pathToFileURL(fullPath).href}?t=${mtimeMs}`;
         const mod = await import(href);
         const norm = normalizeExtensionDef(mod, fn);
-        if (!norm) {
-          throw new Error('扩展未导出有效默认对象');
-        }
+        if (!norm) throw new Error('扩展未导出有效默认对象');
         const prev = prevStats.get(norm.id);
         const isDisabled = disabledIds.has(norm.id);
         nextMap.set(norm.id, {
@@ -447,6 +570,7 @@ export function createExtensionManager({ extensionsDir = '', stateDir = '', log 
           hooks: isDisabled ? {} : norm.hooks,
           actions: isDisabled ? {} : norm.actions,
           onConfigChange: isDisabled ? null : norm.onConfigChange,
+          skippedDisabled: false,
           fileName: fn,
           filePath: fullPath,
           loadedAt: Date.now(),
@@ -473,6 +597,7 @@ export function createExtensionManager({ extensionsDir = '', stateDir = '', log 
           defaultConfig: {},
           actions: {},
           onConfigChange: null,
+          skippedDisabled: false,
           loadedAt: Date.now(),
           enabled: false,
           errorCount: (prevStats.get(failId)?.errorCount || 0) + 1,
@@ -482,6 +607,30 @@ export function createExtensionManager({ extensionsDir = '', stateDir = '', log 
         });
       }
     }
+    return nextMap;
+  }
+
+  async function doReload() {
+    ensureDirAndTemplate();
+    loadDisabledState();
+    loadConfigStore();
+    const prevStats = new Map();
+    for (const [id, rec] of registry.entries()) {
+      prevStats.set(id, {
+        name: rec.name,
+        version: rec.version,
+        description: rec.description,
+        settings: rec.settings,
+        defaultConfig: rec.defaultConfig,
+        errorCount: rec.errorCount || 0,
+        lastError: rec.lastError || '',
+        hitCount: rec.hitCount || 0,
+      });
+    }
+
+    const nextMap = useSandbox
+      ? await doReloadSandboxed(prevStats)
+      : await doReloadInProcess(prevStats);
 
     registry.clear();
     for (const [k, v] of nextMap.entries()) {
@@ -534,6 +683,11 @@ export function createExtensionManager({ extensionsDir = '', stateDir = '', log 
     }
   }
 
+  function close() {
+    stopWatch();
+    return sandboxHost ? Promise.resolve(sandboxHost.close()) : Promise.resolve();
+  }
+
   function list() {
     return [...registry.values()].map((r) => ({
       id: r.id,
@@ -543,6 +697,7 @@ export function createExtensionManager({ extensionsDir = '', stateDir = '', log 
       fileName: r.fileName,
       enabled: !disabledIds.has(r.id) && !r.loadFailed,
       loadFailed: Boolean(r.loadFailed),
+      sandboxed: useSandbox,
       commands: Object.keys(r.commands || {}),
       hooks: Object.keys(r.hooks || {}),
       settings: Array.isArray(r.settings) ? r.settings : [],
@@ -569,10 +724,14 @@ export function createExtensionManager({ extensionsDir = '', stateDir = '', log 
     else disabledIds.add(clean);
     rec.enabled = Boolean(enabled) && !rec.loadFailed;
     saveDisabledState();
+    if (enabled && rec.skippedDisabled) {
+      void reload().catch(() => {});
+    }
     return { ok: true, id: clean, enabled: rec.enabled };
   }
 
   async function updateConfig(id, patch = {}, { clearSecrets = [], replaceAll = false } = {}) {
+    await reloadChain;
     const clean = String(id || '').trim();
     const rec = registry.get(clean);
     if (!rec) return { ok: false, status: 404, error: '扩展不存在' };
@@ -606,7 +765,22 @@ export function createExtensionManager({ extensionsDir = '', stateDir = '', log 
     saveConfigStore();
 
     let hookError = '';
-    if (typeof rec.onConfigChange === 'function') {
+    if (useSandbox && rec.hasOnConfigChange && !disabledIds.has(clean) && !rec.loadFailed) {
+      try {
+        const res = await sandboxHost.runConfigChange(clean, { config: { ...nextFull }, timeoutMs: HOOK_TIMEOUT_MS });
+        if (res && res.ok === false) {
+          hookError = String(res.error || 'onConfigChange failed').slice(0, 200);
+          rec.errorCount = (rec.errorCount || 0) + 1;
+          rec.lastError = hookError;
+          log(`[extensions] 扩展 ${clean} onConfigChange 异常: ${hookError}`);
+        }
+      } catch (err) {
+        hookError = String(err?.message || err).slice(0, 200);
+        rec.errorCount = (rec.errorCount || 0) + 1;
+        rec.lastError = hookError;
+        log(`[extensions] 扩展 ${clean} onConfigChange 沙箱异常: ${hookError}`);
+      }
+    } else if (!useSandbox && typeof rec.onConfigChange === 'function') {
       try {
         await withTimeout(
           rec.onConfigChange({ config: { ...nextFull }, log }),
@@ -631,6 +805,7 @@ export function createExtensionManager({ extensionsDir = '', stateDir = '', log 
   }
 
   async function runAction(id, actionId, payload = {}) {
+    await reloadChain;
     const clean = String(id || '').trim();
     const actKey = String(actionId || '').trim();
     const rec = registry.get(clean);
@@ -638,12 +813,59 @@ export function createExtensionManager({ extensionsDir = '', stateDir = '', log 
     if (disabledIds.has(clean) || !rec.enabled) return { ok: false, status: 403, error: '扩展已停用，请先启用后再试' };
     if (rec.loadFailed) return { ok: false, status: 400, error: '扩展加载失败，无法执行调试动作' };
     const action = rec.actions?.[actKey];
-    if (!action || typeof action.run !== 'function') {
+    if (!action) {
       return { ok: false, status: 404, error: `未知调试动作: ${actKey}` };
     }
     const startedAt = Date.now();
+    const cfg = getConfig(clean, { maskSecrets: false });
+
+    if (useSandbox) {
+      try {
+        const res = await sandboxHost.runAction(clean, actKey, {
+          config: cfg,
+          payload: isPlainObject(payload) ? payload : {},
+          timeoutMs: ACTION_TIMEOUT_MS,
+        });
+        if (!res?.ok) {
+          const msg = String(res?.error || '调试动作执行失败').slice(0, 200);
+          if ((res?.status || 500) >= 500) {
+            rec.errorCount = (rec.errorCount || 0) + 1;
+            rec.lastError = msg;
+          }
+          return {
+            ok: false,
+            status: res?.status || 500,
+            id: clean,
+            action: actKey,
+            error: msg,
+            elapsedMs: Date.now() - startedAt,
+          };
+        }
+        rec.hitCount = (rec.hitCount || 0) + 1;
+        return {
+          ok: true,
+          id: clean,
+          action: actKey,
+          result: res.result === undefined ? null : res.result,
+          elapsedMs: Date.now() - startedAt,
+        };
+      } catch (err) {
+        const msg = String(err?.message || err).slice(0, 200);
+        rec.errorCount = (rec.errorCount || 0) + 1;
+        rec.lastError = msg;
+        log(`[extensions] 沙箱动作 ${actKey} 执行异常 (${clean}): ${msg}`);
+        return {
+          ok: false,
+          status: 500,
+          id: clean,
+          action: actKey,
+          error: msg,
+          elapsedMs: Date.now() - startedAt,
+        };
+      }
+    }
+
     try {
-      const cfg = getConfig(clean, { maskSecrets: false });
       const result = await withTimeout(
         action.run({ config: cfg, payload: isPlainObject(payload) ? payload : {}, log }),
         ACTION_TIMEOUT_MS,
@@ -674,6 +896,7 @@ export function createExtensionManager({ extensionsDir = '', stateDir = '', log 
   }
 
   async function testCommand(id, rawText, ctx = {}) {
+    await reloadChain;
     const clean = String(id || '').trim();
     const rec = registry.get(clean);
     if (!rec) return { ok: false, status: 404, error: '扩展不存在' };
@@ -682,13 +905,63 @@ export function createExtensionManager({ extensionsDir = '', stateDir = '', log 
     const raw = String(rawText ?? '').trim();
     if (!raw.startsWith('/')) return { ok: false, status: 400, error: '测试指令必须以 / 开头' };
     const [cmdToken, ...restParts] = raw.split(/\s+/);
-    const handler = rec.commands?.[cmdToken];
-    if (typeof handler !== 'function') {
+    if (!rec.commands?.[cmdToken]) {
       return { ok: false, status: 404, error: `扩展 ${clean} 未注册命令 ${cmdToken}` };
     }
     const startedAt = Date.now();
+    const cfg = getConfig(clean, { maskSecrets: false });
+
+    if (useSandbox) {
+      try {
+        const res = await sandboxHost.testCommand(clean, raw, {
+          ctx,
+          config: cfg,
+          timeoutMs: HOOK_TIMEOUT_MS,
+        });
+        if (!res?.ok) {
+          const msg = String(res?.error || '试跑失败').slice(0, 200);
+          if ((res?.status || 500) >= 500) {
+            rec.errorCount = (rec.errorCount || 0) + 1;
+            rec.lastError = msg;
+          }
+          return {
+            ok: false,
+            status: res?.status || 500,
+            extensionId: clean,
+            command: cmdToken,
+            handled: false,
+            error: msg,
+            elapsedMs: Date.now() - startedAt,
+          };
+        }
+        rec.hitCount = (rec.hitCount || 0) + 1;
+        return {
+          ok: true,
+          extensionId: clean,
+          command: cmdToken,
+          handled: Boolean(res.handled),
+          reply: typeof res.reply === 'string' ? res.reply : '',
+          rawResult: res.rawResult ?? null,
+          elapsedMs: Date.now() - startedAt,
+        };
+      } catch (err) {
+        const msg = String(err?.message || err).slice(0, 200);
+        rec.errorCount = (rec.errorCount || 0) + 1;
+        rec.lastError = msg;
+        return {
+          ok: false,
+          status: 500,
+          extensionId: clean,
+          command: cmdToken,
+          handled: false,
+          error: msg,
+          elapsedMs: Date.now() - startedAt,
+        };
+      }
+    }
+
     try {
-      const cfg = getConfig(clean, { maskSecrets: false });
+      const handler = rec.commands[cmdToken];
       const res = await withTimeout(
         handler({
           ...ctx,
@@ -728,9 +1001,48 @@ export function createExtensionManager({ extensionsDir = '', stateDir = '', log 
   }
 
   async function runCommand(text, ctx = {}) {
+    await reloadChain;
     const raw = String(text ?? '').trim();
     if (!raw.startsWith('/')) return { handled: false };
     const [cmdToken, ...restParts] = raw.split(/\s+/);
+    const hasActiveCandidate = [...registry.values()].some(
+      (rec) => !rec.loadFailed && !disabledIds.has(rec.id) && Boolean(rec.commands?.[cmdToken]),
+    );
+    if (!hasActiveCandidate) return { handled: false };
+
+    if (useSandbox) {
+      try {
+        const res = await sandboxHost.runCommand(raw, {
+          ctx,
+          configs: getAllConfigsMap(),
+          disabledIds: [...disabledIds],
+          timeoutMs: HOOK_TIMEOUT_MS,
+        });
+        for (const pid of res?.hits || []) {
+          const rec = registry.get(pid);
+          if (rec) rec.hitCount = (rec.hitCount || 0) + 1;
+        }
+        for (const e of res?.errors || []) {
+          const rec = registry.get(e.pluginId);
+          if (rec) {
+            rec.errorCount = (rec.errorCount || 0) + 1;
+            rec.lastError = String(e.error || '').slice(0, 200);
+            log(`[extensions] 命令 ${cmdToken} 执行异常 (${rec.id}): ${rec.lastError}`);
+          }
+        }
+        if (res?.handled || res?.matched) {
+          return {
+            handled: true,
+            extensionId: res.extensionId || res.pluginId,
+            reply: typeof res.reply === 'string' ? res.reply : '',
+          };
+        }
+      } catch (err) {
+        log(`[extensions] 沙箱命令 ${cmdToken} 调用异常: ${err?.message ?? err}`);
+      }
+      return { handled: false };
+    }
+
     const argsText = restParts.join(' ');
     for (const rec of registry.values()) {
       if (rec.loadFailed || disabledIds.has(rec.id)) continue;
@@ -768,9 +1080,51 @@ export function createExtensionManager({ extensionsDir = '', stateDir = '', log 
   }
 
   async function runHook(hookName, ctx = {}) {
+    await reloadChain;
     let blocked = false;
     let skip = false;
     const replies = [];
+    const hasActiveHook = [...registry.values()].some(
+      (rec) => !rec.loadFailed && !disabledIds.has(rec.id) && Boolean(rec.hooks?.[hookName]),
+    );
+    if (!hasActiveHook) return { blocked, skip, replies };
+
+    if (useSandbox) {
+      try {
+        const res = await sandboxHost.runHook(hookName, {
+          ctx,
+          configs: getAllConfigsMap(),
+          disabledIds: [...disabledIds],
+          timeoutMs: HOOK_TIMEOUT_MS,
+        });
+        for (const pid of res?.hits || []) {
+          const rec = registry.get(pid);
+          if (rec) rec.hitCount = (rec.hitCount || 0) + 1;
+        }
+        for (const e of res?.errors || []) {
+          const rec = registry.get(e.pluginId);
+          if (rec) {
+            rec.errorCount = (rec.errorCount || 0) + 1;
+            rec.lastError = String(e.error || '').slice(0, 200);
+            log(`[extensions] 钩子 ${hookName} 执行异常 (${rec.id}): ${rec.lastError}`);
+          }
+        }
+        for (const item of res?.results || []) {
+          const out = item?.output;
+          if (out && typeof out === 'object') {
+            if (out.block === true) blocked = true;
+            if (out.skip === true) skip = true;
+            if (typeof out.reply === 'string' && out.reply.trim()) {
+              replies.push({ extensionId: item.pluginId, reply: out.reply.trim() });
+            }
+          }
+        }
+      } catch (err) {
+        log(`[extensions] 沙箱钩子 ${hookName} 调用异常: ${err?.message ?? err}`);
+      }
+      return { blocked, skip, replies };
+    }
+
     for (const rec of registry.values()) {
       if (rec.loadFailed || disabledIds.has(rec.id)) continue;
       const fn = rec.hooks?.[hookName];
@@ -806,6 +1160,8 @@ export function createExtensionManager({ extensionsDir = '', stateDir = '', log 
       total: items.length,
       enabledCount: items.filter((x) => x.enabled).length,
       errorTotal: items.reduce((acc, x) => acc + (Number(x.errorCount) || 0), 0),
+      sandboxed: useSandbox,
+      sandboxPid: sandboxHost?.getChildPid?.() || 0,
     };
   }
 
@@ -815,6 +1171,7 @@ export function createExtensionManager({ extensionsDir = '', stateDir = '', log 
     reload,
     startWatch,
     stopWatch,
+    close,
     list,
     setEnabled,
     getConfig,

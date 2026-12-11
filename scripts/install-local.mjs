@@ -11,7 +11,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { execSync } from 'node:child_process';
 import { fileURLToPath, pathToFileURL } from 'node:url';
-import { copyTreeSafeSync, INSTALL_META_FILE, readGitHeadMeta, resolveRepoSlug, sameDependencies } from '../src/self-updater.js';
+import { copyTreeSafeSync, inferUpdateChannel, INSTALL_META_FILE, readGitHeadMeta, resolveRepoSlug, sameDependencies } from '../src/self-updater.js';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const repoRoot = path.resolve(__dirname, '..');
@@ -160,14 +160,17 @@ export function installLocalPlugin({ destRoot = '' } = {}) {
   try {
     const pkg = JSON.parse(fs.readFileSync(path.join(repoRoot, 'package.json'), 'utf8'));
     const gitMeta = readGitHeadMeta(repoRoot);
+    const ver = String(pkg?.version || '2.0.0');
+    const br = gitMeta?.branch || 'main';
     const metaPayload = {
-      version: String(pkg?.version || '2.0.0'),
+      version: ver,
+      channel: inferUpdateChannel({ branch: br, version: ver }),
       commitSha: gitMeta?.commitSha || '',
       commitDate: gitMeta?.commitDate || '',
       commitMessage: gitMeta?.commitMessage || '',
       installedAt: new Date().toISOString(),
       repo: resolveRepoSlug(repoRoot),
-      branch: 'main',
+      branch: br,
       method: 'local-install',
     };
     fs.writeFileSync(path.join(dstDir, INSTALL_META_FILE), `${JSON.stringify(metaPayload, null, 2)}\n`, 'utf8');
@@ -231,9 +234,17 @@ async function hotReloadInstalledRuntime(dstDir, dataDir) {
     }
   } catch {}
 
-  // 2. 通知正在运行的 Antigravity 客户端热刷新后台 MCP 服务
+  // 2. 自动为已安装插件目录与用户级 mcp_config.json 补齐 QQ_MCP_HOST=client-ls，并通知运行中的客户端热刷新 MCP 服务
   try {
-    const { discoverClientLanguageServer, callClientLsRpc } = await import('../src/client-ls-runner.js');
+    const {
+      discoverClientLanguageServer,
+      callClientLsRpc,
+      ensureClientLsSlimMcpConfigSynced,
+    } = await import('../src/client-ls-runner.js');
+    const syncRes = ensureClientLsSlimMcpConfigSynced({ pluginDirs: [dstDir] });
+    if (syncRes.patchedPaths.length > 0) {
+      console.log(`  极速配置迁移  : 已自动补齐 ${syncRes.patchedPaths.length} 处 mcp_config.json 的 QQ_MCP_HOST=client-ls`);
+    }
     const ep = await discoverClientLanguageServer({ force: true });
     if (ep) {
       await Promise.allSettled([

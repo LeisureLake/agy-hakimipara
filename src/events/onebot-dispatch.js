@@ -18,6 +18,7 @@ export function attachOneBotEventDispatch(bot, ctx) {
     handleGroupBanNotice,
     handleGroupIncreaseNotice,
     handleRecallNotice,
+    handleRequestEvent,
     noteUpstreamPacket,
     noteReceiveHealth,
     reportOnebotHealth,
@@ -104,11 +105,16 @@ export function attachOneBotEventDispatch(bot, ctx) {
     const post = event?.post_type;
     noteUpstreamPacket?.(
       post
-        ? `${post}${event.notice_type ? `/${event.notice_type}` : ''}${event.meta_event_type ? `/${event.meta_event_type}` : ''}${event.message_type ? `/${event.message_type}` : ''}`
+        ? `${post}${event.notice_type ? `/${event.notice_type}` : ''}${event.request_type ? `/${event.request_type}` : ''}${event.meta_event_type ? `/${event.meta_event_type}` : ''}${event.message_type ? `/${event.message_type}` : ''}`
         : 'event',
     );
     if (event?.self_id != null && !getSelfUserId?.()) {
       setSelfUserId?.(String(event.self_id));
+    }
+    if (post === 'request' && typeof handleRequestEvent === 'function') {
+      Promise.resolve(handleRequestEvent(event)).catch((error) => {
+        log?.('处理入群/好友申请事件出错:', error?.message ?? error);
+      });
     }
     if (post === 'meta_event' && event?.meta_event_type === 'heartbeat') {
       if (typeof event.status?.good === 'boolean') noteReceiveHealth?.(event.status.good, 'heartbeat');

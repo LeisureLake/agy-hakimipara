@@ -1,0 +1,971 @@
+import fs from 'node:fs';
+import path from 'node:path';
+import { observeSmartChimeIncoming } from '../group-enhancements.js';
+import { isPrivateSessionKey } from '../platform-key.js';
+import { handleTrpgCommand } from '../trpg-dice.js';
+import {
+  buildFactCheckDirective,
+  detectFactCheckTrigger,
+  isDebunkVerdict,
+} from '../fact-check.js';
+import { extractForwardIds } from '../forward.js';
+import {
+  parseIncomingMessageSegments,
+  segmentsToText as defaultSegmentsToText,
+} from './bootstrap-fs-and-lock.js';
+
+export function createIncomingCommandAndChatHandler({
+  ROOT,
+  MAX_MEDIA_COUNT,
+  MAX_MEDIA_STORE_PER_KEY,
+  DSH_CONTROL_TIMEOUT_MS,
+  SILENT_MARKER,
+  DIRECTION_HINT,
+  SPACE_SPLIT_HINT,
+  getCfg,
+  getState,
+  getApi,
+  getBot,
+  getWechatBot,
+  getDshReady,
+  getCurrentMode,
+  getSelfUserId,
+  getSelfDisplayName,
+  wechatHealth,
+  sessionTransportMap,
+  qqEntityIds,
+  wechatEntityIds,
+  messageMediaStore,
+  seenForwardIds,
+  modelAppliedSessions,
+  reverse,
+  collectors,
+  sendToolSucceededSessions,
+  pendingSendToolCalls,
+  v2TurnStartAt,
+  turnLeaseNoted,
+  toolCallNames,
+  pending,
+  queued,
+  queuedHintAt,
+  sessionPromises,
+  selfRefShownSessions,
+  pendingWakeKeys,
+  wakeConfigUpdatedKeys,
+  markReadCalledKeys,
+  wakeConfigMissCount,
+  slangWindows,
+  slangExtractionCooldowns,
+  slangSubmitTimes,
+  getSocial,
+  getSocialV2,
+  bumpSessionEpoch,
+  agyDailySchedule,
+  ncmTogether,
+  extensionManager,
+  remoteTaskRunner,
+  joinRequestManager,
+  trpgStore,
+  repeatChain,
+  factCheckStore,
+  factCheckAutoCooldown,
+  pendingFactCheckPrevCooldown,
+  pendingFactCheckByKey,
+  silenceJudge,
+  semanticAux,
+  convKey,
+  matchesPlatformScopedList,
+  modeAllowed,
+  allowed,
+  ignoredSender,
+  isSessionAllowedInCurrentMode,
+  resolveGroupMemberName,
+  resolveReplyInfo,
+  segmentsToText,
+  extractMediaFromSegments,
+  isQuoteTargetSelf,
+  transcribeIncomingVoiceSegments,
+  fetchOneBotAvBuffer,
+  detectAudioFormat,
+  readRoleState,
+  writeRoleState,
+  resolveSessionRole,
+  sanitizeRoleName,
+  currentRoleHint,
+  handlePendingAnswer,
+  cancelPendingEntry,
+  forgetDeliveryCursor,
+  drainPromptQueue,
+  cancelSocialTimers,
+  clearSocialV2Timers,
+  disarmPendingWakeLease,
+  forgetAgentToken,
+  saveSocialV2State,
+  saveState,
+  withTimeout,
+  sendToQQ,
+  lastSendSucceeded,
+  recordSentMessagesV2,
+  appendSocialV2Message,
+  resolveSessionWakeOverrideV2,
+  readThroughSeqV2,
+  acknowledgeMessagesV2,
+  evaluateWakeTriggerV2,
+  isDirectedWakeReason,
+  extendPendingMessageMergeV2,
+  feedSlangWindow,
+  sanitizeDisplayName,
+  sanitizeUntrustedText,
+  mediaHintFor,
+  isGroupMutedNow,
+  hasAtAllWithoutExplicitSelf,
+  isSocialEnabled,
+  appendRecentMessage,
+  socialState,
+  appendSummary,
+  triggerActiveDurationExit,
+  scheduleSocialReply,
+  isDirectAddress,
+  enterActive,
+  buildContextBlock,
+  deliverPrompt,
+  sendQueueHintOnce,
+  appendSocialV2Poke,
+  getSocialV2State,
+  scheduleWakeV2,
+  isPokeBlockedByOverride,
+  appendActivity,
+  log,
+}) {
+  async function preprocessIncomingMessage(kind, id, event, cfg) {
+    const incomingChannel = event?._channel === 'wechat' ? 'wechat' : 'qq';
+    const key = convKey(kind, id, incomingChannel);
+    sessionTransportMap.set(key, incomingChannel);
+    if (incomingChannel === 'wechat') {
+      if (kind === 'group') wechatEntityIds.groups.add(String(id));
+      else wechatEntityIds.friends.add(String(id));
+    } else {
+      if (kind === 'group') qqEntityIds.groups.add(String(id));
+      else qqEntityIds.friends.add(String(id));
+    }
+    const isOwnerPre = incomingChannel === 'qq' && cfg.ownerQQ != null && String(cfg.ownerQQ).trim() !== '' && String(event?.user_id ?? '') === String(cfg.ownerQQ).trim();
+    if (kind === 'private' && !isOwnerPre) {
+      const subType = String(event?.sub_type ?? '').trim().toLowerCase();
+      const explicitAllowPriv = (cfg.allow?.private ?? cfg.allow?.privates ?? []).map(String);
+      if (['group', 'group_self', 'stranger', 'other'].includes(subType) && !matchesPlatformScopedList(explicitAllowPriv, 'private', String(id), incomingChannel)) {
+        log(`[guard] 忽略非好友临时会话私聊 ${key} (sub_type=${subType})`);
+        return { handled: true };
+      }
+    }
+    const currentMode = getCurrentMode();
+    if (!modeAllowed(key, kind, id, cfg, currentMode, incomingChannel)) {
+      log(`忽略未授权会话 ${key}（当前模式 ${currentMode}，来自 ${event.user_id}）`);
+      return { handled: true };
+    }
+    if (ignoredSender(event.user_id, cfg)) {
+      log(`忽略名单中的发送者消息 ${key}`);
+      return { handled: true };
+    }
+    const atPromiseByQq = new Map();
+    const resolveAtName = (qq) => {
+      if (kind !== 'group') return Promise.resolve(null);
+      const qqKey = String(qq ?? '');
+      if (atPromiseByQq.has(qqKey)) return atPromiseByQq.get(qqKey);
+      const p = (async () => {
+        const activeNick = incomingChannel === 'wechat'
+          ? (wechatHealth.nickname || cfg.wechat?.selfName || '')
+          : getSelfDisplayName();
+        const activeSelfId = incomingChannel === 'wechat'
+          ? (wechatHealth.selfId || '')
+          : getSelfUserId();
+        if (activeNick && qqKey === String(event.self_id ?? activeSelfId ?? '')) {
+          return activeNick;
+        }
+        return resolveGroupMemberName(event.group_id, qq, incomingChannel);
+      })();
+      atPromiseByQq.set(qqKey, p);
+      return p;
+    };
+    const quotedForwardIds = [];
+    const quotedMediaList = [];
+    const replyPromiseById = new Map();
+    let resolvedReplyInfoCount = 0;
+    const resolveReply = (messageId) => {
+      const msgKey = String(messageId ?? '');
+      if (replyPromiseById.has(msgKey)) return replyPromiseById.get(msgKey);
+      const p = (async () => {
+        const info = await resolveReplyInfo(kind, id, messageId, event.self_id, incomingChannel);
+        if (info && typeof info === 'object') resolvedReplyInfoCount += 1;
+        if (info?.forwardIds?.length) {
+          for (const fid of info.forwardIds) {
+            if (!quotedForwardIds.includes(fid)) quotedForwardIds.push(fid);
+          }
+        }
+        if (info?.media?.length) {
+          for (const m of info.media) {
+            if (quotedMediaList.length < MAX_MEDIA_COUNT) quotedMediaList.push(m);
+          }
+        }
+        return info;
+      })();
+      replyPromiseById.set(msgKey, p);
+      return p;
+    };
+    const rawSegments = event.message ?? [];
+    let textContent = '';
+    let plainContent = '';
+    let quoteTargetIsSelf = false;
+    if (!segmentsToText || segmentsToText === defaultSegmentsToText) {
+      const parsedSegs = await parseIncomingMessageSegments(rawSegments, {
+        resolveAtName,
+        resolveReply,
+        selfId: event.self_id,
+      });
+      textContent = parsedSegs.textContent;
+      plainContent = parsedSegs.plainContent;
+      if (parsedSegs.hasReplySegment) {
+        quoteTargetIsSelf = resolvedReplyInfoCount > 0
+          ? parsedSegs.quoteTargetIsSelf
+          : (typeof isQuoteTargetSelf === 'function'
+            ? await isQuoteTargetSelf(rawSegments, kind, id, event.self_id, incomingChannel)
+            : false);
+      }
+    } else {
+      [textContent, plainContent] = await Promise.all([
+        segmentsToText(rawSegments, { resolveAtName, resolveReply }),
+        segmentsToText(rawSegments, { resolveAtName, includeReply: false }),
+      ]);
+      const hasReplySeg = Array.isArray(rawSegments) && rawSegments.some((s) => s?.type === 'reply' && s?.data?.id != null);
+      if (hasReplySeg) {
+        if (resolvedReplyInfoCount > 0 && event.self_id != null) {
+          const infos = await Promise.all([...replyPromiseById.values()]);
+          quoteTargetIsSelf = infos.some((info) => info?.userId != null && String(info.userId) === String(event.self_id));
+        } else if (typeof isQuoteTargetSelf === 'function') {
+          quoteTargetIsSelf = await isQuoteTargetSelf(rawSegments, kind, id, event.self_id, incomingChannel);
+        }
+      }
+    }
+    const mediaList = [...extractMediaFromSegments(rawSegments), ...quotedMediaList].slice(0, MAX_MEDIA_COUNT);
+    const messageRef = String(event.message_id ?? event.msg_id ?? event.message_seq ?? '');
+    const seqRef = event.message_seq != null ? String(event.message_seq) : '';
+    const refsToStore = [...new Set([messageRef, seqRef].filter(Boolean))];
+    if (refsToStore.length > 0 && mediaList.length > 0) {
+      let mediaByRef = messageMediaStore.get(key);
+      if (!mediaByRef) {
+        mediaByRef = new Map();
+        messageMediaStore.set(key, mediaByRef);
+      }
+      for (const ref of refsToStore) mediaByRef.set(ref, mediaList);
+      while (mediaByRef.size > MAX_MEDIA_STORE_PER_KEY) {
+        const oldestKey = mediaByRef.keys().next().value;
+        if (oldestKey === undefined) break;
+        mediaByRef.delete(oldestKey);
+      }
+    }
+    if (!isSessionAllowedInCurrentMode(key)) return { handled: true };
+    if (!plainContent && !quoteTargetIsSelf) return { handled: true };
+    const isOwner = incomingChannel === 'qq' && cfg.ownerQQ != null && String(cfg.ownerQQ).trim() !== '' && String(event.user_id) === String(cfg.ownerQQ).trim();
+    if (cfg.socialV2?.smartChime?.autoAsrEnabled !== false && mediaList.some((m) => m && m.kind === 'audio')) {
+      try {
+        const asrRes = await transcribeIncomingVoiceSegments({
+          segments: event.message ?? [],
+          mediaList,
+          plainContent,
+          textContent,
+          messageId: event.message_id ?? event.msg_id ?? null,
+          sessionKey: key,
+          channel: incomingChannel,
+          bot: incomingChannel === 'wechat' ? getWechatBot() : getBot(),
+          config: cfg.socialV2?.smartChime,
+          resolveAudioPayload: async (media, idx) => {
+            const av = await fetchOneBotAvBuffer(media, { messageId: messageRef, sessionKey: key });
+            if (!av?.buffer?.length) return null;
+            const ext = detectAudioFormat(av.buffer) || '.mp3';
+            const mimeType = ext === '.wav' ? 'audio/wav' : (ext === '.ogg' ? 'audio/ogg' : (ext === '.m4a' ? 'audio/mp4' : 'audio/mpeg'));
+            return { buffer: av.buffer, fileName: `qq_voice_${idx}${ext}`, mimeType };
+          },
+          log,
+        });
+        if (asrRes.transcribed) {
+          plainContent = asrRes.plainContent;
+          textContent = asrRes.textContent;
+        }
+      } catch (asrErr) {
+        log(`[asr] ${key} 语音自动转文字处理异常: ${asrErr?.message ?? asrErr}`);
+      }
+    }
+    if (kind === 'private' && isOwner && cfg.ncm?.enabled !== false && cfg.ncm?.autoReactOnLink !== false && plainContent && /(?:listen-together|一起听|roomId=|163cn\.tv\/)/i.test(plainContent)) {
+      void (async () => {
+        try {
+          const info = await ncmTogether.resolveLinkFromText(plainContent);
+          if (info?.type === 'room' && info.roomId) {
+            const jr = await ncmTogether.createOrJoinRoom({ input: plainContent });
+            if (jr?.ok) log(`[ncm] 已自动识别主人私聊一起听链接并加入房间 ${jr.roomId || info.roomId}`);
+          }
+        } catch {}
+      })();
+    }
+    const roleState = readRoleState();
+
+    const p = pending.get(key);
+    if (p && isOwner) {
+      await handlePendingAnswer(p, plainContent, key, isOwner);
+      return { handled: true };
+    }
+
+    if (roleState.mode === 'silent' && !isOwner) {
+      appendActivity(`${key}（静默模式）群友 ${event.user_id}：${textContent.slice(0, 80)}`);
+      log(`静默模式，忽略群友消息 ${key}`);
+      return { handled: true };
+    }
+
+    if (!isOwner && /进入角色扮演|退出角色扮演|切换角色|设置角色|改角色|换角色|关闭角色扮演|开启角色扮演/.test(plainContent)) {
+      await sendToQQ(key, '角色切换仅管理员可在管理端操作，群内不支持。');
+      return { handled: true };
+    }
+
+    return {
+      handled: false,
+      incomingChannel,
+      key,
+      textContent,
+      plainContent,
+      mediaList,
+      messageRef,
+      quotedForwardIds,
+      quoteTargetIsSelf,
+      isOwner,
+      roleState,
+    };
+  }
+
+  async function handleAdminSlashCommand({ key, kind, id, incomingChannel, plainContent, isOwner, roleState, cfg }) {
+    if (!plainContent.startsWith('/')) return false;
+    if (!isOwner) {
+      log(`忽略非管理员斜杠命令 ${key}`);
+      return true;
+    }
+    const state = getState();
+    const api = getApi();
+    const social = getSocial();
+    const socialV2 = getSocialV2();
+    if (plainContent === '/reset' || plainContent === '/new') {
+      const old = state.sessions[key];
+      if (old) {
+        bumpSessionEpoch();
+        delete state.sessions[key];
+        modelAppliedSessions.delete(old);
+        delete state.sessionPolicies[key];
+        reverse.delete(old);
+        forgetDeliveryCursor(old);
+        collectors.delete(old);
+        sendToolSucceededSessions.delete(old);
+        pendingSendToolCalls.delete(old);
+        v2TurnStartAt.delete(old);
+        turnLeaseNoted.delete(old);
+        toolCallNames.delete(old);
+        social.silentTurns.delete(old);
+        social.exitingSessions.delete(old);
+        const pe = pending.get(key);
+        if (pe) {
+          clearTimeout(pe.timer);
+          cancelPendingEntry(pe).catch(() => {});
+        }
+        pending.delete(key);
+        queued.delete(key);
+        queuedHintAt.delete(key);
+        sessionPromises.delete(key);
+        drainPromptQueue(key, '会话已重置');
+        social.recentMessages.delete(key);
+        messageMediaStore.delete(key);
+        social.pendingSummaries.delete(key);
+        social.states.delete(key);
+        social.silentContext.delete(key);
+        slangWindows.delete(key);
+        slangExtractionCooldowns.delete(key);
+        slangSubmitTimes.delete(key);
+        cancelSocialTimers(key);
+        clearSocialV2Timers(key);
+        disarmPendingWakeLease(key);
+        selfRefShownSessions.delete(key);
+        pendingWakeKeys.delete(key);
+        wakeConfigUpdatedKeys.delete(key);
+        markReadCalledKeys.delete(key);
+        wakeConfigMissCount.delete(key);
+        forgetAgentToken(key);
+        socialV2.conversations.delete(key);
+        seenForwardIds.delete(key);
+        saveSocialV2State();
+        saveState();
+        try { await withTimeout(api.stopSessionWork(old), DSH_CONTROL_TIMEOUT_MS, 'stopSessionWork'); }
+        catch (error) { log(`⚠️ 停止旧会话失败 ${key}：${error?.message ?? error}；请在 DSH 检查旧任务`); }
+        try { await withTimeout(api.workspace.archiveSession({ sessionId: old }), DSH_CONTROL_TIMEOUT_MS, 'archiveSession'); } catch {}
+        await sendToQQ(key, '已重置会话，下次消息将开新上下文');
+      }
+      return true;
+    }
+    if (plainContent === '/status') {
+      const rs = readRoleState();
+      const effRole = resolveSessionRole(key);
+      await sendToQQ(key, `会话 ${state.sessions[key] ?? '未创建'}；白名单 ${allowed(kind, id, cfg, incomingChannel) ? '通过' : '拦截'}；角色 ${effRole ?? '无'}；模式 ${rs.mode}`);
+      return true;
+    }
+    if (plainContent === '/role' || plainContent.startsWith('/role ')) {
+      const name = sanitizeRoleName(plainContent.slice(5).trim());
+      if (!name || name === 'off' || name === 'clear') {
+        writeRoleState(null, roleState.mode);
+        await sendToQQ(key, '已清除角色，恢复正常人格。');
+      } else {
+        const roleFile = path.join(ROOT, 'roles', name + '.md');
+        if (!fs.existsSync(roleFile)) {
+          await sendToQQ(key, `角色「${name}」不存在。请将角色文件放入数据目录 roles/ 下。`);
+        } else {
+          writeRoleState(name, roleState.mode);
+          await sendToQQ(key, `已切换角色：${name}。`);
+        }
+      }
+      return true;
+    }
+    if (plainContent === '/silent' || plainContent === '/quiet') {
+      writeRoleState(roleState.role, 'silent');
+      await sendToQQ(key, '已进入静默模式：群友消息不再回复，仅管理员可对话。');
+      return true;
+    }
+    if (plainContent === '/active' || plainContent === '/speak') {
+      writeRoleState(roleState.role, 'active');
+      await sendToQQ(key, '已退出静默模式，恢复正常回复。');
+      return true;
+    }
+    if (plainContent === '/life' || plainContent === '/life on' || plainContent === '/life off') {
+      if (plainContent === '/life on') {
+        agyDailySchedule.setSessionEnabled(key, true);
+        await sendToQQ(key, '✅ 已在本会话开启「AGY 每日日程」生活注入');
+      } else if (plainContent === '/life off') {
+        agyDailySchedule.setSessionEnabled(key, false);
+        await sendToQQ(key, '⏸ 已在本会话关闭「AGY 每日日程」注入（其他会话不受影响）');
+      } else {
+        const on = agyDailySchedule.isSessionEnabled(key);
+        const snap = agyDailySchedule.getCurrentSlot();
+        const curTxt = snap.current ? `${snap.current.start}-${snap.current.end} ${snap.current.activity}` : '暂无';
+        await sendToQQ(key, `📅 本会话 AGY 每日日程：${on ? '已开启' : '已关闭'}\n当前安排：${curTxt}\n可用 /life on 或 /life off 切换`);
+      }
+      return true;
+    }
+    return false;
+  }
+
+  async function routeNonV2IncomingMessage({
+    key,
+    kind,
+    event,
+    cfg,
+    textContent,
+    plainContent,
+    mediaList,
+    messageRef,
+    quoteTargetIsSelf,
+    isOwner,
+  }) {
+    const currentMode = getCurrentMode();
+    if (kind === 'group') {
+      feedSlangWindow(key, sanitizeDisplayName(event.sender?.card || event.sender?.nickname) || String(event.user_id), plainContent);
+    }
+
+    const roleHint = currentRoleHint(key);
+    const modelContent = currentMode === 'closed-agent' && isOwner ? textContent : sanitizeUntrustedText(textContent);
+    const senderDisplay = sanitizeDisplayName(event.sender?.card || event.sender?.nickname) || String(event.user_id);
+    const promptText = (roleHint ? roleHint + '\n\n' : '')
+      + (isOwner ? '【管理员】' : '')
+      + (kind === 'group'
+        ? `${sanitizeUntrustedText(senderDisplay)}：${modelContent}`
+        : modelContent)
+      + mediaHintFor(key, messageRef, mediaList);
+
+    appendActivity(`${key} ${isOwner ? '管理员' : '群友'} ${sanitizeDisplayName(event.sender?.nickname) || event.user_id}：${textContent.slice(0, 80)}`);
+
+    if (kind === 'group' && isGroupMutedNow(key)) {
+      log(`[mute-guard] ${key} 处于禁言退避期，跳过非二代模式投递`);
+      return;
+    }
+    if (kind === 'group' && hasAtAllWithoutExplicitSelf(event?.message, event?.self_id ?? getSelfUserId())) {
+      log(`[guard] ${key} 忽略 @全体成员 群公告`);
+      return;
+    }
+
+    if (isSocialEnabled()) {
+      const sender = kind === 'group' ? senderDisplay : '私聊';
+      appendRecentMessage(key, sender, textContent, plainContent, quoteTargetIsSelf, isOwner, mediaList, messageRef);
+      const st = socialState(key);
+
+      if (st.phase === 'exiting') {
+        appendSummary(key, sender, textContent, plainContent, isOwner, mediaList, messageRef);
+        log(`社交模式：${key} 退场中，新消息转入摘要`);
+        return;
+      }
+
+      if (st.phase === 'active' && triggerActiveDurationExit(key, st, Date.now())) {
+        appendSummary(key, sender, textContent, plainContent, isOwner, mediaList, messageRef);
+        log(`社交模式：${key} 活跃超时退场中，新消息转入摘要`);
+        return;
+      }
+
+      if (st.phase === 'active' || st.phase === 'probing') {
+        st.phase = 'active';
+        st.lastActiveMessageAt = Date.now();
+        st.probeDeadline = 0;
+        if (kind === 'private') {
+          const privPrompt = `${roleHint ? roleHint + '\n\n' : ''}${isOwner ? '【管理员】' : ''}${textContent}${mediaHintFor(key, messageRef, mediaList)}`;
+          scheduleSocialReply(
+            key,
+            privPrompt,
+            Number(cfg.social?.activeReplyDelayMinMs ?? 2000),
+            Number(cfg.social?.activeReplyDelayMaxMs ?? 8000),
+            '私聊即时回应',
+            false,
+            mediaList,
+          );
+          log(`社交模式：${key} 私聊活跃中收到消息，即时投递`);
+          return;
+        }
+        log(`社交模式：${key} 活跃中收到消息，等待批量检测`);
+        return;
+      }
+
+      const direct = isDirectAddress(plainContent, event, kind, key) || quoteTargetIsSelf;
+      const randomTrigger = Math.random() < Number(cfg.social?.triggerProbability ?? 0.15);
+      if (!direct && !randomTrigger) {
+        appendSummary(key, sender, textContent, plainContent, isOwner, mediaList, messageRef);
+        log(`社交模式：观望中未触发 ${key}（${sender}：${plainContent.slice(0, 40)}）`);
+        return;
+      }
+
+      enterActive(key);
+      const currentLine = (isOwner && kind === 'private')
+        ? `【管理员】${sanitizeUntrustedText(sender)}：${sanitizeUntrustedText(textContent)}`
+        : `${sanitizeUntrustedText(sender)}：${sanitizeUntrustedText(textContent)}`;
+      const directionHint = textContent.includes('[引用') ? DIRECTION_HINT + '\n' : '';
+      const replyInstruction = direct
+        ? `请回复消息。\n${directionHint}${SPACE_SPLIT_HINT}`
+        : `请根据情况决定是否回复。如果不需要回应、想潜水/不接话，请只输出 ${SILENT_MARKER}；否则正常回复。\n${directionHint}${SPACE_SPLIT_HINT}`;
+      const activePrompt = `${roleHint ? roleHint + '\n\n' : ''}【群聊上下文】\n${buildContextBlock(key)}\n【当前消息】${currentLine}${mediaHintFor(key, messageRef, mediaList)}\n\n${replyInstruction}`;
+      if (isOwner && kind === 'private') {
+        log(`社交模式：管理员私聊触发，立即投递 ${key}`);
+        await deliverPrompt(key, activePrompt, { media: mediaList });
+      } else {
+        scheduleSocialReply(
+          key,
+          activePrompt,
+          Number(cfg.social?.activeReplyDelayMinMs ?? 2000),
+          Number(cfg.social?.activeReplyDelayMaxMs ?? 8000),
+          '触发进入活跃',
+          false,
+          mediaList,
+        );
+      }
+      return;
+    }
+
+    if (!getDshReady()) await sendQueueHintOnce(key);
+    const result = await deliverPrompt(key, promptText, { media: mediaList });
+    if (result?.queued) {
+      await sendQueueHintOnce(key);
+      log(`DSH 不可用，消息入队 (${key})`);
+      return;
+    }
+    if (result?.retried) return;
+    if (result?.ok && !result.command && cfg.ackMessage && currentMode !== 'reserved2') {
+      await sendToQQ(key, cfg.ackMessage);
+    }
+    if (result?.ok) log(`已投递 ${key}: ${promptText.slice(0, 80)}${promptText.length > 80 ? '…' : ''}`);
+  }
+
+  async function handlePokeNoticeImpl(event, cfg) {
+    if (!event || event.sub_type !== 'poke') return;
+    const selfId = event.self_id;
+    const groupId = event.group_id ?? event.groupId ?? null;
+    const senderIdRaw = event.sender_id ?? event.user_id ?? event.sender?.user_id ?? null;
+    const targetIdRaw = event.target_id ?? event.targetId ?? null;
+    const senderId = senderIdRaw != null ? String(senderIdRaw) : '';
+    if (ignoredSender(senderId, cfg)) return;
+    const targetId = targetIdRaw != null ? String(targetIdRaw) : '';
+    if (senderId && selfId != null && String(senderId) === String(selfId)) return;
+    const pokeChannel = event?._channel === 'wechat' ? 'wechat' : 'qq';
+    let key;
+    let kind;
+    let id;
+    if (groupId != null) {
+      kind = 'group';
+      id = String(groupId);
+      key = convKey('group', id, pokeChannel);
+    } else {
+      kind = 'private';
+      const peer = event.user_id ?? senderId;
+      if (!peer) return;
+      id = String(peer);
+      key = convKey('private', id, pokeChannel);
+    }
+    const currentMode = getCurrentMode();
+    if (!modeAllowed(key, kind, id, cfg, currentMode, pokeChannel)) return;
+    if (currentMode !== 'reserved2') {
+      appendActivity(`${key} 收到拍一拍事件（非 reserved2，仅记录）：${senderId} -> ${targetId}`);
+      return;
+    }
+    let sender = senderId;
+    if (kind === 'group' && senderId) {
+      try {
+        sender = await resolveGroupMemberName(Number(id), senderId, pokeChannel) || senderId;
+      } catch {}
+    }
+    const targetIsSelf = !!targetId && selfId != null && String(targetId) === String(selfId);
+    const isOwner = pokeChannel === 'qq' && cfg.ownerQQ != null && String(cfg.ownerQQ).trim() !== '' && String(senderId) === String(cfg.ownerQQ).trim();
+    const msg = appendSocialV2Poke(key, {
+      sender,
+      userId: senderId || null,
+      targetId: targetId || null,
+      targetIsSelf,
+      isOwner,
+      groupId: groupId != null ? String(groupId) : null,
+      action: event.action,
+      suffix: event.suffix,
+    });
+    appendActivity(`${key} 拍一拍事件：${msg.text.slice(0, 80)}`);
+    if (getCurrentMode() !== 'reserved2') return;
+    if (getSocialV2().paused) return;
+    if (typeof isPokeBlockedByOverride === 'function' && isPokeBlockedByOverride(kind, key)) return;
+    const st = getSocialV2State(key);
+    if (!st.bootstrapSent) {
+      st.bootstrapSent = true;
+      saveSocialV2State();
+      scheduleWakeV2(key, 'bootstrap');
+    } else if (st.wakeConfig?.triggers?.poke) {
+      scheduleWakeV2(key, 'poke');
+    }
+  }
+
+  async function handleIncoming(kind, id, event, cfg) {
+    const prep = await preprocessIncomingMessage(kind, id, event, cfg);
+    if (!prep || prep.handled) return;
+    const {
+      incomingChannel,
+      key,
+      textContent,
+      plainContent,
+      mediaList,
+      messageRef,
+      quotedForwardIds,
+      quoteTargetIsSelf,
+      isOwner,
+      roleState,
+    } = prep;
+
+    if (remoteTaskRunner) {
+      const allForwardIdsPre = [...new Set([...extractForwardIds(event.message ?? []), ...(quotedForwardIds || [])])];
+      const hasReplySeg = Array.isArray(event.message) && event.message.some((s) => s?.type === 'reply' && s?.data?.id != null);
+      const quotedNonOwner = Boolean(hasReplySeg && !quoteTargetIsSelf && kind === 'group');
+      const rtRes = await remoteTaskRunner.tryHandleIncomingMessage({
+        key,
+        kind,
+        incomingChannel,
+        userId: event.user_id,
+        plainContent,
+        isOwner,
+        forwardIds: allForwardIdsPre,
+        quotedNonOwner,
+        hasMedia: Array.isArray(mediaList) && mediaList.length > 0,
+        cfg,
+      });
+      if (rtRes?.handled) {
+        return;
+      }
+    }
+
+    if (joinRequestManager) {
+      const jrRes = await joinRequestManager.tryHandleIncomingOwnerCommand({
+        key,
+        kind,
+        id,
+        incomingChannel,
+        userId: event.user_id,
+        plainContent,
+        rawSegments: event.message ?? [],
+        isOwner,
+      });
+      if (jrRes?.handled) {
+        return;
+      }
+    }
+
+    if (await handleAdminSlashCommand({ key, kind, id, incomingChannel, plainContent, isOwner, roleState, cfg })) {
+      return;
+    }
+
+    if (extensionManager) {
+      const extCtx = { sessionKey: key, kind, id, userId: event.user_id, isOwner, text: plainContent, rawText: textContent };
+      if (plainContent.startsWith('/')) {
+        const cmdRes = await extensionManager.runCommand(plainContent, extCtx);
+        if (cmdRes?.handled) {
+          if (cmdRes.reply) await sendToQQ(key, cmdRes.reply);
+          return;
+        }
+      }
+      const msgHook = await extensionManager.runHook('onMessage', extCtx);
+      if (Array.isArray(msgHook?.replies)) {
+        for (const r of msgHook.replies) {
+          if (r?.reply) await sendToQQ(key, r.reply);
+        }
+      }
+      if (msgHook?.blocked || msgHook?.block) {
+        log(`[extensions] 消息已被扩展钩子拦截 ${key}`);
+        return;
+      }
+    }
+
+    const currentMode = getCurrentMode();
+    const socialV2 = getSocialV2();
+    const selfUserId = getSelfUserId();
+
+    let trpgCritEvent = null;
+    if (plainContent && (plainContent[0] === '.' || plainContent[0] === '。')) {
+      const trpgSender = kind === 'group'
+        ? (sanitizeDisplayName(event.sender?.card || event.sender?.nickname) || String(event.user_id))
+        : (sanitizeDisplayName(event.sender?.nickname || event.sender?.card) || String(event.user_id));
+      const trpgRes = handleTrpgCommand({
+        text: plainContent,
+        sessionKey: key,
+        userId: event.user_id,
+        senderName: trpgSender,
+        store: trpgStore,
+        config: cfg.socialV2?.trpg,
+      });
+      if (trpgRes.handled) {
+        if (trpgRes.privateReply && event.user_id) {
+          const privTarget = convKey('private', event.user_id, incomingChannel);
+          if (privTarget === key) {
+            await sendToQQ(key, trpgRes.privateReply, { ai: false }).catch(() => {});
+            if (currentMode === 'reserved2') recordSentMessagesV2(key, [trpgRes.privateReply]);
+          } else {
+            if (trpgRes.publicReply) {
+              await sendToQQ(key, trpgRes.publicReply, { ai: false }).catch(() => {});
+              if (currentMode === 'reserved2') recordSentMessagesV2(key, [trpgRes.publicReply]);
+            }
+            await sendToQQ(privTarget, trpgRes.privateReply, { ai: false }).catch(() => {});
+          }
+        } else if (trpgRes.publicReply) {
+          await sendToQQ(key, trpgRes.publicReply, { ai: false }).catch(() => {});
+          if (currentMode === 'reserved2') recordSentMessagesV2(key, [trpgRes.publicReply]);
+        }
+        appendActivity(`${key} [trpg] ${trpgSender} 执行骰娘指令：${plainContent.slice(0, 60)}`);
+        if (currentMode === 'reserved2' && trpgRes.critEvent && cfg.socialV2?.trpg?.personaRoastOnCrit !== false && !socialV2.paused && !isGroupMutedNow(key)) {
+          trpgCritEvent = trpgRes;
+        } else {
+          if (currentMode === 'reserved2') {
+            appendSocialV2Message(key, trpgSender, textContent, plainContent, quoteTargetIsSelf, isOwner, event.message_id ?? event.msg_id ?? null, mediaList, event.user_id ?? null, []);
+            if (trpgRes.publicReply) {
+              appendSocialV2Message(key, '骰娘', trpgRes.publicReply, trpgRes.publicReply, false, false, null, [], selfUserId, []);
+            }
+          }
+          return;
+        }
+      }
+    }
+
+    if (currentMode === 'reserved2') {
+      const sender = kind === 'group'
+        ? (sanitizeDisplayName(event.sender?.card || event.sender?.nickname) || String(event.user_id))
+        : (sanitizeDisplayName(event.sender?.nickname || event.sender?.card) || '私聊');
+      const allForwardIds = [...new Set([...extractForwardIds(event.message ?? []), ...quotedForwardIds])];
+      appendSocialV2Message(key, sender, textContent, plainContent, quoteTargetIsSelf, isOwner, event.message_id ?? event.msg_id ?? null, mediaList, event.user_id ?? null, allForwardIds);
+      if (kind === 'group') {
+        observeSmartChimeIncoming(getSocialV2State(key), { isOwner, now: Date.now() });
+      }
+      if (trpgCritEvent && !(kind === 'group' && resolveSessionWakeOverrideV2(key)?.preset === 'at_only')) {
+        const critSummary = `[骰娘刚播报结果] ${trpgCritEvent.publicReply}（玩家刚刚触发了大成功/大失败，你可以用自己的角色口吻简短吐槽或接茬一句）`;
+        appendSocialV2Message(key, '系统', critSummary, critSummary, false, false, null, [], null, []);
+        const critSt = getSocialV2State(key);
+        critSt.bootstrapSent = true;
+        saveSocialV2State();
+        scheduleWakeV2(key, 'trpg_crit');
+        appendActivity(`${key} [trpg] 大成功/大失败触发 AI 人设吐槽唤醒`);
+        return;
+      }
+      if (kind === 'group') feedSlangWindow(key, sender, plainContent);
+      if (isGroupMutedNow(key)) {
+        appendActivity(`${key} [reserved2] 群禁言退避中，消息仅记录不唤醒：${textContent.slice(0, 60)}`);
+        return;
+      }
+      if (socialV2.paused) {
+        appendActivity(`${key} [reserved2] AI 已暂停，消息仅入库不唤醒：${textContent.slice(0, 80)}`);
+        return;
+      }
+      const st = getSocialV2State(key);
+
+      const fcCfg = cfg.socialV2?.factCheck ?? {};
+      const isAtOnlyForFc = kind === 'group' && resolveSessionWakeOverrideV2(key)?.preset === 'at_only';
+      const fcTrigger = detectFactCheckTrigger({
+        plainContent,
+        textContent,
+        hasForward: allForwardIds.length > 0,
+        hasMedia: mediaList.length > 0,
+        sessionKey: key,
+        config: isAtOnlyForFc ? { ...fcCfg, autoSniff: false } : fcCfg,
+        now: Date.now(),
+        lastAutoAt: factCheckAutoCooldown.get(key) || 0,
+      });
+      if (fcTrigger.triggered) {
+        const cachedFc = fcTrigger.fingerprint
+          ? factCheckStore.lookupCache(fcTrigger.fingerprint, fcCfg.cacheHours)
+          : null;
+        if (cachedFc) {
+          if (fcTrigger.mode === 'auto' && !isDebunkVerdict(cachedFc.verdict)) {
+            appendActivity(`${key} [fact_check] 命中历史真/未定论缓存（自动模式静默跳过）`);
+          } else {
+            const snapSeq = readThroughSeqV2(st);
+            let sentOk = false;
+            try {
+              sentOk = Boolean(await sendToQQ(key, cachedFc.reply, { ai: false }));
+            } catch {
+              sentOk = false;
+            }
+            if (sentOk && lastSendSucceeded(key)) {
+              recordSentMessagesV2(key, [cachedFc.reply]);
+              acknowledgeMessagesV2(st, snapSeq);
+              saveSocialV2State();
+              appendActivity(`${key} [fact_check] 命中 24h 缓存，0 Token 秒回辟谣卡`);
+              log(`[fact_check] ${key} 命中 24h 缓存 (${fcTrigger.mode})，0 Token 秒回`);
+            } else {
+              appendActivity(`${key} [fact_check] 24h 缓存辟谣卡发送失败，保留未读水位`);
+              log(`[fact_check] ${key} 24h 缓存辟谣卡发送失败，未推进已读水位`);
+            }
+            return;
+          }
+        } else {
+          const recentUnread = Array.isArray(st.unread) ? st.unread.slice(-5) : [];
+          const mergedForwardIds = [...new Set([
+            ...allForwardIds,
+            ...recentUnread.flatMap((m) => (Array.isArray(m?.forwardIds) ? m.forwardIds : [])),
+          ])];
+          const anyMedia = mediaList.length > 0
+            || recentUnread.some((m) => m?.hasMedia || (Array.isArray(m?.media) && m.media.length > 0));
+          const directive = buildFactCheckDirective({
+            mode: fcTrigger.mode,
+            sender,
+            hasForward: mergedForwardIds.length > 0,
+            forwardIds: mergedForwardIds,
+            hasMedia: anyMedia,
+          });
+          pendingFactCheckByKey.set(key, {
+            fingerprint: fcTrigger.fingerprint,
+            mode: fcTrigger.mode,
+            preview: plainContent.slice(0, 80),
+            directive,
+            at: Date.now(),
+          });
+          if (fcTrigger.mode === 'auto') {
+            pendingFactCheckPrevCooldown.set(key, factCheckAutoCooldown.get(key) || 0);
+            factCheckAutoCooldown.set(key, Date.now());
+          }
+          st.bootstrapSent = true;
+          saveSocialV2State();
+          scheduleWakeV2(key, fcTrigger.mode === 'manual' ? 'fact_check' : 'fact_check_auto');
+          appendActivity(`${key} [fact_check] 触发${fcTrigger.mode === 'manual' ? '主动求真' : '自动嗅探'}（${(fcTrigger.matchedSignals || []).join(', ')}）`);
+          return;
+        }
+      }
+
+      const isAtOnlyGroup = kind === 'group' && resolveSessionWakeOverrideV2(key)?.preset === 'at_only';
+      const effectiveSelfIdForRepeat = String(event?.self_id ?? selfUserId ?? '').trim();
+      const explicitAtSelfForRepeat = Array.isArray(event?.message)
+        && event.message.some((seg) => seg?.type === 'at' && String(seg.data?.qq) === effectiveSelfIdForRepeat);
+      if (
+        kind === 'group'
+        && !isAtOnlyGroup
+        && !quoteTargetIsSelf
+        && !explicitAtSelfForRepeat
+        && !hasAtAllWithoutExplicitSelf(event?.message, event?.self_id ?? selfUserId)
+      ) {
+        const hit = repeatChain.observe(key, event.user_id, plainContent, cfg.socialV2?.repeatChain, Date.now(), event.message);
+        if (hit.shouldRepeat && hit.text) {
+          void sendToQQ(key, hit.text, { ai: false, segments: hit.segments }).catch(() => {});
+          recordSentMessagesV2(key, [hit.text]);
+          appendActivity(`${key} [repeat_chain] 0 Token 跟风复读：${hit.text}`);
+          log(`[repeat_chain] ${key} 触发 0 Token 跟风复读: ${hit.text}`);
+          return;
+        }
+      }
+      if (!st.bootstrapSent && !isAtOnlyGroup) {
+        if (kind === 'group' && hasAtAllWithoutExplicitSelf(event?.message, event?.self_id ?? selfUserId)) {
+          appendActivity(`${key} [reserved2] 忽略 @全体成员 群公告首次唤醒`);
+          return;
+        }
+        st.bootstrapSent = true;
+        saveSocialV2State();
+        scheduleWakeV2(key, 'bootstrap');
+      } else {
+        const reason = evaluateWakeTriggerV2(key, st, event, kind, textContent, plainContent, quoteTargetIsSelf);
+        if (reason) {
+          if (!st.bootstrapSent) {
+            st.bootstrapSent = true;
+            saveSocialV2State();
+          }
+          const isDirect = isPrivateSessionKey(key)
+            || explicitAtSelfForRepeat
+            || Boolean(quoteTargetIsSelf)
+            || isDirectedWakeReason(reason);
+          const useLlmSilence = Boolean(cfg.semanticAux?.enabled && cfg.semanticAux?.llmSilenceJudgeEnabled);
+          const judge = await silenceJudge.evaluateAsync({
+            key,
+            reason,
+            text: plainContent,
+            recentMessages: st.recentMessages,
+            isDirect,
+            llmJudge: useLlmSilence ? (args) => semanticAux.judgeSilenceWithLlm(args) : null,
+          });
+          if (judge.blocked) {
+            appendActivity(`${key} [silence_judge] 旁路拦截低价值唤醒 (score=${judge.score}, ${judge.reason})`);
+            log(`[silence_judge] ${key} 0 Token 拦截唤醒 (${reason}, score=${judge.score}, ${judge.reason})`);
+          } else {
+            scheduleWakeV2(key, reason);
+          }
+        } else {
+          extendPendingMessageMergeV2(key, st);
+        }
+      }
+      appendActivity(`${key} [reserved2] 消息已入未读：${textContent.slice(0, 80)}`);
+      return;
+    }
+
+    await routeNonV2IncomingMessage({
+      key,
+      kind,
+      event,
+      cfg,
+      textContent,
+      plainContent,
+      mediaList,
+      messageRef,
+      quoteTargetIsSelf,
+      isOwner,
+    });
+  }
+
+  async function handlePokeNotice(event) {
+    if (event && event.sub_type === 'poke') {
+      const pokeChannel = event?._channel === 'wechat' ? 'wechat' : 'qq';
+      const groupId = event.group_id ?? event.groupId ?? null;
+      const kind = groupId != null ? 'group' : 'private';
+      const key = groupId != null ? convKey('group', String(groupId), pokeChannel) : '';
+      if (kind === 'group' && resolveSessionWakeOverrideV2(key)?.preset === 'at_only') return;
+    }
+    const cfg = typeof getCfg === 'function' ? getCfg() : {};
+    return handlePokeNoticeImpl(event, cfg);
+  }
+
+  return {
+    preprocessIncomingMessage,
+    handleAdminSlashCommand,
+    routeNonV2IncomingMessage,
+    handlePokeNoticeImpl,
+    handleIncoming,
+    handlePokeNotice,
+  };
+}

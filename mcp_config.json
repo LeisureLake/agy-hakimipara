@@ -10,7 +10,10 @@
       "command": "node",
       "args": [
         "${PLUGIN_ROOT}/src/mcp-onebot-safe.js"
-      ]
+      ],
+      "env": {
+        "QQ_MCP_HOST": "client-ls"
+      }
     },
     "onebot-host": {
       "command": "node",

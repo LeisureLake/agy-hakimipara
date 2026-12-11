@@ -1,0 +1,1158 @@
+/**
+ * 二代混合极速回复、统一出站防泄露守卫、动态域限只读 MCP、宿主 `<lookup/>` 代查、意图懒加载与弹性预洗白轮转引擎
+ * (src/v2-hybrid-speedup.js)
+ *
+ * 核心能力：
+ * 1. 混合双轨单轮极速出站信封解析 (`parseV2FastEnvelope`)：支持 `<cat-reply>` / `<cat-silent/>` / `<lookup/>`
+ *    （同时兼容 `<reply>` / `<silent/>`），无需工具往返即可 1 轮完成发言+配表情+推进已读水位；
+ * 2. 宿主只读代查闭环 (`executeHostLookup`)：模型输出 `<lookup type="memory|history|wiki|slang" query="..."/>` 时，
+ *    宿主在本地按当前 `key` 严格隔离检索并注入单轮有界 `<lookup-result>` 续写（每唤醒回合最多 1 次，零越权、防死循环）；
+ * 3. 统一出站防泄露守卫 (`evaluateReplyGuard`)：在宿主侧硬拦截本机路径、凭据赋值、已知会话/控制台令牌碎片，
+ *    以及系统提示词/沙箱标记/内部协议原文泄露；
+ * 4. 动态意图感知只读域限 MCP (`resolveTurnReadOnlyPolicy` + `evaluateScopedMcpAccess`)：
+ *    普通群聊默认开启 `scopedReadOnlyMcp: 'auto'`，日常闲聊彻底收走 `qq_send_message` 等写工具（防 Prompt Injection 诱导刷屏），
+ *    仅在 `sniffWakePromptIntents` 嗅探到画图/语音/点歌/闹钟/拍一拍/偷表情或主人私聊时按需放行对应动作工具；
+ * 5. 第 16 轮后台静默预洗白摘要 + 第 20 轮零延迟弹性换会话 + K-LRU 活跃群会话池 (`createElasticRolloverManager`)；
+ * 6. `social-v2.json` 异步单飞防抖原子落盘器 (`createAsyncAtomicJsonWriter`)。
+ */
+import fs from 'node:fs';
+import path from 'node:path';
+import crypto from 'node:crypto';
+import { SENSITIVE_RE } from './sensitive.js';
+import { SANDBOX_PROMPT_MARKER } from '../hooks/client-guard.mjs';
+import { parsePlatformKey, isPrivateSessionKey } from './platform-key.js';
+
+const XML_ATTR_RE = /([a-zA-Z_][\w-]*)\s*=\s*(?:"([^"]*)"|'([^']*)')/g;
+
+function decodeXmlEntities(str) {
+  return String(str ?? '')
+    .replace(/&quot;/g, '"')
+    .replace(/&apos;/g, "'")
+    .replace(/&#39;/g, "'")
+    .replace(/&lt;/g, '<')
+    .replace(/&gt;/g, '>')
+    .replace(/&amp;/g, '&');
+}
+
+function parseXmlAttrs(attrText = '') {
+  const attrs = Object.create(null);
+  const raw = String(attrText || '');
+  XML_ATTR_RE.lastIndex = 0;
+  let m;
+  while ((m = XML_ATTR_RE.exec(raw)) !== null) {
+    const k = String(m[1] || '').trim();
+    const v = decodeXmlEntities(m[2] !== undefined ? m[2] : (m[3] ?? '')).trim();
+    if (k) attrs[k] = v;
+  }
+  return attrs;
+}
+
+function parseOptionalSeq(raw) {
+  if (raw === undefined || raw === null || raw === '') return null;
+  const s = String(raw).trim();
+  if (!/^\d+$/.test(s)) return null;
+  const n = Number(s);
+  return Number.isSafeInteger(n) && n >= 0 ? n : null;
+}
+
+function parseOptionalNumber(raw) {
+  if (raw === undefined || raw === null || raw === '') return undefined;
+  const n = Number(String(raw).trim());
+  return Number.isFinite(n) ? n : undefined;
+}
+
+function stripOuterMarkdownFence(text) {
+  const trimmed = String(text ?? '').trim();
+  const m = /^```(?:xml|html|text)?\s*\r?\n([\s\S]*?)\r?\n```$/i.exec(trimmed);
+  return m ? m[1].trim() : trimmed;
+}
+
+/**
+ * 解析二代混合单轮结构化出站标签：
+ * - `<cat-silent seq="123"/>` 或 `<silent seq="123"/>`（亦兼容闭合空标签）
+ * - `<cat-reply seq="123" reply="456" sticker="st_1" kaomoji="开心" affection="+2" target="阿杰" reason="暖心">气泡1||气泡2</cat-reply>`
+ *   （同时兼容 `<reply ...>...</reply>`）
+ * - `<lookup type="history|memory|wiki|slang" query="关键词"/>`
+ */
+export function parseV2FastEnvelope(rawText) {
+  if (typeof rawText !== 'string' || !rawText.trim()) return null;
+  const cleaned = stripOuterMarkdownFence(rawText.replace(/^\[abuse\|gpt\]\s*/i, '').trim());
+  if (!cleaned || !cleaned.includes('<')) return null;
+
+  // 排除被反引号包裹的行内示例（如 `请输出 <cat-silent/>`）
+  if (/^`[^`]+`$/.test(cleaned)) return null;
+
+  // 1. 静默标签：<cat-silent .../> 或 <silent .../>（允许前后仅有空白或单个句号）
+  const silentSelfClosing = /^(?:[。\s]*)<(cat-silent|silent)((?:\s+[a-zA-Z_][\w-]*\s*=\s*(?:"[^"]*"|'[^']*'))*)\s*\/\s*>(?:[。\s]*)$/i.exec(cleaned);
+  const silentPaired = !silentSelfClosing
+    ? /^(?:[。\s]*)<(cat-silent|silent)((?:\s+[a-zA-Z_][\w-]*\s*=\s*(?:"[^"]*"|'[^']*'))*)\s*>\s*<\/\1\s*>(?:[。\s]*)$/i.exec(cleaned)
+    : null;
+  const silentMatch = silentSelfClosing || silentPaired;
+  if (silentMatch) {
+    const attrs = parseXmlAttrs(silentMatch[2]);
+    const throughSeq = parseOptionalSeq(attrs.seq ?? attrs.throughSeq ?? attrs['through-seq']);
+    return {
+      kind: 'silent',
+      tagName: silentMatch[1].toLowerCase(),
+      throughSeq,
+      attrs,
+    };
+  }
+
+  // 2. 只读检索信号标签：<lookup type="history|memory|wiki|slang" query="..."/>（亦兼容空闭合标签）
+  const lookupSelfClosing = /^(?:[。\s]*)<(cat-lookup|lookup)((?:\s+[a-zA-Z_][\w-]*\s*=\s*(?:"[^"]*"|'[^']*'))*)\s*\/\s*>(?:[。\s]*)$/i.exec(cleaned);
+  const lookupPaired = !lookupSelfClosing
+    ? /^(?:[。\s]*)<(cat-lookup|lookup)((?:\s+[a-zA-Z_][\w-]*\s*=\s*(?:"[^"]*"|'[^']*'))*)\s*>\s*<\/\1\s*>(?:[。\s]*)$/i.exec(cleaned)
+    : null;
+  const lookupMatch = lookupSelfClosing || lookupPaired;
+  if (lookupMatch) {
+    const attrs = parseXmlAttrs(lookupMatch[2]);
+    return {
+      kind: 'lookup',
+      tagName: lookupMatch[1].toLowerCase(),
+      lookupType: String(attrs.type || 'memory').trim().toLowerCase(),
+      query: String(attrs.query || attrs.q || '').trim(),
+      attrs,
+    };
+  }
+
+  // 3. 极速回复标签：<cat-reply ...>内容1||内容2</cat-reply> 或 <reply ...>...</reply>
+  const replyMatch = /^\s*<(cat-reply|reply)((?:\s+[a-zA-Z_][\w-]*\s*=\s*(?:"[^"]*"|'[^']*'))*)\s*>([\s\S]*?)<\/\1\s*>\s*$/i.exec(cleaned);
+  if (!replyMatch) return null;
+
+  const attrs = parseXmlAttrs(replyMatch[2]);
+  const rawBody = decodeXmlEntities(replyMatch[3]);
+  const throughSeq = parseOptionalSeq(attrs.seq ?? attrs.throughSeq ?? attrs['through-seq']);
+  const replyToMessageId = attrs.reply ?? attrs.replyTo ?? attrs.replyToMessageId ?? '';
+  const stickerId = String(attrs.sticker ?? attrs.stickerId ?? '').trim();
+  const kaomoji = String(attrs.kaomoji ?? '').trim();
+  const affectionDelta = parseOptionalNumber(attrs.affection ?? attrs.affectionDelta);
+  const affectionTrustDelta = parseOptionalNumber(attrs.trust ?? attrs.affectionTrustDelta);
+  const affectionIntimacyDelta = parseOptionalNumber(attrs.intimacy ?? attrs.affectionIntimacyDelta);
+  const affectionTarget = String(attrs.target ?? attrs.affectionTarget ?? '').trim();
+  const affectionReason = String(attrs.reason ?? attrs.affectionReason ?? '').trim();
+  const affectionFriendlyBanter = /^(?:1|true|yes)$/i.test(String(attrs.banter ?? attrs.friendlyBanter ?? ''));
+
+  const bubbles = rawBody
+    .split(/\s*\|\|\s*/)
+    .map((part) => part.trim())
+    .filter(Boolean);
+
+  if (bubbles.length === 0) {
+    return {
+      kind: 'silent',
+      tagName: replyMatch[1].toLowerCase(),
+      throughSeq,
+      attrs,
+      downgradedFromEmptyReply: true,
+    };
+  }
+
+  return {
+    kind: 'reply',
+    tagName: replyMatch[1].toLowerCase(),
+    messages: bubbles,
+    rawBody,
+    throughSeq,
+    replyToMessageId: String(replyToMessageId).trim() || null,
+    stickerId: stickerId || '',
+    kaomoji,
+    affectionDelta,
+    affectionTrustDelta,
+    affectionIntimacyDelta,
+    affectionTarget,
+    affectionReason,
+    affectionFriendlyBanter,
+    attrs,
+  };
+}
+
+/**
+ * 在尚未出现 `||` 分隔符的长单气泡流式缓冲区中，安全提取已闭合的首个自然短句（用于句子级流式抢发）：
+ * - 绝不切分 ASCII 句点 `.`（天然保护 `3.14`、`v3.2.0`、`node.js`、`...`）与多连句号 `。。`；
+ * - 含 URL (`http://` / `https://` / `www.`) 或行内代码反引号时不切分；
+ * - 括号 `()`/`（）`、方括号 `[]`/`【】`、书名引号 `「」`/`『』`/`《》`、双引号 `“”`/`""` 或颜文字占位符 `{{k:...}}` 未闭合时不切分；
+ * - 首句长度需在 `minFirstChars..maxFirstChars` 之间，且句末标点后必须已继续吐出至少 `minTrailingChars` 个正文字符（确认标点连击已结束且确实存在下一句）。
+ */
+export function extractSafeSentencePrefix(rawBodyPortion, {
+  minFirstChars = 8,
+  maxFirstChars = 58,
+  minTrailingChars = 6,
+} = {}) {
+  const safeXml = String(rawBodyPortion || '').replace(/&[a-zA-Z0-9#]{0,7}$/, '');
+  const decoded = decodeXmlEntities(safeXml).trimStart();
+  if (decoded.length < minFirstChars + minTrailingChars + 1) return '';
+
+  const headWindow = decoded.slice(0, maxFirstChars + 16);
+  if (/https?:\/\/|www\.|`/i.test(headWindow)) return '';
+
+  let parenDepth = 0;
+  let bracketDepth = 0;
+  let braceDepth = 0;
+  let curlyQuoteDepth = 0;
+  let straightQuoteOpen = false;
+
+  const isStrongEndPunct = (ch) => ch === '。' || ch === '！' || ch === '!' || ch === '？' || ch === '?' || ch === '～' || ch === '~';
+  const isTrailingDisallowedLead = (ch) => (
+    !ch
+    || isStrongEndPunct(ch)
+    || ch === '.'
+    || ch === '…'
+    || ch === '，'
+    || ch === ','
+    || ch === '、'
+    || ch === '；'
+    || ch === ';'
+    || ch === '：'
+    || ch === ':'
+    || ch === '|'
+    || ch === '”'
+    || ch === '’'
+    || ch === '"'
+    || ch === '\''
+    || ch === ')'
+    || ch === '）'
+    || ch === ']'
+    || ch === '】'
+    || ch === '」'
+    || ch === '』'
+    || ch === '》'
+    || ch === '}'
+  );
+
+  const scanLimit = Math.min(decoded.length, maxFirstChars + 6);
+  let i = 0;
+  while (i < scanLimit) {
+    const ch = decoded[i];
+    if (ch === '(' || ch === '（') parenDepth += 1;
+    else if (ch === ')' || ch === '）') parenDepth = Math.max(0, parenDepth - 1);
+    else if (ch === '[' || ch === '【' || ch === '「' || ch === '『' || ch === '《') bracketDepth += 1;
+    else if (ch === ']' || ch === '】' || ch === '」' || ch === '』' || ch === '》') bracketDepth = Math.max(0, bracketDepth - 1);
+    else if (ch === '{') braceDepth += 1;
+    else if (ch === '}') braceDepth = Math.max(0, braceDepth - 1);
+    else if (ch === '“') curlyQuoteDepth += 1;
+    else if (ch === '”') curlyQuoteDepth = Math.max(0, curlyQuoteDepth - 1);
+    else if (ch === '"') straightQuoteOpen = !straightQuoteOpen;
+
+    if (
+      isStrongEndPunct(ch)
+      && parenDepth === 0
+      && bracketDepth === 0
+      && braceDepth === 0
+      && curlyQuoteDepth === 0
+      && !straightQuoteOpen
+    ) {
+      let runEnd = i + 1;
+      let cnPeriodCount = ch === '。' ? 1 : 0;
+      while (runEnd < decoded.length && isStrongEndPunct(decoded[runEnd])) {
+        if (decoded[runEnd] === '。') cnPeriodCount += 1;
+        runEnd += 1;
+      }
+      // 跳过中文省略号习惯写法 `。。` / `。。。`
+      if (cnPeriodCount >= 2) {
+        i = runEnd;
+        continue;
+      }
+      if (runEnd >= minFirstChars && runEnd <= maxFirstChars + 4) {
+        const trailingRaw = decoded.slice(runEnd);
+        const trailingTrimmed = trailingRaw.trimStart();
+        if (
+          trailingTrimmed.length >= minTrailingChars
+          && !isTrailingDisallowedLead(trailingTrimmed[0])
+        ) {
+          return decoded.slice(0, runEnd).trim();
+        }
+      }
+      i = runEnd;
+      continue;
+    }
+    i += 1;
+  }
+  return '';
+}
+
+/**
+ * 从正在流式生成的 `<cat-reply ...>气泡1||气泡2...` 半成品文本中提取已闭合前缀气泡：
+ * - 优先按显式 `||` 分隔符提取已完成的前序气泡；
+ * - 当开启 `allowSentenceSplit: true` 且尚未出现 `||` 时，对长单气泡按安全句末标点提前切出首句抢发，
+ *   并通过 `consumedPrefix` 与后续 `||` 及 `turn/end` 严丝合缝对齐去重。
+ */
+export function extractStreamableFastReplyPrefix(rawPartialText, {
+  allowSentenceSplit = false,
+  consumedPrefix = '',
+} = {}) {
+  if (typeof rawPartialText !== 'string' || !rawPartialText.trim()) {
+    return { matched: false, completedBubbles: [], attrs: {}, splitMode: 'none', sentencePrefix: '' };
+  }
+  let cleaned = rawPartialText.replace(/^\[abuse\|gpt\]\s*/i, '').trimStart();
+  cleaned = cleaned.replace(/^```(?:xml|html|text)?\s*\r?\n/i, '').trimStart();
+  if (!cleaned || cleaned.startsWith('`') || !cleaned.startsWith('<')) {
+    return { matched: false, completedBubbles: [], attrs: {}, splitMode: 'none', sentencePrefix: '' };
+  }
+  const openMatch = /^<(cat-reply|reply)((?:\s+[a-zA-Z_][\w-]*\s*=\s*(?:"[^"]*"|'[^']*'))*)\s*>([\s\S]*)$/i.exec(cleaned);
+  if (!openMatch) {
+    return { matched: false, completedBubbles: [], attrs: {}, splitMode: 'none', sentencePrefix: '' };
+  }
+  const tagName = openMatch[1].toLowerCase();
+  const attrs = parseXmlAttrs(openMatch[2]);
+  const throughSeq = parseOptionalSeq(attrs.seq ?? attrs.throughSeq ?? attrs['through-seq']);
+  const replyToMessageId = String(attrs.reply ?? attrs.replyTo ?? attrs.replyToMessageId ?? '').trim() || null;
+  const stickerId = String(attrs.sticker ?? attrs.stickerId ?? '').trim();
+  const kaomoji = String(attrs.kaomoji ?? '').trim();
+
+  const afterOpen = openMatch[3];
+  const closeRe = new RegExp(`</${tagName}\\s*>`, 'i');
+  const closeMatch = closeRe.exec(afterOpen);
+  const isClosed = Boolean(closeMatch);
+  const bodyPortion = closeMatch ? afterOpen.slice(0, closeMatch.index) : afterOpen;
+
+  if (consumedPrefix) {
+    const safeXml = bodyPortion.replace(/&[a-zA-Z0-9#]{0,7}$/, '');
+    const decodedAll = decodeXmlEntities(safeXml).trimStart();
+    if (decodedAll.startsWith(consumedPrefix)) {
+      const restDecoded = decodedAll.slice(consumedPrefix.length).replace(/^\s*\|\|\s*/, '').trimStart();
+      if (restDecoded.includes('||')) {
+        const restSegs = restDecoded.split(/\s*\|\|\s*/).slice(0, -1).map((s) => s.trim()).filter(Boolean);
+        return {
+          matched: true,
+          tagName,
+          isClosed,
+          splitMode: 'sentence',
+          sentencePrefix: consumedPrefix,
+          completedBubbles: [consumedPrefix, ...restSegs],
+          throughSeq,
+          replyToMessageId,
+          stickerId,
+          kaomoji,
+          attrs,
+        };
+      }
+      return {
+        matched: true,
+        tagName,
+        isClosed,
+        splitMode: 'sentence',
+        sentencePrefix: consumedPrefix,
+        completedBubbles: [consumedPrefix],
+        throughSeq,
+        replyToMessageId,
+        stickerId,
+        kaomoji,
+        attrs,
+      };
+    }
+  }
+
+  if (!bodyPortion.includes('||')) {
+    if (allowSentenceSplit) {
+      const sentenceFirst = extractSafeSentencePrefix(bodyPortion);
+      if (sentenceFirst) {
+        return {
+          matched: true,
+          tagName,
+          isClosed,
+          splitMode: 'sentence',
+          sentencePrefix: sentenceFirst,
+          completedBubbles: [sentenceFirst],
+          throughSeq,
+          replyToMessageId,
+          stickerId,
+          kaomoji,
+          attrs,
+        };
+      }
+    }
+    return {
+      matched: true,
+      tagName,
+      isClosed,
+      splitMode: 'none',
+      sentencePrefix: '',
+      completedBubbles: [],
+      throughSeq,
+      replyToMessageId,
+      stickerId,
+      kaomoji,
+      attrs,
+    };
+  }
+
+  const rawSegments = bodyPortion.split(/\s*\|\|\s*/);
+  // 仅取后面已经出现过 `||` 的前缀分段；末尾仍在吐字的分段留给下一帧或 turn/end 收尾
+  const settledSegments = rawSegments.slice(0, -1);
+  const completedBubbles = settledSegments
+    .map((seg) => decodeXmlEntities(seg).trim())
+    .filter(Boolean);
+
+  return {
+    matched: true,
+    tagName,
+    isClosed,
+    splitMode: 'delimiter',
+    sentencePrefix: '',
+    completedBubbles,
+    throughSeq,
+    replyToMessageId,
+    stickerId,
+    kaomoji,
+    attrs,
+  };
+}
+
+// 系统提示词与内部协议特征指纹（硬拦截被 Prompt Injection 诱导复述系统指令或内部路由头）
+const SYSTEM_PROMPT_LEAK_RE = new RegExp(
+  [
+    SANDBOX_PROMPT_MARKER.replace(/[.*+?^${}()|[\]\\]/g, '\\$&'),
+    '【角色卡\\s*——\\s*以下是你的设定，必须按它说话',
+    '【QQ\\s*聊天极速省流协议】',
+    '【会话令牌】\\s*[A-Za-z0-9._-]{8,}',
+    '【本次消息快照】\\s*\\{"',
+    '\\bx-agent-token\\b',
+    '\\bx-desktop-token\\b',
+    '\\bqq-cat-runtime_onebot\\b',
+    '\\bagy-hakimipara_onebot\\b',
+    '\\bcat-workspace[\\\\/]AGENTS\\.md\\b',
+    '\\.gemini[\\\\/]antigravity(?:-cli|-ide)?[\\\\/]',
+    '<(?:cat-reply|cat-silent|lookup|lookup-result)\\b[^>]*>',
+  ].join('|'),
+  'i',
+);
+
+/**
+ * 统一出站防泄露守卫 (`reply_guard`)：
+ * 同时覆盖：1) 已知运行时令牌碎片；2) 本机路径与密钥赋值（含 NFKC/零宽/Base64 变形）；3) 系统提示词与内部协议泄露。
+ */
+export function evaluateReplyGuard(text, {
+  shouldAudit = true,
+  hasKnownTokenFragment = null,
+  knownTokens = [],
+} = {}) {
+  const raw = String(text ?? '');
+  if (!raw.trim()) {
+    return { allowed: true, category: 'none', reason: '' };
+  }
+  if (!shouldAudit) {
+    return { allowed: true, category: 'none', reason: '' };
+  }
+
+  let hitToken = false;
+  if (typeof hasKnownTokenFragment === 'function' && hasKnownTokenFragment(raw)) {
+    hitToken = true;
+  } else if (Array.isArray(knownTokens) && knownTokens.length > 0) {
+    for (const tk of knownTokens) {
+      const s = String(tk || '').trim();
+      if (s.length >= 12 && raw.includes(s)) {
+        hitToken = true;
+        break;
+      }
+    }
+  }
+  if (hitToken) {
+    return {
+      allowed: false,
+      category: 'token',
+      reason: '命中运行时会话令牌或管理密钥碎片',
+    };
+  }
+
+  if (SYSTEM_PROMPT_LEAK_RE.test(raw)) {
+    return {
+      allowed: false,
+      category: 'system_prompt_leak',
+      reason: '疑似包含系统提示词片段、内部协议标签或沙箱配置标识',
+    };
+  }
+
+  if (SENSITIVE_RE.test(raw)) {
+    return {
+      allowed: false,
+      category: 'path_or_secret',
+      reason: '疑似包含本机文件路径或敏感凭据赋值',
+    };
+  }
+
+  return { allowed: true, category: 'none', reason: '' };
+}
+
+const ROUTE_PATH_TO_MCP_TOOL = Object.freeze({
+  '/api/socialV2/send-message': 'qq_send_message',
+  '/api/socialV2/send-burst': 'qq_send_burst',
+  '/api/send/group': 'qq_send_group_message',
+  '/api/send/private': 'qq_send_private_message',
+  '/api/send/reply': 'qq_reply',
+  '/api/socialV2/speak': 'qq_speak',
+  '/api/socialV2/send-voice': 'qq_send_voice',
+  '/api/socialV2/send-generated-image': 'qq_send_generated_image',
+  '/api/images/generate': 'codex_generate_image',
+  '/api/socialV2/share-music': 'qq_share_music',
+  '/api/ncm/agent/listen': 'music_listen',
+  '/api/socialV2/reminders/add': 'qq_reminder_add',
+  '/api/socialV2/reminders/delete': 'qq_reminder_delete',
+  '/api/socialV2/send-poke': 'qq_send_poke',
+  '/api/socialV2/collect-sticker': 'qq_collect_sticker',
+  '/api/socialV2/sticker-note': 'qq_set_sticker_note',
+  '/api/socialV2/sticker-remark': 'qq_set_sticker_remark',
+  '/api/socialV2/react-emoji': 'qq_react_emoji',
+  '/api/socialV2/recall-message': 'qq_recall_message',
+});
+
+const WRITE_SIDE_TEXT_MCP_TOOLS = new Set([
+  'qq_send_message',
+  'qq_send_burst',
+  'qq_reply',
+  'qq_send_group_message',
+  'qq_send_private_message',
+]);
+
+const ACTION_TOOL_TO_CATEGORY = new Map([
+  ['qq_speak', 'voice'],
+  ['qq_send_voice', 'voice'],
+  ['qq_send_generated_image', 'imageGen'],
+  ['codex_generate_image', 'imageGen'],
+  ['qq_share_music', 'music'],
+  ['music_listen', 'music'],
+  ['qq_reminder_add', 'reminder'],
+  ['qq_reminder_delete', 'reminder'],
+  ['qq_send_poke', 'poke'],
+  ['qq_collect_sticker', 'stickerOp'],
+  ['qq_set_sticker_note', 'stickerOp'],
+  ['qq_set_sticker_remark', 'stickerOp'],
+  ['qq_react_emoji', 'reactionOrRecall'],
+  ['qq_recall_message', 'reactionOrRecall'],
+]);
+
+function normalizeMcpToolOrRoute(rawToolOrPath) {
+  const s = String(rawToolOrPath || '').trim();
+  if (!s) return '';
+  if (ROUTE_PATH_TO_MCP_TOOL[s]) return ROUTE_PATH_TO_MCP_TOOL[s];
+  return s.replace(/^mcp__[^_]+__/, '');
+}
+
+function normalizeComparableSessionKey(rawKey, canonicalizeFn = null) {
+  const s = String(rawKey ?? '').trim();
+  if (!s) return '';
+  if (typeof canonicalizeFn === 'function') {
+    const c = canonicalizeFn(s);
+    if (c) return String(c).trim();
+  }
+  const parsed = parsePlatformKey(s);
+  if (!parsed) return s;
+  const plat = parsed.platform && parsed.platform !== 'qq' ? `${parsed.platform}:` : '';
+  return `${plat}${parsed.kind}:${parsed.id}`;
+}
+
+/**
+ * 计算当前唤醒回合的动态只读 MCP 门控策略：
+ * - `scopedReadOnlyMcp` 默认 `'auto'`：在普通群聊快速路径回合自动锁死 `qq_send_message` 等纯文本写工具，
+ *   并仅按 `intentSniff` 嗅探到的真实群友意图放行画图/语音/点歌/闹钟/拍一拍/表情管理等动作工具；
+ * - 主人私聊或显式 `scopedReadOnlyMcp: false` 时全量放行。
+ */
+export function resolveTurnReadOnlyPolicy({
+  isGroup = false,
+  isOwnerSession = false,
+  fastPathEnabled = true,
+  preSleepWaitEnabled = false,
+  scopedReadOnlyMcp = 'auto',
+  intentSniff = null,
+} = {}) {
+  if (!fastPathEnabled || preSleepWaitEnabled || scopedReadOnlyMcp === false || isOwnerSession) {
+    return {
+      mode: 'open',
+      enforceTextReadOnly: false,
+      enforceActionGate: false,
+      allowedCategories: [],
+    };
+  }
+  const sniff = intentSniff && typeof intentSniff === 'object' ? intentSniff : {};
+  const allowedCategories = [];
+  if (sniff.needsImageGen) allowedCategories.push('imageGen');
+  if (sniff.needsVoice) allowedCategories.push('voice');
+  if (sniff.needsMusic) allowedCategories.push('music');
+  if (sniff.needsReminder) allowedCategories.push('reminder');
+  if (sniff.needsBili) allowedCategories.push('bili');
+  if (sniff.needsPoke) allowedCategories.push('poke');
+  if (sniff.needsStickerOp) allowedCategories.push('stickerOp');
+  if (sniff.needsReactionOrRecall) allowedCategories.push('reactionOrRecall');
+
+  if (scopedReadOnlyMcp === true) {
+    return {
+      mode: 'strict_readonly',
+      enforceTextReadOnly: true,
+      enforceActionGate: Boolean(isGroup),
+      allowedCategories,
+    };
+  }
+
+  // 'auto' 默认智能模式：群聊日常闲聊锁死文本写工具，仅在异步生图/合并转发需要时放宽文本过渡通知
+  if (isGroup) {
+    const allowTextForAsyncMedia = Boolean(sniff.needsImageGen || sniff.needsForward);
+    return {
+      mode: 'dynamic_group_readonly',
+      enforceTextReadOnly: !allowTextForAsyncMedia,
+      enforceActionGate: true,
+      allowedCategories,
+    };
+  }
+
+  return {
+    mode: 'private_standard',
+    enforceTextReadOnly: false,
+    enforceActionGate: false,
+    allowedCategories,
+  };
+}
+
+/**
+ * 域限 MCP 访问护栏（Scoped Read-Only / Session-Locked MCP Guard）：
+ * - 严格禁止跨会话读写（阻断跨群/群转私聊横向越权）；
+ * - 支持静态 `scopedReadOnlyMcp === true` 或动态唤醒租约 `turnPolicy`（普通群聊闲聊零写工具，按需意图放行）。
+ */
+export function evaluateScopedMcpAccess({
+  boundKey = '',
+  requestedKey = '',
+  toolName = '',
+  scopedReadOnlyMcp = false,
+  turnPolicy = null,
+  canonicalizeKey = null,
+} = {}) {
+  const cleanBound = normalizeComparableSessionKey(boundKey, canonicalizeKey);
+  const cleanReq = normalizeComparableSessionKey(requestedKey, canonicalizeKey);
+
+  if (cleanBound && cleanReq && cleanBound !== cleanReq) {
+    const stripDefaultQq = (k) => k.replace(/^qq:(?=(?:group|private):)/i, '');
+    if (stripDefaultQq(cleanBound) !== stripDefaultQq(cleanReq)) {
+      return {
+        allowed: false,
+        status: 403,
+        code: 'scoped_mcp_cross_session_denied',
+        reason: `Scoped MCP 域限拦截：当前会话仅限操作 "${boundKey}"，禁止越权访问 "${requestedKey}"`,
+      };
+    }
+  }
+
+  const cleanTool = normalizeMcpToolOrRoute(toolName);
+  const enforceTextRo = scopedReadOnlyMcp === true || Boolean(turnPolicy?.enforceTextReadOnly);
+  if (enforceTextRo && WRITE_SIDE_TEXT_MCP_TOOLS.has(cleanTool)) {
+    return {
+      allowed: false,
+      status: 403,
+      code: 'scoped_mcp_readonly_enforced',
+      reason: `当前群聊已启用零写工具安全省流模式：请勿调用 ${cleanTool}，直接在回复末尾输出 <cat-reply seq="...">回复内容</cat-reply>（或潜水 <cat-silent seq="..."/>；需查旧账输出 <lookup type="memory|history" query="..."/>）由宿主安全代发`,
+    };
+  }
+
+  if (turnPolicy?.enforceActionGate && ACTION_TOOL_TO_CATEGORY.has(cleanTool)) {
+    const cat = ACTION_TOOL_TO_CATEGORY.get(cleanTool);
+    const allowed = Array.isArray(turnPolicy.allowedCategories) && turnPolicy.allowedCategories.includes(cat);
+    if (!allowed) {
+      return {
+        allowed: false,
+        status: 403,
+        code: 'scoped_mcp_intent_locked',
+        reason: `当前回合未检测到群友请求「${cat}」相关动作，已按最小权限原则锁定 ${cleanTool}；请直接通过 <cat-reply> 或 <cat-silent/> 收尾`,
+      };
+    }
+  }
+
+  return { allowed: true, status: 200, code: 'ok', reason: '' };
+}
+
+/**
+ * 宿主侧 `<lookup type="memory|history|wiki|slang" query="..."/>` 零工具安全代查执行器：
+ * 严格将检索作用域锁定在当前会话 `key`，返回脱敏裁剪后的 `<lookup-result>` 续写提示词。
+ */
+export function executeHostLookup({
+  lookupEnv,
+  key,
+  readThroughSeq = null,
+  sqliteMemory = null,
+  querySlangFn = null,
+  sanitize = (s) => String(s ?? ''),
+  maxChars = 900,
+} = {}) {
+  const cleanKey = String(key || '').trim();
+  const lType = String(lookupEnv?.lookupType || 'memory').trim().toLowerCase();
+  const query = String(lookupEnv?.query || '').trim().slice(0, 80);
+  const isPriv = isPrivateSessionKey(cleanKey);
+  const lines = [];
+
+  if (lType === 'history') {
+    if (sqliteMemory && typeof sqliteMemory.searchHistory === 'function') {
+      const res = sqliteMemory.searchHistory({ scope: cleanKey, query, limit: 6 });
+      for (const item of (Array.isArray(res?.items) ? res.items : []).slice(0, 6)) {
+        const who = sanitize(String(item.nickname || item.userId || '群友')).slice(0, 20);
+        const txt = sanitize(String(item.text || '')).replace(/\s+/g, ' ').trim().slice(0, 110);
+        const tsStr = item.createdAt ? new Date(item.createdAt).toLocaleString('zh-CN', { hour12: false }) : '';
+        if (txt) lines.push(`- [${tsStr}] ${who}: ${txt}`);
+      }
+    }
+  } else if (lType === 'wiki') {
+    if (sqliteMemory && typeof sqliteMemory.listWikiPages === 'function') {
+      let pages = sqliteMemory.listWikiPages({ scope: cleanKey, limit: 4 });
+      if (query) {
+        const kw = query.toLowerCase();
+        const filtered = pages.filter(
+          (p) => String(p.title || '').toLowerCase().includes(kw) || String(p.markdown || '').toLowerCase().includes(kw),
+        );
+        if (filtered.length > 0) pages = filtered;
+      }
+      for (const p of pages.slice(0, 2)) {
+        const md = sanitize(String(p.markdown || '')).replace(/\s+/g, ' ').trim().slice(0, 320);
+        if (md) lines.push(`- 【${sanitize(p.title || p.wikiKey)}】${md}`);
+      }
+    }
+  } else if (lType === 'slang') {
+    if (typeof querySlangFn === 'function') {
+      const hits = querySlangFn(query, cleanKey);
+      for (const h of (Array.isArray(hits) ? hits : []).slice(0, 6)) {
+        const term = sanitize(String(h.term || h.word || '')).slice(0, 24);
+        const meaning = sanitize(String(h.meaning || h.definition || '')).slice(0, 100);
+        if (term) lines.push(`- ${term}：${meaning}`);
+      }
+    }
+  } else {
+    // 默认 memory (L1/L2 混合召回)
+    if (sqliteMemory && typeof sqliteMemory.recall === 'function') {
+      const facts = sqliteMemory.recall({
+        scope: cleanKey,
+        query: query || '近期重要约定与偏好',
+        limit: 6,
+        includeDm: isPriv,
+      });
+      for (const f of (Array.isArray(facts) ? facts : []).slice(0, 6)) {
+        const cat = sanitize(String(f.category || '事实')).slice(0, 12);
+        const body = sanitize(String(f.content || '')).replace(/\s+/g, ' ').trim().slice(0, 120);
+        if (body) lines.push(`- [${cat}] ${body}`);
+      }
+    }
+  }
+
+  let bodyText = lines.length > 0 ? lines.join('\n') : '（当前会话作用域内未检索到匹配记录）';
+  if (bodyText.length > maxChars) {
+    bodyText = `${bodyText.slice(0, maxChars - 1)}…`;
+  }
+  const seqHint = readThroughSeq !== null && readThroughSeq !== undefined ? String(readThroughSeq) : '快照readThroughSeq';
+  const prompt = [
+    `<lookup-result type="${lType}" query="${query.replace(/"/g, "'")}" hits="${lines.length}">`,
+    bodyText,
+    `</lookup-result>`,
+    `以上为宿主在当前会话作用域内为你只读代查的结果（本轮查询配额已用完，严禁再次输出 <lookup/>）。请立即基于上述结果单轮输出 <cat-reply seq="${seqHint}">回复正文</cat-reply> 或 <cat-silent seq="${seqHint}"/> 结束本回合！`,
+  ].join('\n');
+
+  return {
+    lookupType: lType,
+    query,
+    hitCount: lines.length,
+    bodyText,
+    continuationPrompt: prompt,
+  };
+}
+
+const BILI_INTENT_RE = /bilibili\.com|b23\.tv|\bBV[0-9A-Za-z]{10}\b|\bav\d{4,}\b|B站|哔哩哔哩|看片|刷视频|UP主|弹幕/i;
+const IMAGE_GEN_INTENT_RE = /画(?:一?[张幅个]|图|画)|生图|改图|二创|重绘|换装|自拍|看看你|发张照|发个照|穿搭|照片|写真|codex|generate_image/i;
+const MUSIC_INTENT_RE = /点歌|推歌|听歌|唱歌|来首歌|放首歌|music\.163\.com|y\.qq\.com|163cn\.tv|\[音乐分享|网易云|QQ音乐|一起听/i;
+const REMINDER_INTENT_RE = /提醒我|叫我起床|设个?闹钟|定个?闹钟|定时提醒|每天\s*\d{1,2}\s*[点:：]|工作日.*[点:：]|明早.*叫我|几点叫/i;
+const TRPG_INTENT_RE = /(?:^|\s)[.。]r[a-z0-9]*\b|骰子|跑团|检定|暗骰|先攻|\b(?:COC|DND|d20|d100)\b|投个骰/i;
+const VOICE_INTENT_RE = /发(?:个|条)?语音|说句话|念一下|讲句|语音条|听你(?:的)?声音|开口说/i;
+const POKE_INTENT_RE = /拍一?拍|戳一?戳|戳我|摸摸头|\[拍一拍\]/i;
+const STICKER_OP_INTENT_RE = /偷图|收(?:下|藏)?这(?:张|个)?表情|存表情|表情备注/i;
+const REACTION_RECALL_INTENT_RE = /撤回|删掉刚才|贴个?表情|点个?赞/i;
+const FORWARD_INTENT_RE = /合并转发|打包转发|长文整理/i;
+
+/**
+ * `<0.2ms` 确定性前置意图嗅探器（按需懒加载重型工具说明书 + 驱动群聊动态只读 MCP 最小权限放行）：
+ */
+export function sniffWakePromptIntents({
+  unreadMessages = [],
+  recentMessages = [],
+  wakeReason = '',
+  contextQuery = '',
+  lazyEnabled = true,
+} = {}) {
+  const reason = String(wakeReason || '').trim();
+  const isBootstrap = reason === 'bootstrap';
+  const parts = [String(contextQuery || '')];
+  for (const m of (Array.isArray(unreadMessages) ? unreadMessages : []).slice(-12)) {
+    if (!m) continue;
+    parts.push(String(m.text || m.plain || ''));
+  }
+  for (const m of (Array.isArray(recentMessages) ? recentMessages : []).slice(-4)) {
+    if (!m || m.isSelf) continue;
+    parts.push(String(m.text || m.plain || ''));
+  }
+  const corpus = parts.join('\n');
+
+  const needsBili = /^bili/i.test(reason) || BILI_INTENT_RE.test(corpus);
+  const needsImageGen = isBootstrap || IMAGE_GEN_INTENT_RE.test(corpus);
+  const needsMusic = /^ncm/i.test(reason) || MUSIC_INTENT_RE.test(corpus);
+  const needsReminder = /^owner(?:Morning|Event)Alarm\b/i.test(reason) || REMINDER_INTENT_RE.test(corpus);
+  const needsTrpg = /trpg/i.test(reason) || TRPG_INTENT_RE.test(corpus);
+  const needsVoice = VOICE_INTENT_RE.test(corpus);
+  const needsPoke = /^poke\b/i.test(reason) || POKE_INTENT_RE.test(corpus);
+  const needsStickerOp = STICKER_OP_INTENT_RE.test(corpus);
+  const needsReactionOrRecall = REACTION_RECALL_INTENT_RE.test(corpus);
+  const needsForward = FORWARD_INTENT_RE.test(corpus);
+
+  if (!lazyEnabled) {
+    return {
+      lazyActive: false,
+      needsBili: true,
+      needsImageGen: true,
+      needsMusic: true,
+      needsReminder: true,
+      needsTrpg: true,
+      needsVoice: true,
+      needsPoke: true,
+      needsStickerOp: true,
+      needsReactionOrRecall: true,
+      needsForward: true,
+      hasSpecialWriteIntent: true,
+      compactLazyHint: '',
+    };
+  }
+
+  const omittedLabels = [];
+  if (!needsBili) omittedLabels.push('看B站(bili_read_video)');
+  if (!needsImageGen) omittedLabels.push('AI画图(generate_image/qq_send_generated_image)');
+  if (!needsMusic) omittedLabels.push('听歌点歌(music_listen/qq_share_music)');
+  if (!needsReminder) omittedLabels.push('定时闹钟(qq_reminder_add)');
+  if (!needsVoice) omittedLabels.push('发语音(qq_speak)');
+
+  const compactLazyHint = omittedLabels.length > 0
+    ? `【按需扩展工具】本轮未检出重型媒体意图，已折叠说明省流；若需要翻查旧账或群友记忆，可直接输出 \`<lookup type="memory|history|wiki|slang" query="关键词"/>\` 由宿主零工具代查。\n\n`
+    : '';
+
+  return {
+    lazyActive: true,
+    needsBili,
+    needsImageGen,
+    needsMusic,
+    needsReminder,
+    needsTrpg,
+    needsVoice,
+    needsPoke,
+    needsStickerOp,
+    needsReactionOrRecall,
+    needsForward,
+    hasSpecialWriteIntent: Boolean(
+      needsImageGen || needsMusic || needsReminder || needsVoice
+      || needsPoke || needsStickerOp || needsReactionOrRecall || needsForward,
+    ),
+    compactLazyHint,
+  };
+}
+
+/**
+ * 零 LLM 依赖的本地高密度对话接力状态摘要兜底生成器（耗时 <0.5ms，严格 <= 280 字）：
+ */
+export function buildLocalPreWashSummary(st, { maxChars = 260, sanitize = (s) => String(s ?? '') } = {}) {
+  if (!st || !Array.isArray(st.recentMessages) || st.recentMessages.length === 0) return '';
+  const recent = st.recentMessages.slice(-24);
+  const speakers = [];
+  const seenSpeakers = new Set();
+  const topicSnippets = [];
+  let lastBotLine = '';
+
+  for (let i = recent.length - 1; i >= 0; i -= 1) {
+    const m = recent[i];
+    if (!m) continue;
+    const txt = sanitize(String(m.plain || m.text || '').replace(/\s+/g, ' ').trim());
+    if (!txt) continue;
+    if (m.isSelf) {
+      if (!lastBotLine) lastBotLine = txt.slice(0, 48);
+      continue;
+    }
+    const who = sanitize(String(m.sender || m.userId || '群友').trim()).slice(0, 16);
+    if (who && !seenSpeakers.has(who) && speakers.length < 4) {
+      seenSpeakers.add(who);
+      speakers.push(who);
+    }
+    if (topicSnippets.length < 3 && txt.length >= 4 && !/^\[(?:动画表情|表情|图片)\]$/.test(txt)) {
+      topicSnippets.unshift(`${who}说“${txt.slice(0, 38)}”`);
+    }
+  }
+
+  if (topicSnippets.length === 0 && !lastBotLine) return '';
+  const chunks = [];
+  if (speakers.length > 0) chunks.push(`活跃成员：${speakers.join('、')}`);
+  if (topicSnippets.length > 0) chunks.push(`刚聊到：${topicSnippets.join('；')}`);
+  if (lastBotLine) chunks.push(`你刚回：“${lastBotLine}”`);
+  const out = chunks.join('｜');
+  return out.length > maxChars ? `${out.slice(0, maxChars - 1)}…` : out;
+}
+
+/**
+ * 第 16 轮后台预洗白摘要 + 第 20 轮零延迟弹性换会话 + K-LRU 群会话池控制器
+ */
+export function createElasticRolloverManager({
+  defaultPreWashLeadTurns = 4,
+  maxActiveGroupPool = 5,
+  summarizeFn = null,
+  onEvictGroup = null,
+  log = () => {},
+} = {}) {
+  const preWashedByKey = new Map();
+  const inFlightByKey = new Map();
+  const groupLru = new Map();
+  const capK = Math.max(1, Math.min(32, Math.round(Number(maxActiveGroupPool) || 5)));
+  const leadTurns = Math.max(1, Math.min(10, Math.round(Number(defaultPreWashLeadTurns) || 4)));
+
+  function touchGroupActivity(key, { isGroup = false, isBusy = null } = {}) {
+    const cleanKey = String(key || '').trim();
+    if (!cleanKey || !isGroup) return [];
+    groupLru.delete(cleanKey);
+    groupLru.set(cleanKey, Date.now());
+    const evicted = [];
+    if (groupLru.size <= capK) return evicted;
+
+    for (const [candKey] of groupLru.entries()) {
+      if (groupLru.size <= capK) break;
+      if (candKey === cleanKey) continue;
+      if (typeof isBusy === 'function' && isBusy(candKey)) continue;
+      groupLru.delete(candKey);
+      evicted.push(candKey);
+      if (typeof onEvictGroup === 'function') {
+        try { onEvictGroup(candKey); } catch {}
+      }
+    }
+    return evicted;
+  }
+
+  function maybeSchedulePreWash({
+    key,
+    st,
+    convTurns = 0,
+    maxTurnsPerConv = 20,
+    rotationCount = 0,
+    promptTokens = 0,
+    maxContextTokens = 65000,
+    sanitize = (s) => String(s ?? ''),
+  } = {}) {
+    const cleanKey = String(key || '').trim();
+    if (!cleanKey || !st) return false;
+    const maxT = Math.max(4, Number(maxTurnsPerConv) || 20);
+    const triggerTurn = Math.max(2, maxT - leadTurns);
+    const tokenNearLimit = maxContextTokens > 0 && promptTokens >= maxContextTokens * 0.78;
+    if (convTurns < triggerTurn && !tokenNearLimit) return false;
+
+    const existing = preWashedByKey.get(cleanKey);
+    if (existing && existing.rotationEpoch === rotationCount && existing.summary) {
+      return false;
+    }
+    if (inFlightByKey.has(cleanKey)) return false;
+
+    const job = (async () => {
+      let summary = '';
+      let source = 'local_digest';
+      if (typeof summarizeFn === 'function') {
+        try {
+          const llmSum = await summarizeFn(cleanKey, st);
+          if (typeof llmSum === 'string' && llmSum.trim()) {
+            summary = llmSum.trim().slice(0, 320);
+            source = 'llm_prewash';
+          }
+        } catch {}
+      }
+      if (!summary) {
+        summary = buildLocalPreWashSummary(st, { maxChars: 260, sanitize });
+      }
+      if (summary) {
+        preWashedByKey.set(cleanKey, {
+          rotationEpoch: rotationCount,
+          summary,
+          generatedAt: Date.now(),
+          source,
+        });
+        log(`[elastic-rollover] ✨ 会话 ${cleanKey} 已在后台静默生成预洗白接力摘要 (${source}, ${summary.length} 字，第 ${convTurns}/${maxT} 轮)`);
+      }
+      return summary;
+    })().finally(() => {
+      inFlightByKey.delete(cleanKey);
+    });
+
+    inFlightByKey.set(cleanKey, job);
+    return true;
+  }
+
+  function consumePreWashedSummary(key, st = null, { sanitize = (s) => String(s ?? '') } = {}) {
+    const cleanKey = String(key || '').trim();
+    const hit = preWashedByKey.get(cleanKey);
+    if (hit?.summary) {
+      preWashedByKey.delete(cleanKey);
+      return { summary: hit.summary, source: hit.source, preWarmed: true };
+    }
+    const fallback = st ? buildLocalPreWashSummary(st, { maxChars: 260, sanitize }) : '';
+    return { summary: fallback, source: fallback ? 'instant_local_fallback' : 'empty', preWarmed: false };
+  }
+
+  function peekPreWashedSummary(key) {
+    return preWashedByKey.get(String(key || '').trim()) || null;
+  }
+
+  function getPoolStats() {
+    return {
+      maxActiveGroupPool: capK,
+      activeGroups: [...groupLru.keys()],
+      preWashedCachedCount: preWashedByKey.size,
+      preWashInFlightCount: inFlightByKey.size,
+    };
+  }
+
+  async function waitForInFlight(key = '') {
+    if (key) {
+      const p = inFlightByKey.get(String(key).trim());
+      if (p) await p;
+      return;
+    }
+    await Promise.allSettled([...inFlightByKey.values()]);
+  }
+
+  return {
+    touchGroupActivity,
+    maybeSchedulePreWash,
+    consumePreWashedSummary,
+    peekPreWashedSummary,
+    getPoolStats,
+    waitForInFlight,
+  };
+}
+
+/**
+ * 异步单飞防抖原子 JSON 写入器
+ */
+export function createAsyncAtomicJsonWriter(filePath, {
+  debounceMs = 350,
+  syncWriteFn = null,
+  serializeOffThread = null,
+  log = () => {},
+} = {}) {
+  const targetFile = path.resolve(String(filePath || ''));
+  let timer = null;
+  let dirty = false;
+  let latestBuilder = null;
+  let inFlight = null;
+  let writeEpoch = 0;
+
+  async function atomicWriteAsync(content) {
+    const dir = path.dirname(targetFile);
+    await fs.promises.mkdir(dir, { recursive: true });
+    const tmp = `${targetFile}.${process.pid}.${Date.now().toString(36)}.${crypto.randomBytes(4).toString('hex')}.tmp`;
+    try {
+      await fs.promises.writeFile(tmp, content, { encoding: 'utf8', mode: 0o600 });
+      for (let attempt = 0; attempt < 3; attempt += 1) {
+        try {
+          await fs.promises.rename(tmp, targetFile);
+          return;
+        } catch (err) {
+          const code = String(err?.code || '');
+          if (attempt < 2 && (code === 'EPERM' || code === 'EBUSY' || code === 'EACCES')) {
+            await new Promise((r) => setTimeout(r, 25 * (attempt + 1)));
+            continue;
+          }
+          if (code === 'EPERM' || code === 'EBUSY' || code === 'EACCES') {
+            await fs.promises.writeFile(targetFile, content, { encoding: 'utf8', mode: 0o600 });
+            return;
+          }
+          throw err;
+        }
+      }
+    } finally {
+      try { await fs.promises.unlink(tmp); } catch {}
+    }
+  }
+
+  async function pumpAsync() {
+    if (inFlight) return inFlight;
+    inFlight = (async () => {
+      while (dirty && latestBuilder) {
+        dirty = false;
+        const startEpoch = writeEpoch;
+        let snapshot;
+        try {
+          snapshot = typeof latestBuilder === 'function' ? latestBuilder() : latestBuilder;
+        } catch (err) {
+          log(`[async-writer] 构建快照失败 (${path.basename(targetFile)}): ${err?.message ?? err}`);
+          break;
+        }
+        try {
+          let jsonText = '';
+          if (typeof serializeOffThread === 'function') {
+            jsonText = await serializeOffThread(snapshot);
+          } else {
+            jsonText = `${JSON.stringify(snapshot, null, 2)}\n`;
+          }
+          if (writeEpoch !== startEpoch && !dirty) break;
+          await atomicWriteAsync(jsonText);
+        } catch (err) {
+          log(`[async-writer] 异步写入失败 (${path.basename(targetFile)}): ${err?.message ?? err}`);
+        }
+      }
+    })().finally(() => {
+      inFlight = null;
+      if (dirty) void pumpAsync();
+    });
+    return inFlight;
+  }
+
+  function schedule(builder) {
+    if (builder !== undefined) latestBuilder = builder;
+    dirty = true;
+    writeEpoch += 1;
+    if (timer) return;
+    timer = setTimeout(() => {
+      timer = null;
+      if (dirty) void pumpAsync();
+    }, Math.max(20, Number(debounceMs) || 350));
+    timer.unref?.();
+  }
+
+  function flushSync(overrideBuilder = undefined) {
+    if (timer) {
+      clearTimeout(timer);
+      timer = null;
+    }
+    if (overrideBuilder !== undefined) latestBuilder = overrideBuilder;
+    dirty = false;
+    writeEpoch += 1;
+    if (!latestBuilder) return false;
+    try {
+      const data = typeof latestBuilder === 'function' ? latestBuilder() : latestBuilder;
+      if (typeof syncWriteFn === 'function') {
+        syncWriteFn(targetFile, data);
+      } else {
+        fs.mkdirSync(path.dirname(targetFile), { recursive: true });
+        const tmp = `${targetFile}.${process.pid}.sync.${crypto.randomBytes(4).toString('hex')}.tmp`;
+        try {
+          fs.writeFileSync(tmp, `${JSON.stringify(data, null, 2)}\n`, { encoding: 'utf8', mode: 0o600 });
+          fs.renameSync(tmp, targetFile);
+        } finally {
+          try { if (fs.existsSync(tmp)) fs.unlinkSync(tmp); } catch {}
+        }
+      }
+      return true;
+    } catch (err) {
+      log(`[async-writer] 同步兜底落盘失败 (${path.basename(targetFile)}): ${err?.message ?? err}`);
+      return false;
+    }
+  }
+
+  async function flushAsync() {
+    if (timer) {
+      clearTimeout(timer);
+      timer = null;
+    }
+    if (dirty) await pumpAsync();
+    else if (inFlight) await inFlight;
+  }
+
+  function isPending() {
+    return Boolean(dirty || timer || inFlight);
+  }
+
+  return {
+    schedule,
+    flushSync,
+    flushAsync,
+    isPending,
+  };
+}

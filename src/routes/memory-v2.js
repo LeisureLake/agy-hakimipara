@@ -48,6 +48,9 @@ export function createMemoryV2Routes(ctx) {
         const body = await readBody();
         const next = botPermissions.updateConfig(body && typeof body === 'object' ? body : {});
         log('控制台：三维 QQ 动作权限矩阵已更新并热生效');
+        import('../client-ls-runner.js')
+          .then((m) => m.refreshClientLsOnebotMcp?.({ fetchImpl: ctx.fetchImpl || fetch, log }))
+          .catch(() => {});
         sendJson({ ok: true, config: next });
         return true;
       }
@@ -610,6 +613,69 @@ export function createMemoryV2Routes(ctx) {
       const userId = String(url.searchParams.get('userId') ?? '').trim();
       const limit = Number(url.searchParams.get('limit') ?? 30) || 30;
       sendJson({ ok: true, events: sqliteMemory.listMemberEvents({ groupId, userId, limit }) });
+      return true;
+    }
+
+    if (req.method === 'GET' && url.pathname === '/api/memory-v2/dlq') {
+      const status = String(url.searchParams.get('status') ?? 'pending').trim();
+      const limit = Number(url.searchParams.get('limit') ?? 50) || 50;
+      const items = typeof sqliteMemory.listDlq === 'function' ? sqliteMemory.listDlq({ status, limit }) : [];
+      const stats = typeof sqliteMemory.getDlqStats === 'function' ? sqliteMemory.getDlqStats() : {};
+      sendJson({ ok: true, stats, items });
+      return true;
+    }
+
+    if (req.method === 'POST' && url.pathname === '/api/memory-v2/dlq-replay') {
+      const body = await readBody();
+      const llmScopeFn = typeof semanticAux?.consolidateEventsWithLlm === 'function'
+        ? (args) => semanticAux.consolidateEventsWithLlm(args)
+        : (typeof semanticAux?.consolidateSleepWithLlm === 'function'
+            ? (args) => semanticAux.consolidateSleepWithLlm(args)
+            : null);
+      const llmMemberFn = typeof semanticAux?.consolidateMemberProfileWithLlm === 'function'
+        ? (args) => semanticAux.consolidateMemberProfileWithLlm(args)
+        : null;
+      if (body?.all === true) {
+        const res = await sqliteMemory.replayAllPendingDlq({
+          llmConsolidate: llmScopeFn,
+          llmMemberConsolidate: llmMemberFn,
+          limit: Number(body?.limit) || 20,
+        });
+        sendJson(res);
+        return true;
+      }
+      const res = await sqliteMemory.replayDlqItem(body?.id, {
+        llmConsolidate: llmScopeFn,
+        llmMemberConsolidate: llmMemberFn,
+      });
+      sendJson(res, res.ok ? 200 : 400);
+      return true;
+    }
+
+    if (req.method === 'POST' && url.pathname === '/api/memory-v2/dlq-discard') {
+      const body = await readBody();
+      const ok = typeof sqliteMemory.discardDlqItem === 'function' ? sqliteMemory.discardDlqItem(body?.id) : false;
+      sendJson({ ok }, ok ? 200 : 404);
+      return true;
+    }
+
+    if (req.method === 'GET' && url.pathname === '/api/memory-v2/wiki') {
+      if (url.searchParams.get('rebuild') === '1' && typeof sqliteMemory.rebuildWikiPages === 'function') {
+        sqliteMemory.rebuildWikiPages();
+      }
+      const wikiKey = String(url.searchParams.get('wikiKey') ?? '').trim();
+      if (wikiKey) {
+        const page = typeof sqliteMemory.getWikiPage === 'function' ? sqliteMemory.getWikiPage(wikiKey) : null;
+        sendJson(page ? { ok: true, page } : { ok: false, error: '未找到指定 Wiki 知识页' }, page ? 200 : 404);
+        return true;
+      }
+      const scope = String(url.searchParams.get('scope') ?? '').trim();
+      const kind = String(url.searchParams.get('kind') ?? '').trim();
+      const limit = Number(url.searchParams.get('limit') ?? 50) || 50;
+      const pages = typeof sqliteMemory.listWikiPages === 'function'
+        ? sqliteMemory.listWikiPages({ scope, kind, limit })
+        : [];
+      sendJson({ ok: true, pages });
       return true;
     }
 

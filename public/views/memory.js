@@ -1,14 +1,27 @@
 // ── 第二批 UI 控制逻辑：三维权限矩阵 / 沉默轮判官 / SQLite 分层记忆 ────────────
 const PERM_UI_ACTIONS = [
-  ['sendText', '发送文本'],
-  ['atMention', '@ 提及群友'],
-  ['atAll', '@ 全体成员'],
-  ['sendSticker', '收藏表情'],
-  ['sendImage', '发图 / 生图'],
-  ['sendPoke', '拍一拍'],
-  ['emojiLike', '贴表情回应'],
-  ['deleteMsg', '撤回自发消息'],
-  ['sendForward', '合并转发'],
+  ['sendText', '发送文本消息', false],
+  ['atMention', '@ 提及群友', false],
+  ['sendSticker', '发送收藏表情', false],
+  ['sendImage', '发送 / 生成图片', false],
+  ['sendPoke', '发送 QQ 拍一拍', false],
+  ['emojiLike', '消息贴表情回应', false],
+  ['deleteMsg', '撤回自发消息', false],
+  ['sendForward', '打包合并转发', false],
+  ['webSearch', '只读联网搜索', false],
+  ['sendVoice', '发送 TTS / 语音条', false],
+  ['shareMusic', '点歌 / 分享音乐卡片', false],
+  ['collectSticker', '偷图收藏群表情', false],
+  ['fetchExternalMedia', '抓取外链媒体（防 SSRF）', false],
+  ['readBilibili', '解析 B 站视频 / 分镜', false],
+  ['trpgRoll', 'TRPG 跑团投骰', false],
+  ['manageReminders', '创建 / 管理持久化提醒', false],
+  ['atAll', '@ 全体成员', true],
+  ['kickMember', '踢出群成员', true],
+  ['muteMember', '禁言群成员', true],
+  ['setGroupCard', '修改群名片 / 头衔', true],
+  ['approveGroupJoin', '自动审批入群请求', true],
+  ['approveFriendAdd', '自动审批好友申请', true],
 ];
 let botPermCache = null;
 
@@ -36,9 +49,40 @@ function isPermActionDisabledInSocialV2(act, v2Cfg) {
       return Boolean(tools && tools.recallMessage === false);
     case 'sendForward':
       return Boolean((v2Cfg.longForward ?? v2Cfg.longReplyForward)?.enabled === false);
+    case 'sendVoice':
+      return Boolean(tools && tools.sendVoice === false);
     default:
       return false;
   }
+}
+
+function renderPermGroupOverrides(groupsObj = {}) {
+  const listEl = document.getElementById('permGroupOverridesList');
+  if (!listEl) return;
+  const entries = Object.entries(groupsObj || {});
+  if (!entries.length) {
+    listEl.textContent = '当前未设置单群独立覆写（所有白名单群均遵循上方全局 22 项细粒度权限表）。';
+    return;
+  }
+  listEl.innerHTML = '已配置单群覆写：'
+    + entries.map(([gid, map]) => {
+      const summary = Object.entries(map || {})
+        .map(([k, v]) => `${k}=${v ? '开' : '关'}`)
+        .join(', ');
+      return `<span class="pill" style="margin:2px 4px">群 ${esc(gid)}（${esc(summary)}）<button type="button" class="text-button" data-perm-rm-group="${esc(gid)}" style="margin-left:4px;padding:0">×</button></span>`;
+    }).join('');
+  listEl.querySelectorAll('[data-perm-rm-group]').forEach((btn) => {
+    btn.addEventListener('click', async () => {
+      const rmGid = btn.dataset.permRmGroup;
+      const nextGroups = { ...(botPermCache?.groups || {}) };
+      delete nextGroups[rmGid];
+      const r = await api('/api/permissions', 'POST', { replaceGroups: true, groups: nextGroups });
+      if (r?.ok) {
+        showConsoleToast(`已移除群 ${rmGid} 的独立权限覆写`);
+        void loadBotPermissions();
+      }
+    });
+  });
 }
 
 async function loadBotPermissions() {
@@ -59,17 +103,32 @@ async function loadBotPermissions() {
     const v2Cfg = v2Res && v2Res.config ? v2Res.config : null;
     const g = r.config.global || {};
     const autoCfg = r.config.roles?.autonomous || {};
-    const rowsHtml = PERM_UI_ACTIONS.map(([act, label]) => {
-      const allowed = g[act] !== false && autoCfg[act] !== false;
+    const ownerCfg = r.config.roles?.owner || {};
+    const memberCfg = r.config.roles?.member || {};
+    const rowsHtml = PERM_UI_ACTIONS.map(([act, label, isHighRisk]) => {
+      const defaultBool = !isHighRisk;
+      const gVal = typeof g[act] === 'boolean' ? g[act] : defaultBool;
+      const autoVal = typeof autoCfg[act] === 'boolean' ? autoCfg[act] : gVal;
+      const allowed = isHighRisk ? (gVal === true && autoVal === true) : (gVal !== false && autoVal !== false);
       const checked = allowed ? 'checked' : '';
       const toolOff = isPermActionDisabledInSocialV2(act, v2Cfg);
-      const badgeHtml = toolOff
-        ? ' <span class="pill" style="margin-left:6px;opacity:.78;font-size:11px;font-weight:500" title="已在「发言模式 → 功能与工具开关」中关闭，重启 AGY 后 AI 不会看到此工具">工具已关闭</span>'
+      const riskBadge = isHighRisk
+        ? ' <span class="pill r" style="margin-left:6px;font-size:11px">高危默认关</span>'
         : '';
-      return `<tr${toolOff ? ' style="opacity:.72"' : ''}><td><b>${esc(label)}</b> <code style="font-size:11px">${act}</code>${badgeHtml}</td>`
-        + `<td><label><input type="checkbox" data-perm-global="${act}" ${checked}> 网关放行</label></td></tr>`;
+      const badgeHtml = toolOff
+        ? ' <span class="pill" style="margin-left:6px;opacity:.78;font-size:11px;font-weight:500" title="已在「发言模式 → 功能与工具开关」中关闭">工具已关闭</span>'
+        : '';
+      const roleInfo = isHighRisk
+        ? `<span class="meta">主人:${ownerCfg[act] === true ? '放行' : '锁死'} · 群友:${memberCfg[act] === true ? '放行' : '锁死'}</span>`
+        : `<span class="meta">常规交互动作</span>`;
+      return `<tr${toolOff ? ' style="opacity:.72"' : ''}>`
+        + `<td><b>${esc(label)}</b> <code style="font-size:11px">${esc(act)}</code>${riskBadge}${badgeHtml}</td>`
+        + `<td>${roleInfo}</td>`
+        + `<td><label><input type="checkbox" data-perm-global="${esc(act)}" data-perm-risk="${isHighRisk ? '1' : '0'}" ${checked}> ${isHighRisk ? '允许执行（谨慎）' : '网关放行'}</label></td>`
+        + `</tr>`;
     }).join('');
-    box.innerHTML = `<table class="table"><thead><tr><th>QQ 动作</th><th>网关放行（热生效）</th></tr></thead><tbody>${rowsHtml}</tbody></table>`;
+    box.innerHTML = `<table class="table"><thead><tr><th>动作项（共 ${PERM_UI_ACTIONS.length} 项细粒度开关）</th><th>分级策略</th><th>网关总闸（热生效）</th></tr></thead><tbody>${rowsHtml}</tbody></table>`;
+    renderPermGroupOverrides(r.config.groups || {});
   } catch {}
 }
 
@@ -77,10 +136,17 @@ document.getElementById('permSaveBtn')?.addEventListener('click', async () => {
   const msgEl = document.getElementById('permSaveMsg');
   const globalPatch = {};
   const autoPatch = {};
+  const ownerPatch = {};
+  const memberPatch = {};
   document.querySelectorAll('[data-perm-global]').forEach((el) => {
     const act = el.dataset.permGlobal;
+    const isRisk = el.dataset.permRisk === '1';
     globalPatch[act] = el.checked;
     autoPatch[act] = el.checked;
+    if (isRisk) {
+      ownerPatch[act] = el.checked;
+      memberPatch[act] = false; // 高危动作对普通群友触发恒保持锁死防注入越权
+    }
   });
   const gid = document.getElementById('permGroupOverrideId')?.value?.replace(/\D/g, '') || '';
   const groupsPatch = {};
@@ -89,11 +155,13 @@ document.getElementById('permSaveBtn')?.addEventListener('click', async () => {
       sendImage: document.getElementById('permGroupSendImage')?.checked !== false,
       sendPoke: document.getElementById('permGroupSendPoke')?.checked !== false,
       atAll: document.getElementById('permGroupAtAll')?.checked === true,
+      muteMember: document.getElementById('permGroupMuteMember')?.checked === true,
+      kickMember: document.getElementById('permGroupKickMember')?.checked === true,
     };
   }
   const r = await api('/api/permissions', 'POST', {
     global: globalPatch,
-    roles: { autonomous: autoPatch },
+    roles: { owner: ownerPatch, member: memberPatch, autonomous: autoPatch },
     groups: groupsPatch,
     limits: {
       maxImagesPerTurn: Math.max(0, Number(document.getElementById('permLimitImages')?.value) || 0),
@@ -102,8 +170,8 @@ document.getElementById('permSaveBtn')?.addEventListener('click', async () => {
     },
   });
   if (r && r.ok) {
-    if (msgEl) { msgEl.textContent = gid ? `✅ 已保存全局矩阵并覆写群 ${gid}` : '✅ 三维权限矩阵已保存生效'; msgEl.className = 'meta ok'; }
-    showConsoleToast('✅ 三维 QQ 动作权限矩阵已保存');
+    if (msgEl) { msgEl.textContent = gid ? `✅ 已保存 22 项权限表并覆写群 ${gid}` : '✅ 22 项三维权限矩阵已保存生效'; msgEl.className = 'meta ok'; }
+    showConsoleToast('✅ 22 项细粒度动作权限表已保存');
     void loadBotPermissions();
   } else if (msgEl) {
     msgEl.textContent = '❌ ' + (r?.error || '保存失败'); msgEl.className = 'meta err';
@@ -453,7 +521,16 @@ function setMemTopTab(tab) {
     btn.classList.toggle('is-active', active);
     btn.setAttribute('aria-selected', active ? 'true' : 'false');
   });
-  const panes = { users: 'memPaneUsers', affection: 'memPaneAffection', groups: 'memPaneGroups', conflicts: 'memPaneConflicts', events: 'memPaneEvents', recalls: 'memPaneRecalls' };
+  const panes = {
+    users: 'memPaneUsers',
+    affection: 'memPaneAffection',
+    groups: 'memPaneGroups',
+    conflicts: 'memPaneConflicts',
+    events: 'memPaneEvents',
+    recalls: 'memPaneRecalls',
+    wiki: 'memPaneWiki',
+    dlq: 'memPaneDlq',
+  };
   for (const [k, id] of Object.entries(panes)) {
     const el = document.getElementById(id);
     if (el) el.hidden = k !== tab;
@@ -463,6 +540,8 @@ function setMemTopTab(tab) {
   if (tab === 'conflicts') void loadMemConflictsTab();
   if (tab === 'events') void loadRawEventsTimeline();
   if (tab === 'recalls') void loadMemRecallsTab();
+  if (tab === 'wiki') void loadMemWikiTab();
+  if (tab === 'dlq') void loadMemDlqTab();
   document.getElementById('memMainTabs')?.__lgSeg?.sync();
 }
 
@@ -1691,6 +1770,8 @@ async function refreshSqliteMemoryOverview() {
     const fCnt = document.getElementById('memTabFactsCnt');
     const cCnt = document.getElementById('memTabConflictsCnt');
     const eCnt = document.getElementById('memTabEventsCnt');
+    const wCnt = document.getElementById('memTabWikiCnt');
+    const dCnt = document.getElementById('memTabDlqCnt');
     if (uCnt) uCnt.textContent = String(totalVisibleProfiles);
     if (aCnt) aCnt.textContent = String(c.l2 || totalVisibleProfiles);
     if (fCnt) fCnt.textContent = String(c.l1 || 0);
@@ -1699,6 +1780,11 @@ async function refreshSqliteMemoryOverview() {
       cCnt.classList.toggle('is-warn', (c.conflicts || 0) > 0);
     }
     if (eCnt) eCnt.textContent = String(c.l0 || 0);
+    if (wCnt && c.wikiPages !== undefined) wCnt.textContent = String(c.wikiPages || 0);
+    if (dCnt && c.dlqPending !== undefined) {
+      dCnt.textContent = String(c.dlqPending || 0);
+      dCnt.classList.toggle('is-warn', (c.dlqPending || 0) > 0);
+    }
 
     const sleepEl = document.getElementById('memV2SleepInfo');
     if (sleepEl) {
@@ -1712,6 +1798,8 @@ async function refreshSqliteMemoryOverview() {
     if (memUiState.topTab === 'groups') void loadMemGroupTab();
     if (memUiState.topTab === 'conflicts') void loadMemConflictsTab();
     if (memUiState.topTab === 'events') void loadRawEventsTimeline();
+    if (memUiState.topTab === 'wiki') void loadMemWikiTab();
+    if (memUiState.topTab === 'dlq') void loadMemDlqTab();
   } catch {}
 }
 
@@ -2348,5 +2436,196 @@ document.getElementById('memRecallsScopeInput')?.addEventListener('keydown', (ev
   if (ev.key === 'Enter') {
     ev.preventDefault();
     void loadMemRecallsTab();
+  }
+});
+
+// ── 4 阶段 Sleep 结构化 Wiki 知识页查看器 ───────────────────────────────────
+let memWikiSelectedKey = '';
+let memWikiPagesCache = [];
+
+function renderMemWikiDetail(page) {
+  const detailEl = document.getElementById('memWikiDetail');
+  if (!detailEl) return;
+  if (!page) {
+    detailEl.innerHTML = '<div class="mem-empty-hint">点击左侧任意人物或群组 Wiki 查看完整结构化 Markdown 知识页</div>';
+    return;
+  }
+  const updatedStr = page.updatedAt ? new Date(page.updatedAt).toLocaleString('zh-CN', { hour12: false }) : '--';
+  const kindPill = page.kind === 'group' ? '<span class="pill g">群组知识页</span>' : '<span class="pill b">人物档案页</span>';
+  detailEl.innerHTML = `<div style="padding:10px 12px">`
+    + `<div style="display:flex;justify-content:space-between;align-items:center;gap:8px;flex-wrap:wrap;margin-bottom:8px">`
+    + `<div><strong>${esc(page.title || page.wikiKey)}</strong> ${kindPill} <code style="font-size:11px">${esc(page.scope || '')}</code></div>`
+    + `<span class="meta">事实 ${Number(page.factCount) || 0} 条 · 更新于 ${esc(updatedStr)}</span>`
+    + `</div>`
+    + `<pre style="margin:0;padding:12px 14px;border-radius:10px;background:var(--surface-sunken,rgba(15,23,42,0.28));white-space:pre-wrap;word-break:break-word;font-size:12.5px;line-height:1.62">${esc(page.markdown || '（暂无正文）')}</pre>`
+    + `</div>`;
+}
+
+async function loadMemWikiTab({ rebuild = false } = {}) {
+  const listEl = document.getElementById('memWikiList');
+  const cntBadge = document.getElementById('memTabWikiCnt');
+  const kind = document.getElementById('memWikiKindSelect')?.value?.trim() || '';
+  const scopeFilter = document.getElementById('memWikiScopeInput')?.value?.trim() || '';
+  if (listEl) listEl.innerHTML = `<div class="mem-empty-hint">${rebuild ? '🔨 正在重跑 Wiki 汇编并加载…' : '正在加载结构化 Wiki 知识页…'}</div>`;
+  try {
+    const q = new URLSearchParams({ limit: '80' });
+    if (kind) q.set('kind', kind);
+    if (rebuild) q.set('rebuild', '1');
+    const r = await api(`/api/memory-v2/wiki?${q.toString()}`);
+    let pages = Array.isArray(r?.pages) ? r.pages : [];
+    if (cntBadge && !kind && !scopeFilter) cntBadge.textContent = String(pages.length);
+    if (scopeFilter) {
+      const kw = scopeFilter.toLowerCase();
+      pages = pages.filter((p) =>
+        String(p.title || '').toLowerCase().includes(kw)
+        || String(p.scope || '').toLowerCase().includes(kw)
+        || String(p.markdown || '').toLowerCase().includes(kw)
+        || String(p.wikiKey || '').toLowerCase().includes(kw),
+      );
+    }
+    memWikiPagesCache = pages;
+    if (!listEl) return;
+    if (!pages.length) {
+      listEl.innerHTML = '<div class="mem-empty-hint">暂无 Wiki 知识页，点击右上角「🔨 立即重建 Wiki」或「🌙 Sleep 整理」即可从现有记忆自动汇编生成。</div>';
+      renderMemWikiDetail(null);
+      return;
+    }
+    if (!pages.some((p) => p.wikiKey === memWikiSelectedKey)) {
+      memWikiSelectedKey = pages[0].wikiKey;
+    }
+    listEl.innerHTML = pages.map((p) => {
+      const active = p.wikiKey === memWikiSelectedKey;
+      const badge = p.kind === 'group' ? '群组' : '人物';
+      const tStr = p.updatedAt ? new Date(p.updatedAt).toLocaleDateString('zh-CN') : '';
+      return `<button type="button" class="mem-member-item${active ? ' is-active' : ''}" data-wiki-key="${esc(p.wikiKey)}" style="text-align:left;width:100%">`
+        + `<div style="flex:1;min-width:0">`
+        + `<div style="display:flex;justify-content:space-between;gap:6px;align-items:center"><strong>${esc(p.title || p.wikiKey)}</strong><span class="pill" style="font-size:10.5px">${badge}</span></div>`
+        + `<div class="meta" style="overflow:hidden;text-overflow:ellipsis;white-space:nowrap">${esc(p.scope || '')} · ${Number(p.factCount) || 0} 条事实 · ${esc(tStr)}</div>`
+        + `</div></button>`;
+    }).join('');
+    listEl.querySelectorAll('[data-wiki-key]').forEach((btn) => {
+      btn.addEventListener('click', () => {
+        memWikiSelectedKey = btn.dataset.wikiKey;
+        listEl.querySelectorAll('[data-wiki-key]').forEach((b) => b.classList.toggle('is-active', b.dataset.wikiKey === memWikiSelectedKey));
+        const chosen = memWikiPagesCache.find((x) => x.wikiKey === memWikiSelectedKey) || null;
+        renderMemWikiDetail(chosen);
+      });
+    });
+    renderMemWikiDetail(pages.find((x) => x.wikiKey === memWikiSelectedKey) || pages[0]);
+    if (rebuild) showConsoleToast(`📚 已完成结构化 Wiki 重建（共 ${pages.length} 页）`);
+  } catch (err) {
+    if (listEl) listEl.innerHTML = `<div class="mem-empty-hint">Wiki 加载失败：${esc(err?.message ?? err)}</div>`;
+  }
+}
+
+document.getElementById('memWikiRefreshBtn')?.addEventListener('click', () => void loadMemWikiTab({ rebuild: false }));
+document.getElementById('memWikiRebuildBtn')?.addEventListener('click', () => void loadMemWikiTab({ rebuild: true }));
+document.getElementById('memWikiKindSelect')?.addEventListener('change', () => void loadMemWikiTab({ rebuild: false }));
+document.getElementById('memWikiScopeInput')?.addEventListener('input', () => void loadMemWikiTab({ rebuild: false }));
+
+// ── 记忆提炼死信队列（DLQ 可视化重放与丢弃） ─────────────────────────────────
+async function loadMemDlqTab() {
+  const listEl = document.getElementById('memDlqList');
+  const sumEl = document.getElementById('memDlqStatsSummary');
+  const cntBadge = document.getElementById('memTabDlqCnt');
+  const status = document.getElementById('memDlqStatusSelect')?.value || 'pending';
+  if (listEl) listEl.innerHTML = '<div class="mem-empty-hint">正在加载记忆死信队列…</div>';
+  try {
+    const r = await api(`/api/memory-v2/dlq?status=${encodeURIComponent(status)}&limit=60`);
+    const stats = r?.stats || {};
+    const items = Array.isArray(r?.items) ? r.items : [];
+    const pendingNum = Number(stats.pending) || 0;
+    if (cntBadge) {
+      cntBadge.textContent = String(pendingNum);
+      cntBadge.classList.toggle('is-warn', pendingNum > 0);
+    }
+    if (sumEl) {
+      sumEl.textContent = `待重放 ${pendingNum} · 已恢复 ${Number(stats.replayed) || 0} · 超限 ${Number(stats.failed) || 0} · 已丢弃 ${Number(stats.discarded) || 0}`;
+    }
+    const replayAllBtn = document.getElementById('memDlqReplayAllBtn');
+    if (replayAllBtn) replayAllBtn.disabled = pendingNum === 0;
+    if (!listEl) return;
+    if (!items.length) {
+      listEl.innerHTML = `<div class="mem-empty-hint">当前筛选状态（${esc(status)}）下没有死信记录，记忆提炼链路健康无积压。</div>`;
+      return;
+    }
+    listEl.innerHTML = items.map((it) => {
+      const cTime = it.createdAt ? new Date(it.createdAt).toLocaleString('zh-CN', { hour12: false }) : '--';
+      const evCount = Array.isArray(it.payload?.events) ? it.payload.events.length : 0;
+      const pillCls = it.status === 'replayed' ? 'g' : (it.status === 'pending' ? 'b' : 'r');
+      const canReplay = it.status === 'pending' || it.status === 'failed';
+      const canDiscard = it.status === 'pending' || it.status === 'failed';
+      return `<div style="padding:10px 12px;border-radius:10px;border:1px solid rgba(148,163,184,0.2);background:rgba(148,163,184,0.06);margin-bottom:8px">`
+        + `<div style="display:flex;justify-content:space-between;align-items:center;gap:8px;flex-wrap:wrap">`
+        + `<div><strong>#${Number(it.id) || 0}</strong> <code>${esc(it.taskType || '')}</code> · 作用域 <code>${esc(it.scope || 'global')}</code>${evCount ? ` · 含 ${evCount} 条事件上下文` : ''} <span class="pill ${pillCls}">${esc(it.status)}</span></div>`
+        + `<div class="row" style="gap:6px;align-items:center">`
+        + `<span class="meta">重试 ${Number(it.retryCount) || 0}/${Number(it.maxRetries) || 3} · ${esc(cTime)}</span>`
+        + (canReplay ? `<button type="button" class="small primary" data-dlq-replay="${Number(it.id)}">▶ 重放</button>` : '')
+        + (canDiscard ? `<button type="button" class="small" data-dlq-discard="${Number(it.id)}">丢弃</button>` : '')
+        + `</div></div>`
+        + (it.errorMessage ? `<div class="meta err" style="margin-top:5px">失败原因：${esc(it.errorMessage)}</div>` : '')
+        + `</div>`;
+    }).join('');
+
+    listEl.querySelectorAll('[data-dlq-replay]').forEach((btn) => {
+      btn.addEventListener('click', async () => {
+        const id = Number(btn.dataset.dlqReplay);
+        btn.disabled = true;
+        btn.textContent = '重放中…';
+        try {
+          const res = await api('/api/memory-v2/dlq-replay', 'POST', { id });
+          if (res?.ok) {
+            showConsoleToast(`✅ 死信任务 #${id} 已成功重放并写回记忆库`);
+            void loadMemDlqTab();
+            void loadSqliteMemoryOverview();
+          } else {
+            showConsoleToast('❌ 重放失败：' + (res?.error || '上游仍不可用'));
+            void loadMemDlqTab();
+          }
+        } finally {
+          btn.disabled = false;
+        }
+      });
+    });
+
+    listEl.querySelectorAll('[data-dlq-discard]').forEach((btn) => {
+      btn.addEventListener('click', async () => {
+        const id = Number(btn.dataset.dlqDiscard);
+        btn.disabled = true;
+        try {
+          const res = await api('/api/memory-v2/dlq-discard', 'POST', { id });
+          if (res?.ok) {
+            showConsoleToast(`🗑️ 已丢弃死信记录 #${id}`);
+            void loadMemDlqTab();
+            void loadSqliteMemoryOverview();
+          }
+        } finally {
+          btn.disabled = false;
+        }
+      });
+    });
+  } catch (err) {
+    if (listEl) listEl.innerHTML = `<div class="mem-empty-hint">死信队列加载失败：${esc(err?.message ?? err)}</div>`;
+  }
+}
+
+document.getElementById('memDlqRefreshBtn')?.addEventListener('click', () => void loadMemDlqTab());
+document.getElementById('memDlqStatusSelect')?.addEventListener('change', () => void loadMemDlqTab());
+document.getElementById('memDlqReplayAllBtn')?.addEventListener('click', async function () {
+  this.disabled = true;
+  const orig = this.textContent;
+  this.textContent = '⚡ 正在批量重放…';
+  try {
+    const r = await api('/api/memory-v2/dlq-replay', 'POST', { all: true });
+    if (r?.ok) {
+      showConsoleToast(`✅ 批量重放完成：恢复 ${r.replayed || 0} 条${r.failed ? `，仍有 ${r.failed} 条失败` : ''}`);
+      await loadMemDlqTab();
+      void loadSqliteMemoryOverview();
+    } else {
+      showConsoleToast('❌ 批量重放失败：' + (r?.error || '未知错误'));
+    }
+  } finally {
+    this.textContent = orig;
+    this.disabled = false;
   }
 });

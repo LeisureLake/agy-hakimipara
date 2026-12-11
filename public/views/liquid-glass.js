@@ -1,9 +1,13 @@
 // ================= True Optical Liquid Glass Engine (WebGL Snell + BK7 Dispersion + SVG SDF Displacement + Jelly Spring) =================
 (function initTrueLiquidGlassEngine() {
-  var reducedMotion = window.matchMedia && window.matchMedia('(prefers-reduced-motion: reduce)').matches;
+  var reducedMotionMql = window.matchMedia ? window.matchMedia('(prefers-reduced-motion: reduce)') : null;
+  var reducedMotion = Boolean(reducedMotionMql && reducedMotionMql.matches);
   function isGoogleDarkTheme() {
     var v = document.documentElement.dataset.themeVariant;
     return typeof v === 'string' && v.startsWith('google-');
+  }
+  function hasCustomBgEnabled() {
+    return document.documentElement.dataset.hasCustomBg === '1';
   }
   function isMagneticDisabled() {
     return isGoogleDarkTheme() || document.documentElement.dataset.noMagnetic === '1';
@@ -726,8 +730,11 @@
   var bgFbo = gl.createFramebuffer();
   var fboW = 0, fboH = 0, cssW = 0, cssH = 0, dpr = 1;
 
+  var GL_FRAME_INTERVAL_MS = 42;
+  var GL_IDLE_FREEZE_MS = 12000;
+
   function syncCanvasSize() {
-    dpr = Math.min(window.devicePixelRatio || 1, 1.75);
+    dpr = Math.min(window.devicePixelRatio || 1, 1.0);
     var nw = Math.max(1, window.innerWidth);
     var nh = Math.max(1, window.innerHeight);
     var pw = Math.round(nw * dpr);
@@ -831,39 +838,164 @@
       gl.drawArrays(gl.TRIANGLES, 0, 6);
     }
   }
+
+  var isWindowFocused = typeof document.hasFocus === 'function' ? Boolean(document.hasFocus()) : true;
+  var isContentSkipped = false;
+  var isIdleFrozen = false;
+  var idleFreezeTimer = 0;
+  var hasStaticFrameDrawn = false;
+  var lastStaticTheme = '';
+
+  function syncIdleHtmlClass() {
+    var shouldMarkIdle = Boolean(document.hidden || !isWindowFocused || isIdleFrozen);
+    document.documentElement.classList.toggle('cat-window-idle', shouldMarkIdle);
+  }
+
+  function clearIdleFreezeTimer() {
+    if (idleFreezeTimer) {
+      clearTimeout(idleFreezeTimer);
+      idleFreezeTimer = 0;
+    }
+  }
+
+  function armIdleFreezeTimer() {
+    clearIdleFreezeTimer();
+    if (document.hidden || !isWindowFocused || isGoogleDarkTheme() || hasCustomBgEnabled() || reducedMotion) {
+      return;
+    }
+    idleFreezeTimer = setTimeout(function () {
+      idleFreezeTimer = 0;
+      isIdleFrozen = true;
+      syncEngineWithThemeVariant();
+    }, GL_IDLE_FREEZE_MS);
+  }
+
+  function isWebglSurfaceHidden() {
+    return Boolean(isGoogleDarkTheme() || document.hidden || hasCustomBgEnabled() || isContentSkipped);
+  }
+
+  function shouldPauseWebglLoop() {
+    return Boolean(isWebglSurfaceHidden() || !isWindowFocused || isIdleFrozen || reducedMotion);
+  }
+
+  function ensureStaticFrameIfNeeded() {
+    if (isWebglSurfaceHidden()) return;
+    var curTheme = String(document.documentElement.dataset.theme || 'dark');
+    if (!hasStaticFrameDrawn || lastStaticTheme !== curTheme) {
+      drawWebglFrame(performance.now());
+      hasStaticFrameDrawn = true;
+      lastStaticTheme = curTheme;
+    }
+  }
+
   function renderFrame(now) {
     if (isGoogleDarkTheme() || document.hidden) {
       glRaf = 0;
       return;
     }
+    if (shouldPauseWebglLoop()) {
+      glRaf = 0;
+      return;
+    }
     glRaf = requestAnimationFrame(renderFrame);
-    if (now - lastGlDraw < 7.5) return;
+    if (lastGlDraw > 0 && (now - lastGlDraw) < GL_FRAME_INTERVAL_MS) return;
     drawWebglFrame(now);
+    hasStaticFrameDrawn = true;
+    lastStaticTheme = String(document.documentElement.dataset.theme || 'dark');
   }
+
   window.__lgRenderNow = function () {
-    if (isGoogleDarkTheme() || document.hidden) return;
+    if (isWebglSurfaceHidden()) return;
     drawWebglFrame(performance.now());
+    hasStaticFrameDrawn = true;
+    lastStaticTheme = String(document.documentElement.dataset.theme || 'dark');
   };
+
   function syncEngineWithThemeVariant() {
     if (isMagneticDisabled()) {
       resetAllSprings();
     }
-    if (isGoogleDarkTheme() || document.hidden) {
-      clearLitHighlights();
+    syncIdleHtmlClass();
+    if (shouldPauseWebglLoop()) {
+      if (document.hidden || !isWindowFocused || isGoogleDarkTheme()) {
+        clearLitHighlights();
+      }
       if (glRaf) {
         cancelAnimationFrame(glRaf);
         glRaf = 0;
       }
-    } else if (!glRaf) {
-      glRaf = requestAnimationFrame(renderFrame);
+      clearIdleFreezeTimer();
+      ensureStaticFrameIfNeeded();
+    } else {
+      if (!idleFreezeTimer) armIdleFreezeTimer();
+      if (!glRaf) {
+        glRaf = requestAnimationFrame(renderFrame);
+      }
     }
   }
+
+  function onUserInteraction(ev) {
+    var evtType = ev && ev.type ? String(ev.type) : '';
+    if (!isWindowFocused && (evtType === 'pointermove' || evtType === 'wheel' || evtType === 'scroll')) {
+      return;
+    }
+    if (!isWindowFocused && (evtType === 'pointerdown' || evtType === 'keydown' || evtType === 'touchstart')) {
+      isWindowFocused = true;
+    }
+    if (!isWindowFocused || document.hidden) return;
+    var wasFrozen = isIdleFrozen;
+    isIdleFrozen = false;
+    armIdleFreezeTimer();
+    if (wasFrozen) {
+      syncEngineWithThemeVariant();
+    }
+  }
+
+  window.addEventListener('focus', function () {
+    isWindowFocused = true;
+    isIdleFrozen = false;
+    armIdleFreezeTimer();
+    syncEngineWithThemeVariant();
+  });
+  window.addEventListener('blur', function () {
+    isWindowFocused = false;
+    syncEngineWithThemeVariant();
+  });
+  ['pointerdown', 'pointermove', 'keydown', 'wheel', 'touchstart'].forEach(function (evt) {
+    window.addEventListener(evt, onUserInteraction, { passive: true });
+  });
+  if (canvas && typeof canvas.addEventListener === 'function') {
+    canvas.addEventListener('contentvisibilityautostatechange', function (ev) {
+      isContentSkipped = Boolean(ev && ev.skipped);
+      syncEngineWithThemeVariant();
+    });
+  }
+  if (reducedMotionMql) {
+    var onMotionPrefChange = function (e) {
+      reducedMotion = Boolean(e && e.matches);
+      document.documentElement.classList.toggle('spring-reduced-motion', reducedMotion);
+      syncEngineWithThemeVariant();
+    };
+    if (typeof reducedMotionMql.addEventListener === 'function') {
+      reducedMotionMql.addEventListener('change', onMotionPrefChange);
+    } else if (typeof reducedMotionMql.addListener === 'function') {
+      reducedMotionMql.addListener(onMotionPrefChange);
+    }
+  }
+
+  armIdleFreezeTimer();
   syncEngineWithThemeVariant();
-  document.addEventListener('visibilitychange', syncEngineWithThemeVariant);
+  document.addEventListener('visibilitychange', function () {
+    if (!document.hidden && isWindowFocused) {
+      isIdleFrozen = false;
+      armIdleFreezeTimer();
+    }
+    syncEngineWithThemeVariant();
+  });
   if (typeof MutationObserver === 'function') {
     new MutationObserver(syncEngineWithThemeVariant).observe(document.documentElement, {
       attributes: true,
-      attributeFilter: ['data-theme-variant', 'data-no-magnetic'],
+      attributeFilter: ['data-theme-variant', 'data-no-magnetic', 'data-has-custom-bg', 'data-theme'],
     });
   }
 })();

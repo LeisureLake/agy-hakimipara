@@ -850,6 +850,8 @@
   }
   html[data-theme][data-theme-variant^="google-"] button.mem-member-item,
   html[data-theme][data-theme-variant^="google-"] .mem-member-item {
+    flex: 0 0 auto;
+    flex-shrink: 0;
     background: var(--m3-surface-nested);
     border-color: var(--m3-divider);
     border-radius: 14px;

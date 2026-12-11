@@ -1,13 +1,14 @@
 #!/usr/bin/env node
 /**
- * AGY哈基米控制台 一键环境体检 (scripts/doctor.mjs)
+ * AGY哈基米控制台 一键环境与架构体检 (scripts/doctor.mjs)
  *
  * 用法：npm run doctor
- * 自动探测本机运行中的桥接端口（或离线读取数据目录配置）并输出 6 项核心链路体检结果。
+ * 优先探测本机运行中的桥接在线体检接口（/api/doctor），若桥接未启动则自动执行完整 10 项离线深度架构体检。
  */
 import fs from 'node:fs';
 import path from 'node:path';
 import { resolveDataDir } from '../src/runtime-paths.js';
+import { runSystemDoctor } from '../src/doctor.js';
 
 function readJson(file) {
   try {
@@ -29,13 +30,25 @@ function readToken(dataDir, cfg) {
   }
 }
 
+function printReport(report, modeLabel) {
+  for (const item of report.checks || []) {
+    const icon = item.status === 'ok' ? '✅' : item.status === 'warn' ? '⚠️ ' : '❌';
+    const lat = Number.isFinite(item.latencyMs) && item.latencyMs > 0 ? ` (${item.latencyMs}ms)` : '';
+    console.log(`${icon} [${item.title || item.name}] ${item.detail || item.summary}${lat}`);
+    if (item.advice) console.log(`      → 建议：${item.advice}`);
+  }
+  const scoreStr = Number.isFinite(report.score) ? `${report.score}/100` : '';
+  const durStr = Number.isFinite(report.durationMs) ? ` · ${report.durationMs}ms` : '';
+  console.log(`\n${modeLabel}体检结论 (${scoreStr}${durStr})：${report.summary || ''}`);
+}
+
 async function main() {
   const dataDir = resolveDataDir();
   const cfg = readJson(path.join(dataDir, 'config.json')) || {};
   const port = Number(cfg.consolePort) || 3120;
   const token = readToken(dataDir, cfg);
 
-  console.log('\n🩺 AGY哈基米控制台 · 一键环境体检');
+  console.log('\n🩺 AGY哈基米控制台 · 10 项环境与架构深度体检');
   console.log(`   Node.js  : ${process.version}`);
   console.log(`   数据目录 : ${dataDir}`);
   console.log(`   桥接端口 : http://127.0.0.1:${port}\n`);
@@ -44,36 +57,23 @@ async function main() {
   try {
     const res = await fetch(`http://127.0.0.1:${port}/api/doctor`, {
       headers,
-      signal: AbortSignal.timeout(8000),
+      signal: AbortSignal.timeout(4500),
     });
     if (res.ok) {
       const report = await res.json();
-      if (report?.ok && Array.isArray(report.checks)) {
-        let fails = 0;
-        let warns = 0;
-        for (const item of report.checks) {
-          const icon = item.status === 'ok' ? '✅' : item.status === 'warn' ? '⚠️ ' : '❌';
-          if (item.status === 'fail') fails += 1;
-          else if (item.status === 'warn') warns += 1;
-          console.log(`${icon} [${item.name}] ${item.summary}`);
-          if (item.advice) console.log(`      → 建议：${item.advice}`);
-        }
-        console.log(`\n体检完成：${report.checks.length - fails - warns} 项正常，${warns} 项警告，${fails} 项异常。`);
+      if (Array.isArray(report?.checks)) {
+        printReport(report, '在线运行态');
+        const fails = report.checks.filter((x) => x.status === 'fail').length;
         process.exit(fails > 0 ? 1 : 0);
       }
     }
-    console.log(`⚠️  在线体检接口返回 HTTP ${res.status}，切换离线基础检查…`);
-  } catch (err) {
-    console.log(`⚠️  未检测到运行中的桥接进程（${err?.message ?? err}），执行离线基础检查…`);
+  } catch {
+    // 桥接未启动时无缝落入完整离线深度体检
   }
 
-  // 离线兜底检查
-  const hasCfg = fs.existsSync(path.join(dataDir, 'config.json'));
-  const groups = cfg.allow?.groups || [];
-  const privs = cfg.allow?.private || [];
-  console.log(`${hasCfg ? '✅' : '❌'} [配置文件] ${hasCfg ? 'config.json 存在且可读' : '缺失 config.json，请先启动一次控制台'}`);
-  console.log(`${(groups.length || privs.length || cfg.ownerQQ) ? '✅' : '⚠️ '} [白名单] 管理员=${cfg.ownerQQ || '未设'}，白名单群 ${groups.length} 个，好友 ${privs.length} 位`);
-  console.log(`ℹ️  [引擎模式] backendMode=${cfg.agy?.backendMode || 'auto'}，模型=${cfg.agy?.model || 'default'}`);
+  const offline = await runSystemDoctor({ rootDir: dataDir, cfg });
+  printReport(offline, '离线深度');
+  process.exit(offline.ok ? 0 : 1);
 }
 
 main().catch((err) => {

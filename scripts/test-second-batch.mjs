@@ -8,6 +8,7 @@ import vm from 'node:vm';
 import zlib from 'node:zlib';
 import crypto from 'node:crypto';
 import { test } from 'node:test';
+import { readBridgeSourceTree } from './helpers/read-bridge-source.mjs';
 import { applySystemProxyToEnv, normalizeBodyWithContentType, parseWindowsProxyServer, proxyAwareFetch, shouldBypassProxy } from '../src/system-proxy.js';
 import { createBotPermissionsManager } from '../src/bot-permissions.js';
 import { createSilenceJudge } from '../src/silence-judge.js';
@@ -35,6 +36,7 @@ import { createUsageAndSystemRoutes } from '../src/routes/usage-and-system.js';
 import { createReminderStore, dispatchDueReminders } from '../src/reminders.js';
 import { createReminderRoutes } from '../src/routes/reminders.js';
 import {
+  DEFAULT_PUNCT_FAST_WAIT_MS,
   computeMessageMergeDelay,
   normalizeMessageMergeConfig,
   resolveExistingWakeUpdate,
@@ -735,7 +737,7 @@ test('web-image-search: Bing 图片 HTML 解析、去重过滤非 HTTP 链接与
 });
 
 test('live-inject & v2 non-standard prompts: inject target key, token header and role identity', () => {
-  const bridgeSrc = fs.readFileSync(path.join(process.cwd(), 'src', 'bridge.js'), 'utf8');
+  const bridgeSrc = readBridgeSourceTree(process.cwd());
   const sessionsLiveSrc = fs.readFileSync(path.join(process.cwd(), 'src', 'routes', 'sessions-and-live.js'), 'utf8');
   assert.match(bridgeSrc, /function buildV2TargetTokenHeader\(key, agentToken\)/);
   assert.match(bridgeSrc, /【目标会话】\$\{key\}\\n【会话令牌】\$\{agentToken\}/);
@@ -766,7 +768,7 @@ test('live-inject & v2 non-standard prompts: inject target key, token header and
 });
 
 test('sessions & live API & UI: resolves group/contact display names with disk cache and fallback layout', () => {
-  const bridgeSrc = fs.readFileSync(path.join(process.cwd(), 'src', 'bridge.js'), 'utf8');
+  const bridgeSrc = readBridgeSourceTree(process.cwd());
   const sessionsLiveSrc = fs.readFileSync(path.join(process.cwd(), 'src', 'routes', 'sessions-and-live.js'), 'utf8');
   assert.match(bridgeSrc, /CONTACTS_CACHE_FILE = path\.join\(STATE_DIR, 'contacts-cache\.json'\)/);
   assert.match(bridgeSrc, /function applyContactsSnapshot\(/);
@@ -988,8 +990,10 @@ test('extensions-loader: 热加载、命令/生命周期钩子、异常隔离与
   const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'hakimi-ext-'));
   const extDir = path.join(tmpDir, 'extensions');
   const stateDir = path.join(tmpDir, 'state');
+  let mgr = null;
+  let mgr2 = null;
   try {
-    const mgr = createExtensionManager({ extensionsDir: extDir, stateDir });
+    mgr = createExtensionManager({ extensionsDir: extDir, stateDir });
     await mgr.init();
     assert.ok(fs.existsSync(path.join(extDir, '_example-ping.example.mjs')));
     assert.equal(mgr.list().length, 0);
@@ -1035,12 +1039,14 @@ test('extensions-loader: 热加载、命令/生命周期钩子、异常隔离与
 
     // 禁用状态持久化跨实例生效
     assert.equal(mgr.setEnabled('ping-ext', false).enabled, false);
-    const mgr2 = createExtensionManager({ extensionsDir: extDir, stateDir });
+    mgr2 = createExtensionManager({ extensionsDir: extDir, stateDir });
     await mgr2.init();
     assert.equal(mgr2.list().find((e) => e.id === 'ping-ext').enabled, false);
     assert.equal((await mgr2.runCommand('/ping', { sessionKey: 'group:101' })).handled, false);
   } finally {
-    fs.rmSync(tmpDir, { recursive: true, force: true });
+    await mgr2?.close();
+    await mgr?.close();
+    fs.rmSync(tmpDir, { recursive: true, force: true, maxRetries: 5, retryDelay: 50 });
   }
 });
 
@@ -1152,8 +1158,9 @@ test('agy-client: BOT_AGY_HOME 环境隔离与 resolvePinnedAgyBinary SHA-256 �
 
 test('extensions-and-stickers router: 权限拦截与管理接口路由', async () => {
   const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'hakimi-ext-route-'));
+  let mgr = null;
   try {
-    const mgr = createExtensionManager({ extensionsDir: path.join(tmpDir, 'ext'), stateDir: path.join(tmpDir, 'state') });
+    mgr = createExtensionManager({ extensionsDir: path.join(tmpDir, 'ext'), stateDir: path.join(tmpDir, 'state') });
     await mgr.init();
     const entries = [{ id: 'local:neko/笑.png', desc: '笑', tags: [] }];
     const router = createBridgeRouter({
@@ -1186,7 +1193,8 @@ test('extensions-and-stickers router: 权限拦截与管理接口路由', async 
     assert.equal(sent.at(-1).payload.ok, true);
     assert.equal(sent.at(-1).payload.updatedCount, 1);
   } finally {
-    fs.rmSync(tmpDir, { recursive: true, force: true });
+    await mgr?.close();
+    fs.rmSync(tmpDir, { recursive: true, force: true, maxRetries: 5, retryDelay: 50 });
   }
 });
 
@@ -1490,7 +1498,7 @@ test('bridge & mcp-onebot-safe: QQ 音视频段提取、端点鉴权与 MCP 工�
   assert.match(mcpSrc, /'qq_get_message_audio'/);
   assert.match(mcpSrc, /\/api\/images\/audio\?/);
 
-  const bridgeSrc = fs.readFileSync(path.join(process.cwd(), 'src', 'bridge.js'), 'utf8');
+  const bridgeSrc = readBridgeSourceTree(process.cwd());
   const safeFetchSrc = fs.readFileSync(path.join(process.cwd(), 'src', 'safe-fetch.js'), 'utf8');
   const mediaPipelineSrc = fs.readFileSync(path.join(process.cwd(), 'src', 'bridge', 'media-pipeline.js'), 'utf8');
   const socialMediaSrc = fs.readFileSync(path.join(process.cwd(), 'src', 'routes', 'social-v2-media.js'), 'utf8');
@@ -1522,7 +1530,7 @@ test('semantic-aux defaults: no retired gemini-3.8-flash-low fallback remains ac
 });
 
 test('roleForWake rotation handover & qq_get_prompt sectioning prevent role card loss', async () => {
-  const bridgeSrc = fs.readFileSync(path.join(process.cwd(), 'src', 'bridge.js'), 'utf8');
+  const bridgeSrc = readBridgeSourceTree(process.cwd());
   const roleIdx = bridgeSrc.indexOf('function roleForWake(key,');
   assert.ok(roleIdx > 0);
   const roleSlice = bridgeSrc.slice(roleIdx, roleIdx + 2700);
@@ -1606,7 +1614,7 @@ test('roleForWake rotation handover & qq_get_prompt sectioning prevent role card
 });
 
 test('appendMemoryV2 & voice self-record: no misplaced incoming recordEvent causing ReferenceError', () => {
-  const bridgeSrc = fs.readFileSync(path.join(process.cwd(), 'src', 'bridge.js'), 'utf8');
+  const bridgeSrc = readBridgeSourceTree(process.cwd());
   const appendMemIdx = bridgeSrc.indexOf('function appendMemoryV2(');
   const appendMemEnd = bridgeSrc.indexOf('loadSocialV2State();', appendMemIdx);
   assert.ok(appendMemIdx > 0 && appendMemEnd > appendMemIdx);
@@ -2157,7 +2165,7 @@ test('media-pipeline imports & helpers: bridge.js and social-v2-media.js import 
 });
 
 test('sticker sub_type: 1, sendProbability gate & config clamping', async () => {
-  const bridgeSrc = fs.readFileSync(path.join(process.cwd(), 'src', 'bridge.js'), 'utf8');
+  const bridgeSrc = readBridgeSourceTree(process.cwd());
   const extractFnSlice = (startMarker, endMarker) => {
     const start = bridgeSrc.indexOf(startMarker);
     const end = bridgeSrc.indexOf(endMarker, start);
@@ -2394,7 +2402,7 @@ test('sticker includeBuiltinStickers toggle & anti-Matthew rotation sampling', (
 });
 
 test('socialV2 prompt hints: global & per-session participationHintEnabled / proactiveHintEnabled overrides', async () => {
-  const bridgeSrc = fs.readFileSync(path.join(process.cwd(), 'src', 'bridge.js'), 'utf8');
+  const bridgeSrc = readBridgeSourceTree(process.cwd());
   assert.match(bridgeSrc, /adminOnlyV2Paths\s*=\s*\[[^\]]*'\/api\/socialV2\/session-hints'/);
 
   const startIdx = bridgeSrc.indexOf('function normalizeSessionHintOverrideEntry(');
@@ -2566,7 +2574,7 @@ test('socialV2 prompt hints: global & per-session participationHintEnabled / pro
 });
 
 test('loadConfig(): loads bilibili, updater, sharedMemory, genericChannel, companion, groupStyle without dropping on restart', () => {
-  const bridgeSrc = fs.readFileSync(path.join(process.cwd(), 'src', 'bridge.js'), 'utf8');
+  const bridgeSrc = readBridgeSourceTree(process.cwd());
   const startIdx = bridgeSrc.indexOf('function loadConfig() {');
   const endIdx = bridgeSrc.indexOf('return cfg;\n}', startIdx);
   const altEndIdx = endIdx > 0 ? endIdx : bridgeSrc.indexOf('return cfg;\r\n}', startIdx);
@@ -2594,7 +2602,7 @@ test('loadConfig(): loads bilibili, updater, sharedMemory, genericChannel, compa
 });
 
 test('socialV2 custom preset: save, apply, preserve across config saves & adminOnly guard', async () => {
-  const bridgeSrc = fs.readFileSync(path.join(process.cwd(), 'src', 'bridge.js'), 'utf8');
+  const bridgeSrc = readBridgeSourceTree(process.cwd());
   assert.match(bridgeSrc, /adminOnlyV2Paths\s*=\s*\[[^\]]*'\/api\/socialV2\/custom-preset'/);
 
   const tmpRoot = fs.mkdtempSync(path.join(os.tmpdir(), 'hakimi-custom-preset-'));
@@ -4297,7 +4305,7 @@ test('fault-injection & security regressions: Bili role isolation, collected sti
 
 test('A3 bridge forward fallback: aborts split resend on timeout/disconnect/reconfigure, falls back only on unsent/unsupported', async () => {
   const { OneBotApiError } = await import('../src/onebot-client.js');
-  const bridgeSrc = fs.readFileSync(path.join(process.cwd(), 'src', 'bridge.js'), 'utf8');
+  const bridgeSrc = readBridgeSourceTree(process.cwd());
   const start = bridgeSrc.indexOf('function canFallbackAfterForwardError(');
   const end = bridgeSrc.indexOf('function sendToQQ(', start);
   assert.ok(start > 0 && end > start, 'bridge.js 应包含 canFallbackAfterForwardError 与 trySendGroupForward');
@@ -4460,7 +4468,7 @@ test('A4: sticker ownership persists before delayed sync, isolates local duplica
       noteScope: 'global',
     });
     assert.equal(getStickerPrivacyScope(existingGlobalSticker), 'global');
-    const bridgeSrcForA4 = fs.readFileSync(path.join(process.cwd(), 'src', 'bridge.js'), 'utf8');
+    const bridgeSrcForA4 = readBridgeSourceTree(process.cwd());
     assert.match(bridgeSrcForA4, /existingScope === 'global' \|\| !noteScopeVisible\(existingScope, key\)/, 'collectStickerV2 命中已有全局图时必须改存本会话私有副本，保持原全局条目不被隐藏');
 
     // 4) 本地降级去重（bridge.js collectStickerV2 逻辑）：群A与群B按 scope 隔离 dedupPool
@@ -4728,7 +4736,7 @@ test('B2: Bili outbound rejects live tokens/fragments (QQ, Bili, console, deskto
   assert.equal(sentCount, 1);
 
   // bridge.js CLI 绑定态唤醒提示词不得写入明文 token
-  const bridgeSrc = fs.readFileSync(path.join(process.cwd(), 'src', 'bridge.js'), 'utf8');
+  const bridgeSrc = readBridgeSourceTree(process.cwd());
   assert.match(bridgeSrc, /function isCliProcessIdentityBound\(/);
   assert.match(bridgeSrc, /rememberAgentToken\(key,\s*tok\)/, 'getBiliSessionToken 必须注册进 KNOWN_AGENT_TOKENS');
   assert.match(bridgeSrc, /EXTRA_PROTECTED_TOKENS/, 'bridge.js 必须登记 consoleToken 与 desktopOwnerToken 参与脱敏与外发审计');
@@ -4857,7 +4865,7 @@ test('B6: queued reminder cancelled/paused before execution skips via beforeDisp
     assert.equal(skippedPaused.skipped, true);
     assert.equal(promptCount, 0);
 
-    const bridgeSrc = fs.readFileSync(path.join(process.cwd(), 'src', 'bridge.js'), 'utf8');
+    const bridgeSrc = readBridgeSourceTree(process.cwd());
     assert.match(bridgeSrc, /beforeDispatch:\s*\(\)\s*=>/);
     assert.match(bridgeSrc, /if\s*\(typeof opts\.beforeDispatch === 'function' && opts\.beforeDispatch\(\) === false\)/);
   } finally {
@@ -4945,7 +4953,7 @@ test('B8: fact_check_auto skips merge delay, outranks keyword/question, and roll
   assert.equal(shouldApplyMessageMerge('fact_check'), false);
   assert.equal(shouldApplyMessageMerge('fact_check_auto'), false, 'fact_check_auto 必须跳过消息合并延迟');
 
-  const bridgeSrc = fs.readFileSync(path.join(process.cwd(), 'src', 'bridge.js'), 'utf8');
+  const bridgeSrc = readBridgeSourceTree(process.cwd());
   assert.match(bridgeSrc, /fact_check_auto:\s*90\b/, 'WAKE_PRIORITY 应包含 fact_check_auto 且高于 question/keyword');
   assert.match(bridgeSrc, /isDirectedWakeReason[\s\S]{0,120}'fact_check_auto'/);
   assert.match(bridgeSrc, /rollbackFactCheckAutoCooldown\(key,\s*reason\)/);
@@ -4983,7 +4991,7 @@ test('B8: fact_check_auto skips merge delay, outranks keyword/question, and roll
 });
 
 test('Astra #2: whole-batch send aborts remaining parts on epoch switch & late login/status writebacks do not clobber B', async () => {
-  const bridgeSrc = fs.readFileSync(path.join(process.cwd(), 'src', 'bridge.js'), 'utf8');
+  const bridgeSrc = readBridgeSourceTree(process.cwd());
   const guardIdx = bridgeSrc.indexOf('function captureSendGuard(');
   const guardEnd = bridgeSrc.indexOf('\n  async function sendAgentCommand(', guardIdx);
   const guardFallbackEnd = guardEnd > guardIdx ? guardEnd : bridgeSrc.indexOf('\n  function ', guardIdx + 30);
@@ -5094,7 +5102,7 @@ test('Astra #2: whole-batch send aborts remaining parts on epoch switch & late l
 test('Astra #5: agy-cli & auto->agy-cli omit plaintext token from actual dispatched model prompts while keeping MCP env token', async () => {
   const { EventEmitter } = await import('node:events');
   const { PassThrough } = await import('node:stream');
-  const bridgeSrc = fs.readFileSync(path.join(process.cwd(), 'src', 'bridge.js'), 'utf8');
+  const bridgeSrc = readBridgeSourceTree(process.cwd());
   const cliStart = bridgeSrc.indexOf('function isCliProcessIdentityBound(');
   const cliEnd = bridgeSrc.indexOf('async function triggerBiliRoamShare(', cliStart);
   const wakeStart = bridgeSrc.indexOf('async function dispatchBiliWakePrompt(');
@@ -5215,7 +5223,7 @@ test('Astra #5: agy-cli & auto->agy-cli omit plaintext token from actual dispatc
 
 test('Astra #7: queued reminder rechecks reminders switch & skipping reminder preserves pendingWakeKeys of normal wake', async () => {
   const { createReminderStore } = await import('../src/reminders.js');
-  const bridgeSrc = fs.readFileSync(path.join(process.cwd(), 'src', 'bridge.js'), 'utf8');
+  const bridgeSrc = readBridgeSourceTree(process.cwd());
   const trigStart = bridgeSrc.indexOf('async function triggerReminderNow(');
   const pollStart = bridgeSrc.indexOf('async function runReminderPollTick(');
   const pollEnd = bridgeSrc.indexOf('function scheduleReminderWatch(', pollStart);
@@ -5391,7 +5399,7 @@ test('Astra #8: image quota handles generation timeout vs real QQ timeout vs cro
 });
 
 test('Astra #9: fact_check_auto rolls back cooldown on merge loss/busy replacement, and cached fast reply preserves new arrivals', async () => {
-  const bridgeSrc = fs.readFileSync(path.join(process.cwd(), 'src', 'bridge.js'), 'utf8');
+  const bridgeSrc = readBridgeSourceTree(process.cwd());
   const cdStart = bridgeSrc.indexOf('const factCheckAutoCooldown = new Map();');
   const cdEnd = bridgeSrc.indexOf('const botPermissions =', cdStart);
   const wkStart = bridgeSrc.indexOf('const WAKE_PRIORITY = {');
@@ -5416,7 +5424,7 @@ test('Astra #9: fact_check_auto rolls back cooldown on merge loss/busy replaceme
     'cfg', 'socialV2', 'isSessionAllowedInCurrentMode', 'getSocialV2State', 'boundedTimerDelay',
     'normalizeMessageMergeConfig', 'shouldApplyMessageMerge', 'resolveExistingWakeUpdate',
     'armPendingWakeTimerV2', 'isConversationBusyV2', 'busyReasonV2', 'cancelReplyCheckV2',
-    'isTimerWakeReason', 'setupSleepTimerV2', 'scheduleReplyCheckV2', 'log',
+    'isTimerWakeReason', 'setupSleepTimerV2', 'scheduleReplyCheckV2', 'log', 'DEFAULT_PUNCT_FAST_WAIT_MS',
     `${bridgeSrc.slice(cdStart, cdEnd)}\n${bridgeSrc.slice(wkStart, wkEnd)}\nreturn { factCheckAutoCooldown, pendingFactCheckPrevCooldown, scheduleWakeV2, replayPendingWakeReasonsV2 };`,
   );
   const w = factory(
@@ -5427,7 +5435,7 @@ test('Astra #9: fact_check_auto rolls back cooldown on merge loss/busy replaceme
     (_k, s, d, r) => { s.pendingWakeTimer = setTimeout(() => {}, 50000); s.pendingWakeDeadlineAt = Date.now() + d; s.pendingWakeReason = r; },
     () => isBusy, () => 'turn', () => {},
     (r) => ['timeout', 'replyCheck', 'proactiveCheck', 'bootstrap', 'admin'].includes(String(r)),
-    () => {}, () => {}, () => {},
+    () => {}, () => {}, () => {}, DEFAULT_PUNCT_FAST_WAIT_MS,
   );
 
   try {
@@ -5751,7 +5759,7 @@ test('Issue #13: UTF-16 surrogate-safe truncation in bridge/bm25 + EPIPE & EADDR
   assert.equal(toWellFormedString(`abc\ud83edef`), 'abc\ufffddef');
 
   // 2) 验证真实 bridge.js buildCarryoverDigestV2 对含边界 emoji 历史消息安全截断
-  const bridgeSrc = fs.readFileSync(path.join(process.cwd(), 'src', 'bridge.js'), 'utf8');
+  const bridgeSrc = readBridgeSourceTree(process.cwd());
   const dgStart = bridgeSrc.indexOf('function buildCarryoverDigestV2(');
   const dgEnd = bridgeSrc.indexOf('function buildWakePromptV2(', dgStart);
   assert.ok(dgStart > 0 && dgEnd > dgStart);
@@ -5787,7 +5795,7 @@ test('contacts-filter & memory-v2: filter QQ virtual device entries and allow de
   assert.equal(isVirtualSystemFriend({ user_id: 2113929217, nickname: '自定义', remark: '备注' }), true);
   assert.equal(isVirtualSystemFriend({ user_id: '2113929218' }), true);
   assert.equal(isVirtualSystemFriend({ user_id: '2113929219' }), true);
-  const bridgeSrcForAvatar = fs.readFileSync(path.join(process.cwd(), 'src', 'bridge.js'), 'utf8');
+  const bridgeSrcForAvatar = readBridgeSourceTree(process.cwd());
   assert.match(bridgeSrcForAvatar, /if \(isVirtualSystemUid\(uid\)\)/);
 
   const rawFriends = [
@@ -6162,7 +6170,7 @@ test('kaomoji-lib & persona stickers tab migration: kaomoji gate/strip/config pe
 });
 
 test('speakVoiceV2: 30s duplicate-text dedup & full throughSeq mark-read accounting', async () => {
-  const bridgeSrc = fs.readFileSync(path.join(process.cwd(), 'src', 'bridge.js'), 'utf8');
+  const bridgeSrc = readBridgeSourceTree(process.cwd());
   const start = bridgeSrc.indexOf('  const recentSpeakDedup = new Map();');
   const end = bridgeSrc.indexOf('\n  function cleanTextForTtsFallback(', start);
   assert.ok(start > 0 && end > start, 'bridge.js 应包含 speakVoiceV2 与 recentSpeakDedup');
@@ -7063,7 +7071,7 @@ test('batch-1 bugfixes: launcher persistence, send-burst kaomoji, desktop shared
     assert.equal(normUsage.outputTokens, 200);
 
     // 6. bridge.js 核心逻辑回归断言
-    const bridgeSrc = fs.readFileSync(path.join(process.cwd(), 'src', 'bridge.js'), 'utf8');
+    const bridgeSrc = readBridgeSourceTree(process.cwd());
     assert.match(bridgeSrc, /if\s*\(\s*sub\s*===\s*'lift_ban'\s*\|\|\s*\(\s*sub\s*!==\s*'ban'\s*&&\s*duration\s*<=\s*0\s*\)\s*\)/, '全员禁言 duration=-1 不得误入解禁分支');
     assert.match(bridgeSrc, /scheduleProactiveCheckV2\(convKey\('private',\s*cfg\.ownerQQ,\s*'qq'\)\)/, '管理员主动私聊应使用带平台前缀 key');
     assert.match(bridgeSrc, /const privTarget = convKey\('private',\s*event\.user_id,\s*incomingChannel\)/, 'TRPG 暗骰应使用与消息通道一致的带平台前缀 key');
@@ -7266,7 +7274,7 @@ test('chineseThinkingEnabled: 默认开启、配置持久化与前端/提示词�
     assert.equal(cfgObj.socialV2.wake.chineseThinkingEnabled, true);
     assert.equal(JSON.parse(fs.readFileSync(cfgPath, 'utf8')).socialV2.wake.chineseThinkingEnabled, true);
 
-    const bridgeSrc = fs.readFileSync(path.join(process.cwd(), 'src', 'bridge.js'), 'utf8');
+    const bridgeSrc = readBridgeSourceTree(process.cwd());
     const htmlSrc = fs.readFileSync(path.join(process.cwd(), 'public', 'console.html'), 'utf8');
     const v2JsSrc = fs.readFileSync(path.join(process.cwd(), 'public', 'views', 'social-v2.js'), 'utf8');
     assert.match(bridgeSrc, /chineseThinkingEnabled:\s*true/);
@@ -7308,7 +7316,7 @@ test('batch-3 slang autoConfirm & performance optimizations: ledger hysteresis, 
     assert.equal(adminCfg.slang.autoConfirm, true);
     assert.equal(JSON.parse(fs.readFileSync(cfgPath, 'utf8')).slang.autoConfirm, true);
 
-    const bridgeSrc = fs.readFileSync(path.join(process.cwd(), 'src', 'bridge.js'), 'utf8');
+    const bridgeSrc = readBridgeSourceTree(process.cwd());
     const htmlSrc = fs.readFileSync(path.join(process.cwd(), 'public', 'console.html'), 'utf8');
     const obSrc = fs.readFileSync(path.join(process.cwd(), 'public', 'views', 'onboarding.js'), 'utf8');
     const slangJsSrc = fs.readFileSync(path.join(process.cwd(), 'public', 'views', 'slang-security.js'), 'utf8');
@@ -7403,6 +7411,8 @@ test('extensions-loader & routes: 插件设置持久化、密钥脱敏留空保�
   const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'hakimi-ext-cfg-'));
   const extDir = path.join(tmpDir, 'extensions');
   const stateDir = path.join(tmpDir, 'state');
+  let mgr = null;
+  let mgrReload = null;
   try {
     fs.mkdirSync(extDir, { recursive: true });
     fs.writeFileSync(
@@ -7446,7 +7456,7 @@ test('extensions-loader & routes: 插件设置持久化、密钥脱敏留空保�
       'utf8',
     );
 
-    const mgr = createExtensionManager({ extensionsDir: extDir, stateDir });
+    mgr = createExtensionManager({ extensionsDir: extDir, stateDir });
     await mgr.init();
     const list1 = mgr.list();
     assert.equal(list1.length, 2);
@@ -7492,7 +7502,7 @@ test('extensions-loader & routes: 插件设置持久化、密钥脱敏留空保�
     assert.equal(save2.json?.secretConfigured?.weatherSecret, true);
 
     // 4. 调试动作与试跑命令应读到完整含密钥的持久化配置（跨重启验证）
-    const mgrReload = createExtensionManager({ extensionsDir: extDir, stateDir });
+    mgrReload = createExtensionManager({ extensionsDir: extDir, stateDir });
     await mgrReload.init();
     const handle2 = createExtensionsAndStickersRoutes({ extensionManager: mgrReload });
     let actOut = null;
@@ -7516,7 +7526,9 @@ test('extensions-loader & routes: 插件设置持久化、密钥脱敏留空保�
     assert.equal(testOut?.handled, true);
     assert.match(testOut?.reply || '', /\[深圳\] days=2 brief=false hasKey=true/);
   } finally {
-    try { fs.rmSync(tmpDir, { recursive: true, force: true, maxRetries: 5, retryDelay: 40 }); } catch {}
+    await mgrReload?.close();
+    await mgr?.close();
+    try { fs.rmSync(tmpDir, { recursive: true, force: true, maxRetries: 5, retryDelay: 50 }); } catch {}
   }
 });
 
@@ -7957,7 +7969,7 @@ test('per-group sessionWakeOverrides: 分群仅@唤醒持久化、全局配置�
     assert.equal('qq:group:777' in (persistedAfter.socialV2?.wake?.sessionWakeOverrides || {}), false);
 
     // 5. 静态源码接线断言：bridge 拦截主动冒泡 + 前端存在选择器与状态同步
-    const bridgeSrc = fs.readFileSync(path.join(process.cwd(), 'src', 'bridge.js'), 'utf8');
+    const bridgeSrc = readBridgeSourceTree(process.cwd());
     const consoleHtml = fs.readFileSync(path.join(process.cwd(), 'public', 'console.html'), 'utf8');
     const sessionsJs = fs.readFileSync(path.join(process.cwd(), 'public', 'views', 'sessions.js'), 'utf8');
     assert.match(bridgeSrc, /resolveSessionWakeOverrideV2\(key\)\?\.proactiveDisabled/);
@@ -8104,7 +8116,7 @@ test('hot-update MCP race fix, live watch liquid slider & overflow polish, priva
   const html = fs.readFileSync(path.join(process.cwd(), 'public', 'console.html'), 'utf8');
   const liveJs = fs.readFileSync(path.join(process.cwd(), 'public', 'views', 'live.js'), 'utf8');
   const sessionsJs = fs.readFileSync(path.join(process.cwd(), 'public', 'views', 'sessions.js'), 'utf8');
-  const bridgeSrc = fs.readFileSync(path.join(process.cwd(), 'src', 'bridge.js'), 'utf8');
+  const bridgeSrc = readBridgeSourceTree(process.cwd());
   assert.ok(lgJs.includes(':not(.live-tools-summary)'));
   assert.match(css, /\.live-timeline\s*\{[\s\S]*?overflow-x:\s*hidden/);
   assert.match(css, /\.live-turn\s*\{[\s\S]*?flex:\s*0\s+0\s+auto/);
@@ -8428,7 +8440,7 @@ test('security P0 batch (P0-1 ~ P0-6): 全量钩子、会话隔离、防隐式�
     const dListSlice = mcpSrc.slice(mcpSrc.indexOf("'desktop_hakimi_memory_list'"), mcpSrc.indexOf("'desktop_hakimi_memory_add'"));
     assert.match(dListSlice, /desktopOwnerHeaders\(\)/);
 
-    const bridgeSrc = fs.readFileSync(path.join(process.cwd(), 'src', 'bridge.js'), 'utf8');
+    const bridgeSrc = readBridgeSourceTree(process.cwd());
     assert.match(bridgeSrc, /if \(activeSemanticAuxTurns > 0\) return true;/);
     assert.equal(bridgeSrc.includes('if (sid === slangLearnerSessionId) continue;'), false);
     assert.match(bridgeSrc, /biliRuntime\.activeTurns\.clear\(\);/);
@@ -8575,7 +8587,7 @@ test('security P1 batch-1: 跨平台前缀闭环、client-guard主人兼容、B�
     assert.match(mediaSrc, /一代 chat\/reserved 模式禁止通过按需接口读取/);
     const hostSrc = fs.readFileSync(path.join(process.cwd(), 'src', 'mcp-host-server.js'), 'utf8');
     assert.equal(hostSrc.includes('3100'), false);
-    const bridgeSrc = fs.readFileSync(path.join(process.cwd(), 'src', 'bridge.js'), 'utf8');
+    const bridgeSrc = readBridgeSourceTree(process.cwd());
     assert.match(bridgeSrc, /msgHook\?\.blocked \|\| msgHook\?\.block/);
     assert.match(bridgeSrc, /guardSt\.wakeConfig = defaultWakeConfigV2\(key\)/);
 
@@ -8655,7 +8667,7 @@ test('security P1 batch-2: state-acl/native-media异步/onebot断连清理/日�
     const awaitRacePos = sseSrc.indexOf('await Promise.race', ssePos);
     assert.ok(reqClosePos > ssePos && reqClosePos < awaitRacePos, 'SSE close 监听必须在 await Promise.race 之前绑定');
 
-    const bridgeSrc = fs.readFileSync(path.join(process.cwd(), 'src', 'bridge.js'), 'utf8');
+    const bridgeSrc = readBridgeSourceTree(process.cwd());
     assert.match(bridgeSrc, /if \(res\.headersSent \|\| res\.writableEnded \|\| res\.destroyed\) return;/);
 
     // P1-21: win-uia.ps1 修复类名与函数名 + bridge.mjs 临时图清理与缓存上限
@@ -8755,7 +8767,7 @@ test('security P2 batch (P2-1 ~ P2-11): 架构迁移/缓存淘汰/解压限制/�
   assert.match(agySrc, /this\._warmPool\.size > this\.maxWarmProcesses/);
 
   // P2-4 & P2-9: forgetConversationCaches 与 413 Connection: close & extensions-and-stickers 纯对象校验
-  const bridgeSrc = fs.readFileSync(path.join(process.cwd(), 'src', 'bridge.js'), 'utf8');
+  const bridgeSrc = readBridgeSourceTree(process.cwd());
   assert.match(bridgeSrc, /genericWakeCounter\.delete\(key\)/);
   assert.match(bridgeSrc, /res\.setHeader\('Connection', 'close'\)/);
   const extStickersSrc = fs.readFileSync(path.join(process.cwd(), 'src', 'routes', 'extensions-and-stickers.js'), 'utf8');
@@ -8974,7 +8986,7 @@ test('async image-generator subagent wait loop: 首轮进入 IDLE 不提前退�
     assert.ok(seenTools.includes('call_mcp_tool'), '应等待子代理唤醒后捕获 qq_send_generated_image 调用');
 
     // 验证提示词强约束与 live.js 状态文案
-    const bridgeSrc = fs.readFileSync(path.join(process.cwd(), 'src', 'bridge.js'), 'utf8');
+    const bridgeSrc = readBridgeSourceTree(process.cwd());
     assert.match(bridgeSrc, /绝对不能只口头回复“画好了”而不发图/);
     const liveSrc = fs.readFileSync(path.join(process.cwd(), 'public', 'views', 'live.js'), 'utf8');
     assert.match(liveSrc, /已画图但未发送图片/);
@@ -9102,7 +9114,7 @@ test('wechat 3.9.12 real-world fixes: @唤醒/分级收图/精确排除窗口/�
     assert.match(psSrc, /allWxPids\.Count -eq 1 -and \$mainWinsAll\.Count -eq 1/);
     assert.match(psSrc, /\$submitWxInput\s*=\s*\{[\s\S]{0,1200}TryGetValue\(\)[\s\S]{0,400}Invoke-WxSendKeys -keys '\{ENTER\}'/);
     assert.match(psSrc, /提交发送后输入框仍未清空/);
-    const bridgeSrc = fs.readFileSync(path.join(process.cwd(), 'src', 'bridge.js'), 'utf8');
+    const bridgeSrc = readBridgeSourceTree(process.cwd());
     assert.match(bridgeSrc, /function getSelfNickCandidates/);
   } finally {
     try { fs.rmSync(tmpDir, { recursive: true, force: true, maxRetries: 5, retryDelay: 40 }); } catch {}
@@ -9148,7 +9160,7 @@ test('steal-meme boost: 偷图优先槽位、[偷来的图]标注与未读图片
   assert.match(hintText, /qq_collect_sticker/);
   assert.match(hintText, /\[偷来的图\]/);
 
-  const bridgeSrc = fs.readFileSync(path.join(process.cwd(), 'src', 'bridge.js'), 'utf8');
+  const bridgeSrc = readBridgeSourceTree(process.cwd());
   assert.match(bridgeSrc, /【偷图小提醒】/);
 });
 
@@ -9312,7 +9324,7 @@ test('v3.0.9 hotfix regressions: agy-client createHash, state-acl path import & 
 });
 
 test('v3.0.10 regressions: private preSleepWait bypass, send-message throughSeq advance, groupStyle multi-platform & resolveBoundKey', () => {
-  const bridgeSrc = fs.readFileSync(path.join(process.cwd(), 'src', 'bridge.js'), 'utf8');
+  const bridgeSrc = readBridgeSourceTree(process.cwd());
   const coreSrc = fs.readFileSync(path.join(process.cwd(), 'src', 'routes', 'social-v2-core.js'), 'utf8');
   const mediaSrc = fs.readFileSync(path.join(process.cwd(), 'src', 'routes', 'social-v2-media.js'), 'utf8');
   const mcpSrc = fs.readFileSync(path.join(process.cwd(), 'src', 'mcp-onebot-safe.js'), 'utf8');
@@ -9587,7 +9599,7 @@ test('agy-image-studio openai-compat models probe: 读取 /v1/models、生图模
 });
 
 test('issue #16 分群冒泡：只调度选中的白名单群、管理员私聊独立、逐群保存与白名单联动清理', async () => {
-  const bridgeSrc = fs.readFileSync(path.join(process.cwd(), 'src', 'bridge.js'), 'utf8');
+  const bridgeSrc = readBridgeSourceTree(process.cwd());
   const from = bridgeSrc.indexOf('  function isGroupInProactiveSelection(');
   const syncEnd = bridgeSrc.indexOf('\n  function getOwnerProactiveSchedule(', from);
   const schedFrom = bridgeSrc.indexOf('  function scheduleProactiveCheckV2(', syncEnd);
@@ -9797,7 +9809,7 @@ test('issue #17 热更新 MCP 刷新顺序、agentTokenOk 裸 key 解析与私�
   const racePos = usageSrc.indexOf('Promise.race([');
   assert.ok(racePos > 0 && exitPos > racePos, 'process.exit(0) 必须在 await Promise.race([refreshMcp(), ...]) 之后执行');
 
-  const bridgeSrc = fs.readFileSync(path.join(process.cwd(), 'src', 'bridge.js'), 'utf8');
+  const bridgeSrc = readBridgeSourceTree(process.cwd());
   assert.match(bridgeSrc, /const agentTokenOk = \(key, token\) => \{[\s\S]{0,400}resolveSessionPlatform\(key\)/);
   assert.match(bridgeSrc, /looksLikeInternalSummary[\s\S]{0,300}发送失败[\s\S]{0,200}agent\\s\*token/);
 
@@ -9827,7 +9839,7 @@ test('open-browser windows launcher: 读取系统默认浏览器可执行文件�
 });
 
 test('at_only 仅@唤醒群严禁被 replyCheck、trpg_crit 与基米求真 autoSniff 绕过', () => {
-  const bridgeSrc = fs.readFileSync(path.join(process.cwd(), 'src', 'bridge.js'), 'utf8');
+  const bridgeSrc = readBridgeSourceTree(process.cwd());
   assert.match(bridgeSrc, /function scheduleReplyCheckV2\(key\) \{[\s\S]{0,220}resolveSessionWakeOverrideV2\(key\)\?\.preset === 'at_only'/);
   assert.match(bridgeSrc, /if \(trpgCritEvent && !\(kind === 'group' && resolveSessionWakeOverrideV2\(key\)\?\.preset === 'at_only'\)\)/);
   assert.match(bridgeSrc, /isAtOnlyForFc[\s\S]{0,260}autoSniff:\s*false/);
@@ -9845,7 +9857,7 @@ test('slang-learner & runSlangResearch: 单字符噪音过滤、轻量化研究�
   assert.equal(parsedRes.length, 1);
   assert.equal(parsedRes[0].confirmed, true);
 
-  const bridgeSrc = fs.readFileSync(path.join(process.cwd(), 'src', 'bridge.js'), 'utf8');
+  const bridgeSrc = readBridgeSourceTree(process.cwd());
   const rsIdx = bridgeSrc.indexOf('async function runSlangResearch(candidates)');
   assert.ok(rsIdx > 0);
   const block = bridgeSrc.slice(rsIdx, rsIdx + 4600);
@@ -9978,7 +9990,7 @@ test('agy-image-studio outfit extraction: 扒衣提示词、上传/库内提取�
 test('preSleep 结束前蹲守卡片内置时长调节 (0.5~30分钟)、即时保存与亚分钟提示词兼容', () => {
   const htmlSrc = fs.readFileSync(path.join(process.cwd(), 'public', 'console.html'), 'utf8');
   const v2JsSrc = fs.readFileSync(path.join(process.cwd(), 'public', 'views', 'social-v2.js'), 'utf8');
-  const bridgeSrc = fs.readFileSync(path.join(process.cwd(), 'src', 'bridge.js'), 'utf8');
+  const bridgeSrc = readBridgeSourceTree(process.cwd());
   assert.match(htmlSrc, /id="v2PreSleepExtraWrap"/);
   assert.match(htmlSrc, /id="v2PreSleepWaitCardMin"/);
   assert.match(htmlSrc, /id="v2PreSleepWaitCardHint"/);
@@ -10542,7 +10554,7 @@ test('无损升级自定义配置保护：AGENTS.md 用户备份保留、custom-
     assert.equal(savedCfg.socialV2.send.stickerGapMs, 900);
 
     // 3) bridge.js loadConfig 自定义配置防覆盖守卫接线检查
-    const bridgeSrc = fs.readFileSync(path.join(process.cwd(), 'src', 'bridge.js'), 'utf8');
+    const bridgeSrc = readBridgeSourceTree(process.cwd());
     assert.match(bridgeSrc, /rawFileWake\.privateMessageMergeWaitMs === undefined && rawFileWake\.messageMergeWaitMs !== undefined/);
     assert.match(bridgeSrc, /rawFileSend\.stickerGapMs === undefined && \(rawFileSend\.burstIntervalMinMs !== undefined \|\| rawFileSend\.gapBaseMs !== undefined\)/);
     assert.match(bridgeSrc, /preserveCustomWakeProb/);
@@ -11277,8 +11289,8 @@ test('v3.2 SenseVoice QQ 语音自动转文字、智能插话概率、自动发�
   assert.equal(defCfg.autoAsrEnabled, true);
   assert.equal(defCfg.chimeProbability, 0.20);
   assert.equal(defCfg.topicRelevanceThreshold, 0.25);
-  assert.equal(defCfg.privateAutoVoiceProb, 0.50);
-  assert.equal(defCfg.groupAutoVoiceProb, 0.50);
+  assert.equal(defCfg.privateAutoVoiceProb, 0);
+  assert.equal(defCfg.groupAutoVoiceProb, 0);
   assert.equal(defCfg.privateAutoStickerProb, 0.25);
   assert.equal(defCfg.groupAutoStickerProb, 0.20);
   assert.equal(defCfg.chimeCooldownSec, 30);
@@ -11427,11 +11439,22 @@ test('v3.2 SenseVoice QQ 语音自动转文字、智能插话概率、自动发�
   });
   assert.equal(unblockedByOwner.allowed, true);
 
-  // 5. 自动发语音与主动发表情包判定
-  const voiceYes = shouldConvertReplyToAutoVoice({
+  // 5. 自动发语音与主动发表情包判定（默认概率为 0 不自动转语音，显式调高后按概率与字数判定）
+  const voiceDefaultOff = shouldConvertReplyToAutoVoice({
     kind: 'private',
     messages: ['好呀好呀，那我们一会儿见~'],
     config: defCfg,
+    ttsEnabled: true,
+    rng: () => 0.01,
+  });
+  assert.equal(voiceDefaultOff.convert, false);
+  assert.equal(voiceDefaultOff.reason, 'zero_probability');
+
+  const voiceEnabledCfg = { ...defCfg, privateAutoVoiceProb: 0.50, groupAutoVoiceProb: 0.50 };
+  const voiceYes = shouldConvertReplyToAutoVoice({
+    kind: 'private',
+    messages: ['好呀好呀，那我们一会儿见~'],
+    config: voiceEnabledCfg,
     ttsEnabled: true,
     rng: () => 0.2,
   });
@@ -11440,7 +11463,7 @@ test('v3.2 SenseVoice QQ 语音自动转文字、智能插话概率、自动发�
   const voiceTooLong = shouldConvertReplyToAutoVoice({
     kind: 'private',
     messages: ['这'.repeat(65)],
-    config: defCfg,
+    config: voiceEnabledCfg,
     ttsEnabled: true,
     rng: () => 0.01,
   });
@@ -11491,7 +11514,7 @@ test('v3.2 修复 v3.1.6 fastReturnAfterFirst + afterTail(sendStickerV2) 同链�
   const { AsyncLocalStorage } = await import('node:async_hooks');
   const { createSocialV2CoreRoutes } = await import('../src/routes/social-v2-core.js');
 
-  const bridgeSrc = fs.readFileSync(path.join(process.cwd(), 'src', 'bridge.js'), 'utf8');
+  const bridgeSrc = readBridgeSourceTree(process.cwd());
   assert.match(bridgeSrc, /activeSendChainStore\s*=[\s\S]{0,120}?new\s+AsyncLocalStorage\(\)/);
   assert.match(bridgeSrc, /activeSendChainStore\.run\(activeKey/);
 
@@ -11920,6 +11943,6 @@ test('v3.2 live-translate: 夹杂大量中文群聊引用与草稿的英文思�
   assert.ok(seenUrls.some((u) => u.includes('sl=en&tl=zh-CN')), 'Google 通道必须显式指定 sl=en&tl=zh-CN 防中英混排误判');
 
   // 4. 确认 bridge.js 已向路由上下文显式注入 fetchImpl: proxyAwareFetch
-  const bridgeSrc = fs.readFileSync(path.join(process.cwd(), 'src', 'bridge.js'), 'utf8');
+  const bridgeSrc = readBridgeSourceTree(process.cwd());
   assert.match(bridgeSrc, /fetchImpl:\s*proxyAwareFetch/);
 });

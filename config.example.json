@@ -65,6 +65,28 @@
   "security": {
     "interceptNotify": true
   },
+  "remoteTask": {
+    "enabled": false,
+    "model": "pro",
+    "allowWechat": false,
+    "extraAllowedIds": "",
+    "streamFirstBubble": true,
+    "bootPrewarm": true
+  },
+  "joinRequests": {
+    "enabled": false,
+    "notifyOwnerDm": true,
+    "syncOnConnect": true,
+    "groupMode": "manual",
+    "inviteMode": "manual",
+    "friendMode": "manual",
+    "approveKeywords": [],
+    "rejectKeywords": [],
+    "minQqLevel": 0,
+    "defaultRejectReason": "",
+    "friendRemarkTemplate": "",
+    "groupOverrides": {}
+  },
   "slang": {
     "enabled": false,
     "extractMinMessages": 30,
@@ -407,5 +429,12 @@
     "autoStopOnClientExit": true,
     "trackChangeDebounceSec": 15,
     "autoReactOnLink": true
+  },
+  "updater": {
+    "betaEnabled": false,
+    "branch": "main",
+    "betaBranch": "beta",
+    "repo": "",
+    "notifyOwnerQQ": false
   }
 }

@@ -11,6 +11,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { execFile } from 'node:child_process';
 import { promisify } from 'node:util';
+import { proxyAwareFetch } from './system-proxy.js';
 
 const execFileAsync = promisify(execFile);
 
@@ -841,7 +842,7 @@ function volcanoHint(code, message) {
   return '';
 }
 
-export async function synthesizeDoubaoTts(text, cfg, fetchImpl = fetch) {
+export async function synthesizeDoubaoTts(text, cfg, fetchImpl = proxyAwareFetch) {
   const apiKey = String(cfg?.doubaoApiKey || '').trim();
   if (!apiKey) throw new Error('豆包语音尚未配置 API Key');
   const speaker = String(cfg?.doubaoVoice || DEFAULT_TTS_CONFIG.doubaoVoice).trim();
@@ -906,7 +907,7 @@ export async function synthesizeDoubaoTts(text, cfg, fetchImpl = fetch) {
   return { buffer, mimeType: 'audio/mpeg', ext: '.mp3' };
 }
 
-export async function synthesizeGeminiTts(text, cfg, fetchImpl = fetch) {
+export async function synthesizeGeminiTts(text, cfg, fetchImpl = proxyAwareFetch) {
   const apiKey = String(cfg?.geminiApiKey || '').trim();
   if (!apiKey) throw new Error('Gemini TTS 尚未配置 API Key');
   const base = (String(cfg?.geminiBaseUrl || '').trim() || 'https://generativelanguage.googleapis.com').replace(/\/+$/, '');
@@ -964,7 +965,7 @@ export async function synthesizeGeminiTts(text, cfg, fetchImpl = fetch) {
   return { buffer, mimeType, ext };
 }
 
-export async function synthesizeGoogleCloudTts(text, cfg, fetchImpl = fetch) {
+export async function synthesizeGoogleCloudTts(text, cfg, fetchImpl = proxyAwareFetch) {
   const apiKey = String(cfg?.googlecloudApiKey || '').trim();
   if (!apiKey) throw new Error('Google Cloud TTS 尚未配置 API Key');
   const rawBase = String(cfg?.googlecloudBaseUrl || '').trim().replace(/\/+$/, '');
@@ -1127,7 +1128,7 @@ async function readLimitedResponseBuffer(res, maxBytes = MAX_TTS_RESPONSE_BYTES,
   return buffer;
 }
 
-export async function synthesizeBreezeTts(text, cfg, fetchImpl = fetch) {
+export async function synthesizeBreezeTts(text, cfg, fetchImpl = proxyAwareFetch) {
   const apiKey = String(cfg?.breezeApiKey || '').trim();
   if (!apiKey) throw new Error('BreezeBlue 云端语音尚未配置 API Key（xi-api-key）');
   const voiceId = String(cfg?.breezeVoiceId || '').trim();
@@ -1195,7 +1196,7 @@ export async function synthesizeBreezeTts(text, cfg, fetchImpl = fetch) {
   };
 }
 
-export async function synthesizeOpenAiTts(text, cfg, fetchImpl = fetch) {
+export async function synthesizeOpenAiTts(text, cfg, fetchImpl = proxyAwareFetch) {
   const base = String(cfg?.openaiBaseUrl || '').trim().replace(/\/+$/, '');
   const apiKey = String(cfg?.openaiApiKey || '').trim();
   if (!base) throw new Error('OpenAI 兼容 TTS 尚未配置 Base URL');
@@ -1228,7 +1229,7 @@ export async function synthesizeOpenAiTts(text, cfg, fetchImpl = fetch) {
   return { buffer, mimeType: detected.mimeType || 'audio/mpeg', ext: detected.ext || '.mp3' };
 }
 
-export async function synthesizeGptSovitsTts(text, cfg, fetchImpl = fetch) {
+export async function synthesizeGptSovitsTts(text, cfg, fetchImpl = proxyAwareFetch) {
   const endpoint = String(cfg?.gptsovitsUrl || DEFAULT_TTS_CONFIG.gptsovitsUrl).trim();
   if (!/^https?:\/\//i.test(endpoint)) {
     throw new Error('GPT-SoVITS / 本地 HTTP TTS 地址无效');
@@ -1287,7 +1288,7 @@ export async function synthesizeSpeech({
   text = '',
   config = {},
   cacheDir = path.join(os.tmpdir(), 'hakimi-voice-cache'),
-  fetchImpl = fetch,
+  fetchImpl = proxyAwareFetch,
   log = () => {},
 } = {}) {
   const cfg = normalizeTtsConfig(config);

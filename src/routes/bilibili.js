@@ -3,6 +3,7 @@
  */
 import path from 'node:path';
 import { parseRoamShareTargets } from '../bili-client.js';
+import { evaluateReplyGuard } from '../v2-hybrid-speedup.js';
 
 /**
  * 创建 Bilibili 路由处理器。
@@ -392,13 +393,16 @@ export function createBilibiliRoutes(ctx) {
             ? caller.mid
             : (isOwnerInboxCaller ? String(bCfg.ownerMid).trim() : (rawToMid || String(bCfg.ownerMid || '').trim()));
           const textMsg = String(body?.text || '').trim();
-          const hasLiveTok = Boolean(textMsg && hasKnownTokenFragment(textMsg));
-          if (textMsg && (SENSITIVE_RE.test(textMsg) || hasLiveTok)) {
-            sendJson({
-              ok: false,
-              error: `安全审计拦截：消息包含疑似敏感凭据${hasLiveTok ? '或会话令牌' : ''}，已拒绝外发`,
-            }, 403, { safeError: true });
-            return true;
+          if (textMsg) {
+            const hasLiveTok = Boolean(hasKnownTokenFragment(textMsg));
+            const dmGuard = evaluateReplyGuard(textMsg, { shouldAudit: true, hasKnownTokenFragment });
+            if (!dmGuard.allowed || SENSITIVE_RE.test(textMsg) || hasLiveTok) {
+              sendJson({
+                ok: false,
+                error: `安全审计拦截：消息包含疑似敏感凭据${hasLiveTok || dmGuard.reason === 'token_fragment' ? '或会话令牌' : `（${dmGuard.reason || 'sensitive_pattern'}）`}，已拒绝外发`,
+              }, 403, { safeError: true });
+              return true;
+            }
           }
           const stickerId = String(body?.stickerId ?? '').trim();
           const stickerPath = stickerId ? resolveBiliStickerFilePath(stickerId) : '';
@@ -461,13 +465,16 @@ export function createBilibiliRoutes(ctx) {
             }
           }
           const msg = String(body?.message || '').trim();
-          const hasLiveTok = Boolean(msg && hasKnownTokenFragment(msg));
-          if (msg && (SENSITIVE_RE.test(msg) || hasLiveTok)) {
-            sendJson({
-              ok: false,
-              error: `安全审计拦截：评论包含疑似敏感凭据${hasLiveTok ? '或会话令牌' : ''}，已拒绝发送`,
-            }, 403, { safeError: true });
-            return true;
+          if (msg) {
+            const hasLiveTok = Boolean(hasKnownTokenFragment(msg));
+            const cmtGuard = evaluateReplyGuard(msg, { shouldAudit: true, hasKnownTokenFragment });
+            if (!cmtGuard.allowed || SENSITIVE_RE.test(msg) || hasLiveTok) {
+              sendJson({
+                ok: false,
+                error: `安全审计拦截：评论包含疑似敏感凭据${hasLiveTok || cmtGuard.reason === 'token_fragment' ? '或会话令牌' : `（${cmtGuard.reason || 'sensitive_pattern'}）`}，已拒绝发送`,
+              }, 403, { safeError: true });
+              return true;
+            }
           }
           const stickerId = String(body?.stickerId ?? '').trim();
           const stickerPath = stickerId ? resolveBiliStickerFilePath(stickerId) : '';

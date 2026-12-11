@@ -16,6 +16,8 @@ import { createFactCheckRoutes } from './fact-check.js';
 import { createReminderRoutes } from './reminders.js';
 import { createMusicRoutes } from './music.js';
 import { createNcmTogetherRoutes } from './ncm-together.js';
+import { createRemoteTaskRoutes } from './remote-task.js';
+import { createJoinRequestRoutes } from './join-requests.js';
 
 /**
  * 按模块顺序组合 HTTP 子路由分发器；命中任一子路由则返回 `true`，未命中返回 `false` 交由主处理器处理。
@@ -31,6 +33,8 @@ export function createBridgeRouter(ctx) {
     createMusicRoutes(ctx),
     createNcmTogetherRoutes(ctx),
     createExtensionsAndStickersRoutes(ctx),
+    createRemoteTaskRoutes(ctx),
+    createJoinRequestRoutes(ctx),
     ...(ctx?.enableFullBridgeRoutes === true
       ? [
           createConsoleAdminRoutes(ctx),

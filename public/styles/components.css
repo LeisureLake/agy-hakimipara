@@ -17,16 +17,26 @@
   height:58vmax;
   left:-16vmax;
   top:-20vmax;
-  background:radial-gradient(circle at 50% 50%,var(--decor-a),transparent 68%);
-  animation:decorDriftA 46s ease-in-out infinite alternate
+  background:radial-gradient(circle at 50% 50%,var(--decor-a),transparent 68%)
 }
 .bg-decor::after {
   width:50vmax;
   height:50vmax;
   right:-18vmax;
   top:-10vmax;
-  background:radial-gradient(circle at 50% 50%,var(--decor-b),transparent 70%);
-  animation:decorDriftB 62s ease-in-out infinite alternate
+  background:radial-gradient(circle at 50% 50%,var(--decor-b),transparent 70%)
+}
+@media (prefers-reduced-motion: no-preference) {
+  .bg-decor::before {
+    animation:decorDriftA 46s ease-in-out infinite alternate
+  }
+  .bg-decor::after {
+    animation:decorDriftB 62s ease-in-out infinite alternate
+  }
+}
+html.cat-window-idle .bg-decor::before,
+html.cat-window-idle .bg-decor::after {
+  animation-play-state:paused
 }
 @keyframes decorDriftA {
   from { transform:translate3d(0,0,0) scale(1) }

@@ -6,9 +6,9 @@ import os from 'node:os';
 import path from 'node:path';
 import crypto from 'node:crypto';
 import {
-  computeImageDHash,
+  computeImageDHashAsync,
   findDuplicateStickers,
-  importStickerBatch,
+  importStickerBatchAsync,
   runStickerBatchAutoTag,
 } from '../sticker-ops.js';
 import {
@@ -308,7 +308,7 @@ export function createExtensionsAndStickersRoutes(ctx) {
           await syncStickerLibrary(false).catch(() => null);
         }
         const curEntries = typeof getStickerEntries === 'function' ? getStickerEntries() : [];
-        const res = importStickerBatch({
+        const res = await importStickerBatchAsync({
           files,
           pack,
           userStickersDir: USER_STICKERS_DIR,
@@ -356,7 +356,7 @@ export function createExtensionsAndStickersRoutes(ctx) {
               const media = await readStickerImageBuffer(e);
               if (media?.buffer && Buffer.isBuffer(media.buffer)) {
                 if (!e.md5) e.md5 = crypto.createHash('md5').update(media.buffer).digest('hex').toUpperCase();
-                if (!e.dhash) e.dhash = computeImageDHash(media.buffer);
+                if (!e.dhash) e.dhash = await computeImageDHashAsync(media.buffer);
                 hashedCount += 1;
               }
             } catch {}

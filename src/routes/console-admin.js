@@ -49,6 +49,7 @@ import {
 } from '../role-card.js';
 import { manualDirCommand } from '../state-acl.mjs';
 import { SENSITIVE_RE } from '../sensitive.js';
+import { evaluateReplyGuard } from '../v2-hybrid-speedup.js';
 import { createSlangEntry, normalizeSlangScope, SLANG_STATUS } from '../slang-learner.js';
 import { filterRealFriends } from '../contacts-filter.js';
 
@@ -2073,7 +2074,11 @@ export function createConsoleAdminRoutes(ctx) {
       const target = validateRouteSessionTarget(rawKey, body.platform ?? body.channel, ctx);
       if (!target.ok) { sendJson({ ok: false, error: target.error }, target.status); return true; }
       const { kind, id, key, platform } = target;
-      if (SENSITIVE_RE.test(message)) { sendJson({ ok: false, error: '消息含敏感信息，已阻止发送' }, 403); return true; }
+      const testGuard = evaluateReplyGuard(message, {
+        shouldAudit: ctx.shouldAuditKey ? ctx.shouldAuditKey(key) : true,
+        hasKnownTokenFragment: ctx.hasKnownTokenFragment,
+      });
+      if (!testGuard.allowed || SENSITIVE_RE.test(message)) { sendJson({ ok: false, error: '消息含敏感信息或内部协议泄露，已阻止发送' }, 403); return true; }
       if (!ctx.allowed(kind, id, cfg, platform)) { sendJson({ ok: false, error: `目标不在白名单内（${key}），请先加入白名单` }, 403); return true; }
       if (!ctx.modeAllowed(key, kind, id, cfg, ctx.currentMode, platform)) {
         sendJson({ ok: false, error: `当前模式（${ctx.currentMode}）不允许向 ${key} 发送测试消息` }, 403);

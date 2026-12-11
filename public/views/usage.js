@@ -441,6 +441,7 @@ async function refreshUsage() {
     renderUsagePrices(r.priceTable ? { ...r.priceTable, nowTier: r.nowTier } : null);
     syncUsageKeySelect((r.conversations || []).map(c => String(c.key ?? '')));
     if (!document.getElementById('usageTurns').dataset.loaded && usageSelectedKey) refreshUsageTurns();
+    void refreshUsageDailyBill();
     void refreshPromptAudit();
     msg.textContent = `✅ 已同步于 ${new Date().toLocaleTimeString('zh-CN', { hour12: false })}`;
     msg.className = 'meta ok';
@@ -572,12 +573,77 @@ async function refreshPromptAudit() {
   }
 }
 
+function renderUsageDailyBill(data) {
+  const box = document.getElementById('usageDailyBillBox');
+  const strip = document.getElementById('usageDailySummaryStrip');
+  if (!box) return;
+  const sym = data?.symbol || '¥';
+  const days = Array.isArray(data?.days) ? data.days : [];
+  const bySession = Array.isArray(data?.bySession) ? data.bySession : [];
+  const tot = data?.totals || {};
+  if (strip) {
+    strip.textContent = days.length
+      ? `合计 ${usageNum(tot.turns)} 轮 · 缓存命中率 ${Number(tot.cacheHitRatePct || 0).toFixed(1)}% · 预估 ${usageMoney(tot.estimatedCost, sym)}`
+      : '尚无按日聚合账单';
+  }
+  if (!days.length) {
+    box.innerHTML = '<div class="meta" style="padding:10px 12px">runtime.db 尚无所选时间窗内的按日 Token 账单记录（对话产生回复后自动按日、按群实时写入 SQLite WAL）。</div>';
+    return;
+  }
+  let html = '<table><tr><th>日期 (北京时间)</th><th class="num">对话轮数</th><th class="num">未命中输入</th><th class="num">缓存命中</th><th class="num">缓存命中率</th><th class="num">输出</th><th class="num">思考 Token</th><th class="num">当日预估花费</th></tr>';
+  for (const d of days) {
+    const inTok = Number(d.inputTokens) || 0;
+    const hitTok = Number(d.cacheReadTokens) || 0;
+    const writeTok = Number(d.cacheWriteTokens) || 0;
+    const totIn = inTok + hitTok + writeTok;
+    const hitPct = totIn > 0 ? `${((hitTok / totIn) * 100).toFixed(1)}%` : '—';
+    html += '<tr>'
+      + `<td><b>${esc(d.day)}</b></td>`
+      + `<td class="num">${usageNum(d.turns)}</td>`
+      + `<td class="num">${usageNum(inTok)}</td>`
+      + `<td class="num">${usageNum(hitTok)}</td>`
+      + `<td class="num">${esc(hitPct)}</td>`
+      + `<td class="num">${usageNum(d.outputTokens)}</td>`
+      + `<td class="num">${usageNum(d.reasoningTokens)}</td>`
+      + `<td class="num"><b>${usageMoney(d.estimatedCost, sym)}</b></td>`
+      + '</tr>';
+  }
+  html += '</table>';
+  if (bySession.length > 0) {
+    const topChips = bySession.slice(0, 6).map((s) => {
+      const sIn = (Number(s.inputTokens) || 0) + (Number(s.cacheReadTokens) || 0);
+      const sHit = sIn > 0 ? `${(((Number(s.cacheReadTokens) || 0) / sIn) * 100).toFixed(0)}%命中` : '';
+      return `<span class="pill" style="margin:2px 4px">${esc(usageSessionLabel(s.sessionKey))}：${usageNum(s.turns)}轮 · ${usageMoney(s.estimatedCost, sym)}${sHit ? ` (${esc(sHit)})` : ''}</span>`;
+    }).join('');
+    html += `<div class="meta" style="padding:8px 10px">窗口内活跃会话消耗 Top：${topChips}</div>`;
+  }
+  box.innerHTML = html;
+}
+
+async function refreshUsageDailyBill() {
+  const box = document.getElementById('usageDailyBillBox');
+  if (!box) return;
+  try {
+    const sel = document.getElementById('usageDailyDaysSelect');
+    const days = Math.min(365, Math.max(1, Number(sel?.value) || 14));
+    const r = await api(`/api/tokens/daily-bill?days=${encodeURIComponent(days)}`);
+    if (r?.ok) renderUsageDailyBill(r);
+  } catch (err) {
+    box.innerHTML = `<span class="meta err">按日账单读取失败：${esc(err?.message ?? err)}</span>`;
+  }
+}
+
+document.getElementById('usageDailyDaysSelect')?.addEventListener('change', () => {
+  void refreshUsageDailyBill();
+});
+
 document.getElementById('usageSavingsDailyTurns')?.addEventListener('change', () => {
   void refreshSavingsEstimate();
 });
 
 document.getElementById('usageRefresh').addEventListener('click', () => {
   refreshUsage();
+  refreshUsageDailyBill();
   refreshUsageChart();
   refreshUsageTurns();
   refreshUsageRecent();
@@ -605,6 +671,7 @@ document.getElementById('usageClear').addEventListener('click', async () => {
   document.getElementById('usageTurnScope').textContent = '—';
   document.getElementById('usageTurns').dataset.loaded = '';
   refreshUsage();
+  refreshUsageDailyBill();
   refreshUsageRecent();
 });
 

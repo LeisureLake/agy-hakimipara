@@ -243,6 +243,7 @@ function formatAgeBrief(ts, nowMs) {
 export function buildPrivateCrossGroupMemory({
   privateKey = '',
   isOwner = false,
+  ownerQQ = '',
   groupEntries = [],
   contextQuery = '',
   sanitize = (s) => String(s ?? ''),
@@ -255,6 +256,9 @@ export function buildPrivateCrossGroupMemory({
   if (!m) return '';
   const targetPlat = (m[1] || 'qq').toLowerCase();
   const targetUid = m[2];
+  const resolvedOwnerUid = targetPlat === 'qq'
+    ? (String(ownerQQ ?? '').trim() || (isOwner ? targetUid : ''))
+    : (isOwner ? targetUid : '');
   const groupLimit = Math.max(1, Math.min(8, Number(maxGroups) || 3));
   const msgLimit = Math.max(1, Math.min(8, Number(maxMessages) || 4));
   const charBudget = Math.max(200, Math.min(2500, Number(maxChars) || 900));
@@ -376,7 +380,18 @@ export function buildPrivateCrossGroupMemory({
     }
 
     for (const msg of pickedMsgs) {
-      const who = msg.isSelf ? '你(群里)' : compactOneLine(sanitize(msg.sender || '群友'), 18);
+      let who = '你(群里)';
+      if (!msg.isSelf) {
+        const baseName = compactOneLine(sanitize(msg.sender || '群友'), 18) || '群友';
+        const uid = String(msg.userId ?? msg.senderId ?? '').trim();
+        const isMsgOwner = Boolean(msg.isOwner || (resolvedOwnerUid && uid && uid === resolvedOwnerUid));
+        const isTargetSelf = Boolean(uid && uid === targetUid);
+        let roleTag = '';
+        if (isTargetSelf && isMsgOwner) roleTag = '[主人/当前私聊对象]';
+        else if (isTargetSelf) roleTag = '[当前私聊对象]';
+        else if (isMsgOwner) roleTag = '[主人]';
+        who = uid ? `${baseName}(${uid})${roleTag}` : `${baseName}${roleTag}`;
+      }
       const body = compactOneLine(sanitize(msg.plain || msg.text || ''), 64);
       if (body) subLines.push(`  - ${who}：${body}`);
     }

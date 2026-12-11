@@ -1,0 +1,840 @@
+import fs from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
+import { recordSmartChimeReply } from '../group-enhancements.js';
+import { truncateText } from '../md-to-plain.js';
+import { stripHiddenProactiveTags } from '../owner-proactive.js';
+import { parsePlatformKey, isGroupSessionKey } from '../platform-key.js';
+import { compressImageForSticker } from '../media-normalize.js';
+import { SENSITIVE_RE } from '../sensitive.js';
+import { evaluateReplyGuard } from '../v2-hybrid-speedup.js';
+import { safeFetchBuffer } from '../safe-fetch.js';
+import { getImageDimensions, mimeFromBuffer } from './media-pipeline.js';
+import { resolveAudioProcessing } from '../send-voice-lib.js';
+import { normalizeTtsConfig, synthesizeSpeech } from '../tts-engine.js';
+import {
+  buildResearchPrompt,
+  parseResearchJson,
+  normalizeSlangScope,
+  SLANG_STATUS,
+} from '../slang-learner.js';
+import {
+  findSticker,
+  stickerForScope,
+  markStickerUsed,
+} from '../sticker-lib.js';
+import { shouldAttachSelfRefForMessage } from '../ref-image-lib.js';
+import { escapeCqText, sleep } from './bootstrap-fs-and-lock.js';
+
+export function createMediaAndVoiceActions(deps) {
+  const {
+    ROOT,
+    CODE_ROOT,
+    STATE_DIR,
+    MAX_MEDIA_BYTES,
+    MAX_MEDIA_PIXELS,
+    MEDIA_FETCH_ALLOW_PORTS,
+    cfg,
+    api,
+    isAgyBackend,
+    sqliteMemory,
+    botPermissions,
+    refImageStore,
+    markReadCalledKeys,
+    sendToolSucceededSessions,
+    slangResearchingIds,
+    activeSendChainStore,
+    getBot,
+    getBotForKey,
+    getState,
+    getDshReady,
+    getStickerEntries,
+    setStickerEntries,
+    getSlangEntries,
+    getSelfDisplayName,
+    getSocialV2State,
+    saveSocialV2State,
+    isOwnerQqSessionKey,
+    onOwnerPrivateSentV2,
+    onOwnerRawSleepTagV2,
+    voiceCfg,
+    resolveVoicePathForV2,
+    voiceBudgetCheck,
+    voiceBudgetCommit,
+    sendVoiceV2,
+    redactKnownTokensOnly,
+    shouldAuditKey,
+    hasKnownTokenFragment,
+    isSleepingConfigV2,
+    preSleepWaitBlockedV2,
+    acknowledgeMessagesV2,
+    ensureWakeableV2,
+    cancelReplyCheckV2,
+    sendMessagesV2,
+    recordSentMessagesV2,
+    captureSendGuard,
+    syncStickerLibrary,
+    getVisibleStickerEntries,
+    readStickerImageBuffer,
+    saveStickerStoreSafe,
+    sendChainKey,
+    sendChainFor,
+    rememberSendChain,
+    resolveSessionRole,
+    canonicalV2Key,
+    ensureSlangLearnerSession,
+    waitLearnerTurn,
+    saveSlangStore,
+    invalidateSlangLearnerSession,
+    randInt,
+    appendActivity,
+    log,
+  } = deps;
+
+  let state = {};
+  let stickerEntries = [];
+  let slangEntries = [];
+  let selfDisplayName = '';
+  let dshReady = false;
+  let bot = null;
+
+  function recordVoiceSentV2(key, sent, label) {
+    const st = getSocialV2State(key);
+    const display = label || `[语音 ${sent.detail}]`;
+    const entry = {
+      messageId: sent.messageId ? String(sent.messageId) : null,
+      sender: '我',
+      text: truncateText(display, 200),
+      plain: truncateText(display, 200),
+      quoteTargetIsSelf: false,
+      isOwner: false,
+      ownerLabel: '',
+      isSelf: true,
+      at: Date.now(),
+    };
+    st.recentMessages.push(entry);
+    if (st.recentMessages.length > 200) st.recentMessages = st.recentMessages.slice(-200);
+    st.lastAiReplyAt = entry.at;
+    st.lastActionAt = entry.at;
+    st.wakeConfig.noActionCount = 0;
+    if (isGroupSessionKey(key)) {
+      recordSmartChimeReply(st, { count: 1, now: entry.at });
+    }
+    if (isOwnerQqSessionKey(key)) {
+      onOwnerPrivateSentV2(key, st, [display]);
+    }
+    saveSocialV2State();
+    if (cfg.socialV2?.memoryV2?.enabled !== false) {
+      sqliteMemory.recordEvent({
+        scope: key,
+        groupId: isGroupSessionKey(key) ? (parsePlatformKey(key)?.id || '') : '',
+        userId: '',
+        nickname: '我',
+        text: entry.text,
+        isSelf: true,
+        isDirectToBot: false,
+        ts: entry.at,
+      });
+    }
+  }
+
+  async function verifyVoiceMessageSent(messageId, key = '') {
+    if (!messageId) return null;
+    try {
+      const liveBot = typeof getBot === 'function' ? getBot() : bot;
+      const targetBot = key ? getBotForKey(key) : liveBot;
+      const msgData = await targetBot.call('get_msg', { message_id: Number(messageId) }, { timeoutMs: 30000 });
+      const segments = Array.isArray(msgData?.message) ? msgData.message : [];
+      const record = segments.find((s) => s?.type === 'record');
+      if (!record) return null;
+      return {
+        confirmed: true,
+        duration: record.data?.duration != null ? Number(record.data.duration) : null,
+      };
+    } catch (error) {
+      log(`[voice] 发送后回读校验失败（不影响已发送）：${error?.message ?? error}`);
+      return null;
+    }
+  }
+
+  async function sendVoiceForV2(key, voiceRef, { label = '', verify = null, readback = false, audio = null } = {}) {
+    const vc = voiceCfg();
+    if (!vc.enabled) throw new Error('语音功能已关闭（socialV2.voice.enabled=false）');
+    const resolved = resolveVoicePathForV2(voiceRef);
+    if (audio) resolveAudioProcessing({ volume: audio.volume ?? vc.defaultVolume, normalize: audio.normalize === true, loudness: audio.loudness ?? vc.loudness });
+    voiceBudgetCheck(key, vc);
+    const sent = await sendVoiceV2(key, resolved.path, { guard: true, audit: true, audio });
+    voiceBudgetCommit(key);
+    recordVoiceSentV2(key, sent, label);
+    log(`[voice] ${key} 已发送语音 ${path.basename(resolved.path)} (${sent.detail}, messageId=${sent.messageId ?? '?'})`);
+    appendActivity(`${key} [voice] 发送语音 ${path.basename(resolved.path)} (${sent.detail})`);
+    let readbackText = null;
+    const wantReadback = readback === true;
+    if (wantReadback && sent.messageId) {
+      try {
+        const pttData = await getBotForKey(key).call('fetch_ptt_text', { message_id: String(sent.messageId) }, { timeoutMs: 30000 });
+        readbackText = pttData?.text ?? '';
+      } catch (error) {
+        log(`[voice] 语音转写回读失败（不影响已发送）：${error?.message ?? error}`);
+      }
+    }
+    const wantVerify = verify === true || (verify !== false && vc.autoReadback);
+    const verification = wantVerify ? await verifyVoiceMessageSent(sent.messageId, key) : null;
+    return { ...sent, key, file: resolved.path, via: resolved.via, verification, readback: readbackText };
+  }
+
+  const recentSpeakDedup = new Map();
+  const SPEAK_DEDUP_WINDOW_MS = 30_000;
+
+  async function speakVoiceV2(key, text, { throughSeq = null, instructions = '' } = {}) {
+    const liveState = typeof getState === 'function' ? getState() : state;
+    const ttsCfg = normalizeTtsConfig(cfg.socialV2?.voice?.tts ?? {});
+    if (!ttsCfg.enabled) {
+      throw new Error('AI 语音合成（TTS）尚未启用，请先在控制台打开「AI 语音条合成」开关');
+    }
+    const vc = voiceCfg();
+    const origVoiceText = String(text ?? '').trim();
+    if (/\[sleep\]/i.test(origVoiceText)) {
+      onOwnerRawSleepTagV2(key);
+    }
+    const rawText = stripHiddenProactiveTags(origVoiceText);
+    if (!rawText) throw new Error('语音内容不能为空（请勿仅传入 [SKIP]/[SLEEP] 隐藏标记）');
+    const safeText = redactKnownTokensOnly(rawText);
+    const auditVoice = shouldAuditKey(key);
+    const runVoiceGuard = (val) => (typeof evaluateReplyGuard === 'function'
+      ? evaluateReplyGuard(val, { shouldAudit: auditVoice, hasKnownTokenFragment })
+      : { allowed: !auditVoice || !hasKnownTokenFragment(val), reason: 'token_fragment' });
+    const textGuard = runVoiceGuard(safeText);
+    if (!textGuard.allowed || (auditVoice && SENSITIVE_RE.test(safeText))) {
+      throw new Error(`语音内容疑似包含敏感信息或违规标记（${textGuard.reason || 'sensitive_pattern'}），已拒绝合成发送`);
+    }
+    const rawInst = typeof instructions === 'string' ? instructions.trim().slice(0, 300) : '';
+    const safeInst = rawInst ? redactKnownTokensOnly(rawInst) : '';
+    if (safeInst) {
+      const instGuard = runVoiceGuard(safeInst);
+      if (!instGuard.allowed || (auditVoice && SENSITIVE_RE.test(safeInst))) {
+        throw new Error(`语音表演指令疑似包含敏感信息或违规标记（${instGuard.reason || 'sensitive_pattern'}），已拒绝合成发送`);
+      }
+    }
+
+    const normText = safeText.replace(/\s+/g, ' ').trim();
+    const dedupSig = safeInst ? `${normText}\n__inst__:${safeInst}` : normText;
+    const nowMs = Date.now();
+    const prevSpeak = recentSpeakDedup.get(key);
+    if (prevSpeak && (nowMs - prevSpeak.at) <= SPEAK_DEDUP_WINDOW_MS && prevSpeak.normText === dedupSig) {
+      log(`[tts] ${key} 30 秒内重复请求相同语音（已拦截防重发）: ${normText.slice(0, 40)}`);
+      return {
+        ...prevSpeak.result,
+        ok: true,
+        key,
+        deduplicated: true,
+      };
+    }
+
+    const advanceSeqIfNeeded = () => {
+      const seqNum = Number(throughSeq);
+      if (!(Number.isSafeInteger(seqNum) && seqNum > 0)) {
+        return { markedRead: false, markedCount: 0 };
+      }
+      try {
+        const st = getSocialV2State(key);
+        const canAutoFinish = !(isSleepingConfigV2(st.wakeConfig) && preSleepWaitBlockedV2(st, key));
+        const markedCount = acknowledgeMessagesV2(st, seqNum);
+        if (!canAutoFinish) {
+          saveSocialV2State();
+          return { markedRead: false, markedCount };
+        }
+        if (!st.wakeConfig.infinite && !st.wakeConfig.sleepUntil) st.wakeConfig.infinite = true;
+        ensureWakeableV2(st, { key });
+        st.wakeConfig.confirmedAt = Date.now();
+        st.wakeConfig.confirmedBy = 'speak_through_seq';
+        cancelReplyCheckV2(key);
+        markReadCalledKeys.add(key);
+        saveSocialV2State();
+        return { markedRead: true, markedCount };
+      } catch {
+        return { markedRead: false, markedCount: 0 };
+      }
+    };
+
+    try {
+      voiceBudgetCheck(key, vc);
+      const cacheDir = path.join(STATE_DIR, 'voice-cache');
+      const effectiveTtsCfg = safeInst ? { ...ttsCfg, breezeInstructions: safeInst } : ttsCfg;
+      const synth = await synthesizeSpeech({
+        text: safeText,
+        config: effectiveTtsCfg,
+        cacheDir,
+        log,
+      });
+      const sent = await sendVoiceV2(key, synth.filePath, { guard: true, audit: false });
+      voiceBudgetCommit(key);
+      rememberSelfSentMessageId(key, sent.messageId);
+      if (liveState.sessions?.[key]) {
+        sendToolSucceededSessions.add(liveState.sessions[key]);
+      }
+      recordVoiceSentV2(key, sent, `[语音] ${synth.cleanText}`);
+      const readRes = advanceSeqIfNeeded();
+      log(`[tts] ${key} 已发送 ${synth.engineUsed} 语音条 (${sent.detail}, messageId=${sent.messageId ?? '?'})`);
+      appendActivity(`${key} [tts:${synth.engineUsed}] ${synth.cleanText.slice(0, 60)}`);
+      const result = {
+        ok: true,
+        key,
+        messageId: sent.messageId ?? null,
+        engineUsed: synth.engineUsed,
+        cleanText: synth.cleanText,
+        detail: sent.detail,
+        duration: sent.duration,
+        fallbackText: false,
+        markedRead: readRes.markedRead,
+        markedCount: readRes.markedCount,
+      };
+      recentSpeakDedup.set(key, { normText: dedupSig, at: Date.now(), result });
+      if (recentSpeakDedup.size > 100) {
+        const oldest = recentSpeakDedup.keys().next().value;
+        if (oldest) recentSpeakDedup.delete(oldest);
+      }
+      return result;
+    } catch (err) {
+      const reason = err?.message ?? String(err);
+      if (!ttsCfg.fallbackToText) throw err;
+      log(`[tts] ${key} 语音合成/发送失败（${reason}），按兜底策略降级改发文字`);
+      const fallbackMsg = cleanTextForTtsFallback(safeText);
+      if (!fallbackMsg) throw err;
+      const fbGuard = runVoiceGuard(fallbackMsg);
+      if (!fbGuard.allowed) throw err;
+      await sendMessagesV2(key, [fallbackMsg], []);
+      recordSentMessagesV2(key, [fallbackMsg]);
+      const readRes = advanceSeqIfNeeded();
+      return {
+        ok: true,
+        key,
+        fallbackText: true,
+        fallbackReason: reason,
+        text: fallbackMsg,
+        markedRead: readRes.markedRead,
+        markedCount: readRes.markedCount,
+      };
+    }
+  }
+
+  function cleanTextForTtsFallback(raw) {
+    return String(raw ?? '').replace(/[（(][^）()\r\n]{1,30}[）)]/g, ' ').replace(/\s+/g, ' ').trim().slice(0, 220);
+  }
+
+  const selfSentMessageIds = new Map();
+  function rememberSelfSentMessageId(key, messageId) {
+    const idStr = messageId != null ? String(messageId).trim() : '';
+    if (!key || !idStr) return;
+    let list = selfSentMessageIds.get(key);
+    if (!list) {
+      list = [];
+      selfSentMessageIds.set(key, list);
+    }
+    if (!list.includes(idStr)) {
+      list.push(idStr);
+      if (list.length > 200) list.splice(0, list.length - 200);
+    }
+  }
+  function isSelfSentMessageId(key, messageId) {
+    const idStr = messageId != null ? String(messageId).trim() : '';
+    if (!key || !idStr) return false;
+    const list = selfSentMessageIds.get(key);
+    return Array.isArray(list) && list.includes(idStr);
+  }
+
+  async function sendStickerV2(key, stickerRef, options = {}) {
+    const assertSendAllowed = captureSendGuard(key, { ai: true, explicitAllow: true });
+    const synced = await syncStickerLibrary(true);
+    const liveEntries = typeof getStickerEntries === 'function' ? getStickerEntries() : stickerEntries;
+    const entry = findSticker(getVisibleStickerEntries(synced?.entries ?? liveEntries, key), stickerRef);
+    if (!entry) throw new Error(`找不到表情 ${stickerRef}，请先用 qq_list_stickers 获取有效 id`);
+    const url = entry.url;
+    if (!url) throw new Error(`表情 ${entry.id} 没有可发送的图片地址`);
+    const partsSticker = parsePlatformKey(key);
+    if (!partsSticker) throw new Error(`无效会话 key: ${key}`);
+    const { kind, id } = partsSticker;
+    if (kind === 'group') {
+      const perm = botPermissions.evaluate({ action: 'sendSticker', actorRole: 'autonomous', groupId: id, sessionKey: key, commit: true });
+      if (!perm.allowed) throw new Error(perm.reason || '权限矩阵禁止发送表情');
+    }
+    const segments = [];
+    const replyToMessageId = options.replyToMessageId;
+    const atUserId = options.atUserId;
+    if (replyToMessageId !== undefined && replyToMessageId !== null && String(replyToMessageId).trim() !== '') {
+      const rid = String(replyToMessageId).trim();
+      if (!/^-?[1-9]\d*$/.test(rid)) throw new Error('replyToMessageId 必须是非零整数（消息 id 可能为负数）');
+      segments.push({ type: 'reply', data: { id: rid } });
+    }
+    if (atUserId !== undefined && atUserId !== null && String(atUserId).trim() !== '') {
+      const at = String(atUserId).trim();
+      if (!/^\d+$/.test(at)) throw new Error('atUserId 必须是正整数 QQ 号，且不能为 all');
+      segments.push({ type: 'at', data: { qq: at } });
+    }
+    let image;
+    try {
+      image = await readStickerImageBuffer(entry);
+    } catch (error) {
+      throw new Error(`表情 ${entry.id} 的图片读取失败：${error?.message ?? error}`);
+    }
+    segments.push({
+      type: 'image',
+      data: {
+        file: 'base64://' + image.buffer.toString('base64'),
+        sub_type: 1,
+        subType: 1,
+        summary: '[动画表情]',
+      },
+    });
+    const action = kind === 'private' ? 'send_private_msg' : 'send_group_msg';
+    const params = kind === 'private' ? { user_id: Number(id), message: segments } : { group_id: Number(id), message: segments };
+    const isInlineChain = options?.inlineOnCurrentChain === true
+      || activeSendChainStore.getStore() === sendChainKey(key);
+    const delayBeforeSendMs = Number.isFinite(Number(options?.customDelayMs))
+      ? Math.max(0, Math.round(Number(options.customDelayMs)))
+      : (isInlineChain ? 0 : randInt(800, 2000));
+    let data;
+    if (isInlineChain) {
+      if (delayBeforeSendMs > 0) await sleep(delayBeforeSendMs);
+      assertSendAllowed();
+      data = await getBotForKey(key).call(action, params, { timeoutMs: 20000 });
+    } else {
+      let sendResolve;
+      let sendReject;
+      const sendResult = new Promise((resolve, reject) => {
+        sendResolve = resolve;
+        sendReject = reject;
+      });
+      let sendChain = sendChainFor(key).then(async () => {
+        try {
+          if (delayBeforeSendMs > 0) await sleep(delayBeforeSendMs);
+          assertSendAllowed();
+          const resp = await getBotForKey(key).call(action, params, { timeoutMs: 20000 });
+          sendResolve(resp);
+        } catch (error) {
+          sendReject(error);
+        }
+      });
+      rememberSendChain(key, sendChain);
+      data = await sendResult;
+    }
+    const curEntries = typeof getStickerEntries === 'function' ? getStickerEntries() : stickerEntries;
+    const updated = markStickerUsed(curEntries, entry.id, 'sticker');
+    if (typeof setStickerEntries === 'function') setStickerEntries(updated.entries);
+    else stickerEntries = updated.entries;
+    saveStickerStoreSafe();
+    rememberSelfSentMessageId(key, data?.message_id);
+    return { entry: stickerForScope(updated.entry, key), messageId: data?.message_id ?? null };
+  }
+
+  const selfRefShownSessions = new Set();
+
+  function resolveSelfAvatarPath() {
+    const customSelf = refImageStore.getSelfEntry();
+    if (customSelf?.filePath && fs.existsSync(customSelf.filePath)) {
+      return customSelf.filePath;
+    }
+    const candidates = [
+      path.join(ROOT, 'assets', 'cat-avatar.png'),
+      path.join(ROOT, 'assets', 'cat-avatar.jpg'),
+      path.join(CODE_ROOT, 'assets', 'cat-avatar.png'),
+    ];
+    return candidates.find((p) => fs.existsSync(p)) || candidates[candidates.length - 1];
+  }
+
+  async function getSelfAvatarThumbForSession(sessionKey, images = [], contextText = '') {
+    const studioCfg = refImageStore.getStudioConfig({ maskSecret: false });
+    if (studioCfg.autoSelfRefInImages === false) return null;
+    const roleName = sessionKey ? resolveSessionRole(sessionKey) : '';
+    const liveSelfDisp = typeof getSelfDisplayName === 'function' ? getSelfDisplayName() : selfDisplayName;
+    const roleNames = [roleName, liveSelfDisp, cfg.workspaceTitle].filter(Boolean);
+    const shouldAttach = shouldAttachSelfRefForMessage({
+      images,
+      contextText,
+      roleNames,
+      alreadySentInSession: selfRefShownSessions.has(sessionKey),
+    });
+    if (!shouldAttach) return null;
+    const ffmpegPath = process.env.FFMPEG_PATH || cfg.socialV2?.voice?.ffmpegPath || null;
+    const thumb = await refImageStore.getSelfThumbCache({
+      fallbackFilePath: resolveSelfAvatarPath(),
+      compressFn: (buf, opts) => compressImageForSticker(buf, { ...opts, ffmpegPath }),
+    });
+    if (!thumb) return null;
+    selfRefShownSessions.add(sessionKey);
+    return thumb;
+  }
+
+  async function sendSelfImageV2(key) {
+    const assertSendAllowed = captureSendGuard(key, { ai: true, explicitAllow: true });
+    const selfPath = resolveSelfAvatarPath();
+    if (!fs.existsSync(selfPath)) throw new Error('未找到猫猫形象图片 assets/cat-avatar.png');
+    const stat = fs.statSync(selfPath);
+    if (stat.size > 8 * 1024 * 1024) throw new Error('形象图片过大（超过 8MB）');
+    const buf = fs.readFileSync(selfPath);
+    const partsSelfImg = parsePlatformKey(key);
+    if (!partsSelfImg) throw new Error(`无效会话 key: ${key}`);
+    const { kind, id } = partsSelfImg;
+    const segments = [{ type: 'image', data: { file: 'base64://' + buf.toString('base64') } }];
+    const action = kind === 'private' ? 'send_private_msg' : 'send_group_msg';
+    const params = kind === 'private' ? { user_id: Number(id), message: segments } : { group_id: Number(id), message: segments };
+    let sendResolve;
+    let sendReject;
+    const sendResult = new Promise((resolve, reject) => { sendResolve = resolve; sendReject = reject; });
+    let sendChain = sendChainFor(key).then(async () => {
+      try {
+        await sleep(randInt(1200, 2600));
+        assertSendAllowed();
+        const data = await getBotForKey(key).call(action, params, { timeoutMs: 20000 });
+        sendResolve(data);
+      } catch (error) {
+        sendReject(error);
+      }
+    });
+    rememberSendChain(key, sendChain);
+    const data = await sendResult;
+    rememberSelfSentMessageId(key, data?.message_id);
+    return { messageId: data?.message_id ?? null };
+  }
+
+  const genImageSendTimes = new Map();
+
+  async function sendGeneratedImageV2(key, imagePath, options = {}) {
+    const assertSendAllowed = captureSendGuard(key, { ai: true, explicitAllow: true });
+    let rawPath = String(imagePath ?? '').trim();
+    if (!rawPath || rawPath.includes('\0')) throw new Error('imagePath 不能为空');
+    if (/^file:\/\//i.test(rawPath)) {
+      try {
+        const u = new URL(rawPath);
+        let p = decodeURIComponent(u.pathname || '');
+        if (process.platform === 'win32' && /^\/[A-Za-z]:/.test(p)) p = p.slice(1);
+        rawPath = p;
+      } catch {
+        throw new Error('无效的 file:// 图片地址');
+      }
+    }
+    const candidateHomes = [os.homedir()];
+    const activeBotHome = String(cfg.agy?.botAgyHome || process.env.BOT_AGY_HOME || '').trim();
+    if (activeBotHome) candidateHomes.push(path.resolve(ROOT, activeBotHome));
+    const brainRoots = [...new Set(candidateHomes)].flatMap((hDir) =>
+      ['antigravity', 'antigravity-cli', 'antigravity-ide'].map((d) =>
+        path.resolve(hDir, '.gemini', d, 'brain'),
+      ),
+    );
+    const catWsRoot = path.resolve(ROOT, 'cat-workspace');
+    const isInside = (base, target) => {
+      const rel = path.relative(base, target);
+      return Boolean(rel) && !rel.startsWith('..') && !path.isAbsolute(rel);
+    };
+    const isAllowedPath = (target) => (
+      (brainRoots.some((root) => isInside(root, target)) && !target.split(/[\\/]+/).includes('.system_generated'))
+      || isInside(catWsRoot, target)
+    );
+
+    const normKey = canonicalV2Key(key) || key;
+    const ownerSession = isAgyBackend
+      ? (api.getLiveStatus?.()?.sessions ?? []).find((s) => (canonicalV2Key(s?.key) || s?.key) === normKey)
+      : null;
+    const ownerConvId = String(ownerSession?.conversationId || '').trim();
+    const baseFileName = path.basename(rawPath);
+
+    let resolved = path.resolve(rawPath);
+    if ((!isAllowedPath(resolved) || !fs.existsSync(resolved)) && ownerConvId && /^[A-Za-z0-9_.-]+\.(png|jpe?g|webp|gif)$/i.test(baseFileName)) {
+      for (const bRoot of brainRoots) {
+        const candidate = path.join(bRoot, ownerConvId, baseFileName);
+        if (isAllowedPath(candidate) && fs.existsSync(candidate)) {
+          resolved = candidate;
+          break;
+        }
+      }
+    }
+
+    if (!/\.(png|jpe?g|webp|gif)$/i.test(resolved)) {
+      throw new Error('仅支持发送 png/jpg/jpeg/webp/gif 图片文件');
+    }
+    if (!isAllowedPath(resolved)) {
+      throw new Error('拒绝发送：图片路径不在允许的生图目录内');
+    }
+    if (!fs.existsSync(resolved)) {
+      throw new Error(`生成的图片不存在：${path.basename(resolved)}`);
+    }
+    const realPath = fs.realpathSync(resolved);
+    if (!isAllowedPath(realPath)) {
+      throw new Error('拒绝发送：图片真实路径超出允许目录');
+    }
+    const stat = fs.statSync(realPath);
+    if (!stat.isFile()) throw new Error('目标不是普通图片文件');
+    if (stat.size > MAX_MEDIA_BYTES) throw new Error(`生成图片过大（超过 ${Math.round(MAX_MEDIA_BYTES / 1024 / 1024)}MB）`);
+    const buf = fs.readFileSync(realPath);
+    const mimeType = mimeFromBuffer(buf);
+    if (!['image/png', 'image/jpeg', 'image/webp', 'image/gif'].includes(mimeType)) {
+      throw new Error('文件内容不是受支持的图片格式');
+    }
+
+    const now = Date.now();
+    const recent = (genImageSendTimes.get(key) ?? []).filter((t) => now - t < 3600_000);
+    const recentMin = recent.filter((t) => now - t < 60_000);
+    if (recentMin.length >= 2) throw new Error('生图发送过于频繁（每分钟最多 2 张）');
+    if (recent.length >= 10) throw new Error('生图发送已达每小时上限（最多 10 张）');
+
+    const partsGenImg = parsePlatformKey(key);
+    if (!partsGenImg) throw new Error(`无效会话 key: ${key}`);
+    const { kind, id } = partsGenImg;
+    const segments = [];
+    const replyToMessageId = options.replyToMessageId;
+    const atUserId = options.atUserId;
+    if (replyToMessageId !== undefined && replyToMessageId !== null && String(replyToMessageId).trim() !== '') {
+      const rid = String(replyToMessageId).trim();
+      if (!/^-?[1-9]\d*$/.test(rid)) throw new Error('replyToMessageId 必须是非零整数（消息 id 可能为负数）');
+      segments.push({ type: 'reply', data: { id: rid } });
+    }
+    if (atUserId !== undefined && atUserId !== null && String(atUserId).trim() !== '') {
+      const at = String(atUserId).trim();
+      if (!/^\d+$/.test(at)) throw new Error('atUserId 必须是正整数 QQ 号，且不能为 all');
+      segments.push({ type: 'at', data: { qq: at } });
+    }
+    segments.push({ type: 'image', data: { file: 'base64://' + buf.toString('base64') } });
+
+    const action = kind === 'private' ? 'send_private_msg' : 'send_group_msg';
+    const params = kind === 'private' ? { user_id: Number(id), message: segments } : { group_id: Number(id), message: segments };
+    let sendResolve;
+    let sendReject;
+    const sendResult = new Promise((resolve, reject) => { sendResolve = resolve; sendReject = reject; });
+    let sendChain = sendChainFor(key).then(async () => {
+      try {
+        await sleep(randInt(800, 1800));
+        assertSendAllowed();
+        const data = await getBotForKey(key).call(action, params, { timeoutMs: 45000 });
+        sendResolve(data);
+      } catch (error) {
+        sendReject(error);
+      }
+    });
+    rememberSendChain(key, sendChain);
+    const data = await sendResult;
+    rememberSelfSentMessageId(key, data?.message_id);
+    genImageSendTimes.set(key, [...recent, Date.now()]);
+    return { messageId: data?.message_id ?? null };
+  }
+
+  async function sendWebImageV2(key, { imageUrl, fallbackUrl = '', replyToMessageId = null, atUserId = null, caption = '' } = {}) {
+    const assertSendAllowed = captureSendGuard(key, { ai: true, explicitAllow: true });
+    const primaryUrl = String(imageUrl ?? '').trim();
+    const altUrl = String(fallbackUrl ?? '').trim();
+    if (!/^https?:\/\//i.test(primaryUrl)) {
+      throw new Error('imageUrl 必须为 http(s):// 公网图片链接');
+    }
+    if (altUrl && !/^https?:\/\//i.test(altUrl)) {
+      throw new Error('fallbackUrl 必须为 http(s):// 公网图片链接');
+    }
+    const safeCaption = String(caption ?? '').trim().slice(0, 300);
+    if (safeCaption) {
+      const capGuard = evaluateReplyGuard(safeCaption, {
+        shouldAudit: shouldAuditKey(key),
+        hasKnownTokenFragment,
+      });
+      if (!capGuard.allowed) {
+        throw new Error(capGuard.reason === 'token_fragment' ? '配文包含会话令牌，已阻止发送' : `配文被安全守卫拦截（${capGuard.reason}），已阻止发送`);
+      }
+    }
+
+    const now = Date.now();
+    const recent = (genImageSendTimes.get(key) ?? []).filter((t) => now - t < 3600_000);
+    const recentMin = recent.filter((t) => now - t < 60_000);
+    if (recentMin.length >= 2) throw new Error('图片发送过于频繁（每分钟最多 2 张）');
+    if (recent.length >= 10) throw new Error('图片发送已达每小时上限（最多 10 张）');
+
+    let fetched = null;
+    let usedUrl = primaryUrl;
+    let usedFallback = false;
+    try {
+      fetched = await safeFetchBuffer(primaryUrl, MAX_MEDIA_BYTES, { allowPorts: MEDIA_FETCH_ALLOW_PORTS });
+    } catch (primaryErr) {
+      if (altUrl && altUrl !== primaryUrl) {
+        try {
+          fetched = await safeFetchBuffer(altUrl, MAX_MEDIA_BYTES, { allowPorts: MEDIA_FETCH_ALLOW_PORTS });
+          usedUrl = altUrl;
+          usedFallback = true;
+        } catch (altErr) {
+          throw new Error(`主图与兜底图均抓取失败（主图：${primaryErr?.message ?? primaryErr}；兜底：${altErr?.message ?? altErr}）`);
+        }
+      } else {
+        throw primaryErr;
+      }
+    }
+
+    const buf = fetched.buffer;
+    const dims = getImageDimensions(buf);
+    if (dims && dims.width * dims.height > MAX_MEDIA_PIXELS) {
+      throw new Error(`图片像素超限（${dims.width}x${dims.height}），已拒绝发送`);
+    }
+    const mimeType = mimeFromBuffer(buf);
+    if (!['image/png', 'image/jpeg', 'image/webp', 'image/gif'].includes(mimeType)) {
+      throw new Error('抓取内容不是受支持的图片格式（PNG/JPEG/GIF/WebP）');
+    }
+
+    const partsWebImg = parsePlatformKey(key);
+    if (!partsWebImg) throw new Error(`无效会话 key: ${key}`);
+    const { kind, id } = partsWebImg;
+    const segments = [];
+    if (replyToMessageId !== undefined && replyToMessageId !== null && String(replyToMessageId).trim() !== '') {
+      const rid = String(replyToMessageId).trim();
+      if (!/^-?[1-9]\d*$/.test(rid)) throw new Error('replyToMessageId 必须是非零整数（消息 id 可能为负数）');
+      segments.push({ type: 'reply', data: { id: rid } });
+    }
+    if (atUserId !== undefined && atUserId !== null && String(atUserId).trim() !== '') {
+      const at = String(atUserId).trim();
+      if (!/^\d+$/.test(at)) throw new Error('atUserId 必须是正整数 QQ 号，且不能为 all');
+      segments.push({ type: 'at', data: { qq: at } });
+    }
+    segments.push({ type: 'image', data: { file: 'base64://' + buf.toString('base64') } });
+    if (safeCaption) {
+      segments.push({ type: 'text', data: { text: '\n' + escapeCqText(redactKnownTokensOnly(safeCaption)) } });
+    }
+
+    const action = kind === 'private' ? 'send_private_msg' : 'send_group_msg';
+    const params = kind === 'private' ? { user_id: Number(id), message: segments } : { group_id: Number(id), message: segments };
+    let sendResolve;
+    let sendReject;
+    const sendResult = new Promise((resolve, reject) => { sendResolve = resolve; sendReject = reject; });
+    let sendChain = sendChainFor(key).then(async () => {
+      try {
+        await sleep(randInt(700, 1500));
+        assertSendAllowed();
+        const data = await getBotForKey(key).call(action, params, { timeoutMs: 45000 });
+        sendResolve(data);
+      } catch (error) {
+        sendReject(error);
+      }
+    });
+    rememberSendChain(key, sendChain);
+    const data = await sendResult;
+    rememberSelfSentMessageId(key, data?.message_id);
+    genImageSendTimes.set(key, [...recent, Date.now()]);
+    return {
+      messageId: data?.message_id ?? null,
+      usedUrl,
+      usedFallback,
+      bytes: buf.length,
+    };
+  }
+
+  // 更新本地 AI 认知（含义/标签/用法）。
+  async function runSlangResearch(candidates) {
+    if (!candidates || !candidates.length) return;
+    if (cfg.slang?.enabled === false) return;
+    const liveReady = typeof getDshReady === 'function' ? getDshReady() : dshReady;
+    if (!liveReady) return;
+    const batches = new Map();
+    for (const entry of candidates) {
+      if (!entry) continue;
+      const scope = normalizeSlangScope(entry.scope);
+      if (!batches.has(scope)) batches.set(scope, []);
+      batches.get(scope).push(entry);
+    }
+    if (batches.size > 1) {
+      for (const batch of batches.values()) await runSlangResearch(batch);
+      return;
+    }
+    const targets = candidates.filter((e) => e && !slangResearchingIds.has(e.id));
+    if (!targets.length) return;
+    const MAX_RESEARCH_BATCH = 3;
+    if (targets.length > MAX_RESEARCH_BATCH) {
+      for (let i = 0; i < targets.length; i += MAX_RESEARCH_BATCH) {
+        await runSlangResearch(targets.slice(i, i + MAX_RESEARCH_BATCH));
+      }
+      return;
+    }
+    for (const e of targets) slangResearchingIds.add(e.id);
+    let sessionId;
+    try {
+      sessionId = await ensureSlangLearnerSession(targets[0].scope);
+    } catch (error) {
+      for (const e of targets) slangResearchingIds.delete(e.id);
+      log('黑话研究会话创建失败:', error?.message ?? error);
+      return;
+    }
+    const normMatchKey = (s) => String(s ?? '').trim().replace(/^["'「『【]+|["'」』】]+$/g, '').toLowerCase();
+    const promptText = buildResearchPrompt(targets);
+    try {
+      const accepted = await api.sessions.prompt({ sessionId, mode: 'queue', content: [{ type: 'text', text: promptText }] });
+      if (!accepted.result.ok) {
+        log(`黑话研究被拒: ${accepted.result.error.code}: ${accepted.result.error.message}`);
+        return;
+      }
+      const output = await waitLearnerTurn(sessionId, 180000);
+      const results = parseResearchJson(output);
+      const liveSlang = typeof getSlangEntries === 'function' ? getSlangEntries() : slangEntries;
+      let updatedCount = 0;
+      for (const r of results) {
+        const target = targets.find((e) => e.content === r.content)
+          || targets.find((e) => normMatchKey(e.content) === normMatchKey(r.content));
+        const entry = target && liveSlang.find((e) => e.id === target.id
+          && normalizeSlangScope(e.scope) === normalizeSlangScope(target.scope));
+        if (!entry) continue;
+        if (r.confirmed !== true) {
+          entry.lastInferenceCount = entry.count;
+          entry.updatedAt = new Date().toISOString();
+          log(`黑话研究：${entry.content} 未确认，保留候选待后续积累`);
+          continue;
+        }
+        if (r.meaning) entry.meaning = r.meaning;
+        if (r.usage) entry.usage = r.usage;
+        if (r.example) entry.example = r.example;
+        if (r.risk) entry.risk = r.risk;
+        if (Array.isArray(r.sources) && r.sources.length) entry.sources = r.sources.map((s) => String(s ?? '').trim()).filter(Boolean).slice(0, 10);
+        entry.lastInferenceCount = entry.count;
+        entry.updatedAt = new Date().toISOString();
+        updatedCount += 1;
+        if (
+          cfg.slang?.autoConfirm === true
+          && entry.meaning
+          && !/(?:高风险|严重敏感|涉政|色情|暴力|攻击|辱骂)/i.test(String(entry.risk || ''))
+          && entry.status !== SLANG_STATUS.CONFIRMED
+        ) {
+          entry.status = SLANG_STATUS.CONFIRMED;
+          log(`黑话研究：${entry.content} 已自动确认生效`);
+        }
+      }
+      saveSlangStore();
+      if (results.length > 0 && updatedCount === 0) {
+        log(`黑话研究：解析到 ${results.length} 条结果但均未填写有效解释或未匹配到候选词`);
+      } else {
+        log(`黑话研究：已更新 ${updatedCount} 条候选解释`);
+      }
+    } catch (error) {
+      const errMsg = String(error?.message ?? error);
+      if (/turn 超时|timeout/i.test(errMsg)) {
+        try { await api.stopSessionWork?.(sessionId); } catch {}
+      } else if (/会话不存在|session.*not found|unknown session|404/i.test(errMsg)) {
+        invalidateSlangLearnerSession();
+      }
+      log('黑话研究失败:', errMsg);
+    } finally {
+      for (const e of targets) slangResearchingIds.delete(e.id);
+      if (isAgyBackend && sessionId) {
+        try { api.rotateSessionConversation?.(sessionId, 'slang_stateless_reset'); } catch {}
+      }
+    }
+  }
+
+  return {
+    recentSpeakDedup,
+    selfRefShownSessions,
+    genImageSendTimes,
+    recordVoiceSentV2,
+    verifyVoiceMessageSent,
+    sendVoiceForV2,
+    speakVoiceV2,
+    cleanTextForTtsFallback,
+    rememberSelfSentMessageId,
+    isSelfSentMessageId,
+    sendStickerV2,
+    resolveSelfAvatarPath,
+    getSelfAvatarThumbForSession,
+    sendSelfImageV2,
+    sendGeneratedImageV2,
+    sendWebImageV2,
+    runSlangResearch,
+  };
+}

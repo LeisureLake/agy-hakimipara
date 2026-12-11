@@ -4,6 +4,7 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { test } from 'node:test';
+import { readBridgeSourceTree } from './helpers/read-bridge-source.mjs';
 import {
   AFFECTION_STAGES,
   DEFAULT_AFFECTION_CONFIG,
@@ -287,7 +288,7 @@ test('memory-sqlite + routes: 好感度手动改分、条目锁定保护、被�
 
 test('MCP, bridge & WebUI affection wiring completeness', () => {
   const mcpSrc = fs.readFileSync(path.join(process.cwd(), 'src', 'mcp-onebot-safe.js'), 'utf8');
-  const bridgeSrc = fs.readFileSync(path.join(process.cwd(), 'src', 'bridge.js'), 'utf8');
+  const bridgeSrc = readBridgeSourceTree(process.cwd());
   const htmlSrc = fs.readFileSync(path.join(process.cwd(), 'public', 'console.html'), 'utf8');
   const memViewSrc = fs.readFileSync(path.join(process.cwd(), 'public', 'views', 'memory.js'), 'utf8');
   assert.match(mcpSrc, /'qq_adjust_affection'/);

@@ -389,9 +389,15 @@ export function createCompanionStateManager({
     return { clock, slots, currentSlotIndex: idx, slot, realAct };
   }
 
-  function buildPromptLine(nowMs = now()) {
+  function buildPromptLine(nowMs = now(), { compact = false } = {}) {
     const cfg = normalizeCompanionConfig(getConfig());
     if (!cfg.injectPrompt || (!cfg.moodEnabled && !cfg.scheduleEnabled)) return '';
+    if (compact) {
+      if (!cfg.moodEnabled) return '';
+      const dec = applyMoodDecay(nowMs);
+      const mood = classifyMood(dec.valence, dec.arousal);
+      return `【心情】${mood.label}(${dec.valence >= 0 ? `+${dec.valence}` : dec.valence})·${mood.toneHint}`.slice(0, 56);
+    }
     const bits = [];
     if (cfg.moodEnabled) {
       const dec = applyMoodDecay(nowMs);

@@ -11,7 +11,7 @@ import os from 'node:os';
 import path from 'node:path';
 import zlib from 'node:zlib';
 import crypto from 'node:crypto';
-import { spawnSync } from 'node:child_process';
+import { spawn, spawnSync } from 'node:child_process';
 import { resolveFfmpeg } from './voice-core.js';
 import { sanitizeStickerText } from './sticker-lib.js';
 
@@ -134,6 +134,31 @@ function tryDecodePngTo9x8Gray(buf) {
   }
 }
 
+function buildFfmpegSpawnSpec(ffmpegPath, args) {
+  const bin = String(ffmpegPath || '').trim();
+  if (/\.(?:mjs|cjs|js)$/i.test(bin)) {
+    return {
+      command: process.execPath,
+      args: [bin, ...args],
+      options: { stdio: 'ignore', windowsHide: true, shell: false },
+    };
+  }
+  if (process.platform === 'win32' && /\.(?:cmd|bat)$/i.test(bin)) {
+    const q = (s) => `"${String(s).replace(/"/g, '""')}"`;
+    const cmdLine = `"${[q(bin), ...args.map(q)].join(' ')}"`;
+    return {
+      command: process.env.ComSpec || 'cmd.exe',
+      args: ['/d', '/s', '/c', cmdLine],
+      options: { stdio: 'ignore', windowsHide: true, shell: false, windowsVerbatimArguments: true },
+    };
+  }
+  return {
+    command: bin,
+    args,
+    options: { stdio: 'ignore', windowsHide: true, shell: false },
+  };
+}
+
 function tryDecodeWithFfmpeg(buf, ffmpegPath) {
   if (!ffmpegPath || !Buffer.isBuffer(buf) || buf.length === 0) return null;
   const ext = detectImageExtension(buf) || '.png';
@@ -142,19 +167,16 @@ function tryDecodeWithFfmpeg(buf, ffmpegPath) {
   const outFile = path.join(tmpDir, 'out.gray');
   try {
     fs.writeFileSync(inFile, buf);
-    const res = spawnSync(
-      ffmpegPath,
-      [
-        '-y',
-        '-v', 'error',
-        '-i', inFile,
-        '-frames:v', '1',
-        '-vf', 'scale=9:8:flags=area,format=gray',
-        '-f', 'rawvideo',
-        outFile,
-      ],
-      { stdio: 'ignore', timeout: 8000, windowsHide: true },
-    );
+    const spec = buildFfmpegSpawnSpec(ffmpegPath, [
+      '-y',
+      '-v', 'error',
+      '-i', inFile,
+      '-frames:v', '1',
+      '-vf', 'scale=9:8:flags=area,format=gray',
+      '-f', 'rawvideo',
+      outFile,
+    ]);
+    const res = spawnSync(spec.command, spec.args, { ...spec.options, timeout: 8000 });
     if (res.status === 0 && fs.existsSync(outFile)) {
       const raw = fs.readFileSync(outFile);
       if (raw.length >= 72) return raw.subarray(0, 72);
@@ -162,6 +184,55 @@ function tryDecodeWithFfmpeg(buf, ffmpegPath) {
   } catch {}
   finally {
     try { fs.rmSync(tmpDir, { recursive: true, force: true }); } catch {}
+  }
+  return null;
+}
+
+async function tryDecodeWithFfmpegAsync(buf, ffmpegPath) {
+  if (!ffmpegPath || !Buffer.isBuffer(buf) || buf.length === 0) return null;
+  const ext = detectImageExtension(buf) || '.png';
+  let tmpDir = '';
+  try {
+    tmpDir = await fs.promises.mkdtemp(path.join(os.tmpdir(), 'hakimi-dhash-'));
+    const inFile = path.join(tmpDir, `in${ext}`);
+    const outFile = path.join(tmpDir, 'out.gray');
+    await fs.promises.writeFile(inFile, buf);
+    const spec = buildFfmpegSpawnSpec(ffmpegPath, [
+      '-y',
+      '-v', 'error',
+      '-i', inFile,
+      '-frames:v', '1',
+      '-vf', 'scale=9:8:flags=area,format=gray',
+      '-f', 'rawvideo',
+      outFile,
+    ]);
+    const ok = await new Promise((resolve) => {
+      let settled = false;
+      const child = spawn(spec.command, spec.args, spec.options);
+      const timer = setTimeout(() => {
+        if (settled) return;
+        settled = true;
+        try { child.kill('SIGKILL'); } catch {}
+        resolve(false);
+      }, 8000);
+      const finish = (success) => {
+        if (settled) return;
+        settled = true;
+        clearTimeout(timer);
+        resolve(success);
+      };
+      child.once('error', () => finish(false));
+      child.once('close', (code) => finish(code === 0));
+    });
+    if (ok) {
+      const raw = await fs.promises.readFile(outFile).catch(() => null);
+      if (raw && raw.length >= 72) return raw.subarray(0, 72);
+    }
+  } catch {}
+  finally {
+    if (tmpDir) {
+      await fs.promises.rm(tmpDir, { recursive: true, force: true }).catch(() => {});
+    }
   }
   return null;
 }
@@ -208,6 +279,21 @@ export function computeImageDHash(buffer, { ffmpegPath = '' } = {}) {
 
   const ff = ffmpegPath || resolveFfmpeg();
   const ffGray = ff ? tryDecodeWithFfmpeg(buffer, ff) : null;
+  if (ffGray) return dhashHexFromGray72(ffGray);
+
+  return dhashHexFromGray72(fallbackByteGrid72(buffer));
+}
+
+/**
+ * 异步非阻塞版 64-bit 感知差值哈希计算（使用 execFile 避免阻塞主事件循环）。
+ */
+export async function computeImageDHashAsync(buffer, { ffmpegPath = '' } = {}) {
+  if (!Buffer.isBuffer(buffer) || buffer.length === 0) return '';
+  const pngGray = tryDecodePngTo9x8Gray(buffer);
+  if (pngGray) return dhashHexFromGray72(pngGray);
+
+  const ff = ffmpegPath || resolveFfmpeg();
+  const ffGray = ff ? await tryDecodeWithFfmpegAsync(buffer, ff) : null;
   if (ffGray) return dhashHexFromGray72(ffGray);
 
   return dhashHexFromGray72(fallbackByteGrid72(buffer));
@@ -384,6 +470,102 @@ export function importStickerBatch({
       outPath = path.join(targetDir, fileName);
     }
     fs.writeFileSync(outPath, buf);
+
+    const rel = `${safePack}/${fileName}`;
+    const entry = {
+      id: `local:${rel}`,
+      resId: `local:${rel}`,
+      url: `local://${rel}`,
+      md5,
+      dhash,
+      desc: sanitizeStickerText(`${safePack} ${stem.replace(/[_-]+/g, ' ')}`, 120),
+      tags: [safePack, ...stem.split(/[_-]+/).filter((t) => t && t.length <= 20)].slice(0, 8),
+      source: 'manual',
+      noteScope: 'global',
+    };
+    pool.push(entry);
+    imported.push(entry);
+  }
+
+  return {
+    pack: safePack,
+    importedCount: imported.length,
+    skippedCount: skipped.length,
+    imported,
+    skipped,
+  };
+}
+
+/**
+ * 异步非阻塞版批量校验、dHash 去重并入库表情包（热路径与 HTTP 路由专用，不阻塞主事件循环）。
+ */
+export async function importStickerBatchAsync({
+  files = [],
+  pack = 'custom',
+  userStickersDir,
+  existingEntries = [],
+  maxDistance = 6,
+  ffmpegPath = '',
+} = {}) {
+  if (!userStickersDir) throw new Error('userStickersDir 不能为空');
+  const safePack = sanitizePackSegment(pack);
+  const targetDir = path.join(path.resolve(userStickersDir), safePack);
+  await fs.promises.mkdir(targetDir, { recursive: true });
+
+  const inputList = Array.isArray(files) ? files.slice(0, MAX_IMPORT_FILES) : [];
+  const parsedDist = Number(maxDistance);
+  const threshold = Math.min(16, Math.max(0, Math.round(Number.isFinite(parsedDist) ? parsedDist : 6)));
+  const pool = [...(Array.isArray(existingEntries) ? existingEntries : [])];
+
+  const imported = [];
+  const skipped = [];
+
+  for (let i = 0; i < inputList.length; i += 1) {
+    const f = inputList[i];
+    const origName = String(f?.name || `sticker-${i + 1}`);
+    let buf = null;
+    if (Buffer.isBuffer(f?.buffer)) {
+      buf = f.buffer;
+    } else if (typeof f?.dataBase64 === 'string' && f.dataBase64.trim()) {
+      const b64 = f.dataBase64.replace(/^data:[^;]+;base64,/, '').trim();
+      buf = Buffer.from(b64, 'base64');
+    }
+    if (!buf || buf.length === 0) {
+      skipped.push({ name: origName, reason: 'empty_data' });
+      continue;
+    }
+    if (buf.length > MAX_IMPORT_BYTES) {
+      skipped.push({ name: origName, reason: 'too_large' });
+      continue;
+    }
+    const ext = detectImageExtension(buf);
+    if (!ext) {
+      skipped.push({ name: origName, reason: 'unsupported_format' });
+      continue;
+    }
+
+    const md5 = crypto.createHash('md5').update(buf).digest('hex').toUpperCase();
+    const dhash = await computeImageDHashAsync(buf, { ffmpegPath });
+
+    const dup = pool.find((e) => {
+      if (e?.md5 && String(e.md5).toUpperCase() === md5) return true;
+      if (dhash && e?.dhash && hammingDistanceHex(dhash, e.dhash) <= threshold) return true;
+      return false;
+    });
+    if (dup) {
+      skipped.push({ name: origName, reason: 'duplicate', duplicateOf: dup.id });
+      continue;
+    }
+
+    const stem = sanitizeFileStem(origName);
+    let fileName = `${stem}${ext}`;
+    let outPath = path.join(targetDir, fileName);
+    const existsFirst = await fs.promises.access(outPath).then(() => true).catch(() => false);
+    if (existsFirst) {
+      fileName = `${stem}_${md5.slice(0, 6).toLowerCase()}${ext}`;
+      outPath = path.join(targetDir, fileName);
+    }
+    await fs.promises.writeFile(outPath, buf);
 
     const rel = `${safePack}/${fileName}`;
     const entry = {

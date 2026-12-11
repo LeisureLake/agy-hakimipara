@@ -1,7 +1,10 @@
 // 第一批群聊增强（0 Token 跟风复读、超长回复合并转发、报错屏蔽护栏）与 Prompt 预算回归红线单测。
 import assert from 'node:assert/strict';
-import fs from 'node:fs';
 import { test } from 'node:test';
+import { fileURLToPath } from 'node:url';
+import { readBridgeSourceTree } from './helpers/read-bridge-source.mjs';
+
+const REPO_ROOT = fileURLToPath(new URL('..', import.meta.url));
 import {
   buildLongForwardNodes,
   createGroupWelcomeTracker,
@@ -91,8 +94,8 @@ test('repeat_chain Issue #5: 还原 QQ face 表情段复读，拦截 [表情317]
     assert.equal(tracker.observe('group:2004', 'u3', '确实', {}, baseTs + 1000, nonFaceSegs).shouldRepeat, false);
   }
 
-  // 5. 接线校验：bridge.js 必须透传 event.message 且 sendToQQ 透传 segments: hit.segments
-  const bridgeSrc = fs.readFileSync(new URL('../src/bridge.js', import.meta.url), 'utf8');
+  // 5. 接线校验：bridge 模块树必须透传 event.message 且 sendToQQ 透传 segments: hit.segments
+  const bridgeSrc = readBridgeSourceTree(REPO_ROOT);
   assert.match(bridgeSrc, /repeatChain\.observe\(key,\s*event\.user_id,\s*plainContent,\s*cfg\.socialV2\?\.repeatChain,\s*Date\.now\(\),\s*event\.message\)/);
   assert.match(bridgeSrc, /sendToQQ\(key,\s*hit\.text,\s*\{\s*ai:\s*false,\s*segments:\s*hit\.segments\s*\}\)/);
 });
@@ -135,7 +138,7 @@ test('quota_error_hidden: 识别上游 429/鉴权/熔断/超时且不误伤正�
     assert.equal(isUpstreamQuotaOrAuthError(okChat), false, `不应误伤正常文本: ${okChat}`);
   }
 
-  const bridgeSrc = fs.readFileSync(new URL('../src/bridge.js', import.meta.url), 'utf8');
+  const bridgeSrc = readBridgeSourceTree(REPO_ROOT);
   assert.ok(
     /if\s*\(\s*(?:key\.startsWith\('group:'\)|isGroupSessionKey\(key\))\s*\|\|\s*isUpstreamQuotaOrAuthError\(detailStr\)\s*\)\s*return false;/.test(bridgeSrc),
     'reportTurnFailure 必须对群聊和上游配额/鉴权报错返回 false 阻止透传到 QQ',

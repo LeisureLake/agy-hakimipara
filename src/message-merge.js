@@ -6,11 +6,76 @@
  * 既防止拆开刷屏，也明显节省每轮调用与上下文开销。
  */
 
+import { looksLikeUnfinished } from './v2-wait.js';
+
 export const DEFAULT_MESSAGE_MERGE_WAIT_MS = 2000;
 export const DEFAULT_MESSAGE_MERGE_MAX_WAIT_MS = 10000;
+export const DEFAULT_PUNCT_FAST_WAIT_MS = 220;
+export const DIRECT_CALLOUT_WAKE_REASON_RE = /^(?:atMention|nameMention|poke|direct)\b/i;
 
 /** 系统/定时/即时类唤醒原因不参与对话合并防抖等待 */
 const IMMEDIATE_WAKE_REASON_RE = /^(?:bootstrap|admin|reminder|proactiveCheck|ownerMorningAlarm|ownerEventAlarm|timeout|replyCheck|fact_check(?:_auto)?|trpg_crit|group_increase|ncm_track_change|ncm_solo_open|ncm_invite_auto|ncmTrackChange|ncmSoloOpen|ncmInviteAuto)\b/i;
+
+/**
+ * 判断消息是否以明确的完句终结标点（？ / ? / ！ / ! / 。 / ～ / ~）收束，且非省略号、非单字符“？”试探、非半截话。
+ */
+export function hasTerminalSentencePunctuation(text = '') {
+  const raw = String(text ?? '').trim();
+  if (!raw || looksLikeUnfinished(raw)) return false;
+  const noLeadingAt = raw.replace(/^(?:@\S+\s*)+/u, '').trim();
+  const stripped = noLeadingAt.replace(/[”"’'）)】\]\s]+$/u, '');
+  if (!stripped) return false;
+  if (/(?:\.{2,}|。{2,}|…+|～{3,}|~{3,})$/u.test(stripped)) return false;
+  if (!/[？?！!。～~]$/u.test(stripped)) return false;
+  const bodyWithoutTerminal = stripped.replace(/[？?！!。～~]+$/u, '').trim();
+  return [...bodyWithoutTerminal].length >= 2;
+}
+
+/**
+ * 群聊直接点名（@ / 叫名字 / 拍一拍）完句秒通防抖计算：
+ * 当群友话已说完（非逗号/“我跟你说/等一下”等半截话）时，直接走 directBatchMs（默认 500ms）极速唤醒，立省 1.5s；
+ * 若进一步携带明确完句终结标点且开启 punctFastMs（如 220ms），压至 220ms 秒级发车；
+ * 若检测到对方话没说完（looksLikeUnfinished === true），自动保留完整 mergeWaitMs（默认 2000ms）合并后续气泡。
+ */
+export function resolveSmartDirectMergeWaitMs({
+  isGroup = false,
+  reason = '',
+  lastMessageText = '',
+  mergeWaitMs = DEFAULT_MESSAGE_MERGE_WAIT_MS,
+  directBatchMs = 500,
+  punctFastMs = 0,
+} = {}) {
+  const baseWait = Math.max(200, Math.round(Number(mergeWaitMs) || DEFAULT_MESSAGE_MERGE_WAIT_MS));
+  if (!isGroup) return baseWait;
+  const cleanReason = String(reason ?? '').trim();
+  if (!DIRECT_CALLOUT_WAKE_REASON_RE.test(cleanReason)) return baseWait;
+  if (looksLikeUnfinished(lastMessageText)) return baseWait;
+  const fastWait = Math.max(200, Math.round(Number(directBatchMs) || 500));
+  if (Number(punctFastMs) > 0 && hasTerminalSentencePunctuation(lastMessageText)) {
+    const sprintWait = Math.max(150, Math.round(Number(punctFastMs)));
+    return Math.min(baseWait, fastWait, sprintWait);
+  }
+  return Math.min(baseWait, fastWait);
+}
+
+/**
+ * 私聊完句终结标点极速防抖计算：
+ * 普通私聊默认等待 privateWaitMs（600ms）；当带有明确完句问号/感叹号/句号且开启 punctFastMs 时缩至 220ms 秒回。
+ */
+export function resolvePrivateFastMergeWaitMs({
+  lastMessageText = '',
+  mergeWaitMs = DEFAULT_MESSAGE_MERGE_WAIT_MS,
+  privateWaitMs = 600,
+  punctFastMs = 0,
+} = {}) {
+  const baseWait = Math.max(200, Math.round(Number(mergeWaitMs) || DEFAULT_MESSAGE_MERGE_WAIT_MS));
+  const clampedPriv = Math.min(baseWait, Math.min(30000, Math.max(200, Math.round(Number(privateWaitMs) || 600))));
+  if (Number(punctFastMs) > 0 && hasTerminalSentencePunctuation(lastMessageText)) {
+    const sprintWait = Math.max(150, Math.round(Number(punctFastMs)));
+    return Math.min(clampedPriv, sprintWait);
+  }
+  return clampedPriv;
+}
 
 /**
  * 归一化对话合并配置，确保等待期与最长等待上限处于安全范围。
@@ -94,6 +159,7 @@ export function resolveExistingWakeUpdate({
   normalBatchMs = 2800,
   curIsDirect = false,
   nextIsDirect = false,
+  nextDirectFast = false,
 } = {}) {
   const upgraded = Number(nextPriority) > Number(curPriority);
   const finalReason = String(upgraded ? nextReason : (curReason || nextReason)).trim();
@@ -133,6 +199,14 @@ export function resolveExistingWakeUpdate({
   }
 
   if (mergeEnabled) {
+    if (nextDirectFast && normalTargetMs + 20 < effectiveRemaining) {
+      return {
+        action: 'shorten',
+        finalReason,
+        delayMs: normalTargetMs,
+        resetFirstAt: true,
+      };
+    }
     const { delayMs, reset } = computeMessageMergeDelay({
       nowMs,
       firstMessageAt: firstMessageAt || nowMs,

@@ -4,6 +4,7 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { test } from 'node:test';
+import { readBridgeSourceTree } from './helpers/read-bridge-source.mjs';
 import {
   DEFAULT_ONEBOT_LAUNCHER_CONFIG,
   createOneBotLauncher,
@@ -73,7 +74,7 @@ test('onebot-launcher: 真实后台无黑窗子进程拉起、日志接管与干
 });
 
 test('speed tuning & feedback section position wiring completeness', () => {
-  const bridgeSrc = fs.readFileSync(path.join(process.cwd(), 'src', 'bridge.js'), 'utf8');
+  const bridgeSrc = readBridgeSourceTree(process.cwd());
   const lsSrc = fs.readFileSync(path.join(process.cwd(), 'src', 'client-ls-runner.js'), 'utf8');
   const htmlSrc = fs.readFileSync(path.join(process.cwd(), 'public', 'console.html'), 'utf8');
 

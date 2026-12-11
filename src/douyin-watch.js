@@ -12,6 +12,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { isAllowedBrowserBinaryPath } from './douyin-cdp.js';
 import { SENSITIVE_RE } from './sensitive.js';
+import { evaluateReplyGuard } from './v2-hybrid-speedup.js';
 
 export const DEFAULT_DOUYIN_CONFIG = Object.freeze({
   enabled: true,
@@ -151,6 +152,7 @@ export function createDouyinWatchManager({
   decideFn = null,
   onShareToMemory = null,
   onIncomingChat = null,
+  hasKnownTokenFragment = null,
   log = () => {},
 } = {}) {
   const storePath = path.join(stateDir, 'douyin-state.json');
@@ -711,8 +713,9 @@ export function createDouyinWatchManager({
       return { ok: false, reason: 'daily_limit', error: `今日续火花问候已达上限 (${ledger.sparks}/${cfg.dailySparkLimit})` };
     }
     const text = cleanShortText(customText || `${getRoleName()}来续今日份小火花啦~`, 100);
-    if (!text || SENSITIVE_RE.test(text)) {
-      return { ok: false, reason: 'sensitive_content', error: '问候语为空或命中敏感词护栏，已拦截' };
+    const sparkGuard = text ? evaluateReplyGuard(text, { shouldAudit: true, hasKnownTokenFragment }) : { allowed: false, reason: 'empty_reply' };
+    if (!text || !sparkGuard.allowed || SENSITIVE_RE.test(text)) {
+      return { ok: false, reason: 'sensitive_content', error: `问候语为空或命中安全护栏（${sparkGuard.reason || 'sensitive_pattern'}），已拦截` };
     }
     const res = await cdp.sendDirectMessage(target, text);
     if (res?.state) runtime.lastState = res.state;
@@ -755,8 +758,9 @@ export function createDouyinWatchManager({
     }
     const cleanComment = cleanShortText(text, 120);
     if (!cleanComment) return { ok: false, reason: 'empty_comment', error: '评论内容不能为空' };
-    if (SENSITIVE_RE.test(cleanComment)) {
-      return { ok: false, reason: 'sensitive_content', error: '评论内容命中敏感词安全护栏，已拦截' };
+    const commentGuard = evaluateReplyGuard(cleanComment, { shouldAudit: true, hasKnownTokenFragment });
+    if (!commentGuard.allowed || SENSITIVE_RE.test(cleanComment)) {
+      return { ok: false, reason: 'sensitive_content', error: `评论内容命中安全护栏（${commentGuard.reason || 'sensitive_pattern'}），已拦截` };
     }
     if (ledger.comments >= cfg.dailyCommentLimit) {
       return { ok: false, reason: 'daily_limit', error: `今日公开评论已达上限 (${ledger.comments}/${cfg.dailyCommentLimit})` };
@@ -850,8 +854,9 @@ export function createDouyinWatchManager({
       return { ok: false, reason: 'daily_limit', error: `今日私信自动回复已达上限 (${ledger.replies}/${cfg.dailyReplyLimit})` };
     }
     const cleanText = cleanShortText(text, 180);
-    if (!cleanText || SENSITIVE_RE.test(cleanText)) {
-      return { ok: false, reason: 'sensitive_content', error: '回复内容为空或命中敏感词护栏，已拦截' };
+    const replyGuard = cleanText ? evaluateReplyGuard(cleanText, { shouldAudit: true, hasKnownTokenFragment }) : { allowed: false, reason: 'empty_reply' };
+    if (!cleanText || !replyGuard.allowed || SENSITIVE_RE.test(cleanText)) {
+      return { ok: false, reason: 'sensitive_content', error: `回复内容为空或命中安全护栏（${replyGuard.reason || 'sensitive_pattern'}），已拦截` };
     }
     const res = await cdp.sendDirectMessage(target, cleanText);
     if (res?.state) runtime.lastState = res.state;

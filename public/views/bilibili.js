@@ -986,6 +986,57 @@ window.addEventListener('beforeunload', () => {
     try { localStorage.setItem(BG_PREFS_KEY, JSON.stringify(bgPrefs)); } catch (e) {}
   }
 
+  var SAFE_LOCALSTORAGE_BG_MAX_CHARS = 2400000;
+
+  function isMcpEmbeddedEnv() {
+    return Boolean(window.__CAT_MCP_APP__ || (window.__CAT_SIDECAR__ && window.__CAT_SIDECAR__.mcpApp));
+  }
+
+  function ensureBgLayerImg() {
+    var existing = document.getElementById('customBgImg');
+    if (existing) return existing;
+    var layer = document.getElementById('customBgLayer');
+    if (!layer || !document.createElement) return null;
+    var img = document.createElement('img');
+    img.id = 'customBgImg';
+    img.className = 'custom-bg-img';
+    img.alt = '';
+    img.decoding = 'async';
+    layer.insertBefore(img, layer.firstChild || null);
+    return img;
+  }
+
+  function dataUrlToBlobSafe(dataUrl) {
+    if (typeof dataUrl !== 'string' || dataUrl.indexOf('data:image/') !== 0 || typeof Blob === 'undefined' || typeof atob !== 'function') {
+      return null;
+    }
+    var commaIdx = dataUrl.indexOf(',');
+    if (commaIdx < 0) return null;
+    try {
+      var meta = dataUrl.slice(5, commaIdx);
+      var mime = meta.split(';')[0] || 'image/png';
+      var b64 = dataUrl.slice(commaIdx + 1).replace(/\s+/g, '');
+      var binStr = atob(b64);
+      var bytes = new Uint8Array(binStr.length);
+      for (var i = 0; i < binStr.length; i += 1) bytes[i] = binStr.charCodeAt(i);
+      return new Blob([bytes], { type: mime });
+    } catch (e) {
+      return null;
+    }
+  }
+
+  function inferImageMimeFromFile(file) {
+    var mime = file && file.type ? String(file.type).toLowerCase().trim() : '';
+    if (mime === 'image/jpg') mime = 'image/jpeg';
+    if (ALLOWED_BG_MIMES.indexOf(mime) !== -1) return mime;
+    var name = file && file.name ? String(file.name).toLowerCase().trim() : '';
+    if (/\.png$/i.test(name)) return 'image/png';
+    if (/\.(?:jpe?g)$/i.test(name)) return 'image/jpeg';
+    if (/\.webp$/i.test(name)) return 'image/webp';
+    if (/\.gif$/i.test(name)) return 'image/gif';
+    return mime;
+  }
+
   function applyBgPrefsToDom() {
     root.style.setProperty('--custom-bg-blur', bgPrefs.blur + 'px');
     root.style.setProperty('--custom-bg-scrim-alpha', String(bgPrefs.scrim / 100));
@@ -993,6 +1044,7 @@ window.addEventListener('beforeunload', () => {
     root.style.setProperty('--frosted-panel-blur', bgPrefs.frostedBlur + 'px');
     root.style.setProperty('--simple-card-alpha', String(bgPrefs.simpleCardOpacity / 100));
     root.style.setProperty('--custom-bg-fit', bgPrefs.fit);
+    root.dataset.customBgFit = bgPrefs.fit;
     if (bgBlurRange) bgBlurRange.value = String(bgPrefs.blur);
     if (bgBlurVal) bgBlurVal.textContent = bgPrefs.blur + ' px';
     if (bgScrimRange) bgScrimRange.value = String(bgPrefs.scrim);
@@ -1013,22 +1065,55 @@ window.addEventListener('beforeunload', () => {
     }
   }
 
-  function applyCustomBgUrl(url, labelText) {
-    if (currentObjectUrl && currentObjectUrl !== url && currentObjectUrl.indexOf('blob:') === 0) {
+  function applyCustomBgUrl(sourceOrUrl, labelText, fallbackDataUrl) {
+    var renderUrl = '';
+    var fallbackUrl = typeof fallbackDataUrl === 'string' ? fallbackDataUrl : '';
+    if (sourceOrUrl) {
+      if (typeof Blob !== 'undefined' && sourceOrUrl instanceof Blob) {
+        if (!isMcpEmbeddedEnv() && typeof URL !== 'undefined' && typeof URL.createObjectURL === 'function') {
+          try { renderUrl = URL.createObjectURL(sourceOrUrl); } catch (e) { renderUrl = ''; }
+        }
+        if (!renderUrl && fallbackUrl) renderUrl = fallbackUrl;
+      } else if (typeof sourceOrUrl === 'string') {
+        fallbackUrl = fallbackUrl || sourceOrUrl;
+        if (!isMcpEmbeddedEnv() && sourceOrUrl.indexOf('data:image/') === 0 && typeof URL !== 'undefined' && typeof URL.createObjectURL === 'function') {
+          var convertedBlob = dataUrlToBlobSafe(sourceOrUrl);
+          if (convertedBlob) {
+            try { renderUrl = URL.createObjectURL(convertedBlob); } catch (e) { renderUrl = ''; }
+          }
+        }
+        if (!renderUrl) renderUrl = sourceOrUrl;
+      }
+    }
+    if (currentObjectUrl && currentObjectUrl !== renderUrl && currentObjectUrl.indexOf('blob:') === 0) {
       try { URL.revokeObjectURL(currentObjectUrl); } catch (e) {}
     }
-    currentObjectUrl = url || null;
-    hasCustomBg = Boolean(url);
+    currentObjectUrl = renderUrl || null;
+    hasCustomBg = Boolean(renderUrl);
+    root.style.removeProperty('--custom-bg-image');
+    var bgImg = ensureBgLayerImg();
     if (hasCustomBg) {
-      root.style.setProperty('--custom-bg-image', 'url("' + String(url).replace(/"/g, '\\"') + '")');
+      if (bgImg) {
+        bgImg.onerror = function () {
+          if (fallbackUrl && bgImg.src !== fallbackUrl) {
+            bgImg.onerror = null;
+            bgImg.src = fallbackUrl;
+            if (bgPreviewImg) bgPreviewImg.src = fallbackUrl;
+          }
+        };
+        bgImg.src = renderUrl;
+      }
       root.dataset.hasCustomBg = '1';
-      if (bgPreviewImg) bgPreviewImg.src = url;
+      if (bgPreviewImg) bgPreviewImg.src = renderUrl;
       if (bgPreviewWrap) bgPreviewWrap.hidden = false;
       if (bgEmptyWrap) bgEmptyWrap.hidden = true;
       if (bgMetaTag) bgMetaTag.textContent = labelText || bgPrefs.fileName || '已启用';
       if (bgResetBtn) bgResetBtn.disabled = false;
     } else {
-      root.style.removeProperty('--custom-bg-image');
+      if (bgImg) {
+        bgImg.onerror = null;
+        bgImg.removeAttribute('src');
+      }
       delete root.dataset.hasCustomBg;
       if (bgPreviewImg) bgPreviewImg.removeAttribute('src');
       if (bgPreviewWrap) bgPreviewWrap.hidden = true;
@@ -1056,7 +1141,14 @@ window.addEventListener('beforeunload', () => {
     });
   }
 
-  function persistBgData(blobOrDataUrl) {
+  function readLocalFallbackBg() {
+    try { return localStorage.getItem(BG_FALLBACK_KEY) || null; } catch (e) { return null; }
+  }
+
+  function persistBgData(blobOrDataUrl, fallbackDataUrl) {
+    var fallbackStr = typeof blobOrDataUrl === 'string'
+      ? blobOrDataUrl
+      : (typeof fallbackDataUrl === 'string' ? fallbackDataUrl : '');
     return openBgDb().then(function (db) {
       return new Promise(function (resolve, reject) {
         try {
@@ -1064,14 +1156,15 @@ window.addEventListener('beforeunload', () => {
           tx.objectStore(BG_STORE_NAME).put(blobOrDataUrl, BG_RECORD_KEY);
           tx.oncomplete = function () { try { db.close(); } catch (e) {} resolve(true); };
           tx.onerror = function () { try { db.close(); } catch (e) {} reject(tx.error || new Error('idb-put-error')); };
+          tx.onabort = function () { try { db.close(); } catch (e) {} reject(tx.error || new Error('idb-put-abort')); };
         } catch (txErr) {
           try { db.close(); } catch (e) {}
           reject(txErr);
         }
       });
     }).catch(function () {
-      if (typeof blobOrDataUrl === 'string' && blobOrDataUrl.length < 3500000) {
-        try { localStorage.setItem(BG_FALLBACK_KEY, blobOrDataUrl); } catch (e) {}
+      if (fallbackStr && fallbackStr.length < SAFE_LOCALSTORAGE_BG_MAX_CHARS) {
+        try { localStorage.setItem(BG_FALLBACK_KEY, fallbackStr); } catch (e) {}
       }
     });
   }
@@ -1085,6 +1178,7 @@ window.addEventListener('beforeunload', () => {
           tx.objectStore(BG_STORE_NAME).delete(BG_RECORD_KEY);
           tx.oncomplete = function () { try { db.close(); } catch (e) {} resolve(); };
           tx.onerror = function () { try { db.close(); } catch (e) {} resolve(); };
+          tx.onabort = function () { try { db.close(); } catch (e) {} resolve(); };
         } catch (txErr) {
           try { db.close(); } catch (e) {}
           resolve();
@@ -1099,15 +1193,19 @@ window.addEventListener('beforeunload', () => {
         try {
           var tx = db.transaction(BG_STORE_NAME, 'readonly');
           var req = tx.objectStore(BG_STORE_NAME).get(BG_RECORD_KEY);
-          req.onsuccess = function () { try { db.close(); } catch (e) {} resolve(req.result || null); };
-          req.onerror = function () { try { db.close(); } catch (e) {} resolve(null); };
+          req.onsuccess = function () {
+            try { db.close(); } catch (e) {}
+            resolve(req.result || readLocalFallbackBg());
+          };
+          req.onerror = function () { try { db.close(); } catch (e) {} resolve(readLocalFallbackBg()); };
+          tx.onabort = function () { try { db.close(); } catch (e) {} resolve(readLocalFallbackBg()); };
         } catch (txErr) {
           try { db.close(); } catch (e) {}
-          resolve(null);
+          resolve(readLocalFallbackBg());
         }
       });
     }).catch(function () {
-      try { return localStorage.getItem(BG_FALLBACK_KEY) || null; } catch (e) { return null; }
+      return readLocalFallbackBg();
     });
   }
 
@@ -1141,7 +1239,7 @@ window.addEventListener('beforeunload', () => {
 
   function normalizeImageFile(file) {
     return new Promise(function (resolve, reject) {
-      var mime = file && file.type ? String(file.type).toLowerCase() : '';
+      var mime = inferImageMimeFromFile(file);
       if (!file || ALLOWED_BG_MIMES.indexOf(mime) === -1) {
         return reject(new Error('仅支持 PNG / JPG / WebP / GIF 格式的背景图片'));
       }
@@ -1151,6 +1249,7 @@ window.addEventListener('beforeunload', () => {
       if (file.size > 20 * 1024 * 1024) {
         return reject(new Error('图片体积超过 20MB，请压缩后再上传'));
       }
+      var rawBlob = (typeof Blob !== 'undefined' && file instanceof Blob) ? file : null;
       var reader = new FileReader();
       reader.onerror = function () { reject(new Error('读取图片文件失败')); };
       reader.onload = function () {
@@ -1160,10 +1259,10 @@ window.addEventListener('beforeunload', () => {
           if (rawBytes > MAX_CUSTOM_BG_BYTES) {
             return reject(new Error('GIF 动态背景图片不能超过 8MB，请压缩后再上传'));
           }
-          return resolve({ stored: dataUrl, url: dataUrl });
+          return resolve({ stored: rawBlob || dataUrl, dataUrl: dataUrl, source: rawBlob || dataUrl });
         }
         if (file.size <= 1.8 * 1024 * 1024 && rawBytes <= MAX_CUSTOM_BG_BYTES) {
-          return resolve({ stored: dataUrl, url: dataUrl });
+          return resolve({ stored: rawBlob || dataUrl, dataUrl: dataUrl, source: rawBlob || dataUrl });
         }
         var img = new Image();
         img.onload = function () {
@@ -1171,7 +1270,7 @@ window.addEventListener('beforeunload', () => {
           var w = img.naturalWidth || img.width;
           var h = img.naturalHeight || img.height;
           if (!w || !h || (w <= maxEdge && h <= maxEdge && rawBytes <= MAX_CUSTOM_BG_BYTES)) {
-            return resolve({ stored: dataUrl, url: dataUrl });
+            return resolve({ stored: rawBlob || dataUrl, dataUrl: dataUrl, source: rawBlob || dataUrl });
           }
           var scale = Math.min(1, maxEdge / Math.max(w, h));
           var tw = Math.max(1, Math.round(w * scale));
@@ -1182,29 +1281,48 @@ window.addEventListener('beforeunload', () => {
             canvas.height = th;
             var ctx = canvas.getContext('2d');
             ctx.drawImage(img, 0, 0, tw, th);
+            var finalizeCompressed = function (compressedDataUrl, compressedBlob) {
+              var outBlob = compressedBlob || dataUrlToBlobSafe(compressedDataUrl);
+              resolve({
+                stored: outBlob || compressedDataUrl,
+                dataUrl: compressedDataUrl,
+                source: outBlob || compressedDataUrl,
+              });
+            };
             var compressed = canvas.toDataURL('image/webp', 0.9);
+            var targetMime = 'image/webp';
+            var targetQuality = 0.9;
             if (!compressed || compressed.indexOf('data:image/') !== 0) {
               compressed = canvas.toDataURL('image/jpeg', 0.9);
+              targetMime = 'image/jpeg';
             }
             if (estimateDataUrlBytes(compressed) > MAX_CUSTOM_BG_BYTES) {
               compressed = canvas.toDataURL('image/jpeg', 0.78);
+              targetMime = 'image/jpeg';
+              targetQuality = 0.78;
             }
             if (estimateDataUrlBytes(compressed) > MAX_CUSTOM_BG_BYTES) {
               return reject(new Error('自定义背景图片压缩后仍超过 8MB，请更换或裁剪后再上传'));
             }
-            resolve({ stored: compressed, url: compressed });
+            if (typeof canvas.toBlob === 'function') {
+              canvas.toBlob(function (b) {
+                finalizeCompressed(compressed, b && b.size <= MAX_CUSTOM_BG_BYTES ? b : null);
+              }, targetMime, targetQuality);
+              return;
+            }
+            finalizeCompressed(compressed, null);
           } catch (err) {
             if (rawBytes > MAX_CUSTOM_BG_BYTES) {
               return reject(new Error('自定义背景图片不能超过 8MB，请压缩后再上传'));
             }
-            resolve({ stored: dataUrl, url: dataUrl });
+            resolve({ stored: rawBlob || dataUrl, dataUrl: dataUrl, source: rawBlob || dataUrl });
           }
         };
         img.onerror = function () {
           if (rawBytes > MAX_CUSTOM_BG_BYTES) {
             return reject(new Error('自定义背景图片不能超过 8MB，请压缩后再上传'));
           }
-          resolve({ stored: dataUrl, url: dataUrl });
+          resolve({ stored: rawBlob || dataUrl, dataUrl: dataUrl, source: rawBlob || dataUrl });
         };
         img.src = dataUrl;
       };
@@ -1219,11 +1337,11 @@ window.addEventListener('beforeunload', () => {
       var nextName = String(file.name || '自定义背景').slice(0, 120);
       bgPrefs.fileName = nextName;
       saveBgPrefs();
-      applyCustomBgUrl(res.url, bgPrefs.fileName);
-      var localSave = persistBgData(res.stored);
+      applyCustomBgUrl(res.source, bgPrefs.fileName, res.dataUrl);
+      var localSave = persistBgData(res.stored, res.dataUrl);
       var remoteSave = typeof api === 'function'
         ? api('/api/ui-prefs/bg', 'POST', {
-            dataUrl: res.stored,
+            dataUrl: res.dataUrl,
             fileName: nextName,
             prefs: collectUiPrefsPayload(),
           }).catch(function (err) {
@@ -1420,10 +1538,8 @@ window.addEventListener('beforeunload', () => {
   var localBgBootPromise = loadPersistedBgData();
   localBgBootPromise.then(function (stored) {
     if (!stored || uiBgEditGen !== initialBgGen || hasCustomBg) return;
-    if (typeof stored === 'string') {
+    if (typeof stored === 'string' || (typeof Blob !== 'undefined' && stored instanceof Blob)) {
       applyCustomBgUrl(stored, bgPrefs.fileName);
-    } else if (typeof Blob !== 'undefined' && stored instanceof Blob) {
-      applyCustomBgUrl(URL.createObjectURL(stored), bgPrefs.fileName);
     }
   });
 

@@ -279,6 +279,8 @@ function ensurePageBootLoaded(page) {
     if (typeof loadSlangConfig === 'function') void loadSlangConfig();
   } else if (page === 'access') {
     if (typeof loadSecurity === 'function') void loadSecurity();
+    if (typeof loadRemoteTaskPanel === 'function') void loadRemoteTaskPanel({ fillForm: true });
+    if (typeof loadJoinRequestsPanel === 'function') void loadJoinRequestsPanel({ fillForm: true });
   } else if (page === 'operations') {
     if (typeof refreshPresets === 'function') void refreshPresets();
     if (typeof refreshSimPrompt === 'function') void refreshSimPrompt();
@@ -352,6 +354,21 @@ function setConsolePage(page, { updateHash = true, focus = false, target = '' } 
   if (page === 'access') {
     if (typeof loadBotPermissions === 'function') void loadBotPermissions();
     if (typeof loadGenericChannelConfig === 'function') void loadGenericChannelConfig();
+    if (typeof loadRemoteTaskPanel === 'function') void loadRemoteTaskPanel({ fillForm: false });
+    if (typeof loadJoinRequestsPanel === 'function') void loadJoinRequestsPanel({ fillForm: false });
+    requestAnimationFrame(() => {
+      const nav = document.getElementById('accessJumpNav');
+      if (nav) {
+        if (target) {
+          nav.querySelectorAll('[data-jump-target]').forEach((b) => {
+            const on = b.dataset.jumpTarget === target;
+            b.classList.toggle('is-active', on);
+            b.setAttribute('aria-selected', String(on));
+          });
+        }
+        nav.__lgSeg?.sync({ immediate: true });
+      }
+    });
   }
   if (page === 'operations') {
     if (typeof refreshExtensionsPanel === 'function') void refreshExtensionsPanel();
@@ -551,7 +568,128 @@ function renderObservabilityCard(obs) {
   if (ffMod) {
     renderFfmpegCapabilityStatus({ available: Boolean(ffMod.ok), detail: ffMod.detail || '' });
   }
+  renderClientLsSpeedupPanel(obs.clientLsSpeedup || null, __ovLastSocialV2Config);
 }
+
+function renderClientLsSpeedupPanel(cls, socialV2Cfg) {
+  const badgeEl = document.getElementById('ovClsBadge');
+  if (!badgeEl) return;
+  const setChip = (id, val) => {
+    const el = document.getElementById(id);
+    if (el) el.textContent = val;
+  };
+  if (cls && typeof cls === 'object') {
+    const stages = cls.stages || {};
+    const fmtMs = (ms) => (Number(ms) > 0 ? formatObsMs(Number(ms)) : '—');
+    setChip('ovClsRpcMs', fmtMs(stages.rpcDispatchP50Ms));
+    setChip('ovClsFirstDeltaMs', fmtMs(stages.firstDeltaP50Ms));
+    setChip('ovClsFirstBubbleMs', fmtMs(stages.firstBubbleP50Ms));
+    setChip('ovClsTotalMs', fmtMs(stages.totalTurnP50Ms));
+    const savedMs = Number(cls.savedLeadMs) || 0;
+    setChip('ovClsSavedMs', savedMs > 0 ? `-${formatObsMs(savedMs)}` : '—');
+    const streamTurns = Number(cls.streamedFirstBubbleTurns) || 0;
+    const splitTurns = Number(cls.sentenceSplitStreamTurns) || 0;
+    setChip(
+      'ovClsStreamRate',
+      cls.streamHitRatePct != null
+        ? `${cls.streamHitRatePct}% (${streamTurns}轮 / 标点${splitTurns})`
+        : '—',
+    );
+    if (Number(stages.firstBubbleP50Ms) > 0) {
+      const savedTxt = savedMs > 0 ? ` · 提前 ${formatObsMs(savedMs)}` : '';
+      badgeEl.textContent = `首泡 P50 ${formatObsMs(stages.firstBubbleP50Ms)}${savedTxt}`;
+    } else if (Number(stages.totalTurnP50Ms) > 0) {
+      badgeEl.textContent = `整轮 P50 ${formatObsMs(stages.totalTurnP50Ms)}`;
+    } else {
+      badgeEl.textContent = '极速链路已就绪';
+    }
+  }
+  const fp = socialV2Cfg && typeof socialV2Cfg === 'object' && socialV2Cfg.fastPath
+    ? socialV2Cfg.fastPath
+    : null;
+  if (fp) {
+    document.querySelectorAll('input[data-cls-fp]').forEach((chk) => {
+      const key = chk.getAttribute('data-cls-fp');
+      if (key && !chk.disabled) {
+        chk.checked = fp[key] !== false;
+      }
+    });
+  }
+}
+
+let __ovClsEventsBound = false;
+function ensureClientLsSpeedupEventsBound() {
+  if (__ovClsEventsBound) return;
+  __ovClsEventsBound = true;
+  document.addEventListener('change', async (ev) => {
+    const chk = ev.target?.closest?.('input[data-cls-fp]');
+    if (!chk) return;
+    const key = chk.getAttribute('data-cls-fp');
+    if (!key) return;
+    const nextVal = Boolean(chk.checked);
+    chk.disabled = true;
+    try {
+      const res = await api('/api/socialV2/config', {
+        method: 'POST',
+        body: JSON.stringify({ fastPath: { [key]: nextVal } }),
+      });
+      if (res?.config) {
+        __ovLastSocialV2Config = res.config;
+        renderClientLsSpeedupPanel(lastKnownStatus?.observability?.clientLsSpeedup || null, __ovLastSocialV2Config);
+      }
+      showConsoleToast(`已${nextVal ? '开启' : '关闭'}免 CLI 提速项：${key}`);
+    } catch (err) {
+      chk.checked = !nextVal;
+      showConsoleToast(`保存失败：${err?.message || err}`);
+    } finally {
+      chk.disabled = false;
+    }
+  });
+  const runClsBench = async (refreshMcp) => {
+    const resEl = document.getElementById('ovClsBenchResult');
+    const pingBtn = document.getElementById('btnOvClsPing');
+    const mcpBtn = document.getElementById('btnOvClsRefreshMcp');
+    if (pingBtn) pingBtn.disabled = true;
+    if (mcpBtn) mcpBtn.disabled = true;
+    if (resEl) {
+      resEl.hidden = false;
+      resEl.textContent = refreshMcp ? '正在通知 Antigravity LS 热刷极速精简 MCP 并探测延迟…' : '正在探测本机 Antigravity LS RPC 延迟与 MCP 工具挂载数…';
+    }
+    try {
+      const out = await api('/api/system/client-ls-speedup/bench', {
+        method: 'POST',
+        body: JSON.stringify({ refreshMcp }),
+      });
+      const p = out?.probe || {};
+      if (out?.metrics) renderClientLsSpeedupPanel(out.metrics, __ovLastSocialV2Config);
+      if (!p.connected) {
+        if (resEl) resEl.textContent = '⚠️ 未探测到运行中的 Antigravity 客户端 LS 进程（请确认客户端已打开）。';
+        return;
+      }
+      const slimHint = p.slimActive ? ' [client_ls_slim 极速瘦身生效]' : (p.mcpToolCount > 75 ? ' [当前仍为旧全量工具，可点右侧热刷]' : '');
+      const refHint = refreshMcp ? ` · 总耗时 ${p.durationMs ?? 0}ms` : '';
+      if (resEl) {
+        resEl.textContent = `✅ LS RPC RTT ${p.rpcPingMs ?? '—'}ms · MCP ${p.mcpReady ? 'READY' : (p.mcpStatus || '未就绪')} · OneBot 工具数 ${p.mcpToolCount ?? 0}${slimHint}${refHint}`;
+      }
+      if (refreshMcp) showConsoleToast(p.refreshed ? '已触发 Antigravity 热刷极速 MCP' : 'LS 已响应，但热刷未确认');
+    } catch (err) {
+      if (resEl) resEl.textContent = `❌ 测速失败：${err?.message || err}`;
+    } finally {
+      if (pingBtn) pingBtn.disabled = false;
+      if (mcpBtn) mcpBtn.disabled = false;
+    }
+  };
+  document.addEventListener('click', (ev) => {
+    if (ev.target?.closest?.('#btnOvClsPing')) {
+      ev.preventDefault();
+      runClsBench(false);
+    } else if (ev.target?.closest?.('#btnOvClsRefreshMcp')) {
+      ev.preventDefault();
+      runClsBench(true);
+    }
+  });
+}
+ensureClientLsSpeedupEventsBound();
 
 function renderFfmpegCapabilityStatus(ff) {
   if (!ff || typeof ff !== 'object') return;
@@ -840,6 +978,7 @@ async function refreshOverviewExtras(status, { force = false } = {}) {
         slang: __ovLastSocialV2Slang,
         wakeHourly: __ovLastWakeHourly,
       });
+      renderClientLsSpeedupPanel(lastKnownStatus?.observability?.clientLsSpeedup || null, __ovLastSocialV2Config);
     }
     if (dySettled.status === 'fulfilled' && dySettled.value?.ok) {
       __ovLastDouyinStatus = dySettled.value;
@@ -1393,15 +1532,19 @@ async function refreshOverviewCostMetric({ force = false } = {}) {
 
 function updateOverview(status, modeLabel) {
   lastKnownStatus = status;
-  const runtimeVer = String(status?.version || status?.pluginVersion?.version || '').trim();
-  if (runtimeVer) {
+  const pv = status?.pluginVersion && typeof status.pluginVersion === 'object' ? status.pluginVersion : null;
+  const dispVer = String(pv?.displayVersion || status?.version || pv?.version || '').trim();
+  if (dispVer) {
+    const isBetaLoc = pv?.channel === 'beta' || /-(?:beta|alpha|rc|preview)\b/i.test(String(pv?.version || dispVer));
+    const verTxt = isBetaLoc && !dispVer.toLowerCase().includes('beta') ? `v${dispVer}·β` : `v${dispVer}`;
     const brandBadge = document.getElementById('brandVerBadge');
-    if (brandBadge) brandBadge.textContent = `v${runtimeVer}`;
+    if (brandBadge) brandBadge.textContent = verTxt;
     const footerBadge = document.getElementById('footerVerBadge');
-    if (footerBadge) footerBadge.textContent = `v${runtimeVer}`;
+    if (footerBadge) footerBadge.textContent = verTxt;
     const updLabel = document.getElementById('updateBtnLabel');
-    if (updLabel && /^⬆\s*v[0-9.]+$/i.test(updLabel.textContent.trim())) {
-      updLabel.textContent = `⬆ v${runtimeVer}`;
+    const openUpdBtn = document.getElementById('openUpdaterBtn');
+    if (updLabel && !openUpdBtn?.classList.contains('has-update')) {
+      updLabel.textContent = `⬆ ${verTxt}`;
     }
   }
   if (status.backend) currentBackend = String(status.backend);
@@ -1620,6 +1763,15 @@ document.querySelectorAll('section[data-page]').forEach(section => {
     if (label) featureIndex.push({ page, label: label.trim(), target: el });
   });
 });
+const openUpdaterSearchBtn = document.getElementById('openUpdaterBtn');
+if (openUpdaterSearchBtn) {
+  featureIndex.push({
+    page: 'operations',
+    label: '插件版本与在线升级控制（含 Beta 尝鲜版独立开关）',
+    target: openUpdaterSearchBtn,
+    openUpdaterModal: true,
+  });
+}
 function closeConsoleSearch() { searchResults.hidden = true; searchInput.setAttribute('aria-expanded','false'); }
 searchInput.addEventListener('input', () => {
   const query = searchInput.value.trim().toLowerCase();
@@ -1630,9 +1782,14 @@ searchInput.addEventListener('input', () => {
   matches.forEach(entry => {
     const button = document.createElement('button');
     const title = document.createElement('span'); title.textContent = entry.label;
-    const caption = document.createElement('small'); caption.textContent = consolePages[entry.page]?.[0] || entry.page;
+    const caption = document.createElement('small'); caption.textContent = entry.openUpdaterModal ? '升级控制面板' : (consolePages[entry.page]?.[0] || entry.page);
     button.append(title,caption);
     button.addEventListener('click', () => {
+      if (entry.openUpdaterModal) {
+        closeConsoleSearch();
+        openUpdaterSearchBtn.click();
+        return;
+      }
       setConsolePage(entry.page);
       let ancestor = entry.target.closest('details');
       while (ancestor) { ancestor.open = true; ancestor = ancestor.parentElement.closest('details'); }
