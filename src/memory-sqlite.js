@@ -5549,6 +5549,7 @@ export function createSqliteMemoryEngine({
     const nodeMap = new Map();
     const edges = [];
     const edgeSet = new Set();
+    const relationEdgeByPair = new Map();
 
     const addNode = (node) => {
       if (!node?.id || nodeMap.has(node.id) || nodes.length >= maxTotalNodes) return false;
@@ -5559,9 +5560,25 @@ export function createSqliteMemoryEngine({
     const addEdge = (source, target, kind, label = '', weight = 1) => {
       if (!source || !target || source === target) return;
       if (!nodeMap.has(source) || !nodeMap.has(target)) return;
-      const pairKey = kind === 'relation'
-        ? `${kind}:${source}->${target}:${label}`
-        : `${kind}:${[source, target].sort().join('<->')}:${label}`;
+      if (kind === 'relation') {
+        const relPairKey = [source, target].sort().join('<->');
+        const cleanLabel = String(label || '').trim().slice(0, 32);
+        const existing = relationEdgeByPair.get(relPairKey);
+        if (existing) {
+          const parts = existing.label ? existing.label.split(' / ').filter(Boolean) : [];
+          if (cleanLabel && !parts.includes(cleanLabel) && parts.length < 2) {
+            existing.label = [...parts, cleanLabel].join(' / ').slice(0, 32);
+          }
+          existing.bidirectional = true;
+          existing.weight = Math.min(1.5, Math.round(((Number(existing.weight) || 1) + 0.25) * 100) / 100);
+          return;
+        }
+        const edge = { source, target, kind, label: cleanLabel, weight };
+        relationEdgeByPair.set(relPairKey, edge);
+        edges.push(edge);
+        return;
+      }
+      const pairKey = `${kind}:${[source, target].sort().join('<->')}:${label}`;
       if (edgeSet.has(pairKey)) return;
       edgeSet.add(pairKey);
       edges.push({ source, target, kind, label: String(label || '').slice(0, 32), weight });
@@ -5573,7 +5590,7 @@ export function createSqliteMemoryEngine({
     const groupIdsInView = [...new Set(groupProfList.map((p) => p.groupId).filter(Boolean))];
     if (cleanGid && !groupIdsInView.includes(cleanGid)) groupIdsInView.unshift(cleanGid);
 
-    for (const gid of groupIdsInView.slice(0, 6)) {
+    for (const gid of groupIdsInView.slice(0, 10)) {
       const gScope = privCompatScopes[0] || formatProfileScope(gid, '');
       const gm = getGroupMemory(gScope);
       addNode({
@@ -5596,6 +5613,7 @@ export function createSqliteMemoryEngine({
 
     for (const p of groupProfList) {
       if (nodes.length >= Math.floor(maxTotalNodes * 0.55)) break;
+      if (groupIdsInView.length > 0 && !nodeMap.has(`group:${p.groupId}`)) continue;
       const nid = `member:${p.groupId}:${p.userId}`;
       const ageHours = p.lastSeenAt > 0 ? Math.max(0, (nowMs - Number(p.lastSeenAt)) / 3_600_000) : 720;
       const recencyGlow = Math.max(0.28, Math.pow(0.5, ageHours / (14 * 24)));
@@ -5636,8 +5654,9 @@ export function createSqliteMemoryEngine({
         for (const rawTag of (Array.isArray(p.tags) ? p.tags : [])) {
           const t = String(rawTag || '').trim().toLowerCase();
           if (!t) continue;
-          if (!tagToMembers.has(t)) tagToMembers.set(t, []);
-          tagToMembers.get(t).push({ nid, rawTag });
+          const tagKey = `${p.groupId || ''}\u0000${t}`;
+          if (!tagToMembers.has(tagKey)) tagToMembers.set(tagKey, []);
+          tagToMembers.get(tagKey).push({ nid, rawTag });
         }
       }
     }
@@ -5759,8 +5778,9 @@ export function createSqliteMemoryEngine({
           ...tokenizeMultilingual(f.content).filter((t) => t.length >= 2 && !STOP_TAGS.has(t)).slice(0, 6),
         ]);
         for (const t of terms) {
-          if (!keywordToFactNodes.has(t)) keywordToFactNodes.set(t, []);
-          keywordToFactNodes.get(t).push(fnid);
+          const kwKey = `${fGid || ''}\u0000${t}`;
+          if (!keywordToFactNodes.has(kwKey)) keywordToFactNodes.set(kwKey, { kw: t, fnids: [] });
+          keywordToFactNodes.get(kwKey).fnids.push(fnid);
         }
       }
     }
@@ -5805,7 +5825,7 @@ export function createSqliteMemoryEngine({
         }
       }
     }
-    for (const [kw, fnids] of keywordToFactNodes.entries()) {
+    for (const { kw, fnids } of keywordToFactNodes.values()) {
       if (weakEdgeCount >= 48) break;
       const uniq = [...new Set(fnids)];
       if (uniq.length < 2 || uniq.length > 3) continue;

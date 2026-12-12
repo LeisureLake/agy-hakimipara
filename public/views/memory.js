@@ -2887,6 +2887,41 @@ function resolveNodeHomeGroupId(nd) {
   return '';
 }
 
+function computeStarmapGroupOrbitRadius(memberCount) {
+  return Math.min(270, Math.max(115, Math.ceil((Math.max(1, Number(memberCount) || 1) * 40) / (Math.PI * 2))));
+}
+
+function fitMemStarmapToView(padding = 44) {
+  const w = memStarmapState.width || 720;
+  const h = memStarmapState.height || 500;
+  let minX = Infinity;
+  let minY = Infinity;
+  let maxX = -Infinity;
+  let maxY = -Infinity;
+  let count = 0;
+  for (const nd of memStarmapState.nodes) {
+    if (!isStarmapNodeVisible(nd)) continue;
+    const r = Number(nd.radius) || 6;
+    minX = Math.min(minX, nd.x - r - 18);
+    minY = Math.min(minY, nd.y - r - 18);
+    maxX = Math.max(maxX, nd.x + r + 18);
+    maxY = Math.max(maxY, nd.y + r + 22);
+    count += 1;
+  }
+  if (!count || !Number.isFinite(minX)) {
+    memStarmapState.panX = 0;
+    memStarmapState.panY = 0;
+    memStarmapState.scale = 1;
+    return;
+  }
+  const boxW = Math.max(120, maxX - minX);
+  const boxH = Math.max(120, maxY - minY);
+  const fitScale = Math.min(1.12, Math.max(0.36, Math.min((w - padding * 2) / boxW, (h - padding * 2) / boxH)));
+  memStarmapState.scale = fitScale;
+  memStarmapState.panX = w * 0.5 - ((minX + maxX) * 0.5) * fitScale;
+  memStarmapState.panY = h * 0.5 - ((minY + maxY) * 0.5) * fitScale;
+}
+
 function stepMemStarmapPhysics(alpha = 0.25) {
   const nodes = memStarmapState.nodes;
   const edges = memStarmapState.edges;
@@ -2895,23 +2930,70 @@ function stepMemStarmapPhysics(alpha = 0.25) {
   const cx = memStarmapState.width * 0.5;
   const cy = memStarmapState.height * 0.5;
 
+  const relDeg = new Map();
+  for (const e of edges) {
+    if (e.kind !== 'relation' || !isStarmapEdgeVisible(e)) continue;
+    relDeg.set(e.source, (relDeg.get(e.source) || 0) + 1);
+    relDeg.set(e.target, (relDeg.get(e.target) || 0) + 1);
+  }
+
+  // 1. 分层径向与锚点约束（防止关系线或外围毛球把成员拉向中心塌缩）
   for (let i = 0; i < nLen; i += 1) {
     const a = nodes[i];
-    if (a === memStarmapState.dragNode) continue;
+    if (a === memStarmapState.dragNode || !isStarmapNodeVisible(a)) continue;
     if (a.type === 'group') {
       const ax = Number.isFinite(a.anchorX) ? a.anchorX : cx;
       const ay = Number.isFinite(a.anchorY) ? a.anchorY : cy;
-      a.vx += (ax - a.x) * 0.048 * alpha;
-      a.vy += (ay - a.y) * 0.048 * alpha;
+      a.vx += (ax - a.x) * 0.08 * alpha;
+      a.vy += (ay - a.y) * 0.08 * alpha;
+    } else if (a.type === 'member') {
+      const homeHub = a.homeHubId ? memStarmapState.nodeById.get(a.homeHubId) : null;
+      const hx = homeHub ? homeHub.x : (Number.isFinite(a.anchorX) ? a.anchorX : cx);
+      const hy = homeHub ? homeHub.y : (Number.isFinite(a.anchorY) ? a.anchorY : cy);
+      const targetR = homeHub?.orbitRadius || 115;
+      let dx = a.x - hx;
+      let dy = a.y - hy;
+      let r = Math.hypot(dx, dy);
+      if (r < 0.5) {
+        const ang = i * 2.39996;
+        dx = Math.cos(ang);
+        dy = Math.sin(ang);
+        r = 1;
+      }
+      const minR = Math.max(66, targetR * 0.68);
+      const maxR = targetR * 1.32;
+      if (r < minR) {
+        const push = (minR - r) * 0.16 * alpha;
+        a.vx += (dx / r) * push;
+        a.vy += (dy / r) * push;
+      } else if (r > maxR) {
+        const pull = (r - maxR) * 0.05 * alpha;
+        a.vx -= (dx / r) * pull;
+        a.vy -= (dy / r) * pull;
+      }
     } else {
       const homeHub = a.homeHubId ? memStarmapState.nodeById.get(a.homeHubId) : null;
-      const tx = homeHub ? homeHub.x : (Number.isFinite(a.anchorX) ? a.anchorX : cx);
-      const ty = homeHub ? homeHub.y : (Number.isFinite(a.anchorY) ? a.anchorY : cy);
-      a.vx += (tx - a.x) * 0.01 * alpha;
-      a.vy += (ty - a.y) * 0.01 * alpha;
+      if (homeHub) {
+        let dx = a.x - homeHub.x;
+        let dy = a.y - homeHub.y;
+        let r = Math.hypot(dx, dy);
+        if (r < 0.5) {
+          const ang = i * 2.39996;
+          dx = Math.cos(ang);
+          dy = Math.sin(ang);
+          r = 1;
+        }
+        const minFactR = (homeHub.orbitRadius || 115) + 42;
+        if (r < minFactR) {
+          const push = (minFactR - r) * 0.06 * alpha;
+          a.vx += (dx / r) * push;
+          a.vy += (dy / r) * push;
+        }
+      }
     }
   }
 
+  // 2. 分类型非对称斥力（外围毛球不得把内圈成员压回中心）
   for (let i = 0; i < nLen; i += 1) {
     const a = nodes[i];
     if (!isStarmapNodeVisible(a)) continue;
@@ -2926,18 +3008,38 @@ function stepMemStarmapPhysics(alpha = 0.25) {
         dy = (j % 2 === 0 ? 1 : -1) * 0.8;
         distSq = 1.28;
       }
-      if (distSq > 110000) continue;
+      if (distSq > 160000) continue;
       const dist = Math.sqrt(distSq);
       const bothGroups = a.type === 'group' && b.type === 'group';
       const eitherGroup = a.type === 'group' || b.type === 'group';
-      const rep = (bothGroups ? 2600 : (eitherGroup ? 1450 : 720)) * alpha / distSq;
+      const bothMembers = a.type === 'member' && b.type === 'member';
+      const memberAndShell = (a.type === 'member' && (b.type === 'fact' || b.type === 'wiki'))
+        || (b.type === 'member' && (a.type === 'fact' || a.type === 'wiki'));
+      let baseRep = 560;
+      let wA = 1;
+      let wB = 1;
+      if (bothGroups) {
+        baseRep = 4200;
+      } else if (eitherGroup) {
+        baseRep = 1800;
+        wA = a.type === 'group' ? 0.1 : 1;
+        wB = b.type === 'group' ? 0.1 : 1;
+      } else if (bothMembers) {
+        baseRep = 1450;
+      } else if (memberAndShell) {
+        baseRep = 800;
+        wA = a.type === 'member' ? 0.18 : 1;
+        wB = b.type === 'member' ? 0.18 : 1;
+      }
+      const rep = baseRep * alpha / distSq;
       const fx = (dx / dist) * rep;
       const fy = (dy / dist) * rep;
-      if (a !== memStarmapState.dragNode) { a.vx -= fx; a.vy -= fy; }
-      if (b !== memStarmapState.dragNode) { b.vx += fx; b.vy += fy; }
+      if (a !== memStarmapState.dragNode) { a.vx -= fx * wA; a.vy -= fy * wA; }
+      if (b !== memStarmapState.dragNode) { b.vx += fx * wB; b.vy += fy * wB; }
     }
   }
 
+  // 3. 刚度解耦弹簧力（hub 强径向定轨；relation/shared_topic 弱切向聚拢 + 度数归一化）
   for (const e of edges) {
     if (!isStarmapEdgeVisible(e)) continue;
     const s = memStarmapState.nodeById.get(e.source);
@@ -2946,13 +3048,38 @@ function stepMemStarmapPhysics(alpha = 0.25) {
     const dx = t.x - s.x;
     const dy = t.y - s.y;
     const dist = Math.max(1, Math.hypot(dx, dy));
-    const ideal = e.kind === 'hub' ? 112 : (e.kind === 'ownership' ? 58 : (e.kind === 'relation' ? 94 : 138));
-    const k = (e.kind === 'shared_topic' ? 0.015 : 0.048) * alpha;
+    let ideal = 140;
+    let k = 0.0035 * alpha;
+    let wS = 1;
+    let wT = 1;
+    if (e.kind === 'hub') {
+      ideal = s.orbitRadius || t.orbitRadius || 115;
+      k = 0.085 * alpha;
+      wS = s.type === 'group' ? 0.08 : 1;
+      wT = t.type === 'group' ? 0.08 : 1;
+    } else if (e.kind === 'ownership') {
+      ideal = 56;
+      k = 0.045 * alpha;
+      wS = s.type === 'fact' ? 0.85 : 0.15;
+      wT = t.type === 'fact' ? 0.85 : 0.15;
+    } else if (e.kind === 'diary') {
+      ideal = (s.orbitRadius || t.orbitRadius || 115) + 74;
+      k = 0.035 * alpha;
+      wS = s.type === 'group' ? 0.1 : 0.9;
+      wT = t.type === 'group' ? 0.1 : 0.9;
+    } else if (e.kind === 'relation') {
+      const sHub = s.homeHubId ? memStarmapState.nodeById.get(s.homeHubId) : null;
+      const tHub = t.homeHubId ? memStarmapState.nodeById.get(t.homeHubId) : null;
+      const homeHubR = Math.max(sHub?.orbitRadius || 0, tHub?.orbitRadius || 0, 115);
+      ideal = Math.max(76, Math.min(132, homeHubR * 0.72));
+      const degNorm = Math.sqrt(Math.max(1, Math.min(relDeg.get(s.id) || 1, relDeg.get(t.id) || 1)));
+      k = (0.009 / degNorm) * alpha;
+    }
     const force = (dist - ideal) * k;
     const fx = (dx / dist) * force;
     const fy = (dy / dist) * force;
-    if (s !== memStarmapState.dragNode) { s.vx += fx; s.vy += fy; }
-    if (t !== memStarmapState.dragNode) { t.vx -= fx; t.vy -= fy; }
+    if (s !== memStarmapState.dragNode) { s.vx += fx * wS; s.vy += fy * wS; }
+    if (t !== memStarmapState.dragNode) { t.vx -= fx * wT; t.vy -= fy * wT; }
   }
 
   for (const nd of nodes) {
@@ -2965,6 +3092,64 @@ function stepMemStarmapPhysics(alpha = 0.25) {
     nd.vy *= 0.78;
     nd.x += Math.max(-14, Math.min(14, nd.vx));
     nd.y += Math.max(-14, Math.min(14, nd.vy));
+  }
+
+  // 4. 硬碰撞分离通道（2 次迭代，彻底杜绝头像之间或头像与猫窝中心重叠）
+  for (let pass = 0; pass < 2; pass += 1) {
+    for (let i = 0; i < nLen; i += 1) {
+      const a = nodes[i];
+      if (!isStarmapNodeVisible(a)) continue;
+      for (let j = i + 1; j < nLen; j += 1) {
+        const b = nodes[j];
+        if (!isStarmapNodeVisible(b)) continue;
+        const rA = Number(a.radius) || 6;
+        const rB = Number(b.radius) || 6;
+        let minDist = rA + rB + 10;
+        let wA = 0.5;
+        let wB = 0.5;
+        if (a.type === 'group' && b.type === 'group') {
+          minDist = (a.orbitRadius || 115) + (b.orbitRadius || 115) + 80;
+        } else if (a.type === 'group' || b.type === 'group') {
+          const grp = a.type === 'group' ? a : b;
+          const other = a.type === 'group' ? b : a;
+          minDist = other.type === 'member'
+            ? Math.max(rA + rB + 28, (grp.orbitRadius || 115) * 0.55)
+            : (rA + rB + 24);
+          wA = a.type === 'group' ? 0 : 1;
+          wB = b.type === 'group' ? 0 : 1;
+        } else if (a.type === 'member' && b.type === 'member') {
+          minDist = rA + rB + 16;
+        } else if ((a.type === 'member' && (b.type === 'fact' || b.type === 'wiki'))
+          || (b.type === 'member' && (a.type === 'fact' || a.type === 'wiki'))) {
+          minDist = rA + rB + 14;
+          wA = a.type === 'member' ? 0.15 : 0.85;
+          wB = b.type === 'member' ? 0.15 : 0.85;
+        }
+        if (a === memStarmapState.dragNode) {
+          wA = 0;
+          wB = 1;
+        } else if (b === memStarmapState.dragNode) {
+          wB = 0;
+          wA = 1;
+        }
+        let dx = b.x - a.x;
+        let dy = b.y - a.y;
+        let dist = Math.hypot(dx, dy);
+        if (dist < minDist) {
+          if (dist < 0.01) {
+            const ang = (i * 1.7 + j * 2.39996);
+            dx = Math.cos(ang);
+            dy = Math.sin(ang);
+            dist = 1;
+          }
+          const overlap = (minDist - dist) * 0.85;
+          const nx = dx / dist;
+          const ny = dy / dist;
+          if (wA > 0) { a.x -= nx * overlap * wA; a.y -= ny * overlap * wA; }
+          if (wB > 0) { b.x += nx * overlap * wB; b.y += ny * overlap * wB; }
+        }
+      }
+    }
   }
 }
 
@@ -3042,7 +3227,7 @@ function drawMemStarmapFrame() {
     ctx.strokeStyle = isDark ? 'rgba(251, 191, 36, 0.11)' : 'rgba(217, 119, 6, 0.14)';
     ctx.lineWidth = 1;
     ctx.beginPath();
-    ctx.arc(nd.x, nd.y, 108, 0, Math.PI * 2);
+    ctx.arc(nd.x, nd.y, nd.orbitRadius || 115, 0, Math.PI * 2);
     ctx.stroke();
     ctx.restore();
   }
@@ -3062,7 +3247,8 @@ function drawMemStarmapFrame() {
     }
   }
 
-  // 2. 羁绊与共鸣连线（玫瑰实线人物羁绊 / 紫罗兰虚线同好共鸣 / 柔灰归属细丝）
+  // 2. 羁绊与共鸣连线（先绘线，边标签推迟到独立标签层防遮挡）
+  const edgeLabelCandidates = [];
   for (const e of memStarmapState.edges) {
     if (!isStarmapEdgeVisible(e)) continue;
     const s = memStarmapState.nodeById.get(e.source);
@@ -3099,24 +3285,22 @@ function drawMemStarmapFrame() {
     ctx.moveTo(s.x, s.y);
     ctx.lineTo(t.x, t.y);
     ctx.stroke();
-
-    if (e.label && (isFocusEdge || (e.kind === 'relation' && memStarmapState.scale >= 1.1 && !isDimmed))) {
-      const mx = (s.x + t.x) * 0.5;
-      const my = (s.y + t.y) * 0.5;
-      ctx.font = '10.5px -apple-system, BlinkMacSystemFont, "PingFang SC", "Microsoft YaHei", sans-serif';
-      ctx.textAlign = 'center';
-      ctx.lineWidth = 2.6;
-      ctx.strokeStyle = isDark ? 'rgba(15, 12, 29, 0.86)' : 'rgba(255, 255, 255, 0.92)';
-      ctx.strokeText(e.label, mx, my - 4);
-      ctx.fillStyle = e.kind === 'shared_topic'
-        ? (isDark ? '#d8b4fe' : '#6d28d9')
-        : (isDark ? '#fbcfe8' : '#be185d');
-      ctx.fillText(e.label, mx, my - 4);
-    }
     ctx.restore();
+
+    if (e.label && (isFocusEdge || (e.kind === 'relation' && memStarmapState.scale >= 1.55 && !isDimmed))) {
+      edgeLabelCandidates.push({
+        label: e.label,
+        kind: e.kind,
+        mx: (s.x + t.x) * 0.5,
+        my: (s.y + t.y) * 0.5,
+        isFocusEdge,
+      });
+    }
   }
 
-  // 3. 节点渲染（🐾 猫窝中心 · QQ 圆形头像 + 好感六阶光环 · 🧶 记忆毛球 · 📔 猫猫手账）
+  // 3. 节点渲染（Z-Order：毛球/手账 -> 群友头像 -> 猫窝中心 -> 聚焦高亮，避免猫窝中心被头像压住）
+  const scale = memStarmapState.scale;
+  const nodeDrawList = [];
   for (const nd of memStarmapState.nodes) {
     if (!isStarmapNodeVisible(nd)) continue;
     const isHovered = nd.id === memStarmapState.hoveredId;
@@ -3125,7 +3309,15 @@ function drawMemStarmapFrame() {
     const isSearchHit = Boolean(qLow && nodeMatchesStarmapSearch(nd, qLow));
     const dimmed = (focusId && !isHovered && !isSelected && !isNeighbor)
       || (qLow && !matchedIds.has(nd.id));
+    const zPrio = (isHovered || isSelected || isSearchHit)
+      ? 3
+      : (nd.type === 'group' ? 2 : (nd.type === 'member' ? 1 : 0));
+    nodeDrawList.push({ nd, isHovered, isSelected, isSearchHit, dimmed, zPrio });
+  }
+  nodeDrawList.sort((a, b) => a.zPrio - b.zPrio);
 
+  for (const item of nodeDrawList) {
+    const { nd, isHovered, isSelected, isSearchHit, dimmed } = item;
     const baseColor = starmapNodeColor(nd, isDark);
     const alpha = dimmed ? 0.17 : Math.min(1, Math.max(0.42, Number(nd.brightness) || 0.85));
     const r = (Number(nd.radius) || 6) * (isHovered || isSelected ? 1.22 : 1);
@@ -3149,7 +3341,7 @@ function drawMemStarmapFrame() {
     }
 
     if (nd.type === 'member') {
-      const avatarImg = (r * memStarmapState.scale >= 6.2) ? ensureStarmapAvatarImage(nd.userId) : null;
+      const avatarImg = (r * scale >= 6.2) ? ensureStarmapAvatarImage(nd.userId) : null;
       if (avatarImg) {
         ctx.save();
         ctx.beginPath();
@@ -3236,9 +3428,35 @@ function drawMemStarmapFrame() {
       ctx.arc(nd.x, nd.y, r + (nd.isOwner ? 6 : 3.6), 0, Math.PI * 2);
       ctx.stroke();
     }
+    ctx.restore();
+  }
 
-    // 语义级缩放 LOD 标签防重叠
-    const scale = memStarmapState.scale;
+  // 4. 独立标签碰撞避让层（先画重要节点昵称，再画聚焦边/稀疏关系边标签，彻底消除文字互踩）
+  const placedLabelBoxes = [];
+  const tryReserveLabelBox = (cx, bottomY, textW, textH, force = false) => {
+    const padX = 4 / Math.max(0.4, scale);
+    const padY = 2.5 / Math.max(0.4, scale);
+    const box = {
+      x1: cx - textW * 0.5 - padX,
+      y1: bottomY - textH - padY,
+      x2: cx + textW * 0.5 + padX,
+      y2: bottomY + padY,
+    };
+    if (!force) {
+      for (const prev of placedLabelBoxes) {
+        if (box.x1 < prev.x2 && box.x2 > prev.x1 && box.y1 < prev.y2 && box.y2 > prev.y1) {
+          return false;
+        }
+      }
+    }
+    placedLabelBoxes.push(box);
+    return true;
+  };
+
+  const nodeLabelCandidates = [];
+  for (const item of nodeDrawList) {
+    const { nd, isHovered, isSelected, isSearchHit, dimmed } = item;
+    if (!nd.label) continue;
     const isCoreMember = nd.type === 'member' && (nd.isOwner || (Number(nd.affinity) || 0) >= 35 || (Number(nd.msgCount) || 0) >= 12);
     const showLabel = nd.type === 'group'
       || isHovered
@@ -3246,21 +3464,69 @@ function drawMemStarmapFrame() {
       || isSearchHit
       || isCoreMember
       || (nd.type === 'member' && scale >= 0.84)
-      || ((nd.type === 'fact' || nd.type === 'wiki') && scale >= 1.32 && !dimmed);
-    if (showLabel && nd.label) {
-      ctx.font = `${nd.type === 'group' ? '600 12px' : '500 11px'} -apple-system, BlinkMacSystemFont, "PingFang SC", "Microsoft YaHei", sans-serif`;
-      ctx.textAlign = 'center';
-      ctx.textBaseline = 'alphabetic';
-      const lbl = nd.label.length > 16 ? `${nd.label.slice(0, 15)}…` : nd.label;
-      const ty = nd.y + r + 13;
-      ctx.lineWidth = 2.8;
-      ctx.strokeStyle = isDark ? 'rgba(11, 9, 22, 0.85)' : 'rgba(255, 255, 255, 0.92)';
-      ctx.strokeText(lbl, nd.x, ty);
-      ctx.fillStyle = dimmed
-        ? (isDark ? 'rgba(203, 213, 225, 0.45)' : 'rgba(100, 116, 139, 0.5)')
-        : (isDark ? '#f8fafc' : '#1e293b');
-      ctx.fillText(lbl, nd.x, ty);
+      || ((nd.type === 'fact' || nd.type === 'wiki') && scale >= 1.35 && !dimmed);
+    if (!showLabel) continue;
+    const isFocused = isHovered || isSelected || isSearchHit;
+    const prio = isFocused
+      ? 4000
+      : (nd.type === 'group'
+          ? 3000
+          : (nd.type === 'member'
+              ? ((nd.isOwner ? 2000 : 1000) + Math.max(0, Number(nd.affinity) || 0) * 5 + Math.min(200, Number(nd.msgCount) || 0))
+              : 100));
+    nodeLabelCandidates.push({
+      nd,
+      isFocused,
+      dimmed,
+      prio,
+      r: (Number(nd.radius) || 6) * (isHovered || isSelected ? 1.22 : 1),
+    });
+  }
+  nodeLabelCandidates.sort((a, b) => b.prio - a.prio);
+
+  for (const item of nodeLabelCandidates) {
+    const { nd, isFocused, dimmed, r } = item;
+    ctx.save();
+    ctx.font = `${nd.type === 'group' ? '600 12px' : '500 11px'} -apple-system, BlinkMacSystemFont, "PingFang SC", "Microsoft YaHei", sans-serif`;
+    ctx.textAlign = 'center';
+    ctx.textBaseline = 'alphabetic';
+    const lbl = nd.label.length > 16 ? `${nd.label.slice(0, 15)}…` : nd.label;
+    const ty = nd.y + r + 13;
+    const tw = ctx.measureText(lbl).width;
+    const th = nd.type === 'group' ? 12 : 11;
+    if (!tryReserveLabelBox(nd.x, ty, tw, th, isFocused || nd.type === 'group')) {
+      ctx.restore();
+      continue;
     }
+    ctx.lineWidth = 2.8;
+    ctx.strokeStyle = isDark ? 'rgba(11, 9, 22, 0.88)' : 'rgba(255, 255, 255, 0.94)';
+    ctx.strokeText(lbl, nd.x, ty);
+    ctx.fillStyle = dimmed
+      ? (isDark ? 'rgba(203, 213, 225, 0.45)' : 'rgba(100, 116, 139, 0.5)')
+      : (isDark ? '#f8fafc' : '#1e293b');
+    ctx.fillText(lbl, nd.x, ty);
+    ctx.restore();
+  }
+
+  edgeLabelCandidates.sort((a, b) => Number(b.isFocusEdge) - Number(a.isFocusEdge));
+  for (const el of edgeLabelCandidates) {
+    ctx.save();
+    ctx.font = '10.5px -apple-system, BlinkMacSystemFont, "PingFang SC", "Microsoft YaHei", sans-serif';
+    ctx.textAlign = 'center';
+    ctx.textBaseline = 'alphabetic';
+    const ty = el.my - 4;
+    const tw = ctx.measureText(el.label).width;
+    if (!tryReserveLabelBox(el.mx, ty, tw, 11, false)) {
+      ctx.restore();
+      continue;
+    }
+    ctx.lineWidth = 2.6;
+    ctx.strokeStyle = isDark ? 'rgba(15, 12, 29, 0.88)' : 'rgba(255, 255, 255, 0.94)';
+    ctx.strokeText(el.label, el.mx, ty);
+    ctx.fillStyle = el.kind === 'shared_topic'
+      ? (isDark ? '#d8b4fe' : '#6d28d9')
+      : (isDark ? '#fbcfe8' : '#be185d');
+    ctx.fillText(el.label, el.mx, ty);
     ctx.restore();
   }
 
@@ -3297,14 +3563,18 @@ function pickMemStarmapNodeAt(clientX, clientY) {
   const wx = (sx - memStarmapState.panX) / memStarmapState.scale;
   const wy = (sy - memStarmapState.panY) / memStarmapState.scale;
   let best = null;
+  let bestPrio = -1;
   let bestDist = Infinity;
   for (let i = memStarmapState.nodes.length - 1; i >= 0; i -= 1) {
     const nd = memStarmapState.nodes[i];
     if (!isStarmapNodeVisible(nd)) continue;
     const hitR = Math.max(10, (Number(nd.radius) || 6) + 5);
     const d = Math.hypot(wx - nd.x, wy - nd.y);
-    if (d <= hitR && d < bestDist) {
+    if (d > hitR) continue;
+    const prio = nd.type === 'group' ? 2 : (nd.type === 'member' ? 1 : 0);
+    if (prio > bestPrio || (prio === bestPrio && d < bestDist)) {
       best = nd;
+      bestPrio = prio;
       bestDist = d;
     }
   }
@@ -3650,7 +3920,7 @@ function bindMemStarmapCanvasEvents() {
       });
       const sel = memStarmapState.selectedId ? memStarmapState.nodeById.get(memStarmapState.selectedId) : null;
       renderMemStarmapInspector(sel || null);
-      scheduleMemStarmapSettle(20);
+      scheduleMemStarmapSettle(48);
     });
   });
 }
@@ -3707,63 +3977,150 @@ async function loadMemStarmapTab() {
     const rawEdges = Array.isArray(r.edges) ? r.edges : [];
     const cx = w * 0.5;
     const cy = h * 0.5;
-    const goldenAngle = Math.PI * (3 - Math.sqrt(5));
 
-    // 按群分配独立扇区轨道锚点，彻底消除多群节点在画布中心缠成毛线球
+    // 按各群成员规模动态扩展轨道半径 + 多群无重叠分区坐标
+    const memberCountByGid = new Map();
+    for (const nd of rawNodes) {
+      if (nd.type === 'member') {
+        const gid = resolveNodeHomeGroupId(nd);
+        memberCountByGid.set(gid, (memberCountByGid.get(gid) || 0) + 1);
+      }
+    }
     const groupHubs = rawNodes.filter((n) => n.type === 'group');
+    for (const hub of groupHubs) {
+      const cnt = memberCountByGid.get(String(hub.groupId || '')) || 1;
+      hub.orbitRadius = computeStarmapGroupOrbitRadius(cnt);
+    }
+    const maxOrbitR = Math.max(115, ...groupHubs.map((g) => g.orbitRadius || 115));
+
     const hubAnchorByGid = new Map();
     const nonGlobalHubs = groupHubs.filter((n) => n.groupId !== 'global');
-    const orbitRx = Math.min(w * 0.31, 215);
-    const orbitRy = Math.min(h * 0.28, 155);
     if (groupHubs.length <= 1) {
       if (groupHubs[0]) hubAnchorByGid.set(String(groupHubs[0].groupId || ''), { x: cx, y: cy, id: groupHubs[0].id });
     } else {
       const globalHub = groupHubs.find((n) => n.groupId === 'global');
-      if (globalHub && nonGlobalHubs.length >= 2) {
+      const useCenterGlobal = Boolean(globalHub && nonGlobalHubs.length >= 2);
+      if (useCenterGlobal) {
         hubAnchorByGid.set('global', { x: cx, y: cy, id: globalHub.id });
       }
-      const ringList = (globalHub && nonGlobalHubs.length >= 2) ? nonGlobalHubs : groupHubs;
-      ringList.forEach((hub, i) => {
-        const theta = -Math.PI * 0.5 + (i * Math.PI * 2) / Math.max(1, ringList.length);
-        hubAnchorByGid.set(String(hub.groupId || ''), {
-          x: cx + Math.cos(theta) * orbitRx,
-          y: cy + Math.sin(theta) * orbitRy,
-          id: hub.id,
+      const ringList = useCenterGlobal ? nonGlobalHubs : groupHubs;
+      if (ringList.length === 2 && !useCenterGlobal) {
+        const sep = maxOrbitR + 135;
+        hubAnchorByGid.set(String(ringList[0].groupId || ''), { x: cx - sep, y: cy, id: ringList[0].id });
+        hubAnchorByGid.set(String(ringList[1].groupId || ''), { x: cx + sep, y: cy, id: ringList[1].id });
+      } else {
+        const minArcSep = maxOrbitR * 2 + 120;
+        const ringR = Math.max(maxOrbitR + 145, minArcSep / (2 * Math.sin(Math.PI / Math.max(2, ringList.length))));
+        const orbitRx = ringR * 1.15;
+        const orbitRy = ringR * 0.92;
+        ringList.forEach((hub, i) => {
+          const theta = -Math.PI * 0.5 + (i * Math.PI * 2) / Math.max(1, ringList.length);
+          hubAnchorByGid.set(String(hub.groupId || ''), {
+            x: cx + Math.cos(theta) * orbitRx,
+            y: cy + Math.sin(theta) * orbitRy,
+            id: hub.id,
+          });
         });
+      }
+    }
+
+    // 按类型分层径向初值：先放猫窝中心 -> 群友均布在动态轨道环 -> 毛球放所属群友外侧扇区
+    const ownerMemberIdByFactId = new Map();
+    const factTotalByOwner = new Map();
+    for (const e of rawEdges) {
+      if (e.kind === 'ownership' && String(e.source || '').startsWith('member:') && String(e.target || '').startsWith('fact:')) {
+        ownerMemberIdByFactId.set(e.target, e.source);
+        factTotalByOwner.set(e.source, (factTotalByOwner.get(e.source) || 0) + 1);
+      }
+    }
+
+    const orbitRadiusByGid = new Map(groupHubs.map((g) => [String(g.groupId || ''), g.orbitRadius || 115]));
+    const memberSlotByGid = new Map();
+    const memberInitPos = new Map();
+    const outerSlotByGid = new Map();
+    const ownerFactSlot = new Map();
+    const initializedById = new Map();
+
+    for (const nd of rawNodes) {
+      if (nd.type !== 'group') continue;
+      const homeGid = resolveNodeHomeGroupId(nd);
+      const anc = hubAnchorByGid.get(homeGid) || { x: cx, y: cy, id: nd.id };
+      initializedById.set(nd.id, {
+        ...nd,
+        anchorX: anc.x,
+        anchorY: anc.y,
+        homeHubId: '',
+        x: anc.x,
+        y: anc.y,
+        vx: 0,
+        vy: 0,
       });
     }
 
-    const localCountByGid = new Map();
-    memStarmapState.nodes = rawNodes.map((nd, idx) => {
+    for (const nd of rawNodes) {
+      if (nd.type !== 'member') continue;
       const homeGid = resolveNodeHomeGroupId(nd);
       const anc = hubAnchorByGid.get(homeGid) || { x: cx, y: cy, id: '' };
-      if (nd.type === 'group') {
-        return {
-          ...nd,
-          anchorX: anc.x,
-          anchorY: anc.y,
-          homeHubId: '',
-          x: anc.x,
-          y: anc.y,
-          vx: 0,
-          vy: 0,
-        };
-      }
-      const k = (localCountByGid.get(homeGid) || 0) + 1;
-      localCountByGid.set(homeGid, k);
-      const orbit = 32 + Math.sqrt(k) * 22;
-      const ang = (k + idx * 0.17) * goldenAngle;
-      return {
+      const k = memberSlotByGid.get(homeGid) || 0;
+      memberSlotByGid.set(homeGid, k + 1);
+      const total = Math.max(1, memberCountByGid.get(homeGid) || 1);
+      const baseR = orbitRadiusByGid.get(homeGid) || 115;
+      const r = baseR + (k % 2 === 0 ? 4 : -4);
+      const ang = -Math.PI * 0.5 + (k * Math.PI * 2) / total;
+      const mx = anc.x + Math.cos(ang) * r;
+      const my = anc.y + Math.sin(ang) * r;
+      memberInitPos.set(nd.id, { x: mx, y: my, ang, hx: anc.x, hy: anc.y });
+      initializedById.set(nd.id, {
         ...nd,
         anchorX: anc.x,
         anchorY: anc.y,
         homeHubId: anc.id,
-        x: anc.x + Math.cos(ang) * orbit,
-        y: anc.y + Math.sin(ang) * orbit,
+        x: mx,
+        y: my,
         vx: 0,
         vy: 0,
-      };
-    });
+      });
+    }
+
+    for (let idx = 0; idx < rawNodes.length; idx += 1) {
+      const nd = rawNodes[idx];
+      if (nd.type === 'group' || nd.type === 'member') continue;
+      const homeGid = resolveNodeHomeGroupId(nd);
+      const anc = hubAnchorByGid.get(homeGid) || { x: cx, y: cy, id: '' };
+      const ownerId = ownerMemberIdByFactId.get(nd.id) || '';
+      const ownerPos = ownerId ? memberInitPos.get(ownerId) : null;
+      let nx;
+      let ny;
+      if (ownerPos) {
+        const slot = ownerFactSlot.get(ownerId) || 0;
+        ownerFactSlot.set(ownerId, slot + 1);
+        const totalForOwner = factTotalByOwner.get(ownerId) || 1;
+        const fanAng = ownerPos.ang + (slot - (totalForOwner - 1) * 0.5) * 0.28;
+        const distFromMember = 58 + (slot % 3) * 18;
+        nx = ownerPos.x + Math.cos(fanAng) * distFromMember;
+        ny = ownerPos.y + Math.sin(fanAng) * distFromMember;
+      } else {
+        const k = outerSlotByGid.get(homeGid) || 0;
+        outerSlotByGid.set(homeGid, k + 1);
+        const baseR = (orbitRadiusByGid.get(homeGid) || 115) + 72 + (idx % 2) * 20;
+        const ang = -Math.PI * 0.5 + k * (Math.PI * (3 - Math.sqrt(5)));
+        nx = anc.x + Math.cos(ang) * baseR;
+        ny = anc.y + Math.sin(ang) * baseR;
+      }
+      initializedById.set(nd.id, {
+        ...nd,
+        ownerNodeId: ownerId,
+        anchorX: anc.x,
+        anchorY: anc.y,
+        homeHubId: anc.id,
+        x: nx,
+        y: ny,
+        vx: 0,
+        vy: 0,
+      });
+    }
+
+    memStarmapState.nodes = rawNodes.map((nd) => initializedById.get(nd.id));
     memStarmapState.edges = rawEdges;
     memStarmapState.nodeById = new Map(memStarmapState.nodes.map((n) => [n.id, n]));
     const nbMap = new Map();
@@ -3773,12 +4130,10 @@ async function loadMemStarmapTab() {
       nbMap.get(e.target)?.add(e.source);
     }
     memStarmapState.neighborsById = nbMap;
-    memStarmapState.panX = 0;
-    memStarmapState.panY = 0;
-    memStarmapState.scale = 1;
 
-    // 同步预热 95 步消除初始抖动，再用 ~36 帧平滑收敛后完全静止（闲时 0% CPU）
+    // 同步预热 95 步消除初始抖动，自动适配画布视口后再 ~36 帧平滑收敛后静止（闲时 0% CPU）
     for (let s = 0; s < 95; s += 1) stepMemStarmapPhysics(0.32);
+    fitMemStarmapToView();
     const st = r.stats || {};
     if (metaEl) {
       const modeLabel = tv.startsWith('scope:private:') ? '🔒 单好友私聊视图 · ' : '';
@@ -3802,9 +4157,7 @@ document.getElementById('memStarmapSearchInput')?.addEventListener('input', (ev)
   drawMemStarmapFrame();
 });
 document.getElementById('memStarmapResetViewBtn')?.addEventListener('click', () => {
-  memStarmapState.panX = 0;
-  memStarmapState.panY = 0;
-  memStarmapState.scale = 1;
+  fitMemStarmapToView();
   drawMemStarmapFrame();
 });
 document.getElementById('memStarmapRefreshBtn')?.addEventListener('click', () => void loadMemStarmapTab());
