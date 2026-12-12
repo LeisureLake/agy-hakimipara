@@ -687,18 +687,54 @@ export function executeHostLookup({
       }
     }
   } else if (lType === 'wiki') {
-    if (sqliteMemory && typeof sqliteMemory.listWikiPages === 'function') {
-      let pages = sqliteMemory.listWikiPages({ scope: cleanKey, limit: 4 });
-      if (query) {
+    // 猫的记忆渐进翻档：空 query 先给全景目录索引（0 Schema 膨胀）；带 query 精准穿透 Wiki/日记页与永久归档卡
+    if (!query && sqliteMemory && typeof sqliteMemory.getArchiveIndex === 'function') {
+      const idx = sqliteMemory.getArchiveIndex({ scope: cleanKey, includeDm: isPriv });
+      if (idx?.ok && idx.formatted) {
+        for (const ln of String(idx.formatted).split('\n')) {
+          const cleanLn = sanitize(ln).trim();
+          if (cleanLn) lines.push(cleanLn);
+        }
+      }
+    } else if (sqliteMemory && typeof sqliteMemory.listWikiPages === 'function') {
+      let pages = sqliteMemory.listWikiPages({
+        scope: cleanKey,
+        query,
+        includeGroupMembers: true,
+        includeDm: isPriv,
+        limit: 8,
+      });
+      if (query && Array.isArray(pages) && pages.length > 0) {
         const kw = query.toLowerCase();
-        const filtered = pages.filter(
+        const exactFiltered = pages.filter(
           (p) => String(p.title || '').toLowerCase().includes(kw) || String(p.markdown || '').toLowerCase().includes(kw),
         );
-        if (filtered.length > 0) pages = filtered;
+        if (exactFiltered.length > 0) pages = exactFiltered;
       }
-      for (const p of pages.slice(0, 2)) {
-        const md = sanitize(String(p.markdown || '')).replace(/\s+/g, ' ').trim().slice(0, 320);
+      const pageList = Array.isArray(pages) ? pages : [];
+      for (const p of pageList.slice(0, 3)) {
+        const md = sanitize(String(p.markdown || '')).replace(/\s+/g, ' ').trim().slice(0, 280);
         if (md) lines.push(`- 【${sanitize(p.title || p.wikiKey)}】${md}`);
+      }
+      let permCards = [];
+      if (query && typeof sqliteMemory.recall === 'function') {
+        const recalled = sqliteMemory.recall({
+          scope: cleanKey,
+          query,
+          limit: 6,
+          includeDm: isPriv,
+          includeNoInject: true,
+        });
+        permCards = (Array.isArray(recalled) ? recalled : []).filter((f) => Boolean(f?.no_inject || f?.noInject));
+        for (const f of permCards.slice(0, 3)) {
+          const cat = sanitize(String(f.category || '归档卡')).slice(0, 12);
+          const body = sanitize(String(f.content || '')).replace(/\s+/g, ' ').trim().slice(0, 120);
+          if (body) lines.push(`- [📌永久卡/${cat}] ${body}`);
+        }
+      }
+      const hiddenCount = Math.max(0, pageList.length - 3) + Math.max(0, permCards.length - 3);
+      if (hiddenCount > 0) {
+        lines.push(`- （渐进翻档提示：当前作用域还有 ${hiddenCount} 条相关档案未展开，后续回合可缩小关键词继续检索）`);
       }
     }
   } else if (lType === 'slang') {
@@ -711,18 +747,22 @@ export function executeHostLookup({
       }
     }
   } else {
-    // 默认 memory (L1/L2 混合召回)
+    // 默认 memory (L1/L2 混合召回 + 主动 <lookup> 解锁 no_inject=1 永久归档卡)
     if (sqliteMemory && typeof sqliteMemory.recall === 'function') {
       const facts = sqliteMemory.recall({
         scope: cleanKey,
-        query: query || '近期重要约定与偏好',
+        query: query || '',
         limit: 6,
         includeDm: isPriv,
+        includeNoInject: true,
       });
       for (const f of (Array.isArray(facts) ? facts : []).slice(0, 6)) {
+        const isPerm = Boolean(f?.no_inject || f?.noInject);
         const cat = sanitize(String(f.category || '事实')).slice(0, 12);
+        const tag = isPerm ? `📌永久卡/${cat}` : cat;
+        const keyHint = f?.fact_key ? `(${sanitize(String(f.fact_key)).slice(0, 20)}) ` : '';
         const body = sanitize(String(f.content || '')).replace(/\s+/g, ' ').trim().slice(0, 120);
-        if (body) lines.push(`- [${cat}] ${body}`);
+        if (body) lines.push(`- [${tag}] ${keyHint}${body}`);
       }
     }
   }

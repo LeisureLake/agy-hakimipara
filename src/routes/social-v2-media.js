@@ -11,6 +11,7 @@ import { getImageDimensions, mimeFromBuffer, mimeFromUrl } from '../bridge/media
 import { truncateText } from '../md-to-plain.js';
 import { extractVideoStoryboardGrid, prepareNativeAudioFile, prepareNativeVideoFile } from '../native-media.js';
 import { SENSITIVE_RE } from '../sensitive.js';
+import { sanitizeCanonicalFactKey } from '../semantic-backend.js';
 import { evaluateReplyGuard } from '../v2-hybrid-speedup.js';
 import {
   buildSlangContext,
@@ -1848,7 +1849,15 @@ export function createSocialV2MediaRoutes(ctx) {
           const parsedImp = parsePlatformKey(key);
           ctx.sqliteMemory.upsertProfile({ groupId: parsedImp?.id || '', userId: String(extra.target || ''), nickname: String(extra.target || ''), summary: content });
         } else {
-          const addRes = ctx.sqliteMemory.addFact({ scope: key, kind: category, content, importance: 3 });
+          const addRes = ctx.sqliteMemory.addFact({
+            scope: key,
+            kind: category,
+            factKey: sanitizeCanonicalFactKey(extra?.factKey),
+            ownerUid: String(extra?.ownerUid ?? extra?.userId ?? '').trim().replace(/\D/g, ''),
+            content,
+            importance: 3,
+            source: req.headers['x-agent-token'] ? 'agent' : '',
+          });
           if (addRes?.ok && addRes?.id) void ctx.embedSingleFactQuietly(addRes.id, content);
         }
       }

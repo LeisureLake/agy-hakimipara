@@ -528,6 +528,7 @@ function setMemTopTab(tab) {
     conflicts: 'memPaneConflicts',
     events: 'memPaneEvents',
     recalls: 'memPaneRecalls',
+    starmap: 'memPaneStarmap',
     wiki: 'memPaneWiki',
     dlq: 'memPaneDlq',
   };
@@ -535,11 +536,13 @@ function setMemTopTab(tab) {
     const el = document.getElementById(id);
     if (el) el.hidden = k !== tab;
   }
+  if (tab !== 'starmap' && typeof pauseMemStarmapLoop === 'function') pauseMemStarmapLoop();
   if (tab === 'affection') void loadMemAffectionTab();
   if (tab === 'groups') void loadMemGroupTab();
   if (tab === 'conflicts') void loadMemConflictsTab();
   if (tab === 'events') void loadRawEventsTimeline();
   if (tab === 'recalls') void loadMemRecallsTab();
+  if (tab === 'starmap') void loadMemStarmapTab();
   if (tab === 'wiki') void loadMemWikiTab();
   if (tab === 'dlq') void loadMemDlqTab();
   document.getElementById('memMainTabs')?.__lgSeg?.sync();
@@ -667,6 +670,23 @@ function bindFactRowActions(root, onReload) {
       onReload?.();
     });
   });
+  root.querySelectorAll('[data-fact-undo-supersede]').forEach((btn) => {
+    btn.addEventListener('click', async () => {
+      btn.disabled = true;
+      try {
+        const r = await api('/api/memory-v2/fact-undo-supersede', 'POST', { id: Number(btn.dataset.factUndoSupersede) });
+        if (r?.ok) {
+          const succTip = r.archivedSuccessorId ? `，并归档新条目 #${r.archivedSuccessorId}` : '';
+          showConsoleToast(`⏪ 已撤销取代：恢复旧记忆 #${r.restoredId || btn.dataset.factUndoSupersede}${succTip}`);
+          onReload?.();
+        } else {
+          showConsoleToast('⚠️ 撤销取代失败：' + (r?.reason || '未知原因'));
+        }
+      } finally {
+        btn.disabled = false;
+      }
+    });
+  });
   root.querySelectorAll('[data-fact-restore]').forEach((btn) => {
     btn.addEventListener('click', async () => {
       await api('/api/memory-v2/fact-restore', 'POST', { id: Number(btn.dataset.factRestore) });
@@ -703,13 +723,71 @@ let memAffReqSeq = 0;
 let memAffConfigLoaded = false;
 let memRecallsReqSeq = 0;
 
+function renderArchivedFactRowHtml(f) {
+  const supId = Number(f?.superseded_by) || 0;
+  const supBadge = supId > 0
+    ? `<span class="mem-supersede-badge" title="同属性键新替旧自动归档">♻️ 已被 #${supId} 取代</span>`
+    : '';
+  const keyMeta = f?.fact_key ? ` · 键:${esc(f.fact_key)}` : '';
+  const undoBtn = supId > 0
+    ? `<button type="button" class="small primary" data-fact-undo-supersede="${f.id}" title="恢复此旧记忆，并自动归档取代它的新记忆 #${supId}">⏪ 撤销取代</button>`
+    : '';
+  return `<div class="mem-fact-item"><div class="mem-fact-main"><div style="flex:1;min-width:0"><div><span class="mem-cat-pill">${esc(f.category || '其他')}</span>${supBadge}${esc(f.content)}</div><div class="meta">#${f.id} 已归档${keyMeta} · 更新于 ${formatMemTime(f.updated_at)}</div></div><div class="row" style="gap:4px;flex-shrink:0">${undoBtn}<button type="button" class="small" data-fact-restore="${f.id}">↺ 恢复</button><button type="button" class="small danger" data-mem-del-fact="${f.id}">彻底删除</button></div></div></div>`;
+}
+
+function renderRecallExplainBoxHtml(title, exp, openByDefault = true) {
+  if (!exp || !exp.ok) return '';
+  const selected = Array.isArray(exp.selected) ? exp.selected : [];
+  const rejected = Array.isArray(exp.rejected) ? exp.rejected : [];
+  const allRows = [...selected, ...rejected];
+  const gatePill = !exp.query
+    ? '<span class="meta">🕒 无关键词默认预览（按重要度与新鲜度排序）</span>'
+    : (exp.gatedByChitchat
+        ? '<span class="mem-explain-pill is-sup">⚡ 闲聊门控短路（仅保留 ★5 置顶核心）</span>'
+        : `<span class="meta">证据门槛 C ≥ ${exp.thresholdC ?? 0.25}</span>`);
+  if (!allRows.length) {
+    return `<details class="mem-explain-details"${openByDefault ? ' open' : ''}><summary><span>🔍 ${esc(title)}</span> ${gatePill} <span class="meta">（候选池为空）</span></summary><div class="meta" style="margin-top:6px">当前作用域尚无候选 L1 记忆事实。</div></details>`;
+  }
+  const pillForRow = (row) => {
+    if (row.status === 'selected') {
+      if (row.reasonCode === 'pinned_core') return '<span class="mem-explain-pill is-pin">📌 核心入选</span>';
+      if (row.reasonCode === 'default_recency') return '<span class="mem-explain-pill is-pin">🕒 默认入选</span>';
+      return '<span class="mem-explain-pill is-hit">✅ 证据入选</span>';
+    }
+    if (row.reasonCode === 'dm_isolated' || row.reasonCode === 'other_group_isolated') {
+      return '<span class="mem-explain-pill is-iso">🔒 隔离拦截</span>';
+    }
+    if (row.reasonCode === 'superseded') {
+      return '<span class="mem-explain-pill is-sup">♻️ 已被取代</span>';
+    }
+    return '<span class="mem-explain-pill is-skip">⏭ 未入选</span>';
+  };
+  const trs = allRows.slice(0, 18).map((row) => {
+    const keyTag = row.factKey ? ` <code style="font-size:10.5px">${esc(row.factKey)}</code>` : '';
+    const termsStr = Array.isArray(row.matchedTerms) && row.matchedTerms.length
+      ? ` · 词:${esc(row.matchedTerms.slice(0, 4).join('/'))}`
+      : '';
+    return `<tr>`
+      + `<td>${pillForRow(row)}</td>`
+      + `<td style="white-space:nowrap"><b>#${row.id}</b> ★${row.importance || 3}</td>`
+      + `<td><span class="mem-cat-pill">${esc(row.category || '其他')}</span>${keyTag} ${esc(String(row.content || '').slice(0, 68))}</td>`
+      + `<td style="white-space:nowrap;font-variant-numeric:tabular-nums">C=<b>${Number(row.evidenceC || 0).toFixed(2)}</b> · 衰=${Number(row.decay ?? 1).toFixed(2)}</td>`
+      + `<td class="meta">${esc(row.reason || '')}${termsStr}</td>`
+      + `</tr>`;
+  }).join('');
+  return `<details class="mem-explain-details"${openByDefault ? ' open' : ''}>`
+    + `<summary><span>🔍 ${esc(title)}（入选 ${selected.length} / 排除 ${rejected.length}）</span> ${gatePill}</summary>`
+    + `<div class="mem-explain-table-wrap"><table class="mem-explain-table"><thead><tr><th>裁决</th><th>ID/权重</th><th>记忆内容与属性键</th><th>证据 C / 衰减</th><th>白盒入选与落选原因</th></tr></thead><tbody>${trs}</tbody></table></div>`
+    + `</details>`;
+}
+
 async function runSelectedMemberPreview(p) {
   const wrap = document.getElementById('memPreviewResultBox');
   const qEl = document.getElementById('memPreviewQuery');
   if (!wrap || !p) return;
   const targetKey = profileKey(p);
   const seq = ++memPreviewReqSeq;
-  wrap.innerHTML = '<div class="mem-empty-hint">正在执行双通道召回预览…</div>';
+  wrap.innerHTML = '<div class="mem-empty-hint">正在执行双通道召回预览与白盒诊断…</div>';
   try {
     const qs = new URLSearchParams({
       scope: memScopeKey(p),
@@ -721,16 +799,20 @@ async function runSelectedMemberPreview(p) {
     if (seq !== memPreviewReqSeq || memUiState.selectedKey !== targetKey) return;
     const liveWrap = document.getElementById('memPreviewResultBox');
     if (!liveWrap) return;
-    const emptyTip = '（当前未命中高于阈值且可注入的记忆，可先补充摘要、提升好感>=10或写入事实后再试）';
+    const emptyTip = '（当前未命中高于证据门槛且可注入的记忆，闲聊短句将自动短路省 Token）';
     if (memUiState.previewMode === 'both') {
       liveWrap.innerHTML = `<div class="mem-preview-dual">
         <div><div class="meta" style="margin-bottom:6px">👥 群聊上下文注入预览（严格屏蔽私聊记忆）</div><pre class="mem-preview-pre">${esc(r?.groupPrompt || emptyTip)}</pre></div>
         <div><div class="meta" style="margin-bottom:6px">🔒 私聊上下文注入预览（含私聊专属与公开记忆）</div><pre class="mem-preview-pre">${esc(r?.dmPrompt || emptyTip)}</pre></div>
-      </div>`;
+      </div>`
+        + renderRecallExplainBoxHtml('群聊白盒召回诊断（为何想起 / 为何落选）', r?.groupExplain, true)
+        + renderRecallExplainBoxHtml('私聊白盒召回诊断（含私聊专属记忆）', r?.dmExplain, false);
     } else if (memUiState.previewMode === 'dm') {
-      liveWrap.innerHTML = `<pre class="mem-preview-pre">${esc(r?.dmPrompt || emptyTip)}</pre>`;
+      liveWrap.innerHTML = `<pre class="mem-preview-pre">${esc(r?.dmPrompt || emptyTip)}</pre>`
+        + renderRecallExplainBoxHtml('私聊白盒召回诊断（为何想起 / 为何落选）', r?.dmExplain || r?.explain, true);
     } else {
-      liveWrap.innerHTML = `<pre class="mem-preview-pre">${esc(r?.groupPrompt || emptyTip)}</pre>`;
+      liveWrap.innerHTML = `<pre class="mem-preview-pre">${esc(r?.groupPrompt || emptyTip)}</pre>`
+        + renderRecallExplainBoxHtml('群聊白盒召回诊断（为何想起 / 为何落选）', r?.groupExplain || r?.explain, true);
     }
   } catch {
     if (seq !== memPreviewReqSeq || memUiState.selectedKey !== targetKey) return;
@@ -1011,7 +1093,7 @@ function renderMemDetailPane(overrideProfile = null, fetchDetail = true, preserv
       ? relations.map((r) => `<div class="mem-joke-row"><div style="min-width:0"><b>${esc(r.relation)}</b> → ${esc(r.target_name || r.target_uid)} ${r.target_uid ? `<span class="meta">(${esc(r.target_uid)})</span>` : ''}${r.note ? `<div class="meta">${esc(r.note)}</div>` : ''}</div><button type="button" class="small danger" data-rel-del="${r.id}" style="white-space:nowrap;flex-shrink:0">删除</button></div>`).join('')
       : '<div class="meta">暂无人物关系图谱记录，可在上方添加 TA 与其他群友的关系。</div>';
     const archRows = archivedFacts.length
-      ? archivedFacts.map((f) => `<div class="mem-fact-item"><div class="mem-fact-main"><div style="flex:1;min-width:0"><div><span class="mem-cat-pill">${esc(f.category || '其他')}</span>${esc(f.content)}</div><div class="meta">已归档 · 更新于 ${formatMemTime(f.updated_at)}</div></div><div class="row" style="gap:4px"><button type="button" class="small" data-fact-restore="${f.id}">↺ 恢复</button><button type="button" class="small danger" data-mem-del-fact="${f.id}">彻底删除</button></div></div></div>`).join('')
+      ? archivedFacts.map((f) => renderArchivedFactRowHtml(f)).join('')
       : '<div class="meta">暂无已归档历史条目。</div>';
 
     innerHtml = `
@@ -1529,7 +1611,8 @@ async function loadMemGroupTab() {
     if (p?.groupId && p.groupId !== 'private') scopeSet.add(`group:${p.groupId}`);
   }
   for (const f of (Array.isArray(r?.facts) ? r.facts : [])) {
-    if (f?.scope && !String(f.scope).startsWith('private:')) scopeSet.add(String(f.scope));
+    const rawSc = String(f?.scope || '').replace(/^qq:(?=(?:group|private):)/i, '');
+    if (rawSc && !rawSc.startsWith('private:') && !rawSc.includes(':private:')) scopeSet.add(rawSc);
   }
   const scopes = [...scopeSet];
   if (!scopes.includes(memUiState.selectedGroupScope)) memUiState.selectedGroupScope = 'global';
@@ -1556,6 +1639,7 @@ async function loadMemGroupTab() {
       const scopeInp = document.getElementById('memV2FactScope');
       if (scopeInp) scopeInp.value = nextScope;
       void fetchMemGroupDetail(nextScope);
+      if (memUiState.factsQuery) void refreshSqliteMemoryOverview();
     });
   });
   await fetchMemGroupDetail(memUiState.selectedGroupScope);
@@ -1596,13 +1680,15 @@ function renderMemFactsList() {
   const archCnt = document.getElementById('memGroupArchCnt');
   if (!factList) return;
   const det = memUiState.groupDetail;
+  const canonScope = (s) => String(s || '').replace(/^qq:(?=(?:group|private):)/i, '');
   let facts = Array.isArray(det?.facts) && !memUiState.factsQuery
     ? det.facts
     : (Array.isArray(memUiState.overview?.facts) ? memUiState.overview.facts : []).filter(
         (f) => f
           && f.visibility !== 'dm'
-          && !String(f.scope || '').startsWith('private:')
-          && (!memUiState.selectedGroupScope || f.scope === memUiState.selectedGroupScope),
+          && !canonScope(f.scope).startsWith('private:')
+          && !canonScope(f.scope).includes(':private:')
+          && (!memUiState.selectedGroupScope || canonScope(f.scope) === canonScope(memUiState.selectedGroupScope)),
       );
   if (memUiState.factsCat) {
     facts = facts.filter((f) => (f.category || '其他') === memUiState.factsCat);
@@ -1619,7 +1705,7 @@ function renderMemFactsList() {
     const arch = Array.isArray(det?.archivedFacts) ? det.archivedFacts : [];
     if (archCnt) archCnt.textContent = `${arch.length} 条`;
     archList.innerHTML = arch.length
-      ? arch.map((f) => `<div class="mem-fact-item"><div class="mem-fact-main"><div style="flex:1;min-width:0"><span class="mem-cat-pill">${esc(f.category || '其他')}</span>${esc(f.content)}<div class="meta">归档于 ${formatMemTime(f.updated_at)}</div></div><div class="row" style="gap:4px"><button type="button" class="small" data-fact-restore="${f.id}">↺ 恢复</button><button type="button" class="small danger" data-mem-del-fact="${f.id}">彻底删除</button></div></div></div>`).join('')
+      ? arch.map((f) => renderArchivedFactRowHtml(f)).join('')
       : '<div class="meta">该作用域暂无历史归档记录。</div>';
     bindFactRowActions(archList, () => {
       void loadMemGroupTab();
@@ -1745,7 +1831,10 @@ async function refreshSqliteMemoryOverview() {
   if (!profList && !factList) return;
   try {
     const qs = new URLSearchParams();
-    if (memUiState.factsQuery) qs.set('q', memUiState.factsQuery);
+    if (memUiState.factsQuery) {
+      qs.set('q', memUiState.factsQuery);
+      if (memUiState.selectedGroupScope) qs.set('scope', memUiState.selectedGroupScope);
+    }
     const url = '/api/memory-v2/overview' + (qs.toString() ? `?${qs.toString()}` : '');
     const r = await api(url);
     if (!r || !r.ok) return;
@@ -1770,6 +1859,7 @@ async function refreshSqliteMemoryOverview() {
     const fCnt = document.getElementById('memTabFactsCnt');
     const cCnt = document.getElementById('memTabConflictsCnt');
     const eCnt = document.getElementById('memTabEventsCnt');
+    const sCnt = document.getElementById('memTabStarmapCnt');
     const wCnt = document.getElementById('memTabWikiCnt');
     const dCnt = document.getElementById('memTabDlqCnt');
     if (uCnt) uCnt.textContent = String(totalVisibleProfiles);
@@ -1780,6 +1870,7 @@ async function refreshSqliteMemoryOverview() {
       cCnt.classList.toggle('is-warn', (c.conflicts || 0) > 0);
     }
     if (eCnt) eCnt.textContent = String(c.l0 || 0);
+    if (sCnt) sCnt.textContent = String((totalVisibleProfiles || 0) + (c.l1 || 0));
     if (wCnt && c.wikiPages !== undefined) wCnt.textContent = String(c.wikiPages || 0);
     if (dCnt && c.dlqPending !== undefined) {
       dCnt.textContent = String(c.dlqPending || 0);
@@ -1788,9 +1879,11 @@ async function refreshSqliteMemoryOverview() {
 
     const sleepEl = document.getElementById('memV2SleepInfo');
     if (sleepEl) {
+      const wmTip = c.watermarks ? ` · 增量水位会话 ${c.watermarks}` : '';
+      const supTip = c.superseded ? ` · 已取代旧条 ${c.superseded}` : '';
       sleepEl.textContent = r.lastSleep
-        ? `上次 Sleep 整理：${new Date(r.lastSleep.ran_at).toLocaleString('zh-CN', { hour12: false })}（合并 ${r.lastSleep.merged_facts} · 清理 ${r.lastSleep.pruned_facts} · 画像 ${r.lastSleep.updated_profiles}）`
-        : '尚未运行过夜间整理（默认凌晨 03:30 自动整理）';
+        ? `上次 Sleep 整理：${new Date(r.lastSleep.ran_at).toLocaleString('zh-CN', { hour12: false })}（合并 ${r.lastSleep.merged_facts} · 清理 ${r.lastSleep.pruned_facts} · 画像 ${r.lastSleep.updated_profiles}${wmTip}${supTip}）`
+        : '尚未运行过夜间整理（默认凌晨 03:30 按水位增量整理并生成日常纪要）';
     }
     syncMemGroupDropdowns(r);
     renderMemMemberList();
@@ -1798,6 +1891,7 @@ async function refreshSqliteMemoryOverview() {
     if (memUiState.topTab === 'groups') void loadMemGroupTab();
     if (memUiState.topTab === 'conflicts') void loadMemConflictsTab();
     if (memUiState.topTab === 'events') void loadRawEventsTimeline();
+    if (memUiState.topTab === 'starmap') void loadMemStarmapTab();
     if (memUiState.topTab === 'wiki') void loadMemWikiTab();
     if (memUiState.topTab === 'dlq') void loadMemDlqTab();
   } catch {}
@@ -2197,15 +2291,24 @@ document.getElementById('memV2AddFactBtn')?.addEventListener('click', async () =
   const factKey = document.getElementById('memV2FactKey')?.value?.trim() || '';
   const content = document.getElementById('memV2FactContent')?.value?.trim() || '';
   const noInject = Boolean(document.getElementById('memV2FactNoInject')?.checked);
+  const autoSupEl = document.getElementById('memV2FactAutoSupersede');
+  const autoSupersede = autoSupEl ? Boolean(autoSupEl.checked) : false;
   if (!content) return;
-  const r = await api('/api/memory-v2/fact', 'POST', { scope, category, factKey, content, importance, noInject });
+  const r = await api('/api/memory-v2/fact', 'POST', { scope, category, factKey, content, importance, noInject, autoSupersede });
   if (r && r.ok) {
     document.getElementById('memV2FactContent').value = '';
     const keyEl = document.getElementById('memV2FactKey');
     if (keyEl) keyEl.value = '';
     const noInjEl = document.getElementById('memV2FactNoInject');
     if (noInjEl) noInjEl.checked = false;
-    showConsoleToast(r.conflictCreated ? '⚠ 已写入事实（检测到疑似冲突，已加入冲突裁决队列）' : (r.merged ? '✅ 已与相似事实自动合并去重' : (noInject ? '📌 已写入永久不注入记忆卡' : '✅ 已写入客观事实库')));
+    const supCnt = Array.isArray(r.supersededIds) ? r.supersededIds.length : 0;
+    showConsoleToast(
+      supCnt > 0
+        ? `♻️ 已写入新事实，并当场取代归档 ${supCnt} 条同键旧记忆（可在历史归档一键撤销）`
+        : (r.conflictCreated
+            ? '⚠ 已写入事实（检测到疑似冲突，已加入冲突裁决队列）'
+            : (r.merged ? '✅ 已与相似事实自动合并去重' : (noInject ? '📌 已写入永久不注入记忆卡' : '✅ 已写入客观事实库'))),
+    );
     void refreshSqliteMemoryOverview();
     if (memUiState.topTab === 'groups') void loadMemGroupTab();
   } else {
@@ -2268,7 +2371,14 @@ function renderSemanticAuxStatus(r) {
   const ss = r?.silenceStats || {};
   const total = Number(es.totalFacts) || 0;
   const emb = Number(es.embeddedFacts) || 0;
-  const cov = total > 0 ? `${emb}/${total} 条事实已建向量` : '暂无事实向量';
+  const mismatch = Number(es.mismatchedFacts) || 0;
+  const modelTags = Array.isArray(es.models) && es.models.length
+    ? ` [${es.models.map((m) => `${m.model || '未知'}:${m.dim}维${m.count ? `×${m.count}` : ''}`).join(', ')}]`
+    : '';
+  const mismatchTip = mismatch > 0
+    ? `（⚠️ 含 ${mismatch} 条旧模型异构向量，点「补全缺失向量索引」可自动升级为 ${es.targetModel || '当前模型'}）`
+    : '';
+  const cov = total > 0 ? `${emb}/${total} 条事实已建向量${modelTags}${mismatchTip}` : '暂无事实向量';
   const llmTxt = Number(ss.llmEvaluated) > 0
     ? ` · 判官二审 ${ss.llmEvaluated} 次（改判 ${ss.llmOverrides || 0} / 回退 ${ss.llmFallbacks || 0}）`
     : '';
@@ -2376,22 +2486,45 @@ document.getElementById('semAuxTestBtn')?.addEventListener('click', async functi
   }
 });
 
-document.getElementById('semAuxSyncEmbedBtn')?.addEventListener('click', async function () {
-  this.disabled = true;
+async function runSemanticEmbeddingSync(btn, { rebuild = false } = {}) {
+  if (!btn) return;
+  btn.disabled = true;
   const msg = document.getElementById('semAuxStatusMsg');
-  if (msg) { msg.textContent = '正在批量补全缺失事实向量…'; msg.className = 'meta'; }
+  if (msg) {
+    msg.textContent = rebuild ? '正在全量重新生成全部事实向量…' : '正在批量补全缺失与异构旧模型向量…';
+    msg.className = 'meta';
+  }
   try {
-    const r = await api('/api/semantic-aux/sync-embeddings', 'POST', { limit: 60 });
+    const r = await api('/api/semantic-aux/sync-embeddings', 'POST', {
+      limit: rebuild ? 500 : 200,
+      rebuild,
+    });
     if (r?.ok) {
       renderSemanticAuxStatus(r);
-      showConsoleToast(`⚡ 本次补全 ${r.embedded || 0} 条向量（失败 ${r.failed || 0}）`);
+      const upgTip = r.upgraded ? `（含升级旧向量 ${r.upgraded} 条）` : '';
+      if (r.failed > 0 && r.lastError && msg) {
+        msg.textContent = `⚠️ 已处理 ${r.processed || 0} 条，成功 ${r.embedded || 0} 条，失败 ${r.failed} 条：${r.lastError}`;
+        msg.className = 'meta err';
+      }
+      showConsoleToast(
+        r.failed > 0
+          ? `⚠️ 成功 ${r.embedded || 0} 条，失败 ${r.failed} 条${r.lastError ? `：${r.lastError.slice(0, 60)}` : ''}`
+          : `⚡ ${rebuild ? '全量重建' : '补全对齐'}完成：成功 ${r.embedded || 0} 条${upgTip}`,
+      );
     } else if (msg) {
       msg.textContent = '❌ ' + (r?.error || '向量同步失败');
       msg.className = 'meta err';
     }
   } finally {
-    this.disabled = false;
+    btn.disabled = false;
   }
+}
+
+document.getElementById('semAuxSyncEmbedBtn')?.addEventListener('click', function () {
+  void runSemanticEmbeddingSync(this, { rebuild: false });
+});
+document.getElementById('semAuxRebuildEmbedBtn')?.addEventListener('click', function () {
+  void runSemanticEmbeddingSync(this, { rebuild: true });
 });
 
 // ── 唤醒注入透视（RRF / MMR / TTL 实际送模记忆排查） ─────────────────────────
@@ -2451,7 +2584,9 @@ function renderMemWikiDetail(page) {
     return;
   }
   const updatedStr = page.updatedAt ? new Date(page.updatedAt).toLocaleString('zh-CN', { hour12: false }) : '--';
-  const kindPill = page.kind === 'group' ? '<span class="pill g">群组知识页</span>' : '<span class="pill b">人物档案页</span>';
+  const kindPill = page.kind === 'group'
+    ? '<span class="pill g">群组知识页</span>'
+    : (page.kind === 'diary' ? '<span class="pill y">📔 每日纪要</span>' : '<span class="pill b">人物档案页</span>');
   detailEl.innerHTML = `<div style="padding:10px 12px">`
     + `<div style="display:flex;justify-content:space-between;align-items:center;gap:8px;flex-wrap:wrap;margin-bottom:8px">`
     + `<div><strong>${esc(page.title || page.wikiKey)}</strong> ${kindPill} <code style="font-size:11px">${esc(page.scope || '')}</code></div>`
@@ -2464,6 +2599,7 @@ function renderMemWikiDetail(page) {
 async function loadMemWikiTab({ rebuild = false } = {}) {
   const listEl = document.getElementById('memWikiList');
   const cntBadge = document.getElementById('memTabWikiCnt');
+  const wmBar = document.getElementById('memWikiWatermarksBar');
   const kind = document.getElementById('memWikiKindSelect')?.value?.trim() || '';
   const scopeFilter = document.getElementById('memWikiScopeInput')?.value?.trim() || '';
   if (listEl) listEl.innerHTML = `<div class="mem-empty-hint">${rebuild ? '🔨 正在重跑 Wiki 汇编并加载…' : '正在加载结构化 Wiki 知识页…'}</div>`;
@@ -2473,6 +2609,12 @@ async function loadMemWikiTab({ rebuild = false } = {}) {
     if (rebuild) q.set('rebuild', '1');
     const r = await api(`/api/memory-v2/wiki?${q.toString()}`);
     let pages = Array.isArray(r?.pages) ? r.pages : [];
+    const wms = Array.isArray(r?.watermarks) ? r.watermarks : [];
+    if (wmBar) {
+      wmBar.innerHTML = wms.length
+        ? '🌊 Sleep 增量水位游标：' + wms.slice(0, 6).map((w) => `<span class="pill" style="margin:1px 3px;font-size:11px">${esc(w.scope)} → #${w.lastEventId}${w.pendingEvents > 0 ? ` (待消化 ${w.pendingEvents})` : ''}</span>`).join('')
+        : '🌊 Sleep 增量水位游标：尚未生成（执行一次带语义模型的夜间 Sleep 后自动记录各群/私聊已归纳水位）';
+    }
     if (cntBadge && !kind && !scopeFilter) cntBadge.textContent = String(pages.length);
     if (scopeFilter) {
       const kw = scopeFilter.toLowerCase();
@@ -2495,7 +2637,7 @@ async function loadMemWikiTab({ rebuild = false } = {}) {
     }
     listEl.innerHTML = pages.map((p) => {
       const active = p.wikiKey === memWikiSelectedKey;
-      const badge = p.kind === 'group' ? '群组' : '人物';
+      const badge = p.kind === 'group' ? '群组' : (p.kind === 'diary' ? '📔 日记' : '人物');
       const tStr = p.updatedAt ? new Date(p.updatedAt).toLocaleDateString('zh-CN') : '';
       return `<button type="button" class="mem-member-item${active ? ' is-active' : ''}" data-wiki-key="${esc(p.wikiKey)}" style="text-align:left;width:100%">`
         + `<div style="flex:1;min-width:0">`
@@ -2577,7 +2719,7 @@ async function loadMemDlqTab() {
           if (res?.ok) {
             showConsoleToast(`✅ 死信任务 #${id} 已成功重放并写回记忆库`);
             void loadMemDlqTab();
-            void loadSqliteMemoryOverview();
+            void refreshSqliteMemoryOverview();
           } else {
             showConsoleToast('❌ 重放失败：' + (res?.error || '上游仍不可用'));
             void loadMemDlqTab();
@@ -2597,7 +2739,7 @@ async function loadMemDlqTab() {
           if (res?.ok) {
             showConsoleToast(`🗑️ 已丢弃死信记录 #${id}`);
             void loadMemDlqTab();
-            void loadSqliteMemoryOverview();
+            void refreshSqliteMemoryOverview();
           }
         } finally {
           btn.disabled = false;
@@ -2620,7 +2762,7 @@ document.getElementById('memDlqReplayAllBtn')?.addEventListener('click', async f
     if (r?.ok) {
       showConsoleToast(`✅ 批量重放完成：恢复 ${r.replayed || 0} 条${r.failed ? `，仍有 ${r.failed} 条失败` : ''}`);
       await loadMemDlqTab();
-      void loadSqliteMemoryOverview();
+      void refreshSqliteMemoryOverview();
     } else {
       showConsoleToast('❌ 批量重放失败：' + (r?.error || '未知错误'));
     }
@@ -2629,3 +2771,1040 @@ document.getElementById('memDlqReplayAllBtn')?.addEventListener('click', async f
     this.disabled = false;
   }
 });
+
+// ── 猫的记忆 · 喵星羁绊与记忆图谱（零依赖 Canvas · 分群扇区防缠绕 · 闲时 0% CPU） ──
+const memStarmapState = {
+  reqSeq: 0,
+  targetValue: '',
+  search: '',
+  layers: {
+    peopleOnly: false,
+    coreFactsOnly: false,
+    hideResonance: false,
+  },
+  avatarImgs: new Map(),
+  nodes: [],
+  edges: [],
+  nodeById: new Map(),
+  neighborsById: new Map(),
+  bgStars: [],
+  panX: 0,
+  panY: 0,
+  scale: 1,
+  width: 720,
+  height: 500,
+  hoveredId: '',
+  selectedId: '',
+  dragNode: null,
+  panning: false,
+  dragStartX: 0,
+  dragStartY: 0,
+  movedDuringDrag: false,
+  rafId: 0,
+  simStepsLeft: 0,
+  boundEvents: false,
+};
+
+function pauseMemStarmapLoop() {
+  if (memStarmapState.rafId) {
+    cancelAnimationFrame(memStarmapState.rafId);
+    memStarmapState.rafId = 0;
+  }
+  memStarmapState.simStepsLeft = 0;
+}
+
+function isStarmapNodeVisible(nd) {
+  if (!nd) return false;
+  if (memStarmapState.layers.peopleOnly && (nd.type === 'fact' || nd.type === 'wiki')) return false;
+  if (memStarmapState.layers.coreFactsOnly && nd.type === 'fact') {
+    if ((Number(nd.importance) || 3) < 4 && !nd.noInject) return false;
+  }
+  return true;
+}
+
+function isStarmapEdgeVisible(e) {
+  if (!e) return false;
+  if (memStarmapState.layers.hideResonance && e.kind === 'shared_topic') return false;
+  const s = memStarmapState.nodeById.get(e.source);
+  const t = memStarmapState.nodeById.get(e.target);
+  return isStarmapNodeVisible(s) && isStarmapNodeVisible(t);
+}
+
+function ensureStarmapAvatarImage(uid) {
+  const rawUid = String(uid || '').trim();
+  if (!/^\d{5,12}$/.test(rawUid)) return null;
+  const cur = memStarmapState.avatarImgs.get(rawUid);
+  if (cur === 'LOADING' || cur === 'ERR') return null;
+  if (cur && cur.complete && cur.naturalWidth > 0) return cur;
+
+  const dataUri = memAvatarDataUriCache.get(rawUid);
+  if (dataUri === 'ERR') {
+    memStarmapState.avatarImgs.set(rawUid, 'ERR');
+    return null;
+  }
+  if (window.__CAT_SIDECAR__?.mcpApp && !dataUri) return null;
+
+  memStarmapState.avatarImgs.set(rawUid, 'LOADING');
+  const img = new Image();
+  img.decoding = 'async';
+  img.onload = () => {
+    memStarmapState.avatarImgs.set(rawUid, img);
+    if (memUiState.topTab === 'starmap') drawMemStarmapFrame();
+  };
+  img.onerror = () => {
+    memStarmapState.avatarImgs.set(rawUid, 'ERR');
+  };
+  img.src = dataUri || `/api/memory-v2/avatar?uid=${encodeURIComponent(rawUid)}`;
+  return null;
+}
+
+function buildMemStarmapBgStars(w, h) {
+  const count = Math.min(110, Math.max(45, Math.round((w * h) / 5400)));
+  const stars = [];
+  let seed = 0x51f15e;
+  const nextRand = () => {
+    seed = (Math.imul(seed, 1664525) + 1013904223) >>> 0;
+    return seed / 0xffffffff;
+  };
+  for (let i = 0; i < count; i += 1) {
+    stars.push({
+      x: nextRand() * w,
+      y: nextRand() * h,
+      r: 0.55 + nextRand() * 1.25,
+      a: 0.12 + nextRand() * 0.36,
+    });
+  }
+  memStarmapState.bgStars = stars;
+}
+
+function resolveNodeHomeGroupId(nd) {
+  if (nd.groupId) return String(nd.groupId);
+  const sc = String(nd.scope || '');
+  if (sc === 'global') return 'global';
+  const gm = /^(?:(?:qq|wechat):)?group:(\d+)/i.exec(sc);
+  if (gm) return sc.toLowerCase().startsWith('wechat:') ? `wechat:${gm[1]}` : gm[1];
+  if (/^(?:(?:qq|wechat):)?private:/i.test(sc)) return sc.toLowerCase().startsWith('wechat:') ? 'wechat:private' : 'private';
+  return '';
+}
+
+function stepMemStarmapPhysics(alpha = 0.25) {
+  const nodes = memStarmapState.nodes;
+  const edges = memStarmapState.edges;
+  const nLen = nodes.length;
+  if (nLen <= 1) return;
+  const cx = memStarmapState.width * 0.5;
+  const cy = memStarmapState.height * 0.5;
+
+  for (let i = 0; i < nLen; i += 1) {
+    const a = nodes[i];
+    if (a === memStarmapState.dragNode) continue;
+    if (a.type === 'group') {
+      const ax = Number.isFinite(a.anchorX) ? a.anchorX : cx;
+      const ay = Number.isFinite(a.anchorY) ? a.anchorY : cy;
+      a.vx += (ax - a.x) * 0.048 * alpha;
+      a.vy += (ay - a.y) * 0.048 * alpha;
+    } else {
+      const homeHub = a.homeHubId ? memStarmapState.nodeById.get(a.homeHubId) : null;
+      const tx = homeHub ? homeHub.x : (Number.isFinite(a.anchorX) ? a.anchorX : cx);
+      const ty = homeHub ? homeHub.y : (Number.isFinite(a.anchorY) ? a.anchorY : cy);
+      a.vx += (tx - a.x) * 0.01 * alpha;
+      a.vy += (ty - a.y) * 0.01 * alpha;
+    }
+  }
+
+  for (let i = 0; i < nLen; i += 1) {
+    const a = nodes[i];
+    if (!isStarmapNodeVisible(a)) continue;
+    for (let j = i + 1; j < nLen; j += 1) {
+      const b = nodes[j];
+      if (!isStarmapNodeVisible(b)) continue;
+      let dx = b.x - a.x;
+      let dy = b.y - a.y;
+      let distSq = dx * dx + dy * dy;
+      if (distSq < 1) {
+        dx = (i % 2 === 0 ? 1 : -1) * 0.8;
+        dy = (j % 2 === 0 ? 1 : -1) * 0.8;
+        distSq = 1.28;
+      }
+      if (distSq > 110000) continue;
+      const dist = Math.sqrt(distSq);
+      const bothGroups = a.type === 'group' && b.type === 'group';
+      const eitherGroup = a.type === 'group' || b.type === 'group';
+      const rep = (bothGroups ? 2600 : (eitherGroup ? 1450 : 720)) * alpha / distSq;
+      const fx = (dx / dist) * rep;
+      const fy = (dy / dist) * rep;
+      if (a !== memStarmapState.dragNode) { a.vx -= fx; a.vy -= fy; }
+      if (b !== memStarmapState.dragNode) { b.vx += fx; b.vy += fy; }
+    }
+  }
+
+  for (const e of edges) {
+    if (!isStarmapEdgeVisible(e)) continue;
+    const s = memStarmapState.nodeById.get(e.source);
+    const t = memStarmapState.nodeById.get(e.target);
+    if (!s || !t) continue;
+    const dx = t.x - s.x;
+    const dy = t.y - s.y;
+    const dist = Math.max(1, Math.hypot(dx, dy));
+    const ideal = e.kind === 'hub' ? 112 : (e.kind === 'ownership' ? 58 : (e.kind === 'relation' ? 94 : 138));
+    const k = (e.kind === 'shared_topic' ? 0.015 : 0.048) * alpha;
+    const force = (dist - ideal) * k;
+    const fx = (dx / dist) * force;
+    const fy = (dy / dist) * force;
+    if (s !== memStarmapState.dragNode) { s.vx += fx; s.vy += fy; }
+    if (t !== memStarmapState.dragNode) { t.vx -= fx; t.vy -= fy; }
+  }
+
+  for (const nd of nodes) {
+    if (nd === memStarmapState.dragNode) {
+      nd.vx = 0;
+      nd.vy = 0;
+      continue;
+    }
+    nd.vx *= 0.78;
+    nd.vy *= 0.78;
+    nd.x += Math.max(-14, Math.min(14, nd.vx));
+    nd.y += Math.max(-14, Math.min(14, nd.vy));
+  }
+}
+
+function nodeMatchesStarmapSearch(nd, qLow) {
+  if (!qLow) return true;
+  const hay = `${nd.label || ''} ${nd.content || ''} ${nd.summary || ''} ${nd.factKey || ''} ${nd.category || ''} ${nd.userId || ''} ${(nd.tags || []).join(' ')} ${(nd.aliases || []).join(' ')}`.toLowerCase();
+  return hay.includes(qLow);
+}
+
+function starmapNodeColor(nd, isDark = true) {
+  if (nd.type === 'group') return isDark ? '#fbbf24' : '#d97706';
+  if (nd.type === 'wiki') return isDark ? '#e879f9' : '#c026d3';
+  if (nd.type === 'fact') {
+    if ((Number(nd.importance) || 3) >= 5) return isDark ? '#fbbf24' : '#d97706';
+    if (nd.noInject) return isDark ? '#818cf8' : '#4f46e5';
+    return isDark ? '#c084fc' : '#8b5cf6';
+  }
+  if (nd.isOwner) return '#f59e0b';
+  const aff = Number(nd.affinity) || 0;
+  if (aff >= 65) return isDark ? '#f472b6' : '#db2777';
+  if (aff >= 35) return isDark ? '#34d399' : '#059669';
+  if (aff >= 10) return isDark ? '#38bdf8' : '#0284c7';
+  if (aff < 0) return isDark ? '#fb7185' : '#e11d48';
+  return isDark ? '#94a3b8' : '#64748b';
+}
+
+function drawStarmapDiamond(ctx, x, y, r) {
+  ctx.beginPath();
+  ctx.moveTo(x, y - r * 1.22);
+  ctx.lineTo(x + r * 1.05, y);
+  ctx.lineTo(x, y + r * 1.22);
+  ctx.lineTo(x - r * 1.05, y);
+  ctx.closePath();
+}
+
+function drawMemStarmapFrame() {
+  const canvas = document.getElementById('memStarmapCanvas');
+  if (!canvas) return;
+  const isDark = document.documentElement.dataset.theme === 'dark';
+  const rect = canvas.getBoundingClientRect();
+  const w = Math.max(300, Math.round(rect.width || 720));
+  const h = Math.max(320, Math.round(rect.height || 500));
+  const dpr = Math.min(2, window.devicePixelRatio || 1);
+  if (canvas.width !== Math.round(w * dpr) || canvas.height !== Math.round(h * dpr)) {
+    canvas.width = Math.round(w * dpr);
+    canvas.height = Math.round(h * dpr);
+    memStarmapState.width = w;
+    memStarmapState.height = h;
+    buildMemStarmapBgStars(w, h);
+  }
+  const ctx = canvas.getContext('2d');
+  if (!ctx) return;
+  ctx.save();
+  ctx.scale(dpr, dpr);
+  ctx.clearRect(0, 0, w, h);
+
+  // 1. 静态背景微光猫尘（自适应亮/暗双主题）
+  for (const st of memStarmapState.bgStars) {
+    ctx.fillStyle = isDark
+      ? `rgba(233, 213, 255, ${st.a})`
+      : `rgba(139, 92, 246, ${st.a * 0.52})`;
+    ctx.beginPath();
+    ctx.arc(st.x, st.y, st.r, 0, Math.PI * 2);
+    ctx.fill();
+  }
+
+  ctx.translate(memStarmapState.panX, memStarmapState.panY);
+  ctx.scale(memStarmapState.scale, memStarmapState.scale);
+
+  // 1.5 多猫窝分区柔和星轨圈
+  for (const nd of memStarmapState.nodes) {
+    if (nd.type !== 'group' || !isStarmapNodeVisible(nd)) continue;
+    ctx.save();
+    ctx.setLineDash([4, 6]);
+    ctx.strokeStyle = isDark ? 'rgba(251, 191, 36, 0.11)' : 'rgba(217, 119, 6, 0.14)';
+    ctx.lineWidth = 1;
+    ctx.beginPath();
+    ctx.arc(nd.x, nd.y, 108, 0, Math.PI * 2);
+    ctx.stroke();
+    ctx.restore();
+  }
+
+  const focusId = memStarmapState.hoveredId || memStarmapState.selectedId;
+  const focusNeighbors = focusId ? (memStarmapState.neighborsById.get(focusId) || new Set()) : null;
+  const qLow = memStarmapState.search.trim().toLowerCase();
+  const matchedIds = new Set();
+  if (qLow) {
+    for (const nd of memStarmapState.nodes) {
+      if (!isStarmapNodeVisible(nd)) continue;
+      if (nodeMatchesStarmapSearch(nd, qLow)) {
+        matchedIds.add(nd.id);
+        const nbs = memStarmapState.neighborsById.get(nd.id);
+        if (nbs) for (const nb of nbs) matchedIds.add(nb);
+      }
+    }
+  }
+
+  // 2. 羁绊与共鸣连线（玫瑰实线人物羁绊 / 紫罗兰虚线同好共鸣 / 柔灰归属细丝）
+  for (const e of memStarmapState.edges) {
+    if (!isStarmapEdgeVisible(e)) continue;
+    const s = memStarmapState.nodeById.get(e.source);
+    const t = memStarmapState.nodeById.get(e.target);
+    if (!s || !t) continue;
+    const isFocusEdge = Boolean(focusId && (e.source === focusId || e.target === focusId));
+    const isDimmed = (focusId && !isFocusEdge) || (qLow && (!matchedIds.has(s.id) || !matchedIds.has(t.id)));
+
+    ctx.save();
+    if (e.kind === 'shared_topic') {
+      ctx.setLineDash([5, 4]);
+      ctx.strokeStyle = isFocusEdge
+        ? (isDark ? 'rgba(192, 132, 252, 0.94)' : 'rgba(124, 58, 237, 0.88)')
+        : (isDark ? `rgba(167, 139, 250, ${isDimmed ? 0.08 : 0.36})` : `rgba(139, 92, 246, ${isDimmed ? 0.07 : 0.34})`);
+      ctx.lineWidth = isFocusEdge ? 1.85 : 1.05;
+    } else if (e.kind === 'relation') {
+      ctx.strokeStyle = isFocusEdge
+        ? (isDark ? 'rgba(244, 114, 182, 0.96)' : 'rgba(219, 39, 119, 0.92)')
+        : (isDark ? `rgba(244, 114, 182, ${isDimmed ? 0.1 : 0.58})` : `rgba(219, 39, 119, ${isDimmed ? 0.09 : 0.5})`);
+      ctx.lineWidth = isFocusEdge ? 2.2 : 1.4;
+    } else if (e.kind === 'diary') {
+      ctx.setLineDash([2, 3]);
+      ctx.strokeStyle = isDark
+        ? `rgba(232, 121, 249, ${isDimmed ? 0.07 : (isFocusEdge ? 0.82 : 0.32)})`
+        : `rgba(192, 38, 211, ${isDimmed ? 0.07 : (isFocusEdge ? 0.78 : 0.3)})`;
+      ctx.lineWidth = 1.05;
+    } else {
+      ctx.strokeStyle = isFocusEdge
+        ? (isDark ? 'rgba(52, 211, 153, 0.78)' : 'rgba(16, 185, 129, 0.72)')
+        : (isDark ? `rgba(148, 163, 184, ${isDimmed ? 0.05 : 0.21})` : `rgba(100, 116, 139, ${isDimmed ? 0.06 : 0.22})`);
+      ctx.lineWidth = isFocusEdge ? 1.45 : 0.85;
+    }
+    ctx.beginPath();
+    ctx.moveTo(s.x, s.y);
+    ctx.lineTo(t.x, t.y);
+    ctx.stroke();
+
+    if (e.label && (isFocusEdge || (e.kind === 'relation' && memStarmapState.scale >= 1.1 && !isDimmed))) {
+      const mx = (s.x + t.x) * 0.5;
+      const my = (s.y + t.y) * 0.5;
+      ctx.font = '10.5px -apple-system, BlinkMacSystemFont, "PingFang SC", "Microsoft YaHei", sans-serif';
+      ctx.textAlign = 'center';
+      ctx.lineWidth = 2.6;
+      ctx.strokeStyle = isDark ? 'rgba(15, 12, 29, 0.86)' : 'rgba(255, 255, 255, 0.92)';
+      ctx.strokeText(e.label, mx, my - 4);
+      ctx.fillStyle = e.kind === 'shared_topic'
+        ? (isDark ? '#d8b4fe' : '#6d28d9')
+        : (isDark ? '#fbcfe8' : '#be185d');
+      ctx.fillText(e.label, mx, my - 4);
+    }
+    ctx.restore();
+  }
+
+  // 3. 节点渲染（🐾 猫窝中心 · QQ 圆形头像 + 好感六阶光环 · 🧶 记忆毛球 · 📔 猫猫手账）
+  for (const nd of memStarmapState.nodes) {
+    if (!isStarmapNodeVisible(nd)) continue;
+    const isHovered = nd.id === memStarmapState.hoveredId;
+    const isSelected = nd.id === memStarmapState.selectedId;
+    const isNeighbor = Boolean(focusNeighbors && focusNeighbors.has(nd.id));
+    const isSearchHit = Boolean(qLow && nodeMatchesStarmapSearch(nd, qLow));
+    const dimmed = (focusId && !isHovered && !isSelected && !isNeighbor)
+      || (qLow && !matchedIds.has(nd.id));
+
+    const baseColor = starmapNodeColor(nd, isDark);
+    const alpha = dimmed ? 0.17 : Math.min(1, Math.max(0.42, Number(nd.brightness) || 0.85));
+    const r = (Number(nd.radius) || 6) * (isHovered || isSelected ? 1.22 : 1);
+
+    ctx.save();
+    ctx.globalAlpha = alpha;
+
+    // 柔和光晕
+    if (!dimmed || isSearchHit) {
+      const glowR = r * (nd.type === 'group' ? 2.6 : (nd.isOwner ? 2.5 : 2.1));
+      const grad = ctx.createRadialGradient(nd.x, nd.y, r * 0.25, nd.x, nd.y, glowR);
+      grad.addColorStop(0, baseColor);
+      grad.addColorStop(1, 'rgba(0, 0, 0, 0)');
+      ctx.save();
+      ctx.globalAlpha = alpha * (isDark ? 0.46 : 0.26);
+      ctx.fillStyle = grad;
+      ctx.beginPath();
+      ctx.arc(nd.x, nd.y, glowR, 0, Math.PI * 2);
+      ctx.fill();
+      ctx.restore();
+    }
+
+    if (nd.type === 'member') {
+      const avatarImg = (r * memStarmapState.scale >= 6.2) ? ensureStarmapAvatarImage(nd.userId) : null;
+      if (avatarImg) {
+        ctx.save();
+        ctx.beginPath();
+        ctx.arc(nd.x, nd.y, r, 0, Math.PI * 2);
+        ctx.closePath();
+        ctx.clip();
+        ctx.drawImage(avatarImg, nd.x - r, nd.y - r, r * 2, r * 2);
+        ctx.restore();
+      } else {
+        ctx.fillStyle = baseColor;
+        ctx.beginPath();
+        ctx.arc(nd.x, nd.y, r, 0, Math.PI * 2);
+        ctx.fill();
+        if (r >= 7.5) {
+          const initChar = String(nd.label || nd.userId || '?').trim().slice(0, 1).toUpperCase();
+          ctx.font = `600 ${Math.round(r * 0.92)}px -apple-system, BlinkMacSystemFont, "PingFang SC", sans-serif`;
+          ctx.textAlign = 'center';
+          ctx.textBaseline = 'middle';
+          ctx.fillStyle = '#ffffff';
+          ctx.fillText(initChar, nd.x, nd.y + 0.5);
+        }
+      }
+      // 六阶好感度外环 + 主人双金环
+      ctx.lineWidth = nd.isOwner ? 2.6 : 2;
+      ctx.strokeStyle = baseColor;
+      ctx.beginPath();
+      ctx.arc(nd.x, nd.y, r + 0.8, 0, Math.PI * 2);
+      ctx.stroke();
+      if (nd.isOwner) {
+        ctx.save();
+        ctx.setLineDash([3, 2.5]);
+        ctx.lineWidth = 1.25;
+        ctx.strokeStyle = isDark ? '#fde68a' : '#d97706';
+        ctx.beginPath();
+        ctx.arc(nd.x, nd.y, r + 4.2, 0, Math.PI * 2);
+        ctx.stroke();
+        ctx.restore();
+        ctx.font = '11px -apple-system, BlinkMacSystemFont, sans-serif';
+        ctx.textAlign = 'center';
+        ctx.fillText('👑', nd.x, nd.y - r - 4);
+      }
+    } else if (nd.type === 'group') {
+      ctx.fillStyle = baseColor;
+      ctx.beginPath();
+      ctx.arc(nd.x, nd.y, r, 0, Math.PI * 2);
+      ctx.fill();
+      ctx.lineWidth = 2;
+      ctx.strokeStyle = isDark ? '#fef3c7' : '#ffffff';
+      ctx.stroke();
+      ctx.font = `${Math.max(11, Math.round(r * 0.88))}px -apple-system, BlinkMacSystemFont, sans-serif`;
+      ctx.textAlign = 'center';
+      ctx.textBaseline = 'middle';
+      ctx.fillText(nd.groupId === 'global' ? '🌐' : '🐾', nd.x, nd.y + 0.5);
+    } else if (nd.type === 'fact' && (Number(nd.importance) || 3) >= 5) {
+      ctx.fillStyle = baseColor;
+      drawStarmapDiamond(ctx, nd.x, nd.y, r);
+      ctx.fill();
+    } else if (nd.type === 'wiki') {
+      ctx.fillStyle = baseColor;
+      const s = r * 1.65;
+      ctx.beginPath();
+      if (typeof ctx.roundRect === 'function') {
+        ctx.roundRect(nd.x - s * 0.5, nd.y - s * 0.5, s, s, 3.5);
+      } else {
+        ctx.rect(nd.x - s * 0.5, nd.y - s * 0.5, s, s);
+      }
+      ctx.fill();
+    } else {
+      ctx.fillStyle = baseColor;
+      ctx.beginPath();
+      ctx.arc(nd.x, nd.y, r, 0, Math.PI * 2);
+      ctx.fill();
+      if (nd.noInject) {
+        ctx.lineWidth = 1.4;
+        ctx.strokeStyle = isDark ? '#e0e7ff' : '#4338ca';
+        ctx.stroke();
+      }
+    }
+
+    if (isSelected || isHovered || isSearchHit) {
+      ctx.lineWidth = isSelected ? 2.3 : 1.6;
+      ctx.strokeStyle = isSearchHit ? '#f59e0b' : (isDark ? '#ffffff' : '#4f46e5');
+      ctx.beginPath();
+      ctx.arc(nd.x, nd.y, r + (nd.isOwner ? 6 : 3.6), 0, Math.PI * 2);
+      ctx.stroke();
+    }
+
+    // 语义级缩放 LOD 标签防重叠
+    const scale = memStarmapState.scale;
+    const isCoreMember = nd.type === 'member' && (nd.isOwner || (Number(nd.affinity) || 0) >= 35 || (Number(nd.msgCount) || 0) >= 12);
+    const showLabel = nd.type === 'group'
+      || isHovered
+      || isSelected
+      || isSearchHit
+      || isCoreMember
+      || (nd.type === 'member' && scale >= 0.84)
+      || ((nd.type === 'fact' || nd.type === 'wiki') && scale >= 1.32 && !dimmed);
+    if (showLabel && nd.label) {
+      ctx.font = `${nd.type === 'group' ? '600 12px' : '500 11px'} -apple-system, BlinkMacSystemFont, "PingFang SC", "Microsoft YaHei", sans-serif`;
+      ctx.textAlign = 'center';
+      ctx.textBaseline = 'alphabetic';
+      const lbl = nd.label.length > 16 ? `${nd.label.slice(0, 15)}…` : nd.label;
+      const ty = nd.y + r + 13;
+      ctx.lineWidth = 2.8;
+      ctx.strokeStyle = isDark ? 'rgba(11, 9, 22, 0.85)' : 'rgba(255, 255, 255, 0.92)';
+      ctx.strokeText(lbl, nd.x, ty);
+      ctx.fillStyle = dimmed
+        ? (isDark ? 'rgba(203, 213, 225, 0.45)' : 'rgba(100, 116, 139, 0.5)')
+        : (isDark ? '#f8fafc' : '#1e293b');
+      ctx.fillText(lbl, nd.x, ty);
+    }
+    ctx.restore();
+  }
+
+  ctx.restore();
+}
+
+function scheduleMemStarmapSettle(steps = 42) {
+  memStarmapState.simStepsLeft = Math.max(memStarmapState.simStepsLeft, steps);
+  if (memStarmapState.rafId) return;
+  const tick = () => {
+    memStarmapState.rafId = 0;
+    if (memUiState.topTab !== 'starmap') {
+      memStarmapState.simStepsLeft = 0;
+      return;
+    }
+    if (memStarmapState.simStepsLeft > 0) {
+      stepMemStarmapPhysics(0.24);
+      memStarmapState.simStepsLeft -= 1;
+    }
+    drawMemStarmapFrame();
+    if (memStarmapState.simStepsLeft > 0 || memStarmapState.dragNode) {
+      memStarmapState.rafId = requestAnimationFrame(tick);
+    }
+  };
+  memStarmapState.rafId = requestAnimationFrame(tick);
+}
+
+function pickMemStarmapNodeAt(clientX, clientY) {
+  const canvas = document.getElementById('memStarmapCanvas');
+  if (!canvas) return null;
+  const rect = canvas.getBoundingClientRect();
+  const sx = clientX - rect.left;
+  const sy = clientY - rect.top;
+  const wx = (sx - memStarmapState.panX) / memStarmapState.scale;
+  const wy = (sy - memStarmapState.panY) / memStarmapState.scale;
+  let best = null;
+  let bestDist = Infinity;
+  for (let i = memStarmapState.nodes.length - 1; i >= 0; i -= 1) {
+    const nd = memStarmapState.nodes[i];
+    if (!isStarmapNodeVisible(nd)) continue;
+    const hitR = Math.max(10, (Number(nd.radius) || 6) + 5);
+    const d = Math.hypot(wx - nd.x, wy - nd.y);
+    if (d <= hitR && d < bestDist) {
+      best = nd;
+      bestDist = d;
+    }
+  }
+  return best;
+}
+
+function renderMemStarmapInspector(nd) {
+  const box = document.getElementById('memStarmapInspector');
+  if (!box) return;
+  if (!nd || !isStarmapNodeVisible(nd)) {
+    box.innerHTML = '<div class="mem-empty-hint">🐾 点击图谱中任意头像或记忆毛球，查看好感羁绊、近期原话，或直接在侧栏置顶 ★5 核心记忆与永久卡。</div>';
+    return;
+  }
+  const connEdges = memStarmapState.edges.filter((e) => isStarmapEdgeVisible(e) && (e.source === nd.id || e.target === nd.id));
+  const neighborPills = connEdges.slice(0, 12).map((e) => {
+    const otherId = e.source === nd.id ? e.target : e.source;
+    const other = memStarmapState.nodeById.get(otherId);
+    if (!other) return '';
+    const kindIcon = e.kind === 'shared_topic' ? '🟣' : (e.kind === 'relation' ? '💗' : '🧶');
+    return `<button type="button" class="mem-filter-pill" data-star-focus="${esc(other.id)}" style="font-size:11px;margin:2px">${kindIcon} ${esc(e.label ? `${e.label}: ` : '')}${esc(String(other.label || '').slice(0, 16))}</button>`;
+  }).join('');
+
+  if (nd.type === 'member') {
+    const tagsHtml = Array.isArray(nd.tags) && nd.tags.length
+      ? nd.tags.map((t) => `<span class="mem-cat-pill">#${esc(t)}</span>`).join(' ')
+      : '<span class="meta">暂无兴趣标签</span>';
+    const quotesHtml = Array.isArray(nd.recentQuotes) && nd.recentQuotes.length
+      ? nd.recentQuotes.map((q) => `<div style="font-size:12px;padding:5px 8px;border-radius:8px;background:rgba(148,163,184,0.08)">“${esc(q.text)}” <span class="meta">· ${formatMemTime(q.createdAt)}</span></div>`).join('')
+      : '<div class="meta">暂无近期原话快照</div>';
+    const ownerPill = nd.isOwner ? '<span class="pill y" style="margin-left:4px">👑 主人</span>' : '';
+    box.innerHTML = `
+      <div style="display:flex;align-items:center;gap:10px">
+        ${renderMemAvatarHtml(nd.userId, nd.label, false)}
+        <div style="min-width:0">
+          <div style="font-weight:700;font-size:14px">${esc(nd.label)}${ownerPill}</div>
+          <div class="meta">QQ ${esc(nd.userId)} · 发言 ${nd.msgCount || 0} 条</div>
+        </div>
+      </div>
+      <div>${renderAffectionBadgeHtml(nd.affinity, false, true)} <span class="meta">信任 ${nd.trust ?? 0} · 亲密 ${nd.intimacy ?? 0}</span></div>
+      ${nd.relation ? `<div style="font-size:12.5px"><b>羁绊定位：</b>${esc(nd.relation)}</div>` : ''}
+      ${nd.summary ? `<div style="font-size:12.5px;line-height:1.55">${esc(nd.summary)}</div>` : ''}
+      <div>${tagsHtml}</div>
+      <div><strong style="font-size:12px">💬 近期原话回响</strong><div style="display:flex;flex-direction:column;gap:5px;margin-top:5px">${quotesHtml}</div></div>
+      ${neighborPills ? `<div><strong style="font-size:12px">🐾 相连羁绊与记忆 (${connEdges.length})</strong><div style="margin-top:4px">${neighborPills}</div></div>` : ''}
+      <button type="button" class="small primary" id="memStarmapOpenMemberBtn">📂 打开完整记忆档案</button>`;
+    bindAvatarFallbacks(box);
+    document.getElementById('memStarmapOpenMemberBtn')?.addEventListener('click', () => {
+      memUiState.groupId = String(nd.groupId || '');
+      const gSel = document.getElementById('memGroupFilter');
+      if (gSel) gSel.value = memUiState.groupId;
+      memUiState.filter = 'all';
+      memUiState.selectedKey = `${nd.groupId}:${nd.userId}`;
+      memUiState.memberDetail = null;
+      setMemTopTab('users');
+      renderMemMemberList();
+    });
+  } else if (nd.type === 'fact') {
+    const isStar5 = (Number(nd.importance) || 3) >= 5;
+    box.innerHTML = `
+      <div><span class="mem-cat-pill">${esc(nd.category || '事实')}</span> ${isStar5 ? '<span class="mem-kind-pill" style="background:rgba(245,158,11,0.18);color:#d97706">★5 核心</span>' : ''} ${nd.noInject ? '<span class="mem-kind-pill" style="background:rgba(99,102,241,0.18);color:#6366f1">📌 永久卡</span>' : ''} <b>#${nd.factId}</b></div>
+      <div style="font-size:13px;line-height:1.6;font-weight:500">${esc(nd.content || nd.label)}</div>
+      <div class="meta">重要度 ★${nd.importance || 3} · 印证 ×${nd.hits || 1}${nd.factKey ? ` · 属性键: ${esc(nd.factKey)}` : ''}</div>
+      <div class="meta">作用域：${esc(nd.scope || 'global')} · 更新 ${formatMemTime(nd.updatedAt)}</div>
+      <div class="row" style="gap:6px;flex-wrap:wrap;margin-top:2px">
+        <button type="button" class="small${isStar5 ? '' : ' primary'}" id="memStarFactToggleStar5Btn">${isStar5 ? '☆ 取消 ★5 核心' : '⭐ 设为 ★5 核心'}</button>
+        <button type="button" class="small" id="memStarFactTogglePinBtn">${nd.noInject ? '📤 恢复自动注入' : '📌 设为永久卡'}</button>
+        <button type="button" class="small" id="memStarFactEditToggleBtn">✏️ 编辑</button>
+        <button type="button" class="small danger" id="memStarFactArchiveBtn">📦 归档</button>
+      </div>
+      <div id="memStarFactEditBox" hidden style="display:flex;flex-direction:column;gap:6px;padding:8px;border-radius:10px;background:rgba(148,163,184,0.09)">
+        <input type="text" id="memStarFactKeyInp" value="${esc(nd.factKey || '')}" placeholder="属性键（可选，如 居住城市）">
+        <textarea id="memStarFactContentInp" rows="3" placeholder="记忆正文（4~500 字）" style="width:100%;resize:vertical">${esc(nd.content || nd.label || '')}</textarea>
+        <button type="button" class="small primary" id="memStarFactSaveBtn">💾 保存修改</button>
+      </div>
+      ${neighborPills ? `<div><strong style="font-size:12px">🐾 关联人物与同好共鸣</strong><div style="margin-top:4px">${neighborPills}</div></div>` : ''}`;
+
+    const editBox = document.getElementById('memStarFactEditBox');
+    if (editBox) editBox.style.display = 'none';
+    document.getElementById('memStarFactEditToggleBtn')?.addEventListener('click', () => {
+      if (!editBox) return;
+      const nextHidden = !editBox.hidden;
+      editBox.hidden = nextHidden;
+      editBox.style.display = nextHidden ? 'none' : 'flex';
+    });
+    document.getElementById('memStarFactToggleStar5Btn')?.addEventListener('click', async function () {
+      this.disabled = true;
+      try {
+        const nextImp = isStar5 ? 3 : 5;
+        const res = await api('/api/memory-v2/fact-update', 'POST', { id: nd.factId, importance: nextImp });
+        if (res?.ok) {
+          nd.importance = nextImp;
+          nd.radius = Math.round((3.4 + nextImp * 0.65 + (nd.noInject ? 0.8 : 0)) * 10) / 10;
+          showConsoleToast(nextImp >= 5 ? '⭐ 已升级为 ★5 核心置顶记忆' : '已恢复为 ★3 普通记忆');
+          renderMemStarmapInspector(nd);
+          drawMemStarmapFrame();
+          void refreshSqliteMemoryOverview();
+        }
+      } finally {
+        this.disabled = false;
+      }
+    });
+    document.getElementById('memStarFactTogglePinBtn')?.addEventListener('click', async function () {
+      this.disabled = true;
+      try {
+        const nextPin = !nd.noInject;
+        const res = await api('/api/memory-v2/fact-update', 'POST', { id: nd.factId, noInject: nextPin });
+        if (res?.ok) {
+          nd.noInject = nextPin;
+          showConsoleToast(nextPin ? '📌 已设为永久记忆卡（0 自动注入且永不清理）' : '📤 已恢复按需自动注入');
+          renderMemStarmapInspector(nd);
+          drawMemStarmapFrame();
+        }
+      } finally {
+        this.disabled = false;
+      }
+    });
+    document.getElementById('memStarFactSaveBtn')?.addEventListener('click', async function () {
+      const nextKey = document.getElementById('memStarFactKeyInp')?.value?.trim() || '';
+      const nextContent = document.getElementById('memStarFactContentInp')?.value?.trim() || '';
+      this.disabled = true;
+      try {
+        const res = await api('/api/memory-v2/fact-update', 'POST', {
+          id: nd.factId,
+          factKey: nextKey,
+          content: nextContent,
+        });
+        if (res?.ok) {
+          nd.factKey = nextKey;
+          nd.content = nextContent;
+          nd.label = nextContent.slice(0, 26);
+          showConsoleToast('✅ 已在图谱中更新记忆内容');
+          renderMemStarmapInspector(nd);
+          drawMemStarmapFrame();
+          void refreshSqliteMemoryOverview();
+        } else {
+          showConsoleToast('⚠️ 更新失败：请确认字数在 4~500 字之间');
+        }
+      } finally {
+        this.disabled = false;
+      }
+    });
+    document.getElementById('memStarFactArchiveBtn')?.addEventListener('click', async function () {
+      this.disabled = true;
+      try {
+        const res = await api('/api/memory-v2/fact-archive', 'POST', { id: nd.factId });
+        if (res?.ok !== false) {
+          memStarmapState.nodes = memStarmapState.nodes.filter((x) => x.id !== nd.id);
+          memStarmapState.edges = memStarmapState.edges.filter((e) => e.source !== nd.id && e.target !== nd.id);
+          memStarmapState.nodeById.delete(nd.id);
+          memStarmapState.selectedId = '';
+          showConsoleToast('📦 已归档该记忆毛球');
+          renderMemStarmapInspector(null);
+          drawMemStarmapFrame();
+          void refreshSqliteMemoryOverview();
+        }
+      } finally {
+        this.disabled = false;
+      }
+    });
+  } else if (nd.type === 'wiki') {
+    box.innerHTML = `
+      <div><span class="pill y">📔 猫猫每日手账</span></div>
+      <div style="font-weight:700;font-size:13.5px">${esc(nd.label)}</div>
+      <pre style="margin:0;padding:8px 10px;border-radius:8px;background:rgba(148,163,184,0.12);white-space:pre-wrap;font-size:12px;line-height:1.55">${esc(nd.summary || '（点击下方在 Wiki 页签查看全文）')}</pre>
+      <button type="button" class="small primary" id="memStarmapOpenWikiBtn">📚 在 Wiki 页签阅读全文</button>`;
+    document.getElementById('memStarmapOpenWikiBtn')?.addEventListener('click', () => {
+      memWikiSelectedKey = nd.wikiKey || '';
+      setMemTopTab('wiki');
+    });
+  } else {
+    box.innerHTML = `
+      <div><span class="pill g">🐾 猫窝中心</span></div>
+      <div style="font-weight:700;font-size:14px">${esc(nd.label)}</div>
+      <div style="font-size:12.5px;line-height:1.55">${esc(nd.summary || '该猫窝暂未填写群氛围摘要，可在「群共享记忆」页补充或运行夜间 Sleep 自动生成。')}</div>
+      ${neighborPills ? `<div><strong style="font-size:12px">🐾 猫窝成员与记忆 (${connEdges.length})</strong><div style="margin-top:4px">${neighborPills}</div></div>` : ''}`;
+  }
+
+  box.querySelectorAll('[data-star-focus]').forEach((btn) => {
+    btn.addEventListener('click', () => {
+      const target = memStarmapState.nodeById.get(btn.dataset.starFocus);
+      if (!target) return;
+      memStarmapState.selectedId = target.id;
+      memStarmapState.panX = memStarmapState.width * 0.5 - target.x * memStarmapState.scale;
+      memStarmapState.panY = memStarmapState.height * 0.5 - target.y * memStarmapState.scale;
+      renderMemStarmapInspector(target);
+      drawMemStarmapFrame();
+    });
+  });
+}
+
+function bindMemStarmapCanvasEvents() {
+  if (memStarmapState.boundEvents) return;
+  const canvas = document.getElementById('memStarmapCanvas');
+  const tooltip = document.getElementById('memStarmapTooltip');
+  if (!canvas) return;
+  memStarmapState.boundEvents = true;
+
+  canvas.addEventListener('pointerdown', (ev) => {
+    const hit = pickMemStarmapNodeAt(ev.clientX, ev.clientY);
+    memStarmapState.movedDuringDrag = false;
+    memStarmapState.dragStartX = ev.clientX;
+    memStarmapState.dragStartY = ev.clientY;
+    canvas.setPointerCapture?.(ev.pointerId);
+    canvas.classList.add('is-dragging');
+    if (hit) {
+      memStarmapState.dragNode = hit;
+      scheduleMemStarmapSettle(18);
+    } else {
+      memStarmapState.panning = true;
+    }
+  });
+
+  canvas.addEventListener('pointermove', (ev) => {
+    const rect = canvas.getBoundingClientRect();
+    if (memStarmapState.dragNode) {
+      const dx = ev.clientX - memStarmapState.dragStartX;
+      const dy = ev.clientY - memStarmapState.dragStartY;
+      if (Math.hypot(dx, dy) > 3) memStarmapState.movedDuringDrag = true;
+      memStarmapState.dragNode.x = (ev.clientX - rect.left - memStarmapState.panX) / memStarmapState.scale;
+      memStarmapState.dragNode.y = (ev.clientY - rect.top - memStarmapState.panY) / memStarmapState.scale;
+      scheduleMemStarmapSettle(10);
+      return;
+    }
+    if (memStarmapState.panning) {
+      const dx = ev.clientX - memStarmapState.dragStartX;
+      const dy = ev.clientY - memStarmapState.dragStartY;
+      if (Math.hypot(dx, dy) > 3) memStarmapState.movedDuringDrag = true;
+      memStarmapState.panX += dx;
+      memStarmapState.panY += dy;
+      memStarmapState.dragStartX = ev.clientX;
+      memStarmapState.dragStartY = ev.clientY;
+      drawMemStarmapFrame();
+      return;
+    }
+    const hit = pickMemStarmapNodeAt(ev.clientX, ev.clientY);
+    const nextHover = hit ? hit.id : '';
+    if (nextHover !== memStarmapState.hoveredId) {
+      memStarmapState.hoveredId = nextHover;
+      canvas.style.cursor = hit ? 'pointer' : 'grab';
+      drawMemStarmapFrame();
+    }
+    if (tooltip) {
+      if (hit) {
+        const typeTag = hit.type === 'member'
+          ? (hit.isOwner ? '👑 主人' : `🐾 群友${hit.stageLabel ? `(${hit.stageLabel})` : ''}`)
+          : (hit.type === 'fact' ? '🧶 记忆' : (hit.type === 'wiki' ? '📔 手账' : '🐾 猫窝'));
+        const desc = hit.content || hit.summary || hit.relation || '';
+        tooltip.innerHTML = `<b>${esc(typeTag)} · ${esc(hit.label)}</b>${desc ? `<div style="margin-top:2px;opacity:.86">${esc(String(desc).slice(0, 72))}</div>` : ''}`;
+        tooltip.style.left = `${Math.min(rect.width - 250, Math.max(8, ev.clientX - rect.left + 14))}px`;
+        tooltip.style.top = `${Math.min(rect.height - 70, Math.max(8, ev.clientY - rect.top + 14))}px`;
+        tooltip.hidden = false;
+      } else {
+        tooltip.hidden = true;
+      }
+    }
+  });
+
+  const finishPointer = (ev) => {
+    canvas.classList.remove('is-dragging');
+    const wasNode = memStarmapState.dragNode;
+    const moved = memStarmapState.movedDuringDrag;
+    memStarmapState.dragNode = null;
+    memStarmapState.panning = false;
+    if (!moved && ev.type === 'pointerup') {
+      const hit = wasNode || pickMemStarmapNodeAt(ev.clientX, ev.clientY);
+      memStarmapState.selectedId = hit ? hit.id : '';
+      renderMemStarmapInspector(hit);
+      drawMemStarmapFrame();
+    }
+  };
+  canvas.addEventListener('pointerup', finishPointer);
+  canvas.addEventListener('pointercancel', finishPointer);
+  canvas.addEventListener('pointerleave', () => {
+    if (tooltip) tooltip.hidden = true;
+    if (!memStarmapState.dragNode && !memStarmapState.panning && memStarmapState.hoveredId) {
+      memStarmapState.hoveredId = '';
+      drawMemStarmapFrame();
+    }
+  });
+
+  canvas.addEventListener('wheel', (ev) => {
+    ev.preventDefault();
+    const rect = canvas.getBoundingClientRect();
+    const mx = ev.clientX - rect.left;
+    const my = ev.clientY - rect.top;
+    const factor = ev.deltaY < 0 ? 1.12 : 0.89;
+    const nextScale = Math.min(3.2, Math.max(0.35, memStarmapState.scale * factor));
+    const ratio = nextScale / memStarmapState.scale;
+    memStarmapState.panX = mx - (mx - memStarmapState.panX) * ratio;
+    memStarmapState.panY = my - (my - memStarmapState.panY) * ratio;
+    memStarmapState.scale = nextScale;
+    drawMemStarmapFrame();
+  }, { passive: false });
+
+  if (typeof ResizeObserver === 'function') {
+    const roTarget = canvas.parentElement || canvas;
+    const ro = new ResizeObserver(() => {
+      if (memUiState.topTab !== 'starmap') return;
+      const rect = canvas.getBoundingClientRect();
+      const nextW = Math.max(300, Math.round(rect.width || 720));
+      const nextH = Math.max(320, Math.round(rect.height || 490));
+      const prevW = memStarmapState.width;
+      const prevH = memStarmapState.height;
+      if (prevW > 0 && prevH > 0 && (nextW !== prevW || nextH !== prevH)) {
+        const shiftX = (nextW - prevW) * 0.5;
+        const shiftY = (nextH - prevH) * 0.5;
+        for (const nd of memStarmapState.nodes) {
+          nd.x += shiftX;
+          nd.y += shiftY;
+        }
+        drawMemStarmapFrame();
+      }
+    });
+    ro.observe(roTarget);
+  }
+
+  document.addEventListener('visibilitychange', () => {
+    if (document.visibilityState === 'hidden') {
+      pauseMemStarmapLoop();
+    }
+  });
+
+  if (typeof MutationObserver === 'function') {
+    const themeMo = new MutationObserver(() => {
+      if (memUiState.topTab === 'starmap') drawMemStarmapFrame();
+    });
+    themeMo.observe(document.documentElement, { attributes: true, attributeFilter: ['data-theme'] });
+  }
+
+  document.querySelectorAll('[data-starmap-layer]').forEach((btn) => {
+    btn.addEventListener('click', () => {
+      const key = btn.dataset.starmapLayer;
+      if (!key || !(key in memStarmapState.layers)) return;
+      memStarmapState.layers[key] = !memStarmapState.layers[key];
+      if (key === 'peopleOnly' && memStarmapState.layers.peopleOnly) {
+        memStarmapState.layers.coreFactsOnly = false;
+      } else if (key === 'coreFactsOnly' && memStarmapState.layers.coreFactsOnly) {
+        memStarmapState.layers.peopleOnly = false;
+      }
+      document.querySelectorAll('[data-starmap-layer]').forEach((b) => {
+        const k = b.dataset.starmapLayer;
+        b.classList.toggle('is-active', Boolean(memStarmapState.layers[k]));
+      });
+      const sel = memStarmapState.selectedId ? memStarmapState.nodeById.get(memStarmapState.selectedId) : null;
+      renderMemStarmapInspector(sel || null);
+      scheduleMemStarmapSettle(20);
+    });
+  });
+}
+
+async function loadMemStarmapTab() {
+  const canvas = document.getElementById('memStarmapCanvas');
+  const metaEl = document.getElementById('memStarmapMetaText');
+  if (!canvas) return;
+  bindMemStarmapCanvasEvents();
+  const seq = ++memStarmapState.reqSeq;
+  if (metaEl) metaEl.textContent = '正在展开喵星羁绊图谱…';
+  try {
+    const qs = new URLSearchParams({ limitNodes: '140' });
+    const tv = String(memStarmapState.targetValue || '').trim();
+    if (tv.startsWith('scope:')) {
+      qs.set('scope', tv.slice(6));
+    } else if (tv) {
+      qs.set('groupId', tv);
+    }
+    const r = await api('/api/memory-v2/starmap?' + qs.toString());
+    if (seq !== memStarmapState.reqSeq || !r?.ok) return;
+
+    const gSel = document.getElementById('memStarmapGroupFilter');
+    if (gSel) {
+      const gNames = r.groupNames || {};
+      const groups = [...new Set((Array.isArray(r.groups) ? r.groups : []).map((g) => String(g || '').replace(/\D/g, '')).filter(Boolean))];
+      const privContacts = Array.isArray(r.privateContacts) ? r.privateContacts : [];
+      const validVals = new Set(['']);
+      const pubOpts = groups.map((g) => {
+        validVals.add(g);
+        const lbl = gNames[g] ? `🐾 ${gNames[g]} (${g})` : `🐾 群 ${g}`;
+        return `<option value="${esc(g)}">${esc(lbl)}</option>`;
+      }).join('');
+      const privOpts = privContacts.map((c) => {
+        const val = `scope:private:${c.uid}`;
+        validVals.add(val);
+        const prefix = c.isOwner ? '👑 ' : '🔒 ';
+        return `<option value="${esc(val)}">${prefix}${esc(c.label)} (${esc(c.uid)})</option>`;
+      }).join('');
+      gSel.innerHTML = '<option value="">🌐 全部公开猫窝</option>'
+        + (pubOpts ? `<optgroup label="🐾 公开群聊猫窝">${pubOpts}</optgroup>` : '')
+        + (privOpts ? `<optgroup label="🔒 单好友私聊猫窝（严格物理隔离）">${privOpts}</optgroup>` : '');
+      gSel.value = validVals.has(tv) ? tv : '';
+    }
+
+    const rect = canvas.getBoundingClientRect();
+    const w = Math.max(360, Math.round(rect.width || 720));
+    const h = Math.max(340, Math.round(rect.height || 500));
+    memStarmapState.width = w;
+    memStarmapState.height = h;
+    buildMemStarmapBgStars(w, h);
+
+    const rawNodes = Array.isArray(r.nodes) ? r.nodes : [];
+    const rawEdges = Array.isArray(r.edges) ? r.edges : [];
+    const cx = w * 0.5;
+    const cy = h * 0.5;
+    const goldenAngle = Math.PI * (3 - Math.sqrt(5));
+
+    // 按群分配独立扇区轨道锚点，彻底消除多群节点在画布中心缠成毛线球
+    const groupHubs = rawNodes.filter((n) => n.type === 'group');
+    const hubAnchorByGid = new Map();
+    const nonGlobalHubs = groupHubs.filter((n) => n.groupId !== 'global');
+    const orbitRx = Math.min(w * 0.31, 215);
+    const orbitRy = Math.min(h * 0.28, 155);
+    if (groupHubs.length <= 1) {
+      if (groupHubs[0]) hubAnchorByGid.set(String(groupHubs[0].groupId || ''), { x: cx, y: cy, id: groupHubs[0].id });
+    } else {
+      const globalHub = groupHubs.find((n) => n.groupId === 'global');
+      if (globalHub && nonGlobalHubs.length >= 2) {
+        hubAnchorByGid.set('global', { x: cx, y: cy, id: globalHub.id });
+      }
+      const ringList = (globalHub && nonGlobalHubs.length >= 2) ? nonGlobalHubs : groupHubs;
+      ringList.forEach((hub, i) => {
+        const theta = -Math.PI * 0.5 + (i * Math.PI * 2) / Math.max(1, ringList.length);
+        hubAnchorByGid.set(String(hub.groupId || ''), {
+          x: cx + Math.cos(theta) * orbitRx,
+          y: cy + Math.sin(theta) * orbitRy,
+          id: hub.id,
+        });
+      });
+    }
+
+    const localCountByGid = new Map();
+    memStarmapState.nodes = rawNodes.map((nd, idx) => {
+      const homeGid = resolveNodeHomeGroupId(nd);
+      const anc = hubAnchorByGid.get(homeGid) || { x: cx, y: cy, id: '' };
+      if (nd.type === 'group') {
+        return {
+          ...nd,
+          anchorX: anc.x,
+          anchorY: anc.y,
+          homeHubId: '',
+          x: anc.x,
+          y: anc.y,
+          vx: 0,
+          vy: 0,
+        };
+      }
+      const k = (localCountByGid.get(homeGid) || 0) + 1;
+      localCountByGid.set(homeGid, k);
+      const orbit = 32 + Math.sqrt(k) * 22;
+      const ang = (k + idx * 0.17) * goldenAngle;
+      return {
+        ...nd,
+        anchorX: anc.x,
+        anchorY: anc.y,
+        homeHubId: anc.id,
+        x: anc.x + Math.cos(ang) * orbit,
+        y: anc.y + Math.sin(ang) * orbit,
+        vx: 0,
+        vy: 0,
+      };
+    });
+    memStarmapState.edges = rawEdges;
+    memStarmapState.nodeById = new Map(memStarmapState.nodes.map((n) => [n.id, n]));
+    const nbMap = new Map();
+    for (const n of memStarmapState.nodes) nbMap.set(n.id, new Set());
+    for (const e of rawEdges) {
+      nbMap.get(e.source)?.add(e.target);
+      nbMap.get(e.target)?.add(e.source);
+    }
+    memStarmapState.neighborsById = nbMap;
+    memStarmapState.panX = 0;
+    memStarmapState.panY = 0;
+    memStarmapState.scale = 1;
+
+    // 同步预热 95 步消除初始抖动，再用 ~36 帧平滑收敛后完全静止（闲时 0% CPU）
+    for (let s = 0; s < 95; s += 1) stepMemStarmapPhysics(0.32);
+    const st = r.stats || {};
+    if (metaEl) {
+      const modeLabel = tv.startsWith('scope:private:') ? '🔒 单好友私聊视图 · ' : '';
+      metaEl.textContent = `${modeLabel}节点 ${st.totalNodes || memStarmapState.nodes.length}（群友 ${st.members || 0} · 毛球 ${st.facts || 0} · 手账 ${st.wikis || 0}）· 连线 ${st.totalEdges || rawEdges.length}（羁绊 ${st.relationEdges || 0} · 同好 ${st.sharedTopicEdges || 0}）`;
+    }
+    const selNode = memStarmapState.selectedId ? memStarmapState.nodeById.get(memStarmapState.selectedId) : null;
+    renderMemStarmapInspector(selNode || null);
+    scheduleMemStarmapSettle(36);
+  } catch (err) {
+    if (metaEl) metaEl.textContent = '图谱加载失败：' + (err?.message ?? err);
+  }
+}
+
+document.getElementById('memStarmapGroupFilter')?.addEventListener('change', (ev) => {
+  memStarmapState.targetValue = ev.target.value || '';
+  memStarmapState.selectedId = '';
+  void loadMemStarmapTab();
+});
+document.getElementById('memStarmapSearchInput')?.addEventListener('input', (ev) => {
+  memStarmapState.search = ev.target.value || '';
+  drawMemStarmapFrame();
+});
+document.getElementById('memStarmapResetViewBtn')?.addEventListener('click', () => {
+  memStarmapState.panX = 0;
+  memStarmapState.panY = 0;
+  memStarmapState.scale = 1;
+  drawMemStarmapFrame();
+});
+document.getElementById('memStarmapRefreshBtn')?.addEventListener('click', () => void loadMemStarmapTab());
