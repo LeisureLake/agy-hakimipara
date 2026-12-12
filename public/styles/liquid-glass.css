@@ -1463,24 +1463,51 @@
     transform: none;
   }
 
-  /* 弹簧按压触底时的景深阴影收紧与内凹高光反馈 */
+  /* 弹簧按压触底时的指针锚定动态折射镜面高光与色散边缘联动 (Kyant0 InteractiveHighlight) */
   button[data-spring-pressed="1"]:not(:disabled),
   .update-pill-btn[data-spring-pressed="1"]:not(:disabled),
   .icon-button[data-spring-pressed="1"]:not(:disabled),
+  .sidebar .nav-item[data-spring-pressed="1"],
   .tag[data-spring-pressed="1"] {
+    border-color: rgba(255, 255, 255, 0.68) !important;
+    background-image: radial-gradient(
+      130% 130% at var(--press-x, 50%) var(--press-y, 18%),
+      rgba(255, 255, 255, 0.30) 0%,
+      rgba(186, 230, 253, 0.10) 44%,
+      transparent 76%
+    );
     box-shadow:
-      inset 0 2px 4px rgba(15, 23, 42, 0.14),
-      inset 0 1px 0.5px rgba(255, 255, 255, 0.65),
-      0 2px 6px -2px rgba(31, 38, 135, 0.16) !important;
+      inset 0 1.5px 1.2px rgba(255, 255, 255, 0.88),
+      inset 1.2px 0 1.6px rgba(56, 189, 248, 0.30),
+      inset -1.2px 0 1.6px rgba(232, 121, 249, 0.26),
+      inset 0 2px 5px rgba(15, 23, 42, 0.14),
+      0 3px 10px -2px rgba(56, 189, 248, 0.22) !important;
   }
   button.primary[data-spring-pressed="1"]:not(:disabled) {
+    border-color: rgba(255, 255, 255, 0.84) !important;
+    filter: brightness(1.06) saturate(1.08);
     box-shadow:
-      inset 0 2.5px 6px rgba(12, 22, 78, 0.38),
-      inset 0 1px 0.8px rgba(255, 255, 255, 0.65),
-      0 4px 12px -3px rgba(59, 102, 245, 0.42) !important;
+      inset 0 1.8px 1.4px rgba(255, 255, 255, 0.92),
+      inset 1.5px 0 2px rgba(125, 211, 252, 0.48),
+      inset -1.5px 0 2px rgba(244, 114, 182, 0.38),
+      inset 0 2.5px 7px rgba(12, 22, 78, 0.32),
+      0 6px 18px -3px rgba(59, 102, 245, 0.56) !important;
+  }
+  .ms-model-card[data-spring-pressed="1"],
+  .ob-preset-card[data-spring-pressed="1"],
+  .v2-preset-card[data-spring-pressed="1"],
+  .metric-link[data-spring-pressed="1"],
+  .persona-item[data-spring-pressed="1"],
+  .overview-summary .metric[data-card-pressed="1"] {
+    border-color: rgba(255, 255, 255, 0.64) !important;
+    box-shadow:
+      inset 0 1.5px 1.4px rgba(255, 255, 255, 0.78),
+      inset 1.2px 0 1.6px rgba(56, 189, 248, 0.24),
+      inset -1.2px 0 1.6px rgba(232, 121, 249, 0.20),
+      var(--jelly-shadow) !important;
   }
 
-  /* 液态胶囊弹簧拨杆开关（浅色模式使用清爽浅蓝白槽，绝不发黑） */
+  /* 液态胶囊弹簧拨杆开关（Kyant0 LiquidToggle 液滴物理：按压晶莹膨胀 + 速度拉伸回弹） */
   input[type="checkbox"]:not([data-slang-select]):not([data-sticker-select]):not(#slangCandidateSelectAll):not(#slangConfirmedSelectAll):not(#slangRejectedSelectAll) {
     -webkit-appearance: none;
     appearance: none;
@@ -1498,6 +1525,7 @@
       inset 0 1px 2.5px rgba(30, 48, 96, 0.10),
       0 1px 0.5px rgba(255, 255, 255, 0.85);
     cursor: pointer;
+    touch-action: pan-y;
     flex-shrink: 0;
     transition:
       background 0.24s ease,
@@ -1523,13 +1551,15 @@
     box-shadow:
       0 2px 5px rgba(15, 23, 42, 0.22),
       inset 0 1px 0.6px rgba(255, 255, 255, 0.95);
+    transform-origin: center center;
     transition:
       left 0.42s cubic-bezier(0.32, 1.72, 0.38, 1),
       width 0.22s cubic-bezier(0.32, 1.65, 0.4, 1),
-      transform 0.38s cubic-bezier(0.32, 1.72, 0.38, 1);
+      transform 0.38s cubic-bezier(0.32, 1.72, 0.38, 1),
+      background 0.18s ease,
+      box-shadow 0.18s ease;
   }
-  /* 按住开关瞬间水滴珠横向蓄力拉长 */
-  input[type="checkbox"]:not([data-slang-select]):not([data-sticker-select]):not(#slangCandidateSelectAll):not(#slangConfirmedSelectAll):not(#slangRejectedSelectAll):active::after {
+  input[type="checkbox"]:not([data-slang-select]):not([data-sticker-select]):not(#slangCandidateSelectAll):not(#slangConfirmedSelectAll):not(#slangRejectedSelectAll):not(.lg-toggle-live):active::after {
     width: 20px;
   }
   input[type="checkbox"]:not([data-slang-select]):not([data-sticker-select]):not(#slangCandidateSelectAll):not(#slangConfirmedSelectAll):not(#slangRejectedSelectAll):checked {
@@ -1539,12 +1569,32 @@
       inset 0 1px 1px rgba(255, 255, 255, 0.42),
       0 4px 12px -2px rgba(59, 102, 245, 0.38);
   }
-  input[type="checkbox"]:not([data-slang-select]):not([data-sticker-select]):not(#slangCandidateSelectAll):not(#slangConfirmedSelectAll):not(#slangRejectedSelectAll):checked::after {
+  input[type="checkbox"]:not([data-slang-select]):not([data-sticker-select]):not(#slangCandidateSelectAll):not(#slangConfirmedSelectAll):not(#slangRejectedSelectAll):not(.lg-toggle-live):checked::after {
     left: 18px;
   }
-  input[type="checkbox"]:not([data-slang-select]):not([data-sticker-select]):not(#slangCandidateSelectAll):not(#slangConfirmedSelectAll):not(#slangRejectedSelectAll):checked:active::after {
+  input[type="checkbox"]:not([data-slang-select]):not([data-sticker-select]):not(#slangCandidateSelectAll):not(#slangConfirmedSelectAll):not(#slangRejectedSelectAll):not(.lg-toggle-live):checked:active::after {
     left: 14px;
     width: 20px;
+  }
+  input[type="checkbox"].lg-toggle-live:not([data-slang-select]):not([data-sticker-select]):not(#slangCandidateSelectAll):not(#slangConfirmedSelectAll):not(#slangRejectedSelectAll)::after {
+    left: 2px !important;
+    width: 16px !important;
+    transition: background 0.15s ease, box-shadow 0.15s ease !important;
+    transform: translate3d(calc(var(--tg-p, 0) * 16px), calc(var(--tg-press, 0) * -0.85px), 0) scale(var(--tg-sx, 1), var(--tg-sy, 1)) skewX(var(--tg-skew, 0deg)) !important;
+  }
+  input[type="checkbox"].is-toggle-pressing:not([data-slang-select]):not([data-sticker-select]):not(#slangCandidateSelectAll):not(#slangConfirmedSelectAll):not(#slangRejectedSelectAll)::after {
+    background: radial-gradient(
+      120% 95% at 50% 18%,
+      rgba(255, 255, 255, 0.94) 0%,
+      rgba(224, 242, 254, 0.58) 54%,
+      rgba(255, 255, 255, 0.84) 100%
+    );
+    box-shadow:
+      inset 0 1.4px 1.2px rgba(255, 255, 255, 0.98),
+      inset 1.2px 0 1.5px rgba(56, 189, 248, 0.42),
+      inset -1.2px 0 1.5px rgba(232, 121, 249, 0.36),
+      0 5px 14px -2px rgba(37, 99, 235, 0.42),
+      0 2px 5px rgba(15, 23, 42, 0.24);
   }
   /* 联系人列表中的勾选框保留清爽方圆小尺寸，避免挤压群号布局 */
   .ob-contact-item input[type="checkbox"] {
@@ -3883,30 +3933,72 @@
   .v2-feat-extra:empty { display: none; }
   .v2-feat-extra { margin-top: 8px; display: flex; gap: 6px; flex-wrap: wrap; }
   .v2-feat-extra select, .v2-feat-extra input { font-size: 12px; padding: 5px 9px; min-width: 0; }
-  .v2-switch { position: relative; flex-shrink: 0; width: 36px; height: 21px; margin: 1px 0 0; cursor: pointer; }
-  .v2-switch input { position: absolute; inset: 0; opacity: 0; margin: 0; width: 100%; height: 100%; cursor: pointer; }
+  .v2-switch { position: relative; flex-shrink: 0; width: 36px; height: 21px; margin: 1px 0 0; cursor: pointer; touch-action: pan-y; user-select: none; }
+  .v2-switch input { position: absolute; inset: 0; opacity: 0 !important; margin: 0; width: 100% !important; height: 100% !important; min-width: 0 !important; border: 0 !important; box-shadow: none !important; background: transparent !important; cursor: pointer; z-index: 3; }
   .v2-switch span {
     position: absolute;
     inset: 0;
     border-radius: 999px;
-    background: rgba(148, 163, 184, 0.35);
-    transition: background 180ms ease;
+    background: rgba(148, 163, 184, 0.32);
+    border: 1px solid rgba(255, 255, 255, 0.16);
+    box-shadow: inset 0 1px 2.5px rgba(15, 23, 42, 0.24);
+    transition: background 180ms ease, border-color 180ms ease, box-shadow 180ms ease;
     pointer-events: none;
   }
   .v2-switch span::after {
     content: '';
     position: absolute;
-    top: 2.5px;
-    left: 2.5px;
+    top: 1.5px;
+    left: 1.5px;
     width: 16px;
     height: 16px;
-    border-radius: 50%;
-    background: #fff;
-    box-shadow: 0 1px 3px rgba(0, 0, 0, 0.3);
-    transition: transform 200ms cubic-bezier(0.22, 1, 0.36, 1);
+    border-radius: 999px;
+    background: linear-gradient(180deg, #ffffff 0%, #f1f5ff 100%);
+    border: 1px solid rgba(255, 255, 255, 0.92);
+    box-shadow:
+      0 2px 5px rgba(15, 23, 42, 0.28),
+      inset 0 1px 0.6px rgba(255, 255, 255, 0.96);
+    transform-origin: center center;
+    transition:
+      transform 220ms cubic-bezier(0.22, 1, 0.36, 1),
+      background 160ms ease,
+      box-shadow 160ms ease,
+      border-color 160ms ease;
   }
-  .v2-switch input:checked + span { background: #6366f1; }
-  .v2-switch input:checked + span::after { transform: translateX(15px); }
+  .v2-switch input:checked + span {
+    background: linear-gradient(135deg, #4f46e5 0%, #6366f1 55%, #7c3aed 100%);
+    border-color: rgba(165, 180, 252, 0.45);
+    box-shadow:
+      inset 0 1px 1px rgba(255, 255, 255, 0.36),
+      0 3px 10px -2px rgba(99, 102, 241, 0.44);
+  }
+  .v2-switch:not(.lg-toggle-live) input:checked + span::after { transform: translateX(15px); }
+  .v2-switch.lg-toggle-live span::after {
+    transition: background 140ms ease, box-shadow 140ms ease, border-color 140ms ease !important;
+    transform: translate3d(calc(var(--tg-p, 0) * 15px), calc(var(--tg-press, 0) * -0.85px), 0) scale(var(--tg-sx, 1), var(--tg-sy, 1)) skewX(var(--tg-skew, 0deg)) !important;
+  }
+  .v2-switch.is-toggle-pressing span::after {
+    background: radial-gradient(
+      120% 95% at 50% 18%,
+      rgba(255, 255, 255, 0.64) 0%,
+      rgba(224, 242, 254, 0.24) 52%,
+      rgba(255, 255, 255, 0.46) 100%
+    );
+    backdrop-filter: blur(2.5px) saturate(220%) contrast(1.12) brightness(1.10);
+    -webkit-backdrop-filter: blur(2.5px) saturate(220%) contrast(1.12) brightness(1.10);
+    border-color: rgba(255, 255, 255, 0.92);
+    box-shadow:
+      inset 0 1.4px 1.2px rgba(255, 255, 255, 0.96),
+      inset 1.2px 0 1.6px rgba(56, 189, 248, 0.44),
+      inset -1.2px 0 1.6px rgba(232, 121, 249, 0.38),
+      0 5px 14px -2px rgba(15, 23, 42, 0.42);
+  }
+  @supports (backdrop-filter: url(#lg-disp-capsule) blur(2px)) {
+    .v2-switch.is-toggle-pressing span::after {
+      backdrop-filter: url(#lg-disp-capsule) blur(2px) saturate(230%) contrast(1.14) brightness(1.12);
+      -webkit-backdrop-filter: url(#lg-disp-capsule) blur(2px) saturate(230%) contrast(1.14) brightness(1.12);
+    }
+  }
   .v2-switch input:disabled + span { opacity: 0.55; }
   .v2-switch input:focus-visible + span { outline: 2px solid var(--accent); outline-offset: 2px; }
   #section-social-v2 .v2-group-gear {
@@ -4403,7 +4495,8 @@
     transition-duration: 55ms !important;
   }
   html[data-theme-variant^="google-"] #lgTunerBtn,
-  html[data-theme-variant^="google-"] #lgTunerPanel {
+  html[data-theme-variant^="google-"] #lgTunerPanel,
+  html[data-theme-variant^="google-"] #lgTunerPop {
     display: none !important;
   }
   /* 窄屏与侧边面板自适应网格断点 */

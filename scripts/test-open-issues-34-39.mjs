@@ -8,6 +8,7 @@ import { fileURLToPath } from 'node:url';
 import { buildPrivateCrossGroupMemory } from '../src/bm25-search.js';
 import { createWakePromptAndScheduler } from '../src/bridge/wake-prompt-and-scheduler.js';
 import { buildMcpConsoleHtml } from '../src/mcp-console-app.js';
+import { createConsoleAdminRoutes } from '../src/routes/console-admin.js';
 import {
   buildOwnerAlarmPrompt,
   buildOwnerProactivePrompt,
@@ -560,4 +561,596 @@ test('PR #34: 自定义背景改用 <img id="customBgImg"> 直出绕过 Chromium
   const bundledMcpHtml = buildMcpConsoleHtml();
   assert.ok(bundledMcpHtml.includes('id="customBgImg"'), 'MCP 单文件 HTML 必须保留 #customBgImg');
   assert.ok(bundledMcpHtml.includes('function ensureBgLayerImg()'));
+});
+
+function createLiquidGlassBatchHarness(setupDom) {
+  function makeClassList(initial = []) {
+    const set = new Set(initial);
+    return {
+      add: (...xs) => xs.forEach((x) => x && set.add(x)),
+      remove: (...xs) => xs.forEach((x) => set.delete(x)),
+      toggle: (x, force) => {
+        const on = force === undefined ? !set.has(x) : Boolean(force);
+        if (on) set.add(x); else set.delete(x);
+        return on;
+      },
+      contains: (x) => set.has(x),
+      toArray: () => [...set],
+    };
+  }
+  function makeStyle() {
+    const props = new Map();
+    return new Proxy({
+      setProperty(k, v) { props.set(k, String(v)); },
+      getPropertyValue(k) { return props.get(k) || ''; },
+      removeProperty(k) { props.delete(k); },
+    }, {
+      get: (t, p) => (p in t ? t[p] : (props.get(p) || '')),
+      set: (_t, p, v) => { props.set(p, String(v)); return true; },
+    });
+  }
+  function makeElement(tag, opts = {}) {
+    const listeners = new Map();
+    const attrs = new Map(Object.entries(opts.attrs || {}));
+    const children = [];
+    const el = {
+      tagName: tag.toUpperCase(),
+      id: opts.id || '',
+      type: opts.type || '',
+      min: opts.min ?? '',
+      max: opts.max ?? '',
+      step: opts.step ?? '',
+      value: opts.value ?? '',
+      checked: Boolean(opts.checked),
+      disabled: Boolean(opts.disabled),
+      hidden: Boolean(opts.hidden),
+      textContent: '',
+      innerHTML: '',
+      isConnected: true,
+      offsetParent: {},
+      offsetLeft: opts.offsetLeft ?? 0,
+      offsetTop: opts.offsetTop ?? 0,
+      offsetWidth: opts.width ?? 200,
+      offsetHeight: opts.height ?? 32,
+      clientWidth: opts.width ?? 200,
+      clientHeight: opts.height ?? 32,
+      dataset: { ...(opts.dataset || {}) },
+      classList: makeClassList(opts.classes || []),
+      get className() { return this.classList.toArray().join(' '); },
+      set className(v) {
+        for (const old of this.classList.toArray()) this.classList.remove(old);
+        String(v || '').split(/\s+/).filter(Boolean).forEach((c) => this.classList.add(c));
+      },
+      style: makeStyle(),
+      parentElement: null,
+      parentNode: null,
+      children,
+      get firstChild() { return children[0] || null; },
+      _rect: { left: 0, top: 0, width: opts.width ?? 200, height: opts.height ?? 32, ...(opts.rect || {}) },
+      getBoundingClientRect() { return { ...this._rect }; },
+      getClientRects() { return [this.getBoundingClientRect()]; },
+      getContext() { return null; },
+      setAttribute(k, v) {
+        attrs.set(k, String(v));
+        if (k.startsWith('data-')) {
+          const camel = k.slice(5).replace(/-([a-z])/g, (_, c) => c.toUpperCase());
+          this.dataset[camel] = String(v);
+        }
+      },
+      setAttributeNS(_ns, k, v) { attrs.set(k, String(v)); },
+      getAttribute(k) { return attrs.has(k) ? attrs.get(k) : null; },
+      removeAttribute(k) {
+        attrs.delete(k);
+        if (k.startsWith('data-')) {
+          const camel = k.slice(5).replace(/-([a-z])/g, (_, c) => c.toUpperCase());
+          delete this.dataset[camel];
+        }
+      },
+      hasAttribute(k) { return attrs.has(k); },
+      contains(other) {
+        let cur = other;
+        while (cur) { if (cur === this) return true; cur = cur.parentElement; }
+        return false;
+      },
+      appendChild(child) { child.parentElement = this; child.parentNode = this; children.push(child); return child; },
+      removeChild(child) { const i = children.indexOf(child); if (i >= 0) children.splice(i, 1); return child; },
+      remove() { if (this.parentElement) this.parentElement.removeChild(this); },
+      append(...nodes) { nodes.forEach((n) => typeof n === 'object' && n && this.appendChild(n)); },
+      replaceChildren(...nodes) { children.length = 0; this.append(...nodes); },
+      after() {}, before() {}, replaceWith() {},
+      cloneNode() { return makeElement(tag, opts); },
+      prepend(...nodes) {
+        for (let i = nodes.length - 1; i >= 0; i--) {
+          const n = nodes[i];
+          if (!n || typeof n !== 'object') continue;
+          n.parentElement = this; n.parentNode = this;
+          children.unshift(n);
+        }
+      },
+      insertBefore(child, ref) {
+        child.parentElement = this; child.parentNode = this;
+        const idx = ref ? children.indexOf(ref) : -1;
+        if (idx >= 0) children.splice(idx, 0, child); else children.push(child);
+        return child;
+      },
+      addEventListener(type, fn) {
+        if (!listeners.has(type)) listeners.set(type, []);
+        listeners.get(type).push(fn);
+      },
+      removeEventListener(type, fn) {
+        if (!listeners.has(type)) return;
+        listeners.set(type, listeners.get(type).filter((f) => f !== fn));
+      },
+      dispatchEvent(ev) { return this.dispatch(ev.type, ev); },
+      dispatch(type, ev = {}) {
+        const event = typeof ev.preventDefault === 'function' ? ev : {
+          type,
+          target: ev.target || this,
+          currentTarget: this,
+          bubbles: ev.bubbles !== false,
+          button: ev.button ?? 0,
+          pointerId: ev.pointerId ?? 1,
+          pointerType: ev.pointerType || 'mouse',
+          clientX: ev.clientX ?? 0,
+          clientY: ev.clientY ?? 0,
+          defaultPrevented: false,
+          preventDefault() { this.defaultPrevented = true; },
+          stopPropagation() { this._stopped = true; },
+          stopImmediatePropagation() { this._stopped = true; },
+          ...ev,
+        };
+        event.target = ev.target || this;
+        event.currentTarget = this;
+        for (const fn of (listeners.get(type) || [])) fn.call(this, event);
+        if (event.bubbles && !event._stopped) {
+          if (this.parentElement) this.parentElement.dispatch(type, event);
+          else if (this._ownerDoc) this._ownerDoc.dispatch(type, event);
+        }
+        return event;
+      },
+      focus() {}, blur() {}, click() { this.dispatch('click'); },
+      setPointerCapture() {}, releasePointerCapture() {},
+      matches(sel) {
+        if (!sel) return false;
+        return sel.split(',').map((s) => s.trim()).some((s) => {
+          if (!s) return false;
+          if (s === 'input.lg-slider' || s === 'input[type="range"].lg-slider') return this.tagName === 'INPUT' && this.classList.contains('lg-slider');
+          if (s === 'input[type="checkbox"]') return this.tagName === 'INPUT' && this.type === 'checkbox';
+          if (s === '[data-slang-select]') return this.hasAttribute('data-slang-select') || 'slangSelect' in this.dataset;
+          if (s === '[data-sticker-select]') return this.hasAttribute('data-sticker-select') || 'stickerSelect' in this.dataset;
+          if (s === '.overview-summary .metric') return this.classList.contains('metric') && Boolean(this.parentElement?.classList?.contains('overview-summary'));
+          if (s === '.mode-row > button' || s === '.ob-mode-tabs > button') {
+            const pCls = s.split('>')[0].trim().slice(1);
+            return this.tagName === 'BUTTON' && Boolean(this.parentElement?.classList?.contains(pCls));
+          }
+          if (s.startsWith('button:not(:disabled)')) {
+            if (this.tagName !== 'BUTTON' || this.disabled) return false;
+            return !this.classList.contains('ms-effort-pill') && !this.classList.contains('live-tools-summary');
+          }
+          if (s.includes('[') || s.includes(' ') || s.includes('>')) return false;
+          let cur = s;
+          let notDisabled = false;
+          if (cur.includes(':not(:disabled)')) { notDisabled = true; cur = cur.replace(':not(:disabled)', ''); }
+          if (notDisabled && this.disabled) return false;
+          if (cur.startsWith('#')) return this.id === cur.slice(1);
+          const dotParts = cur.split('.');
+          const tagPart = dotParts[0];
+          const classes = dotParts.slice(1);
+          if (tagPart && this.tagName.toLowerCase() !== tagPart.toLowerCase()) return false;
+          if (classes.length > 0 && !classes.every((c) => this.classList.contains(c))) return false;
+          return Boolean(tagPart || classes.length > 0);
+        });
+      },
+      closest(sel) {
+        let cur = this;
+        while (cur) {
+          if (sel === '[data-no-magnetic="1"]' && cur.getAttribute && cur.getAttribute('data-no-magnetic') === '1') return cur;
+          if (cur.matches && cur.matches(sel)) return cur;
+          cur = cur.parentElement;
+        }
+        return null;
+      },
+      querySelector(sel) {
+        const hit = this.querySelectorAll(sel)[0] || null;
+        if (hit) return hit;
+        if (opts.isStub) return makeElement('div', { isStub: true });
+        return null;
+      },
+      querySelectorAll(sel) {
+        const out = [];
+        if (sel === ':scope > .lg-seg-thumb' || sel === ':scope > .ms-lg-thumb') {
+          const cls = sel.split('.')[1];
+          for (const c of this.children || []) { if (c.classList.contains(cls)) out.push(c); }
+          return out;
+        }
+        const walk = (node) => {
+          for (const c of node.children || []) {
+            if (c.matches && c.matches(sel)) out.push(c);
+            walk(c);
+          }
+        };
+        walk(this);
+        return out;
+      },
+    };
+    return el;
+  }
+
+  let now = 1000;
+  let nextRafId = 1;
+  const rafQueue = new Map();
+  let nextTimerId = 1;
+  const timers = new Map();
+  const winListeners = new Map();
+  const docListeners = new Map();
+  const fallbackById = new Map();
+  const apiRecords = [];
+  const docEl = makeElement('html', { width: 1280, height: 800 });
+  const body = makeElement('body', { width: 1280, height: 800 });
+  docEl.appendChild(body);
+  const document = {
+    documentElement: docEl,
+    body,
+    hidden: false,
+    visibilityState: 'visible',
+    activeElement: null,
+    createElement: (tag) => { const n = makeElement(tag); n._ownerDoc = document; return n; },
+    createElementNS: (_ns, tag) => makeElement(tag),
+    createDocumentFragment: () => makeElement('fragment'),
+    getElementById: (id) => {
+      let found = null;
+      const walk = (n) => { if (n.id === id) { found = n; return; } for (const c of n.children || []) { walk(c); if (found) return; } };
+      walk(docEl);
+      if (found) return found;
+      if (!fallbackById.has(id)) fallbackById.set(id, makeElement('div', { id, isStub: true }));
+      return fallbackById.get(id);
+    },
+    querySelector: (sel) => {
+      const hit = body.querySelector(sel);
+      if (hit) return hit;
+      if (!fallbackById.has('qs:' + sel)) fallbackById.set('qs:' + sel, makeElement('div', { isStub: true }));
+      return fallbackById.get('qs:' + sel);
+    },
+    querySelectorAll: (sel) => body.querySelectorAll(sel),
+    addEventListener(type, fn) { if (!docListeners.has(type)) docListeners.set(type, []); docListeners.get(type).push(fn); },
+    removeEventListener(type, fn) { if (docListeners.has(type)) docListeners.set(type, docListeners.get(type).filter((f) => f !== fn)); },
+    dispatch(type, ev = {}) {
+      const event = typeof ev.preventDefault === 'function' ? ev : {
+        type, target: ev.target || body, button: ev.button ?? 0, clientX: ev.clientX ?? 0, clientY: ev.clientY ?? 0,
+        defaultPrevented: false, preventDefault() { this.defaultPrevented = true; }, stopPropagation() { this._stopped = true; }, stopImmediatePropagation() { this._stopped = true; },
+        ...ev,
+      };
+      for (const fn of (docListeners.get(type) || [])) { fn(event); if (event._stopped) break; }
+      return event;
+    },
+  };
+  docEl._ownerDoc = document;
+  body._ownerDoc = document;
+  if (setupDom) setupDom({ docEl, body, document, makeElement });
+
+  const localStore = new Map();
+  const window = {
+    document,
+    performance: { now: () => now },
+    innerWidth: 1280, innerHeight: 800, devicePixelRatio: 1,
+    CSS: { supports: () => true },
+    matchMedia: () => ({ matches: false, addEventListener() {}, removeEventListener() {}, addListener() {}, removeListener() {} }),
+    getComputedStyle: () => ({ display: 'flex', visibility: 'visible', position: 'fixed', opacity: '1', getPropertyValue: () => '' }),
+    requestAnimationFrame(cb) { const id = nextRafId++; rafQueue.set(id, cb); return id; },
+    cancelAnimationFrame(id) { rafQueue.delete(id); },
+    addEventListener(type, fn) { if (!winListeners.has(type)) winListeners.set(type, []); winListeners.get(type).push(fn); },
+    removeEventListener(type, fn) { if (winListeners.has(type)) winListeners.set(type, winListeners.get(type).filter((f) => f !== fn)); },
+    dispatch(type, ev = {}) { for (const fn of (winListeners.get(type) || [])) fn(ev); },
+    MutationObserver: class { observe() {} disconnect() {} },
+    ResizeObserver: class { observe() {} disconnect() {} },
+    IntersectionObserver: class { observe() {} disconnect() {} },
+    localStorage: {
+      getItem: (k) => (localStore.has(k) ? localStore.get(k) : null),
+      setItem: (k, v) => { localStore.set(k, String(v)); },
+      removeItem: (k) => { localStore.delete(k); },
+    },
+    sessionStorage: { getItem: () => null, setItem() {}, removeItem() {} },
+    location: { hash: '', pathname: '/', search: '', origin: 'http://localhost', href: 'http://localhost/' },
+    history: { replaceState() {}, pushState() {} },
+    navigator: { clipboard: { writeText: async () => {} }, userAgent: 'NodeTest', language: 'zh-CN' },
+    CustomEvent: class { constructor(type, init = {}) { this.type = type; this.detail = init.detail; this.bubbles = Boolean(init.bubbles); } },
+    Event: class { constructor(type, init = {}) { this.type = type; this.bubbles = Boolean(init.bubbles); } },
+    Node: class {}, Element: class {}, HTMLElement: class {}, HTMLSelectElement: class {}, HTMLInputElement: class {}, HTMLTextAreaElement: class {},
+    Image: class {}, Audio: class { play() { return Promise.resolve(); } pause() {} },
+    URL: globalThis.URL, URLSearchParams: globalThis.URLSearchParams,
+    fetch: async (targetUrl, init = {}) => {
+      apiRecords.push({ path: String(targetUrl), method: init.method || 'GET', body: init.body ? JSON.parse(init.body) : null });
+      return { ok: true, status: 200, json: async () => ({ ok: true }), text: async () => '{"ok":true}' };
+    },
+    setTimeout(fn, ms = 0) { const id = nextTimerId++; timers.set(id, { fn, due: now + Number(ms || 0) }); return id; },
+    clearTimeout(id) { timers.delete(id); },
+    setInterval: () => 0, clearInterval() {},
+    console,
+  };
+  window.window = window; window.self = window; window.globalThis = window;
+
+  const consoleHtml = fs.readFileSync(path.join(REPO_ROOT, 'public/console.html'), 'utf8');
+  const scriptPaths = [...consoleHtml.matchAll(/<script\s+src="\/views\/([^"?]+)(?:\?[^"]*)?"/g)].map((m) => m[1]);
+  const context = vm.createContext(window);
+  for (const rel of scriptPaths) {
+    const code = fs.readFileSync(path.join(REPO_ROOT, 'public/views', rel), 'utf8');
+    vm.runInContext(code, context, { filename: rel });
+  }
+  const flushTimers = () => {
+    for (const [tid, t] of [...timers.entries()]) {
+      if (t.due <= now) { timers.delete(tid); t.fn(); }
+    }
+  };
+  return {
+    window, context, document, docEl, body, apiRecords,
+    stepFrames(count = 1, dtMs = 16) {
+      for (let i = 0; i < count; i++) {
+        now += dtMs;
+        flushTimers();
+        if (rafQueue.size === 0) continue;
+        const entries = [...rafQueue.entries()];
+        rafQueue.clear();
+        for (const [, cb] of entries) cb(now);
+      }
+    },
+    advanceTime(dt) { now += dt; flushTimers(); },
+  };
+}
+
+test('Liquid Glass Batch 1: 解析圆角矩形 SDF 法线、能量守恒 7 波长光谱色散与三档比例 RGB 色散 SVG 管线', () => {
+  const lgJs = fs.readFileSync(path.join(REPO_ROOT, 'public/views/liquid-glass.js'), 'utf8');
+  const html = fs.readFileSync(path.join(REPO_ROOT, 'public/console.html'), 'utf8');
+  const lgCss = fs.readFileSync(path.join(REPO_ROOT, 'public/styles/liquid-glass.css'), 'utf8');
+
+  assert.match(lgJs, /vec2 sdRoundBoxGrad\(/);
+  assert.match(lgJs, /float circleMap\(/);
+  assert.match(lgJs, /uCurvature/);
+  assert.match(lgJs, /uVibrancy/);
+
+  const weightMatches = [...lgJs.matchAll(/\* vec3\(([0-9.]+),\s*([0-9.]+),\s*([0-9.]+)\);/g)];
+  assert.equal(weightMatches.length, 7);
+  let sumR = 0; let sumG = 0; let sumB = 0;
+  for (const m of weightMatches) { sumR += Number(m[1]); sumG += Number(m[2]); sumB += Number(m[3]); }
+  assert.ok(Math.abs(sumR - 1) < 1e-6 && Math.abs(sumG - 1) < 1e-6 && Math.abs(sumB - 1) < 1e-6);
+
+  for (const id of ['lg-disp-capsule', 'lg-lens-bar', 'lg-lens-card', 'lgDispNodeR', 'lgDispNode', 'lgDispNodeB', 'lgDispBarR', 'lgDispBarG', 'lgDispBarB', 'lgDispCardR', 'lgDispCardG', 'lgDispCardB']) {
+    assert.ok(html.includes(`id="${id}"`), `缺少 SVG 节点 #${id}`);
+  }
+  assert.match(lgCss, /--lg-bar-filter/);
+  assert.match(lgCss, /--lg-card-filter/);
+});
+
+test('Liquid Glass Batch 2–4 前端物理与调参: LiquidSlider、分段导航、LiquidToggle、按压动态折射高光与曲率/鲜艳度同步', async () => {
+  let hostA; let inputA; let hostB; let inputB; let segTrack; let segTabs; let effortTrack; let effortThumb; let effortPills;
+  let v2SwitchLabel; let v2SwitchInput; let pillSwitchInput; let tableExcludedChk; let primaryBtn; let metricCard;
+  let tunerReset; let inCurv; let inVib;
+
+  const h = createLiquidGlassBatchHarness(({ body, document, makeElement }) => {
+    const attach = (n) => { n._ownerDoc = document; return n; };
+    for (const id of ['lgDispImg', 'lgDispImgBar', 'lgDispImgCard', 'lgDispNodeR', 'lgDispNode', 'lgDispNodeB', 'lgDispBarR', 'lgDispBarG', 'lgDispBarB', 'lgDispCardR', 'lgDispCardG', 'lgDispCardB']) {
+      body.appendChild(attach(makeElement('div', { id })));
+    }
+    hostA = attach(makeElement('div', { classes: ['lg-lens-slider'], width: 200, height: 32, rect: { left: 100, top: 20, width: 200, height: 32 } }));
+    inputA = attach(makeElement('input', { classes: ['lg-slider'], type: 'range', min: '0', max: '1', step: '0.01', value: '0.5' }));
+    hostA.appendChild(inputA);
+    hostB = attach(makeElement('div', { classes: ['lg-lens-slider'], width: 200, height: 32, rect: { left: 100, top: 80, width: 200, height: 32 } }));
+    inputB = attach(makeElement('input', { classes: ['lg-slider'], type: 'range', min: '15000', max: '500000', step: '1000', value: '257500' }));
+    hostB.appendChild(inputB);
+    body.append(hostA, hostB);
+
+    segTrack = attach(makeElement('div', { id: 'testSegTabs', classes: ['v2-main-tabs'], width: 312, height: 44, rect: { left: 20, top: 20, width: 312, height: 44 } }));
+    segTabs = [0, 1, 2].map((i) => attach(makeElement('button', {
+      classes: i === 0 ? ['v2-main-tab', 'is-active'] : ['v2-main-tab'],
+      offsetLeft: 4 + i * 102, offsetTop: 4, width: 100, height: 36, rect: { left: 24 + i * 102, top: 24, width: 100, height: 36 },
+    })));
+    segTabs.forEach((t) => segTrack.appendChild(t));
+    body.appendChild(segTrack);
+
+    effortTrack = attach(makeElement('div', { id: 'msEffortTrack', classes: ['ms-effort-track'], width: 320, height: 44, rect: { left: 10, top: 10, width: 320, height: 44 } }));
+    effortThumb = attach(makeElement('div', { id: 'msLgThumb', classes: ['ms-lg-thumb'], width: 96, height: 36 }));
+    effortPills = ['low', 'medium', 'high'].map((lvl, i) => attach(makeElement('button', {
+      classes: i === 1 ? ['ms-effort-pill', 'is-selected'] : ['ms-effort-pill'],
+      dataset: { effortId: lvl }, offsetLeft: 4 + i * 102, offsetTop: 4, width: 98, height: 36, rect: { left: 14 + i * 102, top: 14, width: 98, height: 36 },
+    })));
+    body.appendChild(effortTrack);
+
+    v2SwitchLabel = attach(makeElement('label', { classes: ['v2-switch'], width: 36, height: 21, rect: { left: 50, top: 200, width: 36, height: 21 } }));
+    v2SwitchInput = attach(makeElement('input', { type: 'checkbox', checked: false, attrs: { role: 'switch', 'aria-checked': 'false' } }));
+    v2SwitchLabel.append(v2SwitchInput, attach(makeElement('span')));
+    pillSwitchInput = attach(makeElement('input', { id: 'testPillSwitch', type: 'checkbox', checked: false, width: 38, height: 22, rect: { left: 120, top: 200, width: 38, height: 22 } }));
+    tableExcludedChk = attach(makeElement('input', { type: 'checkbox', attrs: { 'data-slang-select': '1' }, dataset: { slangSelect: '1' } }));
+    body.append(v2SwitchLabel, pillSwitchInput, tableExcludedChk);
+
+    primaryBtn = attach(makeElement('button', { classes: ['primary'], width: 120, height: 40, rect: { left: 300, top: 300, width: 120, height: 40 } }));
+    const metricGrid = attach(makeElement('div', { classes: ['overview-summary'], width: 600, height: 100 }));
+    metricCard = attach(makeElement('div', { classes: ['metric'], width: 180, height: 90, rect: { left: 20, top: 400, width: 180, height: 90 } }));
+    metricGrid.appendChild(metricCard);
+    body.append(primaryBtn, metricGrid);
+
+    const tunerBtn = attach(makeElement('button', { id: 'lgTunerBtn' }));
+    const tunerPop = attach(makeElement('div', { id: 'lgTunerPop', classes: ['lg-tuner-pop'], hidden: true }));
+    tunerReset = attach(makeElement('button', { id: 'lgTunerReset' }));
+    const inRef = attach(makeElement('input', { id: 'lgInRefract', type: 'range', value: '1.20' }));
+    const inDisp = attach(makeElement('input', { id: 'lgInDisp', type: 'range', value: '0.32' }));
+    const inRim = attach(makeElement('input', { id: 'lgInRim', type: 'range', value: '0.82' }));
+    inCurv = attach(makeElement('input', { id: 'lgInCurv', type: 'range', value: '1.00' }));
+    inVib = attach(makeElement('input', { id: 'lgInVib', type: 'range', value: '1.35' }));
+    const inSvg = attach(makeElement('input', { id: 'lgInSvg', type: 'range', value: '22' }));
+    for (const valId of ['lgValRefract', 'lgValDisp', 'lgValRim', 'lgValCurv', 'lgValVib', 'lgValSvg']) {
+      tunerPop.appendChild(attach(makeElement('b', { id: valId })));
+    }
+    tunerPop.append(tunerReset, inRef, inDisp, inRim, inCurv, inVib, inSvg);
+    body.append(tunerBtn, tunerPop);
+  });
+
+  // Batch 2: LiquidSlider + Segmented Tabs
+  const sliderEng = h.window.__lgSliderEngine;
+  assert.equal(sliderEng.isRunning(), false);
+  h.document.dispatch('pointerdown', { target: inputA, button: 0, clientX: 200, clientY: 36 });
+  h.stepFrames(55, 16);
+  assert.ok(parseFloat(hostA.style.getPropertyValue('--press-p')) > 0.98);
+  assert.equal(sliderEng.isRunning(), false);
+
+  h.document.dispatch('pointerdown', { target: inputB, button: 0, clientX: 200, clientY: 96 });
+  h.stepFrames(45, 16);
+  h.advanceTime(16);
+  inputA.value = '0.70'; h.document.dispatch('input', { target: inputA });
+  inputB.value = '354500'; h.document.dispatch('input', { target: inputB });
+  h.stepFrames(2, 16);
+  const skewA = parseFloat(hostA.style.getPropertyValue('--thumb-skew'));
+  const skewB = parseFloat(hostB.style.getPropertyValue('--thumb-skew'));
+  assert.ok(skewA < -1.5 && Math.abs(skewA - skewB) < 0.25);
+
+  inputB.value = '500000'; h.document.dispatch('input', { target: inputB });
+  h.window.dispatch('pointermove', { clientX: 600, clientY: 96 });
+  h.stepFrames(25, 16);
+  const overX = parseFloat(hostB.style.getPropertyValue('--over-x'));
+  assert.ok(overX > 5.5 && overX <= 8.05);
+  h.window.dispatch('pointerup', {});
+  h.stepFrames(90, 16);
+  assert.equal(sliderEng.isRunning(), false);
+
+  effortTrack.replaceChildren(effortThumb, ...effortPills);
+  vm.runInContext('syncLiquidEffortThumb', h.context)({ immediate: true });
+  vm.runInContext('mountLiquidSegmented', h.context)(segTrack, {
+    itemSelector: '.v2-main-tab',
+    activeClass: 'is-active',
+    onPick: (btn) => segTabs.forEach((b) => b.classList.toggle('is-active', b === btn)),
+  });
+  segTrack.__lgSeg.sync({ immediate: true });
+  assert.equal(segTrack.__lgSeg._state.raf, 0);
+
+  // Batch 3: LiquidToggle + Dynamic Press Specular Highlight
+  const tgEng = h.window.__lgToggleEngine;
+  assert.equal(tgEng.isRunning(), false);
+  assert.equal(tgEng.resolveHost(tableExcludedChk), null);
+  assert.equal(tgEng.resolveHost(v2SwitchInput)?.kind, 'v2');
+  assert.equal(tgEng.resolveHost(pillSwitchInput)?.kind, 'pill');
+
+  pillSwitchInput.dispatch('pointerdown', { button: 0, clientX: 130, clientY: 210 });
+  assert.equal(pillSwitchInput.classList.contains('is-toggle-pressing'), true);
+  h.stepFrames(55, 16);
+  assert.ok(parseFloat(pillSwitchInput.style.getPropertyValue('--tg-press')) > 0.98);
+  assert.ok(parseFloat(pillSwitchInput.style.getPropertyValue('--tg-sx')) >= 1.21);
+  assert.equal(tgEng.isRunning(), false);
+
+  h.window.dispatch('pointerup', { clientX: 130, clientY: 210 });
+  pillSwitchInput.checked = true;
+  pillSwitchInput.dispatch('change', {});
+  h.stepFrames(2, 16);
+  assert.ok(parseFloat(pillSwitchInput.style.getPropertyValue('--tg-sx')) > 1.08);
+  assert.ok(parseFloat(pillSwitchInput.style.getPropertyValue('--tg-skew')) < -0.8);
+  h.stepFrames(85, 16);
+  assert.equal(tgEng.isRunning(), false);
+  assert.equal(pillSwitchInput.classList.contains('lg-toggle-live'), false);
+
+  let v2ChangeCount = 0;
+  v2SwitchInput.addEventListener('change', () => { v2ChangeCount += 1; });
+  v2SwitchInput.dispatch('pointerdown', { button: 0, clientX: 55, clientY: 210 });
+  h.window.dispatch('pointermove', { clientX: 260, clientY: 210 });
+  h.stepFrames(25, 16);
+  const overTgP = parseFloat(v2SwitchLabel.style.getPropertyValue('--tg-p'));
+  assert.ok(overTgP > 1.08 && overTgP <= 1.21);
+  h.window.dispatch('pointerup', { clientX: 260, clientY: 210 });
+  assert.equal(v2SwitchInput.checked, true);
+  assert.equal(v2SwitchInput.getAttribute('aria-checked'), 'true');
+  assert.equal(v2ChangeCount, 1);
+  assert.equal(v2SwitchInput.dispatch('click', {}).defaultPrevented, true);
+  h.stepFrames(85, 16);
+  assert.equal(tgEng.isRunning(), false);
+
+  primaryBtn.dispatch('pointerdown', { button: 0, clientX: 330, clientY: 310 });
+  assert.equal(primaryBtn.getAttribute('data-spring-pressed'), '1');
+  assert.equal(primaryBtn.style.getPropertyValue('--press-x'), '25.0%');
+  h.document.dispatch('pointermove', { target: primaryBtn, clientX: 390, clientY: 330 });
+  assert.equal(primaryBtn.style.getPropertyValue('--press-x'), '75.0%');
+  h.window.dispatch('pointerup', {});
+  assert.equal(primaryBtn.getAttribute('data-spring-pressed'), null);
+  assert.equal(primaryBtn.style.getPropertyValue('--press-boost'), '');
+
+  metricCard.dispatch('pointerdown', { button: 0, clientX: 80, clientY: 430 });
+  assert.equal(metricCard.getAttribute('data-card-pressed'), '1');
+  assert.equal(metricCard.style.getPropertyValue('--lit-o'), '0.56');
+  h.window.dispatch('pointerup', {});
+  assert.equal(metricCard.getAttribute('data-card-pressed'), null);
+
+  // Batch 4: #lgTunerPop Curvature & Vibrancy + /api/ui-prefs Sync
+  inCurv.value = '1.55'; inCurv.dispatch('input', {});
+  inVib.value = '1.90'; inVib.dispatch('input', {});
+  assert.equal(h.docEl.style.getPropertyValue('--lg-curvature'), '1.55');
+  assert.equal(h.docEl.style.getPropertyValue('--lg-vibrancy'), '1.90');
+  assert.match(h.docEl.style.getPropertyValue('--lg-card-filter'), /saturate\(2\.46\)/);
+  h.advanceTime(260);
+  await Promise.resolve();
+  const opticsPosts = h.apiRecords.filter((c) => c.path.includes('api/ui-prefs') && c.method === 'POST' && c.body?.optics);
+  assert.ok(opticsPosts.length >= 1);
+  assert.equal(opticsPosts.at(-1).body.optics.curvature, 1.55);
+  assert.equal(opticsPosts.at(-1).body.optics.vibrancy, 1.90);
+  tunerReset.dispatch('click', {});
+  assert.deepEqual({ ...h.window.__lgOptics.get() }, {
+    refract: 1.20, disp: 0.32, rim: 0.82, svgScale: 22, curvature: 1.00, vibrancy: 1.35,
+  });
+});
+
+test('Liquid Glass Batch 4 后端 /api/ui-prefs 6 维光学参数归一化持久化与 MCP 单文件内联打包解析', async () => {
+  const tmpStateDir = fs.mkdtempSync(path.join(REPO_ROOT, '.tmp-lg-prefs-'));
+  try {
+    const router = createConsoleAdminRoutes({
+      cfg: {},
+      STATE_DIR: tmpStateDir,
+      readJsonSafe: (p, fb) => { try { return JSON.parse(fs.readFileSync(p, 'utf8')); } catch { return fb; } },
+      atomicWriteJson: (p, obj) => fs.writeFileSync(p, JSON.stringify(obj, null, 2)),
+    });
+    async function invokeUiPrefs(method, pathname, body = null) {
+      let status = 200; let payload = null;
+      const handled = await router(
+        { method, headers: {} },
+        {},
+        new URL(pathname, 'http://localhost'),
+        {
+          readBody: async () => (body || {}),
+          sendJson: (data, code = 200) => { status = code; payload = data; },
+        },
+      );
+      assert.equal(handled, true);
+      return { status, payload };
+    }
+
+    const init = await invokeUiPrefs('GET', '/api/ui-prefs');
+    assert.equal(init.status, 200);
+    assert.deepEqual(Object.keys(init.payload.prefs).sort(), [
+      'blur', 'cardOpacity', 'fileName', 'fit', 'frostedBlur', 'scrim', 'simpleCardOpacity', 'styleMode', 'theme',
+    ]);
+    assert.deepEqual(init.payload.optics, {
+      refract: 1.20, disp: 0.32, rim: 0.82, svgScale: 22, curvature: 1.00, vibrancy: 1.35,
+    });
+
+    await invokeUiPrefs('POST', '/api/ui-prefs', {
+      prefs: { styleMode: 'liquid', theme: 'light', blur: 6, scrim: 20, cardOpacity: 70, frostedBlur: 18, simpleCardOpacity: 88, fit: 'contain', fileName: 'cat.webp' },
+    });
+    const optSave = await invokeUiPrefs('POST', '/api/ui-prefs', {
+      optics: { refract: 9.5, disp: -0.4, rim: 1.35, svgScale: 41.7, curvature: 1.65, vibrancy: 2.05 },
+    });
+    assert.equal(optSave.payload.prefs.theme, 'light');
+    assert.equal(optSave.payload.prefs.fileName, 'cat.webp');
+    assert.deepEqual(optSave.payload.optics, {
+      refract: 2.20, disp: 0, rim: 1.35, svgScale: 42, curvature: 1.65, vibrancy: 2.05,
+    });
+
+    const reload = await invokeUiPrefs('GET', '/api/ui-prefs');
+    assert.deepEqual(reload.payload.optics, {
+      refract: 2.20, disp: 0, rim: 1.35, svgScale: 42, curvature: 1.65, vibrancy: 2.05,
+    });
+  } finally {
+    fs.rmSync(tmpStateDir, { recursive: true, force: true });
+  }
+
+  const mcpHtml = buildMcpConsoleHtml();
+  assert.ok(mcpHtml.includes('id="lgInCurv"') && mcpHtml.includes('id="lgInVib"'));
+  assert.ok(mcpHtml.includes('__lgToggleEngine') && mcpHtml.includes('__lgSliderEngine') && mcpHtml.includes('__lgOptics'));
+  const inlineScripts = [...mcpHtml.matchAll(/<script\b[^>]*>([\s\S]*?)<\/script>/gi)].map((m) => m[1]);
+  assert.ok(inlineScripts.length >= 1);
+  for (let i = 0; i < inlineScripts.length; i++) {
+    new vm.Script(inlineScripts[i], { filename: `mcp-bundle-${i}.js` });
+  }
 });

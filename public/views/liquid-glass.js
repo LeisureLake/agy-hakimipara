@@ -12,26 +12,58 @@
   function isMagneticDisabled() {
     return isGoogleDarkTheme() || document.documentElement.dataset.noMagnetic === '1';
   }
-  var opts = { refract: 1.20, disp: 0.32, rim: 0.82, mag: 0.28, svgScale: 22 };
+  var DEFAULT_OPTICS = { refract: 1.20, disp: 0.32, rim: 0.82, mag: 0.28, svgScale: 22, curvature: 1.00, vibrancy: 1.35 };
+  var opts = { refract: 1.20, disp: 0.32, rim: 0.82, mag: 0.28, svgScale: 22, curvature: 1.00, vibrancy: 1.35 };
+  var opticsUserEdited = false;
+  var opticsRemoteTimer = 0;
+  var sdfCurvRebuildTimer = 0;
+  function clampOptFloat(v, lo, hi, digits, fb) {
+    var n = Number(v);
+    if (!Number.isFinite(n)) return fb;
+    var c = Math.max(lo, Math.min(hi, n));
+    var f = Math.pow(10, digits);
+    return Math.round(c * f) / f;
+  }
+  function assignNormalizedOptics(src) {
+    if (!src || typeof src !== 'object') return;
+    if (src.refract !== undefined) opts.refract = clampOptFloat(src.refract, 0, 2.2, 2, opts.refract);
+    if (src.disp !== undefined) opts.disp = clampOptFloat(src.disp, 0, 1.0, 2, opts.disp);
+    if (src.rim !== undefined) opts.rim = clampOptFloat(src.rim, 0.2, 1.5, 2, opts.rim);
+    if (src.svgScale !== undefined && Number.isFinite(Number(src.svgScale))) {
+      opts.svgScale = Math.max(0, Math.min(48, Math.round(Number(src.svgScale))));
+    }
+    if (src.curvature !== undefined) opts.curvature = clampOptFloat(src.curvature, 0.4, 1.8, 2, opts.curvature);
+    if (src.vibrancy !== undefined) opts.vibrancy = clampOptFloat(src.vibrancy, 0.8, 2.2, 2, opts.vibrancy);
+  }
+  function getOpticsSnapshot() {
+    return {
+      refract: opts.refract,
+      disp: opts.disp,
+      rim: opts.rim,
+      svgScale: opts.svgScale,
+      curvature: opts.curvature,
+      vibrancy: opts.vibrancy
+    };
+  }
   try {
     var savedOpts = JSON.parse(localStorage.getItem('agy-hakimi-optics') || 'null');
-    if (savedOpts && typeof savedOpts === 'object') {
-      if (Number.isFinite(Number(savedOpts.refract))) opts.refract = Number(savedOpts.refract);
-      if (Number.isFinite(Number(savedOpts.disp))) opts.disp = Number(savedOpts.disp);
-      if (Number.isFinite(Number(savedOpts.rim))) opts.rim = Number(savedOpts.rim);
-      if (Number.isFinite(Number(savedOpts.svgScale))) opts.svgScale = Number(savedOpts.svgScale);
-    }
+    if (savedOpts && typeof savedOpts === 'object') assignNormalizedOptics(savedOpts);
   } catch (e) {}
+  if (window.__hydratedUiOptics && typeof window.__hydratedUiOptics === 'object') {
+    assignNormalizedOptics(window.__hydratedUiOptics);
+  }
 
   // ── 1. 多比例各向同性解析圆角矩形 SDF 位移贴图 + RGB 三通道色散 SVG 滤镜管线（源自 Kyant0 LiquidGlass 光学模型）──
   var cachedSdfMaps = null;
-  function generateAnalyticalSdfMapUrl(w, h, rRatio, depthMix) {
+  var cachedSdfCurvature = 1.00;
+  function generateAnalyticalSdfMapUrl(w, h, rRatio, depthMix, curvScale) {
     var cvs = document.createElement('canvas');
     cvs.width = w; cvs.height = h;
     var ctx = cvs.getContext('2d');
     if (!ctx) return '';
     var imgData = ctx.createImageData(w, h);
     var data = imgData.data;
+    var curv = Math.max(0.4, Math.min(1.8, Number(curvScale) || 1.0));
     var bx = w * 0.5;
     var by = h * 0.5;
     var minHalf = Math.min(bx, by);
@@ -40,7 +72,8 @@
     var r = Math.max(1.5, Math.min(innerMin, innerMin * rRatio));
     var hx = (bx - inset) - r;
     var hy = (by - inset) - r;
-    var band = Math.max(4.0, innerMin * 0.62);
+    var band = Math.max(3.5, innerMin * 0.62 * curv);
+    var curvExp = 1.0 / curv;
     var rawDx = new Float32Array(w * h);
     var rawDy = new Float32Array(w * h);
     var maxAbs = 0.001;
@@ -57,7 +90,6 @@
         var outL = Math.hypot(mx, my);
         var inMax = Math.min(Math.max(qx, qy), 0);
         var d = outL + inMax - r;
-        // 解析 SDF 梯度法线（消除长宽比悬殊时的转角拉伸伪影）
         var gx = 0, gy = 0;
         if (outL > 0.0001) {
           gx = sx * (mx / outL);
@@ -67,9 +99,9 @@
         } else {
           gy = sy;
         }
-        // Kyant circleMap 球面曲率轮廓: 1 - sqrt(1 - u^2)，中心平坦零畸变，边缘强折射弯曲
         var u = Math.max(0, Math.min(1, 1 + d / band));
-        var circleFactor = 1 - Math.sqrt(Math.max(0, 1 - u * u));
+        var uCurv = u > 0 ? Math.pow(u, curvExp) : 0;
+        var circleFactor = 1 - Math.sqrt(Math.max(0, 1 - uCurv * uCurv));
         var feather = 1;
         if (d > 0) {
           var ft = Math.max(0, Math.min(1, 1 - d / Math.max(inset, 1)));
@@ -117,16 +149,24 @@
     if (elG) elG.setAttribute('scale', gVal.toFixed(2));
     if (elB) elB.setAttribute('scale', bVal.toFixed(2));
   }
-  function buildCapsuleDisplacementMap(scaleOverride) {
+  function syncRootOpticalCssVars() {
+    var rootStyle = document.documentElement && document.documentElement.style;
+    if (!rootStyle) return;
+    rootStyle.setProperty('--lg-curvature', opts.curvature.toFixed(2));
+    rootStyle.setProperty('--lg-vibrancy', opts.vibrancy.toFixed(2));
+  }
+  function buildCapsuleDisplacementMap(scaleOverride, rebuildMaps) {
     try {
+      syncRootOpticalCssVars();
       var imgEl = document.getElementById('lgDispImg');
       var dispEl = document.getElementById('lgDispNode');
       if (!imgEl || !dispEl) return;
-      if (!cachedSdfMaps) {
+      if (!cachedSdfMaps || rebuildMaps) {
+        cachedSdfCurvature = opts.curvature;
         cachedSdfMaps = {
-          pill: generateAnalyticalSdfMapUrl(192, 96, 0.94, 0.24),
-          bar: generateAnalyticalSdfMapUrl(320, 48, 0.94, 0.16),
-          card: generateAnalyticalSdfMapUrl(160, 200, 0.24, 0.20)
+          pill: generateAnalyticalSdfMapUrl(192, 96, 0.94, 0.24, opts.curvature),
+          bar: generateAnalyticalSdfMapUrl(320, 48, 0.94, 0.16, opts.curvature),
+          card: generateAnalyticalSdfMapUrl(160, 200, 0.24, 0.20, opts.curvature)
         };
         setFeImageHref('lgDispImg', cachedSdfMaps.pill);
         setFeImageHref('lgDispImgBar', cachedSdfMaps.bar);
@@ -134,42 +174,49 @@
       }
       var baseScale = Number(scaleOverride !== undefined ? scaleOverride : opts.svgScale);
       if (!Number.isFinite(baseScale)) baseScale = 22;
+      var curvBoost = 0.72 + opts.curvature * 0.28;
+      var effScale = baseScale * curvBoost;
       var chroma = Math.max(0, Math.min(0.65, opts.disp * 0.68));
-      setChromaticTripletScale('lgDispNodeR', 'lgDispNode', 'lgDispNodeB', baseScale * 0.84, chroma);
-      setChromaticTripletScale('lgDispBarR', 'lgDispBarG', 'lgDispBarB', baseScale, chroma);
-      setChromaticTripletScale('lgDispCardR', 'lgDispCardG', 'lgDispCardB', baseScale * 0.82, chroma);
-      // Chromium 支持 url(#id) 复合滤镜；按胶囊、宽横栏、浮层卡片比例分别写入 CSS 光学变量
+      setChromaticTripletScale('lgDispNodeR', 'lgDispNode', 'lgDispNodeB', effScale * 0.84, chroma);
+      setChromaticTripletScale('lgDispBarR', 'lgDispBarG', 'lgDispBarB', effScale, chroma);
+      setChromaticTripletScale('lgDispCardR', 'lgDispCardG', 'lgDispCardB', effScale * 0.82, chroma);
+      var vibRatio = Math.max(0.55, Math.min(1.75, opts.vibrancy / 1.35));
+      var satCap = (1.55 * vibRatio).toFixed(2);
+      var satPill = (1.65 * vibRatio).toFixed(2);
+      var satBar = (1.55 * vibRatio).toFixed(2);
+      var satCard = (1.75 * vibRatio).toFixed(2);
+      var satFallback = Math.round(188 * vibRatio) + '%';
       if (window.CSS && CSS.supports && CSS.supports('backdrop-filter', 'url(#lg-disp-capsule) blur(4px)')) {
         var rootStyle = document.documentElement.style;
         var active = baseScale > 0;
         rootStyle.setProperty(
           '--lg-capsule-filter',
           active
-            ? 'url(#lg-disp-capsule) blur(6px) contrast(1.14) brightness(1.04) saturate(1.55)'
-            : 'blur(24px) saturate(190%)'
+            ? 'url(#lg-disp-capsule) blur(6px) contrast(1.14) brightness(1.04) saturate(' + satCap + ')'
+            : 'blur(24px) saturate(' + satFallback + ')'
         );
         rootStyle.setProperty(
           '--lg-pill-filter',
           active
-            ? 'url(#lg-disp-capsule) blur(5px) contrast(1.15) brightness(1.06) saturate(1.65)'
-            : 'blur(16px) saturate(195%) brightness(1.10)'
+            ? 'url(#lg-disp-capsule) blur(5px) contrast(1.15) brightness(1.06) saturate(' + satPill + ')'
+            : 'blur(16px) saturate(' + satFallback + ') brightness(1.10)'
         );
         rootStyle.setProperty(
           '--lg-bar-filter',
           active
-            ? 'url(#lg-lens-bar) blur(8px) contrast(1.13) brightness(1.04) saturate(1.55)'
-            : 'blur(24px) saturate(190%)'
+            ? 'url(#lg-lens-bar) blur(8px) contrast(1.13) brightness(1.04) saturate(' + satBar + ')'
+            : 'blur(24px) saturate(' + satFallback + ')'
         );
         rootStyle.setProperty(
           '--lg-card-filter',
           active
-            ? 'url(#lg-lens-card) blur(16px) contrast(1.10) brightness(1.04) saturate(1.75)'
-            : 'blur(22px) saturate(185%) brightness(1.04)'
+            ? 'url(#lg-lens-card) blur(16px) contrast(1.10) brightness(1.04) saturate(' + satCard + ')'
+            : 'blur(22px) saturate(' + satFallback + ') brightness(1.04)'
         );
       }
     } catch (e) {}
   }
-  buildCapsuleDisplacementMap(opts.svgScale);
+  buildCapsuleDisplacementMap(opts.svgScale, false);
 
   // ── 2. 轮廓体积光（Volumetric Light）+ 真二阶胡克定律弹簧引擎（2nd-Order Hooke's Law Spring）+ 邻板互照 ──
   if (reducedMotion) {
@@ -190,9 +237,9 @@
     vlWrap.classList.add('is-playing');
   }
 
-  // 二阶欠阻尼胡克弹簧求解器：统一赋能左侧导航与右侧全部按钮、模式选择卡、基座模型卡、指标链接卡、预设卡、人格项及开关
-  var SPRING_SEL = 'button:not(:disabled):not(.ms-effort-pill):not(.live-tools-summary), .metric-link, .persona-item, .tag, input[type="checkbox"]:not(:disabled)';
-  var SPRING_CARD_BTN_SEL = '.mode-row > button, .ms-model-card, .metric-link, .ob-preset-card, .ob-mode-tabs > button, .persona-item';
+  // 二阶欠阻尼胡克弹簧求解器：统一赋能左侧导航与右侧全部按钮、模式选择卡、基座模型卡、指标链接卡、预设卡与人格项（开关由下方独立 LiquidToggle 液滴物理引擎驱动）
+  var SPRING_SEL = 'button:not(:disabled):not(.ms-effort-pill):not(.live-tools-summary), .metric-link, .persona-item, .v2-preset-card, .tag';
+  var SPRING_CARD_BTN_SEL = '.mode-row > button, .ms-model-card, .metric-link, .ob-preset-card, .v2-preset-card, .ob-mode-tabs > button, .persona-item';
   var CARD_EASE_OUT_SEL = '.card, .ms-effort-pill, .v2-tool-item';
   function isCardEaseElement(el) {
     return Boolean(el && el.matches && el.matches(CARD_EASE_OUT_SEL));
@@ -202,18 +249,27 @@
   var springRaf = 0;
   var springLastT = 0;
   var hoveredSpringEl = null;
+  var pressedSpringEl = null;
+  var pressedCardGlowEl = null;
+
+  function setPressSpecularCoords(el, clientX, clientY) {
+    if (!el || !el.getBoundingClientRect || !el.style) return;
+    var r = el.getBoundingClientRect();
+    if (!r || r.width <= 0 || r.height <= 0) return;
+    var px = Math.max(0, Math.min(100, ((clientX - r.left) / r.width) * 100));
+    var py = Math.max(0, Math.min(100, ((clientY - r.top) / r.height) * 100));
+    el.style.setProperty('--press-x', px.toFixed(1) + '%');
+    el.style.setProperty('--press-y', py.toFixed(1) + '%');
+    el.style.setProperty('--press-boost', '1');
+  }
+  function clearPressSpecularCoords(el) {
+    if (!el || !el.style) return;
+    el.style.removeProperty('--press-boost');
+    el.style.removeProperty('--press-x');
+    el.style.removeProperty('--press-y');
+  }
 
   function getSpringProfile(el) {
-    if (el.tagName === 'INPUT' && el.type === 'checkbox') {
-      return {
-        k: 540, c: 16.5,
-        hover: { tx: 0, ty: -1.0, sx: 1.07, sy: 1.07, magX: 0, magY: 0 },
-        hoverKick: { vy: -18, vsx: 0.25, vsy: 0.25 },
-        press: { tx: 0, ty: 0.9, sx: 1.16, sy: 0.84 },
-        downVel: { vx: 0, vy: 32, vsx: 1.35, vsy: -1.95 },
-        upVel: { vx: 0, vy: -46, vsx: -1.85, vsy: 2.85 }
-      };
-    }
     if (el.classList && el.classList.contains('nav-item')) {
       return {
         k: 480, c: 17.8,
@@ -339,10 +395,17 @@
       springRaf = 0;
     }
     hoveredSpringEl = null;
+    pressedSpringEl = null;
+    if (pressedCardGlowEl) {
+      pressedCardGlowEl.removeAttribute('data-card-pressed');
+      pressedCardGlowEl.style.setProperty('--lit-o', '0');
+      pressedCardGlowEl = null;
+    }
     activeSprings.forEach(function (st) {
       if (st.el) {
         st.el.style.transform = '';
         st.el.removeAttribute('data-spring-pressed');
+        clearPressSpecularCoords(st.el);
       }
       st.tx = 0; st.ty = 0; st.sx = 1; st.sy = 1;
       st.vx = 0; st.vy = 0; st.vsx = 0; st.vsy = 0;
@@ -454,20 +517,56 @@
 
   document.addEventListener('pointerdown', function (ev) {
     if (isGoogleDarkTheme() || ev.button !== 0 || !ev.target || !ev.target.closest) return;
+    var hitCard = ev.target.closest('.overview-summary .metric, .card');
+    if (hitCard && !reducedMotion) {
+      var hcr = hitCard.getBoundingClientRect();
+      if (hcr && hcr.width > 0 && hcr.height > 0) {
+        hitCard.style.setProperty('--lx', Math.round(ev.clientX - hcr.left) + 'px');
+        hitCard.style.setProperty('--ly', Math.round(ev.clientY - hcr.top) + 'px');
+        var isMetricCard = hitCard.matches && hitCard.matches('.overview-summary .metric');
+        hitCard.style.setProperty('--lit-o', isMetricCard ? '0.56' : '0.32');
+        hitCard.setAttribute('data-card-pressed', '1');
+        pressedCardGlowEl = hitCard;
+        var releaseCardGlow = function () {
+          window.removeEventListener('pointerup', releaseCardGlow, true);
+          window.removeEventListener('pointercancel', releaseCardGlow, true);
+          hitCard.removeAttribute('data-card-pressed');
+          if (pressedCardGlowEl === hitCard) pressedCardGlowEl = null;
+          var stillHover = (isMetricCard && lastLitMetric === hitCard) || (!isMetricCard && lastLitCard === hitCard);
+          hitCard.style.setProperty('--lit-o', stillHover ? (isMetricCard ? '0.36' : '0.18') : '0');
+        };
+        window.addEventListener('pointerup', releaseCardGlow, true);
+        window.addEventListener('pointercancel', releaseCardGlow, true);
+      }
+    }
+
     var btn = ev.target.closest(SPRING_SEL);
     if (!btn || isCardEaseElement(btn)) return;
     if (
       btn.classList.contains('primary')
       || btn.id === 'openUpdaterBtn'
-      || (btn.matches && btn.matches('.mode-row > button, .ms-model-card, .ob-preset-card'))
+      || (btn.matches && btn.matches('.mode-row > button, .ms-model-card, .ob-preset-card, .v2-preset-card'))
     ) {
       emitVolumetricLight(btn);
     }
-    if (reducedMotion || isMagneticDisabled()) return;
+    setPressSpecularCoords(btn, ev.clientX, ev.clientY);
+    if (reducedMotion || isMagneticDisabled()) {
+      btn.setAttribute('data-spring-pressed', '1');
+      var simpleRel = function () {
+        window.removeEventListener('pointerup', simpleRel, true);
+        window.removeEventListener('pointercancel', simpleRel, true);
+        btn.removeAttribute('data-spring-pressed');
+        clearPressSpecularCoords(btn);
+      };
+      window.addEventListener('pointerup', simpleRel, true);
+      window.addEventListener('pointercancel', simpleRel, true);
+      return;
+    }
 
     btn.classList.remove('is-stagger-pop');
     var st = ensureSpring(btn);
     st.pressed = true;
+    pressedSpringEl = btn;
     btn.setAttribute('data-spring-pressed', '1');
     st.vx += st.prof.downVel.vx;
     st.vy += st.prof.downVel.vy;
@@ -480,6 +579,8 @@
       window.removeEventListener('pointerup', release, true);
       window.removeEventListener('pointercancel', release, true);
       btn.removeAttribute('data-spring-pressed');
+      clearPressSpecularCoords(btn);
+      if (pressedSpringEl === btn) pressedSpringEl = null;
       if (!st.pressed) return;
       st.pressed = false;
       if (upEv && upEv.type === 'pointercancel') {
@@ -487,7 +588,6 @@
         st.magOx = 0;
         st.magOy = 0;
       } else {
-        // 释放瞬间注入弹簧反向冲量，产生清脆的过冲弹起与 2~3 次阻尼余振
         st.vx += st.prof.upVel.vx;
         st.vy += st.prof.upVel.vy;
         st.vsx += st.prof.upVel.vsx;
@@ -508,6 +608,11 @@
     var st = ensureSpring(el);
     st.pressed = true;
     el.setAttribute('data-spring-pressed', '1');
+    if (el.style) {
+      el.style.setProperty('--press-x', '50%');
+      el.style.setProperty('--press-y', '20%');
+      el.style.setProperty('--press-boost', '1');
+    }
     st.vy += st.prof.downVel.vy * 0.8;
     st.vsx += st.prof.downVel.vsx * 0.8;
     st.vsy += st.prof.downVel.vsy * 0.8;
@@ -522,12 +627,326 @@
     if (!st || !st.pressed) return;
     st.pressed = false;
     el.removeAttribute('data-spring-pressed');
+    clearPressSpecularCoords(el);
     st.vy += st.prof.upVel.vy * 0.85;
     st.vsx += st.prof.upVel.vsx * 0.85;
     st.vsy += st.prof.upVel.vsy * 0.85;
     syncSpringTarget(st);
     wakeSpring(st);
   });
+
+  // ── 2b. Kyant0 LiquidToggle 液滴拨杆开关物理引擎（覆盖 .v2-switch 与全局胶囊拨杆开关）──
+  (function initLiquidToggleEngine() {
+    var EXCLUDED_CHK_SEL = '[data-slang-select], [data-sticker-select], #slangCandidateSelectAll, #slangConfirmedSelectAll, #slangRejectedSelectAll, .sticker-select-check';
+    var toggleStates = new WeakMap();
+    var activeToggles = new Set();
+    var toggleRaf = 0;
+    var toggleLastT = 0;
+    var activeDrag = null;
+    var suppressedClickInput = null;
+    var suppressedClickUntil = 0;
+    var K_POS = 430;
+    var D_POS = 23.5;
+    var K_DRAG = 820;
+    var D_DRAG = 44.0;
+    var K_PRESS = 390;
+    var D_PRESS = 23.5;
+    var K_SCALE = 360;
+    var D_SCALE = 19.5;
+    var K_SKEW = 330;
+    var D_SKEW = 20.5;
+    var MAX_OVER_P = 0.20;
+    var OVER_TAU_PX = 22.0;
+
+    function isToggleBypassed() {
+      if (reducedMotion || isGoogleDarkTheme()) return true;
+      var root = document.documentElement;
+      return Boolean(root && root.classList && root.classList.contains('spring-reduced-motion'));
+    }
+    function isNoMag() {
+      return Boolean(document.documentElement && document.documentElement.dataset && document.documentElement.dataset.noMagnetic === '1');
+    }
+    function resolveToggleTarget(target) {
+      if (!target || !target.closest) return null;
+      var v2Wrap = target.closest('label.v2-switch');
+      if (v2Wrap) {
+        var v2In = v2Wrap.querySelector('input[type="checkbox"]');
+        if (!v2In || v2In.disabled) return null;
+        return { input: v2In, wrap: v2Wrap, kind: 'v2', travelPx: 15 };
+      }
+      var chk = target.closest('input[type="checkbox"]');
+      if (!chk || chk.disabled) return null;
+      if (chk.matches && chk.matches(EXCLUDED_CHK_SEL)) return null;
+      if (chk.closest('.ob-contact-item')) return null;
+      return { input: chk, wrap: chk, kind: 'pill', travelPx: 16 };
+    }
+    function ensureToggleState(host) {
+      var st = toggleStates.get(host.wrap);
+      var initP = host.input.checked ? 1 : 0;
+      if (!st) {
+        st = {
+          input: host.input,
+          wrap: host.wrap,
+          travelPx: host.travelPx,
+          p: initP, tp: initP, vp: 0,
+          pressP: 0, tPress: 0, vPress: 0,
+          sx: 1, sy: 1, vsx: 0, vsy: 0,
+          skew: 0, vSkew: 0,
+          overRatio: 0,
+          pressed: false,
+          dragging: false
+        };
+        toggleStates.set(host.wrap, st);
+      } else {
+        st.input = host.input;
+        st.travelPx = host.travelPx;
+      }
+      return st;
+    }
+    function writeToggleVars(st) {
+      var w = st.wrap;
+      if (!w || !w.style) return;
+      w.classList.add('lg-toggle-live');
+      var pClamped = Math.max(-0.28, Math.min(1.28, st.p));
+      var prClamped = Math.max(0, Math.min(1.15, st.pressP));
+      w.style.setProperty('--tg-p', pClamped.toFixed(4));
+      w.style.setProperty('--tg-press', prClamped.toFixed(4));
+      w.style.setProperty('--tg-sx', Math.max(0.78, Math.min(1.48, st.sx)).toFixed(4));
+      w.style.setProperty('--tg-sy', Math.max(0.76, Math.min(1.38, st.sy)).toFixed(4));
+      w.style.setProperty('--tg-skew', Math.max(-14, Math.min(14, st.skew)).toFixed(2) + 'deg');
+    }
+    function clearToggleVars(st) {
+      var w = st.wrap;
+      if (!w) return;
+      w.classList.remove('lg-toggle-live', 'is-toggle-pressing', 'is-toggle-dragging');
+      if (w.style) {
+        w.style.removeProperty('--tg-p');
+        w.style.removeProperty('--tg-press');
+        w.style.removeProperty('--tg-sx');
+        w.style.removeProperty('--tg-sy');
+        w.style.removeProperty('--tg-skew');
+      }
+    }
+    function stepToggles(now) {
+      if (isToggleBypassed()) {
+        activeToggles.forEach(function (st) {
+          st.pressed = false; st.dragging = false;
+          st.p = st.input.checked ? 1 : 0; st.tp = st.p;
+          st.vp = 0; st.pressP = 0; st.tPress = 0; st.vPress = 0;
+          st.sx = 1; st.sy = 1; st.vsx = 0; st.vsy = 0; st.skew = 0; st.vSkew = 0;
+          clearToggleVars(st);
+        });
+        activeToggles.clear();
+        toggleRaf = 0;
+        return;
+      }
+      var dt = Math.min(0.032, Math.max(0.002, (now - toggleLastT) / 1000 || 0.016));
+      toggleLastT = now;
+      var sub = dt * 0.5;
+      var noMag = isNoMag();
+
+      activeToggles.forEach(function (st) {
+        if (!st.wrap || !st.wrap.isConnected || st.input.disabled) {
+          clearToggleVars(st);
+          activeToggles.delete(st);
+          return;
+        }
+        var kPos = st.dragging ? K_DRAG : K_POS;
+        var dPos = st.dragging ? D_DRAG : D_POS;
+        st.tPress = (st.pressed || st.dragging) ? 1 : 0;
+        for (var i = 0; i < 2; i++) {
+          st.vp += ((st.tp - st.p) * kPos - st.vp * dPos) * sub;
+          st.p += st.vp * sub;
+          st.vPress += ((st.tPress - st.pressP) * K_PRESS - st.vPress * D_PRESS) * sub;
+          st.pressP += st.vPress * sub;
+
+          var absVp = Math.abs(st.vp);
+          var absOver = Math.min(1, Math.abs(st.overRatio));
+          var pr = Math.max(0, Math.min(1.12, st.pressP));
+          var tsx = 1 + 0.22 * pr + (noMag ? 0 : Math.min(0.20, absVp * 0.022)) + absOver * 0.12;
+          var tsy = 1 + 0.16 * pr - (noMag ? 0 : Math.min(0.14, absVp * 0.015)) - absOver * 0.10;
+          st.vsx += ((tsx - st.sx) * K_SCALE - st.vsx * D_SCALE) * sub;
+          st.sx += st.vsx * sub;
+          st.vsy += ((tsy - st.sy) * K_SCALE - st.vsy * D_SCALE) * sub;
+          st.sy += st.vsy * sub;
+
+          var tSkew = noMag ? 0 : Math.max(-10, Math.min(10, -st.vp * 0.75 - st.overRatio * 4.5));
+          st.vSkew += ((tSkew - st.skew) * K_SKEW - st.vSkew * D_SKEW) * sub;
+          st.skew += st.vSkew * sub;
+        }
+        writeToggleVars(st);
+
+        var targetSx = 1 + 0.22 * st.tPress + Math.min(1, Math.abs(st.overRatio)) * 0.12;
+        var targetSy = 1 + 0.16 * st.tPress - Math.min(1, Math.abs(st.overRatio)) * 0.10;
+        var targetSkew = noMag ? 0 : Math.max(-10, Math.min(10, -st.overRatio * 4.5));
+        var settled = Math.abs(st.tp - st.p) < 0.003 && Math.abs(st.vp) < 0.02
+          && Math.abs(st.tPress - st.pressP) < 0.003 && Math.abs(st.vPress) < 0.02
+          && Math.abs(targetSx - st.sx) < 0.003 && Math.abs(st.vsx) < 0.02
+          && Math.abs(targetSy - st.sy) < 0.003 && Math.abs(st.vsy) < 0.02
+          && Math.abs(targetSkew - st.skew) < 0.06 && Math.abs(st.vSkew) < 0.15;
+        if (settled) {
+          st.p = st.tp; st.vp = 0;
+          st.pressP = st.tPress; st.vPress = 0;
+          st.sx = targetSx; st.sy = targetSy; st.vsx = 0; st.vsy = 0;
+          st.skew = targetSkew; st.vSkew = 0;
+          if (!st.pressed && !st.dragging && (st.tp === 0 || st.tp === 1)) {
+            clearToggleVars(st);
+          } else {
+            writeToggleVars(st);
+          }
+          activeToggles.delete(st);
+        }
+      });
+      toggleRaf = activeToggles.size > 0 ? requestAnimationFrame(stepToggles) : 0;
+    }
+    function kickToggle(st) {
+      if (isToggleBypassed()) {
+        clearToggleVars(st);
+        return;
+      }
+      activeToggles.add(st);
+      if (!toggleRaf) {
+        toggleLastT = performance.now();
+        toggleRaf = requestAnimationFrame(stepToggles);
+      }
+    }
+
+    document.addEventListener('click', function (ev) {
+      if (!suppressedClickInput) return;
+      if (performance.now() <= suppressedClickUntil) {
+        var host = resolveToggleTarget(ev.target);
+        if (host && host.input === suppressedClickInput) {
+          suppressedClickInput = null;
+          ev.preventDefault();
+          ev.stopPropagation();
+          return;
+        }
+      }
+      suppressedClickInput = null;
+    }, true);
+
+    document.addEventListener('pointerdown', function (ev) {
+      if (ev.button !== undefined && ev.button !== 0) return;
+      if (isToggleBypassed()) return;
+      var host = resolveToggleTarget(ev.target);
+      if (!host) return;
+      var st = ensureToggleState(host);
+      if (!activeToggles.has(st)) {
+        st.p = host.input.checked ? 1 : 0;
+        st.tp = st.p;
+      }
+      st.pressed = true;
+      st.dragging = false;
+      st.overRatio = 0;
+      st.tPress = 1;
+      st.vsx += 1.8;
+      st.vsy += 1.3;
+      st.vPress += 3.2;
+      host.wrap.classList.add('lg-toggle-live', 'is-toggle-pressing');
+      activeDrag = {
+        host: host,
+        st: st,
+        startX: ev.clientX,
+        startY: ev.clientY,
+        moved: false
+      };
+      kickToggle(st);
+    }, { passive: true });
+
+    window.addEventListener('pointermove', function (ev) {
+      if (!activeDrag) return;
+      var d = activeDrag;
+      var st = d.st;
+      if (!st.wrap.isConnected || st.input.disabled || isToggleBypassed()) return;
+      if (!d.moved && Math.hypot(ev.clientX - d.startX, ev.clientY - d.startY) > 4) {
+        d.moved = true;
+        st.dragging = true;
+        st.wrap.classList.add('is-toggle-dragging');
+      }
+      if (!d.moved) return;
+      var r = st.wrap.getBoundingClientRect();
+      if (!r || r.width <= 8) return;
+      var pad = 10;
+      var span = Math.max(8, r.width - pad * 2);
+      var rawX = ev.clientX - (r.left + pad);
+      var nextTp;
+      if (rawX < 0) {
+        var overL = -MAX_OVER_P * (1 - Math.exp(rawX / OVER_TAU_PX));
+        nextTp = overL;
+        st.overRatio = overL / MAX_OVER_P;
+      } else if (rawX > span) {
+        var overR = MAX_OVER_P * (1 - Math.exp(-(rawX - span) / OVER_TAU_PX));
+        nextTp = 1 + overR;
+        st.overRatio = overR / MAX_OVER_P;
+      } else {
+        nextTp = rawX / span;
+        st.overRatio = 0;
+      }
+      st.tp = nextTp;
+      kickToggle(st);
+    }, { passive: true });
+
+    function releaseActiveToggle(ev) {
+      if (!activeDrag) return;
+      var d = activeDrag;
+      activeDrag = null;
+      var st = d.st;
+      var input = d.host.input;
+      st.pressed = false;
+      st.tPress = 0;
+      st.overRatio = 0;
+      st.wrap.classList.remove('is-toggle-pressing', 'is-toggle-dragging');
+      if (d.moved && st.dragging) {
+        st.dragging = false;
+        var canceled = Boolean(ev && ev.type === 'pointercancel');
+        var wantChecked = canceled ? Boolean(input.checked) : (st.tp >= 0.5);
+        st.tp = wantChecked ? 1 : 0;
+        suppressedClickInput = input;
+        suppressedClickUntil = performance.now() + 360;
+        if (!canceled && Boolean(input.checked) !== wantChecked) {
+          input.checked = wantChecked;
+          if (input.hasAttribute && input.hasAttribute('aria-checked')) {
+            input.setAttribute('aria-checked', wantChecked ? 'true' : 'false');
+          }
+          input.dispatchEvent(new Event('input', { bubbles: true }));
+          input.dispatchEvent(new Event('change', { bubbles: true }));
+        }
+      }
+      st.vsx -= 1.2;
+      st.vsy += 1.4;
+      kickToggle(st);
+    }
+    window.addEventListener('pointerup', releaseActiveToggle, true);
+    window.addEventListener('pointercancel', releaseActiveToggle, true);
+    window.addEventListener('blur', releaseActiveToggle);
+
+    document.addEventListener('change', function (ev) {
+      if (isToggleBypassed()) return;
+      var host = resolveToggleTarget(ev.target);
+      if (!host) return;
+      var st = ensureToggleState(host);
+      var nextP = host.input.checked ? 1 : 0;
+      var dir = nextP > st.p ? 1 : (nextP < st.p ? -1 : (nextP ? 1 : -1));
+      st.tp = nextP;
+      st.overRatio = 0;
+      if (!isNoMag()) {
+        st.vsx += 2.6;
+        st.vsy -= 1.8;
+        st.vSkew += -dir * 42;
+      }
+      kickToggle(st);
+    });
+
+    window.__lgToggleEngine = {
+      getState: function (el) {
+        var host = resolveToggleTarget(el);
+        return host ? toggleStates.get(host.wrap) || ensureToggleState(host) : null;
+      },
+      isRunning: function () { return toggleRaf !== 0; },
+      activeCount: function () { return activeToggles.size; },
+      resolveHost: resolveToggleTarget
+    };
+  })();
 
   var ptrClient = { x: window.innerWidth * 0.4, y: window.innerHeight * 0.3, active: 0 };
   var ptrTarget = null;
@@ -552,6 +971,9 @@
     ptrClient.y = ev.clientY;
     ptrClient.active = 1;
     ptrTarget = ev.target;
+    if (pressedSpringEl && pressedSpringEl.isConnected) {
+      setPressSpecularCoords(pressedSpringEl, ev.clientX, ev.clientY);
+    }
     if (!reducedMotion && !isMagneticDisabled() && hoveredSpringEl && hoveredSpringEl.isConnected) {
       var hst = springStates.get(hoveredSpringEl);
       if (hst && hst.hovered && (hst.prof.hover.magX || hst.prof.hover.magY)) {
@@ -570,28 +992,28 @@
     moveRaf = requestAnimationFrame(function () {
       moveRaf = 0;
       var curMetric = ptrTarget && ptrTarget.closest ? ptrTarget.closest('.overview-summary .metric') : null;
-      if (lastLitMetric && lastLitMetric !== curMetric) {
+      if (lastLitMetric && lastLitMetric !== curMetric && lastLitMetric !== pressedCardGlowEl) {
         lastLitMetric.style.setProperty('--lit-o', '0');
       }
       if (curMetric) {
         var mr = curMetric.getBoundingClientRect();
         curMetric.style.setProperty('--lx', Math.round(ptrClient.x - mr.left) + 'px');
         curMetric.style.setProperty('--ly', Math.round(ptrClient.y - mr.top) + 'px');
-        curMetric.style.setProperty('--lit-o', '0.36');
+        curMetric.style.setProperty('--lit-o', curMetric === pressedCardGlowEl ? '0.56' : '0.36');
         lastLitMetric = curMetric;
       } else {
         lastLitMetric = null;
       }
 
       var curCard = !curMetric && ptrTarget && ptrTarget.closest ? ptrTarget.closest('.card, .modal') : null;
-      if (lastLitCard && lastLitCard !== curCard) {
+      if (lastLitCard && lastLitCard !== curCard && lastLitCard !== pressedCardGlowEl) {
         lastLitCard.style.setProperty('--lit-o', '0');
       }
       if (curCard) {
         var cr = curCard.getBoundingClientRect();
         curCard.style.setProperty('--lx', Math.round(ptrClient.x - cr.left) + 'px');
         curCard.style.setProperty('--ly', Math.round(ptrClient.y - cr.top) + 'px');
-        curCard.style.setProperty('--lit-o', '0.18');
+        curCard.style.setProperty('--lit-o', curCard === pressedCardGlowEl ? '0.32' : '0.18');
         lastLitCard = curCard;
       } else {
         lastLitCard = null;
@@ -599,28 +1021,102 @@
     });
   }, { passive: true });
 
-  // ── 3. 顶栏光学实验室面板交互 ──
+  // ── 3. 顶栏光学实验室面板交互 + /api/ui-prefs 跨端持久化同步 ──
   var tunerBtn = document.getElementById('lgTunerBtn');
   var tunerPop = document.getElementById('lgTunerPop');
+  var syncTunerUiFn = function () {};
+  function scheduleRemoteOpticsSync(delayMs) {
+    if (opticsRemoteTimer) {
+      clearTimeout(opticsRemoteTimer);
+      opticsRemoteTimer = 0;
+    }
+    if (typeof api !== 'function') return;
+    var sendNow = function () {
+      opticsRemoteTimer = 0;
+      api('/api/ui-prefs', 'POST', { optics: getOpticsSnapshot() }).catch(function () {});
+    };
+    if (!delayMs || delayMs <= 0) {
+      sendNow();
+    } else {
+      opticsRemoteTimer = setTimeout(sendNow, delayMs);
+    }
+  }
+  function scheduleCurvatureMapRebuild() {
+    if (sdfCurvRebuildTimer) clearTimeout(sdfCurvRebuildTimer);
+    sdfCurvRebuildTimer = setTimeout(function () {
+      sdfCurvRebuildTimer = 0;
+      if (Math.abs(cachedSdfCurvature - opts.curvature) > 0.005) {
+        buildCapsuleDisplacementMap(opts.svgScale, true);
+      }
+    }, 90);
+  }
+  function persistAndRefreshOptics(optsCfg) {
+    var cfg = optsCfg || {};
+    if (cfg.persistLocal !== false) {
+      try { localStorage.setItem('agy-hakimi-optics', JSON.stringify(getOpticsSnapshot())); } catch (e) {}
+    }
+    buildCapsuleDisplacementMap(opts.svgScale, Boolean(cfg.rebuildMaps));
+    if (cfg.debounceCurvMap) scheduleCurvatureMapRebuild();
+    syncTunerUiFn();
+    if (typeof window.__lgRenderNow === 'function') window.__lgRenderNow();
+    if (!cfg.skipRemote) {
+      scheduleRemoteOpticsSync(cfg.immediateRemote ? 0 : 220);
+    }
+  }
+  window.__lgOptics = {
+    get: getOpticsSnapshot,
+    apply: function (nextObj, cfg) {
+      assignNormalizedOptics(nextObj);
+      var rebuild = Boolean(cachedSdfMaps && Math.abs(cachedSdfCurvature - opts.curvature) > 0.005);
+      persistAndRefreshOptics({
+        persistLocal: !cfg || cfg.persistLocal !== false,
+        skipRemote: Boolean(cfg && cfg.skipRemote),
+        immediateRemote: Boolean(cfg && cfg.immediateRemote),
+        rebuildMaps: rebuild
+      });
+    },
+    applyFromRemote: function (remoteObj) {
+      if (opticsUserEdited || !remoteObj || typeof remoteObj !== 'object') return;
+      window.__lgOptics.apply(remoteObj, { skipRemote: true, persistLocal: true });
+    },
+    reset: function (cfg) {
+      assignNormalizedOptics(DEFAULT_OPTICS);
+      persistAndRefreshOptics({
+        persistLocal: true,
+        skipRemote: Boolean(cfg && cfg.skipRemote),
+        immediateRemote: true,
+        rebuildMaps: Boolean(cachedSdfMaps && Math.abs(cachedSdfCurvature - opts.curvature) > 0.005)
+      });
+    }
+  };
   if (tunerBtn && tunerPop) {
     var inRef = document.getElementById('lgInRefract');
     var inDisp = document.getElementById('lgInDisp');
     var inRim = document.getElementById('lgInRim');
+    var inCurv = document.getElementById('lgInCurv');
+    var inVib = document.getElementById('lgInVib');
     var inSvg = document.getElementById('lgInSvg');
-    var syncTunerUi = function () {
-      inRef.value = String(opts.refract);
-      inDisp.value = String(opts.disp);
-      inRim.value = String(opts.rim);
-      inSvg.value = String(opts.svgScale);
-      document.getElementById('lgValRefract').textContent = opts.refract.toFixed(2);
-      document.getElementById('lgValDisp').textContent = opts.disp.toFixed(2);
-      document.getElementById('lgValRim').textContent = opts.rim.toFixed(2);
-      document.getElementById('lgValSvg').textContent = String(opts.svgScale);
+    syncTunerUiFn = function () {
+      if (inRef) inRef.value = String(opts.refract);
+      if (inDisp) inDisp.value = String(opts.disp);
+      if (inRim) inRim.value = String(opts.rim);
+      if (inCurv) inCurv.value = String(opts.curvature);
+      if (inVib) inVib.value = String(opts.vibrancy);
+      if (inSvg) inSvg.value = String(opts.svgScale);
+      var vRef = document.getElementById('lgValRefract');
+      var vDisp = document.getElementById('lgValDisp');
+      var vRim = document.getElementById('lgValRim');
+      var vCurv = document.getElementById('lgValCurv');
+      var vVib = document.getElementById('lgValVib');
+      var vSvg = document.getElementById('lgValSvg');
+      if (vRef) vRef.textContent = opts.refract.toFixed(2);
+      if (vDisp) vDisp.textContent = opts.disp.toFixed(2);
+      if (vRim) vRim.textContent = opts.rim.toFixed(2);
+      if (vCurv) vCurv.textContent = opts.curvature.toFixed(2);
+      if (vVib) vVib.textContent = opts.vibrancy.toFixed(2);
+      if (vSvg) vSvg.textContent = String(opts.svgScale);
     };
-    syncTunerUi();
-    var saveOpts = function () {
-      try { localStorage.setItem('agy-hakimi-optics', JSON.stringify(opts)); } catch (e) {}
-    };
+    syncTunerUiFn();
     tunerBtn.addEventListener('click', function (ev) {
       ev.stopPropagation();
       tunerPop.hidden = !tunerPop.hidden;
@@ -630,13 +1126,34 @@
         tunerPop.hidden = true;
       }
     });
-    inRef.addEventListener('input', function () { opts.refract = Number(this.value); syncTunerUi(); saveOpts(); });
-    inDisp.addEventListener('input', function () { opts.disp = Number(this.value); syncTunerUi(); buildCapsuleDisplacementMap(opts.svgScale); saveOpts(); });
-    inRim.addEventListener('input', function () { opts.rim = Number(this.value); syncTunerUi(); saveOpts(); });
-    inSvg.addEventListener('input', function () { opts.svgScale = Number(this.value); syncTunerUi(); buildCapsuleDisplacementMap(opts.svgScale); saveOpts(); });
-    document.getElementById('lgTunerReset').addEventListener('click', function () {
-      opts.refract = 1.20; opts.disp = 0.32; opts.rim = 0.82; opts.svgScale = 22;
-      syncTunerUi(); buildCapsuleDisplacementMap(opts.svgScale); saveOpts();
+    if (inRef) inRef.addEventListener('input', function () {
+      opticsUserEdited = true; assignNormalizedOptics({ refract: this.value });
+      persistAndRefreshOptics({});
+    });
+    if (inDisp) inDisp.addEventListener('input', function () {
+      opticsUserEdited = true; assignNormalizedOptics({ disp: this.value });
+      persistAndRefreshOptics({});
+    });
+    if (inRim) inRim.addEventListener('input', function () {
+      opticsUserEdited = true; assignNormalizedOptics({ rim: this.value });
+      persistAndRefreshOptics({});
+    });
+    if (inCurv) inCurv.addEventListener('input', function () {
+      opticsUserEdited = true; assignNormalizedOptics({ curvature: this.value });
+      persistAndRefreshOptics({ debounceCurvMap: true });
+    });
+    if (inVib) inVib.addEventListener('input', function () {
+      opticsUserEdited = true; assignNormalizedOptics({ vibrancy: this.value });
+      persistAndRefreshOptics({});
+    });
+    if (inSvg) inSvg.addEventListener('input', function () {
+      opticsUserEdited = true; assignNormalizedOptics({ svgScale: this.value });
+      persistAndRefreshOptics({});
+    });
+    var resetBtn = document.getElementById('lgTunerReset');
+    if (resetBtn) resetBtn.addEventListener('click', function () {
+      opticsUserEdited = true;
+      window.__lgOptics.reset({ skipRemote: false });
     });
   }
 
@@ -698,7 +1215,7 @@
     'precision highp float;',
     'uniform sampler2D uTex;',
     'uniform vec2 uRes, uC, uH, uPtr;',
-    'uniform float uRad, uRefract, uDisp, uRim, uMag, uDark;',
+    'uniform float uRad, uRefract, uDisp, uRim, uMag, uDark, uCurvature, uVibrancy;',
     'float sdRoundBox(vec2 p, vec2 b, float r){',
     '  vec2 q = abs(p) - b + vec2(r);',
     '  return length(max(q, vec2(0.0))) + min(max(q.x, q.y), 0.0) - r;',
@@ -739,15 +1256,14 @@
     '  float aa = smoothstep(-1.0, 1.2, d);',
     '  if (aa > 0.995) discard;',
     '  float mdim = min(uH.x, uH.y);',
-    '  float band = max(8.0, mdim * 0.34);',
+    '  float curv = clamp(uCurvature, 0.40, 1.80);',
+    '  float band = max(6.0, mdim * 0.34 * curv);',
     '  float x = clamp(-d / band, 0.0, 1.0);',
-    '  float uEdge = 1.0 - x;',
+    '  float uEdge = pow(clamp(1.0 - x, 0.0, 1.0), 1.0 / curv);',
     '  vec2 q = rel / max(uH, vec2(1.0));',
     '  vec2 grad = sdRoundBoxGrad(rel, uH, rad);',
     '  vec2 radDir = q / max(length(q), 0.001);',
-    // Kyant depthEffect: 融合解析边界法线与三维球体纵深分量
     '  vec2 refractDir = normalize(mix(grad, radDir, 0.22));',
-    // Step 1-3: 凸面高度场导数 + circleMap 曲率 -> BK7 玻璃折射率 1.5168
     '  float Hd = Hder(x);',
     '  float sinI = min(Hd / sqrt(1.0 + Hd*Hd), 0.64);',
     '  float thI = asin(sinI);',
@@ -756,18 +1272,15 @@
     '  float cosI = 1.0 / sqrt(1.0 + Hd*Hd);',
     '  float R = fres(cosI, nGlass);',
     '  float Tf = 1.0 - R;',
-    // Step 4-5: 解析 SDF 斯涅尔折射位移 + circleMap 边缘透镜轮廓
     '  float cProf = circleMap(uEdge);',
     '  float vg = 1.0 + 0.18 * (1.0 - smoothstep(-0.85, 0.35, q.y));',
     '  float tpx = mdim * (0.06 + 0.28 * Hfun(x)) * vg;',
     '  vec2 off = -refractDir * (tan(max(thI - thT, 0.0)) * tpx * Tf + band * 0.26 * cProf) * uRefract;',
     '  off = clamp(off, vec2(-18.0), vec2(18.0));',
-    // Step 6: 中心微放大与外折唇 (1-focal 恒正)
     '  float cW = smoothstep(0.12, 0.90, x);',
     '  float eW = 1.0 - smoothstep(0.0, 0.64, x);',
     '  float focal = uMag * (0.42 * cW - 0.32 * eW);',
     '  vec2 sp = clamp(uC + rel * (1.0 - focal) - off, vec2(1.0), uRes - vec2(1.0));',
-    // Step 7: 能量守恒 7 波长光谱色散采样 (ROYGCBP 权重严格归一为 vec3(1.0))
     '  vec2 sc = refractDir * uDisp * (5.2 * cProf + 3.4 * eW * eW);',
     '  vec2 uv0 = vec2(sp.x / uRes.x, 1.0 - sp.y / uRes.y);',
     '  vec2 duv = vec2(sc.x / uRes.x, -sc.y / uRes.y);',
@@ -779,9 +1292,9 @@
     '  bg += texture2D(uTex, clamp(uv0 + duv * 0.333, vec2(0.0), vec2(1.0))).rgb * vec3(0.00, 0.14, 0.26);',
     '  bg += texture2D(uTex, clamp(uv0 + duv * 0.667, vec2(0.0), vec2(1.0))).rgb * vec3(0.00, 0.02, 0.40);',
     '  bg += texture2D(uTex, clamp(uv0 + duv * 1.000, vec2(0.0), vec2(1.0))).rgb * vec3(0.00, 0.00, 0.28);',
-    // Step 8: Kyant ColorControls Vibrancy 亮度守恒鲜艳度提振 + 通透冰晶散射
     '  float luma = dot(bg, vec3(0.2126, 0.7152, 0.0722));',
-    '  bg = clamp(mix(vec3(luma), bg, mix(1.30, 1.40, uDark)), 0.0, 1.0);',
+    '  float vib = clamp(uVibrancy, 0.80, 2.20) * mix(0.96, 1.04, uDark);',
+    '  bg = clamp(mix(vec3(luma), bg, vib), 0.0, 1.0);',
     '  bg = mix(bg, mix(vec3(0.98, 0.99, 1.0), vec3(0.11, 0.15, 0.25), uDark), 0.13);',
     // Step 9: Kyant Highlight.Default 方向性 SDF 法线夹角高光 + InteractiveHighlight 指针感应
     '  vec2 lightDir = normalize(vec2(-0.62, -0.78));',
@@ -875,6 +1388,8 @@
   var uLnRim     = gl.getUniformLocation(progLens, 'uRim');
   var uLnMag     = gl.getUniformLocation(progLens, 'uMag');
   var uLnDark    = gl.getUniformLocation(progLens, 'uDark');
+  var uLnCurv    = gl.getUniformLocation(progLens, 'uCurvature');
+  var uLnVib     = gl.getUniformLocation(progLens, 'uVibrancy');
 
   var startT = performance.now();
   var lastGlDraw = 0;
@@ -919,6 +1434,8 @@
     gl.uniform1f(uLnDisp, opts.disp);
     gl.uniform1f(uLnRim, opts.rim);
     gl.uniform1f(uLnDark, isDark);
+    gl.uniform1f(uLnCurv, opts.curvature);
+    gl.uniform1f(uLnVib, opts.vibrancy);
 
     var panels = [];
     // 仅对 position: fixed 且不随页面滚动的面板（侧边坞与显式标记 .lg-fixed-lens 的固定浮层，上限 4 块）在底层 WebGL 画布绘制 7 波长光谱折射透镜；

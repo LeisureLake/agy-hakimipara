@@ -848,6 +848,39 @@
     left: 3px;
     width: 14px;
   }
+  html[data-theme][data-theme-variant^="google-"] .v2-switch span {
+    background: var(--m3-switch-track) !important;
+    border: 2px solid var(--m3-switch-outline) !important;
+    box-shadow: none !important;
+    transition: background-color 110ms cubic-bezier(0.2, 0, 0, 1), border-color 110ms cubic-bezier(0.2, 0, 0, 1) !important;
+  }
+  html[data-theme][data-theme-variant^="google-"] .v2-switch span::after {
+    top: 2.5px;
+    left: 2.5px;
+    width: 12px;
+    height: 12px;
+    background: var(--m3-switch-outline) !important;
+    border: 0 !important;
+    box-shadow: none !important;
+    backdrop-filter: none !important;
+    -webkit-backdrop-filter: none !important;
+    transition: transform 110ms cubic-bezier(0.2, 0, 0, 1), background-color 110ms ease !important;
+  }
+  html[data-theme][data-theme-variant^="google-"] .v2-switch input:checked + span {
+    background: var(--accent) !important;
+    border-color: var(--accent) !important;
+    box-shadow: none !important;
+  }
+  html[data-theme][data-theme-variant^="google-"] .v2-switch input:checked + span::after {
+    transform: translateX(15px) !important;
+    background: var(--m3-on-primary) !important;
+  }
+  html[data-theme][data-theme-variant^="google-"] [data-spring-pressed="1"],
+  html[data-theme][data-theme-variant^="google-"] [data-card-pressed="1"] {
+    background-image: none !important;
+    box-shadow: none !important;
+    filter: none !important;
+  }
   html[data-theme][data-theme-variant^="google-"] input[type="checkbox"].sticker-select-check:checked {
     background: var(--accent) !important;
     border-color: var(--accent) !important;

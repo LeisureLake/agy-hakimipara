@@ -74,11 +74,40 @@ const DEFAULT_UI_PREFS = Object.freeze({
   fit: 'cover',
   fileName: '',
 });
+const DEFAULT_UI_OPTICS = Object.freeze({
+  refract: 1.20,
+  disp: 0.32,
+  rim: 0.82,
+  svgScale: 22,
+  curvature: 1.00,
+  vibrancy: 1.35,
+});
 
 function clampRoundedNumber(raw, min, max, fallback) {
   const n = Number(raw);
   if (!Number.isFinite(n)) return fallback;
   return Math.min(max, Math.max(min, Math.round(n)));
+}
+
+function clampFloatNumber(raw, min, max, digits, fallback) {
+  const n = Number(raw);
+  if (!Number.isFinite(n)) return fallback;
+  const clamped = Math.min(max, Math.max(min, n));
+  const factor = Math.pow(10, digits);
+  return Math.round(clamped * factor) / factor;
+}
+
+function normalizeUiOptics(input = {}, base = DEFAULT_UI_OPTICS) {
+  const src = (input && typeof input === 'object' && !Array.isArray(input)) ? input : {};
+  const fb = (base && typeof base === 'object' && !Array.isArray(base)) ? base : DEFAULT_UI_OPTICS;
+  return {
+    refract: clampFloatNumber(src.refract, 0, 2.2, 2, clampFloatNumber(fb.refract, 0, 2.2, 2, DEFAULT_UI_OPTICS.refract)),
+    disp: clampFloatNumber(src.disp, 0, 1.0, 2, clampFloatNumber(fb.disp, 0, 1.0, 2, DEFAULT_UI_OPTICS.disp)),
+    rim: clampFloatNumber(src.rim, 0.2, 1.5, 2, clampFloatNumber(fb.rim, 0.2, 1.5, 2, DEFAULT_UI_OPTICS.rim)),
+    svgScale: clampRoundedNumber(src.svgScale, 0, 48, clampRoundedNumber(fb.svgScale, 0, 48, DEFAULT_UI_OPTICS.svgScale)),
+    curvature: clampFloatNumber(src.curvature, 0.4, 1.8, 2, clampFloatNumber(fb.curvature, 0.4, 1.8, 2, DEFAULT_UI_OPTICS.curvature)),
+    vibrancy: clampFloatNumber(src.vibrancy, 0.8, 2.2, 2, clampFloatNumber(fb.vibrancy, 0.8, 2.2, 2, DEFAULT_UI_OPTICS.vibrancy)),
+  };
 }
 
 function normalizeUiPrefs(input = {}, base = DEFAULT_UI_PREFS) {
@@ -2607,6 +2636,7 @@ export function createConsoleAdminRoutes(ctx) {
         const raw = fileExists ? readJsonSafe(uiPrefsPath, null) : null;
         const persisted = Boolean(fileExists && raw && typeof raw === 'object' && !Array.isArray(raw));
         const prefs = normalizeUiPrefs(persisted ? raw : {}, DEFAULT_UI_PREFS);
+        const optics = normalizeUiOptics(persisted ? raw?.optics : {}, DEFAULT_UI_OPTICS);
         const bgInfo = findPersistedUiBgFile(STATE_DIR);
         sendJson({
           ok: true,
@@ -2618,18 +2648,26 @@ export function createConsoleAdminRoutes(ctx) {
           bgBytes: bgInfo?.bytes || 0,
           bgUpdatedAt: bgInfo?.mtimeMs || 0,
           prefs,
+          optics,
         });
         return true;
       }
 
       if (req.method === 'POST' && url.pathname === '/api/ui-prefs') {
         const body = await readBody();
-        const incoming = (body && typeof body.prefs === 'object' && !Array.isArray(body.prefs)) ? body.prefs : body;
+        const hasPrefsObj = Boolean(body && typeof body.prefs === 'object' && !Array.isArray(body.prefs));
+        const hasOpticsOnly = Boolean(!hasPrefsObj && body && typeof body === 'object' && !Array.isArray(body) && body.optics && Object.keys(body).every((k) => k === 'optics'));
+        const incomingPrefs = hasPrefsObj ? body.prefs : (hasOpticsOnly ? {} : (body || {}));
+        const incomingOptics = (body && typeof body.optics === 'object' && !Array.isArray(body.optics))
+          ? body.optics
+          : (hasPrefsObj && typeof body.prefs.optics === 'object' && !Array.isArray(body.prefs.optics) ? body.prefs.optics : {});
         const prevRaw = fs.existsSync(uiPrefsPath) ? readJsonSafe(uiPrefsPath, null) : null;
         const prevPrefs = normalizeUiPrefs(prevRaw || {}, DEFAULT_UI_PREFS);
-        const nextPrefs = normalizeUiPrefs(incoming || {}, prevPrefs);
+        const prevOptics = normalizeUiOptics(prevRaw?.optics || {}, DEFAULT_UI_OPTICS);
+        const nextPrefs = normalizeUiPrefs(incomingPrefs, prevPrefs);
+        const nextOptics = normalizeUiOptics(incomingOptics, prevOptics);
         const updatedAt = Date.now();
-        atomicWriteJson(uiPrefsPath, { ...nextPrefs, updatedAt });
+        atomicWriteJson(uiPrefsPath, { ...nextPrefs, optics: nextOptics, updatedAt });
         const bgInfo = findPersistedUiBgFile(STATE_DIR);
         sendJson({
           ok: true,
@@ -2637,6 +2675,7 @@ export function createConsoleAdminRoutes(ctx) {
           updatedAt,
           hasCustomBg: Boolean(bgInfo),
           prefs: nextPrefs,
+          optics: nextOptics,
         });
         return true;
       }
@@ -2739,13 +2778,18 @@ export function createConsoleAdminRoutes(ctx) {
         }
         const prevRaw = fs.existsSync(uiPrefsPath) ? readJsonSafe(uiPrefsPath, null) : null;
         const prevPrefs = normalizeUiPrefs(prevRaw || {}, DEFAULT_UI_PREFS);
+        const prevOptics = normalizeUiOptics(prevRaw?.optics || {}, DEFAULT_UI_OPTICS);
         const incomingPrefs = (body && typeof body.prefs === 'object' && !Array.isArray(body.prefs)) ? body.prefs : {};
+        const incomingOptics = (body && typeof body.optics === 'object' && !Array.isArray(body.optics))
+          ? body.optics
+          : (typeof incomingPrefs.optics === 'object' && !Array.isArray(incomingPrefs.optics) ? incomingPrefs.optics : {});
         const nextFileName = typeof body?.fileName === 'string'
           ? body.fileName
           : (typeof incomingPrefs.fileName === 'string' ? incomingPrefs.fileName : (prevPrefs.fileName || `ui-custom-bg.${sniff.ext}`));
         const nextPrefs = normalizeUiPrefs({ ...incomingPrefs, fileName: nextFileName }, prevPrefs);
+        const nextOptics = normalizeUiOptics(incomingOptics, prevOptics);
         const updatedAt = Date.now();
-        atomicWriteJson(uiPrefsPath, { ...nextPrefs, updatedAt });
+        atomicWriteJson(uiPrefsPath, { ...nextPrefs, optics: nextOptics, updatedAt });
         log?.(`控制台：已保存自定义背景图片 (${sniff.ext}, ${Math.round(buf.length / 1024)} KB)`);
         sendJson({
           ok: true,
@@ -2757,6 +2801,7 @@ export function createConsoleAdminRoutes(ctx) {
           fileName: nextPrefs.fileName,
           updatedAt,
           prefs: nextPrefs,
+          optics: nextOptics,
         });
         return true;
       }

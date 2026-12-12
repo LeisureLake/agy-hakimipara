@@ -737,6 +737,7 @@ window.addEventListener('beforeunload', () => {
         || localStorage.getItem('agy-hakimipara-style-mode') !== null
         || localStorage.getItem('agy-hakimipara-simple-mode') !== null
         || localStorage.getItem(BG_PREFS_KEY) !== null
+        || localStorage.getItem('agy-hakimi-optics') !== null
       );
     } catch (e) {
       return false;
@@ -772,13 +773,27 @@ window.addEventListener('beforeunload', () => {
     };
   }
 
+  function collectUiOpticsPayload() {
+    if (window.__lgOptics && typeof window.__lgOptics.get === 'function') {
+      return window.__lgOptics.get();
+    }
+    try {
+      var saved = JSON.parse(localStorage.getItem('agy-hakimi-optics') || 'null');
+      if (saved && typeof saved === 'object') return saved;
+    } catch (e) {}
+    return undefined;
+  }
+
   function syncUiPrefsToBackendNow() {
     if (uiPrefsSyncTimer) {
       clearTimeout(uiPrefsSyncTimer);
       uiPrefsSyncTimer = 0;
     }
     if (typeof api !== 'function') return Promise.resolve(null);
-    return api('/api/ui-prefs', 'POST', { prefs: collectUiPrefsPayload() }).catch(function () {
+    var body = { prefs: collectUiPrefsPayload() };
+    var optics = collectUiOpticsPayload();
+    if (optics) body.optics = optics;
+    return api('/api/ui-prefs', 'POST', body).catch(function () {
       return null;
     });
   }
@@ -1516,7 +1531,13 @@ window.addEventListener('beforeunload', () => {
     });
   }
 
-  function applyHydratedPrefsFromBackend(remotePrefs) {
+  function applyHydratedPrefsFromBackend(remotePrefs, remoteOptics) {
+    if (remoteOptics && typeof remoteOptics === 'object') {
+      window.__hydratedUiOptics = remoteOptics;
+      if (window.__lgOptics && typeof window.__lgOptics.applyFromRemote === 'function') {
+        window.__lgOptics.applyFromRemote(remoteOptics);
+      }
+    }
     if (!remotePrefs || typeof remotePrefs !== 'object') return;
     if (Number.isFinite(Number(remotePrefs.blur))) bgPrefs.blur = Math.max(0, Math.min(24, Math.round(Number(remotePrefs.blur))));
     if (Number.isFinite(Number(remotePrefs.scrim))) bgPrefs.scrim = Math.max(0, Math.min(85, Math.round(Number(remotePrefs.scrim))));
@@ -1550,8 +1571,8 @@ window.addEventListener('beforeunload', () => {
     api('/api/ui-prefs').then(function (r) {
       if (!r || !r.ok) return;
       if (r.persisted || r.hasCustomBg) {
-        if (uiPrefsEditGen === bootPrefsGen && r.prefs) {
-          applyHydratedPrefsFromBackend(r.prefs);
+        if (uiPrefsEditGen === bootPrefsGen && (r.prefs || r.optics)) {
+          applyHydratedPrefsFromBackend(r.prefs, r.optics);
         }
         if (r.hasCustomBg) {
           return api('/api/ui-prefs/bg').then(function (bgRes) {
@@ -1575,23 +1596,26 @@ window.addEventListener('beforeunload', () => {
         return;
       }
 
-      // 后端尚无记录：若本地缓存已有旧版主题/滑块或自定义壁纸，自动迁移上传到后端
+      // 后端尚无记录：若本地缓存已有旧版主题/滑块/光学参数或自定义壁纸，自动迁移上传到后端
       return localBgBootPromise.then(storedBgToDataUrl).then(function (localDataUrl) {
         var validBg = typeof localDataUrl === 'string'
           && /^data:image\/(?:png|jpeg|jpg|webp|gif);base64,/i.test(localDataUrl)
           && estimateDataUrlBytes(localDataUrl) > 0
           && estimateDataUrlBytes(localDataUrl) <= MAX_CUSTOM_BG_BYTES;
+        var initOptics = collectUiOpticsPayload();
         if (validBg && uiBgEditGen === bootBgGen) {
-          return api('/api/ui-prefs/bg', 'POST', {
+          var bgPayload = {
             dataUrl: localDataUrl,
             fileName: bgPrefs.fileName || '自定义背景',
             prefs: collectUiPrefsPayload(),
-          });
+          };
+          if (initOptics) bgPayload.optics = initOptics;
+          return api('/api/ui-prefs/bg', 'POST', bgPayload);
         }
         if (hadInitialLocalAppearanceCache && uiPrefsEditGen === bootPrefsGen) {
-          return api('/api/ui-prefs', 'POST', {
-            prefs: collectUiPrefsPayload(),
-          });
+          var prefsPayload = { prefs: collectUiPrefsPayload() };
+          if (initOptics) prefsPayload.optics = initOptics;
+          return api('/api/ui-prefs', 'POST', prefsPayload);
         }
       });
     }).catch(function () {});
