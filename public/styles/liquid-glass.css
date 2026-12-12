@@ -1279,7 +1279,7 @@
     border-radius: inherit;
     padding: 1.5px;
     background: conic-gradient(
-      from calc(134deg + var(--seg-skew, 0deg) * 2.1),
+      from 134deg,
       rgba(255, 255, 255, 0.98) 0deg,
       rgba(186, 230, 253, 0.52) 76deg,
       rgba(255, 255, 255, 0.18) 118deg,
@@ -2406,7 +2406,7 @@
     border-radius: inherit;
     padding: 1.5px;
     background: conic-gradient(
-      from calc(132deg + var(--thumb-skew, 0deg) * 1.8),
+      from 132deg,
       rgba(255, 255, 255, 0.98) 0deg,
       rgba(186, 230, 253, 0.52) 76deg,
       rgba(255, 255, 255, 0.22) 118deg,

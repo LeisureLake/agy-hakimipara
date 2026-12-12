@@ -10,9 +10,7 @@ import { runSystemDoctor } from '../doctor.js';
 import { probeClientLsSpeedupHealth } from '../client-ls-runner.js';
 import {
   isSafeGitBranchName,
-  markPendingConsoleMcpRefresh,
   normalizeUpdaterConfig,
-  refreshConsoleMcpServer,
   resolveUpdaterTarget,
 } from '../self-updater.js';
 
@@ -522,20 +520,17 @@ export function createUsageAndSystemRoutes(ctx) {
               : `已成功更新至 v${res.current.version} (${res.current.shortSha})`,
           });
 
-          if (shouldRecycle) {
-            markPendingConsoleMcpRefresh(ROOT, {
-              version: res.current?.version,
-              shortSha: res.current?.shortSha,
-            });
-          }
-
-          setTimeout(() => {
+          const postApplyTimer = setTimeout(() => {
             void (async () => {
-              try { ensureRuntimeInitialized(ROOT); } catch {}
+              if (fs.existsSync(ROOT)) {
+                try { ensureRuntimeInitialized(ROOT); } catch {}
+              }
               const refreshMcp = async () => {
                 try {
                   const ep = await discoverClientLanguageServer({ force: true });
                   if (!ep) return;
+                  // 仅刷新后台业务 MCP；严禁对 agy-hakimipara_console 调用 RefreshMcpServers，
+                  // 否则宿主 mcpc 会杀掉正在承载当前内嵌面板的 stdio 进程导致 mcpc 断连报错并打断 __catMcpReloadInPlace 原地自动重开！
                   await Promise.allSettled([
                     'agy-hakimipara_onebot',
                     'agy-hakimipara_onebot-host',
@@ -546,20 +541,20 @@ export function createUsageAndSystemRoutes(ctx) {
                     { serverName: sName },
                     3500,
                   )));
-                  if (!shouldRecycle) {
-                    await refreshConsoleMcpServer({
-                      discoverClientLanguageServer,
-                      callClientLsRpc,
-                      timeoutMs: 3500,
-                      log,
-                    });
-                  }
                 } catch {}
               };
-              await Promise.race([
-                refreshMcp(),
-                new Promise((resolve) => setTimeout(resolve, 4500)),
-              ]);
+              let raceTimer = null;
+              try {
+                await Promise.race([
+                  refreshMcp(),
+                  new Promise((resolve) => {
+                    raceTimer = setTimeout(resolve, 4500);
+                    raceTimer.unref?.();
+                  }),
+                ]);
+              } finally {
+                if (raceTimer) clearTimeout(raceTimer);
+              }
 
               if (shouldRecycle) {
                 log('[updater] 在线更新完成，正在平滑退出子进程以便守护器加载新版代码…');
@@ -584,6 +579,7 @@ export function createUsageAndSystemRoutes(ctx) {
               }
             })();
           }, 250);
+          if (!shouldRecycle) postApplyTimer.unref?.();
         } catch (err) {
           log('[updater] 在线更新失败:', err?.message ?? err);
           setProgress({

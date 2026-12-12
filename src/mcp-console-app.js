@@ -291,7 +291,7 @@ export function buildMcpConsoleHtml() {
 
   var app = window.__catMcpAppInstance;
   var readyPromise = window.__catMcpReadyPromise;
-  var reusingConnectedApp = Boolean(app && app.transport && readyPromise && window.__catMcpConnected === true);
+  var reusingConnectedApp = Boolean(app && app.transport && readyPromise && window.__catMcpConnected !== false);
   if (reusingConnectedApp) {
     app._appInfo = { name: 'AGY哈基米控制台', version: ${JSON.stringify(pluginVer)} };
     if (typeof app.transport.messageListener === 'function' && typeof window.__catMcpRawAddWinListener === 'function') {
@@ -400,14 +400,8 @@ export function buildMcpConsoleHtml() {
       var sc = extractStructuredResult(res);
       task.resolve(sc || { ok: false, status: 500, error: 'Empty MCP tool response' });
     }).catch(function (err) {
-      if (err && err.code === 'MCP_TIMEOUT' && window.__catMcpConnected) {
-        detachAppTransportListener(app);
-        window.__catMcpAppInstance = null;
-        window.__catMcpReadyPromise = null;
-        window.__catMcpConnected = false;
-        app = null;
-        readyPromise = null;
-      }
+      // 一旦 ui/initialize 已握手成功 (__catMcpConnected === true)，单次接口轮询超时（如桥接热重启窗口期）
+      // 绝不能销毁已连接的 app transport 并重复发起宿主不再响应的二次 ui/initialize 握手！
       task.reject(err);
     }).finally(function () {
       inFlight -= 1;

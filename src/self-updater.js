@@ -714,7 +714,7 @@ function readTarOctalOrBinarySize(block, start, length) {
  * 报 `Invalid empty pathname: Unknown error` 导致在线更新中断的系统级缺陷！
  */
 export function extractTarGzBufferSync(gzBuf, destDir, { stripComponents = 1 } = {}) {
-  const tarBuf = zlib.gunzipSync(gzBuf, { maxOutputLength: 64 * 1024 * 1024 });
+  const tarBuf = zlib.gunzipSync(gzBuf, { maxOutputLength: 256 * 1024 * 1024 });
   const rootResolved = path.resolve(destDir);
   fs.mkdirSync(rootResolved, { recursive: true });
 

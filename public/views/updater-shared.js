@@ -169,9 +169,16 @@ function setLgSliderPct(el) {
   el.style?.setProperty?.('--pct-ratio', ratioStr);
   const wrap = el.closest?.('.lg-lens-slider') || (el.parentElement?.classList?.contains('lg-lens-slider') ? el.parentElement : null);
   if (wrap) {
-    wrap.style.setProperty('--pct', pctStr);
-    wrap.style.setProperty('--pct-ratio', ratioStr);
-    wrap.classList.toggle('is-disabled', Boolean(el.disabled));
+    const isDis = Boolean(el.disabled);
+    if (wrap._lgLastPctStr !== pctStr) {
+      wrap._lgLastPctStr = pctStr;
+      wrap.style.setProperty('--pct', pctStr);
+      wrap.style.setProperty('--pct-ratio', ratioStr);
+    }
+    if (wrap._lgLastDisabled !== isDis) {
+      wrap._lgLastDisabled = isDis;
+      wrap.classList.toggle('is-disabled', isDis);
+    }
   }
 }
 

@@ -398,86 +398,54 @@ test('MCP 内嵌面板 app.connect() 4s 硬超时与 🌐 独立 3s 解耦恢复
   assert.match(busyPanel.popups[0].url, /^http:\/\/127\.0\.0\.1:\d+\/$/);
 });
 
-test('在线热更新重启衔接：新版桥接上线后自动调用宿主 RefreshMcpServers 刷新 agy-hakimipara_console', async () => {
+test('在线热更新零 mcpc 断连与平滑帧率防线：严禁杀掉在运行控制台 MCP 进程，热重启超时不销毁已握手实例，大面板统一走双原语 GPU Kawase', async () => {
   const usageSysSrc = fs.readFileSync(path.join(REPO_ROOT, 'src/routes/usage-and-system.js'), 'utf8');
   const serverRuntimeSrc = fs.readFileSync(path.join(REPO_ROOT, 'src/bridge/console-server-runtime.js'), 'utf8');
-  assert.match(usageSysSrc, /markPendingConsoleMcpRefresh\(/);
-  assert.match(usageSysSrc, /refreshConsoleMcpServer\(/);
-  assert.match(serverRuntimeSrc, /consumePendingConsoleMcpRefresh\(/);
+  const lgJsSrc = fs.readFileSync(path.join(REPO_ROOT, 'public/views/liquid-glass.js'), 'utf8');
+  const lgCssSrc = fs.readFileSync(path.join(REPO_ROOT, 'public/styles/liquid-glass.css'), 'utf8');
 
-  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'hakimi-mcp-console-refresh-'));
-  try {
-    assert.equal(markPendingConsoleMcpRefresh(tmpDir, { version: '3.5.0-beta.8', shortSha: 'deadbee' }), true);
-    assert.equal(fs.existsSync(path.join(tmpDir, PENDING_CONSOLE_MCP_REFRESH_REL)), true);
+  // 1) 严禁在热更新或桥接启动时对 agy-hakimipara_console 调用 RefreshMcpServers（否则宿主 mcpc 会杀掉承载当前面板的 stdio 进程引发 mcpc 报错）
+  assert.doesNotMatch(usageSysSrc, /refreshConsoleMcpServer\s*\(/, '热更新严禁刷新控制台 MCP 以免打断 __catMcpReloadInPlace 原地自动打开');
+  assert.doesNotMatch(usageSysSrc, /markPendingConsoleMcpRefresh\s*\(/);
+  assert.doesNotMatch(serverRuntimeSrc, /consumePendingConsoleMcpRefresh\s*\(/, '桥接热重启严禁杀掉承载当前内嵌面板的控制台 MCP 进程');
 
-    const calls = [];
-    const res = await consumePendingConsoleMcpRefresh({
-      dataDir: tmpDir,
-      delayMs: 10,
-      discoverClientLanguageServer: async () => ({ address: '127.0.0.1:51234' }),
-      callClientLsRpc: async (_ep, method, payload) => {
-        calls.push({ method, payload });
-        return {};
-      },
-    });
-    assert.equal(res.ok, true);
-    assert.equal(res.consumed, true);
-    assert.equal(fs.existsSync(path.join(tmpDir, PENDING_CONSOLE_MCP_REFRESH_REL)), false);
-    assert.equal(calls.length, 1);
-    assert.equal(calls[0].method, 'exa.language_server_pb.LanguageServerService/RefreshMcpServers');
-    assert.deepEqual(calls[0].payload, { serverName: CONSOLE_MCP_SERVER_NAME });
-
-    // 无标记文件场景（从旧版或 beta.7/beta.8 在线升级后首次启动新版桥接）：按 currentVersion 变更自动补刷一次，同版本二次启动不重复刷
-    const verUpgradeRes = await consumePendingConsoleMcpRefresh({
-      dataDir: tmpDir,
-      currentVersion: '3.5.0-beta.9',
-      delayMs: 10,
-      discoverClientLanguageServer: async () => ({ address: '127.0.0.1:51234' }),
-      callClientLsRpc: async (_ep, method, payload) => {
-        calls.push({ method, payload });
-        return {};
-      },
-    });
-    assert.equal(verUpgradeRes.consumed, true);
-    assert.equal(verUpgradeRes.reason, 'version_change');
-    assert.equal(calls.length, 2);
-
-    const sameVerRes = await consumePendingConsoleMcpRefresh({
-      dataDir: tmpDir,
-      currentVersion: '3.5.0-beta.9',
-      delayMs: 10,
-      discoverClientLanguageServer: async () => ({ address: '127.0.0.1:51234' }),
-      callClientLsRpc: async (_ep, method, payload) => {
-        calls.push({ method, payload });
-        return {};
-      },
-    });
-    assert.equal(sameVerRes.consumed, false, '同版本二次启动不应重复刷新控制台 MCP');
-    assert.equal(calls.length, 2);
-
-    // 无重启模式直接调用 refreshConsoleMcpServer 同样刷新 agy-hakimipara_console
-    const directRes = await refreshConsoleMcpServer({
-      discoverClientLanguageServer: async () => ({ address: '127.0.0.1:51234' }),
-      callClientLsRpc: async (_ep, method, payload) => {
-        calls.push({ method, payload });
-        return {};
-      },
-    });
-    assert.equal(directRes.ok, true);
-    assert.equal(calls.length, 3);
-  } finally {
-    fs.rmSync(tmpDir, { recursive: true, force: true });
-  }
-
-  // 验证客户端内嵌面板（window.__CAT_MCP_APP__ = true）自动旁路全部多通道 SVG ReferenceFilterOperation，走原生 GPU Kawase 快路径
+  // 2) 模拟桥接热重启窗口期某次 /api/status 轮询超时：已握手成功的 __catMcpAppInstance 绝不能被销毁或二次发起 ui/initialize
   const html = buildMcpConsoleHtml();
   const panel = bootEmbeddedMcpPanel(html, { respondInitialize: true, respondOpenBrowserTool: true });
   await panel.flushMicrotasks(10);
+  const liveAppBefore = panel.win.__catMcpAppInstance;
+  assert.ok(liveAppBefore, '首轮 ui/initialize 应建立 __catMcpAppInstance');
+  assert.equal(panel.win.__catMcpConnected, true);
+
+  const origPost = panel.win.parent.postMessage;
+  panel.win.parent.postMessage = () => {}; // 模拟桥接重启期间单次请求无响应超时
+  let apiTimedOut = false;
+  const pendingCall = panel.win.__catMcpApiCall('api/status', 'GET').catch((err) => {
+    apiTimedOut = Boolean(err && err.code === 'MCP_TIMEOUT');
+  });
+  await panel.advanceTime(8500);
+  await pendingCall;
+  assert.equal(apiTimedOut, true, '单次 api/status 应在 8s 超时快速失败');
+  assert.equal(panel.win.__catMcpAppInstance, liveAppBefore, '单次接口超时严禁销毁已握手的 __catMcpAppInstance');
+  assert.equal(panel.win.__catMcpConnected, true, '已连接标志必须保持 true 以便后续 __catMcpReloadInPlace 原地重载无缝恢复');
+
+  // 恢复通信后，无需二次 ui/initialize 即可直接正常调用接口
+  panel.win.parent.postMessage = origPost;
+  const recovered = await panel.win.__catMcpApiCall('api/status', 'GET');
+  assert.equal(recovered?.ok, true, '桥接重启完成后复用原 MCP 通道立即恢复正常通信');
+
+  // 3) 对齐 v3.4.5 丝滑帧率：内嵌面板不冻结 24fps 极光 WebGL，卡片/顶栏/胶囊统一走双原语 GPU Dual-Kawase (blur + saturate)，且无动态角度圆锥渐变软件重绘
+  assert.doesNotMatch(lgJsSrc, /shouldPauseWebglLoop\(\)\s*\{[^}]*isEmbeddedClientPanel\(\)/, '内嵌面板不应把极光 WebGL 背景锁死在 0fps');
+  assert.doesNotMatch(lgCssSrc, /conic-gradient\(\s*from\s+calc\(/, '严禁在 conic-gradient 起始角使用动态 CSS 变量触发每帧软件光栅化重绘');
   const rootStyle = panel.win.document.documentElement.style;
-  for (const prop of ['--lg-card-filter', '--lg-bar-filter', '--lg-capsule-filter', '--lg-pill-filter', '--lg-seg-droplet-filter', '--lg-thumb-filter']) {
+  for (const prop of ['--lg-card-filter', '--lg-bar-filter', '--lg-capsule-filter', '--lg-pill-filter']) {
     const val = rootStyle.getPropertyValue(prop);
-    assert.ok(val.length > 0, `内嵌面板应写入硬件模糊变量 ${prop}`);
-    assert.doesNotMatch(val, /url\(#lg-/, `内嵌面板 ${prop} 严禁挂载引发 Electron OOPIF 合成器卡死的 SVG url(#lg-...) 滤镜: ${val}`);
+    assert.match(val, /^blur\(\d+px\)\s+saturate\([^)]+\)$/, `${prop} 应为纯净双原语 GPU Dual-Kawase 硬件滤镜: ${val}`);
+  }
+  for (const prop of ['--lg-seg-droplet-filter', '--lg-thumb-filter']) {
+    const val = rootStyle.getPropertyValue(prop);
+    assert.ok(val.length > 0);
+    assert.doesNotMatch(val, /url\(#lg-/, `内嵌面板 ${prop} 严禁挂载 SVG url(#lg-...) 滤镜: ${val}`);
   }
 });
 

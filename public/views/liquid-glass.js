@@ -295,19 +295,19 @@
       var satCard = (1.75 * vibRatio).toFixed(2);
       var satFallback = Math.round(188 * vibRatio) + '%';
 
-      // 客户端内嵌面板（Electron OOPIF / Sidecar WebView）子帧合成器显存瓦片配额受限：
-      // 严禁挂载多通道 SVG ReferenceFilterOperation (url(#lg-...)) 导致 135+ 遍 Skia 离屏纹理回读锁死前台渲染线程，
-      // 统一走与正式版一致的原生 GPU Kawase 硬件模糊快路径。
+      // 对齐 v3.4.5 丝滑帧率：大面积卡片/顶栏/底栏统一走 Skia 原生双原语 GPU Dual-Kawase 硬件模糊 (blur + saturate)，
+      // 消除 4 原语链式离屏纹理分配与 sticky 顶栏滚动时 10 节点三通道 SVG 滤镜重算掉帧；
+      // 客户端内嵌面板额外旁路 SVG ReferenceFilterOperation，保证 OOPIF 子帧 60/120fps 顺滑滚动。
       if (embeddedPanel) {
         var embRoot = document.documentElement && document.documentElement.style;
         if (embRoot) {
           var embActive = baseScale > 0;
-          embRoot.setProperty('--lg-thumb-filter', embActive ? 'contrast(1.10) brightness(1.05) saturate(' + satThumb + ')' : 'contrast(1.06) brightness(1.04) saturate(' + satFallback + ')');
-          embRoot.setProperty('--lg-seg-droplet-filter', embActive ? 'contrast(1.09) brightness(1.06) saturate(' + satSegDrop + ')' : 'contrast(1.06) brightness(1.04) saturate(' + satFallback + ')');
-          embRoot.setProperty('--lg-capsule-filter', embActive ? 'blur(20px) contrast(1.06) brightness(1.04) saturate(' + satCap + ')' : 'blur(24px) saturate(' + satFallback + ')');
-          embRoot.setProperty('--lg-pill-filter', embActive ? 'blur(12px) contrast(1.06) brightness(1.06) saturate(' + satPill + ')' : 'blur(14px) saturate(' + satFallback + ') brightness(1.06)');
-          embRoot.setProperty('--lg-bar-filter', embActive ? 'blur(22px) contrast(1.06) brightness(1.04) saturate(' + satBar + ')' : 'blur(24px) saturate(' + satFallback + ')');
-          embRoot.setProperty('--lg-card-filter', embActive ? 'blur(22px) contrast(1.06) brightness(1.04) saturate(' + satCard + ')' : 'blur(22px) saturate(' + satFallback + ') brightness(1.04)');
+          embRoot.setProperty('--lg-thumb-filter', embActive ? 'contrast(1.10) brightness(1.05) saturate(' + satThumb + ')' : 'saturate(' + satFallback + ')');
+          embRoot.setProperty('--lg-seg-droplet-filter', embActive ? 'contrast(1.09) brightness(1.06) saturate(' + satSegDrop + ')' : 'saturate(' + satFallback + ')');
+          embRoot.setProperty('--lg-capsule-filter', 'blur(24px) saturate(' + (embActive ? satCap : satFallback) + ')');
+          embRoot.setProperty('--lg-pill-filter', 'blur(12px) saturate(' + (embActive ? satPill : satFallback) + ')');
+          embRoot.setProperty('--lg-bar-filter', 'blur(24px) saturate(' + (embActive ? satBar : satFallback) + ')');
+          embRoot.setProperty('--lg-card-filter', 'blur(22px) saturate(' + (embActive ? satCard : satFallback) + ')');
         }
         return;
       }
@@ -318,10 +318,10 @@
       if (!cachedSdfMaps || rebuildMaps) {
         cachedSdfCurvature = opts.curvature;
         cachedSdfMaps = {
-          thumb: generateSliderDropletMapUrl(76, 48, opts.curvature),
-          pill: generateSegmentedDropletMapUrl(192, 96, 0.82, opts.curvature),
-          bar: generateAnalyticalSdfMapUrl(320, 48, 0.94, 0.16, opts.curvature),
-          card: generateAnalyticalSdfMapUrl(240, 160, 0.24, 0.20, opts.curvature)
+          thumb: generateSliderDropletMapUrl(64, 40, opts.curvature),
+          pill: generateSegmentedDropletMapUrl(96, 48, 0.82, opts.curvature),
+          bar: generateAnalyticalSdfMapUrl(128, 32, 0.94, 0.16, opts.curvature),
+          card: generateAnalyticalSdfMapUrl(96, 64, 0.24, 0.20, opts.curvature)
         };
         setFeImageHref('lgDispImgThumb', cachedSdfMaps.thumb);
         setFeImageHref('lgDispImg', cachedSdfMaps.pill);
@@ -331,7 +331,6 @@
       var curvBoost = 0.72 + opts.curvature * 0.28;
       var effScale = baseScale * curvBoost;
       var chroma = Math.max(0, Math.min(0.65, opts.disp * 0.68));
-      // Skia SkDisplacementMapEffect 使用单一对角线归一化标量 scale，按各控件参考对角线长度归一化确保等比例像素折射
       setChromaticTripletScale('lgDispThumbR', 'lgDispThumbG', 'lgDispThumbB', (effScale * 0.72) / 32, Math.min(0.72, chroma * 1.15));
       setChromaticTripletScale('lgDispNodeR', 'lgDispNode', 'lgDispNodeB', (effScale * 0.96) / 118, Math.min(0.72, chroma * 1.12));
       setChromaticTripletScale('lgDispBarR', 'lgDispBarG', 'lgDispBarB', effScale / 640, chroma);
@@ -349,31 +348,23 @@
           '--lg-seg-droplet-filter',
           active
             ? 'contrast(1.09) brightness(1.06) saturate(' + satSegDrop + ')'
-            : 'contrast(1.06) brightness(1.04) saturate(' + satFallback + ')'
+            : 'saturate(' + satFallback + ')'
         );
         rootStyle.setProperty(
           '--lg-capsule-filter',
-          active
-            ? 'url(#lg-disp-capsule) blur(6px) contrast(1.14) brightness(1.04) saturate(' + satCap + ')'
-            : 'blur(24px) saturate(' + satFallback + ')'
+          'blur(24px) saturate(' + (active ? satCap : satFallback) + ')'
         );
         rootStyle.setProperty(
           '--lg-pill-filter',
-          active
-            ? 'blur(12px) contrast(1.06) brightness(1.06) saturate(' + satPill + ')'
-            : 'blur(14px) saturate(' + satFallback + ') brightness(1.06)'
+          'blur(12px) saturate(' + (active ? satPill : satFallback) + ')'
         );
         rootStyle.setProperty(
           '--lg-bar-filter',
-          active
-            ? 'url(#lg-lens-bar) blur(8px) contrast(1.13) brightness(1.04) saturate(' + satBar + ')'
-            : 'blur(24px) saturate(' + satFallback + ')'
+          'blur(24px) saturate(' + (active ? satBar : satFallback) + ')'
         );
         rootStyle.setProperty(
           '--lg-card-filter',
-          active
-            ? 'blur(22px) contrast(1.08) brightness(1.04) saturate(' + satCard + ')'
-            : 'blur(22px) saturate(' + satFallback + ') brightness(1.04)'
+          'blur(22px) saturate(' + (active ? satCard : satFallback) + ')'
         );
       }
     } catch (e) {}
@@ -1667,7 +1658,7 @@
   }
 
   function shouldPauseWebglLoop() {
-    return Boolean(isWebglSurfaceHidden() || isEmbeddedClientPanel() || !isWindowFocused || isIdleFrozen || reducedMotion);
+    return Boolean(isWebglSurfaceHidden() || !isWindowFocused || isIdleFrozen || reducedMotion);
   }
 
   function ensureStaticFrameIfNeeded() {
