@@ -8779,7 +8779,7 @@ test('security P2 batch (P2-1 ~ P2-11): 架构迁移/缓存淘汰/解压限制/�
 
   // P2-6 & P2-10: self-updater 与 sticker-ops 解压上限 + --ignore-scripts + semantic-backend clearOpenaiApiKey
   const updSrc = fs.readFileSync(path.join(process.cwd(), 'src', 'self-updater.js'), 'utf8');
-  assert.match(updSrc, /maxOutputLength:\s*64 \* 1024 \* 1024/);
+  assert.match(updSrc, /maxOutputLength:\s*256 \* 1024 \* 1024/);
   assert.match(updSrc, /--ignore-scripts/);
   const stickerOpsSrc = fs.readFileSync(path.join(process.cwd(), 'src', 'sticker-ops.js'), 'utf8');
   assert.match(stickerOpsSrc, /maxOutputLength:\s*32 \* 1024 \* 1024/);
