@@ -1210,7 +1210,7 @@
     }
   }
 
-  /* 悬浮 3D 凸透镜液态玻璃水滴滑块（Thumb） */
+  /* 悬浮 3D 凸透镜液态玻璃水滴滑块（Thumb：静止态柔和珠光底衬 -> 按压/拖拽/跨档飞跃时珠光层消融为 100% 零雾度高透放大水滴并浮升到标签上方折射文字） */
   .ms-lg-thumb {
     position: absolute;
     top: 0;
@@ -1221,101 +1221,120 @@
     pointer-events: none;
     transform-origin: center center;
     will-change: transform, width, height;
-    backdrop-filter: var(--lg-pill-filter, var(--lg-capsule-filter, blur(16px) saturate(195%) brightness(1.10)));
-    -webkit-backdrop-filter: var(--lg-pill-filter, var(--lg-capsule-filter, blur(16px) saturate(195%) brightness(1.10)));
+    background: rgba(255, 255, 255, 0.025);
+    backdrop-filter: var(--lg-pill-filter, var(--lg-capsule-filter, blur(10px) saturate(195%) brightness(1.08)));
+    -webkit-backdrop-filter: var(--lg-pill-filter, var(--lg-capsule-filter, blur(10px) saturate(195%) brightness(1.08)));
+    border: 1px solid rgba(255, 255, 255, 0.36);
+    box-shadow:
+      inset 0 1.4px 1px rgba(255, 255, 255, 0.72),
+      inset 0 -2px 7px rgba(96, 165, 250, 0.22),
+      inset 1.5px 0 2.2px rgba(56, 189, 248, 0.28),
+      inset -1.5px 0 2.2px rgba(244, 114, 182, 0.24),
+      0 8px 22px -4px rgba(37, 99, 235, 0.28),
+      0 2px 8px rgba(15, 23, 42, 0.22);
+    transition:
+      border-color 0.20s ease,
+      box-shadow 0.22s cubic-bezier(0.16, 1, 0.3, 1);
+  }
+  :root:not([data-theme="dark"]) .ms-lg-thumb {
+    border-color: rgba(255, 255, 255, 0.82);
+    box-shadow:
+      inset 0 1.6px 1px rgba(255, 255, 255, 0.96),
+      inset 0 -2px 6px rgba(59, 102, 245, 0.12),
+      inset 1.5px 0 2.2px rgba(56, 189, 248, 0.26),
+      inset -1.5px 0 2.2px rgba(244, 114, 182, 0.20),
+      0 8px 20px -5px rgba(37, 78, 226, 0.18),
+      0 2px 6px rgba(15, 23, 42, 0.08);
+  }
+  /* 静止态可读性珠光霜面层：随 --seg-press-p (0 -> 1) 瞬间融化归零，彻底消除白雾遮挡 */
+  .ms-lg-thumb::before {
+    content: "";
+    position: absolute;
+    inset: 0;
+    border-radius: inherit;
     background: linear-gradient(
       172deg,
-      rgba(255, 255, 255, 0.24) 0%,
-      rgba(120, 178, 255, 0.16) 48%,
-      rgba(167, 139, 250, 0.20) 100%
+      rgba(255, 255, 255, 0.22) 0%,
+      rgba(120, 178, 255, 0.14) 50%,
+      rgba(167, 139, 250, 0.18) 100%
     );
-    border: 1px solid rgba(255, 255, 255, 0.46);
-    box-shadow:
-      inset 0 1.8px 1px rgba(255, 255, 255, 0.78),
-      inset 0 -2.5px 9px rgba(96, 165, 250, 0.36),
-      inset 1.2px 0 1px rgba(255, 255, 255, 0.32),
-      inset -1.2px 0 1px rgba(244, 114, 182, 0.28),
-      0 10px 26px -4px rgba(59, 102, 245, 0.42),
-      0 3px 10px rgba(0, 0, 0, 0.36);
-    transition:
-      background 0.22s ease,
-      border-color 0.22s ease,
-      box-shadow 0.24s cubic-bezier(0.16, 1, 0.3, 1);
+    opacity: clamp(0, calc(1 - var(--seg-press-p, 0) * 1.15), 1);
+    pointer-events: none;
+    z-index: 1;
   }
-  /* 透镜顶弧镜面流体弯月高光 */
+  :root:not([data-theme="dark"]) .ms-lg-thumb::before {
+    background: linear-gradient(
+      176deg,
+      rgba(255, 255, 255, 0.92) 0%,
+      rgba(245, 249, 255, 0.78) 54%,
+      rgba(228, 238, 255, 0.88) 100%
+    );
+    box-shadow: inset 0 1.5px 1px #ffffff;
+  }
+  /* Apple WWDC25 标志性 1.5px 对角双弧菲涅尔旋转镜面高光环（随 --seg-skew 动量倾角旋转，中心 100% 净空透视） */
   .ms-lg-thumb::after {
     content: "";
     position: absolute;
     inset: 0;
     border-radius: inherit;
-    background: radial-gradient(
-      120% 65% at 50% -10%,
-      rgba(255, 255, 255, 0.38) 0%,
-      rgba(255, 255, 255, 0.08) 46%,
-      transparent 72%
+    padding: 1.5px;
+    background: conic-gradient(
+      from calc(134deg + var(--seg-skew, 0deg) * 2.1),
+      rgba(255, 255, 255, 0.98) 0deg,
+      rgba(125, 211, 252, 0.56) 76deg,
+      rgba(255, 255, 255, 0.16) 118deg,
+      rgba(255, 255, 255, 0.96) 180deg,
+      rgba(244, 114, 182, 0.52) 256deg,
+      rgba(255, 255, 255, 0.14) 300deg,
+      rgba(255, 255, 255, 0.98) 360deg
     );
-    opacity: calc(0.84 + var(--seg-press-p, 0) * 0.16);
+    -webkit-mask: linear-gradient(#000 0 0) content-box, linear-gradient(#000 0 0);
+    -webkit-mask-composite: xor;
+    mask: linear-gradient(#000 0 0) content-box, linear-gradient(#000 0 0);
+    mask-composite: exclude;
+    opacity: calc(0.28 + clamp(0, var(--seg-press-p, 0), 1) * 0.72);
     pointer-events: none;
+    z-index: 2;
   }
-  :root:not([data-theme="dark"]) .ms-lg-thumb::after {
-    background: radial-gradient(
-      120% 65% at 50% -10%,
-      rgba(255, 255, 255, 0.92) 0%,
-      rgba(255, 255, 255, 0.35) 48%,
-      transparent 74%
-    );
-  }
-  :root:not([data-theme="dark"]) .ms-lg-thumb {
-    background: linear-gradient(
-      175deg,
-      rgba(255, 255, 255, 0.95) 0%,
-      rgba(255, 255, 255, 0.72) 52%,
-      rgba(226, 236, 255, 0.86) 100%
-    );
-    border-color: rgba(255, 255, 255, 0.98);
-    box-shadow:
-      inset 0 2px 1.2px #ffffff,
-      inset 0 -2.5px 8px rgba(59, 102, 245, 0.15),
-      inset 1px 0 1px rgba(255, 255, 255, 0.88),
-      inset -1px 0 1px rgba(236, 72, 153, 0.12),
-      0 10px 24px -5px rgba(37, 78, 226, 0.22),
-      0 2px 6px rgba(15, 23, 42, 0.08);
-  }
-  /* 按压 (pressProgress) 与拖拽时液态水滴透镜鼓起充能态 */
+  /* 按压、拖拽或跨档飞跃滑行态：浮升至文字层上方 (z-index: 3)，切换为零模糊凸透镜水滴滤镜直接放大折射下方标签文字与色散边缘 */
   .ms-effort-track.is-dragging {
     cursor: grabbing;
   }
   .ms-effort-track.is-pressing .ms-lg-thumb,
-  .ms-effort-track.is-dragging .ms-lg-thumb {
-    border-color: rgba(255, 255, 255, 0.78);
-    filter: brightness(calc(1 + var(--seg-press-p, 1) * 0.10)) saturate(calc(1 + var(--seg-press-p, 1) * 0.11));
-    background: linear-gradient(
-      172deg,
-      rgba(255, 255, 255, 0.34) 0%,
-      rgba(130, 190, 255, 0.24) 48%,
-      rgba(192, 132, 252, 0.26) 100%
-    );
+  .ms-effort-track.is-dragging .ms-lg-thumb,
+  .ms-effort-track.is-droplet-live .ms-lg-thumb,
+  .has-lg-thumb.is-pressing .lg-seg-thumb,
+  .has-lg-thumb.is-dragging .lg-seg-thumb,
+  .has-lg-thumb.is-droplet-live .lg-seg-thumb {
+    z-index: 3;
+    background: rgba(255, 255, 255, 0.02);
+    border-color: rgba(255, 255, 255, 0.56);
+    backdrop-filter: var(--lg-seg-droplet-filter, contrast(1.12) brightness(1.05) saturate(195%));
+    -webkit-backdrop-filter: var(--lg-seg-droplet-filter, contrast(1.12) brightness(1.05) saturate(195%));
     box-shadow:
-      inset 0 2.2px 1.5px rgba(255, 255, 255, 0.92),
-      inset 0 -3px 12px rgba(96, 165, 250, 0.52),
-      inset 1.5px 0 1.5px rgba(255, 255, 255, 0.45),
-      inset -1.5px 0 1.5px rgba(244, 114, 182, 0.38),
-      0 16px 36px -4px rgba(59, 102, 245, 0.55),
-      0 6px 14px rgba(0, 0, 0, 0.42);
+      inset 0 1.6px 1.5px rgba(255, 255, 255, 0.92),
+      inset 2px 0 3px rgba(56, 189, 248, 0.42),
+      inset -2px 0 3px rgba(244, 114, 182, 0.38),
+      inset 0 -2px 4px rgba(125, 211, 252, 0.24),
+      0 14px 32px -4px rgba(15, 23, 42, 0.40),
+      0 5px 14px -2px rgba(59, 130, 246, 0.34);
   }
   :root:not([data-theme="dark"]) .ms-effort-track.is-pressing .ms-lg-thumb,
-  :root:not([data-theme="dark"]) .ms-effort-track.is-dragging .ms-lg-thumb {
-    background: linear-gradient(
-      175deg,
-      rgba(255, 255, 255, 0.98) 0%,
-      rgba(242, 247, 255, 0.84) 52%,
-      rgba(219, 234, 254, 0.92) 100%
-    );
+  :root:not([data-theme="dark"]) .ms-effort-track.is-dragging .ms-lg-thumb,
+  :root:not([data-theme="dark"]) .ms-effort-track.is-droplet-live .ms-lg-thumb,
+  :root:not([data-theme="dark"]) .has-lg-thumb.is-pressing .lg-seg-thumb,
+  :root:not([data-theme="dark"]) .has-lg-thumb.is-dragging .lg-seg-thumb,
+  :root:not([data-theme="dark"]) .has-lg-thumb.is-droplet-live .lg-seg-thumb {
+    background: rgba(255, 255, 255, 0.03);
+    border-color: rgba(255, 255, 255, 0.72);
     box-shadow:
-      inset 0 2.4px 1.5px #ffffff,
-      inset 0 -3px 10px rgba(59, 102, 245, 0.24),
-      0 16px 32px -5px rgba(37, 78, 226, 0.30),
-      0 4px 10px rgba(15, 23, 42, 0.10);
+      inset 0 1.8px 1.4px rgba(255, 255, 255, 0.98),
+      inset 2px 0 3px rgba(56, 189, 248, 0.36),
+      inset -2px 0 3px rgba(244, 114, 182, 0.30),
+      inset 0 -1.5px 3px rgba(59, 130, 246, 0.16),
+      0 14px 30px -5px rgba(15, 23, 42, 0.22),
+      0 4px 12px -2px rgba(37, 99, 235, 0.22),
+      0 0 0 0.5px rgba(15, 23, 42, 0.06);
   }
 
   /* 轨道内透明分段刻度槽按钮（前景文字层） */
@@ -3647,9 +3666,7 @@
   .sess-filter-tabs.has-lg-thumb .sess-filter-tab.is-active { color:var(--text-strong) !important; transform:scale(1.03); }
   .sess-filter-tabs .lg-seg-thumb { border-radius:11px; }
   .has-lg-thumb.is-dragging { cursor:grabbing !important; }
-  .has-lg-thumb.is-pressing .lg-seg-thumb, .has-lg-thumb.is-dragging .lg-seg-thumb { border-color:rgba(255,255,255,.78); filter:brightness(calc(1 + var(--seg-press-p, 1) * .12)) saturate(calc(1 + var(--seg-press-p, 1) * .10)); }
   .sess-filter-tabs.is-dragging, .sess-filter-tabs.is-dragging .sess-filter-tab { cursor:grabbing !important; }
-  .sess-filter-tabs.is-pressing .lg-seg-thumb, .sess-filter-tabs.is-dragging .lg-seg-thumb { border-color:rgba(255,255,255,.78); filter:brightness(calc(1 + var(--seg-press-p, 1) * .12)) saturate(calc(1 + var(--seg-press-p, 1) * .10)); }
   @keyframes sessRowIn { from { opacity:0; transform:translate3d(0, 8px, 0); } to { opacity:1; transform:none; } }
   html:not(.spring-reduced-motion) tr.sess-row.sess-row-enter { animation:sessRowIn .34s cubic-bezier(.16,1,.3,1) var(--row-delay, 0ms) both; }
   @keyframes sessListSwap { from { opacity:0; transform:translate3d(0, 6px, 0); } to { opacity:1; transform:none; } }
@@ -3679,7 +3696,6 @@
   .v2-main-tabs.has-lg-thumb .v2-main-tab.is-active { color:var(--text-strong) !important; transform:scale(1.03); }
   .v2-main-tabs .lg-seg-thumb { border-radius:14px; }
   .v2-main-tabs.is-dragging, .v2-main-tabs.is-dragging .v2-main-tab { cursor:grabbing !important; }
-  .v2-main-tabs.is-pressing .lg-seg-thumb, .v2-main-tabs.is-dragging .lg-seg-thumb { border-color:rgba(255,255,255,.78); filter:brightness(calc(1 + var(--seg-press-p, 1) * .12)) saturate(calc(1 + var(--seg-press-p, 1) * .10)); }
   .v2-main-panel[hidden] { display:none !important; }
   .cg-summary-bar { display:flex; align-items:center; justify-content:space-between; gap:12px; flex-wrap:wrap; }
   .cg-summary-text { display:flex; align-items:center; gap:8px; flex-wrap:wrap; font-size:13px; }

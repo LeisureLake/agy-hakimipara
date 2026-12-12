@@ -1352,3 +1352,97 @@ test('Liquid Glass v3.5.0-beta.5: Apple iOS 26 实心白瓷融化全透明折射
   h.stepFrames(85, 16);
   assert.equal(h.window.__lgSliderEngine.isRunning(), false);
 });
+
+test('Liquid Glass v3.5.0-beta.6: 分段选项卡 (.ms-lg-thumb / .lg-seg-thumb) 按压与飞跃跳档低雾度全透明放大水滴折射升级', () => {
+  const lgCss = fs.readFileSync(path.join(REPO_ROOT, 'public/styles/liquid-glass.css'), 'utf8');
+  const googleCss = fs.readFileSync(path.join(REPO_ROOT, 'public/styles/google-dark.css'), 'utf8');
+  const lgJs = fs.readFileSync(path.join(REPO_ROOT, 'public/views/liquid-glass.js'), 'utf8');
+
+  // 1) 零模糊 --lg-seg-droplet-filter 与分段专属连续凸水滴贴图 generateSegmentedDropletMapUrl
+  assert.match(lgJs, /function generateSegmentedDropletMapUrl\(/);
+  assert.match(lgJs, /'--lg-seg-droplet-filter'/);
+  assert.match(lgCss, /\.ms-lg-thumb::before\s*\{[^}]*opacity:\s*clamp\(0,\s*calc\(1\s*-\s*var\(--seg-press-p,\s*0\)\s*\*\s*1\.15\),\s*1\)/s);
+  assert.match(lgCss, /\.ms-lg-thumb::after\s*\{[^}]*conic-gradient\(/s);
+  assert.match(lgCss, /\.has-lg-thumb\.is-droplet-live\s+\.lg-seg-thumb\s*\{[^}]*z-index:\s*3;/s);
+  assert.match(googleCss, /\.ms-lg-thumb::before,[\s\S]*?display:\s*none\s*!important/);
+
+  // 2) 运行时验证按压膨胀 (>=1.08x / >=1.15y)、前景 z-index 提升类 is-droplet-live、跳档水滴消融与静止收敛零 rAF
+  let segTrack; let segTabs; let effortTrack; let effortThumb; let effortPills;
+  const h = createLiquidGlassBatchHarness(({ body, document, makeElement }) => {
+    const attach = (n) => { n._ownerDoc = document; return n; };
+    for (const id of ['lgDispImgThumb', 'lgDispImg', 'lgDispImgBar', 'lgDispImgCard', 'lgDispThumbR', 'lgDispThumbG', 'lgDispThumbB', 'lgDispNodeR', 'lgDispNode', 'lgDispNodeB', 'lgDispBarR', 'lgDispBarG', 'lgDispBarB', 'lgDispCardR', 'lgDispCardG', 'lgDispCardB']) {
+      body.appendChild(attach(makeElement('div', { id })));
+    }
+    segTrack = attach(makeElement('div', { id: 'testSegTabsB6', classes: ['v2-main-tabs'], width: 312, height: 44, rect: { left: 20, top: 20, width: 312, height: 44 } }));
+    segTabs = [0, 1, 2].map((i) => attach(makeElement('button', {
+      classes: i === 0 ? ['v2-main-tab', 'is-active'] : ['v2-main-tab'],
+      offsetLeft: 4 + i * 102, offsetTop: 4, width: 100, height: 36, rect: { left: 24 + i * 102, top: 24, width: 100, height: 36 },
+    })));
+    segTabs.forEach((t) => segTrack.appendChild(t));
+
+    effortTrack = attach(makeElement('div', { id: 'msEffortTrack', classes: ['ms-effort-track'], width: 320, height: 44, rect: { left: 10, top: 80, width: 320, height: 44 } }));
+    effortThumb = attach(makeElement('div', { id: 'msLgThumb', classes: ['ms-lg-thumb'], width: 96, height: 36 }));
+    effortPills = ['low', 'medium', 'high'].map((lvl, i) => attach(makeElement('button', {
+      classes: i === 0 ? ['ms-effort-pill', 'is-selected'] : ['ms-effort-pill'],
+      dataset: { effortId: lvl }, offsetLeft: 4 + i * 102, offsetTop: 4, width: 98, height: 36, rect: { left: 14 + i * 102, top: 84, width: 98, height: 36 },
+    })));
+    effortTrack.append(effortThumb, ...effortPills);
+    body.append(segTrack, effortTrack);
+  });
+
+  assert.match(h.docEl.style.getPropertyValue('--lg-seg-droplet-filter'), /url\(#lg-disp-capsule\)/);
+  assert.ok(!/blur\(/i.test(h.docEl.style.getPropertyValue('--lg-seg-droplet-filter')), '分段水滴激活滤镜不得含 blur()');
+
+  const seg = vm.runInContext('mountLiquidSegmented', h.context)(segTrack, {
+    itemSelector: '.v2-main-tab',
+    activeClass: 'is-active',
+    onPick: (btn) => segTabs.forEach((b) => b.classList.toggle('is-active', b === btn)),
+  });
+  seg.sync({ immediate: true });
+  const segThumbEl = segTrack.children[0];
+
+  // 按压态：珠光层消融 (--seg-press-p -> 1)、is-droplet-live 激活、纵向膨胀 >= 1.15x
+  segTrack.dispatch('pointerdown', { button: 0, clientX: 60, clientY: 36, target: segTabs[0] });
+  h.stepFrames(45, 16);
+  assert.equal(segTrack.classList.contains('is-droplet-live'), true);
+  assert.ok(parseFloat(segTrack.style.getPropertyValue('--seg-press-p')) > 0.98);
+  const scaleMatch = segThumbEl.style.transform.match(/scale\(([0-9.]+),\s*([0-9.]+)\)/);
+  assert.ok(scaleMatch && parseFloat(scaleMatch[1]) >= 1.08 && parseFloat(scaleMatch[2]) >= 1.15, `分段水滴按压膨胀不足: ${segThumbEl.style.transform}`);
+  h.window.dispatch('pointerup', {});
+  h.stepFrames(75, 16);
+  assert.equal(segTrack.classList.contains('is-droplet-live'), false);
+  assert.equal(seg._state.raf, 0);
+
+  // 点选跨档飞跃：滑行途中耦合水滴消融度化为透明放大水滴折射途经标签，落地重新凝结并停帧
+  segTabs[0].classList.remove('is-active');
+  segTabs[2].classList.add('is-active');
+  seg.sync();
+  h.stepFrames(3, 16);
+  assert.equal(segTrack.classList.contains('is-droplet-live'), true);
+  assert.ok(parseFloat(segTrack.style.getPropertyValue('--seg-press-p')) > 0.35);
+  h.stepFrames(95, 16);
+  assert.equal(segTrack.classList.contains('is-droplet-live'), false);
+  assert.equal(segTrack.style.getPropertyValue('--seg-press-p'), '0');
+  assert.equal(seg._state.raf, 0);
+
+  // 同步验证 #msEffortTrack (.ms-lg-thumb) 按压与跨档飞跃水滴折射
+  const livePills = effortTrack.querySelectorAll('button.ms-effort-pill');
+  livePills.forEach((p, idx) => { p.offsetLeft = 4 + idx * 102; p.offsetTop = 4; p.offsetWidth = 98; p.offsetHeight = 36; });
+  vm.runInContext('syncLiquidEffortThumb({ immediate: true });', h.context);
+  effortTrack.dispatch('pointerdown', { button: 0, clientX: 40, clientY: 96, target: livePills[0] });
+  h.stepFrames(45, 16);
+  assert.equal(effortTrack.classList.contains('is-droplet-live'), true);
+  assert.ok(parseFloat(effortTrack.style.getPropertyValue('--seg-press-p')) > 0.98);
+  h.window.dispatch('pointerup', {});
+  h.stepFrames(75, 16);
+  assert.equal(effortTrack.classList.contains('is-droplet-live'), false);
+
+  livePills.forEach((p, idx) => p.classList.toggle('is-selected', idx === livePills.length - 1));
+  vm.runInContext('syncLiquidEffortThumb();', h.context);
+  h.stepFrames(3, 16);
+  assert.equal(effortTrack.classList.contains('is-droplet-live'), true);
+  assert.ok(parseFloat(effortTrack.style.getPropertyValue('--seg-press-p')) > 0.35);
+  h.stepFrames(95, 16);
+  assert.equal(effortTrack.classList.contains('is-droplet-live'), false);
+  assert.equal(effortTrack.style.getPropertyValue('--seg-press-p'), '0');
+});

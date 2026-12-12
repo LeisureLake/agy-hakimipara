@@ -624,6 +624,7 @@
     filter: none !important;
     transition: transform 110ms cubic-bezier(0.2, 0, 0, 1), width 110ms cubic-bezier(0.2, 0, 0, 1) !important;
   }
+  html[data-theme][data-theme-variant^="google-"] .ms-lg-thumb::before,
   html[data-theme][data-theme-variant^="google-"] .ms-lg-thumb::after {
     display: none !important;
   }

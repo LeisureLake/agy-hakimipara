@@ -209,6 +209,74 @@
     rootStyle.setProperty('--lg-curvature', opts.curvature.toFixed(2));
     rootStyle.setProperty('--lg-vibrancy', opts.vibrancy.toFixed(2));
   }
+  // Apple iOS 26 分段选项卡 (.ms-lg-thumb / .lg-seg-thumb) 专属连续凸水滴贴图：中心平滑放大途经文字 (~1.15x) + 四周圆角边缘球面弯月折射与 RGB 色散
+  function generateSegmentedDropletMapUrl(w, h, rRatio, curvScale) {
+    var cvs = document.createElement('canvas');
+    cvs.width = w; cvs.height = h;
+    var ctx = cvs.getContext('2d');
+    if (!ctx) return '';
+    var imgData = ctx.createImageData(w, h);
+    var curv = Math.max(0.4, Math.min(1.8, Number(curvScale) || 1.0));
+    var bx = w * 0.5;
+    var by = h * 0.5;
+    var minHalf = Math.min(bx, by);
+    var inset = Math.max(1.4, minHalf * 0.045);
+    var innerMin = Math.max(2.0, minHalf - inset);
+    var r = Math.max(2.0, Math.min(innerMin, innerMin * rRatio));
+    var hx = Math.max(0, (bx - inset) - r);
+    var hy = Math.max(0, (by - inset) - r);
+    var band = Math.max(4.5, innerMin * 0.88 * curv);
+    var curvExp = 1.0 / curv;
+    var rawDx = new Float32Array(w * h);
+    var rawDy = new Float32Array(w * h);
+    var maxAbs = 0.001;
+    for (var y = 0; y < h; y++) {
+      var py = (y + 0.5) - by;
+      var sy = py >= 0 ? 1 : -1;
+      var qy = Math.abs(py) - hy;
+      for (var x = 0; x < w; x++) {
+        var px = (x + 0.5) - bx;
+        var sx = px >= 0 ? 1 : -1;
+        var qx = Math.abs(px) - hx;
+        var mx = qx > 0 ? qx : 0;
+        var my = qy > 0 ? qy : 0;
+        var outL = Math.hypot(mx, my);
+        var inMax = Math.min(Math.max(qx, qy), 0);
+        var d = outL + inMax - r;
+        var gx = 0, gy = 0;
+        if (outL > 0.0001) {
+          gx = sx * (mx / outL);
+          gy = sy * (my / outL);
+        } else if (qx > qy) {
+          gx = sx;
+        } else {
+          gy = sy;
+        }
+        var u = Math.max(0, Math.min(1, 1 + d / band));
+        var uCurv = u > 0 ? Math.pow(u, curvExp) : 0;
+        var meniscus = 1 - Math.sqrt(Math.max(0, 1 - uCurv * uCurv));
+        var feather = 1;
+        if (d > 0) {
+          var ft = Math.max(0, Math.min(1, 1 - d / Math.max(inset, 1.2)));
+          feather = ft * ft * (3 - 2 * ft);
+        }
+        var rx = px / Math.max(bx, 1);
+        var ry = py / Math.max(by, 1);
+        var centerZoom = 0.22 * (1 - meniscus * 0.45);
+        var edgeBend = 0.84 * meniscus;
+        var dx = -(rx * centerZoom + (0.76 * gx + 0.24 * rx) * edgeBend) * feather;
+        var dy = -(ry * centerZoom + (0.76 * gy + 0.24 * ry) * edgeBend) * feather;
+        var idx = y * w + x;
+        rawDx[idx] = dx;
+        rawDy[idx] = dy;
+        var m = Math.max(Math.abs(dx), Math.abs(dy));
+        if (m > maxAbs) maxAbs = m;
+      }
+    }
+    encodeAspectIsotropicRgba(imgData.data, rawDx, rawDy, w, h, maxAbs);
+    ctx.putImageData(imgData, 0, 0);
+    return cvs.toDataURL('image/png');
+  }
   function buildCapsuleDisplacementMap(scaleOverride, rebuildMaps) {
     try {
       syncRootOpticalCssVars();
@@ -219,7 +287,7 @@
         cachedSdfCurvature = opts.curvature;
         cachedSdfMaps = {
           thumb: generateSliderDropletMapUrl(76, 48, opts.curvature),
-          pill: generateAnalyticalSdfMapUrl(192, 96, 0.94, 0.24, opts.curvature),
+          pill: generateSegmentedDropletMapUrl(192, 96, 0.82, opts.curvature),
           bar: generateAnalyticalSdfMapUrl(320, 48, 0.94, 0.16, opts.curvature),
           card: generateAnalyticalSdfMapUrl(240, 160, 0.24, 0.20, opts.curvature)
         };
@@ -235,11 +303,12 @@
       var chroma = Math.max(0, Math.min(0.65, opts.disp * 0.68));
       // Skia SkDisplacementMapEffect 使用单一对角线归一化标量 scale，按各控件参考对角线长度归一化确保等比例像素折射
       setChromaticTripletScale('lgDispThumbR', 'lgDispThumbG', 'lgDispThumbB', (effScale * 0.72) / 32, Math.min(0.72, chroma * 1.15));
-      setChromaticTripletScale('lgDispNodeR', 'lgDispNode', 'lgDispNodeB', (effScale * 0.84) / 120, chroma);
+      setChromaticTripletScale('lgDispNodeR', 'lgDispNode', 'lgDispNodeB', (effScale * 0.96) / 118, Math.min(0.72, chroma * 1.12));
       setChromaticTripletScale('lgDispBarR', 'lgDispBarG', 'lgDispBarB', effScale / 640, chroma);
       setChromaticTripletScale('lgDispCardR', 'lgDispCardG', 'lgDispCardB', (effScale * 0.82) / 480, chroma);
       var vibRatio = Math.max(0.55, Math.min(1.75, opts.vibrancy / 1.35));
       var satThumb = (2.05 * vibRatio).toFixed(2);
+      var satSegDrop = (1.92 * vibRatio).toFixed(2);
       var satCap = (1.55 * vibRatio).toFixed(2);
       var satPill = (1.65 * vibRatio).toFixed(2);
       var satBar = (1.55 * vibRatio).toFixed(2);
@@ -252,6 +321,12 @@
           '--lg-thumb-filter',
           active
             ? 'url(#lg-lens-thumb-filter) contrast(1.14) brightness(1.05) saturate(' + satThumb + ')'
+            : 'contrast(1.08) brightness(1.04) saturate(' + satFallback + ')'
+        );
+        rootStyle.setProperty(
+          '--lg-seg-droplet-filter',
+          active
+            ? 'url(#lg-disp-capsule) contrast(1.13) brightness(1.05) saturate(' + satSegDrop + ')'
             : 'contrast(1.08) brightness(1.04) saturate(' + satFallback + ')'
         );
         rootStyle.setProperty(
