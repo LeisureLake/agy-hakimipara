@@ -22,6 +22,7 @@ const PERM_UI_ACTIONS = [
   ['setGroupCard', '修改群名片 / 头衔', true],
   ['approveGroupJoin', '自动审批入群请求', true],
   ['approveFriendAdd', '自动审批好友申请', true],
+  ['postQzone', '发布 / 互动 QQ 空间说说', true],
 ];
 let botPermCache = null;
 
@@ -1645,7 +1646,79 @@ async function loadMemGroupTab() {
   await fetchMemGroupDetail(memUiState.selectedGroupScope);
 }
 
+let episodeReq = 0;
+async function loadEpisodes(scope, offset = 0, query = '') {
+  const seq = ++episodeReq;
+  const pane = document.getElementById('groupEpisodes');
+  if (!pane) return;
+  pane.hidden = !/^(?:qq:)?group:\d+$/.test(scope);
+  if (pane.hidden) return;
+  const el = id => document.getElementById('episode' + id);
+  const rows = el('Rows'), stats = el('Stats');
+  rows.replaceChildren();
+  stats.textContent = '正在整理本群记录…';
+  el('Query').value = query;
+  el('Search').onclick = () => loadEpisodes(scope, 0, el('Query').value);
+  el('Query').onkeydown = e => { if (e.key === 'Enter' && !e.isComposing) el('Search').click(); };
+  el('Prev').disabled = el('Next').disabled = true;
+  const url = '/api/memory-v2/episodes';
+  try {
+    const r = await api(url + '?' + new URLSearchParams({scope, offset, q:query}));
+    if (seq !== episodeReq) return;
+    if (!r.ok) throw Error(r.error);
+    const total = r.input + r.cached, st = r.stats || {};
+    stats.textContent = (r.enabled ? '本群回忆' : '自动回忆已关闭') + ' · 累计注入 ' + (st.calls || 0)
+      + ' 次 · 有摘录 ' + (st.hits || 0) + ' 次 · ' + (st.chars || 0) + ' 字符'
+      + ' ｜ 今日输入 ' + total.toLocaleString() + ' Token · 缓存 ' + (total ? (r.cached*100/total).toFixed(1)+'%' : '—')
+      + (st.last_ids ? ' ｜ 上次引用 ' + (JSON.parse(st.last_ids).map(x=>'#'+x).join(' ') || '无') : '');
+    el('Prev').disabled = offset === 0;
+    el('Next').disabled = !r.more;
+    el('Prev').onclick = () => loadEpisodes(scope, Math.max(0,offset-20), query);
+    el('Next').onclick = () => loadEpisodes(scope, offset+20, query);
+    if (!r.items.length) rows.textContent = '没有符合条件的回忆';
+    for (const ep of r.items) {
+      const card = document.createElement('article');
+      card.className = 'mem-fact-item';
+      const text = ep.note || ep.excerpts.map(x=>x.who+' · '+x.text).join(' / ').slice(0,160);
+      card.innerHTML = '<div class="mem-card-head"><strong>'+esc(ep.start)+' – '+esc(ep.end.slice(-5))+'</strong>'
+        + '<span class="meta">'+Number(ep.count)+' 条'+(ep.pinned?' · 已固定':'')+(ep.hidden?' · 已停用':'')+(ep.note?' · 已更正':'')+'</span></div>'
+        + '<div style="overflow-wrap:anywhere;margin:6px 0">'+esc(text || '无可展示摘录')+'</div>'
+        + '<div class="row" style="gap:6px;flex-wrap:wrap"></div><div class="meta" style="white-space:pre-wrap;overflow-wrap:anywhere"></div>';
+      const actions = card.querySelector('.row'), detail = card.lastElementChild;
+      for (const [action,label] of [['source','原文'],['edit','更正'],['pin',ep.pinned?'取消固定':'固定'],['hide',ep.hidden?'恢复':'停用']]) {
+        const button = document.createElement('button');
+        button.type='button'; button.className='small'; button.textContent=label;
+        button.onclick = async () => {
+          if (action === 'source' && detail.textContent) { detail.replaceChildren(); return; }
+          const submit = async note => {
+            button.disabled=true;
+            try {
+              const ret = await api(url,'POST',{scope,id:ep.id,action,note});
+              if (seq !== episodeReq) return;
+              if (!ret.ok) throw Error(ret.error);
+              if (action === 'source') {
+                detail.textContent = ret.items.map(x=>'#'+x.id+' '+new Date(x.at).toLocaleString('zh-CN',{timeZone:'Asia/Shanghai'})+' '+x.who+' · '+x.text).join('\n') || '原文已裁剪或含敏感内容';
+              } else await loadEpisodes(scope,offset,query);
+            } catch(e) { detail.textContent = e.message; }
+            finally { button.disabled=false; }
+          };
+          if (action !== 'edit') return submit();
+          const input=document.createElement('textarea'), save=document.createElement('button');
+          input.value=ep.note; input.maxLength=220; input.placeholder='更正后仅召回这段说明，留空恢复原摘录';
+          save.type='button'; save.className='small primary'; save.textContent='保存更正';
+          save.onclick=()=>submit(input.value);
+          detail.replaceChildren(input,save); input.focus();
+        };
+        actions.append(button);
+      }
+      rows.append(card);
+    }
+    if (typeof animateMemPane === 'function') animateMemPane(rows,false);
+  } catch(e) { if (seq === episodeReq) stats.textContent = e.message; }
+}
+
 async function fetchMemGroupDetail(targetScope) {
+  void loadEpisodes(targetScope);
   const seq = ++memUiState.groupReqSeq;
   const r = memUiState.overview;
   const groupNames = r?.groupNames || {};

@@ -66,6 +66,7 @@ export function createMediaAndVoiceActions(deps) {
     hasKnownTokenFragment,
     isSleepingConfigV2,
     preSleepWaitBlockedV2,
+    onManualWebImageSent = null,
     acknowledgeMessagesV2,
     ensureWakeableV2,
     cancelReplyCheckV2,
@@ -612,7 +613,10 @@ export function createMediaAndVoiceActions(deps) {
     return { messageId: data?.message_id ?? null };
   }
 
-  async function sendWebImageV2(key, { imageUrl, fallbackUrl = '', replyToMessageId = null, atUserId = null, caption = '' } = {}) {
+  async function sendWebImageV2(key, { imageUrl, fallbackUrl = '', replyToMessageId = null, atUserId = null, caption = '', inlineOnCurrentChain = false, customDelayMs = null, fromPendingRoamCover = false } = {}) {
+    if (!fromPendingRoamCover && typeof onManualWebImageSent === 'function') {
+      try { onManualWebImageSent(key); } catch {}
+    }
     const assertSendAllowed = captureSendGuard(key, { ai: true, explicitAllow: true });
     const primaryUrl = String(imageUrl ?? '').trim();
     const altUrl = String(fallbackUrl ?? '').trim();
@@ -689,21 +693,33 @@ export function createMediaAndVoiceActions(deps) {
 
     const action = kind === 'private' ? 'send_private_msg' : 'send_group_msg';
     const params = kind === 'private' ? { user_id: Number(id), message: segments } : { group_id: Number(id), message: segments };
-    let sendResolve;
-    let sendReject;
-    const sendResult = new Promise((resolve, reject) => { sendResolve = resolve; sendReject = reject; });
-    let sendChain = sendChainFor(key).then(async () => {
-      try {
-        await sleep(randInt(700, 1500));
-        assertSendAllowed();
-        const data = await getBotForKey(key).call(action, params, { timeoutMs: 45000 });
-        sendResolve(data);
-      } catch (error) {
-        sendReject(error);
-      }
-    });
-    rememberSendChain(key, sendChain);
-    const data = await sendResult;
+    const isInlineChain = inlineOnCurrentChain === true
+      || activeSendChainStore.getStore() === sendChainKey(key);
+    const delayBeforeSendMs = Number.isFinite(Number(customDelayMs))
+      ? Math.max(0, Math.round(Number(customDelayMs)))
+      : (isInlineChain ? 0 : randInt(700, 1500));
+    let data;
+    if (isInlineChain) {
+      if (delayBeforeSendMs > 0) await sleep(delayBeforeSendMs);
+      assertSendAllowed();
+      data = await getBotForKey(key).call(action, params, { timeoutMs: 45000 });
+    } else {
+      let sendResolve;
+      let sendReject;
+      const sendResult = new Promise((resolve, reject) => { sendResolve = resolve; sendReject = reject; });
+      let sendChain = sendChainFor(key).then(async () => {
+        try {
+          if (delayBeforeSendMs > 0) await sleep(delayBeforeSendMs);
+          assertSendAllowed();
+          const resp = await getBotForKey(key).call(action, params, { timeoutMs: 45000 });
+          sendResolve(resp);
+        } catch (error) {
+          sendReject(error);
+        }
+      });
+      rememberSendChain(key, sendChain);
+      data = await sendResult;
+    }
     rememberSelfSentMessageId(key, data?.message_id);
     genImageSendTimes.set(key, [...recent, Date.now()]);
     return {

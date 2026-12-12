@@ -14,16 +14,16 @@ export const VALID_ALARM_TIERS = ['low', 'mid', 'high'];
 
 export const DEFAULT_OWNER_PROACTIVE_SCHEDULE = {
   allowBotAdjustSlots: true,
-  cooldownMs: 5 * 60 * 1000,
+  cooldownMs: 45 * 60 * 1000,
   sleepAlarmHours: 6,
-  daytimeUnlockHours: 3,
-  daytimeUnlockTier: 'mid',
+  daytimeUnlockHours: 2,
+  daytimeUnlockTier: 'low',
   maxUnanswered: 2,
   goodnightKeywords: ['晚安', '睡了', '睡觉了', '去睡了', '先睡了', 'good night', 'goodnight', 'gn'],
   tiers: {
-    high: { label: '高档', minMs: 20 * 60 * 1000, maxMs: 35 * 60 * 1000 },
-    mid: { label: '中档', minMs: 35 * 60 * 1000, maxMs: 60 * 60 * 1000 },
-    low: { label: '低档', minMs: 60 * 60 * 1000, maxMs: 90 * 60 * 1000 },
+    high: { label: '高档', minMs: 75 * 60 * 1000, maxMs: 120 * 60 * 1000 },
+    mid: { label: '中档', minMs: 120 * 60 * 1000, maxMs: 180 * 60 * 1000 },
+    low: { label: '低档', minMs: 180 * 60 * 1000, maxMs: 300 * 60 * 1000 },
     sleep: { label: '休眠', minMs: 0, maxMs: 0 },
   },
   alarms: {
@@ -34,7 +34,7 @@ export const DEFAULT_OWNER_PROACTIVE_SCHEDULE = {
     maxNagCount: 3,
   },
   slots: [
-    { startHour: 0, endHour: 4, tier: 'mid', name: '深夜时段' },
+    { startHour: 0, endHour: 4, tier: 'low', name: '深夜时段' },
     { startHour: 4, endHour: 8, tier: 'sleep', name: '清晨时段' },
     { startHour: 8, endHour: 12, tier: 'low', name: '上午时段' },
     { startHour: 12, endHour: 16, tier: 'mid', name: '午后时段' },
@@ -55,19 +55,54 @@ function clampFloat(val, fallback, min, max) {
   return Math.min(max, Math.max(min, n));
 }
 
+function upgradeLegacyFactoryOwnerSchedule(raw) {
+  if (!raw || typeof raw !== 'object') return {};
+  const isLegacyV1Intervals = Number(raw.cooldownMs) === 5 * 60 * 1000
+    && Number(raw.tiers?.high?.minMs) === 20 * 60 * 1000
+    && Number(raw.tiers?.high?.maxMs) === 35 * 60 * 1000
+    && Number(raw.tiers?.mid?.minMs) === 35 * 60 * 1000
+    && Number(raw.tiers?.mid?.maxMs) === 60 * 60 * 1000
+    && Number(raw.tiers?.low?.minMs) === 60 * 60 * 1000
+    && Number(raw.tiers?.low?.maxMs) === 90 * 60 * 1000;
+  if (!isLegacyV1Intervals) return raw;
+  const upgraded = {
+    ...raw,
+    cooldownMs: DEFAULT_OWNER_PROACTIVE_SCHEDULE.cooldownMs,
+    tiers: {
+      high: { ...DEFAULT_OWNER_PROACTIVE_SCHEDULE.tiers.high },
+      mid: { ...DEFAULT_OWNER_PROACTIVE_SCHEDULE.tiers.mid },
+      low: { ...DEFAULT_OWNER_PROACTIVE_SCHEDULE.tiers.low },
+      sleep: { ...DEFAULT_OWNER_PROACTIVE_SCHEDULE.tiers.sleep },
+    },
+  };
+  if (Number(raw.daytimeUnlockHours) === 3 && raw.daytimeUnlockTier === 'mid') {
+    upgraded.daytimeUnlockHours = DEFAULT_OWNER_PROACTIVE_SCHEDULE.daytimeUnlockHours;
+    upgraded.daytimeUnlockTier = DEFAULT_OWNER_PROACTIVE_SCHEDULE.daytimeUnlockTier;
+  }
+  const legacyTiers = ['mid', 'sleep', 'low', 'mid', 'mid', 'high'];
+  if (
+    Array.isArray(raw.slots)
+    && raw.slots.length === 6
+    && raw.slots.every((s, idx) => Number(s?.startHour) === idx * 4 && Number(s?.endHour) === (idx + 1) * 4 && s?.tier === legacyTiers[idx])
+  ) {
+    upgraded.slots = DEFAULT_OWNER_PROACTIVE_SCHEDULE.slots.map((s) => ({ ...s }));
+  }
+  return upgraded;
+}
+
 export function normalizeOwnerProactiveSchedule(raw = {}, fallback = DEFAULT_OWNER_PROACTIVE_SCHEDULE) {
   const base = fallback && typeof fallback === 'object' ? fallback : DEFAULT_OWNER_PROACTIVE_SCHEDULE;
-  const src = raw && typeof raw === 'object' ? raw : {};
+  const src = upgradeLegacyFactoryOwnerSchedule(raw);
 
   const allowBotAdjustSlots = src.allowBotAdjustSlots !== undefined
     ? src.allowBotAdjustSlots === true
     : (base.allowBotAdjustSlots !== false);
-  const cooldownMs = clampInt(src.cooldownMs, base.cooldownMs ?? 300000, 0, 6 * 60 * 60 * 1000);
+  const cooldownMs = clampInt(src.cooldownMs, base.cooldownMs ?? DEFAULT_OWNER_PROACTIVE_SCHEDULE.cooldownMs, 0, 6 * 60 * 60 * 1000);
   const sleepAlarmHours = clampFloat(src.sleepAlarmHours, base.sleepAlarmHours ?? 6, 0.5, 24);
-  const daytimeUnlockHours = clampFloat(src.daytimeUnlockHours, base.daytimeUnlockHours ?? 3, 0.5, 12);
+  const daytimeUnlockHours = clampFloat(src.daytimeUnlockHours, base.daytimeUnlockHours ?? 2, 0.5, 12);
   const daytimeUnlockTier = ['low', 'mid', 'high'].includes(src.daytimeUnlockTier)
     ? src.daytimeUnlockTier
-    : (['low', 'mid', 'high'].includes(base.daytimeUnlockTier) ? base.daytimeUnlockTier : 'mid');
+    : (['low', 'mid', 'high'].includes(base.daytimeUnlockTier) ? base.daytimeUnlockTier : 'low');
   const maxUnanswered = clampInt(src.maxUnanswered, base.maxUnanswered ?? 2, 1, 10);
 
   const rawKw = Array.isArray(src.goodnightKeywords)
@@ -387,8 +422,8 @@ ${historyBlock}
 
 现在已到达当前作息时段的主动检查时间，请你结合上面的时间差、聊天记录与记忆，自主思考现在是否适合主动给主人发一条消息。
 
-1. 先判断是否保持沉默：
-   - 如果主人最后一句说去洗澡、开会、打游戏、出门或正忙，且距离现在时间很短；或者你判断现在不适合打扰，请不要调用发送消息工具，直接调用 qq_mark_read 结束回合。
+1. 先判断是否保持沉默（宁缺毋滥，克制不粘腻）：
+   - 如果主人最后一句说去洗澡、开会、打游戏、出门、休息或正忙，或者距离上次互动时间还不长、没有自然话头与明显时段变化，请优先保持安静陪伴，不要调用发送消息工具，直接调用 qq_mark_read 结束回合。
 
 2. 寻找开口契机（按优先级）：
    - 第一优先（亲昵表达想念 + 接续话题）：自然带上你平时对主人的亲昵称呼（如按你角色卡里的专属称呼），可以多用「[称呼]，我想你了」「[称呼]忙完了吗，突然好想你」这类带着想念和粘人感的开场，再顺口接续最近没聊完的话题、关心情绪或问问刚才去忙的事。

@@ -427,6 +427,7 @@ export function createWakePromptAndScheduler(deps) {
     dietMeta = null,
     maxPromptChars = Infinity,
     directSeq = null,
+    episodeLine = '',
   } = {}) {
     const activeRole = resolveSessionRole(key);
     const isFreshRotation = Boolean(rotatedReason);
@@ -567,7 +568,7 @@ export function createWakePromptAndScheduler(deps) {
           selfNames: selfNameCandidates,
           lazyEnabled: cfg.socialV2?.fastPath?.lazyToolGuides !== false && studioCfg.proactiveStrategy !== 'contextual',
         })
-      : { needsImageGen: true, needsMusic: true, needsReminder: true, needsVoice: true, compactLazyHint: '' };
+      : { needsBili: true, needsImageGen: true, needsMusic: true, needsReminder: true, needsVoice: true, compactLazyHint: '' };
     const isAgyNativeStudio = studioCfg.provider === 'agy-native';
     const hasOpenAiStudio = studioCfg.provider === 'openai-compat' && Boolean(studioCfg.apiBaseUrl && studioCfg.apiKey);
     const hasComfyUiStudio = studioCfg.provider === 'comfyui' && Boolean(studioCfg.comfyuiBaseUrl);
@@ -652,6 +653,11 @@ export function createWakePromptAndScheduler(deps) {
       : '';
     const musicLine = (intentSniff.needsMusic && v2ToolEnabled('music'))
       ? '【听歌与点歌】当消息里出现网易云音乐 / QQ 音乐链接、短链或 `[音乐分享 | ...]` 卡片时，先调 `music_listen(target, audioUrl?, token)` 获取双语歌词、封面、热评与受控音轨 `audio.filePath`，若 `audio.available` 为 true 则紧接着调 `read_file(Path=audio.filePath)` 真用耳朵听旋律、唱腔和编曲后再聊；想主动推歌/点歌时直接调 `qq_share_music(key, token, target="歌名 歌手", comment?, throughSeq?)` 一步发出音乐卡片。\n\n'
+      : '';
+    const biliLine = (intentSniff.needsBili && cfg.bilibili?.enabled !== false)
+      ? (isCliProcessIdentityBound()
+        ? '【看 B 站视频】当消息里出现 BV 号、av 号、`bilibili.com` / `b23.tv` / `bili2233.cn` 短链或哔哩哔哩小程序卡片时，先调用 `bili_read_video(target)` 读取标题、UP主、字幕/3×3 九宫格画面与热评看懂视频后再聊，切勿直接说打不开视频。\n\n'
+        : `【看 B 站视频】当消息里出现 BV 号、av 号、\`bilibili.com\` / \`b23.tv\` / \`bili2233.cn\` 短链或哔哩哔哩小程序卡片时，先调用 \`bili_read_video(target, token="${st.agentToken}")\` 读取标题、UP主、字幕/3×3 九宫格画面与热评看懂视频后再聊，切勿直接说打不开视频。\n\n`)
       : '';
     const lazyToolHintLine = intentSniff.compactLazyHint || '';
     const preSleepEnabled = cfg.socialV2?.wake?.preSleepWaitEnabled === true && !isPrivateSessionKey(key);
@@ -770,7 +776,7 @@ export function createWakePromptAndScheduler(deps) {
     const effAffectionGuideLine = useDiet ? '' : effectiveAffectionGuideLine;
     // 将固定不变的静态角色设定与行为契约严格置顶、易变秒级时间与未读状态后置，最大化免 CLI 云端 Prefix Cache 命中率
     const staticPrefixBlock = roleLine + identityLine + initialPromptLine + antiAiLine + chineseThinkingLine + proactiveLine + preSleepLine;
-    const dynamicTurnBlock = effectiveTokenLine + stickerLine + collectStickerHintLine + kaomojiLine + imageGenLine + refImageLine + ttsLine + reminderLine + musicLine + effLazyToolHintLine + effReplyLine + companionLine + scheduleLine + groupStyleLine + statusLine + effWakeLine + effSharedMemLine + effSqliteMemLine + effAffectionGuideLine + memoryLine + crossGroupLine + carryoverLine + participationLine + ownerProactiveGuideLine + timeSenseLine;
+    const dynamicTurnBlock = effectiveTokenLine + stickerLine + collectStickerHintLine + kaomojiLine + imageGenLine + refImageLine + ttsLine + reminderLine + musicLine + biliLine + effLazyToolHintLine + effReplyLine + companionLine + scheduleLine + groupStyleLine + statusLine + effWakeLine + effSharedMemLine + effSqliteMemLine + episodeLine + effAffectionGuideLine + memoryLine + crossGroupLine + carryoverLine + participationLine + ownerProactiveGuideLine + timeSenseLine;
     const base = staticPrefixBlock + dynamicTurnBlock;
     const effBase = useDiet ? (roleLine + initialPromptLine + effPreSleepLine + dynamicTurnBlock) : base;
     const triggeredSeq = wakeReasonSeq(reason);
@@ -916,6 +922,8 @@ export function createWakePromptAndScheduler(deps) {
       }
       if (studio.length > remaining) studio = '';
       remaining -= studio.length;
+      const reservedEpisode = episodeLine.length <= remaining ? episodeLine : '';
+      remaining -= reservedEpisode.length;
       let role = '';
       if (roleLine && remaining > 0) {
         if (roleLine.length <= remaining) {
@@ -926,8 +934,8 @@ export function createWakePromptAndScheduler(deps) {
         }
       }
       remaining -= role.length;
-      let optional = studio;
-      for (const section of [ttsLine, reminderLine, musicLine, initialPromptLine, effReplyLine, carryoverLine, effSqliteMemLine, effSharedMemLine, timeSenseLine]) {
+      let optional = studio + reservedEpisode;
+      for (const section of [ttsLine, reminderLine, musicLine, biliLine, initialPromptLine, effReplyLine, carryoverLine, effSqliteMemLine, effSharedMemLine, timeSenseLine]) {
         if (section && section.length <= remaining) {
           optional += section;
           remaining -= section.length;
@@ -948,7 +956,7 @@ export function createWakePromptAndScheduler(deps) {
       const tailLen = Math.max(0, resultPrompt.length - effBase.length);
       const guideParts = effIdentityLine + effectiveTokenLine + initialPromptLine + effAntiAiLine + effProactiveLine + imageGenLine + effReplyLine + statusLine + effWakeLine + participationLine + effPreSleepLine + timeSenseLine + resultPrompt.slice(resultPrompt.length - tailLen);
       auditSections.role = roleLine;
-      auditSections.sqliteMemory = effSqliteMemLine;
+      auditSections.sqliteMemory = effSqliteMemLine + episodeLine;
       auditSections.sharedMemory = effSharedMemLine;
       auditSections.legacyMemory = memoryLine + crossGroupLine + carryoverLine;
       auditSections.stickers = stickerLine + collectStickerHintLine;

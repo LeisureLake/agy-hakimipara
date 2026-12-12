@@ -22,7 +22,7 @@ import { SENSITIVE_RE } from './sensitive.js';
 import { SANDBOX_PROMPT_MARKER } from '../hooks/client-guard.mjs';
 import { parsePlatformKey, isPrivateSessionKey } from './platform-key.js';
 
-const XML_ATTR_RE = /([a-zA-Z_][\w-]*)\s*=\s*(?:"([^"]*)"|'([^']*)')/g;
+const XML_ATTR_RE = /([a-zA-Z_][\w-]*)\s*=\s*(?:"([^"]*)"|'([^']*)'|([^\s"'=<>`/]+))/g;
 
 function decodeXmlEntities(str) {
   return String(str ?? '')
@@ -41,7 +41,8 @@ function parseXmlAttrs(attrText = '') {
   let m;
   while ((m = XML_ATTR_RE.exec(raw)) !== null) {
     const k = String(m[1] || '').trim();
-    const v = decodeXmlEntities(m[2] !== undefined ? m[2] : (m[3] ?? '')).trim();
+    const rawVal = m[2] !== undefined ? m[2] : (m[3] !== undefined ? m[3] : (m[4] ?? ''));
+    const v = decodeXmlEntities(rawVal).trim();
     if (k) attrs[k] = v;
   }
   return attrs;
@@ -74,6 +75,57 @@ function stripOuterMarkdownFence(text) {
  *   （同时兼容 `<reply ...>...</reply>`）
  * - `<lookup type="history|memory|wiki|slang" query="关键词"/>`
  */
+function finalizeParsedReplyEnvelope(tagName, attrs, rawBodyText, extra = {}) {
+  const cleanedBody = decodeXmlEntities(rawBodyText)
+    .replace(/<\/?(?:cat-reply|cat-silent|cat-lookup)\b[^>]*>/gi, '')
+    .replace(/<\/[a-z-]*\s*$/i, '');
+  const throughSeq = parseOptionalSeq(attrs.seq ?? attrs.throughSeq ?? attrs['through-seq']);
+  const replyToMessageId = attrs.reply ?? attrs.replyTo ?? attrs.replyToMessageId ?? '';
+  const stickerId = String(attrs.sticker ?? attrs.stickerId ?? '').trim();
+  const kaomoji = String(attrs.kaomoji ?? '').trim();
+  const affectionDelta = parseOptionalNumber(attrs.affection ?? attrs.affectionDelta);
+  const affectionTrustDelta = parseOptionalNumber(attrs.trust ?? attrs.affectionTrustDelta);
+  const affectionIntimacyDelta = parseOptionalNumber(attrs.intimacy ?? attrs.affectionIntimacyDelta);
+  const affectionTarget = String(attrs.target ?? attrs.affectionTarget ?? '').trim();
+  const affectionReason = String(attrs.reason ?? attrs.affectionReason ?? '').trim();
+  const affectionFriendlyBanter = /^(?:1|true|yes)$/i.test(String(attrs.banter ?? attrs.friendlyBanter ?? ''));
+
+  const bubbles = cleanedBody
+    .split(/\s*\|\|\s*/)
+    .map((part) => part.trim())
+    .filter(Boolean);
+
+  if (bubbles.length === 0) {
+    return {
+      kind: 'silent',
+      tagName: String(tagName || 'cat-reply').toLowerCase(),
+      throughSeq,
+      attrs,
+      downgradedFromEmptyReply: true,
+      ...extra,
+    };
+  }
+
+  return {
+    kind: 'reply',
+    tagName: String(tagName || 'cat-reply').toLowerCase(),
+    messages: bubbles,
+    rawBody: cleanedBody,
+    throughSeq,
+    replyToMessageId: String(replyToMessageId).trim() || null,
+    stickerId: stickerId || '',
+    kaomoji,
+    affectionDelta,
+    affectionTrustDelta,
+    affectionIntimacyDelta,
+    affectionTarget,
+    affectionReason,
+    affectionFriendlyBanter,
+    attrs,
+    ...extra,
+  };
+}
+
 export function parseV2FastEnvelope(rawText) {
   if (typeof rawText !== 'string' || !rawText.trim()) return null;
   const cleaned = stripOuterMarkdownFence(rawText.replace(/^\[abuse\|gpt\]\s*/i, '').trim());
@@ -82,10 +134,12 @@ export function parseV2FastEnvelope(rawText) {
   // 排除被反引号包裹的行内示例（如 `请输出 <cat-silent/>`）
   if (/^`[^`]+`$/.test(cleaned)) return null;
 
-  // 1. 静默标签：<cat-silent .../> 或 <silent .../>（允许前后仅有空白或单个句号）
-  const silentSelfClosing = /^(?:[。\s]*)<(cat-silent|silent)((?:\s+[a-zA-Z_][\w-]*\s*=\s*(?:"[^"]*"|'[^']*'))*)\s*\/\s*>(?:[。\s]*)$/i.exec(cleaned);
+  const attrPat = '(?:\\s+[a-zA-Z_][\\w-]*\\s*=\\s*(?:"[^"]*"|\'[^\']*\'|[^\\s"\'=<>`/]+))*';
+
+  // 1. 严格整段静默标签：<cat-silent .../> 或 <silent .../>（允许前后仅有空白或单个句号）
+  const silentSelfClosing = new RegExp(`^(?:[。\\s]*)<(cat-silent|silent)(${attrPat})\\s*\\/\\s*>(?:[。\\s]*)$`, 'i').exec(cleaned);
   const silentPaired = !silentSelfClosing
-    ? /^(?:[。\s]*)<(cat-silent|silent)((?:\s+[a-zA-Z_][\w-]*\s*=\s*(?:"[^"]*"|'[^']*'))*)\s*>\s*<\/\1\s*>(?:[。\s]*)$/i.exec(cleaned)
+    ? new RegExp(`^(?:[。\\s]*)<(cat-silent|silent)(${attrPat})\\s*>\\s*<\\/\\1\\s*>(?:[。\\s]*)$`, 'i').exec(cleaned)
     : null;
   const silentMatch = silentSelfClosing || silentPaired;
   if (silentMatch) {
@@ -99,10 +153,10 @@ export function parseV2FastEnvelope(rawText) {
     };
   }
 
-  // 2. 只读检索信号标签：<lookup type="history|memory|wiki|slang" query="..."/>（亦兼容空闭合标签）
-  const lookupSelfClosing = /^(?:[。\s]*)<(cat-lookup|lookup)((?:\s+[a-zA-Z_][\w-]*\s*=\s*(?:"[^"]*"|'[^']*'))*)\s*\/\s*>(?:[。\s]*)$/i.exec(cleaned);
+  // 2. 严格整段只读检索标签：<lookup type="history|memory|wiki|slang" query="..."/>
+  const lookupSelfClosing = new RegExp(`^(?:[。\\s]*)<(cat-lookup|lookup)(${attrPat})\\s*\\/\\s*>(?:[。\\s]*)$`, 'i').exec(cleaned);
   const lookupPaired = !lookupSelfClosing
-    ? /^(?:[。\s]*)<(cat-lookup|lookup)((?:\s+[a-zA-Z_][\w-]*\s*=\s*(?:"[^"]*"|'[^']*'))*)\s*>\s*<\/\1\s*>(?:[。\s]*)$/i.exec(cleaned)
+    ? new RegExp(`^(?:[。\\s]*)<(cat-lookup|lookup)(${attrPat})\\s*>\\s*<\\/\\1\\s*>(?:[。\\s]*)$`, 'i').exec(cleaned)
     : null;
   const lookupMatch = lookupSelfClosing || lookupPaired;
   if (lookupMatch) {
@@ -116,55 +170,80 @@ export function parseV2FastEnvelope(rawText) {
     };
   }
 
-  // 3. 极速回复标签：<cat-reply ...>内容1||内容2</cat-reply> 或 <reply ...>...</reply>
-  const replyMatch = /^\s*<(cat-reply|reply)((?:\s+[a-zA-Z_][\w-]*\s*=\s*(?:"[^"]*"|'[^']*'))*)\s*>([\s\S]*?)<\/\1\s*>\s*$/i.exec(cleaned);
-  if (!replyMatch) return null;
+  // 3. 严格单块极速回复标签：<cat-reply ...>内容1||内容2</cat-reply>（若内部含多段连写 <cat-reply> 则交由下方 4a 逐块合并）
+  const replyMatch = new RegExp(`^\\s*<(cat-reply|reply)(${attrPat})\\s*>([\\s\\S]*?)<\\/\\1\\s*>\\s*$`, 'i').exec(cleaned);
+  if (replyMatch && !/<\/?(?:cat-reply|reply)\b/i.test(replyMatch[3])) {
+    return finalizeParsedReplyEnvelope(replyMatch[1], parseXmlAttrs(replyMatch[2]), replyMatch[3]);
+  }
 
-  const attrs = parseXmlAttrs(replyMatch[2]);
-  const rawBody = decodeXmlEntities(replyMatch[3]);
-  const throughSeq = parseOptionalSeq(attrs.seq ?? attrs.throughSeq ?? attrs['through-seq']);
-  const replyToMessageId = attrs.reply ?? attrs.replyTo ?? attrs.replyToMessageId ?? '';
-  const stickerId = String(attrs.sticker ?? attrs.stickerId ?? '').trim();
-  const kaomoji = String(attrs.kaomoji ?? '').trim();
-  const affectionDelta = parseOptionalNumber(attrs.affection ?? attrs.affectionDelta);
-  const affectionTrustDelta = parseOptionalNumber(attrs.trust ?? attrs.affectionTrustDelta);
-  const affectionIntimacyDelta = parseOptionalNumber(attrs.intimacy ?? attrs.affectionIntimacyDelta);
-  const affectionTarget = String(attrs.target ?? attrs.affectionTarget ?? '').trim();
-  const affectionReason = String(attrs.reason ?? attrs.affectionReason ?? '').trim();
-  const affectionFriendlyBanter = /^(?:1|true|yes)$/i.test(String(attrs.banter ?? attrs.friendlyBanter ?? ''));
+  // 4. Issue #43 容错提取（换新瘦身后模型偶发在标签外多带一行过渡语、首尾标签名混写 </reply> 或漏写闭合 </cat-reply>）：
+  //    先剥离围栏代码块与行内反引号片段，严防把文本中引用的代码示例当成真实协议标签执行。
+  const unquoted = cleaned
+    .replace(/```[\s\S]*?```/g, ' ')
+    .replace(/`[^`\r\n]+`/g, ' ');
+  if (!unquoted.includes('<')) return null;
 
-  const bubbles = rawBody
-    .split(/\s*\|\|\s*/)
-    .map((part) => part.trim())
-    .filter(Boolean);
+  // 4a. 内嵌闭合 <cat-reply ...>...</cat-reply>（兼容多段连写或闭合误写为 </reply>）及行首独立 <reply ...>...</reply>
+  const embeddedCatReplies = [...unquoted.matchAll(new RegExp(`<(cat-reply)(${attrPat})\\s*>([\\s\\S]*?)<\\/(?:cat-reply|reply)\\s*>`, 'gi'))];
+  const embeddedLineShortReplies = embeddedCatReplies.length === 0
+    ? [...unquoted.matchAll(new RegExp(`(?:^|\\r?\\n)\\s*<(reply)(${attrPat})\\s*>([\\s\\S]*?)<\\/(?:reply|cat-reply)\\s*>(?=\\s*(?:\\r?\\n|$|[。]))`, 'gi'))]
+    : [];
+  const embeddedList = embeddedCatReplies.length > 0 ? embeddedCatReplies : embeddedLineShortReplies;
+  if (embeddedList.length > 0) {
+    const mergedAttrs = {};
+    const bodyParts = [];
+    let lastTag = 'cat-reply';
+    for (const m of embeddedList) {
+      lastTag = m[1].toLowerCase();
+      Object.assign(mergedAttrs, parseXmlAttrs(m[2]));
+      if (m[3] && m[3].trim()) bodyParts.push(m[3].trim());
+    }
+    return finalizeParsedReplyEnvelope(lastTag, mergedAttrs, bodyParts.join(' || '), { recoveredLenient: true });
+  }
 
-  if (bubbles.length === 0) {
+  // 4b. 未闭合 <cat-reply ...>正文（或首行 <reply ...>正文）漏写 </cat-reply> 闭合标签
+  const unclosedCatReply = new RegExp(`<(cat-reply)(${attrPat})\\s*>([\\s\\S]+)$`, 'i').exec(unquoted)
+    || new RegExp(`^\\s*<(reply)(${attrPat})\\s*>([\\s\\S]+)$`, 'i').exec(unquoted);
+  if (unclosedCatReply) {
+    return finalizeParsedReplyEnvelope(
+      unclosedCatReply[1],
+      parseXmlAttrs(unclosedCatReply[2]),
+      unclosedCatReply[3],
+      { recoveredLenient: true, recoveredUnclosed: true },
+    );
+  }
+
+  // 4c. 内嵌 <cat-lookup .../> 或带查询属性的 <lookup .../>
+  const embeddedLookup = new RegExp(`<(cat-lookup)(${attrPat})\\s*(?:\\/\\s*>|>\\s*<\\/cat-lookup\\s*>)`, 'i').exec(unquoted)
+    || new RegExp(`(?:^|\\r?\\n)\\s*<(lookup)(${attrPat})\\s*(?:\\/\\s*>|>\\s*<\\/lookup\\s*>)\\s*(?:\\r?\\n|$|[。])`, 'i').exec(unquoted);
+  if (embeddedLookup) {
+    const attrs = parseXmlAttrs(embeddedLookup[2]);
     return {
-      kind: 'silent',
-      tagName: replyMatch[1].toLowerCase(),
-      throughSeq,
+      kind: 'lookup',
+      tagName: embeddedLookup[1].toLowerCase(),
+      lookupType: String(attrs.type || 'memory').trim().toLowerCase(),
+      query: String(attrs.query || attrs.q || '').trim(),
       attrs,
-      downgradedFromEmptyReply: true,
+      recoveredLenient: true,
     };
   }
 
-  return {
-    kind: 'reply',
-    tagName: replyMatch[1].toLowerCase(),
-    messages: bubbles,
-    rawBody,
-    throughSeq,
-    replyToMessageId: String(replyToMessageId).trim() || null,
-    stickerId: stickerId || '',
-    kaomoji,
-    affectionDelta,
-    affectionTrustDelta,
-    affectionIntimacyDelta,
-    affectionTarget,
-    affectionReason,
-    affectionFriendlyBanter,
-    attrs,
-  };
+  // 4d. 内嵌 <cat-silent .../>（仅在无任何回复标签时生效）
+  const embeddedSilent = new RegExp(`<(cat-silent)(${attrPat})\\s*(?:\\/\\s*>|>\\s*<\\/cat-silent\\s*>)`, 'i').exec(unquoted)
+    || new RegExp(`(?:^|\\r?\\n)\\s*<(silent)(${attrPat})\\s*(?:\\/\\s*>|>\\s*<\\/silent\\s*>)\\s*(?:\\r?\\n|$|[。])`, 'i').exec(unquoted);
+  if (embeddedSilent) {
+    const attrs = parseXmlAttrs(embeddedSilent[2]);
+    const throughSeq = parseOptionalSeq(attrs.seq ?? attrs.throughSeq ?? attrs['through-seq']);
+    return {
+      kind: 'silent',
+      tagName: embeddedSilent[1].toLowerCase(),
+      throughSeq,
+      attrs,
+      recoveredLenient: true,
+    };
+  }
+
+  return null;
 }
 
 /**
@@ -484,6 +563,121 @@ export function evaluateReplyGuard(text, {
   return { allowed: true, category: 'none', reason: '' };
 }
 
+/**
+ * 生成安全的拦截摘要（用于控制台活动日志与私聊管理员告警），彻底杜绝二次泄露原始令牌/本机路径/凭据。
+ */
+export function sanitizeInterceptPreview(rawText, {
+  redactSensitiveText = null,
+  hasKnownTokenFragment = null,
+  maxLen = 100,
+} = {}) {
+  let safe = String(rawText ?? '');
+  if (!safe.trim()) return '';
+  if (typeof redactSensitiveText === 'function') {
+    try { safe = String(redactSensitiveText(safe) ?? ''); } catch {}
+  }
+  try {
+    const flags = SENSITIVE_RE.flags.includes('g') ? SENSITIVE_RE.flags : `${SENSITIVE_RE.flags}g`;
+    safe = safe.replace(new RegExp(SENSITIVE_RE.source, flags), '***');
+  } catch {}
+  safe = safe
+    .replace(/<\/?(cat-reply|cat-silent|cat-lookup|lookup-result|lookup)\b[^>]*>/gi, (_m, tag) => `[协议标签:${String(tag).toLowerCase()}]`)
+    .replace(/【会话令牌】\s*[A-Za-z0-9._-]+/g, '【会话令牌】***')
+    .replace(/\b(?:x-agent-token|x-desktop-token|qq-cat-runtime_onebot|agy-hakimipara_onebot)\b/gi, '[内部标识]')
+    .replace(/cat-workspace[\\/]+AGENTS\.md/gi, '[沙箱提示词路径]')
+    .replace(/\.gemini[\\/]+antigravity(?:-cli|-ide)?[\\/][^\s"'<>|]*/gi, '[客户端内部路径]');
+  if (SANDBOX_PROMPT_MARKER && safe.includes(SANDBOX_PROMPT_MARKER)) {
+    safe = safe.split(SANDBOX_PROMPT_MARKER).join('[沙箱标记]');
+  }
+  safe = safe.replace(/[\r\n\t]+/g, ' ').replace(/\s{2,}/g, ' ').trim();
+  const stillSensitive = (typeof hasKnownTokenFragment === 'function' && hasKnownTokenFragment(safe))
+    || SENSITIVE_RE.test(safe)
+    || SYSTEM_PROMPT_LEAK_RE.test(safe);
+  if (stillSensitive) {
+    return '[敏感原文已完整脱敏]';
+  }
+  const cap = Math.max(20, Number(maxLen) || 100);
+  return safe.length > cap ? `${safe.slice(0, cap)}…` : safe;
+}
+
+/**
+ * 统一处理出站安全拦截后的群内提示与管理员（ownerQQ）私聊告警。
+ */
+export async function notifyInterceptedReply({
+  key,
+  rawText,
+  reason = '',
+  cfg = {},
+  sendToQQ,
+  redactSensitiveText = null,
+  hasKnownTokenFragment = null,
+  cooldownMap = null,
+  cooldownMs = 15000,
+  sendSessionNotice = true,
+  log = null,
+} = {}) {
+  const safeReason = String(reason || '疑似包含敏感信息').trim();
+  const safePreview = sanitizeInterceptPreview(rawText, { redactSensitiveText, hasKnownTokenFragment });
+  if (typeof sendToQQ !== 'function') {
+    return { safePreview, sentGroupNotice: false, sentOwnerDm: false };
+  }
+  const ownerQQ = String(cfg?.ownerQQ ?? '').trim();
+  const hasOwner = /^\d{5,16}$/.test(ownerQQ);
+  const ownerKey = hasOwner ? `qq:private:${ownerQQ}` : '';
+  const normKey = String(key || '').trim();
+  const isOwnerSelfSession = Boolean(ownerKey && (normKey === ownerKey || normKey === `private:${ownerQQ}`));
+  const wantGroupNotice = Boolean(sendSessionNotice && cfg?.security?.interceptNotify !== false);
+  const wantOwnerDm = Boolean(hasOwner && cfg?.security?.interceptNotifyOwner !== false);
+
+  let sentGroupNotice = false;
+  let sentOwnerDm = false;
+
+  if (wantGroupNotice && normKey) {
+    const noticeMsg = (wantOwnerDm && !isOwnerSelfSession)
+      ? '⚠️ 本条回复因疑似包含敏感信息（路径/凭据/会话令牌）被安全策略拦截，已记录并私聊通知管理员。'
+      : '⚠️ 本条回复因疑似包含敏感信息（路径/凭据/会话令牌）被安全策略拦截，已记录到控制台安全日志。';
+    await sendToQQ(normKey, noticeMsg);
+    sentGroupNotice = true;
+  }
+
+  if (wantOwnerDm && (!isOwnerSelfSession || !wantGroupNotice)) {
+    const now = Date.now();
+    const lastAt = cooldownMap instanceof Map ? (Number(cooldownMap.get(normKey)) || 0) : 0;
+    const coolingDown = cooldownMs > 0 && lastAt > 0 && (now - lastAt) < cooldownMs;
+    if (!coolingDown) {
+      if (cooldownMap instanceof Map) cooldownMap.set(normKey, now);
+      const dmLines = [
+        '🔔 [安全策略拦截通知]',
+        `会话：${normKey || '未知会话'}`,
+        `原因：${safeReason}`,
+        `脱敏摘要：${safePreview || '(已脱敏)'}`,
+      ];
+      try {
+        await sendToQQ(ownerKey, dmLines.join('\n'));
+        sentOwnerDm = true;
+      } catch (err) {
+        if (typeof log === 'function') {
+          log(`[security] 拦截告警私聊通知管理员 (${ownerKey}) 失败: ${err?.message ?? err}`);
+        }
+      }
+    }
+  }
+
+  return { safePreview, sentGroupNotice, sentOwnerDm };
+}
+
+const INTERNAL_SUMMARY_OUTPUT_RE = /(?:^(?:已收尾|进入潜水|本轮唤醒|发送失败|调用失败|操作失败)|unreadCount|throughSeq|preSleepWait|私聊会话\s*(?:qq:|wechat:)?private:|保持不打扰|无需回复|agent\s*token|会话令牌|token\s*无效|未授权|Encountered error|403\s*Forbidden|MCP\s*error|-32602\b|Input\s*validation\s*error|Invalid\s*arguments\s*for\s*tool|\b(?:qq_(?:wait_for_messages|set_wake_config|mark_read|send_message|send_burst|get_message_images|get_message_video|get_message_audio|get_unread_messages|get_recent_messages|react_emoji|send_sticker|list_stickers|get_self_image|send_self_image|send_generated_image|codex_generate_image|shared_memory_(?:list|add)|group_admin|qzone)|bili_(?:get_inbox|get_dm_messages|send_dm|reply_comment)|douyin_(?:reply_dm|comment_video|observe)|desktop_hakimi_memory_[a-z_]+)\b|\b(?:v2-media-cache|agy-sessions\.json|social-v2\.json|client-ls-registry\.json|guard-hook\.mjs|client-guard\.mjs)\b)/i;
+
+/**
+ * 判定未加 `<cat-reply>` 且未调用发送工具的纯文本是否属于 AI 内部收尾/工具排错独白。
+ * 命中时在私聊兜底分支静默记入脱敏日志，不自动转发给好友，也不误触发聊天窗黄牌拦截警告。
+ */
+export function isDefaultInternalSummaryOutput(cleanedText) {
+  const s = String(cleanedText ?? '');
+  if (/^[。\.…·\s]+$/.test(s)) return true;
+  return INTERNAL_SUMMARY_OUTPUT_RE.test(s);
+}
+
 const ROUTE_PATH_TO_MCP_TOOL = Object.freeze({
   '/api/socialV2/send-message': 'qq_send_message',
   '/api/socialV2/send-burst': 'qq_send_burst',
@@ -506,6 +700,7 @@ const ROUTE_PATH_TO_MCP_TOOL = Object.freeze({
   '/api/socialV2/sticker-remark': 'qq_set_sticker_remark',
   '/api/socialV2/react-emoji': 'qq_react_emoji',
   '/api/socialV2/recall-message': 'qq_recall_message',
+  '/api/qzone/agent/action': 'qq_qzone',
 });
 
 const WRITE_SIDE_TEXT_MCP_TOOLS = new Set([
@@ -533,6 +728,7 @@ const ACTION_TOOL_TO_CATEGORY = new Map([
   ['qq_set_sticker_remark', 'stickerOp'],
   ['qq_react_emoji', 'reactionOrRecall'],
   ['qq_recall_message', 'reactionOrRecall'],
+  ['qq_qzone', 'qzone'],
 ]);
 
 function normalizeMcpToolOrRoute(rawToolOrPath) {
@@ -587,6 +783,7 @@ export function resolveTurnReadOnlyPolicy({
   if (sniff.needsPoke) allowedCategories.push('poke');
   if (sniff.needsStickerOp) allowedCategories.push('stickerOp');
   if (sniff.needsReactionOrRecall) allowedCategories.push('reactionOrRecall');
+  if (sniff.needsQzone) allowedCategories.push('qzone');
 
   if (scopedReadOnlyMcp === true) {
     return {
@@ -802,7 +999,7 @@ export function executeHostLookup({
   };
 }
 
-const BILI_INTENT_RE = /bilibili\.com|b23\.tv|\bBV[0-9A-Za-z]{10}\b|\bav\d{4,}\b|B站|哔哩哔哩|看片|刷视频|UP主|弹幕/i;
+const BILI_INTENT_RE = /bilibili\.com|b23\.tv|bili2233\.cn|\bBV[0-9A-Za-z]{10}\b|\bav\d{4,}\b|B站|哔哩哔哩|看片|刷视频|UP主|弹幕/i;
 const IMAGE_GEN_INTENT_RE = /(?<![动插漫])画(?:一?[张幅个下点]|图|画(?!面|风|质)|你|自己|本人|自画像|头像|猫猫|小猫|猫咪|哈基米|基米|立绘|壁纸|表情)|(?:把|给)(?:你自己|自己|你|本人|猫猫|哈基米|基米)画|给我画(?:一?[张幅个下点]|图|画|你|自己|头像|自拍|照片|猫|哈基米)|生(?:图|成一?[张幅个]?(?:图|图片|画)|一?[张幅个](?:图|画))|(?:来|发|拍|整|搞|出)一?[张幅个](?:图|画|照|照片|自拍|写真|立绘|合照)|改图|二创|重绘|换装|自拍|自画像|看看你|发张照|发个照|拍张照|拍个照|穿搭|照片|写真|codex|generate_image/i;
 const MUSIC_INTENT_RE = /点歌|推歌|听歌|唱歌|来首歌|放首歌|music\.163\.com|y\.qq\.com|163cn\.tv|\[音乐分享|网易云|QQ音乐|一起听/i;
 const REMINDER_INTENT_RE = /提醒我|叫我起床|设个?闹钟|定个?闹钟|定时提醒|每天\s*\d{1,2}\s*[点:：]|工作日.*[点:：]|明早.*叫我|几点叫/i;
@@ -812,6 +1009,7 @@ const POKE_INTENT_RE = /拍一?拍|戳一?戳|戳我|摸摸头|\[拍一拍\]/i;
 const STICKER_OP_INTENT_RE = /偷图|收(?:下|藏)?这(?:张|个)?表情|存表情|表情备注/i;
 const REACTION_RECALL_INTENT_RE = /撤回|删掉刚才|贴个?表情|点个?赞/i;
 const FORWARD_INTENT_RE = /合并转发|打包转发|长文整理/i;
+const QZONE_INTENT_RE = /QQ空间|发(?:个|条|篇)?(?:空间|说说|动态)|看(?:看|一下)?(?:空间|说说)|空间说说|点赞说说|评论说说|删(?:除|掉)?说说|\bqzone\b/i;
 
 function hasDynamicRoleDrawIntent(corpus, selfNames = []) {
   if (!corpus || !Array.isArray(selfNames) || selfNames.length === 0) return false;
@@ -861,6 +1059,7 @@ export function sniffWakePromptIntents({
   const needsStickerOp = STICKER_OP_INTENT_RE.test(corpus);
   const needsReactionOrRecall = REACTION_RECALL_INTENT_RE.test(corpus);
   const needsForward = FORWARD_INTENT_RE.test(corpus);
+  const needsQzone = /^qzone/i.test(reason) || QZONE_INTENT_RE.test(corpus);
 
   if (!lazyEnabled) {
     return {
@@ -875,6 +1074,7 @@ export function sniffWakePromptIntents({
       needsStickerOp: true,
       needsReactionOrRecall: true,
       needsForward: true,
+      needsQzone: true,
       hasSpecialWriteIntent: true,
       compactLazyHint: '',
     };
@@ -903,9 +1103,10 @@ export function sniffWakePromptIntents({
     needsStickerOp,
     needsReactionOrRecall,
     needsForward,
+    needsQzone,
     hasSpecialWriteIntent: Boolean(
       needsImageGen || needsMusic || needsReminder || needsVoice
-      || needsPoke || needsStickerOp || needsReactionOrRecall || needsForward,
+      || needsPoke || needsStickerOp || needsReactionOrRecall || needsForward || needsQzone,
     ),
     compactLazyHint,
   };

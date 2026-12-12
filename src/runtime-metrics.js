@@ -1,3 +1,4 @@
+import { createPerformanceWindow } from './turn-performance.js';
 /**
  * 运行态可观测性指标采集模块 (src/runtime-metrics.js)
  *
@@ -22,11 +23,19 @@ export function captureTextReceipt(st) {
   const receipt = activeTextReceipts.get(st);
   if (!receipt || receipt.ackAt) return null;
   const readyAt = Date.now();
-  return (sendAt, ackAt) => {
+  const confirm = (sendAt, ackAt) => {
     if (receipt.ackAt || activeTextReceipts.get(st) !== receipt) return;
     Object.assign(receipt, { readyAt, sendAt, ackAt });
     activeTextReceipts.delete(st);
   };
+  confirm.failed = error => {
+    if (receipt.ackAt || activeTextReceipts.get(st) !== receipt) return;
+    receipt.failed = true;
+    const message = String(error?.message || error || '');
+    receipt.rateLimited ||= /\b429\b|限流|rate limit/i.test(message);
+    receipt.timedOut ||= /timeout|timed out|超时/i.test(message);
+  };
+  return confirm;
 }
 
 /**
@@ -69,6 +78,7 @@ function readSqliteTotalKb(sqliteDbPath) {
  */
 export function createRuntimeMetrics({ maxLatencySamples = 120, startedAt = Date.now() } = {}) {
   const cap = Math.max(10, Math.min(2000, Math.round(Number(maxLatencySamples) || 120)));
+  const turns = createPerformanceWindow(Math.max(cap, 600), computePercentile);
   let repliedTurns = 0;
   let silentTurns = 0;
   const latencies = [];
@@ -279,6 +289,7 @@ export function createRuntimeMetrics({ maxLatencySamples = 120, startedAt = Date
       },
       clientLsSpeedup: {
         actualBackend,
+        performance: turns.snapshot(),
         turns: clientLsTurns,
         fastTagTurns,
         streamedFirstBubbleTurns,
@@ -337,6 +348,7 @@ export function createRuntimeMetrics({ maxLatencySamples = 120, startedAt = Date
   return {
     noteOneBotOpen,
     recordTurnOutcome,
+    recordPerformance: turns.record,
     getSnapshot,
   };
 }

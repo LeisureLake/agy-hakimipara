@@ -501,6 +501,10 @@ bindContextGuardEditableValues();
 function fillContextGuardForm(cg) {
   if (!cg || typeof cg !== 'object') return;
   lastContextGuardCache = cg;
+  const warm = document.getElementById('cgWarmGroup');
+  const groupsOnly = document.getElementById('cgQQGroupsOnly');
+  if (groupsOnly && document.activeElement !== groupsOnly) groupsOnly.checked = cg.qqGroupsOnly === true;
+  if (warm && document.activeElement !== warm) warm.checked = cg.warmGroupGrace === true;
   const elEn = document.getElementById('cgEnabled');
   if (elEn && document.activeElement !== elEn) elEn.checked = cg.enabled !== false;
   const setNum = (id, val) => {

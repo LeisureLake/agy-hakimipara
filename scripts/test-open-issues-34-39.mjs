@@ -14,9 +14,11 @@ import {
   buildOwnerProactiveToolGuide,
   DEFAULT_OWNER_PROACTIVE_SCHEDULE,
   normalizeOwnerEventAlarm,
+  normalizeOwnerProactiveSchedule,
   normalizeOwnerProactiveState,
   resolveOwnerProactiveSlot,
 } from '../src/owner-proactive.js';
+import { createOwnerProactiveScheduler } from '../src/bridge/owner-proactive-scheduler.js';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const REPO_ROOT = path.resolve(__dirname, '..');
@@ -560,4 +562,92 @@ test('PR #34: 自定义背景改用 <img id="customBgImg"> 直出绕过 Chromium
   const bundledMcpHtml = buildMcpConsoleHtml();
   assert.ok(bundledMcpHtml.includes('id="customBgImg"'), 'MCP 单文件 HTML 必须保留 #customBgImg');
   assert.ok(bundledMcpHtml.includes('function ensureBgLayerImg()'));
+});
+
+test('主动私聊管理员降频与防刚聊完即触发：三档默认拉长、存量旧出厂配置自动平滑升级、用户自定义保留、聊天后自动顺延计时器', () => {
+  // 1. 新默认间隔显著降频且深夜时段为 low
+  assert.equal(DEFAULT_OWNER_PROACTIVE_SCHEDULE.cooldownMs, 45 * 60 * 1000);
+  assert.equal(DEFAULT_OWNER_PROACTIVE_SCHEDULE.tiers.high.minMs, 75 * 60 * 1000);
+  assert.equal(DEFAULT_OWNER_PROACTIVE_SCHEDULE.tiers.high.maxMs, 120 * 60 * 1000);
+  assert.equal(DEFAULT_OWNER_PROACTIVE_SCHEDULE.tiers.mid.minMs, 120 * 60 * 1000);
+  assert.equal(DEFAULT_OWNER_PROACTIVE_SCHEDULE.tiers.mid.maxMs, 180 * 60 * 1000);
+  assert.equal(DEFAULT_OWNER_PROACTIVE_SCHEDULE.tiers.low.minMs, 180 * 60 * 1000);
+  assert.equal(DEFAULT_OWNER_PROACTIVE_SCHEDULE.tiers.low.maxMs, 300 * 60 * 1000);
+  assert.equal(DEFAULT_OWNER_PROACTIVE_SCHEDULE.slots[0].tier, 'low');
+
+  // 2. 存量 config.json 中未改动过的旧版出厂配置（5m 冷却 + 20~35m 高档）自动平滑升级为新温和默认值
+  const legacySaved = normalizeOwnerProactiveSchedule({
+    cooldownMs: 5 * 60 * 1000,
+    daytimeUnlockHours: 3,
+    daytimeUnlockTier: 'mid',
+    tiers: {
+      high: { label: '高档', minMs: 20 * 60 * 1000, maxMs: 35 * 60 * 1000 },
+      mid: { label: '中档', minMs: 35 * 60 * 1000, maxMs: 60 * 60 * 1000 },
+      low: { label: '低档', minMs: 60 * 60 * 1000, maxMs: 90 * 60 * 1000 },
+      sleep: { label: '休眠', minMs: 0, maxMs: 0 },
+    },
+    slots: [
+      { startHour: 0, endHour: 4, tier: 'mid', name: '深夜时段' },
+      { startHour: 4, endHour: 8, tier: 'sleep', name: '清晨时段' },
+      { startHour: 8, endHour: 12, tier: 'low', name: '上午时段' },
+      { startHour: 12, endHour: 16, tier: 'mid', name: '午后时段' },
+      { startHour: 16, endHour: 20, tier: 'mid', name: '傍晚时段' },
+      { startHour: 20, endHour: 24, tier: 'high', name: '晚间时段' },
+    ],
+  });
+  assert.equal(legacySaved.cooldownMs, 45 * 60 * 1000);
+  assert.equal(legacySaved.tiers.high.minMs, 75 * 60 * 1000);
+  assert.equal(legacySaved.slots[0].tier, 'low');
+
+  // 用户手动改过的配置（如高档改成了 40~60m）绝不强行覆盖
+  const userCustomized = normalizeOwnerProactiveSchedule({
+    cooldownMs: 15 * 60 * 1000,
+    tiers: {
+      high: { label: '高档', minMs: 40 * 60 * 1000, maxMs: 60 * 60 * 1000 },
+      mid: { label: '中档', minMs: 35 * 60 * 1000, maxMs: 60 * 60 * 1000 },
+      low: { label: '低档', minMs: 60 * 60 * 1000, maxMs: 90 * 60 * 1000 },
+    },
+  });
+  assert.equal(userCustomized.cooldownMs, 15 * 60 * 1000);
+  assert.equal(userCustomized.tiers.high.minMs, 40 * 60 * 1000);
+
+  // 3. 每次正常聊天互动后，若已有运行中的主动定时器，必须顺延重置到完整档位间隔之后（杜绝旧定时器在刚聊完几分钟后立即到点）
+  const ownerKey = 'qq:private:99887766';
+  const st = { unread: [], recentMessages: [], ownerProactive: normalizeOwnerProactiveState() };
+  const convs = new Map([[ownerKey, st]]);
+  const allNonSleepSched = normalizeOwnerProactiveSchedule({
+    slots: DEFAULT_OWNER_PROACTIVE_SCHEDULE.slots.map((s) => ({ ...s, tier: 'high' })),
+  });
+  const schedEngine = createOwnerProactiveScheduler({
+    rootDir: REPO_ROOT,
+    cfg: {
+      ownerQQ: '99887766',
+      socialV2: { enabled: true, proactive: { ownerPrivateEnabled: true, ownerSchedule: allNonSleepSched } },
+    },
+    socialV2: { paused: false, conversations: convs },
+    convKey: (_c, k, id) => `qq:${k}:${id}`,
+    boundedTimerDelay: (v) => v,
+    readConfigObject: () => ({}),
+    atomicWriteJson: () => {},
+    getCurrentMode: () => 'reserved2',
+    getDshReady: () => true,
+    isOnebotOnline: () => true,
+    isOwnerQqSessionKey: (k) => k === ownerKey,
+    proactiveTargetEnabled: () => true,
+    getSocialV2State: () => st,
+    saveSocialV2State: () => {},
+    ensureWakeableV2: () => {},
+    isConversationBusyV2: () => false,
+    sendWakePromptV2: async () => {},
+  });
+  try {
+    schedEngine.scheduleOwnerProactiveV2(ownerKey, { reschedule: true });
+    // 模拟旧定时器只剩 2 分钟就要到点，此时主人发来新消息聊天
+    st.ownerProactive.proactiveNextAt = Date.now() + 2 * 60 * 1000;
+    schedEngine.onOwnerPrivateIncomingV2(ownerKey, st, '刚忙完回来聊两句');
+    const pushedAheadMs = st.ownerProactive.proactiveNextAt - Date.now();
+    assert.ok(pushedAheadMs >= 74 * 60 * 1000, `聊天后下次主动唤醒必须顺延至完整高档间隔(>=75m)，实际=${Math.round(pushedAheadMs / 60000)}m`);
+  } finally {
+    if (st.proactiveTimer) clearTimeout(st.proactiveTimer);
+  }
 });

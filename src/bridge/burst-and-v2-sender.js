@@ -226,6 +226,7 @@ export function createBurstAndV2Sender({
   rememberSelfSentMessageId,
   cancelProactiveCheckV2,
   markGroupMuted,
+  beforeAiTextSend = null,
   sleep,
   randInt,
   log,
@@ -261,6 +262,9 @@ export function createBurstAndV2Sender({
   }
 
   function sendBurstToQQ(key, messages, socialCfgOrMin, maybeMax) {
+    if (Array.isArray(messages) && messages.length > 0 && typeof beforeAiTextSend === 'function') {
+      try { beforeAiTextSend(key); } catch {}
+    }
     let sendChain = sendChainFor(key);
     const assertSendAllowed = captureSendGuard(key, { ai: true });
     const partsBurst = parsePlatformKey(key);
@@ -356,12 +360,16 @@ export function createBurstAndV2Sender({
       log(`发送内容包含会话令牌，已阻止整批发送 (${key})`);
       return Promise.reject(new Error('发送内容包含会话令牌，已阻止发送'));
     }
+    if (Array.isArray(messages) && messages.length > 0 && typeof beforeAiTextSend === 'function') {
+      try { beforeAiTextSend(key); } catch {}
+    }
     let sendChain = sendChainFor(key);
     const assertSendAllowed = captureSendGuard(key, { ai: true });
     const partsV2 = parsePlatformKey(key);
     if (!partsV2) return Promise.reject(new Error(`无效会话 key: ${key}`));
     const { kind, id } = partsV2;
     const handleSendFailure = (error) => {
+      recordReceipt?.failed?.(error);
       const errMsg = String(error?.message ?? error);
       log(`QQ 发送失败 (${key}):`, errMsg);
       if (/已被移出该群|请重新加群|不是群成员|群不存在|result=110\b/i.test(errMsg)) {

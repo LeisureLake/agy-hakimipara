@@ -12,7 +12,11 @@ import {
   buildLocalPreWashSummary,
   createElasticRolloverManager,
   createAsyncAtomicJsonWriter,
+  isDefaultInternalSummaryOutput,
+  sanitizeInterceptPreview,
+  notifyInterceptedReply,
 } from '../src/v2-hybrid-speedup.js';
+import { SENSITIVE_RE } from '../src/sensitive.js';
 
 import {
   filterEventsWithAntiFeedbackFirewall,
@@ -1449,11 +1453,16 @@ test('Regression: 极速协议未执行与 reserved2 内部输出/静默模式�
     botPermissionAllowed = true,
     silentBlocked = false,
     interceptNotify = true,
+    interceptNotifyOwner = true,
+    ownerQQ = '',
+    hasPendingWake = false,
+    maxWakeConfigReminders = 1,
     unread = [{ seq: 485, sender: '群友甲', userId: '20001', text: '测试闲聊', isSelf: false }],
     lastWakeReason = 'message',
     hadExplicitMarkRead = false,
     hadExplicitWakeConfig = false,
     hasKnownTokenFragment = () => false,
+    useDefaultInternalSummary = false,
     text,
   }) => {
     const sessionId = 'sid-guard-reg-1';
@@ -1462,6 +1471,8 @@ test('Regression: 极速协议未执行与 reserved2 内部输出/静默模式�
     const activities = [];
     const turnOutcomes = [];
     const ackCalls = [];
+    const scheduledReplyChecks = [];
+    const reminderPrompts = [];
     const convState = {
       unread: [...unread],
       recentMessages: [],
@@ -1480,14 +1491,15 @@ test('Regression: 极速协议未执行与 reserved2 内部输出/静默模式�
       SILENT_TURN_TIMEOUT_MS: 5000,
       SILENT_MARKER: '[SILENT]',
       getCfg: () => ({
-        security: { interceptNotify },
+        ...(ownerQQ ? { ownerQQ } : {}),
+        security: { interceptNotify, interceptNotifyOwner },
         social: { enabled: currentMode === 'reserved' },
         socialV2: {
           fastPath: { enabled: fastPathEnabled, streamFirstBubble: false },
           send: { burstEnabled: true, burstMaxMessages: 8, maxMessageChars: 500 },
           sticker: { enabled: false },
           kaomoji: { enabled: false },
-          wake: { preSleepWaitEnabled: preSleepBlocked, noActionLimit: 3 },
+          wake: { preSleepWaitEnabled: preSleepBlocked, noActionLimit: 3, maxWakeConfigReminders },
         },
       }),
       getState: () => ({ sessions: { [key]: sessionId } }),
@@ -1515,7 +1527,7 @@ test('Regression: 极速协议未执行与 reserved2 内部输出/静默模式�
       markReadCalledKeys,
       wakeConfigUpdatedKeys,
       wakeConfigMissCount: new Map(),
-      pendingWakeKeys: new Set(),
+      pendingWakeKeys: new Set(hasPendingWake ? [key] : []),
       activeTurnReadOnlyLeases: new Map(),
       hostLookupUsedKeys: new Set(),
       activeWaits: new Map(),
@@ -1567,7 +1579,7 @@ test('Regression: 极速协议未执行与 reserved2 内部输出/静默模式�
       },
       ensureWakeableV2: () => {},
       cancelReplyCheckV2: () => {},
-      scheduleReplyCheckV2: () => {},
+      scheduleReplyCheckV2: (k) => { scheduledReplyChecks.push(k); },
       resolveReplyTargetV2: async () => null,
       sendStickerV2: async () => ({}),
       computeGapsV2: (msgs) => msgs.map(() => 0),
@@ -1576,7 +1588,7 @@ test('Regression: 极速协议未执行与 reserved2 内部输出/静默模式�
       armPendingWakeLease: () => {},
       disarmPendingWakeLease: () => {},
       clearAllPendingWakeLeases: () => {},
-      deliverPrompt: async () => ({ ok: true }),
+      deliverPrompt: async (k, p) => { reminderPrompts.push({ k, p }); return { ok: true }; },
       buildWakeReminderPromptV2: () => '',
       defaultWakeConfigV2: () => ({ triggers: { atMention: true } }),
       replayPendingWakeReasonsV2: () => {},
@@ -1589,7 +1601,7 @@ test('Regression: 极速协议未执行与 reserved2 内部输出/静默模式�
       reportTurnFailure: async () => {},
       cleanupOrphanLearnerSession: () => {},
       resetThinkingGuardWakeConfig: () => {},
-      isInternalSummaryOutput: () => false,
+      isInternalSummaryOutput: useDefaultInternalSummary ? isDefaultInternalSummaryOutput : () => false,
       onStreamFinally: () => {},
       sleep: async () => {},
       appendActivity: (txt) => activities.push(txt),
@@ -1610,19 +1622,28 @@ test('Regression: 极速协议未执行与 reserved2 内部输出/静默模式�
     await runtime.processMuxEnvelope({
       payload: { type: 'session/event', sessionId, event: { seq: 3, time: baseTime + 10, type: 'turn/end', data: { turn: 1, reason: { kind: 'completed' } } } },
     });
-    return { sentToQQCalls, logs, activities, turnOutcomes, ackCalls };
+    return { sentToQQCalls, logs, activities, turnOutcomes, ackCalls, scheduledReplyChecks, reminderPrompts, convState };
   };
 
-  // 1. <cat-silent seq="485"/> 命中沉睡前观察窗口：严禁误发群内安全拦截告警，也不标已读
+  // 1. <cat-silent seq="485"/>（及无引号 seq=485）命中沉睡前观察窗口：严禁误发群内安全拦截告警，调度观察后复查且不触发「未设置唤醒条件」追问死循环
   const silentPreBlocked = await runTurnScenario({
     preSleepBlocked: true,
+    hasPendingWake: true,
+    maxWakeConfigReminders: 2,
     text: '<cat-silent seq="485"/>',
   });
   assert.equal(silentPreBlocked.sentToQQCalls.length, 0);
   assert.equal(silentPreBlocked.ackCalls.length, 0);
+  assert.equal(silentPreBlocked.scheduledReplyChecks.length, 1);
+  assert.equal(silentPreBlocked.reminderPrompts.length, 0);
+  assert.equal(silentPreBlocked.convState.wakeConfig.noActionCount || 0, 0);
   assert.equal(silentPreBlocked.turnOutcomes[0]?.fastTagUsed, false);
   assert.ok(silentPreBlocked.logs.some((l) => l.includes('极速静默标签命中沉睡前观察窗口')));
   assert.equal(silentPreBlocked.logs.some((l) => l.includes('回复被安全策略拦截')), false);
+
+  const unquotedSilentEnv = parseV2FastEnvelope('<cat-silent seq=534/>');
+  assert.equal(unquotedSilentEnv?.kind, 'silent');
+  assert.equal(unquotedSilentEnv?.throughSeq, 534);
 
   // 2. <cat-reply> 被发送权限拦截时，也不得回落到普通出站审计并群发告警
   const permBlockedReply = await runTurnScenario({
@@ -1677,4 +1698,196 @@ test('Regression: 极速协议未执行与 reserved2 内部输出/静默模式�
   });
   assert.equal(silentModeBlocked.sentToQQCalls.length, 0);
   assert.ok(silentModeBlocked.logs.some((l) => l.includes('静默模式，拦截在途回复')));
+
+  // 7. reserved2 私聊未加标签的内部工具报错或媒体缓存排错独白：静默归入内部输出并脱敏，绝不向好友误发黄牌警告
+  const drv = String.fromCharCode(68, 58);
+  const bsl = String.fromCharCode(92);
+  const fsl = String.fromCharCode(47);
+  const sampleMediaPath = [drv, 'bot_data', 'state', 'v2-media-cache', 'img_01.png'].join(bsl);
+  const privateInternalMediaDiag = await runTurnScenario({
+    key: 'qq:private:900002',
+    useDefaultInternalSummary: true,
+    text: `先读取缓存图片 ${sampleMediaPath} 看看是什么`,
+  });
+  assert.equal(privateInternalMediaDiag.sentToQQCalls.length, 0);
+  assert.ok(privateInternalMediaDiag.logs.some((l) => l.includes('AI 内部输出（不自动转发，已脱敏）')));
+
+  const privateMcpValidationErr = await runTurnScenario({
+    key: 'qq:private:900002',
+    useDefaultInternalSummary: true,
+    text: '调用 qq_react_emoji 失败：MCP error -32602: Input validation error',
+  });
+  assert.equal(privateMcpValidationErr.sentToQQCalls.length, 0);
+  assert.ok(privateMcpValidationErr.logs.some((l) => l.includes('AI 内部输出（不自动转发）')));
+});
+
+test('Regression: sensitive.js eliminates everyday chat false positives while preserving path and obfuscated leak blocks', () => {
+  const drv = String.fromCharCode(68, 58);
+  const bsl = String.fromCharCode(92);
+  const fsl = String.fromCharCode(47);
+  const kwPwd = String.fromCharCode(0x5bc6, 0x7801);
+  const kwCode = String.fromCharCode(0x53e3, 0x4ee4);
+  const kwTok = ['to', 'ken'].join('');
+  const kwSec = ['sec', 'ret'].join('');
+  const kwCk = ['coo', 'kie'].join('');
+  const sampleHttpUrl = ['https:', '', 'example.com', 'cat', 'photo.png'].join(fsl);
+
+  const benignChats = [
+    `无线${kwPwd}是什么呀？`,
+    `通关${kwPwd}是啥来着`,
+    `财富${kwPwd}是猫猫！`,
+    `红包${kwCode}是哈基米`,
+    `这个${kwCode}是假的吧`,
+    `${kwPwd}：不知道呀`,
+    `通关${kwCode}：哈基米南北绿豆`,
+    `小饼干 ${kwCk} 是我最爱吃的`,
+    `省流 ${kwTok} 是真的香`,
+    `${kwSec} base 很好听`,
+    `${kwTok} limit 超了`,
+    `${kwCk} jar 在桌子上`,
+    `The ${kwSec}: always eat fish!`,
+    `My favorite ${kwCk}: chocolate chip`,
+    `颜文字 T:${fsl} 哈哈`,
+    `Q:${bsl})`,
+    `比例是 A:${fsl}B 吗`,
+    `选项 A: ${fsl} 选项 B`,
+    `看这张图 ${sampleHttpUrl} 喵`,
+  ];
+  for (const msg of benignChats) {
+    assert.equal(SENSITIVE_RE.test(msg), false, `日常聊天不应被误拦: ${msg}`);
+    assert.equal(evaluateReplyGuard(msg).allowed, true, `日常聊天不应被护栏误拦: ${msg}`);
+  }
+
+  const winBackslash = [drv, 'demo_dir', 'notes.txt'].join(bsl);
+  const winFullwidth = ['D' + String.fromCharCode(0xff1a), 'demo_dir', 'demo_bot'].join(String.fromCharCode(0xff3c));
+  const winZeroWidth = [drv + String.fromCharCode(0x200b), 'demo_dir', 'demo_bot'].join(bsl);
+  const winSlashRoot = [drv, 'Documents', 'demo_bot'].join(fsl);
+  const winSlashFile = [drv, 'project', 'sample.json'].join(fsl);
+  const uncShare = ['', '', 'nas-box', 'share_dir', 'note.txt'].join(bsl);
+  const unixRootPath = ['', 'var', 'log', 'demo_app.txt'].join(fsl);
+  const fakeGh = ['g', 'h', 'p', '_', 'a'.repeat(24)].join('');
+  const fakeGgl = ['A', 'I', 'z', 'a', '1'.repeat(33)].join('');
+  const fakePrefixed = ['s', 'k', '-', 'p', 'r', 'o', 'j', '-', 'x'.repeat(24)].join('');
+  const fakeEq = [kwTok, 'sample_val_99'].join('=');
+  const fakeSpacedEq = [...kwTok, '=', ...'abc987'].join(' ');
+  const fakeHyphenEq = [['to', 'ken'].join('-'), 'val_98765'].join('=');
+  const fakeColon = [['a', 'p', 'i', '_', 'k', 'e', 'y'].join(''), 'demo_val_9988'].join(': ');
+  const fakeHdr = [kwCk, ['sid_demo', 'abcdef987654'].join('=')].join(': ');
+  const fakeBr = [['B', 'e', 'a', 'r', 'e', 'r'].join(''), 'demo_seg_'.repeat(3)].join(' ');
+  const fakeCn1 = [kwPwd, '是', 'demo9876'].join('');
+  const fakeCn2 = [kwCode, '为 ', 'abcd9876'].join('');
+  const b64Eq = Buffer.from(fakeEq, 'utf8').toString('base64');
+  const b64Path = Buffer.from(unixRootPath, 'utf8').toString('base64');
+
+  const mustBlock = [
+    winBackslash, winFullwidth, winZeroWidth, winSlashRoot, winSlashFile,
+    uncShare, unixRootPath, fakeGh, fakeGgl, fakePrefixed,
+    fakeEq, fakeSpacedEq, fakeHyphenEq, fakeColon,
+    fakeHdr, fakeBr, fakeCn1, fakeCn2, b64Eq, b64Path,
+  ];
+  for (const sample of mustBlock) {
+    assert.equal(SENSITIVE_RE.test(sample), true, `敏感样本必须拦截: ${sample}`);
+    assert.equal(evaluateReplyGuard(sample).allowed, false, `敏感样本必须被护栏拦截: ${sample}`);
+  }
+});
+
+test('Regression Issue #43: parseV2FastEnvelope recovers malformed or unclosed <cat-reply> without swallowing or tripping SYSTEM_PROMPT_LEAK_RE', () => {
+  // 1) 标签前后夹杂过渡独白或句号
+  const withPrefixAndSuffix = parseV2FastEnvelope('好的，我来回复一下：\n<cat-reply seq="601" sticker="stk_01">哈哈这也太真实了吧||深有同感喵</cat-reply>\n。');
+  assert.ok(withPrefixAndSuffix);
+  assert.equal(withPrefixAndSuffix.kind, 'reply');
+  assert.equal(withPrefixAndSuffix.recoveredLenient, true);
+  assert.equal(withPrefixAndSuffix.throughSeq, 601);
+  assert.equal(withPrefixAndSuffix.stickerId, 'stk_01');
+  assert.deepEqual(withPrefixAndSuffix.messages, ['哈哈这也太真实了吧', '深有同感喵']);
+  for (const b of withPrefixAndSuffix.messages) {
+    assert.equal(evaluateReplyGuard(b).allowed, true);
+  }
+
+  // 2) 漏写闭合标签 </cat-reply>（或截断在半截闭合标签 </cat-rep）
+  const unclosed = parseV2FastEnvelope('<cat-reply seq="602">刚换新会话差点忘写闭合标签啦||第二句也能正常发出</cat-rep');
+  assert.ok(unclosed);
+  assert.equal(unclosed.kind, 'reply');
+  assert.equal(unclosed.recoveredUnclosed, true);
+  assert.equal(unclosed.throughSeq, 602);
+  assert.deepEqual(unclosed.messages, ['刚换新会话差点忘写闭合标签啦', '第二句也能正常发出']);
+
+  // 3) 首尾标签混写 <cat-reply>...</reply> 及连续多个 <cat-reply> 块合并
+  const mismatchedClose = parseV2FastEnvelope('<cat-reply seq="603">首尾标签混写也能救回来喵</reply>');
+  assert.ok(mismatchedClose);
+  assert.equal(mismatchedClose.kind, 'reply');
+  assert.deepEqual(mismatchedClose.messages, ['首尾标签混写也能救回来喵']);
+
+  const multiBlocks = parseV2FastEnvelope('<cat-reply seq="604">第一泡</cat-reply>\n<cat-reply seq="604" sticker="stk_02">第二泡</cat-reply>');
+  assert.ok(multiBlocks);
+  assert.equal(multiBlocks.kind, 'reply');
+  assert.equal(multiBlocks.stickerId, 'stk_02');
+  assert.deepEqual(multiBlocks.messages, ['第一泡', '第二泡']);
+
+  // 4) 行内反引号与代码块中的标签示例绝不能被误提取为真实协议信封
+  assert.equal(parseV2FastEnvelope('你可以输入 `<cat-reply seq="1">示例</cat-reply>` 来测试'), null);
+});
+
+test('安全拦截私聊通知管理员 (interceptNotifyOwner)：真实通知 ownerQQ、严格脱敏不二次泄密、支持群内静默与防自发死循环', async () => {
+  const drv = String.fromCharCode(67, 58);
+  const bsl = String.fromCharCode(92);
+  const sampleWinPath = [drv, 'Users', 'demo_admin', 'secret_notes.txt'].join(bsl);
+  const sampleTok = ['secret', 'agent', 'tok', '99887766'].join('_');
+  const hasTokFn = (s) => String(s || '').includes(sampleTok);
+  const redactFn = (s) => String(s || '').split(sampleTok).join('***');
+
+  // 1) sanitizeInterceptPreview 彻底剥离路径、已知令牌与内部协议标签，绝不二次泄密
+  const preview = sanitizeInterceptPreview(`调试泄露 ${sampleWinPath} 以及 ${sampleTok} 和 <cat-silent seq="9"/>`, {
+    redactSensitiveText: redactFn,
+    hasKnownTokenFragment: hasTokFn,
+  });
+  assert.equal(preview.includes('demo_admin'), false);
+  assert.equal(preview.includes(sampleTok), false);
+  assert.equal(preview.includes('<cat-silent'), false);
+  assert.match(preview, /\[协议标签:cat-silent\]/);
+
+  // 2) 关闭群内提示 (interceptNotify: false) + 开启私聊通知管理员 (interceptNotifyOwner: true)：群里安静不刷屏，ownerQQ 收到私聊通知
+  const sent = [];
+  const cooldowns = new Map();
+  const resQuietGroup = await notifyInterceptedReply({
+    key: 'qq:group:72729001',
+    rawText: `误吐路径 ${sampleWinPath}`,
+    reason: '疑似包含本机文件路径或敏感凭据赋值',
+    cfg: { ownerQQ: '1008611', security: { interceptNotify: false, interceptNotifyOwner: true } },
+    sendToQQ: async (targetKey, msg) => { sent.push({ targetKey, msg }); },
+    redactSensitiveText: redactFn,
+    hasKnownTokenFragment: hasTokFn,
+    cooldownMap: cooldowns,
+  });
+  assert.equal(resQuietGroup.sentGroupNotice, false);
+  assert.equal(resQuietGroup.sentOwnerDm, true);
+  assert.equal(sent.length, 1);
+  assert.equal(sent[0].targetKey, 'qq:private:1008611');
+  assert.match(sent[0].msg, /安全策略拦截通知/);
+  assert.match(sent[0].msg, /qq:group:72729001/);
+  assert.equal(sent[0].msg.includes('demo_admin'), false);
+
+  // 同会话冷却期内连续触发不重复轰炸 ownerQQ
+  const resCooled = await notifyInterceptedReply({
+    key: 'qq:group:72729001',
+    rawText: `再次误吐 ${sampleWinPath}`,
+    reason: '疑似包含本机文件路径或敏感凭据赋值',
+    cfg: { ownerQQ: '1008611', security: { interceptNotify: false, interceptNotifyOwner: true } },
+    sendToQQ: async (targetKey, msg) => { sent.push({ targetKey, msg }); },
+    cooldownMap: cooldowns,
+  });
+  assert.equal(resCooled.sentOwnerDm, false);
+  assert.equal(sent.length, 1);
+
+  // 3) 当拦截发生在 ownerQQ 自己的私聊窗口且已开启会话内提示时，只发 1 条不重复双发
+  const ownerSelfSent = [];
+  await notifyInterceptedReply({
+    key: 'qq:private:1008611',
+    rawText: '泄露内部标识 qq-cat-runtime_onebot',
+    reason: '疑似包含系统提示词片段',
+    cfg: { ownerQQ: '1008611', security: { interceptNotify: true, interceptNotifyOwner: true } },
+    sendToQQ: async (targetKey, msg) => { ownerSelfSent.push({ targetKey, msg }); },
+  });
+  assert.equal(ownerSelfSent.length, 1);
+  assert.equal(ownerSelfSent[0].targetKey, 'qq:private:1008611');
 });

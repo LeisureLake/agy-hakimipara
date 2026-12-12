@@ -1990,6 +1990,7 @@ export function createConsoleAdminRoutes(ctx) {
       sendJson({
         security: {
           interceptNotify: sec.interceptNotify !== false,
+          interceptNotifyOwner: sec.interceptNotifyOwner !== false,
           normalSessionPolicy: sec.normalSessionPolicy === 'conservative' ? 'conservative' : 'permissive',
         },
         stateDir: {
@@ -2018,6 +2019,11 @@ export function createConsoleAdminRoutes(ctx) {
       } else if (next.interceptNotify === undefined) {
         next.interceptNotify = true;
       }
+      if (body.interceptNotifyOwner !== undefined) {
+        next.interceptNotifyOwner = Boolean(body.interceptNotifyOwner);
+      } else if (next.interceptNotifyOwner === undefined) {
+        next.interceptNotifyOwner = true;
+      }
       if (body.normalSessionPolicy !== undefined) {
         next.normalSessionPolicy = body.normalSessionPolicy === 'conservative' ? 'conservative' : 'permissive';
       } else {
@@ -2026,7 +2032,7 @@ export function createConsoleAdminRoutes(ctx) {
       file.security = next;
       atomicWriteJson(configFile, file);
       cfg.security = { ...(cfg.security ?? {}), ...next };
-      log(`控制台：安全与权限策略已更新（interceptNotify=${cfg.security.interceptNotify}, normalSessionPolicy=${cfg.security.normalSessionPolicy}）`);
+      log(`控制台：安全与权限策略已更新（interceptNotify=${cfg.security.interceptNotify}, interceptNotifyOwner=${cfg.security.interceptNotifyOwner}, normalSessionPolicy=${cfg.security.normalSessionPolicy}）`);
       sendJson({ ok: true, security: cfg.security });
       return true;
     }

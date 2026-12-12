@@ -3806,10 +3806,62 @@
     white-space: nowrap;
   }
   .v2-preset-cap { color: var(--muted); font-weight: 500; white-space: nowrap; }
+  #section-social-v2 .quota-preset-bar .eco-seg button.v2-preset-card[hidden] {
+    display: none !important;
+  }
   .v2-preset-action { color: var(--muted); font-weight: 600; white-space: nowrap; }
   .v2-preset-card.primary .v2-preset-action,
-  .v2-preset-card.is-active .v2-preset-action {
+  .v2-preset-card.is-active .v2-preset-action,
+  .v2-preset-card.is-active .v2-preset-status-badge {
     color: var(--text-strong);
+  }
+  .v2-preset-mini-actions {
+    display: inline-flex;
+    align-items: center;
+    gap: 4px;
+    margin-left: auto;
+  }
+  .v2-preset-mini-act {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    padding: 1px 5px;
+    border-radius: 6px;
+    border: 1px solid var(--border-subtle);
+    background: var(--surface-sunken);
+    color: var(--muted);
+    font-size: 10.5px;
+    font-weight: 600;
+    line-height: 1.35;
+    cursor: pointer;
+    user-select: none;
+    transition: border-color 140ms ease, color 140ms ease, background 140ms ease;
+  }
+  .v2-preset-mini-act:hover {
+    border-color: var(--accent);
+    color: var(--text-strong);
+    background: var(--surface-chip-strong);
+  }
+  .v2-preset-mini-act.is-del:hover,
+  .v2-preset-mini-act.is-confirming {
+    border-color: rgba(239, 68, 68, 0.65);
+    color: #ef4444;
+    background: rgba(239, 68, 68, 0.1);
+  }
+  .v2-preset-editor-bar {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    flex-wrap: wrap;
+    flex-basis: 100%;
+    width: 100%;
+    padding: 8px 10px;
+    border-radius: 10px;
+    border: 1px dashed var(--accent);
+    background: var(--surface-sunken);
+  }
+  .v2-preset-editor-bar[hidden] {
+    display: none !important;
   }
   .v2-preset-active-note {
     flex-basis: 100%;

@@ -102,6 +102,7 @@ export function createSendChainAndPromptQueue(deps) {
     saveRoleInjectStore,
     roleHintForMode,
     convertExampleSpacesToComma,
+    beforeAiTextSend = null,
     appendActivity,
     log,
   } = deps;
@@ -221,8 +222,6 @@ export function createSendChainAndPromptQueue(deps) {
   }
 
   function sendToQQ(key, msg, { ai = false, segments = null } = {}) {
-    let sendChain = sendChainFor(key);
-    const assertSendAllowed = captureSendGuard(key, { ai });
     const safeMsg = redactKnownTokensOnly(msg);
     const parsedTarget = typeof parsePlatformKey === 'function' ? parsePlatformKey(key) : null;
     const kind = parsedTarget ? parsedTarget.kind : key.split(':')[0];
@@ -233,6 +232,11 @@ export function createSendChainAndPromptQueue(deps) {
       log(`[quota_error_hidden] 拦截向群 ${key} 输出疑似上游故障文案: ${safeMsg.slice(0, 120)}`);
       return Promise.resolve(false);
     }
+    if (ai && typeof beforeAiTextSend === 'function') {
+      try { beforeAiTextSend(key); } catch {}
+    }
+    let sendChain = sendChainFor(key);
+    const assertSendAllowed = captureSendGuard(key, { ai });
     let thisCallFailed = false;
     const safeSegments = [];
     if (Array.isArray(segments) && segments.length > 0) {
@@ -832,7 +836,22 @@ export function createSendChainAndPromptQueue(deps) {
         }
         auditSections.snapshot = snapBlock;
       }
+      // Use only the displayed unread slice. A later arrival belongs to the next turn.
+      const shownSeqs = new Set(wakeSnapshot?.messages?.map(m => m.seq));
+      const shownRows = (wakeState.unread || []).filter(m => shownSeqs.has(m.seq) && !m.isSelf);
+      const question = shownRows.findLast(m => /上午|下午|早上|昨天|前天|记得|之前|说过|答应|当时|上次/.test(m.plain || m.text)) || shownRows.at(-1);
+      let episode = null;
+      if (cfg.socialV2?.memoryV2?.enabled !== false && cfg.socialV2?.memoryV2?.groupEpisodes !== false
+          && question && typeof sqliteMemory?.episodes?.recall === 'function') {
+        const hit = sqliteMemory.episodes.recall({
+          key, query: question.plain || question.text || '', speaker: String(question.userId || ''),
+          before: Math.min(...shownRows.map(m=>m.time || Date.now())), fresh: !!rotatedReason || opts.wakeReason === 'bootstrap',
+        });
+        if (hit && (hit.explicit || !dietEligible || hit.block !== dietCursor?.lastEpisode)) episode = hit;
+      }
+      dietMeta.episode = episode;
       promptText = buildWakePromptV2(key, opts.wakeReason, {
+        episodeLine: episode?.block || '',
         maxPromptChars: isAgyBackend && snapBlock ? promptCharBudget - snapBlock.length : Infinity,
         rotatedReason,
         auditSections,
@@ -973,6 +992,8 @@ export function createSendChainAndPromptQueue(deps) {
         && finalPromptWithSlang.endsWith(auditSections.snapshot));
       const deliveredUnreadMsgs = snapshotIntactInPrompt ? wakeSnapshot.messages : [];
       const deliveredRecentMsgs = snapshotIntactInPrompt ? wakeSnapshot.recent : [];
+      const injected = snapshotIntactInPrompt && dietMeta.episode && finalPromptWithSlang.includes(dietMeta.episode.block);
+      if (injected) sqliteMemory.episodes.track(dietMeta.episode);
       if (snapshotIntactInPrompt) noteModelMessagesV2(wakeState, [...deliveredUnreadMsgs, ...deliveredRecentMsgs]);
       if (isAgyBackend && cfg.socialV2?.fastPath?.promptDiet !== false) {
         let snapMaxSeq = snapshotIntactInPrompt ? (Number(wakeSnapshot?.readThroughSeq) || 0) : (Number(dietCursor?.lastDeliveredSeq) || 0);
@@ -990,6 +1011,7 @@ export function createSendChainAndPromptQueue(deps) {
             awaitingBind: false,
             turnsSinceFull: (Number(dietCursor.turnsSinceFull) || 0) + 1,
             lastDeliveredSeq: Math.max(Number(dietCursor.lastDeliveredSeq) || 0, snapMaxSeq),
+            lastEpisode: injected ? dietMeta.episode.block : dietCursor.lastEpisode,
             lastSqliteMemSig: dietMeta.sqliteSkipped ? dietCursor.lastSqliteMemSig : (dietMeta.sqliteMemSig || ''),
             lastSharedMemSig: dietMeta.sharedSkipped ? dietCursor.lastSharedMemSig : (dietMeta.sharedMemSig || ''),
             sqliteSkipStreak: dietMeta.sqliteSkipped ? ((Number(dietCursor.sqliteSkipStreak) || 0) + 1) : 0,
@@ -1009,6 +1031,7 @@ export function createSendChainAndPromptQueue(deps) {
             awaitingBind: !boundConvId,
             turnsSinceFull: 0,
             lastDeliveredSeq: snapMaxSeq,
+            lastEpisode: injected ? dietMeta.episode.block : '',
             lastSqliteMemSig: dietMeta.sqliteMemSig || '',
             lastSharedMemSig: dietMeta.sharedMemSig || '',
             sqliteSkipStreak: 0,

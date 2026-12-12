@@ -488,7 +488,7 @@ document.getElementById('biliRoamNowBtn')?.addEventListener('click', async funct
       msgEl.className = 'meta warn';
     } else {
       const covNote = Array.isArray(r.coverSentTargets) && r.coverSentTargets.length
-        ? `（含封面图：${r.coverSentTargets.join(', ')}）`
+        ? `（开口分享时自动附封面：${r.coverSentTargets.join(', ')}）`
         : '';
       const warnNote = r.warn ? ` · ⚠️ ${r.warn}` : '';
       msgEl.textContent = `✅ 已刷到《${r.title}》(${r.bvid})，已投递给 ${r.deliveredTo}${covNote}${warnNote}！可前往「实时围观」查看`;

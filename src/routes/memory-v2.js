@@ -597,6 +597,26 @@ export function createMemoryV2Routes(ctx) {
       return true;
     }
 
+    if (url.pathname === '/api/memory-v2/episodes') {
+      if (req.method === 'GET') {
+        const scope = url.searchParams.get('scope') || '';
+        const page = sqliteMemory.episodes.timeline(scope, url.searchParams.get('q') || '', url.searchParams.get('offset'));
+        if (page.ok) {
+          const key = scope.replace(/^qq:/, '');
+          const bills = [key,'qq:'+key].map(sessionKey => ctx.runtimeDb?.queryDailyBill?.({days:1,sessionKey})?.totals);
+          page.input = bills.reduce((sum,b)=>sum+(b?.inputTokens||0),0);
+          page.cached = bills.reduce((sum,b)=>sum+(b?.cacheReadTokens||0),0);
+          page.enabled = cfg.socialV2?.memoryV2?.enabled !== false && cfg.socialV2?.memoryV2?.groupEpisodes !== false;
+        }
+        sendJson(page);
+        return true;
+      }
+      if (req.method === 'POST') {
+        sendJson(sqliteMemory.episodes.manage(await readBody()));
+        return true;
+      }
+    }
+
     if (req.method === 'GET' && url.pathname === '/api/memory-v2/group-detail') {
       const scope = String(url.searchParams.get('scope') ?? 'global').trim();
       sendJson(sqliteMemory.getGroupDetail(scope));

@@ -1,3 +1,4 @@
+import { TURN_CLOCK, performanceOptions } from './turn-performance.js';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
@@ -111,6 +112,11 @@ export const DEFAULT_CONTEXT_GUARD = Object.freeze({
   }),
 });
 
+function recentCacheRatio(usage) {
+  const cached = Number(usage?.cacheReadTokens) || 0;
+  return cached / Math.max(1, cached + (Number(usage?.inputTokens) || 0));
+}
+
 export function normalizeContextGuardConfig(raw = {}) {
   const src = raw && typeof raw === 'object' && !Array.isArray(raw) ? raw : {};
   const clampInt = (val, def, min, max) => {
@@ -125,6 +131,8 @@ export function normalizeContextGuardConfig(raw = {}) {
   const compressMode = (rawMode === 'zero_token' || rawMode === 'auto') ? rawMode : defPriv.compressMode;
   return {
     enabled: src.enabled !== undefined ? Boolean(src.enabled) : DEFAULT_CONTEXT_GUARD.enabled,
+    ...(src.qqGroupsOnly === true ? { qqGroupsOnly: true } : {}),
+    ...(src.warmGroupGrace === true ? { warmGroupGrace: true } : {}),
     maxContextTokens: clampInt(src.maxContextTokens, DEFAULT_CONTEXT_GUARD.maxContextTokens, 15000, 500000),
     maxTurnsPerConv: clampInt(src.maxTurnsPerConv, DEFAULT_CONTEXT_GUARD.maxTurnsPerConv, 3, 500),
     idleResetMinutes: clampInt(src.idleResetMinutes, DEFAULT_CONTEXT_GUARD.idleResetMinutes, 0, 1440),
@@ -148,6 +156,9 @@ export function resolveEffectiveContextGuard(cg, sessionId) {
   const norm = normalizeContextGuardConfig(cg || {});
   const sid = String(sessionId || '').trim();
   const isPrivate = /^(?:(?:qq|wechat):)?private:/i.test(sid);
+  if (norm.qqGroupsOnly && !/^(?:qq:)?group:\d+$/.test(sid)) {
+    return { ...norm, enabled: false, compressMode: 'zero_token', isPrivateOverride: false };
+  }
   if (isPrivate && norm.privateOverride?.enabled) {
     return {
       ...norm,
@@ -1093,6 +1104,8 @@ const SLOT_HEAD_START_MS = new Map([
 export class AgyApiClient {
   constructor({
     backendMode = 'auto',
+    performance,
+    recordPerformance,
     binaryPath = '',
     dataDir = '',
     botAgyHome = '',
@@ -1121,6 +1134,8 @@ export class AgyApiClient {
     maxLiveHistory = 500,
     modelsCacheTtlMs = 5 * 60 * 1000,
   } = {}) {
+    this.perf = performanceOptions(performance);
+    this.recordPerformance = recordPerformance;
     this.backendMode = AGY_BACKEND_MODES.includes(String(backendMode || '').trim())
       ? String(backendMode).trim()
       : 'auto';
@@ -1449,6 +1464,7 @@ export class AgyApiClient {
     s._standbyBootstrapPending = false;
     s._standbyCascadeConfig = null;
     s.convTurns = 0;
+    s.lastCacheRatio = 0;
     s.lastPromptTokens = 0;
     s.rotationCount = (Number(s.rotationCount) || 0) + 1;
     s.lastRotationReason = String(reason || 'manual_compact');
@@ -1523,9 +1539,10 @@ export class AgyApiClient {
   }
 
   willRotateOnNextTurn(sessionId, nowMs = Date.now()) {
-    const cg = resolveEffectiveContextGuard(this.contextGuard, sessionId);
-    if (!cg || !cg.enabled) return { willRotate: false, reason: '' };
     const s = this._sessions.get(String(sessionId || ''));
+    const sessionKey = this._resolveSessionKey(sessionId) || s?.sessionKey || String(sessionId || '');
+    const cg = resolveEffectiveContextGuard(this.contextGuard, sessionKey);
+    if (!cg || !cg.enabled) return { willRotate: false, reason: '' };
     if (!s || s.running || !s.conversationId) return { willRotate: false, reason: '' };
 
     let promptTokens = Number(s.lastPromptTokens) || 0;
@@ -1544,7 +1561,11 @@ export class AgyApiClient {
         reason: `${scopeTag}达 ${(promptTokens / 1000).toFixed(1)}k ≥ 上限 ${(cg.maxContextTokens / 1000).toFixed(0)}k`,
       };
     }
-    if (cg.maxTurnsPerConv > 0 && turns >= cg.maxTurnsPerConv) {
+    // Recent cache hit ratio is a hint only. Never postpone a hard token cap or an idle reset.
+    const warmGroup = cg.warmGroupGrace && idleMin >= 0 && idleMin < 10
+      && s.lastCacheRatio >= 0.75 && turns < cg.maxTurnsPerConv + 10
+      && /^(?:qq:)?group:\d+$/.test(sessionKey);
+    if (!warmGroup && cg.maxTurnsPerConv > 0 && turns >= cg.maxTurnsPerConv) {
       return {
         willRotate: true,
         reason: `${cg.isPrivateOverride ? '私聊长会话' : '连续对话'}达 ${turns} 轮 ≥ 上限 ${cg.maxTurnsPerConv} 轮`,
@@ -2704,11 +2725,18 @@ export class AgyApiClient {
       const nextEffort = payload?.reasoningEffort !== undefined
         ? normalizeEffortValue(payload.reasoningEffort, 'none')
         : (session.effort ?? this.defaultEffort);
-      const prevBoundModel = session.conversationModel || session.model || '';
+      const prevModel = session.model || '';
+      const prevEffort = session.effort || '';
+      const prevBoundModel = session.conversationModel || prevModel;
 
       session.model = nextModel;
       session.effort = nextEffort;
       session.updatedAt = Date.now();
+      if (prevModel !== nextModel || prevEffort !== nextEffort) {
+        const warmEntry = this._warmPool.get(sessionId);
+        if (warmEntry && !warmEntry.busy) this._closeWarmProcess(sessionId);
+        if (this._standbyWarmPool.has(sessionId)) this._closeStandbyWarmProcess(sessionId);
+      }
       if (
         hasExplicitModel
         && session.conversationId
@@ -2900,6 +2928,13 @@ export class AgyApiClient {
   }
 
   async _runTurn(session, job, isRetryWithoutConversation = false) {
+    if (this.perf?.metrics && !job.silent && !job.clock) {
+      const wake = job.wakeTiming;
+      job.clock = {
+        receivedAt: wake?.receivedAt, enqueuedAt: job.enqueuedAt, retryWaitMs: wake?.retryWaitMs,
+        retryCount: wake?.retryCount || 0, content: wake?.content, chat: wake?.chat,
+      };
+    }
     // 1. 熔断器前置快速拦截（防止遇到 429 / 403 时多群并发重试撞击风控墙）
     const cb = this.getCircuitStatus();
     if (cb.open) {
@@ -2908,7 +2943,7 @@ export class AgyApiClient {
       const cbTurnId = `t-cb-${turnNum}`;
       session.lastTurnId = cbTurnId;
       const msg = `Antigravity 熔断保护冷却中（剩余 ${waitSec}s）：${cb.reason}`;
-      this._emitSessionEvent(session.sessionId, 'turn/start', { turn: turnNum, turnId: cbTurnId });
+      this._emitSessionEvent(session.sessionId, 'turn/start', { turn: turnNum, turnId: cbTurnId, [TURN_CLOCK]: job.clock });
       this._emitLive({
         type: 'turn_error',
         sessionId: session.sessionId,
@@ -2933,19 +2968,27 @@ export class AgyApiClient {
       let cancelWaitFn = null;
       const waitTurnStub = { aborted: false, finished: false, cancelSlotWait: ( () => { if (cancelWaitFn) cancelWaitFn(); } ) };
       session.activeTurn = waitTurnStub;
+      if (job.clock) job.clock.slotRequestedAt = Date.now();
       const granted = await this._acquireGlobalSlot((cancelFn) => { cancelWaitFn = cancelFn; }, { isBackground, priority: job.priority });
       if (!granted) {
         waitTurnStub.finished = true;
+        if (job.clock) this.recordPerformance?.(job.clock, 'cancelled');
         return;
       }
       try {
+        if (job.clock) Object.assign(job.clock, { slotAt: Date.now(), active: this._globalRunningSlots });
         if (waitTurnStub.aborted) {
+          if (job.clock) this.recordPerformance?.(job.clock, 'cancelled');
           waitTurnStub.finished = true;
           return;
         }
         return await this._runTurnWithSlot(session, job, false);
       } finally {
         this._releaseGlobalSlot({ isBackground });
+        if (job.clock) {
+          job.clock.releasedAt = Date.now();
+          job.clock.refreshStats?.();
+        }
       }
     }
     return this._runTurnWithSlot(session, job, true);
@@ -2958,8 +3001,17 @@ export class AgyApiClient {
         this.log(`[context-guard] 🧹 会话 ${this._resolveSessionKey(session.sessionId) || session.sessionId} 自动换新归档旧上下文 (${autoRot.reason})`);
       }
     }
+    if (job.clock) {
+      job.clock.selectAt ??= Date.now();
+      if (isRetryWithoutConversation) job.clock.retryCount++;
+    }
     const chosenBackend = await this._selectTurnBackend();
+    if (job.clock) {
+      job.clock.selectedAt ??= Date.now();
+      job.clock.backend = chosenBackend;
+    }
     if (session.activeTurn?.aborted) {
+      if (job.clock) this.recordPerformance?.(job.clock, 'cancelled');
       session.activeTurn.finished = true;
       return;
     }
@@ -3003,6 +3055,7 @@ export class AgyApiClient {
     const turnEffort = session.effort ?? this.defaultEffort;
     const startedAt = Date.now();
     const hadExistingConv = Boolean(session.conversationId);
+    if (job.clock) Object.assign(job.clock, { model: turnModel, fresh: !hadExistingConv });
     const promptPreview = summarizePromptForLivePreview(job.promptText, job.promptPreview);
     const usedConversationId = session.conversationId || null;
 
@@ -3052,6 +3105,7 @@ export class AgyApiClient {
       });
       this._emitSessionEvent(sessionId, 'turn/start', {
         turn: turnNumber, turnId,
+        ...(job.clock ? { [TURN_CLOCK]: job.clock } : {}),
         ...(job.wakeTiming ? { wakeTiming: { ...job.wakeTiming, enqueuedAt: job.enqueuedAt } } : {}),
       });
       this._emitLive({
@@ -3164,6 +3218,7 @@ export class AgyApiClient {
         const convId = msg.conversation_id || msg.init?.conversation_id || null;
         maybeUpdateConversationId(convId);
         const initModel = msg.init?.model || turnModel;
+        if (job.clock) job.clock.model = initModel;
         this._emitLive({
           type: 'init',
           sessionId,
@@ -3209,6 +3264,7 @@ export class AgyApiClient {
 
         if (!turnState.aborted && session.activeTurn === turnState && typeof su.text_delta === 'string' && su.text_delta.length > 0) {
           resetCliThinkingGuard();
+          if (job.clock && su.text_delta.trim()) job.clock.textAt ??= Date.now();
           const prev = stepTextByIndex.get(stepIndex) || '';
           const nextFull = prev + su.text_delta;
           stepTextByIndex.set(stepIndex, nextFull);
@@ -3228,6 +3284,7 @@ export class AgyApiClient {
         }
 
         if (stepType === 'tool') {
+          if (job.clock) job.clock.tools = true;
           const rawToolName = String(su.tool_name || su.tool_info?.name || '');
           const toolInfo = su.tool_info && typeof su.tool_info === 'object' ? su.tool_info : {};
           const hasMcpParams = rawToolName !== 'call_mcp_tool'
@@ -3436,6 +3493,7 @@ export class AgyApiClient {
 
           try {
             const payloadLine = JSON.stringify({ event: 'user', message: { content: promptForCli } }) + '\n';
+            if (job.clock) job.clock.sentAt ??= Date.now();
             entry.child.stdin.write(payloadLine, 'utf8');
           } catch (writeErr) {
             spawnError = writeErr;
@@ -3449,6 +3507,7 @@ export class AgyApiClient {
           const boundKey = this._resolveSessionKey(sessionId);
           const boundToken = this._resolveSessionToken(sessionId);
           const mcpProfile = this._resolveMcpProfile(sessionId);
+          if (job.clock) job.clock.sentAt ??= Date.now();
           child = this._spawn(this.binaryPath, cliArgs, {
             cwd: this.workspaceDir,
             stdio: ['pipe', 'pipe', 'pipe'],
@@ -3584,6 +3643,9 @@ export class AgyApiClient {
       return this._runTurnWithSlot(session, job, true);
     }
 
+    if (job.clock && !turnState.aborted && !timedOut && !spawnError && exitCode === 0) {
+      job.clock.completedAt = Date.now();
+    }
     turnState.finished = true;
 
     if (turnState.aborted) {
@@ -3634,6 +3696,7 @@ export class AgyApiClient {
       const finalCtx = lastCliPromptTokens
         || ((Number(normFinalUsage?.inputTokens) || 0) + (Number(normFinalUsage?.cacheReadTokens) || 0));
       if (finalCtx > 0) session.lastPromptTokens = finalCtx;
+      session.lastCacheRatio = recentCacheRatio(normFinalUsage);
       session.convTurns = (Number(session.convTurns) || 0) + 1;
       session.lastTurnEndedAt = Date.now();
       this._saveState();
@@ -3718,6 +3781,7 @@ export class AgyApiClient {
     }
     const startedAt = Date.now();
     const hadExistingConv = Boolean(session.conversationId);
+    if (job.clock) Object.assign(job.clock, { model: turnModel, fresh: !hadExistingConv });
     const promptPreview = summarizePromptForLivePreview(job.promptText, job.promptPreview);
     const promptForLs = fitPromptWithinBudget(job.promptText, MAX_CLIENT_LS_PROMPT_CHARS);
 
@@ -3744,6 +3808,7 @@ export class AgyApiClient {
     });
     this._emitSessionEvent(sessionId, 'turn/start', {
       turn: turnNumber, turnId,
+      ...(job.clock ? { [TURN_CLOCK]: job.clock } : {}),
       ...(job.wakeTiming ? { wakeTiming: { ...job.wakeTiming, enqueuedAt: job.enqueuedAt } } : {}),
     });
     this._emitLive({
@@ -3816,6 +3881,8 @@ export class AgyApiClient {
     try {
       const stateDir = this.stateFile ? path.dirname(this.stateFile) : '';
       const result = await executeClientLsTurn({
+        perf: this.perf,
+        timeline: job.clock,
         workspaceDir: this.workspaceDir,
         stateDir,
         conversationId: session.conversationId,
@@ -3870,6 +3937,7 @@ export class AgyApiClient {
           });
         },
         onToolCall: (stepIndex, rawToolName, toolInfo) => {
+          if (job.clock) job.clock.tools = true;
           const normalizedToolName = normalizeAgyToolName(rawToolName, toolInfo);
           const callId = `${turnId}-s${stepIndex}`;
           const rawArgs = extractToolArgs(rawToolName, toolInfo);
@@ -3985,6 +4053,7 @@ export class AgyApiClient {
         stepCtx = probeTranscriptLastPromptTokens(session.conversationId, this._homeDir);
       }
       if (stepCtx > 0) session.lastPromptTokens = stepCtx;
+      session.lastCacheRatio = recentCacheRatio(normFinalUsage);
       session.convTurns = (Number(session.convTurns) || 0) + 1;
       session.lastTurnEndedAt = Date.now();
       this._saveState();

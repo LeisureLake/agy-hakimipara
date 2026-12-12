@@ -567,6 +567,9 @@ export function startConsoleServerRuntime(deps) {
     douyinCdp,
     douyinWatch,
     normalizeDouyinConfig,
+    qzoneClient: deps.qzoneClient,
+    runAutonomousQzonePost: deps.runAutonomousQzonePost,
+    syncQzoneAutoScheduler: deps.syncQzoneAutoScheduler,
     scheduleBiliWatch,
     triggerBiliRoamShare,
     resolveBiliStickerFilePath,
@@ -1348,6 +1351,7 @@ export function startConsoleServerRuntime(deps) {
           || url.pathname.startsWith('/api/images/')
           || url.pathname.startsWith('/api/bili/agent/')
           || url.pathname.startsWith('/api/douyin/agent/')
+          || url.pathname.startsWith('/api/qzone/agent/')
           || url.pathname.startsWith('/api/ncm/agent/')
           || url.pathname.startsWith('/api/group-admin/agent/')
           || url.pathname === '/api/authorize/read';

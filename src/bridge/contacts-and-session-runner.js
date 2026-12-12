@@ -9,6 +9,7 @@ import { resolveNodeRuntimeExecutable } from '../runtime-paths.js';
 import { filterRealFriends } from '../contacts-filter.js';
 import { sanitizeDisplayName } from '../memory-sqlite.js';
 import { SENSITIVE_RE } from '../sensitive.js';
+import { evaluateReplyGuard, sanitizeInterceptPreview, notifyInterceptedReply } from '../v2-hybrid-speedup.js';
 import {
   SUPPORTED_PLATFORMS,
   parsePlatformKey,
@@ -63,6 +64,7 @@ export function createContactsAndSessionRunner({
   retireSession,
   saveState,
   hasKnownTokenFragment,
+  redactSensitiveText = null,
   shouldAuditKey,
   sendToQQ,
   handleIncoming,
@@ -70,6 +72,7 @@ export function createContactsAndSessionRunner({
   appendActivity,
   log,
 }) {
+  const auditInterceptCooldowns = new Map();
   function resolveSessionPlatform(key) {
     const k = String(key || '').trim();
     const parsed = parsePlatformKey(k);
@@ -694,13 +697,26 @@ export function createContactsAndSessionRunner({
 
   async function auditAndSend(key, textContent) {
     const cfg = getCfg();
+    const shouldAudit = shouldAuditKey(key);
     const hasKnownToken = hasKnownTokenFragment(textContent);
-    if (shouldAuditKey(key) && (SENSITIVE_RE.test(textContent) || hasKnownToken)) {
-      log(`⚠️ 回复被安全策略拦截 (${key})，疑似包含敏感信息${hasKnownToken ? '（含会话令牌）' : ''}`);
-      appendActivity(`${key} agent 回复被拦截（疑似敏感信息${hasKnownToken ? '/会话令牌' : ''}）`);
-      if (cfg.security?.interceptNotify !== false) {
-        await sendToQQ(key, '⚠️ 本条回复因疑似包含敏感信息（路径/凭据/会话令牌）被安全策略拦截，已记录并通知管理员。');
-      }
+    const guardRes = evaluateReplyGuard(textContent, { shouldAudit, hasKnownTokenFragment });
+    if (!guardRes.allowed || (shouldAudit && (SENSITIVE_RE.test(textContent) || hasKnownToken))) {
+      const blockReason = guardRes.reason || `疑似包含敏感信息${hasKnownToken ? '（含会话令牌）' : ''}`;
+      const safePrev = sanitizeInterceptPreview(textContent, { redactSensitiveText, hasKnownTokenFragment });
+      log(`⚠️ 回复被安全策略拦截 (${key})，${blockReason}`);
+      appendActivity(`${key} agent 回复被拦截（${blockReason}）${safePrev ? `｜摘要：${safePrev}` : ''}`);
+      await notifyInterceptedReply({
+        key,
+        rawText: textContent,
+        reason: blockReason,
+        cfg,
+        sendToQQ,
+        redactSensitiveText,
+        hasKnownTokenFragment,
+        cooldownMap: auditInterceptCooldowns,
+        sendSessionNotice: true,
+        log,
+      });
       return false;
     }
     await sendToQQ(key, textContent, { ai: true });

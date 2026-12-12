@@ -497,8 +497,9 @@ export function createOwnerProactiveScheduler({
       }
     }
 
-    if (needReschedule && proactiveTargetEnabled(key)) {
-      scheduleOwnerProactiveV2(key, { reschedule: true });
+    if (proactiveTargetEnabled(key) && (needReschedule || st.proactiveTimer)) {
+      // 每次主人开口互动后顺延重置主动搭话计时器，避免旧定时器在刚聊完几分钟后立即到点触发
+      scheduleOwnerProactiveV2(key, { reschedule: true, silent: !needReschedule });
     }
   }
 
@@ -528,7 +529,11 @@ export function createOwnerProactiveScheduler({
       if (op.unansweredProactiveCount >= sched.maxUnanswered) {
         clearOwnerProactiveTimerOnly(st);
         pushOwnerProactiveLog(st, `连续 ${op.unansweredProactiveCount} 条主动消息未获回复 -> 读空气自动暂停，等待主人主动开口`);
+        return;
       }
+    }
+    if (proactiveTargetEnabled(key) && st.proactiveTimer) {
+      scheduleOwnerProactiveV2(key, { reschedule: true, silent: true });
     }
   }
 
@@ -544,12 +549,8 @@ export function createOwnerProactiveScheduler({
       op.pendingProactiveTierLabel = '';
       if (!turnReplied) {
         op.consecutiveSilentCount = (op.consecutiveSilentCount || 0) + 1;
-        if (op.consecutiveSilentCount >= 2) {
-          pushOwnerProactiveLog(st, `${tierLabel} -> 模型思考后决定保持沉默（连续沉默 ${op.consecutiveSilentCount} 次，自动拉长下次检查间隔省流）`);
-          scheduleOwnerProactiveV2(key, { reschedule: true, silent: true });
-        } else {
-          pushOwnerProactiveLog(st, `${tierLabel} -> 模型思考后决定保持沉默（跳过打扰）`);
-        }
+        pushOwnerProactiveLog(st, `${tierLabel} -> 模型思考后决定保持沉默（连续沉默 ${op.consecutiveSilentCount} 次，自动退避拉长下次检查间隔）`);
+        scheduleOwnerProactiveV2(key, { reschedule: true, silent: true });
       }
     }
     if (op.pendingAlarmId) {
@@ -598,22 +599,24 @@ export function createOwnerProactiveScheduler({
       const sched = getOwnerProactiveSchedule();
       const now = Date.now();
       const info = computeOwnerProactiveEffectiveState(st, sched, now);
-      const { op, resolved, isTempActive, effectiveTierCfg, cooldownUntil } = info;
+      const { op, resolved, isTempActive, effectiveTierKey, effectiveTierCfg, lastChat, cooldownUntil } = info;
       const periodLabel = isTempActive
         ? `${resolved.slot.name}·临时活跃(${effectiveTierCfg.label})`
         : `${resolved.slot.name}·${effectiveTierCfg.label}`;
 
-      if (op.isSleeping) {
-        pushOwnerProactiveLog(st, `启动连上 QQ（${periodLabel}）-> 当前处于晚安休眠中，暂不打扰`);
+      if (op.isSleeping || effectiveTierKey === 'sleep') {
+        pushOwnerProactiveLog(st, `启动连上 QQ（${periodLabel}）-> 当前处于休眠时段/晚安休眠中，暂不打扰`);
         return;
       }
       if (op.unansweredProactiveCount >= sched.maxUnanswered) {
         pushOwnerProactiveLog(st, `启动连上 QQ（${periodLabel}）-> 读空气暂停中（连续 ${op.unansweredProactiveCount} 条未回），等待主人先开口`);
         return;
       }
-      if (cooldownUntil > now) {
-        const remainMin = Math.max(1, Math.ceil((cooldownUntil - now) / 60000));
-        pushOwnerProactiveLog(st, `启动连上 QQ（${periodLabel}）-> 距上次聊天未满冷却期（剩约 ${remainMin} 分钟），暂不打扰`);
+      const minBootQuietMs = Math.max(Number(sched.cooldownMs) || 0, Number(effectiveTierCfg?.minMs) || (75 * 60 * 1000));
+      const bootQuietUntil = Math.max(cooldownUntil, lastChat > 0 ? (lastChat + minBootQuietMs) : 0);
+      if (bootQuietUntil > now) {
+        const remainMin = Math.max(1, Math.ceil((bootQuietUntil - now) / 60000));
+        pushOwnerProactiveLog(st, `启动连上 QQ（${periodLabel}）-> 距上次互动未满当前档位静默期（剩约 ${remainMin} 分钟），按正常排期等待不立即打扰`);
         return;
       }
       if (isConversationBusyV2(targetKey, st)) {
@@ -730,12 +733,12 @@ export function createOwnerProactiveScheduler({
       return delay;
     }
 
-    const minMs = Math.max(60 * 1000, Number(info.effectiveTierCfg.minMs) || 20 * 60 * 1000);
+    const minMs = Math.max(60 * 1000, Number(info.effectiveTierCfg.minMs) || 75 * 60 * 1000);
     const maxMs = Math.max(minMs, Number(info.effectiveTierCfg.maxMs) || minMs);
     delay = Math.floor(minMs + Math.random() * (maxMs - minMs));
-    if ((op.consecutiveSilentCount || 0) >= 2) {
-      const mult = Math.min(4, op.consecutiveSilentCount);
-      delay = Math.min(3 * 3600 * 1000, Math.round(delay * mult));
+    if ((op.consecutiveSilentCount || 0) >= 1) {
+      const mult = Math.min(3.5, 1 + 0.5 * op.consecutiveSilentCount);
+      delay = Math.min(6 * 3600 * 1000, Math.round(delay * mult));
     }
     if (info.cooldownUntil > now + delay) {
       delay = (info.cooldownUntil - now) + 5000;

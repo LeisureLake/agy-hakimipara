@@ -1,3 +1,4 @@
+import { TURN_CLOCK } from '../src/turn-performance.js';
 import assert from 'node:assert/strict';
 import { createSilenceJudge } from '../src/silence-judge.js';
 import fs from 'node:fs';
@@ -520,7 +521,9 @@ test('Batch3-3: createMuxAndNoticeRuntime + createRuntimeMetrics 长单句无 ||
     const now = Date.now();
     const wakeTiming = { receivedAt: now - 1400, scheduledAt: now - 1380, wakeAt: now - 160, enqueuedAt: now - 100,
       retryWaitMs: 1000, retryCount: 1, chat: 'group', content: 'image' };
-    emitEv('slow', 'turn/start', { turn: 1, wakeTiming });
+    const clock = { ...wakeTiming, backend: 'client-ls', model: 'flash', fresh: false, active: 2,
+      sentAt: now - 55, confirmedAt: now - 52, textAt: now - 12 };
+    emitEv('slow', 'turn/start', { turn: 1, wakeTiming, [TURN_CLOCK]: clock });
     emitEv('slow', 'assistant/message', { turn: 1, message: { content: [{ type: 'text', text: '<cat-reply>慢群回复</cat-reply>' }] } });
     emitEv('slow', 'turn/end', { turn: 1, reason: { kind: 'completed' } });
     await waitForCond(() => waiting);
@@ -536,6 +539,12 @@ test('Batch3-3: createMuxAndNoticeRuntime + createRuntimeMetrics 长单句无 ||
     releaseSlow();
     await waitForCond(() => runtimeMetrics.getSnapshot().clientLsSpeedup.delivery.sampleCount > 0);
     const delivery = runtimeMetrics.getSnapshot().clientLsSpeedup.delivery;
+    const perf = runtimeMetrics.getSnapshot().clientLsSpeedup.performance;
+    assert.equal(perf.groups.content.image.stages.endToEndMs.p50, delivery.endToEndMs.p50);
+    assert.equal(perf.stages.submitAckMs.p50, 3);
+    assert.equal(perf.counts.retryCount, 1);
+    assert.equal(perf.counts.acknowledged, 1);
+    assert.ok(perf.stages.readyToAckMs.p50 >= 30);
     assert.equal(delivery.debounceMs.p50, 220);
     assert.equal(delivery.retryCount, 1);
     assert.equal(delivery.retryWaitMs.p50, 1000);

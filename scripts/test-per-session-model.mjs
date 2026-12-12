@@ -202,5 +202,5 @@ try {
 
   console.log('PASS: per-session model override tests passed!');
 } finally {
-  fs.rmSync(tmpDir, { recursive: true, force: true });
+  try { fs.rmSync(tmpDir, { recursive: true, force: true, maxRetries: 5, retryDelay: 40 }); } catch {}
 }

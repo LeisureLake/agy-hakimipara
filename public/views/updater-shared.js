@@ -461,16 +461,13 @@ document.getElementById('v2ApplyWakeSlidersBtn')?.addEventListener('click', asyn
       },
       ...(stickerProb !== null ? { sticker: { sendProbability: stickerProb } } : {}),
       ...(concVal !== null ? { maxConcurrentTurns: concVal } : {}),
+      activePreset: '',
       smartChime: collectSmartChimeFormPayload(),
       forceSyncSessions: true,
     });
     if (r && r.ok) {
-      try {
-        const cp = await api('/api/socialV2/custom-preset', 'POST', { action: 'save' });
-        if (cp?.ok && typeof renderV2CustomPresetCard === 'function') renderV2CustomPresetCard(cp.customPreset || null);
-      } catch {}
       if (typeof loadV2Config === 'function') await loadV2Config();
-      if (typeof syncV2PresetCards === 'function') syncV2PresetCards('custom');
+      if (typeof syncV2PresetCards === 'function') syncV2PresetCards('');
       if (typeof renderV2WakeMonitor === 'function') void renderV2WakeMonitor();
       const countText = r.forceSyncedCount ? `，已刷新 ${r.forceSyncedCount} 个存量会话` : '';
       const stkText = stickerProb !== null ? ` · 表情 ${Math.round(stickerProb * 100)}%` : '';
@@ -1640,6 +1637,8 @@ document.getElementById('cgSaveBtn')?.addEventListener('click', async function (
     const rawPrivCarry = String(document.getElementById('cgPrivCarryover')?.value ?? '').trim();
     const payload = {
       enabled: document.getElementById('cgEnabled').checked,
+      qqGroupsOnly: !!document.getElementById('cgQQGroupsOnly')?.checked,
+      warmGroupGrace: !!document.getElementById('cgWarmGroup')?.checked,
       maxContextTokens: Number(document.getElementById('cgMaxTokens').value) || 80000,
       maxTurnsPerConv: Number(document.getElementById('cgMaxTurns').value) || 25,
       idleResetMinutes: rawIdle === '' ? 55 : Number(rawIdle),

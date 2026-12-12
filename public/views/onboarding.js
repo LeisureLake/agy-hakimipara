@@ -988,73 +988,204 @@ function evaluateObQuotaRisk() {
 document.getElementById('obAllowGroups')?.addEventListener('input', evaluateObQuotaRisk);
 
 let v2PresetApplying = false;
+let v2PresetEditorState = { mode: 'create', id: '' };
+let v2PresetDeleteArmedId = '';
+let v2PresetDeleteArmedTimer = null;
 
-async function saveV2CustomPreset({ silent = false } = {}) {
+function openV2PresetEditor({ mode = 'create', id = '', initialName = '' } = {}) {
+  const bar = document.getElementById('v2PresetEditorBar');
+  const label = document.getElementById('v2PresetEditorLabel');
+  const input = document.getElementById('v2PresetNameInput');
+  const confirmBtn = document.getElementById('v2PresetEditorConfirmBtn');
+  if (!bar || !input) return;
+  v2PresetEditorState = { mode, id: String(id || '') };
+  const existingCount = Array.isArray(v2CustomPresetsCache) ? v2CustomPresetsCache.length : 0;
+  if (mode === 'rename') {
+    if (label) label.textContent = '重命名预设：';
+    if (confirmBtn) confirmBtn.textContent = '确认改名';
+    input.value = initialName || '';
+  } else {
+    if (label) label.textContent = '另存当前设置为预设：';
+    if (confirmBtn) confirmBtn.textContent = '保存预设';
+    input.value = initialName || `场景预设 ${existingCount + 1}`;
+  }
+  bar.hidden = false;
+  requestAnimationFrame(() => {
+    input.focus();
+    input.select();
+  });
+}
+
+function closeV2PresetEditor() {
+  const bar = document.getElementById('v2PresetEditorBar');
+  if (bar) bar.hidden = true;
+}
+
+async function saveV2CustomPreset({
+  silent = false,
+  id = '',
+  name = '',
+  createNew = false,
+  setActive = true,
+} = {}) {
   try {
     if (!silent && typeof v2Dirty !== 'undefined' && v2Dirty.size > 0 && typeof saveV2Config === 'function') {
-      await saveV2Config({ syncCustomPreset: false });
+      await saveV2Config({ preserveActivePreset: true });
     }
-    const r = await api('/api/socialV2/custom-preset', 'POST', { action: 'save' });
+    const payload = { action: 'save', setActive };
+    if (id) payload.id = id;
+    if (name) payload.name = name;
+    if (createNew) payload.createNew = true;
+    const r = await api('/api/socialV2/custom-preset', 'POST', payload);
     if (r && r.ok) {
-      if (typeof renderV2CustomPresetCard === 'function') renderV2CustomPresetCard(r.customPreset || null);
-      if (typeof syncV2PresetCards === 'function' && !silent) syncV2PresetCards('custom');
+      if (typeof renderV2CustomPresetsList === 'function') {
+        renderV2CustomPresetsList(r.customPresets, r.customPreset || null);
+      } else if (typeof renderV2CustomPresetCard === 'function') {
+        renderV2CustomPresetCard(r.customPreset || null, r.customPresets);
+      }
+      if (typeof syncV2PresetCards === 'function' && !silent && setActive) {
+        syncV2PresetCards(r.activePreset || (r.preset?.id ? `custom:${r.preset.id}` : 'custom'));
+      }
       if (!silent) {
+        const savedName = r.preset?.name || name || '自定义预设';
         const v2Msg = document.getElementById('v2EcoPresetMsg');
         if (v2Msg) {
-          v2Msg.textContent = '✅ 已保存当前发言模式、功能开关与黑话设置至「自定义配置」';
+          v2Msg.textContent = createNew
+            ? `✅ 已新建并启用场景预设「${savedName}」（日常微调设置不会覆盖它）`
+            : `✅ 已用当前页面设置更新预设「${savedName}」`;
           v2Msg.className = 'meta ok';
         }
-        showConsoleToast('✅ 已保存当前配置到「自定义配置」');
+        showConsoleToast(createNew ? `✅ 已保存新预设「${savedName}」` : `✅ 已更新预设「${savedName}」`);
       }
       return true;
     }
-    if (!silent) showConsoleToast('❌ 保存自定义配置失败：' + (r?.error || '未知错误'));
+    if (!silent) showConsoleToast('❌ 保存场景预设失败：' + (r?.error || '未知错误'));
   } catch (err) {
-    if (!silent) showConsoleToast('❌ 保存自定义配置失败：' + (err?.message ?? err));
+    if (!silent) showConsoleToast('❌ 保存场景预设失败：' + (err?.message ?? err));
   }
   return false;
+}
+
+async function applyV2CustomPresetById(customId = '') {
+  if (v2PresetApplying) return;
+  v2PresetApplying = true;
+  const presetBtns = Array.from(document.querySelectorAll('[data-v2-eco-preset], [data-v2-custom-id], #v2SaveCustomPresetBtn'));
+  presetBtns.forEach((b) => { b.disabled = true; });
+  try {
+    const payload = { action: 'apply', forceSyncSessions: true };
+    if (customId) payload.id = customId;
+    const r = await api('/api/socialV2/custom-preset', 'POST', payload);
+    if (r && r.ok) {
+      if (typeof loadV2Config === 'function') await loadV2Config();
+      if (typeof v2Dirty !== 'undefined' && typeof syncV2SaveBar === 'function') {
+        v2Dirty.clear();
+        syncV2SaveBar();
+      }
+      if (typeof renderV2WakeMonitor === 'function') void renderV2WakeMonitor();
+      if (typeof refreshSlang === 'function') try { await refreshSlang(); } catch {}
+      if (typeof refreshV2HubSlangCfg === 'function') try { await refreshV2HubSlangCfg(); } catch {}
+      await refresh();
+      const activeKey = r.activePreset || (customId ? `custom:${customId}` : 'custom');
+      if (typeof syncV2PresetCards === 'function') syncV2PresetCards(activeKey);
+      if (typeof updateV2PromptOverheadCard === 'function') updateV2PromptOverheadCard();
+      const appliedName = r.preset?.name || '自定义预设';
+      const syncHint = r.forceSyncedCount ? `（已刷新 ${r.forceSyncedCount} 个存量会话）` : '';
+      const v2Msg = document.getElementById('v2EcoPresetMsg');
+      if (v2Msg) {
+        v2Msg.textContent = `✅ 已切换至预设「${appliedName}」${syncHint}`;
+        v2Msg.className = 'meta ok';
+      }
+      showConsoleToast(`✅ 已切换至「${appliedName}」${syncHint}`);
+    } else {
+      showConsoleToast('❌ 切换预设失败：' + (r?.error || '未知错误'));
+    }
+  } catch (err) {
+    showConsoleToast('❌ 切换预设失败：' + (err?.message ?? err));
+  } finally {
+    presetBtns.forEach((b) => { b.disabled = false; });
+    v2PresetApplying = false;
+  }
+}
+
+async function renameV2CustomPresetById(customId, nextName) {
+  const trimmed = String(nextName || '').trim();
+  if (!customId || !trimmed) {
+    showConsoleToast('请输入预设名称');
+    return false;
+  }
+  try {
+    const r = await api('/api/socialV2/custom-preset', 'POST', { action: 'rename', id: customId, name: trimmed });
+    if (r && r.ok) {
+      if (typeof renderV2CustomPresetsList === 'function') {
+        renderV2CustomPresetsList(r.customPresets, r.customPreset || null);
+      }
+      if (typeof syncV2PresetCards === 'function') {
+        syncV2PresetCards(r.activePreset || '');
+      }
+      showConsoleToast(`✅ 已重命名为「${r.preset?.name || trimmed}」`);
+      return true;
+    }
+    showConsoleToast('❌ 重命名失败：' + (r?.error || '未知错误'));
+  } catch (err) {
+    showConsoleToast('❌ 重命名失败：' + (err?.message ?? err));
+  }
+  return false;
+}
+
+async function deleteV2CustomPresetById(customId) {
+  if (!customId) return false;
+  try {
+    const r = await api('/api/socialV2/custom-preset', 'POST', { action: 'delete', id: customId });
+    if (r && r.ok) {
+      if (typeof renderV2CustomPresetsList === 'function') {
+        renderV2CustomPresetsList(r.customPresets, r.customPreset || null);
+      }
+      if (typeof syncV2PresetCards === 'function') {
+        syncV2PresetCards(r.activePreset || '');
+      }
+      const v2Msg = document.getElementById('v2EcoPresetMsg');
+      if (v2Msg) {
+        v2Msg.textContent = '🗑️ 已删除该自定义场景预设';
+        v2Msg.className = 'meta';
+      }
+      showConsoleToast('🗑️ 已删除自定义预设');
+      return true;
+    }
+    showConsoleToast('❌ 删除预设失败：' + (r?.error || '未知错误'));
+  } catch (err) {
+    showConsoleToast('❌ 删除预设失败：' + (err?.message ?? err));
+  }
+  return false;
+}
+
+async function submitV2PresetEditor() {
+  const input = document.getElementById('v2PresetNameInput');
+  const name = String(input?.value || '').trim();
+  if (!name) {
+    showConsoleToast('请先输入场景预设名称');
+    input?.focus();
+    return;
+  }
+  let ok = false;
+  if (v2PresetEditorState.mode === 'rename' && v2PresetEditorState.id) {
+    ok = await renameV2CustomPresetById(v2PresetEditorState.id, name);
+  } else {
+    ok = await saveV2CustomPreset({ silent: false, name, createNew: true, setActive: true });
+  }
+  if (ok) closeV2PresetEditor();
 }
 
 async function applyV2WakeEcoPreset(presetId) {
   if (v2PresetApplying) return;
   if (presetId === 'custom') {
-    if (typeof v2CustomPresetCache === 'undefined' || !v2CustomPresetCache) {
-      await saveV2CustomPreset({ silent: false });
+    const hasAny = (typeof v2CustomPresetsCache !== 'undefined' && Array.isArray(v2CustomPresetsCache) && v2CustomPresetsCache.length > 0)
+      || (typeof v2CustomPresetCache !== 'undefined' && Boolean(v2CustomPresetCache));
+    if (!hasAny) {
+      openV2PresetEditor({ mode: 'create' });
       return;
     }
-    v2PresetApplying = true;
-    const presetBtns = Array.from(document.querySelectorAll('[data-v2-eco-preset], #v2SaveCustomPresetBtn'));
-    presetBtns.forEach((b) => { b.disabled = true; });
-    try {
-      const r = await api('/api/socialV2/custom-preset', 'POST', { action: 'apply', forceSyncSessions: true });
-      if (r && r.ok) {
-        if (typeof loadV2Config === 'function') await loadV2Config();
-        if (typeof v2Dirty !== 'undefined' && typeof syncV2SaveBar === 'function') {
-          v2Dirty.clear();
-          syncV2SaveBar();
-        }
-        if (typeof renderV2WakeMonitor === 'function') void renderV2WakeMonitor();
-        if (typeof refreshSlang === 'function') try { await refreshSlang(); } catch {}
-        if (typeof refreshV2HubSlangCfg === 'function') try { await refreshV2HubSlangCfg(); } catch {}
-        await refresh();
-        if (typeof syncV2PresetCards === 'function') syncV2PresetCards('custom');
-        if (typeof updateV2PromptOverheadCard === 'function') updateV2PromptOverheadCard();
-        const syncHint = r.forceSyncedCount ? `（已刷新 ${r.forceSyncedCount} 个存量会话）` : '';
-        const v2Msg = document.getElementById('v2EcoPresetMsg');
-        if (v2Msg) {
-          v2Msg.textContent = `✅ 已切换回 🛠️ 自定义配置${syncHint}`;
-          v2Msg.className = 'meta ok';
-        }
-        showConsoleToast(`✅ 已恢复自定义配置${syncHint}`);
-      } else {
-        showConsoleToast('❌ 恢复自定义配置失败：' + (r?.error || '未知错误'));
-      }
-    } catch (err) {
-      showConsoleToast('❌ 恢复自定义配置失败：' + (err?.message ?? err));
-    } finally {
-      presetBtns.forEach((b) => { b.disabled = false; });
-      v2PresetApplying = false;
-    }
+    const firstId = (Array.isArray(v2CustomPresetsCache) && v2CustomPresetsCache[0]?.id) || '';
+    await applyV2CustomPresetById(firstId);
     return;
   }
   const presets = {
@@ -1173,22 +1304,26 @@ async function applyV2WakeEcoPreset(presetId) {
   const chosen = presets[presetId];
   if (!chosen) return;
   v2PresetApplying = true;
-  const presetBtns = Array.from(document.querySelectorAll('[data-v2-eco-preset], #v2SaveCustomPresetBtn'));
+  const presetBtns = Array.from(document.querySelectorAll('[data-v2-eco-preset], [data-v2-custom-id], #v2SaveCustomPresetBtn'));
   presetBtns.forEach((b) => { b.disabled = true; });
   try {
     let autoBackedUp = false;
-    let hasExistingCustom = typeof v2CustomPresetCache !== 'undefined' && Boolean(v2CustomPresetCache);
+    let hasExistingCustom = (typeof v2CustomPresetsCache !== 'undefined' && Array.isArray(v2CustomPresetsCache) && v2CustomPresetsCache.length > 0)
+      || (typeof v2CustomPresetCache !== 'undefined' && Boolean(v2CustomPresetCache));
     if (!hasExistingCustom && (typeof v2ConfigLoadedOnce === 'undefined' || !v2ConfigLoadedOnce)) {
       try {
         const probe = await api('/api/socialV2/config');
-        if (probe?.config?.customPreset) {
+        const probeList = probe?.config?.customPresets;
+        if ((Array.isArray(probeList) && probeList.length > 0) || probe?.config?.customPreset) {
           hasExistingCustom = true;
-          if (typeof renderV2CustomPresetCard === 'function') renderV2CustomPresetCard(probe.config.customPreset);
+          if (typeof renderV2CustomPresetsList === 'function') {
+            renderV2CustomPresetsList(probeList, probe?.config?.customPreset || null);
+          }
         }
       } catch {}
     }
     if (!hasExistingCustom) {
-      autoBackedUp = await saveV2CustomPreset({ silent: true });
+      autoBackedUp = await saveV2CustomPreset({ silent: true, name: '初始备份', createNew: true, setActive: false });
     }
     if (lastKnownStatus && lastKnownStatus.mode !== 'reserved2' && (presetId === 'eco' || presetId === 'full')) {
       await api('/api/mode', 'POST', { mode: 'reserved2' });
@@ -1278,9 +1413,58 @@ async function applyV2WakeEcoPreset(presetId) {
 }
 
 document.getElementById('obApplyEcoPresetBtn')?.addEventListener('click', () => applyV2WakeEcoPreset('eco'));
-document.getElementById('v2SaveCustomPresetBtn')?.addEventListener('click', () => saveV2CustomPreset({ silent: false }));
+document.getElementById('v2SaveCustomPresetBtn')?.addEventListener('click', () => openV2PresetEditor({ mode: 'create' }));
+document.getElementById('v2PresetEditorConfirmBtn')?.addEventListener('click', () => { void submitV2PresetEditor(); });
+document.getElementById('v2PresetEditorCancelBtn')?.addEventListener('click', () => closeV2PresetEditor());
+document.getElementById('v2PresetNameInput')?.addEventListener('keydown', (ev) => {
+  if (ev.key === 'Enter') {
+    ev.preventDefault();
+    void submitV2PresetEditor();
+  } else if (ev.key === 'Escape') {
+    ev.preventDefault();
+    closeV2PresetEditor();
+  }
+});
 document.querySelectorAll('[data-v2-eco-preset]').forEach((btn) => {
   btn.addEventListener('click', () => applyV2WakeEcoPreset(btn.dataset.v2EcoPreset));
+});
+document.getElementById('v2CustomPresetsList')?.addEventListener('click', (ev) => {
+  const actEl = ev.target.closest('[data-v2-custom-act]');
+  if (actEl) {
+    ev.preventDefault();
+    ev.stopPropagation();
+    const act = actEl.dataset.v2CustomAct;
+    const id = actEl.dataset.id || '';
+    const found = (Array.isArray(v2CustomPresetsCache) ? v2CustomPresetsCache : []).find((p) => p.id === id);
+    if (act === 'overwrite') {
+      void saveV2CustomPreset({ silent: false, id, name: found?.name || '', createNew: false, setActive: true });
+    } else if (act === 'rename') {
+      openV2PresetEditor({ mode: 'rename', id, initialName: found?.name || '' });
+    } else if (act === 'delete') {
+      if (v2PresetDeleteArmedId !== id) {
+        v2PresetDeleteArmedId = id;
+        actEl.textContent = '确认?';
+        actEl.classList.add('is-confirming');
+        if (v2PresetDeleteArmedTimer) clearTimeout(v2PresetDeleteArmedTimer);
+        v2PresetDeleteArmedTimer = setTimeout(() => {
+          if (v2PresetDeleteArmedId === id) v2PresetDeleteArmedId = '';
+          if (actEl.isConnected) {
+            actEl.textContent = '×';
+            actEl.classList.remove('is-confirming');
+          }
+        }, 3000);
+        return;
+      }
+      if (v2PresetDeleteArmedTimer) clearTimeout(v2PresetDeleteArmedTimer);
+      v2PresetDeleteArmedId = '';
+      void deleteV2CustomPresetById(id);
+    }
+    return;
+  }
+  const cardBtn = ev.target.closest('[data-v2-custom-id]');
+  if (cardBtn && cardBtn.dataset.v2CustomId) {
+    void applyV2CustomPresetById(cardBtn.dataset.v2CustomId);
+  }
 });
 
 async function renderV2WakeMonitor() {

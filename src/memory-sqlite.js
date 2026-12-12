@@ -9,6 +9,7 @@
  * - 夜间 Sleep 整理 (`runSleepConsolidation`)：凌晨离线合并重复事实、清除陈旧低权重噪音并从 L0 提取高频标签充实画像。
  */
 import fs from 'node:fs';
+import { createGroupEpisodes } from './group-episodes.js';
 import path from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
 import {
@@ -4250,6 +4251,7 @@ export function createSqliteMemoryEngine({
         updatedProfiles: 0, wikiPagesUpdated: 0, trimmedEvents: 0,
       };
     }
+    episodes.consolidate(nowMs);
     let mergedFacts = 0;
     let prunedFacts = 0;
     let decayedFacts = 0;
@@ -4408,7 +4410,7 @@ export function createSqliteMemoryEngine({
     embedFn = null,
     embedModel = '',
     maxScopes = 4,
-    batchSize = 60,
+    batchSize = 45,
     maxBatchesPerScope = 2,
     offThreadSanitizeFn = null,
   } = {}) {
@@ -4484,7 +4486,8 @@ export function createSqliteMemoryEngine({
 
           if (!rawEvents.length) break;
           const nonSelfInSlice = rawEvents.filter((e) => !e.isSelf).length;
-          if (nonSelfInSlice < (bIdx === 0 ? 4 : 3)) break;
+          // A long run of self messages must not permanently block later human messages.
+          if (nonSelfInSlice < (bIdx === 0 ? 4 : 3) && rawEvents.length < sliceLimit) break;
 
           const maxEventId = Number(rawEvents[rawEvents.length - 1].id) || 0;
           const maxEventTs = Number(rawEvents[rawEvents.length - 1].createdAt) || nowMs;
@@ -6090,8 +6093,11 @@ export function createSqliteMemoryEngine({
     try { db.close(); } catch {}
   }
 
+  const episodes = createGroupEpisodes(db, log);
   return {
     dbPath,
+    episodes,
+    lastSleepTime: () => db.prepare('SELECT ran_at FROM sleep_runs ORDER BY id DESC LIMIT 1').get()?.ran_at || 0,
     getSchemaVersion,
     createHotBackup,
     recordEvent,

@@ -792,18 +792,31 @@ function matchesOvCustomPreset(c, customPreset) {
 function detectOverviewPresetLabel(c) {
   if (c && typeof c === 'object') {
     const saved = String(c.activePreset || '').trim();
+    if (saved.startsWith('custom:')) {
+      const targetId = saved.slice(7);
+      const list = Array.isArray(c.customPresets) ? c.customPresets : [];
+      const found = list.find((p) => p && p.id === targetId);
+      if (found) {
+        __ovSelectedPresetId = '';
+        return found.name || '自定义预设';
+      }
+    }
     const explicitValid = ['eco', 'balanced', 'lively', 'full'].includes(saved)
       || (saved === 'custom' && Boolean(c.customPreset));
     if (explicitValid && OV_PRESET_LABELS[saved]) {
       __ovSelectedPresetId = saved;
       return OV_PRESET_LABELS[saved];
     }
+    if (Array.isArray(c.customPresets) && c.customPresets.length > 0) {
+      const hitNamed = c.customPresets.find((p) => matchesOvCustomPreset(c, p));
+      if (hitNamed) return hitNamed.name || '自定义预设';
+    }
   }
   if (__ovSelectedPresetId && OV_PRESET_LABELS[__ovSelectedPresetId]) {
     return OV_PRESET_LABELS[__ovSelectedPresetId];
   }
   if (!c || typeof c !== 'object') return '默认配置';
-  if (matchesOvCustomPreset(c, c.customPreset)) return '自定义配置';
+  if (matchesOvCustomPreset(c, c.customPreset)) return c.customPreset?.name || '自定义配置';
   const w = c.wake || {};
   const pa = c.proactive || {};
   const curProb = Number(w.recommendedProbability ?? 0.05);

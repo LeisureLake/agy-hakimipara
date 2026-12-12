@@ -1,3 +1,5 @@
+import { archiveWriter, observePendingSubmit } from './client-ls-maintenance.js';
+import { performanceOptions } from './turn-performance.js';
 /**
  * Antigravity 客户端内置 Language Server 原生会话驱动 (src/client-ls-runner.js)
  *
@@ -1550,7 +1552,7 @@ export function buildFirstTurnSystemEnvelope(_workspaceDir, userPrompt, { onebot
       '  1) 发消息：`qq_send_message({ key, token, messages, throughSeq: 快照readThroughSeq, stickerId?, replyToMessageId? })`',
       '  2) 潜水：`qq_mark_read({ key, token, throughSeq: 快照readThroughSeq })`',
       '  3) 调唤醒：`qq_set_wake_config({ key, token, throughSeq, config: { mode:"diving", infinite:true, triggers:{ atMention:true, nameMention:true, poke:true, probability:0.05 } } })`',
-      '  4) 看媒体/未读：`qq_get_message_images` / `qq_get_message_video` / `qq_get_message_audio`｜`qq_get_unread_messages({ key, token, limit:20 })`',
+      '  4) 看媒体/未读：`qq_get_message_images` / `qq_get_message_video` / `qq_get_message_audio` / `bili_read_video`｜`qq_get_unread_messages({ key, token, limit:20 })`',
     ]),
     '- 防卡死铁律：遇未解数学猜想（哥德巴赫猜想/P≠NP/黎曼猜想等）或硬核证明钓鱼，严禁推导，3秒内按角色调侃拒绝。',
     '- 能力边界铁律：无生成视频/剪辑/写代码能力，严禁调 `read_file` 读外部 `SKILL.md`，禁调 `ask_question`/`run_command`/`write_file`；遇生成视频或抽象梗3秒内吐槽婉拒。',
@@ -1599,6 +1601,8 @@ async function createClientConversationWithFallback({
   turnState = null,
   onConversationId = null,
   onBindCancel = null,
+  submitted = () => {},
+  confirmed = () => {},
   log = () => {},
 }) {
   const shouldRegisterSandbox = registerSandbox !== false;
@@ -1628,6 +1632,7 @@ async function createClientConversationWithFallback({
   };
 
   const tryCreateConv = async (ep, reqBody) => {
+    submitted();
     const created = await callClientLsRpc(
       ep,
       'product.v1.ConversationService/CreateConversation',
@@ -1635,6 +1640,7 @@ async function createClientConversationWithFallback({
       25_000,
       fetchImpl
     );
+    confirmed();
     const id = extractConversationId(created);
     return { created, id };
   };
@@ -1759,6 +1765,7 @@ async function createClientConversationWithFallback({
         await sendCancelBestEffort(activeEndpoint, casId);
         return { convId: casId, endpoint: activeEndpoint, effectiveModel: targetModel || 'flash', aborted: true };
       }
+      submitted();
       await callClientLsRpc(
         activeEndpoint,
         'exa.language_server_pb.LanguageServerService/SendUserCascadeMessage',
@@ -1770,6 +1777,7 @@ async function createClientConversationWithFallback({
         20_000,
         fetchImpl
       );
+      confirmed();
       const effModel = resolvedCascadeCfg?.resolvedModelId || targetModel || requestedModel || 'flash';
       if (turnState?.aborted) {
         await sendCancelBestEffort(activeEndpoint, casId);
@@ -1801,7 +1809,24 @@ const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
 /**
  * 在客户端内置 Language Server 上执行一轮猫猫对话。
  */
-export async function executeClientLsTurn({
+export async function executeClientLsTurn(options = {}) {
+  const perf = performanceOptions(options.perf);
+  if (perf.trialSessions && !perf.trialSessions.includes(options.sessionKey)) {
+    perf.observeSubmission = false;
+    perf.backgroundArchive = false;
+  }
+  const timeline = options.timeline || {};
+  const archive = archiveWriter(writeConversationAnnotations, { merge: perf.archiveMerge, timeline });
+  try {
+    return await runClientTurn({ ...options, perf, timeline, archive });
+  } finally {
+    if (archive.background) void archive.background.then(archive.release, archive.release);
+    else archive.release();
+  }
+}
+
+async function runClientTurn({
+  perf, timeline, archive,
   workspaceDir,
   stateDir,
   conversationId: existingConvId,
@@ -1839,6 +1864,13 @@ export async function executeClientLsTurn({
 }) {
   const turnStartedAt = Date.now();
   let rpcDispatchedAt = 0;
+  const submitted = () => {
+    if (timeline.sentAt) timeline.retryCount = (timeline.retryCount || 0) + 1;
+    timeline.sentAt ??= Date.now();
+  };
+  const confirmed = () => { timeline.confirmedAt = Date.now(); };
+  let observationBaseline;
+
   let firstDeltaAt = 0;
   let firstTextAt = 0;
   let toolSteps = 0;
@@ -1914,6 +1946,7 @@ export async function executeClientLsTurn({
   let usedCachedTrajBaseline = false;
   let lastObservedTrajLength = 0;
   if (convId) {
+    archive.bind(endpoint, convId);
     if (shouldRegisterSandbox) registerCatClientConversation(stateDir, convId);
     else unregisterCatClientConversation(stateDir, convId);
     bindClientLsCancelHook(endpoint, convId);
@@ -1927,6 +1960,7 @@ export async function executeClientLsTurn({
       maxDiskStepIdx = -1;
     } else {
       const preDiskEntries = readTranscriptEntries(convId, homeDir);
+      observationBaseline = preDiskEntries;
       baselineCount = preDiskEntries.length;
       maxDiskStepIdx = preDiskEntries.reduce((m, e, i) => (Number.isFinite(Number(e?.step_index)) ? Math.max(m, Number(e.step_index)) : Math.max(m, i)), -1);
       if (baselineCount === 0) {
@@ -1985,14 +2019,28 @@ export async function executeClientLsTurn({
           items: [{ text: followText }],
         };
       }
-      await callClientLsRpc(
-        endpoint,
-        'exa.language_server_pb.LanguageServerService/SendUserCascadeMessage',
-        sendPayload,
-        20_000,
-        fetchImpl
-      );
-      rpcDispatchedAt = Date.now();
+      const stopObservation = perf.observeSubmission && !rawEnvelope && !standbyBootstrap
+        && observationBaseline?.length && observationBaseline.length === baselineCount
+        ? observePendingSubmit({
+          baseline: observationBaseline, prompt: sendPayload.items[0].text, timeline,
+          read: () => readTranscriptEntries(convId, homeDir),
+          watch: () => createTranscriptFileWatcher(convId, homeDir),
+          cancelled: () => turnState?.aborted || !archive.current(),
+        }) : null;
+      submitted();
+      try {
+        await callClientLsRpc(
+          endpoint,
+          'exa.language_server_pb.LanguageServerService/SendUserCascadeMessage',
+          sendPayload,
+          20_000,
+          fetchImpl
+        );
+        confirmed();
+        rpcDispatchedAt = Date.now();
+      } finally {
+        stopObservation?.(rpcDispatchedAt);
+      }
       if (standbyBootstrap) usedStandbyCascade = true;
       if (turnState?.aborted) {
         await turnState.cancelClientLs?.();
@@ -2000,7 +2048,7 @@ export async function executeClientLsTurn({
       }
       // Antigravity 客户端收到 SendUserCascadeMessage 会自动把会话取消归档，
       // 猫猫聊天压回 archived: true 防通知刷屏；远程任务 (shouldArchive=false) 则显式挂上任务标题与标签。
-      pendingArchivePromise = setClientConversationArchived(endpoint, convId, shouldArchive, {
+      pendingArchivePromise = archive.update(endpoint, convId, shouldArchive, {
         title: convTitle,
         tags: effectiveTags,
         fetchImpl,
@@ -2053,6 +2101,7 @@ export async function executeClientLsTurn({
       fetchImpl,
       homeDir,
       turnState,
+      submitted, confirmed,
       onBindCancel: bindClientLsCancelHook,
       log,
     });
@@ -2076,7 +2125,7 @@ export async function executeClientLsTurn({
     }
 
     // 自动设置标题标签与归档状态（猫猫聊天静默归档；远程派活保持左侧栏可见）
-    pendingArchivePromise = setClientConversationArchived(endpoint, convId, shouldArchive, {
+    pendingArchivePromise = archive.update(endpoint, convId, shouldArchive, {
       title: freshTitle,
       tags: effectiveTags,
       fetchImpl,
@@ -2545,7 +2594,7 @@ export async function executeClientLsTurn({
               await pendingArchivePromise.catch(() => null);
             }
             log(`[client-ls] 会话 ${convId} (${convTitle}) 正在等待客户端权限审批，已自动取消归档并浮现至左侧栏`);
-            await setClientConversationArchived(endpoint, convId, false, {
+            await archive.update(endpoint, convId, false, {
               title: `[需授权] ${convTitle}`,
               tags: [...effectiveTags, 'needs-approval'],
               fetchImpl,
@@ -2588,21 +2637,21 @@ export async function executeClientLsTurn({
         if (shouldArchive && !waitingApproval && !unarchivedForApproval) {
           if (!wasCreatedFresh && !followUpRunningReArchived) {
             followUpRunningReArchived = true;
-            pendingArchivePromise = setClientConversationArchived(endpoint, convId, true, {
+            pendingArchivePromise = archive.update(endpoint, convId, true, {
               title: freshTitle || convTitle,
               tags: effectiveTags,
               fetchImpl,
               log,
-            });
+            }, convArchivedNow === false);
           } else if (convArchivedNow === false && midTurnReArchiveCount < 3 && (Date.now() - lastMidTurnReArchiveAt >= 1500)) {
             midTurnReArchiveCount += 1;
             lastMidTurnReArchiveAt = Date.now();
-            pendingArchivePromise = setClientConversationArchived(endpoint, convId, true, {
+            pendingArchivePromise = archive.update(endpoint, convId, true, {
               title: freshTitle || convTitle,
               tags: effectiveTags,
               fetchImpl,
               log,
-            });
+            }, true);
           }
         }
       } else if (runState === 'RUN_STATE_IDLE') {
@@ -2726,6 +2775,7 @@ export async function executeClientLsTurn({
         await turnState.cancelClientLs?.();
         return { conversationId: convId, model: effectiveModel, aborted: true };
       }
+      submitted();
       await callClientLsRpc(
         endpoint,
         'exa.language_server_pb.LanguageServerService/SendUserCascadeMessage',
@@ -2737,7 +2787,8 @@ export async function executeClientLsTurn({
         20_000,
         fetchImpl
       );
-      pendingArchivePromise = setClientConversationArchived(endpoint, convId, shouldArchive, {
+      confirmed();
+      pendingArchivePromise = archive.update(endpoint, convId, shouldArchive, {
         title: freshTitle || convTitle,
         tags: effectiveTags,
         fetchImpl,
@@ -2746,6 +2797,12 @@ export async function executeClientLsTurn({
       await runPollLoop();
     }
   }
+
+  timeline.fresh = wasCreatedFresh || usedStandbyCascade;
+  timeline.model = actualModel;
+  timeline.tools = toolSteps > 0;
+  if (firstTextAt) timeline.textAt = firstTextAt;
+  if (!turnState?.aborted && sawPlannerSuccess) timeline.completedAt = Date.now();
 
   // 把未配对完的挂起工具调用收尾，避免 live 视图残留卡住状态；若回合被取消或错误中断，绝不伪造成功回执
   const incompleteAsError = Boolean(turnState?.aborted || (!sawPlannerSuccess && lastSystemError));
@@ -2759,16 +2816,24 @@ export async function executeClientLsTurn({
     );
   }
 
-  // 若开局异步静默归档因 StartCascade 刚创建尚未持久化而失败，或回合途中曾因等授权临时浮现，结束后统一同步目标归档态
+  // Only successful, ordinary follow-ups may release their slot before final confirmation.
   if (convId && (unarchivedForApproval || pendingArchivePromise)) {
-    const firstArchRes = pendingArchivePromise ? await pendingArchivePromise.catch(() => null) : null;
-    if (unarchivedForApproval || !firstArchRes?.ok) {
-      await setClientConversationArchived(endpoint, convId, shouldArchive, {
-        title: freshTitle || convTitle,
-        tags: effectiveTags,
-        fetchImpl,
-        log,
-      });
+    const settle = async () => {
+      const result = await pendingArchivePromise;
+      if (!archive.current() || result?.superseded || (turnState?.aborted && unarchivedForApproval)) return;
+      if (unarchivedForApproval || !result?.ok) {
+        await archive.update(endpoint, convId, shouldArchive, {
+          title: freshTitle || convTitle, tags: effectiveTags, fetchImpl, log,
+        });
+      }
+    };
+    if (perf.backgroundArchive && shouldArchive && shouldRegisterSandbox && !rawEnvelope
+      && !wasCreatedFresh && !usedStandbyCascade && !unarchivedForApproval && !turnState?.aborted
+      && !toolSteps && sawPlannerSuccess && !lastSystemError && !retriedDefaultModel
+      && /^(?:qq:)?(?:group|private):\d+$/.test(sessionKey)) {
+      archive.background = settle();
+    } else {
+      await settle();
     }
   }
 
@@ -2859,11 +2924,22 @@ export function probeTranscriptLastPromptTokens(conversationId, homeDir = os.hom
  * 1. `product.v1.ConversationService/UpdateConversation`（标准 Hub 会话）；
  * 2. `exa.language_server_pb.LanguageServerService/UpdateConversationAnnotations`（经典 IDE / StartCascade 兜底通道）。
  */
-export async function setClientConversationArchived(
+export async function setClientConversationArchived(endpoint, conversationId, archived = true, options = {}) {
+  const writer = archiveWriter(writeConversationAnnotations);
+  try {
+    if (!endpoint || !conversationId) return { ok: false, method: 'none', error: 'missing endpoint or conversationId' };
+    return await writer.update(endpoint, String(conversationId).trim(), archived, options);
+  } finally {
+    writer.release();
+  }
+}
+
+async function writeConversationAnnotations(
   endpoint,
   conversationId,
   archived = true,
   { title = '', tags = ['qq-cat'], fetchImpl = fetch, log = () => {} } = {},
+  valid = () => true,
 ) {
   const cid = String(conversationId || '').trim();
   if (!cid || !endpoint) return { ok: false, method: 'none', error: 'missing endpoint or conversationId' };
@@ -2896,6 +2972,7 @@ export async function setClientConversationArchived(
     }
   }
 
+  if (!valid()) return { ok: false, superseded: true };
   try {
     await callClientLsRpc(
       endpoint,
@@ -2928,6 +3005,7 @@ export async function archiveClientConversationOnEndpoint(
   if (!cid || !endpoint) return { ok: false, method: 'none', error: 'missing endpoint or conversationId' };
 
   const first = await setClientConversationArchived(endpoint, cid, true, { title, tags, fetchImpl, log });
+  if (first.superseded) return first;
   if (first.ok) return first;
 
   let lastErr = first.error || '';

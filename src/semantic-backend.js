@@ -342,7 +342,9 @@ export function createSemanticAuxClient({
   }
 
   async function consolidateEventsWithLlm({ scope = '', events = [] } = {}) {
-    const list = Array.isArray(events) ? events.slice(-45) : [];
+    // The caller advances its watermark over the whole batch (up to 120 rows).
+    // Use the same bounded batch here, including the oldest human messages.
+    const list = Array.isArray(events) ? events.slice(0,120) : [];
     if (!list.length) return { facts: [], summary: '' };
     const validUids = new Set();
     const lines = list.map((e) => {
