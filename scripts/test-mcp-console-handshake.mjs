@@ -556,5 +556,12 @@ test('v3.5.0-beta.13 OneBot 已连接自动收起、零跨页泄漏与全量二�
   panel.win.revealSectionInSubTabs('social-v2', 'section-v2-trpg');
   assert.equal(panel.getEl('section-v2-factcheck').hidden, false);
   assert.equal(panel.getEl('section-v2-trpg').hidden, false);
+
+  // 3) v3.5.0-beta.14 侧边栏零截断双行品牌头与运行总览 Bento 紧凑排布校验
+  assert.match(html, /class="brand-sub-row"[^>]*>[\s\S]*?id="brandVerBadge"/, '版本号胶囊应下沉至品牌副标题行以避免侧边栏主标题截断');
+  assert.match(html, /<section id="section-silent" data-page="overview" class="card">/, '静默开关应移除 span-all 以便与反馈卡双栏并排');
+  assert.match(html, /<section id="section-feedback" data-page="overview" class="card">/, '反馈交流卡应移除 span-all 以便与静默开关双栏并排');
+  const lgCssSrc = fs.readFileSync(path.join(REPO_ROOT, 'public/styles/liquid-glass.css'), 'utf8');
+  assert.match(lgCssSrc, /#section-engine\s*\{\s*order:\s*2;/, '首页模型与思考强度应通过 CSS Grid order 紧随实时监控置顶');
 });
 

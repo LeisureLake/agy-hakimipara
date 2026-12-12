@@ -5015,33 +5015,267 @@
     border-radius: 14px;
   }
 
-  /* ── v3.5.0-beta.13: macOS System Settings 紧凑二级页面排版与已连接自动收起 ── */
+  /* ── v3.5.0-beta.13 & beta.14: macOS 紧凑单行页头、高密度侧边坞、Control Center 首页 Bento 排布与已连接自动收起 ── */
   .page-heading {
+    margin: 2px 0 10px !important;
+    align-items: baseline !important;
+  }
+  .page-heading > div {
     display: flex;
     align-items: baseline;
     flex-wrap: wrap;
     gap: 4px 12px;
-    margin: 6px 0 11px;
+    min-width: 0;
   }
   .page-heading h1,
   #pageTitle {
-    font-size: 20px;
-    line-height: 1.25;
-    margin: 0;
+    font-size: 19.5px !important;
+    line-height: 1.25 !important;
+    margin: 0 !important;
   }
   .page-heading p,
   #pageDescription {
-    font-size: 12.5px;
-    line-height: 1.4;
-    margin: 0;
+    font-size: 12.5px !important;
+    line-height: 1.4 !important;
+    margin: 0 !important;
     opacity: 0.76;
   }
+
+  /* 侧边栏与工作区框架：消除品牌名截断，14 项导航一屏从容容纳，释放更多横向与纵向主视口 */
+  @media (min-width: 1121px) {
+    .sidebar {
+      width: 244px;
+      padding: 12px 11px 10px;
+    }
+    .workspace {
+      margin-left: 270px;
+    }
+  }
+  @media (min-width: 861px) {
+    .topbar {
+      height: 52px;
+      margin: 12px 24px 0;
+      padding: 0 18px;
+    }
+    main {
+      padding: 12px 24px 26px;
+    }
+    .sidebar .brand {
+      gap: 9px;
+      padding: 2px 4px 9px !important;
+      margin-bottom: 3px;
+    }
+    .sidebar .brand-avatar-wrap {
+      width: 36px;
+      height: 36px;
+      border-radius: 11px;
+    }
+    .sidebar .brand-avatar {
+      border-radius: 9.5px;
+    }
+    .sidebar .brand-title {
+      font-size: 13.8px;
+      line-height: 1.25;
+    }
+    .nav-label {
+      margin: 8px 10px 2px !important;
+      font-size: 10px;
+      letter-spacing: 0.05em;
+    }
+    #mainNav > .nav-label:first-child {
+      margin-top: 2px !important;
+    }
+    .sidebar .nav-item {
+      padding: 5.5px 10px !important;
+      min-height: 30px;
+      margin: 0.5px 0 !important;
+      gap: 9px !important;
+      font-size: 12.75px;
+      border-radius: 11px !important;
+    }
+    .sidebar .nav-icon {
+      width: 16px;
+    }
+    .sidebar .nav-icon svg {
+      width: 15.5px;
+      height: 15.5px;
+    }
+    .sidebar .nav-count,
+    .sidebar .nav-note {
+      padding: 1px 6.5px;
+      min-height: 18px;
+      font-size: 10.5px;
+    }
+    .service-monitor {
+      padding: 8px 4px 2px;
+      gap: 5px;
+    }
+    .sm-list {
+      gap: 3.5px;
+    }
+    .sm-row {
+      font-size: 11px;
+      line-height: 1.25;
+      gap: 6px;
+    }
+  }
+  .brand-sub-row {
+    display: flex;
+    align-items: center;
+    gap: 5px;
+    margin-top: 2px;
+    min-width: 0;
+  }
+  .brand-sub-row .brand-ver-pill {
+    font-size: 9.5px;
+    padding: 1px 5.5px;
+  }
+  .brand-sub-row small {
+    margin-top: 0 !important;
+    font-size: 10.5px;
+    flex: 1;
+    min-width: 0;
+  }
+
+  /* 运行总览 (overview) Control Center 紧凑 Bento 排布：4 枚高透指标胶囊 + 实时监控 + 模型直选上提 + 底部双栏并排 */
+  .overview-summary {
+    gap: 12px;
+    margin-bottom: 12px;
+  }
+  .overview-summary .metric {
+    min-height: 78px !important;
+    padding: 12px 16px !important;
+    border-radius: 20px;
+  }
+  .overview-summary .metric > span {
+    font-size: 11.5px;
+  }
+  .overview-summary .metric strong,
+  #metricDsh,
+  #metricOnebot,
+  #metricMode,
+  #metricSessions {
+    font-size: 18px !important;
+    line-height: 1.28 !important;
+    margin: 3px 0 2px !important;
+  }
+  .overview-summary .metric small {
+    font-size: 11px;
+  }
+  #section-observability {
+    order: 1;
+  }
+  #section-engine {
+    order: 2;
+  }
+  #section-silent,
+  #section-feedback {
+    order: 3;
+  }
+  @media (max-width: 1040px) {
+    #section-silent,
+    #section-feedback {
+      grid-column: 1 / -1;
+    }
+  }
+  #section-observability .wake-monitor-head {
+    margin-bottom: 8px !important;
+  }
+  #section-observability .ov-stat-bar {
+    margin-top: 4px;
+    gap: 5px;
+  }
+  #section-observability .ov-stat-chip {
+    padding: 1.5px 7px;
+    font-size: 11px;
+  }
+  #section-observability .ov-live-list {
+    gap: 10px;
+  }
+  #section-observability .ov-live-item {
+    min-height: 84px;
+    padding: 10px 12px;
+    gap: 5px;
+    border-radius: 14px;
+  }
+  #section-observability .ov-tile-val {
+    font-size: 14.5px;
+  }
+  #ovClientLsSpeedupDrawer {
+    margin-top: 8px !important;
+    padding: 7px 12px !important;
+    border-radius: 11px !important;
+  }
+  #section-engine .ms-active-bar {
+    padding: 7px 12px;
+    margin-bottom: 8px;
+  }
+  #section-engine .ms-step-head {
+    margin: 4px 0 7px;
+  }
+  #section-engine .ms-step-title {
+    font-size: 13px;
+  }
+  #section-engine .ms-model-studio-body {
+    gap: 11px;
+    margin-bottom: 12px;
+  }
+  #section-engine .ms-vendor-tabs.ms-vendor-sidebar {
+    flex: 0 0 96px;
+    gap: 5px;
+  }
+  #section-engine .ms-vendor-tabs.ms-vendor-sidebar button {
+    padding: 6px 10px;
+    font-size: 12px;
+    border-radius: 10px;
+  }
+  #section-engine .ms-vendor-row,
+  #section-engine .ms-model-grid {
+    gap: 9px;
+  }
+  #section-engine button.ms-model-card {
+    padding: 10px 13px;
+    min-height: 64px;
+    border-radius: 16px;
+  }
+  #section-engine .ms-save-row {
+    margin-top: 10px;
+  }
+  #dshEffortNote:empty,
+  #dshEffortSideEffect:empty {
+    display: none;
+  }
+  #obAgyEngineDetails {
+    margin-top: 9px !important;
+  }
+  #section-silent {
+    display: flex;
+    flex-direction: column;
+    justify-content: center;
+  }
+  #section-feedback p.meta {
+    margin: 2px 0 6px !important;
+    font-size: 12px !important;
+    line-height: 1.42 !important;
+  }
+  #feedbackQrThumbBtn img {
+    width: 60px !important;
+  }
+  .overview-footnote {
+    margin-top: 10px;
+    padding-top: 8px;
+  }
+  .page-footer {
+    margin-top: 12px;
+    padding-top: 10px;
+  }
+
   main.grid,
   .grid {
-    gap: 13px;
+    gap: 12px;
   }
   html:not([data-theme-variant^="google-"]) section.card {
-    padding: 17px 20px;
+    padding: 16px 19px;
     border-radius: 22px;
   }
   section.card > h2 {
@@ -5129,4 +5363,5 @@
   #section-social-v2.is-addons-only #v2MainTabs {
     margin-bottom: 0;
   }
+
 
