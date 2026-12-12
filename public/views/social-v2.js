@@ -2529,6 +2529,8 @@ function mountLiquidSegmented(track, { itemSelector, activeClass, onPick }) {
       width: it.offsetWidth,
       height: it.offsetHeight,
     }));
+    const startActiveBox = itemBoxes.find((b) => b.el.classList.contains(activeClass)) || itemBoxes[0];
+    const startActiveCenter = startActiveBox ? (startActiveBox.left + startActiveBox.width * 0.5) : 0;
 
     if (!isBypassed()) {
       st.pressed = true;
@@ -2578,6 +2580,9 @@ function mountLiquidSegmented(track, { itemSelector, activeClass, onPick }) {
       st.ty = nearestBox.top;
       st.tw = w;
       st.th = nearestBox.height;
+      if (st.dragging && !isBypassed() && typeof window.applySubTabDragTug === 'function') {
+        window.applySubTabDragTug(track, (left + w * 0.5) - startActiveCenter, true, false);
+      }
       if (isBypassed()) snap(); else wake();
     };
     const onMove = (mv) => {
@@ -2618,7 +2623,11 @@ function mountLiquidSegmented(track, { itemSelector, activeClass, onPick }) {
           st.vx += Math.max(-1400, Math.min(1400, freshVx * 0.36));
         }
       }
-      if (nearest && !nearest.classList.contains(activeClass)) onPick(nearest);
+      const willSwitch = Boolean(nearest && !nearest.classList.contains(activeClass));
+      if (typeof window.applySubTabDragTug === 'function') {
+        window.applySubTabDragTug(track, 0, false, willSwitch);
+      }
+      if (willSwitch) onPick(nearest);
       sync();
     };
     window.addEventListener('pointermove', onMove);

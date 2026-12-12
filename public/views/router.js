@@ -269,6 +269,47 @@ window.animateSubPanel = animateSubPanel;
 var __lgSubTabStageGhosts = __lgSubTabStageGhosts || new WeakMap();
 var __lgSubTabEnterTimers = __lgSubTabEnterTimers || new WeakMap();
 var __lgHostMorphState = __lgHostMorphState || new WeakMap();
+var __lgActivePopExits = __lgActivePopExits || new Map();
+var __lgDragTugState = { els: [], tugPx: 0, reboundTimers: new WeakMap() };
+var __lgHandedOffTugPx = 0;
+
+function finalizeSubTabPopExit(el) {
+  const rec = __lgActivePopExits.get(el);
+  if (!rec) return;
+  __lgActivePopExits.delete(el);
+  if (rec.timer) clearTimeout(rec.timer);
+  el.classList?.remove('lg-tab-pop-exit');
+  if (rec.prevInert !== undefined) {
+    try { el.inert = rec.prevInert; } catch {}
+  }
+  if (el.style) {
+    el.style.left = '';
+    el.style.top = '';
+    el.style.width = '';
+    el.style.maxHeight = '';
+    el.style.removeProperty?.('--lg-pop-display');
+    el.style.removeProperty?.('--lg-tab-exit-start');
+    el.style.removeProperty?.('--lg-tab-exit-glide');
+  }
+  if (rec.stage) {
+    let stageStillUsed = false;
+    __lgActivePopExits.forEach((other) => {
+      if (other.stage === rec.stage) stageStillUsed = true;
+    });
+    if (!stageStillUsed) {
+      if (rec.addedRel) rec.stage.classList?.remove('lg-tab-stage-rel');
+      rec.stage.classList?.remove('lg-tab-stage-clip');
+    }
+  }
+}
+
+function flushActiveSubTabExits() {
+  if (!__lgActivePopExits.size) return;
+  for (const el of [...__lgActivePopExits.keys()]) {
+    finalizeSubTabPopExit(el);
+  }
+}
+window.flushActiveSubTabExits = flushActiveSubTabExits;
 
 function resolveTabDirection(orderOrTrack, prevKey, nextKey, dataProp = '') {
   let keys = [];
@@ -293,22 +334,110 @@ function resolveTabDirection(orderOrTrack, prevKey, nextKey, dataProp = '') {
 window.resolveTabDirection = resolveTabDirection;
 
 function isSubTabElVisible(el) {
-  return Boolean(el && !el.hidden && !el.classList?.contains('persona-tab-hidden') && (!el.classList?.contains('slang-panel') || el.classList.contains('active')));
+  return Boolean(
+    el
+    && !el.hidden
+    && !el.classList?.contains('lg-tab-pop-exit')
+    && !el.classList?.contains('persona-tab-hidden')
+    && (!el.classList?.contains('slang-panel') || el.classList.contains('active'))
+  );
 }
+
+function resolveActivePanelsForSubTabTrack(track) {
+  if (!track) return [];
+  const id = track.id || '';
+  if (id === 'personaMainTabs') {
+    return Array.from(document.querySelectorAll('[data-persona-panel]')).filter(isSubTabElVisible);
+  }
+  if (id === 'memMainTabs') {
+    return Array.from(document.querySelectorAll('#section-sqlite-memory .mem-panel')).filter(isSubTabElVisible);
+  }
+  if (id === 'v2MainTabs') {
+    const inner = Array.from(document.querySelectorAll('#section-social-v2 [data-v2-panel]')).filter(isSubTabElVisible);
+    const fact = document.getElementById('section-v2-factcheck');
+    const trpg = document.getElementById('section-v2-trpg');
+    if (isSubTabElVisible(fact)) inner.push(fact);
+    if (isSubTabElVisible(trpg)) inner.push(trpg);
+    return inner;
+  }
+  if (id === 'slangMainTabs') {
+    return Array.from(document.querySelectorAll('#section-slang .slang-panel')).filter(isSubTabElVisible);
+  }
+  if (id === 'v2OpTabs') {
+    return Array.from(document.querySelectorAll('#v2OwnerProactivePage [data-op-panel]')).filter(isSubTabElVisible);
+  }
+  if (track.classList?.contains('page-jump-nav')) {
+    const page = track.dataset?.page || '';
+    if (page) {
+      return Array.from(document.querySelectorAll(`section.card[data-page="${page}"]`)).filter(isSubTabElVisible);
+    }
+  }
+  return [];
+}
+
+function applySubTabDragTug(track, dragDeltaPx = 0, active = false, willSwitch = false) {
+  const reduced = Boolean((__reducedMotionQuery && __reducedMotionQuery.matches) || document.documentElement?.classList?.contains('spring-reduced-motion'));
+  if (reduced) return;
+  if (active) {
+    if (!__lgDragTugState.els.length) {
+      __lgDragTugState.els = resolveActivePanelsForSubTabTrack(track);
+    }
+    if (!__lgDragTugState.els.length) return;
+    const sgn = dragDeltaPx >= 0 ? 1 : -1;
+    const tugPx = -sgn * 22 * (1 - Math.exp(-Math.abs(dragDeltaPx) / 92));
+    __lgDragTugState.tugPx = tugPx;
+    for (const el of __lgDragTugState.els) {
+      const rt = __lgDragTugState.reboundTimers.get(el);
+      if (rt) { clearTimeout(rt); __lgDragTugState.reboundTimers.delete(el); }
+      el.classList?.remove('is-lg-drag-rebound');
+      el.classList?.add('is-lg-drag-tug');
+      el.style?.setProperty('--lg-drag-tug-x', `${tugPx.toFixed(2)}px`);
+    }
+    return;
+  }
+  const prevEls = __lgDragTugState.els;
+  const lastTug = __lgDragTugState.tugPx || 0;
+  __lgDragTugState.els = [];
+  __lgDragTugState.tugPx = 0;
+  if (!prevEls.length) return;
+  if (willSwitch) {
+    __lgHandedOffTugPx = lastTug;
+    for (const el of prevEls) {
+      el.classList?.remove('is-lg-drag-tug', 'is-lg-drag-rebound');
+      el.style?.removeProperty('--lg-drag-tug-x');
+    }
+  } else {
+    for (const el of prevEls) {
+      el.classList?.remove('is-lg-drag-tug');
+      el.classList?.add('is-lg-drag-rebound');
+      el.style?.setProperty('--lg-drag-tug-x', '0px');
+      const t = setTimeout(() => {
+        el.classList?.remove('is-lg-drag-rebound');
+        el.style?.removeProperty('--lg-drag-tug-x');
+        __lgDragTugState.reboundTimers.delete(el);
+      }, 300);
+      __lgDragTugState.reboundTimers.set(el, t);
+    }
+  }
+}
+window.applySubTabDragTug = applySubTabDragTug;
 
 function transitionSubTabPanels({ prevEls = [], nextEls = [], dir = 1, span = 1, hostCard = null, animate = true, applyVisibility } = {}) {
   if (typeof applyVisibility !== 'function') return;
+  const startTugPx = __lgHandedOffTugPx || 0;
+  __lgHandedOffTugPx = 0;
   const reduced = Boolean((__reducedMotionQuery && __reducedMotionQuery.matches) || document.documentElement?.classList?.contains('spring-reduced-motion'));
   if (!animate || reduced) {
+    flushActiveSubTabExits();
     applyVisibility();
     return;
   }
 
   const sign = dir < 0 ? -1 : 1;
   const shiftPx = Math.min(22, 14 + Math.max(0, (Number(span) || 1) - 1) * 3);
-  const exitPx = -sign * Math.round(shiftPx * 0.72);
+  const glideInPx = Math.min(68, 40 + Math.max(0, (Number(span) || 1) - 1) * 9);
+  const exitGlidePx = -sign * Math.round(glideInPx * 0.84);
 
-  // 1) 切换前仅对轻量级子面板（高度 <= 380px 且子节点 <= 96）采集离场交叠快照；重型多控件分栏（如发言模式 45 卡片中心）跳过整树克隆以保持 120fps 纯合成器帧率
   if (hostCard) {
     const activeMorph = __lgHostMorphState.get(hostCard);
     if (activeMorph) {
@@ -320,14 +449,19 @@ function transitionSubTabPanels({ prevEls = [], nextEls = [], dir = 1, span = 1,
     }
   }
 
+  // 1) 零克隆 popLayout 真实图层测量：高频连切时先瞬清上一帧未完结的脱流退场面板，再对当前真实离场面板采样一次几何尺寸（0 cloneNode，重型猫猫形象/长期记忆全量生效）
+  flushActiveSubTabExits();
   const nextCandidateSet = new Set(Array.isArray(nextEls) ? nextEls : []);
   const snapshots = [];
   const livePrev = Array.from(prevEls || []).filter((el) => isSubTabElVisible(el) && !nextCandidateSet.has(el) && el.offsetWidth > 0 && el.offsetHeight > 0);
   for (const el of livePrev.slice(0, 2)) {
-    if (el.offsetHeight > 380) continue;
-    if (typeof el.querySelectorAll === 'function' && el.querySelectorAll('*').length > 96) continue;
     const stage = el.offsetParent || el.parentElement;
-    if (!stage || typeof el.cloneNode !== 'function' || typeof stage.appendChild !== 'function') continue;
+    if (!stage) continue;
+    let disp = 'block';
+    try {
+      const cs = typeof window.getComputedStyle === 'function' ? window.getComputedStyle(el) : null;
+      if (cs && cs.display && cs.display !== 'none') disp = cs.display;
+    } catch {}
     snapshots.push({
       el,
       stage,
@@ -335,53 +469,25 @@ function transitionSubTabPanels({ prevEls = [], nextEls = [], dir = 1, span = 1,
       top: el.offsetTop || 0,
       width: el.offsetWidth,
       height: el.offsetHeight,
+      disp,
+      startX: startTugPx,
     });
-  }
-
-  const preparedGhosts = [];
-  for (const snap of snapshots) {
-    try {
-      const ghost = snap.el.cloneNode(true);
-      if (!ghost || !ghost.style) continue;
-      if (typeof ghost.removeAttribute === 'function') {
-        ghost.removeAttribute('id');
-        ghost.removeAttribute('data-page');
-        ghost.removeAttribute('data-persona-panel');
-        ghost.removeAttribute('data-v2-panel');
-      }
-      if (typeof ghost.querySelectorAll === 'function') {
-        ghost.querySelectorAll('[id],[name],[for]').forEach((n) => {
-          n.removeAttribute('id');
-          n.removeAttribute('name');
-          n.removeAttribute('for');
-        });
-      }
-      ghost.hidden = false;
-      ghost.inert = true;
-      ghost.tabIndex = -1;
-      if (typeof ghost.setAttribute === 'function') ghost.setAttribute('aria-hidden', 'true');
-      ghost.classList?.remove('is-lg-tab-enter', 'is-stagger-pop', 'is-subpanel-pop', 'persona-tab-hidden');
-      ghost.classList?.add('lg-tab-exit-ghost');
-      preparedGhosts.push({ ghost, snap });
-    } catch {}
   }
 
   // 2) 同步执行真实 DOM 显隐切换（保证单元测试与业务状态零延迟同步）
   applyVisibility();
 
-  // 3) 挂载离场残影（若用户高频连划则先瞬清同舞台旧残影）
-  const touchedStages = new Set();
-  for (const { snap } of preparedGhosts) touchedStages.add(snap.stage);
-  for (const stage of touchedStages) {
-    const oldRecord = __lgSubTabStageGhosts.get(stage);
-    if (oldRecord) {
-      clearTimeout(oldRecord.timer);
-      oldRecord.nodes.forEach((n) => { try { n.remove(); } catch {} });
-      if (oldRecord.addedRel) stage.classList?.remove('lg-tab-stage-rel');
-      __lgSubTabStageGhosts.delete(stage);
-    }
-  }
-  for (const stage of touchedStages) {
+  const resolvedNext = (typeof nextEls === 'function' ? nextEls() : nextEls) || [];
+  const liveNext = Array.from(resolvedNext).filter((el) => isSubTabElVisible(el));
+  const finalNextSet = new Set(liveNext);
+
+  // 3) 将真实离场面板原地脱流 (.lg-tab-pop-exit) 复用既有 GPU 纹理向行进方向平滑滑出消融（无 cloneNode 零节点暴涨）
+  const viewportCapH = Math.max(520, (typeof window.innerHeight === 'number' && window.innerHeight > 0) ? window.innerHeight - 96 : 760);
+  const nextLeadH = (liveNext.length === 1 && liveNext[0].offsetHeight > 80) ? liveNext[0].offsetHeight : 0;
+  for (const snap of snapshots) {
+    const el = snap.el;
+    if (!el || finalNextSet.has(el) || !el.style) continue;
+    const stage = snap.stage;
     let addedRel = false;
     try {
       const pos = typeof window.getComputedStyle === 'function' ? window.getComputedStyle(stage)?.position : '';
@@ -390,65 +496,63 @@ function transitionSubTabPanels({ prevEls = [], nextEls = [], dir = 1, span = 1,
         addedRel = true;
       }
     } catch {}
-    const stageNodes = [];
-    for (const { ghost, snap } of preparedGhosts) {
-      if (snap.stage !== stage) continue;
-      ghost.style.position = 'absolute';
-      ghost.style.left = `${snap.left}px`;
-      ghost.style.top = `${snap.top}px`;
-      ghost.style.width = `${snap.width}px`;
-      ghost.style.maxHeight = `${snap.height}px`;
-      ghost.style.overflow = 'hidden';
-      ghost.style.pointerEvents = 'none';
-      ghost.style.margin = '0';
-      ghost.style.zIndex = '3';
-      ghost.style.setProperty('--lg-tab-exit-shift', `${exitPx}px`);
-      stage.appendChild(ghost);
-      stageNodes.push(ghost);
+    stage.classList?.add('lg-tab-stage-clip');
+    const prevEnterT = __lgSubTabEnterTimers.get(el);
+    if (prevEnterT) {
+      clearTimeout(prevEnterT);
+      __lgSubTabEnterTimers.delete(el);
     }
-    if (stageNodes.length) {
-      const timer = setTimeout(() => {
-        stageNodes.forEach((n) => { try { n.remove(); } catch {} });
-        if (addedRel) stage.classList?.remove('lg-tab-stage-rel');
-        __lgSubTabStageGhosts.delete(stage);
-      }, 175);
-      __lgSubTabStageGhosts.set(stage, { nodes: stageNodes, timer, addedRel });
-    } else if (addedRel) {
-      stage.classList?.remove('lg-tab-stage-rel');
+    el.classList?.remove('is-lg-tab-enter', 'is-stagger-pop', 'is-subpanel-pop', 'is-lg-drag-tug', 'is-lg-drag-rebound');
+    let clipH = Math.min(snap.height, viewportCapH);
+    if (nextLeadH > 0 && stage.classList?.contains('card')) {
+      clipH = Math.min(clipH, Math.max(nextLeadH, 220));
     }
+    const prevInert = el.inert;
+    try { el.inert = true; } catch {}
+    el.style.left = `${snap.left}px`;
+    el.style.top = `${snap.top}px`;
+    el.style.width = `${snap.width}px`;
+    el.style.maxHeight = `${clipH}px`;
+    el.style.setProperty('--lg-pop-display', snap.disp);
+    el.style.setProperty('--lg-tab-exit-start', `${snap.startX.toFixed(2)}px`);
+    el.style.setProperty('--lg-tab-exit-glide', `${exitGlidePx}px`);
+    el.classList?.add('lg-tab-pop-exit');
+    const timer = setTimeout(() => finalizeSubTabPopExit(el), 270);
+    __lgActivePopExits.set(el, { stage, addedRel, timer, prevInert });
   }
 
-  // 4) 遵循 Emil Kowalski / Apple 合成器铁律：严禁在挂载 backdrop-filter 的外层玻璃卡上执行 CSS height 逐帧重排动画，避免每帧重新分配离屏背景模糊 FBO
-
-  // 5) 入场面板空间同向微滑 + 焦平面凝结 + 玻璃微流光掠影
-  const resolvedNext = (typeof nextEls === 'function' ? nextEls() : nextEls) || [];
-  const liveNext = Array.from(resolvedNext).filter((el) => isSubTabElVisible(el));
+  // 4) 入场面板以与顶部水滴滑块同频的 370ms Apple 临界阻尼弹簧曲线 (--lg-ios-pager-spring) 丝滑滑入并带动内部双层微级联
   for (const el of liveNext) {
     const prevT = __lgSubTabEnterTimers.get(el);
     if (prevT) clearTimeout(prevT);
-    el.classList?.remove('is-lg-tab-enter', 'is-stagger-pop', 'is-subpanel-pop');
+    finalizeSubTabPopExit(el);
+    el.classList?.remove('is-lg-tab-enter', 'is-stagger-pop', 'is-subpanel-pop', 'is-lg-drag-tug', 'is-lg-drag-rebound');
   }
   if (liveNext.length) {
     void document.body?.offsetWidth;
     liveNext.forEach((el, idx) => {
       const delay = Math.min(48, idx * 24);
       el.style?.setProperty('--lg-tab-shift', `${sign * shiftPx}px`);
+      el.style?.setProperty('--lg-tab-glide', `${sign * glideInPx}px`);
       el.style?.setProperty('--lg-tab-dir', String(sign));
       el.style?.setProperty('--lg-tab-delay', `${delay}ms`);
       el.classList?.add('is-lg-tab-enter');
-      const cleanup = () => {
+      const cleanup = (ev) => {
+        if (ev && ev.target && ev.target !== el) return;
         const t = __lgSubTabEnterTimers.get(el);
         if (t) {
           clearTimeout(t);
           __lgSubTabEnterTimers.delete(el);
         }
+        el.removeEventListener?.('animationend', cleanup);
         el.classList?.remove('is-lg-tab-enter');
         el.style?.removeProperty('--lg-tab-shift');
+        el.style?.removeProperty('--lg-tab-glide');
         el.style?.removeProperty('--lg-tab-dir');
         el.style?.removeProperty('--lg-tab-delay');
       };
-      el.addEventListener?.('animationend', cleanup, { once: true });
-      __lgSubTabEnterTimers.set(el, setTimeout(cleanup, 275 + delay));
+      el.addEventListener?.('animationend', cleanup);
+      __lgSubTabEnterTimers.set(el, setTimeout(() => cleanup(null), 395 + delay));
     });
   }
 }
@@ -675,6 +779,7 @@ function ensurePageBootLoaded(page) {
 window.ensurePageBootLoaded = ensurePageBootLoaded;
 
 function setConsolePage(page, { updateHash = true, focus = false, target = '' } = {}) {
+  flushActiveSubTabExits();
   page = normalizeConsolePage(page);
   const prevPage = typeof currentConsolePage === 'string' ? currentConsolePage : '';
   const navMotion = resolvePrimaryNavDirection(prevPage, page);
