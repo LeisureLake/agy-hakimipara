@@ -1309,7 +1309,8 @@ async function tryIncrementalPatchToStaging({
     if (cmpJson.merge_base_commit?.sha && String(cmpJson.merge_base_commit.sha).toLowerCase() !== String(baseSha).toLowerCase()) {
       return null;
     }
-    if (!Array.isArray(cmpJson.files) || cmpJson.files.length > MAX_INCREMENTAL_COMPARE_FILES) return null;
+    // GitHub Compare API 单页最多返回 300 个变更项；纯删除项无需下载，允许最多 280 个比较项且实际需下载文件 <= 120
+    if (!Array.isArray(cmpJson.files) || cmpJson.files.length > 280) return null;
 
     const pathsToRemoveInStage = new Set();
     const trackedRemovedForProd = new Set();
@@ -1347,6 +1348,7 @@ async function tryIncrementalPatchToStaging({
       }
     }
 
+    if (filesToDownload.length > MAX_INCREMENTAL_COMPARE_FILES) return null;
     // 确保 package.json 始终与远端 headSha 对齐
     if (!filesToDownload.some((x) => x.filename === 'package.json')) {
       filesToDownload.push({ filename: 'package.json', sha: '' });
@@ -1831,7 +1833,23 @@ export async function performOnlineUpdate({
         });
       }
 
-      for (const rmRel of removedRelPaths) {
+      // 若全量包或增量包已将历史内置扩展表情迁出 assets/stickers/，自动纳入带回滚备份的清理清单（仅限插件代码目录）
+      const effectiveRemovedRels = new Set(removedRelPaths);
+      if (fs.existsSync(path.join(stagingDir, 'assets', 'stickers'))) {
+        for (const retiredPack of ['gemini-neko', 'gemini-flash']) {
+          if (fs.existsSync(path.join(stagingDir, 'assets', 'stickers', retiredPack))) continue;
+          const oldPackDir = path.join(dstDir, 'assets', 'stickers', retiredPack);
+          if (!fs.existsSync(oldPackDir) || findReparsePointInPath(dstDir, oldPackDir)) continue;
+          try {
+            if (!fs.lstatSync(oldPackDir).isDirectory()) continue;
+            for (const ent of fs.readdirSync(oldPackDir, { withFileTypes: true })) {
+              if (ent.isFile()) effectiveRemovedRels.add(`assets/stickers/${retiredPack}/${ent.name}`);
+            }
+          } catch {}
+        }
+      }
+
+      for (const rmRel of effectiveRemovedRels) {
         if (!isSafeSyncRelativePath(rmRel) || rmRel.startsWith('roles/')) continue;
         const dstItem = path.join(dstDir, ...rmRel.split('/'));
         const reparseHit = findReparsePointInPath(dstDir, dstItem);
@@ -1852,6 +1870,10 @@ export async function performOnlineUpdate({
           fs.copyFileSync(dstItem, bakPath);
           tracker.overwritten.push({ rel: rmRel, dstPath: dstItem, bakPath });
           fs.rmSync(dstItem, { force: true });
+          try {
+            const parentDir = path.dirname(dstItem);
+            if (fs.readdirSync(parentDir).length === 0) fs.rmdirSync(parentDir);
+          } catch {}
         }
       }
 

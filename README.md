@@ -1,8 +1,8 @@
-# 🐾 AGY哈基米控制台 · HAKIMI☆PARA (`agy-hakimipara`) ![Version](https://img.shields.io/badge/version-v3.4.3-blue)
+# 🐾 AGY哈基米控制台 · HAKIMI☆PARA (`agy-hakimipara`) ![Version](https://img.shields.io/badge/version-v3.4.4-blue)
 
 <p align="left">
   <img src="assets/author-avatar.jpg" width="76" height="76" alt="Bilibili 陆嘉静" style="border-radius:16px;vertical-align:middle;margin-right:12px" />
-  <b>作者：Bilibili 陆嘉静 · 当前版本：v3.4.3</b>
+  <b>作者：Bilibili 陆嘉静 · 当前版本：v3.4.4</b>
 </p>
 
 > **在 Google Antigravity 客户端里开一座哈基米乐园（HAKIMI☆PARA）**  
@@ -16,7 +16,7 @@
 - **🔌 标准 OneBot v11 全协议适配**：纯 Node.js 原生实现 RFC 6455 正向 WebSocket、反向 WebSocket（推荐，零端口配置）与 HTTP API 混合通道，支持在线测试连通性与一键免重启热切换。
 - **🧭 三步可视化接入向导**：内置 NapCatQQ、OpenQQ、SnowLuma、LLOneBot、Lagrange.OneBot 预设卡片、本机配置文件一键导入令牌、反向 WS 地址一键复制、连通性实时诊断，以及**一键拉取群列表/好友列表勾选白名单与主人 QQ**，告别手改 `config.json`。
 - **🐾 二代群聊仿真状态机（`reserved2`）**：
-  - 猫猫不会机械地有求必应，而是像真实群友一样自主阅读未读消息、看图识梗、斗表情包（**开箱内置 54 张「Gemini 猫娘」Q 版贴纸 + 64 张「哈基米」贴图 + 88 张「Gemini Flash」中文配字梗图，共 206 张带完整情绪标签的默认表情包**，安装插件无需任何配置即可直接斗图，同时自动同步 QQ 收藏表情）、调节唤醒阈值与安静潜水。
+  - 猫猫不会机械地有求必应，而是像真实群友一样自主阅读未读消息、看图识梗、斗表情包（**主包精简内置 64 张带完整情绪标签的「哈基米」核心贴图**，安装与更新体积直降 80%+，开箱即可直接斗图并自动同步 QQ 收藏表情；同时在控制台「猫猫形象 → 表情包管理」内置 **官方扩展表情包一键下载商店**，可按需一键安装/卸载 54 张「Gemini 猫娘」Q 版贴纸与 88 张「Gemini Flash」中文配字梗图至独立用户数据目录）、调节唤醒阈值与安静潜水。
   - 支持调用本机 OpenAI `Codex` CLI（只读沙箱 `qq_codex_generate_image`）或 Antigravity 内置生图（`image-generator`）生成/改图发群、联网查资料（防 SSRF 加固）、阅读合并转发聊天记录、按群隔离学习群黑话。
 - **📺 原生 Bilibili（B 站）扫码连接与视觉看片互动**：
   - 控制台内置零外部依赖 **「📺 B站接入」** 页面，支持手机哔哩哔哩 App 扫一扫秒连或 Cookie 备用导入（凭据仅存本机 `state/` 并自动 `0o600` 保护，绝不回显或外传）。
@@ -30,7 +30,7 @@
 - **🛡️ 硬件级安全沙箱与一键在线热更新**：
   - 猫猫运行在独立隔离工作区，由 `PreToolUse` 钩子（`guard-hook.mjs`）物理拦截一切 Shell 命令执行、本机文件读写与跨工作区逃逸。
   - 代码与用户数据彻底分离：运行时配置、令牌与记忆保存在独立数据目录（支持 `npm run set-datadir` 任意迁盘，Windows 自动收紧 NTFS ACL），更新或分享插件绝不泄露个人隐私与 API 凭据。
-  - **内置一键在线热更新**：作者推送到 GitHub 后，所有用户在控制台顶栏点击 **「⬆ 在线更新」**（或运行 `npm run update`）即可一键无损拉取最新版并自动热重启（内置纯 Node.js 原生 UTF-8 `.tar.gz` 解包器，免 Git、免系统 `tar.exe` 完美支持中文 Windows 下的 Emoji 与特殊字符文件名），白名单、角色卡与猫猫记忆 100% 保留。
+  - **内置 Commit 差量极速在线热更新**：作者推送到 GitHub 后，所有用户在控制台顶栏点击 **「⬆ 在线更新」**（或运行 `npm run update`）即可通过 Commit-SHA 差量校验极速拉取变更文件并自动热重启（兜底内置纯 Node.js 原生 UTF-8 `.tar.gz` 解包器，免 Git、免系统 `tar.exe` 完美支持中文 Windows 下的 Emoji 与特殊字符文件名），白名单、角色卡、扩展表情包与猫的记忆 100% 保留。
 
 ---
 

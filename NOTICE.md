@@ -49,7 +49,7 @@ Required Notice:
 
 | 组件 / 资源包 | 许可 | 著作权与来源 |
 | --- | --- | --- |
-| `assets/stickers/gemini-neko/`（Gemini猫娘 v2.2，48 张） | MIT | Copyright (c) 2026 jiangnanquan (<https://github.com/jiangnanquan/agy-meme>)，完整许可文本随附于 `assets/stickers/gemini-neko/LICENSE` |
+| `sticker-packs` 分支 `packs/gemini-neko.tar.gz`（Gemini猫娘 v2.2 按需下载扩展包，54 张） | MIT | Copyright (c) 2026 jiangnanquan (<https://github.com/jiangnanquan/agy-meme>)，完整许可文本随附于归档包内 `LICENSE` |
 | `src/vendor/qrcode.js`（零依赖 QR 矩阵编码器） | MIT | Copyright (c) 2009 Kazuhiko Arase，完整许可文本随附于 `src/vendor/qrcode.LICENSE` |
 | Bilibili 扫码连接与 WBI 接口协议参考 | MIT | 参考致谢 `dsh-bili-whale` (<https://github.com/Alterssss/dsh-bili-whale>) 社区公开接口实践 |
 

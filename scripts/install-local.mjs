@@ -86,9 +86,19 @@ export function installLocalPlugin({ destRoot = '' } = {}) {
       skipExisting: rel === 'roles',
     });
   }
-  // 清理历史版本遗留的废弃微信桥脚本
+  // 清理历史版本遗留的废弃微信桥脚本与已迁移为按需下载的旧版内置表情包目录（仅清理插件代码目录，绝不触碰独立数据目录）
   for (const oldWxFile of ['bridge.py', 'id_map.py', 'ws_client.py', 'wx_driver.py', 'requirements.txt']) {
     try { fs.rmSync(path.join(dstDir, 'sidecars', 'wechat-bridge', oldWxFile), { force: true }); } catch {}
+  }
+  for (const retiredBuiltinPack of ['gemini-neko', 'gemini-flash']) {
+    if (!fs.existsSync(path.join(repoRoot, 'assets', 'stickers', retiredBuiltinPack))) {
+      const stalePackDir = path.join(dstDir, 'assets', 'stickers', retiredBuiltinPack);
+      try {
+        if (fs.existsSync(stalePackDir) && !fs.lstatSync(stalePackDir).isSymbolicLink()) {
+          fs.rmSync(stalePackDir, { recursive: true, force: true });
+        }
+      } catch {}
+    }
   }
 
   // 避免在中文路径下调用 Node 24 存在原生崩溃缺陷的 fs.cpSync 整包复制 node_modules：

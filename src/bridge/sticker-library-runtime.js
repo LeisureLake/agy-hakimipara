@@ -21,7 +21,7 @@ import {
 import { safeFetchBuffer } from '../safe-fetch.js';
 
 const LOCAL_STICKER_EXT_RE = /\.(png|jpe?g|gif|webp)$/i;
-const LOCAL_STICKERS_MAX = 500;
+const LOCAL_STICKERS_MAX = 800;
 
 export function parseLocalStickerMeta(relPosix, packMeta = null) {
   const parts = relPosix.split('/');
