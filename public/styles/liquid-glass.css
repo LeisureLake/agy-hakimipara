@@ -7932,79 +7932,84 @@
     display: none !important;
   }
 
-  /* 2) Apple iOS 26 / macOS Tahoe 宽扁胶囊轨道 (48×26px) + Apple System Green 鲜明液态激活色 + 实时跟手填充 */
+  /* 2) v3.5.0-beta.33: 全站开关统一回归经典冰晶宝石蓝 (#3568f7 → #5b5cf6) + 关闭态 100% 纯净无色清透水晶槽 + 实时蓝液跟手推进 */
   html:not([data-theme-variant^="google-"]) label.v2-switch > span {
     position: absolute;
     inset: 0;
     box-sizing: border-box;
     border-radius: 999px;
-    background: rgba(120, 130, 152, 0.28);
-    border: 1px solid rgba(255, 255, 255, 0.17);
+    background: rgba(255, 255, 255, 0.04) !important;
+    border: 1px solid rgba(255, 255, 255, 0.20) !important;
     box-shadow:
-      inset 0 1.5px 3.2px rgba(0, 0, 0, 0.40),
-      0 1px 0 rgba(255, 255, 255, 0.10);
+      inset 0 1px 2.4px rgba(0, 0, 0, 0.36),
+      0 1px 0 rgba(255, 255, 255, 0.08) !important;
     transition:
       background 200ms cubic-bezier(0.22, 1, 0.36, 1),
       border-color 200ms ease,
       box-shadow 200ms ease;
   }
   html:root:not([data-theme="dark"]):not([data-theme-variant^="google-"]) label.v2-switch > span {
-    background: rgba(120, 128, 148, 0.24);
-    border-color: rgba(100, 116, 139, 0.24);
+    background: rgba(255, 255, 255, 0.05) !important;
+    border-color: rgba(15, 23, 42, 0.16) !important;
     box-shadow:
-      inset 0 1.4px 2.8px rgba(15, 23, 42, 0.14),
-      inset 0 0 0 0.5px rgba(15, 23, 42, 0.05),
-      0 1px 0 rgba(255, 255, 255, 0.85);
+      inset 0 1px 2px rgba(15, 23, 42, 0.10),
+      inset 0 -1px 0.6px rgba(255, 255, 255, 0.72),
+      0 1px 0 rgba(255, 255, 255, 0.50) !important;
   }
   html:not([data-theme-variant^="google-"]) label.v2-switch > input:checked + span {
-    background: linear-gradient(180deg, #36dc62 0%, #30d158 54%, #26be4c 100%);
-    border-color: rgba(110, 242, 145, 0.44);
+    background: linear-gradient(135deg, rgba(59, 118, 255, 0.88) 0%, rgba(109, 98, 247, 0.90) 100%) !important;
+    border-color: rgba(147, 197, 253, 0.46) !important;
     box-shadow:
-      inset 0 1px 1px rgba(255, 255, 255, 0.34),
-      inset 0 -1px 2px rgba(14, 116, 42, 0.24),
-      0 3px 11px -2px rgba(48, 209, 88, 0.44);
+      inset 0 1px 1px rgba(255, 255, 255, 0.36),
+      inset 0 -1px 2px rgba(18, 38, 132, 0.28),
+      0 3px 12px -2px rgba(59, 130, 246, 0.44) !important;
   }
   html:root:not([data-theme="dark"]):not([data-theme-variant^="google-"]) label.v2-switch > input:checked + span {
-    background: linear-gradient(180deg, #38d45e 0%, #34c759 54%, #28be4d 100%);
-    border-color: rgba(34, 178, 72, 0.58);
+    background: linear-gradient(135deg, rgba(53, 104, 247, 0.90) 0%, rgba(91, 92, 246, 0.92) 100%) !important;
+    border-color: rgba(96, 145, 255, 0.56) !important;
     box-shadow:
-      inset 0 1px 1px rgba(255, 255, 255, 0.40),
-      inset 0 -1px 2px rgba(18, 128, 46, 0.20),
-      0 3px 10px -2px rgba(52, 199, 89, 0.38);
+      inset 0 1px 1px rgba(255, 255, 255, 0.42),
+      inset 0 -1px 2px rgba(24, 52, 168, 0.22),
+      0 3px 10px -2px rgba(59, 102, 245, 0.36) !important;
   }
-  /* 点击弹簧飞行与手势拖拽全程：轨道绿/灰液位跟随 --tg-fill-pct 实时平滑推进 */
+  /* 点击弹簧飞行与手势拖拽全程：左侧宝石蓝液位跟随 --tg-fill-pct 平滑推进，右侧未填充区保持 100% 无色清透 */
   html:not([data-theme-variant^="google-"]) label.v2-switch.lg-toggle-live > span,
   html:not([data-theme-variant^="google-"]) label.v2-switch.is-toggle-dragging > span {
     background: linear-gradient(
       90deg,
-      #34d960 0%,
-      #30d158 max(0%, calc(var(--tg-fill-pct, 0%) - 4%)),
-      rgba(120, 130, 152, 0.28) min(100%, calc(var(--tg-fill-pct, 0%) + 4%)),
-      rgba(120, 130, 152, 0.28) 100%
-    );
-    border-color: rgba(110, 242, 145, 0.30);
+      rgba(59, 118, 255, 0.88) 0%,
+      rgba(109, 98, 247, 0.90) max(0%, calc(var(--tg-fill-pct, 0%) - 4%)),
+      rgba(255, 255, 255, 0.04) min(100%, calc(var(--tg-fill-pct, 0%) + 4%)),
+      rgba(255, 255, 255, 0.04) 100%
+    ) !important;
+    border-color: rgba(147, 197, 253, 0.32) !important;
   }
   html:root:not([data-theme="dark"]):not([data-theme-variant^="google-"]) label.v2-switch.lg-toggle-live > span,
   html:root:not([data-theme="dark"]):not([data-theme-variant^="google-"]) label.v2-switch.is-toggle-dragging > span {
     background: linear-gradient(
       90deg,
-      #38d45e 0%,
-      #34c759 max(0%, calc(var(--tg-fill-pct, 0%) - 4%)),
-      rgba(120, 128, 148, 0.24) min(100%, calc(var(--tg-fill-pct, 0%) + 4%)),
-      rgba(120, 128, 148, 0.24) 100%
-    );
-    border-color: rgba(74, 168, 102, 0.34);
+      rgba(53, 104, 247, 0.90) 0%,
+      rgba(91, 92, 246, 0.92) max(0%, calc(var(--tg-fill-pct, 0%) - 4%)),
+      rgba(255, 255, 255, 0.05) min(100%, calc(var(--tg-fill-pct, 0%) + 4%)),
+      rgba(255, 255, 255, 0.05) 100%
+    ) !important;
+    border-color: rgba(96, 145, 255, 0.34) !important;
   }
 
-  /* 3) Apple 标志性扁宽胶囊滑块拇指 (24×20px，四边对称 2px 同心内边距，行程 18px)：静止态温润珠光白晶胶囊，按压/滑动化为高透折射液滴 */
+  /* 3) Apple 扁宽胶囊滑块拇指 (24×20px，!important 击穿旧版 16×16 !important，四边对称 2px 同心内边距，纯 transform 18px 行程零跳位) */
   html:not([data-theme-variant^="google-"]) label.v2-switch > span::after {
-    top: 2px;
-    left: 2px;
-    width: 24px;
-    height: 20px;
-    border-radius: 999px;
+    top: 2px !important;
+    left: 2px !important;
+    width: 24px !important;
+    height: 20px !important;
+    border-radius: 999px !important;
     box-sizing: border-box !important;
     transform-origin: center center;
+    transition:
+      transform 240ms cubic-bezier(0.22, 1, 0.36, 1),
+      background 150ms ease,
+      box-shadow 150ms ease,
+      border-color 150ms ease !important;
   }
   html:not([data-theme-variant^="google-"]) label.v2-switch:not(.is-toggle-pressing):not(.is-toggle-dragging) > span::after {
     background: radial-gradient(
@@ -8034,8 +8039,11 @@
       0 2px 5px rgba(15, 23, 42, 0.22),
       0 0.5px 1.5px rgba(15, 23, 42, 0.13);
   }
+  html:not([data-theme-variant^="google-"]) label.v2-switch:not(.lg-toggle-live) > input:not(:checked) + span::after {
+    transform: translate3d(0, 0, 0) !important;
+  }
   html:not([data-theme-variant^="google-"]) label.v2-switch:not(.lg-toggle-live) > input:checked + span::after {
-    transform: translateX(var(--tg-travel, 18px));
+    transform: translate3d(var(--tg-travel, 18px), 0, 0) !important;
   }
   html:not([data-theme-variant^="google-"]) label.v2-switch.lg-toggle-live > span::after {
     transition: background 130ms ease, box-shadow 130ms ease, border-color 130ms ease !important;
@@ -8045,14 +8053,14 @@
   html:not([data-theme-variant^="google-"]) label.v2-switch.is-toggle-dragging > span::after {
     background: radial-gradient(
       122% 104% at 50% 18%,
-      rgba(255, 255, 255, 0.28) 0%,
-      rgba(255, 255, 255, 0.08) 54%,
-      rgba(255, 255, 255, 0.22) 100%
+      rgba(255, 255, 255, 0.26) 0%,
+      rgba(255, 255, 255, 0.06) 54%,
+      rgba(255, 255, 255, 0.18) 100%
     ) !important;
-    border-color: rgba(255, 255, 255, 0.84) !important;
+    border-color: rgba(255, 255, 255, 0.86) !important;
   }
 
-  /* 4) 24×20px 扁椭球折射水滴透镜层 (.lg-toggle-lens / .lg-toggle-mirror) 与 Apple Green 内部折射镜像对齐 */
+  /* 4) 24×20px 扁椭球折射水滴透镜层 (.lg-toggle-lens / .lg-toggle-mirror) 回归冰晶宝石蓝内部折射镜像 */
   html:not([data-theme-variant^="google-"]) label.v2-switch > .lg-toggle-lens {
     top: 3px;
     left: 3px;
@@ -8069,48 +8077,96 @@
     margin-top: -6px;
   }
   html:not([data-theme-variant^="google-"]) label.v2-switch > .lg-toggle-lens .lg-toggle-mirror-fill {
-    background: linear-gradient(90deg, #4ade80 0%, #34c759 54%, #22c55e 100%);
+    background: linear-gradient(90deg, #38bdf8 0%, #3b82f6 52%, #6366f1 100%);
     box-shadow:
-      0 0 6px rgba(52, 199, 89, 0.50),
+      0 0 6px rgba(59, 130, 246, 0.50),
       inset 0 0.8px 0.6px rgba(255, 255, 255, 0.58);
   }
 
-  /* 5) 全站独立胶囊开关 checkbox（非 .v2-switch、非表格多选框）同步升级为 Apple 44×24px 宽胶囊滑块 + 22×18px 滑块拇指 + Apple Green */
-  html:not([data-theme-variant^="google-"]) input[type="checkbox"]:not(.v2-switch *):not([data-slang-select]):not([data-sticker-select]):not(#slangCandidateSelectAll):not(#slangConfirmedSelectAll):not(#slangRejectedSelectAll) {
-    box-sizing: border-box;
+  /* 5) 全站所有 65+ 处独立开关 checkbox（实时围观、极速链路、B站/抖音/网易云、工具列表、安全等）1:1 统一推广为 Apple 44×24 宽胶囊滑块 + 22×18 扁胶囊拇指 + 关闭无色清透 + 开启宝石蓝 + 纯 transform 16px 零卡顿零左卡死位移 */
+  html:not([data-theme-variant^="google-"]) input[type="checkbox"]:not(.v2-switch *):not(.ob-contact-item *):not(.sticker-select-check):not([data-slang-select]):not([data-sticker-select]):not(#slangCandidateSelectAll):not(#slangConfirmedSelectAll):not(#slangRejectedSelectAll) {
+    box-sizing: border-box !important;
     width: 44px !important;
     height: 24px !important;
-    min-width: 44px;
-    background: rgba(120, 130, 152, 0.28);
-    border: 1px solid rgba(255, 255, 255, 0.17);
-  }
-  html:root:not([data-theme="dark"]):not([data-theme-variant^="google-"]) input[type="checkbox"]:not(.v2-switch *):not([data-slang-select]):not([data-sticker-select]):not(#slangCandidateSelectAll):not(#slangConfirmedSelectAll):not(#slangRejectedSelectAll) {
-    background: rgba(120, 128, 148, 0.24);
-    border-color: rgba(100, 116, 139, 0.24);
-  }
-  html:not([data-theme-variant^="google-"]) input[type="checkbox"]:not(.v2-switch *):not([data-slang-select]):not([data-sticker-select]):not(#slangCandidateSelectAll):not(#slangConfirmedSelectAll):not(#slangRejectedSelectAll):checked {
-    background: linear-gradient(180deg, #36dc62 0%, #30d158 54%, #26be4c 100%);
-    border-color: rgba(110, 242, 145, 0.44);
+    min-width: 44px !important;
+    --tg-travel: 16px;
+    background: rgba(255, 255, 255, 0.04) !important;
+    border: 1px solid rgba(255, 255, 255, 0.20) !important;
     box-shadow:
-      inset 0 1px 1px rgba(255, 255, 255, 0.34),
-      0 3px 10px -2px rgba(48, 209, 88, 0.42);
+      inset 0 1px 2.4px rgba(0, 0, 0, 0.36),
+      0 1px 0 rgba(255, 255, 255, 0.08) !important;
   }
-  html:root:not([data-theme="dark"]):not([data-theme-variant^="google-"]) input[type="checkbox"]:not(.v2-switch *):not([data-slang-select]):not([data-sticker-select]):not(#slangCandidateSelectAll):not(#slangConfirmedSelectAll):not(#slangRejectedSelectAll):checked {
-    background: linear-gradient(180deg, #38d45e 0%, #34c759 54%, #28be4d 100%);
-    border-color: rgba(34, 178, 72, 0.58);
+  html:root:not([data-theme="dark"]):not([data-theme-variant^="google-"]) input[type="checkbox"]:not(.v2-switch *):not(.ob-contact-item *):not(.sticker-select-check):not([data-slang-select]):not([data-sticker-select]):not(#slangCandidateSelectAll):not(#slangConfirmedSelectAll):not(#slangRejectedSelectAll) {
+    background: rgba(255, 255, 255, 0.05) !important;
+    border-color: rgba(15, 23, 42, 0.16) !important;
     box-shadow:
-      inset 0 1px 1px rgba(255, 255, 255, 0.40),
-      0 3px 10px -2px rgba(52, 199, 89, 0.36);
+      inset 0 1px 2px rgba(15, 23, 42, 0.10),
+      inset 0 -1px 0.6px rgba(255, 255, 255, 0.72),
+      0 1px 0 rgba(255, 255, 255, 0.50) !important;
   }
-  html:not([data-theme-variant^="google-"]) input[type="checkbox"]:not(.v2-switch *):not([data-slang-select]):not([data-sticker-select]):not(#slangCandidateSelectAll):not(#slangConfirmedSelectAll):not(#slangRejectedSelectAll)::after {
-    top: 2px;
-    left: 2px;
-    width: 22px;
-    height: 18px;
-    border-radius: 999px;
+  html:not([data-theme-variant^="google-"]) input[type="checkbox"]:not(.v2-switch *):not(.ob-contact-item *):not(.sticker-select-check):not([data-slang-select]):not([data-sticker-select]):not(#slangCandidateSelectAll):not(#slangConfirmedSelectAll):not(#slangRejectedSelectAll):checked {
+    background: linear-gradient(135deg, rgba(59, 118, 255, 0.88) 0%, rgba(109, 98, 247, 0.90) 100%) !important;
+    border-color: rgba(147, 197, 253, 0.46) !important;
+    box-shadow:
+      inset 0 1px 1px rgba(255, 255, 255, 0.36),
+      inset 0 -1px 2px rgba(18, 38, 132, 0.28),
+      0 3px 12px -2px rgba(59, 130, 246, 0.42) !important;
+  }
+  html:root:not([data-theme="dark"]):not([data-theme-variant^="google-"]) input[type="checkbox"]:not(.v2-switch *):not(.ob-contact-item *):not(.sticker-select-check):not([data-slang-select]):not([data-sticker-select]):not(#slangCandidateSelectAll):not(#slangConfirmedSelectAll):not(#slangRejectedSelectAll):checked {
+    background: linear-gradient(135deg, rgba(53, 104, 247, 0.90) 0%, rgba(91, 92, 246, 0.92) 100%) !important;
+    border-color: rgba(96, 145, 255, 0.56) !important;
+    box-shadow:
+      inset 0 1px 1px rgba(255, 255, 255, 0.42),
+      inset 0 -1px 2px rgba(24, 52, 168, 0.22),
+      0 3px 10px -2px rgba(59, 102, 245, 0.36) !important;
+  }
+  /* 独立开关点击飞行与手势拖拽全程：同样实时推进宝石蓝液位，右侧保持 100% 无色透明 */
+  html:not([data-theme-variant^="google-"]) input[type="checkbox"]:is(.lg-toggle-live, .is-toggle-dragging):not(.v2-switch *):not(.ob-contact-item *):not(.sticker-select-check):not([data-slang-select]):not([data-sticker-select]):not(#slangCandidateSelectAll):not(#slangConfirmedSelectAll):not(#slangRejectedSelectAll) {
+    background: linear-gradient(
+      90deg,
+      rgba(59, 118, 255, 0.88) 0%,
+      rgba(109, 98, 247, 0.90) max(0%, calc(var(--tg-fill-pct, 0%) - 4%)),
+      rgba(255, 255, 255, 0.04) min(100%, calc(var(--tg-fill-pct, 0%) + 4%)),
+      rgba(255, 255, 255, 0.04) 100%
+    ) !important;
+    border-color: rgba(147, 197, 253, 0.32) !important;
+  }
+  html:root:not([data-theme="dark"]):not([data-theme-variant^="google-"]) input[type="checkbox"]:is(.lg-toggle-live, .is-toggle-dragging):not(.v2-switch *):not(.ob-contact-item *):not(.sticker-select-check):not([data-slang-select]):not([data-sticker-select]):not(#slangCandidateSelectAll):not(#slangConfirmedSelectAll):not(#slangRejectedSelectAll) {
+    background: linear-gradient(
+      90deg,
+      rgba(53, 104, 247, 0.90) 0%,
+      rgba(91, 92, 246, 0.92) max(0%, calc(var(--tg-fill-pct, 0%) - 4%)),
+      rgba(255, 255, 255, 0.05) min(100%, calc(var(--tg-fill-pct, 0%) + 4%)),
+      rgba(255, 255, 255, 0.05) 100%
+    ) !important;
+    border-color: rgba(96, 145, 255, 0.34) !important;
+  }
+  /* 彻底统一为固定 left: 2px !important + 纯 transform 位移，根除 :checked 卡死左侧与 :active 宽度跳变闪烁 BUG */
+  html:not([data-theme-variant^="google-"]) input[type="checkbox"]:not(.v2-switch *):not(.ob-contact-item *):not(.sticker-select-check):not([data-slang-select]):not([data-sticker-select]):not(#slangCandidateSelectAll):not(#slangConfirmedSelectAll):not(#slangRejectedSelectAll)::after {
+    top: 2px !important;
+    left: 2px !important;
+    width: 22px !important;
+    height: 18px !important;
+    border-radius: 999px !important;
     box-sizing: border-box !important;
+    transform-origin: center center;
+    transition:
+      transform 240ms cubic-bezier(0.22, 1, 0.36, 1),
+      background 150ms ease,
+      box-shadow 150ms ease,
+      border-color 150ms ease !important;
   }
-  html:not([data-theme-variant^="google-"]) input[type="checkbox"]:not(.v2-switch *):not(.is-toggle-pressing):not(.is-toggle-dragging):not([data-slang-select]):not([data-sticker-select]):not(#slangCandidateSelectAll):not(#slangConfirmedSelectAll):not(#slangRejectedSelectAll)::after {
+  html:not([data-theme-variant^="google-"]) input[type="checkbox"]:not(.lg-toggle-live):not(:checked):not(.v2-switch *):not(.ob-contact-item *):not(.sticker-select-check):not([data-slang-select]):not([data-sticker-select]):not(#slangCandidateSelectAll):not(#slangConfirmedSelectAll):not(#slangRejectedSelectAll)::after {
+    transform: translate3d(0, 0, 0) !important;
+  }
+  html:not([data-theme-variant^="google-"]) input[type="checkbox"]:not(.lg-toggle-live):checked:not(.v2-switch *):not(.ob-contact-item *):not(.sticker-select-check):not([data-slang-select]):not([data-sticker-select]):not(#slangCandidateSelectAll):not(#slangConfirmedSelectAll):not(#slangRejectedSelectAll)::after {
+    transform: translate3d(var(--tg-travel, 16px), 0, 0) !important;
+  }
+  html:not([data-theme-variant^="google-"]) input[type="checkbox"].lg-toggle-live:not(.v2-switch *):not(.ob-contact-item *):not(.sticker-select-check):not([data-slang-select]):not([data-sticker-select]):not(#slangCandidateSelectAll):not(#slangConfirmedSelectAll):not(#slangRejectedSelectAll)::after {
+    transition: background 130ms ease, box-shadow 130ms ease, border-color 130ms ease !important;
+    transform: translate3d(calc(var(--tg-p, 0) * var(--tg-travel, 16px)), calc(var(--tg-press, 0) * -0.75px), 0) scale(var(--tg-sx, 1), var(--tg-sy, 1)) skewX(var(--tg-skew, 0deg)) !important;
+  }
+  html:not([data-theme-variant^="google-"]) input[type="checkbox"]:not(.v2-switch *):not(.ob-contact-item *):not(.sticker-select-check):not(.is-toggle-pressing):not(.is-toggle-dragging):not([data-slang-select]):not([data-sticker-select]):not(#slangCandidateSelectAll):not(#slangConfirmedSelectAll):not(#slangRejectedSelectAll)::after {
     background: radial-gradient(
       132% 112% at 50% 16%,
       #ffffff 0%,
@@ -8122,6 +8178,58 @@
       inset 0 1.2px 0.8px rgba(255, 255, 255, 1),
       inset 0 -1px 1.4px rgba(148, 163, 184, 0.20),
       0 2px 5px rgba(15, 23, 42, 0.24);
+  }
+  html:not([data-theme-variant^="google-"]) input[type="checkbox"]:is(.is-toggle-pressing, .is-toggle-dragging):not(.v2-switch *):not(.ob-contact-item *):not(.sticker-select-check):not([data-slang-select]):not([data-sticker-select]):not(#slangCandidateSelectAll):not(#slangConfirmedSelectAll):not(#slangRejectedSelectAll)::after {
+    background: radial-gradient(
+      122% 104% at 50% 18%,
+      rgba(255, 255, 255, 0.26) 0%,
+      rgba(255, 255, 255, 0.06) 54%,
+      rgba(255, 255, 255, 0.18) 100%
+    ) !important;
+    border-color: rgba(255, 255, 255, 0.88) !important;
+    box-shadow:
+      inset 0 1.4px 1px rgba(255, 255, 255, 0.96),
+      inset 0 0 0 0.8px rgba(255, 255, 255, 0.65),
+      inset calc(var(--tg-dir, 1) * -2.4px * var(--lg-disp-gain, 1)) 0 3.2px rgba(0, 216, 255, calc(0.56 * clamp(0.2, var(--tg-chroma, 0.85), 1.25))),
+      inset calc(var(--tg-dir, 1) * 2.4px * var(--lg-disp-gain, 1)) 0 3.2px rgba(255, 64, 104, calc(0.52 * clamp(0.2, var(--tg-chroma, 0.85), 1.25))),
+      inset 0 -1.2px 2.2px rgba(15, 23, 42, 0.14) !important;
+  }
+
+  /* 6) 全站普通未激活胶囊按钮同步推广「常态无杂色清透水晶 + 激活宝石蓝」规范 */
+  html:not([data-theme="dark"]):not([data-theme-variant^="google-"]) :is(
+    button:not(.primary):not(.danger):not(.active):not(.is-active):not(.is-selected):not(.ms-effort-pill):not(.v2-main-tab):not(.slang-tab):not(.nav-item):not(.ov-ch-row):not(.ov-live-item):not(.ms-model-card):not(.lg-tuner-preset),
+    .icon-button:not(.active):not(.is-active),
+    .update-pill-btn:not(.has-update)
+  ) {
+    background-color: rgba(255, 255, 255, 0.08);
+    border-color: rgba(15, 23, 42, 0.14);
+    box-shadow:
+      inset 0 1px 0.8px rgba(255, 255, 255, 0.78),
+      0 2px 8px -3px rgba(15, 23, 42, 0.08);
+  }
+  html[data-theme="dark"]:not([data-theme-variant^="google-"]) :is(
+    button:not(.primary):not(.danger):not(.active):not(.is-active):not(.is-selected):not(.ms-effort-pill):not(.v2-main-tab):not(.slang-tab):not(.nav-item):not(.ov-ch-row):not(.ov-live-item):not(.ms-model-card):not(.lg-tuner-preset),
+    .icon-button:not(.active):not(.is-active),
+    .update-pill-btn:not(.has-update)
+  ) {
+    background-color: rgba(255, 255, 255, 0.04);
+    border-color: rgba(255, 255, 255, 0.16);
+  }
+  html:not([data-theme="dark"]):not([data-theme-variant^="google-"]) :is(
+    button:not(.primary):not(.danger):not(.active):not(.is-active):not(.is-selected):not(.ms-effort-pill):not(.v2-main-tab):not(.slang-tab):not(.nav-item):not(.ov-ch-row):not(.ov-live-item):not(.ms-model-card):not(.lg-tuner-preset),
+    .icon-button:not(.active):not(.is-active),
+    .update-pill-btn:not(.has-update)
+  ):hover:not(:disabled) {
+    background-color: rgba(255, 255, 255, 0.22);
+    border-color: rgba(59, 102, 245, 0.36);
+  }
+  html[data-theme="dark"]:not([data-theme-variant^="google-"]) :is(
+    button:not(.primary):not(.danger):not(.active):not(.is-active):not(.is-selected):not(.ms-effort-pill):not(.v2-main-tab):not(.slang-tab):not(.nav-item):not(.ov-ch-row):not(.ov-live-item):not(.ms-model-card):not(.lg-tuner-preset),
+    .icon-button:not(.active):not(.is-active),
+    .update-pill-btn:not(.has-update)
+  ):hover:not(:disabled) {
+    background-color: rgba(255, 255, 255, 0.10);
+    border-color: rgba(120, 175, 255, 0.38);
   }
 
   /* ================= v3.5.0-beta.32: 「去白雾 · 真水晶折射」光学重构 — 剥离双层厚白底、全站接入超椭圆曲边折射、135°/315° 双对角菲涅尔镜面亮边、Clear 锁屏级超清透水晶档与微米柔光字色护栏 ================= */

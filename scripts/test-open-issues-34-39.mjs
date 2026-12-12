@@ -2315,9 +2315,9 @@ test('Liquid Glass v3.5.0-beta.31: Apple iOS 26 宽胶囊滑块开关 (48×26 / 
     /label\.v2-switch\s*>\s*input\[type="checkbox"\]:not\(\[data-slang-select\]\):not\(\[data-sticker-select\]\):not\(#slangCandidateSelectAll\):not\(#slangConfirmedSelectAll\):not\(#slangRejectedSelectAll\)\s*\{[\s\S]*?position:\s*absolute\s*!important;[\s\S]*?inset:\s*-3px\s*!important;/,
     'v2-switch 内部透明 input 必须具备高于全局 (3,3,1) 胶囊复选框的选择器权重以防相对定位偏移吞击'
   );
-  assert.match(lgCss, /label\.v2-switch\s*>\s*input:checked\s*\+\s*span\s*\{[\s\S]*?#30d158/, '开启态必须呈现鲜明 Apple System Green 液态轨道');
-  assert.match(lgCss, /label\.v2-switch\.lg-toggle-live\s*>\s*span,[\s\S]*?var\(--tg-fill-pct,\s*0%\)/, '点击弹簧飞行全程也必须实时推进轨道绿色液位');
-  assert.match(lgCss, /label\.v2-switch\s*>\s*span::after\s*\{[\s\S]*?width:\s*24px;[\s\S]*?height:\s*20px;/, '滑块拇指必须升级为 24×20 Apple 标志性宽扁胶囊');
+  assert.match(lgCss, /label\.v2-switch\s*>\s*input:checked\s*\+\s*span\s*\{[\s\S]*?rgba\(59,\s*118,\s*255,\s*0\.88\)/, '开启态必须呈现经典冰晶宝石蓝液态轨道');
+  assert.match(lgCss, /label\.v2-switch\.lg-toggle-live\s*>\s*span,[\s\S]*?var\(--tg-fill-pct,\s*0%\)/, '点击弹簧飞行全程也必须实时推进轨道宝石蓝液位');
+  assert.match(lgCss, /label\.v2-switch\s*>\s*span::after\s*\{[\s\S]*?width:\s*24px\s*!important;[\s\S]*?height:\s*20px\s*!important;/, '滑块拇指必须以 !important 升级为 24×20 Apple 宽扁胶囊以击穿旧 16×16 规则');
 
   // 2) 业务层原地 DOM 更新与零 disabled 打断校验
   assert.match(socialV2Js, /function\s+v2HubPatchFeatListInPlace\s*\(/, '黑话与功能中心开关切换必须支持原地更新卡片属性以保留飞行中的液态透镜 DOM');
@@ -2444,4 +2444,61 @@ test('Liquid Glass v3.5.0-beta.32: 「去白雾 · 真水晶折射」光学重�
   assert.equal(h.docEl.dataset.opticsPreset, 'prism');
   assert.match(h.docEl.style.getPropertyValue('--lg-card-filter'), /url\(#lg-lens-card\)\s+blur\(5px\)/);
   assert.ok(parseFloat(h.docEl.style.getPropertyValue('--lg-rim-gain')) > 1.35, 'Prism 档应提升双对角菲涅尔镜面增益');
+});
+
+test('Liquid Glass v3.5.0-beta.33: 全站 70+ 开关与胶囊按钮统一推广 — 根除独立 checkbox 开启态圆钮卡死左侧与 16px 覆盖 BUG、回归冰晶宝石蓝、关闭态无色清透与点击标签文字联动液滴弹簧', () => {
+  const lgCss = fs.readFileSync(path.join(REPO_ROOT, 'public/styles/liquid-glass.css'), 'utf8');
+
+  // 1) 零绿色残留、开启态冰晶宝石蓝、关闭态 100% 无色清透与独立 checkbox 纯 transform 位移校验
+  assert.equal(/#30d158|#34c759|#36dc62|#38d45e/i.test(lgCss), false, '全站开关样式不得残留绿色激活色');
+  assert.match(
+    lgCss,
+    /input\[type="checkbox"\]:not\(\.lg-toggle-live\):checked:not\(\.v2-switch \*\)[\s\S]*?::after\s*\{\s*transform:\s*translate3d\(var\(--tg-travel,\s*16px\),\s*0,\s*0\)\s*!important;/,
+    '全站独立开关 checkbox 开启静止态必须通过 translate3d(16px,0,0) !important 停驻右侧，根除圆钮卡在左侧 BUG'
+  );
+  assert.match(
+    lgCss,
+    /input\[type="checkbox"\]:not\(\.v2-switch \*\)[\s\S]*?::after\s*\{[\s\S]*?width:\s*22px\s*!important;[\s\S]*?height:\s*18px\s*!important;/,
+    '全站独立开关拇指必须以 !important 升级为 22×18 宽扁胶囊，击穿旧版 16×16 !important'
+  );
+  assert.match(
+    lgCss,
+    /label\.v2-switch\s*>\s*span\s*\{[\s\S]*?background:\s*rgba\(255,\s*255,\s*255,\s*0\.04\)\s*!important;/,
+    '开关关闭态必须为 100% 纯净无色清透水晶槽，不带灰蓝/灰绿底色'
+  );
+
+  // 2) 运行时校验：点击包裹式 <label class="live-autoscroll"><input type="checkbox" checked> 展开思考</label> 文字也能触发液滴膨胀与完整 1 -> 0 弹簧滑行
+  let liveLabel;
+  let liveChk;
+  const h = createLiquidGlassBatchHarness(({ body, document, makeElement }) => {
+    const attach = (n) => { n._ownerDoc = document; return n; };
+    liveLabel = attach(makeElement('label', {
+      classes: ['live-autoscroll'],
+      rect: { left: 100, top: 80, width: 96, height: 26 },
+    }));
+    liveChk = attach(makeElement('input', {
+      id: 'liveExpandThinking',
+      type: 'checkbox',
+      checked: true,
+      rect: { left: 100, top: 81, width: 44, height: 24 },
+    }));
+    liveLabel.append(liveChk);
+    body.append(liveLabel);
+  });
+
+  const tgEng = h.window.__lgToggleEngine;
+  const resolvedViaLabel = tgEng.resolveHost(liveLabel);
+  assert.equal(resolvedViaLabel?.input, liveChk, '点击外层 label 文字应解析到内部独立开关 input');
+  assert.equal(resolvedViaLabel?.viaLabelText, true);
+
+  // 模拟在从未点击过的初始 checked=true 开关上直接通过 change 切换为 false（如点击 label 文字或键盘切换）
+  liveChk.checked = false;
+  liveChk.dispatch('change', { target: liveChk });
+  assert.equal(tgEng.isRunning(), true, '首次未预热 change 切换必须从 p=1 平滑起跳飞向 p=0，而非 0 行程瞬移');
+  h.stepFrames(3, 16);
+  const midP = parseFloat(liveChk.style.getPropertyValue('--tg-p'));
+  assert.ok(midP > 0.15 && midP < 0.98, `首次关闭滑行途中 --tg-p 应处于 (0.15, 0.98) 平滑区间 (实测 ${midP})`);
+  h.stepFrames(85, 16);
+  assert.equal(tgEng.isRunning(), false);
+  assert.equal(liveChk.classList.contains('lg-toggle-live'), false);
 });

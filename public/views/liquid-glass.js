@@ -1499,13 +1499,24 @@
       if (v2Wrap) {
         var v2In = v2Wrap.querySelector('input[type="checkbox"]');
         if (!v2In || (!allowDisabled && v2In.disabled)) return null;
-        return { input: v2In, wrap: v2Wrap, kind: 'v2', travelPx: 18 };
+        return { input: v2In, wrap: v2Wrap, kind: 'v2', travelPx: 18, viaLabelText: false };
       }
       var chk = target.closest('input[type="checkbox"]');
-      if (!chk || (!allowDisabled && chk.disabled)) return null;
-      if (chk.matches && chk.matches(EXCLUDED_CHK_SEL)) return null;
-      if (chk.closest('.ob-contact-item')) return null;
-      return { input: chk, wrap: chk, kind: 'pill', travelPx: 16 };
+      if (chk) {
+        if (!allowDisabled && chk.disabled) return null;
+        if (chk.matches && chk.matches(EXCLUDED_CHK_SEL)) return null;
+        if (chk.closest('.ob-contact-item')) return null;
+        return { input: chk, wrap: chk, kind: 'pill', travelPx: 16, viaLabelText: false };
+      }
+      // 支持点击包裹式 <label> 文字（如「展开思考 / 思考中译 / 锁定底部 / 工具开关」）同步触发液滴按压与顺滑滑行
+      var wrapLbl = target.closest('label');
+      if (wrapLbl && !wrapLbl.closest('.ob-contact-item') && !target.closest('a, button, select, textarea, input:not([type="checkbox"])')) {
+        var lblChk = wrapLbl.querySelector('input[type="checkbox"]');
+        if (lblChk && (allowDisabled || !lblChk.disabled) && !(lblChk.matches && lblChk.matches(EXCLUDED_CHK_SEL))) {
+          return { input: lblChk, wrap: lblChk, kind: 'pill', travelPx: 16, viaLabelText: true };
+        }
+      }
+      return null;
     }
     function ensureToggleLensDom(host, st) {
       if (!host || host.kind !== 'v2' || !host.wrap) return;
@@ -1738,6 +1749,7 @@
     window.addEventListener('pointermove', function (ev) {
       if (!activeDrag) return;
       var d = activeDrag;
+      if (d.host && d.host.viaLabelText) return;
       var st = d.st;
       if (!st.wrap.isConnected || st.input.disabled || st.input.__lgSaving || isToggleBypassed()) return;
       var nowTs = performance.now();
@@ -1824,17 +1836,24 @@
     window.addEventListener('pointercancel', releaseActiveToggle, true);
     window.addEventListener('blur', releaseActiveToggle);
 
-    function animateToggleInputSync(targetEl) {
+    function animateToggleInputSync(targetEl, fromChangeEvent) {
       if (isToggleBypassed()) return null;
       var host = resolveToggleTarget(targetEl, true);
       if (!host) return null;
+      var hadState = toggleStates.has(host.wrap);
       var st = ensureToggleState(host);
       var nextP = host.input.checked ? 1 : 0;
+      if (fromChangeEvent && !hadState) {
+        st.p = nextP ? 0 : 1;
+      }
       var dir = nextP > st.p ? 1 : (nextP < st.p ? -1 : (nextP ? 1 : -1));
       st.tp = nextP;
       st.overRatio = 0;
       host.wrap.classList.add('lg-toggle-live');
       if (!isNoMag()) {
+        if (fromChangeEvent && st.pressP < 0.28) {
+          st.vPress = Math.max(st.vPress, 8.2);
+        }
         if (st.sx < 1.15) {
           st.vsx += 3.2;
           st.vsy -= 1.8;
@@ -1847,7 +1866,7 @@
 
     // 捕获阶段监听 change：保证即使业务层在冒泡回调中同步锁住 input，滑块弹簧与轨道液态填充也能第一时间完整起跳
     document.addEventListener('change', function (ev) {
-      animateToggleInputSync(ev.target);
+      animateToggleInputSync(ev.target, true);
     }, true);
 
     window.__lgToggleEngine = {
