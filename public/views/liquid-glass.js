@@ -2657,3 +2657,58 @@
   window.upgradeAuroraSelect = upgradeAuroraSelect;
   window.scanAuroraSelects = scanAuroraSelects;
 })();
+// ── Apple WWDC25 / shayann07 ScrollEdge 35px 滚动边缘渐进模糊与亮度溶解观察器（零闲置 rAF · 零 DOM 布局回流）──
+(function initLiquidScrollEdge() {
+  var SCROLL_RAMP_PX = 35;
+  var SCROLL_START_PX = 2;
+  var lastProgress = -1;
+  var lastScrolled = false;
+
+  function readWindowScrollY() {
+    if (typeof window.scrollY === 'number' && Number.isFinite(window.scrollY)) return window.scrollY;
+    if (typeof window.pageYOffset === 'number' && Number.isFinite(window.pageYOffset)) return window.pageYOffset;
+    var de = document.documentElement;
+    return (de && Number.isFinite(de.scrollTop)) ? de.scrollTop : 0;
+  }
+
+  function syncScrollEdge(explicitY) {
+    var rawY = explicitY !== undefined ? Number(explicitY) : readWindowScrollY();
+    var y = Number.isFinite(rawY) ? Math.max(0, rawY) : 0;
+    var p = Math.max(0, Math.min(1, (y - SCROLL_START_PX) / SCROLL_RAMP_PX));
+    var qp = Math.round(p * 1000) / 1000;
+    var scrolled = qp > 0.02;
+    if (qp === lastProgress && scrolled === lastScrolled) return qp;
+    lastProgress = qp;
+    lastScrolled = scrolled;
+
+    var root = document.documentElement;
+    if (root && root.style && typeof root.style.setProperty === 'function') {
+      root.style.setProperty('--lg-scroll-edge-o', qp.toFixed(3));
+    }
+    var veil = document.getElementById('lgScrollEdgeTop');
+    if (veil) {
+      if (veil.style && typeof veil.style.setProperty === 'function') {
+        veil.style.setProperty('--lg-scroll-edge-o', qp.toFixed(3));
+      }
+      if (veil.classList && typeof veil.classList.toggle === 'function') {
+        veil.classList.toggle('is-scrolled', scrolled);
+      }
+    }
+    var topbar = document.querySelector ? document.querySelector('.topbar') : null;
+    if (topbar && topbar.classList && typeof topbar.classList.toggle === 'function') {
+      topbar.classList.toggle('is-scrolled', scrolled);
+    }
+    return qp;
+  }
+
+  window.addEventListener('scroll', function () { syncScrollEdge(); }, { passive: true });
+  window.addEventListener('resize', function () { syncScrollEdge(); }, { passive: true });
+  syncScrollEdge();
+
+  window.__lgScrollEdge = {
+    sync: syncScrollEdge,
+    getProgress: function () { return lastProgress < 0 ? 0 : lastProgress; },
+    isScrolled: function () { return lastScrolled; },
+    rampPx: SCROLL_RAMP_PX
+  };
+})();

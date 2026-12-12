@@ -1552,6 +1552,49 @@
   html[data-theme][data-theme-variant^="google-"] .lg-toggle-lens {
     display: none !important;
   }
+  html[data-theme][data-theme-variant="google-dark"] .lg-scroll-edge-top,
+  html[data-theme][data-theme-variant="google-light"] .lg-scroll-edge-top {
+    display: none !important;
+  }
+
+  /* v3.5.0-beta.26: M3 / 清透磨砂顶栏胶囊分组对齐（切主题零位移）+ 清透磨砂卡片内禁嵌套双层 backdrop-filter */
+  html[data-theme][data-theme-variant^="google-"] .topbar-actions > .status-badge {
+    background: transparent;
+    border-color: transparent;
+    box-shadow: none;
+  }
+  html[data-theme][data-theme-variant^="google-"] .lg-capsule-group {
+    background: var(--m3-surface-control);
+    border: 1px solid var(--border);
+    box-shadow: none;
+  }
+  html[data-theme][data-theme-variant^="google-"] .lg-capsule-group > .icon-button,
+  html[data-theme][data-theme-variant^="google-"] .lg-capsule-group > .update-pill-btn {
+    background: transparent;
+    border-color: transparent;
+    box-shadow: none !important;
+  }
+  html[data-theme][data-theme-variant^="google-"] .lg-capsule-group > .icon-button:hover:not(:disabled),
+  html[data-theme][data-theme-variant^="google-"] .lg-capsule-group > .update-pill-btn:hover:not(:disabled) {
+    background: var(--m3-state-hover);
+    border-color: transparent;
+    box-shadow: none !important;
+    color: var(--text-strong);
+  }
+  html[data-theme][data-theme-variant^="google-"] .lg-capsule-group > .icon-button.simple-mode-btn.is-active {
+    background: var(--m3-simple-btn-bg);
+    border-color: var(--m3-simple-btn-border);
+    color: var(--accent);
+  }
+  html[data-theme][data-theme-variant^="google-"] .lg-capsule-group > .update-pill-btn.has-update {
+    background: var(--accent-soft-bg);
+    border-color: var(--accent-border-soft);
+    color: var(--accent);
+  }
+  html[data-theme][data-theme-variant^="google-frosted-"] :is(.card, section.card, .modal) :is(.v2-main-tabs, .overview-summary .metric) {
+    backdrop-filter: none !important;
+    -webkit-backdrop-filter: none !important;
+  }
 
   /* 主题整页幕布切换中点：一次性冻结全站所有子模块独立过渡，保证原子帧切换零闪烁 */
   html:root.theme-switching[data-theme],

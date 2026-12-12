@@ -705,4 +705,10 @@ test('v3.5.0-beta.13 OneBot 已连接自动收起、零跨页泄漏与全量二�
   assert.match(lgCssSrc, /\.lg-droplet-lens::before\s*\{[\s\S]*?conic-gradient\(\s*from\s+132deg,/, '前景水滴透镜必须挂载 1px 各向异性 outerContour 背光微暗边');
   assert.match(lgCssSrc, /\.v2-switch\s*>\s*\.lg-toggle-lens\s*\{[\s\S]*?\.lg-toggle-mirror\s*\{/, '拨杆开关必须支持按压扁椭球内部轨道折射镜像层');
   assert.ok(panel.getEl('mainNav').__lgNav, '内嵌面板左侧一级导航 #mainNav 必须暴露非对称弹簧控制器 __lgNav');
+
+  // 14) v3.5.0-beta.26 (P1) 顶栏胶囊簇、35px 滚动边缘渐进模糊与反嵌套双层 backdrop-filter 校验
+  assert.ok(panel.getEl('lgScrollEdgeTop'), '内嵌面板必须渲染 #lgScrollEdgeTop 35px 滚动边缘渐进遮罩层');
+  assert.equal(typeof panel.win.__lgScrollEdge?.sync, 'function', '内嵌面板必须初始化 __lgScrollEdge 被动滚动观察器');
+  assert.match(lgCssSrc, /\.lg-capsule-group\s*\{/, '内嵌面板样式必须包含顶栏 .lg-capsule-group 胶囊簇');
+  assert.match(lgCssSrc, /\.v2-switch:not\(\.is-toggle-pressing\):not\(\.is-toggle-dragging\)\s+span::after\s*\{\s*backdrop-filter:\s*none\s*!important;/, '静止态开关圆钮与卡片内嵌控件必须剥离双层 backdrop-filter');
 });

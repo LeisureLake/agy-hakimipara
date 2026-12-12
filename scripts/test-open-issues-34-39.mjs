@@ -1822,3 +1822,83 @@ test('Liquid Glass v3.5.0-beta.25: 110ms/330ms 非对称临界阻尼成形消融
   assert.equal(v2SwitchLabel.style.getPropertyValue('--tg-fill-pct'), '');
   assert.equal(v2SwitchLabel.classList.contains('lg-toggle-live'), false);
 });
+
+test('Liquid Glass v3.5.0-beta.26 (P1): 顶栏操作胶囊分组 (.lg-capsule-group)、35px 滚动边缘渐进模糊遮罩与反 Glass-on-Glass 嵌套双层 backdrop-filter 清理', () => {
+  const consoleHtml = fs.readFileSync(path.join(REPO_ROOT, 'public/console.html'), 'utf8');
+  const lgCss = fs.readFileSync(path.join(REPO_ROOT, 'public/styles/liquid-glass.css'), 'utf8');
+  const gdCss = fs.readFileSync(path.join(REPO_ROOT, 'public/styles/google-dark.css'), 'utf8');
+
+  // 1) 顶栏操作胶囊分组 (.lg-capsule-group)：3 组语义化胶囊 + 完整保留原有全部按钮 ID 与类名
+  const capsuleMatches = consoleHtml.match(/<div class="lg-capsule-group" role="group"/g) || [];
+  assert.equal(capsuleMatches.length, 3, '顶栏 .topbar-actions 应聚合为 3 组语义化 .lg-capsule-group 胶囊簇');
+  for (const requiredId of [
+    'lgScrollEdgeTop',
+    'statusText',
+    'openUpdaterBtn',
+    'openFeedbackBtn',
+    'lgTunerBtn',
+    'simpleModeToggle',
+    'themeToggle',
+    'openExternalBrowser',
+    'refreshConsole',
+  ]) {
+    assert.ok(consoleHtml.includes(`id="${requiredId}"`), `console.html 必须完整保留 #${requiredId}`);
+  }
+  assert.match(lgCss, /\.lg-capsule-group\s*\{[\s\S]*?border-radius:\s*999px;/, 'liquid-glass.css 应定义圆角胶囊容器 .lg-capsule-group');
+  assert.match(lgCss, /\.lg-capsule-group\s*>\s*\.icon-button,\s*\.lg-capsule-group\s*>\s*\.update-pill-btn\s*\{[\s\S]*?backdrop-filter:\s*none\s*!important;/, '胶囊组内部子按钮应清除独立边框与嵌套 backdrop-filter');
+  assert.match(gdCss, /html\[data-theme\]\[data-theme-variant\^="google-"\]\s+\.lg-capsule-group\s*\{/, 'google-dark.css 应同步适配 .lg-capsule-group 保证切主题零位移');
+
+  // 2) 35px ScrollEdge 渐进模糊遮罩 CSS 与被动滚动观察器 (0 -> 0.5 -> 1 平滑斜坡)
+  assert.match(lgCss, /\.lg-scroll-edge-top\s*\{[\s\S]*?calc\(100%\s*-\s*35px\)/, '.lg-scroll-edge-top 必须具备 35px 底部渐进模糊溶解遮罩');
+  assert.match(gdCss, /html\[data-theme\]\[data-theme-variant="google-dark"\]\s+\.lg-scroll-edge-top[\s\S]*?display:\s*none\s*!important;/, '省电简洁模式应彻底隐藏 .lg-scroll-edge-top');
+
+  let veilEl;
+  let topbarEl;
+  const h = createLiquidGlassBatchHarness(({ body, document, makeElement }) => {
+    const attach = (n) => { n._ownerDoc = document; return n; };
+    veilEl = attach(makeElement('div', { id: 'lgScrollEdgeTop', classes: ['lg-scroll-edge-top'] }));
+    topbarEl = attach(makeElement('header', { classes: ['topbar'] }));
+    body.append(veilEl, topbarEl);
+  });
+  const se = h.window.__lgScrollEdge;
+  assert.ok(se && typeof se.sync === 'function', '应导出 window.__lgScrollEdge 控制器');
+  assert.equal(se.rampPx, 35, 'ScrollEdge 渐进斜坡长度应为 35px');
+  assert.equal(se.getProgress(), 0);
+  assert.equal(veilEl.classList.contains('is-scrolled'), false);
+  assert.equal(topbarEl.classList.contains('is-scrolled'), false);
+
+  h.window.scrollY = 19.5;
+  h.window.dispatch('scroll', {});
+  assert.equal(se.getProgress(), 0.5, '滚动至 19.5px ((19.5-2)/35) 时遮罩不透明度进度应精确为 0.5');
+  assert.equal(h.document.documentElement.style.getPropertyValue('--lg-scroll-edge-o'), '0.500');
+  assert.equal(veilEl.classList.contains('is-scrolled'), true);
+  assert.equal(topbarEl.classList.contains('is-scrolled'), true);
+
+  h.window.scrollY = 60;
+  h.window.dispatch('scroll', {});
+  assert.equal(se.getProgress(), 1, '滚动超过 37px 后遮罩不透明度应饱和在 1');
+  assert.equal(h.document.documentElement.style.getPropertyValue('--lg-scroll-edge-o'), '1.000');
+
+  h.window.scrollY = 0;
+  h.window.dispatch('scroll', {});
+  assert.equal(se.getProgress(), 0, '滚回顶部后遮罩应完全归零透明');
+  assert.equal(veilEl.classList.contains('is-scrolled'), false);
+  assert.equal(topbarEl.classList.contains('is-scrolled'), false);
+
+  // 3) 反 Glass-on-Glass 嵌套双层 backdrop-filter 清理契约
+  assert.match(
+    lgCss,
+    /:is\(section\.card,\s*\.card,\s*\.topbar,\s*\.sidebar,\s*\.modal,\s*\.sess-drawer,\s*\.lg-tuner-pop,\s*#bgSettingsPopover\)\s*:is\([\s\S]*?\.wake-slider-bar,[\s\S]*?\.mem-detail-pane,[\s\S]*?\.mem-glass-card[\s\S]*?backdrop-filter:\s*none\s*!important;/,
+    '卡片/顶栏/侧边栏内部的按钮、输入框与次级子舱室必须剥离嵌套双层 backdrop-filter'
+  );
+  assert.match(
+    lgCss,
+    /:is\(section\.card,\s*\.card,\s*\.modal,\s*\.sess-drawer\)\s*:is\(\s*\.v2-main-tabs,\s*\.sess-filter-tabs,\s*\.v2-op-tabs,\s*\.ms-effort-track\s*\)/,
+    '仅剥离卡片/弹窗内部嵌套分段轨道的 backdrop-filter，保留卡片外顶层分段栏 (#personaMainTabs / .page-jump-nav) 的毛玻璃'
+  );
+  assert.match(
+    gdCss,
+    /html\[data-theme\]\[data-theme-variant\^="google-frosted-"\]\s*:is\(\.card,\s*section\.card,\s*\.modal\)\s*:is\(\.v2-main-tabs,\s*\.overview-summary\s+\.metric\)\s*\{\s*backdrop-filter:\s*none\s*!important;/,
+    '清透磨砂模式下卡片内部嵌套分段栏与指标卡亦不得叠加双层模糊'
+  );
+});

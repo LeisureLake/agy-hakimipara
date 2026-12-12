@@ -6624,3 +6624,258 @@
     transform: translate3d(calc(var(--tg-p, 0) * 16px), calc(var(--tg-press, 0) * -0.85px), 0) scale(var(--tg-sx, 1), var(--tg-sy, 1)) skewX(var(--tg-skew, 0deg));
     pointer-events: none;
   }
+
+  /* ── v3.5.0-beta.26 (P1): 顶栏操作胶囊分组 (LiquidGlassGroup)、35px 滚动边缘渐进模糊遮罩 (ScrollEdge) 与反 Glass-on-Glass 嵌套双层 backdrop-filter 清理 ── */
+  /* 1) Apple iOS 26 / macOS Tahoe 顶栏共享底座操作胶囊簇 (.lg-capsule-group)：聚合零散单按钮边框，组内零嵌套 backdrop-filter */
+  .topbar-actions {
+    gap: 8px;
+  }
+  @media (max-width: 1120px) {
+    .topbar-actions {
+      gap: 6px;
+    }
+  }
+  .topbar-actions > .status-badge {
+    padding: 4px 10px;
+    border-radius: 999px;
+    background: rgba(255, 255, 255, 0.34);
+    border: 1px solid rgba(255, 255, 255, 0.52);
+    box-shadow: inset 0 1px 0.6px rgba(255, 255, 255, 0.78);
+    white-space: nowrap;
+  }
+  [data-theme="dark"] .topbar-actions > .status-badge {
+    background: rgba(15, 23, 42, 0.34);
+    border-color: rgba(255, 255, 255, 0.11);
+    box-shadow: inset 0 1px 0.6px rgba(255, 255, 255, 0.16);
+  }
+  .lg-capsule-group {
+    display: inline-flex;
+    align-items: center;
+    gap: 2px;
+    padding: 2.5px;
+    border-radius: 999px;
+    background: rgba(255, 255, 255, 0.36);
+    border: 1px solid rgba(255, 255, 255, 0.62);
+    box-shadow:
+      inset 0 1.2px 0.8px rgba(255, 255, 255, 0.88),
+      inset 0 -1px 1.6px rgba(30, 48, 96, 0.06),
+      0 2px 8px -3px rgba(28, 45, 118, 0.10);
+  }
+  [data-theme="dark"] .lg-capsule-group {
+    background: rgba(15, 23, 42, 0.36);
+    border-color: rgba(255, 255, 255, 0.13);
+    box-shadow:
+      inset 0 1px 0.7px rgba(255, 255, 255, 0.22),
+      inset 0 -1px 2px rgba(0, 0, 0, 0.28),
+      0 3px 10px -4px rgba(0, 0, 0, 0.42);
+  }
+  .lg-capsule-group > .icon-button,
+  .lg-capsule-group > .update-pill-btn {
+    position: relative;
+    border-radius: 999px;
+    background: transparent;
+    border: 1px solid transparent;
+    box-shadow: none;
+    backdrop-filter: none !important;
+    -webkit-backdrop-filter: none !important;
+  }
+  .lg-capsule-group > .icon-button {
+    width: 30px;
+    height: 30px;
+    font-size: 16px;
+  }
+  .lg-capsule-group > .update-pill-btn {
+    height: 30px;
+    padding: 0 11px;
+  }
+  @media (max-width: 860px) {
+    .lg-capsule-group {
+      padding: 2px;
+    }
+    .lg-capsule-group > .icon-button {
+      width: 27px;
+      height: 27px;
+    }
+    .lg-capsule-group > .update-pill-btn {
+      height: 27px;
+      padding: 0 9px;
+    }
+  }
+  .lg-capsule-group > .update-pill-btn + .icon-button::before {
+    content: "";
+    position: absolute;
+    left: -1.5px;
+    top: 24%;
+    bottom: 24%;
+    width: 1px;
+    border-radius: 1px;
+    background: rgba(100, 116, 139, 0.24);
+    transition: opacity 0.15s ease;
+    pointer-events: none;
+  }
+  [data-theme="dark"] .lg-capsule-group > .update-pill-btn + .icon-button::before {
+    background: rgba(255, 255, 255, 0.14);
+  }
+  .lg-capsule-group > .update-pill-btn:hover + .icon-button::before,
+  .lg-capsule-group > .update-pill-btn + .icon-button:hover::before {
+    opacity: 0;
+  }
+  .lg-capsule-group > .icon-button:hover:not(:disabled),
+  .lg-capsule-group > .update-pill-btn:hover:not(:disabled) {
+    background: rgba(255, 255, 255, 0.62);
+    border-color: rgba(255, 255, 255, 0.72);
+    box-shadow: inset 0 1px 0.6px rgba(255, 255, 255, 0.92);
+    color: var(--text-strong);
+  }
+  [data-theme="dark"] .lg-capsule-group > .icon-button:hover:not(:disabled),
+  [data-theme="dark"] .lg-capsule-group > .update-pill-btn:hover:not(:disabled) {
+    background: rgba(255, 255, 255, 0.12);
+    border-color: rgba(255, 255, 255, 0.16);
+    box-shadow: inset 0 1px 0.6px rgba(255, 255, 255, 0.24);
+    color: var(--text-strong);
+  }
+  .lg-capsule-group > .update-pill-btn.has-update {
+    background: rgba(77, 107, 254, 0.14);
+    border-color: rgba(77, 107, 254, 0.38);
+    color: var(--accent);
+  }
+  [data-theme="dark"] .lg-capsule-group > .update-pill-btn.has-update {
+    background: rgba(96, 165, 250, 0.20);
+    border-color: rgba(147, 197, 253, 0.42);
+    color: #9ec5ff;
+  }
+
+  /* 2) Apple WWDC25 / shayann07 ScrollEdge 35px 滚动边缘渐进模糊与亮度溶解层 (.lg-scroll-edge-top) */
+  .lg-scroll-edge-top {
+    position: sticky;
+    top: 0;
+    z-index: 35;
+    display: block;
+    width: 100%;
+    height: 76px;
+    margin-bottom: -76px;
+    pointer-events: none;
+    opacity: var(--lg-scroll-edge-o, 0);
+    background: linear-gradient(
+      180deg,
+      rgba(242, 245, 253, 0.56) 0%,
+      rgba(242, 245, 253, 0.24) calc(100% - 35px),
+      rgba(242, 245, 253, 0) 100%
+    );
+    backdrop-filter: blur(11px) saturate(172%);
+    -webkit-backdrop-filter: blur(11px) saturate(172%);
+    -webkit-mask-image: linear-gradient(
+      180deg,
+      #000 0px,
+      rgba(0, 0, 0, 0.94) calc(100% - 35px),
+      rgba(0, 0, 0, 0.56) calc(100% - 18px),
+      rgba(0, 0, 0, 0.18) calc(100% - 7px),
+      transparent 100%
+    );
+    mask-image: linear-gradient(
+      180deg,
+      #000 0px,
+      rgba(0, 0, 0, 0.94) calc(100% - 35px),
+      rgba(0, 0, 0, 0.56) calc(100% - 18px),
+      rgba(0, 0, 0, 0.18) calc(100% - 7px),
+      transparent 100%
+    );
+    transition: opacity 0.14s linear;
+  }
+  [data-theme="dark"] .lg-scroll-edge-top {
+    background: linear-gradient(
+      180deg,
+      rgba(7, 9, 19, 0.64) 0%,
+      rgba(7, 9, 19, 0.28) calc(100% - 35px),
+      rgba(7, 9, 19, 0) 100%
+    );
+  }
+  html[data-has-custom-bg="1"] .lg-scroll-edge-top {
+    background: linear-gradient(
+      180deg,
+      rgba(15, 23, 42, 0.24) 0%,
+      rgba(15, 23, 42, 0.08) calc(100% - 35px),
+      transparent 100%
+    );
+  }
+  @media (max-width: 860px) {
+    .lg-scroll-edge-top {
+      height: 70px;
+      margin-bottom: -70px;
+    }
+  }
+  html:not([data-theme-variant^="google-"]) .topbar.is-scrolled {
+    border-color: rgba(255, 255, 255, 0.68);
+  }
+  html[data-theme="dark"]:not([data-theme-variant^="google-"]) .topbar.is-scrolled {
+    border-color: rgba(255, 255, 255, 0.18);
+  }
+
+  /* 3) Apple HIG 反 "Glass on Glass" 规范：彻底剥离已处于毛玻璃容器 (.card / .topbar / .sidebar / .modal / 浮层) 内部的冗余双层 backdrop-filter，
+   *    仅保留顶层容器、独立悬浮弹层 (.aq-select-menu / .search-results / .lg-tuner-pop / #bgSettingsPopover / .modal / .sess-drawer)
+   *    及卡片外顶层分段栏 (.page-jump-nav / #personaMainTabs) 与按压态光学透镜水滴，消除乳白雾化混浊感并大幅削减 Skia 嵌套离屏模糊渲染通道 */
+  :is(section.card, .card, .topbar, .sidebar, .modal, .sess-drawer, .lg-tuner-pop, #bgSettingsPopover) :is(
+    button:not(.ms-effort-pill),
+    .icon-button,
+    .update-pill-btn,
+    input[type="text"],
+    input[type="search"],
+    input[type="password"],
+    input[type="number"],
+    textarea,
+    select,
+    .aq-select-trigger,
+    .eyebrow,
+    .wake-slider-bar,
+    .sc-asr-card,
+    .sc-sliders-card,
+    .sc-rhythm-card,
+    .mem-topbar,
+    .mem-sidebar-pane,
+    .mem-detail-pane,
+    .mem-glass-card
+  ),
+  :is(section.card, .card, .modal, .sess-drawer) :is(
+    .v2-main-tabs,
+    .sess-filter-tabs,
+    .v2-op-tabs,
+    .ms-effort-track
+  ),
+  .v2-switch:not(.is-toggle-pressing):not(.is-toggle-dragging) span::after {
+    backdrop-filter: none !important;
+    -webkit-backdrop-filter: none !important;
+  }
+
+  /* 去双层模糊后的卡片内部次级舱室：采用通透单层明度阶梯 + 1px 内缘高光折射棱线，比双层模糊更清澈锐利 */
+  html:not([data-theme-variant^="google-"]) :is(section.card, .card) :is(
+    .wake-slider-bar,
+    .sc-asr-card,
+    .sc-sliders-card,
+    .sc-rhythm-card,
+    .mem-topbar,
+    .mem-sidebar-pane,
+    .mem-detail-pane,
+    .mem-glass-card
+  ) {
+    background: rgba(255, 255, 255, 0.36);
+    border-color: rgba(255, 255, 255, 0.56);
+    box-shadow:
+      inset 0 1px 0.8px rgba(255, 255, 255, 0.82),
+      0 6px 18px -8px rgba(28, 45, 118, 0.08);
+  }
+  html[data-theme="dark"]:not([data-theme-variant^="google-"]) :is(section.card, .card) :is(
+    .wake-slider-bar,
+    .sc-asr-card,
+    .sc-sliders-card,
+    .sc-rhythm-card,
+    .mem-topbar,
+    .mem-sidebar-pane,
+    .mem-detail-pane,
+    .mem-glass-card
+  ) {
+    background: rgba(12, 18, 36, 0.34);
+    border-color: rgba(255, 255, 255, 0.10);
+    box-shadow:
+      inset 0 1px 0.6px rgba(255, 255, 255, 0.14),
+      0 8px 22px -10px rgba(2, 6, 18, 0.36);
+  }
