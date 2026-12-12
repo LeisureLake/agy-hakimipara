@@ -1453,16 +1453,16 @@
     function isNoMag() {
       return Boolean(document.documentElement && document.documentElement.dataset && document.documentElement.dataset.noMagnetic === '1');
     }
-    function resolveToggleTarget(target) {
+    function resolveToggleTarget(target, allowDisabled) {
       if (!target || !target.closest) return null;
       var v2Wrap = target.closest('label.v2-switch');
       if (v2Wrap) {
         var v2In = v2Wrap.querySelector('input[type="checkbox"]');
-        if (!v2In || v2In.disabled) return null;
-        return { input: v2In, wrap: v2Wrap, kind: 'v2', travelPx: 15 };
+        if (!v2In || (!allowDisabled && v2In.disabled)) return null;
+        return { input: v2In, wrap: v2Wrap, kind: 'v2', travelPx: 18 };
       }
       var chk = target.closest('input[type="checkbox"]');
-      if (!chk || chk.disabled) return null;
+      if (!chk || (!allowDisabled && chk.disabled)) return null;
       if (chk.matches && chk.matches(EXCLUDED_CHK_SEL)) return null;
       if (chk.closest('.ob-contact-item')) return null;
       return { input: chk, wrap: chk, kind: 'pill', travelPx: 16 };
@@ -1573,7 +1573,7 @@
       var noMag = isNoMag();
 
       activeToggles.forEach(function (st) {
-        if (!st.wrap || !st.wrap.isConnected || st.input.disabled) {
+        if (!st.wrap || !st.wrap.isConnected) {
           clearToggleVars(st);
           activeToggles.delete(st);
           return;
@@ -1597,7 +1597,7 @@
           var absOver = Math.min(1, Math.abs(st.overRatio));
           var pr = Math.max(0, Math.min(1.02, st.pressP));
           var gelNow = Math.max(0, Math.min(0.24, st.gel));
-          // iOS 26 Switch 扁椭球凸透镜放大 (1.68 × 1.52)：纵向略高于 22px 轨道，结合滞后 gelSpring 沿滑行轴顺滑拉伸
+          // iOS 26 Switch 扁椭球凸透镜放大 (1.68 × 1.52)：纵向略高于轨道，结合滞后 gelSpring 沿滑行轴顺滑拉伸
           var tsx = 1 + 0.68 * pr + gelNow + absOver * 0.14;
           var tsy = 1 + 0.52 * pr - gelNow * 0.65 - absOver * 0.11;
           st.vsx += ((tsx - st.sx) * K_SCALE - st.vsx * D_SCALE) * sub;
@@ -1651,7 +1651,7 @@
     document.addEventListener('click', function (ev) {
       if (!suppressedClickInput) return;
       if (performance.now() <= suppressedClickUntil) {
-        var host = resolveToggleTarget(ev.target);
+        var host = resolveToggleTarget(ev.target, true);
         if (host && host.input === suppressedClickInput) {
           suppressedClickInput = null;
           ev.preventDefault();
@@ -1665,8 +1665,8 @@
     document.addEventListener('pointerdown', function (ev) {
       if (ev.button !== undefined && ev.button !== 0) return;
       if (isToggleBypassed()) return;
-      var host = resolveToggleTarget(ev.target);
-      if (!host) return;
+      var host = resolveToggleTarget(ev.target, false);
+      if (!host || host.input.__lgSaving) return;
       var st = ensureToggleState(host);
       if (!activeToggles.has(st)) {
         st.p = host.input.checked ? 1 : 0;
@@ -1677,15 +1677,19 @@
       st.overRatio = 0;
       st.tPress = 1;
       host.wrap.classList.add('lg-toggle-live', 'is-toggle-pressing');
+      var nowTs = performance.now();
       activeDrag = {
         host: host,
         st: st,
         startX: ev.clientX,
         startY: ev.clientY,
         lastX: ev.clientX,
-        lastTs: performance.now(),
+        downTs: nowTs,
+        lastTs: nowTs,
+        maxAbsDx: 0,
+        maxAbsDy: 0,
         vx: 0,
-        span: Math.max(12, Number(host.travelPx) || 16),
+        span: Math.max(12, Number(host.travelPx) || 18),
         moved: false
       };
       kickToggle(st);
@@ -1695,14 +1699,18 @@
       if (!activeDrag) return;
       var d = activeDrag;
       var st = d.st;
-      if (!st.wrap.isConnected || st.input.disabled || isToggleBypassed()) return;
+      if (!st.wrap.isConnected || st.input.disabled || st.input.__lgSaving || isToggleBypassed()) return;
       var nowTs = performance.now();
       var dtMove = Math.max(0.004, (nowTs - d.lastTs) / 1000);
       var instVx = (ev.clientX - d.lastX) / dtMove;
       d.vx = d.vx * 0.45 + instVx * 0.55;
       d.lastX = ev.clientX;
       d.lastTs = nowTs;
-      if (!d.moved && Math.hypot(ev.clientX - d.startX, ev.clientY - d.startY) > 4) {
+      var absDx = Math.abs(ev.clientX - d.startX);
+      var absDy = Math.abs(ev.clientY - d.startY);
+      if (absDx > d.maxAbsDx) d.maxAbsDx = absDx;
+      if (absDy > d.maxAbsDy) d.maxAbsDy = absDy;
+      if (!d.moved && absDx > 6.5 && absDx >= absDy * 0.72) {
         d.moved = true;
         st.dragging = true;
         st.wrap.classList.add('is-toggle-dragging');
@@ -1710,7 +1718,7 @@
       if (!d.moved) return;
       var r = st.wrap.getBoundingClientRect();
       if (!r || r.width <= 8) return;
-      var pad = 10;
+      var pad = Math.max(8, Math.min(13, r.width * 0.25));
       var span = Math.max(8, r.width - pad * 2);
       d.span = span;
       var rawX = ev.clientX - (r.left + pad);
@@ -1743,17 +1751,24 @@
       st.wrap.classList.remove('is-toggle-pressing', 'is-toggle-dragging');
       if (d.moved && st.dragging) {
         st.dragging = false;
+        var nowTs = performance.now();
         var canceled = Boolean(ev && ev.type === 'pointercancel');
-        var freshFlick = (performance.now() - d.lastTs) < 90 ? d.vx : 0;
-        var normVel = freshFlick / Math.max(12, d.span || 16);
+        var freshFlick = (nowTs - d.lastTs) < 90 ? d.vx : 0;
+        var normVel = freshFlick / Math.max(12, d.span || 18);
         var projectedTp = st.tp + normVel * 0.095;
         var wantChecked = canceled ? Boolean(input.checked) : (projectedTp >= 0.5);
+        // 快速轻点伴随轻微手抖 (6.5px < dx < 48% 行程 且 < 260ms)：自动识别为点击切换而非拖拽取消，根除轻点吞 click 的无响应现象
+        if (!canceled && Boolean(input.checked) === wantChecked
+            && (nowTs - d.downTs) < 260
+            && d.maxAbsDx < Math.max(10.5, (d.span || 18) * 0.48)) {
+          wantChecked = !Boolean(input.checked);
+        }
         st.tp = wantChecked ? 1 : 0;
         if (!canceled && !isNoMag()) {
           st.vp += Math.max(-14, Math.min(14, normVel * 0.36));
         }
         suppressedClickInput = input;
-        suppressedClickUntil = performance.now() + 360;
+        suppressedClickUntil = nowTs + 360;
         if (!canceled && Boolean(input.checked) !== wantChecked) {
           input.checked = wantChecked;
           if (input.hasAttribute && input.hasAttribute('aria-checked')) {
@@ -1769,15 +1784,16 @@
     window.addEventListener('pointercancel', releaseActiveToggle, true);
     window.addEventListener('blur', releaseActiveToggle);
 
-    document.addEventListener('change', function (ev) {
-      if (isToggleBypassed()) return;
-      var host = resolveToggleTarget(ev.target);
-      if (!host) return;
+    function animateToggleInputSync(targetEl) {
+      if (isToggleBypassed()) return null;
+      var host = resolveToggleTarget(targetEl, true);
+      if (!host) return null;
       var st = ensureToggleState(host);
       var nextP = host.input.checked ? 1 : 0;
       var dir = nextP > st.p ? 1 : (nextP < st.p ? -1 : (nextP ? 1 : -1));
       st.tp = nextP;
       st.overRatio = 0;
+      host.wrap.classList.add('lg-toggle-live');
       if (!isNoMag()) {
         if (st.sx < 1.15) {
           st.vsx += 3.2;
@@ -1786,13 +1802,20 @@
         st.vSkew += -dir * 42;
       }
       kickToggle(st);
-    });
+      return st;
+    }
+
+    // 捕获阶段监听 change：保证即使业务层在冒泡回调中同步锁住 input，滑块弹簧与轨道液态填充也能第一时间完整起跳
+    document.addEventListener('change', function (ev) {
+      animateToggleInputSync(ev.target);
+    }, true);
 
     window.__lgToggleEngine = {
       getState: function (el) {
-        var host = resolveToggleTarget(el);
+        var host = resolveToggleTarget(el, true);
         return host ? toggleStates.get(host.wrap) || ensureToggleState(host) : null;
       },
+      syncInput: animateToggleInputSync,
       isRunning: function () { return toggleRaf !== 0; },
       activeCount: function () { return activeToggles.size; },
       resolveHost: resolveToggleTarget

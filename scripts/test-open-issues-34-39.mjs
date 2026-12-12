@@ -2302,3 +2302,83 @@ test('Liquid Glass v3.5.0-beta.30 (P5-1 ~ P5-4): 光学实验室三档官方材�
   assert.equal(vRef.textContent, '1.20');
   assert.equal(vDisp.textContent, '0.32');
 });
+
+test('Liquid Glass v3.5.0-beta.31: Apple iOS 26 宽胶囊滑块开关 (48×26 / 24×20)、(3,4,2) 点击层防覆盖、轻点手抖防吞击、捕获态弹簧存活与黑话开关原地 DOM 保活', () => {
+  const lgCss = fs.readFileSync(path.join(REPO_ROOT, 'public/styles/liquid-glass.css'), 'utf8');
+  const socialV2Js = fs.readFileSync(path.join(REPO_ROOT, 'public/views/social-v2.js'), 'utf8');
+  const sessionsJs = fs.readFileSync(path.join(REPO_ROOT, 'public/views/sessions.js'), 'utf8');
+
+  // 1) CSS 几何与 (3,4,2) 优先级点击层校验：48×26 轨道 + 24×20 扁胶囊滑块 + 18px 行程 + Apple Green (#34c759 / #30d158)
+  assert.match(lgCss, /label\.v2-switch\s*\{[\s\S]*?width:\s*48px;[\s\S]*?height:\s*26px;[\s\S]*?--tg-travel:\s*18px;/, 'v2-switch 必须升级为 48×26 Apple 宽胶囊比例并声明 18px 滑块行程');
+  assert.match(
+    lgCss,
+    /label\.v2-switch\s*>\s*input\[type="checkbox"\]:not\(\[data-slang-select\]\):not\(\[data-sticker-select\]\):not\(#slangCandidateSelectAll\):not\(#slangConfirmedSelectAll\):not\(#slangRejectedSelectAll\)\s*\{[\s\S]*?position:\s*absolute\s*!important;[\s\S]*?inset:\s*-3px\s*!important;/,
+    'v2-switch 内部透明 input 必须具备高于全局 (3,3,1) 胶囊复选框的选择器权重以防相对定位偏移吞击'
+  );
+  assert.match(lgCss, /label\.v2-switch\s*>\s*input:checked\s*\+\s*span\s*\{[\s\S]*?#30d158/, '开启态必须呈现鲜明 Apple System Green 液态轨道');
+  assert.match(lgCss, /label\.v2-switch\.lg-toggle-live\s*>\s*span,[\s\S]*?var\(--tg-fill-pct,\s*0%\)/, '点击弹簧飞行全程也必须实时推进轨道绿色液位');
+  assert.match(lgCss, /label\.v2-switch\s*>\s*span::after\s*\{[\s\S]*?width:\s*24px;[\s\S]*?height:\s*20px;/, '滑块拇指必须升级为 24×20 Apple 标志性宽扁胶囊');
+
+  // 2) 业务层原地 DOM 更新与零 disabled 打断校验
+  assert.match(socialV2Js, /function\s+v2HubPatchFeatListInPlace\s*\(/, '黑话与功能中心开关切换必须支持原地更新卡片属性以保留飞行中的液态透镜 DOM');
+  assert.equal(/async function v2HubToggle[\s\S]{0,220}input\.disabled\s*=\s*true/.test(socialV2Js), false, 'v2HubToggle 保存期间不得设置 input.disabled = true 打断弹簧');
+  assert.match(sessionsJs, /function\s+patchUnifiedSessionRowToggleInPlace\s*\(/, '会话白名单全部视图切换开关必须原地保留滑块节点');
+
+  // 3) 物理引擎实测：(a) 左侧滑块上轻点伴随 8px 手抖不再吞 click；(b) 业务回调同步设 disabled 不中断弹簧飞行
+  let swWrap;
+  let swInput;
+  const h = createLiquidGlassBatchHarness(({ body, document, makeElement }) => {
+    const attach = (n) => { n._ownerDoc = document; return n; };
+    document.documentElement.dataset.theme = 'light';
+    delete document.documentElement.dataset.themeVariant;
+
+    swWrap = attach(makeElement('label', {
+      classes: ['v2-switch'],
+      rect: { left: 50, top: 200, width: 48, height: 26 },
+    }));
+    swInput = attach(makeElement('input', {
+      type: 'checkbox',
+      attrs: { role: 'switch', 'aria-checked': 'false' },
+      rect: { left: 47, top: 197, width: 54, height: 32 },
+    }));
+    const swSpan = attach(makeElement('span', {
+      rect: { left: 50, top: 200, width: 48, height: 26 },
+    }));
+    swWrap.append(swInput, swSpan);
+    body.append(swWrap);
+  });
+
+  const tgEng = h.window.__lgToggleEngine;
+  assert.equal(typeof tgEng.syncInput, 'function', '__lgToggleEngine 必须导出 syncInput 供回滚平滑复位');
+
+  // (a) 模拟用户在未开启开关左侧拇指 (x=58) 快速点击并产生 8px 鼠标微抖 (58 -> 66, 32ms)：旧版会判为未过半程取消并吞掉原生 click
+  let changeFires = 0;
+  swInput.addEventListener('change', () => {
+    changeFires += 1;
+    // 同时模拟外部业务冒泡监听器同步锁死 disabled
+    swInput.disabled = true;
+  });
+
+  swInput.dispatch('pointerdown', { button: 0, clientX: 58, clientY: 212 });
+  h.advanceTime(16);
+  h.window.dispatch('pointermove', { clientX: 66, clientY: 213 });
+  h.advanceTime(16);
+  h.window.dispatch('pointerup', { clientX: 66, clientY: 213 });
+
+  assert.equal(swInput.checked, true, '快速轻点伴随 8px 微抖必须自动提升为有效开关切换，绝不能吞掉点击');
+  assert.equal(swInput.getAttribute('aria-checked'), 'true');
+  assert.equal(changeFires, 1, '微抖轻点切换应精确触发 1 次 change');
+  // 紧随其后的浏览器原生 click 必须被幂等拦截，防止二次翻转回 false
+  assert.equal(swInput.dispatch('click', {}).defaultPrevented, true);
+  assert.equal(swInput.checked, true);
+
+  // (b) 即便冒泡监听器已同步将 swInput.disabled 设为 true，弹簧飞行与 --tg-fill-pct 仍必须完整走完直至着陆清零
+  assert.equal(swInput.disabled, true);
+  assert.equal(tgEng.isRunning(), true, '同步设置 input.disabled = true 不得在首帧杀死正在飞行的滑块弹簧');
+  h.stepFrames(5, 16);
+  const midP = parseFloat(swWrap.style.getPropertyValue('--tg-p'));
+  assert.ok(midP > 0.15 && midP <= 1.08, `disabled 锁定期间滑块仍应顺滑推进 --tg-p (实测 ${midP})`);
+  h.stepFrames(85, 16);
+  assert.equal(tgEng.isRunning(), false, '滑块着陆后必须正常停止 rAF 零空转');
+  assert.equal(swWrap.classList.contains('lg-toggle-live'), false);
+});

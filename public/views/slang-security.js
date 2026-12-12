@@ -564,9 +564,12 @@ function loadSlangConfig() {
     document.getElementById('slangAutoResearch').checked = c.autoResearch === true;
     const autoConfirmEl = document.getElementById('slangAutoConfirm');
     if (autoConfirmEl) autoConfirmEl.checked = c.autoConfirm === true;
-    if (typeof v2HubSlangCfg !== 'undefined') v2HubSlangCfg = c;
-    if (typeof renderV2FeatureHub === 'function') renderV2FeatureHub();
-    else if (typeof renderSlangQuickSwitches === 'function') renderSlangQuickSwitches();
+    if (typeof window.syncV2HubSlangCfg === 'function') window.syncV2HubSlangCfg(c);
+    else if (typeof v2HubSlangCfg !== 'undefined') {
+      v2HubSlangCfg = c;
+      if (typeof renderV2FeatureHub === 'function') renderV2FeatureHub();
+      else if (typeof renderSlangQuickSwitches === 'function') renderSlangQuickSwitches();
+    }
   }).catch(() => {});
 }
 document.getElementById('slangConfigSave').addEventListener('click', async () => {

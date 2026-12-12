@@ -225,8 +225,50 @@ function toggleKeyInWhitelistDraft(key, nextChecked) {
   writeDraftIdSetSafe(inputId, set);
   if (typeof syncWlSaveBar === 'function') syncWlSaveBar();
   if (typeof evaluateObQuotaRisk === 'function') evaluateObQuotaRisk();
-  renderUnifiedSessionsTable();
+  if (!patchUnifiedSessionRowToggleInPlace(key, enable)) {
+    renderUnifiedSessionsTable();
+  }
   syncDrawerWhitelistButton();
+}
+
+function patchUnifiedSessionRowToggleInPlace(key, enable) {
+  if (sessUiFilter !== 'all') return false;
+  const box = document.getElementById('sessionList');
+  if (!box) return false;
+  const rows = Array.from(box.querySelectorAll('tr.sess-row[data-session-key]'));
+  const tr = rows.find((el) => el.dataset.sessionKey === key);
+  if (!tr) return false;
+  const everyRow = buildUnifiedTargetRows();
+  const target = everyRow.find((r) => r.key === key);
+  if (!target || target.session) return false;
+  const kindCounts = {
+    group: everyRow.filter((r) => rowMatchesKind(r, 'group')).length,
+    private: everyRow.filter((r) => rowMatchesKind(r, 'private')).length,
+  };
+  const allRows = everyRow.filter((r) => rowMatchesKind(r, sessUiKind));
+  const enabledCount = allRows.filter((r) => r.inEnabledBucket).length;
+  syncSessFilterTabsUi({ enabled: enabledCount, disabled: allRows.length - enabledCount, all: allRows.length }, kindCounts);
+  tr.classList.toggle('is-disabled', !enable);
+  const sw = tr.querySelector('label.v2-switch');
+  if (sw) sw.title = enable ? '白名单已开启（点击关闭）' : '未加入白名单（点击开启）';
+  const inp = tr.querySelector('[data-wl-toggle-key]');
+  if (inp) {
+    if (inp.checked !== enable) inp.checked = enable;
+    inp.setAttribute('aria-checked', enable ? 'true' : 'false');
+  }
+  const tds = tr.querySelectorAll('td');
+  if (tds[2]) {
+    tds[2].innerHTML = enable
+      ? '<span class="meta">未激活（收到首条消息后建立）</span>'
+      : '<span class="meta">未启用</span>';
+  }
+  if (tds[3] && !target.v2State) {
+    tds[3].innerHTML = enable
+      ? '<span class="pill b">待激活</span>'
+      : '<span class="pill" style="opacity:.68">未启用</span>';
+  }
+  __lastUnifiedSessionsHtml = '';
+  return true;
 }
 
 function maybeSwitchSessionsFilterForEmptySetup() {

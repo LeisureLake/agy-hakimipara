@@ -737,4 +737,16 @@ test('v3.5.0-beta.13 OneBot 已连接自动收起、零跨页泄漏与全量二�
   assert.equal(typeof panel.win.__lgOptics?.applyPreset, 'function', '内嵌面板必须导出 __lgOptics.applyPreset 一键材质切换接口');
   assert.equal(panel.win.__lgOptics.getActivePreset(), 'regular', '内嵌面板初始光学材质预设应为 regular');
   assert.match(lgCssSrc, /@media\s*\(prefers-contrast:\s*more\)\s*\{/, '内嵌面板样式必须包含 prefers-contrast: more 系统高对比度适配');
+
+  // 19) v3.5.0-beta.31 Apple iOS 26 宽胶囊滑块开关、黑话快捷开关首屏即时生成与跨模块配置同步校验
+  assert.equal(typeof panel.win.__lgToggleEngine?.syncInput, 'function', '内嵌面板必须导出 __lgToggleEngine.syncInput 弹簧同步接口');
+  assert.equal(typeof panel.win.syncV2HubSlangCfg, 'function', '内嵌面板必须导出 syncV2HubSlangCfg 跨模块黑话开关同步接口');
+  const slangQuickBox = panel.getEl('slangQuickSwitches');
+  assert.ok(slangQuickBox, '内嵌面板必须包含 #slangQuickSwitches 黑话快捷开关容器');
+  const slangFeatMatches = slangQuickBox.innerHTML.match(/data-feat-toggle="/g) || [];
+  assert.equal(slangFeatMatches.length, 4, '内嵌面板启动时 #slangQuickSwitches 必须即时生成全部 4 项黑话快捷胶囊滑块');
+  panel.win.syncV2HubSlangCfg({ enabled: true, autoExtract: false, autoResearch: true, autoConfirm: false });
+  assert.match(slangQuickBox.innerHTML, /data-feat-toggle="slangInject"\s+checked/, '黑话配置同步后 slangInject 滑块必须切换为 checked');
+  assert.match(slangQuickBox.innerHTML, /data-feat-toggle="slangResearch"\s+checked/, '黑话配置同步后 slangResearch 滑块必须切换为 checked');
+  assert.match(lgCssSrc, /label\.v2-switch\s*\{[\s\S]*?width:\s*48px;[\s\S]*?height:\s*26px;/, '内嵌面板样式必须包含 48×26 Apple 宽胶囊滑块尺寸');
 });

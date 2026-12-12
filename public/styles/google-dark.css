@@ -1657,6 +1657,25 @@
     transform: none;
   }
 
+  /* v3.5.0-beta.31: Google M3 模式下同步对齐 48×26 胶囊开关轨迹位移 */
+  html[data-theme][data-theme-variant^="google-"] label.v2-switch {
+    width: 44px;
+    height: 24px;
+  }
+  html[data-theme][data-theme-variant^="google-"] label.v2-switch > span::after {
+    top: 4px;
+    left: 4px;
+    width: 12px;
+    height: 12px;
+  }
+  html[data-theme][data-theme-variant^="google-"] label.v2-switch > input:checked + span::after {
+    top: 2px;
+    left: 2px;
+    width: 16px;
+    height: 16px;
+    transform: translateX(20px) !important;
+  }
+
   /* 主题整页幕布切换中点：一次性冻结全站所有子模块独立过渡，保证原子帧切换零闪烁 */
   html:root.theme-switching[data-theme],
   html:root.theme-switching[data-theme] *,

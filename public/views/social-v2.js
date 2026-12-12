@@ -1245,9 +1245,40 @@ function v2HubMountPreSleepExtra(container) {
   slot.append(wrap);
 }
 
+let __v2HubLastStructSig = '';
+
+function v2HubSyncCardNodeState(card, f) {
+  if (!card || !f) return;
+  const on = v2HubIsOn(f);
+  card.classList.toggle('is-off', !on);
+  const sw = card.querySelector('label.v2-switch');
+  if (sw) sw.title = on ? '点击关闭' : '点击开启';
+  const inp = card.querySelector('[data-feat-toggle]');
+  if (inp) {
+    if (inp.checked !== on) inp.checked = on;
+    inp.setAttribute('aria-checked', on ? 'true' : 'false');
+  }
+}
+
+function v2HubPatchFeatListInPlace(gridEl, feats) {
+  if (!gridEl || !Array.isArray(feats)) return false;
+  const cards = Array.from(gridEl.children).filter((el) => el && el.classList && el.classList.contains('v2-feat'));
+  if (cards.length !== feats.length) return false;
+  for (let i = 0; i < feats.length; i += 1) {
+    if (cards[i].dataset.featId !== feats[i].id) return false;
+  }
+  for (let i = 0; i < feats.length; i += 1) {
+    v2HubSyncCardNodeState(cards[i], feats[i]);
+  }
+  return true;
+}
+
 function renderV2FeatureHub({ animate = false, force = false } = {}) {
   const body = document.getElementById('v2HubBody');
-  if (!body) return;
+  if (!body) {
+    renderSlangQuickSwitches();
+    return;
+  }
   v2HubBindToggles(body);
   const all = v2HubAllFeatures();
   const totalEl = document.getElementById('v2HubTotal');
@@ -1283,16 +1314,50 @@ function renderV2FeatureHub({ animate = false, force = false } = {}) {
     renderSlangQuickSwitches();
     return;
   }
+
+  const visibleGroups = V2_HUB_CATS.map((cat) => {
+    const inCat = all.filter((f) => f.cat === cat.id);
+    const shown = inCat.filter(v2HubMatches);
+    return { cat, inCat, shown };
+  }).filter((g) => g.shown.length > 0);
+
+  const nextStructSig = JSON.stringify(visibleGroups.map((g) => [g.cat.id, g.shown.map((f) => f.id)]));
+  if (!animate && !force && visibleGroups.length > 0 && nextStructSig === __v2HubLastStructSig) {
+    const groupNodes = Array.from(body.querySelectorAll('.v2-hub-group'));
+    if (groupNodes.length === visibleGroups.length) {
+      let patchedAll = true;
+      for (let i = 0; i < visibleGroups.length; i += 1) {
+        const g = visibleGroups[i];
+        const gNode = groupNodes[i];
+        const gridEl = gNode.querySelector('.v2-hub-grid');
+        if (!v2HubPatchFeatListInPlace(gridEl, g.shown)) {
+          patchedAll = false;
+          break;
+        }
+        const countBtn = gNode.querySelector('.v2-hub-group-count');
+        if (countBtn) {
+          const onInCat = g.inCat.filter(v2HubIsOn).length;
+          const allOn = onInCat === g.inCat.length;
+          countBtn.textContent = `${onInCat} / ${g.inCat.length} 已启用`;
+          countBtn.title = `点击一键${allOn ? '关闭' : '开启'}本组全部 ${g.inCat.length} 项功能`;
+        }
+      }
+      if (patchedAll) {
+        __v2HubLastBodySig = nextBodySig;
+        renderSlangQuickSwitches();
+        return;
+      }
+    }
+  }
+
   __v2HubLastBodySig = nextBodySig;
+  __v2HubLastStructSig = nextStructSig;
 
   v2HubStashWelcomeExtra();
   v2HubStashMessageMergeExtra();
   v2HubStashPreSleepExtra();
 
-  const groups = V2_HUB_CATS.map((cat) => {
-    const inCat = all.filter((f) => f.cat === cat.id);
-    const shown = inCat.filter(v2HubMatches);
-    if (!shown.length) return '';
+  const groups = visibleGroups.map(({ cat, inCat, shown }) => {
     const onInCat = inCat.filter(v2HubIsOn).length;
     const allOn = onInCat === inCat.length;
     return `<div class="v2-hub-group"><div class="v2-hub-group-head"><div>`
@@ -1321,11 +1386,21 @@ function renderSlangQuickSwitches() {
   if (!box) return;
   v2HubBindToggles(box);
   const feats = V2_HUB_FEATURES.filter((f) => f.slang);
+  if (v2HubPatchFeatListInPlace(box, feats)) {
+    __v2HubLastSlangHtml = feats.map(v2HubCardHtml).join('');
+    return;
+  }
   const nextHtml = feats.map(v2HubCardHtml).join('');
-  if (nextHtml === __v2HubLastSlangHtml) return;
+  if (nextHtml === __v2HubLastSlangHtml && box.children.length > 0) return;
   __v2HubLastSlangHtml = nextHtml;
   box.innerHTML = nextHtml;
 }
+window.renderSlangQuickSwitches = renderSlangQuickSwitches;
+window.syncV2HubSlangCfg = function syncV2HubSlangCfg(nextCfg) {
+  v2HubSlangCfg = nextCfg && typeof nextCfg === 'object' ? { ...nextCfg } : {};
+  renderV2FeatureHub();
+};
+renderSlangQuickSwitches();
 
 async function v2HubToggleGroup(catId, btn) {
   const cat = V2_HUB_CATS.find((c) => c.id === catId);
@@ -1369,7 +1444,7 @@ async function v2HubToggleGroup(catId, btn) {
       }
     }
     updateV2PromptOverheadCard();
-    renderV2FeatureHub({ force: true });
+    renderV2FeatureHub();
     try {
       const cp = await api('/api/socialV2/custom-preset', 'POST', { action: 'save' });
       if (cp?.ok) {
@@ -1397,8 +1472,14 @@ async function refreshV2HubSlangCfg() {
 }
 
 async function v2HubToggle(f, input) {
+  if (input.__lgSaving) return;
   const on = input.checked;
-  input.disabled = true;
+  input.__lgSaving = true;
+  const swWrap = input.closest('label.v2-switch');
+  const cardEl = input.closest('.v2-feat');
+  swWrap?.classList.add('is-toggle-saving');
+  if (swWrap) swWrap.title = on ? '点击关闭' : '点击开启';
+  cardEl?.classList.toggle('is-off', !on);
   input.setAttribute('aria-checked', String(on));
   try {
     let r;
@@ -1429,9 +1510,13 @@ async function v2HubToggle(f, input) {
   } catch (err) {
     input.checked = !on;
     input.setAttribute('aria-checked', String(!on));
+    if (swWrap) swWrap.title = !on ? '点击关闭' : '点击开启';
+    cardEl?.classList.toggle('is-off', on);
+    window.__lgToggleEngine?.syncInput?.(input);
     showConsoleToast('❌ 切换失败：' + (err?.message ?? err));
   } finally {
-    input.disabled = false;
+    input.__lgSaving = false;
+    swWrap?.classList.remove('is-toggle-saving');
   }
 }
 
@@ -1499,8 +1584,12 @@ function closeProactiveGroups(restoreFocus = true) {
 }
 
 async function saveProactiveGroup(input) {
+  if (input.__lgSaving) return;
   const enabled = input.checked;
-  input.disabled = true;
+  input.__lgSaving = true;
+  const swWrap = input.closest('label.v2-switch');
+  swWrap?.classList.add('is-toggle-saving');
+  if (swWrap) swWrap.title = enabled ? '点击关闭' : '点击开启';
   input.setAttribute('aria-checked', String(enabled));
   input.closest('.v2-feat')?.classList.toggle('is-off', !enabled);
   try {
@@ -1510,10 +1599,13 @@ async function saveProactiveGroup(input) {
   } catch (err) {
     input.checked = !enabled;
     input.setAttribute('aria-checked', String(!enabled));
+    if (swWrap) swWrap.title = !enabled ? '点击关闭' : '点击开启';
     input.closest('.v2-feat')?.classList.toggle('is-off', enabled);
+    window.__lgToggleEngine?.syncInput?.(input);
     showConsoleToast('❌ 分群主动冒泡保存失败：' + (err?.message ?? err));
   } finally {
-    input.disabled = false;
+    input.__lgSaving = false;
+    swWrap?.classList.remove('is-toggle-saving');
   }
 }
 
@@ -1872,8 +1964,12 @@ document.getElementById('v2OpRefreshBtn')?.addEventListener('click', async () =>
   }
 });
 document.getElementById('v2OpMasterSwitch')?.addEventListener('change', async (ev) => {
-  const on = ev.target.checked;
-  ev.target.disabled = true;
+  const input = ev.target;
+  if (input.__lgSaving) return;
+  const on = input.checked;
+  input.__lgSaving = true;
+  const swWrap = input.closest('label.v2-switch');
+  swWrap?.classList.add('is-toggle-saving');
   try {
     const r = await api('/api/socialV2/config', 'POST', { proactive: { ownerPrivateEnabled: on } });
     if (!r?.ok) throw new Error(r?.error || '保存失败');
@@ -1882,10 +1978,12 @@ document.getElementById('v2OpMasterSwitch')?.addEventListener('change', async (e
     await fetchOwnerProactiveStatus({ hydrateForm: false });
     showConsoleToast(on ? '✅ 已开启管理员私聊主动搭话' : '⏸ 已关闭管理员私聊主动搭话');
   } catch (err) {
-    ev.target.checked = !on;
+    input.checked = !on;
+    window.__lgToggleEngine?.syncInput?.(input);
     showConsoleToast('❌ 开关保存失败：' + (err?.message ?? err));
   } finally {
-    ev.target.disabled = false;
+    input.__lgSaving = false;
+    swWrap?.classList.remove('is-toggle-saving');
   }
 });
 function setOwnerProactiveSubTab(tabName) {
@@ -2166,18 +2264,24 @@ function closeMusicConfigPage(restoreFocus = true) {
 
 document.getElementById('v2MusicConfigBack')?.addEventListener('click', () => closeMusicConfigPage());
 document.getElementById('v2MusicMasterSwitch')?.addEventListener('change', async (ev) => {
-  const on = ev.target.checked;
-  ev.target.disabled = true;
+  const input = ev.target;
+  if (input.__lgSaving) return;
+  const on = input.checked;
+  input.__lgSaving = true;
+  const swWrap = input.closest('label.v2-switch');
+  swWrap?.classList.add('is-toggle-saving');
   try {
     const r = await api('/api/music/config', 'POST', { enabled: on });
     if (!r?.ok) throw new Error(r?.error || '保存失败');
     renderMusicConfigStatus(r);
     showConsoleToast(on ? '✅ 已开启网易云 / QQ 音乐功能' : '⏸ 已关闭网易云 / QQ 音乐功能');
   } catch (err) {
-    ev.target.checked = !on;
+    input.checked = !on;
+    window.__lgToggleEngine?.syncInput?.(input);
     showConsoleToast('❌ 保存失败：' + (err?.message ?? err));
   } finally {
-    ev.target.disabled = false;
+    input.__lgSaving = false;
+    swWrap?.classList.remove('is-toggle-saving');
   }
 });
 document.getElementById('v2MusicSaveConfigBtn')?.addEventListener('click', async () => {
