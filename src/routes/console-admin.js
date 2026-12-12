@@ -52,6 +52,7 @@ import { SENSITIVE_RE } from '../sensitive.js';
 import { evaluateReplyGuard } from '../v2-hybrid-speedup.js';
 import { createSlangEntry, normalizeSlangScope, SLANG_STATUS } from '../slang-learner.js';
 import { filterRealFriends } from '../contacts-filter.js';
+import { sendChunkableImageJson } from './extensions-and-stickers.js';
 
 const AGY_DEFAULT_MODEL = DEFAULT_AGY_MODEL;
 const AGY_DEFAULT_EFFORT = 'low';
@@ -2683,14 +2684,21 @@ export function createConsoleAdminRoutes(ctx) {
           _res.end(buf);
           return true;
         }
-        sendJson({
-          ok: true,
+        const bgMeta = {
           hasBg: true,
-          mimeType: sniff.mime,
           ext: sniff.ext,
-          bytes: buf.length,
           updatedAt: bgInfo.mtimeMs,
           fileName: prefs.fileName || `ui-custom-bg.${sniff.ext}`,
+        };
+        if (url.searchParams.get('chunked') === '1' || url.searchParams.get('chunk') !== null) {
+          sendChunkableImageJson({ url, sendJson, buffer: buf, mimeType: sniff.mime, extraMeta: bgMeta });
+          return true;
+        }
+        sendJson({
+          ok: true,
+          ...bgMeta,
+          mimeType: sniff.mime,
+          bytes: buf.length,
           dataUrl: `data:${sniff.mime};base64,${buf.toString('base64')}`,
         });
         return true;

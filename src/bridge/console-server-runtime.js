@@ -701,7 +701,7 @@ export function startConsoleServerRuntime(deps) {
     computeWakeSafetyV2,
     confirmedSlangListV2,
     get consoleToken() { return getConsoleToken(); },
-    set consoleToken(v) { setConsoleToken(v); },
+    set consoleToken(v) { setConsoleToken(v); deps.desktopPetRuntime?.syncManifest?.(); },
     get currentMode() { return getCurrentMode(); },
     set currentMode(v) { setCurrentMode(v); },
     currentRoleHint,
@@ -1563,7 +1563,8 @@ export function startConsoleServerRuntime(deps) {
     const actual = server.address()?.port ?? port;
     deps.desktopPetRuntime?.bindServerPort?.(actual, (boundP) => {
       const u = new URL(`http://127.0.0.1:${boundP}/pet`);
-      if (consoleToken) u.searchParams.set('token', consoleToken);
+      const liveTok = typeof getConsoleToken === 'function' ? String(getConsoleToken() || '').trim() : '';
+      if (liveTok) u.searchParams.set('token', liveTok);
       u.searchParams.set('mode', 'popup');
       return u.toString();
     });

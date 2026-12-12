@@ -1,7 +1,11 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
+import crypto from 'node:crypto';
 import fs from 'node:fs';
+import http from 'node:http';
+import net from 'node:net';
 import path from 'node:path';
+import { spawn } from 'node:child_process';
 import {
   DESKTOP_PET_SESSION_KEY,
   createDesktopPetRuntime,
@@ -11,10 +15,51 @@ import {
   writePetHostManifest,
 } from '../src/desktop-pet.js';
 import { createDesktopPetRoutes } from '../src/routes/desktop-pet.js';
+import { JSON_IMAGE_CHUNK_BYTES, JSON_IMAGE_INLINE_MAX_BYTES, sendChunkableImageJson } from '../src/routes/extensions-and-stickers.js';
+import { buildMcpConsoleHtml } from '../src/mcp-console-app.js';
 import { normalizeWechatConfig } from '../src/bridge/bootstrap-fs-and-lock.js';
 import { buildPrivateCrossGroupMemory } from '../src/bm25-search.js';
 import { createSqliteMemoryEngine } from '../src/memory-sqlite.js';
 import { createOwnerProactiveScheduler } from '../src/bridge/owner-proactive-scheduler.js';
+
+function cleanSandboxDir(dirPath) {
+  if (!dirPath || !fs.existsSync(dirPath)) return;
+  for (const ent of fs.readdirSync(dirPath, { withFileTypes: true })) {
+    const full = path.join(dirPath, ent.name);
+    if (ent.isDirectory()) cleanSandboxDir(full);
+    else { try { fs.unlinkSync(full); } catch {} }
+  }
+  try { fs.rmdirSync(dirPath); } catch {}
+}
+
+function getFreeLoopbackPort() {
+  return new Promise((resolve, reject) => {
+    const srv = net.createServer();
+    srv.on('error', reject);
+    srv.listen(0, '127.0.0.1', () => {
+      const p = srv.address().port;
+      srv.close(() => resolve(p));
+    });
+  });
+}
+
+function encodeClientWsTextFrame(str) {
+  const payload = Buffer.from(str, 'utf8');
+  const mask = crypto.randomBytes(4);
+  const len = payload.length;
+  let header;
+  if (len < 126) {
+    header = Buffer.from([0x81, 0x80 | len]);
+  } else {
+    header = Buffer.alloc(4);
+    header[0] = 0x81;
+    header[1] = 0x80 | 126;
+    header.writeUInt16BE(len, 2);
+  }
+  const masked = Buffer.alloc(len);
+  for (let i = 0; i < len; i += 1) masked[i] = payload[i] ^ mask[i & 3];
+  return Buffer.concat([header, mask, masked]);
+}
 
 test('desktop-pet: 配置归一化、四档情绪标签剥离与三态昼夜待机表情推导', () => {
   const cfg = normalizeDesktopPetConfig({
@@ -186,6 +231,7 @@ test('desktop-pet: pet-host.json 握手清单、双源回退本地缓存、HTTP 
 
   scheduler.clearOwnerAlarmTimers('private:10001');
   runtime.close();
+  cleanSandboxDir(sandboxDir);
 });
 
 test('desktop-pet & memory-interop: 桌宠与主人QQ及微信三端猫的记忆互通与零撞号隔离', () => {
@@ -332,5 +378,254 @@ test('desktop-pet & memory-interop: 桌宠与主人QQ及微信三端猫的记忆
     assert.equal(nonOwnerCross, '');
   } finally {
     mem.close();
+    cleanSandboxDir(memDir);
   }
+});
+
+test('desktop-pet E2E bridge subprocess: main() 作用域 desktopPetRuntime、pet-host.json 实时令牌写入与跨端冒泡回归守护', async () => {
+  const e2eDir = path.join(process.cwd(), 'state', `pet-e2e-bridge-${process.pid}-${Date.now()}`);
+  fs.mkdirSync(e2eDir, { recursive: true });
+  const bridgePort = await getFreeLoopbackPort();
+  const sidecarPort = await getFreeLoopbackPort();
+  const consoleAuthKey = 'pet-e2e-auth-key-9876543210abcdef';
+
+  fs.writeFileSync(
+    path.join(e2eDir, 'config.json'),
+    JSON.stringify({
+      consolePort: bridgePort,
+      consoleToken: consoleAuthKey,
+      mode: 'reserved2',
+      ownerQQ: '10001',
+      allow: { groups: [], private: ['10001'], allowAllWhenEmpty: false },
+      desktopPet: {
+        enabled: true,
+        focusMode: true,
+        syncMemoryWithChat: true,
+      },
+      socialV2: {
+        enabled: true,
+        proactive: {
+          enabled: true,
+          ownerPrivateEnabled: true,
+          allowPrivate: true,
+        },
+      },
+      agy: {
+        backendMode: 'client-ls',
+        contextGuard: { enabled: false, maxTurnsPerConv: 9 },
+      },
+      onebot: {
+        preset: 'napcat-reverse',
+        mode: 'ws-reverse',
+        reversePath: '/onebot/v11/ws',
+        wsUrl: '',
+        httpUrl: '',
+        accessToken: '',
+      },
+    }, null, 2),
+    'utf8',
+  );
+
+  const child = spawn(process.execPath, [path.join(process.cwd(), 'src', 'bridge.js')], {
+    cwd: process.cwd(),
+    env: {
+      ...process.env,
+      QQ_CAT_DATA_DIR: e2eDir,
+      QQ_CAT_SIDECAR_PORT: String(sidecarPort),
+    },
+    stdio: ['ignore', 'pipe', 'pipe'],
+  });
+
+  let logs = '';
+  child.stdout.on('data', (d) => { logs += d.toString('utf8'); });
+  child.stderr.on('data', (d) => { logs += d.toString('utf8'); });
+
+  let wsSocket = null;
+  try {
+    let ready = false;
+    for (let i = 0; i < 40; i += 1) {
+      try {
+        const res = await fetch(`http://127.0.0.1:${bridgePort}/api/pet/status`, {
+          headers: { 'x-console-token': consoleAuthKey },
+          signal: AbortSignal.timeout(1000),
+        });
+        if (res.ok) {
+          ready = true;
+          break;
+        }
+      } catch {}
+      await new Promise((r) => setTimeout(r, 150));
+    }
+    assert.equal(ready, true, `bridge.js 未能在预期时间内启动，日志:\n${logs}`);
+
+    // 1. 验证 server.listen 阶段写入 pet-host.json 成功且携带实时 consoleToken（防 consoleToken is not defined）
+    const manifestPath = path.join(e2eDir, 'state', 'pet-host.json');
+    assert.equal(fs.existsSync(manifestPath), true, `pet-host.json 未生成，日志:\n${logs}`);
+    const manifest = JSON.parse(fs.readFileSync(manifestPath, 'utf8'));
+    assert.equal(manifest.port, bridgePort);
+    assert.equal(manifest.focusMode, true);
+    assert.match(manifest.petUrl, new RegExp(`token=${consoleAuthKey}`));
+    assert.match(manifest.petUrl, /mode=popup/);
+
+    // 2. 验证真实 bridge.js 进程中 ownerProactiveScheduler 访问 main() 作用域 desktopPetRuntime.isFocusModeActive() 不抛 ReferenceError
+    const checkRes = await fetch(`http://127.0.0.1:${bridgePort}/api/socialV2/owner-proactive/action`, {
+      method: 'POST',
+      headers: {
+        'content-type': 'application/json',
+        'x-console-token': consoleAuthKey,
+      },
+      body: JSON.stringify({ action: 'run_check_now', ignoreCooldown: true }),
+    });
+    assert.equal(checkRes.status, 200);
+    const checkJson = await checkRes.json();
+    assert.equal(checkJson.ok, true);
+    assert.equal(checkJson.triggered, false);
+    assert.equal(checkJson.reason, '桌宠专注免打扰中');
+
+    // 3. 验证通过反向 OneBot WS 收到主人 QQ 私聊消息时，onOwnerCrossChannelBubble 能直达 main() 的 desktopPetRuntime
+    wsSocket = await new Promise((resolve, reject) => {
+      const req = http.request({
+        host: '127.0.0.1',
+        port: bridgePort,
+        path: '/onebot/v11/ws',
+        headers: {
+          Connection: 'Upgrade',
+          Upgrade: 'websocket',
+          'Sec-WebSocket-Version': '13',
+          'Sec-WebSocket-Key': crypto.randomBytes(16).toString('base64'),
+          'X-Self-ID': '20001',
+          'X-Client-Role': 'Universal',
+        },
+      });
+      req.on('error', reject);
+      req.on('upgrade', (_res, sock) => resolve(sock));
+      req.end();
+    });
+    wsSocket.write(encodeClientWsTextFrame(JSON.stringify({
+      time: Math.floor(Date.now() / 1000),
+      self_id: 20001,
+      post_type: 'message',
+      message_type: 'private',
+      sub_type: 'friend',
+      message_id: 91001,
+      user_id: 10001,
+      raw_message: '主人在QQ发来跨端冒泡回归验证',
+      message: '主人在QQ发来跨端冒泡回归验证',
+      sender: { user_id: 10001, nickname: '铲屎官' },
+    })));
+
+    let sawCrossBubble = false;
+    for (let i = 0; i < 20; i += 1) {
+      const stRes = await fetch(`http://127.0.0.1:${bridgePort}/api/pet/status`, {
+        headers: { 'x-console-token': consoleAuthKey },
+      });
+      const stJson = await stRes.json();
+      if (stJson?.lastBubble?.channel === 'qq' && String(stJson?.lastBubble?.text || '').includes('跨端冒泡回归验证')) {
+        sawCrossBubble = true;
+        break;
+      }
+      await new Promise((r) => setTimeout(r, 100));
+    }
+    assert.equal(sawCrossBubble, true, `桌宠未收到主人 QQ 跨端消息冒泡，日志:\n${logs}`);
+
+    // 4. 验证 GET /pet 页面鉴权与渲染正常，且整个进程无任何 ReferenceError 或 pet-host.json 报错
+    const petPageRes = await fetch(`http://127.0.0.1:${bridgePort}/pet?mode=embed`, {
+      headers: { 'x-console-token': consoleAuthKey },
+    });
+    assert.equal(petPageRes.status, 200);
+    const petHtml = await petPageRes.text();
+    assert.match(petHtml, /GEMINI 桌宠/);
+    assert.equal(child.exitCode, null, `bridge.js 进程意外退出: code=${child.exitCode}`);
+    assert.doesNotMatch(logs, /ReferenceError/);
+    assert.doesNotMatch(logs, /写入 pet-host\.json 失败/);
+  } finally {
+    try { wsSocket?.destroy(); } catch {}
+    try { child.kill('SIGTERM'); } catch {}
+    await new Promise((resolve) => {
+      if (child.exitCode !== null || child.signalCode !== null) return resolve();
+      const t = setTimeout(() => {
+        try { child.kill('SIGKILL'); } catch {}
+        resolve();
+      }, 1500);
+      child.once('exit', () => { clearTimeout(t); resolve(); });
+    });
+    cleanSandboxDir(e2eDir);
+  }
+});
+
+test('MCP App 生图工作室大图无损分块传输: 6.7MB 原图 27 块拼接 SHA-256 严格一致、单行 JSON-RPC 帧 < 0.4MB 且越界返回 400', () => {
+  assert.equal(JSON_IMAGE_INLINE_MAX_BYTES, 192 * 1024);
+  assert.equal(JSON_IMAGE_CHUNK_BYTES, 255 * 1024);
+  assert.equal(JSON_IMAGE_CHUNK_BYTES % 3, 0, '分块原始字节数必须为 3 的整数倍以避免中间块出现 Base64 填充符');
+
+  const callChunkHelper = (queryStr, buffer, mimeType = 'image/jpeg') => {
+    let status = 200;
+    let payload = null;
+    const url = { searchParams: new URLSearchParams(queryStr) };
+    sendChunkableImageJson({
+      url,
+      id: 'ref_sample_large',
+      buffer,
+      mimeType,
+      sendJson: (obj, code = 200) => {
+        status = code;
+        payload = obj;
+      },
+    });
+    return { status, payload };
+  };
+
+  // 1. <= 192KB 小图直接单次内联返回 dataUrl
+  const smallBuf = Buffer.alloc(64 * 1024, 0x5a);
+  const smallRes = callChunkHelper('id=ref_small&format=json', smallBuf, 'image/png');
+  assert.equal(smallRes.status, 200);
+  assert.equal(smallRes.payload.ok, true);
+  assert.equal(smallRes.payload.chunked, undefined);
+  assert.equal(smallRes.payload.dataUrl, `data:image/png;base64,${smallBuf.toString('base64')}`);
+
+  // 2. ~6.7MB 大参考图自动切换为 27 块无损分块协议，且任意单块 JSON 帧均远低于 MCP 单行长度上限
+  const bigSize = (6860 * 1024) + 19;
+  const bigBuf = Buffer.alloc(bigSize);
+  for (let i = 0; i < bigSize; i += 1) bigBuf[i] = (i * 31 + 17) & 0xff;
+  const expectedSha256 = crypto.createHash('sha256').update(bigBuf).digest('hex');
+
+  const metaRes = callChunkHelper('id=ref_sample_large&format=json', bigBuf, 'image/jpeg');
+  assert.equal(metaRes.status, 200);
+  assert.equal(metaRes.payload.ok, true);
+  assert.equal(metaRes.payload.chunked, true);
+  assert.equal(metaRes.payload.dataUrl, undefined);
+  assert.equal(metaRes.payload.bytes, bigSize);
+  assert.equal(metaRes.payload.totalChunks, 27);
+
+  const b64Parts = [];
+  for (let idx = 0; idx < metaRes.payload.totalChunks; idx += 1) {
+    const cRes = callChunkHelper(`id=ref_sample_large&format=json&chunk=${idx}`, bigBuf, 'image/jpeg');
+    assert.equal(cRes.status, 200);
+    assert.equal(cRes.payload.ok, true);
+    assert.equal(cRes.payload.chunk, idx);
+    if (idx < metaRes.payload.totalChunks - 1) {
+      assert.equal(cRes.payload.data.includes('='), false, `非末块 #${idx} 不得包含 Base64 '=' 填充`);
+    }
+    const simulatedMcpRpcFrame = JSON.stringify({
+      content: [{ type: 'text', text: '{"ok":true,"status":200,"_via":"structuredContent"}' }],
+      structuredContent: { ok: true, status: 200, json: cRes.payload },
+    });
+    assert.ok(simulatedMcpRpcFrame.length < 400_000, `第 #${idx} 块 MCP JSON-RPC 单行帧必须 < 0.4MB，实际 ${simulatedMcpRpcFrame.length}`);
+    b64Parts.push(cRes.payload.data);
+  }
+
+  const restoredBuf = Buffer.from(b64Parts.join(''), 'base64');
+  const restoredSha256 = crypto.createHash('sha256').update(restoredBuf).digest('hex');
+  assert.equal(restoredBuf.length, bigBuf.length);
+  assert.equal(restoredSha256, expectedSha256, '27 块拼接还原后 SHA-256 必须与 6.7MB 原图 100% 一致');
+
+  // 3. 越界与非法 chunk 参数严格返回 400
+  assert.equal(callChunkHelper('id=ref_sample_large&format=json&chunk=27', bigBuf).status, 400);
+  assert.equal(callChunkHelper('id=ref_sample_large&format=json&chunk=-1', bigBuf).status, 400);
+  assert.equal(callChunkHelper('id=ref_sample_large&format=json&chunk=abc', bigBuf).status, 400);
+
+  // 4. MCP App 单文件 HTML 已内联最新分块加载逻辑
+  const mcpHtml = buildMcpConsoleHtml();
+  assert.match(mcpHtml, /fetchChunkedImageDataUrl/);
+  assert.match(mcpHtml, /__catFetchChunkedImageDataUrl/);
 });

@@ -45,6 +45,7 @@ import { normalizeUpdaterConfig } from '../self-updater.js';
 import { normalizeTrpgConfig } from '../trpg-dice.js';
 import { normalizeFactCheckConfig } from '../fact-check.js';
 import { normalizeSemanticAuxConfig } from '../semantic-backend.js';
+import { normalizeDesktopPetConfig } from '../desktop-pet.js';
 import {
   normalizeDisabledPacks,
   normalizeStickerSendProbability,
@@ -768,6 +769,7 @@ export function createConfigAndTokenGuard({
     cfg.companion = normalizeCompanionConfig(file.companion);
     cfg.groupStyle = normalizeGroupStyleConfig(file.groupStyle);
     cfg.updater = normalizeUpdaterConfig(file.updater);
+    cfg.desktopPet = normalizeDesktopPetConfig(file.desktopPet);
 
     return cfg;
 }

@@ -37,6 +37,60 @@ import {
 } from '../ref-image-lib.js';
 import { generateImageWithCodex } from '../codex-imagegen.js';
 
+export const JSON_IMAGE_INLINE_MAX_BYTES = 192 * 1024;
+export const JSON_IMAGE_CHUNK_BYTES = 255 * 1024; // 3 字节整数倍 (261120 % 3 === 0)，保证非末块 Base64 无 '=' 填充，拼接 100% 无损一致
+
+export function sendChunkableImageJson({ url, sendJson, id, buffer, mimeType, extraMeta = {} }) {
+  const totalChunks = Math.max(1, Math.ceil(buffer.length / JSON_IMAGE_CHUNK_BYTES));
+  const rawChunk = url.searchParams.get('chunk');
+  if (rawChunk !== null && rawChunk !== '') {
+    const trimmed = String(rawChunk).trim();
+    if (!/^\d+$/.test(trimmed)) {
+      sendJson({ ok: false, error: '无效的分块索引 chunk', totalChunks }, 400);
+      return;
+    }
+    const chunkIdx = Number(trimmed);
+    if (!Number.isInteger(chunkIdx) || chunkIdx < 0 || chunkIdx >= totalChunks) {
+      sendJson({ ok: false, error: `分块索引越界: ${chunkIdx} (共 ${totalChunks} 块)`, totalChunks }, 400);
+      return;
+    }
+    const start = chunkIdx * JSON_IMAGE_CHUNK_BYTES;
+    const slice = buffer.subarray(start, Math.min(buffer.length, start + JSON_IMAGE_CHUNK_BYTES));
+    sendJson({
+      ok: true,
+      ...(id !== undefined ? { id } : {}),
+      mimeType,
+      chunked: true,
+      chunk: chunkIdx,
+      totalChunks,
+      bytes: buffer.length,
+      data: slice.toString('base64'),
+    });
+    return;
+  }
+  if (buffer.length <= JSON_IMAGE_INLINE_MAX_BYTES) {
+    sendJson({
+      ok: true,
+      ...(id !== undefined ? { id } : {}),
+      mimeType,
+      bytes: buffer.length,
+      ...extraMeta,
+      dataUrl: `data:${mimeType};base64,${buffer.toString('base64')}`,
+    });
+    return;
+  }
+  sendJson({
+    ok: true,
+    ...(id !== undefined ? { id } : {}),
+    mimeType,
+    chunked: true,
+    bytes: buffer.length,
+    chunkBytes: JSON_IMAGE_CHUNK_BYTES,
+    totalChunks,
+    ...extraMeta,
+  });
+}
+
 function readJsonBodyWithLimit(req, maxBytes = 20 * 1024 * 1024, timeoutMs = 30_000) {
   return new Promise((resolve, reject) => {
     const chunks = [];
@@ -592,12 +646,7 @@ export function createExtensionsAndStickersRoutes(ctx) {
         }
         const mime = detectStickerMime(buf);
         if (url.searchParams.get('format') === 'json') {
-          sendJson({
-            ok: true,
-            id,
-            mimeType: mime,
-            dataUrl: `data:${mime};base64,${buf.toString('base64')}`,
-          });
+          sendChunkableImageJson({ url, sendJson, id, buffer: buf, mimeType: mime });
           return true;
         }
         res.writeHead(200, {
@@ -1119,12 +1168,7 @@ export function createExtensionsAndStickersRoutes(ctx) {
         try {
           const { buffer, mimeType } = refImageStore.readFileBuffer(id);
           if (String(url.searchParams.get('format') || '').toLowerCase() === 'json') {
-            sendJson({
-              ok: true,
-              id,
-              mimeType,
-              dataUrl: `data:${mimeType};base64,${buffer.toString('base64')}`,
-            });
+            sendChunkableImageJson({ url, sendJson, id, buffer, mimeType });
             return true;
           }
           res.writeHead(200, {
@@ -1284,11 +1328,13 @@ export function createExtensionsAndStickersRoutes(ctx) {
               fileName: 'outfit-extracted.png',
             });
             log(`控制台：一键提取服饰入库 [${savedItem.name}] (${engineLabel})，标签=${savedItem.tags.join(',') || '无'}`);
+            const omitInlinePreview = body?.omitLargeInlinePreview === true && outBuf.length > JSON_IMAGE_INLINE_MAX_BYTES;
             sendJson({
               ok: true,
               saved: true,
               item: savedItem,
-              previewDataUrl,
+              previewDataUrl: omitInlinePreview ? '' : previewDataUrl,
+              previewChunkedRefId: omitInlinePreview ? savedItem.id : '',
               engineLabel,
               elapsedMs: Number(genRes?.elapsedMs) || 0,
               promptUsed,

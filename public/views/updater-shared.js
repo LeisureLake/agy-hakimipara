@@ -2199,6 +2199,47 @@ function buildStickerImageSrc(id) {
   return `/api/stickers/image?${q.toString()}`;
 }
 
+const stickerImageInflightMap = new Map();
+const refImageInflightMap = new Map();
+
+async function fetchChunkedImageDataUrl(baseUrl, { concurrency = 3 } = {}) {
+  const r = await api(baseUrl);
+  if (!r || !r.ok) return r || { ok: false };
+  if (typeof r.dataUrl === 'string' && r.dataUrl) return r;
+  const total = Number(r.totalChunks) || 0;
+  if (!r.chunked || total <= 0) return r;
+  const parts = new Array(total);
+  const sep = baseUrl.includes('?') ? '&' : '?';
+  let nextIdx = 0;
+  let failedErr = null;
+  const workerCount = Math.min(Math.max(1, Number(concurrency) || 3), total);
+  const runWorker = async () => {
+    while (!failedErr) {
+      const idx = nextIdx;
+      nextIdx += 1;
+      if (idx >= total) break;
+      const cr = await api(`${baseUrl}${sep}chunk=${idx}`);
+      if (!cr || !cr.ok || typeof cr.data !== 'string') {
+        failedErr = new Error(cr?.error || `图片分块 #${idx} 拉取失败`);
+        break;
+      }
+      parts[idx] = cr.data;
+    }
+  };
+  const workers = [];
+  for (let w = 0; w < workerCount; w += 1) workers.push(runWorker());
+  await Promise.all(workers);
+  if (failedErr) throw failedErr;
+  const mime = r.mimeType || 'image/png';
+  return {
+    ...r,
+    dataUrl: `data:${mime};base64,${parts.join('')}`,
+  };
+}
+if (typeof window !== 'undefined') {
+  window.__catFetchChunkedImageDataUrl = fetchChunkedImageDataUrl;
+}
+
 function attachStickerImageThumb(imgEl, id) {
   if (!imgEl || !id) return;
   imgEl.dataset.stickerId = String(id);
@@ -2211,7 +2252,13 @@ function attachStickerImageThumb(imgEl, id) {
   const loadViaApi = () => {
     if (imgEl.dataset.fallbackTried === '1') return;
     imgEl.dataset.fallbackTried = '1';
-    void api(`/api/stickers/image?id=${encodeURIComponent(id)}&format=json`).then((r) => {
+    let task = stickerImageInflightMap.get(id);
+    if (!task) {
+      task = fetchChunkedImageDataUrl(`/api/stickers/image?id=${encodeURIComponent(id)}&format=json`)
+        .finally(() => { stickerImageInflightMap.delete(id); });
+      stickerImageInflightMap.set(id, task);
+    }
+    void task.then((r) => {
       if (r?.ok && r.dataUrl) {
         if (stickerDataUrlCache.size >= 200) {
           const oldestKey = stickerDataUrlCache.keys().next().value;
@@ -2913,6 +2960,7 @@ function buildRefImageSrc(id) {
 
 function attachRefImageThumb(imgEl, id) {
   if (!imgEl || !id) return;
+  imgEl.dataset.refId = String(id);
   const cached = refImageDataUrlCache.get(id);
   if (cached) {
     imgEl.src = cached;
@@ -2921,14 +2969,22 @@ function attachRefImageThumb(imgEl, id) {
   const loadViaApi = () => {
     if (imgEl.dataset.fallbackTried === '1') return;
     imgEl.dataset.fallbackTried = '1';
-    void api(`/api/ref-images/image?id=${encodeURIComponent(id)}&format=json`).then((r) => {
+    let task = refImageInflightMap.get(id);
+    if (!task) {
+      task = fetchChunkedImageDataUrl(`/api/ref-images/image?id=${encodeURIComponent(id)}&format=json`)
+        .finally(() => { refImageInflightMap.delete(id); });
+      refImageInflightMap.set(id, task);
+    }
+    void task.then((r) => {
       if (r?.ok && r.dataUrl) {
         if (refImageDataUrlCache.size >= 120) {
           const oldestKey = refImageDataUrlCache.keys().next().value;
           if (oldestKey !== undefined) refImageDataUrlCache.delete(oldestKey);
         }
         refImageDataUrlCache.set(id, r.dataUrl);
-        imgEl.src = r.dataUrl;
+        if (imgEl.dataset.refId === String(id)) {
+          imgEl.src = r.dataUrl;
+        }
       }
     }).catch(() => {});
   };
@@ -3534,13 +3590,21 @@ document.getElementById('refOutfitExtractBtn')?.addEventListener('click', async 
       extraHint,
       includeAccessories,
       autoSave,
+      omitLargeInlinePreview: Boolean(window.__CAT_MCP_APP__ && autoSave),
     });
     if (!r?.ok) {
       if (msgEl) { msgEl.textContent = '❌ ' + (r?.error || '提取失败'); msgEl.className = 'meta err'; }
       return;
     }
     if (wrapEl) wrapEl.hidden = false;
-    if (prevImg && r.previewDataUrl) prevImg.src = r.previewDataUrl;
+    if (prevImg) {
+      if (r.previewDataUrl) {
+        prevImg.src = r.previewDataUrl;
+      } else if (r.item?.id) {
+        prevImg.dataset.fallbackTried = '';
+        attachRefImageThumb(prevImg, r.item.id);
+      }
+    }
     if (r.saved) {
       refOutfitPreviewPayload = null;
       if (saveBtn) saveBtn.hidden = true;

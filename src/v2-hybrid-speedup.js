@@ -885,7 +885,7 @@ export function executeHostLookup({
   const cleanKey = String(key || '').trim();
   const lType = String(lookupEnv?.lookupType || 'memory').trim().toLowerCase();
   const query = String(lookupEnv?.query || '').trim().slice(0, 80);
-  const isPriv = isPrivateSessionKey(cleanKey);
+  const isPriv = isPrivateSessionKey(cleanKey) || cleanKey === 'desktop:pet';
   const effectiveNowMs = Number.isFinite(Number(nowMs)) ? Number(nowMs) : Date.now();
   const lines = [];
 

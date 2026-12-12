@@ -1213,6 +1213,26 @@ async function main() {
     }
   }
 
+  cfg.desktopPet = normalizeDesktopPetConfig(cfg.desktopPet);
+  const desktopPetRuntime = createDesktopPetRuntime({
+    stateDir: STATE_DIR,
+    getConfig: () => cfg.desktopPet,
+    saveConfig: (nextPetCfg) => {
+      cfg.desktopPet = nextPetCfg;
+      try {
+        const diskCfg = readConfigObject(path.join(ROOT, 'config.json'));
+        diskCfg.desktopPet = nextPetCfg;
+        atomicWriteJson(path.join(ROOT, 'config.json'), diskCfg);
+      } catch {}
+    },
+    getOwnerIdentity: () => getOwnerInteropContext(),
+    getCompanionContext: () => companionState?.getSnapshot?.() ?? null,
+    getRoleName: () => resolveSessionRole(DESKTOP_PET_SESSION_KEY) || readRoleState()?.role || '哈基米',
+    fetchImpl: proxyAwareFetch,
+    log,
+  });
+  globalThis.__qqCatStopDesktopPet = () => desktopPetRuntime.close();
+
   const ownerProactiveScheduler = createOwnerProactiveScheduler({
     rootDir: ROOT,
     cfg, socialV2, convKey, boundedTimerDelay, readConfigObject, atomicWriteJson,
@@ -1538,25 +1558,6 @@ async function main() {
     }
 
     const adminOnlyV2Paths = ['/api/socialV2/config', '/api/socialV2/session-hints', '/api/socialV2/session-wake', '/api/socialV2/custom-preset', '/api/socialV2/activity', '/api/socialV2/reset', '/api/socialV2/states', '/api/socialV2/wake', '/api/socialV2/wake-quota-reset', '/api/socialV2/initial-prompt', '/api/permissions', '/api/silence-judge'];
-    cfg.desktopPet = normalizeDesktopPetConfig(cfg.desktopPet);
-    const desktopPetRuntime = createDesktopPetRuntime({
-      stateDir: STATE_DIR,
-      getConfig: () => cfg.desktopPet,
-      saveConfig: (nextPetCfg) => {
-        cfg.desktopPet = nextPetCfg;
-        try {
-          const diskCfg = readConfigObject(path.join(ROOT, 'config.json'));
-          diskCfg.desktopPet = nextPetCfg;
-          atomicWriteJson(path.join(ROOT, 'config.json'), diskCfg);
-        } catch {}
-      },
-      getOwnerIdentity: () => getOwnerInteropContext(),
-      getCompanionContext: () => companionState?.getSnapshot?.() ?? null,
-      getRoleName: () => resolveSessionRole(DESKTOP_PET_SESSION_KEY) || readRoleState()?.role || '哈基米',
-      fetchImpl: proxyAwareFetch,
-      log,
-    });
-    globalThis.__qqCatStopDesktopPet = () => desktopPetRuntime.close();
     const chatWithDesktopPet = createDesktopPetChatRunner({
       stateDir: STATE_DIR,
       getCfg: () => cfg,

@@ -1554,7 +1554,10 @@ window.addEventListener('beforeunload', () => {
           applyHydratedPrefsFromBackend(r.prefs);
         }
         if (r.hasCustomBg) {
-          return api('/api/ui-prefs/bg').then(function (bgRes) {
+          var fetchBgFn = typeof window.__catFetchChunkedImageDataUrl === 'function'
+            ? function () { return window.__catFetchChunkedImageDataUrl('/api/ui-prefs/bg?chunked=1'); }
+            : function () { return api('/api/ui-prefs/bg'); };
+          return fetchBgFn().then(function (bgRes) {
             if (uiBgEditGen !== bootBgGen) return;
             if (bgRes && bgRes.ok && bgRes.hasBg && bgRes.dataUrl) {
               uiBgEditGen += 1;
