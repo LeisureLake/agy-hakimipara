@@ -34,10 +34,13 @@ function hookLgSliderReactiveProps(input) {
 }
 
 let lgSliderResizeObs = null;
-function syncLgSliderWidth(wrap) {
+function syncLgSliderWidth(wrap, { useRect = false } = {}) {
   if (!wrap || !wrap.style?.setProperty) return;
   let w = 0;
-  if (typeof wrap.getBoundingClientRect === 'function') {
+  if (!useRect) {
+    w = Number(wrap.clientWidth) || Number(wrap.offsetWidth) || 0;
+  }
+  if (w <= 4 && typeof wrap.getBoundingClientRect === 'function') {
     const r = wrap.getBoundingClientRect();
     if (r && Number.isFinite(r.width) && r.width > 4) w = r.width;
   }
@@ -52,7 +55,14 @@ function observeLgSliderWidth(wrap) {
   if (typeof ResizeObserver === 'function') {
     if (!lgSliderResizeObs) {
       lgSliderResizeObs = new ResizeObserver((entries) => {
-        for (const entry of entries) syncLgSliderWidth(entry.target);
+        for (const entry of entries) {
+          const cr = entry.contentRect;
+          if (cr && Number.isFinite(cr.width) && cr.width > 4 && entry.target?.style?.setProperty) {
+            entry.target.style.setProperty('--slider-w', cr.width.toFixed(2) + 'px');
+          } else {
+            syncLgSliderWidth(entry.target);
+          }
+        }
       });
     }
     try { lgSliderResizeObs.observe(wrap); } catch {}
@@ -82,6 +92,7 @@ function upgradeLgGlassSliders(root = document) {
   if (!root || typeof root.querySelectorAll !== 'function') return;
   const inputs = root.querySelectorAll('input[type="range"].lg-slider');
   const layoutProps = ['width', 'minWidth', 'maxWidth', 'flex', 'flexGrow', 'flexShrink', 'flexBasis'];
+  const upgradedWraps = [];
   inputs.forEach((input) => {
     hookLgSliderReactiveProps(input);
     if (input.parentElement?.classList?.contains('lg-lens-slider')) {
@@ -106,8 +117,8 @@ function upgradeLgGlassSliders(root = document) {
       } else {
         ensureLgThumbMirror(thumb);
       }
-      observeLgSliderWidth(existingWrap);
       setLgSliderPct(input);
+      upgradedWraps.push(existingWrap);
       return;
     }
     const wrap = document.createElement('div');
@@ -135,9 +146,14 @@ function upgradeLgGlassSliders(root = document) {
     thumb.appendChild(refract);
     input.parentNode.insertBefore(wrap, input);
     wrap.append(track, thumb, input);
-    observeLgSliderWidth(wrap);
     setLgSliderPct(input);
+    upgradedWraps.push(wrap);
   });
+  // 全部 DOM 节点批量挂载完成后再统一读取一次宽度并挂载观察器，彻底消除 26 次写-读交替强制重排
+  for (const w of upgradedWraps) {
+    syncLgSliderWidth(w);
+    observeLgSliderWidth(w);
+  }
 }
 
 function setLgSliderPct(el) {
@@ -156,7 +172,6 @@ function setLgSliderPct(el) {
     wrap.style.setProperty('--pct', pctStr);
     wrap.style.setProperty('--pct-ratio', ratioStr);
     wrap.classList.toggle('is-disabled', Boolean(el.disabled));
-    syncLgSliderWidth(wrap);
   }
 }
 
@@ -333,7 +348,6 @@ function setLgSliderPct(el) {
   document.addEventListener('mouseover', (e) => {
     const host = getHost(e.target);
     if (!host || host.input.disabled || host.wrap.contains(e.relatedTarget)) return;
-    syncLgSliderWidth(host.wrap);
     const st = getState(host.wrap, host.input);
     st.hovered = true;
     host.wrap.classList.add('is-hovered');
@@ -365,7 +379,7 @@ function setLgSliderPct(el) {
     if (e.button !== undefined && e.button !== 0) return;
     const host = getHost(e.target);
     if (!host || host.input.disabled) return;
-    syncLgSliderWidth(host.wrap);
+    syncLgSliderWidth(host.wrap, { useRect: true });
     const st = getState(host.wrap, host.input);
     activeDragHost = host;
     pressedSet.add(host.wrap);

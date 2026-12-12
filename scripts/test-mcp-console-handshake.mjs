@@ -416,6 +416,34 @@ test('在线热更新重启衔接：新版桥接上线后自动调用宿主 Refr
     assert.equal(calls[0].method, 'exa.language_server_pb.LanguageServerService/RefreshMcpServers');
     assert.deepEqual(calls[0].payload, { serverName: CONSOLE_MCP_SERVER_NAME });
 
+    // 无标记文件场景（从旧版或 beta.7/beta.8 在线升级后首次启动新版桥接）：按 currentVersion 变更自动补刷一次，同版本二次启动不重复刷
+    const verUpgradeRes = await consumePendingConsoleMcpRefresh({
+      dataDir: tmpDir,
+      currentVersion: '3.5.0-beta.9',
+      delayMs: 10,
+      discoverClientLanguageServer: async () => ({ address: '127.0.0.1:51234' }),
+      callClientLsRpc: async (_ep, method, payload) => {
+        calls.push({ method, payload });
+        return {};
+      },
+    });
+    assert.equal(verUpgradeRes.consumed, true);
+    assert.equal(verUpgradeRes.reason, 'version_change');
+    assert.equal(calls.length, 2);
+
+    const sameVerRes = await consumePendingConsoleMcpRefresh({
+      dataDir: tmpDir,
+      currentVersion: '3.5.0-beta.9',
+      delayMs: 10,
+      discoverClientLanguageServer: async () => ({ address: '127.0.0.1:51234' }),
+      callClientLsRpc: async (_ep, method, payload) => {
+        calls.push({ method, payload });
+        return {};
+      },
+    });
+    assert.equal(sameVerRes.consumed, false, '同版本二次启动不应重复刷新控制台 MCP');
+    assert.equal(calls.length, 2);
+
     // 无重启模式直接调用 refreshConsoleMcpServer 同样刷新 agy-hakimipara_console
     const directRes = await refreshConsoleMcpServer({
       discoverClientLanguageServer: async () => ({ address: '127.0.0.1:51234' }),
@@ -425,8 +453,19 @@ test('在线热更新重启衔接：新版桥接上线后自动调用宿主 Refr
       },
     });
     assert.equal(directRes.ok, true);
-    assert.equal(calls.length, 2);
+    assert.equal(calls.length, 3);
   } finally {
     fs.rmSync(tmpDir, { recursive: true, force: true });
+  }
+
+  // 验证客户端内嵌面板（window.__CAT_MCP_APP__ = true）自动旁路全部多通道 SVG ReferenceFilterOperation，走原生 GPU Kawase 快路径
+  const html = buildMcpConsoleHtml();
+  const panel = bootEmbeddedMcpPanel(html, { respondInitialize: true, respondOpenBrowserTool: true });
+  await panel.flushMicrotasks(10);
+  const rootStyle = panel.win.document.documentElement.style;
+  for (const prop of ['--lg-card-filter', '--lg-bar-filter', '--lg-capsule-filter', '--lg-pill-filter', '--lg-seg-droplet-filter', '--lg-thumb-filter']) {
+    const val = rootStyle.getPropertyValue(prop);
+    assert.ok(val.length > 0, `内嵌面板应写入硬件模糊变量 ${prop}`);
+    assert.doesNotMatch(val, /url\(#lg-/, `内嵌面板 ${prop} 严禁挂载引发 Electron OOPIF 合成器卡死的 SVG url(#lg-...) 滤镜: ${val}`);
   }
 });

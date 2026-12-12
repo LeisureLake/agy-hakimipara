@@ -1537,6 +1537,7 @@ export function startConsoleServerRuntime(deps) {
     log(`本地桥接与反向 WS 网关已启动：http://127.0.0.1:${actual} (反向 WS: ws://127.0.0.1:${actual}${getCfg().onebot?.reversePath || '/onebot/v11/ws'})`);
     void consumePendingConsoleMcpRefresh({
       dataDir: ROOT,
+      currentVersion: PLUGIN_VERSION,
       discoverClientLanguageServer,
       callClientLsRpc,
       log,

@@ -1637,12 +1637,16 @@ export async function refreshConsoleMcpServer({
   }
 }
 
+export const LAST_SYNCED_CONSOLE_MCP_REL = path.join('state', 'last-synced-console-mcp.json');
+
 /**
- * 新版桥接进程启动上线后检查并消费热更新遗留的控制台 MCP 刷新标记。
- * 默认延迟 1800ms，让前端更新弹窗先完成 /api/system/version 握手与原地界面拉取，再平滑刷新宿主控制台 MCP 进程句柄。
+ * 新版桥接进程启动上线后检查并刷新宿主 agy-hakimipara_console 进程句柄：
+ * 1) 消费热更新写下的 pending-console-mcp-refresh.json 标记；
+ * 2) 同时比对当前运行版本号 currentVersion 与上次已同步版本（解决从旧版/beta.7 在线升级上来时，旧桥接内存中尚无标记写出逻辑导致未刷新的盲区）。
  */
 export function consumePendingConsoleMcpRefresh({
   dataDir,
+  currentVersion = '',
   discoverClientLanguageServer,
   callClientLsRpc,
   delayMs = 1800,
@@ -1652,20 +1656,38 @@ export function consumePendingConsoleMcpRefresh({
 } = {}) {
   if (!dataDir) return Promise.resolve({ ok: true, consumed: false });
   const markerPath = path.join(dataDir, PENDING_CONSOLE_MCP_REFRESH_REL);
-  if (!fs.existsSync(markerPath)) {
-    return Promise.resolve({ ok: true, consumed: false });
+  const syncedPath = path.join(dataDir, LAST_SYNCED_CONSOLE_MCP_REL);
+  const hasMarker = fs.existsSync(markerPath);
+  let markerValid = false;
+  if (hasMarker) {
+    let parsed = null;
+    try {
+      parsed = JSON.parse(fs.readFileSync(markerPath, 'utf8'));
+    } catch {}
+    try {
+      fs.rmSync(markerPath, { force: true });
+    } catch {}
+    const markedAt = Number(parsed?.markedAt) || 0;
+    markerValid = !(markedAt > 0 && Date.now() - markedAt > maxAgeMs);
   }
-  let parsed = null;
-  try {
-    parsed = JSON.parse(fs.readFileSync(markerPath, 'utf8'));
-  } catch {}
-  try {
-    fs.rmSync(markerPath, { force: true });
-  } catch {}
-  const markedAt = Number(parsed?.markedAt) || 0;
-  if (markedAt > 0 && Date.now() - markedAt > maxAgeMs) {
-    return Promise.resolve({ ok: true, consumed: false, expired: true });
+
+  const cleanVer = String(currentVersion || '').trim();
+  let versionChanged = false;
+  if (cleanVer) {
+    let prevSyncedVer = '';
+    try {
+      const prev = JSON.parse(fs.readFileSync(syncedPath, 'utf8'));
+      prevSyncedVer = String(prev?.version || '').trim();
+    } catch {}
+    if (prevSyncedVer !== cleanVer) {
+      versionChanged = true;
+    }
   }
+
+  if (!markerValid && !versionChanged) {
+    return Promise.resolve({ ok: true, consumed: false, expired: hasMarker && !markerValid });
+  }
+
   return new Promise((resolve) => {
     const waitMs = Math.max(0, Number(delayMs) || 0);
     const timer = setTimeout(() => {
@@ -1674,7 +1696,19 @@ export function consumePendingConsoleMcpRefresh({
         callClientLsRpc,
         timeoutMs,
         log,
-      }).then((res) => resolve({ ...res, consumed: true }));
+      }).then((res) => {
+        if (res?.ok && cleanVer) {
+          try {
+            fs.mkdirSync(path.dirname(syncedPath), { recursive: true });
+            fs.writeFileSync(syncedPath, JSON.stringify({
+              serverName: CONSOLE_MCP_SERVER_NAME,
+              version: cleanVer,
+              syncedAt: Date.now(),
+            }), 'utf8');
+          } catch {}
+        }
+        resolve({ ...res, consumed: true, reason: markerValid ? 'marker' : 'version_change' });
+      });
     }, waitMs);
     timer.unref?.();
   });

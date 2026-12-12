@@ -12,6 +12,9 @@
   function isMagneticDisabled() {
     return isGoogleDarkTheme() || document.documentElement.dataset.noMagnetic === '1';
   }
+  function isEmbeddedClientPanel() {
+    return Boolean(window.__CAT_MCP_APP__ || (window.__CAT_SIDECAR__ && window.__CAT_SIDECAR__.embedded));
+  }
   var DEFAULT_OPTICS = { refract: 1.20, disp: 0.32, rim: 0.82, mag: 0.28, svgScale: 22, curvature: 1.00, vibrancy: 1.35 };
   var opts = { refract: 1.20, disp: 0.32, rim: 0.82, mag: 0.28, svgScale: 22, curvature: 1.00, vibrancy: 1.35 };
   var opticsUserEdited = false;
@@ -280,6 +283,35 @@
   function buildCapsuleDisplacementMap(scaleOverride, rebuildMaps) {
     try {
       syncRootOpticalCssVars();
+      var embeddedPanel = isEmbeddedClientPanel();
+      var baseScale = Number(scaleOverride !== undefined ? scaleOverride : opts.svgScale);
+      if (!Number.isFinite(baseScale)) baseScale = 22;
+      var vibRatio = Math.max(0.55, Math.min(1.75, opts.vibrancy / 1.35));
+      var satThumb = (2.05 * vibRatio).toFixed(2);
+      var satSegDrop = (1.92 * vibRatio).toFixed(2);
+      var satCap = (1.55 * vibRatio).toFixed(2);
+      var satPill = (1.65 * vibRatio).toFixed(2);
+      var satBar = (1.55 * vibRatio).toFixed(2);
+      var satCard = (1.75 * vibRatio).toFixed(2);
+      var satFallback = Math.round(188 * vibRatio) + '%';
+
+      // 客户端内嵌面板（Electron OOPIF / Sidecar WebView）子帧合成器显存瓦片配额受限：
+      // 严禁挂载多通道 SVG ReferenceFilterOperation (url(#lg-...)) 导致 135+ 遍 Skia 离屏纹理回读锁死前台渲染线程，
+      // 统一走与正式版一致的原生 GPU Kawase 硬件模糊快路径。
+      if (embeddedPanel) {
+        var embRoot = document.documentElement && document.documentElement.style;
+        if (embRoot) {
+          var embActive = baseScale > 0;
+          embRoot.setProperty('--lg-thumb-filter', embActive ? 'contrast(1.10) brightness(1.05) saturate(' + satThumb + ')' : 'contrast(1.06) brightness(1.04) saturate(' + satFallback + ')');
+          embRoot.setProperty('--lg-seg-droplet-filter', embActive ? 'contrast(1.09) brightness(1.06) saturate(' + satSegDrop + ')' : 'contrast(1.06) brightness(1.04) saturate(' + satFallback + ')');
+          embRoot.setProperty('--lg-capsule-filter', embActive ? 'blur(20px) contrast(1.06) brightness(1.04) saturate(' + satCap + ')' : 'blur(24px) saturate(' + satFallback + ')');
+          embRoot.setProperty('--lg-pill-filter', embActive ? 'blur(12px) contrast(1.06) brightness(1.06) saturate(' + satPill + ')' : 'blur(14px) saturate(' + satFallback + ') brightness(1.06)');
+          embRoot.setProperty('--lg-bar-filter', embActive ? 'blur(22px) contrast(1.06) brightness(1.04) saturate(' + satBar + ')' : 'blur(24px) saturate(' + satFallback + ')');
+          embRoot.setProperty('--lg-card-filter', embActive ? 'blur(22px) contrast(1.06) brightness(1.04) saturate(' + satCard + ')' : 'blur(22px) saturate(' + satFallback + ') brightness(1.04)');
+        }
+        return;
+      }
+
       var imgEl = document.getElementById('lgDispImg');
       var dispEl = document.getElementById('lgDispNode');
       if (!imgEl || !dispEl) return;
@@ -296,8 +328,6 @@
         setFeImageHref('lgDispImgBar', cachedSdfMaps.bar);
         setFeImageHref('lgDispImgCard', cachedSdfMaps.card);
       }
-      var baseScale = Number(scaleOverride !== undefined ? scaleOverride : opts.svgScale);
-      if (!Number.isFinite(baseScale)) baseScale = 22;
       var curvBoost = 0.72 + opts.curvature * 0.28;
       var effScale = baseScale * curvBoost;
       var chroma = Math.max(0, Math.min(0.65, opts.disp * 0.68));
@@ -306,14 +336,6 @@
       setChromaticTripletScale('lgDispNodeR', 'lgDispNode', 'lgDispNodeB', (effScale * 0.96) / 118, Math.min(0.72, chroma * 1.12));
       setChromaticTripletScale('lgDispBarR', 'lgDispBarG', 'lgDispBarB', effScale / 640, chroma);
       setChromaticTripletScale('lgDispCardR', 'lgDispCardG', 'lgDispCardB', (effScale * 0.82) / 480, chroma);
-      var vibRatio = Math.max(0.55, Math.min(1.75, opts.vibrancy / 1.35));
-      var satThumb = (2.05 * vibRatio).toFixed(2);
-      var satSegDrop = (1.92 * vibRatio).toFixed(2);
-      var satCap = (1.55 * vibRatio).toFixed(2);
-      var satPill = (1.65 * vibRatio).toFixed(2);
-      var satBar = (1.55 * vibRatio).toFixed(2);
-      var satCard = (1.75 * vibRatio).toFixed(2);
-      var satFallback = Math.round(188 * vibRatio) + '%';
       if (window.CSS && CSS.supports && CSS.supports('backdrop-filter', 'url(#lg-disp-capsule) blur(4px)')) {
         var rootStyle = document.documentElement.style;
         var active = baseScale > 0;
@@ -350,7 +372,7 @@
         rootStyle.setProperty(
           '--lg-card-filter',
           active
-            ? 'url(#lg-lens-card) blur(16px) contrast(1.10) brightness(1.04) saturate(' + satCard + ')'
+            ? 'blur(22px) contrast(1.08) brightness(1.04) saturate(' + satCard + ')'
             : 'blur(22px) saturate(' + satFallback + ') brightness(1.04)'
         );
       }
@@ -1645,7 +1667,7 @@
   }
 
   function shouldPauseWebglLoop() {
-    return Boolean(isWebglSurfaceHidden() || !isWindowFocused || isIdleFrozen || reducedMotion);
+    return Boolean(isWebglSurfaceHidden() || isEmbeddedClientPanel() || !isWindowFocused || isIdleFrozen || reducedMotion);
   }
 
   function ensureStaticFrameIfNeeded() {
