@@ -33,6 +33,51 @@ function hookLgSliderReactiveProps(input) {
   } catch {}
 }
 
+let lgSliderResizeObs = null;
+function syncLgSliderWidth(wrap) {
+  if (!wrap || !wrap.style?.setProperty) return;
+  let w = 0;
+  if (typeof wrap.getBoundingClientRect === 'function') {
+    const r = wrap.getBoundingClientRect();
+    if (r && Number.isFinite(r.width) && r.width > 4) w = r.width;
+  }
+  if (w <= 4) w = Number(wrap.clientWidth) || Number(wrap.offsetWidth) || 0;
+  if (w > 4) wrap.style.setProperty('--slider-w', w.toFixed(2) + 'px');
+  else if (!wrap.style.getPropertyValue?.('--slider-w')) wrap.style.setProperty('--slider-w', '200px');
+}
+
+function observeLgSliderWidth(wrap) {
+  if (!wrap || wrap._lgWidthObserved) return;
+  wrap._lgWidthObserved = true;
+  if (typeof ResizeObserver === 'function') {
+    if (!lgSliderResizeObs) {
+      lgSliderResizeObs = new ResizeObserver((entries) => {
+        for (const entry of entries) syncLgSliderWidth(entry.target);
+      });
+    }
+    try { lgSliderResizeObs.observe(wrap); } catch {}
+  }
+}
+
+function ensureLgThumbMirror(thumb) {
+  if (!thumb) return;
+  const hasMirror = Array.isArray(thumb.children)
+    ? thumb.children.some((c) => c?.classList?.contains?.('lg-lens-mirror'))
+    : Boolean(thumb.querySelector?.('.lg-lens-mirror'));
+  if (hasMirror) return;
+  const mirror = document.createElement('div');
+  mirror.className = 'lg-lens-mirror';
+  mirror.setAttribute?.('aria-hidden', 'true');
+  const mirrorFill = document.createElement('div');
+  mirrorFill.className = 'lg-lens-mirror-fill';
+  mirror.appendChild(mirrorFill);
+  if (thumb.firstChild && typeof thumb.insertBefore === 'function') {
+    thumb.insertBefore(mirror, thumb.firstChild);
+  } else {
+    thumb.appendChild(mirror);
+  }
+}
+
 function upgradeLgGlassSliders(root = document) {
   if (!root || typeof root.querySelectorAll !== 'function') return;
   const inputs = root.querySelectorAll('input[type="range"].lg-slider');
@@ -40,7 +85,28 @@ function upgradeLgGlassSliders(root = document) {
   inputs.forEach((input) => {
     hookLgSliderReactiveProps(input);
     if (input.parentElement?.classList?.contains('lg-lens-slider')) {
-      input.parentElement.classList.toggle('is-disabled', Boolean(input.disabled));
+      const existingWrap = input.parentElement;
+      existingWrap.classList.toggle('is-disabled', Boolean(input.disabled));
+      let thumb = (Array.isArray(existingWrap.children) && existingWrap.children.find((c) => c?.classList?.contains?.('lg-lens-thumb')))
+        || existingWrap.querySelector?.('.lg-lens-thumb');
+      if (!thumb) {
+        const track = document.createElement('div');
+        track.className = 'lg-lens-track';
+        const fill = document.createElement('div');
+        fill.className = 'lg-lens-fill';
+        track.appendChild(fill);
+        thumb = document.createElement('div');
+        thumb.className = 'lg-lens-thumb';
+        ensureLgThumbMirror(thumb);
+        const refract = document.createElement('div');
+        refract.className = 'lg-lens-refract';
+        thumb.appendChild(refract);
+        existingWrap.insertBefore(track, input);
+        existingWrap.insertBefore(thumb, input);
+      } else {
+        ensureLgThumbMirror(thumb);
+      }
+      observeLgSliderWidth(existingWrap);
       setLgSliderPct(input);
       return;
     }
@@ -63,11 +129,13 @@ function upgradeLgGlassSliders(root = document) {
     track.appendChild(fill);
     const thumb = document.createElement('div');
     thumb.className = 'lg-lens-thumb';
+    ensureLgThumbMirror(thumb);
     const refract = document.createElement('div');
     refract.className = 'lg-lens-refract';
     thumb.appendChild(refract);
     input.parentNode.insertBefore(wrap, input);
     wrap.append(track, thumb, input);
+    observeLgSliderWidth(wrap);
     setLgSliderPct(input);
   });
 }
@@ -88,6 +156,7 @@ function setLgSliderPct(el) {
     wrap.style.setProperty('--pct', pctStr);
     wrap.style.setProperty('--pct-ratio', ratioStr);
     wrap.classList.toggle('is-disabled', Boolean(el.disabled));
+    syncLgSliderWidth(wrap);
   }
 }
 
@@ -161,12 +230,12 @@ function setLgSliderPct(el) {
       st.tTrack = 1.18 - overRatio * 0.06;
       st.tSkew = noMag ? 0 : -(st.tOverX / MAX_OVER_PX) * 5.5;
     } else if (st.hovered && !noMag) {
-      st.tPress = 0.28;
+      st.tPress = 0;
       st.tOverX = 0;
       st.tSkew = 0;
-      st.tx = 1.10;
-      st.ty = 1.08;
-      st.tTrack = 1.12;
+      st.tx = 1.06;
+      st.ty = 1.05;
+      st.tTrack = 1.08;
     } else {
       st.tPress = 0;
       st.tOverX = 0;
@@ -264,13 +333,14 @@ function setLgSliderPct(el) {
   document.addEventListener('mouseover', (e) => {
     const host = getHost(e.target);
     if (!host || host.input.disabled || host.wrap.contains(e.relatedTarget)) return;
+    syncLgSliderWidth(host.wrap);
     const st = getState(host.wrap, host.input);
     st.hovered = true;
     host.wrap.classList.add('is-hovered');
     if (!st.active) {
       syncTargets(st);
       if (!isNoMagnetic()) {
-        st.vx += 2.8; st.vy += 2.4; st.vTrack += 1.8; st.vPress += 1.2;
+        st.vx += 1.9; st.vy += 1.6; st.vTrack += 1.2;
       }
     }
     kick(host.wrap);
@@ -285,7 +355,7 @@ function setLgSliderPct(el) {
     if (!st.active) {
       syncTargets(st);
       if (!isNoMagnetic()) {
-        st.vx -= 1.6; st.vy -= 1.3; st.vTrack -= 1.0;
+        st.vx -= 1.3; st.vy -= 1.1; st.vTrack -= 0.8;
       }
     }
     kick(host.wrap);
@@ -295,6 +365,7 @@ function setLgSliderPct(el) {
     if (e.button !== undefined && e.button !== 0) return;
     const host = getHost(e.target);
     if (!host || host.input.disabled) return;
+    syncLgSliderWidth(host.wrap);
     const st = getState(host.wrap, host.input);
     activeDragHost = host;
     pressedSet.add(host.wrap);

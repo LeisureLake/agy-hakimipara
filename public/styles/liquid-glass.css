@@ -1210,7 +1210,7 @@
     }
   }
 
-  /* 悬浮 3D 凸透镜液态玻璃水滴滑块（Thumb：静止态柔和珠光底衬 -> 按压/拖拽/跨档飞跃时珠光层消融为 100% 零雾度高透放大水滴并浮升到标签上方折射文字） */
+  /* 悬浮 3D 液态玻璃水滴胶囊（Thumb 严格保持 z-index: 1 位于 z-index: 2 前景文字下方，彻底杜绝宽胶囊文字撕裂重影，按压/跨档时珠光层消融为清透冰晶玻璃水滴） */
   .ms-lg-thumb {
     position: absolute;
     top: 0;
@@ -1221,15 +1221,15 @@
     pointer-events: none;
     transform-origin: center center;
     will-change: transform, width, height;
-    background: rgba(255, 255, 255, 0.025);
-    backdrop-filter: var(--lg-pill-filter, var(--lg-capsule-filter, blur(10px) saturate(195%) brightness(1.08)));
-    -webkit-backdrop-filter: var(--lg-pill-filter, var(--lg-capsule-filter, blur(10px) saturate(195%) brightness(1.08)));
+    background: rgba(255, 255, 255, 0.03);
+    backdrop-filter: var(--lg-pill-filter, blur(12px) saturate(190%) brightness(1.06));
+    -webkit-backdrop-filter: var(--lg-pill-filter, blur(12px) saturate(190%) brightness(1.06));
     border: 1px solid rgba(255, 255, 255, 0.36);
     box-shadow:
-      inset 0 1.4px 1px rgba(255, 255, 255, 0.72),
-      inset 0 -2px 7px rgba(96, 165, 250, 0.22),
-      inset 1.5px 0 2.2px rgba(56, 189, 248, 0.28),
-      inset -1.5px 0 2.2px rgba(244, 114, 182, 0.24),
+      inset 0 1.4px 1px rgba(255, 255, 255, 0.76),
+      inset 0 -2px 7px rgba(96, 165, 250, 0.20),
+      inset 1.5px 0 2px rgba(186, 230, 253, 0.24),
+      inset -1.5px 0 2px rgba(199, 210, 254, 0.22),
       0 8px 22px -4px rgba(37, 99, 235, 0.28),
       0 2px 8px rgba(15, 23, 42, 0.22);
     transition:
@@ -1237,16 +1237,16 @@
       box-shadow 0.22s cubic-bezier(0.16, 1, 0.3, 1);
   }
   :root:not([data-theme="dark"]) .ms-lg-thumb {
-    border-color: rgba(255, 255, 255, 0.82);
+    border-color: rgba(255, 255, 255, 0.86);
     box-shadow:
-      inset 0 1.6px 1px rgba(255, 255, 255, 0.96),
-      inset 0 -2px 6px rgba(59, 102, 245, 0.12),
-      inset 1.5px 0 2.2px rgba(56, 189, 248, 0.26),
-      inset -1.5px 0 2.2px rgba(244, 114, 182, 0.20),
-      0 8px 20px -5px rgba(37, 78, 226, 0.18),
+      inset 0 1.6px 1px rgba(255, 255, 255, 0.98),
+      inset 0 -2px 6px rgba(59, 102, 245, 0.10),
+      inset 1.5px 0 2px rgba(125, 211, 252, 0.20),
+      inset -1.5px 0 2px rgba(165, 180, 252, 0.18),
+      0 8px 20px -5px rgba(37, 78, 226, 0.16),
       0 2px 6px rgba(15, 23, 42, 0.08);
   }
-  /* 静止态可读性珠光霜面层：随 --seg-press-p (0 -> 1) 瞬间融化归零，彻底消除白雾遮挡 */
+  /* 静止态可读性珠光霜面层：随 --seg-press-p (0 -> 1) 瞬间融化归零，露出清透水滴背板 */
   .ms-lg-thumb::before {
     content: "";
     position: absolute;
@@ -1266,8 +1266,8 @@
     background: linear-gradient(
       176deg,
       rgba(255, 255, 255, 0.92) 0%,
-      rgba(245, 249, 255, 0.78) 54%,
-      rgba(228, 238, 255, 0.88) 100%
+      rgba(245, 249, 255, 0.80) 54%,
+      rgba(232, 240, 255, 0.90) 100%
     );
     box-shadow: inset 0 1.5px 1px #ffffff;
   }
@@ -1281,11 +1281,11 @@
     background: conic-gradient(
       from calc(134deg + var(--seg-skew, 0deg) * 2.1),
       rgba(255, 255, 255, 0.98) 0deg,
-      rgba(125, 211, 252, 0.56) 76deg,
-      rgba(255, 255, 255, 0.16) 118deg,
+      rgba(186, 230, 253, 0.52) 76deg,
+      rgba(255, 255, 255, 0.18) 118deg,
       rgba(255, 255, 255, 0.96) 180deg,
-      rgba(244, 114, 182, 0.52) 256deg,
-      rgba(255, 255, 255, 0.14) 300deg,
+      rgba(199, 210, 254, 0.48) 256deg,
+      rgba(255, 255, 255, 0.16) 300deg,
       rgba(255, 255, 255, 0.98) 360deg
     );
     -webkit-mask: linear-gradient(#000 0 0) content-box, linear-gradient(#000 0 0);
@@ -1296,7 +1296,7 @@
     pointer-events: none;
     z-index: 2;
   }
-  /* 按压、拖拽或跨档飞跃滑行态：浮升至文字层上方 (z-index: 3)，切换为零模糊凸透镜水滴滤镜直接放大折射下方标签文字与色散边缘 */
+  /* 按压、拖拽或跨档飞跃滑行态：严格维持 z-index: 1 在文字层下方保证任意长宽比文字 100% 锐利零重影，珠光消融为高透冰晶水滴 */
   .ms-effort-track.is-dragging {
     cursor: grabbing;
   }
@@ -1306,18 +1306,18 @@
   .has-lg-thumb.is-pressing .lg-seg-thumb,
   .has-lg-thumb.is-dragging .lg-seg-thumb,
   .has-lg-thumb.is-droplet-live .lg-seg-thumb {
-    z-index: 3;
-    background: rgba(255, 255, 255, 0.02);
-    border-color: rgba(255, 255, 255, 0.56);
-    backdrop-filter: var(--lg-seg-droplet-filter, contrast(1.12) brightness(1.05) saturate(195%));
-    -webkit-backdrop-filter: var(--lg-seg-droplet-filter, contrast(1.12) brightness(1.05) saturate(195%));
+    z-index: 1;
+    background: rgba(255, 255, 255, 0.08);
+    border-color: rgba(255, 255, 255, 0.58);
+    backdrop-filter: var(--lg-seg-droplet-filter, contrast(1.09) brightness(1.06) saturate(192%));
+    -webkit-backdrop-filter: var(--lg-seg-droplet-filter, contrast(1.09) brightness(1.06) saturate(192%));
     box-shadow:
-      inset 0 1.6px 1.5px rgba(255, 255, 255, 0.92),
-      inset 2px 0 3px rgba(56, 189, 248, 0.42),
-      inset -2px 0 3px rgba(244, 114, 182, 0.38),
-      inset 0 -2px 4px rgba(125, 211, 252, 0.24),
+      inset 0 1.6px 1.4px rgba(255, 255, 255, 0.92),
+      inset 1.5px 0 2.5px rgba(186, 230, 253, 0.34),
+      inset -1.5px 0 2.5px rgba(199, 210, 254, 0.30),
+      inset 0 -2px 4px rgba(125, 211, 252, 0.20),
       0 14px 32px -4px rgba(15, 23, 42, 0.40),
-      0 5px 14px -2px rgba(59, 130, 246, 0.34);
+      0 5px 14px -2px rgba(59, 130, 246, 0.32);
   }
   :root:not([data-theme="dark"]) .ms-effort-track.is-pressing .ms-lg-thumb,
   :root:not([data-theme="dark"]) .ms-effort-track.is-dragging .ms-lg-thumb,
@@ -1325,15 +1325,15 @@
   :root:not([data-theme="dark"]) .has-lg-thumb.is-pressing .lg-seg-thumb,
   :root:not([data-theme="dark"]) .has-lg-thumb.is-dragging .lg-seg-thumb,
   :root:not([data-theme="dark"]) .has-lg-thumb.is-droplet-live .lg-seg-thumb {
-    background: rgba(255, 255, 255, 0.03);
-    border-color: rgba(255, 255, 255, 0.72);
+    background: rgba(255, 255, 255, 0.46);
+    border-color: rgba(255, 255, 255, 0.90);
     box-shadow:
-      inset 0 1.8px 1.4px rgba(255, 255, 255, 0.98),
-      inset 2px 0 3px rgba(56, 189, 248, 0.36),
-      inset -2px 0 3px rgba(244, 114, 182, 0.30),
-      inset 0 -1.5px 3px rgba(59, 130, 246, 0.16),
-      0 14px 30px -5px rgba(15, 23, 42, 0.22),
-      0 4px 12px -2px rgba(37, 99, 235, 0.22),
+      inset 0 1.8px 1.4px rgba(255, 255, 255, 1),
+      inset 1.5px 0 2.5px rgba(125, 211, 252, 0.28),
+      inset -1.5px 0 2.5px rgba(165, 180, 252, 0.24),
+      inset 0 -1.5px 3px rgba(59, 130, 246, 0.14),
+      0 14px 30px -5px rgba(15, 23, 42, 0.20),
+      0 4px 12px -2px rgba(37, 99, 235, 0.20),
       0 0 0 0.5px rgba(15, 23, 42, 0.06);
   }
 
@@ -2205,7 +2205,7 @@
     padding-top: 8px;
     border-top: 1px solid rgba(148, 163, 184, 0.14);
   }
-  /* ── Apple iOS 26 原生形态 Liquid Glass 滑块（静止实心亮白瓷胶囊 → 按压融化为 1.52x 零雾度全透明放大折射水滴）── */
+  /* ── Apple iOS 26 原生形态 Liquid Glass 滑块（静止/悬停保持 100% 实心亮白瓷胶囊 → 按压融化露出内部 1.52x 矢量放大镜像轨道水滴）── */
   .lg-lens-slider {
     position: relative;
     display: flex;
@@ -2214,6 +2214,7 @@
     height: 34px;
     user-select: none;
     touch-action: none;
+    --slider-w: 200px;
     --thumb-w: 38px;
     --thumb-h: 24px;
     --pct: 0%;
@@ -2307,60 +2308,95 @@
     pointer-events: none;
     z-index: 2;
     overflow: hidden;
-    /* 水滴本体：零模糊、近乎全透明清玻璃，按压白瓷外壳消融后直接对底层蓝/灰轨道执行凸透镜放大与色散折射 */
-    background: rgba(255, 255, 255, 0.03);
-    backdrop-filter: saturate(210%) contrast(1.12) brightness(1.05);
-    -webkit-backdrop-filter: saturate(210%) contrast(1.12) brightness(1.05);
+    /* 水滴本体：零模糊、零 SVG 边界钳位彩虹伪影，随水滴 1.52x 同心膨胀直接放大内部矢量镜像轨道 */
+    background: rgba(255, 255, 255, 0.05);
+    backdrop-filter: saturate(180%) contrast(1.06) brightness(1.04);
+    -webkit-backdrop-filter: saturate(180%) contrast(1.06) brightness(1.04);
     box-shadow:
       0 4px 12px -2px rgba(15, 23, 42, 0.34),
       0 1.5px 4px rgba(15, 23, 42, 0.20);
     transform-origin: center center;
-    transform: translate3d(var(--over-x, 0px), calc(var(--press-p, 0) * -1px), 0) scale(var(--thumb-sx, 1), var(--thumb-sy, 1)) skewX(var(--thumb-skew, 0deg));
+    transform: translate3d(var(--over-x, 0px), 0, 0) scale(var(--thumb-sx, 1), var(--thumb-sy, 1)) skewX(var(--thumb-skew, 0deg));
     will-change: transform, left;
     transition: box-shadow 0.2s ease;
   }
   :root:not([data-theme="dark"]) .lg-lens-thumb {
+    background: rgba(255, 255, 255, 0.14);
     box-shadow:
       0 4px 13px -2px rgba(15, 23, 42, 0.20),
       0 1.5px 4px rgba(15, 23, 42, 0.12),
       0 0 0 0.5px rgba(15, 23, 42, 0.06);
   }
-  @supports (backdrop-filter: url(#lg-lens-thumb-filter)) {
-    .lg-lens-thumb {
-      backdrop-filter: var(--lg-thumb-filter, url(#lg-lens-thumb-filter) contrast(1.14) brightness(1.05) saturate(2.05));
-      -webkit-backdrop-filter: var(--lg-thumb-filter, url(#lg-lens-thumb-filter) contrast(1.14) brightness(1.05) saturate(2.05));
-    }
-  }
-  /* 静止态 Apple 亮白瓷胶囊层：按下瞬间 (pressProgress: 0 -> 1) 平滑融化归零，露出全透明折射水滴 */
-  .lg-lens-thumb::before {
-    content: "";
+  /* 水滴内部 1:1 像素对齐矢量镜像轨道：随父容器 scale(1.52, 1.46) 自然呈现 1.52x 无损凸透镜放大与圆头端点折射 */
+  .lg-lens-mirror {
     position: absolute;
-    inset: 0;
-    border-radius: inherit;
-    background: linear-gradient(180deg, #ffffff 0%, #f3f6ff 100%);
+    top: 50%;
+    left: calc(-1 * var(--pct-ratio, 0) * (var(--slider-w, 200px) - var(--thumb-w, 38px)) - var(--over-x, 0px) * 0.42);
+    width: var(--slider-w, 200px);
+    height: 8px;
+    margin-top: -4px;
+    border-radius: 999px;
+    background: #2b354d;
     box-shadow:
-      inset 0 1.2px 0.8px #ffffff,
-      inset 0 -1.5px 3px rgba(99, 102, 241, 0.12);
-    opacity: clamp(0, calc(1 - var(--press-p, 0) * 1.12), 1);
+      inset 0 1.2px 2.2px rgba(0, 0, 0, 0.38),
+      0 0.8px 0 rgba(255, 255, 255, 0.16);
+    overflow: hidden;
+    opacity: clamp(0, calc(var(--press-p, 0) * 1.18), 1);
     pointer-events: none;
-    z-index: 2;
+    z-index: 1;
   }
-  /* 水滴内部弯月焦散光环（不遮挡中心透明视窗，仅在按压态增强球面边缘立体感与色散光晕） */
+  :root:not([data-theme="dark"]) .lg-lens-mirror {
+    background: #dce3f0;
+    box-shadow:
+      inset 0 1px 2px rgba(15, 23, 42, 0.16),
+      0 0.8px 0 rgba(255, 255, 255, 0.92);
+  }
+  .lg-lens-mirror-fill {
+    position: absolute;
+    inset: 0 auto 0 0;
+    width: var(--pct, 0%);
+    border-radius: 999px;
+    background: linear-gradient(90deg, #38bdf8 0%, #3b82f6 54%, #6366f1 100%);
+    box-shadow:
+      0 0 10px rgba(59, 130, 246, 0.52),
+      inset 0 1px 0.8px rgba(255, 255, 255, 0.56);
+  }
+  :root:not([data-theme="dark"]) .lg-lens-mirror-fill {
+    background: linear-gradient(90deg, #0ea5e9 0%, #2563eb 56%, #4f46e5 100%);
+    box-shadow:
+      0 0 8px rgba(37, 99, 235, 0.34),
+      inset 0 1px 0.8px rgba(255, 255, 255, 0.68);
+  }
+  /* 水滴球面穹顶镜面反光与柔和冰晶弯月内缘（中心净空展示放大轨道，无刺眼彩虹钳位） */
   .lg-lens-refract {
     position: absolute;
     inset: 0;
     border-radius: inherit;
     background:
-      radial-gradient(86% 42% at 50% 10%, rgba(255, 255, 255, 0.58) 0%, rgba(255, 255, 255, 0) 70%),
-      radial-gradient(80% 34% at 50% 94%, rgba(56, 189, 248, 0.34) 0%, rgba(232, 121, 249, 0.24) 48%, transparent 78%);
+      radial-gradient(84% 40% at 50% 10%, rgba(255, 255, 255, 0.62) 0%, rgba(255, 255, 255, 0) 70%),
+      radial-gradient(78% 30% at 50% 94%, rgba(186, 230, 253, 0.28) 0%, rgba(199, 210, 254, 0.18) 52%, transparent 80%);
     box-shadow:
-      inset 2px 0 3px rgba(56, 189, 248, 0.42),
-      inset -2px 0 3px rgba(244, 114, 182, 0.38),
-      inset 0 1.5px 2px rgba(255, 255, 255, 0.88),
-      inset 0 -1.5px 2.5px rgba(255, 255, 255, 0.46);
+      inset 1.5px 0 2.5px rgba(186, 230, 253, 0.34),
+      inset -1.5px 0 2.5px rgba(199, 210, 254, 0.30),
+      inset 0 1.5px 2px rgba(255, 255, 255, 0.90),
+      inset 0 -1.5px 2.2px rgba(255, 255, 255, 0.48);
     opacity: clamp(0, var(--press-p, 0), 1);
     pointer-events: none;
-    z-index: 1;
+    z-index: 2;
+  }
+  /* 静止/悬停态 Apple 亮白瓷胶囊外壳：仅在按下瞬间 (pressProgress: 0 -> 1) 平滑融化归零，露出内部放大水滴 */
+  .lg-lens-thumb::before {
+    content: "";
+    position: absolute;
+    inset: 0;
+    border-radius: inherit;
+    background: linear-gradient(180deg, #ffffff 0%, #f4f7ff 100%);
+    box-shadow:
+      inset 0 1.2px 0.8px #ffffff,
+      inset 0 -1.5px 3px rgba(99, 102, 241, 0.11);
+    opacity: clamp(0, calc(1 - var(--press-p, 0) * 1.12), 1);
+    pointer-events: none;
+    z-index: 3;
   }
   /* Apple WWDC25 标志性对角双弧菲涅尔镜面亮边（仅 1.5px 边缘环，随拖拽动量倾角旋转，中心 100% 净空透视） */
   .lg-lens-thumb::after {
@@ -2372,11 +2408,11 @@
     background: conic-gradient(
       from calc(132deg + var(--thumb-skew, 0deg) * 1.8),
       rgba(255, 255, 255, 0.98) 0deg,
-      rgba(125, 211, 252, 0.55) 76deg,
-      rgba(255, 255, 255, 0.20) 118deg,
+      rgba(186, 230, 253, 0.52) 76deg,
+      rgba(255, 255, 255, 0.22) 118deg,
       rgba(255, 255, 255, 0.96) 180deg,
-      rgba(244, 114, 182, 0.52) 256deg,
-      rgba(255, 255, 255, 0.18) 300deg,
+      rgba(199, 210, 254, 0.48) 256deg,
+      rgba(255, 255, 255, 0.20) 300deg,
       rgba(255, 255, 255, 0.98) 360deg
     );
     -webkit-mask: linear-gradient(#000 0 0) content-box, linear-gradient(#000 0 0);
@@ -2385,7 +2421,7 @@
     mask-composite: exclude;
     opacity: calc(0.32 + clamp(0, var(--press-p, 0), 1) * 0.68);
     pointer-events: none;
-    z-index: 3;
+    z-index: 4;
   }
   .lg-lens-slider.is-hovered .lg-lens-thumb {
     box-shadow:

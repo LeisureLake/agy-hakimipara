@@ -657,6 +657,7 @@
   }
   html[data-theme][data-theme-variant^="google-"] .lg-lens-thumb::before,
   html[data-theme][data-theme-variant^="google-"] .lg-lens-thumb::after,
+  html[data-theme][data-theme-variant^="google-"] .lg-lens-mirror,
   html[data-theme][data-theme-variant^="google-"] .lg-lens-refract {
     display: none !important;
   }

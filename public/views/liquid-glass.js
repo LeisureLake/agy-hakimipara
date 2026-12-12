@@ -326,8 +326,8 @@
         rootStyle.setProperty(
           '--lg-seg-droplet-filter',
           active
-            ? 'url(#lg-disp-capsule) contrast(1.13) brightness(1.05) saturate(' + satSegDrop + ')'
-            : 'contrast(1.08) brightness(1.04) saturate(' + satFallback + ')'
+            ? 'contrast(1.09) brightness(1.06) saturate(' + satSegDrop + ')'
+            : 'contrast(1.06) brightness(1.04) saturate(' + satFallback + ')'
         );
         rootStyle.setProperty(
           '--lg-capsule-filter',
@@ -338,8 +338,8 @@
         rootStyle.setProperty(
           '--lg-pill-filter',
           active
-            ? 'url(#lg-disp-capsule) blur(5px) contrast(1.15) brightness(1.06) saturate(' + satPill + ')'
-            : 'blur(16px) saturate(' + satFallback + ') brightness(1.10)'
+            ? 'blur(12px) contrast(1.06) brightness(1.06) saturate(' + satPill + ')'
+            : 'blur(14px) saturate(' + satFallback + ') brightness(1.06)'
         );
         rootStyle.setProperty(
           '--lg-bar-filter',

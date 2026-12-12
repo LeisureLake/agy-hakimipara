@@ -1363,10 +1363,10 @@ test('Liquid Glass v3.5.0-beta.6: 分段选项卡 (.ms-lg-thumb / .lg-seg-thumb)
   assert.match(lgJs, /'--lg-seg-droplet-filter'/);
   assert.match(lgCss, /\.ms-lg-thumb::before\s*\{[^}]*opacity:\s*clamp\(0,\s*calc\(1\s*-\s*var\(--seg-press-p,\s*0\)\s*\*\s*1\.15\),\s*1\)/s);
   assert.match(lgCss, /\.ms-lg-thumb::after\s*\{[^}]*conic-gradient\(/s);
-  assert.match(lgCss, /\.has-lg-thumb\.is-droplet-live\s+\.lg-seg-thumb\s*\{[^}]*z-index:\s*3;/s);
+  assert.match(lgCss, /\.has-lg-thumb\.is-droplet-live\s+\.lg-seg-thumb\s*\{[^}]*z-index:\s*1;/s);
   assert.match(googleCss, /\.ms-lg-thumb::before,[\s\S]*?display:\s*none\s*!important/);
 
-  // 2) 运行时验证按压膨胀 (>=1.08x / >=1.15y)、前景 z-index 提升类 is-droplet-live、跳档水滴消融与静止收敛零 rAF
+  // 2) 运行时验证按压膨胀 (>=1.08x / >=1.15y)、水滴状态类 is-droplet-live、跳档水滴消融与静止收敛零 rAF
   let segTrack; let segTabs; let effortTrack; let effortThumb; let effortPills;
   const h = createLiquidGlassBatchHarness(({ body, document, makeElement }) => {
     const attach = (n) => { n._ownerDoc = document; return n; };
@@ -1390,7 +1390,7 @@ test('Liquid Glass v3.5.0-beta.6: 分段选项卡 (.ms-lg-thumb / .lg-seg-thumb)
     body.append(segTrack, effortTrack);
   });
 
-  assert.match(h.docEl.style.getPropertyValue('--lg-seg-droplet-filter'), /url\(#lg-disp-capsule\)/);
+  assert.ok(!/url\(#lg-disp-capsule\)/.test(h.docEl.style.getPropertyValue('--lg-seg-droplet-filter')), '可变宽分段胶囊不得挂载固定宽高比位移贴图');
   assert.ok(!/blur\(/i.test(h.docEl.style.getPropertyValue('--lg-seg-droplet-filter')), '分段水滴激活滤镜不得含 blur()');
 
   const seg = vm.runInContext('mountLiquidSegmented', h.context)(segTrack, {
@@ -1413,7 +1413,7 @@ test('Liquid Glass v3.5.0-beta.6: 分段选项卡 (.ms-lg-thumb / .lg-seg-thumb)
   assert.equal(segTrack.classList.contains('is-droplet-live'), false);
   assert.equal(seg._state.raf, 0);
 
-  // 点选跨档飞跃：滑行途中耦合水滴消融度化为透明放大水滴折射途经标签，落地重新凝结并停帧
+  // 点选跨档飞跃：滑行途中耦合水滴消融度化为透明放大水滴，落地重新凝结并停帧
   segTabs[0].classList.remove('is-active');
   segTabs[2].classList.add('is-active');
   seg.sync();
@@ -1425,7 +1425,7 @@ test('Liquid Glass v3.5.0-beta.6: 分段选项卡 (.ms-lg-thumb / .lg-seg-thumb)
   assert.equal(segTrack.style.getPropertyValue('--seg-press-p'), '0');
   assert.equal(seg._state.raf, 0);
 
-  // 同步验证 #msEffortTrack (.ms-lg-thumb) 按压与跨档飞跃水滴折射
+  // 同步验证 #msEffortTrack (.ms-lg-thumb) 按压与跨档飞跃水滴
   const livePills = effortTrack.querySelectorAll('button.ms-effort-pill');
   livePills.forEach((p, idx) => { p.offsetLeft = 4 + idx * 102; p.offsetTop = 4; p.offsetWidth = 98; p.offsetHeight = 36; });
   vm.runInContext('syncLiquidEffortThumb({ immediate: true });', h.context);
@@ -1446,3 +1446,71 @@ test('Liquid Glass v3.5.0-beta.6: 分段选项卡 (.ms-lg-thumb / .lg-seg-thumb)
   assert.equal(effortTrack.classList.contains('is-droplet-live'), false);
   assert.equal(effortTrack.style.getPropertyValue('--seg-press-p'), '0');
 });
+
+test('Liquid Glass v3.5.0-beta.7: 宽分段选项卡 (#slangMainTabs) 零文字撕裂重影修复与滑块 (.lg-lens-slider) 原生矢量镜像轨道水滴升级', () => {
+  const lgCss = fs.readFileSync(path.join(REPO_ROOT, 'public/styles/liquid-glass.css'), 'utf8');
+  const googleCss = fs.readFileSync(path.join(REPO_ROOT, 'public/styles/google-dark.css'), 'utf8');
+
+  // 1) 分段胶囊全生命周期维持 z-index: 1（位于 z-index: 2 前景文字下方），且移除 .lg-lens-thumb 上引发边缘彩虹钳位的 SVG backdrop-filter
+  assert.ok(!/\.has-lg-thumb\.is-droplet-live\s+\.lg-seg-thumb\s*\{[^}]*z-index:\s*3/s.test(lgCss), '分段胶囊激活态不得越过 z-index: 2 前景文字层');
+  assert.ok(!/@supports\s*\(backdrop-filter:\s*url\(#lg-lens-thumb-filter\)\)\s*\{\s*\.lg-lens-thumb/s.test(lgCss), '滑块拇指不得使用 Chromium 边界钳位的 SVG backdrop-filter');
+  assert.match(lgCss, /\.lg-lens-mirror\s*\{[^}]*width:\s*var\(--slider-w,\s*200px\)/s);
+  assert.match(lgCss, /\.lg-lens-mirror-fill\s*\{[^}]*width:\s*var\(--pct,\s*0%\)/s);
+  assert.match(googleCss, /\.lg-lens-mirror,[\s\S]*?display:\s*none\s*!important/);
+
+  // 2) 运行时验证：13:1 超宽分段标签（模拟 #slangMainTabs 480x36「候选词」）零位移滤镜污染 + 滑块悬停 100% 白瓷零预融化、按压 1.52x 矢量轨道镜像同步
+  let wideTrack; let wideTabs; let sliderWrap; let sliderInput;
+  const h = createLiquidGlassBatchHarness(({ body, document, makeElement }) => {
+    const attach = (n) => { n._ownerDoc = document; return n; };
+    for (const id of ['lgDispImgThumb', 'lgDispImg', 'lgDispImgBar', 'lgDispImgCard', 'lgDispThumbR', 'lgDispThumbG', 'lgDispThumbB', 'lgDispNodeR', 'lgDispNode', 'lgDispNodeB', 'lgDispBarR', 'lgDispBarG', 'lgDispBarB', 'lgDispCardR', 'lgDispCardG', 'lgDispCardB']) {
+      body.appendChild(attach(makeElement('div', { id })));
+    }
+    wideTrack = attach(makeElement('div', { id: 'testWideSlangTabs', classes: ['v2-main-tabs'], width: 980, height: 48, rect: { left: 20, top: 20, width: 980, height: 48 } }));
+    wideTabs = [0, 1].map((i) => attach(makeElement('button', {
+      classes: i === 0 ? ['v2-main-tab', 'is-active'] : ['v2-main-tab'],
+      offsetLeft: 6 + i * 486, offsetTop: 6, width: 480, height: 36, rect: { left: 26 + i * 486, top: 26, width: 480, height: 36 },
+    })));
+    wideTabs.forEach((t) => wideTrack.appendChild(t));
+
+    sliderWrap = attach(makeElement('div', { classes: ['lg-lens-slider'], width: 240, height: 34, rect: { left: 40, top: 120, width: 240, height: 34 } }));
+    sliderInput = attach(makeElement('input', { classes: ['lg-slider'], type: 'range', min: '0', max: '100', step: '1', value: '40' }));
+    sliderWrap.appendChild(sliderInput);
+    body.append(wideTrack, sliderWrap);
+  });
+
+  assert.ok(!/url\(#lg-disp-capsule\)/.test(h.docEl.style.getPropertyValue('--lg-seg-droplet-filter')));
+  assert.ok(!/url\(#lg-disp-capsule\)/.test(h.docEl.style.getPropertyValue('--lg-pill-filter')));
+
+  const wideSeg = vm.runInContext('mountLiquidSegmented', h.context)(wideTrack, {
+    itemSelector: '.v2-main-tab',
+    activeClass: 'is-active',
+    onPick: (btn) => wideTabs.forEach((b) => b.classList.toggle('is-active', b === btn)),
+  });
+  wideSeg.sync({ immediate: true });
+  assert.equal(wideTrack.children[0].style.width, '480.00px');
+
+  // 滑块自动补齐 .lg-lens-thumb > .lg-lens-mirror > .lg-lens-mirror-fill 并同步真实像素宽度 --slider-w
+  const thumb = sliderWrap.children.find((c) => c.classList?.contains('lg-lens-thumb'));
+  assert.ok(thumb, 'upgradeLgGlassSliders 应挂载 .lg-lens-thumb');
+  const mirror = thumb.children.find((c) => c.classList?.contains('lg-lens-mirror'));
+  assert.ok(mirror && mirror.children.some((c) => c.classList?.contains('lg-lens-mirror-fill')), '.lg-lens-thumb 内部应挂载 .lg-lens-mirror 与 .lg-lens-mirror-fill');
+  assert.equal(sliderWrap.style.getPropertyValue('--slider-w'), '240.00px');
+
+  // 悬停态 (mouseover)：微抬升但 --press-p 严格维持 0.0000（白瓷外壳 100% 实心不发灰半透明）
+  h.document.dispatch('mouseover', { target: sliderInput, relatedTarget: null });
+  h.stepFrames(45, 16);
+  assert.equal(sliderWrap.style.getPropertyValue('--press-p'), '0.0000', '悬停态不得提前融化白瓷外壳');
+  assert.ok(parseFloat(sliderWrap.style.getPropertyValue('--thumb-sx')) >= 1.05);
+
+  // 按压态 (pointerdown)：白瓷外壳完全消融 (--press-p > 0.98) 且水滴膨胀 >= 1.50x 放大内部矢量镜像轨道
+  h.document.dispatch('pointerdown', { target: sliderInput, button: 0, clientX: 136, clientY: 137 });
+  h.stepFrames(60, 16);
+  assert.ok(parseFloat(sliderWrap.style.getPropertyValue('--press-p')) > 0.98);
+  assert.ok(parseFloat(sliderWrap.style.getPropertyValue('--thumb-sx')) >= 1.50);
+  h.window.dispatch('pointerup', {});
+  h.document.dispatch('mouseout', { target: sliderInput, relatedTarget: null });
+  h.stepFrames(90, 16);
+  assert.equal(sliderWrap.style.getPropertyValue('--press-p'), '0.0000');
+  assert.equal(h.window.__lgSliderEngine.isRunning(), false);
+});
+
