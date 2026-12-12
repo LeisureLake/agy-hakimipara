@@ -346,15 +346,28 @@ function showUiStaleBanner() {
   document.body.prepend(bar);
 }
 
-function checkConsoleUiFreshness(serverVer) {
+function checkConsoleUiFreshness(serverVer, serverPluginVer) {
   const nextVer = String(serverVer || '').trim();
-  if (!nextVer) return;
-  if (!__initialUiAssetVer) {
+  const nextPkgVer = String(serverPluginVer || '').trim();
+  const bootPkgVer = typeof window.__BOOT_PLUGIN_VERSION__ === 'string' ? window.__BOOT_PLUGIN_VERSION__.trim() : '';
+  const pkgMismatch = Boolean(bootPkgVer && nextPkgVer && bootPkgVer !== nextPkgVer);
+  if (!nextVer && !pkgMismatch) return;
+  if (!__initialUiAssetVer && nextVer) {
     __initialUiAssetVer = nextVer;
-    return;
+    if (!pkgMismatch) return;
   }
-  if (nextVer === __initialUiAssetVer) return;
+  if (!pkgMismatch && nextVer === __initialUiAssetVer) return;
   if (window.__CAT_MCP_APP__) {
+    const reloadKey = `${nextPkgVer}:${nextVer}`;
+    if (!__uiReloadScheduled && typeof window.__catMcpReloadInPlace === 'function' && window.__catMcpAutoReloadTried !== reloadKey) {
+      __uiReloadScheduled = true;
+      window.__catMcpAutoReloadTried = reloadKey;
+      window.__catMcpReloadInPlace().catch(() => {
+        __uiReloadScheduled = false;
+        showUiStaleBanner();
+      });
+      return;
+    }
     showUiStaleBanner();
     return;
   }
@@ -378,7 +391,7 @@ async function refresh() {
     if (!s || s.ok === false) {
       throw new Error(s?.error || '桥接状态获取失败');
     }
-    checkConsoleUiFreshness(s?.uiAssetVer);
+    checkConsoleUiFreshness(s?.uiAssetVer, s?.pluginVersion?.version);
     document.querySelectorAll('#modeRow button').forEach(b => (b.classList.toggle('active', b.dataset.mode === s.mode), b.setAttribute('aria-pressed', String(b.dataset.mode === s.mode))));
     document.getElementById('roleText').textContent = s.role || '无';
     document.getElementById('roleModeText').textContent = s.roleMode === 'silent' ? '静默' : '正常';

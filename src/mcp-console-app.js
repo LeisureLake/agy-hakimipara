@@ -156,7 +156,8 @@ let cachedMcpHtmlBody = '';
 export function buildMcpConsoleHtml() {
   const port = getBridgePort();
   const pluginVer = getPluginVersion();
-  const cacheKey = `${getConsoleUiHash()}:${pluginVer}:${port}`;
+  const uiHash = getConsoleUiHash();
+  const cacheKey = `${uiHash}:${pluginVer}:${port}`;
   if (cachedMcpHtmlBody && cachedMcpHtmlKey === cacheKey) {
     return cachedMcpHtmlBody;
   }
@@ -169,6 +170,8 @@ export function buildMcpConsoleHtml() {
 <script>
 (function () {
   window.__CAT_MCP_APP__ = true;
+  window.__BOOT_UI_HASH__ = ${JSON.stringify(uiHash)};
+  window.__BOOT_PLUGIN_VERSION__ = ${JSON.stringify(pluginVer)};
   window.__CAT_SIDECAR__ = { embedded: true, mcpApp: true, consoleToken: 'mcp-app-managed', bridgePort: ${port} };
 
   if (!window.__catMcpLifecycleHooked) {

@@ -2579,3 +2579,27 @@ test('Liquid Glass v3.5.0-beta.34: 根除顶栏搜索框与卡片四角方形溢
   assert.match(barFilter, /^blur\(0px\)\s+saturate\(/, `Crystal 全透档顶栏必须为 blur(0px) 零雾全透: ${barFilter}`);
   assert.equal(/url\(#lg-lens-(?:card|bar)\)/.test(cardFilter + ' ' + barFilter), false, '大卡片与顶栏主底严禁挂载产生直角方形外溢的 SVG url(#lg-lens-card/bar)');
 });
+
+test('Liquid Glass v3.5.0-beta.37: 对齐 Kyant0 与 the-best-liquid-glass SKILL 零死白边光学 — 剥离 360° 实色白 border、0.75px plus-lighter 迎光微芒、直边段 0 透明度与折射灰内环', () => {
+  const lgCss = fs.readFileSync(path.join(REPO_ROOT, 'public/styles/liquid-glass.css'), 'utf8');
+  const mcpAppSrc = fs.readFileSync(path.join(REPO_ROOT, 'src/mcp-console-app.js'), 'utf8');
+  const coreSrc = fs.readFileSync(path.join(REPO_ROOT, 'public/views/core.js'), 'utf8');
+
+  assert.match(
+    lgCss,
+    /--card-border:\s*transparent\s*!important;/,
+    '主玻璃容器必须剥离 360° 实色白漆 --card-border，杜绝深色背景下的白线铁丝框'
+  );
+  assert.match(
+    lgCss,
+    /padding:\s*0\.75px;\s*mix-blend-mode:\s*plus-lighter;[\s\S]*?rgba\(255,\s*255,\s*255,\s*0\)\s+48deg,\s*rgba\(255,\s*255,\s*255,\s*0\)\s+146deg,/,
+    '定向高光 ::before 必须使用 0.75px mix-blend-mode: plus-lighter 加性提亮且直边段完全归 0 透明'
+  );
+  assert.match(
+    lgCss,
+    /inset\s+0\s+1px\s+2\.4px\s+rgba\(15,\s*23,\s*42,\s*0\.14\)/,
+    '浅色玻璃厚度必须采用 the-best-liquid-glass 规范的折射微暗接触灰内环，而非 0.90 亮白内描边'
+  );
+  assert.match(mcpAppSrc, /window\.__BOOT_PLUGIN_VERSION__\s*=/, 'MCP 单文件构建必须写入编译期版本号以防旧 WebView 缓存残留');
+  assert.match(coreSrc, /window\.__catMcpReloadInPlace\(\)/, '内嵌面板检测到本地插件版本升级后必须自动触发原地热重载');
+});
