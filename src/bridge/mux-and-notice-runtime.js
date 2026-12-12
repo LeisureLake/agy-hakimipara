@@ -667,6 +667,7 @@ export function createMuxAndNoticeRuntime({
               const silentQueueNow = social.silentTurns.get(frame.sessionId) ?? [];
               const isSilentTurn = silentQueueNow.length > 0;
               let fastEnvelopeHandled = false;
+              let fastEnvelopeMatched = false;
               let fastReplyFirstSentAt = 0;
               if (
                 currentMode === 'reserved2'
@@ -689,6 +690,7 @@ export function createMuxAndNoticeRuntime({
                   saveSocialV2State();
                 }
                 if (fastEnv) {
+                  fastEnvelopeMatched = true;
                   const stFast = getSocialV2State(key);
                   const nowFast = Date.now();
                   if (fastEnv.kind === 'silent') {
@@ -712,6 +714,8 @@ export function createMuxAndNoticeRuntime({
                       saveSocialV2State();
                       fastEnvelopeHandled = true;
                       log(`[reserved2] ⚡ 单轮极速静默标签收尾 ${key}: 标已读 ${markedCnt} 条`);
+                    } else if (preBlocked) {
+                      log(`[reserved2] ⏳ 极速静默标签命中沉睡前观察窗口，暂缓收尾 (${key})`);
                     }
                   } else if (fastEnv.kind === 'lookup' && v2SessionAllowed(key) && !socialV2.paused) {
                     const canonFastKey = canonicalV2Key(key) || key;
@@ -1245,7 +1249,71 @@ export function createMuxAndNoticeRuntime({
                   }
                   return;
                 }
-                if (fastEnvelopeHandled) {
+                if (fastEnvelopeHandled || fastEnvelopeMatched) {
+                  return;
+                }
+                if (!isSocialEnabled() && currentMode === 'reserved2') {
+                  const cleanedPrivate = plain.replace(/^\[abuse\|gpt\]\s*/i, '').trim();
+                  const pst = isPrivateSessionKey(key) ? getSocialV2State(key) : null;
+                  const looksInternal = isInternalSummaryOutput(cleanedPrivate);
+                  const canForwardPrivateFallback = Boolean(
+                    isPrivateSessionKey(key)
+                    && !hadExplicitMarkRead
+                    && !hadExplicitWakeConfig
+                    && !isTimerWakeReason(pst?.lastWakeReason)
+                    && (Array.isArray(pst?.unread) && pst.unread.length > 0)
+                    && cleanedPrivate
+                    && !looksInternal,
+                  );
+                  if (!canForwardPrivateFallback) {
+                    const hasSensitiveInternal = shouldAuditKey(key) && (hasKnownTokenFragment(plain) || SENSITIVE_RE.test(plain));
+                    if (hasSensitiveInternal) {
+                      log(`[reserved2] AI 内部输出（不自动转发，已脱敏）(${key})`);
+                      appendActivity(`${key} [reserved2] AI 内部输出（不自动转发，已脱敏）`);
+                    } else {
+                      log(`[reserved2] AI 内部输出（不自动转发）(${key}): ${plain.slice(0, 80)}`);
+                      appendActivity(`${key} [reserved2] AI 内部输出：${plain.slice(0, 80)}${plain.length > 80 ? '…' : ''}`);
+                    }
+                    return;
+                  }
+                  if (shouldBlockSilentReply(key)) {
+                    log(`静默模式，拦截在途回复 (${key})`);
+                    appendActivity(`${key} 静默模式，拦截在途回复`);
+                    return;
+                  }
+                  const hasKnownToken = hasKnownTokenFragment(cleanedPrivate);
+                  const replyGuardCheck = evaluateReplyGuard(cleanedPrivate, { shouldAudit: shouldAuditKey(key), hasKnownTokenFragment });
+                  if (!replyGuardCheck.allowed || (shouldAuditKey(key) && (SENSITIVE_RE.test(cleanedPrivate) || hasKnownToken))) {
+                    log(`⚠️ 回复被安全策略拦截 (${key})，${replyGuardCheck.reason || `疑似包含敏感信息${hasKnownToken ? '（含会话令牌）' : ''}`}`);
+                    appendActivity(`${key} agent 回复被拦截（${replyGuardCheck.reason || `疑似敏感信息${hasKnownToken ? '/会话令牌' : ''}`}）`);
+                    if (cfg.security?.interceptNotify !== false) {
+                      await sendToQQ(key, '⚠️ 本条回复因疑似包含敏感信息（路径/凭据/会话令牌）被安全策略拦截，已记录并通知管理员。');
+                    }
+                    return;
+                  }
+                  const snapSeq = readThroughSeqV2(pst);
+                  log(`[reserved2] 私聊未调发送工具，自动兜底转发文本回复 (${key}) ${cleanedPrivate.length} 字`);
+                  appendActivity(`${key} [reserved2] 私聊兜底回复：${cleanedPrivate.slice(0, 80)}${cleanedPrivate.length > 80 ? '…' : ''}`);
+                  await sendToQQ(key, cleanedPrivate, { ai: true });
+                  if (lastSendSucceeded(key)) {
+                    acknowledgeMessagesV2(pst, snapSeq);
+                    recordSentMessagesV2(key, [cleanedPrivate]);
+                    saveSocialV2State();
+                  }
+                  return;
+                }
+                if (shouldBlockSilentReply(key)) {
+                  log(`静默模式，拦截在途回复 (${key})`);
+                  appendActivity(`${key} 静默模式，拦截在途回复`);
+                  if (isFarewell) {
+                    const st = socialState(key);
+                    if (st.phase === 'exiting') {
+                      st.phase = 'idle';
+                      st.activeDeadlineAt = 0;
+                      st.activeExitAt = 0;
+                      log(`社交模式：${key} 静默模式下退场回合被拦截，回到观望`);
+                    }
+                  }
                   return;
                 }
                 const hasKnownToken = hasKnownTokenFragment(plain);
@@ -1268,20 +1336,6 @@ export function createMuxAndNoticeRuntime({
                   return;
                 }
                 if (isSocialEnabled()) {
-                  if (shouldBlockSilentReply(key)) {
-                    log(`静默模式，拦截在途回复 (${key})`);
-                    appendActivity(`${key} 静默模式，拦截在途回复`);
-                    if (isFarewell) {
-                      const st = socialState(key);
-                      if (st.phase === 'exiting') {
-                        st.phase = 'idle';
-                        st.activeDeadlineAt = 0;
-                        st.activeExitAt = 0;
-                        log(`社交模式：${key} 静默模式下退场回合被拦截，回到观望`);
-                      }
-                    }
-                    return;
-                  }
                   const timeline = planSocialTimeline(plain, cfg.social);
                   const messages = timeline.main;
                   log(`agent 回复 (${key}) ${plain.length} 字 → ${messages.length} 条`);
@@ -1306,40 +1360,7 @@ export function createMuxAndNoticeRuntime({
                   } else {
                     log(`社交模式：${key} 本轮发言未送达（QQ 发送失败），不刷新活跃时间`);
                   }
-                } else if (currentMode === 'reserved2') {
-                  const cleanedPrivate = plain.replace(/^\[abuse\|gpt\]\s*/i, '').trim();
-                  const pst = isPrivateSessionKey(key) ? getSocialV2State(key) : null;
-                  const looksInternal = isInternalSummaryOutput(cleanedPrivate);
-                  if (
-                    isPrivateSessionKey(key)
-                    && !hadExplicitMarkRead
-                    && !hadExplicitWakeConfig
-                    && !isTimerWakeReason(pst?.lastWakeReason)
-                    && (Array.isArray(pst?.unread) && pst.unread.length > 0)
-                    && cleanedPrivate
-                    && !looksInternal
-                  ) {
-                    if (!shouldBlockSilentReply(key)) {
-                      const snapSeq = readThroughSeqV2(pst);
-                      log(`[reserved2] 私聊未调发送工具，自动兜底转发文本回复 (${key}) ${cleanedPrivate.length} 字`);
-                      appendActivity(`${key} [reserved2] 私聊兜底回复：${cleanedPrivate.slice(0, 80)}${cleanedPrivate.length > 80 ? '…' : ''}`);
-                      await sendToQQ(key, cleanedPrivate, { ai: true });
-                      if (lastSendSucceeded(key)) {
-                        acknowledgeMessagesV2(pst, snapSeq);
-                        recordSentMessagesV2(key, [cleanedPrivate]);
-                        saveSocialV2State();
-                      }
-                    }
-                  } else {
-                    log(`[reserved2] AI 内部输出（不自动转发）(${key}): ${plain.slice(0, 80)}`);
-                    appendActivity(`${key} [reserved2] AI 内部输出：${plain.slice(0, 80)}${plain.length > 80 ? '…' : ''}`);
-                  }
                 } else {
-                  if (shouldBlockSilentReply(key)) {
-                    log(`静默模式，拦截在途回复 (${key})`);
-                    appendActivity(`${key} 静默模式，拦截在途回复`);
-                    return;
-                  }
                   log(`agent 回复 (${key}) ${plain.length} 字`);
                   appendActivity(`${key} agent 回复：${plain.slice(0, 80)}${plain.length > 80 ? '…' : ''}`);
                   await sendToQQ(key, plain, { ai: true });

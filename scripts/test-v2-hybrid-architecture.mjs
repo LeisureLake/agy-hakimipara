@@ -30,6 +30,7 @@ import { stripSensitiveEnv, createSandboxedPluginHost } from '../src/plugin-host
 import { createRuntimeDb } from '../src/runtime-db.js';
 import { createSlowWorkerPool } from '../src/slow-worker-pool.js';
 import { runSystemDoctor } from '../src/doctor.js';
+import { createMuxAndNoticeRuntime } from '../src/bridge/mux-and-notice-runtime.js';
 import { fileURLToPath } from 'node:url';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
@@ -1437,4 +1438,243 @@ test('私聊换窗不等待未完成的摘要，迟到结果与旧会话不能�
   schedule(3);
   await manager.waitForInFlight(key);
   assert.equal(manager.consumePreWashedSummary(key, st, { rotationEpoch: 4 }).preWarmed, false);
+});
+
+test('Regression: 极速协议未执行与 reserved2 内部输出/静默模式绝不误触发群内安全拦截告警', async () => {
+  const runTurnScenario = async ({
+    key = 'qq:group:900001',
+    currentMode = 'reserved2',
+    fastPathEnabled = true,
+    preSleepBlocked = false,
+    botPermissionAllowed = true,
+    silentBlocked = false,
+    interceptNotify = true,
+    unread = [{ seq: 485, sender: '群友甲', userId: '20001', text: '测试闲聊', isSelf: false }],
+    lastWakeReason = 'message',
+    hadExplicitMarkRead = false,
+    hadExplicitWakeConfig = false,
+    hasKnownTokenFragment = () => false,
+    text,
+  }) => {
+    const sessionId = 'sid-guard-reg-1';
+    const sentToQQCalls = [];
+    const logs = [];
+    const activities = [];
+    const turnOutcomes = [];
+    const ackCalls = [];
+    const convState = {
+      unread: [...unread],
+      recentMessages: [],
+      sendTimes: [],
+      wakeConfig: { infinite: false, sleepUntil: '2099-01-01T00:00:00.000Z', triggers: { atMention: true } },
+      lastAiReplyAt: 0,
+      lastActionAt: 0,
+      lastWakeReason,
+    };
+    const markReadCalledKeys = new Set(hadExplicitMarkRead ? [key] : []);
+    const wakeConfigUpdatedKeys = new Set(hadExplicitWakeConfig ? [key] : []);
+    const runtime = createMuxAndNoticeRuntime({
+      APPROVE_WORDS: new Set(['通过']),
+      REJECT_WORDS: new Set(['拒绝']),
+      DSH_CONTROL_TIMEOUT_MS: 2000,
+      SILENT_TURN_TIMEOUT_MS: 5000,
+      SILENT_MARKER: '[SILENT]',
+      getCfg: () => ({
+        security: { interceptNotify },
+        social: { enabled: currentMode === 'reserved' },
+        socialV2: {
+          fastPath: { enabled: fastPathEnabled, streamFirstBubble: false },
+          send: { burstEnabled: true, burstMaxMessages: 8, maxMessageChars: 500 },
+          sticker: { enabled: false },
+          kaomoji: { enabled: false },
+          wake: { preSleepWaitEnabled: preSleepBlocked, noActionLimit: 3 },
+        },
+      }),
+      getState: () => ({ sessions: { [key]: sessionId } }),
+      getApi: () => ({ emitLive() {} }),
+      getIsAgyBackend: () => false,
+      getCurrentMode: () => currentMode,
+      getSocial: () => ({ silentTurns: new Map(), exitingSessions: new Set(), states: new Map() }),
+      getSocialV2: () => ({ paused: false, conversations: new Map([[key, convState]]) }),
+      getSlangEntries: () => [],
+      reverse: new Map([[sessionId, key]]),
+      pending: new Map(),
+      collectors: new Map(),
+      v2TurnStartAt: new Map(),
+      turnLeaseNoted: new Map(),
+      sendToolSucceededSessions: new Set(),
+      pendingSendToolCalls: new Map(),
+      toolCallNames: new Map(),
+      learnerSessions: new Set(),
+      learnerCollectors: new Map(),
+      learnerWaiters: new Map(),
+      biliRuntime: { activeTurns: new Map() },
+      replyInfoCache: new Map(),
+      messageMediaStore: new Map(),
+      seenForwardIds: new Map(),
+      markReadCalledKeys,
+      wakeConfigUpdatedKeys,
+      wakeConfigMissCount: new Map(),
+      pendingWakeKeys: new Set(),
+      activeTurnReadOnlyLeases: new Map(),
+      hostLookupUsedKeys: new Set(),
+      activeWaits: new Map(),
+      sqliteMemory: null,
+      elasticRollover: null,
+      botPermissions: {
+        evaluate: () => ({ allowed: botPermissionAllowed }),
+        resetTurnCounters: () => {},
+      },
+      runtimeMetrics: {
+        recordTurnOutcome: (outcome) => { turnOutcomes.push(outcome); },
+      },
+      withTimeout: (p) => p,
+      convKey: (kind, id, ch = 'qq') => `${ch}:${kind}:${id}`,
+      canonicalV2Key: (k) => k,
+      saveSocialV2State: () => {},
+      getSocialV2State: () => convState,
+      sendToQQ: async (targetKey, msg, opts = {}) => {
+        sentToQQCalls.push({ targetKey, msg, opts });
+      },
+      sendBurstToQQ: async (targetKey, msgs) => {
+        for (const m of msgs) sentToQQCalls.push({ targetKey, msg: m, opts: { burst: true } });
+      },
+      planSocialTimeline: (plain) => ({ main: [plain] }),
+      lastSendSucceeded: () => true,
+      markTurnStarted: () => {},
+      markTurnDelivered: () => {},
+      refreshMode: async () => {},
+      refreshPresetList: async () => {},
+      reconcileSessionPolicies: () => {},
+      handleSessionSnapshot: async () => {},
+      recordSessionUsage: () => {},
+      isCurrentSession: (k, sid) => k === key && sid === sessionId,
+      isSendToolName: () => false,
+      sanitizeToolArgs: (x) => x,
+      appendToolLog: () => {},
+      v2SessionAllowed: () => true,
+      v2ToolEnabled: () => true,
+      shouldBlockSilentReply: () => silentBlocked,
+      shouldAuditKey: () => true,
+      hasKnownTokenFragment,
+      isSleepingConfigV2: () => preSleepBlocked,
+      preSleepWaitBlockedV2: () => preSleepBlocked,
+      readThroughSeqV2: () => 485,
+      requestedReadThroughSeqV2: (_st, a) => a.throughSeq,
+      acknowledgeMessagesV2: (_st, seq) => {
+        ackCalls.push(seq);
+        return 1;
+      },
+      ensureWakeableV2: () => {},
+      cancelReplyCheckV2: () => {},
+      scheduleReplyCheckV2: () => {},
+      resolveReplyTargetV2: async () => null,
+      sendStickerV2: async () => ({}),
+      computeGapsV2: (msgs) => msgs.map(() => 0),
+      sendMessagesV2: async (_k, msgs) => [...msgs],
+      recordSentMessagesV2: () => {},
+      armPendingWakeLease: () => {},
+      disarmPendingWakeLease: () => {},
+      clearAllPendingWakeLeases: () => {},
+      deliverPrompt: async () => ({ ok: true }),
+      buildWakeReminderPromptV2: () => '',
+      defaultWakeConfigV2: () => ({ triggers: { atMention: true } }),
+      replayPendingWakeReasonsV2: () => {},
+      onOwnerProactiveTurnEndedV2: () => {},
+      onOwnerRawSleepTagV2: () => {},
+      isSilentMarker: (txt) => txt.trim() === '[SILENT]',
+      isSocialEnabled: () => currentMode === 'reserved',
+      socialState: () => ({ phase: 'active', activeDeadlineAt: 0, activeExitAt: 0 }),
+      isTimerWakeReason: () => false,
+      reportTurnFailure: async () => {},
+      cleanupOrphanLearnerSession: () => {},
+      resetThinkingGuardWakeConfig: () => {},
+      isInternalSummaryOutput: () => false,
+      onStreamFinally: () => {},
+      sleep: async () => {},
+      appendActivity: (txt) => activities.push(txt),
+      log: (...args) => logs.push(args.map((x) => String(x ?? '')).join(' ')),
+    });
+
+    const baseTime = Date.now();
+    await runtime.processMuxEnvelope({
+      payload: { type: 'session/event', sessionId, event: { seq: 1, time: baseTime, type: 'turn/start', data: { turn: 1 } } },
+    });
+    await runtime.processMuxEnvelope({
+      payload: {
+        type: 'session/event',
+        sessionId,
+        event: { seq: 2, time: baseTime + 5, type: 'assistant/message', data: { turn: 1, message: { content: [{ type: 'text', text }] } } },
+      },
+    });
+    await runtime.processMuxEnvelope({
+      payload: { type: 'session/event', sessionId, event: { seq: 3, time: baseTime + 10, type: 'turn/end', data: { turn: 1, reason: { kind: 'completed' } } } },
+    });
+    return { sentToQQCalls, logs, activities, turnOutcomes, ackCalls };
+  };
+
+  // 1. <cat-silent seq="485"/> 命中沉睡前观察窗口：严禁误发群内安全拦截告警，也不标已读
+  const silentPreBlocked = await runTurnScenario({
+    preSleepBlocked: true,
+    text: '<cat-silent seq="485"/>',
+  });
+  assert.equal(silentPreBlocked.sentToQQCalls.length, 0);
+  assert.equal(silentPreBlocked.ackCalls.length, 0);
+  assert.equal(silentPreBlocked.turnOutcomes[0]?.fastTagUsed, false);
+  assert.ok(silentPreBlocked.logs.some((l) => l.includes('极速静默标签命中沉睡前观察窗口')));
+  assert.equal(silentPreBlocked.logs.some((l) => l.includes('回复被安全策略拦截')), false);
+
+  // 2. <cat-reply> 被发送权限拦截时，也不得回落到普通出站审计并群发告警
+  const permBlockedReply = await runTurnScenario({
+    botPermissionAllowed: false,
+    text: '<cat-reply seq="486">你好呀</cat-reply>',
+  });
+  assert.equal(permBlockedReply.sentToQQCalls.length, 0);
+  assert.equal(permBlockedReply.turnOutcomes[0]?.fastTagUsed, false);
+  assert.equal(permBlockedReply.logs.some((l) => l.includes('回复被安全策略拦截')), false);
+
+  // 3. reserved2 群聊未解析的内部文本含协议标签（或 fastPath 关闭）不转发也不触发群内拦截提示
+  const internalGroupWithTag = await runTurnScenario({
+    fastPathEnabled: false,
+    text: '先潜水 <cat-silent seq="534"/>',
+  });
+  assert.equal(internalGroupWithTag.sentToQQCalls.length, 0);
+  assert.equal(internalGroupWithTag.logs.some((l) => l.includes('回复被安全策略拦截')), false);
+
+  // 4. reserved2 群聊内部输出含已知令牌碎片时：不发群提示，且本地日志与活动记录均脱敏
+  const fakeRuntimeTok = ['guard', 'secret', 'tok', '123456'].join('_');
+  const internalSensitive = await runTurnScenario({
+    hasKnownTokenFragment: (s) => String(s || '').includes(fakeRuntimeTok),
+    text: `内部调试片段 ${fakeRuntimeTok}`,
+  });
+  assert.equal(internalSensitive.sentToQQCalls.length, 0);
+  assert.equal(internalSensitive.logs.some((l) => l.includes(fakeRuntimeTok)), false);
+  assert.equal(internalSensitive.activities.some((a) => a.includes(fakeRuntimeTok)), false);
+  assert.ok(internalSensitive.logs.some((l) => l.includes('已脱敏')));
+
+  // 5. reserved2 私聊兜底转发：正常文本正常发出，真正包含协议/敏感片段的外发回复仍被拦截
+  const privateClean = await runTurnScenario({
+    key: 'qq:private:900002',
+    text: '主人晚上好呀',
+  });
+  assert.equal(privateClean.sentToQQCalls.length, 1);
+  assert.equal(privateClean.sentToQQCalls[0].msg, '主人晚上好呀');
+  assert.equal(privateClean.sentToQQCalls[0].opts?.ai, true);
+
+  const privateLeak = await runTurnScenario({
+    key: 'qq:private:900002',
+    text: '泄露内部标识 qq-cat-runtime_onebot',
+  });
+  assert.equal(privateLeak.sentToQQCalls.length, 1);
+  assert.match(privateLeak.sentToQQCalls[0].msg, /被安全策略拦截/);
+  assert.doesNotMatch(privateLeak.sentToQQCalls[0].msg, /qq-cat-runtime_onebot/);
+
+  // 6. 普通模式处于静默拦截状态时，也不向群里反向发送安全拦截提示
+  const silentModeBlocked = await runTurnScenario({
+    currentMode: 'normal',
+    silentBlocked: true,
+    text: '泄露内部标识 qq-cat-runtime_onebot',
+  });
+  assert.equal(silentModeBlocked.sentToQQCalls.length, 0);
+  assert.ok(silentModeBlocked.logs.some((l) => l.includes('静默模式，拦截在途回复')));
 });
