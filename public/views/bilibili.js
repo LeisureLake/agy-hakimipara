@@ -640,8 +640,11 @@ window.addEventListener('beforeunload', () => {
   var bgMetaTag = document.getElementById('customBgMeta');
   var bgBlurRange = document.getElementById('customBgBlurRange');
   var bgBlurVal = document.getElementById('customBgBlurVal');
+  var bgBlurResetBtn = document.getElementById('customBgBlurResetBtn');
   var bgScrimRange = document.getElementById('customBgScrimRange');
   var bgScrimVal = document.getElementById('customBgScrimVal');
+  var bgScrimResetBtn = document.getElementById('customBgScrimResetBtn');
+  var bgParamsResetBtn = document.getElementById('customBgParamsResetBtn');
   var cardAlphaRange = document.getElementById('frostedCardAlphaRange');
   var cardAlphaVal = document.getElementById('frostedCardAlphaVal');
   var frostedBlurRange = document.getElementById('frostedPanelBlurRange');
@@ -735,7 +738,9 @@ window.addEventListener('beforeunload', () => {
   var currentObjectUrl = null;
   var hasCustomBg = false;
 
-  var bgPrefs = { blur: 0, scrim: 28, cardOpacity: 62, frostedBlur: 20, simpleCardOpacity: 92, fit: 'cover', fileName: '' };
+  var DEFAULT_BG_BLUR = 0;
+  var DEFAULT_BG_SCRIM = 28;
+  var bgPrefs = { blur: DEFAULT_BG_BLUR, scrim: DEFAULT_BG_SCRIM, cardOpacity: 62, frostedBlur: 20, simpleCardOpacity: 92, fit: 'cover', fileName: '' };
 
   function hasLegacyLocalAppearanceCache() {
     try {
@@ -1067,10 +1072,21 @@ window.addEventListener('beforeunload', () => {
     root.style.setProperty('--simple-card-alpha', String(bgPrefs.simpleCardOpacity / 100));
     root.style.setProperty('--custom-bg-fit', bgPrefs.fit);
     root.dataset.customBgFit = bgPrefs.fit;
-    if (bgBlurRange) bgBlurRange.value = String(bgPrefs.blur);
+    if (bgBlurRange) {
+      bgBlurRange.value = String(bgPrefs.blur);
+      if (typeof setLgSliderPct === 'function') setLgSliderPct(bgBlurRange);
+    }
     if (bgBlurVal) bgBlurVal.textContent = bgPrefs.blur + ' px';
-    if (bgScrimRange) bgScrimRange.value = String(bgPrefs.scrim);
+    if (bgBlurResetBtn) bgBlurResetBtn.hidden = (bgPrefs.blur === DEFAULT_BG_BLUR);
+    if (bgScrimRange) {
+      bgScrimRange.value = String(bgPrefs.scrim);
+      if (typeof setLgSliderPct === 'function') setLgSliderPct(bgScrimRange);
+    }
     if (bgScrimVal) bgScrimVal.textContent = bgPrefs.scrim + '%';
+    if (bgScrimResetBtn) bgScrimResetBtn.hidden = (bgPrefs.scrim === DEFAULT_BG_SCRIM);
+    if (bgParamsResetBtn) {
+      bgParamsResetBtn.disabled = (bgPrefs.blur === DEFAULT_BG_BLUR && bgPrefs.scrim === DEFAULT_BG_SCRIM);
+    }
     if (cardAlphaRange) cardAlphaRange.value = String(bgPrefs.cardOpacity);
     if (cardAlphaVal) cardAlphaVal.textContent = bgPrefs.cardOpacity + '%';
     if (frostedBlurRange) frostedBlurRange.value = String(bgPrefs.frostedBlur);
@@ -1512,6 +1528,50 @@ window.addEventListener('beforeunload', () => {
       applyBgPrefsToDom();
       saveBgPrefs();
       scheduleSyncUiPrefsToBackend(250);
+    });
+  }
+  if (bgBlurResetBtn) {
+    bgBlurResetBtn.addEventListener('click', function (ev) {
+      ev.preventDefault();
+      ev.stopPropagation();
+      if (bgPrefs.blur === DEFAULT_BG_BLUR) return;
+      uiPrefsEditGen += 1;
+      bgPrefs.blur = DEFAULT_BG_BLUR;
+      applyBgPrefsToDom();
+      saveBgPrefs();
+      scheduleSyncUiPrefsToBackend(0);
+      if (typeof showConsoleToast === 'function') {
+        showConsoleToast('已恢复默认背景虚化 (' + DEFAULT_BG_BLUR + ' px)');
+      }
+    });
+  }
+  if (bgScrimResetBtn) {
+    bgScrimResetBtn.addEventListener('click', function (ev) {
+      ev.preventDefault();
+      ev.stopPropagation();
+      if (bgPrefs.scrim === DEFAULT_BG_SCRIM) return;
+      uiPrefsEditGen += 1;
+      bgPrefs.scrim = DEFAULT_BG_SCRIM;
+      applyBgPrefsToDom();
+      saveBgPrefs();
+      scheduleSyncUiPrefsToBackend(0);
+      if (typeof showConsoleToast === 'function') {
+        showConsoleToast('已恢复默认背景遮罩浓度 (' + DEFAULT_BG_SCRIM + '%)');
+      }
+    });
+  }
+  if (bgParamsResetBtn) {
+    bgParamsResetBtn.addEventListener('click', function () {
+      if (bgPrefs.blur === DEFAULT_BG_BLUR && bgPrefs.scrim === DEFAULT_BG_SCRIM) return;
+      uiPrefsEditGen += 1;
+      bgPrefs.blur = DEFAULT_BG_BLUR;
+      bgPrefs.scrim = DEFAULT_BG_SCRIM;
+      applyBgPrefsToDom();
+      saveBgPrefs();
+      scheduleSyncUiPrefsToBackend(0);
+      if (typeof showConsoleToast === 'function') {
+        showConsoleToast('已恢复默认背景虚化与遮罩浓度');
+      }
     });
   }
   if (cardAlphaRange) {

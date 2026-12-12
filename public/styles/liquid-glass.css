@@ -8589,7 +8589,7 @@
 
   /* 1) 摘除浅色壁纸模式下的 28% 黑灰遮罩幕布（base.css 默认在未显式标记 data-theme="light" 时会盖一层 rgba(12,16,24,0.28) 脏灰层），还原高清透亮壁纸原色 */
   html:not([data-theme="dark"]):not([data-theme-variant^="google-"]) .custom-bg-layer::after {
-    background: rgba(255, 255, 255, calc(var(--custom-bg-scrim-alpha, 0.08) * 0.22)) !important;
+    background: rgba(255, 255, 255, calc(var(--custom-bg-scrim-alpha, 0.28) * 0.55)) !important;
   }
   html[data-optics-preset="crystal"]:not([data-theme-variant^="google-"]) .custom-bg-layer::after {
     opacity: 0.16;

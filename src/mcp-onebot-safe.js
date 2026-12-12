@@ -454,7 +454,7 @@ async function legacyReadToolAllowed() {
   return String(status?.mode ?? '') === 'closed-agent';
 }
 
-const server = new McpServer({ name: 'onebot-safe', version: '3.5.0-beta.35' });
+const server = new McpServer({ name: 'onebot-safe', version: '3.5.0-beta.36' });
 
 // ── 工具开关必须在**注册期**生效，而不是只在校验期 ──────────────────────────
 //

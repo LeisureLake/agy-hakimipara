@@ -38,7 +38,7 @@ function bootEmbeddedMcpPanel(html, { respondInitialize = true, respondOpenBrows
   const popups = [];
 
   const makeEl = (id = '') => {
-    const clickHandlers = [];
+    const eventHandlers = new Map();
     const cls = new Set();
     const styleMap = new Map();
     const styleProxy = new Proxy({
@@ -82,14 +82,25 @@ function bootEmbeddedMcpPanel(html, { respondInitialize = true, respondOpenBrows
         }
         if (prop === 'addEventListener') {
           return (type, fn) => {
-            if (type === 'click') clickHandlers.push(fn);
+            if (!eventHandlers.has(type)) eventHandlers.set(type, []);
+            eventHandlers.get(type).push(fn);
           };
         }
         if (prop === 'removeEventListener') return () => {};
+        if (prop === 'dispatchEvent') {
+          return (ev) => {
+            const list = eventHandlers.get(ev?.type) || [];
+            for (const fn of list) {
+              fn.call(node, Object.assign({ preventDefault() {}, stopPropagation() {}, target: node }, ev));
+            }
+            return true;
+          };
+        }
         if (prop === 'click') {
           return async () => {
-            for (const fn of clickHandlers) {
-              await fn.call(node, { preventDefault() {}, target: node, button: 0 });
+            const list = eventHandlers.get('click') || [];
+            for (const fn of list) {
+              await fn.call(node, { preventDefault() {}, stopPropagation() {}, target: node, button: 0 });
             }
           };
         }
@@ -760,4 +771,46 @@ test('v3.5.0-beta.13 OneBot 已连接自动收起、零跨页泄漏与全量二�
   assert.equal(panel.win.document.documentElement.dataset.opticsPreset, 'crystal');
   assert.match(panel.win.document.documentElement.style.getPropertyValue('--lg-card-filter'), /^blur\(0px\)\s+saturate\(/, '内嵌面板 Crystal 全透档卡片应切换为 0px 零雾度全透硬件滤镜');
   panel.win.__lgOptics.applyPreset('regular', { skipRemote: true });
+
+  // 21) v3.5.0-beta.36 主题设置面板「背景虚化」与「背景遮罩浓度」分项及一键恢复默认校验
+  const blurRange = panel.getEl('customBgBlurRange');
+  const scrimRange = panel.getEl('customBgScrimRange');
+  const blurResetBtn = panel.getEl('customBgBlurResetBtn');
+  const scrimResetBtn = panel.getEl('customBgScrimResetBtn');
+  const paramsResetBtn = panel.getEl('customBgParamsResetBtn');
+  assert.ok(blurRange && scrimRange && blurResetBtn && scrimResetBtn && paramsResetBtn, '主题设置必须包含背景虚化/遮罩浓度分项与总体恢复默认按钮');
+  assert.equal(blurResetBtn.hidden, true, '初始默认 0 px 时单行虚化重置按钮应隐藏');
+  assert.equal(scrimResetBtn.hidden, true, '初始默认 28% 时单行遮罩重置按钮应隐藏');
+  assert.equal(paramsResetBtn.disabled, true, '初始全为默认值时总体恢复默认按钮应禁用');
+
+  blurRange.value = '14';
+  blurRange.dispatchEvent({ type: 'input' });
+  scrimRange.value = '56';
+  scrimRange.dispatchEvent({ type: 'input' });
+  assert.equal(blurResetBtn.hidden, false);
+  assert.equal(scrimResetBtn.hidden, false);
+  assert.equal(paramsResetBtn.disabled, false);
+  assert.equal(panel.win.document.documentElement.style.getPropertyValue('--custom-bg-blur'), '14px');
+  assert.equal(panel.win.document.documentElement.style.getPropertyValue('--custom-bg-scrim-alpha'), '0.56');
+
+  // 单项恢复默认：仅恢复背景虚化为 0 px，遮罩浓度保持 56%
+  await blurResetBtn.click();
+  assert.equal(blurRange.value, '0');
+  assert.equal(panel.getEl('customBgBlurVal').textContent, '0 px');
+  assert.equal(blurResetBtn.hidden, true);
+  assert.equal(scrimRange.value, '56');
+  assert.equal(paramsResetBtn.disabled, false);
+
+  // 一键恢复默认：同时将背景虚化与遮罩浓度恢复为 0 px / 28%
+  blurRange.value = '9';
+  blurRange.dispatchEvent({ type: 'input' });
+  await paramsResetBtn.click();
+  assert.equal(blurRange.value, '0');
+  assert.equal(scrimRange.value, '28');
+  assert.equal(panel.getEl('customBgScrimVal').textContent, '28%');
+  assert.equal(panel.win.document.documentElement.style.getPropertyValue('--custom-bg-blur'), '0px');
+  assert.equal(panel.win.document.documentElement.style.getPropertyValue('--custom-bg-scrim-alpha'), '0.28');
+  assert.equal(blurResetBtn.hidden, true);
+  assert.equal(scrimResetBtn.hidden, true);
+  assert.equal(paramsResetBtn.disabled, true);
 });
