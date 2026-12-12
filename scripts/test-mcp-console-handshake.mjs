@@ -667,4 +667,21 @@ test('v3.5.0-beta.13 OneBot 已连接自动收起、零跨页泄漏与全量二�
   assert.match(slangJsSrc, /__slangRenderedSig\[status\]\s*===\s*sig/, '黑话词库切栏必须命中签名缓存免除数千节点 innerHTML 同步重建');
   const personaJsSrc = fs.readFileSync(path.join(REPO_ROOT, 'public/views/persona.js'), 'utf8');
   assert.match(personaJsSrc, /setTimeout\(runPanelHydration,\s*190\)/, '猫猫形象切换到重型子面板时必须错峰至 190ms 滑块着陆后拉取挂载');
+
+  // 10) v3.5.0-beta.21 全站二级菜单液态滑块 100% 对齐侧边栏 Crystal 清透曲边色散 + 长期记忆/实时围观防卡顿校验
+  assert.match(lgCssSrc, /\.has-lg-thumb\.is-droplet-live\s+\.lg-seg-thumb::before[\s\S]*?opacity:\s*0\s*!important/, '二级菜单滑块按压/拖拽/飞跃期间必须瞬间消融 ::before 乳白底霜层');
+  assert.match(lgCssSrc, /:root:not\(\[data-theme="dark"\]\)\s+\.v2-main-tabs\.has-lg-thumb\s+\.v2-main-tab:hover:not\(\.is-active\)[\s\S]*?background:\s*transparent\s*!important/, '二级菜单滑块下方严禁出现高优先级白色悬停底框或 scale(1.03) 跳变');
+  for (const secBarId of ['personaMainTabs', 'v2MainTabs', 'slangMainTabs', 'memMainTabs', 'obModeTabs', 'liveViewModeGroup', 'sessKindTabs', 'sessFilterTabs', 'v2OpTabs', 'accessJumpNav', 'opsJumpNav']) {
+    const barEl = panel.win.document.getElementById(secBarId);
+    assert.ok(barEl && barEl.__lgSeg, `二级菜单滑轨 #${secBarId} 必须在启动时完成 Liquid Glass 水滴控制器挂载`);
+  }
+  assert.match(lgCssSrc, /\.mem-member-item\s*\{\s*content-visibility:\s*auto/, '长期记忆群友列表项必须开启 content-visibility:auto 视口虚拟化');
+  assert.match(lgCssSrc, /#memPaneAffection\s+tbody\s+tr\s*\{[\s\S]*?content-visibility:\s*auto/, '长期记忆好感度表格行必须开启 content-visibility:auto 视口虚拟化');
+  assert.match(lgCssSrc, /#liveTimeline\s+\.live-turn:not\(\.is-running\)\s*\{[\s\S]*?content-visibility:\s*auto/, '实时围观历史轮次卡片必须开启 content-visibility:auto 视口虚拟化并保留 .is-running 实时滚底精度');
+  const memJsSrc = fs.readFileSync(path.join(REPO_ROOT, 'public/views/memory.js'), 'utf8');
+  assert.match(memJsSrc, /ensureMemProfileListDelegation\(profList\)/, '长期记忆成员列表必须采用单事件委托取代逐项重复绑定');
+  assert.match(memJsSrc, /profList\.__memRenderedSig\s*===\s*nextSig/, '长期记忆成员列表必须具备签名比对跳过无变更 innerHTML 重建');
+  assert.match(memJsSrc, /runMemTopTabLoader\(tab\);\s*\},\s*190\)/, '长期记忆二级子面板切换应支持 190ms 滑块着陆后错峰拉取与 30s 新鲜度缓存');
+  const liveJsSrc = fs.readFileSync(path.join(REPO_ROOT, 'public/views/live.js'), 'utf8');
+  assert.match(liveJsSrc, /__liveOutcomeCountsRaf\s*=\s*requestAnimationFrame\(flushLiveOutcomeCounts\)/, '实时围观流式高频统计更新应合并为每帧单次 rAF 刷新');
 });

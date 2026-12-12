@@ -339,7 +339,9 @@ function shouldHideLiveNode(el) {
   return false;
 }
 
-function updateLiveOutcomeCounts() {
+var __liveOutcomeCountsRaf = 0;
+function flushLiveOutcomeCounts() {
+  __liveOutcomeCountsRaf = 0;
   const statsEl = document.getElementById('liveOutcomeStats');
   const box = document.getElementById('liveTimeline');
   if (!box) return;
@@ -358,6 +360,15 @@ function updateLiveOutcomeCounts() {
   if (statsEl) {
     statsEl.textContent = `发言 ${spoke} · 潜水 ${silent}${err ? ` · 异常 ${err}` : ''}`;
   }
+}
+
+function updateLiveOutcomeCounts() {
+  if (typeof requestAnimationFrame !== 'function') {
+    flushLiveOutcomeCounts();
+    return;
+  }
+  if (__liveOutcomeCountsRaf) return;
+  __liveOutcomeCountsRaf = requestAnimationFrame(flushLiveOutcomeCounts);
 }
 
 function updateLiveToolsSummary(view) {
@@ -1790,6 +1801,7 @@ function setLiveViewMode(mode, { animate = true } = {}) {
     requestAnimationFrame(() => seg.sync());
   }
 }
+window.setLiveViewMode = setLiveViewMode;
 
 (() => {
   const modeGroup = document.getElementById('liveViewModeGroup');

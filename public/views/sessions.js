@@ -657,11 +657,11 @@ function ensureSessLiquidTabs() {
         sessUiFilter = nextFilter;
         sessFilterUserTouched = true;
         sessAnimateNextRender = true;
-        renderUnifiedSessionsTable();
       },
     });
   }
 }
+window.ensureSessLiquidTabs = ensureSessLiquidTabs;
 
 function syncSessTabIndicators({ immediate = false } = {}) {
   ensureSessLiquidTabs();

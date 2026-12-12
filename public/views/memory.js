@@ -514,7 +514,23 @@ function getFilteredMemProfiles() {
   return filtered;
 }
 
-function setMemTopTab(tab, { animate = true } = {}) {
+var __memTabFetchAt = {};
+var __memTabHydrateTimer = 0;
+var __memSearchDebounceTimer = 0;
+var __affSearchDebounceTimer = 0;
+
+function runMemTopTabLoader(tab) {
+  __memTabFetchAt[tab] = Date.now();
+  if (tab === 'affection') void loadMemAffectionTab();
+  else if (tab === 'groups') void loadMemGroupTab();
+  else if (tab === 'conflicts') void loadMemConflictsTab();
+  else if (tab === 'events') void loadRawEventsTimeline();
+  else if (tab === 'recalls') void loadMemRecallsTab();
+  else if (tab === 'wiki') void loadMemWikiTab();
+  else if (tab === 'dlq') void loadMemDlqTab();
+}
+
+function setMemTopTab(tab, { animate = true, forceRefresh = false } = {}) {
   const prevTab = memUiState.topTab || 'users';
   memUiState.topTab = tab;
   document.querySelectorAll('[data-mem-top]').forEach((btn) => {
@@ -550,27 +566,39 @@ function setMemTopTab(tab, { animate = true } = {}) {
   };
   const onMemPage = typeof currentConsolePage === 'string' && currentConsolePage === 'memory';
   const hostSec = document.getElementById('section-sqlite-memory');
-  if (animate && onMemPage && motion.changed && hostSec && !hostSec.hidden && typeof window.transitionSubTabPanels === 'function') {
+  const didAnimate = Boolean(animate && onMemPage && motion.changed && hostSec && !hostSec.hidden && typeof window.transitionSubTabPanels === 'function');
+  if (didAnimate) {
     window.transitionSubTabPanels({
       prevEls,
       nextEls: () => [activePaneEl].filter(Boolean),
       dir: motion.dir,
       span: motion.span,
-      hostCard: hostSec,
+      hostCard: null,
       animate: true,
       applyVisibility: applyDom,
     });
   } else {
     applyDom();
   }
-  if (tab === 'affection') void loadMemAffectionTab();
-  if (tab === 'groups') void loadMemGroupTab();
-  if (tab === 'conflicts') void loadMemConflictsTab();
-  if (tab === 'events') void loadRawEventsTimeline();
-  if (tab === 'recalls') void loadMemRecallsTab();
-  if (tab === 'wiki') void loadMemWikiTab();
-  if (tab === 'dlq') void loadMemDlqTab();
   document.getElementById('memMainTabs')?.__lgSeg?.sync();
+  if (__memTabHydrateTimer) {
+    clearTimeout(__memTabHydrateTimer);
+    __memTabHydrateTimer = 0;
+  }
+  if (tab !== 'users') {
+    const lastAt = Number(__memTabFetchAt[tab]) || 0;
+    const isFresh = !forceRefresh && lastAt > 0 && (Date.now() - lastAt) < 30000;
+    if (!isFresh) {
+      if (didAnimate && typeof setTimeout === 'function') {
+        __memTabHydrateTimer = setTimeout(() => {
+          __memTabHydrateTimer = 0;
+          if (memUiState.topTab === tab) runMemTopTabLoader(tab);
+        }, 190);
+      } else {
+        runMemTopTabLoader(tab);
+      }
+    }
+  }
 }
 
 function renderChipEditor(editorId, arr, placeholder, onChange) {
@@ -1473,11 +1501,38 @@ function renderMemDetailPane(overrideProfile = null, fetchDetail = true, preserv
   }
 }
 
+function ensureMemProfileListDelegation(profList) {
+  if (!profList || profList.__memSelectDelegated) return;
+  profList.__memSelectDelegated = true;
+  profList.addEventListener('click', (ev) => {
+    const btn = ev.target?.closest?.('[data-mem-select]');
+    if (!btn || !profList.contains(btn)) return;
+    const nextKey = btn.dataset.memSelect;
+    if (!nextKey) return;
+    memUiState.selectedKey = nextKey;
+    memUiState.memberDetail = null;
+    memUiState.animateNextDetail = true;
+    memUiState.animateSubOnly = false;
+    profList.querySelectorAll('[data-mem-select]').forEach((itemBtn) => {
+      itemBtn.classList.toggle('is-selected', itemBtn.dataset.memSelect === nextKey);
+    });
+    const visibleProfs = getFilteredMemProfiles();
+    const targetProf = visibleProfs.find((item) => profileKey(item) === nextKey);
+    if (targetProf) {
+      void fetchSelectedMemberDetail(targetProf);
+    } else {
+      renderMemDetailPane(null, false);
+    }
+  });
+}
+
 function renderMemMemberList() {
   const profList = document.getElementById('memV2ProfileList');
   if (!profList) return;
+  ensureMemProfileListDelegation(profList);
   const visible = getFilteredMemProfiles();
   if (!visible.length) {
+    profList.__memRenderedSig = '';
     profList.innerHTML = '<div class="mem-empty-hint">当前筛选条件下暂无匹配的群友画像。</div>';
     renderMemDetailPane(null, false);
     return;
@@ -1486,6 +1541,19 @@ function renderMemMemberList() {
     memUiState.selectedKey = profileKey(visible[0]);
     memUiState.memberDetail = null;
   }
+  const nextSig = visible.map((p) => {
+    const key = profileKey(p);
+    const tagStr = p.tags?.length ? p.tags.slice(0, 3).join(',') : '';
+    return `${key}:${memDisplayTitle(p)}:${p.msgCount || 0}:${p.affinity ?? ''}:${p.affinityLocked ? 1 : 0}:${p.factCount || 0}:${p.remark || ''}:${p.isFriend ? 1 : 0}:${p.hasDm ? 1 : 0}:${p.isOwnerMerged ? 1 : 0}:${p.isAffectionMerged ? 1 : 0}:${tagStr}:${(p.summary || '').slice(0, 24)}`;
+  }).join('|');
+  if (profList.__memRenderedSig === nextSig && profList.children && profList.children.length === visible.length) {
+    profList.querySelectorAll('[data-mem-select]').forEach((itemBtn) => {
+      itemBtn.classList.toggle('is-selected', itemBtn.dataset.memSelect === memUiState.selectedKey);
+    });
+    renderMemDetailPane(null, true);
+    return;
+  }
+  profList.__memRenderedSig = nextSig;
   profList.innerHTML = visible.map((p) => {
     const key = profileKey(p);
     const active = key === memUiState.selectedKey;
@@ -1522,25 +1590,6 @@ function renderMemMemberList() {
     </button>`;
   }).join('');
   bindAvatarFallbacks(profList);
-  profList.querySelectorAll('[data-mem-select]').forEach((btn) => {
-    btn.addEventListener('click', () => {
-      const nextKey = btn.dataset.memSelect;
-      memUiState.selectedKey = nextKey;
-      memUiState.memberDetail = null;
-      memUiState.animateNextDetail = true;
-      memUiState.animateSubOnly = false;
-      profList.querySelectorAll('[data-mem-select]').forEach((itemBtn) => {
-        itemBtn.classList.toggle('is-selected', itemBtn.dataset.memSelect === nextKey);
-      });
-      const visibleProfs = getFilteredMemProfiles();
-      const targetProf = visibleProfs.find((item) => profileKey(item) === nextKey);
-      if (targetProf) {
-        void fetchSelectedMemberDetail(targetProf);
-      } else {
-        renderMemDetailPane(null, false);
-      }
-    });
-  });
   renderMemDetailPane(null, true);
 }
 
@@ -1660,7 +1709,9 @@ function renderMemFactsList() {
 async function loadMemConflictsTab() {
   const listEl = document.getElementById('memConflictsList');
   if (!listEl) return;
-  listEl.innerHTML = '<div class="mem-empty-hint">加载冲突队列中…</div>';
+  if (!listEl.children.length || listEl.querySelector?.('.mem-empty-hint')) {
+    listEl.innerHTML = '<div class="mem-empty-hint">加载冲突队列中…</div>';
+  }
   try {
     const r = await api('/api/memory-v2/conflicts?status=pending');
     const items = Array.isArray(r?.conflicts) ? r.conflicts : [];
@@ -1718,7 +1769,9 @@ async function loadRawEventsTimeline() {
   if (!listEl) return;
   const seq = ++memRawEventsReqSeq;
   const reqGroup = memUiState.eventsGroup;
-  listEl.innerHTML = '<div class="mem-empty-hint">加载 L0 原始消息流中…</div>';
+  if (!listEl.children.length || listEl.querySelector?.('.mem-empty-hint')) {
+    listEl.innerHTML = '<div class="mem-empty-hint">加载 L0 原始消息流中…</div>';
+  }
   try {
     const qs = new URLSearchParams({ limit: '50' });
     if (reqGroup) qs.set('groupId', reqGroup);
@@ -2128,7 +2181,11 @@ document.querySelectorAll('[data-mem-top]').forEach((btn) => {
 });
 document.getElementById('memSearchInput')?.addEventListener('input', (ev) => {
   memUiState.search = ev.target.value || '';
-  renderMemMemberList();
+  if (__memSearchDebounceTimer) clearTimeout(__memSearchDebounceTimer);
+  __memSearchDebounceTimer = setTimeout(() => {
+    __memSearchDebounceTimer = 0;
+    renderMemMemberList();
+  }, 100);
 });
 document.querySelectorAll('[data-mem-filter]').forEach((btn) => {
   btn.addEventListener('click', () => {
@@ -2151,7 +2208,11 @@ document.getElementById('affGroupFilter')?.addEventListener('change', (ev) => {
 });
 document.getElementById('affSearchInput')?.addEventListener('input', (ev) => {
   memUiState.affSearch = ev.target.value || '';
-  void loadMemAffectionTab();
+  if (__affSearchDebounceTimer) clearTimeout(__affSearchDebounceTimer);
+  __affSearchDebounceTimer = setTimeout(() => {
+    __affSearchDebounceTimer = 0;
+    void loadMemAffectionTab();
+  }, 160);
 });
 document.getElementById('affRefreshBtn')?.addEventListener('click', () => {
   void loadMemAffectionTab({ fillConfig: true });
@@ -2430,7 +2491,9 @@ async function loadMemRecallsTab() {
   const cntBadge = document.getElementById('memTabRecallsCnt');
   const scope = document.getElementById('memRecallsScopeInput')?.value?.trim() || '';
   const seq = ++memRecallsReqSeq;
-  if (listEl) listEl.innerHTML = '<div class="mem-empty-hint">正在加载最近唤醒记忆注入日志…</div>';
+  if (listEl && (!listEl.children.length || listEl.querySelector?.('.mem-empty-hint'))) {
+    listEl.innerHTML = '<div class="mem-empty-hint">正在加载最近唤醒记忆注入日志…</div>';
+  }
   try {
     const q = new URLSearchParams({ limit: '40' });
     if (scope) q.set('scope', scope);
@@ -2496,7 +2559,9 @@ async function loadMemWikiTab({ rebuild = false } = {}) {
   const cntBadge = document.getElementById('memTabWikiCnt');
   const kind = document.getElementById('memWikiKindSelect')?.value?.trim() || '';
   const scopeFilter = document.getElementById('memWikiScopeInput')?.value?.trim() || '';
-  if (listEl) listEl.innerHTML = `<div class="mem-empty-hint">${rebuild ? '🔨 正在重跑 Wiki 汇编并加载…' : '正在加载结构化 Wiki 知识页…'}</div>`;
+  if (listEl && (rebuild || !listEl.children.length || listEl.querySelector?.('.mem-empty-hint'))) {
+    listEl.innerHTML = `<div class="mem-empty-hint">${rebuild ? '🔨 正在重跑 Wiki 汇编并加载…' : '正在加载结构化 Wiki 知识页…'}</div>`;
+  }
   try {
     const q = new URLSearchParams({ limit: '80' });
     if (kind) q.set('kind', kind);
@@ -2559,7 +2624,9 @@ async function loadMemDlqTab() {
   const sumEl = document.getElementById('memDlqStatsSummary');
   const cntBadge = document.getElementById('memTabDlqCnt');
   const status = document.getElementById('memDlqStatusSelect')?.value || 'pending';
-  if (listEl) listEl.innerHTML = '<div class="mem-empty-hint">正在加载记忆死信队列…</div>';
+  if (listEl && (!listEl.children.length || listEl.querySelector?.('.mem-empty-hint'))) {
+    listEl.innerHTML = '<div class="mem-empty-hint">正在加载记忆死信队列…</div>';
+  }
   try {
     const r = await api(`/api/memory-v2/dlq?status=${encodeURIComponent(status)}&limit=60`);
     const stats = r?.stats || {};

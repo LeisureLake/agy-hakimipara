@@ -741,6 +741,9 @@ function setConsolePage(page, { updateHash = true, focus = false, target = '' } 
   triggerPageCardCascade(page, { dirY: navMotion.dirY, span: navMotion.span });
   requestAnimationFrame(() => {
     document.querySelector(`.page-jump-nav[data-page="${page}"]`)?.__lgSeg?.sync?.({ immediate: true });
+    document.querySelectorAll(`[data-page="${page}"].has-lg-thumb, [data-page="${page}"] .has-lg-thumb, [data-page="${page}"] .v2-main-tabs, [data-page="${page}"] .sess-filter-tabs`).forEach((bar) => {
+      bar?.__lgSeg?.sync?.({ immediate: true });
+    });
   });
   if (page === 'overview') {
     tickBridgeUptimeDisplay();

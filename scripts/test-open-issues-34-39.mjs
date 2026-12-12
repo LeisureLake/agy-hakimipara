@@ -1637,6 +1637,11 @@ test('Liquid Glass v3.5.0-beta.18: Apple 零底影清透水晶滑轨 + 超椭圆
   const rec = optics.getTrackRecord(segTrack);
   assert.ok(rec && rec.lens.classList.contains('is-live'), '拖拽跨标题时应激活前景曲边折射色散透镜 .lg-droplet-lens.is-live');
   assert.match(rec.viewport.style.filter, /^url\(#lg-droplet-prism-/, '前景视口必须挂载像素级 userSpaceOnUse 三通道色散 SVG 滤镜');
+  assert.ok(rec.trackFilter && rec.trackFilter.filterEl && rec.trackFilter.feImg, '每条滑轨必须持有独立像素级 userSpaceOnUse 滤镜实例');
+  assert.equal(rec.trackFilter.filterEl.getAttribute('filterUnits'), 'userSpaceOnUse', 'filterUnits 必须为像素级 userSpaceOnUse');
+  assert.notEqual(rec.trackFilter.feImg.getAttribute('width'), '100%', 'feImage 严禁在 1x1 #lgSvgDefs 内使用 100% 导致位移贴图坍缩为 1px');
+  assert.ok(Number(rec.trackFilter.feImg.getAttribute('width')) >= 80, 'feImage 宽度必须实时同步为水滴真实像素宽度');
+  assert.ok(Number(rec.trackFilter.feImg.getAttribute('height')) >= 24, 'feImage 高度必须实时同步为水滴真实像素高度');
   assert.equal(segTrack.classList.contains('is-rim-lens-active'), true);
   assert.equal(segTabs[0].classList.contains('is-lg-under-droplet'), true, '被水滴左半边覆盖的标题应启用胶囊圆角 XOR 镂空防重影');
   assert.equal(segTabs[1].classList.contains('is-lg-under-droplet'), true, '被水滴右半边覆盖的标题应启用胶囊圆角 XOR 镂空防重影');
