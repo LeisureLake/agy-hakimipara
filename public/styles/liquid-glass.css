@@ -9047,3 +9047,133 @@
     background: rgba(8, 13, 28, 0.24);
     border-color: rgba(120, 175, 255, 0.24);
   }
+
+  /* ================= v3.5.0-beta.39: 深色模式防眩目偏光高光压制、去蓝冷银白副标题、全档位微米墨色字影护栏与黑曜微暗内嵌子卡 ================= */
+
+  /* 1) 深色副标题与说明文字去蓝提亮：避免灰蓝字 (#b2c2e6) 融进蓝紫极光背景，拉升明度与色相分离度 */
+  html[data-theme="dark"]:not([data-theme-variant^="google-"]) {
+    --text: #f8faff;
+    --text-strong: #ffffff;
+    --text-input: #f8faff;
+    --text-secondary: #f0f4ff;
+    --label: #e9efff;
+    --muted: #dde7fb;
+    --muted-soft: #cad7f3;
+    --placeholder: #b0c1e4;
+  }
+  html[data-theme="dark"]:not([data-theme-variant^="google-"]):not([data-optics-preset="clear"]):not([data-optics-preset="crystal"]):not([data-reduced-transparency="1"]):not(.lg-reduced-transparency) {
+    --card: rgba(8, 12, 26, 0.34);
+    --surface: rgba(8, 12, 26, 0.36);
+    --topbar-bg: rgba(8, 12, 26, 0.32);
+  }
+
+  /* 2) Apple visionOS 偏光镜式高光压制 (Backdrop Luminance Compression)：
+   *    不靠涂死黑实底牺牲通透感，而是在 backdrop-filter 末端乘 brightness(0.78)，按比例压暗底层极光与亮色壁纸刺眼高光，保留暗部色彩流转 */
+  html[data-theme="dark"]:not([data-theme-variant^="google-"]):not([data-reduced-transparency="1"]):not(.lg-reduced-transparency) :is(
+    .card,
+    section.card,
+    .overview-summary > .metric
+  ) {
+    backdrop-filter: var(--lg-card-filter, blur(8px) saturate(165%)) brightness(0.78);
+    -webkit-backdrop-filter: var(--lg-card-filter, blur(8px) saturate(165%)) brightness(0.78);
+  }
+  html[data-theme="dark"]:not(.lg-webgl-on):not([data-theme-variant^="google-"]):not([data-reduced-transparency="1"]):not(.lg-reduced-transparency) .sidebar,
+  html[data-theme="dark"][data-has-custom-bg="1"]:not([data-theme-variant^="google-"]):not([data-reduced-transparency="1"]):not(.lg-reduced-transparency) .sidebar {
+    backdrop-filter: var(--lg-card-filter, blur(8px) saturate(165%)) brightness(0.78);
+    -webkit-backdrop-filter: var(--lg-card-filter, blur(8px) saturate(165%)) brightness(0.78);
+  }
+  html[data-theme="dark"]:not([data-theme-variant^="google-"]):not([data-reduced-transparency="1"]):not(.lg-reduced-transparency) :is(.topbar, .save-bar) {
+    backdrop-filter: var(--lg-bar-filter, blur(9px) saturate(165%)) brightness(0.78);
+    -webkit-backdrop-filter: var(--lg-bar-filter, blur(9px) saturate(165%)) brightness(0.78);
+  }
+  html[data-theme="dark"]:not([data-theme-variant^="google-"]):not([data-reduced-transparency="1"]):not(.lg-reduced-transparency) :is(#bgSettingsPopover, .lg-tuner-pop) {
+    backdrop-filter: blur(22px) saturate(195%) brightness(0.76) !important;
+    -webkit-backdrop-filter: blur(22px) saturate(195%) brightness(0.76) !important;
+  }
+  html[data-theme="dark"]:is([data-optics-preset="clear"], [data-optics-preset="crystal"]):not([data-theme-variant^="google-"]):not([data-reduced-transparency="1"]):not(.lg-reduced-transparency) :is(#bgSettingsPopover, .lg-tuner-pop) {
+    backdrop-filter: blur(16px) saturate(200%) brightness(0.76) !important;
+    -webkit-backdrop-filter: blur(16px) saturate(200%) brightness(0.76) !important;
+  }
+  html.lg-webgl-on[data-theme="dark"]:not([data-theme-variant^="google-"]):not([data-reduced-transparency="1"]):not(.lg-reduced-transparency) .overview-summary > .metric {
+    background:
+      radial-gradient(280px circle at var(--lx, 50%) var(--ly, 0%), rgba(255, 255, 255, calc(var(--lit-o, 0) * 0.45)), transparent 65%),
+      var(--card);
+  }
+
+  /* 3) 深色全档位（标准 / 清透 / 棱镜 / 全透 及默认极光）统一开启紧贴笔画的微米级墨色字影护栏 */
+  html[data-theme="dark"]:not([data-theme-variant^="google-"]) :is(
+    .card,
+    .sidebar,
+    .topbar,
+    .overview-summary > .metric,
+    .page-heading,
+    #bgSettingsPopover,
+    .lg-tuner-pop
+  ) {
+    text-shadow:
+      0 1px 2px rgba(0, 0, 0, 0.84),
+      0 0 10px rgba(2, 6, 18, 0.48);
+  }
+  html[data-theme="dark"]:not([data-theme-variant^="google-"]) :is(
+    .primary,
+    .pill,
+    .badge,
+    .status-pill,
+    .author-bili-pill
+  ) {
+    text-shadow: none;
+  }
+
+  /* 4) 深色内嵌子卡（三联监控卡 / 未选中模型卡 / 功能开关块 / 折叠组 / 唤醒与记忆子舱）改为黑曜微暗透光膜，消除灰白蒙雾降低对比度 */
+  html[data-theme="dark"]:not([data-theme-variant^="google-"]):not([data-reduced-transparency="1"]):not(.lg-reduced-transparency) :is(
+    button.ov-live-item,
+    .ov-live-item,
+    button.ms-model-card:not(.is-selected),
+    .v2-feat,
+    details.settings-group,
+    #ovClientLsSpeedupDrawer,
+    .wake-slider-bar,
+    .sc-asr-card,
+    .sc-sliders-card,
+    .sc-rhythm-card,
+    .mem-topbar,
+    .mem-sidebar-pane,
+    .mem-detail-pane,
+    .mem-glass-card,
+    .ms-active-bar,
+    .ms-effort-track
+  ) {
+    background: linear-gradient(165deg, rgba(4, 8, 20, 0.34) 0%, rgba(6, 11, 26, 0.24) 100%) !important;
+    border-color: rgba(255, 255, 255, 0.075) !important;
+    box-shadow:
+      inset 0 1px 2px rgba(0, 0, 0, 0.36),
+      inset 0 -0.5px 0.5px rgba(255, 255, 255, 0.06) !important;
+  }
+  html[data-theme="dark"][data-optics-preset="clear"]:not([data-theme-variant^="google-"]):not([data-reduced-transparency="1"]):not(.lg-reduced-transparency) :is(
+    button.ov-live-item,
+    .ov-live-item,
+    button.ms-model-card:not(.is-selected),
+    .v2-feat,
+    details.settings-group,
+    #ovClientLsSpeedupDrawer
+  ) {
+    background: linear-gradient(165deg, rgba(4, 8, 20, 0.24) 0%, rgba(6, 11, 26, 0.16) 100%) !important;
+  }
+  html[data-theme="dark"][data-optics-preset="crystal"]:not([data-theme-variant^="google-"]):not([data-reduced-transparency="1"]):not(.lg-reduced-transparency) :is(
+    button.ov-live-item,
+    .ov-live-item,
+    button.ms-model-card:not(.is-selected),
+    .v2-feat,
+    details.settings-group,
+    #ovClientLsSpeedupDrawer
+  ) {
+    background: rgba(4, 8, 20, 0.15) !important;
+  }
+  html[data-theme="dark"]:not([data-theme-variant^="google-"]):not([data-reduced-transparency="1"]):not(.lg-reduced-transparency) :is(
+    button.ov-live-item:hover:not(:disabled),
+    button.ms-model-card:not(.is-selected):hover:not(:disabled),
+    .v2-feat:hover
+  ) {
+    background: linear-gradient(165deg, rgba(16, 28, 62, 0.44) 0%, rgba(12, 20, 46, 0.32) 100%) !important;
+    border-color: rgba(120, 175, 255, 0.34) !important;
+  }

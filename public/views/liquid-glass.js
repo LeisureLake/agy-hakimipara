@@ -2219,13 +2219,15 @@
     '  lBase = mix(lBase, vec3(1.000, 0.680, 0.840), smoothstep(0.32, 0.96, w1*w2) * 0.42);',
     '  lBase += vec3(0.24, 0.52, 0.96) * causticA * 0.24 + vec3(0.68, 0.34, 0.94) * causticB * 0.20;',
     '  lBase = clamp(lBase, 0.0, 1.0);',
-    // Dark: Iceland Midnight Aurora + Luminous Cyan/Magenta Caustic Ribbons
-    '  vec3 dBase = mix(vec3(0.024, 0.036, 0.078), vec3(0.048, 0.032, 0.104), uv.y);',
-    '  dBase = mix(dBase, vec3(0.065, 0.380, 0.740), ribbon * 0.62);',
-    '  dBase = mix(dBase, vec3(0.400, 0.160, 0.680), frost * 0.50);',
-    '  dBase = mix(dBase, vec3(0.740, 0.180, 0.460), smoothstep(0.34, 0.96, w1*w2) * 0.36);',
-    '  dBase += vec3(0.18, 0.74, 0.98) * causticA * 0.34 + vec3(0.86, 0.36, 0.96) * causticB * 0.26;',
-    '  dBase = clamp(dBase, 0.0, 1.0);',
+    // Dark (v3.5.0-beta.39): Apple macOS Tahoe Midnight Velvet Aurora — 柔化尖锐焦散激光线并封顶峰值亮度 (<=25%)，消除贯穿小字的刺眼电光亮带
+    '  float dCausticA = pow(max(0.0, 1.0 - abs(sin(p.x*5.2 - p.y*3.7 + w1*0.85 - t*1.15))), 2.2);',
+    '  float dCausticB = pow(max(0.0, 1.0 - abs(cos(p.x*3.6 + p.y*4.9 + w2*0.80 + t*0.95))), 2.4);',
+    '  vec3 dBase = mix(vec3(0.018, 0.026, 0.058), vec3(0.036, 0.024, 0.082), uv.y);',
+    '  dBase = mix(dBase, vec3(0.045, 0.175, 0.360), ribbon * 0.48);',
+    '  dBase = mix(dBase, vec3(0.175, 0.082, 0.310), frost * 0.42);',
+    '  dBase = mix(dBase, vec3(0.280, 0.082, 0.220), smoothstep(0.34, 0.96, w1*w2) * 0.24);',
+    '  dBase += vec3(0.06, 0.20, 0.34) * dCausticA * 0.14 + vec3(0.22, 0.10, 0.34) * dCausticB * 0.12;',
+    '  dBase = clamp(min(dBase, vec3(0.21, 0.25, 0.40)), 0.0, 1.0);',
     '  vec3 col = mix(lBase, dBase, uDark);',
     '  gl_FragColor = vec4(col, 1.0);',
     '}'
@@ -2324,9 +2326,10 @@
     '  bg += texture2D(uTex, clamp(uv0 + duv * 0.667, vec2(0.0), vec2(1.0))).rgb * vec3(0.00, 0.02, 0.40);',
     '  bg += texture2D(uTex, clamp(uv0 + duv * 1.000, vec2(0.0), vec2(1.0))).rgb * vec3(0.00, 0.00, 0.28);',
     '  float luma = dot(bg, vec3(0.2126, 0.7152, 0.0722));',
-    '  float vib = clamp(uVibrancy, 0.80, 2.20) * mix(0.96, 1.04, uDark);',
+    '  float vib = clamp(uVibrancy, 0.80, 2.20) * mix(0.96, 0.88, uDark);',
     '  bg = clamp(mix(vec3(luma), bg, vib), 0.0, 1.0);',
-    '  bg = mix(bg, mix(vec3(0.98, 0.99, 1.0), vec3(0.11, 0.15, 0.25), uDark), 0.13);',
+    '  bg *= mix(1.0, 0.78, uDark);',
+    '  bg = mix(bg, mix(vec3(0.98, 0.99, 1.0), vec3(0.05, 0.08, 0.16), uDark), 0.13);',
     // Step 9: Kyant Highlight.Default 方向性 SDF 法线夹角高光 + InteractiveHighlight 指针感应
     '  vec2 lightDir = normalize(vec2(-0.62, -0.78));',
     '  float dirSpec = pow(abs(dot(grad, lightDir)), 2.2);',
@@ -2335,9 +2338,9 @@
     '  float botW = smoothstep(0.25, 0.95, q.y);',
     '  float ptrDist = distance(px, uPtr);',
     '  float ptrGlow = 1.0 - smoothstep(0.0, 320.0, ptrDist);',
-    '  vec3 rimCol = vec3(1.0) * (bevelDecay * (0.26 + 0.68 * dirSpec) + rimBand * R * 0.45) * uRim * mix(0.86, 0.46, uDark);',
-    '  rimCol += mix(vec3(1.0), vec3(0.56, 0.80, 1.0), uDark) * botW * bevelDecay * 0.44 * uRim;',
-    '  vec3 gcol = bg + rimCol + vec3(1.0) * ptrGlow * (bevelDecay * 0.30 + rimBand * 0.14) * uRim;',
+    '  vec3 rimCol = vec3(1.0) * (bevelDecay * (0.26 + 0.68 * dirSpec) + rimBand * R * 0.45) * uRim * mix(0.86, 0.24, uDark);',
+    '  rimCol += mix(vec3(1.0), vec3(0.42, 0.68, 0.96), uDark) * botW * bevelDecay * 0.44 * uRim * mix(1.0, 0.58, uDark);',
+    '  vec3 gcol = bg + rimCol + vec3(1.0) * ptrGlow * (bevelDecay * 0.30 + rimBand * 0.14) * uRim * mix(1.0, 0.52, uDark);',
     '  gl_FragColor = vec4(gcol, 1.0 - aa);',
     '}'
   ].join('\n');

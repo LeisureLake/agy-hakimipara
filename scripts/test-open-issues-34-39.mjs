@@ -2603,3 +2603,34 @@ test('Liquid Glass v3.5.0-beta.37: 对齐 Kyant0 与 the-best-liquid-glass SKILL
   assert.match(mcpAppSrc, /window\.__BOOT_PLUGIN_VERSION__\s*=/, 'MCP 单文件构建必须写入编译期版本号以防旧 WebView 缓存残留');
   assert.match(coreSrc, /window\.__catMcpReloadInPlace\(\)/, '内嵌面板检测到本地插件版本升级后必须自动触发原地热重载');
 });
+
+test('Liquid Glass v3.5.0-beta.39: 深色模式四项高可读性升级 — 丝绒极光峰值封顶、偏光 brightness(0.78) 高光压制、冷银白副标题 + 全档位墨色字影护栏、黑曜微暗内嵌子卡', () => {
+  const lgCss = fs.readFileSync(path.join(REPO_ROOT, 'public/styles/liquid-glass.css'), 'utf8');
+  const lgJs = fs.readFileSync(path.join(REPO_ROOT, 'public/views/liquid-glass.js'), 'utf8');
+
+  assert.match(
+    lgJs,
+    /dBase\s*=\s*clamp\(min\(dBase,\s*vec3\(0\.21,\s*0\.25,\s*0\.40\)\),\s*0\.0,\s*1\.0\);/,
+    '深色 WebGL 极光必须柔化焦散斜线并将峰值亮度封顶，防止刺眼电光亮带吞没小字'
+  );
+  assert.match(
+    lgCss,
+    /backdrop-filter:\s*var\(--lg-card-filter,[\s\S]*?\)\s+brightness\(0\.78\);/,
+    '深色玻璃主容器必须接入 brightness(0.78) 偏光镜式高光压制'
+  );
+  assert.match(
+    lgCss,
+    /--muted:\s*#dde7fb;[\s\S]*?--muted-soft:\s*#cad7f3;/,
+    '深色副标题必须去蓝提亮为冷银白以脱离蓝紫背景同色相干扰'
+  );
+  assert.match(
+    lgCss,
+    /html\[data-theme="dark"\]:not\(\[data-theme-variant\^="google-"\]\)\s+:is\([\s\S]*?\.card,[\s\S]*?\)\s*\{\s*text-shadow:\s*0\s+1px\s+2px\s+rgba\(0,\s*0,\s*0,\s*0\.84\)/,
+    '深色全档位（含默认标准极光档）必须统一开启微米级墨色字影护栏'
+  );
+  assert.match(
+    lgCss,
+    /background:\s*linear-gradient\(165deg,\s*rgba\(4,\s*8,\s*20,\s*0\.34\)\s+0%,\s*rgba\(6,\s*11,\s*26,\s*0\.24\)\s+100%\)\s*!important;/,
+    '深色内嵌子卡必须由泛灰微白膜切换为黑曜微暗透光膜'
+  );
+});
