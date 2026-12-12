@@ -2080,3 +2080,67 @@ test('Liquid Glass v3.5.0-beta.27 (P2-1 ~ P2-5): 连续滑块 110ms/330ms 非对
   assert.equal(maskCtrl.syncElement(mainNavEl), '', 'P2-5: 左侧 #mainNav 必须严格排除在 mask-image 之外以防裁切 outerContour 透镜');
   assert.equal(mainNavEl.getAttribute('data-lg-scroll-mask'), null);
 });
+
+test('Liquid Glass v3.5.0-beta.28 (P3-1 ~ P3-5): 悬浮会话抽屉与零 html.light 残留、同心圆角令牌、触点 240ms 余晖跨胶囊发光、黑话超椭圆冰晶复选框与自定义壁纸可读性护栏', () => {
+  const baseCss = fs.readFileSync(path.join(REPO_ROOT, 'public/styles/base.css'), 'utf8');
+  const compCss = fs.readFileSync(path.join(REPO_ROOT, 'public/styles/components.css'), 'utf8');
+  const lgCss = fs.readFileSync(path.join(REPO_ROOT, 'public/styles/liquid-glass.css'), 'utf8');
+  const gdCss = fs.readFileSync(path.join(REPO_ROOT, 'public/styles/google-dark.css'), 'utf8');
+
+  // 1) P3-1: 全站 4 套样式表零失效 html.light 残留 + 悬浮会话检视抽屉 12px 安全留白与弹簧曲线
+  for (const [name, src] of [['base.css', baseCss], ['components.css', compCss], ['liquid-glass.css', lgCss], ['google-dark.css', gdCss]]) {
+    assert.equal(src.includes('html.light'), false, `P3-1: ${name} 不得残留失效的 html.light 选择器`);
+  }
+  assert.match(compCss, /:root:not\(\[data-theme="dark"\]\)\s+\.role-filter-panel\s*\{/, 'P3-1: 猫猫形象诊断条必须使用 :root:not([data-theme="dark"]) 适配浅色模式');
+  assert.match(lgCss, /@media\s*\(min-width:\s*641px\)\s*\{[\s\S]*?\.sess-drawer\s*\{[\s\S]*?top:\s*12px;[\s\S]*?right:\s*12px;[\s\S]*?bottom:\s*12px;[\s\S]*?border-radius:\s*var\(--lg-r-drawer\);/, 'P3-1: 宽屏会话详情抽屉必须升级为距边缘 12px 的悬浮圆角玻璃检视器');
+
+  // 2) P3-2: 全站嵌套容器同心圆角令牌（桌面 26->14 / 平板 24->13 / 窄屏 20->11）
+  assert.match(lgCss, /--lg-r-card:\s*26px;[\s\S]*?--lg-r-card-inner:\s*14px;[\s\S]*?--lg-r-modal:\s*30px;[\s\S]*?--lg-r-modal-inner:\s*16px;[\s\S]*?--lg-r-drawer:\s*26px;[\s\S]*?--lg-r-drawer-inner:\s*14px;/, 'P3-2: 必须声明卡片、弹窗与抽屉的同心几何圆角令牌');
+  assert.match(lgCss, /#ovClientLsSpeedupDrawer\s*\{\s*border-radius:\s*var\(--lg-r-card-inner\)\s*!important;/, 'P3-2: 首页内嵌加速折叠块必须覆写硬编码 12px 并对齐同心内圆角');
+
+  // 3) P3-4 & P3-5: 黑话词库超椭圆冰晶复选框（含 :indeterminate 半选横杠）与自定义壁纸可读性护栏
+  assert.match(lgCss, /input\[type="checkbox"\]:is\(\[data-slang-select\],\s*#slangCandidateSelectAll,\s*#slangConfirmedSelectAll,\s*#slangRejectedSelectAll\):indeterminate::after\s*\{[\s\S]*?width:\s*8\.5px;[\s\S]*?height:\s*2px;/, 'P3-4: 黑话表头全选框必须提供 :indeterminate 半选横杠态');
+  assert.match(gdCss, /html\[data-theme\]\[data-theme-variant\^="google-"\]\s+input\[type="checkbox"\]:is\(\[data-slang-select\],[\s\S]*?border-radius:\s*4px\s*!important;/, 'P3-4: Google M3 简约模式必须将黑话复选框回退为 4px M3 复选框');
+  assert.match(lgCss, /html\[data-has-custom-bg="1"\]:not\(\[data-theme="dark"\]\):not\(\[data-theme-variant\^="google-"\]\)[\s\S]*?--card:\s*rgba\(255,\s*255,\s*255,\s*0\.62\);/, 'P3-5: 开启自定义壁纸时必须自动微提玻璃衬度与边缘对比护栏');
+
+  // 4) 运行时校验 P3-3 触点发光 240ms 余晖消散 & 同组胶囊跨按钮辐射 + P3-1 .sess-drawer-body 16px 滚动渐隐
+  let capsuleGroup; let capBtn; let drawerBody;
+  const h = createLiquidGlassBatchHarness(({ body, document, makeElement }) => {
+    const attach = (n) => { n._ownerDoc = document; return n; };
+    capsuleGroup = attach(makeElement('div', { classes: ['lg-capsule-group'], width: 140, height: 34, rect: { left: 500, top: 14, width: 140, height: 34 } }));
+    capBtn = attach(makeElement('button', { classes: ['btn', 'icon-button'], width: 40, height: 30, rect: { left: 550, top: 16, width: 40, height: 30 } }));
+    capsuleGroup.appendChild(capBtn);
+    body.appendChild(capsuleGroup);
+
+    drawerBody = attach(makeElement('div', { classes: ['sess-drawer-body'], width: 480, height: 300 }));
+    drawerBody.scrollHeight = 860;
+    drawerBody.clientHeight = 300;
+    drawerBody.scrollTop = 140;
+    body.appendChild(drawerBody);
+  });
+
+  // P3-1: .sess-drawer-body 已自动纳入 __lgInternalScrollMask
+  assert.match(h.window.__lgInternalScrollMask.selector, /\.sess-drawer-body/, 'P3-1: .sess-drawer-body 必须纳入 16px 边缘渐隐观察白名单');
+  assert.equal(drawerBody.getAttribute('data-lg-scroll-mask'), 'both', 'P3-1: 处于滚动中段的会话抽屉体必须同时挂载上下 16px 渐隐遮罩');
+
+  // P3-3: 按下胶囊组内按钮同步写入按钮局部触点与父胶囊跨按钮辐射坐标，松手立即清 --press-boost 并保留 240ms 余晖后归零
+  capBtn.dispatch('pointerdown', { target: capBtn, button: 0, clientX: 570, clientY: 31 });
+  assert.equal(capBtn.getAttribute('data-spring-pressed'), '1');
+  assert.equal(capBtn.style.getPropertyValue('--press-x'), '50.0%');
+  assert.equal(capBtn.style.getPropertyValue('--press-boost'), '1');
+  assert.equal(capsuleGroup.classList.contains('is-capsule-pressing'), true, 'P3-3: 按下胶囊内按钮时父胶囊底座应进入 .is-capsule-pressing 跨按钮微光扩散态');
+  assert.equal(capsuleGroup.style.getPropertyValue('--cap-press-x'), '50.0%');
+
+  h.window.dispatch('pointerup', {});
+  assert.equal(capBtn.style.getPropertyValue('--press-boost'), '', 'P3-3: 松手首帧必须立即移除 --press-boost');
+  assert.equal(capBtn.classList.contains('is-press-afterglow'), true, 'P3-3: 松手后按钮应进入 240ms .is-press-afterglow 余晖消散态');
+  assert.equal(capBtn.style.getPropertyValue('--press-x'), '50.0%', 'P3-3: 余晖消散期内必须保留原触点坐标 --press-x 防光斑跳回中心');
+  assert.equal(capsuleGroup.classList.contains('is-capsule-pressing'), false);
+  assert.equal(capsuleGroup.classList.contains('is-capsule-afterglow'), true);
+
+  h.stepFrames(16, 16); // 256ms > 240ms
+  assert.equal(capBtn.classList.contains('is-press-afterglow'), false, 'P3-3: 240ms 余晖结束后应干净卸载 .is-press-afterglow');
+  assert.equal(capBtn.style.getPropertyValue('--press-x'), '', 'P3-3: 240ms 余晖结束后应回收内联 --press-x 变量');
+  assert.equal(capsuleGroup.classList.contains('is-capsule-afterglow'), false);
+  assert.equal(capsuleGroup.style.getPropertyValue('--cap-press-x'), '');
+});

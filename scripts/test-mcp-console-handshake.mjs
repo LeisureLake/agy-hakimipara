@@ -719,4 +719,11 @@ test('v3.5.0-beta.13 OneBot 已连接自动收起、零跨页泄漏与全量二�
   assert.equal(typeof panel.win.__lgAnimateSaveBarFlag, 'function', '内嵌面板必须导出 __lgAnimateSaveBarFlag 底部保存栏平滑下沉退场控制器');
   assert.match(lgCssSrc, /\.lg-lens-refract::after\s*\{[\s\S]*?conic-gradient\(\s*from\s+132deg,/, '内嵌面板连续滑块必须包含 1px outerContour 各向异性微暗边');
   assert.match(lgCssSrc, /\.search-results\s*>\s*\.lg-search-hl\s*\{/, '内嵌面板全局搜索结果必须包含 .lg-search-hl 滑动玻璃高亮层样式');
+
+  // 16) v3.5.0-beta.28 (P3-1 ~ P3-5) 悬浮会话抽屉、同心圆角令牌、触点 240ms 余晖、黑话超椭圆冰晶复选框与壁纸可读性护栏校验
+  assert.equal(html.includes('html.light'), false, '单文件内嵌面板不得残留任何失效的 html.light 选择器');
+  assert.match(panel.win.__lgInternalScrollMask.selector, /\.sess-drawer-body/, '内嵌面板 16px 边缘渐隐必须覆盖悬浮会话详情抽屉体');
+  assert.match(lgCssSrc, /--lg-r-card-inner:\s*14px;/, '内嵌面板样式必须包含同心几何圆角令牌');
+  assert.match(lgCssSrc, /input\[type="checkbox"\]:is\(\[data-slang-select\],\s*#slangCandidateSelectAll,\s*#slangConfirmedSelectAll,\s*#slangRejectedSelectAll\):indeterminate::after/, '内嵌面板样式必须包含黑话多选框与半选横杠样式');
+  assert.match(lgCssSrc, /html\[data-has-custom-bg="1"\]:not\(\[data-theme="dark"\]\):not\(\[data-theme-variant\^="google-"\]\)/, '内嵌面板样式必须包含自定义壁纸可读性护栏');
 });

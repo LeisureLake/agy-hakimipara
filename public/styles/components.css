@@ -304,38 +304,38 @@ html.cat-window-idle .bg-decor::after {
   color:#fff;
   font-weight:700
 }
-html.light .role-hl-filtered {
+:root:not([data-theme="dark"]) .role-hl-filtered {
   background:rgba(220,38,38,.16);
   box-shadow:inset 3px 0 0 rgba(220,38,38,.8)
 }
-html.light .role-hl-match {
+:root:not([data-theme="dark"]) .role-hl-match {
   background:rgba(220,38,38,.32);
   border-bottom-color:rgba(185,28,28,.9)
 }
-html.light .role-filter-panel {
+:root:not([data-theme="dark"]) .role-filter-panel {
   border-color:rgba(220,38,38,.32);
   background:rgba(254,226,226,.65)
 }
-html.light .role-filter-head,
-html.light .role-filter-lineno {
+:root:not([data-theme="dark"]) .role-filter-head,
+:root:not([data-theme="dark"]) .role-filter-lineno {
   color:#b91c1c
 }
-html.light .role-filter-item {
+:root:not([data-theme="dark"]) .role-filter-item {
   background:rgba(255,255,255,.78);
   border-color:rgba(220,38,38,.24)
 }
-html.light .role-filter-text {
+:root:not([data-theme="dark"]) .role-filter-text {
   color:#991b1b
 }
-html.light .role-filter-badge {
+:root:not([data-theme="dark"]) .role-filter-badge {
   background:rgba(220,38,38,.16);
   color:#991b1b
 }
-html.light .role-filter-badge.overlimit {
+:root:not([data-theme="dark"]) .role-filter-badge.overlimit {
   background:rgba(217,119,6,.16);
   color:#92400e
 }
-html.light .role-filter-kw {
+:root:not([data-theme="dark"]) .role-filter-kw {
   background:rgba(220,38,38,.26);
   color:#7f1d1d
 }
@@ -366,23 +366,23 @@ html.light .role-filter-kw {
   background:rgba(99,102,241,.35);
   color:#fff
 }
-html.light .role-filter-panel.is-info {
+:root:not([data-theme="dark"]) .role-filter-panel.is-info {
   border-color:rgba(79,70,229,.28);
   background:rgba(238,242,255,.78)
 }
-html.light .role-filter-panel.is-info .role-filter-head,
-html.light .role-filter-panel.is-info .role-filter-lineno {
+:root:not([data-theme="dark"]) .role-filter-panel.is-info .role-filter-head,
+:root:not([data-theme="dark"]) .role-filter-panel.is-info .role-filter-lineno {
   color:#4338ca
 }
-html.light .role-filter-panel.is-info .role-filter-item {
+:root:not([data-theme="dark"]) .role-filter-panel.is-info .role-filter-item {
   background:rgba(255,255,255,.82);
   border-color:rgba(79,70,229,.2)
 }
-html.light .role-filter-panel.is-info .role-filter-badge {
+:root:not([data-theme="dark"]) .role-filter-panel.is-info .role-filter-badge {
   background:rgba(79,70,229,.14);
   color:#3730a3
 }
-html.light .role-filter-panel.is-info .role-filter-text {
+:root:not([data-theme="dark"]) .role-filter-panel.is-info .role-filter-text {
   color:#1e1b4b
 }
 .code-area {

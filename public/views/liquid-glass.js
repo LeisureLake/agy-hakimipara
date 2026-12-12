@@ -956,8 +956,23 @@
   var pressedSpringEl = null;
   var pressedCardGlowEl = null;
 
+  var PRESS_AFTERGLOW_MS = 240;
+  var pressAfterglowTimers = new WeakMap();
+  var capsuleGlowTimers = new WeakMap();
+
+  function resolveParentCapsuleGroup(el) {
+    var p = el && el.parentElement;
+    return (p && p.classList && p.classList.contains('lg-capsule-group')) ? p : null;
+  }
+
   function setPressSpecularCoords(el, clientX, clientY) {
     if (!el || !el.getBoundingClientRect || !el.style) return;
+    var prevTid = pressAfterglowTimers.get(el);
+    if (prevTid) {
+      clearTimeout(prevTid);
+      pressAfterglowTimers.delete(el);
+    }
+    if (el.classList) el.classList.remove('is-press-afterglow');
     var r = el.getBoundingClientRect();
     if (!r || r.width <= 0 || r.height <= 0) return;
     var px = Math.max(0, Math.min(100, ((clientX - r.left) / r.width) * 100));
@@ -965,12 +980,69 @@
     el.style.setProperty('--press-x', px.toFixed(1) + '%');
     el.style.setProperty('--press-y', py.toFixed(1) + '%');
     el.style.setProperty('--press-boost', '1');
+    var capGroup = resolveParentCapsuleGroup(el);
+    if (capGroup && capGroup.getBoundingClientRect && capGroup.style) {
+      var prevCapTid = capsuleGlowTimers.get(capGroup);
+      if (prevCapTid) {
+        clearTimeout(prevCapTid);
+        capsuleGlowTimers.delete(capGroup);
+      }
+      var gr = capGroup.getBoundingClientRect();
+      if (gr && gr.width > 0 && gr.height > 0) {
+        var gx = Math.max(0, Math.min(100, ((clientX - gr.left) / gr.width) * 100));
+        var gy = Math.max(0, Math.min(100, ((clientY - gr.top) / gr.height) * 100));
+        capGroup.style.setProperty('--cap-press-x', gx.toFixed(1) + '%');
+        capGroup.style.setProperty('--cap-press-y', gy.toFixed(1) + '%');
+      }
+      capGroup.classList.remove('is-capsule-afterglow');
+      capGroup.classList.add('is-capsule-pressing');
+    }
   }
   function clearPressSpecularCoords(el) {
     if (!el || !el.style) return;
     el.style.removeProperty('--press-boost');
-    el.style.removeProperty('--press-x');
-    el.style.removeProperty('--press-y');
+    var prevTid = pressAfterglowTimers.get(el);
+    if (prevTid) {
+      clearTimeout(prevTid);
+      pressAfterglowTimers.delete(el);
+    }
+    var capGroup = resolveParentCapsuleGroup(el);
+    if (reducedMotion || isGoogleDarkTheme()) {
+      if (el.classList) el.classList.remove('is-press-afterglow');
+      el.style.removeProperty('--press-x');
+      el.style.removeProperty('--press-y');
+      if (capGroup) {
+        capGroup.classList.remove('is-capsule-pressing', 'is-capsule-afterglow');
+        if (capGroup.style) {
+          capGroup.style.removeProperty('--cap-press-x');
+          capGroup.style.removeProperty('--cap-press-y');
+        }
+      }
+      return;
+    }
+    if (el.classList) el.classList.add('is-press-afterglow');
+    var tid = setTimeout(function () {
+      pressAfterglowTimers.delete(el);
+      if (el.classList) el.classList.remove('is-press-afterglow');
+      el.style.removeProperty('--press-x');
+      el.style.removeProperty('--press-y');
+    }, PRESS_AFTERGLOW_MS);
+    pressAfterglowTimers.set(el, tid);
+    if (capGroup) {
+      var prevCapTid = capsuleGlowTimers.get(capGroup);
+      if (prevCapTid) clearTimeout(prevCapTid);
+      capGroup.classList.remove('is-capsule-pressing');
+      capGroup.classList.add('is-capsule-afterglow');
+      var ctid = setTimeout(function () {
+        capsuleGlowTimers.delete(capGroup);
+        capGroup.classList.remove('is-capsule-afterglow');
+        if (capGroup.style) {
+          capGroup.style.removeProperty('--cap-press-x');
+          capGroup.style.removeProperty('--cap-press-y');
+        }
+      }, PRESS_AFTERGLOW_MS);
+      capsuleGlowTimers.set(capGroup, ctid);
+    }
   }
 
   function getSpringProfile(el) {
@@ -2973,8 +3045,8 @@
     clearGroup: clearCapsuleHoverGroup
   };
 
-  // 3) P2-5: 内部可滚动长列表上下缘 16px 渐隐溶解遮罩（严格排除 #mainNav 侧边栏防裁切 outerContour 透镜）
-  var INTERNAL_SCROLL_SELECTOR = '#memV2ProfileList, #memGroupScopeList, #memWikiList, .mem-fact-list, .mem-event-timeline, #liveTimeline';
+  // 3) P2-5 & P3-1: 内部可滚动长列表与悬浮会话抽屉体上下缘 16px 渐隐溶解遮罩（严格排除 #mainNav 侧边栏防裁切 outerContour 透镜）
+  var INTERNAL_SCROLL_SELECTOR = '#memV2ProfileList, #memGroupScopeList, #memWikiList, .mem-fact-list, .mem-event-timeline, #liveTimeline, .sess-drawer-body';
 
   function clearScrollMaskAttr(el) {
     if (!el) return '';

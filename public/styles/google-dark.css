@@ -1612,6 +1612,32 @@
     outline: none;
   }
 
+  /* v3.5.0-beta.28 (P3): Google M3 简洁与磨砂模式下触点余晖旁路及黑话多选框 M3 规格对齐 */
+  html[data-theme][data-theme-variant^="google-"] .is-press-afterglow,
+  html[data-theme][data-theme-variant^="google-"] .lg-capsule-group.is-capsule-pressing,
+  html[data-theme][data-theme-variant^="google-"] .lg-capsule-group.is-capsule-afterglow {
+    background-image: none !important;
+    animation: none !important;
+    filter: none !important;
+  }
+  html[data-theme][data-theme-variant^="google-"] input[type="checkbox"]:is([data-slang-select], #slangCandidateSelectAll, #slangConfirmedSelectAll, #slangRejectedSelectAll) {
+    border-radius: 4px !important;
+    border: 1.5px solid var(--border-input);
+    background: transparent;
+    box-shadow: none !important;
+    transform: none !important;
+  }
+  html[data-theme][data-theme-variant^="google-"] input[type="checkbox"]:is([data-slang-select], #slangCandidateSelectAll, #slangConfirmedSelectAll, #slangRejectedSelectAll):is(:checked, :indeterminate) {
+    background: var(--accent) !important;
+    border-color: var(--accent) !important;
+  }
+  html[data-theme][data-theme-variant^="google-"] input[type="checkbox"]:is([data-slang-select], #slangCandidateSelectAll, #slangConfirmedSelectAll, #slangRejectedSelectAll):checked:not(:indeterminate)::after {
+    border-color: var(--m3-on-primary);
+  }
+  html[data-theme][data-theme-variant^="google-"] input[type="checkbox"]:is([data-slang-select], #slangCandidateSelectAll, #slangConfirmedSelectAll, #slangRejectedSelectAll):indeterminate::after {
+    background: var(--m3-on-primary);
+  }
+
   /* 主题整页幕布切换中点：一次性冻结全站所有子模块独立过渡，保证原子帧切换零闪烁 */
   html:root.theme-switching[data-theme],
   html:root.theme-switching[data-theme] *,
