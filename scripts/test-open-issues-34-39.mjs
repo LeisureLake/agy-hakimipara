@@ -2144,3 +2144,66 @@ test('Liquid Glass v3.5.0-beta.28 (P3-1 ~ P3-5): 悬浮会话抽屉与零 html.l
   assert.equal(capsuleGroup.classList.contains('is-capsule-afterglow'), false);
   assert.equal(capsuleGroup.style.getPropertyValue('--cap-press-x'), '');
 });
+
+test('Liquid Glass v3.5.0-beta.29 (P4-1 ~ P4-5): 裸 details 弹性旋转箭头、窄窗口横向导航左右 14px 渐隐与桌面零遮罩保护、水晶弯月面进度灯管、输入凹槽双层聚焦晕与激活行指示柱', () => {
+  const lgCss = fs.readFileSync(path.join(REPO_ROOT, 'public/styles/liquid-glass.css'), 'utf8');
+  const gdCss = fs.readFileSync(path.join(REPO_ROOT, 'public/styles/google-dark.css'), 'utf8');
+
+  // 1) P4-1 ~ P4-5 CSS 契约校验
+  assert.match(lgCss, /details:not\(\.settings-group\):not\(\.live-block-thinking\):not\(\.live-tool-card\)\s*>\s*summary::-webkit-details-marker[\s\S]*?display:\s*none;/, 'P4-1: 全站裸 <details> 必须隐藏浏览器原生黑三角');
+  assert.match(lgCss, /details:not\(\.settings-group\):not\(\.live-block-thinking\):not\(\.live-tool-card\)\[open\]:not\(\.is-closing\)\s*>\s*summary::after\s*\{[\s\S]*?rotate\(-135deg\)/, 'P4-1: 全站裸 <details> 展开态必须旋转右侧弹性矢量箭头且 .is-closing 提前回旋');
+  assert.match(lgCss, /@media\s*\(max-width:\s*860px\)\s*\{[\s\S]*?\[data-lg-hscroll-mask="both"\]\s*\{[\s\S]*?linear-gradient\(90deg,\s*transparent\s+0%,\s*#000\s+14px,\s*#000\s+calc\(100%\s*-\s*14px\),\s*transparent\s+100%\)/, 'P4-2: 窄窗口 14px 水平渐隐遮罩必须严格限定在 @media (max-width: 860px) 内');
+  assert.match(lgCss, /\.sess-meter-fill\s*\{[\s\S]*?inset\s+-2px\s+0\s+3px\s+rgba\(255,\s*255,\s*255,\s*0\.78\)/, 'P4-3: 会话上下文水位条必须具备顶部镜面反光与右端液面弯月面高光');
+  assert.match(lgCss, /:is\(section\.card,\s*\.card,\s*\.modal,\s*\.sess-drawer\)\s*:is\([\s\S]*?textarea,\s*\.code-area\s*\):focus\s*\{[\s\S]*?0\s+0\s+0\s+3\.5px\s+rgba\(59,\s*102,\s*245,\s*0\.15\)/, 'P4-4: 卡片与弹窗内部输入框及代码舱必须挂载 macOS Tahoe 双层光学内凹聚焦晕');
+  assert.match(lgCss, /tr\.sess-row\.is-active\s*>\s*td:first-child,[\s\S]*?tr:has\(input\[data-slang-select\]:checked\)\s*>\s*td:first-child\s*\{\s*box-shadow:\s*inset\s+3px\s+0\s+0\s+var\(--accent\);/, 'P4-5: 激活会话行与已勾选黑话行首列必须挂载 3px 胶囊指示柱且不引入 backdrop-filter');
+  assert.match(gdCss, /html\[data-theme\]\[data-theme-variant\^="google-"\]\s+tr\.sess-row\.is-active,[\s\S]*?background:\s*var\(--accent-soft-bg\);/, 'P4-5: Google M3 模式必须对齐激活行与勾选行扁平底衬');
+
+  // 2) 运行时校验 P4-2: 桌面 (>860px) 下 #mainNav 严禁附加 data-lg-hscroll-mask，窄屏 (<=860px) 下动态标记 right -> both -> left
+  let mainNavEl; let jumpNavEl;
+  const h = createLiquidGlassBatchHarness(({ body, document, makeElement }) => {
+    const attach = (n) => { n._ownerDoc = document; return n; };
+    mainNavEl = attach(makeElement('nav', { id: 'mainNav', classes: ['nav'], width: 320, height: 44 }));
+    mainNavEl.scrollWidth = 780;
+    mainNavEl.clientWidth = 320;
+    mainNavEl.scrollLeft = 0;
+
+    jumpNavEl = attach(makeElement('div', { classes: ['page-jump-nav', 'v2-main-tabs'], width: 300, height: 38 }));
+    jumpNavEl.scrollWidth = 640;
+    jumpNavEl.clientWidth = 300;
+    jumpNavEl.scrollLeft = 0;
+
+    body.appendChild(mainNavEl);
+    body.appendChild(jumpNavEl);
+  });
+
+  const hMask = h.window.__lgHorizontalScrollMask;
+  assert.ok(hMask && typeof hMask.syncElement === 'function', 'P4-2: 必须导出 __lgHorizontalScrollMask 控制器');
+  // 默认桌面视口 (innerWidth = 1280): #mainNav 与 .page-jump-nav 均不得挂载水平遮罩
+  assert.equal(mainNavEl.getAttribute('data-lg-hscroll-mask'), null, 'P4-2: 桌面视口 (>860px) 下 #mainNav 严禁附加任何遮罩以防裁切 outerContour 水滴透镜');
+  assert.equal(jumpNavEl.getAttribute('data-lg-hscroll-mask'), null);
+
+  // 缩窄至 760px (<=860px 但 >560px): #mainNav 启用横向右缘渐隐，.page-jump-nav 仍不启用
+  h.window.innerWidth = 760;
+  h.window.dispatch('resize', {});
+  assert.equal(mainNavEl.getAttribute('data-lg-hscroll-mask'), 'right', 'P4-2: 760px 窄窗口下位于起点的 #mainNav 应开启右缘 14px 渐隐');
+  assert.equal(jumpNavEl.getAttribute('data-lg-hscroll-mask'), null);
+
+  mainNavEl.scrollLeft = 180;
+  h.document.dispatch('scroll', { target: mainNavEl });
+  assert.equal(mainNavEl.getAttribute('data-lg-hscroll-mask'), 'both', 'P4-2: 横向滚至中段时 #mainNav 左右双端均应开启 14px 渐隐');
+
+  mainNavEl.scrollLeft = 460;
+  h.document.dispatch('scroll', { target: mainNavEl });
+  assert.equal(mainNavEl.getAttribute('data-lg-hscroll-mask'), 'left', 'P4-2: 横向滚至末端时 #mainNav 仅左端保留 14px 渐隐');
+
+  // 缩窄至 500px (<=560px): .page-jump-nav 亦同步启用水平边缘渐隐
+  h.window.innerWidth = 500;
+  h.window.dispatch('resize', {});
+  assert.equal(jumpNavEl.getAttribute('data-lg-hscroll-mask'), 'right');
+
+  // 放大回桌面 1280px: 所有水平遮罩立即卸载清零
+  h.window.innerWidth = 1280;
+  h.window.dispatch('resize', {});
+  assert.equal(mainNavEl.getAttribute('data-lg-hscroll-mask'), null, 'P4-2: 恢复桌面宽度后必须立即卸载 #mainNav 水平遮罩');
+  assert.equal(jumpNavEl.getAttribute('data-lg-hscroll-mask'), null);
+});

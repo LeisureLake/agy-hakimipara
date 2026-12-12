@@ -861,12 +861,35 @@ function setConsolePage(page, { updateHash = true, focus = false, target = '' } 
   } else if (typeof window.syncActivePageSubTabs === 'function') {
     window.syncActivePageSubTabs(page);
   }
+  let activePrimaryNavBtn = null;
   document.querySelectorAll('#mainNav [data-view]').forEach(button => {
     const selected = button.dataset.view === page;
     button.classList.toggle('active', selected);
-    if (selected) button.setAttribute('aria-current', 'page');
-    else button.removeAttribute('aria-current');
+    if (selected) {
+      button.setAttribute('aria-current', 'page');
+      activePrimaryNavBtn = button;
+    } else {
+      button.removeAttribute('aria-current');
+    }
   });
+  if (activePrimaryNavBtn && typeof window !== 'undefined' && Number(window.innerWidth) > 0 && window.innerWidth <= 860) {
+    const navEl = document.getElementById('mainNav');
+    if (navEl && (Number(navEl.scrollWidth) || 0) > (Number(navEl.clientWidth) || 0) + 4) {
+      const targetLeft = Math.max(
+        0,
+        Math.round((Number(activePrimaryNavBtn.offsetLeft) || 0) + (Number(activePrimaryNavBtn.offsetWidth) || 0) * 0.5 - (Number(navEl.clientWidth) || 0) * 0.5)
+      );
+      const reduced = Boolean((__reducedMotionQuery && __reducedMotionQuery.matches) || document.documentElement?.classList?.contains('spring-reduced-motion'));
+      if (typeof navEl.scrollTo === 'function' && window.__allViewsBootstrapped && !reduced) {
+        navEl.scrollTo({ left: targetLeft, behavior: 'smooth' });
+      } else {
+        navEl.scrollLeft = targetLeft;
+      }
+      if (window.__lgHorizontalScrollMask?.syncElement) {
+        window.__lgHorizontalScrollMask.syncElement(navEl);
+      }
+    }
+  }
   if (typeof window.syncPrimaryNavThumb === 'function') {
     window.syncPrimaryNavThumb({ immediate: !window.__allViewsBootstrapped });
   }

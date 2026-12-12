@@ -726,4 +726,9 @@ test('v3.5.0-beta.13 OneBot 已连接自动收起、零跨页泄漏与全量二�
   assert.match(lgCssSrc, /--lg-r-card-inner:\s*14px;/, '内嵌面板样式必须包含同心几何圆角令牌');
   assert.match(lgCssSrc, /input\[type="checkbox"\]:is\(\[data-slang-select\],\s*#slangCandidateSelectAll,\s*#slangConfirmedSelectAll,\s*#slangRejectedSelectAll\):indeterminate::after/, '内嵌面板样式必须包含黑话多选框与半选横杠样式');
   assert.match(lgCssSrc, /html\[data-has-custom-bg="1"\]:not\(\[data-theme="dark"\]\):not\(\[data-theme-variant\^="google-"\]\)/, '内嵌面板样式必须包含自定义壁纸可读性护栏');
+
+  // 17) v3.5.0-beta.29 (P4-1 ~ P4-5) 裸 details 弹性箭头、窄屏横向导航渐隐、水晶进度灯管、输入双层聚焦晕与激活行指示柱校验
+  assert.equal(typeof panel.win.__lgHorizontalScrollMask?.syncElement, 'function', '内嵌面板必须导出 __lgHorizontalScrollMask 窄窗口横向导航渐隐观察器');
+  assert.match(lgCssSrc, /details:not\(\.settings-group\):not\(\.live-block-thinking\):not\(\.live-tool-card\)\s*>\s*summary::after/, '内嵌面板必须包含全站裸 details 右侧弹性旋转矢量箭头样式');
+  assert.match(lgCssSrc, /tr\.sess-row\.is-active\s*>\s*td:first-child,[\s\S]*?box-shadow:\s*inset\s+3px\s+0\s+0\s+var\(--accent\);/, '内嵌面板必须包含激活行与已勾选行 3px 指示柱样式');
 });

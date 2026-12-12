@@ -3090,17 +3090,79 @@
   document.addEventListener('scroll', function (ev) {
     var t = ev && ev.target;
     if (!t || t === document || t === document.documentElement || t === document.body) return;
+    if (t.matches && t.matches(HSCROLL_SELECTOR)) {
+      syncHorizontalScrollElement(t);
+    }
     if (t.id === 'mainNav' || (t.classList && t.classList.contains('nav'))) return;
     if (t.matches && t.matches(INTERNAL_SCROLL_SELECTOR)) {
       syncInternalScrollElement(t);
     }
   }, { capture: true, passive: true });
-  window.addEventListener('resize', function () { scanInternalScrollMasks(document); }, { passive: true });
+
+  // 4) P4-2: 窄窗口/内嵌侧边面板 (<=860px) 横向一级导航 #mainNav 与 (<=560px) 横向分段轨左右 14px 渐隐遮罩
+  //    桌面端 (>860px) 严格清除 #mainNav 水平遮罩，确保纵向一级导航水滴透镜 outerContour 零裁切
+  var HSCROLL_SELECTOR = '#mainNav, .v2-main-tabs, .page-jump-nav, .sess-filter-tabs';
+
+  function clearHScrollMaskAttr(el) {
+    if (!el) return '';
+    if (typeof el.removeAttribute === 'function') el.removeAttribute('data-lg-hscroll-mask');
+    if (el.dataset && 'lgHscrollMask' in el.dataset) delete el.dataset.lgHscrollMask;
+    return '';
+  }
+
+  function isHorizontalCompactEligible(el) {
+    if (!el || isSimpleOrReducedMode(true)) return false;
+    var vw = Number(window.innerWidth) || 1280;
+    if (el.id === 'mainNav' || (el.classList && el.classList.contains('nav'))) {
+      return vw <= 860;
+    }
+    return vw <= 560;
+  }
+
+  function syncHorizontalScrollElement(el) {
+    if (!isHorizontalCompactEligible(el)) {
+      return clearHScrollMaskAttr(el);
+    }
+    var sw = Number(el.scrollWidth) || 0;
+    var cw = Number(el.clientWidth) || 0;
+    var overflow = sw - cw;
+    if (!(overflow > 6)) {
+      return clearHScrollMaskAttr(el);
+    }
+    var sl = Math.max(0, Number(el.scrollLeft) || 0);
+    var hasLeft = sl > 3;
+    var hasRight = (overflow - sl) > 3;
+    var maskState = (hasLeft && hasRight) ? 'both' : (hasLeft ? 'left' : (hasRight ? 'right' : ''));
+    if (!maskState) return clearHScrollMaskAttr(el);
+    if (typeof el.setAttribute === 'function') el.setAttribute('data-lg-hscroll-mask', maskState);
+    if (el.dataset) el.dataset.lgHscrollMask = maskState;
+    return maskState;
+  }
+
+  function scanHorizontalScrollMasks(root) {
+    var scope = root || document;
+    if (!scope || typeof scope.querySelectorAll !== 'function') return;
+    var list = scope.querySelectorAll(HSCROLL_SELECTOR);
+    for (var i = 0; i < list.length; i++) {
+      syncHorizontalScrollElement(list[i]);
+    }
+  }
+
+  window.addEventListener('resize', function () {
+    scanInternalScrollMasks(document);
+    scanHorizontalScrollMasks(document);
+  }, { passive: true });
   scanInternalScrollMasks(document);
+  scanHorizontalScrollMasks(document);
 
   window.__lgInternalScrollMask = {
     selector: INTERNAL_SCROLL_SELECTOR,
     syncElement: syncInternalScrollElement,
     scanAll: scanInternalScrollMasks
+  };
+  window.__lgHorizontalScrollMask = {
+    selector: HSCROLL_SELECTOR,
+    syncElement: syncHorizontalScrollElement,
+    scanAll: scanHorizontalScrollMasks
   };
 })();

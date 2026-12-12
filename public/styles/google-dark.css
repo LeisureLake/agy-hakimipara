@@ -1638,6 +1638,16 @@
     background: var(--m3-on-primary);
   }
 
+  /* v3.5.0-beta.29 (P4): Google M3 简洁与磨砂模式下勾选行扁平底衬对齐 */
+  html[data-theme][data-theme-variant^="google-"] tr.sess-row.is-active,
+  html[data-theme][data-theme-variant^="google-"] tr:has(input[data-slang-select]:checked) {
+    background: var(--accent-soft-bg);
+  }
+  html[data-theme][data-theme-variant^="google-"] tr.sess-row.is-active > td:first-child,
+  html[data-theme][data-theme-variant^="google-"] tr:has(input[data-slang-select]:checked) > td:first-child {
+    box-shadow: inset 3px 0 0 var(--accent);
+  }
+
   /* 主题整页幕布切换中点：一次性冻结全站所有子模块独立过渡，保证原子帧切换零闪烁 */
   html:root.theme-switching[data-theme],
   html:root.theme-switching[data-theme] *,
