@@ -657,4 +657,14 @@ test('v3.5.0-beta.13 OneBot 已连接自动收起、零跨页泄漏与全量二�
   const panelEnterBlock = lgCssSrc.match(/@keyframes\s+lgTabPanelEnter\s*\{[\s\S]*?\n  \}/)?.[0] || '';
   assert.ok(panelEnterBlock.length > 0);
   assert.doesNotMatch(panelEnterBlock, /filter:\s*blur/, '重型内嵌子面板入场关键帧严禁执行逐帧高斯模糊重绘');
+
+  // 9) v3.5.0-beta.20 黑话词库 500 词条与猫猫形象 36 缩略图大数据量切栏帧率防线校验
+  assert.doesNotMatch(lgCssSrc, /section\.card\.is-lg-tab-enter\s*>\s*\*:not\(\.ms-lg-thumb\)/, '大卡片入场严禁对全量内部子层（如 36 张表情网格或 500 行黑话表）施加逐帧高斯模糊');
+  assert.doesNotMatch(lgCssSrc, /section\.card\.is-stagger-pop\s*>\s*\*:not\(\.ms-lg-thumb\)/, '一级切页入场严禁对大数据量子层施加逐帧高斯模糊');
+  assert.match(lgCssSrc, /\.slang-table\s+tbody\s+tr\s*\{[\s\S]*?content-visibility:\s*auto/, '黑话词库长表格行必须开启 content-visibility:auto 视口虚拟化');
+  assert.match(lgCssSrc, /\.sticker-mgr-card\s*\{[\s\S]*?content-visibility:\s*auto/, '猫猫形象表情网格卡片必须开启 content-visibility:auto 视口虚拟化');
+  const slangJsSrc = fs.readFileSync(path.join(REPO_ROOT, 'public/views/slang-security.js'), 'utf8');
+  assert.match(slangJsSrc, /__slangRenderedSig\[status\]\s*===\s*sig/, '黑话词库切栏必须命中签名缓存免除数千节点 innerHTML 同步重建');
+  const personaJsSrc = fs.readFileSync(path.join(REPO_ROOT, 'public/views/persona.js'), 'utf8');
+  assert.match(personaJsSrc, /setTimeout\(runPanelHydration,\s*190\)/, '猫猫形象切换到重型子面板时必须错峰至 190ms 滑块着陆后拉取挂载');
 });

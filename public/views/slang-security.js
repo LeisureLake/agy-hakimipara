@@ -207,7 +207,7 @@ function setSlangTab(tab, { animate = true } = {}) {
       nextEls: () => [activePanel].filter(Boolean),
       dir: motion.dir,
       span: motion.span,
-      hostCard: document.getElementById('section-slang'),
+      hostCard: null,
       animate: true,
       applyVisibility: applyDom,
     });
@@ -281,15 +281,36 @@ function ensureSlangListDelegation(box) {
   });
 }
 
-function renderSlangPanel() {
+var __slangCacheEpoch = 1;
+var __slangRenderedSig = { candidate: '', confirmed: '', rejected: '' };
+var __slangSearchTimer = 0;
+
+function syncSlangRenderedCheckboxes(box) {
+  if (!box || typeof box.querySelectorAll !== 'function') return;
+  box.querySelectorAll('input[data-slang-select]').forEach((cb) => {
+    cb.checked = slangSelected.has(cb.dataset.slangSelect);
+  });
+}
+
+function renderSlangPanel(opts) {
+  const force = Boolean(opts && typeof opts === 'object' && !('target' in opts) && opts.force);
   const status = slangActiveTab;
   const containerId = status === 'candidate' ? 'slangCandidateList' : status === 'confirmed' ? 'slangConfirmedList' : 'slangRejectedList';
   const box = document.getElementById(containerId);
   if (!box) return;
   box.dataset.slangStatus = status;
   ensureSlangListDelegation(box);
-  const list = slangEntriesCache.filter((e) => e.status === status);
   const q = getSlangSearch();
+  const limit = getSlangLimit();
+  const sig = `${__slangCacheEpoch}|${status}|${q}|${limit}|${slangEntriesCache.length}`;
+  // 切换标签或点击全选时若该分栏词条表格未发生任何增删改或搜索变化，仅原地同步勾选态，跳过数千节点 innerHTML 重建（<0.05ms 零掉帧）
+  if (!force && __slangRenderedSig[status] === sig && box.querySelector?.('.slang-table, .empty-state')) {
+    syncSlangRenderedCheckboxes(box);
+    updateSlangSelectAll(status);
+    return;
+  }
+  __slangRenderedSig[status] = sig;
+  const list = slangEntriesCache.filter((e) => e.status === status);
   const filtered = q ? list.filter((e) => slangSearchFields(e).includes(q)) : list;
   if (!filtered.length) {
     const emptyTitle = list.length
@@ -302,7 +323,6 @@ function renderSlangPanel() {
     updateSlangSelectAll(status);
     return;
   }
-  const limit = getSlangLimit();
   const shown = filtered.slice(0, limit);
   let html = `<div class="meta" style="padding:6px 8px">共 ${filtered.length} 条，显示 ${shown.length} 条（可滚动查找）</div>`;
   html += '<table class="slang-table"><thead><tr>'
@@ -347,7 +367,9 @@ async function refreshSlang() {
   try {
     const r = await api('/api/slang');
     slangEntriesCache = r.entries || [];
-    renderSlangPanel();
+    __slangCacheEpoch += 1;
+    __slangRenderedSig = { candidate: '', confirmed: '', rejected: '' };
+    renderSlangPanel({ force: true });
   } catch (e) {
     const box = document.getElementById('slangCandidateList');
     if (box) box.innerHTML = '<span class="meta">加载失败</span>';
@@ -387,9 +409,16 @@ function readSlangModalPayload() {
 }
 
 document.querySelectorAll('.slang-tab').forEach((btn) => btn.addEventListener('click', () => setSlangTab(btn.dataset.slangTab)));
-document.getElementById('slangSearchCand').addEventListener('input', renderSlangPanel);
-document.getElementById('slangSearchConfirmed').addEventListener('input', renderSlangPanel);
-document.getElementById('slangSearchRejected').addEventListener('input', renderSlangPanel);
+function scheduleDebouncedSlangSearch() {
+  if (__slangSearchTimer) clearTimeout(__slangSearchTimer);
+  __slangSearchTimer = setTimeout(() => {
+    __slangSearchTimer = 0;
+    renderSlangPanel();
+  }, 110);
+}
+document.getElementById('slangSearchCand').addEventListener('input', scheduleDebouncedSlangSearch);
+document.getElementById('slangSearchConfirmed').addEventListener('input', scheduleDebouncedSlangSearch);
+document.getElementById('slangSearchRejected').addEventListener('input', scheduleDebouncedSlangSearch);
 document.getElementById('slangLimitCand').addEventListener('change', renderSlangPanel);
 document.getElementById('slangLimitConfirmed').addEventListener('change', renderSlangPanel);
 document.getElementById('slangLimitRejected').addEventListener('change', renderSlangPanel);

@@ -5435,20 +5435,15 @@
     }
   }
   html:not(.spring-reduced-motion) section.card.lg-tab-exit-ghost {
-    animation: lgTabGhostCardExit 0.165s cubic-bezier(0.32, 0.72, 0, 1) both !important;
-  }
-  html:not(.spring-reduced-motion) section.card.lg-tab-exit-ghost > *:not(.ms-lg-thumb) {
-    animation: lgTabGhostChildDefocus 0.165s cubic-bezier(0.32, 0.72, 0, 1) both;
+    animation: lgTabGhostCardExit 0.155s cubic-bezier(0.32, 0.72, 0, 1) both !important;
   }
   html:not(.spring-reduced-motion) .lg-tab-exit-ghost:not(section.card) {
-    animation: lgTabGhostPanelExit 0.16s cubic-bezier(0.32, 0.72, 0, 1) both !important;
+    animation: lgTabGhostPanelExit 0.155s cubic-bezier(0.32, 0.72, 0, 1) both !important;
   }
-  /* 顶层玻璃卡：根节点只跑合成器位移与透明度（不挂 filter:blur，严防 Chromium backdrop-filter 掉帧闪烁），内部子层跑焦平面凝结，外加同向焦散流光掠影 */
+  /* 顶层玻璃卡（含猫猫形象 36 缩略图表情库与黑话 500 词条大卡）：全链路仅跑 GPU 合成器位移/透明度与轻量焦散掠影，彻底移除对大数据量子节点逐帧高斯模糊重绘 */
   html:not(.spring-reduced-motion) section.card.is-lg-tab-enter {
-    animation: lgTabCardEnter 0.235s cubic-bezier(0.22, 1, 0.36, 1) var(--lg-tab-delay, 0ms) both !important;
-  }
-  html:not(.spring-reduced-motion) section.card.is-lg-tab-enter > *:not(.ms-lg-thumb) {
-    animation: lgTabOpticalFocus 0.17s cubic-bezier(0.22, 1, 0.36, 1) var(--lg-tab-delay, 0ms) both;
+    will-change: transform, opacity;
+    animation: lgTabCardEnter 0.19s cubic-bezier(0.22, 1, 0.36, 1) var(--lg-tab-delay, 0ms) both !important;
   }
   html:not(.spring-reduced-motion):not([data-theme-variant^="google-"]) section.card.is-lg-tab-enter::after {
     content: "";
@@ -5579,16 +5574,11 @@
     animation: cardEaseOutIn 0.21s cubic-bezier(0.22, 1, 0.36, 1) both;
   }
   html:not(.spring-reduced-motion) .is-stagger-pop {
-    animation: cardStaggerPop 0.215s cubic-bezier(0.22, 1, 0.36, 1) var(--stagger-delay, 0ms) both !important;
-  }
-  html:not(.spring-reduced-motion) section.card.is-stagger-pop > *:not(.ms-lg-thumb) {
-    animation: lgTabOpticalFocus 0.155s cubic-bezier(0.22, 1, 0.36, 1) var(--stagger-delay, 0ms) both;
+    will-change: transform, opacity;
+    animation: cardStaggerPop 0.195s cubic-bezier(0.22, 1, 0.36, 1) var(--stagger-delay, 0ms) both !important;
   }
   html:not(.spring-reduced-motion) section.card.lg-page-exit-ghost {
-    animation: lgPageGhostExit 0.16s cubic-bezier(0.32, 0.72, 0, 1) both !important;
-  }
-  html:not(.spring-reduced-motion) section.card.lg-page-exit-ghost > *:not(.ms-lg-thumb) {
-    animation: lgTabGhostChildDefocus 0.16s cubic-bezier(0.32, 0.72, 0, 1) both;
+    animation: lgPageGhostExit 0.155s cubic-bezier(0.32, 0.72, 0, 1) both !important;
   }
 
   /* ── v3.5.0-beta.17: 液态玻璃滑动物理光谱色散 (BK7 Prism Meniscus Dispersion) + 苹果模态弹窗与抽屉弹簧衔接 ── */
@@ -5953,4 +5943,24 @@
     color: var(--text-secondary);
     margin-top: 3px;
     line-height: 1.32;
+  }
+
+  /* ── v3.5.0-beta.20: 黑话词库 500 词条长表、猫猫形象表情网格与功能卡片视口虚拟化渲染 (CSS content-visibility) ── */
+  .slang-scroll {
+    contain: content;
+  }
+  .slang-table tbody tr {
+    content-visibility: auto;
+    contain-intrinsic-size: auto 46px;
+  }
+  #stickerManageGrid {
+    contain: layout paint;
+  }
+  .sticker-mgr-card {
+    content-visibility: auto;
+    contain-intrinsic-size: auto 196px;
+  }
+  .v2-feat {
+    content-visibility: auto;
+    contain-intrinsic-size: auto 76px;
   }

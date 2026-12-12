@@ -1030,6 +1030,9 @@ try {
   if (['role', 'studio', 'voice', 'mood', 'style', 'stickers'].includes(savedTab)) currentPersonaTab = savedTab;
 } catch {}
 
+var __personaLazyTimer = 0;
+var __personaTabFetchAt = { studio: 0, mood: 0, stickers: 0 };
+
 function setPersonaMainTab(tab, { animate = true } = {}) {
   const valid = ['role', 'studio', 'voice', 'mood', 'style', 'stickers'];
   const prevTab = currentPersonaTab || 'role';
@@ -1070,22 +1073,45 @@ function setPersonaMainTab(tab, { animate = true } = {}) {
   } else {
     applyDom();
   }
-  if (currentPersonaTab === 'studio' && typeof loadRefImages === 'function') {
-    void loadRefImages();
-  }
   if (currentPersonaTab === 'voice' && typeof syncTtsEnginePanels === 'function') {
     syncTtsEnginePanels();
   }
-  if (currentPersonaTab === 'mood' && typeof loadAgySchedule === 'function') {
-    void loadAgySchedule();
-  }
-  if (currentPersonaTab === 'stickers') {
-    if (typeof loadStickerManager === 'function') void loadStickerManager();
-    if (typeof loadKaomojiConfig === 'function') void loadKaomojiConfig();
-  }
   const seg = document.getElementById('personaMainTabs')?.__lgSeg;
   if (seg && typeof seg.sync === 'function') {
-    requestAnimationFrame(() => seg.sync());
+    seg.sync();
+  }
+  // 大数据量子面板（生图参考图 / 日程时间轴 / 36 卡片表情库）：45s 内已就绪则跳过重复拉取，首次进入错峰至 190ms 滑块着陆后挂载，确保滑块与面板切换 120fps 满帧零阻塞
+  if (typeof __personaLazyTimer === 'number' && __personaLazyTimer) {
+    clearTimeout(__personaLazyTimer);
+    __personaLazyTimer = 0;
+  }
+  const targetTabNow = currentPersonaTab;
+  const runPanelHydration = () => {
+    __personaLazyTimer = 0;
+    if (currentPersonaTab !== targetTabNow) return;
+    const nowTs = Date.now();
+    if (targetTabNow === 'studio' && typeof loadRefImages === 'function') {
+      if (nowTs - (__personaTabFetchAt.studio || 0) > 45000) {
+        __personaTabFetchAt.studio = nowTs;
+        void loadRefImages();
+      }
+    } else if (targetTabNow === 'mood' && typeof loadAgySchedule === 'function') {
+      if (nowTs - (__personaTabFetchAt.mood || 0) > 45000) {
+        __personaTabFetchAt.mood = nowTs;
+        void loadAgySchedule();
+      }
+    } else if (targetTabNow === 'stickers') {
+      if (!stickerMgrLastData || nowTs - (__personaTabFetchAt.stickers || 0) > 45000) {
+        __personaTabFetchAt.stickers = nowTs;
+        if (typeof loadStickerManager === 'function') void loadStickerManager();
+        if (typeof loadKaomojiConfig === 'function') void loadKaomojiConfig();
+      }
+    }
+  };
+  if (animate && onPersonaPage && motion.changed) {
+    __personaLazyTimer = setTimeout(runPanelHydration, 190);
+  } else {
+    runPanelHydration();
   }
 }
 

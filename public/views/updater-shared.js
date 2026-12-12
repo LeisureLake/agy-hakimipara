@@ -2680,6 +2680,19 @@ function closeStickerEditModal() {
   delete overlay.dataset.origUsage;
 }
 
+var __stickerGridLastSig = '';
+
+function syncStickerGridSelectionInPlace(grid) {
+  if (!grid || typeof grid.querySelectorAll !== 'function') return;
+  grid.querySelectorAll('.sticker-mgr-card').forEach((card) => {
+    const sid = card.dataset?.stickerId || '';
+    const on = Boolean(sid && stickerMgrSelectedIds.has(sid));
+    card.classList.toggle('is-selected', on);
+    const chk = card.querySelector('input.sticker-select-check');
+    if (chk) chk.checked = on;
+  });
+}
+
 function renderStickerManageGrid(data) {
   const grid = document.getElementById('stickerManageGrid');
   const pager = document.getElementById('stickerManagePager');
@@ -2694,14 +2707,30 @@ function renderStickerManageGrid(data) {
 
   const items = Array.isArray(data?.items) ? data.items : [];
   if (!items.length) {
+    __stickerGridLastSig = 'empty';
     grid.innerHTML = '<div class="meta" style="grid-column:1/-1;padding:18px 0">当前筛选条件下没有匹配的表情</div>';
   } else {
-    grid.replaceChildren();
+    const nextSig = JSON.stringify([
+      data?.page || 1,
+      data?.total || 0,
+      Boolean(data?.includeBuiltinStickers),
+      items.map((x) => [x.id, Boolean(x.disabled), Boolean(x.packDisabled), Boolean(x.effectiveDisabled), x.desc || '', x.pack || '', Number(x.useCount) || 0, (x.tags || []).join(',')]),
+    ]);
+    // 当数据与分页未变（如全选/取消选择或切回表情包标签），原地同步勾选框，绝不销毁重建 36 张图片节点引发重新解码掉帧
+    if (__stickerGridLastSig === nextSig && grid.children && grid.children.length === items.length) {
+      syncStickerGridSelectionInPlace(grid);
+      updateStickerSelBadge();
+      return;
+    }
+    __stickerGridLastSig = nextSig;
+    const frag = typeof document.createDocumentFragment === 'function' ? document.createDocumentFragment() : grid;
+    if (frag === grid) grid.replaceChildren();
     for (const item of items) {
       const card = document.createElement('div');
       const isOff = item.effectiveDisabled === true;
       const isSelected = stickerMgrSelectedIds.has(item.id);
       card.className = `sticker-mgr-card${isSelected ? ' is-selected' : ''}`;
+      card.dataset.stickerId = String(item.id || '');
       card.style.cssText = `display:flex;flex-direction:column;gap:6px;padding:10px;border-radius:12px;border:1px solid var(--border-subtle);background:var(--surface-sunken);opacity:${isOff ? '0.62' : '1'}`;
 
       const topRow = document.createElement('div');
@@ -2736,6 +2765,7 @@ function renderStickerManageGrid(data) {
       imgBox.addEventListener('click', () => openStickerEditModal(item));
       const img = document.createElement('img');
       img.loading = 'lazy';
+      img.decoding = 'async';
       attachStickerImageThumb(img, item.id);
       img.alt = item.desc || item.id;
       img.style.cssText = 'max-width:100%;max-height:88px;object-fit:contain';
@@ -2802,8 +2832,9 @@ function renderStickerManageGrid(data) {
 
       ops.append(toggleBtn, editBtn, delBtn);
       card.append(topRow, imgBox, title, sub, ops);
-      grid.appendChild(card);
+      frag.appendChild(card);
     }
+    if (frag !== grid) grid.replaceChildren(frag);
   }
 
   if (pager) {

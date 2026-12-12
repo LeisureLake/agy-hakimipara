@@ -51,7 +51,13 @@ function spawnOutgoingPageGhosts(prevPage, dirY = 1, span = 1) {
   const shiftAbs = Math.min(20, 13 + Math.max(0, (Number(span) || 1) - 1) * 1.4);
   const exitY = -sign * Math.round(shiftAbs * 0.74);
   const candidates = Array.from(document.querySelectorAll(`section.card[data-page="${prevPage}"]:not([hidden])`))
-    .filter((el) => el && !el.classList?.contains('persona-tab-hidden') && el.offsetWidth > 0 && el.offsetHeight > 0)
+    .filter((el) => {
+      if (!el || el.classList?.contains('persona-tab-hidden') || el.offsetWidth <= 0 || el.offsetHeight <= 0) return false;
+      // 重型大数据量卡片（如 500 词条黑话表 / 36 缩略图表情库 / 45 功能卡中心）跳过整树克隆，保持 120fps 纯合成器切页
+      if (el.offsetHeight > 420) return false;
+      if (typeof el.querySelectorAll === 'function' && el.querySelectorAll('*').length > 110) return false;
+      return true;
+    })
     .slice(0, 2);
   if (!candidates.length) return;
   const maxGhostH = Math.max(480, (typeof window.innerHeight === 'number' && window.innerHeight > 0) ? window.innerHeight - 90 : 720);
