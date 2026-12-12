@@ -63,6 +63,9 @@ function upgradeLgGlassSliders(root = document) {
     track.appendChild(fill);
     const thumb = document.createElement('div');
     thumb.className = 'lg-lens-thumb';
+    const refract = document.createElement('div');
+    refract.className = 'lg-lens-refract';
+    thumb.appendChild(refract);
     input.parentNode.insertBefore(wrap, input);
     wrap.append(track, thumb, input);
     setLgSliderPct(input);
@@ -77,10 +80,13 @@ function setLgSliderPct(el) {
   const val = Number.isFinite(rawVal) ? rawVal : 0;
   const pct = max > min ? Math.min(100, Math.max(0, ((val - min) / (max - min)) * 100)) : 0;
   const pctStr = pct.toFixed(2) + '%';
+  const ratioStr = (pct / 100).toFixed(4);
   el.style?.setProperty?.('--pct', pctStr);
+  el.style?.setProperty?.('--pct-ratio', ratioStr);
   const wrap = el.closest?.('.lg-lens-slider') || (el.parentElement?.classList?.contains('lg-lens-slider') ? el.parentElement : null);
   if (wrap) {
     wrap.style.setProperty('--pct', pctStr);
+    wrap.style.setProperty('--pct-ratio', ratioStr);
     wrap.classList.toggle('is-disabled', Boolean(el.disabled));
   }
 }
@@ -150,17 +156,17 @@ function setLgSliderPct(el) {
     if (st.active) {
       const overRatio = Math.min(1, Math.abs(st.tOverX) / MAX_OVER_PX);
       st.tPress = 1;
-      st.tx = 1.22 + overRatio * 0.14;
-      st.ty = 1.15 - overRatio * 0.17;
-      st.tTrack = 1.26 - overRatio * 0.08;
+      st.tx = 1.52 + overRatio * 0.16;
+      st.ty = 1.46 - overRatio * 0.18;
+      st.tTrack = 1.18 - overRatio * 0.06;
       st.tSkew = noMag ? 0 : -(st.tOverX / MAX_OVER_PX) * 5.5;
     } else if (st.hovered && !noMag) {
-      st.tPress = 0.26;
+      st.tPress = 0.28;
       st.tOverX = 0;
       st.tSkew = 0;
-      st.tx = 1.14;
-      st.ty = 1.12;
-      st.tTrack = 1.16;
+      st.tx = 1.10;
+      st.ty = 1.08;
+      st.tTrack = 1.12;
     } else {
       st.tPress = 0;
       st.tOverX = 0;
@@ -174,8 +180,8 @@ function setLgSliderPct(el) {
   function writeWrapVars(wrap, st) {
     const overClamped = Math.max(-12, Math.min(12, st.overX));
     const overRatio = Math.min(1, Math.abs(overClamped) / MAX_OVER_PX);
-    wrap.style.setProperty('--thumb-sx', Math.max(0.76, Math.min(1.56, st.sx)).toFixed(4));
-    wrap.style.setProperty('--thumb-sy', Math.max(0.72, Math.min(1.44, st.sy)).toFixed(4));
+    wrap.style.setProperty('--thumb-sx', Math.max(0.76, Math.min(1.85, st.sx)).toFixed(4));
+    wrap.style.setProperty('--thumb-sy', Math.max(0.72, Math.min(1.68, st.sy)).toFixed(4));
     wrap.style.setProperty('--thumb-skew', Math.max(-18, Math.min(18, st.skew)).toFixed(2) + 'deg');
     wrap.style.setProperty('--track-sy', Math.max(0.90, Math.min(1.36, st.track)).toFixed(4));
     wrap.style.setProperty('--press-p', Math.max(0, Math.min(1.12, st.pressP)).toFixed(4));

@@ -1297,8 +1297,58 @@ test('Liquid Glass v3.5.0-beta.4: 顶栏光学按钮露出、侧边栏折射通�
   // 程序直接赋值 value 与 disabled 自动同步包装器
   range.value = '75';
   assert.equal(wrap.style.getPropertyValue('--pct'), '75.00%');
+  assert.equal(wrap.style.getPropertyValue('--pct-ratio'), '0.7500');
   range.disabled = true;
   assert.equal(wrap.classList.contains('is-disabled'), true);
   range.disabled = false;
   assert.equal(wrap.classList.contains('is-disabled'), false);
+});
+
+test('Liquid Glass v3.5.0-beta.5: Apple iOS 26 实心白瓷融化全透明折射水滴滑块、objectBoundingBox Retina 位移贴图修复与 1.52x 按压膨胀', () => {
+  const consoleHtml = fs.readFileSync(path.join(REPO_ROOT, 'public/console.html'), 'utf8');
+  const lgCss = fs.readFileSync(path.join(REPO_ROOT, 'public/styles/liquid-glass.css'), 'utf8');
+  const lgJs = fs.readFileSync(path.join(REPO_ROOT, 'public/views/liquid-glass.js'), 'utf8');
+
+  // 1) 修复 #lgSvgDefs 0x0 视口导致 <feImage width="100%"> 塌缩为 0x0 的问题：4 套滤镜统一采用 primitiveUnits="objectBoundingBox" + width="1" height="1"
+  for (const fid of ['lg-lens-thumb-filter', 'lg-disp-capsule', 'lg-lens-bar', 'lg-lens-card']) {
+    const filterRe = new RegExp(`<filter\\b[^>]*\\bid="${fid}"[^>]*primitiveUnits="objectBoundingBox"[^>]*>`, 'i');
+    assert.match(consoleHtml, filterRe, `${fid} 必须声明 primitiveUnits="objectBoundingBox"`);
+  }
+  for (const imgId of ['lgDispImgThumb', 'lgDispImg', 'lgDispImgBar', 'lgDispImgCard']) {
+    const imgRe = new RegExp(`<feImage\\b[^>]*\\bid="${imgId}"[^>]*\\bwidth="1"[^>]*\\bheight="1"`, 'i');
+    assert.match(consoleHtml, imgRe, `${imgId} 必须使用归一化 width="1" height="1" 适配任意 Retina DPR`);
+  }
+  assert.ok(!/width:\s*0;\s*height:\s*0;/s.test(lgCss.match(/#lgSvgDefs\s*\{[^}]*\}/)?.[0] || ''), '#lgSvgDefs 不得使用 0x0 宽高导致 Blink 跳过 feImage 解码');
+
+  // 2) Apple iOS 26 滑块形态：静止白瓷外壳 (1 - pressProgress) 融化归零、零模糊透明水滴折射、对角菲涅尔旋转亮环与修复浅色模式选择器
+  assert.match(lgJs, /function generateSliderDropletMapUrl\(/);
+  assert.match(lgJs, /'--lg-thumb-filter'/);
+  assert.ok(!lgCss.includes('html.light .lg-lens-track'), '不得残留无效的 html.light 选择器');
+  assert.match(lgCss, /:root:not\(\[data-theme="dark"\]\)\s+\.lg-lens-track/);
+  assert.match(lgCss, /\.lg-lens-thumb::before\s*\{[^}]*opacity:\s*clamp\(0,\s*calc\(1\s*-\s*var\(--press-p,\s*0\)\s*\*\s*1\.12\),\s*1\)/s);
+  assert.match(lgCss, /\.lg-lens-thumb::after\s*\{[^}]*conic-gradient\(/s);
+  const thumbRule = lgCss.match(/\.lg-lens-thumb\s*\{[^}]*\}/)?.[0] || '';
+  assert.ok(!/blur\(/i.test(thumbRule), 'Apple 水滴透镜本体不得添加磨砂 blur() 糊掉底层轨道分界线');
+
+  // 3) 按压态膨胀至 >= 1.50x 真实 Apple 水滴尺度，松手回弹收敛后零空转
+  let host; let input;
+  const h = createLiquidGlassBatchHarness(({ body, document, makeElement }) => {
+    const attach = (n) => { n._ownerDoc = document; return n; };
+    for (const id of ['lgDispImgThumb', 'lgDispImg', 'lgDispImgBar', 'lgDispImgCard', 'lgDispThumbR', 'lgDispThumbG', 'lgDispThumbB', 'lgDispNodeR', 'lgDispNode', 'lgDispNodeB', 'lgDispBarR', 'lgDispBarG', 'lgDispBarB', 'lgDispCardR', 'lgDispCardG', 'lgDispCardB']) {
+      body.appendChild(attach(makeElement('div', { id })));
+    }
+    host = attach(makeElement('div', { classes: ['lg-lens-slider'], width: 200, height: 34, rect: { left: 100, top: 20, width: 200, height: 34 } }));
+    input = attach(makeElement('input', { classes: ['lg-slider'], type: 'range', min: '0', max: '100', step: '1', value: '50' }));
+    host.appendChild(input);
+    body.appendChild(host);
+  });
+  assert.match(h.docEl.style.getPropertyValue('--lg-thumb-filter'), /url\(#lg-lens-thumb-filter\)/);
+  assert.ok(!/blur\(/i.test(h.docEl.style.getPropertyValue('--lg-thumb-filter')));
+  h.document.dispatch('pointerdown', { target: input, button: 0, clientX: 200, clientY: 36 });
+  h.stepFrames(60, 16);
+  assert.ok(parseFloat(host.style.getPropertyValue('--thumb-sx')) >= 1.50, '按压水滴横向膨胀应达到 1.52x');
+  assert.ok(parseFloat(host.style.getPropertyValue('--thumb-sy')) >= 1.44, '按压水滴纵向膨胀应达到 1.46x');
+  h.window.dispatch('pointerup', {});
+  h.stepFrames(85, 16);
+  assert.equal(h.window.__lgSliderEngine.isRunning(), false);
 });

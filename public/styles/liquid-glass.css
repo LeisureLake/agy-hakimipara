@@ -154,11 +154,14 @@
     display: none;
   }
 
-  /* 隐藏的 SVG 位移贴图滤镜容器 */
+  /* 隐藏的 SVG 位移贴图滤镜容器（保持 1x1 非零尺寸以确保 Blink 立即解码 <feImage> DataURL） */
   #lgSvgDefs {
     position: fixed;
-    width: 0;
-    height: 0;
+    left: -9999px;
+    top: -9999px;
+    width: 1px;
+    height: 1px;
+    opacity: 0;
     pointer-events: none;
     overflow: hidden;
   }
@@ -932,7 +935,7 @@
   }
   .lg-tuner-row .lg-lens-slider,
   .bg-slider-item .lg-lens-slider {
-    height: 26px;
+    height: 28px;
   }
   .lg-lens-slider.is-disabled {
     opacity: 0.46;
@@ -2183,16 +2186,19 @@
     padding-top: 8px;
     border-top: 1px solid rgba(148, 163, 184, 0.14);
   }
-  /* ── Apple Liquid Glass 液态玻璃果冻折射透镜滑块 ─────────────────────────── */
+  /* ── Apple iOS 26 原生形态 Liquid Glass 滑块（静止实心亮白瓷胶囊 → 按压融化为 1.52x 零雾度全透明放大折射水滴）── */
   .lg-lens-slider {
     position: relative;
     display: flex;
     align-items: center;
     width: 100%;
-    height: 32px;
+    height: 34px;
     user-select: none;
     touch-action: none;
+    --thumb-w: 38px;
+    --thumb-h: 24px;
     --pct: 0%;
+    --pct-ratio: 0;
     --press-p: 0;
     --over-x: 0px;
     --track-over-x: 0px;
@@ -2216,142 +2222,169 @@
     -webkit-appearance: none;
     appearance: none;
   }
+  .lg-lens-slider > input[type="range"].lg-slider::-webkit-slider-thumb {
+    -webkit-appearance: none;
+    appearance: none;
+    width: 38px;
+    height: 24px;
+    border-radius: 999px;
+  }
+  .lg-lens-slider > input[type="range"].lg-slider::-moz-range-thumb {
+    width: 38px;
+    height: 24px;
+    border: 0;
+    border-radius: 999px;
+  }
   .lg-lens-slider.is-active > input[type="range"].lg-slider {
     cursor: grabbing;
   }
   .lg-lens-track {
     position: relative;
     width: 100%;
-    height: 8px;
+    height: 7px;
     border-radius: 999px;
-    background: rgba(148, 163, 184, 0.20);
-    border: 1px solid rgba(255, 255, 255, 0.16);
+    background: rgba(148, 163, 184, 0.28);
+    border: 1px solid rgba(255, 255, 255, 0.14);
     box-shadow:
-      inset 0 1.5px 4px rgba(0, 0, 0, 0.36),
-      0 1px 0 rgba(255, 255, 255, 0.14);
+      inset 0 1.5px 3px rgba(0, 0, 0, 0.38),
+      0 1px 0 rgba(255, 255, 255, 0.10);
     overflow: hidden;
     transform-origin: var(--track-origin-x, 50%) 50%;
     transform: translate3d(var(--track-over-x, 0px), 0, 0) scale(var(--track-sx, 1), var(--track-sy, 1));
     pointer-events: none;
+  }
+  :root:not([data-theme="dark"]) .lg-lens-track {
+    background: rgba(15, 23, 42, 0.13);
+    border-color: rgba(15, 23, 42, 0.08);
+    box-shadow:
+      inset 0 1.2px 2.5px rgba(15, 23, 42, 0.16),
+      0 1px 0 rgba(255, 255, 255, 0.85);
   }
   .lg-lens-fill {
     position: absolute;
     inset: 0 auto 0 0;
     width: var(--pct, 0%);
     border-radius: 999px;
-    background: linear-gradient(90deg, #38bdf8 0%, #6366f1 62%, #a855f7 100%);
+    background: linear-gradient(90deg, #38bdf8 0%, #3b82f6 54%, #6366f1 100%);
     box-shadow:
-      0 0 12px rgba(99, 102, 241, 0.55),
-      inset 0 1px 1px rgba(255, 255, 255, 0.55);
+      0 0 10px rgba(59, 130, 246, 0.48),
+      inset 0 1px 0.8px rgba(255, 255, 255, 0.52);
+  }
+  :root:not([data-theme="dark"]) .lg-lens-fill {
+    background: linear-gradient(90deg, #0ea5e9 0%, #2563eb 56%, #4f46e5 100%);
+    box-shadow:
+      0 0 8px rgba(37, 99, 235, 0.32),
+      inset 0 1px 0.8px rgba(255, 255, 255, 0.62);
   }
   .lg-lens-thumb {
     position: absolute;
     top: 50%;
-    left: var(--pct, 0%);
-    width: 42px;
-    height: 24px;
-    margin-left: -21px;
-    margin-top: -12px;
+    left: calc(var(--pct-ratio, 0) * (100% - var(--thumb-w, 38px)));
+    width: var(--thumb-w, 38px);
+    height: var(--thumb-h, 24px);
+    margin-left: 0;
+    margin-top: calc(var(--thumb-h, 24px) * -0.5);
     border-radius: 999px;
     pointer-events: none;
     z-index: 2;
-    /* 晶莹清澈的液态水滴玻璃体：极低白雾，透视底层彩色轨道并产生真实弯曲放大折射 */
-    background: radial-gradient(
-      120% 90% at 50% 18%,
-      rgba(255, 255, 255, 0.42) 0%,
-      rgba(255, 255, 255, 0.10) 48%,
-      rgba(186, 230, 253, 0.14) 82%,
-      rgba(255, 255, 255, 0.30) 100%
-    );
-    backdrop-filter: blur(3px) saturate(240%) contrast(1.14) brightness(1.12);
-    -webkit-backdrop-filter: blur(3px) saturate(240%) contrast(1.14) brightness(1.12);
-    border: 1px solid rgba(255, 255, 255, 0.58);
+    overflow: hidden;
+    /* 水滴本体：零模糊、近乎全透明清玻璃，按压白瓷外壳消融后直接对底层蓝/灰轨道执行凸透镜放大与色散折射 */
+    background: rgba(255, 255, 255, 0.03);
+    backdrop-filter: saturate(210%) contrast(1.12) brightness(1.05);
+    -webkit-backdrop-filter: saturate(210%) contrast(1.12) brightness(1.05);
     box-shadow:
-      inset 0 1.5px 2px rgba(255, 255, 255, 0.92),
-      inset 0 -2px 3px rgba(56, 189, 248, 0.28),
-      inset 1.5px 0 2px rgba(56, 189, 248, 0.32),
-      inset -1.5px 0 2px rgba(232, 121, 249, 0.30),
-      0 6px 18px -2px rgba(15, 23, 42, 0.48),
-      0 2px 6px rgba(15, 23, 42, 0.28);
-    transform: translate3d(var(--over-x, 0px), calc(var(--press-p, 0) * -1.25px), 0) scale(var(--thumb-sx, 1), var(--thumb-sy, 1)) skewX(var(--thumb-skew, 0deg));
-    filter: brightness(calc(1 + var(--press-p, 0) * 0.08)) saturate(calc(1 + var(--press-p, 0) * 0.10));
+      0 4px 12px -2px rgba(15, 23, 42, 0.34),
+      0 1.5px 4px rgba(15, 23, 42, 0.20);
+    transform-origin: center center;
+    transform: translate3d(var(--over-x, 0px), calc(var(--press-p, 0) * -1px), 0) scale(var(--thumb-sx, 1), var(--thumb-sy, 1)) skewX(var(--thumb-skew, 0deg));
     will-change: transform, left;
-    transition: box-shadow 0.22s ease, border-color 0.22s ease;
+    transition: box-shadow 0.2s ease;
   }
-  @supports (backdrop-filter: url(#lg-disp-capsule) blur(2px)) {
+  :root:not([data-theme="dark"]) .lg-lens-thumb {
+    box-shadow:
+      0 4px 13px -2px rgba(15, 23, 42, 0.20),
+      0 1.5px 4px rgba(15, 23, 42, 0.12),
+      0 0 0 0.5px rgba(15, 23, 42, 0.06);
+  }
+  @supports (backdrop-filter: url(#lg-lens-thumb-filter)) {
     .lg-lens-thumb {
-      backdrop-filter: url(#lg-disp-capsule) blur(2px) saturate(240%) contrast(1.15) brightness(1.12);
-      -webkit-backdrop-filter: url(#lg-disp-capsule) blur(2px) saturate(240%) contrast(1.15) brightness(1.12);
+      backdrop-filter: var(--lg-thumb-filter, url(#lg-lens-thumb-filter) contrast(1.14) brightness(1.05) saturate(2.05));
+      -webkit-backdrop-filter: var(--lg-thumb-filter, url(#lg-lens-thumb-filter) contrast(1.14) brightness(1.05) saturate(2.05));
     }
   }
-  /* 顶部弯月镜面高光弧（Specular Reflection，随 pressProgress 动态增亮展宽） */
+  /* 静止态 Apple 亮白瓷胶囊层：按下瞬间 (pressProgress: 0 -> 1) 平滑融化归零，露出全透明折射水滴 */
   .lg-lens-thumb::before {
     content: "";
     position: absolute;
-    left: 6px;
-    right: 6px;
-    top: 2px;
-    height: 7px;
-    border-radius: 999px;
-    background: linear-gradient(180deg, rgba(255, 255, 255, 0.90) 0%, rgba(255, 255, 255, 0.0) 100%);
-    opacity: calc(0.82 + var(--press-p, 0) * 0.18);
-    transform: scaleX(calc(1 + var(--press-p, 0) * 0.06));
+    inset: 0;
+    border-radius: inherit;
+    background: linear-gradient(180deg, #ffffff 0%, #f3f6ff 100%);
+    box-shadow:
+      inset 0 1.2px 0.8px #ffffff,
+      inset 0 -1.5px 3px rgba(99, 102, 241, 0.12);
+    opacity: clamp(0, calc(1 - var(--press-p, 0) * 1.12), 1);
+    pointer-events: none;
+    z-index: 2;
   }
-  /* 底部折射焦散亮线（Caustic Bounce Light，随 pressProgress 聚光增强） */
+  /* 水滴内部弯月焦散光环（不遮挡中心透明视窗，仅在按压态增强球面边缘立体感与色散光晕） */
+  .lg-lens-refract {
+    position: absolute;
+    inset: 0;
+    border-radius: inherit;
+    background:
+      radial-gradient(86% 42% at 50% 10%, rgba(255, 255, 255, 0.58) 0%, rgba(255, 255, 255, 0) 70%),
+      radial-gradient(80% 34% at 50% 94%, rgba(56, 189, 248, 0.34) 0%, rgba(232, 121, 249, 0.24) 48%, transparent 78%);
+    box-shadow:
+      inset 2px 0 3px rgba(56, 189, 248, 0.42),
+      inset -2px 0 3px rgba(244, 114, 182, 0.38),
+      inset 0 1.5px 2px rgba(255, 255, 255, 0.88),
+      inset 0 -1.5px 2.5px rgba(255, 255, 255, 0.46);
+    opacity: clamp(0, var(--press-p, 0), 1);
+    pointer-events: none;
+    z-index: 1;
+  }
+  /* Apple WWDC25 标志性对角双弧菲涅尔镜面亮边（仅 1.5px 边缘环，随拖拽动量倾角旋转，中心 100% 净空透视） */
   .lg-lens-thumb::after {
     content: "";
     position: absolute;
-    left: 10px;
-    right: 10px;
-    bottom: 2px;
-    height: 4px;
-    border-radius: 999px;
-    background: linear-gradient(90deg, rgba(56, 189, 248, 0.58), rgba(255, 255, 255, 0.88), rgba(232, 121, 249, 0.58));
-    filter: blur(1px);
-    opacity: calc(0.68 + var(--press-p, 0) * 0.28);
-    transform: scaleX(calc(1 + var(--press-p, 0) * 0.12));
+    inset: 0;
+    border-radius: inherit;
+    padding: 1.5px;
+    background: conic-gradient(
+      from calc(132deg + var(--thumb-skew, 0deg) * 1.8),
+      rgba(255, 255, 255, 0.98) 0deg,
+      rgba(125, 211, 252, 0.55) 76deg,
+      rgba(255, 255, 255, 0.20) 118deg,
+      rgba(255, 255, 255, 0.96) 180deg,
+      rgba(244, 114, 182, 0.52) 256deg,
+      rgba(255, 255, 255, 0.18) 300deg,
+      rgba(255, 255, 255, 0.98) 360deg
+    );
+    -webkit-mask: linear-gradient(#000 0 0) content-box, linear-gradient(#000 0 0);
+    -webkit-mask-composite: xor;
+    mask: linear-gradient(#000 0 0) content-box, linear-gradient(#000 0 0);
+    mask-composite: exclude;
+    opacity: calc(0.32 + clamp(0, var(--press-p, 0), 1) * 0.68);
+    pointer-events: none;
+    z-index: 3;
   }
   .lg-lens-slider.is-hovered .lg-lens-thumb {
-    border-color: rgba(255, 255, 255, 0.82);
     box-shadow:
-      inset 0 1.5px 2.5px rgba(255, 255, 255, 0.98),
-      inset 0 -2px 4px rgba(56, 189, 248, 0.42),
-      inset 2px 0 3px rgba(56, 189, 248, 0.45),
-      inset -2px 0 3px rgba(232, 121, 249, 0.42),
-      0 8px 22px -2px rgba(59, 130, 246, 0.45),
-      0 0 0 2px rgba(255, 255, 255, 0.14);
+      0 7px 18px -3px rgba(37, 99, 235, 0.34),
+      0 2px 6px rgba(15, 23, 42, 0.20);
   }
   .lg-lens-slider.is-active .lg-lens-thumb {
-    border-color: rgba(255, 255, 255, 0.95);
     box-shadow:
-      inset 0 2px 3px rgba(255, 255, 255, 1),
-      inset 0 -2.5px 5px rgba(99, 102, 241, 0.55),
-      inset 2.5px 0 4px rgba(56, 189, 248, 0.65),
-      inset -2.5px 0 4px rgba(232, 121, 249, 0.65),
-      0 10px 26px -2px rgba(99, 102, 241, 0.58),
-      0 0 0 3px rgba(129, 140, 248, 0.24);
+      0 14px 30px -4px rgba(15, 23, 42, 0.42),
+      0 5px 14px -2px rgba(59, 130, 246, 0.34);
   }
-  html.light .lg-lens-track {
-    background: rgba(15, 23, 42, 0.10);
-    border-color: rgba(15, 23, 42, 0.10);
-    box-shadow: inset 0 1.5px 3px rgba(15, 23, 42, 0.16);
-  }
-  html.light .lg-lens-thumb {
-    background: radial-gradient(
-      120% 90% at 50% 18%,
-      rgba(255, 255, 255, 0.72) 0%,
-      rgba(255, 255, 255, 0.24) 52%,
-      rgba(224, 231, 255, 0.44) 100%
-    );
-    border-color: rgba(255, 255, 255, 0.92);
+  :root:not([data-theme="dark"]) .lg-lens-slider.is-active .lg-lens-thumb {
     box-shadow:
-      inset 0 1.5px 2px rgba(255, 255, 255, 1),
-      inset 0 -1.5px 3px rgba(59, 130, 246, 0.24),
-      0 6px 16px -2px rgba(37, 99, 235, 0.26),
-      0 2px 5px rgba(15, 23, 42, 0.16);
+      0 12px 28px -4px rgba(15, 23, 42, 0.24),
+      0 4px 12px -2px rgba(37, 99, 235, 0.24);
   }
   html.spring-reduced-motion .lg-lens-slider.is-hovered .lg-lens-thumb {
-    transform: scale(1.08);
+    transform: scale(1.06);
     transition: transform 0.16s ease, box-shadow 0.2s ease;
   }
   .wake-group-tune {
@@ -4011,25 +4044,20 @@
     transform: translate3d(calc(var(--tg-p, 0) * 15px), calc(var(--tg-press, 0) * -0.85px), 0) scale(var(--tg-sx, 1), var(--tg-sy, 1)) skewX(var(--tg-skew, 0deg)) !important;
   }
   .v2-switch.is-toggle-pressing span::after {
-    background: radial-gradient(
-      120% 95% at 50% 18%,
-      rgba(255, 255, 255, 0.64) 0%,
-      rgba(224, 242, 254, 0.24) 52%,
-      rgba(255, 255, 255, 0.46) 100%
-    );
-    backdrop-filter: blur(2.5px) saturate(220%) contrast(1.12) brightness(1.10);
-    -webkit-backdrop-filter: blur(2.5px) saturate(220%) contrast(1.12) brightness(1.10);
-    border-color: rgba(255, 255, 255, 0.92);
+    background: rgba(255, 255, 255, 0.06);
+    backdrop-filter: saturate(220%) contrast(1.14) brightness(1.08);
+    -webkit-backdrop-filter: saturate(220%) contrast(1.14) brightness(1.08);
+    border-color: rgba(255, 255, 255, 0.96);
     box-shadow:
-      inset 0 1.4px 1.2px rgba(255, 255, 255, 0.96),
-      inset 1.2px 0 1.6px rgba(56, 189, 248, 0.44),
-      inset -1.2px 0 1.6px rgba(232, 121, 249, 0.38),
-      0 5px 14px -2px rgba(15, 23, 42, 0.42);
+      inset 0 1.5px 1.2px rgba(255, 255, 255, 0.98),
+      inset 1.5px 0 2px rgba(56, 189, 248, 0.52),
+      inset -1.5px 0 2px rgba(232, 121, 249, 0.46),
+      0 7px 18px -2px rgba(15, 23, 42, 0.44);
   }
-  @supports (backdrop-filter: url(#lg-disp-capsule) blur(2px)) {
+  @supports (backdrop-filter: url(#lg-lens-thumb-filter)) {
     .v2-switch.is-toggle-pressing span::after {
-      backdrop-filter: url(#lg-disp-capsule) blur(2px) saturate(230%) contrast(1.14) brightness(1.12);
-      -webkit-backdrop-filter: url(#lg-disp-capsule) blur(2px) saturate(230%) contrast(1.14) brightness(1.12);
+      backdrop-filter: var(--lg-thumb-filter, url(#lg-lens-thumb-filter) contrast(1.14) brightness(1.06) saturate(2.10));
+      -webkit-backdrop-filter: var(--lg-thumb-filter, url(#lg-lens-thumb-filter) contrast(1.14) brightness(1.06) saturate(2.10));
     }
   }
   .v2-switch input:disabled + span { opacity: 0.55; }

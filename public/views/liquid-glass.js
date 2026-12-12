@@ -53,16 +53,78 @@
     assignNormalizedOptics(window.__hydratedUiOptics);
   }
 
-  // ── 1. 多比例各向同性解析圆角矩形 SDF 位移贴图 + RGB 三通道色散 SVG 滤镜管线（源自 Kyant0 LiquidGlass 光学模型）──
+  // ── 1. 多比例各向同性解析圆角矩形与 Apple iOS 26 凸水滴 SDF 位移贴图 + objectBoundingBox Retina 自适应 RGB 色散管线 ──
   var cachedSdfMaps = null;
   var cachedSdfCurvature = 1.00;
+  function encodeAspectIsotropicRgba(data, rawDx, rawDy, w, h, maxAbs) {
+    var norm = Math.max(0.001, maxAbs);
+    for (var i = 0; i < w * h; i++) {
+      var rCh = Math.round(Math.max(0, Math.min(1, (rawDx[i] / norm) * 0.5 + 0.5)) * 255);
+      var gCh = Math.round(Math.max(0, Math.min(1, (rawDy[i] / norm) * 0.5 + 0.5)) * 255);
+      var p = i * 4;
+      data[p] = rCh;
+      data[p + 1] = gCh;
+      data[p + 2] = 128;
+      data[p + 3] = 255;
+    }
+  }
+  // Apple iOS 26 滑块专属连续 3D 胶囊凸水滴透镜贴图：中心平滑放大底层轨道 (~1.55x) + 边缘球面弯月折射收束
+  function generateSliderDropletMapUrl(w, h, curvScale) {
+    var cvs = document.createElement('canvas');
+    cvs.width = w; cvs.height = h;
+    var ctx = cvs.getContext('2d');
+    if (!ctx) return '';
+    var imgData = ctx.createImageData(w, h);
+    var curv = Math.max(0.4, Math.min(1.8, Number(curvScale) || 1.0));
+    var bx = w * 0.5;
+    var by = h * 0.5;
+    var inset = 1.2;
+    var r = Math.max(2.0, Math.min(bx, by) - inset);
+    var hx = Math.max(0, (bx - inset) - r);
+    var curvExp = 1.0 / curv;
+    var rawDx = new Float32Array(w * h);
+    var rawDy = new Float32Array(w * h);
+    var maxAbs = 0.001;
+    for (var y = 0; y < h; y++) {
+      var py = (y + 0.5) - by;
+      for (var x = 0; x < w; x++) {
+        var px = (x + 0.5) - bx;
+        var cx = Math.max(-hx, Math.min(hx, px));
+        var dx0 = px - cx;
+        var dy0 = py;
+        var dist = Math.hypot(dx0, dy0);
+        var d = dist - r;
+        var nx = dist > 0.0001 ? (dx0 / dist) : 0;
+        var ny = dist > 0.0001 ? (dy0 / dist) : (py >= 0 ? 1 : -1);
+        var u = Math.max(0, Math.min(1, dist / r));
+        var uEdge = Math.pow(u, curvExp);
+        var meniscus = 1 - Math.sqrt(Math.max(0, 1 - uEdge * uEdge));
+        var domeProfile = 0.36 * u + 0.64 * meniscus;
+        var feather = 1;
+        if (d > 0) {
+          var ft = Math.max(0, Math.min(1, 1 - d / 1.5));
+          feather = ft * ft * (3 - 2 * ft);
+        }
+        var mag = domeProfile * feather;
+        var dx = -nx * mag;
+        var dy = -ny * mag;
+        var idx = y * w + x;
+        rawDx[idx] = dx;
+        rawDy[idx] = dy;
+        var m = Math.max(Math.abs(dx), Math.abs(dy));
+        if (m > maxAbs) maxAbs = m;
+      }
+    }
+    encodeAspectIsotropicRgba(imgData.data, rawDx, rawDy, w, h, maxAbs);
+    ctx.putImageData(imgData, 0, 0);
+    return cvs.toDataURL('image/png');
+  }
   function generateAnalyticalSdfMapUrl(w, h, rRatio, depthMix, curvScale) {
     var cvs = document.createElement('canvas');
     cvs.width = w; cvs.height = h;
     var ctx = cvs.getContext('2d');
     if (!ctx) return '';
     var imgData = ctx.createImageData(w, h);
-    var data = imgData.data;
     var curv = Math.max(0.4, Math.min(1.8, Number(curvScale) || 1.0));
     var bx = w * 0.5;
     var by = h * 0.5;
@@ -119,15 +181,7 @@
         if (m > maxAbs) maxAbs = m;
       }
     }
-    for (var i = 0; i < w * h; i++) {
-      var rCh = Math.round(Math.max(0, Math.min(1, (rawDx[i] / maxAbs) * 0.5 + 0.5)) * 255);
-      var gCh = Math.round(Math.max(0, Math.min(1, (rawDy[i] / maxAbs) * 0.5 + 0.5)) * 255);
-      var p = i * 4;
-      data[p] = rCh;
-      data[p + 1] = gCh;
-      data[p + 2] = 128;
-      data[p + 3] = 255;
-    }
+    encodeAspectIsotropicRgba(imgData.data, rawDx, rawDy, w, h, maxAbs);
     ctx.putImageData(imgData, 0, 0);
     return cvs.toDataURL('image/png');
   }
@@ -145,9 +199,9 @@
     var elR = document.getElementById(idR);
     var elG = document.getElementById(idG);
     var elB = document.getElementById(idB);
-    if (elR) elR.setAttribute('scale', rVal.toFixed(2));
-    if (elG) elG.setAttribute('scale', gVal.toFixed(2));
-    if (elB) elB.setAttribute('scale', bVal.toFixed(2));
+    if (elR) elR.setAttribute('scale', rVal.toFixed(3));
+    if (elG) elG.setAttribute('scale', gVal.toFixed(3));
+    if (elB) elB.setAttribute('scale', bVal.toFixed(3));
   }
   function syncRootOpticalCssVars() {
     var rootStyle = document.documentElement && document.documentElement.style;
@@ -164,10 +218,12 @@
       if (!cachedSdfMaps || rebuildMaps) {
         cachedSdfCurvature = opts.curvature;
         cachedSdfMaps = {
+          thumb: generateSliderDropletMapUrl(76, 48, opts.curvature),
           pill: generateAnalyticalSdfMapUrl(192, 96, 0.94, 0.24, opts.curvature),
           bar: generateAnalyticalSdfMapUrl(320, 48, 0.94, 0.16, opts.curvature),
-          card: generateAnalyticalSdfMapUrl(160, 200, 0.24, 0.20, opts.curvature)
+          card: generateAnalyticalSdfMapUrl(240, 160, 0.24, 0.20, opts.curvature)
         };
+        setFeImageHref('lgDispImgThumb', cachedSdfMaps.thumb);
         setFeImageHref('lgDispImg', cachedSdfMaps.pill);
         setFeImageHref('lgDispImgBar', cachedSdfMaps.bar);
         setFeImageHref('lgDispImgCard', cachedSdfMaps.card);
@@ -177,10 +233,13 @@
       var curvBoost = 0.72 + opts.curvature * 0.28;
       var effScale = baseScale * curvBoost;
       var chroma = Math.max(0, Math.min(0.65, opts.disp * 0.68));
-      setChromaticTripletScale('lgDispNodeR', 'lgDispNode', 'lgDispNodeB', effScale * 0.84, chroma);
-      setChromaticTripletScale('lgDispBarR', 'lgDispBarG', 'lgDispBarB', effScale, chroma);
-      setChromaticTripletScale('lgDispCardR', 'lgDispCardG', 'lgDispCardB', effScale * 0.82, chroma);
+      // Skia SkDisplacementMapEffect 使用单一对角线归一化标量 scale，按各控件参考对角线长度归一化确保等比例像素折射
+      setChromaticTripletScale('lgDispThumbR', 'lgDispThumbG', 'lgDispThumbB', (effScale * 0.72) / 32, Math.min(0.72, chroma * 1.15));
+      setChromaticTripletScale('lgDispNodeR', 'lgDispNode', 'lgDispNodeB', (effScale * 0.84) / 120, chroma);
+      setChromaticTripletScale('lgDispBarR', 'lgDispBarG', 'lgDispBarB', effScale / 640, chroma);
+      setChromaticTripletScale('lgDispCardR', 'lgDispCardG', 'lgDispCardB', (effScale * 0.82) / 480, chroma);
       var vibRatio = Math.max(0.55, Math.min(1.75, opts.vibrancy / 1.35));
+      var satThumb = (2.05 * vibRatio).toFixed(2);
       var satCap = (1.55 * vibRatio).toFixed(2);
       var satPill = (1.65 * vibRatio).toFixed(2);
       var satBar = (1.55 * vibRatio).toFixed(2);
@@ -189,6 +248,12 @@
       if (window.CSS && CSS.supports && CSS.supports('backdrop-filter', 'url(#lg-disp-capsule) blur(4px)')) {
         var rootStyle = document.documentElement.style;
         var active = baseScale > 0;
+        rootStyle.setProperty(
+          '--lg-thumb-filter',
+          active
+            ? 'url(#lg-lens-thumb-filter) contrast(1.14) brightness(1.05) saturate(' + satThumb + ')'
+            : 'contrast(1.08) brightness(1.04) saturate(' + satFallback + ')'
+        );
         rootStyle.setProperty(
           '--lg-capsule-filter',
           active
@@ -763,8 +828,8 @@
           var absVp = Math.abs(st.vp);
           var absOver = Math.min(1, Math.abs(st.overRatio));
           var pr = Math.max(0, Math.min(1.12, st.pressP));
-          var tsx = 1 + 0.22 * pr + (noMag ? 0 : Math.min(0.20, absVp * 0.022)) + absOver * 0.12;
-          var tsy = 1 + 0.16 * pr - (noMag ? 0 : Math.min(0.14, absVp * 0.015)) - absOver * 0.10;
+          var tsx = 1 + 0.36 * pr + (noMag ? 0 : Math.min(0.22, absVp * 0.024)) + absOver * 0.14;
+          var tsy = 1 + 0.28 * pr - (noMag ? 0 : Math.min(0.15, absVp * 0.016)) - absOver * 0.11;
           st.vsx += ((tsx - st.sx) * K_SCALE - st.vsx * D_SCALE) * sub;
           st.sx += st.vsx * sub;
           st.vsy += ((tsy - st.sy) * K_SCALE - st.vsy * D_SCALE) * sub;
@@ -776,8 +841,8 @@
         }
         writeToggleVars(st);
 
-        var targetSx = 1 + 0.22 * st.tPress + Math.min(1, Math.abs(st.overRatio)) * 0.12;
-        var targetSy = 1 + 0.16 * st.tPress - Math.min(1, Math.abs(st.overRatio)) * 0.10;
+        var targetSx = 1 + 0.36 * st.tPress + Math.min(1, Math.abs(st.overRatio)) * 0.14;
+        var targetSy = 1 + 0.28 * st.tPress - Math.min(1, Math.abs(st.overRatio)) * 0.11;
         var targetSkew = noMag ? 0 : Math.max(-10, Math.min(10, -st.overRatio * 4.5));
         var settled = Math.abs(st.tp - st.p) < 0.003 && Math.abs(st.vp) < 0.02
           && Math.abs(st.tPress - st.pressP) < 0.003 && Math.abs(st.vPress) < 0.02

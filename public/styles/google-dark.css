@@ -641,6 +641,11 @@
     box-shadow: none !important;
   }
   html[data-theme][data-theme-variant^="google-"] .lg-lens-thumb {
+    width: 18px !important;
+    height: 18px !important;
+    margin-left: 0 !important;
+    margin-top: -9px !important;
+    left: calc(var(--pct-ratio, 0) * (100% - 18px)) !important;
     background: var(--surface) !important;
     border: 1.5px solid var(--accent) !important;
     box-shadow: 0 1px 3px rgba(0, 0, 0, 0.24) !important;
@@ -650,7 +655,8 @@
     transform: none !important;
   }
   html[data-theme][data-theme-variant^="google-"] .lg-lens-thumb::before,
-  html[data-theme][data-theme-variant^="google-"] .lg-lens-thumb::after {
+  html[data-theme][data-theme-variant^="google-"] .lg-lens-thumb::after,
+  html[data-theme][data-theme-variant^="google-"] .lg-lens-refract {
     display: none !important;
   }
   /* 分段标签统一同心圆角（20px 轨道 - 6px 内边距 = 14px），消除激活按钮与滑块边框重叠 */
