@@ -14,9 +14,12 @@ import {
   buildOwnerAlarmPrompt,
   buildOwnerProactivePrompt,
   buildOwnerProactiveToolGuide,
+  classifyOwnerProactiveEvent,
+  deriveOwnerSleepWindow,
   normalizeOwnerEventAlarm,
   resolveOwnerProactiveSlot,
 } from '../owner-proactive.js';
+import { resolveCircadianPhase } from '../companion-state.js';
 import {
   parsePlatformKey,
   isGroupSessionKey,
@@ -91,10 +94,13 @@ export function createWakePromptAndScheduler(deps) {
     canonicalV2Key,
     allowed,
     isOwnerQqSessionKey,
+    isOwnerPrivateSessionKey = null,
+    getOwnerInteropContext = null,
     getSocialV2State,
     saveSocialV2State,
     rememberSeenForwardIds,
     onOwnerPrivateIncomingV2,
+    onOwnerCrossChannelBubble = null,
     appendSocialV2PokeImpl,
     isGroupMutedNow,
     hasAtAllWithoutExplicitSelf,
@@ -191,6 +197,9 @@ export function createWakePromptAndScheduler(deps) {
     st.lastIncomingAt = Date.now();
     if (isOwnerQqSessionKey(key)) {
       onOwnerPrivateIncomingV2(key, st, plainContent || textContent);
+    }
+    if (typeof onOwnerCrossChannelBubble === 'function') {
+      try { onOwnerCrossChannelBubble(key, 'in', plainContent || textContent); } catch {}
     }
     const curMode = typeof getCurrentMode === 'function' ? getCurrentMode() : (typeof currentMode !== 'undefined' ? currentMode : 'chat');
     if (st.notInGroup) {
@@ -453,20 +462,40 @@ export function createWakePromptAndScheduler(deps) {
     const memoryText = formatMemoryV2(st, contextQuery);
     const memoryLine = memoryText ? `${memoryText}\n\n` : '';
     const ctxCfg = cfg.socialV2?.context ?? {};
+    const isOwnerMemorySession = typeof isOwnerPrivateSessionKey === 'function'
+      ? Boolean(isOwnerPrivateSessionKey(key))
+      : Boolean(isOwnerQqSessionKey(key));
+    const rawOwnerInterop = (isOwnerMemorySession && typeof getOwnerInteropContext === 'function')
+      ? getOwnerInteropContext()
+      : null;
+    const activeOwnerInterop = (rawOwnerInterop && rawOwnerInterop.syncEnabled !== false) ? rawOwnerInterop : null;
     let crossGroupLine = '';
-    if (isPrivateSessionKey(key) && ctxCfg.privateReadGroupMemory !== false) {
+    if ((isPrivateSessionKey(key) || key === 'desktop:pet') && ctxCfg.privateReadGroupMemory !== false) {
       const groupEntries = [];
+      const privateEntries = [];
       for (const [gKey, gState] of socialV2.conversations.entries()) {
-        if (!isGroupSessionKey(gKey) || !gState) continue;
-        const gParsed = parsePlatformKey(gKey);
-        if (!gParsed || !allowed('group', gParsed.id, cfg, gParsed.platform)) continue;
-        groupEntries.push({ key: gKey, state: gState });
+        if (!gState) continue;
+        if (isGroupSessionKey(gKey)) {
+          const gParsed = parsePlatformKey(gKey);
+          if (!gParsed || !allowed('group', gParsed.id, cfg, gParsed.platform)) continue;
+          groupEntries.push({ key: gKey, state: gState });
+        } else if (activeOwnerInterop && gKey !== key) {
+          const isOtherOwnerPriv = typeof isOwnerPrivateSessionKey === 'function'
+            ? Boolean(isOwnerPrivateSessionKey(gKey))
+            : Boolean(isOwnerQqSessionKey(gKey));
+          if (isOtherOwnerPriv) {
+            privateEntries.push({ key: gKey, state: gState, isOwner: true });
+          }
+        }
       }
       const crossText = buildPrivateCrossGroupMemory({
         privateKey: key,
-        isOwner: isOwnerQqSessionKey(key),
-        ownerQQ: cfg.ownerQQ,
+        isOwner: isOwnerMemorySession,
+        ownerQQ: activeOwnerInterop?.ownerQq || cfg.ownerQQ,
+        ownerWechatId: activeOwnerInterop?.ownerWechatId || '',
         groupEntries,
+        privateEntries,
+        allowCrossPlatformForOwner: Boolean(activeOwnerInterop),
         contextQuery,
         sanitize: sanitizeUntrustedText,
         maxGroups: Number(ctxCfg.privateReadGroupMaxGroups) || 3,
@@ -476,7 +505,7 @@ export function createWakePromptAndScheduler(deps) {
       if (crossText) crossGroupLine = `${crossText}\n\n`;
     }
     const sharedMemLine = sharedMemory.buildPromptInjection({
-      isOwnerSession: isOwnerQqSessionKey(key),
+      isOwnerSession: isOwnerMemorySession,
       isGroupSession: isGroupSessionKey(key),
       contextQuery,
     });
@@ -486,6 +515,7 @@ export function createWakePromptAndScheduler(deps) {
         scope: key,
         query: contextQuery,
         speakerId: lastIncomingMsg ? String(lastIncomingMsg.userId ?? lastIncomingMsg.senderId ?? '') : '',
+        ownerInterop: activeOwnerInterop,
         maxChars: Number(cfg.socialV2?.memoryV2?.injectMaxChars) || 420,
         recordTrace: true,
         precomputedFacts,
@@ -721,7 +751,21 @@ export function createWakePromptAndScheduler(deps) {
       || Boolean(intentSniff?.needsImageGen)
       || /(?:在干嘛|干啥|忙啥|做什么|在哪|去哪|穿什么|穿搭|衣服|日程|安排|计划|几点|睡了|醒了|心情|状态|累不累|困不困|自拍|照片|昨天|明天|周末)/i.test(contextQuery);
     const useCompactLife = cfg.socialV2?.fastPath?.compactGroupLifePrompt !== false && !isLifeDetailQuery;
-    const companionText = companionState.buildPromptLine(undefined, { compact: useCompactLife });
+    const isOwnerPrivTurn = isOwnerQqSessionKey(key);
+    const ownerOpForCirc = isOwnerPrivTurn ? ensureOwnerProactiveState(st) : null;
+    const ownerCircContext = isOwnerPrivTurn
+      ? {
+          sleepWindow: deriveOwnerSleepWindow(getOwnerProactiveSchedule()),
+          isSleeping: Boolean(ownerOpForCirc?.isSleeping && reason !== 'ownerMorningAlarm'),
+          lastWokeUpAt: reason === 'ownerMorningAlarm'
+            ? Date.now()
+            : (Number(ownerOpForCirc?.lastWokeUpAt) || 0),
+        }
+      : null;
+    const companionText = companionState.buildPromptLine(
+      undefined,
+      ownerCircContext ? { compact: useCompactLife, circadianContext: ownerCircContext } : { compact: useCompactLife },
+    );
     const companionLine = companionText ? `${companionText}\n\n` : '';
     const scheduleText = agyDailySchedule.buildPromptInjection(key, undefined, { compact: useCompactLife });
     const scheduleLine = scheduleText ? `${scheduleText}\n\n` : '';
@@ -807,6 +851,39 @@ export function createWakePromptAndScheduler(deps) {
         const effTierKey = isTempActive ? sched.daytimeUnlockTier : resolved.tierKey;
         const effTierCfg = sched.tiers[effTierKey] || sched.tiers.mid;
         const lastChatTime = Math.max(Number(op.lastChatTime) || 0, Number(st.lastIncomingAt) || 0, Number(st.lastAiReplyAt) || 0);
+        const companionSnap = typeof companionState?.getSnapshot === 'function'
+          ? companionState.getSnapshot(nowTs, ownerCircContext)
+          : null;
+        const dailySlot = typeof agyDailySchedule?.getCurrentSlot === 'function'
+          ? agyDailySchedule.getCurrentSlot(nowTs)?.current
+          : null;
+        const rawMemBullet = `${sqliteMemText || ''}\n${sharedMemLine || ''}`
+          .split('\n')
+          .map((s) => s.trim())
+          .find((s) => (
+            s.startsWith('- ')
+            && !s.includes('[私聊画像]')
+            && !s.includes('[画像]')
+            && !s.includes('[记忆残影·')
+            && !s.includes('[模糊印象·')
+          )) || '';
+        const memoryHint = rawMemBullet
+          .replace(/^-\s*(?:\[私聊\]\s*)?(?:\[[^\]]+\]\s*)?/, '')
+          .replace(/<lookup\b[^>]*\/?>/gi, '')
+          .trim();
+        const proactiveEvent = classifyOwnerProactiveEvent({
+          nowTs,
+          schedule: sched,
+          op,
+          lastChatTime,
+          lastOwnerAt: Number(st.lastIncomingAt) || 0,
+          recentMessages: st.recentMessages,
+          companionSnapshot: companionSnap,
+          dailyScheduleSlot: dailySlot,
+          memoryHint,
+        });
+        op.pendingProactiveCategory = proactiveEvent.category;
+        op.pendingProactiveEventLabel = proactiveEvent.label;
         const ownerDirective = buildOwnerProactivePrompt({
           sessionKey: key,
           nowTs,
@@ -817,6 +894,9 @@ export function createWakePromptAndScheduler(deps) {
           lastOwnerAt: Number(st.lastIncomingAt) || 0,
           lastAiAt: Number(st.lastAiReplyAt) || 0,
           recentMessages: st.recentMessages,
+          proactiveEvent,
+          schedule: sched,
+          op,
         });
         resultPrompt = `${effBase}${ownerDirective}`;
       } else if (isPrivateSessionKey(key)) {
@@ -825,12 +905,18 @@ export function createWakePromptAndScheduler(deps) {
         resultPrompt = `${effBase}【主动机会】${key}\n原因：群里已经安静了一段时间，这是一次你可以主动冒泡的机会。\n优先主动开个话题、追问上次没聊完的事、分享一个刚想到的想法；如果一时想不到，可以用 mcp__web-search-safe__web_search 搜一下当前热点/时事/网络热梗，再结合记忆里的群友兴趣挑一个自然角度。只要内容自然，就大胆开口；如果实在没话想说，再安静收尾（qq_mark_read 或 qq_set_wake_config）。`;
       }
     } else if (reason === 'ownerEventAlarm' || reason === 'ownerMorningAlarm') {
+      const sched = getOwnerProactiveSchedule();
       const op = ensureOwnerProactiveState(st);
       const nowTs = Date.now();
       const targetAlarm = (op.eventAlarms || []).find((a) => a.id === op.pendingAlarmId)
         || (op.eventAlarms || []).find((a) => a.status === 'active')
-        || normalizeOwnerEventAlarm({ kind: 'morning', tier: 'low', title: '早安催醒', nagCount: 1 }, getOwnerProactiveSchedule());
+        || normalizeOwnerEventAlarm({ kind: 'morning', tier: 'low', title: '早安催醒', nagCount: 1 }, sched);
       const lastChatTime = Math.max(Number(op.lastChatTime) || 0, Number(st.lastIncomingAt) || 0, Number(st.lastAiReplyAt) || 0);
+      const alarmCirc = resolveCircadianPhase(nowTs, {
+        sleepWindow: deriveOwnerSleepWindow(sched),
+        isSleeping: Boolean(op?.isSleeping && targetAlarm.kind !== 'morning'),
+        lastWokeUpAt: targetAlarm.kind === 'morning' ? nowTs : (Number(op?.lastWokeUpAt) || 0),
+      });
       const alarmDirective = buildOwnerAlarmPrompt({
         sessionKey: key,
         alarm: targetAlarm,
@@ -839,6 +925,7 @@ export function createWakePromptAndScheduler(deps) {
         lastOwnerAt: Number(st.lastIncomingAt) || 0,
         lastAiAt: Number(st.lastAiReplyAt) || 0,
         recentMessages: st.recentMessages,
+        circadian: alarmCirc,
       });
       resultPrompt = `${effBase}${alarmDirective}`;
     } else if (reason === 'poke') {

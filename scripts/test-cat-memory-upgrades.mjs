@@ -19,6 +19,9 @@ import vm from 'node:vm';
 import { performance } from 'node:perf_hooks';
 
 import {
+  computeFirstEraProtectionRate,
+  computeMemoryClarity,
+  evaluateFirstEraProtection,
   passesMemoryQueryGate,
   rankByBm25,
   tokenizeDetailed,
@@ -28,6 +31,7 @@ import { createSqliteMemoryEngine, MEMORY_SCHEMA_VERSION } from '../src/memory-s
 import { parseV2FastEnvelope, executeHostLookup } from '../src/v2-hybrid-speedup.js';
 import { createSemanticAuxClient, normalizeSemanticAuxConfig, maskSemanticAuxConfig, sanitizeCanonicalFactKey } from '../src/semantic-backend.js';
 import { createMemoryV2Routes } from '../src/routes/memory-v2.js';
+import { buildMcpConsoleHtml } from '../src/mcp-console-app.js';
 
 function makeTempDir(prefix = 'hakimi-cat-memory-') {
   return fs.mkdtempSync(path.join(os.tmpdir(), prefix));
@@ -1126,6 +1130,493 @@ test('9. 喵星图谱高密度羁绊合并、跨群同好隔离与防塌缩物�
       assert.ok(sx >= 8 && sx <= simB.width - 8 && sy >= 8 && sy <= simB.height - 8,
         `多群节点 ${nd.id} 适配视口后不应被画布边缘裁切 (${sx.toFixed(1)}, ${sy.toFixed(1)})`);
     }
+  } finally {
+    mem.close();
+    fs.rmSync(tmpDir, { recursive: true, force: true });
+  }
+});
+
+test('10. 猫的记忆四档清晰度降级注入 (vivid/clear/fuzzy/trace) + 主动 <lookup/> 回想命中升温闭环 + 只读诊断零污染', () => {
+  const tmpDir = makeTempDir('hakimi-clarity-rewarm-');
+  const mem = createSqliteMemoryEngine({ stateDir: tmpDir });
+  const DAY = 24 * 60 * 60 * 1000;
+  const now = Date.now();
+  try {
+    // 1) 四档清晰度样本构建
+    const pinnedOld = mem.addFact({
+      scope: 'group:96001',
+      category: '群规',
+      content: '每周六晚八点准时开启群内独立游戏联机之夜（置顶核心永不退化）',
+      importance: 5,
+      nowMs: now - 120 * DAY,
+    });
+    const freshVivid = mem.addFact({
+      scope: 'group:96001',
+      category: '外设',
+      factKey: '外设.鼠标',
+      ownerUid: '8101',
+      content: '阿杰上周刚换了轻量化双模无线电竞鼠标打瓦罗兰特',
+      importance: 3,
+      nowMs: now - 3 * DAY,
+    });
+    const midClear = mem.addFact({
+      scope: 'group:96001',
+      category: '饮品',
+      factKey: '饮品.手冲豆',
+      ownerUid: '8101',
+      content: '阿杰平时办公室常备巴拿马瑰夏浅烘手冲挂耳包',
+      importance: 3,
+      nowMs: now - 24 * DAY,
+    });
+    const agedFuzzy = mem.addFact({
+      scope: 'group:96001',
+      category: '旅行',
+      factKey: '毕业旅行',
+      ownerUid: '8101',
+      content: '阿杰大学毕业旅行去过冰岛瓦特纳蓝冰洞看极光',
+      importance: 3,
+      nowMs: now - 45 * DAY,
+    });
+    const deepTrace = mem.addFact({
+      scope: 'group:96001',
+      category: '旧约',
+      factKey: '复古掌机暗号',
+      ownerUid: '8101',
+      content: '阿杰把复古掌机联机房间备用暗号设成了星海漫游9527',
+      importance: 2,
+      nowMs: now - 70 * DAY,
+    });
+
+    // 2) 白盒诊断与星图清晰度档位元数据校验
+    const expBefore = mem.explainRecall({
+      scope: 'group:96001',
+      speakerId: '8101',
+      query: '阿杰毕业旅行去过哪里玩',
+      nowMs: now,
+    });
+    const allDiag = new Map([...expBefore.selected, ...expBefore.rejected].map((r) => [r.id, r]));
+    assert.equal(allDiag.get(pinnedOld.id)?.clarityTier, 'vivid', '★5 核心置顶跨越 120 天仍必须保持 vivid');
+    assert.equal(allDiag.get(freshVivid.id)?.clarityTier, 'vivid');
+    assert.equal(allDiag.get(midClear.id)?.clarityTier, 'clear');
+    assert.equal(allDiag.get(agedFuzzy.id)?.clarityTier, 'fuzzy');
+    assert.equal(allDiag.get(deepTrace.id)?.clarityTier, 'trace');
+
+    const starBefore = mem.getStarMapGraph({ groupId: '96001', nowMs: now });
+    const starFuzzyNode = starBefore.nodes.find((n) => n.type === 'fact' && n.factId === agedFuzzy.id);
+    const starTraceNode = starBefore.nodes.find((n) => n.type === 'fact' && n.factId === deepTrace.id);
+    assert.equal(starFuzzyNode?.clarityTier, 'fuzzy');
+    assert.equal(starTraceNode?.clarityTier, 'trace');
+    assert.ok(starTraceNode.brightness < starBefore.nodes.find((n) => n.factId === freshVivid.id).brightness);
+
+    // 3) 提示词注入降级形态校验：vivid & clear 原文呈现；fuzzy 保留前半主干隐藏尾部细节；trace 仅给残影主题线索
+    const clearInj = mem.buildPromptInjection({
+      scope: 'group:96001',
+      speakerId: '8101',
+      query: '办公室平时喝什么手冲挂耳',
+      nowMs: now,
+    });
+    assert.match(clearInj, /巴拿马瑰夏浅烘手冲挂耳包/, 'clear 档应保持完整原文无损注入');
+    assert.doesNotMatch(clearInj, /模糊印象|记忆残影/, '仅命中 vivid/clear 档时提示词不应出现模糊或残影标记');
+
+    const fuzzyInj = mem.buildPromptInjection({
+      scope: 'group:96001',
+      speakerId: '8101',
+      query: '阿杰大学毕业旅行去过哪里',
+      nowMs: now,
+    });
+    assert.match(fuzzyInj, /\[模糊印象·细节记不太清.*<lookup type="memory" query="[^"]+"\/> 回想\]/);
+    assert.match(fuzzyInj, /阿杰大学毕业旅行/);
+    assert.doesNotMatch(fuzzyInj, /瓦特纳蓝冰洞看极光/, 'fuzzy 档在未主动回想前应折叠末尾精确细节');
+
+    const traceInj = mem.buildPromptInjection({
+      scope: 'group:96001',
+      speakerId: '8101',
+      query: '复古掌机联机房间暗号是什么',
+      nowMs: now,
+    });
+    assert.match(traceInj, /\[记忆残影·好像有过「复古掌机暗号」这回事.*<lookup type="memory" query="复古掌机暗号"\/> 回想\]/);
+    assert.doesNotMatch(traceInj, /星海漫游9527/, 'trace 档在未主动回想前绝不直接暴露深层细节');
+
+    // 4) 确认只读诊断/星图/被动注入均未污染 hits (仍为 1)
+    const expStillReadOnly = mem.explainRecall({
+      scope: 'group:96001',
+      speakerId: '8101',
+      query: '复古掌机暗号',
+      nowMs: now,
+    });
+    const traceDiagBefore = expStillReadOnly.selected.find((r) => r.id === deepTrace.id);
+    assert.equal(traceDiagBefore?.hits, 1, '只读预览、星图与被动注入严禁自增 hits');
+    assert.equal(traceDiagBefore?.clarityTier, 'trace');
+
+    // 5) 端到端主动回想升温闭环：直接提取提示词引导的 <lookup .../> 标签交给 executeHostLookup 执行
+    const lookupTagMatch = /<lookup type="memory" query="[^"]+"\/>/.exec(traceInj);
+    assert.ok(lookupTagMatch, '残影提示词应内嵌合法的 <lookup/> 标签供模型选用');
+    const parsedLookup = parseV2FastEnvelope(lookupTagMatch[0]);
+    assert.equal(parsedLookup?.kind, 'lookup');
+
+    const lookupRes = executeHostLookup({
+      lookupEnv: parsedLookup,
+      key: 'qq:group:96001',
+      readThroughSeq: 205,
+      sqliteMemory: mem,
+      nowMs: now,
+    });
+    assert.ok(lookupRes.hitCount >= 1);
+    assert.match(lookupRes.bodyText, /星海漫游9527/, '主动 <lookup/> 回想必须返回完整未截断的记忆细节');
+
+    // 回想命中后记忆立即升温：hits 变为 2，clarityTier 从 trace 跃迁回 vivid，后续注入恢复完整清晰正文！
+    const expAfterWarm = mem.explainRecall({
+      scope: 'group:96001',
+      speakerId: '8101',
+      query: '复古掌机暗号',
+      nowMs: now,
+    });
+    const traceDiagAfter = expAfterWarm.selected.find((r) => r.id === deepTrace.id);
+    assert.equal(traceDiagAfter?.hits, 2, '主动 <lookup/> 命中后 hits 应精准 +1');
+    assert.equal(traceDiagAfter?.clarityTier, 'vivid', '回想命中刷新后残影记忆应立即升温回 vivid');
+
+    const rewarmedInj = mem.buildPromptInjection({
+      scope: 'group:96001',
+      speakerId: '8101',
+      query: '复古掌机联机房间暗号是什么',
+      nowMs: now,
+    });
+    assert.match(rewarmedInj, /星海漫游9527/, '升温后的记忆再次注入时应呈现完整清晰细节');
+    assert.doesNotMatch(rewarmedInj, /记忆残影/);
+  } finally {
+    mem.close();
+    fs.rmSync(tmpDir, { recursive: true, force: true });
+  }
+});
+
+test('11. 初遇 30 天主人记忆保护 (first_era 90%/55%/30% 确定性哈希曲线 + 跨越 90 天 Sleep 免淘汰与残影回想)', () => {
+  const DAY = 24 * 60 * 60 * 1000;
+  const ownerQq = '10001';
+  const t0 = 1_750_000_000_000;
+
+  // 1) 分段概率与 SHA-1 确定性重放校验
+  assert.equal(computeFirstEraProtectionRate(0), 0.9);
+  assert.equal(computeFirstEraProtectionRate(9.9), 0.9);
+  assert.equal(computeFirstEraProtectionRate(10), 0.55);
+  assert.equal(computeFirstEraProtectionRate(19.9), 0.55);
+  assert.equal(computeFirstEraProtectionRate(20), 0.3);
+  assert.equal(computeFirstEraProtectionRate(29.9), 0.3);
+  assert.equal(computeFirstEraProtectionRate(30), 0);
+
+  const countProtectedInBucket = (offsetDays, total = 200) => {
+    let hits = 0;
+    for (let i = 0; i < total; i += 1) {
+      const r1 = evaluateFirstEraProtection({
+        ownerQq,
+        firstMeetAt: t0,
+        createdAt: t0 + offsetDays * DAY,
+        seed: `初遇样本种子_${offsetDays}_${i}`,
+      });
+      const r2 = evaluateFirstEraProtection({
+        ownerQq,
+        firstMeetAt: t0,
+        createdAt: t0 + offsetDays * DAY,
+        seed: `初遇样本种子_${offsetDays}_${i}`,
+      });
+      assert.equal(r1.protected, r2.protected, '同一输入种子必须 100% 确定性一致');
+      if (r1.protected) hits += 1;
+    }
+    return hits / total;
+  };
+
+  const ratioEarly = countProtectedInBucket(3);
+  const ratioMid = countProtectedInBucket(14);
+  const ratioLate = countProtectedInBucket(25);
+  const ratioAfter = countProtectedInBucket(35);
+  assert.ok(ratioEarly >= 0.8 && ratioEarly <= 0.98, `[0,10)d 保护率应贴近 90%，实测 ${(ratioEarly * 100).toFixed(1)}%`);
+  assert.ok(ratioMid >= 0.43 && ratioMid <= 0.67, `[10,20)d 保护率应贴近 55%，实测 ${(ratioMid * 100).toFixed(1)}%`);
+  assert.ok(ratioLate >= 0.18 && ratioLate <= 0.42, `[20,30)d 保护率应贴近 30%，实测 ${(ratioLate * 100).toFixed(1)}%`);
+  assert.equal(ratioAfter, 0, '>=30d 不应享有初遇豁免');
+
+  // 2) 跨越 90 天 Sleep 整理与 L0 裁剪的生命周期实测
+  const tmpDir = makeTempDir('hakimi-first-era-');
+  const mem = createSqliteMemoryEngine({
+    stateDir: tmpDir,
+    getOwnerQq: () => ownerQq,
+  });
+  try {
+    // 第 0 天主人与猫猫的第一次对话锚定初遇基准 t0
+    mem.recordEvent({
+      scope: `qq:private:${ownerQq}`,
+      userId: ownerQq,
+      nickname: '主人',
+      text: '你好呀小猫，今天是我们认识的第一天！',
+      isSelf: false,
+      ts: t0,
+    });
+    assert.equal(mem.getFirstOwnerAt(), t0);
+
+    // 寻找一条确定命中初遇保护 (protected=true) 的第 2 天低重要度 (★2) 主人私聊记忆，以及一条第 6 天群内主人记忆 (★3)
+    let protectedSeedPriv = '';
+    for (let i = 0; i < 50; i += 1) {
+      const cand = `初遇第二天主人第一次请猫猫吃三文鱼冻干纪念_${i}`;
+      if (evaluateFirstEraProtection({ ownerQq, firstMeetAt: t0, createdAt: t0 + 2 * DAY, seed: `初遇零食|${cand}` }).protected) {
+        protectedSeedPriv = cand;
+        break;
+      }
+    }
+    assert.ok(protectedSeedPriv);
+
+    let protectedSeedGroup = '';
+    for (let i = 0; i < 50; i += 1) {
+      const cand = `初遇第六天主人在群里带猫猫第一次看流星雨直播_${i}`;
+      if (evaluateFirstEraProtection({ ownerQq, firstMeetAt: t0, createdAt: t0 + 6 * DAY, seed: `初遇群聊|${cand}` }).protected) {
+        protectedSeedGroup = cand;
+        break;
+      }
+    }
+    assert.ok(protectedSeedGroup);
+
+    const ownerEarlyPriv = mem.addFact({
+      scope: `qq:private:${ownerQq}`,
+      category: '纪念',
+      factKey: '初遇零食',
+      content: protectedSeedPriv,
+      importance: 2,
+      nowMs: t0 + 2 * DAY,
+    });
+    assert.equal(ownerEarlyPriv.firstEraProtected, true);
+
+    const ownerEarlyGroup = mem.addFact({
+      scope: 'group:97001',
+      category: '纪念',
+      factKey: '初遇群聊',
+      ownerUid: ownerQq,
+      content: protectedSeedGroup,
+      importance: 3,
+      nowMs: t0 + 6 * DAY,
+    });
+    assert.equal(ownerEarlyGroup.firstEraProtected, true);
+
+    // 对照组 A：非主人在同一天（第 2 天）的低重要度 (★2) 噪音记忆 -> 超过 30 天必须被正常清理
+    const passerbyEarly = mem.addFact({
+      scope: 'group:97001',
+      category: '闲聊',
+      ownerUid: '20002',
+      content: '路人群友阿强中午随口提了一句外卖晚到了十分钟',
+      importance: 2,
+      nowMs: t0 + 2 * DAY,
+    });
+    assert.equal(passerbyEarly.firstEraProtected, false);
+
+    // 对照组 B：主人在初遇 30 天之后（第 36 天）产生的普通低重要度 (★2) 琐事 -> 再过 40 天后也应正常清理防膨胀
+    const ownerPostEra = mem.addFact({
+      scope: `qq:private:${ownerQq}`,
+      category: '琐事',
+      content: '主人第三十六天随口说今天快递驿站排队人有点多',
+      importance: 2,
+      nowMs: t0 + 36 * DAY,
+    });
+    assert.equal(ownerPostEra.firstEraProtected, false);
+
+    // 塞入 220 条后期 L0 事件并在 maxRawEvents=200 下跑第 85 天 Sleep，验证 L0 早期事件被裁剪后初遇锚点依然死锁在 t0！
+    for (let i = 0; i < 220; i += 1) {
+      mem.recordEvent({
+        scope: 'group:97001',
+        groupId: '97001',
+        userId: '20002',
+        nickname: '阿强',
+        text: `后期日常水群背景消息记录第 ${i + 1} 条`,
+        isSelf: false,
+        ts: t0 + 50 * DAY + i * 1000,
+      });
+    }
+
+    const tDay85 = t0 + 85 * DAY;
+    const sleepOut = mem.runSleepConsolidation({ nowMs: tDay85, maxRawEvents: 200 });
+    assert.ok(sleepOut.trimmedEvents >= 1, 'L0 最早事件已被裁剪');
+    assert.equal(mem.getFirstOwnerAt(), t0, 'L0 裁剪后初遇时间戳必须由持久化锚点单调锁定在 t0 不漂移');
+    assert.ok(sleepOut.prunedFacts >= 2, '路人陈旧低权记忆与主人 30 天后的低权琐事应被正常清理');
+
+    // 验证对照组已被淘汰
+    const checkPasserby = mem.recall({ scope: 'group:97001', query: '外卖晚到了十分钟', includeNoInject: true, nowMs: tDay85 });
+    assert.equal(checkPasserby.some((f) => f.id === passerbyEarly.id), false, '非主人 83 天未触达 ★2 记忆应被清理');
+    const checkPostEra = mem.recall({ scope: `qq:private:${ownerQq}`, query: '快递驿站排队', includeDm: true, includeNoInject: true, nowMs: tDay85 });
+    assert.equal(checkPostEra.some((f) => f.id === ownerPostEra.id), false, '初遇 30 天后的 ★2 未触达琐事应被正常清理');
+
+    // 验证初遇保护的两条主人记忆跨越 85 天完好无损（★3 甚至未在 21d 衰减中掉级），并以残影态等待回想升温！
+    const expGroup85 = mem.explainRecall({
+      scope: 'group:97001',
+      speakerId: ownerQq,
+      query: '流星雨直播',
+      nowMs: tDay85,
+    });
+    const grpSurvived = expGroup85.selected.find((r) => r.id === ownerEarlyGroup.id);
+    assert.ok(grpSurvived, '初遇第 6 天的主人群聊记忆跨越 85 天 Sleep 后必须存活');
+    assert.equal(grpSurvived.firstEraProtected, true);
+    assert.equal(grpSurvived.importance, 3, '初遇保护记忆在 21 天衰减阶段不应被降级');
+    assert.equal(grpSurvived.clarityTier, 'trace', '85 天未回想的初遇记忆在注入时自然退化为残影');
+
+    const privPrompt85 = mem.buildPromptInjection({
+      scope: `qq:private:${ownerQq}`,
+      speakerId: ownerQq,
+      query: '三文鱼冻干',
+      nowMs: tDay85,
+    });
+    assert.match(privPrompt85, /记忆残影·好像有过「初遇零食」这回事/);
+
+    // 主人问起初遇往事 -> 猫猫通过 <lookup/> 瞬间回想起全部细节并重新升温为鲜明 (vivid)！
+    const warmBack = executeHostLookup({
+      lookupEnv: parseV2FastEnvelope('<lookup type="memory" query="初遇零食"/>'),
+      key: `qq:private:${ownerQq}`,
+      readThroughSeq: 88,
+      sqliteMemory: mem,
+      nowMs: tDay85,
+    });
+    assert.match(warmBack.bodyText, /三文鱼冻干纪念/);
+    const afterWarmClarity = computeMemoryClarity(
+      mem.recall({ scope: `qq:private:${ownerQq}`, query: '三文鱼冻干', includeDm: true, nowMs: tDay85 })[0],
+      tDay85,
+    );
+    assert.equal(afterWarmClarity.tier, 'vivid');
+  } finally {
+    mem.close();
+    fs.rmSync(tmpDir, { recursive: true, force: true });
+  }
+});
+
+test('12. Batch C 前端可视化校验：猫的记忆白盒诊断清晰度/初遇徽章、喵星图谱侧栏保留度进度条与 MCP 单文件打包完整性', () => {
+  const tmpDir = makeTempDir('hakimi-batch-c-mem-ui-');
+  const ownerQq = '10001';
+  const DAY = 24 * 60 * 60 * 1000;
+  const t0 = 1_750_000_000_000;
+  const mem = createSqliteMemoryEngine({ stateDir: tmpDir, getOwnerQq: () => ownerQq });
+  try {
+    mem.recordEvent({
+      scope: `qq:private:${ownerQq}`,
+      userId: ownerQq,
+      nickname: '主人',
+      text: '初遇第一天打卡',
+      isSelf: false,
+      ts: t0,
+    });
+    let protectedSeed = '';
+    for (let i = 0; i < 40; i += 1) {
+      const cand = `初遇第三天主人在群里分享手工草莓蛋糕食谱_${i}`;
+      if (evaluateFirstEraProtection({ ownerQq, firstMeetAt: t0, createdAt: t0 + 3 * DAY, seed: `甜点食谱|${cand}` }).protected) {
+        protectedSeed = cand;
+        break;
+      }
+    }
+    assert.ok(protectedSeed);
+
+    const fTraceFirstEra = mem.addFact({
+      scope: 'group:98001',
+      category: '纪念',
+      factKey: '甜点食谱',
+      ownerUid: ownerQq,
+      content: protectedSeed,
+      importance: 2,
+      nowMs: t0 + 3 * DAY,
+    });
+    const fFuzzy = mem.addFact({
+      scope: 'group:98001',
+      category: '旅行',
+      factKey: '毕业旅行',
+      ownerUid: ownerQq,
+      content: '主人打算秋天去北海道看红叶泡温泉',
+      importance: 3,
+      nowMs: t0 + 40 * DAY,
+    });
+    const fVivid = mem.addFact({
+      scope: 'group:98001',
+      category: '外设',
+      factKey: '桌面音箱',
+      ownerUid: ownerQq,
+      content: '主人刚入手了一对白色监听桌面音箱',
+      importance: 4,
+      nowMs: t0 + 83 * DAY,
+    });
+
+    const tNow = t0 + 85 * DAY;
+    const exp = mem.explainRecall({
+      scope: 'group:98001',
+      speakerId: ownerQq,
+      query: '草莓蛋糕食谱 北海道 桌面音箱',
+      nowMs: tNow,
+    });
+    const star = mem.getStarMapGraph({ groupId: '98001', nowMs: tNow });
+
+    // 提取 public/views/memory.js 中的真实渲染函数在 VM 沙盒执行
+    const uiCode = fs.readFileSync(new URL('../public/views/memory.js', import.meta.url), 'utf8');
+    const explainStart = uiCode.indexOf('function renderRecallExplainBoxHtml(');
+    const explainEnd = uiCode.indexOf('async function runSelectedMemberPreview(');
+    const starStart = uiCode.indexOf('const memStarmapState = {');
+    const starEnd = uiCode.indexOf("document.getElementById('memStarmapGroupFilter')?.addEventListener");
+    assert.ok(explainStart > 0 && explainEnd > explainStart);
+    assert.ok(starStart > 0 && starEnd > starStart);
+
+    const inspectorEl = {
+      innerHTML: '',
+      addEventListener: () => {},
+      querySelectorAll: () => [],
+    };
+    const sandbox = {
+      Map, Set, Math, Number, String, Array, Boolean, Infinity, isNaN,
+      memUiState: { topTab: 'starmap' },
+      memAvatarDataUriCache: new Map(),
+      window: { devicePixelRatio: 1 },
+      esc: (s) => String(s ?? ''),
+      formatMemTime: () => '82天前',
+      renderMemAvatarHtml: () => '',
+      renderAffectionBadgeHtml: () => '',
+      bindAvatarFallbacks: () => {},
+      showConsoleToast: () => {},
+      refreshSqliteMemoryOverview: () => {},
+      Image: class { constructor() {} },
+      requestAnimationFrame: () => 1,
+      cancelAnimationFrame: () => {},
+      document: {
+        documentElement: { dataset: { theme: 'dark' } },
+        getElementById: (id) => (id === 'memStarmapInspector' ? inspectorEl : null),
+        querySelectorAll: () => [],
+        addEventListener: () => {},
+      },
+      api: async () => star,
+    };
+    vm.createContext(sandbox);
+    vm.runInContext(
+      `${uiCode.slice(explainStart, explainEnd)}\n${uiCode.slice(starStart, starEnd)}\nthis.__ui = { renderRecallExplainBoxHtml, renderMemStarmapInspector, memStarmapState };`,
+      sandbox,
+    );
+
+    // 1) 白盒召回诊断表格：清晰度四档徽章 + 初遇保护徽章 + 保留度数值全覆盖
+    const explainHtml = sandbox.__ui.renderRecallExplainBoxHtml('群聊白盒召回诊断', exp, true);
+    assert.match(explainHtml, /记忆内容与清晰度/);
+    assert.match(explainHtml, /证据 C \/ 保留度/);
+    assert.match(explainHtml, /mem-clarity-pill is-vivid[^>]*>✨ 鲜明/);
+    assert.match(explainHtml, /mem-clarity-pill is-fuzzy[^>]*>🌫️ 模糊/);
+    assert.match(explainHtml, /mem-clarity-pill is-trace[^>]*>🕯️ 残影/);
+    assert.match(explainHtml, /mem-clarity-pill is-first-era[^>]*>🌱 初遇保护/);
+
+    // 2) 喵星图谱侧栏检查器：选中残影初遇节点时展示保留度进度条、初遇徽章与 lookup 回想升温提示
+    sandbox.__ui.memStarmapState.nodes = star.nodes;
+    sandbox.__ui.memStarmapState.edges = star.edges;
+    const traceStarNode = star.nodes.find((n) => n.type === 'fact' && n.factId === fTraceFirstEra.id);
+    const fuzzyStarNode = star.nodes.find((n) => n.type === 'fact' && n.factId === fFuzzy.id);
+    const vividStarNode = star.nodes.find((n) => n.type === 'fact' && n.factId === fVivid.id);
+    assert.ok(traceStarNode && fuzzyStarNode && vividStarNode);
+
+    sandbox.__ui.renderMemStarmapInspector(traceStarNode);
+    assert.match(inspectorEl.innerHTML, /🕯️ 残影/);
+    assert.match(inspectorEl.innerHTML, /🌱 初遇保护/);
+    assert.match(inspectorEl.innerHTML, /mem-retention-meter/);
+    assert.match(inspectorEl.innerHTML, /lookup 回想命中后将自动升温回鲜明/);
+
+    sandbox.__ui.renderMemStarmapInspector(vividStarNode);
+    assert.match(inspectorEl.innerHTML, /✨ 鲜明/);
+    assert.doesNotMatch(inspectorEl.innerHTML, /降级态/);
+
+    // 3) MCP 单文件控制台打包完整性断言
+    const bundledHtml = buildMcpConsoleHtml();
+    assert.ok(bundledHtml.includes('mem-clarity-pill'), 'MCP 单文件控制台应内联清晰度徽章样式');
+    assert.ok(bundledHtml.includes('function formatMemClarityBadgeHtml('), 'MCP 单文件控制台应内联清晰度徽章渲染器');
+    assert.ok(bundledHtml.includes('id="v2OpLifecycleStrip"'), 'MCP 单文件控制台应内联三态作息与关怀事件观测面板');
   } finally {
     mem.close();
     fs.rmSync(tmpDir, { recursive: true, force: true });

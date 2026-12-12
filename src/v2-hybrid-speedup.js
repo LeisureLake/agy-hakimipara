@@ -880,11 +880,13 @@ export function executeHostLookup({
   querySlangFn = null,
   sanitize = (s) => String(s ?? ''),
   maxChars = 900,
+  nowMs = undefined,
 } = {}) {
   const cleanKey = String(key || '').trim();
   const lType = String(lookupEnv?.lookupType || 'memory').trim().toLowerCase();
   const query = String(lookupEnv?.query || '').trim().slice(0, 80);
   const isPriv = isPrivateSessionKey(cleanKey);
+  const effectiveNowMs = Number.isFinite(Number(nowMs)) ? Number(nowMs) : Date.now();
   const lines = [];
 
   if (lType === 'history') {
@@ -935,12 +937,18 @@ export function executeHostLookup({
           limit: 6,
           includeDm: isPriv,
           includeNoInject: true,
+          nowMs: effectiveNowMs,
         });
-        permCards = (Array.isArray(recalled) ? recalled : []).filter((f) => Boolean(f?.no_inject || f?.noInject));
-        for (const f of permCards.slice(0, 3)) {
+        const recalledList = Array.isArray(recalled) ? recalled : [];
+        permCards = recalledList.filter((f) => Boolean(f?.no_inject || f?.noInject));
+        const shownPerm = permCards.slice(0, 3);
+        for (const f of shownPerm) {
           const cat = sanitize(String(f.category || '归档卡')).slice(0, 12);
-          const body = sanitize(String(f.content || '')).replace(/\s+/g, ' ').trim().slice(0, 120);
+          const body = sanitize(String(f.content || '')).replace(/\s+/g, ' ').trim().slice(0, 160);
           if (body) lines.push(`- [📌永久卡/${cat}] ${body}`);
+        }
+        if (shownPerm.length > 0 && typeof sqliteMemory.touchRecalledFacts === 'function') {
+          sqliteMemory.touchRecalledFacts(shownPerm.map((f) => f?.id), { nowMs: effectiveNowMs });
         }
       }
       const hiddenCount = Math.max(0, pageList.length - 3) + Math.max(0, permCards.length - 3);
@@ -958,7 +966,7 @@ export function executeHostLookup({
       }
     }
   } else {
-    // 默认 memory (L1/L2 混合召回 + 主动 <lookup> 解锁 no_inject=1 永久归档卡)
+    // 默认 memory (L1/L2 混合召回 + 主动 <lookup> 解锁 no_inject=1 永久归档卡 + 回想命中升温)
     if (sqliteMemory && typeof sqliteMemory.recall === 'function') {
       const facts = sqliteMemory.recall({
         scope: cleanKey,
@@ -966,14 +974,19 @@ export function executeHostLookup({
         limit: 6,
         includeDm: isPriv,
         includeNoInject: true,
+        nowMs: effectiveNowMs,
       });
-      for (const f of (Array.isArray(facts) ? facts : []).slice(0, 6)) {
+      const pickedFacts = (Array.isArray(facts) ? facts : []).slice(0, 6);
+      for (const f of pickedFacts) {
         const isPerm = Boolean(f?.no_inject || f?.noInject);
         const cat = sanitize(String(f.category || '事实')).slice(0, 12);
         const tag = isPerm ? `📌永久卡/${cat}` : cat;
         const keyHint = f?.fact_key ? `(${sanitize(String(f.fact_key)).slice(0, 20)}) ` : '';
-        const body = sanitize(String(f.content || '')).replace(/\s+/g, ' ').trim().slice(0, 120);
+        const body = sanitize(String(f.content || '')).replace(/\s+/g, ' ').trim().slice(0, 180);
         if (body) lines.push(`- [${tag}] ${keyHint}${body}`);
+      }
+      if (pickedFacts.length > 0 && typeof sqliteMemory.touchRecalledFacts === 'function') {
+        sqliteMemory.touchRecalledFacts(pickedFacts.map((f) => f?.id), { nowMs: effectiveNowMs });
       }
     }
   }

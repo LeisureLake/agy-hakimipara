@@ -765,20 +765,23 @@ function renderRecallExplainBoxHtml(title, exp, openByDefault = true) {
   };
   const trs = allRows.slice(0, 18).map((row) => {
     const keyTag = row.factKey ? ` <code style="font-size:10.5px">${esc(row.factKey)}</code>` : '';
+    const clarityBadges = formatMemClarityBadgeHtml(row);
+    const hitsNote = (Number(row.hits) || 1) > 1 ? ` <span class="meta" title="累计印证/回想升温次数">×${Number(row.hits)}</span>` : '';
+    const retVal = Number(row.retentionScore ?? row.decay ?? 1);
     const termsStr = Array.isArray(row.matchedTerms) && row.matchedTerms.length
       ? ` · 词:${esc(row.matchedTerms.slice(0, 4).join('/'))}`
       : '';
     return `<tr>`
       + `<td>${pillForRow(row)}</td>`
-      + `<td style="white-space:nowrap"><b>#${row.id}</b> ★${row.importance || 3}</td>`
-      + `<td><span class="mem-cat-pill">${esc(row.category || '其他')}</span>${keyTag} ${esc(String(row.content || '').slice(0, 68))}</td>`
-      + `<td style="white-space:nowrap;font-variant-numeric:tabular-nums">C=<b>${Number(row.evidenceC || 0).toFixed(2)}</b> · 衰=${Number(row.decay ?? 1).toFixed(2)}</td>`
+      + `<td style="white-space:nowrap"><b>#${row.id}</b> ★${row.importance || 3}${hitsNote}</td>`
+      + `<td><span class="mem-cat-pill">${esc(row.category || '其他')}</span> ${clarityBadges}${keyTag} ${esc(String(row.content || '').slice(0, 68))}</td>`
+      + `<td style="white-space:nowrap;font-variant-numeric:tabular-nums" title="时间衰减=${Number(row.decay ?? 1).toFixed(2)} · 综合保留度=${retVal.toFixed(2)}">C=<b>${Number(row.evidenceC || 0).toFixed(2)}</b> · 保=${retVal.toFixed(2)}</td>`
       + `<td class="meta">${esc(row.reason || '')}${termsStr}</td>`
       + `</tr>`;
   }).join('');
   return `<details class="mem-explain-details"${openByDefault ? ' open' : ''}>`
     + `<summary><span>🔍 ${esc(title)}（入选 ${selected.length} / 排除 ${rejected.length}）</span> ${gatePill}</summary>`
-    + `<div class="mem-explain-table-wrap"><table class="mem-explain-table"><thead><tr><th>裁决</th><th>ID/权重</th><th>记忆内容与属性键</th><th>证据 C / 衰减</th><th>白盒入选与落选原因</th></tr></thead><tbody>${trs}</tbody></table></div>`
+    + `<div class="mem-explain-table-wrap"><table class="mem-explain-table"><thead><tr><th>裁决</th><th>ID/权重</th><th>记忆内容与清晰度</th><th>证据 C / 保留度</th><th>白盒入选与落选原因</th></tr></thead><tbody>${trs}</tbody></table></div>`
     + `</details>`;
 }
 
@@ -2878,6 +2881,29 @@ const memStarmapState = {
   boundEvents: false,
 };
 
+function formatMemClarityBadgeHtml(item) {
+  if (!item || typeof item !== 'object') return '';
+  const tier = String(item.clarityTier || '').toLowerCase();
+  const retPct = Number.isFinite(Number(item.retentionScore))
+    ? Math.round(Number(item.retentionScore) * 100)
+    : null;
+  const pctTip = retPct !== null ? `（保留度 ${retPct}%）` : '';
+  const pills = [];
+  if (tier === 'vivid') {
+    pills.push(`<span class="mem-clarity-pill is-vivid" title="鲜明记忆${pctTip}：提示词完整无损注入">✨ 鲜明</span>`);
+  } else if (tier === 'clear') {
+    pills.push(`<span class="mem-clarity-pill is-clear" title="清晰记忆${pctTip}：提示词完整无损注入">💎 清晰</span>`);
+  } else if (tier === 'fuzzy') {
+    pills.push(`<span class="mem-clarity-pill is-fuzzy" title="模糊印象${pctTip}：折叠末尾细节，猫猫主动 lookup 回想命中后恢复鲜明">🌫️ 模糊</span>`);
+  } else if (tier === 'trace') {
+    pills.push(`<span class="mem-clarity-pill is-trace" title="记忆残影${pctTip}：仅留主题线索，猫猫主动 lookup 回想命中后恢复鲜明">🕯️ 残影</span>`);
+  }
+  if (item.firstEraProtected) {
+    pills.push('<span class="mem-clarity-pill is-first-era" title="主人初遇 30 天纪念保护：免于夜间 Sleep 降权与清理">🌱 初遇保护</span>');
+  }
+  return pills.join(' ');
+}
+
 function pauseMemStarmapLoop() {
   if (memStarmapState.rafId) {
     cancelAnimationFrame(memStarmapState.rafId);
@@ -3238,6 +3264,8 @@ function starmapNodeColor(nd, isDark = true) {
   if (nd.type === 'fact') {
     if ((Number(nd.importance) || 3) >= 5) return isDark ? '#fbbf24' : '#d97706';
     if (nd.noInject) return isDark ? '#818cf8' : '#4f46e5';
+    if (nd.clarityTier === 'trace') return isDark ? '#94a3b8' : '#64748b';
+    if (nd.clarityTier === 'fuzzy') return isDark ? '#f59e0b' : '#d97706';
     return isDark ? '#c084fc' : '#8b5cf6';
   }
   if (nd.isOwner) return '#f59e0b';
@@ -3706,10 +3734,16 @@ function renderMemStarmapInspector(nd) {
     });
   } else if (nd.type === 'fact') {
     const isStar5 = (Number(nd.importance) || 3) >= 5;
+    const clarityBadges = formatMemClarityBadgeHtml(nd);
+    const retPct = Number.isFinite(Number(nd.retentionScore)) ? Math.round(Number(nd.retentionScore) * 100) : 100;
+    const degradedHint = (nd.clarityTier === 'fuzzy' || nd.clarityTier === 'trace')
+      ? `<div class="meta" style="padding:6px 8px;border-radius:8px;background:rgba(245,158,11,0.09)">💡 此记忆当前处于「${esc(nd.clarityLabel || nd.clarityTier)}」降级态，猫猫主动通过 lookup 回想命中后将自动升温回鲜明。</div>`
+      : '';
     box.innerHTML = `
-      <div><span class="mem-cat-pill">${esc(nd.category || '事实')}</span> ${isStar5 ? '<span class="mem-kind-pill" style="background:rgba(245,158,11,0.18);color:#d97706">★5 核心</span>' : ''} ${nd.noInject ? '<span class="mem-kind-pill" style="background:rgba(99,102,241,0.18);color:#6366f1">📌 永久卡</span>' : ''} <b>#${nd.factId}</b></div>
+      <div style="display:flex;flex-wrap:wrap;align-items:center;gap:4px"><span class="mem-cat-pill">${esc(nd.category || '事实')}</span> ${clarityBadges} ${isStar5 ? '<span class="mem-kind-pill" style="background:rgba(245,158,11,0.18);color:#d97706">★5 核心</span>' : ''} ${nd.noInject ? '<span class="mem-kind-pill" style="background:rgba(99,102,241,0.18);color:#6366f1">📌 永久卡</span>' : ''} <b>#${nd.factId}</b></div>
       <div style="font-size:13px;line-height:1.6;font-weight:500">${esc(nd.content || nd.label)}</div>
-      <div class="meta">重要度 ★${nd.importance || 3} · 印证 ×${nd.hits || 1}${nd.factKey ? ` · 属性键: ${esc(nd.factKey)}` : ''}</div>
+      <div><div class="meta">保留度 ${retPct}% · 重要度 ★${nd.importance || 3} · 印证 ×${nd.hits || 1}${nd.factKey ? ` · 属性键: ${esc(nd.factKey)}` : ''}</div><div class="mem-retention-meter" aria-hidden="true"><i style="width:${Math.max(8, Math.min(100, retPct))}%"></i></div></div>
+      ${degradedHint}
       <div class="meta">作用域：${esc(nd.scope || 'global')} · 更新 ${formatMemTime(nd.updatedAt)}</div>
       <div class="row" style="gap:6px;flex-wrap:wrap;margin-top:2px">
         <button type="button" class="small${isStar5 ? '' : ' primary'}" id="memStarFactToggleStar5Btn">${isStar5 ? '☆ 取消 ★5 核心' : '⭐ 设为 ★5 核心'}</button>
@@ -3891,9 +3925,12 @@ function bindMemStarmapCanvasEvents() {
     }
     if (tooltip) {
       if (hit) {
+        const factClaritySuffix = hit.type === 'fact' && hit.clarityLabel
+          ? `(${hit.clarityLabel}${hit.firstEraProtected ? '·🌱初遇' : ''})`
+          : '';
         const typeTag = hit.type === 'member'
           ? (hit.isOwner ? '👑 主人' : `🐾 群友${hit.stageLabel ? `(${hit.stageLabel})` : ''}`)
-          : (hit.type === 'fact' ? '🧶 记忆' : (hit.type === 'wiki' ? '📔 手账' : '🐾 猫窝'));
+          : (hit.type === 'fact' ? `🧶 记忆${factClaritySuffix}` : (hit.type === 'wiki' ? '📔 手账' : '🐾 猫窝'));
         const desc = hit.content || hit.summary || hit.relation || '';
         tooltip.innerHTML = `<b>${esc(typeTag)} · ${esc(hit.label)}</b>${desc ? `<div style="margin-top:2px;opacity:.86">${esc(String(desc).slice(0, 72))}</div>` : ''}`;
         tooltip.style.left = `${Math.min(rect.width - 250, Math.max(8, ev.clientX - rect.left + 14))}px`;

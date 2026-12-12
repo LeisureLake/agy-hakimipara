@@ -1,8 +1,8 @@
-# 🐾 AGY哈基米控制台 · HAKIMI☆PARA (`agy-hakimipara`) ![Version](https://img.shields.io/badge/version-v3.4.8-blue)
+# 🐾 AGY哈基米控制台 · HAKIMI☆PARA (`agy-hakimipara`) ![Version](https://img.shields.io/badge/version-v3.4.9-blue)
 
 <p align="left">
   <img src="assets/author-avatar.jpg" width="76" height="76" alt="Bilibili 陆嘉静" style="border-radius:16px;vertical-align:middle;margin-right:12px" />
-  <b>作者：Bilibili 陆嘉静 · 当前版本：v3.4.8</b>
+  <b>作者：Bilibili 陆嘉静 · 当前版本：v3.4.9</b>
 </p>
 
 > **在 Google Antigravity 客户端里开一座哈基米乐园（HAKIMI☆PARA）**  
@@ -24,9 +24,10 @@
 - **🧹 AstrBot 式上下文定量换新、BM25 精准召回与并发熔断护栏**：
   - 针对持久化会话长期累积导致历史上下文膨胀问题，内置「上下文 Token 上限（默认 `65k`）+ 连续对话轮数上限（默认 `15` 轮）+ 冷场缓存防暴击（空闲 `55` 分钟防全价重算）」三道自动瘦身闸门、一步到位收尾（`qq_send_message` 内联 `throughSeq` + `stickerId`）与控制台一键无损瘦身按钮。
   - **BM25 按话题精准检索记忆 + `stream-json` 常驻热进程池 + `429` 熔断器**：内置零依赖中英文二元分词与 Okapi BM25 混合召回算法（按当前聊天话题精准捞出老记忆）；`agy-cli` 模式内置双向 `stream-json` 常驻热进程池省去冷启动开销，配合跨群全局并发信号量与 `429 / 403` 自动熔断器严防风控；同时支持 **QQ 小程序/网页 JSON & XML 分享卡片自动解析**、**群禁言自动闭嘴退避**与 **`@全体成员` 群公告防误触**。
-- **🧠 跨端分级共享记忆账本（桌面客户端 ↔ 主人私聊 ↔ 公开群聊同一灵魂）**：
-  - 打通平时在桌面 Antigravity 客户端对话的 AI 与手机 QQ 私聊、B 站私信及群聊里的哈基米：支持在桌面直接调用 `desktop_hakimi_memory_*` 读写共享记忆，出门用手机找猫猫无缝接着聊，猫猫在群里遇到的趣事（`group_fun`）也会记回来讲给你听。
-  - **双层物理隔离防泄密**：分为 `🔒 owner`（仅桌面客户端 + 控制台 + 主人 QQ 私聊 + 主人 B 站私信可见）与 `🌐 public`（脱敏日常层，敏感路径/凭据自动降级或拦截），公开 QQ 群在服务端物理剥离私密层且配额分区隔离，绝不泄露桌面工作隐私。
+- **🧠 跨端分级共享记忆账本 + 🐾 GEMINI 桌宠（桌面客户端 ↔ GEMINI 桌宠 ↔ 主人 QQ / 微信私聊 ↔ 公开群聊同一灵魂）**：
+  - **v3.4.9 全新认知生命周期与 GEMINI 桌宠**：内置零 Electron 依赖的 **GEMINI 桌宠**（控制台「猫猫形象 → 🐾 GEMINI 桌宠」或 `npm run pet` 一键弹出独立无边框小窗，融合 100% 离线 Q 版紫发猫耳娘矢量骨骼、`aboutme-pets` 双源本地缓存帧动画、12fps 动画与 60fps 拖拽悬垂惯性倾角物理解耦、四档情绪气泡与 `focusMode` 专注免打扰），与 **主人 QQ 私聊 + 主人微信私聊** 三端双向实时互通 **猫的记忆**（含清晰度四档降级、`lookup` 回想升温、初遇 30 天记忆保护、连续三态昼夜作息过渡与六类事件驱动主动关怀）及角色专属 TTS 声线绑定（`cut0` 短句直出防吞尾音 + `strictRoleVoice` 严防跨角色串音）。
+  - 打通平时在桌面 Antigravity 客户端对话的 AI 与手机 QQ 私聊、微信私聊、B 站私信及群聊里的哈基米：支持在桌面直接调用 `desktop_hakimi_memory_*` 读写共享记忆，出门用手机找猫猫无缝接着聊，猫猫在群里遇到的趣事（`group_fun`）也会记回来讲给你听。
+  - **双层物理隔离防泄密**：分为 `🔒 owner`（仅桌面客户端 + 桌宠 + 控制台 + 主人 QQ/微信私聊 + 主人 B 站私信可见，且跨平台数字 ID 零撞号隔离）与 `🌐 public`（脱敏日常层，敏感路径/凭据自动降级或拦截），公开群聊在服务端物理剥离私密层且配额分区隔离，绝不泄露桌面工作隐私。
 - **🛡️ 硬件级安全沙箱与一键在线热更新**：
   - 猫猫运行在独立隔离工作区，由 `PreToolUse` 钩子（`guard-hook.mjs`）物理拦截一切 Shell 命令执行、本机文件读写与跨工作区逃逸。
   - 代码与用户数据彻底分离：运行时配置、令牌与记忆保存在独立数据目录（支持 `npm run set-datadir` 任意迁盘，Windows 自动收紧 NTFS ACL），更新或分享插件绝不泄露个人隐私与 API 凭据。

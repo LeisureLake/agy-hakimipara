@@ -837,9 +837,10 @@ export function createSocialV2MediaRoutes(ctx) {
       const draft = (body && typeof body.config === 'object' && body.config) ? body.config : {};
       const merged = normFn({ ...draft, enabled: true }, prev);
       const previewText = String(body?.text || '主人好呀，这是一条测试语音，听起来自然吗？').trim();
+      const previewRoleName = String(body?.roleName || '').trim().slice(0, 64);
       try {
         const cacheDir = path.join(ctx.STATE_DIR, 'voice-cache');
-        const res = await synthFn({ text: previewText, config: merged, cacheDir, log: ctx.log });
+        const res = await synthFn({ text: previewText, config: merged, roleName: previewRoleName, cacheDir, log: ctx.log });
         const buf = fs.readFileSync(res.filePath);
         try { fs.unlinkSync(res.filePath); } catch {}
         sendJson({
@@ -848,6 +849,8 @@ export function createSocialV2MediaRoutes(ctx) {
           audioBase64: buf.toString('base64'),
           bytes: res.bytes,
           engineUsed: res.engineUsed,
+          roleName: res.roleName || '',
+          hasRoleBinding: Boolean(res.hasRoleBinding),
           cleanText: res.cleanText,
         });
       } catch (error) {

@@ -6,6 +6,7 @@
  * 2. 提供 <0.05ms 闲聊低信息量门控（passesMemoryQueryGate）与稀有度证据饱和度（evidenceC = s / (s + K)）；
  * 3. 混合召回「📌 置顶常驻 + 🎯 过证据门槛的当前话题老记忆 (+ 可选近期记忆)」。
  */
+import crypto from 'node:crypto';
 import { truncateText } from './md-to-plain.js';
 
 const ASCII_WORD_RE = /[a-z0-9_]{2,}/g;
@@ -393,7 +394,10 @@ export function buildPrivateCrossGroupMemory({
   privateKey = '',
   isOwner = false,
   ownerQQ = '',
+  ownerWechatId = '',
   groupEntries = [],
+  privateEntries = [],
+  allowCrossPlatformForOwner = true,
   contextQuery = '',
   sanitize = (s) => String(s ?? ''),
   maxGroups = 3,
@@ -401,13 +405,33 @@ export function buildPrivateCrossGroupMemory({
   maxChars = 900,
   nowMs = Date.now(),
 } = {}) {
-  const m = /^(?:(qq|wechat):)?private:(\d+)$/i.exec(String(privateKey ?? '').trim());
-  if (!m) return '';
-  const targetPlat = (m[1] || 'qq').toLowerCase();
-  const targetUid = m[2];
+  const rawPrivKey = String(privateKey ?? '').trim();
+  const isDesktopPetKey = /^desktop:pet$/i.test(rawPrivKey);
+  let targetPlat = 'qq';
+  let targetUid = '';
+  if (isDesktopPetKey) {
+    if (!isOwner) return '';
+    targetPlat = 'desktop';
+    targetUid = String(ownerQQ ?? '').trim() || 'desktop_owner';
+  } else {
+    const m = /^(?:(qq|wechat):)?private:(\d+)$/i.exec(rawPrivKey);
+    if (!m) return '';
+    targetPlat = (m[1] || 'qq').toLowerCase();
+    targetUid = m[2];
+  }
+  const cleanOwnerQq = String(ownerQQ ?? '').trim();
+  const cleanOwnerWx = String(ownerWechatId ?? '').trim().replace(/^wechat:private:/i, '');
+  const ownerUidSet = new Set(
+    [
+      cleanOwnerQq,
+      cleanOwnerWx,
+      ...(isOwner && targetUid && targetPlat !== 'desktop' ? [targetUid] : []),
+    ].filter(Boolean),
+  );
   const resolvedOwnerUid = targetPlat === 'qq'
-    ? (String(ownerQQ ?? '').trim() || (isOwner ? targetUid : ''))
-    : (isOwner ? targetUid : '');
+    ? (cleanOwnerQq || (isOwner ? targetUid : ''))
+    : (targetPlat === 'wechat' ? (cleanOwnerWx || (isOwner ? targetUid : '')) : cleanOwnerQq);
+  const crossPlatformOwner = Boolean(isOwner && allowCrossPlatformForOwner !== false);
   const groupLimit = Math.max(1, Math.min(8, Number(maxGroups) || 3));
   const msgLimit = Math.max(1, Math.min(8, Number(maxMessages) || 4));
   const charBudget = Math.max(200, Math.min(2500, Number(maxChars) || 900));
@@ -419,7 +443,7 @@ export function buildPrivateCrossGroupMemory({
     const st = entry?.state;
     if (!gm || !st || typeof st !== 'object') continue;
     const groupPlat = (gm[1] || 'qq').toLowerCase();
-    if (groupPlat !== targetPlat) continue;
+    if (!crossPlatformOwner && groupPlat !== targetPlat) continue;
     const groupId = gm[2];
 
     const recent = Array.isArray(st.recentMessages) ? st.recentMessages.filter((x) => x && (x.plain || x.text)) : [];
@@ -443,12 +467,14 @@ export function buildPrivateCrossGroupMemory({
     const lastTopicTs = topics.reduce((mx, t) => Math.max(mx, Number(t.lastMentionAt) || 0), 0);
     const lastActiveAt = Math.max(lastMsgTs, lastTopicTs, Number(st.lastAiReplyAt) || 0, Number(st.lastIncomingAt) || 0);
     const searchCorpus = [
-      `群${groupId}`,
+      `${groupPlat === 'wechat' ? '微信群' : '群'}${groupId}`,
       ...topics.map((t) => t.text),
       ...recent.slice(-8).map((x) => String(x.plain || x.text || '')),
     ].join(' ');
 
     candidates.push({
+      kind: 'group',
+      groupPlat,
       groupId,
       st,
       recent,
@@ -460,9 +486,71 @@ export function buildPrivateCrossGroupMemory({
     });
   }
 
+  // 主人跨端私聊记忆互通（QQ私聊 ↔ 微信私聊 ↔ 桌面萌宠）
+  if (crossPlatformOwner && Array.isArray(privateEntries)) {
+    for (const pEntry of privateEntries) {
+      const pKey = String(pEntry?.key ?? '').trim();
+      const st = pEntry?.state;
+      if (!pKey || !st || typeof st !== 'object') continue;
+      if (pKey.toLowerCase() === rawPrivKey.toLowerCase()) continue;
+      let pPlat = '';
+      let pUid = '';
+      let channelLabel = '';
+      let selfWho = '你';
+      let peerFallback = '主人';
+      if (/^desktop:pet$/i.test(pKey)) {
+        if (isDesktopPetKey) continue;
+        pPlat = 'desktop';
+        pUid = cleanOwnerQq || 'desktop_owner';
+        channelLabel = '桌面萌宠';
+        selfWho = '你(桌宠)';
+        peerFallback = '主人(桌宠)';
+      } else {
+        const pm = /^(?:(qq|wechat):)?private:(\d+)$/i.exec(pKey);
+        if (!pm) continue;
+        pPlat = (pm[1] || 'qq').toLowerCase();
+        pUid = pm[2];
+        if (pPlat === targetPlat && pUid === targetUid) continue;
+        const verifiedOwner = pEntry.isOwner === true
+          || (pPlat === 'qq' && cleanOwnerQq && pUid === cleanOwnerQq)
+          || (pPlat === 'wechat' && cleanOwnerWx && pUid === cleanOwnerWx);
+        if (!verifiedOwner) continue;
+        channelLabel = pPlat === 'wechat' ? `微信私聊 ${pUid}` : `QQ私聊 ${pUid}`;
+        selfWho = pPlat === 'wechat' ? '你(微信)' : '你(QQ)';
+        peerFallback = pPlat === 'wechat' ? '主人(微信)' : '主人(QQ)';
+      }
+      const recent = Array.isArray(st.recentMessages) ? st.recentMessages.filter((x) => x && (x.plain || x.text)) : [];
+      const topics = Array.isArray(st.activeTopics) ? st.activeTopics.filter((t) => t && t.text) : [];
+      if (recent.length === 0 && topics.length === 0) continue;
+      const lastMsgTs = recent.length ? (Number(recent[recent.length - 1]?.time) || 0) : 0;
+      const lastTopicTs = topics.reduce((mx, t) => Math.max(mx, Number(t.lastMentionAt) || 0), 0);
+      const lastActiveAt = Math.max(lastMsgTs, lastTopicTs, Number(st.lastAiReplyAt) || 0, Number(st.lastIncomingAt) || 0);
+      const searchCorpus = [
+        channelLabel,
+        ...topics.map((t) => t.text),
+        ...recent.slice(-8).map((x) => String(x.plain || x.text || '')),
+      ].join(' ');
+      candidates.push({
+        kind: 'owner_dm',
+        groupPlat: pPlat,
+        groupId: pUid,
+        channelLabel,
+        selfWho,
+        peerFallback,
+        st,
+        recent,
+        topics,
+        impressions: {},
+        userNames: new Set(),
+        lastActiveAt,
+        searchCorpus,
+      });
+    }
+  }
+
   if (candidates.length === 0) return '';
 
-  // 结合 BM25 话题相关度与最近活跃时间筛选出最相关的前 N 个群
+  // 结合 BM25 话题相关度与最近活跃时间筛选出最相关的前 N 个跨端会话/群聊
   const pickedGroups = selectHybridMemories(candidates, {
     queryText: String(contextQuery || '').trim(),
     limit: groupLimit,
@@ -474,7 +562,10 @@ export function buildPrivateCrossGroupMemory({
   const blocks = [];
   for (const g of pickedGroups) {
     const age = formatAgeBrief(g.lastActiveAt, nowMs);
-    const subLines = [`[群 ${g.groupId}${age ? ` · 最近活跃 ${age}` : ''}]`];
+    const titlePrefix = g.kind === 'owner_dm'
+      ? g.channelLabel
+      : `${g.groupPlat === 'wechat' ? '微信群' : '群'} ${g.groupId}`;
+    const subLines = [`[${titlePrefix}${age ? ` · 最近活跃 ${age}` : ''}]`];
 
     // 1. 话题摘要（最多 2 条）
     if (g.topics.length > 0) {
@@ -493,7 +584,7 @@ export function buildPrivateCrossGroupMemory({
     }
 
     // 2. 非主人时附加猫猫对该用户本人在该群的印象
-    if (!isOwner) {
+    if (!isOwner && g.kind !== 'owner_dm') {
       const impHits = [];
       for (const [name, rec] of Object.entries(g.impressions)) {
         if (name === targetUid || g.userNames.has(name)) {
@@ -529,17 +620,22 @@ export function buildPrivateCrossGroupMemory({
     }
 
     for (const msg of pickedMsgs) {
-      let who = '你(群里)';
+      let who = g.kind === 'owner_dm' ? g.selfWho : '你(群里)';
       if (!msg.isSelf) {
-        const baseName = compactOneLine(sanitize(msg.sender || '群友'), 18) || '群友';
-        const uid = String(msg.userId ?? msg.senderId ?? '').trim();
-        const isMsgOwner = Boolean(msg.isOwner || (resolvedOwnerUid && uid && uid === resolvedOwnerUid));
-        const isTargetSelf = Boolean(uid && uid === targetUid);
-        let roleTag = '';
-        if (isTargetSelf && isMsgOwner) roleTag = '[主人/当前私聊对象]';
-        else if (isTargetSelf) roleTag = '[当前私聊对象]';
-        else if (isMsgOwner) roleTag = '[主人]';
-        who = uid ? `${baseName}(${uid})${roleTag}` : `${baseName}${roleTag}`;
+        if (g.kind === 'owner_dm') {
+          const baseName = compactOneLine(sanitize(msg.sender || g.peerFallback), 18) || g.peerFallback;
+          who = `${baseName}[主人]`;
+        } else {
+          const baseName = compactOneLine(sanitize(msg.sender || '群友'), 18) || '群友';
+          const uid = String(msg.userId ?? msg.senderId ?? '').trim();
+          const isMsgOwner = Boolean(msg.isOwner || (uid && (uid === resolvedOwnerUid || ownerUidSet.has(uid))));
+          const isTargetSelf = Boolean(uid && uid === targetUid);
+          let roleTag = '';
+          if (isTargetSelf && isMsgOwner) roleTag = '[主人/当前私聊对象]';
+          else if (isTargetSelf) roleTag = '[当前私聊对象]';
+          else if (isMsgOwner) roleTag = '[主人]';
+          who = uid ? `${baseName}(${uid})${roleTag}` : `${baseName}${roleTag}`;
+        }
       }
       const body = compactOneLine(sanitize(msg.plain || msg.text || ''), 64);
       if (body) subLines.push(`  - ${who}：${body}`);
@@ -553,7 +649,7 @@ export function buildPrivateCrossGroupMemory({
   if (blocks.length === 0) return '';
 
   const header = isOwner
-    ? '【跨群近期记忆（主人视野 · 以下是你在各群刚聊过的内容与话题，和私聊共用同一颗脑子）】'
+    ? '【跨端与跨群近期记忆（主人视野 · 以下是你在QQ/微信/桌宠与各群刚聊过的内容，共用同一颗猫猫脑子）】'
     : '【共同群聊记忆（你与对方在共同群里的近期互动与印象；绝不提及对方不在的其他群）】';
 
   const joined = `${header}\n${blocks.join('\n')}`;
@@ -590,6 +686,188 @@ export function computeMemoryDecayFactor(updatedAt, nowMs = Date.now(), { isTran
     return Math.max(0.15, Math.pow(0.5, ageHours / 12));
   }
   return Math.max(0.35, Math.pow(0.5, ageHours / (45 * 24)));
+}
+
+const DAY_MS = 24 * 60 * 60 * 1000;
+
+/**
+ * 初遇 30 天记忆保护分段概率：
+ * - [0, 10) 天：90%
+ * - [10, 20) 天：55%
+ * - [20, 30) 天：30%
+ * - 30 天及以后：0%（回归常规衰减与淘汰）
+ */
+export function computeFirstEraProtectionRate(deltaDays) {
+  const d = Number(deltaDays);
+  if (!Number.isFinite(d) || d < -0.05 || d >= 30) return 0;
+  const clamped = Math.max(0, d);
+  if (clamped < 10) return 0.9;
+  if (clamped < 20) return 0.55;
+  return 0.3;
+}
+
+/**
+ * 基于 SHA-1 的确定性初遇 30 天记忆保护裁决（零随机抖动、可重放验证）。
+ */
+export function evaluateFirstEraProtection({
+  ownerQq = '',
+  firstMeetAt = 0,
+  createdAt = 0,
+  seed = '',
+} = {}) {
+  const cleanOwner = String(ownerQq ?? '').trim();
+  const anchorTs = Number(firstMeetAt) || 0;
+  const factTs = Number(createdAt) || 0;
+  if (!cleanOwner || anchorTs <= 0 || factTs <= 0) {
+    return { eligible: false, deltaDays: 0, rate: 0, bucketRatio: 1, protected: false };
+  }
+  const deltaDays = (factTs - anchorTs) / DAY_MS;
+  const rate = computeFirstEraProtectionRate(deltaDays);
+  if (rate <= 0) {
+    return {
+      eligible: false,
+      deltaDays: Math.round(deltaDays * 1000) / 1000,
+      rate: 0,
+      bucketRatio: 1,
+      protected: false,
+    };
+  }
+  const digest = crypto
+    .createHash('sha1')
+    .update(`first_era:${cleanOwner}:${String(seed ?? '').trim()}`)
+    .digest();
+  const bucketRatio = digest.readUInt32BE(0) / 0x100000000;
+  return {
+    eligible: true,
+    deltaDays: Math.round(Math.max(0, deltaDays) * 1000) / 1000,
+    rate,
+    bucketRatio: Math.round(bucketRatio * 10000) / 10000,
+    protected: bucketRatio < rate,
+  };
+}
+
+const CLARITY_LABELS = Object.freeze({
+  vivid: '鲜明',
+  clear: '清晰',
+  fuzzy: '模糊',
+  trace: '残影',
+  expired: '已淡忘',
+});
+
+/**
+ * 计算猫的记忆四档清晰度（vivid / clear / fuzzy / trace）：
+ * - 综合时间衰减 baseDecay、重要度权重、被回想次数 hits 强化与初遇保护保底；
+ * - ★5 置顶核心记忆恒为 vivid (1.0)；
+ * - 近期或高频回想记忆落在 vivid (>=0.78) / clear (>=0.58)，保持完整原文注入；
+ * - 久未触达记忆自然退化为 fuzzy (0.42..0.58) 或 trace (<0.42)，经 <lookup/> 回想命中后可重新升温。
+ */
+export function computeMemoryClarity(fact, nowMs = Date.now()) {
+  const imp = Math.min(5, Math.max(1, Math.round(Number(fact?.importance) || 3)));
+  const hits = Math.max(1, Math.round(Number(fact?.hits) || 1));
+  const updatedAt = Number(fact?.updated_at ?? fact?.updatedAt)
+    || Number(fact?.created_at ?? fact?.createdAt)
+    || 0;
+  const firstEraProtected = Boolean(fact?.first_era || fact?.firstEra || fact?.firstEraProtected);
+  const content = String(fact?.content ?? '').trim();
+  if (imp >= 5) {
+    return {
+      tier: 'vivid',
+      label: CLARITY_LABELS.vivid,
+      retentionScore: 1,
+      baseDecay: 1,
+      firstEraProtected,
+    };
+  }
+  const baseDecay = computeMemoryDecayFactor(updatedAt, nowMs, {
+    isTransient: isShortTermStateFact(content),
+    importance: imp,
+  });
+  if (baseDecay <= 0) {
+    return {
+      tier: 'expired',
+      label: CLARITY_LABELS.expired,
+      retentionScore: 0,
+      baseDecay: 0,
+      firstEraProtected,
+    };
+  }
+  const impDelta = (imp - 3) * 0.08;
+  const hitBonus = Math.min(0.24, Math.max(0, hits - 1) * 0.06);
+  const firstEraBonus = firstEraProtected ? 0.04 : 0;
+  const floor = firstEraProtected ? 0.32 : 0.15;
+  const retentionScore = Math.round(
+    Math.min(1, Math.max(floor, baseDecay + impDelta + hitBonus + firstEraBonus)) * 10000,
+  ) / 10000;
+  let tier = 'trace';
+  if (retentionScore >= 0.78) tier = 'vivid';
+  else if (retentionScore >= 0.58) tier = 'clear';
+  else if (retentionScore >= 0.42) tier = 'fuzzy';
+  return {
+    tier,
+    label: CLARITY_LABELS[tier],
+    retentionScore,
+    baseDecay: Math.round(baseDecay * 10000) / 10000,
+    firstEraProtected,
+  };
+}
+
+function sanitizeLookupAttrQuery(raw) {
+  return String(raw ?? '')
+    .replace(/[<>&"'`\r\n\t]+/g, ' ')
+    .replace(/\s+/g, ' ')
+    .trim()
+    .slice(0, 18);
+}
+
+/**
+ * 为模糊/残影记忆提取用于 `<lookup type="memory" query="..."/>` 回想的紧凑线索词。
+ */
+export function extractMemoryLookupHint(fact) {
+  const fk = sanitizeLookupAttrQuery(fact?.fact_key ?? fact?.factKey ?? '');
+  if (fk) return fk;
+  const content = String(fact?.content ?? '').trim();
+  if (!content) return '旧记忆';
+  const detail = tokenizeDetailed(content);
+  const words = [...detail.wordTokens].filter((w) => [...w].length >= 2);
+  if (words.length > 0) {
+    return sanitizeLookupAttrQuery(words.slice(0, 2).join(' ')) || '旧记忆';
+  }
+  const bigrams = [...detail.bigramTokens];
+  if (bigrams.length > 0) {
+    return sanitizeLookupAttrQuery(bigrams.slice(0, 2).join(' ')) || '旧记忆';
+  }
+  return sanitizeLookupAttrQuery([...content].slice(0, 8).join('')) || '旧记忆';
+}
+
+/**
+ * 按猫的记忆清晰度档位渲染提示词注入行：
+ * - vivid / clear：完整呈现原始记忆事实；
+ * - fuzzy：保留前半主干印象并折叠尾部细节，提示可通过 `<lookup type="memory" .../>` 回想；
+ * - trace：仅保留主题残影线索，需主动 `<lookup/>` 才能找回完整细节并升温记忆。
+ */
+export function formatFactByClarity(fact, clarityOrNowMs = Date.now(), { dmTag = '', ownerTag = '' } = {}) {
+  const content = String(fact?.content ?? '').trim();
+  if (!content) return '';
+  const clarity = (clarityOrNowMs && typeof clarityOrNowMs === 'object' && clarityOrNowMs.tier)
+    ? clarityOrNowMs
+    : computeMemoryClarity(fact, Number.isFinite(Number(clarityOrNowMs)) ? Number(clarityOrNowMs) : Date.now());
+  if (clarity.tier === 'expired') return '';
+  if (clarity.tier === 'vivid' || clarity.tier === 'clear') {
+    return `- ${dmTag}${ownerTag}${content}`;
+  }
+  const chars = [...content];
+  const hint = extractMemoryLookupHint(fact);
+  if (clarity.tier === 'fuzzy') {
+    const keepLen = chars.length <= 8
+      ? Math.max(3, Math.ceil(chars.length * 0.5))
+      : Math.max(5, Math.min(18, Math.ceil(chars.length * 0.45)));
+    const head = chars.slice(0, keepLen).join('').replace(/[，,、；;：:\s]+$/u, '');
+    return `- ${dmTag}${ownerTag}[模糊印象·细节记不太清，若需确认可输出 <lookup type="memory" query="${hint}"/> 回想] ${head}…`;
+  }
+  const rawKey = sanitizeLookupAttrQuery(fact?.fact_key ?? fact?.factKey ?? '');
+  const cueLen = Math.max(3, Math.min(9, Math.ceil(chars.length * 0.28)));
+  const topicCue = rawKey || chars.slice(0, cueLen).join('').replace(/[，,、；;：:\s]+$/u, '') || hint;
+  return `- ${dmTag}${ownerTag}[记忆残影·好像有过「${topicCue}」这回事，细节想不起来了，可输出 <lookup type="memory" query="${hint}"/> 回想]`;
 }
 
 export function computeJaccardSimilarity(setA, setB) {

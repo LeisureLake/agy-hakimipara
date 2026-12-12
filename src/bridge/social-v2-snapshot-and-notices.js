@@ -33,6 +33,7 @@ export function createSnapshotAndNoticesRuntime({
   isOwnerQqSessionKey,
   onOwnerPrivateIncomingV2,
   onOwnerPrivateSentV2,
+  onOwnerCrossChannelBubble = null,
   recordSmartChimeReply,
   redactKnownTokensOnly,
   resolveSessionRole,
@@ -201,6 +202,9 @@ export function createSnapshotAndNoticesRuntime({
       onOwnerPrivateSentV2(key, st, list);
     }
     const joinedSent = list.map((x) => String(x ?? '')).join('\n');
+    if (list.length > 0 && typeof onOwnerCrossChannelBubble === 'function') {
+      try { onOwnerCrossChannelBubble(key, 'out', joinedSent); } catch {}
+    }
     const pendingFc = pendingFactCheckByKey.get(key);
     if (pendingFc && (now - pendingFc.at) < 10 * 60_000 && joinedSent.includes('【基米求真】')) {
       factCheckStore.saveRecord({

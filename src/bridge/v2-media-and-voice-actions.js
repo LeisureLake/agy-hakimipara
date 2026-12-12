@@ -216,8 +216,14 @@ export function createMediaAndVoiceActions(deps) {
       }
     }
 
+    const activeRoleName = typeof resolveSessionRole === 'function'
+      ? String(resolveSessionRole(key) || '').trim()
+      : '';
     const normText = safeText.replace(/\s+/g, ' ').trim();
-    const dedupSig = safeInst ? `${normText}\n__inst__:${safeInst}` : normText;
+    const dedupParts = [normText];
+    if (activeRoleName) dedupParts.push(`__role__:${activeRoleName}`);
+    if (safeInst) dedupParts.push(`__inst__:${safeInst}`);
+    const dedupSig = dedupParts.join('\n');
     const nowMs = Date.now();
     const prevSpeak = recentSpeakDedup.get(key);
     if (prevSpeak && (nowMs - prevSpeak.at) <= SPEAK_DEDUP_WINDOW_MS && prevSpeak.normText === dedupSig) {
@@ -263,6 +269,7 @@ export function createMediaAndVoiceActions(deps) {
       const synth = await synthesizeSpeech({
         text: safeText,
         config: effectiveTtsCfg,
+        roleName: activeRoleName,
         cacheDir,
         log,
       });
@@ -274,13 +281,15 @@ export function createMediaAndVoiceActions(deps) {
       }
       recordVoiceSentV2(key, sent, `[语音] ${synth.cleanText}`);
       const readRes = advanceSeqIfNeeded();
-      log(`[tts] ${key} 已发送 ${synth.engineUsed} 语音条 (${sent.detail}, messageId=${sent.messageId ?? '?'})`);
+      log(`[tts] ${key} 已发送 ${synth.engineUsed}${synth.hasRoleBinding ? ` (角色声线:${synth.roleName})` : ''} 语音条 (${sent.detail}, messageId=${sent.messageId ?? '?'})`);
       appendActivity(`${key} [tts:${synth.engineUsed}] ${synth.cleanText.slice(0, 60)}`);
       const result = {
         ok: true,
         key,
         messageId: sent.messageId ?? null,
         engineUsed: synth.engineUsed,
+        roleName: synth.roleName || '',
+        hasRoleBinding: Boolean(synth.hasRoleBinding),
         cleanText: synth.cleanText,
         detail: sent.detail,
         duration: sent.duration,

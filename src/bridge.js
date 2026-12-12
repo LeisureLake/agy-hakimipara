@@ -70,6 +70,12 @@ import { createBridgeRouter } from './routes/index.js';
 import { attachOneBotEventDispatch } from './events/onebot-dispatch.js';
 import { createExtensionManager } from './extensions-loader.js';
 import { createSemanticAuxClient, maskSemanticAuxConfig, normalizeSemanticAuxConfig } from './semantic-backend.js';
+import {
+  DESKTOP_PET_SESSION_KEY,
+  createDesktopPetChatRunner,
+  createDesktopPetRuntime,
+  normalizeDesktopPetConfig,
+} from './desktop-pet.js';
 import { sanitizeForwardId } from './forward.js';
 import { loadSlang } from './slang-learner.js';
 import {
@@ -522,6 +528,41 @@ async function main() {
     return true;
   }
 
+  function resolveOwnerWechatUid() {
+    const raw = String(cfg.wechat?.ownerWechatId ?? '').trim().replace(/^wechat:private:/i, '').trim();
+    if (!raw) return '';
+    if (/^\d+$/.test(raw)) return raw;
+    const friends = Array.isArray(state?.contacts?.friends) ? state.contacts.friends : [];
+    const hit = friends.find((f) => {
+      if (!f || (f.platform && f.platform !== 'wechat')) return false;
+      return f.rawId === raw || f.wxid === raw || f.user_id === raw || f.nickname === raw || f.remark === raw;
+    });
+    const mapped = hit ? String(hit.id ?? hit.user_id ?? '').trim() : '';
+    return /^\d+$/.test(mapped) ? mapped : '';
+  }
+
+  function isOwnerWechatSessionKey(key) {
+    const ownerWx = resolveOwnerWechatUid();
+    if (!ownerWx) return false;
+    const parsed = parsePlatformKey(key);
+    if (!parsed || parsed.kind !== 'private' || parsed.id !== ownerWx) return false;
+    if (parsed.explicit) return parsed.platform === 'wechat';
+    return Boolean(typeof wechatEntityIds === 'object' && wechatEntityIds.friends?.has?.(ownerWx));
+  }
+
+  function isOwnerPrivateSessionKey(key) {
+    if (String(key ?? '').trim().toLowerCase() === DESKTOP_PET_SESSION_KEY) return true;
+    return isOwnerQqSessionKey(key) || isOwnerWechatSessionKey(key);
+  }
+
+  function getOwnerInteropContext() {
+    return {
+      syncEnabled: cfg.desktopPet?.syncMemoryWithChat !== false,
+      ownerQq: cfg.ownerQQ != null ? String(cfg.ownerQQ).trim() : '',
+      ownerWechatId: resolveOwnerWechatUid(),
+    };
+  }
+
   function isOwnerBiliSessionKey(sessionKey) {
     const ownerMid = String(cfg.bilibili?.ownerMid || '').trim();
     return Boolean(ownerMid && sessionKey === `bili-dm:${ownerMid}`);
@@ -843,6 +884,7 @@ async function main() {
     getSelfDisplayName: () => selfDisplayName,
     getSelfNickname: () => selfNickname,
     hasKnownTokenFragment, redactSensitiveText, canonicalV2Key, allowed, isOwnerQqSessionKey,
+    isOwnerPrivateSessionKey, getOwnerInteropContext,
     rememberSelfSentMessageId: (k, id) => rememberSelfSentMessageId(k, id),
     markGroupMuted: (...a) => markGroupMuted(...a),
     sessionPolicy, isSessionAllowedInCurrentMode, readRoleState, resolveSessionRole,
@@ -1184,6 +1226,9 @@ async function main() {
     ensureWakeableV2,
     isConversationBusyV2: (k, st) => isConversationBusyV2(k, st),
     sendWakePromptV2: (k, r) => sendWakePromptV2(k, r),
+    getCompanionSnapshot: (ts, circCtx) => companionState?.getSnapshot?.(ts, circCtx) ?? null,
+    getDailyScheduleSlot: (ts) => agyDailySchedule?.getCurrentSlot?.(ts)?.current ?? null,
+    isDesktopPetFocusMode: () => Boolean(desktopPetRuntime?.isFocusModeActive?.()),
     log,
   });
 
@@ -1266,6 +1311,10 @@ async function main() {
     pendingFactCheckByKey, groupWelcomeTracker, parsePlatformKey, isGroupSessionKey, convKey,
     canonicalV2Key, allowed, modeAllowed, shouldBlockSilentReply, getSocialV2State,
     saveSocialV2State, isOwnerQqSessionKey, onOwnerPrivateIncomingV2, onOwnerPrivateSentV2,
+    onOwnerCrossChannelBubble: (k, dir, txt) => {
+      if (isOwnerQqSessionKey(k)) desktopPetRuntime?.notifyCrossChannelOwnerMessage?.({ channel: 'qq', direction: dir, text: txt });
+      else if (isOwnerWechatSessionKey(k)) desktopPetRuntime?.notifyCrossChannelOwnerMessage?.({ channel: 'wechat', direction: dir, text: txt });
+    },
     recordSmartChimeReply, redactKnownTokensOnly, resolveSessionRole,
     clearSocialV2Timers: (k) => clearSocialV2Timers(k),
     cancelSocialTimers, drainPromptQueue, resolveGroupMemberName, sanitizeDisplayName,
@@ -1313,8 +1362,13 @@ async function main() {
     getCurrentMode: () => currentMode,
     getSelfUserId: () => selfUserId,
     getStickerEntries: () => stickerEntries,
-    canonicalV2Key, allowed, isOwnerQqSessionKey, getSocialV2State, saveSocialV2State,
-    rememberSeenForwardIds, onOwnerPrivateIncomingV2, appendSocialV2PokeImpl, isGroupMutedNow,
+    canonicalV2Key, allowed, isOwnerQqSessionKey, isOwnerPrivateSessionKey, getOwnerInteropContext, getSocialV2State, saveSocialV2State,
+    rememberSeenForwardIds, onOwnerPrivateIncomingV2,
+    onOwnerCrossChannelBubble: (k, dir, txt) => {
+      if (isOwnerQqSessionKey(k)) desktopPetRuntime?.notifyCrossChannelOwnerMessage?.({ channel: 'qq', direction: dir, text: txt });
+      else if (isOwnerWechatSessionKey(k)) desktopPetRuntime?.notifyCrossChannelOwnerMessage?.({ channel: 'wechat', direction: dir, text: txt });
+    },
+    appendSocialV2PokeImpl, isGroupMutedNow,
     hasAtAllWithoutExplicitSelf, resolveSessionWakeOverrideV2, getSelfNickCandidates,
     isDirectedAtAi, confirmedSlangListV2,
     isCliProcessIdentityBound: () => isCliProcessIdentityBound(),
@@ -1484,6 +1538,44 @@ async function main() {
     }
 
     const adminOnlyV2Paths = ['/api/socialV2/config', '/api/socialV2/session-hints', '/api/socialV2/session-wake', '/api/socialV2/custom-preset', '/api/socialV2/activity', '/api/socialV2/reset', '/api/socialV2/states', '/api/socialV2/wake', '/api/socialV2/wake-quota-reset', '/api/socialV2/initial-prompt', '/api/permissions', '/api/silence-judge'];
+    cfg.desktopPet = normalizeDesktopPetConfig(cfg.desktopPet);
+    const desktopPetRuntime = createDesktopPetRuntime({
+      stateDir: STATE_DIR,
+      getConfig: () => cfg.desktopPet,
+      saveConfig: (nextPetCfg) => {
+        cfg.desktopPet = nextPetCfg;
+        try {
+          const diskCfg = readConfigObject(path.join(ROOT, 'config.json'));
+          diskCfg.desktopPet = nextPetCfg;
+          atomicWriteJson(path.join(ROOT, 'config.json'), diskCfg);
+        } catch {}
+      },
+      getOwnerIdentity: () => getOwnerInteropContext(),
+      getCompanionContext: () => companionState?.getSnapshot?.() ?? null,
+      getRoleName: () => resolveSessionRole(DESKTOP_PET_SESSION_KEY) || readRoleState()?.role || '哈基米',
+      fetchImpl: proxyAwareFetch,
+      log,
+    });
+    globalThis.__qqCatStopDesktopPet = () => desktopPetRuntime.close();
+    const chatWithDesktopPet = createDesktopPetChatRunner({
+      stateDir: STATE_DIR,
+      getCfg: () => cfg,
+      getDshReady: () => dshReady,
+      getIsAgyBackend: () => isAgyBackend,
+      getApi: () => api,
+      getSocialV2: () => socialV2,
+      getSocialV2State, saveSocialV2State, sqliteMemory, sharedMemory, companionState, agyDailySchedule,
+      genericChannelLocks, learnerSessions, learnerCollectors,
+      waitLearnerTurn: (...a) => waitLearnerTurn(...a),
+      ensureChatModel: (...a) => ensureChatModel(...a),
+      currentRoleHintV2: (...a) => currentRoleHintV2(...a),
+      resolveSessionRole, readRoleState,
+      getSelfUserId: () => selfUserId,
+      getSelfDisplayName: () => selfDisplayName,
+      allowed, isOwnerPrivateSessionKey, getOwnerInteropContext, sanitizeUntrustedText, redactKnownTokensOnly,
+      appendActivity, log,
+    });
+
     const tokenlessAgentAllowedPrefixes = ['/api/send/', '/api/images/', '/api/bili/agent/', '/api/douyin/agent/', '/api/qzone/agent/', '/api/ncm/agent/', '/api/shared-memory/desktop/', '/api/remote-task/agent/'];
 
     return startConsoleServerRuntime({
@@ -1497,6 +1589,7 @@ async function main() {
       getConsoleToken: () => consoleToken, setConsoleToken: (v) => { consoleToken = v; },
       hasActiveNonOwnerCatTurn, resolveSessionDisplayMeta, buildLiveSessionDisplayPayload,
       adminOnlyV2Paths, tokenlessAgentAllowedPrefixes, remoteTaskRunner, joinRequestManager,
+      desktopPetRuntime, chatWithDesktopPet, resolveSelfAvatarPath,
       isBlockedAvatarUid: (uid) => { if (isVirtualSystemUid(uid)) return true; return false; },
       guardResponseAlive: (res) => { if (res.headersSent || res.writableEnded || res.destroyed) return; return true; },
       markConnectionClose: (res) => { res.setHeader('Connection', 'close'); },
@@ -1836,6 +1929,7 @@ process.on('SIGINT', () => {
   try { globalThis.__qqCatStopOnebotLauncher?.(); } catch {}
   try { globalThis.__qqCatStopWechatLauncher?.(); } catch {}
   try { globalThis.__qqCatStopWechatBot?.(); } catch {}
+  try { globalThis.__qqCatStopDesktopPet?.(); } catch {}
   try { globalThis.__qqCatStopExtensions?.(); } catch {}
   try { globalThis.__agyApiInstance?.closeAllWarmProcesses?.(); } catch {}
   try { globalThis.__qqCatFlushSocialV2State?.(); } catch {}
@@ -1853,6 +1947,7 @@ process.on('SIGTERM', () => {
   try { globalThis.__qqCatStopOnebotLauncher?.(); } catch {}
   try { globalThis.__qqCatStopWechatLauncher?.(); } catch {}
   try { globalThis.__qqCatStopWechatBot?.(); } catch {}
+  try { globalThis.__qqCatStopDesktopPet?.(); } catch {}
   try { globalThis.__qqCatStopExtensions?.(); } catch {}
   try { globalThis.__agyApiInstance?.closeAllWarmProcesses?.(); } catch {}
   try { globalThis.__qqCatFlushSocialV2State?.(); } catch {}

@@ -1707,6 +1707,74 @@ function renderOwnerProactiveLiveCards(st) {
     }
   }
 
+  const circBadge = document.getElementById('v2OpCircadianBadge');
+  const circBar = document.getElementById('v2OpCircadianBar');
+  const circHint = document.getElementById('v2OpCircadianHint');
+  if (circBadge && circBar && circHint) {
+    const circ = st.circadian || {};
+    const phase = String(circ.phase || 'awake');
+    const wakePct = Math.round((Number(circ.wakeProgress ?? 1) || 0) * 100);
+    const drowsyPct = Math.round((Number(circ.drowsiness ?? 0) || 0) * 100);
+    if (phase === 'waking') {
+      circBadge.className = 'mem-clarity-pill is-fuzzy';
+      circBadge.textContent = `🌅 ${circ.label || '刚醒迷糊'} · 清醒 ${wakePct}%`;
+      circBar.style.width = `${Math.max(8, Math.min(100, wakePct))}%`;
+      circHint.textContent = circ.promptHint || '刚起床正慢慢醒神，字句软糯慢半拍';
+    } else if (phase === 'drowsy') {
+      circBadge.className = 'mem-clarity-pill is-fuzzy';
+      circBadge.textContent = `🌙 ${circ.label || '睡前犯困'} · 困意 ${drowsyPct}%`;
+      circBar.style.width = `${Math.max(8, Math.min(100, 100 - drowsyPct))}%`;
+      circHint.textContent = circ.promptHint || '夜深泛起困意，精力回落说话轻软简短';
+    } else if (phase === 'sleeping') {
+      circBadge.className = 'mem-clarity-pill is-trace';
+      circBadge.textContent = `💤 ${circ.label || '半梦半醒'}`;
+      circBar.style.width = '10%';
+      circHint.textContent = circ.promptHint || '正处于休息熟睡状态，被叫醒时迷糊软糯';
+    } else {
+      circBadge.className = 'mem-clarity-pill is-clear';
+      circBadge.textContent = `☀️ ${circ.label || '清醒在线'}`;
+      circBar.style.width = '100%';
+      circHint.textContent = '白昼清醒常态（唤醒度 100%），不附加多余作息提示词';
+    }
+  }
+
+  const nextEvBadge = document.getElementById('v2OpNextEventBadge');
+  const nextEvSum = document.getElementById('v2OpNextEventSummary');
+  const recentEvTrail = document.getElementById('v2OpRecentEventTrail');
+  if (nextEvBadge && nextEvSum && recentEvTrail) {
+    const ev = st.nextCandidateEvent || null;
+    const evIcons = {
+      busy_guard: '🛡️',
+      follow_up: '💬',
+      circadian_care: '🍵',
+      life_share: '📱',
+      memory_echo: '🧶',
+      long_absence_miss: '💗',
+    };
+    if (ev && ev.category) {
+      const icon = evIcons[ev.category] || '✨';
+      nextEvBadge.className = ev.recommendSilence
+        ? 'mem-clarity-pill is-fuzzy'
+        : 'mem-clarity-pill is-vivid';
+      nextEvBadge.textContent = `${icon} ${ev.label || ev.category}${ev.recommendSilence ? '（建议静默）' : ''}`;
+      nextEvSum.textContent = ev.summary || '结合上下文与时间差自动评估主动切口';
+    } else {
+      nextEvBadge.className = 'mem-clarity-pill is-trace';
+      nextEvBadge.textContent = '💬 待配置管理员';
+      nextEvSum.textContent = '配置管理员 QQ 后将实时展示下一轮主动关怀事件分类';
+    }
+    const recentEvs = Array.isArray(st.recentProactiveEvents) ? st.recentProactiveEvents : [];
+    if (recentEvs.length > 0) {
+      const trailStr = recentEvs
+        .slice(-3)
+        .map((e) => `${evIcons[e.category] || '·'}${e.label || e.category}`)
+        .join(' → ');
+      recentEvTrail.textContent = `近期已用切口：${trailStr}（自动降权轮换防套路）`;
+    } else {
+      recentEvTrail.textContent = '近期已用切口：暂无已发送主动记录（自动防复读轮换）';
+    }
+  }
+
   const covWarn = document.getElementById('v2OpCoverageWarn');
   if (covWarn) {
     const cov = st.coverage;
@@ -2700,6 +2768,26 @@ function syncTtsSliderLabels() {
   }
 }
 
+let v2TtsRoleVoicesState = {};
+
+function renderTtsRoleBindingsList() {
+  const box = document.getElementById('v2TtsRoleBindList');
+  if (!box) return;
+  const entries = Object.entries(v2TtsRoleVoicesState || {});
+  if (entries.length === 0) {
+    box.textContent = '当前尚未配置角色专属声线绑定。';
+    return;
+  }
+  box.innerHTML = entries.map(([roleName, item]) => {
+    const summary = [
+      item.engine ? `引擎:${item.engine}` : '跟随全局引擎',
+      item.voice || item.doubaoVoice || item.geminiVoice || item.googlecloudVoice || item.breezeVoiceId || item.openaiVoice || '',
+      item.gptsovitsRefAudio ? `参考音频:${item.gptsovitsRefAudio}` : '',
+    ].filter(Boolean).join(' · ');
+    return `<span class="pill" style="margin:2px 6px 2px 0;display:inline-flex;align-items:center;gap:6px">🎭 <b>${esc(roleName)}</b>（${esc(summary || '默认参数')}）<button type="button" class="small" data-tts-unbind-role="${esc(roleName)}" style="padding:0 6px;min-height:20px">移除</button></span>`;
+  }).join('');
+}
+
 function collectTtsConfigFromForm() {
   const readTrim = (id) => document.getElementById(id)?.value?.trim() || '';
   return {
@@ -2710,6 +2798,8 @@ function collectTtsConfigFromForm() {
     pitch: formatTtsPitch(document.getElementById('v2TtsPitch')?.value),
     fallbackToSystem: document.getElementById('v2TtsFallbackSystem')?.checked !== false,
     fallbackToText: document.getElementById('v2TtsFallbackText')?.checked !== false,
+    strictRoleVoice: document.getElementById('v2TtsStrictRoleVoice')?.checked === true,
+    roleVoices: { ...v2TtsRoleVoicesState },
     doubaoApiKey: readTrim('v2TtsDoubaoKey'),
     doubaoVoice: readTrim('v2TtsDoubaoVoice') || 'zh_female_vv_uranus_bigtts',
     doubaoResourceId: readTrim('v2TtsDoubaoResourceId'),
@@ -2741,6 +2831,7 @@ function collectTtsConfigFromForm() {
     gptsovitsUrl: readTrim('v2TtsGptUrl') || 'http://127.0.0.1:9880/tts',
     gptsovitsRefAudio: readTrim('v2TtsGptRefAudio'),
     gptsovitsPromptText: readTrim('v2TtsGptPromptText'),
+    gptsovitsSplitMethod: document.getElementById('v2TtsGptSplitMethod')?.value || 'cut0',
   };
 }
 
@@ -2819,6 +2910,12 @@ function fillTtsConfigForm(cfg) {
   setVal('v2TtsGptUrl', cfg.gptsovitsUrl || 'http://127.0.0.1:9880/tts');
   setVal('v2TtsGptRefAudio', cfg.gptsovitsRefAudio || '');
   setVal('v2TtsGptPromptText', cfg.gptsovitsPromptText || '');
+  setVal('v2TtsGptSplitMethod', cfg.gptsovitsSplitMethod || 'cut0');
+  setChk('v2TtsStrictRoleVoice', cfg.strictRoleVoice === true);
+  v2TtsRoleVoicesState = (cfg.roleVoices && typeof cfg.roleVoices === 'object' && !Array.isArray(cfg.roleVoices))
+    ? JSON.parse(JSON.stringify(cfg.roleVoices))
+    : {};
+  renderTtsRoleBindingsList();
   syncTtsEnginePanels();
 }
 
@@ -2852,6 +2949,49 @@ document.getElementById('v2TtsGcVoicePreset')?.addEventListener('change', functi
   if (langEl && lang) langEl.value = lang;
 });
 
+document.getElementById('v2TtsRoleBindAddBtn')?.addEventListener('click', () => {
+  const roleName = document.getElementById('v2TtsRoleBindName')?.value?.trim() || '';
+  const msgEl = document.getElementById('v2TtsMsg');
+  if (!roleName) {
+    if (msgEl) { msgEl.textContent = '⚠️ 请先输入要绑定的角色卡名称'; msgEl.className = 'meta err'; }
+    return;
+  }
+  const eng = document.getElementById('v2TtsRoleBindEngine')?.value?.trim() || '';
+  const voiceId = document.getElementById('v2TtsRoleBindVoice')?.value?.trim() || '';
+  const gptRef = document.getElementById('v2TtsRoleBindGptRef')?.value?.trim() || '';
+  const gptPrompt = document.getElementById('v2TtsRoleBindGptPrompt')?.value?.trim() || '';
+  const entry = {};
+  if (eng) entry.engine = eng;
+  if (voiceId) {
+    const targetEng = eng || (document.getElementById('v2TtsEngine')?.value || 'edge');
+    if (targetEng === 'doubao') entry.doubaoVoice = voiceId;
+    else if (targetEng === 'gemini') entry.geminiVoice = voiceId;
+    else if (targetEng === 'googlecloud') entry.googlecloudVoice = voiceId;
+    else if (targetEng === 'breeze') entry.breezeVoiceId = voiceId;
+    else if (targetEng === 'openai') entry.openaiVoice = voiceId;
+    else entry.voice = voiceId;
+  }
+  if (gptRef) entry.gptsovitsRefAudio = gptRef;
+  if (gptPrompt) entry.gptsovitsPromptText = gptPrompt;
+  if (Object.keys(entry).length === 0) {
+    if (msgEl) { msgEl.textContent = '⚠️ 请至少选择专属引擎、音色 ID 或参考音频中的一项'; msgEl.className = 'meta err'; }
+    return;
+  }
+  v2TtsRoleVoicesState[roleName] = entry;
+  renderTtsRoleBindingsList();
+  if (msgEl) { msgEl.textContent = `🎭 已暂存角色「${roleName}」专属声线，点击「保存语音设置」后正式生效`; msgEl.className = 'meta ok'; }
+});
+
+document.getElementById('v2TtsRoleBindList')?.addEventListener('click', (ev) => {
+  const btn = ev.target.closest('[data-tts-unbind-role]');
+  if (!btn) return;
+  const roleName = btn.getAttribute('data-tts-unbind-role');
+  if (roleName && Object.prototype.hasOwnProperty.call(v2TtsRoleVoicesState, roleName)) {
+    delete v2TtsRoleVoicesState[roleName];
+    renderTtsRoleBindingsList();
+  }
+});
+
 document.getElementById('v2TtsPreviewBtn')?.addEventListener('click', async function () {
   this.disabled = true;
   const orig = this.textContent;
@@ -2861,8 +3001,10 @@ document.getElementById('v2TtsPreviewBtn')?.addEventListener('click', async func
   if (msgEl) { msgEl.textContent = '⏳ 正在合成试听音频…'; msgEl.className = 'meta'; }
   try {
     const text = document.getElementById('v2TtsPreviewText')?.value?.trim() || '主人好呀，这是一条测试语音，听起来自然吗？';
+    const previewRoleName = document.getElementById('v2TtsRoleBindName')?.value?.trim() || '';
     const r = await api('/api/voice/tts/preview', 'POST', {
       text,
+      roleName: previewRoleName,
       config: collectTtsConfigFromForm(),
     });
     if (r?.ok && r.audioBase64) {
@@ -2872,7 +3014,8 @@ document.getElementById('v2TtsPreviewBtn')?.addEventListener('click', async func
         audioEl.play?.().catch(() => {});
       }
       const kb = Math.max(1, Math.round((r.bytes || 0) / 1024));
-      if (msgEl) { msgEl.textContent = `✅ 试听就绪（引擎：${r.engineUsed} · ${kb} KB）`; msgEl.className = 'meta ok'; }
+      const roleTag = r.hasRoleBinding ? ` · 角色声线:${r.roleName}` : '';
+      if (msgEl) { msgEl.textContent = `✅ 试听就绪（引擎：${r.engineUsed}${roleTag} · ${kb} KB）`; msgEl.className = 'meta ok'; }
     } else {
       if (msgEl) { msgEl.textContent = '❌ ' + (r?.error || '试听失败'); msgEl.className = 'meta err'; }
     }

@@ -2198,6 +2198,8 @@ function renderWechatDualPanel(data, { fillForm = false } = {}) {
     if (nameEl && cfg.selfName !== undefined) nameEl.value = String(cfg.selfName || '');
     const watchEl = document.getElementById('wxDualWatch');
     if (watchEl && cfg.watch !== undefined) watchEl.value = String(cfg.watch || '');
+    const ownerWxEl = document.getElementById('wxDualOwnerId');
+    if (ownerWxEl && cfg.ownerWechatId !== undefined) ownerWxEl.value = String(cfg.ownerWechatId || '');
   }
 }
 
@@ -2234,6 +2236,7 @@ async function saveWechatDualConfig({ silent = false } = {}) {
     enabled: true,
     autoStart: Boolean(document.getElementById('wxDualAutoStart')?.checked),
     selfName: document.getElementById('wxDualSelfName')?.value?.trim() || '微信哈基米',
+    ownerWechatId: document.getElementById('wxDualOwnerId')?.value?.trim() || '',
     watch: document.getElementById('wxDualWatch')?.value?.trim() || '',
   };
   const r = await api('/api/wechat/config', 'POST', { config: payload });

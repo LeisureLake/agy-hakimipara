@@ -557,12 +557,20 @@ export function createSendChainAndPromptQueue(deps) {
       ? (Number(cfg.semanticAux?.historyEmbedTimeoutMs) || 1200)
       : (Number(cfg.semanticAux?.wakeEmbedTimeoutMs) || 260);
     try {
-      const isPriv = isPrivateSessionKey(key);
+      const isPriv = isPrivateSessionKey(key) || key === 'desktop:pet';
+      const isOwnerMem = typeof deps.isOwnerPrivateSessionKey === 'function'
+        ? Boolean(deps.isOwnerPrivateSessionKey(key))
+        : false;
+      const rawInterop = (isOwnerMem && typeof deps.getOwnerInteropContext === 'function')
+        ? deps.getOwnerInteropContext()
+        : null;
+      const ownerInterop = (rawInterop && rawInterop.syncEnabled !== false) ? rawInterop : null;
       const lastIn = st.recentMessages?.findLast(m => m && !m.isSelf);
       const speaker = String(lastIn?.userId ?? lastIn?.senderId ?? '').replace(/\D/g, '');
       return await sqliteMemory.recallAsync({
         scope: key, query, limit: 4, includeDm: isPriv,
         ownerUid: speaker || (isPriv ? parsePlatformKey(key)?.id : '') || '',
+        ownerInterop,
         embedFn: txt => semanticAux.embedText(txt),
         embedTimeoutMs,
       });

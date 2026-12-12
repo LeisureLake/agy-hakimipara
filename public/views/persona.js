@@ -1030,8 +1030,196 @@ try {
   if (['role', 'studio', 'voice', 'mood', 'style', 'stickers'].includes(savedTab)) currentPersonaTab = savedTab;
 } catch {}
 
+function buildPetEmbedOrPopupUrl(mode = 'embed') {
+  if (window.__CAT_MCP_APP__ || !/^https?:$/i.test(window.location.protocol || '')) {
+    return '';
+  }
+  try {
+    const u = new URL('/pet', window.location.origin);
+    const sidecarBoot = window.__CAT_SIDECAR__ || null;
+    const qs = new URLSearchParams(window.location.search);
+    const consoleTok = (sidecarBoot && sidecarBoot.consoleToken)
+      || (typeof safeStorageGet === 'function' ? (safeStorageGet('consoleToken') || safeStorageGet('qq_bridge_console_token')) : '')
+      || (!sidecarBoot?.embedded ? qs.get('token') : '')
+      || '';
+    const sidecarTok = (sidecarBoot && sidecarBoot.sidecarToken)
+      || qs.get('sidecarToken')
+      || (sidecarBoot?.embedded ? qs.get('token') : '')
+      || '';
+    if (consoleTok) u.searchParams.set('token', consoleTok);
+    if (sidecarTok) u.searchParams.set('sidecarToken', sidecarTok);
+    u.searchParams.set('mode', mode);
+    return u.toString();
+  } catch {
+    return '';
+  }
+}
+
+async function loadDesktopPetConsolePanel() {
+  const frame = document.getElementById('petPreviewFrame');
+  const mcpInline = document.getElementById('petMcpInlineStage');
+  const embedUrl = buildPetEmbedOrPopupUrl('embed');
+  if (embedUrl) {
+    if (mcpInline) { mcpInline.hidden = true; mcpInline.style.display = 'none'; }
+    if (frame) {
+      frame.hidden = false;
+      frame.style.display = 'block';
+      if (frame.getAttribute('src') !== embedUrl) {
+        frame.setAttribute('src', embedUrl);
+      }
+    }
+  } else {
+    if (frame) { frame.hidden = true; frame.style.display = 'none'; }
+    if (mcpInline) { mcpInline.hidden = false; mcpInline.style.display = 'flex'; }
+  }
+  try {
+    const snap = await api('/api/pet/status');
+    if (!snap?.ok) return;
+    const cfg = snap.config || {};
+    const setVal = (id, v) => { const el = document.getElementById(id); if (el && v !== undefined) el.value = String(v); };
+    const setChk = (id, v) => { const el = document.getElementById(id); if (el) el.checked = Boolean(v); };
+    setVal('petSkinSelect', cfg.skin || 'gemini-rig');
+    setVal('petCustomNameInput', cfg.petName || '');
+    setVal('petFpsInput', cfg.fps || 12);
+    setVal('petScaleInput', cfg.scale || 1);
+    const fpsLbl = document.getElementById('petFpsVal');
+    if (fpsLbl) fpsLbl.textContent = String(cfg.fps || 12);
+    const scaleLbl = document.getElementById('petScaleVal');
+    if (scaleLbl) scaleLbl.textContent = Number(cfg.scale || 1).toFixed(2).replace(/\.00$/, '.0');
+    setChk('petFocusCheckbox', cfg.focusMode === true);
+    setChk('petVoiceCheckbox', cfg.voiceEnabled === true);
+    setChk('petSyncMemoryCheckbox', cfg.syncMemoryWithChat !== false);
+    setChk('petMirrorBubbleCheckbox', cfg.mirrorCrossChannelBubble !== false);
+
+    const mcpTitle = document.getElementById('petMcpInlineTitle');
+    if (mcpTitle) mcpTitle.textContent = `🐾 ${snap.displayName || 'Gemini 猫耳娘'}（内嵌快聊）`;
+    const mcpEmo = document.getElementById('petMcpInlineEmotion');
+    if (mcpEmo) mcpEmo.textContent = `✨ ${snap.emotion || 'confident'}`;
+    if (snap.lastBubble?.text) {
+      const mcpBub = document.getElementById('petMcpInlineBubble');
+      if (mcpBub) mcpBub.textContent = snap.lastBubble.text;
+    }
+
+    const statusPill = document.getElementById('petConsoleStatusPill');
+    if (statusPill) {
+      statusPill.textContent = cfg.focusMode
+        ? '🎯 专注免打扰中'
+        : `✨ ${snap.displayName || 'Gemini 猫耳娘'} · ${snap.workStatus || 'idle'}`;
+    }
+    const interopPill = document.getElementById('petConsoleInteropPill');
+    if (interopPill && snap.interop) {
+      const ch = ['桌宠'];
+      if (snap.interop.ownerQqConfigured) ch.push(`QQ(${snap.interop.ownerQq})`);
+      if (snap.interop.ownerWechatConfigured) ch.push(`微信(${snap.interop.ownerWechatId})`);
+      interopPill.textContent = snap.interop.syncEnabled
+        ? `🔗 猫的记忆互通：${ch.join(' ↔ ')}`
+        : '🔒 桌宠独立记忆';
+      interopPill.className = snap.interop.syncEnabled ? 'pill g' : 'pill';
+    }
+  } catch {}
+}
+
+(function initDesktopPetConsoleActions() {
+  document.getElementById('petFpsInput')?.addEventListener('input', function () {
+    const el = document.getElementById('petFpsVal');
+    if (el) el.textContent = this.value;
+  });
+  document.getElementById('petScaleInput')?.addEventListener('input', function () {
+    const el = document.getElementById('petScaleVal');
+    if (el) el.textContent = Number(this.value).toFixed(2).replace(/\.00$/, '.0');
+  });
+  document.getElementById('petOpenPopupBtn')?.addEventListener('click', async function () {
+    const msg = document.getElementById('petConsoleMsg');
+    this.disabled = true;
+    try {
+      const r = await api('/api/pet/open', 'POST', {});
+      if (r?.ok) {
+        if (msg) { msg.textContent = '🐾 已在桌面弹出独立桌宠小窗'; msg.className = 'meta ok'; }
+        return;
+      }
+    } catch {} finally {
+      this.disabled = false;
+    }
+    const popUrl = buildPetEmbedOrPopupUrl('popup');
+    if (popUrl) {
+      window.open(popUrl, 'hakimi_gemini_pet', 'width=380,height=520,menubar=no,toolbar=no,location=no,status=no');
+    } else if (msg) {
+      msg.textContent = '终端执行 npm run pet 即可打开独立桌宠小窗';
+      msg.className = 'meta';
+    }
+  });
+  const sendInlineMcpPetChat = async () => {
+    const input = document.getElementById('petMcpChatInput');
+    const btn = document.getElementById('petMcpChatSendBtn');
+    const bub = document.getElementById('petMcpInlineBubble');
+    const emo = document.getElementById('petMcpInlineEmotion');
+    const text = input?.value?.trim() || '';
+    if (!text) return;
+    if (input) input.value = '';
+    if (btn) { btn.disabled = true; btn.textContent = '思考…'; }
+    if (bub) bub.textContent = `🧑‍💻 主人：${text}\n💭 猫猫思考中…`;
+    try {
+      const r = await api('/api/pet/chat', 'POST', { text });
+      if (r?.ok) {
+        if (bub) bub.textContent = r.reply || '喵呜～';
+        if (emo) emo.textContent = `✨ ${r.emotion || 'confident'}`;
+      } else if (bub) {
+        bub.textContent = `❌ ${r?.error || '对话失败'}`;
+      }
+    } catch (err) {
+      if (bub) bub.textContent = `❌ ${err?.message ?? err}`;
+    } finally {
+      if (btn) { btn.disabled = false; btn.textContent = '发送'; }
+    }
+  };
+  document.getElementById('petMcpChatSendBtn')?.addEventListener('click', () => { void sendInlineMcpPetChat(); });
+  document.getElementById('petMcpChatInput')?.addEventListener('keydown', (ev) => {
+    if (ev.key === 'Enter') { ev.preventDefault(); void sendInlineMcpPetChat(); }
+  });
+  document.getElementById('petCopyCliBtn')?.addEventListener('click', async () => {
+    const msg = document.getElementById('petConsoleMsg');
+    try {
+      await navigator.clipboard.writeText('npm run pet');
+      if (msg) { msg.textContent = '✅ 已复制命令 npm run pet'; msg.className = 'meta ok'; }
+    } catch {
+      if (msg) { msg.textContent = '终端执行：npm run pet'; msg.className = 'meta'; }
+    }
+  });
+  document.getElementById('petRefreshConsoleBtn')?.addEventListener('click', () => {
+    void loadDesktopPetConsolePanel();
+  });
+  document.getElementById('petSaveConfigBtn')?.addEventListener('click', async function () {
+    this.disabled = true;
+    const msg = document.getElementById('petConsoleMsg');
+    try {
+      const payload = {
+        skin: document.getElementById('petSkinSelect')?.value || 'gemini-rig',
+        petName: document.getElementById('petCustomNameInput')?.value?.trim() || '',
+        fps: Number(document.getElementById('petFpsInput')?.value) || 12,
+        scale: Number(document.getElementById('petScaleInput')?.value) || 1,
+        focusMode: document.getElementById('petFocusCheckbox')?.checked === true,
+        voiceEnabled: document.getElementById('petVoiceCheckbox')?.checked === true,
+        syncMemoryWithChat: document.getElementById('petSyncMemoryCheckbox')?.checked !== false,
+        mirrorCrossChannelBubble: document.getElementById('petMirrorBubbleCheckbox')?.checked !== false,
+      };
+      const r = await api('/api/pet/config', 'POST', { config: payload });
+      if (r?.ok) {
+        if (msg) { msg.textContent = '✅ 桌宠设置已保存并实时同步'; msg.className = 'meta ok'; }
+        await loadDesktopPetConsolePanel();
+      } else if (msg) {
+        msg.textContent = '❌ ' + (r?.error || '保存失败');
+        msg.className = 'meta err';
+      }
+    } catch (err) {
+      if (msg) { msg.textContent = '❌ ' + (err?.message ?? err); msg.className = 'meta err'; }
+    } finally {
+      this.disabled = false;
+    }
+  });
+})();
+
 function setPersonaMainTab(tab) {
-  const valid = ['role', 'studio', 'voice', 'mood', 'style', 'stickers'];
+  const valid = ['role', 'studio', 'voice', 'mood', 'style', 'stickers', 'pet'];
   currentPersonaTab = valid.includes(tab) ? tab : 'role';
   try { localStorage.setItem(PERSONA_TAB_KEY, currentPersonaTab); } catch {}
   document.querySelectorAll('#personaMainTabs [data-persona-tab]').forEach((btn) => {
@@ -1043,7 +1231,7 @@ function setPersonaMainTab(tab) {
     const k = panel.dataset.personaPanel;
     const visible = k === currentPersonaTab;
     panel.classList.toggle('persona-tab-hidden', !visible);
-    if (k === 'studio' || k === 'voice' || k === 'mood' || k === 'stickers') {
+    if (k === 'studio' || k === 'voice' || k === 'mood' || k === 'stickers' || k === 'pet') {
       panel.classList.add('span-all');
     }
   });
@@ -1059,6 +1247,9 @@ function setPersonaMainTab(tab) {
   if (currentPersonaTab === 'stickers') {
     if (typeof loadStickerManager === 'function') void loadStickerManager();
     if (typeof loadKaomojiConfig === 'function') void loadKaomojiConfig();
+  }
+  if (currentPersonaTab === 'pet') {
+    void loadDesktopPetConsolePanel();
   }
   const seg = document.getElementById('personaMainTabs')?.__lgSeg;
   if (seg && typeof seg.sync === 'function') {
