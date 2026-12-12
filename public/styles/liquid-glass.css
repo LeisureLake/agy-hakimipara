@@ -5494,13 +5494,110 @@
     animation: lgTabPanelEnter 0.225s cubic-bezier(0.22, 1, 0.36, 1) var(--lg-tab-delay, 0ms) both !important;
   }
   @media (prefers-reduced-motion: reduce) {
-    .lg-tab-exit-ghost {
+    .lg-tab-exit-ghost,
+    .lg-page-exit-ghost {
       display: none !important;
     }
     .is-lg-tab-enter,
     .is-lg-tab-enter > * {
       animation: none !important;
     }
+  }
+
+  /* ── v3.5.0-beta.16: 左侧一级导航 (#mainNav) 液态玻璃纵向弹簧滑块 + 一级切页上下空间同频滑移与焦平面凝结 ── */
+  html:not([data-theme-variant^="google-"]) #mainNav.has-lg-nav-thumb {
+    position: relative;
+  }
+  html:not([data-theme-variant^="google-"]) #mainNav.has-lg-nav-thumb .nav-item,
+  html:not([data-theme-variant^="google-"]) #mainNav.has-lg-nav-thumb .nav-label {
+    position: relative;
+    z-index: 1;
+  }
+  html:not([data-theme-variant^="google-"]) #mainNav.has-lg-nav-thumb .lg-nav-thumb {
+    position: absolute;
+    left: 0;
+    top: 0;
+    z-index: 0;
+    pointer-events: none;
+    border-radius: 11px;
+    transform-origin: 50% 50%;
+    will-change: transform, width, height;
+    background: linear-gradient(
+      180deg,
+      rgba(255, 255, 255, calc(0.88 - var(--nav-flight, 0) * 0.34)) 0%,
+      rgba(255, 255, 255, calc(0.56 - var(--nav-flight, 0) * 0.24)) 100%
+    );
+    border: 1px solid rgba(255, 255, 255, 0.92);
+    box-shadow:
+      inset 0 1.5px 1px rgba(255, 255, 255, 0.98),
+      inset 1px 0 1.5px rgba(56, 189, 248, calc(0.14 + var(--nav-flight, 0) * 0.24)),
+      inset -1px 0 1.5px rgba(232, 121, 249, calc(0.12 + var(--nav-flight, 0) * 0.20)),
+      0 8px 20px -5px rgba(31, 38, 135, 0.16);
+  }
+  html[data-theme="dark"]:not([data-theme-variant^="google-"]) #mainNav.has-lg-nav-thumb .lg-nav-thumb {
+    background: linear-gradient(
+      180deg,
+      rgba(84, 150, 255, calc(0.32 - var(--nav-flight, 0) * 0.10)) 0%,
+      rgba(124, 58, 237, calc(0.17 - var(--nav-flight, 0) * 0.06)) 100%
+    );
+    border-color: rgba(255, 255, 255, 0.28);
+    box-shadow:
+      inset 0 1.2px 0.8px rgba(255, 255, 255, 0.42),
+      inset 1px 0 1.8px rgba(56, 189, 248, calc(0.18 + var(--nav-flight, 0) * 0.24)),
+      inset -1px 0 1.8px rgba(232, 121, 249, calc(0.14 + var(--nav-flight, 0) * 0.20)),
+      0 10px 24px -5px rgba(0, 0, 0, 0.52);
+  }
+  html:not([data-theme-variant^="google-"]) #mainNav.has-lg-nav-thumb .nav-item.active {
+    background: transparent !important;
+    border-color: transparent !important;
+    box-shadow: none !important;
+  }
+
+  /* 一级切页纵向空间同向滑移（跟随菜单上下相对位置 --lg-page-shift-y）+ 离场交叠消融 + 内部子层焦平面凝结 */
+  @keyframes cardEaseOutIn {
+    from {
+      opacity: 0;
+      transform: translate3d(0, var(--lg-page-shift-y, 10px), 0);
+    }
+    to {
+      opacity: 1;
+      transform: translate3d(0, 0, 0);
+    }
+  }
+  @keyframes cardStaggerPop {
+    0% {
+      opacity: 0;
+      transform: translate3d(0, var(--lg-page-shift-y, 12px), 0) scale(0.992);
+    }
+    100% {
+      opacity: 1;
+      transform: translate3d(0, 0, 0) scale(1);
+    }
+  }
+  @keyframes lgPageGhostExit {
+    0% {
+      opacity: 0.9;
+      transform: translate3d(0, 0, 0) scale(1);
+    }
+    100% {
+      opacity: 0;
+      transform: translate3d(0, var(--lg-page-exit-y, -11px), 0) scale(0.992);
+    }
+  }
+  .page-heading {
+    animation: cardEaseOutIn 0.21s cubic-bezier(0.22, 1, 0.36, 1) both;
+  }
+  html:not(.spring-reduced-motion) .is-stagger-pop {
+    animation: cardStaggerPop 0.215s cubic-bezier(0.22, 1, 0.36, 1) var(--stagger-delay, 0ms) both !important;
+  }
+  html:not(.spring-reduced-motion) section.card.is-stagger-pop > *:not(.ms-lg-thumb) {
+    animation: lgTabOpticalFocus 0.155s cubic-bezier(0.22, 1, 0.36, 1) var(--stagger-delay, 0ms) both;
+  }
+  html:not(.spring-reduced-motion) section.card.lg-page-exit-ghost {
+    animation: lgPageGhostExit 0.16s cubic-bezier(0.32, 0.72, 0, 1) both !important;
+  }
+  html:not(.spring-reduced-motion) section.card.lg-page-exit-ghost > *:not(.ms-lg-thumb) {
+    animation: lgTabGhostChildDefocus 0.16s cubic-bezier(0.32, 0.72, 0, 1) both;
   }
 
 

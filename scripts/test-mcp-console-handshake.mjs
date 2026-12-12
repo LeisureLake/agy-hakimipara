@@ -167,6 +167,10 @@ function bootEmbeddedMcpPanel(html, { respondInitialize = true, respondOpenBrows
           if (sel.includes('.lg-slider')) return [realRangeInput];
           if (sel === '[data-page]') return dataPageEls;
           if (sel === 'section[data-page]') return dataPageEls;
+          const mCardPage = sel.match(/^section(?:\.card)?\[data-page="([^"]+)"\](?::not\(\[hidden\]\))?$/);
+          if (mCardPage) {
+            return dataPageEls.filter((el) => el.dataset.page === mCardPage[1] && (!sel.includes(':not([hidden])') || !el.hidden));
+          }
           return [];
         };
       }
@@ -595,5 +599,31 @@ test('v3.5.0-beta.13 OneBot 已连接自动收起、零跨页泄漏与全量二�
   assert.doesNotMatch(cardEnterBlock, /filter:\s*blur/, '顶层玻璃卡根节点严禁直接叠加 filter:blur 以免打断 backdrop-filter');
   assert.match(lgCssSrc, /@keyframes\s+lgTabOpticalFocus/, '内部子层应独立执行光学焦平面凝结对焦');
   assert.match(lgCssSrc, /@keyframes\s+lgTabCausticSweep/, '玻璃卡入场应联动同向焦散高光掠影');
+
+  // 5) v3.5.0-beta.16 左侧一级导航 (#mainNav) 液态玻璃弹簧胶囊与纵向同频空间切页校验
+  assert.equal(panel.getEl('mainNav').classList.contains('has-lg-nav-thumb'), true, '左侧一级导航应挂载纵向液态滑块');
+  const downNav = panel.win.resolvePrimaryNavDirection('overview', 'sessions');
+  assert.equal(downNav.dirY, 1, '从运行总览切向下方群聊与白名单应为正向 dirY=1');
+  assert.ok(downNav.span >= 6);
+  const upNav = panel.win.resolvePrimaryNavDirection('operations', 'live');
+  assert.equal(upNav.dirY, -1, '从底部调试与运维回切上方实时围观应为负向 dirY=-1');
+  assert.ok(upNav.span >= 10);
+
+  panel.win.setConsolePage('overview', { updateHash: false });
+  panel.win.setConsolePage('operations', { updateHash: false });
+  const activeOpsCard = panel.getEl('section-test-send');
+  assert.equal(activeOpsCard.classList.contains('is-stagger-pop'), true);
+  assert.ok(parseInt(activeOpsCard.style.getPropertyValue('--lg-page-shift-y'), 10) > 0, '向下切页入场位移应为正向自下而上滑入');
+
+  panel.win.setConsolePage('live', { updateHash: false });
+  const liveCard = panel.getEl('section-live');
+  assert.equal(liveCard.classList.contains('is-stagger-pop'), true);
+  assert.ok(parseInt(liveCard.style.getPropertyValue('--lg-page-shift-y'), 10) < 0, '向上回切入场位移应为负向自上而下滑入');
+
+  await panel.advanceTime(300);
+  assert.equal(liveCard.classList.contains('is-stagger-pop'), false, '一级切页过渡结束后应清空类名保持静止零开销');
+  assert.equal(liveCard.style.getPropertyValue('--lg-page-shift-y'), '');
+  assert.match(lgCssSrc, /#mainNav\.has-lg-nav-thumb\s+\.lg-nav-thumb/, '样式表应声明左侧一级导航液态滑块胶囊');
+  assert.match(lgCssSrc, /@keyframes\s+lgPageGhostExit/, '样式表应声明一级切页纵向离场交叠消融关键帧');
 });
 

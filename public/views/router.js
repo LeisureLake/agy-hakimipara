@@ -13,13 +13,132 @@ const isStreamlinedMotionTheme = () => {
   return typeof v === 'string' && v.startsWith('google-');
 };
 
-function staggerRevealCards(nodeList, { baseDelay = 0, stepMs = 18, maxDelay = 90, sortVisual = true } = {}) {
+var PRIMARY_NAV_ORDER_FALLBACK = [
+  'overview', 'live', 'persona', 'memory',
+  'social-v2', 'slang',
+  'onboarding', 'sessions', 'bilibili', 'douyin', 'ncm',
+  'usage', 'access', 'operations',
+];
+var __lgPageStageGhosts = __lgPageStageGhosts || new WeakMap();
+
+function resolvePrimaryNavDirection(prevPage, nextPage) {
+  let order = [];
+  const navBtns = document.querySelectorAll('#mainNav [data-view]');
+  if (navBtns && navBtns.length) {
+    order = Array.from(navBtns)
+      .filter((b) => b && b.style?.display !== 'none' && !b.hidden)
+      .map((b) => b.dataset?.view)
+      .filter(Boolean);
+  }
+  if (!order.length) order = PRIMARY_NAV_ORDER_FALLBACK;
+  const prevIdx = order.indexOf(prevPage);
+  const nextIdx = order.indexOf(nextPage);
+  if (prevIdx < 0 || nextIdx < 0 || prevIdx === nextIdx) {
+    return { dirY: 1, span: 1, changed: Boolean(prevPage && nextPage && prevPage !== nextPage) };
+  }
+  return {
+    dirY: nextIdx > prevIdx ? 1 : -1,
+    span: Math.max(1, Math.abs(nextIdx - prevIdx)),
+    changed: true,
+  };
+}
+window.resolvePrimaryNavDirection = resolvePrimaryNavDirection;
+
+function spawnOutgoingPageGhosts(prevPage, dirY = 1, span = 1) {
+  const reduced = Boolean((__reducedMotionQuery && __reducedMotionQuery.matches) || document.documentElement?.classList?.contains('spring-reduced-motion'));
+  if (reduced || !prevPage) return;
+  const sign = dirY < 0 ? -1 : 1;
+  const shiftAbs = Math.min(20, 13 + Math.max(0, (Number(span) || 1) - 1) * 1.4);
+  const exitY = -sign * Math.round(shiftAbs * 0.74);
+  const candidates = Array.from(document.querySelectorAll(`section.card[data-page="${prevPage}"]:not([hidden])`))
+    .filter((el) => el && !el.classList?.contains('persona-tab-hidden') && el.offsetWidth > 0 && el.offsetHeight > 0)
+    .slice(0, 2);
+  if (!candidates.length) return;
+  const maxGhostH = Math.max(480, (typeof window.innerHeight === 'number' && window.innerHeight > 0) ? window.innerHeight - 90 : 720);
+  const prepared = [];
+  for (const el of candidates) {
+    const stage = el.offsetParent || el.parentElement;
+    if (!stage || typeof el.cloneNode !== 'function' || typeof stage.appendChild !== 'function') continue;
+    try {
+      const ghost = el.cloneNode(true);
+      if (!ghost || !ghost.style) continue;
+      ghost.removeAttribute?.('id');
+      ghost.removeAttribute?.('data-page');
+      ghost.removeAttribute?.('data-persona-panel');
+      ghost.querySelectorAll?.('[id],[name],[for]').forEach((n) => {
+        n.removeAttribute('id');
+        n.removeAttribute('name');
+        n.removeAttribute('for');
+      });
+      ghost.hidden = false;
+      ghost.inert = true;
+      ghost.tabIndex = -1;
+      ghost.setAttribute?.('aria-hidden', 'true');
+      ghost.classList?.remove('is-stagger-pop', 'is-lg-tab-enter', 'is-subpanel-pop');
+      ghost.classList?.add('lg-page-exit-ghost');
+      prepared.push({
+        ghost,
+        stage,
+        left: el.offsetLeft || 0,
+        top: el.offsetTop || 0,
+        width: el.offsetWidth,
+        height: Math.min(el.offsetHeight, maxGhostH),
+      });
+    } catch {}
+  }
+  const stages = new Set(prepared.map((p) => p.stage));
+  for (const stage of stages) {
+    const old = __lgPageStageGhosts.get(stage);
+    if (old) {
+      clearTimeout(old.timer);
+      old.nodes.forEach((n) => { try { n.remove(); } catch {} });
+      if (old.addedRel) stage.classList?.remove('lg-tab-stage-rel');
+      __lgPageStageGhosts.delete(stage);
+    }
+    let addedRel = false;
+    try {
+      const pos = typeof window.getComputedStyle === 'function' ? window.getComputedStyle(stage)?.position : '';
+      if (!pos || pos === 'static') {
+        stage.classList?.add('lg-tab-stage-rel');
+        addedRel = true;
+      }
+    } catch {}
+    const nodes = [];
+    for (const p of prepared) {
+      if (p.stage !== stage) continue;
+      p.ghost.style.position = 'absolute';
+      p.ghost.style.left = `${p.left}px`;
+      p.ghost.style.top = `${p.top}px`;
+      p.ghost.style.width = `${p.width}px`;
+      p.ghost.style.maxHeight = `${p.height}px`;
+      p.ghost.style.overflow = 'hidden';
+      p.ghost.style.pointerEvents = 'none';
+      p.ghost.style.margin = '0';
+      p.ghost.style.zIndex = '2';
+      p.ghost.style.setProperty('--lg-page-exit-y', `${exitY}px`);
+      stage.appendChild(p.ghost);
+      nodes.push(p.ghost);
+    }
+    if (nodes.length) {
+      const timer = setTimeout(() => {
+        nodes.forEach((n) => { try { n.remove(); } catch {} });
+        if (addedRel) stage.classList?.remove('lg-tab-stage-rel');
+        __lgPageStageGhosts.delete(stage);
+      }, 168);
+      __lgPageStageGhosts.set(stage, { nodes, timer, addedRel });
+    } else if (addedRel) {
+      stage.classList?.remove('lg-tab-stage-rel');
+    }
+  }
+}
+
+function staggerRevealCards(nodeList, { baseDelay = 0, stepMs = 18, maxDelay = 90, sortVisual = true, shiftY = null } = {}) {
   if (__reducedMotionQuery && __reducedMotionQuery.matches) return;
   if (!nodeList) return;
   stepMs = Math.min(stepMs, 22);
   maxDelay = Math.min(maxDelay, 110);
   baseDelay = Math.min(baseDelay, 80);
-  let items = Array.from(nodeList).filter((el) => el && !el.hidden && el.offsetParent !== null);
+  let items = Array.from(nodeList).filter((el) => el && !el.hidden && !el.classList?.contains('persona-tab-hidden') && el.offsetParent !== null);
   if (!items.length) return;
 
   if (sortVisual && items.length > 1) {
@@ -36,13 +155,16 @@ function staggerRevealCards(nodeList, { baseDelay = 0, stepMs = 18, maxDelay = 9
     if (prevTimer) clearTimeout(prevTimer);
     el.classList.remove('is-stagger-pop');
     el.style.removeProperty('--stagger-delay');
+    el.style.removeProperty('--lg-page-shift-y');
   }
   // 强制轻量 reflow，确保连续重复点击同一导航/刷新按钮时动画从 0% 重新干脆弹出
   void document.body.offsetWidth;
 
+  const hasCustomY = Number.isFinite(shiftY);
   items.forEach((el, idx) => {
     const delay = Math.min(maxDelay, baseDelay + idx * stepMs);
     el.style.setProperty('--stagger-delay', `${delay}ms`);
+    if (hasCustomY) el.style.setProperty('--lg-page-shift-y', `${Math.round(shiftY)}px`);
     el.classList.add('is-stagger-pop');
 
     const cleanup = () => {
@@ -53,34 +175,44 @@ function staggerRevealCards(nodeList, { baseDelay = 0, stepMs = 18, maxDelay = 9
       }
       el.classList.remove('is-stagger-pop');
       el.style.removeProperty('--stagger-delay');
+      el.style.removeProperty('--lg-page-shift-y');
     };
     el.addEventListener('animationend', cleanup, { once: true });
-    __staggerTimers.set(el, setTimeout(cleanup, delay + 220));
+    __staggerTimers.set(el, setTimeout(cleanup, delay + 235));
   });
 }
 window.staggerRevealCards = staggerRevealCards;
 
-function triggerPageCardCascade(page) {
+function triggerPageCardCascade(page, { dirY = 1, span = 1 } = {}) {
   if (__reducedMotionQuery && __reducedMotionQuery.matches) return;
   const streamlined = isStreamlinedMotionTheme();
+  const sign = dirY < 0 ? -1 : 1;
+  const shiftY = Math.round(sign * Math.min(20, 13 + Math.max(0, (Number(span) || 1) - 1) * 1.4));
   const heading = document.querySelector('.page-heading');
   if (heading) {
+    heading.style.setProperty('--lg-page-shift-y', `${Math.round(sign * 10)}px`);
     heading.style.animation = 'none';
     void heading.offsetWidth;
     heading.style.animation = '';
   }
 
   const topCards = [];
+  const jumpNav = document.querySelector(`.page-jump-nav[data-page="${page}"]:not([hidden])`);
+  if (jumpNav) topCards.push(jumpNav);
+  if (page === 'persona') {
+    const pWrap = document.getElementById('personaSubNavWrap');
+    if (pWrap && !pWrap.hidden) topCards.push(pWrap);
+  }
   if (page === 'overview') {
     const banner = document.getElementById('onboardingQuickBanner');
     if (banner && !banner.hidden) topCards.push(banner);
     document.querySelectorAll('#overviewSummary:not([hidden]) > .metric').forEach((m) => topCards.push(m));
   }
   document.querySelectorAll(`section.card[data-page="${page}"]:not([hidden])`).forEach((sec) => {
-    topCards.push(sec);
+    if (!sec.classList?.contains('persona-tab-hidden')) topCards.push(sec);
   });
 
-  // 按屏幕真实视觉流排定主卡片弹出次序
+  // 按屏幕真实视觉流排定主卡片弹出次序；向上回切侧边栏时自下而上或同步回落
   const measuredTop = topCards
     .filter((el) => el.offsetParent !== null)
     .map((el) => {
@@ -89,12 +221,12 @@ function triggerPageCardCascade(page) {
     })
     .sort((a, b) => (a.row !== b.row ? a.row - b.row : a.left - b.left));
 
-  // Emil remove-animations / apple-design: 高频侧栏切页只做一轮 180ms 极速微升缓出，跳过细碎二级按钮二次延迟级联，保证跟手瞬开
+  // Emil remove-animations / apple-design: 侧栏一级切页根据菜单相对上下方向执行纵向同向空间滑移 + 内部焦平面凝结
   staggerRevealCards(
     measuredTop.map((x) => x.el),
     streamlined
-      ? { baseDelay: 0, stepMs: 16, maxDelay: 72, sortVisual: false }
-      : { baseDelay: 0, stepMs: 18, maxDelay: 90, sortVisual: false }
+      ? { baseDelay: 0, stepMs: 15, maxDelay: 72, sortVisual: false, shiftY }
+      : { baseDelay: 0, stepMs: 17, maxDelay: 90, sortVisual: false, shiftY }
   );
 }
 window.triggerPageCardCascade = triggerPageCardCascade;
@@ -438,7 +570,6 @@ function normalizeConsolePage(page) {
   const mapped = Object.hasOwn(consolePageAliases, raw) ? consolePageAliases[raw] : raw;
   return Object.hasOwn(consolePages, mapped) ? mapped : 'overview';
 }
-window.setConsolePage = setConsolePage;
 
 const __bootLoadedPages = new Set();
 function ensurePageBootLoaded(page) {
@@ -490,6 +621,8 @@ window.ensurePageBootLoaded = ensurePageBootLoaded;
 
 function setConsolePage(page, { updateHash = true, focus = false, target = '' } = {}) {
   page = normalizeConsolePage(page);
+  const prevPage = typeof currentConsolePage === 'string' ? currentConsolePage : '';
+  const navMotion = resolvePrimaryNavDirection(prevPage, page);
   const gpPage = document.getElementById('v2GroupProactivePage');
   if (currentConsolePage === 'social-v2' && page !== currentConsolePage && gpPage && !gpPage.hidden) {
     if (typeof closeProactiveGroups === 'function') closeProactiveGroups(false);
@@ -501,6 +634,9 @@ function setConsolePage(page, { updateHash = true, focus = false, target = '' } 
   const mcPage = document.getElementById('v2MusicConfigPage');
   if (currentConsolePage === 'social-v2' && page !== currentConsolePage && mcPage && !mcPage.hidden) {
     if (typeof closeMusicConfigPage === 'function') closeMusicConfigPage(false);
+  }
+  if (window.__allViewsBootstrapped && navMotion.changed) {
+    spawnOutgoingPageGhosts(prevPage, navMotion.dirY, navMotion.span);
   }
   currentConsolePage = page;
   ensurePageBootLoaded(page);
@@ -536,6 +672,9 @@ function setConsolePage(page, { updateHash = true, focus = false, target = '' } 
     if (selected) button.setAttribute('aria-current', 'page');
     else button.removeAttribute('aria-current');
   });
+  if (typeof window.syncPrimaryNavThumb === 'function') {
+    window.syncPrimaryNavThumb({ immediate: !window.__allViewsBootstrapped });
+  }
   const bc = document.getElementById('breadcrumbPage');
   if (bc) bc.textContent = consolePages[page][0];
   document.getElementById('pageTitle').textContent = consolePages[page][0];
@@ -543,8 +682,8 @@ function setConsolePage(page, { updateHash = true, focus = false, target = '' } 
   document.title = consolePages[page][0] + ' · AGY哈基米控制台';
   if (updateHash && location.hash !== '#' + page) history.pushState({}, '', '#' + page);
   closeConsoleSearch();
-  // 触发当前页面所有顶层卡片与二级子卡片波浪式交错缓出弹出
-  triggerPageCardCascade(page);
+  // 触发当前页面所有顶层卡片按侧边栏相对上下方向执行纵向空间同频滑移与焦平面凝结
+  triggerPageCardCascade(page, { dirY: navMotion.dirY, span: navMotion.span });
   requestAnimationFrame(() => {
     document.querySelector(`.page-jump-nav[data-page="${page}"]`)?.__lgSeg?.sync?.({ immediate: true });
   });
@@ -675,9 +814,173 @@ function setConsolePage(page, { updateHash = true, focus = false, target = '' } 
   }
 }
 window.setConsolePage = setConsolePage;
+
+// ── 左侧一级导航坞 (#mainNav) 液态玻璃二阶弹簧纵向滑动胶囊 + 轻拂动量选页 ──────────
+(function mountPrimaryNavLiquidThumb() {
+  const nav = document.getElementById('mainNav');
+  if (!nav || nav.classList?.contains('has-lg-nav-thumb') || typeof document.createElement !== 'function') return;
+  const thumb = document.createElement('span');
+  if (!thumb || !thumb.style) return;
+  thumb.className = 'lg-nav-thumb';
+  thumb.setAttribute?.('aria-hidden', 'true');
+  nav.prepend?.(thumb);
+  nav.classList?.add('has-lg-nav-thumb');
+
+  const st = {
+    x: 0, y: 0, w: 0, h: 0,
+    tx: 0, ty: 0, tw: 0, th: 0,
+    vx: 0, vy: 0, vw: 0, vh: 0,
+    ready: false,
+    raf: 0,
+    lastTs: 0,
+    dragging: false,
+  };
+
+  function getActiveBtn() {
+    return nav.querySelector?.('.nav-item.active') || null;
+  }
+
+  function renderThumb() {
+    const speed = Math.hypot(st.vx, st.vy);
+    const flight = Math.min(1, speed / 520);
+    const stretchY = 1 + Math.min(0.075, Math.abs(st.vy) * 0.000042);
+    const stretchX = 1 / Math.sqrt(stretchY);
+    thumb.style.width = `${Math.max(0, st.w).toFixed(1)}px`;
+    thumb.style.height = `${Math.max(0, st.h).toFixed(1)}px`;
+    thumb.style.transform = `translate3d(${st.x.toFixed(2)}px, ${st.y.toFixed(2)}px, 0) scale(${stretchX.toFixed(3)}, ${stretchY.toFixed(3)})`;
+    thumb.style.setProperty?.('--nav-flight', flight.toFixed(3));
+  }
+
+  function stepSpring(ts) {
+    st.raf = 0;
+    const dt = st.lastTs ? Math.min(0.032, Math.max(0.004, (ts - st.lastTs) / 1000)) : 0.016;
+    st.lastTs = ts;
+    const k = 430;
+    const c = 34;
+    for (const [p, tp, vp] of [['x', 'tx', 'vx'], ['y', 'ty', 'vy'], ['w', 'tw', 'vw'], ['h', 'th', 'vh']]) {
+      const force = (st[tp] - st[p]) * k - st[vp] * c;
+      st[vp] += force * dt;
+      st[p] += st[vp] * dt;
+    }
+    const err = Math.abs(st.tx - st.x) + Math.abs(st.ty - st.y) + Math.abs(st.tw - st.w) + Math.abs(st.th - st.h);
+    const vel = Math.abs(st.vx) + Math.abs(st.vy) + Math.abs(st.vw) + Math.abs(st.vh);
+    if (err < 0.22 && vel < 0.8 && !st.dragging) {
+      st.x = st.tx; st.y = st.ty; st.w = st.tw; st.h = st.th;
+      st.vx = 0; st.vy = 0; st.vw = 0; st.vh = 0;
+      st.lastTs = 0;
+      renderThumb();
+      return;
+    }
+    renderThumb();
+    if (typeof requestAnimationFrame === 'function') st.raf = requestAnimationFrame(stepSpring);
+  }
+
+  function sync({ immediate = false } = {}) {
+    const btn = getActiveBtn();
+    if (!btn || btn.offsetWidth <= 0 || btn.offsetHeight <= 0) return;
+    st.tx = btn.offsetLeft || 0;
+    st.ty = btn.offsetTop || 0;
+    st.tw = btn.offsetWidth;
+    st.th = btn.offsetHeight;
+    const reduced = Boolean((__reducedMotionQuery && __reducedMotionQuery.matches) || document.documentElement?.classList?.contains('spring-reduced-motion'));
+    if (!st.ready || immediate || reduced) {
+      st.x = st.tx; st.y = st.ty; st.w = st.tw; st.h = st.th;
+      st.vx = 0; st.vy = 0; st.vw = 0; st.vh = 0;
+      st.ready = true;
+      if (st.raf && typeof cancelAnimationFrame === 'function') { cancelAnimationFrame(st.raf); st.raf = 0; }
+      st.lastTs = 0;
+      renderThumb();
+      return;
+    }
+    if (!st.raf && typeof requestAnimationFrame === 'function') {
+      st.lastTs = 0;
+      st.raf = requestAnimationFrame(stepSpring);
+    }
+  }
+  window.syncPrimaryNavThumb = sync;
+
+  // 支持按住当前激活导航项上下拖拽轻拂快速掠过选页（6px 阈值保护普通点击零延迟）
+  let dragPtrId = null;
+  let startY = 0;
+  let baseThumbY = 0;
+  let lastMoveY = 0;
+  let lastMoveT = 0;
+  let dragVy = 0;
+  nav.addEventListener?.('pointerdown', (ev) => {
+    if (ev.button !== 0) return;
+    const btn = ev.target?.closest?.('.nav-item.active');
+    if (!btn || window.innerWidth <= 860) return;
+    dragPtrId = ev.pointerId;
+    startY = ev.clientY;
+    baseThumbY = st.y;
+    lastMoveY = ev.clientY;
+    lastMoveT = Date.now();
+    dragVy = 0;
+    st.dragging = false;
+  });
+  window.addEventListener?.('pointermove', (ev) => {
+    if (dragPtrId == null || (ev.pointerId != null && ev.pointerId !== dragPtrId)) return;
+    const dy = ev.clientY - startY;
+    if (!st.dragging && Math.abs(dy) < 6) return;
+    st.dragging = true;
+    const now = Date.now();
+    const dt = Math.max(4, now - lastMoveT) / 1000;
+    const instVy = (ev.clientY - lastMoveY) / dt;
+    dragVy = dragVy * 0.35 + instVy * 0.65;
+    lastMoveY = ev.clientY;
+    lastMoveT = now;
+    const items = Array.from(nav.querySelectorAll('.nav-item')).filter((b) => b.offsetHeight > 0 && b.style.display !== 'none');
+    if (!items.length) return;
+    const minY = items[0].offsetTop;
+    const maxY = items[items.length - 1].offsetTop;
+    let targetY = baseThumbY + dy;
+    if (targetY < minY) targetY = minY - (1 - Math.exp(-(minY - targetY) / 28)) * 7;
+    else if (targetY > maxY) targetY = maxY + (1 - Math.exp(-(targetY - maxY) / 28)) * 7;
+    st.ty = targetY;
+    if (!st.raf && typeof requestAnimationFrame === 'function') st.raf = requestAnimationFrame(stepSpring);
+  });
+  const finishDrag = (ev) => {
+    if (dragPtrId == null || (ev?.pointerId != null && ev.pointerId !== dragPtrId)) return;
+    const wasDragging = st.dragging;
+    dragPtrId = null;
+    st.dragging = false;
+    if (!wasDragging) return;
+    const items = Array.from(nav.querySelectorAll('.nav-item')).filter((b) => b.offsetHeight > 0 && b.style.display !== 'none');
+    if (!items.length) { sync(); return; }
+    const projectedCenterY = st.y + st.h * 0.5 + Math.max(-180, Math.min(180, dragVy * 0.085));
+    let best = items[0];
+    let bestDist = Infinity;
+    for (const b of items) {
+      const cY = b.offsetTop + b.offsetHeight * 0.5;
+      const d = Math.abs(cY - projectedCenterY);
+      if (d < bestDist) { bestDist = d; best = b; }
+    }
+    st.vy += Math.max(-900, Math.min(900, dragVy * 0.42));
+    if (best?.dataset?.view) {
+      nav.__suppressNextClick = true;
+      setTimeout(() => { nav.__suppressNextClick = false; }, 60);
+      setConsolePage(best.dataset.view, { focus: false });
+    } else {
+      sync();
+    }
+  };
+  window.addEventListener?.('pointerup', finishDrag);
+  window.addEventListener?.('pointercancel', finishDrag);
+  window.addEventListener?.('resize', () => sync({ immediate: true }));
+  if (typeof ResizeObserver === 'function') {
+    try { new ResizeObserver(() => sync({ immediate: true })).observe(nav); } catch {}
+  }
+  if (typeof requestAnimationFrame === 'function') requestAnimationFrame(() => sync({ immediate: true }));
+})();
+
 document.querySelectorAll('[data-view]').forEach(button => {
   button.__catViewBound = true;
-  button.addEventListener('click', () => {
+  button.addEventListener('click', (ev) => {
+    const nav = document.getElementById('mainNav');
+    if (nav?.__suppressNextClick && button.closest?.('#mainNav')) {
+      ev.preventDefault?.();
+      return;
+    }
     setConsolePage(button.dataset.view, { focus: true, target: button.dataset.target });
   });
 });
