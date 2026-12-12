@@ -2,6 +2,8 @@ import { AsyncLocalStorage } from 'node:async_hooks';
 import { GEN1_ROLE_LINE_RE } from '../role-card.js';
 import { text } from '../onebot-client.js';
 import {
+  MAX_CLIENT_LS_PROMPT_CHARS,
+  fitPromptWithinBudget,
   mapWakeReasonToPreviewTag,
   resolveEffectiveContextGuard,
   summarizePromptForLivePreview,
@@ -693,21 +695,32 @@ export function createSendChainAndPromptQueue(deps) {
             unreadMessages: wakeState?.unread,
           })),
       );
+      const wakeContextQuery = ((wantRecallAsync || (!deferVision && wakeSnapshot)) && typeof extractContextQueryV2 === 'function')
+        ? extractContextQueryV2(wakeState)
+        : '';
+      const isExplicitHistoryQuery = /记得|以前|之前|上次|去年|当时|说过|聊过|回忆|旧账|档案|谁是|印象/i.test(wakeContextQuery);
+      const isExplicitImageQuery = /看图|这张图|图里|图片|照片|截图|看下这|看看这|表情|画的|上面写/i.test(wakeContextQuery);
+      const embedBudgetMs = isExplicitHistoryQuery
+        ? (Number(cfg.semanticAux?.historyEmbedTimeoutMs) || 1200)
+        : (Number(cfg.semanticAux?.wakeEmbedTimeoutMs) || 260);
+      const preCacheBudgetMs = isExplicitImageQuery
+        ? (Number(cfg.socialV2?.fastPath?.explicitImagePreCacheTimeoutMs) || 1800)
+        : (Number(cfg.socialV2?.fastPath?.preCacheTimeoutMs) || 550);
       const recallTask = wantRecallAsync
         ? (async () => {
             try {
-              const contextQuery = extractContextQueryV2(wakeState);
               const isPriv = isPrivateSessionKey(key);
               const privParsed = isPriv ? parsePlatformKey(key) : null;
               const lastIn = [...(Array.isArray(wakeState.recentMessages) ? wakeState.recentMessages : [])].reverse().find((m) => m && !m.isSelf);
               const cleanSpeaker = lastIn ? String(lastIn.userId ?? lastIn.senderId ?? '').replace(/\D/g, '') : '';
               return await sqliteMemory.recallAsync({
                 scope: key,
-                query: contextQuery,
+                query: wakeContextQuery,
                 limit: 4,
                 includeDm: isPriv,
                 ownerUid: cleanSpeaker || (privParsed ? privParsed.id : ''),
                 embedFn: (txt) => semanticAux.embedText(txt),
+                embedTimeoutMs: embedBudgetMs,
               });
             } catch {
               return null;
@@ -715,11 +728,11 @@ export function createSendChainAndPromptQueue(deps) {
           })()
         : Promise.resolve(null);
       const preCacheTask = (!deferVision && wakeSnapshot && typeof preCacheWakeSnapshotImages === 'function')
-        ? Promise.resolve().then(() => preCacheWakeSnapshotImages(key, wakeSnapshot)).catch(() => [])
+        ? Promise.resolve().then(() => preCacheWakeSnapshotImages(key, wakeSnapshot, { timeoutMs: preCacheBudgetMs })).catch(() => [])
         : Promise.resolve([]);
       const [precomputedFacts, rawPreCachedImages] = await Promise.all([recallTask, preCacheTask]);
       const preCachedImages = Array.isArray(rawPreCachedImages) ? rawPreCachedImages : [];
-      promptText = buildWakePromptV2(key, opts.wakeReason, {
+      const baseWakePrompt = buildWakePromptV2(key, opts.wakeReason, {
         rotatedReason,
         auditSections,
         precomputedFacts,
@@ -727,21 +740,29 @@ export function createSendChainAndPromptQueue(deps) {
         dietCursor,
         dietMeta,
       });
+      promptText = baseWakePrompt;
+      const formatWakeSnapBlock = (snapObj) => {
+        if (dietEligible && !preCachedImages.length) {
+          return `\n\n【本次消息快照】\n${JSON.stringify(snapObj)}\n（接续本会话：上方为本轮增量消息，partial=true 可调 qq_get_unread_messages(afterSeq=readThroughSeq)，收尾请用快照 readThroughSeq）`;
+        }
+        const imgHint = preCachedImages.length
+          ? ' 若快照含 preCachedImages，可直接 read_file(Path=filePath) 看图后一步回复，无需再调 qq_get_message_images。'
+          : '';
+        return `\n\n【本次消息快照】\n${JSON.stringify(snapObj)}\n以上消息已提供，无需重复查询；partial=true 时用 qq_get_unread_messages(afterSeq=readThroughSeq) 继续读取。先处理当前消息；回复前如需确认后续补充，用 qq_wait_for_messages(purpose="reply") 补足短静默，已安静够久会立即返回，不要先长等。${imgHint}收尾只确认你已处理的 readThroughSeq（本地 seq，非 QQ messageId），传给 qq_mark_read 或 qq_set_wake_config 的 throughSeq；新到消息留待处理。`;
+      };
       if (wakeSnapshot) {
         if (preCachedImages.length) {
           wakeSnapshot.preCachedImages = preCachedImages;
         }
-        let snapBlock;
-        if (dietEligible && !preCachedImages.length) {
-          snapBlock = `\n\n【本次消息快照】\n${JSON.stringify(wakeSnapshot)}\n（接续本会话：上方为本轮增量消息，partial=true 可调 qq_get_unread_messages(afterSeq=readThroughSeq)，收尾请用快照 readThroughSeq）`;
-        } else {
-          const imgHint = preCachedImages.length
-            ? ' 若快照含 preCachedImages，可直接 read_file(Path=filePath) 看图后一步回复，无需再调 qq_get_message_images。'
-            : '';
-          snapBlock = `\n\n【本次消息快照】\n${JSON.stringify(wakeSnapshot)}\n以上消息已提供，无需重复查询；partial=true 时用 qq_get_unread_messages(afterSeq=readThroughSeq) 继续读取。先处理当前消息；回复前如需确认后续补充，用 qq_wait_for_messages(purpose="reply") 补足短静默，已安静够久会立即返回，不要先长等。${imgHint}收尾只确认你已处理的 readThroughSeq（本地 seq，非 QQ messageId），传给 qq_mark_read 或 qq_set_wake_config 的 throughSeq；新到消息留待处理。`;
+        const defaultLsBudget = typeof MAX_CLIENT_LS_PROMPT_CHARS === 'number' ? MAX_CLIENT_LS_PROMPT_CHARS : 28000;
+        const snapBudgetLimit = Math.max(8000, Number(cfg.agy?.maxPromptChars) || defaultLsBudget);
+        let snapBlock = formatWakeSnapBlock(wakeSnapshot);
+        if (baseWakePrompt.length + snapBlock.length > snapBudgetLimit && Array.isArray(wakeSnapshot.recent) && wakeSnapshot.recent.length > 0) {
+          wakeSnapshot.recent = [];
+          snapBlock = formatWakeSnapBlock(wakeSnapshot);
         }
         auditSections.snapshot = snapBlock;
-        promptText += snapBlock;
+        promptText = baseWakePrompt + snapBlock;
       }
       if (!livePromptPreview) {
         const tag = typeof mapWakeReasonToPreviewTag === 'function' ? mapWakeReasonToPreviewTag(opts.wakeReason) : 'message';
@@ -814,10 +835,17 @@ export function createSendChainAndPromptQueue(deps) {
     } else if (!livePromptPreview && typeof summarizePromptForLivePreview === 'function') {
       livePromptPreview = summarizePromptForLivePreview(promptText);
     }
-    const finalPromptWithSlang = withSlangContext(promptText, key);
+    const defaultPromptBudget = typeof MAX_CLIENT_LS_PROMPT_CHARS === 'number' ? MAX_CLIENT_LS_PROMPT_CHARS : 28000;
+    const promptCharBudget = Math.max(8000, Number(cfg.agy?.maxPromptChars) || defaultPromptBudget);
+    const rawWithSlang = withSlangContext(promptText, key);
+    const slangFits = rawWithSlang.length <= promptCharBudget || rawWithSlang.length === promptText.length;
+    const preBudgetPrompt = slangFits ? rawWithSlang : promptText;
+    const finalPromptWithSlang = (isAgyBackend && preBudgetPrompt.length > promptCharBudget && typeof fitPromptWithinBudget === 'function')
+      ? fitPromptWithinBudget(preBudgetPrompt, promptCharBudget)
+      : preBudgetPrompt;
     if (auditSections) {
-      const prefixLen = Math.max(0, finalPromptWithSlang.length - promptText.length);
-      auditSections.slang = finalPromptWithSlang.slice(0, prefixLen);
+      const prefixLen = slangFits ? Math.max(0, rawWithSlang.length - promptText.length) : 0;
+      auditSections.slang = prefixLen > 0 ? rawWithSlang.slice(0, prefixLen) : '';
       promptAudit.record({ key, reason: opts.wakeReason || '', sections: auditSections });
     }
     let content = [{ type: 'text', text: finalPromptWithSlang }];
@@ -854,12 +882,27 @@ export function createSendChainAndPromptQueue(deps) {
     if (opts.wakeReason && wakeState && isCurrentSession(key, sessionId)
         && socialV2.conversations.get(canonicalV2Key(key)) === wakeState
         && wakeState.agentToken === wakeToken) {
-      if (wakeSnapshot) {
-        noteModelMessagesV2(wakeState, [...wakeSnapshot.messages, ...wakeSnapshot.recent]);
+      const snapshotIntactInPrompt = Boolean(
+        wakeSnapshot
+        && finalPromptWithSlang.includes('【本次消息快照】')
+        && !finalPromptWithSlang.includes('[提示：消息快照超出单轮预算已截断'),
+      );
+      const deliveredUnreadMsgs = snapshotIntactInPrompt
+        ? (Array.isArray(wakeSnapshot?.messages) ? wakeSnapshot.messages : [])
+        : (Array.isArray(wakeSnapshot?.messages)
+          ? wakeSnapshot.messages.filter((m) => Number.isSafeInteger(m?.seq) && finalPromptWithSlang.includes(`"seq":${m.seq}`))
+          : []);
+      const deliveredRecentMsgs = snapshotIntactInPrompt
+        ? (Array.isArray(wakeSnapshot?.recent) ? wakeSnapshot.recent : [])
+        : (Array.isArray(wakeSnapshot?.recent)
+          ? wakeSnapshot.recent.filter((m) => Number.isSafeInteger(m?.seq) && finalPromptWithSlang.includes(`"seq":${m.seq}`))
+          : []);
+      if (wakeSnapshot && (deliveredUnreadMsgs.length > 0 || deliveredRecentMsgs.length > 0)) {
+        noteModelMessagesV2(wakeState, [...deliveredUnreadMsgs, ...deliveredRecentMsgs]);
       }
       if (isAgyBackend && cfg.socialV2?.fastPath?.promptDiet !== false) {
-        let snapMaxSeq = Number(wakeSnapshot?.readThroughSeq) || 0;
-        for (const list of [wakeSnapshot?.messages, wakeSnapshot?.recent]) {
+        let snapMaxSeq = snapshotIntactInPrompt ? (Number(wakeSnapshot?.readThroughSeq) || 0) : (Number(dietCursor?.lastDeliveredSeq) || 0);
+        for (const list of [deliveredUnreadMsgs, deliveredRecentMsgs]) {
           for (const m of (Array.isArray(list) ? list : [])) {
             if (Number.isSafeInteger(m?.seq) && m.seq > snapMaxSeq) snapMaxSeq = m.seq;
           }

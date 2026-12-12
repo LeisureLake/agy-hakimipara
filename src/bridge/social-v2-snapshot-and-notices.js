@@ -509,6 +509,39 @@ export function createSnapshotAndNoticesRuntime({
     return `${lines.join('\n')}\n\n`;
   }
 
+  const inFlightPreCacheJobs = new Map();
+  let lastMediaCachePruneAt = 0;
+  let mediaCachePruneRunning = false;
+
+  function scheduleAsyncMediaCachePrune(cacheDir, { minIntervalMs = 60_000, keepCount = 40 } = {}) {
+    const now = Date.now();
+    if (mediaCachePruneRunning || (now - lastMediaCachePruneAt) < minIntervalMs) return;
+    mediaCachePruneRunning = true;
+    lastMediaCachePruneAt = now;
+    void (async () => {
+      try {
+        const names = await fs.promises.readdir(cacheDir);
+        const matched = names.filter((n) => /^img_[0-9a-f]{12,40}\.(?:png|jpe?g|webp|gif)$/i.test(n));
+        if (matched.length <= keepCount) return;
+        const statList = await Promise.all(matched.map(async (n) => {
+          const p = path.join(cacheDir, n);
+          try {
+            const st = await fs.promises.stat(p);
+            return { p, mtimeMs: st.mtimeMs || 0 };
+          } catch {
+            return null;
+          }
+        }));
+        const sorted = statList.filter(Boolean).sort((a, b) => b.mtimeMs - a.mtimeMs);
+        for (const stale of sorted.slice(keepCount)) {
+          try { await fs.promises.unlink(stale.p); } catch {}
+        }
+      } catch {} finally {
+        mediaCachePruneRunning = false;
+      }
+    })();
+  }
+
   async function preCacheWakeSnapshotImages(key, wakeSnapshot, { maxImages = 2, timeoutMs = 2200 } = {}) {
     try {
       const msgs = Array.isArray(wakeSnapshot?.messages) ? wakeSnapshot.messages : [];
@@ -528,7 +561,7 @@ export function createSnapshotAndNoticesRuntime({
       if (!candidates.length) return [];
 
       const cacheDir = path.join(STATE_DIR, 'media-cache');
-      fs.mkdirSync(cacheDir, { recursive: true });
+      await fs.promises.mkdir(cacheDir, { recursive: true });
       const MIME_EXT = {
         'image/png': 'png',
         'image/jpeg': 'jpg',
@@ -537,43 +570,67 @@ export function createSnapshotAndNoticesRuntime({
         'image/gif': 'gif',
       };
 
-      const job = Promise.all(candidates.map(async (cand) => {
-        const fetched = await fetchMediaData(cand.items, { sessionKey: key }).catch(() => []);
-        const saved = [];
-        for (const item of (Array.isArray(fetched) ? fetched : [])) {
-          if (!item?.data || !item?.mimeType) continue;
-          const ext = MIME_EXT[String(item.mimeType).toLowerCase()];
-          if (!ext) continue;
-          const buf = Buffer.from(item.data, 'base64');
-          if (!buf.length || buf.length > 4 * 1024 * 1024) continue;
-          const hash = crypto.createHash('sha256').update(buf).digest('hex').slice(0, 16);
-          const fileName = `img_${hash}.${ext}`;
-          const filePath = path.join(cacheDir, fileName);
-          if (!fs.existsSync(filePath)) {
-            fs.writeFileSync(filePath, buf);
-          }
-          saved.push({ messageId: cand.messageId, filePath });
+      const slotResults = new Array(candidates.length).fill(null);
+      const runCandidate = async (cand, slotIdx) => {
+        const dedupeKey = `${key}::${String(cand.messageId)}`;
+        let task = inFlightPreCacheJobs.get(dedupeKey);
+        if (!task) {
+          task = (async () => {
+            const fetched = await fetchMediaData(cand.items, { sessionKey: key }).catch(() => []);
+            const saved = [];
+            for (const item of (Array.isArray(fetched) ? fetched : [])) {
+              if (!item?.data || !item?.mimeType) continue;
+              const ext = MIME_EXT[String(item.mimeType).toLowerCase()];
+              if (!ext) continue;
+              const buf = Buffer.from(item.data, 'base64');
+              if (!buf.length || buf.length > 4 * 1024 * 1024) continue;
+              const hash = crypto.createHash('sha256').update(buf).digest('hex').slice(0, 16);
+              const fileName = `img_${hash}.${ext}`;
+              const filePath = path.join(cacheDir, fileName);
+              try {
+                await fs.promises.writeFile(filePath, buf, { flag: 'wx' });
+              } catch (wErr) {
+                if (wErr?.code !== 'EEXIST') {
+                  try { await fs.promises.writeFile(filePath, buf); } catch {}
+                }
+              }
+              saved.push({ messageId: cand.messageId, filePath });
+            }
+            return saved;
+          })().finally(() => {
+            inFlightPreCacheJobs.delete(dedupeKey);
+          });
+          inFlightPreCacheJobs.set(dedupeKey, task);
         }
-        return saved;
-      })).then((groups) => groups.flat().slice(0, maxImages));
+        const saved = await task.catch(() => []);
+        slotResults[slotIdx] = Array.isArray(saved) ? saved : [];
+      };
 
-      const timerPromise = new Promise((resolve) => setTimeout(() => resolve([]), Math.max(300, timeoutMs)));
-      const results = await Promise.race([job, timerPromise]);
-
+      const allDonePromise = Promise.all(candidates.map((cand, idx) => runCandidate(cand, idx)));
+      let timer = null;
+      const budgetMs = Math.max(150, Number(timeoutMs) || 2200);
       try {
-        const imgEntries = fs.readdirSync(cacheDir)
-          .filter((n) => /^img_[0-9a-f]{12,40}\.(?:png|jpe?g|webp|gif)$/i.test(n))
-          .map((n) => {
-            const p = path.join(cacheDir, n);
-            return { p, mtimeMs: fs.statSync(p).mtimeMs || 0 };
-          })
-          .sort((a, b) => b.mtimeMs - a.mtimeMs);
-        for (const stale of imgEntries.slice(40)) {
-          try { fs.unlinkSync(stale.p); } catch {}
-        }
-      } catch {}
+        const deadlinePromise = new Promise((resolve) => {
+          timer = setTimeout(resolve, budgetMs);
+          timer.unref?.();
+        });
+        await Promise.race([allDonePromise, deadlinePromise]);
+      } finally {
+        if (timer) clearTimeout(timer);
+      }
 
-      return Array.isArray(results) ? results : [];
+      const completed = [];
+      for (const group of slotResults) {
+        if (!Array.isArray(group)) continue;
+        for (const it of group) {
+          if (completed.length >= maxImages) break;
+          completed.push(it);
+        }
+        if (completed.length >= maxImages) break;
+      }
+
+      scheduleAsyncMediaCachePrune(cacheDir);
+      return completed;
     } catch {
       return [];
     }

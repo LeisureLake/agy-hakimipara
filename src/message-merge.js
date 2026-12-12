@@ -65,11 +65,14 @@ export function resolveSmartDirectMergeWaitMs({
 export function resolvePrivateFastMergeWaitMs({
   lastMessageText = '',
   mergeWaitMs = DEFAULT_MESSAGE_MERGE_WAIT_MS,
-  privateWaitMs = 600,
+  privateWaitMs = undefined,
+  privateMergeWaitMs = undefined,
   punctFastMs = 0,
 } = {}) {
   const baseWait = Math.max(200, Math.round(Number(mergeWaitMs) || DEFAULT_MESSAGE_MERGE_WAIT_MS));
-  const clampedPriv = Math.min(baseWait, Math.min(30000, Math.max(200, Math.round(Number(privateWaitMs) || 600))));
+  const rawPriv = privateWaitMs !== undefined ? privateWaitMs : privateMergeWaitMs;
+  const privNum = Number(rawPriv);
+  const clampedPriv = Math.min(baseWait, Math.min(30000, Math.max(150, Math.round(Number.isFinite(privNum) && privNum > 0 ? privNum : 600))));
   if (Number(punctFastMs) > 0 && hasTerminalSentencePunctuation(lastMessageText)) {
     const sprintWait = Math.max(150, Math.round(Number(punctFastMs)));
     return Math.min(clampedPriv, sprintWait);
@@ -119,7 +122,8 @@ export function computeMessageMergeDelay({
   waitMs = DEFAULT_MESSAGE_MERGE_WAIT_MS,
   maxWaitMs = DEFAULT_MESSAGE_MERGE_MAX_WAIT_MS,
 } = {}) {
-  const cleanWait = Math.max(500, Math.round(Number(waitMs) || DEFAULT_MESSAGE_MERGE_WAIT_MS));
+  const rawWaitNum = Number(waitMs);
+  const cleanWait = Math.max(150, Math.round(Number.isFinite(rawWaitNum) && rawWaitNum > 0 ? rawWaitNum : DEFAULT_MESSAGE_MERGE_WAIT_MS));
   const cleanMax = Math.max(cleanWait, Math.round(Number(maxWaitMs) || DEFAULT_MESSAGE_MERGE_MAX_WAIT_MS));
   const firstAt = Number(firstMessageAt) || 0;
   if (firstAt <= 0) {
@@ -199,11 +203,15 @@ export function resolveExistingWakeUpdate({
   }
 
   if (mergeEnabled) {
-    if (nextDirectFast && normalTargetMs + 20 < effectiveRemaining) {
+    const rawWaitNum = Number(waitMs);
+    const fastTargetMs = Number.isFinite(rawWaitNum) && rawWaitNum > 0
+      ? Math.min(normalTargetMs, Math.max(150, Math.round(rawWaitNum)))
+      : normalTargetMs;
+    if (nextDirectFast && fastTargetMs + 20 < effectiveRemaining) {
       return {
         action: 'shorten',
         finalReason,
-        delayMs: normalTargetMs,
+        delayMs: fastTargetMs,
         resetFirstAt: true,
       };
     }

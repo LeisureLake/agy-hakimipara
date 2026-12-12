@@ -18,6 +18,82 @@ import {
 export const AGY_BACKEND_MODES = ['auto', 'client-ls', 'agy-cli'];
 export const AGY_EFFORT_OPTIONS = ['low', 'medium', 'high', 'xhigh'];
 export const AGY_ACCEPTED_EFFORT_OPTIONS = ['low', 'medium', 'high', 'xhigh', 'max'];
+export const MAX_CLIENT_LS_PROMPT_CHARS = 28000;
+
+const LOW_PRIORITY_PROMPT_BLOCK_RES = [
+  /(?:^|\n\n)【(?:群黑话词典|黑话参考)[^】]*】[\s\S]*?(?=\n\n【|$)/g,
+  /\n\n【表情包(?:频控|推荐|列表)?[^】]*】[\s\S]*?(?=\n\n【|$)/g,
+  /\n\n【偷图小提醒】[\s\S]*?(?=\n\n【|$)/g,
+  /\n\n【颜文字[^】]*】[\s\S]*?(?=\n\n【|$)/g,
+  /\n\n【此刻状态与心境[^】]*】[\s\S]*?(?=\n\n【|$)/g,
+  /\n\n【(?:今日日程|猫猫今日作息|此刻日程)[^】]*】[\s\S]*?(?=\n\n【|$)/g,
+  /\n\n【群聊氛围[^】]*】[\s\S]*?(?=\n\n【|$)/g,
+  /\n\n【参与度参考】[\s\S]*?(?=\n\n【|$)/g,
+  /\n\n【按需扩展工具】[\s\S]*?(?=\n\n【|$)/g,
+];
+
+const MEDIUM_PRIORITY_PROMPT_BLOCK_RES = [
+  /\n\n【前情对话接力[^】]*】[\s\S]*?(?=\n\n【|$)/g,
+  /\n\n【上一段长会话自动压缩摘要[^】]*】[\s\S]*?(?=\n\n【|$)/g,
+  /\n\n【跨群近期记忆[^】]*】[\s\S]*?(?=\n\n【|$)/g,
+  /\n\n【跨端共享记忆[^】]*】[\s\S]*?(?=\n\n【|$)/g,
+  /\n\n【(?:猫的记忆|长期记忆|近期记忆|会话记忆)[^】]*】[\s\S]*?(?=\n\n【|$)/g,
+];
+
+/**
+ * 按上下文重要度分配字符预算（默认 28000 字符）：
+ * - 严格保留头部身份/角色/安全规则与尾部的【本次消息快照】（当前未读消息、回复水位 readThroughSeq）及收尾协议；
+ * - 超出预算时优先按低优先级 -> 中优先级剥离中间可选背景块，绝不直接从尾部一刀切掉消息快照。
+ */
+export function fitPromptWithinBudget(rawPrompt, maxChars = MAX_CLIENT_LS_PROMPT_CHARS) {
+  const text = String(rawPrompt ?? '');
+  const limit = Math.max(2000, Math.round(Number(maxChars) || MAX_CLIENT_LS_PROMPT_CHARS));
+  if (text.length <= limit) return text;
+
+  const snapMarker = '\n\n【本次消息快照】';
+  const altMarker = '【本次消息快照】';
+  let snapIdx = text.lastIndexOf(snapMarker);
+  if (snapIdx < 0) snapIdx = text.lastIndexOf(altMarker);
+
+  const trimNotice = '\n\n[提示：中间次要背景已按上下文预算自动精简，请优先处理下方消息快照]\n\n';
+  if (snapIdx >= 0) {
+    let headPart = text.slice(0, snapIdx);
+    let snapPart = text.slice(snapIdx);
+    const minCoreHead = Math.min(headPart.length, Math.max(900, Math.floor(limit * 0.28)));
+    if (snapPart.length > limit - minCoreHead) {
+      const snapNotice = '\n[提示：消息快照超出单轮预算已截断，请调用 qq_get_unread_messages 继续读取]';
+      const maxSnapKeep = Math.max(600, limit - minCoreHead - snapNotice.length);
+      snapPart = `${snapPart.slice(0, maxSnapKeep)}${snapNotice}`;
+    }
+    const headBudget = Math.max(400, limit - snapPart.length);
+    if (headPart.length > headBudget) {
+      for (const re of LOW_PRIORITY_PROMPT_BLOCK_RES) {
+        if (headPart.length <= headBudget) break;
+        headPart = headPart.replace(re, '');
+      }
+    }
+    if (headPart.length > headBudget) {
+      for (const re of MEDIUM_PRIORITY_PROMPT_BLOCK_RES) {
+        if (headPart.length <= headBudget) break;
+        headPart = headPart.replace(re, '');
+      }
+    }
+    if (headPart.length > headBudget) {
+      const avail = Math.max(200, headBudget - trimNotice.length);
+      const keepTop = Math.max(120, Math.floor(avail * 0.65));
+      const keepBottom = Math.max(80, avail - keepTop);
+      headPart = `${headPart.slice(0, keepTop).trimEnd()}${trimNotice}${headPart.slice(headPart.length - keepBottom).trimStart()}`;
+    }
+    const combined = `${headPart}${snapPart}`;
+    return combined.length <= limit ? combined : combined.slice(0, limit);
+  }
+
+  const genericNotice = '\n\n[提示：中间过长上下文已按预算截断，未读消息请调用 qq_get_unread_messages 读取]\n\n';
+  const avail = Math.max(400, limit - genericNotice.length);
+  const keepHead = Math.floor(avail * 0.68);
+  const keepTail = Math.max(120, avail - keepHead);
+  return `${text.slice(0, keepHead).trimEnd()}${genericNotice}${text.slice(text.length - keepTail).trimStart()}`;
+}
 
 export const DEFAULT_CONTEXT_GUARD = Object.freeze({
   enabled: true,
@@ -3618,10 +3694,7 @@ export class AgyApiClient {
     const startedAt = Date.now();
     const hadExistingConv = Boolean(session.conversationId);
     const promptPreview = summarizePromptForLivePreview(job.promptText, job.promptPreview);
-    const MAX_PROMPT_CHARS = 28000;
-    const promptForLs = job.promptText.length > MAX_PROMPT_CHARS
-      ? `${job.promptText.slice(0, MAX_PROMPT_CHARS)}\n\n[提示：上下文过长已截断，未读消息请调用 qq_get_unread_messages 读取]`
-      : job.promptText;
+    const promptForLs = fitPromptWithinBudget(job.promptText, MAX_CLIENT_LS_PROMPT_CHARS);
 
     if (session.activeTurn?.aborted) {
       session.activeTurn.finished = true;

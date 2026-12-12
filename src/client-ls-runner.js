@@ -972,36 +972,34 @@ export function createTranscriptFileWatcher(conversationId, homeDir = os.homedir
  * 将 GetCascadeTrajectory 内存步骤转换为与 transcript_full.jsonl 一致的统一条目结构，
  * 供未生成磁盘 transcript 日志的客户端版本（如 StartCascade 模式或经典版 IDE）无缝解析。
  */
-function convertTrajectoryStepsToEntries(steps) {
-  if (!Array.isArray(steps)) return [];
-  const entries = [];
-  for (let idx = 0; idx < steps.length; idx += 1) {
-    const step = steps[idx];
-    if (!step || typeof step !== 'object') continue;
-    const rawType = String(step.type || '');
-    if (rawType === 'CORTEX_STEP_TYPE_PLANNER_RESPONSE') {
-      const stepStatus = String(step.status || '').toUpperCase();
-      if (stepStatus && (stepStatus.includes('RUNNING') || stepStatus.includes('GENERATING'))) {
-        continue;
+function convertSingleTrajectoryStep(step, idx) {
+  if (!step || typeof step !== 'object') return { settled: true, entry: null };
+  const rawType = String(step.type || '');
+  if (rawType === 'CORTEX_STEP_TYPE_PLANNER_RESPONSE') {
+    const stepStatus = String(step.status || '').toUpperCase();
+    if (stepStatus && (stepStatus.includes('RUNNING') || stepStatus.includes('GENERATING'))) {
+      return { settled: false, entry: null };
+    }
+    const pr = step.plannerResponse || {};
+    const meta = step.metadata || {};
+    const mu = meta.modelUsage || {};
+    const rawCalls = Array.isArray(pr.toolCalls) ? pr.toolCalls : [];
+    const toolCalls = rawCalls.map((tc) => {
+      let parsedArgs = {};
+      if (tc?.argumentsJson && typeof tc.argumentsJson === 'string') {
+        try { parsedArgs = JSON.parse(tc.argumentsJson); } catch {}
+      } else if (tc?.args && typeof tc.args === 'object') {
+        parsedArgs = tc.args;
       }
-      const pr = step.plannerResponse || {};
-      const meta = step.metadata || {};
-      const mu = meta.modelUsage || {};
-      const rawCalls = Array.isArray(pr.toolCalls) ? pr.toolCalls : [];
-      const toolCalls = rawCalls.map((tc) => {
-        let parsedArgs = {};
-        if (tc?.argumentsJson && typeof tc.argumentsJson === 'string') {
-          try { parsedArgs = JSON.parse(tc.argumentsJson); } catch {}
-        } else if (tc?.args && typeof tc.args === 'object') {
-          parsedArgs = tc.args;
-        }
-        return {
-          id: String(tc?.id || ''),
-          name: String(tc?.name || tc?.toolName || ''),
-          args: parsedArgs,
-        };
-      });
-      entries.push({
+      return {
+        id: String(tc?.id || ''),
+        name: String(tc?.name || tc?.toolName || ''),
+        args: parsedArgs,
+      };
+    });
+    return {
+      settled: true,
+      entry: {
         type: 'PLANNER_RESPONSE',
         step_index: idx,
         model: String(meta.generatorModel || mu.model || ''),
@@ -1013,30 +1011,48 @@ function convertTrajectoryStepsToEntries(steps) {
         input_tokens: Number(mu.inputTokens || mu.promptTokens || 0) || 0,
         cache_read_tokens: Number(mu.cacheReadInputTokens || mu.cachedTokens || 0) || 0,
         output_tokens: Number(mu.outputTokens || mu.completionTokens || 0) || 0,
-      });
-    } else if (rawType === 'CORTEX_STEP_TYPE_ERROR_MESSAGE') {
-      const errObj = step.errorMessage?.error || step.errorMessage || step.error || {};
-      const msg = formatCascadeErrorMessage(errObj);
-      entries.push({
+      },
+    };
+  }
+  if (rawType === 'CORTEX_STEP_TYPE_ERROR_MESSAGE') {
+    const errObj = step.errorMessage?.error || step.errorMessage || step.error || {};
+    const msg = formatCascadeErrorMessage(errObj);
+    return {
+      settled: true,
+      entry: {
         type: 'ERROR_MESSAGE',
         step_index: idx,
         error: msg,
-      });
-    } else if (
-      rawType === 'CORTEX_STEP_TYPE_MCP_TOOL'
-      || rawType === 'CORTEX_STEP_TYPE_GENERIC'
-      || rawType === 'CORTEX_STEP_TYPE_RUN_COMMAND'
-      || rawType === 'CORTEX_STEP_TYPE_VIEW_FILE'
-      || rawType === 'CORTEX_STEP_TYPE_CODE_ACTION'
-    ) {
-      const isErr = String(step.status || '').includes('ERROR') || String(step.status || '').includes('FAILED');
-      entries.push({
+      },
+    };
+  }
+  if (
+    rawType === 'CORTEX_STEP_TYPE_MCP_TOOL'
+    || rawType === 'CORTEX_STEP_TYPE_GENERIC'
+    || rawType === 'CORTEX_STEP_TYPE_RUN_COMMAND'
+    || rawType === 'CORTEX_STEP_TYPE_VIEW_FILE'
+    || rawType === 'CORTEX_STEP_TYPE_CODE_ACTION'
+  ) {
+    const isErr = String(step.status || '').includes('ERROR') || String(step.status || '').includes('FAILED');
+    return {
+      settled: true,
+      entry: {
         type: 'GENERIC',
         step_index: idx,
         status: isErr ? 'ERROR' : 'DONE',
         content: isErr ? 'Encountered error in tool execution' : '{"ok":true}',
-      });
-    }
+      },
+    };
+  }
+  return { settled: true, entry: null };
+}
+
+export function convertTrajectoryStepsToEntries(steps) {
+  if (!Array.isArray(steps)) return [];
+  const entries = [];
+  for (let idx = 0; idx < steps.length; idx += 1) {
+    const { entry } = convertSingleTrajectoryStep(steps[idx], idx);
+    if (entry) entries.push(entry);
   }
   return entries;
 }
@@ -2012,6 +2028,14 @@ export async function executeClientLsTurn({
 
   let processedIdx = baselineCount;
   let processedTrajIdx = baselineTrajSteps;
+  let trajConvertedOffset = baselineTrajSteps;
+  let rawTrajConvertedCursor = rawTrajBaselineLen;
+  const incrementalTrajEntries = [];
+  const resetIncrementalTrajCursor = (rawIdx = 0, convOffset = 0) => {
+    rawTrajConvertedCursor = Math.max(0, Number(rawIdx) || 0);
+    trajConvertedOffset = Math.max(0, Number(convOffset) || 0);
+    incrementalTrajEntries.length = 0;
+  };
   let usingDiskTranscript = baselineCount > 0;
   let inFlightMinStepIdx = Math.max(rawTrajBaselineLen, maxDiskStepIdx + 1);
   const streamedThinkingByStep = new Map();
@@ -2252,8 +2276,18 @@ export async function executeClientLsTurn({
       return processedIdx > baselineCount;
     }
     if (Array.isArray(fallbackTrajSteps) && fallbackTrajSteps.length > 0) {
-      const converted = convertTrajectoryStepsToEntries(fallbackTrajSteps);
-      processedTrajIdx = processEntryList(converted, processedTrajIdx);
+      if (fallbackTrajSteps.length < rawTrajConvertedCursor || processedTrajIdx < trajConvertedOffset) {
+        resetIncrementalTrajCursor(0, 0);
+      }
+      while (rawTrajConvertedCursor < fallbackTrajSteps.length) {
+        const out = convertSingleTrajectoryStep(fallbackTrajSteps[rawTrajConvertedCursor], rawTrajConvertedCursor);
+        if (!out.settled) break;
+        if (out.entry) incrementalTrajEntries.push(out.entry);
+        rawTrajConvertedCursor += 1;
+      }
+      const localStart = Math.max(0, processedTrajIdx - trajConvertedOffset);
+      const localNext = processEntryList(incrementalTrajEntries, localStart);
+      processedTrajIdx = trajConvertedOffset + localNext;
       return processedTrajIdx > baselineTrajSteps;
     }
     return false;
@@ -2317,6 +2351,23 @@ export async function executeClientLsTurn({
           ).then((st) => ({ ok: true, st })).catch((err) => ({ ok: false, err }))
         : Promise.resolve({ ok: false, skipped: true });
 
+      let streamedTrajEarly = false;
+      const processObservedTrajSteps = (steps) => {
+        if (!Array.isArray(steps)) return;
+        lastObservedTrajSteps = steps;
+        if (usedCachedTrajBaseline && steps.length < rawTrajBaselineLen) {
+          forgetTrajectoryBaseline(endpoint.address, convId);
+          usedCachedTrajBaseline = false;
+          rawTrajBaselineLen = 0;
+          baselineTrajSteps = 0;
+          processedTrajIdx = 0;
+          inFlightMinStepIdx = 0;
+          resetIncrementalTrajCursor(0, 0);
+        }
+        streamInFlightThinkingFromTrajectory(steps);
+        consumeAvailableSteps(steps);
+      };
+
       const trajPromise = shouldParallelProbeTraj
         ? (() => {
             lastApprovalProbeAt = nowTs;
@@ -2326,7 +2377,14 @@ export async function executeClientLsTurn({
               { cascadeId: convId },
               6000,
               fetchImpl,
-            ).then((res) => ({ ok: true, res })).catch(() => ({ ok: false, res: null }));
+            ).then((res) => {
+              const earlySteps = res?.trajectory?.steps;
+              if (Array.isArray(earlySteps) && earlySteps.length > 0 && !turnState?.aborted) {
+                processObservedTrajSteps(earlySteps);
+                streamedTrajEarly = true;
+              }
+              return { ok: true, res };
+            }).catch(() => ({ ok: false, res: null }));
           })()
         : Promise.resolve(null);
 
@@ -2385,20 +2443,8 @@ export async function executeClientLsTurn({
       }
       if (runState) lastKnownRunState = runState;
 
-      if (latestTrajSteps) {
-        if (Array.isArray(latestTrajSteps)) {
-          lastObservedTrajSteps = latestTrajSteps;
-          if (usedCachedTrajBaseline && latestTrajSteps.length < rawTrajBaselineLen) {
-            forgetTrajectoryBaseline(endpoint.address, convId);
-            usedCachedTrajBaseline = false;
-            rawTrajBaselineLen = 0;
-            baselineTrajSteps = 0;
-            processedTrajIdx = 0;
-            inFlightMinStepIdx = 0;
-          }
-        }
-        streamInFlightThinkingFromTrajectory(latestTrajSteps);
-        consumeAvailableSteps(latestTrajSteps);
+      if (latestTrajSteps && !streamedTrajEarly) {
+        processObservedTrajSteps(latestTrajSteps);
       }
       if (!thinkingGuardReason && runState === 'RUN_STATE_RUNNING') {
         checkThinkingDurationOnly();
@@ -2543,6 +2589,7 @@ export async function executeClientLsTurn({
           rawTrajBaselineLen = retrySteps.length;
           baselineTrajSteps = convertTrajectoryStepsToEntries(retrySteps).length;
           processedTrajIdx = baselineTrajSteps;
+          resetIncrementalTrajCursor(rawTrajBaselineLen, baselineTrajSteps);
           inFlightMinStepIdx = Math.max(inFlightMinStepIdx, rawTrajBaselineLen);
         }
       } catch {}

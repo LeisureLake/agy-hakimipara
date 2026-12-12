@@ -1260,6 +1260,7 @@ async function main() {
     wakeReasonSeq, findV2MessageBySeq, rollbackFactCheckAutoCooldown,
     clearPendingFactCheckCooldown, isSessionAllowedInCurrentMode, armPendingWakeLease,
     disarmPendingWakeLease, clearAllPendingWakeLeases, deliverPrompt, ensureWakeableV2,
+    resolveSelfAvatarPath,
     scheduleOwnerProactiveV2, clearOwnerAlarmTimers,
     prewarmSessionForWake: (targetKey) => {
       if (!isAgyBackend || !dshReady || cfg.socialV2?.fastPath?.debouncePrewarm === false) return;

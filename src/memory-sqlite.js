@@ -3433,6 +3433,33 @@ export function createSqliteMemoryEngine({
     };
   }
 
+  const RECENT_EMBED_QUERY_CACHE_MAX = 64;
+  const RECENT_EMBED_QUERY_TTL_MS = 5 * 60_000;
+  const recentEmbedQueryCache = new Map();
+
+  function getCachedQueryEmbedding(queryKey, nowMs = Date.now()) {
+    const hit = recentEmbedQueryCache.get(queryKey);
+    if (!hit) return null;
+    if (nowMs - hit.at > RECENT_EMBED_QUERY_TTL_MS) {
+      recentEmbedQueryCache.delete(queryKey);
+      return null;
+    }
+    recentEmbedQueryCache.delete(queryKey);
+    recentEmbedQueryCache.set(queryKey, hit);
+    return hit.vec;
+  }
+
+  function rememberQueryEmbedding(queryKey, vec) {
+    if (!queryKey || !Array.isArray(vec) || vec.length === 0) return;
+    if (recentEmbedQueryCache.has(queryKey)) recentEmbedQueryCache.delete(queryKey);
+    while (recentEmbedQueryCache.size >= RECENT_EMBED_QUERY_CACHE_MAX) {
+      const oldestKey = recentEmbedQueryCache.keys().next().value;
+      if (oldestKey === undefined) break;
+      recentEmbedQueryCache.delete(oldestKey);
+    }
+    recentEmbedQueryCache.set(queryKey, { vec, at: Date.now() });
+  }
+
   async function recallAsync({
     scope = '',
     query = '',
@@ -3441,6 +3468,7 @@ export function createSqliteMemoryEngine({
     includeNoInject = false,
     ownerUid = '',
     embedFn = null,
+    embedTimeoutMs = 0,
     vectorWeight = 0.35,
   } = {}) {
     if (closed) return [];
@@ -3452,11 +3480,38 @@ export function createSqliteMemoryEngine({
 
     const poolSize = Math.max(12, lim * 3);
     const textHits = recall({ scope, query: q, limit: poolSize, includeDm, includeNoInject, ownerUid });
-    let queryVec = [];
-    try {
-      queryVec = await embedFn(q);
-    } catch {
-      return textHits.slice(0, lim);
+    let queryVec = getCachedQueryEmbedding(q);
+    if (!queryVec) {
+      const embedTask = Promise.resolve().then(() => embedFn(q)).then((vec) => {
+        if (Array.isArray(vec) && vec.length > 0) {
+          rememberQueryEmbedding(q, vec);
+          return vec;
+        }
+        return null;
+      });
+      const budgetMs = Number(embedTimeoutMs);
+      if (Number.isFinite(budgetMs) && budgetMs > 0) {
+        let timer = null;
+        try {
+          const timeoutTask = new Promise((resolve) => {
+            timer = setTimeout(() => resolve(null), Math.max(20, Math.round(budgetMs)));
+            timer.unref?.();
+          });
+          // 保底吞掉超时后才迟到失败的 Promise rejection，迟到成功则已由上方 rememberQueryEmbedding 缓存供下一轮 0ms 复用
+          embedTask.catch(() => null);
+          queryVec = await Promise.race([embedTask, timeoutTask]);
+        } catch {
+          queryVec = null;
+        } finally {
+          if (timer) clearTimeout(timer);
+        }
+      } else {
+        try {
+          queryVec = await embedTask;
+        } catch {
+          queryVec = null;
+        }
+      }
     }
     if (!Array.isArray(queryVec) || queryVec.length === 0) {
       return textHits.slice(0, lim);

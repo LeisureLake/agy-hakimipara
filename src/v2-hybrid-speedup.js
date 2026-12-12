@@ -483,6 +483,8 @@ const ROUTE_PATH_TO_MCP_TOOL = Object.freeze({
   '/api/socialV2/speak': 'qq_speak',
   '/api/socialV2/send-voice': 'qq_send_voice',
   '/api/socialV2/send-generated-image': 'qq_send_generated_image',
+  '/api/socialV2/codex-generate-image': 'qq_codex_generate_image',
+  '/api/socialV2/send-self-image': 'qq_send_self_image',
   '/api/images/generate': 'codex_generate_image',
   '/api/socialV2/share-music': 'qq_share_music',
   '/api/ncm/agent/listen': 'music_listen',
@@ -508,6 +510,8 @@ const ACTION_TOOL_TO_CATEGORY = new Map([
   ['qq_speak', 'voice'],
   ['qq_send_voice', 'voice'],
   ['qq_send_generated_image', 'imageGen'],
+  ['qq_codex_generate_image', 'imageGen'],
+  ['qq_send_self_image', 'imageGen'],
   ['codex_generate_image', 'imageGen'],
   ['qq_share_music', 'music'],
   ['music_listen', 'music'],
@@ -789,7 +793,7 @@ export function executeHostLookup({
 }
 
 const BILI_INTENT_RE = /bilibili\.com|b23\.tv|\bBV[0-9A-Za-z]{10}\b|\bav\d{4,}\b|B站|哔哩哔哩|看片|刷视频|UP主|弹幕/i;
-const IMAGE_GEN_INTENT_RE = /画(?:一?[张幅个]|图|画)|生图|改图|二创|重绘|换装|自拍|看看你|发张照|发个照|穿搭|照片|写真|codex|generate_image/i;
+const IMAGE_GEN_INTENT_RE = /(?<![动插漫])画(?:一?[张幅个下点]|图|画(?!面|风|质)|你|自己|本人|自画像|头像|猫猫|小猫|猫咪|哈基米|基米|立绘|壁纸|表情)|(?:把|给)(?:你自己|自己|你|本人|猫猫|哈基米|基米)画|给我画(?:一?[张幅个下点]|图|画|你|自己|头像|自拍|照片|猫|哈基米)|生(?:图|成一?[张幅个]?(?:图|图片|画)|一?[张幅个](?:图|画))|(?:来|发|拍|整|搞|出)一?[张幅个](?:图|画|照|照片|自拍|写真|立绘|合照)|改图|二创|重绘|换装|自拍|自画像|看看你|发张照|发个照|拍张照|拍个照|穿搭|照片|写真|codex|generate_image/i;
 const MUSIC_INTENT_RE = /点歌|推歌|听歌|唱歌|来首歌|放首歌|music\.163\.com|y\.qq\.com|163cn\.tv|\[音乐分享|网易云|QQ音乐|一起听/i;
 const REMINDER_INTENT_RE = /提醒我|叫我起床|设个?闹钟|定个?闹钟|定时提醒|每天\s*\d{1,2}\s*[点:：]|工作日.*[点:：]|明早.*叫我|几点叫/i;
 const TRPG_INTENT_RE = /(?:^|\s)[.。]r[a-z0-9]*\b|骰子|跑团|检定|暗骰|先攻|\b(?:COC|DND|d20|d100)\b|投个骰/i;
@@ -799,6 +803,20 @@ const STICKER_OP_INTENT_RE = /偷图|收(?:下|藏)?这(?:张|个)?表情|存表
 const REACTION_RECALL_INTENT_RE = /撤回|删掉刚才|贴个?表情|点个?赞/i;
 const FORWARD_INTENT_RE = /合并转发|打包转发|长文整理/i;
 
+function hasDynamicRoleDrawIntent(corpus, selfNames = []) {
+  if (!corpus || !Array.isArray(selfNames) || selfNames.length === 0) return false;
+  const lower = String(corpus).toLowerCase();
+  if (!lower.includes('画')) return false;
+  for (const raw of selfNames) {
+    const name = String(raw || '').trim().toLowerCase();
+    if (name.length < 2) continue;
+    if (lower.includes(`画${name}`) || lower.includes(`画个${name}`) || lower.includes(`画一下${name}`) || lower.includes(`把${name}画`)) {
+      return true;
+    }
+  }
+  return false;
+}
+
 /**
  * `<0.2ms` 确定性前置意图嗅探器（按需懒加载重型工具说明书 + 驱动群聊动态只读 MCP 最小权限放行）：
  */
@@ -807,6 +825,7 @@ export function sniffWakePromptIntents({
   recentMessages = [],
   wakeReason = '',
   contextQuery = '',
+  selfNames = [],
   lazyEnabled = true,
 } = {}) {
   const reason = String(wakeReason || '').trim();
@@ -823,7 +842,7 @@ export function sniffWakePromptIntents({
   const corpus = parts.join('\n');
 
   const needsBili = /^bili/i.test(reason) || BILI_INTENT_RE.test(corpus);
-  const needsImageGen = isBootstrap || IMAGE_GEN_INTENT_RE.test(corpus);
+  const needsImageGen = isBootstrap || IMAGE_GEN_INTENT_RE.test(corpus) || hasDynamicRoleDrawIntent(corpus, selfNames);
   const needsMusic = /^ncm/i.test(reason) || MUSIC_INTENT_RE.test(corpus);
   const needsReminder = /^owner(?:Morning|Event)Alarm\b/i.test(reason) || REMINDER_INTENT_RE.test(corpus);
   const needsTrpg = /trpg/i.test(reason) || TRPG_INTENT_RE.test(corpus);
