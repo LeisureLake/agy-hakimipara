@@ -1668,3 +1668,157 @@ test('Liquid Glass v3.5.0-beta.18: Apple 零底影清透水晶滑轨 + 超椭圆
   assert.equal(segTabs[0].classList.contains('is-lg-under-droplet'), false);
   assert.equal(segTabs[1].classList.contains('is-lg-under-droplet'), false);
 });
+
+test('Liquid Glass v3.5.0-beta.25: 110ms/330ms 非对称临界阻尼成形消融弹簧、滞后 gelSpring、outerContour 背光暗边与拨杆开关 1.68×1.52 扁椭球轨道折射验证', () => {
+  const lgCss = fs.readFileSync(path.join(REPO_ROOT, 'public/styles/liquid-glass.css'), 'utf8');
+  const googleCss = fs.readFileSync(path.join(REPO_ROOT, 'public/styles/google-dark.css'), 'utf8');
+
+  // 1) CSS 光学不变量：.lg-droplet-lens::before 1px 各向异性 outerContour（零动态起始角、零底部外阴影）+ .lg-toggle-lens 内部轨道折射层
+  assert.match(lgCss, /\.lg-droplet-lens\.is-live\s*\{\s*overflow:\s*visible;/, '前景折射透镜激活时必须放开 1px outerContour 外轮廓');
+  assert.match(lgCss, /\.lg-droplet-lens::before\s*\{[\s\S]*?inset:\s*-1px;[\s\S]*?conic-gradient\(\s*from\s+132deg,/, '浅色模式必须声明 132° 各向异性 outerContour 背光微暗边');
+  assert.match(lgCss, /\[data-theme="dark"\]\s+\.lg-droplet-lens::before\s*\{[\s\S]*?conic-gradient\(\s*from\s+132deg,/, '深色模式必须同步声明各向异性 outerContour 微暗边');
+  assert.doesNotMatch(lgCss, /conic-gradient\(\s*from\s+calc\(/, '严禁使用动态角度 conic-gradient 引发每帧软件光栅化');
+  assert.match(lgCss, /\.v2-switch\s*>\s*\.lg-toggle-lens\s*\{[\s\S]*?top:\s*3px;[\s\S]*?left:\s*3px;[\s\S]*?width:\s*16px;[\s\S]*?height:\s*16px;/, '.lg-toggle-lens 必须精确对齐 span 1px 边框 + 2px 内边距的 16×16 圆心');
+  assert.match(lgCss, /\.lg-toggle-mirror\s*\{[\s\S]*?left:\s*calc\(1\.5px\s*-\s*var\(--tg-p,\s*0\)\s*\*\s*15px\)/, '拨杆透镜内部必须挂载反向位移的对称缩放折射轨道 .lg-toggle-mirror');
+  assert.match(lgCss, /\.lg-toggle-mirror-fill\s*\{[\s\S]*?width:\s*var\(--tg-fill-pct,/, '折射轨道填充层必须实时跟随 --tg-fill-pct');
+  assert.match(googleCss, /html\[data-theme\]\[data-theme-variant\^="google-"\]\s+\.lg-toggle-lens[\s\S]*?display:\s*none\s*!important/, 'Google 简洁/磨砂主题必须彻底屏蔽 .lg-toggle-lens');
+
+  // 2) 物理引擎验证：110ms 快速成形 vs 330ms 舒缓消融（严格临界阻尼零弹跳）、滞后 gelSpring 与拨杆 1.68×1.52 扁椭球放大
+  let segTrack; let segTabs; let mainNav; let navBtns; let v2SwitchLabel; let v2SwitchInput; let v2SwitchSpan;
+  const h = createLiquidGlassBatchHarness(({ body, document, makeElement }) => {
+    const attach = (n) => { n._ownerDoc = document; return n; };
+    for (const id of ['lgDispImgThumb', 'lgDispImg', 'lgDispImgBar', 'lgDispImgCard', 'lgDispThumbR', 'lgDispThumbG', 'lgDispThumbB', 'lgDispNodeR', 'lgDispNode', 'lgDispNodeB', 'lgDispBarR', 'lgDispBarG', 'lgDispBarB', 'lgDispCardR', 'lgDispCardG', 'lgDispCardB']) {
+      body.appendChild(attach(makeElement('div', { id })));
+    }
+    segTrack = attach(makeElement('div', { id: 'testAsymSeg', classes: ['v2-main-tabs'], width: 312, height: 44, rect: { left: 20, top: 20, width: 312, height: 44 } }));
+    segTabs = [0, 1, 2].map((i) => attach(makeElement('button', {
+      classes: i === 0 ? ['v2-main-tab', 'is-active'] : ['v2-main-tab'],
+      offsetLeft: 4 + i * 102, offsetTop: 4, width: 100, height: 36, rect: { left: 24 + i * 102, top: 24, width: 100, height: 36 },
+    })));
+    segTabs.forEach((t) => segTrack.appendChild(t));
+
+    mainNav = attach(makeElement('nav', { id: 'mainNav', classes: ['nav'], width: 210, height: 180, rect: { left: 10, top: 80, width: 210, height: 180 } }));
+    navBtns = ['overview', 'live', 'persona'].map((p, i) => attach(makeElement('button', {
+      classes: i === 0 ? ['nav-item', 'active'] : ['nav-item'],
+      dataset: { view: p },
+      offsetLeft: 6, offsetTop: 6 + i * 44, width: 198, height: 38,
+      rect: { left: 16, top: 86 + i * 44, width: 198, height: 38 },
+    })));
+    navBtns.forEach((b) => mainNav.appendChild(b));
+
+    v2SwitchLabel = attach(makeElement('label', { classes: ['v2-switch'], width: 38, height: 22, rect: { left: 50, top: 290, width: 38, height: 22 } }));
+    v2SwitchInput = attach(makeElement('input', { type: 'checkbox', checked: false, attrs: { role: 'switch', 'aria-checked': 'false' } }));
+    v2SwitchSpan = attach(makeElement('span'));
+    v2SwitchLabel.append(v2SwitchInput, v2SwitchSpan);
+
+    body.append(segTrack, mainNav, v2SwitchLabel);
+  });
+
+  const seg = vm.runInContext('mountLiquidSegmented', h.context)(segTrack, {
+    itemSelector: '.v2-main-tab',
+    activeClass: 'is-active',
+    onPick: (btn) => segTabs.forEach((b) => b.classList.toggle('is-active', b === btn)),
+  });
+  seg.sync({ immediate: true });
+
+  // A) 分段滑块 110ms 快速成形（7 帧 = 112ms 即 >= 0.90）且全过程严格单调零超调 (<= 1.001)
+  segTrack.dispatch('pointerdown', { button: 0, clientX: 60, clientY: 36, target: segTabs[0] });
+  let maxSegPressP = 0;
+  let segPressAt112ms = 0;
+  for (let f = 1; f <= 30; f++) {
+    h.stepFrames(1, 16);
+    const p = seg._state.pressP;
+    if (p > maxSegPressP) maxSegPressP = p;
+    if (f === 7) segPressAt112ms = p;
+  }
+  assert.ok(segPressAt112ms > 0.90, `分段滑块按压 112ms 内应完成 >=90% 透镜成形 (实测 ${segPressAt112ms.toFixed(4)})`);
+  assert.ok(maxSegPressP <= 1.001, `临界阻尼透镜成形严禁产生 scale 超调弹跳 (maxPressP=${maxSegPressP.toFixed(5)})`);
+
+  // 松手后走 ~330ms 舒缓消融：112ms 时仍保持 > 0.30，352ms 时回落至 < 0.08，静止后彻底归零停帧
+  h.window.dispatch('pointerup', { clientX: 60, clientY: 36 });
+  h.stepFrames(7, 16);
+  const segSubAt112ms = seg._state.pressP;
+  assert.ok(segSubAt112ms > 0.30 && segSubAt112ms < 0.72, `分段滑块松手 112ms 应处于 330ms 慢消融中段 (实测 ${segSubAt112ms.toFixed(4)})`);
+  h.stepFrames(15, 16);
+  assert.ok(seg._state.pressP < 0.08, `分段滑块松手 352ms 应消融至 <8% (实测 ${seg._state.pressP.toFixed(4)})`);
+  h.stepFrames(45, 16);
+  assert.equal(seg._state.pressP, 0);
+  assert.equal(seg._state.raf, 0);
+
+  // B) 滞后 gelSpring：跨档飞跃加速后，gelX 平滑滞后追踪并在减速段维持柔顺聚拢
+  segTabs[0].classList.remove('is-active');
+  segTabs[2].classList.add('is-active');
+  seg.sync();
+  h.stepFrames(4, 16);
+  assert.ok(seg._state.gelX > 0.02, `飞跃途中 gelSpring 应累积形变拉伸量 (gelX=${seg._state.gelX.toFixed(4)})`);
+  assert.ok(parseFloat(segTrack.style.getPropertyValue('--seg-gel')) > 0.02, '轨道应实时导出 --seg-gel 供边缘各向异性光学响应');
+  h.stepFrames(90, 16);
+  assert.equal(seg._state.gelX, 0);
+  assert.equal(seg._state.raf, 0);
+
+  // C) 侧边栏一级滑块 (#mainNav) 同样挂载 110ms/330ms 非对称临界阻尼弹簧与 --nav-gel
+  assert.ok(mainNav.__lgNav, '#mainNav 应暴露 __lgNav 控制器句柄');
+  mainNav.__lgNav.sync({ immediate: true });
+  mainNav.dispatch('pointerdown', { button: 0, clientX: 80, clientY: 100, target: navBtns[0] });
+  let maxNavPressP = 0;
+  for (let f = 1; f <= 7; f++) {
+    h.stepFrames(1, 16);
+    if (mainNav.__lgNav._state.pressP > maxNavPressP) maxNavPressP = mainNav.__lgNav._state.pressP;
+  }
+  assert.ok(mainNav.__lgNav._state.pressP > 0.90, `侧边栏滑块按压 112ms 应快速成形 (实测 ${mainNav.__lgNav._state.pressP.toFixed(4)})`);
+  for (let f = 8; f <= 25; f++) {
+    h.stepFrames(1, 16);
+    if (mainNav.__lgNav._state.pressP > maxNavPressP) maxNavPressP = mainNav.__lgNav._state.pressP;
+  }
+  assert.ok(maxNavPressP <= 1.001, `侧边栏滑块成形严禁超调弹跳 (max=${maxNavPressP.toFixed(5)})`);
+  h.window.dispatch('pointerup', { clientX: 80, clientY: 100 });
+  h.stepFrames(7, 16);
+  assert.ok(mainNav.__lgNav._state.pressP > 0.30, '侧边栏滑块松手应走 330ms 舒缓消融');
+  h.stepFrames(60, 16);
+  assert.equal(mainNav.__lgNav._state.raf, 0);
+
+  // D) 拨杆开关 (.v2-switch) 1.68×1.52 扁椭球放大 + DOM 兄弟顺序保护 (input + span + .lg-toggle-lens) + 内部轨道填充折射
+  v2SwitchInput.dispatch('pointerdown', { button: 0, clientX: 56, clientY: 300 });
+  assert.equal(v2SwitchLabel.children[0], v2SwitchInput, 'children[0] 必须保持为 input');
+  assert.equal(v2SwitchLabel.children[1], v2SwitchSpan, 'children[1] 必须保持为 span 以确保 input:checked + span 100% 兼容');
+  const tgLens = v2SwitchLabel.children[2];
+  assert.ok(tgLens && tgLens.classList.contains('lg-toggle-lens'), '按压时必须在 span 之后懒挂载 .lg-toggle-lens');
+  assert.ok(tgLens.children[0]?.classList.contains('lg-toggle-mirror'), '.lg-toggle-lens 内部必须包含 .lg-toggle-mirror');
+  assert.ok(tgLens.children[0]?.children[0]?.classList.contains('lg-toggle-mirror-fill'), '.lg-toggle-mirror 内部必须包含 .lg-toggle-mirror-fill');
+
+  let maxTgSx = 0;
+  let maxTgSy = 0;
+  let tgPress112 = 0;
+  for (let f = 1; f <= 35; f++) {
+    h.stepFrames(1, 16);
+    const sx = parseFloat(v2SwitchLabel.style.getPropertyValue('--tg-sx') || '1');
+    const sy = parseFloat(v2SwitchLabel.style.getPropertyValue('--tg-sy') || '1');
+    if (sx > maxTgSx) maxTgSx = sx;
+    if (sy > maxTgSy) maxTgSy = sy;
+    if (f === 7) tgPress112 = parseFloat(v2SwitchLabel.style.getPropertyValue('--tg-press') || '0');
+  }
+  assert.ok(tgPress112 > 0.90, `拨杆开关按压 112ms 内应快速成形 (实测 ${tgPress112.toFixed(4)})`);
+  const steadySx = parseFloat(v2SwitchLabel.style.getPropertyValue('--tg-sx'));
+  const steadySy = parseFloat(v2SwitchLabel.style.getPropertyValue('--tg-sy'));
+  assert.ok(Math.abs(steadySx - 1.68) < 0.02 && Math.abs(steadySy - 1.52) < 0.02, `拨杆按压稳态应膨胀为 1.68×1.52 扁椭球透镜 (实测 ${steadySx}×${steadySy})`);
+  assert.ok(maxTgSx <= 1.685 && maxTgSy <= 1.525, `拨杆按压膨胀应严格临界阻尼零超调 (max=${maxTgSx}×${maxTgSy})`);
+
+  // 向右拖拽到半程附近：--tg-fill-pct 实时平滑插值，--tg-gel > 0
+  h.advanceTime(16);
+  h.window.dispatch('pointermove', { clientX: 69, clientY: 300 });
+  h.stepFrames(8, 16);
+  const midFillPct = parseFloat(v2SwitchLabel.style.getPropertyValue('--tg-fill-pct'));
+  assert.ok(midFillPct > 25 && midFillPct < 85, `拖拽途中 --tg-fill-pct 应连续插值映射轨道蓝灰分界线 (实测 ${midFillPct}%)`);
+  assert.ok(parseFloat(v2SwitchLabel.style.getPropertyValue('--tg-gel')) > 0, '拖拽途中应导出正值 --tg-gel');
+
+  // 松手着陆：走 ~330ms 慢消融并在静止后清理全部 --tg-* 行内变量且零 rAF 空转
+  h.window.dispatch('pointerup', { clientX: 78, clientY: 300 });
+  h.stepFrames(7, 16);
+  const tgSub112 = parseFloat(v2SwitchLabel.style.getPropertyValue('--tg-press'));
+  assert.ok(tgSub112 > 0.30, `拨杆松手 112ms 应处于 330ms 慢消融阶段 (实测 ${tgSub112})`);
+  h.stepFrames(80, 16);
+  assert.equal(h.window.__lgToggleEngine.isRunning(), false);
+  assert.equal(v2SwitchLabel.style.getPropertyValue('--tg-press'), '');
+  assert.equal(v2SwitchLabel.style.getPropertyValue('--tg-fill-pct'), '');
+  assert.equal(v2SwitchLabel.classList.contains('lg-toggle-live'), false);
+});

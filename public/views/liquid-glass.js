@@ -1339,7 +1339,7 @@
     wakeSpring(st);
   });
 
-  // ── 2b. Kyant0 LiquidToggle 液滴拨杆开关物理引擎（覆盖 .v2-switch 与全局胶囊拨杆开关）──
+  // ── 2b. Apple iOS 26 / Kyant0 LiquidToggle 液滴拨杆开关物理引擎（110ms/330ms 非对称临界阻尼弹簧 + 1.68×1.52 扁椭球放大 + 滞后 gelSpring + 内部轨道折射）──
   (function initLiquidToggleEngine() {
     var EXCLUDED_CHK_SEL = '[data-slang-select], [data-sticker-select], #slangCandidateSelectAll, #slangConfirmedSelectAll, #slangRejectedSelectAll, .sticker-select-check';
     var toggleStates = new WeakMap();
@@ -1353,10 +1353,15 @@
     var D_POS = 23.5;
     var K_DRAG = 820;
     var D_DRAG = 44.0;
-    var K_PRESS = 390;
-    var D_PRESS = 23.5;
-    var K_SCALE = 360;
-    var D_SCALE = 19.5;
+    // shayann07/liquidglass: 按下 ~110ms 快速成形为 HeldLens (c=2*sqrt(k) 临界阻尼零缩放过冲)，松手 ~330ms 从容消融回停驻态
+    var K_PRESS_FORM = 1850;
+    var D_PRESS_FORM = 86.0;
+    var K_PRESS_SUB = 210;
+    var D_PRESS_SUB = 29.0;
+    var K_GEL = 240;
+    var D_GEL = 31.0;
+    var K_SCALE = 560;
+    var D_SCALE = 47.3;
     var K_SKEW = 330;
     var D_SKEW = 20.5;
     var MAX_OVER_P = 0.20;
@@ -1384,6 +1389,29 @@
       if (chk.closest('.ob-contact-item')) return null;
       return { input: chk, wrap: chk, kind: 'pill', travelPx: 16 };
     }
+    function ensureToggleLensDom(host, st) {
+      if (!host || host.kind !== 'v2' || !host.wrap) return;
+      if (typeof document.createElement !== 'function' || typeof host.wrap.appendChild !== 'function') return;
+      if (st.lensEl && st.lensEl.parentElement === host.wrap) return;
+      var existing = typeof host.wrap.querySelector === 'function' ? host.wrap.querySelector('.lg-toggle-lens') : null;
+      if (existing && existing.tagName && existing.parentElement === host.wrap) {
+        st.lensEl = existing;
+        return;
+      }
+      var lens = document.createElement('i');
+      if (!lens) return;
+      lens.className = 'lg-toggle-lens';
+      if (typeof lens.setAttribute === 'function') lens.setAttribute('aria-hidden', 'true');
+      var mirror = document.createElement('i');
+      mirror.className = 'lg-toggle-mirror';
+      var fill = document.createElement('i');
+      fill.className = 'lg-toggle-mirror-fill';
+      if (typeof mirror.appendChild === 'function') mirror.appendChild(fill);
+      if (typeof lens.appendChild === 'function') lens.appendChild(mirror);
+      // 严格追加在 input + span 之后，100% 保持 .v2-switch input:checked + span 相邻兄弟选择器契约
+      host.wrap.appendChild(lens);
+      st.lensEl = lens;
+    }
     function ensureToggleState(host) {
       var st = toggleStates.get(host.wrap);
       var initP = host.input.checked ? 1 : 0;
@@ -1391,20 +1419,25 @@
         st = {
           input: host.input,
           wrap: host.wrap,
+          kind: host.kind,
           travelPx: host.travelPx,
           p: initP, tp: initP, vp: 0,
           pressP: 0, tPress: 0, vPress: 0,
+          gel: 0, vGel: 0,
           sx: 1, sy: 1, vsx: 0, vsy: 0,
           skew: 0, vSkew: 0,
           overRatio: 0,
           pressed: false,
-          dragging: false
+          dragging: false,
+          lensEl: null
         };
         toggleStates.set(host.wrap, st);
       } else {
         st.input = host.input;
+        st.kind = host.kind;
         st.travelPx = host.travelPx;
       }
+      ensureToggleLensDom(host, st);
       return st;
     }
     function writeToggleVars(st) {
@@ -1412,12 +1445,16 @@
       if (!w || !w.style) return;
       w.classList.add('lg-toggle-live');
       var pClamped = Math.max(-0.28, Math.min(1.28, st.p));
-      var prClamped = Math.max(0, Math.min(1.15, st.pressP));
-      var tgChroma = Math.min(1.45, prClamped * 0.85 + Math.min(0.65, Math.abs(st.vp) * 0.14));
+      var fillPct = Math.max(0, Math.min(100, pClamped * 100));
+      var prClamped = Math.max(0, Math.min(1.02, st.pressP));
+      var gelClamped = Math.max(0, Math.min(0.24, st.gel));
+      var tgChroma = Math.min(1.45, prClamped * 0.85 + Math.min(0.65, Math.max(Math.abs(st.vp) * 0.14, gelClamped * 3.2)));
       w.style.setProperty('--tg-p', pClamped.toFixed(4));
+      w.style.setProperty('--tg-fill-pct', fillPct.toFixed(1) + '%');
       w.style.setProperty('--tg-press', prClamped.toFixed(4));
-      w.style.setProperty('--tg-sx', Math.max(0.78, Math.min(1.48, st.sx)).toFixed(4));
-      w.style.setProperty('--tg-sy', Math.max(0.76, Math.min(1.38, st.sy)).toFixed(4));
+      w.style.setProperty('--tg-gel', gelClamped.toFixed(4));
+      w.style.setProperty('--tg-sx', Math.max(0.78, Math.min(1.92, st.sx)).toFixed(4));
+      w.style.setProperty('--tg-sy', Math.max(0.76, Math.min(1.76, st.sy)).toFixed(4));
       w.style.setProperty('--tg-skew', Math.max(-14, Math.min(14, st.skew)).toFixed(2) + 'deg');
       w.style.setProperty('--tg-chroma', tgChroma.toFixed(3));
       if (Math.abs(st.vp) > 0.04) w.style.setProperty('--tg-dir', st.vp >= 0 ? '1' : '-1');
@@ -1428,7 +1465,9 @@
       w.classList.remove('lg-toggle-live', 'is-toggle-pressing', 'is-toggle-dragging');
       if (w.style) {
         w.style.removeProperty('--tg-p');
+        w.style.removeProperty('--tg-fill-pct');
         w.style.removeProperty('--tg-press');
+        w.style.removeProperty('--tg-gel');
         w.style.removeProperty('--tg-sx');
         w.style.removeProperty('--tg-sy');
         w.style.removeProperty('--tg-skew');
@@ -1442,6 +1481,7 @@
           st.pressed = false; st.dragging = false;
           st.p = st.input.checked ? 1 : 0; st.tp = st.p;
           st.vp = 0; st.pressP = 0; st.tPress = 0; st.vPress = 0;
+          st.gel = 0; st.vGel = 0;
           st.sx = 1; st.sy = 1; st.vsx = 0; st.vsy = 0; st.skew = 0; st.vSkew = 0;
           clearToggleVars(st);
         });
@@ -1451,7 +1491,7 @@
       }
       var dt = Math.min(0.032, Math.max(0.002, (now - toggleLastT) / 1000 || 0.016));
       toggleLastT = now;
-      var sub = dt * 0.5;
+      var sub = dt * 0.25;
       var noMag = isNoMag();
 
       activeToggles.forEach(function (st) {
@@ -1463,17 +1503,25 @@
         var kPos = st.dragging ? K_DRAG : K_POS;
         var dPos = st.dragging ? D_DRAG : D_POS;
         st.tPress = (st.pressed || st.dragging) ? 1 : 0;
-        for (var i = 0; i < 2; i++) {
+        for (var i = 0; i < 4; i++) {
           st.vp += ((st.tp - st.p) * kPos - st.vp * dPos) * sub;
           st.p += st.vp * sub;
-          st.vPress += ((st.tPress - st.pressP) * K_PRESS - st.vPress * D_PRESS) * sub;
+
+          var kPr = st.tPress > st.pressP ? K_PRESS_FORM : K_PRESS_SUB;
+          var dPr = st.tPress > st.pressP ? D_PRESS_FORM : D_PRESS_SUB;
+          st.vPress += ((st.tPress - st.pressP) * kPr - st.vPress * dPr) * sub;
           st.pressP += st.vPress * sub;
 
-          var absVp = Math.abs(st.vp);
+          var tGel = noMag ? 0 : Math.min(0.20, Math.abs(st.vp) * 0.024);
+          st.vGel += ((tGel - st.gel) * K_GEL - st.vGel * D_GEL) * sub;
+          st.gel += st.vGel * sub;
+
           var absOver = Math.min(1, Math.abs(st.overRatio));
-          var pr = Math.max(0, Math.min(1.12, st.pressP));
-          var tsx = 1 + 0.36 * pr + (noMag ? 0 : Math.min(0.22, absVp * 0.024)) + absOver * 0.14;
-          var tsy = 1 + 0.28 * pr - (noMag ? 0 : Math.min(0.15, absVp * 0.016)) - absOver * 0.11;
+          var pr = Math.max(0, Math.min(1.02, st.pressP));
+          var gelNow = Math.max(0, Math.min(0.24, st.gel));
+          // iOS 26 Switch 扁椭球凸透镜放大 (1.68 × 1.52)：纵向略高于 22px 轨道，结合滞后 gelSpring 沿滑行轴顺滑拉伸
+          var tsx = 1 + 0.68 * pr + gelNow + absOver * 0.14;
+          var tsy = 1 + 0.52 * pr - gelNow * 0.65 - absOver * 0.11;
           st.vsx += ((tsx - st.sx) * K_SCALE - st.vsx * D_SCALE) * sub;
           st.sx += st.vsx * sub;
           st.vsy += ((tsy - st.sy) * K_SCALE - st.vsy * D_SCALE) * sub;
@@ -1485,17 +1533,19 @@
         }
         writeToggleVars(st);
 
-        var targetSx = 1 + 0.36 * st.tPress + Math.min(1, Math.abs(st.overRatio)) * 0.14;
-        var targetSy = 1 + 0.28 * st.tPress - Math.min(1, Math.abs(st.overRatio)) * 0.11;
+        var targetSx = 1 + 0.68 * st.tPress + Math.min(1, Math.abs(st.overRatio)) * 0.14;
+        var targetSy = 1 + 0.52 * st.tPress - Math.min(1, Math.abs(st.overRatio)) * 0.11;
         var targetSkew = noMag ? 0 : Math.max(-10, Math.min(10, -st.overRatio * 4.5));
         var settled = Math.abs(st.tp - st.p) < 0.003 && Math.abs(st.vp) < 0.02
           && Math.abs(st.tPress - st.pressP) < 0.003 && Math.abs(st.vPress) < 0.02
+          && Math.abs(st.gel) < 0.002 && Math.abs(st.vGel) < 0.015
           && Math.abs(targetSx - st.sx) < 0.003 && Math.abs(st.vsx) < 0.02
           && Math.abs(targetSy - st.sy) < 0.003 && Math.abs(st.vsy) < 0.02
           && Math.abs(targetSkew - st.skew) < 0.06 && Math.abs(st.vSkew) < 0.15;
         if (settled) {
           st.p = st.tp; st.vp = 0;
           st.pressP = st.tPress; st.vPress = 0;
+          st.gel = 0; st.vGel = 0;
           st.sx = targetSx; st.sy = targetSy; st.vsx = 0; st.vsy = 0;
           st.skew = targetSkew; st.vSkew = 0;
           if (!st.pressed && !st.dragging && (st.tp === 0 || st.tp === 1)) {
@@ -1548,9 +1598,6 @@
       st.dragging = false;
       st.overRatio = 0;
       st.tPress = 1;
-      st.vsx += 1.8;
-      st.vsy += 1.3;
-      st.vPress += 3.2;
       host.wrap.classList.add('lg-toggle-live', 'is-toggle-pressing');
       activeDrag = {
         host: host,
@@ -1638,8 +1685,6 @@
           input.dispatchEvent(new Event('change', { bubbles: true }));
         }
       }
-      st.vsx -= 1.2;
-      st.vsy += 1.4;
       kickToggle(st);
     }
     window.addEventListener('pointerup', releaseActiveToggle, true);
@@ -1656,8 +1701,10 @@
       st.tp = nextP;
       st.overRatio = 0;
       if (!isNoMag()) {
-        st.vsx += 2.6;
-        st.vsy -= 1.8;
+        if (st.sx < 1.15) {
+          st.vsx += 3.2;
+          st.vsy -= 1.8;
+        }
         st.vSkew += -dir * 42;
       }
       kickToggle(st);

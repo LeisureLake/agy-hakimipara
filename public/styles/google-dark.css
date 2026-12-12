@@ -1547,8 +1547,9 @@
     text-shadow: 0 1px 8px rgba(255, 255, 255, 0.90);
   }
 
-  /* 简洁/清透磨砂主题屏蔽液态玻璃曲边折射色散前景层 */
-  html[data-theme][data-theme-variant^="google-"] .lg-droplet-lens {
+  /* 简洁/清透磨砂主题屏蔽液态玻璃曲边折射色散前景层与拨杆折射镜 */
+  html[data-theme][data-theme-variant^="google-"] .lg-droplet-lens,
+  html[data-theme][data-theme-variant^="google-"] .lg-toggle-lens {
     display: none !important;
   }
 

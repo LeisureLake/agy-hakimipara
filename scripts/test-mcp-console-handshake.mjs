@@ -700,4 +700,9 @@ test('v3.5.0-beta.13 OneBot 已连接自动收起、零跨页泄漏与全量二�
   assert.match(lgCssSrc, /@keyframes\s+lgTabPopExit/, '二级菜单离场面板必须启用 popLayout 原地脱流平滑滑出关键帧');
   assert.equal(typeof panel.win.applySubTabDragTug, 'function', '二级菜单拖拽滑块时必须导出下方内容面板跟手阻尼牵引接口');
   assert.equal(typeof panel.win.flushActiveSubTabExits, 'function', '一级切页前必须支持瞬清在途二级脱流退场面板防跨页残留');
+
+  // 13) v3.5.0-beta.25 110ms/330ms 非对称成形消融弹簧、滞后 gelSpring、outerContour 微暗边与拨杆 1.68×1.52 扁椭球轨道折射校验
+  assert.match(lgCssSrc, /\.lg-droplet-lens::before\s*\{[\s\S]*?conic-gradient\(\s*from\s+132deg,/, '前景水滴透镜必须挂载 1px 各向异性 outerContour 背光微暗边');
+  assert.match(lgCssSrc, /\.v2-switch\s*>\s*\.lg-toggle-lens\s*\{[\s\S]*?\.lg-toggle-mirror\s*\{/, '拨杆开关必须支持按压扁椭球内部轨道折射镜像层');
+  assert.ok(panel.getEl('mainNav').__lgNav, '内嵌面板左侧一级导航 #mainNav 必须暴露非对称弹簧控制器 __lgNav');
 });

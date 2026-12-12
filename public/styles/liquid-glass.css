@@ -6448,3 +6448,179 @@
   html:not(.spring-reduced-motion) section.card.is-lg-tab-enter > *:nth-child(3) {
     animation: lgTabInnerFollow 0.38s var(--lg-ios-pager-spring, cubic-bezier(0.22, 1, 0.36, 1)) calc(var(--lg-tab-delay, 0ms) + 22ms) both;
   }
+
+  /* ── v3.5.0-beta.25: Apple 2026/2027 outerContour 各向异性背光微暗边 + 拨杆开关 1.68×1.52 扁椭球凸透镜内部轨道折射 ── */
+  /* 1) shayann07/liquidglass outerContour (0.61)：曲边水滴透镜轮廓外侧 1px 各向异性微暗边（背光 45°/225° 侧最强，受光 135°/315° 极点归零，零外投射底影、零动态角度光栅化） */
+  html:not([data-theme-variant^="google-"]):not(.spring-reduced-motion) .lg-droplet-lens.is-live {
+    overflow: visible;
+  }
+  .lg-droplet-lens::before {
+    content: "";
+    position: absolute;
+    inset: -1px;
+    border-radius: inherit;
+    padding: 1px;
+    background: conic-gradient(
+      from 132deg,
+      rgba(15, 23, 42, 0) 0deg,
+      rgba(15, 23, 42, 0.19) 86deg,
+      rgba(15, 23, 42, 0.22) 96deg,
+      rgba(15, 23, 42, 0) 180deg,
+      rgba(15, 23, 42, 0.18) 266deg,
+      rgba(15, 23, 42, 0.21) 276deg,
+      rgba(15, 23, 42, 0) 360deg
+    );
+    -webkit-mask: linear-gradient(#000 0 0) content-box, linear-gradient(#000 0 0);
+    -webkit-mask-composite: xor;
+    mask: linear-gradient(#000 0 0) content-box, linear-gradient(#000 0 0);
+    mask-composite: exclude;
+    pointer-events: none;
+    z-index: 3;
+  }
+  [data-theme="dark"] .lg-droplet-lens::before {
+    background: conic-gradient(
+      from 132deg,
+      rgba(2, 6, 23, 0) 0deg,
+      rgba(2, 6, 23, 0.34) 86deg,
+      rgba(2, 6, 23, 0.38) 96deg,
+      rgba(2, 6, 23, 0) 180deg,
+      rgba(2, 6, 23, 0.32) 266deg,
+      rgba(2, 6, 23, 0.36) 276deg,
+      rgba(2, 6, 23, 0) 360deg
+    );
+  }
+
+  /* 2) iOS 26 Switch 扁椭球凸透镜 (1.68 × 1.52) 越轨悬浮 + 内部折射胶囊轨道与蓝/灰实时分界线 (.lg-toggle-lens / .lg-toggle-mirror) */
+  .v2-switch {
+    overflow: visible;
+  }
+  .v2-switch input {
+    z-index: 4;
+  }
+  .v2-switch.is-toggle-dragging span {
+    background: linear-gradient(
+      90deg,
+      rgba(53, 104, 247, 0.86) 0%,
+      rgba(99, 102, 241, 0.88) var(--tg-fill-pct, 0%),
+      rgba(148, 163, 184, 0.30) var(--tg-fill-pct, 0%),
+      rgba(148, 163, 184, 0.30) 100%
+    );
+  }
+  :root:not([data-theme="dark"]) .v2-switch.is-toggle-dragging span {
+    background: linear-gradient(
+      90deg,
+      rgba(53, 104, 247, 0.86) 0%,
+      rgba(99, 102, 241, 0.88) var(--tg-fill-pct, 0%),
+      rgba(148, 168, 206, 0.28) var(--tg-fill-pct, 0%),
+      rgba(148, 168, 206, 0.28) 100%
+    );
+  }
+  .v2-switch > .lg-toggle-lens {
+    position: absolute;
+    box-sizing: border-box;
+    top: 3px;
+    left: 3px;
+    width: 16px;
+    height: 16px;
+    border-radius: 999px;
+    overflow: hidden;
+    pointer-events: none;
+    z-index: 2;
+    opacity: 0;
+    visibility: hidden;
+    transform-origin: center center;
+    will-change: transform, opacity;
+  }
+  html:not([data-theme-variant^="google-"]):not(.spring-reduced-motion) .v2-switch.lg-toggle-live > .lg-toggle-lens {
+    visibility: visible;
+    opacity: clamp(0, calc(var(--tg-press, 0) * 1.16 + var(--tg-gel, 0) * 2.2), 1);
+    transform: translate3d(calc(var(--tg-p, 0) * 15px), calc(var(--tg-press, 0) * -0.85px), 0) scale(var(--tg-sx, 1), var(--tg-sy, 1)) skewX(var(--tg-skew, 0deg));
+  }
+  /* 透镜内 1:1 对称折射轨道胶囊：p=0 显现左圆头端点 (1.5px 内缩)，p=0.5 蓝灰分界线严格穿过透镜中心 (8px)，p=1 显现右圆头端点 */
+  .lg-toggle-mirror {
+    position: absolute;
+    box-sizing: border-box;
+    top: 50%;
+    left: calc(1.5px - var(--tg-p, 0) * 15px);
+    width: 28px;
+    height: 9.6px;
+    margin-top: -4.8px;
+    border-radius: 999px;
+    background: rgba(30, 41, 59, 0.68);
+    border: 0.8px solid rgba(255, 255, 255, 0.24);
+    box-shadow:
+      inset 0 1px 1.8px rgba(0, 0, 0, 0.36),
+      0 0.6px 0 rgba(255, 255, 255, 0.16);
+    overflow: hidden;
+    pointer-events: none;
+    filter:
+      drop-shadow(calc(var(--tg-dir, 1) * -1.4px * var(--lg-disp-gain, 1)) -0.45px 0px rgba(255, 56, 108, 0.78))
+      drop-shadow(calc(var(--tg-dir, 1) * 1.4px * var(--lg-disp-gain, 1)) 0.45px 0px rgba(0, 229, 255, 0.82));
+  }
+  :root:not([data-theme="dark"]) .lg-toggle-mirror {
+    background: rgba(203, 213, 225, 0.78);
+    border-color: rgba(100, 116, 139, 0.24);
+    box-shadow:
+      inset 0 0.9px 1.6px rgba(15, 23, 42, 0.16),
+      0 0.6px 0 rgba(255, 255, 255, 0.88);
+  }
+  .lg-toggle-mirror-fill {
+    position: absolute;
+    inset: 0 auto 0 0;
+    width: var(--tg-fill-pct, 0%);
+    border-radius: 999px;
+    background: linear-gradient(90deg, #38bdf8 0%, #3b82f6 52%, #6366f1 100%);
+    box-shadow:
+      0 0 6px rgba(59, 130, 246, 0.48),
+      inset 0 0.8px 0.6px rgba(255, 255, 255, 0.56);
+  }
+  :root:not([data-theme="dark"]) .lg-toggle-mirror-fill {
+    background: linear-gradient(90deg, #0ea5e9 0%, #2563eb 54%, #4f46e5 100%);
+  }
+  .v2-switch > .lg-toggle-lens::after {
+    content: "";
+    position: absolute;
+    inset: 0;
+    border-radius: inherit;
+    padding: 1.1px;
+    background: conic-gradient(
+      from 132deg,
+      rgba(255, 255, 255, 0.98) 0deg,
+      rgba(0, 229, 255, 0.78) 54deg,
+      rgba(15, 23, 42, 0.24) 94deg,
+      rgba(255, 255, 255, 0.96) 180deg,
+      rgba(255, 56, 108, 0.74) 232deg,
+      rgba(15, 23, 42, 0.22) 274deg,
+      rgba(255, 255, 255, 0.98) 360deg
+    );
+    -webkit-mask: linear-gradient(#000 0 0) content-box, linear-gradient(#000 0 0);
+    -webkit-mask-composite: xor;
+    mask: linear-gradient(#000 0 0) content-box, linear-gradient(#000 0 0);
+    mask-composite: exclude;
+    pointer-events: none;
+  }
+
+  /* 3) 独立胶囊拨杆 checkbox (void 元素无子节点)：启用空闲 ::before 伪元素在 ::after 菲涅尔水珠层下方渲染同步 1.68×1.52 折射双色轨道带 */
+  html:not([data-theme-variant^="google-"]):not(.spring-reduced-motion) input[type="checkbox"].lg-toggle-live:not([data-slang-select]):not([data-sticker-select]):not(.sticker-select-check):not(#slangCandidateSelectAll):not(#slangConfirmedSelectAll):not(#slangRejectedSelectAll)::before {
+    content: "";
+    position: absolute;
+    box-sizing: border-box;
+    top: 2px;
+    left: 2px;
+    width: 16px;
+    height: 16px;
+    padding: 3.3px 1.6px;
+    border-radius: 999px;
+    background-clip: content-box;
+    background-image: linear-gradient(
+      90deg,
+      rgba(56, 189, 248, 0.92) 0%,
+      rgba(99, 102, 241, 0.95) var(--tg-fill-pct, 0%),
+      rgba(148, 163, 184, 0.44) var(--tg-fill-pct, 0%),
+      rgba(148, 163, 184, 0.44) 100%
+    );
+    opacity: clamp(0, calc(var(--tg-press, 0) * 0.92), 0.88);
+    transform-origin: center center;
+    transform: translate3d(calc(var(--tg-p, 0) * 16px), calc(var(--tg-press, 0) * -0.85px), 0) scale(var(--tg-sx, 1), var(--tg-sy, 1)) skewX(var(--tg-skew, 0deg));
+    pointer-events: none;
+  }

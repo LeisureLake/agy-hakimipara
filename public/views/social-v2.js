@@ -2332,6 +2332,7 @@ function mountLiquidSegmented(track, { itemSelector, activeClass, onPick }) {
     tx: 0, ty: 0, tw: 0, th: 0,
     vx: 0, vy: 0, vw: 0, vh: 0,
     pressP: 0, vPress: 0,
+    gelX: 0, vGelX: 0, gelY: 0, vGelY: 0,
     skew: 0, vSkew: 0,
     overRatio: 0,
     raf: 0, lastT: 0,
@@ -2395,10 +2396,13 @@ function mountLiquidSegmented(track, { itemSelector, activeClass, onPick }) {
   const snap = () => {
     st.x = st.tx; st.y = st.ty; st.w = st.tw; st.h = st.th;
     st.vx = 0; st.vy = 0; st.vw = 0; st.vh = 0;
-    st.pressP = 0; st.vPress = 0; st.skew = 0; st.vSkew = 0; st.overRatio = 0;
+    st.pressP = 0; st.vPress = 0;
+    st.gelX = 0; st.vGelX = 0; st.gelY = 0; st.vGelY = 0;
+    st.skew = 0; st.vSkew = 0; st.overRatio = 0;
     lastPaintW = -1; lastPaintH = -1;
     track.classList?.remove?.('is-droplet-live');
     track.style?.setProperty?.('--seg-press-p', '0');
+    track.style?.setProperty?.('--seg-gel', '0');
     track.style?.setProperty?.('--seg-skew', '0deg');
     track.style?.setProperty?.('--seg-chroma', '0');
     paint(1, 1, 0, 0, false);
@@ -2409,39 +2413,53 @@ function mountLiquidSegmented(track, { itemSelector, activeClass, onPick }) {
     if (isBypassed()) { snap(); st.raf = 0; return; }
     const dt = Math.min(0.032, Math.max(0.001, (now - st.lastT) / 1000 || 0.016));
     st.lastT = now;
-    const sub = dt * 0.5;
+    const sub = dt * 0.25;
     const k = st.dragging ? 780 : 395;
     const c = st.dragging ? 42 : 22.8;
     const glideSpan = Math.max(28, (st.tw || st.w || 80) * 0.52);
     const glideP = Math.min(0.92, Math.hypot(st.x - st.tx, st.y - st.ty) / glideSpan);
     const tPress = (st.pressed || st.dragging) ? 1 : (glideP > 0.06 ? glideP : 0);
     const noMag = isNoMag();
-    for (let i = 0; i < 2; i += 1) {
+    // shayann07/liquidglass 非对称成形/消融临界阻尼弹簧 (~110ms form / ~330ms subside, 零 scale-bounce) + 滞后 gelSpring
+    for (let i = 0; i < 4; i += 1) {
       st.vx += (-k * (st.x - st.tx) - c * st.vx) * sub; st.x += st.vx * sub;
       st.vy += (-k * (st.y - st.ty) - c * st.vy) * sub; st.y += st.vy * sub;
       st.vw += (-k * (st.w - st.tw) - c * st.vw) * sub; st.w += st.vw * sub;
       st.vh += (-k * (st.h - st.th) - c * st.vh) * sub; st.h += st.vh * sub;
-      st.vPress += (-360 * (st.pressP - tPress) - 23.5 * st.vPress) * sub; st.pressP += st.vPress * sub;
+      const kPress = tPress > st.pressP ? 1850 : 210;
+      const cPress = tPress > st.pressP ? 86.0 : 29.0;
+      st.vPress += (-kPress * (st.pressP - tPress) - cPress * st.vPress) * sub;
+      st.pressP += st.vPress * sub;
+      const tGelX = noMag ? 0 : Math.min(0.145, Math.abs(st.vx) * 0.000125);
+      const tGelY = noMag ? 0 : Math.min(0.095, Math.abs(st.vy) * 0.000095);
+      st.vGelX += (-240 * (st.gelX - tGelX) - 31.0 * st.vGelX) * sub;
+      st.gelX += st.vGelX * sub;
+      st.vGelY += (-240 * (st.gelY - tGelY) - 31.0 * st.vGelY) * sub;
+      st.gelY += st.vGelY * sub;
       const tSkew = noMag ? 0 : Math.max(-9.5, Math.min(9.5, -st.vx * 0.0062 - st.overRatio * 4.2));
       st.vSkew += (-340 * (st.skew - tSkew) - 21 * st.vSkew) * sub; st.skew += st.vSkew * sub;
     }
     const spX = Math.abs(st.vx);
     const spY = Math.abs(st.vy);
-    const pClamped = Math.max(0, Math.min(1.12, st.pressP));
+    const pClamped = Math.max(0, Math.min(1.02, st.pressP));
+    const gelXClamped = Math.max(0, Math.min(0.16, st.gelX));
+    const gelYClamped = Math.max(0, Math.min(0.11, st.gelY));
     const absOver = Math.min(1, Math.abs(st.overRatio));
     const pressSx = 1 + 0.088 * pClamped + absOver * 0.075;
     const pressSy = 1 + 0.165 * pClamped - absOver * 0.062;
-    const velSx = noMag ? 1 : (1 + Math.min(0.135, spX * 0.000118) - Math.min(0.048, spY * 0.000078));
-    const velSy = noMag ? 1 : (1 - Math.min(0.078, spX * 0.000072) + Math.min(0.090, spY * 0.000092));
+    const velSx = noMag ? 1 : (1 + gelXClamped - gelYClamped * 0.52);
+    const velSy = noMag ? 1 : (1 - gelXClamped * 0.56 + gelYClamped);
     const sx = Math.max(0.82, Math.min(1.44, velSx * pressSx));
     const sy = Math.max(0.80, Math.min(1.38, velSy * pressSy));
     const liftY = -1.55 * pClamped;
     const skewDeg = Math.max(-12, Math.min(12, st.skew));
-    const segChroma = Math.min(1.45, pClamped * 0.86 + Math.min(0.68, spX / 320));
+    const segGel = Math.min(0.25, gelXClamped + gelYClamped);
+    const segChroma = Math.min(1.45, pClamped * 0.86 + Math.min(0.68, Math.max(spX / 320, gelXClamped * 4.6)));
     const distRem = Math.hypot(st.x - st.tx, st.y - st.ty) + Math.abs(st.w - st.tw) * 0.5;
-    const isLive = Boolean(distRem > 0.65 || pClamped > 0.08 || segChroma > 0.08 || st.pressed || st.dragging);
+    const isLive = Boolean(distRem > 0.65 || pClamped > 0.08 || segChroma > 0.08 || segGel > 0.008 || st.pressed || st.dragging);
     track.classList?.toggle?.('is-droplet-live', isLive);
     track.style?.setProperty?.('--seg-press-p', pClamped.toFixed(3));
+    track.style?.setProperty?.('--seg-gel', segGel.toFixed(3));
     track.style?.setProperty?.('--seg-skew', `${skewDeg.toFixed(2)}deg`);
     track.style?.setProperty?.('--seg-chroma', segChroma.toFixed(3));
     if (spX > 4) track.style?.setProperty?.('--seg-dir', st.vx >= 0 ? '1' : '-1');
@@ -2452,6 +2470,8 @@ function mountLiquidSegmented(track, { itemSelector, activeClass, onPick }) {
       && Math.abs(st.w - st.tw) < 0.08 && Math.abs(st.h - st.th) < 0.08
       && spX < 0.8 && spY < 0.8
       && Math.abs(st.pressP - tPress) < 0.003 && Math.abs(st.vPress) < 0.02
+      && Math.abs(st.gelX) < 0.002 && Math.abs(st.vGelX) < 0.015
+      && Math.abs(st.gelY) < 0.002 && Math.abs(st.vGelY) < 0.015
       && Math.abs(st.skew - targetSkewNow) < 0.05 && Math.abs(st.vSkew) < 0.15;
     if (settled) {
       if (tPress === 0 && Math.abs(targetSkewNow) < 0.01) {
@@ -2460,10 +2480,12 @@ function mountLiquidSegmented(track, { itemSelector, activeClass, onPick }) {
         st.x = st.tx; st.y = st.ty; st.w = st.tw; st.h = st.th;
         st.vx = 0; st.vy = 0; st.vw = 0; st.vh = 0;
         st.pressP = tPress; st.vPress = 0;
+        st.gelX = 0; st.vGelX = 0; st.gelY = 0; st.vGelY = 0;
         st.skew = targetSkewNow; st.vSkew = 0;
         const stillLive = Boolean(tPress > 0.08 || st.pressed || st.dragging);
         track.classList?.toggle?.('is-droplet-live', stillLive);
         track.style?.setProperty?.('--seg-press-p', tPress.toFixed(3));
+        track.style?.setProperty?.('--seg-gel', '0');
         track.style?.setProperty?.('--seg-skew', `${targetSkewNow.toFixed(2)}deg`);
         track.style?.setProperty?.('--seg-chroma', (tPress * 0.86).toFixed(3));
         paint(sx, sy, liftY, targetSkewNow, stillLive);
@@ -2489,7 +2511,7 @@ function mountLiquidSegmented(track, { itemSelector, activeClass, onPick }) {
       return;
     }
     if (!st.dragging && Math.hypot(st.tx - st.x, st.ty - st.y) > 8) {
-      st.vPress = Math.max(st.vPress, 8.5);
+      st.vPress = Math.max(st.vPress, 3.5);
     }
     wake();
   };

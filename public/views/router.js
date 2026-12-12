@@ -994,6 +994,7 @@ window.setConsolePage = setConsolePage;
     tx: 0, ty: 0, tw: 0, th: 0,
     vx: 0, vy: 0, vw: 0, vh: 0,
     pressP: 0, vPress: 0,
+    gelY: 0, vGelY: 0,
     ready: false,
     raf: 0,
     lastTs: 0,
@@ -1015,11 +1016,12 @@ window.setConsolePage = setConsolePage;
     const speed = Math.hypot(st.vx, st.vy);
     const dist = Math.hypot(st.tx - st.x, st.ty - st.y);
     const glideP = Math.min(1, dist / 26);
-    const flight = Math.max(st.pressing || st.dragging ? 1 : 0, Math.min(1, Math.max(speed / 420, glideP)));
-    const pClamped = Math.max(0, Math.min(1.12, st.pressP));
-    const stretchY = (1 + 0.085 * pClamped) * (1 + Math.min(0.068, Math.abs(st.vy) * 0.000042));
-    const stretchX = (1 + 0.028 * pClamped) / Math.sqrt(1 + Math.min(0.068, Math.abs(st.vy) * 0.000042));
-    const isLive = Boolean(st.pressing || st.dragging || pClamped > 0.06 || flight > 0.05);
+    const gelClamped = Math.max(0, Math.min(0.11, st.gelY));
+    const flight = Math.max(st.pressing || st.dragging ? 1 : 0, Math.min(1, Math.max(speed / 420, glideP, gelClamped * 9)));
+    const pClamped = Math.max(0, Math.min(1.02, st.pressP));
+    const stretchY = (1 + 0.085 * pClamped) * (1 + gelClamped);
+    const stretchX = (1 + 0.028 * pClamped) / Math.sqrt(1 + gelClamped);
+    const isLive = Boolean(st.pressing || st.dragging || pClamped > 0.06 || flight > 0.05 || gelClamped > 0.008);
     const curW = Math.max(0, st.w);
     const curH = Math.max(0, st.h);
     thumb.style.width = `${curW.toFixed(1)}px`;
@@ -1027,6 +1029,7 @@ window.setConsolePage = setConsolePage;
     thumb.style.transform = `translate3d(${st.x.toFixed(2)}px, ${st.y.toFixed(2)}px, 0) scale(${stretchX.toFixed(3)}, ${stretchY.toFixed(3)})`;
     thumb.style.setProperty?.('--nav-flight', flight.toFixed(3));
     thumb.style.setProperty?.('--nav-press-p', pClamped.toFixed(3));
+    thumb.style.setProperty?.('--nav-gel', gelClamped.toFixed(3));
     if (Math.abs(st.vy) > 4) thumb.style.setProperty?.('--nav-dir', st.vy >= 0 ? '1' : '-1');
     nav.classList?.toggle?.('is-nav-live', isLive);
     nav.classList?.toggle?.('is-nav-dragging', Boolean(st.dragging));
@@ -1050,24 +1053,36 @@ window.setConsolePage = setConsolePage;
     st.raf = 0;
     const dt = st.lastTs ? Math.min(0.032, Math.max(0.004, (ts - st.lastTs) / 1000)) : 0.016;
     st.lastTs = ts;
+    const sub = dt * 0.25;
     const k = st.dragging ? 720 : 430;
     const c = st.dragging ? 42 : 33;
     const dist = Math.hypot(st.tx - st.x, st.ty - st.y);
     const tPress = (st.pressing || st.dragging) ? 1 : (dist > 4 ? Math.min(0.92, dist / 34) : 0);
-    for (const [p, tp, vp] of [['x', 'tx', 'vx'], ['y', 'ty', 'vy'], ['w', 'tw', 'vw'], ['h', 'th', 'vh']]) {
-      const force = (st[tp] - st[p]) * k - st[vp] * c;
-      st[vp] += force * dt;
-      st[p] += st[vp] * dt;
+    const noMag = Boolean(document.documentElement?.dataset?.noMagnetic === '1');
+    // 4 子步积分：~110ms 成形 (1850/86) / ~330ms 消融 (210/29) 非对称临界阻尼弹簧 + 滞后 gelSpring (240/31)
+    for (let s = 0; s < 4; s += 1) {
+      for (const [p, tp, vp] of [['x', 'tx', 'vx'], ['y', 'ty', 'vy'], ['w', 'tw', 'vw'], ['h', 'th', 'vh']]) {
+        const force = (st[tp] - st[p]) * k - st[vp] * c;
+        st[vp] += force * sub;
+        st[p] += st[vp] * sub;
+      }
+      const kPress = tPress > st.pressP ? 1850 : 210;
+      const cPress = tPress > st.pressP ? 86.0 : 29.0;
+      st.vPress += ((tPress - st.pressP) * kPress - st.vPress * cPress) * sub;
+      st.pressP += st.vPress * sub;
+      const tGelY = noMag ? 0 : Math.min(0.082, Math.abs(st.vy) * 0.000052);
+      st.vGelY += ((tGelY - st.gelY) * 240 - st.vGelY * 31.0) * sub;
+      st.gelY += st.vGelY * sub;
     }
-    st.vPress += ((tPress - st.pressP) * 380 - st.vPress * 25) * dt;
-    st.pressP += st.vPress * dt;
     const err = Math.abs(st.tx - st.x) + Math.abs(st.ty - st.y) + Math.abs(st.tw - st.w) + Math.abs(st.th - st.h);
     const vel = Math.abs(st.vx) + Math.abs(st.vy) + Math.abs(st.vw) + Math.abs(st.vh);
-    const pressSettled = Math.abs(st.pressP - tPress) < 0.006 && Math.abs(st.vPress) < 0.04;
-    if (err < 0.20 && vel < 0.8 && pressSettled && !st.dragging && !st.pressing) {
+    const pressSettled = Math.abs(st.pressP - tPress) < 0.004 && Math.abs(st.vPress) < 0.03;
+    const gelSettled = Math.abs(st.gelY) < 0.002 && Math.abs(st.vGelY) < 0.015;
+    if (err < 0.20 && vel < 0.8 && pressSettled && gelSettled && !st.dragging && !st.pressing) {
       st.x = st.tx; st.y = st.ty; st.w = st.tw; st.h = st.th;
       st.vx = 0; st.vy = 0; st.vw = 0; st.vh = 0;
       st.pressP = 0; st.vPress = 0;
+      st.gelY = 0; st.vGelY = 0;
       st.lastTs = 0;
       renderThumb();
       return;
@@ -1088,6 +1103,7 @@ window.setConsolePage = setConsolePage;
       st.x = st.tx; st.y = st.ty; st.w = st.tw; st.h = st.th;
       st.vx = 0; st.vy = 0; st.vw = 0; st.vh = 0;
       st.pressP = 0; st.vPress = 0;
+      st.gelY = 0; st.vGelY = 0;
       st.ready = true;
       if (st.raf && typeof cancelAnimationFrame === 'function') { cancelAnimationFrame(st.raf); st.raf = 0; }
       st.lastTs = 0;
@@ -1095,7 +1111,7 @@ window.setConsolePage = setConsolePage;
       return;
     }
     if (!st.dragging && Math.hypot(st.tx - st.x, st.ty - st.y) > 8) {
-      st.vPress = Math.max(st.vPress, 7.5);
+      st.vPress = Math.max(st.vPress, 3.5);
     }
     if (!st.raf && typeof requestAnimationFrame === 'function') {
       st.lastTs = 0;
@@ -1103,6 +1119,7 @@ window.setConsolePage = setConsolePage;
     }
   }
   window.syncPrimaryNavThumb = sync;
+  nav.__lgNav = { sync, _state: st };
 
   // 支持按住当前激活导航项上下拖拽轻拂快速掠过选页（按压瞬间化为 Apple 零底影清透水晶透镜，曲边掠过标题实时折射色散）
   let dragPtrId = null;
