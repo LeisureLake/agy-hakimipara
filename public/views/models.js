@@ -443,6 +443,11 @@ const __lgSlider = {
   x: 0, y: 0, w: 0, h: 0,
   vx: 0, vy: 0, vw: 0, vh: 0,
   tx: 0, ty: 0, tw: 0, th: 0,
+  liveBaseW: 0, liveBaseH: 0,
+  lastPaintW: -1, lastPaintH: -1,
+  lastBorderRadius: '',
+  cachedPills: null,
+  cachedChildCount: -1,
   isBypassed() {
     const root = document.documentElement;
     if (Boolean(__reducedMotionQuery && __reducedMotionQuery.matches)) return true;
@@ -457,9 +462,26 @@ const __lgSlider = {
   },
 };
 
+function getEffortTrackPills(track, force = false) {
+  const len = track && track.children ? track.children.length : 0;
+  if (force || !__lgSlider.cachedPills || len !== __lgSlider.cachedChildCount) {
+    __lgSlider.cachedPills = track ? Array.from(track.querySelectorAll('button.ms-effort-pill')) : [];
+    __lgSlider.cachedChildCount = track && track.children ? track.children.length : 0;
+  }
+  return __lgSlider.cachedPills;
+}
+
+function getEffortThumbEl(track) {
+  if (!track) return null;
+  if (track.__lgThumbEl && track.__lgThumbEl.parentElement === track) return track.__lgThumbEl;
+  const found = track.querySelector(':scope > .ms-lg-thumb');
+  track.__lgThumbEl = found || null;
+  return track.__lgThumbEl;
+}
+
 function stepLiquidEffortThumb(now) {
   const track = document.getElementById('msEffortTrack');
-  const thumb = track && track.querySelector(':scope > .ms-lg-thumb');
+  const thumb = getEffortThumbEl(track);
   if (!track || !thumb || track.offsetParent === null) {
     __lgSlider.raf = 0;
     return;
@@ -476,8 +498,15 @@ function stepLiquidEffortThumb(now) {
     track.style?.setProperty?.('--seg-gel', '0');
     track.style?.setProperty?.('--seg-skew', '0deg');
     track.style?.setProperty?.('--seg-chroma', '0');
-    thumb.style.width = `${Math.max(20, __lgSlider.w).toFixed(2)}px`;
-    thumb.style.height = `${Math.max(20, __lgSlider.h).toFixed(2)}px`;
+    const restW = Math.max(20, __lgSlider.w);
+    const restH = Math.max(20, __lgSlider.h);
+    __lgSlider.liveBaseW = restW;
+    __lgSlider.liveBaseH = restH;
+    __lgSlider.lastPaintW = restW;
+    __lgSlider.lastPaintH = restH;
+    if (__lgSlider.lastBorderRadius !== '') { thumb.style.borderRadius = ''; __lgSlider.lastBorderRadius = ''; }
+    thumb.style.width = `${restW.toFixed(2)}px`;
+    thumb.style.height = `${restH.toFixed(2)}px`;
     thumb.style.transform = `translate3d(${__lgSlider.x.toFixed(2)}px, ${__lgSlider.y.toFixed(2)}px, 0) scale(1, 1)`;
     if (typeof window.__lgSyncDropletLens === 'function') window.__lgSyncDropletLens(track, { active: false });
     __lgSlider.raf = 0;
@@ -548,13 +577,37 @@ function stepLiquidEffortThumb(now) {
   track.style?.setProperty?.('--seg-skew', `${skewDeg.toFixed(2)}deg`);
   track.style?.setProperty?.('--seg-chroma', segChroma.toFixed(3));
   if (speedX > 4) track.style?.setProperty?.('--seg-dir', __lgSlider.vx >= 0 ? '1' : '-1');
-  thumb.style.width = `${curW.toFixed(2)}px`;
-  thumb.style.height = `${curH.toFixed(2)}px`;
-  thumb.style.transform = `translate3d(${__lgSlider.x.toFixed(2)}px, ${curY.toFixed(2)}px, 0) scale(${sx.toFixed(4)}, ${sy.toFixed(4)}) skewX(${skewDeg.toFixed(2)}deg)`;
+  if (__lgSlider.liveBaseW <= 0) __lgSlider.liveBaseW = curW;
+  if (__lgSlider.liveBaseH <= 0) __lgSlider.liveBaseH = curH;
+  if (__lgSlider.lastPaintW < 0) {
+    thumb.style.width = `${__lgSlider.liveBaseW.toFixed(2)}px`;
+    __lgSlider.lastPaintW = __lgSlider.liveBaseW;
+  }
+  if (__lgSlider.lastPaintH < 0) {
+    thumb.style.height = `${__lgSlider.liveBaseH.toFixed(2)}px`;
+    __lgSlider.lastPaintH = __lgSlider.liveBaseH;
+  }
+  const ratioX = curW / __lgSlider.liveBaseW;
+  const ratioY = curH / __lgSlider.liveBaseH;
+  const effSx = sx * ratioX;
+  const effSy = sy * ratioY;
+  const tx = __lgSlider.x + (curW - __lgSlider.liveBaseW) * 0.5;
+  const ty = curY + (curH - __lgSlider.liveBaseH) * 0.5;
+  if (Math.abs(ratioX - 1) > 0.025 || Math.abs(ratioY - 1) > 0.025) {
+    const br = `${(19 / Math.max(0.2, ratioX)).toFixed(1)}px / ${(19 / Math.max(0.2, ratioY)).toFixed(1)}px`;
+    if (__lgSlider.lastBorderRadius !== br) {
+      thumb.style.borderRadius = br;
+      __lgSlider.lastBorderRadius = br;
+    }
+  } else if (__lgSlider.lastBorderRadius !== '') {
+    thumb.style.borderRadius = '';
+    __lgSlider.lastBorderRadius = '';
+  }
+  thumb.style.transform = `translate3d(${tx.toFixed(2)}px, ${ty.toFixed(2)}px, 0) scale(${effSx.toFixed(4)}, ${effSy.toFixed(4)}) skewX(${skewDeg.toFixed(2)}deg)`;
   if (typeof window.__lgSyncDropletLens === 'function') {
     window.__lgSyncDropletLens(track, {
       active: isLive,
-      items: isLive ? Array.from(track.querySelectorAll('button.ms-effort-pill')) : null,
+      items: isLive ? getEffortTrackPills(track) : null,
       x: __lgSlider.x,
       y: curY,
       w: curW,
@@ -597,9 +650,14 @@ function stepLiquidEffortThumb(now) {
     track.style?.setProperty?.('--seg-press-p', tPress.toFixed(3));
     track.style?.setProperty?.('--seg-gel', '0');
     track.style?.setProperty?.('--seg-skew', `${targetSkewNow.toFixed(2)}deg`);
-    thumb.style.width = `${__lgSlider.w.toFixed(2)}px`;
-    thumb.style.height = `${__lgSlider.h.toFixed(2)}px`;
     if (tPress === 0 && Math.abs(targetSkewNow) < 0.01) {
+      __lgSlider.liveBaseW = __lgSlider.w;
+      __lgSlider.liveBaseH = __lgSlider.h;
+      __lgSlider.lastPaintW = __lgSlider.w;
+      __lgSlider.lastPaintH = __lgSlider.h;
+      if (__lgSlider.lastBorderRadius !== '') { thumb.style.borderRadius = ''; __lgSlider.lastBorderRadius = ''; }
+      thumb.style.width = `${__lgSlider.w.toFixed(2)}px`;
+      thumb.style.height = `${__lgSlider.h.toFixed(2)}px`;
       track.classList?.remove?.('is-droplet-live');
       track.style?.setProperty?.('--seg-press-p', '0');
       track.style?.setProperty?.('--seg-gel', '0');
@@ -624,9 +682,10 @@ function wakeLiquidEffortThumb() {
 
 function syncLiquidEffortThumb({ immediate = false } = {}) {
   const track = document.getElementById('msEffortTrack');
-  const thumb = track && track.querySelector(':scope > .ms-lg-thumb');
+  const thumb = getEffortThumbEl(track);
   const activePill = track && track.querySelector('button.ms-effort-pill.is-selected');
   if (!track || !thumb || !activePill) return;
+  getEffortTrackPills(track, true);
   // 页面处于其他导航视图（hidden）时直接退出，由 ResizeObserver 与 setConsolePage('overview') 在重新可见时单次校准，严禁挂载递归 rAF
   if (track.offsetParent === null || activePill.offsetWidth === 0) return;
 
@@ -646,6 +705,9 @@ function syncLiquidEffortThumb({ immediate = false } = {}) {
     __lgSlider.pressP = 0; __lgSlider.vPress = 0;
     __lgSlider.gelX = 0; __lgSlider.vGelX = 0; __lgSlider.gelY = 0; __lgSlider.vGelY = 0;
     __lgSlider.skew = 0; __lgSlider.vSkew = 0; __lgSlider.overRatio = 0;
+    __lgSlider.liveBaseW = nw; __lgSlider.liveBaseH = nh;
+    __lgSlider.lastPaintW = nw; __lgSlider.lastPaintH = nh;
+    if (__lgSlider.lastBorderRadius !== '') { thumb.style.borderRadius = ''; __lgSlider.lastBorderRadius = ''; }
     track.classList?.remove?.('is-droplet-live');
     track.style?.setProperty?.('--seg-press-p', '0');
     track.style?.setProperty?.('--seg-gel', '0');
@@ -676,7 +738,8 @@ function syncLiquidEffortThumb({ immediate = false } = {}) {
 
   track.addEventListener('pointerdown', (ev) => {
     if (ev.button !== 0) return;
-    const enabledPills = Array.from(track.querySelectorAll('button.ms-effort-pill:not(:disabled)'));
+    const allPills = getEffortTrackPills(track, true);
+    const enabledPills = allPills.filter((p) => !p.disabled);
     if (!enabledPills.length) return;
     const clickedPill = ev.target.closest('button.ms-effort-pill');
     if (clickedPill && clickedPill.disabled) return;
@@ -689,6 +752,19 @@ function syncLiquidEffortThumb({ immediate = false } = {}) {
     let gestureVx = 0;
     let moved = false;
 
+    // v3.5.0-beta.40: 起拖时一次性快照轨道与档位胶囊盒模型，pointermove 全程 0 次 getBoundingClientRect / offsetLeft 读取
+    const snapRect = track.getBoundingClientRect();
+    const snapScaleX = track.offsetWidth > 0 ? snapRect.width / track.offsetWidth : 1;
+    const snapScaleY = track.offsetHeight > 0 ? snapRect.height / track.offsetHeight : 1;
+    const pillBoxes = enabledPills.map((p) => ({
+      el: p,
+      id: p.dataset.effortId,
+      left: p.offsetLeft,
+      top: p.offsetTop,
+      width: p.offsetWidth,
+      height: p.offsetHeight,
+    }));
+
     if (!__lgSlider.isBypassed()) {
       __lgSlider.pressed = true;
       __lgSlider.overRatio = 0;
@@ -697,44 +773,41 @@ function syncLiquidEffortThumb({ immediate = false } = {}) {
     }
 
     const updateDragAt = (clientX, clientY) => {
-      const tr = track.getBoundingClientRect();
-      const scaleX = track.offsetWidth > 0 ? tr.width / track.offsetWidth : 1;
-      const scaleY = track.offsetHeight > 0 ? tr.height / track.offsetHeight : 1;
-      const relX = (clientX - tr.left) / (scaleX || 1);
-      const relY = (clientY - tr.top) / (scaleY || 1);
+      const relX = (clientX - snapRect.left) / (snapScaleX || 1);
+      const relY = (clientY - snapRect.top) / (snapScaleY || 1);
 
       // 1. 先按指针 Y 坐标锁定最近的可用行（兼容窄屏 <= 680px 侧边栏 2x2 双行网格，防止滑入右侧禁用格时跨行跳回上一行）
-      let bestRowTop = enabledPills[0].offsetTop;
+      let bestRowTop = pillBoxes[0].top;
       let minRowDistY = Infinity;
-      for (const p of enabledPills) {
-        const cy = p.offsetTop + p.offsetHeight * 0.5;
+      for (const b of pillBoxes) {
+        const cy = b.top + b.height * 0.5;
         const dy = Math.abs(relY - cy);
         if (dy < minRowDistY) {
           minRowDistY = dy;
-          bestRowTop = p.offsetTop;
+          bestRowTop = b.top;
         }
       }
-      const rowPills = enabledPills.filter((p) => Math.abs(p.offsetTop - bestRowTop) <= 10);
-      const candidates = rowPills.length > 0 ? rowPills : enabledPills;
+      const rowPills = pillBoxes.filter((b) => Math.abs(b.top - bestRowTop) <= 10);
+      const candidates = rowPills.length > 0 ? rowPills : pillBoxes;
 
       // 2. 在当前行可用档位内匹配水平最近项，并施加指数渐近橡皮筋边界阻尼与张力形变
-      let nearest = candidates[0];
+      let nearestBox = candidates[0];
       let minDistX = Infinity;
       let rowMinLeft = Infinity;
       let rowMaxRight = -Infinity;
-      for (const p of candidates) {
-        const cx = p.offsetLeft + p.offsetWidth * 0.5;
+      for (const b of candidates) {
+        const cx = b.left + b.width * 0.5;
         const dx = Math.abs(relX - cx);
         if (dx < minDistX) {
           minDistX = dx;
-          nearest = p;
+          nearestBox = b;
         }
-        if (p.offsetLeft < rowMinLeft) rowMinLeft = p.offsetLeft;
-        if (p.offsetLeft + p.offsetWidth > rowMaxRight) rowMaxRight = p.offsetLeft + p.offsetWidth;
+        if (b.left < rowMinLeft) rowMinLeft = b.left;
+        if (b.left + b.width > rowMaxRight) rowMaxRight = b.left + b.width;
       }
 
-      const targetW = nearest.offsetWidth;
-      const targetH = nearest.offsetHeight;
+      const targetW = nearestBox.width;
+      const targetH = nearestBox.height;
       const rawLeft = relX - targetW * 0.5;
       const maxAllowedLeft = Math.max(rowMinLeft, rowMaxRight - targetW);
       let clampedLeft = rawLeft;
@@ -751,12 +824,12 @@ function syncLiquidEffortThumb({ immediate = false } = {}) {
       } else {
         __lgSlider.overRatio = 0;
       }
-      const nearestCenterY = nearest.offsetTop + targetH * 0.5;
+      const nearestCenterY = nearestBox.top + targetH * 0.5;
       const rawDy = relY - nearestCenterY;
       const dampedDy = rawDy === 0
         ? 0
         : Math.sign(rawDy) * 4.5 * (1 - Math.exp(-Math.abs(rawDy) / 28));
-      const dampedTop = nearest.offsetTop + dampedDy;
+      const dampedTop = nearestBox.top + dampedDy;
 
       __lgSlider.tx = clampedLeft;
       __lgSlider.ty = dampedTop;
@@ -768,14 +841,14 @@ function syncLiquidEffortThumb({ immediate = false } = {}) {
         wakeLiquidEffortThumb();
       }
 
-      const nextId = nearest.dataset.effortId;
+      const nextId = nearestBox.id;
       if (nextId && nextId !== msSelectedEffort) {
         msSelectedEffort = nextId;
-        track.querySelectorAll('button.ms-effort-pill').forEach((b) => {
-          const isSel = b === nearest;
+        for (const b of allPills) {
+          const isSel = b === nearestBox.el;
           b.classList.toggle('is-selected', isSel);
           b.setAttribute('aria-checked', String(isSel));
-        });
+        }
         syncResolvedModelInputs();
       }
     };

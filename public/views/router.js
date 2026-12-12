@@ -305,7 +305,7 @@ var __lgSubTabStageGhosts = __lgSubTabStageGhosts || new WeakMap();
 var __lgSubTabEnterTimers = __lgSubTabEnterTimers || new WeakMap();
 var __lgHostMorphState = __lgHostMorphState || new WeakMap();
 var __lgActivePopExits = __lgActivePopExits || new Map();
-var __lgDragTugState = { els: [], tugPx: 0, reboundTimers: new WeakMap() };
+var __lgDragTugState = { els: [], track: null, active: false, tugPx: 0, writtenTugPx: 0, reboundTimers: new WeakMap() };
 var __lgHandedOffTugPx = 0;
 
 function finalizeSubTabPopExit(el) {
@@ -414,26 +414,44 @@ function applySubTabDragTug(track, dragDeltaPx = 0, active = false, willSwitch =
   const reduced = Boolean((__reducedMotionQuery && __reducedMotionQuery.matches) || document.documentElement?.classList?.contains('spring-reduced-motion'));
   if (reduced) return;
   if (active) {
-    if (!__lgDragTugState.els.length) {
-      __lgDragTugState.els = resolveActivePanelsForSubTabTrack(track);
+    if (!__lgDragTugState.active || __lgDragTugState.track !== track) {
+      // v3.5.0-beta.40: 单次手势仅在起拖首帧解析面板，并跳过 >260 节点的超重巨型表格/60卡片墙层提升，消除首帧大纹理上传卡顿
+      const candidates = resolveActivePanelsForSubTabTrack(track).filter((el) => {
+        if (!el) return false;
+        if (typeof el.querySelectorAll === 'function' && el.querySelectorAll('*').length > 260) return false;
+        return true;
+      });
+      __lgDragTugState.els = candidates;
+      __lgDragTugState.track = track;
+      __lgDragTugState.active = true;
+      __lgDragTugState.writtenTugPx = NaN;
+      for (const el of candidates) {
+        const rt = __lgDragTugState.reboundTimers.get(el);
+        if (rt) { clearTimeout(rt); __lgDragTugState.reboundTimers.delete(el); }
+        el.classList?.remove('is-lg-drag-rebound');
+        el.classList?.add('is-lg-drag-tug');
+      }
     }
     if (!__lgDragTugState.els.length) return;
     const sgn = dragDeltaPx >= 0 ? 1 : -1;
     const tugPx = -sgn * 22 * (1 - Math.exp(-Math.abs(dragDeltaPx) / 92));
     __lgDragTugState.tugPx = tugPx;
-    for (const el of __lgDragTugState.els) {
-      const rt = __lgDragTugState.reboundTimers.get(el);
-      if (rt) { clearTimeout(rt); __lgDragTugState.reboundTimers.delete(el); }
-      el.classList?.remove('is-lg-drag-rebound');
-      el.classList?.add('is-lg-drag-tug');
-      el.style?.setProperty('--lg-drag-tug-x', `${tugPx.toFixed(2)}px`);
+    if (!Number.isFinite(__lgDragTugState.writtenTugPx) || Math.abs(tugPx - __lgDragTugState.writtenTugPx) >= 0.15) {
+      __lgDragTugState.writtenTugPx = tugPx;
+      const val = `${tugPx.toFixed(2)}px`;
+      for (const el of __lgDragTugState.els) {
+        el.style?.setProperty('--lg-drag-tug-x', val);
+      }
     }
     return;
   }
   const prevEls = __lgDragTugState.els;
   const lastTug = __lgDragTugState.tugPx || 0;
   __lgDragTugState.els = [];
+  __lgDragTugState.track = null;
+  __lgDragTugState.active = false;
   __lgDragTugState.tugPx = 0;
+  __lgDragTugState.writtenTugPx = 0;
   if (!prevEls.length) return;
   if (willSwitch) {
     __lgHandedOffTugPx = lastTug;
@@ -493,10 +511,12 @@ function transitionSubTabPanels({ prevEls = [], nextEls = [], dir = 1, span = 1,
     const stage = el.offsetParent || el.parentElement;
     if (!stage) continue;
     let disp = 'block';
-    try {
-      const cs = typeof window.getComputedStyle === 'function' ? window.getComputedStyle(el) : null;
-      if (cs && cs.display && cs.display !== 'none') disp = cs.display;
-    } catch {}
+    if (!el.classList?.contains('card') && el.tagName !== 'SECTION') {
+      try {
+        const cs = typeof window.getComputedStyle === 'function' ? window.getComputedStyle(el) : null;
+        if (cs && cs.display && cs.display !== 'none') disp = cs.display;
+      } catch {}
+    }
     snapshots.push({
       el,
       stage,
@@ -518,19 +538,21 @@ function transitionSubTabPanels({ prevEls = [], nextEls = [], dir = 1, span = 1,
 
   // 3) 将真实离场面板原地脱流 (.lg-tab-pop-exit) 复用既有 GPU 纹理向行进方向平滑滑出消融（无 cloneNode 零节点暴涨）
   const viewportCapH = Math.max(520, (typeof window.innerHeight === 'number' && window.innerHeight > 0) ? window.innerHeight - 96 : 760);
-  const nextLeadH = (liveNext.length === 1 && liveNext[0].offsetHeight > 80) ? liveNext[0].offsetHeight : 0;
+  const nextLeadH = (liveNext.length === 1 && snapshots.length > 0 && snapshots[0].stage?.classList?.contains('card') && liveNext[0].offsetHeight > 80) ? liveNext[0].offsetHeight : 0;
   for (const snap of snapshots) {
     const el = snap.el;
     if (!el || finalNextSet.has(el) || !el.style) continue;
     const stage = snap.stage;
     let addedRel = false;
-    try {
-      const pos = typeof window.getComputedStyle === 'function' ? window.getComputedStyle(stage)?.position : '';
-      if (!pos || pos === 'static') {
-        stage.classList?.add('lg-tab-stage-rel');
-        addedRel = true;
-      }
-    } catch {}
+    if (!stage.classList?.contains('card') && !stage.classList?.contains('lg-tab-stage-rel')) {
+      try {
+        const pos = typeof window.getComputedStyle === 'function' ? window.getComputedStyle(stage)?.position : '';
+        if (!pos || pos === 'static') {
+          stage.classList?.add('lg-tab-stage-rel');
+          addedRel = true;
+        }
+      } catch {}
+    }
     stage.classList?.add('lg-tab-stage-clip');
     const prevEnterT = __lgSubTabEnterTimers.get(el);
     if (prevEnterT) {
@@ -557,14 +579,20 @@ function transitionSubTabPanels({ prevEls = [], nextEls = [], dir = 1, span = 1,
   }
 
   // 4) 入场面板以与顶部水滴滑块同频的 370ms Apple 临界阻尼弹簧曲线 (--lg-ios-pager-spring) 丝滑滑入并带动内部双层微级联
+  const needRestartEls = [];
   for (const el of liveNext) {
     const prevT = __lgSubTabEnterTimers.get(el);
     if (prevT) clearTimeout(prevT);
     finalizeSubTabPopExit(el);
+    const hadEnter = Boolean(el.classList?.contains('is-lg-tab-enter'));
     el.classList?.remove('is-lg-tab-enter', 'is-stagger-pop', 'is-subpanel-pop', 'is-lg-drag-tug', 'is-lg-drag-rebound');
+    if (hadEnter) needRestartEls.push(el);
   }
   if (liveNext.length) {
-    void document.body?.offsetWidth;
+    // 仅在打断尚未播完的同一入场面板时对该节点做局部重排，彻底省去常规切页时的全页 document.body.offsetWidth 强制同步重排
+    for (const el of needRestartEls) {
+      void el.offsetWidth;
+    }
     liveNext.forEach((el, idx) => {
       const delay = Math.min(48, idx * 24);
       el.style?.setProperty('--lg-tab-shift', `${sign * shiftPx}px`);

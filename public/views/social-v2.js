@@ -2491,33 +2491,88 @@ function mountLiquidSegmented(track, { itemSelector, activeClass, onPick }) {
     const root = document.documentElement;
     return Boolean(root && ((root.dataset && root.dataset.noMagnetic === '1') || root.getAttribute?.('data-no-magnetic') === '1'));
   };
-  const items = () => Array.from(track.querySelectorAll(itemSelector));
+  let cachedItems = null;
+  let cachedChildCount = -1;
+  const items = (force = false) => {
+    const len = track.children ? track.children.length : 0;
+    if (force || !cachedItems || len !== cachedChildCount) {
+      cachedItems = Array.from(track.querySelectorAll(itemSelector));
+      cachedChildCount = track.children ? track.children.length : 0;
+    }
+    return cachedItems;
+  };
+  const resolveCapRadius = (hPx) => (
+    track.classList?.contains?.('v2-main-tabs')
+      ? 14
+      : (track.classList?.contains?.('sess-filter-tabs')
+        ? 11
+        : (track.classList?.contains?.('v2-op-tabs') ? 9 : Math.min(16, hPx * 0.5)))
+  );
 
+  // v3.5.0-beta.40: 飞行/拖拽途中将 thumb.style.width/height 锁定为恒定基准尺寸，通过 GPU compositor scale 承载变宽插值，实现动画帧内 0 次 DOM Layout Reflow
+  let liveBaseW = 0;
+  let liveBaseH = 0;
   let lastPaintW = -1;
   let lastPaintH = -1;
+  let lastBorderRadius = '';
+  let pendingTugDelta = 0;
+  let hasPendingTug = false;
+
   const paint = (sx, sy, liftY = 0, skewDeg = 0, liveLens = false) => {
     const curW = Math.max(20, st.w);
     const curH = Math.max(20, st.h);
     const curY = st.y + liftY;
-    if (!liveLens || Math.abs(curW - lastPaintW) >= 0.35) {
-      thumb.style.width = `${curW.toFixed(2)}px`;
-      lastPaintW = curW;
-    }
-    if (!liveLens || Math.abs(curH - lastPaintH) >= 0.35) {
-      thumb.style.height = `${curH.toFixed(2)}px`;
-      lastPaintH = curH;
-    }
-    if (Math.abs(skewDeg) < 0.01 && Math.abs(liftY) < 0.01 && Math.abs(sx - 1) < 0.0005 && Math.abs(sy - 1) < 0.0005) {
-      thumb.style.transform = `translate3d(${st.x.toFixed(2)}px, ${st.y.toFixed(2)}px, 0) scale(1, 1)`;
+    const capRadius = Math.min(resolveCapRadius(curH), curH * 0.5);
+    if (!liveLens) {
+      liveBaseW = curW;
+      liveBaseH = curH;
+      if (Math.abs(curW - lastPaintW) >= 0.05) {
+        thumb.style.width = `${curW.toFixed(2)}px`;
+        lastPaintW = curW;
+      }
+      if (Math.abs(curH - lastPaintH) >= 0.05) {
+        thumb.style.height = `${curH.toFixed(2)}px`;
+        lastPaintH = curH;
+      }
+      if (lastBorderRadius !== '') {
+        thumb.style.borderRadius = '';
+        lastBorderRadius = '';
+      }
+      if (Math.abs(skewDeg) < 0.01 && Math.abs(liftY) < 0.01 && Math.abs(sx - 1) < 0.0005 && Math.abs(sy - 1) < 0.0005) {
+        thumb.style.transform = `translate3d(${st.x.toFixed(2)}px, ${st.y.toFixed(2)}px, 0) scale(1, 1)`;
+      } else {
+        thumb.style.transform = `translate3d(${st.x.toFixed(2)}px, ${curY.toFixed(2)}px, 0) scale(${sx.toFixed(4)}, ${sy.toFixed(4)}) skewX(${skewDeg.toFixed(2)}deg)`;
+      }
     } else {
-      thumb.style.transform = `translate3d(${st.x.toFixed(2)}px, ${curY.toFixed(2)}px, 0) scale(${sx.toFixed(4)}, ${sy.toFixed(4)}) skewX(${skewDeg.toFixed(2)}deg)`;
+      if (liveBaseW <= 0) liveBaseW = curW;
+      if (liveBaseH <= 0) liveBaseH = curH;
+      if (lastPaintW < 0) {
+        thumb.style.width = `${liveBaseW.toFixed(2)}px`;
+        lastPaintW = liveBaseW;
+      }
+      if (lastPaintH < 0) {
+        thumb.style.height = `${liveBaseH.toFixed(2)}px`;
+        lastPaintH = liveBaseH;
+      }
+      const ratioX = curW / liveBaseW;
+      const ratioY = curH / liveBaseH;
+      const effSx = sx * ratioX;
+      const effSy = sy * ratioY;
+      const tx = st.x + (curW - liveBaseW) * 0.5;
+      const ty = curY + (curH - liveBaseH) * 0.5;
+      if (Math.abs(ratioX - 1) > 0.025 || Math.abs(ratioY - 1) > 0.025) {
+        const br = `${(capRadius / Math.max(0.2, ratioX)).toFixed(1)}px / ${(capRadius / Math.max(0.2, ratioY)).toFixed(1)}px`;
+        if (lastBorderRadius !== br) {
+          thumb.style.borderRadius = br;
+          lastBorderRadius = br;
+        }
+      } else if (lastBorderRadius !== '') {
+        thumb.style.borderRadius = '';
+        lastBorderRadius = '';
+      }
+      thumb.style.transform = `translate3d(${tx.toFixed(2)}px, ${ty.toFixed(2)}px, 0) scale(${effSx.toFixed(4)}, ${effSy.toFixed(4)}) skewX(${skewDeg.toFixed(2)}deg)`;
     }
     if (typeof window.__lgSyncDropletLens === 'function') {
-      const capRadius = track.classList?.contains?.('v2-main-tabs')
-        ? 14
-        : (track.classList?.contains?.('sess-filter-tabs')
-          ? 11
-          : (track.classList?.contains?.('v2-op-tabs') ? 9 : Math.min(16, curH * 0.5)));
       window.__lgSyncDropletLens(track, {
         active: Boolean(liveLens && !isBypassed()),
         items: liveLens ? items() : null,
@@ -2530,7 +2585,7 @@ function mountLiquidSegmented(track, { itemSelector, activeClass, onPick }) {
         sx,
         sy,
         skewDeg,
-        radiusPx: Math.min(capRadius, curH * 0.5),
+        radiusPx: capRadius,
       });
     }
   };
@@ -2540,6 +2595,7 @@ function mountLiquidSegmented(track, { itemSelector, activeClass, onPick }) {
     st.pressP = 0; st.vPress = 0;
     st.gelX = 0; st.vGelX = 0; st.gelY = 0; st.vGelY = 0;
     st.skew = 0; st.vSkew = 0; st.overRatio = 0;
+    hasPendingTug = false;
     lastPaintW = -1; lastPaintH = -1;
     track.classList?.remove?.('is-droplet-live');
     track.style?.setProperty?.('--seg-press-p', '0');
@@ -2552,6 +2608,12 @@ function mountLiquidSegmented(track, { itemSelector, activeClass, onPick }) {
   const step = (now) => {
     if (track.offsetParent === null) { st.raf = 0; return; }
     if (isBypassed()) { snap(); st.raf = 0; return; }
+    if (hasPendingTug) {
+      hasPendingTug = false;
+      if (st.dragging && typeof window.applySubTabDragTug === 'function') {
+        window.applySubTabDragTug(track, pendingTugDelta, true, false);
+      }
+    }
     const dt = Math.min(0.032, Math.max(0.001, (now - st.lastT) / 1000 || 0.016));
     st.lastT = now;
     const sub = dt * 0.25;
@@ -2642,7 +2704,7 @@ function mountLiquidSegmented(track, { itemSelector, activeClass, onPick }) {
   };
 
   const sync = ({ immediate = false } = {}) => {
-    const active = items().find((el) => el.classList.contains(activeClass));
+    const active = items(true).find((el) => el.classList.contains(activeClass));
     if (!active || track.offsetParent === null || active.offsetWidth === 0) return;
     st.tx = active.offsetLeft; st.ty = active.offsetTop; st.tw = active.offsetWidth; st.th = active.offsetHeight;
     if (immediate || !st.ready || isBypassed()) {
@@ -2668,7 +2730,7 @@ function mountLiquidSegmented(track, { itemSelector, activeClass, onPick }) {
 
   track.addEventListener('pointerdown', (ev) => {
     if (ev.button !== 0 || !st.ready) return;
-    const list = items().filter((el) => !el.disabled);
+    const list = items(true).filter((el) => !el.disabled);
     if (!list.length) return;
     const clickedItem = ev.target?.closest?.(itemSelector);
     if (clickedItem && clickedItem.disabled) return;
@@ -2743,8 +2805,10 @@ function mountLiquidSegmented(track, { itemSelector, activeClass, onPick }) {
       st.ty = nearestBox.top;
       st.tw = w;
       st.th = nearestBox.height;
-      if (st.dragging && !isBypassed() && typeof window.applySubTabDragTug === 'function') {
-        window.applySubTabDragTug(track, (left + w * 0.5) - startActiveCenter, true, false);
+      // 合并高频 240Hz~1000Hz pointermove 面板橡皮筋拖拽位移至 rAF 帧内单次提交
+      if (st.dragging && !isBypassed()) {
+        pendingTugDelta = (left + w * 0.5) - startActiveCenter;
+        hasPendingTug = true;
       }
       if (isBypassed()) snap(); else wake();
     };
@@ -2775,6 +2839,7 @@ function mountLiquidSegmented(track, { itemSelector, activeClass, onPick }) {
         return;
       }
       st.dragging = false;
+      hasPendingTug = false;
       track.classList.remove('is-dragging');
       suppressClick = true;
       setTimeout(() => { suppressClick = false; }, 0);
@@ -2786,6 +2851,7 @@ function mountLiquidSegmented(track, { itemSelector, activeClass, onPick }) {
           st.vx += Math.max(-1400, Math.min(1400, freshVx * 0.36));
         }
       }
+      hasPendingTug = false;
       const willSwitch = Boolean(nearest && !nearest.classList.contains(activeClass));
       if (typeof window.applySubTabDragTug === 'function') {
         window.applySubTabDragTug(track, 0, false, willSwitch);
@@ -2801,7 +2867,7 @@ function mountLiquidSegmented(track, { itemSelector, activeClass, onPick }) {
   track.addEventListener('keydown', (ev) => {
     const key = ev.key;
     if (key !== 'ArrowRight' && key !== 'ArrowLeft' && key !== 'Home' && key !== 'End') return;
-    const list = items().filter((el) => !el.disabled && el.offsetParent !== null);
+    const list = items(true).filter((el) => !el.disabled && el.offsetParent !== null);
     if (list.length < 2) return;
     const focusedIdx = list.indexOf(document.activeElement);
     const activeIdx = list.findIndex((el) => el.classList.contains(activeClass));

@@ -1224,7 +1224,7 @@
     border-radius: 19px;
     pointer-events: none;
     transform-origin: center center;
-    will-change: transform, width, height;
+    will-change: transform, opacity;
     background: rgba(255, 255, 255, 0.03);
     backdrop-filter: var(--lg-pill-filter, blur(12px) saturate(190%) brightness(1.06));
     -webkit-backdrop-filter: var(--lg-pill-filter, blur(12px) saturate(190%) brightness(1.06));
@@ -5507,7 +5507,7 @@
     pointer-events: none;
     border-radius: 11px;
     transform-origin: 50% 50%;
-    will-change: transform, width, height;
+    will-change: transform, opacity;
     background: linear-gradient(
       180deg,
       rgba(255, 255, 255, calc(0.88 - var(--nav-flight, 0) * 0.34)) 0%,
@@ -5829,7 +5829,7 @@
     pointer-events: none;
     overflow: hidden;
     transform-origin: 50% 50%;
-    will-change: transform, width, height;
+    will-change: transform, opacity;
     opacity: 0;
     visibility: hidden;
   }

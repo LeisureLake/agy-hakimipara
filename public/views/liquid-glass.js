@@ -540,7 +540,7 @@
     if (hit) return hit;
     var mapUrl = generateDropletSquircleRimMapUrl(qw, qh, qr, opts.curvature);
     if (!mapUrl) return null;
-    if (dropletRimMapCache.size >= 28) {
+    if (dropletRimMapCache.size >= 48) {
       dropletRimMapCache.delete(dropletRimMapCache.keys().next().value);
     }
     var entry = { key: key, url: mapUrl, qw: qw, qh: qh, qr: qr };
@@ -612,23 +612,26 @@
     var ph = Math.max(14, Math.round(Number(h) || 32));
     var mapInfo = ensureDropletRimMap(pw, ph, rPx);
     if (!mapInfo || !mapInfo.url) return '';
+    // v3.5.0-beta.40: 按 24px × 8px 分桶锁定 SVG <filter>/<feImage> 像素尺寸，彻底根除变宽二级滑块每帧销毁重建 8 节点 CPU 滤镜图
+    var bw = mapInfo.qw;
+    var bh = mapInfo.qh;
     if (trackRec && typeof trackRec === 'object') {
       var tf = trackRec.trackFilter;
       if (!tf) {
         var trackFid = 'lg-droplet-prism-track-' + (++dropletTrackFilterSeq);
-        tf = createDropletPrismFilterNode(trackFid, pw, ph, mapInfo.url);
+        tf = createDropletPrismFilterNode(trackFid, bw, bh, mapInfo.url);
         if (!tf) return '';
         tf.mapKey = mapInfo.key;
         trackRec.trackFilter = tf;
         dropletRimFilterCache.set(trackFid, tf);
       } else {
-        if (tf.pw !== pw || tf.ph !== ph) {
-          tf.filterEl.setAttribute('width', String(pw));
-          tf.filterEl.setAttribute('height', String(ph));
-          tf.feImg.setAttribute('width', String(pw));
-          tf.feImg.setAttribute('height', String(ph));
-          tf.pw = pw;
-          tf.ph = ph;
+        if (tf.pw !== bw || tf.ph !== bh) {
+          tf.filterEl.setAttribute('width', String(bw));
+          tf.filterEl.setAttribute('height', String(bh));
+          tf.feImg.setAttribute('width', String(bw));
+          tf.feImg.setAttribute('height', String(bh));
+          tf.pw = bw;
+          tf.ph = bh;
         }
         if (tf.mapKey !== mapInfo.key) {
           tf.feImg.setAttribute('href', mapInfo.url);
@@ -641,7 +644,7 @@
     var cached = dropletRimFilterCache.get(mapInfo.key);
     if (cached) return cached.id;
     var fid = 'lg-droplet-prism-' + mapInfo.key;
-    var created = createDropletPrismFilterNode(fid, mapInfo.qw, mapInfo.qh, mapInfo.url);
+    var created = createDropletPrismFilterNode(fid, bw, bh, mapInfo.url);
     if (!created) return '';
     created.mapKey = mapInfo.key;
     dropletRimFilterCache.set(mapInfo.key, created);
@@ -724,7 +727,7 @@
       var iw = Number(it.offsetWidth) || 0;
       var ih = Number(it.offsetHeight) || 0;
       if (iw <= 0 || ih <= 0) continue;
-      boxes.push({ el: it, x: ix, y: iy, w: iw, h: ih });
+      boxes.push({ el: it, x: ix, y: iy, w: iw, h: ih, cx: '', cy: '', cw: '', ch: '' });
       var clone = document.createElement('span');
       clone.className = 'lg-droplet-item';
       if (it.classList && it.classList.contains) {
@@ -761,7 +764,14 @@
   }
 
   function clearTrackCutouts(rec) {
-    if (!rec || !rec.maskedItems || !rec.maskedItems.size) return;
+    if (!rec) return;
+    if (rec.itemBoxes && rec.itemBoxes.length) {
+      for (var bi = 0; bi < rec.itemBoxes.length; bi++) {
+        var bx = rec.itemBoxes[bi];
+        bx.cx = ''; bx.cy = ''; bx.cw = ''; bx.ch = '';
+      }
+    }
+    if (!rec.maskedItems || !rec.maskedItems.size) return;
     rec.maskedItems.forEach(function (it) {
       if (!it) return;
       if (it.classList && it.classList.remove) it.classList.remove('is-lg-under-droplet');
@@ -823,7 +833,7 @@
         trackH: 0,
         lastW: -1,
         lastH: -1,
-        lastR: -1,
+        lastR: '',
         itemCount: 0,
         itemBoxes: [],
         maskedItems: new Set()
@@ -858,14 +868,22 @@
       return;
     }
 
-    var rw = Math.round(w * 2) * 0.5;
-    var rh = Math.round(h * 2) * 0.5;
-    var rr = Math.round(radiusPx * 2) * 0.5;
-    if (rec.lastW !== rw) { rec.lens.style.width = rw.toFixed(1) + 'px'; rec.lastW = rw; }
-    if (rec.lastH !== rh) { rec.lens.style.height = rh.toFixed(1) + 'px'; rec.lastH = rh; }
-    if (rec.lastR !== rr) { rec.lens.style.borderRadius = rr.toFixed(1) + 'px'; rec.lastR = rr; }
+    // v3.5.0-beta.40: 将 .lg-droplet-lens 布局宽高与 <feImage> 严格同步锁定在 24px × 8px 分桶尺寸，
+    // 桶内亚像素插值全量折叠进 GPU compositor scale(effSx, effSy)，既保持左右双侧斯涅尔弧边 1:1 像素对齐，又实现桶内 0 次 layout/filter 变更
+    var mapInfo = ensureDropletRimMap(filterW, filterH, radiusPx);
+    var bw = mapInfo ? mapInfo.qw : Math.max(16, Math.round(w));
+    var bh = mapInfo ? mapInfo.qh : Math.max(14, Math.round(h));
+    if (rec.lastW !== bw) { rec.lens.style.width = bw + 'px'; rec.lastW = bw; }
+    if (rec.lastH !== bh) { rec.lens.style.height = bh + 'px'; rec.lastH = bh; }
+    var brx = (radiusPx * bw) / Math.max(1, w);
+    var bry = (radiusPx * bh) / Math.max(1, h);
+    var rKey = Math.round(brx * 5) + ':' + Math.round(bry * 5);
+    if (rec.lastR !== rKey) {
+      rec.lens.style.borderRadius = brx.toFixed(1) + 'px / ' + bry.toFixed(1) + 'px';
+      rec.lastR = rKey;
+    }
 
-    var fid = ensureDropletRimFilter(rw || filterW, rh || filterH, rr || radiusPx, rec);
+    var fid = ensureDropletRimFilter(bw, bh, radiusPx, rec);
     if (fid) {
       if (rec.filterId !== fid) {
         rec.viewport.style.filter = 'url(#' + fid + ')';
@@ -879,16 +897,20 @@
         rec.filterId = 'css-fallback';
       }
     }
-    rec.lens.style.transform = 'translate3d(' + x.toFixed(2) + 'px,' + y.toFixed(2) + 'px,0) scale(' + sx.toFixed(4) + ',' + sy.toFixed(4) + ')' + (Math.abs(skewDeg) >= 0.02 ? (' skewX(' + skewDeg.toFixed(2) + 'deg)') : '');
-
-    // 中心锚定等比凸透镜微放大 (1.042x) 并精确抵消外壳果冻弹性缩放/倾角
-    var mag = 1.042;
     var cx = x + w * 0.5;
     var cy = y + h * 0.5;
-    var invSx = mag / sx;
-    var invSy = mag / sy;
-    var txScene = w * 0.5 - invSx * cx;
-    var tyScene = h * 0.5 - invSy * cy;
+    var effSx = (w * sx) / bw;
+    var effSy = (h * sy) / bh;
+    var lx = cx - bw * 0.5;
+    var ly = cy - bh * 0.5;
+    rec.lens.style.transform = 'translate3d(' + lx.toFixed(2) + 'px,' + ly.toFixed(2) + 'px,0) scale(' + effSx.toFixed(4) + ',' + effSy.toFixed(4) + ')' + (Math.abs(skewDeg) >= 0.02 ? (' skewX(' + skewDeg.toFixed(2) + 'deg)') : '');
+
+    // 中心锚定等比凸透镜微放大 (1.042x) 并精确抵消桶缩放与果冻弹性形变/倾角
+    var mag = 1.042;
+    var invSx = mag / effSx;
+    var invSy = mag / effSy;
+    var txScene = bw * 0.5 - invSx * cx;
+    var tyScene = bh * 0.5 - invSy * cy;
     rec.scene.style.transform = (Math.abs(skewDeg) >= 0.02 ? ('skewX(' + (-skewDeg).toFixed(2) + 'deg) ') : '') +
       'translate3d(' + txScene.toFixed(2) + 'px,' + tyScene.toFixed(2) + 'px,0) scale(' + invSx.toFixed(4) + ',' + invSy.toFixed(4) + ')';
 
@@ -908,20 +930,28 @@
     }
     var nextMasked = new Set();
     var boxes = rec.itemBoxes;
+    var cutWStr = visW.toFixed(1) + 'px';
+    var cutHStr = visH.toFixed(1) + 'px';
     for (var ii = 0; ii < boxes.length; ii++) {
       var b = boxes[ii];
       var item = b.el;
       var overlaps = (b.x < visX + visW - 0.5) && (b.x + b.w > visX + 0.5) && (b.y < visY + visH - 0.5) && (b.y + b.h > visY + 0.5);
       if (overlaps) {
         nextMasked.add(item);
-        rec.maskedItems.add(item);
-        if (item.classList && item.classList.add) item.classList.add('is-lg-under-droplet');
-        if (item.style && item.style.setProperty) {
-          item.style.setProperty('--cut-x', (visX - b.x).toFixed(1) + 'px');
-          item.style.setProperty('--cut-y', (visY - b.y).toFixed(1) + 'px');
-          item.style.setProperty('--cut-w', visW.toFixed(1) + 'px');
-          item.style.setProperty('--cut-h', visH.toFixed(1) + 'px');
+        if (!rec.maskedItems.has(item)) {
+          rec.maskedItems.add(item);
+          if (item.classList && item.classList.add) item.classList.add('is-lg-under-droplet');
         }
+        if (item.style && item.style.setProperty) {
+          var cutXStr = (visX - b.x).toFixed(1) + 'px';
+          var cutYStr = (visY - b.y).toFixed(1) + 'px';
+          if (b.cx !== cutXStr) { item.style.setProperty('--cut-x', cutXStr); b.cx = cutXStr; }
+          if (b.cy !== cutYStr) { item.style.setProperty('--cut-y', cutYStr); b.cy = cutYStr; }
+          if (b.cw !== cutWStr) { item.style.setProperty('--cut-w', cutWStr); b.cw = cutWStr; }
+          if (b.ch !== cutHStr) { item.style.setProperty('--cut-h', cutHStr); b.ch = cutHStr; }
+        }
+      } else if (b.cx) {
+        b.cx = ''; b.cy = ''; b.cw = ''; b.ch = '';
       }
     }
     rec.maskedItems.forEach(function (oldIt) {
@@ -938,16 +968,28 @@
     });
   }
 
-  // 空闲时预热常用分段与侧边栏尺寸桶（96x32 / 120x32 / 144x32 / 216x32），确保首次拖拽 0ms 零贴图编码卡顿
+  // 空闲时间片分批预热二级菜单全宽分段桶（96px ~ 480px）与侧边栏尺寸桶，确保任意二级标签首次滑动 0ms 零贴图编码卡顿
   if (typeof setTimeout === 'function' && !isGoogleDarkTheme() && !reducedMotion) {
-    setTimeout(function () {
+    var PREWARM_BUCKETS = [
+      [96, 32, 16], [120, 32, 16], [144, 32, 16], [216, 32, 12],
+      [168, 32, 16], [192, 32, 16], [216, 32, 16], [240, 32, 16],
+      [288, 32, 16], [336, 32, 16], [384, 32, 16], [480, 32, 16]
+    ];
+    var prewarmIdx = 0;
+    var pumpPrewarmSlice = function () {
       try {
-        ensureDropletRimFilter(96, 32, 16);
-        ensureDropletRimFilter(120, 32, 16);
-        ensureDropletRimFilter(144, 32, 16);
-        ensureDropletRimFilter(216, 32, 12);
+        if (isGoogleDarkTheme() || reducedMotion) return;
+        var end = Math.min(PREWARM_BUCKETS.length, prewarmIdx + 3);
+        for (; prewarmIdx < end; prewarmIdx++) {
+          var bk = PREWARM_BUCKETS[prewarmIdx];
+          ensureDropletRimMap(bk[0], bk[1], bk[2]);
+        }
+        if (prewarmIdx < PREWARM_BUCKETS.length) {
+          setTimeout(pumpPrewarmSlice, 22);
+        }
       } catch (e) {}
-    }, 120);
+    };
+    setTimeout(pumpPrewarmSlice, 120);
   }
 
   window.__lgSyncDropletLens = syncDropletTextLens;

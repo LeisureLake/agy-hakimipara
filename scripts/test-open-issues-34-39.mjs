@@ -2634,3 +2634,122 @@ test('Liquid Glass v3.5.0-beta.39: 深色模式四项高可读性升级 — 丝�
     '深色内嵌子卡必须由泛灰微白膜切换为黑曜微暗透光膜'
   );
 });
+
+test('Liquid Glass v3.5.0-beta.40: 二级菜单滑块零布局重排与 120fps 纯合成器流畅度优化 — 变宽分段零 width 重排、24px 分桶锁定 SVG 滤镜图、240Hz pointermove 帧合并与纯 GPU will-change', () => {
+  const lgCss = fs.readFileSync(path.join(REPO_ROOT, 'public/styles/liquid-glass.css'), 'utf8');
+  assert.equal(
+    lgCss.includes('will-change: transform, width, height'),
+    false,
+    'liquid-glass.css 严禁在滑块或水滴透镜上声明禁用 GPU 合成器纹理缓存的 will-change: transform, width, height'
+  );
+
+  let segTrack; let segTabs; let svgDefsHost;
+  const h = createLiquidGlassBatchHarness(({ body, document, makeElement }) => {
+    const attach = (n) => { n._ownerDoc = document; return n; };
+    svgDefsHost = attach(makeElement('svg', { id: 'lgSvgDefs', width: 1, height: 1 }));
+    svgDefsHost.appendChild(attach(makeElement('defs', {})));
+    body.appendChild(svgDefsHost);
+
+    const origCreate = document.createElement;
+    document.createElement = (tag) => {
+      const el = origCreate(tag);
+      if (String(tag).toLowerCase() === 'canvas') {
+        el.getContext = () => ({
+          createImageData: (w, hPx) => ({ width: w, height: hPx, data: new Uint8ClampedArray(w * hPx * 4) }),
+          putImageData: () => {},
+        });
+        el.toDataURL = () => 'data:image/png;base64,stub';
+      }
+      return el;
+    };
+
+    // 模拟真实不等宽二级菜单（如 #v2MainTabs / #personaMainTabs：100px -> 260px -> 140px）
+    segTrack = attach(makeElement('div', { id: 'testVariableSegB40', classes: ['v2-main-tabs'], width: 520, height: 42, rect: { left: 20, top: 20, width: 520, height: 42 } }));
+    const specs = [
+      { left: 4, width: 100, label: '唤醒与频率' },
+      { left: 108, width: 260, label: '全部功能与 AI 工具总开关中心' },
+      { left: 372, width: 140, label: '求真与跑团骰娘' },
+    ];
+    segTabs = specs.map((sp, i) => {
+      const b = attach(makeElement('button', {
+        classes: i === 0 ? ['v2-main-tab', 'is-active'] : ['v2-main-tab'],
+        dataset: { v2MainTab: `tab${i}` },
+        offsetLeft: sp.left, offsetTop: 5, width: sp.width, height: 32,
+        rect: { left: 20 + sp.left, top: 25, width: sp.width, height: 32 },
+      }));
+      b.textContent = sp.label;
+      segTrack.appendChild(b);
+      return b;
+    });
+    body.appendChild(segTrack);
+  });
+
+  const seg = vm.runInContext('mountLiquidSegmented', h.context)(segTrack, {
+    itemSelector: '.v2-main-tab',
+    activeClass: 'is-active',
+    onPick: (btn) => segTabs.forEach((b) => b.classList.toggle('is-active', b === btn)),
+  });
+  seg.sync({ immediate: true });
+  const thumbEl = segTrack.children[0];
+  assert.equal(thumbEl.style.width, '100.00px');
+
+  // 1) 从 100px 标签跨档飞跃至 260px 宽标签：飞行全程 thumb.style.width 必须 0 次改写（全靠 GPU scale 承载），着陆静止后恢复精确 '260.00px'
+  let thumbWidthWritesInFlight = 0;
+  const origSetProp = thumbEl.style.setProperty.bind(thumbEl.style);
+  const trackedThumbStyle = new Proxy(thumbEl.style, {
+    set(target, prop, val) {
+      if (prop === 'width' && segTrack.classList.contains('is-droplet-live')) {
+        thumbWidthWritesInFlight += 1;
+      }
+      target[prop] = val;
+      return true;
+    },
+    get(target, prop) {
+      if (prop === 'setProperty') return origSetProp;
+      return target[prop];
+    },
+  });
+  thumbEl.style = trackedThumbStyle;
+
+  segTabs[0].classList.remove('is-active');
+  segTabs[1].classList.add('is-active');
+  seg.sync();
+
+  const optics = vm.runInContext('window.__lgDropletTextOptics', h.context);
+  const filterWidthsSeen = [];
+  for (let f = 0; f < 85; f++) {
+    h.stepFrames(1, 16);
+    const rec = optics.getTrackRecord(segTrack);
+    if (rec && rec.lens.classList.contains('is-live') && rec.trackFilter) {
+      const fw = Number(rec.trackFilter.filterEl.getAttribute('width'));
+      if (filterWidthsSeen.at(-1) !== fw) filterWidthsSeen.push(fw);
+      assert.equal(fw % 24, 0, `SVG 滤镜宽度必须按 24px 分桶锁定以避免每像素重建滤镜图 (实测 ${fw})`);
+      assert.equal(rec.lens.style.width, `${fw}px`, '前景折射透镜 DOM 宽度必须与 <feImage> 分桶宽度严格 1:1 锁定');
+    }
+  }
+  assert.equal(thumbWidthWritesInFlight, 0, '变宽滑块飞行途中必须保持 0 次 thumb.style.width 布局重排写入');
+  assert.ok(filterWidthsSeen.length >= 2 && filterWidthsSeen.length <= 10, `100px->260px 全程滤镜分桶切换次数应 <=10 次而非 85 帧逐帧重建 (实测 ${filterWidthsSeen.length} 次: ${filterWidthsSeen.join('->')})`);
+  assert.equal(segTrack.classList.contains('is-droplet-live'), false);
+  assert.equal(thumbEl.style.width, '260.00px', '着陆静止后必须校准回精确像素宽度');
+  assert.equal(thumbEl.style.borderRadius, '', '着陆静止后应清空飞行态椭圆补偿圆角');
+
+  // 2) 高刷鼠标 240Hz~1000Hz pointermove 爆发测试：单帧内连续触发 8 次 pointermove，applySubTabDragTug 应合并至 rAF 仅执行 1 次
+  let tugActiveCalls = 0;
+  const origTug = h.window.applySubTabDragTug;
+  h.window.applySubTabDragTug = (tr, delta, active, sw) => {
+    if (active) tugActiveCalls += 1;
+    return origTug(tr, delta, active, sw);
+  };
+
+  segTrack.dispatch('pointerdown', { button: 0, clientX: 220, clientY: 36, target: segTabs[1] });
+  for (let m = 1; m <= 8; m++) {
+    h.advanceTime(2);
+    h.window.dispatch('pointermove', { clientX: 220 + m * 12, clientY: 36 });
+  }
+  assert.equal(tugActiveCalls, 0, 'rAF 触发前的 8 次原始高频 pointermove 不得同步刷写面板样式');
+  h.stepFrames(1, 16);
+  assert.equal(tugActiveCalls, 1, '8 次高频 pointermove 应在单次 rAF 帧内精确合并为 1 次面板牵引更新');
+  h.window.dispatch('pointerup', { clientX: 316, clientY: 36 });
+  h.stepFrames(85, 16);
+  h.window.applySubTabDragTug = origTug;
+});
