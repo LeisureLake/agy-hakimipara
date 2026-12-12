@@ -2429,6 +2429,10 @@ function mountLiquidSegmented(track, { itemSelector, activeClass, onPick }) {
     if (clickedItem && clickedItem.disabled) return;
     const startX = ev.clientX;
     const startY = ev.clientY;
+    let lastX = ev.clientX;
+    let lastY = ev.clientY;
+    let lastTs = performance.now();
+    let gestureVx = 0;
     let moved = false;
     let nearest = null;
 
@@ -2485,6 +2489,12 @@ function mountLiquidSegmented(track, { itemSelector, activeClass, onPick }) {
       if (isBypassed()) snap(); else wake();
     };
     const onMove = (mv) => {
+      const nowTs = performance.now();
+      const dt = Math.max(0.004, (nowTs - lastTs) / 1000);
+      gestureVx = gestureVx * 0.45 + ((mv.clientX - lastX) / dt) * 0.55;
+      lastX = mv.clientX;
+      lastY = mv.clientY;
+      lastTs = nowTs;
       if (!moved && Math.hypot(mv.clientX - startX, mv.clientY - startY) > 4) {
         moved = true;
         st.dragging = true;
@@ -2493,7 +2503,7 @@ function mountLiquidSegmented(track, { itemSelector, activeClass, onPick }) {
       }
       if (moved) follow(mv.clientX, mv.clientY);
     };
-    const onUp = () => {
+    const onUp = (upEv) => {
       window.removeEventListener('pointermove', onMove);
       window.removeEventListener('pointerup', onUp);
       window.removeEventListener('pointercancel', onUp);
@@ -2508,6 +2518,14 @@ function mountLiquidSegmented(track, { itemSelector, activeClass, onPick }) {
       track.classList.remove('is-dragging');
       suppressClick = true;
       setTimeout(() => { suppressClick = false; }, 0);
+      // Emil apple-design / gestures: 轻拂动量前向投射（88ms 惯性视野）并将释放速度无缝移交着陆弹簧
+      const freshVx = (!upEv || upEv.type !== 'pointercancel') && (performance.now() - lastTs) < 90 ? gestureVx : 0;
+      if (Math.abs(freshVx) > 140) {
+        follow(lastX + freshVx * 0.088, lastY);
+        if (!isBypassed() && !isNoMag()) {
+          st.vx += Math.max(-1400, Math.min(1400, freshVx * 0.36));
+        }
+      }
       if (nearest && !nearest.classList.contains(activeClass)) onPick(nearest);
       sync();
     };

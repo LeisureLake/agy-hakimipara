@@ -13,15 +13,12 @@ const isStreamlinedMotionTheme = () => {
   return typeof v === 'string' && v.startsWith('google-');
 };
 
-function staggerRevealCards(nodeList, { baseDelay = 0, stepMs = 50, maxDelay = 480, sortVisual = true } = {}) {
+function staggerRevealCards(nodeList, { baseDelay = 0, stepMs = 18, maxDelay = 90, sortVisual = true } = {}) {
   if (__reducedMotionQuery && __reducedMotionQuery.matches) return;
   if (!nodeList) return;
-  // Google 暗色：保留轻量级联，但压到 32ms 间隔 / 160ms 上限，避免大量合成层同时入场
-  if (isStreamlinedMotionTheme()) {
-    stepMs = Math.min(stepMs, 32);
-    maxDelay = Math.min(maxDelay, 160);
-    baseDelay = Math.min(baseDelay, 160);
-  }
+  stepMs = Math.min(stepMs, 22);
+  maxDelay = Math.min(maxDelay, 110);
+  baseDelay = Math.min(baseDelay, 80);
   let items = Array.from(nodeList).filter((el) => el && !el.hidden && el.offsetParent !== null);
   if (!items.length) return;
 
@@ -58,7 +55,7 @@ function staggerRevealCards(nodeList, { baseDelay = 0, stepMs = 50, maxDelay = 4
       el.style.removeProperty('--stagger-delay');
     };
     el.addEventListener('animationend', cleanup, { once: true });
-    __staggerTimers.set(el, setTimeout(cleanup, delay + 460));
+    __staggerTimers.set(el, setTimeout(cleanup, delay + 220));
   });
 }
 window.staggerRevealCards = staggerRevealCards;
@@ -92,28 +89,13 @@ function triggerPageCardCascade(page) {
     })
     .sort((a, b) => (a.row !== b.row ? a.row - b.row : a.left - b.left));
 
+  // Emil remove-animations / apple-design: 高频侧栏切页只做一轮 180ms 极速微升缓出，跳过细碎二级按钮二次延迟级联，保证跟手瞬开
   staggerRevealCards(
     measuredTop.map((x) => x.el),
     streamlined
-      ? { baseDelay: 0, stepMs: 32, maxDelay: 160, sortVisual: false }
-      : { baseDelay: 0, stepMs: 45, maxDelay: 320, sortVisual: false }
+      ? { baseDelay: 0, stepMs: 16, maxDelay: 72, sortVisual: false }
+      : { baseDelay: 0, stepMs: 18, maxDelay: 90, sortVisual: false }
   );
-
-  // Google 暗色只做顶层标题与主卡片的一轮轻量入场，跳过大量细碎子按钮的级联动画
-  if (streamlined) return;
-
-  // 二级子卡片矩阵紧随所属大卡片之后级联交错弹出
-  measuredTop.forEach((entry, pIdx) => {
-    const sec = entry.el;
-    if (!sec.matches || !sec.matches('section.card')) return;
-    const parentStart = Math.min(260, pIdx * 45) + 45;
-    const subCards = sec.querySelectorAll(
-      '#usageSummary > .metric, .mode-row > button, #msModelGrid .ms-model-card, #msEffortTrack, #obPresetGrid .ob-preset-card, .ob-mode-tabs > button, #roleList .persona-item'
-    );
-    if (subCards.length > 0) {
-      staggerRevealCards(subCards, { baseDelay: parentStart, stepMs: 28, maxDelay: 390, sortVisual: true });
-    }
-  });
 }
 window.triggerPageCardCascade = triggerPageCardCascade;
 
@@ -137,7 +119,7 @@ function animateSubPanel(el) {
     el.classList.remove('is-subpanel-pop');
   };
   el.addEventListener('animationend', done, { once: true });
-  __subPanelTimers.set(el, setTimeout(done, 400));
+  __subPanelTimers.set(el, setTimeout(done, 240));
 }
 window.animateSubPanel = animateSubPanel;
 

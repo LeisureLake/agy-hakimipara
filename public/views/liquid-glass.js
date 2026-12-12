@@ -306,8 +306,8 @@
           embRoot.setProperty('--lg-seg-droplet-filter', embActive ? 'contrast(1.09) brightness(1.06) saturate(' + satSegDrop + ')' : 'saturate(' + satFallback + ')');
           embRoot.setProperty('--lg-capsule-filter', 'blur(24px) saturate(' + (embActive ? satCap : satFallback) + ')');
           embRoot.setProperty('--lg-pill-filter', 'blur(12px) saturate(' + (embActive ? satPill : satFallback) + ')');
-          embRoot.setProperty('--lg-bar-filter', 'blur(24px) saturate(' + (embActive ? satBar : satFallback) + ')');
-          embRoot.setProperty('--lg-card-filter', 'blur(22px) saturate(' + (embActive ? satCard : satFallback) + ')');
+          embRoot.setProperty('--lg-bar-filter', 'blur(18px) saturate(' + (embActive ? satBar : satFallback) + ')');
+          embRoot.setProperty('--lg-card-filter', 'blur(15px) saturate(' + (embActive ? satCard : satFallback) + ')');
         }
         return;
       }
@@ -360,11 +360,11 @@
         );
         rootStyle.setProperty(
           '--lg-bar-filter',
-          'blur(24px) saturate(' + (active ? satBar : satFallback) + ')'
+          'blur(18px) saturate(' + (active ? satBar : satFallback) + ')'
         );
         rootStyle.setProperty(
           '--lg-card-filter',
-          'blur(22px) saturate(' + (active ? satCard : satFallback) + ')'
+          'blur(15px) saturate(' + (active ? satCard : satFallback) + ')'
         );
       }
     } catch (e) {}
@@ -1001,6 +1001,10 @@
         st: st,
         startX: ev.clientX,
         startY: ev.clientY,
+        lastX: ev.clientX,
+        lastTs: performance.now(),
+        vx: 0,
+        span: Math.max(12, Number(host.travelPx) || 16),
         moved: false
       };
       kickToggle(st);
@@ -1011,6 +1015,12 @@
       var d = activeDrag;
       var st = d.st;
       if (!st.wrap.isConnected || st.input.disabled || isToggleBypassed()) return;
+      var nowTs = performance.now();
+      var dtMove = Math.max(0.004, (nowTs - d.lastTs) / 1000);
+      var instVx = (ev.clientX - d.lastX) / dtMove;
+      d.vx = d.vx * 0.45 + instVx * 0.55;
+      d.lastX = ev.clientX;
+      d.lastTs = nowTs;
       if (!d.moved && Math.hypot(ev.clientX - d.startX, ev.clientY - d.startY) > 4) {
         d.moved = true;
         st.dragging = true;
@@ -1021,6 +1031,7 @@
       if (!r || r.width <= 8) return;
       var pad = 10;
       var span = Math.max(8, r.width - pad * 2);
+      d.span = span;
       var rawX = ev.clientX - (r.left + pad);
       var nextTp;
       if (rawX < 0) {
@@ -1052,8 +1063,14 @@
       if (d.moved && st.dragging) {
         st.dragging = false;
         var canceled = Boolean(ev && ev.type === 'pointercancel');
-        var wantChecked = canceled ? Boolean(input.checked) : (st.tp >= 0.5);
+        var freshFlick = (performance.now() - d.lastTs) < 90 ? d.vx : 0;
+        var normVel = freshFlick / Math.max(12, d.span || 16);
+        var projectedTp = st.tp + normVel * 0.095;
+        var wantChecked = canceled ? Boolean(input.checked) : (projectedTp >= 0.5);
         st.tp = wantChecked ? 1 : 0;
+        if (!canceled && !isNoMag()) {
+          st.vp += Math.max(-14, Math.min(14, normVel * 0.36));
+        }
         suppressedClickInput = input;
         suppressedClickUntil = performance.now() + 360;
         if (!canceled && Boolean(input.checked) !== wantChecked) {
@@ -1333,21 +1350,27 @@
     '  float asp = uRes.x / max(uRes.y, 1.0);',
     '  vec2 p = vec2((uv.x - 0.5)*asp, uv.y - 0.5);',
     '  float t = uTime * 0.22;',
-    // 三层有机冰岛极光丝绸流体波（提供细腻高频色彩梯度，令上层玻璃折射与棱镜色散肉眼清晰可见）
+    // 三层有机冰岛极光丝绸流体波 + WWDC25 高对比焦散镜面光脉（Caustic Ribbons，令玻璃边缘弯曲折射与通透光带一眼可见）
     '  float w1 = sin(p.x*3.4 + t*1.3 + cos(p.y*2.8 - t*0.9)*1.4);',
     '  float w2 = cos(p.y*3.8 - t*1.1 + sin(p.x*2.6 + t*0.8)*1.5);',
     '  float ribbon = smoothstep(-0.35, 0.85, sin(p.x*4.6 + p.y*3.2 + w1*0.9 - t*1.4));',
     '  float frost  = smoothstep(-0.20, 0.90, cos(p.x*2.9 - p.y*4.4 + w2*0.8 + t*1.1));',
-    // Light: Auroraqua Iced Jelly (樱花粉 + 冰岛极光冰蓝 + 薰衣草果冻紫)
-    '  vec3 lBase = mix(vec3(0.945, 0.960, 0.995), vec3(0.992, 0.928, 0.960), uv.x*0.6 + uv.y*0.4);',
-    '  lBase = mix(lBase, vec3(0.760, 0.885, 1.000), ribbon * 0.52);',
-    '  lBase = mix(lBase, vec3(0.895, 0.805, 0.995), frost * 0.44);',
-    '  lBase = mix(lBase, vec3(1.000, 0.755, 0.865), smoothstep(0.35, 0.98, w1*w2) * 0.36);',
-    // Dark: Iceland Midnight Aurora (深空黑曜石 + 极光青蓝 + 星云霓紫 + 绯樱流光)
-    '  vec3 dBase = mix(vec3(0.032, 0.045, 0.088), vec3(0.055, 0.038, 0.110), uv.y);',
-    '  dBase = mix(dBase, vec3(0.075, 0.320, 0.620), ribbon * 0.52);',
-    '  dBase = mix(dBase, vec3(0.340, 0.145, 0.560), frost * 0.44);',
-    '  dBase = mix(dBase, vec3(0.620, 0.160, 0.380), smoothstep(0.38, 0.98, w1*w2) * 0.30);',
+    '  float causticA = pow(max(0.0, 1.0 - abs(sin(p.x*5.2 - p.y*3.7 + w1*0.85 - t*1.15))), 4.8);',
+    '  float causticB = pow(max(0.0, 1.0 - abs(cos(p.x*3.6 + p.y*4.9 + w2*0.80 + t*0.95))), 5.4);',
+    // Light: Auroraqua Iced Jelly + Crisp Sapphire/Violet Caustic Veins
+    '  vec3 lBase = mix(vec3(0.935, 0.954, 0.996), vec3(0.992, 0.918, 0.958), uv.x*0.6 + uv.y*0.4);',
+    '  lBase = mix(lBase, vec3(0.640, 0.835, 1.000), ribbon * 0.62);',
+    '  lBase = mix(lBase, vec3(0.835, 0.725, 0.995), frost * 0.52);',
+    '  lBase = mix(lBase, vec3(1.000, 0.680, 0.840), smoothstep(0.32, 0.96, w1*w2) * 0.42);',
+    '  lBase += vec3(0.24, 0.52, 0.96) * causticA * 0.24 + vec3(0.68, 0.34, 0.94) * causticB * 0.20;',
+    '  lBase = clamp(lBase, 0.0, 1.0);',
+    // Dark: Iceland Midnight Aurora + Luminous Cyan/Magenta Caustic Ribbons
+    '  vec3 dBase = mix(vec3(0.024, 0.036, 0.078), vec3(0.048, 0.032, 0.104), uv.y);',
+    '  dBase = mix(dBase, vec3(0.065, 0.380, 0.740), ribbon * 0.62);',
+    '  dBase = mix(dBase, vec3(0.400, 0.160, 0.680), frost * 0.50);',
+    '  dBase = mix(dBase, vec3(0.740, 0.180, 0.460), smoothstep(0.34, 0.96, w1*w2) * 0.36);',
+    '  dBase += vec3(0.18, 0.74, 0.98) * causticA * 0.34 + vec3(0.86, 0.36, 0.96) * causticB * 0.26;',
+    '  dBase = clamp(dBase, 0.0, 1.0);',
     '  vec3 col = mix(lBase, dBase, uDark);',
     '  gl_FragColor = vec4(col, 1.0);',
     '}'
@@ -1595,7 +1618,7 @@
     // sticky 顶栏/底栏与滚动卡片走 Chromium SVG RGB 色散 backdrop-filter，保证滚动零拖影。
     var sb = document.querySelector('.sidebar');
     if (sb && window.getComputedStyle(sb).position === 'fixed' && sb.getClientRects().length > 0) {
-      panels.push({ el: sb, rad: 30, mag: 0.16 });
+      panels.push({ el: sb, rad: 28, mag: 0.26 });
     }
     var extraFixed = document.querySelectorAll ? document.querySelectorAll('.lg-fixed-lens') : [];
     for (var fi = 0; fi < extraFixed.length && panels.length < 4; fi++) {

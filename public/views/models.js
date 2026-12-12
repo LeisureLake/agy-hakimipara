@@ -629,6 +629,10 @@ function syncLiquidEffortThumb({ immediate = false } = {}) {
 
     const startClientX = ev.clientX;
     const startClientY = ev.clientY;
+    let lastClientX = ev.clientX;
+    let lastClientY = ev.clientY;
+    let lastMoveTs = performance.now();
+    let gestureVx = 0;
     let moved = false;
 
     if (!__lgSlider.isBypassed()) {
@@ -723,6 +727,12 @@ function syncLiquidEffortThumb({ immediate = false } = {}) {
     };
 
     const onMove = (mv) => {
+      const nowTs = performance.now();
+      const dt = Math.max(0.004, (nowTs - lastMoveTs) / 1000);
+      gestureVx = gestureVx * 0.45 + ((mv.clientX - lastClientX) / dt) * 0.55;
+      lastClientX = mv.clientX;
+      lastClientY = mv.clientY;
+      lastMoveTs = nowTs;
       if (!moved && Math.hypot(mv.clientX - startClientX, mv.clientY - startClientY) > 4) {
         moved = true;
         __lgSlider.dragging = true;
@@ -733,7 +743,7 @@ function syncLiquidEffortThumb({ immediate = false } = {}) {
       }
     };
 
-    const onUp = () => {
+    const onUp = (upEv) => {
       window.removeEventListener('pointermove', onMove, true);
       window.removeEventListener('pointerup', onUp, true);
       window.removeEventListener('pointercancel', onUp, true);
@@ -745,6 +755,14 @@ function syncLiquidEffortThumb({ immediate = false } = {}) {
         setTimeout(() => { track.__suppressNextClick = false; }, 0);
         __lgSlider.dragging = false;
         track.classList.remove('is-dragging');
+        // Emil apple-design / gestures: 释放速度前向动量投射 + 速度无缝注入着陆弹簧
+        const freshVx = (!upEv || upEv.type !== 'pointercancel') && (performance.now() - lastMoveTs) < 90 ? gestureVx : 0;
+        if (Math.abs(freshVx) > 140) {
+          updateDragAt(lastClientX + freshVx * 0.088, lastClientY);
+          if (!__lgSlider.isBypassed() && !__lgSlider.isNoMagnetic()) {
+            __lgSlider.vx += Math.max(-1400, Math.min(1400, freshVx * 0.36));
+          }
+        }
         syncLiquidEffortThumb({ immediate: false });
         const prevEl = document.getElementById('msResolvedIdPreview');
         if (prevEl && typeof window.animateSubPanel === 'function') window.animateSubPanel(prevEl);

@@ -1,24 +1,24 @@
   /* ================= AGY哈基米控制台 · True Optical Liquid Glass Engine (WebGL Snell + SVG Displacement + Auroraqua Iced Jelly) ================= */
   :root {
     --bg: #f2f5fd;
-    --surface: rgba(255, 255, 255, 0.72);
-    --surface-subtle: rgba(255, 255, 255, 0.66);
-    --surface-sunken: rgba(246, 249, 255, 0.88);
-    --surface-hover: rgba(255, 255, 255, 0.90);
-    --surface-chip: rgba(255, 255, 255, 0.76);
-    --surface-chip-strong: rgba(255, 255, 255, 0.90);
-    --surface-open: rgba(255, 255, 255, 0.78);
-    --card: rgba(255, 255, 255, 0.72);
-    --modal-bg: rgba(255, 255, 255, 0.96);
-    --topbar-bg: rgba(255, 255, 255, 0.68);
-    --save-bar-bg: rgba(255, 255, 255, 0.82);
-    --overlay: rgba(30, 41, 75, 0.22);
-    --toast-bg: rgba(255, 255, 255, 0.96);
+    --surface: rgba(255, 255, 255, 0.44);
+    --surface-subtle: rgba(255, 255, 255, 0.38);
+    --surface-sunken: rgba(238, 244, 255, 0.62);
+    --surface-hover: rgba(255, 255, 255, 0.72);
+    --surface-chip: rgba(255, 255, 255, 0.52);
+    --surface-chip-strong: rgba(255, 255, 255, 0.78);
+    --surface-open: rgba(255, 255, 255, 0.56);
+    --card: rgba(255, 255, 255, 0.42);
+    --modal-bg: rgba(255, 255, 255, 0.82);
+    --topbar-bg: rgba(255, 255, 255, 0.36);
+    --save-bar-bg: rgba(255, 255, 255, 0.52);
+    --overlay: rgba(24, 34, 68, 0.24);
+    --toast-bg: rgba(255, 255, 255, 0.88);
     --toast-fg: #12162b;
-    --card-border: rgba(255, 255, 255, 0.88);
-    --border: rgba(203, 213, 232, 0.75);
-    --border-input: rgba(191, 204, 228, 0.85);
-    --border-subtle: rgba(214, 223, 240, 0.68);
+    --card-border: rgba(255, 255, 255, 0.46);
+    --border: rgba(255, 255, 255, 0.52);
+    --border-input: rgba(186, 202, 232, 0.64);
+    --border-subtle: rgba(255, 255, 255, 0.42);
     --text: #14162b;
     --text-strong: #080a18;
     --text-input: #12162b;
@@ -41,24 +41,26 @@
     --accent-soft-fg-muted: #3855b3;
     --brand-grad: linear-gradient(135deg, #2563eb 0%, #7c3aed 50%, #db2777 100%);
     --jelly-rim:
-      inset 0 1.5px 1px rgba(255, 255, 255, 0.96),
-      inset 0 -8px 20px rgba(31, 38, 135, 0.04),
-      inset 0 -1px 1.2px rgba(255, 255, 255, 0.75),
-      inset 1px 0 1px rgba(255, 255, 255, 0.80),
-      inset -1px 0 1px rgba(255, 255, 255, 0.65);
+      inset 0 1.8px 1.2px rgba(255, 255, 255, 1),
+      inset 1.4px 0 2.2px rgba(56, 189, 248, 0.24),
+      inset -1.4px 0 2.2px rgba(217, 70, 239, 0.18),
+      inset 0 -10px 24px rgba(59, 130, 246, 0.08),
+      inset 0 -1.2px 1.2px rgba(255, 255, 255, 0.86);
     --jelly-shadow:
-      0 14px 36px -8px rgba(31, 38, 135, 0.10),
-      0 4px 10px -2px rgba(31, 38, 135, 0.05),
-      0 0 0 1px rgba(208, 218, 238, 0.52);
+      0 18px 42px -10px rgba(28, 45, 118, 0.14),
+      0 5px 14px -3px rgba(28, 45, 118, 0.07),
+      0 0 0 0.5px rgba(148, 163, 198, 0.28);
     --jelly-pill-rim:
-      inset 0 1.5px 0.8px rgba(255, 255, 255, 0.98),
-      inset 0 -4px 10px rgba(31, 38, 135, 0.04),
-      0 6px 16px -4px rgba(31, 38, 135, 0.09);
+      inset 0 1.6px 1px rgba(255, 255, 255, 1),
+      inset 1px 0 1.5px rgba(56, 189, 248, 0.22),
+      inset -1px 0 1.5px rgba(232, 121, 249, 0.16),
+      inset 0 -4px 10px rgba(37, 99, 235, 0.06),
+      0 8px 20px -5px rgba(28, 45, 118, 0.12);
     --jelly-well:
-      inset 0 1.5px 4px rgba(31, 41, 95, 0.05),
-      inset 0 -1px 0.8px rgba(255, 255, 255, 0.92);
-    --lg-spot: rgba(255, 255, 255, 0.78);
-    --radius: 28px;
+      inset 0 2px 5px rgba(24, 38, 92, 0.08),
+      inset 0 -1px 1px rgba(255, 255, 255, 0.95);
+    --lg-spot: rgba(255, 255, 255, 0.86);
+    --radius: 26px;
     color-scheme: light;
   }
 
@@ -68,20 +70,20 @@
     --overlay: rgba(4, 7, 15, 0.72);
     --toast-bg: rgba(22, 30, 56, 0.95);
     --toast-fg: #f6f8ff;
-    --surface: rgba(20, 26, 46, 0.52);
-    --surface-subtle: rgba(24, 32, 56, 0.44);
-    --surface-sunken: rgba(10, 14, 28, 0.68);
-    --surface-hover: rgba(46, 58, 94, 0.62);
-    --surface-chip: rgba(34, 44, 74, 0.56);
-    --surface-chip-strong: rgba(48, 62, 100, 0.72);
-    --surface-open: rgba(24, 32, 56, 0.54);
-    --card: rgba(18, 24, 44, 0.52);
-    --topbar-bg: rgba(16, 22, 42, 0.44);
-    --save-bar-bg: rgba(18, 25, 48, 0.58);
-    --card-border: rgba(255, 255, 255, 0.20);
-    --border: rgba(255, 255, 255, 0.18);
-    --border-input: rgba(255, 255, 255, 0.22);
-    --border-subtle: rgba(255, 255, 255, 0.13);
+    --surface: rgba(15, 22, 44, 0.28);
+    --surface-subtle: rgba(18, 26, 50, 0.24);
+    --surface-sunken: rgba(6, 10, 22, 0.48);
+    --surface-hover: rgba(44, 62, 108, 0.44);
+    --surface-chip: rgba(28, 40, 74, 0.34);
+    --surface-chip-strong: rgba(22, 32, 62, 0.68);
+    --surface-open: rgba(20, 29, 56, 0.34);
+    --card: rgba(13, 19, 38, 0.27);
+    --topbar-bg: rgba(12, 18, 38, 0.24);
+    --save-bar-bg: rgba(14, 21, 44, 0.34);
+    --card-border: rgba(255, 255, 255, 0.10);
+    --border: rgba(255, 255, 255, 0.12);
+    --border-input: rgba(255, 255, 255, 0.18);
+    --border-subtle: rgba(255, 255, 255, 0.09);
     --text: #f6f8ff;
     --text-strong: #ffffff;
     --text-input: #f5f8ff;
@@ -104,23 +106,25 @@
     --accent-soft-fg-muted: #abcbfa;
     --brand-grad: linear-gradient(135deg, #60a5fa 0%, #a78bfa 50%, #f472b6 100%);
     --jelly-rim:
-      inset 0 1.3px 0.8px rgba(255, 255, 255, 0.36),
-      inset 0 -10px 22px rgba(0, 0, 0, 0.28),
-      inset 0 -1px 1px rgba(255, 255, 255, 0.12),
-      inset 1px 0 0.8px rgba(255, 255, 255, 0.18),
-      inset -1px 0 0.8px rgba(255, 255, 255, 0.12);
+      inset 0 1.5px 1px rgba(255, 255, 255, 0.52),
+      inset 1.4px 0 2.4px rgba(56, 189, 248, 0.28),
+      inset -1.4px 0 2.4px rgba(232, 121, 249, 0.22),
+      inset 0 -12px 26px rgba(56, 189, 248, 0.08),
+      inset 0 -1px 1px rgba(255, 255, 255, 0.18);
     --jelly-shadow:
-      0 20px 48px -10px rgba(0, 0, 0, 0.62),
-      0 4px 14px -2px rgba(0, 0, 0, 0.42),
-      0 0 0 0.5px rgba(255, 255, 255, 0.10);
+      0 22px 52px -12px rgba(2, 6, 20, 0.68),
+      0 6px 18px -4px rgba(2, 6, 20, 0.46),
+      0 0 0 0.5px rgba(255, 255, 255, 0.08);
     --jelly-pill-rim:
-      inset 0 1.2px 0.6px rgba(255, 255, 255, 0.32),
-      inset 0 -6px 14px rgba(0, 0, 0, 0.28),
-      0 8px 20px -4px rgba(0, 0, 0, 0.52);
+      inset 0 1.3px 0.8px rgba(255, 255, 255, 0.46),
+      inset 1px 0 1.6px rgba(56, 189, 248, 0.24),
+      inset -1px 0 1.6px rgba(232, 121, 249, 0.18),
+      inset 0 -6px 14px rgba(0, 0, 0, 0.26),
+      0 10px 24px -6px rgba(0, 0, 0, 0.54);
     --jelly-well:
-      inset 0 2px 6px rgba(0, 0, 0, 0.48),
-      inset 0 -1px 0.6px rgba(255, 255, 255, 0.14);
-    --lg-spot: rgba(255, 255, 255, 0.22);
+      inset 0 2px 7px rgba(0, 0, 0, 0.52),
+      inset 0 -1px 0.8px rgba(255, 255, 255, 0.18);
+    --lg-spot: rgba(255, 255, 255, 0.30);
     color-scheme: dark;
   }
 
@@ -252,11 +256,11 @@
   }
   html.lg-webgl-on .sidebar {
     background: rgba(255, 255, 255, 0.22);
-    backdrop-filter: blur(10px) saturate(180%);
-    -webkit-backdrop-filter: blur(10px) saturate(180%);
+    backdrop-filter: blur(3px) saturate(195%);
+    -webkit-backdrop-filter: blur(3px) saturate(195%);
   }
   html.lg-webgl-on[data-theme="dark"] .sidebar {
-    background: rgba(14, 20, 38, 0.24);
+    background: rgba(10, 16, 34, 0.15);
   }
   html[data-has-custom-bg="1"] #lgWebglCanvas,
   html[data-has-custom-bg="1"] .bg-decor {
@@ -713,17 +717,17 @@
   }
   html.lg-webgl-on .overview-summary > .metric {
     background:
-      radial-gradient(280px circle at var(--lx, 50%) var(--ly, 0%), rgba(255, 255, 255, calc(var(--lit-o, 0.28) * 1)), transparent 65%),
-      rgba(255, 255, 255, 0.44);
-    backdrop-filter: var(--lg-card-filter, blur(20px) saturate(190%) brightness(1.05));
-    -webkit-backdrop-filter: var(--lg-card-filter, blur(20px) saturate(190%) brightness(1.05));
+      radial-gradient(280px circle at var(--lx, 50%) var(--ly, 0%), rgba(255, 255, 255, calc(var(--lit-o, 0.36) * 1)), transparent 65%),
+      rgba(255, 255, 255, 0.34);
+    backdrop-filter: var(--lg-card-filter, blur(15px) saturate(195%));
+    -webkit-backdrop-filter: var(--lg-card-filter, blur(15px) saturate(195%));
   }
   html.lg-webgl-on[data-theme="dark"] .overview-summary > .metric {
     background:
-      radial-gradient(280px circle at var(--lx, 50%) var(--ly, 0%), rgba(255, 255, 255, calc(var(--lit-o, 0.14) * 1)), transparent 65%),
-      rgba(14, 20, 38, 0.30);
-    backdrop-filter: var(--lg-card-filter, blur(20px) saturate(195%) brightness(1.06));
-    -webkit-backdrop-filter: var(--lg-card-filter, blur(20px) saturate(195%) brightness(1.06));
+      radial-gradient(280px circle at var(--lx, 50%) var(--ly, 0%), rgba(255, 255, 255, calc(var(--lit-o, 0.22) * 1)), transparent 65%),
+      rgba(12, 18, 36, 0.22);
+    backdrop-filter: var(--lg-card-filter, blur(15px) saturate(200%));
+    -webkit-backdrop-filter: var(--lg-card-filter, blur(15px) saturate(200%));
   }
   .overview-summary .metric {
     --lx: 50%;
@@ -1456,8 +1460,8 @@
   }
   @keyframes cardStaggerPop {
     0% {
-      opacity: 0;
-      transform: translate3d(0, 22px, 0) scale(0.958);
+      opacity: 0.32;
+      transform: translate3d(0, 6px, 0) scale(0.988);
     }
     100% {
       opacity: 1;
@@ -1465,7 +1469,7 @@
     }
   }
   html:not(.spring-reduced-motion) .is-stagger-pop {
-    animation: cardStaggerPop 0.42s cubic-bezier(0.16, 1, 0.3, 1) var(--stagger-delay, 0ms) both !important;
+    animation: cardStaggerPop 0.18s cubic-bezier(0.22, 1, 0.36, 1) var(--stagger-delay, 0ms) both !important;
   }
   .card,
   .overview-summary .metric:not(.metric-link),
@@ -1877,22 +1881,25 @@
     }
   }
   html:not(.spring-reduced-motion) .is-subpanel-pop {
-    animation: subPanelReveal 0.34s cubic-bezier(0.16, 1, 0.3, 1) both !important;
+    animation: subPanelReveal 0.20s cubic-bezier(0.22, 1, 0.36, 1) both !important;
   }
   @keyframes subDropdownPop {
     0% {
       opacity: 0;
-      transform: translate3d(0, -8px, 0) scale(0.94);
+      transform: translate3d(0, -5px, 0) scale(0.95);
+      filter: blur(3px);
     }
     100% {
       opacity: 1;
       transform: translate3d(0, 0, 0) scale(1);
+      filter: blur(0);
     }
   }
   html:not(.spring-reduced-motion) .lg-tuner-pop:not([hidden]),
+  html:not(.spring-reduced-motion) #bgSettingsPopover:not([hidden]),
   html:not(.spring-reduced-motion) .search-results:not([hidden]) {
     transform-origin: top right;
-    animation: subDropdownPop 0.28s cubic-bezier(0.16, 1, 0.3, 1) both;
+    animation: subDropdownPop 0.19s cubic-bezier(0.16, 1, 0.3, 1) both;
   }
 
   /* ── 模型与思考程度点选动效（原地平滑过渡 + 选中回弹跃动 + 斜向极光流光掠过 + 对勾弹簧绽放）── */
@@ -4939,4 +4946,71 @@
     .sc-rhythm-card {
       grid-template-columns: 1fr;
     }
+  }
+
+  /* ── v3.5.0-beta.12: Apple WWDC25 静态双对角 135°/315° 菲涅尔镜面折射倒角环 + Emil apple-design 排版与同心圆角精修 ── */
+  html:not([data-theme-variant^="google-"]) :is(.topbar, .save-bar, .sidebar, .overview-summary > .metric, section.card, .modal, .lg-tuner-pop, #bgSettingsPopover)::before {
+    content: "";
+    position: absolute;
+    inset: 0;
+    border-radius: inherit;
+    padding: 1.35px;
+    background: linear-gradient(
+      135deg,
+      rgba(255, 255, 255, 0.98) 0%,
+      rgba(125, 211, 252, 0.62) 19%,
+      rgba(255, 255, 255, 0.10) 44%,
+      rgba(255, 255, 255, 0.06) 58%,
+      rgba(216, 180, 254, 0.56) 81%,
+      rgba(255, 255, 255, 0.88) 100%
+    );
+    -webkit-mask: linear-gradient(#000 0 0) content-box, linear-gradient(#000 0 0);
+    -webkit-mask-composite: xor;
+    mask: linear-gradient(#000 0 0) content-box, linear-gradient(#000 0 0);
+    mask-composite: exclude;
+    pointer-events: none;
+    z-index: 2;
+  }
+  html[data-theme="dark"]:not([data-theme-variant^="google-"]) :is(.topbar, .save-bar, .sidebar, .overview-summary > .metric, section.card, .modal, .lg-tuner-pop, #bgSettingsPopover)::before {
+    background: linear-gradient(
+      135deg,
+      rgba(255, 255, 255, 0.82) 0%,
+      rgba(56, 189, 248, 0.52) 18%,
+      rgba(255, 255, 255, 0.06) 43%,
+      rgba(255, 255, 255, 0.04) 58%,
+      rgba(232, 121, 249, 0.44) 82%,
+      rgba(255, 255, 255, 0.62) 100%
+    );
+  }
+  /* Emil ui-cheatsheet: 动态数字防跳动 tabular-nums + Apple Display 紧凑标题字距 -0.022em + 严格同心圆角 */
+  .overview-summary .metric strong,
+  .overview-summary .metric span,
+  #usageSummary .metric strong,
+  .badge,
+  .nav-badge,
+  .status-pill,
+  .lg-tuner-row span,
+  .sc-slider-val,
+  td,
+  code {
+    font-variant-numeric: tabular-nums;
+  }
+  h1,
+  h2,
+  #pageTitle,
+  .page-heading h1,
+  .overview-summary .metric strong {
+    letter-spacing: -0.022em;
+  }
+  html:not([data-theme-variant^="google-"]) section.card {
+    border-radius: 26px;
+  }
+  html:not([data-theme-variant^="google-"]) section.card :is(pre, .log-box, .table-wrap, details.settings-drawer) {
+    border-radius: 15px;
+  }
+  html:not([data-theme-variant^="google-"]) .sidebar {
+    border-radius: 28px;
+  }
+  html:not([data-theme-variant^="google-"]) .sidebar .nav-item {
+    border-radius: 14px;
   }

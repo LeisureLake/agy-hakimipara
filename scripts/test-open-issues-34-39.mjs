@@ -1514,3 +1514,69 @@ test('Liquid Glass v3.5.0-beta.7: 宽分段选项卡 (#slangMainTabs) 零文字�
   assert.equal(h.window.__lgSliderEngine.isRunning(), false);
 });
 
+test('Liquid Glass v3.5.0-beta.12: 高透双对角菲涅尔折射倒角、极光焦散光脉、侧边栏斯涅尔真折射解封与 Emil apple-design 轻拂动量投射', () => {
+  const lgCss = fs.readFileSync(path.join(REPO_ROOT, 'public/styles/liquid-glass.css'), 'utf8');
+  const lgJs = fs.readFileSync(path.join(REPO_ROOT, 'public/views/liquid-glass.js'), 'utf8');
+  const routerJs = fs.readFileSync(path.join(REPO_ROOT, 'public/views/router.js'), 'utf8');
+
+  // 1) 高透玻璃底色 + 135°/315° 静态双对角菲涅尔镜面环 + 极光焦散光脉 + 侧边栏真折射解封
+  assert.match(lgCss, /--card:\s*rgba\(255,\s*255,\s*255,\s*0\.42\)/);
+  assert.match(lgCss, /--card:\s*rgba\(13,\s*19,\s*38,\s*0\.27\)/);
+  assert.match(lgCss, /html\.lg-webgl-on\s+\.sidebar\s*\{[^}]*blur\(3px\)/s);
+  assert.match(lgCss, /:is\(\.topbar,\s*\.save-bar,\s*\.sidebar,\s*\.overview-summary\s*>\s*\.metric,\s*section\.card,\s*\.modal,\s*\.lg-tuner-pop,\s*#bgSettingsPopover\)::before/);
+  assert.match(lgCss, /font-variant-numeric:\s*tabular-nums/);
+  assert.match(lgCss, /letter-spacing:\s*-0\.022em/);
+  assert.match(lgCss, /@keyframes\s+subDropdownPop[\s\S]*?filter:\s*blur\(3px\)/);
+  assert.match(lgJs, /float causticA = pow\(/);
+  assert.match(lgJs, /mag:\s*0\.26/);
+  assert.match(routerJs, /maxDelay:\s*90/);
+
+  // 2) Emil apple-design / gestures 轻拂释放速度投射：分段选项卡与拨杆开关快速轻拂未过半程即可跨档着陆并继承速度
+  let segTrack; let segTabs; let v2SwitchLabel; let v2SwitchInput;
+  const h = createLiquidGlassBatchHarness(({ body, document, makeElement }) => {
+    const attach = (n) => { n._ownerDoc = document; return n; };
+    for (const id of ['lgDispImgThumb', 'lgDispImg', 'lgDispImgBar', 'lgDispImgCard', 'lgDispThumbR', 'lgDispThumbG', 'lgDispThumbB', 'lgDispNodeR', 'lgDispNode', 'lgDispNodeB', 'lgDispBarR', 'lgDispBarG', 'lgDispBarB', 'lgDispCardR', 'lgDispCardG', 'lgDispCardB']) {
+      body.appendChild(attach(makeElement('div', { id })));
+    }
+    segTrack = attach(makeElement('div', { id: 'testSegFlick', classes: ['v2-main-tabs'], width: 312, height: 44, rect: { left: 20, top: 20, width: 312, height: 44 } }));
+    segTabs = [0, 1, 2].map((i) => attach(makeElement('button', {
+      classes: i === 0 ? ['v2-main-tab', 'is-active'] : ['v2-main-tab'],
+      offsetLeft: 4 + i * 102, offsetTop: 4, width: 100, height: 36, rect: { left: 24 + i * 102, top: 24, width: 100, height: 36 },
+    })));
+    segTabs.forEach((t) => segTrack.appendChild(t));
+
+    v2SwitchLabel = attach(makeElement('label', { classes: ['v2-switch'], width: 44, height: 24, rect: { left: 50, top: 200, width: 44, height: 24 } }));
+    v2SwitchInput = attach(makeElement('input', { type: 'checkbox', checked: false, attrs: { role: 'switch', 'aria-checked': 'false' } }));
+    v2SwitchLabel.append(v2SwitchInput, attach(makeElement('span')));
+    body.append(segTrack, v2SwitchLabel);
+  });
+
+  const seg = vm.runInContext('mountLiquidSegmented', h.context)(segTrack, {
+    itemSelector: '.v2-main-tab',
+    activeClass: 'is-active',
+    onPick: (btn) => segTabs.forEach((b) => b.classList.toggle('is-active', b === btn)),
+  });
+  seg.sync({ immediate: true });
+
+  // 在第 0 档内部 (clientX: 40 -> 88，尚未跨过第 0/1 档中线 125px) 以 ~1500px/s 快速向右轻拂松手，动量投射应自动跨入第 1 档！
+  segTrack.dispatch('pointerdown', { button: 0, clientX: 40, clientY: 36, target: segTabs[0] });
+  h.advanceTime(16);
+  h.window.dispatch('pointermove', { clientX: 62, clientY: 36 });
+  h.advanceTime(16);
+  h.window.dispatch('pointermove', { clientX: 88, clientY: 36 });
+  h.advanceTime(8);
+  h.window.dispatch('pointerup', { clientX: 88, clientY: 36 });
+  assert.equal(segTabs[1].classList.contains('is-active'), true, '快速轻拂释放速度前向投射应自动跨入右侧相邻分段');
+  h.stepFrames(80, 16);
+
+  // 拨杆开关同样在未过中点 (30% 行程) 时向右轻拂松手，应凭借速度投射翻转为 checked=true
+  h.document.dispatch('pointerdown', { button: 0, clientX: 60, clientY: 210, target: v2SwitchLabel });
+  h.advanceTime(12);
+  h.window.dispatch('pointermove', { clientX: 67, clientY: 210 });
+  h.advanceTime(8);
+  h.window.dispatch('pointerup', { clientX: 67, clientY: 210 });
+  assert.equal(v2SwitchInput.checked, true, '拨杆开关轻拂速度投射应自动完成开启');
+  h.stepFrames(85, 16);
+});
+
+
