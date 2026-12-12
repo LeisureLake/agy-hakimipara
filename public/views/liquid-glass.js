@@ -206,6 +206,7 @@
     if (elG) elG.setAttribute('scale', gVal.toFixed(3));
     if (elB) elB.setAttribute('scale', bVal.toFixed(3));
   }
+  var refreshDropletRimFilterScales = function () {};
   function syncRootOpticalCssVars() {
     var rootStyle = document.documentElement && document.documentElement.style;
     if (!rootStyle) return;
@@ -213,6 +214,7 @@
     rootStyle.setProperty('--lg-vibrancy', opts.vibrancy.toFixed(2));
     rootStyle.setProperty('--lg-disp', opts.disp.toFixed(3));
     rootStyle.setProperty('--lg-disp-gain', (opts.disp / 0.42).toFixed(3));
+    refreshDropletRimFilterScales();
   }
   // Apple iOS 26 分段选项卡 (.ms-lg-thumb / .lg-seg-thumb) 专属连续凸水滴贴图：中心平滑放大途经文字 (~1.15x) + 四周圆角边缘球面弯月折射与 RGB 色散
   function generateSegmentedDropletMapUrl(w, h, rRatio, curvScale) {
@@ -371,6 +373,481 @@
       }
     } catch (e) {}
   }
+  // ── 1b. Apple iOS 26 滑动水滴曲边标题透镜折射与 RGB 光谱色散引擎 (Takramer Cloned Inset Lens + Squircle Snell Bezel 3-Pass feDisplacementMap) ──
+  // 仅在滑块按压/拖拽/飞跃跨档期间激活：中心平坦区 0px 位移零色散清晰放大 (1.042x)，四周 ~12px 凸超椭圆弧边对途经标题字形执行真实斯涅尔曲边拉伸与红/青光谱分离，静止态 0% GPU 开销。
+  var SVG_NS = 'http://www.w3.org/2000/svg';
+  var dropletRimFilterCache = new Map();
+  var dropletCutoutSvgCache = new Map();
+  var dropletTrackLensMap = new WeakMap();
+
+  function computeDropletRimTripletScales() {
+    if (opts.svgScale <= 0) return { r: 0, g: 0, b: 0, delta: 0 };
+    var dispGain = Math.max(0, opts.disp / 0.32);
+    var base = (8.6 + opts.refract * 4.6) * (0.74 + opts.curvature * 0.26);
+    var delta = Math.min(13.0, 5.1 * dispGain);
+    return {
+      r: Math.max(0, base - delta),
+      g: Math.max(0, base),
+      b: Math.max(0, base + delta),
+      delta: delta
+    };
+  }
+
+  refreshDropletRimFilterScales = function () {
+    var sc = computeDropletRimTripletScales();
+    dropletRimFilterCache.forEach(function (entry) {
+      if (entry.elR) entry.elR.setAttribute('scale', sc.r.toFixed(2));
+      if (entry.elG) entry.elG.setAttribute('scale', sc.g.toFixed(2));
+      if (entry.elB) entry.elB.setAttribute('scale', sc.b.toFixed(2));
+    });
+  };
+
+  function generateDropletSquircleRimMapUrl(w, h, rPx, curvScale) {
+    if (typeof document.createElement !== 'function') return '';
+    var cvs = document.createElement('canvas');
+    if (!cvs || typeof cvs.getContext !== 'function') return '';
+    cvs.width = w;
+    cvs.height = h;
+    var ctx = cvs.getContext('2d');
+    if (!ctx || typeof ctx.createImageData !== 'function') return '';
+    var imgData = ctx.createImageData(w, h);
+    var data = imgData.data;
+    var curv = Math.max(0.4, Math.min(1.8, Number(curvScale) || 1.0));
+    var bx = w * 0.5;
+    var by = h * 0.5;
+    var r = Math.max(4, Math.min(Math.min(bx, by) - 0.5, Number(rPx) || 12));
+    var hx = Math.max(0, bx - r);
+    var hy = Math.max(0, by - r);
+    var bezel = Math.max(8.5, Math.min(15.0, Math.min(w, h) * 0.44 * (0.78 + curv * 0.22)));
+    for (var y = 0; y < h; y++) {
+      var py = (y + 0.5) - by;
+      var sy = py >= 0 ? 1 : -1;
+      var qy = Math.abs(py) - hy;
+      for (var x = 0; x < w; x++) {
+        var px = (x + 0.5) - bx;
+        var sx = px >= 0 ? 1 : -1;
+        var qx = Math.abs(px) - hx;
+        var mx = qx > 0 ? qx : 0;
+        var my = qy > 0 ? qy : 0;
+        var outL = Math.hypot(mx, my);
+        var inMax = Math.min(Math.max(qx, qy), 0);
+        var d = outL + inMax - r;
+        var p = (y * w + x) * 4;
+        var distInside = -d;
+        if (distInside >= bezel || distInside <= -1.6) {
+          data[p] = 128;
+          data[p + 1] = 128;
+          data[p + 2] = 128;
+          data[p + 3] = 255;
+          continue;
+        }
+        var gx = 0, gy = 0;
+        if (outL > 0.0001) {
+          gx = sx * (mx / outL);
+          gy = sy * (my / outL);
+        } else if (qx > qy) {
+          gx = sx;
+        } else {
+          gy = sy;
+        }
+        var t = Math.max(0, Math.min(1, distInside / bezel));
+        var u = 1 - t;
+        // Apple 凸超椭圆弧面剖面 h(t) = (1 - (1 - t)^4)^(1/4)：平坦内区 C^1 平滑归零，仅在弯曲边框带拉伸并色散文字笔画
+        var rimSlope = u * u * (0.36 + 0.64 * u);
+        var edgeFeather = 1;
+        if (d > -1.2) {
+          var ft = Math.max(0, Math.min(1, (1.6 - Math.max(-1.2, d)) / 2.8));
+          edgeFeather = ft * ft * (3 - 2 * ft);
+        }
+        var dx = -gx * rimSlope * edgeFeather;
+        var dy = -gy * rimSlope * edgeFeather;
+        data[p] = Math.max(0, Math.min(255, Math.round(128 + dx * 127)));
+        data[p + 1] = Math.max(0, Math.min(255, Math.round(128 + dy * 127)));
+        data[p + 2] = 128;
+        data[p + 3] = 255;
+      }
+    }
+    ctx.putImageData(imgData, 0, 0);
+    return typeof cvs.toDataURL === 'function' ? cvs.toDataURL('image/png') : '';
+  }
+
+  function ensureDropletSvgDefsHost() {
+    var svg = document.getElementById('lgSvgDefs');
+    if (!svg || typeof document.createElementNS !== 'function') return null;
+    var defs = svg.querySelector ? svg.querySelector('defs') : null;
+    if (!defs || (defs.tagName && String(defs.tagName).toLowerCase() !== 'defs')) {
+      defs = document.createElementNS(SVG_NS, 'defs');
+      if (svg.appendChild) svg.appendChild(defs);
+    }
+    return defs;
+  }
+
+  function ensureDropletRimFilter(w, h, rPx) {
+    var qw = Math.max(24, Math.min(720, Math.round((Number(w) || 96) / 4) * 4));
+    var qh = Math.max(20, Math.min(160, Math.round((Number(h) || 32) / 4) * 4));
+    var qr = Math.max(6, Math.min(Math.floor(Math.min(qw, qh) * 0.5), Math.round((Number(rPx) || 14) / 2) * 2));
+    var cKey = Math.round(opts.curvature * 20);
+    var key = qw + 'x' + qh + 'r' + qr + 'c' + cKey;
+    var cached = dropletRimFilterCache.get(key);
+    if (cached) return cached.id;
+    var mapUrl = generateDropletSquircleRimMapUrl(qw, qh, qr, opts.curvature);
+    if (!mapUrl) return '';
+    var defs = ensureDropletSvgDefsHost();
+    if (!defs || typeof document.createElementNS !== 'function') return '';
+    if (dropletRimFilterCache.size >= 22) {
+      var oldestKey = dropletRimFilterCache.keys().next().value;
+      var oldest = dropletRimFilterCache.get(oldestKey);
+      if (oldest && oldest.filterEl && typeof oldest.filterEl.remove === 'function') oldest.filterEl.remove();
+      dropletRimFilterCache.delete(oldestKey);
+    }
+    var fid = 'lg-droplet-prism-' + key;
+    var sc = computeDropletRimTripletScales();
+    var mk = function (tag, attrs) {
+      var n = document.createElementNS(SVG_NS, tag);
+      for (var k in attrs) {
+        if (Object.prototype.hasOwnProperty.call(attrs, k)) n.setAttribute(k, String(attrs[k]));
+      }
+      return n;
+    };
+    var flt = mk('filter', {
+      id: fid,
+      x: '0',
+      y: '0',
+      width: qw,
+      height: qh,
+      filterUnits: 'userSpaceOnUse',
+      primitiveUnits: 'userSpaceOnUse',
+      'color-interpolation-filters': 'sRGB'
+    });
+    var feImg = mk('feImage', { x: 0, y: 0, width: qw, height: qh, preserveAspectRatio: 'none', result: 'dispMap' });
+    feImg.setAttribute('href', mapUrl);
+    if (typeof feImg.setAttributeNS === 'function') feImg.setAttributeNS('http://www.w3.org/1999/xlink', 'href', mapUrl);
+    var elR = mk('feDisplacementMap', { in: 'SourceGraphic', in2: 'dispMap', xChannelSelector: 'R', yChannelSelector: 'G', scale: sc.r.toFixed(2), result: 'dispR' });
+    var elG = mk('feDisplacementMap', { in: 'SourceGraphic', in2: 'dispMap', xChannelSelector: 'R', yChannelSelector: 'G', scale: sc.g.toFixed(2), result: 'dispG' });
+    var elB = mk('feDisplacementMap', { in: 'SourceGraphic', in2: 'dispMap', xChannelSelector: 'R', yChannelSelector: 'G', scale: sc.b.toFixed(2), result: 'dispB' });
+    var onlyR = mk('feComposite', { in: 'dispR', in2: 'dispB', operator: 'out', result: 'onlyR' });
+    var fringeR = mk('feColorMatrix', {
+      in: 'onlyR',
+      type: 'matrix',
+      values: '0 0 0 0 1  0 0 0 0 0.24  0 0 0 0 0.34  0 0 0 0.94 0',
+      result: 'fringeR'
+    });
+    var onlyB = mk('feComposite', { in: 'dispB', in2: 'dispR', operator: 'out', result: 'onlyB' });
+    var fringeB = mk('feColorMatrix', {
+      in: 'onlyB',
+      type: 'matrix',
+      values: '0 0 0 0 0.02  0 0 0 0 0.80  0 0 0 0 1  0 0 0 0.95 0',
+      result: 'fringeB'
+    });
+    var merge = mk('feMerge', {});
+    merge.appendChild(mk('feMergeNode', { in: 'fringeR' }));
+    merge.appendChild(mk('feMergeNode', { in: 'fringeB' }));
+    merge.appendChild(mk('feMergeNode', { in: 'dispG' }));
+    flt.appendChild(feImg);
+    flt.appendChild(elR);
+    flt.appendChild(elG);
+    flt.appendChild(elB);
+    flt.appendChild(onlyR);
+    flt.appendChild(fringeR);
+    flt.appendChild(onlyB);
+    flt.appendChild(fringeB);
+    flt.appendChild(merge);
+    defs.appendChild(flt);
+    dropletRimFilterCache.set(key, { id: fid, filterEl: flt, elR: elR, elG: elG, elB: elB, w: qw, h: qh, r: qr });
+    return fid;
+  }
+
+  function getDropletCutoutSvgVar(w, h, rPx) {
+    var qw = Math.max(20, Math.round((Number(w) || 96) / 2) * 2);
+    var qh = Math.max(16, Math.round((Number(h) || 32) / 2) * 2);
+    var qr = Math.max(5, Math.min(Math.floor(Math.min(qw, qh) * 0.5), Math.round(Number(rPx) || 14)));
+    var key = qw + 'x' + qh + 'r' + qr;
+    var hit = dropletCutoutSvgCache.get(key);
+    if (hit) return hit;
+    if (dropletCutoutSvgCache.size >= 40) {
+      dropletCutoutSvgCache.delete(dropletCutoutSvgCache.keys().next().value);
+    }
+    var svgStr = '<svg xmlns="http://www.w3.org/2000/svg" width="' + qw + '" height="' + qh + '" viewBox="0 0 ' + qw + ' ' + qh + '"><rect width="' + qw + '" height="' + qh + '" rx="' + qr + '" ry="' + qr + '" fill="#000"/></svg>';
+    var val = 'url("data:image/svg+xml,' + encodeURIComponent(svgStr) + '")';
+    dropletCutoutSvgCache.set(key, val);
+    return val;
+  }
+
+  var SAFE_VISUAL_CHILD_CLASSES = ['nav-icon', 'nav-count', 'nav-note', 'ms-effort-head'];
+  function cloneDropletVisualSubtree(node) {
+    if (!node) return null;
+    if (node.nodeType === 3) {
+      return typeof document.createTextNode === 'function' ? document.createTextNode(node.textContent || '') : null;
+    }
+    if (node.nodeType && node.nodeType !== 1) return null;
+    var rawTag = String(node.tagName || '').toLowerCase();
+    if (!rawTag) return null;
+    if (rawTag === 'svg' || node.namespaceURI === SVG_NS) {
+      if (typeof node.cloneNode !== 'function') return null;
+      try {
+        var svgClone = node.cloneNode(true);
+        if (svgClone && typeof svgClone.removeAttribute === 'function') svgClone.removeAttribute('id');
+        if (svgClone && typeof svgClone.querySelectorAll === 'function') {
+          svgClone.querySelectorAll('[id]').forEach(function (n) { n.removeAttribute('id'); });
+        }
+        return svgClone;
+      } catch (e) { return null; }
+    }
+    if (node.classList && node.classList.contains && node.classList.contains('ms-check-dot')) return null;
+    var outTag = (rawTag === 'strong' || rawTag === 'small' || rawTag === 'em' || rawTag === 'b') ? rawTag : 'span';
+    var el = document.createElement(outTag);
+    if (node.classList && node.classList.contains) {
+      for (var ci = 0; ci < SAFE_VISUAL_CHILD_CLASSES.length; ci++) {
+        var sc = SAFE_VISUAL_CHILD_CLASSES[ci];
+        if (node.classList.contains(sc)) el.classList.add(sc);
+      }
+    }
+    var cNodes = node.childNodes;
+    if (cNodes && cNodes.length > 0) {
+      for (var i = 0; i < cNodes.length; i++) {
+        var sub = cloneDropletVisualSubtree(cNodes[i]);
+        if (sub && el.appendChild) el.appendChild(sub);
+      }
+    } else if (node.children && node.children.length > 0) {
+      for (var j = 0; j < node.children.length; j++) {
+        var subEl = cloneDropletVisualSubtree(node.children[j]);
+        if (subEl && el.appendChild) el.appendChild(subEl);
+      }
+    } else if (node.textContent) {
+      el.textContent = node.textContent;
+    }
+    return el;
+  }
+
+  function rebuildDropletSceneItems(scene, items) {
+    if (!scene) return 0;
+    if (typeof scene.replaceChildren === 'function') scene.replaceChildren();
+    else scene.innerHTML = '';
+    var count = 0;
+    for (var i = 0; i < items.length; i++) {
+      var it = items[i];
+      if (!it || it.hidden || (it.style && it.style.display === 'none')) continue;
+      var iw = Number(it.offsetWidth) || 0;
+      var ih = Number(it.offsetHeight) || 0;
+      if (iw <= 0 || ih <= 0) continue;
+      var clone = document.createElement('span');
+      clone.className = 'lg-droplet-item';
+      if (it.classList && it.classList.contains) {
+        if (it.classList.contains('nav-item')) clone.classList.add('lg-di-nav');
+        else if (it.classList.contains('nav-label')) clone.classList.add('lg-di-nav-label');
+        else if (it.classList.contains('ms-effort-pill')) clone.classList.add('lg-di-effort');
+        else clone.classList.add('lg-di-seg');
+      }
+      clone.style.left = (Number(it.offsetLeft) || 0) + 'px';
+      clone.style.top = (Number(it.offsetTop) || 0) + 'px';
+      clone.style.width = iw + 'px';
+      clone.style.height = ih + 'px';
+      if (typeof window.getComputedStyle === 'function') {
+        try {
+          var cs = window.getComputedStyle(it);
+          if (cs) {
+            if (cs.padding) clone.style.padding = cs.padding;
+            if (cs.gap) clone.style.gap = cs.gap;
+            if (cs.fontSize) clone.style.fontSize = cs.fontSize;
+            if (cs.justifyContent) clone.style.justifyContent = cs.justifyContent;
+            if (cs.alignItems) clone.style.alignItems = cs.alignItems;
+            if (cs.flexDirection) clone.style.flexDirection = cs.flexDirection;
+          }
+        } catch (e) {}
+      }
+      var cNodes = it.childNodes;
+      var appended = false;
+      if (cNodes && cNodes.length > 0) {
+        for (var k = 0; k < cNodes.length; k++) {
+          var ch = cloneDropletVisualSubtree(cNodes[k]);
+          if (ch && clone.appendChild) { clone.appendChild(ch); appended = true; }
+        }
+      } else if (it.children && it.children.length > 0) {
+        for (var m = 0; m < it.children.length; m++) {
+          var ch2 = cloneDropletVisualSubtree(it.children[m]);
+          if (ch2 && clone.appendChild) { clone.appendChild(ch2); appended = true; }
+        }
+      }
+      if (!appended && it.textContent) {
+        clone.textContent = it.textContent;
+      }
+      scene.appendChild(clone);
+      count++;
+    }
+    return count;
+  }
+
+  function clearTrackCutouts(rec) {
+    if (!rec || !rec.maskedItems || !rec.maskedItems.size) return;
+    rec.maskedItems.forEach(function (it) {
+      if (!it) return;
+      if (it.classList && it.classList.remove) it.classList.remove('is-lg-under-droplet');
+      if (it.style && it.style.removeProperty) {
+        it.style.removeProperty('--cut-x');
+        it.style.removeProperty('--cut-y');
+        it.style.removeProperty('--cut-w');
+        it.style.removeProperty('--cut-h');
+      }
+    });
+    rec.maskedItems.clear();
+  }
+
+  function syncDropletTextLens(track, cfg) {
+    if (!track || typeof document.createElement !== 'function') return;
+    var active = Boolean(cfg && cfg.active && !reducedMotion && !isGoogleDarkTheme());
+    var rec = dropletTrackLensMap.get(track);
+    if (!active) {
+      if (rec) {
+        rec.wasActive = false;
+        if (rec.lens && rec.lens.classList) rec.lens.classList.remove('is-live');
+        if (track.classList && track.classList.remove) track.classList.remove('is-rim-lens-active');
+        clearTrackCutouts(rec);
+      }
+      return;
+    }
+    var w = Number(cfg.w) || 0;
+    var h = Number(cfg.h) || 0;
+    if (w < 16 || h < 14) return;
+    var x = Number(cfg.x) || 0;
+    var y = Number(cfg.y) || 0;
+    var sx = Math.max(0.6, Number(cfg.sx) || 1);
+    var sy = Math.max(0.6, Number(cfg.sy) || 1);
+    var skewDeg = Number(cfg.skewDeg) || 0;
+    var radiusPx = Math.max(6, Math.min(Math.min(w, h) * 0.5, Number(cfg.radiusPx) || 16));
+    var items = (cfg.items && cfg.items.length) ? cfg.items : [];
+
+    if (!rec) {
+      var lens = document.createElement('span');
+      lens.className = 'lg-droplet-lens';
+      if (lens.setAttribute) lens.setAttribute('aria-hidden', 'true');
+      var viewport = document.createElement('span');
+      viewport.className = 'lg-droplet-viewport';
+      var scene = document.createElement('span');
+      scene.className = 'lg-droplet-scene';
+      viewport.appendChild(scene);
+      lens.appendChild(viewport);
+      rec = {
+        lens: lens,
+        viewport: viewport,
+        scene: scene,
+        filterId: '',
+        cutoutVar: '',
+        wasActive: false,
+        layoutSig: '',
+        itemCount: 0,
+        maskedItems: new Set()
+      };
+      dropletTrackLensMap.set(track, rec);
+    }
+    if (rec.lens.parentElement !== track && typeof track.appendChild === 'function') {
+      track.appendChild(rec.lens);
+    }
+    var tw = Number(track.offsetWidth) || w;
+    var th = Number(track.offsetHeight) || h;
+    var sig = items.length + ':' + tw + 'x' + th;
+    if (!rec.wasActive || rec.layoutSig !== sig) {
+      rec.scene.style.width = tw + 'px';
+      rec.scene.style.height = th + 'px';
+      rec.itemCount = rebuildDropletSceneItems(rec.scene, items);
+      rec.layoutSig = sig;
+    }
+    rec.wasActive = true;
+    if (rec.itemCount <= 0) {
+      rec.lens.classList.remove('is-live');
+      clearTrackCutouts(rec);
+      return;
+    }
+
+    var fid = ensureDropletRimFilter(w, h, radiusPx);
+    if (fid) {
+      if (rec.filterId !== fid) {
+        rec.viewport.style.filter = 'url(#' + fid + ')';
+        rec.viewport.classList.remove('is-css-prism-fallback');
+        rec.filterId = fid;
+      }
+    } else {
+      if (rec.filterId !== 'css-fallback') {
+        rec.viewport.style.filter = '';
+        rec.viewport.classList.add('is-css-prism-fallback');
+        rec.filterId = 'css-fallback';
+      }
+    }
+
+    rec.lens.style.width = w.toFixed(2) + 'px';
+    rec.lens.style.height = h.toFixed(2) + 'px';
+    rec.lens.style.borderRadius = radiusPx.toFixed(1) + 'px';
+    rec.lens.style.transform = 'translate3d(' + x.toFixed(2) + 'px,' + y.toFixed(2) + 'px,0) scale(' + sx.toFixed(4) + ',' + sy.toFixed(4) + ')' + (Math.abs(skewDeg) >= 0.02 ? (' skewX(' + skewDeg.toFixed(2) + 'deg)') : '');
+
+    // 中心锚定等比凸透镜微放大 (1.042x) 并精确抵消外壳果冻弹性缩放/倾角，使标题字形不随胶囊果冻形变拉扁，仅在曲边弧带发生斯涅尔弯曲与色散
+    var mag = 1.042;
+    var cx = x + w * 0.5;
+    var cy = y + h * 0.5;
+    var invSx = mag / sx;
+    var invSy = mag / sy;
+    var txScene = w * 0.5 - invSx * cx;
+    var tyScene = h * 0.5 - invSy * cy;
+    rec.scene.style.transform = (Math.abs(skewDeg) >= 0.02 ? ('skewX(' + (-skewDeg).toFixed(2) + 'deg) ') : '') +
+      'translate3d(' + txScene.toFixed(2) + 'px,' + tyScene.toFixed(2) + 'px,0) scale(' + invSx.toFixed(4) + ',' + invSy.toFixed(4) + ')';
+
+    rec.lens.classList.add('is-live');
+    if (track.classList && track.classList.add) track.classList.add('is-rim-lens-active');
+
+    // 仅对当前被透明水滴覆盖的 1~3 个底层真实标题应用等圆角胶囊 XOR 镂空遮罩，彻底消除双层文字叠影且保留无遮挡极光玻璃底面
+    var visW = w * sx;
+    var visH = h * sy;
+    var visX = cx - visW * 0.5;
+    var visY = cy - visH * 0.5;
+    var visR = radiusPx * Math.min(sx, sy);
+    var cutVar = getDropletCutoutSvgVar(visW, visH, visR);
+    if (rec.cutoutVar !== cutVar && track.style && track.style.setProperty) {
+      track.style.setProperty('--lg-cutout-svg', cutVar);
+      rec.cutoutVar = cutVar;
+    }
+    var nextMasked = new Set();
+    for (var ii = 0; ii < items.length; ii++) {
+      var item = items[ii];
+      if (!item || item.hidden || (item.style && item.style.display === 'none')) continue;
+      var ix = Number(item.offsetLeft) || 0;
+      var iy = Number(item.offsetTop) || 0;
+      var iw2 = Number(item.offsetWidth) || 0;
+      var ih2 = Number(item.offsetHeight) || 0;
+      if (iw2 <= 0 || ih2 <= 0) continue;
+      var overlaps = (ix < visX + visW - 0.5) && (ix + iw2 > visX + 0.5) && (iy < visY + visH - 0.5) && (iy + ih2 > visY + 0.5);
+      if (overlaps) {
+        nextMasked.add(item);
+        rec.maskedItems.add(item);
+        if (item.classList && item.classList.add) item.classList.add('is-lg-under-droplet');
+        if (item.style && item.style.setProperty) {
+          item.style.setProperty('--cut-x', (visX - ix).toFixed(1) + 'px');
+          item.style.setProperty('--cut-y', (visY - iy).toFixed(1) + 'px');
+          item.style.setProperty('--cut-w', visW.toFixed(1) + 'px');
+          item.style.setProperty('--cut-h', visH.toFixed(1) + 'px');
+        }
+      }
+    }
+    rec.maskedItems.forEach(function (oldIt) {
+      if (!nextMasked.has(oldIt)) {
+        if (oldIt.classList && oldIt.classList.remove) oldIt.classList.remove('is-lg-under-droplet');
+        if (oldIt.style && oldIt.style.removeProperty) {
+          oldIt.style.removeProperty('--cut-x');
+          oldIt.style.removeProperty('--cut-y');
+          oldIt.style.removeProperty('--cut-w');
+          oldIt.style.removeProperty('--cut-h');
+        }
+        rec.maskedItems.delete(oldIt);
+      }
+    });
+  }
+
+  window.__lgSyncDropletLens = syncDropletTextLens;
+  window.__lgDropletTextOptics = {
+    sync: syncDropletTextLens,
+    ensureFilter: ensureDropletRimFilter,
+    computeScales: computeDropletRimTripletScales,
+    generateRimMapUrl: generateDropletSquircleRimMapUrl,
+    getTrackRecord: function (track) { return dropletTrackLensMap.get(track) || null; }
+  };
+
   buildCapsuleDisplacementMap(opts.svgScale, false);
 
   // ── 2. 轮廓体积光（Volumetric Light）+ 真二阶胡克定律弹簧引擎（2nd-Order Hooke's Law Spring）+ 邻板互照 ──
@@ -392,12 +869,18 @@
     vlWrap.classList.add('is-playing');
   }
 
-  // 二阶欠阻尼胡克弹簧求解器：统一赋能左侧导航与右侧全部按钮、模式选择卡、基座模型卡、指标链接卡、预设卡与人格项（开关由下方独立 LiquidToggle 液滴物理引擎驱动）
+  // 二阶欠阻尼胡克弹簧求解器：统一赋能右侧全部独立按钮、模式选择卡、基座模型卡、指标链接卡、预设卡与人格项
+  // （已挂载液态玻璃滑动胶囊的 #mainNav.has-lg-nav-thumb 与 .has-lg-thumb 轨道内选项不再叠加按钮框按压底影，严格遵循 Apple 无底框水滴滑轨规范）
   var SPRING_SEL = 'button:not(:disabled):not(.ms-effort-pill):not(.live-tools-summary), .metric-link, .persona-item, .v2-preset-card, .tag';
   var SPRING_CARD_BTN_SEL = '.mode-row > button, .ms-model-card, .metric-link, .ob-preset-card, .v2-preset-card, .ob-mode-tabs > button, .persona-item';
   var CARD_EASE_OUT_SEL = '.card, .ms-effort-pill, .v2-tool-item';
+  function isSliderTrackManagedButton(el) {
+    var p = el && el.parentElement;
+    if (!p || !p.classList || typeof p.classList.contains !== 'function') return false;
+    return Boolean(p.classList.contains('has-lg-nav-thumb') || p.classList.contains('has-lg-thumb'));
+  }
   function isCardEaseElement(el) {
-    return Boolean(el && el.matches && el.matches(CARD_EASE_OUT_SEL));
+    return Boolean((el && el.matches && el.matches(CARD_EASE_OUT_SEL)) || isSliderTrackManagedButton(el));
   }
   var springStates = new WeakMap();
   var activeSprings = new Set();

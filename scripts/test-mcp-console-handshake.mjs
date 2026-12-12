@@ -633,5 +633,17 @@ test('v3.5.0-beta.13 OneBot 已连接自动收起、零跨页泄漏与全量二�
   assert.match(lgCssSrc, /\.modal-overlay\.is-closing/, '模态弹窗关闭应执行无阻塞丝滑消融退场');
   const modelsJsSrc = fs.readFileSync(path.join(REPO_ROOT, 'public/views/models.js'), 'utf8');
   assert.match(modelsJsSrc, /rawLow\.includes\('gpt-oss'\)/, '前端模型工坊必须彻底拦截已下线的 GPT 模型');
-});
 
+  // 7) v3.5.0-beta.18 Apple iOS 26 零底影清透水晶滑块 + 曲边掠过标题斯涅尔折射与 RGB 文字色散引擎校验
+  assert.equal(typeof panel.win.__lgSyncDropletLens, 'function', '内嵌面板必须就绪导出 __lgSyncDropletLens 曲边标题折射色散透镜接口');
+  assert.equal(typeof panel.win.__lgDropletTextOptics?.computeScales, 'function');
+  const scales0 = panel.win.__lgDropletTextOptics.computeScales();
+  assert.ok(scales0.b > scales0.g && scales0.g > scales0.r && scales0.delta > 3, '默认色散参数下 R/G/B 三通道位移比例必须阶梯分离');
+  assert.match(lgCssSrc, /#mainNav\.has-lg-nav-thumb\s+\.nav-item\[data-spring-pressed="1"\][\s\S]*?box-shadow:\s*none\s*!important/, '侧边栏滑轨项不得残留按压底框阴影');
+  assert.match(lgCssSrc, /#mainNav\.has-lg-nav-thumb\.is-nav-live\s+\.lg-nav-thumb\s*\{([^}]*)\}/, '侧边栏拖拽/飞行态必须声明 Crystal 清透规则');
+  const navLiveRule = lgCssSrc.match(/#mainNav\.has-lg-nav-thumb\.is-nav-live\s+\.lg-nav-thumb\s*\{([^}]*)\}/)?.[1] || '';
+  assert.doesNotMatch(navLiveRule, /\n\s*0\s+\d+px\s+\d+px/, '侧边栏滑块拖拽态严禁在玻璃下方投射浑浊外阴影（接触阴影全部折射入 inset 内环）');
+  const segLiveRule = lgCssSrc.match(/:root:not\(\[data-theme="dark"\]\)\s+\.has-lg-thumb\.is-droplet-live\s+\.lg-seg-thumb\s*\{([^}]*)\}/)?.[1] || '';
+  assert.ok(segLiveRule.length > 0);
+  assert.doesNotMatch(segLiveRule, /\n\s*0\s+\d+px\s+\d+px/, '分段滑块拖拽/飞跃态严禁在玻璃下方投射浑浊外阴影');
+});

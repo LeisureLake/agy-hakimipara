@@ -2350,13 +2350,30 @@ function mountLiquidSegmented(track, { itemSelector, activeClass, onPick }) {
   };
   const items = () => Array.from(track.querySelectorAll(itemSelector));
 
-  const paint = (sx, sy, liftY = 0, skewDeg = 0) => {
-    thumb.style.width = `${Math.max(20, st.w).toFixed(2)}px`;
-    thumb.style.height = `${Math.max(20, st.h).toFixed(2)}px`;
+  const paint = (sx, sy, liftY = 0, skewDeg = 0, liveLens = false) => {
+    const curW = Math.max(20, st.w);
+    const curH = Math.max(20, st.h);
+    const curY = st.y + liftY;
+    thumb.style.width = `${curW.toFixed(2)}px`;
+    thumb.style.height = `${curH.toFixed(2)}px`;
     if (Math.abs(skewDeg) < 0.01 && Math.abs(liftY) < 0.01 && Math.abs(sx - 1) < 0.0005 && Math.abs(sy - 1) < 0.0005) {
       thumb.style.transform = `translate3d(${st.x.toFixed(2)}px, ${st.y.toFixed(2)}px, 0) scale(1, 1)`;
     } else {
-      thumb.style.transform = `translate3d(${st.x.toFixed(2)}px, ${(st.y + liftY).toFixed(2)}px, 0) scale(${sx.toFixed(4)}, ${sy.toFixed(4)}) skewX(${skewDeg.toFixed(2)}deg)`;
+      thumb.style.transform = `translate3d(${st.x.toFixed(2)}px, ${curY.toFixed(2)}px, 0) scale(${sx.toFixed(4)}, ${sy.toFixed(4)}) skewX(${skewDeg.toFixed(2)}deg)`;
+    }
+    if (typeof window.__lgSyncDropletLens === 'function') {
+      window.__lgSyncDropletLens(track, {
+        active: Boolean(liveLens && !isBypassed()),
+        items: liveLens ? items() : null,
+        x: st.x,
+        y: curY,
+        w: curW,
+        h: curH,
+        sx,
+        sy,
+        skewDeg,
+        radiusPx: Math.min(18, curH * 0.5),
+      });
     }
   };
   const snap = () => {
@@ -2367,7 +2384,7 @@ function mountLiquidSegmented(track, { itemSelector, activeClass, onPick }) {
     track.style?.setProperty?.('--seg-press-p', '0');
     track.style?.setProperty?.('--seg-skew', '0deg');
     track.style?.setProperty?.('--seg-chroma', '0');
-    paint(1, 1, 0, 0);
+    paint(1, 1, 0, 0, false);
   };
 
   const step = (now) => {
@@ -2404,12 +2421,13 @@ function mountLiquidSegmented(track, { itemSelector, activeClass, onPick }) {
     const liftY = -1.55 * pClamped;
     const skewDeg = Math.max(-12, Math.min(12, st.skew));
     const segChroma = Math.min(1.45, pClamped * 0.86 + Math.min(0.68, spX / 320));
-    track.classList?.toggle?.('is-droplet-live', Boolean(pClamped > 0.08 || segChroma > 0.08 || st.pressed || st.dragging));
+    const isLive = Boolean(pClamped > 0.08 || segChroma > 0.08 || st.pressed || st.dragging);
+    track.classList?.toggle?.('is-droplet-live', isLive);
     track.style?.setProperty?.('--seg-press-p', pClamped.toFixed(3));
     track.style?.setProperty?.('--seg-skew', `${skewDeg.toFixed(2)}deg`);
     track.style?.setProperty?.('--seg-chroma', segChroma.toFixed(3));
     if (spX > 4) track.style?.setProperty?.('--seg-dir', st.vx >= 0 ? '1' : '-1');
-    paint(sx, sy, liftY, skewDeg);
+    paint(sx, sy, liftY, skewDeg, isLive);
 
     const targetSkewNow = noMag ? 0 : Math.max(-9.5, Math.min(9.5, -st.vx * 0.0062 - st.overRatio * 4.2));
     const settled = Math.abs(st.x - st.tx) < 0.08 && Math.abs(st.y - st.ty) < 0.08
@@ -2425,10 +2443,12 @@ function mountLiquidSegmented(track, { itemSelector, activeClass, onPick }) {
         st.vx = 0; st.vy = 0; st.vw = 0; st.vh = 0;
         st.pressP = tPress; st.vPress = 0;
         st.skew = targetSkewNow; st.vSkew = 0;
-        track.classList?.toggle?.('is-droplet-live', Boolean(tPress > 0.08 || st.pressed || st.dragging));
+        const stillLive = Boolean(tPress > 0.08 || st.pressed || st.dragging);
+        track.classList?.toggle?.('is-droplet-live', stillLive);
         track.style?.setProperty?.('--seg-press-p', tPress.toFixed(3));
         track.style?.setProperty?.('--seg-skew', `${targetSkewNow.toFixed(2)}deg`);
         track.style?.setProperty?.('--seg-chroma', (tPress * 0.86).toFixed(3));
+        paint(sx, sy, liftY, targetSkewNow, stillLive);
       }
       st.raf = 0;
     } else {

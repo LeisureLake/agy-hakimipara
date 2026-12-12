@@ -475,6 +475,7 @@ function stepLiquidEffortThumb(now) {
     thumb.style.width = `${Math.max(20, __lgSlider.w).toFixed(2)}px`;
     thumb.style.height = `${Math.max(20, __lgSlider.h).toFixed(2)}px`;
     thumb.style.transform = `translate3d(${__lgSlider.x.toFixed(2)}px, ${__lgSlider.y.toFixed(2)}px, 0) scale(1, 1)`;
+    if (typeof window.__lgSyncDropletLens === 'function') window.__lgSyncDropletLens(track, { active: false });
     __lgSlider.raf = 0;
     return;
   }
@@ -522,14 +523,32 @@ function stepLiquidEffortThumb(now) {
   const skewDeg = Math.max(-12, Math.min(12, __lgSlider.skew));
 
   const segChroma = Math.min(1.45, pClamped * 0.86 + Math.min(0.68, speedX / 320));
-  track.classList?.toggle?.('is-droplet-live', Boolean(pClamped > 0.08 || segChroma > 0.08 || __lgSlider.pressed || __lgSlider.dragging));
+  const isLive = Boolean(pClamped > 0.08 || segChroma > 0.08 || __lgSlider.pressed || __lgSlider.dragging);
+  const curW = Math.max(20, __lgSlider.w);
+  const curH = Math.max(20, __lgSlider.h);
+  const curY = __lgSlider.y + liftY;
+  track.classList?.toggle?.('is-droplet-live', isLive);
   track.style?.setProperty?.('--seg-press-p', pClamped.toFixed(3));
   track.style?.setProperty?.('--seg-skew', `${skewDeg.toFixed(2)}deg`);
   track.style?.setProperty?.('--seg-chroma', segChroma.toFixed(3));
   if (speedX > 4) track.style?.setProperty?.('--seg-dir', __lgSlider.vx >= 0 ? '1' : '-1');
-  thumb.style.width = `${Math.max(20, __lgSlider.w).toFixed(2)}px`;
-  thumb.style.height = `${Math.max(20, __lgSlider.h).toFixed(2)}px`;
-  thumb.style.transform = `translate3d(${__lgSlider.x.toFixed(2)}px, ${(__lgSlider.y + liftY).toFixed(2)}px, 0) scale(${sx.toFixed(4)}, ${sy.toFixed(4)}) skewX(${skewDeg.toFixed(2)}deg)`;
+  thumb.style.width = `${curW.toFixed(2)}px`;
+  thumb.style.height = `${curH.toFixed(2)}px`;
+  thumb.style.transform = `translate3d(${__lgSlider.x.toFixed(2)}px, ${curY.toFixed(2)}px, 0) scale(${sx.toFixed(4)}, ${sy.toFixed(4)}) skewX(${skewDeg.toFixed(2)}deg)`;
+  if (typeof window.__lgSyncDropletLens === 'function') {
+    window.__lgSyncDropletLens(track, {
+      active: isLive,
+      items: isLive ? Array.from(track.querySelectorAll('button.ms-effort-pill')) : null,
+      x: __lgSlider.x,
+      y: curY,
+      w: curW,
+      h: curH,
+      sx,
+      sy,
+      skewDeg,
+      radiusPx: 18,
+    });
+  }
 
   const targetSkewNow = noMag ? 0 : Math.max(-9.5, Math.min(9.5, -__lgSlider.vx * 0.0062 - __lgSlider.overRatio * 4.2));
   const settled =
@@ -552,7 +571,8 @@ function stepLiquidEffortThumb(now) {
     __lgSlider.vx = 0; __lgSlider.vy = 0; __lgSlider.vw = 0; __lgSlider.vh = 0;
     __lgSlider.pressP = tPress; __lgSlider.vPress = 0;
     __lgSlider.skew = targetSkewNow; __lgSlider.vSkew = 0;
-    track.classList?.toggle?.('is-droplet-live', Boolean(tPress > 0.10 || __lgSlider.pressed || __lgSlider.dragging));
+    const stillLive = Boolean(tPress > 0.10 || __lgSlider.pressed || __lgSlider.dragging);
+    track.classList?.toggle?.('is-droplet-live', stillLive);
     track.style?.setProperty?.('--seg-press-p', tPress.toFixed(3));
     track.style?.setProperty?.('--seg-skew', `${targetSkewNow.toFixed(2)}deg`);
     thumb.style.width = `${__lgSlider.w.toFixed(2)}px`;
@@ -563,6 +583,7 @@ function stepLiquidEffortThumb(now) {
       track.style?.setProperty?.('--seg-skew', '0deg');
       track.style?.setProperty?.('--seg-chroma', '0');
       thumb.style.transform = `translate3d(${__lgSlider.x.toFixed(2)}px, ${__lgSlider.y.toFixed(2)}px, 0) scale(1, 1)`;
+      if (typeof window.__lgSyncDropletLens === 'function') window.__lgSyncDropletLens(track, { active: false });
     }
     __lgSlider.raf = 0;
   } else {
@@ -606,6 +627,7 @@ function syncLiquidEffortThumb({ immediate = false } = {}) {
     thumb.style.width = `${nw}px`;
     thumb.style.height = `${nh}px`;
     thumb.style.transform = `translate3d(${nx}px, ${ny}px, 0) scale(1, 1)`;
+    if (typeof window.__lgSyncDropletLens === 'function') window.__lgSyncDropletLens(track, { active: false });
     return;
   }
   if (!__lgSlider.dragging && Math.hypot(nx - __lgSlider.x, ny - __lgSlider.y) > 8) {

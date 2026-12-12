@@ -1311,17 +1311,14 @@
   .has-lg-thumb.is-dragging .lg-seg-thumb,
   .has-lg-thumb.is-droplet-live .lg-seg-thumb {
     z-index: 1;
-    background: rgba(255, 255, 255, 0.08);
-    border-color: rgba(255, 255, 255, 0.58);
+    background: rgba(255, 255, 255, 0.025);
+    border-color: rgba(255, 255, 255, 0.62);
     backdrop-filter: var(--lg-seg-droplet-filter, contrast(1.09) brightness(1.06) saturate(192%));
     -webkit-backdrop-filter: var(--lg-seg-droplet-filter, contrast(1.09) brightness(1.06) saturate(192%));
     box-shadow:
-      inset 0 1.6px 1.4px rgba(255, 255, 255, 0.92),
-      inset 1.5px 0 2.5px rgba(186, 230, 253, 0.34),
-      inset -1.5px 0 2.5px rgba(199, 210, 254, 0.30),
-      inset 0 -2px 4px rgba(125, 211, 252, 0.20),
-      0 14px 32px -4px rgba(15, 23, 42, 0.40),
-      0 5px 14px -2px rgba(59, 130, 246, 0.32);
+      inset 0 1.4px 1px rgba(255, 255, 255, 0.94),
+      inset 0 0 0 0.9px rgba(255, 255, 255, 0.56),
+      inset 0 -1.2px 2.4px rgba(15, 23, 42, 0.12);
   }
   :root:not([data-theme="dark"]) .ms-effort-track.is-pressing .ms-lg-thumb,
   :root:not([data-theme="dark"]) .ms-effort-track.is-dragging .ms-lg-thumb,
@@ -1329,16 +1326,13 @@
   :root:not([data-theme="dark"]) .has-lg-thumb.is-pressing .lg-seg-thumb,
   :root:not([data-theme="dark"]) .has-lg-thumb.is-dragging .lg-seg-thumb,
   :root:not([data-theme="dark"]) .has-lg-thumb.is-droplet-live .lg-seg-thumb {
-    background: rgba(255, 255, 255, 0.46);
-    border-color: rgba(255, 255, 255, 0.90);
+    background: rgba(255, 255, 255, 0.025);
+    border-color: rgba(255, 255, 255, 0.86);
     box-shadow:
-      inset 0 1.8px 1.4px rgba(255, 255, 255, 1),
-      inset 1.5px 0 2.5px rgba(125, 211, 252, 0.28),
-      inset -1.5px 0 2.5px rgba(165, 180, 252, 0.24),
-      inset 0 -1.5px 3px rgba(59, 130, 246, 0.14),
-      0 14px 30px -5px rgba(15, 23, 42, 0.20),
-      0 4px 12px -2px rgba(37, 99, 235, 0.20),
-      0 0 0 0.5px rgba(15, 23, 42, 0.06);
+      inset 0 1.5px 1px rgba(255, 255, 255, 0.98),
+      inset 0 0 0 0.9px rgba(255, 255, 255, 0.68),
+      inset 0 -1.2px 2.4px rgba(15, 23, 42, 0.11),
+      inset 0 0 4px rgba(15, 23, 42, 0.05);
   }
 
   /* 轨道内透明分段刻度槽按钮（前景文字层） */
@@ -5623,48 +5617,55 @@
     );
     opacity: clamp(0.32, calc(0.24 + var(--seg-chroma, 0.85) * 0.78 * clamp(0.25, var(--lg-disp-gain, 1), 2.4)), 1);
   }
+  /* Apple iOS 26 Crystal/Clear 规范：拖拽/滑行中的清透凸透镜下方绝不投射浑浊深色外阴影，接触阴影被折射进弯曲边缘内侧形成细微灰环 + 镜面菲涅尔棱线 */
   .ms-effort-track.is-pressing .ms-lg-thumb,
   .ms-effort-track.is-dragging .ms-lg-thumb,
   .ms-effort-track.is-droplet-live .ms-lg-thumb,
   .has-lg-thumb.is-pressing .lg-seg-thumb,
   .has-lg-thumb.is-dragging .lg-seg-thumb,
-  .has-lg-thumb.is-droplet-live .lg-seg-thumb {
+  .has-lg-thumb.is-droplet-live .lg-seg-thumb,
+  :root:not([data-theme="dark"]) .ms-effort-track.is-pressing .ms-lg-thumb,
+  :root:not([data-theme="dark"]) .ms-effort-track.is-dragging .ms-lg-thumb,
+  :root:not([data-theme="dark"]) .ms-effort-track.is-droplet-live .ms-lg-thumb,
+  :root:not([data-theme="dark"]) .has-lg-thumb.is-pressing .lg-seg-thumb,
+  :root:not([data-theme="dark"]) .has-lg-thumb.is-dragging .lg-seg-thumb,
+  :root:not([data-theme="dark"]) .has-lg-thumb.is-droplet-live .lg-seg-thumb {
+    background: rgba(255, 255, 255, 0.025) !important;
+    border-color: rgba(255, 255, 255, 0.72) !important;
     box-shadow:
-      inset 0 1.6px 1.3px rgba(255, 255, 255, 0.95),
-      inset calc(var(--seg-dir, 1) * -3.4px * var(--lg-disp-gain, 1)) 0 4.5px rgba(0, 229, 255, calc(0.58 * clamp(0.2, var(--seg-chroma, 0.85), 1.35))),
-      inset calc(var(--seg-dir, 1) * 3.4px * var(--lg-disp-gain, 1)) 0 4.5px rgba(255, 56, 108, calc(0.54 * clamp(0.2, var(--seg-chroma, 0.85), 1.35))),
-      inset 0 -2.2px 4px rgba(168, 85, 247, calc(0.34 * clamp(0.2, var(--seg-chroma, 0.85), 1.35))),
-      calc(var(--seg-dir, 1) * 3.2px * var(--lg-disp-gain, 1)) 0 10px -1px rgba(0, 229, 255, calc(0.36 * clamp(0.2, var(--seg-chroma, 0.85), 1.35))),
-      calc(var(--seg-dir, 1) * -3.2px * var(--lg-disp-gain, 1)) 0 10px -1px rgba(255, 56, 108, calc(0.32 * clamp(0.2, var(--seg-chroma, 0.85), 1.35))),
-      0 12px 28px -5px rgba(15, 23, 42, 0.28) !important;
+      inset 0 1.4px 0.9px rgba(255, 255, 255, 0.96),
+      inset 0 0 0 0.9px rgba(255, 255, 255, 0.62),
+      inset calc(var(--seg-dir, 1) * -2.4px * var(--lg-disp-gain, 1)) 0 3.2px rgba(0, 216, 255, calc(0.42 * clamp(0.15, var(--seg-chroma, 0.85), 1.25))),
+      inset calc(var(--seg-dir, 1) * 2.4px * var(--lg-disp-gain, 1)) 0 3.2px rgba(255, 64, 104, calc(0.38 * clamp(0.15, var(--seg-chroma, 0.85), 1.25))),
+      inset 0 -1.2px 2.4px rgba(15, 23, 42, 0.11),
+      inset 0 0 4px rgba(15, 23, 42, 0.05) !important;
   }
 
-  /* 2) 范围滑块水滴 (.lg-lens-slider.is-active)：1.52x 水滴边缘青红光谱弯月面色散 + 水滴内放大镜像轨道 RGB 红青双通道物理分裂！ */
+  /* 2) 范围滑块水滴 (.lg-lens-slider.is-active)：零底影 Apple 清透水晶水滴 + 水滴内放大镜像轨道 RGB 红青双通道物理分裂 */
   .lg-lens-slider.is-active .lg-lens-thumb {
     box-shadow:
-      inset 0 1.8px 1.4px rgba(255, 255, 255, 0.96),
-      inset calc(var(--thumb-dir, 1) * -3.6px * var(--lg-disp-gain, 1)) 0 5px rgba(0, 229, 255, calc(0.68 * clamp(0.3, var(--thumb-chroma, 0.95), 1.4))),
-      inset calc(var(--thumb-dir, 1) * 3.6px * var(--lg-disp-gain, 1)) 0 5px rgba(255, 56, 108, calc(0.64 * clamp(0.3, var(--thumb-chroma, 0.95), 1.4))),
-      inset 0 -2.4px 4.5px rgba(192, 132, 252, 0.42),
-      calc(var(--thumb-dir, 1) * 3.4px * var(--lg-disp-gain, 1)) 0 11px -1px rgba(0, 229, 255, 0.42),
-      calc(var(--thumb-dir, 1) * -3.4px * var(--lg-disp-gain, 1)) 0 11px -1px rgba(255, 56, 108, 0.38),
-      0 12px 26px -4px rgba(15, 23, 42, 0.34) !important;
+      inset 0 1.5px 1px rgba(255, 255, 255, 0.96),
+      inset 0 0 0 0.9px rgba(255, 255, 255, 0.68),
+      inset calc(var(--thumb-dir, 1) * -2.8px * var(--lg-disp-gain, 1)) 0 3.8px rgba(0, 216, 255, calc(0.52 * clamp(0.25, var(--thumb-chroma, 0.95), 1.3))),
+      inset calc(var(--thumb-dir, 1) * 2.8px * var(--lg-disp-gain, 1)) 0 3.8px rgba(255, 64, 104, calc(0.48 * clamp(0.25, var(--thumb-chroma, 0.95), 1.3))),
+      inset 0 -1.3px 2.6px rgba(15, 23, 42, 0.14),
+      inset 0 0 4.5px rgba(15, 23, 42, 0.06) !important;
   }
   .lg-lens-slider.is-active .lg-lens-thumb::after {
-    padding: 1.85px;
+    padding: 1.5px;
     background: conic-gradient(
       from 128deg,
       rgba(255, 255, 255, 0.99) 0deg,
-      rgba(0, 229, 255, 0.95) 52deg,
-      rgba(59, 130, 246, 0.85) 98deg,
-      rgba(255, 255, 255, 0.34) 138deg,
+      rgba(0, 229, 255, 0.88) 52deg,
+      rgba(59, 130, 246, 0.72) 98deg,
+      rgba(255, 255, 255, 0.32) 138deg,
       rgba(255, 255, 255, 0.98) 180deg,
-      rgba(255, 56, 108, 0.92) 228deg,
-      rgba(251, 191, 36, 0.86) 272deg,
-      rgba(192, 132, 252, 0.82) 316deg,
+      rgba(255, 56, 108, 0.86) 228deg,
+      rgba(251, 191, 36, 0.76) 272deg,
+      rgba(192, 132, 252, 0.72) 316deg,
       rgba(255, 255, 255, 0.99) 360deg
     ) !important;
-    opacity: clamp(0.4, calc(0.3 + var(--thumb-chroma, 0.9) * 0.72 * clamp(0.25, var(--lg-disp-gain, 1), 2.4)), 1) !important;
+    opacity: clamp(0.36, calc(0.28 + var(--thumb-chroma, 0.9) * 0.68 * clamp(0.25, var(--lg-disp-gain, 1), 2.4)), 1) !important;
   }
   .lg-lens-slider.is-active .lg-lens-mirror {
     filter:
@@ -5672,28 +5673,28 @@
       drop-shadow(calc(var(--thumb-dir, 1) * 2.1px * var(--lg-disp-gain, 1)) 0.75px 0px rgba(0, 229, 255, 0.90));
   }
 
-  /* 3) 拨杆开关水滴 (.v2-switch.lg-toggle-live) 与左侧一级导航纵向飞行胶囊 (.lg-nav-thumb) 滑动色散 */
+  /* 3) 拨杆开关水滴 (.v2-switch.lg-toggle-live) 与左侧一级导航纵向胶囊 (.lg-nav-thumb)：静止态清爽内高光，拖拽态零底影全清透水晶 */
   .v2-switch.is-toggle-pressing > span::before,
   .v2-switch.is-toggle-dragging > span::before,
   .v2-switch.lg-toggle-live > span::before {
     box-shadow:
       inset 0 1.4px 1px rgba(255, 255, 255, 0.96),
-      inset calc(var(--tg-dir, 1) * -2.8px * var(--lg-disp-gain, 1)) 0 3.6px rgba(0, 229, 255, calc(0.66 * clamp(0, var(--tg-chroma, 0), 1.3))),
-      inset calc(var(--tg-dir, 1) * 2.8px * var(--lg-disp-gain, 1)) 0 3.6px rgba(255, 56, 108, calc(0.62 * clamp(0, var(--tg-chroma, 0), 1.3))),
-      calc(var(--tg-dir, 1) * 2.4px * var(--lg-disp-gain, 1)) 0 8px rgba(0, 229, 255, calc(0.36 * clamp(0, var(--tg-chroma, 0), 1.3))),
-      calc(var(--tg-dir, 1) * -2.4px * var(--lg-disp-gain, 1)) 0 8px rgba(255, 56, 108, calc(0.32 * clamp(0, var(--tg-chroma, 0), 1.3))),
-      0 4px 12px rgba(15, 23, 42, 0.28);
+      inset 0 0 0 0.8px rgba(255, 255, 255, 0.65),
+      inset calc(var(--tg-dir, 1) * -2.4px * var(--lg-disp-gain, 1)) 0 3.2px rgba(0, 216, 255, calc(0.54 * clamp(0, var(--tg-chroma, 0), 1.25))),
+      inset calc(var(--tg-dir, 1) * 2.4px * var(--lg-disp-gain, 1)) 0 3.2px rgba(255, 64, 104, calc(0.50 * clamp(0, var(--tg-chroma, 0), 1.25))),
+      inset 0 -1px 2px rgba(15, 23, 42, 0.14);
   }
   html:not([data-theme-variant^="google-"]) #mainNav.has-lg-nav-thumb .lg-nav-thumb {
     box-shadow:
-      inset 0 1.5px 1px rgba(255, 255, 255, 0.98),
-      inset 0 calc(var(--nav-dir, 1) * -2.8px * var(--lg-disp-gain, 1)) 4px rgba(0, 229, 255, calc(0.62 * var(--nav-flight, 0))),
-      inset 0 calc(var(--nav-dir, 1) * 2.8px * var(--lg-disp-gain, 1)) 4px rgba(255, 56, 108, calc(0.58 * var(--nav-flight, 0))),
-      inset 1.5px 0 2.5px rgba(56, 189, 248, calc(0.16 + var(--nav-flight, 0) * 0.36 * var(--lg-disp-gain, 1))),
-      inset -1.5px 0 2.5px rgba(244, 114, 182, calc(0.14 + var(--nav-flight, 0) * 0.34 * var(--lg-disp-gain, 1))),
-      0 calc(var(--nav-dir, 1) * 3px * var(--lg-disp-gain, 1)) 10px -1px rgba(0, 229, 255, calc(0.28 * var(--nav-flight, 0))),
-      0 calc(var(--nav-dir, 1) * -3px * var(--lg-disp-gain, 1)) 10px -1px rgba(255, 56, 108, calc(0.26 * var(--nav-flight, 0))),
-      0 8px 20px -5px rgba(31, 38, 135, 0.16);
+      inset 0 1.4px 0.9px rgba(255, 255, 255, 0.96),
+      inset 0 -1px 2.2px rgba(15, 23, 42, 0.08),
+      0 2px 6px -2px rgba(31, 38, 135, 0.08);
+  }
+  html[data-theme="dark"]:not([data-theme-variant^="google-"]) #mainNav.has-lg-nav-thumb .lg-nav-thumb {
+    box-shadow:
+      inset 0 1.2px 0.8px rgba(255, 255, 255, 0.44),
+      inset 0 -1px 2.4px rgba(0, 0, 0, 0.22),
+      0 2px 8px -2px rgba(0, 0, 0, 0.24);
   }
 
   /* 4) Apple 模态弹窗 (.modal-overlay / .modal) 触发点锚定弹簧绽放 + 内部焦平面凝结 + 无阻塞丝滑退场 */
@@ -5769,4 +5770,190 @@
     box-shadow: inset 0 1px 0.6px rgba(255, 255, 255, 0.18), 0 8px 22px -8px rgba(0, 0, 0, 0.42);
   }
 
+  /* ── v3.5.0-beta.18: Apple iOS 26 零底影清透水滴滑轨规范 + 曲边掠过标题斯涅尔折射与 RGB 文字色散透镜 (.lg-droplet-lens) ── */
+  /* 1) 彻底清除侧边栏与分段轨道底层菜单项的悬停底框、按压底影与残影方框，确保玻璃滑块下方 100% 纯净无重框 */
+  html:not([data-theme-variant^="google-"]) #mainNav.has-lg-nav-thumb .nav-item,
+  html:not([data-theme-variant^="google-"]) #mainNav.has-lg-nav-thumb .nav-item:hover,
+  html:not([data-theme-variant^="google-"]) #mainNav.has-lg-nav-thumb .nav-item:active,
+  html:not([data-theme-variant^="google-"]) #mainNav.has-lg-nav-thumb .nav-item[data-spring-pressed="1"] {
+    background: transparent !important;
+    background-image: none !important;
+    border-color: transparent !important;
+    box-shadow: none !important;
+    transform: none !important;
+  }
+  html:not([data-theme-variant^="google-"]) #mainNav.has-lg-nav-thumb:not(.is-nav-live) .nav-item:not(.active):hover {
+    color: var(--text-strong);
+  }
+  .has-lg-thumb.is-pressing button,
+  .has-lg-thumb.is-dragging button,
+  .has-lg-thumb.is-droplet-live button,
+  .ms-effort-track.is-pressing button.ms-effort-pill,
+  .ms-effort-track.is-dragging button.ms-effort-pill,
+  .ms-effort-track.is-droplet-live button.ms-effort-pill {
+    background: transparent !important;
+    background-image: none !important;
+    box-shadow: none !important;
+  }
 
+  /* 2) 侧边栏滑块按压/拖拽/飞跃态 (.is-nav-live)：白雾完全消融为清透 Crystal 凸透镜，0 外投影，接触阴影折射为边缘内侧细微灰环 */
+  html:not([data-theme-variant^="google-"]) #mainNav.has-lg-nav-thumb.is-nav-live .lg-nav-thumb {
+    background: rgba(255, 255, 255, 0.025) !important;
+    border-color: rgba(255, 255, 255, 0.80) !important;
+    box-shadow:
+      inset 0 1.3px 0.9px rgba(255, 255, 255, 0.98),
+      inset 0 0 0 0.9px rgba(255, 255, 255, 0.66),
+      inset 0 calc(var(--nav-dir, 1) * -2.2px * var(--lg-disp-gain, 1)) 3px rgba(0, 216, 255, calc(0.40 * var(--nav-flight, 0))),
+      inset 0 calc(var(--nav-dir, 1) * 2.2px * var(--lg-disp-gain, 1)) 3px rgba(255, 64, 104, calc(0.36 * var(--nav-flight, 0))),
+      inset 0 -1.2px 2.4px rgba(15, 23, 42, 0.11),
+      inset 0 0 4px rgba(15, 23, 42, 0.05) !important;
+  }
+  html[data-theme="dark"]:not([data-theme-variant^="google-"]) #mainNav.has-lg-nav-thumb.is-nav-live .lg-nav-thumb {
+    background: rgba(255, 255, 255, 0.03) !important;
+    border-color: rgba(255, 255, 255, 0.36) !important;
+    box-shadow:
+      inset 0 1.2px 0.8px rgba(255, 255, 255, 0.72),
+      inset 0 0 0 0.9px rgba(255, 255, 255, 0.32),
+      inset 0 calc(var(--nav-dir, 1) * -2.2px * var(--lg-disp-gain, 1)) 3.2px rgba(0, 216, 255, calc(0.46 * var(--nav-flight, 0))),
+      inset 0 calc(var(--nav-dir, 1) * 2.2px * var(--lg-disp-gain, 1)) 3.2px rgba(255, 64, 104, calc(0.42 * var(--nav-flight, 0))),
+      inset 0 -1.2px 2.6px rgba(148, 163, 184, 0.18) !important;
+  }
+
+  /* 3) 底层被透明水滴覆盖的真实标题：精确按胶囊圆角 XOR 镂空，避免未折射原字与透镜折射字产生重影 */
+  html:not([data-theme-variant^="google-"]) .is-rim-lens-active .is-lg-under-droplet {
+    -webkit-mask-image: linear-gradient(#000 0 0), var(--lg-cutout-svg);
+    -webkit-mask-position: 0 0, var(--cut-x, -9999px) var(--cut-y, -9999px);
+    -webkit-mask-size: 100% 100%, var(--cut-w, 0px) var(--cut-h, 0px);
+    -webkit-mask-repeat: no-repeat, no-repeat;
+    -webkit-mask-composite: xor;
+    mask-image: linear-gradient(#000 0 0), var(--lg-cutout-svg);
+    mask-position: 0 0, var(--cut-x, -9999px) var(--cut-y, -9999px);
+    mask-size: 100% 100%, var(--cut-w, 0px) var(--cut-h, 0px);
+    mask-repeat: no-repeat, no-repeat;
+    mask-composite: exclude;
+  }
+
+  /* 4) 前景曲边标题折射与色散透镜层 (.lg-droplet-lens)：中心平坦区清晰锐利，弯曲超椭圆边框掠过标题时实时激发斯涅尔曲边拉伸与红/青光谱色散 */
+  .lg-droplet-lens {
+    position: absolute;
+    left: 0;
+    top: 0;
+    z-index: 4;
+    pointer-events: none;
+    overflow: hidden;
+    transform-origin: 50% 50%;
+    will-change: transform, width, height;
+    opacity: 0;
+    visibility: hidden;
+  }
+  html:not([data-theme-variant^="google-"]):not(.spring-reduced-motion) .lg-droplet-lens.is-live {
+    opacity: 1;
+    visibility: visible;
+  }
+  .lg-droplet-lens::after {
+    content: "";
+    position: absolute;
+    inset: 0;
+    border-radius: inherit;
+    padding: 1.25px;
+    background: conic-gradient(
+      from 132deg,
+      rgba(255, 255, 255, 0.98) 0deg,
+      rgba(125, 211, 252, 0.72) 56deg,
+      rgba(255, 255, 255, 0.24) 128deg,
+      rgba(255, 255, 255, 0.96) 182deg,
+      rgba(251, 146, 60, 0.58) 236deg,
+      rgba(196, 181, 253, 0.62) 298deg,
+      rgba(255, 255, 255, 0.98) 360deg
+    );
+    -webkit-mask: linear-gradient(#000 0 0) content-box, linear-gradient(#000 0 0);
+    -webkit-mask-composite: xor;
+    mask: linear-gradient(#000 0 0) content-box, linear-gradient(#000 0 0);
+    mask-composite: exclude;
+    pointer-events: none;
+    z-index: 2;
+  }
+  .lg-droplet-viewport {
+    position: absolute;
+    inset: 0;
+    border-radius: inherit;
+    overflow: hidden;
+    pointer-events: none;
+    z-index: 1;
+  }
+  .lg-droplet-viewport.is-css-prism-fallback {
+    filter:
+      drop-shadow(-1.5px -0.5px 0px rgba(255, 62, 102, 0.55))
+      drop-shadow(1.5px 0.5px 0px rgba(4, 208, 255, 0.58));
+  }
+  .lg-droplet-scene {
+    position: absolute;
+    left: 0;
+    top: 0;
+    transform-origin: 0 0;
+    will-change: transform;
+    pointer-events: none;
+  }
+  .lg-droplet-item {
+    position: absolute;
+    box-sizing: border-box;
+    display: flex;
+    align-items: center;
+    margin: 0;
+    pointer-events: none;
+    user-select: none;
+    color: var(--text-strong);
+    white-space: nowrap;
+  }
+  .lg-droplet-item.lg-di-nav {
+    gap: 10px;
+    padding: 6px 11px;
+    font-size: 13px;
+    font-weight: 650;
+    text-align: left;
+  }
+  .lg-droplet-item.lg-di-nav .nav-icon {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    width: 18px;
+    color: var(--accent);
+    flex-shrink: 0;
+  }
+  .lg-droplet-item.lg-di-nav .nav-count,
+  .lg-droplet-item.lg-di-nav .nav-note {
+    margin-left: auto;
+  }
+  .lg-droplet-item.lg-di-nav-label {
+    padding: 10px 10px 4px;
+    font-size: 11px;
+    font-weight: 600;
+    color: var(--muted);
+  }
+  .lg-droplet-item.lg-di-seg {
+    justify-content: center;
+    gap: 6px;
+    font-size: 12.5px;
+    font-weight: 660;
+  }
+  .lg-droplet-item.lg-di-effort {
+    flex-direction: column;
+    justify-content: center;
+    text-align: center;
+    padding: 11px 12px;
+  }
+  .lg-droplet-item.lg-di-effort strong {
+    font-size: 13.5px;
+    font-weight: 720;
+    color: var(--text-strong);
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    gap: 5px;
+  }
+  .lg-droplet-item.lg-di-effort small {
+    font-size: 11px;
+    color: var(--text-secondary);
+    margin-top: 3px;
+    line-height: 1.32;
+  }

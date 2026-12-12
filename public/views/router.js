@@ -900,9 +900,11 @@ window.setConsolePage = setConsolePage;
     x: 0, y: 0, w: 0, h: 0,
     tx: 0, ty: 0, tw: 0, th: 0,
     vx: 0, vy: 0, vw: 0, vh: 0,
+    pressP: 0, vPress: 0,
     ready: false,
     raf: 0,
     lastTs: 0,
+    pressing: false,
     dragging: false,
   };
 
@@ -910,34 +912,69 @@ window.setConsolePage = setConsolePage;
     return nav.querySelector?.('.nav-item.active') || null;
   }
 
+  function getNavTrackItems() {
+    return Array.from(nav.querySelectorAll?.('.nav-item, .nav-label') || []).filter(
+      (el) => el && !el.hidden && el.style?.display !== 'none' && Number(el.offsetHeight) > 0
+    );
+  }
+
   function renderThumb() {
     const speed = Math.hypot(st.vx, st.vy);
-    const flight = Math.min(1, speed / 520);
-    const stretchY = 1 + Math.min(0.075, Math.abs(st.vy) * 0.000042);
-    const stretchX = 1 / Math.sqrt(stretchY);
-    thumb.style.width = `${Math.max(0, st.w).toFixed(1)}px`;
-    thumb.style.height = `${Math.max(0, st.h).toFixed(1)}px`;
+    const dist = Math.hypot(st.tx - st.x, st.ty - st.y);
+    const glideP = Math.min(1, dist / 26);
+    const flight = Math.max(st.pressing || st.dragging ? 1 : 0, Math.min(1, Math.max(speed / 420, glideP)));
+    const pClamped = Math.max(0, Math.min(1.12, st.pressP));
+    const stretchY = (1 + 0.085 * pClamped) * (1 + Math.min(0.068, Math.abs(st.vy) * 0.000042));
+    const stretchX = (1 + 0.028 * pClamped) / Math.sqrt(1 + Math.min(0.068, Math.abs(st.vy) * 0.000042));
+    const isLive = Boolean(st.pressing || st.dragging || pClamped > 0.06 || flight > 0.05);
+    const curW = Math.max(0, st.w);
+    const curH = Math.max(0, st.h);
+    thumb.style.width = `${curW.toFixed(1)}px`;
+    thumb.style.height = `${curH.toFixed(1)}px`;
     thumb.style.transform = `translate3d(${st.x.toFixed(2)}px, ${st.y.toFixed(2)}px, 0) scale(${stretchX.toFixed(3)}, ${stretchY.toFixed(3)})`;
     thumb.style.setProperty?.('--nav-flight', flight.toFixed(3));
+    thumb.style.setProperty?.('--nav-press-p', pClamped.toFixed(3));
     if (Math.abs(st.vy) > 4) thumb.style.setProperty?.('--nav-dir', st.vy >= 0 ? '1' : '-1');
+    nav.classList?.toggle?.('is-nav-live', isLive);
+    nav.classList?.toggle?.('is-nav-dragging', Boolean(st.dragging));
+    if (typeof window.__lgSyncDropletLens === 'function') {
+      window.__lgSyncDropletLens(nav, {
+        active: isLive,
+        items: isLive ? getNavTrackItems() : null,
+        x: st.x,
+        y: st.y,
+        w: curW,
+        h: curH,
+        sx: stretchX,
+        sy: stretchY,
+        skewDeg: 0,
+        radiusPx: 11,
+      });
+    }
   }
 
   function stepSpring(ts) {
     st.raf = 0;
     const dt = st.lastTs ? Math.min(0.032, Math.max(0.004, (ts - st.lastTs) / 1000)) : 0.016;
     st.lastTs = ts;
-    const k = 430;
-    const c = 34;
+    const k = st.dragging ? 720 : 430;
+    const c = st.dragging ? 42 : 33;
+    const dist = Math.hypot(st.tx - st.x, st.ty - st.y);
+    const tPress = (st.pressing || st.dragging) ? 1 : (dist > 4 ? Math.min(0.92, dist / 34) : 0);
     for (const [p, tp, vp] of [['x', 'tx', 'vx'], ['y', 'ty', 'vy'], ['w', 'tw', 'vw'], ['h', 'th', 'vh']]) {
       const force = (st[tp] - st[p]) * k - st[vp] * c;
       st[vp] += force * dt;
       st[p] += st[vp] * dt;
     }
+    st.vPress += ((tPress - st.pressP) * 380 - st.vPress * 25) * dt;
+    st.pressP += st.vPress * dt;
     const err = Math.abs(st.tx - st.x) + Math.abs(st.ty - st.y) + Math.abs(st.tw - st.w) + Math.abs(st.th - st.h);
     const vel = Math.abs(st.vx) + Math.abs(st.vy) + Math.abs(st.vw) + Math.abs(st.vh);
-    if (err < 0.22 && vel < 0.8 && !st.dragging) {
+    const pressSettled = Math.abs(st.pressP - tPress) < 0.006 && Math.abs(st.vPress) < 0.04;
+    if (err < 0.20 && vel < 0.8 && pressSettled && !st.dragging && !st.pressing) {
       st.x = st.tx; st.y = st.ty; st.w = st.tw; st.h = st.th;
       st.vx = 0; st.vy = 0; st.vw = 0; st.vh = 0;
+      st.pressP = 0; st.vPress = 0;
       st.lastTs = 0;
       renderThumb();
       return;
@@ -957,11 +994,15 @@ window.setConsolePage = setConsolePage;
     if (!st.ready || immediate || reduced) {
       st.x = st.tx; st.y = st.ty; st.w = st.tw; st.h = st.th;
       st.vx = 0; st.vy = 0; st.vw = 0; st.vh = 0;
+      st.pressP = 0; st.vPress = 0;
       st.ready = true;
       if (st.raf && typeof cancelAnimationFrame === 'function') { cancelAnimationFrame(st.raf); st.raf = 0; }
       st.lastTs = 0;
       renderThumb();
       return;
+    }
+    if (!st.dragging && Math.hypot(st.tx - st.x, st.ty - st.y) > 8) {
+      st.vPress = Math.max(st.vPress, 7.5);
     }
     if (!st.raf && typeof requestAnimationFrame === 'function') {
       st.lastTs = 0;
@@ -970,7 +1011,7 @@ window.setConsolePage = setConsolePage;
   }
   window.syncPrimaryNavThumb = sync;
 
-  // 支持按住当前激活导航项上下拖拽轻拂快速掠过选页（6px 阈值保护普通点击零延迟）
+  // 支持按住当前激活导航项上下拖拽轻拂快速掠过选页（按压瞬间化为 Apple 零底影清透水晶透镜，曲边掠过标题实时折射色散）
   let dragPtrId = null;
   let startY = 0;
   let baseThumbY = 0;
@@ -987,12 +1028,18 @@ window.setConsolePage = setConsolePage;
     lastMoveY = ev.clientY;
     lastMoveT = Date.now();
     dragVy = 0;
+    st.pressing = true;
     st.dragging = false;
+    nav.classList?.add?.('is-nav-pressing');
+    if (!st.raf && typeof requestAnimationFrame === 'function') {
+      st.lastTs = 0;
+      st.raf = requestAnimationFrame(stepSpring);
+    }
   });
   window.addEventListener?.('pointermove', (ev) => {
     if (dragPtrId == null || (ev.pointerId != null && ev.pointerId !== dragPtrId)) return;
     const dy = ev.clientY - startY;
-    if (!st.dragging && Math.abs(dy) < 6) return;
+    if (!st.dragging && Math.abs(dy) < 5) return;
     st.dragging = true;
     const now = Date.now();
     const dt = Math.max(4, now - lastMoveT) / 1000;
@@ -1014,8 +1061,16 @@ window.setConsolePage = setConsolePage;
     if (dragPtrId == null || (ev?.pointerId != null && ev.pointerId !== dragPtrId)) return;
     const wasDragging = st.dragging;
     dragPtrId = null;
+    st.pressing = false;
     st.dragging = false;
-    if (!wasDragging) return;
+    nav.classList?.remove?.('is-nav-pressing', 'is-nav-dragging');
+    if (!wasDragging) {
+      if (!st.raf && typeof requestAnimationFrame === 'function') {
+        st.lastTs = 0;
+        st.raf = requestAnimationFrame(stepSpring);
+      }
+      return;
+    }
     const items = Array.from(nav.querySelectorAll('.nav-item')).filter((b) => b.offsetHeight > 0 && b.style.display !== 'none');
     if (!items.length) { sync(); return; }
     const projectedCenterY = st.y + st.h * 0.5 + Math.max(-180, Math.min(180, dragVy * 0.085));
@@ -1031,6 +1086,7 @@ window.setConsolePage = setConsolePage;
       nav.__suppressNextClick = true;
       setTimeout(() => { nav.__suppressNextClick = false; }, 60);
       setConsolePage(best.dataset.view, { focus: false });
+      sync();
     } else {
       sync();
     }

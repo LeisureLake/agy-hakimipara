@@ -1579,4 +1579,87 @@ test('Liquid Glass v3.5.0-beta.12: 高透双对角菲涅尔折射倒角、极光
   h.stepFrames(85, 16);
 });
 
+test('Liquid Glass v3.5.0-beta.18: Apple 零底影清透水晶滑轨 + 超椭圆曲边掠过标题斯涅尔折射与三通道 RGB 文字色散透镜验证', () => {
+  let segTrack; let segTabs; let svgDefsHost; let lastMapImageData = null;
+  const h = createLiquidGlassBatchHarness(({ body, document, makeElement }) => {
+    const attach = (n) => { n._ownerDoc = document; return n; };
+    svgDefsHost = attach(makeElement('svg', { id: 'lgSvgDefs', width: 1, height: 1 }));
+    svgDefsHost.appendChild(attach(makeElement('defs', {})));
+    body.appendChild(svgDefsHost);
 
+    // 注入真实像素级 Canvas 2D 内存上下文以验证超椭圆曲边贴图：中心平坦区必须精确为 RGB(128,128) 零位移，边缘弧带必须向外径向折射
+    const origCreate = document.createElement;
+    document.createElement = (tag) => {
+      const el = origCreate(tag);
+      if (String(tag).toLowerCase() === 'canvas') {
+        el.getContext = () => ({
+          createImageData: (w, hPx) => ({ width: w, height: hPx, data: new Uint8ClampedArray(w * hPx * 4) }),
+          putImageData: (img) => { lastMapImageData = img; },
+        });
+        el.toDataURL = () => 'data:image/png;base64,stub';
+      }
+      return el;
+    };
+
+    segTrack = attach(makeElement('div', { id: 'testPrismRimTabs', classes: ['v2-main-tabs'], width: 320, height: 40, rect: { left: 20, top: 20, width: 320, height: 40 } }));
+    segTabs = ['运行总览', '实时围观', '猫猫形象'].map((label, i) => {
+      const b = attach(makeElement('button', {
+        classes: i === 0 ? ['v2-main-tab', 'is-active'] : ['v2-main-tab'],
+        offsetLeft: 4 + i * 104, offsetTop: 4, width: 100, height: 32,
+        rect: { left: 24 + i * 104, top: 24, width: 100, height: 32 },
+      }));
+      b.textContent = label;
+      segTrack.appendChild(b);
+      return b;
+    });
+    body.appendChild(segTrack);
+  });
+
+  const seg = vm.runInContext('mountLiquidSegmented', h.context)(segTrack, {
+    itemSelector: '.v2-main-tab',
+    activeClass: 'is-active',
+    onPick: (btn) => segTabs.forEach((b) => b.classList.toggle('is-active', b === btn)),
+  });
+  seg.sync({ immediate: true });
+  assert.equal(segTrack.children[0].classList.contains('lg-seg-thumb'), true, 'children[0] 必须始终保持为底层 .lg-seg-thumb');
+
+  // 滑块在已挂载 .has-lg-thumb 的轨道内点按按钮时，严禁触发通用按钮 [data-spring-pressed="1"] 方框底影
+  h.document.dispatch('pointerdown', { button: 0, clientX: 50, clientY: 36, target: segTabs[0] });
+  assert.equal(segTabs[0].getAttribute('data-spring-pressed'), null, '滑轨内标签项严禁叠加通用按钮按压底影框');
+
+  // 拖拽水滴横跨第 0 档与第 1 档交界处（玻璃左右弯曲边框同时切过两枚标题！）
+  segTrack.dispatch('pointerdown', { button: 0, clientX: 55, clientY: 36, target: segTabs[0] });
+  h.advanceTime(16);
+  h.window.dispatch('pointermove', { clientX: 124, clientY: 36 });
+  h.stepFrames(8, 16);
+
+  const optics = vm.runInContext('window.__lgDropletTextOptics', h.context);
+  const rec = optics.getTrackRecord(segTrack);
+  assert.ok(rec && rec.lens.classList.contains('is-live'), '拖拽跨标题时应激活前景曲边折射色散透镜 .lg-droplet-lens.is-live');
+  assert.match(rec.viewport.style.filter, /^url\(#lg-droplet-prism-/, '前景视口必须挂载像素级 userSpaceOnUse 三通道色散 SVG 滤镜');
+  assert.equal(segTrack.classList.contains('is-rim-lens-active'), true);
+  assert.equal(segTabs[0].classList.contains('is-lg-under-droplet'), true, '被水滴左半边覆盖的标题应启用胶囊圆角 XOR 镂空防重影');
+  assert.equal(segTabs[1].classList.contains('is-lg-under-droplet'), true, '被水滴右半边覆盖的标题应启用胶囊圆角 XOR 镂空防重影');
+  assert.equal(segTabs[2].classList.contains('is-lg-under-droplet'), false, '未被水滴触及的标题不得挂载遮罩');
+  assert.equal(segTrack.querySelectorAll('.v2-main-tab').length, 3, '透镜内部克隆节点严禁污染真实轨道按钮选择器');
+
+  // 校验生成的超椭圆曲边位移贴图像素分布：正中心平坦区必须为严格 (128,128) 零位移零色散，左右曲边必须呈现对称反向斯涅尔径向偏折
+  assert.ok(lastMapImageData && lastMapImageData.width >= 96 && lastMapImageData.height >= 28);
+  const mw = lastMapImageData.width;
+  const mh = lastMapImageData.height;
+  const midIdx = (Math.floor(mh / 2) * mw + Math.floor(mw / 2)) * 4;
+  assert.equal(lastMapImageData.data[midIdx], 128, '水滴中心平坦区 X 位移必须为 128（零畸变零色散）');
+  assert.equal(lastMapImageData.data[midIdx + 1], 128, '水滴中心平坦区 Y 位移必须为 128（零畸变零色散）');
+  const leftRimIdx = (Math.floor(mh / 2) * mw + 3) * 4;
+  const rightRimIdx = (Math.floor(mh / 2) * mw + (mw - 4)) * 4;
+  assert.ok(lastMapImageData.data[leftRimIdx] > 140, `左曲边应向内采样拉伸字形 (>140, 实测 ${lastMapImageData.data[leftRimIdx]})`);
+  assert.ok(lastMapImageData.data[rightRimIdx] < 116, `右曲边应向内采样拉伸字形 (<116, 实测 ${lastMapImageData.data[rightRimIdx]})`);
+
+  // 松手着陆静止后：前景折射透镜与底层 XOR 镂空遮罩必须 100% 卸载归零，恢复原生静态文字零 GPU 开销
+  h.window.dispatch('pointerup', { clientX: 124, clientY: 36 });
+  h.stepFrames(85, 16);
+  assert.equal(rec.lens.classList.contains('is-live'), false, '静止着陆后应自动休眠前景曲边色散透镜');
+  assert.equal(segTrack.classList.contains('is-rim-lens-active'), false);
+  assert.equal(segTabs[0].classList.contains('is-lg-under-droplet'), false);
+  assert.equal(segTabs[1].classList.contains('is-lg-under-droplet'), false);
+});

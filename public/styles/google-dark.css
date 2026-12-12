@@ -1547,6 +1547,11 @@
     text-shadow: 0 1px 8px rgba(255, 255, 255, 0.90);
   }
 
+  /* 简洁/清透磨砂主题屏蔽液态玻璃曲边折射色散前景层 */
+  html[data-theme][data-theme-variant^="google-"] .lg-droplet-lens {
+    display: none !important;
+  }
+
   /* 主题整页幕布切换中点：一次性冻结全站所有子模块独立过渡，保证原子帧切换零闪烁 */
   html:root.theme-switching[data-theme],
   html:root.theme-switching[data-theme] *,
@@ -1560,4 +1565,3 @@
   html:root.theme-switching[data-theme] input[type="checkbox"]:not([data-slang-select]):not([data-sticker-select]):not(#slangCandidateSelectAll):not(#slangConfirmedSelectAll):not(#slangRejectedSelectAll)::after {
     transition: none !important;
   }
-
