@@ -563,5 +563,37 @@ test('v3.5.0-beta.13 OneBot 已连接自动收起、零跨页泄漏与全量二�
   assert.match(html, /<section id="section-feedback" data-page="overview" class="card">/, '反馈交流卡应移除 span-all 以便与静默开关双栏并排');
   const lgCssSrc = fs.readFileSync(path.join(REPO_ROOT, 'public/styles/liquid-glass.css'), 'utf8');
   assert.match(lgCssSrc, /#section-engine\s*\{\s*order:\s*2;/, '首页模型与思考强度应通过 CSS Grid order 紧随实时监控置顶');
+
+  // 4) v3.5.0-beta.15 Apple 空间同向二级切换引擎：正反方向矢量、跨档跨度放大、计时回收与 Chromium backdrop-filter 防闪烁保护
+  const fwd = panel.win.resolveTabDirection(['a', 'b', 'c', 'd'], 'a', 'd');
+  assert.equal(fwd.dir, 1);
+  assert.equal(fwd.span, 3);
+  const bwd = panel.win.resolveTabDirection(['a', 'b', 'c', 'd'], 'c', 'b');
+  assert.equal(bwd.dir, -1);
+  assert.equal(bwd.span, 1);
+
+  panel.win.setConsolePage('operations', { updateHash: false });
+  panel.win.applyPageSubTab('operations', 'section-doctor', { animate: false });
+  panel.win.applyPageSubTab('operations', 'section-extensions', { animate: true });
+  const extSec = panel.getEl('section-extensions');
+  assert.equal(extSec.classList.contains('is-lg-tab-enter'), true, '向右跨 3 档切入应挂载 .is-lg-tab-enter');
+  assert.equal(extSec.style.getPropertyValue('--lg-tab-dir'), '1');
+  assert.equal(extSec.style.getPropertyValue('--lg-tab-shift'), '20px', '跨 3 档位移动量应放大至 20px');
+
+  panel.win.applyPageSubTab('operations', 'section-test-send', { animate: true });
+  const sendSec = panel.getEl('section-test-send');
+  assert.equal(sendSec.classList.contains('is-lg-tab-enter'), true, '向左回切应重新挂载 .is-lg-tab-enter');
+  assert.equal(sendSec.style.getPropertyValue('--lg-tab-dir'), '-1');
+  assert.equal(sendSec.style.getPropertyValue('--lg-tab-shift'), '-17px', '向左跨 2 档位移应为负向 -17px');
+
+  await panel.advanceTime(320);
+  assert.equal(sendSec.classList.contains('is-lg-tab-enter'), false, '过渡完成后应自动卸载动画类名保持静止态零开销');
+  assert.equal(sendSec.style.getPropertyValue('--lg-tab-shift'), '');
+
+  const cardEnterBlock = lgCssSrc.match(/@keyframes\s+lgTabCardEnter\s*\{[\s\S]*?\n  \}/)?.[0] || '';
+  assert.ok(cardEnterBlock.length > 0, '必须声明 lgTabCardEnter 关键帧');
+  assert.doesNotMatch(cardEnterBlock, /filter:\s*blur/, '顶层玻璃卡根节点严禁直接叠加 filter:blur 以免打断 backdrop-filter');
+  assert.match(lgCssSrc, /@keyframes\s+lgTabOpticalFocus/, '内部子层应独立执行光学焦平面凝结对焦');
+  assert.match(lgCssSrc, /@keyframes\s+lgTabCausticSweep/, '玻璃卡入场应联动同向焦散高光掠影');
 });
 

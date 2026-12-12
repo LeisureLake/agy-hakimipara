@@ -54,14 +54,39 @@ function syncOnboardingSectionVisibility() {
 }
 window.syncOnboardingSectionVisibility = syncOnboardingSectionVisibility;
 
-window.setOnboardingSubTab = function (targetId) {
-  obActiveJumpTarget = targetId || 'section-onboarding-status';
-  if (obActiveJumpTarget === 'section-onboarding-step2') {
-    obEditExpanded = true;
-  } else if (obActiveJumpTarget === 'section-onboarding-status' && (obLastConnected || (typeof lastKnownStatus !== 'undefined' && lastKnownStatus?.onebot?.connected))) {
-    obEditExpanded = false;
+window.setOnboardingSubTab = function (targetId, { animate = true } = {}) {
+  const obOrder = ['section-onboarding-status', 'section-onboarding-step2', 'section-onboarding-launcher', 'section-onboarding-wechat-dual', 'section-onboarding-checklist'];
+  const prevTab = obActiveJumpTarget || 'section-onboarding-status';
+  const nextTab = targetId || 'section-onboarding-status';
+  const onObPage = typeof currentConsolePage === 'string' && currentConsolePage === 'onboarding';
+  const motion = typeof window.resolveTabDirection === 'function'
+    ? window.resolveTabDirection(obOrder, prevTab, nextTab)
+    : { dir: 1, span: 1, changed: prevTab !== nextTab };
+  const managed = ['section-onboarding-step2', 'section-onboarding-launcher', 'section-onboarding-wechat-dual', 'section-onboarding-checklist']
+    .map((id) => document.getElementById(id))
+    .filter(Boolean);
+  const prevVisible = managed.filter((el) => !el.hidden);
+  const applyDom = () => {
+    obActiveJumpTarget = nextTab;
+    if (obActiveJumpTarget === 'section-onboarding-step2') {
+      obEditExpanded = true;
+    } else if (obActiveJumpTarget === 'section-onboarding-status' && (obLastConnected || (typeof lastKnownStatus !== 'undefined' && lastKnownStatus?.onebot?.connected))) {
+      obEditExpanded = false;
+    }
+    syncOnboardingSectionVisibility();
+  };
+  if (animate && onObPage && motion.changed && typeof window.transitionSubTabPanels === 'function') {
+    window.transitionSubTabPanels({
+      prevEls: prevVisible,
+      nextEls: () => managed.filter((el) => !el.hidden),
+      dir: motion.dir,
+      span: motion.span,
+      animate: true,
+      applyVisibility: applyDom,
+    });
+  } else {
+    applyDom();
   }
-  syncOnboardingSectionVisibility();
   if (obActiveJumpTarget === 'section-onboarding-step2') {
     requestAnimationFrame(() => document.getElementById('obModeTabs')?.__lgSeg?.sync?.({ immediate: true }));
   }
@@ -245,7 +270,11 @@ function renderObStatusCard(r, w) {
 }
 
 function syncObModeVisibility(mode, { animate = false } = {}) {
+  const prevMode = obCurrentMode || 'ws-reverse';
   obCurrentMode = mode || 'ws-reverse';
+  const motion = typeof window.resolveTabDirection === 'function'
+    ? window.resolveTabDirection(['ws-reverse', 'ws-forward', 'hybrid'], prevMode, obCurrentMode)
+    : { dir: 1, span: 1, changed: prevMode !== obCurrentMode };
   document.querySelectorAll('#obModeTabs [data-ob-mode]').forEach((btn) => {
     const active = btn.dataset.obMode === obCurrentMode;
     btn.classList.toggle('active', active);
@@ -256,14 +285,28 @@ function syncObModeVisibility(mode, { animate = false } = {}) {
   const revBox = document.getElementById('obReverseBox');
   const fwdBox = document.getElementById('obForwardBox');
   const httpBox = document.getElementById('obHttpBox');
-  revBox.hidden = obCurrentMode !== 'ws-reverse';
-  fwdBox.hidden = obCurrentMode === 'ws-reverse';
-  httpBox.hidden = obCurrentMode !== 'hybrid';
-  const copyOqqBtn = document.getElementById('obCopyOpenqqJsonBtn');
-  if (copyOqqBtn) copyOqqBtn.hidden = !(obCurrentMode === 'ws-reverse' && String(obCurrentPresetId).startsWith('openqq'));
-  updateObReverseUrlPreview();
-  if (animate && typeof window.staggerRevealCards === 'function') {
-    window.staggerRevealCards([revBox, fwdBox, httpBox].filter((b) => b && !b.hidden), { baseDelay: 0, stepMs: 45, sortVisual: false });
+  const boxes = [revBox, fwdBox, httpBox].filter(Boolean);
+  const prevVisible = boxes.filter((b) => !b.hidden);
+  const applyDom = () => {
+    if (revBox) revBox.hidden = obCurrentMode !== 'ws-reverse';
+    if (fwdBox) fwdBox.hidden = obCurrentMode === 'ws-reverse';
+    if (httpBox) httpBox.hidden = obCurrentMode !== 'hybrid';
+    const copyOqqBtn = document.getElementById('obCopyOpenqqJsonBtn');
+    if (copyOqqBtn) copyOqqBtn.hidden = !(obCurrentMode === 'ws-reverse' && String(obCurrentPresetId).startsWith('openqq'));
+    updateObReverseUrlPreview();
+  };
+  if (animate && motion.changed && typeof window.transitionSubTabPanels === 'function') {
+    window.transitionSubTabPanels({
+      prevEls: prevVisible,
+      nextEls: () => boxes.filter((b) => !b.hidden),
+      dir: motion.dir,
+      span: motion.span,
+      hostCard: document.getElementById('section-onboarding-step2'),
+      animate: true,
+      applyVisibility: applyDom,
+    });
+  } else {
+    applyDom();
   }
 }
 

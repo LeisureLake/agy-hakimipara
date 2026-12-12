@@ -175,20 +175,44 @@ function syncSlangTabIndicator() {
   bar.style.setProperty('--slang-x', `${activeBtn.offsetLeft}px`);
   bar.style.setProperty('--slang-w', `${activeBtn.offsetWidth}px`);
 }
-function setSlangTab(tab) {
+function setSlangTab(tab, { animate = true } = {}) {
+  const prevTab = slangActiveTab || 'candidate';
   slangActiveTab = tab;
+  const motion = typeof window.resolveTabDirection === 'function'
+    ? window.resolveTabDirection(['candidate', 'confirmed', 'rejected'], prevTab, tab)
+    : { dir: 1, span: 1, changed: prevTab !== tab };
   document.querySelectorAll('.slang-tab').forEach((btn) => {
     const on = btn.dataset.slangTab === tab;
     btn.classList.toggle('active', on);
     btn.classList.toggle('is-active', on);
     btn.setAttribute('aria-selected', String(on));
   });
-  document.querySelectorAll('.slang-panel').forEach((panel) => panel.classList.toggle('active', panel.id === 'slangPanel' + tab[0].toUpperCase() + tab.slice(1)));
-  syncSlangTabIndicator();
-  renderSlangPanel();
-  const activePanel = document.querySelector('.slang-panel.active');
-  if (activePanel && typeof window.staggerRevealCards === 'function') {
-    window.staggerRevealCards(activePanel.querySelectorAll(':scope > .row, :scope > .slang-scroll'), { baseDelay: 0, stepMs: 42, sortVisual: false });
+  const allPanels = Array.from(document.querySelectorAll('.slang-panel'));
+  const prevPanels = allPanels.filter((p) => p.classList.contains('active'));
+  let activePanel = null;
+  const applyDom = () => {
+    const activeId = 'slangPanel' + tab[0].toUpperCase() + tab.slice(1);
+    allPanels.forEach((panel) => {
+      const on = panel.id === activeId;
+      panel.classList.toggle('active', on);
+      if (on) activePanel = panel;
+    });
+    syncSlangTabIndicator();
+    renderSlangPanel();
+  };
+  const onSlangPage = typeof currentConsolePage === 'string' && currentConsolePage === 'slang';
+  if (animate && onSlangPage && motion.changed && typeof window.transitionSubTabPanels === 'function') {
+    window.transitionSubTabPanels({
+      prevEls: prevPanels,
+      nextEls: () => [activePanel].filter(Boolean),
+      dir: motion.dir,
+      span: motion.span,
+      hostCard: document.getElementById('section-slang'),
+      animate: true,
+      applyVisibility: applyDom,
+    });
+  } else {
+    applyDom();
   }
 }
 function updateSlangSelectAll(status) {

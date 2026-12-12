@@ -514,7 +514,8 @@ function getFilteredMemProfiles() {
   return filtered;
 }
 
-function setMemTopTab(tab) {
+function setMemTopTab(tab, { animate = true } = {}) {
+  const prevTab = memUiState.topTab || 'users';
   memUiState.topTab = tab;
   document.querySelectorAll('[data-mem-top]').forEach((btn) => {
     const active = btn.dataset.memTop === tab;
@@ -531,9 +532,36 @@ function setMemTopTab(tab) {
     wiki: 'memPaneWiki',
     dlq: 'memPaneDlq',
   };
-  for (const [k, id] of Object.entries(panes)) {
-    const el = document.getElementById(id);
-    if (el) el.hidden = k !== tab;
+  const tabKeys = Object.keys(panes);
+  const motion = typeof window.resolveTabDirection === 'function'
+    ? window.resolveTabDirection(tabKeys, prevTab, tab)
+    : { dir: 1, span: 1, changed: prevTab !== tab };
+  const prevEls = Object.values(panes)
+    .map((id) => document.getElementById(id))
+    .filter((el) => el && !el.hidden);
+  let activePaneEl = null;
+  const applyDom = () => {
+    for (const [k, id] of Object.entries(panes)) {
+      const el = document.getElementById(id);
+      if (!el) continue;
+      el.hidden = k !== tab;
+      if (k === tab) activePaneEl = el;
+    }
+  };
+  const onMemPage = typeof currentConsolePage === 'string' && currentConsolePage === 'memory';
+  const hostSec = document.getElementById('section-sqlite-memory');
+  if (animate && onMemPage && motion.changed && hostSec && !hostSec.hidden && typeof window.transitionSubTabPanels === 'function') {
+    window.transitionSubTabPanels({
+      prevEls,
+      nextEls: () => [activePaneEl].filter(Boolean),
+      dir: motion.dir,
+      span: motion.span,
+      hostCard: hostSec,
+      animate: true,
+      applyVisibility: applyDom,
+    });
+  } else {
+    applyDom();
   }
   if (tab === 'affection') void loadMemAffectionTab();
   if (tab === 'groups') void loadMemGroupTab();

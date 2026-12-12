@@ -123,6 +123,220 @@ function animateSubPanel(el) {
 }
 window.animateSubPanel = animateSubPanel;
 
+// ── Apple iOS 26 / Emil Kowalski 液态玻璃二级分段空间同向衔接引擎 ──────────────
+// 1) 空间矢量同频 (Spatial Vector Coupling)：面板滑入/滑出方向与上方液态水滴滑块移动方向严格一致，跨多档时位移按跨度自适应；
+// 2) 双面板交叠溶解 (Outgoing Ghost Cross-Dissolve)：真实 DOM 同步切换 hidden（零逻辑竞态），离场残影以 0.32,0.72,0,1 曲线反向微移消融；
+// 3) 液态焦平面凝结 (Optical Focal Condensation)：入场内容由 2.5px 光学微焦模糊在 170ms 内凝结对焦（避开 backdrop-filter 根节点以防闪烁）；
+// 4) 外层玻璃卡高度弹性包络 (Liquid Platter Height Morph)：同卡内切换子标签时平滑过渡卡片外框高度，消除底部硬跳变。
+var __lgSubTabStageGhosts = __lgSubTabStageGhosts || new WeakMap();
+var __lgSubTabEnterTimers = __lgSubTabEnterTimers || new WeakMap();
+var __lgHostMorphState = __lgHostMorphState || new WeakMap();
+
+function resolveTabDirection(orderOrTrack, prevKey, nextKey, dataProp = '') {
+  let keys = [];
+  if (Array.isArray(orderOrTrack)) {
+    keys = orderOrTrack;
+  } else if (orderOrTrack && typeof orderOrTrack.querySelectorAll === 'function' && dataProp) {
+    keys = Array.from(orderOrTrack.querySelectorAll('button,[role="tab"]'))
+      .map((b) => b?.dataset?.[dataProp])
+      .filter(Boolean);
+  }
+  const prevIdx = keys.indexOf(prevKey);
+  const nextIdx = keys.indexOf(nextKey);
+  if (prevIdx < 0 || nextIdx < 0 || prevIdx === nextIdx) {
+    return { dir: 1, span: 1, changed: prevKey !== nextKey };
+  }
+  return {
+    dir: nextIdx > prevIdx ? 1 : -1,
+    span: Math.max(1, Math.abs(nextIdx - prevIdx)),
+    changed: true,
+  };
+}
+window.resolveTabDirection = resolveTabDirection;
+
+function isSubTabElVisible(el) {
+  return Boolean(el && !el.hidden && !el.classList?.contains('persona-tab-hidden') && (!el.classList?.contains('slang-panel') || el.classList.contains('active')));
+}
+
+function transitionSubTabPanels({ prevEls = [], nextEls = [], dir = 1, span = 1, hostCard = null, animate = true, applyVisibility } = {}) {
+  if (typeof applyVisibility !== 'function') return;
+  const reduced = Boolean((__reducedMotionQuery && __reducedMotionQuery.matches) || document.documentElement?.classList?.contains('spring-reduced-motion'));
+  if (!animate || reduced) {
+    applyVisibility();
+    return;
+  }
+
+  const sign = dir < 0 ? -1 : 1;
+  const shiftPx = Math.min(22, 14 + Math.max(0, (Number(span) || 1) - 1) * 3);
+  const exitPx = -sign * Math.round(shiftPx * 0.72);
+
+  // 1) 切换前采集离场节点几何快照与外层玻璃容器高度
+  let prevHostH = 0;
+  if (hostCard && !hostCard.hidden && hostCard.offsetHeight > 0) {
+    const activeMorph = __lgHostMorphState.get(hostCard);
+    if (activeMorph) {
+      clearTimeout(activeMorph.timer);
+      __lgHostMorphState.delete(hostCard);
+      const curRectH = typeof hostCard.getBoundingClientRect === 'function' ? hostCard.getBoundingClientRect().height : 0;
+      prevHostH = curRectH > 0 ? Math.round(curRectH) : hostCard.offsetHeight;
+      hostCard.style.transition = '';
+      hostCard.style.height = '';
+      hostCard.style.overflow = '';
+    } else {
+      prevHostH = hostCard.offsetHeight;
+    }
+  }
+
+  const nextCandidateSet = new Set(Array.isArray(nextEls) ? nextEls : []);
+  const snapshots = [];
+  const livePrev = Array.from(prevEls || []).filter((el) => isSubTabElVisible(el) && !nextCandidateSet.has(el) && el.offsetWidth > 0 && el.offsetHeight > 0);
+  for (const el of livePrev.slice(0, 2)) {
+    const stage = el.offsetParent || el.parentElement;
+    if (!stage || typeof el.cloneNode !== 'function' || typeof stage.appendChild !== 'function') continue;
+    const maxGhostH = Math.max(520, (typeof window.innerHeight === 'number' && window.innerHeight > 0) ? window.innerHeight : 800);
+    snapshots.push({
+      el,
+      stage,
+      left: el.offsetLeft || 0,
+      top: el.offsetTop || 0,
+      width: el.offsetWidth,
+      height: Math.min(el.offsetHeight, maxGhostH),
+    });
+  }
+
+  const preparedGhosts = [];
+  for (const snap of snapshots) {
+    try {
+      const ghost = snap.el.cloneNode(true);
+      if (!ghost || !ghost.style) continue;
+      if (typeof ghost.removeAttribute === 'function') {
+        ghost.removeAttribute('id');
+        ghost.removeAttribute('data-page');
+        ghost.removeAttribute('data-persona-panel');
+        ghost.removeAttribute('data-v2-panel');
+      }
+      if (typeof ghost.querySelectorAll === 'function') {
+        ghost.querySelectorAll('[id],[name],[for]').forEach((n) => {
+          n.removeAttribute('id');
+          n.removeAttribute('name');
+          n.removeAttribute('for');
+        });
+      }
+      ghost.hidden = false;
+      ghost.inert = true;
+      ghost.tabIndex = -1;
+      if (typeof ghost.setAttribute === 'function') ghost.setAttribute('aria-hidden', 'true');
+      ghost.classList?.remove('is-lg-tab-enter', 'is-stagger-pop', 'is-subpanel-pop', 'persona-tab-hidden');
+      ghost.classList?.add('lg-tab-exit-ghost');
+      preparedGhosts.push({ ghost, snap });
+    } catch {}
+  }
+
+  // 2) 同步执行真实 DOM 显隐切换（保证单元测试与业务状态零延迟同步）
+  applyVisibility();
+
+  // 3) 挂载离场残影（若用户高频连划则先瞬清同舞台旧残影）
+  const touchedStages = new Set();
+  for (const { snap } of preparedGhosts) touchedStages.add(snap.stage);
+  for (const stage of touchedStages) {
+    const oldRecord = __lgSubTabStageGhosts.get(stage);
+    if (oldRecord) {
+      clearTimeout(oldRecord.timer);
+      oldRecord.nodes.forEach((n) => { try { n.remove(); } catch {} });
+      if (oldRecord.addedRel) stage.classList?.remove('lg-tab-stage-rel');
+      __lgSubTabStageGhosts.delete(stage);
+    }
+  }
+  for (const stage of touchedStages) {
+    let addedRel = false;
+    try {
+      const pos = typeof window.getComputedStyle === 'function' ? window.getComputedStyle(stage)?.position : '';
+      if (!pos || pos === 'static') {
+        stage.classList?.add('lg-tab-stage-rel');
+        addedRel = true;
+      }
+    } catch {}
+    const stageNodes = [];
+    for (const { ghost, snap } of preparedGhosts) {
+      if (snap.stage !== stage) continue;
+      ghost.style.position = 'absolute';
+      ghost.style.left = `${snap.left}px`;
+      ghost.style.top = `${snap.top}px`;
+      ghost.style.width = `${snap.width}px`;
+      ghost.style.maxHeight = `${snap.height}px`;
+      ghost.style.overflow = 'hidden';
+      ghost.style.pointerEvents = 'none';
+      ghost.style.margin = '0';
+      ghost.style.zIndex = '3';
+      ghost.style.setProperty('--lg-tab-exit-shift', `${exitPx}px`);
+      stage.appendChild(ghost);
+      stageNodes.push(ghost);
+    }
+    if (stageNodes.length) {
+      const timer = setTimeout(() => {
+        stageNodes.forEach((n) => { try { n.remove(); } catch {} });
+        if (addedRel) stage.classList?.remove('lg-tab-stage-rel');
+        __lgSubTabStageGhosts.delete(stage);
+      }, 175);
+      __lgSubTabStageGhosts.set(stage, { nodes: stageNodes, timer, addedRel });
+    } else if (addedRel) {
+      stage.classList?.remove('lg-tab-stage-rel');
+    }
+  }
+
+  // 4) 外层液态玻璃容器高度弹性插值
+  if (hostCard && !hostCard.hidden && prevHostH > 0) {
+    const nextHostH = hostCard.offsetHeight;
+    if (nextHostH > 0 && Math.abs(nextHostH - prevHostH) > 6) {
+      hostCard.style.height = `${prevHostH}px`;
+      hostCard.style.overflow = 'hidden';
+      void hostCard.offsetHeight;
+      hostCard.style.transition = 'height 225ms cubic-bezier(0.22, 1, 0.36, 1)';
+      hostCard.style.height = `${nextHostH}px`;
+      const hTimer = setTimeout(() => {
+        hostCard.style.transition = '';
+        hostCard.style.height = '';
+        hostCard.style.overflow = '';
+        __lgHostMorphState.delete(hostCard);
+      }, 238);
+      __lgHostMorphState.set(hostCard, { timer: hTimer });
+    }
+  }
+
+  // 5) 入场面板空间同向微滑 + 焦平面凝结 + 玻璃微流光掠影
+  const resolvedNext = (typeof nextEls === 'function' ? nextEls() : nextEls) || [];
+  const liveNext = Array.from(resolvedNext).filter((el) => isSubTabElVisible(el));
+  for (const el of liveNext) {
+    const prevT = __lgSubTabEnterTimers.get(el);
+    if (prevT) clearTimeout(prevT);
+    el.classList?.remove('is-lg-tab-enter', 'is-stagger-pop', 'is-subpanel-pop');
+  }
+  if (liveNext.length) {
+    void document.body?.offsetWidth;
+    liveNext.forEach((el, idx) => {
+      const delay = Math.min(48, idx * 24);
+      el.style?.setProperty('--lg-tab-shift', `${sign * shiftPx}px`);
+      el.style?.setProperty('--lg-tab-dir', String(sign));
+      el.style?.setProperty('--lg-tab-delay', `${delay}ms`);
+      el.classList?.add('is-lg-tab-enter');
+      const cleanup = () => {
+        const t = __lgSubTabEnterTimers.get(el);
+        if (t) {
+          clearTimeout(t);
+          __lgSubTabEnterTimers.delete(el);
+        }
+        el.classList?.remove('is-lg-tab-enter');
+        el.style?.removeProperty('--lg-tab-shift');
+        el.style?.removeProperty('--lg-tab-dir');
+        el.style?.removeProperty('--lg-tab-delay');
+      };
+      el.addEventListener?.('animationend', cleanup, { once: true });
+      __lgSubTabEnterTimers.set(el, setTimeout(cleanup, 275 + delay));
+    });
+  }
+}
+window.transitionSubTabPanels = transitionSubTabPanels;
+
 document.addEventListener('click', (ev) => {
   if (__reducedMotionQuery && __reducedMotionQuery.matches) return;
   const summary = ev.target && ev.target.closest ? ev.target.closest('details > summary') : null;
@@ -297,9 +511,9 @@ function setConsolePage(page, { updateHash = true, focus = false, target = '' } 
   }
   if (page === 'social-v2' && typeof setV2MainTab === 'function') {
     if (target === 'section-v2-factcheck' || target === 'section-v2-trpg') {
-      setV2MainTab('addons');
+      setV2MainTab('addons', { animate: false });
     } else {
-      setV2MainTab(typeof currentV2MainTab === 'string' ? currentV2MainTab : 'wake');
+      setV2MainTab(typeof currentV2MainTab === 'string' ? currentV2MainTab : 'wake', { animate: false });
     }
   } else {
     const factSec = document.getElementById('section-v2-factcheck');
@@ -309,7 +523,7 @@ function setConsolePage(page, { updateHash = true, focus = false, target = '' } 
   }
   if (page === 'persona' && typeof setPersonaMainTab === 'function') {
     const targetPersonaPanel = target ? document.getElementById(target)?.dataset?.personaPanel : '';
-    setPersonaMainTab(targetPersonaPanel || (typeof currentPersonaTab === 'string' ? currentPersonaTab : 'role'));
+    setPersonaMainTab(targetPersonaPanel || (typeof currentPersonaTab === 'string' ? currentPersonaTab : 'role'), { animate: false });
   }
   if (target && typeof window.revealSectionInSubTabs === 'function') {
     window.revealSectionInSubTabs(page, target);

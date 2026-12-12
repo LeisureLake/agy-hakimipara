@@ -1757,13 +1757,29 @@ document.getElementById('liveInjectText').addEventListener('keydown', (ev) => {
   }
 });
 
-function setLiveViewMode(mode) {
+function setLiveViewMode(mode, { animate = true } = {}) {
+  const prevMode = liveViewMode === 'debug' ? 'debug' : 'simple';
   liveViewMode = mode === 'debug' ? 'debug' : 'simple';
   try {
     if (typeof safeStorageSet === 'function') safeStorageSet(LIVE_VIEW_MODE_STORAGE_KEY, liveViewMode);
   } catch {}
   const tl = document.getElementById('liveTimeline');
-  if (tl) tl.dataset.viewMode = liveViewMode;
+  if (tl) {
+    tl.dataset.viewMode = liveViewMode;
+    if (animate && prevMode !== liveViewMode && typeof currentConsolePage === 'string' && currentConsolePage === 'live') {
+      const dir = liveViewMode === 'debug' ? 1 : -1;
+      tl.classList.remove('is-lg-tab-enter');
+      void tl.offsetWidth;
+      tl.style.setProperty('--lg-tab-shift', `${dir * 13}px`);
+      tl.style.setProperty('--lg-tab-dir', String(dir));
+      tl.classList.add('is-lg-tab-enter');
+      tl.addEventListener('animationend', () => {
+        tl.classList.remove('is-lg-tab-enter');
+        tl.style.removeProperty('--lg-tab-shift');
+        tl.style.removeProperty('--lg-tab-dir');
+      }, { once: true });
+    }
+  }
   document.querySelectorAll('#liveViewModeGroup [data-live-mode]').forEach((btn) => {
     const active = btn.dataset.liveMode === liveViewMode;
     btn.classList.toggle('is-active', active);
@@ -1782,7 +1798,7 @@ function setLiveViewMode(mode) {
       const saved = typeof safeStorageGet === 'function' ? safeStorageGet(LIVE_VIEW_MODE_STORAGE_KEY) : '';
       if (saved === 'debug' || saved === 'simple') liveViewMode = saved;
     } catch {}
-    setLiveViewMode(liveViewMode);
+    setLiveViewMode(liveViewMode, { animate: false });
     modeGroup.addEventListener('click', (ev) => {
       const btn = ev.target?.closest?.('[data-live-mode]');
       if (btn) setLiveViewMode(btn.dataset.liveMode);

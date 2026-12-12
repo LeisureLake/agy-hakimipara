@@ -602,22 +602,23 @@ function renderUnifiedSessionsTable() {
 
 let sessAnimateNextRender = false;
 
+var sessTransitionDir = 1;
+
 /**
- * 切换分类/筛选后让列表行交错淡入，避免整表瞬间替换的生硬感。
+ * 切换分类/筛选后按水滴滑块移动方向执行空间同向凝结滑入，避免整表瞬间替换的生硬感。
  */
 function animateSessListEnter(box) {
-  const rows = box.querySelectorAll('tr.sess-row');
-  const targets = rows.length ? Array.from(rows) : Array.from(box.querySelectorAll(':scope > .empty-state'));
-  targets.forEach((el, i) => {
-    el.classList.remove('sess-row-enter');
-    el.style.setProperty('--row-delay', `${Math.min(i * 26, 300)}ms`);
-    void el.offsetWidth;
-    el.classList.add('sess-row-enter');
-    el.addEventListener('animationend', () => {
-      el.classList.remove('sess-row-enter');
-      el.style.removeProperty('--row-delay');
-    }, { once: true });
-  });
+  const dir = sessTransitionDir < 0 ? -1 : 1;
+  box.classList.remove('is-lg-tab-enter');
+  void box.offsetWidth;
+  box.style.setProperty('--lg-tab-shift', `${dir * 13}px`);
+  box.style.setProperty('--lg-tab-dir', String(dir));
+  box.classList.add('is-lg-tab-enter');
+  box.addEventListener('animationend', () => {
+    box.classList.remove('is-lg-tab-enter');
+    box.style.removeProperty('--lg-tab-shift');
+    box.style.removeProperty('--lg-tab-dir');
+  }, { once: true });
 }
 
 /**
@@ -632,7 +633,11 @@ function ensureSessLiquidTabs() {
       itemSelector: '[data-sess-kind]',
       activeClass: 'is-active',
       onPick: (btn) => {
-        sessUiKind = btn.dataset.sessKind === 'private' ? 'private' : 'group';
+        const nextKind = btn.dataset.sessKind === 'private' ? 'private' : 'group';
+        if (typeof window.resolveTabDirection === 'function') {
+          sessTransitionDir = window.resolveTabDirection(['group', 'private'], sessUiKind, nextKind).dir;
+        }
+        sessUiKind = nextKind;
         sessKindUserTouched = true;
         sessAnimateNextRender = true;
         renderUnifiedSessionsTable();
@@ -645,7 +650,11 @@ function ensureSessLiquidTabs() {
       itemSelector: '[data-sess-filter]',
       activeClass: 'is-active',
       onPick: (btn) => {
-        sessUiFilter = btn.dataset.sessFilter || 'enabled';
+        const nextFilter = btn.dataset.sessFilter || 'enabled';
+        if (typeof window.resolveTabDirection === 'function') {
+          sessTransitionDir = window.resolveTabDirection(['enabled', 'disabled', 'all'], sessUiFilter, nextFilter).dir;
+        }
+        sessUiFilter = nextFilter;
         sessFilterUserTouched = true;
         sessAnimateNextRender = true;
         renderUnifiedSessionsTable();

@@ -2247,9 +2247,14 @@ document.getElementById('section-social-v2')?.addEventListener('change', (ev) =>
 
 // 一级 4 标签切换（唤醒与频率 / 功能与工具开关 / 高级行为参数 / 求真与骰娘）
 var currentV2MainTab = currentV2MainTab || 'wake';
-function setV2MainTab(targetTab) {
+function setV2MainTab(targetTab, { animate = true } = {}) {
   const validTabs = ['wake', 'features', 'advanced', 'addons'];
+  const prevTab = currentV2MainTab || 'wake';
   const nextTab = validTabs.includes(targetTab) ? targetTab : 'wake';
+  const onV2Page = typeof currentConsolePage === 'string' && currentConsolePage === 'social-v2';
+  const motion = typeof window.resolveTabDirection === 'function'
+    ? window.resolveTabDirection(validTabs, prevTab, nextTab)
+    : { dir: 1, span: 1, changed: prevTab !== nextTab };
   currentV2MainTab = nextTab;
   const gpPage = document.getElementById('v2GroupProactivePage');
   if (gpPage && !gpPage.hidden) closeProactiveGroups(false);
@@ -2263,28 +2268,45 @@ function setV2MainTab(targetTab) {
     b.setAttribute('aria-selected', String(active));
   });
   const v2Sec = document.getElementById('section-social-v2');
-  if (v2Sec) {
-    v2Sec.dataset.activeV2Tab = nextTab;
-    v2Sec.classList.toggle('is-addons-only', nextTab === 'addons');
-  }
-  let shownPanel = null;
-  document.querySelectorAll('#section-social-v2 [data-v2-panel]').forEach((panel) => {
-    const match = panel.dataset.v2Panel === nextTab;
-    panel.hidden = !match;
-    if (match) shownPanel = panel;
-  });
-  const onV2Page = typeof currentConsolePage === 'string' && currentConsolePage === 'social-v2';
-  const showAddons = onV2Page && nextTab === 'addons';
   const factSec = document.getElementById('section-v2-factcheck');
   const trpgSec = document.getElementById('section-v2-trpg');
-  if (factSec) factSec.hidden = !showAddons;
-  if (trpgSec) trpgSec.hidden = !showAddons;
-  if (nextTab === 'features') {
-    renderV2FeatureHub({ animate: true });
-  } else if (showAddons && typeof window.staggerRevealCards === 'function') {
-    window.staggerRevealCards([factSec, trpgSec].filter(Boolean), { baseDelay: 0, stepMs: 42, sortVisual: false });
-  } else if (shownPanel && typeof window.animateSubPanel === 'function') {
-    window.animateSubPanel(shownPanel);
+  const prevPanels = [];
+  document.querySelectorAll('#section-social-v2 [data-v2-panel]').forEach((p) => {
+    if (!p.hidden) prevPanels.push(p);
+  });
+  if (factSec && !factSec.hidden) prevPanels.push(factSec);
+  if (trpgSec && !trpgSec.hidden) prevPanels.push(trpgSec);
+
+  let shownPanel = null;
+  const showAddons = onV2Page && nextTab === 'addons';
+  const applyDom = () => {
+    if (v2Sec) {
+      v2Sec.dataset.activeV2Tab = nextTab;
+      v2Sec.classList.toggle('is-addons-only', nextTab === 'addons');
+    }
+    document.querySelectorAll('#section-social-v2 [data-v2-panel]').forEach((panel) => {
+      const match = panel.dataset.v2Panel === nextTab;
+      panel.hidden = !match;
+      if (match) shownPanel = panel;
+    });
+    if (factSec) factSec.hidden = !showAddons;
+    if (trpgSec) trpgSec.hidden = !showAddons;
+    if (nextTab === 'features') renderV2FeatureHub({ animate: false });
+  };
+
+  const shouldAnim = Boolean(animate && onV2Page && motion.changed && typeof window.transitionSubTabPanels === 'function');
+  if (shouldAnim) {
+    window.transitionSubTabPanels({
+      prevEls: prevPanels,
+      nextEls: () => (showAddons ? [factSec, trpgSec].filter(Boolean) : [shownPanel].filter(Boolean)),
+      dir: motion.dir,
+      span: motion.span,
+      hostCard: (prevTab !== 'addons' && nextTab !== 'addons') ? v2Sec : null,
+      animate: true,
+      applyVisibility: applyDom,
+    });
+  } else {
+    applyDom();
   }
   document.getElementById('v2MainTabs')?.__lgSeg?.sync();
 }
@@ -2588,7 +2610,7 @@ function mountLiquidSegmented(track, { itemSelector, activeClass, onPick }) {
     activeClass: 'is-active',
     onPick: (btn) => setV2MainTab(btn.dataset.v2MainTab),
   });
-  setV2MainTab(currentV2MainTab || 'wake');
+  setV2MainTab(currentV2MainTab || 'wake', { animate: false });
   // 页面从隐藏切到可见时由 ResizeObserver 校准；这里补一次首帧定位
   if (seg) requestAnimationFrame(() => seg.sync({ immediate: true }));
 })();
@@ -2715,9 +2737,14 @@ function applyPageSubTab(page, targetId, { animate = false } = {}) {
     }
     return;
   }
+  const prevTab = pageSubTabState[page] || spec.defaultTab;
   const activeTab = (targetId && Object.hasOwn(spec.tabs, targetId))
     ? targetId
     : (pageSubTabState[page] && Object.hasOwn(spec.tabs, pageSubTabState[page]) ? pageSubTabState[page] : spec.defaultTab);
+  const tabKeys = Object.keys(spec.tabs);
+  const motion = typeof window.resolveTabDirection === 'function'
+    ? window.resolveTabDirection(tabKeys, prevTab, activeTab)
+    : { dir: 1, span: 1, changed: prevTab !== activeTab };
   pageSubTabState[page] = activeTab;
   const visibleSet = new Set(spec.tabs[activeTab] || []);
   if (nav) {
@@ -2729,21 +2756,38 @@ function applyPageSubTab(page, targetId, { animate = false } = {}) {
     });
     nav.__lgSeg?.sync?.();
   }
+  const prevShownEls = allIds
+    .map((id) => document.getElementById(id))
+    .filter((el) => el && !el.hidden && (!el.dataset?.page || el.dataset.page === page));
   const shownEls = [];
-  for (const id of allIds) {
-    const el = document.getElementById(id);
-    if (!el || (el.dataset?.page && el.dataset.page !== page)) continue;
-    const show = visibleSet.has(id);
-    el.hidden = !show;
-    if (show) shownEls.push(el);
-  }
-  if (page === 'sessions') {
-    const saveBar = document.getElementById('wlSaveBar');
-    if (saveBar) saveBar.hidden = activeTab !== 'section-sessions';
-    if (activeTab === 'section-sessions-v2-tools') {
-      const det = document.querySelector('#section-sessions-v2-tools details');
-      if (det) det.open = true;
+  const applyDom = () => {
+    for (const id of allIds) {
+      const el = document.getElementById(id);
+      if (!el || (el.dataset?.page && el.dataset.page !== page)) continue;
+      const show = visibleSet.has(id);
+      el.hidden = !show;
+      if (show) shownEls.push(el);
     }
+    if (page === 'sessions') {
+      const saveBar = document.getElementById('wlSaveBar');
+      if (saveBar) saveBar.hidden = activeTab !== 'section-sessions';
+      if (activeTab === 'section-sessions-v2-tools') {
+        const det = document.querySelector('#section-sessions-v2-tools details');
+        if (det) det.open = true;
+      }
+    }
+  };
+  if (animate && motion.changed && typeof window.transitionSubTabPanels === 'function') {
+    window.transitionSubTabPanels({
+      prevEls: prevShownEls,
+      nextEls: () => shownEls,
+      dir: motion.dir,
+      span: motion.span,
+      animate: true,
+      applyVisibility: applyDom,
+    });
+  } else {
+    applyDom();
   }
   if (page === 'memory') {
     if (activeTab === 'section-semantic-aux' && typeof loadSemanticAuxPanel === 'function') {
@@ -2751,9 +2795,6 @@ function applyPageSubTab(page, targetId, { animate = false } = {}) {
     } else if (activeTab === 'section-sqlite-memory') {
       requestAnimationFrame(() => document.getElementById('memMainTabs')?.__lgSeg?.sync?.({ immediate: true }));
     }
-  }
-  if (animate && shownEls.length && typeof window.staggerRevealCards === 'function') {
-    window.staggerRevealCards(shownEls, { baseDelay: 0, stepMs: 38, sortVisual: false });
   }
 }
 
@@ -2780,12 +2821,12 @@ window.revealSectionInSubTabs = function (page, sectionOrTargetId) {
       'section-onboarding-checklist',
     ]);
     const obTab = validOb.has(sectionOrTargetId) ? sectionOrTargetId : 'section-onboarding-status';
-    if (typeof window.setOnboardingSubTab === 'function') window.setOnboardingSubTab(obTab);
+    if (typeof window.setOnboardingSubTab === 'function') window.setOnboardingSubTab(obTab, { animate: false });
     return;
   }
   if (page === 'social-v2') {
     if (sectionOrTargetId === 'section-v2-factcheck' || sectionOrTargetId === 'section-v2-trpg') {
-      setV2MainTab('addons');
+      setV2MainTab('addons', { animate: false });
     }
     return;
   }
@@ -2802,6 +2843,8 @@ window.revealSectionInSubTabs = function (page, sectionOrTargetId) {
   }
   applyPageSubTab(page, matchedTab || spec.defaultTab, { animate: false });
 };
+window.applyPageSubTab = applyPageSubTab;
+window.setV2MainTab = setV2MainTab;
 
 (function mountPageJumpNavs() {
   document.querySelectorAll('.page-jump-nav').forEach((nav) => {

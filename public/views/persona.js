@@ -1030,23 +1030,46 @@ try {
   if (['role', 'studio', 'voice', 'mood', 'style', 'stickers'].includes(savedTab)) currentPersonaTab = savedTab;
 } catch {}
 
-function setPersonaMainTab(tab) {
+function setPersonaMainTab(tab, { animate = true } = {}) {
   const valid = ['role', 'studio', 'voice', 'mood', 'style', 'stickers'];
+  const prevTab = currentPersonaTab || 'role';
   currentPersonaTab = valid.includes(tab) ? tab : 'role';
+  const onPersonaPage = typeof currentConsolePage === 'string' && currentConsolePage === 'persona';
+  const motion = typeof window.resolveTabDirection === 'function'
+    ? window.resolveTabDirection(valid, prevTab, currentPersonaTab)
+    : { dir: 1, span: 1, changed: prevTab !== currentPersonaTab };
   try { localStorage.setItem(PERSONA_TAB_KEY, currentPersonaTab); } catch {}
   document.querySelectorAll('#personaMainTabs [data-persona-tab]').forEach((btn) => {
     const active = btn.dataset.personaTab === currentPersonaTab;
     btn.classList.toggle('is-active', active);
     btn.setAttribute('aria-selected', String(active));
   });
-  document.querySelectorAll('[data-persona-panel]').forEach((panel) => {
-    const k = panel.dataset.personaPanel;
-    const visible = k === currentPersonaTab;
-    panel.classList.toggle('persona-tab-hidden', !visible);
-    if (k === 'studio' || k === 'voice' || k === 'mood' || k === 'stickers') {
-      panel.classList.add('span-all');
-    }
-  });
+  const allPanels = Array.from(document.querySelectorAll('[data-persona-panel]'));
+  const prevPanels = allPanels.filter((p) => !p.hidden && !p.classList.contains('persona-tab-hidden'));
+  const nextPanels = [];
+  const applyDom = () => {
+    allPanels.forEach((panel) => {
+      const k = panel.dataset.personaPanel;
+      const visible = k === currentPersonaTab;
+      panel.classList.toggle('persona-tab-hidden', !visible);
+      if (k === 'studio' || k === 'voice' || k === 'mood' || k === 'stickers') {
+        panel.classList.add('span-all');
+      }
+      if (visible) nextPanels.push(panel);
+    });
+  };
+  if (animate && onPersonaPage && motion.changed && typeof window.transitionSubTabPanels === 'function') {
+    window.transitionSubTabPanels({
+      prevEls: prevPanels,
+      nextEls: () => nextPanels,
+      dir: motion.dir,
+      span: motion.span,
+      animate: true,
+      applyVisibility: applyDom,
+    });
+  } else {
+    applyDom();
+  }
   if (currentPersonaTab === 'studio' && typeof loadRefImages === 'function') {
     void loadRefImages();
   }
@@ -1081,6 +1104,6 @@ function setPersonaMainTab(tab) {
     });
     if (seg) requestAnimationFrame(() => seg.sync({ immediate: true }));
   }
-  setPersonaMainTab(currentPersonaTab);
+  setPersonaMainTab(currentPersonaTab, { animate: false });
 })();
 

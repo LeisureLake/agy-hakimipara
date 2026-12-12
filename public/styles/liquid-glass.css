@@ -5364,4 +5364,143 @@
     margin-bottom: 0;
   }
 
+  /* ── v3.5.0-beta.15: Apple iOS 26 / Emil Kowalski 液态玻璃二级分段空间同向衔接动画 ── */
+  .lg-tab-stage-rel {
+    position: relative;
+  }
+  @keyframes lgTabGhostCardExit {
+    0% {
+      opacity: 0.92;
+      transform: translate3d(0, 0, 0) scale(1);
+    }
+    100% {
+      opacity: 0;
+      transform: translate3d(var(--lg-tab-exit-shift, -10px), 0, 0) scale(0.991);
+    }
+  }
+  @keyframes lgTabGhostChildDefocus {
+    0% {
+      filter: blur(0);
+    }
+    100% {
+      filter: blur(2.2px);
+    }
+  }
+  @keyframes lgTabGhostPanelExit {
+    0% {
+      opacity: 0.92;
+      transform: translate3d(0, 0, 0) scale(1);
+      filter: blur(0);
+    }
+    100% {
+      opacity: 0;
+      transform: translate3d(var(--lg-tab-exit-shift, -10px), 0, 0) scale(0.992);
+      filter: blur(2.4px);
+    }
+  }
+  @keyframes lgTabCardEnter {
+    0% {
+      opacity: 0;
+      transform: translate3d(var(--lg-tab-shift, 14px), 1.5px, 0) scale(0.992);
+    }
+    100% {
+      opacity: 1;
+      transform: translate3d(0, 0, 0) scale(1);
+    }
+  }
+  @keyframes lgTabOpticalFocus {
+    0% {
+      filter: blur(2.4px);
+    }
+    100% {
+      filter: blur(0);
+    }
+  }
+  @keyframes lgTabPanelEnter {
+    0% {
+      opacity: 0;
+      transform: translate3d(var(--lg-tab-shift, 14px), 1.5px, 0) scale(0.993);
+      filter: blur(2.6px);
+    }
+    70% {
+      filter: blur(0);
+    }
+    100% {
+      opacity: 1;
+      transform: translate3d(0, 0, 0) scale(1);
+      filter: blur(0);
+    }
+  }
+  @keyframes lgTabCausticSweep {
+    0% {
+      opacity: 0;
+      background-position: calc(50% - var(--lg-tab-dir, 1) * 55%) 0;
+    }
+    38% {
+      opacity: 0.62;
+    }
+    100% {
+      opacity: 0;
+      background-position: calc(50% + var(--lg-tab-dir, 1) * 55%) 0;
+    }
+  }
+  html:not(.spring-reduced-motion) section.card.lg-tab-exit-ghost {
+    animation: lgTabGhostCardExit 0.165s cubic-bezier(0.32, 0.72, 0, 1) both !important;
+  }
+  html:not(.spring-reduced-motion) section.card.lg-tab-exit-ghost > *:not(.ms-lg-thumb) {
+    animation: lgTabGhostChildDefocus 0.165s cubic-bezier(0.32, 0.72, 0, 1) both;
+  }
+  html:not(.spring-reduced-motion) .lg-tab-exit-ghost:not(section.card) {
+    animation: lgTabGhostPanelExit 0.16s cubic-bezier(0.32, 0.72, 0, 1) both !important;
+  }
+  /* 顶层玻璃卡：根节点只跑合成器位移与透明度（不挂 filter:blur，严防 Chromium backdrop-filter 掉帧闪烁），内部子层跑焦平面凝结，外加同向焦散流光掠影 */
+  html:not(.spring-reduced-motion) section.card.is-lg-tab-enter {
+    animation: lgTabCardEnter 0.235s cubic-bezier(0.22, 1, 0.36, 1) var(--lg-tab-delay, 0ms) both !important;
+  }
+  html:not(.spring-reduced-motion) section.card.is-lg-tab-enter > *:not(.ms-lg-thumb) {
+    animation: lgTabOpticalFocus 0.17s cubic-bezier(0.22, 1, 0.36, 1) var(--lg-tab-delay, 0ms) both;
+  }
+  html:not(.spring-reduced-motion):not([data-theme-variant^="google-"]) section.card.is-lg-tab-enter::after {
+    content: "";
+    position: absolute;
+    inset: 0;
+    border-radius: inherit;
+    pointer-events: none;
+    z-index: 2;
+    background: linear-gradient(
+      108deg,
+      transparent 28%,
+      rgba(255, 255, 255, 0.26) 46%,
+      rgba(125, 211, 252, 0.18) 52%,
+      transparent 72%
+    );
+    background-size: 220% 100%;
+    background-repeat: no-repeat;
+    animation: lgTabCausticSweep 0.24s cubic-bezier(0.22, 1, 0.36, 1) var(--lg-tab-delay, 0ms) both;
+  }
+  html[data-theme="dark"]:not(.spring-reduced-motion):not([data-theme-variant^="google-"]) section.card.is-lg-tab-enter::after {
+    background: linear-gradient(
+      108deg,
+      transparent 28%,
+      rgba(255, 255, 255, 0.14) 46%,
+      rgba(56, 189, 248, 0.14) 52%,
+      transparent 72%
+    );
+    background-size: 220% 100%;
+    background-repeat: no-repeat;
+  }
+  /* 卡片内嵌子面板（无自身 backdrop-filter）：直接合一执行空间同向滑入 + 2.6px 焦平面凝结 */
+  html:not(.spring-reduced-motion) .is-lg-tab-enter:not(section.card) {
+    animation: lgTabPanelEnter 0.225s cubic-bezier(0.22, 1, 0.36, 1) var(--lg-tab-delay, 0ms) both !important;
+  }
+  @media (prefers-reduced-motion: reduce) {
+    .lg-tab-exit-ghost {
+      display: none !important;
+    }
+    .is-lg-tab-enter,
+    .is-lg-tab-enter > * {
+      animation: none !important;
+    }
+  }
+
 
