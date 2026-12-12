@@ -8123,3 +8123,339 @@
       inset 0 -1px 1.4px rgba(148, 163, 184, 0.20),
       0 2px 5px rgba(15, 23, 42, 0.24);
   }
+
+  /* ================= v3.5.0-beta.32: 「去白雾 · 真水晶折射」光学重构 — 剥离双层厚白底、全站接入超椭圆曲边折射、135°/315° 双对角菲涅尔镜面亮边、Clear 锁屏级超清透水晶档与微米柔光字色护栏 ================= */
+
+  /* 1) 主玻璃板与内嵌层级彻底拆掉厚白雾底色（消除外层 0.62~0.72 + 内层 0.78~0.88 = 97% 死白磨砂叠加） */
+  html:root:not([data-theme="dark"]):not([data-theme-variant^="google-"]):not([data-reduced-transparency="1"]):not(.lg-reduced-transparency) {
+    --card: rgba(255, 255, 255, 0.24);
+    --surface: rgba(255, 255, 255, 0.24);
+    --topbar-bg: rgba(255, 255, 255, 0.22);
+    --save-bar-bg: rgba(255, 255, 255, 0.28);
+    --surface-subtle: rgba(255, 255, 255, 0.13);
+    --surface-sunken: rgba(15, 23, 42, 0.046);
+    --surface-chip: rgba(255, 255, 255, 0.15);
+    --surface-chip-strong: rgba(255, 255, 255, 0.24);
+    --surface-hover: rgba(255, 255, 255, 0.34);
+    --surface-open: rgba(255, 255, 255, 0.18);
+    --card-border: rgba(255, 255, 255, 0.58);
+    --border-subtle: rgba(255, 255, 255, 0.38);
+    --text-strong: #060916;
+    --text: #0e1326;
+    --text-secondary: #1b223d;
+    --label: #1f2645;
+    --muted: #262e50;
+    --muted-soft: #333c62;
+  }
+
+  /* 自定义壁纸浅色模式：不再反刷 0.62 乳白雾，改为 0.18~0.20 高透折射冰晶层让壁纸色彩直接穿透 */
+  html[data-has-custom-bg="1"]:not([data-theme="dark"]):not([data-theme-variant^="google-"]):not([data-reduced-transparency="1"]):not(.lg-reduced-transparency),
+  html.has-custom-bg:not([data-theme="dark"]):not([data-theme-variant^="google-"]):not([data-reduced-transparency="1"]):not(.lg-reduced-transparency) {
+    --card: rgba(255, 255, 255, 0.19);
+    --surface: rgba(255, 255, 255, 0.20);
+    --topbar-bg: rgba(255, 255, 255, 0.18);
+    --save-bar-bg: rgba(255, 255, 255, 0.24);
+    --surface-subtle: rgba(255, 255, 255, 0.12);
+    --surface-sunken: rgba(15, 23, 42, 0.052);
+    --surface-chip: rgba(255, 255, 255, 0.14);
+    --surface-chip-strong: rgba(255, 255, 255, 0.22);
+    --surface-hover: rgba(255, 255, 255, 0.32);
+    --card-border: rgba(255, 255, 255, 0.62);
+  }
+
+  /* 自定义壁纸深色模式：同步降低烟熏底雾至 0.26~0.30，释放深色空间玻璃通透感 */
+  html[data-theme="dark"][data-has-custom-bg="1"]:not([data-theme-variant^="google-"]):not([data-reduced-transparency="1"]):not(.lg-reduced-transparency),
+  html.has-custom-bg[data-theme="dark"]:not([data-theme-variant^="google-"]):not([data-reduced-transparency="1"]):not(.lg-reduced-transparency) {
+    --card: rgba(10, 16, 34, 0.28);
+    --surface: rgba(10, 16, 34, 0.30);
+    --topbar-bg: rgba(10, 16, 34, 0.26);
+    --save-bar-bg: rgba(12, 18, 38, 0.34);
+    --surface-subtle: rgba(255, 255, 255, 0.055);
+    --surface-sunken: rgba(4, 8, 20, 0.28);
+    --surface-chip: rgba(255, 255, 255, 0.075);
+    --surface-chip-strong: rgba(255, 255, 255, 0.12);
+    --card-border: rgba(255, 255, 255, 0.22);
+  }
+
+  /* 2) 顶栏 💧「清透 Clear」预设（iOS 26 锁屏 / visionOS 悬浮窗级超低雾度 9%~10% 全透明水晶玻璃）与「棱镜 Prism」预设 */
+  html[data-optics-preset="clear"]:not([data-theme="dark"]):not([data-theme-variant^="google-"]):not([data-reduced-transparency="1"]):not(.lg-reduced-transparency) {
+    --card: rgba(255, 255, 255, 0.09);
+    --surface: rgba(255, 255, 255, 0.10);
+    --topbar-bg: rgba(255, 255, 255, 0.09);
+    --save-bar-bg: rgba(255, 255, 255, 0.15);
+    --surface-subtle: rgba(255, 255, 255, 0.07);
+    --surface-sunken: rgba(15, 23, 42, 0.055);
+    --surface-chip: rgba(255, 255, 255, 0.09);
+    --surface-chip-strong: rgba(255, 255, 255, 0.15);
+    --surface-hover: rgba(255, 255, 255, 0.24);
+    --surface-open: rgba(255, 255, 255, 0.11);
+    --card-border: rgba(255, 255, 255, 0.68);
+  }
+  html[data-theme="dark"][data-optics-preset="clear"]:not([data-theme-variant^="google-"]):not([data-reduced-transparency="1"]):not(.lg-reduced-transparency) {
+    --card: rgba(8, 13, 28, 0.14);
+    --surface: rgba(8, 13, 28, 0.15);
+    --topbar-bg: rgba(8, 13, 28, 0.13);
+    --save-bar-bg: rgba(10, 16, 34, 0.20);
+    --surface-subtle: rgba(255, 255, 255, 0.04);
+    --surface-sunken: rgba(4, 8, 20, 0.22);
+    --surface-chip: rgba(255, 255, 255, 0.055);
+    --surface-chip-strong: rgba(255, 255, 255, 0.095);
+    --surface-hover: rgba(255, 255, 255, 0.16);
+    --card-border: rgba(255, 255, 255, 0.26);
+  }
+  html[data-optics-preset="prism"]:not([data-theme="dark"]):not([data-theme-variant^="google-"]):not([data-reduced-transparency="1"]):not(.lg-reduced-transparency) {
+    --card: rgba(255, 255, 255, 0.15);
+    --surface: rgba(255, 255, 255, 0.16);
+    --topbar-bg: rgba(255, 255, 255, 0.14);
+    --surface-subtle: rgba(255, 255, 255, 0.09);
+    --surface-chip: rgba(255, 255, 255, 0.12);
+    --surface-chip-strong: rgba(255, 255, 255, 0.19);
+    --card-border: rgba(255, 255, 255, 0.72);
+  }
+  html[data-theme="dark"][data-optics-preset="prism"]:not([data-theme-variant^="google-"]):not([data-reduced-transparency="1"]):not(.lg-reduced-transparency) {
+    --card: rgba(10, 16, 36, 0.20);
+    --surface: rgba(10, 16, 36, 0.22);
+    --topbar-bg: rgba(10, 16, 36, 0.18);
+    --card-border: rgba(255, 255, 255, 0.28);
+  }
+
+  /* 3) 侧边栏、顶栏、大卡片与首页指标卡：统一接入超椭圆曲边 SVG 折射滤镜 + 135°/315° 双对角菲涅尔镜面亮边 + 1px 外缘接触微暗轮廓 */
+  html:not(.lg-webgl-on):not([data-theme-variant^="google-"]) .sidebar,
+  html[data-has-custom-bg="1"]:not([data-theme-variant^="google-"]) .sidebar {
+    background: var(--surface);
+    backdrop-filter: var(--lg-card-filter, blur(8px) saturate(195%) brightness(1.03));
+    -webkit-backdrop-filter: var(--lg-card-filter, blur(8px) saturate(195%) brightness(1.03));
+  }
+  html:not([data-theme-variant^="google-"]) :is(.card, .topbar, .overview-summary > .metric) {
+    border-color: var(--card-border) !important;
+  }
+  html:not([data-theme="dark"]):not([data-theme-variant^="google-"]) :is(.card, .sidebar, .topbar, .overview-summary > .metric) {
+    box-shadow:
+      inset 0 1.5px 1px rgba(255, 255, 255, 0.90),
+      inset 1.2px 0 2px rgba(56, 189, 248, calc(0.18 * var(--lg-disp-gain, 1))),
+      inset -1.2px 0 2px rgba(232, 121, 249, calc(0.14 * var(--lg-disp-gain, 1))),
+      inset 0 -1px 1.2px rgba(255, 255, 255, 0.56),
+      0 0 0 0.75px rgba(15, 23, 42, 0.12),
+      0 18px 44px -12px rgba(15, 23, 42, 0.18),
+      0 4px 12px -2px rgba(15, 23, 42, 0.08);
+  }
+  html[data-theme="dark"]:not([data-theme-variant^="google-"]) :is(.card, .sidebar, .topbar, .overview-summary > .metric) {
+    box-shadow:
+      inset 0 1.4px 1px rgba(255, 255, 255, 0.36),
+      inset 1.2px 0 2.2px rgba(56, 189, 248, calc(0.24 * var(--lg-disp-gain, 1))),
+      inset -1.2px 0 2.2px rgba(232, 121, 249, calc(0.20 * var(--lg-disp-gain, 1))),
+      inset 0 -1px 1.2px rgba(255, 255, 255, 0.14),
+      0 0 0 0.75px rgba(0, 0, 0, 0.46),
+      0 20px 48px -12px rgba(0, 0, 0, 0.54);
+  }
+  /* Apple WWDC25 标志性 135° 左上与 315° 右下双对角菲涅尔镜面折射棱边（静态起始角 135deg，零重绘开销） */
+  html:not([data-theme-variant^="google-"]):not([data-reduced-transparency="1"]):not(.lg-reduced-transparency) :is(.card, .sidebar, .topbar, .overview-summary > .metric)::before {
+    content: "";
+    position: absolute;
+    inset: 0;
+    border-radius: inherit;
+    padding: 1.25px;
+    background: conic-gradient(
+      from 135deg,
+      rgba(255, 255, 255, 0.96) 0deg,
+      rgba(186, 230, 253, 0.34) 72deg,
+      rgba(255, 255, 255, 0.14) 108deg,
+      rgba(255, 255, 255, 0.84) 180deg,
+      rgba(216, 180, 254, 0.30) 252deg,
+      rgba(255, 255, 255, 0.14) 292deg,
+      rgba(255, 255, 255, 0.96) 360deg
+    );
+    -webkit-mask: linear-gradient(#000 0 0) content-box, linear-gradient(#000 0 0);
+    -webkit-mask-composite: xor;
+    mask: linear-gradient(#000 0 0) content-box, linear-gradient(#000 0 0);
+    mask-composite: exclude;
+    opacity: clamp(0.28, calc(0.76 * var(--lg-rim-gain, 1)), 1);
+    pointer-events: none;
+    z-index: 1;
+  }
+  html[data-theme="dark"]:not([data-theme-variant^="google-"]):not([data-reduced-transparency="1"]):not(.lg-reduced-transparency) :is(.card, .sidebar, .topbar, .overview-summary > .metric)::before {
+    opacity: clamp(0.18, calc(0.46 * var(--lg-rim-gain, 1)), 0.78);
+  }
+
+  /* 4) 剥离首页三联实时监控子卡、模型选择卡、思考强度栏与全站内嵌子槽的“第二层白漆”与冗余双层 backdrop-filter */
+  html:not([data-theme-variant^="google-"]) :is(
+    button.ov-live-item,
+    .ov-live-item,
+    button.ms-model-card:not(.is-selected),
+    .v2-feat,
+    details.settings-group,
+    #ovClientLsSpeedupDrawer,
+    .mem-sub-section,
+    .bili-account-card,
+    .ob-status-card
+  ) {
+    backdrop-filter: none !important;
+    -webkit-backdrop-filter: none !important;
+  }
+  html:not([data-theme="dark"]):not([data-theme-variant^="google-"]) :is(
+    button.ov-live-item,
+    .ov-live-item,
+    button.ms-model-card:not(.is-selected)
+  ) {
+    border-radius: var(--lg-r-card-inner, 16px);
+    background: linear-gradient(165deg, rgba(255, 255, 255, 0.22) 0%, rgba(255, 255, 255, 0.08) 100%);
+    border: 1px solid rgba(255, 255, 255, 0.56);
+    box-shadow:
+      inset 0 1px 0.8px rgba(255, 255, 255, 0.82),
+      inset 0 -1px 1.2px rgba(15, 23, 42, 0.045),
+      0 6px 16px -8px rgba(15, 23, 42, 0.10);
+  }
+  html[data-optics-preset="clear"]:not([data-theme="dark"]):not([data-theme-variant^="google-"]) :is(
+    button.ov-live-item,
+    .ov-live-item,
+    button.ms-model-card:not(.is-selected)
+  ) {
+    background: linear-gradient(165deg, rgba(255, 255, 255, 0.12) 0%, rgba(255, 255, 255, 0.04) 100%);
+    border-color: rgba(255, 255, 255, 0.62);
+  }
+  html[data-theme="dark"]:not([data-theme-variant^="google-"]) :is(
+    button.ov-live-item,
+    .ov-live-item,
+    button.ms-model-card:not(.is-selected)
+  ) {
+    border-radius: var(--lg-r-card-inner, 16px);
+    background: linear-gradient(165deg, rgba(255, 255, 255, 0.075) 0%, rgba(255, 255, 255, 0.025) 100%);
+    border: 1px solid rgba(255, 255, 255, 0.14);
+    box-shadow:
+      inset 0 1px 0.8px rgba(255, 255, 255, 0.20),
+      0 6px 18px -8px rgba(0, 0, 0, 0.36);
+  }
+  html:not([data-theme="dark"]):not([data-theme-variant^="google-"]) :is(
+    button.ov-live-item:hover:not(:disabled),
+    button.ms-model-card:not(.is-selected):hover:not(:disabled)
+  ) {
+    background: linear-gradient(165deg, rgba(255, 255, 255, 0.34) 0%, rgba(255, 255, 255, 0.16) 100%);
+    border-color: rgba(99, 102, 241, 0.44);
+  }
+  /* 扩展渠道内部行按钮 (.ov-ch-row) 剥离全局药丸白底，恢复清透悬浮行 */
+  html:not([data-theme-variant^="google-"]) .ov-channels-tile button.ov-ch-row {
+    background: transparent !important;
+    border-color: transparent !important;
+    box-shadow: none !important;
+    backdrop-filter: none !important;
+    -webkit-backdrop-filter: none !important;
+    border-radius: 9px;
+  }
+  html:not([data-theme="dark"]):not([data-theme-variant^="google-"]) .ov-channels-tile button.ov-ch-row:hover:not(:disabled) {
+    background: rgba(255, 255, 255, 0.22) !important;
+  }
+  html[data-theme="dark"]:not([data-theme-variant^="google-"]) .ov-channels-tile button.ov-ch-row:hover:not(:disabled) {
+    background: rgba(255, 255, 255, 0.08) !important;
+  }
+  /* 指标小胶囊 (.ov-stat-chip)、测速折叠槽 (#ovClientLsSpeedupDrawer)、功能卡片 (.v2-feat) 与顶栏搜索框去白雾 */
+  html:not([data-theme="dark"]):not([data-theme-variant^="google-"]) .ov-stat-chip {
+    background: rgba(255, 255, 255, 0.16);
+    border-color: rgba(255, 255, 255, 0.52);
+    box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.68);
+  }
+  html:not([data-theme="dark"]):not([data-theme-variant^="google-"]) :is(
+    #ovClientLsSpeedupDrawer,
+    .v2-feat,
+    details.settings-group,
+    .wake-slider-bar,
+    .sc-asr-card,
+    .sc-sliders-card,
+    .sc-rhythm-card,
+    .mem-topbar,
+    .mem-sidebar-pane,
+    .mem-detail-pane,
+    .mem-glass-card
+  ) {
+    background: rgba(255, 255, 255, 0.14) !important;
+    border-color: rgba(255, 255, 255, 0.50) !important;
+    box-shadow:
+      inset 0 1px 0.6px rgba(255, 255, 255, 0.72),
+      inset 0 -1px 1.2px rgba(15, 23, 42, 0.035);
+  }
+  html[data-optics-preset="clear"]:not([data-theme="dark"]):not([data-theme-variant^="google-"]) :is(
+    #ovClientLsSpeedupDrawer,
+    .v2-feat,
+    details.settings-group,
+    .wake-slider-bar,
+    .sc-asr-card,
+    .sc-sliders-card,
+    .sc-rhythm-card,
+    .mem-topbar,
+    .mem-sidebar-pane,
+    .mem-detail-pane,
+    .mem-glass-card
+  ) {
+    background: rgba(255, 255, 255, 0.075) !important;
+  }
+  html:not([data-theme="dark"]):not([data-theme-variant^="google-"]) .topbar-search {
+    background: rgba(255, 255, 255, 0.18);
+    border-color: rgba(255, 255, 255, 0.56);
+    box-shadow: inset 0 1px 2px rgba(15, 23, 42, 0.06), 0 1px 0 rgba(255, 255, 255, 0.72);
+  }
+  /* 侧边栏选中项与分段滑块静止霜面层：从 0.86~0.92 实心白贴纸降为 0.24~0.44 透光冰晶胶囊 */
+  html:not([data-theme="dark"]):not([data-theme-variant^="google-"]) .sidebar .nav-item.active {
+    background: linear-gradient(180deg, rgba(255, 255, 255, 0.44) 0%, rgba(255, 255, 255, 0.22) 100%);
+    border-color: rgba(255, 255, 255, 0.76);
+  }
+  html:not([data-theme="dark"]):not([data-theme-variant^="google-"]) :is(.ms-lg-thumb::before, .lg-seg-thumb::before) {
+    background: linear-gradient(
+      176deg,
+      rgba(255, 255, 255, 0.48) 0%,
+      rgba(245, 249, 255, 0.30) 54%,
+      rgba(232, 240, 255, 0.40) 100%
+    );
+    box-shadow: inset 0 1.2px 0.8px rgba(255, 255, 255, 0.88);
+  }
+  html[data-optics-preset="clear"]:not([data-theme="dark"]):not([data-theme-variant^="google-"]) :is(.ms-lg-thumb::before, .lg-seg-thumb::before) {
+    background: linear-gradient(
+      176deg,
+      rgba(255, 255, 255, 0.28) 0%,
+      rgba(245, 249, 255, 0.14) 54%,
+      rgba(232, 240, 255, 0.22) 100%
+    );
+  }
+  html:not([data-theme="dark"]):not([data-theme-variant^="google-"]) .ms-effort-track {
+    background: rgba(15, 23, 42, 0.055);
+    border-color: rgba(255, 255, 255, 0.54);
+  }
+
+  /* 5) Apple 自适应微米柔光字色可读性护栏（不靠涂厚白底，靠紧贴字形的反向微光晕保证复杂壁纸上字字刀刻般清晰） */
+  html:not([data-theme="dark"]):not([data-theme-variant^="google-"]) :is(.card, .sidebar, .topbar, .overview-summary > .metric, .page-heading) {
+    text-shadow:
+      0 1px 1.5px rgba(255, 255, 255, 0.68),
+      0 0 10px rgba(255, 255, 255, 0.28);
+  }
+  html:is([data-has-custom-bg="1"], [data-optics-preset="clear"]):not([data-theme="dark"]):not([data-theme-variant^="google-"]) :is(.card, .sidebar, .topbar, .overview-summary > .metric, .page-heading) {
+    text-shadow:
+      0 1px 2px rgba(255, 255, 255, 0.86),
+      0 0 14px rgba(255, 255, 255, 0.46);
+  }
+  html[data-theme="dark"]:is([data-has-custom-bg="1"], [data-optics-preset="clear"]):not([data-theme-variant^="google-"]) :is(.card, .sidebar, .topbar, .overview-summary > .metric, .page-heading) {
+    text-shadow:
+      0 1px 2px rgba(0, 0, 0, 0.68),
+      0 0 12px rgba(0, 0, 0, 0.34);
+  }
+  /* 实心蓝紫主按钮与高饱和语义徽章保持纯净无白晕字影 */
+  html:not([data-theme-variant^="google-"]) :is(.primary, #silentOn.active, #silentOff.active, .ms-vendor-tabs button.active, .pill, .v2-feat-cost, .sm-pill) {
+    text-shadow: none;
+  }
+
+  /* 6) 系统「降低透明度」无障碍最高优先级兜底（确保 P5-3 省电/无障碍模式始终回退高可读实色底且屏蔽 ::before 镜面环） */
+  @media (prefers-reduced-transparency: reduce) {
+    :root:not([data-theme="dark"]) {
+      --surface: #ffffff !important;
+      --card: #ffffff !important;
+      --topbar-bg: #ffffff !important;
+    }
+    [data-theme="dark"] {
+      --surface: #151b26 !important;
+      --card: #151b26 !important;
+      --topbar-bg: #11161e !important;
+    }
+    :is(.card, .sidebar, .topbar, .overview-summary > .metric)::before {
+      display: none !important;
+    }
+  }
+  html:is([data-reduced-transparency="1"], .lg-reduced-transparency) :is(.card, .sidebar, .topbar, .overview-summary > .metric)::before {
+    display: none !important;
+  }

@@ -2382,3 +2382,66 @@ test('Liquid Glass v3.5.0-beta.31: Apple iOS 26 宽胶囊滑块开关 (48×26 / 
   assert.equal(tgEng.isRunning(), false, '滑块着陆后必须正常停止 rAF 零空转');
   assert.equal(swWrap.classList.contains('lg-toggle-live'), false);
 });
+
+test('Liquid Glass v3.5.0-beta.32: 「去白雾 · 真水晶折射」光学重构 — 大卡片/顶栏/侧边栏接通超椭圆曲边 SVG 折射、双层白底剥离、135°/315° 菲涅尔镜面环、Clear 3px 超清透水晶档与微米柔光字色护栏', () => {
+  const lgCss = fs.readFileSync(path.join(REPO_ROOT, 'public/styles/liquid-glass.css'), 'utf8');
+
+  // 1) CSS 去白雾与真水晶折射层级校验
+  assert.match(
+    lgCss,
+    /html\[data-has-custom-bg="1"\]:not\(\[data-theme="dark"\]\):not\(\[data-theme-variant\^="google-"\]\):not\(\[data-reduced-transparency="1"\]\):not\(\.lg-reduced-transparency\)[\s\S]*?--card:\s*rgba\(255,\s*255,\s*255,\s*0\.19\);/,
+    '自定义壁纸浅色模式必须剥离 0.62 浓白雾，降至 0.19 高透折射冰晶层'
+  );
+  assert.match(
+    lgCss,
+    /html\[data-optics-preset="clear"\]:not\(\[data-theme="dark"\]\)[\s\S]*?--card:\s*rgba\(255,\s*255,\s*255,\s*0\.09\);/,
+    '清透 Clear 档必须提供 iOS 26 锁屏 / visionOS 级 9% 超低雾度透明水晶玻璃基底'
+  );
+  assert.match(
+    lgCss,
+    /:is\(\.card,\s*\.sidebar,\s*\.topbar,\s*\.overview-summary\s*>\s*\.metric\)::before\s*\{[\s\S]*?conic-gradient\(\s*from\s+135deg,/,
+    '大卡片、侧边栏、顶栏与指标卡必须挂载静态 135°/315° 双对角菲涅尔镜面折射亮边'
+  );
+  assert.match(
+    lgCss,
+    /button\.ov-live-item,\s*\.ov-live-item,\s*button\.ms-model-card:not\(\.is-selected\)\s*\)\s*\{[\s\S]*?rgba\(255,\s*255,\s*255,\s*0\.22\)/,
+    '首页三联实时监控卡与未选中模型卡片必须剥离厚白底，改为单层高透冰晶薄膜'
+  );
+  assert.match(
+    lgCss,
+    /html:is\(\[data-has-custom-bg="1"\],\s*\[data-optics-preset="clear"\]\):not\(\[data-theme="dark"\]\)[\s\S]*?text-shadow:/,
+    '浅色高透水晶与自定义壁纸模式必须启用微米柔光字色可读性护栏'
+  );
+
+  // 2) 运行时光学滤镜管线校验：桌面/浏览器端接通 url(#lg-lens-card) / url(#lg-lens-bar)，且 Regular(8px) -> Clear(3px) -> Prism(5px) 实时切换雾度与 data-optics-preset
+  const h = createLiquidGlassBatchHarness(({ body, document, makeElement }) => {
+    const attach = (n) => { n._ownerDoc = document; return n; };
+    for (const id of [
+      'lgDispImgThumb', 'lgDispImg', 'lgDispImgBar', 'lgDispImgCard',
+      'lgDispThumbR', 'lgDispThumbG', 'lgDispThumbB',
+      'lgDispNodeR', 'lgDispNode', 'lgDispNodeB',
+      'lgDispBarR', 'lgDispBarG', 'lgDispBarB',
+      'lgDispCardR', 'lgDispCardG', 'lgDispCardB',
+    ]) {
+      body.appendChild(attach(makeElement('div', { id })));
+    }
+  });
+
+  // 默认 Regular 预设：data-optics-preset="regular"，挂载 url(#lg-lens-card) blur(8px) 与 url(#lg-lens-bar) blur(9px)
+  assert.equal(h.docEl.dataset.opticsPreset, 'regular');
+  assert.match(h.docEl.style.getPropertyValue('--lg-card-filter'), /url\(#lg-lens-card\)\s+blur\(8px\)/, 'Regular 档大卡片必须接通 url(#lg-lens-card) 与 8px 低雾度柔焦');
+  assert.match(h.docEl.style.getPropertyValue('--lg-bar-filter'), /url\(#lg-lens-bar\)\s+blur\(9px\)/, 'Regular 档顶栏必须接通 url(#lg-lens-bar) 与 9px 低雾度柔焦');
+  assert.equal(h.docEl.style.getPropertyValue('--lg-rim-gain'), '1.000');
+
+  // 切换至「清透 Clear」预设：data-optics-preset="clear"，中心雾度直降至 blur(3px) / blur(4px) 超清透水晶档
+  h.window.__lgOptics.applyPreset('clear', { skipRemote: true });
+  assert.equal(h.docEl.dataset.opticsPreset, 'clear');
+  assert.match(h.docEl.style.getPropertyValue('--lg-card-filter'), /url\(#lg-lens-card\)\s+blur\(3px\)/, 'Clear 档大卡片必须降至 blur(3px) 全透明水晶折射');
+  assert.match(h.docEl.style.getPropertyValue('--lg-bar-filter'), /url\(#lg-lens-bar\)\s+blur\(4px\)/, 'Clear 档顶栏必须降至 blur(4px) 全透明水晶折射');
+
+  // 切换至「棱镜 Prism」预设：data-optics-preset="prism"，blur(5px) + 高镜面增益
+  h.window.__lgOptics.applyPreset('prism', { skipRemote: true });
+  assert.equal(h.docEl.dataset.opticsPreset, 'prism');
+  assert.match(h.docEl.style.getPropertyValue('--lg-card-filter'), /url\(#lg-lens-card\)\s+blur\(5px\)/);
+  assert.ok(parseFloat(h.docEl.style.getPropertyValue('--lg-rim-gain')) > 1.35, 'Prism 档应提升双对角菲涅尔镜面增益');
+});

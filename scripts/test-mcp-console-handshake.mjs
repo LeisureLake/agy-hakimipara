@@ -749,4 +749,12 @@ test('v3.5.0-beta.13 OneBot 已连接自动收起、零跨页泄漏与全量二�
   assert.match(slangQuickBox.innerHTML, /data-feat-toggle="slangInject"\s+checked/, '黑话配置同步后 slangInject 滑块必须切换为 checked');
   assert.match(slangQuickBox.innerHTML, /data-feat-toggle="slangResearch"\s+checked/, '黑话配置同步后 slangResearch 滑块必须切换为 checked');
   assert.match(lgCssSrc, /label\.v2-switch\s*\{[\s\S]*?width:\s*48px;[\s\S]*?height:\s*26px;/, '内嵌面板样式必须包含 48×26 Apple 宽胶囊滑块尺寸');
+
+  // 20) v3.5.0-beta.32 去白雾真水晶折射与 Clear 3px 档位在内嵌 OOPIF 面板下的低雾度 Dual-Kawase 联动校验
+  assert.equal(panel.win.document.documentElement.dataset.opticsPreset, 'regular');
+  assert.match(panel.win.document.documentElement.style.getPropertyValue('--lg-card-filter'), /^blur\(8px\)\s+saturate\(/, '内嵌面板 Regular 档卡片应降至 8px 低雾度硬件模糊');
+  panel.win.__lgOptics.applyPreset('clear', { skipRemote: true });
+  assert.equal(panel.win.document.documentElement.dataset.opticsPreset, 'clear');
+  assert.match(panel.win.document.documentElement.style.getPropertyValue('--lg-card-filter'), /^blur\(3px\)\s+saturate\(/, '内嵌面板 Clear 档卡片应切换为 3px 超清透水晶硬件模糊');
+  panel.win.__lgOptics.applyPreset('regular', { skipRemote: true });
 });

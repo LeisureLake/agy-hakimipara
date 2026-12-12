@@ -138,12 +138,13 @@
     var bx = w * 0.5;
     var by = h * 0.5;
     var minHalf = Math.min(bx, by);
-    var inset = Math.max(1.5, minHalf * 0.06);
+    var inset = Math.max(1.5, minHalf * 0.05);
     var innerMin = Math.max(2.0, minHalf - inset);
     var r = Math.max(1.5, Math.min(innerMin, innerMin * rRatio));
     var hx = (bx - inset) - r;
     var hy = (by - inset) - r;
-    var band = Math.max(3.5, innerMin * 0.62 * curv);
+    // v3.5.0-beta.32: 收紧超椭圆曲面边缘折射带，中心 ~70% 保持 0 畸变清透水晶，圆角边缘呈现锐利斯涅尔弯曲
+    var band = Math.max(3.2, innerMin * 0.36 * curv);
     var curvExp = 1.0 / curv;
     var rawDx = new Float32Array(w * h);
     var rawDy = new Float32Array(w * h);
@@ -212,14 +213,43 @@
     if (elG) elG.setAttribute('scale', gVal.toFixed(3));
     if (elB) elB.setAttribute('scale', bVal.toFixed(3));
   }
+  var OPTICS_PRESETS = {
+    regular: { refract: 1.20, disp: 0.32, rim: 0.82, svgScale: 22, curvature: 1.00, vibrancy: 1.35 },
+    clear:   { refract: 0.95, disp: 0.18, rim: 0.68, svgScale: 16, curvature: 0.85, vibrancy: 1.15 },
+    prism:   { refract: 1.75, disp: 0.72, rim: 1.15, svgScale: 34, curvature: 1.40, vibrancy: 1.75 }
+  };
+  function detectActiveOpticsPreset() {
+    var keys = ['regular', 'clear', 'prism'];
+    for (var i = 0; i < keys.length; i++) {
+      var k = keys[i];
+      var p = OPTICS_PRESETS[k];
+      if (
+        Math.abs(opts.refract - p.refract) <= 0.015 &&
+        Math.abs(opts.disp - p.disp) <= 0.015 &&
+        Math.abs(opts.rim - p.rim) <= 0.015 &&
+        Math.abs(opts.curvature - p.curvature) <= 0.015 &&
+        Math.abs(opts.vibrancy - p.vibrancy) <= 0.015 &&
+        Math.abs(opts.svgScale - p.svgScale) <= 1
+      ) {
+        return k;
+      }
+    }
+    return '';
+  }
   var refreshDropletRimFilterScales = function () {};
   function syncRootOpticalCssVars() {
-    var rootStyle = document.documentElement && document.documentElement.style;
+    var rootEl = document.documentElement;
+    var rootStyle = rootEl && rootEl.style;
     if (!rootStyle) return;
+    var presetKey = detectActiveOpticsPreset();
+    if (rootEl.dataset) {
+      rootEl.dataset.opticsPreset = presetKey || 'custom';
+    }
     rootStyle.setProperty('--lg-curvature', opts.curvature.toFixed(2));
     rootStyle.setProperty('--lg-vibrancy', opts.vibrancy.toFixed(2));
     rootStyle.setProperty('--lg-disp', opts.disp.toFixed(3));
     rootStyle.setProperty('--lg-disp-gain', (opts.disp / 0.42).toFixed(3));
+    rootStyle.setProperty('--lg-rim-gain', (opts.rim / 0.82).toFixed(3));
     refreshDropletRimFilterScales();
   }
   // Apple iOS 26 分段选项卡 (.ms-lg-thumb / .lg-seg-thumb) 专属连续凸水滴贴图：中心平滑放大途经文字 (~1.15x) + 四周圆角边缘球面弯月折射与 RGB 色散
@@ -294,30 +324,35 @@
     try {
       syncRootOpticalCssVars();
       var embeddedPanel = isEmbeddedClientPanel();
+      var presetKey = detectActiveOpticsPreset();
       var baseScale = Number(scaleOverride !== undefined ? scaleOverride : opts.svgScale);
       if (!Number.isFinite(baseScale)) baseScale = 22;
       var vibRatio = Math.max(0.55, Math.min(1.75, opts.vibrancy / 1.35));
       var satThumb = (2.05 * vibRatio).toFixed(2);
       var satSegDrop = (1.92 * vibRatio).toFixed(2);
-      var satCap = (1.55 * vibRatio).toFixed(2);
-      var satPill = (1.65 * vibRatio).toFixed(2);
-      var satBar = (1.55 * vibRatio).toFixed(2);
+      var satCap = (1.68 * vibRatio).toFixed(2);
+      var satPill = (1.72 * vibRatio).toFixed(2);
+      var satBar = (1.72 * vibRatio).toFixed(2);
       var satCard = (1.75 * vibRatio).toFixed(2);
-      var satFallback = Math.round(188 * vibRatio) + '%';
+      var satFallback = Math.round(192 * vibRatio) + '%';
 
-      // 对齐 v3.4.5 丝滑帧率：大面积卡片/顶栏/底栏统一走 Skia 原生双原语 GPU Dual-Kawase 硬件模糊 (blur + saturate)，
-      // 消除 4 原语链式离屏纹理分配与 sticky 顶栏滚动时 10 节点三通道 SVG 滤镜重算掉帧；
-      // 客户端内嵌面板额外旁路 SVG ReferenceFilterOperation，保证 OOPIF 子帧 60/120fps 顺滑滚动。
+      // v3.5.0-beta.32: 按材质档位动态解耦低雾度中心柔焦半径（Clear 3px 超清透水晶 / Prism 5px 棱镜 / Regular 8px 通透玻璃）
+      var cardBlurPx = presetKey === 'clear' ? 3 : (presetKey === 'prism' ? 5 : 8);
+      var barBlurPx = presetKey === 'clear' ? 4 : (presetKey === 'prism' ? 6 : 9);
+      var pillBlurPx = presetKey === 'clear' ? 5 : (presetKey === 'prism' ? 7 : 8);
+      var capBlurPx = presetKey === 'clear' ? 8 : (presetKey === 'prism' ? 11 : 14);
+
+      // 客户端 OOPIF 内嵌面板维持纯净双原语 GPU Dual-Kawase (blur + saturate) 保障 60/120fps，同时接入三档低雾度清透半径
       if (embeddedPanel) {
         var embRoot = document.documentElement && document.documentElement.style;
         if (embRoot) {
           var embActive = baseScale > 0;
           embRoot.setProperty('--lg-thumb-filter', embActive ? 'contrast(1.10) brightness(1.05) saturate(' + satThumb + ')' : 'saturate(' + satFallback + ')');
           embRoot.setProperty('--lg-seg-droplet-filter', embActive ? 'contrast(1.09) brightness(1.06) saturate(' + satSegDrop + ')' : 'saturate(' + satFallback + ')');
-          embRoot.setProperty('--lg-capsule-filter', 'blur(24px) saturate(' + (embActive ? satCap : satFallback) + ')');
-          embRoot.setProperty('--lg-pill-filter', 'blur(12px) saturate(' + (embActive ? satPill : satFallback) + ')');
-          embRoot.setProperty('--lg-bar-filter', 'blur(18px) saturate(' + (embActive ? satBar : satFallback) + ')');
-          embRoot.setProperty('--lg-card-filter', 'blur(15px) saturate(' + (embActive ? satCard : satFallback) + ')');
+          embRoot.setProperty('--lg-capsule-filter', 'blur(' + capBlurPx + 'px) saturate(' + (embActive ? satCap : satFallback) + ')');
+          embRoot.setProperty('--lg-pill-filter', 'blur(' + pillBlurPx + 'px) saturate(' + (embActive ? satPill : satFallback) + ')');
+          embRoot.setProperty('--lg-bar-filter', 'blur(' + barBlurPx + 'px) saturate(' + (embActive ? satBar : satFallback) + ')');
+          embRoot.setProperty('--lg-card-filter', 'blur(' + cardBlurPx + 'px) saturate(' + (embActive ? satCard : satFallback) + ')');
         }
         return;
       }
@@ -330,8 +365,8 @@
         cachedSdfMaps = {
           thumb: generateSliderDropletMapUrl(64, 40, opts.curvature),
           pill: generateSegmentedDropletMapUrl(96, 48, 0.82, opts.curvature),
-          bar: generateAnalyticalSdfMapUrl(128, 32, 0.94, 0.16, opts.curvature),
-          card: generateAnalyticalSdfMapUrl(96, 64, 0.24, 0.20, opts.curvature)
+          bar: generateAnalyticalSdfMapUrl(128, 32, 0.94, 0.06, opts.curvature),
+          card: generateAnalyticalSdfMapUrl(112, 72, 0.24, 0.08, opts.curvature)
         };
         setFeImageHref('lgDispImgThumb', cachedSdfMaps.thumb);
         setFeImageHref('lgDispImg', cachedSdfMaps.pill);
@@ -340,11 +375,12 @@
       }
       var curvBoost = 0.72 + opts.curvature * 0.28;
       var effScale = baseScale * curvBoost;
-      var chroma = Math.max(0, Math.min(0.65, opts.disp * 0.68));
+      var edgeBoost = presetKey === 'clear' ? 1.42 : (presetKey === 'prism' ? 1.28 : 1.12);
+      var chroma = Math.max(0, Math.min(0.68, opts.disp * 0.72));
       setChromaticTripletScale('lgDispThumbR', 'lgDispThumbG', 'lgDispThumbB', (effScale * 0.72) / 32, Math.min(0.72, chroma * 1.15));
       setChromaticTripletScale('lgDispNodeR', 'lgDispNode', 'lgDispNodeB', (effScale * 0.96) / 118, Math.min(0.72, chroma * 1.12));
-      setChromaticTripletScale('lgDispBarR', 'lgDispBarG', 'lgDispBarB', effScale / 640, chroma);
-      setChromaticTripletScale('lgDispCardR', 'lgDispCardG', 'lgDispCardB', (effScale * 0.82) / 480, chroma);
+      setChromaticTripletScale('lgDispBarR', 'lgDispBarG', 'lgDispBarB', (effScale * edgeBoost) / 560, chroma);
+      setChromaticTripletScale('lgDispCardR', 'lgDispCardG', 'lgDispCardB', (effScale * 0.92 * edgeBoost) / 420, chroma);
       if (window.CSS && CSS.supports && CSS.supports('backdrop-filter', 'url(#lg-disp-capsule) blur(4px)')) {
         var rootStyle = document.documentElement.style;
         var active = baseScale > 0;
@@ -362,19 +398,23 @@
         );
         rootStyle.setProperty(
           '--lg-capsule-filter',
-          'blur(24px) saturate(' + (active ? satCap : satFallback) + ')'
+          'blur(' + capBlurPx + 'px) saturate(' + (active ? satCap : satFallback) + ')'
         );
         rootStyle.setProperty(
           '--lg-pill-filter',
-          'blur(12px) saturate(' + (active ? satPill : satFallback) + ')'
+          'blur(' + pillBlurPx + 'px) saturate(' + (active ? satPill : satFallback) + ')'
         );
         rootStyle.setProperty(
           '--lg-bar-filter',
-          'blur(18px) saturate(' + (active ? satBar : satFallback) + ')'
+          active
+            ? 'url(#lg-lens-bar) blur(' + barBlurPx + 'px) contrast(1.07) brightness(1.03) saturate(' + satBar + ')'
+            : 'blur(' + barBlurPx + 'px) saturate(' + satFallback + ')'
         );
         rootStyle.setProperty(
           '--lg-card-filter',
-          'blur(15px) saturate(' + (active ? satCard : satFallback) + ')'
+          active
+            ? 'url(#lg-lens-card) blur(' + cardBlurPx + 'px) contrast(1.06) brightness(1.03) saturate(' + satCard + ')'
+            : 'blur(' + cardBlurPx + 'px) saturate(' + satFallback + ')'
         );
       }
     } catch (e) {}
@@ -1936,29 +1976,6 @@
     if (!cfg.skipRemote) {
       scheduleRemoteOpticsSync(cfg.immediateRemote ? 0 : 220);
     }
-  }
-  var OPTICS_PRESETS = {
-    regular: { refract: 1.20, disp: 0.32, rim: 0.82, svgScale: 22, curvature: 1.00, vibrancy: 1.35 },
-    clear:   { refract: 0.95, disp: 0.18, rim: 0.68, svgScale: 16, curvature: 0.85, vibrancy: 1.15 },
-    prism:   { refract: 1.75, disp: 0.72, rim: 1.15, svgScale: 34, curvature: 1.40, vibrancy: 1.75 }
-  };
-  function detectActiveOpticsPreset() {
-    var keys = ['regular', 'clear', 'prism'];
-    for (var i = 0; i < keys.length; i++) {
-      var k = keys[i];
-      var p = OPTICS_PRESETS[k];
-      if (
-        Math.abs(opts.refract - p.refract) <= 0.015 &&
-        Math.abs(opts.disp - p.disp) <= 0.015 &&
-        Math.abs(opts.rim - p.rim) <= 0.015 &&
-        Math.abs(opts.curvature - p.curvature) <= 0.015 &&
-        Math.abs(opts.vibrancy - p.vibrancy) <= 0.015 &&
-        Math.abs(opts.svgScale - p.svgScale) <= 1
-      ) {
-        return k;
-      }
-    }
-    return '';
   }
   window.__lgOptics = {
     presets: OPTICS_PRESETS,
