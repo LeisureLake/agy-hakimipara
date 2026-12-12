@@ -15,6 +15,7 @@ import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
+import vm from 'node:vm';
 import { performance } from 'node:perf_hooks';
 
 import {
@@ -900,6 +901,231 @@ test('8. Embedding 严格只传 { model, input }（杜绝 OpenAI 兼容层 400�
     assert.equal(rebuildOut.processed, 5);
     assert.equal(rebuildOut.embedded, 5);
     assert.equal(rebuildOut.failed, 0);
+  } finally {
+    mem.close();
+    fs.rmSync(tmpDir, { recursive: true, force: true });
+  }
+});
+
+test('9. 喵星图谱高密度羁绊合并、跨群同好隔离与防塌缩物理布局回归校验', async () => {
+  const tmpDir = makeTempDir('hakimi-starmap-layout-');
+  const mem = createSqliteMemoryEngine({ stateDir: tmpDir });
+  const now = Date.now();
+  try {
+    // 1) 后端：双向 relation 边自动去重合并 + 跨群 shared_topic 隔离 + 多群（8 群）无孤儿成员
+    mem.upsertProfile({ groupId: '70001', userId: '1001', nickname: '甲', tags: ['原神', 'Apex'], affinity: 55 });
+    mem.upsertProfile({ groupId: '70001', userId: '1002', nickname: '乙', tags: ['原神'], affinity: 45 });
+    mem.upsertProfile({ groupId: '70002', userId: '2001', nickname: '丙', tags: ['原神'], affinity: 50 });
+    mem.upsertRelation({ scope: 'group:70001', ownerUid: '1001', targetUid: '1002', targetName: '乙', relation: '开黑搭子' });
+    mem.upsertRelation({ scope: 'group:70001', ownerUid: '1002', targetUid: '1001', targetName: '甲', relation: '互损好友' });
+    mem.upsertRelation({ scope: 'group:70001', ownerUid: '1001', targetUid: '1002', targetName: '乙', relation: '开黑搭子' });
+
+    for (let g = 70003; g <= 70008; g += 1) {
+      mem.upsertProfile({ groupId: String(g), userId: String(g * 10 + 1), nickname: `群${g}成员`, affinity: 30 });
+    }
+    mem.addFact({ scope: 'group:70001', ownerUid: '1001', content: '喜欢在周末肝原神深渊副本', nowMs: now });
+    mem.addFact({ scope: 'group:70002', ownerUid: '2001', content: '每天晚上都要打原神日常副本', nowMs: now });
+
+    const g1 = mem.getStarMapGraph({ groupId: '70001', nowMs: now });
+    const relEdgesG1 = g1.edges.filter((e) => e.kind === 'relation');
+    assert.equal(relEdgesG1.length, 1, '双向 relation 边应合并为单条无向羁绊边，避免双倍弹簧拉力与叠字');
+    assert.equal(relEdgesG1[0].bidirectional, true);
+    assert.match(relEdgesG1[0].label, /开黑搭子/);
+    assert.match(relEdgesG1[0].label, /互损好友/);
+
+    const pubGraph = mem.getStarMapGraph({ nowMs: now });
+    const crossGroupShared = pubGraph.edges.filter((e) => {
+      if (e.kind !== 'shared_topic') return false;
+      const n1 = pubGraph.nodes.find((n) => n.id === e.source);
+      const n2 = pubGraph.nodes.find((n) => n.id === e.target);
+      return n1 && n2 && (n1.groupId || n1.scope) !== (n2.groupId || n2.scope);
+    });
+    assert.equal(crossGroupShared.length, 0, '跨群同好共鸣边应按群隔离，不应跨群互相拉扯');
+
+    const groupNodeIds = new Set(pubGraph.nodes.filter((n) => n.type === 'group').map((n) => n.groupId));
+    const orphanMembers = pubGraph.nodes.filter((n) => n.type === 'member' && !groupNodeIds.has(n.groupId));
+    assert.equal(orphanMembers.length, 0, '多群图谱不应出现没有归属 group Hub 的孤儿成员节点');
+
+    // 2) 前端物理引擎：在 Node vm 沙盒中直接运行真实 public/views/memory.js 图谱布局代码
+    const uiCode = fs.readFileSync(new URL('../public/views/memory.js', import.meta.url), 'utf8');
+    const startIdx = uiCode.indexOf('const memStarmapState = {');
+    const endIdx = uiCode.indexOf("document.getElementById('memStarmapGroupFilter')?.addEventListener");
+    assert.ok(startIdx > 0 && endIdx > startIdx, '应能在 memory.js 中定位完整喵星图谱模块');
+    const starmapSnippet = uiCode.slice(startIdx, endIdx);
+
+    const makeCanvasStub = (w = 920, h = 500) => {
+      const ctxStub = new Proxy({}, {
+        get: (_t, prop) => {
+          if (prop === 'measureText') return (s) => ({ width: String(s || '').length * 8 });
+          if (prop === 'createRadialGradient') return () => ({ addColorStop: () => {} });
+          return () => {};
+        },
+      });
+      return {
+        width: w,
+        height: h,
+        style: {},
+        hidden: false,
+        textContent: '',
+        innerHTML: '',
+        classList: { add: () => {}, remove: () => {}, toggle: () => {} },
+        addEventListener: () => {},
+        querySelectorAll: () => [],
+        getBoundingClientRect: () => ({ width: w, height: h, left: 0, top: 0 }),
+        getContext: () => ctxStub,
+      };
+    };
+
+    const runFrontendSim = async (graphPayload, width = 920, height = 500) => {
+      const elMap = new Map([
+        ['memStarmapCanvas', makeCanvasStub(width, height)],
+        ['memStarmapMetaText', makeCanvasStub()],
+        ['memStarmapInspector', makeCanvasStub()],
+      ]);
+      const sandbox = {
+        Map, Set, Math, Number, String, Array, Boolean, URLSearchParams, Infinity, isNaN,
+        console,
+        memUiState: { topTab: 'starmap' },
+        memAvatarDataUriCache: new Map(),
+        window: { devicePixelRatio: 1 },
+        esc: (s) => String(s || ''),
+        formatMemTime: () => '刚刚',
+        renderMemAvatarHtml: () => '',
+        renderAffectionBadgeHtml: () => '',
+        bindAvatarFallbacks: () => {},
+        showConsoleToast: () => {},
+        refreshSqliteMemoryOverview: () => {},
+        Image: class { constructor() {} },
+        requestAnimationFrame: () => 1,
+        cancelAnimationFrame: () => {},
+        document: {
+          documentElement: { dataset: { theme: 'dark' } },
+          getElementById: (id) => elMap.get(id) || null,
+          querySelectorAll: () => [],
+          addEventListener: () => {},
+        },
+        api: async () => graphPayload,
+      };
+      vm.createContext(sandbox);
+      vm.runInContext(`${starmapSnippet}\nthis.__sm = { memStarmapState, loadMemStarmapTab, stepMemStarmapPhysics, fitMemStarmapToView, drawMemStarmapFrame };`, sandbox);
+      await sandbox.__sm.loadMemStarmapTab();
+      for (let step = 0; step < 36; step += 1) {
+        sandbox.__sm.stepMemStarmapPhysics(0.24);
+      }
+      sandbox.__sm.fitMemStarmapToView();
+      sandbox.__sm.drawMemStarmapFrame();
+      return sandbox.__sm.memStarmapState;
+    };
+
+    // 场景 A：精确复现问题机器负载（1 群 28 群友 + 65 毛球 + 1 手账 + 67 条羁绊 + 48 条同好）
+    const gid = '856173651';
+    const heavyNodes = [
+      { id: `group:${gid}`, type: 'group', groupId: gid, label: `原素瓶聚集处 (${gid})`, radius: 16, brightness: 1 },
+    ];
+    const heavyEdges = [];
+    for (let i = 0; i < 28; i += 1) {
+      const mid = `member:${gid}:${10000 + i}`;
+      heavyNodes.push({
+        id: mid,
+        type: 'member',
+        userId: String(10000 + i),
+        groupId: gid,
+        label: `群友${i}`,
+        affinity: (i * 7) % 90,
+        msgCount: 10 + i * 3,
+        radius: 10 + (i % 5),
+        brightness: 0.8,
+      });
+      heavyEdges.push({ source: `group:${gid}`, target: mid, kind: 'hub', label: '', weight: 0.4 });
+    }
+    for (let i = 0; i < 65; i += 1) {
+      const fid = `fact:${i + 1}`;
+      const ownerIdx = i % 28;
+      heavyNodes.push({
+        id: fid,
+        type: 'fact',
+        factId: i + 1,
+        label: `记忆毛球${i}`,
+        scope: `group:${gid}`,
+        importance: (i % 5) + 1,
+        radius: 5.5,
+        brightness: 0.7,
+      });
+      heavyEdges.push({ source: `member:${gid}:${10000 + ownerIdx}`, target: fid, kind: 'ownership', label: '偏好', weight: 0.7 });
+    }
+    heavyNodes.push({ id: 'wiki:diary:1', type: 'wiki', label: '今日手账', scope: `qq:group:${gid}`, radius: 5.2, brightness: 0.78 });
+    heavyEdges.push({ source: `group:${gid}`, target: 'wiki:diary:1', kind: 'diary', label: '日记', weight: 0.45 });
+    for (let r = 0; r < 67; r += 1) {
+      const a = r % 28;
+      const b = (a + 1 + Math.floor(r / 28) * 5) % 28;
+      heavyEdges.push({
+        source: `member:${gid}:${10000 + a}`,
+        target: `member:${gid}:${10000 + b}`,
+        kind: 'relation',
+        label: '常互动群友',
+        weight: 1.0,
+      });
+    }
+    for (let s = 0; s < 48; s += 1) {
+      const a = s % 28;
+      const b = (a + 3) % 28;
+      heavyEdges.push({
+        source: `member:${gid}:${10000 + a}`,
+        target: `member:${gid}:${10000 + b}`,
+        kind: 'shared_topic',
+        label: '#游戏',
+        weight: 0.5,
+      });
+    }
+
+    const simA = await runFrontendSim({ ok: true, nodes: heavyNodes, edges: heavyEdges, stats: {} });
+    const hubA = simA.nodes.find((n) => n.type === 'group');
+    const membersA = simA.nodes.filter((n) => n.type === 'member');
+    for (const m of membersA) {
+      const dHub = Math.hypot(m.x - hubA.x, m.y - hubA.y);
+      assert.ok(dHub >= 60, `高羁绊负载下群友 ${m.id} 不应向心塌缩至猫窝中心 (dist=${dHub.toFixed(1)})`);
+    }
+    for (let i = 0; i < membersA.length; i += 1) {
+      for (let j = i + 1; j < membersA.length; j += 1) {
+        const a = membersA[i];
+        const b = membersA[j];
+        const d = Math.hypot(a.x - b.x, a.y - b.y);
+        assert.ok(d >= a.radius + b.radius + 8, `群友头像不应重叠 (${a.id} vs ${b.id}, dist=${d.toFixed(1)})`);
+      }
+    }
+    for (const nd of simA.nodes) {
+      const sx = nd.x * simA.scale + simA.panX;
+      const sy = nd.y * simA.scale + simA.panY;
+      assert.ok(sx >= 8 && sx <= simA.width - 8 && sy >= 8 && sy <= simA.height - 8,
+        `节点 ${nd.id} 自动适配视口后应完整位于画布内 (${sx.toFixed(1)}, ${sy.toFixed(1)})`);
+    }
+
+    // 场景 B：多群视图（3 个群 35 + 4 + 3 人），验证群中心互不挤压且自动缩放不裁切
+    const multiNodes = [];
+    const multiEdges = [];
+    const multiSpecs = [['111', 35], ['222', 4], ['333', 3]];
+    for (const [mgid, cnt] of multiSpecs) {
+      multiNodes.push({ id: `group:${mgid}`, type: 'group', groupId: mgid, label: `群 ${mgid}`, radius: 16, brightness: 1 });
+      for (let i = 0; i < cnt; i += 1) {
+        const mid = `member:${mgid}:${i + 1}`;
+        multiNodes.push({ id: mid, type: 'member', userId: String(i + 1), groupId: mgid, label: `U${i}`, radius: 10, brightness: 0.8 });
+        multiEdges.push({ source: `group:${mgid}`, target: mid, kind: 'hub', label: '', weight: 0.4 });
+      }
+    }
+    const simB = await runFrontendSim({ ok: true, nodes: multiNodes, edges: multiEdges, stats: {} });
+    const hubsB = simB.nodes.filter((n) => n.type === 'group');
+    for (let i = 0; i < hubsB.length; i += 1) {
+      for (let j = i + 1; j < hubsB.length; j += 1) {
+        const d = Math.hypot(hubsB[i].x - hubsB[j].x, hubsB[i].y - hubsB[j].y);
+        assert.ok(d >= 200, `多群猫窝中心间距应充足 (${hubsB[i].id} vs ${hubsB[j].id}, dist=${d.toFixed(1)})`);
+      }
+    }
+    for (const nd of simB.nodes) {
+      const sx = nd.x * simB.scale + simB.panX;
+      const sy = nd.y * simB.scale + simB.panY;
+      assert.ok(sx >= 8 && sx <= simB.width - 8 && sy >= 8 && sy <= simB.height - 8,
+        `多群节点 ${nd.id} 适配视口后不应被画布边缘裁切 (${sx.toFixed(1)}, ${sy.toFixed(1)})`);
+    }
   } finally {
     mem.close();
     fs.rmSync(tmpDir, { recursive: true, force: true });
