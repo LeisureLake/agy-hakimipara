@@ -2301,7 +2301,7 @@ function setV2MainTab(targetTab, { animate = true } = {}) {
       nextEls: () => (showAddons ? [factSec, trpgSec].filter(Boolean) : [shownPanel].filter(Boolean)),
       dir: motion.dir,
       span: motion.span,
-      hostCard: (prevTab !== 'addons' && nextTab !== 'addons') ? v2Sec : null,
+      hostCard: null,
       animate: true,
       applyVisibility: applyDom,
     });
@@ -2350,12 +2350,20 @@ function mountLiquidSegmented(track, { itemSelector, activeClass, onPick }) {
   };
   const items = () => Array.from(track.querySelectorAll(itemSelector));
 
+  let lastPaintW = -1;
+  let lastPaintH = -1;
   const paint = (sx, sy, liftY = 0, skewDeg = 0, liveLens = false) => {
     const curW = Math.max(20, st.w);
     const curH = Math.max(20, st.h);
     const curY = st.y + liftY;
-    thumb.style.width = `${curW.toFixed(2)}px`;
-    thumb.style.height = `${curH.toFixed(2)}px`;
+    if (!liveLens || Math.abs(curW - lastPaintW) >= 0.35) {
+      thumb.style.width = `${curW.toFixed(2)}px`;
+      lastPaintW = curW;
+    }
+    if (!liveLens || Math.abs(curH - lastPaintH) >= 0.35) {
+      thumb.style.height = `${curH.toFixed(2)}px`;
+      lastPaintH = curH;
+    }
     if (Math.abs(skewDeg) < 0.01 && Math.abs(liftY) < 0.01 && Math.abs(sx - 1) < 0.0005 && Math.abs(sy - 1) < 0.0005) {
       thumb.style.transform = `translate3d(${st.x.toFixed(2)}px, ${st.y.toFixed(2)}px, 0) scale(1, 1)`;
     } else {
@@ -2369,6 +2377,8 @@ function mountLiquidSegmented(track, { itemSelector, activeClass, onPick }) {
         y: curY,
         w: curW,
         h: curH,
+        filterW: st.tw || curW,
+        filterH: st.th || curH,
         sx,
         sy,
         skewDeg,
@@ -2380,6 +2390,7 @@ function mountLiquidSegmented(track, { itemSelector, activeClass, onPick }) {
     st.x = st.tx; st.y = st.ty; st.w = st.tw; st.h = st.th;
     st.vx = 0; st.vy = 0; st.vw = 0; st.vh = 0;
     st.pressP = 0; st.vPress = 0; st.skew = 0; st.vSkew = 0; st.overRatio = 0;
+    lastPaintW = -1; lastPaintH = -1;
     track.classList?.remove?.('is-droplet-live');
     track.style?.setProperty?.('--seg-press-p', '0');
     track.style?.setProperty?.('--seg-skew', '0deg');
@@ -2500,6 +2511,18 @@ function mountLiquidSegmented(track, { itemSelector, activeClass, onPick }) {
     let moved = false;
     let nearest = null;
 
+    // 起拖瞬间一次性快照轨道与各标签几何尺寸，240Hz pointermove 全程零 DOM Layout 读取（彻底杜绝强制同步重排掉帧）
+    const snapRect = track.getBoundingClientRect();
+    const snapScaleX = track.offsetWidth > 0 ? (snapRect.width / track.offsetWidth) : 1;
+    const snapScaleY = track.offsetHeight > 0 ? (snapRect.height / track.offsetHeight) : 1;
+    const itemBoxes = list.map((it) => ({
+      el: it,
+      left: it.offsetLeft,
+      top: it.offsetTop,
+      width: it.offsetWidth,
+      height: it.offsetHeight,
+    }));
+
     if (!isBypassed()) {
       st.pressed = true;
       st.overRatio = 0;
@@ -2508,28 +2531,26 @@ function mountLiquidSegmented(track, { itemSelector, activeClass, onPick }) {
     }
 
     const follow = (clientX, clientY) => {
-      const r = track.getBoundingClientRect();
-      const scaleX = track.offsetWidth > 0 ? r.width / track.offsetWidth : 1;
-      const scaleY = track.offsetHeight > 0 ? r.height / track.offsetHeight : 1;
-      const relX = (clientX - r.left) / (scaleX || 1);
-      const relY = (clientY - r.top) / (scaleY || 1);
-      let rowTop = list[0].offsetTop;
+      const relX = (clientX - snapRect.left) / (snapScaleX || 1);
+      const relY = (clientY - snapRect.top) / (snapScaleY || 1);
+      let rowTop = itemBoxes[0].top;
       let bestDy = Infinity;
-      for (const it of list) {
-        const dy = Math.abs(relY - (it.offsetTop + it.offsetHeight / 2));
-        if (dy < bestDy) { bestDy = dy; rowTop = it.offsetTop; }
+      for (const b of itemBoxes) {
+        const dy = Math.abs(relY - (b.top + b.height / 2));
+        if (dy < bestDy) { bestDy = dy; rowTop = b.top; }
       }
-      const row = list.filter((it) => Math.abs(it.offsetTop - rowTop) <= 10);
+      const row = itemBoxes.filter((b) => Math.abs(b.top - rowTop) <= 10);
       let bestDx = Infinity;
       let minL = Infinity;
       let maxR = -Infinity;
-      for (const it of row) {
-        const dx = Math.abs(relX - (it.offsetLeft + it.offsetWidth / 2));
-        if (dx < bestDx) { bestDx = dx; nearest = it; }
-        minL = Math.min(minL, it.offsetLeft);
-        maxR = Math.max(maxR, it.offsetLeft + it.offsetWidth);
+      let nearestBox = row[0] || itemBoxes[0];
+      for (const b of row) {
+        const dx = Math.abs(relX - (b.left + b.width / 2));
+        if (dx < bestDx) { bestDx = dx; nearestBox = b; nearest = b.el; }
+        minL = Math.min(minL, b.left);
+        maxR = Math.max(maxR, b.left + b.width);
       }
-      const w = nearest.offsetWidth;
+      const w = nearestBox.width;
       const rawLeft = relX - w / 2;
       const maxLeft = Math.max(minL, maxR - w);
       let left = rawLeft;
@@ -2547,9 +2568,9 @@ function mountLiquidSegmented(track, { itemSelector, activeClass, onPick }) {
         st.overRatio = 0;
       }
       st.tx = left;
-      st.ty = nearest.offsetTop;
+      st.ty = nearestBox.top;
       st.tw = w;
-      st.th = nearest.offsetHeight;
+      st.th = nearestBox.height;
       if (isBypassed()) snap(); else wake();
     };
     const onMove = (mv) => {

@@ -646,4 +646,15 @@ test('v3.5.0-beta.13 OneBot 已连接自动收起、零跨页泄漏与全量二�
   const segLiveRule = lgCssSrc.match(/:root:not\(\[data-theme="dark"\]\)\s+\.has-lg-thumb\.is-droplet-live\s+\.lg-seg-thumb\s*\{([^}]*)\}/)?.[1] || '';
   assert.ok(segLiveRule.length > 0);
   assert.doesNotMatch(segLiveRule, /\n\s*0\s+\d+px\s+\d+px/, '分段滑块拖拽/飞跃态严禁在玻璃下方投射浑浊外阴影');
+
+  // 8) v3.5.0-beta.19 发言模式滑轨固定置顶零消失跳变 + 横向滑动零强制重排与纯合成器面板切换防卡顿校验
+  const tabsPos = html.indexOf('id="v2MainTabs"');
+  const wakePanelPos = html.indexOf('id="v2PanelWake"');
+  const ohCardPos = html.indexOf('id="v2PromptOverheadCard"');
+  const presetPos = html.indexOf('class="quota-preset-bar"');
+  assert.ok(tabsPos > 0 && wakePanelPos > tabsPos && ohCardPos > wakePanelPos && presetPos > ohCardPos, '发言模式 #v2MainTabs 必须固定置顶于 #v2PanelWake 之上，且开销仪表与预设墙归入唤醒子面板内部平滑切换');
+  assert.doesNotMatch(lgCssSrc, /#section-social-v2\[data-active-v2-tab\]:not\(\[data-active-v2-tab="wake"\]\)\s*>\s*#v2PromptOverheadCard/, '不得再用 display:none 瞬时抽空滑轨上方的顶部区块');
+  const panelEnterBlock = lgCssSrc.match(/@keyframes\s+lgTabPanelEnter\s*\{[\s\S]*?\n  \}/)?.[0] || '';
+  assert.ok(panelEnterBlock.length > 0);
+  assert.doesNotMatch(panelEnterBlock, /filter:\s*blur/, '重型内嵌子面板入场关键帧严禁执行逐帧高斯模糊重绘');
 });

@@ -483,9 +483,10 @@
   }
 
   function ensureDropletRimFilter(w, h, rPx) {
-    var qw = Math.max(24, Math.min(720, Math.round((Number(w) || 96) / 4) * 4));
-    var qh = Math.max(20, Math.min(160, Math.round((Number(h) || 32) / 4) * 4));
-    var qr = Math.max(6, Math.min(Math.floor(Math.min(qw, qh) * 0.5), Math.round((Number(rPx) || 14) / 2) * 2));
+    // 按 24px × 8px 分桶缓存（变宽标签滑行全程复用同一预热滤镜，杜绝滑行途中动态执行 Canvas toDataURL 与 SVG 滤镜重编译掉帧）
+    var qw = Math.max(48, Math.min(720, Math.round((Number(w) || 96) / 24) * 24));
+    var qh = Math.max(24, Math.min(160, Math.round((Number(h) || 32) / 8) * 8));
+    var qr = Math.max(6, Math.min(Math.floor(Math.min(qw, qh) * 0.5), Math.round((Number(rPx) || 14) / 4) * 4));
     var cKey = Math.round(opts.curvature * 20);
     var key = qw + 'x' + qh + 'r' + qr + 'c' + cKey;
     var cached = dropletRimFilterCache.get(key);
@@ -494,7 +495,7 @@
     if (!mapUrl) return '';
     var defs = ensureDropletSvgDefsHost();
     if (!defs || typeof document.createElementNS !== 'function') return '';
-    if (dropletRimFilterCache.size >= 22) {
+    if (dropletRimFilterCache.size >= 24) {
       var oldestKey = dropletRimFilterCache.keys().next().value;
       var oldest = dropletRimFilterCache.get(oldestKey);
       if (oldest && oldest.filterEl && typeof oldest.filterEl.remove === 'function') oldest.filterEl.remove();
@@ -513,13 +514,13 @@
       id: fid,
       x: '0',
       y: '0',
-      width: qw,
-      height: qh,
-      filterUnits: 'userSpaceOnUse',
+      width: '100%',
+      height: '100%',
+      filterUnits: 'objectBoundingBox',
       primitiveUnits: 'userSpaceOnUse',
       'color-interpolation-filters': 'sRGB'
     });
-    var feImg = mk('feImage', { x: 0, y: 0, width: qw, height: qh, preserveAspectRatio: 'none', result: 'dispMap' });
+    var feImg = mk('feImage', { x: '0%', y: '0%', width: '100%', height: '100%', preserveAspectRatio: 'none', result: 'dispMap' });
     feImg.setAttribute('href', mapUrl);
     if (typeof feImg.setAttributeNS === 'function') feImg.setAttributeNS('http://www.w3.org/1999/xlink', 'href', mapUrl);
     var elR = mk('feDisplacementMap', { in: 'SourceGraphic', in2: 'dispMap', xChannelSelector: 'R', yChannelSelector: 'G', scale: sc.r.toFixed(2), result: 'dispR' });
@@ -558,9 +559,10 @@
   }
 
   function getDropletCutoutSvgVar(w, h, rPx) {
-    var qw = Math.max(20, Math.round((Number(w) || 96) / 2) * 2);
-    var qh = Math.max(16, Math.round((Number(h) || 32) / 2) * 2);
-    var qr = Math.max(5, Math.min(Math.floor(Math.min(qw, qh) * 0.5), Math.round(Number(rPx) || 14)));
+    // 16px × 8px 分桶缓存，彻底避免弹簧形变每帧解码新的 SVG mask 纹理
+    var qw = Math.max(32, Math.round((Number(w) || 96) / 16) * 16);
+    var qh = Math.max(24, Math.round((Number(h) || 32) / 8) * 8);
+    var qr = Math.max(6, Math.min(Math.floor(Math.min(qw, qh) * 0.5), Math.round((Number(rPx) || 14) / 2) * 2));
     var key = qw + 'x' + qh + 'r' + qr;
     var hit = dropletCutoutSvgCache.get(key);
     if (hit) return hit;
@@ -619,17 +621,20 @@
     return el;
   }
 
-  function rebuildDropletSceneItems(scene, items) {
-    if (!scene) return 0;
+  function measureAndRebuildDropletScene(scene, items) {
+    if (!scene) return { count: 0, boxes: [] };
     if (typeof scene.replaceChildren === 'function') scene.replaceChildren();
     else scene.innerHTML = '';
-    var count = 0;
+    var boxes = [];
     for (var i = 0; i < items.length; i++) {
       var it = items[i];
       if (!it || it.hidden || (it.style && it.style.display === 'none')) continue;
+      var ix = Number(it.offsetLeft) || 0;
+      var iy = Number(it.offsetTop) || 0;
       var iw = Number(it.offsetWidth) || 0;
       var ih = Number(it.offsetHeight) || 0;
       if (iw <= 0 || ih <= 0) continue;
+      boxes.push({ el: it, x: ix, y: iy, w: iw, h: ih });
       var clone = document.createElement('span');
       clone.className = 'lg-droplet-item';
       if (it.classList && it.classList.contains) {
@@ -638,23 +643,10 @@
         else if (it.classList.contains('ms-effort-pill')) clone.classList.add('lg-di-effort');
         else clone.classList.add('lg-di-seg');
       }
-      clone.style.left = (Number(it.offsetLeft) || 0) + 'px';
-      clone.style.top = (Number(it.offsetTop) || 0) + 'px';
+      clone.style.left = ix + 'px';
+      clone.style.top = iy + 'px';
       clone.style.width = iw + 'px';
       clone.style.height = ih + 'px';
-      if (typeof window.getComputedStyle === 'function') {
-        try {
-          var cs = window.getComputedStyle(it);
-          if (cs) {
-            if (cs.padding) clone.style.padding = cs.padding;
-            if (cs.gap) clone.style.gap = cs.gap;
-            if (cs.fontSize) clone.style.fontSize = cs.fontSize;
-            if (cs.justifyContent) clone.style.justifyContent = cs.justifyContent;
-            if (cs.alignItems) clone.style.alignItems = cs.alignItems;
-            if (cs.flexDirection) clone.style.flexDirection = cs.flexDirection;
-          }
-        } catch (e) {}
-      }
       var cNodes = it.childNodes;
       var appended = false;
       if (cNodes && cNodes.length > 0) {
@@ -672,9 +664,8 @@
         clone.textContent = it.textContent;
       }
       scene.appendChild(clone);
-      count++;
     }
-    return count;
+    return { count: boxes.length, boxes: boxes };
   }
 
   function clearTrackCutouts(rec) {
@@ -714,6 +705,8 @@
     var sy = Math.max(0.6, Number(cfg.sy) || 1);
     var skewDeg = Number(cfg.skewDeg) || 0;
     var radiusPx = Math.max(6, Math.min(Math.min(w, h) * 0.5, Number(cfg.radiusPx) || 16));
+    var filterW = Number(cfg.filterW) || w;
+    var filterH = Number(cfg.filterH) || h;
     var items = (cfg.items && cfg.items.length) ? cfg.items : [];
 
     if (!rec) {
@@ -734,7 +727,13 @@
         cutoutVar: '',
         wasActive: false,
         layoutSig: '',
+        trackW: 0,
+        trackH: 0,
+        lastW: -1,
+        lastH: -1,
+        lastR: -1,
         itemCount: 0,
+        itemBoxes: [],
         maskedItems: new Set()
       };
       dropletTrackLensMap.set(track, rec);
@@ -742,23 +741,32 @@
     if (rec.lens.parentElement !== track && typeof track.appendChild === 'function') {
       track.appendChild(rec.lens);
     }
-    var tw = Number(track.offsetWidth) || w;
-    var th = Number(track.offsetHeight) || h;
-    var sig = items.length + ':' + tw + 'x' + th;
-    if (!rec.wasActive || rec.layoutSig !== sig) {
-      rec.scene.style.width = tw + 'px';
-      rec.scene.style.height = th + 'px';
-      rec.itemCount = rebuildDropletSceneItems(rec.scene, items);
-      rec.layoutSig = sig;
+    // 仅在单次手势/弹簧滑行首帧测量一次轨道几何，动画帧内 0 次 offsetLeft/offsetWidth 读取（彻底消灭 Forced Synchronous Reflow）
+    if (!rec.wasActive) {
+      var tw = Number(track.offsetWidth) || w;
+      var th = Number(track.offsetHeight) || h;
+      var firstTxt = items[0] ? String(items[0].textContent || '').slice(0, 12) : '';
+      var lastTxt = items.length > 1 ? String(items[items.length - 1].textContent || '').slice(0, 12) : '';
+      var sig = items.length + ':' + tw + 'x' + th + ':' + firstTxt + ':' + lastTxt;
+      if (rec.layoutSig !== sig || !rec.itemBoxes.length) {
+        rec.scene.style.width = tw + 'px';
+        rec.scene.style.height = th + 'px';
+        var built = measureAndRebuildDropletScene(rec.scene, items);
+        rec.itemCount = built.count;
+        rec.itemBoxes = built.boxes;
+        rec.trackW = tw;
+        rec.trackH = th;
+        rec.layoutSig = sig;
+      }
+      rec.wasActive = true;
     }
-    rec.wasActive = true;
     if (rec.itemCount <= 0) {
       rec.lens.classList.remove('is-live');
       clearTrackCutouts(rec);
       return;
     }
 
-    var fid = ensureDropletRimFilter(w, h, radiusPx);
+    var fid = ensureDropletRimFilter(filterW, filterH, radiusPx);
     if (fid) {
       if (rec.filterId !== fid) {
         rec.viewport.style.filter = 'url(#' + fid + ')';
@@ -773,12 +781,15 @@
       }
     }
 
-    rec.lens.style.width = w.toFixed(2) + 'px';
-    rec.lens.style.height = h.toFixed(2) + 'px';
-    rec.lens.style.borderRadius = radiusPx.toFixed(1) + 'px';
+    var rw = Math.round(w * 2) * 0.5;
+    var rh = Math.round(h * 2) * 0.5;
+    var rr = Math.round(radiusPx * 2) * 0.5;
+    if (rec.lastW !== rw) { rec.lens.style.width = rw.toFixed(1) + 'px'; rec.lastW = rw; }
+    if (rec.lastH !== rh) { rec.lens.style.height = rh.toFixed(1) + 'px'; rec.lastH = rh; }
+    if (rec.lastR !== rr) { rec.lens.style.borderRadius = rr.toFixed(1) + 'px'; rec.lastR = rr; }
     rec.lens.style.transform = 'translate3d(' + x.toFixed(2) + 'px,' + y.toFixed(2) + 'px,0) scale(' + sx.toFixed(4) + ',' + sy.toFixed(4) + ')' + (Math.abs(skewDeg) >= 0.02 ? (' skewX(' + skewDeg.toFixed(2) + 'deg)') : '');
 
-    // 中心锚定等比凸透镜微放大 (1.042x) 并精确抵消外壳果冻弹性缩放/倾角，使标题字形不随胶囊果冻形变拉扁，仅在曲边弧带发生斯涅尔弯曲与色散
+    // 中心锚定等比凸透镜微放大 (1.042x) 并精确抵消外壳果冻弹性缩放/倾角
     var mag = 1.042;
     var cx = x + w * 0.5;
     var cy = y + h * 0.5;
@@ -792,7 +803,7 @@
     rec.lens.classList.add('is-live');
     if (track.classList && track.classList.add) track.classList.add('is-rim-lens-active');
 
-    // 仅对当前被透明水滴覆盖的 1~3 个底层真实标题应用等圆角胶囊 XOR 镂空遮罩，彻底消除双层文字叠影且保留无遮挡极光玻璃底面
+    // 纯内存 AABB 碰撞检测（0 DOM layout 读取）更新胶囊圆角 XOR 镂空坐标
     var visW = w * sx;
     var visH = h * sy;
     var visX = cx - visW * 0.5;
@@ -804,22 +815,18 @@
       rec.cutoutVar = cutVar;
     }
     var nextMasked = new Set();
-    for (var ii = 0; ii < items.length; ii++) {
-      var item = items[ii];
-      if (!item || item.hidden || (item.style && item.style.display === 'none')) continue;
-      var ix = Number(item.offsetLeft) || 0;
-      var iy = Number(item.offsetTop) || 0;
-      var iw2 = Number(item.offsetWidth) || 0;
-      var ih2 = Number(item.offsetHeight) || 0;
-      if (iw2 <= 0 || ih2 <= 0) continue;
-      var overlaps = (ix < visX + visW - 0.5) && (ix + iw2 > visX + 0.5) && (iy < visY + visH - 0.5) && (iy + ih2 > visY + 0.5);
+    var boxes = rec.itemBoxes;
+    for (var ii = 0; ii < boxes.length; ii++) {
+      var b = boxes[ii];
+      var item = b.el;
+      var overlaps = (b.x < visX + visW - 0.5) && (b.x + b.w > visX + 0.5) && (b.y < visY + visH - 0.5) && (b.y + b.h > visY + 0.5);
       if (overlaps) {
         nextMasked.add(item);
         rec.maskedItems.add(item);
         if (item.classList && item.classList.add) item.classList.add('is-lg-under-droplet');
         if (item.style && item.style.setProperty) {
-          item.style.setProperty('--cut-x', (visX - ix).toFixed(1) + 'px');
-          item.style.setProperty('--cut-y', (visY - iy).toFixed(1) + 'px');
+          item.style.setProperty('--cut-x', (visX - b.x).toFixed(1) + 'px');
+          item.style.setProperty('--cut-y', (visY - b.y).toFixed(1) + 'px');
           item.style.setProperty('--cut-w', visW.toFixed(1) + 'px');
           item.style.setProperty('--cut-h', visH.toFixed(1) + 'px');
         }
@@ -837,6 +844,18 @@
         rec.maskedItems.delete(oldIt);
       }
     });
+  }
+
+  // 空闲时预热常用分段与侧边栏尺寸桶（96x32 / 120x32 / 144x32 / 216x32），确保首次拖拽 0ms 零贴图编码卡顿
+  if (typeof setTimeout === 'function' && !isGoogleDarkTheme() && !reducedMotion) {
+    setTimeout(function () {
+      try {
+        ensureDropletRimFilter(96, 32, 16);
+        ensureDropletRimFilter(120, 32, 16);
+        ensureDropletRimFilter(144, 32, 16);
+        ensureDropletRimFilter(216, 32, 12);
+      } catch (e) {}
+    }, 120);
   }
 
   window.__lgSyncDropletLens = syncDropletTextLens;
@@ -2516,8 +2535,23 @@
 
   scanAuroraSelects(document);
   var scanRaf = 0;
-  var rootObs = new MutationObserver(function () {
+  var rootObs = new MutationObserver(function (mutations) {
     if (scanRaf) return;
+    var hasSelect = false;
+    for (var i = 0; i < mutations.length && !hasSelect; i++) {
+      var added = mutations[i].addedNodes;
+      if (!added) continue;
+      for (var j = 0; j < added.length; j++) {
+        var n = added[j];
+        if (n && n.nodeType === 1) {
+          if (n.tagName === 'SELECT' || (n.querySelector && n.querySelector('select'))) {
+            hasSelect = true;
+            break;
+          }
+        }
+      }
+    }
+    if (!hasSelect) return;
     scanRaf = requestAnimationFrame(function () {
       scanRaf = 0;
       scanAuroraSelects(document);

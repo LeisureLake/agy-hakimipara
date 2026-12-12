@@ -302,20 +302,15 @@ function transitionSubTabPanels({ prevEls = [], nextEls = [], dir = 1, span = 1,
   const shiftPx = Math.min(22, 14 + Math.max(0, (Number(span) || 1) - 1) * 3);
   const exitPx = -sign * Math.round(shiftPx * 0.72);
 
-  // 1) 切换前采集离场节点几何快照与外层玻璃容器高度
-  let prevHostH = 0;
-  if (hostCard && !hostCard.hidden && hostCard.offsetHeight > 0) {
+  // 1) 切换前仅对轻量级子面板（高度 <= 380px 且子节点 <= 96）采集离场交叠快照；重型多控件分栏（如发言模式 45 卡片中心）跳过整树克隆以保持 120fps 纯合成器帧率
+  if (hostCard) {
     const activeMorph = __lgHostMorphState.get(hostCard);
     if (activeMorph) {
       clearTimeout(activeMorph.timer);
       __lgHostMorphState.delete(hostCard);
-      const curRectH = typeof hostCard.getBoundingClientRect === 'function' ? hostCard.getBoundingClientRect().height : 0;
-      prevHostH = curRectH > 0 ? Math.round(curRectH) : hostCard.offsetHeight;
       hostCard.style.transition = '';
       hostCard.style.height = '';
       hostCard.style.overflow = '';
-    } else {
-      prevHostH = hostCard.offsetHeight;
     }
   }
 
@@ -323,16 +318,17 @@ function transitionSubTabPanels({ prevEls = [], nextEls = [], dir = 1, span = 1,
   const snapshots = [];
   const livePrev = Array.from(prevEls || []).filter((el) => isSubTabElVisible(el) && !nextCandidateSet.has(el) && el.offsetWidth > 0 && el.offsetHeight > 0);
   for (const el of livePrev.slice(0, 2)) {
+    if (el.offsetHeight > 380) continue;
+    if (typeof el.querySelectorAll === 'function' && el.querySelectorAll('*').length > 96) continue;
     const stage = el.offsetParent || el.parentElement;
     if (!stage || typeof el.cloneNode !== 'function' || typeof stage.appendChild !== 'function') continue;
-    const maxGhostH = Math.max(520, (typeof window.innerHeight === 'number' && window.innerHeight > 0) ? window.innerHeight : 800);
     snapshots.push({
       el,
       stage,
       left: el.offsetLeft || 0,
       top: el.offsetTop || 0,
       width: el.offsetWidth,
-      height: Math.min(el.offsetHeight, maxGhostH),
+      height: el.offsetHeight,
     });
   }
 
@@ -416,24 +412,7 @@ function transitionSubTabPanels({ prevEls = [], nextEls = [], dir = 1, span = 1,
     }
   }
 
-  // 4) 外层液态玻璃容器高度弹性插值
-  if (hostCard && !hostCard.hidden && prevHostH > 0) {
-    const nextHostH = hostCard.offsetHeight;
-    if (nextHostH > 0 && Math.abs(nextHostH - prevHostH) > 6) {
-      hostCard.style.height = `${prevHostH}px`;
-      hostCard.style.overflow = 'hidden';
-      void hostCard.offsetHeight;
-      hostCard.style.transition = 'height 225ms cubic-bezier(0.22, 1, 0.36, 1)';
-      hostCard.style.height = `${nextHostH}px`;
-      const hTimer = setTimeout(() => {
-        hostCard.style.transition = '';
-        hostCard.style.height = '';
-        hostCard.style.overflow = '';
-        __lgHostMorphState.delete(hostCard);
-      }, 238);
-      __lgHostMorphState.set(hostCard, { timer: hTimer });
-    }
-  }
+  // 4) 遵循 Emil Kowalski / Apple 合成器铁律：严禁在挂载 backdrop-filter 的外层玻璃卡上执行 CSS height 逐帧重排动画，避免每帧重新分配离屏背景模糊 FBO
 
   // 5) 入场面板空间同向微滑 + 焦平面凝结 + 玻璃微流光掠影
   const resolvedNext = (typeof nextEls === 'function' ? nextEls() : nextEls) || [];
