@@ -894,7 +894,7 @@
     position: fixed;
     top: 84px;
     right: 38px;
-    width: 268px;
+    width: 292px;
     max-width: calc(100vw - 24px);
     max-height: calc(100vh - 96px);
     overflow-y: auto;
@@ -7666,8 +7666,8 @@
   /* 1) P5-1: #lgTunerPop 顶部 Apple 液态玻璃三档材质预设胶囊（标准 Regular / 清透 Clear / 棱镜 Prism） */
   .lg-tuner-presets {
     display: grid;
-    grid-template-columns: repeat(3, minmax(0, 1fr));
-    gap: 4px;
+    grid-template-columns: repeat(4, minmax(0, 1fr));
+    gap: 3px;
     padding: 3px;
     margin: 0 0 11px;
     border-radius: 999px;
@@ -8495,10 +8495,27 @@
   ) {
     background: rgba(255, 255, 255, 0.075) !important;
   }
-  html:not([data-theme="dark"]):not([data-theme-variant^="google-"]) .topbar-search {
-    background: rgba(255, 255, 255, 0.18);
-    border-color: rgba(255, 255, 255, 0.56);
-    box-shadow: inset 0 1px 2px rgba(15, 23, 42, 0.06), 0 1px 0 rgba(255, 255, 255, 0.72);
+  /* 修复顶栏搜索框外层无圆角容器 (.topbar-search) 产生直角方框与底部白横线的 BUG：外层 100% 透明，水晶胶囊绘制在 999px 圆角 input 上 */
+  html:not([data-theme-variant^="google-"]) .topbar-search {
+    background: transparent !important;
+    border: 0 !important;
+    box-shadow: none !important;
+  }
+  html:not([data-theme="dark"]):not([data-theme-variant^="google-"]) .topbar-search input {
+    border-radius: 999px;
+    background: rgba(255, 255, 255, 0.14);
+    border: 1px solid rgba(255, 255, 255, 0.58);
+    box-shadow:
+      inset 0 1px 0.8px rgba(255, 255, 255, 0.82),
+      inset 0 -1px 1.4px rgba(15, 23, 42, 0.05);
+  }
+  html[data-theme="dark"]:not([data-theme-variant^="google-"]) .topbar-search input {
+    border-radius: 999px;
+    background: rgba(12, 18, 36, 0.24);
+    border: 1px solid rgba(255, 255, 255, 0.18);
+    box-shadow:
+      inset 0 1px 0.8px rgba(255, 255, 255, 0.20),
+      inset 0 -1px 1.4px rgba(0, 0, 0, 0.28);
   }
   /* 侧边栏选中项与分段滑块静止霜面层：从 0.86~0.92 实心白贴纸降为 0.24~0.44 透光冰晶胶囊 */
   html:not([data-theme="dark"]):not([data-theme-variant^="google-"]) .sidebar .nav-item.active {
@@ -8560,10 +8577,228 @@
       --card: #151b26 !important;
       --topbar-bg: #11161e !important;
     }
-    :is(.card, .sidebar, .topbar, .overview-summary > .metric)::before {
+    :is(.card, .sidebar, .topbar, .overview-summary > .metric)::before,
+    :is(.card, .sidebar, .topbar, .overview-summary > .metric)::after {
       display: none !important;
     }
   }
-  html:is([data-reduced-transparency="1"], .lg-reduced-transparency) :is(.card, .sidebar, .topbar, .overview-summary > .metric)::before {
+  html:is([data-reduced-transparency="1"], .lg-reduced-transparency) :is(.card, .sidebar, .topbar, .overview-summary > .metric)::before,
+  html:is([data-reduced-transparency="1"], .lg-reduced-transparency) :is(.card, .sidebar, .topbar, .overview-summary > .metric)::after {
     display: none !important;
+  }
+
+  /* ================= v3.5.0-beta.34: 根除四角方形溢出 BUG + 新增「全透 Crystal」零雾度档 + 9px 3D 曲面弯月棱镜厚边与全控件去白底 ================= */
+
+  /* 1) 摘除浅色壁纸模式下的 28% 黑灰遮罩幕布（base.css 默认在未显式标记 data-theme="light" 时会盖一层 rgba(12,16,24,0.28) 脏灰层），还原高清透亮壁纸原色 */
+  html:not([data-theme="dark"]):not([data-theme-variant^="google-"]) .custom-bg-layer::after {
+    background: rgba(255, 255, 255, calc(var(--custom-bg-scrim-alpha, 0.08) * 0.22)) !important;
+  }
+  html[data-optics-preset="crystal"]:not([data-theme-variant^="google-"]) .custom-bg-layer::after {
+    opacity: 0.16;
+  }
+
+  /* 2) 第四档「全透 Crystal」(data-optics-preset="crystal")：中心 0px 零雾度 + 2% 极薄无色水晶膜，高清壁纸 100% 穿透，纯靠 9px 3D 弧面折光厚边与双对角高光环勾勒悬浮玻璃板 */
+  html[data-optics-preset="crystal"]:not([data-theme="dark"]):not([data-theme-variant^="google-"]):not([data-reduced-transparency="1"]):not(.lg-reduced-transparency) {
+    --surface: rgba(255, 255, 255, 0.025);
+    --surface-elevated: rgba(255, 255, 255, 0.06);
+    --surface-subtle: rgba(255, 255, 255, 0.03);
+    --surface-sunken: rgba(15, 23, 42, 0.025);
+    --surface-chip: rgba(255, 255, 255, 0.06);
+    --surface-chip-strong: rgba(255, 255, 255, 0.12);
+    --card: rgba(255, 255, 255, 0.02);
+    --card-border: rgba(255, 255, 255, 0.64);
+    --topbar-bg: rgba(255, 255, 255, 0.02);
+    --topbar-bg-scrolled: rgba(255, 255, 255, 0.06);
+  }
+  html[data-optics-preset="crystal"][data-theme="dark"]:not([data-theme-variant^="google-"]):not([data-reduced-transparency="1"]):not(.lg-reduced-transparency) {
+    --surface: rgba(8, 12, 26, 0.05);
+    --surface-elevated: rgba(10, 15, 32, 0.12);
+    --surface-subtle: rgba(255, 255, 255, 0.025);
+    --surface-sunken: rgba(2, 6, 18, 0.10);
+    --surface-chip: rgba(255, 255, 255, 0.04);
+    --surface-chip-strong: rgba(255, 255, 255, 0.09);
+    --card: rgba(8, 12, 26, 0.04);
+    --card-border: rgba(255, 255, 255, 0.28);
+    --topbar-bg: rgba(8, 12, 26, 0.04);
+    --topbar-bg-scrolled: rgba(8, 12, 26, 0.10);
+  }
+  html[data-optics-preset="crystal"]:not([data-theme="dark"]):not([data-theme-variant^="google-"]) :is(
+    button.ov-live-item,
+    .ov-live-item,
+    button.ms-model-card:not(.is-selected),
+    .v2-feat,
+    details.settings-group,
+    .wake-slider-bar,
+    .sc-asr-card,
+    .sc-sliders-card,
+    .sc-rhythm-card,
+    .mem-topbar,
+    .mem-sidebar-pane,
+    .mem-detail-pane,
+    .mem-glass-card
+  ) {
+    background: rgba(255, 255, 255, 0.03) !important;
+    border-color: rgba(255, 255, 255, 0.56);
+  }
+  html[data-optics-preset="crystal"][data-theme="dark"]:not([data-theme-variant^="google-"]) :is(
+    button.ov-live-item,
+    .ov-live-item,
+    button.ms-model-card:not(.is-selected),
+    .v2-feat,
+    details.settings-group,
+    .wake-slider-bar,
+    .sc-asr-card,
+    .sc-sliders-card,
+    .sc-rhythm-card,
+    .mem-topbar,
+    .mem-sidebar-pane,
+    .mem-detail-pane,
+    .mem-glass-card
+  ) {
+    background: rgba(255, 255, 255, 0.025) !important;
+    border-color: rgba(255, 255, 255, 0.20);
+  }
+  html[data-optics-preset="crystal"]:not([data-theme="dark"]):not([data-theme-variant^="google-"]) .topbar-search input {
+    background: rgba(255, 255, 255, 0.05);
+    border-color: rgba(255, 255, 255, 0.64);
+  }
+  html[data-optics-preset="crystal"]:not([data-theme="dark"]):not([data-theme-variant^="google-"]) :is(.ms-lg-thumb::before, .lg-seg-thumb::before) {
+    background: linear-gradient(176deg, rgba(255, 255, 255, 0.22) 0%, rgba(245, 249, 255, 0.08) 54%, rgba(232, 240, 255, 0.16) 100%);
+  }
+  html[data-optics-preset="crystal"]:not([data-theme="dark"]):not([data-theme-variant^="google-"]) :is(.card, .sidebar, .topbar, .overview-summary > .metric, .page-heading) {
+    text-shadow:
+      0 1px 2.5px rgba(255, 255, 255, 0.94),
+      0 0 16px rgba(255, 255, 255, 0.62);
+  }
+  html[data-optics-preset="crystal"][data-theme="dark"]:not([data-theme-variant^="google-"]) :is(.card, .sidebar, .topbar, .overview-summary > .metric, .page-heading) {
+    text-shadow:
+      0 1px 2.5px rgba(0, 0, 0, 0.84),
+      0 0 14px rgba(0, 0, 0, 0.52);
+  }
+
+  /* 3) Apple iOS 26 / visionOS 真 3D 弧面厚玻璃边缘折光环（::after 9px 镂空圆角弯月透镜环 + 立体内壁体积垫光）：
+   *    完全通过 CSS mask-composite: exclude 精准贴合圆角裁切，0 直角外溢，仅在四周 9px 圆角弧边内对穿过的壁纸线条施加高饱和提亮弯折 */
+  html:not([data-theme-variant^="google-"]):not([data-reduced-transparency="1"]):not(.lg-reduced-transparency) :is(.card, .sidebar, .topbar, .overview-summary > .metric)::after {
+    content: "";
+    position: absolute;
+    inset: 0;
+    border-radius: inherit;
+    padding: 9px;
+    pointer-events: none;
+    z-index: 0;
+    background: linear-gradient(
+      140deg,
+      rgba(255, 255, 255, 0.46) 0%,
+      rgba(186, 230, 253, 0.18) 26%,
+      rgba(255, 255, 255, 0.03) 54%,
+      rgba(216, 180, 254, 0.16) 78%,
+      rgba(255, 255, 255, 0.38) 100%
+    );
+    backdrop-filter: blur(7px) saturate(225%) brightness(1.14) contrast(1.08);
+    -webkit-backdrop-filter: blur(7px) saturate(225%) brightness(1.14) contrast(1.08);
+    -webkit-mask:
+      linear-gradient(#000 0 0) content-box,
+      linear-gradient(#000 0 0);
+    -webkit-mask-composite: xor;
+    mask:
+      linear-gradient(#000 0 0) content-box,
+      linear-gradient(#000 0 0);
+    mask-composite: exclude;
+  }
+  html[data-theme="dark"]:not([data-theme-variant^="google-"]):not([data-reduced-transparency="1"]):not(.lg-reduced-transparency) :is(.card, .sidebar, .topbar, .overview-summary > .metric)::after {
+    background: linear-gradient(
+      140deg,
+      rgba(255, 255, 255, 0.24) 0%,
+      rgba(56, 189, 248, 0.14) 26%,
+      rgba(255, 255, 255, 0.02) 54%,
+      rgba(192, 132, 252, 0.13) 78%,
+      rgba(255, 255, 255, 0.18) 100%
+    );
+    backdrop-filter: blur(7px) saturate(220%) brightness(1.18) contrast(1.10);
+    -webkit-backdrop-filter: blur(7px) saturate(220%) brightness(1.18) contrast(1.10);
+  }
+  html:not([data-theme="dark"]):not([data-theme-variant^="google-"]):not([data-reduced-transparency="1"]):not(.lg-reduced-transparency) :is(.card, .sidebar, .topbar, .overview-summary > .metric) {
+    box-shadow:
+      inset 0 1.5px 0.8px rgba(255, 255, 255, 0.94),
+      inset 0 12px 24px -14px rgba(255, 255, 255, 0.44),
+      inset 0 -10px 22px -14px rgba(255, 255, 255, 0.28),
+      0 18px 42px -14px rgba(15, 23, 42, 0.22),
+      0 4px 12px -3px rgba(15, 23, 42, 0.10);
+  }
+  html[data-theme="dark"]:not([data-theme-variant^="google-"]):not([data-reduced-transparency="1"]):not(.lg-reduced-transparency) :is(.card, .sidebar, .topbar, .overview-summary > .metric) {
+    box-shadow:
+      inset 0 1.2px 0.8px rgba(255, 255, 255, 0.34),
+      inset 0 12px 24px -14px rgba(255, 255, 255, 0.14),
+      inset 0 -10px 22px -14px rgba(56, 189, 248, 0.10),
+      0 20px 46px -14px rgba(0, 0, 0, 0.56),
+      0 4px 14px -3px rgba(0, 0, 0, 0.34);
+  }
+
+  /* 4) 彻底拔除卡片内残余白粉笔底/灰泥底嵌套控件（.aq-select-trigger 下拉条、输入框、状态徽章、中止危险按钮与空状态虚线舱） */
+  html:not([data-theme="dark"]):not([data-theme-variant^="google-"]) :is(
+    .aq-select-trigger,
+    section.card input[type="text"],
+    section.card input[type="search"],
+    section.card input[type="password"],
+    section.card input[type="number"],
+    section.card textarea,
+    section.card select
+  ) {
+    background: rgba(255, 255, 255, 0.10);
+    border-color: rgba(255, 255, 255, 0.56);
+    box-shadow:
+      inset 0 1px 0.8px rgba(255, 255, 255, 0.78),
+      inset 0 -1px 1.4px rgba(15, 23, 42, 0.05);
+  }
+  html[data-optics-preset="crystal"]:not([data-theme="dark"]):not([data-theme-variant^="google-"]) :is(
+    .aq-select-trigger,
+    section.card input[type="text"],
+    section.card input[type="search"],
+    section.card input[type="password"],
+    section.card input[type="number"],
+    section.card textarea,
+    section.card select
+  ) {
+    background: rgba(255, 255, 255, 0.035);
+    border-color: rgba(255, 255, 255, 0.62);
+  }
+  html[data-theme="dark"]:not([data-theme-variant^="google-"]) :is(
+    .aq-select-trigger,
+    section.card input[type="text"],
+    section.card input[type="search"],
+    section.card input[type="password"],
+    section.card input[type="number"],
+    section.card textarea,
+    section.card select
+  ) {
+    background: rgba(12, 18, 36, 0.22);
+    border-color: rgba(255, 255, 255, 0.18);
+    box-shadow:
+      inset 0 1px 0.8px rgba(255, 255, 255, 0.18),
+      inset 0 -1px 1.4px rgba(0, 0, 0, 0.26);
+  }
+  html:not([data-theme="dark"]):not([data-theme-variant^="google-"]) :is(.aq-select-trigger:hover:not(:disabled), section.card select:hover:not(:disabled)) {
+    background: rgba(255, 255, 255, 0.20);
+    border-color: rgba(255, 255, 255, 0.78);
+  }
+  html:not([data-theme="dark"]):not([data-theme-variant^="google-"]) :is(.status-badge, #liveConnPill, .live-conn-pill) {
+    background: rgba(255, 255, 255, 0.14);
+    border-color: rgba(255, 255, 255, 0.62);
+    box-shadow: inset 0 1px 0.8px rgba(255, 255, 255, 0.82);
+  }
+  html:not([data-theme="dark"]):not([data-theme-variant^="google-"]) button.danger {
+    background: linear-gradient(180deg, rgba(239, 68, 68, 0.16) 0%, rgba(220, 38, 38, 0.10) 100%) !important;
+    border-color: rgba(248, 113, 113, 0.56) !important;
+    color: #b91c1c;
+    box-shadow:
+      inset 0 1px 0.8px rgba(255, 255, 255, 0.72),
+      0 4px 12px -6px rgba(220, 38, 38, 0.24) !important;
+  }
+  html[data-theme="dark"]:not([data-theme-variant^="google-"]) button.danger {
+    background: linear-gradient(180deg, rgba(239, 68, 68, 0.22) 0%, rgba(185, 28, 28, 0.14) 100%) !important;
+    border-color: rgba(248, 113, 113, 0.42) !important;
+    color: #fecaca;
+    box-shadow:
+      inset 0 1px 0.8px rgba(255, 255, 255, 0.22),
+      0 6px 14px -6px rgba(0, 0, 0, 0.36) !important;
   }

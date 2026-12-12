@@ -2427,22 +2427,22 @@ test('Liquid Glass v3.5.0-beta.32: 「去白雾 · 真水晶折射」光学重�
     }
   });
 
-  // 默认 Regular 预设：data-optics-preset="regular"，挂载 url(#lg-lens-card) blur(8px) 与 url(#lg-lens-bar) blur(9px)
+  // 默认 Regular 预设：data-optics-preset="regular"，采用贴合圆角裁切的纯净 GPU Dual-Kawase blur(8px) / blur(9px)（零四角方形外溢）
   assert.equal(h.docEl.dataset.opticsPreset, 'regular');
-  assert.match(h.docEl.style.getPropertyValue('--lg-card-filter'), /url\(#lg-lens-card\)\s+blur\(8px\)/, 'Regular 档大卡片必须接通 url(#lg-lens-card) 与 8px 低雾度柔焦');
-  assert.match(h.docEl.style.getPropertyValue('--lg-bar-filter'), /url\(#lg-lens-bar\)\s+blur\(9px\)/, 'Regular 档顶栏必须接通 url(#lg-lens-bar) 与 9px 低雾度柔焦');
+  assert.match(h.docEl.style.getPropertyValue('--lg-card-filter'), /^blur\(8px\)\s+saturate\(/, 'Regular 档大卡片必须采用零四角外溢的 8px 低雾度硬件柔焦');
+  assert.match(h.docEl.style.getPropertyValue('--lg-bar-filter'), /^blur\(9px\)\s+saturate\(/, 'Regular 档顶栏必须采用零四角外溢的 9px 低雾度硬件柔焦');
   assert.equal(h.docEl.style.getPropertyValue('--lg-rim-gain'), '1.000');
 
   // 切换至「清透 Clear」预设：data-optics-preset="clear"，中心雾度直降至 blur(3px) / blur(4px) 超清透水晶档
   h.window.__lgOptics.applyPreset('clear', { skipRemote: true });
   assert.equal(h.docEl.dataset.opticsPreset, 'clear');
-  assert.match(h.docEl.style.getPropertyValue('--lg-card-filter'), /url\(#lg-lens-card\)\s+blur\(3px\)/, 'Clear 档大卡片必须降至 blur(3px) 全透明水晶折射');
-  assert.match(h.docEl.style.getPropertyValue('--lg-bar-filter'), /url\(#lg-lens-bar\)\s+blur\(4px\)/, 'Clear 档顶栏必须降至 blur(4px) 全透明水晶折射');
+  assert.match(h.docEl.style.getPropertyValue('--lg-card-filter'), /^blur\(3px\)\s+saturate\(/, 'Clear 档大卡片必须降至 blur(3px) 超清透水晶档');
+  assert.match(h.docEl.style.getPropertyValue('--lg-bar-filter'), /^blur\(4px\)\s+saturate\(/, 'Clear 档顶栏必须降至 blur(4px) 超清透水晶档');
 
   // 切换至「棱镜 Prism」预设：data-optics-preset="prism"，blur(5px) + 高镜面增益
   h.window.__lgOptics.applyPreset('prism', { skipRemote: true });
   assert.equal(h.docEl.dataset.opticsPreset, 'prism');
-  assert.match(h.docEl.style.getPropertyValue('--lg-card-filter'), /url\(#lg-lens-card\)\s+blur\(5px\)/);
+  assert.match(h.docEl.style.getPropertyValue('--lg-card-filter'), /^blur\(5px\)\s+saturate\(/);
   assert.ok(parseFloat(h.docEl.style.getPropertyValue('--lg-rim-gain')) > 1.35, 'Prism 档应提升双对角菲涅尔镜面增益');
 });
 
@@ -2501,4 +2501,76 @@ test('Liquid Glass v3.5.0-beta.33: 全站 70+ 开关与胶囊按钮统一推广 
   h.stepFrames(85, 16);
   assert.equal(tgEng.isRunning(), false);
   assert.equal(liveChk.classList.contains('lg-toggle-live'), false);
+});
+
+test('Liquid Glass v3.5.0-beta.34: 根除顶栏搜索框与卡片四角方形溢出 BUG + 新增「全透 Crystal」零雾度档 + 9px 3D 弧面折光厚边与内部控件去白底', () => {
+  const consoleHtml = fs.readFileSync(path.join(REPO_ROOT, 'public/console.html'), 'utf8');
+  const lgCss = fs.readFileSync(path.join(REPO_ROOT, 'public/styles/liquid-glass.css'), 'utf8');
+
+  // 1) 方形 BUG 根除校验：.topbar-search 无圆角外层必须 100% 透明，水晶胶囊绘制在 999px 圆角 input 上
+  assert.match(
+    lgCss,
+    /html:not\(\[data-theme-variant\^="google-"\]\)\s+\.topbar-search\s*\{[\s\S]*?background:\s*transparent\s*!important;[\s\S]*?border:\s*0\s*!important;[\s\S]*?box-shadow:\s*none\s*!important;/,
+    '.topbar-search 外层必须剥离背景/边框/阴影，消除胶囊搜索框外围的直角灰方框与底部白横线'
+  );
+  assert.match(
+    lgCss,
+    /\.topbar-search\s+input\s*\{[\s\S]*?border-radius:\s*999px;/,
+    '搜索胶囊样式必须挂载在 999px 圆角 .topbar-search input 上'
+  );
+
+  // 2) 新增第四档「全透 Crystal」预设、浅色壁纸去黑灰幕布与 9px 镂空圆角 3D 弧面折光环校验
+  assert.match(
+    consoleHtml,
+    /id="lgTunerPresets"[\s\S]*?data-optics-preset="regular"[\s\S]*?data-optics-preset="clear"[\s\S]*?data-optics-preset="prism"[\s\S]*?data-optics-preset="crystal"/,
+    '#lgTunerPresets 必须包含 标准 / 清透 / 棱镜 / 全透 四档材质预设按钮'
+  );
+  assert.match(
+    lgCss,
+    /html\[data-optics-preset="crystal"\]:not\(\[data-theme="dark"\]\)[\s\S]*?--card:\s*rgba\(255,\s*255,\s*255,\s*0\.02\);/,
+    '全透 Crystal 档浅色大卡片中心必须降至 2% 零雾度超透水晶膜'
+  );
+  assert.match(
+    lgCss,
+    /:is\(\.card,\s*\.sidebar,\s*\.topbar,\s*\.overview-summary\s*>\s*\.metric\)::after\s*\{[\s\S]*?padding:\s*9px;[\s\S]*?backdrop-filter:\s*blur\(7px\)\s+saturate\(225%\)[\s\S]*?mask-composite:\s*exclude;/,
+    '大卡片、侧边栏、顶栏与指标卡必须挂载 9px 镂空圆角 3D 弧面弯月折光环 (::after)'
+  );
+  assert.match(
+    lgCss,
+    /html:not\(\[data-theme="dark"\]\):not\(\[data-theme-variant\^="google-"\]\)\s+\.custom-bg-layer::after\s*\{\s*background:\s*rgba\(255,\s*255,\s*255,/,
+    '浅色壁纸模式必须覆盖 base.css 默认的 28% 黑灰遮罩，还原通透高清壁纸'
+  );
+
+  // 3) 运行时校验：切换至「全透 Crystal」档时 data-optics-preset="crystal"，中心模糊直降至 blur(0px) 且严禁挂载四角溢出的 url(#lg-lens-card/bar)
+  let presetWrap; let btnRegular; let btnCrystal;
+  const h = createLiquidGlassBatchHarness(({ body, document, makeElement }) => {
+    const attach = (n) => { n._ownerDoc = document; return n; };
+    const tunerBtn = attach(makeElement('button', { id: 'lgTunerBtn' }));
+    const tunerPop = attach(makeElement('div', { id: 'lgTunerPop', hidden: true }));
+    presetWrap = attach(makeElement('div', { id: 'lgTunerPresets', classes: ['lg-tuner-presets'] }));
+    btnRegular = attach(makeElement('button', { classes: ['lg-tuner-preset'], dataset: { opticsPreset: 'regular' } }));
+    btnCrystal = attach(makeElement('button', { classes: ['lg-tuner-preset'], dataset: { opticsPreset: 'crystal' } }));
+    presetWrap.append(btnRegular, btnCrystal);
+    tunerPop.append(presetWrap);
+    body.append(tunerBtn, tunerPop);
+    for (const id of [
+      'lgDispImgThumb', 'lgDispImg', 'lgDispImgBar', 'lgDispImgCard',
+      'lgDispThumbR', 'lgDispThumbG', 'lgDispThumbB',
+      'lgDispNodeR', 'lgDispNode', 'lgDispNodeB',
+      'lgDispBarR', 'lgDispBarG', 'lgDispBarB',
+      'lgDispCardR', 'lgDispCardG', 'lgDispCardB',
+    ]) {
+      body.appendChild(attach(makeElement('div', { id })));
+    }
+  });
+
+  btnCrystal.dispatch('click', { target: btnCrystal });
+  assert.equal(h.docEl.dataset.opticsPreset, 'crystal');
+  assert.equal(btnCrystal.classList.contains('is-active'), true);
+  assert.equal(btnCrystal.getAttribute('aria-pressed'), 'true');
+  const cardFilter = h.docEl.style.getPropertyValue('--lg-card-filter');
+  const barFilter = h.docEl.style.getPropertyValue('--lg-bar-filter');
+  assert.match(cardFilter, /^blur\(0px\)\s+saturate\(/, `Crystal 全透档卡片必须为 blur(0px) 零雾全透: ${cardFilter}`);
+  assert.match(barFilter, /^blur\(0px\)\s+saturate\(/, `Crystal 全透档顶栏必须为 blur(0px) 零雾全透: ${barFilter}`);
+  assert.equal(/url\(#lg-lens-(?:card|bar)\)/.test(cardFilter + ' ' + barFilter), false, '大卡片与顶栏主底严禁挂载产生直角方形外溢的 SVG url(#lg-lens-card/bar)');
 });

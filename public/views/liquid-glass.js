@@ -216,10 +216,11 @@
   var OPTICS_PRESETS = {
     regular: { refract: 1.20, disp: 0.32, rim: 0.82, svgScale: 22, curvature: 1.00, vibrancy: 1.35 },
     clear:   { refract: 0.95, disp: 0.18, rim: 0.68, svgScale: 16, curvature: 0.85, vibrancy: 1.15 },
-    prism:   { refract: 1.75, disp: 0.72, rim: 1.15, svgScale: 34, curvature: 1.40, vibrancy: 1.75 }
+    prism:   { refract: 1.75, disp: 0.72, rim: 1.15, svgScale: 34, curvature: 1.40, vibrancy: 1.75 },
+    crystal: { refract: 1.45, disp: 0.44, rim: 1.08, svgScale: 26, curvature: 1.25, vibrancy: 1.50 }
   };
   function detectActiveOpticsPreset() {
-    var keys = ['regular', 'clear', 'prism'];
+    var keys = ['regular', 'clear', 'prism', 'crystal'];
     for (var i = 0; i < keys.length; i++) {
       var k = keys[i];
       var p = OPTICS_PRESETS[k];
@@ -336,11 +337,11 @@
       var satCard = (1.75 * vibRatio).toFixed(2);
       var satFallback = Math.round(192 * vibRatio) + '%';
 
-      // v3.5.0-beta.32: 按材质档位动态解耦低雾度中心柔焦半径（Clear 3px 超清透水晶 / Prism 5px 棱镜 / Regular 8px 通透玻璃）
-      var cardBlurPx = presetKey === 'clear' ? 3 : (presetKey === 'prism' ? 5 : 8);
-      var barBlurPx = presetKey === 'clear' ? 4 : (presetKey === 'prism' ? 6 : 9);
-      var pillBlurPx = presetKey === 'clear' ? 5 : (presetKey === 'prism' ? 7 : 8);
-      var capBlurPx = presetKey === 'clear' ? 8 : (presetKey === 'prism' ? 11 : 14);
+      // v3.5.0-beta.34: 按四档材质动态解耦中心柔焦半径（Crystal 0px 零雾全透水晶 / Clear 3px 清透 / Prism 5px 棱镜 / Regular 8px 标准）
+      var cardBlurPx = presetKey === 'crystal' ? 0 : (presetKey === 'clear' ? 3 : (presetKey === 'prism' ? 5 : 8));
+      var barBlurPx = presetKey === 'crystal' ? 0 : (presetKey === 'clear' ? 4 : (presetKey === 'prism' ? 6 : 9));
+      var pillBlurPx = presetKey === 'crystal' ? 2 : (presetKey === 'clear' ? 5 : (presetKey === 'prism' ? 7 : 8));
+      var capBlurPx = presetKey === 'crystal' ? 4 : (presetKey === 'clear' ? 8 : (presetKey === 'prism' ? 11 : 14));
 
       // 客户端 OOPIF 内嵌面板维持纯净双原语 GPU Dual-Kawase (blur + saturate) 保障 60/120fps，同时接入三档低雾度清透半径
       if (embeddedPanel) {
@@ -375,7 +376,7 @@
       }
       var curvBoost = 0.72 + opts.curvature * 0.28;
       var effScale = baseScale * curvBoost;
-      var edgeBoost = presetKey === 'clear' ? 1.42 : (presetKey === 'prism' ? 1.28 : 1.12);
+      var edgeBoost = presetKey === 'crystal' ? 1.52 : (presetKey === 'clear' ? 1.42 : (presetKey === 'prism' ? 1.28 : 1.12));
       var chroma = Math.max(0, Math.min(0.68, opts.disp * 0.72));
       setChromaticTripletScale('lgDispThumbR', 'lgDispThumbG', 'lgDispThumbB', (effScale * 0.72) / 32, Math.min(0.72, chroma * 1.15));
       setChromaticTripletScale('lgDispNodeR', 'lgDispNode', 'lgDispNodeB', (effScale * 0.96) / 118, Math.min(0.72, chroma * 1.12));
@@ -404,17 +405,15 @@
           '--lg-pill-filter',
           'blur(' + pillBlurPx + 'px) saturate(' + (active ? satPill : satFallback) + ')'
         );
+        // v3.5.0-beta.34: 顶栏/侧边栏与大卡片主底采用严丝合缝贴合圆角裁切的纯净 GPU Dual-Kawase (blur + saturate)，
+        // 根除 Chromium/Skia 在 backdrop-filter: url(#lg-lens-*) 下的 90° 直角矩形外溢三角与 8-bit 128/255 中心十字脏带；曲边弯月折射改由 CSS ::after 9px 镂空圆角棱镜环承载
         rootStyle.setProperty(
           '--lg-bar-filter',
-          active
-            ? 'url(#lg-lens-bar) blur(' + barBlurPx + 'px) contrast(1.07) brightness(1.03) saturate(' + satBar + ')'
-            : 'blur(' + barBlurPx + 'px) saturate(' + satFallback + ')'
+          'blur(' + barBlurPx + 'px) saturate(' + (active ? satBar : satFallback) + ')'
         );
         rootStyle.setProperty(
           '--lg-card-filter',
-          active
-            ? 'url(#lg-lens-card) blur(' + cardBlurPx + 'px) contrast(1.06) brightness(1.03) saturate(' + satCard + ')'
-            : 'blur(' + cardBlurPx + 'px) saturate(' + satFallback + ')'
+          'blur(' + cardBlurPx + 'px) saturate(' + (active ? satCard : satFallback) + ')'
         );
       }
     } catch (e) {}
