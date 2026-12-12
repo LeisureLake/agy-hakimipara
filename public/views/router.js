@@ -1,10 +1,45 @@
 let toastTimer;
+let toastHideTimer;
+function inferConsoleToastKind(msg) {
+  const s = String(msg || '').trim();
+  if (s.startsWith('✅') || s.includes('成功') || s.includes('已保存') || s.includes('已复制')) return 'ok';
+  if (s.startsWith('❌') || s.includes('失败') || s.includes('错误')) return 'err';
+  if (s.startsWith('⚠️') || s.includes('警告')) return 'warn';
+  return 'info';
+}
 function showConsoleToast(message) {
   const toast = document.getElementById('consoleToast');
-  toast.textContent = message;
-  toast.hidden = false;
+  if (!toast) return;
+  const wasOpen = !toast.hidden && !toast.classList.contains('is-toast-closing');
   clearTimeout(toastTimer);
-  toastTimer = setTimeout(() => { toast.hidden = true; }, 4200);
+  clearTimeout(toastHideTimer);
+  toast.classList.remove('is-toast-closing');
+  toast.textContent = message;
+  if (toast.dataset) toast.dataset.toastKind = inferConsoleToastKind(message);
+  toast.hidden = false;
+  if (wasOpen) {
+    toast.classList.remove('is-toast-bump');
+    void toast.offsetWidth;
+    toast.classList.add('is-toast-bump');
+  } else {
+    toast.classList.remove('is-toast-bump');
+  }
+  toastTimer = setTimeout(() => {
+    const root = document.documentElement;
+    const variant = root?.dataset?.themeVariant || '';
+    const skipAnim = Boolean(root?.classList?.contains('spring-reduced-motion') || variant === 'google-dark' || variant === 'google-light');
+    if (skipAnim) {
+      toast.classList.remove('is-toast-closing', 'is-toast-bump');
+      toast.hidden = true;
+      return;
+    }
+    toast.classList.remove('is-toast-bump');
+    toast.classList.add('is-toast-closing');
+    toastHideTimer = setTimeout(() => {
+      toast.classList.remove('is-toast-closing');
+      toast.hidden = true;
+    }, 185);
+  }, 4000);
 }
 // ── 全局界面卡片交错缓出级联弹出引擎（Staggered Card Cascade Engine）──────────────
 const __staggerTimers = new WeakMap();
@@ -2552,15 +2587,59 @@ if (openUpdaterSearchBtn) {
     openUpdaterModal: true,
   });
 }
-function closeConsoleSearch() { searchResults.hidden = true; searchInput.setAttribute('aria-expanded','false'); }
+function isConsoleSearchOpen() {
+  return Boolean(searchResults && !searchResults.hidden && !(searchResults.classList && searchResults.classList.contains('is-pop-closing')));
+}
+function syncConsoleSearchHighlight(btn, immediate = false) {
+  if (!searchResults) return;
+  const hl = searchResults.querySelector('.lg-search-hl');
+  if (!hl) return;
+  if (!btn || !searchResults.contains(btn)) {
+    hl.classList.remove('is-active');
+    return;
+  }
+  const y = Number(btn.offsetTop) || 0;
+  const h = Number(btn.offsetHeight) || 36;
+  if (immediate || !hl.classList.contains('is-active')) {
+    hl.classList.add('is-snap');
+  } else {
+    hl.classList.remove('is-snap');
+  }
+  hl.style.height = `${h}px`;
+  hl.style.transform = `translate3d(0, ${y}px, 0)`;
+  hl.classList.add('is-active');
+}
+function closeConsoleSearch(opts) {
+  if (!searchResults || !searchInput) return;
+  searchInput.setAttribute('aria-expanded', 'false');
+  const popCtrl = typeof window !== 'undefined' ? window.__lgPopover : null;
+  if (popCtrl && typeof popCtrl.close === 'function') {
+    popCtrl.close(searchResults, searchInput, { immediate: Boolean(opts && opts.immediate) });
+  } else {
+    searchResults.hidden = true;
+  }
+}
 searchInput.addEventListener('input', () => {
   const query = searchInput.value.trim().toLowerCase();
-  searchResults.replaceChildren();
   if (!query) return closeConsoleSearch();
+  const popCtrl = typeof window !== 'undefined' ? window.__lgPopover : null;
+  if (popCtrl && typeof popCtrl.cancelClose === 'function') popCtrl.cancelClose(searchResults);
+  searchResults.replaceChildren();
   const matches = featureIndex.filter(entry => ((consolePages[entry.page]?.[0] || entry.page) + entry.label + entry.target.id).toLowerCase().includes(query)).slice(0,12);
-  if (!matches.length) { const empty = document.createElement('p'); empty.textContent = '未找到匹配功能，试试「唤醒」「白名单」或「表情」。'; searchResults.append(empty); }
-  matches.forEach(entry => {
+  if (!matches.length) {
+    const empty = document.createElement('p');
+    empty.textContent = '未找到匹配功能，试试「唤醒」「白名单」或「表情」。';
+    searchResults.append(empty);
+  } else {
+    const hl = document.createElement('div');
+    hl.className = 'lg-search-hl';
+    hl.setAttribute('aria-hidden', 'true');
+    searchResults.append(hl);
+  }
+  matches.forEach((entry, idx) => {
     const button = document.createElement('button');
+    button.type = 'button';
+    if (idx === 0) button.classList.add('is-search-active');
     const title = document.createElement('span'); title.textContent = entry.label;
     const caption = document.createElement('small'); caption.textContent = entry.openUpdaterModal ? '升级控制面板' : (consolePages[entry.page]?.[0] || entry.page);
     button.append(title,caption);
@@ -2591,6 +2670,7 @@ searchInput.addEventListener('input', () => {
         const panels = { slangPanelCandidate: 'candidate', slangPanelConfirmed: 'confirmed', slangPanelRejected: 'rejected' };
         setSlangTab(panels[entry.target.closest('.slang-panel').id]);
       }
+      closeConsoleSearch();
       entry.target.scrollIntoView({ block:'center', behavior:'instant' });
       if (!entry.target.hasAttribute('tabindex') && !entry.target.matches('input,textarea,select,button,summary')) entry.target.tabIndex = -1;
       entry.target.focus({ preventScroll:true });
@@ -2599,15 +2679,54 @@ searchInput.addEventListener('input', () => {
     });
     searchResults.append(button);
   });
-  searchResults.hidden = false;
+  if (popCtrl && typeof popCtrl.open === 'function') {
+    popCtrl.open(searchResults, searchInput);
+  } else {
+    searchResults.hidden = false;
+  }
   searchInput.setAttribute('aria-expanded','true');
+  const firstBtn = searchResults.querySelector('button');
+  if (firstBtn) syncConsoleSearchHighlight(firstBtn, true);
+});
+searchResults.addEventListener('pointerover', event => {
+  const btn = event.target?.closest?.('button');
+  if (!btn || !searchResults.contains(btn)) return;
+  searchResults.querySelectorAll('button.is-search-active').forEach(b => b.classList.remove('is-search-active'));
+  btn.classList.add('is-search-active');
+  syncConsoleSearchHighlight(btn, false);
+});
+searchResults.addEventListener('focusin', event => {
+  const btn = event.target?.closest?.('button');
+  if (!btn || !searchResults.contains(btn)) return;
+  searchResults.querySelectorAll('button.is-search-active').forEach(b => b.classList.remove('is-search-active'));
+  btn.classList.add('is-search-active');
+  syncConsoleSearchHighlight(btn, false);
 });
 searchInput.addEventListener('keydown', event => {
   if (event.key === 'Escape') closeConsoleSearch();
-  if ((event.key === 'ArrowDown' || event.key === 'Enter') && !searchResults.hidden) { event.preventDefault(); searchResults.querySelector('button')?.focus(); }
+  if ((event.key === 'ArrowDown' || event.key === 'ArrowUp' || event.key === 'Enter') && isConsoleSearchOpen()) {
+    const items = [...searchResults.querySelectorAll('button')];
+    if (!items.length) return;
+    event.preventDefault();
+    const target = event.key === 'ArrowUp' ? items[items.length - 1] : items[0];
+    target.focus();
+    if (event.key === 'Enter') target.click();
+  }
 });
 document.addEventListener('click', event => { if (!event.target.closest('.search-wrap')) closeConsoleSearch(); });
-searchResults.addEventListener('keydown', event => { if (event.key === 'Escape') { closeConsoleSearch(); searchInput.focus(); } });
+searchResults.addEventListener('keydown', event => {
+  if (event.key === 'Escape') { closeConsoleSearch(); searchInput.focus(); return; }
+  if (event.key === 'ArrowDown' || event.key === 'ArrowUp') {
+    const items = [...searchResults.querySelectorAll('button')];
+    if (!items.length) return;
+    event.preventDefault();
+    const curIdx = items.indexOf(document.activeElement);
+    const nextIdx = event.key === 'ArrowDown'
+      ? (curIdx + 1) % items.length
+      : (curIdx <= 0 ? items.length - 1 : curIdx - 1);
+    items[nextIdx].focus();
+  }
+});
 
 // Keyboard support for the existing editor dialog without replacing its save flow.
 let modalPreviousFocus;

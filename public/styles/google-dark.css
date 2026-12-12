@@ -1596,6 +1596,22 @@
     -webkit-backdrop-filter: none !important;
   }
 
+  /* v3.5.0-beta.27: 简洁与清透磨砂模式下胶囊 Toast 圆角对齐与组内流体光标旁路 */
+  html[data-theme][data-theme-variant^="google-"] .lg-capsule-hover,
+  html[data-theme][data-theme-variant^="google-"] .search-results > .lg-search-hl {
+    display: none !important;
+  }
+  html[data-theme][data-theme-variant^="google-"] .toast {
+    border-radius: 999px;
+    padding: 10px 20px;
+  }
+  html[data-theme][data-theme-variant^="google-"] .search-results > button:hover:not(:disabled),
+  html[data-theme][data-theme-variant^="google-"] .search-results > button:focus-visible,
+  html[data-theme][data-theme-variant^="google-"] .search-results > button.is-search-active {
+    background: var(--m3-state-hover);
+    outline: none;
+  }
+
   /* 主题整页幕布切换中点：一次性冻结全站所有子模块独立过渡，保证原子帧切换零闪烁 */
   html:root.theme-switching[data-theme],
   html:root.theme-switching[data-theme] *,

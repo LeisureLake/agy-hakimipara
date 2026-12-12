@@ -876,12 +876,46 @@ document.getElementById('v2SessionSelect')?.addEventListener('change', (ev) => {
 });
 
 // 发言模式保存栏：仅在 data-v2-config-scope 范围内有未保存修改时浮出
+function animateSaveBarFlag(bar, cls, on) {
+  if (!bar || !bar.classList) return;
+  const wasVisible = bar.classList.contains('is-dirty') || bar.classList.contains('is-saved');
+  if (on) {
+    if (bar.__lgCloseTimer) {
+      clearTimeout(bar.__lgCloseTimer);
+      bar.__lgCloseTimer = 0;
+    }
+    bar.classList.remove('is-closing');
+    bar.classList.add(cls);
+    return;
+  }
+  bar.classList.remove(cls);
+  const stillVisible = bar.classList.contains('is-dirty') || bar.classList.contains('is-saved');
+  if (wasVisible && !stillVisible) {
+    const root = document.documentElement;
+    const variant = root?.dataset?.themeVariant || '';
+    const skipAnim = Boolean(root?.classList?.contains('spring-reduced-motion') || variant === 'google-dark' || variant === 'google-light');
+    if (skipAnim) {
+      bar.classList.remove('is-closing');
+      return;
+    }
+    bar.classList.add('is-closing');
+    if (bar.__lgCloseTimer) clearTimeout(bar.__lgCloseTimer);
+    bar.__lgCloseTimer = setTimeout(() => {
+      bar.__lgCloseTimer = 0;
+      bar.classList.remove('is-closing');
+    }, 185);
+  }
+}
+if (typeof window !== 'undefined') {
+  window.__lgAnimateSaveBarFlag = animateSaveBarFlag;
+}
+
 const v2Dirty = new Set();
 function syncV2SaveBar() {
   const bar = document.getElementById('v2SaveBar');
   const hint = document.getElementById('v2DirtyHint');
   if (!bar) return;
-  bar.classList.toggle('is-dirty', v2Dirty.size > 0);
+  animateSaveBarFlag(bar, 'is-dirty', v2Dirty.size > 0);
   if (hint) hint.textContent = v2Dirty.size > 0 ? `有 ${v2Dirty.size} 项未保存的修改` : '';
   updateV2PromptOverheadCard();
 }
@@ -903,10 +937,13 @@ async function saveV2ConfigAndClear() {
   const msg = document.getElementById('v2ConfigMsg');
   if (msg && msg.classList.contains('ok')) {
     v2Dirty.clear();
-    syncV2SaveBar();
     const bar = document.getElementById('v2SaveBar');
-    bar?.classList.add('is-saved');
-    setTimeout(() => { bar?.classList.remove('is-saved'); if (msg) msg.textContent = ''; }, 1600);
+    animateSaveBarFlag(bar, 'is-saved', true);
+    syncV2SaveBar();
+    setTimeout(() => {
+      animateSaveBarFlag(bar, 'is-saved', false);
+      if (msg) msg.textContent = '';
+    }, 1600);
   }
 }
 

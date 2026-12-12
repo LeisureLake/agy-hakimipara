@@ -1902,3 +1902,181 @@ test('Liquid Glass v3.5.0-beta.26 (P1): 顶栏操作胶囊分组 (.lg-capsule-gr
     '清透磨砂模式下卡片内部嵌套分段栏与指标卡亦不得叠加双层模糊'
   );
 });
+
+test('Liquid Glass v3.5.0-beta.27 (P2-1 ~ P2-5): 连续滑块 110ms/330ms 非对称弹簧与 outerContour、145ms 锚定弹层溶解、胶囊共享悬浮水滴、胶囊 Toast / SaveBar 退场、搜索框液态展开与列表 16px 边缘渐隐', () => {
+  const lgCss = fs.readFileSync(path.join(REPO_ROOT, 'public/styles/liquid-glass.css'), 'utf8');
+  const gdCss = fs.readFileSync(path.join(REPO_ROOT, 'public/styles/google-dark.css'), 'utf8');
+
+  // CSS 契约校验（P2-1 ~ P2-5）
+  assert.match(lgCss, /\.lg-lens-refract::after\s*\{[\s\S]*?conic-gradient\(\s*from\s+132deg,/, 'P2-1: 连续范围滑块水滴必须挂载 1px 各向异性 outerContour 背光微暗边');
+  assert.match(lgCss, /\.lg-capsule-hover\s*\{[\s\S]*?\.lg-capsule-group\.is-capsule-hover\s*>\s*\.lg-capsule-hover\s*\{\s*opacity:\s*1;/, 'P2-2: 顶栏胶囊簇必须提供 .lg-capsule-hover 共享悬浮高光水滴样式');
+  assert.match(lgCss, /\.lg-tuner-pop\.is-pop-closing,[\s\S]*?subDropdownClose\s+0\.145s/, 'P2-2: 四个弹层必须统一绑定 145ms subDropdownClose 收缩溶解动画');
+  assert.match(lgCss, /\.toast\s*\{\s*border-radius:\s*999px;[\s\S]*?\.toast\.is-toast-closing\s*\{/, 'P2-3: #consoleToast 必须升级为 999px 胶囊玻璃横幅并具备 .is-toast-closing 退场动画');
+  assert.match(lgCss, /\.save-bar\.is-closing,[\s\S]*?saveBarOut\s+0\.185s/, 'P2-3: 底部悬浮保存栏必须具备 185ms saveBarOut 下沉退场动画');
+  assert.match(lgCss, /\.search-wrap\.topbar-search:focus-within\s*\{\s*max-width:\s*406px;[\s\S]*?\.search-results\s*>\s*\.lg-search-hl\s*\{/, 'P2-4: 顶栏搜索框聚焦必须平滑液态扩宽并包含 .lg-search-hl 滑动玻璃高亮');
+  assert.match(lgCss, /\[data-lg-scroll-mask="both"\]\s*\{[\s\S]*?16px,\s*#000\s*calc\(100%\s*-\s*16px\)/, 'P2-5: 内部滚动长列表必须提供上下缘 16px 渐隐遮罩');
+  assert.match(gdCss, /\.lg-capsule-hover,[\s\S]*?\.search-results\s*>\s*\.lg-search-hl\s*\{\s*display:\s*none\s*!important;/, 'Google M3 简约模式必须屏蔽胶囊共享悬浮水滴与搜索玻璃高亮层');
+
+  let host; let input;
+  let capsuleGroup; let capBtnA; let capBtnB;
+  let popEl; let popTrigger;
+  let toastEl; let saveBarEl;
+  let searchInputEl; let searchResultsEl;
+  let wikiListEl; let mainNavEl;
+
+  const h = createLiquidGlassBatchHarness(({ body, document, makeElement }) => {
+    const attach = (n) => { n._ownerDoc = document; return n; };
+    for (const id of ['lgDispImgThumb', 'lgDispImg', 'lgDispImgBar', 'lgDispImgCard', 'lgDispThumbR', 'lgDispThumbG', 'lgDispThumbB', 'lgDispNodeR', 'lgDispNode', 'lgDispNodeB', 'lgDispBarR', 'lgDispBarG', 'lgDispCardR', 'lgDispCardG', 'lgDispCardB']) {
+      body.appendChild(attach(makeElement('div', { id })));
+    }
+    // P2-1 滑块节点
+    host = attach(makeElement('div', { classes: ['lg-lens-slider'], width: 200, height: 34, rect: { left: 100, top: 20, width: 200, height: 34 } }));
+    input = attach(makeElement('input', { classes: ['lg-slider'], type: 'range', min: '0', max: '100', step: '1', value: '50' }));
+    host.appendChild(input);
+    body.appendChild(host);
+
+    // P2-2 顶栏胶囊簇与弹层节点
+    capsuleGroup = attach(makeElement('div', { classes: ['lg-capsule-group'], width: 148, height: 34, rect: { left: 600, top: 14, width: 148, height: 34 } }));
+    capBtnA = attach(makeElement('button', { classes: ['btn', 'ghost'], offsetLeft: 2, offsetTop: 2, width: 68, height: 30, rect: { left: 602, top: 16, width: 68, height: 30 } }));
+    capBtnB = attach(makeElement('button', { classes: ['btn', 'ghost'], offsetLeft: 74, offsetTop: 2, width: 72, height: 30, rect: { left: 674, top: 16, width: 72, height: 30 } }));
+    capsuleGroup.appendChild(capBtnA);
+    capsuleGroup.appendChild(capBtnB);
+    body.appendChild(capsuleGroup);
+
+    popTrigger = attach(makeElement('button', { id: 'p2PopBtn', width: 40, height: 30, rect: { left: 720, top: 16, width: 40, height: 30 } }));
+    popEl = attach(makeElement('div', { id: 'p2PopMenu', hidden: true, width: 260, height: 180, rect: { left: 520, top: 54, width: 260, height: 180 } }));
+    body.appendChild(popTrigger);
+    body.appendChild(popEl);
+
+    // P2-3 Toast 与 SaveBar 节点
+    toastEl = attach(makeElement('div', { id: 'consoleToast', classes: ['toast'], hidden: true }));
+    saveBarEl = attach(makeElement('div', { id: 'v2SaveBar', classes: ['save-bar'] }));
+    body.appendChild(toastEl);
+    body.appendChild(saveBarEl);
+
+    // P2-4 搜索框与结果面板
+    searchInputEl = attach(makeElement('input', { id: 'consoleSearch', type: 'search', width: 340, height: 34, rect: { left: 260, top: 14, width: 340, height: 34 } }));
+    searchResultsEl = attach(makeElement('div', { id: 'searchResults', classes: ['search-results'], hidden: true, width: 360, height: 220, rect: { left: 260, top: 52, width: 360, height: 220 } }));
+    body.appendChild(searchInputEl);
+    body.appendChild(searchResultsEl);
+
+    // P2-5 内部长列表与被排除的 #mainNav
+    wikiListEl = attach(makeElement('div', { id: 'memWikiList', width: 280, height: 200 }));
+    wikiListEl.scrollHeight = 620;
+    wikiListEl.clientHeight = 200;
+    wikiListEl.scrollTop = 0;
+    mainNavEl = attach(makeElement('nav', { id: 'mainNav', classes: ['nav'], width: 220, height: 480 }));
+    mainNavEl.scrollHeight = 960;
+    mainNavEl.clientHeight = 480;
+    mainNavEl.scrollTop = 120;
+    body.appendChild(wikiListEl);
+    body.appendChild(mainNavEl);
+  });
+
+  // 1) P2-1: 连续范围滑块 110ms 快速无超调成形 + 330ms 舒缓消融 + 滞后 gelSpring
+  h.document.dispatch('pointerdown', { target: input, button: 0, clientX: 200, clientY: 36 });
+  let maxPressP = 0;
+  let maxSx = 0;
+  for (let i = 0; i < 40; i++) {
+    h.stepFrames(1, 16);
+    const p = parseFloat(host.style.getPropertyValue('--press-p') || '0');
+    const sx = parseFloat(host.style.getPropertyValue('--thumb-sx') || '1');
+    if (p > maxPressP) maxPressP = p;
+    if (sx > maxSx) maxSx = sx;
+    if (i === 6) {
+      assert.ok(p > 0.90, `P2-1: 110ms (~7 帧) 按压水滴成形度应超过 0.90，实际为 ${p}`);
+    }
+  }
+  assert.ok(maxPressP <= 1.001, `P2-1: 临界阻尼按压成形严禁超调 (maxPressP=${maxPressP})`);
+  assert.ok(maxSx <= 1.522 && maxSx >= 1.50, `P2-1: 按压横向膨胀应稳定在 1.52x 无超调区间 (maxSx=${maxSx})`);
+
+  input.value = '82';
+  input.dispatch('input', { target: input });
+  h.stepFrames(2, 16);
+  const gelDuringDrag = parseFloat(host.style.getPropertyValue('--thumb-gel') || '0');
+  assert.ok(gelDuringDrag > 0.03 && gelDuringDrag <= 0.15, `P2-1: 快速拖拽时滞后 gelSpring 应产生非零黏性拉伸系数 (--thumb-gel=${gelDuringDrag})`);
+
+  h.window.dispatch('pointerup', {});
+  h.stepFrames(7, 16);
+  const subPAt112ms = parseFloat(host.style.getPropertyValue('--press-p') || '0');
+  assert.ok(subPAt112ms > 0.25 && subPAt112ms < 0.85, `P2-1: 330ms 舒缓消融在 112ms 时应仍保持明显水滴余韵 (${subPAt112ms})`);
+  assert.equal(host.classList.contains('is-subsiding'), true, 'P2-1: 松手消融途中应标记 .is-subsiding');
+  h.stepFrames(80, 16);
+  assert.equal(host.style.getPropertyValue('--press-p'), '0.0000', 'P2-1: 消融收敛后 --press-p 必须精确归零');
+  assert.equal(host.classList.contains('is-subsiding'), false, 'P2-1: 消融收敛后应清除 .is-subsiding');
+  assert.equal(h.window.__lgSliderEngine.isRunning(), false, 'P2-1: 静止态必须零闲置 rAF');
+
+  // 2) P2-2a: 触发源锚定 145ms Popover 收缩溶解控制器
+  const popCtrl = h.window.__lgPopover;
+  assert.ok(popCtrl && typeof popCtrl.open === 'function' && typeof popCtrl.close === 'function');
+  popCtrl.open(popEl, popTrigger);
+  assert.equal(popEl.hidden, false);
+  assert.equal(popEl.style.transformOrigin, '220.0px -23.0px', 'P2-2: transformOrigin 必须锚定至触发按钮几何中心');
+  let closedCallbackFired = 0;
+  popCtrl.close(popEl, popTrigger, { onClosed: () => { closedCallbackFired++; } });
+  assert.equal(popEl.hidden, false, 'P2-2: 关闭首帧不得瞬时 hidden=true，必须播放 145ms 收缩溶解');
+  assert.equal(popEl.classList.contains('is-pop-closing'), true);
+  assert.equal(popCtrl.isOpen(popEl), false, 'P2-2: 处于 .is-pop-closing 退场中的弹层逻辑状态应视为已关闭');
+  h.stepFrames(10, 16); // 160ms > 145ms
+  assert.equal(popEl.hidden, true, 'P2-2: 145ms 动画完成后必须自动隐藏弹层');
+  assert.equal(popEl.classList.contains('is-pop-closing'), false);
+  assert.equal(closedCallbackFired, 1);
+
+  // 3) P2-2b: 顶栏胶囊簇共享流体悬浮高光水滴
+  const hoverPill = capsuleGroup.children.find((c) => c.classList?.contains('lg-capsule-hover'));
+  assert.ok(hoverPill, 'P2-2: 顶栏 .lg-capsule-group 初始化时必须注入 .lg-capsule-hover 共享水滴层');
+  capBtnA.dispatch('mouseover', { target: capBtnA });
+  assert.equal(hoverPill.classList.contains('is-active'), true);
+  assert.equal(hoverPill.classList.contains('is-snap'), true, 'P2-2: 首次移入胶囊簇应带 is-snap 原地显影，不从 x=0 飞入');
+  assert.equal(hoverPill.style.width, '68px');
+  assert.equal(hoverPill.style.transform, 'translate3d(2px, 2px, 0)');
+  capBtnB.dispatch('mouseover', { target: capBtnB });
+  assert.equal(hoverPill.classList.contains('is-snap'), false, 'P2-2: 在同簇相邻按钮间横移时应移除 is-snap 触发弹簧滑行');
+  assert.equal(hoverPill.style.width, '72px');
+  assert.equal(hoverPill.style.transform, 'translate3d(74px, 2px, 0)');
+  capsuleGroup.dispatch('mouseleave', { target: capsuleGroup });
+  assert.equal(hoverPill.classList.contains('is-active'), false, 'P2-2: 移出胶囊簇后水滴应在当前位置柔和淡出');
+
+  // 4) P2-3: 胶囊玻璃 Toast 语义色/二次弹跳/185ms 退场 & SaveBar 185ms 下沉退场
+  if (typeof h.window.showConsoleToast === 'function') {
+    h.window.showConsoleToast('✅ 配置已保存');
+    assert.equal(toastEl.hidden, false);
+    assert.equal(toastEl.dataset.toastKind, 'ok');
+    assert.equal(toastEl.classList.contains('is-toast-bump'), false);
+    h.window.showConsoleToast('⚠️ 连接波动警告');
+    assert.equal(toastEl.dataset.toastKind, 'warn');
+    assert.equal(toastEl.classList.contains('is-toast-bump'), true, 'P2-3: 连续触发 Toast 应挂上 .is-toast-bump 微弹反馈');
+    h.stepFrames(252, 16); // 4032ms > 4000ms，进入 185ms 退场窗口
+    assert.equal(toastEl.classList.contains('is-toast-closing'), true);
+    assert.equal(toastEl.hidden, false);
+    h.stepFrames(13, 16); // +208ms > 185ms
+    assert.equal(toastEl.hidden, true);
+    assert.equal(toastEl.classList.contains('is-toast-closing'), false);
+  }
+  if (typeof h.window.__lgAnimateSaveBarFlag === 'function') {
+    h.window.__lgAnimateSaveBarFlag(saveBarEl, 'is-dirty', true);
+    assert.equal(saveBarEl.classList.contains('is-dirty'), true);
+    assert.equal(saveBarEl.classList.contains('is-closing'), false);
+    h.window.__lgAnimateSaveBarFlag(saveBarEl, 'is-dirty', false);
+    assert.equal(saveBarEl.classList.contains('is-dirty'), false);
+    assert.equal(saveBarEl.classList.contains('is-closing'), true, 'P2-3: SaveBar 从可见切回隐藏时应触发 .is-closing 退场过渡');
+    h.stepFrames(13, 16);
+    assert.equal(saveBarEl.classList.contains('is-closing'), false);
+  }
+
+  // 5) P2-5: 内部长列表上下缘 16px 渐隐状态机（严格排除 #mainNav）
+  const maskCtrl = h.window.__lgInternalScrollMask;
+  assert.ok(maskCtrl && typeof maskCtrl.syncElement === 'function');
+  assert.equal(wikiListEl.getAttribute('data-lg-scroll-mask'), 'bottom', 'P2-5: 位于顶部 (scrollTop=0) 的可滚动列表仅底部应渐隐');
+  wikiListEl.scrollTop = 180;
+  h.document.dispatch('scroll', { target: wikiListEl });
+  assert.equal(wikiListEl.getAttribute('data-lg-scroll-mask'), 'both', 'P2-5: 滚至中段时上下两端均应开启 16px 渐隐');
+  wikiListEl.scrollTop = 420;
+  h.document.dispatch('scroll', { target: wikiListEl });
+  assert.equal(wikiListEl.getAttribute('data-lg-scroll-mask'), 'top', 'P2-5: 滚到底部时仅顶部应开启 16px 渐隐');
+  wikiListEl.scrollHeight = 200;
+  maskCtrl.syncElement(wikiListEl);
+  assert.equal(wikiListEl.getAttribute('data-lg-scroll-mask'), null, 'P2-5: 内容不足一屏时严禁附加渐隐遮罩');
+  assert.equal(maskCtrl.syncElement(mainNavEl), '', 'P2-5: 左侧 #mainNav 必须严格排除在 mask-image 之外以防裁切 outerContour 透镜');
+  assert.equal(mainNavEl.getAttribute('data-lg-scroll-mask'), null);
+});

@@ -182,7 +182,7 @@ function setLgSliderPct(el) {
   }
 }
 
-// ── Apple Liquid Glass 果冻折射透镜滑块 60fps Hooke 物理引擎（Kyant0 LiquidSlider: pressProgress 鼓起 + 归一化动量倾斜 + 指数橡皮筋越界阻尼）──
+// ── Apple Liquid Glass 果冻折射透镜滑块 60fps Hooke 物理引擎（v3.5.0-beta.27 P2-1: 110ms/330ms 非对称临界阻尼成形消融 + 滞后 gelSpring + 归一化动量倾斜 + 指数橡皮筋越界阻尼）──
 (() => {
   const states = new WeakMap();
   const activeSet = new Set();
@@ -190,12 +190,17 @@ function setLgSliderPct(el) {
   let rafId = 0;
   let lastTs = 0;
   let activeDragHost = null;
-  const K = 305;
-  const D = 15.6;
+  // c = 2*sqrt(k) 严格临界阻尼：按下 ~110ms 快速隆起零缩放超调，松手 ~330ms 从容消融
+  const K_SCALE = 560;
+  const D_SCALE = 47.3;
+  const K_PRESS_FORM = 1850;
+  const D_PRESS_FORM = 86.0;
+  const K_PRESS_SUB = 210;
+  const D_PRESS_SUB = 29.0;
+  const K_GEL = 240;
+  const D_GEL = 31.0;
   const K_SKEW = 255;
   const D_SKEW = 14.8;
-  const K_PRESS = 340;
-  const D_PRESS = 22.5;
   const K_OVER = 360;
   const D_OVER = 23.5;
   const MAX_OVER_PX = 8.0;
@@ -232,6 +237,7 @@ function setLgSliderPct(el) {
         skew: 0, vSkew: 0, tSkew: 0,
         track: 1, vTrack: 0, tTrack: 1,
         pressP: 0, vPress: 0, tPress: 0,
+        gel: 0, vGel: 0, tGel: 0,
         overX: 0, vOverX: 0, tOverX: 0,
         hovered: false, active: false,
         lastVal: Number(input?.value) || 0,
@@ -271,18 +277,21 @@ function setLgSliderPct(el) {
   function writeWrapVars(wrap, st) {
     const overClamped = Math.max(-12, Math.min(12, st.overX));
     const overRatio = Math.min(1, Math.abs(overClamped) / MAX_OVER_PX);
-    const pr = Math.max(0, Math.min(1.12, st.pressP));
-    const thumbChroma = Math.min(1.45, pr * 0.88 + Math.min(0.62, Math.abs(st.skew) / 9) + overRatio * 0.25);
+    const pr = Math.max(0, Math.min(1.02, st.pressP));
+    const gelClamped = Math.max(0, Math.min(0.24, st.gel));
+    const thumbChroma = Math.min(1.45, pr * 0.88 + Math.min(0.62, Math.max(Math.abs(st.skew) / 9, gelClamped * 2.8)) + overRatio * 0.25);
     wrap.style.setProperty('--thumb-sx', Math.max(0.76, Math.min(1.85, st.sx)).toFixed(4));
     wrap.style.setProperty('--thumb-sy', Math.max(0.72, Math.min(1.68, st.sy)).toFixed(4));
     wrap.style.setProperty('--thumb-skew', Math.max(-18, Math.min(18, st.skew)).toFixed(2) + 'deg');
     wrap.style.setProperty('--track-sy', Math.max(0.90, Math.min(1.36, st.track)).toFixed(4));
     wrap.style.setProperty('--press-p', pr.toFixed(4));
+    wrap.style.setProperty('--thumb-gel', gelClamped.toFixed(4));
     wrap.style.setProperty('--thumb-chroma', thumbChroma.toFixed(3));
     if (Math.abs(st.skew) > 0.15) wrap.style.setProperty('--thumb-dir', st.skew <= 0 ? '1' : '-1');
     wrap.style.setProperty('--over-x', overClamped.toFixed(2) + 'px');
     wrap.style.setProperty('--track-over-x', (overClamped * 0.36).toFixed(2) + 'px');
     wrap.style.setProperty('--track-sx', (1 + overRatio * 0.022).toFixed(4));
+    wrap.classList?.toggle?.('is-subsiding', !st.active && pr > 0.015);
   }
 
   function resetWrapNeutral(wrap, st) {
@@ -290,7 +299,9 @@ function setLgSliderPct(el) {
     st.skew = 0; st.vSkew = 0; st.tSkew = 0;
     st.track = 1; st.vTrack = 0; st.tTrack = 1;
     st.pressP = 0; st.vPress = 0; st.tPress = 0;
+    st.gel = 0; st.vGel = 0; st.tGel = 0;
     st.overX = 0; st.vOverX = 0; st.tOverX = 0;
+    wrap.classList?.remove?.('is-subsiding');
     writeWrapVars(wrap, st);
   }
 
@@ -318,37 +329,59 @@ function setLgSliderPct(el) {
       return;
     }
     const dt = Math.min(0.032, Math.max(0.004, (now - lastTs) / 1000 || 0.016));
-    const sub = dt * 0.5;
+    const sub = dt * 0.25;
+    const noMag = isNoMagnetic();
     lastTs = now;
     for (const wrap of [...activeSet]) {
       if (!wrap.isConnected) { activeSet.delete(wrap); continue; }
       const st = states.get(wrap);
       if (!st) { activeSet.delete(wrap); continue; }
-      for (let i = 0; i < 2; i += 1) {
-        st.vx += ((st.tx - st.sx) * K - st.vx * D) * sub;
-        st.vy += ((st.ty - st.sy) * K - st.vy * D) * sub;
-        st.vSkew += ((st.tSkew - st.skew) * K_SKEW - st.vSkew * D_SKEW) * sub;
-        st.vTrack += ((st.tTrack - st.track) * K - st.vTrack * D) * sub;
-        st.vPress += ((st.tPress - st.pressP) * K_PRESS - st.vPress * D_PRESS) * sub;
+      const baseSx = (st.hovered && !noMag) ? 1.06 : 1;
+      const baseSy = (st.hovered && !noMag) ? 1.05 : 1;
+      const baseTr = (st.hovered && !noMag) ? 1.08 : 1;
+      for (let i = 0; i < 4; i += 1) {
+        const kPr = st.tPress > st.pressP ? K_PRESS_FORM : K_PRESS_SUB;
+        const dPr = st.tPress > st.pressP ? D_PRESS_FORM : D_PRESS_SUB;
+        st.vPress += ((st.tPress - st.pressP) * kPr - st.vPress * dPr) * sub;
+        st.pressP += st.vPress * sub;
+
+        st.vGel += ((st.tGel - st.gel) * K_GEL - st.vGel * D_GEL) * sub;
+        st.gel += st.vGel * sub;
+        st.tGel *= Math.max(0, 1 - 14 * sub);
+
         st.vOverX += ((st.tOverX - st.overX) * K_OVER - st.vOverX * D_OVER) * sub;
+        st.overX += st.vOverX * sub;
+
+        const overRatio = Math.min(1, Math.abs(st.overX) / MAX_OVER_PX);
+        const pr = Math.max(0, Math.min(1.02, st.pressP));
+        const gelNow = noMag ? 0 : Math.max(0, Math.min(0.24, st.gel));
+        const tsx = baseSx + (1.52 - baseSx) * pr + gelNow + overRatio * 0.16;
+        const tsy = baseSy + (1.46 - baseSy) * pr - gelNow * 0.65 - overRatio * 0.18;
+        const tTr = baseTr + (1.18 - baseTr) * pr - overRatio * 0.06;
+
+        st.vx += ((tsx - st.sx) * K_SCALE - st.vx * D_SCALE) * sub;
+        st.vy += ((tsy - st.sy) * K_SCALE - st.vy * D_SCALE) * sub;
+        st.vTrack += ((tTr - st.track) * K_SCALE - st.vTrack * D_SCALE) * sub;
+        st.vSkew += ((st.tSkew - st.skew) * K_SKEW - st.vSkew * D_SKEW) * sub;
+
         st.sx += st.vx * sub;
         st.sy += st.vy * sub;
-        st.skew += st.vSkew * sub;
         st.track += st.vTrack * sub;
-        st.pressP += st.vPress * sub;
-        st.overX += st.vOverX * sub;
+        st.skew += st.vSkew * sub;
       }
+      syncTargets(st);
       writeWrapVars(wrap, st);
       const settled = Math.abs(st.tx - st.sx) < 0.002 && Math.abs(st.vx) < 0.01
         && Math.abs(st.ty - st.sy) < 0.002 && Math.abs(st.vy) < 0.01
         && Math.abs(st.tSkew - st.skew) < 0.05 && Math.abs(st.vSkew) < 0.12
         && Math.abs(st.tTrack - st.track) < 0.002 && Math.abs(st.vTrack) < 0.01
         && Math.abs(st.tPress - st.pressP) < 0.003 && Math.abs(st.vPress) < 0.015
+        && Math.abs(st.gel) < 0.002 && Math.abs(st.vGel) < 0.015
         && Math.abs(st.tOverX - st.overX) < 0.04 && Math.abs(st.vOverX) < 0.12;
       if (settled) {
         st.sx = st.tx; st.sy = st.ty; st.skew = st.tSkew; st.track = st.tTrack;
-        st.pressP = st.tPress; st.overX = st.tOverX;
-        st.vx = 0; st.vy = 0; st.vSkew = 0; st.vTrack = 0; st.vPress = 0; st.vOverX = 0;
+        st.pressP = st.tPress; st.gel = 0; st.tGel = 0; st.overX = st.tOverX;
+        st.vx = 0; st.vy = 0; st.vSkew = 0; st.vTrack = 0; st.vPress = 0; st.vGel = 0; st.vOverX = 0;
         writeWrapVars(wrap, st);
         activeSet.delete(wrap);
       }
@@ -364,9 +397,6 @@ function setLgSliderPct(el) {
     host.wrap.classList.add('is-hovered');
     if (!st.active) {
       syncTargets(st);
-      if (!isNoMagnetic()) {
-        st.vx += 1.9; st.vy += 1.6; st.vTrack += 1.2;
-      }
     }
     kick(host.wrap);
   });
@@ -379,9 +409,6 @@ function setLgSliderPct(el) {
     host.wrap.classList.remove('is-hovered');
     if (!st.active) {
       syncTargets(st);
-      if (!isNoMagnetic()) {
-        st.vx -= 1.3; st.vy -= 1.1; st.vTrack -= 0.8;
-      }
     }
     kick(host.wrap);
   });
@@ -398,9 +425,9 @@ function setLgSliderPct(el) {
     st.tOverX = 0;
     st.lastVal = Number(host.input.value) || 0;
     st.lastInputTs = performance.now();
+    host.wrap.classList.remove('is-subsiding');
     host.wrap.classList.add('is-active');
     syncTargets(st);
-    st.vx += 2.4; st.vy -= 2.0; st.vTrack += 1.8; st.vPress += 3.0;
     kick(host.wrap);
   });
 
@@ -445,8 +472,8 @@ function setLgSliderPct(el) {
       if (!st) continue;
       st.active = false;
       st.tOverX = 0;
+      st.tGel = 0;
       syncTargets(st);
-      st.vx -= 2.4; st.vy += 2.6; st.vTrack -= 1.5; st.vPress -= 2.2;
       kick(wrap);
     }
   };
@@ -475,9 +502,9 @@ function setLgSliderPct(el) {
       const pctStep = absNorm * 100;
       const normSpeed = Math.min(6.5, absNorm / dtIn);
       const dir = normDelta > 0 ? -1 : 1;
-      st.vx += Math.min(4.4, 0.55 + pctStep * 0.24 + normSpeed * 0.42);
-      st.vy -= Math.min(2.8, 0.36 + pctStep * 0.16 + normSpeed * 0.28);
       if (!isNoMagnetic()) {
+        st.tGel = Math.min(0.22, st.tGel + 0.055 + pctStep * 0.006 + normSpeed * 0.020);
+        st.vGel += Math.min(2.4, 0.42 + pctStep * 0.14 + normSpeed * 0.28);
         st.vSkew += dir * Math.min(135, 24 + pctStep * 10.5 + normSpeed * 18);
       }
       kick(host.wrap);
@@ -852,7 +879,11 @@ function syncWlSaveBar() {
   const dirty = computeWlDirty();
   wlDraftDirty = dirty;
   if (!bar) return;
-  bar.classList.toggle('is-dirty', dirty);
+  if (typeof window !== 'undefined' && typeof window.__lgAnimateSaveBarFlag === 'function') {
+    window.__lgAnimateSaveBarFlag(bar, 'is-dirty', dirty);
+  } else {
+    bar.classList.toggle('is-dirty', dirty);
+  }
   if (dirty && hint) {
     const gCnt = parseCsvIdSet('obAllowGroups').size;
     const pCnt = parseCsvIdSet('obAllowPrivate').size;
@@ -983,14 +1014,24 @@ async function saveWhitelistChanges() {
         ownerQQ: r.ownerQQ !== undefined ? r.ownerQQ : (ownerRaw || null),
         allow: r.allow || { groups: groupsList, private: privateList },
       });
-      syncWlSaveBar();
       const bar = document.getElementById('wlSaveBar');
+      if (bar) {
+        if (typeof window !== 'undefined' && typeof window.__lgAnimateSaveBarFlag === 'function') {
+          window.__lgAnimateSaveBarFlag(bar, 'is-saved', true);
+        } else {
+          bar.classList.add('is-saved');
+        }
+      }
+      syncWlSaveBar();
       if (barMsg) { barMsg.textContent = '✅ 白名单与管理员已保存生效'; barMsg.className = 'meta ok'; }
       if (legacyMsg) { legacyMsg.textContent = '✅ 白名单与管理员已保存生效'; legacyMsg.className = 'meta ok'; }
       if (bar) {
-        bar.classList.add('is-saved');
         setTimeout(() => {
-          bar.classList.remove('is-saved');
+          if (typeof window !== 'undefined' && typeof window.__lgAnimateSaveBarFlag === 'function') {
+            window.__lgAnimateSaveBarFlag(bar, 'is-saved', false);
+          } else {
+            bar.classList.remove('is-saved');
+          }
           if (barMsg) barMsg.textContent = '';
         }, 1600);
       }

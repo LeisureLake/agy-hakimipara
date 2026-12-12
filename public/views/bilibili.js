@@ -683,7 +683,7 @@ window.addEventListener('beforeunload', () => {
       button.title = dark ? ('切换到' + modeLabel + '浅色') : ('切换到' + modeLabel + '深色');
     }
     if (themeHubBtn) {
-      var popOpen = Boolean(bgPopover && !bgPopover.hidden);
+      var popOpen = Boolean(bgPopover && !bgPopover.hidden && !(bgPopover.classList && bgPopover.classList.contains('is-pop-closing')));
       themeHubBtn.classList.toggle('is-active', popOpen);
       themeHubBtn.setAttribute('aria-expanded', String(popOpen));
       themeHubBtn.title = '主题与界面设置（当前：' + modeLabel + ' · ' + toneLabel + '）';
@@ -1397,27 +1397,45 @@ window.addEventListener('beforeunload', () => {
     });
   }
 
+  function isBgPopoverOpen() {
+    return Boolean(bgPopover && !bgPopover.hidden && !(bgPopover.classList && bgPopover.classList.contains('is-pop-closing')));
+  }
+
   function setBgPopoverOpen(open) {
     if (!bgPopover || !themeHubBtn) return;
-    bgPopover.hidden = !open;
-    syncUi();
+    var popCtrl = window.__lgPopover;
+    if (open) {
+      if (popCtrl && typeof popCtrl.open === 'function') {
+        popCtrl.open(bgPopover, themeHubBtn);
+      } else {
+        bgPopover.hidden = false;
+      }
+      syncUi();
+    } else {
+      if (popCtrl && typeof popCtrl.close === 'function') {
+        popCtrl.close(bgPopover, themeHubBtn, { onClosed: syncUi });
+      } else {
+        bgPopover.hidden = true;
+      }
+      syncUi();
+    }
   }
 
   if (themeHubBtn && bgPopover) {
     themeHubBtn.addEventListener('click', function (ev) {
       ev.stopPropagation();
-      setBgPopoverOpen(bgPopover.hidden);
+      setBgPopoverOpen(!isBgPopoverOpen());
     });
     if (bgCloseBtn) {
       bgCloseBtn.addEventListener('click', function () { setBgPopoverOpen(false); });
     }
     document.addEventListener('click', function (ev) {
-      if (bgPopover.hidden) return;
+      if (!isBgPopoverOpen()) return;
       if (bgPopover.contains(ev.target) || themeHubBtn.contains(ev.target)) return;
       setBgPopoverOpen(false);
     });
     document.addEventListener('keydown', function (ev) {
-      if (ev.key === 'Escape' && !bgPopover.hidden) setBgPopoverOpen(false);
+      if (ev.key === 'Escape' && isBgPopoverOpen()) setBgPopoverOpen(false);
     });
   }
 

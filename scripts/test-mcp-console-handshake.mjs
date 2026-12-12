@@ -711,4 +711,12 @@ test('v3.5.0-beta.13 OneBot 已连接自动收起、零跨页泄漏与全量二�
   assert.equal(typeof panel.win.__lgScrollEdge?.sync, 'function', '内嵌面板必须初始化 __lgScrollEdge 被动滚动观察器');
   assert.match(lgCssSrc, /\.lg-capsule-group\s*\{/, '内嵌面板样式必须包含顶栏 .lg-capsule-group 胶囊簇');
   assert.match(lgCssSrc, /\.v2-switch:not\(\.is-toggle-pressing\):not\(\.is-toggle-dragging\)\s+span::after\s*\{\s*backdrop-filter:\s*none\s*!important;/, '静止态开关圆钮与卡片内嵌控件必须剥离双层 backdrop-filter');
+
+  // 15) v3.5.0-beta.27 (P2-1 ~ P2-5) 连续滑块非对称弹簧与 outerContour、锚定弹层溶解、胶囊悬浮水滴、胶囊 Toast、搜索玻璃高亮与列表 16px 边缘渐隐校验
+  assert.equal(typeof panel.win.__lgPopover?.open, 'function', '内嵌面板必须导出 __lgPopover 触发源锚定 145ms 弹层溶解控制器');
+  assert.equal(typeof panel.win.__lgCapsuleHover?.scan, 'function', '内嵌面板必须导出 __lgCapsuleHover 顶栏胶囊簇共享悬浮高光水滴控制器');
+  assert.equal(typeof panel.win.__lgInternalScrollMask?.syncElement, 'function', '内嵌面板必须导出 __lgInternalScrollMask 内部列表 16px 边缘渐隐观察器');
+  assert.equal(typeof panel.win.__lgAnimateSaveBarFlag, 'function', '内嵌面板必须导出 __lgAnimateSaveBarFlag 底部保存栏平滑下沉退场控制器');
+  assert.match(lgCssSrc, /\.lg-lens-refract::after\s*\{[\s\S]*?conic-gradient\(\s*from\s+132deg,/, '内嵌面板连续滑块必须包含 1px outerContour 各向异性微暗边');
+  assert.match(lgCssSrc, /\.search-results\s*>\s*\.lg-search-hl\s*\{/, '内嵌面板全局搜索结果必须包含 .lg-search-hl 滑动玻璃高亮层样式');
 });

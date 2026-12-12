@@ -1892,11 +1892,26 @@
     syncTunerUiFn();
     tunerBtn.addEventListener('click', function (ev) {
       ev.stopPropagation();
-      tunerPop.hidden = !tunerPop.hidden;
+      var popCtrl = window.__lgPopover;
+      if (popCtrl) {
+        if (popCtrl.isOpen(tunerPop)) popCtrl.close(tunerPop, tunerBtn);
+        else popCtrl.open(tunerPop, tunerBtn);
+      } else {
+        tunerPop.hidden = !tunerPop.hidden;
+      }
     });
     document.addEventListener('click', function (ev) {
-      if (!tunerPop.hidden && !tunerPop.contains(ev.target) && ev.target !== tunerBtn) {
-        tunerPop.hidden = true;
+      var isOpen = window.__lgPopover ? window.__lgPopover.isOpen(tunerPop) : !tunerPop.hidden;
+      if (isOpen && !tunerPop.contains(ev.target) && ev.target !== tunerBtn) {
+        if (window.__lgPopover) window.__lgPopover.close(tunerPop, tunerBtn);
+        else tunerPop.hidden = true;
+      }
+    });
+    document.addEventListener('keydown', function (ev) {
+      var isOpen = window.__lgPopover ? window.__lgPopover.isOpen(tunerPop) : !tunerPop.hidden;
+      if (ev.key === 'Escape' && isOpen) {
+        if (window.__lgPopover) window.__lgPopover.close(tunerPop, tunerBtn);
+        else tunerPop.hidden = true;
       }
     });
     if (inRef) inRef.addEventListener('input', function () {
@@ -2415,13 +2430,27 @@
   var activeSelect = null;
   var selectValueDesc = Object.getOwnPropertyDescriptor(HTMLSelectElement.prototype, 'value');
 
-  function closeAuroraSelectMenu() {
-    if (activeMenu && activeMenu.parentNode) activeMenu.parentNode.removeChild(activeMenu);
-    if (activeTrigger) activeTrigger.classList.remove('is-open');
-    if (activeTrigger) activeTrigger.setAttribute('aria-expanded', 'false');
+  function closeAuroraSelectMenu(opts) {
+    var closingMenu = activeMenu;
+    var closingTrigger = activeTrigger;
     activeMenu = null;
     activeTrigger = null;
     activeSelect = null;
+    if (closingTrigger) {
+      closingTrigger.classList.remove('is-open');
+      closingTrigger.setAttribute('aria-expanded', 'false');
+    }
+    if (closingMenu) {
+      var popCtrl = window.__lgPopover;
+      if (popCtrl && typeof popCtrl.close === 'function') {
+        popCtrl.close(closingMenu, closingTrigger, {
+          removeOnFinish: true,
+          immediate: Boolean(opts && opts.immediate)
+        });
+      } else if (closingMenu.parentNode) {
+        closingMenu.parentNode.removeChild(closingMenu);
+      }
+    }
   }
 
   function syncTriggerFromSelect(selectEl, wrapper, trigger, labelEl) {
@@ -2464,7 +2493,7 @@
       closeAuroraSelectMenu();
       return;
     }
-    closeAuroraSelectMenu();
+    closeAuroraSelectMenu({ immediate: true });
     if (selectEl.disabled) return;
 
     var menu = document.createElement('div');
@@ -2620,11 +2649,13 @@
       if (tr) tr.focus();
     }
   });
-  window.addEventListener('resize', closeAuroraSelectMenu, { passive: true });
+  window.addEventListener('resize', function () {
+    closeAuroraSelectMenu({ immediate: true });
+  }, { passive: true });
   document.addEventListener('scroll', function (ev) {
     if (!activeMenu) return;
     if (ev.target && activeMenu.contains(ev.target)) return;
-    closeAuroraSelectMenu();
+    closeAuroraSelectMenu({ immediate: true });
   }, { capture: true, passive: true });
 
   scanAuroraSelects(document);
@@ -2710,5 +2741,294 @@
     getProgress: function () { return lastProgress < 0 ? 0 : lastProgress; },
     isScrolled: function () { return lastScrolled; },
     rampPx: SCROLL_RAMP_PX
+  };
+})();
+
+// ── Apple WWDC25 P2-2 & P2-5：触发源锚定 145ms Popover 收缩溶解、顶栏胶囊簇共享流体高光水滴、内部长滚动列表 16px 渐隐边缘 ──
+(function initLiquidP2Enhancements() {
+  var POPOVER_CLOSE_MS = 145;
+  var closeTimers = new WeakMap();
+
+  function isSimpleOrReducedMode(onlySimple) {
+    var root = document.documentElement;
+    if (!root) return false;
+    var variant = (root.dataset && root.dataset.themeVariant) || (root.getAttribute && root.getAttribute('data-theme-variant')) || '';
+    if (variant === 'google-dark' || variant === 'google-light') return true;
+    if (!onlySimple && root.classList && root.classList.contains('spring-reduced-motion')) return true;
+    return false;
+  }
+
+  // 1) P2-2a: 触发源锚定 145ms Popover 收缩溶解控制器
+  function cancelPopoverClose(popEl) {
+    if (!popEl) return;
+    var entry = closeTimers.get(popEl);
+    if (entry) {
+      clearTimeout(entry.tid);
+      closeTimers.delete(popEl);
+    }
+    if (popEl.classList) popEl.classList.remove('is-pop-closing');
+  }
+
+  function anchorPopoverOrigin(popEl, triggerEl) {
+    if (!popEl || !triggerEl || !popEl.style) return;
+    if (typeof popEl.getBoundingClientRect !== 'function' || typeof triggerEl.getBoundingClientRect !== 'function') return;
+    var pr = popEl.getBoundingClientRect();
+    var tr = triggerEl.getBoundingClientRect();
+    if (!(pr && tr && pr.width > 0 && pr.height > 0 && tr.width > 0 && tr.height > 0)) return;
+    var tx = (tr.left + tr.width * 0.5) - pr.left;
+    var ty = (tr.top + tr.height * 0.5) - pr.top;
+    var ox = Math.max(-48, Math.min(pr.width + 48, tx));
+    var oy = Math.max(-48, Math.min(pr.height + 48, ty));
+    popEl.style.transformOrigin = ox.toFixed(1) + 'px ' + oy.toFixed(1) + 'px';
+  }
+
+  function isPopoverOpen(popEl) {
+    return Boolean(popEl && !popEl.hidden && !(popEl.classList && popEl.classList.contains('is-pop-closing')));
+  }
+
+  function openPopover(popEl, triggerEl) {
+    if (!popEl) return;
+    cancelPopoverClose(popEl);
+    popEl.hidden = false;
+    anchorPopoverOrigin(popEl, triggerEl);
+  }
+
+  function closePopover(popEl, triggerEl, opts) {
+    if (!popEl) return;
+    var options = opts || {};
+    var removeOnFinish = Boolean(options.removeOnFinish);
+    var onClosed = typeof options.onClosed === 'function' ? options.onClosed : null;
+    var immediate = Boolean(options.immediate) || isSimpleOrReducedMode(false);
+
+    if (immediate) {
+      cancelPopoverClose(popEl);
+      if (removeOnFinish) {
+        if (popEl.parentNode) popEl.parentNode.removeChild(popEl);
+      } else {
+        popEl.hidden = true;
+      }
+      if (onClosed) onClosed();
+      return;
+    }
+
+    if (popEl.hidden && !removeOnFinish) {
+      cancelPopoverClose(popEl);
+      if (onClosed) onClosed();
+      return;
+    }
+
+    // 若已在收缩关闭途中，合并回调避免重复重置动画
+    var existing = closeTimers.get(popEl);
+    if (existing && popEl.classList && popEl.classList.contains('is-pop-closing')) {
+      if (onClosed) existing.callbacks.push(onClosed);
+      if (removeOnFinish) existing.removeOnFinish = true;
+      return;
+    }
+
+    anchorPopoverOrigin(popEl, triggerEl);
+    if (popEl.classList) popEl.classList.add('is-pop-closing');
+    var state = {
+      removeOnFinish: removeOnFinish,
+      callbacks: onClosed ? [onClosed] : [],
+      tid: 0
+    };
+    state.tid = setTimeout(function () {
+      closeTimers.delete(popEl);
+      if (popEl.classList) popEl.classList.remove('is-pop-closing');
+      if (state.removeOnFinish) {
+        if (popEl.parentNode) popEl.parentNode.removeChild(popEl);
+      } else {
+        popEl.hidden = true;
+      }
+      for (var i = 0; i < state.callbacks.length; i++) {
+        state.callbacks[i]();
+      }
+    }, POPOVER_CLOSE_MS);
+    closeTimers.set(popEl, state);
+  }
+
+  window.__lgPopover = {
+    closeMs: POPOVER_CLOSE_MS,
+    isOpen: isPopoverOpen,
+    open: openPopover,
+    close: closePopover,
+    cancelClose: cancelPopoverClose,
+    anchorOrigin: anchorPopoverOrigin
+  };
+
+  // 2) P2-2b: 顶栏 .lg-capsule-group 胶囊簇内部共享流体悬浮高光水滴
+  var capsuleBound = new WeakSet();
+  var capsuleActiveBtn = new WeakMap();
+
+  function ensureCapsuleHoverPill(group) {
+    if (!group || !group.children) return null;
+    for (var i = 0; i < group.children.length; i++) {
+      var ch = group.children[i];
+      if (ch && ch.classList && ch.classList.contains('lg-capsule-hover')) return ch;
+    }
+    var pill = document.createElement('span');
+    pill.className = 'lg-capsule-hover';
+    pill.setAttribute('aria-hidden', 'true');
+    if (typeof group.prepend === 'function') group.prepend(pill);
+    else if (group.firstChild) group.insertBefore(pill, group.firstChild);
+    else group.appendChild(pill);
+    return pill;
+  }
+
+  function resolveCapsuleButton(group, target) {
+    if (!group || !target) return null;
+    var cur = target;
+    while (cur && cur !== group) {
+      if (cur.parentElement === group && cur.matches && cur.matches('.btn, button, a.btn')) {
+        if (cur.hidden || cur.disabled) return null;
+        return cur;
+      }
+      cur = cur.parentElement;
+    }
+    return null;
+  }
+
+  function syncCapsuleHoverButton(group, btn) {
+    if (!group) return null;
+    var pill = ensureCapsuleHoverPill(group);
+    if (!pill) return null;
+    if (!btn || isSimpleOrReducedMode(true)) {
+      pill.classList.remove('is-active', 'is-snap');
+      if (group.classList) group.classList.remove('is-capsule-hover');
+      capsuleActiveBtn.delete(group);
+      return pill;
+    }
+    var w = Number(btn.offsetWidth) || 0;
+    var h = Number(btn.offsetHeight) || 0;
+    var x = Number(btn.offsetLeft) || 0;
+    var y = Number(btn.offsetTop) || 0;
+    if ((w <= 0 || h <= 0) && typeof btn.getBoundingClientRect === 'function' && typeof group.getBoundingClientRect === 'function') {
+      var br = btn.getBoundingClientRect();
+      var gr = group.getBoundingClientRect();
+      if (br.width > 0 && br.height > 0) {
+        w = br.width;
+        h = br.height;
+        x = br.left - gr.left;
+        y = br.top - gr.top;
+      }
+    }
+    if (w <= 0 || h <= 0) return pill;
+
+    var wasActive = pill.classList.contains('is-active');
+    var prevBtn = capsuleActiveBtn.get(group) || null;
+    if (!wasActive) {
+      pill.classList.add('is-snap');
+    } else if (prevBtn !== btn) {
+      pill.classList.remove('is-snap');
+    }
+    capsuleActiveBtn.set(group, btn);
+    pill.style.width = Math.round(w) + 'px';
+    pill.style.height = Math.round(h) + 'px';
+    pill.style.transform = 'translate3d(' + Math.round(x) + 'px, ' + Math.round(y) + 'px, 0)';
+    pill.classList.add('is-active');
+    if (group.classList) group.classList.add('is-capsule-hover');
+    return pill;
+  }
+
+  function clearCapsuleHoverGroup(group) {
+    if (!group) return;
+    var pill = ensureCapsuleHoverPill(group);
+    if (pill) pill.classList.remove('is-active', 'is-snap');
+    if (group.classList) group.classList.remove('is-capsule-hover');
+    capsuleActiveBtn.delete(group);
+  }
+
+  function initCapsuleGroup(group) {
+    if (!group || capsuleBound.has(group)) return;
+    capsuleBound.add(group);
+    if (group.classList) group.classList.add('has-lg-capsule-hover');
+    ensureCapsuleHoverPill(group);
+    var onMoveIn = function (ev) {
+      var btn = resolveCapsuleButton(group, ev.target);
+      if (btn) syncCapsuleHoverButton(group, btn);
+    };
+    group.addEventListener('pointerover', onMoveIn, { passive: true });
+    group.addEventListener('mouseover', onMoveIn, { passive: true });
+    group.addEventListener('focusin', onMoveIn);
+    group.addEventListener('pointerleave', function () { clearCapsuleHoverGroup(group); }, { passive: true });
+    group.addEventListener('mouseleave', function () { clearCapsuleHoverGroup(group); }, { passive: true });
+    group.addEventListener('focusout', function (ev) {
+      if (ev && ev.relatedTarget && group.contains && group.contains(ev.relatedTarget)) return;
+      clearCapsuleHoverGroup(group);
+    });
+  }
+
+  function scanCapsuleGroups(root) {
+    var scope = root || document;
+    if (!scope || typeof scope.querySelectorAll !== 'function') return;
+    var groups = scope.querySelectorAll('.lg-capsule-group');
+    for (var i = 0; i < groups.length; i++) initCapsuleGroup(groups[i]);
+  }
+  scanCapsuleGroups(document);
+
+  window.__lgCapsuleHover = {
+    initGroup: initCapsuleGroup,
+    scan: scanCapsuleGroups,
+    syncButton: syncCapsuleHoverButton,
+    clearGroup: clearCapsuleHoverGroup
+  };
+
+  // 3) P2-5: 内部可滚动长列表上下缘 16px 渐隐溶解遮罩（严格排除 #mainNav 侧边栏防裁切 outerContour 透镜）
+  var INTERNAL_SCROLL_SELECTOR = '#memV2ProfileList, #memGroupScopeList, #memWikiList, .mem-fact-list, .mem-event-timeline, #liveTimeline';
+
+  function clearScrollMaskAttr(el) {
+    if (!el) return '';
+    if (typeof el.removeAttribute === 'function') el.removeAttribute('data-lg-scroll-mask');
+    if (el.dataset && 'lgScrollMask' in el.dataset) delete el.dataset.lgScrollMask;
+    return '';
+  }
+
+  function syncInternalScrollElement(el) {
+    if (!el || el.id === 'mainNav' || (el.classList && el.classList.contains('nav'))) {
+      return clearScrollMaskAttr(el);
+    }
+    if (isSimpleOrReducedMode(true)) {
+      return clearScrollMaskAttr(el);
+    }
+    var sh = Number(el.scrollHeight) || 0;
+    var ch = Number(el.clientHeight) || 0;
+    var overflow = sh - ch;
+    if (!(overflow > 6)) {
+      return clearScrollMaskAttr(el);
+    }
+    var st = Math.max(0, Number(el.scrollTop) || 0);
+    var hasTop = st > 3;
+    var hasBottom = (overflow - st) > 3;
+    var maskState = (hasTop && hasBottom) ? 'both' : (hasTop ? 'top' : (hasBottom ? 'bottom' : ''));
+    if (!maskState) return clearScrollMaskAttr(el);
+    if (typeof el.setAttribute === 'function') el.setAttribute('data-lg-scroll-mask', maskState);
+    if (el.dataset) el.dataset.lgScrollMask = maskState;
+    return maskState;
+  }
+
+  function scanInternalScrollMasks(root) {
+    var scope = root || document;
+    if (!scope || typeof scope.querySelectorAll !== 'function') return;
+    var list = scope.querySelectorAll(INTERNAL_SCROLL_SELECTOR);
+    for (var i = 0; i < list.length; i++) {
+      syncInternalScrollElement(list[i]);
+    }
+  }
+
+  document.addEventListener('scroll', function (ev) {
+    var t = ev && ev.target;
+    if (!t || t === document || t === document.documentElement || t === document.body) return;
+    if (t.id === 'mainNav' || (t.classList && t.classList.contains('nav'))) return;
+    if (t.matches && t.matches(INTERNAL_SCROLL_SELECTOR)) {
+      syncInternalScrollElement(t);
+    }
+  }, { capture: true, passive: true });
+  window.addEventListener('resize', function () { scanInternalScrollMasks(document); }, { passive: true });
+  scanInternalScrollMasks(document);
+
+  window.__lgInternalScrollMask = {
+    selector: INTERNAL_SCROLL_SELECTOR,
+    syncElement: syncInternalScrollElement,
+    scanAll: scanInternalScrollMasks
   };
 })();
