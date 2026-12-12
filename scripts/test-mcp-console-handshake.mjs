@@ -813,4 +813,33 @@ test('v3.5.0-beta.13 OneBot 已连接自动收起、零跨页泄漏与全量二�
   assert.equal(blurResetBtn.hidden, true);
   assert.equal(scrimResetBtn.hidden, true);
   assert.equal(paramsResetBtn.disabled, true);
+
+  // 22) v3.5.0-beta.38 主题面板液态玻璃化与顶栏 💧 光学实验室 / 🎨 主题设置互斥自动收起校验
+  assert.match(
+    lgCssSrc,
+    /:is\(#bgSettingsPopover,\s*\.lg-tuner-pop\)\s*\{[\s\S]*?border-radius:\s*24px;[\s\S]*?border-color:\s*transparent\s*!important;/,
+    '主题与界面设置浮层必须与光学实验室同步升级为 24px 无白边真液态玻璃浮层'
+  );
+  const tunerBtnEl = panel.getEl('lgTunerBtn');
+  const tunerPopEl = panel.getEl('lgTunerPop');
+  const tunerCloseEl = panel.getEl('lgTunerClose');
+  const themeBtnEl = panel.getEl('simpleModeToggle');
+  const bgPopEl = panel.getEl('bgSettingsPopover');
+  assert.ok(tunerBtnEl && tunerPopEl && tunerCloseEl && themeBtnEl && bgPopEl);
+
+  // 先打开 💧 液态光学实验室，再点 🎨 主题按钮（内含 stopPropagation）：光学实验室必须自动收起，严禁双面板叠压
+  await tunerBtnEl.click();
+  assert.equal(panel.win.__lgPopover.isOpen(tunerPopEl), true, '点击 💧 应打开光学实验室');
+  assert.equal(tunerBtnEl.classList.contains('is-active'), true);
+  await themeBtnEl.click();
+  assert.equal(panel.win.__lgPopover.isOpen(bgPopEl), true, '点击 🎨 应打开主题设置浮层');
+  assert.equal(panel.win.__lgPopover.isOpen(tunerPopEl), false, '打开主题设置时 💧 光学实验室必须自动互斥收起');
+  assert.equal(tunerBtnEl.classList.contains('is-active'), false);
+
+  // 反向点击 💧 按钮：主题设置浮层必须自动收起，随后点击 ✕ 关闭光学实验室
+  await tunerBtnEl.click();
+  assert.equal(panel.win.__lgPopover.isOpen(tunerPopEl), true);
+  assert.equal(panel.win.__lgPopover.isOpen(bgPopEl), false, '打开光学实验室时 🎨 主题设置浮层必须自动互斥收起');
+  await tunerCloseEl.click();
+  assert.equal(panel.win.__lgPopover.isOpen(tunerPopEl), false, '点击右上角 ✕ 必须立即收起光学实验室');
 });

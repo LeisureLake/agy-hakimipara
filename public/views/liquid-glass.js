@@ -2084,30 +2084,73 @@
         if (pk) window.__lgOptics.applyPreset(pk, { immediateRemote: true });
       });
     }
+    function tunerContainsNode(rootNode, target) {
+      if (!rootNode || !target) return false;
+      if (rootNode === target) return true;
+      if (typeof rootNode.contains === 'function') return Boolean(rootNode.contains(target));
+      var cur = target.parentNode || target.parentElement;
+      while (cur) {
+        if (cur === rootNode) return true;
+        cur = cur.parentNode || cur.parentElement;
+      }
+      return false;
+    }
+    function isTunerPopOpen() {
+      return window.__lgPopover ? window.__lgPopover.isOpen(tunerPop) : !tunerPop.hidden;
+    }
+    function syncTunerBtnActive() {
+      var open = isTunerPopOpen();
+      if (tunerBtn.classList) tunerBtn.classList.toggle('is-active', open);
+      if (tunerBtn.setAttribute) tunerBtn.setAttribute('aria-expanded', open ? 'true' : 'false');
+    }
+    function setTunerPopOpen(wantOpen) {
+      var popCtrl = window.__lgPopover;
+      if (wantOpen) {
+        if (popCtrl && typeof popCtrl.open === 'function') {
+          popCtrl.open(tunerPop, tunerBtn, { exclusiveGroup: 'topbar-pop', onClosed: syncTunerBtnActive });
+        } else {
+          tunerPop.hidden = false;
+        }
+        syncTunerBtnActive();
+      } else {
+        if (popCtrl && typeof popCtrl.close === 'function') {
+          popCtrl.close(tunerPop, tunerBtn, { onClosed: syncTunerBtnActive });
+        } else {
+          tunerPop.hidden = true;
+        }
+        syncTunerBtnActive();
+      }
+    }
     tunerBtn.addEventListener('click', function (ev) {
       ev.stopPropagation();
-      var popCtrl = window.__lgPopover;
-      if (popCtrl) {
-        if (popCtrl.isOpen(tunerPop)) popCtrl.close(tunerPop, tunerBtn);
-        else popCtrl.open(tunerPop, tunerBtn);
-      } else {
-        tunerPop.hidden = !tunerPop.hidden;
-      }
+      setTunerPopOpen(!isTunerPopOpen());
     });
-    document.addEventListener('click', function (ev) {
-      var isOpen = window.__lgPopover ? window.__lgPopover.isOpen(tunerPop) : !tunerPop.hidden;
-      if (isOpen && !tunerPop.contains(ev.target) && ev.target !== tunerBtn) {
-        if (window.__lgPopover) window.__lgPopover.close(tunerPop, tunerBtn);
-        else tunerPop.hidden = true;
-      }
-    });
+    var tunerCloseBtn = document.getElementById('lgTunerClose');
+    if (tunerCloseBtn) {
+      tunerCloseBtn.addEventListener('click', function (ev) {
+        ev.stopPropagation();
+        setTunerPopOpen(false);
+      });
+    }
+    function handleOutsideTunerDismiss(ev) {
+      if (!isTunerPopOpen()) return;
+      var t = ev && ev.target;
+      if (tunerContainsNode(tunerPop, t) || tunerContainsNode(tunerBtn, t)) return;
+      setTunerPopOpen(false);
+    }
+    // 捕获阶段 (capture: true) 监听 pointerdown 与 click，确保点击任何调用了 stopPropagation() 的顶栏按钮（如 🎨 主题按钮）、下拉框或空白区都能 100% 自动收起
+    document.addEventListener('pointerdown', handleOutsideTunerDismiss, true);
+    document.addEventListener('click', handleOutsideTunerDismiss, true);
     document.addEventListener('keydown', function (ev) {
-      var isOpen = window.__lgPopover ? window.__lgPopover.isOpen(tunerPop) : !tunerPop.hidden;
-      if (ev.key === 'Escape' && isOpen) {
-        if (window.__lgPopover) window.__lgPopover.close(tunerPop, tunerBtn);
-        else tunerPop.hidden = true;
+      if (ev && ev.key === 'Escape' && isTunerPopOpen()) {
+        setTunerPopOpen(false);
       }
-    });
+    }, true);
+    if (typeof window.addEventListener === 'function') {
+      window.addEventListener('hashchange', function () {
+        if (isTunerPopOpen()) setTunerPopOpen(false);
+      });
+    }
     if (inRef) inRef.addEventListener('input', function () {
       opticsUserEdited = true; assignNormalizedOptics({ refract: this.value });
       persistAndRefreshOptics({});
@@ -2988,12 +3031,29 @@
     popEl.style.transformOrigin = ox.toFixed(1) + 'px ' + oy.toFixed(1) + 'px';
   }
 
+  var activeExclusivePopovers = new Map();
+
   function isPopoverOpen(popEl) {
     return Boolean(popEl && !popEl.hidden && !(popEl.classList && popEl.classList.contains('is-pop-closing')));
   }
 
-  function openPopover(popEl, triggerEl) {
+  function openPopover(popEl, triggerEl, opts) {
     if (!popEl) return;
+    var options = opts || {};
+    var group = options.exclusiveGroup || '';
+    if (group) {
+      activeExclusivePopovers.forEach(function (meta, otherEl) {
+        if (otherEl !== popEl && meta && meta.group === group && isPopoverOpen(otherEl)) {
+          closePopover(otherEl, meta.triggerEl, { onClosed: meta.onClosed });
+          if (typeof meta.onClosed === 'function') meta.onClosed();
+        }
+      });
+      activeExclusivePopovers.set(popEl, {
+        group: group,
+        triggerEl: triggerEl || null,
+        onClosed: typeof options.onClosed === 'function' ? options.onClosed : null
+      });
+    }
     cancelPopoverClose(popEl);
     popEl.hidden = false;
     anchorPopoverOrigin(popEl, triggerEl);

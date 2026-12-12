@@ -720,8 +720,14 @@ window.addEventListener('beforeunload', () => {
         toneBtns[j].setAttribute('aria-pressed', String(toneOn));
       }
     }
-    var lgPanel = document.getElementById('lgTunerPanel');
-    if ((simple || frosted) && lgPanel) lgPanel.hidden = true;
+    var lgPanel = document.getElementById('lgTunerPop') || document.getElementById('lgTunerPanel');
+    if ((simple || frosted) && lgPanel && !lgPanel.hidden) {
+      if (window.__lgPopover && typeof window.__lgPopover.close === 'function') {
+        window.__lgPopover.close(lgPanel, document.getElementById('lgTunerBtn'));
+      } else {
+        lgPanel.hidden = true;
+      }
+    }
   }
 
   var MAX_CUSTOM_BG_BYTES = 8 * 1024 * 1024;
@@ -1417,12 +1423,24 @@ window.addEventListener('beforeunload', () => {
     return Boolean(bgPopover && !bgPopover.hidden && !(bgPopover.classList && bgPopover.classList.contains('is-pop-closing')));
   }
 
+  function bgContainsNode(rootNode, target) {
+    if (!rootNode || !target) return false;
+    if (rootNode === target) return true;
+    if (typeof rootNode.contains === 'function') return Boolean(rootNode.contains(target));
+    var cur = target.parentNode || target.parentElement;
+    while (cur) {
+      if (cur === rootNode) return true;
+      cur = cur.parentNode || cur.parentElement;
+    }
+    return false;
+  }
+
   function setBgPopoverOpen(open) {
     if (!bgPopover || !themeHubBtn) return;
     var popCtrl = window.__lgPopover;
     if (open) {
       if (popCtrl && typeof popCtrl.open === 'function') {
-        popCtrl.open(bgPopover, themeHubBtn);
+        popCtrl.open(bgPopover, themeHubBtn, { exclusiveGroup: 'topbar-pop', onClosed: syncUi });
       } else {
         bgPopover.hidden = false;
       }
@@ -1445,14 +1463,17 @@ window.addEventListener('beforeunload', () => {
     if (bgCloseBtn) {
       bgCloseBtn.addEventListener('click', function () { setBgPopoverOpen(false); });
     }
-    document.addEventListener('click', function (ev) {
+    function handleOutsideBgPopDismiss(ev) {
       if (!isBgPopoverOpen()) return;
-      if (bgPopover.contains(ev.target) || themeHubBtn.contains(ev.target)) return;
+      var t = ev && ev.target;
+      if (bgContainsNode(bgPopover, t) || bgContainsNode(themeHubBtn, t)) return;
       setBgPopoverOpen(false);
-    });
+    }
+    document.addEventListener('pointerdown', handleOutsideBgPopDismiss, true);
+    document.addEventListener('click', handleOutsideBgPopDismiss, true);
     document.addEventListener('keydown', function (ev) {
-      if (ev.key === 'Escape' && isBgPopoverOpen()) setBgPopoverOpen(false);
-    });
+      if (ev && ev.key === 'Escape' && isBgPopoverOpen()) setBgPopoverOpen(false);
+    }, true);
   }
 
   function openBgFilePicker() {

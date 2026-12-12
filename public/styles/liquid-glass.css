@@ -8947,3 +8947,103 @@
   html:is([data-has-custom-bg="1"], [data-optics-preset="clear"], [data-optics-preset="crystal"]):not([data-theme="dark"]):not([data-theme-variant^="google-"]) :is(.card, .sidebar, .topbar, .overview-summary > .metric, .page-heading) {
     text-shadow: 0 0.5px 1.2px rgba(255, 255, 255, 0.32);
   }
+
+  /* ================= v3.5.0-beta.38: 主题与界面设置浮层 (#bgSettingsPopover) 全套升级为无白边真液态玻璃卡（与 #lgTunerPop 1:1 统一） ================= */
+  html:not([data-theme="dark"]):not([data-theme-variant^="google-"]):not([data-reduced-transparency="1"]):not(.lg-reduced-transparency) :is(#bgSettingsPopover, .lg-tuner-pop) {
+    border-radius: 24px;
+    background: linear-gradient(165deg, rgba(255, 255, 255, 0.30) 0%, rgba(244, 248, 255, 0.18) 100%) !important;
+    backdrop-filter: blur(20px) saturate(200%) !important;
+    -webkit-backdrop-filter: blur(20px) saturate(200%) !important;
+    border-color: transparent !important;
+    box-shadow:
+      inset 0 1px 2.4px rgba(15, 23, 42, 0.14),
+      inset 0 -1px 2px rgba(15, 23, 42, 0.09),
+      inset 0 0 0 0.5px rgba(15, 23, 42, 0.08),
+      inset 1px 0 2px rgba(56, 189, 248, calc(0.11 * var(--lg-disp-gain, 1))),
+      inset -1px 0 2px rgba(232, 121, 249, calc(0.09 * var(--lg-disp-gain, 1))),
+      0 22px 52px -12px rgba(15, 23, 42, 0.25),
+      0 6px 18px -4px rgba(15, 23, 42, 0.10) !important;
+  }
+  html:is([data-optics-preset="clear"], [data-optics-preset="crystal"]):not([data-theme="dark"]):not([data-theme-variant^="google-"]):not([data-reduced-transparency="1"]):not(.lg-reduced-transparency) :is(#bgSettingsPopover, .lg-tuner-pop) {
+    background: linear-gradient(165deg, rgba(255, 255, 255, 0.20) 0%, rgba(244, 248, 255, 0.12) 100%) !important;
+    backdrop-filter: blur(16px) saturate(205%) !important;
+    -webkit-backdrop-filter: blur(16px) saturate(205%) !important;
+  }
+  html[data-theme="dark"]:not([data-theme-variant^="google-"]):not([data-reduced-transparency="1"]):not(.lg-reduced-transparency) :is(#bgSettingsPopover, .lg-tuner-pop) {
+    border-radius: 24px;
+    background: linear-gradient(165deg, rgba(16, 23, 46, 0.40) 0%, rgba(10, 15, 32, 0.28) 100%) !important;
+    backdrop-filter: blur(22px) saturate(200%) !important;
+    -webkit-backdrop-filter: blur(22px) saturate(200%) !important;
+    border-color: transparent !important;
+    box-shadow:
+      inset 0 1px 2.4px rgba(0, 0, 0, 0.36),
+      inset 0 -1px 2px rgba(0, 0, 0, 0.24),
+      inset 0 0 0 0.5px rgba(255, 255, 255, 0.07),
+      inset 1px 0 2px rgba(56, 189, 248, calc(0.15 * var(--lg-disp-gain, 1))),
+      inset -1px 0 2px rgba(232, 121, 249, calc(0.12 * var(--lg-disp-gain, 1))),
+      0 24px 56px -12px rgba(0, 0, 0, 0.58),
+      0 6px 18px -4px rgba(0, 0, 0, 0.34) !important;
+  }
+  html[data-theme="dark"]:is([data-optics-preset="clear"], [data-optics-preset="crystal"]):not([data-theme-variant^="google-"]):not([data-reduced-transparency="1"]):not(.lg-reduced-transparency) :is(#bgSettingsPopover, .lg-tuner-pop) {
+    background: linear-gradient(165deg, rgba(12, 18, 38, 0.28) 0%, rgba(8, 12, 28, 0.18) 100%) !important;
+    backdrop-filter: blur(16px) saturate(205%) !important;
+    -webkit-backdrop-filter: blur(16px) saturate(205%) !important;
+  }
+
+  /* 主题设置面板内部子卡（三档主题选择卡、明暗与填充胶囊槽、壁纸拖拽上传舱、分割线）同步去实心白底 */
+  html:not([data-theme="dark"]):not([data-theme-variant^="google-"]) #bgSettingsPopover :is(.bg-pop-divider, .bg-sliders) {
+    border-top-color: rgba(15, 23, 42, 0.08);
+  }
+  html[data-theme="dark"]:not([data-theme-variant^="google-"]) #bgSettingsPopover :is(.bg-pop-divider, .bg-sliders) {
+    border-top-color: rgba(255, 255, 255, 0.08);
+  }
+  html:not([data-theme="dark"]):not([data-theme-variant^="google-"]) #bgSettingsPopover .theme-card-opt:not(.is-active) {
+    background: rgba(255, 255, 255, 0.16);
+    border-color: rgba(15, 23, 42, 0.08);
+    box-shadow: inset 0 1px 1.8px rgba(15, 23, 42, 0.05);
+  }
+  html:not([data-theme="dark"]):not([data-theme-variant^="google-"]) #bgSettingsPopover .theme-card-opt:not(.is-active):hover {
+    background: rgba(255, 255, 255, 0.28);
+    border-color: rgba(59, 102, 245, 0.30);
+  }
+  html[data-theme="dark"]:not([data-theme-variant^="google-"]) #bgSettingsPopover .theme-card-opt:not(.is-active) {
+    background: rgba(255, 255, 255, 0.045);
+    border-color: rgba(255, 255, 255, 0.08);
+  }
+  html[data-theme="dark"]:not([data-theme-variant^="google-"]) #bgSettingsPopover .theme-card-opt:not(.is-active):hover {
+    background: rgba(255, 255, 255, 0.09);
+    border-color: rgba(120, 175, 255, 0.34);
+  }
+  html:not([data-theme-variant^="google-"]) #bgSettingsPopover .theme-card-opt.is-active {
+    background: linear-gradient(165deg, rgba(59, 102, 245, 0.18) 0%, rgba(99, 102, 241, 0.10) 100%);
+    border-color: rgba(59, 102, 245, 0.48);
+    box-shadow:
+      inset 0 0 0 0.5px rgba(59, 102, 245, 0.36),
+      0 6px 16px -6px rgba(37, 99, 235, 0.22);
+  }
+  html:not([data-theme="dark"]):not([data-theme-variant^="google-"]) :is(#bgSettingsPopover .bg-tone-tabs, #bgSettingsPopover .bg-fit-tabs, .lg-tuner-presets) {
+    padding: 3px;
+    border-radius: 999px;
+    background: rgba(15, 23, 42, 0.065);
+    border: 1px solid rgba(15, 23, 42, 0.06);
+    box-shadow: inset 0 1px 2px rgba(15, 23, 42, 0.08);
+  }
+  html[data-theme="dark"]:not([data-theme-variant^="google-"]) :is(#bgSettingsPopover .bg-tone-tabs, #bgSettingsPopover .bg-fit-tabs, .lg-tuner-presets) {
+    padding: 3px;
+    border-radius: 999px;
+    background: rgba(8, 13, 28, 0.42);
+    border: 1px solid rgba(255, 255, 255, 0.07);
+    box-shadow: inset 0 1.2px 2.4px rgba(0, 0, 0, 0.38);
+  }
+  html:not([data-theme="dark"]):not([data-theme-variant^="google-"]) #bgSettingsPopover .bg-dropzone:not(.is-dragover) {
+    background: rgba(255, 255, 255, 0.12);
+    border-color: rgba(59, 102, 245, 0.28);
+  }
+  html:not([data-theme="dark"]):not([data-theme-variant^="google-"]) #bgSettingsPopover .bg-dropzone:not(.is-dragover):hover {
+    background: rgba(59, 102, 245, 0.08);
+    border-color: rgba(59, 102, 245, 0.48);
+  }
+  html[data-theme="dark"]:not([data-theme-variant^="google-"]) #bgSettingsPopover .bg-dropzone:not(.is-dragover) {
+    background: rgba(8, 13, 28, 0.24);
+    border-color: rgba(120, 175, 255, 0.24);
+  }
