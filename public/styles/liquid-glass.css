@@ -6032,7 +6032,12 @@
   .v2-main-tabs.has-lg-thumb .v2-main-tab.is-active,
   .sess-filter-tabs.has-lg-thumb .sess-filter-tab.is-active,
   .v2-op-tabs.has-lg-thumb .v2-op-tab.is-active {
-    color: var(--text-strong) !important;
+    color: var(--accent) !important;
+  }
+  [data-theme="dark"] .v2-main-tabs.has-lg-thumb .v2-main-tab.is-active,
+  [data-theme="dark"] .sess-filter-tabs.has-lg-thumb .sess-filter-tab.is-active,
+  [data-theme="dark"] .v2-op-tabs.has-lg-thumb .v2-op-tab.is-active {
+    color: #9ec5ff !important;
   }
   .v2-main-tabs.has-lg-thumb:not(.is-droplet-live):not(.is-dragging) .v2-main-tab:not(.is-active):hover,
   .sess-filter-tabs.has-lg-thumb:not(.is-droplet-live):not(.is-dragging) .sess-filter-tab:not(.is-active):hover,
@@ -6040,7 +6045,15 @@
     color: var(--text-strong);
   }
 
-  /* 3) 二级菜单透镜内部克隆标题 (.lg-di-seg / .lg-di-sess / .lg-di-ob) 与真实按钮字号、内边距、徽标 1:1 像素级对齐 */
+  /* 3) 二级菜单透镜内部克隆标题 (.lg-di-seg / .lg-di-sess / .lg-di-ob) 与真实按钮字号、内边距、徽标 1:1 像素级对齐，并在透镜内呈现 Apple 选中态主色调 */
+  .lg-droplet-item:not(.lg-di-nav-label),
+  .lg-droplet-item.lg-di-effort strong {
+    color: var(--accent);
+  }
+  [data-theme="dark"] .lg-droplet-item:not(.lg-di-nav-label),
+  [data-theme="dark"] .lg-droplet-item.lg-di-effort strong {
+    color: #9ec5ff;
+  }
   .lg-droplet-item.lg-di-seg {
     padding: 5.5px 13px;
     line-height: 1.3;
@@ -6078,6 +6091,120 @@
     font-weight: 700;
     background: rgba(59, 102, 245, 0.14);
     color: var(--accent);
+  }
+
+  /* ── v3.5.0-beta.22: Apple iOS 26 / macOS Tahoe 原生静止态清透内嵌指示器 (RestingInset -> HeldLens 双态光学) ── */
+  /* 彻底摒弃旧版 iOS 13–18 静止态不透明白瓷卡片 (#fff / 0.92 白块)：
+   * 1. 外层轨道采用通透悬浮玻璃槽 (Light: 38% 透光白 + 细亮边；Dark: 30% 幽深透光玻璃)；
+   * 2. 滑块停驻态 (RestingInset) 为零白雾、零外阴影、零伪高光环的清透微冷调玻璃凹槽 (iOS 26 实测 10/255~19/255 透光内衬)，底层极光与底色自然透出，激活标题以系统主色点亮；
+   * 3. 一旦手指/鼠标触碰或跨档滑行 (.is-pressing / .is-dragging / .is-droplet-live / .is-nav-live)，瞬时隆起为高透菲涅尔曲边色散凸透镜 (HeldLens)。 */
+  :root:not([data-theme="dark"]) .v2-main-tabs,
+  :root:not([data-theme="dark"]) .sess-filter-tabs,
+  :root:not([data-theme="dark"]) .v2-op-tabs,
+  :root:not([data-theme="dark"]) .ms-effort-track {
+    background: rgba(255, 255, 255, 0.38);
+    backdrop-filter: blur(12px) saturate(180%);
+    -webkit-backdrop-filter: blur(12px) saturate(180%);
+    border-color: rgba(255, 255, 255, 0.68);
+    box-shadow:
+      inset 0 1px 0.8px rgba(255, 255, 255, 0.82),
+      inset 0 -1px 2px rgba(15, 23, 42, 0.045),
+      0 4px 14px -4px rgba(31, 38, 135, 0.06);
+  }
+  [data-theme="dark"] .v2-main-tabs,
+  [data-theme="dark"] .sess-filter-tabs,
+  [data-theme="dark"] .v2-op-tabs,
+  [data-theme="dark"] .ms-effort-track {
+    background: rgba(15, 23, 42, 0.30);
+    backdrop-filter: blur(12px) saturate(170%);
+    -webkit-backdrop-filter: blur(12px) saturate(170%);
+    border-color: rgba(255, 255, 255, 0.12);
+    box-shadow:
+      inset 0 1px 2px rgba(0, 0, 0, 0.28),
+      inset 0 -0.5px 0.5px rgba(255, 255, 255, 0.08);
+  }
+
+  /* 侧边栏一级导航静止态胶囊 (.lg-nav-thumb:not(.is-nav-live))：由 88% 乳白块升级为清透微蓝玻璃内嵌槽 */
+  html:not([data-theme-variant^="google-"]) #mainNav.has-lg-nav-thumb:not(.is-nav-live) .lg-nav-thumb {
+    background: linear-gradient(
+      180deg,
+      rgba(37, 99, 235, 0.095) 0%,
+      rgba(15, 23, 42, 0.050) 100%
+    );
+    border-color: rgba(37, 99, 235, 0.13);
+    box-shadow:
+      inset 0 1px 2px rgba(15, 23, 42, 0.048),
+      inset 0 -0.5px 0.5px rgba(255, 255, 255, 0.56);
+  }
+  html[data-theme="dark"]:not([data-theme-variant^="google-"]) #mainNav.has-lg-nav-thumb:not(.is-nav-live) .lg-nav-thumb {
+    background: linear-gradient(
+      180deg,
+      rgba(96, 165, 250, 0.16) 0%,
+      rgba(15, 23, 42, 0.30) 100%
+    );
+    border-color: rgba(148, 197, 255, 0.17);
+    box-shadow:
+      inset 0 1px 2.5px rgba(0, 0, 0, 0.28),
+      inset 0 -0.5px 0.5px rgba(255, 255, 255, 0.10);
+  }
+
+  /* 全站二级分段菜单与思考强度静止态胶囊 (.lg-seg-thumb / .ms-lg-thumb)：零乳白遮罩、静止态休眠菲涅尔亮环与外阴影 */
+  .ms-effort-track:not(.is-pressing):not(.is-dragging):not(.is-droplet-live) .ms-lg-thumb,
+  .has-lg-thumb:not(.is-pressing):not(.is-dragging):not(.is-droplet-live) .lg-seg-thumb {
+    background: transparent;
+    backdrop-filter: none;
+    -webkit-backdrop-filter: none;
+    border-color: rgba(148, 197, 255, 0.17);
+    box-shadow:
+      inset 0 1px 2.5px rgba(0, 0, 0, 0.28),
+      inset 0 -0.5px 0.5px rgba(255, 255, 255, 0.10);
+  }
+  :root:not([data-theme="dark"]) .ms-effort-track:not(.is-pressing):not(.is-dragging):not(.is-droplet-live) .ms-lg-thumb,
+  :root:not([data-theme="dark"]) .has-lg-thumb:not(.is-pressing):not(.is-dragging):not(.is-droplet-live) .lg-seg-thumb {
+    background: transparent;
+    backdrop-filter: none;
+    -webkit-backdrop-filter: none;
+    border-color: rgba(37, 99, 235, 0.13);
+    box-shadow:
+      inset 0 1px 2px rgba(15, 23, 42, 0.048),
+      inset 0 -0.5px 0.5px rgba(255, 255, 255, 0.56);
+  }
+  .ms-lg-thumb::before {
+    background: linear-gradient(
+      180deg,
+      rgba(96, 165, 250, 0.16) 0%,
+      rgba(15, 23, 42, 0.28) 100%
+    );
+    box-shadow: none;
+  }
+  :root:not([data-theme="dark"]) .ms-lg-thumb::before {
+    background: linear-gradient(
+      180deg,
+      rgba(37, 99, 235, 0.095) 0%,
+      rgba(15, 23, 42, 0.050) 100%
+    );
+    box-shadow: none;
+  }
+  .ms-effort-track:not(.is-pressing):not(.is-dragging):not(.is-droplet-live) .ms-lg-thumb::after,
+  .has-lg-thumb:not(.is-pressing):not(.is-dragging):not(.is-droplet-live) .lg-seg-thumb::after {
+    opacity: 0;
+  }
+
+  /* 思考强度轨道 (#msEffortTrack) 按钮同步清除白色悬停底框与着陆跳字，选中标题点亮系统主色调 */
+  button.ms-effort-pill:hover:not(:disabled):not(.is-selected),
+  :root:not([data-theme="dark"]) button.ms-effort-pill:hover:not(:disabled):not(.is-selected) {
+    background: transparent !important;
+    box-shadow: none !important;
+  }
+  .ms-effort-track:not(.is-pressing):not(.is-dragging):not(.is-droplet-live) button.ms-effort-pill:hover:not(:disabled):not(.is-selected) strong {
+    color: var(--text-strong);
+  }
+  button.ms-effort-pill.is-selected strong {
+    color: var(--accent);
+    transform: none;
+  }
+  [data-theme="dark"] button.ms-effort-pill.is-selected strong {
+    color: #9ec5ff;
   }
 
   /* 4) 长期记忆与实时围观大列表视口虚拟化渲染 (CSS content-visibility: auto)，保持进行中轮次 (.is-running) 精确流式自动滚底 */

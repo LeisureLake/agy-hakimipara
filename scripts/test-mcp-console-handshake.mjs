@@ -684,4 +684,9 @@ test('v3.5.0-beta.13 OneBot 已连接自动收起、零跨页泄漏与全量二�
   assert.match(memJsSrc, /runMemTopTabLoader\(tab\);\s*\},\s*190\)/, '长期记忆二级子面板切换应支持 190ms 滑块着陆后错峰拉取与 30s 新鲜度缓存');
   const liveJsSrc = fs.readFileSync(path.join(REPO_ROOT, 'public/views/live.js'), 'utf8');
   assert.match(liveJsSrc, /__liveOutcomeCountsRaf\s*=\s*requestAnimationFrame\(flushLiveOutcomeCounts\)/, '实时围观流式高频统计更新应合并为每帧单次 rAF 刷新');
+
+  // 11) v3.5.0-beta.22 Apple iOS 26 停驻态清透玻璃内嵌槽 (RestingInset) 零白瓷块校验
+  assert.match(lgCssSrc, /#mainNav\.has-lg-nav-thumb:not\(\.is-nav-live\)\s+\.lg-nav-thumb\s*\{[\s\S]*?rgba\(37,\s*99,\s*235,\s*0\.095\)/, '侧边栏滑块停驻态必须为清透微蓝玻璃内嵌槽而非不透明白块');
+  assert.match(lgCssSrc, /:root:not\(\[data-theme="dark"\]\)\s+\.ms-lg-thumb::before\s*\{\s*background:\s*linear-gradient\(\s*180deg,\s*rgba\(37,\s*99,\s*235,\s*0\.095\)/, '二级分段与思考强度滑块停驻态不得再使用 0.92 不透明白色填充');
+  assert.match(lgCssSrc, /\.has-lg-thumb:not\(\.is-pressing\):not\(\.is-dragging\):not\(\.is-droplet-live\)\s+\.lg-seg-thumb::after\s*\{\s*opacity:\s*0;/, '滑块静止停驻态必须休眠边缘菲涅尔亮环，仅在触控/滑行时隆起为透镜');
 });
