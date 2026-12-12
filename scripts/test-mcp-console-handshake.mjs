@@ -122,6 +122,20 @@ function bootEmbeddedMcpPanel(html, { respondInitialize = true, respondOpenBrows
     if (!elements.has(id)) elements.set(id, makeEl(id));
     return elements.get(id);
   };
+  const dataPageEls = [];
+  for (const m of html.matchAll(/<(?:section|div)\b([^>]*\bid="([^"]+)"[^>]*)>/gi)) {
+    const attrs = m[1];
+    const id = m[2];
+    const el = getEl(id);
+    const pageM = attrs.match(/\bdata-page="([^"]+)"/i);
+    if (pageM) {
+      el.dataset.page = pageM[1];
+      dataPageEls.push(el);
+    }
+    const personaM = attrs.match(/\bdata-persona-panel="([^"]+)"/i);
+    if (personaM) el.dataset.personaPanel = personaM[1];
+    if (/\bhidden(?:\s|=|>|$)/i.test(attrs)) el.hidden = true;
+  }
   getEl('statusText').textContent = '正在连接…';
   getEl('smTitle').textContent = '检测中';
   getEl('metricOnebot').textContent = '读取中';
@@ -148,7 +162,13 @@ function bootEmbeddedMcpPanel(html, { respondInitialize = true, respondOpenBrows
       if (prop === 'getElementById') return (id) => getEl(String(id));
       if (prop === 'createElement' || prop === 'createTextNode' || prop === 'querySelector') return () => makeEl();
       if (prop === 'querySelectorAll') {
-        return (sel) => (typeof sel === 'string' && sel.includes('.lg-slider') ? [realRangeInput] : []);
+        return (sel) => {
+          if (typeof sel !== 'string') return [];
+          if (sel.includes('.lg-slider')) return [realRangeInput];
+          if (sel === '[data-page]') return dataPageEls;
+          if (sel === 'section[data-page]') return dataPageEls;
+          return [];
+        };
       }
       if (prop === 'addEventListener' || prop === 'removeEventListener' || prop === 'open' || prop === 'close' || prop === 'write') return () => {};
       return makeEl();
@@ -462,3 +482,79 @@ test('MCP 单文件合并 IIFE 防 TDZ 回归校验：真实 .lg-slider 提前�
     assert.notEqual(panel.getEl('statusText').textContent, '正在连接…', `入口 ${hash || '(default)'} 首轮 refresh() 必须成功刷新状态栏`);
   }
 });
+
+test('v3.5.0-beta.13 OneBot 已连接自动收起、零跨页泄漏与全量二级页面单焦点分栏去臃肿校验', async () => {
+  const html = buildMcpConsoleHtml();
+  const panel = bootEmbeddedMcpPanel(html, { respondInitialize: true, respondOpenBrowserTool: true, initialHash: '#onboarding' });
+  await panel.flushMicrotasks(14);
+
+  // 1) 首轮 /api/status 返回 onebot.connected === true 后，onboarding 页必须自动收起 #section-onboarding-step2
+  panel.win.notifyOnebotLiveConnected(true);
+  assert.equal(panel.getEl('section-onboarding-status').hidden, false, '机器人接入页状态头应显示');
+  assert.equal(panel.getEl('section-onboarding-step2').hidden, true, 'OneBot 已连接后连接配置大卡片必须自动收起');
+  assert.equal(panel.getEl('obStatusEditBtn').hidden, false);
+  assert.equal(panel.getEl('obStatusEditBtn').textContent, '修改连接');
+
+  // 手动点开「1 连接设置」分栏应正常展开，且随后切换到「群聊与白名单」(sessions) 或「运行总览」(overview) 时严禁跨页泄漏
+  panel.win.setOnboardingSubTab('section-onboarding-step2');
+  assert.equal(panel.getEl('section-onboarding-step2').hidden, false, '手动切到连接设置分栏时应展开');
+
+  panel.win.setConsolePage('sessions', { updateHash: false });
+  await panel.flushMicrotasks(10);
+  for (const obId of ['obJumpNav', 'section-onboarding-status', 'section-onboarding-step2', 'section-onboarding-launcher', 'section-onboarding-wechat-dual', 'section-onboarding-checklist']) {
+    assert.equal(panel.getEl(obId).hidden, true, `在 sessions 页上 ${obId} 严禁跨页泄漏`);
+  }
+
+  // 2) 二级页面单焦点分栏去臃肿：sessions / operations / access / bilibili / douyin / memory / social-v2
+  assert.equal(panel.getEl('section-whitelist-hub').hidden, false);
+  assert.equal(panel.getEl('section-sessions').hidden, false);
+  assert.equal(panel.getEl('wlSaveBar').hidden, false);
+  assert.equal(panel.getEl('section-sessions-v2-tools').hidden, true, 'sessions 默认分栏应隐藏工具调用记录抽屉卡');
+  panel.win.revealSectionInSubTabs('sessions', 'section-sessions-v2-tools');
+  assert.equal(panel.getEl('section-whitelist-hub').hidden, true);
+  assert.equal(panel.getEl('section-sessions').hidden, true);
+  assert.equal(panel.getEl('wlSaveBar').hidden, true);
+  assert.equal(panel.getEl('section-sessions-v2-tools').hidden, false);
+
+  panel.win.setConsolePage('operations', { updateHash: false });
+  assert.equal(panel.getEl('section-doctor').hidden, false);
+  assert.equal(panel.getEl('section-test-send').hidden, true);
+  assert.equal(panel.getEl('section-maintenance').hidden, true);
+  assert.equal(panel.getEl('section-extensions').hidden, true);
+  panel.win.revealSectionInSubTabs('operations', 'section-test-send');
+  assert.equal(panel.getEl('section-doctor').hidden, true);
+  assert.equal(panel.getEl('section-test-send').hidden, false);
+
+  panel.win.setConsolePage('access', { updateHash: false });
+  assert.equal(panel.getEl('section-remote-task').hidden, false);
+  for (const accId of ['section-join-requests', 'section-bot-permissions', 'section-security', 'section-token', 'section-generic-channel']) {
+    assert.equal(panel.getEl(accId).hidden, true, `access 默认只展示单焦点分栏，${accId} 应隐藏`);
+  }
+
+  panel.win.setConsolePage('bilibili', { updateHash: false });
+  assert.equal(panel.getEl('section-bili-auth').hidden, false);
+  assert.equal(panel.getEl('section-bili-config').hidden, false);
+  assert.equal(panel.getEl('section-bili-roam').hidden, true);
+  assert.equal(panel.getEl('section-bili-test-dm').hidden, true);
+  assert.equal(panel.getEl('section-bili-test-video').hidden, true);
+
+  panel.win.setConsolePage('douyin', { updateHash: false });
+  assert.equal(panel.getEl('section-douyin-browser').hidden, false);
+  assert.equal(panel.getEl('section-douyin-now').hidden, false);
+  assert.equal(panel.getEl('section-douyin-config').hidden, false);
+  assert.equal(panel.getEl('section-douyin-social').hidden, true);
+  assert.equal(panel.getEl('section-douyin-report').hidden, true);
+
+  panel.win.setConsolePage('memory', { updateHash: false });
+  assert.equal(panel.getEl('section-sqlite-memory').hidden, false, '长期记忆页默认直达猫的记忆档案库');
+  assert.equal(panel.getEl('section-shared-memory').hidden, true);
+  assert.equal(panel.getEl('section-semantic-aux').hidden, true);
+
+  panel.win.setConsolePage('social-v2', { updateHash: false });
+  assert.equal(panel.getEl('section-v2-factcheck').hidden, true, '发言模式默认分栏不应堆叠求真卡');
+  assert.equal(panel.getEl('section-v2-trpg').hidden, true, '发言模式默认分栏不应堆叠骰娘卡');
+  panel.win.revealSectionInSubTabs('social-v2', 'section-v2-trpg');
+  assert.equal(panel.getEl('section-v2-factcheck').hidden, false);
+  assert.equal(panel.getEl('section-v2-trpg').hidden, false);
+});
+

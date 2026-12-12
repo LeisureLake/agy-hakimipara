@@ -143,8 +143,14 @@ function renderBiliStatusCard(data) {
 
   if (!card || !nameEl) return;
 
+  const authSec = document.getElementById('section-bili-auth');
+  if (authSec) authSec.classList.toggle('is-connected-compact', Boolean(st.loggedIn && st.account));
   if (st.loggedIn && st.account) {
     card.classList.remove('is-offline');
+    const qrStage = document.getElementById('biliQrStage');
+    if (qrStage) qrStage.hidden = true;
+    const cookieDet = authSec?.querySelector?.('details.settings-group');
+    if (cookieDet) cookieDet.open = false;
     const acc = st.account;
     nameEl.textContent = `${acc.uname || 'B站用户'} (UID: ${acc.mid})`;
     badgeEl.textContent = `Lv.${acc.level || 0} · 已连接`;
@@ -175,6 +181,7 @@ function renderBiliStatusCard(data) {
     const banInfo = st.ban?.active ? ` ｜ ⚠️ 风控退避保护中（剩余 ${st.ban.minutesLeft} 分钟）` : ' ｜ 风控健康度：正常';
     metaEl.textContent = `今日公开评论配额：${quotaUsed}${acc.money !== undefined ? ` ｜ 硬币：${acc.money}` : ''}${ffmpegInfo}${banInfo}`;
   } else {
+    if (authSec) authSec.classList.remove('is-connected-compact');
     card.classList.add('is-offline');
     nameEl.textContent = st.onlineError ? 'B站登录态已过期' : '尚未连接 B 站账号';
     badgeEl.textContent = st.onlineError ? '需重登' : '未登录';

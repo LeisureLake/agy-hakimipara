@@ -2245,8 +2245,12 @@ document.getElementById('section-social-v2')?.addEventListener('change', (ev) =>
   if (ev.target?.type === 'checkbox') renderV2FeatureHub();
 });
 
-// 一级 3 标签切换（唤醒与频率 / 功能与工具开关 / 高级行为参数）
+// 一级 4 标签切换（唤醒与频率 / 功能与工具开关 / 高级行为参数 / 求真与骰娘）
+var currentV2MainTab = currentV2MainTab || 'wake';
 function setV2MainTab(targetTab) {
+  const validTabs = ['wake', 'features', 'advanced', 'addons'];
+  const nextTab = validTabs.includes(targetTab) ? targetTab : 'wake';
+  currentV2MainTab = nextTab;
   const gpPage = document.getElementById('v2GroupProactivePage');
   if (gpPage && !gpPage.hidden) closeProactiveGroups(false);
   const opPage = document.getElementById('v2OwnerProactivePage');
@@ -2254,18 +2258,31 @@ function setV2MainTab(targetTab) {
   const mcPage = document.getElementById('v2MusicConfigPage');
   if (mcPage && !mcPage.hidden) closeMusicConfigPage(false);
   document.querySelectorAll('#v2MainTabs [data-v2-main-tab]').forEach((b) => {
-    const active = b.dataset.v2MainTab === targetTab;
+    const active = b.dataset.v2MainTab === nextTab;
     b.classList.toggle('is-active', active);
     b.setAttribute('aria-selected', String(active));
   });
+  const v2Sec = document.getElementById('section-social-v2');
+  if (v2Sec) {
+    v2Sec.dataset.activeV2Tab = nextTab;
+    v2Sec.classList.toggle('is-addons-only', nextTab === 'addons');
+  }
   let shownPanel = null;
   document.querySelectorAll('#section-social-v2 [data-v2-panel]').forEach((panel) => {
-    const match = panel.dataset.v2Panel === targetTab;
+    const match = panel.dataset.v2Panel === nextTab;
     panel.hidden = !match;
     if (match) shownPanel = panel;
   });
-  if (targetTab === 'features') {
+  const onV2Page = typeof currentConsolePage === 'string' && currentConsolePage === 'social-v2';
+  const showAddons = onV2Page && nextTab === 'addons';
+  const factSec = document.getElementById('section-v2-factcheck');
+  const trpgSec = document.getElementById('section-v2-trpg');
+  if (factSec) factSec.hidden = !showAddons;
+  if (trpgSec) trpgSec.hidden = !showAddons;
+  if (nextTab === 'features') {
     renderV2FeatureHub({ animate: true });
+  } else if (showAddons && typeof window.staggerRevealCards === 'function') {
+    window.staggerRevealCards([factSec, trpgSec].filter(Boolean), { baseDelay: 0, stepMs: 42, sortVisual: false });
   } else if (shownPanel && typeof window.animateSubPanel === 'function') {
     window.animateSubPanel(shownPanel);
   }
@@ -2571,6 +2588,7 @@ function mountLiquidSegmented(track, { itemSelector, activeClass, onPick }) {
     activeClass: 'is-active',
     onPick: (btn) => setV2MainTab(btn.dataset.v2MainTab),
   });
+  setV2MainTab(currentV2MainTab || 'wake');
   // 页面从隐藏切到可见时由 ResizeObserver 校准；这里补一次首帧定位
   if (seg) requestAnimationFrame(() => seg.sync({ immediate: true }));
 })();
@@ -2601,39 +2619,211 @@ function mountLiquidSegmented(track, { itemSelector, activeClass, onPick }) {
   if (seg) requestAnimationFrame(() => seg.sync({ immediate: true }));
 })();
 
+var pageSubTabState = pageSubTabState || {};
+var PAGE_SUBTAB_GROUPS = {
+  sessions: {
+    navId: 'sessionsJumpNav',
+    defaultTab: 'section-sessions',
+    tabs: {
+      'section-sessions': ['section-whitelist-hub', 'section-sessions'],
+      'section-sessions-v2-tools': ['section-sessions-v2-tools'],
+    },
+  },
+  bilibili: {
+    navId: 'biliJumpNav',
+    defaultTab: 'section-bili-config',
+    tabs: {
+      'section-bili-config': ['section-bili-auth', 'section-bili-config'],
+      'section-bili-roam': ['section-bili-roam'],
+      'section-bili-test-dm': ['section-bili-test-dm', 'section-bili-test-video'],
+    },
+  },
+  douyin: {
+    navId: 'douyinJumpNav',
+    defaultTab: 'section-douyin-now',
+    tabs: {
+      'section-douyin-now': ['section-douyin-browser', 'section-douyin-now', 'section-douyin-config'],
+      'section-douyin-social': ['section-douyin-social'],
+      'section-douyin-report': ['section-douyin-report'],
+    },
+  },
+  ncm: {
+    navId: 'ncmJumpNav',
+    defaultTab: 'section-ncm-stage',
+    tabs: {
+      'section-ncm-stage': ['section-ncm-stage', 'section-ncm-account', 'section-ncm-room'],
+      'section-ncm-config': ['section-ncm-config'],
+      'section-ncm-cards': ['section-ncm-cards'],
+    },
+  },
+  memory: {
+    navId: 'memoryJumpNav',
+    defaultTab: 'section-sqlite-memory',
+    tabs: {
+      'section-sqlite-memory': ['section-sqlite-memory'],
+      'section-shared-memory': ['section-shared-memory'],
+      'section-semantic-aux': ['section-semantic-aux'],
+    },
+  },
+  operations: {
+    navId: 'opsJumpNav',
+    defaultTab: 'section-doctor',
+    tabs: {
+      'section-doctor': ['section-doctor'],
+      'section-test-send': ['section-test-send'],
+      'section-maintenance': ['section-maintenance'],
+      'section-extensions': ['section-extensions'],
+    },
+  },
+  access: {
+    navId: 'accessJumpNav',
+    defaultTab: 'section-remote-task',
+    tabs: {
+      'section-remote-task': ['section-remote-task'],
+      'section-join-requests': ['section-join-requests'],
+      'section-bot-permissions': ['section-bot-permissions'],
+      'section-security': ['section-security'],
+      'section-token': ['section-token'],
+      'section-generic-channel': ['section-generic-channel'],
+    },
+  },
+};
+
+function applyPageSubTab(page, targetId, { animate = false } = {}) {
+  if (page === 'onboarding') {
+    if (targetId && typeof window.setOnboardingSubTab === 'function') {
+      window.setOnboardingSubTab(targetId);
+    } else if (typeof window.syncOnboardingSectionVisibility === 'function') {
+      window.syncOnboardingSectionVisibility();
+    }
+    return;
+  }
+  const spec = PAGE_SUBTAB_GROUPS[page];
+  if (!spec) return;
+  const allIds = Array.from(new Set(Object.values(spec.tabs).flat()));
+  const onPage = typeof currentConsolePage === 'string' && currentConsolePage === page;
+  const nav = document.getElementById(spec.navId);
+  if (!onPage) {
+    if (nav) nav.hidden = true;
+    for (const id of allIds) {
+      const el = document.getElementById(id);
+      if (el) el.hidden = true;
+    }
+    if (page === 'sessions') {
+      const saveBar = document.getElementById('wlSaveBar');
+      if (saveBar) saveBar.hidden = true;
+    }
+    return;
+  }
+  const activeTab = (targetId && Object.hasOwn(spec.tabs, targetId))
+    ? targetId
+    : (pageSubTabState[page] && Object.hasOwn(spec.tabs, pageSubTabState[page]) ? pageSubTabState[page] : spec.defaultTab);
+  pageSubTabState[page] = activeTab;
+  const visibleSet = new Set(spec.tabs[activeTab] || []);
+  if (nav) {
+    nav.hidden = false;
+    nav.querySelectorAll('[data-jump-target]').forEach((b) => {
+      const on = b.dataset.jumpTarget === activeTab;
+      b.classList.toggle('is-active', on);
+      b.setAttribute('aria-selected', String(on));
+    });
+    nav.__lgSeg?.sync?.();
+  }
+  const shownEls = [];
+  for (const id of allIds) {
+    const el = document.getElementById(id);
+    if (!el || (el.dataset?.page && el.dataset.page !== page)) continue;
+    const show = visibleSet.has(id);
+    el.hidden = !show;
+    if (show) shownEls.push(el);
+  }
+  if (page === 'sessions') {
+    const saveBar = document.getElementById('wlSaveBar');
+    if (saveBar) saveBar.hidden = activeTab !== 'section-sessions';
+    if (activeTab === 'section-sessions-v2-tools') {
+      const det = document.querySelector('#section-sessions-v2-tools details');
+      if (det) det.open = true;
+    }
+  }
+  if (page === 'memory') {
+    if (activeTab === 'section-semantic-aux' && typeof loadSemanticAuxPanel === 'function') {
+      void loadSemanticAuxPanel();
+    } else if (activeTab === 'section-sqlite-memory') {
+      requestAnimationFrame(() => document.getElementById('memMainTabs')?.__lgSeg?.sync?.({ immediate: true }));
+    }
+  }
+  if (animate && shownEls.length && typeof window.staggerRevealCards === 'function') {
+    window.staggerRevealCards(shownEls, { baseDelay: 0, stepMs: 38, sortVisual: false });
+  }
+}
+
+window.syncActivePageSubTabs = function (page) {
+  if (typeof window.syncOnboardingSectionVisibility === 'function') {
+    window.syncOnboardingSectionVisibility();
+  }
+  if (page && page !== 'onboarding') {
+    applyPageSubTab(page, pageSubTabState[page] || '', { animate: false });
+  }
+};
+
+window.revealSectionInSubTabs = function (page, sectionOrTargetId) {
+  if (!page || !sectionOrTargetId) {
+    window.syncActivePageSubTabs?.(page);
+    return;
+  }
+  if (page === 'onboarding') {
+    const validOb = new Set([
+      'section-onboarding-status',
+      'section-onboarding-step2',
+      'section-onboarding-launcher',
+      'section-onboarding-wechat-dual',
+      'section-onboarding-checklist',
+    ]);
+    const obTab = validOb.has(sectionOrTargetId) ? sectionOrTargetId : 'section-onboarding-status';
+    if (typeof window.setOnboardingSubTab === 'function') window.setOnboardingSubTab(obTab);
+    return;
+  }
+  if (page === 'social-v2') {
+    if (sectionOrTargetId === 'section-v2-factcheck' || sectionOrTargetId === 'section-v2-trpg') {
+      setV2MainTab('addons');
+    }
+    return;
+  }
+  const spec = PAGE_SUBTAB_GROUPS[page];
+  if (!spec) return;
+  let matchedTab = Object.hasOwn(spec.tabs, sectionOrTargetId) ? sectionOrTargetId : '';
+  if (!matchedTab) {
+    for (const [tabKey, ids] of Object.entries(spec.tabs)) {
+      if (ids.includes(sectionOrTargetId)) {
+        matchedTab = tabKey;
+        break;
+      }
+    }
+  }
+  applyPageSubTab(page, matchedTab || spec.defaultTab, { animate: false });
+};
+
 (function mountPageJumpNavs() {
   document.querySelectorAll('.page-jump-nav').forEach((nav) => {
     if (!nav || nav.__lgSeg) return;
-    const activateJump = (btn, { scroll = true } = {}) => {
+    const page = nav.dataset.page || '';
+    const activateJump = (btn, { animate = true } = {}) => {
       const targetId = btn?.dataset?.jumpTarget || '';
-      nav.querySelectorAll('[data-jump-target]').forEach((b) => {
-        const on = b === btn;
-        b.classList.toggle('is-active', on);
-        b.setAttribute('aria-selected', String(on));
-      });
-      nav.__lgSeg?.sync();
-      if (!scroll || !targetId) return;
-      let el = document.getElementById(targetId);
-      if (!el) return;
-      if (targetId === 'section-onboarding-step2' && el.hidden) {
-        document.getElementById('obStatusEditBtn')?.click();
+      if (!targetId) return;
+      if (page === 'onboarding') {
+        if (typeof window.setOnboardingSubTab === 'function') window.setOnboardingSubTab(targetId);
+        return;
       }
-      requestAnimationFrame(() => {
-        el = document.getElementById(targetId);
-        if (!el || el.hidden) return;
-        el.scrollIntoView({ behavior: 'smooth', block: 'start' });
-        el.classList.add('search-highlight');
-        setTimeout(() => el.classList.remove('search-highlight'), 1200);
-      });
+      applyPageSubTab(page, targetId, { animate });
     };
     nav.addEventListener('click', (ev) => {
       const btn = ev.target?.closest?.('[data-jump-target]');
-      if (btn) activateJump(btn, { scroll: true });
+      if (btn) activateJump(btn, { animate: true });
     });
     const seg = mountLiquidSegmented(nav, {
       itemSelector: '[data-jump-target]',
       activeClass: 'is-active',
-      onPick: (btn) => activateJump(btn, { scroll: true }),
+      onPick: (btn) => activateJump(btn, { animate: true }),
     });
     if (seg) requestAnimationFrame(() => seg.sync({ immediate: true }));
   });

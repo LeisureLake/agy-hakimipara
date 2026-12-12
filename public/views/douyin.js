@@ -253,6 +253,8 @@ function renderDouyinStatus(data, { fillForm = false } = {}) {
 
   updateDouyinRemoteButtonStates(rt, st);
 
+  const browserSec = document.getElementById('section-douyin-browser');
+  if (browserSec) browserSec.classList.toggle('is-connected-compact', Boolean(rt.connected));
   const connBadge = document.getElementById('dyConnBadge');
   if (connBadge) {
     if (rt.connected) {

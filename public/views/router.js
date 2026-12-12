@@ -291,6 +291,31 @@ function setConsolePage(page, { updateHash = true, focus = false, target = '' } 
   currentConsolePage = page;
   ensurePageBootLoaded(page);
   document.querySelectorAll('[data-page]').forEach(el => { el.hidden = el.dataset.page !== page; });
+  // 紧跟在全局 [data-page] 切换后同步二级单焦点分栏与已连接自动收起状态，杜绝跨页泄漏与整页长墙堆叠
+  if (typeof window.syncOnboardingSectionVisibility === 'function') {
+    window.syncOnboardingSectionVisibility();
+  }
+  if (page === 'social-v2' && typeof setV2MainTab === 'function') {
+    if (target === 'section-v2-factcheck' || target === 'section-v2-trpg') {
+      setV2MainTab('addons');
+    } else {
+      setV2MainTab(typeof currentV2MainTab === 'string' ? currentV2MainTab : 'wake');
+    }
+  } else {
+    const factSec = document.getElementById('section-v2-factcheck');
+    const trpgSec = document.getElementById('section-v2-trpg');
+    if (factSec) factSec.hidden = true;
+    if (trpgSec) trpgSec.hidden = true;
+  }
+  if (page === 'persona' && typeof setPersonaMainTab === 'function') {
+    const targetPersonaPanel = target ? document.getElementById(target)?.dataset?.personaPanel : '';
+    setPersonaMainTab(targetPersonaPanel || (typeof currentPersonaTab === 'string' ? currentPersonaTab : 'role'));
+  }
+  if (target && typeof window.revealSectionInSubTabs === 'function') {
+    window.revealSectionInSubTabs(page, target);
+  } else if (typeof window.syncActivePageSubTabs === 'function') {
+    window.syncActivePageSubTabs(page);
+  }
   document.querySelectorAll('#mainNav [data-view]').forEach(button => {
     const selected = button.dataset.view === page;
     button.classList.toggle('active', selected);
@@ -306,6 +331,9 @@ function setConsolePage(page, { updateHash = true, focus = false, target = '' } 
   closeConsoleSearch();
   // 触发当前页面所有顶层卡片与二级子卡片波浪式交错缓出弹出
   triggerPageCardCascade(page);
+  requestAnimationFrame(() => {
+    document.querySelector(`.page-jump-nav[data-page="${page}"]`)?.__lgSeg?.sync?.({ immediate: true });
+  });
   if (page === 'overview') {
     tickBridgeUptimeDisplay();
     requestAnimationFrame(() => syncLiquidEffortThumb({ immediate: true }));
@@ -432,6 +460,7 @@ function setConsolePage(page, { updateHash = true, focus = false, target = '' } 
     document.getElementById(target || 'mainContent')?.scrollIntoView({ block: 'start', behavior: 'instant' });
   }
 }
+window.setConsolePage = setConsolePage;
 document.querySelectorAll('[data-view]').forEach(button => {
   button.__catViewBound = true;
   button.addEventListener('click', () => {
@@ -1752,7 +1781,8 @@ document.querySelectorAll('section[data-page]').forEach(section => {
   const secTitle = section.querySelector('h2')?.textContent || section.querySelector('strong')?.textContent || page;
   featureIndex.push({ page, label: secTitle, target: section });
   section.querySelectorAll('details.settings-group>summary,input,textarea,select').forEach(el => {
-    if (el.closest('[hidden]')) return;
+    const hid = el.closest('[hidden]');
+    if (hid && hid !== section && !hid.hasAttribute('data-v2-panel') && !hid.classList.contains('mem-panel')) return;
     const det = el.closest('details.settings-group');
     if (det && (det.hidden || det.style.display === 'none')) return;
     let label = el.tagName === 'SUMMARY' ? el.textContent : (el.getAttribute('aria-label') || el.labels?.[0]?.textContent || el.placeholder);
@@ -1786,7 +1816,21 @@ searchInput.addEventListener('input', () => {
         openUpdaterSearchBtn.click();
         return;
       }
-      setConsolePage(entry.page);
+      const hostSec = entry.target.closest('section[id]');
+      setConsolePage(entry.page, { target: hostSec ? hostSec.id : (entry.target.id || '') });
+      const personaPanel = entry.target.closest('[data-persona-panel]');
+      if (personaPanel && typeof setPersonaMainTab === 'function') {
+        setPersonaMainTab(personaPanel.dataset.personaPanel);
+      }
+      const v2Panel = entry.target.closest('[data-v2-panel]');
+      if (v2Panel && typeof setV2MainTab === 'function') {
+        setV2MainTab(v2Panel.dataset.v2Panel);
+      } else if ((hostSec?.id === 'section-v2-factcheck' || hostSec?.id === 'section-v2-trpg') && typeof setV2MainTab === 'function') {
+        setV2MainTab('addons');
+      }
+      if (hostSec && typeof window.revealSectionInSubTabs === 'function') {
+        window.revealSectionInSubTabs(entry.page, hostSec.id);
+      }
       let ancestor = entry.target.closest('details');
       while (ancestor) { ancestor.open = true; ancestor = ancestor.parentElement.closest('details'); }
       if (entry.target.closest('.slang-panel')) {

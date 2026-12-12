@@ -4,10 +4,81 @@ let obCurrentPresetId = 'napcat-reverse';
 let obCurrentMode = 'ws-reverse';
 let obBridgePort = 3120;
 let obAutoRedirectDone = false;
-let obEditExpanded = false;
-let obLastConnected = false;
+var obEditExpanded = false;
+var obLastConnected = false;
+var obActiveJumpTarget = 'section-onboarding-status';
 let obLauncherFormLoaded = false;
 let wxDualFormLoaded = false;
+
+function syncOnboardingSectionVisibility() {
+  const onPage = typeof currentConsolePage === 'string' && currentConsolePage === 'onboarding';
+  const statusSec = document.getElementById('section-onboarding-status');
+  const connectSec = document.getElementById('section-onboarding-step2');
+  const launcherSec = document.getElementById('section-onboarding-launcher');
+  const wechatSec = document.getElementById('section-onboarding-wechat-dual');
+  const checkSec = document.getElementById('section-onboarding-checklist');
+  const jumpNav = document.getElementById('obJumpNav');
+  const editBtn = document.getElementById('obStatusEditBtn');
+
+  // 严禁跨页泄漏：非 onboarding 页时强制保持全部 onboarding 卡片隐藏！
+  if (!onPage) {
+    for (const el of [jumpNav, statusSec, connectSec, launcherSec, wechatSec, checkSec]) {
+      if (el) el.hidden = true;
+    }
+    return;
+  }
+
+  const liveConnected = Boolean(obLastConnected || (typeof lastKnownStatus !== 'undefined' && lastKnownStatus?.onebot?.connected));
+  const tab = obActiveJumpTarget || 'section-onboarding-status';
+  if (jumpNav) {
+    jumpNav.hidden = false;
+    jumpNav.querySelectorAll('[data-jump-target]').forEach((b) => {
+      const active = b.dataset.jumpTarget === tab;
+      b.classList.toggle('is-active', active);
+      b.setAttribute('aria-selected', String(active));
+    });
+    jumpNav.__lgSeg?.sync?.();
+  }
+  if (statusSec) statusSec.hidden = false;
+
+  const showConnect = tab === 'section-onboarding-step2' || (tab === 'section-onboarding-status' && (!liveConnected || obEditExpanded));
+  if (connectSec) connectSec.hidden = !showConnect;
+  if (launcherSec) launcherSec.hidden = tab !== 'section-onboarding-launcher';
+  if (wechatSec) wechatSec.hidden = tab !== 'section-onboarding-wechat-dual';
+  if (checkSec) checkSec.hidden = !(tab === 'section-onboarding-checklist' || (tab === 'section-onboarding-status' && liveConnected && !obEditExpanded));
+
+  if (editBtn) {
+    editBtn.hidden = !liveConnected;
+    editBtn.textContent = showConnect ? '收起连接设置' : '修改连接';
+  }
+}
+window.syncOnboardingSectionVisibility = syncOnboardingSectionVisibility;
+
+window.setOnboardingSubTab = function (targetId) {
+  obActiveJumpTarget = targetId || 'section-onboarding-status';
+  if (obActiveJumpTarget === 'section-onboarding-step2') {
+    obEditExpanded = true;
+  } else if (obActiveJumpTarget === 'section-onboarding-status' && (obLastConnected || (typeof lastKnownStatus !== 'undefined' && lastKnownStatus?.onebot?.connected))) {
+    obEditExpanded = false;
+  }
+  syncOnboardingSectionVisibility();
+  if (obActiveJumpTarget === 'section-onboarding-step2') {
+    requestAnimationFrame(() => document.getElementById('obModeTabs')?.__lgSeg?.sync?.({ immediate: true }));
+  }
+};
+
+window.notifyOnebotLiveConnected = function (isConn) {
+  const nextConn = Boolean(isConn);
+  const justConnected = !obLastConnected && nextConn;
+  if (nextConn) obLastConnected = true;
+  if (justConnected) {
+    obEditExpanded = false;
+    if (obActiveJumpTarget === 'section-onboarding-step2') {
+      obActiveJumpTarget = 'section-onboarding-status';
+    }
+  }
+  syncOnboardingSectionVisibility();
+};
 
 const OB_MCP_DONE_STORAGE_KEY = 'hakimi.onboarding.mcpAllowDone';
 
@@ -111,8 +182,14 @@ function renderObStatusCard(r, w) {
   if (!dotEl || !titleEl || !subEl || !chipsEl || !connectSec) return;
 
   const ob = r?.onebot || {};
-  const connected = Boolean(r?.health?.connected);
+  const connected = Boolean(r?.health?.connected || (typeof lastKnownStatus !== 'undefined' && lastKnownStatus?.onebot?.connected));
   const isRev = ob.mode === 'ws-reverse';
+  if (!obLastConnected && connected) {
+    obEditExpanded = false;
+    if (obActiveJumpTarget === 'section-onboarding-step2') {
+      obActiveJumpTarget = 'section-onboarding-status';
+    }
+  }
   obLastConnected = connected;
 
   dotEl.className = 'ob-status-dot ' + (connected ? 'is-ok' : (isRev ? 'is-wait' : 'is-err'));
@@ -160,15 +237,11 @@ function renderObStatusCard(r, w) {
   }
   chipsEl.appendChild(buildObStatusChip('AI 引擎', agyText, { warn: agyWarn }));
 
-  connectSec.hidden = connected && !obEditExpanded;
-  if (editBtn) {
-    editBtn.hidden = !connected;
-    editBtn.textContent = (obEditExpanded || !connected) ? '收起连接设置' : '修改连接';
-  }
   const manualDetails = document.getElementById('obManualPresetDetails');
   if (manualDetails) {
     manualDetails.open = !connected;
   }
+  syncOnboardingSectionVisibility();
 }
 
 function syncObModeVisibility(mode, { animate = false } = {}) {
@@ -631,6 +704,9 @@ document.getElementById('obSaveConnectBtn').addEventListener('click', async func
       }
       await loadOnboardingConfig();
       await refresh();
+      if (!tr.connected) {
+        setTimeout(() => { void loadOnboardingConfig(); void refresh(); }, 750);
+      }
     } else {
       msg.textContent = '❌ ' + (r.error || '保存失败');
       msg.className = 'meta err';
@@ -689,18 +765,21 @@ document.getElementById('obResetConnBtn').addEventListener('click', async functi
 });
 
 document.getElementById('obStatusEditBtn')?.addEventListener('click', () => {
-  obEditExpanded = !obEditExpanded;
   const connectSec = document.getElementById('section-onboarding-step2');
-  const editBtn = document.getElementById('obStatusEditBtn');
-  if (connectSec) {
-    connectSec.hidden = obLastConnected && !obEditExpanded;
-    if (!connectSec.hidden) {
-      connectSec.scrollIntoView({ behavior: 'smooth', block: 'start' });
-      if (typeof window.animateSubPanel === 'function') window.animateSubPanel(connectSec);
+  const currentlyShown = Boolean(connectSec && !connectSec.hidden);
+  if (currentlyShown) {
+    obEditExpanded = false;
+    if (obActiveJumpTarget === 'section-onboarding-step2') {
+      obActiveJumpTarget = 'section-onboarding-status';
     }
+  } else {
+    obEditExpanded = true;
+    obActiveJumpTarget = 'section-onboarding-step2';
   }
-  if (editBtn) {
-    editBtn.textContent = (obEditExpanded || !obLastConnected) ? '收起连接设置' : '修改连接';
+  syncOnboardingSectionVisibility();
+  if (connectSec && !connectSec.hidden) {
+    requestAnimationFrame(() => document.getElementById('obModeTabs')?.__lgSeg?.sync?.({ immediate: true }));
+    if (typeof window.animateSubPanel === 'function') window.animateSubPanel(connectSec);
   }
 });
 

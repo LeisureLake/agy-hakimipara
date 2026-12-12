@@ -5014,3 +5014,119 @@
   html:not([data-theme-variant^="google-"]) .sidebar .nav-item {
     border-radius: 14px;
   }
+
+  /* ── v3.5.0-beta.13: macOS System Settings 紧凑二级页面排版与已连接自动收起 ── */
+  .page-heading {
+    display: flex;
+    align-items: baseline;
+    flex-wrap: wrap;
+    gap: 4px 12px;
+    margin: 6px 0 11px;
+  }
+  .page-heading h1,
+  #pageTitle {
+    font-size: 20px;
+    line-height: 1.25;
+    margin: 0;
+  }
+  .page-heading p,
+  #pageDescription {
+    font-size: 12.5px;
+    line-height: 1.4;
+    margin: 0;
+    opacity: 0.76;
+  }
+  main.grid,
+  .grid {
+    gap: 13px;
+  }
+  html:not([data-theme-variant^="google-"]) section.card {
+    padding: 17px 20px;
+    border-radius: 22px;
+  }
+  section.card > h2 {
+    font-size: 15.5px;
+    line-height: 1.32;
+    margin-bottom: 4px;
+  }
+  section.card > .meta {
+    font-size: 12.5px;
+    line-height: 1.45;
+    margin-bottom: 10px;
+  }
+  .page-jump-nav.v2-main-tabs,
+  #personaMainTabs,
+  #v2MainTabs,
+  #slangMainTabs {
+    padding: 3.5px;
+    gap: 3px;
+    margin-bottom: 2px;
+  }
+  .page-jump-nav .v2-main-tab,
+  #personaMainTabs .v2-main-tab,
+  #v2MainTabs .v2-main-tab,
+  #slangMainTabs .slang-tab {
+    padding: 5.5px 13px;
+    font-size: 12.5px;
+    min-height: 30px;
+  }
+  .ob-status-card {
+    padding: 13px 18px !important;
+  }
+  .ob-import-hero {
+    padding: 11px 15px;
+    margin: 8px 0 10px;
+  }
+  .quota-guard-banner,
+  .bili-account-card {
+    padding: 10px 14px;
+  }
+  .setting-row,
+  .bili-switch-item {
+    padding-top: 8px;
+    padding-bottom: 8px;
+  }
+  details.settings-group > summary {
+    padding: 9px 13px;
+    font-size: 13px;
+  }
+  section.card input:not([type="checkbox"]):not([type="radio"]):not([type="range"]),
+  section.card select {
+    min-height: 34px;
+    padding-top: 6px;
+    padding-bottom: 6px;
+  }
+  /* 已连接渠道（B站 / 抖音 / 网易云）自动收起冗余说明与登录抽屉 */
+  #section-bili-auth.is-connected-compact {
+    padding: 12px 18px;
+  }
+  #section-bili-auth.is-connected-compact > h2,
+  #section-bili-auth.is-connected-compact > .meta,
+  #section-bili-auth.is-connected-compact > details.settings-group {
+    display: none !important;
+  }
+  #section-bili-auth.is-connected-compact .bili-account-card {
+    margin: 0;
+  }
+  #section-douyin-browser.is-connected-compact {
+    padding: 12px 18px;
+  }
+  #section-douyin-browser.is-connected-compact > p.meta {
+    display: none !important;
+  }
+  #section-ncm-account.is-connected-compact > .meta {
+    margin-bottom: 6px;
+  }
+  /* 发言模式切换到非「唤醒与频率」分栏时自动收起顶部大块开销仪表与场景预设墙 */
+  #section-social-v2[data-active-v2-tab]:not([data-active-v2-tab="wake"]) > .meta,
+  #section-social-v2[data-active-v2-tab]:not([data-active-v2-tab="wake"]) > #v2PromptOverheadCard,
+  #section-social-v2[data-active-v2-tab]:not([data-active-v2-tab="wake"]) > .quota-preset-bar {
+    display: none !important;
+  }
+  #section-social-v2.is-addons-only {
+    padding-bottom: 13px;
+  }
+  #section-social-v2.is-addons-only #v2MainTabs {
+    margin-bottom: 0;
+  }
+
