@@ -211,6 +211,8 @@
     if (!rootStyle) return;
     rootStyle.setProperty('--lg-curvature', opts.curvature.toFixed(2));
     rootStyle.setProperty('--lg-vibrancy', opts.vibrancy.toFixed(2));
+    rootStyle.setProperty('--lg-disp', opts.disp.toFixed(3));
+    rootStyle.setProperty('--lg-disp-gain', (opts.disp / 0.42).toFixed(3));
   }
   // Apple iOS 26 分段选项卡 (.ms-lg-thumb / .lg-seg-thumb) 专属连续凸水滴贴图：中心平滑放大途经文字 (~1.15x) + 四周圆角边缘球面弯月折射与 RGB 色散
   function generateSegmentedDropletMapUrl(w, h, rRatio, curvScale) {
@@ -862,11 +864,14 @@
       w.classList.add('lg-toggle-live');
       var pClamped = Math.max(-0.28, Math.min(1.28, st.p));
       var prClamped = Math.max(0, Math.min(1.15, st.pressP));
+      var tgChroma = Math.min(1.45, prClamped * 0.85 + Math.min(0.65, Math.abs(st.vp) * 0.14));
       w.style.setProperty('--tg-p', pClamped.toFixed(4));
       w.style.setProperty('--tg-press', prClamped.toFixed(4));
       w.style.setProperty('--tg-sx', Math.max(0.78, Math.min(1.48, st.sx)).toFixed(4));
       w.style.setProperty('--tg-sy', Math.max(0.76, Math.min(1.38, st.sy)).toFixed(4));
       w.style.setProperty('--tg-skew', Math.max(-14, Math.min(14, st.skew)).toFixed(2) + 'deg');
+      w.style.setProperty('--tg-chroma', tgChroma.toFixed(3));
+      if (Math.abs(st.vp) > 0.04) w.style.setProperty('--tg-dir', st.vp >= 0 ? '1' : '-1');
     }
     function clearToggleVars(st) {
       var w = st.wrap;
@@ -878,6 +883,8 @@
         w.style.removeProperty('--tg-sx');
         w.style.removeProperty('--tg-sy');
         w.style.removeProperty('--tg-skew');
+        w.style.removeProperty('--tg-chroma');
+        w.style.removeProperty('--tg-dir');
       }
     }
     function stepToggles(now) {

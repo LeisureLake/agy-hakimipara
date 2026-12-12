@@ -117,7 +117,8 @@ function buildModelFamilies(models, currentFullModel) {
   const map = new Map();
   const list = Array.isArray(models) ? models.filter((x) => x && x.id) : [];
   for (const item of list) {
-    if (String(item.id || '').trim().toLowerCase() === 'gemini-pro-orchestrator-argon') continue;
+    const rawLow = String(item.id || '').trim().toLowerCase();
+    if (rawLow === 'gemini-pro-orchestrator-argon' || /^gpt(?:-|_|$)/.test(rawLow) || rawLow.includes('gpt-oss')) continue;
     const sp = splitModelAndEffort(item.id, item.name);
     let fam = map.get(sp.baseId);
     if (!fam) {
@@ -143,7 +144,7 @@ function buildModelFamilies(models, currentFullModel) {
   const curSp = splitModelAndEffort(currentFullModel, currentFullModel);
   // 仅当后端尚未返回任何可用模型清单（离线空表）时才用当前配置模型兜底；
   // 若已拿到当前账号真实可用模型列表，绝不把已下架或无权限的旧模型伪造成「自定义模型」卡片误导用户！
-  if (list.length === 0 && curSp.baseId && !map.has(curSp.baseId)) {
+  if (list.length === 0 && curSp.baseId && !/^gpt(?:-|_|$)|gpt-oss/i.test(curSp.baseId) && !map.has(curSp.baseId)) {
     const extraFam = {
       baseId: curSp.baseId,
       cleanName: curSp.cleanName,
@@ -470,6 +471,7 @@ function stepLiquidEffortThumb(now) {
     track.classList?.remove?.('is-droplet-live');
     track.style?.setProperty?.('--seg-press-p', '0');
     track.style?.setProperty?.('--seg-skew', '0deg');
+    track.style?.setProperty?.('--seg-chroma', '0');
     thumb.style.width = `${Math.max(20, __lgSlider.w).toFixed(2)}px`;
     thumb.style.height = `${Math.max(20, __lgSlider.h).toFixed(2)}px`;
     thumb.style.transform = `translate3d(${__lgSlider.x.toFixed(2)}px, ${__lgSlider.y.toFixed(2)}px, 0) scale(1, 1)`;
@@ -519,9 +521,12 @@ function stepLiquidEffortThumb(now) {
   const liftY = -1.55 * pClamped;
   const skewDeg = Math.max(-12, Math.min(12, __lgSlider.skew));
 
-  track.classList?.toggle?.('is-droplet-live', Boolean(pClamped > 0.10 || __lgSlider.pressed || __lgSlider.dragging));
+  const segChroma = Math.min(1.45, pClamped * 0.86 + Math.min(0.68, speedX / 320));
+  track.classList?.toggle?.('is-droplet-live', Boolean(pClamped > 0.08 || segChroma > 0.08 || __lgSlider.pressed || __lgSlider.dragging));
   track.style?.setProperty?.('--seg-press-p', pClamped.toFixed(3));
   track.style?.setProperty?.('--seg-skew', `${skewDeg.toFixed(2)}deg`);
+  track.style?.setProperty?.('--seg-chroma', segChroma.toFixed(3));
+  if (speedX > 4) track.style?.setProperty?.('--seg-dir', __lgSlider.vx >= 0 ? '1' : '-1');
   thumb.style.width = `${Math.max(20, __lgSlider.w).toFixed(2)}px`;
   thumb.style.height = `${Math.max(20, __lgSlider.h).toFixed(2)}px`;
   thumb.style.transform = `translate3d(${__lgSlider.x.toFixed(2)}px, ${(__lgSlider.y + liftY).toFixed(2)}px, 0) scale(${sx.toFixed(4)}, ${sy.toFixed(4)}) skewX(${skewDeg.toFixed(2)}deg)`;
@@ -556,6 +561,7 @@ function stepLiquidEffortThumb(now) {
       track.classList?.remove?.('is-droplet-live');
       track.style?.setProperty?.('--seg-press-p', '0');
       track.style?.setProperty?.('--seg-skew', '0deg');
+      track.style?.setProperty?.('--seg-chroma', '0');
       thumb.style.transform = `translate3d(${__lgSlider.x.toFixed(2)}px, ${__lgSlider.y.toFixed(2)}px, 0) scale(1, 1)`;
     }
     __lgSlider.raf = 0;

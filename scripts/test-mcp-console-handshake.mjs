@@ -625,5 +625,13 @@ test('v3.5.0-beta.13 OneBot 已连接自动收起、零跨页泄漏与全量二�
   assert.equal(liveCard.style.getPropertyValue('--lg-page-shift-y'), '');
   assert.match(lgCssSrc, /#mainNav\.has-lg-nav-thumb\s+\.lg-nav-thumb/, '样式表应声明左侧一级导航液态滑块胶囊');
   assert.match(lgCssSrc, /@keyframes\s+lgPageGhostExit/, '样式表应声明一级切页纵向离场交叠消融关键帧');
+
+  // 6) v3.5.0-beta.17 GPT 模型彻底过滤、滑动物理光谱色散恢复与模态弹窗弹簧衔接校验
+  assert.equal(panel.win.document.documentElement.style.getPropertyValue('--lg-disp-gain').length > 0, true, '根元素必须导出 --lg-disp-gain 色散增益变量');
+  assert.match(lgCssSrc, /\.lg-lens-slider\.is-active\s+\.lg-lens-mirror\s*\{[\s\S]*?drop-shadow/, '范围滑块滑动时水滴内放大轨道必须呈现 RGB 红青双通道色散分离');
+  assert.match(lgCssSrc, /@keyframes\s+lgModalSpringIn/, '模态弹窗应挂载苹果触发点锚定弹簧绽放关键帧');
+  assert.match(lgCssSrc, /\.modal-overlay\.is-closing/, '模态弹窗关闭应执行无阻塞丝滑消融退场');
+  const modelsJsSrc = fs.readFileSync(path.join(REPO_ROOT, 'public/views/models.js'), 'utf8');
+  assert.match(modelsJsSrc, /rawLow\.includes\('gpt-oss'\)/, '前端模型工坊必须彻底拦截已下线的 GPT 模型');
 });
 

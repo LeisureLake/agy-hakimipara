@@ -148,6 +148,7 @@ export const FALLBACK_AGY_MODELS = [
   { id: 'gemini-4-carbon-medium', name: 'Gemini 4 Carbon (Medium)', group: 'Gemini 4 Carbon' },
   { id: 'gemini-4-carbon-low', name: 'Gemini 4 Carbon (Low)', group: 'Gemini 4 Carbon' },
   { id: 'gemini-4-carbon-high', name: 'Gemini 4 Carbon (High)', group: 'Gemini 4 Carbon' },
+  { id: 'gemini-4-carbon-xhigh', name: 'Gemini 4 Carbon (XHigh)', group: 'Gemini 4 Carbon' },
   { id: 'gemini-pro-orchestrator-neon', name: 'Orchestrator (Neon)', group: 'Gemini Orchestrator' },
   { id: 'gemini-pro-orchestrator', name: 'Orchestrator (Carbon)', group: 'Gemini Orchestrator' },
   { id: 'claude-sonnet-5-5-low', name: 'Claude Sonnet 5.5 (Low)', group: 'Claude Sonnet' },
@@ -156,7 +157,6 @@ export const FALLBACK_AGY_MODELS = [
   { id: 'claude-opus-5-5-low', name: 'Claude Opus 5.5 (Low)', group: 'Claude Opus' },
   { id: 'claude-opus-5-5-medium', name: 'Claude Opus 5.5 (Medium)', group: 'Claude Opus' },
   { id: 'claude-opus-5-5-high', name: 'Claude Opus 5.5 (High)', group: 'Claude Opus' },
-  { id: 'gpt-oss-120b-medium', name: 'GPT-OSS 120B (Medium)', group: 'GPT-OSS' },
 ];
 
 /**
@@ -1569,11 +1569,13 @@ export class AgyApiClient {
           let probedList = [];
           try {
             const rawModels = await probeClientLsAvailableModels({ force, fetchImpl: this._fetch, homeDir: this._homeDir });
-            probedList = rawModels.map((item) => {
-              const id = typeof item === 'string' ? item : item.id;
-              const name = (typeof item === 'object' && item?.name) ? item.name : formatClientModelDisplayName(id);
-              return { id, name, group: classifyAgyModelGroup(id, name) };
-            });
+            probedList = rawModels
+              .map((item) => {
+                const id = typeof item === 'string' ? item : item.id;
+                const name = (typeof item === 'object' && item?.name) ? item.name : formatClientModelDisplayName(id);
+                return { id, name, group: classifyAgyModelGroup(id, name) };
+              })
+              .filter((m) => !/^gpt(?:-|_|$)|\bgpt-oss\b/i.test(String(m?.id || '').trim()));
           } catch {}
           if (probedList.length > 0) {
             this._modelsSource = 'client-ls';

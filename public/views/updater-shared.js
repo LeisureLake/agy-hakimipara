@@ -271,11 +271,15 @@ function setLgSliderPct(el) {
   function writeWrapVars(wrap, st) {
     const overClamped = Math.max(-12, Math.min(12, st.overX));
     const overRatio = Math.min(1, Math.abs(overClamped) / MAX_OVER_PX);
+    const pr = Math.max(0, Math.min(1.12, st.pressP));
+    const thumbChroma = Math.min(1.45, pr * 0.88 + Math.min(0.62, Math.abs(st.skew) / 9) + overRatio * 0.25);
     wrap.style.setProperty('--thumb-sx', Math.max(0.76, Math.min(1.85, st.sx)).toFixed(4));
     wrap.style.setProperty('--thumb-sy', Math.max(0.72, Math.min(1.68, st.sy)).toFixed(4));
     wrap.style.setProperty('--thumb-skew', Math.max(-18, Math.min(18, st.skew)).toFixed(2) + 'deg');
     wrap.style.setProperty('--track-sy', Math.max(0.90, Math.min(1.36, st.track)).toFixed(4));
-    wrap.style.setProperty('--press-p', Math.max(0, Math.min(1.12, st.pressP)).toFixed(4));
+    wrap.style.setProperty('--press-p', pr.toFixed(4));
+    wrap.style.setProperty('--thumb-chroma', thumbChroma.toFixed(3));
+    if (Math.abs(st.skew) > 0.15) wrap.style.setProperty('--thumb-dir', st.skew <= 0 ? '1' : '-1');
     wrap.style.setProperty('--over-x', overClamped.toFixed(2) + 'px');
     wrap.style.setProperty('--track-over-x', (overClamped * 0.36).toFixed(2) + 'px');
     wrap.style.setProperty('--track-sx', (1 + overRatio * 0.022).toFixed(4));

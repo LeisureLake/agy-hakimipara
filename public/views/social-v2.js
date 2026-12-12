@@ -2366,6 +2366,7 @@ function mountLiquidSegmented(track, { itemSelector, activeClass, onPick }) {
     track.classList?.remove?.('is-droplet-live');
     track.style?.setProperty?.('--seg-press-p', '0');
     track.style?.setProperty?.('--seg-skew', '0deg');
+    track.style?.setProperty?.('--seg-chroma', '0');
     paint(1, 1, 0, 0);
   };
 
@@ -2402,9 +2403,12 @@ function mountLiquidSegmented(track, { itemSelector, activeClass, onPick }) {
     const sy = Math.max(0.80, Math.min(1.38, velSy * pressSy));
     const liftY = -1.55 * pClamped;
     const skewDeg = Math.max(-12, Math.min(12, st.skew));
-    track.classList?.toggle?.('is-droplet-live', Boolean(pClamped > 0.10 || st.pressed || st.dragging));
+    const segChroma = Math.min(1.45, pClamped * 0.86 + Math.min(0.68, spX / 320));
+    track.classList?.toggle?.('is-droplet-live', Boolean(pClamped > 0.08 || segChroma > 0.08 || st.pressed || st.dragging));
     track.style?.setProperty?.('--seg-press-p', pClamped.toFixed(3));
     track.style?.setProperty?.('--seg-skew', `${skewDeg.toFixed(2)}deg`);
+    track.style?.setProperty?.('--seg-chroma', segChroma.toFixed(3));
+    if (spX > 4) track.style?.setProperty?.('--seg-dir', st.vx >= 0 ? '1' : '-1');
     paint(sx, sy, liftY, skewDeg);
 
     const targetSkewNow = noMag ? 0 : Math.max(-9.5, Math.min(9.5, -st.vx * 0.0062 - st.overRatio * 4.2));
@@ -2421,9 +2425,10 @@ function mountLiquidSegmented(track, { itemSelector, activeClass, onPick }) {
         st.vx = 0; st.vy = 0; st.vw = 0; st.vh = 0;
         st.pressP = tPress; st.vPress = 0;
         st.skew = targetSkewNow; st.vSkew = 0;
-        track.classList?.toggle?.('is-droplet-live', Boolean(tPress > 0.10 || st.pressed || st.dragging));
+        track.classList?.toggle?.('is-droplet-live', Boolean(tPress > 0.08 || st.pressed || st.dragging));
         track.style?.setProperty?.('--seg-press-p', tPress.toFixed(3));
         track.style?.setProperty?.('--seg-skew', `${targetSkewNow.toFixed(2)}deg`);
+        track.style?.setProperty?.('--seg-chroma', (tPress * 0.86).toFixed(3));
       }
       st.raf = 0;
     } else {

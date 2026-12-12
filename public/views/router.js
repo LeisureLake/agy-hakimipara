@@ -469,13 +469,28 @@ function transitionSubTabPanels({ prevEls = [], nextEls = [], dir = 1, span = 1,
 }
 window.transitionSubTabPanels = transitionSubTabPanels;
 
+function resolveDetailsBodyContainer(det) {
+  let content = det.querySelector?.(':scope > .settings-content, :scope > .live-block-thinking-body, :scope > .live-tool-detail, :scope > .lg-details-body');
+  if (content) return content;
+  const kids = Array.from(det.children || []).filter((c) => c.tagName !== 'SUMMARY');
+  if (kids.length === 1 && kids[0].tagName === 'DIV') return kids[0];
+  if (kids.length > 0 && typeof document.createElement === 'function') {
+    const wrap = document.createElement('div');
+    wrap.className = 'lg-details-body';
+    kids.forEach((k) => wrap.appendChild(k));
+    det.appendChild(wrap);
+    return wrap;
+  }
+  return null;
+}
+
 document.addEventListener('click', (ev) => {
-  if (__reducedMotionQuery && __reducedMotionQuery.matches) return;
+  if ((__reducedMotionQuery && __reducedMotionQuery.matches) || document.documentElement?.classList?.contains('spring-reduced-motion')) return;
   const summary = ev.target && ev.target.closest ? ev.target.closest('details > summary') : null;
   if (!summary) return;
   const det = summary.parentElement;
   if (!det || det.tagName !== 'DETAILS') return;
-  const content = det.querySelector(':scope > .settings-content, :scope > .live-block-thinking-body, :scope > .live-tool-detail');
+  const content = resolveDetailsBodyContainer(det);
   if (!content) return;
 
   ev.preventDefault();
@@ -489,11 +504,13 @@ document.addEventListener('click', (ev) => {
     content.style.opacity = '';
     content.style.transform = '';
     content.style.overflow = '';
+    det.classList.remove('is-drawer-opening');
   };
 
   const fastMotion = isStreamlinedMotionTheme();
   if (isClosing) {
     const startH = content.offsetHeight;
+    det.classList.remove('is-drawer-opening');
     det.classList.add('is-closing');
     content.style.overflow = 'hidden';
     content.style.transition = 'none';
@@ -501,37 +518,38 @@ document.addEventListener('click', (ev) => {
     content.style.opacity = '1';
     content.style.transform = 'translate3d(0, 0, 0)';
     void content.offsetHeight;
-    const dur = fastMotion ? 115 : 260;
+    const dur = fastMotion ? 115 : 180;
     content.style.transition = fastMotion
       ? `height ${dur}ms cubic-bezier(0.2, 0, 0, 1), opacity ${dur}ms ease`
-      : 'height 0.26s cubic-bezier(0.16, 1, 0.3, 1), opacity 0.20s ease, transform 0.26s cubic-bezier(0.16, 1, 0.3, 1)';
+      : 'height 0.18s cubic-bezier(0.32, 0.72, 0, 1), opacity 0.15s ease, transform 0.18s cubic-bezier(0.32, 0.72, 0, 1)';
     content.style.height = '0px';
     content.style.opacity = '0';
-    if (!fastMotion) content.style.transform = 'translate3d(0, -6px, 0)';
+    if (!fastMotion) content.style.transform = 'translate3d(0, -5px, 0)';
 
     const timer = setTimeout(() => {
       det.open = false;
       det.classList.remove('is-closing');
       clearInline();
       __detailsState.delete(det);
-    }, dur + 15);
+    }, dur + 14);
     __detailsState.set(det, { timer });
   } else {
     const curH = det.open ? content.offsetHeight : 0;
     det.classList.remove('is-closing');
+    det.classList.add('is-drawer-opening');
     det.open = true;
     content.style.transition = 'none';
     content.style.height = 'auto';
     const endH = content.scrollHeight;
     content.style.overflow = 'hidden';
     content.style.height = `${curH}px`;
-    content.style.opacity = curH > 0 ? '0.7' : '0';
+    content.style.opacity = curH > 0 ? '0.72' : '0';
     if (!fastMotion) content.style.transform = 'translate3d(0, -6px, 0)';
     void content.offsetHeight;
-    const dur = fastMotion ? 130 : 340;
+    const dur = fastMotion ? 130 : 230;
     content.style.transition = fastMotion
       ? `height ${dur}ms cubic-bezier(0.2, 0, 0, 1), opacity ${dur}ms ease`
-      : 'height 0.34s cubic-bezier(0.16, 1, 0.3, 1), opacity 0.26s ease, transform 0.34s cubic-bezier(0.16, 1, 0.3, 1)';
+      : 'height 0.23s cubic-bezier(0.22, 1, 0.36, 1), opacity 0.19s ease, transform 0.23s cubic-bezier(0.22, 1, 0.36, 1)';
     content.style.height = `${endH}px`;
     content.style.opacity = '1';
     content.style.transform = 'translate3d(0, 0, 0)';
@@ -539,20 +557,72 @@ document.addEventListener('click', (ev) => {
     const timer = setTimeout(() => {
       clearInline();
       __detailsState.delete(det);
-    }, dur + 15);
+    }, dur + 16);
     __detailsState.set(det, { timer });
 
     if (!fastMotion) {
       const innerCards = det.querySelectorAll('.v2-tool-item');
       if (innerCards.length > 0) {
-        staggerRevealCards(Array.from(innerCards).slice(0, 32), { baseDelay: 15, stepMs: 18, maxDelay: 340, sortVisual: true });
+        staggerRevealCards(Array.from(innerCards).slice(0, 32), { baseDelay: 8, stepMs: 14, maxDelay: 84, sortVisual: true });
       } else if (det.classList.contains('settings-group')) {
         const rows = det.querySelectorAll(':scope > .settings-content > .row, :scope > .settings-content > pre, :scope > .settings-content > .tool-log-table');
-        staggerRevealCards(Array.from(rows).slice(0, 14), { baseDelay: 15, stepMs: 24, maxDelay: 280, sortVisual: false });
+        staggerRevealCards(Array.from(rows).slice(0, 14), { baseDelay: 8, stepMs: 16, maxDelay: 84, sortVisual: false });
       }
     }
   }
 });
+
+// ── 全站模态弹窗 (.modal-overlay) 触发点锚定苹果弹簧绽放与无阻塞丝滑离场引擎 ─────────
+(function mountAppleModalChoreography() {
+  if (typeof MutationObserver !== 'function') return;
+  let lastTriggerX = 0;
+  let lastTriggerY = 0;
+  let lastTriggerAt = 0;
+  document.addEventListener?.('pointerdown', (ev) => {
+    if (typeof ev?.clientX === 'number' && typeof ev?.clientY === 'number') {
+      lastTriggerX = ev.clientX;
+      lastTriggerY = ev.clientY;
+      lastTriggerAt = Date.now();
+    }
+  }, { passive: true, capture: true });
+
+  const modalCloseTimers = new WeakMap();
+  document.querySelectorAll('.modal-overlay').forEach((overlay) => {
+    if (!overlay || overlay.classList?.contains('lg-modal-bound')) return;
+    overlay.classList?.add('lg-modal-bound');
+    let wasOpen = overlay.classList.contains('open');
+    new MutationObserver(() => {
+      const isOpen = overlay.classList.contains('open');
+      if (isOpen === wasOpen) return;
+      wasOpen = isOpen;
+      const prevTimer = modalCloseTimers.get(overlay);
+      if (prevTimer) {
+        clearTimeout(prevTimer);
+        modalCloseTimers.delete(overlay);
+      }
+      const reduced = Boolean((__reducedMotionQuery && __reducedMotionQuery.matches) || document.documentElement?.classList?.contains('spring-reduced-motion'));
+      if (isOpen) {
+        overlay.classList.remove('is-closing');
+        if (!reduced && (Date.now() - lastTriggerAt) < 900 && window.innerWidth > 0 && window.innerHeight > 0) {
+          const dx = Math.max(-44, Math.min(44, (lastTriggerX - window.innerWidth * 0.5) * 0.12));
+          const dy = Math.max(-32, Math.min(32, (lastTriggerY - window.innerHeight * 0.5) * 0.12));
+          overlay.style?.setProperty('--modal-ox', `${Math.round(dx)}px`);
+          overlay.style?.setProperty('--modal-oy', `${Math.round(dy)}px`);
+        } else {
+          overlay.style?.setProperty('--modal-ox', '0px');
+          overlay.style?.setProperty('--modal-oy', '12px');
+        }
+      } else if (!reduced) {
+        overlay.classList.add('is-closing');
+        const t = setTimeout(() => {
+          overlay.classList.remove('is-closing');
+          modalCloseTimers.delete(overlay);
+        }, 172);
+        modalCloseTimers.set(overlay, t);
+      }
+    }).observe(overlay, { attributes: true, attributeFilter: ['class'] });
+  });
+})();
 const consolePageAliases = {
   whitelist: 'sessions',
   roles: 'persona',
@@ -849,6 +919,7 @@ window.setConsolePage = setConsolePage;
     thumb.style.height = `${Math.max(0, st.h).toFixed(1)}px`;
     thumb.style.transform = `translate3d(${st.x.toFixed(2)}px, ${st.y.toFixed(2)}px, 0) scale(${stretchX.toFixed(3)}, ${stretchY.toFixed(3)})`;
     thumb.style.setProperty?.('--nav-flight', flight.toFixed(3));
+    if (Math.abs(st.vy) > 4) thumb.style.setProperty?.('--nav-dir', st.vy >= 0 ? '1' : '-1');
   }
 
   function stepSpring(ts) {

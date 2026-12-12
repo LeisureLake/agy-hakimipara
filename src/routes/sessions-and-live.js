@@ -547,7 +547,8 @@ export function createSessionsAndLiveRoutes(ctx) {
             log(`读取 AGY CLI 模型列表失败：${reason}`);
           }
         }
-        const isRetiredLegacyModel = /^gemini-3\.8-flash/i.test(model) || /^gemini-4-argon-(?:low|medium|high)$/i.test(model);
+        models = models.filter((m) => !/^gpt(?:-|_|$)|\bgpt-oss\b/i.test(String(m?.id || m || '').trim()));
+        const isRetiredLegacyModel = /^gemini-3\.8-flash/i.test(model) || /^gemini-4-argon-(?:low|medium|high)$/i.test(model) || /^gpt(?:-|_|$)|\bgpt-oss\b/i.test(model);
         if (models.length > 0 && (catalogProbed || isRetiredLegacyModel)) {
           const adaptedModel = pickBestAvailableAgyModel(model, models);
           if (adaptedModel && adaptedModel !== model) {
