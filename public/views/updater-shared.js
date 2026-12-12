@@ -1,12 +1,61 @@
+function hookLgSliderReactiveProps(input) {
+  if (!input || input._lgValueHooked) return;
+  input._lgValueHooked = true;
+  try {
+    const proto = Object.getPrototypeOf(input);
+    const valDesc = (proto && Object.getOwnPropertyDescriptor(proto, 'value'))
+      || (typeof HTMLInputElement !== 'undefined' && Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value'));
+    if (valDesc && typeof valDesc.get === 'function' && typeof valDesc.set === 'function') {
+      Object.defineProperty(input, 'value', {
+        configurable: true,
+        enumerable: true,
+        get() { return valDesc.get.call(this); },
+        set(v) {
+          valDesc.set.call(this, v);
+          setLgSliderPct(this);
+        },
+      });
+    }
+    const disDesc = (proto && Object.getOwnPropertyDescriptor(proto, 'disabled'))
+      || (typeof HTMLInputElement !== 'undefined' && Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'disabled'));
+    if (disDesc && typeof disDesc.get === 'function' && typeof disDesc.set === 'function') {
+      Object.defineProperty(input, 'disabled', {
+        configurable: true,
+        enumerable: true,
+        get() { return disDesc.get.call(this); },
+        set(v) {
+          disDesc.set.call(this, v);
+          const wrap = this.closest?.('.lg-lens-slider');
+          if (wrap) wrap.classList.toggle('is-disabled', Boolean(v));
+        },
+      });
+    }
+  } catch {}
+}
+
 function upgradeLgGlassSliders(root = document) {
+  if (!root || typeof root.querySelectorAll !== 'function') return;
   const inputs = root.querySelectorAll('input[type="range"].lg-slider');
+  const layoutProps = ['width', 'minWidth', 'maxWidth', 'flex', 'flexGrow', 'flexShrink', 'flexBasis'];
   inputs.forEach((input) => {
+    hookLgSliderReactiveProps(input);
     if (input.parentElement?.classList?.contains('lg-lens-slider')) {
+      input.parentElement.classList.toggle('is-disabled', Boolean(input.disabled));
       setLgSliderPct(input);
       return;
     }
     const wrap = document.createElement('div');
     wrap.className = 'lg-lens-slider';
+    if (input.style) {
+      for (const prop of layoutProps) {
+        const val = input.style[prop];
+        if (val) {
+          wrap.style[prop] = val;
+          input.style[prop] = '';
+        }
+      }
+    }
+    wrap.classList.toggle('is-disabled', Boolean(input.disabled));
     const track = document.createElement('div');
     track.className = 'lg-lens-track';
     const fill = document.createElement('div');
@@ -22,14 +71,18 @@ function upgradeLgGlassSliders(root = document) {
 
 function setLgSliderPct(el) {
   if (!el) return;
-  const min = Number(el.min) || 0;
-  const max = Number(el.max) || 100;
-  const val = Number(el.value) || 0;
+  const min = el.min !== '' && el.min != null ? Number(el.min) : 0;
+  const max = el.max !== '' && el.max != null ? Number(el.max) : 100;
+  const rawVal = Number(el.value);
+  const val = Number.isFinite(rawVal) ? rawVal : 0;
   const pct = max > min ? Math.min(100, Math.max(0, ((val - min) / (max - min)) * 100)) : 0;
   const pctStr = pct.toFixed(2) + '%';
-  el.style.setProperty('--pct', pctStr);
-  const wrap = el.closest?.('.lg-lens-slider');
-  if (wrap) wrap.style.setProperty('--pct', pctStr);
+  el.style?.setProperty?.('--pct', pctStr);
+  const wrap = el.closest?.('.lg-lens-slider') || (el.parentElement?.classList?.contains('lg-lens-slider') ? el.parentElement : null);
+  if (wrap) {
+    wrap.style.setProperty('--pct', pctStr);
+    wrap.classList.toggle('is-disabled', Boolean(el.disabled));
+  }
 }
 
 // ── Apple Liquid Glass 果冻折射透镜滑块 60fps Hooke 物理引擎（Kyant0 LiquidSlider: pressProgress 鼓起 + 归一化动量倾斜 + 指数橡皮筋越界阻尼）──

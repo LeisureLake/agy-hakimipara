@@ -910,7 +910,7 @@ function renderMemDetailPane(overrideProfile = null, fetchDetail = true, preserv
         </div>
         <div class="row" style="gap:10px;align-items:center;margin-top:8px;flex-wrap:wrap">
           <span class="meta" style="min-width:28px">-20</span>
-          <input type="range" id="memEditAffSlider" min="-20" max="100" step="0.5" value="${affScoreVal}" style="flex:1;min-width:160px">
+          <input type="range" class="lg-slider" id="memEditAffSlider" min="-20" max="100" step="0.5" value="${affScoreVal}" style="flex:1;min-width:160px">
           <span class="meta" style="min-width:28px">100</span>
           <input type="number" id="memEditAffInput" min="-20" max="100" step="0.5" value="${affScoreVal}" style="width:76px">
           <label class="meta" style="display:inline-flex;align-items:center;gap:4px">🛡️ 信任 <input type="number" id="memEditTrustInput" min="0" max="100" step="0.5" value="${affTrustVal}" style="width:64px"></label>
@@ -1103,6 +1103,7 @@ function renderMemDetailPane(overrideProfile = null, fetchDetail = true, preserv
     ${innerHtml}`;
 
   bindAvatarFallbacks(pane);
+  if (typeof upgradeLgGlassSliders === 'function') upgradeLgGlassSliders(pane);
   pane.querySelectorAll('[data-mem-inner]').forEach((btn) => {
     btn.addEventListener('click', () => {
       memUiState.innerTab = btn.dataset.memInner;
@@ -1928,7 +1929,7 @@ async function loadMemAffectionTab({ fillConfig = false } = {}) {
           </td>
           <td style="min-width:265px">
             <div style="display:flex;align-items:center;gap:6px">
-              <input type="range" min="-20" max="100" step="0.5" value="${score}" data-aff-slider style="flex:1;min-width:100px">
+              <input type="range" class="lg-slider" min="-20" max="100" step="0.5" value="${score}" data-aff-slider style="flex:1;min-width:100px">
               <input type="number" min="-20" max="100" step="0.5" value="${score}" data-aff-num style="width:66px">
             </div>
             <div style="display:flex;align-items:center;gap:6px;margin-top:4px;flex-wrap:wrap">
@@ -1954,6 +1955,7 @@ async function loadMemAffectionTab({ fillConfig = false } = {}) {
       }).join('');
       wrap.innerHTML = `<table class="table"><thead><tr><th>成员 / 作用域</th><th>三维关系画像</th><th>好感 / 信任 / 亲密调整</th><th>备注</th><th>锁定与操作</th></tr></thead><tbody>${rowsHtml}</tbody></table>`;
       bindAvatarFallbacks(wrap);
+      if (typeof upgradeLgGlassSliders === 'function') upgradeLgGlassSliders(wrap);
 
       wrap.querySelectorAll('tr[data-aff-uid]').forEach((tr) => {
         const gid = tr.dataset.affGid;

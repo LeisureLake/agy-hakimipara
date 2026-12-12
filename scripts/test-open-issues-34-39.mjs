@@ -1154,3 +1154,151 @@ test('Liquid Glass Batch 4 后端 /api/ui-prefs 6 维光学参数归一化持久
     new vm.Script(inlineScripts[i], { filename: `mcp-bundle-${i}.js` });
   }
 });
+
+test('Liquid Glass v3.5.0-beta.4: 顶栏光学按钮露出、侧边栏折射通透恢复、首页指标卡静态色散、水滴拨杆与全量滑块透镜同步', () => {
+  const consoleHtml = fs.readFileSync(path.join(REPO_ROOT, 'public/console.html'), 'utf8');
+  const lgCss = fs.readFileSync(path.join(REPO_ROOT, 'public/styles/liquid-glass.css'), 'utf8');
+  const memoryJs = fs.readFileSync(path.join(REPO_ROOT, 'public/views/memory.js'), 'utf8');
+  const updaterJs = fs.readFileSync(path.join(REPO_ROOT, 'public/views/updater-shared.js'), 'utf8');
+
+  // 1) 顶栏 💧 光学调参按钮不再硬编码 hidden，且简洁/磨砂模式仍由 CSS 屏蔽
+  const tunerBtnTag = consoleHtml.match(/<button\b[^>]*\bid="lgTunerBtn"[^>]*>/i)?.[0] || '';
+  assert.ok(tunerBtnTag, 'console.html 应包含 #lgTunerBtn');
+  assert.ok(!/\bhidden\b/i.test(tunerBtnTag), '#lgTunerBtn 不应硬编码 hidden 属性');
+  assert.match(lgCss, /html\[data-theme-variant\^="google-"\]\s+#lgTunerBtn/);
+
+  // 2) console.html 与 memory.js 中所有 <input type="range"> 全部挂载 lg-slider
+  const htmlRanges = [...consoleHtml.matchAll(/<input\b[^>]*\btype="range"[^>]*>/gi)].map((m) => m[0]);
+  assert.ok(htmlRanges.length >= 20, `console.html 应至少包含 20 个 range 滑块，实际 ${htmlRanges.length}`);
+  for (const tag of htmlRanges) {
+    assert.match(tag, /\bclass="[^"]*\blg-slider\b[^"]*"/, `发现未挂载 lg-slider 的滑块: ${tag}`);
+  }
+  const memRanges = [...memoryJs.matchAll(/<input\b[^>]*\btype="range"[^>]*>/gi)].map((m) => m[0]);
+  assert.ok(memRanges.length >= 2);
+  for (const tag of memRanges) {
+    assert.match(tag, /\bclass="[^"]*\blg-slider\b[^"]*"/, `memory.js 发现未挂载 lg-slider 的滑块: ${tag}`);
+  }
+
+  // 3) 侧边栏不再被后半段高不透明度 0.64 / 0.42 雾面背景遮盖，首页指标卡挂载 --lg-card-filter 且保留嵌套防接缝守卫
+  assert.ok(!/html\.lg-webgl-on\s+\.sidebar\s*\{[^}]*0\.64/s.test(lgCss), 'liquid-glass.css 不应残留遮挡侧边栏的 0.64 白底覆盖');
+  assert.ok(!/html\.lg-webgl-on\[data-theme="dark"\]\s+\.sidebar\s*\{[^}]*0\.42/s.test(lgCss), 'liquid-glass.css 不应残留遮挡深色侧边栏的 0.42 覆盖');
+  assert.match(lgCss, /html\.lg-webgl-on\s+\.sidebar\s*\{[^}]*rgba\(255,\s*255,\s*255,\s*0\.22\)/s);
+  assert.match(lgCss, /\.overview-summary\s+>\s*\.metric\s*\{[^}]*rgba\(56,\s*189,\s*248/s);
+  assert.match(lgCss, /html\.lg-webgl-on\s+\.overview-summary\s+>\s*\.metric\s*\{[^}]*var\(--lg-card-filter/s);
+  assert.match(lgCss, /\.card\s+\.overview-summary\s+\.metric[\s\S]*?backdrop-filter:\s*none\s*!important/);
+
+  // 4) 胶囊开关静止态即具备径向立体冰晶水滴高光与青紫棱镜内缘
+  assert.match(lgCss, /\.v2-switch\s+span::after\s*\{[^}]*radial-gradient\(/s);
+  assert.match(lgCss, /input\[type="checkbox"\]:not\(\[data-slang-select\]\)[\s\S]*?::after\s*\{[^}]*radial-gradient\(/);
+
+  // 5) upgradeLgGlassSliders 继承弹性布局行内尺寸并在程序直接修改 .value / .disabled 时同步 --pct 与 .is-disabled
+  class MockElem {
+    constructor(tag) {
+      this.tagName = tag.toUpperCase();
+      this.children = [];
+      this.parentNode = null;
+      this.parentElement = null;
+      this._classes = new Set();
+      this._styleMap = new Map();
+      this.style = {
+        flex: '',
+        minWidth: '',
+        maxWidth: '',
+        width: '',
+        flexGrow: '',
+        flexShrink: '',
+        flexBasis: '',
+        setProperty: (k, v) => { this._styleMap.set(k, String(v)); },
+        getPropertyValue: (k) => this._styleMap.get(k) || '',
+      };
+      this.classList = {
+        add: (...cs) => cs.forEach((c) => this._classes.add(c)),
+        remove: (...cs) => cs.forEach((c) => this._classes.delete(c)),
+        contains: (c) => this._classes.has(c),
+        toggle: (c, force) => {
+          const on = force === undefined ? !this._classes.has(c) : Boolean(force);
+          if (on) this._classes.add(c); else this._classes.delete(c);
+          return on;
+        },
+      };
+    }
+    set className(v) {
+      this._classes = new Set(String(v || '').split(/\s+/).filter(Boolean));
+    }
+    get className() {
+      return [...this._classes].join(' ');
+    }
+    appendChild(ch) {
+      ch.parentNode = this;
+      ch.parentElement = this;
+      this.children.push(ch);
+      return ch;
+    }
+    append(...chs) {
+      chs.forEach((ch) => this.appendChild(ch));
+    }
+    insertBefore(newNode, refNode) {
+      const idx = this.children.indexOf(refNode);
+      newNode.parentNode = this;
+      newNode.parentElement = this;
+      if (idx >= 0) this.children.splice(idx, 0, newNode);
+      else this.children.push(newNode);
+      return newNode;
+    }
+    closest(sel) {
+      if (sel === '.lg-lens-slider') {
+        let cur = this;
+        while (cur) {
+          if (cur.classList?.contains('lg-lens-slider')) return cur;
+          cur = cur.parentElement;
+        }
+      }
+      return null;
+    }
+  }
+  class MockRangeInput extends MockElem {
+    constructor() {
+      super('input');
+      this._val = '30';
+      this._dis = false;
+      this.min = '0';
+      this.max = '100';
+      this.className = 'lg-slider';
+      this.style.flex = '1';
+      this.style.minWidth = '150px';
+      this.style.maxWidth = '240px';
+    }
+    get value() { return this._val; }
+    set value(v) { this._val = String(v); }
+    get disabled() { return this._dis; }
+    set disabled(v) { this._dis = Boolean(v); }
+  }
+
+  const row = new MockElem('div');
+  const range = new MockRangeInput();
+  row.appendChild(range);
+  const rootDoc = {
+    createElement: (t) => new MockElem(t),
+    querySelectorAll: (sel) => (sel === 'input[type="range"].lg-slider' ? [range] : []),
+  };
+  const fnSrc = updaterJs.slice(0, updaterJs.indexOf('// ── Apple Liquid Glass 果冻折射透镜滑块'));
+  const ctx = vm.createContext({ document: rootDoc, HTMLInputElement: MockRangeInput });
+  vm.runInContext(fnSrc, ctx);
+  ctx.upgradeLgGlassSliders(rootDoc);
+
+  const wrap = range.parentElement;
+  assert.ok(wrap && wrap.classList.contains('lg-lens-slider'));
+  assert.equal(wrap.style.flex, '1');
+  assert.equal(wrap.style.minWidth, '150px');
+  assert.equal(wrap.style.maxWidth, '240px');
+  assert.equal(range.style.minWidth, '');
+  assert.equal(wrap.style.getPropertyValue('--pct'), '30.00%');
+
+  // 程序直接赋值 value 与 disabled 自动同步包装器
+  range.value = '75';
+  assert.equal(wrap.style.getPropertyValue('--pct'), '75.00%');
+  range.disabled = true;
+  assert.equal(wrap.classList.contains('is-disabled'), true);
+  range.disabled = false;
+  assert.equal(wrap.classList.contains('is-disabled'), false);
+});
