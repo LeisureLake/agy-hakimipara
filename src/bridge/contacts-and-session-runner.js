@@ -707,14 +707,49 @@ export function createContactsAndSessionRunner({
     return true;
   }
 
-  async function ensureChatModel(sessionId) {
+  function resolveSessionModelOverride(cfg, rawKey) {
+    const overrides = cfg?.agy?.sessionModelOverrides;
+    if (!overrides || typeof overrides !== 'object') return null;
+    const key = String(rawKey ?? '').trim();
+    if (!key) return null;
+    const parsed = parsePlatformKey(key);
+    const candidates = [key];
+    if (parsed) {
+      if (parsed.explicit) {
+        if (parsed.key && !candidates.includes(parsed.key)) candidates.push(parsed.key);
+        if (parsed.platform === 'qq' && parsed.bareKey && !candidates.includes(parsed.bareKey)) {
+          candidates.push(parsed.bareKey);
+        }
+      } else {
+        const qqCanon = `qq:${parsed.bareKey}`;
+        if (!candidates.includes(qqCanon)) candidates.push(qqCanon);
+      }
+    }
+    for (const cand of candidates) {
+      const entry = overrides[cand];
+      if (entry && typeof entry === 'object' && typeof entry.model === 'string' && entry.model.trim()) {
+        return {
+          model: entry.model.trim(),
+          effort: typeof entry.effort === 'string' ? entry.effort.trim().toLowerCase() : '',
+        };
+      }
+    }
+    return null;
+  }
+
+  async function ensureChatModel(sessionId, keyHint = '') {
     const cfg = getCfg();
     const api = getApi();
     const selectionEpoch = getModelSelectionEpoch();
     if (modelAppliedSessions.get(sessionId) === selectionEpoch) return 'applied';
-    const provider = String(cfg.dsh?.provider || 'deepseek-official');
-    const model = String(cfg.dsh?.model || 'deepseek-flash');
-    const configuredEffort = String(cfg.dsh?.reasoningEffort || REASONING_EFFORT_DEFAULT);
+    const key = String(keyHint || reverse.get(sessionId) || '').trim();
+    const override = resolveSessionModelOverride(cfg, key);
+    const isAgy = cfg.backend === 'agy-cli';
+    const provider = isAgy ? 'antigravity' : String(cfg.dsh?.provider || 'deepseek-official');
+    const model = override?.model
+      || String((isAgy ? cfg.agy?.model : cfg.dsh?.model) || cfg.dsh?.model || 'deepseek-flash');
+    const configuredEffort = override?.effort
+      || String((isAgy ? cfg.agy?.effort : cfg.dsh?.reasoningEffort) || REASONING_EFFORT_DEFAULT);
     const effort = configuredEffort === REASONING_EFFORT_NONE ? '' : configuredEffort;
     let lastError = null;
     const attemptPlans = effort
@@ -767,7 +802,7 @@ export function createContactsAndSessionRunner({
       if (!isCurrentSession(key, existing)) {
         retireSession(key);
       } else {
-        const applied = await ensureChatModel(existing);
+        const applied = await ensureChatModel(existing, key);
         if (applied === 'not-found') {
           log(`会话 ${key} 在 DSH 侧已不存在，退役本地映射并在本次调用中重建`);
           retireSession(key);
@@ -825,7 +860,7 @@ export function createContactsAndSessionRunner({
       state.sessionPolicies[key] = policy;
       reverse.set(sessionId, key);
       saveState();
-      await ensureChatModel(sessionId);
+      await ensureChatModel(sessionId, key);
       if (epoch !== getSessionEpoch() || !isCurrentSession(key, sessionId)) {
         if (state.sessions[key] === sessionId) retireSession(key);
         throw new Error('会话创建期间已重置或权限已变化');

@@ -1790,6 +1790,39 @@ export function createSocialV2CoreRoutes(ctx) {
       const list = [];
       const seenKeys = new Set();
       const nowTs = Date.now();
+      const isAgyNow = Boolean(ctx.isAgyBackend);
+      const globalModelName = String((isAgyNow ? ctx.cfg?.agy?.model : ctx.cfg?.dsh?.model) || ctx.cfg?.dsh?.model || 'gemini-4-hydrogen');
+      const globalEffortName = String((isAgyNow ? ctx.cfg?.agy?.effort : ctx.cfg?.dsh?.reasoningEffort) || 'low');
+      const sessionModelOverrides = (ctx.cfg?.agy?.sessionModelOverrides && typeof ctx.cfg.agy.sessionModelOverrides === 'object')
+        ? ctx.cfg.agy.sessionModelOverrides
+        : {};
+      const resolveModelOv = (rawKey) => {
+        const s = String(rawKey ?? '').trim();
+        if (!s) return null;
+        const cands = [s];
+        if (typeof ctx.canonicalV2Key === 'function') {
+          const ck = String(ctx.canonicalV2Key(s) || '').trim();
+          if (ck && !cands.includes(ck)) cands.push(ck);
+        }
+        const m = /^(qq|wechat):(group|private):(\d+)$/i.exec(s);
+        if (m && m[1].toLowerCase() === 'qq') {
+          const bare = `${m[2].toLowerCase()}:${m[3]}`;
+          if (!cands.includes(bare)) cands.push(bare);
+        } else if (/^(group|private):(\d+)$/i.test(s)) {
+          const qqk = `qq:${s.toLowerCase()}`;
+          if (!cands.includes(qqk)) cands.push(qqk);
+        }
+        for (const cand of cands) {
+          const entry = sessionModelOverrides[cand];
+          if (entry && typeof entry === 'object' && typeof entry.model === 'string' && entry.model.trim()) {
+            return {
+              model: entry.model.trim(),
+              effort: typeof entry.effort === 'string' ? entry.effort.trim().toLowerCase() : '',
+            };
+          }
+        }
+        return null;
+      };
       const addSeen = (k) => {
         const s = String(k ?? '').trim();
         if (!s) return;
@@ -1809,6 +1842,7 @@ export function createSocialV2CoreRoutes(ctx) {
           key,
           wakeConfig: st.wakeConfig,
           sessionWakePreset: wakeOverride?.preset || '',
+          modelOverride: resolveModelOv(key),
           unreadCount: st.unread.length,
           recentCount: st.recentMessages.length,
           lastWakeReason: st.lastWakeReason,
@@ -1870,6 +1904,7 @@ export function createSocialV2CoreRoutes(ctx) {
           key: gKey,
           wakeConfig,
           sessionWakePreset: wakeOverride?.preset || '',
+          modelOverride: resolveModelOv(gKey),
           unreadCount: 0,
           recentCount: 0,
           lastWakeReason: '',
@@ -1886,6 +1921,11 @@ export function createSocialV2CoreRoutes(ctx) {
         ok: true,
         conversations: list,
         sessionWakeOverrides: ctx.cfg.socialV2?.wake?.sessionWakeOverrides || {},
+        sessionModelOverrides,
+        globalModel: {
+          model: globalModelName,
+          effort: globalEffortName,
+        },
         limits: {
           maxWakePerMinute: Number(ctx.cfg.socialV2?.wake?.maxWakePerMinute) || 0,
           maxWakePerHour: Number(ctx.cfg.socialV2?.wake?.maxWakePerHour) || 0,

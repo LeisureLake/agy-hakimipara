@@ -204,6 +204,21 @@ export function createConfigAndTokenGuard({
           contextGuard: (file.agy?.contextGuard && typeof file.agy.contextGuard === 'object' && !Array.isArray(file.agy.contextGuard))
             ? { ...file.agy.contextGuard }
             : undefined,
+          sessionModelOverrides: (() => {
+            const raw = file.agy?.sessionModelOverrides;
+            if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return {};
+            const out = {};
+            for (const [rawKey, entry] of Object.entries(raw)) {
+              const k = String(rawKey ?? '').trim();
+              if (!k || k.length > 120 || /\p{Cc}/u.test(k)) continue;
+              if (!entry || typeof entry !== 'object' || Array.isArray(entry)) continue;
+              const model = String(entry.model ?? '').trim();
+              if (!model || model.length > 160 || /\p{Cc}/u.test(model)) continue;
+              const effort = String(entry.effort ?? '').trim().toLowerCase();
+              out[k] = { model, ...(effort ? { effort } : {}) };
+            }
+            return out;
+          })(),
         };
       })(),
       onebot: normalizeOneBotConfig(file.onebot ?? {}),

@@ -4325,50 +4325,67 @@
     </section>
 <section id="section-engine" data-page="overview" class="card span-all">
       <h2 id="engineSectionTitle" data-note="基座模型与思考程度独立配置 · 下一条消息生效">模型与思考强度</h2>
-      <div class="ms-active-bar">
-        <div class="ms-active-left">
-          <span>当前生效：</span>
-          <span class="ms-chip accent" id="dshModelText">读取中…</span>
-          <span class="ms-chip" id="msActiveEffortChip">思考：—</span>
-          <span class="meta u-m-0">提供方：<code id="dshProviderText">antigravity</code></span>
+      <div class="ms-studio-layout">
+        <div class="ms-studio-main">
+          <div class="ms-active-bar">
+            <div class="ms-active-left">
+              <span class="ms-chip" id="msScopeActiveBadge" hidden></span>
+              <span>当前生效：</span>
+              <span class="ms-chip accent" id="dshModelText">读取中…</span>
+              <span class="ms-chip" id="msActiveEffortChip">思考：—</span>
+              <span class="meta u-m-0">提供方：<code id="dshProviderText">antigravity</code></span>
+            </div>
+            <div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap">
+              <button id="msScopeResetGlobal" type="button" class="small" hidden>恢复跟随全局</button>
+              <button id="dshModelRefresh" type="button" class="small">刷新模型库</button>
+            </div>
+          </div>
+
+          <!-- 第 ① 步：纯粹选择基座大模型（完全剥离思考强度后缀） -->
+          <div class="ms-step-head">
+            <div class="ms-step-title"><span class="ms-step-num">1</span><span>选择基座大模型</span></div>
+          </div>
+          <div class="ms-model-studio-body">
+            <div class="ms-vendor-tabs ms-vendor-sidebar" id="msVendorTabs">
+              <button type="button" data-ms-vendor="all" class="active">全部</button>
+              <button type="button" data-ms-vendor="gemini"><img class="ms-vendor-logo" src="data:image/svg+xml,%3Csvg%20xmlns%3D%22http%3A%2F%2Fwww.w3.org%2F2000%2Fsvg%22%20viewBox%3D%220%200%2024%2024%22%3E%3Cdefs%3E%3CclipPath%20id%3D%22g%22%3E%3Cpath%20d%3D%22M12%201C12.35%206.8%2017.2%2011.65%2023%2012C17.2%2012.35%2012.35%2017.2%2012%2023C11.65%2017.2%206.8%2012.35%201%2012C6.8%2011.65%2011.65%206.8%2012%201Z%22%2F%3E%3C%2FclipPath%3E%3CradialGradient%20id%3D%22gr%22%20cx%3D%22.5%22%20cy%3D%22.08%22%20r%3D%22.65%22%3E%3Cstop%20offset%3D%220%22%20stop-color%3D%22%23EA4335%22%2F%3E%3Cstop%20offset%3D%221%22%20stop-color%3D%22%23EA4335%22%20stop-opacity%3D%220%22%2F%3E%3C%2FradialGradient%3E%3CradialGradient%20id%3D%22gy%22%20cx%3D%22.08%22%20cy%3D%22.5%22%20r%3D%22.65%22%3E%3Cstop%20offset%3D%220%22%20stop-color%3D%22%23FBBC04%22%2F%3E%3Cstop%20offset%3D%221%22%20stop-color%3D%22%23FBBC04%22%20stop-opacity%3D%220%22%2F%3E%3C%2FradialGradient%3E%3CradialGradient%20id%3D%22gg%22%20cx%3D%22.5%22%20cy%3D%22.92%22%20r%3D%22.65%22%3E%3Cstop%20offset%3D%220%22%20stop-color%3D%22%2334A853%22%2F%3E%3Cstop%20offset%3D%221%22%20stop-color%3D%22%2334A853%22%20stop-opacity%3D%220%22%2F%3E%3C%2FradialGradient%3E%3CradialGradient%20id%3D%22gb%22%20cx%3D%22.92%22%20cy%3D%22.5%22%20r%3D%22.65%22%3E%3Cstop%20offset%3D%220%22%20stop-color%3D%22%234285F4%22%2F%3E%3Cstop%20offset%3D%221%22%20stop-color%3D%22%234285F4%22%20stop-opacity%3D%220%22%2F%3E%3C%2FradialGradient%3E%3C%2Fdefs%3E%3Cg%20clip-path%3D%22url(%23g)%22%3E%3Crect%20width%3D%2224%22%20height%3D%2224%22%20fill%3D%22%234285F4%22%2F%3E%3Crect%20width%3D%2224%22%20height%3D%2224%22%20fill%3D%22url(%23gy)%22%2F%3E%3Crect%20width%3D%2224%22%20height%3D%2224%22%20fill%3D%22url(%23gg)%22%2F%3E%3Crect%20width%3D%2224%22%20height%3D%2224%22%20fill%3D%22url(%23gr)%22%2F%3E%3Crect%20width%3D%2224%22%20height%3D%2224%22%20fill%3D%22url(%23gb)%22%2F%3E%3C%2Fg%3E%3C%2Fsvg%3E" alt="" aria-hidden="true"><span>Gemini</span></button>
+              <button type="button" data-ms-vendor="claude"><img class="ms-vendor-logo" src="data:image/svg+xml,%3Csvg%20xmlns%3D%22http%3A%2F%2Fwww.w3.org%2F2000%2Fsvg%22%20viewBox%3D%220%200%2024%2024%22%20fill%3D%22none%22%20stroke%3D%22%23D97757%22%20stroke-width%3D%221.9%22%20stroke-linecap%3D%22round%22%3E%3Cpath%20d%3D%22M12%202.2V8.2M12%2015.8V21.8M2.2%2012H8.2M15.8%2012H21.8M5.1%205.1L9.3%209.3M14.7%2014.7L18.9%2018.9M18.9%205.1L14.7%209.3M9.3%2014.7L5.1%2018.9M8.3%203.1L10.5%208.5M13.5%2015.5L15.7%2020.9M20.9%208.3L15.5%2010.5M8.5%2013.5L3.1%2015.7M15.7%203.1L13.5%208.5M10.5%2015.5L8.3%2020.9M20.9%2015.7L15.5%2013.5M8.5%2010.5L3.1%208.3%22%2F%3E%3C%2Fsvg%3E" alt="" aria-hidden="true"><span>Claude</span></button>
+              <button type="button" data-ms-vendor="other">◎ 其他</button>
+            </div>
+            <div id="msModelGrid" class="ms-model-rows" role="radiogroup" aria-label="选择基座模型"><div class="skeleton-list" aria-hidden="true" style="grid-column:1 / -1"><div class="skeleton-line is-tall is-full"></div><div class="skeleton-line is-mid"></div></div></div>
+          </div>
+
+          <!-- 第 ② 步：独立选择思考程度 -->
+          <div class="ms-step-head">
+            <div class="ms-step-title"><span class="ms-step-num">2</span><span>选择思考程度（Reasoning Effort）</span></div>
+            <span class="meta u-m-0" id="msEffortSupportHint">按所选基座模型自动适配可用档位</span>
+          </div>
+          <div id="msEffortTrack" class="ms-effort-track" role="radiogroup" aria-label="选择思考程度"></div>
+
+          <!-- 隐藏输入保持底层精确合成 ID 与原保存事件 100% 兼容 -->
+          <input type="hidden" id="dshModelSelect" value="">
+          <input type="hidden" id="dshEffortSelect" value="">
+
+          <div class="ms-save-row">
+            <div style="display:flex;align-items:center;flex-wrap:wrap;gap:10px">
+              <button id="dshEffortSave" type="button" class="primary">应用全局模型与思考程度</button>
+              <span class="meta u-m-0" id="dshEffortMsg"></span>
+            </div>
+            <div class="meta u-m-0">组合路由 ID：<code id="msResolvedIdPreview">—</code></div>
+          </div>
+          <div class="meta u-mt-8" id="dshEffortNote"></div>
+          <div class="meta" id="dshEffortSideEffect" style="margin-top:2px"></div>
         </div>
-        <button id="dshModelRefresh" type="button" class="small">刷新模型库</button>
-      </div>
 
-      <!-- 第 ① 步：纯粹选择基座大模型（完全剥离思考强度后缀） -->
-      <div class="ms-step-head">
-        <div class="ms-step-title"><span class="ms-step-num">1</span><span>选择基座大模型</span></div>
+        <aside class="ms-scope-sidebar" aria-label="选择模型生效范围">
+          <div class="ms-scope-head">
+            <strong>接入聊天 · 独立模型</strong>
+            <span class="meta u-m-0" id="msScopeCount">0 个聊天</span>
+          </div>
+          <div class="meta ms-scope-tip">点击右侧群聊或私聊可单独指定模型与思考强度；与「发言模式」页实时双向同步。</div>
+          <div id="msScopeTargetList" class="ms-scope-list" role="listbox" aria-label="群聊与私聊列表"></div>
+        </aside>
       </div>
-      <div class="ms-model-studio-body">
-        <div class="ms-vendor-tabs ms-vendor-sidebar" id="msVendorTabs">
-          <button type="button" data-ms-vendor="all" class="active">全部</button>
-          <button type="button" data-ms-vendor="gemini"><img class="ms-vendor-logo" src="data:image/svg+xml,%3Csvg%20xmlns%3D%22http%3A%2F%2Fwww.w3.org%2F2000%2Fsvg%22%20viewBox%3D%220%200%2024%2024%22%3E%3Cdefs%3E%3CclipPath%20id%3D%22g%22%3E%3Cpath%20d%3D%22M12%201C12.35%206.8%2017.2%2011.65%2023%2012C17.2%2012.35%2012.35%2017.2%2012%2023C11.65%2017.2%206.8%2012.35%201%2012C6.8%2011.65%2011.65%206.8%2012%201Z%22%2F%3E%3C%2FclipPath%3E%3CradialGradient%20id%3D%22gr%22%20cx%3D%22.5%22%20cy%3D%22.08%22%20r%3D%22.65%22%3E%3Cstop%20offset%3D%220%22%20stop-color%3D%22%23EA4335%22%2F%3E%3Cstop%20offset%3D%221%22%20stop-color%3D%22%23EA4335%22%20stop-opacity%3D%220%22%2F%3E%3C%2FradialGradient%3E%3CradialGradient%20id%3D%22gy%22%20cx%3D%22.08%22%20cy%3D%22.5%22%20r%3D%22.65%22%3E%3Cstop%20offset%3D%220%22%20stop-color%3D%22%23FBBC04%22%2F%3E%3Cstop%20offset%3D%221%22%20stop-color%3D%22%23FBBC04%22%20stop-opacity%3D%220%22%2F%3E%3C%2FradialGradient%3E%3CradialGradient%20id%3D%22gg%22%20cx%3D%22.5%22%20cy%3D%22.92%22%20r%3D%22.65%22%3E%3Cstop%20offset%3D%220%22%20stop-color%3D%22%2334A853%22%2F%3E%3Cstop%20offset%3D%221%22%20stop-color%3D%22%2334A853%22%20stop-opacity%3D%220%22%2F%3E%3C%2FradialGradient%3E%3CradialGradient%20id%3D%22gb%22%20cx%3D%22.92%22%20cy%3D%22.5%22%20r%3D%22.65%22%3E%3Cstop%20offset%3D%220%22%20stop-color%3D%22%234285F4%22%2F%3E%3Cstop%20offset%3D%221%22%20stop-color%3D%22%234285F4%22%20stop-opacity%3D%220%22%2F%3E%3C%2FradialGradient%3E%3C%2Fdefs%3E%3Cg%20clip-path%3D%22url(%23g)%22%3E%3Crect%20width%3D%2224%22%20height%3D%2224%22%20fill%3D%22%234285F4%22%2F%3E%3Crect%20width%3D%2224%22%20height%3D%2224%22%20fill%3D%22url(%23gy)%22%2F%3E%3Crect%20width%3D%2224%22%20height%3D%2224%22%20fill%3D%22url(%23gg)%22%2F%3E%3Crect%20width%3D%2224%22%20height%3D%2224%22%20fill%3D%22url(%23gr)%22%2F%3E%3Crect%20width%3D%2224%22%20height%3D%2224%22%20fill%3D%22url(%23gb)%22%2F%3E%3C%2Fg%3E%3C%2Fsvg%3E" alt="" aria-hidden="true"><span>Gemini</span></button>
-          <button type="button" data-ms-vendor="claude"><img class="ms-vendor-logo" src="data:image/svg+xml,%3Csvg%20xmlns%3D%22http%3A%2F%2Fwww.w3.org%2F2000%2Fsvg%22%20viewBox%3D%220%200%2024%2024%22%20fill%3D%22none%22%20stroke%3D%22%23D97757%22%20stroke-width%3D%221.9%22%20stroke-linecap%3D%22round%22%3E%3Cpath%20d%3D%22M12%202.2V8.2M12%2015.8V21.8M2.2%2012H8.2M15.8%2012H21.8M5.1%205.1L9.3%209.3M14.7%2014.7L18.9%2018.9M18.9%205.1L14.7%209.3M9.3%2014.7L5.1%2018.9M8.3%203.1L10.5%208.5M13.5%2015.5L15.7%2020.9M20.9%208.3L15.5%2010.5M8.5%2013.5L3.1%2015.7M15.7%203.1L13.5%208.5M10.5%2015.5L8.3%2020.9M20.9%2015.7L15.5%2013.5M8.5%2010.5L3.1%208.3%22%2F%3E%3C%2Fsvg%3E" alt="" aria-hidden="true"><span>Claude</span></button>
-          <button type="button" data-ms-vendor="other">◎ 其他</button>
-        </div>
-        <div id="msModelGrid" class="ms-model-rows" role="radiogroup" aria-label="选择基座模型"><div class="skeleton-list" aria-hidden="true" style="grid-column:1 / -1"><div class="skeleton-line is-tall is-full"></div><div class="skeleton-line is-mid"></div></div></div>
-      </div>
-
-      <!-- 第 ② 步：独立选择思考程度 -->
-      <div class="ms-step-head">
-        <div class="ms-step-title"><span class="ms-step-num">2</span><span>选择思考程度（Reasoning Effort）</span></div>
-        <span class="meta u-m-0" id="msEffortSupportHint">按所选基座模型自动适配可用档位</span>
-      </div>
-      <div id="msEffortTrack" class="ms-effort-track" role="radiogroup" aria-label="选择思考程度"></div>
-
-      <!-- 隐藏输入保持底层精确合成 ID 与原保存事件 100% 兼容 -->
-      <input type="hidden" id="dshModelSelect" value="">
-      <input type="hidden" id="dshEffortSelect" value="">
-
-      <div class="ms-save-row">
-        <div style="display:flex;align-items:center;flex-wrap:wrap;gap:10px">
-          <button id="dshEffortSave" type="button" class="primary">应用模型与思考程度</button>
-          <span class="meta u-m-0" id="dshEffortMsg"></span>
-        </div>
-        <div class="meta u-m-0">组合路由 ID：<code id="msResolvedIdPreview">—</code></div>
-      </div>
-      <div class="meta u-mt-8" id="dshEffortNote"></div>
-      <div class="meta" id="dshEffortSideEffect" style="margin-top:2px"></div>
       <details class="settings-group" id="obAgyEngineDetails" style="margin-top:14px">
         <summary>🧠 AI 推理引擎（客户端内置引擎 / agy CLI 与独立目录隔离）</summary>
         <div class="settings-content">
