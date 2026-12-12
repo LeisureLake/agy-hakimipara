@@ -731,4 +731,10 @@ test('v3.5.0-beta.13 OneBot 已连接自动收起、零跨页泄漏与全量二�
   assert.equal(typeof panel.win.__lgHorizontalScrollMask?.syncElement, 'function', '内嵌面板必须导出 __lgHorizontalScrollMask 窄窗口横向导航渐隐观察器');
   assert.match(lgCssSrc, /details:not\(\.settings-group\):not\(\.live-block-thinking\):not\(\.live-tool-card\)\s*>\s*summary::after/, '内嵌面板必须包含全站裸 details 右侧弹性旋转矢量箭头样式');
   assert.match(lgCssSrc, /tr\.sess-row\.is-active\s*>\s*td:first-child,[\s\S]*?box-shadow:\s*inset\s+3px\s+0\s+0\s+var\(--accent\);/, '内嵌面板必须包含激活行与已勾选行 3px 指示柱样式');
+
+  // 18) v3.5.0-beta.30 (P5-1 ~ P5-4) 光学三档预设、主题上传舱磁吸、系统减透明度/高对比省电联动与静态状态导光珠校验
+  assert.ok(panel.getEl('lgTunerPresets'), '内嵌面板光学实验室必须渲染 #lgTunerPresets 三档材质预设组');
+  assert.equal(typeof panel.win.__lgOptics?.applyPreset, 'function', '内嵌面板必须导出 __lgOptics.applyPreset 一键材质切换接口');
+  assert.equal(panel.win.__lgOptics.getActivePreset(), 'regular', '内嵌面板初始光学材质预设应为 regular');
+  assert.match(lgCssSrc, /@media\s*\(prefers-contrast:\s*more\)\s*\{/, '内嵌面板样式必须包含 prefers-contrast: more 系统高对比度适配');
 });

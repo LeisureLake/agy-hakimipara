@@ -7660,3 +7660,222 @@
     outline: none;
     box-shadow: 0 0 0 2px rgba(10, 16, 34, 0.88), 0 0 0 4px rgba(120, 175, 255, 0.54);
   }
+
+  /* ================= v3.5.0-beta.30 (P5-1 ~ P5-4): 光学材质三档预设、主题上传舱磁吸内凹、系统减透明度/高对比省电联动与状态导光珠 ================= */
+
+  /* 1) P5-1: #lgTunerPop 顶部 Apple 液态玻璃三档材质预设胶囊（标准 Regular / 清透 Clear / 棱镜 Prism） */
+  .lg-tuner-presets {
+    display: grid;
+    grid-template-columns: repeat(3, minmax(0, 1fr));
+    gap: 4px;
+    padding: 3px;
+    margin: 0 0 11px;
+    border-radius: 999px;
+    background: rgba(148, 163, 198, 0.18);
+    border: 1px solid rgba(255, 255, 255, 0.56);
+    box-shadow: inset 0 1.2px 2.4px rgba(15, 23, 42, 0.08);
+  }
+  [data-theme="dark"] .lg-tuner-presets {
+    background: rgba(8, 13, 28, 0.52);
+    border-color: rgba(255, 255, 255, 0.10);
+    box-shadow: inset 0 1.4px 2.8px rgba(0, 0, 0, 0.42);
+  }
+  button.lg-tuner-preset {
+    padding: 5px 6px;
+    min-height: 26px;
+    font-size: 11px;
+    font-weight: 560;
+    line-height: 1.2;
+    border-radius: 999px;
+    border: 1px solid transparent;
+    background: transparent;
+    box-shadow: none;
+    color: var(--muted);
+    white-space: nowrap;
+    cursor: pointer;
+    transition:
+      background 0.18s ease,
+      color 0.16s ease,
+      border-color 0.18s ease,
+      box-shadow 0.20s cubic-bezier(0.22, 1, 0.36, 1);
+  }
+  button.lg-tuner-preset:hover:not(.is-active) {
+    color: var(--text-strong);
+    background: rgba(255, 255, 255, 0.36);
+  }
+  [data-theme="dark"] button.lg-tuner-preset:hover:not(.is-active) {
+    background: rgba(255, 255, 255, 0.08);
+  }
+  button.lg-tuner-preset.is-active {
+    color: var(--accent);
+    font-weight: 660;
+    background: rgba(255, 255, 255, 0.88);
+    border-color: rgba(255, 255, 255, 0.92);
+    box-shadow:
+      inset 0 1px 0.6px rgba(255, 255, 255, 0.96),
+      0 3px 9px -2px rgba(37, 99, 235, 0.18);
+  }
+  [data-theme="dark"] button.lg-tuner-preset.is-active {
+    color: #b8d8ff;
+    background: rgba(59, 102, 245, 0.28);
+    border-color: rgba(147, 197, 253, 0.36);
+    box-shadow:
+      inset 0 1px 0.6px rgba(255, 255, 255, 0.26),
+      0 3px 10px -2px rgba(0, 0, 0, 0.44);
+  }
+
+  /* 2) P5-2: #bgSettingsPopover 内部明暗/裁剪同心胶囊轨与 .bg-dropzone 拖拽磁吸内凹发光（严守浮层内零嵌套 backdrop-filter） */
+  html:not([data-theme-variant^="google-"]) #bgSettingsPopover .bg-tone-tabs {
+    padding: 3px;
+    border-radius: 999px;
+    background: rgba(148, 163, 198, 0.18);
+    border: 1px solid rgba(255, 255, 255, 0.52);
+    box-shadow: inset 0 1px 2px rgba(15, 23, 42, 0.08);
+  }
+  html[data-theme="dark"]:not([data-theme-variant^="google-"]) #bgSettingsPopover .bg-tone-tabs {
+    background: rgba(8, 13, 28, 0.52);
+    border-color: rgba(255, 255, 255, 0.10);
+    box-shadow: inset 0 1.2px 2.4px rgba(0, 0, 0, 0.40);
+  }
+  html:not([data-theme-variant^="google-"]) #bgSettingsPopover :is(.bg-tone-tab, .bg-fit-tab) {
+    border-radius: 999px;
+    transition:
+      background 0.18s ease,
+      color 0.16s ease,
+      box-shadow 0.20s cubic-bezier(0.22, 1, 0.36, 1);
+  }
+  html:not([data-theme-variant^="google-"]):not([data-theme="dark"]) #bgSettingsPopover :is(.bg-tone-tab, .bg-fit-tab).is-active {
+    background: rgba(255, 255, 255, 0.90);
+    border-color: rgba(255, 255, 255, 0.94);
+    color: var(--accent);
+    box-shadow:
+      inset 0 1px 0.6px rgba(255, 255, 255, 0.96),
+      0 2px 8px -2px rgba(37, 99, 235, 0.16);
+  }
+  html[data-theme="dark"]:not([data-theme-variant^="google-"]) #bgSettingsPopover :is(.bg-tone-tab, .bg-fit-tab).is-active {
+    background: rgba(59, 102, 245, 0.28);
+    border-color: rgba(147, 197, 253, 0.34);
+    color: #c2ddff;
+    box-shadow:
+      inset 0 1px 0.6px rgba(255, 255, 255, 0.24),
+      0 3px 9px -2px rgba(0, 0, 0, 0.42);
+  }
+  html:not([data-theme-variant^="google-"]) .bg-dropzone {
+    border-radius: var(--lg-r-card-inner, 14px);
+    box-shadow: inset 0 1.5px 3.5px rgba(15, 23, 42, 0.06);
+    transition:
+      transform 0.22s var(--lg-ios-pager-spring, cubic-bezier(0.22, 1, 0.36, 1)),
+      border-color 0.18s ease,
+      background 0.18s ease,
+      box-shadow 0.22s ease;
+  }
+  html:not([data-theme-variant^="google-"]) .bg-dropzone .bg-dropzone-empty svg {
+    transition: transform 0.22s var(--lg-ios-pager-spring, cubic-bezier(0.22, 1, 0.36, 1)), color 0.18s ease;
+  }
+  html:not([data-theme-variant^="google-"]) .bg-dropzone.is-dragover {
+    border-style: solid;
+    border-color: var(--accent);
+    transform: scale(1.015);
+    background:
+      radial-gradient(140px circle at 50% 50%, rgba(96, 165, 250, 0.24), transparent 76%),
+      var(--accent-soft-bg);
+    box-shadow:
+      inset 0 1px 0.8px rgba(255, 255, 255, 0.65),
+      0 0 0 3.5px rgba(59, 102, 245, 0.16),
+      0 10px 24px -8px rgba(37, 99, 235, 0.24);
+  }
+  html:not([data-theme-variant^="google-"]) .bg-dropzone.is-dragover .bg-dropzone-empty svg {
+    color: var(--accent);
+    transform: translateY(-2px) scale(1.08);
+  }
+
+  /* 3) P5-3: 系统级「降低透明度」全量浮层实色托底 + WebGL 画布休眠 & 「增强对比度 (prefers-contrast: more)」无障碍加固 */
+  @media (prefers-reduced-transparency: reduce) {
+    #lgWebglCanvas,
+    #lgScrollEdgeTop {
+      display: none !important;
+    }
+    :root:not([data-theme="dark"]) {
+      --modal-bg: #ffffff;
+      --save-bar-bg: #ffffff;
+      --toast-bg: #ffffff;
+      --surface-subtle: #f4f6fb;
+      --surface-chip: #eef2fa;
+      --surface-chip-strong: #f8faff;
+      --card-border: rgba(100, 116, 139, 0.34);
+    }
+    [data-theme="dark"] {
+      --modal-bg: #151b26;
+      --save-bar-bg: #151b26;
+      --toast-bg: #18202e;
+      --surface-subtle: #1b2230;
+      --surface-chip: #1e2636;
+      --surface-chip-strong: #212a3b;
+      --card-border: rgba(148, 163, 184, 0.28);
+    }
+    :root:not([data-theme="dark"]) :is(.sess-drawer, .lg-tuner-pop, #bgSettingsPopover, .aq-select-menu, .search-results, .toast) {
+      background: #ffffff !important;
+    }
+    [data-theme="dark"] :is(.sess-drawer, .lg-tuner-pop, #bgSettingsPopover, .aq-select-menu, .search-results, .toast) {
+      background: #151b26 !important;
+    }
+  }
+  html[data-reduced-transparency="1"] #lgWebglCanvas,
+  html[data-reduced-transparency="1"] #lgScrollEdgeTop,
+  html.lg-reduced-transparency #lgWebglCanvas,
+  html.lg-reduced-transparency #lgScrollEdgeTop {
+    display: none !important;
+  }
+  html[data-reduced-transparency="1"] *,
+  html.lg-reduced-transparency * {
+    backdrop-filter: none !important;
+    -webkit-backdrop-filter: none !important;
+  }
+  @media (prefers-contrast: more) {
+    :root:not([data-theme="dark"]) {
+      --card-border: rgba(30, 41, 59, 0.48);
+      --border: rgba(30, 41, 59, 0.52);
+      --border-input: rgba(30, 41, 59, 0.68);
+      --muted: #1e293b;
+      --muted-soft: #334155;
+    }
+    [data-theme="dark"] {
+      --card-border: rgba(226, 232, 240, 0.44);
+      --border: rgba(226, 232, 240, 0.48);
+      --border-input: rgba(226, 232, 240, 0.62);
+      --muted: #e2e8f0;
+      --muted-soft: #cbd5e1;
+    }
+  }
+
+  /* 4) P5-4: 状态徽章与服务监控微型玻璃导光珠（.v2-run-pill / .sm-pill：顶部白芯反光 + 柔和外晕，稳定在线态 0 动画常驻） */
+  html:not([data-theme-variant^="google-"]) .v2-run-pill::before {
+    width: 7.5px;
+    height: 7.5px;
+    background: radial-gradient(circle at 32% 30%, rgba(255, 255, 255, 0.90) 0%, #94a3b8 62%, #64748b 100%);
+    box-shadow: inset 0 0.5px 0.5px rgba(255, 255, 255, 0.8), 0 0 4px rgba(148, 163, 184, 0.28);
+  }
+  html:not([data-theme-variant^="google-"]) .v2-run-pill.ok::before {
+    background: radial-gradient(circle at 32% 30%, #ffffff 0%, #34d399 54%, #059669 100%);
+    box-shadow: 0 0 6.5px rgba(16, 185, 129, 0.56);
+  }
+  html:not([data-theme-variant^="google-"]) .v2-run-pill.err::before {
+    background: radial-gradient(circle at 32% 30%, #ffffff 0%, #fbbf24 54%, #d97706 100%);
+    box-shadow: 0 0 6.5px rgba(245, 158, 11, 0.56);
+  }
+  html:not([data-theme-variant^="google-"]) .sm-pill.ok {
+    box-shadow: inset 0 1px 0.6px rgba(255, 255, 255, 0.42), 0 0 10px -3px rgba(16, 185, 129, 0.34);
+  }
+  html:not([data-theme-variant^="google-"]) .sm-pill.warn {
+    box-shadow: inset 0 1px 0.6px rgba(255, 255, 255, 0.42), 0 0 10px -3px rgba(245, 158, 11, 0.34);
+  }
+  html:not([data-theme-variant^="google-"]) .sm-pill.err {
+    box-shadow: inset 0 1px 0.6px rgba(255, 255, 255, 0.42), 0 0 10px -3px rgba(239, 68, 68, 0.36);
+  }
+  @keyframes lgLightPipePulse {
+    0%, 100% { opacity: 1; transform: scale(1); }
+    50% { opacity: 0.58; transform: scale(0.88); }
+  }
+  html:not(.spring-reduced-motion) .v2-run-pill.is-connecting::before {
+    animation: lgLightPipePulse 1.35s ease-in-out infinite;
+  }

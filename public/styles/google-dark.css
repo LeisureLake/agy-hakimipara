@@ -1648,6 +1648,15 @@
     box-shadow: inset 3px 0 0 var(--accent);
   }
 
+  /* v3.5.0-beta.30 (P5): Google M3 模式下拖拽上传区扁平高亮对齐 */
+  html[data-theme][data-theme-variant^="google-"] .bg-dropzone.is-dragover {
+    border-style: solid;
+    border-color: var(--accent);
+    background: var(--accent-soft-bg);
+    box-shadow: none;
+    transform: none;
+  }
+
   /* 主题整页幕布切换中点：一次性冻结全站所有子模块独立过渡，保证原子帧切换零闪烁 */
   html:root.theme-switching[data-theme],
   html:root.theme-switching[data-theme] *,

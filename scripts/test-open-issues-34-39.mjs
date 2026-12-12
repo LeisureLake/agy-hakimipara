@@ -2207,3 +2207,98 @@ test('Liquid Glass v3.5.0-beta.29 (P4-1 ~ P4-5): 裸 details 弹性旋转箭头�
   assert.equal(mainNavEl.getAttribute('data-lg-hscroll-mask'), null, 'P4-2: 恢复桌面宽度后必须立即卸载 #mainNav 水平遮罩');
   assert.equal(jumpNavEl.getAttribute('data-lg-hscroll-mask'), null);
 });
+
+test('Liquid Glass v3.5.0-beta.30 (P5-1 ~ P5-4): 光学实验室三档官方材质预设、主题上传舱磁吸内凹、系统减透明度停跑 WebGL / 高对比度加固与静态光学导光珠', () => {
+  const consoleHtml = fs.readFileSync(path.join(REPO_ROOT, 'public/console.html'), 'utf8');
+  const lgCss = fs.readFileSync(path.join(REPO_ROOT, 'public/styles/liquid-glass.css'), 'utf8');
+  const gdCss = fs.readFileSync(path.join(REPO_ROOT, 'public/styles/google-dark.css'), 'utf8');
+  const lgJs = fs.readFileSync(path.join(REPO_ROOT, 'public/views/liquid-glass.js'), 'utf8');
+
+  // 1) P5-1 ~ P5-4 HTML & CSS 契约校验
+  assert.match(consoleHtml, /id="lgTunerPresets"[\s\S]*?data-optics-preset="regular"[\s\S]*?data-optics-preset="clear"[\s\S]*?data-optics-preset="prism"/, 'P5-1: #lgTunerPop 必须包含 Regular / Clear / Prism 三档材质预设胶囊');
+  assert.match(lgCss, /\.bg-dropzone\.is-dragover\s*\{[\s\S]*?transform:\s*scale\(1\.015\);/, 'P5-2: 拖拽上传舱在文件移入时必须呈现 1.015x 磁吸内凹发光态');
+  assert.match(gdCss, /html\[data-theme\]\[data-theme-variant\^="google-"\]\s+\.bg-dropzone\.is-dragover\s*\{[\s\S]*?transform:\s*none;/, 'P5-2: Google M3 简约模式必须旁路上传舱缩放');
+  assert.match(lgCss, /@media\s*\(prefers-reduced-transparency:\s*reduce\)\s*\{\s*#lgWebglCanvas,\s*#lgScrollEdgeTop\s*\{\s*display:\s*none\s*!important;/, 'P5-3: 系统降低透明度模式下必须隐藏 WebGL 画布与滚动模糊遮罩');
+  assert.match(lgCss, /@media\s*\(prefers-contrast:\s*more\)\s*\{/, 'P5-3: 必须提供 prefers-contrast: more 系统增强对比度适配');
+  assert.match(lgJs, /prefers-reduced-transparency:\s*reduce[\s\S]*?isReducedTransparencyActive\(\)/, 'P5-3: liquid-glass.js 必须监听系统降低透明度并纳入 WebGL 停跑门控');
+
+  // P5-4: 稳态 .v2-run-pill::before 必须为静态光学导光珠（无 infinite 动画），仅 .is-connecting 瞬态可带脉冲
+  const steadyPillRule = lgCss.match(/html:not\(\[data-theme-variant\^="google-"\]\)\s+\.v2-run-pill\.ok::before\s*\{[^}]*\}/)?.[0] || '';
+  assert.match(steadyPillRule, /radial-gradient\(circle at 32% 30%/, 'P5-4: 在线状态圆点必须具有顶部白芯高光导光珠渐变');
+  assert.equal(/animation/i.test(steadyPillRule), false, 'P5-4: 稳态在线导光珠严禁挂载常驻 infinite 动画消耗 GPU');
+
+  // 2) P5-1 运行时校验：三档预设一键联动 6 维滑块、手动微调自动解除预设高亮、点击重置恢复 Regular
+  let tunerBtn; let tunerPop; let presetWrap; let btnRegular; let btnClear; let btnPrism; let resetBtn;
+  let inRef; let inDisp; let inRim; let inCurv; let inVib; let inSvg;
+  let vRef; let vDisp; let vRim; let vCurv; let vVib; let vSvg;
+
+  const h = createLiquidGlassBatchHarness(({ body, document, makeElement }) => {
+    const attach = (n) => { n._ownerDoc = document; return n; };
+    for (const id of ['lgDispImgThumb', 'lgDispImg', 'lgDispImgBar', 'lgDispImgCard', 'lgDispThumbR', 'lgDispThumbG', 'lgDispThumbB', 'lgDispNodeR', 'lgDispNode', 'lgDispNodeB', 'lgDispBarR', 'lgDispBarG', 'lgDispBarB', 'lgDispCardR', 'lgDispCardG', 'lgDispCardB']) {
+      body.appendChild(attach(makeElement('div', { id })));
+    }
+    tunerBtn = attach(makeElement('button', { id: 'lgTunerBtn' }));
+    tunerPop = attach(makeElement('div', { id: 'lgTunerPop', classes: ['lg-tuner-pop'], hidden: true }));
+    presetWrap = attach(makeElement('div', { id: 'lgTunerPresets', classes: ['lg-tuner-presets'] }));
+    btnRegular = attach(makeElement('button', { classes: ['lg-tuner-preset'], dataset: { opticsPreset: 'regular' } }));
+    btnClear = attach(makeElement('button', { classes: ['lg-tuner-preset'], dataset: { opticsPreset: 'clear' } }));
+    btnPrism = attach(makeElement('button', { classes: ['lg-tuner-preset'], dataset: { opticsPreset: 'prism' } }));
+    presetWrap.append(btnRegular, btnClear, btnPrism);
+    resetBtn = attach(makeElement('button', { id: 'lgTunerReset' }));
+
+    inRef = attach(makeElement('input', { id: 'lgInRefract', classes: ['lg-slider'], type: 'range', min: '0', max: '2.2', step: '0.05', value: '1.20' }));
+    inDisp = attach(makeElement('input', { id: 'lgInDisp', classes: ['lg-slider'], type: 'range', min: '0', max: '1.0', step: '0.02', value: '0.32' }));
+    inRim = attach(makeElement('input', { id: 'lgInRim', classes: ['lg-slider'], type: 'range', min: '0.2', max: '1.5', step: '0.05', value: '0.82' }));
+    inCurv = attach(makeElement('input', { id: 'lgInCurv', classes: ['lg-slider'], type: 'range', min: '0.4', max: '1.8', step: '0.05', value: '1.00' }));
+    inVib = attach(makeElement('input', { id: 'lgInVib', classes: ['lg-slider'], type: 'range', min: '0.8', max: '2.2', step: '0.05', value: '1.35' }));
+    inSvg = attach(makeElement('input', { id: 'lgInSvg', classes: ['lg-slider'], type: 'range', min: '0', max: '48', step: '2', value: '22' }));
+
+    vRef = attach(makeElement('b', { id: 'lgValRefract' }));
+    vDisp = attach(makeElement('b', { id: 'lgValDisp' }));
+    vRim = attach(makeElement('b', { id: 'lgValRim' }));
+    vCurv = attach(makeElement('b', { id: 'lgValCurv' }));
+    vVib = attach(makeElement('b', { id: 'lgValVib' }));
+    vSvg = attach(makeElement('b', { id: 'lgValSvg' }));
+
+    tunerPop.append(presetWrap, resetBtn, inRef, inDisp, inRim, inCurv, inVib, inSvg, vRef, vDisp, vRim, vCurv, vVib, vSvg);
+    body.append(tunerBtn, tunerPop);
+  });
+
+  // 默认启动应匹配 regular 预设
+  assert.equal(h.window.__lgOptics.getActivePreset(), 'regular');
+  assert.equal(btnRegular.classList.contains('is-active'), true);
+  assert.equal(btnClear.classList.contains('is-active'), false);
+
+  // 点击「清透 Clear」胶囊
+  btnClear.dispatch('click', { target: btnClear });
+  assert.equal(h.window.__lgOptics.getActivePreset(), 'clear');
+  assert.equal(btnClear.classList.contains('is-active'), true);
+  assert.equal(btnClear.getAttribute('aria-pressed'), 'true');
+  assert.equal(btnRegular.classList.contains('is-active'), false);
+  assert.equal(vRef.textContent, '0.95');
+  assert.equal(vDisp.textContent, '0.18');
+  assert.equal(vSvg.textContent, '16');
+
+  // 点击「棱镜 Prism」胶囊
+  btnPrism.dispatch('click', { target: btnPrism });
+  assert.equal(h.window.__lgOptics.getActivePreset(), 'prism');
+  assert.equal(btnPrism.classList.contains('is-active'), true);
+  assert.equal(vRef.textContent, '1.75');
+  assert.equal(vDisp.textContent, '0.72');
+  assert.equal(vCurv.textContent, '1.40');
+
+  // 手动拖动任意单根滑块偏离预设值 -> 自动解除三档预设高亮
+  inDisp.value = '0.50';
+  inDisp.dispatch('input', { target: inDisp });
+  assert.equal(h.window.__lgOptics.getActivePreset(), '');
+  assert.equal(btnRegular.classList.contains('is-active'), false);
+  assert.equal(btnClear.classList.contains('is-active'), false);
+  assert.equal(btnPrism.classList.contains('is-active'), false);
+
+  // 点击「重置」按钮 -> 自动恢复 Regular 预设高亮与参数
+  resetBtn.dispatch('click', { target: resetBtn });
+  assert.equal(h.window.__lgOptics.getActivePreset(), 'regular');
+  assert.equal(btnRegular.classList.contains('is-active'), true);
+  assert.equal(vRef.textContent, '1.20');
+  assert.equal(vDisp.textContent, '0.32');
+});

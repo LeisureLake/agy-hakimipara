@@ -2,6 +2,12 @@
 (function initTrueLiquidGlassEngine() {
   var reducedMotionMql = window.matchMedia ? window.matchMedia('(prefers-reduced-motion: reduce)') : null;
   var reducedMotion = Boolean(reducedMotionMql && reducedMotionMql.matches);
+  var reducedTransparencyMql = window.matchMedia ? window.matchMedia('(prefers-reduced-transparency: reduce)') : null;
+  var reducedTransparency = Boolean(reducedTransparencyMql && reducedTransparencyMql.matches);
+  if (reducedTransparency) document.documentElement.classList.add('lg-reduced-transparency');
+  function isReducedTransparencyActive() {
+    return Boolean(reducedTransparency || document.documentElement.dataset.reducedTransparency === '1');
+  }
   function isGoogleDarkTheme() {
     var v = document.documentElement.dataset.themeVariant;
     return typeof v === 'string' && v.startsWith('google-');
@@ -1908,8 +1914,33 @@
       scheduleRemoteOpticsSync(cfg.immediateRemote ? 0 : 220);
     }
   }
+  var OPTICS_PRESETS = {
+    regular: { refract: 1.20, disp: 0.32, rim: 0.82, svgScale: 22, curvature: 1.00, vibrancy: 1.35 },
+    clear:   { refract: 0.95, disp: 0.18, rim: 0.68, svgScale: 16, curvature: 0.85, vibrancy: 1.15 },
+    prism:   { refract: 1.75, disp: 0.72, rim: 1.15, svgScale: 34, curvature: 1.40, vibrancy: 1.75 }
+  };
+  function detectActiveOpticsPreset() {
+    var keys = ['regular', 'clear', 'prism'];
+    for (var i = 0; i < keys.length; i++) {
+      var k = keys[i];
+      var p = OPTICS_PRESETS[k];
+      if (
+        Math.abs(opts.refract - p.refract) <= 0.015 &&
+        Math.abs(opts.disp - p.disp) <= 0.015 &&
+        Math.abs(opts.rim - p.rim) <= 0.015 &&
+        Math.abs(opts.curvature - p.curvature) <= 0.015 &&
+        Math.abs(opts.vibrancy - p.vibrancy) <= 0.015 &&
+        Math.abs(opts.svgScale - p.svgScale) <= 1
+      ) {
+        return k;
+      }
+    }
+    return '';
+  }
   window.__lgOptics = {
+    presets: OPTICS_PRESETS,
     get: getOpticsSnapshot,
+    getActivePreset: detectActiveOpticsPreset,
     apply: function (nextObj, cfg) {
       assignNormalizedOptics(nextObj);
       var rebuild = Boolean(cachedSdfMaps && Math.abs(cachedSdfCurvature - opts.curvature) > 0.005);
@@ -1919,6 +1950,17 @@
         immediateRemote: Boolean(cfg && cfg.immediateRemote),
         rebuildMaps: rebuild
       });
+    },
+    applyPreset: function (presetKey, cfg) {
+      var p = OPTICS_PRESETS[String(presetKey || '').toLowerCase()];
+      if (!p) return false;
+      opticsUserEdited = true;
+      window.__lgOptics.apply(p, {
+        persistLocal: !cfg || cfg.persistLocal !== false,
+        skipRemote: Boolean(cfg && cfg.skipRemote),
+        immediateRemote: !cfg || cfg.immediateRemote !== false
+      });
+      return true;
     },
     applyFromRemote: function (remoteObj) {
       if (opticsUserEdited || !remoteObj || typeof remoteObj !== 'object') return;
@@ -1941,6 +1983,7 @@
     var inCurv = document.getElementById('lgInCurv');
     var inVib = document.getElementById('lgInVib');
     var inSvg = document.getElementById('lgInSvg');
+    var presetWrap = document.getElementById('lgTunerPresets');
     syncTunerUiFn = function () {
       if (inRef) inRef.value = String(opts.refract);
       if (inDisp) inDisp.value = String(opts.disp);
@@ -1960,8 +2003,29 @@
       if (vCurv) vCurv.textContent = opts.curvature.toFixed(2);
       if (vVib) vVib.textContent = opts.vibrancy.toFixed(2);
       if (vSvg) vSvg.textContent = String(opts.svgScale);
+      var activePreset = detectActiveOpticsPreset();
+      if (presetWrap && presetWrap.children) {
+        for (var pi = 0; pi < presetWrap.children.length; pi++) {
+          var pb = presetWrap.children[pi];
+          if (!pb || !pb.dataset) continue;
+          var pk = pb.dataset.opticsPreset || (pb.getAttribute && pb.getAttribute('data-optics-preset')) || '';
+          if (!pk) continue;
+          var matched = pk === activePreset;
+          if (pb.classList) pb.classList.toggle('is-active', matched);
+          if (pb.setAttribute) pb.setAttribute('aria-pressed', matched ? 'true' : 'false');
+        }
+      }
     };
     syncTunerUiFn();
+    if (presetWrap) {
+      presetWrap.addEventListener('click', function (ev) {
+        var t = ev && ev.target;
+        var btn = (t && t.closest) ? t.closest('.lg-tuner-preset') : t;
+        if (!btn) return;
+        var pk = (btn.dataset && btn.dataset.opticsPreset) || (btn.getAttribute && btn.getAttribute('data-optics-preset')) || '';
+        if (pk) window.__lgOptics.applyPreset(pk, { immediateRemote: true });
+      });
+    }
     tunerBtn.addEventListener('click', function (ev) {
       ev.stopPropagation();
       var popCtrl = window.__lgPopover;
@@ -2356,7 +2420,7 @@
 
   function armIdleFreezeTimer() {
     clearIdleFreezeTimer();
-    if (document.hidden || !isWindowFocused || isGoogleDarkTheme() || hasCustomBgEnabled() || reducedMotion) {
+    if (document.hidden || !isWindowFocused || isGoogleDarkTheme() || hasCustomBgEnabled() || isReducedTransparencyActive() || reducedMotion) {
       return;
     }
     idleFreezeTimer = setTimeout(function () {
@@ -2367,7 +2431,7 @@
   }
 
   function isWebglSurfaceHidden() {
-    return Boolean(isGoogleDarkTheme() || document.hidden || hasCustomBgEnabled() || isContentSkipped);
+    return Boolean(isGoogleDarkTheme() || document.hidden || hasCustomBgEnabled() || isReducedTransparencyActive() || isContentSkipped);
   }
 
   function shouldPauseWebglLoop() {
@@ -2478,6 +2542,18 @@
       reducedMotionMql.addListener(onMotionPrefChange);
     }
   }
+  if (reducedTransparencyMql) {
+    var onTransPrefChange = function (e) {
+      reducedTransparency = Boolean(e && e.matches);
+      document.documentElement.classList.toggle('lg-reduced-transparency', reducedTransparency);
+      syncEngineWithThemeVariant();
+    };
+    if (typeof reducedTransparencyMql.addEventListener === 'function') {
+      reducedTransparencyMql.addEventListener('change', onTransPrefChange);
+    } else if (typeof reducedTransparencyMql.addListener === 'function') {
+      reducedTransparencyMql.addListener(onTransPrefChange);
+    }
+  }
 
   armIdleFreezeTimer();
   syncEngineWithThemeVariant();
@@ -2491,7 +2567,7 @@
   if (typeof MutationObserver === 'function') {
     new MutationObserver(syncEngineWithThemeVariant).observe(document.documentElement, {
       attributes: true,
-      attributeFilter: ['data-theme-variant', 'data-no-magnetic', 'data-has-custom-bg', 'data-theme'],
+      attributeFilter: ['data-theme-variant', 'data-no-magnetic', 'data-has-custom-bg', 'data-reduced-transparency', 'data-theme'],
     });
   }
 })();
