@@ -23,7 +23,7 @@ import {
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const REPO_ROOT = path.resolve(__dirname, '..');
 
-function bootEmbeddedMcpPanel(html, { respondInitialize = true, respondOpenBrowserTool = false, allowPopup = false } = {}) {
+function bootEmbeddedMcpPanel(html, { respondInitialize = true, respondOpenBrowserTool = false, allowPopup = false, initialHash = '' } = {}) {
   const scripts = [...html.matchAll(/<script>([\s\S]*?)<\/script>/gi)].map((m) => m[1]);
   assert.equal(scripts.length, 4, '打包后的 MCP HTML 应保持 4 个 IIFE 隔离的内联 <script> 块');
   assert.doesNotMatch(html, /app\.close\(\)/, '严禁调用 app.close() 以免破坏原地热重载');
@@ -132,6 +132,14 @@ function bootEmbeddedMcpPanel(html, { respondInitialize = true, respondOpenBrows
 
   const docEl = makeEl('html');
   const bodyEl = makeEl('body');
+  const sliderHost = makeEl('sliderHost');
+  const realRangeInput = makeEl('v2TestSlider');
+  realRangeInput.className = 'lg-slider';
+  realRangeInput.value = '50';
+  realRangeInput.min = '0';
+  realRangeInput.max = '100';
+  realRangeInput.parentNode = sliderHost;
+  realRangeInput.parentElement = sliderHost;
   const doc = new Proxy({}, {
     get(_t, prop) {
       if (prop === 'documentElement') return docEl;
@@ -139,7 +147,9 @@ function bootEmbeddedMcpPanel(html, { respondInitialize = true, respondOpenBrows
       if (prop === 'hidden') return false;
       if (prop === 'getElementById') return (id) => getEl(String(id));
       if (prop === 'createElement' || prop === 'createTextNode' || prop === 'querySelector') return () => makeEl();
-      if (prop === 'querySelectorAll') return () => [];
+      if (prop === 'querySelectorAll') {
+        return (sel) => (typeof sel === 'string' && sel.includes('.lg-slider') ? [realRangeInput] : []);
+      }
       if (prop === 'addEventListener' || prop === 'removeEventListener' || prop === 'open' || prop === 'close' || prop === 'write') return () => {};
       return makeEl();
     },
@@ -225,7 +235,8 @@ function bootEmbeddedMcpPanel(html, { respondInitialize = true, respondOpenBrows
     parent: hostParent,
     top: hostParent,
     console: { log() {}, info() {}, warn() {}, error() {}, debug() {} },
-    location: { protocol: 'about:', hostname: '', origin: 'null', pathname: '/', href: 'about:srcdoc', search: '', hash: '' },
+    __catMcpRestorePage: initialHash ? initialHash.replace(/^#/, '') : '',
+    location: { protocol: 'about:', hostname: '', origin: 'null', pathname: '/', href: 'about:srcdoc' + initialHash, search: '', hash: initialHash },
     history: { replaceState() {}, pushState() {} },
     localStorage: { getItem() { return null; }, setItem() {}, removeItem() {} },
     navigator: {
@@ -467,5 +478,19 @@ test('在线热更新重启衔接：新版桥接上线后自动调用宿主 Refr
     const val = rootStyle.getPropertyValue(prop);
     assert.ok(val.length > 0, `内嵌面板应写入硬件模糊变量 ${prop}`);
     assert.doesNotMatch(val, /url\(#lg-/, `内嵌面板 ${prop} 严禁挂载引发 Electron OOPIF 合成器卡死的 SVG url(#lg-...) 滤镜: ${val}`);
+  }
+});
+
+test('MCP 单文件合并 IIFE 防 TDZ 回归校验：真实 .lg-slider 提前升级与全量子页面直达启动均零 ReferenceError', async () => {
+  const html = buildMcpConsoleHtml();
+  const pages = [...new Set([...html.matchAll(/data-page="([a-z0-9-]+)"/gi)].map((m) => m[1]))];
+  assert.ok(pages.length >= 15, '应解析出全部控制台子页面 data-page');
+
+  for (const hash of ['', ...pages.map((p) => `#${p}`)]) {
+    const panel = bootEmbeddedMcpPanel(html, { respondInitialize: true, respondOpenBrowserTool: true, initialHash: hash });
+    await panel.flushMicrotasks(12);
+    assert.equal(panel.win.__allViewsBootstrapped, true, `入口 ${hash || '(default)'} 必须完整执行完 16 个合并视图脚本且不因 TDZ 中断`);
+    assert.equal(typeof panel.win.showConsoleToast, 'function', `入口 ${hash || '(default)'} 必须成功挂载 showConsoleToast`);
+    assert.notEqual(panel.getEl('statusText').textContent, '正在连接…', `入口 ${hash || '(default)'} 首轮 refresh() 必须成功刷新状态栏`);
   }
 });

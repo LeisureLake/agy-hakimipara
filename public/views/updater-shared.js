@@ -33,7 +33,7 @@ function hookLgSliderReactiveProps(input) {
   } catch {}
 }
 
-let lgSliderResizeObs = null;
+var lgSliderResizeObs = null;
 function syncLgSliderWidth(wrap, { useRect = false } = {}) {
   if (!wrap || !wrap.style?.setProperty) return;
   let w = 0;
@@ -1690,9 +1690,34 @@ document.querySelectorAll('[data-view]').forEach((button) => {
 });
 
 // 首次加载时若无指定 hash 且尚未完成首次接入，自动展示「机器人接入」向导
+// 注意：src/mcp-console-app.js 会将全部 /views/*.js 合并进单个经典 IIFE，跨文件/跨段落被提升函数提前访问的状态必须使用 var 提前初始化，严禁触发 let/const TDZ ReferenceError。
 var biliFormLoaded = false;
 var biliActiveQrId = '';
 var biliQrPollTimer = null;
+var pollBusy = false;
+var smListReqSeq = 0;
+var extExpandedIds = new Set();
+var stickerMgrPage = 1;
+var stickerMgrReqSeq = 0;
+var stickerMgrLastData = null;
+var stickerMgrSelectedIds = new Set();
+var stickerMgrQueryTimer = null;
+var stickerDataUrlCache = new Map();
+var refImagePendingDataUrl = '';
+var refImagePendingFileName = '';
+var refImageCurrentFilterCat = 'all';
+var refImageLastPayload = { items: [], total: 0, enabledCount: 0 };
+var refOutfitSourceRefId = '';
+var refOutfitPendingDataUrl = '';
+var refOutfitPendingFileName = '';
+var refOutfitPreviewPayload = null;
+var refImageDataUrlCache = new Map();
+var REF_CAT_LABEL_MAP = {
+  character: '🧑 人物',
+  outfit: '👗 服饰',
+  scene: '🏞️ 场景',
+  prop: '🎒 道具',
+};
 
 setConsolePage(location.hash.slice(1) || 'overview', { updateHash: false });
 loadOnboardingConfig().then(() => {
@@ -1704,9 +1729,6 @@ loadOnboardingConfig().then(() => {
     }
   }
 });
-
-
-let pollBusy = false;
 async function runPeriodicConsolePoll() {
   if (document.hidden || pollBusy) return;
   pollBusy = true;
@@ -1747,7 +1769,6 @@ function fillSharedMemoryForm(cfg) {
   smFormInitialized = true;
 }
 
-let smListReqSeq = 0;
 
 async function refreshSharedMemory({ fillForm = false } = {}) {
   const box = document.getElementById('smEntryList');
@@ -2029,7 +2050,6 @@ document.getElementById('cgCompactAllBtn')?.addEventListener('click', async func
 
 
 // ── 热插拔扩展插件 & 表情包批量运维面板（operations 页签）────────────────────
-const extExpandedIds = new Set();
 
 function renderExtensionDetailRow(ext) {
   const id = esc(ext.id);
@@ -2511,13 +2531,6 @@ document.getElementById('stickerAutoTagBtn')?.addEventListener('click', async fu
 })();
 
 // ── 全量表情可视化管理面板 (Issue #9) ─────────────────────────────────────────
-let stickerMgrPage = 1;
-let stickerMgrReqSeq = 0;
-let stickerMgrLastData = null;
-const stickerMgrSelectedIds = new Set();
-let stickerMgrQueryTimer = null;
-
-const stickerDataUrlCache = new Map();
 
 function buildStickerImageSrc(id) {
   const sidecarObj = typeof window !== 'undefined' ? (window.__CAT_SIDECAR__ || null) : null;
@@ -3011,21 +3024,6 @@ document.getElementById('kaomojiSaveBtn')?.addEventListener('click', function ()
 });
 
 // ── AGY 生图工作室：四分类参考库、主角自设图与工作室设置 ───────────────────────
-let refImagePendingDataUrl = '';
-let refImagePendingFileName = '';
-let refImageCurrentFilterCat = 'all';
-let refImageLastPayload = { items: [], total: 0, enabledCount: 0 };
-let refOutfitSourceRefId = '';
-let refOutfitPendingDataUrl = '';
-let refOutfitPendingFileName = '';
-let refOutfitPreviewPayload = null;
-const refImageDataUrlCache = new Map();
-const REF_CAT_LABEL_MAP = {
-  character: '🧑 人物',
-  outfit: '👗 服饰',
-  scene: '🏞️ 场景',
-  prop: '🎒 道具',
-};
 
 function buildRefImageSrc(id) {
   const sidecarObj = typeof window !== 'undefined' ? (window.__CAT_SIDECAR__ || null) : null;

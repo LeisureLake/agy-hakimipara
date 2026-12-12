@@ -16,7 +16,7 @@ function stopBiliQrPollLoop() {
   }
 }
 
-let biliShareCandidatesCache = [];
+var biliShareCandidatesCache = biliShareCandidatesCache || [];
 
 function splitBiliRoamTargetInput(raw = '') {
   return String(raw || '')
@@ -558,8 +558,8 @@ document.getElementById('biliPreviewBtn')?.addEventListener('click', async funct
 window.__allViewsBootstrapped = true;
 refresh(); refreshSocialStatus(); refreshDshModel();
 if (typeof ensurePageBootLoaded === 'function') ensurePageBootLoaded(currentConsolePage);
-let periodicPollTimer = null;
-let usagePollTimer = null;
+var periodicPollTimer = null;
+var usagePollTimer = null;
 
 function runPeriodicUsagePoll() {
   if (document.hidden || currentConsolePage !== 'usage') return;

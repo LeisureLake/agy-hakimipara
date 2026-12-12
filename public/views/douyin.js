@@ -1,12 +1,12 @@
 // ── 刷抖音（专用 Edge/Chrome CDP + 实时监视画面 + 故事板/听对白 + 静默最小化 + 站内受控社交） ──
-let dyFormLoaded = false;
-let dyLastConnected = false;
-let dyLastPaused = true;
-let dyLastMuted = false;
-let dyHasPreviewFrame = false;
-let dyFrameBusy = false;
-let dyActionBusy = false;
-let dyCenterFlashTimer = null;
+var dyFormLoaded = Boolean(dyFormLoaded);
+var dyLastConnected = Boolean(dyLastConnected);
+var dyLastPaused = dyLastPaused !== undefined ? dyLastPaused : true;
+var dyLastMuted = Boolean(dyLastMuted);
+var dyHasPreviewFrame = Boolean(dyHasPreviewFrame);
+var dyFrameBusy = Boolean(dyFrameBusy);
+var dyActionBusy = Boolean(dyActionBusy);
+var dyCenterFlashTimer = dyCenterFlashTimer || null;
 
 function formatDouyinSec(sec) {
   const n = Math.max(0, Math.floor(Number(sec) || 0));
@@ -240,7 +240,7 @@ function applyDouyinLiveStateOnly(st) {
   }
 }
 
-let dyLastWindowState = 'normal';
+var dyLastWindowState = dyLastWindowState || 'normal';
 
 function renderDouyinStatus(data, { fillForm = false } = {}) {
   renderDouyinNavBadge(data);
@@ -530,7 +530,7 @@ async function saveDouyinConfig(triggerBtn) {
   }
 }
 
-const DOUYIN_ACTION_LABELS = {
+var DOUYIN_ACTION_LABELS = {
   play: '▶ 播放视频',
   pause: '⏸ 暂停视频',
   previous: '⏮ 切换上一条',
@@ -875,7 +875,7 @@ document.getElementById('dyReportBtn')?.addEventListener('click', async function
 });
 
 // 自适应高频串行实时画面同步循环（仅停留在「刷抖音」页且视频正在播放时高速拉帧，暂停或切页时零请求退避）
-let dyLiveSyncTimer = null;
+var dyLiveSyncTimer = dyLiveSyncTimer || null;
 
 function shouldSyncDouyinLive() {
   if (document.visibilityState === 'hidden') return false;
