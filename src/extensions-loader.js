@@ -61,7 +61,6 @@ function withTimeout(promise, ms, label) {
     Promise.resolve(promise),
     new Promise((_, reject) => {
       timer = setTimeout(() => reject(new Error(`${label} timeout (${ms}ms)`)), ms);
-      timer.unref?.();
     }),
   ]).finally(() => {
     if (timer) clearTimeout(timer);
