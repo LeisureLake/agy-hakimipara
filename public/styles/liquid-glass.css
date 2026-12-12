@@ -6233,3 +6233,118 @@
     content-visibility: auto;
     contain-intrinsic-size: auto 136px;
   }
+
+  /* ── v3.5.0-beta.23: 范围滑块 (.lg-lens-thumb) 与拨杆开关 (.v2-switch / 全局胶囊开关) 静止态通透水滴玻璃质感升级 ── */
+  /* 1) 范围滑块 (.lg-lens-thumb)：静止态摒弃 #ffffff 实心白漆，露出 72% 内部折射轨道分界线 + 球面穹顶微光 + 薄透冰晶表层；按压时平滑消融为 1.52x 全清透色散水滴 */
+  .lg-lens-mirror {
+    opacity: clamp(0.72, calc(0.72 + var(--press-p, 0) * 0.28), 1);
+  }
+  .lg-lens-refract {
+    opacity: clamp(0.52, calc(0.52 + var(--press-p, 0) * 0.48), 1);
+  }
+  .lg-lens-thumb::before {
+    background: linear-gradient(
+      180deg,
+      rgba(255, 255, 255, 0.26) 0%,
+      rgba(148, 197, 255, 0.08) 52%,
+      rgba(255, 255, 255, 0.16) 100%
+    );
+    box-shadow:
+      inset 0 1.2px 0.8px rgba(255, 255, 255, 0.68),
+      inset 0 -1.2px 2.4px rgba(15, 23, 42, 0.26);
+  }
+  :root:not([data-theme="dark"]) .lg-lens-thumb::before {
+    background: linear-gradient(
+      180deg,
+      rgba(255, 255, 255, 0.42) 0%,
+      rgba(232, 243, 255, 0.16) 52%,
+      rgba(255, 255, 255, 0.30) 100%
+    );
+    box-shadow:
+      inset 0 1.2px 0.8px rgba(255, 255, 255, 0.92),
+      inset 0 -1.2px 2.4px rgba(37, 99, 235, 0.12);
+  }
+  .lg-lens-slider:not(.is-active) .lg-lens-thumb {
+    background: rgba(255, 255, 255, 0.05);
+    box-shadow:
+      inset 0 0 0 1px rgba(255, 255, 255, 0.38),
+      inset 0 -1px 2px rgba(0, 0, 0, 0.28),
+      0 3px 10px -2px rgba(0, 0, 0, 0.34);
+  }
+  :root:not([data-theme="dark"]) .lg-lens-slider:not(.is-active) .lg-lens-thumb {
+    background: rgba(255, 255, 255, 0.08);
+    box-shadow:
+      inset 0 0 0 1px rgba(255, 255, 255, 0.82),
+      inset 0 -1px 2px rgba(15, 23, 42, 0.08),
+      0 3px 9px -2px rgba(15, 23, 42, 0.14),
+      0 1px 2.5px rgba(15, 23, 42, 0.08);
+  }
+
+  /* 2) 拨杆开关 (.v2-switch 与全局胶囊拨杆 checkbox)：轨道通透化，静止圆钮由 94%~97% 实心白球升级为中心 16%~24% 透光球面水珠（底层开关色彩自然折射透出），按压/拖拽时化为无外影红青色散水晶液滴 */
+  :root:not([data-theme="dark"]) .v2-switch span,
+  :root:not([data-theme="dark"]) input[type="checkbox"]:not([data-slang-select]):not([data-sticker-select]):not(.sticker-select-check):not(#slangCandidateSelectAll):not(#slangConfirmedSelectAll):not(#slangRejectedSelectAll):not(:checked) {
+    background: rgba(148, 168, 206, 0.28);
+    border-color: rgba(148, 168, 206, 0.46);
+    box-shadow:
+      inset 0 1px 2.2px rgba(15, 23, 42, 0.10),
+      0 1px 0 rgba(255, 255, 255, 0.78);
+  }
+  .v2-switch input:checked + span,
+  input[type="checkbox"]:not([data-slang-select]):not([data-sticker-select]):not(.sticker-select-check):not(#slangCandidateSelectAll):not(#slangConfirmedSelectAll):not(#slangRejectedSelectAll):checked {
+    background: linear-gradient(135deg, rgba(53, 104, 247, 0.84) 0%, rgba(99, 102, 241, 0.88) 100%);
+    border-color: rgba(147, 197, 253, 0.50);
+    box-shadow:
+      inset 0 1px 1px rgba(255, 255, 255, 0.38),
+      0 3px 10px -2px rgba(59, 102, 245, 0.34);
+  }
+  .v2-switch:not(.is-toggle-pressing):not(.is-toggle-dragging) span::after,
+  [data-theme="dark"] input[type="checkbox"]:not([data-slang-select]):not([data-sticker-select]):not(.sticker-select-check):not(#slangCandidateSelectAll):not(#slangConfirmedSelectAll):not(#slangRejectedSelectAll):not(.is-toggle-pressing):not(.is-toggle-dragging)::after {
+    background: radial-gradient(
+      116% 96% at 50% 14%,
+      rgba(255, 255, 255, 0.64) 0%,
+      rgba(255, 255, 255, 0.16) 48%,
+      rgba(125, 211, 252, 0.22) 78%,
+      rgba(255, 255, 255, 0.38) 100%
+    );
+    border: 1px solid rgba(255, 255, 255, 0.52);
+    box-shadow:
+      inset 0 1.2px 0.9px rgba(255, 255, 255, 0.84),
+      inset 1px 0 1.4px rgba(56, 189, 248, 0.32),
+      inset -1px 0 1.4px rgba(192, 132, 252, 0.26),
+      inset 0 -1.2px 2px rgba(0, 0, 0, 0.26),
+      0 2px 5px -1px rgba(0, 0, 0, 0.32);
+  }
+  :root:not([data-theme="dark"]) .v2-switch:not(.is-toggle-pressing):not(.is-toggle-dragging) span::after,
+  :root:not([data-theme="dark"]) input[type="checkbox"]:not([data-slang-select]):not([data-sticker-select]):not(.sticker-select-check):not(#slangCandidateSelectAll):not(#slangConfirmedSelectAll):not(#slangRejectedSelectAll):not(.is-toggle-pressing):not(.is-toggle-dragging)::after {
+    background: radial-gradient(
+      116% 96% at 50% 14%,
+      rgba(255, 255, 255, 0.76) 0%,
+      rgba(255, 255, 255, 0.24) 48%,
+      rgba(186, 230, 253, 0.28) 78%,
+      rgba(255, 255, 255, 0.54) 100%
+    );
+    border: 1px solid rgba(255, 255, 255, 0.84);
+    box-shadow:
+      inset 0 1.3px 1px rgba(255, 255, 255, 0.96),
+      inset 1px 0 1.4px rgba(56, 189, 248, 0.30),
+      inset -1px 0 1.4px rgba(192, 132, 252, 0.26),
+      inset 0 -1.2px 2px rgba(15, 23, 42, 0.10),
+      0 2px 5px -1px rgba(15, 23, 42, 0.16);
+  }
+  .v2-switch:not(.is-toggle-pressing):not(.is-toggle-dragging) input:checked + span::after,
+  input[type="checkbox"]:not([data-slang-select]):not([data-sticker-select]):not(.sticker-select-check):not(#slangCandidateSelectAll):not(#slangConfirmedSelectAll):not(#slangRejectedSelectAll):not(.is-toggle-pressing):not(.is-toggle-dragging):checked::after {
+    border-color: rgba(255, 255, 255, 0.90);
+  }
+  .v2-switch.is-toggle-pressing span::after,
+  .v2-switch.is-toggle-dragging span::after,
+  input[type="checkbox"].is-toggle-pressing:not([data-slang-select]):not([data-sticker-select]):not(.sticker-select-check):not(#slangCandidateSelectAll):not(#slangConfirmedSelectAll):not(#slangRejectedSelectAll)::after,
+  input[type="checkbox"].is-toggle-dragging:not([data-slang-select]):not([data-sticker-select]):not(.sticker-select-check):not(#slangCandidateSelectAll):not(#slangConfirmedSelectAll):not(#slangRejectedSelectAll)::after {
+    background: rgba(255, 255, 255, 0.05);
+    border: 1px solid rgba(255, 255, 255, 0.88);
+    box-shadow:
+      inset 0 1.4px 1px rgba(255, 255, 255, 0.96),
+      inset 0 0 0 0.8px rgba(255, 255, 255, 0.65),
+      inset calc(var(--tg-dir, 1) * -2.4px * var(--lg-disp-gain, 1)) 0 3.2px rgba(0, 216, 255, calc(0.54 * clamp(0.2, var(--tg-chroma, 0.85), 1.25))),
+      inset calc(var(--tg-dir, 1) * 2.4px * var(--lg-disp-gain, 1)) 0 3.2px rgba(255, 64, 104, calc(0.50 * clamp(0.2, var(--tg-chroma, 0.85), 1.25))),
+      inset 0 -1.2px 2.2px rgba(15, 23, 42, 0.14);
+  }

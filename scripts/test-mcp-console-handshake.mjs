@@ -689,4 +689,10 @@ test('v3.5.0-beta.13 OneBot 已连接自动收起、零跨页泄漏与全量二�
   assert.match(lgCssSrc, /#mainNav\.has-lg-nav-thumb:not\(\.is-nav-live\)\s+\.lg-nav-thumb\s*\{[\s\S]*?rgba\(37,\s*99,\s*235,\s*0\.095\)/, '侧边栏滑块停驻态必须为清透微蓝玻璃内嵌槽而非不透明白块');
   assert.match(lgCssSrc, /:root:not\(\[data-theme="dark"\]\)\s+\.ms-lg-thumb::before\s*\{\s*background:\s*linear-gradient\(\s*180deg,\s*rgba\(37,\s*99,\s*235,\s*0\.095\)/, '二级分段与思考强度滑块停驻态不得再使用 0.92 不透明白色填充');
   assert.match(lgCssSrc, /\.has-lg-thumb:not\(\.is-pressing\):not\(\.is-dragging\):not\(\.is-droplet-live\)\s+\.lg-seg-thumb::after\s*\{\s*opacity:\s*0;/, '滑块静止停驻态必须休眠边缘菲涅尔亮环，仅在触控/滑行时隆起为透镜');
+
+  // 12) v3.5.0-beta.23 范围滑块 (.lg-lens-thumb) 与拨杆开关 (.v2-switch / 胶囊开关) 静止态通透水滴玻璃校验
+  assert.match(lgCssSrc, /\.lg-lens-mirror\s*\{\s*opacity:\s*clamp\(0\.72,/, '范围滑块静止态必须透出内部折射轨道分界线而非实心白漆遮盖');
+  assert.match(lgCssSrc, /:root:not\(\[data-theme="dark"\]\)\s+\.lg-lens-thumb::before\s*\{[\s\S]*?rgba\(232,\s*243,\s*255,\s*0\.16\)/, '范围滑块静止表层必须为低雾高透冰晶渐变而非 #ffffff 实心白块');
+  assert.match(lgCssSrc, /:root:not\(\[data-theme="dark"\]\)\s+\.v2-switch:not\(\.is-toggle-pressing\):not\(\.is-toggle-dragging\)\s+span::after[\s\S]*?rgba\(255,\s*255,\s*255,\s*0\.24\)/, '拨杆开关静止圆钮中心必须为高透水珠而非 0.94+ 实心白球');
+  assert.match(lgCssSrc, /\.v2-switch\.is-toggle-pressing\s+span::after,[\s\S]*?rgba\(0,\s*216,\s*255,/, '拨杆开关按压/拖拽态必须在真实圆钮 span::after 上呈现零外影红青光谱色散');
 });
