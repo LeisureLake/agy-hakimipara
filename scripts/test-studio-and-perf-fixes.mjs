@@ -174,6 +174,7 @@ test('Phase 1.2 & 1.3: Wake prompt auto-pins ⭐本人 reference image (or built
     };
 
     let currentQuery = '画你自己';
+    let roleText = '旧角色卡文字：白发红瞳';
     const scheduler = createWakePromptAndScheduler({
       TURN_BUSY_LEASE_MS: 60_000,
       MAX_SEEN_MESSAGE_IDS: 100,
@@ -225,7 +226,7 @@ test('Phase 1.2 & 1.3: Wake prompt auto-pins ⭐本人 reference image (or built
       confirmedSlangListV2: () => [],
       isCliProcessIdentityBound: () => true,
       resolveSessionRole: () => '测试猫娘',
-      roleForWake: () => ({ full: true, text: '旧角色卡文字：白发红瞳' }),
+      roleForWake: () => ({ full: true, text: roleText }),
       selfIdentityTextV2: () => '',
       extractContextQueryV2: () => currentQuery,
       formatMemoryV2: () => '',
@@ -272,6 +273,19 @@ test('Phase 1.2 & 1.3: Wake prompt auto-pins ⭐本人 reference image (or built
     assert.match(customPrompt, /粉色双马尾与金色猫瞳/);
     assert.match(customPrompt, /严禁在生图 Prompt 中照抄与参考图冲突的旧外貌设定文字/);
     assert.equal(customPrompt.includes('默认猫猫本人主设'), false);
+
+    const shortRole = roleText;
+    roleText = shortRole.repeat(3000);
+    for (const maxPromptChars of [2400, 1100]) {
+      const trimmed = scheduler.buildWakePromptV2('private:10001', 'private', { directSeq: 1, maxPromptChars });
+      assert.ok(trimmed.length <= maxPromptChars);
+      assert.match(trimmed, /本人外貌最高优先级/);
+      assert.ok(trimmed.includes(JSON.stringify(refImageStore.getSelfEntry().filePath)));
+      assert.match(trimmed, /ImagePaths:/);
+      assert.match(trimmed, /qq_send_generated_image/);
+      assert.match(trimmed, /<cat-reply seq="1">/);
+    }
+    roleText = shortRole;
 
     currentQuery = '画一幅桂林山水风景画';
     convState.unread = [{ seq: 2, sender: '主人', userId: '10001', text: currentQuery, plain: currentQuery, time: Date.now() }];

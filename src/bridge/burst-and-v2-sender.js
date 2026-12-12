@@ -1,3 +1,4 @@
+import { captureTextReceipt } from '../runtime-metrics.js';
 import { text } from '../onebot-client.js';
 import { parsePlatformKey } from '../platform-key.js';
 import { shouldPackLongForward } from '../group-enhancements.js';
@@ -374,6 +375,15 @@ export function createBurstAndV2Sender({
         markGroupMuted(key, 600, '发送触发禁言错误码');
       }
     };
+    const recordReceipt = captureTextReceipt(socialV2?.conversations?.get(key));
+    const confirmFirst = (sendAt) => {
+      const ackAt = Date.now();
+      recordReceipt?.(sendAt, ackAt);
+      // 发送已确认，统计回调失败不能触发重发。
+      try { opts?.onFirstBubbleSent?.(ackAt); } catch (err) {
+        log('首泡回执回调失败:', err?.message ?? err);
+      }
+    };
     const sendSingleBubble = async (msg, i) => {
       const useReply = i === 0 ? replyToMessageId : null;
       const useAt = i === 0 ? atUserId : null;
@@ -401,7 +411,9 @@ export function createBurstAndV2Sender({
       let firstError = null;
       const firstStep = sendChain
         .then(async () => {
+          const sendAt = Date.now();
           const msgIdStr = await sendSingleBubble(messages[0], 0);
+          confirmFirst(sendAt);
           firstSent.push(messages[0]);
           firstMessageIds.push(msgIdStr);
         })
@@ -452,7 +464,9 @@ export function createBurstAndV2Sender({
       const msg = messages[i];
       sendChain = sendChain
         .then(async () => {
+          const sendAt = Date.now();
           const msgIdStr = await sendSingleBubble(msg, i);
+          if (!sent.length) confirmFirst(sendAt);
           sent.push(msg);
           sentMessageIds.push(msgIdStr);
         })

@@ -1408,3 +1408,33 @@ test('Bugfix Regression: onebotSend mobile auto-paragraphing, headless transcrip
     fs.rmSync(tmpFfDir, { recursive: true, force: true });
   }
 });
+
+test('私聊换窗不等待未完成的摘要，迟到结果与旧会话不能污染下一次换窗', async () => {
+  const { promise, resolve } = Promise.withResolvers();
+  const manager = createElasticRolloverManager({ summarizeFn: (_k, st) => st.deferred ? promise : '新的摘要' });
+  const key = 'qq:private:1001';
+  const st = { deferred: true, unread: [{ seq: 2 }], recentMessages: [
+    { seq: 1, sender: '甲', text: '明天一起吃火锅' },
+    { seq: 2, sender: '甲', text: '这是未读消息' },
+  ] };
+  const schedule = rotationCount => manager.maybeSchedulePreWash({ key, st, convTurns: 19, rotationCount });
+  schedule(0);
+  await Promise.resolve();
+  const pending = manager.waitForInFlight(key);
+  const instant = manager.consumePreWashedSummary(key, st, { rotationEpoch: 0 });
+  assert.equal(instant.preWarmed, false);
+  assert.match(instant.summary, /火锅/);
+  assert.doesNotMatch(instant.summary, /未读消息/);
+  st.deferred = false;
+  schedule(1);
+  await manager.waitForInFlight(key);
+  resolve('过期内容');
+  await pending;
+  assert.equal(manager.consumePreWashedSummary(key, st, { rotationEpoch: 1 }).summary, '新的摘要');
+  schedule(2);
+  await manager.waitForInFlight(key);
+  assert.equal(manager.consumePreWashedSummary(key, { ...st }, { rotationEpoch: 2 }).preWarmed, false);
+  schedule(3);
+  await manager.waitForInFlight(key);
+  assert.equal(manager.consumePreWashedSummary(key, st, { rotationEpoch: 4 }).preWarmed, false);
+});

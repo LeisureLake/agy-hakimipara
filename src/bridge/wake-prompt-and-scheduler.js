@@ -1,4 +1,5 @@
 import fs from 'node:fs';
+import { rememberIncomingRef } from './group-member-reply-resolver.js';
 import { resolveEffectiveContextGuard } from '../agy-client.js';
 import { resolveCodexBinary } from '../codex-imagegen.js';
 import { buildPrivateCrossGroupMemory } from '../bm25-search.js';
@@ -127,12 +128,13 @@ export function createWakePromptAndScheduler(deps) {
     ensureWakeableV2,
     resolveSelfAvatarPath = null,
     prewarmSessionForWake = null,
+    prewarmWakeInputs = null,
     scheduleOwnerProactiveV2,
     clearOwnerAlarmTimers,
     log,
   } = deps;
 
-  function appendSocialV2Message(key, sender, textContent, plainContent, quoteTargetIsSelf, isOwner, messageId, media = [], userId = null, forwardIds = []) {
+  function appendSocialV2Message(key, sender, textContent, plainContent, quoteTargetIsSelf, isOwner, messageId, media = [], userId = null, forwardIds = [], receivedAt = 0) {
     sender = sanitizeDisplayName(sender) || String(userId ?? '未知');
     const st = getSocialV2State(key);
     const recentLimit = Number(cfg.socialV2?.context?.recentLimit) || 100;
@@ -181,6 +183,10 @@ export function createWakePromptAndScheduler(deps) {
       hasForward: safeForwardIds.length > 0,
       time: Date.now(),
     };
+    if (receivedAt > 0) {
+      Object.defineProperty(msg, 'receivedAt', { value: receivedAt });
+      rememberIncomingRef(key, msg);
+    }
     st.lastUnreadSeq = msg.seq;
     st.lastIncomingAt = Date.now();
     if (isOwnerQqSessionKey(key)) {
@@ -419,6 +425,8 @@ export function createWakePromptAndScheduler(deps) {
     dietActive = false,
     dietCursor = null,
     dietMeta = null,
+    maxPromptChars = Infinity,
+    directSeq = null,
   } = {}) {
     const activeRole = resolveSessionRole(key);
     const isFreshRotation = Boolean(rotatedReason);
@@ -563,7 +571,10 @@ export function createWakePromptAndScheduler(deps) {
     const isAgyNativeStudio = studioCfg.provider === 'agy-native';
     const hasOpenAiStudio = studioCfg.provider === 'openai-compat' && Boolean(studioCfg.apiBaseUrl && studioCfg.apiKey);
     const hasComfyUiStudio = studioCfg.provider === 'comfyui' && Boolean(studioCfg.comfyuiBaseUrl);
-    const hasCodexOrApi = v2ToolEnabled('codexGenerateImage') && (Boolean(resolveCodexBinary()) || hasOpenAiStudio || hasComfyUiStudio);
+    // 纯文字、原生及已配置 API 的回合都无需同步遍历本机 PATH。
+    const hasCodexOrApi = intentSniff.needsImageGen && v2ToolEnabled('codexGenerateImage')
+      && (hasOpenAiStudio || hasComfyUiStudio
+        || (!(isAgyNativeStudio && v2ToolEnabled('sendGeneratedImage')) && Boolean(resolveCodexBinary())));
     const proactiveImageHint = studioCfg.proactiveStrategy === 'contextual'
       ? '；当聊到穿搭、自拍或适合配图的场景时，可主动调画图或自拍工具分享一张图（保持克制，不刷屏）'
       : '';
@@ -576,6 +587,7 @@ export function createWakePromptAndScheduler(deps) {
           : (v2ToolEnabled('sendGeneratedImage')
             ? `【AI 画图与改图】需要画图或生成图片时，若用同步 \`generate_image\` 或异步 \`image-generator\` 子代理画完后，收到成图路径必须立即调用 \`qq_send_generated_image(key, imagePath, token)\` 实际发到 QQ，绝对不能只说“画好了”而不发图${proactiveImageHint}。\n\n`
             : '')));
+    let turnRefs = [];
     const refImageLine = (intentSniff.needsImageGen && (v2ToolEnabled('sendGeneratedImage') || v2ToolEnabled('codexGenerateImage')))
       ? (() => {
           const lowerQuery = String(contextQuery || '').toLowerCase();
@@ -613,6 +625,7 @@ export function createWakePromptAndScheduler(deps) {
               }
             }
           }
+          turnRefs = matchedRefs;
           const hint = buildRefImagePromptHint(matchedRefs, { provider: studioCfg.provider });
           return hint ? `${hint}\n\n` : '';
         })()
@@ -677,7 +690,10 @@ export function createWakePromptAndScheduler(deps) {
     const preSleepDurationLabel = preSleepMs < 60000
       ? `${Math.max(1, Math.round(preSleepMs / 1000))} 秒`
       : `${Math.round((preSleepMs / 60000) * 10) / 10} 分钟`;
-    const preSleepLine = preSleepEnabled
+    const directText = fastTagEnabled && !preSleepEnabled && Number.isSafeInteger(directSeq) && directSeq > 0;
+    const preSleepLine = directText
+      ? '【文字回复】普通对话直接输出一组标签，由宿主代发并标读。需要检索可用 <lookup type="memory|history|wiki|slang" query="关键词"/>。已用工具发送或标读后仅输出「。」。\n\n'
+      : preSleepEnabled
       ? `【沉睡前强制等待】这是决定潜水收尾时的步骤，不是首回复的前置条件。除非对方明确说“不聊了/晚安/下了/拜拜”等结束语，否则每次设置潜水/下一次唤醒前，必须先调用 qq_wait_for_messages(timeoutMs=${preSleepMs}) 完成一次沉睡前观察；回复前 purpose="reply" 的短静默不能代替这次完整观察。若 ${preSleepDurationLabel}内没人说话，返回 preSleepWaitSatisfied=true，可以设置下一次唤醒并沉睡；若期间有人发新消息，先查看返回的 newMessages——判断不需要你参与就可以直接沉睡，若你选择参与回复，则下次想睡时需要重新等待观察窗口。\n\n`
       : (fastTagEnabled && turnRoPolicy.enforceTextReadOnly
         ? `【零写工具极速安全协议】本轮为群聊只读安全回合（已按最小权限锁定 qq_send_message 等发消息写工具）：① 发言必须**单轮直出** \`<cat-reply seq="快照readThroughSeq"${fastStickerAttrDesc} reply="可选引用messageId">短句1||短句2</cat-reply>\`（单条直接写正文，多条用 \`||\` 分隔）由宿主代发；② 决定潜水直出 \`<cat-silent seq="快照readThroughSeq"/>\`；③ 若确需翻查过往聊天/记忆/黑话，可单轮输出 \`<lookup type="memory|history|wiki|slang" query="关键词"/>\` 由宿主只读代查（严禁调用 \`qq_wait_for_messages\` 蹲守或输出行动总结）！\n\n`
@@ -686,7 +702,7 @@ export function createWakePromptAndScheduler(deps) {
           : `【一步极速省流协议】① 发言时必须在 \`qq_send_message\` 中直接传入 \`throughSeq\`（取下方快照的 \`readThroughSeq\`）${stickerStepDesc}，严禁发完后再单独调 \`qq_mark_read\`！② 决定不发言潜水时，直接调 1 次 \`qq_mark_read(throughSeq)\` 即可结束回合，**严禁调用 \`qq_wait_for_messages\` 长等待蹲守**！③ 工具收尾完成后立即停止输出，**严禁在普通文本中输出任何行动总结或状态汇报**！\n\n`));
     const lastAiMin = st.lastAiReplyAt ? Math.max(0, Math.round((Date.now() - Number(st.lastAiReplyAt)) / 60000)) : null;
     const statusBits = [`未读 ${(st.unread || []).length} 条`];
-    if (lastMsg) {
+    if (lastMsg && !directText) {
       const lastAgo = describeAge(lastMsg.time, Date.now());
       statusBits.push(`最近一条来自 ${sanitizeUntrustedText(lastMsg.sender || '未知')}${lastAgo ? `（${lastAgo} 前）` : ''}：${truncateText(sanitizeUntrustedText(String(lastMsg.text || lastMsg.plain || '')), 30)}`);
     }
@@ -739,7 +755,7 @@ export function createWakePromptAndScheduler(deps) {
     const effectiveAffectionGuideLine = (isReadOnlyFastTurn && affectionGuideLine)
       ? '【好感度姿态(-20~100)】按画像关系分展现亲疏态度；若本轮对方明显暖心投缘(+1~+5)或无礼冒犯(-2~-8)，直接在 `<cat-reply affection="+2" target="对方昵称或QQ号" reason="简短原因">` 属性中附带（平淡日常无需填）。\n\n'
       : affectionGuideLine;
-    const effPreSleepLine = !useDiet
+    const effPreSleepLine = directText || !useDiet
       ? preSleepLine
       : (preSleepEnabled
         ? preSleepLine
@@ -748,8 +764,8 @@ export function createWakePromptAndScheduler(deps) {
             ? `【极速只读续聊】延续本会话上方协议，单轮直出 \`<cat-reply seq="快照readThroughSeq"${fastStickerAttrDesc}>...</cat-reply>\` / \`<cat-silent seq="快照readThroughSeq"/>\` / \`<lookup/>\`。\n\n`
             : `【极速续聊】延续本会话上方协议，优先单轮直出 \`<cat-reply seq="快照readThroughSeq"${fastStickerAttrDesc}>...</cat-reply>\` 或 \`<cat-silent seq="快照readThroughSeq"/>\`。\n\n`)
           : preSleepLine));
-    const effLazyToolHintLine = useDiet ? '' : lazyToolHintLine;
-    const effReplyLine = (!useDiet || (replyTiming.remainingQuietMs > 2000 && (preSleepEnabled || lastMsgUnfinished))) ? replyLine : '';
+    const effLazyToolHintLine = useDiet || directText ? '' : lazyToolHintLine;
+    const effReplyLine = !directText && (!useDiet || (replyTiming.remainingQuietMs > 2000 && (preSleepEnabled || lastMsgUnfinished))) ? replyLine : '';
     const effWakeLine = useDiet ? '' : wakeLine;
     const effAffectionGuideLine = useDiet ? '' : effectiveAffectionGuideLine;
     // 将固定不变的静态角色设定与行为契约严格置顶、易变秒级时间与未读状态后置，最大化免 CLI 云端 Prefix Cache 命中率
@@ -851,6 +867,8 @@ export function createWakePromptAndScheduler(deps) {
         ? `该曲目已命中 Song ID(${rm.songId}) 永久听感卡片缓存（曲风：${card.style || '未知'}；氛围：${card.mood || '未知'}；摘要：${card.summary || card.highlights || '已缓存'}），无需再拉取音频（0 音频消耗），可直接用 ncm_room_status / ncm_get_lyrics 看当前秒数歌词并决定是否和主人聊两句。`
         : `该曲目 Song ID(${rm.songId || '未知'}) 尚未缓存听感卡片，可调用 ncm_analyze_track(songId="${rm.songId || ''}") 拉取高潮 30 秒试听音频并用 read_file 收听，随后用 save_card 永久保存卡片。`;
       resultPrompt = `${effBase}【唤醒 · 网易云一起听切歌同步】${key}\n当前房间正在播放：《${rm.name || '未知曲目'}》 - ${rm.artist || '未知歌手'}（Song ID: ${rm.songId || '未知'}）。\n${cacheGuide}\n你有真正想分享的听感再自然发消息；若只想安静陪听不打断，直接仅输出单个句号「。」结束本轮。`;
+    } else if (directText) {
+      resultPrompt = `${effBase}【${useDiet ? '续聊唤醒' : '唤醒'}】${key}（${reason}）${triggeredLine}\n按角色决定是否参与。发言用 <cat-reply seq="${directSeq}">回复</cat-reply>（多条用 ||，仅回复旧消息加 reply="messageId"${stickerGate.allowed ? '，配表情可加 sticker="表情ID"' : ''}），不回应则用 <cat-silent seq="${directSeq}"/>。需要实际操作时按授权调用工具。`;
     } else if (useDiet && !preSleepEnabled && fastTagEnabled) {
       resultPrompt = `${effBase}【续聊唤醒】${key}（${reason}）${triggeredLine}\n处理下方增量消息并单轮直出 <cat-reply seq="快照readThroughSeq">回复</cat-reply>（多气泡 ||）或 <cat-silent seq="快照readThroughSeq"/>；仅指向非最新消息时传 reply。`;
     } else {
@@ -860,6 +878,68 @@ export function createWakePromptAndScheduler(deps) {
           ? '无需调用看图/查询工具时，请直接单轮输出 <cat-reply seq="快照readThroughSeq">你的回复</cat-reply>（多气泡用 || 分隔）或 <cat-silent seq="快照readThroughSeq"/> 零工具往返秒回；若已调 qq_send_message / qq_mark_read 收尾，则仅输出单个句号「。」结束本轮（勿重复发或写总结）。'
           : '发言请优先用 qq_send_message 带上 throughSeq 一步完成收尾；不发言直接调 qq_mark_read(throughSeq) 结束回合，结束后请仅输出单个句号「。」结束本轮（不要输出任何总结文字）。');
       resultPrompt = `${effBase}【唤醒】${key}\n原因：${reason}${triggeredLine}\n【行动前】先看下方【本次消息快照】：有没有人直接找你？你有没有真正想说的？\n【引用：只在必要时用】只有指向非最新消息时才传 replyToMessageId，其他情况不要引用。\n${finishGuide}`;
+    }
+    if (resultPrompt.length > maxPromptChars) {
+      const sliceSurrogateSafe = (str, limit) => {
+        const s = String(str ?? '');
+        const n = Math.max(0, Math.floor(Number(limit) || 0));
+        if (n <= 0) return '';
+        if (s.length <= n) return s;
+        const lastCode = s.charCodeAt(n - 1);
+        const safeEnd = (lastCode >= 0xD800 && lastCode <= 0xDBFF) ? n - 1 : n;
+        return safeEnd > 0 ? s.slice(0, safeEnd) : '';
+      };
+      // 超长轮优先保留目标、协议、唤醒指令和外层预留的完整快照，绝不靠查找用户文本中的分隔符裁剪。
+      const directive = resultPrompt.slice(effBase.length);
+      const requiredRaw = (useDiet ? '' : identityLine + antiAiLine) + effectiveTokenLine + effPreSleepLine;
+      const required = sliceSurrogateSafe(requiredRaw, maxPromptChars);
+      const available = Math.max(0, maxPromptChars - required.length);
+      const task = sliceSurrogateSafe(directive, available);
+      let remaining = available - task.length;
+      // 生图工具和本人主设必须先于长角色卡分配空间。紧张时只保留完整的参考路径，避免切断路径或 JSON。
+      let studio = imageGenLine + refImageLine;
+      if (studio.length > remaining) {
+        studio = imageGenLine;
+        const refs = turnRefs.filter(ref => ref?.filePath).sort((a, b) => Number(!!b.isSelf) - Number(!!a.isSelf));
+        const self = refs[0]?.isSelf ? '【本人外貌最高优先级】以首张本人参考图为准，忽略冲突的角色卡外貌。' : '';
+        const tool = hasCodexOrApi
+          ? '用 qq_codex_generate_image 生成并发出，宿主自动附带参考图。'
+          : (v2ToolEnabled('sendGeneratedImage') ? '用 generate_image 生成并调用 qq_send_generated_image 发出。' : '');
+        for (let count = refs.length; count > 0; count--) {
+          const paths = refs.slice(0, count).map(ref => ref.filePath);
+          const compact = `【生图】${tool}${self}ImagePaths: ${JSON.stringify(paths)}\n\n`;
+          if (compact.length <= remaining) {
+            studio = compact;
+            break;
+          }
+        }
+      }
+      if (studio.length > remaining) studio = '';
+      remaining -= studio.length;
+      let role = '';
+      if (roleLine && remaining > 0) {
+        if (roleLine.length <= remaining) {
+          role = roleLine;
+        } else if (remaining > 2) {
+          const body = sliceSurrogateSafe(roleLine, remaining - 2).replace(/\n+$/, '');
+          role = body ? `${body}\n\n` : '';
+        }
+      }
+      remaining -= role.length;
+      let optional = studio;
+      for (const section of [ttsLine, reminderLine, musicLine, initialPromptLine, effReplyLine, carryoverLine, effSqliteMemLine, effSharedMemLine, timeSenseLine]) {
+        if (section && section.length <= remaining) {
+          optional += section;
+          remaining -= section.length;
+        }
+      }
+      resultPrompt = role + required + optional + task;
+      if (dietMeta) dietMeta.budgetTrimmed = true;
+      if (auditSections) {
+        auditSections.role = role;
+        auditSections.systemGuide = required + optional + task;
+      }
+      return resultPrompt;
     }
     if (auditSections && typeof auditSections === 'object') {
       const effIdentityLine = useDiet ? '' : identityLine;
@@ -893,7 +973,39 @@ export function createWakePromptAndScheduler(deps) {
     return `${roleLine}${identityLine}${tokenLine}【提醒】你还没有完成回合收尾。请直接调用 qq_mark_read（传入已读水位 throughSeq）或 qq_set_wake_config 完成收尾。${waitNote}`;
   }
 
-  async function sendWakePromptV2(key, reason) {
+  function wakeRateLimitV2(key, reason, st, now) {
+    const maxPerMinute = Number(cfg.socialV2?.wake?.maxWakePerMinute) || 0;
+    const groupMaxHour = Number(st.wakeConfig?.maxWakePerHour) || 0;
+    const maxPerHour = groupMaxHour > 0 ? groupMaxHour : (Number(cfg.socialV2?.wake?.maxWakePerHour) || 0);
+    const isDirectWake = isPrivateSessionKey(key)
+      || isDirectedWakeReason(reason)
+      || /^(?:quote|bootstrap)\b/i.test(String(reason || ''));
+    const effMaxPerMinute = isDirectWake
+      ? (maxPerMinute > 0 ? Math.max(maxPerMinute, 2) : 0)
+      : maxPerMinute;
+    const effMaxPerHour = isDirectWake
+      ? (maxPerHour > 0 ? Math.max(maxPerHour * 3, 60) : 0)
+      : maxPerHour;
+    const recentMinute = (st.wakeTimes || []).filter((t) => now - t < 60000).length;
+    const recentHour = (st.wakeTimes || []).filter((t) => now - t < 3600000).length;
+    if ((effMaxPerMinute > 0 && recentMinute >= effMaxPerMinute) || (effMaxPerHour > 0 && recentHour >= effMaxPerHour)) {
+      let retryAfterMs = 0;
+      if (effMaxPerMinute > 0 && recentMinute >= effMaxPerMinute) {
+        const times = (st.wakeTimes || []).filter((t) => now - t < 60000).sort((a, b) => a - b);
+        if (times.length) retryAfterMs = Math.max(retryAfterMs, 60000 - (now - times[0]) + 500);
+      }
+      if (effMaxPerHour > 0 && recentHour >= effMaxPerHour) {
+        const times = (st.wakeTimes || []).filter((t) => now - t < 3600000).sort((a, b) => a - b);
+        if (times.length) retryAfterMs = Math.max(retryAfterMs, 3600000 - (now - times[0]) + 500);
+      }
+      const waitMs = Math.min(60000, Math.max(1000, Math.round(retryAfterMs) || 5000));
+      return { waitMs, isDirectWake };
+    }
+    return { waitMs: 0, isDirectWake };
+  }
+
+  async function sendWakePromptV2(key, reason, scheduledAt = 0, retry = null, prepTicket = null) {
+    const wakeAt = Date.now();
     if (cfg.socialV2?.enabled === false) {
       rollbackFactCheckAutoCooldown(key, reason);
       return;
@@ -960,39 +1072,20 @@ export function createWakePromptAndScheduler(deps) {
       return;
     }
     const now = Date.now();
-    const maxPerMinute = Number(cfg.socialV2?.wake?.maxWakePerMinute) || 0;
-    const groupMaxHour = Number(st.wakeConfig?.maxWakePerHour) || 0;
-    const maxPerHour = groupMaxHour > 0 ? groupMaxHour : (Number(cfg.socialV2?.wake?.maxWakePerHour) || 0);
-    const isDirectWake = isPrivateSessionKey(key)
-      || isDirectedWakeReason(reason)
-      || /^(?:quote|bootstrap)\b/i.test(String(reason || ''));
-    const effMaxPerMinute = isDirectWake
-      ? (maxPerMinute > 0 ? Math.max(maxPerMinute, 2) : 0)
-      : maxPerMinute;
-    const effMaxPerHour = isDirectWake
-      ? (maxPerHour > 0 ? Math.max(maxPerHour * 3, 60) : 0)
-      : maxPerHour;
-    const recentMinute = (st.wakeTimes || []).filter((t) => now - t < 60000).length;
-    const recentHour = (st.wakeTimes || []).filter((t) => now - t < 3600000).length;
-    if ((effMaxPerMinute > 0 && recentMinute >= effMaxPerMinute) || (effMaxPerHour > 0 && recentHour >= effMaxPerHour)) {
-      let retryAfterMs = 0;
-      if (effMaxPerMinute > 0 && recentMinute >= effMaxPerMinute) {
-        const times = (st.wakeTimes || []).filter((t) => now - t < 60000).sort((a, b) => a - b);
-        if (times.length) retryAfterMs = Math.max(retryAfterMs, 60000 - (now - times[0]) + 500);
-      }
-      if (effMaxPerHour > 0 && recentHour >= effMaxPerHour) {
-        const times = (st.wakeTimes || []).filter((t) => now - t < 3600000).sort((a, b) => a - b);
-        if (times.length) retryAfterMs = Math.max(retryAfterMs, 3600000 - (now - times[0]) + 500);
-      }
-      const waitMs = Math.min(60000, Math.max(1000, Math.round(retryAfterMs) || 5000));
+    const { waitMs, isDirectWake } = wakeRateLimitV2(key, reason, st, now);
+    if (waitMs) {
       if (!st.rateLimitRetryTimer) {
+        const triggerSeq = retry?.triggerSeq ?? st.unread?.findLast(msg => msg && !msg.isSelf && msg.receivedAt <= scheduledAt)?.seq;
         st.rateLimitRetryTimer = setTimeout(() => {
           st.rateLimitRetryTimer = null;
           if (!isTimerWakeReason(reason) && !isDirectedWakeReason(reason) && !(Array.isArray(st.unread) && st.unread.length > 0)) {
             log(`[reserved2] 限频重试前发现未读已清空，跳过 ${key}（${reason}）`);
             return;
           }
-          void sendWakePromptV2(key, reason).catch((error) => log(`[reserved2] 限频重试唤醒异常 ${key}:`, error?.message ?? error));
+          void sendWakePromptV2(key, reason, scheduledAt, {
+            triggerSeq, firstWakeAt: retry?.firstWakeAt ?? wakeAt,
+            count: (retry?.count ?? 0) + 1,
+          }).catch((error) => log(`[reserved2] 限频重试唤醒异常 ${key}:`, error?.message ?? error));
         }, waitMs);
         st.rateLimitRetryTimer.unref?.();
       }
@@ -1031,7 +1124,7 @@ export function createWakePromptAndScheduler(deps) {
     try {
       pendingWakeKeys.add(key);
       armPendingWakeLease(key);
-      const result = await deliverPrompt(key, promptText, { wakeReason: reason });
+      const result = await deliverPrompt(key, promptText, { wakeReason: reason, scheduledAt, wakeAt, retry, prepTicket });
       const restoreFiniteSleep = () => {
         if (hadFiniteSleep) {
           st.wakeConfig.sleepUntil = prevSleepUntil;
@@ -1114,8 +1207,8 @@ export function createWakePromptAndScheduler(deps) {
     return 'unknown';
   }
 
-  function isConversationBusyV2(key, st) {
-    if (st && st.pendingWakeTimer) return true;
+  function isConversationBusyV2(key, st, ignorePendingTimer = false) {
+    if (!ignorePendingTimer && st?.pendingWakeTimer) return true;
     if (pendingWakeKeys.has(key)) return true;
     const q = promptQueues.get(key);
     if (q && (q.running || q.queue.length > 0)) return true;
@@ -1176,13 +1269,27 @@ export function createWakePromptAndScheduler(deps) {
     return TIMER_WAKE_REASONS.has(String(reason ?? '').split(':')[0]);
   }
 
+  async function prepareDuringMerge(key, st, reason, timer, ticket) {
+    // 扩展有权跳过唤醒，此时等正式钩子放行后再检索。未知扩展实现也保守处理。
+    if (extensionManager && (!extensionManager.hasHook || await extensionManager.hasHook('onBeforeWake'))) return;
+    if (timer !== st.pendingWakeTimer || st !== getSocialV2State(key)
+      || cfg.socialV2?.enabled === false || socialV2.paused || getCurrentMode() !== 'reserved2'
+      || !isSessionAllowedInCurrentMode(key) || isGroupMutedNow(key) || isConversationBusyV2(key, st, true)
+      || !st.unread?.length || wakeRateLimitV2(key, reason, st, Date.now()).waitMs) return;
+    const last = latestIncomingV2(st);
+    if (!last || looksLikeUnfinished(last.tail || last.plain || last.text)) return;
+    prewarmWakeInputs(key, reason, st, ticket);
+  }
+
   function armPendingWakeTimerV2(key, st, delayMs, fallbackReason) {
     if (st.pendingWakeTimer) {
       clearTimeout(st.pendingWakeTimer);
       st.pendingWakeTimer = null;
     }
     const cleanDelay = Math.max(0, delayMs);
-    st.pendingWakeDeadlineAt = Date.now() + cleanDelay;
+    const scheduledAt = Date.now();
+    st.pendingWakeDeadlineAt = scheduledAt + cleanDelay;
+    const prepTicket = {};
     st.pendingWakeTimer = setTimeout(() => {
       st.pendingWakeTimer = null;
       st.pendingWakeFirstAt = 0;
@@ -1190,24 +1297,37 @@ export function createWakePromptAndScheduler(deps) {
       st.pendingWakeImmediateDeadlineAt = 0;
       const finalReason = st.pendingWakeReason || fallbackReason;
       st.pendingWakeReason = null;
-      void sendWakePromptV2(key, finalReason).catch((error) => log(`[reserved2] 计划唤醒异常 ${key}:`, error?.message ?? error));
+      st.pendingDirectSender = '';
+      void sendWakePromptV2(key, finalReason, scheduledAt, null, prepTicket).catch((error) => log(`[reserved2] 计划唤醒异常 ${key}:`, error?.message ?? error));
     }, cleanDelay);
     st.pendingWakeTimer.unref?.();
+    if (typeof prewarmWakeInputs === 'function' && cfg.socialV2?.fastPath?.enabled !== false
+      && cfg.socialV2?.fastPath?.debouncePrewarm !== false
+      && cleanDelay >= 100 && /^(?:private|atMention|nameMention|direct)(?:[:@]|$)/.test(fallbackReason)) {
+      const timer = st.pendingWakeTimer;
+      // 给连发消息留一个短暂的取消窗口。被替换的计时器不能启动旧查询。
+      setTimeout(() => {
+        if (timer === st.pendingWakeTimer) void prepareDuringMerge(key, st, fallbackReason, timer, prepTicket).catch(() => {});
+      }, Math.max(45, cleanDelay - 500)).unref?.();
+    }
   }
 
-  function getLatestIncomingTextV2(st) {
-    if (!st) return '';
-    const unread = Array.isArray(st.unread) ? st.unread : [];
-    for (let i = unread.length - 1; i >= 0; i -= 1) {
-      const m = unread[i];
-      if (m && !m.isSelf) return String(m.text ?? m.plain ?? '');
-    }
-    const recent = Array.isArray(st.recentMessages) ? st.recentMessages : [];
-    for (let i = recent.length - 1; i >= 0; i -= 1) {
-      const m = recent[i];
-      if (m && !m.isSelf) return String(m.text ?? m.plain ?? '');
-    }
-    return '';
+  function latestIncomingV2(st) {
+    const incoming = msg => msg && !msg.isSelf;
+    return st?.unread?.findLast(incoming) ?? st?.recentMessages?.findLast(incoming);
+  }
+
+  function isCalloutV2(reason) {
+    const directCalloutRe = typeof DIRECT_CALLOUT_WAKE_REASON_RE !== 'undefined'
+      ? DIRECT_CALLOUT_WAKE_REASON_RE
+      : /^(?:atMention|nameMention|poke|direct)\b/i;
+    return directCalloutRe.test(String(reason || '').trim());
+  }
+
+  function unrelatedGroupReply(st, latest) {
+    // 其他群友的普通闲聊照常进入快照，但不重置上一位群友点名后的短窗口。
+    return Boolean(st.pendingDirectSender && latest?.userId != null
+      && String(latest.userId) !== st.pendingDirectSender);
   }
 
   function triggerDebouncePrewarmV2(key) {
@@ -1224,6 +1344,7 @@ export function createWakePromptAndScheduler(deps) {
       ? isPrivateSessionKey(key)
       : /^(?:(?:qq|wechat):)?private:/i.test(String(key ?? ''));
     const punctFastEnabled = cfg.socialV2?.fastPath?.punctFastDebounce !== false;
+    const adaptiveQuestions = cfg.socialV2?.fastPath?.enabled !== false && cfg.socialV2?.fastPath?.adaptiveQuestions !== false;
     const rawPunctFast = Number(cfg.socialV2?.wake?.punctFastWaitMs);
     const defaultPunctMs = typeof DEFAULT_PUNCT_FAST_WAIT_MS === 'number' ? DEFAULT_PUNCT_FAST_WAIT_MS : 220;
     const punctFastMs = punctFastEnabled
@@ -1238,6 +1359,7 @@ export function createWakePromptAndScheduler(deps) {
           mergeWaitMs: mergeCfg.waitMs,
           directBatchMs,
           punctFastMs,
+          adaptiveQuestions,
         });
       }
       const isDirectFinished = /^(?:atMention|nameMention|poke|direct)\b/i.test(String(reason || '').trim())
@@ -1251,12 +1373,21 @@ export function createWakePromptAndScheduler(deps) {
         lastMessageText,
         mergeWaitMs: mergeCfg.waitMs,
         privateWaitMs: privNum,
+        adaptiveQuestions,
         punctFastMs,
       });
     }
     if (!Number.isFinite(privNum) || privNum <= 0) return mergeCfg.waitMs;
     const clampedPriv = Math.min(30000, Math.max(200, Math.round(privNum)));
     return Math.min(mergeCfg.waitMs, clampedPriv);
+  }
+
+  // 只抵扣本机收信后经过的时间。半句话仍从解析结束算起，给同一人留出续发窗口。
+  function mergeElapsedV2(msg, replay = false) {
+    const unfinished = typeof looksLikeUnfinished === 'function'
+      && looksLikeUnfinished(String(msg?.tail || msg?.plain || msg?.text || ''));
+    const start = (!unfinished && msg?.receivedAt > 0) ? msg.receivedAt : (replay ? msg?.time : 0);
+    return start > 0 ? Math.max(0, Date.now() - start) : 0;
   }
 
   function extendPendingMessageMergeV2(key, st) {
@@ -1271,9 +1402,11 @@ export function createWakePromptAndScheduler(deps) {
       300,
       8000,
     );
+    const latest = latestIncomingV2(st);
+    if (unrelatedGroupReply(st, latest)) return false;
     const effectiveWaitMs = resolveEffectiveMergeWaitMsV2(key, mergeCfg, {
       reason: st.pendingWakeReason || '',
-      lastMessageText: getLatestIncomingTextV2(st),
+      lastMessageText: String(latest?.text ?? latest?.plain ?? ''),
       directBatchMs,
     });
     const { delayMs, reset } = computeMessageMergeDelay({
@@ -1283,12 +1416,13 @@ export function createWakePromptAndScheduler(deps) {
       maxWaitMs: mergeCfg.maxWaitMs,
     });
     if (!reset) return false;
-    armPendingWakeTimerV2(key, st, delayMs, st.pendingWakeReason || 'messageMerge');
-    log(`[reserved2] 对话合并顺延 ${key}（补充消息），${Math.round(delayMs / 100) / 10}s 后一并唤醒`);
+    const remaining = Math.min(delayMs, Math.max(0, effectiveWaitMs - mergeElapsedV2(latest)));
+    armPendingWakeTimerV2(key, st, remaining, st.pendingWakeReason || 'messageMerge');
+    log(`[reserved2] 对话合并顺延 ${key}（补充消息），${Math.round(remaining / 100) / 10}s 后一并唤醒`);
     return true;
   }
 
-  function scheduleWakeV2(key, reason) {
+  function scheduleWakeV2(key, reason, replay = null) {
     if (cfg.socialV2?.enabled === false) {
       rollbackFactCheckAutoCooldown(key, reason);
       return;
@@ -1315,26 +1449,36 @@ export function createWakePromptAndScheduler(deps) {
       300,
       8000,
     );
-    const latestIncomingText = getLatestIncomingTextV2(st);
-    const directCalloutRe = typeof DIRECT_CALLOUT_WAKE_REASON_RE !== 'undefined'
-      ? DIRECT_CALLOUT_WAKE_REASON_RE
-      : /^(?:atMention|nameMention|poke|direct)\b/i;
-    const isGroupDirectFinished = !isPrivWake
-      && directCalloutRe.test(String(reason || '').trim())
+    const latest = latestIncomingV2(st);
+    const groupCallout = !isPrivWake && isCalloutV2(reason);
+    const caller = replay ? st.unread?.find(m => m?.seq === replay.seq) : latest;
+    const directSender = groupCallout ? String(caller?.userId ?? '') : '';
+    // 补发点名时只看发起人的最新补充，旁人的插话不改变其断句与计时。
+    const mergeMessage = replay && directSender
+      ? st.unread.findLast(m => m && !m.isSelf && String(m.userId) === directSender) ?? latest
+      : latest;
+    const latestIncomingText = String(mergeMessage?.text ?? mergeMessage?.plain ?? '');
+    const isGroupDirectFinished = groupCallout
       && !(typeof looksLikeUnfinished === 'function' && looksLikeUnfinished(latestIncomingText));
     const mergeCfg = normalizeMessageMergeConfig(cfg.socialV2?.wake);
+    const continuesDirect = st.pendingWakeTimer && st.pendingDirectSender && !isDirectWake
+      && !unrelatedGroupReply(st, latest) && wakePriorityV2(reason) <= wakePriorityV2(st.pendingWakeReason);
     const effectiveWaitMs = resolveEffectiveMergeWaitMsV2(key, mergeCfg, {
-      reason,
+      reason: continuesDirect ? st.pendingWakeReason : reason,
       lastMessageText: latestIncomingText,
       directBatchMs,
     });
     const useMerge = mergeCfg.enabled && shouldApplyMessageMerge(reason);
+    const quietMs = useMerge ? mergeElapsedV2(mergeMessage, Boolean(replay)) : 0;
     const targetBatchMs = useMerge
-      ? effectiveWaitMs
+      ? Math.max(0, effectiveWaitMs - quietMs)
       : (isDirectWake ? Math.min(normalBatchMs, directBatchMs) : normalBatchMs);
 
     if (st.pendingWakeTimer) {
       const cur = st.pendingWakeReason || reason;
+      if (useMerge && !isDirectWake && unrelatedGroupReply(st, latest)
+        && wakePriorityV2(reason) <= wakePriorityV2(cur)) return;
+      if (directSender) st.pendingDirectSender = directSender;
       const curWasDirect = isPrivWake || /^(?:atMention|nameMention|poke|bootstrap|admin|direct|fact_check)/i.test(String(cur || ''));
       const normalTargetMs = isDirectWake ? Math.min(normalBatchMs, directBatchMs) : normalBatchMs;
       const plan = resolveExistingWakeUpdate({
@@ -1355,6 +1499,10 @@ export function createWakePromptAndScheduler(deps) {
         nextIsDirect: isDirectWake,
         nextDirectFast: isGroupDirectFinished,
       });
+      // 合并策略先按原始窗口判断优先级和上限，再扣解析耗时，避免最小窗口把余量抬高。
+      if (useMerge && quietMs && !plan.lockImmediate && plan.action !== 'keep') {
+        plan.delayMs = Math.min(plan.delayMs, targetBatchMs);
+      }
       if (plan.finalReason !== cur) {
         st.pendingWakeReason = plan.finalReason;
         log(`[reserved2] 合并窗口内升级唤醒原因 ${key}: ${cur} -> ${plan.finalReason}`);
@@ -1405,6 +1553,7 @@ export function createWakePromptAndScheduler(deps) {
       st.sleepTimer = null;
     }
     st.pendingWakeReason = reason;
+    st.pendingDirectSender = directSender;
     st.pendingWakeFirstAt = useMerge ? Date.now() : 0;
     armPendingWakeTimerV2(key, st, targetBatchMs, reason);
     st.pendingWakeImmediateDeadlineAt = useMerge ? 0 : st.pendingWakeDeadlineAt;
@@ -1439,13 +1588,15 @@ export function createWakePromptAndScheduler(deps) {
     }
 
     if (relevantMsgs.length > 0) {
+      // 多人连续点名，沿用最高优先级原因，按最后一次直接呼叫留出补充时间。
+      const lastCallout = relevantMsgs.findLast(item => isCalloutV2(item.reason));
       relevantMsgs.sort((a, b) => wakePriorityV2(b.reason) - wakePriorityV2(a.reason));
       const best = relevantMsgs[0];
       if (hadFactCheckAuto && best.reason !== 'fact_check_auto') {
         rollbackFactCheckAutoCooldown(key, 'fact_check_auto');
       }
       log(`[reserved2] ${key} 补发繁忙期间积压的最高优先唤醒：${best.reason}@seq${best.seq}（合并队列共 ${relevantMsgs.length} 项）`);
-      scheduleWakeV2(key, best.reason);
+      scheduleWakeV2(key, best.reason, lastCallout ?? best);
       return { reason: best.reason, action: best.reason === 'bootstrap' || best.reason === 'admin' ? 'timer' : 'replayed' };
     }
     if (hadFactCheckAuto) {
@@ -1590,6 +1741,7 @@ export function createWakePromptAndScheduler(deps) {
     st.pendingWakeDeadlineAt = 0;
     st.pendingWakeImmediateDeadlineAt = 0;
     st.pendingWakeReason = null;
+    st.pendingDirectSender = '';
     if (st.sleepTimer) {
       clearTimeout(st.sleepTimer);
       st.sleepTimer = null;

@@ -583,7 +583,27 @@ function renderClientLsSpeedupPanel(cls, socialV2Cfg) {
     const fmtMs = (ms) => (Number(ms) > 0 ? formatObsMs(Number(ms)) : '—');
     setChip('ovClsRpcMs', fmtMs(stages.rpcDispatchP50Ms));
     setChip('ovClsFirstDeltaMs', fmtMs(stages.firstDeltaP50Ms));
-    setChip('ovClsFirstBubbleMs', fmtMs(stages.firstBubbleP50Ms));
+    setChip('ovClsFirstText', stages.firstTextCount
+      ? `${fmtMs(stages.firstTextP50Ms)} / ${fmtMs(stages.firstTextP95Ms)} · ${stages.firstTextCount} 轮` : '—');
+    const tools = cls.tools;
+    setChip('ovClsToolUsage', tools?.turns
+      ? `${tools.noToolTurns} / ${tools.turns} · ${tools.steps} / ${tools.calls}` : '—');
+    setChip('ovClsFirstBubbleMs', stages.firstBubbleP50Ms
+      ? `${fmtMs(stages.firstBubbleP50Ms)} / ${fmtMs(stages.firstBubbleP95Ms)}` : '—');
+    const d = cls.delivery;
+    setChip('ovDeliveryTotal', d?.sampleCount ? `${fmtMs(d.endToEndMs.p50)} / ${fmtMs(d.endToEndMs.p95)} · ${d.sampleCount} 轮` : '—');
+    const byScene = Object.entries({ private: '私聊', group: '群聊', image: '含图', text: '纯文字' })
+      .filter(([key]) => d?.breakdown?.[key]?.sampleCount)
+      .map(([key, label]) => {
+        const row = d.breakdown[key];
+        return `${label} ${fmtMs(row.p50)} / ${fmtMs(row.p95)}（${row.sampleCount}）`;
+      });
+    setChip('ovDeliveryBreakdown', byScene.join(' · ') || '—');
+    setChip('ovDeliveryRetry', d?.retryCount
+      ? `${d.retryCount} 次 · ${fmtMs(d.retryWaitMs.p50)} / ${fmtMs(d.retryWaitMs.p95)}` : '—');
+    setChip('ovDeliveryParts', d?.sampleCount ? [d.intakeMs, d.debounceMs, d.prepareMs, d.queueMs].map(x => x.p50).join(' / ') + ' ms' : '—');
+    setChip('ovDeliveryOutbound', d?.outboundCount
+      ? [d.beforeSendMs, d.sendQueueMs, d.transportMs].map(x => `${x.p50} / ${x.p95}`).join(' · ') + ' ms' : '—');
     setChip('ovClsTotalMs', fmtMs(stages.totalTurnP50Ms));
     const savedMs = Number(cls.savedLeadMs) || 0;
     setChip('ovClsSavedMs', savedMs > 0 ? `-${formatObsMs(savedMs)}` : '—');

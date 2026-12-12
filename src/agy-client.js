@@ -1082,6 +1082,14 @@ export function normalizeMaxConcurrentTurns(raw, fallback = 2) {
   return rounded === 0 ? 0 : Math.min(16, Math.max(1, rounded));
 }
 
+// 等效排队时间只用于同一前台池。普通消息等满 4 秒后，新到的主人私聊也不会越过它。
+const SLOT_HEAD_START_MS = new Map([
+  ['owner', 4000],
+  ['direct', 2000],
+  ['interactive', 0],
+  ['proactive', -2000],
+]);
+
 export class AgyApiClient {
   constructor({
     backendMode = 'auto',
@@ -1975,21 +1983,23 @@ export class AgyApiClient {
         this._globalSlotWaiters.splice(i, 1);
       }
     }
-    for (let pass = 0; pass < 2; pass += 1) {
-      const wantBg = pass === 1;
-      for (let i = 0; i < this._globalSlotWaiters.length; i += 1) {
-        const w = this._globalSlotWaiters[i];
-        if (Boolean(w.isBackground) !== wantBg) continue;
-        if (this._canGrantSlot(Boolean(w.isBackground))) {
-          this._globalSlotWaiters.splice(i, 1);
-          return w;
-        }
+    // 只重排尚未拿到槽位的跨会话任务，同等优先级先进先出。
+    let best = -1;
+    let background = -1;
+    for (let i = 0; i < this._globalSlotWaiters.length; i += 1) {
+      const w = this._globalSlotWaiters[i];
+      if (w.isBackground) {
+        if (background < 0) background = i;
+      } else if (best < 0 || w.orderAt < this._globalSlotWaiters[best].orderAt) {
+        best = i;
       }
     }
-    return null;
+    if (best < 0) best = background;
+    if (best < 0 || !this._canGrantSlot(this._globalSlotWaiters[best].isBackground)) return null;
+    return this._globalSlotWaiters.splice(best, 1)[0];
   }
 
-  _acquireGlobalSlot(onCancelHook, { isBackground = false } = {}) {
+  _acquireGlobalSlot(onCancelHook, { isBackground = false, priority = 'interactive' } = {}) {
     const bg = Boolean(isBackground);
     if (this._canGrantSlot(bg)) {
       this._globalRunningSlots += 1;
@@ -2000,6 +2010,7 @@ export class AgyApiClient {
       const waiter = {
         settled: false,
         isBackground: bg,
+        orderAt: Date.now() - (SLOT_HEAD_START_MS.get(priority) ?? 0),
         grant: () => {
           if (waiter.settled) return;
           waiter.settled = true;
@@ -2734,8 +2745,10 @@ export class AgyApiClient {
         promptText,
         promptPreview,
         silent: Boolean(payload?.silent),
-        priority: isBg ? 'background' : 'interactive',
+        priority: isBg ? 'background' : (SLOT_HEAD_START_MS.has(payload.priority) ? payload.priority : 'interactive'),
         enqueuedAt: Date.now(),
+        wakeTiming: payload.wakeTiming,
+        guidedWake: payload.guidedWake === true,
       });
       session.updatedAt = Date.now();
       this._drainSessionQueue(sessionId);
@@ -2914,7 +2927,7 @@ export class AgyApiClient {
       let cancelWaitFn = null;
       const waitTurnStub = { aborted: false, finished: false, cancelSlotWait: ( () => { if (cancelWaitFn) cancelWaitFn(); } ) };
       session.activeTurn = waitTurnStub;
-      const granted = await this._acquireGlobalSlot((cancelFn) => { cancelWaitFn = cancelFn; }, { isBackground });
+      const granted = await this._acquireGlobalSlot((cancelFn) => { cancelWaitFn = cancelFn; }, { isBackground, priority: job.priority });
       if (!granted) {
         waitTurnStub.finished = true;
         return;
@@ -3031,7 +3044,10 @@ export class AgyApiClient {
         model: turnModel,
         reasoningEffort: turnEffort === 'none' ? undefined : turnEffort,
       });
-      this._emitSessionEvent(sessionId, 'turn/start', { turn: turnNumber, turnId });
+      this._emitSessionEvent(sessionId, 'turn/start', {
+        turn: turnNumber, turnId,
+        ...(job.wakeTiming ? { wakeTiming: { ...job.wakeTiming, enqueuedAt: job.enqueuedAt } } : {}),
+      });
       this._emitLive({
         type: 'turn_start',
         sessionId,
@@ -3185,7 +3201,7 @@ export class AgyApiClient {
           }
         }
 
-        if (typeof su.text_delta === 'string' && su.text_delta.length > 0) {
+        if (!turnState.aborted && session.activeTurn === turnState && typeof su.text_delta === 'string' && su.text_delta.length > 0) {
           resetCliThinkingGuard();
           const prev = stepTextByIndex.get(stepIndex) || '';
           const nextFull = prev + su.text_delta;
@@ -3578,6 +3594,7 @@ export class AgyApiClient {
       this._emitSessionEvent(sessionId, 'turn/end', {
         turn: turnNumber,
         turnId,
+        backend: 'agy-cli',
         reason: { kind: 'aborted', message: 'turn aborted by user or session reset' },
       });
       return;
@@ -3629,6 +3646,7 @@ export class AgyApiClient {
       this._emitSessionEvent(sessionId, 'turn/end', {
         turn: turnNumber,
         turnId,
+        backend: 'agy-cli',
         reason: { kind: 'completed' },
       });
     } else {
@@ -3654,6 +3672,7 @@ export class AgyApiClient {
       this._emitSessionEvent(sessionId, 'turn/end', {
         turn: turnNumber,
         turnId,
+        backend: 'agy-cli',
         reason: {
           kind: 'error',
           message: errMsg,
@@ -3717,7 +3736,10 @@ export class AgyApiClient {
       model: turnModel,
       reasoningEffort: turnEffort === 'none' ? undefined : turnEffort,
     });
-    this._emitSessionEvent(sessionId, 'turn/start', { turn: turnNumber, turnId });
+    this._emitSessionEvent(sessionId, 'turn/start', {
+      turn: turnNumber, turnId,
+      ...(job.wakeTiming ? { wakeTiming: { ...job.wakeTiming, enqueuedAt: job.enqueuedAt } } : {}),
+    });
     this._emitLive({
       type: 'turn_start',
       sessionId,
@@ -3794,6 +3816,7 @@ export class AgyApiClient {
         sessionKey: this._resolveSessionKey(sessionId),
         model: turnModel,
         promptText: promptForLs,
+        guidedWake: job.guidedWake === true,
         timeoutMs: this.turnTimeoutMs,
         maxThinkingMs: this.maxThinkingMs,
         maxThinkingChars: this.maxThinkingChars,
@@ -3824,7 +3847,7 @@ export class AgyApiClient {
           });
         },
         onTextDelta: (delta, stepIndex, fullText) => {
-          if (typeof delta !== 'string' || !delta) return;
+          if (turnState.aborted || session.activeTurn !== turnState || typeof delta !== 'string' || !delta) return;
           streamedTextSteps.add(stepIndex);
           this._emitSessionEvent(sessionId, 'assistant/text_delta', {
             turn: turnNumber,
@@ -3944,6 +3967,7 @@ export class AgyApiClient {
         this._emitSessionEvent(sessionId, 'turn/end', {
           turn: turnNumber,
           turnId,
+          backend: 'client-ls',
           reason: { kind: 'aborted', message: 'turn aborted by user or session reset' },
         });
         return;
@@ -4035,6 +4059,7 @@ export class AgyApiClient {
       this._emitSessionEvent(sessionId, 'turn/end', {
         turn: turnNumber,
         turnId,
+        backend: 'client-ls',
         reason: {
           kind: 'error',
           message: errMsg,

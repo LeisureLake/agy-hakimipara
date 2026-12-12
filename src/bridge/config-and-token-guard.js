@@ -452,6 +452,8 @@ export function createConfigAndTokenGuard({
           promptDiet: true,
           debouncePrewarm: true,
           punctFastDebounce: true,
+          adaptiveQuestions: true,
+          streamClosedShort: true,
           ...(file.socialV2?.fastPath ?? {}),
         },
         ...(file.socialV2 ?? {}),
@@ -470,6 +472,8 @@ export function createConfigAndTokenGuard({
         promptDiet: true,
         debouncePrewarm: true,
         punctFastDebounce: true,
+        adaptiveQuestions: true,
+        streamClosedShort: true,
         ...file.socialV2.fastPath,
       };
     }

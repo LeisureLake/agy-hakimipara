@@ -14,6 +14,7 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { test } from 'node:test';
+import { createMediaAndVoiceActions } from '../src/bridge/v2-media-and-voice-actions.js';
 import {
   buildStickerPackTarGzSync,
   clearOfficialStickerCatalogCache,
@@ -311,5 +312,53 @@ test('StickerStore-3: performOnlineUpdate 从旧版升级时自动清理插件�
     assert.equal(fs.existsSync(path.join(userDataDir, 'user_kept.png')), true);
   } finally {
     fs.rmSync(tmpDir, { recursive: true, force: true });
+  }
+});
+
+test('发送表情共享冷启动和缓存，逐次校验可见性与权限，收藏变更不沿用旧请求', async () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'hakimi-sticker-sync-'));
+  let entries = [], calls = 0, sent = 0, guards = 0, permitted = true;
+  const deps = {
+    cfg: { socialV2: { sticker: { enabled: true } } },
+    builtinStickersDir: dir, userStickersDir: dir,
+    getStickerEntries: () => entries,
+    setStickerEntries: next => { entries = next; },
+    isStickerStoreWritable: () => false,
+    getBot: () => ({ isConnected: true, call: async () => {
+      calls++;
+      await new Promise(resolve => setTimeout(resolve, 20));
+      return [{ id: 'test-face', url: 'https://example.org/face.png' }];
+    } }),
+  };
+  try {
+    const runtime = createStickerLibraryRuntime(deps);
+    const { sendStickerV2 } = createMediaAndVoiceActions({
+      ...deps, getStickerImageData: runtime.getStickerImageData,
+      captureSendGuard: () => () => { guards++; },
+      botPermissions: { evaluate: () => ({ allowed: permitted }) },
+      readStickerImageBuffer: async () => ({ buffer: TINY_PNG }),
+      getBotForKey: () => ({ call: async () => ({ message_id: ++sent }) }),
+      rememberSelfSentMessageId() {}, saveStickerStoreSafe() {},
+    });
+    const send = (key = 'group:10001') => sendStickerV2(key, 'test-face', { inlineOnCurrentChain: true });
+    await Promise.all(Array.from({ length: 5 }, () => send()));
+    assert.equal(calls, 1);
+    for (let i = 0; i < 5; i++) await send();
+    assert.equal(calls, 1);
+    assert.equal(guards, 10);
+    permitted = false;
+    await assert.rejects(send(), /权限/);
+    permitted = true;
+    entries[0].collectedScope = 'group:10001';
+    await assert.rejects(send('group:10002'), /找不到表情/);
+    assert.equal(sent, 10);
+    assert.equal(calls, 2);
+    runtime.setStickerSyncedAt(0);
+    await assert.rejects(runtime.getStickerImageData('missing'), /找不到/);
+    assert.equal(calls, 3);
+    await Promise.all([runtime.syncStickerLibrary(true), runtime.syncStickerLibrary(true, { afterMutation: true })]);
+    assert.equal(calls, 5);
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true });
   }
 });

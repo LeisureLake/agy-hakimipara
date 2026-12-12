@@ -1,3 +1,4 @@
+import { beginTextReceipt } from '../runtime-metrics.js';
 import { createTurnCollector } from '../turn-collector.js';
 import { resolveEffectiveContextGuard } from '../agy-client.js';
 import { mdToPlain, truncateText } from '../md-to-plain.js';
@@ -299,6 +300,7 @@ export function createMuxAndNoticeRuntime({
 
   const fastStreamStates = new Map();
   const activeTurnIds = new Map();
+  const wakeTimings = new Map();
 
   function emitFastReplyLive(apiInst, { sessionId, key: sessionKey, turnId, text, entries, streamed = false }) {
     if (typeof apiInst?.emitLive !== 'function') return;
@@ -385,7 +387,11 @@ export function createMuxAndNoticeRuntime({
               }
               sendToolSucceededSessions.delete(frame.sessionId);
               pendingSendToolCalls.delete(frame.sessionId);
-              v2TurnStartAt.set(frame.sessionId, Date.now());
+              const timing = frame.event.data?.wakeTiming;
+              const receipt = currentMode === 'reserved2' ? beginTextReceipt(socialV2.conversations.get(key)) : null;
+              wakeTimings.set(frame.sessionId, { timing, receipt, turn: frame.event.data?.turn });
+              const startedAt = Number(frame.event.time);
+              v2TurnStartAt.set(frame.sessionId, timing && startedAt >= timing.enqueuedAt ? startedAt : Date.now());
               turnLeaseNoted.delete(frame.sessionId);
             }
             if (frame.event.type === 'tool/call') {
@@ -441,6 +447,8 @@ export function createMuxAndNoticeRuntime({
               frame.event.type === 'assistant/text_delta'
               && currentMode === 'reserved2'
               && key
+              && wakeTimings.has(frame.sessionId)
+              && (frame.event.data?.turn == null || wakeTimings.get(frame.sessionId).turn === frame.event.data.turn)
               && cfg.socialV2?.fastPath?.enabled !== false
               && cfg.socialV2?.fastPath?.streamFirstBubble !== false
               && cfg.socialV2?.send?.burstEnabled !== false
@@ -490,11 +498,17 @@ export function createMuxAndNoticeRuntime({
               }
               if (stStream.stepIndex === stepNo && !stStream.poisoned && !stStream.abortedByPerm) {
                 const allowSentenceSplit = cfg.socialV2?.fastPath?.streamSentenceSplit !== false;
+                const liveTurn = wakeTimings.get(frame.sessionId);
                 const pref = extractStreamableFastReplyPrefix(stStream.stepText, {
+                  allowClosedShort: Boolean(liveTurn && liveTurn.turn === frame.event.data?.turn
+                    && cfg.socialV2?.fastPath?.streamClosedShort !== false),
                   allowSentenceSplit,
                   consumedPrefix: stStream.sentSentencePrefix,
                 });
-                if (pref.matched && pref.completedBubbles.length > stStream.queuedRawCount) {
+                const stShort = pref.splitMode === 'closed' ? getSocialV2State(key) : null;
+                const validShort = pref.splitMode !== 'closed'
+                  || (pref.throughSeq === readThroughSeqV2(stShort) && pref.throughSeq === stShort?.unread?.at(-1)?.seq);
+                if (validShort && pref.matched && pref.completedBubbles.length > stStream.queuedRawCount) {
                   if (pref.splitMode === 'sentence' && pref.sentencePrefix && !stStream.sentSentencePrefix) {
                     stStream.sentSentencePrefix = pref.sentencePrefix;
                     stStream.splitMode = 'sentence';
@@ -521,6 +535,13 @@ export function createMuxAndNoticeRuntime({
                         return;
                       }
                       const stFastLive = getSocialV2State(key);
+                      if (pref.splitMode === 'closed' && (
+                        wakeTimings.get(frame.sessionId) !== liveTurn
+                        || !isCurrentSession(key, frame.sessionId) || !v2SessionAllowed(key) || !v2ToolEnabled('sendMessage')
+                        || pref.throughSeq !== readThroughSeqV2(stFastLive)
+                        || pref.throughSeq !== stFastLive.unread?.at(-1)?.seq
+                        || rawBubble.length > maxCharsStream
+                      )) return;
                       if (/\[sleep\]/i.test(String(rawBubble || '')) && !stStream.sleepTagNoted) {
                         stStream.sleepTagNoted = true;
                         onOwnerRawSleepTagV2?.(key);
@@ -601,8 +622,8 @@ export function createMuxAndNoticeRuntime({
                           stStream.sentCount === 0 ? stStream.actualReplyId : null,
                           null,
                         );
-                        recordSentMessagesV2(key, sentOne);
                         const sentDoneAt = Date.now();
+                        recordSentMessagesV2(key, sentOne);
                         if (!stStream.firstSentAt) stStream.firstSentAt = sentDoneAt;
                         stStream.sentCount += sentOne.length;
                         stStream.streamedRawCount = rawIdx + 1;
@@ -637,6 +658,8 @@ export function createMuxAndNoticeRuntime({
               const streamSt = fastStreamStates.get(frame.sessionId) || null;
               const endedTurnId = String(frame.event?.data?.turnId || streamSt?.turnId || activeTurnIds.get(frame.sessionId) || '');
               activeTurnIds.delete(frame.sessionId);
+              const { timing: wakeTiming, receipt } = wakeTimings.get(frame.sessionId) || {};
+              wakeTimings.delete(frame.sessionId);
               fastStreamStates.delete(frame.sessionId);
               if (streamSt?.chain) {
                 await streamSt.chain.catch(() => {});
@@ -888,6 +911,7 @@ export function createMuxAndNoticeRuntime({
                                 const deferredTailLive = [];
                                 const sentFast = await sendMessagesV2(key, bubbles, delays, actualReplyId, null, {
                                   returnAfterFirst: useFastRet,
+                                  onFirstBubbleSent: (at) => { fastReplyFirstSentAt = at; },
                                   onTailBubbleSent: (msg, msgIdStr) => {
                                     const single = [msg];
                                     single.messageIds = [msgIdStr];
@@ -1056,21 +1080,33 @@ export function createMuxAndNoticeRuntime({
                 } else {
                   log(`[reserved2] ${key} 回合结束但缺少 turn/start（重连补发），跳过无行动计数`);
                 }
-                const turnReplied = Boolean(sendToolHit || (turnStart > 0 && st.lastAiReplyAt >= turnStart));
+                const turnReplied = Boolean(receipt?.ackAt || sendToolHit || (turnStart > 0 && st.lastAiReplyAt >= turnStart));
                 const turnLatencyMs = turnStart > 0 ? Math.max(0, Date.now() - turnStart) : 0;
                 const streamedFirst = Number(streamSt?.sentCount) > 0;
-                const firstBubbleAt = (streamedFirst && Number(streamSt?.firstSentAt) > 0)
-                  ? Number(streamSt.firstSentAt)
-                  : (fastReplyFirstSentAt > 0
-                    ? fastReplyFirstSentAt
-                    : ((turnReplied && turnStart > 0 && Number(st.lastAiReplyAt) >= turnStart) ? Number(st.lastAiReplyAt) : 0));
-                const firstBubbleMs = (turnReplied && turnStart > 0 && firstBubbleAt >= turnStart)
-                  ? Math.max(1, firstBubbleAt - turnStart)
-                  : turnLatencyMs;
+                // 只认实际发送确认。拍一拍、语音、工具成功和回合结束都不能代替文字回执。
+                const firstBubbleAt = receipt?.ackAt || streamSt?.firstSentAt || fastReplyFirstSentAt;
+                const firstBubbleMs = turnStart > 0 && firstBubbleAt >= turnStart
+                  ? Math.max(1, firstBubbleAt - turnStart) : 0;
                 const rawLsTimings = frame.event?.data?.timings || null;
                 runtimeMetrics.recordTurnOutcome({
                   replied: turnReplied,
                   latencyMs: turnLatencyMs,
+                  delivery: wakeTiming && firstBubbleMs ? {
+                    intakeMs: wakeTiming.scheduledAt - wakeTiming.receivedAt,
+                    debounceMs: wakeTiming.wakeAt - wakeTiming.scheduledAt - (wakeTiming.retryWaitMs || 0),
+                    retryWaitMs: wakeTiming.retryWaitMs || 0,
+                    retryCount: wakeTiming.retryCount || 0,
+                    chat: wakeTiming.chat,
+                    content: wakeTiming.content,
+                    prepareMs: wakeTiming.enqueuedAt - wakeTiming.wakeAt,
+                    queueMs: turnStart - wakeTiming.enqueuedAt,
+                    endToEndMs: firstBubbleAt - wakeTiming.receivedAt,
+                    ...(receipt?.ackAt ? {
+                      beforeSendMs: receipt.readyAt - turnStart,
+                      sendQueueMs: receipt.sendAt - receipt.readyAt,
+                      transportMs: receipt.ackAt - receipt.sendAt,
+                    } : {}),
+                  } : null,
                   key,
                   backend: String(frame.event?.data?.backend || ''),
                   stageTimings: rawLsTimings
@@ -1081,7 +1117,7 @@ export function createMuxAndNoticeRuntime({
                       }
                     : (turnReplied && turnStart > 0 ? { firstBubbleMs, totalTurnMs: turnLatencyMs } : null),
                   streamedFirstBubble: streamedFirst,
-                  streamSplitMode: String(streamSt?.splitMode || ''),
+                  streamSplitMode: streamedFirst ? String(streamSt?.splitMode || '') : '',
                   fastTagUsed: Boolean(fastEnvelopeHandled),
                 });
               }
@@ -1512,6 +1548,8 @@ export function createMuxAndNoticeRuntime({
       } finally {
         const social = getSocial();
         fastStreamStates.clear();
+        wakeTimings.clear();
+        activeTurnIds.clear();
         collectors.clear();
         learnerCollectors.clear();
         onStreamFinally?.();

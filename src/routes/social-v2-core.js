@@ -785,7 +785,7 @@ export function createSocialV2CoreRoutes(ctx) {
       if (isPlainObj(body.fastPath)) {
         const prevFp = isPlainObj(current.fastPath) ? current.fastPath : {};
         merged.fastPath = { ...prevFp, ...body.fastPath };
-        for (const bk of ['enabled', 'lazyToolGuides', 'asyncVisionBackfill', 'clientLsSlimMcp', 'streamFirstBubble', 'streamSentenceSplit', 'compactGroupLifePrompt', 'promptDiet', 'debouncePrewarm', 'punctFastDebounce']) {
+        for (const bk of ['enabled', 'lazyToolGuides', 'asyncVisionBackfill', 'clientLsSlimMcp', 'streamFirstBubble', 'streamSentenceSplit', 'compactGroupLifePrompt', 'promptDiet', 'debouncePrewarm', 'punctFastDebounce', 'streamClosedShort', 'adaptiveQuestions']) {
           if (merged.fastPath[bk] !== undefined) merged.fastPath[bk] = merged.fastPath[bk] !== false;
         }
       }
@@ -2169,7 +2169,9 @@ export function createSocialV2CoreRoutes(ctx) {
         if (st.sendTimes.length > 500) st.sendTimes = st.sendTimes.slice(-500);
         const delays = ctx.computeGapsV2(messages, 'auto', undefined, undefined, sendCfg);
         const useFastReturnBurst = sendCfg.fastReturnAfterFirst !== false;
+        let firstSentAt = 0;
         const sentMessages = await ctx.sendMessagesV2(key, messages, delays, null, null, {
+          onFirstBubbleSent: (at) => { firstSentAt = at; },
           returnAfterFirst: useFastReturnBurst,
           onTailBubbleSent: (msg, msgIdStr) => {
             const single = [msg];
@@ -2185,8 +2187,8 @@ export function createSocialV2CoreRoutes(ctx) {
         ctx.recordSentMessagesV2(key, sentMessages);
         const queuedTailBurst = sentMessages?.tailScheduled ? (Number(sentMessages.queuedTailCount) || 0) : 0;
         const acceptedBurstCount = sentMessages.length + queuedTailBurst;
-        st.lastAiReplyAt = now;
-        st.lastActionAt = now;
+        st.lastAiReplyAt = firstSentAt || Date.now();
+        st.lastActionAt = st.lastAiReplyAt;
         st.wakeConfig.noActionCount = 0;
         ctx.saveSocialV2State();
         ctx.log(`[reserved2] 工具分条发送 ${key}: 成功 ${acceptedBurstCount}/${messages.length} 条${queuedTailBurst > 0 ? `（首条已送达，余 ${queuedTailBurst} 条后台保序连发）` : ''}`);
@@ -2505,6 +2507,7 @@ export function createSocialV2CoreRoutes(ctx) {
           return entry;
         };
         let sentMessages = null;
+        let firstSentAt = 0;
         let autoVoiceResult = null;
         if (isPlainObj(ctx.cfg.socialV2?.smartChime)) {
           const canAutoSpeak = platform === 'qq'
@@ -2541,6 +2544,7 @@ export function createSocialV2CoreRoutes(ctx) {
         if (!sentMessages) {
           sentMessages = await ctx.sendMessagesV2(key, messages, delays, actualReplyToMessageId, atUserId, {
             returnAfterFirst: useFastReturn,
+            onFirstBubbleSent: (at) => { firstSentAt = at; },
             onTailBubbleSent: (msg, msgIdStr) => {
               const single = [msg];
               single.messageIds = [msgIdStr];
@@ -2562,6 +2566,7 @@ export function createSocialV2CoreRoutes(ctx) {
             } : {}),
           });
         }
+        if (!firstSentAt && sentMessages.length) firstSentAt = Date.now();
         if (hasInlineAffection && sentMessages.length > 0) {
           st.lastAffectionEvalAt = now;
         }
@@ -2677,8 +2682,8 @@ export function createSocialV2CoreRoutes(ctx) {
 
         const queuedTailCount = sentMessages?.tailScheduled ? (Number(sentMessages.queuedTailCount) || 0) : 0;
         const acceptedCount = sentMessages.length + queuedTailCount;
-        st.lastAiReplyAt = now;
-        st.lastActionAt = now;
+        st.lastAiReplyAt = firstSentAt || Date.now();
+        st.lastActionAt = st.lastAiReplyAt;
         st.wakeConfig.noActionCount = 0;
         ctx.saveSocialV2State();
         ctx.log(`[reserved2] 工具统一发送 ${key}: 成功 ${acceptedCount}/${messages.length} 条${queuedTailCount > 0 ? `（首条已送达，余 ${queuedTailCount} 条后台保序连发）` : ''}${sentStickerEntry ? ' (+1表情)' : ''}${autoMarkedRead ? ` (一步标已读 ${markedCount} 条)` : ''}`);

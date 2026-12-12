@@ -279,6 +279,7 @@ export function extractSafeSentencePrefix(rawBodyPortion, {
  */
 export function extractStreamableFastReplyPrefix(rawPartialText, {
   allowSentenceSplit = false,
+  allowClosedShort = false,
   consumedPrefix = '',
 } = {}) {
   if (typeof rawPartialText !== 'string' || !rawPartialText.trim()) {
@@ -361,6 +362,15 @@ export function extractStreamableFastReplyPrefix(rawPartialText, {
           attrs,
         };
       }
+    }
+    // 完整的单条纯文字可提前发送。带引用、附加动作、模板或额外正文的回合留给最终解析。
+    if (allowClosedShort && isClosed && throughSeq > 0 && bodyPortion.length <= 64
+      && /^<cat-reply\s+seq=(?:"\d+"|'\d+')>[^<>&\x00-\x1f|{}[\]\x60]+<\/cat-reply>$/u.test(rawPartialText.trim())
+      && bodyPortion.trim()) {
+      return {
+        matched: true, tagName, isClosed, splitMode: 'closed', sentencePrefix: '',
+        completedBubbles: [bodyPortion.trim()], throughSeq, replyToMessageId, stickerId, kaomoji, attrs,
+      };
     }
     return {
       matched: true,
@@ -906,7 +916,8 @@ export function sniffWakePromptIntents({
  */
 export function buildLocalPreWashSummary(st, { maxChars = 260, sanitize = (s) => String(s ?? '') } = {}) {
   if (!st || !Array.isArray(st.recentMessages) || st.recentMessages.length === 0) return '';
-  const recent = st.recentMessages.slice(-24);
+  const unread = new Set((Array.isArray(st.unread) ? st.unread : []).map(m => m?.seq).filter(Number.isSafeInteger));
+  const recent = st.recentMessages.slice(-(24 + unread.size)).filter(m => m && !unread.has(m.seq)).slice(-24);
   const speakers = [];
   const seenSpeakers = new Set();
   const topicSnippets = [];
@@ -995,12 +1006,13 @@ export function createElasticRolloverManager({
     if (convTurns < triggerTurn && !tokenNearLimit) return false;
 
     const existing = preWashedByKey.get(cleanKey);
-    if (existing && existing.rotationEpoch === rotationCount && existing.summary) {
+    if (existing && existing.rotationEpoch === rotationCount && existing.owner.deref() === st && existing.summary) {
       return false;
     }
     if (inFlightByKey.has(cleanKey)) return false;
 
-    const job = (async () => {
+    const job = Promise.resolve().then(async () => {
+      if (inFlightByKey.get(cleanKey) !== job) return '';
       let summary = '';
       let source = 'local_digest';
       if (typeof summarizeFn === 'function') {
@@ -1012,12 +1024,15 @@ export function createElasticRolloverManager({
           }
         } catch {}
       }
+      // 换窗已消费本轮时，不让迟到的摘要写入下一轮。
+      if (inFlightByKey.get(cleanKey) !== job) return '';
       if (!summary) {
         summary = buildLocalPreWashSummary(st, { maxChars: 260, sanitize });
       }
       if (summary) {
         preWashedByKey.set(cleanKey, {
           rotationEpoch: rotationCount,
+          owner: new WeakRef(st),
           summary,
           generatedAt: Date.now(),
           source,
@@ -1025,19 +1040,21 @@ export function createElasticRolloverManager({
         log(`[elastic-rollover] ✨ 会话 ${cleanKey} 已在后台静默生成预洗白接力摘要 (${source}, ${summary.length} 字，第 ${convTurns}/${maxT} 轮)`);
       }
       return summary;
-    })().finally(() => {
-      inFlightByKey.delete(cleanKey);
+    }).finally(() => {
+      if (inFlightByKey.get(cleanKey) === job) inFlightByKey.delete(cleanKey);
     });
 
     inFlightByKey.set(cleanKey, job);
     return true;
   }
 
-  function consumePreWashedSummary(key, st = null, { sanitize = (s) => String(s ?? '') } = {}) {
+  function consumePreWashedSummary(key, st = null, { sanitize = (s) => String(s ?? ''), rotationEpoch } = {}) {
     const cleanKey = String(key || '').trim();
     const hit = preWashedByKey.get(cleanKey);
-    if (hit?.summary) {
-      preWashedByKey.delete(cleanKey);
+    preWashedByKey.delete(cleanKey);
+    inFlightByKey.delete(cleanKey);
+    if (hit?.summary && (!st || hit.owner.deref() === st)
+      && (rotationEpoch === undefined || hit.rotationEpoch === rotationEpoch)) {
       return { summary: hit.summary, source: hit.source, preWarmed: true };
     }
     const fallback = st ? buildLocalPreWashSummary(st, { maxChars: 260, sanitize }) : '';

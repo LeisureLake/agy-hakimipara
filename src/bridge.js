@@ -14,7 +14,7 @@ import { createOneBotLauncher } from './onebot-launcher.js';
 import { unwrap } from './turn-collector.js';
 import {
   AgyApiClient, DEFAULT_AGY_MODEL, executeAgyCliPrintTurn, inspectBotAgyHomeCredentials,
-  normalizeContextGuardConfig, resolveAgyBinary, syncBotAgyHomeCredentials,
+  normalizeContextGuardConfig, resolveEffectiveContextGuard, resolveAgyBinary, syncBotAgyHomeCredentials,
 } from './agy-client.js';
 import { CODE_ROOT, ensureRuntimeInitialized } from './runtime-paths.js';
 import { BiliAuthError, createBiliClient, normalizeBiliConfig, parseRoamShareTargets } from './bili-client.js';
@@ -650,6 +650,8 @@ async function main() {
     defaultPreWashLeadTurns: Number(cfg.agy?.contextGuard?.preWashLeadTurns) || 4,
     maxActiveGroupPool: Number(cfg.agy?.contextGuard?.maxActiveGroupPool) || 5,
     summarizeFn: async (targetKey, stObj) => {
+      const guard = resolveEffectiveContextGuard(cfg.agy?.contextGuard, targetKey);
+      if (guard.isPrivateOverride) return compressPrivateSessionSummaryV2(targetKey, stObj, guard);
       if (!cfg.semanticAux?.enabled || typeof semanticAux?.chatJson !== 'function') return '';
       const unreadSeqs = new Set((Array.isArray(stObj?.unread) ? stObj.unread : []).map((u) => u?.seq).filter(Boolean));
       const readHist = (Array.isArray(stObj?.recentMessages) ? stObj.recentMessages : []).filter((m) => m && !unreadSeqs.has(m.seq)).slice(-28);
@@ -815,7 +817,7 @@ async function main() {
     resetSendChain, redactKnownTokensOnly, trySendGroupForward, sendToQQ, lastSendSucceeded,
     shouldAuditKey, captureSendGuard, shouldBlockSilentReply, reportTurnFailure,
     resolveSessionPromptHintsV2, formatParticipationV2, suggestQuietMsV2, appendMemoryV2,
-    getSelfNickCandidates, deliverPrompt, scheduleSocialReply, drainPromptQueue,
+    getSelfNickCandidates, prewarmWakeInputs, deliverPrompt, scheduleSocialReply, drainPromptQueue,
     drainAllPromptQueues, roleForWake, currentRoleHintV2,
   } = createSendChainAndPromptQueue({
     SEND_TIMEOUT_MS, QUEUE_MAX, KNOWN_AGENT_TOKENS, EXTRA_PROTECTED_TOKENS, cfg, api,
@@ -842,7 +844,6 @@ async function main() {
     ensureSession: (k) => ensureSession(k),
     enqueueForRetry,
     getSocialV2State: (k) => getSocialV2State(k),
-    compressPrivateSessionSummaryV2: (...a) => compressPrivateSessionSummaryV2(...a),
     extractContextQueryV2: (...a) => extractContextQueryV2(...a),
     buildWakePromptV2: (...a) => buildWakePromptV2(...a),
     buildWakeSnapshotV2: (...a) => buildWakeSnapshotV2(...a),
@@ -962,7 +963,7 @@ async function main() {
     cancelReplyCheckV2: (k) => cancelReplyCheckV2(k),
     sendMessagesV2,
     recordSentMessagesV2: (k, m) => recordSentMessagesV2(k, m),
-    captureSendGuard, syncStickerLibrary, getVisibleStickerEntries, readStickerImageBuffer,
+    captureSendGuard, getStickerImageData, readStickerImageBuffer,
     saveStickerStoreSafe, sendChainKey, sendChainFor, rememberSendChain, resolveSessionRole,
     canonicalV2Key,
     ensureSlangLearnerSession: (...a) => ensureSlangLearnerSession(...a),
@@ -1262,6 +1263,7 @@ async function main() {
     disarmPendingWakeLease, clearAllPendingWakeLeases, deliverPrompt, ensureWakeableV2,
     resolveSelfAvatarPath,
     scheduleOwnerProactiveV2, clearOwnerAlarmTimers,
+    prewarmWakeInputs,
     prewarmSessionForWake: (targetKey) => {
       if (!isAgyBackend || !dshReady || cfg.socialV2?.fastPath?.debouncePrewarm === false) return;
       void (async () => {

@@ -19,7 +19,6 @@ import {
   SLANG_STATUS,
 } from '../slang-learner.js';
 import {
-  findSticker,
   stickerForScope,
   markStickerUsed,
 } from '../sticker-lib.js';
@@ -73,8 +72,7 @@ export function createMediaAndVoiceActions(deps) {
     sendMessagesV2,
     recordSentMessagesV2,
     captureSendGuard,
-    syncStickerLibrary,
-    getVisibleStickerEntries,
+    getStickerImageData,
     readStickerImageBuffer,
     saveStickerStoreSafe,
     sendChainKey,
@@ -345,10 +343,7 @@ export function createMediaAndVoiceActions(deps) {
 
   async function sendStickerV2(key, stickerRef, options = {}) {
     const assertSendAllowed = captureSendGuard(key, { ai: true, explicitAllow: true });
-    const synced = await syncStickerLibrary(true);
-    const liveEntries = typeof getStickerEntries === 'function' ? getStickerEntries() : stickerEntries;
-    const entry = findSticker(getVisibleStickerEntries(synced?.entries ?? liveEntries, key), stickerRef);
-    if (!entry) throw new Error(`找不到表情 ${stickerRef}，请先用 qq_list_stickers 获取有效 id`);
+    const entry = await getStickerImageData(stickerRef, key);
     const url = entry.url;
     if (!url) throw new Error(`表情 ${entry.id} 没有可发送的图片地址`);
     const partsSticker = parsePlatformKey(key);
@@ -757,7 +752,10 @@ export function createMediaAndVoiceActions(deps) {
     const normMatchKey = (s) => String(s ?? '').trim().replace(/^["'「『【]+|["'」』】]+$/g, '').toLowerCase();
     const promptText = buildResearchPrompt(targets);
     try {
-      const accepted = await api.sessions.prompt({ sessionId, mode: 'queue', content: [{ type: 'text', text: promptText }] });
+      const accepted = await api.sessions.prompt({
+        sessionId, mode: 'queue', content: [{ type: 'text', text: promptText }],
+        ...(isAgyBackend ? { priority: 'background' } : {}),
+      });
       if (!accepted.result.ok) {
         log(`黑话研究被拒: ${accepted.result.error.code}: ${accepted.result.error.message}`);
         return;

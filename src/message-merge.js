@@ -31,6 +31,13 @@ export function hasTerminalSentencePunctuation(text = '') {
   return [...bodyWithoutTerminal].length >= 2;
 }
 
+// 口语问句常省略问号。只识别明确的疑问结尾，单字试探、分段输入和省略号保留原等待。
+function isCompleteQuestion(text) {
+  const s = String(text ?? '').trim().replace(/^(?:@\S+\s*)+/u, '');
+  if (s.length < 3 || s.length > 80 || looksLikeUnfinished(s) || /[\n…]|\.{2,}/u.test(s)) return false;
+  return /[\p{Script=Han}\d](?:吗|呢|几点|多少|哪[里个儿]|好不好|行不行|对不对|是不是|能不能|怎么样|怎么办|什么|啥)$/u.test(s);
+}
+
 /**
  * 群聊直接点名（@ / 叫名字 / 拍一拍）完句秒通防抖计算：
  * 当群友话已说完（非逗号/“我跟你说/等一下”等半截话）时，直接走 directBatchMs（默认 500ms）极速唤醒，立省 1.5s；
@@ -44,6 +51,7 @@ export function resolveSmartDirectMergeWaitMs({
   mergeWaitMs = DEFAULT_MESSAGE_MERGE_WAIT_MS,
   directBatchMs = 500,
   punctFastMs = 0,
+  adaptiveQuestions = false,
 } = {}) {
   const baseWait = Math.max(200, Math.round(Number(mergeWaitMs) || DEFAULT_MESSAGE_MERGE_WAIT_MS));
   if (!isGroup) return baseWait;
@@ -51,7 +59,7 @@ export function resolveSmartDirectMergeWaitMs({
   if (!DIRECT_CALLOUT_WAKE_REASON_RE.test(cleanReason)) return baseWait;
   if (looksLikeUnfinished(lastMessageText)) return baseWait;
   const fastWait = Math.max(200, Math.round(Number(directBatchMs) || 500));
-  if (Number(punctFastMs) > 0 && hasTerminalSentencePunctuation(lastMessageText)) {
+  if (Number(punctFastMs) > 0 && (hasTerminalSentencePunctuation(lastMessageText) || (adaptiveQuestions && isCompleteQuestion(lastMessageText)))) {
     const sprintWait = Math.max(150, Math.round(Number(punctFastMs)));
     return Math.min(baseWait, fastWait, sprintWait);
   }
@@ -68,12 +76,13 @@ export function resolvePrivateFastMergeWaitMs({
   privateWaitMs = undefined,
   privateMergeWaitMs = undefined,
   punctFastMs = 0,
+  adaptiveQuestions = false,
 } = {}) {
   const baseWait = Math.max(200, Math.round(Number(mergeWaitMs) || DEFAULT_MESSAGE_MERGE_WAIT_MS));
   const rawPriv = privateWaitMs !== undefined ? privateWaitMs : privateMergeWaitMs;
   const privNum = Number(rawPriv);
   const clampedPriv = Math.min(baseWait, Math.min(30000, Math.max(150, Math.round(Number.isFinite(privNum) && privNum > 0 ? privNum : 600))));
-  if (Number(punctFastMs) > 0 && hasTerminalSentencePunctuation(lastMessageText)) {
+  if (Number(punctFastMs) > 0 && (hasTerminalSentencePunctuation(lastMessageText) || (adaptiveQuestions && isCompleteQuestion(lastMessageText)))) {
     const sprintWait = Math.max(150, Math.round(Number(punctFastMs)));
     return Math.min(clampedPriv, sprintWait);
   }
