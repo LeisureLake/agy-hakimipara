@@ -2530,10 +2530,15 @@ test('Liquid Glass v3.5.0-beta.34: 根除顶栏搜索框与卡片四角方形溢
     /html\[data-optics-preset="crystal"\]:not\(\[data-theme="dark"\]\)[\s\S]*?--card:\s*rgba\(255,\s*255,\s*255,\s*0\.02\);/,
     '全透 Crystal 档浅色大卡片中心必须降至 2% 零雾度超透水晶膜'
   );
+  assert.equal(
+    /:is\(\.card,\s*\.sidebar,\s*\.topbar,\s*\.overview-summary\s*>\s*\.metric\)::after\s*\{/.test(lgCss),
+    false,
+    '严禁在卡片/指标卡 ::after 上使用 content-box 镂空宽遮罩（会导致 9px 硬切回字相框厚白边）'
+  );
   assert.match(
     lgCss,
-    /:is\(\.card,\s*\.sidebar,\s*\.topbar,\s*\.overview-summary\s*>\s*\.metric\)::after\s*\{[\s\S]*?padding:\s*9px;[\s\S]*?backdrop-filter:\s*blur\(7px\)\s+saturate\(225%\)[\s\S]*?mask-composite:\s*exclude;/,
-    '大卡片、侧边栏、顶栏与指标卡必须挂载 9px 镂空圆角 3D 弧面弯月折光环 (::after)'
+    /inset\s+0\s+20px\s+38px\s+-28px\s+rgba\(255,\s*255,\s*255,/,
+    '大卡片与指标卡应采用负扩散平滑高斯衰减内晕呈现无接缝弧面体积感'
   );
   assert.match(
     lgCss,
