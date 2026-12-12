@@ -1006,20 +1006,53 @@ document.getElementById('wlRevertBtn')?.addEventListener('click', revertWhitelis
 });
 
 document.getElementById('openExternalBrowser').addEventListener('click', async function () {
-  this.disabled = true;
+  const btn = this;
+  btn.disabled = true;
+  const fallbackPort = Number(window.__CAT_SIDECAR__?.bridgePort) || 3120;
+  const fallbackUrl = `http://127.0.0.1:${fallbackPort}/`;
+  const runWithHardTimeout = (promise, ms) => new Promise((resolve, reject) => {
+    let settled = false;
+    const timer = setTimeout(() => {
+      if (settled) return;
+      settled = true;
+      reject(new Error(`操作超时，请在浏览器直接访问 ${fallbackUrl}`));
+    }, ms);
+    Promise.resolve(promise).then(
+      (val) => {
+        if (settled) return;
+        settled = true;
+        clearTimeout(timer);
+        resolve(val);
+      },
+      (err) => {
+        if (settled) return;
+        settled = true;
+        clearTimeout(timer);
+        reject(err);
+      },
+    );
+  });
   try {
     if (window.__CAT_MCP_APP__ && typeof window.__catMcpOpenBrowser === 'function') {
-      const mcpRes = await window.__catMcpOpenBrowser();
-      if (mcpRes && mcpRes.ok === false) throw new Error(mcpRes.error || '打开失败');
+      const mcpRes = await runWithHardTimeout(window.__catMcpOpenBrowser(), 4200);
+      if (!mcpRes || mcpRes.ok === false) {
+        throw new Error(mcpRes?.error || `打开失败，请在浏览器访问 ${mcpRes?.fallbackUrl || fallbackUrl}`);
+      }
+      if (mcpRes.fallbackOpened) {
+        showConsoleToast(`🌐 已尝试在系统浏览器打开 ${mcpRes.url || fallbackUrl}${mcpRes.copied ? '（地址已同步复制到剪贴板）' : ''}`);
+      } else {
+        showConsoleToast('🌐 已在系统默认浏览器免密打开全屏控制台');
+      }
     } else {
-      const r = await api('/api/open-browser', 'POST', {});
-      if (!r?.ok) throw new Error(r?.error || '打开失败');
+      const r = await runWithHardTimeout(api('/api/open-browser', 'POST', {}), 5000);
+      if (!r?.ok) throw new Error(r?.error || `打开失败，请在浏览器访问 ${fallbackUrl}`);
+      showConsoleToast('🌐 已在系统默认浏览器免密打开全屏控制台');
     }
-    showConsoleToast('🌐 已在系统默认浏览器免密打开全屏控制台');
   } catch (err) {
-    showConsoleToast('打开浏览器失败：' + (err?.message ?? err));
+    const msg = String(err?.message ?? err);
+    showConsoleToast('⚠️ 打开浏览器失败：' + msg);
   } finally {
-    this.disabled = false;
+    btn.disabled = false;
   }
 });
 

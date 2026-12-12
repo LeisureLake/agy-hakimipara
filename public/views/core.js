@@ -97,15 +97,65 @@ function uiAlert(message) {
   return showCatDialog({ message, mode: 'alert' });
 }
 
+function getMcpFrontendTimeoutMs(relPath) {
+  if (relPath.startsWith('api/system/update-apply')) return 305_000;
+  if (relPath.startsWith('api/system/update-check') || relPath.includes('codex-generate-image')) return 125_000;
+  if (relPath === 'api/status') return 6_500;
+  return 34_000;
+}
+
 async function api(path, method, body, _retried = 0) {
   const relPath = String(path || '').startsWith('/') ? String(path).replace(/^\/+/, '') : String(path || '');
   // 通道 1：官方 MCP App JSON-RPC 桥接（左侧主栏全屏视图 / Aux Pane MCP 视图，零端口依赖、无视 CSP）
   if (window.__CAT_MCP_APP__ && typeof window.__catMcpApiCall === 'function') {
-    const rpcRes = await window.__catMcpApiCall(relPath, method || 'GET', body);
-    if (rpcRes && rpcRes.json !== undefined) {
+    const timeoutMs = getMcpFrontendTimeoutMs(relPath);
+    let rpcRes;
+    try {
+      rpcRes = await new Promise((resolve, reject) => {
+        let settled = false;
+        const timer = setTimeout(() => {
+          if (settled) return;
+          settled = true;
+          const tErr = new Error('客户端内嵌通道未响应，请点击右上角 🌐 在浏览器打开');
+          tErr.isMcpChannelError = true;
+          reject(tErr);
+        }, timeoutMs);
+        Promise.resolve(window.__catMcpApiCall(relPath, method || 'GET', body)).then(
+          (val) => {
+            if (settled) return;
+            settled = true;
+            clearTimeout(timer);
+            resolve(val);
+          },
+          (err) => {
+            if (settled) return;
+            settled = true;
+            clearTimeout(timer);
+            reject(err);
+          },
+        );
+      });
+    } catch (mcpErr) {
+      if (mcpErr && typeof mcpErr === 'object') mcpErr.isMcpChannelError = true;
+      throw mcpErr;
+    }
+    if (!rpcRes) {
+      const emptyErr = new Error('客户端内嵌通道未响应，请点击右上角 🌐 在浏览器打开');
+      emptyErr.isMcpChannelError = true;
+      throw emptyErr;
+    }
+    if (rpcRes.json !== undefined) {
+      if (rpcRes.ok === false && Number(rpcRes.status) >= 502 && relPath === 'api/status') {
+        throw new Error(rpcRes.json?.error || '连接本地桥接服务失败');
+      }
       return rpcRes.json;
     }
-    return rpcRes || { ok: false, error: 'MCP App 调用未返回内容' };
+    if (rpcRes.ok === false) {
+      const failErr = new Error(rpcRes.error || '客户端内嵌通道未响应，请点击右上角 🌐 在浏览器打开');
+      failErr.isMcpChannelError = true;
+      throw failErr;
+    }
+    return rpcRes;
   }
 
   const headers = body ? {'content-type':'application/json'} : {};
@@ -269,7 +319,20 @@ function showUiStaleBanner() {
       ? 'background:rgba(255,255,255,.2);color:#fff;border:1px solid rgba(255,255,255,.4);font-weight:600'
       : 'background:#fff;color:#1e293b;border:0;font-weight:600';
     openBtn.textContent = '🌐 在浏览器打开新版';
-    openBtn.addEventListener('click', () => { void window.__catMcpOpenBrowser(); });
+    openBtn.addEventListener('click', () => {
+      const topBtn = document.getElementById('openExternalBrowser');
+      if (topBtn && typeof topBtn.click === 'function') {
+        topBtn.click();
+        return;
+      }
+      Promise.resolve(window.__catMcpOpenBrowser()).then((res) => {
+        if (res && res.ok === false && typeof showConsoleToast === 'function') {
+          showConsoleToast('⚠️ ' + (res.error || '打开浏览器失败'));
+        }
+      }).catch((err) => {
+        if (typeof showConsoleToast === 'function') showConsoleToast('⚠️ 打开浏览器失败：' + (err?.message ?? err));
+      });
+    });
     actions.appendChild(openBtn);
   }
   const closeBtn = document.createElement('button');
@@ -312,6 +375,9 @@ function checkConsoleUiFreshness(serverVer) {
 async function refresh() {
   try {
     const s = await api('/api/status');
+    if (!s || s.ok === false) {
+      throw new Error(s?.error || '桥接状态获取失败');
+    }
     checkConsoleUiFreshness(s?.uiAssetVer);
     document.querySelectorAll('#modeRow button').forEach(b => (b.classList.toggle('active', b.dataset.mode === s.mode), b.setAttribute('aria-pressed', String(b.dataset.mode === s.mode))));
     document.getElementById('roleText').textContent = s.role || '无';
@@ -321,7 +387,13 @@ async function refresh() {
     document.getElementById('activity').textContent = s.activity || '（空）';
     const presetSel = document.getElementById('closedPreset');
     if (presetSel && document.activeElement !== presetSel) presetSel.value = s.closedAgentPreset || '';
-  } catch (e) { document.getElementById('statusText').textContent = '连接中断 · 请检查桥接服务'; setConnectionError(e); }
+  } catch (e) {
+    const isMcpTimeout = Boolean(window.__CAT_MCP_APP__ && (e?.isMcpChannelError || /内嵌|MCP|握手超时/i.test(String(e?.message || ''))));
+    document.getElementById('statusText').textContent = isMcpTimeout
+      ? '内嵌通道未响应 · 请点右上角 🌐 在浏览器打开'
+      : '连接中断 · 请检查桥接服务';
+    setConnectionError(e);
+  }
 }
 
 async function refreshPresets() {

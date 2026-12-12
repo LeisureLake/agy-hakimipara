@@ -1660,13 +1660,27 @@ function setConnectionError(error) {
   const mDshHint = document.getElementById('metricDshHint');
   if (mDsh) { mDsh.textContent = '连接中断'; mDsh.className = 'err'; }
   if (mDshHint) mDshHint.textContent = '当前状态可能已过期';
-  // 上游健康也一起过期：桥接都联系不上时，别让上一次的 OneBot 网关 结论继续挂着。
+  // 上游健康与首屏静态占位文字同步降级，避免通道异常时界面仍停留在「读取中 / 检测中」
+  const isMcpChannelErr = Boolean(window.__CAT_MCP_APP__ && (error?.isMcpChannelError || /内嵌|MCP|握手超时/i.test(String(error?.message || ''))));
   document.getElementById('metricOnebot').textContent = '未知';
   document.getElementById('metricOnebot').className = '';
-  document.getElementById('metricOnebotHint').textContent = '当前状态可能已过期';
+  document.getElementById('metricOnebotHint').textContent = isMcpChannelErr ? '点击右上角 🌐 在浏览器打开控制台' : '当前状态可能已过期';
+  const roleHint = document.getElementById('metricOverviewRoleHint');
+  if (roleHint && /读取中/.test(roleHint.textContent || '')) roleHint.textContent = '等待连接恢复';
+  const costHint = document.getElementById('metricOverviewCostHint');
+  if (costHint && /读取中/.test(costHint.textContent || '')) costHint.textContent = '等待连接恢复';
+  const ffmpegEl = document.getElementById('ovStatFfmpeg');
+  if (ffmpegEl && /检测中/.test(ffmpegEl.textContent || '')) ffmpegEl.textContent = '未知';
   document.getElementById('onebotWarn').style.display = 'none';
   const alert = document.getElementById('connectionAlert');
-  alert.textContent = error.message === '未授权' ? '访问令牌无效或已取消输入。请使用启动日志中的控制台链接重新打开。' : '无法连接桥接服务，当前显示的是上次同步结果。请检查桥接是否运行，或刷新页面重试。';
+  if (error?.message === '未授权') {
+    alert.textContent = '访问令牌无效或已取消输入。请使用启动日志中的控制台链接重新打开。';
+  } else if (isMcpChannelErr) {
+    const port = Number(window.__CAT_SIDECAR__?.bridgePort) || 3120;
+    alert.textContent = `客户端内嵌通道未响应，请点击右上角 🌐 在浏览器打开（http://127.0.0.1:${port}/），或关闭并重开左侧「AGY哈基米控制台」标签页。`;
+  } else {
+    alert.textContent = '无法连接桥接服务，当前显示的是上次同步结果。请检查桥接是否运行，或刷新页面重试。';
+  }
   alert.hidden = false;
   renderSidebarServiceMonitor(null);
 }

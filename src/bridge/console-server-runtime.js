@@ -2,6 +2,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import http from 'node:http';
 import crypto from 'node:crypto';
+import { consumePendingConsoleMcpRefresh } from '../self-updater.js';
 
 export function startConsoleServerRuntime(deps) {
   const {
@@ -1534,6 +1535,12 @@ export function startConsoleServerRuntime(deps) {
   server.listen(port, '127.0.0.1', () => {
     const actual = server.address()?.port ?? port;
     log(`本地桥接与反向 WS 网关已启动：http://127.0.0.1:${actual} (反向 WS: ws://127.0.0.1:${actual}${getCfg().onebot?.reversePath || '/onebot/v11/ws'})`);
+    void consumePendingConsoleMcpRefresh({
+      dataDir: ROOT,
+      discoverClientLanguageServer,
+      callClientLsRpc,
+      log,
+    });
   });
   server.on('error', (error) => {
     log(`桥接端口服务错误: ${error?.message ?? error}`);

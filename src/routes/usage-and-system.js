@@ -10,7 +10,9 @@ import { runSystemDoctor } from '../doctor.js';
 import { probeClientLsSpeedupHealth } from '../client-ls-runner.js';
 import {
   isSafeGitBranchName,
+  markPendingConsoleMcpRefresh,
   normalizeUpdaterConfig,
+  refreshConsoleMcpServer,
   resolveUpdaterTarget,
 } from '../self-updater.js';
 
@@ -520,6 +522,13 @@ export function createUsageAndSystemRoutes(ctx) {
               : `已成功更新至 v${res.current.version} (${res.current.shortSha})`,
           });
 
+          if (shouldRecycle) {
+            markPendingConsoleMcpRefresh(ROOT, {
+              version: res.current?.version,
+              shortSha: res.current?.shortSha,
+            });
+          }
+
           setTimeout(() => {
             void (async () => {
               try { ensureRuntimeInitialized(ROOT); } catch {}
@@ -527,7 +536,6 @@ export function createUsageAndSystemRoutes(ctx) {
                 try {
                   const ep = await discoverClientLanguageServer({ force: true });
                   if (!ep) return;
-                  // 仅刷新后台业务 MCP；控制台本身每次读取资源都会按磁盘重新构建，无需自杀重连
                   await Promise.allSettled([
                     'agy-hakimipara_onebot',
                     'agy-hakimipara_onebot-host',
@@ -538,6 +546,14 @@ export function createUsageAndSystemRoutes(ctx) {
                     { serverName: sName },
                     3500,
                   )));
+                  if (!shouldRecycle) {
+                    await refreshConsoleMcpServer({
+                      discoverClientLanguageServer,
+                      callClientLsRpc,
+                      timeoutMs: 3500,
+                      log,
+                    });
+                  }
                 } catch {}
               };
               await Promise.race([

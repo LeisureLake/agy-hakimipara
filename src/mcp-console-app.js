@@ -237,49 +237,140 @@ export function buildMcpConsoleHtml() {
     }
   }
 
+  var BRIDGE_PORT = ${port};
+  var CONNECT_TIMEOUT_MS = 4000;
+  var OPEN_BROWSER_TIMEOUT_MS = 3000;
+
+  function withMcpTimeout(promise, ms, errMsg) {
+    return new Promise(function (resolve, reject) {
+      var settled = false;
+      var timer = setTimeout(function () {
+        if (settled) return;
+        settled = true;
+        var err = new Error(errMsg);
+        err.code = 'MCP_TIMEOUT';
+        err.isMcpChannelError = true;
+        reject(err);
+      }, ms);
+      Promise.resolve(promise).then(function (val) {
+        if (settled) return;
+        settled = true;
+        clearTimeout(timer);
+        resolve(val);
+      }, function (err) {
+        if (settled) return;
+        settled = true;
+        clearTimeout(timer);
+        reject(err);
+      });
+    });
+  }
+
+  function detachAppTransportListener(targetApp) {
+    var msgFn = targetApp && targetApp.transport && targetApp.transport.messageListener;
+    if (typeof msgFn === 'function' && typeof window.__catMcpRawRemoveWinListener === 'function') {
+      try { window.__catMcpRawRemoveWinListener('message', msgFn); } catch (_) {}
+    }
+  }
+
+  function bindAppHandlers(targetApp) {
+    targetApp.ontoolinput = function (params) {
+      var page = params && params.arguments && params.arguments.page;
+      if (page && typeof window.setConsolePage === 'function') {
+        window.setConsolePage(page, { updateHash: false });
+      }
+    };
+    targetApp.ontoolresult = function (res) {
+      var sc = res && res.structuredContent;
+      if (sc && sc.page && typeof window.setConsolePage === 'function') {
+        window.setConsolePage(sc.page, { updateHash: false });
+      }
+    };
+    targetApp.onhostcontextchanged = function (ctx) { syncTheme(ctx); };
+  }
+
   var app = window.__catMcpAppInstance;
   var readyPromise = window.__catMcpReadyPromise;
-  var reusingConnectedApp = Boolean(app && app.transport && readyPromise);
+  var reusingConnectedApp = Boolean(app && app.transport && readyPromise && window.__catMcpConnected === true);
   if (reusingConnectedApp) {
     app._appInfo = { name: 'AGY哈基米控制台', version: ${JSON.stringify(pluginVer)} };
     if (typeof app.transport.messageListener === 'function' && typeof window.__catMcpRawAddWinListener === 'function') {
       try { window.__catMcpRawRemoveWinListener('message', app.transport.messageListener); } catch (_) {}
       window.__catMcpRawAddWinListener('message', app.transport.messageListener);
     }
-  } else {
-    app = new AppClass({ name: 'AGY哈基米控制台', version: ${JSON.stringify(pluginVer)} }, {}, { autoResize: false });
-    window.__catMcpAppInstance = app;
+    bindAppHandlers(app);
+    syncTheme(typeof app.getHostContext === 'function' ? app.getHostContext() : null);
   }
 
-  app.ontoolinput = function (params) {
-    var page = params && params.arguments && params.arguments.page;
-    if (page && typeof window.setConsolePage === 'function') {
-      window.setConsolePage(page, { updateHash: false });
+  function ensureMcpConnected() {
+    if (window.__catMcpReadyPromise && window.__catMcpAppInstance) {
+      return window.__catMcpReadyPromise;
     }
-  };
-  app.ontoolresult = function (res) {
-    var sc = res && res.structuredContent;
-    if (sc && sc.page && typeof window.setConsolePage === 'function') {
-      window.setConsolePage(sc.page, { updateHash: false });
+    var lastFailAt = Number(window.__catMcpConnectFailedAt) || 0;
+    if (lastFailAt > 0 && (Date.now() - lastFailAt) < 2500 && window.__catMcpConnectError) {
+      return Promise.reject(window.__catMcpConnectError);
     }
-  };
-  app.onhostcontextchanged = function (ctx) { syncTheme(ctx); };
-
-  if (!reusingConnectedApp) {
-    readyPromise = app.connect().then(function () {
-      syncTheme(app.getHostContext());
-      return app;
+    var nextApp = new AppClass({ name: 'AGY哈基米控制台', version: ${JSON.stringify(pluginVer)} }, {}, { autoResize: false });
+    bindAppHandlers(nextApp);
+    app = nextApp;
+    window.__catMcpAppInstance = nextApp;
+    window.__catMcpConnected = false;
+    var p;
+    p = withMcpTimeout(
+      nextApp.connect(),
+      CONNECT_TIMEOUT_MS,
+      '客户端内嵌通道未响应（握手超时 4s），请点击右上角 🌐 在浏览器打开'
+    ).then(function () {
+      window.__catMcpConnected = true;
+      window.__catMcpConnectFailedAt = 0;
+      window.__catMcpConnectError = null;
+      syncTheme(typeof nextApp.getHostContext === 'function' ? nextApp.getHostContext() : null);
+      return nextApp;
     }).catch(function (err) {
-      if (window.__catMcpAppInstance === app) {
+      if (err && typeof err === 'object') err.isMcpChannelError = true;
+      detachAppTransportListener(nextApp);
+      if (window.__catMcpAppInstance === nextApp) {
         window.__catMcpAppInstance = null;
+      }
+      if (window.__catMcpReadyPromise === p) {
         window.__catMcpReadyPromise = null;
       }
+      if (app === nextApp) {
+        app = null;
+      }
+      readyPromise = null;
+      window.__catMcpConnected = false;
+      window.__catMcpConnectFailedAt = Date.now();
+      window.__catMcpConnectError = err;
       console.error('[qq-cat-mcp-app] connect failed:', err);
       throw err;
     });
-    window.__catMcpReadyPromise = readyPromise;
-  } else {
-    syncTheme(typeof app.getHostContext === 'function' ? app.getHostContext() : null);
+    readyPromise = p;
+    window.__catMcpReadyPromise = p;
+    return p;
+  }
+
+  if (!reusingConnectedApp) {
+    // 立即发起首轮连接并静默挂载空 catch 防止未捕获拒绝告警（实际错误由各调用方 await 接收）
+    ensureMcpConnected().catch(function () {});
+  }
+
+  function getClientToolTimeoutMs(task) {
+    if (!task) return 20000;
+    var reqPath = String((task.args && task.args.path) || '');
+    while (reqPath.charAt(0) === '/') reqPath = reqPath.slice(1);
+    if (reqPath.indexOf('api/system/update-apply') === 0) return 305000;
+    if (reqPath.indexOf('api/system/update-check') === 0 || reqPath.indexOf('codex-generate-image') !== -1) return 125000;
+    if (reqPath === 'api/status') return 8000;
+    return 32000;
+  }
+
+  function extractStructuredResult(res) {
+    var sc = res && res.structuredContent;
+    if (!sc && res && Array.isArray(res.content) && res.content[0] && res.content[0].text) {
+      try { sc = JSON.parse(res.content[0].text); } catch (_) {}
+    }
+    return sc;
   }
 
   // 严格遵守 Antigravity MCP App 单视图最多 4 个在途 serverTool 调用的限制（限流并发数为 3）
@@ -296,18 +387,27 @@ export function buildMcpConsoleHtml() {
   }
 
   function runTask(task) {
-    readyPromise.then(function () {
-      return app.callServerTool({
-        name: task.toolName,
-        arguments: task.args,
-      });
+    ensureMcpConnected().then(function (liveApp) {
+      return withMcpTimeout(
+        liveApp.callServerTool({
+          name: task.toolName,
+          arguments: task.args,
+        }),
+        getClientToolTimeoutMs(task),
+        '客户端内嵌 MCP 工具调用超时，请点击右上角 🌐 在浏览器打开'
+      );
     }).then(function (res) {
-      var sc = res && res.structuredContent;
-      if (!sc && res && Array.isArray(res.content) && res.content[0] && res.content[0].text) {
-        try { sc = JSON.parse(res.content[0].text); } catch (_) {}
-      }
+      var sc = extractStructuredResult(res);
       task.resolve(sc || { ok: false, status: 500, error: 'Empty MCP tool response' });
     }).catch(function (err) {
+      if (err && err.code === 'MCP_TIMEOUT' && window.__catMcpConnected) {
+        detachAppTransportListener(app);
+        window.__catMcpAppInstance = null;
+        window.__catMcpReadyPromise = null;
+        window.__catMcpConnected = false;
+        app = null;
+        readyPromise = null;
+      }
       task.reject(err);
     }).finally(function () {
       inFlight -= 1;
@@ -331,29 +431,117 @@ export function buildMcpConsoleHtml() {
     });
   };
 
+  function buildFallbackBridgeUrl() {
+    var base = 'http://127.0.0.1:' + BRIDGE_PORT + '/';
+    try {
+      var savedTok = (window.localStorage && (window.localStorage.getItem('consoleToken') || window.localStorage.getItem('qq_bridge_console_token'))) || '';
+      savedTok = String(savedTok).trim();
+      if (savedTok && savedTok !== 'mcp-app-managed') {
+        return base + '?token=' + encodeURIComponent(savedTok);
+      }
+    } catch (_) {}
+    return base;
+  }
+
+  function tryCopyTextToClipboard(text) {
+    try {
+      if (navigator.clipboard && typeof navigator.clipboard.writeText === 'function') {
+        return Promise.resolve(navigator.clipboard.writeText(text)).then(function () { return true; }, function () { return false; });
+      }
+    } catch (_) {}
+    try {
+      var ta = document.createElement('textarea');
+      ta.value = text;
+      ta.setAttribute('readonly', 'readonly');
+      ta.style.cssText = 'position:fixed;left:-9999px;top:-9999px;opacity:0';
+      document.body.appendChild(ta);
+      ta.select();
+      var ok = Boolean(document.execCommand && document.execCommand('copy'));
+      ta.remove();
+      return Promise.resolve(ok);
+    } catch (_) {
+      return Promise.resolve(false);
+    }
+  }
+
+  function fallbackOpenLocalBridge(reasonMsg) {
+    var fallbackUrl = buildFallbackBridgeUrl();
+    var winOpened = false;
+    try {
+      if (typeof window.open === 'function') {
+        var pop = window.open(fallbackUrl, '_blank');
+        if (pop) {
+          winOpened = true;
+          try { pop.opener = null; } catch (_) {}
+        }
+      }
+    } catch (_) {}
+
+    var hostLinkTry = (!winOpened && app && typeof app.openLink === 'function')
+      ? withMcpTimeout(app.openLink({ url: fallbackUrl }), 600, 'host openLink timeout')
+        .then(function (lr) { return Boolean(lr && !lr.isError); }, function () { return false; })
+      : Promise.resolve(false);
+
+    return Promise.all([hostLinkTry, tryCopyTextToClipboard(fallbackUrl)]).then(function (pair) {
+      var hostOpened = pair[0];
+      var copied = pair[1];
+      if (winOpened || hostOpened) {
+        return {
+          ok: true,
+          url: fallbackUrl,
+          fallbackUrl: fallbackUrl,
+          fallbackOpened: true,
+          copied: copied,
+        };
+      }
+      var prefix = reasonMsg || '客户端内嵌通道未响应';
+      return {
+        ok: false,
+        url: fallbackUrl,
+        fallbackUrl: fallbackUrl,
+        copied: copied,
+        error: copied
+          ? (prefix + '，已复制本地控制台地址 ' + fallbackUrl + '，请粘贴到浏览器打开')
+          : (prefix + '，请在系统浏览器打开 ' + fallbackUrl),
+      };
+    });
+  }
+
+  // 独立快车道：不与普通 API 共用 MAX_CONCURRENT = 3 队列，且自带 3000ms 硬超时与本地地址直开/复制兜底
   window.__catMcpOpenBrowser = function () {
-    return new Promise(function (resolve, reject) {
-      // 优先由本地服务端委托正在运行的桥接进程以其内存中的权威 consoleToken 直接拉起系统浏览器，
-      // 避免宿主因安全策略拦截 http://127.0.0.1 并静默 resolve { isError: true } 导致免密打开无响应
-      queue.push({
-        toolName: 'qq_cat_open_browser',
-        args: { clientHandlesOpen: false },
-        resolve: function (res) {
-          if (res && res.url && !res.openedByServer && app && typeof app.openLink === 'function') {
-            Promise.resolve(app.openLink({ url: res.url })).then(function (linkRes) {
-              if (linkRes && linkRes.isError) {
-                reject(new Error('宿主拦截了外部浏览器打开请求'));
-                return;
-              }
-              resolve(res);
-            }).catch(reject);
-            return;
-          }
-          resolve(res);
-        },
-        reject: reject,
-      });
-      pumpQueue();
+    if (!window.__catMcpReadyPromise && window.__catMcpConnectError) {
+      return fallbackOpenLocalBridge('客户端内嵌通道未响应');
+    }
+    var connPromise = window.__catMcpReadyPromise || ensureMcpConnected();
+    return withMcpTimeout(
+      connPromise.then(function (liveApp) {
+        return liveApp.callServerTool({
+          name: 'qq_cat_open_browser',
+          arguments: { clientHandlesOpen: false },
+        });
+      }),
+      OPEN_BROWSER_TIMEOUT_MS,
+      '内嵌通道响应超时（3s）'
+    ).then(function (rawRes) {
+      var res = extractStructuredResult(rawRes);
+      if (!res || res.ok === false) {
+        return fallbackOpenLocalBridge((res && res.error) || '打开浏览器未成功');
+      }
+      if (res.url && !res.openedByServer && app && typeof app.openLink === 'function') {
+        return withMcpTimeout(app.openLink({ url: res.url }), 1500, '宿主打开外部浏览器超时')
+          .then(function (linkRes) {
+            if (linkRes && linkRes.isError) {
+              return fallbackOpenLocalBridge('宿主拦截了外部浏览器打开请求');
+            }
+            return res;
+          })
+          .catch(function () {
+            return fallbackOpenLocalBridge('宿主打开外部浏览器未响应');
+          });
+      }
+      return res;
+    }).catch(function (err) {
+      return fallbackOpenLocalBridge((err && err.message) || '客户端内嵌通道未响应');
     });
   };
 

@@ -1583,3 +1583,100 @@ export async function performOnlineUpdate({
     }
   }
 }
+
+export const CONSOLE_MCP_SERVER_NAME = 'agy-hakimipara_console';
+export const PENDING_CONSOLE_MCP_REFRESH_REL = path.join('state', 'pending-console-mcp-refresh.json');
+
+/**
+ * 记录待执行的控制台 MCP 刷新标记（供热更新完成并重启出新版桥接进程后执行 RefreshMcpServers 刷新 agy-hakimipara_console，
+ * 避免旧桥接退出前抢先重启控制台 MCP 切断更新弹窗轮询，同时彻底消除更新前后进程句柄不一致）。
+ */
+export function markPendingConsoleMcpRefresh(dataDir, meta = {}) {
+  if (!dataDir) return false;
+  try {
+    const markerPath = path.join(dataDir, PENDING_CONSOLE_MCP_REFRESH_REL);
+    fs.mkdirSync(path.dirname(markerPath), { recursive: true });
+    fs.writeFileSync(markerPath, JSON.stringify({
+      serverName: CONSOLE_MCP_SERVER_NAME,
+      version: String(meta?.version || ''),
+      shortSha: String(meta?.shortSha || ''),
+      markedAt: Date.now(),
+    }), 'utf8');
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+/**
+ * 调用宿主 LanguageServer RefreshMcpServers 刷新 agy-hakimipara_console 进程句柄。
+ */
+export async function refreshConsoleMcpServer({
+  discoverClientLanguageServer,
+  callClientLsRpc,
+  timeoutMs = 3500,
+  log = null,
+} = {}) {
+  if (typeof discoverClientLanguageServer !== 'function' || typeof callClientLsRpc !== 'function') {
+    return { ok: false, refreshed: false, reason: 'missing_ls_fn' };
+  }
+  try {
+    const ep = await discoverClientLanguageServer({ force: true });
+    if (!ep) return { ok: false, refreshed: false, reason: 'no_endpoint' };
+    await callClientLsRpc(
+      ep,
+      'exa.language_server_pb.LanguageServerService/RefreshMcpServers',
+      { serverName: CONSOLE_MCP_SERVER_NAME },
+      timeoutMs,
+    );
+    log?.(`[updater] 已通知客户端宿主刷新 ${CONSOLE_MCP_SERVER_NAME} MCP 服务句柄`);
+    return { ok: true, refreshed: true, serverName: CONSOLE_MCP_SERVER_NAME };
+  } catch (err) {
+    log?.(`[updater] 刷新 ${CONSOLE_MCP_SERVER_NAME} 警告（已忽略）: ${err?.message ?? err}`);
+    return { ok: false, refreshed: false, error: err?.message ?? String(err) };
+  }
+}
+
+/**
+ * 新版桥接进程启动上线后检查并消费热更新遗留的控制台 MCP 刷新标记。
+ * 默认延迟 1800ms，让前端更新弹窗先完成 /api/system/version 握手与原地界面拉取，再平滑刷新宿主控制台 MCP 进程句柄。
+ */
+export function consumePendingConsoleMcpRefresh({
+  dataDir,
+  discoverClientLanguageServer,
+  callClientLsRpc,
+  delayMs = 1800,
+  timeoutMs = 3500,
+  maxAgeMs = 10 * 60 * 1000,
+  log = null,
+} = {}) {
+  if (!dataDir) return Promise.resolve({ ok: true, consumed: false });
+  const markerPath = path.join(dataDir, PENDING_CONSOLE_MCP_REFRESH_REL);
+  if (!fs.existsSync(markerPath)) {
+    return Promise.resolve({ ok: true, consumed: false });
+  }
+  let parsed = null;
+  try {
+    parsed = JSON.parse(fs.readFileSync(markerPath, 'utf8'));
+  } catch {}
+  try {
+    fs.rmSync(markerPath, { force: true });
+  } catch {}
+  const markedAt = Number(parsed?.markedAt) || 0;
+  if (markedAt > 0 && Date.now() - markedAt > maxAgeMs) {
+    return Promise.resolve({ ok: true, consumed: false, expired: true });
+  }
+  return new Promise((resolve) => {
+    const waitMs = Math.max(0, Number(delayMs) || 0);
+    const timer = setTimeout(() => {
+      void refreshConsoleMcpServer({
+        discoverClientLanguageServer,
+        callClientLsRpc,
+        timeoutMs,
+        log,
+      }).then((res) => resolve({ ...res, consumed: true }));
+    }, waitMs);
+    timer.unref?.();
+  });
+}
+
