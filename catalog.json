@@ -1,0 +1,46 @@
+{
+  "schemaVersion": 1,
+  "updatedAt": "2026-12-12T08:01:38.921Z",
+  "repo": "LeisureLake/agy-hakimipara",
+  "branch": "sticker-packs",
+  "packs": [
+    {
+      "id": "gemini-neko",
+      "name": "Gemini猫娘",
+      "version": "2.2.0",
+      "count": 54,
+      "description": "紫发异瞳「Gemini猫娘」Q版与玩梗表情贴图（54 张，覆盖编程开发、日常互动与丰富的猫系情绪）",
+      "tags": [
+        "猫娘",
+        "编程日常",
+        "高画质插画",
+        "玩梗"
+      ],
+      "license": "MIT",
+      "attribution": "Copyright (c) 2026 jiangnanquan (agy-meme)",
+      "archivePath": "packs/gemini-neko.tar.gz",
+      "archiveBytes": 17787339,
+      "rawBytes": 17817004,
+      "sha256": "121c4e3029aa9ad21694178592f3bd028543f66555b30f2bd920aeb8da624166"
+    },
+    {
+      "id": "gemini-flash",
+      "name": "Gemini Flash 配字包",
+      "version": "1.0.0",
+      "count": 88,
+      "description": "高频群聊中文配字日常互动与玩梗表情包（88 张，含打招呼、吐槽、疑问、省略号与口头禅短句）",
+      "tags": [
+        "中文配字",
+        "高频接话",
+        "群聊斗图",
+        "日常短句"
+      ],
+      "license": "PolyForm-Noncommercial-1.0.0",
+      "attribution": "AGY哈基米控制台官方扩展表情包",
+      "archivePath": "packs/gemini-flash.tar.gz",
+      "archiveBytes": 30873458,
+      "rawBytes": 30907153,
+      "sha256": "b19a2a6fbd8d7aea6772067fb84e7f980e78cc9a0b874c99bc494b2e94693a38"
+    }
+  ]
+}
