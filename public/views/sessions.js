@@ -1665,23 +1665,41 @@ document.getElementById('dshEffortSave').addEventListener('click', async functio
   const model = modelSel ? modelSel.value.trim() : '';
   const effort = document.getElementById('dshEffortSelect').value;
   const msg = document.getElementById('dshEffortMsg');
+  const scopeKey = typeof msSelectedScopeKey === 'string' ? msSelectedScopeKey.trim() : '';
   this.disabled = true;
   msg.textContent = '保存中…';
   msg.className = 'meta';
   try {
+    if (scopeKey && typeof saveSessionModelOverride === 'function') {
+      const r = await saveSessionModelOverride(scopeKey, { model, effort });
+      const savedModel = r.model || model || '-';
+      const savedEffort = r.reasoningEffort === 'none' ? '不指定（跟随模型）' : (r.reasoningEffort || effort);
+      const info = typeof resolveChatTargetMetaInfo === 'function' ? resolveChatTargetMetaInfo(scopeKey) : { displayName: scopeKey };
+      msg.textContent = `✅ 已为「${info.displayName}」独立设置 ${savedModel} · 思考强度 ${savedEffort}，下一条消息生效`;
+      msg.className = 'meta ok';
+      if (typeof showConsoleToast === 'function') showConsoleToast(`已为 ${info.displayName} 切换为 ${savedModel}`);
+      await refreshDshModel(false, { keepMsg: true });
+      pulseElementClass(document.getElementById('dshModelText'), 'is-ms-chip-pulse', 600);
+      pulseElementClass(document.getElementById('msActiveEffortChip'), 'is-ms-chip-pulse', 600);
+      if (typeof renderV2WakeMonitor === 'function') void renderV2WakeMonitor();
+      refresh();
+      return;
+    }
+
     const payload = { reasoningEffort: effort };
     if (model) payload.model = model;
     const r = await api('/api/engine/model', 'POST', payload);
     const savedModel = r.model || model || '-';
     const savedEffort = r.reasoningEffort === 'none' ? '不指定（跟随模型）' : (r.reasoningEffort || effort);
     if (r.ok) {
-      msg.textContent = `✅ 已切换为 ${savedModel} · 思考强度 ${savedEffort}，下一条消息生效`;
+      msg.textContent = `✅ 已切换全局默认模型为 ${savedModel} · 思考强度 ${savedEffort}，下一条消息生效`;
       msg.className = 'meta ok';
       updateLiveModelChip(savedModel, r.reasoningEffort || effort);
-      if (typeof showConsoleToast === 'function') showConsoleToast(`模型已切换为 ${savedModel}`);
+      if (typeof showConsoleToast === 'function') showConsoleToast(`全局模型已切换为 ${savedModel}`);
       await refreshDshModel(false, { keepMsg: true });
       pulseElementClass(document.getElementById('dshModelText'), 'is-ms-chip-pulse', 600);
       pulseElementClass(document.getElementById('msActiveEffortChip'), 'is-ms-chip-pulse', 600);
+      if (typeof renderV2WakeMonitor === 'function') void renderV2WakeMonitor();
       refresh();
     } else {
       msg.textContent = '❌ ' + (r.error || '保存失败');

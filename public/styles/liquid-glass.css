@@ -914,6 +914,136 @@
 
 
   /* ── 解耦版：基座模型卡片矩阵 + 独立思考程度分段拨杆 (Model & Effort Studio) ── */
+  .ms-studio-layout {
+    display: grid;
+    grid-template-columns: minmax(0, 1fr) 280px;
+    gap: 16px;
+    align-items: start;
+  }
+  .ms-studio-main {
+    min-width: 0;
+  }
+  .ms-scope-sidebar {
+    display: flex;
+    flex-direction: column;
+    gap: 10px;
+    padding: 13px 14px;
+    border-radius: 18px;
+    background: var(--surface-subtle);
+    border: 1px solid var(--border-subtle);
+    box-shadow: var(--jelly-well);
+    min-width: 0;
+  }
+  .ms-scope-head {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 8px;
+    font-size: 13px;
+    color: var(--text-strong);
+  }
+  .ms-scope-tip {
+    font-size: 11.5px;
+    line-height: 1.45;
+    margin: 0;
+  }
+  .ms-scope-list {
+    display: flex;
+    flex-direction: column;
+    gap: 8px;
+    max-height: 410px;
+    overflow-y: auto;
+    padding-right: 2px;
+  }
+  button.ms-scope-item {
+    display: flex;
+    flex-direction: column;
+    align-items: stretch;
+    gap: 5px;
+    width: 100%;
+    text-align: left;
+    padding: 10px 12px;
+    border-radius: 14px;
+    background: var(--surface-chip);
+    border: 1px solid var(--card-border);
+    box-shadow: var(--jelly-pill-rim);
+    color: var(--text);
+    transition: background 0.18s ease, border-color 0.18s ease, transform 0.18s ease;
+  }
+  button.ms-scope-item:hover:not(:disabled) {
+    background: var(--surface-hover);
+    border-color: rgba(99, 102, 241, 0.42);
+  }
+  button.ms-scope-item.is-active {
+    background: linear-gradient(165deg, rgba(59, 102, 245, 0.16) 0%, rgba(124, 58, 237, 0.10) 100%) !important;
+    border: 1.5px solid rgba(59, 102, 245, 0.62) !important;
+    color: var(--text-strong) !important;
+    box-shadow:
+      inset 0 1px 1px rgba(255, 255, 255, 0.72),
+      0 8px 18px -6px rgba(59, 102, 245, 0.22) !important;
+  }
+  [data-theme="dark"] button.ms-scope-item.is-active {
+    background: linear-gradient(165deg, rgba(84, 150, 255, 0.25) 0%, rgba(139, 92, 246, 0.16) 100%) !important;
+    border-color: rgba(120, 178, 255, 0.6) !important;
+    box-shadow:
+      inset 0 1px 0.8px rgba(255, 255, 255, 0.28),
+      0 10px 20px -6px rgba(0, 0, 0, 0.45) !important;
+  }
+  .ms-scope-item-top {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 8px;
+    min-width: 0;
+  }
+  .ms-scope-name {
+    font-size: 12.5px;
+    font-weight: 650;
+    color: var(--text-strong);
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+  }
+  .ms-scope-badge {
+    flex: 0 0 auto;
+    font-size: 10.5px;
+    font-weight: 600;
+    padding: 2px 7px;
+    border-radius: 999px;
+    background: var(--surface-sunken);
+    border: 1px solid var(--border-subtle);
+    color: var(--text-secondary);
+  }
+  .ms-scope-badge.is-custom {
+    background: var(--accent-soft-bg);
+    color: var(--accent);
+    border-color: rgba(59, 102, 245, 0.35);
+  }
+  .ms-scope-sub {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 6px;
+    flex-wrap: wrap;
+    font-size: 11px;
+    color: var(--text-secondary);
+  }
+  .ms-scope-model {
+    font-weight: 600;
+    color: var(--text);
+  }
+  .ms-scope-empty {
+    font-size: 11.5px;
+    padding: 8px 4px;
+  }
+  @media (max-width: 980px) {
+    .ms-studio-layout {
+      grid-template-columns: 1fr;
+    }
+    .ms-scope-list {
+      max-height: 260px;
+    }
+  }
   .ms-active-bar {
     display: flex;
     align-items: center;

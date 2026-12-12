@@ -1288,10 +1288,24 @@ async function renderV2WakeMonitor() {
   const sumEl = document.getElementById('v2WakeMonitorSummary');
   if (!listEl) return;
   try {
+    if (!window.__msCatalogLoaded && typeof refreshDshModel === 'function') {
+      try { await refreshDshModel(false, { keepMsg: true }); } catch {}
+    }
     const r = await api('/api/socialV2/states');
     if (!r || !r.ok) {
       listEl.innerHTML = `<div class="meta err">读取失败：${esc(r?.error || '未知错误')}</div>`;
       return;
+    }
+    if (r.globalModel && typeof msGlobalModelState === 'object') {
+      if (r.globalModel.model) msGlobalModelState.model = String(r.globalModel.model);
+      if (r.globalModel.effort) msGlobalModelState.effort = String(r.globalModel.effort);
+    }
+    if (r.sessionModelOverrides && typeof r.sessionModelOverrides === 'object' && typeof msSessionModelOverrides !== 'undefined') {
+      msSessionModelOverrides = r.sessionModelOverrides;
+      if (typeof renderModelScopeSidebar === 'function') renderModelScopeSidebar();
+      if (typeof selectModelStudioScope === 'function' && typeof msSelectedScopeKey === 'string') {
+        selectModelStudioScope(msSelectedScopeKey, { animate: false });
+      }
     }
     const convs = Array.isArray(r.conversations) ? r.conversations : [];
     const lim = r.limits || {};
@@ -1312,6 +1326,16 @@ async function renderV2WakeMonitor() {
       balanced: '<span class="pill">⚖️ 均衡预设</span>',
       lively: '<span class="pill b">🔥 活跃预设</span>',
     };
+    const globalModelParts = typeof getModelDisplayParts === 'function'
+      ? getModelDisplayParts(r.globalModel?.model || msGlobalModelState?.model || '', r.globalModel?.effort || msGlobalModelState?.effort || 'medium')
+      : { cleanName: r.globalModel?.model || '默认模型', effort: r.globalModel?.effort || 'medium', effortTitle: r.globalModel?.effort || 'medium', summary: r.globalModel?.model || '默认模型' };
+    const availableFamilies = Array.isArray(msFamilies) ? msFamilies : [];
+    const effortDefsList = Array.isArray(MS_EFFORT_DEFS) ? MS_EFFORT_DEFS : [
+      { id: 'low', title: '低 · Low' },
+      { id: 'medium', title: '中 · Medium' },
+      { id: 'high', title: '高 · High' },
+      { id: 'xhigh', title: '极高 · XHigh' },
+    ];
     // 群聊排前面，按本小时唤醒数倒序
     convs.sort((a, b) => {
       const ag = isGroupWakeKey(a.key) ? 0 : 1;
@@ -1336,6 +1360,10 @@ async function renderV2WakeMonitor() {
       const quotaPill = effMaxHour > 0
         ? `<span class="pill ${hitLimit ? 'r' : 'b'}">${usedHr} / ${effMaxHour} 次·时${customGroupHour > 0 ? ' (单群)' : ''}${hitLimit ? ' · 常规已满(@仍可用)' : ''}</span>`
         : `<span class="pill b">本小时 ${usedHr} 次</span>`;
+      const effModel = typeof getEffectiveModelForKey === 'function'
+        ? getEffectiveModelForKey(c.key, c.modelOverride)
+        : { isCustom: Boolean(c.modelOverride?.model), baseId: '', cleanName: globalModelParts.cleanName, effort: globalModelParts.effort, effortTitle: globalModelParts.effortTitle, summary: globalModelParts.summary };
+      const modelPill = `<span class="pill ${effModel.isCustom ? 'b' : ''}" title="当前会话生效模型与思考强度">🤖 ${esc(effModel.summary)}${effModel.isCustom ? ' · 独立' : ' · 全局'}</span>`;
       const triggers = [];
       if (tr.atMention) triggers.push('@/引用');
       if (tr.nameMention) triggers.push('名字');
@@ -1345,6 +1373,53 @@ async function renderV2WakeMonitor() {
       if (tr.anyMessage) triggers.push('全部消息');
       const probPct = Math.min(30, Math.max(0, Math.round((Number(tr.probability) || 0) * 100)));
       const probZeroHint = isGroup ? `接话概率: ${Math.round((Number(tr.probability) || 0) * 100)}%` : '私聊每条必醒';
+
+      const modelOptParts = [
+        `<option value="__inherit__"${!effModel.isCustom ? ' selected' : ''}>跟随全局（${esc(globalModelParts.summary)}）</option>`,
+      ];
+      let matchedCustomFam = false;
+      for (const fam of availableFamilies) {
+        const sel = effModel.isCustom && effModel.baseId === fam.baseId;
+        if (sel) matchedCustomFam = true;
+        modelOptParts.push(`<option value="${esc(fam.baseId)}"${sel ? ' selected' : ''}>${esc(fam.cleanName)}</option>`);
+      }
+      if (effModel.isCustom && !matchedCustomFam && effModel.baseId) {
+        modelOptParts.push(`<option value="${esc(effModel.baseId)}" selected>${esc(effModel.cleanName || effModel.baseId)}</option>`);
+      }
+
+      const activeFamObj = effModel.isCustom
+        ? availableFamilies.find((f) => f.baseId === effModel.baseId) || null
+        : null;
+      const supportedEfforts = (activeFamObj && typeof getFamilySupportedEfforts === 'function')
+        ? getFamilySupportedEfforts(activeFamObj)
+        : ['low', 'medium', 'high', 'xhigh'];
+      const effortOptParts = [];
+      if (!effModel.isCustom) {
+        effortOptParts.push(`<option value="${esc(globalModelParts.effort)}" selected>跟随全局（${esc(globalModelParts.effortTitle)}）</option>`);
+      } else {
+        for (const def of effortDefsList) {
+          if (!supportedEfforts.includes(def.id)) continue;
+          const sel = effModel.effort === def.id;
+          effortOptParts.push(`<option value="${esc(def.id)}"${sel ? ' selected' : ''}>${esc(def.title)}</option>`);
+        }
+        if (!supportedEfforts.includes(effModel.effort)) {
+          effortOptParts.push(`<option value="${esc(effModel.effort)}" selected>${esc(effModel.effort)}</option>`);
+        }
+      }
+
+      const wakeModelBarHtml = `<div class="wake-group-tune wake-model-tune" style="margin-top:6px">`
+        + `<div class="wake-group-tune-row" style="gap:8px;align-items:center">`
+        + `<label style="margin:0;flex:0 0 88px;font-weight:600">🤖 本会话模型</label>`
+        + `<select data-wake-model-select="${esc(c.key)}" data-prev-model="${esc(effModel.isCustom ? effModel.baseId : '__inherit__')}" style="flex:1;min-width:150px;padding:4px 8px;font-size:12px" aria-label="本会话模型">`
+        + modelOptParts.join('')
+        + `</select></div>`
+        + `<div class="wake-group-tune-row" style="gap:8px;align-items:center">`
+        + `<label style="margin:0;flex:0 0 88px;font-weight:600">🧠 思考强度</label>`
+        + `<select data-wake-effort-select="${esc(c.key)}" data-prev-effort="${esc(effModel.effort)}"${effModel.isCustom ? '' : ' disabled'} style="flex:1;min-width:150px;padding:4px 8px;font-size:12px" aria-label="本会话思考强度">`
+        + effortOptParts.join('')
+        + `</select></div>`
+        + `</div>`;
+
       const wakePresetBarHtml = isGroup
         ? `<div class="wake-group-tune" style="margin-top:8px">`
           + `<div class="wake-group-tune-row" style="gap:8px;align-items:center">`
@@ -1370,8 +1445,9 @@ async function renderV2WakeMonitor() {
         : '';
       const dn = typeof getLiveSessionDisplayName === 'function' ? getLiveSessionDisplayName(c.key) : '';
       return `<div class="wake-monitor-item">`
-        + `<div class="wake-monitor-top"><strong>${esc(dn || c.key)}${dn ? `<span class="wm-key">${esc(c.key)}</span>` : ''}</strong><div style="display:flex;gap:4px;flex-wrap:wrap">${modePill}${presetPill}${quotaPill}</div></div>`
+        + `<div class="wake-monitor-top"><strong>${esc(dn || c.key)}${dn ? `<span class="wm-key">${esc(c.key)}</span>` : ''}</strong><div style="display:flex;gap:4px;flex-wrap:wrap">${modePill}${presetPill}${quotaPill}${modelPill}</div></div>`
         + `<div class="meta">触发：${esc(triggers.join(' / ') || '无')} · ${esc(probZeroHint)} · 上次唤醒：${esc(c.lastWakeReason || '无')}</div>`
+        + wakeModelBarHtml
         + wakePresetBarHtml
         + customTuneHtml
         + `<div class="wake-monitor-actions">`
@@ -1380,6 +1456,58 @@ async function renderV2WakeMonitor() {
         + `<button type="button" class="small" data-wake-reset-quota="${esc(c.key)}">清零计数</button>`
         + `</div></div>`;
     }).join('');
+
+    listEl.querySelectorAll('[data-wake-model-select]').forEach((sel) => {
+      sel.addEventListener('change', async () => {
+        const key = sel.dataset.wakeModelSelect;
+        const val = String(sel.value || '__inherit__').trim();
+        const prev = sel.dataset.prevModel || '__inherit__';
+        const effSel = [...listEl.querySelectorAll('[data-wake-effort-select]')].find((el) => el.dataset.wakeEffortSelect === key);
+        sel.disabled = true;
+        if (effSel) effSel.disabled = true;
+        try {
+          if (val === '__inherit__') {
+            await saveSessionModelOverride(key, { inherit: true });
+            showConsoleToast(`✅ 已将 ${key} 恢复跟随全局默认模型`);
+          } else {
+            const desiredEffort = effSel?.value || msGlobalModelState?.effort || 'medium';
+            const resolved = typeof resolveModelFamilyRoute === 'function'
+              ? resolveModelFamilyRoute(val, desiredEffort)
+              : { modelId: val, effort: desiredEffort };
+            await saveSessionModelOverride(key, { model: resolved.modelId, effort: resolved.effort });
+            showConsoleToast(`✅ 已将 ${key} 模型切换为 ${resolved.modelId} (${resolved.effort})`);
+          }
+        } catch (err) {
+          sel.value = prev;
+          showConsoleToast('❌ 模型切换失败：' + (err?.message || err));
+          void renderV2WakeMonitor();
+        }
+      });
+    });
+
+    listEl.querySelectorAll('[data-wake-effort-select]').forEach((sel) => {
+      sel.addEventListener('change', async () => {
+        const key = sel.dataset.wakeEffortSelect;
+        const nextEffort = String(sel.value || 'medium').trim().toLowerCase();
+        const prev = sel.dataset.prevEffort || 'medium';
+        const modelSel = [...listEl.querySelectorAll('[data-wake-model-select]')].find((el) => el.dataset.wakeModelSelect === key);
+        const baseId = String(modelSel?.value || '').trim();
+        if (!baseId || baseId === '__inherit__') return;
+        sel.disabled = true;
+        if (modelSel) modelSel.disabled = true;
+        try {
+          const resolved = typeof resolveModelFamilyRoute === 'function'
+            ? resolveModelFamilyRoute(baseId, nextEffort)
+            : { modelId: baseId, effort: nextEffort };
+          await saveSessionModelOverride(key, { model: resolved.modelId, effort: resolved.effort });
+          showConsoleToast(`✅ 已将 ${key} 思考强度设为 ${resolved.effort}`);
+        } catch (err) {
+          sel.value = prev;
+          showConsoleToast('❌ 思考强度切换失败：' + (err?.message || err));
+          void renderV2WakeMonitor();
+        }
+      });
+    });
 
     listEl.querySelectorAll('[data-group-wake-preset]').forEach((sel) => {
       sel.addEventListener('change', async () => {

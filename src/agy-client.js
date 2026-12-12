@@ -1747,7 +1747,7 @@ export class AgyApiClient {
     }
   }
 
-  setDefaultModel({ model, effort } = {}) {
+  setDefaultModel({ model, effort, skipSessionIds = null } = {}) {
     const modelChanged = typeof model === 'string' && model.trim().length > 0;
     if (modelChanged) {
       this.defaultModel = model.trim();
@@ -1755,17 +1755,23 @@ export class AgyApiClient {
     if (effort !== undefined) {
       this.defaultEffort = normalizeEffortValue(effort, this.defaultEffort);
     }
+    const skipSet = skipSessionIds instanceof Set
+      ? skipSessionIds
+      : new Set(Array.isArray(skipSessionIds) ? skipSessionIds : []);
     const now = Date.now();
     this.resetCircuitBreaker();
     for (const sid of [...this._warmPool.keys()]) {
+      if (skipSet.has(sid)) continue;
       const entry = this._warmPool.get(sid);
       if (entry && !entry.busy) this._closeWarmProcess(sid);
     }
     for (const sid of [...this._standbyWarmPool.keys()]) {
+      if (skipSet.has(sid)) continue;
       this._closeStandbyWarmProcess(sid);
     }
     let rotatedCount = 0;
     for (const session of this._sessions.values()) {
+      if (skipSet.has(session.sessionId)) continue;
       const prevBoundModel = session.conversationModel || session.model || '';
       session.model = this.defaultModel;
       session.effort = this.defaultEffort;
