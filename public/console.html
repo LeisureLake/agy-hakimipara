@@ -1710,6 +1710,7 @@
           <option value="gemini">Gemini 3.8 Flash TTS（高拟真情感 · 需 Key）</option>
           <option value="googlecloud">Google Cloud TTS（独立配额 · 普通话/粤语 · 需 Key）</option>
           <option value="breeze">BreezeBlue 云端语音（原生 xi-api-key · breeze-tts-2）</option>
+          <option value="drama-local">Drama 3 · 本地（audio.cpp）</option>
           <option value="fish">Fish Audio · Drama 3（官方）</option>
           <option value="openai">OpenAI 兼容 TTS（硅基流动 / 中转）</option>
           <option value="gptsovits">本地 GPT-SoVITS / CosyVoice（HTTP 克隆音色）</option>
@@ -1897,6 +1898,14 @@
         </div>
         <div class="row">
           <label class="u-flex-1">Base URL（可留空）</label><input class="u-flex-2" type="text" id="v2TtsBreezeBaseUrl" placeholder="默认 https://api.breeze.blue/v1">
+        </div>
+      </div>
+      <div id="v2TtsDramaLocalPanel" hidden>
+        <p class="meta">Built with Fish Audio · 本地 127.0.0.1:8035 · 使用服务默认音色或本地参考音频，无需 API Key。</p>
+        <p class="meta">如需随插件启动，请在系统环境变量 AGY_DRAMA3_HOME 中指定本地服务目录并重启客户端。配置说明见 docs/drama-local.md。</p>
+        <div class="row">
+          <label for="v2TtsDramaLocalInstructions">表演指令（可选）</label>
+          <input class="u-flex-1" type="text" maxlength="300" id="v2TtsDramaLocalInstructions" placeholder="例如 轻松自然，带一点笑意">
         </div>
       </div>
       <div id="v2TtsFishPanel" hidden>

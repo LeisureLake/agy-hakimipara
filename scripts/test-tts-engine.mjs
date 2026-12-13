@@ -748,3 +748,69 @@ test('Fish Audio Drama 3 在缺少凭据时不发请求，拒绝非音频响应�
     err => err.message.includes('401') && !err.message.includes('private'));
   await assert.rejects(synthesizeFishDrama3('你好', cfg, async () => new Response('x'.repeat(512))), /有效音频/);
 });
+
+test('本地 Drama 3 复用已有服务，断线后合并并发启动，仅使用固定回环端口', async t => {
+  const { createDramaService, localReference } = await import('../src/drama-local-service.js');
+  const home = fs.mkdtempSync(path.join(os.tmpdir(), 'agy-drama-'));
+  const prev = process.env.AGY_DRAMA3_HOME;
+  t.after(() => {
+    if (prev === undefined) delete process.env.AGY_DRAMA3_HOME;
+    else process.env.AGY_DRAMA3_HOME = prev;
+    fs.rmSync(home, { recursive: true, force: true });
+  });
+  delete process.env.AGY_DRAMA3_HOME;
+  let online = false;
+  let starts = 0;
+  const launch = async dir => { assert.equal(dir, home); starts++; online = true; };
+  const request = async (url, opts) => {
+    assert.equal(url, 'http://127.0.0.1:8035/v1/models');
+    assert.equal(opts.redirect, 'error');
+    if (!online) throw new Error('offline', { cause: { code: 'ECONNREFUSED' } });
+    return Response.json({ data: [{ id: 'drama-3', task: 'tts' }] });
+  };
+  const ensure = createDramaService({ request, launch });
+  await assert.rejects(ensure(), /AGY_DRAMA3_HOME/);
+  process.env.AGY_DRAMA3_HOME = home;
+  await Promise.all([ensure(), ensure()]);
+  await ensure();
+  assert.equal(starts, 1);
+  online = false;
+  await ensure();
+  assert.equal(starts, 2);
+  const busy = createDramaService({ request: async () => Response.json({ data: [] }), launch });
+  await assert.rejects(busy(), /8035/);
+  assert.equal(starts, 2);
+  assert.deepEqual(await localReference(), {});
+  const dir = path.join(home, 'voices', 'agy-upgrade');
+  fs.mkdirSync(dir, { recursive: true });
+  fs.writeFileSync(path.join(dir, 'reference.wav'), 'test');
+  await assert.rejects(localReference(), /reference.txt/);
+  fs.writeFileSync(path.join(dir, 'reference.txt'), '参考原话');
+  assert.equal((await localReference()).reference_text, '参考原话');
+});
+
+test('本地 Drama 3 合成 WAV，传递音色和表演指令，不传云端密钥', async () => {
+  const { synthesizeLocalDrama3 } = await import('../src/tts-engine.js');
+  const wav = Buffer.alloc(512);
+  wav.write('RIFF');
+  wav.write('WAVE', 8);
+  const deps = {
+    ensure: async () => {},
+    reference: async () => ({ voice_ref: { type: 'path', path: 'demo.wav' }, reference_text: '你好' }),
+    request: async (url, init) => {
+      assert.equal(url, 'http://127.0.0.1:8035/v1/audio/speech');
+      assert.equal(init.redirect, 'error');
+      assert.ok(!JSON.stringify(init).includes('private-key'));
+      const body = JSON.parse(init.body);
+      assert.equal(body.model, 'drama-3');
+      assert.equal(body.input, '[轻声] 测试');
+      assert.equal(body.voice_ref.path, 'demo.wav');
+      assert.equal(body.reference_text, '你好');
+      return new Response(wav);
+    },
+  };
+  const config = { fishApiKey: 'private-key', dramaLocalInstructions: '轻声' };
+  assert.equal((await synthesizeLocalDrama3('测试', config, deps)).ext, '.wav');
+  deps.request = async () => new Response('x'.repeat(512));
+  await assert.rejects(synthesizeLocalDrama3('测试', config, deps), /WAV/);
+});

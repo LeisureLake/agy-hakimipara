@@ -1868,6 +1868,12 @@ async function main() {
   attachWechatBotDispatch(wechatBot);
 
   startConsoleServer();
+  const localTts = cfg.socialV2?.voice?.tts;
+  if (localTts?.enabled && localTts.engine === 'drama-local' && cfg.socialV2.voice.enabled !== false) {
+    import('./drama-local-service.js').then(m => m.ensureDramaLocal())
+      .then(status => log('[drama-local] ' + status))
+      .catch(err => log('[drama-local] ' + err.message));
+  }
   if (isAgyBackend && cfg.remoteTask?.enabled === true && cfg.remoteTask?.bootPrewarm !== false) {
     setTimeout(() => { remoteTaskRunner.prewarmStandby().catch(() => {}); }, 1500).unref?.();
   }

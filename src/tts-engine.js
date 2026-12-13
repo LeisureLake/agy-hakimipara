@@ -4,6 +4,7 @@
  * 默认使用微软免费 Edge-TTS（完整实现最新 Sec-MS-GEC v2 DRM + 时钟校准与原生 RFC 6455 WSS 客户端），
  * 同时内置系统语音兜底、Gemini 3.8 Flash TTS、OpenAI 兼容接口以及本地 GPT-SoVITS HTTP 对接。
  */
+import { DRAMA_URL, ensureDramaLocal, localReference } from './drama-local-service.js';
 import crypto from 'node:crypto';
 import fs from 'node:fs';
 import https from 'node:https';
@@ -55,7 +56,7 @@ export const GOOGLECLOUD_TTS_VOICES = Object.freeze([
   { id: 'yue-HK-Standard-D', name: 'yue-HK-Standard-D · 粤语男声 D', lang: 'yue-HK' },
 ]);
 
-export const TTS_ENGINES = Object.freeze(['edge', 'doubao', 'system', 'gemini', 'googlecloud', 'breeze', 'fish', 'openai', 'gptsovits']);
+export const TTS_ENGINES = Object.freeze(['edge', 'doubao', 'system', 'gemini', 'googlecloud', 'breeze', 'drama-local', 'fish', 'openai', 'gptsovits']);
 
 export const GPTSOVITS_SPLIT_METHODS = Object.freeze(['cut0', 'cut1', 'cut2', 'cut3', 'cut4', 'cut5']);
 
@@ -92,6 +93,7 @@ export const DEFAULT_TTS_CONFIG = Object.freeze({
   breezeInstructions: '',
   breezeGuidanceScale: 1,
   breezeSpeakerBoost: true,
+  dramaLocalInstructions: '',
   fishApiKey: '',
   fishVoiceId: '',
   fishInstructions: '',
@@ -510,6 +512,7 @@ export function normalizeTtsConfig(raw = {}, prev = null) {
     breezeInstructions: cleanStr(merged.breezeInstructions, 300),
     breezeGuidanceScale: clampFloat(merged.breezeGuidanceScale, 1.0, 10.0, DEFAULT_TTS_CONFIG.breezeGuidanceScale, 1),
     breezeSpeakerBoost: merged.breezeSpeakerBoost !== false,
+    dramaLocalInstructions: cleanStr(merged.dramaLocalInstructions, 300),
     fishApiKey: pickKey('fishApiKey', 'clearFishSecret'),
     fishVoiceId: cleanStr(merged.fishVoiceId, 100),
     fishInstructions: cleanStr(merged.fishInstructions, 300),
@@ -1311,6 +1314,34 @@ export async function synthesizeBreezeTts(text, cfg, fetchImpl = proxyAwareFetch
   };
 }
 
+// Built with Fish Audio. Keep loopback traffic independent of cloud credentials and proxies.
+export async function synthesizeLocalDrama3(text, cfg, {
+  request = globalThis.fetch, ensure = ensureDramaLocal, reference = localReference,
+} = {}) {
+  const direction = (cfg.dramaLocalInstructions || '').replace(/[\[\]\r\n]/g, ' ').trim();
+  const input = direction ? '[' + direction + '] ' + text : text;
+  const ref = await reference();
+  await ensure();
+  const res = await request(DRAMA_URL + '/v1/audio/speech', {
+    method: 'POST',
+    redirect: 'error',
+    signal: AbortSignal.timeout(120_000),
+    headers: { 'Content-Type': 'application/json; charset=utf-8' },
+    body: JSON.stringify({
+      model: 'drama-3', input, ...ref,
+      seed: 42, temperature: 0.85, top_p: 0.9, max_tokens: 800,
+    }),
+  });
+  if (!res.ok) {
+    await res.body?.cancel?.().catch(() => {});
+    throw new Error('本地 Drama 3 请求失败 HTTP ' + res.status + '，请检查参考音色和模型');
+  }
+  const buffer = await readLimitedResponseBuffer(res, MAX_TTS_RESPONSE_BYTES, '本地 Drama 3');
+  const audio = detectTtsAudioFormat(buffer, 'audio/wav', { strict: true });
+  if (buffer.length < 256 || audio?.ext !== '.wav') throw new Error('本地 Drama 3 未返回有效 WAV');
+  return { buffer, mimeType: audio.mimeType, ext: audio.ext };
+}
+
 export async function synthesizeFishDrama3(text, cfg, fetchImpl = proxyAwareFetch) {
   const key = cfg.fishApiKey?.trim();
   const id = cfg.fishVoiceId?.trim();
@@ -1448,7 +1479,7 @@ export async function synthesizeSpeech({
     throw new Error(resolvedRole.strictBlockReason);
   }
   const cfg = resolvedRole.config;
-  const cleanText = cleanTextForTts(text, cfg.maxTextChars, cfg.engine === 'fish');
+  const cleanText = cleanTextForTts(text, cfg.maxTextChars, cfg.engine === 'fish' || cfg.engine === 'drama-local');
   if (!cleanText) {
     throw new Error('语音文本清洗后为空，请传入有效的中文或口语短句');
   }
@@ -1476,6 +1507,8 @@ export async function synthesizeSpeech({
     result = await synthesizeGoogleCloudTts(cleanText, cfg, fetchImpl);
   } else if (cfg.engine === 'breeze') {
     result = await synthesizeBreezeTts(cleanText, cfg, fetchImpl);
+  } else if (cfg.engine === 'drama-local') {
+    result = await synthesizeLocalDrama3(cleanText, cfg);
   } else if (cfg.engine === 'fish') {
     result = await synthesizeFishDrama3(cleanText, cfg, fetchImpl);
   } else if (cfg.engine === 'openai') {

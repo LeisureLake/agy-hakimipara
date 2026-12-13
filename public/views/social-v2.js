@@ -2953,13 +2953,14 @@ function syncTtsEnginePanels() {
   show('v2TtsGeminiPanel', engine === 'gemini');
   show('v2TtsGoogleCloudPanel', engine === 'googlecloud');
   show('v2TtsBreezePanel', engine === 'breeze');
+  show('v2TtsDramaLocalPanel', engine === 'drama-local');
   show('v2TtsFishPanel', engine === 'fish');
   show('v2TtsOpenaiPanel', engine === 'openai');
   show('v2TtsGptPanel', engine === 'gptsovits');
   const pill = document.getElementById('v2TtsStatusPill');
   if (pill) {
     const enabled = document.getElementById('v2TtsEnabled')?.checked === true;
-    const names = { edge: 'Edge-TTS', doubao: '豆包语音', system: '系统语音', gemini: 'Gemini TTS', googlecloud: 'Google Cloud TTS', breeze: 'BreezeBlue 云端语音', fish: 'Fish Audio · Drama 3', openai: 'OpenAI 兼容', gptsovits: 'GPT-SoVITS' };
+    const names = { edge: 'Edge-TTS', doubao: '豆包语音', system: '系统语音', gemini: 'Gemini TTS', googlecloud: 'Google Cloud TTS', breeze: 'BreezeBlue 云端语音', 'drama-local': 'Drama 3 · 本地', fish: 'Fish Audio · Drama 3', openai: 'OpenAI 兼容', gptsovits: 'GPT-SoVITS' };
     pill.textContent = `${enabled ? '🟢 已启用' : '⏸ 未启用'} · ${names[engine] || engine}`;
     pill.className = enabled ? 'pill g' : 'pill';
   }
@@ -3053,6 +3054,7 @@ function collectTtsConfigFromForm() {
     breezeInstructions: readTrim('v2TtsBreezeInstructions'),
     breezeGuidanceScale: Number.isFinite(Number(document.getElementById('v2TtsBreezeGuidanceScale')?.value)) ? Number(document.getElementById('v2TtsBreezeGuidanceScale').value) : 1,
     breezeSpeakerBoost: document.getElementById('v2TtsBreezeSpeakerBoost')?.checked !== false,
+    dramaLocalInstructions: readTrim('v2TtsDramaLocalInstructions'),
     fishApiKey: readTrim('v2TtsFishKey'),
     fishVoiceId: readTrim('v2TtsFishVoice'),
     fishInstructions: readTrim('v2TtsFishInstructions'),
@@ -3134,6 +3136,7 @@ function fillTtsConfigForm(cfg) {
   setVal('v2TtsBreezeInstructions', cfg.breezeInstructions || '');
   const brzKeyEl = document.getElementById('v2TtsBreezeApiKey');
   if (brzKeyEl) brzKeyEl.placeholder = cfg.hasBreezeApiKey ? '已保存 Key（留空保持不变）' : '输入 brz_...（留空保持已存 Key）';
+  setVal('v2TtsDramaLocalInstructions', cfg.dramaLocalInstructions || '');
   setVal('v2TtsFishVoice', cfg.fishVoiceId || '');
   setVal('v2TtsFishInstructions', cfg.fishInstructions || '');
   const fishKey = document.getElementById('v2TtsFishKey');

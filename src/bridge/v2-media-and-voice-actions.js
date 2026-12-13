@@ -269,7 +269,7 @@ export function createMediaAndVoiceActions(deps) {
     try {
       voiceBudgetCheck(key, vc);
       const cacheDir = path.join(STATE_DIR, 'voice-cache');
-      const effectiveTtsCfg = safeInst ? { ...ttsCfg, breezeInstructions: safeInst, fishInstructions: safeInst } : ttsCfg;
+      const effectiveTtsCfg = safeInst ? { ...ttsCfg, breezeInstructions: safeInst, fishInstructions: safeInst, dramaLocalInstructions: safeInst } : ttsCfg;
       const synth = await synthesizeSpeech({
         text: safeText,
         config: effectiveTtsCfg,
