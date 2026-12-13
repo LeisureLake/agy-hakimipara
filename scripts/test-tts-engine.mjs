@@ -16,6 +16,7 @@ import {
   normalizeTtsConfig,
   resolveRoleTtsConfig,
   synthesizeBreezeTts,
+  synthesizeFishDrama3,
   synthesizeGoogleCloudTts,
   synthesizeGptSovitsTts,
   synthesizeSpeech,
@@ -709,4 +710,41 @@ test('tts-engine: GPT-SoVITS cut0 短句直出切分、角色专属声线绑定�
   } finally {
     fs.rmSync(outDir, { recursive: true, force: true });
   }
+});
+
+test('Fish Audio Drama 3 保留表演指令、按角色选择音色并隐藏密钥', async (t) => {
+  const cacheDir = fs.mkdtempSync(path.join(os.tmpdir(), 'hakimi-fish-'));
+  t.after(() => fs.rmSync(cacheDir, { recursive: true, force: true }));
+  const config = normalizeTtsConfig({
+    engine: 'fish', enabled: true, fishApiKey: 'mock-key', fishVoiceId: 'default-id',
+    fishInstructions: '轻声', roleVoices: { demo: { engine: 'fish', fishVoiceId: 'role-id' } },
+  });
+  assert.equal(normalizeTtsConfig({ fishApiKey: '' }, config).fishApiKey, 'mock-key');
+  assert.equal(maskTtsConfig(config).hasFishApiKey, true);
+  assert.equal(Object.hasOwn(maskTtsConfig(config), 'fishApiKey'), false);
+  const text = '[笑]你好，<whisper>听到了吗</whisper>';
+  assert.ok(!cleanTextForTts(text).includes('[笑]'));
+  const audio = Buffer.concat([Buffer.from('ID3'), Buffer.alloc(512)]);
+  const result = await synthesizeSpeech({
+    text, config, roleName: 'demo', cacheDir,
+    fetchImpl: async (url, init) => {
+      assert.equal(url, 'https://api.fish.audio/v1/tts');
+      assert.equal(init.method, 'POST');
+      assert.equal(init.headers.model, 'drama-3');
+      assert.equal(init.headers.Authorization, 'Bearer mock-key');
+      assert.deepEqual(JSON.parse(init.body), { text: '[轻声] ' + text, reference_id: 'role-id', format: 'mp3' });
+      return new Response(audio, { headers: { 'content-type': 'audio/mpeg' } });
+    },
+  });
+  assert.equal(result.engineUsed, 'fish');
+  assert.deepEqual(fs.readFileSync(result.filePath), audio);
+});
+
+test('Fish Audio Drama 3 在缺少凭据时不发请求，拒绝非音频响应且不回显错误正文', async () => {
+  const cfg = { fishApiKey: 'mock-key', fishVoiceId: 'demo' };
+  await assert.rejects(synthesizeFishDrama3('你好', {}, assert.fail), /API Key/);
+  await assert.rejects(synthesizeFishDrama3('你好', { fishApiKey: 'test' }, assert.fail), /音色 ID/);
+  await assert.rejects(synthesizeFishDrama3('你好', cfg, async () => new Response('private', { status: 401 })),
+    err => err.message.includes('401') && !err.message.includes('private'));
+  await assert.rejects(synthesizeFishDrama3('你好', cfg, async () => new Response('x'.repeat(512))), /有效音频/);
 });

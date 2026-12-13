@@ -2953,12 +2953,13 @@ function syncTtsEnginePanels() {
   show('v2TtsGeminiPanel', engine === 'gemini');
   show('v2TtsGoogleCloudPanel', engine === 'googlecloud');
   show('v2TtsBreezePanel', engine === 'breeze');
+  show('v2TtsFishPanel', engine === 'fish');
   show('v2TtsOpenaiPanel', engine === 'openai');
   show('v2TtsGptPanel', engine === 'gptsovits');
   const pill = document.getElementById('v2TtsStatusPill');
   if (pill) {
     const enabled = document.getElementById('v2TtsEnabled')?.checked === true;
-    const names = { edge: 'Edge-TTS', doubao: '豆包语音', system: '系统语音', gemini: 'Gemini TTS', googlecloud: 'Google Cloud TTS', breeze: 'BreezeBlue 云端语音', openai: 'OpenAI 兼容', gptsovits: 'GPT-SoVITS' };
+    const names = { edge: 'Edge-TTS', doubao: '豆包语音', system: '系统语音', gemini: 'Gemini TTS', googlecloud: 'Google Cloud TTS', breeze: 'BreezeBlue 云端语音', fish: 'Fish Audio · Drama 3', openai: 'OpenAI 兼容', gptsovits: 'GPT-SoVITS' };
     pill.textContent = `${enabled ? '🟢 已启用' : '⏸ 未启用'} · ${names[engine] || engine}`;
     pill.className = enabled ? 'pill g' : 'pill';
   }
@@ -3009,7 +3010,7 @@ function renderTtsRoleBindingsList() {
   box.innerHTML = entries.map(([roleName, item]) => {
     const summary = [
       item.engine ? `引擎:${item.engine}` : '跟随全局引擎',
-      item.voice || item.doubaoVoice || item.geminiVoice || item.googlecloudVoice || item.breezeVoiceId || item.openaiVoice || '',
+      item.voice || item.doubaoVoice || item.geminiVoice || item.googlecloudVoice || item.breezeVoiceId || item.fishVoiceId || item.openaiVoice || '',
       item.gptsovitsRefAudio ? `参考音频:${item.gptsovitsRefAudio}` : '',
     ].filter(Boolean).join(' · ');
     return `<span class="pill" style="margin:2px 6px 2px 0;display:inline-flex;align-items:center;gap:6px">🎭 <b>${esc(roleName)}</b>（${esc(summary || '默认参数')}）<button type="button" class="small" data-tts-unbind-role="${esc(roleName)}" style="padding:0 6px;min-height:20px">移除</button></span>`;
@@ -3052,6 +3053,9 @@ function collectTtsConfigFromForm() {
     breezeInstructions: readTrim('v2TtsBreezeInstructions'),
     breezeGuidanceScale: Number.isFinite(Number(document.getElementById('v2TtsBreezeGuidanceScale')?.value)) ? Number(document.getElementById('v2TtsBreezeGuidanceScale').value) : 1,
     breezeSpeakerBoost: document.getElementById('v2TtsBreezeSpeakerBoost')?.checked !== false,
+    fishApiKey: readTrim('v2TtsFishKey'),
+    fishVoiceId: readTrim('v2TtsFishVoice'),
+    fishInstructions: readTrim('v2TtsFishInstructions'),
     openaiBaseUrl: readTrim('v2TtsOpenaiBaseUrl'),
     openaiApiKey: readTrim('v2TtsOpenaiKey'),
     openaiModel: readTrim('v2TtsOpenaiModel') || 'tts-1',
@@ -3130,6 +3134,10 @@ function fillTtsConfigForm(cfg) {
   setVal('v2TtsBreezeInstructions', cfg.breezeInstructions || '');
   const brzKeyEl = document.getElementById('v2TtsBreezeApiKey');
   if (brzKeyEl) brzKeyEl.placeholder = cfg.hasBreezeApiKey ? '已保存 Key（留空保持不变）' : '输入 brz_...（留空保持已存 Key）';
+  setVal('v2TtsFishVoice', cfg.fishVoiceId || '');
+  setVal('v2TtsFishInstructions', cfg.fishInstructions || '');
+  const fishKey = document.getElementById('v2TtsFishKey');
+  if (fishKey) fishKey.placeholder = cfg.hasFishApiKey ? '已保存 Key（留空保持不变）' : '填写 Fish Audio 密钥';
   setVal('v2TtsOpenaiBaseUrl', cfg.openaiBaseUrl || '');
   setVal('v2TtsOpenaiModel', cfg.openaiModel || 'tts-1');
   setVal('v2TtsOpenaiVoice', cfg.openaiVoice || 'alloy');
@@ -3196,6 +3204,7 @@ document.getElementById('v2TtsRoleBindAddBtn')?.addEventListener('click', () => 
     else if (targetEng === 'gemini') entry.geminiVoice = voiceId;
     else if (targetEng === 'googlecloud') entry.googlecloudVoice = voiceId;
     else if (targetEng === 'breeze') entry.breezeVoiceId = voiceId;
+    else if (targetEng === 'fish') entry.fishVoiceId = voiceId;
     else if (targetEng === 'openai') entry.openaiVoice = voiceId;
     else entry.voice = voiceId;
   }
@@ -3261,7 +3270,7 @@ document.getElementById('v2TtsSaveBtn')?.addEventListener('click', async functio
   try {
     const r = await api('/api/voice/tts/config', 'POST', { config: collectTtsConfigFromForm() });
     if (r?.ok && r.config) {
-      for (const kid of ['v2TtsDoubaoKey', 'v2TtsGeminiKey', 'v2TtsGcKey', 'v2TtsBreezeApiKey', 'v2TtsOpenaiKey']) {
+      for (const kid of ['v2TtsDoubaoKey', 'v2TtsGeminiKey', 'v2TtsGcKey', 'v2TtsBreezeApiKey', 'v2TtsFishKey', 'v2TtsOpenaiKey']) {
         const kel = document.getElementById(kid);
         if (kel) kel.value = '';
       }

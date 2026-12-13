@@ -55,7 +55,7 @@ export const GOOGLECLOUD_TTS_VOICES = Object.freeze([
   { id: 'yue-HK-Standard-D', name: 'yue-HK-Standard-D · 粤语男声 D', lang: 'yue-HK' },
 ]);
 
-export const TTS_ENGINES = Object.freeze(['edge', 'doubao', 'system', 'gemini', 'googlecloud', 'breeze', 'openai', 'gptsovits']);
+export const TTS_ENGINES = Object.freeze(['edge', 'doubao', 'system', 'gemini', 'googlecloud', 'breeze', 'fish', 'openai', 'gptsovits']);
 
 export const GPTSOVITS_SPLIT_METHODS = Object.freeze(['cut0', 'cut1', 'cut2', 'cut3', 'cut4', 'cut5']);
 
@@ -92,6 +92,9 @@ export const DEFAULT_TTS_CONFIG = Object.freeze({
   breezeInstructions: '',
   breezeGuidanceScale: 1,
   breezeSpeakerBoost: true,
+  fishApiKey: '',
+  fishVoiceId: '',
+  fishInstructions: '',
   openaiBaseUrl: '',
   openaiApiKey: '',
   openaiModel: 'tts-1',
@@ -406,6 +409,7 @@ function normalizeRoleVoiceEntry(rawEntry) {
     ['googlecloudLanguageCode', 24],
     ['breezeVoiceId', 120],
     ['breezeInstructions', 300],
+    ['fishVoiceId', 100],
     ['openaiVoice', 80],
     ['gptsovitsUrl', 240],
     ['gptsovitsRefAudio', 260],
@@ -506,6 +510,9 @@ export function normalizeTtsConfig(raw = {}, prev = null) {
     breezeInstructions: cleanStr(merged.breezeInstructions, 300),
     breezeGuidanceScale: clampFloat(merged.breezeGuidanceScale, 1.0, 10.0, DEFAULT_TTS_CONFIG.breezeGuidanceScale, 1),
     breezeSpeakerBoost: merged.breezeSpeakerBoost !== false,
+    fishApiKey: pickKey('fishApiKey', 'clearFishSecret'),
+    fishVoiceId: cleanStr(merged.fishVoiceId, 100),
+    fishInstructions: cleanStr(merged.fishInstructions, 300),
     openaiBaseUrl: cleanStr(merged.openaiBaseUrl, 240).replace(/\/+$/, ''),
     openaiApiKey: pickKey('openaiApiKey', 'clearOpenaiSecret'),
     openaiModel: cleanStr(merged.openaiModel, 80) || DEFAULT_TTS_CONFIG.openaiModel,
@@ -573,13 +580,14 @@ export function resolveRoleTtsConfig(baseConfig = {}, roleName = '') {
 
 export function maskTtsConfig(cfg = {}) {
   const norm = normalizeTtsConfig(cfg);
-  const { doubaoApiKey, geminiApiKey, googlecloudApiKey, breezeApiKey, openaiApiKey, ...rest } = norm;
+  const { doubaoApiKey, geminiApiKey, googlecloudApiKey, breezeApiKey, fishApiKey, openaiApiKey, ...rest } = norm;
   return {
     ...rest,
     hasDoubaoApiKey: Boolean(doubaoApiKey),
     hasGeminiApiKey: Boolean(geminiApiKey),
     hasGooglecloudApiKey: Boolean(googlecloudApiKey),
     hasBreezeApiKey: Boolean(breezeApiKey),
+    hasFishApiKey: Boolean(fishApiKey),
     hasOpenaiApiKey: Boolean(openaiApiKey),
   };
 }
@@ -587,7 +595,7 @@ export function maskTtsConfig(cfg = {}) {
 /**
  * 口语预处理：清洗 Markdown、URL、括号舞台动作与 Emoji，避免 TTS 机械读出符号。
  */
-export function cleanTextForTts(rawText, maxChars = 180) {
+export function cleanTextForTts(rawText, maxChars = 180, preserveDirections = false) {
   let s = String(rawText ?? '');
   if (!s.trim()) return '';
   s = s
@@ -599,10 +607,10 @@ export function cleanTextForTts(rawText, maxChars = 180) {
     .replace(/\{\{\s*k\s*[:：]\s*[^}]+?\s*\}\}/gi, ' ')
     // 过滤括号舞台动作如 （小声嘀咕） / (笑) / [拍一拍]
     .replace(/[（(][^）()\r\n]{1,30}[）)]/g, ' ')
-    .replace(/\[[^\]\r\n]{1,24}\]/g, ' ')
+    .replace(/\[[^\]\r\n]{1,24}\]/g, tag => preserveDirections && !/^\[CQ:/i.test(tag) ? tag : ' ')
     // 过滤 Emoji 符号段，防止念出奇怪名字或空白卡顿
     .replace(/[\u{1F300}-\u{1FAFF}\u{2600}-\u{27BF}]/gu, ' ')
-    .replace(/[*_~>#]+/g, ' ')
+    .replace(preserveDirections ? /[*_~#]+/g : /[*_~>#]+/g, ' ')
     .replace(/[\r\n]+/g, '，')
     .replace(/\s+/g, ' ')
     .trim();
@@ -1303,6 +1311,39 @@ export async function synthesizeBreezeTts(text, cfg, fetchImpl = proxyAwareFetch
   };
 }
 
+export async function synthesizeFishDrama3(text, cfg, fetchImpl = proxyAwareFetch) {
+  const key = cfg.fishApiKey?.trim();
+  const id = cfg.fishVoiceId?.trim();
+  if (!key) throw new Error('请填写 Fish Audio API Key');
+  if (!/^[a-zA-Z0-9_-]{1,100}$/.test(id || '')) throw new Error('请填写 Fish Audio 音色 ID，不能填写网页链接');
+  const direction = (cfg.fishInstructions || '').replace(/[\[\]\r\n]/g, ' ').trim();
+  const res = await fetchImpl('https://api.fish.audio/v1/tts', {
+    method: 'POST',
+    redirect: 'error',
+    signal: AbortSignal.timeout(45_000),
+    headers: { 'Content-Type': 'application/json', Authorization: 'Bearer ' + key, model: 'drama-3' },
+    body: JSON.stringify({
+      text: direction ? `[${direction}] ${text}` : text,
+      reference_id: id,
+      format: 'mp3',
+    }),
+  });
+  if (!res.ok) {
+    const tip = {
+      401: '检查密钥',
+      402: '检查账户余额',
+      403: '检查模型和音色权限',
+      422: '检查文本及音色 ID',
+      429: '请稍后重试',
+    }[res.status];
+    throw new Error('Fish Audio Drama 3 请求失败 HTTP ' + res.status + (tip ? '，' + tip : ''));
+  }
+  const buffer = await readLimitedResponseBuffer(res, MAX_TTS_RESPONSE_BYTES, 'Fish Audio');
+  const audio = detectTtsAudioFormat(buffer, res.headers?.get?.('content-type') || '', { strict: true });
+  if (buffer.length < 256 || !audio) throw new Error('Fish Audio 未返回有效音频');
+  return { buffer, mimeType: audio.mimeType, ext: audio.ext };
+}
+
 export async function synthesizeOpenAiTts(text, cfg, fetchImpl = proxyAwareFetch) {
   const base = String(cfg?.openaiBaseUrl || '').trim().replace(/\/+$/, '');
   const apiKey = String(cfg?.openaiApiKey || '').trim();
@@ -1407,7 +1448,7 @@ export async function synthesizeSpeech({
     throw new Error(resolvedRole.strictBlockReason);
   }
   const cfg = resolvedRole.config;
-  const cleanText = cleanTextForTts(text, cfg.maxTextChars);
+  const cleanText = cleanTextForTts(text, cfg.maxTextChars, cfg.engine === 'fish');
   if (!cleanText) {
     throw new Error('语音文本清洗后为空，请传入有效的中文或口语短句');
   }
@@ -1435,6 +1476,8 @@ export async function synthesizeSpeech({
     result = await synthesizeGoogleCloudTts(cleanText, cfg, fetchImpl);
   } else if (cfg.engine === 'breeze') {
     result = await synthesizeBreezeTts(cleanText, cfg, fetchImpl);
+  } else if (cfg.engine === 'fish') {
+    result = await synthesizeFishDrama3(cleanText, cfg, fetchImpl);
   } else if (cfg.engine === 'openai') {
     result = await synthesizeOpenAiTts(cleanText, cfg, fetchImpl);
   } else if (cfg.engine === 'gptsovits') {

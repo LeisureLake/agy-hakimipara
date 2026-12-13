@@ -995,7 +995,14 @@ export function startConsoleServerRuntime(deps) {
         };
       }
       res.writeHead(status, { 'content-type': 'application/json; charset=utf-8', ...SECURITY_HEADERS });
-      res.end(JSON.stringify(obj, null, 2));
+      // Also redact voice credentials nested inside social config and preset snapshots.
+      res.end(JSON.stringify(obj, (key, value) => {
+        if (key === 'tts' && value && typeof value === 'object' &&
+            Object.keys(value).some(field => /ApiKey$/.test(field) && !field.startsWith('has'))) {
+          return maskTtsConfig(value);
+        }
+        return value;
+      }, 2));
     };
     const readBody = (opts = undefined) => new Promise((resolve, reject) => {
       const customLimit = typeof opts === 'number' ? opts : opts?.maxBytes;

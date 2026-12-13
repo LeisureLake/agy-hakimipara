@@ -1710,7 +1710,8 @@
           <option value="gemini">Gemini 3.8 Flash TTS（高拟真情感 · 需 Key）</option>
           <option value="googlecloud">Google Cloud TTS（独立配额 · 普通话/粤语 · 需 Key）</option>
           <option value="breeze">BreezeBlue 云端语音（原生 xi-api-key · breeze-tts-2）</option>
-          <option value="openai">OpenAI 兼容 TTS（硅基流动 / Fish / 中转）</option>
+          <option value="fish">Fish Audio · Drama 3（官方）</option>
+          <option value="openai">OpenAI 兼容 TTS（硅基流动 / 中转）</option>
           <option value="gptsovits">本地 GPT-SoVITS / CosyVoice（HTTP 克隆音色）</option>
         </select>
       </div>
@@ -1898,6 +1899,19 @@
           <label class="u-flex-1">Base URL（可留空）</label><input class="u-flex-2" type="text" id="v2TtsBreezeBaseUrl" placeholder="默认 https://api.breeze.blue/v1">
         </div>
       </div>
+      <div id="v2TtsFishPanel" hidden>
+        <p class="meta">使用 Fish Audio 官方接口，模型 drama-3。试听和合成会将文本发送至 Fish Audio 并消耗账户额度。</p>
+        <div class="row">
+          <label for="v2TtsFishKey">Fish API Key</label>
+          <input class="u-flex-1" type="password" id="v2TtsFishKey" autocomplete="new-password" placeholder="填写官方密钥">
+          <label for="v2TtsFishVoice">音色 ID</label>
+          <input class="u-flex-1" type="text" id="v2TtsFishVoice" maxlength="100" placeholder="reference_id">
+        </div>
+        <div class="row">
+          <label for="v2TtsFishInstructions">表演指令（可选）</label>
+          <input class="u-flex-1" type="text" id="v2TtsFishInstructions" maxlength="300" placeholder="例如 轻快自然，带一点笑意">
+        </div>
+      </div>
       <div id="v2TtsOpenaiPanel" hidden>
         <div class="row">
           <label class="u-flex-1">Base URL</label><input class="u-flex-2" type="text" id="v2TtsOpenaiBaseUrl" placeholder="https://api.siliconflow.cn/v1">
@@ -1949,6 +1963,7 @@
             <option value="gemini">Gemini TTS</option>
             <option value="googlecloud">Google Cloud</option>
             <option value="breeze">Breeze</option>
+            <option value="fish">Fish Audio · Drama 3（官方）</option>
             <option value="openai">OpenAI TTS</option>
             <option value="gptsovits">GPT-SoVITS</option>
           </select>
