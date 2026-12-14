@@ -9911,7 +9911,7 @@ test('agy-image-studio outfit extraction: 扒衣提示词、上传/库内提取�
       readConfigObject: () => ({}),
       atomicWriteJson: () => {},
       extractImageImpl: async ({ prompt, referenceImages, outputDir, style }) => {
-        extractCalls.push({ prompt, refLen: referenceImages?.length || 0, style });
+        extractCalls.push({ prompt, referenceImages, style });
         fs.mkdirSync(outputDir, { recursive: true });
         generatedOutPath = path.join(outputDir, `out-${extractCalls.length}.png`);
         fs.writeFileSync(generatedOutPath, validPng);
@@ -9949,7 +9949,8 @@ test('agy-image-studio outfit extraction: 扒衣提示词、上传/库内提取�
     assert.match(res1?.previewDataUrl || '', /^data:image\/png;base64,/);
     assert.equal(fs.existsSync(generatedOutPath), false, '临时出图文件应已被自动清理');
     assert.equal(extractCalls.length, 1);
-    assert.equal(extractCalls[0].refLen, 1);
+    const expectedRefs = [{ buffer: validPng, mimeType: 'image/png' }];
+    assert.deepEqual(extractCalls[0].referenceImages, expectedRefs, '上传的原图应按生图接口要求传递内容和 MIME 类型');
     assert.match(extractCalls[0].prompt, /fashion design reference sheet/);
 
     // 入库后生图匹配直接命中该服饰
@@ -9971,6 +9972,7 @@ test('agy-image-studio outfit extraction: 扒衣提示词、上传/库内提取�
     assert.equal(res2?.ok, true);
     assert.equal(res2?.saved, false);
     assert.equal(res2?.suggestedName, '小猫日常立绘·套装');
+    assert.deepEqual(extractCalls[1].referenceImages, expectedRefs, '图库原图也应传递内容和 MIME 类型');
     assert.equal(store.list().filter((x) => x.category === 'outfit').length, 1);
 
     // 3) 前端 HTML / JS 接线校验
