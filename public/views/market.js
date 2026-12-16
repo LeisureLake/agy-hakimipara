@@ -11,6 +11,9 @@ var marketHighlightPluginId;
 var MARKET_TAB_ORDER;
 var HIDDEN_PLUGINS_STORAGE_KEY;
 var extGuideCache;
+var extPanelHtmlCache;
+var __extPanelEntries;
+var __extPanelMsgBound;
 var __lastExtensionsPayload;
 var MARKET_FALLBACK_MODULES;
 var MKT_ICO;
@@ -28,6 +31,9 @@ function ensureMarketVarsInit() {
   if (!Array.isArray(MARKET_TAB_ORDER)) MARKET_TAB_ORDER = ['browse', 'installed', 'source'];
   if (!HIDDEN_PLUGINS_STORAGE_KEY) HIDDEN_PLUGINS_STORAGE_KEY = 'agy-hakimipara-hidden-plugins';
   if (!(extGuideCache instanceof Map)) extGuideCache = new Map();
+  if (!(extPanelHtmlCache instanceof Map)) extPanelHtmlCache = new Map();
+  if (!Array.isArray(__extPanelEntries)) __extPanelEntries = [];
+  if (__extPanelMsgBound === undefined) __extPanelMsgBound = false;
   if (__lastExtensionsPayload === undefined) __lastExtensionsPayload = null;
   if (!modPublishState || typeof modPublishState !== 'object') {
     modPublishState = { currentId: '', lastInspected: null, busy: false };
@@ -539,6 +545,18 @@ function renderSetupGuideHtml(ext, state) {
       )).join('')}</div>`
     : '';
 
+  const panelHtml = guide.panelAction
+    ? `<div class="ext-subpanel u-mt-8">
+      <div class="ext-subpanel-head">
+        <strong>${MKT_ICO.puzzle}${esc(guide.panelTitle || ext.name || id)}</strong>
+        <button type="button" class="small" data-ext-panel-refresh="${id}" data-ext-panel-action="${esc(guide.panelAction)}">${MKT_ICO.refresh}刷新面板</button>
+      </div>
+      <div data-ext-panel-host="${id}" data-ext-panel-action="${esc(guide.panelAction)}" data-ext-panel-height="${Number(guide.panelHeight) || 740}">
+        <div class="meta">正在加载插件交互面板…</div>
+      </div>
+    </div>`
+    : '';
+
   return `<div class="ext-guide-card">
     <div class="ext-subpanel-head">
       <strong>${MKT_ICO.compass}${esc(guide.title || '初始化引导')}</strong>
@@ -546,11 +564,168 @@ function renderSetupGuideHtml(ext, state) {
     </div>
     ${guide.summary ? `<div class="meta">${esc(guide.summary)}</div>` : ''}
     ${guide.notice ? `<div class="ext-guide-notice">${esc(guide.notice)}</div>` : ''}
+    ${panelHtml}
     ${checksHtml ? `<div class="ext-guide-checks">${checksHtml}</div>` : ''}
     ${stepsHtml ? `<div class="ext-guide-steps">${stepsHtml}</div>` : ''}
     ${linksHtml}
     <div class="meta" data-ext-guide-out="${id}" style="white-space:pre-wrap;word-break:break-word"></div>
   </div>`;
+}
+
+async function openExtensionLoopbackUrl(targetUrl) {
+  const cleanUrl = String(targetUrl || '').trim();
+  if (!/^http:\/\/(?:127\.0\.0\.1|localhost|\[::1\]|::1)(?::\d+)?\//i.test(cleanUrl)) {
+    return { ok: false, error: '仅允许打开本机回环地址' };
+  }
+  try {
+    const br = await api('/api/open-browser', 'POST', { url: cleanUrl });
+    if (br?.ok && (!br.url || br.url === cleanUrl)) {
+      if (typeof showConsoleToast === 'function') showConsoleToast('🌐 已在系统默认浏览器打开本地页面');
+      return { ok: true, url: cleanUrl };
+    }
+  } catch {}
+  let copied = false;
+  try {
+    if (typeof copyTextWithFallback === 'function') copied = await copyTextWithFallback(cleanUrl);
+    else if (navigator?.clipboard?.writeText) {
+      await navigator.clipboard.writeText(cleanUrl);
+      copied = true;
+    }
+  } catch {}
+  try { window.open?.(cleanUrl, '_blank', 'noopener,noreferrer'); } catch {}
+  if (typeof showConsoleToast === 'function') {
+    showConsoleToast(copied ? `🌐 已复制本地地址到剪贴板：${cleanUrl}` : `🌐 请在浏览器打开：${cleanUrl}`);
+  }
+  return { ok: copied, url: cleanUrl, fallback: true };
+}
+
+function ensureExtensionPanelMessageBridge() {
+  ensureMarketVarsInit();
+  if (__extPanelMsgBound || typeof window.addEventListener !== 'function') return;
+  __extPanelMsgBound = true;
+  window.addEventListener('message', (ev) => {
+    const data = ev?.data;
+    if (!data || typeof data !== 'object') return;
+    const type = String(data.type || '');
+    if (type !== 'hakimi-ext-action' && type !== 'hakimi-ext-open-url' && type !== 'hakimi-ext-resize') return;
+    __extPanelEntries = __extPanelEntries.filter((entry) => Boolean(entry?.iframe?.isConnected !== false));
+    const entry = __extPanelEntries.find((item) => item?.iframe?.contentWindow && ev.source === item.iframe.contentWindow);
+    if (!entry) return;
+
+    const replyToIframe = (payload) => {
+      try {
+        entry.iframe.contentWindow?.postMessage(payload, '*');
+      } catch {}
+    };
+
+    if (type === 'hakimi-ext-resize') {
+      const rawH = Number(data.height);
+      if (Number.isFinite(rawH)) {
+        const clampedH = Math.max(320, Math.min(1200, Math.round(rawH)));
+        entry.iframe.style.height = `${clampedH}px`;
+      }
+      return;
+    }
+
+    if (type === 'hakimi-ext-open-url') {
+      void openExtensionLoopbackUrl(data.url).then((res) => {
+        replyToIframe({ type: 'hakimi-ext-open-result', reqId: data.reqId, ok: Boolean(res?.ok), error: res?.error || '' });
+      });
+      return;
+    }
+
+    const action = String(data.action || '').trim();
+    if (!/^[a-zA-Z0-9_-]{1,48}$/.test(action)) {
+      replyToIframe({ type: 'hakimi-ext-result', reqId: data.reqId, ok: false, error: '非法的扩展动作名' });
+      return;
+    }
+    void api('/api/extensions/action', 'POST', {
+      id: entry.extId,
+      action,
+      payload: data.payload,
+    }).then((r) => {
+      replyToIframe({
+        type: 'hakimi-ext-result',
+        reqId: data.reqId,
+        ok: Boolean(r?.ok),
+        result: r?.result,
+        error: r?.error || '',
+      });
+    }).catch((err) => {
+      replyToIframe({
+        type: 'hakimi-ext-result',
+        reqId: data.reqId,
+        ok: false,
+        error: err?.message || String(err),
+      });
+    });
+  });
+}
+
+async function mountExtensionSandboxedPanel(hostEl, { force = false } = {}) {
+  ensureMarketVarsInit();
+  if (!hostEl) return;
+  const extId = String(hostEl.dataset?.extPanelHost || '').trim();
+  const panelAction = String(hostEl.dataset?.extPanelAction || '').trim();
+  if (!extId || !/^[a-zA-Z0-9_-]{1,48}$/.test(panelAction)) return;
+  if (!force && hostEl.dataset.extPanelMounted === '1' && hostEl.querySelector?.('iframe')) return;
+
+  const rawHeight = Number(hostEl.dataset?.extPanelHeight);
+  const panelHeight = Number.isFinite(rawHeight) ? Math.max(320, Math.min(1200, Math.round(rawHeight))) : 740;
+  const cacheKey = `${extId}:${panelAction}`;
+  const reqSeq = String((Number(hostEl.dataset.extPanelSeq || '0') || 0) + 1);
+  hostEl.dataset.extPanelSeq = reqSeq;
+
+  let html = !force ? (extPanelHtmlCache.get(cacheKey) || '') : '';
+  if (!html) {
+    try {
+      const r = await api('/api/extensions/action', 'POST', { id: extId, action: panelAction });
+      if (hostEl.dataset.extPanelSeq !== reqSeq) return;
+      if (!r?.ok) {
+        hostEl.innerHTML = `<div class="meta err">交互面板加载失败：${esc(r?.error || '未知错误')}</div>`;
+        return;
+      }
+      html = typeof r?.result === 'string'
+        ? r.result
+        : (typeof r?.result?.html === 'string' ? r.result.html : '');
+      if (!html) {
+        hostEl.innerHTML = '<div class="meta err">插件未返回有效的交互面板 HTML 内容</div>';
+        return;
+      }
+      if (html.length > 512 * 1024) {
+        hostEl.innerHTML = '<div class="meta err">插件交互面板体积超过 512KB 安全上限，已阻止渲染</div>';
+        return;
+      }
+      extPanelHtmlCache.set(cacheKey, html);
+    } catch (err) {
+      if (hostEl.dataset.extPanelSeq !== reqSeq) return;
+      hostEl.innerHTML = `<div class="meta err">交互面板加载异常：${esc(err?.message || err)}</div>`;
+      return;
+    }
+  }
+
+  const iframe = document.createElement('iframe');
+  iframe.setAttribute('sandbox', 'allow-scripts');
+  iframe.setAttribute('referrerpolicy', 'no-referrer');
+  iframe.setAttribute('title', `${extId} 沙箱交互面板`);
+  if (iframe.style) {
+    iframe.style.width = '100%';
+    iframe.style.height = `${panelHeight}px`;
+    iframe.style.border = '0';
+    iframe.style.borderRadius = '14px';
+    iframe.style.display = 'block';
+    iframe.style.background = 'transparent';
+  }
+  iframe.srcdoc = html;
+  if (typeof hostEl.replaceChildren === 'function') hostEl.replaceChildren(iframe);
+  else {
+    hostEl.innerHTML = '';
+    hostEl.appendChild(iframe);
+  }
+  hostEl.dataset.extPanelMounted = '1';
+  __extPanelEntries = __extPanelEntries.filter((e) => e?.iframe && e.iframe.isConnected !== false && e.extId !== extId);
+  __extPanelEntries.push({ extId, iframe });
+  ensureExtensionPanelMessageBridge();
 }
 
 async function fetchExtensionSetupGuide(extId, { force = false } = {}) {
@@ -583,6 +758,23 @@ async function fetchExtensionSetupGuide(extId, { force = false } = {}) {
 
 function bindSetupGuideEvents(rootEl) {
   if (!rootEl) return;
+  rootEl.querySelectorAll('[data-ext-panel-host]').forEach((hostEl) => {
+    void mountExtensionSandboxedPanel(hostEl);
+  });
+  rootEl.querySelectorAll('[data-ext-panel-refresh]').forEach((btn) => btn.addEventListener('click', () => {
+    const id = btn.dataset.extPanelRefresh || '';
+    const hostEl = rootEl.querySelector(`[data-ext-panel-host="${cssAttrEsc(id)}"]`);
+    if (hostEl) void mountExtensionSandboxedPanel(hostEl, { force: true });
+  }));
+  rootEl.querySelectorAll('a.ext-guide-extlink[href], .ext-guide-links a[href]').forEach((a) => {
+    const rawHref = String(a.getAttribute('href') || '').trim();
+    if (/^http:\/\/(?:127\.0\.0\.1|localhost|\[::1\]|::1)(?::\d+)?\//i.test(rawHref)) {
+      a.addEventListener('click', (ev) => {
+        ev.preventDefault();
+        void openExtensionLoopbackUrl(rawHref);
+      });
+    }
+  });
   rootEl.querySelectorAll('[data-ext-guide-refresh]').forEach((btn) => btn.addEventListener('click', () => {
     void fetchExtensionSetupGuide(btn.dataset.extGuideRefresh, { force: true });
   }));

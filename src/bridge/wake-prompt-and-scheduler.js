@@ -956,13 +956,23 @@ export function createWakePromptAndScheduler(deps) {
       dietMeta.loreSkipped = loreSkipped;
     }
     const effCompanionLine = ambientSkipped ? '' : companionLine;
+    const rawPendingExtPrompt = st.pendingExtExtraPrompt;
+    st.pendingExtExtraPrompt = null;
+    const extExtraPromptText = (!providerActive
+      && rawPendingExtPrompt
+      && typeof rawPendingExtPrompt.text === 'string'
+      && rawPendingExtPrompt.text.trim()
+      && (Date.now() - Number(rawPendingExtPrompt.at || 0)) < 60_000)
+      ? rawPendingExtPrompt.text.trim().slice(0, 1200)
+      : '';
+    const extExtraPromptLine = extExtraPromptText ? `${extExtraPromptText}\n\n` : '';
     const effScheduleLine = ambientSkipped ? '' : scheduleLine;
     const effGroupStyleLine = ambientSkipped ? '' : groupStyleLine;
     const effCrossGroupLine = crossGroupSkipped ? '' : crossGroupLine;
     const loreLine = providerActive || loreSkipped ? '' : rawLoreLine;
     // 将固定不变的静态角色设定与行为契约严格置顶、易变秒级时间与未读状态后置，最大化免 CLI 云端 Prefix Cache 命中率
     const staticPrefixBlock = roleLine + identityLine + initialPromptLine + antiAiLine + chineseThinkingLine + proactiveLine + preSleepLine;
-    const dynamicTurnBlock = effectiveTokenLine + providerMemLine + effAffectionGuideLine + ownerProactiveGuideLine + effSharedMemLine + memoryLine + effGroupStyleLine + effCrossGroupLine + effScheduleLine + effCompanionLine + effWakeLine + imageGenLine + refImageLine + ttsLine + reminderLine + musicLine + biliLine + composerLine + effLazyToolHintLine + loreLine + effSqliteMemLine + episodeLine + stickerLine + kaomojiLine + carryoverLine + collectStickerHintLine + effReplyLine + participationLine + statusLine + timeSenseLine;
+    const dynamicTurnBlock = effectiveTokenLine + providerMemLine + effAffectionGuideLine + ownerProactiveGuideLine + effSharedMemLine + memoryLine + effGroupStyleLine + effCrossGroupLine + effScheduleLine + effCompanionLine + extExtraPromptLine + effWakeLine + imageGenLine + refImageLine + ttsLine + reminderLine + musicLine + biliLine + composerLine + effLazyToolHintLine + loreLine + effSqliteMemLine + episodeLine + stickerLine + kaomojiLine + carryoverLine + collectStickerHintLine + effReplyLine + participationLine + statusLine + timeSenseLine;
     const base = staticPrefixBlock + dynamicTurnBlock;
     const effBase = useDiet ? (roleLine + initialPromptLine + effPreSleepLine + dynamicTurnBlock) : base;
     const triggeredSeq = wakeReasonSeq(reason);
@@ -1219,16 +1229,36 @@ export function createWakePromptAndScheduler(deps) {
       log(`[reserved2] 跳过空唤醒 ${key}（${reason}）：当前无未读消息 (unreadCount=0)`);
       return;
     }
+    st.pendingExtExtraPrompt = null;
     if (extensionManager) {
+      const recentUserText = (Array.isArray(st.unread) ? st.unread : [])
+        .filter((m) => m && !m.isSelf)
+        .slice(-3)
+        .map((m) => String(m.plain || m.text || '').trim())
+        .filter(Boolean)
+        .join('\n')
+        .slice(0, 300);
       const wakeHook = await extensionManager.runHook('onBeforeWake', {
         sessionKey: key,
         reason,
         unreadCount: Array.isArray(st.unread) ? st.unread.length : 0,
+        isOwnerSession: Boolean(typeof checkOwnerChat === 'function' && checkOwnerChat(key)),
+        recentUserText,
       });
       if (wakeHook?.skip) {
         rollbackFactCheckAutoCooldown(key, reason);
         log(`[extensions] 扩展钩子跳过唤醒 ${key}（${reason}）`);
         return;
+      }
+      if (Array.isArray(wakeHook?.extraPrompts) && wakeHook.extraPrompts.length > 0) {
+        const mergedExtra = wakeHook.extraPrompts
+          .map((item) => String(item?.text || '').trim())
+          .filter(Boolean)
+          .join('\n\n')
+          .slice(0, 1200);
+        if (mergedExtra) {
+          st.pendingExtExtraPrompt = { text: mergedExtra, at: Date.now() };
+        }
       }
     }
     if (isConversationBusyV2(key, st)) {
