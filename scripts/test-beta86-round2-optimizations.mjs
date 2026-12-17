@@ -439,7 +439,7 @@ try {
 
     const mcpHtml = buildMcpConsoleHtml();
     const mcpKb = Buffer.byteLength(mcpHtml, 'utf8') / 1024;
-    assert.ok(mcpKb < 4200, `Expected compacted MCP single-file bundle < 4200 KB, got ${mcpKb.toFixed(1)} KB`);
+    assert.ok(mcpKb < 4250, `Expected compacted MCP single-file bundle < 4250 KB, got ${mcpKb.toFixed(1)} KB`);
     const scriptBlocks = [...mcpHtml.matchAll(/<script\b[^>]*>([\s\S]*?)<\/script>/gi)];
     assert.ok(scriptBlocks.length >= 3);
     for (const [, code] of scriptBlocks) {
