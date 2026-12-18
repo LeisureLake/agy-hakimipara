@@ -1,0 +1,17 @@
+{
+  "id": "heybox-community",
+  "name": "小黑盒社区 · 只读版",
+  "version": "1.1.1",
+  "description": "提供小黑盒官网、搜索入口及公开帖子链接整理。不接账号、不抓取内容、不执行写入。",
+  "module": "daily",
+  "capsuleId": "heybox-community",
+  "capsuleLabel": "小黑盒社区",
+  "tags": ["小黑盒", "只读", "游戏"],
+  "author": "1145-abc；HAKIMI☆PARA Community 维护只读版",
+  "license": "MIT",
+  "homepage": "https://www.xiaoheihe.cn/",
+  "api": 1,
+  "minPluginVersion": "3.2.0",
+  "requires": [],
+  "capabilities": []
+}
