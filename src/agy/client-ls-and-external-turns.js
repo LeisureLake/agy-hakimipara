@@ -646,9 +646,12 @@ export async function executeExternalApiTurnMethod(session, job, provider = 'ope
         conversationId: session.conversationId || '',
         sessionKey,
         boundToken,
+        incomingBiliDmReply: job.incomingBiliDmReply,
         requestedModel,
         isQuotaFallback,
-        promptText: promptForExternal,
+        promptText: boundToken
+          ? promptForExternal.replaceAll(boundToken, '[会话令牌由工具自动绑定]')
+          : promptForExternal,
         workspaceDir: this.workspaceDir,
         stateDir,
         sqliteMemory: this.sqliteMemory,

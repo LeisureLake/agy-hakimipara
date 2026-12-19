@@ -1594,6 +1594,7 @@ export async function executeExternalChatTurn({
   conversationId = '',
   sessionKey = '',
   boundToken = '',
+  incomingBiliDmReply = null,
   bridgeControlUrl = '',
   requestedModel = '',
   isQuotaFallback = false,
@@ -1668,18 +1669,18 @@ export async function executeExternalChatTurn({
     const hasBridgeSessionAuth = Boolean(
       sessionKey && boundToken && sessionKey !== 'semantic-aux' && !String(sessionKey).startsWith('internal:'),
     );
-    const intentRes = isV2EnvelopeTurn
-      ? sniffExternalToolIntents(promptText, { hasBridgeSessionAuth })
-      : null;
-    if (!useIntentGate || intentRes?.hasAnyIntent) {
+    const intentRes = sniffExternalToolIntents(promptText, { hasBridgeSessionAuth });
+    if (!useIntentGate || intentRes.hasAnyIntent || incomingBiliDmReply) {
       const built = buildDefaultExternalChatToolset({
         sessionKey,
         boundToken,
+        incomingBiliDmReply,
         bridgeControlUrl,
         stateDir,
         workspaceDir,
         fetchImpl,
-        includeReminder: !isV2EnvelopeTurn || intentRes?.matchedTools.has('qq_reminder_add'),
+        includeReminder: !isV2EnvelopeTurn || intentRes.matchedTools.has('qq_reminder_add'),
+        includeStickerCollection: intentRes.matchedTools.has('qq_collect_sticker'),
         ...(useIntentGate && intentRes ? { intentFilter: intentRes.matchedTools } : {}),
       });
       activeTools = built.tools;

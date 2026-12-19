@@ -401,6 +401,13 @@ export function createBilibiliRoutes(ctx) {
       }
       if (req.method === 'POST' && url.pathname === '/api/bili/agent/send-dm') {
         const caller = resolveBiliCaller(bCfg);
+        const externalReply = req.headers['x-hakimi-external-turn'] === '1';
+        if (externalReply && (!caller?.valid
+            || !['bili-owner-dm', 'bili-friend-dm'].includes(caller.kind)
+            || !caller.mid || !bCfg.enabled || !bCfg.listenDm)) {
+          sendJson({ ok: false, error: '备用模型只可回复已授权的当前 B 站私信' }, 403);
+          return true;
+        }
         const ownerOrRoamKinds = new Set(['console', 'desktop-owner', 'qq-owner', 'bili-owner-dm', 'bili-roam']);
         const isOwnerOrRoam = caller?.valid && ownerOrRoamKinds.has(caller.kind);
         const isFriendDmCaller = caller?.valid && caller.kind === 'bili-friend-dm' && Boolean(caller.mid);
@@ -416,6 +423,10 @@ export function createBilibiliRoutes(ctx) {
           }
           const body = await readBody();
           const rawToMid = String(body?.toMid || '').trim();
+          if (externalReply && (rawToMid !== caller.mid || body?.stickerId)) {
+            sendJson({ ok: false, error: '备用模型仅可向当前私信对象发送文本' }, 403);
+            return true;
+          }
           if (isFriendDmCaller && rawToMid && rawToMid !== caller.mid) {
             sendJson({ ok: false, error: `权限拒绝：好友私信会话 (UID:${caller.mid}) 仅可回复当前好友，禁止发往其他 UID` }, 403);
             return true;
@@ -428,6 +439,10 @@ export function createBilibiliRoutes(ctx) {
             ? caller.mid
             : (isOwnerInboxCaller ? String(bCfg.ownerMid).trim() : (rawToMid || String(bCfg.ownerMid || '').trim()));
           const textMsg = String(body?.text || '').trim();
+          if (externalReply && (!textMsg || textMsg.length > 500)) {
+            sendJson({ ok: false, error: '备用模型私信正文必须为 1–500 字' }, 400);
+            return true;
+          }
           if (textMsg) {
             const hasLiveTok = Boolean(hasKnownTokenFragment(textMsg));
             const dmGuard = evaluateReplyGuard(textMsg, { shouldAudit: true, hasKnownTokenFragment });

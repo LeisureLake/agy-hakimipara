@@ -1033,6 +1033,7 @@ export function createMuxAndNoticeRuntime({
                                 stickerEntries: visibleStickers,
                                 replyText: (bubbles.length ? bubbles : [streamSt?.lastSentText || '']).join(' '),
                                 recentMessages: stFast.recentMessages,
+                                currentKey: key,
                                 lastStickerId: stFast.lastAutoStickerId || '',
                               });
                               if (pickedSticker?.id) {

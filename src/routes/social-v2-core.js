@@ -824,6 +824,7 @@ export function createSocialV2CoreRoutes(ctx) {
             stickerEntries: visibleStickers,
             replyText: messages.join(' '),
             recentMessages: st.recentMessages,
+            currentKey: key,
             lastStickerId: st.lastAutoStickerId || '',
           });
           if (pickedSticker?.id) {

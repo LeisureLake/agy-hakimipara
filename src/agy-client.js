@@ -2206,6 +2206,11 @@ export class AgyApiClient {
         wakeTiming: payload.wakeTiming,
         guidedWake: payload.guidedWake === true,
         rawEnvelope: payload.rawEnvelope === true,
+        ...(typeof payload.incomingBiliDmMid === 'string'
+          && /^\d{1,20}$/.test(payload.incomingBiliDmMid)
+          && sessionId === `bili-dm:${payload.incomingBiliDmMid}`
+          ? { incomingBiliDmReply: { mid: payload.incomingBiliDmMid, attempted: false } }
+          : {}),
         ...(payload.registerSandbox !== undefined ? { registerSandbox: Boolean(payload.registerSandbox) } : {}),
       });
       session.updatedAt = Date.now();

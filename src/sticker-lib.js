@@ -732,9 +732,11 @@ export function buildStickerContext(entries, max = 8, currentKey = '', options =
 
   // 3) 偷图优先保底（最多占 2 席）：优先把刚从本群友偷来的梗图摆出来，方便下轮直接反杀/玩梗
   const collectedCap = Math.min(2, Math.max(1, Math.floor(targetMax * 0.25)));
+  const isAiCollected = (e) => e.pack === 'collected' || e.source === 'ai' || (e.source === 'qq' && e.pack === 'qq' && e.collectedScope && e.collectedScope !== 'global');
+  const isQqFavorite = (e) => e.source === 'qq' && e.pack === 'qq';
   const collectedCandidates = freshPool
-    .filter((e) => !pickedIds.has(e.id) && (e.pack === 'collected' || e.source === 'ai'))
-    .sort((a, b) => (a.useCount || 0) - (b.useCount || 0) || String(b.createdAt || '').localeCompare(String(a.createdAt || '')));
+    .filter((e) => !pickedIds.has(e.id) && (isAiCollected(e) || isQqFavorite(e)))
+    .sort((a, b) => Number(Boolean(isAiCollected(b))) - Number(Boolean(isAiCollected(a))) || (a.useCount || 0) - (b.useCount || 0) || String(b.createdAt || '').localeCompare(String(a.createdAt || '')));
   let collectedAdded = 0;
   for (const e of collectedCandidates) {
     if (collectedAdded >= collectedCap || picked.length >= targetMax) break;
@@ -781,7 +783,7 @@ export function buildStickerContext(entries, max = 8, currentKey = '', options =
     const label = (cleanDesc && e.localNote && cleanDesc !== e.localNote)
       ? `${cleanDesc}（${e.localNote}）`
       : (e.localNote || cleanDesc || '（无备注，可先看图）');
-    const stolenTag = (e.pack === 'collected' || e.source === 'ai') ? '[偷来的图] ' : '';
+    const stolenTag = isAiCollected(e) ? '[偷来的图] ' : (isQqFavorite(e) ? '[QQ收藏] ' : '');
     const extra = e.tags?.length ? ` [${e.tags.slice(0, 6).join('/')}]` : '';
     const usedText = e.useCount ? `（用过${e.useCount}次）` : '';
     return `- (${e.id}) ${stolenTag}${label}${extra}${usedText}`;

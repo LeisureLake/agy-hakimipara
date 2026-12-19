@@ -333,7 +333,8 @@ const EXT_TIME_INTENT_RE = /几点|几号|星期[一二三四五六日天几]|�
 const EXT_SEARCH_INTENT_RE = /搜一下|搜一搜|查一下|查一查|帮我查|帮我搜|上网查|联网|百度|谷歌|百科|维基|新闻|热搜|天气|气温|下雨|台风|最新|汇率|股价|比分|票房|攻略|评测|配置|多少钱|价格|什么时候出|发售|是谁|是什么|什么梗|啥梗|新梗|黑话|谐音梗|空耳|叮咚鸡|南北绿豆|怎么回事|发生了什么|原理|科普/i;
 const EXT_IMAGE_INTENT_RE = /搜图|找图|找张|发张|来张|给张|求张|看看.*(?:图|照片)|壁纸|梗图|配图|美图|猫图/i;
 const EXT_MEMORY_INTENT_RE = /记得|还记不记|忘了吗|忘记|喜好|喜欢吃|最爱吃|爱吃|爱玩|讨厌|忌口|过敏|生日|约定|答应|以前|之前|上次|去年|当时|说过|聊过|档案|印象|我是谁|我叫什么|我的名字/i;
-const EXT_STICKER_INTENT_RE = /表情|贴纸|斗图/i;
+const EXT_STICKER_INTENT_RE = /表情|贴纸|斗图|梗图|偷图/i;
+const EXT_STICKER_COLLECT_RE = /偷图|(?:收藏|收下|存下|存进|收录|保存).{0,14}(?:图|表情|贴纸|这张|那张)|(?:图|表情|贴纸).{0,14}(?:收藏|收下|存下|存进|收录|保存)|(?:把|将).{0,16}(?:这张|这图|这只|那张).{0,14}(?:收藏|收下|存下|存进|收录|保存)/i;
 const EXT_BILI_INTENT_RE = /bilibili\.com|b23\.tv|bili2233\.cn|\bBV[0-9A-Za-z]{10}\b|\bav\d{4,}\b|B站|哔哩哔哩|UP主|弹幕/i;
 const EXT_COMPOSE_INTENT_RE = /(?:编曲|作曲|写(?:一)?首(?:曲|歌|BGM|旋律|钢琴|音乐)|编(?:一)?首|弹(?:一)?首|配乐|伴奏|八音盒|\bmidi\b|hakimi_score)/i;
 
@@ -354,6 +355,10 @@ export function sniffExternalToolIntents(promptText = '', { hasBridgeSessionAuth
   if (hasBridgeSessionAuth && EXT_STICKER_INTENT_RE.test(activeText)) {
     matchedTools.add('qq_list_stickers');
     matchedTools.add('qq_send_sticker');
+    matchedTools.add('qq_sticker_note');
+  }
+  if (hasBridgeSessionAuth && EXT_STICKER_COLLECT_RE.test(activeText)) {
+    matchedTools.add('qq_collect_sticker');
   }
   if (hasBridgeSessionAuth && sniffOptionalChatToolIntents(activeText).needsReminder) {
     matchedTools.add('qq_reminder_add');
@@ -372,6 +377,7 @@ export function sniffExternalToolIntents(promptText = '', { hasBridgeSessionAuth
 export function buildDefaultExternalChatToolset({
   sessionKey = '',
   boundToken = '',
+  incomingBiliDmReply = null,
   bridgeControlUrl = '',
   stateDir = '',
   workspaceDir = '',
@@ -379,6 +385,7 @@ export function buildDefaultExternalChatToolset({
   fetchImpl = fetch,
   intentFilter = null,
   includeReminder = true,
+  includeStickerCollection = true,
 } = {}) {
   const cleanSessionKey = String(sessionKey || '').trim();
   const cleanToken = String(boundToken || '').trim();
@@ -388,6 +395,11 @@ export function buildDefaultExternalChatToolset({
     && cleanSessionKey !== 'semantic-aux'
     && !cleanSessionKey.startsWith('internal:'),
   );
+  const canUseStickerTools = hasBridgeSessionAuth && /^(?:(?:qq|wechat):)?(?:group|private):[^:\s]+$/i.test(cleanSessionKey);
+  const incomingBiliDmMid = String(incomingBiliDmReply?.mid || '');
+  const canReplyToIncomingBiliDm = hasBridgeSessionAuth
+    && /^\d{1,20}$/.test(incomingBiliDmMid)
+    && cleanSessionKey === `bili-dm:${incomingBiliDmMid}`;
   const bridgeBase = hasBridgeSessionAuth
     ? resolveLocalBridgeBaseUrl({ bridgeControlUrl, workspaceDir, stateDir })
     : '';
@@ -476,6 +488,19 @@ export function buildDefaultExternalChatToolset({
           required: ['imageUrl'],
         },
       },
+      ...(canReplyToIncomingBiliDm ? [{
+        name: 'bili_send_dm',
+        description: '回复触发本轮的当前 B 站私信，只能发往当前会话且每轮仅尝试一次。传入自然回复正文；无需传入会话令牌。',
+        parameters: {
+          type: 'object',
+          properties: {
+            toMid: { type: 'string', description: '可省略；如填写必须与当前会话的 UID 相同' },
+            text: { type: 'string', description: '私信正文，最多 500 字' },
+          },
+          required: ['text'],
+          additionalProperties: false,
+        },
+      }] : []),
       {
         name: 'bili_read_video',
         description: '读取 B 站视频标题、UP主、统计、简介、中文字幕与热门评论（只读，支持传 target、bvid 或 url）。',
@@ -530,16 +555,58 @@ export function buildDefaultExternalChatToolset({
     );
   }
 
+  if (canUseStickerTools) {
+    tools.push({
+      name: 'qq_sticker_note',
+      description: '更新当前会话可见的表情的备注、标签或用法。只记录已知内容。',
+      parameters: {
+        type: 'object',
+        properties: {
+          stickerId: { type: 'string', description: '表情 ID，来自会话表情列表' },
+          note: { type: 'string', description: '简短备注' },
+          tags: { type: 'array', items: { type: 'string' }, description: '检索标签' },
+          usage: { type: 'string', description: '适合使用的场景' },
+        },
+        required: ['stickerId'],
+      },
+    });
+    if (includeStickerCollection) tools.push({
+      name: 'qq_collect_sticker',
+      description: '按当前用户的要求，从当前会话收藏一张表情或梗图。仅用本轮提供的消息 ID 或序号；不要猜 ID 或收藏普通照片、截图、二维码。没看到图且不清楚内容时，备注、标签和用途留空。',
+      parameters: {
+        type: 'object',
+        properties: {
+          messageId: { type: 'string', description: '当前会话中包含目标图的消息 ID 或序号' },
+          imageIndex: { type: 'integer', description: '消息内的图片序号，从 0 开始' },
+          remark: { type: 'string', description: '简短备注' },
+          tags: { type: 'array', items: { type: 'string' }, description: '检索标签' },
+          usage: { type: 'string', description: '适合使用的场景' },
+        },
+        required: ['messageId'],
+      },
+    });
+  }
+
   async function callBridgeApi(apiPath, { method = 'GET', body = null, timeoutMs = 25_000 } = {}) {
     if (!hasBridgeSessionAuth || !bridgeBase) {
       throw new Error('当前会话未绑定桥接会话令牌，无法执行会话动作');
     }
+    const target = new URL(apiPath, bridgeBase);
+    if (!['http:', 'https:'].includes(target.protocol)
+        || !['127.0.0.1', 'localhost', '[::1]'].includes(target.hostname)
+        || target.origin !== new URL(bridgeBase).origin
+        || target.username || target.password) {
+      throw new Error('会话工具只能调用本机桥接服务');
+    }
     const headers = {
       'x-agent-token': cleanToken,
+      'x-agent-call': '1',
+      'x-hakimi-external-turn': '1',
       accept: 'application/json',
     };
     if (body !== null) headers['content-type'] = 'application/json';
-    const res = await fetchImpl(`${bridgeBase}${apiPath}`, {
+    const res = await fetchImpl(target.href, {
+      redirect: 'error',
       method,
       headers,
       ...(body !== null ? { body: JSON.stringify(body) } : {}),
@@ -558,6 +625,9 @@ export function buildDefaultExternalChatToolset({
     const name = typeof callOrName === 'string' ? callOrName : callOrName?.name;
     const args = (typeof callOrName === 'string' ? maybeArgs : callOrName?.args) || {};
     const toolName = String(name || '').trim();
+    if (cleanSessionKey.startsWith('bili-') && toolName.startsWith('qq_')) {
+      return { ok: false, error: 'B 站会话不能执行 QQ/微信会话工具' };
+    }
     if (toolName === 'get_current_time') {
       const now = new Date();
       const bj = new Date(now.getTime() + 8 * 3600_000);
@@ -607,9 +677,9 @@ export function buildDefaultExternalChatToolset({
 
     if (toolName === 'qq_list_stickers') {
       const q = new URLSearchParams({ key: cleanSessionKey, compact: '1' });
-      if (args?.query) q.set('q', String(args.query));
+      if (args?.query) q.set('query', String(args.query).slice(0, 200));
       if (args?.limit) q.set('limit', String(Math.min(20, Math.max(1, Number(args.limit) || 10))));
-      return callBridgeApi(`/api/socialV2/stickers?${q.toString()}`);
+      return callBridgeApi(`/api/socialV2/sticker-list?${q.toString()}`);
     }
 
     if (toolName === 'qq_send_sticker') {
@@ -619,6 +689,28 @@ export function buildDefaultExternalChatToolset({
         method: 'POST',
         body: { key: cleanSessionKey, stickerId },
       });
+    }
+
+    if (toolName === 'qq_sticker_note' || toolName === 'qq_collect_sticker') {
+      if (!filteredTools.some((tool) => tool.name === toolName)) {
+        return { ok: false, error: '当前会话未启用此表情工具' };
+      }
+      const cleanText = (value) => typeof value === 'string' ? value.trim().slice(0, 200) : '';
+      const fields = {};
+      if (Array.isArray(args.tags)) fields.tags = args.tags.filter((t) => typeof t === 'string').slice(0, 12).map(cleanText).filter(Boolean);
+      if (cleanText(args.usage)) fields.usage = cleanText(args.usage);
+      if (toolName === 'qq_sticker_note') {
+        const stickerId = cleanText(args.stickerId);
+        if (!stickerId) return { ok: false, error: '缺少 stickerId' };
+        if (cleanText(args.note)) fields.note = cleanText(args.note);
+        if (!Object.keys(fields).length) return { ok: false, error: '未指定新的备注、标签或用法' };
+        return callBridgeApi('/api/socialV2/sticker-note', { method: 'POST', body: { key: cleanSessionKey, stickerId, ...fields } });
+      }
+      const messageId = typeof args.messageId === 'number' ? String(args.messageId) : cleanText(args.messageId);
+      if (!messageId) return { ok: false, error: '缺少当前会话的 messageId 或序号' };
+      if (Number.isInteger(args.imageIndex) && args.imageIndex >= 0 && args.imageIndex <= 20) fields.imageIndex = args.imageIndex;
+      if (cleanText(args.remark)) fields.remark = cleanText(args.remark);
+      return callBridgeApi('/api/socialV2/collect-sticker', { method: 'POST', timeoutMs: 90_000, body: { key: cleanSessionKey, messageId, ...fields } });
     }
 
     if (toolName === 'qq_send_web_image') {
@@ -633,6 +725,24 @@ export function buildDefaultExternalChatToolset({
           ...(args?.caption ? { caption: String(args.caption).slice(0, 300) } : {}),
         },
         timeoutMs: 60_000,
+      });
+    }
+
+    if (toolName === 'bili_send_dm') {
+      if (!canReplyToIncomingBiliDm || !filteredTools.some((tool) => tool.name === toolName)) return { ok: false, error: '当前回合没有可回复的 B 站新私信' };
+      if (args.toMid !== undefined && String(args.toMid || '').trim() !== incomingBiliDmMid) {
+        return { ok: false, error: '仅可回复当前 B 站私信会话' };
+      }
+      const text = typeof args.text === 'string' ? args.text.trim() : '';
+      if (!text || text.length > 500) return { ok: false, error: '请提供不超过 500 字的私信正文' };
+      if (incomingBiliDmReply.attempted) return { ok: false, code: 'bili_reply_already_attempted', error: '本轮私信已经尝试发送，不应重复发送' };
+      // Claim synchronously before dispatch. A lost acknowledgement cannot be
+      // distinguished from a sent message, so even a timeout may not be retried.
+      incomingBiliDmReply.attempted = true;
+      return callBridgeApi('/api/bili/agent/send-dm', {
+        method: 'POST',
+        body: { toMid: incomingBiliDmMid, text },
+        timeoutMs: 35_000,
       });
     }
 
@@ -683,6 +793,9 @@ export function buildDefaultExternalChatToolset({
     return { ok: false, error: `未知工具: ${toolName}` };
   }
 
-  const filteredTools = intentFilter instanceof Set ? tools.filter((t) => intentFilter.has(t.name)) : tools;
-  return { tools: filteredTools, allTools: tools, executeToolCall };
+  const sessionTools = cleanSessionKey.startsWith('bili-') ? tools.filter((t) => !t.name.startsWith('qq_')) : tools;
+  const filteredTools = intentFilter instanceof Set
+    ? sessionTools.filter((t) => intentFilter.has(t.name) || t.name === 'bili_send_dm')
+    : sessionTools;
+  return { tools: filteredTools, allTools: sessionTools, executeToolCall };
 }

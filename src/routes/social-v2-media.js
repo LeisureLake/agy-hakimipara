@@ -1061,6 +1061,7 @@ export function createSocialV2MediaRoutes(ctx) {
       const maxEdge = Number(body.maxEdge) || 0;
       const tags = Array.isArray(body.tags) ? body.tags : [];
       const remark = String(body.remark ?? '').trim();
+      const usage = typeof body.usage === 'string' ? body.usage.trim().slice(0, 200) : '';
       if (!key || (!messageRef && !imageUrl)) {
         sendJson({ ok: false, error: 'key 不能为空，且必须提供 messageId/seq 或 imageUrl 之一' }, 400);
         return true;
@@ -1094,6 +1095,7 @@ export function createSocialV2MediaRoutes(ctx) {
           fallbackUrl,
           remark,
           tags,
+          usage,
           compress,
           maxEdge,
         });

@@ -102,6 +102,12 @@ export function createStickerCollectAndNotesRuntime({
     const cleanTags = rawTags.map((t) => String(t ?? '').trim().slice(0, 20)).filter(Boolean).slice(0, 12);
     const maxRemarkChars = Math.max(1, Number(cfg.socialV2?.sticker?.collect?.maxRemarkChars) || 20);
     const cleanRemark = String(opts.remark ?? '').trim().slice(0, maxRemarkChars);
+    const cleanUsage = typeof opts.usage === 'string' ? opts.usage.trim().slice(0, 200) : '';
+    const recordCollectionNotes = (id) => {
+      if (cleanRemark || cleanTags.length || cleanUsage) {
+        applyStickerNoteV2(id, cleanRemark || undefined, cleanTags.length ? cleanTags : undefined, cleanUsage || undefined, key);
+      }
+    };
 
     const assertSendAllowed = captureSendGuard(key, { ai: true, explicitAllow: Boolean(primaryUrl) });
     const st = getSocialV2State(key);
@@ -267,12 +273,10 @@ export function createStickerCollectAndNotesRuntime({
         saveStickerStoreSafe();
       }
       stampCollectedScope(emojiId);
-      const synced = await syncStickerLibrary(true, { afterMutation: true });
+      await syncStickerLibrary(true, { afterMutation: true });
       stampCollectedScope(emojiId);
-      if (cleanRemark || cleanTags.length) {
-        applyStickerNoteV2(emojiId, cleanRemark || undefined, cleanTags.length ? cleanTags : undefined, undefined, key);
-      }
-      const entry = findSticker(synced?.entries ?? getStickerEntries(), emojiId) || findSticker(getStickerEntries(), emojiId);
+      recordCollectionNotes(emojiId);
+      const entry = findSticker(getStickerEntries(), emojiId);
       return {
         emojiId,
         entry: stickerForScope(entry, key),
@@ -318,9 +322,7 @@ export function createStickerCollectAndNotesRuntime({
     setStickerEntries(mergeLocalStickersIntoLibrary(getStickerEntries()));
     stampCollectedScope(localId);
     saveStickerStoreSafe();
-    if (cleanRemark || cleanTags.length) {
-      applyStickerNoteV2(localId, cleanRemark || undefined, cleanTags.length ? cleanTags : undefined, undefined, key);
-    }
+    recordCollectionNotes(localId);
     const localEntry = findSticker(getStickerEntries(), localId);
     return {
       emojiId: localId,

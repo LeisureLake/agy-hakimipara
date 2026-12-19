@@ -9,6 +9,7 @@
 
 import { SENSITIVE_RE } from './sensitive.js';
 import { proxyAwareFetch } from './system-proxy.js';
+import { stickerForScope } from './sticker-lib.js';
 
 const PLACEHOLDER_NO_REPEAT_RE = /\[(?:CQ:|图片|视频|语音|合并转发|转发消息|动画表情|表情|文件|引用|卡片|分享|红包|位置|音乐|Markdown|未知)/i;
 
@@ -1072,6 +1073,7 @@ export function pickContextualAutoSticker({
   replyText = '',
   recentMessages = [],
   lastStickerId = '',
+  currentKey = '',
   rng = Math.random,
 } = {}) {
   const cfg = normalizeSmartChimeConfig(config);
@@ -1080,7 +1082,13 @@ export function pickContextualAutoSticker({
   if (!Array.isArray(stickerEntries) || stickerEntries.length === 0) return null;
   if (rng() >= prob) return null;
 
-  const candidates = stickerEntries.filter((e) => e && e.id && e.disabled !== true);
+  const candidates = stickerEntries
+    .map((e) => e && stickerForScope({
+      ...e,
+      desc: e.remark || e.desc,
+      localNote: e.localNote || e.note,
+    }, currentKey))
+    .filter((e) => e && e.disabled !== true);
   if (candidates.length === 0) return null;
   const pool = (candidates.length > 1 && lastStickerId)
     ? candidates.filter((e) => e.id !== lastStickerId)
@@ -1099,7 +1107,7 @@ export function pickContextualAutoSticker({
   const replyTokens = extractTopicTokensSC(replyText);
 
   const scored = pool.map((entry) => {
-    const desc = `${entry.remark || entry.desc || ''} ${entry.localNote || entry.note || ''} ${entry.pack || ''} ${Array.isArray(entry.tags) ? entry.tags.join(' ') : ''}`.toLowerCase();
+    const desc = [entry.remark || entry.desc, entry.localNote || entry.note, entry.pack, entry.usage, ...(Array.isArray(entry.tags) ? entry.tags : [])].filter(Boolean).join(' ').toLowerCase();
     let s = 0;
     if (desc.trim()) {
       for (const tk of replyTokens) {

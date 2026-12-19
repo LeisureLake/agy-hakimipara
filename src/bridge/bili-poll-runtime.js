@@ -120,7 +120,10 @@ export function createBiliPollRuntime({
                 ? `请结合你的人格设定自然回应，直接调用工具 \`bili_send_dm\`（参数 \`toMid="${mid}"\`，可选附带 \`stickerId\` 发送表情包）将回复发回对方 B 站私信；如果对方发了 BV 视频号或分享卡片，你可以先调 \`bili_read_video\` 读懂视频内容与热评再聊！你的纯文本输出不会自动发出，务必通过 \`bili_send_dm\` 发送。`
                 : '当前控制台已关闭私信发送开关，请仅阅读理解，不要尝试发送。'),
           ].join('\n\n');
-          await dispatchBiliWakePrompt(`bili-dm:${mid}`, prompt);
+          // Only a real inbound DM batch may authorize an external reply.
+          await dispatchBiliWakePrompt(`bili-dm:${mid}`, prompt, {
+            ...(bCfg.allowSendDm ? { incomingDmMid: mid } : {}),
+          });
         }
       }
 

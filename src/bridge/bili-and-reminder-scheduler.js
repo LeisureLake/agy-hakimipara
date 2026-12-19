@@ -399,7 +399,9 @@ export function createBiliAndReminderRuntime(deps) {
     }
   }
 
-  async function dispatchBiliWakePrompt(sessionKey, promptBody, { fromAdmin = false, promptPreview = '' } = {}) {
+  async function dispatchBiliWakePrompt(sessionKey, promptBody, {
+    fromAdmin = false, promptPreview = '', incomingDmMid = '',
+  } = {}) {
     const liveReady = typeof getDshReady === 'function' ? getDshReady() : dshReady;
     if (!liveReady) return;
     if (!fromAdmin && socialV2.paused) {
@@ -468,6 +470,8 @@ export function createBiliAndReminderRuntime(deps) {
         sessionId,
         mode: 'queue',
         content: [{ type: 'text', text: fullPrompt }],
+        ...(isAgyBackend && !fromAdmin && incomingDmMid
+          && sessionId === `bili-dm:${incomingDmMid}` ? { incomingBiliDmMid: incomingDmMid } : {}),
         ...(biliPreview ? { promptPreview: biliPreview } : {}),
       });
       if (qRes?.result && qRes.result.ok === false) {

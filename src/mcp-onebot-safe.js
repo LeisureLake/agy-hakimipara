@@ -1536,10 +1536,11 @@ if (cfg.socialV2?.sticker?.enabled !== false && cfg.socialV2?.tools?.collectStic
       fallbackUrl: z.string().optional().describe('可选，网图防盗链备用链接（如 thumbUrl）'),
       remark: z.string().optional().describe('简短备注，最多 20 字，例如“好图偷了，兄弟”'),
       tags: z.array(z.string()).max(12).optional().describe('可选标签数组，如 ["搞笑","无语","猫猫"]，方便以后 qq_list_stickers 检索'),
+      usage: z.string().max(200).optional().describe('可选，描述表情适用场景；没看到图且不清楚用途时请留空'),
       compress: z.boolean().optional().describe('可选，是否强制压缩缩小尺寸与体积（即使未超限也主动压小）'),
       maxEdge: z.number().int().min(128).max(1280).optional().describe('可选，压缩时最大边长（像素），默认静态 512 / 动图 360'),
     },
-    async ({ key, token, messageId, imageIndex, imageUrl, fallbackUrl, remark, tags, compress, maxEdge }) => {
+    async ({ key, token, messageId, imageIndex, imageUrl, fallbackUrl, remark, tags, usage, compress, maxEdge }) => {
       try {
         const cleanMsg = messageId !== undefined && messageId !== null ? String(messageId).trim() : '';
         const cleanUrl = imageUrl !== undefined && imageUrl !== null ? String(imageUrl).trim() : '';
@@ -1552,6 +1553,7 @@ if (cfg.socialV2?.sticker?.enabled !== false && cfg.socialV2?.tools?.collectStic
         if (cleanUrl) payload.imageUrl = cleanUrl;
         if (fallbackUrl) payload.fallbackUrl = String(fallbackUrl).trim();
         if (Array.isArray(tags) && tags.length) payload.tags = tags;
+        if (usage) payload.usage = usage;
         if (compress === true) payload.compress = true;
         if (maxEdge) payload.maxEdge = maxEdge;
         const data = await agentApi('/api/socialV2/collect-sticker', {

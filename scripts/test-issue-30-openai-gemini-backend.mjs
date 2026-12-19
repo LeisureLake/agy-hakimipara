@@ -24,6 +24,7 @@ import {
   probeExternalChatModels,
   testExternalChatConnectivity,
 } from '../src/external-chat-backend.js';
+import { buildDefaultExternalChatToolset } from '../src/external-chat-tools.js';
 import { AgyApiClient, AGY_BACKEND_MODES } from '../src/agy-client.js';
 import { createTurnCollector, unwrap } from '../src/turn-collector.js';
 import { TURN_CLOCK } from '../src/turn-performance.js';
@@ -558,6 +559,114 @@ process.stdin.on('end', () => {
     assert.equal(cliInvocations, 2);
     assert.equal(recoveredTurn.ended.text, '<cat-reply seq="99">AGY额度恢复回归啦</cat-reply>');
     void TURN_CLOCK;
+  });
+
+  await test('external tools only reply to the matching inbound Bilibili DM once, including uncertain sends', async () => {
+    const inbound = { mid: '12001', attempted: false };
+    const calls = [];
+    const build = (overrides = {}) => buildDefaultExternalChatToolset({
+      sessionKey: 'bili-dm:12001',
+      boundToken: 'fake-bili-session-credential',
+      incomingBiliDmReply: inbound,
+      bridgeControlUrl: ['http:', '//127.0.0.1:3120'].join(''),
+      fetchImpl: async (url, init) => {
+        calls.push({ url, init });
+        throw new Error('mock transport lost acknowledgement');
+      },
+      ...overrides,
+    });
+    for (const options of [
+      { incomingBiliDmReply: null },
+      { sessionKey: 'bili-dm:89002' },
+      { sessionKey: 'bili-inbox:12001' },
+      { sessionKey: 'bili-roam' },
+      { sessionKey: 'group:12001' },
+      { boundToken: '' },
+    ]) {
+      const unauthorized = build(options);
+      assert(!unauthorized.tools.some(({ name }) => name === 'bili_send_dm'));
+      assert.equal((await unauthorized.executeToolCall('bili_send_dm', { text: 'Hello' })).ok, false);
+    }
+    assert.equal(calls.length, 0);
+
+    const authorized = build();
+    const names = authorized.tools.map(({ name }) => name);
+    assert(names.includes('bili_send_dm'));
+    for (const forbidden of ['bili_get_inbox', 'bili_get_dm_messages', 'bili_reply_comment']) {
+      assert(!names.includes(forbidden));
+    }
+    assert.equal((await authorized.executeToolCall('bili_send_dm', { toMid: '89002', text: 'Wrong recipient' })).ok, false);
+    assert.equal((await authorized.executeToolCall('bili_send_dm', { text: '' })).ok, false);
+    assert.equal(calls.length, 0);
+
+    await assert.rejects(authorized.executeToolCall('bili_send_dm', { text: '  接到啦  ' }), /lost acknowledgement/);
+    assert.equal((await build().executeToolCall('bili_send_dm', { text: 'Do not retry' })).code, 'bili_reply_already_attempted');
+    assert.equal(calls.length, 1);
+    assert(new URL(calls[0].url).pathname.endsWith('/api/bili/agent/send-dm'));
+    assert.equal(calls[0].init.headers['x-agent-token'], 'fake-bili-session-credential');
+    assert.deepEqual(JSON.parse(calls[0].init.body), { toMid: '12001', text: '接到啦' });
+  });
+
+  await test('Agy queued Bilibili DM retains scoped reply through OpenAI function calling without exporting the local token', async () => {
+    const sid = 'bili-dm:12001';
+    const fakeToken = 'test-only-bili-bound-session-token-1234567';
+    const sends = [];
+    const externalBodies = [];
+    const toolCall = (id) => ({
+      id, type: 'function',
+      function: { name: 'bili_send_dm', arguments: JSON.stringify({ text: '能看到，收到啦。' }) },
+    });
+    const client = new AgyApiClient({
+      backendMode: 'openai-compat',
+      workspaceDir: path.join(ROOT, 'cat-workspace'),
+      stateFile: path.join(tmpDir, 'bili-ext-sessions.json'),
+      externalApi: {
+        openaiBaseUrl: 'https://api.deepseek.example.com',
+        openaiApiKey: 'fake-model-credential',
+        openaiModel: 'deepseek-chat',
+      },
+      fetchImpl: async (url, init = {}) => {
+        if (new URL(url).pathname === '/api/bili/agent/send-dm') {
+          sends.push({ headers: init.headers, body: JSON.parse(init.body) });
+          return makeJsonResponse({ ok: true });
+        }
+        const body = JSON.parse(init.body);
+        externalBodies.push(body);
+        return makeJsonResponse({ choices: [{ message: externalBodies.length === 1
+          ? { content: '', tool_calls: [toolCall('bili-first'), toolCall('bili-duplicate')] }
+          : { content: '回复完成。' } }] });
+      },
+      resolveKey: (key) => key,
+      resolveSessionToken: () => fakeToken,
+    });
+    unwrap(await client.sessions.create({ sessionId: sid }), 'create bili external session');
+    client.events.follow(sid);
+    const ac = new AbortController();
+    const timer = setTimeout(() => ac.abort(), 6000);
+    try {
+      const collector = createTurnCollector();
+      const waitMux = (async () => {
+        for await (const env of client.events.mux({}, ac.signal)) {
+          if (env.payload?.sessionId !== sid || env.payload?.type !== 'session/event') continue;
+          const ended = collector.push(env.payload.event);
+          if (ended) return ended;
+        }
+        throw new Error('Bilibili external turn did not complete');
+      })();
+      unwrap(await client.sessions.prompt({
+        sessionId: sid, incomingBiliDmMid: '12001',
+        content: [{ type: 'text', text: '[B站新私信] 你能看到不？【会话身份与令牌】token="' + fakeToken + '"\n【本次消息快照】{"messages":[{"plain":"你能看到不？"}]}'  }],
+      }), 'prompt bili DM');
+      assert.equal((await waitMux).reason.kind, 'completed');
+    } finally {
+      clearTimeout(timer);
+      ac.abort();
+    }
+    assert(externalBodies[0].tools.some(({ function: fn }) => fn.name === 'bili_send_dm'));
+    assert(!JSON.stringify(externalBodies).includes(fakeToken), 'the private bridge token must stay on the bridge');
+    assert.equal(sends.length, 1);
+    assert.equal(sends[0].headers['x-agent-token'], fakeToken);
+    assert.deepEqual(sends[0].body, { toMid: '12001', text: '能看到，收到啦。' });
   });
 
   await test('ProtectedTokenSet credential leak guard & System Doctor external backend checks', async () => {

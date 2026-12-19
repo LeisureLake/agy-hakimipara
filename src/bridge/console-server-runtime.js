@@ -1,3 +1,4 @@
+import { classifyExternalSessionRequest } from './external-session-authorization.js';
 import { createDomainContextFacade } from './domain-context-facade.js';
 import { createRoleCoCreateLlmRunner } from '../role-cocreate-and-share.js';
 import { assembleConsoleTemplate } from '../console-template-assembler.js';
@@ -1468,7 +1469,17 @@ export function startConsoleServerRuntime(deps) {
       }
       return;
     }
-    if (consoleToken && !tokenMatches) {
+    const { allowed: externalSessionAuth, externalBiliDm } = classifyExternalSessionRequest(req, url.pathname, {
+      isLoopback,
+      isSidecarReq,
+      lookupSocialSession: lookupV2SessionByAgentToken,
+      lookupBiliSession: lookupBiliSessionByAgentToken,
+    });
+    if (externalBiliDm && (socialV2.paused || !externalSessionAuth)) {
+      sendJson({ ok: false, error: '当前不允许通过备用模型回复 B 站私信' }, 403);
+      return;
+    }
+    if (consoleToken && !tokenMatches && !externalSessionAuth) {
       if (req.method === 'GET' && (url.pathname === '/' || url.pathname === '/pet' || url.pathname === '/pet.html')) {
         res.writeHead(401, { 'content-type': 'text/html; charset=utf-8', ...SECURITY_HEADERS });
         res.end(renderConsoleAuthHtml(suppliedToken));

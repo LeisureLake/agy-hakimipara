@@ -596,6 +596,7 @@ const KEYWORD_EMOTION_DICT = [
   [/笑|乐|草|哈哈|坏笑|滑稽|滑|开心|高兴|喜|欢/i, ['搞笑', '开心'], '群友发好笑内容或整活时接梗'],
   [/哭|泪|难受|emo|委屈|惨/i, ['委屈', '难过'], '吐槽翻车、被欺负或求安慰时使用'],
   [/怒|气|刀|锤|咬|打|拳/i, ['生气', '抗议'], '表达不满或开玩笑回怼时使用'],
+  [/抱抱|贴贴|拥抱|安慰/i, ['抱抱', '安慰'], '安慰对方、表达想抱抱或亲近时使用'],
   [/猫|喵|哈基米|neko/i, ['可爱', '猫咪'], '卖萌、日常撒娇或自称猫猫时使用'],
   [/睡|困|晚安|摸鱼|躺/i, ['摸鱼', '犯困'], '熬夜、准备睡觉或摆烂时使用'],
   [/赞|好耶|棒|牛|6|酷|wink/i, ['点赞', '夸夸'], '赞同群友或庆祝好消息时使用'],
@@ -603,7 +604,7 @@ const KEYWORD_EMOTION_DICT = [
 ];
 
 /**
- * 批量自动打标：跳过已有完整 localNote 且标签数 >= 2 的条目；
+ * 批量自动打标：跳过已有本地备注、用途且至少两个标签的条目；
  * 优先调用可选 `tagWithVision({ entry, buffer })`，否则走离线词典+动静态特征兜底。
  */
 export async function runStickerBatchAutoTag({
@@ -618,7 +619,8 @@ export async function runStickerBatchAutoTag({
     if (!e || !e.id) return false;
     const hasNote = Boolean(String(e.localNote || '').trim());
     const hasRichTags = Array.isArray(e.tags) && e.tags.length >= 2;
-    return !hasNote || !hasRichTags;
+    const hasUsage = Boolean(String(e.usage || '').trim());
+    return !hasNote || !hasRichTags || !hasUsage;
   }).slice(0, maxItems);
 
   const updated = [];
@@ -633,7 +635,7 @@ export async function runStickerBatchAutoTag({
       } catch {}
     }
 
-    const baseText = `${entry.desc || ''} ${entry.id || ''} ${(entry.tags || []).join(' ')}`;
+    const baseText = [entry.desc, entry.localNote, entry.id, ...(Array.isArray(entry.tags) ? entry.tags : [])].join(' ');
     const tagsSet = new Set(Array.isArray(entry.tags) ? entry.tags : []);
     let note = String(entry.localNote || '').trim();
     let usage = String(entry.usage || '').trim();
@@ -647,14 +649,15 @@ export async function runStickerBatchAutoTag({
       }
     }
 
-    if (!note || tagsSet.size < 2) {
+    if (!note || tagsSet.size < 2 || !usage) {
+      const needsTags = !note || tagsSet.size < 2;
       for (const [re, matchedTags, matchedUsage] of KEYWORD_EMOTION_DICT) {
         if (re.test(baseText)) {
-          for (const t of matchedTags) tagsSet.add(t);
+          if (needsTags) for (const t of matchedTags) tagsSet.add(t);
           if (!usage) usage = matchedUsage;
         }
       }
-      if (/\.gif$/i.test(String(entry.id || ''))) tagsSet.add('动图');
+      if (needsTags && /\.gif$/i.test(String(entry.id || ''))) tagsSet.add('动图');
       if (!note) {
         const cleanDesc = sanitizeStickerText(entry.desc || entry.id.replace(/^local:/, ''), 100);
         note = sanitizeStickerText(cleanDesc || '日常表情', 200);
