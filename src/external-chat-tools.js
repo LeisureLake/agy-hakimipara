@@ -334,6 +334,7 @@ const EXT_SEARCH_INTENT_RE = /搜一下|搜一搜|查一下|查一查|帮我查|
 const EXT_IMAGE_INTENT_RE = /搜图|找图|找张|发张|来张|给张|求张|看看.*(?:图|照片)|壁纸|梗图|配图|美图|猫图/i;
 const EXT_MEMORY_INTENT_RE = /记得|还记不记|忘了吗|忘记|喜好|喜欢吃|最爱吃|爱吃|爱玩|讨厌|忌口|过敏|生日|约定|答应|以前|之前|上次|去年|当时|说过|聊过|档案|印象|我是谁|我叫什么|我的名字/i;
 const EXT_STICKER_INTENT_RE = /表情|贴纸|斗图|梗图|偷图/i;
+const EXT_STICKER_NOTE_RE = /备注|标签|用法|用途|打标/i;
 const EXT_STICKER_COLLECT_RE = /偷图|(?:收藏|收下|存下|存进|收录|保存).{0,14}(?:图|表情|贴纸|这张|那张)|(?:图|表情|贴纸).{0,14}(?:收藏|收下|存下|存进|收录|保存)|(?:把|将).{0,16}(?:这张|这图|这只|那张).{0,14}(?:收藏|收下|存下|存进|收录|保存)/i;
 const EXT_BILI_INTENT_RE = /bilibili\.com|b23\.tv|bili2233\.cn|\bBV[0-9A-Za-z]{10}\b|\bav\d{4,}\b|B站|哔哩哔哩|UP主|弹幕/i;
 const EXT_COMPOSE_INTENT_RE = /(?:编曲|作曲|写(?:一)?首(?:曲|歌|BGM|旋律|钢琴|音乐)|编(?:一)?首|弹(?:一)?首|配乐|伴奏|八音盒|\bmidi\b|hakimi_score)/i;
@@ -355,7 +356,7 @@ export function sniffExternalToolIntents(promptText = '', { hasBridgeSessionAuth
   if (hasBridgeSessionAuth && EXT_STICKER_INTENT_RE.test(activeText)) {
     matchedTools.add('qq_list_stickers');
     matchedTools.add('qq_send_sticker');
-    matchedTools.add('qq_sticker_note');
+    if (EXT_STICKER_NOTE_RE.test(activeText)) matchedTools.add('qq_sticker_note');
   }
   if (hasBridgeSessionAuth && EXT_STICKER_COLLECT_RE.test(activeText)) {
     matchedTools.add('qq_collect_sticker');

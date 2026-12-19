@@ -79,6 +79,8 @@ test('external sticker tool uses fixed session and requires an explicit collecti
   const sniff = (text) => sniffExternalToolIntents(snap(text), { hasBridgeSessionAuth: true }).matchedTools;
   assert(sniff('收藏这张').has('qq_collect_sticker'));
   assert(!sniff('这是刚发来的梗图').has('qq_collect_sticker'));
+  assert(!sniff('发个开心表情包').has('qq_sticker_note'));
+  assert(sniff('给表情包写个备注').has('qq_sticker_note'));
   const calls = [];
   const common = {
     sessionKey: 'qq:group:101', boundToken: 'mock-session',
