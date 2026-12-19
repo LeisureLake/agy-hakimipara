@@ -4,7 +4,8 @@ import { unwrap } from '../turn-collector.js';
 import { truncateText } from '../md-to-plain.js';
 import {
   saveSlang,
-  upsertSlangEntry,
+  applySlangExtractionBatch,
+  selectSlangExtractionHints,
   applySlangReactionFeedback,
   buildSlangContext,
   selectConfirmedSlangForPrompt,
@@ -196,7 +197,8 @@ export function createSlangRuntime({
       return;
     }
 
-    const promptText = buildExtractionPrompt(messages);
+    const scope = canonicalV2Key(key) || key;
+    const promptText = buildExtractionPrompt(messages, selectSlangExtractionHints(getSlangEntries(), scope, messages));
     try {
       const accepted = await api.sessions.prompt({
         sessionId, mode: 'queue', content: [{ type: 'text', text: promptText }],
@@ -213,34 +215,14 @@ export function createSlangRuntime({
         discardExtractedSlangMessages(key, messages);
         return;
       }
-      let added = 0;
-      let updated = 0;
-      const researchCandidates = [];
       const thresholds = Array.isArray(cfg.slang?.inferenceThresholds) ? cfg.slang.inferenceThresholds.map(Number).filter(Boolean) : [2, 4, 8];
       const minThreshold = cfg.slang?.autoConfirm === true ? 1 : (thresholds.length ? Math.min(...thresholds) : 2);
-      const seenContents = new Set();
-      const slangEntries = getSlangEntries();
-      for (const item of items) {
-        if (seenContents.has(item.content)) continue;
-        seenContents.add(item.content);
-        const idx = Number(item.source_id) - 1;
-        const src = Number.isInteger(idx) && idx >= 0 && idx < messages.length ? messages[idx] : null;
-        const evidence = src ? [{ key, sender: src.sender, text: src.text, time: src.time }] : [];
-        const result = upsertSlangEntry(slangEntries, item.content, { evidence, countIncrement: 1, scope: canonicalV2Key(key) || 'global' });
-        if (result.created) added += 1; else updated += 1;
-        const noMeaningYet = !String(result.entry?.meaning || '').trim();
-        if (
-          result.entry
-          && result.entry.status === SLANG_STATUS.CANDIDATE
-          && noMeaningYet
-          && result.entry.count >= minThreshold
-          && result.entry.count > result.entry.lastInferenceCount
-        ) {
-          researchCandidates.push(result.entry);
-        }
-      }
+      const { added, updated, researchable } = applySlangExtractionBatch(getSlangEntries(), items, messages, scope);
+      const researchCandidates = researchable.filter((entry) => (
+        !String(entry.meaning || '').trim() && entry.count >= minThreshold && entry.count > entry.lastInferenceCount
+      ));
       discardExtractedSlangMessages(key, messages);
-      saveSlangStore();
+      if (added || updated) saveSlangStore();
       log(`黑话提取：${key} 新增 ${added} 条，更新 ${updated} 条`);
       if (researchCandidates.length) {
         maybeQueueSlangResearch(researchCandidates);
