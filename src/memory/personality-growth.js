@@ -75,12 +75,16 @@ export function createPersonalityGrowth({
       return;
     const s = read(scope);
     if (!s?.enabled) return;
-    s.last = { at: t, topics: [], wish: false, goodnight: false };
-    if (/今天不想聊|现在不想聊|暂时不想聊|先别聊/.test(text)) {
+    const prior = s.last;
+    s.last = { at: t, topics: [], cues: [], wish: false, goodnight: false };
+    if (/今天不想聊|现在不想聊|暂时不想聊|先别聊|先忙一会|等会再聊|有点冷场/.test(text)) {
       s.quietUntil = t + 7200000;
     } else if (/别再|不要再|不想聊|别提|别聊|不要提|别这么|别这样|不喜欢/.test(text)) {
       for (const k of names) if (text.includes(k) || rules[k].test(text)) stop(s, k, t);
-      if (/别再用[咯喽啦哒]|别这么说/.test(text)) stop(s, '俏皮句尾', t);
+      if (/别再用[咯喽啦哒]|别这么说|别再这么叫我|不要再这么叫我/.test(text)) stop(s, '俏皮句尾', t);
+      if (/别再提这个|别再聊这个|别再开这个玩笑/.test(text) && prior && t >= prior.at && t - prior.at < 600000) {
+        for (const k of prior.topics) stop(s, k, t);
+      }
     } else {
       const today = day(t);
       if (s.day !== today) {
@@ -99,7 +103,9 @@ export function createPersonalityGrowth({
       s.last.wish = /下次|改天|以后一起|有空一起|想和你/.test(text);
       s.last.goodnight = /晚安|睡了|睡觉了|睡啦/.test(text);
       for (const k of names) {
-        if (s.blocked.includes(k) || !rules[k].test(text)) continue;
+        if (!rules[k].test(text)) continue;
+        s.last.cues.push(k);
+        if (s.blocked.includes(k)) continue;
         if (Object.hasOwn(topics, k)) s.last.topics.push(k);
         const dates = (s.evidence[k] = (s.evidence[k] || []).filter((d) => d >= day(t - 29 * DAY)));
         if (dates.includes(today)) continue;
@@ -182,11 +188,26 @@ export function createPersonalityGrowth({
         : '')
     );
   }
+  function explain(v, cues) {
+    if (!v?.enabled) return { reason: '成长已暂停' };
+    if (v.quiet) return { reason: '短暂安静中，暂不接话' };
+    if (!cues) return { reason: '近期没有可用的本人互动' };
+    const selected = [...v.habits, ...v.interests].find(k => cues.includes(k));
+    if (selected) return { selected, reason: selected + ' · 当前话题匹配，已有 ' + v.evidence[selected].length + ' 天本人互动' };
+    if (cues.some(k => v.blocked.includes(k))) return { reason: '已按用户要求停用' };
+    return { reason: cues.length ? '跨天依据不足，继续观察' : '话题不相关，跳过旧习惯' };
+  }
+  function preview(scope, t = Date.now()) {
+    const last = read(scope)?.last;
+    const v = snapshot(scope, t, last?.at);
+    if (!v) return null;
+    return explain(v, v.interaction?.cues);
+  }
   function hint(scope, text, t = Date.now(), incomingAt = 0) {
     if (!uidFor(scope) || !text || /别|不要|不喜欢|不想|引用|转发|^[/>]/.test(text)) return '';
     const v = snapshot(scope, t, incomingAt);
     if (!v?.enabled || !v.interaction || v.quiet) return '';
-    const k = [...v.habits, ...v.interests].find((k) => rules[k].test(text));
+    const { selected: k } = explain(v, names.filter(name => rules[name].test(text)));
     return k
       ? '本会话跨天出现的线索「' + k + '」，可顺着当前消息自然回应，不编造往事，不改变角色或权限。'
       : '';
@@ -197,7 +218,7 @@ export function createPersonalityGrowth({
       .prepareCached('SELECT scope FROM personality_growth')
       .all()
       .filter((x) => uidFor(x.scope))
-      .map(({ scope }) => ({ scope, ...snapshot(scope) }));
+      .map(({ scope }) => ({ scope, ...snapshot(scope), preview: preview(scope) }));
   }
-  return { observe, snapshot, command, hint, profiles };
+  return { observe, snapshot, command, hint, profiles, preview };
 }

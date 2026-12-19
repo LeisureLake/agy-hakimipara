@@ -285,6 +285,7 @@ export async function validateFetchUrl(raw, opts = {}) {
   }
   if (!['http:', 'https:'].includes(url.protocol)) throw new Error('仅允许 http/https');
   if (url.username || url.password) throw new Error('URL 不能包含凭据');
+  if (opts.httpsOnly && url.protocol !== 'https:') throw new Error('仅允许 HTTPS');
   if (opts.allowHostname && !opts.allowHostname(url.hostname)) throw new Error('图片域名不在允许列表');
   // 可选端口白名单：默认不限（保持既有调用方行为），走公网抓取的入口显式传入。
   //

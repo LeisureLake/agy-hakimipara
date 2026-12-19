@@ -112,6 +112,7 @@ export function createBiliPollRuntime({
       }
 
       if (dms.length > 0) {
+        await biliClient.cacheDmPictures?.(dms);
         const byMid = new Map();
         for (const dm of dms) {
           const list = byMid.get(dm.talkerMid) || [];
@@ -121,7 +122,7 @@ export function createBiliPollRuntime({
         for (const [mid, list] of byMid.entries()) {
           const isOwner = Boolean(bCfg.ownerMid && mid === bCfg.ownerMid);
           const speakerLabel = isOwner ? `${bCfg.ownerName || '主人'} (UID:${mid})` : `B站白名单好友 (UID:${mid})`;
-          const msgLines = list.map((m) => `[${m.timeText || '刚刚'}] ${speakerLabel}：${sanitizeUntrustedText(m.text)}${m.imageUrl ? ` (图片: ${m.imageUrl})` : ''}`).join('\n');
+          const msgLines = list.map((m) => `[${m.timeText || '刚刚'}] ${speakerLabel}：${sanitizeUntrustedText(m.text)}${m.localImagePath ? ` (图片：read_file(Path=${JSON.stringify(m.localImagePath)}))` : m.imageUrl ? ` (图片未缓存)` : ''}`).join('\n');
           log(`[bili] 收到来自 UID:${mid} 的 ${list.length} 条新 B 站私信，正在唤醒哈基米响应`);
           appendActivity(`B站私信 收到 UID:${mid} (${list.length} 条)：${list[list.length - 1].text.slice(0, 60)}`);
 

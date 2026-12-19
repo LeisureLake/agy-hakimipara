@@ -261,6 +261,8 @@ const TOOL_CONFIG_FLAGS = {
   qq_share_music: 'music',
   qq_compose_music: 'composeMusic',
   bili_read_video: 'biliReadVideo',
+  bili_get_user_dynamics: 'biliReadVideo',
+  bili_read_dynamic_comments: 'biliReadVideo',
   bili_search_videos: 'biliSearchVideos',
   wechat_pat: 'sendPoke',
   wechat_send_file: 'sendGeneratedImage',
@@ -522,7 +524,7 @@ const CLIENT_LS_SLIM_TOOL_DESCRIPTIONS = Object.freeze({
   qq_collect_sticker: '将群友消息图片(messageId)或网图(imageUrl)收藏入表情库。',
   qq_speak: '将自然口语短句合成为 QQ 语音条发出（支持 BreezeBlue / Fish Audio Drama 3 的 instructions 语气与 throughSeq 一步收尾）。',
   qq_send_self_image: '发送猫猫自己的形象照（仅在对方明确要看自拍/长相时调用）。',
-  qq_send_generated_image: '将刚刚生成的本地图片绝对路径发到当前会话。',
+  qq_send_generated_image: '发送本会话刚生成的图片。previewOnly=true 仅预览，不发送。',
   qq_send_web_image: '将公网 http(s) 图片链接发到当前会话（支持 fallbackUrl 与 caption）。',
   qq_codex_generate_image: '调用本机 Codex image_gen 生图或参考群消息改图并一步发到当前会话。',
   qq_send_poke: '发送 QQ 拍一拍（群聊传 targetUserId 填群友 QQ 号或群昵称，刚被拍也可省略回拍；传 throughSeq 可一步标已读收尾）。',
@@ -538,6 +540,8 @@ const CLIENT_LS_SLIM_TOOL_DESCRIPTIONS = Object.freeze({
   qq_schedule_view: '查看猫猫今日/明日/昨日的完整生活日程与穿搭安排。',
   qq_schedule_adjust: '临时调整猫猫今日/明日日程或穿搭。',
   qq_owner_proactive_control: '主人私聊专用：管理主动关怀与休眠。',
+  bili_get_user_dynamics: '只读查询 B 站用户近期动态。',
+  bili_read_dynamic_comments: '只读查询 B 站动态评论及楼中楼。',
   bili_read_video: '解析 B 站视频（BV/av/bilibili.com/b23.tv/bili2233.cn）标题、UP主、字幕、热评与 3×3 九宫格画面或封面。',
   bili_search_videos: '按关键词搜索 B 站视频列表。',
   music_listen: '解析歌曲，必要时用 read_file 读取返回的音频。',
@@ -601,6 +605,8 @@ function compactFieldSchemaForClientLsSlim(toolName, fieldName, zodField) {
 }
 
 const CLIENT_LS_SLIM_BILI_AUTH_TOOLS = new Set([
+  'bili_get_user_dynamics',
+  'bili_read_dynamic_comments',
   'bili_status',
   'bili_get_inbox',
   'bili_get_dm_messages',
@@ -1770,14 +1776,16 @@ if (cfg.socialV2?.tools?.sendGeneratedImage !== false) {
     '把刚用谷歌内置生图工具（invoke_subagent TypeName="image-generator"）画好的本地图片发到当前 QQ 会话。只能发送本次生成的图片路径；同一轮别连续画多张刷屏。',
     {
       key: z.string().describe('会话 key，格式 qq:group:群号、qq:private:QQ号 或 wechat:group:ID（原样透传唤醒消息里的会话 key）'),
+      previewOnly: z.boolean().optional().describe('设为 true 仅回看本会话十分钟内生成的图片，不发消息；确认后再用原路径发送'),
       imagePath: z.string().describe('生图工具返回的本地图片绝对路径（位于 ~/.gemini/{antigravity,antigravity-cli}/brain/ 下）'),
       token: z.string().describe('会话令牌（见唤醒提示中的【会话令牌】）'),
       replyToMessageId: z.union([z.string(), z.number()]).optional().describe('可选，引用/回复某条消息的 messageId'),
       atUserId: z.union([z.string(), z.number()]).optional().describe('可选，顺便 @ 某位群友的 QQ 号')
     },
-    async ({ key, imagePath, token, replyToMessageId, atUserId }) => {
+    async ({ key, imagePath, token, replyToMessageId, atUserId, previewOnly }) => {
       try {
-        const body = { key, imagePath };
+        // Older bridges must reject previews rather than interpreting them as sends.
+        const body = previewOnly ? { key, previewPath: imagePath, previewOnly: true } : { key, imagePath };
         if (replyToMessageId !== undefined && replyToMessageId !== null && String(replyToMessageId).trim() !== '') {
           body.replyToMessageId = String(replyToMessageId).trim();
         }
@@ -1790,6 +1798,9 @@ if (cfg.socialV2?.tools?.sendGeneratedImage !== false) {
           headers: { 'x-agent-token': token },
           timeoutMs: 120000
         });
+        if (previewOnly && data?.previewOnly && data.data) {
+          return { content: [{ type: 'image', data: data.data, mimeType: data.mimeType }] };
+        }
         return { content: [{ type: 'text', text: serializeModelData(data) }] };
       } catch (error) {
         return { content: [{ type: 'text', text: `发送生成图片失败：${error?.message ?? error}` }], isError: true };

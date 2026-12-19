@@ -793,7 +793,7 @@ async function runClientTurn({
           const innerToolName = rawName === 'call_mcp_tool'
             ? String(argsObj.ToolName || argsObj.toolName || argsObj.tool_name || '').trim()
             : rawName;
-          if (/qq_(?:send_generated_image|codex_generate_image)$/i.test(innerToolName)) {
+          if (/qq_(?:send_generated_image|codex_generate_image)$/i.test(innerToolName) && !argsObj.previewOnly && !argsObj.Arguments?.previewOnly) {
             sentGeneratedImageInTurn = true;
           }
           onToolCall?.(syntheticStep, rawName, { name: rawName, parameters: argsObj });

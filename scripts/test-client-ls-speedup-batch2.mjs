@@ -125,12 +125,19 @@ test('Batch2-1: 免 CLI 单例 MCP client_ls_slim 真实协议层 Schema 砍半 
     'qq_wait_for_messages',
     'qq_roll_dice',
     'douyin_open',
+    'bili_get_user_dynamics',
+    'bili_read_dynamic_comments',
     'bili_send_dm',
     'ncm_room_join',
   ]) {
     assert.equal(slimRes.names.has(mustPrune), false, `冗余/闲置工具 ${mustPrune} 在默认 client_ls_slim 下应物理剔除`);
   }
 
+  for (const name of ['bili_get_user_dynamics', 'bili_read_dynamic_comments']) {
+    assert.equal(resolveMcpToolRegistrationPolicy(name, {
+      mcpHost: 'client-ls', selfKey: '', biliEnabled: true, biliAuthActive: true,
+    }).allowed, true);
+  }
   // 当用户开启跑团 / 抖音 / B站登录 / 睡前观察时，对应工具自动放行
   assert.equal(
     resolveMcpToolRegistrationPolicy('qq_roll_dice', { mcpHost: 'client-ls', selfKey: '', trpgEnabled: true }).allowed,

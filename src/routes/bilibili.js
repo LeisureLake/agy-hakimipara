@@ -303,6 +303,26 @@ export function createBilibiliRoutes(ctx) {
         });
         return true;
       }
+      if (req.method === 'GET' && ['/api/bili/agent/dynamics', '/api/bili/agent/dynamic-comments'].includes(url.pathname)) {
+        if (!rejectIfReadOnlyBiliToolDisabledOrInvalid('biliReadVideo')) return true;
+        if (!bCfg.enabled) {
+          sendJson({ ok: false, error: 'B 站联动未启用' }, 403);
+          return true;
+        }
+        const q = url.searchParams;
+        const options = { limit: q.get('limit'), cacheImages: q.get('cacheImages') === '1' };
+        try {
+          const result = url.pathname.endsWith('/dynamics')
+            ? await biliClient.getUserDynamics(q.get('mid'), options)
+            : await biliClient.readComments(q.get('commentType'), q.get('commentOid'), {
+              ...options, query: q.get('query'), picturesOnly: q.get('picturesOnly') === '1',
+            });
+          sendJson({ ok: true, ...result });
+        } catch {
+          sendJson({ ok: false, error: '动态或评论读取失败，请检查 UID、评论类型和 ID' }, 400);
+        }
+        return true;
+      }
       if (req.method === 'GET' && url.pathname === '/api/bili/agent/video') {
         const caller = rejectIfReadOnlyBiliToolDisabledOrInvalid('biliReadVideo');
         if (!caller) return true;
@@ -326,6 +346,9 @@ export function createBilibiliRoutes(ctx) {
             includeComments,
             maxSubtitleLines,
             maxComments,
+            commentQuery: url.searchParams.get('commentQuery'),
+            picturesOnly: url.searchParams.get('picturesOnly') === '1',
+            cacheImages: url.searchParams.get('cacheImages') === '1',
           });
           sendJson(resVideo);
         } catch (err) {
@@ -393,6 +416,10 @@ export function createBilibiliRoutes(ctx) {
           }
           const limit = Number(url.searchParams.get('limit')) || 20;
           const resHist = await biliClient.getDmHistory(talkerMid, { limit });
+          await biliClient.cacheDmPictures?.(resHist.messages || []);
+          if (resHist.messages?.some(m => m.localImagePath)) {
+            resHist.imageHint = '用 read_file(Path=localImagePath) 查看缓存的私信图片';
+          }
           sendJson(resHist);
         } catch (err) {
           sendJson({ ok: false, error: err?.message ?? String(err) }, 400, { safeError: true });

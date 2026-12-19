@@ -186,7 +186,7 @@ export function createSocialV2MediaRoutes(ctx) {
     if (req.method === 'POST' && url.pathname === '/api/socialV2/send-generated-image') {
       const body = await readBody();
       const key = String(body.key ?? '').trim();
-      const imagePath = String(body.imagePath ?? '').trim();
+      const imagePath = String((body.previewOnly === true ? body.previewPath : body.imagePath) ?? '').trim();
       if (!key || !imagePath) { sendJson({ ok: false, error: 'key 和 imagePath 不能为空' }, 400); return true; }
       if (req.headers['x-agent-token'] && !ctx.agentTokenOk(key, req.headers['x-agent-token'])) { sendJson({ ok: false, error: 'agent token 无效' }, 403); return true; }
       if (req.headers['x-agent-token'] && !ctx.v2SessionAllowed(key)) { sendJson({ ok: false, error: '目标不在当前模式允许范围内' }, 403); return true; }
@@ -202,6 +202,15 @@ export function createSocialV2MediaRoutes(ctx) {
         return true;
       }
       if (ctx.shouldBlockSilentReply(canonicalKey)) { sendJson({ ok: false, error: '静默模式已开启，当前不允许发送' }, 403); return true; }
+      if (body.previewOnly === true) {
+        try {
+          const preview = await ctx.sendGeneratedImageV2(canonicalKey, imagePath, { previewOnly: true });
+          sendJson({ ok: true, ...preview });
+        } catch {
+          sendJson({ ok: false, error: '仅能预览当前会话十分钟内生成的有效图片（最多 4 MB）' }, 403);
+        }
+        return true;
+      }
       const hasGenAt = body.atUserId !== undefined && body.atUserId !== null && String(body.atUserId).trim() !== '';
       const genReserve = reserveGroupImageQuotaSync(ctx, kind, id, canonicalKey, hasGenAt);
       if (!genReserve.allowed) { sendJson({ ok: false, error: genReserve.reason }, 403); return true; }

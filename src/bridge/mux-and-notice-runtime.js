@@ -1,3 +1,4 @@
+import { recordGenerated } from '../generated-preview.js';
 import { sessionSendConfig } from '../send-limits.js';
 import { buildAssistantStickerRecord, evaluateContinuationRateLimit, hasRecentCrossChannelEcho, raceAutoVoiceWithTimeout, resolveAutoVoiceTimeoutMs } from './outbound-reply-pipeline.js';
 import { createMuxQueue } from '../mux-queue.js';
@@ -38,6 +39,7 @@ import { observeFactCheckToolCall, observeFactCheckToolResult, finalizeDeferredF
 import { SENSITIVE_RE } from '../sensitive.js';
 
 export function createMuxAndNoticeRuntime({
+  ROOT,
   isOwnerChatSessionKey,
   sessionRegistry = null,
   APPROVE_WORDS,
@@ -420,6 +422,9 @@ export function createMuxAndNoticeRuntime({
               const resultBlock = frame.event.data?.message?.content?.[0];
               const resultError = frame.event.data?.message?.isError === true || resultBlock?.isError === true;
               const errorText = resultError ? String(resultBlock?.text ?? resultBlock?.error ?? frame.event.data?.message?.error ?? '') : '';
+              if (!resultError && key && toolName === 'generate_image') {
+                recordGenerated(ROOT, canonicalV2Key(key) || key, resultBlock?.text);
+              }
               if (key) observeFactCheckToolResult(pendingFactCheckByKey?.get(key), toolName, callId, { isError: resultError, outputText: String(resultBlock?.text ?? '') });
               appendToolLog({
                 type: 'result',

@@ -8,6 +8,7 @@
  * 4. 私信发送强制校验白名单 UID（主人 UID + allowMids），公开评论默认关闭且受每日配额硬限制。
  */
 
+import { cachePictures, selectComments, dynamicSummary } from './bili-media.js';
 import { sniffImage } from './media-normalize.js';
 import crypto from 'node:crypto';
 import { execFile } from 'node:child_process';
@@ -1321,13 +1322,37 @@ export function createBiliClient({
     return text;
   }
 
+  const cacheDmPictures = messages => cachePictures(getStateDir(), [...messages].reverse());
+  const pageSize = n => Math.max(1, Math.min(30, Math.floor(Number(n) || 10)));
+
+  async function readComments(type, oid, { limit, query, picturesOnly, cacheImages, cred, referer } = {}) {
+    if (![1, 11, 12, 17].includes(Number(type)) || !/^[1-9]\d{0,23}$/.test(oid)) throw new Error('动态评论类型或 ID 无效');
+    const ps = query || picturesOnly ? 30 : pageSize(limit);
+    const res = await apiGetJson(API_ORIGIN + '/x/v2/reply?type=' + Number(type) + '&oid=' + oid + '&sort=2&ps=' + ps + '&pn=1', { cred, referer });
+    if (res?.code !== 0 || !res.data) throw new Error('B 站评论读取失败');
+    const comments = selectComments(res.data, { query, picturesOnly, limit: pageSize(limit) });
+    const pics = comments.flatMap(c => c.pictures || []);
+    if (cacheImages) await cachePictures(getStateDir(), pics);
+    return { comments, ...(pics.some(p => p.localImagePath) && { commentImageHint: '用 read_file(Path=localImagePath) 查看缓存的评论配图' }) };
+  }
+
+  async function getUserDynamics(mid, { limit, cacheImages } = {}) {
+    if (!/^[1-9]\d{0,19}$/.test(mid)) throw new Error('B 站 UID 无效');
+    const res = await apiGetJson(API_ORIGIN + '/x/polymer/web-dynamic/v1/feed/space?host_mid=' + mid,
+      { referer: 'https://space.bilibili.com/' + mid + '/dynamic', useCache: true });
+    if (res?.code !== 0 || !Array.isArray(res.data?.items)) throw new Error('B 站动态读取失败');
+    const dynamics = res.data.items.slice(0, pageSize(limit)).map(dynamicSummary);
+    if (cacheImages) await cachePictures(getStateDir(), dynamics.flatMap(d => d.pictures));
+    return { dynamics };
+  }
+
   async function readVideo(rawInput, {
     page = 0,
     includeSubtitles = true,
     includeComments = true,
     visual = 'none',
     maxSubtitleLines = 120,
-    maxComments = 10,
+    maxComments = 10, commentQuery, picturesOnly, cacheImages,
   } = {}) {
     const resolvedText = await resolveShortUrlIfNeeded(rawInput);
     const idObj = parseVideoIdentifier(resolvedText);
@@ -1446,28 +1471,9 @@ export function createBiliClient({
 
     if (includeComments && aid) {
       try {
-        const ps = Math.min(30, Math.max(1, Number(maxComments) || 10));
-        const repRes = await apiGetJson(`${API_ORIGIN}/x/v2/reply?type=1&oid=${encodeURIComponent(aid)}&sort=2&ps=${ps}&pn=1`, {
-          cred,
-          referer,
-        });
-        if (repRes?.code === 0 && repRes?.data) {
-          const mapComment = (r, tag = '') => ({
-            rpid: String(r?.rpid_str ?? r?.rpid ?? ''),
-            mid: String(r?.member?.mid ?? ''),
-            uname: String(r?.member?.uname ?? ''),
-            like: Number(r?.like ?? 0),
-            rcount: Number(r?.rcount ?? 0),
-            message: String(r?.content?.message ?? '').replace(/\s+/g, ' ').trim().slice(0, 300),
-            ...(tag ? { tag } : {}),
-          });
-          const tops = [
-            ...(Array.isArray(repRes.data.top_replies) ? repRes.data.top_replies.map((r) => mapComment(r, '置顶')) : []),
-            ...(repRes.data.upper?.top ? [mapComment(repRes.data.upper.top, 'UP置顶')] : []),
-          ];
-          const normal = Array.isArray(repRes.data.replies) ? repRes.data.replies.map((r) => mapComment(r)) : [];
-          summary.comments = [...tops, ...normal].slice(0, ps);
-        }
+        Object.assign(summary, await readComments(1, aid, {
+          limit: maxComments, query: commentQuery, picturesOnly, cacheImages, cred, referer,
+        }));
       } catch {}
     }
 
@@ -2138,7 +2144,7 @@ export function createBiliClient({
     logout,
     getStatus,
     checkRelation,
-    readVideo,
+    readVideo, getUserDynamics, readComments, cacheDmPictures,
     searchVideos,
     getInbox,
     getDmHistory,

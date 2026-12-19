@@ -1949,6 +1949,7 @@ async function renderGrowthProfiles(payload) {
       };
       control(top,p.enabled ? '暂停' : '开启');
       if (p.enabled) control(top,p.linked ? '断开' : '联动');
+      if (p.preview) add(host,'div','最近十分钟的成长提示预览 · '+p.preview.reason,'meta');
       for (const [k,days] of Object.entries(p.evidence)) {
         const row = add(host,'div','','row');
         add(row,'span', k+' · '+(p.interests.includes(k)?'兴趣':p.habits.includes(k)?'习惯':'观察中'));

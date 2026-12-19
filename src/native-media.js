@@ -77,7 +77,7 @@ export function detectAudioFormat(buf) {
   return '';
 }
 
-const CACHE_FILE_RE = /^(?:vid|aud)_[0-9a-f]{12,40}(?:_s\d+_t\d+)?\.(?:mp4|webm|mov|mp3|wav|m4a|ogg|aac)$/i;
+const CACHE_FILE_RE = /^img_[0-9a-f]{12,40}\.(?:png|jpe?g|webp|gif)$|^(?:vid|aud)_[0-9a-f]{12,40}(?:_s\d+_t\d+)?\.(?:mp4|webm|mov|mp3|wav|m4a|ogg|aac)$/i;
 
 /**
  * 清理受控音视频缓存目录中的过期或超总容量上限的文件。

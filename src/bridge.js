@@ -1610,6 +1610,7 @@ async function main() {
   const {
     cancelPendingEntry, handlePendingAnswer, handleRecallNotice, handleInlineHostLookup, pumpMux,
   } = createMuxAndNoticeRuntime({
+    ROOT,
     isOwnerChatSessionKey,
     APPROVE_WORDS, REJECT_WORDS, DSH_CONTROL_TIMEOUT_MS, SILENT_TURN_TIMEOUT_MS, SILENT_MARKER,
     getCfg: () => cfg,

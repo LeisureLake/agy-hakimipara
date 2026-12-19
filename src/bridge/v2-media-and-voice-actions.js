@@ -1,3 +1,4 @@
+import { generatedPreview } from '../generated-preview.js';
 import { sessionSendConfig } from '../send-limits.js';
 import { checkImageRateLimit } from '../image-send-limits.js';
 import { pathToFileURL } from 'node:url';
@@ -762,6 +763,9 @@ export function createMediaAndVoiceActions(deps) {
     }
     if (!fs.existsSync(resolved)) {
       throw new Error(`生成的图片不存在：${path.basename(resolved)}`);
+    }
+    if (options.previewOnly === true) {
+      return generatedPreview(resolved, normKey, brainRoots, ownerConvId);
     }
     const realPath = fs.realpathSync(resolved);
     if (!isAllowedPath(realPath)) {

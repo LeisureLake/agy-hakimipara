@@ -689,6 +689,33 @@ export function registerBiliAndDouyinMcpTools({
     },
   );
 
+  const dynamicFields = {
+    token: z.string().optional().describe('当前唤醒会话令牌'),
+    limit: z.number().int().min(1).max(30).optional(),
+    cacheImages: z.boolean().optional().describe('缓存最多三张配图供 read_file 查看'),
+  };
+  const readDynamic = route => async ({ token, ...params }) => {
+    const q = new URLSearchParams();
+    for (const [name, value] of Object.entries(params)) {
+      if (value !== undefined) q.set(name, value === true ? '1' : String(value));
+    }
+    try {
+      const data = await agentApi('/api/bili/agent/' + route + '?' + q, {
+        timeoutMs: 30000, ...(token ? { headers: { 'x-agent-token': token } } : {}),
+      });
+      return { content: [{ type: 'text', text: serializeModelData(data) }] };
+    } catch {
+      return { content: [{ type: 'text', text: '无法读取 B 站动态或评论' }], isError: true };
+    }
+  };
+  server.tool('bili_get_user_dynamics', '按 UID 只读查看近期动态，返回评论区定位信息。', {
+    ...dynamicFields, mid: z.string(),
+  }, readDynamic('dynamics'));
+  server.tool('bili_read_dynamic_comments', '用动态列表返回的 commentType 和 commentOid 查询热评和楼中楼。', {
+    ...dynamicFields, commentType: z.number().int(), commentOid: z.string(),
+    query: z.string().max(100).optional(), picturesOnly: z.boolean().optional(),
+  }, readDynamic('dynamic-comments'));
+
   server.tool(
     'bili_read_video',
     '读取 B 站视频的标题、UP主、统计、简介、官方/AI 中文字幕时间轴、热门评论，以及 FFmpeg 3×3 九宫格画面雪碧图或高清封面（只读）。当群友或主人在聊天/私信中发来 BV 号、av 号或 bilibili.com / b23.tv / bili2233.cn 链接（含 QQ 哔哩哔哩小程序卡片）时调用。默认 visual="auto" 会在视频无字幕时自动抽取 3×3 九宫格画面雪碧图（仅耗 1 张图 Token 即可看清分镜与硬字幕），有字幕时附带封面；也可显式传 visual="grid" 强制看九宫格画面。',
@@ -701,10 +728,13 @@ export function registerBiliAndDouyinMcpTools({
       includeSubtitles: z.boolean().optional().describe('是否拉取视频字幕，默认 true'),
       includeComments: z.boolean().optional().describe('是否拉取热门评论，默认 true'),
       maxSubLines: z.number().int().min(10).max(400).optional().describe('最多返回多少行字幕，默认 120'),
+      commentQuery: z.string().max(100).optional().describe('筛选正文或用户名包含关键词的热评及楼中楼'),
+      picturesOnly: z.boolean().optional().describe('仅带图评论'),
+      cacheImages: z.boolean().optional().describe('缓存最多三张命中配图供 read_file 查看'),
       maxComments: z.number().int().min(1).max(30).optional().describe('最多返回多少条热评，默认 10'),
       token: z.string().optional().describe('当前唤醒会话令牌（客户端免 CLI 模式下必填，见提示词【会话身份与令牌】）'),
     },
-    async ({ target, bvid, url, page, visual = 'auto', includeSubtitles = true, includeComments = true, maxSubLines = 120, maxComments = 10, token = '' }) => {
+    async ({ target, bvid, url, page, visual = 'auto', includeSubtitles = true, includeComments = true, maxSubLines = 120, maxComments = 10, commentQuery, picturesOnly, cacheImages, token = '' }) => {
       try {
         const suppliedTargets = [target, bvid, url]
           .filter((v) => v !== undefined && String(v).trim() !== '')
@@ -724,6 +754,9 @@ export function registerBiliAndDouyinMcpTools({
           comments: includeComments === false ? '0' : '1',
           maxSubLines: String(maxSubLines),
           maxComments: String(maxComments),
+          ...(commentQuery && { commentQuery }),
+          ...(picturesOnly && { picturesOnly: '1' }),
+          ...(cacheImages && { cacheImages: '1' }),
         });
         const tok = String(token || '').trim();
         const data = await agentApi(`/api/bili/agent/video?${q.toString()}`, {

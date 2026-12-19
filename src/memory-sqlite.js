@@ -1486,7 +1486,7 @@ export function createSqliteMemoryEngine({
       || msg.time > nowMs || nowMs - msg.time > 10 * 60_000 || HABIT_CORRECTION_CUE.test(msg.plain)) return '';
     const ending = shortHabitEnding(msg.plain);
     const lines = [];
-    if (ending && db.prepareCached(`SELECT 1 FROM raw_events WHERE scope = ? AND user_id = ?
+    if (ending && !growth.snapshot(scope, nowMs)?.blocked.includes('俏皮句尾') && db.prepareCached(`SELECT 1 FROM raw_events WHERE scope = ? AND user_id = ?
       AND created_at = ? AND is_self = 0 AND habit_evidence = 1 AND text = ? LIMIT 1`)
       .get(scope, uid, msg.time, msg.plain)) {
       const row = db.prepareCached(`SELECT * FROM memory_facts WHERE scope = ? AND owner_uid = ?
