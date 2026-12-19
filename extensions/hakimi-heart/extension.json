@@ -1,0 +1,16 @@
+{
+  "id": "hakimi-heart",
+  "name": "哈基米之心",
+  "version": "2.0.0",
+  "description": "与主体人格成长联动，提供心愿、生活灵感、梦境和手记。需支持 /成长 的主体。",
+  "module": "daily",
+  "capsuleId": "hakimi-heart",
+  "capsuleLabel": "哈基米之心",
+  "author": "HAKIMI☆PARA Community",
+  "license": "MIT",
+  "api": 1,
+  "minPluginVersion": "4.2.0",
+  "capabilities": [
+    "filesystem"
+  ]
+}
