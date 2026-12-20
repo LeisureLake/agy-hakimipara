@@ -1,6 +1,6 @@
 {
   "schema": 1,
-  "generatedAt": "2026-12-20T09:10:03.830285+00:00",
+  "generatedAt": "2026-12-20T10:59:33.866Z",
   "assetsBase": "https://raw.githubusercontent.com/LeisureLake/agy-hakimipara/mods-registry/",
   "modules": [
     {
@@ -150,6 +150,37 @@
       "publishedAt": "2026-12-19"
     },
     {
+      "id": "heybox-interactive",
+      "name": "小黑盒互动版 · 逛贴、游戏库与记忆联动",
+      "version": "1.1.2",
+      "description": "自包含小黑盒（Heybox）社区热插拔扩展：支持按内容喜好与屏蔽词刷信息流、解析帖子正文与热评、查游戏库、主人小黑盒 ID 识别、0-Token 逛贴/互动记忆沉淀（适配发帖与回评论上下文，不额外消耗大模型额度），以及默认关闭的受控点赞、评论与发帖能力。",
+      "module": "channels",
+      "capsuleId": "heybox-interactive",
+      "capsuleLabel": "小黑盒互动版",
+      "tags": [
+        "小黑盒",
+        "Heybox",
+        "游戏社区",
+        "记忆联动",
+        "游戏库"
+      ],
+      "author": "1145-abc",
+      "license": "MIT",
+      "homepage": "",
+      "api": 1,
+      "minPluginVersion": "3.2.0",
+      "requires": [],
+      "capabilities": [
+        "network",
+        "filesystem"
+      ],
+      "path": "packages/heybox-interactive-v1.1.2.zip",
+      "sha256": "b0ae505211a686f9cf16dc33f39ed8afed4f36f18b77ed3e7864317c4ca9d08a",
+      "sizeBytes": 31397,
+      "publishedAt": "2026-12-20",
+      "updatedAt": "2026-12-20"
+    },
+    {
       "id": "live-keyword-watch",
       "name": "日常围观 · 关键词哨兵",
       "version": "1.0.0",
@@ -173,6 +204,36 @@
       "sha256": "d14c5a8ae34c1135a4117f62b3a624523eaf5f79b7b52a1a5885a2025bfdd76e",
       "sizeBytes": 2744,
       "publishedAt": "2026-12-10"
+    },
+    {
+      "id": "napcat-assistant",
+      "name": "NapCat连接助手",
+      "version": "0.0.2",
+      "description": "在控制台内扫码登录 QQ，支持账号记忆、换号和静默启停。适用于 Windows x64，需自备 NapCat 4.18.42 独立 Node 版并在首次安装时编译本机组件。",
+      "module": "channels",
+      "capsuleId": "napcat-assistant",
+      "capsuleLabel": "NapCat连接助手",
+      "tags": [
+        "QQ",
+        "NapCat",
+        "扫码登录"
+      ],
+      "author": "NapCat连接助手",
+      "license": "MIT",
+      "homepage": "",
+      "api": 1,
+      "minPluginVersion": "4.1.6",
+      "requires": [],
+      "capabilities": [
+        "filesystem",
+        "process",
+        "plugin-config"
+      ],
+      "path": "packages/napcat-assistant-v0.0.2.zip",
+      "sha256": "7ea444d109a4aba3ff10f4929875eb68dfb2edc98a2dd1f852384ef1b0490c00",
+      "sizeBytes": 25878,
+      "publishedAt": "2026-12-20",
+      "updatedAt": "2026-12-20"
     },
     {
       "id": "ops-ping-doctor",
