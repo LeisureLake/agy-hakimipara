@@ -1,6 +1,6 @@
 {
   "schema": 1,
-  "generatedAt": "2026-12-20T10:59:33.866Z",
+  "generatedAt": "2026-12-20T11:00:32.099Z",
   "assetsBase": "https://raw.githubusercontent.com/LeisureLake/agy-hakimipara/mods-registry/",
   "modules": [
     {
@@ -309,6 +309,40 @@
       "sha256": "33df98c0d16a9da04a8c34f3799fdd3988da2ca94f2be54d758a09e8ef155eac",
       "sizeBytes": 2608,
       "publishedAt": "2026-12-10"
+    },
+    {
+      "id": "qq-file-bridge",
+      "name": "QQ 文件桥 · 双向收发",
+      "version": "0.3.1",
+      "description": "通用 OneBot v11 QQ 文件双向收发扩展，兼容 NapCat / LLOneBot / Lagrange / OpenQQ / SnowLuma 等任意标准 OneBot v11 正向 HTTP 后端，内置零依赖自包含 MCP 服务、0-Token 斜杠命令与控制台内嵌沙箱面板。",
+      "module": "channels",
+      "capsuleId": "qq-file-bridge",
+      "capsuleLabel": "QQ 文件桥",
+      "tags": [
+        "QQ文件",
+        "OneBot",
+        "NapCat",
+        "LLOneBot",
+        "Lagrange",
+        "MCP"
+      ],
+      "author": "HAKIMI☆PARA Community",
+      "license": "MIT",
+      "homepage": "https://github.com/LeisureLake/agy-hakimipara",
+      "api": 1,
+      "minPluginVersion": "4.1.6",
+      "requires": [],
+      "capabilities": [
+        "filesystem",
+        "network",
+        "onebot",
+        "external-mcp"
+      ],
+      "path": "packages/qq-file-bridge-v0.3.1.zip",
+      "sha256": "3faee0cc1b6325b7932b28801c034ee93d7131960a8ea1fb4f122ca84f1a8bf8",
+      "sizeBytes": 37673,
+      "publishedAt": "2026-12-20",
+      "updatedAt": "2026-12-20"
     }
   ],
   "revoked": []
