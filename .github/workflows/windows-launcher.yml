@@ -1,0 +1,45 @@
+name: Windows launcher smoke
+on:
+  push:
+    branches: [qa/windows-launcher-check]
+permissions:
+  contents: read
+jobs:
+  smoke:
+    runs-on: windows-latest
+    timeout-minutes: 6
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: e32bd7b039d90c41999101113cab0731a5da3e5b
+          persist-credentials: false
+      - shell: powershell
+        run: |
+          & "$env:WINDIR\Microsoft.NET\Framework64\v4.0.30319\csc.exe" /nologo /target:winexe /platform:x64 /optimize+ /codepage:65001 /reference:System.Web.Extensions.dll /out:check.exe extensions\napcat-assistant\native\NapCatPanel.cs
+          if ($LASTEXITCODE) { throw 'compile failed' }
+          Set-Location extensions\hakimi-autostart-launcher
+          foreach ($f in Get-ChildItem scripts\*.ps1) {
+            $errors = $null
+            [void][System.Management.Automation.Language.Parser]::ParseFile($f.FullName,[ref]$null,[ref]$errors)
+            if ($errors) { throw $errors }
+          }
+          @'
+          import assert from 'node:assert/strict';
+          import fs from 'node:fs';
+          import {saveStore,createDefaultStoreData} from './store.mjs';
+          import {runLaunchItems} from './launcher.mjs';
+          const st=createDefaultStoreData();
+          assert.equal(st.autoStartOnBoot,false);
+          assert.equal(st.builtins.qq.autoClickLogin,false);
+          fs.writeFileSync('probe.cjs',"require('fs').writeFileSync('passed','ok')");
+          st.customItems=[{id:'probe',target:process.execPath,args:'probe.cjs',cwd:process.cwd(),processName:'nonexistent-probe',hidden:true},{id:'missing',target:process.cwd()+'/missing.exe'}];
+          saveStore(st);
+          for(const targetId of ['probe','missing']){
+            const r=await runLaunchItems({targetId});
+            console.log(r);
+            assert.equal(r.results[0].status,targetId==='probe'?'success':'failed');
+          }
+          for(let i=0;i<50&&!fs.existsSync('passed');i++)await new Promise(r=>setTimeout(r,100));
+          assert.equal(fs.readFileSync('passed','utf8'),'ok');
+          '@ | Set-Content smoke.mjs -Encoding UTF8
+          node smoke.mjs
