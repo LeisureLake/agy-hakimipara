@@ -338,7 +338,7 @@ footer svg { width: 16px; height: 16px }
     $('confirmation').hidden = !confirming;
     $('choice').hidden = !edit || failure || confirming || Boolean(mutating);
     $('refresh').disabled = Boolean(mutating || confirming || active?.manual);
-    $('refresh').title = s.stage === 'connected' && !failure ? '刷新连接状态并换一张插图' : '刷新连接状态';
+    $('refresh').title = '刷新连接状态';
     $('start').hidden = !canStart;
     $('change').hidden = !((canStart && s.ready && s.canChoose !== false && !edit) ||
       (panel && s.session && ['connected','reconnecting','mismatch'].includes(s.stage)));
