@@ -1,0 +1,25 @@
+{
+  "id": "napcat-assistant",
+  "name": "NapCat连接助手",
+  "capsuleId": "napcat-assistant",
+  "capsuleLabel": "NapCat连接助手",
+  "version": "0.0.2",
+  "author": "NapCat连接助手",
+  "description": "在控制台内扫码登录 QQ，支持账号记忆、换号和静默启停。适用于 Windows x64，需自备 NapCat 4.18.42 独立 Node 版并在首次安装时编译本机组件。",
+  "license": "MIT",
+  "api": 1,
+  "minPluginVersion": "4.1.6",
+  "module": "channels",
+  "tags": [
+    "QQ",
+    "NapCat",
+    "扫码登录"
+  ],
+  "capabilities": [
+    "filesystem",
+    "process",
+    "plugin-config"
+  ],
+  "homepage": "",
+  "requires": []
+}
