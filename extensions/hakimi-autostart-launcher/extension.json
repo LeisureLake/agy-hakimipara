@@ -1,0 +1,28 @@
+{
+  "id": "hakimi-autostart-launcher",
+  "name": "伴随自启 · 全家桶极速启动器",
+  "version": "1.0.0",
+  "description": "随 AGY 哈基米控制台启动自动并行拉起 SnowLuma、QQ（支持自动登录）、新版微信（Weixin 4.x）及任意自定义程序/脚本/网页，内置可视化管理面板与毫秒级状态探针。",
+  "module": "ops",
+  "capsuleId": "hakimi-autostart-launcher",
+  "capsuleLabel": "全家桶自启",
+  "tags": [
+    "一键启动",
+    "伴随自启",
+    "SnowLuma",
+    "QQ",
+    "微信",
+    "自定义启动"
+  ],
+  "author": "总工の大将军",
+  "license": "MIT",
+  "homepage": "",
+  "api": 1,
+  "minPluginVersion": "4.1.6",
+  "requires": [],
+  "capabilities": [
+    "process",
+    "filesystem",
+    "network"
+  ]
+}
