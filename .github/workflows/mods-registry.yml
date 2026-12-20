@@ -36,7 +36,14 @@ jobs:
       - name: Validate source-only changes and audit merged tree
         run: |
           if ! git -C registry diff --quiet HEAD^1 HEAD -- .github/workflows/mods-registry.yml; then
-            cmp tools/.github/workflows/mods-registry.yml registry/.github/workflows/mods-registry.yml
+            workflow=.github/workflows/mods-registry.yml
+            if test -f "tools/$workflow"; then
+              cmp "tools/$workflow" "registry/$workflow"
+            else
+              # First deployment only: compare bytes against the upstream rollout branch.
+              git -C tools fetch --depth=1 origin refs/heads/ci/market-automation
+              git -C tools show "FETCH_HEAD:$workflow" | cmp - "registry/$workflow"
+            fi
           fi
           git -C registry diff --quiet HEAD^1 HEAD -- . ':(exclude)extensions/**' ':(exclude).github/workflows/mods-registry.yml' || { echo "Submit extension sources only"; exit 1; }
           node tools/scripts/mods-registry-build.mjs --audit --registry-dir registry --report-file audit.md
