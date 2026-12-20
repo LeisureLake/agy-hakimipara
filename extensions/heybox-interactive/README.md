@@ -1,33 +1,31 @@
-# 小黑盒互动版 · 逛贴、游戏库与记忆联动 (`heybox-interactive`)
+# 小黑盒互动版 · 混合 MCP、逛贴与记忆联动 (`heybox-interactive` v2.0.0)
 
-适用于 **AGY哈基米控制台（HAKIMI☆PARA）** 的自包含小黑盒（Heybox）热插拔扩展插件，完全适配无密钥沙箱子进程与自定义数据目录（`set-datadir`）。
+为 **AGY 哈基米控制台 (`agy-hakimipara >= 4.1.6`)** 打造的零第三方依赖自包含小黑盒（Heybox）社区扩展包。
 
-## 主要功能
-- **按内容喜好逛社区**：支持自定义「喜欢的游戏/话题关键词」与「不想看的内容屏蔽黑名单」。
-- **0-Token 记忆沉淀**：自动以极简摘要记录逛到的精选热帖、发过的评论与发布的帖子（写入沙箱受控目录，采用 `0600` 权限与临时文件原子替换，最多保留 40 条，不额外消耗大模型额度）。
-- **严格权限与安全边界**：
-  - 所有写操作（点赞、评论、发帖）**默认关闭**，开启后受每日配额硬限制（`>= 1`，设为 `0` 视为禁止操作）与并发锁保护。
-  - `/heyboxpro` 斜杠指令严格校验 `isOwner === true`：所有写操作（`like` / `comment` / `newpost`）及个人/跨会话隐私查询（无参 `game` 查个人游戏库、`memory` 查全局记忆、`post` 里的主人身份提示）仅限主人触发；非主人公共读命令内置 8 秒会话冷却防风控。
-- **群聊/私聊快捷指令**：
-  - `/heyboxpro feed`：拉取符合内容喜好的首页精选
-  - `/heyboxpro search <关键词>`：搜索小黑盒帖子
-  - `/heyboxpro game <游戏名>`：搜索游戏评分（无参 `/heyboxpro game` 仅限主人查看个人游戏库）
-  - `/heyboxpro post <链接或ID>`：解析帖子正文与高赞热评
-  - `/heyboxpro memory`（仅主人）：查看小黑盒近期记忆与今日配额
-  - `/heyboxpro like <链接或ID>`（仅主人，需开启点赞开关）：给帖子点赞
-  - `/heyboxpro comment <链接或ID> <内容>`（仅主人，需开启评论开关与完整浏览器 Cookie）：发表评论
-  - `/heyboxpro newpost <标题>|<正文>`（仅主人，需开启发帖开关与完整浏览器 Cookie）：发布纯文字帖
+## 核心能力
 
-## 登录方式（支持免抓包扫码 + 密码框双通道，完全兼容沙箱）
-本扩展不读取宿主机外部目录或环境变量，提供两种均适配无密钥沙箱的登录方式：
-1. **方式一：免抓包扫码登录（推荐）**
-   - 在插件页面点击 **「① 获取小黑盒扫码链接（免抓包）」**，拿到二维码链接；
-   - 用手机小黑盒 App 扫码并点确认，再点 **「② 确认扫码完成登录」**，登录态仅保留在当前插件进程内，重启后需重新扫码。手填 Cookie 优先并清除旧扫码会话；
-   - 适用于日常刷信息流、搜帖、精读热评、查游戏库与点赞。
-2. **方式二：密钥设置项粘贴 Cookie（可选，解锁评论/发帖）**
-   - 如需开启发表评论/发帖，在浏览器登录 `https://www.xiaoheihe.cn` → `F12` → `Network` 复制任意请求头中含 `x_xhh_tokenid` 的完整 `Cookie`，粘贴到设置 **「小黑盒登录 Cookie」**（`secret: true`，由宿主 `0600` 持久化并自动脱敏）。
+1. **内置零依赖独立 MCP 服务（`mcp/mcp-server.mjs`，共 10 个工具）**
+   - 只读类：`heybox_status`、`heybox_feed`、`heybox_read_post`、`heybox_search`、`heybox_game`
+   - 互动类（全部受控制台开关与每日配额硬限制，设为 `0` 视为禁止）：`heybox_like`、`heybox_comment`、`heybox_post`、`heybox_share`、`heybox_dm_owner`
+   - 完整兼容纯数字 `link_id` 与手机小黑盒 App 分享的十六进制 `link_id`（如 `0a7c73026a01`），自动提取帖子正文与热评中的图片 URL。
+2. **混合架构（轻量 HTTP 读 + 专用 Chrome CDP 写）**
+   - 刷首页、读帖、搜帖、查游戏库、按喜好逛贴继续走纯 HTTP（零浏览器内存占用）。
+   - 发帖（含最多 9 张配图自动上传至官方图床）与公开评论优先走独立的本地 Chrome/Edge CDP 浏览器（默认端口 `9323`，独立配置目录，不与内置抖音 `9322` 冲突），适配小黑盒官方 ProseMirror 富文本编辑器与新版签名。
+   - 严格限制仅访问 `xiaoheihe.cn` 域名；遇到登录弹窗或人机验证立即中止交还用户，绝不自动绕过。
+3. **控制台内嵌可视化沙箱面板（`setupGuide.panelAction`）**
+   - 运行于无 `allow-same-origin` 的 `<iframe sandbox="allow-scripts">` 中，物理隔离控制台 Token 与宿主 DOM。
+   - 支持直接展示登录状态、专用浏览器在线状态，并一键生成可复制到 `mcp_config.json` 的配置片段。
+4. **0-Token 斜杠命令与严格权限边界**
+   - `/heybox`：所有写操作（`like` / `comment` / `newpost`）及含个人数据/记忆的命令均强制校验 `isOwner === true`，白名单群内普通群友无法越权操作。
+   - 所有权限开关（点赞、评论、发帖、配图、私信）默认关闭防误发；每日配额支持并发锁与失败回滚。
 
-## 开源致谢
-- 作者：`1145-abc`
-- 小黑盒 Web 端签名算法（`hkey` / `_rnd`）与接口协议移植自开源项目 [lumingfei004/dph-heybox](https://github.com/lumingfei004/dph-heybox)（MIT License）。
-- 内置二维码生成模块 `qrcode.mjs` 源自 Kazuhiko Arase 的 `qrcode-generator`（MIT License）。
+## 权限声明说明
+
+- `network`：访问 `api.xiaoheihe.cn` / `www.xiaoheihe.cn` 公开与登录接口。
+- `filesystem`：将非敏感配置、状态与登录态持久化至 `~/.gemini/heybox-interactive/state`（原子写入 `0o600`）。
+- `process`：按用户点击启动或关闭独立的本地 Chrome/Edge CDP 浏览器进程（默认端口 `9323`）。
+- `external-mcp`：提供内置独立 MCP 服务（`mcp/mcp-server.mjs`），可在控制台一键生成 `mcp_config.json` 片段接入 Antigravity。
+
+## 开源协议
+
+本项目基于 [MIT License](./LICENSE) 开源；部分小黑盒 Web API 签名算法参考自开源项目 `dph-heybox`（MIT License）。

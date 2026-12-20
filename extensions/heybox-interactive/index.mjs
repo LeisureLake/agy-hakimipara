@@ -1,371 +1,563 @@
-import { HeyboxCommunityClient, getActivePendingQr, resolveSandboxStateFile } from './heybox-core.mjs';
+/**
+ * 小黑盒互动版 · 混合 MCP、逛贴与记忆联动 (index.mjs)
+ *
+ * 兼容 AGY 哈基米控制台 v4.1.6+ 热插拔扩展规范：
+ * - 零第三方 npm 依赖，内置独立 MCP 服务 (mcp/mcp-server.mjs)
+ * - HTTP 轻量读帖（兼容纯数字与手机分享十六进制 link_id）+ 专用 Chrome CDP 混合发帖/传图/评论
+ * - 控制台内嵌沙箱面板 (setupGuide.panelAction) + 0-Token 斜杠命令 + 严格 isOwner 鉴权
+ */
+import fs from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
+import { fileURLToPath } from 'node:url';
+import {
+  HeyboxService,
+  extractHeyboxLinkId,
+  normalizeHeyboxConfig,
+} from './heybox-core.mjs';
+import { HeyboxCdpBridge, detectChromiumExecutable } from './heybox-cdp.mjs';
 
-const client = new HeyboxCommunityClient();
-const publicCommandCooldown = new Map(); // sessionKey -> lastAt
-
-function parseWords(raw) {
-  return String(raw || '')
-    .split(/[,，、\s]+/)
-    .map((s) => s.trim())
-    .filter(Boolean);
-}
-
-export default {
+const EXTENSION_META = {
   id: 'heybox-interactive',
-  name: '小黑盒互动版 · 逛贴、游戏库与记忆联动',
-  version: '1.1.2',
-  description: '自包含小黑盒（Heybox）社区热插拔扩展：按内容喜好与屏蔽词刷帖、解析正文热评、查游戏库、绑定主人 ID、0-Token 记忆沉淀与默认关闭的受控点赞/评论/发帖能力。',
+  name: '小黑盒互动版 · 混合 MCP、逛贴与记忆联动',
+  version: '2.0.0',
+  description:
+    '自包含小黑盒（Heybox）社区扩展：内置零依赖独立 MCP 服务（10 个工具）、HTTP 轻量读帖/搜帖/查游戏库（兼容手机分享十六进制 link_id 与正文/热评图片提取）、专用 Chrome CDP 混合发帖/传图/评论、控制台内嵌沙箱扫码面板、0-Token 逛贴记忆沉淀与严格主人鉴权。',
   module: 'channels',
   capsuleId: 'heybox-interactive',
   capsuleLabel: '小黑盒互动版',
-  settings: [
-    {
-      key: 'heyboxCookie',
-      label: '小黑盒 Cookie（可选）',
-      type: 'password',
-      secret: true,
-      default: '',
-      description: '日常使用直接点下方「① 生成扫码页」免抓包登录；仅需发评论/发帖时在此粘贴含 x_xhh_tokenid 的浏览器 Cookie（由宿主管理）。',
+  tags: ['小黑盒', 'Heybox', '游戏社区', '记忆联动', '游戏库', 'MCP'],
+  author: '1145-abc',
+  license: 'MIT',
+  homepage: 'https://github.com/LeisureLake/agy-hakimipara',
+  api: 1,
+  capabilities: ['network', 'filesystem', 'process', 'external-mcp'],
+};
+
+function resolveExtensionRoot(extensionDir = '') {
+  if (extensionDir && fs.existsSync(extensionDir)) {
+    return path.resolve(extensionDir);
+  }
+  const moduleDir = path.dirname(fileURLToPath(import.meta.url));
+  return path.resolve(moduleDir.replace(/[\\/]\.hakimi-cache[\\/][^\\/]+$/, ''));
+}
+
+function resolvePersistentStateDir(extensionDir = '') {
+  const extRoot = resolveExtensionRoot(extensionDir);
+  let geminiDir = path.join(os.homedir(), '.gemini');
+  const parentDir = path.dirname(extRoot);
+  if (path.basename(parentDir).toLowerCase() === 'extensions') {
+    const candidateHakimiDir = path.dirname(parentDir);
+    const candidateGemini = path.dirname(candidateHakimiDir);
+    if (path.basename(candidateGemini).toLowerCase() === '.gemini') {
+      geminiDir = candidateGemini;
+    }
+  }
+  const stateDir = path.join(geminiDir, 'heybox-interactive', 'state');
+  fs.mkdirSync(stateDir, { recursive: true });
+  return { extRoot, stateDir };
+}
+
+function mapSettingsToHeyboxConfig(raw = {}) {
+  const s = raw && typeof raw === 'object' ? raw : {};
+  return normalizeHeyboxConfig({
+    enabled: s.enabled !== false,
+    ownerHeyboxId: s.ownerHeyboxId || '',
+    ownerName: s.ownerName || '主人',
+    allowHeyboxIds: s.allowHeyboxIds || '',
+    allowSendDm: s.allowSendDm === true,
+    allowLike: s.allowLike === true,
+    allowComment: s.allowComment === true,
+    allowPost: s.allowPost === true,
+    allowPostImages: s.allowPostImages === true,
+    allowShare: s.allowShare !== false,
+    syncToSharedMemory: s.syncToSharedMemory !== false,
+    dailyLikeLimit: s.dailyLikeLimit ?? 15,
+    dailyCommentLimit: s.dailyCommentLimit ?? 5,
+    dailyPostLimit: s.dailyPostLimit ?? 2,
+    dailyTaskFocusKeywords: s.focusKeywords || '',
+    dailyTaskBlockKeywords: s.blockKeywords ?? '引战, 节奏, 广告, 标题党',
+    dailyTaskReadCount: s.roamReadCount ?? 3,
+    dailyTaskAutoLikeCount: s.roamAutoLikeCount ?? 0,
+    cdpPort: s.cdpPort ?? 9323,
+    cdpBrowserPath: s.cdpBrowserPath || '',
+  });
+}
+
+function atomicWriteJson(filePath, data) {
+  const dir = path.dirname(filePath);
+  fs.mkdirSync(dir, { recursive: true });
+  const tmp = `${filePath}.${process.pid}.${Date.now()}.tmp`;
+  fs.writeFileSync(tmp, JSON.stringify(data, null, 2), { encoding: 'utf8', mode: 0o600 });
+  fs.renameSync(tmp, filePath);
+}
+
+function syncMcpConfigFile(stateDir, cfg) {
+  const safeCfg = { ...cfg };
+  atomicWriteJson(path.join(stateDir, 'mcp-config.json'), safeCfg);
+}
+
+function buildMcpSnippet(extRoot, stateDir) {
+  const serverPath = path.join(extRoot, 'mcp', 'mcp-server.mjs');
+  return {
+    mcpServers: {
+      'heybox-interactive': {
+        command: 'node',
+        args: [serverPath],
+        env: {
+          HEYBOX_STATE_DIR: stateDir,
+        },
+      },
     },
-    { key: 'ownerHeyboxId', label: '主人小黑盒 ID', type: 'text', default: '', description: '填你自己的小黑盒数字 ID，用于识别主人帖子' },
-    { key: 'ownerName', label: '对主人的称呼', type: 'text', default: '主人', description: '汇报与互动时对主人的称呼' },
-    { key: 'focusKeywords', label: '内容喜好关键词', type: 'text', default: 'Steam史低, 独立游戏', description: '逗号分隔，逛贴时优先挑这些内容' },
-    { key: 'blockKeywords', label: '屏蔽黑名单', type: 'text', default: '引战, 节奏, 广告, 标题党', description: '逗号分隔，命中这些词的帖子自动跳过' },
-    { key: 'syncMemory', label: '自动记录逛贴与互动记忆', type: 'boolean', default: true, description: '0 额外模型额度，记录到沙箱受控目录' },
-    { key: 'allowLike', label: '允许点赞（默认关）', type: 'boolean', default: false, description: '开启后允许逛贴或主人指令点赞' },
-    { key: 'dailyLikeLimit', label: '每日点赞上限', type: 'number', min: 0, max: 50, default: 15, description: '最低 0 次（填 0 视为禁止）' },
-    { key: 'allowComment', label: '允许发评论（默认关）', type: 'boolean', default: false, description: '仅主人可触发，需填含 x_xhh_tokenid 的 Cookie' },
-    { key: 'dailyCommentLimit', label: '每日评论上限', type: 'number', min: 0, max: 20, default: 5, description: '最低 0 条（填 0 视为禁止）' },
-    { key: 'allowPost', label: '允许发文字帖（默认关）', type: 'boolean', default: false, description: '仅主人可触发，需填含 x_xhh_tokenid 的 Cookie' },
-    { key: 'dailyPostLimit', label: '每日发帖上限', type: 'number', min: 0, max: 10, default: 2, description: '最低 0 篇（填 0 视为禁止）' },
+  };
+}
+
+function escapeHtml(str = '') {
+  return String(str || '')
+    .replace(/&/g, '&amp;')
+    .replace(/</g, '&lt;')
+    .replace(/>/g, '&gt;')
+    .replace(/"/g, '&quot;');
+}
+
+function createRuntime(extensionDir = '', config = {}) {
+  const { extRoot, stateDir } = resolvePersistentStateDir(extensionDir);
+  const cfg = mapSettingsToHeyboxConfig(config);
+  syncMcpConfigFile(stateDir, cfg);
+  const heybox = new HeyboxService({ stateDir });
+  const cdp = new HeyboxCdpBridge({ stateDir, port: cfg.cdpPort, browserPath: cfg.cdpBrowserPath });
+  if (config?.manualCookie && /(?:pkey|user_pkey)=/i.test(String(config.manualCookie))) {
+    try {
+      const cur = heybox.loadCredentialRecord();
+      if (cur.source !== 'qr-login') {
+        heybox.saveCookies(String(config.manualCookie), { source: 'manual-cookie' });
+      }
+    } catch {}
+  }
+  return { extRoot, stateDir, cfg, heybox, cdp };
+}
+
+let activeQrSession = null;
+
+function renderSandboxedPanelHtml({ status, cdpStatus, cfg, mcpSnippet, qrDataUrl, qrTip }) {
+  const loggedIn = Boolean(status?.loggedIn);
+  const accountLabel = loggedIn
+    ? `${status.account?.username || '小黑盒用户'} (ID: ${status.account?.heyboxId || '未知'})`
+    : '尚未登录小黑盒账号';
+  const cdpRunning = Boolean(cdpStatus?.running);
+  const snippetJson = JSON.stringify(mcpSnippet, null, 2);
+
+  return `<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<style>
+  :root { color-scheme: dark light; }
+  body {
+    margin: 0; padding: 14px; font-family: system-ui, -apple-system, sans-serif;
+    background: #14171f; color: #e8ecf5; font-size: 13px; line-height: 1.5;
+  }
+  .card {
+    background: #1c212d; border: 1px solid #2b3244; border-radius: 10px;
+    padding: 12px 14px; margin-bottom: 12px;
+  }
+  .row { display: flex; align-items: center; justify-content: space-between; gap: 8px; flex-wrap: wrap; }
+  .pill {
+    display: inline-block; padding: 2px 8px; border-radius: 999px; font-size: 12px;
+    background: #2b3244; color: #b9c3da;
+  }
+  .pill.ok { background: #173c2a; color: #6ee7b7; }
+  .muted { color: #9aa5be; font-size: 12px; margin-top: 4px; }
+  pre {
+    background: #0f1218; border: 1px solid #2b3244; border-radius: 8px;
+    padding: 10px; overflow: auto; font-size: 12px; color: #d6e1ff; margin: 8px 0 0;
+  }
+  button {
+    background: #3b82f6; color: #fff; border: 0; border-radius: 6px;
+    padding: 6px 12px; cursor: pointer; font-size: 12px;
+  }
+  .qr-box {
+    display: flex; align-items: center; gap: 14px; margin-top: 10px;
+    background: #ffffff; color: #111827; padding: 10px; border-radius: 8px;
+  }
+  .qr-box img { width: 148px; height: 148px; image-rendering: pixelated; }
+</style>
+</head>
+<body>
+  <div class="card">
+    <div class="row">
+      <strong>小黑盒账号状态：${escapeHtml(accountLabel)}</strong>
+      <span class="pill ${loggedIn ? 'ok' : ''}">${loggedIn ? '已连接' : '未登录'}</span>
+    </div>
+    <div class="muted">
+      今日配额：点赞 ${status?.quota?.likesUsed ?? 0}/${cfg.dailyLikeLimit} ·
+      评论 ${status?.quota?.commentsUsed ?? 0}/${cfg.dailyCommentLimit} ·
+      发帖 ${status?.quota?.postsUsed ?? 0}/${cfg.dailyPostLimit}
+    </div>
+    ${qrDataUrl ? `
+    <div class="qr-box">
+      <img src="${escapeHtml(qrDataUrl)}" alt="小黑盒扫码二维码">
+      <div>
+        <strong>请用手机「小黑盒 App」右上角扫一扫</strong>
+        <div style="font-size:12px;margin-top:4px;color:#374151">${escapeHtml(qrTip || '手机点击确认登录后，点击上方「确认扫码完成登录」按钮即可。')}</div>
+      </div>
+    </div>` : ''}
+  </div>
+
+  <div class="card">
+    <div class="row">
+      <strong>专用 Chrome CDP 浏览器（发帖 / 传图 / 评论通道）</strong>
+      <span class="pill ${cdpRunning ? 'ok' : ''}">${cdpRunning ? `在线 :${cdpStatus.port}` : '未启动'}</span>
+    </div>
+    <div class="muted">
+      ${cdpRunning
+        ? `浏览器已就绪 (${escapeHtml(cdpStatus.browser || 'Chromium')})，发帖与评论将通过官方网页原生执行。`
+        : '刷首页/读帖/搜帖/查游戏库走纯 HTTP；如需发帖（含配图）或评论，请点击上方调试动作「启动专用浏览器」并登录一次。'}
+    </div>
+  </div>
+
+  <div class="card">
+    <div class="row">
+      <strong>内置独立 MCP 配置片段（mcp_config.json）</strong>
+      <button type="button" id="copyBtn">复制 JSON</button>
+    </div>
+    <div class="muted">将该片段合并到 Antigravity 的 mcp_config.json 后刷新 MCP，即可直接调用 10 个 heybox_* 工具。</div>
+    <pre id="snippet">${escapeHtml(snippetJson)}</pre>
+  </div>
+
+  <script>
+    document.getElementById('copyBtn')?.addEventListener('click', async () => {
+      const txt = document.getElementById('snippet')?.textContent || '';
+      try {
+        await navigator.clipboard.writeText(txt);
+        document.getElementById('copyBtn').textContent = '已复制 ✓';
+      } catch {
+        document.getElementById('copyBtn').textContent = '请手动全选复制';
+      }
+    });
+  </script>
+</body>
+</html>`;
+}
+
+export default {
+  ...EXTENSION_META,
+
+  settings: [
+    { key: 'enabled', label: '启用小黑盒互动总开关', type: 'boolean', default: true },
+    { key: 'ownerHeyboxId', label: '主人小黑盒 ID', type: 'string', default: '', description: '用于识别主人帖子/评论及站内私信目标' },
+    { key: 'ownerName', label: '对主人的称呼', type: 'string', default: '主人' },
+    { key: 'allowHeyboxIds', label: '额外白名单小黑盒 ID（逗号分隔）', type: 'string', default: '' },
+    { key: 'manualCookie', label: '可选：手动浏览器 Cookie（脱敏密文存储）', type: 'password', secret: true, default: '' },
+    { key: 'allowLike', label: '允许点赞帖子（默认关闭）', type: 'boolean', default: false },
+    { key: 'dailyLikeLimit', label: '每日点赞上限（0=禁止）', type: 'number', min: 0, max: 50, default: 15 },
+    { key: 'allowComment', label: '允许发表公开评论（默认关闭）', type: 'boolean', default: false },
+    { key: 'dailyCommentLimit', label: '每日评论上限（0=禁止）', type: 'number', min: 0, max: 20, default: 5 },
+    { key: 'allowPost', label: '允许发表帖子 / 存草稿（默认关闭）', type: 'boolean', default: false },
+    { key: 'allowPostImages', label: '发帖允许附带配图（最多 9 张）', type: 'boolean', default: false },
+    { key: 'dailyPostLimit', label: '每日发帖上限（0=禁止）', type: 'number', min: 0, max: 10, default: 2 },
+    { key: 'allowSendDm', label: '允许站内私信给主人/白名单（默认关闭）', type: 'boolean', default: false },
+    { key: 'focusKeywords', label: '内容喜好关键词（逗号分隔）', type: 'string', default: 'Steam史低, 独立游戏' },
+    { key: 'blockKeywords', label: '内容屏蔽黑名单（逗号分隔）', type: 'string', default: '引战, 节奏, 广告, 标题党' },
+    { key: 'cdpPort', label: '专用浏览器 CDP 端口（默认 9323）', type: 'number', min: 1024, max: 65535, default: 9323 },
+    { key: 'cdpBrowserPath', label: '可选：自定义 Chrome/Edge 路径', type: 'string', default: '' },
   ],
-  setupGuide({ config = {}, extensionDir = '' }) {
-    const hasLogin = client.hasLogin(config, extensionDir);
-    const hasBrowserToken = client.hasBrowserToken(config, extensionDir);
-    const hasOwnerId = Boolean(String(config.ownerHeyboxId || '').trim());
-    const activeQr = getActivePendingQr(extensionDir);
+
+  setupGuide({ config, extensionDir }) {
+    const { extRoot, stateDir } = resolvePersistentStateDir(extensionDir);
+    const cfg = mapSettingsToHeyboxConfig(config);
+    syncMcpConfigFile(stateDir, cfg);
+    const mcpReady = fs.existsSync(path.join(extRoot, 'mcp', 'mcp-server.mjs'));
+    const chromePath = detectChromiumExecutable(cfg.cdpBrowserPath);
+
     return {
-      title: '小黑盒社区接入与安全配置引导 (v1.1.2)',
-      summary: activeQr
-        ? `二维码已就绪（剩余约 ${activeQr.remainSec} 秒）！复制此路径到浏览器打开扫码：${activeQr.fileUrl}`
-        : (hasLogin
-          ? '小黑盒账号已就绪！可直接点击下方「查登录状态」或「按喜好逛贴」体验，或在聊天中发送 /heyboxpro。'
-          : '免抓包登录：直接点击下方「① 生成扫码页」→ 浏览器打开扫码页并用小黑盒 App 扫一扫 → 再点「② 确认扫码登录」即可。'),
-      notice: '安全边界：点赞/评论/发帖默认全关；写操作与个人游戏库/记忆查询强制校验主人身份 (isOwner === true)，扫码登录态仅保存在当前插件进程内。',
+      title: `小黑盒互动版 · 混合 MCP 与安全边界接入引导 (v${EXTENSION_META.version})`,
+      summary:
+        '读帖/搜帖/查游戏库走轻量 HTTP（兼容手机分享十六进制 link_id），发帖与评论优先走独立 Chrome CDP 浏览器，并内置 10 个零依赖 MCP 工具。',
+      notice:
+        '安全与隐私说明：所有写操作开关默认关闭且支持 0=禁止硬配额；/heybox 写命令与个人游戏库强制校验 isOwner；绝不输出真实 Cookie；遇到登录弹窗或人机验证立即中止交还用户。',
+      panelAction: 'renderPanel',
+      panelTitle: '小黑盒互动版 · 状态、扫码与 MCP 面板',
+      panelHeight: 540,
       checks: [
         {
-          id: 'login',
-          label: '小黑盒账号登录（免抓包扫码）',
-          status: hasLogin ? 'ok' : (activeQr ? 'warn' : 'missing'),
-          detail: hasLogin
-            ? `已登录（ID：${client.heyboxId(config, extensionDir) || '已就绪'}）`
-            : (activeQr
-              ? `扫码页已生成（剩 ${activeQr.remainSec} 秒），浏览器打开：${activeQr.fileUrl}`
-              : '尚未登录：点击右侧生成高清白底二维码网页，用手机小黑盒 App 扫一扫'),
-          actionId: hasLogin ? 'verifyStatus' : 'startQrLogin',
-          actionLabel: hasLogin ? '查登录状态' : (activeQr ? '重新生成扫码页' : '① 生成扫码页'),
+          id: 'bundled-mcp',
+          label: '内置 MCP 服务 (mcp/mcp-server.mjs)',
+          ok: mcpReady,
+          detail: mcpReady ? '已就绪（10 个工具，零第三方依赖）' : '缺少 mcp/mcp-server.mjs',
         },
         {
-          id: 'qr-confirm',
-          label: '扫码确认写入登录态',
-          status: hasLogin ? 'ok' : (activeQr ? 'warn' : 'info'),
-          detail: hasLogin
-            ? '登录态已生效（如需切换账号可先点下方「退出登录」）'
-            : (activeQr
-              ? `打开 ${activeQr.htmlPath} 扫码确认后，点击右侧按钮完成登录`
-              : '手机小黑盒点「确认登录」后，点击右侧按钮完成登录'),
-          actionId: hasLogin ? '' : 'completeQrLogin',
-          actionLabel: '② 确认扫码登录',
-        },
-        {
-          id: 'browser-token',
-          label: '浏览器 Cookie (x_xhh_tokenid，可选)',
-          status: hasBrowserToken ? 'ok' : 'info',
-          detail: hasBrowserToken
-            ? '已包含 x_xhh_tokenid，按需开启评论/发帖开关即可使用'
-            : '不影响逛贴/搜帖/查游戏库/点赞；仅发评论或发帖时需在下方密码框补填',
-        },
-        {
-          id: 'owner-id',
-          label: '主人小黑盒 ID（可选）',
-          status: hasOwnerId ? 'ok' : 'info',
-          detail: hasOwnerId ? `已绑定：${String(config.ownerHeyboxId).trim()}` : '未填写（可在下方设置填入自己的数字 ID 识别主人帖子）',
+          id: 'chrome-cdp',
+          label: '本机 Chrome / Edge（用于 CDP 混合发帖）',
+          ok: Boolean(chromePath),
+          detail: chromePath ? `已检测到可用浏览器 (端口 ${cfg.cdpPort})` : '未检测到 Chrome/Edge（仍可使用纯 HTTP 只读功能）',
         },
       ],
       steps: [
-        {
-          title: '第 1 步：生成扫码页并用小黑盒 App 扫一扫',
-          detail: activeQr
-            ? `已生成（剩 ${activeQr.remainSec} 秒），复制路径到浏览器打开：${activeQr.fileUrl}`
-            : '点击右侧按钮生成本地高清白底二维码网页，复制路径到浏览器打开并用手机小黑盒 App 扫码确认。',
-          actionId: 'startQrLogin',
-          actionLabel: activeQr ? '重新生成扫码页' : '① 生成扫码页',
-        },
-        {
-          title: '第 2 步：完成扫码登录并验证状态',
-          detail: '手机点击确认登录后，点击右侧按钮完成登录，插件重启后需重新扫码。',
-          actionId: 'completeQrLogin',
-          actionLabel: '② 确认扫码登录',
-        },
+        '在下方快捷动作中点击「① 生成小黑盒扫码二维码」，再刷新上方可视化面板用小黑盒 App 扫码。',
+        '手机确认登录后，点击「② 确认扫码完成登录」即可保存登录态（持久化在独立数据目录，升级不丢失）。',
+        '如需发帖（含配图）或评论，点击「启动专用浏览器」并在弹出窗口登录一次小黑盒。',
+        '从面板复制 mcp_config.json 配置片段合并到 Antigravity 即可直接调用 heybox_* MCP 工具。',
       ],
     };
   },
+
   commands: {
-    '/heyboxpro': async ({ args = '', config = {}, isOwner = false, sessionKey = '', extensionDir = '' }) => {
-      const parts = String(args || '').trim().split(/\s+/).filter(Boolean);
-      const sub = (parts[0] || 'feed').toLowerCase();
-      const rest = parts.slice(1).join(' ').trim();
-      const ownerOnly = isOwner === true;
+    '/heybox': {
+      description: '小黑盒社区 0-Token 指令（feed / read / search / game / status / like / comment / newpost）',
+      async handler({ args, config, extensionDir, isOwner }) {
+        const { cfg, heybox, cdp } = createRuntime(extensionDir, config);
+        if (!cfg.enabled) return '小黑盒互动总开关已关闭。';
+        const tokens = String(args || '').trim().split(/\s+/).filter(Boolean);
+        const sub = (tokens[0] || 'help').toLowerCase();
+        const rest = tokens.slice(1).join(' ').trim();
 
-      // 强制主人鉴权：所有写操作及含个人/跨会话隐私数据的查询
-      const isPrivateOrWrite = sub === 'comment'
-        || sub === 'newpost'
-        || sub === 'like'
-        || sub === 'memory'
-        || (sub === 'game' && !rest);
-
-      if (isPrivateOrWrite && !ownerOnly) {
-        return {
-          handled: true,
-          reply: '🔒 该小黑盒指令涉及写操作或个人/跨会话隐私数据，仅限主人本人触发。',
-        };
-      }
-
-      // 非主人公共只读命令加 8 秒会话冷却，防普通群友刷指令耗尽限流/触发风控
-      if (!ownerOnly) {
-        const key = String(sessionKey || 'public');
-        const now = Date.now();
-        const last = publicCommandCooldown.get(key) || 0;
-        if (now - last < 8000) {
-          return { handled: true, reply: '⏳ 冷却中，请稍后再试 /heyboxpro 查询。' };
+        if (sub === 'help') {
+          return [
+            '小黑盒指令（0-Token）：',
+            '/heybox feed — 查看首页热帖',
+            '/heybox read <link_id或链接> — 解析帖子正文、热评与图片数',
+            '/heybox search <关键词> — 搜索帖子',
+            '/heybox status — 查看登录与专用浏览器状态（仅主人）',
+            '/heybox game [关键词] — 查游戏（无参查个人库，仅主人）',
+            '/heybox like <link_id> — 点赞帖子（仅主人）',
+            '/heybox comment <link_id> <内容> — 发评论（仅主人）',
+            '/heybox newpost <标题> | <正文> — 发帖（仅主人）',
+          ].join('\n');
         }
-        if (publicCommandCooldown.size > 200) {
-          for (const [k, t] of publicCommandCooldown.entries()) {
-            if (now - t >= 60_000) publicCommandCooldown.delete(k);
-          }
-        }
-        publicCommandCooldown.set(key, now);
-      }
 
-      // 命令通道默认 3s 超时，单次请求收紧至 2400ms
-      const cmdTimeout = 2400;
-      try {
         if (sub === 'feed') {
-          const items = await client.getFeed({ limit: 5, blockWords: parseWords(config.blockKeywords), config, extensionDir, timeoutMs: cmdTimeout });
-          if (ownerOnly && config.syncMemory !== false && items.length) {
-            await client.recordMemory({
-              extensionDir,
-              kind: 'roam',
-              summary: `刷到小黑盒热帖：${items.slice(0, 3).map((x) => `《${x.title.slice(0, 24)}》`).join('、')}`,
-            });
-          }
-          const lines = items.map((it, i) => `${i + 1}. 【${it.title}】赞 ${it.likes} · 评 ${it.comments}\n   ${it.url}`);
-          return { handled: true, reply: lines.length ? `🎮 小黑盒首页精选：\n${lines.join('\n')}` : '暂无符合内容喜好的帖子' };
+          const res = await heybox.getFeed({ limit: 6, cfg });
+          const lines = (res.posts || []).map((p, i) => `${i + 1}. [${p.linkId}] ${p.title} (👍${p.likes} 💬${p.comments})`);
+          return lines.length ? `小黑盒首页：\n${lines.join('\n')}` : '暂未获取到首页帖子。';
         }
-        if (sub === 'search' && rest) {
-          const items = await client.searchPosts(rest, { limit: 5, config, extensionDir, timeoutMs: cmdTimeout });
-          const lines = items.map((it, i) => `${i + 1}. 【${it.title}】赞 ${it.likes}\n   ${it.url}`);
-          return { handled: true, reply: lines.length ? `🔎 小黑盒搜索「${rest}」：\n${lines.join('\n')}` : `未搜到与「${rest}」相关的帖子` };
+
+        if (sub === 'read') {
+          if (!rest) return '用法：/heybox read <link_id 或小黑盒帖子/分享链接>';
+          const post = await heybox.getPostDetail(rest, { includeComments: true, maxComments: 5, cfg });
+          const cmtLines = (post.comments || []).slice(0, 3).map((c) => `- ${c.author}: ${c.text}`);
+          return [
+            `《${post.title}》 by ${post.author} (${post.linkId})`,
+            post.text ? post.text.slice(0, 360) : '(纯图/无正文)',
+            `图片数：${post.images?.length || 0} · 赞 ${post.likes} · 评 ${post.commentCount}`,
+            cmtLines.length ? `热评：\n${cmtLines.join('\n')}` : '',
+            post.url,
+          ].filter(Boolean).join('\n');
         }
+
+        if (sub === 'search') {
+          if (!rest) return '用法：/heybox search <关键词>';
+          const res = await heybox.searchPosts(rest, { limit: 6 });
+          const lines = (res.posts || []).map((p, i) => `${i + 1}. [${p.linkId}] ${p.title} (👍${p.likes})`);
+          return lines.length ? `搜索「${rest}」结果：\n${lines.join('\n')}` : `未搜到与「${rest}」相关的帖子。`;
+        }
+
         if (sub === 'game') {
-          const games = await client.getGames(rest, { config, extensionDir, timeoutMs: cmdTimeout });
-          const lines = games.map((g, i) => `${i + 1}. ${g.name}${g.score ? ` · 评分 ${g.score}` : ''}`);
-          return { handled: true, reply: lines.length ? `🕹️ ${rest ? `游戏搜索「${rest}」` : '我的小黑盒游戏库'}：\n${lines.join('\n')}` : '未查到游戏记录' };
-        }
-        if (sub === 'post' && rest) {
-          const p = await client.getPostDetail(rest, {
-            ownerHeyboxId: ownerOnly ? String(config.ownerHeyboxId || '').trim() : '',
-            config,
-            extensionDir,
-            timeoutMs: cmdTimeout,
-          });
-          if (ownerOnly && config.syncMemory !== false) {
-            await client.recordMemory({ extensionDir, kind: 'read', linkId: p.linkId, summary: `精读帖子《${p.title.slice(0, 36)}》（作者 ${p.author}）` });
+          if (rest) {
+            const res = await heybox.searchGames(rest, { limit: 6 });
+            const lines = (res.games || []).map((g, i) => `${i + 1}. ${g.name} (评分 ${g.score || '-'})`);
+            return lines.length ? `游戏搜索「${rest}」：\n${lines.join('\n')}` : '未找到相关游戏。';
           }
-          const ownerTag = (ownerOnly && p.isOwnerAuthor) ? `（${config.ownerName || '主人'}的帖子！）` : '';
-          const topC = p.comments[0] ? `\n💬 热评：${p.comments[0].author}：${p.comments[0].text}` : '';
-          return { handled: true, reply: `📰 【${p.title}】${ownerTag}\n作者：${p.author} · 赞 ${p.likes} · 评 ${p.commentCount}\n${p.text.slice(0, 240)}${topC}\n${p.url}` };
+          if (isOwner !== true) return '安全拦截：查看个人游戏库仅限主人执行。';
+          const res = await heybox.getMyGames({ limit: 10 });
+          const lines = (res.games || []).map((g, i) => `${i + 1}. ${g.name} (${g.playTime || '-'})`);
+          return lines.length ? `我的小黑盒游戏库（前 10）：\n${lines.join('\n')}` : '未获取到个人游戏库（请确认已登录）。';
         }
-        if (sub === 'like' && rest) {
-          const res = await client.likePost(rest, {
-            allowLike: config.allowLike === true,
-            dailyLimit: config.dailyLikeLimit ?? 15,
-            config,
-            extensionDir,
-            timeoutMs: cmdTimeout,
-          });
-          return { handled: true, reply: `👍 已给帖子 ${res.linkId} 点赞` };
+
+        // 以下均涉及个人状态或写操作，强制校验 isOwner === true
+        if (isOwner !== true) {
+          return '安全拦截：该小黑盒指令涉及账号状态或写入操作，仅限主人执行。';
         }
-        if (sub === 'comment' && parts.length >= 3) {
-          const target = parts[1];
-          const text = parts.slice(2).join(' ').trim();
-          const res = await client.commentPost(target, text, {
-            allowComment: config.allowComment === true,
-            dailyLimit: config.dailyCommentLimit ?? 5,
-            syncMemory: config.syncMemory !== false,
-            config,
-            extensionDir,
-            timeoutMs: cmdTimeout,
-          });
-          return { handled: true, reply: `✅ 评论已发布（${res.commentId || res.linkId}）：${res.url}${res.warning || ''}` };
+
+        if (sub === 'status') {
+          const st = await heybox.getStatus({ verify: false, cfg });
+          const cdpSt = await cdp.probe({ port: cfg.cdpPort });
+          return [
+            `登录状态：${st.loggedIn ? `已连接 (${st.account?.username || st.account?.heyboxId})` : '未登录'}`,
+            `专用浏览器 CDP：${cdpSt.running ? `在线 :${cdpSt.port}` : '未启动'}`,
+            `今日配额：赞 ${st.quota?.likesUsed ?? 0}/${cfg.dailyLikeLimit} · 评 ${st.quota?.commentsUsed ?? 0}/${cfg.dailyCommentLimit} · 帖 ${st.quota?.postsUsed ?? 0}/${cfg.dailyPostLimit}`,
+          ].join('\n');
         }
-        if (sub === 'newpost' && rest.includes('|')) {
+
+        if (sub === 'like') {
+          if (!rest) return '用法：/heybox like <link_id或链接>';
+          const r = await heybox.likePost(rest, { cfg });
+          return `✓ 已点赞帖子 ${r.linkId}`;
+        }
+
+        if (sub === 'comment') {
+          if (!cfg.allowComment) return '未开启「允许发表公开评论」开关。';
+          const sp = rest.indexOf(' ');
+          if (sp < 0) return '用法：/heybox comment <link_id或链接> <评论内容>';
+          const target = rest.slice(0, sp).trim();
+          const text = rest.slice(sp + 1).trim();
+          const linkId = extractHeyboxLinkId(target);
+          if (!linkId || !text) return '请提供有效的帖子链接与评论内容。';
+          const cdpSt = await cdp.probe({ port: cfg.cdpPort });
+          if (cdpSt.running) {
+            await heybox.reserveExternalQuota('comments', cfg.dailyCommentLimit, '评论');
+            try {
+              await cdp.commentOnPost({ linkId, text, port: cfg.cdpPort });
+              return `✓ 已通过专用浏览器在帖子 ${linkId} 发表评论`;
+            } catch (err) {
+              await heybox.rollbackExternalQuota('comments');
+              throw err;
+            }
+          }
+          await heybox.commentPost(linkId, { text, cfg });
+          return `✓ 已在帖子 ${linkId} 发表评论`;
+        }
+
+        if (sub === 'newpost') {
+          if (!cfg.allowPost) return '未开启「允许发表帖子」开关。';
           const [title, ...bodyParts] = rest.split('|');
-          const res = await client.createPost(title, bodyParts.join('|'), {
-            allowPost: config.allowPost === true,
-            dailyLimit: config.dailyPostLimit ?? 2,
-            syncMemory: config.syncMemory !== false,
-            config,
-            extensionDir,
-            timeoutMs: cmdTimeout,
-          });
-          return { handled: true, reply: `✅ 帖子已发布：${res.url || res.linkId}${res.warning || ''}` };
+          const cleanTitle = String(title || '').trim();
+          const cleanText = bodyParts.join('|').trim();
+          if (!cleanTitle) return '用法：/heybox newpost <标题> | <正文>';
+          const cdpSt = await cdp.probe({ port: cfg.cdpPort });
+          if (cdpSt.running) {
+            await heybox.reserveExternalQuota('posts', cfg.dailyPostLimit, '发帖');
+            try {
+              await cdp.publishPost({ title: cleanTitle, text: cleanText, draft: false, port: cfg.cdpPort });
+              return `✓ 已通过专用浏览器发布帖子《${cleanTitle}》`;
+            } catch (err) {
+              await heybox.rollbackExternalQuota('posts');
+              throw err;
+            }
+          }
+          return '纯 HTTP 发帖已被官方新版签名拦截，请先在插件控制台点击「启动专用浏览器」并登录一次。';
         }
-        if (sub === 'memory') {
-          const st = client.readMemoryState(extensionDir);
-          if (!st.entries.length) return { handled: true, reply: '🧠 小黑盒记忆库暂无记录' };
-          const lines = st.entries.slice(0, 8).map((e, i) => `${i + 1}. [${e.date}/${e.kind}] ${e.summary}`);
-          return { handled: true, reply: `🧠 小黑盒近期记忆（共 ${st.entries.length} 条 · 0-Token 本地沉淀）：\n${lines.join('\n')}` };
-        }
-        return {
-          handled: true,
-          reply: ownerOnly
-            ? '用法：/heyboxpro feed | /heyboxpro search <词> | /heyboxpro game [游戏] | /heyboxpro post <链接/ID> | /heyboxpro memory | /heyboxpro like <ID> | /heyboxpro comment <ID> <内容> | /heyboxpro newpost <标题>|<正文>'
-            : '用法：/heyboxpro feed | /heyboxpro search <词> | /heyboxpro game <游戏名> | /heyboxpro post <链接/ID>',
-        };
-      } catch (err) {
-        return { handled: true, reply: `小黑盒操作失败：${err?.message ?? err}` };
-      }
+
+        return '未知子命令，请发送 /heybox help 查看用法。';
+      },
     },
   },
+
   actions: {
+    renderPanel: {
+      label: '刷新小黑盒可视化面板',
+      timeoutMs: 12000,
+      async handler({ config, extensionDir }) {
+        const { extRoot, stateDir, cfg, heybox, cdp } = createRuntime(extensionDir, config);
+        const status = await heybox.getStatus({ verify: false, cfg });
+        const cdpStatus = await cdp.probe({ port: cfg.cdpPort });
+        const mcpSnippet = buildMcpSnippet(extRoot, stateDir);
+        const qrDataUrl = activeQrSession && Date.now() < activeQrSession.expireAt ? activeQrSession.qrDataUrl : '';
+        return {
+          html: renderSandboxedPanelHtml({
+            status,
+            cdpStatus,
+            cfg,
+            mcpSnippet,
+            qrDataUrl,
+            qrTip: '手机扫码确认后，点击下方「② 确认扫码完成登录」按钮保存登录态。',
+          }),
+        };
+      },
+    },
+
     startQrLogin: {
-      label: '① 生成扫码页',
-      timeoutMs: 12_000,
-      run: async ({ extensionDir = '' }) => client.startQrLogin({ extensionDir, timeoutMs: 6000 }),
-    },
-    completeQrLogin: {
-      label: '② 确认扫码登录',
-      timeoutMs: 12_000,
-      run: async ({ extensionDir = '' }) => {
-        const r = await client.completeQrLogin({ extensionDir, timeoutMs: 6000 });
-        if (r.ok) {
-          return `✅ 扫码登录成功！\n• 当前账号：${r.username || '小黑盒用户'}（ID：${r.heyboxId || '未知'}）\n• 扫码凭据仅保存在当前插件进程，重启后需重新扫码。手填 Cookie 优先。`;
-        }
-        return `⏳ ${r.message}`;
+      label: '① 生成小黑盒扫码二维码',
+      timeoutMs: 15000,
+      async handler({ config, extensionDir }) {
+        const { heybox } = createRuntime(extensionDir, config);
+        const qr = await heybox.startQrLogin();
+        activeQrSession = {
+          id: qr.id,
+          qrDataUrl: qr.qrDataUrl,
+          expireAt: Date.now() + (qr.expire || 120) * 1000,
+        };
+        return {
+          ok: true,
+          message: '二维码已生成（有效期 120 秒），请刷新上方可视化面板用手机小黑盒 App 扫码，确认后再点击「② 确认扫码完成登录」。',
+        };
       },
     },
-    verifyStatus: {
-      label: '查登录状态',
-      timeoutMs: 12_000,
-      run: async ({ config = {}, extensionDir = '' }) => {
-        const st = await client.verifyStatus({ config, extensionDir, timeoutMs: 6000 });
-        const mem = client.readMemoryState(extensionDir);
-        if (!st.loggedIn) {
-          return '❌ 尚未登录小黑盒\n请点「① 生成扫码页」扫码登录，或在上方填写 Cookie。';
+
+    confirmQrLogin: {
+      label: '② 确认扫码完成登录',
+      timeoutMs: 15000,
+      async handler({ config, extensionDir }) {
+        if (!activeQrSession?.id) {
+          return { ok: false, message: '尚未生成二维码，请先点击「① 生成小黑盒扫码二维码」。' };
         }
-        const perm = st.hasBrowserToken
-          ? '完整浏览器态（支持浏览、点赞、评论与发帖）'
-          : '扫码态（支持浏览、搜帖、查游戏库与点赞）';
-        return [
-          '✅ 小黑盒已登录',
-          `• 账号：${st.username || '小黑盒用户'}（ID：${st.heyboxId || '未知'}）`,
-          `• 权限：${perm}`,
-          `• 主人：${config.ownerName || '主人'}（${config.ownerHeyboxId || '未填写 ID'}）`,
-          `• 今日已用：点赞 ${mem.daily.likes} 次 · 评论 ${mem.daily.comments} 次 · 发帖 ${mem.daily.posts} 篇`,
-          `• 本地记忆：已沉淀 ${mem.entries.length} 条`,
-        ].join('\n');
+        const { heybox } = createRuntime(extensionDir, config);
+        const res = await heybox.pollQrLogin(activeQrSession.id);
+        if (res.status === 'success') {
+          activeQrSession = null;
+          return {
+            ok: true,
+            account: res.account,
+            message: `✓ 登录成功：${res.account?.username || res.account?.heyboxId}`,
+          };
+        }
+        return {
+          ok: false,
+          state: res.state,
+          message: res.state === 'ready' ? '已扫码，请在手机上点击确认后再试一次。' : `当前扫码状态：${res.state || '等待扫码'}`,
+        };
       },
     },
+
+    verifyLogin: {
+      label: '在线校验小黑盒登录态',
+      timeoutMs: 15000,
+      async handler({ config, extensionDir }) {
+        const { cfg, heybox } = createRuntime(extensionDir, config);
+        const st = await heybox.getStatus({ verify: true, cfg });
+        return { ok: st.loggedIn, account: st.account, source: st.source, error: st.error || '' };
+      },
+    },
+
+    logout: {
+      label: '退出小黑盒登录态',
+      timeoutMs: 10000,
+      async handler({ config, extensionDir }) {
+        activeQrSession = null;
+        const { heybox } = createRuntime(extensionDir, config);
+        return heybox.logout();
+      },
+    },
+
+    launchCdp: {
+      label: '启动小黑盒专用浏览器（CDP 混合发帖）',
+      timeoutMs: 20000,
+      async handler({ config, extensionDir }) {
+        const { cfg, cdp } = createRuntime(extensionDir, config);
+        return await cdp.launch({ port: cfg.cdpPort, browserPath: cfg.cdpBrowserPath });
+      },
+    },
+
+    closeCdp: {
+      label: '关闭小黑盒专用浏览器',
+      timeoutMs: 10000,
+      async handler({ config, extensionDir }) {
+        const { cdp } = createRuntime(extensionDir, config);
+        return await cdp.closeBrowser();
+      },
+    },
+
     roamByPrefs: {
-      label: '按喜好逛贴',
-      timeoutMs: 25_000,
-      run: async ({ config = {}, extensionDir = '' }) => {
-        const blockWords = parseWords(config.blockKeywords);
-        const focusWords = parseWords(config.focusKeywords).slice(0, 2);
-        const candidates = [];
-        const seen = new Set();
-        for (const kw of focusWords) {
-          try {
-            for (const it of await client.searchPosts(kw, { limit: 4, config, extensionDir, timeoutMs: 5000 })) {
-              if (!seen.has(it.linkId)) { seen.add(it.linkId); candidates.push(it); }
-            }
-          } catch {}
-        }
-        for (const it of await client.getFeed({ limit: 8, blockWords, config, extensionDir, timeoutMs: 5000 })) {
-          if (!seen.has(it.linkId)) { seen.add(it.linkId); candidates.push(it); }
-        }
-        const picked = candidates.slice(0, 3);
-        let liked = 0;
-        if (config.allowLike === true) {
-          for (const it of picked) {
-            try {
-              await client.likePost(it.linkId, {
-                allowLike: true,
-                dailyLimit: config.dailyLikeLimit ?? 15,
-                config,
-                extensionDir,
-                timeoutMs: 5000,
-              });
-              liked += 1;
-            } catch {}
-          }
-        }
-        let memSaved = false;
-        if (config.syncMemory !== false && picked.length) {
-          await client.recordMemory({
-            extensionDir,
-            kind: 'roam',
-            summary: `按喜好逛到热帖：${picked.map((x) => `《${x.title.slice(0, 24)}》`).join('、')}`,
-          });
-          memSaved = true;
-        }
-        if (!picked.length) return '暂未刷到符合当前内容喜好的帖子。';
-        const lines = [
-          `🎮 逛贴完成！挑出 ${picked.length} 篇热帖（点赞 ${liked} 篇${memSaved ? ' · 已写入记忆' : ''}）：`,
-          '',
-          ...picked.map((it, i) => `${i + 1}. 【${it.title}】赞 ${it.likes}\n   ${it.url}`),
-        ];
-        return lines.join('\n');
+      label: '按内容喜好逛一次小黑盒',
+      timeoutMs: 25000,
+      async handler({ config, extensionDir }) {
+        const { cfg, heybox } = createRuntime(extensionDir, config);
+        const res = await heybox.runDailyTask(cfg, { deadlineMs: Date.now() + 20000 });
+        return {
+          ok: true,
+          readCount: res.readCount,
+          likedCount: res.likedCount,
+          report: res.report,
+        };
       },
     },
-    viewMemory: {
-      label: '看近期记忆',
-      timeoutMs: 5_000,
-      run: async ({ extensionDir = '' }) => {
-        const st = client.readMemoryState(extensionDir);
-        const kindMap = { roam: '逛贴', read: '精读', comment: '评论', post: '发帖' };
-        if (!st.entries.length) {
-          return `🧠 小黑盒近期记忆为空\n今日已用：点赞 ${st.daily.likes} · 评论 ${st.daily.comments} · 发帖 ${st.daily.posts}`;
-        }
-        const lines = [
-          `🧠 小黑盒近期记忆（共 ${st.entries.length} 条 · 今日已用：赞 ${st.daily.likes} / 评 ${st.daily.comments} / 帖 ${st.daily.posts}）：`,
-          '',
-          ...st.entries.slice(0, 10).map((e, i) => `${i + 1}. [${e.date} · ${kindMap[e.kind] || e.kind}] ${e.summary}`),
-        ];
-        return lines.join('\n');
-      },
-    },
-    myGames: {
-      label: '看游戏库',
-      timeoutMs: 12_000,
-      run: async ({ config = {}, extensionDir = '' }) => {
-        const games = await client.getGames('', { config, extensionDir, timeoutMs: 6000 });
-        if (!games.length) return '🕹️ 暂未查到小黑盒游戏库记录。';
-        const lines = [
-          `🕹️ 我的小黑盒游戏库（最近 ${games.length} 款）：`,
-          '',
-          ...games.map((g, i) => `${i + 1}. ${g.name}${g.score ? ` · 评分 ${g.score}` : ''}`),
-        ];
-        return lines.join('\n');
-      },
-    },
-    logoutQrSession: {
-      label: '退出登录',
-      timeoutMs: 5_000,
-      run: async ({ extensionDir = '' }) => {
-        client.clearSandboxSessionCookies(extensionDir);
-        return '✅ 已清除扫码登录态，手填 Cookie 请在设置中单独删除。';
+
+    generateMcpSnippet: {
+      label: '生成 MCP 配置片段 (mcp_config.json)',
+      timeoutMs: 8000,
+      async handler({ config, extensionDir }) {
+        const { extRoot, stateDir } = createRuntime(extensionDir, config);
+        return buildMcpSnippet(extRoot, stateDir);
       },
     },
   },

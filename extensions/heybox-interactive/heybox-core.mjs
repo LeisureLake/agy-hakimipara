@@ -1,22 +1,22 @@
 /**
- * 小黑盒（Heybox）社区自包含客户端与 0-Token 记忆模块 (heybox-core.mjs)
- * 协议与签名算法移植自 lumingfei004/dph-heybox (MIT License)
+ * 小黑盒（Heybox）社区核心客户端 (src/heybox-client.js)
  *
- * 安全与沙箱适配要点：
- * - 登录态完全通过扩展 settings 密钥字段（heyboxCookie，宿主 0600 持久化并自动脱敏）传入，
- *   不读取环境变量或宿主机外部路径，完全兼容默认无密钥沙箱子进程与自定义数据目录（set-datadir）；
- * - 记忆与每日配额状态写入沙箱/扩展受控目录，采用串行队列防并发竞态，并使用 mode: 0o600 + 临时文件原子替换落盘；
- * - 严格配额边界：dailyLimit <= 0 视为禁止操作（绝不取消上限）；
- * - 收紧单次 fetch 超时与节流间隔，避免触碰共享沙箱超时阈值。
+ * 移植自 lumingfei004/dph-heybox (MIT)，适配 AGY哈基米控制台（agy-hakimipara）：
+ * - Web 端 hkey / _rnd 请求签名
+ * - 扫码登录与手动 Cookie 凭据管理（严格单一来源不混用账号，mode: 0o600 原子落盘，永不回显）
+ * - 串行限速（500ms）+ 全任务总超时预算（deadlineMs）+ 401/403/429/验证码熔断
+ * - 严格配额硬门控（0 = 禁止操作，并发状态锁，请求失败自动回滚配额）
+ * - 内容喜好合并后统一屏蔽词过滤 + 0-Token 共享记忆联动 + 主人 ID 识别与白名单私信
  */
 import crypto from 'node:crypto';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
-import { qrcode as createQrCode } from './qrcode.mjs';
+import { qrcode as createQrCode } from './vendor/qrcode.js';
 
 export const HEYBOX_API_BASE = 'https://api.xiaoheihe.cn';
 export const HEYBOX_WEB_BASE = 'https://www.xiaoheihe.cn';
+
 export const ALPHABET = 'AB45STUVWZEFGJ6CH01D237IXYPQRKLMN89';
 export const HMAC_SALT = 'Z7mFG4tQp9Ws2LxB8H';
 
@@ -95,6 +95,15 @@ export function signParams(reqPath, { timestamp, nonce, workshop = false } = {})
   return out;
 }
 
+export class HeyboxError extends Error {
+  constructor(message, code = 'api', extra = {}) {
+    super(message);
+    this.name = 'HeyboxError';
+    this.code = code;
+    this.extra = extra;
+  }
+}
+
 export function parseCookieString(raw) {
   const out = {};
   if (!raw) return out;
@@ -102,14 +111,14 @@ export function parseCookieString(raw) {
     for (const [k, v] of Object.entries(raw)) {
       if (k && v != null) out[String(k).trim()] = String(v).trim();
     }
-    return out;
-  }
-  for (const pair of String(raw).split(';')) {
-    const idx = pair.indexOf('=');
-    if (idx <= 0) continue;
-    const name = pair.slice(0, idx).trim();
-    const value = pair.slice(idx + 1).trim();
-    if (name) out[name] = value;
+  } else {
+    for (const pair of String(raw).split(';')) {
+      const idx = pair.indexOf('=');
+      if (idx <= 0) continue;
+      const name = pair.slice(0, idx).trim();
+      const value = pair.slice(idx + 1).trim();
+      if (name) out[name] = value;
+    }
   }
   if (out.user_pkey && !out.pkey) out.pkey = out.user_pkey;
   if (out.pkey && !out.user_pkey) out.user_pkey = out.pkey;
@@ -118,27 +127,98 @@ export function parseCookieString(raw) {
   return out;
 }
 
-export function extractLinkId(input) {
+export function mergeSetCookies(cookies, setCookies) {
+  for (const raw of setCookies || []) {
+    const first = String(raw).split(';')[0];
+    const idx = first.indexOf('=');
+    if (idx <= 0) continue;
+    const name = first.slice(0, idx).trim();
+    const value = first.slice(idx + 1).trim();
+    if (name) cookies[name] = value;
+  }
+  return cookies;
+}
+
+export function extractHeyboxLinkId(input) {
   const s = String(input ?? '').trim();
   if (!s) return '';
-  if (/^\d{4,20}$/.test(s)) return s;
-  const m1 = s.match(/\/link\/(\d{4,20})/i);
+  // 纯数字旧版 link_id（如 197123602）或手机 App 分享的新版十六进制/字母数字 link_id（如 0a7c73026a01）
+  if (/^\d{4,20}$/.test(s) || /^(?=.*\d)[a-f0-9]{8,24}$/i.test(s)) return s;
+  const m1 = s.match(/\/link\/([a-z0-9_-]{4,32})/i);
   if (m1) return m1[1];
-  const m2 = s.match(/[?&]link_id=(\d{4,20})/i);
+  const m2 = s.match(/[?&]link_id=([a-z0-9_-]{4,32})/i);
   if (m2) return m2[1];
   return '';
 }
 
-function beijingDateStr() {
-  return new Date(Date.now() + 8 * 3600 * 1000).toISOString().slice(0, 10);
+function beijingDateStr(date = new Date()) {
+  const utcMs = date.getTime() + 8 * 3600 * 1000;
+  return new Date(utcMs).toISOString().slice(0, 10);
 }
 
-/** 严格解析每日限额：<= 0 或非有限正数视为 0（禁止操作，绝不取消上限） */
+function clampInt(val, min, max, fallback) {
+  const n = Number(val);
+  if (!Number.isFinite(n)) return fallback;
+  return Math.max(min, Math.min(max, Math.round(n)));
+}
+
+/** 严格解析每日限额：<= 0 视为 0（禁止操作，绝不取消上限） */
 export function parseStrictDailyLimit(raw, fallback) {
   if (raw === undefined || raw === null || raw === '') return fallback;
   const n = Math.floor(Number(raw));
   if (!Number.isFinite(n) || n <= 0) return 0;
   return n;
+}
+
+function normalizeTimeHHMM(raw, fallback) {
+  const s = String(raw || '').trim();
+  return /^([01]\d|2[0-3]):[0-5]\d$/.test(s) ? s : fallback;
+}
+
+export function normalizeHeyboxConfig(raw = {}) {
+  const src = raw && typeof raw === 'object' ? raw : {};
+  let targets = [];
+  if (Array.isArray(src.dailyTaskShareTargets)) {
+    targets = src.dailyTaskShareTargets.map((s) => String(s || '').trim()).filter(Boolean);
+  } else if (typeof src.dailyTaskShareTargets === 'string') {
+    targets = src.dailyTaskShareTargets.split(/[\n,，]+/).map((s) => s.trim()).filter(Boolean);
+  }
+  let allowIds = [];
+  if (Array.isArray(src.allowHeyboxIds)) {
+    allowIds = src.allowHeyboxIds.map((s) => String(s || '').trim()).filter((s) => /^\d{3,20}$/.test(s));
+  } else if (typeof src.allowHeyboxIds === 'string') {
+    allowIds = src.allowHeyboxIds.split(/[\n,，\s]+/).map((s) => s.trim()).filter((s) => /^\d{3,20}$/.test(s));
+  }
+  const ownerRaw = String(src.ownerHeyboxId || '').trim();
+  const ownerHeyboxId = /^\d{3,20}$/.test(ownerRaw) ? ownerRaw : '';
+  return {
+    enabled: src.enabled !== false,
+    ownerHeyboxId,
+    ownerName: String(src.ownerName || '主人').trim().slice(0, 24) || '主人',
+    allowHeyboxIds: [...new Set(allowIds)].slice(0, 20),
+    allowSendDm: src.allowSendDm !== false,
+    allowLike: src.allowLike === true,
+    allowComment: src.allowComment === true,
+    allowPost: src.allowPost === true,
+    allowPostImages: src.allowPostImages === true,
+    allowCollectSticker: src.allowCollectSticker !== false,
+    allowShare: src.allowShare !== false,
+    shareToHeyboxOwner: src.shareToHeyboxOwner === true,
+    syncToSharedMemory: src.syncToSharedMemory !== false,
+    dailyLikeLimit: clampInt(src.dailyLikeLimit, 0, 50, 15),
+    dailyCommentLimit: clampInt(src.dailyCommentLimit, 0, 20, 5),
+    dailyPostLimit: clampInt(src.dailyPostLimit, 0, 10, 2),
+    dailyTaskEnabled: src.dailyTaskEnabled === true,
+    dailyTaskWindowStart: normalizeTimeHHMM(src.dailyTaskWindowStart, '20:00'),
+    dailyTaskWindowEnd: normalizeTimeHHMM(src.dailyTaskWindowEnd, '23:30'),
+    dailyTaskReadCount: clampInt(src.dailyTaskReadCount, 1, 6, 3),
+    dailyTaskAutoLikeCount: clampInt(src.dailyTaskAutoLikeCount, 0, 10, 3),
+    dailyTaskFocusKeywords: String(src.dailyTaskFocusKeywords || '').trim().slice(0, 200),
+    dailyTaskBlockKeywords: String(src.dailyTaskBlockKeywords ?? '引战, 节奏, 广告, 标题党').trim().slice(0, 200),
+    dailyTaskShareTargets: [...new Set(targets)].slice(0, 8),
+    cdpPort: clampInt(src.cdpPort, 1024, 65535, 9323),
+    cdpBrowserPath: String(src.cdpBrowserPath || '').trim().slice(0, 300),
+  };
 }
 
 function extractBlocksText(value) {
@@ -147,8 +227,11 @@ function extractBlocksText(value) {
       const blocks = JSON.parse(value);
       if (Array.isArray(blocks)) {
         return blocks
-          .filter((b) => b && (b.type === 'text' || typeof b.text === 'string'))
-          .map((b) => String(b.text || '').trim())
+          .filter((b) => b && (b.type === 'text' || b.type === 'html' || typeof b.text === 'string'))
+          .map((b) => {
+            const raw = String(b.text || '');
+            return b.type === 'html' ? raw.replace(/<[^>]+>/g, ' ').replace(/\s+/g, ' ').trim() : raw.trim();
+          })
           .filter(Boolean)
           .join('\n');
       }
@@ -156,6 +239,76 @@ function extractBlocksText(value) {
     return value;
   }
   return '';
+}
+
+function isSafePublicImageUrl(raw) {
+  const s = String(raw || '').trim();
+  if (!/^https?:\/\//i.test(s)) return false;
+  try {
+    const u = new URL(s);
+    const host = u.hostname.toLowerCase();
+    if (!host || host === 'localhost' || host === '127.0.0.1' || host === '::1' || host.startsWith('10.') || host.startsWith('192.168.') || /^172\.(1[6-9]|2\d|3[01])\./.test(host)) {
+      return false;
+    }
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+function extractPostAndCommentImages(link, comments = []) {
+  const out = [];
+  const seen = new Set();
+  const pushImg = (url, from, author = '') => {
+    const clean = String(url || '').trim();
+    if (!clean || seen.has(clean) || !isSafePublicImageUrl(clean)) return;
+    seen.add(clean);
+    out.push({ index: out.length, url: clean, from, ...(author ? { author } : {}) });
+  };
+
+  // 1. 解析 JSON blocks 中的 img / image 块与 html 块里的 <img data-original / src>
+  if (typeof link?.text === 'string') {
+    try {
+      const blocks = JSON.parse(link.text);
+      if (Array.isArray(blocks)) {
+        for (const b of blocks) {
+          if (!b || typeof b !== 'object') continue;
+          if ((b.type === 'img' || b.type === 'image') && b.url) {
+            pushImg(b.url, 'post');
+          } else if (typeof b.text === 'string' && b.text.includes('<img')) {
+            const re = /<img[^>]+?(?:data-original|src)=["']([^"']+)["']/gi;
+            let m;
+            while ((m = re.exec(b.text)) !== null) {
+              pushImg(m[1], 'post');
+            }
+          }
+        }
+      }
+    } catch {}
+  }
+
+  // 2. link.imgs / link.thumb
+  if (Array.isArray(link?.imgs)) {
+    for (const img of link.imgs) {
+      pushImg(typeof img === 'string' ? img : (img?.url || img?.src || ''), 'post');
+    }
+  }
+  if (link?.thumb && !out.length) pushImg(link.thumb, 'post');
+
+  // 3. 热门评论里的配图/表情包
+  for (const c of comments) {
+    const author = String(c?.user?.username ?? c?.user?.nickname ?? '');
+    if (Array.isArray(c?.imgs)) {
+      for (const img of c.imgs) {
+        pushImg(typeof img === 'string' ? img : (img?.url || img?.src || ''), 'comment', author);
+      }
+    }
+    if (c?.img) {
+      pushImg(typeof c.img === 'string' ? c.img : (c.img?.url || ''), 'comment', author);
+    }
+  }
+
+  return out.slice(0, 20);
 }
 
 function findCommentsRecursive(value, depth = 0) {
@@ -185,134 +338,91 @@ function findCommentsRecursive(value, depth = 0) {
   return null;
 }
 
-/** 解析沙箱/扩展受控可写目录（在默认沙箱子进程中 os.homedir() 已重定向至 <DATA_DIR>/plugin-sandbox-home） */
-export function resolveSandboxStateFile(extensionDir = '') {
-  const baseDir = extensionDir
-    ? path.join(extensionDir, '.hakimi-cache')
-    : path.join(os.homedir(), '.heybox-interactive');
-  return path.join(baseDir, 'memory-state.json');
-}
-
-/** 解析沙箱受控的扫码会话凭据文件（0600 原子落盘，永不回显 pkey） */
-export function resolveSandboxSessionFile(extensionDir = '') {
-  const baseDir = extensionDir
-    ? path.join(extensionDir, '.hakimi-cache')
-    : path.join(os.homedir(), '.heybox-interactive');
-  return path.join(baseDir, 'heybox-session.json');
-}
-
-export function resolveSandboxQrHtmlFile(extensionDir = '') {
-  const baseDir = extensionDir
-    ? path.join(extensionDir, '.hakimi-cache')
-    : path.join(os.homedir(), '.heybox-interactive');
-  return path.join(baseDir, 'heybox-qr.html');
-}
-
-export function resolveSandboxQrPendingFile(extensionDir = '') {
-  const baseDir = extensionDir
-    ? path.join(extensionDir, '.hakimi-cache')
-    : path.join(os.homedir(), '.heybox-interactive');
-  return path.join(baseDir, 'heybox-qr-pending.json');
-}
-
-export function getActivePendingQr(extensionDir = '') {
+function atomicWriteJson(filePath, obj) {
+  if (!filePath) return;
+  fs.mkdirSync(path.dirname(filePath), { recursive: true, mode: 0o700 });
+  const tmpPath = `${filePath}.${process.pid}.${crypto.randomBytes(4).toString('hex')}.tmp`;
+  const payload = JSON.stringify(obj, null, 2) + '\n';
   try {
-    const pf = resolveSandboxQrPendingFile(extensionDir);
-    const hf = resolveSandboxQrHtmlFile(extensionDir);
-    if (!fs.existsSync(pf) || !fs.existsSync(hf)) return null;
-    const saved = JSON.parse(fs.readFileSync(pf, 'utf8'));
-    if (!saved?.createdAt) return null;
-    const expireSec = Number(saved.expire || 120);
-    const ageSec = Math.floor((Date.now() - Number(saved.createdAt || 0)) / 1000);
-    const remainSec = expireSec - ageSec;
-    if (remainSec <= 0) return null;
-    return {
-      remainSec,
-      htmlPath: hf,
-      fileUrl: 'file:///' + hf.replace(/\\/g, '/'),
-    };
-  } catch {
-    return null;
+    fs.writeFileSync(tmpPath, payload, { encoding: 'utf8', mode: 0o600 });
+    try { fs.chmodSync(tmpPath, 0o600); } catch {}
+    fs.renameSync(tmpPath, filePath);
+    try { fs.chmodSync(filePath, 0o600); } catch {}
+  } catch (err) {
+    try { if (fs.existsSync(tmpPath)) fs.unlinkSync(tmpPath); } catch {}
+    throw err;
   }
 }
 
 export function renderQrSvg(text) {
-  const qr = createQrCode(0, 'M');
-  qr.addData(String(text || ''));
-  qr.make();
-  return qr.createSvgTag({ cellSize: 8, margin: 4 });
-}
-
-export function renderQrHtmlPage(qrUrl, expire = 120) {
-  const svg = renderQrSvg(qrUrl);
-  return `<!doctype html>
-<html lang="zh-CN">
-<head>
-<meta charset="utf-8">
-<title>小黑盒扫码登录</title>
-<style>
-  body { margin:0; min-height:100vh; display:flex; align-items:center; justify-content:center; background:#0f172a; color:#f8fafc; font-family:system-ui,-apple-system,sans-serif; }
-  .box { background:#1e293b; padding:28px 32px; border-radius:18px; text-align:center; box-shadow:0 20px 50px rgba(0,0,0,.45); max-width:380px; }
-  .qr { background:#ffffff; padding:16px; border-radius:14px; display:inline-block; margin:16px 0; }
-  .qr svg { display:block; width:260px; height:260px; }
-  h1 { font-size:18px; margin:0 0 8px; }
-  p { font-size:13px; color:#cbd5e1; margin:6px 0; line-height:1.6; }
-</style>
-</head>
-<body>
-  <div class="box">
-    <h1>小黑盒 App 扫码登录</h1>
-    <div class="qr">${svg}</div>
-    <p>1. 打开手机「小黑盒 App」右上角扫一扫</p>
-    <p>2. 手机点击「确认登录」后，回到哈基米控制台点击<br><strong>「② 确认扫码完成登录」</strong></p>
-    <p style="opacity:.7">有效期约 ${expire} 秒</p>
-  </div>
-</body>
-</html>
-`;
-}
-
-export function mergeSetCookies(cookies, setCookies) {
-  for (const raw of setCookies || []) {
-    const first = String(raw).split(';')[0];
-    const idx = first.indexOf('=');
-    if (idx <= 0) continue;
-    const name = first.slice(0, idx).trim();
-    const value = first.slice(idx + 1).trim();
-    if (name) cookies[name] = value;
+  try {
+    const qr = createQrCode(0, 'M');
+    qr.addData(String(text || ''));
+    qr.make();
+    return qr.createSvgTag({ cellSize: 5, margin: 3 });
+  } catch {
+    return '';
   }
-  return cookies;
 }
 
-export class HeyboxCommunityClient {
-  constructor({ fetchImpl = fetch, throttleMs = 350 } = {}) {
+export function renderQrDataUrl(text) {
+  const svg = renderQrSvg(text);
+  if (!svg) return '';
+  return 'data:image/svg+xml;base64,' + Buffer.from(svg, 'utf8').toString('base64');
+}
+
+export class HeyboxService {
+  constructor({ stateDir = '', fetchImpl = fetch, interval = 500, timeout = 10000 } = {}) {
+    const home = process.env.USERPROFILE || os.homedir();
+    this.legacyDir = path.join(home, '.heybox-ai');
+    this.legacyCredFile = path.join(this.legacyDir, 'credentials.json');
+    this.stateDir = stateDir || '';
+    this.stateCredFile = stateDir ? path.join(stateDir, 'heybox-credentials.json') : '';
+    this.stateRuntimeFile = stateDir ? path.join(stateDir, 'heybox-state.json') : path.join(this.legacyDir, 'heybox-state.json');
     this.fetchImpl = fetchImpl;
-    this.throttleMs = Math.max(0, Number(throttleMs) || 0);
+    this.interval = interval;
+    this.timeout = timeout;
     this.lastAt = 0;
-    this.reqQueue = Promise.resolve();
+    this.queue = Promise.resolve();
     this.stateQueue = Promise.resolve();
-    this.pendingQr = null;
+    this.qrSessions = new Map();
   }
 
-  #enqueueReq(fn) {
-    const run = this.reqQueue.then(async () => {
-      const wait = this.throttleMs - (Date.now() - this.lastAt);
-      if (wait > 0) await new Promise((r) => setTimeout(r, wait));
-      this.lastAt = Date.now();
-      return fn();
-    });
-    this.reqQueue = run.catch(() => {});
-    return run;
+  #readRuntimeState() {
+    const today = beijingDateStr();
+    const blank = {
+      date: today,
+      quota: { likes: 0, comments: 0, posts: 0, reads: 0, shares: 0 },
+      lastDailyTaskDate: '',
+      lastDailyTaskAt: '',
+      lastReport: '',
+      lastError: '',
+      history: [],
+    };
+    try {
+      if (!this.stateRuntimeFile || !fs.existsSync(this.stateRuntimeFile)) return blank;
+      const parsed = JSON.parse(fs.readFileSync(this.stateRuntimeFile, 'utf8').replace(/^\uFEFF/, ''));
+      const sameDay = parsed?.date === today;
+      return {
+        date: today,
+        quota: sameDay && parsed?.quota ? { ...blank.quota, ...parsed.quota } : { ...blank.quota },
+        lastDailyTaskDate: String(parsed?.lastDailyTaskDate || ''),
+        lastDailyTaskAt: String(parsed?.lastDailyTaskAt || ''),
+        lastReport: String(parsed?.lastReport || ''),
+        lastError: String(parsed?.lastError || ''),
+        history: Array.isArray(parsed?.history) ? parsed.history.slice(0, 15) : [],
+      };
+    } catch {
+      return blank;
+    }
   }
 
-  /** 串行化状态文件读写，消除并发调用下的读写竞态 */
-  #withStateLock(extensionDir, fn) {
-    const filePath = resolveSandboxStateFile(extensionDir);
+  #withStateLock(fn) {
     const run = this.stateQueue.then(() => {
-      const st = this.readMemoryState(extensionDir);
+      const st = this.#readRuntimeState();
       const res = fn(st);
       if (res && res.__save) {
-        this.#atomicWriteState(filePath, st);
+        atomicWriteJson(this.stateRuntimeFile, st);
         return res.value;
       }
       return res;
@@ -321,209 +431,165 @@ export class HeyboxCommunityClient {
     return run;
   }
 
-  #atomicWriteState(filePath, st) {
-    const dir = path.dirname(filePath);
-    fs.mkdirSync(dir, { recursive: true, mode: 0o700 });
-    const tmpPath = `${filePath}.${process.pid}.${crypto.randomBytes(4).toString('hex')}.tmp`;
-    const payload = JSON.stringify(st, null, 2) + '\n';
-    try {
-      fs.writeFileSync(tmpPath, payload, { encoding: 'utf8', mode: 0o600 });
-      try { fs.chmodSync(tmpPath, 0o600); } catch {}
-      fs.renameSync(tmpPath, filePath);
-      try { fs.chmodSync(filePath, 0o600); } catch {}
-    } catch (err) {
-      try { if (fs.existsSync(tmpPath)) fs.unlinkSync(tmpPath); } catch {}
-      throw err;
-    }
+  getQuotaSnapshot(cfg = {}) {
+    const norm = normalizeHeyboxConfig(cfg);
+    const st = this.#readRuntimeState();
+    return {
+      date: st.date,
+      likesUsed: st.quota.likes,
+      likesLimit: norm.dailyLikeLimit,
+      commentsUsed: st.quota.comments,
+      commentsLimit: norm.dailyCommentLimit,
+      postsUsed: st.quota.posts,
+      postsLimit: norm.dailyPostLimit,
+      readsUsed: st.quota.reads,
+      sharesUsed: st.quota.shares,
+      lastDailyTaskDate: st.lastDailyTaskDate,
+      lastDailyTaskAt: st.lastDailyTaskAt,
+      lastReport: st.lastReport,
+      lastError: st.lastError,
+      history: st.history,
+    };
   }
 
-  readMemoryState(extensionDir = '') {
-    const filePath = resolveSandboxStateFile(extensionDir);
-    const today = beijingDateStr();
-    const blank = { date: today, daily: { likes: 0, comments: 0, posts: 0 }, entries: [] };
-    try {
-      if (!fs.existsSync(filePath)) return blank;
-      const parsed = JSON.parse(fs.readFileSync(filePath, 'utf8').replace(/^\uFEFF/, ''));
-      const sameDay = parsed?.date === today;
-      return {
-        date: today,
-        daily: sameDay && parsed?.daily ? { ...blank.daily, ...parsed.daily } : { ...blank.daily },
-        entries: Array.isArray(parsed?.entries) ? parsed.entries.slice(0, 40) : [],
-      };
-    } catch {
-      return blank;
-    }
-  }
-
-  /** 0-Token 原子写入精简记忆（自动去重，单条 <= 160 字，最多保留 40 条） */
-  recordMemory({ extensionDir = '', kind = 'roam', linkId = '', summary = '' } = {}) {
-    const text = String(summary || '').replace(/\s+/g, ' ').trim().slice(0, 160);
-    if (!text) return Promise.resolve(null);
-    return this.#withStateLock(extensionDir, (st) => {
-      const dedupeKey = `${kind}:${linkId || text.slice(0, 32)}`;
-      const filtered = st.entries.filter((e) => e.key !== dedupeKey);
-      const entry = {
-        key: dedupeKey,
-        date: beijingDateStr(),
-        at: new Date().toISOString(),
-        kind,
-        linkId: String(linkId || ''),
-        summary: text,
-      };
-      st.entries = [entry, ...filtered].slice(0, 40);
-      return { __save: true, value: entry };
+  #bumpQuota(field, delta = 1) {
+    return this.#withStateLock((st) => {
+      st.quota[field] = Math.max(0, Number(st.quota[field] || 0) + delta);
+      return { __save: true, value: st };
     });
   }
 
-  #sessions = new Map();
+  async reserveExternalQuota(field, limit, label) {
+    return this.#reserveQuota(field, limit, label);
+  }
 
-  #removeLegacy(file) {
-    try { fs.unlinkSync(file); }
-    catch (err) {
-      if (err.code !== 'ENOENT') throw new Error('清理旧登录文件失败，请检查目录权限');
+  async rollbackExternalQuota(field) {
+    return this.#rollbackQuota(field);
+  }
+
+  async #reserveQuota(field, limit, label) {
+    const strictLimit = parseStrictDailyLimit(limit, 0);
+    if (strictLimit <= 0) {
+      throw new HeyboxError(`今日小黑盒${label}限额为 0（已禁止该操作），请在控制台设为 >= 1`, 'quota');
     }
-  }
-
-  readSandboxSessionCookies(extensionDir = '') {
-    const key = resolveSandboxSessionFile(extensionDir);
-    this.#removeLegacy(key);
-    return { ...this.#sessions.get(key) };
-  }
-
-  saveSandboxSessionCookies(cookies, extensionDir = '') {
-    const key = resolveSandboxSessionFile(extensionDir);
-    this.#removeLegacy(key);
-    this.#sessions.set(key, parseCookieString(cookies));
-  }
-
-  clearSandboxSessionCookies(extensionDir = '') {
-    this.#sessions.delete(resolveSandboxSessionFile(extensionDir));
-    this.pendingQr = null;
-    const errors = [];
-    for (const resolve of [resolveSandboxSessionFile, resolveSandboxQrPendingFile, resolveSandboxQrHtmlFile]) {
-      try { this.#removeLegacy(resolve(extensionDir)); }
-      catch (err) { errors.push(err); }
-    }
-    if (errors.length) throw errors[0];
-  }
-
-  resolveCookies(config = {}, extensionDir = '') {
-    if (String(config.heyboxCookie || '').trim()) {
-      this.#sessions.delete(resolveSandboxSessionFile(extensionDir));
-      this.#removeLegacy(resolveSandboxSessionFile(extensionDir));
-      return parseCookieString(config.heyboxCookie);
-    }
-    return this.readSandboxSessionCookies(extensionDir);
-  }
-
-  hasLogin(config = {}, extensionDir = '') {
-    const c = this.resolveCookies(config, extensionDir);
-    return Boolean(c.pkey || c.user_pkey);
-  }
-
-  hasBrowserToken(config = {}, extensionDir = '') {
-    const c = this.resolveCookies(config, extensionDir);
-    return Boolean(c.x_xhh_tokenid);
-  }
-
-  heyboxId(config = {}, extensionDir = '') {
-    const c = this.resolveCookies(config, extensionDir);
-    return String(c.heybox_id || c.user_heybox_id || '');
-  }
-
-  async startQrLogin({ extensionDir = '', timeoutMs = 6000 } = {}) {
-    const data = await this.request({
-      path: '/account/get_qrcode_url/',
-      params: { app: 'web' },
-      cookiesOverride: {},
-      timeoutMs,
-    });
-    const qrUrl = data.result?.qr_url;
-    if (!qrUrl) throw new Error('小黑盒接口未返回二维码地址');
-    const token = new URL(qrUrl).searchParams.get('qr') || '';
-    if (!token) throw new Error('二维码地址中缺少 qr token');
-    const expire = Number(data.result?.expire ?? 120);
-    this.pendingQr = { token, extensionDir, cookies: {}, createdAt: Date.now(), expire };
-    this.#atomicWriteState(resolveSandboxQrPendingFile(extensionDir), { createdAt: this.pendingQr.createdAt, expire });
-
-    const baseDir = extensionDir
-      ? path.join(extensionDir, '.hakimi-cache')
-      : path.join(os.homedir(), '.heybox-interactive');
-    fs.mkdirSync(baseDir, { recursive: true, mode: 0o700 });
-    const htmlPath = path.join(baseDir, 'heybox-qr.html');
-    fs.writeFileSync(htmlPath, renderQrHtmlPage(qrUrl, expire), { encoding: 'utf8', mode: 0o600 });
-    const fileUrl = 'file:///' + htmlPath.replace(/\\/g, '/');
-
-    return [
-      `✅ 二维码已生成（有效期 ${expire} 秒）`,
-      `请复制下方地址到浏览器打开，用手机小黑盒扫一扫：`,
-      fileUrl,
-      `手机点「确认登录」后，再点「② 确认扫码登录」即可。`,
-    ].join('\n');
-  }
-
-  async completeQrLogin({ extensionDir = '', timeoutMs = 6000 } = {}) {
-    const pending = this.pendingQr;
-    if (pending && (pending.extensionDir !== extensionDir || Date.now() >= pending.createdAt + pending.expire * 1000)) {
-      throw new Error('二维码已失效，请重新生成');
-    }
-    if (!this.pendingQr?.token) {
-      throw new Error('请先点击「① 生成小黑盒扫码二维码（免抓包）」生成二维码');
-    }
-    const { data, setCookies } = await this.request({
-      path: '/account/qr_state/',
-      params: { app: 'web', qr: this.pendingQr.token },
-      cookiesOverride: this.pendingQr.cookies,
-      captureCookies: true,
-      timeoutMs,
-    });
-    if (pending !== this.pendingQr) throw new Error('扫码会话已变更，请重新确认');
-    const cookies = mergeSetCookies({ ...pending.cookies }, setCookies);
-    this.pendingQr.cookies = cookies;
-    const result = data.result ?? {};
-    const state = String(result.error ?? '');
-    if (state === 'ok') {
-      if (result.pkey) cookies.pkey = String(result.pkey);
-      if (result.user_pkey) cookies.user_pkey = String(result.user_pkey);
-      const profile = result.profile ?? {};
-      const detail = result.account_detail ?? {};
-      const heyboxId = String(profile.heybox_id ?? detail.userid ?? result.heybox_id ?? '');
-      const username = String(profile.username ?? profile.nickname ?? detail.nickname ?? '');
-      if (heyboxId) {
-        cookies.heybox_id = heyboxId;
-        cookies.user_heybox_id = heyboxId;
+    return this.#withStateLock((st) => {
+      const used = Number(st.quota[field] || 0);
+      if (used >= strictLimit) {
+        throw new HeyboxError(`今日小黑盒${label}已达上限 (${used}/${strictLimit})`, 'quota');
       }
-      this.clearSandboxSessionCookies(extensionDir);
-      this.saveSandboxSessionCookies(cookies, extensionDir);
-      return {
-        ok: true,
-        state: 'ok',
-        heyboxId,
-        username,
-        message: '扫码登录成功！凭据仅在当前插件进程有效。',
-      };
-    }
-    if (state === 'ready') {
-      return { ok: false, state: 'ready', message: '已在手机扫码，请在小黑盒 App 上点击「确认登录」后再点一次本按钮。' };
-    }
-    if (state === 'wait' || !state) {
-      return { ok: false, state: 'wait', message: '等待扫码中，请用小黑盒 App 扫码确认后再点一次本按钮。' };
-    }
-    this.pendingQr = null;
-    throw new Error(`二维码已失效或被取消（${state}），请重新点击「① 获取小黑盒扫码链接（免抓包）」`);
+      st.quota[field] = used + 1;
+      return { __save: true, value: st.quota[field] };
+    });
   }
 
-  async request({ path: reqPath, params = {}, method = 'GET', body, workshop = false, config = {}, extensionDir = '', cookiesOverride = null, captureCookies = false, timeoutMs = 6000 } = {}) {
-    const cookies = cookiesOverride ?? this.resolveCookies(config, extensionDir);
-    if (method !== 'GET' && !(cookies.pkey || cookies.user_pkey)) {
-      throw new Error('小黑盒写操作需要登录，请先点击扫码登录按钮或在设置中填写「小黑盒登录 Cookie」');
+  async #rollbackQuota(field) {
+    try {
+      await this.#bumpQuota(field, -1);
+    } catch {}
+  }
+
+  /** 严格单一凭据来源：优先读哈基米 state/heybox-credentials.json，绝不把两个不同账号的字段混在一起 */
+  loadCredentialRecord() {
+    const readFile = (fp) => {
+      if (!fp || !fs.existsSync(fp)) return null;
+      try {
+        const parsed = JSON.parse(fs.readFileSync(fp, 'utf8').replace(/^\uFEFF/, ''));
+        const cookies = parseCookieString(parsed?.cookies);
+        if (cookies.pkey || cookies.user_pkey) {
+          return { source: String(parsed?.source || 'saved'), cookies };
+        }
+      } catch {}
+      return null;
+    };
+    return readFile(this.stateCredFile) || readFile(this.legacyCredFile) || { source: 'none', cookies: {} };
+  }
+
+  loadCookies() {
+    return this.loadCredentialRecord().cookies;
+  }
+
+  /** 切换账号/导入 Cookie 时完全替换旧凭据，避免不同账号字段混用 */
+  saveCookies(input, { source = 'manual-cookie' } = {}) {
+    const fresh = parseCookieString(input);
+    const record = { source, cookies: fresh, savedAt: new Date().toISOString() };
+    if (this.stateCredFile) atomicWriteJson(this.stateCredFile, record);
+    if (this.legacyCredFile) {
+      try { atomicWriteJson(this.legacyCredFile, record); } catch {}
+    }
+    return fresh;
+  }
+
+  clearCookies() {
+    const errors = [];
+    for (const f of [this.stateCredFile, this.legacyCredFile]) {
+      try {
+        if (f && fs.existsSync(f)) fs.unlinkSync(f);
+      } catch (err) {
+        errors.push(`${path.basename(f)}: ${err?.message ?? err}`);
+      }
+    }
+    return { ok: errors.length === 0, errors };
+  }
+
+  hasLogin(cookies = this.loadCookies()) {
+    return Boolean(cookies.pkey || cookies.user_pkey);
+  }
+
+  hasBrowserToken(cookies = this.loadCookies()) {
+    return Boolean(cookies.x_xhh_tokenid);
+  }
+
+  heyboxId(cookies = this.loadCookies()) {
+    return String(cookies.heybox_id || cookies.user_heybox_id || '');
+  }
+
+  async #enqueue(fn, deadlineMs = 0) {
+    const run = this.queue.then(async () => {
+      if (deadlineMs > 0 && Date.now() >= deadlineMs - 200) {
+        throw new HeyboxError('本次小黑盒任务已超出总时间预算，已停止后续请求', 'timeout');
+      }
+      const wait = this.interval - (Date.now() - this.lastAt);
+      if (wait > 0) {
+        if (deadlineMs > 0 && Date.now() + wait >= deadlineMs - 200) {
+          throw new HeyboxError('本次小黑盒任务剩余时间不足，已停止后续请求', 'timeout');
+        }
+        await new Promise((r) => setTimeout(r, wait));
+      }
+      this.lastAt = Date.now();
+      return fn();
+    });
+    this.queue = run.catch(() => {});
+    return run;
+  }
+
+  async request({
+    path: reqPath,
+    params = {},
+    method = 'GET',
+    body,
+    workshop = false,
+    signed = true,
+    captureCookies = false,
+    cookiesOverride = null,
+    skipThrottle = false,
+    deadlineMs = 0,
+  } = {}) {
+    if (!reqPath || !reqPath.startsWith('/')) {
+      throw new HeyboxError('path 必须以 / 开头', 'input');
+    }
+    const cookies = cookiesOverride ?? this.loadCookies();
+    if (method !== 'GET' && !this.hasLogin(cookies)) {
+      throw new HeyboxError('小黑盒写操作需要登录，请先扫码登录或导入 Cookie', 'auth');
     }
 
-    return this.#enqueueReq(async () => {
-      const query = { ...BASE_PARAMS, ...params, ...signParams(reqPath, { workshop }) };
+    const exec = async () => {
+      const query = { ...BASE_PARAMS, ...params };
+      if (signed) Object.assign(query, signParams(reqPath, { workshop }));
+
       const url = new URL(HEYBOX_API_BASE + reqPath);
       for (const [k, v] of Object.entries(query)) {
-        if (v !== undefined && v !== null) url.searchParams.set(k, String(v));
+        if (v === undefined || v === null) continue;
+        url.searchParams.set(k, String(v));
       }
 
       const headers = {
@@ -545,260 +611,705 @@ export class HeyboxCommunityClient {
         payload = form.toString();
       }
 
-      const res = await this.fetchImpl(url, {
-        method,
-        headers,
-        body: payload,
-        signal: AbortSignal.timeout(Math.max(1500, Math.min(12000, Number(timeoutMs) || 6000))),
-      });
-      if (res.status === 401 || res.status === 403) throw new Error('小黑盒返回 401/403：登录态可能失效，请更新设置中的 Cookie');
-      if (res.status === 429) throw new Error('小黑盒限流（429），已停止请求');
+      let effectiveTimeout = this.timeout;
+      if (deadlineMs > 0) {
+        const remain = deadlineMs - Date.now();
+        if (remain < 400) throw new HeyboxError('本次小黑盒任务已超出总时间预算', 'timeout');
+        effectiveTimeout = Math.min(effectiveTimeout, remain);
+      }
+
+      let res;
+      try {
+        res = await this.fetchImpl(url, {
+          method,
+          headers,
+          body: payload,
+          signal: AbortSignal.timeout(effectiveTimeout),
+        });
+      } catch (err) {
+        throw new HeyboxError(`小黑盒网络请求失败：${err?.message ?? err}`, 'network');
+      }
+
+      if (res.status === 401 || res.status === 403) {
+        throw new HeyboxError('小黑盒返回 401/403：登录态可能失效，请重新扫码登录', 'auth');
+      }
+      if (res.status === 429) {
+        throw new HeyboxError('小黑盒限流（429）：已停止请求', 'rate_limit');
+      }
+
+      let data;
+      try {
+        data = await res.json();
+      } catch {
+        throw new HeyboxError(`小黑盒响应不是 JSON（HTTP ${res.status}）`, 'protocol');
+      }
+
       const setCookies = typeof res.headers?.getSetCookie === 'function' ? res.headers.getSetCookie() : [];
-      const data = await res.json();
-      if (data?.status === 'ok') return captureCookies ? { data, setCookies } : data;
-      if (AUTH_STATUS.has(data?.status)) throw new Error(`登录态失效（${data.status}），请更新设置中的 Cookie`);
-      if (CAPTCHA_STATUS.has(data?.status)) throw new Error(`触发验证码（${data.status}），请稍后再试`);
-      throw new Error(`小黑盒拒绝（${data?.status ?? 'error'}）：${data?.msg ?? ''}`.trim());
+      const wrap = (value) => (captureCookies ? { data: value, setCookies } : value);
+
+      if (!res.ok) {
+        throw new HeyboxError(`小黑盒 HTTP ${res.status}：${data?.msg ?? data?.message ?? '未知错误'}`, 'http', { status: res.status });
+      }
+
+      const status = data?.status;
+      if (status === 'ok') return wrap(data);
+      if (AUTH_STATUS.has(status)) {
+        throw new HeyboxError(`小黑盒登录态失效（${status}）：请重新登录`, 'auth');
+      }
+      if (CAPTCHA_STATUS.has(status)) {
+        throw new HeyboxError(`小黑盒触发验证码（${status}）：请到网页完成验证后重试`, 'captcha');
+      }
+      throw new HeyboxError(`小黑盒接口拒绝（${status ?? 'no-status'}）：${data?.msg ?? ''}`.trim(), 'api', { payload: data });
+    };
+
+    return skipThrottle ? exec() : this.#enqueue(exec, deadlineMs);
+  }
+
+  async getStatus({ verifyOnline = false, cfg = {} } = {}) {
+    const rec = this.loadCredentialRecord();
+    const cookies = rec.cookies;
+    const loggedIn = this.hasLogin(cookies);
+    const hasBrowserToken = this.hasBrowserToken(cookies);
+    const id = this.heyboxId(cookies);
+    const quota = this.getQuotaSnapshot(cfg);
+    if (!loggedIn) {
+      return { loggedIn: false, source: 'none', hasBrowserToken, account: null, quota };
+    }
+    if (!verifyOnline) {
+      return { loggedIn: true, source: rec.source, hasBrowserToken, account: { heyboxId: id, username: '', avatar: '' }, quota };
+    }
+    try {
+      const data = await this.request({ path: '/account/restore_login', cookiesOverride: cookies });
+      const r = data.result ?? {};
+      const profile = r.profile ?? {};
+      const detail = r.account_detail ?? {};
+      const resolvedId = String(profile.heybox_id ?? detail.userid ?? r.heybox_id ?? id ?? '');
+      const username = String(profile.username ?? profile.nickname ?? detail.nickname ?? '');
+      const avatar = String(profile.avater ?? profile.avatar ?? detail.avater ?? detail.avatar ?? '');
+      return {
+        loggedIn: Boolean(resolvedId),
+        source: rec.source,
+        hasBrowserToken,
+        account: resolvedId ? { heyboxId: resolvedId, username, avatar } : null,
+        quota,
+      };
+    } catch (err) {
+      return { loggedIn: false, source: rec.source, hasBrowserToken, account: null, quota, error: err?.message ?? String(err) };
+    }
+  }
+
+  async qrStart() {
+    const data = await this.request({
+      path: '/account/get_qrcode_url/',
+      params: { app: 'web' },
+      cookiesOverride: {},
+      skipThrottle: true,
     });
+    const qrUrl = data.result?.qr_url;
+    if (!qrUrl) throw new HeyboxError('小黑盒接口没有返回二维码地址', 'protocol');
+    const token = new URL(qrUrl).searchParams.get('qr') || '';
+    if (!token) throw new HeyboxError('二维码地址里没有 qr token', 'protocol');
+    const expire = Number(data.result?.expire ?? 120);
+    const sessionId = crypto.randomUUID();
+    this.qrSessions.set(sessionId, { token, cookies: {}, createdAt: Date.now(), expire });
+    const now = Date.now();
+    for (const [k, v] of this.qrSessions.entries()) {
+      if (now - v.createdAt > 10 * 60 * 1000) this.qrSessions.delete(k);
+    }
+    return {
+      id: sessionId,
+      token,
+      qrUrl,
+      expire,
+      qrDataUrl: renderQrDataUrl(qrUrl),
+      svg: renderQrSvg(qrUrl),
+    };
   }
 
-  async verifyStatus({ config = {}, extensionDir = '', timeoutMs = 6000 } = {}) {
-    if (!this.hasLogin(config, extensionDir)) return { loggedIn: false, heyboxId: '', username: '', hasBrowserToken: false };
-    const data = await this.request({ path: '/account/restore_login', config, extensionDir, timeoutMs });
-    const r = data.result ?? {};
-    const profile = r.profile ?? {};
-    const detail = r.account_detail ?? {};
-    const id = String(profile.heybox_id ?? detail.userid ?? r.heybox_id ?? this.heyboxId(config, extensionDir));
-    const username = String(profile.username ?? profile.nickname ?? detail.nickname ?? '');
-    return { loggedIn: Boolean(id), heyboxId: id, username, hasBrowserToken: this.hasBrowserToken(config, extensionDir) };
+  async qrPoll(idOrToken) {
+    const sess = this.qrSessions.get(idOrToken);
+    const token = sess ? sess.token : String(idOrToken || '').trim();
+    if (!token) throw new HeyboxError('缺少扫码 token/id', 'input');
+    const sessionCookies = sess ? sess.cookies : {};
+    const { data, setCookies } = await this.request({
+      path: '/account/qr_state/',
+      params: { app: 'web', qr: token },
+      cookiesOverride: sessionCookies,
+      captureCookies: true,
+      skipThrottle: true,
+    });
+    const cookies = mergeSetCookies({ ...sessionCookies }, setCookies);
+    if (sess) sess.cookies = cookies;
+    const result = data.result ?? {};
+    const state = String(result.error ?? '');
+    if (state === 'ok') {
+      if (result.pkey) cookies.pkey = String(result.pkey);
+      if (result.user_pkey) cookies.user_pkey = String(result.user_pkey);
+      const profile = result.profile ?? {};
+      const detail = result.account_detail ?? {};
+      const heyboxId = String(profile.heybox_id ?? detail.userid ?? result.heybox_id ?? '');
+      const username = String(profile.username ?? profile.nickname ?? detail.nickname ?? '');
+      const extra = heyboxId ? { heybox_id: heyboxId, user_heybox_id: heyboxId } : {};
+      const merged = this.saveCookies({ ...cookies, ...extra }, { source: 'qr-login' });
+      if (sess) this.qrSessions.delete(idOrToken);
+
+      const verify = await this.getStatus({ verifyOnline: true });
+      return {
+        status: 'success',
+        state: 'ok',
+        verified: verify.loggedIn,
+        account: verify.account || { heyboxId, username },
+        hasPkey: Boolean(merged.pkey || merged.user_pkey),
+      };
+    }
+    return { status: state || 'wait', state: state || 'wait' };
   }
 
-  async getFeed({ limit = 8, blockWords = [], config = {}, extensionDir = '', timeoutMs = 6000 } = {}) {
+  async getFeed({ offset = 0, limit = 15, deadlineMs = 0 } = {}) {
+    const safeLimit = Math.max(1, Math.min(30, Number(limit) || 15));
+    const safeOffset = Math.max(0, Number(offset) || 0);
     const data = await this.request({
       path: '/bbs/app/feeds',
-      params: { offset: 0, limit: Math.min(25, limit + 8), pull: '0', dw: '604' },
-      config,
-      extensionDir,
-      timeoutMs,
+      params: { offset: safeOffset, limit: safeLimit, pull: '0', dw: '604' },
+      deadlineMs,
     });
-    const raw = data.result?.links ?? [];
-    const blocks = blockWords.map((w) => w.toLowerCase()).filter(Boolean);
-    const items = [];
-    for (const it of raw) {
+    const rawItems = data.result?.links ?? [];
+    const items = rawItems.slice(0, safeLimit).map((it) => {
       const id = String(it.linkid ?? it.link_id ?? '');
-      if (!id) continue;
-      const title = String(it.title ?? it.description ?? '（无标题）').replace(/\s+/g, ' ').trim().slice(0, 90);
-      const topics = Array.isArray(it.topics) ? it.topics.map((t) => String(t?.name || '')).filter(Boolean) : [];
-      const hay = `${title} ${topics.join(' ')}`.toLowerCase();
-      if (blocks.some((b) => hay.includes(b))) continue;
-      items.push({
+      return {
         linkId: id,
-        title,
+        title: String(it.title ?? it.description ?? '（无标题）').replace(/\s+/g, ' ').trim().slice(0, 100),
         author: String(it.user?.username ?? it.user?.nickname ?? ''),
-        likes: Number(it.link_award_num ?? it.up ?? 0),
-        comments: Number(it.comment_num ?? 0),
-        url: `${HEYBOX_WEB_BASE}/app/bbs/link/${id}`,
-      });
-      if (items.length >= limit) break;
-    }
-    return items;
-  }
-
-  async searchPosts(keyword, { limit = 6, config = {}, extensionDir = '', timeoutMs = 6000 } = {}) {
-    const data = await this.request({
-      path: '/bbs/app/api/general/search/v1',
-      params: { q: keyword, search_type: 'link', offset: 0, limit: Math.max(3, limit) },
-      config,
-      extensionDir,
-      timeoutMs,
+        likes: Number(it.link_award_num ?? it.up ?? it.link_like_count ?? 0),
+        comments: Number(it.comment_num ?? it.comment_count ?? 0),
+        topics: Array.isArray(it.topics) ? it.topics.map((t) => String(t?.name || '')).filter(Boolean).slice(0, 5) : [],
+        url: id ? `${HEYBOX_WEB_BASE}/app/bbs/link/${id}` : '',
+      };
     });
-    return (data.result?.items ?? [])
-      .map((it) => it.info ?? it)
-      .filter((info) => info && (info.linkid ?? info.link_id))
-      .slice(0, limit)
-      .map((info) => {
-        const id = String(info.linkid ?? info.link_id ?? '');
-        return {
-          linkId: id,
-          title: String(info.title ?? info.description ?? '').replace(/\s+/g, ' ').trim().slice(0, 90),
-          author: String(info.user?.username ?? info.user?.nickname ?? ''),
-          likes: Number(info.link_award_num ?? info.up ?? 0),
-          url: `${HEYBOX_WEB_BASE}/app/bbs/link/${id}`,
-        };
-      });
+    return { ok: true, offset: safeOffset, count: items.length, items };
   }
 
-  async getPostDetail(target, { ownerHeyboxId = '', config = {}, extensionDir = '', timeoutMs = 6000 } = {}) {
-    const linkId = extractLinkId(target);
-    if (!linkId) throw new Error('请提供有效的小黑盒 link_id 或帖子链接');
+  async getPostDetail(target, { includeComments = true, maxComments = 12, cfg = null, deadlineMs = 0 } = {}) {
+    const linkId = extractHeyboxLinkId(target);
+    if (!linkId) {
+      throw new HeyboxError('请提供有效的小黑盒帖子 link_id 或 xiaoheihe.cn 帖子链接', 'input');
+    }
+    const normCfg = cfg ? normalizeHeyboxConfig(cfg) : null;
+    const ownerId = normCfg?.ownerHeyboxId || '';
+    const safeMaxComments = Math.max(0, Math.min(30, Number(maxComments) || 12));
     const data = await this.request({
       path: '/bbs/app/link/tree',
-      params: { link_id: linkId, page: 1, is_first: 1, index: 1, owner_only: 0, offset: 0, limit: 10, sort_filter: 'hot' },
-      config,
-      extensionDir,
-      timeoutMs,
+      params: {
+        link_id: linkId,
+        page: 1,
+        is_first: 1,
+        index: 1,
+        owner_only: 0,
+        offset: 0,
+        limit: Math.max(10, safeMaxComments),
+        sort_filter: 'hot',
+      },
+      deadlineMs,
     });
     const result = data.result ?? {};
     const link = result.link ?? result;
     const user = link.user ?? {};
-    const authorId = String(user.userid ?? user.heybox_id ?? '');
-    const comments = (findCommentsRecursive(result) ?? []).slice(0, 6).map((c) => ({
-      author: String(c.user?.username ?? c.user?.nickname ?? '匿名'),
-      likes: Number(c.up ?? c.like_num ?? 0),
-      text: String(c.text ?? c.content ?? '').replace(/\s+/g, ' ').trim().slice(0, 140),
-    }));
+    const authorId = String(user.userid ?? user.heybox_id ?? link.userid ?? '');
+    const bodyText = (extractBlocksText(link.text) || String(link.description ?? '')).trim().slice(0, 4000);
+    const topics = Array.isArray(link.topics) ? link.topics.map((t) => String(t?.name || '')).filter(Boolean) : [];
+    let comments = [];
+    let rawCommentsForImgs = [];
+    if (includeComments && safeMaxComments > 0) {
+      rawCommentsForImgs = (findCommentsRecursive(result) ?? []).slice(0, safeMaxComments);
+      comments = rawCommentsForImgs.map((c) => {
+        const cid = String(c.user?.userid ?? c.user?.heybox_id ?? '');
+        const cImgs = [];
+        if (Array.isArray(c?.imgs)) {
+          for (const im of c.imgs) {
+            const u = typeof im === 'string' ? im : (im?.url || im?.src || '');
+            if (isSafePublicImageUrl(u)) cImgs.push(u);
+          }
+        }
+        if (c?.img) {
+          const u = typeof c.img === 'string' ? c.img : (c.img?.url || '');
+          if (isSafePublicImageUrl(u) && !cImgs.includes(u)) cImgs.push(u);
+        }
+        return {
+          commentId: String(c.commentid ?? c.comment_id ?? ''),
+          author: String(c.user?.username ?? c.user?.nickname ?? '匿名'),
+          authorId: cid,
+          isOwner: Boolean(ownerId && cid && cid === ownerId),
+          likes: Number(c.up ?? c.like_num ?? c.comment_like_count ?? 0),
+          text: String(c.text ?? c.content ?? '').replace(/\s+/g, ' ').trim().slice(0, 300),
+          ...(cImgs.length ? { images: cImgs } : {}),
+        };
+      });
+    }
+    const images = extractPostAndCommentImages(link, rawCommentsForImgs);
+    await this.#bumpQuota('reads', 1);
     return {
+      ok: true,
       linkId,
+      url: `${HEYBOX_WEB_BASE}/app/bbs/link/${linkId}`,
       title: String(link.title ?? '（无标题）').trim(),
       author: String(user.username ?? user.nickname ?? '未知'),
-      isOwnerAuthor: Boolean(ownerHeyboxId && authorId && authorId === ownerHeyboxId),
-      likes: Number(link.link_like_count ?? link.like_num ?? 0),
-      commentCount: Number(link.comment_num ?? comments.length),
-      text: (extractBlocksText(link.text) || String(link.description ?? '')).trim().slice(0, 800),
+      authorId,
+      isOwnerAuthor: Boolean(ownerId && authorId && authorId === ownerId),
+      ...(ownerId ? { ownerHeyboxId: ownerId, ownerName: normCfg.ownerName } : {}),
+      likes: Number(link.link_like_count ?? link.like_num ?? link.link_award_num ?? 0),
+      commentCount: Number(link.comment_num ?? link.comment_count ?? comments.length),
+      topics,
+      text: bodyText || '（无正文）',
+      images,
       comments,
-      url: `${HEYBOX_WEB_BASE}/app/bbs/link/${linkId}`,
     };
   }
 
-  async getGames(query = '', { config = {}, extensionDir = '', timeoutMs = 6000 } = {}) {
-    if (query) {
-      const data = await this.request({ path: '/game/search/', params: { q: query, offset: 0, limit: 10 }, config, extensionDir, timeoutMs });
-      return (data.result?.games ?? []).slice(0, 10).map((g) => ({
-        appid: String(g.appid ?? g.steam_appid ?? ''),
-        name: String(g.name ?? g.game_name ?? ''),
-        score: g.score ?? g.comment_score ?? null,
-      }));
+  async searchPosts(keyword, { offset = 0, limit = 12, deadlineMs = 0 } = {}) {
+    const q = String(keyword || '').trim();
+    if (!q) throw new HeyboxError('请提供搜索关键词', 'input');
+    const safeLimit = Math.max(3, Math.min(25, Number(limit) || 12));
+    const safeOffset = Math.max(0, Number(offset) || 0);
+    const data = await this.request({
+      path: '/bbs/app/api/general/search/v1',
+      params: { q, search_type: 'link', offset: safeOffset, limit: safeLimit },
+      deadlineMs,
+    });
+    const rawItems = data.result?.items ?? [];
+    const items = rawItems
+      .map((it) => it.info ?? it)
+      .filter((info) => info && (info.linkid ?? info.link_id))
+      .slice(0, safeLimit)
+      .map((info) => {
+        const id = String(info.linkid ?? info.link_id ?? '');
+        const topics = Array.isArray(info.topics) ? info.topics.map((t) => String(t?.name || '')).filter(Boolean) : [];
+        return {
+          linkId: id,
+          title: String(info.title ?? info.description ?? '').replace(/\s+/g, ' ').trim().slice(0, 100),
+          topics,
+          author: String(info.user?.username ?? info.user?.nickname ?? ''),
+          likes: Number(info.link_award_num ?? info.up ?? 0),
+          comments: Number(info.comment_num ?? 0),
+          url: id ? `${HEYBOX_WEB_BASE}/app/bbs/link/${id}` : '',
+        };
+      });
+    return { ok: true, keyword: q, count: items.length, items };
+  }
+
+  async getGames({ query = '', offset = 0, limit = 15, deadlineMs = 0 } = {}) {
+    const q = String(query || '').trim();
+    const safeLimit = Math.max(1, Math.min(30, Number(limit) || 15));
+    const safeOffset = Math.max(0, Number(offset) || 0);
+    let rawGames = [];
+    if (q) {
+      const data = await this.request({
+        path: '/game/search/',
+        params: { q, offset: safeOffset, limit: safeLimit },
+        deadlineMs,
+      });
+      rawGames = data.result?.games ?? [];
+    } else {
+      const uid = this.heyboxId();
+      if (!uid) {
+        throw new HeyboxError('未检测到小黑盒账号 heybox_id，请先扫码登录小黑盒', 'auth');
+      }
+      const data = await this.request({
+        path: '/account/game_list/',
+        params: { userid: uid, offset: safeOffset, limit: safeLimit, sort: 'time' },
+        deadlineMs,
+      });
+      rawGames = data.result?.game_list ?? [];
     }
-    const uid = this.heyboxId(config, extensionDir);
-    if (!uid) throw new Error('未检测到 heybox_id，请先扫码登录或在设置中填写 Cookie');
-    const data = await this.request({ path: '/account/game_list/', params: { userid: uid, offset: 0, limit: 12, sort: 'time' }, config, extensionDir, timeoutMs });
-    return (data.result?.game_list ?? []).slice(0, 12).map((g) => ({
+    const games = rawGames.slice(0, safeLimit).map((g) => ({
       appid: String(g.appid ?? g.steam_appid ?? ''),
       name: String(g.name ?? g.game_name ?? ''),
-      score: g.score ?? g.comment_score ?? null,
+      score: g.score ?? g.comment_score ?? g.user_score ?? null,
+      followNum: g.follow_num ?? null,
     }));
+    return { ok: true, mode: q ? 'search' : 'library', query: q || undefined, count: games.length, games };
   }
 
-  async #reserveDailyQuota({ extensionDir = '', field, limit, label }) {
-    const strictLimit = parseStrictDailyLimit(limit, 0);
-    if (strictLimit <= 0) {
-      throw new Error(`今日${label}限额为 0（已禁止该操作），请在设置中设为 >= 1`);
+  async likePost(target, { undo = false, cfg = null, deadlineMs = 0 } = {}) {
+    const linkId = extractHeyboxLinkId(target);
+    if (!linkId) {
+      throw new HeyboxError('请提供有效的小黑盒帖子 link_id 或链接', 'input');
     }
-    return this.#withStateLock(extensionDir, (st) => {
-      const used = Number(st.daily[field] || 0);
-      if (used >= strictLimit) {
-        throw new Error(`今日${label}已达上限 (${used}/${strictLimit})`);
+    let reserved = false;
+    if (cfg) {
+      const norm = normalizeHeyboxConfig(cfg);
+      if (!norm.allowLike) throw new HeyboxError('控制台已关闭「允许小黑盒点赞」开关', 'forbidden');
+      if (!undo) {
+        await this.#reserveQuota('likes', norm.dailyLikeLimit, '点赞');
+        reserved = true;
       }
-      st.daily[field] = used + 1;
-      return { __save: true, value: st.daily[field] };
-    });
-  }
-
-  async #rollbackDailyQuota({ extensionDir = '', field }) {
+    }
     try {
-      await this.#withStateLock(extensionDir, (st) => {
-        st.daily[field] = Math.max(0, Number(st.daily[field] || 0) - 1);
-        return { __save: true, value: st.daily[field] };
-      });
-    } catch {}
-  }
-
-  async likePost(target, { allowLike = false, dailyLimit = 15, config = {}, extensionDir = '', timeoutMs = 6000 } = {}) {
-    if (!allowLike) throw new Error('点赞开关默认关闭，请在扩展设置中开启「允许小黑盒点赞」');
-    const linkId = extractLinkId(target);
-    if (!linkId) throw new Error('请提供有效的 link_id');
-    await this.#reserveDailyQuota({ extensionDir, field: 'likes', limit: dailyLimit, label: '点赞' });
-    try {
-      await this.request({
+      const body = { link_id: linkId, award_type: undo ? '0' : '1' };
+      const data = await this.request({
         path: '/bbs/app/profile/award/link',
         method: 'POST',
-        body: { link_id: linkId, award_type: '1' },
+        body,
         workshop: true,
-        config,
-        extensionDir,
-        timeoutMs,
+        deadlineMs,
       });
-      return { ok: true, linkId };
+      const r = data?.result && typeof data.result === 'object' ? data.result : {};
+      return {
+        ok: true,
+        linkId,
+        action: undo ? 'unlike' : 'like',
+        likeCount: r.link_like_count ?? r.like_num ?? null,
+      };
     } catch (err) {
-      await this.#rollbackDailyQuota({ extensionDir, field: 'likes' });
+      if (reserved) await this.#rollbackQuota('likes');
       throw err;
     }
   }
 
-  async commentPost(target, text, { allowComment = false, dailyLimit = 5, syncMemory = true, config = {}, extensionDir = '', timeoutMs = 6000 } = {}) {
-    if (!allowComment) throw new Error('评论开关默认关闭防误发，请在扩展设置中开启「允许发表公开评论」');
-    const linkId = extractLinkId(target);
-    const content = String(text || '').trim().slice(0, 500);
-    if (!linkId || !content) throw new Error('发表评论需要提供有效的 link_id 与正文');
-    await this.#reserveDailyQuota({ extensionDir, field: 'comments', limit: dailyLimit, label: '评论' });
+  async commentPost(target, { text = '', rootId = '-1', replyId = '-1', cfg = null, deadlineMs = 0 } = {}) {
+    const linkId = extractHeyboxLinkId(target);
+    const content = String(text || '').trim();
+    if (!linkId || !content) {
+      throw new HeyboxError('发表评论需要提供有效的 link_id 与评论内容 text', 'input');
+    }
+    let reserved = false;
+    if (cfg) {
+      const norm = normalizeHeyboxConfig(cfg);
+      if (!norm.allowComment) throw new HeyboxError('控制台未开启「允许发表小黑盒公开评论」开关（默认关闭防误发）', 'forbidden');
+      await this.#reserveQuota('comments', norm.dailyCommentLimit, '评论');
+      reserved = true;
+    }
+    const form = {
+      link_id: linkId,
+      text: content.slice(0, 500),
+      root_id: String(rootId || '-1'),
+      reply_id: String(replyId || '-1'),
+      is_cy: '0',
+    };
     try {
       const data = await this.request({
         path: '/bbs/app/comment/create',
         method: 'POST',
-        body: { link_id: linkId, text: content, root_id: '-1', reply_id: '-1', is_cy: '0' },
+        body: form,
         workshop: true,
-        config,
-        extensionDir,
-        timeoutMs,
+        deadlineMs,
       });
-      let warning = '';
-      if (syncMemory) {
-        try {
-          await this.recordMemory({ extensionDir, kind: 'comment', linkId, summary: `评论了帖子 ${linkId}：「${content.slice(0, 70)}」` });
-        } catch {
-          warning = '（已发布，本地记忆未保存，请勿重复提交）';
-        }
-      }
-      return { ok: true, warning, linkId, commentId: String(data.commentid ?? data.result?.commentid ?? ''), url: `${HEYBOX_WEB_BASE}/app/bbs/link/${linkId}` };
+      const commentId = String(data.commentid ?? data.result?.commentid ?? '');
+      return {
+        ok: true,
+        linkId,
+        commentId,
+        url: `${HEYBOX_WEB_BASE}/app/bbs/link/${linkId}`,
+      };
     } catch (err) {
-      await this.#rollbackDailyQuota({ extensionDir, field: 'comments' });
+      if (reserved) await this.#rollbackQuota('comments');
       if (String(err?.message || '').includes('评论功能暂不可用')) {
-        throw new Error('小黑盒评论需要浏览器完整 Cookie（含 x_xhh_tokenid），请在扩展设置的「小黑盒登录 Cookie」中更新');
+        throw new HeyboxError('小黑盒评论需要浏览器会话 Cookie（含 x_xhh_tokenid），请在面板「手动粘贴浏览器 Cookie」中补充导入', 'auth');
       }
       throw err;
     }
   }
 
-  async createPost(title, text, { allowPost = false, draft = false, dailyLimit = 2, syncMemory = true, config = {}, extensionDir = '', timeoutMs = 6000 } = {}) {
-    if (!allowPost) throw new Error('发帖开关默认关闭防误发，请在扩展设置中开启「允许发表文字帖」');
+  async createPost({ title = '', text = '', images = [], tag = '11', draft = false, cfg = null, deadlineMs = 0 } = {}) {
     const cleanTitle = String(title || '').trim().slice(0, 80);
     const cleanText = String(text || '').trim().slice(0, 4000);
-    if (!cleanTitle || !cleanText) throw new Error('发帖需要提供标题与正文');
-    if (!draft) {
-      await this.#reserveDailyQuota({ extensionDir, field: 'posts', limit: dailyLimit, label: '发帖' });
+    const rawImgs = Array.isArray(images)
+      ? images
+      : (typeof images === 'string' && images.trim() ? [images.trim()] : []);
+    const validImgs = [...new Set(rawImgs.map((u) => String(u || '').trim()).filter(isSafePublicImageUrl))].slice(0, 9);
+
+    if (!cleanTitle || (!cleanText && !validImgs.length)) {
+      throw new HeyboxError('发帖需要提供标题 title 与正文 text（或配图）', 'input');
     }
+    let reserved = false;
+    if (cfg) {
+      const norm = normalizeHeyboxConfig(cfg);
+      if (!norm.allowPost) throw new HeyboxError('控制台未开启「允许发表小黑盒帖子」开关（默认关闭防误发）', 'forbidden');
+      if (validImgs.length > 0 && !norm.allowPostImages) {
+        throw new HeyboxError('控制台未开启「发帖允许附带配图」开关，请在小黑盒面板开启后再附带图片', 'forbidden');
+      }
+      if (!draft) {
+        await this.#reserveQuota('posts', norm.dailyPostLimit, '发帖');
+        reserved = true;
+      }
+    }
+    const blocks = [];
+    if (cleanText) blocks.push({ type: 'text', text: cleanText });
+    for (const imgUrl of validImgs) {
+      blocks.push({ type: 'img', url: imgUrl });
+    }
+    const form = {
+      title: cleanTitle,
+      text: JSON.stringify(blocks),
+      post_type: '1',
+      link_tag: String(tag || '11'),
+      draft: draft ? '1' : '0',
+      view_limit: '1',
+      original: '1',
+      words_count: String(cleanText.length),
+      ...(validImgs.length ? { imgs: JSON.stringify(validImgs), thumb: validImgs[0] } : {}),
+    };
     try {
       const data = await this.request({
         path: '/bbs/app/api/link/post',
         method: 'POST',
-        body: {
-          title: cleanTitle,
-          text: JSON.stringify([{ type: 'text', text: cleanText }]),
-          post_type: '1',
-          link_tag: '11',
-          draft: draft ? '1' : '0',
-          view_limit: '1',
-          original: '1',
-          words_count: String(cleanText.length),
-        },
+        body: form,
         workshop: true,
-        config,
-        extensionDir,
-        timeoutMs,
+        deadlineMs,
       });
       const linkId = String(data.link_id ?? data.result?.link_id ?? '');
-      let warning = '';
-      if (!draft && syncMemory) {
-        try {
-          await this.recordMemory({ extensionDir, kind: 'post', linkId, summary: `发布了帖子《${cleanTitle}》` });
-        } catch {
-          warning = '（已发布，本地记忆未保存，请勿重复提交）';
-        }
-      }
-      return { ok: true, warning, draft: Boolean(draft), linkId, url: linkId ? `${HEYBOX_WEB_BASE}/app/bbs/link/${linkId}` : '' };
+      return {
+        ok: true,
+        draft: Boolean(draft),
+        imageCount: validImgs.length,
+        linkId,
+        url: linkId ? `${HEYBOX_WEB_BASE}/app/bbs/link/${linkId}` : '',
+      };
     } catch (err) {
-      if (!draft) await this.#rollbackDailyQuota({ extensionDir, field: 'posts' });
+      if (reserved) await this.#rollbackQuota('posts');
+      if (String(err?.message || '').includes('发布功能暂不可用')) {
+        throw new HeyboxError('小黑盒发帖需要浏览器完整 Cookie（含 x_xhh_tokenid），当前是纯扫码态。请在面板「手动粘贴浏览器 Cookie」中补充导入后再试', 'auth');
+      }
       throw err;
     }
+  }
+
+  async sendDmToOwner({ toUserId = '', text = '', target = '', cfg = null, deadlineMs = 0 } = {}) {
+    const norm = normalizeHeyboxConfig(cfg || {});
+    if (!norm.allowSendDm) {
+      throw new HeyboxError('控制台已关闭「允许在小黑盒私信/分享给主人」开关', 'forbidden');
+    }
+    const allowedSet = new Set([norm.ownerHeyboxId, ...norm.allowHeyboxIds].filter(Boolean));
+    const resolvedTo = String(toUserId || norm.ownerHeyboxId || '').trim();
+    if (!resolvedTo) {
+      throw new HeyboxError('尚未在控制台设置「主人小黑盒 ID (ownerHeyboxId)」', 'input');
+    }
+    if (!allowedSet.has(resolvedTo)) {
+      throw new HeyboxError(`目标小黑盒 ID (${resolvedTo}) 不在主人或白名单内，已拦截防误发`, 'forbidden');
+    }
+    const selfId = this.heyboxId();
+    if (selfId && selfId === resolvedTo) {
+      throw new HeyboxError('目标小黑盒 ID 与当前登录账号相同（小黑盒不支持自己给自己发私信）', 'input');
+    }
+    const linkId = target ? extractHeyboxLinkId(target) : '';
+    const linkUrl = linkId ? `${HEYBOX_WEB_BASE}/app/bbs/link/${linkId}` : '';
+    const finalMsg = [String(text || '').trim(), linkUrl].filter(Boolean).join('\n').slice(0, 500);
+    if (!finalMsg) {
+      throw new HeyboxError('私信内容与分享帖子不能同时为空', 'input');
+    }
+
+    let sent = false;
+    let lastErr = '';
+    const attempts = [
+      { path: '/bbs/app/chat/send', body: { to_userid: resolvedTo, text: finalMsg, msg_type: '1' } },
+      { path: '/chat/send/', body: { to_userid: resolvedTo, content: finalMsg } },
+    ];
+    for (const att of attempts) {
+      try {
+        await this.request({ path: att.path, method: 'POST', body: att.body, workshop: true, deadlineMs });
+        sent = true;
+        break;
+      } catch (err) {
+        lastErr = String(err?.message || err);
+        if (err?.code === 'auth' || err?.code === 'captcha' || err?.code === 'rate_limit') break;
+      }
+    }
+    if (!sent) {
+      throw new HeyboxError(`小黑盒站内私信发送未成功（${lastErr || '接口受限'}）`, 'api');
+    }
+    return {
+      ok: true,
+      toUserId: resolvedTo,
+      ownerName: norm.ownerName,
+      linkId: linkId || undefined,
+      message: finalMsg,
+    };
+  }
+
+  async sharePost(target, { cfg = null, deadlineMs = 0 } = {}) {
+    const linkId = extractHeyboxLinkId(target);
+    if (!linkId) {
+      throw new HeyboxError('请提供有效的小黑盒帖子 link_id 或链接', 'input');
+    }
+    if (cfg) {
+      const norm = normalizeHeyboxConfig(cfg);
+      if (!norm.allowShare) throw new HeyboxError('控制台已关闭「允许小黑盒分享」开关', 'forbidden');
+    }
+    let clickOk = false;
+    try {
+      await this.request({
+        path: '/bbs/app/link/share/click',
+        params: { link_id: linkId, index: 1 },
+        deadlineMs,
+      });
+      clickOk = true;
+    } catch {}
+    await this.#bumpQuota('shares', 1);
+    return {
+      ok: true,
+      linkId,
+      url: `${HEYBOX_WEB_BASE}/app/bbs/link/${linkId}`,
+      clickOk,
+    };
+  }
+
+  /**
+   * 按内容喜好逛小黑盒：合并搜索与首页候选后统一过滤屏蔽词 + 全任务总超时预算 + 0-Token 共享记忆同步
+   */
+  async runDailyAnalysisTask(rawCfg = {}, { pushMessage = null, writeMemory = null } = {}) {
+    const cfg = normalizeHeyboxConfig(rawCfg);
+    if (!this.hasLogin()) {
+      throw new HeyboxError('尚未登录小黑盒账号，请先扫码登录', 'auth');
+    }
+    const deadlineMs = Date.now() + 28_000;
+
+    const blockWords = cfg.dailyTaskBlockKeywords
+      .split(/[,，、\s]+/)
+      .map((s) => s.trim().toLowerCase())
+      .filter(Boolean);
+
+    const rawCandidates = [];
+    const seen = new Set();
+    const pushCand = (it, source) => {
+      if (!it?.linkId || seen.has(it.linkId)) return;
+      seen.add(it.linkId);
+      rawCandidates.push({ ...it, source });
+    };
+
+    const keywords = cfg.dailyTaskFocusKeywords
+      .split(/[,，、\s]+/)
+      .map((s) => s.trim())
+      .filter(Boolean)
+      .slice(0, 4);
+
+    for (const kw of keywords) {
+      if (Date.now() >= deadlineMs - 4000) break;
+      try {
+        const sr = await this.searchPosts(kw, { limit: 6, deadlineMs });
+        for (const it of sr.items || []) pushCand(it, `喜好:${kw}`);
+      } catch {}
+    }
+
+    if (Date.now() < deadlineMs - 4000) {
+      const feedRes = await this.getFeed({ offset: 0, limit: 20, deadlineMs });
+      for (const it of feedRes.items || []) pushCand(it, '首页推荐');
+    }
+
+    // 合并全部候选后统一过滤屏蔽词，再精读与点赞，杜绝误赞屏蔽内容
+    const filtered = rawCandidates.filter((it) => {
+      if (!blockWords.length) return true;
+      const hay = `${it?.title || ''} ${(it?.topics || []).join(' ')}`.toLowerCase();
+      return !blockWords.some((w) => hay.includes(w));
+    });
+
+    const picked = filtered.slice(0, Math.max(cfg.dailyTaskReadCount, 1));
+    const analyzed = [];
+    let likedCount = 0;
+
+    for (const item of picked) {
+      if (Date.now() >= deadlineMs - 2000) break;
+      try {
+        const detail = await this.getPostDetail(item.linkId, { includeComments: true, maxComments: 4, cfg, deadlineMs });
+        let liked = false;
+        if (cfg.allowLike && likedCount < cfg.dailyTaskAutoLikeCount && parseStrictDailyLimit(cfg.dailyLikeLimit, 0) > 0) {
+          try {
+            await this.likePost(item.linkId, { undo: false, cfg, deadlineMs });
+            liked = true;
+            likedCount += 1;
+          } catch {}
+        }
+        const topComment = detail.comments?.[0];
+        analyzed.push({
+          linkId: detail.linkId,
+          title: detail.title,
+          author: detail.author,
+          likes: detail.likes,
+          commentCount: detail.commentCount,
+          topics: detail.topics.slice(0, 3),
+          snippet: detail.text.replace(/\s+/g, ' ').slice(0, 120),
+          topComment: topComment ? `${topComment.author}: ${topComment.text.slice(0, 80)}` : '',
+          liked,
+          url: detail.url,
+          source: item.source,
+        });
+      } catch {}
+    }
+
+    let memorySaved = 0;
+    if (cfg.syncToSharedMemory && typeof writeMemory === 'function' && analyzed.length > 0) {
+      const titles = analyzed.slice(0, 3).map((a) => `《${a.title.slice(0, 28)}》`).join('、');
+      const memText = `[小黑盒逛贴 ${beijingDateStr()}] 刷到关注社区热帖：${titles}（已精读 ${analyzed.length} 篇）`;
+      try {
+        await writeMemory(memText);
+        memorySaved = 1;
+      } catch {}
+    }
+
+    const today = beijingDateStr();
+    const lines = [
+      `🎮 小黑盒内容喜好逛贴简报（${today}）`,
+      `• 本次已精读 ${analyzed.length} 篇（已统一过滤屏蔽词） · 点赞 ${likedCount} 篇${memorySaved ? ' · 已同步共享记忆' : ''}`,
+      '',
+    ];
+    analyzed.forEach((a, idx) => {
+      lines.push(`${idx + 1}. 【${a.title}】(${a.source} · 赞 ${a.likes} · 评 ${a.commentCount}${a.liked ? ' · 已赞' : ''})`);
+      if (a.snippet) lines.push(`   摘要：${a.snippet}${a.snippet.length >= 120 ? '…' : ''}`);
+      if (a.topComment) lines.push(`   热评：${a.topComment}`);
+      lines.push(`   链接：${a.url}`);
+    });
+    const report = lines.join('\n');
+
+    const delivered = [];
+    if (cfg.allowShare && typeof pushMessage === 'function' && cfg.dailyTaskShareTargets.length > 0) {
+      for (const target of cfg.dailyTaskShareTargets) {
+        try {
+          await pushMessage(target, report);
+          delivered.push(target);
+          await this.#bumpQuota('shares', 1);
+        } catch {}
+      }
+    }
+    if (cfg.allowShare && cfg.shareToHeyboxOwner && cfg.allowSendDm && cfg.ownerHeyboxId && analyzed.length > 0) {
+      try {
+        const first = analyzed[0];
+        await this.sendDmToOwner({
+          toUserId: cfg.ownerHeyboxId,
+          text: `${cfg.ownerName}，今天逛小黑盒看到这篇挺有意思：【${first.title}】`,
+          target: first.linkId,
+          cfg,
+          deadlineMs,
+        });
+        delivered.push(`heybox-dm:${cfg.ownerHeyboxId}`);
+      } catch {}
+    }
+
+    await this.#withStateLock((st) => {
+      st.lastDailyTaskDate = today;
+      st.lastDailyTaskAt = new Date().toISOString();
+      st.lastReport = report;
+      st.lastError = '';
+      st.history.unshift({
+        at: st.lastDailyTaskAt,
+        date: today,
+        readCount: analyzed.length,
+        likedCount,
+        memorySaved,
+        delivered,
+        titles: analyzed.map((a) => a.title),
+      });
+      st.history = st.history.slice(0, 15);
+      return { __save: true, value: st };
+    });
+
+    return {
+      ok: true,
+      date: today,
+      readCount: analyzed.length,
+      likedCount,
+      memorySaved,
+      delivered,
+      analyzed,
+      report,
+      quota: this.getQuotaSnapshot(cfg),
+    };
   }
 }
