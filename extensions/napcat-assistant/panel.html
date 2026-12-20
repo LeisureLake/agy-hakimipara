@@ -1,0 +1,560 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; img-src data:; style-src 'unsafe-inline'; script-src 'unsafe-inline'; base-uri 'none'; form-action 'none'">
+<title>NapCat连接助手</title>
+<style>
+:root {
+  color-scheme: light dark;
+  --surface: #fbfaff; --tint: #ece6ff; --halo: #ffece6; --ink: #2a2546; --sub: #60597a;
+  --line: #dedaf0; --blue: #6042cf; --link: #5839c0; --hover: #eae4ff;
+  --quiet: #ffffffcf; --ok: #087958; --warn: #974307; --bad: #b43145;
+  font: 14px/1.6 -apple-system,BlinkMacSystemFont,"Segoe UI","PingFang SC","Microsoft YaHei",sans-serif;
+}
+@media (prefers-color-scheme: dark) {
+  :root {
+    --surface: #19182d; --tint: #302850; --halo: #48314b; --ink: #f5f2ff; --sub: #c7c1dd;
+    --line: #484260; --blue: #7050d6; --link: #c4b4ff; --hover: #423371;
+    --quiet: #272440; --ok: #60deba; --warn: #ffbf79; --bad: #ff9aa9;
+  }
+}
+* { box-sizing: border-box }
+[hidden] { display: none !important }
+/* The host follows our height asynchronously. A transient iframe scrollbar would
+   change the width (and therefore the QR height) on every animation frame. */
+html { overflow:hidden }
+body,h1,p,figure { margin: 0 }
+body { color: var(--ink); overflow-wrap: anywhere }
+main {
+  --pad: clamp(14px,4vw,28px);
+  --signal: var(--link);
+  min-height: 320px; display: flex; flex-direction: column;
+  padding: 14px var(--pad); border: 1px solid var(--line); border-radius: 16px;
+  background: radial-gradient(ellipse at 91% 28%,var(--tint),transparent 66%),var(--surface);
+}
+main[data-tone="ok"] { --signal: var(--ok) }
+main[data-tone="warn"] { --signal: var(--warn) }
+main[data-tone="bad"] { --signal: var(--bad) }
+header,.identity,footer,.actions,button { display: flex; align-items: center; gap: 8px }
+header { justify-content: space-between; flex-wrap: wrap }
+.identity { font-size: 13px; font-weight: 600; color: var(--sub); flex-wrap: wrap }
+#account { color: var(--ink); padding-inline-start: 11px; border-inline-start: 1px solid var(--line); font-variant-numeric: tabular-nums; letter-spacing: .035em }
+#account:empty { display: none }
+svg { width: 18px; height: 18px; flex: none; fill: none; stroke: currentColor; stroke-width: 1.8; stroke-linecap: round; stroke-linejoin: round }
+.identity svg { color: var(--link); width: 21px; height: 21px }
+button {
+  justify-content: center; font: inherit; font-weight: 600; cursor: pointer; min-height: 39px;
+  color: var(--link); border-radius: 11px; border: 1px solid var(--line); background: var(--quiet);
+  padding: 7px 15px; transition: background-color .13s, transform .13s;
+}
+button:focus-visible,input:focus-visible { outline: 2px solid var(--link); outline-offset: 3px }
+button:hover:enabled { background: var(--hover) }
+button:active:enabled { transform: translateY(1px) }
+button:disabled { opacity: .55; cursor: default }
+button.solid { color: #fff; background: var(--blue); border-color: transparent; box-shadow: 0 3px 8px #5133a42d }
+button.solid:hover:enabled { background: #5030b9 }
+button.quiet { color: var(--sub); border-color: transparent; background: transparent; padding-inline: 9px }
+#refresh { min-height: 32px; font-size: 13px; padding-block: 4px }
+#refresh svg { width: 15px; height: 15px }
+#stop { color: var(--bad) }
+#confirm { color: #fff; background: #b12d41; border-color: transparent }
+#confirm:hover:enabled { background: #942439 }
+.content {
+  --shelf: clamp(228px, 27.5vw, 250px);
+  display:grid; grid-template-columns:minmax(0,1fr) min(56%,500px);
+  gap: 18px; align-items:start; flex:1; padding: 15px 0 0;
+}
+#controls { display:flex; flex-direction:column; justify-content:center; align-self:center; min-width:0; min-height:var(--shelf); padding-bottom:12px }
+#stage { display:flex; flex-direction:column; align-items:center; position:relative; isolation:isolate; width:100%; min-width:0; align-self:end }
+.content[data-step="qr"] #controls, .content[data-step="qr"] #stage { align-self:start }
+#reveal, #hide { white-space:nowrap }
+h1 { font-size: clamp(20px,3.8vw,25px); line-height: 1.4; font-weight: 700; letter-spacing: .01em }
+h1::before { display: inline-block; width: 10px; height: 10px; background: var(--signal); box-shadow: 0 0 0 4px color-mix(in srgb,var(--signal) 13%,transparent); border-radius: 50%; content: ""; margin: 0 12px 4px 4px }
+p { max-width: 40em; margin-top: 8px; color: var(--sub) }
+#detail { font-size: 13px; color: var(--signal) }
+.actions { margin-top: 18px; gap: 9px; flex-wrap: wrap }
+.actions:empty { display: none }
+#choice { margin-top: 13px; max-width: 322px }
+#choice label { display: flex; align-items: baseline; justify-content: space-between; gap: 5px; margin-bottom: 6px; font-size: 13px; font-weight: 600 }
+#choice small { color: var(--sub); font-size: 12px; font-weight: 400 }
+#number {
+  display: block; width: 100%; min-width: 0; padding: 8px 12px; border: 1px solid var(--line);
+  font: inherit; background: var(--quiet); color: var(--ink); font-variant-numeric: tabular-nums;
+  letter-spacing: .045em; border-radius: 10px; caret-color: var(--link);
+}
+#number::placeholder { color: var(--sub); letter-spacing: 0 }
+#number[aria-invalid="true"] { border-color: var(--bad) }
+#validation { font-size: 12.5px; margin-top: 6px; color: var(--bad) }
+#validation:empty { display: none }
+#paper {
+  --slide: .36s cubic-bezier(.36,0,.36,1);
+  position:relative; width:49%; min-width:min(172px,72%); z-index:1;
+  display:grid; grid-template-rows:0fr; margin:-1.84% 0 1.84%;
+  transition:grid-template-rows var(--slide), margin-bottom var(--slide);
+}
+.content.unfold #paper { grid-template-rows:1fr; margin-bottom:18px }
+#paper > div {
+  position:relative; min-height:0; overflow:hidden; background:#fff;
+  display:flex; flex-direction:column; justify-content:flex-end; border-radius:0 0 18px 18px;
+}
+#paper > div::after {
+  content:""; position:absolute; inset:0; pointer-events:none;
+  border:2px solid #371246; border-top:0; border-radius:inherit;
+}
+/* Only neutral dots remain while waiting for a code or retracting the board.
+   No image or snapshot of a hidden login code is retained for animation. */
+#sheet { position:relative; width:100%; aspect-ratio:1; flex:none; background:white }
+#sheet::before {
+  content:""; position:absolute; inset:8%; border-radius:8px;
+  background:radial-gradient(circle,#b2a4d8 0 2px,transparent 2.5px) center / 9px 9px;
+  opacity:.52;
+}
+#paper[aria-busy="true"] #sheet::after {
+  content:"正在获取登录码"; position:absolute; inset:0; display:grid; place-items:center;
+  background:#ffffffc9; color:#6042a0; font-size:13px; font-weight:600;
+  animation:present-code .14s .36s ease-out both;
+}
+#qrBox { position:absolute; inset:0; padding:8%; background:#fff }
+#qr { display:block; width:100%; height:100%; image-rendering:pixelated; user-select:none }
+.content.scanning #qrBox { animation:present-code .14s ease-out both }
+@keyframes present-code { from{opacity:0} to{opacity:1} }
+footer { border-top: 1px solid var(--line); padding-top: 12px; color: var(--sub); font-size: 12.5px }
+footer svg { width: 16px; height: 16px }
+@media (max-width: 650px) {
+  .content { grid-template-columns:minmax(0,1fr); gap:10px; padding-top:16px; --shelf:min(206px,45vw) }
+  #controls { min-height:0; padding-bottom:4px }
+  #stage { justify-self:center; max-width:min(412px,90vw) }
+  #choice { max-width: none }
+  .actions { gap: 6px }
+  button { padding-inline: 12px }
+}
+@media (max-width: 395px) {
+  .actions button { flex: 1 1 auto }
+  .identity { gap: 6px }
+  #account { padding-inline-start: 7px }
+}
+@media (prefers-reduced-motion: reduce) {
+  *, *::before, *::after { transition:none !important; animation:none !important }
+}
+</style>
+</head>
+<body>
+<main id="card">
+  <header>
+    <div class="identity">
+      <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M20 11.5c0 4.4-3.8 8-8.5 8-1.5 0-2.7-.2-3.9-.8L3 20l1.3-4.6A7.7 7.7 0 0 1 3 11.5c0-4.4 3.8-8 8.5-8s8.5 3.6 8.5 8Z"/><path d="M8 11.5h.1m3.4 0h.1m3.4 0h.1" stroke-width="2.7"/></svg>
+      <span>NapCat连接助手</span><span id="account"></span>
+    </div>
+    <button type="button" id="refresh" class="quiet"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M20 9a8.3 8.3 0 1 0 .1 6M20 4v5h-5"/></svg>刷新</button>
+  </header>
+  <section class="content" id="content">
+    <div id="controls">
+      <div role="status" aria-live="polite" aria-atomic="true">
+        <h1 id="title">正在检查连接</h1>
+        <p id="summary">正在读取本机连接状态。</p>
+        <p id="detail" hidden></p>
+      </div>
+      <div id="choice" hidden>
+        <label for="number"><span>QQ 号</span><small id="digits">5–12 位数字</small></label>
+        <input id="number" type="text" inputmode="numeric" autocomplete="off" autocorrect="off"
+               spellcheck="false" placeholder="输入要登录的 QQ 号" aria-describedby="digits validation">
+        <p id="validation" role="alert"></p>
+      </div>
+      <div class="actions" id="actions" hidden>
+        <button type="button" id="start" class="solid" hidden>
+          <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M3 9V5a2 2 0 0 1 2-2h4m6 0h4a2 2 0 0 1 2 2v4m0 6v4a2 2 0 0 1-2 2h-4m-6 0H5a2 2 0 0 1-2-2v-4M3 12h18"/></svg>
+          启动并扫码
+        </button>
+        <button type="button" id="reveal" class="solid" aria-controls="paper" aria-expanded="false" hidden>显示登录码</button>
+        <button type="button" id="hide" class="solid" aria-controls="paper" aria-expanded="true" hidden>隐藏登录码</button>
+        <button type="button" id="show" class="solid" hidden>显示原窗口</button>
+        <button type="button" id="minimize" hidden>最小化原窗口</button>
+        <button type="button" id="change" hidden>更换账号</button>
+        <button type="button" id="undo" class="quiet" hidden>取消</button>
+        <button type="button" id="stop" class="quiet" hidden>停止</button>
+      </div>
+      <div id="confirmation" class="actions" hidden>
+        <button type="button" id="cancel">取消</button>
+        <button type="button" id="confirm">确认停止</button>
+      </div>
+    </div>
+    <div id="stage">
+      <div id="paper">
+        <div><div id="sheet"><figure id="qrBox" hidden><img id="qr" alt="用手机 QQ 扫码登录" draggable="false" referrerpolicy="no-referrer"></figure></div></div>
+      </div>
+    </div>
+  </section>
+  <footer>
+    <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 2 4 5v6c0 6 5 9 8 11 3-2 8-5 8-11V5Z"/><path d="m8.5 11.5 2.5 2.5 4.5-5"/></svg>
+    <span id="hint">扫码前请核对手机 QQ 当前使用的账号。</span>
+  </footer>
+</main>
+<script>
+(() => {
+  'use strict';
+  const $ = id => document.getElementById(id);
+  const copy = {
+    idle: ['准备登录', '使用上次登录成功的 QQ 号继续。'],
+    starting: ['正在启动', '正在准备登录，请稍候。'],
+    qr: ['等待扫码', '请在手机 QQ 上切换到对应账号，使用“扫一扫”登录。'],
+    scanned: ['已扫码', '请在手机上核对账号，确认后等待连接。'],
+    connected: ['已连接', 'NapCat 已连接本机哈基米。'],
+    reconnecting: ['正在重新连接', '等待 NapCat 与本机哈基米恢复连接。'],
+    duplicate: ['检测到重复运行', '请先检查已打开的 NapCat 窗口，再刷新状态。'],
+    mismatch: ['账号不匹配', '请核对手机 QQ 账号与本次选择的账号是否相同。'],
+    expired: ['登录码已过期', '可以等待新码，或点“停止”后重新启动扫码。'],
+    error: ['连接遇到问题', '请刷新状态，检查账号是否在线。'],
+    busy: ['正在处理', '稍等片刻，页面会自动更新。'],
+    unavailable: ['暂时无法启动', '请检查 NapCat连接助手的本机配置。']
+  };
+  const codeStages = new Set(['starting','qr','expired']);
+  let state = null, active = null, poll = 0, seq = 0, failure = false;
+  let wantsCode = false, sessionForCode = '', codeTimer = 0, stale = false;
+  let confirmSession = '', confirmTimer = 0, changeAfterStop = false;
+  let choosing = false, editingAfterError = false, qrFailed = false;
+  let inView = true, alive = true;
+  const live = () => alive && inView && !document.hidden;
+  const setText = (id, text) => { if ($(id).textContent !== text) $(id).textContent = text; };
+  const send = msg => window.parent.postMessage(msg, '*');
+  const clearImage = () => {
+    clearTimeout(codeTimer);
+    $('qr').removeAttribute('src');
+    $('qrBox').hidden = true;
+    $('content').classList.remove('scanning');
+  };
+  function conceal() {
+    wantsCode = false;
+    sessionForCode = '';
+    clearImage();
+  }
+  function placeCode(data) {
+    if (typeof data !== 'string' || data.length > 370000 ||
+        !/^data:image\/png;base64,iVBORw0KGgo[A-Za-z0-9+/]*={0,2}$/.test(data)) {
+      qrFailed = true;
+      clearImage();
+      return;
+    }
+    qrFailed = false;
+    if ($('qr').getAttribute('src') === data) return;
+    // Leave the board and its animation alone when the running session renews its QR.
+    clearTimeout(codeTimer);
+    $('qr').src = data;
+    $('qrBox').hidden = false;
+    $('content').classList.add('scanning');
+    codeTimer = setTimeout(() => { conceal(); stale = true; render(); schedule(); }, 90000);
+  }
+  function clearConfirm() {
+    confirmSession = '';
+    changeAfterStop = false;
+    clearTimeout(confirmTimer);
+  }
+  function flagNumber(text = '') {
+    setText('validation', text);
+    $('number').setAttribute('aria-invalid', text ? 'true' : 'false');
+  }
+  function clearNumber() {
+    $('number').value = '';
+    editingAfterError = false;
+    flagNumber();
+  }
+  function canBegin(s) {
+    return s?.mode === 'idle' && ['idle','error','expired'].includes(s.stage) &&
+      (s.ready || s.canChoose !== false);
+  }
+  function needsNumber(s) {
+    return canBegin(s) && s.canChoose !== false && (choosing || !s.ready);
+  }
+  function safeDetail(value) {
+    if (typeof value !== 'string' || value.length > 150 ||
+        /[\r\n]|[\\/]|@|[a-zA-Z0-9_=-]{16,}|\d{5,}|token|password|bearer|secret|密钥|口令|令牌|验证码/i.test(value)) return '';
+    return value;
+  }
+  function render() {
+    const s = state || {};
+    const panel = s.mode === 'panel', legacy = s.mode === 'legacy';
+    const mutating = active && !active.read;
+    const confirming = Boolean(confirmSession);
+    const canStart = canBegin(s);
+    const edit = needsNumber(s);
+    const atCode = panel && s.stage === 'qr' && !failure && !confirming && !mutating;
+    const unfold = atCode && live() && wantsCode && !stale && !qrFailed;
+    $('content').dataset.step = atCode ? 'qr' : '';
+    $('content').classList.toggle('unfold', unfold);
+    $('paper').setAttribute('aria-busy', String(unfold && $('qrBox').hidden));
+    let [heading, summary] = copy[s.stage] || ['正在检查连接','正在读取本机连接状态。'];
+    let detail = s.detail || '';
+    let tone = s.stage === 'connected' ? 'ok' : ['error','mismatch','duplicate'].includes(s.stage) ? 'bad' :
+      ['expired','unavailable'].includes(s.stage) ? 'warn' : 'info';
+    let hint = panel ? '离开此页后，NapCat 仍会在后台运行。' : '扫码前请核对手机 QQ 当前使用的账号。';
+    if (legacy) {
+      summary = s.minimized ? '原窗口已最小化，登录状态保持不变。' : '当前由原窗口运行。最小化窗口可以保留登录。';
+      hint = '如需更换账号，请先关闭原窗口，刷新后再选择账号。';
+    } else if (edit) {
+      heading = s.ready ? '更换账号' : '登录 QQ';
+      summary = s.ready ? '新账号登录成功后，才会替换上次的记录。' : '登录成功后，本机会记住这个 QQ 号。';
+      if (s.stage === 'error') {
+        heading = '启动失败';
+        summary = '请检查 QQ 号后重试。';
+      }
+    } else if (s.mode === 'idle' && !s.ready && !canStart && s.stage === 'idle') {
+      heading = '尚未就绪';
+      summary = '请检查本机组件，再刷新状态。';
+      tone = 'warn';
+    } else if (panel && s.stage === 'qr') {
+      heading = stale ? '登录码已隐藏' : '等待扫码';
+      summary = qrFailed ? (wantsCode ? '未获取到登录码，正在重试。' : '请重新显示登录码。') :
+        '请在手机 QQ 切到对应账号后扫一扫。';
+      hint = '请勿转发登录码，离开此页会自动隐藏。';
+    }
+    if (failure) {
+      heading = '暂时无法读取状态';
+      summary = '请稍后刷新。操作是否完成，请以刷新后的状态为准。';
+      detail = '';
+      tone = 'warn';
+    }
+    if (confirming) {
+      heading = changeAfterStop ? '先停止当前连接？' : '停止 NapCat连接助手？';
+      summary = changeAfterStop ? '更换账号需要先停止当前的 NapCat。确认停止后，可以输入新的 QQ 号。' :
+        '这会关闭本面板启动的 NapCat，断开当前连接。下次可重新扫码。';
+      hint = '取消后，当前连接会继续运行。';
+      detail = '';
+      tone = 'warn';
+    }
+    if (mutating) {
+      heading = { start:'正在启动 NapCat', stop:'正在停止', show:'正在显示原窗口', minimize:'正在最小化' }[active.action];
+      summary = '请稍候。';
+      detail = '';
+      tone = 'info';
+    }
+    $('card').dataset.tone = tone;
+    setText('account', s.masked ? (s.mode === 'idle' && s.ready ? '上次 ' : 'QQ ') + s.masked : '');
+    setText('title', heading);
+    setText('summary', summary);
+    setText('hint', hint);
+    setText('detail', detail && detail !== summary && detail !== heading ? detail : '');
+    $('detail').hidden = !$('detail').textContent;
+    $('confirmation').hidden = !confirming;
+    $('choice').hidden = !edit || failure || confirming || Boolean(mutating);
+    $('refresh').disabled = Boolean(mutating || confirming || active?.manual);
+    $('refresh').title = s.stage === 'connected' && !failure ? '刷新连接状态并换一张插图' : '刷新连接状态';
+    $('start').hidden = !canStart;
+    $('change').hidden = !((canStart && s.ready && s.canChoose !== false && !edit) ||
+      (panel && s.session && ['connected','reconnecting','mismatch'].includes(s.stage)));
+    $('undo').hidden = !edit || !s.ready;
+    $('show').hidden = !legacy;
+    $('minimize').hidden = !legacy || s.minimized;
+    $('reveal').hidden = !panel || !codeStages.has(s.stage) || wantsCode;
+    $('hide').hidden = !panel || !wantsCode;
+    $('stop').hidden = !panel || !s.session;
+    $('actions').hidden = Boolean(failure || confirming || mutating || !$('actions').querySelector('button:not([hidden])'));
+
+  }
+  function cancelRead() {
+    if (active?.read) {
+      clearTimeout(active.timeout);
+      active = null;
+    }
+  }
+  function schedule(delay) {
+    clearTimeout(poll);
+    if (!live() || active || confirmSession) return;
+    const fast = !failure && (wantsCode || ['starting','scanned','busy','reconnecting'].includes(state?.stage));
+    poll = setTimeout(() => request(wantsCode ? 'scan' : 'status'), delay ?? (fast ? 1500 : 10000));
+  }
+  function failed() {
+    conceal();
+    clearConfirm();
+    failure = true;
+    render();
+    schedule();
+  }
+  function request(action, payload = {}, manual = false) {
+    if (!live() || (active && !active.read)) return;
+    clearTimeout(poll);
+    cancelRead();
+    const reqId = 'qq-' + Date.now() + '-' + (++seq);
+    const read = action === 'scan' || action === 'status';
+    const timeout = setTimeout(() => {
+      if (active?.reqId !== reqId) return;
+      active = null;
+      failed();
+    }, read ? 9000 : 25000);
+    active = { reqId, action, read, timeout, manual, mayReveal: action === 'start', chooseNext: action === 'stop' && manual };
+    send({ type:'hakimi-ext-action', reqId, action, payload });
+    render();
+  }
+  window.addEventListener('message', event => {
+    const msg = event.data;
+    if (event.source !== window.parent || msg?.type !== 'hakimi-ext-result') return;
+    if (!active || msg.reqId !== active.reqId) return;
+    const { action, timeout, mayReveal, chooseNext, manual } = active;
+    clearTimeout(timeout);
+    active = null;
+    const s = msg.result;
+    if (!msg.ok || !s || !['idle','panel','legacy'].includes(s.mode) ||
+        typeof s.stage !== 'string' || !Object.hasOwn(copy, s.stage)) return failed();
+    failure = false;
+    if (action === 'start' || s.stage !== 'error' || state?.stage !== 'error') editingAfterError = false;
+    if (s.stage !== 'qr') { qrFailed = false; stale = false; }
+    const suffix = typeof s.masked === 'string' ? s.masked.match(/(\d{4})\s*$/) : null;
+    state = {
+      mode:s.mode, stage:s.stage, ready:s.ready === true, canChoose:s.canChoose !== false, minimized:s.minimized === true,
+      masked:suffix ? '•••• ' + suffix[1] : '',
+      session:typeof s.session === 'string' || Number.isSafeInteger(s.session) ? s.session : '',
+      detail:safeDetail(s.detail)
+    };
+    if (s.mode !== 'idle' || !state.canChoose) {
+      choosing = false;
+      clearNumber();
+    } else if (chooseNext && canBegin(state) && live()) {
+      clearNumber();
+      choosing = true;
+    }
+    if (mayReveal && live() && s.mode === 'panel') {
+      wantsCode = true;
+      sessionForCode = state.session;
+    }
+    if (!live() || s.mode !== 'panel' || !codeStages.has(s.stage) ||
+        (sessionForCode && state.session !== sessionForCode)) conceal();
+    if (s.stage !== 'qr') clearImage();
+    if (action === 'scan' && wantsCode && s.stage === 'qr') placeCode(s.qr);
+    render();
+    if (chooseNext && !$('choice').hidden) $('number').focus({ preventScroll:true });
+    schedule(action === 'start' && wantsCode ? 100 : undefined);
+  });
+  $('refresh').onclick = () => {
+    request(wantsCode ? 'scan' : 'status', {}, true);
+  };
+  $('start').onclick = () => {
+    if (!canBegin(state) || failure || (active && !active.read)) return;
+    const payload = {};
+    if (needsNumber(state)) {
+      const number = $('number').value.trim();
+      if (!/^[1-9]\d{4,11}$/.test(number)) {
+        flagNumber(number ? '请输入 5–12 位数字，首位不能为 0。' : '请先输入要登录的 QQ 号。');
+        $('number').focus({ preventScroll:true });
+
+        return;
+      }
+      payload.account = number;
+    }
+    flagNumber();
+    stale = false;
+    request('start', payload);
+  };
+  function editingNumber() {
+    if (state?.stage === 'error') editingAfterError = true;
+
+  }
+  $('number').oninput = () => { flagNumber(); editingNumber(); };
+  $('number').onfocus = editingNumber;
+  $('number').onkeydown = event => {
+    if (event.key === 'Enter' && !event.isComposing && !event.repeat) {
+      event.preventDefault();
+      $('start').click();
+    }
+  };
+  $('change').onclick = () => {
+    if (state?.mode === 'panel') return askStop(true);
+    if (!canBegin(state) || !state.canChoose || failure) return;
+    clearNumber();
+    choosing = true;
+    render();
+    $('number').focus({ preventScroll:true });
+  };
+  $('undo').onclick = () => {
+    clearNumber();
+    choosing = false;
+    render();
+    $('change').focus({ preventScroll:true });
+  };
+  $('show').onclick = () => { if (state?.mode === 'legacy') request('show'); };
+  $('minimize').onclick = () => { if (state?.mode === 'legacy') request('minimize'); };
+  $('reveal').onclick = () => {
+    if (state?.mode !== 'panel' || !codeStages.has(state.stage)) return;
+    wantsCode = true;
+    stale = false;
+    qrFailed = false;
+    sessionForCode = state.session;
+    request('scan');
+    if (!$('hide').hidden) $('hide').focus({preventScroll:true});
+  };
+  function hideCode() {
+    cancelRead();
+    conceal();
+    render();
+    if (!$('reveal').hidden) $('reveal').focus({preventScroll:true});
+    schedule();
+  }
+  $('hide').onclick = hideCode;
+  $('qr').onerror = () => {
+    if ($('qr').hasAttribute('src')) { qrFailed = true; hideCode(); }
+  };
+  function cancelStop() {
+    clearConfirm();
+    render();
+    schedule(0);
+  }
+  function askStop(change = false) {
+    if (state?.mode !== 'panel' || !state.session || failure || (active && !active.read)) return;
+    clearTimeout(poll);
+    cancelRead();
+    conceal();
+    confirmSession = state.session;
+    changeAfterStop = change;
+    confirmTimer = setTimeout(cancelStop, 20000);
+    render();
+    $('cancel').focus({ preventScroll:true });
+  }
+  $('stop').onclick = () => askStop();
+  $('cancel').onclick = cancelStop;
+  $('confirm').onclick = () => {
+    if (!confirmSession || state?.mode !== 'panel' || state.session !== confirmSession) return cancelStop();
+    const session = confirmSession;
+    const change = changeAfterStop;
+    clearConfirm();
+    request('stop', { confirm:true, session }, change);
+  };
+  document.addEventListener('keydown', event => {
+    if (event.key !== 'Escape') return;
+    if (confirmSession) cancelStop();
+    else if (choosing && state?.ready) $('undo').click();
+    else if (wantsCode) hideCode();
+  });
+  function syncVisibility() {
+    if (live()) { schedule(0);  return; }
+    if (active) { active.mayReveal = false; active.chooseNext = false; }
+    clearNumber();
+    choosing = false;
+    clearTimeout(poll);
+    cancelRead();
+    clearConfirm();
+    conceal();
+    render();
+  }
+  document.addEventListener('visibilitychange', syncVisibility);
+  window.addEventListener('pagehide', () => { alive = false; syncVisibility(); });
+  window.addEventListener('pageshow', () => { alive = true; syncVisibility(); });
+  if ('IntersectionObserver' in window) {
+    new IntersectionObserver(entries => {
+      const visible = entries[entries.length - 1].isIntersecting;
+      if (visible !== inView) { inView = visible; syncVisibility(); }
+    }).observe($('card'));
+  }
+  let lastHeight = 0;
+  function resize() {
+    const height = Math.max(320, Math.min(1200, Math.ceil($('card').getBoundingClientRect().height)));
+    if (height === lastHeight) return;
+    lastHeight = height;
+    send({ type:'hakimi-ext-resize', height });
+  }
+  if ('ResizeObserver' in window) new ResizeObserver(resize).observe($('card'));
+  window.addEventListener('resize', resize);
+  resize();
+  syncVisibility();
+})();
+</script>
+</body>
+</html>
