@@ -1,0 +1,26 @@
+{
+  "id": "game-watch",
+  "name": "基米 · 话题跟进",
+  "version": "2.2.0",
+  "entry": "index.mjs",
+  "module": "daily",
+  "capsuleId": "game-watch",
+  "capsuleLabel": "话题跟进",
+  "tags": [
+    "话题跟进",
+    "开关控制",
+    "群聊",
+    "省流"
+  ],
+  "author": "Oct",
+  "license": "MIT",
+  "api": 1,
+  "minPluginVersion": "3.1.5",
+  "capabilities": [
+    "network",
+    "filesystem"
+  ],
+  "description": "按群识别兴趣话题，匹配公开报道和 Steam 游戏公告。带可视化开关面板与主人私聊 /跟进 控制，后台 0 模型调用，有新消息时由猫猫用自己的话纯文字顺口提。",
+  "homepage": "",
+  "requires": []
+}
