@@ -1,6 +1,6 @@
 {
   "schema": 1,
-  "generatedAt": "2026-12-21T08:18:10.729Z",
+  "generatedAt": "2026-12-21T10:29:22.603Z",
   "assetsBase": "https://raw.githubusercontent.com/LeisureLake/agy-hakimipara/mods-registry/",
   "modules": [
     {
@@ -156,37 +156,12 @@
     },
     {
       "id": "heybox-community",
-      "name": "小黑盒社区 · 只读版",
-      "version": "1.1.1",
-      "description": "提供小黑盒官网、搜索入口及公开帖子链接整理。不接账号、不抓取内容、不执行写入。",
-      "module": "daily",
+      "name": "小黑盒社区 · 混合 MCP、逛贴与记忆联动",
+      "version": "2.0.0",
+      "description": "自包含小黑盒（Heybox）全量版社区扩展：内置零依赖独立 MCP 服务（10 个工具）、HTTP 轻量读帖/搜帖/查游戏库（兼容手机分享十六进制 link_id 与正文/热评图片提取）、专用 Chrome CDP 混合发帖/传图/评论、控制台内嵌沙箱扫码面板、0-Token 逛贴记忆沉淀与严格主人鉴权。",
+      "module": "channels",
       "capsuleId": "heybox-community",
       "capsuleLabel": "小黑盒社区",
-      "tags": [
-        "小黑盒",
-        "只读",
-        "游戏"
-      ],
-      "author": "1145-abc；HAKIMI☆PARA Community 维护只读版",
-      "license": "MIT",
-      "homepage": "https://www.xiaoheihe.cn/",
-      "api": 1,
-      "minPluginVersion": "3.2.0",
-      "requires": [],
-      "capabilities": [],
-      "path": "packages/heybox-community-v1.1.1.zip",
-      "sha256": "c07ecf886bb7d0101bc5e3b087a9941b06e0dcee9afb620ddad37a40a101e112",
-      "sizeBytes": 2568,
-      "publishedAt": "2026-12-19"
-    },
-    {
-      "id": "heybox-interactive",
-      "name": "小黑盒互动版 · 混合 MCP、逛贴与记忆联动",
-      "version": "2.0.0",
-      "description": "自包含小黑盒（Heybox）社区扩展：内置零依赖独立 MCP 服务（10 个工具）、HTTP 轻量读帖/搜帖/查游戏库（兼容手机分享十六进制 link_id 与正文/热评图片提取）、专用 Chrome CDP 混合发帖/传图/评论、控制台内嵌沙箱扫码面板、0-Token 逛贴记忆沉淀与严格主人鉴权。",
-      "module": "channels",
-      "capsuleId": "heybox-interactive",
-      "capsuleLabel": "小黑盒互动版",
       "tags": [
         "小黑盒",
         "Heybox",
@@ -207,10 +182,10 @@
         "process",
         "external-mcp"
       ],
-      "path": "packages/heybox-interactive-v2.0.0.zip",
-      "sha256": "b0494aeff12b29e3619b9f0d6bcf6d95a0ecbad9cd2d505551d07d7685070896",
-      "sizeBytes": 51345,
-      "publishedAt": "2026-12-20",
+      "path": "packages/heybox-community-v2.0.0.zip",
+      "sha256": "7ed7b5762ddfc099d57608dea9a48d2dabc1a3f297e1df849bfc4a309571c803",
+      "sizeBytes": 53311,
+      "publishedAt": "2026-12-19",
       "updatedAt": "2026-12-21"
     },
     {

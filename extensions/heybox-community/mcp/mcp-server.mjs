@@ -21,7 +21,7 @@ import {
 import { HeyboxCdpBridge } from '../heybox-cdp.mjs';
 
 const SERVER_INFO = {
-  name: 'heybox-interactive',
+  name: 'heybox-community',
   version: '2.0.0',
 };
 

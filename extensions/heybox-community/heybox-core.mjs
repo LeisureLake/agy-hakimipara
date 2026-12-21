@@ -665,7 +665,8 @@ export class HeyboxService {
     return skipThrottle ? exec() : this.#enqueue(exec, deadlineMs);
   }
 
-  async getStatus({ verifyOnline = false, cfg = {} } = {}) {
+  async getStatus({ verifyOnline = false, verify = undefined, cfg = {} } = {}) {
+    if (verify !== undefined && !verifyOnline) verifyOnline = Boolean(verify);
     const rec = this.loadCredentialRecord();
     const cookies = rec.cookies;
     const loggedIn = this.hasLogin(cookies);
@@ -765,12 +766,13 @@ export class HeyboxService {
     return { status: state || 'wait', state: state || 'wait' };
   }
 
-  async getFeed({ offset = 0, limit = 15, deadlineMs = 0 } = {}) {
+  async getFeed({ offset = 0, limit = 15, deadlineMs = 0, cookiesOverride = null } = {}) {
     const safeLimit = Math.max(1, Math.min(30, Number(limit) || 15));
     const safeOffset = Math.max(0, Number(offset) || 0);
     const data = await this.request({
       path: '/bbs/app/feeds',
       params: { offset: safeOffset, limit: safeLimit, pull: '0', dw: '604' },
+      cookiesOverride,
       deadlineMs,
     });
     const rawItems = data.result?.links ?? [];
@@ -786,10 +788,10 @@ export class HeyboxService {
         url: id ? `${HEYBOX_WEB_BASE}/app/bbs/link/${id}` : '',
       };
     });
-    return { ok: true, offset: safeOffset, count: items.length, items };
+    return { ok: true, offset: safeOffset, count: items.length, items, posts: items };
   }
 
-  async getPostDetail(target, { includeComments = true, maxComments = 12, cfg = null, deadlineMs = 0 } = {}) {
+  async getPostDetail(target, { includeComments = true, maxComments = 12, cfg = null, deadlineMs = 0, cookiesOverride = null } = {}) {
     const linkId = extractHeyboxLinkId(target);
     if (!linkId) {
       throw new HeyboxError('请提供有效的小黑盒帖子 link_id 或 xiaoheihe.cn 帖子链接', 'input');
@@ -809,6 +811,7 @@ export class HeyboxService {
         limit: Math.max(10, safeMaxComments),
         sort_filter: 'hot',
       },
+      cookiesOverride,
       deadlineMs,
     });
     const result = data.result ?? {};
@@ -865,7 +868,7 @@ export class HeyboxService {
     };
   }
 
-  async searchPosts(keyword, { offset = 0, limit = 12, deadlineMs = 0 } = {}) {
+  async searchPosts(keyword, { offset = 0, limit = 12, deadlineMs = 0, cookiesOverride = null } = {}) {
     const q = String(keyword || '').trim();
     if (!q) throw new HeyboxError('请提供搜索关键词', 'input');
     const safeLimit = Math.max(3, Math.min(25, Number(limit) || 12));
@@ -873,6 +876,7 @@ export class HeyboxService {
     const data = await this.request({
       path: '/bbs/app/api/general/search/v1',
       params: { q, search_type: 'link', offset: safeOffset, limit: safeLimit },
+      cookiesOverride,
       deadlineMs,
     });
     const rawItems = data.result?.items ?? [];
@@ -893,10 +897,10 @@ export class HeyboxService {
           url: id ? `${HEYBOX_WEB_BASE}/app/bbs/link/${id}` : '',
         };
       });
-    return { ok: true, keyword: q, count: items.length, items };
+    return { ok: true, keyword: q, count: items.length, items, posts: items };
   }
 
-  async getGames({ query = '', offset = 0, limit = 15, deadlineMs = 0 } = {}) {
+  async getGames({ query = '', offset = 0, limit = 15, deadlineMs = 0, cookiesOverride = null } = {}) {
     const q = String(query || '').trim();
     const safeLimit = Math.max(1, Math.min(30, Number(limit) || 15));
     const safeOffset = Math.max(0, Number(offset) || 0);
@@ -905,6 +909,7 @@ export class HeyboxService {
       const data = await this.request({
         path: '/game/search/',
         params: { q, offset: safeOffset, limit: safeLimit },
+        cookiesOverride,
         deadlineMs,
       });
       rawGames = data.result?.games ?? [];
@@ -1311,5 +1316,29 @@ export class HeyboxService {
       report,
       quota: this.getQuotaSnapshot(cfg),
     };
+  }
+
+  async startQrLogin() {
+    return this.qrStart();
+  }
+
+  async pollQrLogin(idOrToken) {
+    return this.qrPoll(idOrToken);
+  }
+
+  logout() {
+    return this.clearCookies();
+  }
+
+  async searchGames(query, opts = {}) {
+    return this.getGames({ ...opts, query });
+  }
+
+  async getMyGames(opts = {}) {
+    return this.getGames({ ...opts, query: '' });
+  }
+
+  async runDailyTask(rawCfg = {}, opts = {}) {
+    return this.runDailyAnalysisTask(rawCfg, opts);
   }
 }
