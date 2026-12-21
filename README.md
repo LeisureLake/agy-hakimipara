@@ -4,22 +4,24 @@
 > 所有 `test-*` 仅测试用占位包均已剔除；每个扩展包均通过 `scripts/market-check.mjs` 静态安全与能力审计。
 
 - 索引地址：`https://raw.githubusercontent.com/LeisureLake/agy-hakimipara/mods-registry/index.json`
-- 收录插件数：**12**
+- 收录插件数：**14**
 
 | 插件 ID | 名称 | 版本 | 归属模块 / 胶囊 | 权限声明 | 包体积 |
 |---|---|---|---|---|---|
 | `cat-farm` | 猫猫农场（测试中） | `1.2.2` | `daily` (猫猫农场（测试中）) | `filesystem, network, onebot` | `1785489 B` |
 | `fluidsynth-composer` | FluidSynth · AI 编曲工坊 | `1.3.0` | `daily` (AI 编曲工坊) | `process, filesystem, network, onebot` | `41121 B` |
+| `game-watch` | 基米 · 话题跟进 | `2.2.0` | `daily` (话题跟进) | `network, filesystem` | `33588 B` |
 | `hakimi-autostart-launcher` | 伴随自启 · 全家桶极速启动器 | `1.0.1` | `ops` (全家桶自启) | `process, filesystem, network` | `29820 B` |
 | `hakimi-heart` | 哈基米之心 | `2.0.0` | `daily` (哈基米之心) | `filesystem` | `18904 B` |
 | `heybox-community` | 小黑盒社区 · 只读版 | `1.1.1` | `daily` (小黑盒社区) | `none` | `2568 B` |
-| `heybox-interactive` | 小黑盒互动版 · 逛贴、游戏库与记忆联动 | `1.1.2` | `channels` (小黑盒互动版) | `network, filesystem` | `31397 B` |
+| `heybox-interactive` | 小黑盒互动版 · 混合 MCP、逛贴与记忆联动 | `2.0.0` | `channels` (小黑盒互动版) | `network, filesystem, process, external-mcp` | `51345 B` |
 | `live-keyword-watch` | 日常围观 · 关键词哨兵 | `1.0.0` | `daily` (关键词哨兵) | `none` | `2744 B` |
 | `napcat-assistant` | NapCat连接助手 | `0.0.2` | `channels` (NapCat连接助手) | `filesystem, process, plugin-config` | `25878 B` |
 | `ops-ping-doctor` | 调试运维 · 回声诊断 | `1.0.0` | `ops` (回声诊断) | `none` | `2133 B` |
 | `overview-quick-notes` | 运行总览 · 快捷备忘 | `1.0.0` | `daily` (快捷备忘) | `none` | `2617 B` |
 | `persona-fortune` | 猫猫形象 · 今日运势签 | `1.0.0` | `daily` (今日运势签) | `none` | `2608 B` |
 | `qq-file-bridge` | QQ 文件桥 · 双向收发 | `0.3.1` | `channels` (QQ 文件桥) | `filesystem, network, onebot, external-mcp` | `37673 B` |
+| `quota-sense` | 基米 · 额度自知 | `1.0.0` | `daily` (额度自知) | `filesystem, process` | `8472 B` |
 
 ## 安装与试装
 
