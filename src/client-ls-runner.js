@@ -67,6 +67,7 @@ import {
   setClientConversationArchived,
   archiveClientConversationOnEndpoint,
   archiveClientConversationQuietly,
+  pruneRotatedArchiveQuietly,
 } from './client-ls/model-catalog-and-bootstrap.js';
 
 export {
@@ -100,6 +101,7 @@ export {
   setClientConversationArchived,
   archiveClientConversationOnEndpoint,
   archiveClientConversationQuietly,
+  pruneRotatedArchiveQuietly,
   shouldRefreshMcpOnToolError,
 };
 

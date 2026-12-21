@@ -154,6 +154,10 @@ export function normalizeContextGuardConfig(raw = {}) {
     ...(src.qqGroupsOnly === true ? { qqGroupsOnly: true } : {}),
     ...(src.warmGroupGrace === true ? { warmGroupGrace: true } : {}),
     ...(src.coldGroupRotation === true ? { coldGroupRotation: true } : {}),
+    ...(src.pruneRotatedArchives === true ? { pruneRotatedArchives: true } : {}),
+    ...(src.pruneRotatedArchives === true || src.keepRotatedArchives !== undefined
+      ? { keepRotatedArchives: clampInt(src.keepRotatedArchives, 3, 0, 20) }
+      : {}),
     maxContextTokens: clampInt(src.maxContextTokens, DEFAULT_CONTEXT_GUARD.maxContextTokens, 15000, 500000),
     maxTurnsPerConv: clampInt(src.maxTurnsPerConv, DEFAULT_CONTEXT_GUARD.maxTurnsPerConv, 3, 500),
     idleResetMinutes: clampInt(src.idleResetMinutes, DEFAULT_CONTEXT_GUARD.idleResetMinutes, 0, 1440),

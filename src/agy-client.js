@@ -19,7 +19,9 @@ import {
   prewarmClientLsSessionEnv,
   probeClientLsAvailableModels,
   probeTranscriptLastPromptTokens,
+  pruneRotatedArchiveQuietly,
 } from './client-ls-runner.js';
+import { archiveAndPruneRotatedSession, isProtectedSessionConversation, normalizeRotatedArchiveIds, scheduleSessionRotatedArchivePrune } from './client-ls-maintenance.js';
 import {
   ExternalConversationStore,
   executeExternalChatTurn,
@@ -393,6 +395,7 @@ export class AgyApiClient {
         lastTurnEndedAt: Number.isFinite(Number(rec.lastTurnEndedAt)) ? Number(rec.lastTurnEndedAt) : 0,
         rotationCount: Number.isFinite(Number(rec.rotationCount)) ? Number(rec.rotationCount) : 0,
         lastRotationReason: typeof rec.lastRotationReason === 'string' ? rec.lastRotationReason : '',
+        rotatedArchiveIds: normalizeRotatedArchiveIds(rec.rotatedArchiveIds),
         eventSeq: Number.isFinite(Number(rec.eventSeq)) ? Number(rec.eventSeq) : 0,
         createdAt: Number(rec.createdAt) || Date.now(),
         updatedAt: Number(rec.updatedAt) || Date.now(),
@@ -423,6 +426,7 @@ export class AgyApiClient {
         lastTurnEndedAt: s.lastTurnEndedAt || 0,
         rotationCount: s.rotationCount || 0,
         lastRotationReason: s.lastRotationReason || '',
+        ...(s.rotatedArchiveIds?.length ? { rotatedArchiveIds: s.rotatedArchiveIds.slice(-50) } : {}),
         eventSeq: s.eventSeq || 0,
         createdAt: s.createdAt || Date.now(),
         updatedAt: s.updatedAt || Date.now(),
@@ -519,8 +523,22 @@ export class AgyApiClient {
   }
 
   setContextGuard(nextCfg) {
+    const prevPrune = this.contextGuard?.pruneRotatedArchives === true;
     this.contextGuard = normalizeContextGuardConfig(nextCfg);
+    if (this.contextGuard.pruneRotatedArchives === true && !this._hasCustomSpawn && (!prevPrune || nextCfg?.keepRotatedArchives !== undefined)) {
+      for (const s of this._sessions.values()) if (s.rotatedArchiveIds?.length) void this._scheduleRotatedArchivePrune(s);
+    }
     return { ...this.contextGuard };
+  }
+
+  _scheduleRotatedArchivePrune(session) {
+    if (this._hasCustomSpawn) return Promise.resolve();
+    const isProtected = (cid) => isProtectedSessionConversation(cid, this._sessions, this._standbyClientLsCascades);
+    return scheduleSessionRotatedArchivePrune({
+      session, getContextGuard: () => this.contextGuard, isProtected,
+      pruneFn: this._pruneRotatedArchive || pruneRotatedArchiveQuietly,
+      fetchImpl: this._fetch, homeDir: this._homeDir, log: this.log, saveState: () => this._saveState(),
+    });
   }
 
   getContextGuard() {
@@ -663,9 +681,13 @@ export class AgyApiClient {
       if (String(oldConvId).startsWith('ext-')) {
         this._externalConvStore.delete(oldConvId);
       } else if (!this._hasCustomSpawn) {
-        void archiveClientConversationQuietly(oldConvId, {
-          fetchImpl: this._fetch,
-          homeDir: this._homeDir,
+        void archiveAndPruneRotatedSession({
+          session: s, convId: oldConvId,
+          archiveFn: this._archiveRotatedConversation || archiveClientConversationQuietly,
+          pruneFn: this._pruneRotatedArchive || pruneRotatedArchiveQuietly,
+          getContextGuard: () => this.contextGuard,
+          isProtected: (cid) => isProtectedSessionConversation(cid, this._sessions, this._standbyClientLsCascades),
+          fetchImpl: this._fetch, homeDir: this._homeDir, log: this.log, saveState: () => this._saveState(),
         });
       }
     }

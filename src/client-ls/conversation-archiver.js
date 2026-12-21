@@ -9,7 +9,7 @@
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
-import { archiveWriter } from '../client-ls-maintenance.js';
+import { archiveWriter, cleanupRotatedArchive } from '../client-ls-maintenance.js';
 import {
   DAEMON_PRODUCT_DIRS,
   resolveGeminiRootDirs,
@@ -196,10 +196,35 @@ export function createClientConversationArchiver({
     }
   }
 
+  async function pruneRotatedArchiveQuietly(
+    conversationId,
+    { enabled = false, isProtected = () => false, fetchImpl = fetch, homeDir = os.homedir(), log = () => {} } = {},
+  ) {
+    const cid = String(conversationId || '').trim();
+    if (enabled !== true || !cid || isProtected?.(cid)) return { deleted: false, gone: false };
+    try {
+      const ep = await discoverClientLanguageServer({ force: false, fetchImpl, homeDir });
+      if (!ep) return { deleted: false, gone: false };
+      const res = await cleanupRotatedArchive({
+        enabled: true,
+        id: cid,
+        isProtected,
+        rpc: (method, body) => callClientLsRpc(ep, method, body, 6000, fetchImpl),
+      });
+      if (res.deleted) {
+        log(`[client-ls] FIFO 清理过期换新归档会话 (${cid})`);
+      }
+      return res;
+    } catch {
+      return { deleted: false, gone: false };
+    }
+  }
+
   return {
     writeConversationAnnotations,
     setClientConversationArchived,
     archiveClientConversationOnEndpoint,
     archiveClientConversationQuietly,
+    pruneRotatedArchiveQuietly,
   };
 }

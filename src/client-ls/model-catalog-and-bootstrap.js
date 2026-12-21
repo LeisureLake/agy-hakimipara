@@ -948,6 +948,7 @@ const {
   setClientConversationArchived,
   archiveClientConversationOnEndpoint,
   archiveClientConversationQuietly,
+  pruneRotatedArchiveQuietly,
 } = createClientConversationArchiver({
   callClientLsRpc,
   discoverClientLanguageServer,
@@ -958,6 +959,7 @@ export {
   setClientConversationArchived,
   archiveClientConversationOnEndpoint,
   archiveClientConversationQuietly,
+  pruneRotatedArchiveQuietly,
 };
 
 export async function createStandbyClientLsCascade({

@@ -143,3 +143,139 @@ export async function cleanupSemanticTurn({ enabled, fresh, sessionKey, id, curr
     return false;
   }
 }
+
+export function selectOverflowRotatedIds(ids, keepCount = 3) {
+  if (!Array.isArray(ids) || ids.length === 0) return [];
+  const keep = Number.isFinite(Number(keepCount)) ? Math.max(0, Math.min(20, Math.round(Number(keepCount)))) : 3;
+  if (ids.length <= keep) return [];
+  return ids.slice(0, ids.length - keep);
+}
+
+export function normalizeRotatedArchiveIds(raw, maxTracked = 50) {
+  if (!Array.isArray(raw)) return [];
+  return [...new Set(raw.map((x) => String(x || '').trim()).filter((x) => x && !x.startsWith('ext-')))].slice(-maxTracked);
+}
+
+export function appendRotatedArchiveId(session, convId, maxTracked = 50) {
+  const cid = String(convId || '').trim();
+  if (!session || !cid || cid.startsWith('ext-')) return false;
+  if (!Array.isArray(session.rotatedArchiveIds)) session.rotatedArchiveIds = [];
+  const idx = session.rotatedArchiveIds.indexOf(cid);
+  if (idx !== -1) session.rotatedArchiveIds.splice(idx, 1);
+  session.rotatedArchiveIds.push(cid);
+  if (session.rotatedArchiveIds.length > maxTracked) {
+    session.rotatedArchiveIds.splice(0, session.rotatedArchiveIds.length - maxTracked);
+  }
+  return true;
+}
+
+export function isProtectedSessionConversation(convId, sessions, standbyMap) {
+  const cid = String(convId || '').trim();
+  if (!cid) return true;
+  if (sessions) {
+    for (const s of sessions.values()) {
+      if (s?.conversationId === cid) return true;
+    }
+  }
+  if (standbyMap) {
+    for (const st of standbyMap.values()) {
+      if (st?.cascadeId === cid) return true;
+    }
+  }
+  return false;
+}
+
+export function scheduleSessionRotatedArchivePrune({
+  session,
+  getContextGuard,
+  isProtected,
+  pruneFn,
+  fetchImpl,
+  homeDir,
+  log,
+  saveState,
+}) {
+  if (!session || getContextGuard?.()?.pruneRotatedArchives !== true || typeof pruneFn !== 'function') {
+    return Promise.resolve();
+  }
+  const prev = session._rotatePruneChain || Promise.resolve();
+  const run = prev.catch(() => {}).then(async () => {
+    const cg = getContextGuard?.();
+    if (cg?.pruneRotatedArchives !== true) return;
+    const ids = Array.isArray(session.rotatedArchiveIds) ? session.rotatedArchiveIds : [];
+    const overflow = selectOverflowRotatedIds(ids, cg.keepRotatedArchives ?? 3);
+    if (overflow.length === 0) return;
+    let changed = false;
+    for (const cid of overflow) {
+      if (isProtected(cid)) continue;
+      const res = await pruneFn(cid, { enabled: true, isProtected, fetchImpl, homeDir, log });
+      if (res?.deleted || res?.gone) {
+        const pos = session.rotatedArchiveIds.indexOf(cid);
+        if (pos !== -1) {
+          session.rotatedArchiveIds.splice(pos, 1);
+          changed = true;
+        }
+      }
+    }
+    if (changed) saveState?.();
+  });
+  session._rotatePruneChain = run;
+  return run;
+}
+
+export function archiveAndPruneRotatedSession({
+  session,
+  convId,
+  archiveFn,
+  pruneFn,
+  getContextGuard,
+  isProtected,
+  fetchImpl,
+  homeDir,
+  log,
+  saveState,
+}) {
+  return Promise.resolve(archiveFn(convId, { fetchImpl, homeDir })).then((ok) => {
+    if (!ok || !appendRotatedArchiveId(session, convId)) return undefined;
+    saveState?.();
+    return getContextGuard?.()?.pruneRotatedArchives === true
+      ? scheduleSessionRotatedArchivePrune({ session, getContextGuard, isProtected, pruneFn, fetchImpl, homeDir, log, saveState })
+      : undefined;
+  }).catch(() => {});
+}
+
+// Only remove conversation IDs explicitly registered by this plugin during
+// context-guard rotation. Never enumerate user history; verify archived +
+// exact ['qq-cat', 'rotated'] tags + RUN_STATE_IDLE before deleting.
+export async function cleanupRotatedArchive({ enabled, id, isProtected, rpc }) {
+  const cid = String(id || '').trim();
+  if (enabled !== true || !cid || typeof rpc !== 'function' || isProtected?.(cid)) {
+    return { deleted: false, gone: false };
+  }
+  let info;
+  try {
+    info = await rpc('product.v1.ConversationService/GetConversation', { conversationId: cid });
+  } catch (err) {
+    const msg = String(err?.message || err || '');
+    const unsupported = /unimplemented|unknown\s+service|method\s+not\s+found|405/i.test(msg);
+    const notFound = !unsupported && /\b404\b|not[_\s-]?found|no\s+such\s+conversation/i.test(msg);
+    return { deleted: false, gone: notFound };
+  }
+  const conv = info?.conversation ?? info;
+  const annotations = conv?.annotations;
+  const tags = annotations?.tags;
+  if ((conv?.conversationId ?? conv?.id ?? cid) !== cid
+    || (info?.state?.runState ?? conv?.state?.runState) !== 'RUN_STATE_IDLE'
+    || annotations?.archived !== true
+    || !Array.isArray(tags) || tags.length !== 2
+    || !tags.includes('qq-cat') || !tags.includes('rotated')
+    || isProtected?.(cid)) {
+    return { deleted: false, gone: false };
+  }
+  try {
+    await rpc('exa.language_server_pb.LanguageServerService/DeleteCascadeTrajectory', { cascadeId: cid });
+    return { deleted: true, gone: true };
+  } catch {
+    return { deleted: false, gone: false };
+  }
+}
