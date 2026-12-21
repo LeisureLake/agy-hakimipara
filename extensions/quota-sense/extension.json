@@ -1,0 +1,26 @@
+{
+  "id": "quota-sense",
+  "name": "基米 · 额度自知",
+  "version": "1.0.0",
+  "entry": "index.mjs",
+  "module": "daily",
+  "capsuleId": "quota-sense",
+  "capsuleLabel": "额度自知",
+  "tags": [
+    "额度自知",
+    "MCP",
+    "自然口吻",
+    "省流"
+  ],
+  "author": "Oct",
+  "license": "MIT",
+  "api": 1,
+  "minPluginVersion": "4.1.6",
+  "capabilities": [
+    "filesystem",
+    "process"
+  ],
+  "description": "让猫猫自己知道实时 Gemini 5小时与本周剩余额度及回满时间，被随口问到或低电量时用她自己的猫娘口吻自然回答，不拦截聊天、不用死板指令模板。",
+  "homepage": "",
+  "requires": []
+}
