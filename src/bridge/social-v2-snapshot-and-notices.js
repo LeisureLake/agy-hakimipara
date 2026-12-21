@@ -116,15 +116,21 @@ export function createSnapshotAndNoticesRuntime({
 
   function createReadCursor(st) {
     const seen = new Set(st.modelSeenSeqs || []);
+    const unreadSeqs = new Set();
     const last = Number.isSafeInteger(st.lastUnreadSeq) ? st.lastUnreadSeq : 0;
     const read = Number.isSafeInteger(st.lastReadThroughSeq) ? st.lastReadThroughSeq : 0;
     // 已从有限缓冲区淘汰的前缀可直接跳过，不能逐个遍历历史序号。
     let firstBuffered = Infinity;
     for (const m of st.unread) {
-      if (Number.isSafeInteger(m.seq) && m.seq > 0) firstBuffered = Math.min(firstBuffered, m.seq);
+      if (Number.isSafeInteger(m.seq) && m.seq > 0) {
+        unreadSeqs.add(m.seq);
+        firstBuffered = Math.min(firstBuffered, m.seq);
+      }
     }
     const advance = (through, candidate) => {
-      while (through < last && (through + 1 === candidate || seen.has(through + 1))) through += 1;
+      while (through < last && (through + 1 === candidate || seen.has(through + 1) || !unreadSeqs.has(through + 1))) {
+        through += 1;
+      }
       return through;
     };
     return {
@@ -176,6 +182,95 @@ export function createSnapshotAndNoticesRuntime({
     }
     noteModelMessagesV2(st, []);
     return before - st.unread.length;
+  }
+
+  /**
+   * 将扩展显式声明 `recordToHistory: true` 的 0-Token 交互记入已读近期历史（仅写 `recentMessages`，
+   * 绝不写入 `unread` 也不触发 LLM 唤醒），让后续正常聊天可自然接上上下文。
+   */
+  function recordExtensionHistoryV2(key, { userMessage = null, replies = [] } = {}) {
+    const cfg = getCfg();
+    const st = getSocialV2State(key);
+    const now = Date.now();
+    const recentLimit = Number(cfg.socialV2?.context?.recentLimit) || 100;
+    const activeScopeId = ownerContext?.isTargetKey?.(key) ? ownerContext.getActiveScopeId(key) : '';
+    const cleanText = (raw) => redactKnownTokensOnly(String(raw ?? ''))
+      .replace(/[\u0000-\u0008\u000B\u000C\u000E-\u001F\u007F]/g, '')
+      .replace(/\s*\r?\n\s*/g, ' ')
+      .trim()
+      .slice(0, 200);
+    let wrote = 0;
+
+    if (userMessage && typeof userMessage === 'object') {
+      const textStr = cleanText(userMessage.text ?? userMessage.plain);
+      const plainStr = cleanText(userMessage.plain ?? userMessage.text);
+      if (textStr || plainStr) {
+        const seq = (Number.isSafeInteger(st.lastUnreadSeq) ? st.lastUnreadSeq : 0) + 1;
+        st.lastUnreadSeq = seq;
+        const sender = (typeof sanitizeDisplayName === 'function' ? sanitizeDisplayName(userMessage.sender) : String(userMessage.sender || '').trim())
+          || String(userMessage.userId ?? '未知');
+        const isOwner = Boolean(userMessage.isOwner);
+        const msgId = userMessage.messageId != null && String(userMessage.messageId) !== '' ? String(userMessage.messageId) : null;
+        st.recentMessages.push({
+          seq,
+          ...(msgId ? { messageId: msgId } : {}),
+          ...(activeScopeId ? { scopeId: activeScopeId } : {}),
+          sender,
+          userId: userMessage.userId != null ? String(userMessage.userId) : null,
+          text: textStr || plainStr,
+          plain: plainStr || textStr,
+          tail: (plainStr || textStr).slice(-200),
+          quoteTargetIsSelf: Boolean(userMessage.quoteTargetIsSelf),
+          isOwner,
+          ownerLabel: isOwner
+            ? (String(key || '').startsWith('wechat:')
+              ? `管理员（微信 ${userMessage.userId ?? cfg.wechat?.ownerWechatId ?? ''}）`
+              : `管理员（ownerQQ ${cfg.ownerQQ ?? ''}）`)
+            : '',
+          isSelf: false,
+          media: [],
+          hasMedia: false,
+          forwardIds: [],
+          hasForward: false,
+          time: Number(userMessage.time) > 0 ? Number(userMessage.time) : now,
+        });
+        wrote += 1;
+      }
+    }
+
+    const replyList = Array.isArray(replies) ? replies : [];
+    for (let i = 0; i < replyList.length; i += 1) {
+      const entry = replyList[i];
+      if (!entry || typeof entry !== 'object') continue;
+      const summary = cleanText(entry.historySummary || entry.reply);
+      if (!summary) continue;
+      const seq = (Number.isSafeInteger(st.lastUnreadSeq) ? st.lastUnreadSeq : 0) + 1;
+      st.lastUnreadSeq = seq;
+      st.recentMessages.push({
+        seq,
+        ...(activeScopeId ? { scopeId: activeScopeId } : {}),
+        sender: '我',
+        text: summary,
+        plain: summary,
+        quoteTargetIsSelf: false,
+        isOwner: false,
+        ownerLabel: '',
+        isSelf: true,
+        time: now + (i + 1) * 10,
+      });
+      wrote += 1;
+    }
+
+    if (wrote > 0) {
+      if (st.unread.length === 0) {
+        st.lastReadThroughSeq = Math.max(st.lastReadThroughSeq || 0, st.lastUnreadSeq || 0);
+      }
+      if (st.recentMessages.length > recentLimit) {
+        st.recentMessages.splice(0, st.recentMessages.length - recentLimit);
+      }
+      saveSocialV2State({ key });
+    }
+    return wrote;
   }
 
   function recordSentMessagesV2(key, messages, opts = {}) {
@@ -936,6 +1031,7 @@ export function createSnapshotAndNoticesRuntime({
   return {
     appendSocialV2PokeImpl,
     recordSentMessagesV2,
+    recordExtensionHistoryV2,
     hasAtAllWithoutExplicitSelf,
     groupMutedFallback,
     isGroupMutedNow,

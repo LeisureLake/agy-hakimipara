@@ -38,6 +38,16 @@ export { MARKET_SOURCE_FILE };
 
 const HOOK_TIMEOUT_MS = 3000;
 const ACTION_TIMEOUT_MS = 10_000;
+const MAX_EXTENSION_HISTORY_CHARS = 200;
+
+function sanitizeExtensionHistoryText(raw) {
+  if (typeof raw !== 'string') return '';
+  return raw
+    .replace(/[\u0000-\u0008\u000B\u000C\u000E-\u001F\u007F]/g, '')
+    .replace(/\s*\r?\n\s*/g, ' ')
+    .trim()
+    .slice(0, MAX_EXTENSION_HISTORY_CHARS);
+}
 
 /**
  * 创建热插拔扩展管理器（默认运行于无密钥子进程沙箱）。
@@ -1042,10 +1052,14 @@ export function createExtensionManager({
           }
         }
         if (res?.handled || res?.matched) {
+          const recordToHistory = res.recordToHistory === true;
+          const historySummary = recordToHistory ? sanitizeExtensionHistoryText(res.historySummary) : '';
           return {
             handled: true,
             extensionId: res.extensionId || res.pluginId,
             reply: typeof res.reply === 'string' ? res.reply : '',
+            ...(recordToHistory ? { recordToHistory: true } : {}),
+            ...(historySummary ? { historySummary } : {}),
           };
         }
       } catch (err) {
@@ -1075,10 +1089,14 @@ export function createExtensionManager({
         );
         rec.hitCount = (rec.hitCount || 0) + 1;
         if (res && (res.handled || res.reply)) {
+          const recordToHistory = res.recordToHistory === true;
+          const historySummary = recordToHistory ? sanitizeExtensionHistoryText(res.historySummary) : '';
           return {
             handled: true,
             extensionId: rec.id,
             reply: typeof res.reply === 'string' ? res.reply : '',
+            ...(recordToHistory ? { recordToHistory: true } : {}),
+            ...(historySummary ? { historySummary } : {}),
           };
         }
       } catch (err) {
@@ -1112,6 +1130,7 @@ export function createExtensionManager({
     let blocked = false;
     let skip = false;
     const replies = [];
+    const historyRecords = [];
     const extraPrompts = [];
     const deliveries = [];
     let extraPromptChars = 0;
@@ -1119,7 +1138,29 @@ export function createExtensionManager({
     const formatHookReturn = () => {
       if (hookName === 'onBeforeWake') return { blocked, skip, replies, extraPrompts };
       if (hookName === 'onTick') return { deliveries };
+      if (hookName === 'onMessage') return { blocked, skip, replies, historyRecords };
       return { blocked, skip, replies };
+    };
+    const collectMessageReplyAndHistory = (extensionId, out) => {
+      const trimmedReply = typeof out.reply === 'string' ? out.reply.trim() : '';
+      const recordToHistory = hookName === 'onMessage' && out.recordToHistory === true;
+      const historySummary = recordToHistory ? sanitizeExtensionHistoryText(out.historySummary) : '';
+      if (trimmedReply) {
+        replies.push({
+          extensionId,
+          reply: trimmedReply,
+          ...(recordToHistory ? { recordToHistory: true } : {}),
+          ...(historySummary ? { historySummary } : {}),
+        });
+      }
+      if (recordToHistory) {
+        const replyText = sanitizeExtensionHistoryText(trimmedReply);
+        historyRecords.push({
+          extensionId,
+          ...(replyText ? { reply: replyText } : {}),
+          ...(historySummary ? { historySummary } : {}),
+        });
+      }
     };
     const collectExtraPrompt = (extensionId, rawExtra) => {
       if (hookName !== 'onBeforeWake' || extraPromptChars >= MAX_TOTAL_HOOK_EXTRA_PROMPT_CHARS) return;
@@ -1171,9 +1212,7 @@ export function createExtensionManager({
             }
             if (out.block === true) blocked = true;
             if (out.skip === true) skip = true;
-            if (typeof out.reply === 'string' && out.reply.trim()) {
-              replies.push({ extensionId: item.pluginId, reply: out.reply.trim() });
-            }
+            collectMessageReplyAndHistory(item.pluginId, out);
             collectExtraPrompt(item.pluginId, out.extraPrompt);
           }
         }
@@ -1203,9 +1242,7 @@ export function createExtensionManager({
           }
           if (res.block === true) blocked = true;
           if (res.skip === true) skip = true;
-          if (typeof res.reply === 'string' && res.reply.trim()) {
-            replies.push({ extensionId: rec.id, reply: res.reply.trim() });
-          }
+          collectMessageReplyAndHistory(rec.id, res);
           collectExtraPrompt(rec.id, res.extraPrompt);
         }
       } catch (err) {

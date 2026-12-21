@@ -729,6 +729,8 @@ export function startPluginHostWorker() {
                       pluginId: pid,
                       extensionId: pid,
                       reply: isStr ? out : (typeof out?.reply === 'string' ? out.reply : ''),
+                      ...(!isStr && out?.recordToHistory === true ? { recordToHistory: true } : {}),
+                      ...(!isStr && out?.recordToHistory === true && typeof out?.historySummary === 'string' ? { historySummary: out.historySummary } : {}),
                       hits,
                       errors,
                     },

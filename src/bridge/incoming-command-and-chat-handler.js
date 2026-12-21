@@ -153,6 +153,7 @@ export function createIncomingCommandAndChatHandler({
   sendToQQ,
   lastSendSucceeded,
   recordSentMessagesV2,
+  recordExtensionHistoryV2 = null,
   appendSocialV2Message,
   resolveSessionWakeOverrideV2,
   readThroughSeqV2,
@@ -1106,10 +1107,28 @@ export function createIncomingCommandAndChatHandler({
       && !/^\/成语(?:加白|移白|白名单)(?:\s|$)/u.test(strippedIdiomText);
     if (extensionManager && !isBuiltinIdiomSlash) {
       const extCtx = { sessionKey: key, kind, id, userId: event.user_id, isOwner, text: plainContent, rawText: textContent };
+      const buildExtHistoryUserMessage = () => ({
+        sender: kind === 'group'
+          ? (sanitizeDisplayName(event.sender?.card || event.sender?.nickname) || String(event.user_id))
+          : (sanitizeDisplayName(event.sender?.nickname || event.sender?.card) || '私聊'),
+        userId: event.user_id ?? null,
+        text: textContent,
+        plain: plainContent,
+        quoteTargetIsSelf,
+        isOwner,
+        messageId: event.message_id ?? event.msg_id ?? null,
+        time: receivedAt || Date.now(),
+      });
       if (plainContent.startsWith('/')) {
         const cmdRes = await extensionManager.runCommand(plainContent, extCtx);
         if (cmdRes?.handled) {
           if (cmdRes.reply) await sendToQQ(key, cmdRes.reply);
+          if (cmdRes.recordToHistory === true && getCurrentMode() === 'reserved2' && typeof recordExtensionHistoryV2 === 'function') {
+            recordExtensionHistoryV2(key, {
+              userMessage: buildExtHistoryUserMessage(),
+              replies: [{ extensionId: cmdRes.extensionId, reply: cmdRes.reply, historySummary: cmdRes.historySummary }],
+            });
+          }
           return;
         }
       }
@@ -1119,7 +1138,19 @@ export function createIncomingCommandAndChatHandler({
           if (r?.reply) await sendToQQ(key, r.reply);
         }
       }
-      if (msgHook?.blocked || msgHook?.block) {
+      const isBlockedByExt = Boolean(msgHook?.blocked || msgHook?.block);
+      if (
+        Array.isArray(msgHook?.historyRecords)
+        && msgHook.historyRecords.length > 0
+        && getCurrentMode() === 'reserved2'
+        && typeof recordExtensionHistoryV2 === 'function'
+      ) {
+        recordExtensionHistoryV2(key, {
+          userMessage: isBlockedByExt ? buildExtHistoryUserMessage() : null,
+          replies: msgHook.historyRecords,
+        });
+      }
+      if (isBlockedByExt) {
         log(`[extensions] 消息已被扩展钩子拦截 ${key}`);
         return;
       }

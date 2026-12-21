@@ -1242,7 +1242,7 @@ async function main() {
   });
 
   const {
-    appendSocialV2PokeImpl, recordSentMessagesV2, hasAtAllWithoutExplicitSelf, isGroupMutedNow,
+    appendSocialV2PokeImpl, recordSentMessagesV2, recordExtensionHistoryV2, hasAtAllWithoutExplicitSelf, isGroupMutedNow,
     markGroupMuted, handleGroupBanNotice, handleGroupIncreaseNotice, readThroughSeqV2,
     noteModelMessagesV2, requestedReadThroughSeqV2, acknowledgeMessagesV2, wakeReasonSeq,
     findV2MessageBySeq, buildTimeSenseLine, warmIncomingMediaForWake, preCacheWakeSnapshotImages, buildWakeSnapshotV2,
@@ -1579,7 +1579,7 @@ async function main() {
     cancelPendingEntry: (...a) => cancelPendingEntry(...a),
     forgetDeliveryCursor, drainPromptQueue, cancelSocialTimers, clearSocialV2Timers,
     disarmPendingWakeLease, forgetAgentToken, saveSocialV2State, saveState, withTimeout,
-    sendToQQ, lastSendSucceeded, recordSentMessagesV2, appendSocialV2Message,
+    sendToQQ, lastSendSucceeded, recordSentMessagesV2, recordExtensionHistoryV2, appendSocialV2Message,
     resolveSessionWakeOverrideV2, readThroughSeqV2, acknowledgeMessagesV2,
     evaluateWakeTriggerV2, isDirectedWakeReason, extendPendingMessageMergeV2, feedSlangWindow,
     sanitizeDisplayName, sanitizeUntrustedText, mediaHintFor, isGroupMutedNow,
