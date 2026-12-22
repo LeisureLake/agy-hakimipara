@@ -1,0 +1,29 @@
+{
+  "id": "agy-multiturn",
+  "name": "AGY 连续任务 · 多轮对话桥",
+  "version": "0.1.0",
+  "description": "面向主人的 Antigravity 连续多轮远程任务扩展，支持从 QQ 发起并持续追问同一 Antigravity 会话，兼容 NapCat / LLOneBot / Lagrange / OpenQQ / SnowLuma 等任意标准 OneBot v11 正向 HTTP 后端，内置独立后台执行器、0-Token 控制命令与控制台沙箱面板。",
+  "module": "daily",
+  "capsuleId": "agy-multiturn",
+  "capsuleLabel": "连续任务",
+  "tags": [
+    "连续任务",
+    "多轮对话",
+    "Antigravity",
+    "OneBot",
+    "远程任务"
+  ],
+  "author": "HAKIMI☆PARA Community",
+  "license": "MIT",
+  "homepage": "https://github.com/LeisureLake/agy-hakimipara",
+  "api": 1,
+  "minPluginVersion": "4.1.6",
+  "requires": [],
+  "capabilities": [
+    "process",
+    "filesystem",
+    "network",
+    "onebot"
+  ],
+  "entry": "index.mjs"
+}
