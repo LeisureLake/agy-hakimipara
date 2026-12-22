@@ -325,6 +325,47 @@ export function renderLauncherPanelHtml() {
 
   <div class="section">
     <div class="section-head">
+      <div class="section-title">
+        <span>🛡️ 掉线自愈看门狗</span>
+        <span id="wdStatusPill" class="pill info">初始化</span>
+      </div>
+      <div class="actions">
+        <button id="btnWdCheck" class="btn btn-sm" type="button">立即检查/自愈</button>
+        <button id="btnWdReset" class="btn btn-sm" type="button">重置熔断</button>
+        <label class="switch" title="开启后定期轻探 SnowLuma 与 QQ，掉线自动重启（带冷却与熔断保护）">
+          <input id="chkWdEnabled" type="checkbox" checked />
+          <span class="slider"></span>
+        </label>
+      </div>
+    </div>
+    <div class="boot-bar" style="margin-bottom:6px">
+      <label><input id="chkWdSnowluma" type="checkbox" checked /> 守护 SnowLuma</label>
+      <label><input id="chkWdQQ" type="checkbox" checked /> 守护 QQ</label>
+      <label><input id="chkWdWechat" type="checkbox" checked /> 守护微信/Whale</label>
+      <label><input id="chkWdCrossNotify" type="checkbox" checked /> QQ↔微信互通知</label>
+      <label><input id="chkWdNotify" type="checkbox" checked /> 桌面通知</label>
+    </div>
+    <div class="boot-bar" style="margin-bottom:6px">
+      <span>间隔</span>
+      <input id="inpWdInterval" class="mini-input" type="number" min="15" max="600" value="45" />
+      <span>s</span>
+      <span>失败阈值</span>
+      <input id="inpWdThreshold" class="mini-input" type="number" min="1" max="10" value="2" style="width:52px" />
+      <span>次</span>
+      <span>冷却</span>
+      <input id="inpWdCooldown" class="mini-input" type="number" min="30" max="1800" value="90" style="width:62px" />
+      <span>s</span>
+      <span>QQ通知</span>
+      <input id="inpWdNotifyQQ" class="mini-input" type="text" style="width:155px" placeholder="qq:private:你的QQ号" />
+      <span>微信通知</span>
+      <input id="inpWdNotifyWechat" class="mini-input" type="text" style="width:165px" placeholder="wechat:private:微信映射ID" />
+      <button id="btnSaveWd" class="btn btn-sm" type="button">保存</button>
+    </div>
+    <div id="wdSummary" class="kpi-sub">等待看门狗状态...</div>
+  </div>
+
+  <div class="section">
+    <div class="section-head">
       <div class="section-title">📦 内置全家桶（并行加速）</div>
       <span class="pill info">SnowLuma · QQ · 新版微信</span>
     </div>
@@ -363,7 +404,7 @@ export function renderLauncherPanelHtml() {
 <script>
   const pending = new Map();
   let reqSeq = 0;
-  let state = { store: null, probe: null };
+  let state = { store: null, probe: null, watchdog: null };
   let modalMode = null;
 
   function callAction(action, payload) {
@@ -454,8 +495,46 @@ export function renderLauncherPanelHtml() {
       const dur = document.getElementById('kpiLastDur');
       dur.textContent = ((lr.durationMs || 0) / 1000).toFixed(1) + 's';
       dur.className = 'pill ' + (lr.status === 'success' ? 'ok' : (lr.status === 'warning' ? 'warn' : 'err'));
-      document.getElementById('kpiLastMsg').textContent = (lr.trigger === 'boot' ? '[随控制台自启] ' : '[手动] ') + (lr.message || '');
+      document.getElementById('kpiLastMsg').textContent = (lr.trigger === 'boot' ? '[随控制台自启] ' : (lr.trigger === 'watchdog' ? '[掉线自愈] ' : '[手动] ')) + (lr.message || '');
     }
+
+    // Watchdog section
+    const wdCfg = st.watchdog || {};
+    const wd = state.watchdog || {};
+    document.getElementById('chkWdEnabled').checked = wdCfg.enabled !== false;
+    document.getElementById('chkWdSnowluma').checked = wdCfg.monitorSnowluma !== false;
+    document.getElementById('chkWdQQ').checked = wdCfg.monitorQQ !== false;
+    document.getElementById('chkWdWechat').checked = wdCfg.monitorWechat !== false;
+    document.getElementById('chkWdCrossNotify').checked = wdCfg.crossNotifyEnabled !== false;
+    document.getElementById('chkWdNotify').checked = wdCfg.notifyOnAction !== false;
+    document.getElementById('inpWdInterval').value = Number(wdCfg.intervalSec || 45);
+    document.getElementById('inpWdThreshold').value = Number(wdCfg.failThreshold || 2);
+    document.getElementById('inpWdCooldown').value = Number(wdCfg.cooldownSec || 90);
+    document.getElementById('inpWdNotifyQQ').value = wdCfg.notifyQQTarget || '';
+    document.getElementById('inpWdNotifyWechat').value = wdCfg.notifyWechatTarget || '';
+    const wdPill = document.getElementById('wdStatusPill');
+    if (wdCfg.enabled === false) {
+      wdPill.textContent = '已关闭';
+      wdPill.className = 'pill warn';
+    } else if (wd.circuitOpen) {
+      wdPill.textContent = '已熔断';
+      wdPill.className = 'pill err';
+    } else if (wd.targets?.qq?.waitingManual || wd.targets?.wechat?.waitingManual) {
+      wdPill.textContent = '待人工登录';
+      wdPill.className = 'pill warn';
+    } else {
+      wdPill.textContent = wd.running ? '守护中' : '就绪';
+      wdPill.className = 'pill ok';
+    }
+    const slR = wd.targets?.snowluma?.restartsInWindow ?? 0;
+    const qqR = wd.targets?.qq?.restartsInWindow ?? 0;
+    const wcR = wd.targets?.wechat?.restartsInWindow ?? 0;
+    const lastCk = wd.lastCheckAt ? new Date(wd.lastCheckAt).toTimeString().slice(0, 8) : '尚未巡检';
+    document.getElementById('wdSummary').textContent =
+      '最近巡检: ' + lastCk +
+      ' ｜ 窗口内重启 SnowLuma:' + slR + ' QQ:' + qqR + ' 微信:' + wcR +
+      ' ｜ 上限:' + (wdCfg.maxRestartsPerWindow || 3) + '次/' + (wdCfg.windowMinutes || 10) + '分' +
+      ' ｜ ' + (wd.lastSummary || '正常运行中');
 
     // Built-in cards
     const bList = document.getElementById('builtinList');
@@ -611,6 +690,7 @@ export function renderLauncherPanelHtml() {
       const res = await callAction('getState');
       state.store = res.store;
       state.probe = res.probe;
+      state.watchdog = res.watchdog || null;
       renderAll();
     } catch (err) {
       toast('读取状态失败: ' + err.message, true);
@@ -648,8 +728,8 @@ export function renderLauncherPanelHtml() {
       openModal('配置 QQ 客户端 (QQNT)',
         '<div class="field"><label>QQ.exe 路径</label><input name="exePath" value="' + esc(b.exePath) + '" /></div>' +
         '<div class="form-row">' +
-          '<div class="field"><label>目标 QQ 号（自动登录必填）</label><input name="targetUin" value="' + esc(b.targetUin) + '" placeholder="请输入完整 QQ 号" /></div>' +
-          '<div class="field"><label>目标昵称（可选）</label><input name="targetNickname" value="' + esc(b.targetNickname) + '" placeholder="例如 哈基米" /></div>' +
+          '<div class="field"><label>目标 QQ 号（可选）</label><input name="targetUin" value="' + esc(b.targetUin) + '" placeholder="例如 123456789" /></div>' +
+          '<div class="field"><label>目标昵称（可选）</label><input name="targetNickname" value="' + esc(b.targetNickname) + '" placeholder="例如 你的机器人昵称" /></div>' +
         '</div>' +
         '<label class="check-line"><input type="checkbox" name="autoClickLogin" ' + (b.autoClickLogin ? 'checked' : '') + ' /> 停留在登录页时自动点击「登录」</label>',
         { type: 'builtin', id }
@@ -761,6 +841,77 @@ export function renderLauncherPanelHtml() {
     const res = await callAction('clearLogs');
     state.store = res.store;
     renderAll();
+  });
+
+  function collectWatchdogForm() {
+    return {
+      enabled: document.getElementById('chkWdEnabled').checked,
+      monitorSnowluma: document.getElementById('chkWdSnowluma').checked,
+      monitorQQ: document.getElementById('chkWdQQ').checked,
+      monitorWechat: document.getElementById('chkWdWechat').checked,
+      crossNotifyEnabled: document.getElementById('chkWdCrossNotify').checked,
+      notifyOnAction: document.getElementById('chkWdNotify').checked,
+      intervalSec: Number(document.getElementById('inpWdInterval').value || 45),
+      failThreshold: Number(document.getElementById('inpWdThreshold').value || 2),
+      cooldownSec: Number(document.getElementById('inpWdCooldown').value || 90),
+      notifyQQTarget: document.getElementById('inpWdNotifyQQ').value.trim(),
+      notifyWechatTarget: document.getElementById('inpWdNotifyWechat').value.trim(),
+    };
+  }
+
+  document.getElementById('chkWdEnabled').addEventListener('change', async (e) => {
+    try {
+      const res = await callAction('updateWatchdogConfig', collectWatchdogForm());
+      state.store = res.store;
+      state.watchdog = res.watchdog;
+      renderAll();
+      toast(e.target.checked ? '已开启掉线自愈看门狗' : '已关闭掉线自愈看门狗');
+    } catch (err) {
+      toast(err.message, true);
+    }
+  });
+
+  document.getElementById('btnSaveWd').addEventListener('click', async () => {
+    try {
+      const res = await callAction('updateWatchdogConfig', collectWatchdogForm());
+      state.store = res.store;
+      state.watchdog = res.watchdog;
+      renderAll();
+      toast('看门狗配置已保存');
+    } catch (err) {
+      toast(err.message, true);
+    }
+  });
+
+  document.getElementById('btnWdCheck').addEventListener('click', async (e) => {
+    const btn = e.currentTarget;
+    btn.disabled = true;
+    btn.textContent = '检查中...';
+    try {
+      const res = await callAction('runWatchdogNow', { immediate: true });
+      state.store = res.store;
+      state.probe = res.probe;
+      state.watchdog = res.watchdog;
+      renderAll();
+      toast(res.watchdog?.lastSummary || '巡检完成', !res.ok);
+    } catch (err) {
+      toast('巡检失败: ' + err.message, true);
+    } finally {
+      btn.disabled = false;
+      btn.textContent = '立即检查/自愈';
+    }
+  });
+
+  document.getElementById('btnWdReset').addEventListener('click', async () => {
+    try {
+      const res = await callAction('resetWatchdogCircuit');
+      state.store = res.store;
+      state.watchdog = res.watchdog;
+      renderAll();
+      toast('已重置熔断与失败计数');
+    } catch (err) {
+      toast(err.message, true);
+    }
   });
 
   document.body.addEventListener('click', async (e) => {

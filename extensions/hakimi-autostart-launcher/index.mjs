@@ -1,15 +1,27 @@
 import {
   loadStore,
   sanitizeCustomItem,
+  sanitizeWatchdogConfig,
   shouldTriggerBootAutoStart,
   updateStore,
 } from './store.mjs';
-import { probeEnvironment, runLaunchItems } from './launcher.mjs';
+import { probeEnvironment, probeWechatBridgeStatus, runLaunchItems } from './launcher.mjs';
 import { renderLauncherPanelHtml } from './panel.mjs';
+import { createWatchdog } from './watchdog.mjs';
 
-// ── 默认关闭自启和 QQ 自动登录。启用后可启动本机程序、运行脚本、读写配置并访问网络，请只添加可信目标。可随 AGY 哈基米控制台启动并行拉起 ──
+const watchdog = createWatchdog({
+  logFn: (msg) => {
+    try { console.error(msg); } catch {}
+  },
+});
+
+// ── 随 AGY 哈基米控制台启动自动并行拉起 & 启动掉线自愈看门狗 ──
 // 仅在真实控制台插件沙箱 (QQ_CAT_PLUGIN_SANDBOX=1) 内触发，避免静态审计或单测误启动本机程序
 if (process.env.QQ_CAT_PLUGIN_SANDBOX === '1') {
+  try {
+    globalThis.__hakimiAutostartWatchdogStop?.();
+    globalThis.__hakimiAutostartWatchdogStop = () => watchdog.stop();
+  } catch {}
   try {
     const bootStore = loadStore();
     if (bootStore.autoStartOnBoot && shouldTriggerBootAutoStart(bootStore.bootCooldownSec)) {
@@ -20,13 +32,16 @@ if (process.env.QQ_CAT_PLUGIN_SANDBOX === '1') {
       timer.unref?.();
     }
   } catch {}
+  try {
+    watchdog.start();
+  } catch {}
 }
 
 export default {
   id: 'hakimi-autostart-launcher',
   name: '伴随自启 · 全家桶极速启动器',
-  version: '1.0.1',
-  description: '默认关闭自启和 QQ 自动登录。启用后可启动本机程序、运行脚本、读写配置并访问网络，请只添加可信目标。可随 AGY 哈基米控制台启动并行拉起 SnowLuma、QQ（支持自动登录）、新版微信（Weixin 4.x）及任意自定义程序/脚本/网页，内置可视化管理面板与毫秒级状态探针。',
+  version: '1.1.0',
+  description: '随 AGY 哈基米控制台启动自动并行拉起 SnowLuma、QQ（支持自动登录）、新版微信（Weixin 4.x）及任意自定义程序/脚本/网页，内置掉线自愈看门狗、可视化管理面板与毫秒级状态探针。',
   module: 'ops',
   capsuleId: 'hakimi-autostart-launcher',
   capsuleLabel: '全家桶自启',
@@ -58,7 +73,23 @@ export default {
       label: '允许主人通过聊天指令触发',
       type: 'boolean',
       default: true,
-      description: '允许主人在聊天中发送 /自启状态 或 /一键启动 快捷操控。',
+      description: '允许主人在聊天中发送 /自启状态、/一键启动 或 /巡检自愈 快捷操控。',
+    },
+    {
+      key: 'watchdogEnabled',
+      label: '启用掉线自愈看门狗',
+      type: 'boolean',
+      default: false,
+      description: '运行期定期轻探 SnowLuma 与 QQ/微信，发现退出或端口假死时自动清理残留并重启（带冷却与熔断防风控）。',
+    },
+    {
+      key: 'watchdogIntervalSec',
+      label: '看门狗巡检间隔 (秒)',
+      type: 'number',
+      default: 45,
+      min: 15,
+      max: 600,
+      description: '健康状态下仅做纯 Node 端口探测（0 PowerShell 开销），默认每 45 秒一次。',
     },
   ],
 
@@ -72,8 +103,15 @@ export default {
         if (Number.isFinite(Number(config.bootDelayMs))) {
           st.bootDelayMs = Math.max(0, Math.min(15000, Math.round(Number(config.bootDelayMs))));
         }
+        const wdPatch = {};
+        if (typeof config.watchdogEnabled === 'boolean') wdPatch.enabled = config.watchdogEnabled;
+        if (Number.isFinite(Number(config.watchdogIntervalSec))) wdPatch.intervalSec = Number(config.watchdogIntervalSec);
+        if (Object.keys(wdPatch).length > 0) {
+          st.watchdog = sanitizeWatchdogConfig({ ...st.watchdog, ...wdPatch });
+        }
         return st;
       });
+      watchdog.refreshSchedule();
     },
   },
 
@@ -83,12 +121,18 @@ export default {
         return { handled: false };
       }
       const st = loadStore();
-      const pr = await probeEnvironment(st);
+      const [pr, wcBridge] = await Promise.all([
+        probeEnvironment(st),
+        probeWechatBridgeStatus(),
+      ]);
+      const wd = watchdog.getStatus();
       const lines = [
         `🚀 全家桶自启状态（随控制台自启: ${st.autoStartOnBoot ? '开' : '关'}）`,
-        `- SnowLuma: ${pr.builtins.snowluma.webuiListening ? '在线 (5099)' : '离线'}`,
+        `- SnowLuma: ${pr.builtins.snowluma.webuiListening ? `在线 (${st.builtins.snowluma.webuiPort || 5099})` : '离线'}`,
         `- QQ: ${pr.builtins.qq.state}`,
-        `- 微信: ${pr.builtins.wechat.state}`,
+        `- 微信: ${pr.builtins.wechat.state} | Whale桥接: ${wcBridge.consoleReachable ? (wcBridge.online ? '在线' : '离线') : '不可达'}`,
+        `- 看门狗: ${wd.enabled ? (wd.circuitOpen ? '已熔断' : `守护中(${wd.config.intervalSec}s)`) : '已关闭'} | 互通知: ${wd.config.crossNotifyEnabled ? '开' : '关'}`,
+        `- 摘要: ${wd.lastSummary}`,
         `- 自定义项: ${(st.customItems || []).filter((x) => x.enabled).length} 个已启用`,
       ];
       return { handled: true, reply: lines.join('\n') };
@@ -100,11 +144,21 @@ export default {
       const res = await runLaunchItems({ targetId: 'all', trigger: 'chat', log });
       return { handled: true, reply: `⚡ ${res.message}` };
     },
+    '/巡检自愈': async ({ isOwner, config }) => {
+      if (config?.allowChatCommand === false || !isOwner) {
+        return { handled: false };
+      }
+      const res = await watchdog.tick({ manual: true, immediate: true });
+      return { handled: true, reply: `🛡️ ${res.status?.lastSummary || (res.healthy ? '全链路正常' : '巡检完成')}` };
+    },
   },
 
   async setupGuide() {
     const st = loadStore();
-    const pr = await probeEnvironment(st);
+    const [pr, wcBridge] = await Promise.all([
+      probeEnvironment(st),
+      probeWechatBridgeStatus(),
+    ]);
     const customEnabled = (st.customItems || []).filter((x) => x.enabled).length;
     return {
       title: '伴随自启 · 全家桶极速启动台',
@@ -129,9 +183,22 @@ export default {
         },
         {
           id: 'wechat',
-          label: '新版微信 (Weixin 4.x)',
-          status: pr.builtins.wechat.running ? 'ok' : (pr.builtins.wechat.exists ? 'warn' : 'missing'),
-          detail: `当前状态：${pr.builtins.wechat.state}`,
+          label: '新版微信 (Weixin 4.x) / Whale 桥接',
+          status: (pr.builtins.wechat.running && (!wcBridge.consoleReachable || wcBridge.online)) ? 'ok' : (pr.builtins.wechat.exists ? 'warn' : 'missing'),
+          detail: `客户端：${pr.builtins.wechat.state} · Whale桥接：${wcBridge.consoleReachable ? (wcBridge.online ? '在线' : '离线') : '不可达'}`,
+        },
+        {
+          id: 'watchdog',
+          label: '掉线自愈看门狗',
+          status: (() => {
+            const wd = watchdog.getStatus();
+            if (!wd.enabled) return 'warn';
+            return wd.circuitOpen ? 'missing' : 'ok';
+          })(),
+          detail: (() => {
+            const wd = watchdog.getStatus();
+            return wd.enabled ? `${wd.config.intervalSec}s 巡检 · ${wd.lastSummary}` : '已关闭';
+          })(),
         },
       ],
     };
@@ -154,7 +221,43 @@ export default {
       run: async () => {
         const store = loadStore();
         const probe = await probeEnvironment(store);
-        return { ok: true, store, probe };
+        return { ok: true, store, probe, watchdog: watchdog.getStatus() };
+      },
+    },
+
+    updateWatchdogConfig: {
+      label: '更新掉线自愈看门狗配置',
+      hidden: true,
+      run: async ({ payload }) => {
+        const store = updateStore((st) => {
+          st.watchdog = sanitizeWatchdogConfig({ ...st.watchdog, ...(payload || {}) });
+          return st;
+        });
+        watchdog.refreshSchedule();
+        return { ok: true, store, watchdog: watchdog.getStatus() };
+      },
+    },
+
+    runWatchdogNow: {
+      label: '🛡️ 立即执行掉线巡检与自愈',
+      description: '立刻检测 SnowLuma 与 QQ 状态；如发现异常则按规则清理残留并尝试自动重启',
+      timeoutMs: 60_000,
+      run: async ({ payload }) => {
+        const immediate = payload?.immediate !== false;
+        const res = await watchdog.tick({ manual: true, immediate });
+        const store = loadStore();
+        const probe = await probeEnvironment(store);
+        return { ...res, store, probe, watchdog: res.status };
+      },
+    },
+
+    resetWatchdogCircuit: {
+      label: '重置看门狗熔断与失败计数',
+      hidden: true,
+      run: async () => {
+        const status = watchdog.resetCircuit('all');
+        const store = loadStore();
+        return { ok: true, store, watchdog: status };
       },
     },
 

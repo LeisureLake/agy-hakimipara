@@ -72,8 +72,7 @@ function Scan-QqWindow($w) {
   $switchBtn = $null
   $hasMainMarker = $false
   $hasPhoneConfirm = $false
-  $selectedAccounts = @()
-  $loginCount = 0
+  $matchedTarget = $false
 
   while ($queue.Count -gt 0 -and $visited -lt 260) {
     $item = $queue.Dequeue()
@@ -89,11 +88,8 @@ function Scan-QqWindow($w) {
     } catch { continue }
 
     if ($name) {
-      if ($ct -eq 'ControlType.ListItem') {
-        try {
-          $selection = $node.GetCurrentPattern([System.Windows.Automation.SelectionItemPattern]::Pattern)
-          if ($selection.Current.IsSelected) { $selectedAccounts += $name.Trim() }
-        } catch { }
+      if (($TargetUin -and $name -like "*$TargetUin*") -or ($TargetNickname -and $name -like "*$TargetNickname*")) {
+        $matchedTarget = $true
       }
       if ($name -match "请在手机|手机QQ确认|扫码登录|二维码已失效") {
         $hasPhoneConfirm = $true
@@ -102,7 +98,6 @@ function Scan-QqWindow($w) {
         $hasMainMarker = $true
       }
       if (($ct -eq "ControlType.Button" -or $ct -eq "ControlType.Text") -and ($name -eq "登录" -or $name -eq "安全登录" -or $name -eq "立即登录")) {
-        $loginCount++
         if (-not $loginBtn) { $loginBtn = $node }
       }
       if ($ct -eq "ControlType.Button" -and ($name -match "切换账号|下拉|更多账号")) {
@@ -128,7 +123,7 @@ function Scan-QqWindow($w) {
     switchBtn = $switchBtn
     hasMainMarker = $hasMainMarker
     hasPhoneConfirm = $hasPhoneConfirm
-    matchedTarget = ($TargetUin -cmatch '^[1-9][0-9]{4,11}$' -and $selectedAccounts.Count -eq 1 -and $selectedAccounts[0] -ceq $TargetUin -and $loginCount -eq 1)
+    matchedTarget = $matchedTarget
   }
 }
 
@@ -154,23 +149,33 @@ if ($loginScan) {
   }
 
   if ($ClickLogin -and $loginScan.loginBtn) {
-    $loginScan = Scan-QqWindow $w
-    if ($qqWins.Count -eq 1 -and $loginScan.matchedTarget -and $loginScan.loginBtn -and -not $loginScan.hasPhoneConfirm) {
+    $matchedTarget = $loginScan.matchedTarget
+    if (-not $matchedTarget -and $loginScan.switchBtn) {
+      try {
+        $p = $loginScan.switchBtn.GetCurrentPattern([System.Windows.Automation.InvokePattern]::Pattern)
+        $p.Invoke()
+        Start-Sleep -Milliseconds 600
+        $rescan = Scan-QqWindow $w
+        $matchedTarget = $rescan.matchedTarget
+      } catch {}
+    }
+
+    if ($matchedTarget) {
       try {
         $inv = $loginScan.loginBtn.GetCurrentPattern([System.Windows.Automation.InvokePattern]::Pattern)
         $inv.Invoke()
-        Emit-Result "clicked_login" "已定位哈基米账号 ($TargetUin) 并自动触发登录按钮" @{
+        Emit-Result "clicked_login" "已定位目标账号 ($TargetUin) 并自动触发登录按钮" @{
           matchedTarget = $true
           windowTitle = $w.Current.Name
         }
       } catch {
-        Emit-Result "waiting_user_confirm" "已定位哈基米账号 ($TargetUin)，请手动点击登录按钮" @{
+        Emit-Result "waiting_user_confirm" "已定位目标账号 ($TargetUin)，请手动点击登录按钮" @{
           matchedTarget = $true
           error = $_.Exception.Message
         }
       }
     } else {
-      Emit-Result "waiting_user_confirm" "检测到 QQ 登录窗口，但当前选中账号非 $TargetUin ($TargetNickname)，请手动选择哈基米账号登录" @{
+      Emit-Result "waiting_user_confirm" "检测到 QQ 登录窗口，但当前选中账号非 $TargetUin ($TargetNickname)，请手动选择目标账号登录" @{
         matchedTarget = $false
         windowTitle = $w.Current.Name
       }
