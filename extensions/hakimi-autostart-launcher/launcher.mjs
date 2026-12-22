@@ -2,6 +2,7 @@ import { spawn, execFile } from 'node:child_process';
 import fs from 'node:fs';
 import http from 'node:http';
 import net from 'node:net';
+import os from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { appendStoreLog, loadStore, updateStore } from './store.mjs';
@@ -103,6 +104,283 @@ export function checkHttpReachable(urlStr, timeoutMs = 500) {
   });
 }
 
+function checkOneBotHttpStatus(urlStr, timeoutMs = 1200) {
+  return new Promise((resolve) => {
+    try {
+      const req = http.get(urlStr, { timeout: timeoutMs }, (res) => {
+        const code = res.statusCode || 0;
+        let body = '';
+        res.setEncoding('utf8');
+        res.on('data', (chunk) => {
+          if (body.length < 4096) body += chunk;
+        });
+        res.on('end', () => {
+          if (code === 401 || code === 403) {
+            resolve({ ok: true, statusCode: code, reportedOffline: false });
+            return;
+          }
+          if (code >= 200 && code < 300) {
+            let reportedOffline = false;
+            try {
+              const parsed = JSON.parse(body);
+              if (parsed?.data && parsed.data.online === false) {
+                reportedOffline = true;
+              }
+            } catch {}
+            resolve({ ok: true, statusCode: code, reportedOffline });
+            return;
+          }
+          resolve({ ok: false, statusCode: code, reportedOffline: false, error: `HTTP ${code}` });
+        });
+      });
+      req.on('timeout', () => {
+        req.destroy();
+        resolve({ ok: false, statusCode: 0, reportedOffline: false, error: 'timeout' });
+      });
+      req.on('error', (err) => {
+        resolve({ ok: false, statusCode: 0, reportedOffline: false, error: err.message });
+      });
+    } catch (err) {
+      resolve({ ok: false, statusCode: 0, reportedOffline: false, error: err.message });
+    }
+  });
+}
+
+export async function probeSnowLumaQuick(slCfg = {}) {
+  const webuiUrl = slCfg.webuiUrl || `http://127.0.0.1:${slCfg.webuiPort || 5099}`;
+  const httpPort = Number(slCfg.onebotHttpPort) || 3000;
+  const wsPort = Number(slCfg.onebotWsPort) || 3001;
+  const httpStatusUrl = `http://127.0.0.1:${httpPort}/get_status`;
+
+  const [web, obHttp, obWs] = await Promise.all([
+    checkHttpReachable(webuiUrl, 1200),
+    checkOneBotHttpStatus(httpStatusUrl, 1200),
+    isTcpPortOpen(wsPort, '127.0.0.1', 700),
+  ]);
+
+  const webuiOk = Boolean(web.ok && web.statusCode >= 200 && web.statusCode < 500);
+  return {
+    webuiOk,
+    webuiStatus: web.statusCode || 0,
+    onebotHttpOk: Boolean(obHttp.ok),
+    onebotHttpStatus: obHttp.statusCode || 0,
+    onebotWsOk: Boolean(obWs),
+    reportedOffline: Boolean(obHttp.reportedOffline),
+  };
+}
+
+export async function stopHungSnowLuma(dirPath) {
+  if (process.platform !== 'win32' || !dirPath) {
+    return { ok: true, killedPids: [] };
+  }
+  const ps = [
+    "$ErrorActionPreference='SilentlyContinue'",
+    "$dir = [string]$env:HAKIMI_SL_DIR",
+    "if (-not $dir) { '{\"ok\":true,\"killedPids\":[]}'; exit 0 }",
+    "$dirNorm = $dir.TrimEnd('\\','/')",
+    "$killed = @()",
+    "$procs = Get-CimInstance Win32_Process -Filter \"Name='node.exe'\" -ErrorAction SilentlyContinue",
+    "foreach ($p in $procs) {",
+    "  $exe = [string]$p.ExecutablePath",
+    "  $cmd = [string]$p.CommandLine",
+    "  $matchExe = $exe -and $exe.StartsWith($dirNorm, [System.StringComparison]::OrdinalIgnoreCase)",
+    "  $matchCmd = $cmd -and ($cmd.IndexOf($dirNorm, [System.StringComparison]::OrdinalIgnoreCase) -ge 0) -and ($cmd -match 'index\\.mjs')",
+    "  if ($matchExe -or $matchCmd) {",
+    "    Stop-Process -Id $p.ProcessId -Force -ErrorAction SilentlyContinue",
+    "    $killed += [int]$p.ProcessId",
+    "  }",
+    "}",
+    "@{ ok = $true; killedPids = $killed } | ConvertTo-Json -Compress",
+  ].join('; ');
+  const res = await execFileAsync(
+    'powershell.exe',
+    ['-NoProfile', '-NonInteractive', '-ExecutionPolicy', 'Bypass', '-Command', ps],
+    {
+      timeout: 10000,
+      env: { ...process.env, HAKIMI_SL_DIR: String(dirPath) },
+    },
+  );
+  const parsed = extractLastJson(res.stdout);
+  return parsed && typeof parsed === 'object' ? parsed : { ok: res.ok, killedPids: [] };
+}
+
+export async function sendDesktopNotification(title, message) {
+  if (process.platform !== 'win32') return { ok: false };
+  const ps = [
+    "$ErrorActionPreference='SilentlyContinue'",
+    "$t = [string]$env:HAKIMI_TOAST_TITLE",
+    "$m = [string]$env:HAKIMI_TOAST_MSG",
+    "[Windows.UI.Notifications.ToastNotificationManager, Windows.UI.Notifications, ContentType = WindowsRuntime] > $null",
+    "$tmpl = [Windows.UI.Notifications.ToastNotificationManager]::GetTemplateContent([Windows.UI.Notifications.ToastTemplateType]::ToastText02)",
+    "$nodes = $tmpl.GetElementsByTagName('text')",
+    "$nodes.Item(0).AppendChild($tmpl.CreateTextNode($t)) > $null",
+    "$nodes.Item(1).AppendChild($tmpl.CreateTextNode($m)) > $null",
+    "$toast = [Windows.UI.Notifications.ToastNotification]::new($tmpl)",
+    "[Windows.UI.Notifications.ToastNotificationManager]::CreateToastNotifier('Windows PowerShell').Show($toast)",
+    "'{\"ok\":true}'",
+  ].join('; ');
+  const res = await execFileAsync(
+    'powershell.exe',
+    ['-NoProfile', '-NonInteractive', '-ExecutionPolicy', 'Bypass', '-Command', ps],
+    {
+      timeout: 8000,
+      env: {
+        ...process.env,
+        HAKIMI_TOAST_TITLE: String(title || '哈基米自愈提醒').slice(0, 80),
+        HAKIMI_TOAST_MSG: String(message || '').slice(0, 240),
+      },
+    },
+  );
+  return { ok: res.ok };
+}
+
+function resolveHakimiDataDir() {
+  const realHome = process.env.USERPROFILE && !process.env.USERPROFILE.includes('plugin-sandbox-home')
+    ? process.env.USERPROFILE
+    : path.resolve(os.homedir(), '..', '..', '..');
+  return path.join(realHome, '.gemini', 'agy-hakimipara');
+}
+
+function readConsoleEndpoint() {
+  const dataDir = resolveHakimiDataDir();
+  let port = 3120;
+  try {
+    const cfgRaw = fs.readFileSync(path.join(dataDir, 'config.json'), 'utf8').replace(/^\uFEFF/, '');
+    const parsed = JSON.parse(cfgRaw);
+    const p = Number(parsed?.consolePort);
+    if (Number.isInteger(p) && p > 0 && p <= 65535) port = p;
+  } catch {}
+  let token = '';
+  try {
+    token = fs.readFileSync(path.join(dataDir, 'state', 'console-token'), 'utf8').trim();
+  } catch {}
+  return { port, token };
+}
+
+function consoleApiRequest(pathname, { method = 'GET', body = null, timeoutMs = 4500 } = {}) {
+  const { port, token } = readConsoleEndpoint();
+  if (!token) {
+    return Promise.resolve({ ok: false, statusCode: 0, error: 'console_token_missing' });
+  }
+  const payload = body !== null ? Buffer.from(JSON.stringify(body), 'utf8') : null;
+  return new Promise((resolve) => {
+    try {
+      const req = http.request(
+        {
+          hostname: '127.0.0.1',
+          port,
+          path: pathname,
+          method,
+          timeout: timeoutMs,
+          headers: {
+            'x-console-token': token,
+            ...(payload ? { 'content-type': 'application/json', 'content-length': payload.length } : {}),
+          },
+        },
+        (res) => {
+          let raw = '';
+          res.setEncoding('utf8');
+          res.on('data', (chunk) => {
+            if (raw.length < 65536) raw += chunk;
+          });
+          res.on('end', () => {
+            const code = res.statusCode || 0;
+            let json = null;
+            try { json = JSON.parse(raw); } catch {}
+            resolve({
+              ok: code >= 200 && code < 300,
+              statusCode: code,
+              data: json,
+              error: code >= 200 && code < 300 ? null : (json?.error || `HTTP ${code}`),
+            });
+          });
+        },
+      );
+      req.on('timeout', () => {
+        req.destroy();
+        resolve({ ok: false, statusCode: 0, error: 'timeout' });
+      });
+      req.on('error', (err) => {
+        resolve({ ok: false, statusCode: 0, error: err.message });
+      });
+      if (payload) req.write(payload);
+      req.end();
+    } catch (err) {
+      resolve({ ok: false, statusCode: 0, error: err.message });
+    }
+  });
+}
+
+export async function probeWechatBridgeStatus() {
+  const res = await consoleApiRequest('/api/wechat/whale/status', { method: 'GET', timeoutMs: 3000 });
+  if (!res.ok || !res.data) {
+    return {
+      ok: false,
+      consoleReachable: false,
+      online: false,
+      launcherRunning: false,
+      wechatPid: 0,
+      accountOk: false,
+      heartbeatAgeSec: -1,
+      error: res.error || 'unreachable',
+    };
+  }
+  const d = res.data;
+  const hb = Number(d.lastHeartbeatAt) || 0;
+  const heartbeatAgeSec = hb > 0 ? Math.max(0, Math.round((Date.now() - hb) / 100) / 10) : -1;
+  return {
+    ok: true,
+    consoleReachable: true,
+    online: Boolean(d.online),
+    launcherRunning: Boolean(d.launcher?.running),
+    wechatPid: Number(d.wechatPid) || 0,
+    accountOk: d.accountOk !== false,
+    accountWhy: String(d.accountWhy || ''),
+    heartbeatAgeSec,
+    error: null,
+  };
+}
+
+export async function restartWhaleBridge() {
+  const res = await consoleApiRequest('/api/wechat/whale/launcher/action', {
+    method: 'POST',
+    body: { action: 'restart' },
+    timeoutMs: 15000,
+  });
+  return {
+    ok: Boolean(res.ok),
+    error: res.error || null,
+  };
+}
+
+export async function sendCrossPlatformAlert({ targetKey, message }) {
+  const key = String(targetKey || '').trim();
+  const isWechat = key.startsWith('wechat:');
+  const isQq = key.startsWith('qq:');
+  if (!isWechat && !isQq) {
+    return { ok: false, error: 'invalid_target_key' };
+  }
+  const platform = isWechat ? 'wechat' : 'qq';
+  const cleanMsg = isWechat
+    ? String(message || '').replace(/[\r\n]+/g, ' ').replace(/\s+/g, ' ').trim().slice(0, 420)
+    : String(message || '').trim().slice(0, 600);
+  if (!cleanMsg) {
+    return { ok: false, error: 'empty_message' };
+  }
+  const injectText = `请将下面【待发送原文】原封不动地直接发送到当前会话（不要改写、不要增删内容、不要额外评论，${isWechat ? '保持单行不要加换行符，' : ''}直接调用发送工具发出去）：\n\n${cleanMsg}`;
+  const res = await consoleApiRequest('/api/live/inject', {
+    method: 'POST',
+    body: { key, platform, text: injectText },
+    timeoutMs: 12000,
+  });
+  return {
+    ok: Boolean(res.ok),
+    platform,
+    targetKey: key,
+    error: res.error || null,
+  };
+}
+
 function parseArgString(raw) {
   const str = String(raw || '').trim();
   if (!str) return [];
@@ -140,7 +418,7 @@ function inferProcessName(item) {
   return '';
 }
 
-async function launchDetachedExe(exePath, args = [], { cwd = '', hidden = false } = {}) {
+function launchDetachedExe(exePath, args = [], { cwd = '', hidden = false } = {}) {
   if (!fs.existsSync(exePath)) {
     throw new Error(`找不到可执行文件: ${exePath}`);
   }
@@ -151,17 +429,17 @@ async function launchDetachedExe(exePath, args = [], { cwd = '', hidden = false 
     stdio: 'ignore',
     windowsHide: Boolean(hidden),
   });
-  await confirmSpawn(child);
+  child.unref();
   return { pid: child.pid || 0, exePath };
 }
 
-async function openUrlOrShortcut(target) {
+function openUrlOrShortcut(target) {
   const child = spawn('cmd.exe', ['/c', 'start', '', target], {
     detached: true,
     stdio: 'ignore',
     windowsHide: true,
   });
-  await confirmSpawn(child);
+  child.unref();
   return { pid: child.pid || 0, target };
 }
 
@@ -347,7 +625,7 @@ async function launchQQStep(cfg, initialProbe, logFn) {
   const hasVisible = qqInfo?.state === 'logged_in_or_main' || qqInfo?.state === 'login_or_compact';
   if (!qqInfo?.running || !hasVisible) {
     logFn('info', 'qq', qqInfo?.running ? '正在唤起后台 QQ 窗口...' : `正在启动 QQNT: ${cfg.exePath}`);
-    await launchDetachedExe(cfg.exePath);
+    launchDetachedExe(cfg.exePath);
     const deadline = Date.now() + Math.max(8000, Number(cfg.readyTimeoutMs) || 35000);
     while (Date.now() <= deadline) {
       const p = await runWinProbe();
@@ -371,12 +649,12 @@ async function launchQQStep(cfg, initialProbe, logFn) {
     await sleep(300);
   }
 
-  if (cfg.autoClickLogin !== true || !/^[1-9][0-9]{4,11}$/.test(String(cfg.targetUin || ''))) {
+  if (!cfg.autoClickLogin) {
     return {
       id: 'qq',
       status: 'success',
       durationMs: Date.now() - startedAt,
-      message: 'QQ 已启动（未启用自动点击或账号无效，请手动登录）',
+      message: 'QQ 已启动（已关闭自动点击登录）',
     };
   }
 
@@ -434,7 +712,7 @@ async function launchWeChatStep(cfg, initialProbe, logFn) {
     throw new Error(`微信路径不存在: ${cfg.exePath || '未配置'}`);
   }
   logFn('info', 'wechat', `正在快速启动新版微信: ${cfg.exePath}`);
-  const res = await launchDetachedExe(cfg.exePath);
+  const res = launchDetachedExe(cfg.exePath);
   await sleep(250);
   return {
     id: 'wechat',
@@ -467,7 +745,7 @@ async function launchCustomItemStep(item, initialProbe, logFn) {
       throw new Error(`无效网址（须以 http:// 或 https:// 开头）: ${item.target}`);
     }
     logFn('info', item.id, `正在打开网页「${item.name}」: ${item.target}`);
-    await openUrlOrShortcut(item.target);
+    openUrlOrShortcut(item.target);
     return {
       id: item.id,
       status: 'success',
@@ -486,7 +764,7 @@ async function launchCustomItemStep(item, initialProbe, logFn) {
 
   logFn('info', item.id, `正在启动「${item.name}」: ${item.target}`);
   if (ext === '.lnk') {
-    await openUrlOrShortcut(item.target);
+    openUrlOrShortcut(item.target);
   } else if (item.kind === 'script' || ext === '.bat' || ext === '.cmd') {
     const child = spawn('cmd.exe', ['/c', item.target, ...args], {
       cwd: workDir,
@@ -494,7 +772,7 @@ async function launchCustomItemStep(item, initialProbe, logFn) {
       stdio: 'ignore',
       windowsHide: Boolean(item.hidden),
     });
-    await confirmSpawn(child);
+    child.unref();
   } else if (ext === '.ps1') {
     const child = spawn(
       'powershell.exe',
@@ -506,7 +784,7 @@ async function launchCustomItemStep(item, initialProbe, logFn) {
         windowsHide: Boolean(item.hidden),
       },
     );
-    await confirmSpawn(child);
+    child.unref();
   } else if (ext === '.mjs' || ext === '.js' || ext === '.cjs') {
     const child = spawn(process.execPath, [item.target, ...args], {
       cwd: workDir,
@@ -514,9 +792,9 @@ async function launchCustomItemStep(item, initialProbe, logFn) {
       stdio: 'ignore',
       windowsHide: Boolean(item.hidden),
     });
-    await confirmSpawn(child);
+    child.unref();
   } else {
-    await launchDetachedExe(item.target, args, { cwd: workDir, hidden: item.hidden });
+    launchDetachedExe(item.target, args, { cwd: workDir, hidden: item.hidden });
   }
 
   if (item.healthPort > 0) {
@@ -561,7 +839,7 @@ export async function runLaunchItems({ targetId = 'all', trigger = 'manual', log
       try { log?.(`[hakimi-autostart] [${stepId}] ${msg}`); } catch {}
     };
 
-    emitLog('info', 'system', trigger === 'boot' ? '⚡ 控制台已启动，开始自动并行拉起全家桶...' : `▶ 开始执行启动任务 (${targetId})`);
+    emitLog('info', 'system', trigger === 'boot' ? '⚡ 控制台已启动，开始自动并行拉起全家桶...' : (trigger === 'watchdog' ? `🛡️ 看门狗触发自愈 (${targetId})` : `▶ 开始执行启动任务 (${targetId})`));
     const probe = await probeEnvironment(st);
 
     const tasks = [];
@@ -652,14 +930,4 @@ export async function runLaunchItems({ targetId = 'all', trigger = 'manual', log
     return activeRunPromise;
   }
   return execTask;
-}
-
-function confirmSpawn(child) {
-  return new Promise((resolve, reject) => {
-    child.once('error', reject);
-    child.once('spawn', () => {
-      child.unref();
-      resolve();
-    });
-  });
 }

@@ -22,7 +22,6 @@ export function detectDefaultPaths() {
     : path.resolve(os.homedir(), '..', '..', '..');
   const snowlumaCandidates = [
     path.join(realHome, '.gemini', 'antigravity', 'scratch', 'SnowLuma'),
-    'C:\\Users\\Administrator\\.gemini\\antigravity\\scratch\\SnowLuma',
   ];
   const qqCandidates = [
     'C:\\Program Files\\Tencent\\QQNT\\QQ.exe',
@@ -30,7 +29,6 @@ export function detectDefaultPaths() {
     'C:\\Program Files (x86)\\Tencent\\QQNT\\QQ.exe',
   ];
   const wechatCandidates = [
-    'D:\\微信下载内容\\Weixin\\Weixin.exe',
     'C:\\Program Files\\Tencent\\Weixin\\Weixin.exe',
     'D:\\Program Files\\Tencent\\Weixin\\Weixin.exe',
     'C:\\Program Files\\Tencent\\WeChat\\WeChat.exe',
@@ -49,6 +47,60 @@ export function resolveStoreDir() {
   return path.join(base, STORE_SUBDIR);
 }
 
+export function createDefaultWatchdogConfig() {
+  return {
+    enabled: false,
+    intervalSec: 60,
+    failThreshold: 3,
+    cooldownSec: 180,
+    maxRestartsPerWindow: 3,
+    windowMinutes: 10,
+    startupGraceSec: 25,
+    monitorSnowluma: true,
+    monitorQQ: true,
+    monitorWechat: true,
+    crossNotifyEnabled: false,
+    notifyQQTarget: '',
+    notifyWechatTarget: '',
+    notifyOnAction: true,
+  };
+}
+
+function sanitizeSessionTarget(raw, expectedPlatform) {
+  const s = String(raw ?? '').trim().slice(0, 80);
+  if (!s) return '';
+  const re = expectedPlatform === 'qq'
+    ? /^qq:(?:private|group):\d{3,20}$/
+    : /^wechat:(?:private|group):\d{3,20}$/;
+  return re.test(s) ? s : '';
+}
+
+export function sanitizeWatchdogConfig(raw = {}) {
+  const def = createDefaultWatchdogConfig();
+  const src = isPlainObject(raw) ? raw : {};
+  const clampInt = (v, min, max, fallback) => {
+    const n = Number(v);
+    if (!Number.isFinite(n)) return fallback;
+    return Math.max(min, Math.min(max, Math.round(n)));
+  };
+  return {
+    enabled: src.enabled !== undefined ? Boolean(src.enabled) : def.enabled,
+    intervalSec: clampInt(src.intervalSec, 15, 600, def.intervalSec),
+    failThreshold: clampInt(src.failThreshold, 1, 10, def.failThreshold),
+    cooldownSec: clampInt(src.cooldownSec, 30, 1800, def.cooldownSec),
+    maxRestartsPerWindow: clampInt(src.maxRestartsPerWindow, 1, 10, def.maxRestartsPerWindow),
+    windowMinutes: clampInt(src.windowMinutes, 2, 60, def.windowMinutes),
+    startupGraceSec: clampInt(src.startupGraceSec, 5, 180, def.startupGraceSec),
+    monitorSnowluma: src.monitorSnowluma !== undefined ? Boolean(src.monitorSnowluma) : def.monitorSnowluma,
+    monitorQQ: src.monitorQQ !== undefined ? Boolean(src.monitorQQ) : def.monitorQQ,
+    monitorWechat: src.monitorWechat !== undefined ? Boolean(src.monitorWechat) : def.monitorWechat,
+    crossNotifyEnabled: src.crossNotifyEnabled !== undefined ? Boolean(src.crossNotifyEnabled) : def.crossNotifyEnabled,
+    notifyQQTarget: src.notifyQQTarget !== undefined ? sanitizeSessionTarget(src.notifyQQTarget, 'qq') : def.notifyQQTarget,
+    notifyWechatTarget: src.notifyWechatTarget !== undefined ? sanitizeSessionTarget(src.notifyWechatTarget, 'wechat') : def.notifyWechatTarget,
+    notifyOnAction: src.notifyOnAction !== undefined ? Boolean(src.notifyOnAction) : def.notifyOnAction,
+  };
+}
+
 export function createDefaultStoreData() {
   const detected = detectDefaultPaths();
   return {
@@ -56,6 +108,7 @@ export function createDefaultStoreData() {
     autoStartOnBoot: false,
     bootDelayMs: 1200,
     bootCooldownSec: 60,
+    watchdog: createDefaultWatchdogConfig(),
     builtins: {
       snowluma: {
         enabled: true,
@@ -145,6 +198,7 @@ export function loadStore() {
     const raw = fs.readFileSync(filePath, 'utf8').replace(/^\uFEFF/, '');
     const parsed = JSON.parse(raw);
     const merged = mergeDeep(defaults, parsed);
+    merged.watchdog = sanitizeWatchdogConfig(parsed?.watchdog);
     merged.customItems = Array.isArray(parsed?.customItems)
       ? parsed.customItems.slice(0, 50).map((item, idx) => sanitizeCustomItem(item, `custom-${idx + 1}`))
       : [];
