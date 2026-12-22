@@ -9,6 +9,11 @@ import path from 'node:path';
 import { pathToFileURL } from 'node:url';
 import { hostForEntry } from '../plugin-hosts.js';
 import { normalizeCapabilities, normalizeExtensionModule } from '../extension-modules.js';
+import {
+  normalizeMenuAliases,
+  normalizeMenuCommands,
+  normalizeMenuGroup,
+} from './menu-metadata.js';
 
 export const VALID_SETTING_TYPES = new Set(['boolean', 'text', 'password', 'number', 'textarea', 'select']);
 export const EXT_ID_RE = /^[a-z][a-z0-9-]{1,39}$/;
@@ -343,6 +348,14 @@ export function normalizeExtensionDef(rawMod, fileName, manifest = null) {
   );
   const rawTags = Array.isArray(manifest?.tags) ? manifest.tags : (Array.isArray(def.tags) ? def.tags : []);
   const tags = [...new Set(rawTags.map((t) => String(t || '').trim().slice(0, 24)).filter(Boolean))].slice(0, 10);
+  const menuGroup = normalizeMenuGroup(def.menuGroup ?? manifest?.menuGroup);
+  const menuAliases = normalizeMenuAliases(
+    Array.isArray(def.menuAliases) ? def.menuAliases : manifest?.menuAliases,
+  );
+  const menuCommands = normalizeMenuCommands(
+    Array.isArray(def.menuCommands) ? def.menuCommands : manifest?.menuCommands,
+  );
+  const needsMenuCatalog = def.needsMenuCatalog === true || manifest?.needsMenuCatalog === true;
 
   return {
     id,
@@ -359,6 +372,10 @@ export function normalizeExtensionDef(rawMod, fileName, manifest = null) {
     capsuleLabel,
     tags,
     capabilities,
+    menuGroup,
+    menuAliases,
+    menuCommands,
+    needsMenuCatalog,
     commands,
     hooks,
     settings,
@@ -532,6 +549,10 @@ export async function reloadExtensionsSandboxed({
       capsuleLabel: String(m.capsuleLabel || '').trim().slice(0, 40),
       tags: Array.isArray(m.tags) ? m.tags : [],
       capabilities: caps,
+      menuGroup: normalizeMenuGroup(m.menuGroup),
+      menuAliases: normalizeMenuAliases(m.menuAliases),
+      menuCommands: normalizeMenuCommands(m.menuCommands),
+      needsMenuCatalog: m.needsMenuCatalog === true,
       source: m.source || 'local',
       marketSource: m.marketSource || null,
       isDirectory: Boolean(m.isDirectory),

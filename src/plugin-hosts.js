@@ -129,7 +129,8 @@ export function createPluginHosts(options) {
       let result;
       try {
         result = await host[method](input, { ctx: opts.ctx, configs, only: true, timeoutMs,
-          ...(Object.hasOwn(configs, 'hakimi-heart') ? { heartSnapshot: opts.heartSnapshot } : {}) });
+          ...(Object.hasOwn(configs, 'hakimi-heart') ? { heartSnapshot: opts.heartSnapshot } : {}),
+          ...(opts.menuCatalog ? { menuCatalog: opts.menuCatalog } : {}) });
       } catch (err) {
         options.log?.('[extensions] 插件宿主调用失败：' + String(err?.message || err).slice(0, 200));
         // 命令可能已产生副作用，不转交给下一个宿主重试。钩子保留已完成的决策。

@@ -743,10 +743,10 @@ export function createSandboxedPluginHost({
     list: () => [...cachedManifests],
     isChildAlive: () => Boolean(child && child.exitCode === null && !child.killed),
     getChildPid: () => (child && child.exitCode === null && !child.killed ? child.pid : 0),
-    runCommand: (text, { ctx = {}, configs = {}, disabledIds = [], only = false, timeoutMs = callTimeoutMs } = {}) =>
-      callRpc('runCommand', { text, ctx, configs, disabledIds, only }, timeoutMs),
-    testCommand: (id, text, { ctx = {}, config = {}, timeoutMs = callTimeoutMs } = {}) =>
-      callRpc('testCommand', { id, text, ctx, config }, timeoutMs),
+    runCommand: (text, { ctx = {}, configs = {}, disabledIds = [], only = false, menuCatalog = null, timeoutMs = callTimeoutMs } = {}) =>
+      callRpc('runCommand', { text, ctx, configs, disabledIds, only, ...(menuCatalog ? { menuCatalog } : {}) }, timeoutMs),
+    testCommand: (id, text, { ctx = {}, config = {}, menuCatalog = null, timeoutMs = callTimeoutMs } = {}) =>
+      callRpc('testCommand', { id, text, ctx, config, ...(menuCatalog ? { menuCatalog } : {}) }, timeoutMs),
     runAction: (id, actionId, { config = {}, payload = {}, timeoutMs = 10_000 } = {}) =>
       callRpc('runAction', { id, actionId, config, payload }, timeoutMs),
     getSetupGuide: (id, { config = {}, timeoutMs = callTimeoutMs } = {}) =>
@@ -754,8 +754,8 @@ export function createSandboxedPluginHost({
     runConfigChange: (id, { config = {}, timeoutMs = callTimeoutMs } = {}) =>
       callRpc('runConfigChange', { id, config }, timeoutMs),
     observeMessage: (id, ctx, config) => callRpc('observeMessage', { id, ctx, config }),
-    runHook: (hookName, { ctx = {}, configs = {}, heartSnapshot = null, disabledIds = [], only = false, timeoutMs = callTimeoutMs } = {}) =>
-      callRpc('runHook', { hookName, ctx, configs, disabledIds, only, heartSnapshot }, timeoutMs),
+    runHook: (hookName, { ctx = {}, configs = {}, heartSnapshot = null, menuCatalog = null, disabledIds = [], only = false, timeoutMs = callTimeoutMs } = {}) =>
+      callRpc('runHook', { hookName, ctx, configs, disabledIds, only, heartSnapshot, ...(menuCatalog ? { menuCatalog } : {}) }, timeoutMs),
     startWatch,
     stopWatch,
     close,

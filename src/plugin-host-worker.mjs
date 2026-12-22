@@ -8,6 +8,11 @@ import fs from 'node:fs';
 import path from 'node:path';
 import readline from 'node:readline';
 import { sanitizeTickDeliveries } from './extensions/scheduled-text-policy.js';
+import {
+  normalizeMenuAliases,
+  normalizeMenuCommands,
+  normalizeMenuGroup,
+} from './extensions/menu-metadata.js';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 
 export async function runObservation(busy, fn, ctx) {
@@ -290,6 +295,14 @@ export function startPluginHostWorker() {
       ? manifest.tags
       : (Array.isArray(def.tags) ? def.tags : []);
     const tags = [...new Set(rawTags.map((t) => String(t || '').trim().slice(0, 24)).filter(Boolean))].slice(0, 10);
+    const menuGroup = normalizeMenuGroup(def.menuGroup ?? manifest?.menuGroup);
+    const menuAliases = normalizeMenuAliases(
+      Array.isArray(def.menuAliases) ? def.menuAliases : manifest?.menuAliases,
+    );
+    const menuCommands = normalizeMenuCommands(
+      Array.isArray(def.menuCommands) ? def.menuCommands : manifest?.menuCommands,
+    );
+    const needsMenuCatalog = def.needsMenuCatalog === true || manifest?.needsMenuCatalog === true;
 
     return {
       id,
@@ -305,6 +318,10 @@ export function startPluginHostWorker() {
       capsuleLabel,
       tags,
       capabilities,
+      menuGroup,
+      menuAliases,
+      menuCommands,
+      needsMenuCatalog,
       fileName,
       commands,
       hooks,
@@ -401,6 +418,10 @@ export function startPluginHostWorker() {
             capsuleLabel: norm.capsuleLabel,
             tags: norm.tags,
             capabilities: norm.capabilities,
+            menuGroup: norm.menuGroup,
+            menuAliases: norm.menuAliases,
+            menuCommands: norm.menuCommands,
+            needsMenuCatalog: norm.needsMenuCatalog,
             source: marketSource ? 'market' : 'local',
             marketSource: marketSource || null,
             isDirectory: true,
@@ -520,6 +541,10 @@ export function startPluginHostWorker() {
           capsuleLabel: norm.capsuleLabel,
           tags: norm.tags,
           capabilities: norm.capabilities,
+          menuGroup: norm.menuGroup,
+          menuAliases: norm.menuAliases,
+          menuCommands: norm.menuCommands,
+          needsMenuCatalog: norm.needsMenuCatalog,
           source: 'local',
           marketSource: null,
           isDirectory: false,
@@ -706,6 +731,7 @@ export function startPluginHostWorker() {
               try {
                 const out = await measure(pid, () => cmd.handler({
                   ...(params?.ctx || {}),
+                  ...(item.norm.needsMenuCatalog && Array.isArray(params?.menuCatalog) ? { menuCatalog: params.menuCatalog } : {}),
                   text,
                   rawText: text,
                   command: cmd.trigger,
@@ -763,6 +789,7 @@ export function startPluginHostWorker() {
         try {
           const res = await measure(pid, () => cmd.handler({
             ...(params?.ctx || {}),
+            ...(item.norm.needsMenuCatalog && Array.isArray(params?.menuCatalog) ? { menuCatalog: params.menuCatalog } : {}),
             text: raw,
             rawText: raw,
             command: cmdToken,
@@ -903,6 +930,7 @@ export function startPluginHostWorker() {
             const out = await measure(pid, () => fn({
               ...(params?.ctx || {}),
               ...(pid === 'hakimi-heart' && hookName === 'onBeforeWake' ? { heartSnapshot: params.heartSnapshot } : {}),
+              ...(item.norm.needsMenuCatalog && Array.isArray(params?.menuCatalog) ? { menuCatalog: params.menuCatalog } : {}),
               config: cfg,
               getConfig: () => ({ ...cfg }),
               log: sandboxLog,

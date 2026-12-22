@@ -570,6 +570,10 @@ export function createExtensionManager({
       capsuleLabel: r.capsuleLabel || '',
       tags: Array.isArray(r.tags) ? r.tags : [],
       capabilities: Array.isArray(r.capabilities) ? r.capabilities : [],
+      menuGroup: r.menuGroup || '',
+      menuAliases: Array.isArray(r.menuAliases) ? r.menuAliases : [],
+      menuCommands: Array.isArray(r.menuCommands) ? r.menuCommands : [],
+      needsMenuCatalog: Boolean(r.needsMenuCatalog),
       api: Number(r.api ?? 1) || 1,
       source: r.source || 'local',
       marketSource: r.marketSource || null,
@@ -596,6 +600,36 @@ export function createExtensionManager({
       hitCount: r.hitCount || 0,
       loadedAt: r.loadedAt || 0,
     }));
+  }
+
+  function getMenuCatalog() {
+    const out = [];
+    for (const r of registry.values()) {
+      if (r.loadFailed || disabledIds.has(r.id) || !r.enabled) continue;
+      out.push({
+        id: r.id,
+        name: r.name,
+        version: r.version,
+        description: r.description || '',
+        module: r.module || 'ops',
+        moduleLabel: r.moduleLabel || '管理与运维',
+        tags: Array.isArray(r.tags) ? [...r.tags] : [],
+        menuGroup: r.menuGroup || '',
+        menuAliases: Array.isArray(r.menuAliases) ? [...r.menuAliases] : [],
+        menuCommands: Array.isArray(r.menuCommands) ? r.menuCommands.map((c) => ({ ...c })) : [],
+        commands: Object.keys(r.commands || {}),
+      });
+    }
+    return out;
+  }
+
+  function hasMatchingMenuConsumer(field, name, selected = null) {
+    for (const [id, rec] of registry) {
+      if (rec.loadFailed || disabledIds.has(id) || !rec.needsMenuCatalog) continue;
+      if (selected && !selected.has(id)) continue;
+      if (rec[field]?.[name]) return true;
+    }
+    return false;
   }
 
   function purgeState(id) {
@@ -913,12 +947,14 @@ export function createExtensionManager({
     }
     const startedAt = Date.now();
     const cfg = getConfig(clean, { maskSecrets: false });
+    const menuCatalog = rec.needsMenuCatalog ? getMenuCatalog() : null;
 
     if (useSandbox) {
       try {
         const res = await sandboxHost.testCommand(clean, raw, {
           ctx,
           config: cfg,
+          menuCatalog,
           timeoutMs: HOOK_TIMEOUT_MS,
         });
         if (!res?.ok) {
@@ -968,6 +1004,7 @@ export function createExtensionManager({
       const res = await withTimeout(
         handler({
           ...ctx,
+          ...(menuCatalog ? { menuCatalog } : {}),
           command: cmdToken,
           args: restParts.join(' '),
           rawText: raw,
@@ -1021,11 +1058,14 @@ export function createExtensionManager({
       if (!hasActiveCandidate()) return { handled: false };
     }
 
+    const menuCatalog = hasMatchingMenuConsumer('commands', cmdToken) ? getMenuCatalog() : null;
+
     if (useSandbox) {
       try {
         const res = await sandboxHost.runCommand(raw, {
           ctx,
           configs: getMatchingConfigs('commands', cmdToken),
+          menuCatalog,
           disabledIds: [...disabledIds],
           timeoutMs: HOOK_TIMEOUT_MS,
         });
@@ -1064,6 +1104,7 @@ export function createExtensionManager({
         const res = await withTimeout(
           handler({
             ...ctx,
+            ...(rec.needsMenuCatalog && menuCatalog ? { menuCatalog } : {}),
             command: cmdToken,
             args: argsText,
             rawText: raw,
@@ -1140,12 +1181,15 @@ export function createExtensionManager({
       return formatHookReturn();
     }
 
+    const menuCatalog = hasMatchingMenuConsumer('hooks', hookName, selected) ? getMenuCatalog() : null;
+
     if (useSandbox) {
       try {
         const res = await sandboxHost.runHook(hookName, {
           ctx,
           configs: getMatchingConfigs('hooks', hookName, selected),
           heartSnapshot: registry.get('hakimi-heart')?.enabled && !disabledIds.has('hakimi-heart') ? heartSnapshot : null,
+          menuCatalog,
           only: Boolean(selected),
           disabledIds: [...disabledIds],
           timeoutMs: hookTimeoutMs,
@@ -1191,7 +1235,13 @@ export function createExtensionManager({
       try {
         const cfg = getConfig(rec.id, { maskSecrets: false });
         const res = await withTimeout(
-          fn({ ...ctx, ...(rec.id === 'hakimi-heart' && hookName === 'onBeforeWake' ? { heartSnapshot } : {}), config: cfg, getConfig: () => getConfig(rec.id, { maskSecrets: false }) }),
+          fn({
+            ...ctx,
+            ...(rec.id === 'hakimi-heart' && hookName === 'onBeforeWake' ? { heartSnapshot } : {}),
+            ...(rec.needsMenuCatalog && menuCatalog ? { menuCatalog } : {}),
+            config: cfg,
+            getConfig: () => getConfig(rec.id, { maskSecrets: false }),
+          }),
           hookTimeoutMs,
           `ext:${rec.id}:${hookName}`,
         );
@@ -1246,6 +1296,7 @@ export function createExtensionManager({
     stopWatch,
     close,
     list,
+    getMenuCatalog,
     setEnabled,
     getConfig,
     updateConfig,

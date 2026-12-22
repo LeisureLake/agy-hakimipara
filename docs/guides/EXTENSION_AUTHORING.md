@@ -77,6 +77,7 @@
 | `capabilities` | 必填数组（无额外权限写 `[]`），必须与源码扫描用到的能力一致（见下表） |
 | `capsuleId` / `capsuleLabel` | 可选，控制台内的导航胶囊 ID 与短标题 |
 | `tags` / `homepage` / `minPluginVersion` | 可选，标签数组、仓库主页 URL、最低兼容宿主版本 |
+| `menuGroup` / `menuAliases` / `menuCommands` / `needsMenuCatalog` | 可选，向菜单/帮助类插件声明本插件的指令清单（或申请按需注入只读全量已启用插件目录），详见第 `4.6` 节 |
 
 ### 标准侧边栏模块（`module`）
 
@@ -202,6 +203,41 @@ actions: {
 | iframe → 宿主 | `hakimi-ext-action` | `{ type, reqId, action, payload }` | 代调所属扩展自身 action；宿主回传 `{ type: 'hakimi-ext-result', reqId, ok, result, error }` |
 | iframe → 宿主 | `hakimi-ext-open-url` | `{ type, reqId, url }` | 通过 `/api/open-browser` 回环白名单（仅 `http:` 且 host 为 `127.0.0.1` / `localhost` / `::1` / `[::1]`）直开系统浏览器，失败自动降级复制剪贴板；宿主回传 `{ type: 'hakimi-ext-open-result', reqId, ok, error }` |
 | iframe → 宿主 | `hakimi-ext-resize` | `{ type, height }` | 动态调整沙箱 iframe 高度（夹紧 `320..1200` px） |
+
+### 4.6 声明式指令菜单元数据与只读目录发现（`menuCommands` / `needsMenuCatalog`）
+
+为了避免「总览菜单 / 帮助中心」类扩展硬编码其他扩展的指令表，扩展可在 `extension.json` 或 `export default` 中**可选**声明自身指令清单（均声明时以 `export default` 为准；未声明则自动回落为空数组，对既有扩展零影响）：
+
+```js
+export default {
+  id: 'my-tool-ext',
+  name: '我的工具扩展',
+  menuGroup: '实用工具',             // 可选：分组展示名（≤ 24 字）
+  menuAliases: ['工具', 'demo'],     // 可选：检索别名（最多 8 项，每项 ≤ 24 字）
+  menuCommands: [                    // 可选：指令清单（最多 30 项）
+    { cmd: '查状态', usage: '查状态 [目标]', desc: '查看当前运行状态', scope: 'all' },
+    { cmd: '排行榜', desc: '查看本群统计排行', scope: 'group' },
+    { cmd: '/demo reset', desc: '重置当前记录', scope: 'group', ownerOnly: true },
+  ],
+  // ...
+};
+```
+
+| 字段 | 约束与说明 |
+| --- | --- |
+| `cmd` | 必填（≤ 64 字），指令或关键词触发词；为空的条目会被自动丢弃 |
+| `usage` | 可选（≤ 120 字），完整用法示例 |
+| `desc` | 可选（≤ 160 字），简短功能说明 |
+| `scope` | 可选，适用范围：`'all'`（默认）\| `'group'` \| `'private'` |
+| `ownerOnly` | 可选布尔值（默认 `false`），标记仅管理员可用的指令 |
+
+#### 菜单类插件如何消费全量已启用插件目录
+
+- 在 `extension.json` 或 `export default` 中显式设置 `needsMenuCatalog: true`（默认 `false`）。
+- 当且仅当已启用且命中当前命令/钩子的扩展声明了 `needsMenuCatalog: true` 时，宿主才会在 `onMessage` / `onBeforeWake` / `commands` / `testCommand` 的回调上下文中注入只读数组 `ctx.menuCatalog`：
+  - 数组仅包含当前**已启用且加载成功**的扩展摘要：`{ id, name, version, description, module, moduleLabel, tags, menuGroup, menuAliases, menuCommands, commands }`；
+  - 停用、启用或热重载其他扩展后，`ctx.menuCatalog` 自动实时同步；
+  - 未声明 `needsMenuCatalog: true` 的扩展不会收到 `ctx.menuCatalog`（零额外 IPC 序列化开销），消费方也无需额外申请 `filesystem` 或 `network` 权限。
 
 ---
 
