@@ -17,9 +17,13 @@ function firstExistingPath(candidates, fallback = '') {
 }
 
 export function detectDefaultPaths() {
+  const home = os.homedir();
+  const normHome = home.replace(/\\/g, '/').replace(/\/+$/, '');
   const realHome = process.env.USERPROFILE && !process.env.USERPROFILE.includes('plugin-sandbox-home')
     ? process.env.USERPROFILE
-    : path.resolve(os.homedir(), '..', '..', '..');
+    : (/\/state\/plugin-sandbox-home$/i.test(normHome)
+      ? path.resolve(home, '..', '..', '..', '..')
+      : home);
   const snowlumaCandidates = [
     path.join(realHome, '.gemini', 'antigravity', 'scratch', 'SnowLuma'),
   ];

@@ -146,6 +146,76 @@ function checkOneBotHttpStatus(urlStr, timeoutMs = 1200) {
   });
 }
 
+export function detectSnowLumaActiveAccounts(dirPath) {
+  if (!dirPath) return { ok: false, logFile: '', activeUins: [], activeAccounts: [] };
+  const logsDir = path.join(dirPath, 'logs');
+  let files = [];
+  try {
+    files = fs.readdirSync(logsDir)
+      .filter((n) => /^snowluma-\d{4}-\d{2}-\d{2}\.log$/i.test(n))
+      .sort()
+      .reverse();
+  } catch {
+    return { ok: false, logFile: '', activeUins: [], activeAccounts: [] };
+  }
+  if (files.length === 0) {
+    return { ok: false, logFile: '', activeUins: [], activeAccounts: [] };
+  }
+
+  const MAX_TAIL_BYTES = 512 * 1024;
+  const latestFile = path.join(logsDir, files[0]);
+  let text = '';
+  try {
+    const st = fs.statSync(latestFile);
+    const size = st.size;
+    const readSize = Math.min(size, MAX_TAIL_BYTES);
+    const start = Math.max(0, size - readSize);
+    const fd = fs.openSync(latestFile, 'r');
+    try {
+      const buf = Buffer.alloc(readSize);
+      fs.readSync(fd, buf, 0, readSize, start);
+      text = buf.toString('utf8');
+    } finally {
+      fs.closeSync(fd);
+    }
+  } catch {
+    return { ok: false, logFile: latestFile, activeUins: [], activeAccounts: [] };
+  }
+
+  const activeSet = new Set();
+  const nickByUin = new Map();
+  for (const rawLine of text.split(/\r?\n/)) {
+    if (!rawLine) continue;
+    if (rawLine.includes('[App] SnowLuma starting')) {
+      activeSet.clear();
+      continue;
+    }
+    let m = rawLine.match(/\[Hook\]\s+login detected:\s+PID=\d+\s+UIN=(\d+)/i);
+    if (m) { activeSet.add(m[1]); continue; }
+    m = rawLine.match(/\[(?:Bridge|OneBot)\]\s+session started:\s+UIN=(\d+)/i);
+    if (m) { activeSet.add(m[1]); continue; }
+    m = rawLine.match(/\[(?:Bridge|OneBot)\]\s+session closed:\s+UIN=(\d+)/i);
+    if (m) { activeSet.delete(m[1]); continue; }
+    m = rawLine.match(/\[Bridge\]\s+self info[^:]*:\s+UIN=(\d+)\b.*?nickname=(.+)$/i);
+    if (m) {
+      const nick = String(m[2] || '').trim();
+      if (nick) nickByUin.set(m[1], nick);
+    }
+  }
+
+  const activeUins = [...activeSet];
+  const activeAccounts = activeUins.map((uin) => ({
+    uin,
+    nickname: nickByUin.get(uin) || '',
+  }));
+  return {
+    ok: true,
+    logFile: files[0],
+    activeUins,
+    activeAccounts,
+  };
+}
+
 export async function probeSnowLumaQuick(slCfg = {}) {
   const webuiUrl = slCfg.webuiUrl || `http://127.0.0.1:${slCfg.webuiPort || 5099}`;
   const httpPort = Number(slCfg.onebotHttpPort) || 3000;
@@ -176,15 +246,20 @@ export async function stopHungSnowLuma(dirPath) {
   const ps = [
     "$ErrorActionPreference='SilentlyContinue'",
     "$dir = [string]$env:HAKIMI_SL_DIR",
-    "if (-not $dir) { '{\"ok\":true,\"killedPids\":[]}'; exit 0 }",
-    "$dirNorm = $dir.TrimEnd('\\','/')",
+    "if ([string]::IsNullOrWhiteSpace($dir)) { '{\"ok\":true,\"killedPids\":[]}'; exit 0 }",
+    "$sep = [string][char]92",
+    "$dirNorm = $dir.Trim().Replace('/', $sep).TrimEnd([char[]]@($sep, '/'))",
+    "if (-not $dirNorm -or $dirNorm -match '^[A-Za-z]:$') { '{\"ok\":true,\"killedPids\":[]}'; exit 0 }",
+    "$dirPrefix = $dirNorm + $sep",
     "$killed = @()",
     "$procs = Get-CimInstance Win32_Process -Filter \"Name='node.exe'\" -ErrorAction SilentlyContinue",
     "foreach ($p in $procs) {",
     "  $exe = [string]$p.ExecutablePath",
     "  $cmd = [string]$p.CommandLine",
-    "  $matchExe = $exe -and $exe.StartsWith($dirNorm, [System.StringComparison]::OrdinalIgnoreCase)",
-    "  $matchCmd = $cmd -and ($cmd.IndexOf($dirNorm, [System.StringComparison]::OrdinalIgnoreCase) -ge 0) -and ($cmd -match 'index\\.mjs')",
+    "  $exeNorm = if ($exe) { $exe.Replace('/', $sep) } else { '' }",
+    "  $cmdNorm = if ($cmd) { $cmd.Replace('/', $sep) } else { '' }",
+    "  $matchExe = $exeNorm -and $exeNorm.StartsWith($dirPrefix, [System.StringComparison]::OrdinalIgnoreCase)",
+    "  $matchCmd = $cmdNorm -and ($cmdNorm.IndexOf($dirPrefix, [System.StringComparison]::OrdinalIgnoreCase) -ge 0) -and ($cmd -match 'index\\.mjs')",
     "  if ($matchExe -or $matchCmd) {",
     "    Stop-Process -Id $p.ProcessId -Force -ErrorAction SilentlyContinue",
     "    $killed += [int]$p.ProcessId",
@@ -235,10 +310,26 @@ export async function sendDesktopNotification(title, message) {
 }
 
 function resolveHakimiDataDir() {
-  const realHome = process.env.USERPROFILE && !process.env.USERPROFILE.includes('plugin-sandbox-home')
-    ? process.env.USERPROFILE
-    : path.resolve(os.homedir(), '..', '..', '..');
-  return path.join(realHome, '.gemini', 'agy-hakimipara');
+  const candidates = [];
+  if (process.env.QQ_CAT_DATA_DIR) {
+    candidates.push(path.resolve(process.env.QQ_CAT_DATA_DIR));
+  }
+  const home = os.homedir();
+  const normHome = home.replace(/\\/g, '/').replace(/\/+$/, '');
+  if (/\/state\/plugin-sandbox-home$/i.test(normHome)) {
+    candidates.push(path.resolve(home, '..', '..'));
+  }
+  if (process.env.USERPROFILE && !process.env.USERPROFILE.includes('plugin-sandbox-home')) {
+    candidates.push(path.join(process.env.USERPROFILE, '.gemini', 'agy-hakimipara'));
+  }
+  candidates.push(path.join(home, '.gemini', 'agy-hakimipara'));
+  candidates.push(path.resolve(home, '..', '..'));
+  for (const dir of candidates) {
+    try {
+      if (dir && fs.existsSync(path.join(dir, 'state', 'console-token'))) return dir;
+    } catch {}
+  }
+  return candidates[0] || path.join(home, '.gemini', 'agy-hakimipara');
 }
 
 function readConsoleEndpoint() {
@@ -418,7 +509,32 @@ function inferProcessName(item) {
   return '';
 }
 
-function launchDetachedExe(exePath, args = [], { cwd = '', hidden = false } = {}) {
+function confirmSpawn(child) {
+  return new Promise((resolve, reject) => {
+    let settled = false;
+    const cleanup = () => {
+      child.removeListener('spawn', onSpawn);
+      child.removeListener('error', onError);
+    };
+    const onSpawn = () => {
+      if (settled) return;
+      settled = true;
+      cleanup();
+      child.on('error', () => {});
+      resolve(child);
+    };
+    const onError = (err) => {
+      if (settled) return;
+      settled = true;
+      cleanup();
+      reject(err);
+    };
+    child.once('spawn', onSpawn);
+    child.once('error', onError);
+  });
+}
+
+async function launchDetachedExe(exePath, args = [], { cwd = '', hidden = false } = {}) {
   if (!fs.existsSync(exePath)) {
     throw new Error(`找不到可执行文件: ${exePath}`);
   }
@@ -429,16 +545,18 @@ function launchDetachedExe(exePath, args = [], { cwd = '', hidden = false } = {}
     stdio: 'ignore',
     windowsHide: Boolean(hidden),
   });
+  await confirmSpawn(child);
   child.unref();
   return { pid: child.pid || 0, exePath };
 }
 
-function openUrlOrShortcut(target) {
+async function openUrlOrShortcut(target) {
   const child = spawn('cmd.exe', ['/c', 'start', '', target], {
     detached: true,
     stdio: 'ignore',
     windowsHide: true,
   });
+  await confirmSpawn(child);
   child.unref();
   return { pid: child.pid || 0, target };
 }
@@ -625,7 +743,7 @@ async function launchQQStep(cfg, initialProbe, logFn) {
   const hasVisible = qqInfo?.state === 'logged_in_or_main' || qqInfo?.state === 'login_or_compact';
   if (!qqInfo?.running || !hasVisible) {
     logFn('info', 'qq', qqInfo?.running ? '正在唤起后台 QQ 窗口...' : `正在启动 QQNT: ${cfg.exePath}`);
-    launchDetachedExe(cfg.exePath);
+    await launchDetachedExe(cfg.exePath);
     const deadline = Date.now() + Math.max(8000, Number(cfg.readyTimeoutMs) || 35000);
     while (Date.now() <= deadline) {
       const p = await runWinProbe();
@@ -712,7 +830,7 @@ async function launchWeChatStep(cfg, initialProbe, logFn) {
     throw new Error(`微信路径不存在: ${cfg.exePath || '未配置'}`);
   }
   logFn('info', 'wechat', `正在快速启动新版微信: ${cfg.exePath}`);
-  const res = launchDetachedExe(cfg.exePath);
+  const res = await launchDetachedExe(cfg.exePath);
   await sleep(250);
   return {
     id: 'wechat',
@@ -745,7 +863,7 @@ async function launchCustomItemStep(item, initialProbe, logFn) {
       throw new Error(`无效网址（须以 http:// 或 https:// 开头）: ${item.target}`);
     }
     logFn('info', item.id, `正在打开网页「${item.name}」: ${item.target}`);
-    openUrlOrShortcut(item.target);
+    await openUrlOrShortcut(item.target);
     return {
       id: item.id,
       status: 'success',
@@ -764,7 +882,7 @@ async function launchCustomItemStep(item, initialProbe, logFn) {
 
   logFn('info', item.id, `正在启动「${item.name}」: ${item.target}`);
   if (ext === '.lnk') {
-    openUrlOrShortcut(item.target);
+    await openUrlOrShortcut(item.target);
   } else if (item.kind === 'script' || ext === '.bat' || ext === '.cmd') {
     const child = spawn('cmd.exe', ['/c', item.target, ...args], {
       cwd: workDir,
@@ -772,6 +890,7 @@ async function launchCustomItemStep(item, initialProbe, logFn) {
       stdio: 'ignore',
       windowsHide: Boolean(item.hidden),
     });
+    await confirmSpawn(child);
     child.unref();
   } else if (ext === '.ps1') {
     const child = spawn(
@@ -784,6 +903,7 @@ async function launchCustomItemStep(item, initialProbe, logFn) {
         windowsHide: Boolean(item.hidden),
       },
     );
+    await confirmSpawn(child);
     child.unref();
   } else if (ext === '.mjs' || ext === '.js' || ext === '.cjs') {
     const child = spawn(process.execPath, [item.target, ...args], {
@@ -792,9 +912,10 @@ async function launchCustomItemStep(item, initialProbe, logFn) {
       stdio: 'ignore',
       windowsHide: Boolean(item.hidden),
     });
+    await confirmSpawn(child);
     child.unref();
   } else {
-    launchDetachedExe(item.target, args, { cwd: workDir, hidden: item.hidden });
+    await launchDetachedExe(item.target, args, { cwd: workDir, hidden: item.hidden });
   }
 
   if (item.healthPort > 0) {
