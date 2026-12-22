@@ -1452,6 +1452,11 @@ function fillTabletopConfigForm(cfg = {}) {
     const setChk = (id, v) => { const el = document.getElementById(id); if (el) el.checked = Boolean(v); };
     setChk('v2TabletopEnabled', enabled);
     setChk('v2TabletopAiHost', cfg.aiHost !== false);
+    setChk('v2TabletopAllowPrefixless', cfg.allowPrefixlessTrigger === true);
+    const games = cfg.enabledGames && typeof cfg.enabledGames === 'object' ? cfg.enabledGames : {};
+    setChk('v2TabletopGameSoup', games.turtle_soup !== false);
+    setChk('v2TabletopGameUndercover', games.undercover !== false);
+    setChk('v2TabletopGameBomb', games.number_bomb !== false);
     const idleEl = document.getElementById('v2TabletopIdleMin');
     if (idleEl) idleEl.value = String(cfg.idleTimeoutMinutes ?? 15);
     const groupsEl = document.getElementById('v2TabletopAllowGroups');
@@ -1584,6 +1589,12 @@ async function saveTabletopConfigFromUi({ silentToast = false } = {}) {
     const payload = {
       enabled: Boolean(document.getElementById('v2TabletopEnabled')?.checked),
       aiHost: Boolean(document.getElementById('v2TabletopAiHost')?.checked),
+      allowPrefixlessTrigger: Boolean(document.getElementById('v2TabletopAllowPrefixless')?.checked),
+      enabledGames: {
+        turtle_soup: document.getElementById('v2TabletopGameSoup')?.checked !== false,
+        undercover: document.getElementById('v2TabletopGameUndercover')?.checked !== false,
+        number_bomb: document.getElementById('v2TabletopGameBomb')?.checked !== false,
+      },
       idleTimeoutMinutes: Number(document.getElementById('v2TabletopIdleMin')?.value) || 15,
       allowGroups: document.getElementById('v2TabletopAllowGroups')?.value || '',
     };
@@ -1611,7 +1622,16 @@ document.getElementById('v2TabletopSaveBtn')?.addEventListener('click', function
   if (__tabletopAutoSaveTimer) { clearTimeout(__tabletopAutoSaveTimer); __tabletopAutoSaveTimer = null; }
   void saveTabletopConfigFromUi({ silentToast: false });
 });
-for (const id of ['v2TabletopEnabled', 'v2TabletopAiHost', 'v2TabletopIdleMin', 'v2TabletopAllowGroups']) {
+for (const id of [
+  'v2TabletopEnabled',
+  'v2TabletopAiHost',
+  'v2TabletopAllowPrefixless',
+  'v2TabletopGameSoup',
+  'v2TabletopGameUndercover',
+  'v2TabletopGameBomb',
+  'v2TabletopIdleMin',
+  'v2TabletopAllowGroups',
+]) {
   document.getElementById(id)?.addEventListener('change', (ev) => {
     if (ev) ev.__v2AutoSaveHandled = true;
     if (typeof window !== 'undefined' && (window.__tabletopHydratingForm || window.__v2HydratingForm)) return;

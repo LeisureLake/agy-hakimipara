@@ -26,11 +26,19 @@ import {
 
 export { BUILTIN_TURTLE_SOUPS, BUILTIN_UNDERCOVER_PAIRS };
 
+export const DEFAULT_TABLETOP_ENABLED_GAMES = Object.freeze({
+  turtle_soup: true,
+  undercover: true,
+  number_bomb: true,
+});
+
 export const DEFAULT_TABLETOP_CONFIG = Object.freeze({
   enabled: false,
   allowGroups: [],
   idleTimeoutMinutes: 15,
   aiHost: true,
+  enabledGames: DEFAULT_TABLETOP_ENABLED_GAMES,
+  allowPrefixlessTrigger: false,
 });
 
 const MAX_PACK_BYTES = 512 * 1024;
@@ -39,6 +47,12 @@ const SAFE_PACK_EXTS = new Set(['.json', '.yaml', '.yml']);
 export function normalizeTabletopConfig(raw = {}, existing = DEFAULT_TABLETOP_CONFIG) {
   const src = raw && typeof raw === 'object' && !Array.isArray(raw) ? raw : {};
   const prev = existing && typeof existing === 'object' ? existing : DEFAULT_TABLETOP_CONFIG;
+  const prevGames = prev.enabledGames && typeof prev.enabledGames === 'object'
+    ? prev.enabledGames
+    : DEFAULT_TABLETOP_ENABLED_GAMES;
+  const srcGames = src.enabledGames && typeof src.enabledGames === 'object' && !Array.isArray(src.enabledGames)
+    ? src.enabledGames
+    : null;
 
   const parseGroups = (val) => {
     const arr = Array.isArray(val)
@@ -57,12 +71,32 @@ export function normalizeTabletopConfig(raw = {}, existing = DEFAULT_TABLETOP_CO
     ? Math.min(60, Math.max(3, Math.round(rawMin)))
     : 15;
 
+  const pickGameEnabled = (key) => {
+    if (srcGames && srcGames[key] !== undefined) return Boolean(srcGames[key]);
+    if (prevGames && prevGames[key] !== undefined) return Boolean(prevGames[key]);
+    return true;
+  };
+
   return {
     enabled: src.enabled !== undefined ? Boolean(src.enabled) : Boolean(prev.enabled),
     allowGroups: src.allowGroups !== undefined ? parseGroups(src.allowGroups) : parseGroups(prev.allowGroups),
     idleTimeoutMinutes,
     aiHost: src.aiHost !== undefined ? Boolean(src.aiHost) : (prev.aiHost !== false),
+    enabledGames: {
+      turtle_soup: pickGameEnabled('turtle_soup'),
+      undercover: pickGameEnabled('undercover'),
+      number_bomb: pickGameEnabled('number_bomb'),
+    },
+    allowPrefixlessTrigger: src.allowPrefixlessTrigger !== undefined
+      ? Boolean(src.allowPrefixlessTrigger)
+      : Boolean(prev.allowPrefixlessTrigger),
   };
+}
+
+export function isTabletopGameEnabled(gameType, config = DEFAULT_TABLETOP_CONFIG) {
+  const cfg = normalizeTabletopConfig(config);
+  if (!Object.prototype.hasOwnProperty.call(DEFAULT_TABLETOP_ENABLED_GAMES, gameType)) return false;
+  return cfg.enabledGames?.[gameType] !== false;
 }
 
 export function isTabletopSessionAllowed(sessionKey, config = DEFAULT_TABLETOP_CONFIG) {
@@ -752,15 +786,36 @@ export function createTabletopGameManager(stateDir, options = {}) {
     return lines.join('\n');
   }
 
-  function buildHelpText() {
+  function formatEnabledGamesStartHint(cfg = DEFAULT_TABLETOP_CONFIG) {
+    const p = cfg.allowPrefixlessTrigger ? '' : '.';
+    const items = [];
+    if (isTabletopGameEnabled('turtle_soup', cfg)) items.push(`${p}海龟汤`);
+    if (isTabletopGameEnabled('undercover', cfg)) items.push(`${p}谁是卧底`);
+    if (isTabletopGameEnabled('number_bomb', cfg)) items.push(`${p}数字炸弹`);
+    return items.length ? items.join('、') : '（当前未启用任何子桌游）';
+  }
+
+  function buildHelpText(cfg = DEFAULT_TABLETOP_CONFIG) {
     const snap = getStatusSnapshot();
-    return [
-      `🎲 短局桌游指令速查（内置海龟汤 ${snap.bank.soupCount} 题 · 谁是卧底 ${snap.bank.pairCount} 组词对 · 数字炸弹）：`,
-      '【通用牌桌】.上桌（或 .入座）｜.退桌｜.牌桌｜.散桌（未入座群友正常聊天 100% 不受打扰；入座玩家用括号（...）说场外话不触发判定；15 分钟无操作自动散桌）',
-      '【海龟汤】.海龟汤 [分类/关键词]｜.汤面｜.提示（最多 3 条线索）｜问：...｜猜：...｜.换汤｜.公布汤底',
-      '【谁是卧底】.谁是卧底 [白板] [分类]｜.发牌（3~12 人私聊发词）｜私聊发 .查词 查看底词｜描述：...｜投 <座号>（支持群内或私聊暗投）｜.跳过｜.结算投票',
-      '【数字炸弹】.数字炸弹 [上限]（或 .开口中，默认 1~100）｜入座玩家直接发数字缩圈，踩雷结算散桌（旁观群友发数字零误触）',
-    ].join('\n');
+    const p = cfg.allowPrefixlessTrigger ? '' : '.';
+    const prefixNote = cfg.allowPrefixlessTrigger ? '（已开启免点号直触，带不带 . 均可）' : '';
+    const lines = [
+      `🎲 短局桌游指令速查${prefixNote}：`,
+      `【通用牌桌】${p}上桌（或 ${p}入座）｜${p}退桌｜${p}牌桌｜${p}散桌（未入座群友正常聊天 100% 不受打扰；入座玩家用括号（...）说场外话不触发判定；${cfg.idleTimeoutMinutes || 15} 分钟无操作自动散桌）`,
+    ];
+    if (isTabletopGameEnabled('turtle_soup', cfg)) {
+      lines.push(`【海龟汤（${snap.bank.soupCount} 题）】${p}海龟汤 [分类/关键词]｜${p}汤面｜${p}提示（最多 3 条线索）｜问：...｜猜：...｜${p}换汤｜${p}公布汤底`);
+    }
+    if (isTabletopGameEnabled('undercover', cfg)) {
+      lines.push(`【谁是卧底（${snap.bank.pairCount} 组词对）】${p}谁是卧底 [白板] [分类]｜${p}发牌（3~12 人私聊发词）｜私聊发 ${p}查词 查看底词｜描述：...｜投 <座号>（支持群内或私聊暗投）｜${p}跳过｜${p}结算投票`);
+    }
+    if (isTabletopGameEnabled('number_bomb', cfg)) {
+      lines.push(`【数字炸弹】${p}数字炸弹 [上限]（或 ${p}开口中，默认 1~100）｜入座玩家直接发数字缩圈，踩雷结算散桌（旁观群友发数字零误触）`);
+    }
+    if (lines.length === 2) {
+      lines.push('⚠️ 当前三个子桌游均未启用，请在控制台「短局桌游」中至少勾选一项。');
+    }
+    return lines.join('\n');
   }
 
   function resolveUndercoverEliminationAndCheckWin(table, eliminatedPlayer, voteSummaryLines) {
@@ -999,18 +1054,25 @@ export function createTabletopGameManager(stateDir, options = {}) {
     }
 
     const table = tables.get(sessionKey) || null;
+    const hasDotPrefix = raw[0] === '.' || raw[0] === '。';
+    const allowPrefixless = cfg.allowPrefixlessTrigger === true;
 
-    // 2. 全局显式点号桌游指令（支持 `.` 或 `。` 前缀）
-    if (raw[0] === '.' || raw[0] === '。') {
-      const body = raw.slice(1).trim();
-
-      if (/^(?:桌游|桌游帮助|tabletop)(?:\s|$)/i.test(body)) {
-        return { handled: true, publicReply: buildHelpText() };
+    // 2. 全局桌游指令（默认仅支持 `.` / `。` 前缀；开启 allowPrefixlessTrigger 后支持安全精确免点号直触）
+    if (hasDotPrefix || allowPrefixless) {
+      const body = hasDotPrefix ? raw.slice(1).trim() : raw;
+      const isHelpCmd = hasDotPrefix
+        ? /^(?:桌游|桌游帮助|tabletop)(?:\s|$)/i.test(body)
+        : /^(?:桌游帮助|桌游指令)$/i.test(body);
+      if (isHelpCmd) {
+        return { handled: true, publicReply: buildHelpText(cfg) };
       }
 
-      if (/^(?:牌桌|桌游状态)(?:\s|$)/i.test(body)) {
+      const isStatusCmd = hasDotPrefix
+        ? /^(?:牌桌|桌游状态)(?:\s|$)/i.test(body)
+        : /^(?:牌桌|桌游状态)$/i.test(body);
+      if (isStatusCmd) {
         if (!table) {
-          return { handled: true, publicReply: '🪑 当前会话没有进行中的桌游牌桌（发送 .海龟汤、.谁是卧底 或 .数字炸弹 即可开桌）。' };
+          return { handled: true, publicReply: `🪑 当前会话没有进行中的桌游牌桌（发送 ${formatEnabledGamesStartHint(cfg)} 即可开桌）。` };
         }
         touchTableTimer(table, cfg);
         if (table.gameType === 'turtle_soup') {
@@ -1041,7 +1103,7 @@ export function createTabletopGameManager(stateDir, options = {}) {
 
       // 开局：海龟汤
       const soupStartM = /^(?:海龟汤|开汤)(?:\s+(.*))?$/i.exec(body);
-      if (soupStartM) {
+      if (soupStartM && isTabletopGameEnabled('turtle_soup', cfg)) {
         if (table) {
           return {
             handled: true,
@@ -1076,7 +1138,7 @@ export function createTabletopGameManager(stateDir, options = {}) {
 
       // 开局：谁是卧底
       const ucStartM = /^(?:谁是卧底|开卧底)(?:\s+(.*))?$/i.exec(body);
-      if (ucStartM) {
+      if (ucStartM && isTabletopGameEnabled('undercover', cfg)) {
         if (table) {
           return {
             handled: true,
@@ -1125,8 +1187,10 @@ export function createTabletopGameManager(stateDir, options = {}) {
       }
 
       // 开局：数字炸弹（开口中）
-      const bombStartM = /^(?:数字炸弹|开口中|炸弹)(?:\s+(\d+))?$/i.exec(body);
-      if (bombStartM) {
+      const bombStartM = (hasDotPrefix
+        ? /^(?:数字炸弹|开口中|炸弹)(?:\s+(\d+))?$/i
+        : /^(?:数字炸弹|开口中)(?:\s+(\d+))?$/i).exec(body);
+      if (bombStartM && isTabletopGameEnabled('number_bomb', cfg)) {
         if (table) {
           return {
             handled: true,
@@ -1165,9 +1229,12 @@ export function createTabletopGameManager(stateDir, options = {}) {
       }
 
       // 入座 / 上桌
-      if (/^(?:上桌|入座|加入|join)$/i.test(body)) {
+      const isJoinCmd = hasDotPrefix
+        ? /^(?:上桌|入座|加入|join)$/i.test(body)
+        : (Boolean(table) && /^(?:上桌|入座)$/i.test(body));
+      if (isJoinCmd) {
         if (!table) {
-          return { handled: true, publicReply: '🪑 当前还没有开启的桌游牌桌，发送 .海龟汤、.谁是卧底 或 .数字炸弹 即可开桌！' };
+          return { handled: true, publicReply: `🪑 当前还没有开启的桌游牌桌，发送 ${formatEnabledGamesStartHint(cfg)} 即可开桌！` };
         }
         if (table.seatedPlayers.has(uid)) {
           const p = table.seatedPlayers.get(uid);
@@ -1205,7 +1272,10 @@ export function createTabletopGameManager(stateDir, options = {}) {
       }
 
       // 退桌 / 下桌
-      if (/^(?:退桌|下桌|退出桌游|leave)$/i.test(body)) {
+      const isLeaveCmd = hasDotPrefix
+        ? /^(?:退桌|下桌|退出桌游|leave)$/i.test(body)
+        : (Boolean(table) && /^(?:退桌|下桌|退出桌游)$/i.test(body));
+      if (isLeaveCmd) {
         if (!table) return { handled: false };
         const leaving = table.seatedPlayers.get(uid);
         if (!leaving) {
@@ -1259,7 +1329,10 @@ export function createTabletopGameManager(stateDir, options = {}) {
       }
 
       // 散桌
-      if (/^(?:散桌|结束桌游|关闭牌桌)$/i.test(body)) {
+      const isDisbandCmd = hasDotPrefix
+        ? /^(?:散桌|结束桌游|关闭牌桌)$/i.test(body)
+        : (Boolean(table) && /^(?:散桌|结束桌游|关闭牌桌)$/i.test(body));
+      if (isDisbandCmd) {
         if (!table) {
           return { handled: true, publicReply: 'ℹ️ 当前没有进行中的桌游牌桌。' };
         }
@@ -1333,14 +1406,14 @@ export function createTabletopGameManager(stateDir, options = {}) {
     if (table.gameType === 'turtle_soup') {
       const isSeated = table.seatedPlayers.has(uid);
 
-      // 点号专属指令（.汤面 / .提示 / .换汤 / .公布汤底 / .问 / .猜）
-      if (raw[0] === '.' || raw[0] === '。') {
-        const body = raw.slice(1).trim();
-        if (/^(?:汤面|线索)$/i.test(body)) {
+      // 点号专属指令（.汤面 / .提示 / .换汤 / .公布汤底 / .问 / .猜；开启免点号时也支持精准短词）
+      if (hasDotPrefix || allowPrefixless) {
+        const body = hasDotPrefix ? raw.slice(1).trim() : raw;
+        if (hasDotPrefix ? /^(?:汤面|线索)$/i.test(body) : /^汤面$/i.test(body)) {
           touchTableTimer(table, cfg);
           return { handled: true, publicReply: formatSoupCard(table, { header: '🐢【海龟汤汤面回顾】' }) };
         }
-        if (/^(?:提示|hint)$/i.test(body)) {
+        if (hasDotPrefix ? /^(?:提示|hint)$/i.test(body) : /^提示$/i.test(body)) {
           if (!isSeated && !isOwner) {
             return { handled: true, publicReply: '🪑 请先发送「.上桌」加入牌桌后再请求线索提示哦～' };
           }
@@ -1374,14 +1447,14 @@ export function createTabletopGameManager(stateDir, options = {}) {
           touchTableTimer(table, cfg);
           return { handled: true, publicReply: formatSoupCard(table, { header: '🐢【已更换新海龟汤】' }) };
         }
-        if (/^(?:公布汤底|揭晓汤底|汤底|投降)$/i.test(body)) {
+        if (hasDotPrefix ? /^(?:公布汤底|揭晓汤底|汤底|投降)$/i.test(body) : /^(?:公布汤底|揭晓汤底)$/i.test(body)) {
           if (!isSeated && !isOwner) {
             return { handled: true, publicReply: '⚠️ 仅在座玩家或管理员可以公布汤底结案哦。' };
           }
           const res = disbandTable(sessionKey, { reason: 'reveal', actorName: who });
           return { handled: true, publicReply: res.publicReply };
         }
-        if (!isSeated && /^(?:问|提问|猜|破案)(?:\s|[:：])/.test(body)) {
+        if (hasDotPrefix && !isSeated && /^(?:问|提问|猜|破案)(?:\s|[:：])/.test(body)) {
           return {
             handled: true,
             publicReply: `🪑 ${who} 你还未入座本局海龟汤，先发送「.上桌」加入牌桌即可提问破案（未入座聊天不会触发汤主判定）。`,
@@ -1485,11 +1558,11 @@ export function createTabletopGameManager(stateDir, options = {}) {
     if (table.gameType === 'undercover') {
       const isSeated = table.seatedPlayers.has(uid);
 
-      // 点号专属控制指令（.发牌 / .查词 / .跳过 / .结算投票 / .投）
-      if (raw[0] === '.' || raw[0] === '。') {
-        const body = raw.slice(1).trim();
+      // 点号专属控制指令（.发牌 / .查词 / .跳过 / .结算投票；开启免点号时也支持精准短词）
+      if (hasDotPrefix || allowPrefixless) {
+        const body = hasDotPrefix ? raw.slice(1).trim() : raw;
 
-        if (/^(?:发牌|开局|开始)$/i.test(body)) {
+        if (hasDotPrefix ? /^(?:发牌|开局|开始)$/i.test(body) : (table.phase === 'lobby' && /^发牌$/i.test(body))) {
           if (table.phase !== 'lobby') {
             return { handled: true, publicReply: '⚠️ 本局已经发牌开局啦！' };
           }
@@ -1574,7 +1647,7 @@ export function createTabletopGameManager(stateDir, options = {}) {
           };
         }
 
-        if (/^(?:跳过|skip)$/i.test(body) && table.phase === 'describe') {
+        if ((hasDotPrefix ? /^(?:跳过|skip)$/i.test(body) : /^跳过$/i.test(body)) && table.phase === 'describe') {
           if (!isOwner && table.hostId !== uid) {
             return { handled: true, publicReply: `⚠️ 仅房主（${table.hostName}）或管理员可执行 .跳过。` };
           }

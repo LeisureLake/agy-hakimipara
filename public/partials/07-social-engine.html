@@ -1667,6 +1667,29 @@
             <div class="meta">开启时由当前角色卡担任汤主判定「是 / 不是 / 无关 / 破案」；关闭或 AI 暂停时自动降级 0-Token 本地关键词裁判。谁是卧底与数字炸弹全程 100% 0-Token 本地状态机运行。</div>
           </div>
         </label>
+        <label class="bili-switch-item">
+          <input type="checkbox" id="v2TabletopAllowPrefixless">
+          <div>
+            <strong>允许不带 <code>.</code> 前缀触发桌游指令</strong>
+            <div class="meta">默认关闭（需带 <code>.</code> / <code>。</code> 前缀）；开启后支持直接发「海龟汤」「谁是卧底」「数字炸弹」「上桌」「散桌」「提示」「发牌」等精确指令，普通闲聊不误触。</div>
+          </div>
+        </label>
+      </div>
+
+      <div class="row" style="margin-top:10px;gap:14px;flex-wrap:wrap;align-items:center">
+        <span class="meta" style="font-weight:600">启用子桌游：</span>
+        <label style="display:inline-flex;align-items:center;gap:6px;margin:0;font-size:12.5px;cursor:pointer">
+          <input class="u-w-auto" type="checkbox" id="v2TabletopGameSoup" checked>
+          <span>海龟汤</span>
+        </label>
+        <label style="display:inline-flex;align-items:center;gap:6px;margin:0;font-size:12.5px;cursor:pointer">
+          <input class="u-w-auto" type="checkbox" id="v2TabletopGameUndercover" checked>
+          <span>谁是卧底</span>
+        </label>
+        <label style="display:inline-flex;align-items:center;gap:6px;margin:0;font-size:12.5px;cursor:pointer">
+          <input class="u-w-auto" type="checkbox" id="v2TabletopGameBomb" checked>
+          <span>数字炸弹</span>
+        </label>
       </div>
 
       <div class="row" style="margin-top:10px;gap:10px;flex-wrap:wrap">

@@ -43,7 +43,9 @@ export function createTabletopRoutes(ctx) {
       ctx.atomicWriteJson(configFile, file);
       ctx.cfg.socialV2 = ctx.cfg.socialV2 && typeof ctx.cfg.socialV2 === 'object' ? ctx.cfg.socialV2 : {};
       ctx.cfg.socialV2.tabletop = next;
-      ctx.log?.(`控制台：已保存短局桌游配置 (enabled=${next.enabled}, idleMin=${next.idleTimeoutMinutes}, aiHost=${next.aiHost})`);
+      ctx.log?.(
+        `控制台：已保存短局桌游配置 (enabled=${next.enabled}, idleMin=${next.idleTimeoutMinutes}, aiHost=${next.aiHost}, games=${JSON.stringify(next.enabledGames)}, prefixless=${next.allowPrefixlessTrigger})`,
+      );
       sendJson({ ok: true, config: next });
       return true;
     }
