@@ -190,6 +190,15 @@ export function createSnapshotAndNoticesRuntime({
     const now = Date.now();
     const recentLimit = Number(cfg.socialV2?.context?.recentLimit) || 100;
     const activeScopeId = ownerContext?.isTargetKey?.(key) ? ownerContext.getActiveScopeId(key) : '';
+    const shouldRecordSqlite = Boolean(
+      sqliteMemory
+      && typeof sqliteMemory.recordEvent === 'function'
+      && cfg.socialV2?.memoryV2?.enabled !== false
+      && !ownerContext?.isTargetKey?.(key),
+    );
+    const sqliteGroupId = (typeof isGroupSessionKey === 'function' && isGroupSessionKey(key))
+      ? (typeof parsePlatformKey === 'function' ? (parsePlatformKey(key)?.id || '') : '')
+      : '';
     const cleanText = (raw) => redactKnownTokensOnly(String(raw ?? ''))
       .replace(/[\u0000-\u0008\u000B\u000C\u000E-\u001F\u007F]/g, '')
       .replace(/\s*\r?\n\s*/g, ' ')
@@ -207,6 +216,7 @@ export function createSnapshotAndNoticesRuntime({
           || String(userMessage.userId ?? '未知');
         const isOwner = Boolean(userMessage.isOwner);
         const msgId = userMessage.messageId != null && String(userMessage.messageId) !== '' ? String(userMessage.messageId) : null;
+        const msgTime = Number(userMessage.time) > 0 ? Number(userMessage.time) : now;
         st.recentMessages.push({
           seq,
           ...(msgId ? { messageId: msgId } : {}),
@@ -228,8 +238,21 @@ export function createSnapshotAndNoticesRuntime({
           hasMedia: false,
           forwardIds: [],
           hasForward: false,
-          time: Number(userMessage.time) > 0 ? Number(userMessage.time) : now,
+          time: msgTime,
         });
+        if (shouldRecordSqlite) {
+          sqliteMemory.recordEvent({
+            scope: key,
+            groupId: sqliteGroupId,
+            userId: userMessage.userId != null ? String(userMessage.userId) : '',
+            nickname: (sender && sender !== '私聊') ? sender : '',
+            text: plainStr || textStr,
+            isSelf: false,
+            isDirectToBot: Boolean(userMessage.quoteTargetIsSelf),
+            habitEvidence: false,
+            ts: msgTime,
+          });
+        }
         wrote += 1;
       }
     }
@@ -242,6 +265,7 @@ export function createSnapshotAndNoticesRuntime({
       if (!summary) continue;
       const seq = (Number.isSafeInteger(st.lastUnreadSeq) ? st.lastUnreadSeq : 0) + 1;
       st.lastUnreadSeq = seq;
+      const replyTime = now + (i + 1) * 10;
       st.recentMessages.push({
         seq,
         ...(activeScopeId ? { scopeId: activeScopeId } : {}),
@@ -252,8 +276,19 @@ export function createSnapshotAndNoticesRuntime({
         isOwner: false,
         ownerLabel: '',
         isSelf: true,
-        time: now + (i + 1) * 10,
+        time: replyTime,
       });
+      if (shouldRecordSqlite) {
+        sqliteMemory.recordEvent({
+          scope: key,
+          groupId: sqliteGroupId,
+          userId: (typeof getSelfUserId === 'function' ? getSelfUserId() : '') || '',
+          nickname: (typeof getSelfDisplayName === 'function' ? getSelfDisplayName() : '') || '我',
+          text: summary,
+          isSelf: true,
+          ts: replyTime,
+        });
+      }
       wrote += 1;
     }
 

@@ -667,11 +667,11 @@ export function createWakePromptAndScheduler(deps) {
       selfNames: selfNameCandidates,
       isPrivate: isPrivWakeNow,
       isOwner: Boolean(checkOwnerChat(key)),
-      directedWake: isPrivWakeNow || /^(?:atMention|nameMention|poke|bootstrap|direct)/i.test(String(reason || '')),
+      directedWake: isPrivWakeNow || /^(?:atMention|nameMention|bootstrap|direct)/i.test(String(reason || '')),
       lazyEnabled: onDemandActive || (cfg.socialV2?.fastPath?.lazyToolGuides !== false && studioCfg.proactiveStrategy !== 'contextual'),
     });
     const localMemeHit = Boolean(intentSniff.needsMemeCheck && typeof confirmedSlangListV2 === 'function' && hasConfirmedLocalSlangMatch(confirmedSlangListV2(key, { query: '', limit: 200 }), intentSniff.suspectedMeme?.plan || intentSniff.suspectedMeme?.candidate));
-    const suspectedMemeLine = (!providerActive && intentSniff.needsMemeCheck) ? buildSuspectedMemeTurnHint(intentSniff.suspectedMeme, { hasNativeSearchWeb, localAlreadyMatched: localMemeHit }) : '';
+    const suspectedMemeLine = (!providerActive && intentSniff.needsMemeCheck) ? buildSuspectedMemeTurnHint(intentSniff.suspectedMeme, { hasNativeSearchWeb, hasLocalHit: localMemeHit }) : '';
     const stickerLine = stickerCfg.enabled === false
       ? ''
       : (!stickerGate.allowed
@@ -843,9 +843,10 @@ export function createWakePromptAndScheduler(deps) {
     {
       const canonLeaseKey = canonicalV2Key(key) || key;
       hostLookupUsedKeys.delete(canonLeaseKey);
-      if (reason !== 'bootstrap') syncWakeImageTaskLease({ key: canonLeaseKey, intentSniff, imagegenAllowed: imagegenAllowedForSession, conversationId: st?.lastConversationId || '', triggerUserId: st?.lastWakeOwnerCtx?.triggerUserId || '' });
+      const imageTask = reason !== 'bootstrap' ? syncWakeImageTaskLease({ key: canonLeaseKey, intentSniff, imagegenAllowed: imagegenAllowedForSession, conversationId: st?.lastConversationId || '', triggerUserId: st?.lastWakeOwnerCtx?.triggerUserId || '' }) : null;
+      if (reason !== 'bootstrap') st._activeImageTask = imageTask ? { taskId: imageTask.id, requesterUserIds: [...imageTask.requesterSet], expiresAt: imageTask.expiresAt } : null;
       if (turnRoPolicy.enforceTextReadOnly || turnRoPolicy.enforceActionGate) {
-        activeTurnReadOnlyLeases.set(canonLeaseKey, { ...turnRoPolicy, expiresAt: Date.now() + 120_000 });
+        activeTurnReadOnlyLeases.set(canonLeaseKey, { ...turnRoPolicy, ...(imageTask ? { imageTaskId: imageTask.id, imageGenUserIds: [...imageTask.requesterSet] } : {}), expiresAt: Date.now() + 120_000 });
       } else {
         activeTurnReadOnlyLeases.delete(canonLeaseKey);
       }

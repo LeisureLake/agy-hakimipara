@@ -425,7 +425,7 @@ export function createMuxAndNoticeRuntime({
               const resultError = frame.event.data?.message?.isError === true || resultBlock?.isError === true;
               const errorText = resultError ? String(resultBlock?.text ?? resultBlock?.error ?? frame.event.data?.message?.error ?? '') : '';
               if (!resultError && key && toolName === 'generate_image') {
-                recordGenerated(ROOT, canonicalV2Key(key) || key, resultBlock?.text);
+                recordGenerated(ROOT, canonicalV2Key(key) || key, resultBlock?.text, Date.now(), { activeTask: getSocialV2State?.(key)?._activeImageTask, lease: activeTurnReadOnlyLeases?.get?.(canonicalV2Key(key) || key) });
               }
               if (key) observeFactCheckToolResult(pendingFactCheckByKey?.get(key), toolName, callId, { isError: resultError, outputText: String(resultBlock?.text ?? '') });
               appendToolLog({

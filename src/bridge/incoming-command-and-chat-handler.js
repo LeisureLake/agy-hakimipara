@@ -1116,10 +1116,15 @@ export function createIncomingCommandAndChatHandler({
       && !/^\/成语(?:加白|移白|白名单)(?:\s|$)/u.test(strippedIdiomText);
     if (extensionManager && !isBuiltinIdiomSlash) {
       const extCtx = { sessionKey: key, kind, id, userId: event.user_id, isOwner, text: plainContent, rawText: textContent };
+      const formatExtActivity = (raw, maxLen = 60) => truncateText(
+        String(raw ?? '').replace(/\s*\r?\n\s*/g, ' ').trim(),
+        maxLen,
+      );
+      const extSenderLabel = kind === 'group'
+        ? (sanitizeDisplayName(event.sender?.card || event.sender?.nickname) || String(event.user_id))
+        : (sanitizeDisplayName(event.sender?.nickname || event.sender?.card) || '私聊');
       const buildExtHistoryUserMessage = () => ({
-        sender: kind === 'group'
-          ? (sanitizeDisplayName(event.sender?.card || event.sender?.nickname) || String(event.user_id))
-          : (sanitizeDisplayName(event.sender?.nickname || event.sender?.card) || '私聊'),
+        sender: extSenderLabel,
         userId: event.user_id ?? null,
         text: textContent,
         plain: plainContent,
@@ -1169,6 +1174,25 @@ export function createIncomingCommandAndChatHandler({
           if (stHist.recentMessages.length > recentLimit) {
             stHist.recentMessages.splice(0, stHist.recentMessages.length - recentLimit);
           }
+          if (
+            sqliteMemory
+            && typeof sqliteMemory.recordEvent === 'function'
+            && cfg.socialV2?.memoryV2?.enabled !== false
+            && !ownerContext?.isTargetKey?.(key)
+          ) {
+            const gm = /^(?:(?:qq|wechat):)?group:(\d+)/i.exec(String(key || ''));
+            sqliteMemory.recordEvent({
+              scope: key,
+              groupId: gm ? gm[1] : '',
+              userId: um.userId != null ? String(um.userId) : '',
+              nickname: (um.sender && um.sender !== '私聊') ? um.sender : '',
+              text: truncateText(String(um.plain || um.text), 200),
+              isSelf: false,
+              isDirectToBot: Boolean(um.quoteTargetIsSelf),
+              habitEvidence: false,
+              ts: um.time,
+            });
+          }
         }
         const summaries = replyItems
           .map((item) => truncateText(String(item?.historySummary || item?.reply || '').trim(), 200))
@@ -1188,14 +1212,20 @@ export function createIncomingCommandAndChatHandler({
               { includeUserMessage: true },
             );
           }
+          const cmdSummary = formatExtActivity(cmdRes.historySummary || cmdRes.reply, 60);
+          appendActivity?.(`${key} [ext:${cmdRes.extensionId || 'cmd'}] ${extSenderLabel}：${formatExtActivity(plainContent, 60)}${cmdSummary ? ` -> ${cmdSummary}` : ''}`);
           return;
         }
       }
       const msgHook = await extensionManager.runHook('onMessage', extCtx);
       const fallbackHistoryRecords = [];
+      const repliedEntries = [];
       if (Array.isArray(msgHook?.replies)) {
         for (const r of msgHook.replies) {
-          if (r?.reply) await sendToQQ(key, r.reply);
+          if (r?.reply) {
+            await sendToQQ(key, r.reply);
+            repliedEntries.push(r);
+          }
           if (r?.recordToHistory === true) {
             fallbackHistoryRecords.push({ extensionId: r.extensionId, reply: r.reply, historySummary: r.historySummary });
           }
@@ -1207,6 +1237,23 @@ export function createIncomingCommandAndChatHandler({
         : fallbackHistoryRecords;
       if (effectiveHistoryRecords.length > 0) {
         writeExtensionHistory(effectiveHistoryRecords, { includeUserMessage: isBlockedByExt });
+      }
+      if (isBlockedByExt || repliedEntries.length > 0 || effectiveHistoryRecords.length > 0) {
+        const extIds = [...new Set(
+          [...repliedEntries, ...effectiveHistoryRecords]
+            .map((r) => String(r?.extensionId || '').trim())
+            .filter(Boolean),
+        )];
+        const extTag = extIds.length > 0 ? extIds.join(',') : 'hook';
+        const replySummary = formatExtActivity(
+          effectiveHistoryRecords[0]?.historySummary
+            || effectiveHistoryRecords[0]?.reply
+            || repliedEntries[0]?.historySummary
+            || repliedEntries[0]?.reply
+            || (isBlockedByExt ? '已拦截' : ''),
+          60,
+        );
+        appendActivity?.(`${key} [ext:${extTag}] ${extSenderLabel}：${formatExtActivity(plainContent, 60)}${replySummary ? ` -> ${replySummary}` : ''}`);
       }
       if (isBlockedByExt) {
         log(`[extensions] 消息已被扩展钩子拦截 ${key}`);

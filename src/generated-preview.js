@@ -4,6 +4,7 @@ import { sniffImage } from './media-normalize.js';
 
 const receipts = new Map();
 const authorizedTasks = new Map();
+let nextTaskSeq = 1;
 export const GENERATED_IMAGE_TASK_TTL_MS = 10 * 60000;
 const lifetime = GENERATED_IMAGE_TASK_TTL_MS;
 const EXPIRED_TASK_RETENTION_MS = 60 * 60000;
@@ -72,6 +73,7 @@ export function authorizeGeneratedImageTask({
     }
   }
   const task = {
+    id: `imgtask_${now}_${nextTaskSeq++}`,
     key: normKey,
     requesterSet: new Set(reqIds),
     conversationId: String(conversationId ?? '').trim(),
@@ -100,11 +102,37 @@ export function recordGenerated(root, key, output, now = Date.now(), meta = {}) 
   for (const match of normalized.matchAll(/([^\0\s"'<>()\[\]]+\/\.gemini\/antigravity[^\/]*\/brain\/[\w-]+\/[\w.-]+\.(?:png|jpe?g|gif|webp))(?=$|[\s"'<>),\]])/gi)) {
     candidateFiles.add(path.resolve(match[1]));
   }
+  const activeTask = meta?.activeTask && meta.activeTask.expiresAt >= now ? meta.activeTask : null;
+  const validLease = meta?.lease && meta.lease.expiresAt >= now ? meta.lease : null;
+  const metaTaskId = String(
+    meta?.taskId ?? activeTask?.taskId ?? validLease?.imageTaskId ?? '',
+  ).trim();
   const reqIds = [...new Set(
-    [meta?.requesterUserId, ...(Array.isArray(meta?.requesterUserIds) ? meta.requesterUserIds : [])]
+    [
+      meta?.requesterUserId,
+      ...(Array.isArray(meta?.requesterUserIds) ? meta.requesterUserIds : []),
+      ...(Array.isArray(activeTask?.requesterUserIds) ? activeTask.requesterUserIds : []),
+      ...(!activeTask && Array.isArray(validLease?.imageGenUserIds) ? validLease.imageGenUserIds : []),
+    ]
       .map((u) => String(u ?? '').trim())
       .filter(Boolean),
   )];
+  const activeList = (authorizedTasks.get(normKey) || [])
+    .filter((t) => now <= t.expiresAt && now + 1000 >= t.authorizedAt);
+  let targetTask = null;
+  if (metaTaskId) {
+    targetTask = activeList.find((t) => t.id === metaTaskId) || null;
+  } else if (reqIds.length > 0) {
+    targetTask = activeList.findLast((t) => reqIds.some((uid) => t.requesterSet.has(uid)))
+      || activeList.findLast((t) => t.requesterSet.size === 0)
+      || null;
+  } else if (activeList.length > 0) {
+    targetTask = activeList[activeList.length - 1];
+  }
+  const effectiveTaskId = targetTask?.id || metaTaskId || '';
+  const effectiveReqIds = reqIds.length > 0
+    ? reqIds
+    : (targetTask?.requesterSet?.size ? [...targetTask.requesterSet] : []);
   for (const file of candidateFiles) {
     try {
       const stat = regular(file, now, 16 * 1024 * 1024, lifetime);
@@ -115,14 +143,12 @@ export function recordGenerated(root, key, output, now = Date.now(), meta = {}) 
         ino: stat.ino,
         mtime: stat.mtimeMs,
         size: stat.size,
-        requesterSet: reqIds.length ? new Set(reqIds) : null,
+        taskId: effectiveTaskId,
+        requesterSet: effectiveReqIds.length ? new Set(effectiveReqIds) : null,
       });
       if (receipts.size > 128) receipts.delete(receipts.keys().next().value);
-      const list = authorizedTasks.get(normKey) || [];
-      for (const t of list) {
-        if (now <= t.expiresAt && now + 1000 >= t.authorizedAt) {
-          t.files.add(file);
-        }
+      if (targetTask) {
+        targetTask.files.add(file);
       }
     } catch {}
   }
@@ -221,17 +247,43 @@ export function verifyGeneratedImageResend({
   }
 
   const item = receipts.get(realFile);
-  const receiptBound = Boolean(
+  const matchedTaskIds = new Set(requesterMatched.map((t) => t.id).filter(Boolean));
+  const receiptStatMatches = Boolean(
     item
     && item.key === normKey
     && now - item.at <= maxTtl
     && item.ino === stat.ino
-    && item.mtime === stat.mtimeMs
-    && (!item.requesterSet?.size || isOwner || reqIds.some((uid) => item.requesterSet.has(uid))),
+    && item.mtime === stat.mtimeMs,
+  );
+  if (receiptStatMatches && !isOwner) {
+    const taskMismatch = Boolean(item.taskId && !matchedTaskIds.has(item.taskId));
+    const requesterMismatch = Boolean(item.requesterSet?.size && !reqIds.some((uid) => item.requesterSet.has(uid)));
+    if (taskMismatch || requesterMismatch) {
+      return {
+        allowed: false,
+        status: 403,
+        code: 'resend_unbound_artifact',
+        error: '补发成图拦截：目标图片属于同群其他成员的生图任务，禁止跨用户补发。',
+      };
+    }
+  }
+  const receiptBound = Boolean(
+    receiptStatMatches
+    && (
+      isOwner
+      || (
+        (!item.taskId || matchedTaskIds.has(item.taskId))
+        && (!item.requesterSet?.size || reqIds.some((uid) => item.requesterSet.has(uid)))
+      )
+    ),
+  );
+  const hasOtherRequesterActiveTask = Boolean(
+    isGroup && activeTasks.some((t) => t.requesterSet.size > 0 && !reqIds.some((uid) => t.requesterSet.has(uid))),
   );
   const roots = Array.isArray(brainRoots) ? brainRoots : [];
   const taskBound = requesterMatched.some((t) => {
     if (t.files.has(realFile)) return true;
+    if (receiptStatMatches || (!isOwner && hasOtherRequesterActiveTask)) return false;
     const conv = t.conversationId || conversationId;
     if (conv && /^[\w-]+$/.test(conv) && roots.some((r) => path.dirname(realFile) === path.resolve(r, conv))) {
       return stat.mtimeMs >= t.authorizedAt - 2000 && stat.mtimeMs <= t.expiresAt;
@@ -253,4 +305,5 @@ export function verifyGeneratedImageResend({
 export function clearGeneratedImageTasksForTest() {
   receipts.clear();
   authorizedTasks.clear();
+  nextTaskSeq = 1;
 }
