@@ -141,6 +141,8 @@ commands: {
     return {
       handled: true,
       reply: `收到指令：${args || '无参数'}`,
+      recordToHistory: true,         // 可选（默认 false）：仅写入近期历史，不触发模型唤醒（保持 0-Token）
+      historySummary: '已返回示例结果', // 可选（≤ 200 字）：用精简摘要代替冗长原始回复入库
     };
   },
 }
@@ -168,7 +170,8 @@ actions: {
 
 ### 4.4 `hooks`（消息与唤醒生命周期）
 
-- `onMessage({ sessionKey, text, config })`：返回 `{ block?: boolean, reply?: string }`。
+- `onMessage({ sessionKey, text, config })`：返回 `{ block?: boolean, reply?: string, recordToHistory?: boolean, historySummary?: string }`。
+  - **可选写入近期历史（默认 `false`，保持 0-Token）**：当拦截了用户消息（`block: true`）或斜杠命令（`handled: true`）且希望后续聊天时大模型了解这段互动上下文，可显式返回 `recordToHistory: true`；宿主会将该条用户消息与回复仅记入会话 `recentMessages`（绝不写入 `unread`，不触发唤醒）。若原始回复较长，可同时提供 `historySummary`（自动清洗控制字符并截断至 **200 字**）以精简上下文占用。
 - `onBeforeWake({ sessionKey, reason, unreadCount, isOwnerSession, recentUserText, config })`：
   - 返回 `{ skip?: boolean, extraPrompt?: string }`。
   - **按话题按需注入上下文（v4.1.6+ 通用原语）**：
