@@ -3,7 +3,7 @@
  *
  * 参考 dsh-douyin-agent 有限自主观看与严格安全护栏设计：
  * - 北京时间每日允许时段限制（防半夜刷屏失控）
- * - 单轮严格定时上限（默认 10 分钟，到点强制暂停视频并生成日报）
+ * - 单轮定时上限（默认 10 分钟，到点停止观看、尝试暂停已连接页面并生成日报）
  * - 遇到登录框或验证码/滑块立即安全停机并提示用户手动操作，绝不绕过
  * - 兴趣与观看记录仅基于实际观察过的视频，可同步趣事到跨端共享记忆（QQ 群自然提及）
  */
@@ -326,6 +326,7 @@ export function createDouyinWatchManager({
     lastStepAt: 0,
     stepsDone: 0,
     stopReason: '',
+    pauseStatus: 'not_requested',
     lastError: '',
     lastDecision: null,
     lastStoryboardBase64: '',
@@ -469,7 +470,7 @@ export function createDouyinWatchManager({
   async function runOneWatchStep(nowMs = Date.now()) {
     if (!runtime.running) return;
     if (nowMs >= runtime.expiresAt) {
-      await stopAutonomousWatch('本轮限时已到（自动暂停视频）', { pauseBrowser: true });
+      await stopAutonomousWatch('本轮限时已到', { pauseBrowser: true });
       return;
     }
     const cfg = normalizeDouyinConfig(getConfig());
@@ -491,8 +492,8 @@ export function createDouyinWatchManager({
 
       if (obs?.state?.captchaDetected || obs?.state?.loginRequired) {
         const reason = obs.state.captchaDetected
-          ? '检测到抖音安全验证/滑块，已安全暂停，请在专用浏览器手动完成后再继续'
-          : '检测到抖音登录弹窗，已安全暂停，请先在专用浏览器扫码登录';
+          ? '检测到抖音安全验证/滑块，已停止自主观看，请在专用浏览器手动完成后再继续'
+          : '检测到抖音登录弹窗，已停止自主观看，请先在专用浏览器扫码登录';
         await stopAutonomousWatch(reason, { pauseBrowser: true });
         return;
       }
@@ -583,6 +584,16 @@ export function createDouyinWatchManager({
     }
   }
 
+  async function pauseForStop(epoch) {
+    try {
+      const result = await cdp.pause({ onlyIfConnected: true });
+      // 新一轮可能已经开始，旧回执不能更新它的状态。
+      if (epoch === watchStartEpoch && result?.paused === true && result.ok !== false) {
+        runtime.pauseStatus = 'confirmed';
+      }
+    } catch {} // 断线或执行失败时保留未确认状态。
+  }
+
   async function startAutonomousWatch(nowMs = Date.now()) {
     const cfg = normalizeDouyinConfig(getConfig());
     if (!cfg.enabled) {
@@ -602,7 +613,7 @@ export function createDouyinWatchManager({
     const flushCancelledStartPause = async () => {
       if (cancelledPauseAtEpoch === watchStartEpoch && cdp) {
         cancelledPauseAtEpoch = 0;
-        try { await cdp.pause({ onlyIfConnected: true }); } catch {}
+        await pauseForStop(watchStartEpoch);
       }
     };
     const task = (async () => {
@@ -631,6 +642,7 @@ export function createDouyinWatchManager({
       runtime.expiresAt = nowMs + cfg.sessionMinutes * 60_000;
       runtime.stepsDone = 0;
       runtime.stopReason = '';
+      runtime.pauseStatus = 'not_requested';
       runtime.lastError = '';
 
       const intervalMs = Math.max(8000, cfg.stepIntervalSec * 1000);
@@ -668,9 +680,10 @@ export function createDouyinWatchManager({
     const wasRunning = runtime.running;
     runtime.running = false;
     runtime.stopReason = String(reason || '');
+    runtime.pauseStatus = (wasRunning || hadInFlightStart) && pauseBrowser ? 'unconfirmed' : 'not_requested';
     // 桥接退出也会走这里。空闲时不碰浏览器，观看中也只暂停已有的播放页。
     if (wasRunning && pauseBrowser && cdp) {
-      try { await cdp.pause({ onlyIfConnected: true }); } catch {}
+      await pauseForStop(stopEpoch);
     }
     if (wasRunning && state.history.length > 0) {
       try { generateDailyReport(); } catch {}
@@ -1302,6 +1315,7 @@ export function createDouyinWatchManager({
       remainSec,
       stepsDone: runtime.stepsDone,
       stopReason: runtime.stopReason,
+      pauseStatus: runtime.pauseStatus,
       lastError: runtime.lastError,
       lastStepAt: runtime.lastStepAt,
       lastDecision: runtime.lastDecision,

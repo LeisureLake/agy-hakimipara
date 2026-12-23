@@ -1354,8 +1354,12 @@ export function createDouyinCdpController({
     // 停止清理不能为暂停而拉起浏览器、打开标签或在读取状态时重连。
     const s = onlyIfConnected ? session : await ensureConnectedPage();
     if (onlyIfConnected && (!s || s.closed)) return;
-    await s.evalJs('document.querySelectorAll("video").forEach(v => { try { v.pause(); } catch {} }); true;', { userGesture: true });
-    if (onlyIfConnected) return;
+    const paused = await s.evalJs(`(() => {
+      const videos = Array.from(document.querySelectorAll('video'));
+      for (const video of videos) { try { video.pause(); } catch {} }
+      return videos.length > 0 && videos.every(video => video.paused === true);
+    })()`, { userGesture: true });
+    if (onlyIfConnected) return { paused: paused === true };
     await sleep(120);
     return getPageState();
   }
@@ -1430,8 +1434,12 @@ export function createDouyinCdpController({
     return getPageState();
   }
 
-  async function capturePreviewFrame({ maxWidth = 560, lite = false } = {}) {
-    const s = await ensureConnectedPage();
+  async function capturePreviewFrame({ maxWidth = 560, lite = false, onlyIfConnected = false } = {}) {
+    // 自动抓帧只用已有连接。不能因为上一次抓帧超时而在回读时重新启动浏览器。
+    const s = onlyIfConnected ? session : await ensureConnectedPage();
+    const disconnected = { ok: true, skipped: 'disconnected' };
+    if (onlyIfConnected && (!s || s.closed)) return disconnected;
+    const readState = () => getPageStateForSession(onlyIfConnected ? s : null);
     if (lite) {
       let cap = null;
       try {
@@ -1460,7 +1468,9 @@ export function createDouyinCdpController({
           fallbackScreenshot = true;
         }
       }
-      const fallbackState = cap?.state || await getPageState().catch(() => null);
+      if (onlyIfConnected && s.closed) return disconnected;
+      const fallbackState = cap?.state || await readState().catch(() => null);
+      if (onlyIfConnected && s.closed) return disconnected;
       return {
         ok: true,
         state: fallbackState,
@@ -1472,11 +1482,12 @@ export function createDouyinCdpController({
       };
     }
 
-    const state = await getPageState();
+    const state = await readState();
     let cap = null;
     try {
       cap = await s.evalJs(buildSingleFrameCaptureExpr(maxWidth), { timeoutMs: 5000 });
     } catch {}
+    if (onlyIfConnected && s.closed) return disconnected;
     let previewBase64 = cap?.ok && cap.base64 ? cap.base64 : '';
     let fallbackScreenshot = false;
     if (!previewBase64 && windowState !== 'minimized') {
