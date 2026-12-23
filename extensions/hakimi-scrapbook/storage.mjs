@@ -142,28 +142,34 @@ export function storage(home) {
   }
   // The active book is the commit point. Before that rename the source is
   // untouched. After it, a matching staged copy is the next automatic backup.
+  function isNextBackup(active,prior,identity) {
+    check(active && active.binding===prior.binding,'请先检查恢复中的备份')
+    if(active.rev===prior.rev) {
+      check(hash(JSON.stringify(active))===identity,'请先检查恢复中的备份')
+      return false
+    }
+    check(active.rollbackRev===prior.rev,'请先检查恢复中的备份')
+    return true
+  }
   function finishRotation() {
     const pending=raw('rollback')
     if(pending===null) return
-    const prior=decode(pending), active=read()
-    check(active && active.binding===prior.binding,'请先检查恢复中的备份')
-    if(active.rev===prior.rev) {
-      check(JSON.stringify(active)===pending,'请先检查恢复中的备份')
+    if(!isNextBackup(read(),decode(pending),hash(pending))) {
       fs.unlinkSync(file('rollback'))
       return
     }
-    check(active.rollbackRev===prior.rev,'请先检查恢复中的备份')
     inspect(file('previous'))
     fs.renameSync(file('rollback'),file('previous'))
   }
-  function commit(prior,next,{isolate=false}={}) {
-    // Validate both images before staging. If the book rename fails the
-    // last successful backup is still in place. The next lock settles either case.
+  function commit(prior,next,{isolate=false,staged=false}={}) {
+    // Preflight both images before settling a confirmed restore. If staging
+    // the new book fails, the last committed rollback target stays available.
     next.rollbackRev=prior.rev
     const data=encode(next)
     const backup=encode(prior)
     inspect(file('previous'))
     if(isolate) preservePending()
+    else if(staged) finishRotation()
     replace('rollback',backup)
     replace('book',data)
     try {
@@ -220,13 +226,18 @@ export function storage(home) {
   }
   // Only explicit recovery can inspect an unreadable book. Never follow a
   // link or load an oversized file. A corrupt image is evidence, not a source.
-  function recoveryImage(n) {
+  function fileImage(n) {
     const f=file(n)
     const st=inspect(f)
     if(!st) return null
     if(st.size>maxFile) return {identity:[st.dev,st.ino,st.size,st.mtimeMs,st.ctimeMs]}
     const bytes=fs.readFileSync(f)
-    const identity=hash(bytes)
+    return {identity:hash(bytes),bytes}
+  }
+  function recoveryImage(n) {
+    const image=fileImage(n)
+    if(!image?.bytes) return image
+    const {bytes,identity}=image
     try { return {identity,book:decode(bytes.toString('utf8'))} }
     catch { return {identity} }
   }
@@ -244,26 +255,34 @@ export function storage(home) {
     const ticket=hash(JSON.stringify(['current',active.identity,pending.identity]))
     return {data:active.book,ticket}
   }
-  function snapshot(name,preview=false) {
+  function snapshot(name) {
     check(['snapshot','previous'].includes(name),'请选择本机备份')
     const active=recoveryImage('book')
     const b=active?.book
-    let pending=recoveryImage('rollback')
-    // Only preview can settle a valid pending rotation. If one appeared
-    // since preview, do not move it on the strength of a stale ticket.
-    if(b && pending?.book) {
-      check(preview,'请重新预览备份')
-      finishRotation()
-      pending=null
-    }
+    const pending=recoveryImage('rollback')
+    // Resolve the logical previous revision without moving either backup.
+    // A duplicate from before the commit point is not a recovery source.
+    const verified=!!(b && pending?.book)
+    const staged=verified && isNextBackup(b,pending.book,pending.identity)
     const preserved=!b && !pending ? recoveryImage('interrupted') : null
-    const s=raw(name)
-    check(s!==null,'该备份尚不存在')
-    const data=decode(s)
+    const previous=(b || name==='previous') ? fileImage('previous') : null
+    let data,source
+    if(name==='previous' && staged) {
+      data=pending.book
+      source=pending.identity
+    } else {
+      const selected=name==='previous'?previous:fileImage(name)
+      check(selected,'该备份尚不存在')
+      check(selected.bytes,'文件超出容量，请检查备份')
+      data=decode(selected.bytes.toString('utf8'))
+      source=selected.identity
+    }
     const known=b || pending?.book || preserved?.book
     if(known) check(known.binding===data.binding,'不允许跨册恢复')
-    const ticket=hash(JSON.stringify([name,s,active?.identity,pending?.identity,preserved?.identity]))
-    return {data,b,damaged:!!active && !b,pending:!!pending,ticket}
+    // Also bind the physical backup that a successful restore would replace.
+    const ticket=hash(JSON.stringify([name,source,active?.identity,pending?.identity,
+      previous?.identity,preserved?.identity]))
+    return {data,b,damaged:!!active && !b,pending:!!pending && !verified,staged,ticket}
   }
   return {
     read,bind,belongs:key=>belongs(read(),key),
@@ -276,8 +295,8 @@ export function storage(home) {
     write:(rev,fn)=>withRotation(()=>change(current(rev),fn)),
     backup:rev=>withRotation(()=>{ const b=current(rev); replace('snapshot',encode(b)); return b }),
     preview:name=>underLock(()=>{
-      const {data,ticket,pending,b}=name==='current'?isolation():snapshot(name,true)
-      return {ticket,count:data.pages.length,at:data.updated,pending:!!pending,canIsolate:!!(b && pending)}
+      const {data,ticket,pending,b,staged}=name==='current'?isolation():snapshot(name)
+      return {ticket,count:data.pages.length,at:data.updated,pending:!!pending,canIsolate:!!(b && pending),staged:!!staged}
     }),
     isolate:ticket=>underLock(()=>{
       const current=isolation()
@@ -290,7 +309,7 @@ export function storage(home) {
       check(s.ticket===ticket,'请重新预览备份')
       const next={...s.data,rev:randomUUID(),updated:Date.now(),recall:false,enabled:false}
       delete next.rollbackRev
-      if(s.b) return commit(s.b,next,{isolate:s.pending})
+      if(s.b) return commit(s.b,next,{isolate:s.pending,staged:s.staged})
       const data=encode(next)
       if(s.damaged) check(!inspect(file('damaged')),'请先停用插件，另存并移走原位置的损坏副本')
       if(s.pending) preservePending()

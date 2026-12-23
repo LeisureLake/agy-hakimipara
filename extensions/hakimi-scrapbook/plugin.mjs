@@ -318,7 +318,7 @@ export function createPlugin(home,clock=Date.now) {
   }
 
   return {
-    id:'hakimi-scrapbook',name:'猫猫的私藏册',version:'0.1.5',module:'daily',
+    id:'hakimi-scrapbook',name:'猫猫的私藏册',version:'0.1.6',module:'daily',
     capsuleId:'hakimi-scrapbook',capsuleLabel:'私藏册',
     description:'用心情签翻找歌曲与影像，保留每次重温的新感受。仅主人 QQ 私聊，本地保存。',
     commands:{'/私藏':command},

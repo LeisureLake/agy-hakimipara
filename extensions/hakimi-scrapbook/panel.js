@@ -220,9 +220,11 @@ async function preview(name) {
       ],'确认隔离',()=>change('isolate',{ticket:x.ticket},'已隔离损坏副本，当前册和开关保持不变。'))
       return
     }
-    const label=name==='snapshot'?'手动快照':x.canIsolate?'自动备份（可能较早）':'上次写入前的备份'
+    const label=name==='snapshot'?'手动快照':x.staged?'上次写入前的备份（暂存的上一版）':
+      x.canIsolate?'自动备份（可能较早）':'上次写入前的备份'
     const details=[node('p',label+' · '+date(x.at)+' · 共 '+x.count+' 页。恢复将替换当前内容，并暂停聊天和回忆。')]
-    if(x.canIsolate) details.push(node('p','损坏的暂存副本将另存为 interrupted.json。若只想解除写入阻塞，请取消并在册子设置中选择「'+keepLabel+'」。'))
+    if(x.staged) details.push(node('p','预览未改动备份。确认恢复会先完成上次的备份切换，替换较早的自动备份。恢复成功后，可回退到当前册。'))
+    else if(x.canIsolate) details.push(node('p','损坏的暂存副本将另存为 interrupted.json。若只想解除写入阻塞，请取消并在册子设置中选择「'+keepLabel+'」。'))
     else if(x.pending) details.push(node('p','检测到上次备份切换中断。确认后会在本机另存中断副本，只恢复上面选定的内容。'))
     details.push(node('p','恢复后请重新在主人私聊开启。'))
     modal('恢复前确认',details,'确认恢复',()=>change('recover',{name,ticket:x.ticket},'已恢复，聊天和回忆已暂停。'))
