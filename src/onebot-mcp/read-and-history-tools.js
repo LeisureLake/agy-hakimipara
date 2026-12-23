@@ -1212,7 +1212,7 @@ export function registerBiliAndDouyinMcpTools({
     'douyin_watch_control',
     '启动/停止有限时长自主刷抖音（严格受控制台北京时间时段与单轮分钟上限限制，遇验证立即停机），或生成今日 Markdown 观看日报。',
     {
-      action: z.enum(['start', 'stop', 'report']).describe('start 开始自主观看 / stop 停止并暂停 / report 生成今日观看日报'),
+      action: z.enum(['start', 'stop', 'report']).describe('start 开始自主观看 / stop 停止自主观看并尝试暂停原视频，只有 watch.pauseStatus 为 confirmed 才确认暂停，unconfirmed 为未确认，not_requested 为未请求 / report 生成今日观看日报'),
       date: z.string().optional().describe('仅 report 可选：指定日期 YYYY-MM-DD'),
       token: z.string().optional().describe('可选：当前唤醒会话令牌'),
     },

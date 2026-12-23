@@ -3,7 +3,7 @@
  *
  * 参考 dsh-douyin-agent 有限自主观看与严格安全护栏设计：
  * - 北京时间每日允许时段限制（防半夜刷屏失控）
- * - 单轮严格定时上限（默认 10 分钟，到点强制暂停视频并生成日报）
+ * - 单轮定时上限（默认 10 分钟，到点停止观看、尝试暂停原视频并生成日报）
  * - 遇到登录框或验证码/滑块立即安全停机并提示用户手动操作，绝不绕过
  * - 兴趣与观看记录仅基于实际观察过的视频，可同步趣事到跨端共享记忆（QQ 群自然提及）
  */
@@ -332,9 +332,8 @@ export function createDouyinWatchManager({
     lastAudio: null,
     lastState: null,
   };
-  let loopTimer = null;
-  let stepBusy = false;
-  let startingPromise = null;
+  let currentWatch = null;
+  let cleanup = Promise.resolve();
   const chatPoller = {
     running: false,
     busy: false,
@@ -466,8 +465,10 @@ export function createDouyinWatchManager({
 
   async function runOneWatchStep(nowMs = Date.now()) {
     if (!runtime.running) return;
+    const run = currentWatch;
+    const { signal } = run.controller;
     if (nowMs >= runtime.expiresAt) {
-      await stopAutonomousWatch('本轮限时已到（自动暂停视频）', { pauseBrowser: true });
+      await stopAutonomousWatch('本轮限时已到', { expired: true });
       return;
     }
     const cfg = normalizeDouyinConfig(getConfig());
@@ -475,12 +476,12 @@ export function createDouyinWatchManager({
       await stopAutonomousWatch(`已超出每日允许刷抖音时段 (${cfg.allowedStartHour}:00~${cfg.allowedEndHour}:59)`, { pauseBrowser: true });
       return;
     }
-    if (stepBusy) return;
+    if (run.stepBusy) return;
 
-    stepBusy = true;
+    run.stepBusy = true;
     try {
-      const obs = await cdp.observeVideo({ seconds: 3, frames: 6 });
-      if (!runtime.running) return;
+      const obs = await cdp.observeVideo({ seconds: 3, frames: 6, signal });
+      if (signal.aborted) return;
       runtime.lastStepAt = Date.now();
       runtime.lastState = obs?.state || null;
       if (obs?.storyboardBase64) {
@@ -489,8 +490,8 @@ export function createDouyinWatchManager({
 
       if (obs?.state?.captchaDetected || obs?.state?.loginRequired) {
         const reason = obs.state.captchaDetected
-          ? '检测到抖音安全验证/滑块，已安全暂停，请在专用浏览器手动完成后再继续'
-          : '检测到抖音登录弹窗，已安全暂停，请先在专用浏览器扫码登录';
+          ? '检测到抖音安全验证/滑块，已停止自主观看，请在专用浏览器手动完成后再继续'
+          : '检测到抖音登录弹窗，已停止自主观看，请先在专用浏览器扫码登录';
         await stopAutonomousWatch(reason, { pauseBrowser: true });
         return;
       }
@@ -513,7 +514,7 @@ export function createDouyinWatchManager({
             state: obs.state || {},
             storyboardBase64: obs.storyboardBase64 || '',
           });
-          if (!runtime.running) return;
+          if (signal.aborted) return;
           if (llmOut && typeof llmOut === 'object') {
             const act = ['next', 'continue', 'search', 'stop'].includes(llmOut.action) ? llmOut.action : 'next';
             decision = {
@@ -530,7 +531,7 @@ export function createDouyinWatchManager({
         }
       }
 
-      if (!runtime.running) return;
+      if (signal.aborted) return;
       runtime.lastDecision = decision;
       runtime.stepsDone += 1;
 
@@ -558,26 +559,28 @@ export function createDouyinWatchManager({
         } catch {}
       }
 
+      if (signal.aborted) return;
       if (decision.action === 'stop') {
         await stopAutonomousWatch('模型判断本轮观看已够，主动结束观看', { pauseBrowser: true });
       } else if (decision.action === 'search' && decision.query) {
-        const sr = await cdp.search(decision.query);
-        if (sr?.results?.length > 0) {
-          await cdp.openVideo({ index: 0 });
+        const sr = await cdp.search(decision.query, { signal });
+        if (!signal.aborted && sr?.results?.length > 0) {
+          await cdp.openVideo({ index: 0, signal });
         }
       } else if (decision.action === 'continue') {
-        await cdp.play().catch(() => {});
+        await cdp.play({ signal }).catch(() => {});
       } else {
-        await cdp.nextVideo();
+        await cdp.nextVideo({ signal });
       }
     } catch (err) {
+      if (signal.aborted) return;
       runtime.lastError = String(err?.message ?? err).slice(0, 180);
       log(`[douyin-watch] 观看步骤异常: ${runtime.lastError}`);
       if (/未找到|无法连接|标签页/.test(runtime.lastError)) {
         await stopAutonomousWatch(`浏览器连接中断：${runtime.lastError}`, { pauseBrowser: false });
       }
     } finally {
-      stepBusy = false;
+      run.stepBusy = false;
     }
   }
 
@@ -592,23 +595,27 @@ export function createDouyinWatchManager({
     if (runtime.running) {
       return getWatchSnapshot();
     }
-    if (startingPromise) {
-      return startingPromise;
+    if (currentWatch?.starting && !currentWatch.controller.signal.aborted) {
+      return currentWatch.starting;
     }
 
-    startingPromise = (async () => {
+    // 先等上轮已发出的播放及其清理结束。每轮独占信号，重启不会让旧步骤重新有效。
+    const run = { controller: new AbortController(), pauseStatus: 'not_requested' };
+    currentWatch = run;
+    const { signal } = run.controller;
+    run.starting = cleanup.then(async () => {
+      signal.throwIfAborted();
       await cdp.ensureBrowserReady({
+        signal,
         openHome: true,
         pauseOnOpen: false,
         mute: cfg.muteOnLaunch,
         minimize: cfg.silentMinimize,
       });
-      await cdp.play().catch(() => {});
-
-      if (loopTimer) {
-        clearInterval(loopTimer);
-        loopTimer = null;
-      }
+      signal.throwIfAborted();
+      run.playRequested = true;
+      await cdp.play({ signal }).catch(() => {});
+      signal.throwIfAborted();
       runtime.running = true;
       runtime.startedAt = nowMs;
       runtime.expiresAt = nowMs + cfg.sessionMinutes * 60_000;
@@ -617,42 +624,62 @@ export function createDouyinWatchManager({
       runtime.lastError = '';
 
       const intervalMs = Math.max(8000, cfg.stepIntervalSec * 1000);
-      loopTimer = setInterval(() => {
-        void runOneWatchStep();
+      run.loopTimer = setInterval(() => {
+        if (!signal.aborted) void runOneWatchStep();
       }, intervalMs);
-      loopTimer.unref?.();
+      run.loopTimer.unref?.();
+      // 限时不能等到下一次观察，间隔可能比整轮还长。
+      run.deadline = setTimeout(() => {
+        if (!signal.aborted) void runOneWatchStep(runtime.expiresAt);
+      }, Math.max(0, runtime.expiresAt - Date.now()));
+      run.deadline.unref?.();
 
       log(`[douyin-watch] 已开始有限自主刷抖音（单轮上限 ${cfg.sessionMinutes} 分钟，间隔 ${cfg.stepIntervalSec} 秒）`);
       void runOneWatchStep(nowMs);
       return getWatchSnapshot();
-    })();
+    });
 
     try {
-      return await startingPromise;
+      return await run.starting;
     } finally {
-      startingPromise = null;
+      run.starting = null;
+      if (currentWatch === run && !runtime.running && !signal.aborted) currentWatch = null;
     }
   }
 
-  async function stopAutonomousWatch(reason = '管理员手动停止', { pauseBrowser = true } = {}) {
-    if (loopTimer) {
-      clearInterval(loopTimer);
-      loopTimer = null;
+  async function stopAutonomousWatch(reason = '管理员手动停止', { pauseBrowser = true, expired = false } = {}) {
+    const run = currentWatch;
+    if (!run || run.controller.signal.aborted) {
+      return { ...getWatchSnapshot(), pauseStatus: 'not_requested' };
     }
+    clearInterval(run.loopTimer);
+    clearTimeout(run.deadline);
+    run.controller.abort(new Error('本轮自主观看启动已取消'));
     const wasRunning = runtime.running;
     runtime.running = false;
     runtime.stopReason = String(reason || '');
-    // 桥接退出也会走这里。空闲时不碰浏览器，观看中也只暂停已有的播放页。
-    if (wasRunning && pauseBrowser && cdp) {
-      try { await cdp.pause({ onlyIfConnected: true }); } catch {}
+    const shouldPause = pauseBrowser && run.playRequested;
+    if (shouldPause) run.pauseStatus = 'unconfirmed';
+    const pause = async () => {
+      if (!shouldPause) return;
+      try {
+        const result = await cdp.pause({ watchSignal: run.controller.signal, expired });
+        if (result?.paused === true && result.ok !== false) run.pauseStatus = 'confirmed';
+      } catch {} // 控制连接中断时不能推断页面已暂停。
+    };
+    if (!wasRunning) {
+      // 不让卡住的启动挡住停止请求。迟到的 play 必须先收尾，才放行下一轮。
+      cleanup = run.starting.catch(() => {}).then(pause);
+      return getWatchSnapshot();
     }
-    if (wasRunning && state.history.length > 0) {
+    cleanup = pause();
+    if (state.history.length > 0) {
       try { generateDailyReport(); } catch {}
     }
-    if (wasRunning) {
-      log(`[douyin-watch] 已停止自主刷抖音: ${runtime.stopReason}`);
-    }
-    return getWatchSnapshot();
+    log(`[douyin-watch] 已停止自主刷抖音: ${runtime.stopReason}`);
+    const snapshot = getWatchSnapshot();
+    await cleanup;
+    return { ...snapshot, pauseStatus: run.pauseStatus };
   }
 
   async function listenCurrentVideo({ seconds = 8 } = {}) {
@@ -1271,6 +1298,7 @@ export function createDouyinWatchManager({
     const remainSec = runtime.running ? Math.max(0, Math.round((runtime.expiresAt - nowMs) / 1000)) : 0;
     return {
       running: runtime.running,
+      pauseStatus: currentWatch?.pauseStatus ?? 'not_requested',
       startedAt: runtime.startedAt,
       expiresAt: runtime.expiresAt,
       remainSec,

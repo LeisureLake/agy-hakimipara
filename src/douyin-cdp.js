@@ -782,6 +782,7 @@ export function createDouyinCdpController({
   const mediaCacheDir = path.join(stateDir || os.tmpdir(), 'media-cache');
   let session = null;
   let lastPageId = '';
+  let watchTarget = null;
   let chatSession = null;
   let lastChatPageId = '';
   let lastSearchResults = [];
@@ -885,8 +886,9 @@ export function createDouyinCdpController({
     }
   }
 
-  async function ensureBrowserReadyInner({ openHome = true, pauseOnOpen = true, mute = false, minimize = false } = {}) {
+  async function ensureBrowserReadyInner({ openHome = true, pauseOnOpen = true, mute = false, minimize = false, signal } = {}) {
     let ver = await probeCdpVersion(1000);
+    signal?.throwIfAborted();
     if (!ver) {
       const cfg = getConfig() || {};
       const browserBin = detectSystemBrowserBinary(cfg.browserPath || '');
@@ -931,6 +933,7 @@ export function createDouyinCdpController({
 
       for (let i = 0; i < 30; i += 1) {
         await sleep(500);
+        signal?.throwIfAborted();
         ver = await probeCdpVersion(800);
         if (ver) break;
       }
@@ -948,6 +951,7 @@ export function createDouyinCdpController({
     }
 
     let targets = await listTargets();
+    signal?.throwIfAborted();
     let target = selectDouyinCdpTarget(targets, {
       role: 'media',
       preferredId: lastPageId,
@@ -955,7 +959,7 @@ export function createDouyinCdpController({
     });
 
     if (!target) {
-      target = await openNewDouyinTab(DOUYIN_HOME_URL);
+      target = await openNewDouyinTab(DOUYIN_HOME_URL, signal);
       if (!target) {
         targets = await listTargets();
         target = selectDouyinCdpTarget(targets, {
@@ -965,6 +969,7 @@ export function createDouyinCdpController({
         });
       }
     }
+    signal?.throwIfAborted();
     if (!target || !target.webSocketDebuggerUrl) {
       throw new Error('专用浏览器未找到可用的抖音标签页（非 douyin.com 标签已被安全隔离）');
     }
@@ -973,16 +978,19 @@ export function createDouyinCdpController({
       if (session) session.close();
       session = new CdpSessionClient(target.webSocketDebuggerUrl);
       await session.connect();
+      signal?.throwIfAborted();
       await session.send('Page.enable').catch(() => {});
       await session.send('Runtime.enable').catch(() => {});
     }
     lastPageId = target.id;
     lastError = '';
 
+    signal?.throwIfAborted();
     if (openHome && (!target.url || target.url === 'about:blank')) {
       await session.send('Page.navigate', { url: DOUYIN_HOME_URL });
       await sleep(1800);
     }
+    signal?.throwIfAborted();
     if (pauseOnOpen) {
       await session.evalJs('document.querySelectorAll("video").forEach(v => { try { v.pause(); } catch {} }); true;').catch(() => {});
     }
@@ -999,10 +1007,11 @@ export function createDouyinCdpController({
     };
   }
 
-  async function openNewDouyinTab(targetUrl) {
+  async function openNewDouyinTab(targetUrl, signal) {
     if (!isAllowedDouyinPageUrl(targetUrl)) return null;
     const endpoint = `${baseHttpUrl()}/json/new?${encodeURIComponent(targetUrl)}`;
     for (const method of ['PUT', 'GET']) {
+      signal?.throwIfAborted();
       const res = await fetchImpl(endpoint, {
         method,
         signal: AbortSignal.timeout(5000),
@@ -1033,9 +1042,11 @@ export function createDouyinCdpController({
     return applyWindowState(s, lastPageId, nextState);
   }
 
-  async function ensureConnectedPage() {
+  async function ensureConnectedPage(signal) {
+    signal?.throwIfAborted();
     if (session && !session.closed) return session;
-    await ensureBrowserReady({ openHome: true, pauseOnOpen: false });
+    await ensureBrowserReady({ openHome: true, pauseOnOpen: false, signal });
+    signal?.throwIfAborted();
     return session;
   }
 
@@ -1131,14 +1142,14 @@ export function createDouyinCdpController({
     return mediaSess;
   }
 
-  async function navigateAndWait(targetUrl, waitMs = 2200) {
+  async function navigateAndWait(targetUrl, signal) {
     if (!isAllowedDouyinPageUrl(targetUrl)) {
       throw new Error('安全拦截：专用浏览器仅允许访问 douyin.com 与 live.bilibili.com 域名');
     }
-    const s = await ensureConnectedPage();
+    const s = await ensureConnectedPage(signal);
     await s.send('Page.navigate', { url: targetUrl });
-    await sleep(waitMs);
-    return getPageState();
+    await sleep(2200);
+    return playbackState(s, signal);
   }
 
   async function openLiveRoom({ url } = {}) {
@@ -1174,13 +1185,14 @@ export function createDouyinCdpController({
     };
   }
 
-  async function search(query) {
+  async function search(query, { signal } = {}) {
     const q = String(query ?? '').trim().slice(0, 120);
     if (!q) throw new Error('搜索关键词不能为空');
     const url = `https://www.douyin.com/search/${encodeURIComponent(q)}?type=video`;
-    const s = await ensureConnectedPage();
+    const s = await ensureConnectedPage(signal);
     await s.send('Page.navigate', { url });
     await sleep(2800);
+    signal?.throwIfAborted();
     const items = await s.evalJs(`(() => {
       const anchors = Array.from(document.querySelectorAll('a[href*="/video/"]'));
       const seen = new Set();
@@ -1204,7 +1216,7 @@ export function createDouyinCdpController({
       return out;
     })()`);
     lastSearchResults = Array.isArray(items) ? items : [];
-    const state = await getPageState().catch(() => ({ url }));
+    const state = await getPageStateForSession(signal ? s : null).catch(() => ({ url }));
     return {
       ok: true,
       query: q,
@@ -1214,7 +1226,7 @@ export function createDouyinCdpController({
     };
   }
 
-  async function openVideo({ index, url } = {}) {
+  async function openVideo({ index, url, signal } = {}) {
     let targetUrl = '';
     if (url !== undefined && String(url).trim()) {
       targetUrl = normalizeDouyinVideoUrl(url);
@@ -1230,19 +1242,20 @@ export function createDouyinCdpController({
     } else {
       throw new Error('请提供搜索结果 index 或公开视频 url');
     }
-    return navigateAndWait(targetUrl);
+    return navigateAndWait(targetUrl, signal);
   }
 
-  async function pressKey(key, code, keyCode) {
-    const s = await ensureConnectedPage();
+  async function pressKey(key, code, keyCode, signal) {
+    const s = await ensureConnectedPage(signal);
     await s.evalJs('window.focus(); document.body && document.body.click && (document.activeElement === document.body || true); true;').catch(() => {});
+    signal?.throwIfAborted();
     await s.send('Input.dispatchKeyEvent', { type: 'keyDown', key, code, windowsVirtualKeyCode: keyCode, nativeVirtualKeyCode: keyCode });
     await s.send('Input.dispatchKeyEvent', { type: 'keyUp', key, code, windowsVirtualKeyCode: keyCode, nativeVirtualKeyCode: keyCode });
     await sleep(1200);
-    return getPageState();
+    return playbackState(s, signal);
   }
 
-  async function ensurePlayableVideoInPage(s) {
+  async function ensurePlayableVideoInPage(s, signal) {
     const isLivePage = await s.evalJs(
       'location.hostname === "live.douyin.com" || location.hostname === "live.bilibili.com"',
       { awaitPromise: false, timeoutMs: 2500 },
@@ -1253,6 +1266,7 @@ export function createDouyinCdpController({
     })()`, { awaitPromise: false, timeoutMs: 3000 }).catch(() => false);
     if (isLivePage || hasPlayable) return Boolean(hasPlayable);
 
+    signal?.throwIfAborted();
     const clicked = await s.evalJs(`(() => {
       const vw = window.innerWidth || 1280;
       const vh = window.innerHeight || 800;
@@ -1298,6 +1312,7 @@ export function createDouyinCdpController({
     if (clicked) {
       await sleep(1600);
       for (let i = 0; i < 5; i += 1) {
+        signal?.throwIfAborted();
         const ready = await s.evalJs(`(() => {
           const v = ${PICK_ACTIVE_VIDEO_JS};
           return Boolean(v && (v.readyState >= 2 || v.videoWidth > 0));
@@ -1307,6 +1322,7 @@ export function createDouyinCdpController({
       }
     }
 
+    signal?.throwIfAborted();
     await s.send('Page.navigate', { url: DOUYIN_HOME_URL }).catch(() => {});
     await sleep(2200);
     return s.evalJs(`(() => {
@@ -1315,13 +1331,14 @@ export function createDouyinCdpController({
     })()`, { awaitPromise: false, timeoutMs: 3000 }).catch(() => false);
   }
 
-  async function switchVideoByDomOrKey(direction = 'next') {
+  async function switchVideoByDomOrKey(direction = 'next', signal) {
     const isNext = direction !== 'prev';
     const sel = isNext
       ? '[data-e2e="video-switch-next-arrow"], .xgplayer-playswitch-next'
       : '[data-e2e="video-switch-prev-arrow"], .xgplayer-playswitch-prev';
-    const s = await ensureConnectedPage();
-    await ensurePlayableVideoInPage(s);
+    const s = await ensureConnectedPage(signal);
+    await ensurePlayableVideoInPage(s, signal);
+    signal?.throwIfAborted();
     const clicked = await s.evalJs(`(() => {
       const vh = window.innerHeight || 800;
       const els = Array.from(document.querySelectorAll(${JSON.stringify(sel)})).filter((el) => {
@@ -1335,37 +1352,111 @@ export function createDouyinCdpController({
     })()`, { userGesture: true }).catch(() => false);
     if (clicked) {
       await sleep(1100);
-      return getPageState();
+      return playbackState(s, signal);
     }
     return isNext
-      ? pressKey('ArrowDown', 'ArrowDown', 40)
+      ? pressKey('ArrowDown', 'ArrowDown', 40, signal)
       : pressKey('ArrowUp', 'ArrowUp', 38);
   }
 
-  async function nextVideo() {
-    return switchVideoByDomOrKey('next');
+  async function nextVideo({ signal } = {}) {
+    return switchVideoByDomOrKey('next', signal);
   }
 
   async function previousVideo() {
     return switchVideoByDomOrKey('prev');
   }
 
-  async function pause({ onlyIfConnected = false } = {}) {
-    // 停止清理不能为暂停而拉起浏览器、打开标签或在读取状态时重连。
+  // 原视频标记只存在于该 DOM 节点。暂停后再手动播放、切源、换页都会失效。
+  const watchPage = `location.protocol === 'https:' &&
+    ['douyin.com', 'www.douyin.com', 'live.douyin.com'].includes(location.hostname) &&
+    !/^\\/chat(?:\\/|$)/i.test(location.pathname)`;
+
+  function newWatchTarget(s, signal) {
+    watchTarget = null;
+    if (!signal || s !== session) return null;
+    return { signal, wsUrl: s.wsUrl, id: lastPageId, token: crypto.randomUUID() };
+  }
+
+  function markWatchVideo(target) {
+    if (!target) return 'false';
+    return `(() => {
+      if (!active?.currentSrc || !(${watchPage})) return false;
+      const key = Symbol.for('agy.douyin.watch');
+      if (!active[key]) active.addEventListener('pause', () => { delete active[key]; }, { once: true });
+      active[key] = { token: ${JSON.stringify(target.token)}, src: active.currentSrc, href: location.href };
+      return true;
+    })()`;
+  }
+
+  async function playbackState(s, signal) {
+    signal?.throwIfAborted();
+    const target = newWatchTarget(s, signal);
+    if (!signal) return getPageState();
+    const marked = await s.evalJs(`(() => {
+      const active = ${PICK_ACTIVE_VIDEO_JS};
+      return ${markWatchVideo(target)};
+    })()`, { timeoutMs: 1000 });
+    if (marked === true && session === s) watchTarget = target;
+    signal.throwIfAborted();
+    return getPageStateForSession(s);
+  }
+
+  async function pauseWatch(signal, expired) {
+    const target = watchTarget;
+    if (!target || target.signal !== signal) return;
+    watchTarget = null;
+    let s = session;
+    let temporary;
+    if ((s && s.wsUrl !== target.wsUrl) || (lastPageId && lastPageId !== target.id)) return;
+    try {
+      if (!s || s.closed) {
+        // 仅限本轮到期。不能走浏览器发现、启动、导航或状态回读路径。
+        const port = getDebugPort();
+        if (!expired || getConfig()?.enabled === false || !/^[a-zA-Z0-9_-]+$/.test(target.id || '')
+            || target.wsUrl !== `ws://127.0.0.1:${port}/devtools/page/${target.id}`) return;
+        temporary = new CdpSessionClient(target.wsUrl);
+        await temporary.connect(600);
+        if (session !== s || getConfig()?.enabled === false || port !== getDebugPort()) return;
+        s = temporary;
+      }
+      const paused = await s.evalJs(`(() => {
+        if (!(${watchPage})) return false;
+        const v = ${PICK_ACTIVE_VIDEO_JS};
+        const key = Symbol.for('agy.douyin.watch');
+        const mark = v?.[key];
+        if (!mark || mark.token !== ${JSON.stringify(target.token)}
+            || mark.src !== v.currentSrc || mark.href !== location.href) return false;
+        delete v[key];
+        try { v.pause(); } catch { return false; }
+        return v.paused === true;
+      })()`, { timeoutMs: 700 });
+      return { paused: paused === true };
+    } finally {
+      temporary?.close();
+    }
+  }
+
+  async function pause({ onlyIfConnected = false, watchSignal, expired = false } = {}) {
+    if (watchSignal) return pauseWatch(watchSignal, expired);
     const s = onlyIfConnected ? session : await ensureConnectedPage();
     if (onlyIfConnected && (!s || s.closed)) return;
+    watchTarget = null;
     await s.evalJs('document.querySelectorAll("video").forEach(v => { try { v.pause(); } catch {} }); true;', { userGesture: true });
     if (onlyIfConnected) return;
     await sleep(120);
     return getPageState();
   }
 
-  async function play() {
-    const s = await ensureConnectedPage();
-    await ensurePlayableVideoInPage(s);
+  async function play({ signal } = {}) {
+    const s = await ensureConnectedPage(signal);
+    await ensurePlayableVideoInPage(s, signal);
+    signal?.throwIfAborted();
+    const target = newWatchTarget(s, signal);
     const playRes = await s.evalJs(`(async () => {
       const active = ${PICK_ACTIVE_VIDEO_JS};
       if (!active) return { hasVideo: false, paused: true };
+      const marked = ${markWatchVideo(target)};
       for (const v of document.querySelectorAll('video')) {
         if (v !== active && !v.paused) {
           try { v.pause(); } catch {}
@@ -1398,8 +1489,10 @@ export function createDouyinCdpController({
         try { active.muted = true; } catch {}
         await tryPlayRace(800);
       }
-      return { hasVideo: true, paused: Boolean(active.paused), muted: Boolean(active.muted) };
+      return { hasVideo: true, paused: Boolean(active.paused), muted: Boolean(active.muted), marked };
     })()`, { userGesture: true, timeoutMs: 8000 });
+    if (playRes?.marked === true && session === s) watchTarget = target;
+    signal?.throwIfAborted();
     if (!playRes || playRes.paused !== false) {
       await s.send('Input.dispatchKeyEvent', {
         type: 'keyDown',
@@ -1417,7 +1510,8 @@ export function createDouyinCdpController({
       }, 3000).catch(() => {});
     }
     await sleep(250);
-    return getPageState();
+    signal?.throwIfAborted();
+    return signal ? getPageStateForSession(s) : getPageState();
   }
 
   async function setMuted(muted = true) {
@@ -1430,8 +1524,11 @@ export function createDouyinCdpController({
     return getPageState();
   }
 
-  async function capturePreviewFrame({ maxWidth = 560, lite = false } = {}) {
-    const s = await ensureConnectedPage();
+  async function capturePreviewFrame({ maxWidth = 560, lite = false, onlyIfConnected = false } = {}) {
+    // 自动预览不能在停止之后又拉起浏览器，抓帧超时后的状态回读也要固定在原连接。
+    const s = onlyIfConnected ? session : await ensureConnectedPage();
+    const disconnected = { ok: true, skipped: 'disconnected' };
+    if (onlyIfConnected && (!s || s.closed)) return disconnected;
     if (lite) {
       let cap = null;
       try {
@@ -1460,7 +1557,9 @@ export function createDouyinCdpController({
           fallbackScreenshot = true;
         }
       }
-      const fallbackState = cap?.state || await getPageState().catch(() => null);
+      if (onlyIfConnected && s.closed) return disconnected;
+      const fallbackState = cap?.state || await getPageStateForSession(onlyIfConnected ? s : null).catch(() => null);
+      if (onlyIfConnected && s.closed) return disconnected;
       return {
         ok: true,
         state: fallbackState,
@@ -1472,11 +1571,12 @@ export function createDouyinCdpController({
       };
     }
 
-    const state = await getPageState();
+    const state = await getPageStateForSession(onlyIfConnected ? s : null);
     let cap = null;
     try {
       cap = await s.evalJs(buildSingleFrameCaptureExpr(maxWidth), { timeoutMs: 5000 });
     } catch {}
+    if (onlyIfConnected && s.closed) return disconnected;
     let previewBase64 = cap?.ok && cap.base64 ? cap.base64 : '';
     let fallbackScreenshot = false;
     if (!previewBase64 && windowState !== 'minimized') {
@@ -1496,9 +1596,10 @@ export function createDouyinCdpController({
     };
   }
 
-  async function observeVideo({ seconds = 3, frames = 6 } = {}) {
-    const s = await ensureConnectedPage();
-    const state = await getPageState();
+  async function observeVideo({ seconds = 3, frames = 6, signal } = {}) {
+    const s = await ensureConnectedPage(signal);
+    const state = await getPageStateForSession(signal ? s : null);
+    signal?.throwIfAborted();
     let cap = null;
     try {
       cap = await s.evalJs(buildStoryboardCaptureExpr(seconds, frames), { timeoutMs: 25000 });
@@ -1508,6 +1609,7 @@ export function createDouyinCdpController({
     let fallbackScreenshot = false;
 
     if (!storyboardBase64) {
+      signal?.throwIfAborted();
       const shot = await s.send('Page.captureScreenshot', { format: 'jpeg', quality: 72 }, 15000);
       storyboardBase64 = String(shot?.data || '');
       frameCount = 1;
@@ -2366,6 +2468,7 @@ export function createDouyinCdpController({
   }
 
   async function closeBrowser() {
+    watchTarget = null;
     try {
       const activeCloseSess = (session && !session.closed)
         ? session

@@ -127,12 +127,16 @@ export function createDouyinRoutes(ctx) {
           else if (action === 'unmute') result = await douyinCdp.setMuted(false);
           else if (action === 'frame') {
             const isLite = Boolean(body?.lite);
-            result = typeof douyinCdp.capturePreviewFrame === 'function'
-              ? await douyinCdp.capturePreviewFrame({
+            const onlyIfConnected = body?.onlyIfConnected === true;
+            if (typeof douyinCdp.capturePreviewFrame === 'function') {
+              result = await douyinCdp.capturePreviewFrame({
                 lite: isLite,
+                onlyIfConnected,
                 maxWidth: body?.maxWidth ?? (isLite ? 440 : 560),
-              })
-              : { ok: true, state: await douyinCdp.getPageState?.() };
+              });
+            } else {
+              result = onlyIfConnected ? { ok: true, skipped: 'disconnected' } : { ok: true, state: await douyinCdp.getPageState?.() };
+            }
           } else if (action === 'minimize') result = await douyinCdp.setWindowState('minimized');
           else if (action === 'restore') result = await douyinCdp.setWindowState('normal');
           else if (action === 'search') result = await douyinCdp.search(String(body?.query || ''));
