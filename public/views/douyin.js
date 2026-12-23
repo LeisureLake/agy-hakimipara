@@ -462,36 +462,38 @@ function renderDouyinStatus(data, { fillForm = false, since } = {}) {
       : '<span class="meta">暂无观看记录</span>';
   }
 
-  if (fillForm || !dyFormLoaded) {
-    dyFormLoaded = true;
-    const setChk = (id, v) => { const el = document.getElementById(id); if (el) el.checked = Boolean(v); };
-    const setVal = (id, v) => { const el = document.getElementById(id); if (el && v !== undefined) el.value = String(v); };
-    setChk('dyEnabled', cfg.enabled !== false);
-    setChk('dyMuteOnLaunch', cfg.muteOnLaunch !== false);
-    setChk('dySilentMinimize', cfg.silentMinimize === true);
-    setChk('dyAudioEnabled', cfg.audioEnabled !== false);
-    setChk('dySyncSharedMem', cfg.syncToSharedMemory !== false);
-    setVal('dyAllowedStartHour', cfg.allowedStartHour ?? 8);
-    setVal('dyAllowedEndHour', cfg.allowedEndHour ?? 23);
-    setVal('dySessionMinutes', cfg.sessionMinutes ?? 10);
-    setVal('dyStepIntervalSec', cfg.stepIntervalSec ?? 18);
-    setVal('dyDebugPort', cfg.debugPort ?? 9322);
-    setVal('dyBrowserPath', cfg.browserPath || '');
+  if (fillForm || !dyFormLoaded) fillDouyinConfigForm(cfg);
+}
 
-    setVal('dyAllowedFriends', Array.isArray(cfg.allowedFriends) ? cfg.allowedFriends.join(', ') : '');
-    setVal('dyOwnerSecUid', cfg.ownerSecUid || '');
-    setChk('dyGroupAtOnly', cfg.groupAtOnly !== false);
-    setChk('dyAutoWatchSharedVideo', cfg.autoWatchSharedVideo !== false);
-    setChk('dyAllowForwardVideo', cfg.allowForwardVideo === true);
-    setVal('dyDailyForwardLimit', cfg.dailyForwardLimit ?? 3);
-    setChk('dyAllowSparkGreeting', cfg.allowSparkGreeting === true);
-    setVal('dyDailySparkLimit', cfg.dailySparkLimit ?? 2);
-    setChk('dyAllowAutoReply', cfg.allowAutoReply === true);
-    setVal('dyDailyReplyLimit', cfg.dailyReplyLimit ?? 20);
-    setVal('dyReplyPollIntervalSec', cfg.replyPollIntervalSec ?? 25);
-    setChk('dyAllowPublicComment', cfg.allowPublicComment === true);
-    setVal('dyDailyCommentLimit', cfg.dailyCommentLimit ?? 5);
-  }
+function fillDouyinConfigForm(cfg) {
+  dyFormLoaded = true;
+  const setChk = (id, v) => { const el = document.getElementById(id); if (el) el.checked = Boolean(v); };
+  const setVal = (id, v) => { const el = document.getElementById(id); if (el && v !== undefined) el.value = String(v); };
+  setChk('dyEnabled', cfg.enabled !== false);
+  setChk('dyMuteOnLaunch', cfg.muteOnLaunch !== false);
+  setChk('dySilentMinimize', cfg.silentMinimize === true);
+  setChk('dyAudioEnabled', cfg.audioEnabled !== false);
+  setChk('dySyncSharedMem', cfg.syncToSharedMemory !== false);
+  setVal('dyAllowedStartHour', cfg.allowedStartHour ?? 8);
+  setVal('dyAllowedEndHour', cfg.allowedEndHour ?? 23);
+  setVal('dySessionMinutes', cfg.sessionMinutes ?? 10);
+  setVal('dyStepIntervalSec', cfg.stepIntervalSec ?? 18);
+  setVal('dyDebugPort', cfg.debugPort ?? 9322);
+  setVal('dyBrowserPath', cfg.browserPath || '');
+
+  setVal('dyAllowedFriends', Array.isArray(cfg.allowedFriends) ? cfg.allowedFriends.join(', ') : '');
+  setVal('dyOwnerSecUid', cfg.ownerSecUid || '');
+  setChk('dyGroupAtOnly', cfg.groupAtOnly !== false);
+  setChk('dyAutoWatchSharedVideo', cfg.autoWatchSharedVideo !== false);
+  setChk('dyAllowForwardVideo', cfg.allowForwardVideo === true);
+  setVal('dyDailyForwardLimit', cfg.dailyForwardLimit ?? 3);
+  setChk('dyAllowSparkGreeting', cfg.allowSparkGreeting === true);
+  setVal('dyDailySparkLimit', cfg.dailySparkLimit ?? 2);
+  setChk('dyAllowAutoReply', cfg.allowAutoReply === true);
+  setVal('dyDailyReplyLimit', cfg.dailyReplyLimit ?? 20);
+  setVal('dyReplyPollIntervalSec', cfg.replyPollIntervalSec ?? 25);
+  setChk('dyAllowPublicComment', cfg.allowPublicComment === true);
+  setVal('dyDailyCommentLimit', cfg.dailyCommentLimit ?? 5);
 }
 
 async function pullDouyinLiveFrame({ silent = true, lite = false } = {}) {
@@ -594,7 +596,9 @@ async function saveDouyinConfig(triggerBtn) {
     const since = douyinStatusStamp();
     const r = await api('/api/douyin/config', 'POST', body);
     if (r?.ok) {
-      renderDouyinStatus(r, { fillForm: true, since });
+      // 保存结果中的配置已经过服务端校正，即使随附的观看快照过期也应回填。
+      if (r.config) fillDouyinConfigForm(r.config);
+      renderDouyinStatus(r, { since });
       if (msgEl) { msgEl.textContent = '✅ 已保存'; msgEl.className = 'meta ok'; }
       setDouyinFeedback('ok', `✅ ${nowTimeStr()} 刷抖音设置已保存`);
       showConsoleToast('✅ 刷抖音设置已保存');

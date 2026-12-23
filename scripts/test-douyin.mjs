@@ -729,6 +729,31 @@ test('douyin-view: 迟到的完整刷新不能覆盖停止后核对到的新轮�
   }
 });
 
+test('douyin-view: 保存期间收到新预览时回填已保存的配置，保留新画面和观看状态', async () => {
+  const saved = Promise.withResolvers();
+  const { ctx, ui } = loadStopView(async path => {
+    if (path.endsWith('/config')) return saved.promise;
+    return { ok: true, watch: { running: true, epoch: 3, remainSec: 30 },
+      result: { state: { hasVideo: true, paused: false }, previewBase64: 'YWJj' } };
+  });
+  ui.dySessionMinutes = {};
+  ui.dyDailyCommentLimit = {};
+  ui.dyAllowPublicComment = {};
+  ctx.renderDouyinStatus({ config: { allowPublicComment: true }, watch: { running: false, epoch: 2 } });
+  ui.dySessionMinutes.value = '100';
+  ui.dyDailyCommentLimit.value = '0';
+  const saving = ctx.saveDouyinConfig();
+  await ctx.pullDouyinLiveFrame();
+  saved.resolve({ ok: true, config: { sessionMinutes: 60, dailyCommentLimit: 1, allowPublicComment: true },
+    watch: { running: false }, runtime: { connected: false } });
+  await saving;
+  assert.equal(ui.dySessionMinutes.value, '60');
+  assert.equal(ui.dyDailyCommentLimit.value, '1');
+  assert.equal(ui.dyAllowPublicComment.checked, true);
+  assert.match(ui.dyWatchBadge.textContent, /观看中/);
+  assert.equal(ui.dyLiveFrameImg.hidden, false);
+});
+
 test('douyin-view: 停止后旧画面只作上次采样，手动刷新后恢复点按切换', async () => {
   const actions = [];
   const { ctx, button, ui } = loadStopView(async (path, _, body) => {
