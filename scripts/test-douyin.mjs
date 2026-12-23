@@ -754,6 +754,32 @@ test('douyin-view: 保存期间收到新预览时回填已保存的配置，保�
   assert.equal(ui.dyLiveFrameImg.hidden, false);
 });
 
+for (const order of ['顺序', '倒序', '新请求失败']) {
+  test(`douyin-view: 两个按钮交错保存时，只有最后一次请求能回填表单和提示（${order}）`, async () => {
+    const first = Promise.withResolvers(), last = Promise.withResolvers();
+    const { ctx, ui, feedback } = loadStopView((_path, _method, body) =>
+      body.sessionMinutes === 10 ? first.promise : last.promise);
+    const settings = {}, social = {};
+    ui.dySessionMinutes = { value: '10' };
+    const firstSave = ctx.saveDouyinConfig(settings);
+    ui.dySessionMinutes.value = '100';
+    const lastSave = ctx.saveDouyinConfig(social);
+    const old = { ok: true, config: { sessionMinutes: 10 } };
+    if (order === '顺序') {
+      first.resolve(old);
+      await firstSave;
+      assert.equal(ui.dySessionMinutes.value, '100');
+    }
+    const failed = order === '新请求失败';
+    last.resolve(failed ? { ok: false, error: '模拟失败' } : { ok: true, config: { sessionMinutes: 60 } });
+    await lastSave;
+    if (order !== '顺序') { first.resolve(old); await firstSave; }
+    assert.equal(feedback.dataset.tone, failed ? 'err' : 'ok');
+    assert.equal(ui.dySessionMinutes.value, failed ? '100' : '60');
+    assert.ok(!settings.disabled && !social.disabled);
+  });
+}
+
 test('douyin-view: 停止后旧画面只作上次采样，手动刷新后恢复点按切换', async () => {
   const actions = [];
   const { ctx, button, ui } = loadStopView(async (path, _, body) => {

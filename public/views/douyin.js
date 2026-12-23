@@ -1,5 +1,6 @@
 // ── 刷抖音（专用 Edge/Chrome CDP + 实时监视画面 + 故事板/听对白 + 静默最小化 + 站内受控社交） ──
 var dyFormLoaded = Boolean(dyFormLoaded);
+var dyConfigSaveEpoch = dyConfigSaveEpoch || 0;
 var dyLastConnected = Boolean(dyLastConnected);
 var dyLastPaused = dyLastPaused !== undefined ? dyLastPaused : true;
 var dyPlaybackStale = false;
@@ -564,6 +565,7 @@ async function refreshDouyinAdmin({ fillForm = false } = {}) {
 }
 
 async function saveDouyinConfig(triggerBtn) {
+  const saveEpoch = ++dyConfigSaveEpoch;
   if (triggerBtn) triggerBtn.disabled = true;
   const msgEl = document.getElementById('dyConfigMsg');
   try {
@@ -595,6 +597,8 @@ async function saveDouyinConfig(triggerBtn) {
     };
     const since = douyinStatusStamp();
     const r = await api('/api/douyin/config', 'POST', body);
+    // 两个保存按钮共用一份表单，只有最近发起的保存可以回填或提示。
+    if (saveEpoch !== dyConfigSaveEpoch) return;
     if (r?.ok) {
       // 保存结果中的配置已经过服务端校正，即使随附的观看快照过期也应回填。
       if (r.config) fillDouyinConfigForm(r.config);
