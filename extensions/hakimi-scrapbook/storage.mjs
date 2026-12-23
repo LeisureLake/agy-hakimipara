@@ -156,13 +156,15 @@ export function storage(home) {
     inspect(file('previous'))
     fs.renameSync(file('rollback'),file('previous'))
   }
-  function commit(prior,next) {
+  function commit(prior,next,{isolate=false}={}) {
     // Validate both images before staging. If the book rename fails the
     // last successful backup is still in place. The next lock settles either case.
     next.rollbackRev=prior.rev
     const data=encode(next)
+    const backup=encode(prior)
     inspect(file('previous'))
-    replace('rollback',encode(prior))
+    if(isolate) preservePending()
+    replace('rollback',backup)
     replace('book',data)
     try {
       inspect(file('previous'))
@@ -228,14 +230,32 @@ export function storage(home) {
     try { return {identity,book:decode(bytes.toString('utf8'))} }
     catch { return {identity} }
   }
-  function snapshot(name) {
+  function preservePending() {
+    // Never promote an unreadable file. Leave the original bytes available
+    // even if a later write fails. Only called under the lock after confirmation.
+    check(!inspect(file('interrupted')),'请先停用插件，另存并移走原位置的中断副本')
+    fs.renameSync(file('rollback'),file('interrupted'))
+  }
+  function isolation() {
+    const active=recoveryImage('book')
+    check(active?.book,'当前册不可用，请先检查备份')
+    const pending=recoveryImage('rollback')
+    check(pending && !pending.book,'未发现可隔离的损坏副本，请刷新')
+    const ticket=hash(JSON.stringify(['current',active.identity,pending.identity]))
+    return {data:active.book,ticket}
+  }
+  function snapshot(name,preview=false) {
     check(['snapshot','previous'].includes(name),'请选择本机备份')
     const active=recoveryImage('book')
     const b=active?.book
-    // With a healthy book, settle any legitimate rotation before choosing
-    // "previous". Otherwise leave every image untouched until confirmation.
-    if(b) finishRotation()
-    const pending=b ? null : recoveryImage('rollback')
+    let pending=recoveryImage('rollback')
+    // Only preview can settle a valid pending rotation. If one appeared
+    // since preview, do not move it on the strength of a stale ticket.
+    if(b && pending?.book) {
+      check(preview,'请重新预览备份')
+      finishRotation()
+      pending=null
+    }
     const preserved=!b && !pending ? recoveryImage('interrupted') : null
     const s=raw(name)
     check(s!==null,'该备份尚不存在')
@@ -247,26 +267,33 @@ export function storage(home) {
   }
   return {
     read,bind,belongs:key=>belongs(read(),key),
+    // A read-only UI hint. Isolation always rechecks both files under lock.
+    hasDamagedStage() {
+      ensure()
+      const pending=recoveryImage('rollback')
+      return !!pending && !pending.book
+    },
     write:(rev,fn)=>withRotation(()=>change(current(rev),fn)),
     backup:rev=>withRotation(()=>{ const b=current(rev); replace('snapshot',encode(b)); return b }),
     preview:name=>underLock(()=>{
-      const {data,ticket,pending}=snapshot(name)
-      return {ticket,count:data.pages.length,at:data.updated,pending}
+      const {data,ticket,pending,b}=name==='current'?isolation():snapshot(name,true)
+      return {ticket,count:data.pages.length,at:data.updated,pending:!!pending,canIsolate:!!(b && pending)}
+    }),
+    isolate:ticket=>underLock(()=>{
+      const current=isolation()
+      check(current.ticket===ticket,'请重新预览当前册')
+      preservePending()
+      return current.data
     }),
     restore:(name,ticket)=>underLock(()=>{
       const s=snapshot(name)
       check(s.ticket===ticket,'请重新预览备份')
       const next={...s.data,rev:randomUUID(),updated:Date.now(),recall:false,enabled:false}
       delete next.rollbackRev
-      if(s.b) return commit(s.b,next)
+      if(s.b) return commit(s.b,next,{isolate:s.pending})
       const data=encode(next)
       if(s.damaged) check(!inspect(file('damaged')),'请先停用插件，另存并移走原位置的损坏副本')
-      if(s.pending) {
-        // Preserve these bytes even if the following restore fails. A retry
-        // can check their binding but must never promote them automatically.
-        check(!inspect(file('interrupted')),'请先停用插件，另存并移走原位置的中断副本')
-        fs.renameSync(file('rollback'),file('interrupted'))
-      }
+      if(s.pending) preservePending()
       if(s.damaged) fs.renameSync(file('book'),file('damaged'))
       try { replace('book',data) }
       catch(error) {

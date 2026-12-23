@@ -132,6 +132,7 @@ async function refresh() {
     const b=await call('view')
     show(b)
     notice(!b.bound?'虚构试阅 · 在主人 QQ 私聊发送 /私藏 开启，再发一句普通消息后刷新。':
+      b.canIsolate?'备份暂存副本损坏。请在「册子设置」中隔离副本或恢复备份。':
       b.problem?'记录或备份曾遇到问题，请核对册页并预览备份。':b.enabled?'':'聊天已暂停。重新开启后才会接收新的手记。')
   } catch(e) {
     show({pages:[],bound:false})
@@ -204,15 +205,25 @@ function edit(p) {
     change(id?'edit':'add',{...data,id,rev})
   })
 }
+const keepLabel='保留当前册，只隔离损坏副本'
 async function preview(name) {
   const dialog=dialogId,request=++previewId
   const active=()=>ownsDialog(dialog) && request===previewId
   try {
     const x=await call('preview',{name})
     if(!active()) return
-    const label=name==='snapshot'?'手动快照':'上次写入前的备份'
+    if(name==='current') {
+      modal('隔离前确认',[
+        node('p','当前册 · '+date(x.at)+' · 共 '+x.count+' 页。'),
+        node('p','保留当前书页、绑定、收录和回忆开关。手动快照与上次备份不变。'),
+        node('p','损坏的暂存副本会在本机原样保留为 interrupted.json。若已有同名文件，操作会停止。')
+      ],'确认隔离',()=>change('isolate',{ticket:x.ticket},'已隔离损坏副本，当前册和开关保持不变。'))
+      return
+    }
+    const label=name==='snapshot'?'手动快照':x.canIsolate?'自动备份（可能较早）':'上次写入前的备份'
     const details=[node('p',label+' · '+date(x.at)+' · 共 '+x.count+' 页。恢复将替换当前内容，并暂停聊天和回忆。')]
-    if(x.pending) details.push(node('p','检测到上次备份切换中断。确认后会在本机另存中断副本，只恢复上面选定的内容。'))
+    if(x.canIsolate) details.push(node('p','损坏的暂存副本将另存为 interrupted.json。若只想解除写入阻塞，请取消并在册子设置中选择「'+keepLabel+'」。'))
+    else if(x.pending) details.push(node('p','检测到上次备份切换中断。确认后会在本机另存中断副本，只恢复上面选定的内容。'))
     details.push(node('p','恢复后请重新在主人私聊开启。'))
     modal('恢复前确认',details,'确认恢复',()=>change('recover',{name,ticket:x.ticket},'已恢复，聊天和回忆已暂停。'))
   } catch(e){if(active()) report(e)}
@@ -225,6 +236,10 @@ function prefs() {
     node('p','本机文件为明文。备份保存在同一台电脑，手动备份会替换上一份手动快照。')
   ]
   if(book.bound) {
+    if(book.canIsolate) items.push(
+      node('p','当前册可读，备份暂存副本损坏。若想保留现有内容，请先隔离损坏副本。'),
+      btn(keepLabel,()=>preview('current'))
+    )
     if(book.enabled) items.push(
       btn(recall?'关闭聊天回忆':'开启聊天回忆',()=>change('recall',{rev,value:!recall},recall?'已关闭聊天回忆':'已开启聊天回忆')),
       btn('暂停聊天收录',()=>change('pause',{rev},'已暂停聊天和回忆'))

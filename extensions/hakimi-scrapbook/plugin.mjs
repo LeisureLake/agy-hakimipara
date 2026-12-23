@@ -283,12 +283,12 @@ export function createPlugin(home,clock=Date.now) {
     const store=db()
     // A disk error can occur after the new book has become authoritative.
     // Revoke pending consent before either operation can commit.
-    if(d.op==='recover'||d.op==='pause') {
+    if(d.op==='recover'||d.op==='pause'||d.op==='isolate') {
       reset()
       enroll=null
     }
-    if(d.op==='recover') {
-      const b=store.restore(d.name,d.ticket)
+    if(d.op==='recover'||d.op==='isolate') {
+      const b=d.op==='isolate'?store.isolate(d.ticket):store.restore(d.name,d.ticket)
       problem=false
       return describe(b)
     }
@@ -308,8 +308,17 @@ export function createPlugin(home,clock=Date.now) {
     return {...describe(b),selected}
   }
 
+  function view() {
+    const store=db(), b=store.read()
+    const result={...describe(b),problem}
+    // An inaccessible sidecar must not hide a readable book or offer a repair.
+    try { if(b && store.hasDamagedStage()) result.canIsolate=true }
+    catch { result.problem=true }
+    return result
+  }
+
   return {
-    id:'hakimi-scrapbook',name:'猫猫的私藏册',version:'0.1.4',module:'daily',
+    id:'hakimi-scrapbook',name:'猫猫的私藏册',version:'0.1.5',module:'daily',
     capsuleId:'hakimi-scrapbook',capsuleLabel:'私藏册',
     description:'用心情签翻找歌曲与影像，保留每次重温的新感受。仅主人 QQ 私聊，本地保存。',
     commands:{'/私藏':command},
@@ -323,7 +332,7 @@ export function createPlugin(home,clock=Date.now) {
       checks:[{id:'local',status:'ok',label:'本机明文存储 · 无需网络或密钥'}]
     }),
     actions:{
-      view:action('读取书页',()=>({...describe(db().read()),problem})),
+      view:action('读取书页',view),
       preview:action('预览本机备份',d=>db().preview(d.name)),
       change:action('更新私藏册',change)
     }
