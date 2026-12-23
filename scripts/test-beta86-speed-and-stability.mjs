@@ -110,15 +110,21 @@ try {
       assert.equal(clientB._sessions.has('sess-cross-instance'), true, 'New AgyApiClient instance must see dirty state via LIVE_STATE_WRITERS flush');
       assert.equal(clientB._sessions.has('sess-burst-12'), true);
 
-      // Another burst of 10 saves coalesces into 1 async rename after ~90ms
+      // Wait for the debounced writer to finish on its own, including slow filesystem operations.
       const beforeBurstRenames = renameCalls;
       for (let i = 1; i <= 10; i += 1) {
         clientB._sessions.get('sess-burst-1').convTurns = i;
         clientB._saveState();
       }
-      await sleep(140);
+      const deadline = performance.now() + 3000;
+      while (clientB._asyncStateWriter.isPending() && performance.now() < deadline) {
+        await sleep(10);
+      }
+      assert.equal(clientB._asyncStateWriter.isPending(), false, 'Timed out waiting for automatic session save');
       const asyncRenamesDelta = renameCalls - beforeBurstRenames;
       assert.equal(asyncRenamesDelta, 1, `10 burst _saveState() calls must coalesce into 1 async disk rename (got ${asyncRenamesDelta})`);
+      const autoSaved = JSON.parse(fs.readFileSync(stateFile, 'utf8'));
+      assert.equal(autoSaved.sessions['sess-burst-1'].convTurns, 10, 'Automatic save must persist the latest turn count');
 
       clientB._sessions.get('sess-burst-2').convTurns = 77;
       clientB._saveState();
