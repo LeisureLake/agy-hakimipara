@@ -5,6 +5,9 @@ import zlib from 'node:zlib';
 const EOCD_SIG = 0x06054b50;
 const CEN_SIG = 0x02014b50;
 const LOC_SIG = 0x04034b50;
+const MAX_ZIP_ENTRIES = 4096;
+const MAX_SINGLE_ENTRY_BYTES = 450 * 1024 * 1024;
+const MAX_TOTAL_EXTRACTED_BYTES = 512 * 1024 * 1024;
 
 function sanitizeZipEntryPath(rawName) {
   const normalized = String(rawName || '').replace(/\\/g, '/');
@@ -46,6 +49,9 @@ export function extractZipBuffer(zipBuffer, destDir) {
   }
 
   const totalEntries = buf.readUInt16LE(eocdOff + 10);
+  if (totalEntries > MAX_ZIP_ENTRIES) {
+    throw new Error(`ZIP 条目数超过安全上限 (${totalEntries} > ${MAX_ZIP_ENTRIES})`);
+  }
   const cdSize = buf.readUInt32LE(eocdOff + 12);
   const cdOffset = buf.readUInt32LE(eocdOff + 16);
   if (cdOffset + cdSize > eocdOff) {
@@ -55,6 +61,7 @@ export function extractZipBuffer(zipBuffer, destDir) {
   const resolvedDest = path.resolve(destDir);
   fs.mkdirSync(resolvedDest, { recursive: true });
   const extracted = [];
+  let totalExtractedBytes = 0;
   let cursor = cdOffset;
 
   for (let i = 0; i < totalEntries; i += 1) {
@@ -101,11 +108,18 @@ export function extractZipBuffer(zipBuffer, destDir) {
     const compSlice = buf.subarray(dataStart, dataEnd);
     let content;
     if (method === 0) {
+      if (compSlice.length > MAX_SINGLE_ENTRY_BYTES) {
+        throw new Error(`ZIP 单文件体积超过安全上限: ${rawName}`);
+      }
       content = compSlice;
     } else if (method === 8) {
-      content = zlib.inflateRawSync(compSlice);
+      content = zlib.inflateRawSync(compSlice, { maxOutputLength: MAX_SINGLE_ENTRY_BYTES });
     } else {
       throw new Error(`不支持的 ZIP 压缩算法 (${method}): ${rawName}`);
+    }
+    totalExtractedBytes += content.length;
+    if (totalExtractedBytes > MAX_TOTAL_EXTRACTED_BYTES) {
+      throw new Error(`ZIP 累计解压体积超过安全上限 (${totalExtractedBytes} > ${MAX_TOTAL_EXTRACTED_BYTES})`);
     }
 
     fs.mkdirSync(path.dirname(targetPath), { recursive: true });

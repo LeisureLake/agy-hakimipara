@@ -10,7 +10,7 @@
 |---|---|---|---|---|---|
 | `agy-multiturn` | AGY 连续任务 · 多轮对话桥 | `0.2.1` | `daily` (连续任务) | `process, filesystem, network, onebot` | `41183 B` |
 | `cat-farm` | 猫猫农场（测试中） | `1.2.3` | `daily` (猫猫农场（测试中）) | `filesystem, network, onebot` | `1785796 B` |
-| `fluidsynth-composer` | FluidSynth · AI 编曲工坊 | `1.3.0` | `daily` (AI 编曲工坊) | `process, filesystem, network, onebot` | `41121 B` |
+| `fluidsynth-composer` | FluidSynth · AI 编曲工坊 | `1.3.0` | `daily` (AI 编曲工坊) | `process, filesystem, network, onebot` | `41346 B` |
 | `game-watch` | 基米 · 话题跟进 | `2.2.0` | `daily` (话题跟进) | `network, filesystem` | `33588 B` |
 | `hakimi-autostart-launcher` | 伴随自启 · 全家桶极速启动器 | `1.1.1` | `ops` (全家桶自启) | `process, filesystem, network` | `46723 B` |
 | `hakimi-heart` | 哈基米之心 | `2.0.0` | `daily` (哈基米之心) | `filesystem` | `18904 B` |
