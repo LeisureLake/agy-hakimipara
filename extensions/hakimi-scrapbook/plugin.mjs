@@ -1,6 +1,6 @@
 import { randomUUID } from 'node:crypto'
 import { safeText, source, labels, reference, match, listen, tailNote, draw, find, versionOptions } from './pages.mjs'
-import { storage, belongs, fingerprint, NO_CHANGE } from './storage.mjs'
+import { storage, belongs, fingerprint, NO_CHANGE, RotationPending } from './storage.mjs'
 
 const ownerId=k=>typeof k==='string' && /^qq:private:[1-9]\d{4,12}$/.test(k) ? k.slice(11) : ''
 const minute=60_000
@@ -258,12 +258,22 @@ export function createPlugin(home,clock=Date.now) {
       if(b.seen.some(x=>!x.undone && (x.key===existing || x.key===legacy) &&
           x.at<=now && now-x.at<2*minute)) return
     }
-    const saved=store.write(b.rev,draft=>{
+    const capture=draft=>{
       apply(draft,d,now)
       const tag=existing || tagFor(draft.undo.id)
       draft.undo.chatKey=tag
       draft.seen=[{key:tag,at:now},...draft.seen.slice(0,31)]
-    })
+    }
+    let saved
+    try { saved=store.write(b.rev,capture) }
+    catch(error) {
+      if(!(error instanceof RotationPending)) throw error
+      problem=true
+      // The write committed. Never replay it or infer success from the title.
+      // A later note must still pass every normal check in attachNote.
+      saved=store.read()
+      if(!saved?.enabled || saved.rev!==error.rev || !belongs(saved,g.key) || !saved.undo) return
+    }
     if(c.messages.length===1 && !d.note && !g.choice && (d.op==='add'||d.op==='edit')) {
       pendingNote={key:g.key,at:now,id:saved.undo.id,rev:saved.rev}
     }
@@ -299,7 +309,7 @@ export function createPlugin(home,clock=Date.now) {
   }
 
   return {
-    id:'hakimi-scrapbook',name:'猫猫的私藏册',version:'0.1.3',module:'daily',
+    id:'hakimi-scrapbook',name:'猫猫的私藏册',version:'0.1.4',module:'daily',
     capsuleId:'hakimi-scrapbook',capsuleLabel:'私藏册',
     description:'用心情签翻找歌曲与影像，保留每次重温的新感受。仅主人 QQ 私聊，本地保存。',
     commands:{'/私藏':command},

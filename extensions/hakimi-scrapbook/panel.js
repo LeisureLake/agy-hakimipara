@@ -132,7 +132,7 @@ async function refresh() {
     const b=await call('view')
     show(b)
     notice(!b.bound?'虚构试阅 · 在主人 QQ 私聊发送 /私藏 开启，再发一句普通消息后刷新。':
-      b.problem?'有一次记录未完成，请检查册页和备份。':b.enabled?'':'聊天已暂停。重新开启后才会接收新的手记。')
+      b.problem?'记录或备份曾遇到问题，请核对册页并预览备份。':b.enabled?'':'聊天已暂停。重新开启后才会接收新的手记。')
   } catch(e) {
     show({pages:[],bound:false})
     notice('本机册子无法读取。请在「册子设置」中检查备份。')
@@ -210,10 +210,11 @@ async function preview(name) {
   try {
     const x=await call('preview',{name})
     if(!active()) return
-    modal('恢复前确认',[
-      node('p',date(x.at)+' · 共 '+x.count+' 页。恢复将替换当前内容，并暂停聊天和回忆。'),
-      node('p','恢复后请重新在主人私聊开启。')
-    ],'确认恢复',()=>change('recover',{name,ticket:x.ticket},'已恢复，聊天和回忆已暂停。'))
+    const label=name==='snapshot'?'手动快照':'上次写入前的备份'
+    const details=[node('p',label+' · '+date(x.at)+' · 共 '+x.count+' 页。恢复将替换当前内容，并暂停聊天和回忆。')]
+    if(x.pending) details.push(node('p','检测到上次备份切换中断。确认后会在本机另存中断副本，只恢复上面选定的内容。'))
+    details.push(node('p','恢复后请重新在主人私聊开启。'))
+    modal('恢复前确认',details,'确认恢复',()=>change('recover',{name,ticket:x.ticket},'已恢复，聊天和回忆已暂停。'))
   } catch(e){if(active()) report(e)}
 }
 function prefs() {

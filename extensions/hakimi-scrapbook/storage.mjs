@@ -13,6 +13,13 @@ function fits(b,bytes) {
   return bytes<=limit+flags+String(b.updated).length-1+(b.rollbackRev ? markerBytes : 0)
 }
 export const NO_CHANGE=Symbol('no change')
+// Only a failed backup promotion after the book rename carries a committed revision.
+export class RotationPending extends Error {
+  constructor(rev,cause) {
+    super('原册已更新，备份切换未完成，请刷新并预览备份',{cause})
+    this.rev=rev
+  }
+}
 const hash=s=>createHash('sha256').update(s).digest('hex')
 const validId=s=>typeof s==='string' && /^[0-9a-f-]{36}$/.test(s)
 const digest=s=>typeof s==='string' && /^[0-9a-f]{64}$/.test(s)
@@ -114,7 +121,8 @@ export function storage(home) {
   function read() {
     const s=raw('book')
     if(s===null) {
-      check(raw('snapshot')===null && raw('previous')===null && !inspect(file('rollback')),'册子缺失，请先从备份恢复')
+      check(!['snapshot','previous','rollback','interrupted','damaged'].some(n=>inspect(file(n))),
+        '册子缺失，请先从备份恢复')
       return null
     }
     return decode(s)
@@ -160,23 +168,26 @@ export function storage(home) {
       inspect(file('previous'))
       fs.renameSync(file('rollback'),file('previous'))
     } catch(cause) {
-      throw new Error('原册已更新，备份切换未完成，请刷新并预览备份',{cause})
+      throw new RotationPending(next.rev,cause)
     }
     return next
   }
-  function locked(fn) {
+  function underLock(fn) {
     ensure()
     const lock=path.join(dir,'.writing')
     const prior=inspect(lock)
     if(prior && Date.now()-prior.mtimeMs>120000) fs.unlinkSync(lock)
     const fd=fs.openSync(lock,'wx',0o600)
-    try {
+    try { return fn() } finally { fs.closeSync(fd); fs.unlinkSync(lock) }
+  }
+  function withRotation(fn) {
+    return underLock(()=>{
       finishRotation()
       return fn()
-    } finally { fs.closeSync(fd); fs.unlinkSync(lock) }
+    })
   }
   function bind(key) {
-    return locked(()=>{
+    return withRotation(()=>{
       let b=read()
       if(b) {
         check(belongs(b,key),'请检查原有绑定')
@@ -205,41 +216,58 @@ export function storage(home) {
     replace('book',encode(next))
     return next
   }
+  // Only explicit recovery can inspect an unreadable book. Never follow a
+  // link or load an oversized file. A corrupt image is evidence, not a source.
+  function recoveryImage(n) {
+    const f=file(n)
+    const st=inspect(f)
+    if(!st) return null
+    if(st.size>maxFile) return {identity:[st.dev,st.ino,st.size,st.mtimeMs,st.ctimeMs]}
+    const bytes=fs.readFileSync(f)
+    const identity=hash(bytes)
+    try { return {identity,book:decode(bytes.toString('utf8'))} }
+    catch { return {identity} }
+  }
   function snapshot(name) {
     check(['snapshot','previous'].includes(name),'请选择本机备份')
+    const active=recoveryImage('book')
+    const b=active?.book
+    // With a healthy book, settle any legitimate rotation before choosing
+    // "previous". Otherwise leave every image untouched until confirmation.
+    if(b) finishRotation()
+    const pending=b ? null : recoveryImage('rollback')
+    const preserved=!b && !pending ? recoveryImage('interrupted') : null
     const s=raw(name)
     check(s!==null,'该备份尚不存在')
     const data=decode(s)
-    const st=inspect(file('book'))
-    // Never load an oversized file. Bind confirmation to its filesystem identity.
-    const oversized=st && st.size>maxFile
-    const active=oversized ? [st.dev,st.ino,st.size,st.mtimeMs,st.ctimeMs] : raw('book')
-    let b
-    if(typeof active==='string') {
-      try { b=decode(active) } catch { /* manual recovery only */ }
-    }
-    if (b) check(b.binding===data.binding,'不允许跨册恢复')
-    return { data,b,damaged:!!st && !b,ticket:hash(JSON.stringify([name,s,active])) }
+    const known=b || pending?.book || preserved?.book
+    if(known) check(known.binding===data.binding,'不允许跨册恢复')
+    const ticket=hash(JSON.stringify([name,s,active?.identity,pending?.identity,preserved?.identity]))
+    return {data,b,damaged:!!active && !b,pending:!!pending,ticket}
   }
   return {
     read,bind,belongs:key=>belongs(read(),key),
-    write:(rev,fn)=>locked(()=>change(current(rev),fn)),
-    backup:rev=>locked(()=>{ const b=current(rev); replace('snapshot',encode(b)); return b }),
-    preview:name=>locked(()=>{
-      const {data,ticket}=snapshot(name)
-      return {ticket,count:data.pages.length,at:data.updated}
+    write:(rev,fn)=>withRotation(()=>change(current(rev),fn)),
+    backup:rev=>withRotation(()=>{ const b=current(rev); replace('snapshot',encode(b)); return b }),
+    preview:name=>underLock(()=>{
+      const {data,ticket,pending}=snapshot(name)
+      return {ticket,count:data.pages.length,at:data.updated,pending}
     }),
-    restore:(name,ticket)=>locked(()=>{
+    restore:(name,ticket)=>underLock(()=>{
       const s=snapshot(name)
       check(s.ticket===ticket,'请重新预览备份')
       const next={...s.data,rev:randomUUID(),updated:Date.now(),recall:false,enabled:false}
       delete next.rollbackRev
       if(s.b) return commit(s.b,next)
       const data=encode(next)
-      if(s.damaged) {
-        check(!inspect(file('damaged')),'请先停用插件，另存并移走原位置的损坏副本')
-        fs.renameSync(file('book'),file('damaged'))
+      if(s.damaged) check(!inspect(file('damaged')),'请先停用插件，另存并移走原位置的损坏副本')
+      if(s.pending) {
+        // Preserve these bytes even if the following restore fails. A retry
+        // can check their binding but must never promote them automatically.
+        check(!inspect(file('interrupted')),'请先停用插件，另存并移走原位置的中断副本')
+        fs.renameSync(file('rollback'),file('interrupted'))
       }
+      if(s.damaged) fs.renameSync(file('book'),file('damaged'))
       try { replace('book',data) }
       catch(error) {
         if(s.damaged) {

@@ -2,7 +2,7 @@
   "id": "hakimi-scrapbook",
   "name": "猫猫的私藏册",
   "description": "把真想重温的音乐和影片留在一页纸上。自由心情签、分版手记、随手翻页和可撤销归档。仅主人 QQ 私聊。",
-  "version": "0.1.3",
+  "version": "0.1.4",
   "author": "Redtropig",
   "license": "MIT",
   "module": "daily",
