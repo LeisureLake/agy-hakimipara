@@ -247,11 +247,16 @@ export function storage(home) {
     check(!inspect(file('interrupted')),'请先停用插件，另存并移走原位置的中断副本')
     fs.renameSync(file('rollback'),file('interrupted'))
   }
+  function classifyStage(activeBook,pending) {
+    if(!activeBook || !pending?.book) return {verified:false,staged:false}
+    try { return {verified:true,staged:isNextBackup(activeBook,pending.book,pending.identity)} }
+    catch { return {verified:false,staged:false} }
+  }
   function isolation() {
     const active=recoveryImage('book')
     check(active?.book,'当前册不可用，请先检查备份')
     const pending=recoveryImage('rollback')
-    check(pending && !pending.book,'未发现可隔离的损坏副本，请刷新')
+    check(pending && !classifyStage(active.book,pending).verified,'未发现可隔离的损坏副本，请刷新')
     const ticket=hash(JSON.stringify(['current',active.identity,pending.identity]))
     return {data:active.book,ticket}
   }
@@ -262,8 +267,7 @@ export function storage(home) {
     const pending=recoveryImage('rollback')
     // Resolve the logical previous revision without moving either backup.
     // A duplicate from before the commit point is not a recovery source.
-    const verified=!!(b && pending?.book)
-    const staged=verified && isNextBackup(b,pending.book,pending.identity)
+    const {verified,staged}=classifyStage(b,pending)
     const preserved=!b && !pending ? recoveryImage('interrupted') : null
     const previous=(b || name==='previous') ? fileImage('previous') : null
     let data,source
@@ -290,7 +294,10 @@ export function storage(home) {
     hasDamagedStage() {
       ensure()
       const pending=recoveryImage('rollback')
-      return !!pending && !pending.book
+      if(!pending) return false
+      if(!pending.book) return true
+      const active=recoveryImage('book')?.book
+      return !!active && !classifyStage(active,pending).verified
     },
     write:(rev,fn)=>withRotation(()=>change(current(rev),fn)),
     backup:rev=>withRotation(()=>{ const b=current(rev); replace('snapshot',encode(b)); return b }),

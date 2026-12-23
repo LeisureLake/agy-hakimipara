@@ -1,6 +1,6 @@
 {
   "schema": 1,
-  "generatedAt": "2026-12-23T07:20:44.591Z",
+  "generatedAt": "2026-12-23T11:48:25.981Z",
   "assetsBase": "https://raw.githubusercontent.com/LeisureLake/agy-hakimipara/mods-registry/",
   "modules": [
     {
@@ -188,6 +188,35 @@
       "sha256": "11387bef0f622b880877879bcbf21faa13008e49899fe99069663345baaba0d6",
       "sizeBytes": 18904,
       "publishedAt": "2026-12-19"
+    },
+    {
+      "id": "hakimi-scrapbook",
+      "name": "猫猫的私藏册",
+      "version": "0.1.6",
+      "description": "把真想重温的音乐和影片留在一页纸上。自由心情签、分版手记、随手翻页和可撤销归档。仅主人 QQ 私聊。",
+      "module": "daily",
+      "capsuleId": "hakimi-scrapbook",
+      "capsuleLabel": "私藏册",
+      "tags": [
+        "音乐",
+        "影像",
+        "手记",
+        "本地保存"
+      ],
+      "author": "Redtropig",
+      "license": "MIT",
+      "homepage": "https://github.com/Redtropig/hakimi-scrapbook",
+      "api": 1,
+      "minPluginVersion": "4.5.5",
+      "requires": [],
+      "capabilities": [
+        "filesystem"
+      ],
+      "path": "packages/hakimi-scrapbook-v0.1.6.zip",
+      "sha256": "d47f823c0287bb4b680023a168121c17572fad8a80be7c3d93e98bf730a223c8",
+      "sizeBytes": 31615,
+      "publishedAt": "2026-12-23",
+      "updatedAt": "2026-12-23"
     },
     {
       "id": "heybox-community",
