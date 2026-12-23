@@ -39,6 +39,41 @@ function defaultStoreData() {
   };
 }
 
+function normalizePausedAt(rawPausedAt, isPaused) {
+  if (!isPaused) return null;
+  if (typeof rawPausedAt === 'string') {
+    const trimmed = rawPausedAt.trim();
+    return trimmed || null;
+  }
+  const n = Number(rawPausedAt);
+  if (Number.isFinite(n) && n > 0) {
+    try {
+      return new Date(n).toISOString();
+    } catch {
+      return null;
+    }
+  }
+  return null;
+}
+
+export function normalizeSession(raw) {
+  if (!raw || typeof raw !== 'object') return null;
+  const rawStatus = String(raw.status || 'IDLE').toUpperCase();
+  const legacyPaused = rawStatus === 'PAUSED';
+  const status = legacyPaused
+    ? 'IDLE'
+    : (rawStatus === 'RUNNING' || rawStatus === 'CANCELLING' ? rawStatus : 'IDLE');
+  const paused = legacyPaused ? true : Boolean(raw.paused);
+  const pausedAt = normalizePausedAt(raw.pausedAt, paused);
+  return {
+    ...raw,
+    status,
+    paused,
+    pausedAt,
+    pendingQueue: Array.isArray(raw.pendingQueue) ? raw.pendingQueue : [],
+  };
+}
+
 export function loadStore(stateDir) {
   const filePath = getStorePath(stateDir);
   try {
@@ -47,11 +82,17 @@ export function loadStore(stateDir) {
     if (!raw) return defaultStoreData();
     const parsed = JSON.parse(raw);
     if (!parsed || typeof parsed !== 'object') return defaultStoreData();
+    const rawSessions = parsed.sessions && typeof parsed.sessions === 'object' ? parsed.sessions : {};
+    const sessions = {};
+    for (const [k, v] of Object.entries(rawSessions)) {
+      const norm = normalizeSession(v);
+      if (norm) sessions[k] = norm;
+    }
     return {
       version: 1,
       seq: Number.isInteger(parsed.seq) ? parsed.seq : 0,
       updatedAt: Number(parsed.updatedAt) || Date.now(),
-      sessions: parsed.sessions && typeof parsed.sessions === 'object' ? parsed.sessions : {},
+      sessions,
     };
   } catch {
     return defaultStoreData();
@@ -173,6 +214,8 @@ export function createOrGetSession(
         ownerQQ: String(ownerQQ || '').trim(),
         conversationId: '',
         status: 'IDLE',
+        paused: false,
+        pausedAt: null,
         model: String(model || '').trim(),
         turnCount: 0,
         pendingQueue: [],
@@ -235,7 +278,7 @@ export function enqueuePrompt(
         ok: false,
         queueFull: true,
         queueDepth: session.pendingQueue.length,
-        error: `排队已达上限 (${cap} 条)，请等待当前轮次完成或发送 /mt-stop 中断`,
+        error: `排队已达上限 (${cap} 条)，请等待当前轮次完成或发送 /mt-cancel 中断`,
       };
     }
 
@@ -264,7 +307,12 @@ export function shiftNextPrompt(stateDir, sessionKey) {
   return withStoreLock(stateDir, () => {
     const store = loadStore(stateDir);
     const session = store.sessions[key];
-    if (!session || !Array.isArray(session.pendingQueue) || session.pendingQueue.length === 0) {
+    if (
+      !session ||
+      session.paused === true ||
+      !Array.isArray(session.pendingQueue) ||
+      session.pendingQueue.length === 0
+    ) {
       return { session: session || null, item: null };
     }
     const item = session.pendingQueue.shift();
@@ -283,11 +331,108 @@ export function markSessionCancelling(stateDir, sessionKey) {
   }));
 }
 
+export function pauseSession(stateDir, sessionKey) {
+  const key = String(sessionKey || '').trim();
+  if (!key) {
+    return {
+      found: false,
+      session: null,
+      alreadyPaused: false,
+      status: '',
+      isRunning: false,
+      queuedCount: 0,
+    };
+  }
+  return withStoreLock(stateDir, () => {
+    const store = loadStore(stateDir);
+    const current = store.sessions[key];
+    if (!current) {
+      return {
+        found: false,
+        session: null,
+        alreadyPaused: false,
+        status: '',
+        isRunning: false,
+        queuedCount: 0,
+      };
+    }
+    const alreadyPaused = Boolean(current.paused);
+    const status = String(current.status || 'IDLE');
+    const isRunning = status === 'RUNNING' || status === 'CANCELLING';
+    const queuedCount = Array.isArray(current.pendingQueue) ? current.pendingQueue.length : 0;
+    const now = Date.now();
+    const pausedAt = alreadyPaused && current.pausedAt ? current.pausedAt : new Date(now).toISOString();
+    const next = {
+      ...current,
+      paused: true,
+      pausedAt,
+      updatedAt: now,
+    };
+    store.sessions[key] = next;
+    saveStore(stateDir, store);
+    return {
+      found: true,
+      session: next,
+      alreadyPaused,
+      status,
+      isRunning,
+      queuedCount,
+    };
+  });
+}
+
+export function resumeSession(stateDir, sessionKey) {
+  const key = String(sessionKey || '').trim();
+  if (!key) {
+    return {
+      found: false,
+      session: null,
+      wasPaused: false,
+      status: '',
+      isRunning: false,
+      queuedCount: 0,
+    };
+  }
+  return withStoreLock(stateDir, () => {
+    const store = loadStore(stateDir);
+    const current = store.sessions[key];
+    if (!current) {
+      return {
+        found: false,
+        session: null,
+        wasPaused: false,
+        status: '',
+        isRunning: false,
+        queuedCount: 0,
+      };
+    }
+    const wasPaused = Boolean(current.paused);
+    const status = String(current.status || 'IDLE');
+    const isRunning = status === 'RUNNING' || status === 'CANCELLING';
+    const queuedCount = Array.isArray(current.pendingQueue) ? current.pendingQueue.length : 0;
+    if (!wasPaused) {
+      return { found: true, session: current, wasPaused: false, status, isRunning, queuedCount };
+    }
+    const now = Date.now();
+    const next = {
+      ...current,
+      paused: false,
+      pausedAt: null,
+      updatedAt: now,
+    };
+    store.sessions[key] = next;
+    saveStore(stateDir, store);
+    return { found: true, session: next, wasPaused: true, status, isRunning, queuedCount };
+  });
+}
+
 export function rotateSessionConversation(stateDir, sessionKey, { model = '' } = {}) {
   return updateSession(stateDir, sessionKey, (s) => ({
     ...s,
     conversationId: '',
     status: 'IDLE',
+    paused: false,
+    pausedAt: null,
     turnCount: 0,
     pendingQueue: [],
     lastSummary: '',

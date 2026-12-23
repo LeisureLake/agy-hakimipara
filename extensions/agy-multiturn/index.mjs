@@ -33,16 +33,18 @@ import {
   markSessionCancelling,
   matchesEndPhrase,
   parseEndPhrases,
+  pauseSession,
   removeSession,
+  resumeSession,
   rotateSessionConversation,
 } from './session-store.mjs';
 
 const EXTENSION_META = {
   id: 'agy-multiturn',
   name: 'AGY 连续任务 · 多轮对话桥',
-  version: '0.1.0',
+  version: '0.2.1',
   description:
-    '面向主人的 Antigravity 连续多轮远程任务扩展，支持从 QQ 发起并持续追问同一 Antigravity 会话，兼容 NapCat / LLOneBot / Lagrange / OpenQQ / SnowLuma 等任意标准 OneBot v11 正向 HTTP 后端，内置独立后台执行器、0-Token 控制命令与控制台沙箱面板。',
+    '面向主人的 Antigravity 连续多轮远程任务扩展，支持从 QQ 发起、随时切后台/挂起恢复日常聊天（不中断运行中轮次）并随时接回同一 Antigravity 会话，兼容 NapCat / LLOneBot / Lagrange / OpenQQ / SnowLuma 等任意标准 OneBot v11 正向 HTTP 后端，内置独立后台执行器、0-Token 控制命令与控制台沙箱面板。',
   module: 'daily',
   capsuleId: 'agy-multiturn',
   capsuleLabel: '连续任务',
@@ -192,6 +194,31 @@ function shortConvId(cid) {
   return s.length > 12 ? `${s.slice(0, 8)}...` : s;
 }
 
+function formatPausedAt(ts) {
+  if (!ts) return '未知时间';
+  try {
+    const d = typeof ts === 'string' ? new Date(ts) : new Date(Number(ts));
+    if (Number.isNaN(d.getTime())) return '未知时间';
+    const pad = (v) => String(v).padStart(2, '0');
+    return `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())} ${pad(d.getHours())}:${pad(d.getMinutes())}:${pad(d.getSeconds())}`;
+  } catch {
+    return '未知时间';
+  }
+}
+
+export function describeSessionState(session) {
+  if (!session) return '未开启';
+  const st = String(session.status || 'IDLE').toUpperCase();
+  if (session.paused) {
+    if (st === 'RUNNING') return '后台运行中 (PAUSED + RUNNING)';
+    if (st === 'CANCELLING') return '后台中断中 (PAUSED + CANCELLING)';
+    return '已挂起 (PAUSED + IDLE)';
+  }
+  if (st === 'RUNNING') return '运行中 (RUNNING)';
+  if (st === 'CANCELLING') return '中断中 (CANCELLING)';
+  return '待命 (IDLE)';
+}
+
 function writeNonSensitiveWorkerConfig(stateDir, baseDirs, config = {}) {
   const cfgPath = path.join(stateDir, 'agy-multiturn-runtime-cfg.json');
   const payload = {
@@ -266,6 +293,15 @@ async function performEndSession({ baseDirs, config, sessionKey }) {
   return { found: true, session: existing, archived };
 }
 
+function performPauseSession({ baseDirs, sessionKey }) {
+  // Orthogonal pause: NEVER calls cancelTurn — any in-flight turn keeps running in the background!
+  return pauseSession(baseDirs.stateDir, sessionKey);
+}
+
+function performResumeSession({ baseDirs, sessionKey }) {
+  return resumeSession(baseDirs.stateDir, sessionKey);
+}
+
 async function handleMtCommand(ctx) {
   const cfg = ctx?.config || {};
   const baseDirs = resolveBaseDirs(ctx?.extensionDir || '', ctx?._stateDirOverride || '');
@@ -282,17 +318,20 @@ async function handleMtCommand(ctx) {
   if (!prompt) {
     const active = getSession(baseDirs.stateDir, sessionKey);
     const endHint = parseEndPhrases(cfg.endPhrases).slice(0, 3).join(' / ');
+    const statusDesc = active
+      ? `• 当前会话：[${active.sessionId}] 状态=${describeSessionState(active)}${active.paused ? `（切后台/挂起于 ${formatPausedAt(active.pausedAt)}）` : ''} · 轮数=${active.turnCount} · 排队=${active.pendingQueue?.length || 0} · 会话ID=${shortConvId(active.conversationId)}`
+      : '• 当前会话：未开启（发送 /mt <任务内容> 即可开始连续对话）';
     const lines = [
       `🧭 AGY 连续任务 · 多轮对话桥 (v${EXTENSION_META.version})`,
-      active
-        ? `• 当前会话：[${active.sessionId}] 状态=${active.status} · 轮数=${active.turnCount} · 排队=${active.pendingQueue?.length || 0} · 会话ID=${shortConvId(active.conversationId)}`
-        : '• 当前会话：未开启（发送 /mt <任务内容> 即可开始连续对话）',
+      statusDesc,
       '• /mt [--pro|--flash|--flash_lite] <内容>（别名 /连续）— 开启或继续连续任务',
-      '• /mt-stop（别名 /中断）— 仅中断当前执行轮次，保持连续会话开启',
-      '• /mt-end（别名 /结束）— 结束连续任务并恢复日常聊天',
+      '• /mt-pause（别名 /暂停）— 切到后台继续运行 / 挂起保留上下文，前台恢复日常聊天',
+      '• /mt-continue [追问]（别名 /mt-resume、/继续）— 接回后台/挂起中的连续任务',
+      '• /mt-cancel（别名 /中断）— 仅中断当前执行轮次，不改变挂起/前台状态',
+      '• /mt-end（别名 /结束）— 结束连续任务（含后台/挂起态）并恢复日常聊天',
       '• /mt-new [内容] — 轮换为全新 Antigravity 会话（保持连续模式）',
       '• /mt-status — 查看当前会话与 Antigravity / OneBot 健康状态',
-      `• 私聊快捷结束词：${endHint}`,
+      `• 私聊快捷结束词（仅前台活跃态生效）：${endHint}`,
     ];
     return { handled: true, reply: lines.join('\n') };
   }
@@ -306,6 +345,11 @@ async function handleMtCommand(ctx) {
     ownerQQ: obCfg.ownerQQ || normalizeQQId(ctx?.userId),
     model: effectiveModel,
   });
+
+  const wasPaused = !created && Boolean(session.paused);
+  if (wasPaused) {
+    performResumeSession({ baseDirs, sessionKey });
+  }
 
   const maxQueueDepth = Math.max(1, Math.min(20, Number(cfg.maxQueueDepth) || 5));
   const enq = enqueuePrompt(baseDirs.stateDir, sessionKey, {
@@ -328,11 +372,25 @@ async function handleMtCommand(ctx) {
   if (created) {
     const modeHint =
       target.kind === 'private'
-        ? '私聊直接发普通消息即可继续追问，发「结束」或 /mt-end 退出'
-        : '群聊请继续用 /mt <追问> 续聊，/mt-end 结束';
+        ? '私聊直接发普通消息即可继续追问，/mt-pause 切后台/挂起，发「结束」或 /mt-end 退出'
+        : '群聊请继续用 /mt <追问> 续聊，/mt-pause 切后台/挂起，/mt-end 结束';
     return {
       handled: true,
-      reply: `⚡ 已开启连续任务会话 [${session.sessionId}]（${modeHint}，/mt-stop 中断本轮）。正在执行第 1 轮...`,
+      reply: `⚡ 已开启连续任务会话 [${session.sessionId}]（${modeHint}，/mt-cancel 中断本轮）。正在执行第 1 轮...`,
+    };
+  }
+
+  if (wasPaused) {
+    if (session.status === 'RUNNING') {
+      return {
+        handled: true,
+        reply: `▶️ 已自动接回连续任务会话 [${session.sessionId}]（当前轮次仍在运行中，新追问已加入队列，当前排队 ${enq.queueDepth} 条，完成后自动继续）~`,
+      };
+    }
+    const nextRound = (Number(session.turnCount) || 0) + 1;
+    return {
+      handled: true,
+      reply: `▶️ 已自动接回连续任务会话 [${session.sessionId}]，并继续执行第 ${nextRound} 轮...`,
     };
   }
 
@@ -347,6 +405,176 @@ async function handleMtCommand(ctx) {
   return {
     handled: true,
     reply: `⚡ 连续任务 [${session.sessionId}] 已收到指令（第 ${nextRound} 轮），继续执行中...`,
+  };
+}
+
+async function handleMtPauseCommand(ctx) {
+  const cfg = ctx?.config || {};
+  const baseDirs = resolveBaseDirs(ctx?.extensionDir || '', ctx?._stateDirOverride || '');
+  const obCfg = resolveOneBotConfig(buildOneBotOverrides(cfg, baseDirs));
+
+  if (!isOwnerContext(ctx, cfg, obCfg.ownerQQ)) {
+    return { handled: true, reply: '🔒 /mt-pause 命令仅限主人或管理员使用。' };
+  }
+
+  const sessionKey = String(ctx?.sessionKey || 'console:test').trim();
+  const res = performPauseSession({ baseDirs, sessionKey });
+  if (!res.found) {
+    return { handled: true, reply: 'ℹ️ 当前会话没有进行中的连续任务，无需挂起。' };
+  }
+  const s = res.session;
+  if (res.alreadyPaused) {
+    if (res.isRunning) {
+      return {
+        handled: true,
+        reply: `⏸️ 连续任务会话 [${s.sessionId}] 已在后台运行中（完成后自动通知），前台当前已为日常聊天；发 /mt-continue 可随时接回，/mt-cancel 可中断本轮~`,
+      };
+    }
+    return {
+      handled: true,
+      reply: `⏸️ 连续任务会话 [${s.sessionId}] 已处于挂起状态（上下文已保留，共 ${s.turnCount} 轮），发 /mt-continue 随时接回原任务~`,
+    };
+  }
+  if (res.isRunning) {
+    return {
+      handled: true,
+      reply: `⏸️ 连续任务会话 [${s.sessionId}] 已切到后台继续跑，完成后自动通知，前台已回日常聊天（发 /mt-continue 随时接回，/mt-cancel 可中断本轮）~`,
+    };
+  }
+  return {
+    handled: true,
+    reply: `⏸️ 连续任务会话 [${s.sessionId}] 已挂起保留上下文（共 ${s.turnCount} 轮），前台已回日常聊天；发 /mt-continue 随时接回原任务~`,
+  };
+}
+
+async function handleMtContinueCommand(ctx) {
+  const cfg = ctx?.config || {};
+  const baseDirs = resolveBaseDirs(ctx?.extensionDir || '', ctx?._stateDirOverride || '');
+  const obCfg = resolveOneBotConfig(buildOneBotOverrides(cfg, baseDirs));
+
+  if (!isOwnerContext(ctx, cfg, obCfg.ownerQQ)) {
+    return { handled: true, reply: '🔒 /mt-continue 命令仅限主人或管理员使用。' };
+  }
+
+  const sessionKey = String(ctx?.sessionKey || 'console:test').trim();
+  const existing = getSession(baseDirs.stateDir, sessionKey);
+  if (!existing) {
+    return {
+      handled: true,
+      reply: 'ℹ️ 当前没有可恢复的连续任务会话，请先发送 /mt <任务内容> 开启新会话。',
+    };
+  }
+
+  const { modelOverride, prompt } = parseMtCommandArgs(extractCommandArgsText(ctx));
+  const maxQueueDepth = Math.max(1, Math.min(20, Number(cfg.maxQueueDepth) || 5));
+  const noSpawn = Boolean(ctx?._noSpawn || sessionKey === 'console:test');
+
+  if (existing.paused) {
+    const resumedRes = performResumeSession({ baseDirs, sessionKey });
+    const resumed = resumedRes.session || existing;
+    const isRunning = resumed.status === 'RUNNING';
+
+    if (!prompt) {
+      if (isRunning) {
+        return {
+          handled: true,
+          reply: `▶️ 已接回连续任务会话 [${resumed.sessionId}]（当前轮次仍在运行中，完成后将直接回复；也可直接发消息排队）`,
+        };
+      }
+      if (Array.isArray(resumed.pendingQueue) && resumed.pendingQueue.length > 0) {
+        ensureWorkerRunning({
+          baseDirs,
+          config: cfg,
+          sessionKey,
+          session: resumed,
+          noSpawn,
+        });
+        return {
+          handled: true,
+          reply: `▶️ 已接回连续任务会话 [${resumed.sessionId}]，正在继续执行队列中的 ${resumed.pendingQueue.length} 条追问...`,
+        };
+      }
+      return {
+        handled: true,
+        reply: `▶️ 已接回连续任务会话 [${resumed.sessionId}]（上下文已续接，直接发消息即可继续追问，/mt-pause 切后台/挂起，/mt-end 结束）`,
+      };
+    }
+
+    const enq = enqueuePrompt(baseDirs.stateDir, sessionKey, {
+      text: prompt,
+      modelOverride,
+      maxQueueDepth,
+    });
+    if (!enq.ok) {
+      return { handled: true, reply: `⚠️ ${enq.error}` };
+    }
+    ensureWorkerRunning({
+      baseDirs,
+      config: cfg,
+      sessionKey,
+      session: enq.session,
+      noSpawn,
+    });
+    if (isRunning) {
+      return {
+        handled: true,
+        reply: `▶️ 已接回连续任务会话 [${resumed.sessionId}]（当前轮次仍在运行中，新追问已加入队列，当前排队 ${enq.queueDepth} 条，完成后自动继续）~`,
+      };
+    }
+    const nextRound = (Number(resumed.turnCount) || 0) + 1;
+    return {
+      handled: true,
+      reply: `▶️ 已接回连续任务会话 [${resumed.sessionId}]，并继续执行第 ${nextRound} 轮...`,
+    };
+  }
+
+  // Already in foreground (paused === false)
+  if (!prompt) {
+    if (existing.status === 'IDLE' && Array.isArray(existing.pendingQueue) && existing.pendingQueue.length > 0) {
+      ensureWorkerRunning({
+        baseDirs,
+        config: cfg,
+        sessionKey,
+        session: existing,
+        noSpawn,
+      });
+      return {
+        handled: true,
+        reply: `⚡ 连续任务会话 [${existing.sessionId}] 当前已处于活跃状态，正在继续执行队列中的 ${existing.pendingQueue.length} 条追问...`,
+      };
+    }
+    return {
+      handled: true,
+      reply: `ℹ️ 连续任务会话 [${existing.sessionId}] 当前已处于活跃状态（状态=${describeSessionState(existing)}，共 ${existing.turnCount} 轮），直接发消息即可继续追问~`,
+    };
+  }
+
+  const enq = enqueuePrompt(baseDirs.stateDir, sessionKey, {
+    text: prompt,
+    modelOverride,
+    maxQueueDepth,
+  });
+  if (!enq.ok) {
+    return { handled: true, reply: `⚠️ ${enq.error}` };
+  }
+  ensureWorkerRunning({
+    baseDirs,
+    config: cfg,
+    sessionKey,
+    session: enq.session,
+    noSpawn,
+  });
+
+  if (existing.status === 'RUNNING') {
+    return {
+      handled: true,
+      reply: `⏳ 连续任务 [${existing.sessionId}] 上一轮仍在执行，已加入队列（当前排队 ${enq.queueDepth} 条），完成后自动继续~`,
+    };
+  }
+  const nextRound = (Number(existing.turnCount) || 0) + 1;
+  return {
+    handled: true,
+    reply: `⚡ 连续任务 [${existing.sessionId}] 已收到指令（第 ${nextRound} 轮），继续执行中...`,
   };
 }
 
@@ -371,13 +599,13 @@ async function handleMtEndCommand(ctx) {
   };
 }
 
-async function handleMtStopCommand(ctx) {
+async function handleMtCancelCommand(ctx) {
   const cfg = ctx?.config || {};
   const baseDirs = resolveBaseDirs(ctx?.extensionDir || '', ctx?._stateDirOverride || '');
   const obCfg = resolveOneBotConfig(buildOneBotOverrides(cfg, baseDirs));
 
   if (!isOwnerContext(ctx, cfg, obCfg.ownerQQ)) {
-    return { handled: true, reply: '🔒 /mt-stop 命令仅限主人或管理员使用。' };
+    return { handled: true, reply: '🔒 /mt-cancel 命令仅限主人或管理员使用。' };
   }
 
   const sessionKey = String(ctx?.sessionKey || 'console:test').trim();
@@ -386,9 +614,15 @@ async function handleMtStopCommand(ctx) {
     return { handled: true, reply: 'ℹ️ 当前没有进行中的连续任务会话。' };
   }
   if (session.status !== 'RUNNING') {
+    if (session.paused) {
+      return {
+        handled: true,
+        reply: `ℹ️ 连续任务 [${session.sessionId}] 当前处于已挂起状态且无运行中轮次，无需中断（发 /mt-continue 接回，或 /mt-end 结束）。`,
+      };
+    }
     return {
       handled: true,
-      reply: `ℹ️ 连续任务 [${session.sessionId}] 当前为空闲等待态，无需中断（发送新消息继续，或 /mt-end 结束）。`,
+      reply: `ℹ️ 连续任务 [${session.sessionId}] 当前为空闲待命态，无需中断（发送新消息继续，/mt-pause 挂起，或 /mt-end 结束）。`,
     };
   }
 
@@ -399,6 +633,12 @@ async function handleMtStopCommand(ctx) {
       conversationId: session.conversationId,
       timeoutMs: 1200,
     }).catch(() => {});
+  }
+  if (session.paused) {
+    return {
+      handled: true,
+      reply: `🛑 已向后台连续任务 [${session.sessionId}] 发送中断信号（仅中止当前轮次，前台仍为日常聊天态，发 /mt-continue 可接回）。`,
+    };
   }
   return {
     handled: true,
@@ -436,8 +676,11 @@ async function handleMtStatusCommand(ctx) {
   const lines = [
     `📊 AGY 连续任务状态 (v${EXTENSION_META.version})`,
     active
-      ? `• 活跃会话：[${active.sessionId}] · 状态=${active.status} · 轮数=${active.turnCount} · 排队=${active.pendingQueue?.length || 0}`
+      ? `• 当前会话：[${active.sessionId}] · 状态=${describeSessionState(active)} · 轮数=${active.turnCount} · 排队=${active.pendingQueue?.length || 0}`
       : '• 活跃会话：无（发送 /mt <任务> 开启）',
+    ...(active && active.paused
+      ? [`• 切后台/挂起时间：${formatPausedAt(active.pausedAt)}（发 /mt-continue 接回，/mt-end 结束）`]
+      : []),
     ...(active
       ? [
           `• 会话 ID：${shortConvId(active.conversationId)} · 模型=${active.model || 'LS默认'}`,
@@ -616,7 +859,23 @@ function buildSandboxPanelHtml() {
       cursor: pointer;
     }
     button.primary { background: var(--accent); border-color: var(--accent); color: #fff; }
+    button.warn { background: var(--warn-bg); border-color: var(--warn); color: var(--warn); padding: 4px 8px; font-size: 11px; }
+    button.ok { background: var(--ok-bg); border-color: var(--ok); color: var(--ok); padding: 4px 8px; font-size: 11px; }
     button.danger { background: var(--err-bg); border-color: var(--err); color: var(--err); padding: 4px 8px; font-size: 11px; }
+    .btn-group { display: flex; flex-wrap: wrap; gap: 6px; }
+    .status-badge {
+      display: inline-block;
+      padding: 2px 7px;
+      border-radius: 999px;
+      font-size: 11px;
+      font-weight: 700;
+    }
+    .status-badge.idle { background: var(--ok-bg); color: var(--ok); }
+    .status-badge.running { background: var(--accent-bg); color: var(--accent); }
+    .status-badge.bg-running { background: var(--warn-bg); color: var(--warn); border: 1px dashed var(--accent); }
+    .status-badge.paused { background: var(--warn-bg); color: var(--warn); }
+    .status-badge.cancelling { background: var(--err-bg); color: var(--err); }
+    .sub-meta { display: block; font-size: 10px; color: var(--muted); margin-top: 2px; }
     .banner { display: none; padding: 9px 12px; border-radius: 8px; margin-bottom: 12px; font-size: 12px; }
     .banner.show { display: block; }
     .banner.ok { background: var(--ok-bg); color: var(--ok); }
@@ -668,12 +927,13 @@ function buildSandboxPanelHtml() {
   <div class="card">
     <div class="section-title">QQ 快捷命令速查（0-Token · 仅主人/管理员）</div>
     <div class="cmd-list">
-      <div><code>/mt [--pro|--flash] &lt;任务&gt;</code> 开启/继续多轮任务</div>
-      <div><code>/连续 &lt;任务&gt;</code> 同 /mt 中文别名</div>
-      <div><code>/mt-stop</code> / <code>/中断</code> 仅中断当前执行轮次</div>
-      <div><code>/mt-end</code> / <code>/结束</code> 结束连续会话恢复日常聊天</div>
+      <div><code>/mt [--pro|--flash] &lt;任务&gt;</code> / <code>/连续</code> 开启或继续多轮任务</div>
+      <div><code>/mt-pause</code> / <code>/暂停</code> 切后台继续跑 / 挂起恢复日常聊天</div>
+      <div><code>/mt-continue [追问]</code> / <code>/mt-resume</code> / <code>/继续</code> 接回后台/挂起任务</div>
+      <div><code>/mt-cancel</code> / <code>/中断</code> 仅中断当前执行轮次（保留挂起态）</div>
+      <div><code>/mt-end</code> / <code>/结束</code> 结束连续会话（含后台/挂起态）</div>
       <div><code>/mt-new [任务]</code> 轮换为全新 Antigravity 会话</div>
-      <div><code>/mt-status</code> 查看会话与 LS/OneBot 健康</div>
+      <div><code>/mt-status</code> 查看会话（区分后台运行与挂起）与 LS/OneBot 健康</div>
     </div>
   </div>
   <script>
@@ -726,7 +986,13 @@ function buildSandboxPanelHtml() {
         document.getElementById('stOb').textContent = d.onebotConfigured
           ? (d.onebotUrl + ' (' + d.onebotSource + ')')
           : '未配置或未发现';
-        document.getElementById('stCount').textContent = String(d.activeSessionCount || 0) + ' 个会话';
+        const pausedN = Number(d.pausedSessionCount || 0);
+        const bgRunningN = Number(d.bgRunningSessionCount || 0);
+        const extraParts = [];
+        if (bgRunningN > 0) extraParts.push(bgRunningN + ' 后台运行');
+        if (pausedN - bgRunningN > 0) extraParts.push((pausedN - bgRunningN) + ' 已挂起');
+        document.getElementById('stCount').textContent =
+          String(d.activeSessionCount || 0) + ' 个会话' + (extraParts.length > 0 ? ' (' + extraParts.join(', ') + ')' : '');
         document.getElementById('stModel').textContent = (d.defaultModel || 'LS 默认') + ' · ' + (d.archiveOnEnd ? '结束归档' : '保留桌面记录');
         setPill(d.lsOnline && d.onebotConfigured ? 'ok' : '', d.lsOnline && d.onebotConfigured ? '双通道就绪' : '待检查');
       }
@@ -744,17 +1010,68 @@ function buildSandboxPanelHtml() {
           notifyResize();
           return;
         }
-        const rows = list.map((s) => (
-          '<tr>'
-          + '<td>' + esc(s.sessionId) + '</td>'
-          + '<td>' + esc(s.kind === 'group' ? '群聊' : '私聊') + '</td>'
-          + '<td>' + esc(s.status) + '</td>'
-          + '<td>' + esc(s.turnCount) + ' 轮 / 排队 ' + esc(s.queuedCount) + '</td>'
-          + '<td><code>' + esc(s.conversationIdShort) + '</code></td>'
-          + '<td><button class="danger" data-end="' + esc(s.sessionKey) + '">强制结束</button></td>'
-          + '</tr>'
-        )).join('');
+        function fmtTime(ts) {
+          if (!ts) return '';
+          try {
+            const d = typeof ts === 'string' ? new Date(ts) : new Date(Number(ts));
+            if (isNaN(d.getTime())) return '';
+            const p = (v) => String(v).padStart(2, '0');
+            return p(d.getHours()) + ':' + p(d.getMinutes()) + ':' + p(d.getSeconds());
+          } catch { return ''; }
+        }
+        const rows = list.map((s) => {
+          const st = String(s.status || 'IDLE').toUpperCase();
+          const isPaused = Boolean(s.paused);
+          const stCls = isPaused
+            ? (st === 'RUNNING' ? 'bg-running' : (st === 'CANCELLING' ? 'cancelling' : 'paused'))
+            : (st === 'RUNNING' ? 'running' : (st === 'CANCELLING' ? 'cancelling' : 'idle'));
+          const stLabel = s.stateLabel || (isPaused
+            ? (st === 'RUNNING' ? '后台运行中 (PAUSED + RUNNING)' : (st === 'CANCELLING' ? '后台中断中 (PAUSED + CANCELLING)' : '已挂起 (PAUSED + IDLE)'))
+            : (st === 'RUNNING' ? '运行中 (RUNNING)' : (st === 'CANCELLING' ? '中断中 (CANCELLING)' : '待命 (IDLE)')));
+          const pausedSub = isPaused && s.pausedAt
+            ? '<span class="sub-meta">' + (st === 'RUNNING' ? '切后台于 ' : '挂起于 ') + esc(fmtTime(s.pausedAt)) + '</span>'
+            : '';
+          const toggleBtn = isPaused
+            ? '<button class="ok" data-resume="' + esc(s.sessionKey) + '">接回</button>'
+            : '<button class="warn" data-pause="' + esc(s.sessionKey) + '">' + (st === 'RUNNING' ? '切后台' : '挂起') + '</button>';
+          return '<tr>'
+            + '<td>' + esc(s.sessionId) + '</td>'
+            + '<td>' + esc(s.kind === 'group' ? '群聊' : '私聊') + '</td>'
+            + '<td><span class="status-badge ' + stCls + '">' + esc(stLabel) + '</span>' + pausedSub + '</td>'
+            + '<td>' + esc(s.turnCount) + ' 轮 / 排队 ' + esc(s.queuedCount) + '</td>'
+            + '<td><code>' + esc(s.conversationIdShort) + '</code></td>'
+            + '<td><div class="btn-group">' + toggleBtn + '<button class="danger" data-end="' + esc(s.sessionKey) + '">结束</button></div></td>'
+            + '</tr>';
+        }).join('');
         box.innerHTML = '<table><thead><tr><th>编号</th><th>场景</th><th>状态</th><th>进度</th><th>会话 ID</th><th>操作</th></tr></thead><tbody>' + rows + '</tbody></table>';
+        box.querySelectorAll('button[data-pause]').forEach((btn) => {
+          btn.onclick = async () => {
+            const key = btn.getAttribute('data-pause');
+            btn.disabled = true;
+            const r = await callAction('pauseSession', { sessionKey: key });
+            if (r.ok && r.result && r.result.ok) {
+              showBanner(true, r.result.message || '已挂起会话');
+              await Promise.all([loadEnv(), loadSessions()]);
+            } else {
+              showBanner(false, r.error || r.result?.error || '挂起失败');
+              btn.disabled = false;
+            }
+          };
+        });
+        box.querySelectorAll('button[data-resume]').forEach((btn) => {
+          btn.onclick = async () => {
+            const key = btn.getAttribute('data-resume');
+            btn.disabled = true;
+            const r = await callAction('resumeSession', { sessionKey: key });
+            if (r.ok && r.result && r.result.ok) {
+              showBanner(true, r.result.message || '已恢复会话');
+              await Promise.all([loadEnv(), loadSessions()]);
+            } else {
+              showBanner(false, r.error || r.result?.error || '恢复失败');
+              btn.disabled = false;
+            }
+          };
+        });
         box.querySelectorAll('button[data-end]').forEach((btn) => {
           btn.onclick = async () => {
             const key = btn.getAttribute('data-end');
@@ -887,10 +1204,15 @@ export const extension = {
   commands: {
     '/mt': handleMtCommand,
     '/连续': handleMtCommand,
+    '/mt-pause': handleMtPauseCommand,
+    '/暂停': handleMtPauseCommand,
+    '/mt-continue': handleMtContinueCommand,
+    '/mt-resume': handleMtContinueCommand,
+    '/继续': handleMtContinueCommand,
+    '/mt-cancel': handleMtCancelCommand,
+    '/中断': handleMtCancelCommand,
     '/mt-end': handleMtEndCommand,
     '/结束': handleMtEndCommand,
-    '/mt-stop': handleMtStopCommand,
-    '/中断': handleMtStopCommand,
     '/mt-status': handleMtStatusCommand,
     '/mt-new': handleMtNewCommand,
   },
@@ -909,6 +1231,9 @@ export const extension = {
 
       const active = getSession(baseDirs.stateDir, sessionKey);
       if (!active) return {};
+
+      // When paused === true, let ALL plain messages (including end phrases like "结束") pass straight through to normal cat chat.
+      if (active.paused) return {};
 
       // Safety: in group chat, do NOT hijack plain messages; owner uses /mt <prompt>
       const isGroup =
@@ -974,7 +1299,7 @@ export const extension = {
     return {
       title: `AGY 连续任务 · 多轮对话桥引导 (v${EXTENSION_META.version})`,
       summary:
-        '通过 /mt 或 /连续 开启持久多轮 Antigravity 远程任务会话：私聊直接发送普通消息即可持续追问同一会话（无超时断崖），支持 /mt-stop 单轮中断与 /mt-end 随时结束恢复日常聊天。',
+        '通过 /mt 或 /连续 开启持久多轮 Antigravity 远程任务会话：私聊直接发送普通消息即可持续追问同一会话（无超时断崖），支持 /mt-pause 随时切后台继续跑或挂起恢复日常聊天、/mt-continue 无缝接回原任务、/mt-cancel 单轮中断与 /mt-end 彻底结束。',
       notice:
         '隐私与安全说明：仅主人/管理员可操作；群聊绝不劫持普通消息；所有后台任务通过独立进程执行不阻塞 3s 钩子，绝不写入猫猫沙盒登记表，也不在日志中输出真实 Token。',
       panelAction: 'renderPanel',
@@ -1009,7 +1334,7 @@ export const extension = {
         },
         {
           title: '第 2 步：在 QQ 私聊发送 /mt <任务内容> 开启连续任务',
-          detail: '开启后可直接发普通消息持续追问；发送「结束」或 /mt-end 退出并恢复日常猫猫聊天。',
+          detail: '开启后可直接发普通消息持续追问；发送 /mt-pause 随时挂起恢复日常聊天，/mt-continue 恢复原任务，发送「结束」或 /mt-end 彻底结束。',
         },
       ],
     };
@@ -1049,6 +1374,8 @@ export const extension = {
             defaultModel: String(config?.defaultModel || '').trim(),
             archiveOnEnd: Boolean(config?.archiveOnEnd),
             activeSessionCount: sessions.length,
+            pausedSessionCount: sessions.filter((s) => Boolean(s.paused)).length,
+            bgRunningSessionCount: sessions.filter((s) => Boolean(s.paused) && s.status === 'RUNNING').length,
           },
         };
       },
@@ -1064,6 +1391,9 @@ export const extension = {
           sessionKey: s.sessionKey,
           kind: s.kind,
           status: s.status,
+          paused: Boolean(s.paused),
+          pausedAt: s.pausedAt || null,
+          stateLabel: describeSessionState(s),
           turnCount: Number(s.turnCount) || 0,
           queuedCount: Array.isArray(s.pendingQueue) ? s.pendingQueue.length : 0,
           model: s.model || 'LS默认',
@@ -1076,6 +1406,68 @@ export const extension = {
           ok: true,
           message: `当前共有 ${sessions.length} 个活跃连续任务会话`,
           data: { count: sessions.length, sessions },
+        };
+      },
+    },
+
+    pauseSession: {
+      label: '切后台 / 挂起指定会话',
+      description: '将指定 sessionKey 切回日常聊天态（不中断正在执行的后台轮次，完成后自动通知）',
+      run: async ({ extensionDir, payload }) => {
+        const key = String(payload?.sessionKey || '').trim();
+        if (!key) return { ok: false, error: '缺少 sessionKey 参数' };
+        const baseDirs = resolveBaseDirs(extensionDir);
+        const res = performPauseSession({ baseDirs, sessionKey: key });
+        if (!res.found) {
+          return { ok: false, error: `未找到活跃会话：${key}` };
+        }
+        return {
+          ok: true,
+          message: res.isRunning
+            ? `连续任务会话 [${res.session.sessionId}] 已切到后台继续运行，前台已回日常聊天`
+            : `已挂起连续任务会话 [${res.session.sessionId}]（上下文已保留）`,
+          data: {
+            sessionId: res.session.sessionId,
+            status: res.session.status,
+            paused: res.session.paused,
+            pausedAt: res.session.pausedAt,
+            isRunning: res.isRunning,
+          },
+        };
+      },
+    },
+
+    resumeSession: {
+      label: '接回指定会话',
+      description: '将后台运行中或已挂起的连续任务会话接回前台活跃状态',
+      run: async ({ config, extensionDir, payload }) => {
+        const key = String(payload?.sessionKey || '').trim();
+        if (!key) return { ok: false, error: '缺少 sessionKey 参数' };
+        const baseDirs = resolveBaseDirs(extensionDir);
+        const res = performResumeSession({ baseDirs, sessionKey: key });
+        if (!res.found) {
+          return { ok: false, error: `未找到会话：${key}` };
+        }
+        if (res.wasPaused && res.session.status === 'IDLE' && res.queuedCount > 0) {
+          ensureWorkerRunning({
+            baseDirs,
+            config: config || {},
+            sessionKey: key,
+            session: res.session,
+            noSpawn: key === 'console:test',
+          });
+        }
+        return {
+          ok: true,
+          message: res.wasPaused
+            ? `已接回连续任务会话 [${res.session.sessionId}] (${describeSessionState(res.session)})`
+            : `连续任务会话 [${res.session.sessionId}] 当前已处于前台活跃状态 (${describeSessionState(res.session)})`,
+          data: {
+            sessionId: res.session.sessionId,
+            status: res.session.status,
+            paused: res.session.paused,
+            wasPaused: res.wasPaused,
+          },
         };
       },
     },

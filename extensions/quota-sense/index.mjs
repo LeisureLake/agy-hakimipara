@@ -81,26 +81,65 @@ export function isAskingAboutQuota(text, sessionKey, now = Date.now()) {
   return false;
 }
 
-function normalizeSettings(config = {}) {
+function clampThreshold(raw, fallback, min, max) {
+  const num = Number(raw);
+  if (!Number.isFinite(num)) return fallback;
+  return Math.min(max, Math.max(min, num));
+}
+
+export function normalizeSettings(config = {}) {
   return {
     enabled: config?.enabled !== false,
     allowGroups: config?.allowGroups !== false,
     lowQuotaSense: config?.lowQuotaSense !== false,
-    lowQuotaThreshold: Math.min(50, Math.max(5, Number(config?.lowQuotaThreshold ?? 25) || 25)),
+    lowQuotaThreshold: clampThreshold(config?.lowQuotaThreshold ?? 25, 25, 5, 50),
+    weeklyLowQuotaSense: config?.weeklyLowQuotaSense !== false,
+    weeklyLowQuotaThreshold: clampThreshold(config?.weeklyLowQuotaThreshold ?? 10, 10, 1, 50),
   };
+}
+
+export function buildLowQuotaSensePrompt(snap, cfg, now = Date.now()) {
+  if (!snap || typeof snap !== 'object') return '';
+  const low5h = Boolean(cfg.lowQuotaSense && Number(snap.fiveHourPct) <= cfg.lowQuotaThreshold);
+  const lowWeek = Boolean(cfg.weeklyLowQuotaSense && Number(snap.weeklyPct) <= cfg.weeklyLowQuotaThreshold);
+  if (!low5h && !lowWeek) return '';
+
+  const rel5h = formatRelativeRemaining(snap.fiveHourResetIso, now);
+  const relWeek = formatRelativeRemaining(snap.weeklyResetIso, now);
+  const tailTip = '平时正常接话不必主动提起；只有当对方关心你累不累、撑不撑得住或够不够聊时，再用你自己的话自然带出一句。';
+
+  if (low5h && lowWeek) {
+    return (
+      `【自身体力微感】你目前5小时额度还剩 ${snap.fiveHourText}%（北京时间 ${snap.fiveHourCn} / 英国时间 ${snap.fiveHourUk} 回满${rel5h ? '，' + rel5h : ''}），` +
+      `且本周总额度也仅剩 ${snap.weeklyText}%（北京时间 ${snap.weeklyCn} / 英国时间 ${snap.weeklyUk} 回满${relWeek ? '，' + relWeek : ''}；注意5小时回满不会补回本周总额度）。` +
+      tailTip
+    );
+  }
+  if (low5h) {
+    return (
+      `【自身体力微感】你目前5小时额度还剩 ${snap.fiveHourText}%（北京时间 ${snap.fiveHourCn} / 英国时间 ${snap.fiveHourUk} 回满${rel5h ? '，' + rel5h : ''}）。` +
+      tailTip
+    );
+  }
+  return (
+    `【自身体力微感】你目前5小时额度虽还有 ${snap.fiveHourText}%，但本周总额度仅剩 ${snap.weeklyText}%（北京时间 ${snap.weeklyCn} / 英国时间 ${snap.weeklyUk} 回满${relWeek ? '，' + relWeek : ''}；注意5小时刷新不会补回本周总额度）。` +
+    tailTip
+  );
 }
 
 export default {
   id: 'quota-sense',
   name: '基米 · 额度自知',
-  version: '1.0.0',
-  description: '让猫猫实时自知 Gemini 5小时与本周剩余额度及回满时间，用自己的口吻自然回答，不拦截聊天、不套死板模板。',
+  version: '1.1.0',
+  description: '让猫猫实时自知 Gemini 5小时与本周剩余额度及回满时间（支持 5 小时与周额度双独立自觉阈值），用自己的口吻自然回答，不拦截聊天、不套死板模板。',
 
   defaultConfig: {
     enabled: true,
     allowGroups: true,
     lowQuotaSense: true,
     lowQuotaThreshold: 25,
+    weeklyLowQuotaSense: true,
+    weeklyLowQuotaThreshold: 10,
   },
 
   settings: [
@@ -120,19 +159,35 @@ export default {
     },
     {
       key: 'lowQuotaSense',
-      label: '低额度自觉（快没猫粮时心里有数）',
+      label: '5 小时低额度自觉（短期快没猫粮时心里有数）',
       type: 'boolean',
       default: true,
-      description: '当 5 小时额度低于下方阈值时，即使没直接提「额度」二字（比如你喊「基米你撑住」），猫猫也知道自己快见底了。',
+      description: '当 5 小时额度低于下方阈值时，即使没直接提「额度」二字（比如你喊「基米你撑住」），猫猫也知道自己短期体力快见底了。',
     },
     {
       key: 'lowQuotaThreshold',
-      label: '低额度自觉阈值（%）',
+      label: '5 小时低额度自觉阈值（%）',
       type: 'number',
       default: 25,
       min: 5,
       max: 50,
-      description: '5 小时剩余比例低于该百分比时触发低额度微感（默认 25%）。',
+      description: '5 小时剩余比例低于或等于该百分比时触发短期低额度微感（默认 25%，范围 5%–50%）。',
+    },
+    {
+      key: 'weeklyLowQuotaSense',
+      label: '周额度自觉（本周总额度快见底时心里有数）',
+      type: 'boolean',
+      default: true,
+      description: '当本周总额度低于下方周阈值时，即使 5 小时窗口刚刷新回满，猫猫也知道本周总猫粮快见底了。',
+    },
+    {
+      key: 'weeklyLowQuotaThreshold',
+      label: '周额度自觉阈值（%）',
+      type: 'number',
+      default: 10,
+      min: 1,
+      max: 50,
+      description: '本周剩余总额度比例低于或等于该百分比时触发周额度微感（默认 10%，范围 1%–50%）。',
     },
   ],
 
@@ -151,7 +206,7 @@ export default {
             : '正在等待后台首次额度快照同步',
           status: !cfg.enabled ? 'warn' : (snap ? 'ok' : 'warn'),
           detail: snap
-            ? `5小时回满：北京时间 ${snap.fiveHourCn}（英国 ${snap.fiveHourUk}）· 快照更新于 ${ageSec} 秒前`
+            ? `5小时回满：北京时间 ${snap.fiveHourCn}（英国 ${snap.fiveHourUk}）· 本周回满：北京时间 ${snap.weeklyCn}（英国 ${snap.weeklyUk}）· 快照更新于 ${ageSec} 秒前`
             : '可点击下方「立即刷新实时额度」生成最新快照',
         },
       ],
@@ -190,12 +245,9 @@ export default {
         };
       }
 
-      if (cfg.lowQuotaSense && Number(snap.fiveHourPct) <= cfg.lowQuotaThreshold) {
-        return {
-          extraPrompt:
-            `【自身体力微感】你目前5小时额度还剩 ${snap.fiveHourText}%（北京时间 ${snap.fiveHourCn} / 英国时间 ${snap.fiveHourUk} 回满${rel5h ? '，' + rel5h : ''}）。` +
-            `平时正常接话不必主动提起；只有当对方关心你累不累、撑不撑得住或够不够聊时，再用你自己的话自然带出一句。`,
-        };
+      const lowPrompt = buildLowQuotaSensePrompt(snap, cfg, now);
+      if (lowPrompt) {
+        return { extraPrompt: lowPrompt };
       }
     },
   },
