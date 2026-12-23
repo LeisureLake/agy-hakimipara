@@ -1508,7 +1508,6 @@ export function createConsoleMcpServer() {
         'com.google.antigravity/ui': {
           entrypoints: [
             { type: 'global', title: 'AGY哈基米控制台' },
-            { type: 'aux_pane', title: 'AGY哈基米控制台' },
           ],
         },
       },

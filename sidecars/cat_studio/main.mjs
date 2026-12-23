@@ -100,13 +100,13 @@ function readCookieValue(req, name) {
 /**
  * 校验 Host 头是否属于本机回环或 Antigravity 插件 Sidecar 网关域名，防 DNS Rebinding。
  */
-export function isAllowedSidecarHost(hostHeader, expectedPort = 0) {
+export function isAllowedSidecarHost(hostHeader, _expectedPort = 0) {
   const raw = String(hostHeader || '').trim().toLowerCase();
   if (!raw) return false;
-  if (/^agy-hakimipara--cat_studio(?:-\d+)?$/i.test(raw)) return true;
-  const portPart = expectedPort > 0 ? `:${Number(expectedPort)}` : '(?::\\d+)?';
-  const hostRe = new RegExp(`^(?:127\\.0\\.0\\.1|localhost|\\[::1\\])${portPart}$`, 'i');
-  return hostRe.test(raw);
+  if (/^(?:agy-hakimipara(?:(?:--|\.|_)cat_studio)?(?:-\d+)?|cat_studio(?:(?:--|\.)agy-hakimipara)?(?:-\d+)?)(?:\.(?:localhost|local|internal|sidecar|plugin))?(?::\d{1,5})?$/i.test(raw)) {
+    return true;
+  }
+  return /^(?:127\.0\.0\.1|localhost|\[::1\])(?::\d{1,5})?$/i.test(raw);
 }
 
 /**
@@ -116,7 +116,7 @@ export function isAllowedSidecarOrigin(originHeader, sidecarPort = 0, bridgePort
   const raw = String(originHeader || '').trim();
   if (!raw) return true;
   if (raw === 'null') return false;
-  if (/^(?:plugin:\/\/agy-hakimipara(?:--|$|[/:])|vscode-webview:\/\/[a-z0-9._-]+$)/i.test(raw)) {
+  if (/^(?:(?:plugin|sidecar):\/\/agy-hakimipara(?:--|$|[/:])|vscode-webview:\/\/[a-z0-9._-]+$)/i.test(raw)) {
     return true;
   }
   try {
@@ -138,7 +138,7 @@ const BASE_SECURITY_HEADERS = Object.freeze({
   'x-content-type-options': 'nosniff',
   'referrer-policy': 'no-referrer',
   'cache-control': 'no-store',
-  'content-security-policy': "default-src 'self' data: blob:; img-src 'self' data: blob: https: http:; script-src 'self' 'unsafe-inline'; style-src 'self' 'unsafe-inline'; connect-src 'self'; frame-ancestors 'self' plugin: vscode-webview: file: http://127.0.0.1:* http://localhost:*;",
+  'content-security-policy': "default-src 'self' data: blob:; img-src 'self' data: blob: https: http:; script-src 'self' 'unsafe-inline'; style-src 'self' 'unsafe-inline'; connect-src 'self'; frame-ancestors 'self' plugin: sidecar: vscode-webview: file: http://127.0.0.1:* http://localhost:*;",
 });
 
 /**
@@ -168,6 +168,8 @@ export function createSidecarRequestHandler({
 
     // 1. Host 头校验（防 DNS Rebinding）
     if (!isAllowedSidecarHost(req.headers.host, sidecarPort)) {
+      const safeHost = String(req.headers.host || '').replace(/[\r\n\0]+/g, ' ').slice(0, 120);
+      console.warn(`[cat_studio] 拒绝未授权 Host 头: ${safeHost || '(空)'}`);
       res.writeHead(403, { 'content-type': 'application/json; charset=utf-8', ...BASE_SECURITY_HEADERS });
       res.end(JSON.stringify({ ok: false, error: 'Host 头不被允许：拒绝非本机回环访问' }));
       return;
@@ -207,7 +209,7 @@ export function createSidecarRequestHandler({
         'access-control-allow-methods': 'GET, HEAD, POST, PUT, DELETE, OPTIONS',
         'access-control-allow-headers': 'Content-Type, X-Sidecar-Token, X-Console-Token, Cache-Control',
       };
-      if (reqOrigin && /^(?:plugin:\/\/|vscode-webview:\/\/)/i.test(reqOrigin)) {
+      if (reqOrigin && /^(?:plugin:\/\/|sidecar:\/\/|vscode-webview:\/\/)/i.test(reqOrigin)) {
         optHeaders['access-control-allow-private-network'] = 'true';
       }
       res.writeHead(204, optHeaders);
