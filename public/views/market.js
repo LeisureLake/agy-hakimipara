@@ -39,6 +39,11 @@ function ensureMarketVarsInit() {
     modPublishState = { currentId: '', lastInspected: null, busy: false };
   }
   if (!(window.__installedExtensionsMap instanceof Map)) window.__installedExtensionsMap = new Map();
+  if (!window.__extSchedulerState || typeof window.__extSchedulerState !== 'object') {
+    window.__extSchedulerState = { enabled: false, allowedExtensions: [], maxAllowed: 8 };
+  }
+  if (window.__extSchedulerLoaded === undefined) window.__extSchedulerLoaded = false;
+  if (window.__extSchedulerLoading === undefined) window.__extSchedulerLoading = null;
   if (!window.__extCapsuleAliases || typeof window.__extCapsuleAliases !== 'object') {
     window.__extCapsuleAliases = Object.create(null);
   }
@@ -223,7 +228,39 @@ window.setPluginCapsuleHidden = function setPluginCapsuleHidden(extId, hidden, o
   return Boolean(hidden);
 };
 
+function applyExtSchedulerSnapshot(scheduler) {
+  if (!scheduler || typeof scheduler !== 'object') return;
+  window.__extSchedulerState = {
+    enabled: scheduler.enabled === true,
+    allowedExtensions: Array.isArray(scheduler.allowedExtensions) ? [...scheduler.allowedExtensions] : [],
+    maxAllowed: Number(scheduler.maxAllowed) > 0 ? Number(scheduler.maxAllowed) : 8,
+  };
+  window.__extSchedulerLoaded = true;
+}
+
+function ensureExtSchedulerLoaded({ onLoaded = null } = {}) {
+  if (window.__extSchedulerLoaded || typeof api !== 'function') return Promise.resolve(window.__extSchedulerState);
+  if (window.__extSchedulerLoading) return window.__extSchedulerLoading;
+  window.__extSchedulerLoading = Promise.resolve()
+    .then(() => api('/api/extensions/scheduler'))
+    .then((r) => {
+      if (r?.ok && r.scheduler) {
+        applyExtSchedulerSnapshot(r.scheduler);
+        if (typeof onLoaded === 'function') onLoaded(window.__extSchedulerState);
+      }
+      return window.__extSchedulerState;
+    })
+    .catch(() => window.__extSchedulerState)
+    .finally(() => {
+      window.__extSchedulerLoading = null;
+    });
+  return window.__extSchedulerLoading;
+}
+
 window.syncInstalledExtensionsData = function syncInstalledExtensionsData(data) {
+  if (data && data.scheduler) {
+    applyExtSchedulerSnapshot(data.scheduler);
+  }
   if (data && Array.isArray(data.extensions)) {
     __lastExtensionsPayload = data;
   }
@@ -833,6 +870,20 @@ window.renderExtensionCapsulePage = function renderExtensionCapsulePage(extId, {
   const statusPill = ext.loadFailed
     ? '<span class="pill r">加载失败</span>'
     : (ext.enabled ? '<span class="pill g">已启用</span>' : '<span class="pill y">已停用</span>');
+  const hasOnTick = Array.isArray(ext.hooks) && ext.hooks.includes('onTick');
+  const schedState = window.__extSchedulerState && typeof window.__extSchedulerState === 'object'
+    ? window.__extSchedulerState
+    : { enabled: false, allowedExtensions: [], maxAllowed: 8 };
+  const isSchedAllowed = Array.isArray(schedState.allowedExtensions) && schedState.allowedExtensions.includes(ext.id);
+  const isSchedActive = Boolean(schedState.enabled && isSchedAllowed);
+  const schedPill = hasOnTick && !ext.loadFailed
+    ? (isSchedActive
+        ? '<span class="pill g">定时调度已授权</span>'
+        : '<span class="pill y">定时调度未授权</span>')
+    : '';
+  const schedToggleBtn = hasOnTick && !ext.loadFailed
+    ? `<button type="button" class="small${isSchedActive ? '' : ' primary'}" data-ext-cap-sched="${id}" data-sched-next="${isSchedActive ? '0' : '1'}" title="控制是否允许该扩展的 onTick 钩子向主人 QQ 私聊推送 0-Token 定时文本（全局 2次/时、6次/天，即时热生效无需重启）">${isSchedActive ? '关闭定时调度' : '允许定时调度'}</button>`
+    : '';
   const sourcePill = ext.source === 'market' ? '<span class="pill b">商店插件</span>' : '<span class="pill">本地扩展</span>';
   const hiddenPill = hiddenNow ? '<span class="pill y">已隐藏</span>' : '';
   const capsHtml = (Array.isArray(ext.capabilities) ? ext.capabilities : [])
@@ -873,6 +924,7 @@ window.renderExtensionCapsulePage = function renderExtensionCapsulePage(extId, {
           <span class="pill b">${esc(ext.moduleLabel || '管理与运维')}</span>
           ${sourcePill}
           ${statusPill}
+          ${schedPill}
           ${hiddenPill}
           ${capsHtml}
         </div>
@@ -882,6 +934,7 @@ window.renderExtensionCapsulePage = function renderExtensionCapsulePage(extId, {
       <div class="row" style="gap:8px;flex-wrap:wrap;align-items:center">
         <button type="button" class="small" data-ext-cap-market="1">返回插件商店</button>
         ${publishBtn}
+        ${schedToggleBtn}
         <button type="button" class="small" data-ext-cap-hide="${id}" data-next-hidden="${hiddenNow ? '0' : '1'}">${hiddenNow ? '恢复胶囊' : '隐藏胶囊'}</button>
         ${uninstallControls}
         <button type="button" class="${toggleBtnCls}" data-ext-cap-toggle="${id}" data-ext-next="${ext.enabled ? '0' : '1'}" ${ext.loadFailed ? 'disabled' : ''}>${ext.enabled ? '停用' : '启用'}</button>
@@ -895,6 +948,25 @@ window.renderExtensionCapsulePage = function renderExtensionCapsulePage(extId, {
   pageEl.querySelector('[data-ext-cap-hide]')?.addEventListener('click', (ev) => {
     const btn = ev.currentTarget;
     window.setPluginCapsuleHidden(btn.dataset.extCapHide, btn.dataset.nextHidden === '1');
+  });
+  pageEl.querySelector('[data-ext-cap-sched]')?.addEventListener('click', async (ev) => {
+    const btn = ev.currentTarget;
+    const allowed = btn.dataset.schedNext === '1';
+    btn.disabled = true;
+    try {
+      const r = await api('/api/extensions/scheduler', 'POST', { id: btn.dataset.extCapSched, allowed });
+      if (r?.ok) {
+        if (r.scheduler) applyExtSchedulerSnapshot(r.scheduler);
+        window.renderExtensionCapsulePage?.(clean);
+        showConsoleToast(allowed
+          ? `已授权扩展 ${clean} 后台定时调度（即时生效）`
+          : `已取消扩展 ${clean} 后台定时调度`);
+      } else {
+        await uiAlert(r?.error || '操作失败');
+      }
+    } finally {
+      btn.disabled = false;
+    }
   });
   pageEl.querySelector('[data-ext-cap-toggle]')?.addEventListener('click', async (ev) => {
     const btn = ev.currentTarget;
@@ -935,6 +1007,15 @@ window.renderExtensionCapsulePage = function renderExtensionCapsulePage(extId, {
   }
   if (ext.hasSetupGuide && ext.enabled && !ext.loadFailed && (forceGuide || !guideState)) {
     void fetchExtensionSetupGuide(ext.id, { force: forceGuide });
+  }
+  if (hasOnTick && !ext.loadFailed && !window.__extSchedulerLoaded) {
+    void ensureExtSchedulerLoaded({
+      onLoaded: () => {
+        if (typeof currentConsolePage === 'string' && currentConsolePage === `ext:${clean}`) {
+          window.renderExtensionCapsulePage?.(clean);
+        }
+      },
+    });
   }
 };
 
@@ -1447,6 +1528,42 @@ function renderPluginDiagnostics(stats) {
   </section>`;
 }
 
+function renderExtensionSchedulerCard() {
+  const sched = window.__extSchedulerState && typeof window.__extSchedulerState === 'object'
+    ? window.__extSchedulerState
+    : { enabled: false, allowedExtensions: [], maxAllowed: 8 };
+  const allowedList = Array.isArray(sched.allowedExtensions) ? sched.allowedExtensions : [];
+  const allowedSet = new Set(allowedList);
+  const installedMap = window.__installedExtensionsMap instanceof Map ? window.__installedExtensionsMap : new Map();
+  const tickExts = [...installedMap.values()].filter((e) => e && Array.isArray(e.hooks) && e.hooks.includes('onTick'));
+  const staleIds = allowedList.filter((id) => !tickExts.some((e) => e.id === id));
+  if (!tickExts.length && !staleIds.length) return '';
+
+  const masterPill = sched.enabled
+    ? '<span class="pill g">已开启</span>'
+    : '<span class="pill y">已关闭</span>';
+  const chipsHtml = [
+    ...tickExts.map((e) => {
+      const checked = allowedSet.has(e.id) ? ' checked' : '';
+      const label = esc(e.capsuleLabel || e.name || e.id);
+      return `<label class="apple-check-chip" title="允许 ${esc(e.id)} 在后台通过 onTick 定时触发"><input type="checkbox" data-ext-sched-item="${esc(e.id)}"${checked}><span>${label}</span></label>`;
+    }),
+    ...staleIds.map((id) => `<label class="apple-check-chip" title="该扩展当前未注册 onTick，可取消勾选清理白名单"><input type="checkbox" data-ext-sched-item="${esc(id)}" checked><span>${esc(id)}（未注册 onTick）</span></label>`),
+  ].join('');
+
+  return `<section class="market-diagnostics" data-ext-scheduler-card="1">
+    <div class="row" style="justify-content:space-between;align-items:center;gap:8px;flex-wrap:wrap">
+      <div class="row" style="gap:8px;align-items:center;flex-wrap:wrap">
+        <strong>定时调度授权 (<code>onTick</code>)</strong>
+        ${masterPill}
+      </div>
+      <button type="button" class="small${sched.enabled ? '' : ' primary'}" data-ext-sched-master="1" data-sched-next="${sched.enabled ? '0' : '1'}">${sched.enabled ? '关闭总开关' : '开启总开关'}</button>
+    </div>
+    <div class="meta u-mt-4">仅允许白名单内的扩展通过 <code>onTick</code> 向主人 QQ 私聊发送 0-Token 纯文本（全局上限 2 次/小时、6 次/天，最多 ${Number(sched.maxAllowed) || 8} 个扩展，即时热生效无需重启）。</div>
+    <div class="row u-mt-8" style="gap:8px;flex-wrap:wrap;align-items:center">${chipsHtml}</div>
+  </section>`;
+}
+
 function renderMarketInstalledPanel(sc) {
   if (!sc?.panelInstalled) return;
   if (!marketState) {
@@ -1461,6 +1578,7 @@ function renderMarketInstalledPanel(sc) {
   const localExts = Array.isArray(marketState.localExtensions) ? marketState.localExtensions : [];
   const htmlParts = [
     renderPluginDiagnostics(marketState.stats),
+    renderExtensionSchedulerCard(),
     `<div class="row" style="justify-content:space-between;align-items:center;gap:8px;flex-wrap:wrap">
       <div class="meta">商店已装：<b>${mktInstalled.length}</b> 个 · 本地自有扩展：<b>${localExts.length}</b> 个</div>
       <div class="row" style="gap:8px;flex-wrap:wrap">
@@ -1483,6 +1601,43 @@ function renderMarketInstalledPanel(sc) {
     }));
   }
   patchMarketHtml(sc.panelInstalled, htmlParts.join(''));
+  const masterBtn = sc.panelInstalled.querySelector?.('[data-ext-sched-master]');
+  if (masterBtn) masterBtn.onclick = async () => {
+    const enabled = masterBtn.dataset.schedNext === '1';
+    masterBtn.disabled = true;
+    try {
+      const r = await api('/api/extensions/scheduler', 'POST', { enabled });
+      if (!r?.ok) throw new Error(r?.error || '保存失败');
+      if (r.scheduler) applyExtSchedulerSnapshot(r.scheduler);
+      renderMarketInstalledPanel(sc);
+      showConsoleToast(`后台定时调度总开关已${enabled ? '开启' : '关闭'}`);
+    } catch (err) {
+      await uiAlert(err?.message || '操作失败');
+    } finally {
+      masterBtn.disabled = false;
+    }
+  };
+  for (const chk of sc.panelInstalled.querySelectorAll?.('[data-ext-sched-item]') || []) {
+    chk.onchange = async () => {
+      const extId = chk.dataset.extSchedItem;
+      const allowed = Boolean(chk.checked);
+      chk.disabled = true;
+      try {
+        const r = await api('/api/extensions/scheduler', 'POST', { id: extId, allowed });
+        if (!r?.ok) throw new Error(r?.error || '保存失败');
+        if (r.scheduler) applyExtSchedulerSnapshot(r.scheduler);
+        renderMarketInstalledPanel(sc);
+        showConsoleToast(allowed
+          ? `已授权扩展 ${extId} 后台定时调度（即时生效）`
+          : `已取消扩展 ${extId} 后台定时调度`);
+      } catch (err) {
+        chk.checked = !allowed;
+        await uiAlert(err?.message || '操作失败');
+      } finally {
+        chk.disabled = false;
+      }
+    };
+  }
   const refresh = sc.panelInstalled.querySelector?.('[data-refresh-diagnostics]');
   if (refresh) refresh.onclick = async () => {
     const snapshot = marketState;
@@ -1492,6 +1647,7 @@ function renderMarketInstalledPanel(sc) {
       if (snapshot !== marketState) return;
       if (!result?.ok) throw new Error(result?.error || '刷新诊断失败');
       snapshot.stats = result.stats;
+      if (result.scheduler) applyExtSchedulerSnapshot(result.scheduler);
       renderMarketInstalledPanel(sc);
     } catch (err) {
       showConsoleToast(err.message);
@@ -1499,6 +1655,15 @@ function renderMarketInstalledPanel(sc) {
       refresh.disabled = false;
     }
   };
+  if (!window.__extSchedulerLoaded && window.__installedExtensionsMap instanceof Map && window.__installedExtensionsMap.size > 0) {
+    void ensureExtSchedulerLoaded({
+      onLoaded: () => {
+        if (typeof currentConsolePage === 'string' && currentConsolePage === 'market') {
+          renderMarketInstalledPanel(sc);
+        }
+      },
+    });
+  }
 }
 
 function renderMarketSourcePanel(sc) {

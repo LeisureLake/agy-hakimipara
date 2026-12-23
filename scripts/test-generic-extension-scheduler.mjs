@@ -5,8 +5,15 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { createExtensionManager } from '../src/extensions-loader.js';
-import { scheduledTextAllowlist, sanitizeTickDeliveries } from '../src/extensions/scheduled-text-policy.js';
+import {
+  MAX_SCHEDULED_EXTENSIONS,
+  normalizeSchedulerSettings,
+  scheduledTextAllowlist,
+  sanitizeTickDeliveries,
+} from '../src/extensions/scheduled-text-policy.js';
 import { createExtensionScheduler } from '../src/extensions/scheduler.js';
+import { createExtensionsAndStickersRoutes } from '../src/routes/extensions-and-stickers.js';
+import vm from 'node:vm';
 
 test('tick authorizations are strict, bounded and text-only', () => {
   const cfg = (enabled, allowedExtensions) => ({ extensions: { scheduler: { enabled, allowedExtensions } } });
@@ -145,4 +152,201 @@ test('transport bootstrap preserves launcher gates and reverse websocket behavio
   await Promise.resolve();
   assert.deepEqual(calls, [['qq', { manual: false }], ['wechat', { manual: false }], ['whale', { manual: false, consolePort: 3120 }], ['connect']]);
   assert.match(logs.at(-1), /mock error/);
+});
+
+test('normalizeSchedulerSettings strictly validates, deduplicates, and caps allowlist', () => {
+  assert.deepEqual(normalizeSchedulerSettings(null), { enabled: false, allowedExtensions: [] });
+  assert.deepEqual(normalizeSchedulerSettings({
+    enabled: 'true',
+    allowedExtensions: ['cat-farm', 'cat-farm', '*', 'Bad_Id', 'a', 'ext-1', 'ext-2', 'ext-3', 'ext-4', 'ext-5', 'ext-6', 'ext-7', 'ext-8'],
+  }), {
+    enabled: false,
+    allowedExtensions: ['cat-farm', 'ext-1', 'ext-2', 'ext-3', 'ext-4', 'ext-5', 'ext-6', 'ext-7'],
+  });
+  assert.equal(MAX_SCHEDULED_EXTENSIONS, 8);
+});
+
+test('admin scheduler routes persist to config.json, preserve market config, block agent calls, and hot-sync scheduler', async () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'sched-ui-api-'));
+  const extensionsDir = path.join(dir, 'extensions');
+  fs.mkdirSync(extensionsDir, { recursive: true });
+  fs.writeFileSync(path.join(extensionsDir, 'demo-tick.mjs'), `
+    export default {
+      id: 'demo-tick',
+      name: 'Demo Tick',
+      hooks: {
+        onTick: () => ({ deliveries: [{ text: 'tick-ok' }] }),
+      },
+    };
+  `);
+  const configFile = path.join(dir, 'config.json');
+  const initialDisk = {
+    ownerQQ: '10001',
+    extensions: {
+      market: { sourceMode: 'github', registryUrl: 'https://example.com/index.json' },
+    },
+  };
+  fs.writeFileSync(configFile, JSON.stringify(initialDisk, null, 2));
+  const cfg = structuredClone(initialDisk);
+  const readConfigObject = (fp) => (fs.existsSync(fp) ? JSON.parse(fs.readFileSync(fp, 'utf8')) : {});
+  const atomicWriteJson = (fp, data) => fs.writeFileSync(fp, JSON.stringify(data, null, 2));
+
+  const manager = createExtensionManager({ extensionsDir, stateDir: dir, sandbox: false });
+  await manager.init();
+  const sent = [];
+  const scheduler = createExtensionScheduler({
+    extensionManager: manager,
+    getCfg: () => cfg,
+    getSocialV2: () => ({ paused: false }),
+    isOwnerQqSessionKey: (k) => k === 'qq:private:10001',
+    allowed: () => true,
+    isSessionAllowedInCurrentMode: () => true,
+    hasKnownTokenFragment: () => false,
+    sendToQQ: async (k, _t, opts) => { sent.push({ k, text: opts.segments?.[0]?.data?.text }); return true; },
+  });
+  const handle = createExtensionsAndStickersRoutes({
+    extensionManager: manager,
+    cfg,
+    ROOT: dir,
+    readConfigObject,
+    atomicWriteJson,
+    log: () => {},
+  });
+
+  const callRoute = async (method, pathname, body = null, headers = {}) => {
+    let status = 200;
+    let payload = null;
+    const handled = await handle(
+      { method, headers },
+      {},
+      new URL(`http://127.0.0.1:3120${pathname}`),
+      {
+        readBody: async () => body ?? {},
+        sendJson: (data, code = 200) => { payload = data; status = code; },
+      },
+    );
+    return { handled, status, payload };
+  };
+
+  try {
+    // 1. Agent calls rejected with 403
+    const agentGet = await callRoute('GET', '/api/extensions/scheduler', null, { 'x-agent-call': '1' });
+    assert.equal(agentGet.status, 403);
+    const agentPost = await callRoute('POST', '/api/extensions/scheduler', { id: 'demo-tick', allowed: true }, { 'x-agent-token': 'tok' });
+    assert.equal(agentPost.status, 403);
+
+    // 2. GET /api/extensions includes scheduler snapshot
+    const listRes = await callRoute('GET', '/api/extensions');
+    assert.equal(listRes.status, 200);
+    assert.deepEqual(listRes.payload.scheduler, { enabled: false, allowedExtensions: [], maxAllowed: 8 });
+    assert.equal(await scheduler.runTick(), 0);
+
+    // 3. Authorize demo-tick -> persists preserving market config & hot-enables scheduler without restart
+    const grantRes = await callRoute('POST', '/api/extensions/scheduler', { id: 'demo-tick', allowed: true });
+    assert.equal(grantRes.status, 200);
+    assert.deepEqual(grantRes.payload.scheduler, { enabled: true, allowedExtensions: ['demo-tick'], maxAllowed: 8 });
+    const savedDisk = JSON.parse(fs.readFileSync(configFile, 'utf8'));
+    assert.deepEqual(savedDisk.extensions.market, initialDisk.extensions.market);
+    assert.deepEqual(savedDisk.extensions.scheduler, { enabled: true, allowedExtensions: ['demo-tick'] });
+    assert.equal(await scheduler.runTick(), 1);
+    assert.deepEqual(sent, [{ k: 'qq:private:10001', text: 'tick-ok' }]);
+
+    // 4. Master disable preserves allowlist and blocks execution
+    const disableRes = await callRoute('POST', '/api/extensions/scheduler', { enabled: false });
+    assert.equal(disableRes.status, 200);
+    assert.deepEqual(disableRes.payload.scheduler, { enabled: false, allowedExtensions: ['demo-tick'], maxAllowed: 8 });
+    assert.equal(await scheduler.runTick(), 0);
+
+    // 5. Revoke single extension removes it from allowlist
+    const revokeRes = await callRoute('POST', '/api/extensions/scheduler', { id: 'demo-tick', allowed: false });
+    assert.equal(revokeRes.status, 200);
+    assert.deepEqual(revokeRes.payload.scheduler, { enabled: false, allowedExtensions: [], maxAllowed: 8 });
+
+    // 6. Validation guards
+    assert.equal((await callRoute('POST', '/api/extensions/scheduler', { id: 'BAD!', allowed: true })).status, 400);
+    assert.equal((await callRoute('POST', '/api/extensions/scheduler', { id: 'not-installed', allowed: true })).status, 404);
+    assert.equal((await callRoute('POST', '/api/extensions/scheduler', {
+      allowedExtensions: ['e1', 'e2', 'e3', 'e4', 'e5', 'e6', 'e7', 'e8', 'e9'],
+    })).status, 400);
+    assert.equal((await callRoute('POST', '/api/extensions/scheduler', {})).status, 400);
+  } finally {
+    await manager.close();
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test('public/views/market.js renders onTick scheduler toggle only for onTick extensions and persists via API', async () => {
+  const marketSrc = fs.readFileSync(new URL('../public/views/market.js', import.meta.url), 'utf8');
+  const apiCalls = [];
+  const toasts = [];
+  let schedBtnHandler = null;
+  let renderedHtml = '';
+  const fakeSchedBtn = {
+    dataset: { extCapSched: 'demo-tick', schedNext: '1' },
+    disabled: false,
+    addEventListener(type, fn) { if (type === 'click') schedBtnHandler = fn; },
+  };
+  const fakePageEl = {
+    set innerHTML(val) { renderedHtml = String(val); },
+    get innerHTML() { return renderedHtml; },
+    querySelector(sel) {
+      if (sel === '[data-ext-cap-sched]') return renderedHtml.includes('data-ext-cap-sched=') ? fakeSchedBtn : null;
+      return null;
+    },
+    querySelectorAll: () => [],
+  };
+  const ctx = {
+    document: {
+      getElementById: (id) => (id === 'extCapsulePage' ? fakePageEl : null),
+      createElement: () => ({ setAttribute() {}, appendChild() {}, addEventListener() {}, style: {}, dataset: {} }),
+      querySelector: () => null,
+    },
+    setTimeout: () => 0,
+    clearTimeout: () => {},
+    esc: (s) => String(s ?? ''),
+    cssAttrEsc: (s) => String(s ?? ''),
+    renderMarketEmptyState: ({ title }) => `<div>${title}</div>`,
+    showConsoleToast: (m) => toasts.push(m),
+    uiAlert: async () => {},
+    addEventListener: () => {},
+    api: async (url, method, body) => {
+      apiCalls.push({ url, method, body });
+      if (url === '/api/extensions/scheduler' && method === 'POST') {
+        return { ok: true, scheduler: { enabled: true, allowedExtensions: ['demo-tick'], maxAllowed: 8 } };
+      }
+      return { ok: true };
+    },
+  };
+  ctx.window = ctx;
+  ctx.currentConsolePage = 'ext:demo-tick';
+  vm.runInNewContext(marketSrc, ctx, { filename: 'market.js' });
+
+  ctx.syncInstalledExtensionsData({
+    scheduler: { enabled: false, allowedExtensions: [], maxAllowed: 8 },
+    extensions: [
+      { id: 'demo-tick', name: 'Demo Tick', enabled: true, loadFailed: false, hooks: ['onTick'] },
+      { id: 'plain-ext', name: 'Plain Ext', enabled: true, loadFailed: false, hooks: ['onMessage'] },
+    ],
+  });
+
+  // Plain extension without onTick must NOT show scheduler toggle
+  ctx.renderExtensionCapsulePage('plain-ext');
+  assert.equal(renderedHtml.includes('data-ext-cap-sched'), false);
+
+  // Extension with onTick MUST show toggle and clicking it posts to /api/extensions/scheduler
+  ctx.renderExtensionCapsulePage('demo-tick');
+  assert.equal(renderedHtml.includes('data-ext-cap-sched="demo-tick"'), true);
+  assert.equal(renderedHtml.includes('定时调度未授权'), true);
+  assert.equal(typeof schedBtnHandler, 'function');
+
+  await schedBtnHandler({ currentTarget: fakeSchedBtn });
+  assert.equal(apiCalls.length, 1);
+  assert.deepEqual(JSON.parse(JSON.stringify(apiCalls[0])), {
+    url: '/api/extensions/scheduler',
+    method: 'POST',
+    body: { id: 'demo-tick', allowed: true },
+  });
+  assert.deepEqual(JSON.parse(JSON.stringify(ctx.__extSchedulerState)), { enabled: true, allowedExtensions: ['demo-tick'], maxAllowed: 8 });
+  assert.equal(renderedHtml.includes('定时调度已授权'), true);
+  assert.ok(toasts.some((t) => t.includes('demo-tick')));
 });
