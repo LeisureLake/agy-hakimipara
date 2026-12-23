@@ -337,6 +337,8 @@ export function createDouyinWatchManager({
   let activeStepEpoch = null;
   let starting = null;
   let watchStartEpoch = 0;
+  // 管理界面只比较已生效的启停，初始化期间尚未开始观看。
+  let watchRevision = 0;
   const chatPoller = {
     running: false,
     busy: false,
@@ -622,12 +624,17 @@ export function createDouyinWatchManager({
       return { ...launch.cancelled, pauseStatus: await pauseForStop(launch.pauseAt) };
     };
     launch.promise = (async () => {
-      await cdp.ensureBrowserReady({
-        openHome: true,
-        pauseOnOpen: false,
-        mute: cfg.muteOnLaunch,
-        minimize: cfg.silentMinimize,
-      });
+      try {
+        await cdp.ensureBrowserReady({
+          openHome: true,
+          pauseOnOpen: false,
+          mute: cfg.muteOnLaunch,
+          minimize: cfg.silentMinimize,
+        });
+      } catch (err) {
+        if (launch.cancelled) return cancelledResult();
+        throw err;
+      }
       if (launch.cancelled) return cancelledResult();
       await cdp.play().catch(() => {});
       if (launch.cancelled) return cancelledResult();
@@ -637,6 +644,7 @@ export function createDouyinWatchManager({
         loopTimer = null;
       }
       runtime.running = true;
+      ++watchRevision;
       runtime.startedAt = nowMs;
       runtime.expiresAt = nowMs + cfg.sessionMinutes * 60_000;
       runtime.stepsDone = 0;
@@ -674,6 +682,7 @@ export function createDouyinWatchManager({
       loopTimer = null;
     }
     runtime.running = false;
+    ++watchRevision;
     runtime.stopReason = String(reason || '');
     runtime.pauseStatus = (wasRunning || launch) && pauseBrowser ? 'unconfirmed' : 'not_requested';
     // 桥接退出也会走这里。空闲时不碰浏览器，观看中也只暂停已有的播放页。
@@ -1305,9 +1314,14 @@ export function createDouyinWatchManager({
     return { running: true, intervalSec: cfg.replyPollIntervalSec };
   }
 
+  function getWatchStatus(nowMs = Date.now()) {
+    const remainSec = runtime.running ? Math.max(0, Math.round((runtime.expiresAt - nowMs) / 1000)) : 0;
+    return { running: runtime.running, remainSec, epoch: watchRevision };
+  }
+
   function getWatchSnapshot(nowMs = Date.now()) {
     const cfg = normalizeDouyinConfig(getConfig());
-    const remainSec = runtime.running ? Math.max(0, Math.round((runtime.expiresAt - nowMs) / 1000)) : 0;
+    const { remainSec } = getWatchStatus(nowMs);
     return {
       running: runtime.running,
       startedAt: runtime.startedAt,
@@ -1350,6 +1364,7 @@ export function createDouyinWatchManager({
     syncChatPoller,
     stopChatPoller,
     clearOutboundPause,
+    getWatchStatus,
     getWatchSnapshot,
   };
 }

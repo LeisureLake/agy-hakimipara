@@ -11,8 +11,11 @@ var dyCenterFlashTimer = dyCenterFlashTimer || null;
 var dyWatchEpoch = dyWatchEpoch || 0;
 var dyFrameEpoch = dyFrameEpoch || 0;
 var dyWatchRunning = Boolean(dyWatchRunning);
+var dyPendingFirstFrame = null;
+var dyServerWatchEpoch = -1;
 
 function beginDouyinWatchAction() {
+  dyServerWatchEpoch = -1;
   ++dyFrameEpoch;
   return ++dyWatchEpoch;
 }
@@ -179,7 +182,9 @@ function updateDouyinRemoteButtonStates(rt, st) {
 function renderDouyinNavBadge(data) {
   const badge = document.getElementById('navDouyinBadge');
   if (!badge) return;
-  if (data?.watch?.running) {
+  if (data?.watch?.running === null) {
+    badge.textContent = '待确认';
+  } else if (data?.watch?.running) {
     badge.textContent = '刷片中';
   } else if (data?.runtime?.connected) {
     const playing = data?.runtime?.state?.hasVideo && data?.runtime?.state?.paused === false;
@@ -282,11 +287,24 @@ function renderDouyinConnection(rt) {
   }
 }
 
+// 帧和停止后的核对可能乱序到达。只比较本次操作以来的服务端轮次。
+function applyDouyinWatchState(watch, receipt) {
+  if (typeof watch?.running !== 'boolean' || !Number.isSafeInteger(watch.epoch)
+    || watch.epoch < dyServerWatchEpoch || watch.epoch < 0
+    || !Number.isFinite(watch.remainSec) || watch.remainSec < 0) return;
+  dyServerWatchEpoch = watch.epoch;
+  renderDouyinWatchBadge(!watch.running && receipt ? receipt : watch);
+  renderDouyinNavBadge({ watch, runtime: { connected: dyLastConnected, windowState: dyLastWindowState,
+    state: { hasVideo: !dyLastPaused, paused: dyLastPaused } } });
+}
+
 function renderDouyinStatus(data, { fillForm = false } = {}) {
   renderDouyinNavBadge(data);
   const cfg = data?.config || {};
   const rt = data?.runtime || {};
   const watch = data?.watch || {};
+  // 桥接重启后计数会归零，完整状态刷新重新建立比较基准。
+  if (Number.isSafeInteger(watch.epoch)) dyServerWatchEpoch = watch.epoch;
   const st = rt.state || null;
   const ledger = watch.ledger || {};
   dyLastWindowState = rt.windowState || 'normal';
@@ -400,8 +418,9 @@ function renderDouyinStatus(data, { fillForm = false } = {}) {
   renderDouyinAudioResult(watch.lastAudio);
 
   // 若已连接页面且尚未拉过首帧实时画面，自动静默拉取一帧显示在监视屏中
-  if (rt.connected && st?.hasVideo && !dyHasPreviewFrame && !dyFrameBusy) {
-    void pullDouyinLiveFrame({ silent: true });
+  if (rt.connected && st?.hasVideo && !dyHasPreviewFrame) {
+    if (dyFrameBusy) dyPendingFirstFrame = dyFrameEpoch;
+    else void pullDouyinLiveFrame({ silent: true });
   }
 
   const intBox = document.getElementById('dyInterestsBox');
@@ -474,10 +493,12 @@ async function pullDouyinLiveFrame({ silent = true, lite = false } = {}) {
     });
     if (epoch !== dyFrameEpoch) return;
     if (r?.ok && r.result) {
+      if (Number.isSafeInteger(r.watch?.epoch) && r.watch.epoch < dyServerWatchEpoch) return;
+      applyDouyinWatchState(r.watch);
       if (r.result.skipped === 'disconnected') {
         updateDouyinRemoteButtonStates({ connected: false }, null);
         renderDouyinConnection({ connected: false });
-        renderDouyinNavBadge({});
+        renderDouyinNavBadge({ watch: { running: dyWatchRunning } });
         const current = document.getElementById('dyCurrentVideoInfo');
         if (current) current.textContent = '播放页未连接';
         return;
@@ -506,6 +527,10 @@ async function pullDouyinLiveFrame({ silent = true, lite = false } = {}) {
       btn.disabled = false;
       btn.textContent = '🔄 刷新画面';
     }
+    // 合并忙碌期间的首帧请求。只为仍有效的页面补拉一次，启停或断线后作废。
+    const retry = dyPendingFirstFrame === dyFrameEpoch;
+    dyPendingFirstFrame = null;
+    if (retry && dyLastConnected && !dyHasPreviewFrame) void pullDouyinLiveFrame({ silent: true });
   }
 }
 
@@ -897,12 +922,22 @@ document.getElementById('dyStopWatchBtn')?.addEventListener('click', async funct
     const r = await api('/api/douyin/watch/stop', 'POST', {});
     if (epoch !== dyWatchEpoch) return;
     if (!r?.ok || r.watch?.running !== false) throw new Error(r?.error || '未能确认自主观看已停止');
-    // 只展示停止当时的结果。当前片名和播放状态由实时画面或手动操作更新。
+    // 另一端可能已重新启动。核对内存中的观看状态，不调用会探测浏览器的 /status。
     ++dyFrameEpoch;
-    const text = douyinStopText(r.watch);
-    renderDouyinWatchBadge(r.watch);
-    renderDouyinNavBadge({ runtime: { connected: dyLastConnected, windowState: dyLastWindowState,
-      state: { hasVideo: !dyLastPaused, paused: dyLastPaused } } });
+    let current;
+    try { current = await api('/api/douyin/watch/state'); } catch {}
+    if (epoch !== dyWatchEpoch) return;
+    if (current?.ok) applyDouyinWatchState(current.watch, r.watch);
+    let text = douyinStopText(r.watch);
+    if (dyServerWatchEpoch < 0) {
+      dyWatchRunning = null;
+      renderDouyinNavBadge({ watch: { running: null } });
+      const badge = document.getElementById('dyWatchBadge');
+      if (badge) { badge.textContent = '当前观看状态未确认'; badge.className = 'pill y'; }
+      text = '上次操作 · ' + text + ' · 当前观看状态未确认';
+    } else if (dyWatchRunning) {
+      text = '上次操作 · ' + text + ' · 新一轮自主观看中';
+    }
     setDouyinFeedback('warn', `⏹ ${nowTimeStr()} ${text}`);
     showConsoleToast('⏹ ' + text);
   } catch (err) {
