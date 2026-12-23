@@ -153,17 +153,185 @@ test('douyin-watch: 观看中丢失播放页，停止时不得为暂停重连或
   assert.deepEqual(requests, []);
 });
 
+function createRoundWatch(t, cdp, options = {}) {
+  const stateDir = fs.mkdtempSync(path.join(os.tmpdir(), 'dy-round-'));
+  const watch = createDouyinWatchManager({
+    stateDir,
+    getConfig: () => ({ enabled: true, allowedStartHour: 0, allowedEndHour: 23, syncToSharedMemory: true }),
+    cdp: { ensureBrowserReady: async () => {}, play: async () => {}, pause: async () => ({ paused: true }),
+      observeVideo: () => new Promise(() => {}), ...cdp },
+    ...options,
+  });
+  t.after(async () => {
+    await watch.stopAutonomousWatch('测试结束', { pauseBrowser: false });
+    fs.rmSync(stateDir, { recursive: true, force: true });
+  });
+  return watch;
+}
+
+test('douyin-watch: 并发停止分别返回本次结果，迟到的暂停不改写最新状态', async t => {
+  for (const restart of [false, true]) {
+    const pause = Promise.withResolvers();
+    const watch = createRoundWatch(t, { pause: () => pause.promise });
+    await watch.startAutonomousWatch();
+    const first = watch.stopAutonomousWatch('第一次');
+    if (restart) await watch.startAutonomousWatch();
+    else assert.equal((await watch.stopAutonomousWatch('第二次')).pauseStatus, 'not_requested');
+    pause.resolve({ paused: true });
+    const receipt = await first;
+    assert.equal(receipt.running, false);
+    assert.equal(receipt.stopReason, '第一次');
+    assert.equal(receipt.pauseStatus, 'confirmed');
+    assert.equal(watch.getWatchSnapshot().running, restart);
+    assert.equal(watch.getWatchSnapshot().pauseStatus, 'not_requested');
+  }
+});
+
+test('douyin-watch: 取消中的旧启动不能代替下一轮执行暂停或报告已启动', async t => {
+  const gates = [Promise.withResolvers(), Promise.withResolvers()];
+  let launches = 0;
+  let pauses = 0;
+  const watch = createRoundWatch(t, {
+    ensureBrowserReady: () => gates[launches++].promise,
+    pause: async () => { pauses++; return { paused: true }; },
+  });
+  const first = watch.startAutonomousWatch();
+  await watch.stopAutonomousWatch('取消第一次');
+  const second = watch.startAutonomousWatch();
+  await watch.stopAutonomousWatch('取消第二次');
+  gates[0].resolve();
+  const cancelled = await first;
+  assert.equal(pauses, 0);
+  assert.equal(cancelled.stopReason, '取消第一次');
+  gates[1].resolve();
+  assert.equal((await second).pauseStatus, 'confirmed');
+  assert.equal(pauses, 1);
+});
+
+test('douyin-watch: 停止过程中旧观察失败不能覆盖暂停确认，当前轮断线仍停止', async t => {
+  for (const stopping of [true, false]) {
+    const obs = Promise.withResolvers();
+    const pause = Promise.withResolvers();
+    const watch = createRoundWatch(t, { observeVideo: () => obs.promise, pause: () => pause.promise });
+    await watch.startAutonomousWatch();
+    const receipt = stopping && watch.stopAutonomousWatch('手动停止');
+    obs.reject(new Error('标签页断开'));
+    await new Promise(setImmediate);
+    pause.resolve({ paused: true });
+    if (stopping) assert.equal((await receipt).pauseStatus, 'confirmed');
+    const snap = watch.getWatchSnapshot();
+    assert.equal(snap.running, false);
+    assert.equal(snap.pauseStatus, stopping ? 'confirmed' : 'not_requested');
+    assert.match(snap.stopReason, stopping ? /手动停止/ : /浏览器连接中断/);
+  }
+});
+
+test('douyin-watch: 换轮后丢弃旧观察、决策、分享和搜索结果，旧步骤不能解锁新步骤', async t => {
+  for (const phase of ['断线', '观察', '决策', '分享', '搜索']) {
+    const late = Promise.withResolvers();
+    const fresh = Promise.withResolvers();
+    const obs = { state: { title: '上轮片段' } };
+    const actions = [];
+    let heldAt;
+    const hold = name => { heldAt = name; return late.promise; };
+    let calls = 0;
+    const watch = createRoundWatch(t, {
+      observeVideo: async () => {
+        if (++calls > 1) return fresh.promise;
+        return phase === '观察' || phase === '断线' ? hold(phase) : obs;
+      },
+      search: () => hold('搜索'),
+      openVideo: async () => actions.push('open'),
+      nextVideo: async () => actions.push('next'),
+    }, {
+      decideFn: async () => phase === '决策' ? hold('决策')
+        : { action: phase === '搜索' ? 'search' : 'next', query: '猫咪', worthSharing: phase === '分享' },
+      onShareToMemory: () => hold('分享'),
+    });
+    await watch.startAutonomousWatch();
+    await new Promise(setImmediate);
+    assert.equal(heldAt, phase);
+    await watch.stopAutonomousWatch('切换轮次');
+    const before = await watch.startAutonomousWatch();
+    if (phase === '断线') late.reject(new Error('旧标签页断开'));
+    else late.resolve({ ...obs, action: 'stop', results: [{}] });
+    await new Promise(setImmediate);
+    const after = watch.getWatchSnapshot();
+    assert.equal(after.running, true, phase);
+    assert.equal(after.stepsDone, 0, phase);
+    assert.equal(after.history.length, before.history.length, phase);
+    assert.deepEqual(actions, [], phase);
+    assert.equal(calls, 2, phase);
+    const duplicate = watch.runOneWatchStep();
+    assert.equal(calls, 2, phase);
+    await watch.stopAutonomousWatch('结束');
+    fresh.resolve({ state: {} });
+    await duplicate;
+  }
+});
+
+test('douyin-cdp: 自动抓帧在读取状态或截图中断线时跳过，保留其他错误和手动刷新行为', async t => {
+  const stateDir = fs.mkdtempSync(path.join(os.tmpdir(), 'dy-frame-'));
+  const original = globalThis.WebSocket;
+  t.after(() => {
+    globalThis.WebSocket = original;
+    fs.rmSync(stateDir, { recursive: true, force: true });
+  });
+  let failAt;
+  globalThis.WebSocket = class extends EventTarget {
+    readyState = 1;
+    constructor() {
+      super();
+      queueMicrotask(() => this.dispatchEvent(new Event('open')));
+    }
+    close() { this.readyState = 3; this.dispatchEvent(new Event('close')); }
+    send(raw) {
+      const { id, method } = JSON.parse(raw);
+      if (method === failAt) return this.close();
+      const reply = failAt === 'error' ? { error: { message: '页面脚本出错' } } : { result: { result: { value: {} } } };
+      this.dispatchEvent(new MessageEvent('message', { data: JSON.stringify({ id, ...reply }) }));
+    }
+  };
+  const requests = [];
+  const cdp = createDouyinCdpController({ stateDir, fetchImpl: async url => {
+    const { pathname } = new URL(url);
+    requests.push(pathname);
+    const target = { id: 'feed', type: 'page', url: 'https://www.douyin.com/', webSocketDebuggerUrl: 'ws://mock/feed' };
+    return { ok: true, json: async () => pathname === '/json/version' ? { Browser: 'Mock' } : [target] };
+  } });
+  for (const [fault, lite] of [
+    ['error', false], ['Runtime.evaluate', false], ['Page.captureScreenshot', false],
+    ['Runtime.evaluate', true], ['Page.captureScreenshot', true],
+  ]) {
+    failAt = null;
+    assert.ok((await cdp.getRuntimeStatus()).state);
+    requests.length = 0;
+    failAt = fault;
+    const capture = cdp.capturePreviewFrame({ onlyIfConnected: true, lite });
+    if (fault === 'error') await assert.rejects(capture, /页面脚本出错/);
+    else assert.deepEqual(await capture, { ok: true, skipped: 'disconnected' });
+    assert.deepEqual(requests, []);
+  }
+  failAt = null;
+  assert.ok((await cdp.capturePreviewFrame()).state);
+  assert.ok(requests.includes('/json/version'));
+});
+
 function loadStopView(api) {
   const button = { addEventListener(_, fn) { this.click = fn; } };
   const start = { addEventListener(_, fn) { this.click = fn; } };
   const feedback = { dataset: {} };
-  const ui = { dyStartWatchBtn: start, dyStopWatchBtn: button, dyActionFeedback: feedback, dyWatchBadge: {} };
+  const ui = {
+    dyStartWatchBtn: start, dyStopWatchBtn: button, dyActionFeedback: feedback, dyWatchBadge: {},
+    dyLiveFrameImg: {}, dyLiveFrameTime: {}, dyLiveOverlayPill: { dataset: {} },
+    dyConnBadge: {}, dyCurrentVideoInfo: {}, navDouyinBadge: {},
+  };
   const ctx = {
-    api, window: {}, showConsoleToast() {}, setTimeout() {}, clearTimeout() {},
+    api, window: {}, esc: String, showConsoleToast() {}, setTimeout() {}, clearTimeout() {},
     document: { getElementById: id => ui[id], addEventListener() {} },
   };
   vm.runInNewContext(fs.readFileSync('public/views/douyin.js', 'utf8'), ctx);
-  return { button, start, feedback, ctx };
+  return { button, start, feedback, ctx, ui };
 }
 
 test('douyin-view: 停止后自动预览断线即退，手动刷新仍可请求连接', async (t) => {
@@ -182,22 +350,41 @@ test('douyin-view: 停止后自动预览断线即退，手动刷新仍可请求�
     getCfg: () => ({ douyin: { enabled: true } }), douyinCdp: cdp,
     douyinWatch: { stopAutonomousWatch: async () => stopped, getWatchSnapshot: () => stopped },
   });
-  const { button, ctx } = loadStopView(async (pathname, method = 'GET', body) => {
+  const { button, ctx, ui } = loadStopView(async (pathname, method = 'GET', body) => {
     let result;
     await route({ method, headers: {} }, null, { pathname }, {
       readBody: async () => body, sendJson: value => { result = value; },
     });
     return result;
   });
-  ctx.dyLastConnected = true;
-  ctx.dyLastPaused = false;
+  ctx.renderDouyinPreviewFrame('YWJj');
+  ctx.applyDouyinLiveStateOnly({ hasVideo: true, paused: false, title: '断线前' });
+  ui.dyConnBadge.textContent = '已连接';
   await button.click();
   await ctx.runDouyinLiveSyncTick();
+  assert.equal(ui.dyLiveFrameImg.hidden, true);
+  assert.equal(ui.dyLiveFrameTime.hidden, true);
+  assert.doesNotMatch(ui.dyLiveOverlayPill.textContent, /播放中/);
+  assert.doesNotMatch(ui.dyConnBadge.textContent, /已连接/);
+  assert.equal(ctx.dyHasPreviewFrame, false);
   await ctx.pullDouyinLiveFrame({ silent: true });
   assert.deepEqual(requests, [], '停止、实时预览、自动首帧都不应发现浏览器或新建标签');
   assert.equal(ctx.shouldSyncDouyinLive(), false);
   await ctx.pullDouyinLiveFrame({ silent: false });
   assert.ok(requests.includes('/json/version'));
+});
+
+test('douyin-view: 断线后手动刷新成功恢复连接显示，自动预览跟随实际播放状态', async () => {
+  const { ctx, ui } = loadStopView(async (_path, _method, body) => ({
+    ok: true, result: { state: { title: '当前视频', hasVideo: true, paused: body.onlyIfConnected } },
+  }));
+  ui.dyConnBadge.textContent = '未连接';
+  await ctx.pullDouyinLiveFrame({ silent: false });
+  assert.match(ui.dyConnBadge.textContent, /已连接/);
+  assert.equal(ctx.shouldSyncDouyinLive(), true);
+  await ctx.runDouyinLiveSyncTick();
+  assert.equal(ctx.shouldSyncDouyinLive(), false);
+  assert.match(ui.dyLiveOverlayPill.textContent, /已暂停/);
 });
 
 test('douyin-view: 仅凭本次停止回执显示暂停，断线、旧版和出错时不误报', async () => {
@@ -230,6 +417,57 @@ test('douyin-view: 取消启动的迟到响应不能把停止提示改回已启�
   await starting;
   assert.match(feedback.textContent, /未确认/);
   assert.deepEqual(paths, ['/api/douyin/watch/start', '/api/douyin/watch/stop']);
+});
+
+test('douyin-view: 旧停止回包不能覆盖新启动，旧启动回包也不能在停止后刷新状态', async () => {
+  for (const stopFirst of [true, false]) {
+    const gate = Promise.withResolvers();
+    const running = { ok: true, watch: { running: true }, runtime: { connected: true, state: { paused: false } } };
+    const stopped = { ok: true, watch: { running: false, pauseStatus: 'confirmed', stopReason: '停止' } };
+    let reads = 0;
+    const { button, start, feedback, ui } = loadStopView(async path => {
+      if (path.endsWith('/status')) { reads++; return running; }
+      if (path.endsWith('/stop')) return stopFirst ? gate.promise : stopped;
+      return stopFirst ? running : gate.promise;
+    });
+    const first = (stopFirst ? button : start).click();
+    await (stopFirst ? start : button).click();
+    gate.resolve(stopFirst ? stopped : running);
+    await first;
+    assert.equal(reads, stopFirst ? 1 : 0);
+    assert.match(ui.dyWatchBadge.textContent, stopFirst ? /观看中/ : /已停止/);
+    assert.match(feedback.textContent, stopFirst ? /已启动/ : /已停止/);
+    assert.ok(!button.disabled && !start.disabled);
+  }
+});
+
+test('douyin-view: 单次暂停确认不能覆盖当前片名、进度及恢复播放后的实时状态', async () => {
+  const gate = Promise.withResolvers();
+  const { button, ctx, ui, feedback } = loadStopView(() => gate.promise);
+  const stopping = button.click();
+  ctx.applyDouyinLiveStateOnly({ title: '当前视频', hasVideo: true, paused: false, currentTime: 42 });
+  gate.resolve({ ok: true, watch: { running: false, stopReason: '停止', pauseStatus: 'confirmed',
+    lastState: { title: '上一条', paused: true, currentTime: 5 } } });
+  await stopping;
+  assert.match(feedback.textContent, /已暂停/);
+  assert.match(ui.dyCurrentVideoInfo.innerHTML, /当前视频/);
+  assert.match(ui.dyLiveOverlayPill.textContent, /播放中.*00:42/);
+  assert.equal(ctx.shouldSyncDouyinLive(), true);
+});
+
+test('douyin-view: 停止前发出的旧帧不能覆盖停止后的实时状态', async () => {
+  const gate = Promise.withResolvers();
+  const { button, ctx, ui } = loadStopView(async path => path.endsWith('/stop')
+    ? { ok: true, watch: { running: false, stopReason: '停止', pauseStatus: 'confirmed' } } : gate.promise);
+  ctx.applyDouyinLiveStateOnly({ hasVideo: true, paused: false });
+  const frame = ctx.runDouyinLiveSyncTick();
+  await button.click();
+  ctx.applyDouyinLiveStateOnly({ hasVideo: true, paused: true, title: '当前视频' });
+  gate.resolve({ ok: true, result: { previewBase64: 'YWJj', state: { hasVideo: true, paused: false, title: '旧帧' } } });
+  await frame;
+  assert.equal(ctx.shouldSyncDouyinLive(), false);
+  assert.equal(ctx.dyHasPreviewFrame, false);
+  assert.match(ui.dyCurrentVideoInfo.innerHTML, /当前视频/);
 });
 
 test('douyin-watch: 启动等待 ensureBrowserReady 或 play 期间收到停止请求时必须取消启动并暂停已开始的播放', async (t) => {

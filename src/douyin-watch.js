@@ -334,10 +334,9 @@ export function createDouyinWatchManager({
     lastState: null,
   };
   let loopTimer = null;
-  let stepBusy = false;
-  let startingPromise = null;
+  let activeStepEpoch = null;
+  let starting = null;
   let watchStartEpoch = 0;
-  let cancelledPauseAtEpoch = 0;
   const chatPoller = {
     running: false,
     busy: false,
@@ -478,12 +477,14 @@ export function createDouyinWatchManager({
       await stopAutonomousWatch(`已超出每日允许刷抖音时段 (${cfg.allowedStartHour}:00~${cfg.allowedEndHour}:59)`, { pauseBrowser: true });
       return;
     }
-    if (stepBusy) return;
+    const epoch = watchStartEpoch;
+    const isCurrent = () => runtime.running && epoch === watchStartEpoch;
+    if (activeStepEpoch === epoch) return;
 
-    stepBusy = true;
+    activeStepEpoch = epoch;
     try {
       const obs = await cdp.observeVideo({ seconds: 3, frames: 6 });
-      if (!runtime.running) return;
+      if (!isCurrent()) return;
       runtime.lastStepAt = Date.now();
       runtime.lastState = obs?.state || null;
       if (obs?.storyboardBase64) {
@@ -516,7 +517,7 @@ export function createDouyinWatchManager({
             state: obs.state || {},
             storyboardBase64: obs.storyboardBase64 || '',
           });
-          if (!runtime.running) return;
+          if (!isCurrent()) return;
           if (llmOut && typeof llmOut === 'object') {
             const act = ['next', 'continue', 'search', 'stop'].includes(llmOut.action) ? llmOut.action : 'next';
             decision = {
@@ -529,11 +530,12 @@ export function createDouyinWatchManager({
             };
           }
         } catch (err) {
+          if (!isCurrent()) return;
           log(`[douyin-watch] 轻量决策失败，回退默认切下一条: ${err?.message ?? err}`);
         }
       }
 
-      if (!runtime.running) return;
+      if (!isCurrent()) return;
       runtime.lastDecision = decision;
       runtime.stepsDone += 1;
 
@@ -559,13 +561,14 @@ export function createDouyinWatchManager({
         try {
           await onShareToMemory(summary, recorded);
         } catch {}
+        if (!isCurrent()) return;
       }
 
       if (decision.action === 'stop') {
         await stopAutonomousWatch('模型判断本轮观看已够，主动结束观看', { pauseBrowser: true });
       } else if (decision.action === 'search' && decision.query) {
         const sr = await cdp.search(decision.query);
-        if (sr?.results?.length > 0) {
+        if (isCurrent() && sr?.results?.length > 0) {
           await cdp.openVideo({ index: 0 });
         }
       } else if (decision.action === 'continue') {
@@ -574,24 +577,27 @@ export function createDouyinWatchManager({
         await cdp.nextVideo();
       }
     } catch (err) {
+      if (!isCurrent()) return;
       runtime.lastError = String(err?.message ?? err).slice(0, 180);
       log(`[douyin-watch] 观看步骤异常: ${runtime.lastError}`);
       if (/未找到|无法连接|标签页/.test(runtime.lastError)) {
         await stopAutonomousWatch(`浏览器连接中断：${runtime.lastError}`, { pauseBrowser: false });
       }
     } finally {
-      stepBusy = false;
+      if (activeStepEpoch === epoch) activeStepEpoch = null;
     }
   }
 
   async function pauseForStop(epoch) {
     try {
       const result = await cdp.pause({ onlyIfConnected: true });
-      // 新一轮可能已经开始，旧回执不能更新它的状态。
-      if (epoch === watchStartEpoch && result?.paused === true && result.ok !== false) {
-        runtime.pauseStatus = 'confirmed';
+      if (result?.paused === true && result.ok !== false) {
+        // 调用方取得自己的确认，只有仍在等待它的那次停止才能更新共享状态。
+        if (epoch === watchStartEpoch && runtime.pauseStatus === 'unconfirmed') runtime.pauseStatus = 'confirmed';
+        return 'confirmed';
       }
     } catch {} // 断线或执行失败时保留未确认状态。
+    return 'unconfirmed';
   }
 
   async function startAutonomousWatch(nowMs = Date.now()) {
@@ -605,33 +611,26 @@ export function createDouyinWatchManager({
     if (runtime.running) {
       return getWatchSnapshot();
     }
-    if (startingPromise) {
-      return startingPromise;
+    if (starting) {
+      return starting.promise;
     }
 
-    const myEpoch = ++watchStartEpoch;
-    const flushCancelledStartPause = async () => {
-      if (cancelledPauseAtEpoch === watchStartEpoch && cdp) {
-        cancelledPauseAtEpoch = 0;
-        await pauseForStop(watchStartEpoch);
-      }
+    ++watchStartEpoch;
+    const launch = { cancelled: null, pauseAt: null };
+    const cancelledResult = async () => {
+      if (launch.pauseAt !== watchStartEpoch) return launch.cancelled;
+      return { ...launch.cancelled, pauseStatus: await pauseForStop(launch.pauseAt) };
     };
-    const task = (async () => {
+    launch.promise = (async () => {
       await cdp.ensureBrowserReady({
         openHome: true,
         pauseOnOpen: false,
         mute: cfg.muteOnLaunch,
         minimize: cfg.silentMinimize,
       });
-      if (myEpoch !== watchStartEpoch) {
-        await flushCancelledStartPause();
-        return getWatchSnapshot();
-      }
+      if (launch.cancelled) return cancelledResult();
       await cdp.play().catch(() => {});
-      if (myEpoch !== watchStartEpoch) {
-        await flushCancelledStartPause();
-        return getWatchSnapshot();
-      }
+      if (launch.cancelled) return cancelledResult();
 
       if (loopTimer) {
         clearInterval(loopTimer);
@@ -655,43 +654,44 @@ export function createDouyinWatchManager({
       void runOneWatchStep(nowMs);
       return getWatchSnapshot();
     })();
-    startingPromise = task;
+    starting = launch;
 
     try {
-      return await task;
+      return await launch.promise;
     } finally {
-      if (startingPromise === task) {
-        startingPromise = null;
-      }
+      if (starting === launch) starting = null;
     }
   }
 
   async function stopAutonomousWatch(reason = '管理员手动停止', { pauseBrowser = true } = {}) {
-    const hadInFlightStart = Boolean(startingPromise);
-    const stopEpoch = ++watchStartEpoch;
-    startingPromise = null;
-    if (hadInFlightStart && pauseBrowser) {
-      cancelledPauseAtEpoch = stopEpoch;
-    }
+    const launch = starting;
+    starting = null;
+    const wasRunning = runtime.running;
+    // 重复停止不撤销正在启动的那一轮已排队的暂停。
+    if (wasRunning || launch) ++watchStartEpoch;
     if (loopTimer) {
       clearInterval(loopTimer);
       loopTimer = null;
     }
-    const wasRunning = runtime.running;
     runtime.running = false;
     runtime.stopReason = String(reason || '');
-    runtime.pauseStatus = (wasRunning || hadInFlightStart) && pauseBrowser ? 'unconfirmed' : 'not_requested';
+    runtime.pauseStatus = (wasRunning || launch) && pauseBrowser ? 'unconfirmed' : 'not_requested';
     // 桥接退出也会走这里。空闲时不碰浏览器，观看中也只暂停已有的播放页。
-    if (wasRunning && pauseBrowser && cdp) {
-      await pauseForStop(stopEpoch);
-    }
+    const pause = wasRunning && pauseBrowser && cdp ? pauseForStop(watchStartEpoch) : null;
     if (wasRunning && state.history.length > 0) {
       try { generateDailyReport(); } catch {}
     }
     if (wasRunning) {
       log(`[douyin-watch] 已停止自主刷抖音: ${runtime.stopReason}`);
     }
-    return getWatchSnapshot();
+    // 在等待浏览器前固定本次回执，避免混入下一次停止或新一轮的状态。
+    const receipt = getWatchSnapshot();
+    if (launch && !wasRunning) {
+      launch.cancelled = receipt;
+      if (pauseBrowser && cdp) launch.pauseAt = watchStartEpoch;
+    }
+    if (pause) receipt.pauseStatus = await pause;
+    return receipt;
   }
 
   async function listenCurrentVideo({ seconds = 8 } = {}) {

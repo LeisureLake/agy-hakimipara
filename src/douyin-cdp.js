@@ -1438,7 +1438,8 @@ export function createDouyinCdpController({
     // 自动抓帧只用已有连接。不能因为上一次抓帧超时而在回读时重新启动浏览器。
     const s = onlyIfConnected ? session : await ensureConnectedPage();
     const disconnected = { ok: true, skipped: 'disconnected' };
-    if (onlyIfConnected && (!s || s.closed)) return disconnected;
+    const lostSession = () => onlyIfConnected && (!s || s.closed || s !== session);
+    if (lostSession()) return disconnected;
     const readState = () => getPageStateForSession(onlyIfConnected ? s : null);
     if (lite) {
       let cap = null;
@@ -1448,6 +1449,7 @@ export function createDouyinCdpController({
           timeoutMs: 3000,
         });
       } catch {}
+      if (lostSession()) return disconnected;
       if (cap?.ok && cap.base64) {
         return {
           ok: true,
@@ -1468,9 +1470,9 @@ export function createDouyinCdpController({
           fallbackScreenshot = true;
         }
       }
-      if (onlyIfConnected && s.closed) return disconnected;
+      if (lostSession()) return disconnected;
       const fallbackState = cap?.state || await readState().catch(() => null);
-      if (onlyIfConnected && s.closed) return disconnected;
+      if (lostSession()) return disconnected;
       return {
         ok: true,
         state: fallbackState,
@@ -1482,12 +1484,19 @@ export function createDouyinCdpController({
       };
     }
 
-    const state = await readState();
+    let state;
+    try {
+      state = await readState();
+    } catch (err) {
+      if (lostSession()) return disconnected;
+      throw err;
+    }
+    if (lostSession()) return disconnected;
     let cap = null;
     try {
       cap = await s.evalJs(buildSingleFrameCaptureExpr(maxWidth), { timeoutMs: 5000 });
     } catch {}
-    if (onlyIfConnected && s.closed) return disconnected;
+    if (lostSession()) return disconnected;
     let previewBase64 = cap?.ok && cap.base64 ? cap.base64 : '';
     let fallbackScreenshot = false;
     if (!previewBase64 && windowState !== 'minimized') {
@@ -1497,6 +1506,7 @@ export function createDouyinCdpController({
         fallbackScreenshot = true;
       }
     }
+    if (lostSession()) return disconnected;
     return {
       ok: true,
       state,
