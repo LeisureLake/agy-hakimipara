@@ -642,8 +642,9 @@ export function createDouyinWatchManager({
     const wasRunning = runtime.running;
     runtime.running = false;
     runtime.stopReason = String(reason || '');
-    if (pauseBrowser && cdp) {
-      try { await cdp.pause(); } catch {}
+    // 桥接退出也会走这里。空闲时不碰浏览器，观看中也只暂停已有的播放页。
+    if (wasRunning && pauseBrowser && cdp) {
+      try { await cdp.pause({ onlyIfConnected: true }); } catch {}
     }
     if (wasRunning && state.history.length > 0) {
       try { generateDailyReport(); } catch {}

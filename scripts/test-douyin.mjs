@@ -98,6 +98,60 @@ test('douyin-watch config & Beijing time window', () => {
   assert.equal(isWithinBeijingWindow(cfg, bj12), false);
 });
 
+test('douyin-watch: 已关闭时点停止、空闲时退出桥接均不应暂停手动播放的视频', async (t) => {
+  const stateDir = fs.mkdtempSync(path.join(os.tmpdir(), 'dy-idle-stop-'));
+  t.after(() => fs.rmSync(stateDir, { recursive: true, force: true }));
+  const cfg = { douyin: { enabled: false } };
+  let pauses = 0;
+  const cdp = { pause: async () => { pauses += 1; } };
+  const watch = createDouyinWatchManager({ stateDir, cdp, getConfig: () => cfg.douyin });
+  const handle = createDouyinRoutes({ getCfg: () => cfg, douyinCdp: cdp, douyinWatch: watch });
+  let response;
+  await handle({ method: 'POST', headers: {} }, null, { pathname: '/api/douyin/watch/stop' }, {
+    sendJson: (data) => { response = data; },
+  });
+  assert.equal(response?.ok, true);
+  assert.equal(response.watch.running, false);
+  assert.equal(pauses, 0);
+
+  cfg.douyin.enabled = true;
+  await watch.stopAutonomousWatch('桥接退出');
+  assert.equal(pauses, 0);
+});
+
+test('douyin-watch: 观看中丢失播放页，停止时不得为暂停重连或新开标签', async (t) => {
+  const stateDir = fs.mkdtempSync(path.join(os.tmpdir(), 'dy-lost-page-'));
+  t.after(() => fs.rmSync(stateDir, { recursive: true, force: true }));
+  const requests = [];
+  const cdp = createDouyinCdpController({
+    stateDir,
+    // 始终模拟已启动但没有标签的浏览器，回归时也不会启动真实进程。
+    fetchImpl: async (url) => {
+      const { pathname } = new URL(url);
+      requests.push(pathname);
+      if (pathname === '/json/version') return { ok: true, json: async () => ({ Browser: 'Mock' }) };
+      if (pathname === '/json/list') return { ok: true, json: async () => [] };
+      return { ok: false, status: 400 };
+    },
+  });
+  const observation = Promise.withResolvers();
+  const watch = createDouyinWatchManager({
+    stateDir,
+    getConfig: () => ({ enabled: true, allowedStartHour: 0, allowedEndHour: 23 }),
+    cdp: {
+      ...cdp,
+      ensureBrowserReady: async () => ({}),
+      play: async () => ({}),
+      observeVideo: () => observation.promise,
+    },
+  });
+  assert.equal((await watch.startAutonomousWatch()).running, true);
+  const stopped = await watch.stopAutonomousWatch('桥接退出');
+  observation.resolve({ state: {} });
+  assert.equal(stopped.running, false);
+  assert.deepEqual(requests, []);
+});
+
 test('douyin-watch manager: 验证码立即停机、到点限时暂停、兴趣沉淀、日报生成与共享记忆联动', async () => {
   const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'hakimi-douyin-test-'));
   try {
@@ -201,6 +255,9 @@ test('douyin-watch manager: 验证码立即停机、到点限时暂停、兴趣�
     await watch.runOneWatchStep(Date.now() + 20 * 60_000);
     assert.equal(watch.getWatchSnapshot().running, false);
     assert.ok(pausedCount > pausedBefore);
+    const pausedAfterTimeout = pausedCount;
+    await watch.stopAutonomousWatch('桥接退出');
+    assert.equal(pausedCount, pausedAfterTimeout, '到期后再次停止不应重复暂停');
 
     // 路由接口回归检查（/api/douyin/status, /api/douyin/config, /api/douyin/agent/observe）
     const cfgObj = { douyin: curCfg };
@@ -1149,10 +1206,13 @@ test('douyin-cdp dual-session e2e: /chat?isPopup=1 独立会话读取联系人�
     rect: { left: 40, top: 400, width: 420, height: 40 },
     text: '首页推荐猫咪视频',
   });
+  const feedVideo = createMockImElement({ tagName: 'VIDEO' });
+  feedVideo.paused = false;
+  feedVideo.pause = () => { feedVideo.paused = true; };
   const feedBody = createMockImElement({
     tagName: 'BODY',
     rect: { left: 0, top: 0, width: 1280, height: 800 },
-    children: [feedVideoDesc],
+    children: [feedVideoDesc, feedVideo],
   });
   const feedDoc = {
     title: '抖音-记录美好生活',
@@ -1246,6 +1306,16 @@ test('douyin-cdp dual-session e2e: /chat?isPopup=1 独立会话读取联系人�
     assert.equal(status.connected, true);
     assert.equal(status.state?.url, dyHome);
     assert.equal(status.state?.title, '首页推荐猫咪视频');
+
+    // 清理仅暂停现有播放页，普通手动暂停仍返回页面状态。
+    assert.equal(feedVideo.paused, false);
+    const feedCalls = wsMethodsByUrl['ws://mock/feed'];
+    const beforePause = feedCalls.length;
+    await cdp.pause({ onlyIfConnected: true });
+    assert.equal(feedVideo.paused, true);
+    assert.deepEqual(feedCalls.slice(beforePause), ['Runtime.evaluate'], '清理不应再次访问页面读回状态');
+    feedVideo.paused = false;
+    assert.equal((await cdp.pause()).paused, true);
 
     // 1) 联系人读取精准命中 /chat?isPopup=1 的 [data-e2e="conversation-item"] + ConversationItemtitle
     const contactsRes = await cdp.listChatContacts();
