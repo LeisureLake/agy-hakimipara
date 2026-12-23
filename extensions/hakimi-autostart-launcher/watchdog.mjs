@@ -1,5 +1,6 @@
 import { appendStoreLog, loadStore, sanitizeWatchdogConfig } from './store.mjs';
 import {
+  detectSnowLumaActiveAccounts,
   probeEnvironment,
   probeSnowLumaQuick,
   probeWechatBridgeStatus,
@@ -43,6 +44,7 @@ export function createWatchdog({
   appendLogFn = appendStoreLog,
   probeSnowLumaQuickFn = probeSnowLumaQuick,
   probeWechatBridgeFn = probeWechatBridgeStatus,
+  detectAccountsFn = detectSnowLumaActiveAccounts,
   probeEnvFn = probeEnvironment,
   runLaunchFn = runLaunchItems,
   stopHungSnowLumaFn = stopHungSnowLuma,
@@ -64,6 +66,7 @@ export function createWatchdog({
   let lastSummary = '尚未执行掉线巡检';
   let lastQuick = null;
   let lastWechatBridge = null;
+  let lastActiveAccounts = [];
   let lastQqState = 'unknown';
   let lastWechatState = 'unknown';
 
@@ -185,6 +188,7 @@ export function createWatchdog({
       lastWechatState,
       lastQuick,
       lastWechatBridge,
+      lastActiveAccounts,
       circuitOpen: targets.snowluma.circuitOpen || targets.qq.circuitOpen || targets.wechat.circuitOpen,
       targets: {
         snowluma: {
@@ -289,8 +293,9 @@ export function createWatchdog({
     });
     const runRes = await runLaunchFn({ targetId: 'qq', trigger: 'watchdog', log: logFn });
     tState.failCount = 0;
+    const qqState = runRes?.probe?.builtins?.qq?.state;
     const qqStep = (runRes?.results || []).find((r) => r.id === 'qq');
-    if (qqStep?.status === 'success') {
+    if (qqStep?.status === 'success' && qqState === 'logged_in_or_main') {
       lastHealAt = nowMs;
       const msg = `QQ 已自动恢复：${qqStep.message || '启动成功'}`;
       emitLog('ok', msg);
@@ -299,9 +304,11 @@ export function createWatchdog({
       }
       return msg;
     }
-    if (qqStep?.status === 'warning') {
+    if (qqStep?.status === 'warning' || qqState === 'login_or_compact' || (qqStep?.status === 'success' && qqState && qqState !== 'stopped')) {
       tState.loginAttemptedForSession = true;
-      const msg = `QQ 已拉起但需人工确认：${qqStep.message || '请检查登录窗口'}`;
+      const msg = qqState === 'login_or_compact'
+        ? `QQ 已拉起但停留在登录窗口，需人工确认：${qqStep?.message || '请检查登录窗口'}`
+        : `QQ 已拉起但需人工确认：${qqStep?.message || '请检查登录窗口'}`;
       emitLog('warn', msg);
       safeNotify('qq', 'QQ 需要人工登录确认', msg, nowMs);
       await safeCrossNotify({
@@ -533,13 +540,46 @@ export function createWatchdog({
           && !quick.onebotHttpOk
           && !quick.onebotWsOk
         ) {
-          targets.snowluma.failCount += 1;
-          targets.snowluma.lastReason = 'onebot_ports_down_while_qq_running';
-          const hookThreshold = wd.failThreshold + HOOK_DROP_EXTRA_THRESHOLD;
-          if (immediate || targets.snowluma.failCount >= hookThreshold) {
-            actions.push(await restartSnowLuma(store, wd, nowMs, 'QQ 运行中但 OneBot 端口均离线', healthFlags));
+          const targetUin = String(store?.builtins?.qq?.targetUin || '').trim();
+          const acctInfo = targetUin ? await Promise.resolve(detectAccountsFn(store.builtins.snowluma.dirPath)) : { ok: false, activeUins: [], activeAccounts: [] };
+          lastActiveAccounts = Array.isArray(acctInfo?.activeAccounts) ? acctInfo.activeAccounts : [];
+          const onlyOtherAccountsOnline = Boolean(
+            targetUin
+            && acctInfo?.ok
+            && acctInfo.activeUins.length > 0
+            && !acctInfo.activeUins.includes(targetUin),
+          );
+          if (onlyOtherAccountsOnline) {
+            targets.snowluma.failCount = 0;
+            targets.snowluma.lastReason = 'waiting_for_target_qq';
+            targets.qq.lastReason = 'wrong_account_online';
+            targets.qq.loginAttemptedForSession = true;
+            const onlineDesc = lastActiveAccounts
+              .map((a) => (a.nickname ? `${a.uin}(${a.nickname})` : a.uin))
+              .join('、');
+            const botLabel = store?.builtins?.qq?.targetNickname
+              ? `${targetUin}(${store.builtins.qq.targetNickname})`
+              : targetUin;
+            const msg = `当前仅检测到非目标 QQ 在线：${onlineDesc}，机器人号 ${botLabel} 未登录（不误重启 SnowLuma）`;
+            emitLog('warn', msg);
+            safeNotify('qq', '机器人 QQ 小号未登录', msg, nowMs);
+            await safeCrossNotify({
+              sourceTarget: 'qq',
+              wd,
+              nowMs,
+              message: `【掉线提醒】${msg}，请在电脑多开登录机器人小号。`,
+              ...healthFlags,
+            });
+            actions.push(msg);
           } else {
-            actions.push(`OneBot 端口未监听（失败计数 ${targets.snowluma.failCount}/${hookThreshold}）`);
+            targets.snowluma.failCount += 1;
+            targets.snowluma.lastReason = 'onebot_ports_down_while_qq_running';
+            const hookThreshold = wd.failThreshold + HOOK_DROP_EXTRA_THRESHOLD;
+            if (immediate || targets.snowluma.failCount >= hookThreshold) {
+              actions.push(await restartSnowLuma(store, wd, nowMs, 'QQ 运行中但 OneBot 端口均离线', healthFlags));
+            } else {
+              actions.push(`OneBot 端口未监听（失败计数 ${targets.snowluma.failCount}/${hookThreshold}）`);
+            }
           }
         } else if (quick.webuiOk && quick.onebotHttpOk && quick.onebotWsOk) {
           targets.snowluma.failCount = 0;

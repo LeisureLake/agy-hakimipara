@@ -731,7 +731,8 @@ export function renderLauncherPanelHtml() {
           '<div class="field"><label>目标 QQ 号（可选）</label><input name="targetUin" value="' + esc(b.targetUin) + '" placeholder="例如 123456789" /></div>' +
           '<div class="field"><label>目标昵称（可选）</label><input name="targetNickname" value="' + esc(b.targetNickname) + '" placeholder="例如 你的机器人昵称" /></div>' +
         '</div>' +
-        '<label class="check-line"><input type="checkbox" name="autoClickLogin" ' + (b.autoClickLogin ? 'checked' : '') + ' /> 停留在登录页时自动点击「登录」</label>',
+        '<label class="check-line"><input type="checkbox" name="autoClickLogin" ' + (b.autoClickLogin ? 'checked' : '') + ' /> 停留在登录页时自动点击「登录」</label>' +
+        '<div style="font-size:11px;color:var(--muted);margin:6px 0 0;line-height:1.5;">需填写有效目标 QQ 号，仅在单可见窗口且精确匹配当前选中账号时触发（昵称不作为授权依据）。新版 QQNT 默认未暴露无障碍控件树，若无法识别将安全跳过，建议使用 QQ 自带自动登录或手动点击。</div>',
         { type: 'builtin', id }
       );
     } else if (id === 'wechat') {
