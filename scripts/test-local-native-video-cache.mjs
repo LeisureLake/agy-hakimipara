@@ -2,6 +2,8 @@ import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
+import { mock } from 'node:test';
+import { fileURLToPath } from 'node:url';
 import { execFileSync, spawnSync } from 'node:child_process';
 import {
   LOCAL_VIDEO_POLICY_DEFAULTS,
@@ -117,7 +119,8 @@ try {
     sampleMp4 = fs.readFileSync(genPath);
   }
 
-  let fakeNow = Date.UTC(2026, 11, 22, 12, 0, 0);
+  // 让路由调用和直接调用共用测试时钟，避免真实日期使缓存提前过期。
+  mock.timers.enable({ apis: ['Date'], now: Date.now() });
 
   // A) 首次原生观看（4 分钟视频，群友身份 -> full，<=28MB 零转码直存，1 天视频缓存 + 3 天笔记缓存）
   const first = await prepareLocalVideoWithCache({
@@ -128,7 +131,6 @@ try {
     messageId: 'msg-1',
     isOwner: false,
     durationSec: 240,
-    nowMs: fakeNow,
   });
   assert.equal(first.ok, true);
   assert.equal(first.mode, 'native');
@@ -140,7 +142,7 @@ try {
 
   // 验证 guard-hook 放行 vid_*.mp4 且拒绝读取 state/local-video-cache.json
   const guardHookPath = path.resolve(
-    path.dirname(new URL(import.meta.url).pathname.replace(/^\/([A-Za-z]:)/, '$1')),
+    path.dirname(fileURLToPath(import.meta.url)),
     '..', 'cat-workspace', '.agents', 'plugins', 'qq-cat-runtime', 'guard-hook.mjs',
   );
   const guardEnv = { ...process.env, QQ_CAT_DATA_DIR: tmpRoot };
@@ -202,14 +204,13 @@ try {
   assert.match(noteResp?.watchNote, /猫猫已看完并记住核心梗点/);
 
   // C) 2 小时后通过路由再次拉取同一消息 -> 零 OneBot 拉流命中 3 天看片笔记缓存，不返回 filePath
-  fakeNow += 2 * 3600 * 1000;
+  mock.timers.tick(2 * 3600 * 1000);
   const hitByMsg = lookupLocalVideoCacheByMessage({
     stateDir,
     sessionKey: 'qq:group:100',
     messageId: 'msg-1',
     isOwner: false,
     forceRewatch: false,
-    nowMs: fakeNow,
   });
   assert.equal(hitByMsg?.[0]?.alreadyWatched, true);
   assert.equal(hitByMsg?.[0]?.mode, 'cached-watched');
@@ -239,7 +240,6 @@ try {
     sessionKey: 'qq:group:200',
     messageId: 'msg-999',
     isOwner: false,
-    nowMs: fakeNow,
   });
   assert.equal(crossMsg.alreadyWatched, true);
   assert.equal(crossMsg.mode, 'cached-watched');
@@ -253,21 +253,19 @@ try {
     messageId: 'msg-1',
     isOwner: false,
     forceRewatch: true,
-    nowMs: fakeNow,
   });
   assert.equal(rewatchWithin1d?.[0]?.cached, true);
   assert.equal(rewatchWithin1d?.[0]?.rewatching, true);
   assert.equal(rewatchWithin1d?.[0]?.filePath, first.filePath);
 
   // F) 26 小时后（超过 1 天视频缓存，未超 3 天笔记缓存）-> 本地视频文件被自动清理，但 3 天笔记仍在
-  fakeNow += 25 * 3600 * 1000;
+  mock.timers.tick(25 * 3600 * 1000);
   const after1d = lookupLocalVideoCacheByMessage({
     stateDir,
     sessionKey: 'qq:group:100',
     messageId: 'msg-1',
     isOwner: false,
     forceRewatch: false,
-    nowMs: fakeNow,
   });
   assert.equal(fs.existsSync(first.filePath), false, '超过 1 天后本地视频文件应自动清理释放空间');
   assert.equal(after1d?.[0]?.alreadyWatched, true, '1~3 天内仍应命中 3 天看片笔记去重缓存');
@@ -276,14 +274,13 @@ try {
   assert.match(after1d?.[0]?.watchNote, /猫猫已看完并记住核心梗点/);
 
   // G) 超过 3 天后（+74h）-> 整条缓存过期，重新落盘观看
-  fakeNow += 74 * 3600 * 1000;
+  mock.timers.tick(74 * 3600 * 1000);
   const after3dMiss = lookupLocalVideoCacheByMessage({
     stateDir,
     sessionKey: 'qq:group:100',
     messageId: 'msg-1',
     isOwner: false,
     forceRewatch: false,
-    nowMs: fakeNow,
   });
   assert.equal(after3dMiss, null, '超过 3 天后缓存应彻底过期');
   const after3d = await prepareLocalVideoWithCache({
@@ -294,7 +291,6 @@ try {
     messageId: 'msg-1',
     isOwner: false,
     durationSec: 240,
-    nowMs: fakeNow,
   });
   assert.equal(after3d.alreadyWatched, false);
   assert.ok(after3d.filePath && fs.existsSync(after3d.filePath));
@@ -322,7 +318,6 @@ try {
     messageId: 'msg-10m',
     isOwner: false,
     durationSec: 600,
-    nowMs: fakeNow,
   });
   assert.equal(group10m.ok, true);
   assert.equal(group10m.clipMode, 'full', '群友点播 10 分钟（含）以内应完整直看');
@@ -336,7 +331,6 @@ try {
     messageId: 'msg-25m',
     isOwner: true,
     durationSec: 1500,
-    nowMs: fakeNow,
   });
   assert.equal(owner25m.ok, true);
   assert.equal(owner25m.clipMode, 'full', '主人点播 25 分钟（<=30 分钟）应完整直看');
@@ -353,7 +347,6 @@ try {
       messageId: 'msg-long-1',
       isOwner: false,
       durationSec: 10,
-      nowMs: fakeNow,
       ...scaleOpts,
     });
     assert.equal(groupLong.ok, true);
@@ -371,7 +364,6 @@ try {
       messageId: 'msg-long-1-owner',
       isOwner: true,
       durationSec: 10,
-      nowMs: fakeNow,
       ...scaleOpts,
     });
     assert.equal(ownerFull.ok, true);
@@ -387,7 +379,6 @@ try {
       messageId: 'msg-long-1-again',
       isOwner: false,
       durationSec: 10,
-      nowMs: fakeNow,
       ...scaleOpts,
     });
     assert.equal(groupAfterOwner.alreadyWatched, true);
@@ -405,7 +396,6 @@ try {
       messageId: 'msg-long-2',
       isOwner: false,
       durationSec: 10,
-      nowMs: fakeNow,
       ...overScaleOpts,
     });
     assert.equal(groupOver.clipMode, 'head-tail-5m');
@@ -420,7 +410,6 @@ try {
       messageId: 'msg-long-2-owner',
       isOwner: true,
       durationSec: 10,
-      nowMs: fakeNow,
       ...overScaleOpts,
     });
     assert.equal(ownerOverLimit.ok, true);
@@ -437,7 +426,6 @@ try {
       messageId: 'msg-long-2-again',
       isOwner: false,
       durationSec: 10,
-      nowMs: fakeNow,
       ...overScaleOpts,
     });
     assert.equal(groupAfterOwner15m.alreadyWatched, true);
@@ -450,7 +438,6 @@ try {
       sessionKey: 'qq:private:1',
       videoKey: ownerOverLimit.videoKey,
       note: '超长视频头尾15分钟看片笔记测试。',
-      nowMs: fakeNow,
     });
     assert.equal(savedByKey.ok, true);
     assert.match(savedByKey.watchNote, /头尾15分钟/);
@@ -458,5 +445,6 @@ try {
 
   console.log('ALL LOCAL NATIVE VIDEO (v4.4.8) TESTS PASSED!');
 } finally {
+  mock.timers.reset();
   try { fs.rmSync(tmpRoot, { recursive: true, force: true }); } catch {}
 }
