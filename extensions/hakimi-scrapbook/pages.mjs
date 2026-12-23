@@ -43,6 +43,10 @@ export function source(input='') {
 }
 
 const clean=s=>s.normalize('NFKC').toLowerCase().replace(/\s/g,'')
+export function versionOptions(pages) {
+  const options=pages.map(p=>p.version.trim()||'未标版本')
+  return new Set(options.map(clean)).size===2 ? options : null
+}
 export function match(pages, ref) {
   if (ref.id) return pages.filter(p=>p.id===ref.id)
   if (ref.source) {

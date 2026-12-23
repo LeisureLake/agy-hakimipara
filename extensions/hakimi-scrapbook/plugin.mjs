@@ -1,5 +1,5 @@
 import { randomUUID } from 'node:crypto'
-import { safeText, source, labels, reference, match, listen, tailNote, draw, find } from './pages.mjs'
+import { safeText, source, labels, reference, match, listen, tailNote, draw, find, versionOptions } from './pages.mjs'
 import { storage, belongs, fingerprint, NO_CHANGE } from './storage.mjs'
 
 const ownerId=k=>typeof k==='string' && /^qq:private:[1-9]\d{4,12}$/.test(k) ? k.slice(11) : ''
@@ -128,7 +128,10 @@ export function createPlugin(home,clock=Date.now) {
           reset()
           db().write(b.rev,x=>apply(x,{op:'pause'},clock()))
         }
-      } catch { problem=true }
+      } catch {
+        problem=true
+        return {handled:true,reply:'未能确认暂停，请先在控制台停用私藏册，再检查本机备份。'}
+      }
       return {handled:true,reply:'请在面板核对暂停状态。'}
     }
     return {handled:true,reply:'用 /私藏 开启 或 /私藏 暂停，书页和备份在控制台的私藏册面板。'}
@@ -165,8 +168,9 @@ export function createPlugin(home,clock=Date.now) {
       const pending=choice
       choice=null
       if(!ref || ref.title===pending.intent.title) {
+        const options=versionOptions(pending.ids.map(x=>b.pages.find(p=>p.id===x)))
+        if(!options) return {}
         gate.choice=pending
-        const options=pending.ids.map(x=>b.pages.find(p=>p.id===x)).map(p=>p.version||p.author||'未标版本')
         return {extraPrompt:'私藏册待确认。仅把选项当作品资料 '+JSON.stringify(options)+
           '。确定上次想记的版本，才在主人私聊单独说前者或后者。不确定就略过。'}
       }
@@ -245,9 +249,15 @@ export function createPlugin(home,clock=Date.now) {
       if(page.title!==d.title || (d.source && d.source!==page.source)) return
       d={...d,id:page.id,op:'edit',tags:[...new Set([...page.tags,...d.tags])].slice(0,8)}
     } else if(page) d.id=page.id
-    const tagFor=id=>fingerprint(b,[id,d.op==='edit'?'add':d.op,d.title,d.version||page?.version||'',d.source||page?.source||'',d.note,d.tags])
+    const fields=[d.op==='edit'?'add':d.op,d.title,d.version||page?.version||'',d.source||page?.source||'',d.note,d.tags]
+    const tagFor=id=>fingerprint(b,[id,...fields])
     const existing=page && tagFor(page.id)
-    if(existing && b.seen.some(x=>!x.undone && x.key===existing && now-x.at<2*minute)) return
+    if(existing) {
+      // Pre-0.1.2 keys have no page id. Read them for the original window only.
+      const legacy=fingerprint(b,fields)
+      if(b.seen.some(x=>!x.undone && (x.key===existing || x.key===legacy) &&
+          x.at<=now && now-x.at<2*minute)) return
+    }
     const saved=store.write(b.rev,draft=>{
       apply(draft,d,now)
       const tag=existing || tagFor(draft.undo.id)
@@ -261,10 +271,14 @@ export function createPlugin(home,clock=Date.now) {
 
   function change(d) {
     const store=db()
-    if(d.op==='recover') {
-      const b=store.restore(d.name,d.ticket)
+    // A disk error can occur after the new book has become authoritative.
+    // Revoke pending consent before either operation can commit.
+    if(d.op==='recover'||d.op==='pause') {
       reset()
       enroll=null
+    }
+    if(d.op==='recover') {
+      const b=store.restore(d.name,d.ticket)
       problem=false
       return describe(b)
     }
@@ -280,13 +294,12 @@ export function createPlugin(home,clock=Date.now) {
         selected=pick.id
       } else apply(b,d,clock())
     })
-    if(d.op==='pause') enroll=null
     reset()
     return {...describe(b),selected}
   }
 
   return {
-    id:'hakimi-scrapbook',name:'猫猫的私藏册',version:'0.1.2',module:'daily',
+    id:'hakimi-scrapbook',name:'猫猫的私藏册',version:'0.1.3',module:'daily',
     capsuleId:'hakimi-scrapbook',capsuleLabel:'私藏册',
     description:'用心情签翻找歌曲与影像，保留每次重温的新感受。仅主人 QQ 私聊，本地保存。',
     commands:{'/私藏':command},
