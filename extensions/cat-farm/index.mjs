@@ -245,7 +245,7 @@ export function createCatFarmExtension({ storageDir = '', nowFn = () => Date.now
   return {
     id: 'cat-farm',
     name: '猫猫农场（测试中）',
-    version: '1.2.2',
+    version: '1.2.3',
     description: '仅限QQ主人私聊的户外猫猫花园：/农场 全程0-Token、自然语言交由猫猫精准操控、内置跨平台WASM高清实拍海报、2×2逐格开垦至4×5、品质驱动成长、定时巡园与共同日志。',
     module: 'daily',
     capsuleId: 'cat-farm',
@@ -721,6 +721,51 @@ export function createCatFarmExtension({ storageDir = '', nowFn = () => Date.now
           photoSent,
           receiptSent,
         };
+      },
+
+      onTick: async ({ nowMs: tickNowMs, config } = {}) => {
+        latestConfig = config && typeof config === 'object' ? { ...config } : latestConfig;
+        const cfg = latestConfig || {};
+        const effNow = Number.isFinite(Number(tickNowMs)) && Number(tickNowMs) > 0 ? Number(tickNowMs) : nowFn();
+        const { state, photosDir } = storage.loadOwnerFarm({ farmNameFallback: cfg?.farmName, nowMs: effNow });
+        const effConfig = resolveEffectiveConfig(cfg, state);
+        const slot = evaluateScheduledPatrolSlot(state, effConfig, effNow);
+        if (!slot.due) {
+          return { deliveries: [] };
+        }
+        simulateFarmTo(state, effNow, effConfig);
+        const pRes = runScheduledPatrol(state, effConfig, effNow, { force: false, slotKey: slot.slotKey });
+        if (pRes.changed) {
+          storage.saveOwnerFarm(state);
+        }
+        if (!pRes.didReport) {
+          return { deliveries: [] };
+        }
+        const caption = buildCatCaption(state, pRes.reportText, effConfig, effNow);
+        const targetQq = String(cfg?.ownerQqForWebPhoto || '').trim();
+        if (/^\d+$/.test(targetQq) && isAllowedLocalOneBotUrl(cfg?.onebotHttpUrl) && isResvgAvailable()) {
+          try {
+            const rendered = renderFarmPosterPng(state, effConfig, effNow, { saveToDir: photosDir });
+            if (rendered?.pngBuffer) {
+              const sr = await sendFarmPhotoToOwnerQq({
+                onebotHttpUrl: cfg.onebotHttpUrl,
+                accessToken: cfg.onebotAccessToken || '',
+                userId: targetQq,
+                pngBuffer: rendered.pngBuffer,
+                caption,
+                timeoutMs: 1200,
+                fetchImpl,
+              });
+              if (sr?.sent) {
+                return { deliveries: [] };
+              }
+            }
+          } catch {}
+        }
+        const deliveryText = String(caption || pRes.reportText || '').trim().slice(0, 500);
+        return deliveryText
+          ? { deliveries: [{ target: 'owner_private', text: deliveryText }] }
+          : { deliveries: [] };
       },
     },
 

@@ -1227,7 +1227,7 @@ export function evaluateScheduledPatrolSlot(state, config = {}, nowMs = Date.now
   for (const t of times) {
     const [hh, mm] = t.split(':').map(Number);
     const targetMin = hh * 60 + mm;
-    if (curMin >= targetMin && curMin <= targetMin + 2) {
+    if (curMin >= targetMin && curMin <= targetMin + 10) {
       const slotKey = `${dayStr}_${t}`;
       if (state.autoCare?.lastPatrolSlotKey === slotKey) {
         return { due: false, slotKey, times, condition, actions, reportMode, reason: 'already_ran_slot' };
