@@ -4,6 +4,7 @@ import { createHash, randomUUID } from 'node:crypto'
 import { safeText, source, labels } from './pages.mjs'
 
 const limit=4*1024*1024
+export const NO_CHANGE=Symbol('no change')
 const hash=s=>createHash('sha256').update(s).digest('hex')
 const validId=s=>typeof s==='string' && /^[0-9a-f-]{36}$/.test(s)
 const digest=s=>typeof s==='string' && /^[0-9a-f]{64}$/.test(s)
@@ -25,17 +26,20 @@ function page(p) {
 }
 function validate(b) {
   check(b?.schema===1 && validId(b.rev) && validId(b.salt) && digest(b.binding))
+  check(b.rollbackRev===undefined || validId(b.rollbackRev))
   check(date(b.updated) && typeof b.enabled==='boolean' && typeof b.recall==='boolean')
   check(Array.isArray(b.pages) && b.pages.length<=2000 && new Set(b.pages.map(p=>p.id)).size===b.pages.length)
   b.pages.forEach(page)
   if (b.undo!==null) {
     check(validId(b.undo?.id))
+    check(b.undo.chatKey===undefined || digest(b.undo.chatKey))
     if (b.undo.before!==null) {
       page(b.undo.before)
       check(b.undo.before.id===b.undo.id)
     }
   }
-  check(Array.isArray(b.seen) && b.seen.length<=32 && b.seen.every(x=>digest(x.key)&&date(x.at)))
+  check(Array.isArray(b.seen) && b.seen.length<=32 && b.seen.every(x=>
+    digest(x.key)&&date(x.at)&&(x.undone===undefined || typeof x.undone==='boolean')))
   return b
 }
 
@@ -74,7 +78,7 @@ export function storage(home) {
   function read() {
     const s=raw('book')
     if(s===null) {
-      check(raw('snapshot')===null && raw('previous')===null,'册子缺失，请先从备份恢复')
+      check(raw('snapshot')===null && raw('previous')===null && !inspect(file('rollback')),'册子缺失，请先从备份恢复')
       return null
     }
     return validate(JSON.parse(s))
@@ -94,13 +98,32 @@ export function storage(home) {
       fs.renameSync(tmp,f)
     } finally { if(fs.existsSync(tmp)) fs.unlinkSync(tmp) }
   }
+  // The active book is the commit point. Before that rename the source is
+  // untouched. After it, a matching staged copy is the next automatic backup.
+  function finishRestore() {
+    const pending=raw('rollback')
+    if(pending===null) return
+    const prior=validate(JSON.parse(pending)), active=read()
+    check(active && active.binding===prior.binding,'请先检查恢复中的备份')
+    if(active.rev===prior.rev) {
+      check(JSON.stringify(active)===pending,'请先检查恢复中的备份')
+      fs.unlinkSync(file('rollback'))
+      return
+    }
+    check(active.rollbackRev===prior.rev,'请先检查恢复中的备份')
+    inspect(file('previous'))
+    fs.renameSync(file('rollback'),file('previous'))
+  }
   function locked(fn) {
     ensure()
     const lock=path.join(dir,'.writing')
     const prior=inspect(lock)
     if(prior && Date.now()-prior.mtimeMs>120000) fs.unlinkSync(lock)
     const fd=fs.openSync(lock,'wx',0o600)
-    try { return fn() } finally { fs.closeSync(fd); fs.unlinkSync(lock) }
+    try {
+      finishRestore()
+      return fn()
+    } finally { fs.closeSync(fd); fs.unlinkSync(lock) }
   }
   function bind(key) {
     return locked(()=>{
@@ -108,7 +131,7 @@ export function storage(home) {
       if(b) {
         check(belongs(b,key),'请检查原有绑定')
         if(b.enabled) return b
-        return change(b,next=>{ next.enabled=true })
+        return change(b,next=>{ next.enabled=true },{keepPrevious:true})
       }
       const salt=randomUUID()
       b={schema:1,salt,binding:hash(salt+'|'+key),rev:randomUUID(),updated:Date.now(),
@@ -122,13 +145,14 @@ export function storage(home) {
     check(b && b.rev===rev,'册子刚有变化，请先刷新')
     return b
   }
-  function change(b,fn) {
+  function change(b,fn,{keepPrevious=false}={}) {
     const next=structuredClone(b)
-    fn(next)
+    delete next.rollbackRev
+    if(fn(next)===NO_CHANGE) return b
     next.rev=randomUUID()
     next.updated=Date.now()
     validate(next)
-    save('previous',b)
+    if(!keepPrevious) save('previous',b)
     save('book',next)
     return next
   }
@@ -137,33 +161,44 @@ export function storage(home) {
     const s=raw(name)
     check(s!==null,'该备份尚不存在')
     const data=validate(JSON.parse(s))
-    const active=raw('book')
+    const st=inspect(file('book'))
+    // Never load an oversized file. Bind confirmation to its filesystem identity.
+    const oversized=st && st.size>limit
+    const active=oversized ? [st.dev,st.ino,st.size,st.mtimeMs,st.ctimeMs] : raw('book')
     let b
-    try { b=validate(JSON.parse(active)) } catch { /* manual recovery only */ }
+    if(typeof active==='string') {
+      try { b=validate(JSON.parse(active)) } catch { /* manual recovery only */ }
+    }
     if (b) check(b.binding===data.binding,'不允许跨册恢复')
-    return { data,ticket:hash(JSON.stringify([name,s,active])) }
+    return { data,b,damaged:!!st && !b,ticket:hash(JSON.stringify([name,s,active])) }
   }
   return {
     read,bind,belongs:key=>belongs(read(),key),
     write:(rev,fn)=>locked(()=>change(current(rev),fn)),
     backup:rev=>locked(()=>{ const b=current(rev); save('snapshot',b); return b }),
-    preview:name=>{
+    preview:name=>locked(()=>{
       const {data,ticket}=snapshot(name)
       return {ticket,count:data.pages.length,at:data.updated}
-    },
+    }),
     restore:(name,ticket)=>locked(()=>{
       const s=snapshot(name)
       check(s.ticket===ticket,'请重新预览备份')
-      let b
-      try { b=read() } catch { /* retain damaged bytes for local recovery */ }
-      if (b) save('previous',b)
-      else if(raw('book')!==null) {
-        const damaged=path.join(dir,'damaged.json')
-        inspect(damaged)
-        fs.copyFileSync(file('book'),damaged)
-      }
       const next={...s.data,rev:randomUUID(),updated:Date.now(),recall:false,enabled:false}
-      save('book',next)
+      delete next.rollbackRev
+      if(s.b) {
+        inspect(file('previous'))
+        next.rollbackRev=s.b.rev
+        save('rollback',s.b)
+      } else if(s.damaged) {
+        check(!inspect(file('damaged')),'请先另存已有的损坏副本')
+        fs.renameSync(file('book'),file('damaged'))
+      }
+      try { save('book',next) }
+      catch(error) {
+        if(s.damaged && !inspect(file('book'))) fs.renameSync(file('damaged'),file('book'))
+        throw error
+      }
+      if(s.b) finishRestore()
       return next
     })
   }

@@ -42,7 +42,7 @@ export function source(input='') {
   throw new Error('请用 BV 号、支持的作品完整链接，或暂时留空')
 }
 
-const clean=s=>s.toLowerCase().normalize('NFKC').replace(/\s/g,'')
+const clean=s=>s.normalize('NFKC').toLowerCase().replace(/\s/g,'')
 export function match(pages, ref) {
   if (ref.id) return pages.filter(p=>p.id===ref.id)
   if (ref.source) {
@@ -81,13 +81,15 @@ export function reference(text) {
   return ref
 }
 
+const withdrawn=/(?:不想|不该|不用|不收|不记|不存|不要|不打算|别(?:了|再|给|把|收|记|存|留|添|写|加|放|贴)|取消收藏|撤回|收回刚才|作废|假如|假设|比如|示例|示范|举例|例子|如果|演示|指令|测试|转发|复述|引用|他说|她说|你说|原话|命令|脚本|插件)/
 function sentence(raw) {
-  if (raw.length>440 || /[「」『』“”"‘’？?]|(?:不想|别|不该|不用|不收|不要|不打算|假如|假设|比如|示例|例子|如果|演示|指令|测试|转发|复述|引用|他说|她说|你说|原话|命令|脚本|插件)/.test(raw)
-    && !/^(?:这页)?塞抽屉里别抽它[。！!]*$/.test(raw)) return null
-  const links=raw.match(/https:\/\/[^\s，。！]+/g)||[]
-  if (links.length>1) return null
+  if (raw.length>440) return null
+  const links=raw.match(/https:\/\/[^\s，。！？]+/g)||[]
+  if (links.length>1 || links[0]?.endsWith('?')) return null
   const src=links.length ? source(links[0]) : ''
   const text=raw.replace(links[0]||'', '').trim()
+  if ((/[「」『』“”"‘’？?别]/.test(text) || withdrawn.test(text))
+    && !/^(?:这页)?塞抽屉里别抽它[。！!]*$/.test(text)) return null
   if (sensitive.test(text)) return null
   const ref=reference(text)
   if (!ref && /[《》]/.test(text)) return null
@@ -127,6 +129,8 @@ export function listen(messages) {
     const parsed=messages.map(m=>typeof m==='string' ? sentence(m.trim()) : null)
     const intents=parsed.filter(Boolean)
     if(intents.length!==1) return null
+    // A disclaimer in another bubble can invalidate the whole batch.
+    if(messages.some((m,i)=>!parsed[i] && typeof m==='string' && withdrawn.test(m))) return null
     if(parsed.length===2 && parsed[0]?.op==='add' && !parsed[0].note) {
       const note=tailNote(messages[1])
       if(note) parsed[0].note=note

@@ -1,6 +1,6 @@
 import { randomUUID } from 'node:crypto'
 import { safeText, source, labels, reference, match, listen, tailNote, draw, find } from './pages.mjs'
-import { storage, belongs, fingerprint } from './storage.mjs'
+import { storage, belongs, fingerprint, NO_CHANGE } from './storage.mjs'
 
 const ownerId=k=>typeof k==='string' && /^qq:private:[1-9]\d{4,12}$/.test(k) ? k.slice(11) : ''
 const minute=60_000
@@ -40,6 +40,10 @@ function apply(b,d,now) {
     if(i<0) throw new Error('找不到原页')
     if (u.before) b.pages[i]=u.before
     else b.pages.splice(i,1)
+    // Retain the history. Only a new owner wake against the post-undo revision
+    // can reach the recorder again. change() clears the old gate and note.
+    const entry=b.seen.find(x=>x.key===u.chatKey && !x.undone)
+    if(entry) entry.undone=true
     b.undo=null
     return
   }
@@ -241,10 +245,13 @@ export function createPlugin(home,clock=Date.now) {
       if(page.title!==d.title || (d.source && d.source!==page.source)) return
       d={...d,id:page.id,op:'edit',tags:[...new Set([...page.tags,...d.tags])].slice(0,8)}
     } else if(page) d.id=page.id
-    const tag=fingerprint(b,[d.op==='edit'?'add':d.op,d.title,d.version||page?.version||'',d.source||page?.source||'',d.note,d.tags])
-    if(b.seen.some(x=>x.key===tag && now-x.at<2*minute)) return
+    const tagFor=id=>fingerprint(b,[id,d.op==='edit'?'add':d.op,d.title,d.version||page?.version||'',d.source||page?.source||'',d.note,d.tags])
+    const existing=page && tagFor(page.id)
+    if(existing && b.seen.some(x=>!x.undone && x.key===existing && now-x.at<2*minute)) return
     const saved=store.write(b.rev,draft=>{
       apply(draft,d,now)
+      const tag=existing || tagFor(draft.undo.id)
+      draft.undo.chatKey=tag
       draft.seen=[{key:tag,at:now},...draft.seen.slice(0,31)]
     })
     if(c.messages.length===1 && !d.note && !g.choice && (d.op==='add'||d.op==='edit')) {
@@ -265,8 +272,12 @@ export function createPlugin(home,clock=Date.now) {
     let selected
     const b=store.write(d.rev,b=>{
       if(d.op==='draw') {
-        const pick=draw(find(b.pages,safeText(d.query??'',80)))
-        if(pick) { pick.lastRead=clock(); selected=pick.id }
+        const query=d.query===undefined?'':d.query
+        if(typeof query!=='string' || query.length>80) throw new Error('请缩短搜索内容')
+        const pick=draw(find(b.pages,query))
+        if(!pick) return NO_CHANGE
+        pick.lastRead=clock()
+        selected=pick.id
       } else apply(b,d,clock())
     })
     if(d.op==='pause') enroll=null
@@ -275,7 +286,7 @@ export function createPlugin(home,clock=Date.now) {
   }
 
   return {
-    id:'hakimi-scrapbook',name:'猫猫的私藏册',version:'0.1.1',module:'daily',
+    id:'hakimi-scrapbook',name:'猫猫的私藏册',version:'0.1.2',module:'daily',
     capsuleId:'hakimi-scrapbook',capsuleLabel:'私藏册',
     description:'用心情签翻找歌曲与影像，保留每次重温的新感受。仅主人 QQ 私聊，本地保存。',
     commands:{'/私藏':command},

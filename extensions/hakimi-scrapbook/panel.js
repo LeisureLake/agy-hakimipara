@@ -44,6 +44,8 @@ const examples=[
   notes:lines.map((text,j)=>({text,at:Date.UTC(2026,2+j,6+i+j*6,12)}))
 }))
 let book={pages:[]},sample=false,box=false,current='',busy=false
+let dialogId=0,previewId=0
+const ownsDialog=id=>$('popup').open && dialogId===id
 const notice=s=>{ $('status').textContent=s }
 function report(err) {
   const s=err.message||'操作失败，请刷新检查'
@@ -105,7 +107,7 @@ function render() {
       const correct=btn('改字',()=>{
         const input=field('note','更正批注，原日期不变',n.text,160)
         input.querySelector('textarea').required=true
-        modal('改一处字',[input],'保存',f=>change('correct',{id:card.id,index:i,note:f.get('note')}))
+        modal('改一处字',[input],'保存',(f,rev)=>change('correct',{rev,id:card.id,index:i,note:f.get('note')}))
       },'correct')
       correct.setAttribute('aria-label','更正第 '+(i+1)+' 条批注')
       entry.append(correct)
@@ -139,6 +141,7 @@ async function refresh() {
 async function change(op,data={},message='已保存') {
   if(busy) return
   busy=true
+  const dialog=$('popup').open?dialogId:null
   try {
     const b=await call('change',{op,rev:book.rev,...data})
     if(op==='draw') current=b.selected||current
@@ -146,14 +149,19 @@ async function change(op,data={},message='已保存') {
       $('search').value=''
       if(op==='add') { box=false; current=b.pages.at(-1).id }
     }
-    $('popup').close()
+    if(ownsDialog(dialog)) $('popup').close()
     show(b)
     if(op==='note') $('entries').scrollTop=$('entries').scrollHeight
-    notice(message)
-  } catch(e){ report(e) }
+    notice(op==='draw' && !b.selected?'没有找到符合条件的书页':message)
+  } catch(e){
+    if(ownsDialog(dialog)) report(e)
+    else notice(e.message||'请刷新核对结果')
+  }
   finally { busy=false }
 }
 function modal(title,children,label,submit) {
+  const rev=book.rev
+  dialogId++
   $('dialogTitle').textContent=title
   $('fields').replaceChildren(...children)
   $('error').textContent=''
@@ -164,7 +172,7 @@ function modal(title,children,label,submit) {
   $('editor').onsubmit=e=>e.preventDefault()
   $('confirm').onclick=()=>{
     const form=$('editor')
-    if(submit && !busy && form.reportValidity()) submit(new FormData(form))
+    if(submit && !busy && form.reportValidity()) submit(new FormData(form),rev)
   }
   if(!$('popup').open) $('popup').showModal()
   $('popup').scrollTop=0
@@ -190,22 +198,26 @@ function edit(p) {
     field('source','作品来源，支持 BV 号、B 站、网易云和 QQ 音乐完整链接',p?.source,512)
   ]
   if(!p) inputs.push(field('note','第一句感想，可留空','',160))
-  modal(p?'修改这一页':'补收一页',inputs,'保存',f=>{
+  modal(p?'修改这一页':'补收一页',inputs,'保存',(f,rev)=>{
     const data=Object.fromEntries(f)
     data.tags=data.tags.split(/[\s#,，、]+/).filter(Boolean)
-    change(id?'edit':'add',{id,...data})
+    change(id?'edit':'add',{...data,id,rev})
   })
 }
 async function preview(name) {
+  const dialog=dialogId,request=++previewId
+  const active=()=>ownsDialog(dialog) && request===previewId
   try {
     const x=await call('preview',{name})
+    if(!active()) return
     modal('恢复前确认',[
       node('p',date(x.at)+' · 共 '+x.count+' 页。恢复将替换当前内容，并暂停聊天和回忆。'),
       node('p','恢复后请重新在主人私聊开启。')
     ],'确认恢复',()=>change('recover',{name,ticket:x.ticket},'已恢复，聊天和回忆已暂停。'))
-  } catch(e){report(e)}
+  } catch(e){if(active()) report(e)}
 }
 function prefs() {
+  const {rev,recall}=book
   const items=[
     node('p','仅主人 QQ 私聊。发送 /私藏 开启 后再发一句普通消息确认。一次只绑定一个主人，切换角色前请暂停。'),
     node('p','开启回忆后，相关话题会给当前模型至多一页标题、版本和心情签。批注留在面板，聊天历史仍由宿主管理。'),
@@ -213,10 +225,10 @@ function prefs() {
   ]
   if(book.bound) {
     if(book.enabled) items.push(
-      btn(book.recall?'关闭聊天回忆':'开启聊天回忆',()=>change('recall',{value:!book.recall},book.recall?'已关闭聊天回忆':'已开启聊天回忆')),
-      btn('暂停聊天收录',()=>change('pause',{},'已暂停聊天和回忆'))
+      btn(recall?'关闭聊天回忆':'开启聊天回忆',()=>change('recall',{rev,value:!recall},recall?'已关闭聊天回忆':'已开启聊天回忆')),
+      btn('暂停聊天收录',()=>change('pause',{rev},'已暂停聊天和回忆'))
     )
-    items.push(btn('保存本机快照',()=>change('backup',{},'本机快照已保存')))
+    items.push(btn('保存本机快照',()=>change('backup',{rev},'本机快照已保存')))
   }
   items.push(btn('查看手动快照',()=>preview('snapshot')),btn('查看上次写入前的备份',()=>preview('previous')))
   modal('册子设置',items)
@@ -229,7 +241,7 @@ $('note').onclick=()=>{
   const id=current
   const text=field('note','写下这次的感受','',160)
   text.querySelector('textarea').required=true
-  modal('给这一页添一句',[text],'落笔',f=>change('note',{id,note:f.get('note')}))
+  modal('给这一页添一句',[text],'落笔',(f,rev)=>change('note',{rev,id,note:f.get('note')}))
 }
 $('prefs').onclick=prefs
 $('archive').onclick=()=>change(box?'restore':'archive',{id:current},box?'已放回书架':'已收进抽屉，可撤销')
