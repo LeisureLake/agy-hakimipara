@@ -1,0 +1,16 @@
+{
+  "id": "hakimi-scrapbook",
+  "name": "猫猫的私藏册",
+  "description": "把真想重温的音乐和影片留在一页纸上。自由心情签、分版手记、随手翻页和可撤销归档。仅主人 QQ 私聊。",
+  "version": "0.1.6",
+  "author": "Redtropig",
+  "license": "MIT",
+  "module": "daily",
+  "capsuleId": "hakimi-scrapbook",
+  "capsuleLabel": "私藏册",
+  "api": 1,
+  "minPluginVersion": "4.5.5",
+  "capabilities": ["filesystem"],
+  "tags": ["音乐", "影像", "手记", "本地保存"],
+  "homepage": "https://github.com/Redtropig/hakimi-scrapbook"
+}

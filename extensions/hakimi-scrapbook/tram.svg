@@ -1,0 +1,35 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 300 180" role="img" aria-label="小猫望着月光下经过海湾的蓝色电车">
+<defs>
+  <clipPath id="arch"><path d="M7 170V83Q8 8 111 7H290V170Z"/></clipPath>
+  <linearGradient id="sky" x2="0" y2="1"><stop stop-color="#203963"/><stop offset=".61" stop-color="#597daa"/><stop offset=".95" stop-color="#f6ba8d"/></linearGradient>
+</defs>
+<g clip-path="url(#arch)">
+  <path fill="url(#sky)" d="M0 0h300v180H0z"/>
+  <circle cx="203" cy="51" r="23" fill="#fff1bb"/>
+  <g fill="#fff4c7"><path d="M106 23l2 7 6 2-6 2-2 7-2-7-6-2 6-2zm154 14 1 5 5 1-5 2-1 4-2-4-5-2 5-1zM47 71l1 4 4 1-4 2-1 4-1-4-4-2 4-1z"/>
+  <circle cx="143" cy="45" r="1.6"/><circle cx="113" cy="68" r="1.4"/><circle cx="164" cy="23" r="1.2"/><circle cx="239" cy="64" r="1.3"/><circle cx="62" cy="46" r="1.6"/></g>
+  <path stroke="#e5b9b3" d="M152 72h59m-25 4h45m-103-7h22m90 6h36"/>
+  <path fill="#354e73" d="M0 95q40-23 73-7l13-5 53 16q53-14 83-8l33-9h18V72h9V56h3v12h8v30H0z"/>
+  <path fill="#283b59" d="M0 109V88h16v-9h26v8h9v7h73l27 8h42l107-12v26z"/>
+  <path fill="#7898b6" d="M0 104h300v66H0z"/>
+  <path stroke="#ffe099" stroke-width="2" d="M195 106h16m-23 4h20m-15 4h23m-34 5h24m-56 2h14m99-9h16"/>
+  <path fill="#192e46" d="M0 149l300-18v49H0z"/>
+  <g stroke="#202f48" fill="none"><path stroke-width="3" d="M88 35v111m-14-89h35"/><path d="M14 27q50 34 76 30q121 7 211-32M55 98L311 60"/></g>
+  <g transform="rotate(-3 183 120)">
+    <path fill="none" stroke="#182f4e" stroke-width="2" d="M176 95l15-11 17 8-16 10z"/>
+    <rect x="110" y="95" width="149" height="43" rx="7" fill="#253956"/>
+    <rect x="112" y="97" width="145" height="36" rx="6" fill="#eed8ac"/>
+    <path fill="#4a7c8c" d="M112 119h145v14H112z"/>
+    <path fill="#285067" d="M112 124h145v7H112z"/>
+    <path fill="#fff2bb" stroke="#294462" stroke-width="2" d="M119 103h17v12h-17zm26 0h14v12h-14zm20 0h14v12h-14zm20 0h14v12h-14zm20 0h14v12h-14zm23 0h20v12h-20z"/>
+    <circle fill="#fff2bb" cx="120" cy="126" r="2.5"/>
+  </g>
+  <path stroke="#efbb7c" stroke-width="2" d="M90 149l210-13"/>
+  <path fill="#142740" d="M0 157l300-10v42H0z"/>
+  <g fill="#111e35"><path d="M34 172q-11-20 8-39q-12-12-5-39l14 12q7-3 16-2l13-11q7 21-2 37q13 22 1 43z"/>
+  <path stroke="#111e35" stroke-width="9" fill="none" d="M58 162q52 21 60-8q0-9-8-7"/></g>
+  <path fill="none" stroke="#efa65c" stroke-width="4" d="M40 133q19 6 37-2"/>
+  <path stroke="#f5ce90" d="M73 117l17-2m-16 6 18 2"/>
+</g>
+<path fill="#eab361" opacity=".8" d="M235 13l6-12 57 21-5 14z"/>
+</svg>
