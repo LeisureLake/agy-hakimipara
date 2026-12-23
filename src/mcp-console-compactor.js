@@ -1,205 +1,119 @@
-// MCP 内嵌单文件控制台无损词法瘦身器 (src/mcp-console-compactor.js)
-// 在零第三方依赖下，安全剥离 CSS 与 JS 的注释、空行、行首缩进与无歧义分隔符空白（100% 保护引号字符串、正则与跨行模板字面量）。
+// MCP 单文件控制台只压缩词法间隙，不重写标识符、运算符或字符串。
+import { parse } from 'acorn';
 
-// 刻意保留 = 与 : 两侧原样，确保单测源码子串断言（如 window.__CAT_MCP_APP__ = true、type === 'fast_reply'、clientHandlesOpen: false）100% 兼容
-const SAFE_JS_PUNCT_SPACE_RE = /[ \t]*(=>|&&|\|\||\?\?|[,;?()[\]{}])[ \t]*/g;
+const TIGHT_JS = new Set(['=>', '&&', '||', '??', ',', ';', '?', '(', ')', '[', ']', '{', '}']);
+// Some consumers inspect the bundled source for assignments, comparisons
+// and object properties. Keep these spaces even next to tight punctuation.
+const KEEP_PADDING = new Set(['=', '==', '===', '!=', '!==', ':']);
+const LINE_BREAK = /[\r\n\u2028\u2029]/;
 
-export function compactCssPreservingStrings(cssText) {
-  const src = String(cssText || '');
-  let out = '';
-  let i = 0;
-  const n = src.length;
-  while (i < n) {
-    const ch = src[i];
-    if (ch === '"' || ch === "'") {
-      const quote = ch;
-      out += ch;
-      i += 1;
-      while (i < n) {
-        const c = src[i];
-        out += c;
-        i += 1;
-        if (c === '\\' && i < n) {
-          out += src[i];
-          i += 1;
-        } else if (c === quote) {
-          break;
-        }
-      }
-      continue;
-    }
-    if (ch === '/' && src[i + 1] === '*') {
-      i += 2;
-      while (i < n && !(src[i] === '*' && src[i + 1] === '/')) i += 1;
-      i += 2;
-      continue;
-    }
-    if ((ch === ' ' || ch === '\t') && ('{};>+~'.includes(src[i + 1] || ''))) {
-      i += 1;
-      continue;
-    }
-    out += ch;
-    i += 1;
-    // Skip separator padding outside strings, preserving escaped punctuation.
-    if ((';{},:>~+'.includes(ch)) && src[i - 2] !== '\\') {
-      while (src[i] === ' ' || src[i] === '\t') i++;
+// Only the opening raw segment has known HTML context. After ${...} we
+// might be inside an attribute, a raw-text element or generated markup.
+function compactOpeningMarkup(raw) {
+  if (!/^\s*<(?:div|section|article|ul|ol|table|tr|li)\b/i.test(raw)
+      || /<(?:(?:pre|textarea|script|style)\b|!)|white-space|\\/i.test(raw)) return raw;
+  // Bail out if the segment ends inside an unfinished tag or quoted attribute,
+  // e.g. `<div data-code="<b>\n  </b>${x}"></div>`.
+  let inTag = false;
+  let quote = '';
+  for (let i = 0; i < raw.length; i++) {
+    const ch = raw[i];
+    if (!inTag) {
+      if (ch === '<') inTag = true;
+    } else if (quote) {
+      if (ch === quote) quote = '';
+    } else if (ch === '"' || ch === "'") {
+      quote = ch;
+    } else if (ch === '>') {
+      inTag = false;
     }
   }
-  return out
-    .split('\n')
-    .map((line) => line.trim())
-    .filter(Boolean)
-    .join('')
-    .replace(/;\}/g, '}');
+  if (inTag || quote) return raw;
+  return raw.replace(HTML_TOKEN, (part, _, offset) => {
+    if (offset && raw[offset - 1] === '>' && raw[offset + part.length] === '<'
+        && /^[ \t\r\n]+$/.test(part) && LINE_BREAK.test(part)) return ' ';
+    return part;
+  });
 }
 
 export function compactJsPreservingTemplates(jsText) {
   const src = String(jsText || '');
-  const n = src.length;
-  const segments = [];
-  let codeBuf = [];
-  const flushCodeBuf = () => {
-    if (codeBuf.length === 0) return;
-    const rawCode = codeBuf.join('');
-    codeBuf = [];
-    const compactedLines = rawCode.split('\n').map((line) => (
-      line.includes('/') ? line : line.replace(SAFE_JS_PUNCT_SPACE_RE, '$1')
-    ));
-    segments.push(compactedLines.join('\n'));
-  };
-
-  let i = 0;
-  let atLineStart = true;
-  // 栈元素: { mode: 'template' } | { mode: 'expr', braceDepth: number }
-  const tplStack = [];
-
-  const inTemplateRaw = () => tplStack.length > 0 && tplStack[tplStack.length - 1].mode === 'template';
-
-  while (i < n) {
-    if (inTemplateRaw()) {
-      const ch = src[i];
-      if (ch === '\\' && i + 1 < n) {
-        segments.push(ch, src[i + 1]);
-        i += 2;
-        continue;
-      }
-      if (ch === '`') {
-        segments.push(ch);
-        tplStack.pop();
-        i += 1;
-        atLineStart = false;
-        continue;
-      }
-      if (ch === '$' && src[i + 1] === '{') {
-        segments.push('$', '{');
-        tplStack.push({ mode: 'expr', braceDepth: 0 });
-        i += 2;
-        atLineStart = false;
-        continue;
-      }
-      segments.push(ch);
-      i += 1;
-      continue;
-    }
-
-    if (atLineStart) {
-      while (i < n && (src[i] === ' ' || src[i] === '\t' || src[i] === '\r')) i += 1;
-      if (i >= n) break;
-      if (src[i] === '\n') {
-        i += 1;
-        continue;
-      }
-      if (src[i] === '/' && src[i + 1] === '/') {
-        i += 2;
-        while (i < n && src[i] !== '\n') i += 1;
-        if (i < n && src[i] === '\n') i += 1;
-        atLineStart = true;
-        continue;
-      }
-      if (src[i] === '/' && src[i + 1] === '*') {
-        i += 2;
-        while (i < n && !(src[i] === '*' && src[i + 1] === '/')) i += 1;
-        i += 2;
-        continue;
-      }
-      atLineStart = false;
-    }
-
-    const ch = src[i];
-    if (ch === '\r') {
-      i += 1;
-      continue;
-    }
-    if (ch === '\n') {
-      codeBuf.push('\n');
-      i += 1;
-      atLineStart = true;
-      continue;
-    }
-    if (ch === '"' || ch === "'") {
-      flushCodeBuf();
-      const q = ch;
-      const lit = [ch];
-      i += 1;
-      while (i < n) {
-        const c = src[i];
-        lit.push(c);
-        i += 1;
-        if (c === '\\' && i < n) {
-          lit.push(src[i]);
-          i += 1;
-        } else if (c === q || c === '\n') {
-          if (c === '\n') atLineStart = true;
-          break;
+  let out = '';
+  let end = 0;
+  let previous = '';
+  let markup = false;
+  // Parsing, rather than tokenizing in isolation, supplies the lexical goal for
+  // / after e.g. a control header, a block, a call or a contextual keyword.
+  parse(src, {
+    ecmaVersion: 'latest',
+    allowReturnOutsideFunction: true,
+    onToken({ start, end: nextEnd, type }) {
+      if (type.label === 'eof') return;
+      const token = src.slice(start, nextEnd);
+      if (start > end && end) {
+        const gap = src.slice(end, start);
+        // The gap includes comments. A newline inside a block comment also
+        // counts for ASI. Only join after explicit, unambiguous separators.
+        if (LINE_BREAK.test(gap)) {
+          if (![';', ',', '{', '(', '['].includes(previous) || gap.includes('/')) out += '\n';
+        } else if (KEEP_PADDING.has(previous) || KEEP_PADDING.has(token)
+            || (!TIGHT_JS.has(previous) && !TIGHT_JS.has(token))) {
+          out += ' ';
         }
       }
-      segments.push(lit.join(''));
-      continue;
-    }
-    if (ch === '`') {
-      flushCodeBuf();
-      segments.push(ch);
-      tplStack.push({ mode: 'template' });
-      i += 1;
-      continue;
-    }
-    if (tplStack.length > 0 && tplStack[tplStack.length - 1].mode === 'expr') {
-      const top = tplStack[tplStack.length - 1];
-      if (ch === '{') {
-        top.braceDepth += 1;
-      } else if (ch === '}') {
-        if (top.braceDepth === 0) {
-          flushCodeBuf();
-          segments.push(ch);
-          tplStack.pop();
-          i += 1;
-          continue;
-        }
-        top.braceDepth -= 1;
-      }
-    }
-    codeBuf.push(ch);
-    i += 1;
-  }
-  flushCodeBuf();
-  return segments.join('');
+      out += markup && type.label === 'template' ? compactOpeningMarkup(token) : token;
+      markup = token === '`' && ['=', 'return', '=>', ':', '(', ','].includes(previous);
+      previous = token;
+      end = nextEnd;
+    },
+  });
+  return out;
 }
+
+// Keep escaped characters (including the optional space after a hex escape),
+// strings and URLs opaque. In particular, don't trim lines after reassembly.
+const CSS_TOKEN = /"(?:\\[\s\S]|[^"\\])*"|'(?:\\[\s\S]|[^'\\])*'|url\((?:\\[\s\S]|[^()"'\\])*\)|\\(?:[\da-f]{1,6}(?:\r\n|[ \t\r\n\f])?|[\s\S])|\/\*[\s\S]*?\*\/|[ \t\r\n\f]+|[\s\S]/gi;
+
+export function compactCssPreservingStrings(cssText) {
+  const src = String(cssText || '');
+  let out = '';
+  let previous = '';
+  let space = false;
+  let comment = false;
+  for (const [token] of src.matchAll(CSS_TOKEN)) {
+    if (token.startsWith('/*')) {
+      comment = true;
+      continue;
+    }
+    if (/^[ \t\r\n\f]/.test(token)) {
+      space = true;
+      continue;
+    }
+    if (previous === ';' && token === '}') out = out.slice(0, -1);
+    // Keep descendant combinators before pseudo-classes, media query
+    // keywords before '(' and arithmetic spaces around + and -.
+    if (previous && !'{};,>~:'.includes(previous) && !'{};,>~'.includes(token)) {
+      if (space) out += ' ';
+      else if (comment) out += '/**/'; // separate tokens without adding a descendant combinator
+    }
+    out += token;
+    previous = token;
+    space = comment = false;
+  }
+  return out;
+}
+
+const HTML_TOKEN = /<!--[\s\S]*?-->|<(script|style|pre|textarea)\b(?:[^>"']|"[^"]*"|'[^']*')*>[\s\S]*?<\/\1\s*>|<\/?[a-z!](?:[^>"']|"[^"]*"|'[^']*')*>|[^<]+|</gi;
 
 export function compactHtmlPreservingBlocks(htmlText) {
   const src = String(htmlText || '');
-  const protectedBlocks = [];
-  const tokenPrefix = '__HAKIMI_HTML_BLK_';
-  const masked = src.replace(/<(script|style|pre|textarea)\b[^>]*>[\s\S]*?<\/\1>/gi, (m) => {
-    const idx = protectedBlocks.length;
-    protectedBlocks.push(m);
-    return `${tokenPrefix}${idx}__`;
+  return src.replace(HTML_TOKEN, (part, protectedTag) => {
+    if (protectedTag) return part;
+    if (part.startsWith('<!--')) return '';
+    if (part.startsWith('<')) {
+      return part.replace(/"[^"]*"|'[^']*'|[ \t\r\n\f]+/g, s => /^['"]/.test(s) ? s : ' ');
+    }
+    // Preserve a separator between inline nodes and in mixed text.
+    return part.replace(/[ \t\r\n\f]+/g, ' ');
   });
-  const compacted = masked.replace(/\r\n/g, '\n')
-    .replace(/<!--[\s\S]*?-->/g, '')
-    .split('\n')
-    .map((line) => line.replace(/^[ \t]+/, '').replace(/[ \t]+$/g, '').replace(/[ \t]{2,}/g, ' '))
-    .filter(Boolean)
-    .join('\n')
-    .replace(/>\n+</g, '><');
-  return compacted.replace(/__HAKIMI_HTML_BLK_(\d+)__/g, (_m, idxStr) => protectedBlocks[Number(idxStr)] || '');
 }

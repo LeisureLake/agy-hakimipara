@@ -12,7 +12,7 @@ import path from 'node:path';
 import { execSync, execFileSync } from 'node:child_process';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import { copyTreeSafeSync, inferUpdateChannel, INSTALL_META_FILE, readGitHeadMeta, resolveRepoSlug, sameDependencies } from '../src/self-updater.js';
-import { PRE_MANIFEST_SYNC_ITEMS, verifyPluginRuntimeFiles } from '../src/install-manifest.js';
+import { PRE_MANIFEST_SYNC_ITEMS, REQUIRED_DEP_FILES, verifyPluginRuntimeFiles } from '../src/install-manifest.js';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const repoRoot = path.resolve(__dirname, '..');
@@ -54,8 +54,7 @@ export function installLocalPlugin({ destRoot = '' } = {}) {
   const itemsToCopy = PRE_MANIFEST_SYNC_ITEMS;
 
   const hasValidDeps = (dir) => (
-    fs.existsSync(path.join(dir, 'node_modules', '@modelcontextprotocol', 'sdk', 'package.json'))
-    && fs.existsSync(path.join(dir, 'node_modules', 'zod', 'package.json'))
+    REQUIRED_DEP_FILES.every((segs) => fs.existsSync(path.join(dir, ...segs)))
   );
   const depsReusable = hasValidDeps(dstDir)
     && sameDependencies(path.join(dstDir, 'package.json'), path.join(repoRoot, 'package.json'));

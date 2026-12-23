@@ -186,6 +186,8 @@ export const REQUIRED_RUNTIME_FILES = Object.freeze([
 export const REQUIRED_DEP_FILES = Object.freeze([
   ['node_modules', '@modelcontextprotocol', 'sdk', 'package.json'],
   ['node_modules', 'zod', 'package.json'],
+  ['node_modules', 'acorn', 'package.json'],
+  ['node_modules', 'tiny-inflate', 'package.json'],
 ]);
 
 export function verifyPluginRuntimeFiles(rootDir, {
