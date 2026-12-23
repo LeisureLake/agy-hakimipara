@@ -24,6 +24,7 @@ import {
 } from '../v2-hybrid-speedup.js';
 import { stripHiddenProactiveTags } from '../owner-proactive.js';
 import { createMuxPendingAndNoticeHelpers, createMuxStreamPumpAndAutoVoice } from './mux-pending-and-notices.js';
+import { confirmsDelivery, isPendingSendCall } from './delivery-cursors.js';
 import { evaluateStickerTurnGate } from '../sticker-lib.js';
 import {
   DEFAULT_KAOMOJI_CONFIG,
@@ -318,14 +319,15 @@ export function createMuxAndNoticeRuntime({
             }
             if (frame.event.type === 'tool/call') {
               const toolName = String(frame.event.data?.name ?? '');
-              if (toolName && !isSendToolName(toolName)) nonSendToolCounts.set(frame.sessionId, (nonSendToolCounts.get(frame.sessionId) || 0) + 1);
+              const pendingSend = isPendingSendCall(frame.event.data, isSendToolName);
+              if (toolName && !pendingSend) nonSendToolCounts.set(frame.sessionId, (nonSendToolCounts.get(frame.sessionId) || 0) + 1);
               const callId = frame.event.data?.callId;
               const rawArgs = frame.event.data?.arguments ?? frame.event.data?.input ?? frame.event.data;
               if (key) observeFactCheckToolCall(pendingFactCheckByKey?.get(key), toolName, callId, rawArgs);
               const args = sanitizeToolArgs(rawArgs);
               appendToolLog({ type: 'call', time: new Date().toISOString(), key, sessionId: frame.sessionId, tool: toolName, args });
               if (callId != null) {
-                if (isSendToolName(toolName)) {
+                if (pendingSend) {
                   let pendingSet = pendingSendToolCalls.get(frame.sessionId);
                   if (!pendingSet) pendingSendToolCalls.set(frame.sessionId, (pendingSet = new Set()));
                   pendingSet.add(callId);
@@ -366,11 +368,13 @@ export function createMuxAndNoticeRuntime({
                 if (pendingSet?.has(callId)) {
                   pendingSet.delete(callId);
                   if (pendingSet.size === 0) pendingSendToolCalls.delete(frame.sessionId);
-                  if (!resultError) {
-                    sendToolSucceededSessions.add(frame.sessionId);
-                  } else {
+                  if (resultError) {
                     const liveClock = wakeTimings.get(frame.sessionId)?.clock;
                     if (liveClock) liveClock.sendFailed = true;
+                  } else if (confirmsDelivery(toolName, resultBlock)) {
+                    sendToolSucceededSessions.add(frame.sessionId);
+                  } else {
+                    nonSendToolCounts.set(frame.sessionId, (nonSendToolCounts.get(frame.sessionId) || 0) + 1);
                   }
                 }
               }

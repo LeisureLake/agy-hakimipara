@@ -7,6 +7,32 @@
  */
 import path from 'node:path';
 
+const VIDEO_TOOL_SUFFIX = '__qq_extract_and_send_video';
+
+function parsePayload(value) {
+  if (typeof value !== 'string') return value;
+  try { return JSON.parse(value); } catch { return null; }
+}
+
+// 实时流与重连快照共用这两个判断。仅观看不占发送队列，不在队列里保存工具参数。
+export function isPendingSendCall(data, isSendToolName) {
+  const name = data?.name;
+  if (typeof name !== 'string' || !isSendToolName(name)) return false;
+  if (!name.endsWith(VIDEO_TOOL_SUFFIX)) return true;
+  const args = parsePayload(data.arguments ?? data.input ?? data);
+  return args?.sendToChat !== false;
+}
+
+// 已匹配的非错误调用中，视频工具还需确认已发送。客户端可能只返回 {"ok":true}。
+export function confirmsDelivery(name, resultBlock) {
+  if (!name.endsWith(VIDEO_TOOL_SUFFIX)) return true;
+  const text = resultBlock?.text;
+  // MCP 可能在单行 JSON 后另附 read_file 提示，不能从标题或提示中匹配字段。
+  const result = parsePayload(text) ?? (typeof text === 'string' && text.includes('\n')
+    ? parsePayload(text.split('\n', 1)[0]) : null);
+  return result?.ok !== false && result?.sent === true;
+}
+
 export function createDeliveryCursorManager({
   stateDir,
   reverse,
@@ -126,7 +152,7 @@ export function createDeliveryCursorManager({
   function completedTurnsFromRecords(records) {
     if (!Array.isArray(records) || records.length === 0) return [];
     const turns = [];
-    const callNames = new Map();
+    const pendingSends = new Map();
     let current = null;
     for (const entry of records) {
       const event = entry?.type === 'event' ? entry.event : entry;
@@ -138,7 +164,7 @@ export function createDeliveryCursorManager({
           ? { turn, text: '', reasonKind: '', sendToolSucceeded: false, maxSeq: seq, endSeq: -1 }
           : null;
         if (current) turns.push(current);
-        callNames.clear();
+        pendingSends.clear();
         continue;
       }
       if (!current) continue;
@@ -150,20 +176,22 @@ export function createDeliveryCursorManager({
         }
       } else if (event.type === 'tool/call') {
         const callId = event.data?.callId;
-        if (callId != null) callNames.set(String(callId), String(event.data?.name ?? ''));
+        if (callId != null && isPendingSendCall(event.data, isSendToolName)) {
+          pendingSends.set(String(callId), event.data.name);
+        }
       } else if (event.type === 'tool/result') {
         const callId = event.data?.message?.source?.callId;
-        const toolName = callId != null ? callNames.get(String(callId)) ?? '' : '';
+        const toolName = callId != null ? pendingSends.get(String(callId)) : null;
         const resultBlock = event.data?.message?.content?.[0];
         const isError = event.data?.message?.isError === true || resultBlock?.isError === true;
-        if (!isError && isSendToolName(toolName)) current.sendToolSucceeded = true;
-        if (callId != null) callNames.delete(String(callId));
+        if (!isError && toolName && confirmsDelivery(toolName, resultBlock)) current.sendToolSucceeded = true;
+        if (callId != null) pendingSends.delete(String(callId));
       } else if (event.type === 'turn/end') {
         if (String(event.data?.turn ?? '') !== current.turn) continue;
         current.reasonKind = String(event.data?.reason?.kind ?? '');
         current.endSeq = Math.max(current.maxSeq, seq);
         current = null;
-        callNames.clear();
+        pendingSends.clear();
       }
     }
     return turns.filter((turn) => turn.reasonKind);
