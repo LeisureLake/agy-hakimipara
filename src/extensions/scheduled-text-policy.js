@@ -1,9 +1,22 @@
+export const MAX_SCHEDULED_EXTENSIONS = 8;
+export const EXT_SCHEDULER_ID_RE = /^[a-z][a-z0-9-]{1,39}$/;
+
+export function normalizeSchedulerSettings(raw) {
+  const allowed = Array.isArray(raw?.allowedExtensions)
+    ? [...new Set(raw.allowedExtensions
+        .filter((id) => typeof id === 'string' && EXT_SCHEDULER_ID_RE.test(id)))]
+        .slice(0, MAX_SCHEDULED_EXTENSIONS)
+    : [];
+  return {
+    enabled: raw?.enabled === true,
+    allowedExtensions: allowed,
+  };
+}
+
 // Scheduler grants are install-level settings, not extension manifest claims.
 export function scheduledTextAllowlist(cfg) {
-  const settings = cfg?.extensions?.scheduler;
-  if (settings?.enabled !== true || !Array.isArray(settings.allowedExtensions)) return [];
-  return [...new Set(settings.allowedExtensions.slice(0, 8)
-    .filter(id => typeof id === 'string' && /^[a-z][a-z0-9-]{1,39}$/.test(id)))];
+  const settings = normalizeSchedulerSettings(cfg?.extensions?.scheduler);
+  return settings.enabled ? settings.allowedExtensions : [];
 }
 
 // The same small bound applies before worker IPC and again at the send boundary.

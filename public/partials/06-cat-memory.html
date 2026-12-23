@@ -590,6 +590,70 @@
           <div id="memIdLinkList" style="margin-top:10px;display:grid;gap:6px"></div>
         </div>
       </details>
+      <details class="settings-group u-mt-10" id="memLinkedGroupsDetails">
+        <summary>跨平台联动群记忆共享（QQ 群 ↔ 微信群 / 多群记忆互通） <span class="meta" id="memLinkedGroupsSummaryMeta">按方向、条数与字符预算受控互通群聊事实与黑话</span></summary>
+        <div class="settings-content">
+          <div class="meta" style="margin-bottom:10px">在联动群聊间共享带 <code>[联动群记忆]</code> 标记的公开事实与群黑话，严格屏蔽一切私聊记忆，并受独立字符预算与防复读冷却保护。</div>
+          <input type="hidden" id="memLgEditId" data-no-autosave="1" value="">
+          <datalist id="memLgGroupScopeDatalist"></datalist>
+          <div class="row" style="gap:8px;flex-wrap:wrap;align-items:flex-end">
+            <div style="flex:1.2;min-width:175px">
+              <label for="memLgSourceInput">源群作用域（Source）</label>
+              <input type="text" id="memLgSourceInput" list="memLgGroupScopeDatalist" data-no-autosave="1" placeholder="如 qq:group:123456" autocomplete="off">
+            </div>
+            <div style="flex:0.9;min-width:145px">
+              <label for="memLgDirectionSelect">记忆流向</label>
+              <select id="memLgDirectionSelect" data-no-autosave="1">
+                <option value="both">双向互通 (↔)</option>
+                <option value="source_to_target">单向：源群 → 目标群</option>
+                <option value="target_to_source">单向：目标群 → 源群</option>
+              </select>
+            </div>
+            <div style="flex:1.2;min-width:175px">
+              <label for="memLgTargetInput">目标群作用域（Target）</label>
+              <input type="text" id="memLgTargetInput" list="memLgGroupScopeDatalist" data-no-autosave="1" placeholder="如 wechat:group:800001" autocomplete="off">
+            </div>
+            <div style="flex:0.9;min-width:130px">
+              <label for="memLgLabelInput">联动标签（可选）</label>
+              <input type="text" id="memLgLabelInput" data-no-autosave="1" placeholder="如 主群互通" autocomplete="off">
+            </div>
+          </div>
+          <div class="row" style="gap:8px;flex-wrap:wrap;align-items:flex-end;margin-top:8px">
+            <div style="width:110px">
+              <label for="memLgMaxFactsInput">最多条数 (1-8)</label>
+              <input type="number" id="memLgMaxFactsInput" data-no-autosave="1" min="1" max="8" value="3">
+            </div>
+            <div style="width:125px">
+              <label for="memLgMaxCharsInput">字符预算 (80-400)</label>
+              <input type="number" id="memLgMaxCharsInput" data-no-autosave="1" min="80" max="400" value="240">
+            </div>
+            <div style="width:125px">
+              <label for="memLgCooldownInput">复读冷却 (分钟)</label>
+              <input type="number" id="memLgCooldownInput" data-no-autosave="1" min="0" max="1440" value="30">
+            </div>
+            <label class="row" style="flex:0 0 auto;gap:5px;align-items:center;margin:0 6px 6px 4px;cursor:pointer">
+              <input class="u-w-auto" type="checkbox" id="memLgShareSlangChk" data-no-autosave="1" checked>
+              <span>共享群黑话</span>
+            </label>
+            <label class="row" style="flex:0 0 auto;gap:5px;align-items:center;margin:0 6px 6px 0;cursor:pointer">
+              <input class="u-w-auto" type="checkbox" id="memLgIncludeRecentChk" data-no-autosave="1">
+              <span>附带近期原话</span>
+            </label>
+          </div>
+          <div class="row" style="gap:8px;flex-wrap:wrap;align-items:flex-end;margin-top:8px">
+            <div style="flex:1;min-width:240px">
+              <label for="memLgAliasesInput">跨群成员别名备注（可选，每行一条：<code>QQ号,微信ID,备注</code>）</label>
+              <textarea id="memLgAliasesInput" data-no-autosave="1" rows="2" placeholder="例如：10086,wxid_abc,QQ群阿明"></textarea>
+            </div>
+            <div class="row" style="flex:0 0 auto;gap:6px;margin-bottom:2px">
+              <button type="button" class="primary small" id="memLgSaveBtn">保存联动规则</button>
+              <button type="button" class="small" id="memLgResetBtn" hidden>取消编辑</button>
+            </div>
+          </div>
+          <div class="meta" id="memLgStatusMsg" role="status" style="margin-top:6px"></div>
+          <div id="memLgList" style="margin-top:10px;display:grid;gap:6px"></div>
+        </div>
+      </details>
     </section>
     <section id="section-semantic-aux" data-page="memory" class="card span-all" hidden>
       <div class="row" style="justify-content:space-between;align-items:center;flex-wrap:wrap;gap:8px">

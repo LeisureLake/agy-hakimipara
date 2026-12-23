@@ -1464,6 +1464,215 @@ document.getElementById('memIdLinkList')?.addEventListener('click', async (ev) =
   }
 });
 
+let memLinkedGroupsCache = { linkedGroups: [], availableGroups: [] };
+
+function parseMemLgAliasesText(rawText) {
+  return String(rawText || '')
+    .split(/\r?\n/)
+    .map((line) => line.trim())
+    .filter(Boolean)
+    .map((line) => {
+      const [qq = '', wx = '', ...rest] = line.split(/[，,]/);
+      return {
+        qqUserId: qq.trim(),
+        wxUserId: wx.trim(),
+        note: rest.join(',').trim(),
+      };
+    })
+    .filter((a) => a.qqUserId || a.wxUserId);
+}
+
+function formatMemLgAliasesText(list) {
+  if (!Array.isArray(list) || !list.length) return '';
+  return list.map((a) => [a.qqUserId || '', a.wxUserId || '', a.note || ''].join(',')).join('\n');
+}
+
+function resetMemLinkedGroupsForm() {
+  const setVal = (id, v) => { const el = document.getElementById(id); if (el) el.value = v; };
+  const setChk = (id, v) => { const el = document.getElementById(id); if (el) el.checked = v; };
+  setVal('memLgEditId', '');
+  setVal('memLgSourceInput', '');
+  setVal('memLgTargetInput', '');
+  setVal('memLgDirectionSelect', 'both');
+  setVal('memLgLabelInput', '');
+  setVal('memLgMaxFactsInput', '3');
+  setVal('memLgMaxCharsInput', '240');
+  setVal('memLgCooldownInput', '30');
+  setChk('memLgShareSlangChk', true);
+  setChk('memLgIncludeRecentChk', false);
+  setVal('memLgAliasesInput', '');
+  const saveBtn = document.getElementById('memLgSaveBtn');
+  if (saveBtn) saveBtn.textContent = '保存联动规则';
+  const rstBtn = document.getElementById('memLgResetBtn');
+  if (rstBtn) rstBtn.hidden = true;
+}
+
+function renderMemLinkedGroupsPanel(data) {
+  const listEl = document.getElementById('memLgList');
+  if (!listEl) return;
+  const rules = Array.isArray(data?.linkedGroups) ? data.linkedGroups : [];
+  const avail = Array.isArray(data?.availableGroups) ? data.availableGroups : [];
+  const groupLabelMap = new Map(avail.map((g) => [g.scope, g.label]));
+
+  const dl = document.getElementById('memLgGroupScopeDatalist');
+  if (dl) {
+    dl.innerHTML = avail.map((g) => `<option value="${esc(g.scope)}">${esc(g.label || g.scope)}</option>`).join('');
+  }
+  const sumMeta = document.getElementById('memLinkedGroupsSummaryMeta');
+  if (sumMeta) {
+    const activeCnt = rules.filter((r) => r.enabled !== false).length;
+    sumMeta.textContent = rules.length
+      ? `已配置 ${rules.length} 组（启用 ${activeCnt} 组）· 受控互通公开事实与黑话`
+      : '按方向、条数与字符预算受控互通群聊事实与黑话';
+  }
+  if (!rules.length) {
+    listEl.innerHTML = '<div class="meta">当前尚未配置跨平台联动群规则。填写上方两个群聊作用域即可开启群间记忆共享。</div>';
+    return;
+  }
+  const dirArrow = (d) => (d === 'source_to_target' ? '→ (单向)' : (d === 'target_to_source' ? '← (单向)' : '↔ (双向)'));
+  listEl.innerHTML = rules.map((item) => {
+    const srcText = groupLabelMap.get(item.sourceScope) || item.sourceScope;
+    const dstText = groupLabelMap.get(item.targetScope) || item.targetScope;
+    const badge = item.label ? `<span class="pill" style="margin-right:6px">${esc(item.label)}</span>` : '';
+    const stateBadge = item.enabled !== false
+      ? '<span class="pill" style="margin-right:6px">已启用</span>'
+      : '<span class="pill" style="margin-right:6px;opacity:.65">已暂停</span>';
+    const aliasCnt = Array.isArray(item.memberAliases) ? item.memberAliases.length : 0;
+    const flags = [
+      `最多 ${item.maxPeerFacts ?? 3} 条 / ${item.maxPeerChars ?? 240} 字`,
+      `冷却 ${item.peerRepeatCooldownMin ?? 30}m`,
+      item.shareSlang !== false ? '黑话互通' : '不传黑话',
+      item.includePeerRecent ? '含近期原话' : '',
+      aliasCnt ? `成员别名 ${aliasCnt} 项` : '',
+    ].filter(Boolean).join(' · ');
+    return `<div class="row" style="justify-content:space-between;align-items:center;padding:8px 10px;border-radius:10px;background:var(--surface-2,rgba(127,127,127,.08));gap:8px;flex-wrap:wrap;${item.enabled === false ? 'opacity:.72' : ''}">`
+      + `<div style="min-width:220px;flex:1">`
+      + `<div>${stateBadge}${badge}<code>${esc(srcText)}</code> <b>${dirArrow(item.direction)}</b> <code>${esc(dstText)}</code></div>`
+      + `<div class="meta" style="margin-top:3px">${esc(flags)}</div>`
+      + `</div>`
+      + `<div class="row" style="gap:6px;flex:0 0 auto">`
+      + `<button type="button" class="small" data-lg-toggle="${esc(item.id)}">${item.enabled === false ? '启用' : '暂停'}</button>`
+      + `<button type="button" class="small" data-lg-edit="${esc(item.id)}">编辑</button>`
+      + `<button type="button" class="small is-subtle-danger" data-lg-del="${esc(item.id)}">删除</button>`
+      + `</div>`
+      + `</div>`;
+  }).join('');
+}
+
+async function loadMemLinkedGroupsPanel() {
+  if (!document.getElementById('memLgList')) return;
+  try {
+    const r = await api('/api/memory-v2/linked-groups');
+    if (!r?.ok) return;
+    memLinkedGroupsCache = r;
+    renderMemLinkedGroupsPanel(r);
+  } catch {}
+}
+
+document.getElementById('memLinkedGroupsDetails')?.addEventListener('toggle', (ev) => {
+  if (ev.currentTarget?.open) void loadMemLinkedGroupsPanel();
+});
+
+document.getElementById('memLgResetBtn')?.addEventListener('click', () => {
+  resetMemLinkedGroupsForm();
+  const msgEl = document.getElementById('memLgStatusMsg');
+  if (msgEl) msgEl.textContent = '';
+});
+
+document.getElementById('memLgSaveBtn')?.addEventListener('click', async () => {
+  const msgEl = document.getElementById('memLgStatusMsg');
+  const editId = String(document.getElementById('memLgEditId')?.value || '').trim();
+  const sourceScope = String(document.getElementById('memLgSourceInput')?.value || '').trim();
+  const targetScope = String(document.getElementById('memLgTargetInput')?.value || '').trim();
+  if (!sourceScope || !targetScope) {
+    if (msgEl) msgEl.textContent = '请同时填写源群与目标群作用域';
+    return;
+  }
+  const existing = editId ? (memLinkedGroupsCache.linkedGroups || []).find((x) => x.id === editId) : null;
+  const item = {
+    ...(editId ? { id: editId } : {}),
+    enabled: existing ? existing.enabled !== false : true,
+    label: String(document.getElementById('memLgLabelInput')?.value || '').trim(),
+    sourceScope,
+    targetScope,
+    direction: String(document.getElementById('memLgDirectionSelect')?.value || 'both'),
+    maxPeerFacts: Number(document.getElementById('memLgMaxFactsInput')?.value) || 3,
+    maxPeerChars: Number(document.getElementById('memLgMaxCharsInput')?.value) || 240,
+    peerRepeatCooldownMin: Number(document.getElementById('memLgCooldownInput')?.value ?? 30),
+    shareSlang: document.getElementById('memLgShareSlangChk')?.checked !== false,
+    includePeerRecent: Boolean(document.getElementById('memLgIncludeRecentChk')?.checked),
+    memberAliases: parseMemLgAliasesText(document.getElementById('memLgAliasesInput')?.value || ''),
+  };
+  try {
+    const r = await api('/api/memory-v2/linked-groups', 'POST', { action: 'upsert', item });
+    if (!r?.ok) throw new Error(r?.error || '保存失败');
+    memLinkedGroupsCache = r;
+    renderMemLinkedGroupsPanel(r);
+    resetMemLinkedGroupsForm();
+    if (msgEl) msgEl.textContent = '✅ 联动群记忆共享规则已保存并热生效';
+  } catch (err) {
+    if (msgEl) msgEl.textContent = '保存失败：' + (err?.message ?? err);
+  }
+});
+
+document.getElementById('memLgList')?.addEventListener('click', async (ev) => {
+  const msgEl = document.getElementById('memLgStatusMsg');
+  const toggleBtn = ev.target.closest('[data-lg-toggle]');
+  if (toggleBtn) {
+    const id = toggleBtn.getAttribute('data-lg-toggle');
+    try {
+      const r = await api('/api/memory-v2/linked-groups', 'POST', { action: 'toggle', id });
+      if (!r?.ok) throw new Error(r?.error || '切换失败');
+      memLinkedGroupsCache = r;
+      renderMemLinkedGroupsPanel(r);
+      if (msgEl) msgEl.textContent = '已更新联动规则启用状态';
+    } catch (err) {
+      if (msgEl) msgEl.textContent = '切换失败：' + (err?.message ?? err);
+    }
+    return;
+  }
+  const editBtn = ev.target.closest('[data-lg-edit]');
+  if (editBtn) {
+    const id = editBtn.getAttribute('data-lg-edit');
+    const found = (memLinkedGroupsCache.linkedGroups || []).find((x) => x.id === id);
+    if (found) {
+      const setVal = (eid, v) => { const el = document.getElementById(eid); if (el) el.value = String(v ?? ''); };
+      const setChk = (eid, v) => { const el = document.getElementById(eid); if (el) el.checked = Boolean(v); };
+      setVal('memLgEditId', found.id);
+      setVal('memLgSourceInput', found.sourceScope);
+      setVal('memLgTargetInput', found.targetScope);
+      setVal('memLgDirectionSelect', found.direction || 'both');
+      setVal('memLgLabelInput', found.label || '');
+      setVal('memLgMaxFactsInput', found.maxPeerFacts ?? 3);
+      setVal('memLgMaxCharsInput', found.maxPeerChars ?? 240);
+      setVal('memLgCooldownInput', found.peerRepeatCooldownMin ?? 30);
+      setChk('memLgShareSlangChk', found.shareSlang !== false);
+      setChk('memLgIncludeRecentChk', Boolean(found.includePeerRecent));
+      setVal('memLgAliasesInput', formatMemLgAliasesText(found.memberAliases));
+      const saveBtn = document.getElementById('memLgSaveBtn');
+      if (saveBtn) saveBtn.textContent = '更新联动规则';
+      const rstBtn = document.getElementById('memLgResetBtn');
+      if (rstBtn) rstBtn.hidden = false;
+      if (msgEl) msgEl.textContent = '正在编辑规则：' + (found.label || `${found.sourceScope} ↔ ${found.targetScope}`);
+    }
+    return;
+  }
+  const delBtn = ev.target.closest('[data-lg-del]');
+  if (delBtn) {
+    const id = delBtn.getAttribute('data-lg-del');
+    try {
+      const r = await api('/api/memory-v2/linked-groups', 'POST', { action: 'delete', id });
+      if (!r?.ok) throw new Error(r?.error || '删除失败');
+      memLinkedGroupsCache = r;
+      renderMemLinkedGroupsPanel(r);
+      if (String(document.getElementById('memLgEditId')?.value || '') === id) resetMemLinkedGroupsForm();
+      if (msgEl) msgEl.textContent = '已删除该联动群规则';
+    } catch (err) {
+      if (msgEl) msgEl.textContent = '删除失败：' + (err?.message ?? err);
+    }
+  }
+});
+
 // ── 猫的记忆 v20：天文农历与重要日子 / 未了约定账本 / 猫猫自述设定 / 跨天关联词图 ──
 const SELF_FACT_CAT_LABELS = {
   like: '喜欢',

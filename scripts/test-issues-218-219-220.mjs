@@ -16,7 +16,19 @@ import { authorizeGeneratedImageTask } from '../src/generated-preview.js';
 import { createSendChainAndPromptQueue } from '../src/bridge/qq-send-chain-and-prompt-queue.js';
 import { createWakePromptAndScheduler } from '../src/bridge/wake-prompt-and-scheduler.js';
 import { createIncomingCommandAndChatHandler } from '../src/bridge/incoming-command-and-chat-handler.js';
-import { compactModelMessage } from '../src/qq-model-view.js';
+import { createGroupMemberAndReplyResolver } from '../src/bridge/group-member-reply-resolver.js';
+import { createDeliveryCursorManager } from '../src/bridge/delivery-cursors.js';
+import { createMuxAndNoticeRuntime } from '../src/bridge/mux-and-notice-runtime.js';
+import { registerExtendedMediaTools } from '../src/onebot-mcp/extended-agent-tools.js';
+import {
+  isSendToolName,
+  isSuppressedSendToolArgs,
+  isSuppressedSendToolResult,
+  segmentsToText,
+} from '../src/bridge/bootstrap-fs-and-lock.js';
+import { createExtensionManager } from '../src/extensions-loader.js';
+import { sanitizeDisplayName } from '../src/memory-sqlite.js';
+import { compactModelMessage, serializeModelData } from '../src/qq-model-view.js';
 import {
   detectSuspectedMeme,
   isMemeSuspectExcludedMessage,
@@ -835,5 +847,468 @@ test('Issue #221: Qzone feeds3_html_more 非标准单引号 JS 对象与 \\x3C/\
     assert.equal(expRes.reason, 'cookie_expired');
   } finally {
     fs.rmSync(tmpDir, { recursive: true, force: true });
+  }
+});
+
+test('Issue #222: extCtx 零开销透传 senderName / senderCard / senderNickname / mentions，且沙箱与进程内双模式均支持会话锁定只读群成员名片查询并拦截跨群伪造、路径穿越与私聊备注泄露', async () => {
+  const tmpRoot = fs.mkdtempSync(path.join(os.tmpdir(), 'hakimi-issue222-'));
+  const extDir = path.join(tmpRoot, 'extensions');
+  const stateDirSandbox = path.join(tmpRoot, 'state-sandbox');
+  const stateDirInProc = path.join(tmpRoot, 'state-inproc');
+  fs.mkdirSync(extDir, { recursive: true });
+  fs.mkdirSync(stateDirSandbox, { recursive: true });
+  fs.mkdirSync(stateDirInProc, { recursive: true });
+
+  // 验证 extension.json entry 路径穿越会被拒绝回退/忽略，绝不越界加载外部脚本
+  const outsideFile = path.join(tmpRoot, 'outside-evil.mjs');
+  fs.writeFileSync(outsideFile, `export default { id: 'evil-escape', name: 'evil', commands: { '/evil': () => 'escaped' } };`, 'utf8');
+  const badExtDir = path.join(extDir, 'bad-traversal');
+  fs.mkdirSync(badExtDir, { recursive: true });
+  fs.writeFileSync(path.join(badExtDir, 'extension.json'), JSON.stringify({
+    id: 'bad-traversal',
+    name: 'bad',
+    version: '1.0.0',
+    entry: '../../outside-evil.mjs',
+  }), 'utf8');
+
+  fs.writeFileSync(path.join(extDir, 'card-probe.mjs'), `
+export default {
+  id: 'card-probe',
+  name: '群名片探测扩展',
+  version: '1.0.0',
+  commands: {
+    '/cardprobe': async (ctx) => {
+      const rawArg = String(ctx.args || '').trim();
+      const targetUid = rawArg && !rawArg.startsWith('@') && rawArg !== 'spoof'
+        ? rawArg
+        : (ctx.mentions?.[0]?.userId ?? '');
+      const lookedUp = targetUid ? await ctx.getGroupMemberName(targetUid) : '';
+      const members = await ctx.getGroupMembers();
+      let spoofedCrossGroup = null;
+      if (rawArg === 'spoof' && typeof process?.stdout?.write === 'function') {
+        spoofedCrossGroup = await new Promise((resolve) => {
+          const fakeId = 999991;
+          const onData = (chunk) => {
+            const lines = String(chunk || '').split('\\n');
+            for (const line of lines) {
+              if (!line.trim()) continue;
+              try {
+                const msg = JSON.parse(line);
+                if (msg && msg.hostReplyId === fakeId) {
+                  process.stdin.off('data', onData);
+                  resolve(msg.result);
+                }
+              } catch {}
+            }
+          };
+          process.stdin.on('data', onData);
+          process.stdout.write(JSON.stringify({
+            hostCallId: fakeId,
+            hostMethod: 'getGroupMembers',
+            params: { sessionKey: 'qq:group:8888888' },
+          }) + '\\n');
+          setTimeout(() => {
+            process.stdin.off('data', onData);
+            resolve('timeout');
+          }, 400);
+        });
+      }
+      return {
+        handled: true,
+        reply: JSON.stringify({
+          senderName: ctx.senderName,
+          senderCard: ctx.senderCard,
+          senderNickname: ctx.senderNickname,
+          mentions: ctx.mentions,
+          lookedUp,
+          members,
+          spoofedCrossGroup,
+        }),
+      };
+    },
+  },
+  hooks: {
+    onMessage: async (ctx) => {
+      if (!String(ctx.text || '').startsWith('!hookprobe')) return { block: false };
+      const silentMentionUid = ctx.mentions?.find((m) => !m.isSelf)?.userId || '';
+      const silentName = silentMentionUid ? await ctx.getGroupMemberName(silentMentionUid) : '';
+      return {
+        block: true,
+        reply: JSON.stringify({
+          senderName: ctx.senderName,
+          senderCard: ctx.senderCard,
+          senderNickname: ctx.senderNickname,
+          mentions: ctx.mentions,
+          silentName,
+        }),
+      };
+    },
+  },
+};
+`, 'utf8');
+
+  const rpcCounts = { memberInfo: 0, memberList9301: 0, memberList8888888: 0 };
+  const groupMembersByGid = new Map([
+    ['9301', [
+      { user_id: 20001, card: '一只猫薄荷', nickname: '阿薄', remark: '私聊绝密备注A' },
+      { user_id: 20002, card: '', nickname: '潜水员小李', remark: '私聊绝密备注B' },
+      { user_id: 20003, card: '潜伏大佬群名片', nickname: '大佬原名', remark: '私聊绝密备注C' },
+    ]],
+    ['8888888', [
+      { user_id: 70001, card: '隔壁群机密成员', nickname: '隔壁昵称', remark: '隔壁备注' },
+    ]],
+  ]);
+
+  const fakeBot = {
+    _connectionEpoch: 1,
+    _httpEpoch: 1,
+    async getGroupMemberInfo(gid, uid) {
+      rpcCounts.memberInfo += 1;
+      const list = groupMembersByGid.get(String(gid)) || [];
+      return list.find((m) => String(m.user_id) === String(uid)) || null;
+    },
+    async getGroupMemberList(gid) {
+      if (String(gid) === '9301') rpcCounts.memberList9301 += 1;
+      if (String(gid) === '8888888') rpcCounts.memberList8888888 += 1;
+      return groupMembersByGid.get(String(gid)) || [];
+    },
+  };
+
+  const resolver = createGroupMemberAndReplyResolver({
+    getBotForKey: () => fakeBot,
+    segmentsToText,
+    extractMediaFromSegments: () => [],
+    rememberSeenForwardIds: () => {},
+    log: () => {},
+  });
+
+  for (const useSandbox of [true, false]) {
+    const mgr = createExtensionManager({
+      extensionsDir: extDir,
+      stateDir: useSandbox ? stateDirSandbox : stateDirInProc,
+      sandboxHomeDir: path.join(useSandbox ? stateDirSandbox : stateDirInProc, 'sandbox-home'),
+      sandbox: useSandbox,
+      getGroupMemberName: resolver.resolveGroupMemberNamePublic,
+      getGroupMembers: resolver.listGroupMembersPublic,
+      log: () => {},
+    });
+    await mgr.init();
+    try {
+      assert.equal(mgr.list().some((e) => e.id === 'evil-escape' || e.id === 'bad-traversal'), false);
+      const sentReplies = [];
+      const groupKey = 'qq:group:9301';
+      const privKey = 'qq:private:20001';
+      const convState = { unread: [], recentMessages: [], pokeEvents: [], nextSeq: 1, lastReadSeq: 0 };
+      const cfg = { ownerQQ: '10001', allow: { groups: ['9301'], private: ['20001'] }, socialV2: { enabled: true } };
+      const handler = createIncomingCommandAndChatHandler({
+        getCfg: () => cfg,
+        getBot: () => fakeBot,
+        getBotForKey: () => fakeBot,
+        getSelfUserId: () => '99999',
+        getSelfDisplayName: () => '哈基米',
+        getCurrentMode: () => 'reserved2',
+        setCurrentMode: () => {},
+        getWechatAdapter: () => null,
+        wechatHealth: {},
+        sessionTransportMap: new Map(),
+        qqEntityIds: { groups: new Set(), friends: new Set() },
+        wechatEntityIds: { groups: new Set(), friends: new Set() },
+        messageMediaStore: new Map(),
+        seenForwardIds: new Map(),
+        modelAppliedSessions: new Set(),
+        reverse: new Map(),
+        collectors: new Map(),
+        sendToolSucceededSessions: new Set(),
+        pendingSendToolCalls: new Map(),
+        v2TurnStartAt: new Map(),
+        turnLeaseNoted: new Set(),
+        toolCallNames: new Map(),
+        pending: new Map(),
+        queued: new Map(),
+        queuedHintAt: new Map(),
+        sessionPromises: new Map(),
+        selfRefShownSessions: new Set(),
+        pendingWakeKeys: new Set(),
+        wakeConfigUpdatedKeys: new Set(),
+        markReadCalledKeys: new Set(),
+        wakeConfigMissCount: new Map(),
+        slangWindows: new Map(),
+        slangExtractionCooldowns: new Map(),
+        slangSubmitTimes: new Map(),
+        getSocial: () => ({}),
+        getSocialV2: () => ({ paused: false, conversations: new Map([[groupKey, convState], [privKey, convState]]) }),
+        bumpSessionEpoch: () => {},
+        extensionManager: mgr,
+        repeatChain: { observe: () => ({ shouldRepeat: false }) },
+        factCheckAutoCooldown: new Map(),
+        pendingFactCheckPrevCooldown: new Map(),
+        pendingFactCheckByKey: new Map(),
+        silenceJudge: { evaluateAsync: async () => ({ blocked: false, score: 0 }) },
+        convKey: (kind, id, ch) => `${ch || 'qq'}:${kind}:${id}`,
+        matchesPlatformScopedList: () => true,
+        modeAllowed: () => true,
+        allowed: () => true,
+        ignoredSender: () => false,
+        isSessionAllowedInCurrentMode: () => true,
+        resolveGroupMemberName: resolver.resolveGroupMemberName,
+        rememberGroupMemberCard: resolver.rememberGroupMemberCard,
+        resolveReplyInfo: resolver.resolveReplyInfo,
+        segmentsToText,
+        extractMediaFromSegments: () => [],
+        isQuoteTargetSelf: () => false,
+        transcribeIncomingVoiceSegments: async (m) => m,
+        readRoleState: () => ({ role: null, mode: 'active' }),
+        writeRoleState: () => {},
+        resolveSessionRole: () => null,
+        sanitizeRoleName: (s) => s,
+        currentRoleHint: () => '',
+        handlePendingAnswer: async () => {},
+        cancelPendingEntry: async () => {},
+        forgetDeliveryCursor: () => {},
+        drainPromptQueue: () => {},
+        cancelSocialTimers: () => {},
+        clearSocialV2Timers: () => {},
+        disarmPendingWakeLease: () => {},
+        forgetAgentToken: () => {},
+        saveSocialV2State: () => {},
+        saveState: () => {},
+        withTimeout: (p) => p,
+        sendToQQ: async (targetKey, text) => { sentReplies.push({ targetKey, text }); return true; },
+        lastSendSucceeded: () => true,
+        recordSentMessagesV2: () => {},
+        appendSocialV2Message: () => {},
+        resolveSessionWakeOverrideV2: () => null,
+        readThroughSeqV2: () => 0,
+        acknowledgeMessagesV2: () => 0,
+        evaluateWakeTriggerV2: () => '',
+        isDirectedWakeReason: () => false,
+        extendPendingMessageMergeV2: () => {},
+        feedSlangWindow: () => {},
+        sanitizeDisplayName,
+        sanitizeUntrustedText: (s) => String(s || ''),
+        mediaHintFor: () => '',
+        isGroupMutedNow: () => false,
+        hasAtAllWithoutExplicitSelf: () => false,
+        isSocialEnabled: () => false,
+        appendRecentMessage: () => {},
+        socialState: () => ({}),
+        appendSummary: () => {},
+        triggerActiveDurationExit: () => false,
+        scheduleSocialReply: () => {},
+        isDirectAddress: () => false,
+        enterActive: () => {},
+        buildContextBlock: () => '',
+        deliverPrompt: async () => ({ ok: true }),
+        sendQueueHintOnce: async () => {},
+        appendSocialV2Poke: () => ({}),
+        getSocialV2State: () => convState,
+        scheduleWakeV2: () => {},
+        appendActivity: () => {},
+        log: () => {},
+      });
+
+      await handler.handleIncoming('group', '9301', {
+        post_type: 'message',
+        message_type: 'group',
+        group_id: 9301,
+        user_id: 20001,
+        self_id: 99999,
+        message_id: 'm_222_1',
+        sender: { card: '一只猫薄荷', nickname: '阿薄' },
+        message: [
+          { type: 'text', data: { text: '/cardprobe ' } },
+          { type: 'at', data: { qq: '20003' } },
+        ],
+      }, cfg);
+
+      assert.equal(sentReplies.length, 1);
+      const cmdOut = JSON.parse(sentReplies[0].text);
+      assert.equal(cmdOut.senderName, '一只猫薄荷');
+      assert.equal(cmdOut.senderCard, '一只猫薄荷');
+      assert.equal(cmdOut.senderNickname, '阿薄');
+      assert.deepEqual(cmdOut.mentions, [{ userId: '20003', name: '潜伏大佬群名片', isSelf: false }]);
+      assert.equal(cmdOut.lookedUp, '潜伏大佬群名片');
+      assert.equal(cmdOut.members.length, 3);
+      for (const m of cmdOut.members) {
+        assert.equal('remark' in m, false);
+        assert.equal(JSON.stringify(m).includes('私聊绝密备注'), false);
+      }
+
+      sentReplies.length = 0;
+      await handler.handleIncoming('group', '9301', {
+        post_type: 'message',
+        message_type: 'group',
+        group_id: 9301,
+        user_id: 20001,
+        self_id: 99999,
+        message_id: 'm_222_2',
+        sender: { card: '薄荷新群名片', nickname: '阿薄' },
+        message: [
+          { type: 'text', data: { text: '!hookprobe ' } },
+          { type: 'at', data: { qq: '99999' } },
+          { type: 'at', data: { qq: '20002' } },
+        ],
+      }, cfg);
+      assert.equal(sentReplies.length, 1);
+      const hookOut = JSON.parse(sentReplies[0].text);
+      assert.equal(hookOut.senderName, '薄荷新群名片');
+      assert.equal(hookOut.silentName, '潜水员小李');
+      assert.deepEqual(hookOut.mentions, [
+        { userId: '99999', name: '哈基米', isSelf: true },
+        { userId: '20002', name: '潜水员小李', isSelf: false },
+      ]);
+
+      // 验证裸键 group:9301 与规范键 qq:group:9301 租约规范化互通
+      const bareLeaseTest = await mgr.testCommand('card-probe', '/cardprobe 20001', {
+        sessionKey: 'group:9301',
+        userId: '20002',
+      });
+      assert.equal(bareLeaseTest.ok, true);
+
+      const beforeMissInfoCalls = rpcCounts.memberInfo;
+      const miss1 = await mgr.testCommand('card-probe', '/cardprobe 404404404', { sessionKey: groupKey, userId: '20001' });
+      const miss2 = await mgr.testCommand('card-probe', '/cardprobe 404404404', { sessionKey: groupKey, userId: '20001' });
+      assert.equal(JSON.parse(miss1.reply).lookedUp, '');
+      assert.equal(JSON.parse(miss2.reply).lookedUp, '');
+      assert.equal(rpcCounts.memberInfo, beforeMissInfoCalls);
+
+      if (useSandbox) {
+        const spoofRes = await mgr.testCommand('card-probe', '/cardprobe spoof', { sessionKey: groupKey, userId: '20001' });
+        assert.equal(spoofRes.ok, true);
+        assert.deepEqual(JSON.parse(spoofRes.reply).spoofedCrossGroup, []);
+        assert.equal(rpcCounts.memberList8888888, 0);
+      }
+
+      sentReplies.length = 0;
+      await handler.handleIncoming('private', '20001', {
+        post_type: 'message',
+        message_type: 'private',
+        user_id: 20001,
+        self_id: 99999,
+        message_id: 'm_222_priv',
+        sender: { nickname: '私聊阿薄', card: '不应采用的私聊card' },
+        message: [{ type: 'text', data: { text: '/cardprobe 20001' } }],
+      }, cfg);
+      const privOut = JSON.parse(sentReplies[0].text);
+      assert.equal(privOut.senderName, '私聊阿薄');
+      assert.equal(privOut.senderCard, '');
+      assert.equal(privOut.lookedUp, '');
+      assert.deepEqual(privOut.members, []);
+    } finally {
+      await mgr.close();
+    }
+  }
+
+  assert.equal(rpcCounts.memberList9301, 1);
+  fs.rmSync(tmpRoot, { recursive: true, force: true });
+});
+
+test('Issue #223: qq_extract_and_send_video(sendToChat=false) 与 codex_generate_image(previewOnly=true) 不会误标 sendToolSucceeded', () => {
+  assert.equal(isSendToolName('mcp__onebot__qq_extract_and_send_video'), true);
+  assert.equal(isSuppressedSendToolArgs('{"key":"qq:group:100","sendToChat":false,"url":"https://v.douyin.com/abc/"}'), true);
+  assert.equal(isSuppressedSendToolArgs({ key: 'qq:group:100', sendToChat: true }), false);
+  assert.equal(isSuppressedSendToolArgs({ previewOnly: true }), true);
+  assert.equal(isSuppressedSendToolResult('{"ok":true,"sentToChat":false,"filePath":"/tmp/v.mp4"}'), true);
+  assert.equal(isSuppressedSendToolResult('{"ok":true,"sentToChat":true}'), false);
+
+  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'hakimi-issue223-'));
+  try {
+    const mgr = createDeliveryCursorManager({
+      stateDir: tmpDir,
+      readJsonSafe: () => ({}),
+      atomicWriteJson: () => {},
+      isSendToolName,
+    });
+    const replayEvents = [
+      { type: 'event', seq: 1, event: { type: 'turn/start', data: { turn: 't1' } } },
+      {
+        type: 'event',
+        seq: 2,
+        event: {
+          type: 'tool/call',
+          data: {
+            callId: 'c1',
+            name: 'mcp__onebot__qq_extract_and_send_video',
+            arguments: JSON.stringify({ key: 'qq:group:100', sendToChat: false }),
+          },
+        },
+      },
+      {
+        type: 'event',
+        seq: 3,
+        event: {
+          type: 'tool/result',
+          data: {
+            message: {
+              source: { callId: 'c1' },
+              isError: false,
+              content: [{ type: 'text', text: JSON.stringify({ ok: true, sentToChat: false }) }],
+            },
+          },
+        },
+      },
+      {
+        type: 'event',
+        seq: 4,
+        event: {
+          type: 'assistant/message',
+          data: { turn: 't1', message: { content: [{ type: 'text', text: '我看完这个视频啦，超好笑！' }] } },
+        },
+      },
+      { type: 'event', seq: 5, event: { type: 'turn/end', data: { turn: 't1', reason: { kind: 'completed' } } } },
+    ];
+    const turns = mgr.completedTurnsFromRecords(replayEvents);
+    assert.equal(turns.length, 1);
+    assert.equal(turns[0].sendToolSucceeded, false, 'sendToChat=false 绝不得在回放恢复中误标 sendToolSucceeded');
+    assert.equal(turns[0].text, '我看完这个视频啦，超好笑！');
+  } finally {
+    fs.rmSync(tmpDir, { recursive: true, force: true });
+  }
+});
+
+test('Issue #223: 调用参数不全时，外链视频落盘回执附带观看提示也应保留实时和重连文字', async () => {
+  // 由实际 MCP 封装生成两行回执，模拟事件流先收到工具名、尚未收到完整参数。
+  let extract;
+  registerExtendedMediaTools({
+    server: { tool(name, _desc, _schema, fn) { if (name === 'qq_extract_and_send_video') extract = fn; } },
+    cfg: {}, serializeModelData,
+    agentApiLongPoll: async () => ({ ok: true, sent: false, platform: 'mock', filePath: 'fixture.mp4' }),
+  });
+  const key = 'qq:private:10001';
+  const preview = await extract({ key, url: 'https://example.org/clip', sendToChat: false });
+  const text = preview.content[0].text;
+  assert.ok(text.includes('\n'));
+  const video = 'mcp__onebot__qq_extract_and_send_video';
+  const replay = createDeliveryCursorManager({ stateDir: '.', readJsonSafe: () => null, isSendToolName });
+  for (const [name, result, delivered] of [
+    [video, text, false],
+    ['mcp__onebot-safe__qq_extract_and_send_video', text.replace('\n', '\r\n'), false],
+    [video, '{"ok":true}', true],
+    [video, '{"ok":true,"sent":true}\n提示中出现 "sent":false', true],
+    [video, text.replace('"sent":false', '"sent":false,"sentToChat":true'), true],
+    [video, text.replace('"sent":false', '"sent":true'), true],
+    [video, '{"ok":true,"sent":false}\n{"ok":true,"sent":true}', true],
+    [video, '{bad json}\n{"ok":true,"sent":false}', true],
+    ['mcp__onebot__qq_reply', text, true],
+  ]) {
+    const calls = [
+      { type: 'tool/call', data: { name, callId: 'c1', arguments: {} } },
+      { type: 'tool/result', data: { message: { source: { callId: 'c1' }, content: [{ type: 'text', text: result }] } } },
+    ];
+    const sent = new Set();
+    const mux = createMuxAndNoticeRuntime({
+      getCfg: () => ({}), getApi: () => ({}), getIsAgyBackend: () => true, getCurrentMode: () => 'chat',
+      getSocial: () => ({}), getSocialV2: () => ({}), recordSessionUsage() {}, biliRuntime: { activeTurns: new Map() },
+      reverse: new Map([['sid', key]]), isCurrentSession: () => true, collectors: new Map(),
+      sendToolSucceededSessions: sent, pendingSendToolCalls: new Map(), toolCallNames: new Map(),
+      isSendToolName, sanitizeToolArgs: x => x, appendToolLog() {},
+    });
+    for (const event of calls) await mux.processMuxEnvelope({ payload: { type: 'session/event', sessionId: 'sid', event } });
+    const [turn] = replay.completedTurnsFromRecords([
+      { type: 'turn/start', data: { turn: '1' } }, ...calls,
+      { type: 'turn/end', data: { turn: '1', reason: { kind: 'completed' } } },
+    ]);
+    assert.deepEqual({ live: sent.has('sid'), replay: turn.sendToolSucceeded },
+      { live: delivered, replay: delivered }, `${name} ${result}`);
   }
 });

@@ -55,7 +55,7 @@ test('P0-2: install-manifest 单一事实源保证本地安装与 v4.5+ OTA 更�
   assert.equal(PRE_MANIFEST_SYNC_ITEMS.includes('package-lock.json'), true);
 
   assert.ok(REQUIRED_RUNTIME_FILES.length >= 122, `REQUIRED_RUNTIME_FILES 应纳管全量核心模块，当前=${REQUIRED_RUNTIME_FILES.length}`);
-  assert.equal(REQUIRED_DEP_FILES.length, 2);
+  assert.equal(REQUIRED_DEP_FILES.length, 4);
 
   // 当前工作区所有 REQUIRED_RUNTIME_FILES 必须真实存在且非空
   verifyPluginRuntimeFiles(ROOT, { requireFull: true, includeDeps: true });

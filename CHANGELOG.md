@@ -1,5 +1,26 @@
 # Changelog
 
+## v4.5.6 (2026-12-23)
+
+### 核心新特性
+- **跨平台联动群记忆共享与可视化管理面板（#231）**：`socialV2.memoryV2.linkedGroups` 支持在 QQ 群与微信群（或同平台多群）之间建立双向（`both`）或单向（`source_to_target`）记忆联动，召回记忆自动携带 `[联动群记忆·群标签]` 来源标识；支持单轮最大关联条数/字数上限、复读冷却去重（`peerRepeatCooldownMin`）、跨群黑话词库同步（`shareSlang` 直连已确认黑话库）、近期原话摘要附带（`includePeerRecent`）及跨平台同一成员身份映射（`memberAliases`）；新增本地管理端 `/api/memory-v2/linked-groups` CRUD 接口与长期记忆页「跨平台联动群记忆」折叠配置面板（支持下拉选择已加入的 QQ/微信群、一键启停、编辑与删除）。
+- **微信 4.x（Whale）跨机/容器流式文件拉取与扩展钩子同权（#230）**：新增受桥接鉴权与暂存目录真实路径边界（`stickerOutboxDir` / `fileOutboxDir`）保护的 `/api/stickers/file` 与 `/api/wechat/whale/bridge-actions/file` 流式下载端点（`fs.createReadStream` + `HEAD` 预检 + `mime`/`mediaKind` 元数据），打通 Docker 与跨机微信桥接发图、发表情与发文件；微信 4.x 适配器正式接入 `extensionManager` 斜杠命令（`runCommand`）与 `onMessage` 钩子（严格置于暂停、封闭模式与黑白名单守卫之后），完整支持 `blocked` 拦截回复、`extraPrompts` 上下文注入、`recordToHistory` SQLite 落库及非主人未知 `/` 指令静默过滤。
+- **单文件内嵌 MCP 控制台包体大幅瘦身（PR #227 + 词法紧缩优化）**：引入基于 `acorn` 与 `tiny-inflate` 的单文件控制台压缩构建管线及视图层安全运算符紧缩，在保持 4 个脚本块与完整样式还原顺序的前提下，将 `buildMcpConsoleHtml()` 单文件体积压降至 `3398.68 KB`（在 `3500 KB` 硬门禁下留出 `101.32 KB` 充裕净空）。
+- **扩展市场定时触发器可视化授权与宿主侧信道兼容（PR #224, PR #225）**：控制台兼容宿主侧信道页面的 `Host` / `Origin` / `CSP` 校验（PR #224）；插件市场已安装扩展面板新增 `onTick` 后台定时调度白名单开关、自定义轮询间隔与权限持久化保护（PR #225）。
+- **多模态看图、超长图竖切分页与动态语音语气升级（#213, #214, #216, PR #210-#213）**：支持超长图智能竖切分页阅读、合并转发超过 5 张图翻页放大查看、B 站只读工具容错加固及 TTS 动态语音语气衔接（#213, #214）；分群唤醒频率与概率（`maxWakePerHour` / `probability`）支持在 `sessionWakeOverrides` 中独立持久化（PR #216）；拓宽口语化求语音意图识别正则 `VOICE_INTENT_RE`，避免被动提及或否定句误触（#207, PR #213）。
+
+### Bug 修复与体验打磨
+- **扩展上下文群名片透传与跨会话隔离（#222）**：为 `extCtx` 补齐 `senderName`、`senderCard`、`senderNickname`、`mentions` 以及锁定当前会话作用域的 `getGroupMemberName` / `getGroupMembers` 辅助方法，并统一归一化 `qq:group:` 缓存键。
+- **生图纯预览回合发送状态修正与多用户产物隔离（#165, #223, PR #210）**：修复 `sendToChat=false` 或 `previewOnly=true` 时误标 `sendToolSucceeded` 导致后续正式回复被吞的问题（#223）；在 `turn/start` 快照绑定生图任务与请求者，防止同群多用户并发补发串图（#165）。
+- **非 QQ 渠道提示词纯净度与微信黑白名单/群名展示修复（#229）**：`buildFirstTurnSystemEnvelope` 仅对 QQ V2 会话注入 `qq_send_message` 极速省流协议，不再污染微信、桌宠与通用渠道；修复微信 `isCandidateAllowedByWhitelist` 在黑名单模式下未校验全部候选 ID 的漏判问题，并移除历史记录中硬编码覆盖主人昵称为「主人」的逻辑；修复 `/api/socialV2/states` 与 `bilibili.js` 未 `await` 异步联系人缓存以及唤醒监控卡片 `getName(c.key, c)` 漏传会话对象导致待机微信群不显示中文群名的问题。
+- **长期记忆星图、疑似梗过滤与 QQ 空间动态解析修复（#204, #205, #218, #219, #220, #221）**：修复星图 `ownerQQ` 识别、尾部人格锚点写回副作用及桌游/拍一拍系统通知误触疑似梗（#204, #218, #219, #220, PR #211）；扩展插件回复历史支持持久化写入 SQLite `raw_events` 并记录活动日志脱敏（#205, PR #212）；修复 QQ 空间 `feeds3_html_more` 非标准 JS 字面量转义解析，完善广告/头像图片过滤与已赞动态跳过（#221）。
+- **Client-LS 零输出卡死自愈、抖音停止防拉起浏览器与测试时钟稳定性（#226, PR #228）**：新增 Client-LS SSE 零输出挂起自动重试恢复机制；修复停止抖音自主观看或退出桥接时意外拉起专用浏览器/新建标签及启动期取消竞态问题；本地视频缓存单测改为可控模拟时钟并使用 `fileURLToPath` 兼容非 ASCII 路径（#226, PR #228）。
+
+### 安全加固与架构净空
+- **安装与热更新全量清单校验**：`src/install-manifest.js` 完整纳管全仓 `342` 项运行时模块与样式模板，确保本地安装与 OTA 自更新零漏验且 `plugin.json` 严格后置落盘。
+- **核心巨型模块拆分减负**：拆出 `src/whale/extension-and-admin-dispatch.js` 与 `src/memory/linked-groups.js` 等高内聚子模块，为 `whale-wechat-adapter.js`（腾出 `189` 行净空）与 `memory-sqlite.js`（腾出 `186` 行净空）释放充足演进空间，全仓 `157/157` 测试套件与 4 阶段离线评测全绿通过。
+- **插件市场 `mods-registry` 安全同步**：合入 `hakimi-scrapbook` v0.1.6（PR #217），并为 `fluidsynth-composer` 内置 ZIP 解压器补齐单文件与累计膨胀字节上限，阻断潜在 ZIP 炸弹内存耗尽风险。
+
 ## v4.5.5 (2026-12-22)
 
 - **合并备用 API 模型下拉选择、多服务商自适应思考配置与 DeepSeek V4 适配（PR #193）**：合入 `@AC-6567` 贡献的模型目录刷新与下拉选择器、DeepSeek / OpenAI / 通义千问 / 智谱 GLM / 百度千帆 / 硅基流动 / OpenRouter / Ollama 自适应思考强度与预算映射，以及 DeepSeek V4（`deepseek-flash` / `deepseek-v4-pro`）`reasoning_content` 与看图联动适配；补充独立只读 `/api/agy/external-models` 目录端点、推理内容独立淘汰预算、跨账号密钥指纹隔离及前端脚本未就绪安全回退。

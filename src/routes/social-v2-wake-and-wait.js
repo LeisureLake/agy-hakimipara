@@ -1425,14 +1425,43 @@ export function createSocialV2WakeAndWaitRoutes(ctx) {
         if (typeof ctx.allowed !== 'function') return true;
         return Boolean(ctx.allowed(m[2].toLowerCase(), m[3], ctx.cfg, m[1] ? m[1].toLowerCase() : 'qq'));
       };
+      const cachedContacts = typeof ctx.getMemContactsCached === 'function' ? await ctx.getMemContactsCached() : null;
+      const resolveWxMeta = (rawKey) => {
+        const kStr = String(rawKey || '');
+        if (!kStr.startsWith('wechat:')) return null;
+        const rec = ctx.whaleWechatAdapter?.idStore?.getBySessionKey?.(kStr)
+          || ctx.whaleWechatAdapter?.idStore?.findBySessionKey?.(kStr)
+          || null;
+        if (rec) {
+          return {
+            displayName: String(rec.name || rec.nickname || rec.remark || '').trim(),
+            rawId: String(rec.wxid || rec.rawId || '').trim(),
+          };
+        }
+        const mKey = /^wechat:(group|private):(\S+)$/i.exec(kStr);
+        if (cachedContacts && mKey) {
+          const pool = mKey[1].toLowerCase() === 'group' ? (cachedContacts.groups || []) : (cachedContacts.friends || []);
+          const hit = pool.find((it) => it?.platform === 'wechat' && String(it.group_id ?? it.user_id ?? it.id ?? '') === mKey[2]);
+          if (hit) {
+            return {
+              displayName: String(hit.group_name || hit.nickname || hit.card || hit.name || '').trim(),
+              rawId: String(hit.rawId || hit.wxid || '').trim(),
+            };
+          }
+        }
+        return null;
+      };
       for (const [key, st] of ctx.socialV2.conversations) {
         addSeen(key);
         const wakeTimes = Array.isArray(st.wakeTimes) ? st.wakeTimes : [];
         const wakesLastMinute = wakeTimes.filter((t) => nowTs - t < 60000).length;
         const wakesLastHour = wakeTimes.filter((t) => nowTs - t < 3600000).length;
         const wakeOverride = typeof ctx.resolveSessionWakeOverrideV2 === 'function' ? ctx.resolveSessionWakeOverrideV2(key) : null;
+        const wxMeta = resolveWxMeta(key);
         list.push({
           key,
+          ...(wxMeta?.displayName ? { displayName: wxMeta.displayName } : {}),
+          ...(wxMeta?.rawId ? { rawId: wxMeta.rawId } : {}),
           isAllowed: checkSessionPermitted(key),
           wakeConfig: st.wakeConfig,
           sessionWakePreset: wakeOverride?.preset || '',
@@ -1467,7 +1496,7 @@ export function createSocialV2WakeAndWaitRoutes(ctx) {
         return `qq:group:${bareId}`;
       };
       if ((ctx.cfg?.groupAccessMode ?? ctx.cfg?.accessMode) === 'blacklist') {
-        const cachedGroups = typeof ctx.getMemContactsCached === 'function' ? (ctx.getMemContactsCached()?.groups || []) : [];
+        const cachedGroups = Array.isArray(cachedContacts?.groups) ? cachedContacts.groups : [];
         for (const g of cachedGroups) {
           const gid = String(g?.group_id ?? g?.id ?? '').trim();
           if (!gid) continue;
@@ -1505,8 +1534,11 @@ export function createSocialV2WakeAndWaitRoutes(ctx) {
                 probability: Number(ctx.cfg.socialV2?.wake?.recommendedProbability ?? 0.05) || 0,
               },
             };
+        const wxMeta = resolveWxMeta(gKey);
         list.push({
           key: gKey,
+          ...(wxMeta?.displayName ? { displayName: wxMeta.displayName } : {}),
+          ...(wxMeta?.rawId ? { rawId: wxMeta.rawId } : {}),
           isAllowed: checkSessionPermitted(gKey),
           wakeConfig,
           sessionWakePreset: wakeOverride?.preset || '',

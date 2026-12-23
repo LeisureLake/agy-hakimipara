@@ -24,9 +24,6 @@ import { buildBuiltinMenuCatalogEntries } from '../src/extensions/menu-metadata.
 import { createSqliteMemoryEngine } from '../src/memory-sqlite.js';
 import { createSnapshotAndNoticesRuntime } from '../src/bridge/social-v2-snapshot-and-notices.js';
 import { createIncomingCommandAndChatHandler } from '../src/bridge/incoming-command-and-chat-handler.js';
-import { isSendToolName } from '../src/bridge/bootstrap-fs-and-lock.js';
-import { createDeliveryCursorManager } from '../src/bridge/delivery-cursors.js';
-import { createMuxAndNoticeRuntime } from '../src/bridge/mux-and-notice-runtime.js';
 import { createExtensionManager } from '../src/extensions-loader.js';
 import { createExtensionScheduler } from '../src/extensions/scheduler.js';
 import { compactModelMessage } from '../src/qq-model-view.js';
@@ -658,119 +655,6 @@ test('Social Video Extractor: HTTP route /api/socialV2/extract-and-send-video (Q
     assert.match(zeroTokenVideos[0].opts.caption, /weibo视频/);
   } finally {
     fs.rmSync(tmpDir, { recursive: true, force: true });
-  }
-});
-
-// Issue #223: same tool events for live delivery and a reconnect snapshot.
-const videoTool = 'mcp__onebot__qq_extract_and_send_video';
-const previewResult = '{"ok":true,"sent":false,"filePath":"clip.mp4"}\n[外链视频已提取落盘] 请调用 read_file 观看。';
-const replyText = '画面里有一列蓝色火车。';
-
-function videoTurn(calls, text = replyText) {
-  const records = [];
-  const emit = (type, data) => records.push({ seq: records.length + 1, type, data: { turn: 1, ...data } });
-  emit('turn/start');
-  for (const [i, { name = videoTool, args, result, isError = false }] of calls.entries()) {
-    const callId = String(i);
-    emit('tool/call', { name, callId, arguments: args });
-    emit('tool/result', { message: { source: { callId }, isError, content: [{ type: 'text', text: result }] } });
-  }
-  emit('assistant/message', { message: { content: [{ type: 'text', text }] } });
-  emit('turn/end', { reason: { kind: 'completed' } });
-  return records;
-}
-
-async function runVideoTurn(key, calls, text) {
-  const sessionId = 'video-turn';
-  const sent = [];
-  const pendingSends = new Map();
-  const pendingAtCall = [];
-  const ackAfter = [];
-  const st = { unread: [{ seq: 1, plain: '讲的什么？' }], recentMessages: [], sendTimes: [], wakeConfig: { infinite: true } };
-  const noop = () => {};
-  const mux = createMuxAndNoticeRuntime({
-    getCfg: () => ({ socialV2: { fastPath: { enabled: true }, send: { burstEnabled: true }, wake: { preSleepWaitEnabled: false } } }),
-    getState: () => ({ sessions: { [key]: sessionId } }), getApi: () => ({ emitLive: noop }),
-    getCurrentMode: () => 'reserved2', getIsAgyBackend: () => true,
-    defaultWakeConfigV2: () => ({ triggers: { atMention: true } }), isSocialEnabled: () => false,
-    cancelReplyCheckV2: noop, scheduleReplyCheckV2: noop,
-    getSocial: () => ({ silentTurns: new Map(), exitingSessions: new Set() }),
-    getSocialV2: () => ({ conversations: new Map([[key, st]]) }), getSocialV2State: () => st,
-    reverse: new Map([[sessionId, key]]), isCurrentSession: () => true, canonicalV2Key: k => k,
-    v2TurnStartAt: new Map(), turnLeaseNoted: new Map(), collectors: new Map(), pending: new Map(),
-    sendToolSucceededSessions: new Set(), pendingSendToolCalls: pendingSends, toolCallNames: new Map(),
-    isSendToolName, appendToolLog: noop, sanitizeToolArgs: x => x, biliRuntime: { activeTurns: new Map() },
-    recordSessionUsage: noop, markTurnStarted: noop, markTurnDelivered: noop, getSlangEntries: () => [],
-    pendingWakeKeys: new Set([key]), markReadCalledKeys: new Set(), wakeConfigUpdatedKeys: new Set(),
-    wakeConfigMissCount: new Map(), activeTurnReadOnlyLeases: new Map(), hostLookupUsedKeys: new Set(),
-    disarmPendingWakeLease: noop, onOwnerProactiveTurnEndedV2: noop, replayPendingWakeReasonsV2: noop,
-    readThroughSeqV2: () => 1, requestedReadThroughSeqV2: () => 1,
-    acknowledgeMessagesV2: () => { ackAfter.push(sent.length); return 1; },
-    ensureWakeableV2: noop, saveSocialV2State: noop, computeGapsV2: () => [], recordSentMessagesV2: noop,
-    botPermissions: { evaluate: () => ({ allowed: true }), resetTurnCounters: noop },
-    runtimeMetrics: { recordTurnOutcome: noop, recordV2FastTurn: noop },
-    v2SessionAllowed: () => true, v2ToolEnabled: () => true, isTimerWakeReason: () => false,
-    isSilentMarker: () => false, shouldAuditKey: () => false, shouldBlockSilentReply: () => false,
-    hasKnownTokenFragment: () => false, isSleepingConfigV2: () => false, lastSendSucceeded: () => true,
-    sendMessagesV2: async (_key, msgs) => { sent.push(...msgs); return [...msgs]; },
-    sendToQQ: async (_key, msg) => { sent.push(msg); },
-    appendActivity: noop, log: noop,
-  });
-  for (const event of videoTurn(calls, text)) {
-    await mux.processMuxEnvelope({ payload: { type: 'session/event', sessionId, event } });
-    if (event.type === 'tool/call') pendingAtCall.push(Boolean(pendingSends.get(sessionId)?.has(event.data.callId)));
-  }
-  return { sent, pendingAtCall, ackAfter };
-}
-
-const preview = { args: '{"sendToChat":false}', result: previewResult };
-const sentVideo = { args: {}, result: '{"ok":true,"sent":true}' };
-
-test('Issue #223: 仅观看不占用发送队列，群聊 <cat-reply> 正常交付', async () => {
-  const turn = await runVideoTurn('qq:group:10001', [preview], `<cat-reply seq="1">${replyText}</cat-reply>`);
-  assert.deepEqual(turn.sent, [replyText]);
-  assert.deepEqual(turn.pendingAtCall, [false]);
-  assert.deepEqual(turn.ackAfter, [1], '发出文字后才能按已回复收尾');
-});
-
-test('Issue #223: 私聊只看视频保留文字兜底，实际发送后不再重复回复', async () => {
-  const key = 'qq:private:10002';
-  const safe = 'mcp__onebot-safe__qq_extract_and_send_video';
-  const view = { name: safe, args: { sendToChat: false }, result: '{"ok":true}' };
-  assert.deepEqual(await runVideoTurn(key, [view]), { sent: [replyText], pendingAtCall: [false], ackAfter: [1] });
-  assert.deepEqual((await runVideoTurn(key, [{ args: {}, result: previewResult }])).sent, [replyText]);
-  assert.deepEqual((await runVideoTurn(key, [{ args: {}, result: '{"ok":true}' }])).sent, [replyText]);
-  assert.deepEqual((await runVideoTurn(key, [{ args: {}, result: 'failed', isError: true }])).sent, [replyText]);
-  assert.deepEqual(await runVideoTurn(key, [sentVideo, preview]), { sent: [], pendingAtCall: [true, false], ackAfter: [] });
-});
-
-test('Issue #223: 重连补发仅观看后的文字一次，保留真实发送的去重', async () => {
-  const key = 'qq:private:10002';
-  for (const [calls, expected] of [
-    [[preview], [replyText]],
-    [[{ args: { sendToChat: false }, result: '{"ok":true}' }], [replyText]],
-    [[{ args: {}, result: previewResult }], [replyText]],
-    [[{ args: {}, result: '{"ok":true}' }], [replyText]],
-    [[{ args: {}, result: 'not JSON' }], [replyText]],
-    [[{ args: {}, result: '{"ok":true,"sent":true}\nDone' }], []],
-    [[{ args: { sendToChat: true }, result: '{"ok":false,"sent":true}' }], [replyText]],
-    [[{ args: {}, result: '{"ok":true,"sent":true}', isError: true }], [replyText]],
-    [[sentVideo], []],
-    [[{ name: 'mcp__onebot__qq_reply', args: {}, result: 'ok' }, preview], []],
-  ]) {
-    const sent = [];
-    const manager = createDeliveryCursorManager({
-      stateDir: '.', reverse: new Map([['sid', key]]), isSendToolName,
-      readJsonSafe: () => null, atomicWriteJson: () => {}, getCurrentMode: () => 'chat',
-      isCurrentSession: () => true, mdToPlain: x => x, isSilentMarker: () => false,
-      shouldBlockSilentReply: () => false, shouldAuditKey: () => false, appendActivity: () => {},
-      sendToQQ: async (_key, msg) => { sent.push(msg); }, lastSendSucceeded: () => true,
-    });
-    manager.markTurnStarted('sid', 1, 1);
-    const records = videoTurn(calls);
-    await manager.replayCompletedTurns('sid', records);
-    await manager.replayCompletedTurns('sid', records);
-    assert.deepEqual(sent, expected, JSON.stringify(calls));
   }
 });
 

@@ -22,6 +22,7 @@ import path from 'node:path';
 import crypto from 'node:crypto';
 import { execFileSync, spawn } from 'node:child_process';
 import { createRequire } from 'node:module';
+import { deflateRawSync } from 'node:zlib';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import { McpServer, ResourceTemplate } from '@modelcontextprotocol/sdk/server/mcp.js';
 import { StdioServerTransport } from '@modelcontextprotocol/sdk/server/stdio.js';
@@ -489,6 +490,44 @@ export function getExtAppsInlineIife() {
 let cachedMcpHtmlKey = '';
 let cachedMcpHtmlBody = '';
 
+// Restore the core sheets synchronously in the existing theme bootstrap, before
+// the body is parsed. Keep the theme overrides last and directly inspectable.
+function inlineConsoleStyles(html) {
+  const bootstrap = /<script>([\s\S]*?)<\/script>/i;
+  if (!bootstrap.test(html)) throw new Error('Missing console theme bootstrap');
+  const link = /<link\s+rel="stylesheet"\s+href="\/styles\/([a-z0-9-]+\.css)(?:\?[^"]*)?"\s*\/?>/gi;
+  const packed = [];
+  const result = html.replace(link, (_match, name) => {
+    const css = fs.readFileSync(path.join(CODE_ROOT, 'public', 'styles', name));
+    if (!['base.css', 'components.css', 'liquid-glass.css'].includes(name)) {
+      return '<style>' + compactCssPreservingStrings(css).replace(/<\/style/gi, '<\\/style') + '</style>';
+    }
+    const data = deflateRawSync(css, { level: 9 }).toString('base64');
+    packed.push('<style data-mcp-css="' + data + '" data-size="' + css.length + '"></style>');
+    return '';
+  });
+  // The pinned CommonJS decoder is self-contained. Scope module.exports to
+  // this IIFE and include its license in the distributed single-file app.
+  const inflatePath = require.resolve('tiny-inflate');
+  const license = fs.readFileSync(path.join(path.dirname(inflatePath), 'LICENSE'), 'utf8');
+  const inflate = compactJsPreservingTemplates(fs.readFileSync(inflatePath, 'utf8'));
+  const restore = `
+/* tiny-inflate: ${license} */
+(function(module){
+${inflate}
+for(const sheet of document.querySelectorAll("style[data-mcp-css]")){
+  const bytes = Uint8Array.from(atob(sheet.dataset.mcpCss), c => c.charCodeAt(0));
+  const css = module.exports(bytes, new Uint8Array(Number(sheet.dataset.size)));
+  sheet.textContent = new TextDecoder().decode(css);
+  delete sheet.dataset.mcpCss;
+  delete sheet.dataset.size;
+  document.head.appendChild(sheet);
+}
+})({});`;
+  return result.replace(bootstrap, (_, theme) =>
+    packed.join('') + '<script>' + compactJsPreservingTemplates(theme) + '\n' + restore + '</script>');
+}
+
 /**
  * 构建自包含的 MCP App 单文件 HTML（动态读取最新 public/console.html 并注入 JSON-RPC 桥接层；按 UI 哈希 + 端口缓存）。
  */
@@ -504,8 +543,6 @@ export function buildMcpConsoleHtml() {
   const extAppsIife = getExtAppsInlineIife();
 
   const adapterScript = `
-<script>if (!window.__MCP_EXT_APPS__) { ${extAppsIife} }</script>
-<script>
 (function () {
   window.__CAT_MCP_APP__ = true;
   window.__BOOT_UI_HASH__ = ${JSON.stringify(uiHash)};
@@ -1058,20 +1095,12 @@ export function buildMcpConsoleHtml() {
       }
     });
   });
-})();
-</script>`;
+})();`;
 
-  const compactedAdapter = adapterScript.replace(/<script>([\s\S]*?)<\/script>/gi, (_m, js) => '<script>\n' + compactJsPreservingTemplates(js) + '\n</script>');
-  let outHtml = compactHtmlPreservingBlocks(rawHtml).replace(/<style>([\s\S]*?)<\/style>/gi, (_m, body) => '<style>\n' + compactCssPreservingStrings(body) + '\n</style>').replace('<head>', () => '<head>\n' + compactedAdapter);
-  // 单文件内联打包兼容：将拆分后的 <link rel="stylesheet" href="/styles/*.css"> 与 <script src="/views/*.js"> 全部内联进单文件 HTML，保证 MCP App 零外链自包含。
-  outHtml = outHtml.replace(/<link\s+rel="stylesheet"\s+href="\/styles\/([a-z0-9-]+\.css)(?:\?[^"]*)?"\s*\/?>/gi, (_m, fileName) => {
-    try {
-      const cssSrc = compactCssPreservingStrings(fs.readFileSync(path.join(CODE_ROOT, 'public', 'styles', fileName), 'utf8')).replace(/<\/style/gi, '<\\/style');
-      return `<style>\n${cssSrc}\n</style>`;
-    } catch {
-      return '';
-    }
-  });
+  const sdk = '<script>if(!window.__MCP_EXT_APPS__){' + extAppsIife + '}</script>';
+  const adapter = '<script>' + compactJsPreservingTemplates(adapterScript) + '</script>';
+  let outHtml = inlineConsoleStyles(compactHtmlPreservingBlocks(rawHtml))
+    .replace('<head>', () => '<head>' + sdk + adapter);
   // 将连续的 /views/*.js 合并包裹进单个经典 IIFE 作用域，避免 document.open/write 原地热重载时复用的 Window 全局词法环境报顶层 let/const 重复声明 SyntaxError。
   outHtml = outHtml.replace(/(?:<script\s+src="\/views\/[a-z0-9-]+\.js(?:\?[^"]*)?"(?:\s+defer)?\s*><\/script>\s*)+/gi, (block) => {
     const chunks = [];
@@ -1079,10 +1108,8 @@ export function buildMcpConsoleHtml() {
     let m;
     while ((m = tagRe.exec(block)) !== null) {
       const fileName = m[1];
-      try {
-        const viewSrc = compactJsPreservingTemplates(fs.readFileSync(path.join(CODE_ROOT, 'public', 'views', fileName), 'utf8')).replace(/<\/script/gi, '<\\/script');
-        chunks.push(`// === view: ${fileName} ===\n${viewSrc}`);
-      } catch {}
+      const viewSrc = fs.readFileSync(path.join(CODE_ROOT, 'public', 'views', fileName), 'utf8');
+      chunks.push(compactJsPreservingTemplates(viewSrc, { tightOperators: true }).replace(/<\/script/gi, '<\\/script'));
     }
     if (!chunks.length) return '';
     const postBoot = [
@@ -1508,7 +1535,6 @@ export function createConsoleMcpServer() {
         'com.google.antigravity/ui': {
           entrypoints: [
             { type: 'global', title: 'AGY哈基米控制台' },
-            { type: 'aux_pane', title: 'AGY哈基米控制台' },
           ],
         },
       },

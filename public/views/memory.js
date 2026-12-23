@@ -2051,7 +2051,7 @@ function applySqliteMemoryOverviewData(r, { skipDetailRender = false, loadActive
 async function refreshSqliteMemoryOverview({ skipDetailRender = false } = {}) {
   const semSec = document.getElementById('section-semantic-aux');
   if (semSec && !semSec.hidden && typeof loadSemanticAuxPanel === 'function') void loadSemanticAuxPanel();
-  if (memUiState.topTab === 'users' && typeof loadMemIdentityLinksPanel === 'function') void loadMemIdentityLinksPanel();
+  if (memUiState.topTab === 'users') { if (typeof loadMemIdentityLinksPanel === 'function') void loadMemIdentityLinksPanel(); if (typeof loadMemLinkedGroupsPanel === 'function') void loadMemLinkedGroupsPanel(); }
   const profList = document.getElementById('memV2ProfileList');
   const factList = document.getElementById('memV2FactList');
   if (!profList && !factList) return;

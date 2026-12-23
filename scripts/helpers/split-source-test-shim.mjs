@@ -20,6 +20,7 @@ const COMPANION_MODULES = Object.freeze({
     before: [
       'src/whale/id-store-and-config.js',
       'src/whale/outbox-and-transport.js',
+      'src/whale/extension-and-admin-dispatch.js',
     ],
   },
   'src/trpg-dice.js': {
@@ -52,6 +53,7 @@ const COMPANION_MODULES = Object.freeze({
       'src/memory/star-map-and-backfill.js',
       'src/memory/recall-explainer.js',
       'src/memory/sleep-consolidation.js',
+      'src/memory/linked-groups.js',
     ],
   },
   'src/mcp-onebot-safe.js': {

@@ -1835,6 +1835,12 @@ export class AgyApiClient {
               log: this.log,
             });
             if (this._standbyClientLsInFlight.get(sid) !== inFlight || this._sessions.get(sid) !== s) {
+              if (created?.cascadeId && !this._hasCustomSpawn) {
+                void archiveClientConversationQuietly(created.cascadeId, {
+                  fetchImpl: this._fetch,
+                  homeDir: this._homeDir,
+                });
+              }
               return { ok: false, reason: 'superseded', cascadeId: '' };
             }
             if (created?.ok && created.cascadeId) {

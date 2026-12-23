@@ -21,6 +21,7 @@ import {
   EXT_ID_RE,
   MARKET_SOURCE_FILE,
   MAX_TOTAL_HOOK_EXTRA_PROMPT_CHARS,
+  bindExtensionGroupContext,
   coerceSettingValue,
   createDirPollFallbackWatcher,
   formatExtensionRegistryEntry,
@@ -57,6 +58,8 @@ export function createExtensionManager({
   watchRetryBaseMs = 200,
   quotaSyncFn = defaultSyncQuotaSenseSnapshots,
   getCfg = null,
+  getGroupMemberName = null,
+  getGroupMembers = null,
   log = () => {},
 } = {}) {
   const extDir = path.resolve(extensionsDir || path.join(stateDir || process.cwd(), 'extensions'));
@@ -66,6 +69,7 @@ export function createExtensionManager({
     ? path.resolve(String(sandboxHomeDir))
     : (stateDir ? path.join(path.resolve(stateDir), 'plugin-sandbox-home') : path.join(os.tmpdir(), 'qq-cat-plugin-sandbox'));
   const useSandbox = sandbox !== false;
+  const groupReaders = { getGroupMemberName, getGroupMembers };
 
   const sandboxHost = useSandbox
     ? createPluginHosts({
@@ -73,6 +77,8 @@ export function createExtensionManager({
         sandboxHomeDir: resolvedSandboxHome,
         callTimeoutMs: HOOK_TIMEOUT_MS,
         baseEnv,
+        getGroupMemberName,
+        getGroupMembers,
         log,
       })
     : null;
@@ -134,7 +140,7 @@ export function createExtensionManager({
         const status = useSandbox
           ? await sandboxHost.observeMessage(rec.id, ctx, config)
           : await runObservation(busyObservers, rec.hooks.onMessageObserved, {
-              ...ctx, config, getConfig: () => ({ ...config }), log,
+              ...bindExtensionGroupContext(ctx, groupReaders), config, getConfig: () => ({ ...config }), log,
             });
         if (status === 'done') {
           observation.completed++;
@@ -958,7 +964,7 @@ export function createExtensionManager({
       const handler = rec.commands[cmdToken];
       const res = await withTimeout(
         handler({
-          ...ctx,
+          ...bindExtensionGroupContext(ctx, groupReaders),
           ...(menuCatalog ? { menuCatalog } : {}),
           command: cmdToken,
           args: restParts.join(' '),
@@ -1062,7 +1068,7 @@ export function createExtensionManager({
         const cfg = getConfig(rec.id, { maskSecrets: false });
         const res = await withTimeout(
           handler({
-            ...ctx,
+            ...bindExtensionGroupContext(ctx, groupReaders),
             ...(rec.needsMenuCatalog && menuCatalog ? { menuCatalog } : {}),
             command: cmdToken,
             args: argsText,
@@ -1125,6 +1131,7 @@ export function createExtensionManager({
       registry,
       disabledIds,
       getConfig,
+      groupReaders,
       log,
     }, hookName, ctx, selected, heartSnapshot);
   }

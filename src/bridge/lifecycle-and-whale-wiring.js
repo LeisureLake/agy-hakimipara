@@ -151,6 +151,7 @@ export function createWhaleWeChatBridgeInstance({
   silenceJudge,
   reminderStore,
   trpgStore = null,
+  extensionManager = null,
   wechatHealth,
   wechatEntityIds,
   sessionTransportMap,
@@ -248,6 +249,7 @@ export function createWhaleWeChatBridgeInstance({
 
   return createWhaleWeChatAdapter({
     stateDir: STATE_DIR,
+    extensionManager,
     getCfg,
     getCurrentMode,
     getDshReady,

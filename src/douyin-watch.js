@@ -335,6 +335,8 @@ export function createDouyinWatchManager({
   let loopTimer = null;
   let stepBusy = false;
   let startingPromise = null;
+  let watchStartEpoch = 0;
+  let cancelledPauseAtEpoch = 0;
   const chatPoller = {
     running: false,
     busy: false,
@@ -596,14 +598,29 @@ export function createDouyinWatchManager({
       return startingPromise;
     }
 
-    startingPromise = (async () => {
+    const myEpoch = ++watchStartEpoch;
+    const flushCancelledStartPause = async () => {
+      if (cancelledPauseAtEpoch === watchStartEpoch && cdp) {
+        cancelledPauseAtEpoch = 0;
+        try { await cdp.pause({ onlyIfConnected: true }); } catch {}
+      }
+    };
+    const task = (async () => {
       await cdp.ensureBrowserReady({
         openHome: true,
         pauseOnOpen: false,
         mute: cfg.muteOnLaunch,
         minimize: cfg.silentMinimize,
       });
+      if (myEpoch !== watchStartEpoch) {
+        await flushCancelledStartPause();
+        return getWatchSnapshot();
+      }
       await cdp.play().catch(() => {});
+      if (myEpoch !== watchStartEpoch) {
+        await flushCancelledStartPause();
+        return getWatchSnapshot();
+      }
 
       if (loopTimer) {
         clearInterval(loopTimer);
@@ -626,15 +643,24 @@ export function createDouyinWatchManager({
       void runOneWatchStep(nowMs);
       return getWatchSnapshot();
     })();
+    startingPromise = task;
 
     try {
-      return await startingPromise;
+      return await task;
     } finally {
-      startingPromise = null;
+      if (startingPromise === task) {
+        startingPromise = null;
+      }
     }
   }
 
   async function stopAutonomousWatch(reason = '管理员手动停止', { pauseBrowser = true } = {}) {
+    const hadInFlightStart = Boolean(startingPromise);
+    const stopEpoch = ++watchStartEpoch;
+    startingPromise = null;
+    if (hadInFlightStart && pauseBrowser) {
+      cancelledPauseAtEpoch = stopEpoch;
+    }
     if (loopTimer) {
       clearInterval(loopTimer);
       loopTimer = null;
@@ -642,8 +668,9 @@ export function createDouyinWatchManager({
     const wasRunning = runtime.running;
     runtime.running = false;
     runtime.stopReason = String(reason || '');
-    if (pauseBrowser && cdp) {
-      try { await cdp.pause(); } catch {}
+    // 桥接退出也会走这里。空闲时不碰浏览器，观看中也只暂停已有的播放页。
+    if (wasRunning && pauseBrowser && cdp) {
+      try { await cdp.pause({ onlyIfConnected: true }); } catch {}
     }
     if (wasRunning && state.history.length > 0) {
       try { generateDailyReport(); } catch {}

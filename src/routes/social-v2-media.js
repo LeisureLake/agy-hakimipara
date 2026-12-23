@@ -1,7 +1,7 @@
 import { sessionSendConfig } from '../send-limits.js';
 import { ImageRateLimitError } from '../image-send-limits.js';
 import { createWaitAndInspectRoutes } from './social-v2-wait-and-inspect.js';
-import { handleExtractAndSendVideoRoute, handleWechatSendFileRoute } from './social-v2-wechat-file.js';
+import { handleExtractAndSendVideoRoute, handleWechatSendFileRoute, reserveGroupImageQuotaSync, reserveImagegenGuardOrReject, shouldRollbackImageQuota } from './social-v2-wechat-file.js';
 /**
  * 二代社交贴图/语音/长等待/工具日志/记忆/转发/媒体拉取与统一发送 HTTP 路由模块 (src/routes/social-v2-media.js)
  */
@@ -11,7 +11,6 @@ import path from 'node:path';
 import { generateImageWithCodex } from '../codex-imagegen.js';
 import { getBeijingParts } from '../agy-daily-schedule.js';
 import { generateImageViaComfyUi, generateImageViaOpenAiCompat } from '../ref-image-lib.js';
-import { resolveTurnImageCallerContext } from '../imagegen-guard.js';
 import { formatForwardResponse } from '../forward.js';
 import { getImageDimensions, mimeFromBuffer, mimeFromUrl } from '../bridge/media-pipeline.js';
 import { truncateText } from '../md-to-plain.js';
@@ -53,62 +52,7 @@ import {
   validateRouteSessionTarget,
 } from '../platform-key.js';
 
-const PRE_SEND_IMAGE_ERR_RE = /(?:找不到|不存在|缺失|损坏|为空|目录之外|禁止访问|未配置|未设置|未选中|未启用|无法读取|空图|不支持|格式|不能为空|下载.*失败|网络图片.*失败|Codex.*失败|未生成|unsafe|invalid|unsupported|ENOTFOUND|ECONNREFUSED)/i;
-const AMBIGUOUS_SEND_ERR_RE = /(?:超时|timeout|timed?\s*out|ETIMEDOUT|AbortError|ONEBOT_RECONFIGURED|ONEBOT_RESET|ONEBOT_CLOSED|WebSocket 已断开|已断开|socket|ECONNRESET|EPIPE)/i;
 
-function shouldRollbackImageQuota(err, { qqSendStarted = false } = {}) {
-  // 还在下载、校验或生成素材（尚未实际进入 QQ 发送调用）时发生的任何失败/超时都必须释放本次预占。
-  if (!qqSendStarted) return true;
-  if (!err || typeof err !== 'object') return false;
-  if (err._notSentOverWs === true) return true;
-  const code = String(err.code || '').trim();
-  if (code === 'ONEBOT_RECONFIGURED' || code === 'ONEBOT_RESET' || code === 'ONEBOT_CLOSED' || code === 'ETIMEDOUT' || code === 'ABORT_ERR') {
-    return false;
-  }
-  const msg = String(err.message ?? err ?? '');
-  if (AMBIGUOUS_SEND_ERR_RE.test(msg)) return false;
-  return PRE_SEND_IMAGE_ERR_RE.test(msg);
-}
-
-function reserveImagegenGuardOrReject(ctx, canonicalKey, body, sendJson) {
-  const guard = ctx.refImageStore?.imagegenGuard;
-  if (!guard || typeof guard.reserve !== 'function') return { allowed: true, reservation: null };
-  const st = ctx.socialV2?.conversations?.get?.(canonicalKey) || null;
-  const caller = resolveTurnImageCallerContext({
-    st,
-    cfg: ctx.cfg || {},
-    sessionKey: canonicalKey,
-    isOwnerSession: typeof ctx.isOwnerSession === 'function' ? Boolean(ctx.isOwnerSession(canonicalKey)) : false,
-    replyToMessageId: body?.replyToMessageId,
-    atUserId: body?.atUserId,
-  });
-  const res = guard.reserve({
-    sessionKey: canonicalKey,
-    callerUserId: caller.userId,
-    isOwner: caller.isOwner,
-  });
-  if (!res.allowed) {
-    ctx.log?.(`[imagegen-guard] 拦截生图 ${canonicalKey} (${res.code || 'blocked'}): ${res.error}`);
-    const payload = { ok: false, error: res.error, code: res.code };
-    if (res.retryAfterSeconds > 0) payload.retryAfterSeconds = res.retryAfterSeconds;
-    sendJson(payload, res.status || 429);
-  }
-  return res;
-}
-
-function reserveGroupImageQuotaSync(ctx, kind, id, key, hasAt = false) {
-  if (kind !== 'group') return { allowed: true, committed: false, reservation: null };
-  if (hasAt) {
-    const preAt = ctx.botPermissions.evaluate({ action: 'atMention', actorRole: 'autonomous', groupId: String(id), sessionKey: key, atCount: 1, commit: false });
-    if (!preAt.allowed) return { allowed: false, reason: preAt.reason, committed: false, reservation: null };
-  }
-  const pImg = ctx.botPermissions.evaluate({ action: 'sendImage', actorRole: 'autonomous', groupId: String(id), sessionKey: key, commit: true });
-  if (!pImg.allowed) return { allowed: false, reason: pImg.reason, committed: false, reservation: null };
-  if (hasAt) {
-    ctx.botPermissions.evaluate({ action: 'atMention', actorRole: 'autonomous', groupId: String(id), sessionKey: key, atCount: 1, commit: true });
-  }
-  return { allowed: true, committed: true, reservation: pImg.reservation || null };
-}
 
 /**
  * 创建二代贴图、语音、长等待、工具日志、记忆、转发与媒体发送路由处理器。

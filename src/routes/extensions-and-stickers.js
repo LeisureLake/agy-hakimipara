@@ -37,6 +37,11 @@ import {
 } from '../ref-image-lib.js';
 import { generateImageWithCodex } from '../codex-imagegen.js';
 import { syncQqFileBridgeMcpRegistration } from '../mcp-qq-file-bridge-shim.mjs';
+import {
+  EXT_SCHEDULER_ID_RE,
+  MAX_SCHEDULED_EXTENSIONS,
+  normalizeSchedulerSettings,
+} from '../extensions/scheduled-text-policy.js';
 
 import { sendImageFile, sendChunkableImageJson, JSON_IMAGE_INLINE_MAX_BYTES } from './image-response.js';
 export { sendChunkableImageJson, JSON_IMAGE_INLINE_MAX_BYTES, JSON_IMAGE_CHUNK_BYTES } from './image-response.js';
@@ -167,6 +172,34 @@ export function createExtensionsAndStickersRoutes(ctx) {
     return false;
   }
 
+  function readSchedulerSnapshot() {
+    return {
+      ...normalizeSchedulerSettings(cfg?.extensions?.scheduler),
+      maxAllowed: MAX_SCHEDULED_EXTENSIONS,
+    };
+  }
+
+  function persistSchedulerSettings(nextInput) {
+    const nextScheduler = normalizeSchedulerSettings(nextInput);
+    if (ROOT && typeof readConfigObject === 'function' && typeof atomicWriteJson === 'function') {
+      const configFile = path.join(ROOT, 'config.json');
+      const disk = readConfigObject(configFile);
+      const nextDisk = {
+        ...disk,
+        extensions: {
+          ...(disk.extensions && typeof disk.extensions === 'object' ? disk.extensions : {}),
+          scheduler: nextScheduler,
+        },
+      };
+      atomicWriteJson(configFile, nextDisk);
+    }
+    if (cfg && typeof cfg === 'object') {
+      if (!cfg.extensions || typeof cfg.extensions !== 'object') cfg.extensions = {};
+      cfg.extensions.scheduler = nextScheduler;
+    }
+    return { ...nextScheduler, maxAllowed: MAX_SCHEDULED_EXTENSIONS };
+  }
+
   function persistDisabledPacks(nextList) {
     const clean = normalizeDisabledPacks(nextList);
     if (ROOT && typeof readConfigObject === 'function' && typeof atomicWriteJson === 'function') {
@@ -239,7 +272,76 @@ export function createExtensionsAndStickersRoutes(ctx) {
           ok: true,
           extensions: extensionManager.list(),
           stats: extensionManager.getStats(),
+          scheduler: readSchedulerSnapshot(),
         });
+        return true;
+      }
+      if (req.method === 'GET' && url.pathname === '/api/extensions/scheduler') {
+        sendJson({
+          ok: true,
+          scheduler: readSchedulerSnapshot(),
+        });
+        return true;
+      }
+      if (req.method === 'POST' && url.pathname === '/api/extensions/scheduler') {
+        const body = await readBody();
+        const cur = normalizeSchedulerSettings(cfg?.extensions?.scheduler);
+        if (typeof body?.id === 'string' && body.id.trim() !== '') {
+          const id = body.id.trim();
+          if (!EXT_SCHEDULER_ID_RE.test(id)) {
+            sendJson({ ok: false, error: '扩展 id 格式无效' }, 400);
+            return true;
+          }
+          const allowed = body?.allowed === true;
+          let nextAllowed = cur.allowedExtensions;
+          let nextEnabled = cur.enabled;
+          if (allowed) {
+            const installed = extensionManager.list().some((e) => e && e.id === id);
+            if (!installed) {
+              sendJson({ ok: false, error: '扩展不存在或未安装' }, 404);
+              return true;
+            }
+            if (!cur.allowedExtensions.includes(id) && cur.allowedExtensions.length >= MAX_SCHEDULED_EXTENSIONS) {
+              sendJson({ ok: false, error: `定时调度白名单最多允许 ${MAX_SCHEDULED_EXTENSIONS} 个扩展` }, 400);
+              return true;
+            }
+            nextAllowed = [...new Set([...cur.allowedExtensions, id])];
+            nextEnabled = body?.enabled === false ? false : true;
+          } else {
+            nextAllowed = cur.allowedExtensions.filter((x) => x !== id);
+            nextEnabled = typeof body?.enabled === 'boolean' ? body.enabled : cur.enabled;
+          }
+          const scheduler = persistSchedulerSettings({ enabled: nextEnabled, allowedExtensions: nextAllowed });
+          log(`控制台：已${allowed ? '授权' : '取消'}扩展 ${id} 后台定时调度 (总开关=${scheduler.enabled ? '开' : '关'})`);
+          sendJson({ ok: true, scheduler, extensions: extensionManager.list(), stats: extensionManager.getStats() });
+          return true;
+        }
+        const hasEnabled = typeof body?.enabled === 'boolean';
+        const hasList = Array.isArray(body?.allowedExtensions);
+        if (!hasEnabled && !hasList) {
+          sendJson({ ok: false, error: '请提供 enabled 或 allowedExtensions 参数' }, 400);
+          return true;
+        }
+        let nextAllowed = cur.allowedExtensions;
+        if (hasList) {
+          const seen = new Set();
+          for (const rawId of body.allowedExtensions) {
+            if (typeof rawId !== 'string' || !EXT_SCHEDULER_ID_RE.test(rawId.trim())) {
+              sendJson({ ok: false, error: `无效的扩展 id：${String(rawId)}` }, 400);
+              return true;
+            }
+            seen.add(rawId.trim());
+          }
+          if (seen.size > MAX_SCHEDULED_EXTENSIONS) {
+            sendJson({ ok: false, error: `定时调度白名单最多允许 ${MAX_SCHEDULED_EXTENSIONS} 个扩展` }, 400);
+            return true;
+          }
+          nextAllowed = [...seen];
+        }
+        const nextEnabled = hasEnabled ? body.enabled : cur.enabled;
+        const scheduler = persistSchedulerSettings({ enabled: nextEnabled, allowedExtensions: nextAllowed });
+        log(`控制台：已更新扩展定时调度设置 (总开关=${scheduler.enabled ? '开' : '关'}，白名单 ${scheduler.allowedExtensions.length} 个)`);
+        sendJson({ ok: true, scheduler, extensions: extensionManager.list(), stats: extensionManager.getStats() });
         return true;
       }
       const maybeSyncQqFileBridgeMcp = (targetId = '') => {
@@ -330,6 +432,9 @@ export function createExtensionsAndStickersRoutes(ctx) {
           sessionKey: String(body?.sessionKey || 'console:test').trim() || 'console:test',
           userId: '0',
           senderName: '控制台测试',
+          senderCard: '',
+          senderNickname: '控制台测试',
+          mentions: [],
         });
         sendJson({ ...res, extensions: extensionManager.list(), stats: extensionManager.getStats() }, res.ok ? 200 : (res.status || 400));
         return true;

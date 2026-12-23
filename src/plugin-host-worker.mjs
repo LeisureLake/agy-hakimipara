@@ -162,7 +162,7 @@ export function startPluginHostWorker() {
     if (type === 'number') {
       if (Number.isFinite(Number(raw.min))) out.min = Number(raw.min);
       if (Number.isFinite(Number(raw.max))) out.max = Number(raw.max);
-      if (Number.isFinite(Number(raw.step)) && Number.isFinite(Number(raw.step)) && Number(raw.step) > 0) out.step = Number(raw.step);
+      if (Number.isFinite(Number(raw.step)) && Number(raw.step) > 0) out.step = Number(raw.step);
     }
     if (type === 'select') {
       out.options = normalizeSettingOptions(raw.options);
@@ -355,8 +355,14 @@ export function startPluginHostWorker() {
         const marketSource = readJsonFileSafe(path.join(dirFull, MARKET_SOURCE_FILE));
         const extId = String(manifest?.id || fn).trim().replace(/[^\w.-]/g, '_');
 
+        const isSafeRel = (candidate) => {
+          if (!candidate || candidate.includes('\0')) return false;
+          const resolved = path.resolve(dirFull, candidate);
+          const rel = path.relative(dirFull, resolved);
+          return Boolean(rel && !rel.startsWith('..') && !path.isAbsolute(rel));
+        };
         let entryFile = String(manifest?.entry || 'index.mjs').trim();
-        if (!fs.existsSync(path.join(dirFull, entryFile))) {
+        if (!isSafeRel(entryFile) || !fs.existsSync(path.resolve(dirFull, entryFile))) {
           if (fs.existsSync(path.join(dirFull, 'index.mjs'))) entryFile = 'index.mjs';
           else if (fs.existsSync(path.join(dirFull, 'index.js'))) entryFile = 'index.js';
           else continue;
@@ -629,10 +635,86 @@ export function startPluginHostWorker() {
     return (extra && !base.includes(extra) ? (base + ' [cause: ' + extra + ']') : base).slice(0, 320);
   }
 
-  function callHostDownloadAsset(assetId) {
+  function callHostReadOnly(hostMethod, params, fallbackVal, timeoutMs = 1800) {
+    const hostCallId = ++hostCallSeq;
+    return new Promise((resolve) => {
+      let settled = false;
+      const timer = setTimeout(() => {
+        if (settled) return;
+        settled = true;
+        hostPending.delete(hostCallId);
+        resolve(fallbackVal);
+      }, timeoutMs);
+      timer.unref?.();
+      hostPending.set(hostCallId, {
+        resolve: (val) => {
+          if (settled) return;
+          settled = true;
+          clearTimeout(timer);
+          resolve(val ?? fallbackVal);
+        },
+        reject: () => {
+          if (settled) return;
+          settled = true;
+          clearTimeout(timer);
+          resolve(fallbackVal);
+        },
+      });
+      try {
+        process.stdout.write(JSON.stringify({ hostCallId, hostMethod, params }) + '\n');
+      } catch {
+        if (!settled) {
+          settled = true;
+          clearTimeout(timer);
+          hostPending.delete(hostCallId);
+          resolve(fallbackVal);
+        }
+      }
+    });
+  }
+
+  function parseWorkerGroupSessionKey(rawKey) {
+    const s = String(rawKey ?? '').trim();
+    if (!s) return null;
+    const explicit = /^(qq|wechat):group:(\d+)$/i.exec(s);
+    if (explicit) return `${explicit[1].toLowerCase()}:group:${Number(explicit[2])}`;
+    const bare = /^group:(\d+)$/i.exec(s);
+    if (bare) return `group:${Number(bare[1])}`;
+    return null;
+  }
+
+  function attachWorkerGroupHelpers(rawCtx) {
+    const base = isPlainObject(rawCtx) ? rawCtx : {};
+    const groupSessionKey = parseWorkerGroupSessionKey(base.sessionKey);
+    return {
+      ...base,
+      getGroupMemberName: async (targetUserId) => {
+        if (!groupSessionKey) return '';
+        const uid = String(targetUserId ?? '').trim();
+        if (!uid || uid.toLowerCase() === 'all') return '';
+        const res = await callHostReadOnly('getGroupMemberName', { sessionKey: groupSessionKey, userId: uid }, '');
+        return typeof res === 'string' ? res : '';
+      },
+      getGroupMembers: async () => {
+        if (!groupSessionKey) return [];
+        const res = await callHostReadOnly('getGroupMembers', { sessionKey: groupSessionKey }, []);
+        return Array.isArray(res) ? res : [];
+      },
+    };
+  }
+
+  function callHostDownloadAsset(assetId, timeoutMs = 120_000) {
     const hostCallId = ++hostCallSeq;
     return new Promise((resolve, reject) => {
-      hostPending.set(hostCallId, { resolve, reject });
+      const timer = setTimeout(() => {
+        hostPending.delete(hostCallId);
+        reject(new Error(`宿主资源下载超时 (${timeoutMs}ms)`));
+      }, timeoutMs);
+      timer.unref?.();
+      hostPending.set(hostCallId, {
+        resolve: (v) => { clearTimeout(timer); resolve(v); },
+        reject: (e) => { clearTimeout(timer); reject(e); },
+      });
       process.stdout.write(JSON.stringify({ hostCallId, hostMethod: 'downloadOfficialAsset', params: { assetId } }) + '\n');
     }).then((res) => {
       const fp = String(res?.tempFilePath || '');
@@ -730,7 +812,7 @@ export function startPluginHostWorker() {
               const cfg = configs[pid] || {};
               try {
                 const out = await measure(pid, () => cmd.handler({
-                  ...(params?.ctx || {}),
+                  ...attachWorkerGroupHelpers(params?.ctx),
                   ...(item.norm.needsMenuCatalog && Array.isArray(params?.menuCatalog) ? { menuCatalog: params.menuCatalog } : {}),
                   text,
                   rawText: text,
@@ -790,7 +872,7 @@ export function startPluginHostWorker() {
         const cfg = params?.config && typeof params.config === 'object' ? params.config : {};
         try {
           const res = await measure(pid, () => cmd.handler({
-            ...(params?.ctx || {}),
+            ...attachWorkerGroupHelpers(params?.ctx),
             ...(item.norm.needsMenuCatalog && Array.isArray(params?.menuCatalog) ? { menuCatalog: params.menuCatalog } : {}),
             text: raw,
             rawText: raw,
@@ -911,7 +993,7 @@ export function startPluginHostWorker() {
         }
         const config = params.config || {};
         const status = await measure(pid, () => runObservation(busyObservers, fn, {
-          ...params.ctx, config, getConfig: () => ({ ...config }), log: sandboxLog,
+          ...attachWorkerGroupHelpers(params?.ctx), config, getConfig: () => ({ ...config }), log: sandboxLog,
         }));
         reply({ ok: true, result: status });
         return;
@@ -930,7 +1012,7 @@ export function startPluginHostWorker() {
           const cfg = configs[pid] || {};
           try {
             const out = await measure(pid, () => fn({
-              ...(params?.ctx || {}),
+              ...attachWorkerGroupHelpers(params?.ctx),
               ...(pid === 'hakimi-heart' && hookName === 'onBeforeWake' ? { heartSnapshot: params.heartSnapshot } : {}),
               ...(item.norm.needsMenuCatalog && Array.isArray(params?.menuCatalog) ? { menuCatalog: params.menuCatalog } : {}),
               config: cfg,

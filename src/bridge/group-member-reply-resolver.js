@@ -13,6 +13,8 @@ import { extractForwardIds, sanitizeForwardId } from '../forward.js';
 
 const GROUP_MEMBER_NAME_TTL_MS = 5 * 60 * 1000;
 const GROUP_MEMBER_IDS_TTL_MS = 60 * 1000;
+const GROUP_MEMBERS_PUBLIC_TTL_MS = 60 * 1000;
+const GROUP_MEMBER_MISS_TTL_MS = 30 * 1000;
 const REPLY_INFO_TTL_MS = 10 * 60 * 1000;
 const REPLY_NEGATIVE_TTL_MS = 5 * 1000;
 
@@ -56,6 +58,8 @@ export function createGroupMemberAndReplyResolver({
 }) {
   const groupMemberNameCache = new Map();
   const groupMemberIdsCache = new Map();
+  const groupMembersPublicCache = new Map();
+  const groupMemberMissCache = new Map();
   const replyInfoCache = new Map();
   const namesInFlight = new Map();
   const listsInFlight = new Map();
@@ -171,6 +175,148 @@ export function createGroupMemberAndReplyResolver({
       return name;
     } catch {
       return null;
+    }
+  }
+
+  function rememberGroupMemberCard(sessionKey, userId, card = '', nickname = '') {
+    const parsedG = parsePlatformKey(String(sessionKey || '').trim());
+    const uid = String(userId ?? '').trim();
+    if (!parsedG || parsedG.kind !== 'group' || !uid) return;
+    groupMemberMissCache.delete(`${parsedG.key}:${uid}`);
+    const cleanCard = sanitizeDisplayName(card || '');
+    const cleanNick = sanitizeDisplayName(nickname || '');
+    const displayName = cleanCard || cleanNick;
+    if (!displayName) return;
+    const ts = Date.now();
+    groupMemberNameCache.set(`${parsedG.key}:${uid}`, { name: displayName, ts });
+    pruneGroupMemberNameCache();
+    const cachedList = groupMembersPublicCache.get(parsedG.key);
+    if (cachedList && Date.now() - cachedList.ts < GROUP_MEMBERS_PUBLIC_TTL_MS) {
+      const entry = { userId: uid, card: cleanCard, nickname: cleanNick, displayName };
+      const prevIdx = cachedList.byId.get(uid);
+      if (prevIdx !== undefined && cachedList.members[prevIdx]) {
+        cachedList.members[prevIdx] = entry;
+      } else if (cachedList.members.length < 5000) {
+        cachedList.byId.set(uid, cachedList.members.length);
+        cachedList.members.push(entry);
+      }
+    }
+  }
+
+  async function listGroupMembersPublic(sessionKey, { timeoutMs = 1500, maxMembers = 2000 } = {}) {
+    const parsedG = parsePlatformKey(String(sessionKey || '').trim());
+    if (!parsedG || parsedG.kind !== 'group') return [];
+    const sKey = `${parsedG.platform || 'qq'}:${parsedG.kind}:${parsedG.id}`;
+    const bareGid = parsedG.id;
+    const cap = Math.max(1, Math.min(5000, Number(maxMembers) || 2000));
+    const hit = groupMembersPublicCache.get(sKey);
+    if (hit && Date.now() - hit.ts < GROUP_MEMBERS_PUBLIC_TTL_MS) {
+      return hit.members.slice(0, cap).map((m) => ({ ...m }));
+    }
+    let timer = null;
+    try {
+      const bot = getBotForKey?.(sKey);
+      if (!bot || typeof bot.getGroupMemberList !== 'function') return [];
+      const budget = Math.max(100, Number(timeoutMs) || 1500);
+      const list = await Promise.race([
+        loadMembers(sKey, bareGid),
+        new Promise((resolve) => {
+          timer = setTimeout(() => resolve(null), budget);
+          timer.unref?.();
+        }),
+      ]);
+      if (!list) return [];
+      const rawMembers = Array.isArray(list) ? list : (Array.isArray(list?.data) ? list.data : []);
+      const members = [];
+      const byId = new Map();
+      const ts = Date.now();
+      for (const m of rawMembers) {
+        const uid = String(m?.user_id ?? m?.userId ?? '').trim();
+        if (!uid || byId.has(uid)) continue;
+        // 严格只读取群内公开字段 card / nickname，绝不混入机器人私聊好友备注 remark
+        const card = sanitizeDisplayName(m?.card || '');
+        const nickname = sanitizeDisplayName(m?.nickname || '');
+        const publicName = card || nickname;
+        if (publicName) groupMemberNameCache.set(`${sKey}:${uid}`, { name: publicName, ts });
+        byId.set(uid, members.length);
+        members.push({ userId: uid, card, nickname, displayName: publicName || uid });
+        if (members.length >= 5000) break;
+      }
+      pruneGroupMemberNameCache();
+      if (members.length > 0) {
+        const complete = rawMembers.length <= 5000;
+        groupMembersPublicCache.set(sKey, { members, byId, complete, ts });
+        if (groupMembersPublicCache.size > 50) {
+          for (const [k, v] of groupMembersPublicCache) {
+            if (ts - v.ts > 10 * 60 * 1000) groupMembersPublicCache.delete(k);
+          }
+          if (groupMembersPublicCache.size > 50) {
+            const oldest = groupMembersPublicCache.keys().next().value;
+            if (oldest !== undefined) groupMembersPublicCache.delete(oldest);
+          }
+        }
+      }
+      return members.slice(0, cap).map((m) => ({ ...m }));
+    } catch {
+      return [];
+    } finally {
+      if (timer) clearTimeout(timer);
+    }
+  }
+
+  async function resolveGroupMemberNamePublic(sessionKey, userId, { timeoutMs = 1500 } = {}) {
+    const parsedG = parsePlatformKey(String(sessionKey || '').trim());
+    const uid = String(userId ?? '').trim();
+    if (!parsedG || parsedG.kind !== 'group' || !uid || uid.toLowerCase() === 'all') return '';
+    const sKey = parsedG.key;
+    const cacheId = `${sKey}:${uid}`;
+    const listHit = groupMembersPublicCache.get(sKey);
+    if (listHit && Date.now() - listHit.ts < GROUP_MEMBERS_PUBLIC_TTL_MS) {
+      const idx = listHit.byId.get(uid);
+      if (idx !== undefined && listHit.members[idx]) {
+        const m = listHit.members[idx];
+        return m.card || m.nickname || '';
+      }
+      if (listHit.complete) return '';
+    }
+    const nameHit = groupMemberNameCache.get(cacheId);
+    if (nameHit && Date.now() - nameHit.ts < GROUP_MEMBER_NAME_TTL_MS) {
+      return String(nameHit.name || '');
+    }
+    const missTs = groupMemberMissCache.get(cacheId);
+    if (missTs && Date.now() - missTs < GROUP_MEMBER_MISS_TTL_MS) return '';
+    let timer = null;
+    try {
+      const bot = getBotForKey?.(sKey);
+      if (!bot) return '';
+      const budget = Math.max(100, Number(timeoutMs) || 1500);
+      let timedOut = false;
+      const resolved = await Promise.race([
+        resolveGroupMemberName(sKey, uid, parsedG.platform),
+        new Promise((resolve) => {
+          timer = setTimeout(() => { timedOut = true; resolve(''); }, budget);
+          timer.unref?.();
+        }),
+      ]);
+      const finalName = String(resolved || '');
+      if (!finalName && !timedOut) {
+        groupMemberMissCache.set(cacheId, Date.now());
+        if (groupMemberMissCache.size > 1000) {
+          const now = Date.now();
+          for (const [k, v] of groupMemberMissCache) {
+            if (now - v > GROUP_MEMBER_MISS_TTL_MS) groupMemberMissCache.delete(k);
+          }
+          if (groupMemberMissCache.size > 1000) {
+            const oldest = groupMemberMissCache.keys().next().value;
+            if (oldest !== undefined) groupMemberMissCache.delete(oldest);
+          }
+        }
+      }
+      return finalName;
+    } catch {
+      return '';
+    } finally {
+      if (timer) clearTimeout(timer);
     }
   }
 
@@ -367,10 +513,14 @@ export function createGroupMemberAndReplyResolver({
   return {
     groupMemberNameCache,
     groupMemberIdsCache,
+    groupMembersPublicCache,
     replyInfoCache,
     pruneGroupMemberNameCache,
     assertGroupMember,
     resolveGroupMemberName,
+    rememberGroupMemberCard,
+    listGroupMembersPublic,
+    resolveGroupMemberNamePublic,
     pruneReplyInfoCache,
     resolveReplyInfo,
     resolveReplyTargetV2,

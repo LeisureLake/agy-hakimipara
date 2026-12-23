@@ -456,12 +456,11 @@ async function main() {
   });
   globalThis.__agyApiInstance = api;
 
+  let extGroupReaders = { name: async () => '', list: async () => [] };
   const extensionManager = createExtensionManager({
-    extensionsDir: path.join(ROOT, 'extensions'),
-    stateDir: STATE_DIR,
-    sandboxHomeDir: path.join(STATE_DIR, 'plugin-sandbox-home'),
-    getCfg: () => cfg,
-    log,
+    extensionsDir: path.join(ROOT, 'extensions'), stateDir: STATE_DIR,
+    sandboxHomeDir: path.join(STATE_DIR, 'plugin-sandbox-home'), getCfg: () => cfg, log,
+    getGroupMemberName: (sKey, uid) => extGroupReaders.name(sKey, uid), getGroupMembers: (sKey) => extGroupReaders.list(sKey),
   });
   await extensionManager.init();
   const provider = await loadOwnerProvider(ROOT, STATE_DIR, rememberProtectedCredential, log);
@@ -954,38 +953,20 @@ async function main() {
     ROOT, CODE_ROOT, STATE_DIR, MAX_MEDIA_BYTES, MAX_MEDIA_PIXELS, MEDIA_FETCH_ALLOW_PORTS, cfg,
     api, isAgyBackend, sqliteMemory, botPermissions, refImageStore, markReadCalledKeys,
     sendToolSucceededSessions, slangResearchingIds, activeSendChainStore,
-    getBot: () => bot,
-    getBotForKey: (k) => getBotForKey(k),
-    getState: () => state,
-    getDshReady: () => dshReady,
-    getStickerEntries: () => stickerEntries,
-    setStickerEntries: (list) => { stickerEntries = Array.isArray(list) ? list : []; },
-    getSlangEntries: () => slangEntries,
-    getSelfDisplayName: () => selfDisplayName,
-    getSocialV2State: (k) => getSocialV2State(k),
-    saveSocialV2State: (...a) => saveSocialV2State(...a),
-    isOwnerQqSessionKey, isOwnerChatSessionKey,
-    onOwnerPrivateSentV2: (...a) => onOwnerPrivateSentV2(...a),
-    onOwnerRawSleepTagV2: (...a) => onOwnerRawSleepTagV2(...a),
-    voiceCfg, resolveVoicePathForV2, voiceBudgetCheck, voiceBudgetCommit, sendVoiceV2,
-    redactKnownTokensOnly, shouldAuditKey, hasKnownTokenFragment,
-    isSleepingConfigV2: (...a) => isSleepingConfigV2(...a),
-    preSleepWaitBlockedV2: (...a) => preSleepWaitBlockedV2(...a),
-    onManualWebImageSent: (k) => clearPendingRoamCoverByKey(k),
-    acknowledgeMessagesV2: (...a) => acknowledgeMessagesV2(...a),
-    ensureWakeableV2: (...a) => ensureWakeableV2(...a),
-    cancelReplyCheckV2: (k) => cancelReplyCheckV2(k),
-    sendMessagesV2,
-    recordSentMessagesV2: (k, m) => recordSentMessagesV2(k, m),
-    captureSendGuard, assertGroupMember: (...a) => assertGroupMember(...a), v2ToolEnabled, getStickerImageData, readStickerImageBuffer,
-    saveStickerStoreSafe, sendChainKey, sendChainFor, rememberSendChain, resolveSessionRole,
-    canonicalV2Key,
-    ensureSlangLearnerSession: (...a) => ensureSlangLearnerSession(...a),
-    waitLearnerTurn: (...a) => waitLearnerTurn(...a),
-    saveSlangStore: () => saveSlangStore(),
-    invalidateSlangLearnerSession: () => invalidateSlangLearnerSession(),
-    ownerContext,
-    randInt, appendActivity, log,
+    getBot: () => bot, getBotForKey: (k) => getBotForKey(k), getState: () => state, getDshReady: () => dshReady,
+    getStickerEntries: () => stickerEntries, setStickerEntries: (list) => { stickerEntries = Array.isArray(list) ? list : []; },
+    getSlangEntries: () => slangEntries, getSelfDisplayName: () => selfDisplayName, getSocialV2State: (k) => getSocialV2State(k),
+    saveSocialV2State: (...a) => saveSocialV2State(...a), isOwnerQqSessionKey, isOwnerChatSessionKey,
+    onOwnerPrivateSentV2: (...a) => onOwnerPrivateSentV2(...a), onOwnerRawSleepTagV2: (...a) => onOwnerRawSleepTagV2(...a),
+    voiceCfg, resolveVoicePathForV2, voiceBudgetCheck, voiceBudgetCommit, sendVoiceV2, redactKnownTokensOnly, shouldAuditKey, hasKnownTokenFragment,
+    isSleepingConfigV2: (...a) => isSleepingConfigV2(...a), preSleepWaitBlockedV2: (...a) => preSleepWaitBlockedV2(...a),
+    onManualWebImageSent: (k) => clearPendingRoamCoverByKey(k), acknowledgeMessagesV2: (...a) => acknowledgeMessagesV2(...a),
+    ensureWakeableV2: (...a) => ensureWakeableV2(...a), cancelReplyCheckV2: (k) => cancelReplyCheckV2(k), sendMessagesV2,
+    recordSentMessagesV2: (k, m) => recordSentMessagesV2(k, m), captureSendGuard, assertGroupMember: (...a) => assertGroupMember(...a),
+    v2ToolEnabled, getStickerImageData, readStickerImageBuffer, saveStickerStoreSafe, sendChainKey, sendChainFor, rememberSendChain,
+    resolveSessionRole, canonicalV2Key, ensureSlangLearnerSession: (...a) => ensureSlangLearnerSession(...a),
+    waitLearnerTurn: (...a) => waitLearnerTurn(...a), saveSlangStore: () => saveSlangStore(),
+    invalidateSlangLearnerSession: () => invalidateSlangLearnerSession(), ownerContext, randInt, appendActivity, log,
   });
 
   const {
@@ -1022,25 +1003,14 @@ async function main() {
     allowSlangSubmit, publicSlangEntry, confirmedSlangListV2, withSlangContext, recordSlangUsedOnSendV2, observeIncomingSlangReactionV2,
   } = createSlangRuntime({
     STATE_DIR, SLANG_FILE, SLANG_SESSION_FILE,
-    getCfg: () => cfg,
-    getApi: () => api,
-    getIsAgyBackend: () => isAgyBackend,
-    getDshReady: () => dshReady,
-    getCurrentMode: () => currentMode,
-    getSlangEntries: () => slangEntries,
-    setSlangEntries: (list) => { slangEntries = Array.isArray(list) ? list : []; },
-    getSlangStoreWritable: () => slangStoreWritable,
-    getSlangLearnerSessionId: () => slangLearnerSessionId,
-    setSlangLearnerSessionId: (sid) => { slangLearnerSessionId = sid; },
-    slangWindows, slangExtractionCooldowns, slangSubmitTimes, learnerSessions,
-    learnerCollectors, learnerWaiters,
-    getModelAppliedSessions: () => modelAppliedSessions,
-    resolvePresetName, stopRetiredSessionWork,
-    ensureChatModel: (...a) => ensureChatModel(...a),
-    canonicalV2Key,
-    getSocialV2State: (k) => getSocialV2State(k),
-    maybeQueueSlangResearch, readJsonSafe, atomicWriteJson, log,
-  });
+    getCfg: () => cfg, getApi: () => api, getIsAgyBackend: () => isAgyBackend, getDshReady: () => dshReady, getCurrentMode: () => currentMode,
+    getSlangEntries: () => slangEntries, setSlangEntries: (list) => { slangEntries = Array.isArray(list) ? list : []; },
+    getSlangStoreWritable: () => slangStoreWritable, getSlangLearnerSessionId: () => slangLearnerSessionId,
+    setSlangLearnerSessionId: (sid) => { slangLearnerSessionId = sid; }, slangWindows, slangExtractionCooldowns, slangSubmitTimes,
+    learnerSessions, learnerCollectors, learnerWaiters, getModelAppliedSessions: () => modelAppliedSessions, resolvePresetName,
+    stopRetiredSessionWork, ensureChatModel: (...a) => ensureChatModel(...a), canonicalV2Key,
+    getSocialV2State: (k) => getSocialV2State(k), maybeQueueSlangResearch, readJsonSafe, atomicWriteJson, log,
+  }); sqliteMemory.setQuerySlangFn?.((sc) => confirmedSlangListV2(sc, { query: '', limit: 60 }));
 
   // ── 社交引擎（V1 & V2 状态机、主人主动关怀、持久化、唤醒提示词与调度器） ─
   const {
@@ -1165,17 +1135,9 @@ async function main() {
   } = socialV2Persistence;
 
   const socialV1Engine = createSocialV1Engine({
-    cfg, social, state, messageMediaStore, promptQueues,
-    getCurrentMode: () => currentMode,
-    getSelfNickname: () => selfNickname,
-    getSelfNickCandidates, mediaHintFor, randInt, boundedTimerDelay, currentRoleHint,
-    ensureSession: (k) => ensureSession(k),
-    deliverPrompt,
-    ownerContext,
-    silentMarker: SILENT_MARKER,
-    spaceSplitHint: SPACE_SPLIT_HINT,
-    directionHintText: DIRECTION_HINT,
-    log,
+    cfg, social, state, messageMediaStore, promptQueues, getCurrentMode: () => currentMode, getSelfNickname: () => selfNickname,
+    getSelfNickCandidates, mediaHintFor, randInt, boundedTimerDelay, currentRoleHint, ensureSession: (k) => ensureSession(k),
+    deliverPrompt, ownerContext, silentMarker: SILENT_MARKER, spaceSplitHint: SPACE_SPLIT_HINT, directionHintText: DIRECTION_HINT, log,
   });
 
   const {
@@ -1188,12 +1150,12 @@ async function main() {
   syncV1SocialLoopForMode({ currentMode, socialEnabled: cfg.social?.enabled !== false, social, startSocialLoop });
 
   const {
-    replyInfoCache, assertGroupMember, resolveGroupMemberName, resolveReplyInfo,
-    resolveReplyTargetV2, isQuoteTargetSelf,
+    replyInfoCache, assertGroupMember, resolveGroupMemberName, rememberGroupMemberCard, listGroupMembersPublic,
+    resolveGroupMemberNamePublic, resolveReplyInfo, resolveReplyTargetV2, isQuoteTargetSelf,
   } = createGroupMemberAndReplyResolver({
-    getBotForKey: (k) => getBotForKey(k),
-    segmentsToText, extractMediaFromSegments, rememberSeenForwardIds, log,
+    getBotForKey: (k) => getBotForKey(k), segmentsToText, extractMediaFromSegments, rememberSeenForwardIds, log,
   });
+  extGroupReaders = { name: resolveGroupMemberNamePublic, list: listGroupMembersPublic };
 
   const {
     appendSocialV2PokeImpl, recordSentMessagesV2, recordExtensionHistoryV2, hasAtAllWithoutExplicitSelf, isGroupMutedNow,
@@ -1355,19 +1317,10 @@ async function main() {
   } = createContactsAndSessionRunner({
     ROOT, CODE_ROOT, STATE_DIR, CONTACTS_CACHE_FILE, WECHAT_ID_MAP_FILE, DSH_CONTROL_TIMEOUT_MS,
     BOUND_SESSION_ID_RE,
-    getCfg: () => cfg,
-    getState: () => state,
-    getApi: () => api,
-    getBot: () => bot,
-    getWechatBot: () => wechatBot,
-    getWechatLauncher: () => wechatLauncher,
-    getWhaleWechatAdapter: () => whaleWechatAdapter,
-    getConsoleServerRef: () => consoleServerRef,
-    getCurrentMode: () => currentMode,
-    getDshPresetIds: () => dshPresetIds,
-    getSessionEpoch: () => sessionEpoch,
-    getModelSelectionEpoch: () => modelSelectionEpoch,
-    getSocialV2: () => socialV2,
+    getCfg: () => cfg, getState: () => state, getApi: () => api, getBot: () => bot, getWechatBot: () => wechatBot,
+    getWechatLauncher: () => wechatLauncher, getWhaleWechatAdapter: () => whaleWechatAdapter, getConsoleServerRef: () => consoleServerRef,
+    getCurrentMode: () => currentMode, getDshPresetIds: () => dshPresetIds, getSessionEpoch: () => sessionEpoch,
+    getModelSelectionEpoch: () => modelSelectionEpoch, getSocialV2: () => socialV2,
     sqliteMemory, reverse, sessionPromises, modelAppliedSessions, sessionTransportMap,
     qqEntityIds, wechatEntityIds, wechatHealth, onebotHealth, memContactsCache, readJsonSafe,
     atomicWriteJson, withTimeout, encodeSelfKey, modePreset, sessionPolicy,
@@ -1391,7 +1344,7 @@ async function main() {
     STATE_DIR, getCfg: () => cfg, getCurrentMode: () => currentMode, getDshReady: () => dshReady,
     getIsAgyBackend: () => isAgyBackend, getApi: () => api, getSocialV2: () => socialV2,
     getSocialV2State, saveSocialV2State, sqliteMemory, sharedMemory, companionState, agyDailySchedule,
-    silenceJudge, reminderStore, trpgStore, wechatHealth, wechatEntityIds, sessionTransportMap, memContactsCache,
+    silenceJudge, reminderStore, trpgStore, extensionManager, wechatHealth, wechatEntityIds, sessionTransportMap, memContactsCache,
     applyContactsSnapshot, allowed, isOwnerUser, isOwnerWechatSessionKey, getOwnerInteropContext,
     desktopPetRuntime, resolveSessionRole, readRoleState, writeRoleState, readRoleContent, roleFilePath,
     sanitizeRoleName, getRoleInjectMaxChars: () => roleInjectMaxChars, genericChannelLocks, genericWakeCounter,
@@ -1498,7 +1451,7 @@ async function main() {
     agyDailySchedule, ncmTogether, extensionManager, sqliteMemory, remoteTaskRunner, joinRequestManager, trpgStore, repeatChain, factCheckStore, idiomHistoryStore,
     factCheckAutoCooldown, pendingFactCheckPrevCooldown, pendingFactCheckByKey, pendingIdiomByKey, silenceJudge,
     semanticAux, convKey, matchesPlatformScopedList, modeAllowed, allowed, ignoredSender,
-    isSessionAllowedInCurrentMode, resolveGroupMemberName, resolveReplyInfo, segmentsToText,
+    isSessionAllowedInCurrentMode, resolveGroupMemberName, rememberGroupMemberCard, resolveReplyInfo, segmentsToText,
     extractMediaFromSegments, isQuoteTargetSelf, transcribeIncomingVoiceSegments,
     fetchOneBotAvBuffer, detectAudioFormat, readRoleState, writeRoleState, resolveSessionRole,
     sanitizeRoleName, currentRoleHint,
@@ -1591,16 +1544,9 @@ async function main() {
   });
   api?.setInlineHostLookupHandler?.(handleInlineHostLookup);
 
-  onebotLauncher = createOneBotLauncher({
-    getConfig: () => cfg.onebotLauncher,
-    log,
-  });
+  onebotLauncher = createOneBotLauncher({ getConfig: () => cfg.onebotLauncher, log });
   globalThis.__qqCatStopOnebotLauncher = () => onebotLauncher.stop();
-
-  bot = new OneBotClient({
-    ...cfg.onebot,
-    reconnect: true,
-  });
+  bot = new OneBotClient({ ...cfg.onebot, reconnect: true });
 
   attachOneBotEventDispatch(bot, {
     getCfg: () => cfg,
@@ -1627,18 +1573,11 @@ async function main() {
     log,
   });
 
-  wechatLauncher = createOneBotLauncher({
-    getConfig: () => resolveWechatLauncherConfig(),
-    log,
-  });
+  wechatLauncher = createOneBotLauncher({ getConfig: () => resolveWechatLauncherConfig(), log });
   globalThis.__qqCatStopWechatLauncher = () => wechatLauncher.stop();
-
   wechatBot = new OneBotClient({
-    mode: 'ws-reverse',
-    reversePath: cfg.wechat?.reversePath || '/onebot/v11/wechat',
-    strictReversePath: true,
-    accessToken: cfg.onebot?.accessToken || '',
-    reconnect: true,
+    mode: 'ws-reverse', reversePath: cfg.wechat?.reversePath || '/onebot/v11/wechat',
+    strictReversePath: true, accessToken: cfg.onebot?.accessToken || '', reconnect: true,
   });
   globalThis.__qqCatStopWechatBot = () => wechatBot?.close?.();
 

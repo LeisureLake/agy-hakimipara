@@ -42,6 +42,7 @@ export const WHALE_PROTOCOL_EXACT_PATHS = new Set([
   '/api/vision',
   '/api/stickers/gate',
   '/api/stickers/pending',
+  '/api/stickers/file',
   '/api/stickers/claim',
   '/api/stickers/ack',
   '/api/stickers/cancel',
@@ -52,6 +53,7 @@ export const WHALE_PROTOCOL_EXACT_PATHS = new Set([
   '/api/care/sent',
   '/api/pat/ack',
   '/api/wechat/whale/bridge-actions/due',
+  '/api/wechat/whale/bridge-actions/file',
   '/api/wechat/whale/bridge-actions/ack',
 ]);
 

@@ -623,6 +623,7 @@ export function createWakeSchedulerRuntime({
           speakerId: lastIncomingMsg ? String(lastIncomingMsg.userId ?? lastIncomingMsg.senderId ?? '') : '',
           ownerInterop: activeOwnerInterop,
           maxChars: Number(cfg.socialV2?.memoryV2?.injectMaxChars) || 420,
+          linkedGroups: cfg.socialV2?.memoryV2?.linkedGroups || [],
           recordTrace: false,
           recentContext: recentHumanLines,
           suppressRecentRepeats: Boolean(useDietGuess && cfg.socialV2?.memoryV2?.suppressRecentRepeats !== false),

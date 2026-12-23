@@ -15,6 +15,10 @@ import os from 'node:os';
 import path from 'node:path';
 import { spawn } from 'node:child_process';
 import { fileURLToPath, pathToFileURL } from 'node:url';
+import { parsePlatformKey } from './platform-key.js';
+
+const MAX_IPC_LINE_BYTES = 8 * 1024 * 1024;
+const inFlightHostAssetDownloads = new Map();
 
 const SENSITIVE_ENV_KEY_RE = /(?:TOKEN|SECRET|PASSWORD|PASSWD|API[_-]?KEY|ACCESS[_-]?KEY|PRIVATE[_-]?KEY|CREDENTIAL|COOKIE|SESSDATA|BILI_JCT|CSRF|AUTH|BEARER|SESSION_KEY)/i;
 
@@ -185,75 +189,82 @@ export async function downloadOfficialAssetOnHost({
     }
 
     stage = 'body_stream';
-    const chunks = [];
-    if (resp.body && typeof resp.body.getReader === 'function') {
-      const reader = resp.body.getReader();
-      while (true) {
-        if (signal?.aborted) {
-          try { await reader.cancel(); } catch {}
-          stage = 'aborted';
-          throw new Error('下载传输期间被取消');
-        }
-        let idleTimer = null;
-        const chunkRes = await Promise.race([
-          reader.read(),
-          new Promise((_, rej) => {
-            idleTimer = setTimeout(() => {
-              try { reader.cancel(); } catch {}
-              rej(Object.assign(new Error(`正文传输停滞超时 (${chunkIdleTimeoutMs}ms)`), { code: 'EBODY_STALL_TIMEOUT' }));
-            }, chunkIdleTimeoutMs);
-            idleTimer.unref?.();
-          }),
-        ]).finally(() => {
-          if (idleTimer) clearTimeout(idleTimer);
-        });
-        if (chunkRes.done) break;
-        const buf = Buffer.from(chunkRes.value);
+    const outFd = fs.openSync(tempFilePath, 'w');
+    let headBuf = Buffer.alloc(0);
+    try {
+      const appendChunk = (buf) => {
+        if (!buf.length) return;
         receivedBytes += buf.length;
         if (receivedBytes > spec.maxBytes) {
-          try { await reader.cancel(); } catch {}
           stage = 'verify_size';
           throw new Error(`已接收字节超出安全上限 (${receivedBytes} > ${spec.maxBytes})`);
         }
-        chunks.push(buf);
+        if (headBuf.length < 16) {
+          const need = 16 - headBuf.length;
+          headBuf = Buffer.concat([headBuf, buf.subarray(0, need)]);
+        }
+        fs.writeSync(outFd, buf);
+      };
+      if (resp.body && typeof resp.body.getReader === 'function') {
+        const reader = resp.body.getReader();
+        while (true) {
+          if (signal?.aborted) {
+            try { await reader.cancel(); } catch {}
+            stage = 'aborted';
+            throw new Error('下载传输期间被取消');
+          }
+          let idleTimer = null;
+          const chunkRes = await Promise.race([
+            reader.read(),
+            new Promise((_, rej) => {
+              idleTimer = setTimeout(() => {
+                try { reader.cancel(); } catch {}
+                rej(Object.assign(new Error(`正文传输停滞超时 (${chunkIdleTimeoutMs}ms)`), { code: 'EBODY_STALL_TIMEOUT' }));
+              }, chunkIdleTimeoutMs);
+              idleTimer.unref?.();
+            }),
+          ]).finally(() => {
+            if (idleTimer) clearTimeout(idleTimer);
+          });
+          if (chunkRes.done) break;
+          try {
+            appendChunk(Buffer.from(chunkRes.value));
+          } catch (chunkErr) {
+            try { await reader.cancel(); } catch {}
+            throw chunkErr;
+          }
+        }
+      } else {
+        appendChunk(Buffer.from(await resp.arrayBuffer()));
       }
-    } else {
-      const ab = await resp.arrayBuffer();
-      const buf = Buffer.from(ab);
-      receivedBytes = buf.length;
-      if (receivedBytes > spec.maxBytes) {
-        stage = 'verify_size';
-        throw new Error(`已接收字节超出安全上限 (${receivedBytes} > ${spec.maxBytes})`);
-      }
-      chunks.push(buf);
+    } finally {
+      try { fs.closeSync(outFd); } catch {}
     }
 
-    const fullBuf = Buffer.concat(chunks);
     stage = 'verify_integrity';
-    if (fullBuf.length < spec.minBytes) {
-      throw new Error(`文件体积不完整 (${fullBuf.length} < ${spec.minBytes} bytes)`);
+    if (receivedBytes < spec.minBytes) {
+      throw new Error(`文件体积不完整 (${receivedBytes} < ${spec.minBytes} bytes)`);
     }
-    if (Number.isFinite(clHeader) && clHeader > 0 && fullBuf.length !== clHeader) {
-      throw new Error(`正文长度与 Content-Length 不一致 (${fullBuf.length} !== ${clHeader})`);
+    if (Number.isFinite(clHeader) && clHeader > 0 && receivedBytes !== clHeader) {
+      throw new Error(`正文长度与 Content-Length 不一致 (${receivedBytes} !== ${clHeader})`);
     }
     if (spec.magic === 'zip') {
-      if (fullBuf.length < 4 || fullBuf[0] !== 0x50 || fullBuf[1] !== 0x4b) {
+      if (headBuf.length < 4 || headBuf[0] !== 0x50 || headBuf[1] !== 0x4b) {
         throw new Error('文件头不是有效的 ZIP 归档 (PK)');
       }
     } else if (spec.magic === 'sfbk') {
-      const riff = fullBuf.subarray(0, 4).toString('ascii');
-      const sfbk = fullBuf.subarray(8, 12).toString('ascii');
+      const riff = headBuf.subarray(0, 4).toString('ascii');
+      const sfbk = headBuf.subarray(8, 12).toString('ascii');
       if (riff !== 'RIFF' || sfbk !== 'sfbk') {
         throw new Error('文件头不是有效的 SoundFont (RIFF/sfbk)');
       }
     }
 
-    fs.writeFileSync(tempFilePath, fullBuf);
     return {
       assetId: spec.id,
       label: spec.label,
       tempFilePath,
-      sizeBytes: fullBuf.length,
+      sizeBytes: receivedBytes,
     };
   } catch (err) {
     return failWithMeta(err);
@@ -291,7 +302,10 @@ export function listCandidateExtensionFiles(dirPath) {
           const dirFull = path.join(dirPath, fn);
           const manifest = readHostJsonSafe(path.join(dirFull, 'extension.json'));
           const entryName = String(manifest?.entry || 'index.mjs').trim();
-          return fs.existsSync(path.join(dirFull, entryName))
+          const resolvedEntry = entryName && !entryName.includes('\0') ? path.resolve(dirFull, entryName) : '';
+          const relEntry = resolvedEntry ? path.relative(dirFull, resolvedEntry) : '';
+          const entrySafe = Boolean(relEntry && !relEntry.startsWith('..') && !path.isAbsolute(relEntry));
+          return (entrySafe && fs.existsSync(resolvedEntry))
             || fs.existsSync(path.join(dirFull, 'index.mjs'))
             || fs.existsSync(path.join(dirFull, 'index.js'));
         }
@@ -320,6 +334,8 @@ export function createSandboxedPluginHost({
   fetchImpl = globalThis.fetch,
   downloadConnectTimeoutMs = 20_000,
   downloadChunkIdleTimeoutMs = 30_000,
+  getGroupMemberName = null,
+  getGroupMembers = null,
   log = () => {},
 } = {}) {
   const targetDir = extensionsDir ? path.resolve(String(extensionsDir)) : '';
@@ -365,6 +381,42 @@ export function createSandboxedPluginHost({
   let lastExitPromise = Promise.resolve();
   const pending = new Map();
   const activeHostDownloads = new Set();
+  const activeGroupSessions = new Map();
+
+  function canonicalGroupLeaseKey(rawKey) {
+    const parsed = parsePlatformKey(String(rawKey ?? '').trim());
+    return parsed?.kind === 'group' && parsed.id ? parsed.key : '';
+  }
+
+  function extractActiveGroupSessionKey(method, params) {
+    if (method !== 'runCommand' && method !== 'testCommand' && method !== 'runHook' && method !== 'observeMessage') {
+      return '';
+    }
+    return canonicalGroupLeaseKey(params?.ctx?.sessionKey);
+  }
+
+  function acquireGroupSessionLease(leaseKey) {
+    if (!leaseKey) return;
+    activeGroupSessions.set(leaseKey, (activeGroupSessions.get(leaseKey) || 0) + 1);
+  }
+
+  function releaseGroupSessionLease(leaseKey) {
+    if (!leaseKey) return;
+    const next = (activeGroupSessions.get(leaseKey) || 0) - 1;
+    if (next <= 0) activeGroupSessions.delete(leaseKey);
+    else activeGroupSessions.set(leaseKey, next);
+  }
+
+  function writeChildStdin(proc, payloadObj) {
+    if (child !== proc || proc.killed || proc.exitCode !== null) return false;
+    if (!proc.stdin || proc.stdin.destroyed || !proc.stdin.writable) return false;
+    try {
+      proc.stdin.write(`${JSON.stringify(payloadObj)}\n`, 'utf8');
+      return true;
+    } catch {
+      return false;
+    }
+  }
 
   function syncChildRefState(proc = child) {
     if (!proc) return;
@@ -384,6 +436,7 @@ export function createSandboxedPluginHost({
     child = null;
     resources = null;
     stdoutBuf = '';
+    activeGroupSessions.clear();
     for (const ac of activeHostDownloads) {
       try { ac.abort(new Error(reason)); } catch {}
     }
@@ -433,6 +486,7 @@ export function createSandboxedPluginHost({
       stdio: ['pipe', 'pipe', 'pipe'],
       windowsHide: true,
     });
+    proc.stdin?.on?.('error', () => {});
     proc.unref?.();
     proc.stdin?.unref?.();
     proc.stdout?.unref?.();
@@ -442,6 +496,11 @@ export function createSandboxedPluginHost({
     proc.stdout.on('data', (chunk) => {
       if (child !== proc) return;
       stdoutBuf += chunk;
+      if (Buffer.byteLength(stdoutBuf, 'utf8') > MAX_IPC_LINE_BYTES) {
+        log(`[plugin-host] 🛡️ 扩展沙箱单行输出超过 ${MAX_IPC_LINE_BYTES} bytes 上限，已强制终止子进程`);
+        killChild('plugin stdout line overflow', { code: 'EPLUGIN_STDOUT_OVERFLOW' });
+        return;
+      }
       let idx;
       while ((idx = stdoutBuf.indexOf('\n')) !== -1) {
         const line = stdoutBuf.slice(0, idx).trim();
@@ -456,37 +515,77 @@ export function createSandboxedPluginHost({
           const dlBase = resolvedHome && resolvedHome !== targetDir
             ? path.join(resolvedHome, '.hakimi-downloads')
             : path.join(os.tmpdir(), 'hakimi-plugin-downloads');
-          const ac = new AbortController();
-          activeHostDownloads.add(ac);
-          void downloadOfficialAssetOnHost({
-            assetId: reqAssetId,
-            stagingDir: dlBase,
-            fetchImpl,
-            connectTimeoutMs: downloadConnectTimeoutMs,
-            chunkIdleTimeoutMs: downloadChunkIdleTimeoutMs,
-            signal: ac.signal,
-          }).then((dlRes) => {
-            if (child === proc && !proc.killed && proc.exitCode === null) {
+          const dedupKey = `${dlBase}::${reqAssetId}`;
+          let sharedJob = inFlightHostAssetDownloads.get(dedupKey);
+          if (!sharedJob) {
+            const ac = new AbortController();
+            activeHostDownloads.add(ac);
+            sharedJob = downloadOfficialAssetOnHost({
+              assetId: reqAssetId,
+              stagingDir: dlBase,
+              fetchImpl,
+              connectTimeoutMs: downloadConnectTimeoutMs,
+              chunkIdleTimeoutMs: downloadChunkIdleTimeoutMs,
+              signal: ac.signal,
+            }).finally(() => {
+              activeHostDownloads.delete(ac);
+              inFlightHostAssetDownloads.delete(dedupKey);
+            });
+            inFlightHostAssetDownloads.set(dedupKey, sharedJob);
+          }
+          void sharedJob.then((dlRes) => {
+            let replyPayload = dlRes;
+            if (dlRes?.tempFilePath && fs.existsSync(dlRes.tempFilePath)) {
+              const copyPath = `${dlRes.tempFilePath}.${callId}.part`;
               try {
-                proc.stdin.write(`${JSON.stringify({ hostReplyId: callId, ok: true, result: dlRes })}\n`, 'utf8');
+                fs.copyFileSync(dlRes.tempFilePath, copyPath);
+                replyPayload = { ...dlRes, tempFilePath: copyPath };
               } catch {}
-            } else if (dlRes?.tempFilePath) {
+            }
+            if (!writeChildStdin(proc, { hostReplyId: callId, ok: true, result: replyPayload })) {
+              if (replyPayload?.tempFilePath) {
+                try { fs.unlinkSync(replyPayload.tempFilePath); } catch {}
+              }
+            }
+            if (replyPayload !== dlRes && dlRes?.tempFilePath) {
               try { fs.unlinkSync(dlRes.tempFilePath); } catch {}
             }
           }).catch((dlErr) => {
-            if (child === proc && !proc.killed && proc.exitCode === null) {
-              try {
-                proc.stdin.write(`${JSON.stringify({ hostReplyId: callId, ok: false, error: dlErr?.message || String(dlErr) })}\n`, 'utf8');
-              } catch {}
+            writeChildStdin(proc, { hostReplyId: callId, ok: false, error: dlErr?.message || String(dlErr) });
+          });
+          continue;
+        }
+        if (msg && msg.hostCallId != null && (msg.hostMethod === 'getGroupMemberName' || msg.hostMethod === 'getGroupMembers')) {
+          const callId = msg.hostCallId;
+          const reqLeaseKey = canonicalGroupLeaseKey(msg.params?.sessionKey);
+          const leaseAllowed = Boolean(reqLeaseKey) && (activeGroupSessions.get(reqLeaseKey) || 0) > 0;
+          const isNameLookup = msg.hostMethod === 'getGroupMemberName';
+          const emptyResult = isNameLookup ? '' : [];
+          if (!leaseAllowed) {
+            writeChildStdin(proc, { hostReplyId: callId, ok: true, result: emptyResult });
+            continue;
+          }
+          Promise.resolve().then(async () => {
+            if (isNameLookup) {
+              const uid = String(msg.params?.userId ?? '').trim();
+              if (!uid || uid.toLowerCase() === 'all' || typeof getGroupMemberName !== 'function') return '';
+              const name = await getGroupMemberName(reqLeaseKey, uid);
+              return typeof name === 'string' ? name : '';
             }
-          }).finally(() => {
-            activeHostDownloads.delete(ac);
+            if (typeof getGroupMembers !== 'function') return [];
+            const list = await getGroupMembers(reqLeaseKey);
+            return Array.isArray(list) ? list : [];
+          }).then((resVal) => {
+            writeChildStdin(proc, { hostReplyId: callId, ok: true, result: resVal });
+          }).catch(() => {
+            writeChildStdin(proc, { hostReplyId: callId, ok: true, result: emptyResult });
           });
           continue;
         }
         const waiter = pending.get(msg?.id);
         if (!waiter) continue;
         pending.delete(msg.id);
+        releaseGroupSessionLease(waiter.leasedGroupKey);
         clearTimeout(waiter.timer);
         syncChildRefState(proc);
         if (Number.isFinite(msg.resources?.rss) && Number.isFinite(msg.resources?.cpuMs)) {
@@ -561,10 +660,12 @@ export function createSandboxedPluginHost({
     const proc = ensureChild();
     const id = ++rpcSeq;
     const budget = Math.max(200, Number(timeoutMs) || callTimeoutMs);
+    const leasedGroupKey = extractActiveGroupSessionKey(method, params);
     return new Promise((resolve, reject) => {
       const label = method === 'runAction' && params?.actionId ? `${method}:${params.actionId}` : method;
       const timer = setTimeout(() => {
         pending.delete(id);
+        releaseGroupSessionLease(leasedGroupKey);
         timeouts++;
         log(`[plugin-host] 🛡️ 扩展沙箱调用 "${label}" 超时 (${budget}ms)，已终止子进程，下次调用时尝试恢复`);
         killChild(
@@ -576,14 +677,15 @@ export function createSandboxedPluginHost({
         reject(selfErr);
       }, budget);
       timer.unref?.();
-      pending.set(id, { resolve, reject, timer });
+      acquireGroupSessionLease(leasedGroupKey);
+      pending.set(id, { resolve, reject, timer, leasedGroupKey });
       syncChildRefState(proc);
-      try {
-        proc.stdin.write(`${JSON.stringify({ id, method, params })}\n`, 'utf8');
-      } catch (err) {
+      if (!writeChildStdin(proc, { id, method, params })) {
+        const err = new Error('stdin write failed');
         pending.delete(id);
+        releaseGroupSessionLease(leasedGroupKey);
         clearTimeout(timer);
-        killChild(err?.message || 'stdin write failed');
+        killChild(err.message);
         reject(err);
       }
     });

@@ -1129,8 +1129,22 @@ async function runClientTurn({
           if (trajectoryReady) transcriptWatcher.wakeForRpc();
         });
         if (shouldParallelProbeTraj) trajPromise = trajPromise.then(onTrajectory);
+        const zeroProgressNow = () => !firstTextAt
+          && streamedThinkingByStep.size === 0
+          && totalStreamedRespChars === 0
+          && finalResponseText.length === 0
+          && pendingToolBatch.length === 0
+          && toolSteps === 0
+          && !unarchivedForApproval
+          && !sawPlannerSuccess;
         while ((!statusReady || !trajectoryReady) && !turnState?.aborted && !thinkingGuardReason
-          && !stopSampling && Date.now() < Math.min(idleDeadline, absoluteMaxDeadline)) {
+          && !stopSampling && Date.now() < Math.min(
+            idleDeadline,
+            absoluteMaxDeadline,
+            firstOutputStallLimit > 0 && turnDispatchedAt > 0 && zeroProgressNow()
+              ? turnDispatchedAt + firstOutputStallLimit
+              : Infinity,
+          )) {
           const curSprintEnd = Math.min(pollLoopStartedAt + getSprintWindowMs(), idleDeadline, absoluteMaxDeadline);
           const sprint = (inFirstBubbleSprint || thinkingStartByStep.size > 0)
             && Date.now() < curSprintEnd
@@ -1258,7 +1272,8 @@ async function runClientTurn({
       });
       if (
         firstOutputStallLimit > 0
-        && runState === 'RUN_STATE_RUNNING'
+        && (runState === 'RUN_STATE_RUNNING' || !runState)
+        && !waitingOnApproval
         && !hasAnyTurnOutput
         && turnDispatchedAt > 0
         && (Date.now() - turnDispatchedAt) >= firstOutputStallLimit

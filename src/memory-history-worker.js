@@ -20,11 +20,26 @@ function decodeWorkerVector(row, expectedLen) {
   return null;
 }
 
+const stmtCache = new Map();
+function prepareCachedWorker(sql) {
+  let stmt = stmtCache.get(sql);
+  if (!stmt) {
+    if (stmtCache.size >= 16) {
+      const oldest = stmtCache.keys().next().value;
+      if (oldest !== undefined) stmtCache.delete(oldest);
+    }
+    stmt = db.prepare(sql);
+    stmtCache.set(sql, stmt);
+  }
+  return stmt;
+}
+
 parentPort.on('message', ({ sql, args, vector, deadline, limit }) => {
   const best = [];
+  const cap = Math.max(1, Number(limit) || 10);
   const expectedLen = vector?.length || 0;
   try {
-    for (const row of db.prepare(sql).iterate(...args)) {
+    for (const row of prepareCachedWorker(sql).iterate(...args)) {
       if (Date.now() >= deadline) break;
       const v = decodeWorkerVector(row, expectedLen);
       if (!v) continue;
@@ -35,10 +50,14 @@ parentPort.on('message', ({ sql, args, vector, deadline, limit }) => {
         norm += val * val;
       }
       const score = dot / Math.sqrt(norm);
-      if (!Number.isFinite(score) || score <= .05 || (best.length === limit && score <= best.at(-1).score)) continue;
-      best.push({ id: row.id, score, stamp: row.stamp });
-      best.sort((a, b) => b.score - a.score);
-      if (best.length > limit) best.pop();
+      if (!Number.isFinite(score) || score <= .05 || (best.length === cap && score <= best[best.length - 1].score)) continue;
+      const entry = { id: row.id, score, stamp: row.stamp };
+      let pos = best.length;
+      while (pos > 0 && best[pos - 1].score < score) pos--;
+      if (pos < cap) {
+        best.splice(pos, 0, entry);
+        if (best.length > cap) best.pop();
+      }
     }
     parentPort.postMessage(Date.now() >= deadline ? null : best);
   } catch { parentPort.postMessage(null); }

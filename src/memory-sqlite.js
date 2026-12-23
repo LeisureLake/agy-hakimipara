@@ -6,6 +6,7 @@ import { createSelfPromisesAndHistoryMethods } from './memory/self-promises-and-
 import { initSqliteMemorySchema } from './memory/schema-and-migrations.js';
 import { createWikiDlqAndRelationMethods } from './memory/wiki-dlq-and-relations.js';
 import { createRoleBondDiaryMethods } from './memory/role-bond-diary.js';
+import { appendLinkedGroupInjections } from './memory/linked-groups.js';
 /**
  * SQLite 分层长期记忆 + 群友立体画像 + 夜间 Sleep 离线整理 (src/memory-sqlite.js)
  *
@@ -121,6 +122,7 @@ export function createSqliteMemoryEngine({
   getGrowthMood = null,
   getRoleText = null,
   getRoleName = null,
+  querySlangFn = null,
   log = () => {},
 } = {}) {
   fs.mkdirSync(stateDir, { recursive: true });
@@ -128,7 +130,10 @@ export function createSqliteMemoryEngine({
   const db = new DatabaseSync(dbPath);
   let closed = false;
   let affCfg = normalizeAffectionConfig(affectionConfig);
+  let activeQuerySlangFn = typeof querySlangFn === 'function' ? querySlangFn : null;
+  function setQuerySlangFn(fn) { activeQuerySlangFn = typeof fn === 'function' ? fn : null; }
   const recentInjectionTracker = createRecentInjectionTracker();
+  const peerInjectionCooldown = new Map();
   let hasSupersededFactsCache = null;
   const preparedStmtPool = new Map();
   const MAX_PREPARED_STMT_POOL = 320;
@@ -2355,16 +2360,26 @@ export function createSqliteMemoryEngine({
       } catch { return null; }
     }
     return new Promise(resolve => {
-      reader.ref();
-      const timer = setTimeout(() => resolve(null), budget);
-      pendingScan = rows => {
+      const activeReader = reader;
+      activeReader.ref();
+      let settled = false;
+      const finish = (rows, timedOut = false) => {
+        if (settled) return;
+        settled = true;
         clearTimeout(timer);
         pendingScan = null;
-        reader?.unref();
+        activeReader?.unref();
+        if (timedOut && reader === activeReader) {
+          reader = null;
+          try { activeReader.terminate(); } catch {}
+        }
         resolve(rows);
       };
-      try { reader.postMessage({ ...job, deadline: Date.now()+budget }); }
-      catch { pendingScan(null); }
+      const timer = setTimeout(() => finish(null, true), budget);
+      timer.unref?.();
+      pendingScan = rows => finish(rows, false);
+      try { activeReader.postMessage({ ...job, deadline: Date.now() + budget }); }
+      catch { finish(null, false); }
     });
   }
 
@@ -2629,6 +2644,7 @@ export function createSqliteMemoryEngine({
       .all(JSON.stringify(ids), ...plan.scopes, ...plan.crossOwnerArgs);
   }
 
+
   function buildPromptInjection({
     scope = '',
     query = '',
@@ -2642,6 +2658,7 @@ export function createSqliteMemoryEngine({
     delivery = null,
     roleName = '',
     promptProfile = 'standard',
+    linkedGroups = null,
     nowMs = Date.now(),
   } = {}) {
     if (closed) return '';
@@ -2733,6 +2750,16 @@ export function createSqliteMemoryEngine({
         lines.push(renderedLine);
         renderedFacts.push({ line: renderedLine, id: f.id, updated_at: f.updated_at, quoted: !!f.quote });
       }
+    }
+    // Issue #231: 跨平台联动群记忆共享（严格受方向、预算、冷却期与 memberAliases 控制）
+    if (!isPrivate && sc && Array.isArray(linkedGroups) && linkedGroups.length > 0) {
+      appendLinkedGroupInjections({
+        sc, query, maxChars, lines, renderedFacts, canonTrackScope, linkedGroups, nowMs,
+      }, {
+        db, recall, peerInjectionCooldown, expandQqCompatibleScopes,
+        resolveFactOwnerLabel, formatFactByClarity, sanitizeDisplayName,
+        querySlangFn: activeQuerySlangFn,
+      });
     }
     // v20 猫猫自述一致性记忆（SelfFacts）：当被问到自身偏好/身世或当前话题刚好命中猫猫曾立过的人设细节时自动带出
     const qTrim = String(query || '').trim();
@@ -3137,6 +3164,7 @@ export function createSqliteMemoryEngine({
   return {
     dbPath,
     getSqlitePragmaSnapshot,
+    setQuerySlangFn,
     episodes,
     lastSleepTime: () => db.prepareCached('SELECT ran_at FROM sleep_runs ORDER BY id DESC LIMIT 1').get()?.ran_at || 0,
     getSchemaVersion,

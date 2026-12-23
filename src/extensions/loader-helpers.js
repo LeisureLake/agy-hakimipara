@@ -10,6 +10,7 @@ import path from 'node:path';
 import { pathToFileURL } from 'node:url';
 import { hostForEntry } from '../plugin-hosts.js';
 import { normalizeCapabilities, normalizeExtensionModule } from '../extension-modules.js';
+import { parsePlatformKey } from '../platform-key.js';
 import {
   normalizeMenuAliases,
   normalizeMenuCommands,
@@ -607,7 +608,14 @@ export async function reloadExtensionsInProcess({
       const extId = String(manifest?.id || fn).trim().replace(/[^\w.-]/g, '_');
 
       let entryFile = String(manifest?.entry || 'index.mjs').trim();
-      if (!fs.existsSync(path.join(dirFull, entryFile))) {
+      const baseDirResolved = path.resolve(dirFull);
+      const entryResolved = path.resolve(dirFull, entryFile);
+      const entryRel = path.relative(baseDirResolved, entryResolved);
+      if (!entryRel || entryRel.startsWith('..') || path.isAbsolute(entryRel)) {
+        log(`[extensions] 拒绝越界入口路径: ${fn} -> ${entryFile}`);
+        continue;
+      }
+      if (!fs.existsSync(entryResolved)) {
         if (fs.existsSync(path.join(dirFull, 'index.mjs'))) entryFile = 'index.mjs';
         else if (fs.existsSync(path.join(dirFull, 'index.js'))) entryFile = 'index.js';
         else continue;
@@ -971,6 +979,36 @@ export function formatExtensionRegistryEntry(r, { disabledIds, useSandbox, getCo
   };
 }
 
+export function bindExtensionGroupContext(ctx = {}, { getGroupMemberName = null, getGroupMembers = null } = {}) {
+  const base = isPlainObject(ctx) ? ctx : {};
+  const parsed = parsePlatformKey(String(base.sessionKey ?? '').trim());
+  const isGroupSession = parsed?.kind === 'group' && Boolean(parsed.id);
+  const canonKey = isGroupSession ? parsed.key : '';
+  return {
+    ...base,
+    getGroupMemberName: async (targetUserId) => {
+      if (!isGroupSession || typeof getGroupMemberName !== 'function') return '';
+      const uid = String(targetUserId ?? '').trim();
+      if (!uid || uid.toLowerCase() === 'all') return '';
+      try {
+        const name = await getGroupMemberName(canonKey, uid);
+        return typeof name === 'string' ? name : '';
+      } catch {
+        return '';
+      }
+    },
+    getGroupMembers: async () => {
+      if (!isGroupSession || typeof getGroupMembers !== 'function') return [];
+      try {
+        const list = await getGroupMembers(canonKey);
+        return Array.isArray(list) ? list : [];
+      } catch {
+        return [];
+      }
+    },
+  };
+}
+
 export async function dispatchExtensionHook({
   hookTimeoutMs,
   hasActiveHook,
@@ -983,6 +1021,7 @@ export async function dispatchExtensionHook({
   registry,
   disabledIds,
   getConfig,
+  groupReaders = null,
   log,
 }, hookName, ctx, selected, heartSnapshot) {
     let blocked = false;
@@ -1095,7 +1134,7 @@ export async function dispatchExtensionHook({
         const cfg = getConfig(rec.id, { maskSecrets: false });
         const res = await withTimeout(
           fn({
-            ...ctx,
+            ...bindExtensionGroupContext(ctx, groupReaders || {}),
             ...(rec.id === 'hakimi-heart' && hookName === 'onBeforeWake' ? { heartSnapshot } : {}),
             ...(rec.needsMenuCatalog && menuCatalog ? { menuCatalog } : {}),
             config: cfg,

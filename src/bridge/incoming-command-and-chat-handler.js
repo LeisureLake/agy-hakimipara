@@ -134,6 +134,7 @@ export function createIncomingCommandAndChatHandler({
   handleAdminModelCommand = null,
   isSessionAllowedInCurrentMode,
   resolveGroupMemberName,
+  rememberGroupMemberCard = null,
   resolveReplyInfo,
   segmentsToText,
   extractMediaFromSegments,
@@ -533,6 +534,28 @@ export function createIncomingCommandAndChatHandler({
     if (!current()) return { handled: true };
     // 解析期间只准备缓存变更；通过撤回、权限、连接代际检查并轮到本消息时才提交。
     for (const commit of commits) commit();
+    if (kind === 'group' && event?.user_id != null && typeof rememberGroupMemberCard === 'function') {
+      rememberGroupMemberCard(key, event.user_id, event.sender?.card, event.sender?.nickname);
+    }
+    const resolvedAtNames = new Map();
+    if (atPromiseByQq.size > 0) {
+      await Promise.all([...atPromiseByQq.entries()].map(async ([qqKey, atPromise]) => {
+        let timer = null;
+        try {
+          const rawName = await Promise.race([
+            atPromise,
+            new Promise((resolve) => {
+              timer = setTimeout(() => resolve(''), 1500);
+              timer.unref?.();
+            }),
+          ]);
+          const settledName = sanitizeDisplayName(rawName || '');
+          if (settledName) resolvedAtNames.set(qqKey, settledName);
+        } catch {} finally {
+          if (timer) clearTimeout(timer);
+        }
+      }));
+    }
     if (ticket) ticket.dispatching = true;
     const seqRef = event.message_seq != null ? String(event.message_seq) : '';
     const refsToStore = [...new Set([messageRef, seqRef].filter(Boolean))];
@@ -610,6 +633,7 @@ export function createIncomingCommandAndChatHandler({
       quotedMessageId,
       isOwner,
       roleState,
+      resolvedAtNames,
     };
   }
 
@@ -997,6 +1021,7 @@ export function createIncomingCommandAndChatHandler({
       quotedMessageId = null,
       isOwner,
       roleState,
+      resolvedAtNames = null,
     } = prep;
 
     if (remoteTaskRunner) {
@@ -1133,16 +1158,64 @@ export function createIncomingCommandAndChatHandler({
       deferredExtHistoryWriter = null;
       fn();
     };
+    const buildIncomingMentions = ({ includeSelf = false } = {}) => {
+      const list = [];
+      if (!Array.isArray(event?.message)) return list;
+      const effSelf = String(event?.self_id ?? getSelfUserId?.() ?? '').trim();
+      const activeMode = getCurrentMode();
+      const stLocal = (activeMode === 'reserved2' && typeof getSocialV2State === 'function') ? getSocialV2State(key) : null;
+      for (const seg of event.message) {
+        if (seg?.type !== 'at') continue;
+        const qq = String(seg.data?.qq ?? '').trim();
+        if (!qq || qq.toLowerCase() === 'all') continue;
+        const isSelf = Boolean(effSelf && qq === effSelf);
+        if (!includeSelf && isSelf) continue;
+        let nm = sanitizeDisplayName(
+          resolvedAtNames?.get(qq)
+          || seg.data?.name
+          || String(seg.data?.text || '').replace(/^@/, '')
+          || '',
+        );
+        if (!nm && isSelf) {
+          const selfNick = incomingChannel === 'wechat'
+            ? (wechatHealth?.nickname || cfg.wechat?.selfName || '')
+            : (typeof getSelfDisplayName === 'function' ? getSelfDisplayName() : '');
+          nm = sanitizeDisplayName(selfNick || '');
+        }
+        if (!nm && stLocal) {
+          for (const pool of [stLocal.recentMessages, stLocal.unread]) {
+            const hit = Array.isArray(pool) ? pool.findLast((m) => m && String(m.userId ?? '') === qq && m.sender) : null;
+            if (hit) { nm = sanitizeDisplayName(String(hit.sender)); break; }
+          }
+        }
+        list.push(includeSelf ? { userId: qq, name: nm, isSelf } : { userId: qq, name: nm });
+      }
+      return list;
+    };
     if (extensionManager && !isBuiltinIdiomSlash && !isBuiltinVideoSlash) {
-      const extCtx = { sessionKey: key, kind, id, userId: event.user_id, isOwner, text: plainContent, rawText: textContent };
+      const extSenderCard = kind === 'group' ? sanitizeDisplayName(event.sender?.card || '') : '';
+      const extSenderNickname = sanitizeDisplayName(event.sender?.nickname || '');
+      const extSenderLabel = kind === 'group'
+        ? (extSenderCard || extSenderNickname || String(event.user_id))
+        : (extSenderNickname || sanitizeDisplayName(event.sender?.card || '') || '私聊');
+      const extCtx = {
+        sessionKey: key,
+        kind,
+        id,
+        userId: event.user_id,
+        senderName: extSenderLabel,
+        senderCard: extSenderCard,
+        senderNickname: extSenderNickname,
+        mentions: buildIncomingMentions({ includeSelf: true }),
+        isOwner,
+        text: plainContent,
+        rawText: textContent,
+      };
       const formatExtActivity = (raw, maxLen = 60) => {
         const text = String(raw ?? '');
         const redacted = typeof redactSensitiveText === 'function' ? redactSensitiveText(text) : text;
         return truncateText(redacted.replace(/\s*\r?\n\s*/g, ' ').trim(), maxLen);
       };
-      const extSenderLabel = kind === 'group'
-        ? (sanitizeDisplayName(event.sender?.card || event.sender?.nickname) || String(event.user_id))
-        : (sanitizeDisplayName(event.sender?.nickname || event.sender?.card) || '私聊');
       const buildExtHistoryUserMessage = () => ({
         sender: extSenderLabel,
         userId: event.user_id ?? null,
@@ -1296,26 +1369,7 @@ export function createIncomingCommandAndChatHandler({
     const socialV2 = getSocialV2();
     const selfUserId = getSelfUserId();
 
-    const extractNonSelfMentions = () => {
-      const list = [];
-      if (!Array.isArray(event?.message)) return list;
-      const effSelf = String(event?.self_id ?? selfUserId ?? '').trim();
-      const stLocal = (currentMode === 'reserved2' && typeof getSocialV2State === 'function') ? getSocialV2State(key) : null;
-      for (const seg of event.message) {
-        if (seg?.type !== 'at') continue;
-        const qq = String(seg.data?.qq ?? '').trim();
-        if (!qq || qq.toLowerCase() === 'all' || (effSelf && qq === effSelf)) continue;
-        let nm = sanitizeDisplayName(seg.data?.name || String(seg.data?.text || '').replace(/^@/, '') || '');
-        if (!nm && stLocal) {
-          for (const pool of [stLocal.recentMessages, stLocal.unread]) {
-            const hit = Array.isArray(pool) ? pool.findLast((m) => m && String(m.userId ?? '') === qq && m.sender) : null;
-            if (hit) { nm = String(hit.sender); break; }
-          }
-        }
-        list.push({ userId: qq, name: nm });
-      }
-      return list;
-    };
+    const extractNonSelfMentions = () => buildIncomingMentions({ includeSelf: false });
 
     const effSelfIdForBot = String(event?.self_id ?? selfUserId ?? '').trim();
     const explicitAtSelfForBot = Boolean(effSelfIdForBot)

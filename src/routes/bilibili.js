@@ -76,7 +76,7 @@ export function createBilibiliRoutes(ctx) {
               label: cleanName && cleanName !== gid ? `${platLabel} · ${cleanName} (${gid})` : `${platLabel} · ${gid}`,
             });
           };
-          const cachedContacts = typeof ctx.getMemContactsCached === 'function' ? ctx.getMemContactsCached() : null;
+          const cachedContacts = typeof ctx.getMemContactsCached === 'function' ? await ctx.getMemContactsCached() : null;
           for (const g of (Array.isArray(cachedContacts?.groups) ? cachedContacts.groups : [])) {
             pushGroup(g.platform || 'qq', g.group_id ?? g.id, g.group_name ?? g.name);
           }

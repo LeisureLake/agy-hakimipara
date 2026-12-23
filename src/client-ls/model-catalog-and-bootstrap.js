@@ -1149,6 +1149,11 @@ export async function probeClientLsSpeedupHealth({
 }
 
 export function buildFirstTurnSystemEnvelope(_workspaceDir, userPrompt, { onebotServerName = DEFAULT_ONEBOT_SERVER, guidedWake = false } = {}) {
+  const text = String(userPrompt ?? '');
+  const isNonQqTurn = text.includes('【微信') || text.includes('微信私聊') || text.includes('微信群聊') || text.includes('桌面桌宠') || text.includes('[通用适配器]');
+  if (isNonQqTurn) {
+    return [SANDBOX_PROMPT_MARKER, text].filter(Boolean).join('\n\n');
+  }
   const safeServer = String(onebotServerName || DEFAULT_ONEBOT_SERVER).trim() || DEFAULT_ONEBOT_SERVER;
   const chatGuide = [
     '【QQ 聊天极速省流协议（V2-Hybrid 单轮秒回版）】',
@@ -1388,6 +1393,16 @@ export async function createClientConversationWithFallback({
         }
         const effModel = resolvedCascadeCfg?.resolvedModelId || targetModel || requestedModel || 'flash';
         return { convId: casId || '', endpoint: activeEndpoint, effectiveModel: effModel, aborted: true };
+      }
+      if (casId) {
+        try { unregisterSandboxFn(stateDir, casId); } catch {}
+        void callClientLsRpc(
+          activeEndpoint,
+          'exa.language_server_pb.LanguageServerService/DeleteCascadeTrajectory',
+          { cascadeId: casId },
+          3000,
+          fetchImpl,
+        ).catch(() => {});
       }
       const casErrStr = String(casErr?.message || casErr);
       const casBrief = casErrStr.length > 360 ? `${casErrStr.slice(0, 120)} ... ${casErrStr.slice(-240)}` : casErrStr;

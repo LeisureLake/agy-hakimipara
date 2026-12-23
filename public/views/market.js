@@ -39,6 +39,7 @@ function ensureMarketVarsInit() {
     modPublishState = { currentId: '', lastInspected: null, busy: false };
   }
   if (!(window.__installedExtensionsMap instanceof Map)) window.__installedExtensionsMap = new Map();
+  if (!window.__extSchedulerState) window.__extSchedulerState = { enabled: false, allowedExtensions: [], maxAllowed: 8 };
   if (!window.__extCapsuleAliases || typeof window.__extCapsuleAliases !== 'object') {
     window.__extCapsuleAliases = Object.create(null);
   }
@@ -223,7 +224,29 @@ window.setPluginCapsuleHidden = function setPluginCapsuleHidden(extId, hidden, o
   return Boolean(hidden);
 };
 
+const EXT_SCHED_API='/api/extensions/scheduler';
+const getExtSched=()=>window.__extSchedulerState||{enabled:false,allowedExtensions:[],maxAllowed:8};
+const setExtSched=(s)=>{if(s&&typeof s==='object'){window.__extSchedulerState={enabled:s.enabled===true,allowedExtensions:Array.isArray(s.allowedExtensions)?[...s.allowedExtensions]:[],maxAllowed:Number(s.maxAllowed)||8};window.__extSchedulerLoaded=1;}};
+const loadExtSched=(cb)=>{
+  if(window.__extSchedulerLoaded||typeof api!=='function')return;
+  if(!window.__extSchedulerLoading)window.__extSchedulerLoading=Promise.resolve(api(EXT_SCHED_API)).then((r)=>{if(r?.ok&&r.scheduler){setExtSched(r.scheduler);return true;}return false;}).catch(()=>false).finally(()=>{window.__extSchedulerLoading=null;});
+  if(typeof cb==='function')window.__extSchedulerLoading.then((ok)=>{if(ok)cb();});
+};
+let __extSchedSaveChain=Promise.resolve();
+async function saveExtSched(el,body,ok,msg,err){
+  el.disabled=true;
+  const run=async()=>{
+    try{const r=await api(EXT_SCHED_API,'POST',body);if(!r?.ok){err?.();return uiAlert(r?.error||'操作失败');}setExtSched(r.scheduler);ok();showConsoleToast(msg);}
+    catch(e){err?.();return uiAlert(e?.message||'操作失败');}
+    finally{el.disabled=false;}
+  };
+  const task=__extSchedSaveChain.then(run,run);
+  __extSchedSaveChain=task.catch(()=>{});
+  return task;
+}
+
 window.syncInstalledExtensionsData = function syncInstalledExtensionsData(data) {
+  setExtSched(data?.scheduler);
   if (data && Array.isArray(data.extensions)) {
     __lastExtensionsPayload = data;
   }
@@ -833,6 +856,11 @@ window.renderExtensionCapsulePage = function renderExtensionCapsulePage(extId, {
   const statusPill = ext.loadFailed
     ? '<span class="pill r">加载失败</span>'
     : (ext.enabled ? '<span class="pill g">已启用</span>' : '<span class="pill y">已停用</span>');
+  const hasOnTick = Array.isArray(ext.hooks) && ext.hooks.includes('onTick');
+  const ss=getExtSched(),inAllow=Boolean(ss.allowedExtensions?.includes(ext.id)),sa=Boolean(ss.enabled&&inAllow);
+  const schedLabel=sa?'定时调度已授权':(inAllow?'定时调度已入白名单（总开关关）':'定时调度未授权');
+  const schedPill=(hasOnTick&&!ext.loadFailed)?`<span class="pill ${sa?'g':'y'}">${schedLabel}</span>`:'';
+  const schedToggleBtn=(hasOnTick&&!ext.loadFailed)?`<button type="button" class="small${inAllow?'':' primary'}" data-ext-cap-sched="${id}" data-sched-next="${inAllow?0:1}">${inAllow?'关闭':'允许'}定时调度</button>`:'';
   const sourcePill = ext.source === 'market' ? '<span class="pill b">商店插件</span>' : '<span class="pill">本地扩展</span>';
   const hiddenPill = hiddenNow ? '<span class="pill y">已隐藏</span>' : '';
   const capsHtml = (Array.isArray(ext.capabilities) ? ext.capabilities : [])
@@ -873,6 +901,7 @@ window.renderExtensionCapsulePage = function renderExtensionCapsulePage(extId, {
           <span class="pill b">${esc(ext.moduleLabel || '管理与运维')}</span>
           ${sourcePill}
           ${statusPill}
+          ${schedPill}
           ${hiddenPill}
           ${capsHtml}
         </div>
@@ -882,6 +911,7 @@ window.renderExtensionCapsulePage = function renderExtensionCapsulePage(extId, {
       <div class="row" style="gap:8px;flex-wrap:wrap;align-items:center">
         <button type="button" class="small" data-ext-cap-market="1">返回插件商店</button>
         ${publishBtn}
+        ${schedToggleBtn}
         <button type="button" class="small" data-ext-cap-hide="${id}" data-next-hidden="${hiddenNow ? '0' : '1'}">${hiddenNow ? '恢复胶囊' : '隐藏胶囊'}</button>
         ${uninstallControls}
         <button type="button" class="${toggleBtnCls}" data-ext-cap-toggle="${id}" data-ext-next="${ext.enabled ? '0' : '1'}" ${ext.loadFailed ? 'disabled' : ''}>${ext.enabled ? '停用' : '启用'}</button>
@@ -895,6 +925,10 @@ window.renderExtensionCapsulePage = function renderExtensionCapsulePage(extId, {
   pageEl.querySelector('[data-ext-cap-hide]')?.addEventListener('click', (ev) => {
     const btn = ev.currentTarget;
     window.setPluginCapsuleHidden(btn.dataset.extCapHide, btn.dataset.nextHidden === '1');
+  });
+  pageEl.querySelector('[data-ext-cap-sched]')?.addEventListener('click', (ev) => {
+    const b = ev.currentTarget, a = b.dataset.schedNext === '1';
+    return saveExtSched(b, { id: b.dataset.extCapSched, allowed: a }, () => { if (typeof currentConsolePage === 'string' && currentConsolePage === `ext:${clean}`) window.renderExtensionCapsulePage?.(clean); }, `已${a ? '授权' : '取消'} ${clean} 定时调度`);
   });
   pageEl.querySelector('[data-ext-cap-toggle]')?.addEventListener('click', async (ev) => {
     const btn = ev.currentTarget;
@@ -936,6 +970,7 @@ window.renderExtensionCapsulePage = function renderExtensionCapsulePage(extId, {
   if (ext.hasSetupGuide && ext.enabled && !ext.loadFailed && (forceGuide || !guideState)) {
     void fetchExtensionSetupGuide(ext.id, { force: forceGuide });
   }
+  if(hasOnTick&&!ext.loadFailed)loadExtSched(()=>{if(currentConsolePage===`ext:${clean}`)window.renderExtensionCapsulePage?.(clean);});
 };
 
 function marketSourceText(info) {
@@ -1447,6 +1482,16 @@ function renderPluginDiagnostics(stats) {
   </section>`;
 }
 
+function renderExtensionSchedulerCard(){
+  const s=getExtSched(),al=s.allowedExtensions||[],as=new Set(al),im=window.__installedExtensionsMap;
+  const te=im instanceof Map?[...im.values()].filter((e)=>e?.hooks?.includes('onTick')):[];
+  const st=al.filter((id)=>!te.some((e)=>e.id===id));
+  if(!te.length&&!st.length)return '';
+  const chip=(id,lb,ck)=>`<label class="apple-check-chip"><input type="checkbox" data-ext-sched-item="${esc(id)}"${ck?' checked':''}><span>${esc(lb)}</span></label>`;
+  const ch=[...te.map((e)=>chip(e.id,e.capsuleLabel||e.name||e.id,as.has(e.id))),...st.map((id)=>chip(id,`${id}（失效）`,1))].join('');
+  return `<section class="market-diagnostics" data-ext-scheduler-card="1"><div class="row" style="justify-content:space-between;flex-wrap:wrap"><div class="row"><strong>定时调度</strong><span class="pill ${s.enabled?'g':'y'}">${s.enabled?'已开启':'已关闭'}</span></div><button type="button" class="small${s.enabled?'':' primary'}" data-ext-sched-master="1" data-sched-next="${s.enabled?0:1}">${s.enabled?'关闭':'开启'}总开关</button></div><div class="meta u-mt-4">白名单可推主人私聊纯文本（2次/时·6次/天·上限${s.maxAllowed||8}·即时生效）</div><div class="row u-mt-8" style="gap:8px;flex-wrap:wrap">${ch}</div></section>`;
+}
+
 function renderMarketInstalledPanel(sc) {
   if (!sc?.panelInstalled) return;
   if (!marketState) {
@@ -1461,6 +1506,7 @@ function renderMarketInstalledPanel(sc) {
   const localExts = Array.isArray(marketState.localExtensions) ? marketState.localExtensions : [];
   const htmlParts = [
     renderPluginDiagnostics(marketState.stats),
+    renderExtensionSchedulerCard(),
     `<div class="row" style="justify-content:space-between;align-items:center;gap:8px;flex-wrap:wrap">
       <div class="meta">商店已装：<b>${mktInstalled.length}</b> 个 · 本地自有扩展：<b>${localExts.length}</b> 个</div>
       <div class="row" style="gap:8px;flex-wrap:wrap">
@@ -1483,6 +1529,11 @@ function renderMarketInstalledPanel(sc) {
     }));
   }
   patchMarketHtml(sc.panelInstalled, htmlParts.join(''));
+  const mb=sc.panelInstalled.querySelector?.('[data-ext-sched-master]');
+  if(mb)mb.onclick=()=>{const en=mb.dataset.schedNext==='1';return saveExtSched(mb,{enabled:en},()=>renderMarketInstalledPanel(sc),`调度已${en?'开启':'关闭'}`);};
+  for(const c of sc.panelInstalled.querySelectorAll?.('[data-ext-sched-item]')||[]){
+    c.onchange=()=>{const id=c.dataset.extSchedItem,a=!!c.checked;return saveExtSched(c,{id,allowed:a},()=>renderMarketInstalledPanel(sc),`已${a?'授权':'取消'} ${id}`,()=>{c.checked=!a;});};
+  }
   const refresh = sc.panelInstalled.querySelector?.('[data-refresh-diagnostics]');
   if (refresh) refresh.onclick = async () => {
     const snapshot = marketState;
@@ -1492,6 +1543,7 @@ function renderMarketInstalledPanel(sc) {
       if (snapshot !== marketState) return;
       if (!result?.ok) throw new Error(result?.error || '刷新诊断失败');
       snapshot.stats = result.stats;
+      setExtSched(result.scheduler);
       renderMarketInstalledPanel(sc);
     } catch (err) {
       showConsoleToast(err.message);
@@ -1499,6 +1551,7 @@ function renderMarketInstalledPanel(sc) {
       refresh.disabled = false;
     }
   };
+  if(window.__installedExtensionsMap?.size)loadExtSched(()=>{if(currentConsolePage==='market')renderMarketInstalledPanel(sc);});
 }
 
 function renderMarketSourcePanel(sc) {

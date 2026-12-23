@@ -199,6 +199,7 @@
   if (typeof window !== 'undefined' && window.HakimiPollScheduler?.register) {
     window.HakimiPollScheduler.register('ncm-stage-tick', runNcmStageTick, { intervalMs: 1000, pages: ['ncm'] });
   } else {
+    if (ncmTickTimer) clearInterval(ncmTickTimer);
     ncmTickTimer = setInterval(runNcmStageTick, 1000);
   }
 

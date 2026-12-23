@@ -1350,9 +1350,12 @@ export function createDouyinCdpController({
     return switchVideoByDomOrKey('prev');
   }
 
-  async function pause() {
-    const s = await ensureConnectedPage();
+  async function pause({ onlyIfConnected = false } = {}) {
+    // 停止清理不能为暂停而拉起浏览器、打开标签或在读取状态时重连。
+    const s = onlyIfConnected ? session : await ensureConnectedPage();
+    if (onlyIfConnected && (!s || s.closed)) return;
     await s.evalJs('document.querySelectorAll("video").forEach(v => { try { v.pause(); } catch {} }); true;', { userGesture: true });
+    if (onlyIfConnected) return;
     await sleep(120);
     return getPageState();
   }

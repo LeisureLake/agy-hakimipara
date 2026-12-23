@@ -199,8 +199,8 @@ export function createNcmTogetherRoutes(ctx) {
           sendJson({ ok: false, error: 'agent token 无效或缺少绑定会话 key' }, 403);
           return true;
         }
-      } else if (req.headers['x-agent-call'] !== undefined && key && !ctx.isCliProcessIdentityBound?.()) {
-        sendJson({ ok: false, error: '携带会话 key 的智能体调用必须提供有效 agent token' }, 403);
+      } else if (req.headers['x-agent-call'] !== undefined && !ctx.isCliProcessIdentityBound?.()) {
+        sendJson({ ok: false, error: '智能体调用必须提供有效 agent token 与绑定会话 key' }, 403);
         return true;
       }
 

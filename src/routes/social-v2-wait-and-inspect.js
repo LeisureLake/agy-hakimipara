@@ -709,6 +709,7 @@ export function createWaitAndInspectRoutes(ctx) {
                   messageId: fwdRef,
                   isOwner,
                   forceRewatch,
+                  nowMs: typeof ctx.now === 'function' ? ctx.now() : Date.now(),
                 });
                 if (cachedHit && cachedHit[0]) {
                   videos.push({ ...cachedHit[0], index: i + 1, ...(item.summary ? { summary: item.summary } : {}) });
@@ -739,6 +740,7 @@ export function createWaitAndInspectRoutes(ctx) {
                   messageId: fwdRef,
                   isOwner,
                   forceRewatch,
+                  nowMs: typeof ctx.now === 'function' ? ctx.now() : Date.now(),
                 });
                 if (prep.ok) {
                   videos.push({
@@ -1392,6 +1394,7 @@ export function createWaitAndInspectRoutes(ctx) {
           messageId,
           isOwner,
           forceRewatch,
+          nowMs: typeof ctx.now === 'function' ? ctx.now() : Date.now(),
         });
         if (cachedHits && cachedHits.length) {
           sendJson({
@@ -1430,6 +1433,7 @@ export function createWaitAndInspectRoutes(ctx) {
                 messageId,
                 isOwner,
                 forceRewatch,
+                nowMs: typeof ctx.now === 'function' ? ctx.now() : Date.now(),
               });
               if (prep.ok) {
                 results.push({ index: i + 1, ...prep });
@@ -1498,6 +1502,7 @@ export function createWaitAndInspectRoutes(ctx) {
           messageId,
           videoKey,
           note,
+          nowMs: typeof ctx.now === 'function' ? ctx.now() : Date.now(),
         });
         sendJson(saved);
       } catch (err) {

@@ -398,6 +398,187 @@ export function createMemoryV2Routes(ctx) {
       }
     }
 
+    if (url.pathname === '/api/memory-v2/linked-groups') {
+      const normalizeGroupScopeRef = (raw) => {
+        const s = String(raw ?? '').trim();
+        if (!s) return '';
+        let m = /^(qq|wechat):group:([^:\s]+)$/i.exec(s);
+        if (m) return `${m[1].toLowerCase()}:group:${m[2]}`;
+        m = /^group:([^:\s]+)$/i.exec(s);
+        if (m) return `qq:group:${m[1]}`;
+        if (/^\d{4,20}$/.test(s)) return `qq:group:${s}`;
+        return '';
+      };
+      const normalizeLinkedGroupItem = (raw, idx = 0) => {
+        if (!raw || typeof raw !== 'object') return null;
+        const sourceScope = normalizeGroupScopeRef(raw.sourceScope);
+        const targetScope = normalizeGroupScopeRef(raw.targetScope);
+        if (!sourceScope || !targetScope || sourceScope === targetScope) return null;
+        const rawDir = String(raw.direction || 'both').trim().toLowerCase();
+        const direction = (rawDir === 'source_to_target' || rawDir === 'target_to_source') ? rawDir : 'both';
+        const cleanId = String(raw.id || '').trim().replace(/[^\w:<>.=-]/g, '_').slice(0, 64)
+          || `lg_${sourceScope.replace(/[:]/g, '_')}_${targetScope.replace(/[:]/g, '_')}_${idx}`;
+        const aliases = Array.isArray(raw.memberAliases)
+          ? raw.memberAliases
+              .filter((a) => a && typeof a === 'object')
+              .map((a) => ({
+                qqUserId: String(a.qqUserId || '').trim().replace(/\D/g, '').slice(0, 20),
+                wxUserId: String(a.wxUserId || '').trim().slice(0, 64),
+                note: String(a.note || '').trim().slice(0, 40),
+              }))
+              .filter((a) => a.qqUserId || a.wxUserId)
+              .slice(0, 30)
+          : [];
+        return {
+          id: cleanId,
+          enabled: raw.enabled !== false,
+          label: String(raw.label || '').trim().slice(0, 32),
+          sourceScope,
+          targetScope,
+          direction,
+          maxPeerFacts: Math.max(1, Math.min(8, Math.round(Number(raw.maxPeerFacts) || 3))),
+          maxPeerChars: Math.max(80, Math.min(400, Math.round(Number(raw.maxPeerChars) || 240))),
+          peerRepeatCooldownMin: Math.max(0, Math.min(1440, Math.round(Number(raw.peerRepeatCooldownMin ?? 30) || 0))),
+          shareSlang: raw.shareSlang !== false,
+          includePeerRecent: Boolean(raw.includePeerRecent),
+          memberAliases: aliases,
+        };
+      };
+      const normalizeLinkedGroupsAll = (list) => {
+        if (!Array.isArray(list)) return [];
+        const out = [];
+        const seenPairs = new Set();
+        for (let i = 0; i < list.length; i += 1) {
+          const it = normalizeLinkedGroupItem(list[i], i);
+          if (!it) continue;
+          const pairKey = `${it.sourceScope}>>${it.targetScope}`;
+          if (seenPairs.has(pairKey)) continue;
+          seenPairs.add(pairKey);
+          out.push(it);
+          if (out.length >= 50) break;
+        }
+        return out;
+      };
+      const collectAvailableGroups = async () => {
+        const map = new Map();
+        try {
+          const cached = typeof getMemContactsCached === 'function' ? await getMemContactsCached() : null;
+          for (const g of (Array.isArray(cached?.groups) ? cached.groups : [])) {
+            const gid = String(g?.group_id ?? g?.id ?? '').trim();
+            if (!gid) continue;
+            const plat = g?.platform === 'wechat' ? 'wechat' : 'qq';
+            const scope = `${plat}:group:${gid}`;
+            const name = String(g?.group_name || g?.name || '').trim();
+            map.set(scope, {
+              scope,
+              platform: plat,
+              name,
+              label: `[${plat === 'wechat' ? '微信' : 'QQ'}] ${name ? `${name} (${gid})` : gid}`,
+            });
+          }
+          if (cached?.groupMap instanceof Map) {
+            for (const [k, name] of cached.groupMap.entries()) {
+              const ks = String(k || '').trim();
+              if (!ks) continue;
+              const isWx = ks.toLowerCase().startsWith('wechat:');
+              const bare = isWx ? ks.slice('wechat:'.length) : ks;
+              const scope = `${isWx ? 'wechat' : 'qq'}:group:${bare}`;
+              if (!map.has(scope)) {
+                map.set(scope, {
+                  scope,
+                  platform: isWx ? 'wechat' : 'qq',
+                  name: String(name || ''),
+                  label: `[${isWx ? '微信' : 'QQ'}] ${name ? `${name} (${bare})` : bare}`,
+                });
+              }
+            }
+          }
+        } catch {}
+        for (const rawG of (Array.isArray(cfg.allow?.groups) ? cfg.allow.groups : [])) {
+          const scope = normalizeGroupScopeRef(rawG);
+          if (scope && !map.has(scope)) {
+            const isWx = scope.startsWith('wechat:');
+            const bare = scope.split(':')[2] || scope;
+            map.set(scope, {
+              scope,
+              platform: isWx ? 'wechat' : 'qq',
+              name: '',
+              label: `[${isWx ? '微信' : 'QQ'}] 群 ${bare}`,
+            });
+          }
+        }
+        return [...map.values()];
+      };
+
+      if (req.method === 'GET') {
+        const linkedGroups = normalizeLinkedGroupsAll(cfg.socialV2?.memoryV2?.linkedGroups);
+        const availableGroups = await collectAvailableGroups();
+        sendJson({ ok: true, linkedGroups, availableGroups });
+        return true;
+      }
+      if (req.method === 'POST') {
+        const body = (await readBody()) || {};
+        const action = String(body.action || '').trim().toLowerCase();
+        const curList = normalizeLinkedGroupsAll(cfg.socialV2?.memoryV2?.linkedGroups);
+        let nextList = curList;
+        if (action === 'delete') {
+          const targetId = String(body.id || '').trim();
+          if (!targetId) {
+            sendJson({ ok: false, error: '请指定待删除的联动群规则 ID' }, 400);
+            return true;
+          }
+          nextList = curList.filter((x) => x.id !== targetId);
+        } else if (action === 'toggle') {
+          const targetId = String(body.id || '').trim();
+          const hit = curList.find((x) => x.id === targetId);
+          if (!hit) {
+            sendJson({ ok: false, error: '未找到对应的联动群规则' }, 404);
+            return true;
+          }
+          const nextEnabled = typeof body.enabled === 'boolean' ? body.enabled : !hit.enabled;
+          nextList = curList.map((x) => (x.id === targetId ? { ...x, enabled: nextEnabled } : x));
+        } else if (action === 'upsert') {
+          const normItem = normalizeLinkedGroupItem(body.item || body, curList.length);
+          if (!normItem) {
+            sendJson({ ok: false, error: '请填写两个不同且有效的群作用域（例如 qq:group:123456 与 wechat:group:800001）' }, 400);
+            return true;
+          }
+          const idxById = curList.findIndex((x) => x.id === normItem.id);
+          if (idxById >= 0) {
+            nextList = curList.map((x, idx) => (idx === idxById ? normItem : x));
+          } else {
+            const filtered = curList.filter(
+              (x) => !(x.sourceScope === normItem.sourceScope && x.targetScope === normItem.targetScope),
+            );
+            nextList = [...filtered, normItem];
+          }
+          nextList = normalizeLinkedGroupsAll(nextList);
+        } else if (Array.isArray(body.linkedGroups)) {
+          nextList = normalizeLinkedGroupsAll(body.linkedGroups);
+        } else {
+          sendJson({ ok: false, error: '无效的联动群请求参数' }, 400);
+          return true;
+        }
+        const configFile = path.join(ROOT, 'config.json');
+        const file = readConfigObject(configFile);
+        file.socialV2 = {
+          ...(file.socialV2 ?? {}),
+          memoryV2: {
+            ...(file.socialV2?.memoryV2 ?? {}),
+            linkedGroups: nextList,
+          },
+        };
+        atomicWriteJson(configFile, file);
+        if (!cfg.socialV2 || typeof cfg.socialV2 !== 'object') cfg.socialV2 = {};
+        if (!cfg.socialV2.memoryV2 || typeof cfg.socialV2.memoryV2 !== 'object') cfg.socialV2.memoryV2 = {};
+        cfg.socialV2.memoryV2.linkedGroups = nextList;
+        const availableGroups = await collectAvailableGroups();
+        log(`控制台：跨平台联动群记忆规则已更新（共 ${nextList.length} 组）`);
+        sendJson({ ok: true, linkedGroups: nextList, availableGroups });
+        return true;
+      }
+    }
+
     if (req.method === 'GET' && url.pathname === '/api/memory-v2/overview') {
       const groupId = String(url.searchParams.get('groupId') ?? '').trim();
       const scope = String(url.searchParams.get('scope') ?? '').trim();
@@ -1154,8 +1335,9 @@ export function createMemoryV2Routes(ctx) {
         const uid = speakerId || (privM ? privM[1] : '');
         const groupScope = grpM ? scope : 'global';
         const dmScope = uid ? (privM ? scope : `private:${uid}`) : scope;
-        const groupPrompt = sqliteMemory.buildPromptInjection({ scope: groupScope, query, speakerId: uid });
-        const dmPrompt = sqliteMemory.buildPromptInjection({ scope: dmScope, query, speakerId: uid });
+        const lgCfg = cfg.socialV2?.memoryV2?.linkedGroups || [];
+        const groupPrompt = sqliteMemory.buildPromptInjection({ scope: groupScope, query, speakerId: uid, linkedGroups: lgCfg });
+        const dmPrompt = sqliteMemory.buildPromptInjection({ scope: dmScope, query, speakerId: uid, linkedGroups: lgCfg });
         const groupExplain = hasExplain
           ? sqliteMemory.explainRecall({ scope: groupScope, query, speakerId: uid, limit: 4, includeDm: false })
           : null;
@@ -1172,7 +1354,7 @@ export function createMemoryV2Routes(ctx) {
           explain: mode === 'dm' ? dmExplain : groupExplain,
         });
       } else {
-        const prompt = sqliteMemory.buildPromptInjection({ scope, query, speakerId });
+        const prompt = sqliteMemory.buildPromptInjection({ scope, query, speakerId, linkedGroups: cfg.socialV2?.memoryV2?.linkedGroups || [] });
         const explain = hasExplain ? sqliteMemory.explainRecall({ scope, query, speakerId, limit: 4 }) : null;
         sendJson({ ok: true, prompt, explain });
       }
