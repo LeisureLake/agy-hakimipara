@@ -1,13 +1,13 @@
 {
   "schema": 1,
-  "generatedAt": "2026-12-22T14:12:22.799Z",
+  "generatedAt": "2026-12-23T07:20:44.591Z",
   "assetsBase": "https://raw.githubusercontent.com/LeisureLake/agy-hakimipara/mods-registry/",
   "modules": [
     {
       "id": "agy-multiturn",
       "name": "AGY 连续任务 · 多轮对话桥",
-      "version": "0.1.0",
-      "description": "面向主人的 Antigravity 连续多轮远程任务扩展，支持从 QQ 发起并持续追问同一 Antigravity 会话，兼容 NapCat / LLOneBot / Lagrange / OpenQQ / SnowLuma 等任意标准 OneBot v11 正向 HTTP 后端，内置独立后台执行器、0-Token 控制命令与控制台沙箱面板。",
+      "version": "0.2.1",
+      "description": "面向主人的 Antigravity 连续多轮远程任务扩展，支持从 QQ 发起、随时切后台/挂起恢复日常聊天（不中断运行中轮次）并随时接回同一 Antigravity 会话，兼容 NapCat / LLOneBot / Lagrange / OpenQQ / SnowLuma 等任意标准 OneBot v11 正向 HTTP 后端，内置独立后台执行器、0-Token 控制命令与控制台沙箱面板。",
       "module": "daily",
       "capsuleId": "agy-multiturn",
       "capsuleLabel": "连续任务",
@@ -30,16 +30,16 @@
         "network",
         "onebot"
       ],
-      "path": "packages/agy-multiturn-v0.1.0.zip",
-      "sha256": "d527d00287cf748123fd702e81100ab7d1ffddce4aca8c4bfe7f2bf9081220ae",
-      "sizeBytes": 36474,
+      "path": "packages/agy-multiturn-v0.2.1.zip",
+      "sha256": "30a80dc7679b434d9535d1331938128a3b0286f81d6bbd3a30b2d363c4ac3c41",
+      "sizeBytes": 41183,
       "publishedAt": "2026-12-22",
-      "updatedAt": "2026-12-22"
+      "updatedAt": "2026-12-23"
     },
     {
       "id": "cat-farm",
       "name": "猫猫农场（测试中）",
-      "version": "1.2.2",
+      "version": "1.2.3",
       "description": "仅限QQ主人私聊的0-Token省额度户外猫猫花园：2×2逐格开垦至4×5，品质驱动成长，支持免斜杠自然语言、定时/条件主动巡园、行为标签双向已读日志、系统心情联动与高清实拍海报。",
       "module": "daily",
       "capsuleId": "cat-farm",
@@ -60,11 +60,11 @@
         "network",
         "onebot"
       ],
-      "path": "packages/cat-farm-v1.2.2.zip",
-      "sha256": "a7b927f7c4def608303facc190c570945980dd3bb75212dfe97d78e732d4a507",
-      "sizeBytes": 1785489,
+      "path": "packages/cat-farm-v1.2.3.zip",
+      "sha256": "a7c229b2eaf2030bd8600db8816d810e49fff2fb2b446fb542ea341d099a8933",
+      "sizeBytes": 1785796,
       "publishedAt": "2026-12-16",
-      "updatedAt": "2026-12-17"
+      "updatedAt": "2026-12-23"
     },
     {
       "id": "fluidsynth-composer",
@@ -131,7 +131,7 @@
     {
       "id": "hakimi-autostart-launcher",
       "name": "伴随自启 · 全家桶极速启动器",
-      "version": "1.1.0",
+      "version": "1.1.1",
       "description": "默认关闭自启、看门狗和 QQ 自动登录。启用后可启动本机程序、运行脚本、读写配置并访问网络，请只添加可信目标。可随 AGY 哈基米控制台启动并行拉起 SnowLuma、QQ（支持自动登录）、新版微信（Weixin 4.x）及任意自定义程序/脚本/网页，内置掉线自愈看门狗、QQ↔微信互为掉线通知、可视化管理面板与毫秒级状态探针。",
       "module": "ops",
       "capsuleId": "hakimi-autostart-launcher",
@@ -157,11 +157,11 @@
         "filesystem",
         "network"
       ],
-      "path": "packages/hakimi-autostart-launcher-v1.1.0.zip",
-      "sha256": "08305363d92293c7beec092dd3d1e2b1d6e438090c0d5ea6df09de016378b9f2",
-      "sizeBytes": 43041,
+      "path": "packages/hakimi-autostart-launcher-v1.1.1.zip",
+      "sha256": "1316d5fbce5b99119dd1c0c7c34f4bf343fc0d40ce057ffebb07273aa58ed01e",
+      "sizeBytes": 46723,
       "publishedAt": "2026-12-20",
-      "updatedAt": "2026-12-22"
+      "updatedAt": "2026-12-23"
     },
     {
       "id": "hakimi-heart",
@@ -390,8 +390,8 @@
     {
       "id": "quota-sense",
       "name": "基米 · 额度自知",
-      "version": "1.0.0",
-      "description": "让猫猫自己知道实时 Gemini 5小时与本周剩余额度及回满时间，被随口问到或低电量时用她自己的猫娘口吻自然回答，不拦截聊天、不用死板指令模板。",
+      "version": "1.1.0",
+      "description": "让猫猫自己知道实时 Gemini 5小时与本周剩余额度及回满时间（支持 5 小时与周额度双独立自觉阈值），被随口问到或低电量时用她自己的猫娘口吻自然回答，不拦截聊天、不用死板指令模板。",
       "module": "daily",
       "capsuleId": "quota-sense",
       "capsuleLabel": "额度自知",
@@ -411,11 +411,11 @@
         "filesystem",
         "process"
       ],
-      "path": "packages/quota-sense-v1.0.0.zip",
-      "sha256": "6d7c73663b2daa1b12cbc224694b449a11da9c6355d79e7f051fbf3123097ed4",
-      "sizeBytes": 8472,
+      "path": "packages/quota-sense-v1.1.0.zip",
+      "sha256": "30545b70ef83e0fec36647cfb70ed386d89bdbdbdbde604d4bc9e71e76ab6505",
+      "sizeBytes": 9117,
       "publishedAt": "2026-12-21",
-      "updatedAt": "2026-12-21"
+      "updatedAt": "2026-12-23"
     }
   ],
   "revoked": []
