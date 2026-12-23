@@ -335,6 +335,7 @@ export function createDouyinWatchManager({
   };
   let loopTimer = null;
   let activeStepEpoch = null;
+  let decisionPending = false;
   let starting = null;
   let watchStartEpoch = 0;
   // 管理界面只比较已生效的启停，初始化期间尚未开始观看。
@@ -511,6 +512,9 @@ export function createDouyinWatchManager({
       };
 
       if (typeof decideFn === 'function') {
+        // 停止不会撤销已发出的请求。跨轮共用一个决策名额，忙时留给下次调度。
+        if (decisionPending) return;
+        decisionPending = true;
         try {
           const topTopics = state.interests.slice(0, 6).map((i) => i.topic).join('、') || '暂无';
           const llmOut = await decideFn({
@@ -534,6 +538,8 @@ export function createDouyinWatchManager({
         } catch (err) {
           if (!isCurrent()) return;
           log(`[douyin-watch] 轻量决策失败，回退默认切下一条: ${err?.message ?? err}`);
+        } finally {
+          decisionPending = false;
         }
       }
 

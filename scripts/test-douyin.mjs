@@ -270,6 +270,36 @@ test('douyin-watch: 换轮后丢弃旧观察、决策、分享和搜索结果，
   }
 });
 
+test('douyin-watch: 快速重启不叠加决策，不排队、不切片，旧请求结束后下个调度恢复', async t => {
+  for (const reject of [false, true]) {
+    const old = Promise.withResolvers();
+    let requests = 0, skips = 0;
+    const watch = createRoundWatch(t, {
+      observeVideo: async () => ({ state: { title: '模拟片段' } }),
+      nextVideo: async () => { skips++; },
+    }, {
+      decideFn: async () => ++requests === 1 ? old.promise : { action: 'continue' },
+    });
+    for (let i = 0; i < 3; i++) {
+      if (i) await watch.stopAutonomousWatch('切换');
+      await watch.startAutonomousWatch();
+      await new Promise(setImmediate);
+    }
+    assert.equal(requests, 1);
+    if (reject) old.reject(new Error('模拟超时'));
+    else old.resolve({ action: 'stop' });
+    await new Promise(setImmediate);
+    assert.equal(watch.getWatchStatus().running, true);
+    assert.equal(watch.getWatchSnapshot().stepsDone, 0);
+    assert.equal(watch.getWatchSnapshot().history.length, 0);
+    assert.equal(skips, 0);
+    assert.equal(requests, 1);
+    await watch.runOneWatchStep();
+    assert.equal(requests, 2);
+    assert.equal(watch.getWatchSnapshot().stepsDone, 1);
+  }
+});
+
 test('douyin-cdp: 自动抓帧在读取状态或截图中断线时跳过，保留其他错误和手动刷新行为', async t => {
   const stateDir = fs.mkdtempSync(path.join(os.tmpdir(), 'dy-frame-'));
   const original = globalThis.WebSocket;
@@ -384,6 +414,7 @@ function loadStopView(api) {
     dyLiveFrameImg: {}, dyLiveFrameTime: {}, dyLiveOverlayPill: { dataset: {} },
     dyConnBadge: {}, dyCurrentVideoInfo: {}, navDouyinBadge: {},
     dyRefreshBtn: { addEventListener(_, fn) { this.click = fn; } },
+    dyLiveMonitor: { style: {}, addEventListener(_, fn) { this.click = fn; } },
   };
   const ctx = {
     api, window: {}, esc: String, showConsoleToast() {}, setTimeout() {}, clearTimeout() {},
@@ -636,6 +667,92 @@ test('douyin-view: 本机核对迟于下一次启动返回时不得覆盖新状�
   await stopping;
   assert.match(ui.dyWatchBadge.textContent, /观看中/);
   assert.match(feedback.textContent, /已启动/);
+});
+
+const stopReceipt = { ok: true, watch: { running: false, stopReason: '停止', pauseStatus: 'confirmed' } };
+
+test('douyin-view: 先交付停止回执并恢复按钮，核对超时后忽略迟到的结果', async () => {
+  const check = Promise.withResolvers();
+  const { ctx, button, ui, feedback } = loadStopView(path => path.endsWith('/stop') ? stopReceipt : check.promise);
+  let expire;
+  ctx.setTimeout = (fn, ms) => { if (ms <= 2000) expire = fn; };
+  const stopping = button.click();
+  await new Promise(setImmediate);
+  assert.match(feedback.textContent || '', /停止时视频已暂停/);
+  assert.equal(button.disabled, false);
+  assert.equal(ui.navDouyinBadge.textContent, '待确认');
+  assert.ok(expire);
+  expire();
+  await stopping;
+  check.resolve({ ok: true, watch: { running: true, epoch: 3, remainSec: 30 } });
+  await new Promise(setImmediate);
+  assert.match(ui.dyWatchBadge.textContent, /未确认/);
+});
+
+test('douyin-view: 核对失败不采信停止生效前已显示的运行帧', async () => {
+  const stop = Promise.withResolvers();
+  const { ctx, button, ui, feedback } = loadStopView(async path => {
+    if (path.endsWith('/stop')) return stop.promise;
+    if (path.endsWith('/state')) throw new Error('核对失败');
+    return { ok: true, watch: { running: true, epoch: 1, remainSec: 10 },
+      result: { state: { hasVideo: true, paused: true } } };
+  });
+  const stopping = button.click();
+  await ctx.pullDouyinLiveFrame();
+  assert.match(ui.dyWatchBadge.textContent, /观看中/);
+  stop.resolve(stopReceipt);
+  await stopping;
+  assert.equal(ui.navDouyinBadge.textContent, '待确认');
+  assert.doesNotMatch(feedback.textContent, /新一轮/);
+});
+
+test('douyin-view: 迟到的完整刷新不能覆盖停止后核对到的新轮次', async () => {
+  for (const beforeReceipt of [true, false]) {
+    const stop = Promise.withResolvers(), check = Promise.withResolvers(), status = Promise.withResolvers();
+    const { ctx, button, ui } = loadStopView(path => {
+      if (path.endsWith('/stop')) return stop.promise;
+      if (path.endsWith('/state')) return check.promise;
+      return status.promise;
+    });
+    ui.dyAutoLiveFrame = { checked: false };
+    const stopping = button.click();
+    if (!beforeReceipt) { stop.resolve(stopReceipt); await new Promise(setImmediate); }
+    const refresh = ctx.refreshDouyinAdmin();
+    if (beforeReceipt) stop.resolve(stopReceipt);
+    check.resolve({ ok: true, watch: { running: true, epoch: 3, remainSec: 30 } });
+    await stopping;
+    assert.match(ui.dyWatchBadge.textContent, /观看中/);
+    status.resolve({ ok: true, watch: { running: false, epoch: 2, remainSec: 0 } });
+    await refresh;
+    assert.match(ui.dyWatchBadge.textContent, /观看中/);
+    assert.equal(ui.navDouyinBadge.textContent, '刷片中');
+  }
+});
+
+test('douyin-view: 停止后旧画面只作上次采样，手动刷新后恢复点按切换', async () => {
+  const actions = [];
+  const { ctx, button, ui } = loadStopView(async (path, _, body) => {
+    if (path.endsWith('/stop')) return stopReceipt;
+    if (path.endsWith('/state')) return { ok: true, watch: { running: false, epoch: 2, remainSec: 0 } };
+    if (path.endsWith('/action')) actions.push(body.action);
+    return { ok: true, result: { state: { hasVideo: true, paused: false } } };
+  });
+  ctx.renderDouyinPreviewFrame('YWJj');
+  ctx.applyDouyinLiveStateOnly({ hasVideo: true, paused: true });
+  await button.click();
+  await ctx.runDouyinLiveSyncTick();
+  ui.dyLiveMonitor.click();
+  assert.deepEqual(actions, []);
+  assert.match(ui.dyLiveOverlayPill.textContent, /上次采样/);
+  // 浏览器仍在，但连接探测可能没有读到播放器。
+  ctx.renderDouyinStatus({ runtime: { connected: true, state: null } });
+  ui.dyLiveMonitor.click();
+  assert.deepEqual(actions, []);
+  await ctx.pullDouyinLiveFrame({ silent: false });
+  assert.doesNotMatch(ui.dyLiveOverlayPill.textContent, /上次采样/);
+  ui.dyLiveMonitor.click();
+  assert.deepEqual(actions, ['frame', 'pause']);
+  await new Promise(setImmediate);
 });
 
 test('douyin-view: 桥接重启后完整状态刷新可重新接受从零开始的轮次', async () => {
