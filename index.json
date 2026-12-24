@@ -1,6 +1,6 @@
 {
   "schema": 1,
-  "generatedAt": "2026-12-24T18:08:14.392Z",
+  "generatedAt": "2026-12-24T19:00:44.492Z",
   "assetsBase": "https://raw.githubusercontent.com/LeisureLake/agy-hakimipara/mods-registry/",
   "modules": [
     {
@@ -667,7 +667,7 @@
     {
       "id": "sing-cover",
       "name": "专属音色自然点歌",
-      "version": "1.0.2",
+      "version": "1.0.3",
       "description": "识别主人自然语言点歌并现场翻唱/清唱（随包内置零依赖 hakimi_singer.py 本地服务端与一键启动脚本，支持成品曲库缓存秒发与自定义 Demucs/Seed-VC 合成接入）。",
       "module": "behavior",
       "capsuleId": "sing-cover",
@@ -682,9 +682,9 @@
       "capabilities": [
         "network"
       ],
-      "path": "packages/sing-cover-v1.0.2.zip",
-      "sha256": "14199c00c468bcdb8097670410f6548bc5ac683853f16b820487bf0ac8a07a95",
-      "sizeBytes": 13231,
+      "path": "packages/sing-cover-v1.0.3.zip",
+      "sha256": "0264b2d1fb489193d35f28ea8186ba65b42b9217fe49b5e7fd967c7139159929",
+      "sizeBytes": 14810,
       "publishedAt": "2026-12-24",
       "updatedAt": "2026-12-24"
     },
