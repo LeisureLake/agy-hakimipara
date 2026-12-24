@@ -1,37 +1,37 @@
 # 专属音色自然点歌 (`sing-cover`)
 
 - 插件 ID：`sing-cover`
-- 版本：`1.0.1`
+- 版本：`1.0.2`
 - 所属模块：`behavior`（聊天行为）
 - 声明权限：`network`
 
-## 使用前置条件（重要）
+## 快速启动本地后端（随包内置，零第三方 Python 依赖）
 
-本插件是 **纯前端桥接扩展**，安装包内 **不包含** 翻唱推理引擎或模型权重。使用前需在本地自行部署并启动兼容下述 HTTP 协议的翻唱后端服务（`hakimi-singer`，默认监听 `http://127.0.0.1:3199`）：
+本插件已在 `server/` 目录随包提供原创零依赖 Python 兼容服务端 `hakimi_singer.py` 与一键启动脚本：
 
-- **后端开放说明**：`hakimi-singer` 目前为本地自部署伴奏分离 + 声纹转换工作流（基于开源 [Demucs](https://github.com/facebookresearch/demucs) 与 [Seed-VC](https://github.com/Plachtaa/seed-vc)），尚未随控制台打包分发，需具备本地 Python 3.10+、FFmpeg 及推荐 NVIDIA CUDA 显卡环境。
-- **音色说明**：不强制依赖 BreezeBlue 授权——只需为本地后端提供任意 5～15 秒清晰干声参考音频（`.wav`），即可使用用户自备音色或 BreezeBlue 导出音频进行翻唱/清唱。
+1. **Windows PowerShell**：
+   ```powershell
+   cd "<DATA_DIR>\extensions\sing-cover\server"
+   .\start-singer.ps1
+   ```
+2. **macOS / Linux**：
+   ```bash
+   cd "<DATA_DIR>/extensions/sing-cover/server"
+   bash ./start-singer.sh
+   ```
+3. **验证服务就绪**：
+   ```bash
+   curl http://127.0.0.1:3199/healthz
+   ```
+   返回 `{"ok": true, ...}` 后，在控制台插件设置点击「检查本地唱歌服务状态」即可显示在线。
 
-## 后端 HTTP 协议与就绪验收
+## 曲库缓存与翻唱合成接入
 
-1. **健康检查 `GET /healthz`**
-   - 预期返回 `200 OK` 及 JSON：
-     ```json
-     { "ok": true, "refVoiceReady": true, "busy": false, "cachedCount": 0 }
-     ```
-   - 终端验证命令：`curl http://127.0.0.1:3199/healthz`
-2. **提交点歌任务 `POST /jobs/sing`**
-   - 请求体：`{ "sessionKey": "...", "song": "晴天", "acappella": false, "sendToQQ": true, "sendCachedDirectly": true }`
-   - 预期返回：`{ "status": "cached" | "queued" | "busy", "voiceName"?: "...", "currentSong"?: "...", "sentDirectly"?: true }`
+- **方式 A（零显卡立即可用 · 成品曲库缓存）**：将准备好的成品歌声 `.wav` / `.mp3` / `.ogg` / `.silk` 放入 `server/cache/`（或通过 `HAKIMI_SINGER_CACHE_DIR` 指向控制台语音库目录），文件名包含歌名（如 `晴天_伴奏.wav`、`晴天_清唱.wav`），点歌时自动命中并触发 `qq_send_voice` 秒发。
+- **方式 B（接入本地 Demucs + Seed-VC 实时翻唱）**：将 5～15 秒干声参考音频放到 `server/ref_voice.wav`（无需 BreezeBlue 强制授权，自备音色或 BreezeBlue 导出干声均可），并设置环境变量 `HAKIMI_SINGER_SYNTH_CMD` 指向你的合成命令模板（支持 `{song}`、`{mode}`、`{output}`、`{ref}` 占位符）。
 
 ## 可用命令
 
 - `/唱 <歌名>`：带伴奏演唱指定歌曲（默认仅主人可用）
 - `/清唱 <歌名>`：纯人声清唱指定歌曲
 - `/唱歌状态`：查看本地 `hakimi-singer` 在线状态、声纹就绪与缓存数
-
-## 常见状态诊断
-
-- **`ECONNREFUSED`（端口未监听）**：说明本地未启动 `hakimi-singer` 后端或端口配置与后端不一致。
-- **`TIMEOUT`（请求超时）**：说明本地服务响应过慢、正在阻塞或端口被其他程序占用。
-- **`HTTP_ERROR` / `INVALID_RESPONSE`**：端口上运行的服务不是兼容 `/healthz` 的 `hakimi-singer` 接口。
