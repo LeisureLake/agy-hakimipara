@@ -314,28 +314,39 @@ function readJsonSafe(filePath) {
 
 let lastValidBanStore = null;
 
-function isUserBannedByGroupBan(sessionKey, userId, isOwner) {
-  if (isOwner) return false;
-  const uid = String(userId ?? '').trim();
-  if (!uid) return false;
-  let banStore = null;
-  if (!fs.existsSync(BAN_STORE_FILE)) {
-    lastValidBanStore = null;
-    return false;
-  }
-  try {
-    const parsed = JSON.parse(fs.readFileSync(BAN_STORE_FILE, 'utf8').replace(/^\uFEFF/, ''));
-    if (parsed && typeof parsed === 'object') {
-      banStore = parsed;
-      lastValidBanStore = parsed;
-    }
-  } catch {
-    banStore = lastValidBanStore;
-  }
+function checkBanStoreActive(banStore, sessionKey, uid) {
   if (!banStore || typeof banStore !== 'object') return false;
   const now = Date.now();
   const active = (rec) => Boolean(rec && (!rec.expiresAt || Number(rec.expiresAt) <= 0 || Number(rec.expiresAt) > now));
   return active(banStore.groups?.[sessionKey]?.[uid]) || active(banStore.global?.[uid]);
+}
+
+function isUserBannedByGroupBan(sessionKey, userId, isOwner) {
+  if (isOwner) return false;
+  const uid = String(userId ?? '').trim();
+  if (!uid) return false;
+  let rawText;
+  try {
+    rawText = fs.readFileSync(BAN_STORE_FILE, 'utf8');
+  } catch (err) {
+    if (err?.code === 'ENOENT') {
+      lastValidBanStore = null;
+      return false;
+    }
+    if (!lastValidBanStore) return true;
+    return checkBanStoreActive(lastValidBanStore, sessionKey, uid);
+  }
+  try {
+    const parsed = JSON.parse(rawText.replace(/^\uFEFF/, ''));
+    if (parsed && typeof parsed === 'object' && !Array.isArray(parsed)) {
+      lastValidBanStore = parsed;
+      return checkBanStoreActive(parsed, sessionKey, uid);
+    }
+  } catch {
+    // 封禁状态解析异常时回退历史有效快照；冷启动无快照时按 fail-closed 跳过
+  }
+  if (!lastValidBanStore) return true;
+  return checkBanStoreActive(lastValidBanStore, sessionKey, uid);
 }
 
 function normalizeNamePriority(config) {
@@ -621,9 +632,15 @@ function handleLuckDraw({ sessionKey, kind, userId, senderName, config }) {
   const store = loaded.store;
   const platform = detectPlatform(sessionKey);
   const uid = String(userId ?? '').trim();
+  const rawKey = `${platform}:${uid}`;
   const userKey = resolveCanonicalUserKey(sessionKey, uid, config);
 
   let rec = store.users[userKey];
+  if (!rec && userKey !== rawKey && store.users[rawKey]) {
+    rec = store.users[rawKey];
+    store.users[userKey] = rec;
+    delete store.users[rawKey];
+  }
   const isRepeat = Boolean(rec);
   if (!rec) {
     rec = drawFortune(config);
@@ -662,8 +679,14 @@ function handleLuckDraw({ sessionKey, kind, userId, senderName, config }) {
           }
         }
       }
-    } else if (displayName && displayName !== uid && grp.entries[uid].name !== displayName) {
-      grp.entries[uid].name = displayName;
+    } else {
+      if (displayName && displayName !== uid && grp.entries[uid].name !== displayName) {
+        grp.entries[uid].name = displayName;
+      }
+      if (Number(grp.entries[uid].score) !== Number(rec.score)) {
+        grp.entries[uid].score = rec.score;
+        recalcGroupKing(grp);
+      }
     }
   }
 
@@ -996,15 +1019,30 @@ export default {
         if (kind === 'group') {
           const grp = store.groups[sessionKey];
           const memberIds = Object.keys(grp?.entries || {});
+          const targetCanonKeys = new Set();
+          const targetRawKeys = new Set();
           for (const uid of memberIds) {
-            delete store.users[resolveCanonicalUserKey(sessionKey, uid, config)];
-            delete store.users[`${platform}:${uid}`];
-            for (const otherGrp of Object.values(store.groups)) {
-              if (otherGrp && otherGrp !== grp && otherGrp.entries?.[uid]) {
-                delete otherGrp.entries[uid];
-                recalcGroupKing(otherGrp);
+            const canonKey = resolveCanonicalUserKey(sessionKey, uid, config);
+            const rawKey = `${platform}:${uid}`;
+            targetCanonKeys.add(canonKey);
+            targetRawKeys.add(rawKey);
+            delete store.users[canonKey];
+            delete store.users[rawKey];
+          }
+          for (const [otherSk, otherGrp] of Object.entries(store.groups)) {
+            if (otherSk === sessionKey || !otherGrp?.entries) continue;
+            const otherPlatform = detectPlatform(otherSk);
+            let changed = false;
+            for (const otherUid of Object.keys(otherGrp.entries)) {
+              const otherCanon = resolveCanonicalUserKey(otherSk, otherUid, config);
+              const otherRaw = `${otherPlatform}:${otherUid}`;
+              if (targetCanonKeys.has(otherCanon) || targetRawKeys.has(otherRaw)) {
+                delete otherGrp.entries[otherUid];
+                delete store.users[otherRaw];
+                changed = true;
               }
             }
+            if (changed) recalcGroupKing(otherGrp);
           }
           delete store.groups[sessionKey];
           saveStore(store);
@@ -1021,13 +1059,27 @@ export default {
       const uid = resolved.id;
       const canonKey = resolveCanonicalUserKey(sessionKey, uid, config);
       const rawKey = `${platform}:${uid}`;
-      const existedUser = Boolean(store.users[canonKey] || store.users[rawKey]);
+      let existedUser = Boolean(store.users[canonKey] || store.users[rawKey]);
       delete store.users[canonKey];
       delete store.users[rawKey];
       let removedFromGroups = 0;
-      for (const grp of Object.values(store.groups)) {
-        if (grp?.entries?.[uid]) {
-          delete grp.entries[uid];
+      for (const [grpSk, grp] of Object.entries(store.groups)) {
+        if (!grp?.entries) continue;
+        const grpPlatform = detectPlatform(grpSk);
+        let removedInGroup = false;
+        for (const entryUid of Object.keys(grp.entries)) {
+          const entryCanon = resolveCanonicalUserKey(grpSk, entryUid, config);
+          const entryRaw = `${grpPlatform}:${entryUid}`;
+          if (entryCanon === canonKey || entryRaw === rawKey) {
+            delete grp.entries[entryUid];
+            if (store.users[entryRaw]) {
+              delete store.users[entryRaw];
+              existedUser = true;
+            }
+            removedInGroup = true;
+          }
+        }
+        if (removedInGroup) {
           recalcGroupKing(grp);
           removedFromGroups += 1;
         }
@@ -1078,7 +1130,11 @@ export default {
       description: '查看北京时间今日已抽签成员与各群排行榜',
       run: async () => {
         const today = getBeijingDateKey();
-        const store = loadStore(today);
+        const loaded = loadStore(today);
+        if (!loaded.ok) {
+          return { error: '⚠️ 今日人品存储文件暂时无法读取，请稍后再试' };
+        }
+        const store = loaded.store;
         return {
           date: today,
           storeFile: STORE_FILE,
