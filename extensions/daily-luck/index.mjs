@@ -105,6 +105,21 @@ function resolveCanonicalUserKey(sessionKey, userId, config = null) {
   return `${platform}:${uid}`;
 }
 
+function resolveCanonicalKeyForStoreKey(storeKey, config = null) {
+  const key = String(storeKey ?? '').trim();
+  const sep = key.indexOf(':');
+  if (sep <= 0) return key;
+  const platform = key.slice(0, sep);
+  const uid = key.slice(sep + 1);
+  if (platform === 'wechat') {
+    return resolveCanonicalUserKey('wechat:private:0', uid, config);
+  }
+  if (platform === 'qq') {
+    return resolveCanonicalUserKey('private:0', uid, config);
+  }
+  return key;
+}
+
 const DEFAULT_CANDIDATES = [
   '摸鱼', '点外卖', '抽卡', '熬夜', '女装', '肯德基', '麦当劳', '写代码',
   '水群', '喝奶茶', '打排位', '补番', '听歌', '早睡', '拼多多', '偷懒',
@@ -636,10 +651,17 @@ function handleLuckDraw({ sessionKey, kind, userId, senderName, config }) {
   const userKey = resolveCanonicalUserKey(sessionKey, uid, config);
 
   let rec = store.users[userKey];
-  if (!rec && userKey !== rawKey && store.users[rawKey]) {
-    rec = store.users[rawKey];
-    store.users[userKey] = rec;
-    delete store.users[rawKey];
+  if (!rec) {
+    for (const candidateKey of Object.keys(store.users)) {
+      if (candidateKey === userKey) continue;
+      if (candidateKey === rawKey || resolveCanonicalKeyForStoreKey(candidateKey, config) === userKey) {
+        if (!rec && store.users[candidateKey]) {
+          rec = store.users[candidateKey];
+          store.users[userKey] = rec;
+        }
+        delete store.users[candidateKey];
+      }
+    }
   }
   const isRepeat = Boolean(rec);
   if (!rec) {
@@ -684,8 +706,15 @@ function handleLuckDraw({ sessionKey, kind, userId, senderName, config }) {
         grp.entries[uid].name = displayName;
       }
       if (Number(grp.entries[uid].score) !== Number(rec.score)) {
+        const prevKingId = grp.kingId;
         grp.entries[uid].score = rec.score;
         recalcGroupKing(grp);
+        if (showKingNotice && grp.kingId && grp.kingId !== prevKingId) {
+          const newKingName = grp.entries[grp.kingId]?.name || grp.kingId;
+          kingNotice = prevKingId
+            ? `👑 运气王换人了：[${newKingName}] (${grp.kingScore})`
+            : `👑 暂居本群运气王：[${newKingName}] (${grp.kingScore})`;
+        }
       }
     }
   }
@@ -1029,6 +1058,11 @@ export default {
             delete store.users[canonKey];
             delete store.users[rawKey];
           }
+          for (const storeKey of Object.keys(store.users)) {
+            if (targetRawKeys.has(storeKey) || targetCanonKeys.has(resolveCanonicalKeyForStoreKey(storeKey, config))) {
+              delete store.users[storeKey];
+            }
+          }
           for (const [otherSk, otherGrp] of Object.entries(store.groups)) {
             if (otherSk === sessionKey || !otherGrp?.entries) continue;
             const otherPlatform = detectPlatform(otherSk);
@@ -1059,9 +1093,13 @@ export default {
       const uid = resolved.id;
       const canonKey = resolveCanonicalUserKey(sessionKey, uid, config);
       const rawKey = `${platform}:${uid}`;
-      let existedUser = Boolean(store.users[canonKey] || store.users[rawKey]);
-      delete store.users[canonKey];
-      delete store.users[rawKey];
+      let existedUser = false;
+      for (const storeKey of Object.keys(store.users)) {
+        if (storeKey === canonKey || storeKey === rawKey || resolveCanonicalKeyForStoreKey(storeKey, config) === canonKey) {
+          delete store.users[storeKey];
+          existedUser = true;
+        }
+      }
       let removedFromGroups = 0;
       for (const [grpSk, grp] of Object.entries(store.groups)) {
         if (!grp?.entries) continue;
