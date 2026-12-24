@@ -1,0 +1,60 @@
+{
+  "id": "anti-prompt-injector",
+  "name": "提示词注入防护盾 · PTD 4.1",
+  "version": "1.0.0",
+  "description": "移植自 oyxning/astrbot_plugin_antipromptinjector (AGPL-3.0)：内置 PTD 4.1 启发式检测引擎（28+特征正则、6种反编码解码、0-100评分）、四档防御模式、违规临时封禁与赛博安全态势运维面板。",
+  "module": "ops",
+  "capsuleId": "anti-prompt-injector",
+  "capsuleLabel": "防注入护盾",
+  "tags": [
+    "安全防护",
+    "防提示词注入",
+    "PTD",
+    "运维审计",
+    "AstrBot移植"
+  ],
+  "author": "LumineStory / oyxning (Ported by guyuedai)",
+  "license": "AGPL-3.0",
+  "homepage": "https://github.com/oyxning/astrbot_plugin_antipromptinjector",
+  "api": 1,
+  "minPluginVersion": "4.1.6",
+  "requires": [],
+  "capabilities": [
+    "filesystem"
+  ],
+  "menuGroup": "安全运维",
+  "menuAliases": [
+    "防注入",
+    "安全",
+    "PTD",
+    "越狱防护"
+  ],
+  "menuCommands": [
+    {
+      "cmd": "/防注入状态",
+      "usage": "/防注入状态",
+      "desc": "查看当前防御模式、阈值与安全拦截统计",
+      "scope": "all"
+    },
+    {
+      "cmd": "/防注入检测",
+      "usage": "/防注入检测 <待测文本>",
+      "desc": "使用 PTD 4.1 引擎在线测试文本的风险评分与命中特征",
+      "scope": "all"
+    },
+    {
+      "cmd": "/防注入日志",
+      "usage": "/防注入日志 [条数]",
+      "desc": "查看近期安全审计日志（仅主人）",
+      "scope": "all",
+      "ownerOnly": true
+    },
+    {
+      "cmd": "/防注入解封",
+      "usage": "/防注入解封 <用户ID>",
+      "desc": "解除指定用户的临时违规拦截（仅主人）",
+      "scope": "all",
+      "ownerOnly": true
+    }
+  ]
+}
