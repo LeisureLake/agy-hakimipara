@@ -6,6 +6,8 @@ const STICKER_WRITES = new Set([
   '/api/socialV2/send-sticker',
 ]);
 const BILI_READS = new Set(['/api/bili/agent/video', '/api/bili/agent/search']);
+const BILI_DIGEST_POSTS = new Set(['/api/socialV2/send-bili-digest-forward']);
+const BILI_DIGEST_GETS = new Set(['/api/socialV2/bili-digest-status']);
 
 export function classifyExternalSessionRequest(req, pathname, {
   isLoopback, isSidecarReq, lookupSocialSession, lookupBiliSession,
@@ -18,6 +20,9 @@ export function classifyExternalSessionRequest(req, pathname, {
   if (externalBiliDm) {
     return { allowed: /^bili-dm:\d{1,20}$/.test(lookupBiliSession(token)?.[0] ?? ''), externalBiliDm };
   }
+  const biliDigestRoute = (req.method === 'POST' && BILI_DIGEST_POSTS.has(pathname))
+    || (req.method === 'GET' && BILI_DIGEST_GETS.has(pathname));
+  if (biliDigestRoute) return { allowed: Boolean(lookupSocialSession(token)), externalBiliDm };
   const stickerRoute = (req.method === 'GET' && pathname === '/api/socialV2/sticker-list')
     || (req.method === 'POST' && STICKER_WRITES.has(pathname));
   if (stickerRoute) return { allowed: Boolean(lookupSocialSession(token)), externalBiliDm };

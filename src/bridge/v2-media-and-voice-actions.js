@@ -1178,8 +1178,43 @@ export function createMediaAndVoiceActions(deps) {
     return { messageId: data?.message_id ?? null, bytes: buf.length };
   }
 
+  function isAmbiguousOrCancelledSendErr(err) {
+    const code = String(err?.code || '').trim();
+    const name = String(err?.name || '').trim();
+    if (
+      code === 'ONEBOT_RECONFIGURED'
+      || code === 'ONEBOT_RESET'
+      || code === 'ONEBOT_CLOSED'
+      || code === 'ETIMEDOUT'
+      || code === 'ABORT_ERR'
+      || code === 'ECONNRESET'
+      || code === 'EPIPE'
+      || code === 'SEND_GUARD_BLOCKED'
+      || code === 'DEADLINE_EXCEEDED'
+      || name === 'AbortError'
+      || name === 'TimeoutError'
+    ) {
+      return true;
+    }
+    const msg = String(err?.message ?? err ?? '');
+    return /超时|timeout|timed?\s*out|已断开|发送已取消|socket|ECONNRESET|EPIPE|aborted|network\s*error/i.test(msg);
+  }
+
+  function isSafeToFallbackSendErr(err) {
+    if (!err || isAmbiguousOrCancelledSendErr(err)) return false;
+    if (err._notSentOverWs === true) return true;
+    if (err.name === 'OneBotApiError') return true;
+    if (typeof err.retcode === 'number') return true;
+    if (err.response?.status === 'failed') return true;
+    const msg = String(err?.message ?? err ?? '');
+    return /unsupported|not\s*support|不支持|invalid\s*(?:node|segment|file|param|video)|retcode=|OneBot\s+HTTP\s+\S+\s+响应\s+4\d\d/i.test(msg);
+  }
+
   async function sendBiliDigestForwardV2(key, options = {}) {
-    const assertSendAllowed = captureSendGuard(key, { ai: options.ai !== false, explicitAllow: true });
+    const internalGuard = captureSendGuard(key, { ai: options.ai !== false, explicitAllow: true });
+    const assertSendAllowed = typeof options.assertSendAllowed === 'function'
+      ? () => { options.assertSendAllowed(); internalGuard(); }
+      : internalGuard;
     const parts = parsePlatformKey(key);
     if (!parts) throw new Error(`无效会话 key: ${key}`);
     const { kind, id } = parts;
@@ -1188,23 +1223,16 @@ export function createMediaAndVoiceActions(deps) {
     const shouldAudit = typeof shouldAuditKey === 'function' ? shouldAuditKey(key) : true;
     const rawSummary = stripHiddenProactiveTags(String(options.summary ?? '')).trim().slice(0, 2400);
     if (!rawSummary) throw new Error('summary 不能为空');
-    const summaryGuard = evaluateReplyGuard(rawSummary, { shouldAudit, hasKnownTokenFragment });
-    if (!summaryGuard.allowed || SENSITIVE_RE.test(rawSummary)) {
-      throw new Error(`安全护栏拦截：省流总结包含疑似敏感内容（${summaryGuard.reason || 'sensitive'}）`);
-    }
-    const safeSummary = redactKnownTokensOnly(rawSummary);
-
     const rawTitle = stripHiddenProactiveTags(String(options.title ?? '')).trim().slice(0, 120);
-    if (rawTitle) {
-      const titleGuard = evaluateReplyGuard(rawTitle, { shouldAudit, hasKnownTokenFragment });
-      if (!titleGuard.allowed || SENSITIVE_RE.test(rawTitle)) {
-        throw new Error(`安全护栏拦截：视频标题包含疑似敏感内容（${titleGuard.reason || 'sensitive'}）`);
-      }
-    }
+    const rawAuthor = stripHiddenProactiveTags(String(options.author ?? '')).trim().slice(0, 48);
+    const rawDuration = stripHiddenProactiveTags(String(options.durationText ?? '')).trim().slice(0, 24);
+    const rawUrl = String(options.url ?? '').trim();
+
+    const safeSummary = redactKnownTokensOnly(rawSummary);
     const safeTitle = redactKnownTokensOnly(rawTitle);
-    const safeAuthor = redactKnownTokensOnly(String(options.author ?? '').trim().slice(0, 48));
-    const safeDuration = String(options.durationText ?? '').trim().slice(0, 24);
-    const safeUrl = String(options.url ?? '').trim();
+    const safeAuthor = redactKnownTokensOnly(rawAuthor);
+    const safeDuration = redactKnownTokensOnly(rawDuration);
+    const safeUrl = redactKnownTokensOnly(rawUrl);
 
     let validatedVideo = null;
     if (options.videoFilePath && options.includeVideo !== false) {
@@ -1259,19 +1287,43 @@ export function createMediaAndVoiceActions(deps) {
       selfNickname: selfName,
     };
     const textNodes = buildBiliDigestForwardNodes(baseNodeOpts);
+    const fullRenderedText = textNodes
+      .flatMap((n) => (Array.isArray(n?.data?.content) ? n.data.content : []))
+      .filter((seg) => seg?.type === 'text')
+      .map((seg) => String(seg?.data?.text ?? ''))
+      .join('\n');
+    const rawAuditText = [rawTitle, rawAuthor, rawDuration, rawUrl, rawSummary].filter(Boolean).join('\n');
+    const fullGuard = evaluateReplyGuard(fullRenderedText, { shouldAudit, hasKnownTokenFragment });
+    const rawGuard = evaluateReplyGuard(rawAuditText, { shouldAudit, hasKnownTokenFragment });
+    if (!fullGuard.allowed || !rawGuard.allowed || SENSITIVE_RE.test(fullRenderedText) || SENSITIVE_RE.test(rawAuditText)) {
+      const reason = fullGuard.reason || rawGuard.reason || 'sensitive';
+      throw new Error(`安全护栏拦截：省流合并转发内容包含疑似敏感信息（${reason}）`);
+    }
+
     const forwardAction = isPrivate ? 'send_private_forward_msg' : 'send_group_forward_msg';
     const msgAction = isPrivate ? 'send_private_msg' : 'send_group_msg';
     const targetParam = isPrivate ? { user_id: Number(id) } : { group_id: Number(id) };
-    const isNonFallbackErr = (err) => {
-      const code = String(err?.code || '').trim();
-      return code === 'ONEBOT_RECONFIGURED' || code === 'ONEBOT_RESET' || code === 'ONEBOT_CLOSED';
+    const deadlineAt = Number(options.deadlineAt) > 0 ? Number(options.deadlineAt) : 0;
+    const computeCallTimeout = (defaultMs, { isFirstSend = false } = {}) => {
+      if (!deadlineAt) return defaultMs;
+      const rem = deadlineAt - Date.now();
+      if (isFirstSend && rem < 3000) {
+        const err = new Error('省流合并转发超出端到端时间预算，已取消发送');
+        err.code = 'DEADLINE_EXCEEDED';
+        throw err;
+      }
+      return Math.max(5000, Math.min(defaultMs, rem));
     };
 
     const sendOnQueue = async () => {
       assertSendAllowed();
       const targetBot = getBotForKey(key);
       if (!validatedVideo) {
-        const resp = await targetBot.call(forwardAction, { ...targetParam, messages: textNodes }, { timeoutMs: 30000 });
+        const resp = await targetBot.call(
+          forwardAction,
+          { ...targetParam, messages: textNodes },
+          { timeoutMs: computeCallTimeout(30000, { isFirstSend: true }) },
+        );
         rememberSelfSentMessageId(key, resp?.message_id);
         return {
           messageId: resp?.message_id ?? null,
@@ -1289,7 +1341,11 @@ export function createMediaAndVoiceActions(deps) {
 
       try {
         const primaryNodes = buildBiliDigestForwardNodes({ ...baseNodeOpts, videoFileArg: primaryArg });
-        const resp = await targetBot.call(forwardAction, { ...targetParam, messages: primaryNodes }, { timeoutMs: 90000 });
+        const resp = await targetBot.call(
+          forwardAction,
+          { ...targetParam, messages: primaryNodes },
+          { timeoutMs: computeCallTimeout(90000, { isFirstSend: true }) },
+        );
         rememberSelfSentMessageId(key, resp?.message_id);
         return {
           messageId: resp?.message_id ?? null,
@@ -1299,11 +1355,16 @@ export function createMediaAndVoiceActions(deps) {
           bytes: validatedVideo.bytes,
         };
       } catch (firstErr) {
-        if (isNonFallbackErr(firstErr)) throw firstErr;
+        if (!isSafeToFallbackSendErr(firstErr)) throw firstErr;
         if (useBase64) {
+          assertSendAllowed();
           try {
             const retryNodes = buildBiliDigestForwardNodes({ ...baseNodeOpts, videoFileArg: fileUrlArg });
-            const resp = await targetBot.call(forwardAction, { ...targetParam, messages: retryNodes }, { timeoutMs: 90000 });
+            const resp = await targetBot.call(
+              forwardAction,
+              { ...targetParam, messages: retryNodes },
+              { timeoutMs: computeCallTimeout(90000) },
+            );
             rememberSelfSentMessageId(key, resp?.message_id);
             return {
               messageId: resp?.message_id ?? null,
@@ -1313,24 +1374,54 @@ export function createMediaAndVoiceActions(deps) {
               bytes: validatedVideo.bytes,
             };
           } catch (retryErr) {
-            if (isNonFallbackErr(retryErr)) throw retryErr;
+            if (!isSafeToFallbackSendErr(retryErr)) throw retryErr;
           }
         }
       }
 
-      // 协议端不支持合并转发内嵌 video 节点：降级为「文字合并转发 + 单独补发 MP4 视频」
-      const fwdResp = await targetBot.call(forwardAction, { ...targetParam, messages: textNodes }, { timeoutMs: 30000 });
+      // 协议端明确不支持合并转发内嵌 video 节点：降级为「文字合并转发 + 单独补发 MP4 视频」
+      assertSendAllowed();
+      const fwdResp = await targetBot.call(
+        forwardAction,
+        { ...targetParam, messages: textNodes },
+        { timeoutMs: computeCallTimeout(30000) },
+      );
       rememberSelfSentMessageId(key, fwdResp?.message_id);
       let vidResp;
       try {
-        vidResp = await targetBot.call(msgAction, { ...targetParam, message: [{ type: 'video', data: { file: primaryArg } }] }, { timeoutMs: 90000 });
-      } catch (vidErr) {
-        if (isNonFallbackErr(vidErr)) throw vidErr;
-        if (useBase64) {
-          vidResp = await targetBot.call(msgAction, { ...targetParam, message: [{ type: 'video', data: { file: fileUrlArg } }] }, { timeoutMs: 90000 });
-        } else {
-          throw vidErr;
+        assertSendAllowed();
+        try {
+          vidResp = await targetBot.call(
+            msgAction,
+            { ...targetParam, message: [{ type: 'video', data: { file: primaryArg } }] },
+            { timeoutMs: computeCallTimeout(90000) },
+          );
+        } catch (vidErr) {
+          if (useBase64 && isSafeToFallbackSendErr(vidErr)) {
+            assertSendAllowed();
+            vidResp = await targetBot.call(
+              msgAction,
+              { ...targetParam, message: [{ type: 'video', data: { file: fileUrlArg } }] },
+              { timeoutMs: computeCallTimeout(90000) },
+            );
+          } else {
+            throw vidErr;
+          }
         }
+      } catch (finalVidErr) {
+        const vidMsg = String(finalVidErr?.message ?? finalVidErr);
+        const isGuardErr = finalVidErr?.code === 'SEND_GUARD_BLOCKED' || /发送已取消/.test(vidMsg);
+        return {
+          messageId: fwdResp?.message_id ?? null,
+          videoMessageId: null,
+          mode: 'forward_text_only_video_failed',
+          videoIncluded: false,
+          videoEmbeddedInForward: false,
+          partialSuccess: true,
+          videoError: vidMsg.slice(0, 200),
+          videoSendAmbiguous: isAmbiguousOrCancelledSendErr(finalVidErr) && !isGuardErr,
+          bytes: 0,
+        };
       }
       rememberSelfSentMessageId(key, vidResp?.message_id);
       return {

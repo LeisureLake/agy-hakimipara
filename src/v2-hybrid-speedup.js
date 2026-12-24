@@ -858,7 +858,7 @@ const ACTION_TOOL_TO_CATEGORY = new Map([
   ['qq_codex_generate_image', 'imageGen'],
   ['qq_send_self_image', 'imageGen'],
   ['qq_extract_and_send_video', 'videoExtract'],
-  ['qq_send_bili_digest_forward', 'bili'],
+  ['qq_send_bili_digest_forward', 'biliDigest'],
   ['codex_generate_image', 'imageGen'],
   ['qq_share_music', 'music'],
   ['qq_compose_music', 'music'],
@@ -927,6 +927,7 @@ export function resolveTurnReadOnlyPolicy({
   if (sniff.needsMusic) allowedCategories.push('music');
   if (sniff.needsReminder) allowedCategories.push('reminder');
   if (sniff.needsBili) allowedCategories.push('bili');
+  if (sniff.needsBiliDigest) allowedCategories.push('biliDigest');
   if (sniff.needsVideoExtract) allowedCategories.push('videoExtract');
   if (sniff.needsPoke) allowedCategories.push('poke');
   if (sniff.needsStickerOp) allowedCategories.push('stickerOp');
@@ -1501,6 +1502,15 @@ export function sniffWakePromptIntents({
   const imageIntentCorpus = currentToolParts.length > 0 ? currentToolParts.join('\n') : corpus;
 
   const needsBili = /^bili/i.test(reason) || BILI_INTENT_RE.test(corpus);
+  const needsBiliDigest = Boolean(needsBili && hasExplicitBiliDigestIntent({
+    unreadMessages,
+    recentMessages,
+    wakeReason: reason,
+    isPrivate,
+    isOwner,
+    directedWake,
+    selfNames,
+  }));
   const needsVideoExtract = SOCIAL_EXTERNAL_VIDEO_URL_RE.test(corpus) || VIDEO_EXTRACT_VERB_RE.test(corpus);
   const needsImageGen = isBootstrap || IMAGE_GEN_INTENT_RE.test(imageIntentCorpus) || hasDynamicRoleDrawIntent(imageIntentCorpus, selfNames);
   const needsImageDelivery = isBootstrap || IMAGE_DELIVERY_INTENT_RE.test(imageIntentCorpus);
@@ -1526,6 +1536,7 @@ export function sniffWakePromptIntents({
     return {
       lazyActive: false,
       needsBili: true,
+      needsBiliDigest: true,
       needsVideoExtract: true,
       needsImageGen: true,
       needsImageDelivery: true,
@@ -1564,6 +1575,7 @@ export function sniffWakePromptIntents({
   return {
     lazyActive: true,
     needsBili,
+    needsBiliDigest,
     needsVideoExtract,
     needsImageGen,
     needsImageDelivery,
@@ -1584,7 +1596,7 @@ export function sniffWakePromptIntents({
     needsMemeCheck,
     suspectedMeme,
     hasSpecialWriteIntent: Boolean(
-      needsImageGen || needsImageDelivery || needsVideoExtract || needsMusic || needsReminder || needsTrpg || needsVoice
+      needsImageGen || needsImageDelivery || needsVideoExtract || needsBiliDigest || needsMusic || needsReminder || needsTrpg || needsVoice
       || needsPoke || needsStickerOp || needsReactionOrRecall || needsForward || needsQzone,
     ),
     compactLazyHint,

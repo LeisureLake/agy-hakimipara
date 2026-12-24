@@ -338,6 +338,7 @@ const EXT_STICKER_INTENT_RE = /表情|贴纸|斗图|梗图|偷图/i;
 const EXT_STICKER_NOTE_RE = /备注|标签|用法|用途|打标/i;
 const EXT_STICKER_COLLECT_RE = /偷图|(?:收藏|收下|存下|存进|收录|保存).{0,14}(?:图|表情|贴纸|这张|那张)|(?:图|表情|贴纸).{0,14}(?:收藏|收下|存下|存进|收录|保存)|(?:把|将).{0,16}(?:这张|这图|这只|那张).{0,14}(?:收藏|收下|存下|存进|收录|保存)/i;
 const EXT_BILI_INTENT_RE = /bilibili\.com|b23\.tv|bili2233\.cn|\bBV[0-9A-Za-z]{10}\b|\bav\d{4,}\b|B站|哔哩哔哩|UP主|弹幕/i;
+const EXT_BILI_DIGEST_INTENT_RE = /(?:省流|省个流|帮省流|课代表|总结|概括|剧透|速览|打包|合并转发|聊天记录)/i;
 const EXT_VIDEO_EXTRACT_INTENT_RE = /https?:\/\/(?:[\w-]+\.)?(?:weibo\.com|weibo\.cn|t\.cn|sinaurl\.cn|xiaohongshu\.com|xhslink\.com|douyin\.com|iesdouyin\.com|x\.com|twitter\.com)\/|(?:提取|解析|扒|搬).{0,10}视频|打不开.{0,14}(?:视频|微博)/i;
 const EXT_COMPOSE_INTENT_RE = /(?:编曲|作曲|写(?:一)?首(?:曲|歌|BGM|旋律|钢琴|音乐)|编(?:一)?首|弹(?:一)?首|配乐|伴奏|八音盒|\bmidi\b|hakimi_score)/i;
 
@@ -378,7 +379,9 @@ export function sniffExternalToolIntents(promptText = '', { hasBridgeSessionAuth
   if (hasBridgeSessionAuth && EXT_BILI_INTENT_RE.test(activeText)) {
     matchedTools.add('bili_read_video');
     matchedTools.add('bili_search_videos');
-    matchedTools.add('qq_send_bili_digest_forward');
+    if (EXT_BILI_DIGEST_INTENT_RE.test(activeText)) {
+      matchedTools.add('qq_send_bili_digest_forward');
+    }
   }
   if (hasBridgeSessionAuth && EXT_COMPOSE_INTENT_RE.test(activeText)) {
     matchedTools.add('qq_compose_music');
@@ -769,22 +772,38 @@ export function buildDefaultExternalChatToolset({
     }
 
     if (toolName === 'qq_send_bili_digest_forward') {
+      if (!filteredTools.some((tool) => tool.name === toolName)) {
+        return { ok: false, error: '当前回合未检出省流打包意图，未授权调用省流合并转发' };
+      }
       const target = String(args?.target || args?.url || args?.bvid || '').trim();
       const summary = String(args?.summary || '').trim();
       if (!target || !summary) return { ok: false, error: '缺少 target 或 summary' };
-      return callBridgeApi('/api/socialV2/send-bili-digest-forward', {
-        method: 'POST',
-        body: {
-          key: cleanSessionKey,
-          target,
-          summary,
-          ...(args?.title ? { title: String(args.title).slice(0, 120) } : {}),
-          ...(args?.author ? { author: String(args.author).slice(0, 48) } : {}),
-          ...(args?.durationText ? { durationText: String(args.durationText).slice(0, 24) } : {}),
-          ...(args?.includeVideo !== undefined ? { includeVideo: Boolean(args.includeVideo) } : {}),
-        },
-        timeoutMs: 120_000,
-      });
+      try {
+        return await callBridgeApi('/api/socialV2/send-bili-digest-forward', {
+          method: 'POST',
+          body: {
+            key: cleanSessionKey,
+            target,
+            summary,
+            timeoutMs: 155_000,
+            ...(args?.title ? { title: String(args.title).slice(0, 120) } : {}),
+            ...(args?.author ? { author: String(args.author).slice(0, 48) } : {}),
+            ...(args?.durationText ? { durationText: String(args.durationText).slice(0, 24) } : {}),
+            ...(args?.includeVideo !== undefined ? { includeVideo: Boolean(args.includeVideo) } : {}),
+          },
+          timeoutMs: 185_000,
+        });
+      } catch (err) {
+        const msg = String(err?.message ?? err);
+        if (/超时|timeout|aborted|中断/i.test(msg)) {
+          return {
+            ok: false,
+            deliveryState: 'unknown',
+            error: `发送 B 站省流合并转发等待超时：${msg}（投递可能仍在进行中，请勿盲目重复发送）`,
+          };
+        }
+        return { ok: false, error: msg };
+      }
     }
 
     if (toolName === 'qq_send_web_image') {

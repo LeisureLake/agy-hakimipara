@@ -1534,7 +1534,7 @@ export function createSocialV2MediaRoutes(ctx) {
     }
     if (await handleWechatSendFileRoute(ctx, req, url, { readBody, sendJson, reserveGroupImageQuotaSync })) return true;
     if (await handleExtractAndSendVideoRoute(ctx, req, url, { readBody, sendJson, reserveGroupImageQuotaSync })) return true;
-    if (await handleSendBiliDigestForwardRoute(ctx, req, url, { readBody, sendJson })) return true;
+    if (await handleSendBiliDigestForwardRoute(ctx, req, url, { readBody, sendJson, reserveGroupImageQuotaSync })) return true;
     return await handleWaitAndInspectRoutes(req, res, url, { readBody, sendJson, closedAgentMedia });
   };
 }

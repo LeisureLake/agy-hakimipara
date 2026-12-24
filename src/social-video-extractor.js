@@ -866,7 +866,7 @@ async function resolveDouyinShareVideo(initialUrl, reqOpts) {
   };
 }
 
-async function resolveBilibiliVideo(initialUrl, reqOpts) {
+async function resolveBilibiliVideo(initialUrl, reqOpts, { page = 0, maxDurationSec = 0 } = {}) {
   let workingUrl = initialUrl;
   if (/b23\.tv/i.test(new URL(initialUrl).hostname)) {
     const r = await ssrfSafeRequest(initialUrl, { ...reqOpts, headers: { 'User-Agent': PC_UA } });
@@ -875,6 +875,10 @@ async function resolveBilibiliVideo(initialUrl, reqOpts) {
   const bvMatch = /(BV[0-9A-Za-z]{10})/.exec(workingUrl);
   const avMatch = /(?:\/av|[?&]aid=)(\d+)/i.exec(workingUrl);
   if (!bvMatch && !avMatch) throw new Error('未能从 B 站链接中识别出 BV 号或 av 号');
+  const urlPageMatch = /[?&]p=(\d{1,4})\b/i.exec(workingUrl) || /[?&]p=(\d{1,4})\b/i.exec(initialUrl);
+  const targetPage = Number(page) > 0
+    ? Math.max(1, Math.round(Number(page)))
+    : (urlPageMatch ? Math.max(1, Number(urlPageMatch[1]) || 1) : 1);
   const query = bvMatch ? `bvid=${bvMatch[1]}` : `aid=${avMatch[1]}`;
   const viewRes = await ssrfSafeRequest(`https://api.bilibili.com/x/web-interface/view?${query}`, {
     ...reqOpts,
@@ -884,24 +888,57 @@ async function resolveBilibiliVideo(initialUrl, reqOpts) {
   const vdata = vj?.data;
   if (!vdata?.cid) throw new Error(`B 站稿件信息获取失败：${vj?.message || '未知错误'}`);
   const bvid = vdata.bvid || (bvMatch ? bvMatch[1] : '');
-  const playUrl = `https://api.bilibili.com/x/player/playurl?${bvid ? `bvid=${bvid}` : `avid=${vdata.aid}`}&cid=${vdata.cid}&qn=64&fnval=1&platform=html5&high_quality=1`;
-  const playRes = await ssrfSafeRequest(playUrl, {
-    ...reqOpts,
-    headers: { 'User-Agent': PC_UA, Referer: `https://www.bilibili.com/video/${bvid || ('av' + vdata.aid)}` },
-  });
-  const pj = JSON.parse(playRes.buffer.toString('utf8'));
+  const pages = Array.isArray(vdata.pages) ? vdata.pages : [];
+  const pageEntry = pages.find((pg) => Number(pg?.page) === targetPage) || null;
+  if (targetPage > 1 && pages.length > 0 && !pageEntry) {
+    throw new Error(`B 站视频不存在第 P${targetPage} 分集`);
+  }
+  const selectedCid = pageEntry?.cid || vdata.cid;
+  const selectedDuration = Number(pageEntry?.duration) || Number(vdata.duration) || 0;
+  const metaTitle = String(vdata.title || '').trim().slice(0, 120);
+  const metaAuthor = String(vdata.owner?.name || '').trim();
+  const attachMeta = (err) => {
+    if (err && typeof err === 'object') {
+      err.durationSec = selectedDuration;
+      err.title = metaTitle;
+      err.author = metaAuthor;
+    }
+    return err;
+  };
+  if (maxDurationSec > 0 && selectedDuration > maxDurationSec) {
+    const durErr = new Error(`视频时长 (${selectedDuration}s) 超过搬运上限 (${maxDurationSec}s)`);
+    durErr.code = 'VIDEO_TOO_LONG';
+    throw attachMeta(durErr);
+  }
+  const playUrl = `https://api.bilibili.com/x/player/playurl?${bvid ? `bvid=${bvid}` : `avid=${vdata.aid}`}&cid=${selectedCid}&qn=64&fnval=1&platform=html5&high_quality=1`;
+  let playRes;
+  try {
+    playRes = await ssrfSafeRequest(playUrl, {
+      ...reqOpts,
+      headers: { 'User-Agent': PC_UA, Referer: `https://www.bilibili.com/video/${bvid || ('av' + vdata.aid)}${targetPage > 1 ? `?p=${targetPage}` : ''}` },
+    });
+  } catch (err) {
+    if (isSsrfBlockedError(err)) throw err;
+    throw attachMeta(err);
+  }
+  let pj;
+  try {
+    pj = JSON.parse(playRes.buffer.toString('utf8'));
+  } catch (err) {
+    throw attachMeta(err);
+  }
   const durl = pj?.data?.durl?.[0];
   const urls = [durl?.url, ...(Array.isArray(durl?.backup_url) ? durl.backup_url : [])]
     .map((u) => normalizeHttpsUrl(u))
     .filter(Boolean);
-  if (urls.length === 0) throw new Error('未能获取 B 站单文件 MP4 视频流');
+  if (urls.length === 0) throw attachMeta(new Error('未能获取 B 站单文件 MP4 视频流'));
   return {
     platform: 'bilibili',
     urls,
     referer: 'https://www.bilibili.com/',
-    title: String(vdata.title || '').trim().slice(0, 120),
-    author: String(vdata.owner?.name || '').trim(),
-    durationSec: Number(vdata.duration) || 0,
+    title: metaTitle,
+    author: metaAuthor,
+    durationSec: selectedDuration,
   };
 }
 
@@ -989,21 +1026,23 @@ async function resolveGenericHtmlOrDirectVideo(initialUrl, reqOpts, maxVideoByte
   };
 }
 
-function tryRunYtDlpFallback(validUrlStr, outFilePath, maxVideoBytes) {
+function tryRunYtDlpFallback(validUrlStr, outFilePath, maxVideoBytes, { maxDurationSec = 0, timeoutMs = 75_000 } = {}) {
   return new Promise((resolve) => {
     const maxMb = Math.max(5, Math.floor(maxVideoBytes / (1024 * 1024)));
+    const args = [
+      '--no-playlist',
+      '--no-exec',
+      '--no-warnings',
+      '--max-filesize', `${maxMb}M`,
+    ];
+    if (Number(maxDurationSec) > 0) {
+      args.push('--match-filter', `duration <= ${Math.round(Number(maxDurationSec))}`);
+    }
+    args.push('-f', 'b[ext=mp4]/b', '-o', outFilePath, validUrlStr);
     execFile(
       'yt-dlp',
-      [
-        '--no-playlist',
-        '--no-exec',
-        '--no-warnings',
-        '--max-filesize', `${maxMb}M`,
-        '-f', 'b[ext=mp4]/b',
-        '-o', outFilePath,
-        validUrlStr,
-      ],
-      { timeout: 75_000, windowsHide: true },
+      args,
+      { timeout: Math.max(2000, Math.round(Number(timeoutMs) || 75_000)), windowsHide: true },
       (err) => {
         if (err || !fs.existsSync(outFilePath)) {
           resolve(false);
@@ -1066,12 +1105,26 @@ export async function extractVideoFromSocialUrl(rawInputUrl, {
   stateDir = '',
   maxVideoBytes = DEFAULT_MAX_EXTRACT_VIDEO_BYTES,
   maxDurationSec = 0,
+  page = 0,
+  deadlineAt = 0,
   ffmpegPath = '',
   fetchFn = null,
   lookupFn = dnsLookup,
   allowYtDlpFallback = true,
 } = {}) {
   const effMaxDurationSec = Math.max(0, Math.round(Number(maxDurationSec) || 0));
+  const effPage = Number(page) > 0 ? Math.max(1, Math.round(Number(page))) : 0;
+  const effDeadlineAt = Number(deadlineAt) > 0 ? Number(deadlineAt) : 0;
+  const remainingTimeoutMs = (defaultMs) => {
+    if (!effDeadlineAt) return defaultMs;
+    const rem = effDeadlineAt - Date.now();
+    if (rem < 2000) {
+      const err = new Error('视频提取超出本轮端到端时间预算');
+      err.code = 'DEADLINE_EXCEEDED';
+      throw err;
+    }
+    return Math.max(2000, Math.min(defaultMs, rem));
+  };
   const candidateUrl = extractFirstVideoCandidateUrl(rawInputUrl) || String(rawInputUrl ?? '').trim();
   if (!candidateUrl) throw new Error('未提供有效的 http(s) 视频链接');
 
@@ -1085,7 +1138,8 @@ export async function extractVideoFromSocialUrl(rawInputUrl, {
   fs.mkdirSync(cacheDir, { recursive: true });
   pruneExtractedVideoCache(cacheDir);
 
-  const cacheHash = crypto.createHash('sha256').update(cleanUrl).digest('hex').slice(0, 20);
+  const cacheKeyInput = (effPage > 1 && !/[?&]p=\d+/i.test(cleanUrl)) ? `${cleanUrl}#p=${effPage}` : cleanUrl;
+  const cacheHash = crypto.createHash('sha256').update(cacheKeyInput).digest('hex').slice(0, 20);
   const finalMp4Path = path.join(cacheDir, `ext_${cacheHash}.mp4`);
   const metaCachePath = path.join(cacheDir, `ext_${cacheHash}.json`);
 
@@ -1135,7 +1189,7 @@ export async function extractVideoFromSocialUrl(rawInputUrl, {
     }
   }
 
-  const reqOpts = { fetchFn, lookupFn, maxBytes: MAX_META_BYTES, timeoutMs: 16_000 };
+  const reqOpts = { fetchFn, lookupFn, maxBytes: MAX_META_BYTES, timeoutMs: remainingTimeoutMs(16_000) };
   const host = parsedInitial.hostname.toLowerCase();
 
   let resolved = null;
@@ -1148,24 +1202,24 @@ export async function extractVideoFromSocialUrl(rawInputUrl, {
     } else if (/(?:^|\.)(?:douyin\.com|iesdouyin\.com)$/i.test(host)) {
       resolved = await resolveDouyinShareVideo(cleanUrl, reqOpts);
     } else if (/(?:^|\.)(?:bilibili\.com|b23\.tv)$/i.test(host)) {
-      resolved = await resolveBilibiliVideo(cleanUrl, reqOpts);
+      resolved = await resolveBilibiliVideo(cleanUrl, reqOpts, { page: effPage, maxDurationSec: effMaxDurationSec });
     } else if (/(?:^|\.)(?:x\.com|twitter\.com|fxtwitter\.com|vxtwitter\.com)$/i.test(host)) {
       resolved = await resolveTwitterVideo(cleanUrl, reqOpts);
     } else {
       resolved = await resolveGenericHtmlOrDirectVideo(cleanUrl, reqOpts, maxVideoBytes);
     }
   } catch (err) {
-    if (isSsrfBlockedError(err)) throw err;
+    if (isSsrfBlockedError(err) || err?.code === 'VIDEO_TOO_LONG' || err?.code === 'DEADLINE_EXCEEDED') throw err;
     lastResolveErr = err;
   }
 
-  const resolvedDur = Number(resolved?.durationSec) || 0;
+  const resolvedDur = Number(resolved?.durationSec) || Number(lastResolveErr?.durationSec) || 0;
   if (effMaxDurationSec > 0 && resolvedDur > effMaxDurationSec) {
     const durErr = new Error(`视频时长 (${resolvedDur}s) 超过搬运上限 (${effMaxDurationSec}s)`);
     durErr.code = 'VIDEO_TOO_LONG';
     durErr.durationSec = resolvedDur;
-    durErr.title = resolved?.title || '';
-    durErr.author = resolved?.author || '';
+    durErr.title = resolved?.title || lastResolveErr?.title || '';
+    durErr.author = resolved?.author || lastResolveErr?.author || '';
     throw durErr;
   }
 
@@ -1183,7 +1237,7 @@ export async function extractVideoFromSocialUrl(rawInputUrl, {
             ...(resolved.referer ? { Referer: resolved.referer } : {}),
           },
           maxBytes: maxVideoBytes,
-          timeoutMs: 60_000,
+          timeoutMs: remainingTimeoutMs(60_000),
         });
         if (dl.statusCode >= 200 && dl.statusCode < 300 && sniffVideoContainer(dl.buffer)) {
           videoBuf = dl.buffer;
@@ -1191,7 +1245,7 @@ export async function extractVideoFromSocialUrl(rawInputUrl, {
         }
         dlErr = new Error(`视频流返回非视频内容 (HTTP ${dl.statusCode})`);
       } catch (err) {
-        if (isSsrfBlockedError(err)) throw err;
+        if (isSsrfBlockedError(err) || err?.code === 'DEADLINE_EXCEEDED') throw err;
         dlErr = err;
         // 若高清档超出体积上限，继续尝试下一个较低分辨率候选流
         continue;
@@ -1199,11 +1253,15 @@ export async function extractVideoFromSocialUrl(rawInputUrl, {
     }
   }
 
-  // 本机装有 yt-dlp 时的可选兜底（不强依赖；SSRF 拦截严禁穿透到此分支）
+  // 本机装有 yt-dlp 时的可选兜底（不强依赖；SSRF 拦截和超限拦截严禁穿透到此分支）
   if (!videoBuf && allowYtDlpFallback && !fetchFn && !isSsrfBlockedError(lastResolveErr) && !isSsrfBlockedError(dlErr)) {
+    const ytTimeoutMs = remainingTimeoutMs(75_000);
     const tmpYtPath = path.join(cacheDir, `yt_${cacheHash}_${process.pid}.mp4`);
     try {
-      const ok = await tryRunYtDlpFallback(cleanUrl, tmpYtPath, maxVideoBytes);
+      const ok = await tryRunYtDlpFallback(cleanUrl, tmpYtPath, maxVideoBytes, {
+        maxDurationSec: effMaxDurationSec,
+        timeoutMs: ytTimeoutMs,
+      });
       if (ok && fs.existsSync(tmpYtPath)) {
         const st = fs.statSync(tmpYtPath);
         if (st.size > 0 && st.size <= maxVideoBytes) {
@@ -1211,7 +1269,12 @@ export async function extractVideoFromSocialUrl(rawInputUrl, {
           if (sniffVideoContainer(buf)) {
             videoBuf = buf;
             if (!resolved) {
-              resolved = { platform: 'yt-dlp', title: '', author: '', durationSec: 0 };
+              resolved = {
+                platform: 'yt-dlp',
+                title: lastResolveErr?.title || '',
+                author: lastResolveErr?.author || '',
+                durationSec: Number(lastResolveErr?.durationSec) || 0,
+              };
             }
           }
         }

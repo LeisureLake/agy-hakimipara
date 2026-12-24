@@ -65,23 +65,15 @@ export function registerExtendedMediaTools({ server, cfg, agentApi, agentApiLong
         author: z.string().max(48).optional().describe('可选：UP 主名称'),
         durationText: z.string().max(24).optional().describe('可选：时长文本（如 03:45）'),
         includeVideo: z.boolean().optional().describe('可选：是否在本次转发中附带 MP4 视频（默认遵循控制台开关）'),
-        replyToMessageId: z.union([z.string(), z.number()]).optional().describe('可选：关联消息 id'),
-        atUserId: z.union([z.string(), z.number()]).optional().describe('可选：关联群友 QQ 号'),
         throughSeq: z.number().optional().describe('可选：传入快照 readThroughSeq 一步标已读收尾'),
       },
-      async ({ key, token, target, summary, title, author, durationText, includeVideo, replyToMessageId, atUserId, throughSeq }) => {
+      async ({ key, token, target, summary, title, author, durationText, includeVideo, throughSeq }) => {
         try {
-          const body = { key, target, summary };
+          const body = { key, target, summary, timeoutMs: 155000 };
           if (title) body.title = title;
           if (author) body.author = author;
           if (durationText) body.durationText = durationText;
           if (includeVideo !== undefined) body.includeVideo = includeVideo;
-          if (replyToMessageId !== undefined && replyToMessageId !== null && String(replyToMessageId).trim() !== '') {
-            body.replyToMessageId = String(replyToMessageId).trim();
-          }
-          if (atUserId !== undefined && atUserId !== null && String(atUserId).trim() !== '') {
-            body.atUserId = String(atUserId).trim();
-          }
           if (throughSeq !== undefined && throughSeq !== null) {
             body.throughSeq = throughSeq;
           }
@@ -89,11 +81,15 @@ export function registerExtendedMediaTools({ server, cfg, agentApi, agentApiLong
             method: 'POST',
             body: JSON.stringify(body),
             headers: { 'x-agent-token': token },
-            timeoutMs: 120000,
+            timeoutMs: 185000,
           });
           return { content: [{ type: 'text', text: serializeModelData(data) }] };
         } catch (error) {
-          return { content: [{ type: 'text', text: `发送 B 站省流合并转发失败：${error?.message ?? error}` }], isError: true };
+          const msg = String(error?.message ?? error);
+          const ambigHint = /超时|timeout|中断/i.test(msg)
+            ? '（投递状态未知，可能仍在进行中，请勿盲目重复发送）'
+            : '';
+          return { content: [{ type: 'text', text: `发送 B 站省流合并转发失败：${msg}${ambigHint}` }], isError: true };
         }
       },
     );
