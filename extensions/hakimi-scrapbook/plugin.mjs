@@ -20,7 +20,7 @@ function stamp(b,op,at) {
 function describe(b) {
   const pages=b?.pages.map(page=>{
     const {period,opt,...p}=page
-    return {...p,range:rights(b,page),notes:p.notes.map(({quote,...note})=>note)}
+    return {...p,range:rights(b,page),notes:p.notes.map(({quote,verifiedQuote,...note})=>note)}
   })||[]
   return {...scope(b),bound:!!b,rev:b?.rev,pages,canUndo:!!b?.undo,last:b?.last,
     showIntro:!!b && !b.dismissed}
@@ -57,6 +57,7 @@ export function createPlugin(home,clock=Date.now) {
     if(state==='rebuilt') return '限频记录已重建，七天内暂停自动候选。仍可直接点名。'
     if(b.retryAfter && !b.grant) return '静默写入失败，推荐已关闭。请检查存储，恢复推荐需在私聊重新验证。'
     if(b.retryAfter>clock()) return '自动候选暂时静默。'
+    if(b.grant?.quote) return '旧版批注仅本地可见。如需引用新短评，请在支持逐轮回执的宿主上用 /私藏 推荐带旧评 重新验证。'
     return ''
   }
   function reset() { gate=null; choice=null; recent=null; pendingNote=null; proof=null }
@@ -72,6 +73,9 @@ export function createPlugin(home,clock=Date.now) {
       if(modes.includes(args)) {
         enroll=null
         if(Object.hasOwn(c,'verifiedOwnerInput') && c.verifiedOwnerInput!==true) return {handled:true}
+        if(args==='推荐带旧评' && c.verifiedOwnerInput!==true)
+          return reply('引用旧评需要宿主支持逐轮回执。当前设置未改变。已有普通推荐，无需重选。'+
+            '/私藏 推荐 不带批注，完成验证会开启主动候选，即使之前关过。用 /私藏 状态 核对，如需关闭请发 /私藏 关闭主动。')
         const b=db().read()
         if(b && !belongs(b,key)) return {handled:true}
         enroll={key,mode:args,at:clock(),rev:b?.rev??null,migrate:b?.schema===1 && args!=='开启'}
@@ -88,7 +92,8 @@ export function createPlugin(home,clock=Date.now) {
         const b=db().read()
         if(!belongs(b,key)) return {handled:true}
         const state=b.grant && db().rhythmState(b,clock())
-        return reply(status(b)+warning(b,state)+(state==='unavailable'?'限频记录异常，自动候选已暂停。':''))
+        const receipt=scope(b).quotes?'引用还需逐轮回执，缺少回执时不带旧评。':''
+        return reply(status(b)+receipt+warning(b,state)+(state==='unavailable'?'限频记录异常，自动候选已暂停。':''))
       }
       return reply(help)
     } catch {
@@ -144,6 +149,7 @@ export function createPlugin(home,clock=Date.now) {
       const request=enroll
       cancel()
       if(request.key!==key || now<request.at || now-request.at>=5*minute) return {}
+      if(request.mode==='推荐带旧评' && c.replyDeliveryAvailable!==true) return {}
       store.bind(key,{...request,now,apply:b=>authorize(b,request.mode,now)})
       problem=false
       return {}
@@ -186,7 +192,7 @@ export function createPlugin(home,clock=Date.now) {
     choice=null
     if (b.recall) {
       const prior=previous?.rev===b.rev && previous.expires>now && previous.key===key?previous.id:null
-      const candidate=choose(b,{q,ref,previous:prior,reserve})
+      const candidate=choose(b,{q,ref,previous:prior,reserve,allowQuote:c.replyDeliveryAvailable===true})
       if(candidate) {
         const {p,text,noteId}=candidate
         gate.ref={id:p.id,title:p.title,version:p.version}
@@ -213,7 +219,8 @@ export function createPlugin(home,clock=Date.now) {
     store.write(token.rev,draft=>{
       const item=draft.pages.find(p=>p.id===token.id)
       if(!item || item.archived) throw new Error('书页已变化')
-      appendNote(item,{note:text},now,'cat',draft.grant)
+      // A second legacy bubble has no turn receipt, even inside the five-second window.
+      appendNote(item,{note:text},now,'cat')
     })
   }
   function before(c) {
@@ -292,7 +299,7 @@ export function createPlugin(home,clock=Date.now) {
           x.at<=now && now-x.at<2*minute)) return
     }
     const capture=draft=>{
-      apply(draft,d,now,'cat')
+      apply(draft,d,now,'cat',delivered)
       stamp(draft,d.op,now)
       const tag=existing || tagFor(draft.undo.id)
       draft.undo.chatKey=tag
@@ -367,7 +374,7 @@ export function createPlugin(home,clock=Date.now) {
   }
 
   return {
-    id:'hakimi-scrapbook',name:'猫猫的私藏册',version:'0.2.1',module:'daily',
+    id:'hakimi-scrapbook',name:'猫猫的私藏册',version:'0.2.2',module:'daily',
     capsuleId:'hakimi-scrapbook',capsuleLabel:'私藏册',
     description:'上个月还嫌前奏太长，今天她却给那段写了追评。和猫猫留一本音乐与影片手账，也许哪天，她会挑个好时候把那一页递给你。主人 QQ 私聊 · 本地保存。',
     commands:{'/私藏':command},

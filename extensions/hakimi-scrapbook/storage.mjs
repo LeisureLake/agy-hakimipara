@@ -68,12 +68,14 @@ function page(p,ids,modern) {
     safeText(n.text,160,true)
     check(n.edited===undefined || (modern && n.edited===true))
     if(n.id===undefined) {
-      check(n.by===undefined && n.quote===undefined && n.type===undefined && n.replyTo===undefined)
+      check(n.by===undefined && n.quote===undefined && n.verifiedQuote===undefined && n.type===undefined && n.replyTo===undefined)
       continue
     }
     check(modern && validId(n.id) && !notes.has(n.id) && actor(n.by))
     check(n.type==='note' || (n.type==='rethink' && n.by==='cat'))
     check(n.quote===undefined || (validId(n.quote) && n.by==='cat' && !n.edited))
+    if(n.verifiedQuote!==undefined)
+      check(n.quote===undefined && validId(n.verifiedQuote) && n.by==='cat' && !n.edited)
     if(n.replyTo!==undefined) check(notes.has(n.replyTo) && (n.type!=='rethink' || notes.get(n.replyTo).by==='cat'))
     check(n.linkedBy===undefined || (n.linkedBy==='owner' && n.type==='rethink' && n.replyTo))
     notes.set(n.id,n)
@@ -89,6 +91,10 @@ function validate(b) {
     const g=b.grant
     check(g && validId(g.id) && date(g.at) && typeof g.active==='boolean' && b.enabled && b.recall && !b.legacy)
     check((g.quote===undefined && g.since===undefined) || (validId(g.quote) && date(g.since) && g.since>=g.at))
+    if(g.verifiedQuote!==undefined) {
+      const permission=g.verifiedQuote
+      check(g.quote===undefined && validId(permission?.id) && date(permission.since) && permission.since>=g.at)
+    }
   }
   if(b.schema===2) check(!b.recall || b.legacy || b.grant)
   if(b.last!==undefined) check(date(b.last.at) && ['收下一页','添一句','添追评','整理','折角','递出','回礼','撤销'].includes(b.last.kind))

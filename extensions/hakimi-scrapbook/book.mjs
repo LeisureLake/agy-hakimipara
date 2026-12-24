@@ -7,6 +7,7 @@ const original=n=>n.by==='cat' && !n.edited && n.id
 const stripQuote=n=>{
   const copy={...n}
   delete copy.quote
+  delete copy.verifiedQuote
   return copy
 }
 function local(p) {
@@ -30,10 +31,12 @@ function metadata(old,d,now,by,grant) {
   }
   return p
 }
-export function appendNote(p,d,now,by,grant) {
+export function appendNote(p,d,now,by,deliveredGrant) {
   requireValue(p.notes.length<150,'此页已写满批注')
   const n={id:randomUUID(),by,at:now,text:safeText(d.note,160,true),type:d.op==='rethink'?'rethink':'note'}
-  if(by==='cat' && grant?.quote && now>=grant.since && included(p,grant)) n.quote=grant.quote
+  const permission=deliveredGrant?.verifiedQuote
+  if(by==='cat' && permission && now>=permission.since && included(p,deliveredGrant))
+    n.verifiedQuote=permission.id
   if(d.replyTo) {
     requireValue(p.notes.some(x=>x.id===d.replyTo && (n.type!=='rethink' || original(x))),'找不到原句')
     n.replyTo=d.replyTo
@@ -64,7 +67,7 @@ function offer(p,at,by) {
   delete p.fold
 }
 // Only trusted call sites choose the actor. Form fields never set provenance.
-export function apply(b,d,now,by='owner') {
+export function apply(b,d,now,by='owner',delivered=false) {
   if(d.op==='undo') return undo(b)
   if(b.schema===1 && !b.grant) {
     b.fresh=true
@@ -113,7 +116,7 @@ export function apply(b,d,now,by='owner') {
     }
     case 'rethink': case 'note':
       requireValue(by==='cat' || d.op==='note')
-      appendNote(p,d,now,by,b.grant)
+      appendNote(p,d,now,by,delivered===true?b.grant:null)
       break
     case 'add': case 'edit': {
       p=metadata(old,d,now,by,b.grant)
@@ -128,7 +131,7 @@ export function apply(b,d,now,by='owner') {
         before={...old}
         local(before)
       }
-      if(d.note) appendNote(p,d,now,by,b.grant)
+      if(d.note) appendNote(p,d,now,by,delivered===true?b.grant:null)
       break
     }
     case 'fold': fold(p,d.scene,now,by); break

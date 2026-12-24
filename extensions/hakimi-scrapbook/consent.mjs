@@ -9,14 +9,15 @@ export const help='主人 QQ 私聊可选 /私藏 推荐（不带批注）、/�
 export function explain(mode) {
   const detail=mode==='开启'?'只收录。猫猫明确想收的作品和批注在本机明文保存。不提供旧页资料，也不主动选题。':
     '作品与批注在本机明文保存。相关话题可给聊天模型一页标题、版本、最多两个心情签和一个通用情境。'+
-    (mode==='推荐'?'不带批注。':'仅你用《书名号》明确重提同一作品时，可多给一句本次授权且该页获准后猫猫新写、从未经编辑的短评，最多 60 字，可能包含私人细节。用 /私藏 关闭旧评 撤回。')+
+    (mode==='推荐'?'不带批注。完成验证会开启主动候选，即使之前关过。原先获准的「随缘」页也可能再次入选。如需关闭请发 /私藏 关闭主动。':
+      '仅在支持逐轮回执的宿主上，你用《书名号》明确重提同一作品时，可多给一句本次授权且该页获准后新写、已核验送达、从未经编辑的猫猫短评，最多 60 字，可能包含私人细节。用 /私藏 关闭旧评 撤回。')+
     '仅授权后猫猫新收且明确折角「随缘」的页自动参加已有主动机会，可逐页排除。主动与偶遇共用每 24 小时一次的灵感，主动不带旧评，她可以不说。宿主和模型服务可能保留会话。'
   return detail+'同一主人保留原册重装沿用原选择，恢复备份一律暂停。/私藏 暂停 可撤回。五分钟内单独发一句普通文字验证，再用 /私藏 状态 核对。/私藏 取消 可取消申请。'
 }
 export function scope(b) {
   const enabled=!!b?.enabled
   const recall=enabled && !!b.recall && !!(b.grant || b.schema===1 || b.legacy)
-  const quotes=recall && !!b.grant?.quote
+  const quotes=recall && !!b.grant?.verifiedQuote
   const active=recall && b.grant?.active===true
   const mode=!b?'未绑定':!enabled?'暂停':!recall?'基础':!b.grant?'原有回忆':quotes?'推荐带旧评':'推荐'
   return {mode,enabled,recall,quotes,active}
@@ -30,7 +31,7 @@ export function reduce(b,op) {
   if(op==='quotes' || op==='active') {
     if(b.grant) {
       if(op==='active') b.grant.active=false
-      else { delete b.grant.quote; delete b.grant.since }
+      else { delete b.grant.quote; delete b.grant.since; delete b.grant.verifiedQuote }
     }
     return
   }
@@ -46,10 +47,16 @@ export function authorize(b,mode,now) {
   delete b.legacy
   b.recall=true
   // A continuous recommendation grant can gain or lose quotes independently.
-  b.grant??={id:randomUUID(),at:now}
-  b.grant.active=true
-  if(mode==='推荐') reduce(b,'quotes')
-  else if(!b.grant.quote) Object.assign(b.grant,{quote:randomUUID(),since:now})
+  b.grant??={id:randomUUID(),at:now,active:true}
+  if(mode==='推荐') {
+    b.grant.active=true
+    reduce(b,'quotes')
+  } else if(!b.grant.verifiedQuote) {
+    // Legacy grants did not distinguish a late bubble from a current reply.
+    // Renew only the quote grant. Ordinary page selections stay in force.
+    reduce(b,'quotes')
+    b.grant.verifiedQuote={id:randomUUID(),since:now}
+  }
 }
 
 const digest=text=>createHash('sha256').update(text).digest('hex')
@@ -63,8 +70,13 @@ function ownerText(c) {
 // and commands without joining the lines or creating a proof for the wake.
 export function multilineNotice(c) {
   const q=ownerText(c)
-  return q.includes('\n') && !/[\[\]@\u2028\u2029]|\r(?!\n)|转述|原话|[他她你]说|有人说/.test(q) &&
-    q.split(/\r?\n/).every(line=>!unsafeInput.test(line.trim()))
+  if(!q.includes('\n') || /[\[\]@\u2028\u2029]|\r(?!\n)|转述|原话|有人说/.test(q)) return false
+  return q.split(/\r?\n/).every(line=>{
+    // Only an isolated acknowledgement at the start of a line. Still check
+    // what follows for reported speech, quoted text and command prefixes.
+    const rest=line.trim().replace(/^你说得对(?:[，。！？,.!?]\s*|$)/u,'')
+    return !/[他她你]说/.test(rest) && !unsafeInput.test(rest)
+  })
 }
 // Short-lived proof, no original text retained. A wake without the corresponding
 // incoming private message (including console interjections) cannot claim a turn.
