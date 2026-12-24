@@ -563,6 +563,10 @@ function transferLuckPoints(sessionKey, winner, loser, stake, { config = null, s
     : 0;
   wAfter += comebackBonus;
 
+  if (!Number.isFinite(Number(wUser.baseScore))) wUser.baseScore = wBefore;
+  if (!Number.isFinite(Number(lUser.baseScore))) lUser.baseScore = lBefore;
+  wUser.duelDelta = (Number(wUser.duelDelta) || 0) + (wAfter - wBefore);
+  lUser.duelDelta = (Number(lUser.duelDelta) || 0) - (lBefore - lAfter);
   wUser.score = wAfter;
   wUser.tier = getTierLabel(wAfter);
   lUser.score = lAfter;
