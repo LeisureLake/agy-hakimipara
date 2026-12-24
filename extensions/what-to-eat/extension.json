@@ -1,0 +1,64 @@
+{
+  "id": "what-to-eat",
+  "name": "是啊，吃什么 · 干饭决策器",
+  "version": "1.0.0",
+  "description": "移植自 Sisyphbaous-DT-Project/astrbot_plugin_what_to_eat：内置原版50种日常美食库，支持关键词接梗复读与概率推荐、防多Bot循环频控、复读冷却、群自建加菜/忌口与控制台抽奖转盘。",
+  "module": "behavior",
+  "capsuleId": "what-to-eat",
+  "capsuleLabel": "是啊吃什么",
+  "tags": [
+    "吃什么",
+    "接梗",
+    "互动",
+    "美食推荐",
+    "AstrBot移植"
+  ],
+  "author": "C₂₂H₂₅NO₆ (Ported by guyuedai)",
+  "license": "MIT",
+  "homepage": "https://github.com/Sisyphbaous-DT-Project/astrbot_plugin_what_to_eat",
+  "api": 1,
+  "minPluginVersion": "4.1.6",
+  "requires": [],
+  "capabilities": [
+    "filesystem"
+  ],
+  "menuGroup": "接梗互动",
+  "menuAliases": [
+    "吃什么",
+    "吃啥",
+    "干饭",
+    "菜单"
+  ],
+  "menuCommands": [
+    {
+      "cmd": "/吃什么",
+      "usage": "/吃什么 [类别或人数]",
+      "desc": "立即从美食库抽取一道今日推荐菜品（0-Token）",
+      "scope": "all"
+    },
+    {
+      "cmd": "/加菜",
+      "usage": "/加菜 <菜名1> [菜名2 ...]",
+      "desc": "向本群自定义美食库添加新菜品",
+      "scope": "all"
+    },
+    {
+      "cmd": "/删菜",
+      "usage": "/删菜 <菜名>",
+      "desc": "从本群自定义美食库删除指定菜品",
+      "scope": "all"
+    },
+    {
+      "cmd": "/忌口",
+      "usage": "/忌口 <菜名|列表>",
+      "desc": "屏蔽不想被推荐的菜品或查看当前忌口名单",
+      "scope": "all"
+    },
+    {
+      "cmd": "/菜单",
+      "usage": "/菜单",
+      "desc": "查看当前美食库规模与本群自定义加菜",
+      "scope": "all"
+    }
+  ]
+}
