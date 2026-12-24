@@ -244,38 +244,44 @@ function emptyStore(dateKey = getBeijingDateKey()) {
 }
 
 function loadStore(todayKey = getBeijingDateKey()) {
-  try {
-    if (!fs.existsSync(STORE_FILE)) return emptyStore(todayKey);
-    const raw = JSON.parse(fs.readFileSync(STORE_FILE, 'utf8').replace(/^\uFEFF/, ''));
-    if (!raw || typeof raw !== 'object' || raw.date !== todayKey) {
-      return emptyStore(todayKey);
-    }
-    const store = emptyStore(todayKey);
-    if (raw.users && typeof raw.users === 'object' && !Array.isArray(raw.users)) {
-      for (const [k, v] of Object.entries(raw.users)) {
-        if (k && v && typeof v === 'object') store.users[k] = { ...v };
-      }
-    }
-    if (raw.groups && typeof raw.groups === 'object' && !Array.isArray(raw.groups)) {
-      for (const [sk, g] of Object.entries(raw.groups)) {
-        if (!sk || !g || typeof g !== 'object') continue;
-        const entries = Object.create(null);
-        if (g.entries && typeof g.entries === 'object') {
-          for (const [uid, rec] of Object.entries(g.entries)) {
-            if (uid && rec && typeof rec === 'object') entries[String(uid)] = { ...rec, id: String(uid) };
-          }
-        }
-        store.groups[sk] = {
-          entries,
-          kingId: g.kingId ? String(g.kingId) : '',
-          kingScore: Number.isFinite(Number(g.kingScore)) ? Number(g.kingScore) : -9999,
-        };
-      }
-    }
-    return store;
-  } catch {
-    return emptyStore(todayKey);
+  if (!fs.existsSync(STORE_FILE)) {
+    return { ok: true, store: emptyStore(todayKey) };
   }
+  let raw;
+  try {
+    raw = JSON.parse(fs.readFileSync(STORE_FILE, 'utf8').replace(/^\uFEFF/, ''));
+  } catch (err) {
+    return { ok: false, error: err?.message || 'STATE_READ_FAILED' };
+  }
+  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) {
+    return { ok: false, error: 'STATE_INVALID_SHAPE' };
+  }
+  if (raw.date !== todayKey) {
+    return { ok: true, store: emptyStore(todayKey) };
+  }
+  const store = emptyStore(todayKey);
+  if (raw.users && typeof raw.users === 'object' && !Array.isArray(raw.users)) {
+    for (const [k, v] of Object.entries(raw.users)) {
+      if (k && v && typeof v === 'object') store.users[k] = { ...v };
+    }
+  }
+  if (raw.groups && typeof raw.groups === 'object' && !Array.isArray(raw.groups)) {
+    for (const [sk, g] of Object.entries(raw.groups)) {
+      if (!sk || !g || typeof g !== 'object') continue;
+      const entries = Object.create(null);
+      if (g.entries && typeof g.entries === 'object') {
+        for (const [uid, rec] of Object.entries(g.entries)) {
+          if (uid && rec && typeof rec === 'object') entries[String(uid)] = { ...rec, id: String(uid) };
+        }
+      }
+      store.groups[sk] = {
+        entries,
+        kingId: g.kingId ? String(g.kingId) : '',
+        kingScore: Number.isFinite(Number(g.kingScore)) ? Number(g.kingScore) : -9999,
+      };
+    }
+  }
+  return { ok: true, store };
 }
 
 function saveStore(store) {
@@ -291,9 +297,9 @@ function saveStore(store) {
   fs.writeFileSync(tmp, `${JSON.stringify(payload, null, 2)}\n`, 'utf8');
   try {
     fs.renameSync(tmp, STORE_FILE);
-  } catch {
-    fs.writeFileSync(STORE_FILE, `${JSON.stringify(payload, null, 2)}\n`, 'utf8');
+  } catch (err) {
     try { fs.unlinkSync(tmp); } catch {}
+    throw err;
   }
 }
 
@@ -306,11 +312,26 @@ function readJsonSafe(filePath) {
   }
 }
 
+let lastValidBanStore = null;
+
 function isUserBannedByGroupBan(sessionKey, userId, isOwner) {
   if (isOwner) return false;
   const uid = String(userId ?? '').trim();
   if (!uid) return false;
-  const banStore = readJsonSafe(BAN_STORE_FILE);
+  let banStore = null;
+  if (!fs.existsSync(BAN_STORE_FILE)) {
+    lastValidBanStore = null;
+    return false;
+  }
+  try {
+    const parsed = JSON.parse(fs.readFileSync(BAN_STORE_FILE, 'utf8').replace(/^\uFEFF/, ''));
+    if (parsed && typeof parsed === 'object') {
+      banStore = parsed;
+      lastValidBanStore = parsed;
+    }
+  } catch {
+    banStore = lastValidBanStore;
+  }
   if (!banStore || typeof banStore !== 'object') return false;
   const now = Date.now();
   const active = (rec) => Boolean(rec && (!rec.expiresAt || Number(rec.expiresAt) <= 0 || Number(rec.expiresAt) > now));
@@ -384,16 +405,6 @@ function collectKnownMembers(sessionKey, config = null, currentSender = null, li
       if (!Array.isArray(pool)) continue;
       for (const m of pool) {
         if (m && !m.isSelf && m.userId != null) add(m.userId, m.sender, pSession, true);
-      }
-    }
-  }
-  if (sv2?.conversations && typeof sv2.conversations === 'object') {
-    for (const [sk, c] of Object.entries(sv2.conversations)) {
-      if (sk === sessionKey || !c || detectPlatform(sk) !== platform) continue;
-      if (Array.isArray(c.recentMessages)) {
-        for (const m of c.recentMessages) {
-          if (m && !m.isSelf && m.userId != null) add(m.userId, m.sender, 1, false);
-        }
       }
     }
   }
@@ -500,7 +511,11 @@ function pickRankTailComment(kingScore, count) {
 
 function handleLuckDraw({ sessionKey, kind, userId, senderName, config }) {
   const today = getBeijingDateKey();
-  const store = loadStore(today);
+  const loaded = loadStore(today);
+  if (!loaded.ok) {
+    return { reply: '⚠️ 今日人品存储文件暂时无法读取，为避免覆盖当天记录本次未写入，请稍后再试', historySummary: '' };
+  }
+  const store = loaded.store;
   const platform = detectPlatform(sessionKey);
   const uid = String(userId ?? '').trim();
   const userKey = resolveCanonicalUserKey(sessionKey, uid, config);
@@ -549,7 +564,11 @@ function handleLuckDraw({ sessionKey, kind, userId, senderName, config }) {
     }
   }
 
-  saveStore(store);
+  try {
+    saveStore(store);
+  } catch {
+    return { reply: '⚠️ 今日人品存储写入失败，请稍后再试', historySummary: '' };
+  }
 
   const displayTier = getTierForScore(rec.score);
   const displayComment = rec.score < 0
@@ -564,7 +583,8 @@ function handleLuckDraw({ sessionKey, kind, userId, senderName, config }) {
   ];
   if (isRepeat && config?.showRepeatHint !== false) {
     lines.push('', rec.score < 0 ? '（当前处于人品负债中，赢下恶魔轮盘可触发翻盘回血哦）' : '（今天测过啦，还是这个数哦）');
-  } else if (kingNotice) {
+  }
+  if (kingNotice) {
     lines.push('', kingNotice);
   }
   const kingSuffix = kingNotice ? '，登顶本群运气王' : '';
@@ -574,7 +594,11 @@ function handleLuckDraw({ sessionKey, kind, userId, senderName, config }) {
 
 async function handleRankBoard({ sessionKey, kind, userId, config, getGroupMembers }) {
   const today = getBeijingDateKey();
-  const store = loadStore(today);
+  const loaded = loadStore(today);
+  if (!loaded.ok) {
+    return { reply: '⚠️ 今日人品存储文件暂时无法读取，请稍后再试', historySummary: '' };
+  }
+  const store = loaded.store;
 
   if (kind !== 'group') {
     const rec = store.users[resolveCanonicalUserKey(sessionKey, userId, config)];
@@ -843,7 +867,6 @@ export default {
         };
       }
       const today = getBeijingDateKey();
-      const store = loadStore(today);
       const platform = detectPlatform(sessionKey);
       const target = tokens[1] || '';
 
@@ -852,6 +875,12 @@ export default {
         return { handled: true, reply: `✅ 已重置今日（${today}）全部人品与榜单记录` };
       }
 
+      const loaded = loadStore(today);
+      if (!loaded.ok) {
+        return { handled: true, reply: '⚠️ 今日人品存储文件暂时无法读取，请稍后重试或使用 /luck reset all 强制重建' };
+      }
+      const store = loaded.store;
+
       if (!target) {
         if (kind === 'group') {
           const grp = store.groups[sessionKey];
@@ -859,14 +888,21 @@ export default {
           for (const uid of memberIds) {
             delete store.users[resolveCanonicalUserKey(sessionKey, uid, config)];
             delete store.users[`${platform}:${uid}`];
+            for (const otherGrp of Object.values(store.groups)) {
+              if (otherGrp && otherGrp !== grp && otherGrp.entries?.[uid]) {
+                delete otherGrp.entries[uid];
+                recalcGroupKing(otherGrp);
+              }
+            }
           }
           delete store.groups[sessionKey];
           saveStore(store);
           return { handled: true, reply: `✅ 已重置本群今日人品榜及 ${memberIds.length} 位成员的抽签记录` };
         }
         store.users = Object.create(null);
+        store.groups = Object.create(null);
         saveStore(store);
-        return { handled: true, reply: '✅ 已重置今日个人人品记录' };
+        return { handled: true, reply: '✅ 已重置今日全部个人人品与群榜记录' };
       }
 
       const resolved = resolveMemberIdForReset(target, sessionKey, store, config);
