@@ -29,7 +29,7 @@
 | `persona-fortune` | 猫猫形象 · 今日运势签 | `1.0.0` | `daily` (今日运势签) | `none` | `2608 B` |
 | `qq-file-bridge` | QQ 文件桥 · 双向收发 | `0.3.1` | `channels` (QQ 文件桥) | `filesystem, network, onebot, external-mcp` | `37673 B` |
 | `quota-sense` | 基米 · 额度自知 | `1.1.0` | `daily` (额度自知) | `filesystem, process` | `9117 B` |
-| `sing-cover` | 专属音色自然点歌 | `1.0.1` | `behavior` (自然点歌) | `network` | `9711 B` |
+| `sing-cover` | 专属音色自然点歌 | `1.0.2` | `behavior` (自然点歌) | `network` | `13231 B` |
 | `steam-status-monitor` | Steam 状态监控 · 开黑雷达 | `1.0.0` | `channels` (Steam 监控) | `network, filesystem` | `20156 B` |
 | `what-to-eat` | 是啊，吃什么 · 干饭决策器 | `1.0.0` | `behavior` (是啊吃什么) | `filesystem` | `14050 B` |
 
