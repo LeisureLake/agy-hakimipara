@@ -1,0 +1,73 @@
+{
+  "id": "group-duel",
+  "name": "恶魔轮盘",
+  "version": "1.12.0",
+  "description": "0-Token 群聊恶魔轮盘精简版：默认 4 血 + 5 种战术道具（每人最多持 3 件）+ 120s 超时折半结算 + 16-bit 像素战况卡自动出图；支持与今日人品（daily-luck）无缝联动掠夺，也支持未安装今日人品时自动切换独立决斗积分模式。",
+  "module": "daily",
+  "capsuleId": "group-duel",
+  "capsuleLabel": "恶魔轮盘",
+  "tags": [
+    "娱乐",
+    "游戏",
+    "决斗",
+    "轮盘",
+    "人品联动"
+  ],
+  "menuGroup": "娱乐互动",
+  "menuAliases": [
+    "恶魔轮盘",
+    "轮盘",
+    "决斗",
+    "恶魔轮盘决斗"
+  ],
+  "menuCommands": [
+    {
+      "cmd": "决斗",
+      "usage": "决斗 @某人 [赌注]",
+      "desc": "发起恶魔轮盘对决（赌注范围可配置，默认 5~20 分 / 押 10 分；装有人品插件时掠夺今日人品分，否则走独立积分）",
+      "scope": "group"
+    },
+    {
+      "cmd": "接战 / 拒绝 / 取消决斗",
+      "usage": "接战 / 拒绝 / 取消决斗（局内可双方「同意取消」）",
+      "desc": "应战、拒绝或撤回邀请，局内协商平局散桌",
+      "scope": "group"
+    },
+    {
+      "cmd": "打他 / 打自己",
+      "usage": "打他 / 打自己",
+      "desc": "轮到你时开枪（空弹打自己无伤且保留回合继续行动）",
+      "scope": "group"
+    },
+    {
+      "cmd": "使用道具",
+      "usage": "饮料 / 锯子 / 手铐 / 华子 / 逆转",
+      "desc": "开枪前直接发道具名使用（每人最多持 3 件，可连用）",
+      "scope": "group"
+    },
+    {
+      "cmd": "决斗规则 / 决斗榜",
+      "usage": "决斗规则 / 道具说明 / 战局 / 催一下 / 认输 / 决斗榜",
+      "desc": "查看规则、道具、当前战况图或本群战绩榜（局内可简发「规则」「道具」）",
+      "scope": "group"
+    },
+    {
+      "cmd": "终止决斗",
+      "usage": "终止决斗",
+      "desc": "管理员（或群管理）强制中止本群当前恶魔轮盘对局（不扣分）",
+      "scope": "group",
+      "ownerOnly": true
+    }
+  ],
+  "author": "evencyan",
+  "license": "MIT",
+  "homepage": "https://github.com/evencyan/hakimi-ext-group-duel",
+  "api": 1,
+  "minPluginVersion": "3.1.5",
+  "requires": [],
+  "capabilities": [
+    "network",
+    "filesystem",
+    "process"
+  ]
+}

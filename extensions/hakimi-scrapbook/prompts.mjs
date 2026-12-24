@@ -22,10 +22,11 @@ export function rights(b,p) {
   return g.active && p.fold?.by==='cat' && p.fold.scene==='随缘' && p.fold.at>=g.at ? 'active':'topic'
 }
 function excerpt(p,g) {
-  if(!g?.quote) return null
+  const permission=g?.verifiedQuote
+  if(!permission) return null
   // Never split a long remark, or retrieve an earlier sentence out of context.
   const n=p.notes.findLast(x=>x.by==='cat')
-  if(!n || n.edited || n.quote!==g.quote || n.at<g.since || [...n.text].length>60 ||
+  if(!n || n.edited || n.verifiedQuote!==permission.id || n.at<permission.since || [...n.text].length>60 ||
     /[。！？!?…；;]\s*[^。！？!?…；;\s]|[“”「」『』"]/.test(n.text) || !safe(n.text)) return null
   return n
 }
@@ -53,7 +54,7 @@ function fitting(q) {
   return situations.filter(([,re])=>re.test(q)).map(([s])=>s)
 }
 const random=/抽一页|随手翻一页|翻翻私藏|翻一页|翻下册子/
-export function choose(b,{q,ref,proactive=false,previous,reserve}) {
+export function choose(b,{q,ref,proactive=false,previous,reserve,allowQuote=false}) {
   const pages=b.pages.filter(p=>rights(b,p)!=='local')
   if(proactive) {
     if(!b.grant?.active) return null
@@ -62,7 +63,7 @@ export function choose(b,{q,ref,proactive=false,previous,reserve}) {
   if(ref) {
     // Filter *after* resolving ambiguity. Even a hidden version rules out guessing.
     const hits=match(b.pages,ref)
-    return hits.length===1 ? card(hits[0],b,true) : null
+    return hits.length===1 ? card(hits[0],b,allowQuote===true) : null
   }
   if(/[《》]/.test(q)) return null
   if(!b.grant) {

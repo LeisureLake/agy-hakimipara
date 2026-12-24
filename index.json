@@ -1,6 +1,6 @@
 {
   "schema": 1,
-  "generatedAt": "2026-12-24T05:40:49.175Z",
+  "generatedAt": "2026-12-24T11:05:00.989Z",
   "assetsBase": "https://raw.githubusercontent.com/LeisureLake/agy-hakimipara/mods-registry/",
   "modules": [
     {
@@ -67,6 +67,35 @@
       "updatedAt": "2026-12-23"
     },
     {
+      "id": "daily-luck",
+      "name": "今日人品",
+      "version": "1.4.0",
+      "description": "0-Token 秒回今日人品（0~100 均匀随机 + 宜/忌 + 运气王换人播报 + 今日人品榜，支持负分负债显示），每日北京时间 0 点重置。",
+      "module": "daily",
+      "capsuleId": "daily-luck",
+      "capsuleLabel": "今日人品",
+      "tags": [
+        "娱乐",
+        "签到",
+        "人品",
+        "排行榜"
+      ],
+      "author": "evencyan",
+      "license": "MIT",
+      "homepage": "https://github.com/evencyan/hakimi-ext-daily-luck",
+      "api": 1,
+      "minPluginVersion": "3.1.5",
+      "requires": [],
+      "capabilities": [
+        "filesystem"
+      ],
+      "path": "packages/daily-luck-v1.4.0.zip",
+      "sha256": "98ec2069e2256ca1db8a00e40fa12c131b78a9fa1c5fbf03d8238c069a178a4a",
+      "sizeBytes": 17665,
+      "publishedAt": "2026-12-24",
+      "updatedAt": "2026-12-24"
+    },
+    {
       "id": "fluidsynth-composer",
       "name": "FluidSynth · AI 编曲工坊",
       "version": "1.3.0",
@@ -127,6 +156,38 @@
       "sizeBytes": 33588,
       "publishedAt": "2026-12-21",
       "updatedAt": "2026-12-21"
+    },
+    {
+      "id": "group-duel",
+      "name": "恶魔轮盘",
+      "version": "1.12.0",
+      "description": "0-Token 群聊恶魔轮盘精简版：默认 4 血 + 5 种战术道具（每人最多持 3 件）+ 120s 超时折半结算 + 16-bit 像素战况卡自动出图；支持与今日人品（daily-luck）无缝联动掠夺，也支持未安装今日人品时自动切换独立决斗积分模式。",
+      "module": "daily",
+      "capsuleId": "group-duel",
+      "capsuleLabel": "恶魔轮盘",
+      "tags": [
+        "娱乐",
+        "游戏",
+        "决斗",
+        "轮盘",
+        "人品联动"
+      ],
+      "author": "evencyan",
+      "license": "MIT",
+      "homepage": "https://github.com/evencyan/hakimi-ext-group-duel",
+      "api": 1,
+      "minPluginVersion": "3.1.5",
+      "requires": [],
+      "capabilities": [
+        "network",
+        "filesystem",
+        "process"
+      ],
+      "path": "packages/group-duel-v1.12.0.zip",
+      "sha256": "cf5eb849788b44b778615de6b892e3935497e990323623373b349bd27c6d14c5",
+      "sizeBytes": 984448,
+      "publishedAt": "2026-12-24",
+      "updatedAt": "2026-12-24"
     },
     {
       "id": "hakimi-autostart-launcher",
@@ -192,7 +253,7 @@
     {
       "id": "hakimi-scrapbook",
       "name": "猫猫的私藏册",
-      "version": "0.2.1",
+      "version": "0.2.2",
       "description": "上个月还嫌前奏太长，今天她却给那段写了追评。和猫猫留一本音乐与影片手账，也许哪天，她会挑个好时候把那一页递给你。主人 QQ 私聊 · 本地保存。",
       "module": "daily",
       "capsuleId": "hakimi-scrapbook",
@@ -212,9 +273,9 @@
       "capabilities": [
         "filesystem"
       ],
-      "path": "packages/hakimi-scrapbook-v0.2.1.zip",
-      "sha256": "3e918b42c7fcbdb7becc4b158eefae18bd7853a7abe05231f49f098203ff3116",
-      "sizeBytes": 55958,
+      "path": "packages/hakimi-scrapbook-v0.2.2.zip",
+      "sha256": "169cf78837256bffa98ef8ec968443c2b428fe7f592aa26b17a56902fd2addbb",
+      "sizeBytes": 57242,
       "publishedAt": "2026-12-23",
       "updatedAt": "2026-12-24"
     },
@@ -445,6 +506,30 @@
       "sizeBytes": 9117,
       "publishedAt": "2026-12-21",
       "updatedAt": "2026-12-23"
+    },
+    {
+      "id": "sing-cover",
+      "name": "专属音色自然点歌",
+      "version": "1.0.0",
+      "description": "用当前专属 BreezeBlue 音色，识别主人自然语言点歌并现场翻唱/清唱（需启动本地 hakimi-singer 服务）。",
+      "module": "behavior",
+      "capsuleId": "sing-cover",
+      "capsuleLabel": "自然点歌",
+      "tags": [],
+      "author": "HAKIMI☆PARA Community",
+      "license": "MIT",
+      "homepage": "",
+      "api": 1,
+      "minPluginVersion": "3.1.5",
+      "requires": [],
+      "capabilities": [
+        "network"
+      ],
+      "path": "packages/sing-cover-v1.0.0.zip",
+      "sha256": "c55ee792254c4e259eebf4036ad91246a725d01b5f083be089e331ca26c236b1",
+      "sizeBytes": 7621,
+      "publishedAt": "2026-12-24",
+      "updatedAt": "2026-12-24"
     }
   ],
   "revoked": []

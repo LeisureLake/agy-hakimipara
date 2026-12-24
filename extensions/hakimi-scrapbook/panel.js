@@ -100,7 +100,7 @@ function noteRow(card,n,i) {
 }
 function relations(card,{organizing=false}={}) {
   if(card.archived && !organizing) return []
-  const visible=card.archived?pages():pages().filter(p=>!p.archived)
+  const visible=(card.archived||organizing)?pages():pages().filter(p=>!p.archived)
   const byId=new Map(visible.map(x=>[x.id,x]))
   const rows=[]
   for(const p of visible) for(const g of p.gifts||[]) {
@@ -129,7 +129,7 @@ function render() {
   if(!visible.some(p=>p.id===current)) current=visible[0]?.id||''
   const card=selected()
   $('state').textContent=book.failure?'读取失败':sample?'虚构试阅':!book.bound?'未绑定':book.enabled?'已绑定 · '+(book.mode||'收录中'):'已暂停'
-  $('privacy').textContent='本机明文保存 · '+(book.quotes?'点名可带一句旧评':book.recall?'回忆不带批注':'不提供旧页资料')
+  $('privacy').textContent='本机明文保存 · '+(book.quotes?'引用旧评需逐轮回执':book.recall?'回忆不带批注':'不提供旧页资料')
   $('album').hidden=sample || !book.bound
   $('trial').hidden=!sample
   $('intro').hidden=!book.showIntro || sample
@@ -382,9 +382,9 @@ async function preview(name) {
 }
 function guide() {
   modal('在 QQ 里开启',[
-    node('p','请在主人 QQ 私聊任选一条发送。收到说明后，五分钟内单独发一句普通文字验证，回来刷新。'),
-    node('p','/私藏 推荐　相关话题给模型一页标题、版本、最多两个心情签与一个情境。默认不带批注。'),
-    node('p','/私藏 推荐带旧评　点名同一作品时，另可提供本次授权后猫猫新写且未经编辑的一句短评，最多 60 字。'),
+    node('p','已有普通推荐，无需重选。首次开启或切换模式时，在主人 QQ 私聊发一条指令。收到说明后，五分钟内单独发一句普通文字验证，再回来刷新。'),
+    node('p','/私藏 推荐　旧宿主也可用。相关话题给模型一页标题、版本、最多两个心情签与一个情境，不带批注。重新验证此模式会开启主动候选。用 /私藏 状态 核对，如需关闭请发 /私藏 关闭主动。'),
+    node('p','/私藏 推荐带旧评　需宿主支持逐轮回执。点名时只可附带重新授权后核验送达的一句原评，最多 60 字。单独重验旧评会保留主动候选的原设置。'),
     node('p','两种推荐都只借已有主动机会，自动选题与情境偶遇共用每 24 小时一次的名额。主动不带批注。'),
     node('p','/私藏 开启　只在本机收录。三档均明文保存。/私藏 暂停 可停止。')
   ])
@@ -396,7 +396,7 @@ function prefs() {
   if(book.bound) {
     items.push(node('p',!recall?'不会把旧页资料交给模型。':
       '模型最多看到一页的标题、版本、两个心情签'+(book.mode==='原有回忆'?'。':'和一项通用情境。')+
-      (book.quotes?'你明确点名同一作品，还可带一句授权后新增的猫猫原评，最多 60 字。':'不带批注。')))
+      (book.quotes?'支持逐轮回执时，明确点名可带一句本次授权后核验送达的原评，最多 60 字。':'不带批注。')))
     if(book.enabled) items.push(btn('暂停聊天收录',()=>change('pause',{rev},'已暂停收录与互动'),'primary'))
     if(book.canIsolate) items.push(node('p','已发现损坏或失配的暂存副本。'),btn(keepLabel,()=>preview('current')))
     if(recall) {
