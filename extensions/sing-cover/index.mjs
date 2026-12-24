@@ -248,7 +248,7 @@ async function handleSingCommand({ sessionKey, isOwner, argsText, acappella, con
 export default {
   id: 'sing-cover',
   name: '专属音色自然点歌',
-  version: '1.0.2',
+  version: '1.0.3',
   description: '识别主人自然语言点歌并现场翻唱/清唱（随包内置零依赖 hakimi_singer.py 本地服务端与一键启动脚本，支持成品曲库缓存秒发与自定义 Demucs/Seed-VC 合成接入）。',
   module: 'behavior',
   capsuleId: 'sing-cover',

@@ -1,7 +1,7 @@
 # 专属音色自然点歌 (`sing-cover`)
 
 - 插件 ID：`sing-cover`
-- 版本：`1.0.2`
+- 版本：`1.0.3`
 - 所属模块：`behavior`（聊天行为）
 - 声明权限：`network`
 
