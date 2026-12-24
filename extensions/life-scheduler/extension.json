@@ -1,0 +1,60 @@
+{
+  "id": "life-scheduler",
+  "name": "拟人化生活日程 · 今日穿搭与作息",
+  "version": "1.0.0",
+  "description": "移植自 muyouzhi6/astrbot_plugin_life_scheduler：按日期/节日与创意池生成每日穿搭和带时间点的生活日程，支持固定编号衣柜、当前状态实时提取、按话题 <character_state> 注入与控制台衣柜日程面板。",
+  "module": "daily",
+  "capsuleId": "life-scheduler",
+  "capsuleLabel": "生活日程",
+  "tags": [
+    "生活日程",
+    "穿搭衣柜",
+    "拟人化",
+    "提示词联动",
+    "AstrBot移植"
+  ],
+  "author": "木有知 / muyouzhi6 (Ported by guyuedai)",
+  "license": "MIT",
+  "homepage": "https://github.com/muyouzhi6/astrbot_plugin_life_scheduler",
+  "api": 1,
+  "minPluginVersion": "4.1.6",
+  "requires": [],
+  "capabilities": [
+    "filesystem"
+  ],
+  "menuGroup": "拟人日常",
+  "menuAliases": [
+    "日程",
+    "穿搭",
+    "衣柜",
+    "life"
+  ],
+  "menuCommands": [
+    {
+      "cmd": "/查看日程",
+      "usage": "/查看日程",
+      "desc": "查看今日穿搭、当前正在做的事与全天生活日程",
+      "scope": "all"
+    },
+    {
+      "cmd": "/重写日程",
+      "usage": "/重写日程 [穿搭N] [补充要求]",
+      "desc": "重新生成今日日程，可指定衣柜编号或附加安排",
+      "scope": "all",
+      "ownerOnly": true
+    },
+    {
+      "cmd": "/查看衣柜",
+      "usage": "/查看衣柜",
+      "desc": "查看所有已保存的固定编号穿搭方案",
+      "scope": "all"
+    },
+    {
+      "cmd": "/放进衣柜",
+      "usage": "/放进衣柜 <穿搭描述>",
+      "desc": "追加一套新穿搭方案到衣柜末尾（固定编号不漂移）",
+      "scope": "all",
+      "ownerOnly": true
+    }
+  ]
+}
