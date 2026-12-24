@@ -1,0 +1,64 @@
+{
+  "id": "group-daily-analysis",
+  "name": "群聊日常分析 · 活跃日报",
+  "version": "1.0.0",
+  "description": "移植自 SXP-Simon/astrbot_plugin_qq_group_daily_analysis：0阻塞静默统计群聊活跃度、24h分布、龙王/熬夜冠军等趣味称号与热词榜，自带交互式控制台看板与话题唤醒联动。",
+  "module": "daily",
+  "capsuleId": "group-daily-analysis",
+  "capsuleLabel": "群聊日报",
+  "tags": [
+    "群聊分析",
+    "日报",
+    "排行榜",
+    "热词",
+    "AstrBot移植"
+  ],
+  "author": "SXP-Simon (Ported by guyuedai)",
+  "license": "MIT",
+  "homepage": "https://github.com/SXP-Simon/astrbot_plugin_qq_group_daily_analysis",
+  "api": 1,
+  "minPluginVersion": "4.1.6",
+  "requires": [],
+  "capabilities": [
+    "filesystem"
+  ],
+  "menuGroup": "群聊分析",
+  "menuAliases": [
+    "群日报",
+    "水王",
+    "活跃度",
+    "热词"
+  ],
+  "menuCommands": [
+    {
+      "cmd": "/群日报",
+      "usage": "/群日报 [YYYY-MM-DD|昨日]",
+      "desc": "生成本群当日或指定日期的活跃日报与称号总结",
+      "scope": "group"
+    },
+    {
+      "cmd": "/今日水王",
+      "usage": "/今日水王 [昨日]",
+      "desc": "查看本群发言排行榜 Top 10",
+      "scope": "group"
+    },
+    {
+      "cmd": "/活跃时段",
+      "usage": "/活跃时段 [昨日]",
+      "desc": "查看本群 24 小时发言活跃分布图",
+      "scope": "group"
+    },
+    {
+      "cmd": "/热词榜",
+      "usage": "/热词榜 [昨日]",
+      "desc": "查看本群高频热词统计",
+      "scope": "group"
+    },
+    {
+      "cmd": "/群称号",
+      "usage": "/群称号 [昨日]",
+      "desc": "查看今日龙王、熬夜冠军、复读机等趣味称号",
+      "scope": "group"
+    }
+  ]
+}
