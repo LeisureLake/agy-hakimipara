@@ -1,0 +1,54 @@
+{
+  "id": "daily-luck",
+  "name": "今日人品",
+  "version": "1.4.0",
+  "description": "0-Token 秒回今日人品（0~100 均匀随机 + 宜/忌 + 运气王换人播报 + 今日人品榜，支持负分负债显示），每日北京时间 0 点重置。",
+  "module": "daily",
+  "capsuleId": "daily-luck",
+  "capsuleLabel": "今日人品",
+  "tags": [
+    "娱乐",
+    "签到",
+    "人品",
+    "排行榜"
+  ],
+  "menuGroup": "娱乐互动",
+  "menuAliases": [
+    "今日人品",
+    "人品",
+    "运气",
+    "运气榜",
+    "人品榜",
+    "jrrp"
+  ],
+  "menuCommands": [
+    {
+      "cmd": "人品",
+      "usage": "人品 / jrrp",
+      "desc": "抽取今日 0~100 幸运指数与宜忌（北京时间 0 点重置）",
+      "scope": "all"
+    },
+    {
+      "cmd": "运气榜",
+      "usage": "运气榜 / 人品榜",
+      "desc": "查看本群今日人品排行与运气王",
+      "scope": "group"
+    },
+    {
+      "cmd": "/luck reset",
+      "usage": "/luck reset [@某人 | all]",
+      "desc": "重置本群 / 指定成员 / 全部今日人品记录",
+      "scope": "all",
+      "ownerOnly": true
+    }
+  ],
+  "author": "evencyan",
+  "license": "MIT",
+  "homepage": "https://github.com/evencyan/hakimi-ext-daily-luck",
+  "api": 1,
+  "minPluginVersion": "3.1.5",
+  "requires": [],
+  "capabilities": [
+    "filesystem"
+  ]
+}
