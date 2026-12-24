@@ -145,6 +145,44 @@ async function callSingerJson(url, opts = {}, timeoutMs = 1500) {
   return { ok: res.ok, status: res.status, data: parsed ?? {}, parsed: parsed !== null };
 }
 
+const SINGER_DEPLOY_GUIDE = 'https://github.com/LeisureLake/agy-hakimipara/blob/mods-registry/extensions/sing-cover/README.md';
+
+function classifySingerFetchError(err, serviceUrl) {
+  const nested = Array.isArray(err?.cause?.errors) ? err.cause.errors : [];
+  const allCodes = [
+    err?.cause?.code,
+    err?.code,
+    ...nested.map((e) => e?.code),
+  ].filter(Boolean).map((c) => String(c).toUpperCase());
+  const code = allCodes[0] || '';
+  const msg = [
+    err?.cause?.message,
+    err?.message,
+    ...nested.map((e) => e?.message),
+  ].filter(Boolean).join('; ') || String(err || '');
+  const isRefused = allCodes.includes('ECONNREFUSED') || allCodes.includes('EADDRNOTAVAIL') || /ECONNREFUSED|connection refused/i.test(msg);
+  const isTimeout = err?.name === 'AbortError' || err?.name === 'TimeoutError' || allCodes.includes('ETIMEDOUT') || /timeout|aborted/i.test(msg);
+  if (isRefused) {
+    return {
+      errorCode: 'ECONNREFUSED',
+      error: `无法连接本地唱歌服务（${serviceUrl}，端口未监听），请先启动 hakimi-singer 后端或检查服务地址配置`,
+      guide: SINGER_DEPLOY_GUIDE,
+    };
+  }
+  if (isTimeout) {
+    return {
+      errorCode: 'TIMEOUT',
+      error: `连接本地唱歌服务超时（${serviceUrl}），请检查服务是否忙碌、卡死或端口被其他程序占用`,
+      guide: SINGER_DEPLOY_GUIDE,
+    };
+  }
+  return {
+    errorCode: code || 'NETWORK_ERROR',
+    error: `请求本地唱歌服务失败（${serviceUrl}）：${msg || '网络异常'}`,
+    guide: SINGER_DEPLOY_GUIDE,
+  };
+}
+
 async function handleSingCommand({ sessionKey, isOwner, argsText, acappella, config }) {
   if (config?.ownerOnly !== false && !isOwner) {
     return { handled: false };
@@ -199,9 +237,10 @@ async function handleSingCommand({ sessionKey, isOwner, argsText, acappella, con
     }
     return { handled: true, reply: `点歌请求异常：${data?.error || '未知错误'}` };
   } catch (err) {
+    const diag = classifySingerFetchError(err, serviceUrl);
     return {
       handled: true,
-      reply: `本机唱歌服务（${serviceUrl}）暂未启动或连接失败：${err?.message || err}`,
+      reply: diag.error,
     };
   }
 }
@@ -209,8 +248,8 @@ async function handleSingCommand({ sessionKey, isOwner, argsText, acappella, con
 export default {
   id: 'sing-cover',
   name: '专属音色自然点歌',
-  version: '1.0.0',
-  description: '用当前专属 BreezeBlue 音色，识别主人自然语言点歌并现场翻唱/清唱（需启动本地 hakimi-singer 服务）。',
+  version: '1.0.1',
+  description: '识别主人自然语言点歌并现场翻唱/清唱（前端桥接扩展，需用户自行在本地部署并启动兼容 /healthz 与 /jobs/sing 的 hakimi-singer 后端服务）。',
   module: 'behavior',
   capsuleId: 'sing-cover',
   capsuleLabel: '自然点歌',
@@ -241,10 +280,16 @@ export default {
       const serviceUrl = getServiceUrl(config);
       try {
         const { ok, status, data, parsed } = await callSingerJson(`${serviceUrl}/healthz`, {}, 1500);
-        if (!ok || !parsed || data?.ok === false) {
+        if (!ok) {
           return {
             handled: true,
-            reply: `唱歌服务状态异常（${serviceUrl}，HTTP ${status}）：${data?.error || '未返回有效健康检查 JSON'}`,
+            reply: `唱歌服务 HTTP 异常（${serviceUrl}，HTTP ${status}）：${data?.error || '请确认端口对应的是 hakimi-singer 服务'}`,
+          };
+        }
+        if (!parsed || data?.ok === false) {
+          return {
+            handled: true,
+            reply: `唱歌服务返回无效响应（${serviceUrl}）：${data?.error || '未返回有效健康检查 JSON'}`,
           };
         }
         const last = data?.lastJob
@@ -255,9 +300,10 @@ export default {
           reply: `🎤 唱歌服务在线 | 声纹就绪=${Boolean(data?.refVoiceReady)} | 状态=${data?.busy ? `正在唱《${data.currentSong}》` : '空闲'} | 已缓存 ${data?.cachedCount ?? 0} 首\n${last}`,
         };
       } catch (err) {
+        const diag = classifySingerFetchError(err, serviceUrl);
         return {
           handled: true,
-          reply: `唱歌服务未连接（${serviceUrl}）：${err?.message || err}`,
+          reply: `${diag.error}\n部署与协议说明：${diag.guide}`,
         };
       }
     },
@@ -269,17 +315,30 @@ export default {
         const serviceUrl = getServiceUrl(config);
         try {
           const { ok, status, data, parsed } = await callSingerJson(`${serviceUrl}/healthz`, {}, 1500);
-          if (!ok || !parsed || data?.ok === false) {
+          if (!ok) {
             return {
               ok: false,
+              errorCode: 'HTTP_ERROR',
               status,
               serviceUrl,
-              error: data?.error || `健康检查失败（HTTP ${status}）`,
+              error: data?.error || `本地唱歌服务返回 HTTP ${status}，请确认该端口运行的是 hakimi-singer 的 /healthz 接口`,
+              guide: SINGER_DEPLOY_GUIDE,
+            };
+          }
+          if (!parsed || data?.ok === false) {
+            return {
+              ok: false,
+              errorCode: 'INVALID_RESPONSE',
+              status,
+              serviceUrl,
+              error: data?.error || '服务端未返回有效的健康检查 JSON（可能端口被其他服务占用）',
+              guide: SINGER_DEPLOY_GUIDE,
             };
           }
           return { ...data, ok: true, status, serviceUrl };
         } catch (err) {
-          return { ok: false, serviceUrl, error: err?.message || String(err) };
+          const diag = classifySingerFetchError(err, serviceUrl);
+          return { ok: false, serviceUrl, ...diag };
         }
       },
     },
