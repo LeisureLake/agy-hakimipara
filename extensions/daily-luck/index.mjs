@@ -51,7 +51,7 @@ function loadCrossPlatformIdentityMap() {
     if (idEntries && typeof idEntries === 'object') {
       for (const [k, entry] of Object.entries(idEntries)) {
         if (!entry || typeof entry !== 'object' || entry.is_group === true || String(k).startsWith('g:')) continue;
-        const cands = [entry.id, entry.wxid, entry.wechatId, entry.key, entry.raw_id, entry.rawId, entry.remark, entry.name]
+        const cands = [entry.id, entry.wxid, entry.wechatId, entry.key, entry.raw_id, entry.rawId]
           .map((v) => String(v ?? '').trim())
           .filter(Boolean);
         if (cands.some((c) => c === clean || c.toLowerCase() === clean.toLowerCase())) {
@@ -651,16 +651,16 @@ function handleLuckDraw({ sessionKey, kind, userId, senderName, config }) {
   const userKey = resolveCanonicalUserKey(sessionKey, uid, config);
 
   let rec = store.users[userKey];
-  if (!rec) {
-    for (const candidateKey of Object.keys(store.users)) {
-      if (candidateKey === userKey) continue;
-      if (candidateKey === rawKey || resolveCanonicalKeyForStoreKey(candidateKey, config) === userKey) {
-        if (!rec && store.users[candidateKey]) {
-          rec = store.users[candidateKey];
-          store.users[userKey] = rec;
-        }
-        delete store.users[candidateKey];
+  let mergedAliases = false;
+  for (const candidateKey of Object.keys(store.users)) {
+    if (candidateKey === userKey) continue;
+    if (candidateKey === rawKey || resolveCanonicalKeyForStoreKey(candidateKey, config) === userKey) {
+      if (!rec && store.users[candidateKey]) {
+        rec = store.users[candidateKey];
+        store.users[userKey] = rec;
       }
+      delete store.users[candidateKey];
+      mergedAliases = true;
     }
   }
   const isRepeat = Boolean(rec);
@@ -669,7 +669,22 @@ function handleLuckDraw({ sessionKey, kind, userId, senderName, config }) {
     store.users[userKey] = rec;
   }
 
+  if (mergedAliases && rec) {
+    for (const [grpSessionKey, otherGrp] of Object.entries(store.groups)) {
+      if (grpSessionKey === sessionKey || !otherGrp?.entries) continue;
+      let otherChanged = false;
+      for (const [entryId, entry] of Object.entries(otherGrp.entries)) {
+        if (resolveCanonicalUserKey(grpSessionKey, entryId, config) === userKey && Number(entry.score) !== Number(rec.score)) {
+          entry.score = rec.score;
+          otherChanged = true;
+        }
+      }
+      if (otherChanged) recalcGroupKing(otherGrp);
+    }
+  }
+
   let kingNotice = '';
+  let isQuerierNewKing = false;
   const showKingNotice = config?.announceKingChange !== false;
 
   if (kind === 'group') {
@@ -679,41 +694,50 @@ function handleLuckDraw({ sessionKey, kind, userId, senderName, config }) {
       store.groups[sessionKey] = grp;
     }
     const displayName = resolveDisplayName(sessionKey, uid, config, senderName);
+    const hadEntries = Object.keys(grp.entries).length > 0;
+    const prevKingId = grp.kingId;
     const alreadyInGroup = Boolean(grp.entries[uid]);
+    let groupChanged = false;
+
+    if (mergedAliases) {
+      for (const [entryId, entry] of Object.entries(grp.entries)) {
+        if (entryId === uid) continue;
+        if (resolveCanonicalUserKey(sessionKey, entryId, config) === userKey && Number(entry.score) !== Number(rec.score)) {
+          entry.score = rec.score;
+          groupChanged = true;
+        }
+      }
+    }
+
     if (!alreadyInGroup) {
-      const hadEntries = Object.keys(grp.entries).length > 0;
-      const prevKingId = grp.kingId;
-      const prevKingScore = grp.kingScore;
       grp.entries[uid] = {
         id: uid,
         name: displayName,
         score: rec.score,
         joinedAt: Date.now(),
       };
-      if (rec.score > prevKingScore) {
-        grp.kingId = uid;
-        grp.kingScore = rec.score;
-        if (showKingNotice) {
-          if (hadEntries && prevKingId && prevKingId !== uid) {
-            kingNotice = `👑 运气王换人了：[${displayName}] (${rec.score})`;
-          } else if (!hadEntries) {
-            kingNotice = `👑 暂居本群运气王：[${displayName}] (${rec.score})`;
-          }
-        }
-      }
+      groupChanged = true;
     } else {
       if (displayName && displayName !== uid && grp.entries[uid].name !== displayName) {
         grp.entries[uid].name = displayName;
       }
       if (Number(grp.entries[uid].score) !== Number(rec.score)) {
-        const prevKingId = grp.kingId;
         grp.entries[uid].score = rec.score;
-        recalcGroupKing(grp);
-        if (showKingNotice && grp.kingId && grp.kingId !== prevKingId) {
+        groupChanged = true;
+      }
+    }
+
+    if (groupChanged) {
+      recalcGroupKing(grp);
+      if (grp.kingId && grp.kingId !== prevKingId) {
+        isQuerierNewKing = (grp.kingId === uid);
+        if (showKingNotice) {
           const newKingName = grp.entries[grp.kingId]?.name || grp.kingId;
-          kingNotice = prevKingId
-            ? `👑 运气王换人了：[${newKingName}] (${grp.kingScore})`
-            : `👑 暂居本群运气王：[${newKingName}] (${grp.kingScore})`;
+          if (hadEntries && prevKingId) {
+            kingNotice = `👑 运气王换人了：[${newKingName}] (${grp.kingScore})`;
+          } else {
+            kingNotice = `👑 暂居本群运气王：[${newKingName}] (${grp.kingScore})`;
+          }
         }
       }
     }
@@ -750,7 +774,7 @@ function handleLuckDraw({ sessionKey, kind, userId, senderName, config }) {
   if (kingNotice) {
     lines.push('', kingNotice);
   }
-  const kingSuffix = kingNotice ? '，登顶本群运气王' : '';
+  const kingSuffix = (kingNotice && isQuerierNewKing) ? '，登顶本群运气王' : '';
   const summary = `今日人品：${rec.score}（${displayTier.label}），宜${rec.yi.join('、')}，忌${rec.ji.join('、')}${kingSuffix}`;
   return { reply: lines.join('\n'), historySummary: summary };
 }
