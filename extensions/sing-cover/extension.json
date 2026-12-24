@@ -1,0 +1,19 @@
+{
+  "id": "sing-cover",
+  "name": "专属音色自然点歌",
+  "version": "1.0.0",
+  "description": "用当前专属 BreezeBlue 音色，识别主人自然语言点歌并现场翻唱/清唱（需启动本地 hakimi-singer 服务）。",
+  "module": "behavior",
+  "capsuleId": "sing-cover",
+  "capsuleLabel": "自然点歌",
+  "tags": [],
+  "author": "HAKIMI☆PARA Community",
+  "license": "MIT",
+  "homepage": "",
+  "api": 1,
+  "minPluginVersion": "3.1.5",
+  "requires": [],
+  "capabilities": [
+    "network"
+  ]
+}
