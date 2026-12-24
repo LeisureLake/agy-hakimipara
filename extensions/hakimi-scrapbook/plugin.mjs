@@ -3,7 +3,7 @@ import {choose,hold,skip,rights,suitable} from './prompts.mjs'
 import {reference,match,listen,tailNote,draw,find,versionOptions} from './pages.mjs'
 import {storage,belongs,fingerprint,NO_CHANGE,RotationPending} from './storage.mjs'
 import {apply,appendNote} from './book.mjs'
-import {ownerId,owner,minute,help,modes,explain,scope,status,authorize,reduce,evidence,verified} from './consent.mjs'
+import {ownerId,owner,minute,help,modes,explain,scope,status,authorize,reduce,evidence,verified,multilineNotice} from './consent.mjs'
 
 const excludesRecord=s=>/未发布|私密|未公开|仅供试听|私人|不要记录|不要收|不许收|不要保存|小样|草稿|不想收藏/.test(String(s))
 const action=(label,run)=>({label,hidden:true,run:ctx=>{
@@ -53,9 +53,10 @@ export function createPlugin(home,clock=Date.now) {
   let proof=null,feedback=null,quietUntil=0,diskWarning=false
   function warning(b,state) {
     if(diskWarning) return '静默设置未能写入，请先停用插件并检查本机存储。'
+    if(!b?.enabled) return ''
     if(state==='rebuilt') return '限频记录已重建，七天内暂停自动候选。仍可直接点名。'
-    if(b?.retryAfter && !b.grant) return '静默写入失败，推荐已关闭。请检查存储，恢复推荐需在私聊重新验证。'
-    if(b?.retryAfter>clock()) return '自动候选暂时静默。'
+    if(b.retryAfter && !b.grant) return '静默写入失败，推荐已关闭。请检查存储，恢复推荐需在私聊重新验证。'
+    if(b.retryAfter>clock()) return '自动候选暂时静默。'
     return ''
   }
   function reset() { gate=null; choice=null; recent=null; pendingNote=null; proof=null }
@@ -104,11 +105,11 @@ export function createPlugin(home,clock=Date.now) {
     if(!proof) reset()
     // The host may batch the next wake or suppress it altogether. An explicit
     // request for quiet is effective on authenticated arrival, before batching.
-    if(proof && hold(c.text)) {
+    if((proof || multilineNotice(c)) && hold(c.text)) {
       enroll=null
       try {
         const store=db(), b=store.read()
-        if(!b?.grant || !belongs(b,proof.key)) return {}
+        if(!b?.grant || !belongs(b,c.sessionKey)) return {}
         let ref
         try { ref=reference(c.text.trim()) } catch { /* Invalid titles cannot override a request for quiet. */ }
         if(!hold(refusalText(b,c.text,ref))) return {}
@@ -321,7 +322,7 @@ export function createPlugin(home,clock=Date.now) {
       enroll=null
     }
     if(d.op==='recover'||d.op==='isolate') {
-      const b=d.op==='isolate'?store.isolate(d.ticket):store.restore(d.name,d.ticket)
+      const b=d.op==='isolate'?store.isolate(d.ticket):store.restore(d.name,d.ticket,clock())
       problem=false
       return describe(b)
     }
@@ -366,7 +367,7 @@ export function createPlugin(home,clock=Date.now) {
   }
 
   return {
-    id:'hakimi-scrapbook',name:'猫猫的私藏册',version:'0.2.0',module:'daily',
+    id:'hakimi-scrapbook',name:'猫猫的私藏册',version:'0.2.1',module:'daily',
     capsuleId:'hakimi-scrapbook',capsuleLabel:'私藏册',
     description:'上个月还嫌前奏太长，今天她却给那段写了追评。和猫猫留一本音乐与影片手账，也许哪天，她会挑个好时候把那一页递给你。主人 QQ 私聊 · 本地保存。',
     commands:{'/私藏':command},

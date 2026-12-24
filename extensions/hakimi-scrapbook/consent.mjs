@@ -54,12 +54,23 @@ export function authorize(b,mode,now) {
 
 const digest=text=>createHash('sha256').update(text).digest('hex')
 const unsafeInput=/^[\/#>]|[\r\n“”「」『』"]|转发|引用|回复了|照读|照抄|复述|逐字|示例|原样回复|请重复|替我说|^\[|管理员插话/
+function ownerText(c) {
+  if(!owner(c) || typeof c.text!=='string' || typeof c.rawText!=='string') return ''
+  const q=c.text.trim()
+  return q.length<300 && c.rawText.trim()===q ? q : ''
+}
+// A multi-line refusal can only narrow consent. Check every line for quotes
+// and commands without joining the lines or creating a proof for the wake.
+export function multilineNotice(c) {
+  const q=ownerText(c)
+  return q.includes('\n') && !/[\[\]@\u2028\u2029]|\r(?!\n)|转述|原话|[他她你]说|有人说/.test(q) &&
+    q.split(/\r?\n/).every(line=>!unsafeInput.test(line.trim()))
+}
 // Short-lived proof, no original text retained. A wake without the corresponding
 // incoming private message (including console interjections) cannot claim a turn.
 export function evidence(c,now) {
-  if(!owner(c) || typeof c.text!=='string') return null
-  const q=c.text.trim()
-  if(!q || q.length>=300 || unsafeInput.test(q) || typeof c.rawText!=='string' || c.rawText.trim()!==q) return null
+  const q=ownerText(c)
+  if(!q || unsafeInput.test(q)) return null
   return {key:c.sessionKey,at:now,sum:digest(q)}
 }
 export function verified(proof,c,q,now) {

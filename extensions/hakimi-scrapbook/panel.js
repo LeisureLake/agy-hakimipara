@@ -98,12 +98,12 @@ function noteRow(card,n,i) {
   }
   return section
 }
-function relations(card) {
-  if(card.archived) return []
-  const open=pages().filter(p=>!p.archived)
-  const byId=new Map(open.map(x=>[x.id,x]))
+function relations(card,{organizing=false}={}) {
+  if(card.archived && !organizing) return []
+  const visible=card.archived?pages():pages().filter(p=>!p.archived)
+  const byId=new Map(visible.map(x=>[x.id,x]))
   const rows=[]
-  for(const p of open) for(const g of p.gifts||[]) {
+  for(const p of visible) for(const g of p.gifts||[]) {
     if(!byId.has(g.from) || (p!==card && g.from!==card.id)) continue
     const from=p===card
     rows.push({g,gift:p,other:from?byId.get(g.from):p,label:from?'从这页想起':'后来送给你'})
@@ -317,9 +317,14 @@ function organize(p) {
           if(f.get('fromId')) change('gift',{id,rev:r,fromId:f.get('fromId'),reason:f.get('reason')})
         },rev)
     }))
-    const links=relations(p)
-    if(links.length) items.push(disclosure('解除关联',links.map(({other,g,gift})=>
-      btn('解除与'+nameOf(other)+'的关联',()=>change('unlink',{id:gift.id,fromId:g.from,rev})))))
+  }
+  const links=relations(p,{organizing:true})
+  if(links.length) items.push(disclosure('解除关联',links.map(({other,g,gift})=>{
+    const name=nameOf(other)
+    const pair=!archived?'与'+name:gift===p?'本页回给'+name:name+'回给本页'
+    return btn('解除'+pair+'的关联',()=>change('unlink',{id:gift.id,fromId:g.from,rev}))
+  })))
+  if(!archived) {
     if(p.access!=='local') {
       items.push(btn('留到…',()=>{
         const scene=select('scene','折角情境',scenes,p.fold?.scene,true)

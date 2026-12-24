@@ -9,6 +9,7 @@ const limit=4*1024*1024
 // the two flags, timestamp and one rotation marker may exceed that budget.
 const markerBytes=',"rollbackRev":""'.length+36
 const maxFile=limit+2+15+markerBytes
+const maxRhythm=2048
 function fits(b,bytes) {
   const flags=Number(!b.enabled)+Number(!b.recall)
   return bytes<=limit+flags+String(b.updated).length-1+(b.rollbackRev ? markerBytes : 0)
@@ -364,13 +365,36 @@ export function storage(home) {
   // This small journal never rotates a book backup and never participates in undo.
   function rhythm(b) {
     const f=inspect(file('rhythm'))
-    check(f && f.size<=2048,'限频记录不可用，自动候选已暂停')
+    check(f && f.size<=maxRhythm,'限频记录不可用，自动候选已暂停')
     const r=JSON.parse(raw('rhythm'))
     check(r?.v===1 && r.book===fingerprint(b,'rhythm') && date(r.at) && date(r.until))
     if(r.rebuiltAt!==undefined) check(date(r.rebuiltAt) && r.rebuiltAt<=r.at && r.until>=r.rebuiltAt+7*day)
     check(Array.isArray(r.items) && r.items.length<=7 && r.items.every(x=>digest(x.key) &&
       date(x.at) && x.at<=r.at && x.at+day<=r.until))
     return r
+  }
+  // Only after a confirmed same-book restore, under the write lock. A failed
+  // reservation may have left the only copy of the deadline in the active book.
+  function keepQuiet(prior,next,now) {
+    const until=prior.retryAfter
+    if(!(until>now) || next.retryAfter>=until) return
+    check(prior.salt===next.salt,'不允许跨册恢复')
+    const candidate={...next,retryAfter:until}
+    if(fits(candidate,Buffer.byteLength(JSON.stringify(candidate)))) {
+      next.retryAfter=until
+      return
+    }
+    // A full snapshot has no metadata budget left. Never replace an unverified
+    // journal. Extending an existing one first is safe even if commit then fails.
+    try {
+      const r=rhythm(prior)
+      if(r.until>=until) return
+      const data=JSON.stringify({...r,until})
+      check(Buffer.byteLength(data)<=maxRhythm)
+      replace('rhythm',data)
+    } catch {
+      throw new Error('册子已满，无法保留静默，请检查限频记录或等静默结束再恢复')
+    }
   }
   function reserve(rev,now,ids) {
     return underLock(()=>{
@@ -429,19 +453,21 @@ export function storage(home) {
       preservePending()
       return current.data
     }),
-    restore:(name,ticket)=>underLock(()=>{
+    restore:(name,ticket,now=Date.now())=>underLock(()=>{
       const s=snapshot(name)
       check(s.ticket===ticket,'请重新预览备份')
       const next={...s.data,rev:randomUUID(),updated:Date.now()}
       reduce(next,'pause')
-      // Never append metadata to a full snapshot. Only a provably fresh album
-      // can initialize a missing journal without waiting the full cooldown.
+      // Only a provably fresh album can initialize a missing journal immediately.
       if(!s.b || (s.b.schema===2 && !s.b.fresh)) {
         next.schema=2
         delete next.fresh
       }
       delete next.rollbackRev
-      if(s.b) return commit(s.b,next,{isolate:s.pending,staged:s.staged})
+      if(s.b) {
+        keepQuiet(s.b,next,now)
+        return commit(s.b,next,{isolate:s.pending,staged:s.staged})
+      }
       const data=encode(next)
       if(s.damaged) check(!inspect(file('damaged')),'请先停用插件，另存并移走原位置的损坏副本')
       if(s.pending) preservePending()
