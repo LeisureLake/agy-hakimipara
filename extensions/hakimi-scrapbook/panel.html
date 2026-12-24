@@ -16,13 +16,20 @@
     <ellipse cx="29" cy="18" rx="2.4" ry="3.3"/><path d="M13 23q8-11 14 0q4 8-6 5q-12 3-8-5"/></g>
   </svg>
   <h1>猫猫的私藏册</h1>
+  <!-- end of masthead -->
   <span id="state">翻开中…</span>
   <button id="refresh">刷新</button>
   <button id="prefs">册子设置</button>
 </header>
 <p id="status" role="status" aria-live="polite"></p>
-<main>
-  <nav aria-label="索引">
+<aside id="intro" hidden><span>新的一页　·　留着给你</span><button id="more">看看新玩法</button><button id="dismiss">收起</button></aside>
+<aside id="first" hidden><button id="readTrial">先翻一页</button><button class="primary" id="begin">在 QQ 里开启</button></aside>
+<!-- trial -->
+<div id="album" hidden>
+<main class="paper">
+  <nav id="index" aria-label="索引">
+    <button id="picker" aria-expanded="false" aria-controls="indexBody">选一页　⌄</button>
+    <div id="indexBody">
     <div class="switch">
       <button id="shelf" aria-pressed="true">书页</button><button id="box" aria-pressed="false">抽屉</button>
     </div>
@@ -31,6 +38,7 @@
     </label>
     <div id="moods" aria-label="心情签"></div>
     <div id="list" aria-label="书页列表"></div>
+    </div>
     <button id="new" class="primary">＋ 补收一页</button>
   </nav>
   <article>
@@ -39,22 +47,24 @@
       <button id="draw"><span aria-hidden="true">✧</span> 随手翻一页</button>
     </div>
     <div id="page" hidden>
+      <p id="corner" hidden></p>
       <div class="mast">
-        <div class="meta"><h2 id="title"></h2><p id="byline"></p></div>
+        <div class="meta"><h2 id="title" tabindex="-1"></h2><p id="byline"></p></div>
         <div class="art"><!-- illustration --></div>
       </div>
       <div id="tags"></div>
       <div id="entries"></div>
+      <div id="connections" hidden></div>
       <footer>
         <button id="note" class="primary">＋ 添一句</button>
-        <button id="edit">修改</button>
-        <button id="archive">收进抽屉</button>
+        <button id="organize">整理此页</button>
       </footer>
     </div>
     <div id="empty" hidden><h2></h2><p></p></div>
   </article>
 </main>
 <div class="foot"><span id="privacy">主人可见 · 本机明文保存</span><button id="undo">撤销上次操作</button></div>
+</div>
 <dialog id="popup" aria-labelledby="dialogTitle">
   <form id="editor">
     <h2 id="dialogTitle"></h2>
