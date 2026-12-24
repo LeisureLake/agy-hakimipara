@@ -82,7 +82,7 @@ function loadCrossPlatformIdentityMap() {
     if (idEntries && typeof idEntries === 'object') {
       for (const [k, entry] of Object.entries(idEntries)) {
         if (!entry || typeof entry !== 'object' || entry.is_group === true || String(k).startsWith('g:')) continue;
-        const cands = [entry.id, entry.wxid, entry.wechatId, entry.key, entry.raw_id, entry.rawId, entry.remark, entry.name]
+        const cands = [entry.id, entry.wxid, entry.wechatId, entry.key, entry.raw_id, entry.rawId]
           .map((v) => String(v ?? '').trim())
           .filter(Boolean);
         if (cands.some((c) => c === clean || c.toLowerCase() === clean.toLowerCase())) {
@@ -206,9 +206,9 @@ function writeJsonAtomic(filePath, payload) {
  * 轻量缓存检测今日人品（daily-luck）插件是否已安装且启用。
  * 已安装时仅每 15 秒校验一次，热路径零额外磁盘 I/O。
  */
-function isDailyLuckInstalled() {
+function isDailyLuckInstalled({ bypassCache = false } = {}) {
   const now = Date.now();
-  const skipCache = process.env.GROUP_DUEL_NO_DETECT_CACHE === '1';
+  const skipCache = bypassCache || process.env.GROUP_DUEL_NO_DETECT_CACHE === '1';
   if (!skipCache && luckDetectCache.checkedAt > 0 && (now - luckDetectCache.checkedAt) < LUCK_DETECT_TTL_MS) {
     return luckDetectCache.available;
   }
@@ -220,8 +220,7 @@ function isDailyLuckInstalled() {
     available = fs.existsSync(path.join(EXTENSIONS_DIR, 'daily-luck', 'index.mjs'))
       || fs.existsSync(path.join(EXTENSIONS_DIR, 'daily-luck', 'index.js'))
       || fs.existsSync(path.join(EXTENSIONS_DIR, 'daily-luck.mjs'))
-      || fs.existsSync(path.join(EXTENSIONS_DIR, 'daily-luck.js'))
-      || fs.existsSync(LUCK_STORE_FILE);
+      || fs.existsSync(path.join(EXTENSIONS_DIR, 'daily-luck.js'));
   }
 
   luckDetectCache = { checkedAt: now, available };
@@ -402,23 +401,26 @@ function resolveMemberTarget(rawTarget, sessionKey, config = null, liveMembers =
   const cleaned = String(rawTarget || '').trim().replace(/^[@＠]+/, '').trim();
   if (!cleaned) return { ok: false, error: '请先 @一位群友再发起决斗哦' };
   const members = collectKnownMembers(sessionKey, config, null, liveMembers);
+  const hasLiveList = Array.isArray(liveMembers) && liveMembers.length > 0;
+  const liveIdSet = hasLiveList
+    ? new Set(liveMembers.map((m) => String(m?.userId ?? m?.user_id ?? m?.id ?? '').trim()).filter(Boolean))
+    : null;
   if (/^\d{5,20}$/.test(cleaned) || /^wxid_[a-zA-Z0-9_-]+$/.test(cleaned)) {
-    const hasLiveList = Array.isArray(liveMembers) && liveMembers.length > 0;
     if (hasLiveList) {
-      const inLive = liveMembers.some((m) => String(m?.userId ?? m?.user_id ?? m?.id ?? '').trim() === cleaned);
-      if (!inLive) {
+      if (!liveIdSet.has(cleaned)) {
         return { ok: false, error: '对方不在本群中哦，只能向本群群友发起决斗' };
       }
     } else if (!members.has(cleaned)) {
       return { ok: false, error: '本小姐还没在本群见过这位群友呢，让对方先在群里说句话吧' };
     }
-    return { ok: true, id: cleaned, name: members.get(cleaned)?.primaryName || cleaned };
+    return { ok: true, id: cleaned, name: members.get(cleaned)?.primaryName || cleaned, liveVerified: hasLiveList };
   }
   const lower = cleaned.toLowerCase();
   const exact = [];
   const partial = [];
   for (const rec of members.values()) {
     if (!rec.inCurrentSession) continue;
+    if (hasLiveList && !liveIdSet.has(rec.id)) continue;
     let ex = false;
     let pt = false;
     for (const nm of rec.names) {
@@ -430,7 +432,7 @@ function resolveMemberTarget(rawTarget, sessionKey, config = null, liveMembers =
     else if (pt) partial.push(rec);
   }
   const hits = exact.length > 0 ? exact : partial;
-  if (hits.length === 1) return { ok: true, id: hits[0].id, name: hits[0].primaryName || hits[0].id };
+  if (hits.length === 1) return { ok: true, id: hits[0].id, name: hits[0].primaryName || hits[0].id, liveVerified: hasLiveList };
   if (hits.length > 1) return { ok: false, error: `「${cleaned}」匹配到好几个人啦，请直接 @对方 或填 QQ 号` };
   return { ok: false, error: `本小姐还不认识「${cleaned}」呢，让对方先在群里说句话吧` };
 }
@@ -502,10 +504,10 @@ function getTodayLuckScore(sessionKey, userId, config = null, preferredKey = '')
   return Number(rec.score);
 }
 
-function getTodayLuckEntry(sessionKey, userId, config = null, preferredKey = '') {
-  const today = getBeijingDateKey();
+function getTodayLuckEntry(sessionKey, userId, config = null, preferredKey = '', expectedDate = '') {
+  const targetDate = expectedDate || getBeijingDateKey();
   const luck = readJsonSafe(LUCK_STORE_FILE);
-  if (!luck || luck.date !== today) return null;
+  if (!luck || luck.date !== targetDate) return null;
   const key = preferredKey || resolveLuckAccountKey(sessionKey, userId, luck, config);
   const rec = luck.users?.[key];
   if (!rec || !Number.isFinite(Number(rec.score))) return null;
@@ -531,14 +533,29 @@ function recalcLuckKing(grp) {
   grp.kingScore = list[0].score;
 }
 
-function transferLuckPoints(sessionKey, winner, loser, stake, { config = null, settlementId = '' } = {}) {
+function transferLuckPoints(sessionKey, winner, loser, stake, {
+  config = null,
+  settlementId = '',
+  expectedDate = '',
+  verdict = null,
+  keepSettlementIds = null,
+} = {}) {
   const today = getBeijingDateKey();
   const luck = readJsonSafe(LUCK_STORE_FILE);
-  if (!luck || luck.date !== today) {
-    return { applied: false, reason: '今日人品数据已跨日刷新' };
+  if (settlementId && luck && luck.settledDuels && typeof luck.settledDuels === 'object' && luck.settledDuels[settlementId]) {
+    if (!expectedDate || luck.date === expectedDate) {
+      return { ...luck.settledDuels[settlementId], replayed: true };
+    }
   }
-  if (settlementId && luck.settledDuels && typeof luck.settledDuels === 'object' && luck.settledDuels[settlementId]) {
-    return { ...luck.settledDuels[settlementId] };
+  if (!isDailyLuckInstalled({ bypassCache: true })) {
+    return { applied: false, reason: '「今日人品」插件已停用，未改写其存档（按荣誉战结算）' };
+  }
+  if (expectedDate && today !== expectedDate) {
+    return { applied: false, reason: `对局已跨北京时间零点（发起日 ${expectedDate}），为避免误扣新一天人品分按不扣分结算` };
+  }
+  const requiredDate = expectedDate || today;
+  if (!luck || luck.date !== requiredDate) {
+    return { applied: false, reason: '今日人品数据已跨日刷新' };
   }
   const wKey = winner.luckKey || resolveLuckAccountKey(sessionKey, winner.id, luck, config);
   const lKey = loser.luckKey || resolveLuckAccountKey(sessionKey, loser.id, luck, config);
@@ -603,6 +620,11 @@ function transferLuckPoints(sessionKey, winner, loser, stake, { config = null, s
   const result = {
     applied: true,
     mode: 'luck',
+    verdict: verdict || {
+      winnerId: winner.id,
+      loserId: loser.id,
+      effectiveStake: stake,
+    },
     wBefore,
     wAfter,
     lBefore,
@@ -623,8 +645,9 @@ function transferLuckPoints(sessionKey, winner, loser, stake, { config = null, s
     }
     luck.settledDuels[settlementId] = result;
     const keys = Object.keys(luck.settledDuels);
-    if (keys.length > 200) {
-      for (const oldKey of keys.slice(0, keys.length - 200)) delete luck.settledDuels[oldKey];
+    const removable = keys.filter((k) => k !== settlementId && !keepSettlementIds?.has(k));
+    if (removable.length > 200) {
+      for (const oldKey of removable.slice(0, removable.length - 200)) delete luck.settledDuels[oldKey];
     }
   }
 
@@ -775,7 +798,9 @@ function scheduleMatchTimer(sessionKey, matchSnapshot, log) {
     if (!cur || cur.status !== expectedStatus || cur.updatedAt !== expectedUpdatedAt) return;
 
     let notice = '';
+    const allowLanHttp = Boolean(cur.allowLanHttpOneBot);
     if (cur.status === 'waiting') {
+      invalidateBattleCard(sessionKey);
       delete store.active[sessionKey];
       saveStore(store);
       notice = `⏱️ [${cur.players[0].name}] 发起的决斗超过 ${Math.round(CHALLENGE_TIMEOUT_MS / 1000)} 秒没人接战，已自动取消`;
@@ -795,8 +820,9 @@ function scheduleMatchTimer(sessionKey, matchSnapshot, log) {
       ).reply;
     }
 
-    if (notice && groupId && readOneBotHttpConfig().httpUrl) {
-      void postOneBotGroupMessage(groupId, notice).catch((err) => {
+    const obCfg = readOneBotHttpConfig();
+    if (notice && groupId && obCfg.httpUrl && isAllowedOneBotHttpUrl(obCfg.httpUrl, { allowLanHttp })) {
+      void postOneBotGroupMessage(groupId, notice, { allowLanHttp }).catch((err) => {
         log?.(`[group-duel] 超时自动播报失败: ${err?.message || err}`);
       });
     }
@@ -932,7 +958,7 @@ function renderBattleCardBase64(match) {
   });
 }
 
-function isAllowedOneBotHttpUrl(rawUrl) {
+function isAllowedOneBotHttpUrl(rawUrl, { allowLanHttp = false } = {}) {
   let u;
   try {
     u = new URL(rawUrl);
@@ -949,17 +975,18 @@ function isAllowedOneBotHttpUrl(rawUrl) {
   const [a, b, c, d] = m.slice(1).map(Number);
   if ([a, b, c, d].some((n) => n < 0 || n > 255)) return false;
   if (a === 127) return true;
+  if (!allowLanHttp) return false;
   if (a === 10) return true;
   if (a === 172 && b >= 16 && b <= 31) return true;
   if (a === 192 && b === 168) return true;
   return false;
 }
 
-async function postOneBotGroupMessage(groupId, message) {
+async function postOneBotGroupMessage(groupId, message, { allowLanHttp = false } = {}) {
   const { httpUrl, token } = readOneBotHttpConfig();
   if (!httpUrl) throw new Error('未配置 OneBot HTTP 地址');
-  if (!isAllowedOneBotHttpUrl(httpUrl)) {
-    throw new Error('拒绝向非本地/非内网明文 HTTP OneBot 地址发送请求（请使用本机、局域网私网或 HTTPS）');
+  if (!isAllowedOneBotHttpUrl(httpUrl, { allowLanHttp })) {
+    throw new Error('拒绝向非回环明文 HTTP OneBot 地址发送请求（默认仅允许本机回环 HTTP 或 HTTPS；内网明文 HTTP 需开启 allowLanHttpOneBot）');
   }
   const headers = { 'content-type': 'application/json' };
   if (token) headers.authorization = `Bearer ${token}`;
@@ -982,7 +1009,7 @@ function canUseBattleCard(sessionKey, config) {
   if (!extractQqGroupId(sessionKey)) return false;
   if (!fs.existsSync(resolveRenderScript())) return false;
   const { httpUrl } = readOneBotHttpConfig();
-  return Boolean(httpUrl && isAllowedOneBotHttpUrl(httpUrl));
+  return Boolean(httpUrl && isAllowedOneBotHttpUrl(httpUrl, { allowLanHttp: Boolean(config?.allowLanHttpOneBot) }));
 }
 
 const MAX_CONCURRENT_RENDERS = 2;
@@ -990,6 +1017,44 @@ let activeRenderCount = 0;
 const renderSlotQueue = [];
 const groupCardSeq = new Map();
 const groupCardQueue = new Map();
+
+function computeBattleCardSignature(match) {
+  if (!match) return '';
+  return JSON.stringify({
+    sid: match.settlementId || '',
+    round: match.round || 0,
+    turnIdx: match.turnIdx || 0,
+    sawActive: Boolean(match.sawActive),
+    shellInverted: Boolean(match.shellInverted),
+    cuffedIdx: Number.isInteger(match.cuffedIdx) ? match.cuffedIdx : -1,
+    shellsLen: Array.isArray(match.shells) ? match.shells.length : 0,
+    publicLive: match.publicLive,
+    publicBlank: match.publicBlank,
+    players: (match.players || []).map((p) => ({
+      id: p.id,
+      hp: p.hp,
+      items: Array.isArray(p.items) ? p.items : [],
+    })),
+  });
+}
+
+function invalidateBattleCard(sessionKey) {
+  groupCardSeq.set(sessionKey, (groupCardSeq.get(sessionKey) || 0) + 1);
+  const state = groupCardQueue.get(sessionKey);
+  if (state) {
+    state.pending = null;
+    state.activeSig = '';
+  }
+}
+
+function isMatchStillValidForCard(sessionKey, expectedSettlementId, expectedSig) {
+  const latestStore = loadStore();
+  const liveMatch = latestStore.active[sessionKey];
+  if (!liveMatch || liveMatch.status !== 'playing') return false;
+  if (expectedSettlementId && liveMatch.settlementId !== expectedSettlementId) return false;
+  if (expectedSig && computeBattleCardSignature(liveMatch) !== expectedSig) return false;
+  return true;
+}
 
 function acquireRenderSlot() {
   if (activeRenderCount < MAX_CONCURRENT_RENDERS) {
@@ -1008,19 +1073,27 @@ function releaseRenderSlot() {
   }
 }
 
-function dispatchBattleCardAsync(sessionKey, matchSnapshot, log, fallbackText = '') {
+function dispatchBattleCardAsync(sessionKey, matchSnapshot, log, fallbackText = '', { allowLanHttp = false, isQuery = false } = {}) {
   const groupId = extractQqGroupId(sessionKey);
   if (!groupId) return;
+  const sig = computeBattleCardSignature(matchSnapshot);
+  const expectedSettlementId = matchSnapshot?.settlementId || '';
+
+  let state = groupCardQueue.get(sessionKey);
+  if (isQuery && state && (state.running || state.pending)) {
+    if (state.pending && state.pending.sig === sig) return;
+    if (!state.pending && state.running && state.activeSig === sig) return;
+  }
+
   const seq = (groupCardSeq.get(sessionKey) || 0) + 1;
   groupCardSeq.set(sessionKey, seq);
   const cloned = JSON.parse(JSON.stringify(matchSnapshot));
 
-  let state = groupCardQueue.get(sessionKey);
   if (!state) {
-    state = { running: false, pending: null };
+    state = { running: false, pending: null, activeSig: '' };
     groupCardQueue.set(sessionKey, state);
   }
-  state.pending = { seq, groupId, cloned, log, fallbackText };
+  state.pending = { seq, sig, expectedSettlementId, groupId, cloned, log, fallbackText, allowLanHttp };
   if (state.running) return;
 
   state.running = true;
@@ -1030,11 +1103,13 @@ function dispatchBattleCardAsync(sessionKey, matchSnapshot, log, fallbackText = 
         const job = state.pending;
         state.pending = null;
         if (job.seq !== groupCardSeq.get(sessionKey)) continue;
+        if (!isMatchStillValidForCard(sessionKey, job.expectedSettlementId, job.sig)) continue;
+        state.activeSig = job.sig;
         await acquireRenderSlot();
         let b64 = '';
         let renderErr = null;
         try {
-          if (job.seq === groupCardSeq.get(sessionKey)) {
+          if (job.seq === groupCardSeq.get(sessionKey) && isMatchStillValidForCard(sessionKey, job.expectedSettlementId, job.sig)) {
             b64 = await renderBattleCardBase64(job.cloned);
           }
         } catch (err) {
@@ -1042,24 +1117,37 @@ function dispatchBattleCardAsync(sessionKey, matchSnapshot, log, fallbackText = 
         } finally {
           releaseRenderSlot();
         }
-        if (job.seq !== groupCardSeq.get(sessionKey)) continue;
+        if (job.seq !== groupCardSeq.get(sessionKey) || !isMatchStillValidForCard(sessionKey, job.expectedSettlementId, job.sig)) {
+          state.activeSig = '';
+          continue;
+        }
         try {
           if (renderErr) throw renderErr;
-          if (!b64) continue;
+          if (!b64) {
+            state.activeSig = '';
+            continue;
+          }
           await postOneBotGroupMessage(job.groupId, [
             { type: 'image', data: { file: `base64://${b64}` } },
-          ]);
+          ], { allowLanHttp: job.allowLanHttp });
         } catch (err) {
           job.log?.(`[group-duel] 战况图发送失败，降级纯文字: ${err?.message || err}`);
-          if (job.fallbackText && job.seq === groupCardSeq.get(sessionKey)) {
+          if (
+            job.fallbackText
+            && job.seq === groupCardSeq.get(sessionKey)
+            && isMatchStillValidForCard(sessionKey, job.expectedSettlementId, job.sig)
+          ) {
             try {
-              await postOneBotGroupMessage(job.groupId, job.fallbackText);
+              await postOneBotGroupMessage(job.groupId, job.fallbackText, { allowLanHttp: job.allowLanHttp });
             } catch {}
           }
+        } finally {
+          state.activeSig = '';
         }
       }
     } finally {
       state.running = false;
+      state.activeSig = '';
       if (!state.pending) groupCardQueue.delete(sessionKey);
     }
   })();
@@ -1105,15 +1193,49 @@ function recordStats(store, sessionKey, winner, loser, actualLost) {
 
 function finishMatch(store, sessionKey, match, winnerIdx, reasonLine, { stakeOverride = null, timeoutHalf = false, summaryTag = '', config = null } = {}) {
   clearMatchTimer(sessionKey);
-  const winner = match.players[winnerIdx];
-  const loser = match.players[1 - winnerIdx];
+  invalidateBattleCard(sessionKey);
   const parsedOverride = stakeOverride !== null && stakeOverride !== undefined ? Number(stakeOverride) : NaN;
-  const effectiveStake = Number.isFinite(parsedOverride) && parsedOverride > 0 ? parsedOverride : match.stake;
-  const isStandalone = match.scoreMode === 'standalone';
+  const computedStake = Number.isFinite(parsedOverride) && parsedOverride > 0 ? parsedOverride : match.stake;
+
   if (!match.settlementId) {
     match.settlementId = crypto.randomUUID();
+  }
+  if (!match.pendingVerdict) {
+    const initialWinner = match.players[winnerIdx];
+    const initialLoser = match.players[1 - winnerIdx];
+    match.pendingVerdict = {
+      winnerIdx,
+      winnerId: initialWinner.id,
+      loserId: initialLoser.id,
+      effectiveStake: computedStake,
+      timeoutHalf: Boolean(timeoutHalf),
+      summaryTag: summaryTag || '',
+      reasonLine,
+    };
     saveStore(store);
   }
+
+  let resolvedVerdict = { ...match.pendingVerdict };
+  let resolvedWinnerIdx = Number.isInteger(resolvedVerdict.winnerIdx) ? resolvedVerdict.winnerIdx : winnerIdx;
+  if (resolvedVerdict.winnerId) {
+    const idxById = match.players.findIndex((p) => p.id === resolvedVerdict.winnerId);
+    if (idxById !== -1) resolvedWinnerIdx = idxById;
+  }
+  let winner = match.players[resolvedWinnerIdx];
+  let loser = match.players[1 - resolvedWinnerIdx];
+  let effectiveStake = Number.isFinite(Number(resolvedVerdict.effectiveStake)) && Number(resolvedVerdict.effectiveStake) > 0
+    ? Number(resolvedVerdict.effectiveStake)
+    : computedStake;
+  let effectiveTimeoutHalf = Boolean(resolvedVerdict.timeoutHalf);
+  let effectiveSummaryTag = resolvedVerdict.summaryTag || '';
+  let effectiveReasonLine = resolvedVerdict.reasonLine || reasonLine;
+
+  const isStandalone = match.scoreMode === 'standalone';
+  const keepSettlementIds = new Set(
+    Object.values(store.active || {})
+      .map((m) => m?.settlementId)
+      .filter(Boolean),
+  );
   const transfer = isStandalone
     ? transferStandalonePoints(store, sessionKey, winner, loser, effectiveStake)
     : transferLuckPoints(sessionKey, winner, loser, effectiveStake, {
@@ -1121,7 +1243,36 @@ function finishMatch(store, sessionKey, match, winnerIdx, reasonLine, { stakeOve
         ? { syncCrossPlatformIdentity: match.syncCrossPlatformIdentity }
         : null),
       settlementId: match.settlementId,
+      expectedDate: match.luckDate || '',
+      verdict: {
+        winnerIdx: resolvedWinnerIdx,
+        winnerId: winner.id,
+        loserId: loser.id,
+        effectiveStake,
+        timeoutHalf: effectiveTimeoutHalf,
+        summaryTag: effectiveSummaryTag,
+        reasonLine: effectiveReasonLine,
+      },
+      keepSettlementIds,
     });
+
+  if (transfer?.replayed && transfer.verdict) {
+    const rv = transfer.verdict;
+    let rvIdx = Number.isInteger(rv.winnerIdx) ? rv.winnerIdx : resolvedWinnerIdx;
+    if (rv.winnerId) {
+      const idxById = match.players.findIndex((p) => p.id === rv.winnerId);
+      if (idxById !== -1) rvIdx = idxById;
+    }
+    resolvedWinnerIdx = rvIdx;
+    winner = match.players[resolvedWinnerIdx];
+    loser = match.players[1 - resolvedWinnerIdx];
+    if (Number.isFinite(Number(rv.effectiveStake)) && Number(rv.effectiveStake) > 0) {
+      effectiveStake = Number(rv.effectiveStake);
+    }
+    if (typeof rv.timeoutHalf === 'boolean') effectiveTimeoutHalf = rv.timeoutHalf;
+    if (typeof rv.summaryTag === 'string') effectiveSummaryTag = rv.summaryTag;
+    if (typeof rv.reasonLine === 'string' && rv.reasonLine) effectiveReasonLine = rv.reasonLine;
+  }
 
   recordStats(store, sessionKey, winner, loser, transfer.applied ? transfer.actualLost : 0);
   delete store.active[sessionKey];
@@ -1131,15 +1282,15 @@ function finishMatch(store, sessionKey, match, winnerIdx, reasonLine, { stakeOve
   const unitShort = isStandalone ? '积分' : '人品分';
   const scoreCap = isStandalone ? MAX_STANDALONE_POINTS : MAX_LUCK_SCORE;
   const lines = [
-    reasonLine,
+    effectiveReasonLine,
     '',
     `🏆 胜者：[${winner.name}]`,
   ];
   const summaryParts = [
-    `恶魔轮盘结算：[${winner.name}] 击败 [${loser.name}]${summaryTag ? `（${summaryTag}）` : ''}`,
+    `恶魔轮盘结算：[${winner.name}] 击败 [${loser.name}]${effectiveSummaryTag ? `（${effectiveSummaryTag}）` : ''}`,
   ];
   if (transfer.applied) {
-    const halfTag = timeoutHalf ? `（超时折半：原赌注 ${match.stake} 分 → 结算 ${effectiveStake} 分）` : '';
+    const halfTag = effectiveTimeoutHalf ? `（超时折半：原赌注 ${match.stake} 分 → 结算 ${effectiveStake} 分）` : '';
     if (transfer.actualLost > 0) {
       const capNote = transfer.actualGain < transfer.actualLost ? `（上限 ${scoreCap}，实际入账 +${transfer.actualGain}）` : '';
       lines.push(
@@ -1187,6 +1338,7 @@ function cleanupStaleMatch(store, sessionKey, now = Date.now(), config = null) {
   if (!match) return null;
   if (match.status === 'waiting' && now - match.updatedAt > CHALLENGE_TIMEOUT_MS) {
     clearMatchTimer(sessionKey);
+    invalidateBattleCard(sessionKey);
     delete store.active[sessionKey];
     saveStore(store);
     return {
@@ -1360,6 +1512,7 @@ async function handleDuelMessage({ sessionKey, kind, userId, senderName, isOwner
       return { block: true, reply: '当前本群没有正在进行的恶魔轮盘对局哦' };
     }
     clearMatchTimer(sessionKey);
+    invalidateBattleCard(sessionKey);
     const [ap0, ap1] = activeMatch.players;
     const phaseLabel = activeMatch.status === 'waiting' ? '决斗邀请' : '恶魔轮盘对局';
     delete freshStore.active[sessionKey];
@@ -1381,7 +1534,7 @@ async function handleDuelMessage({ sessionKey, kind, userId, senderName, isOwner
     }
     const liveMembers = await fetchLiveGroupMembers(getGroupMembers);
     const freshStore = loadStore(today);
-    const stale = cleanupStaleMatch(freshStore, sessionKey);
+    const stale = cleanupStaleMatch(freshStore, sessionKey, Date.now(), config);
     const staleNotice = stale?.reply || '';
     if (freshStore.active[sessionKey]) {
       const m = freshStore.active[sessionKey];
@@ -1420,32 +1573,48 @@ async function handleDuelMessage({ sessionKey, kind, userId, senderName, isOwner
     }
 
     const myName = resolveDisplayName(sessionKey, uid, config, senderName, liveMembers);
-    const useLuckMode = isDailyLuckInstalled();
+    const useLuckMode = isDailyLuckInstalled({ bypassCache: true });
     let myScore;
-    let targetScore;
+    let targetScore = null;
     let myLuckKey = '';
     let targetLuckKey = '';
     let scoreMode = 'luck';
+    let showTargetScoreInInvite = true;
 
     if (useLuckMode) {
-      const myEntry = getTodayLuckEntry(sessionKey, uid, config);
-      const targetEntry = getTodayLuckEntry(sessionKey, target.id, config);
-      if (!myEntry || !targetEntry) {
-        const missing = [];
-        if (!myEntry) missing.push(myName);
-        if (!targetEntry) missing.push(target.name);
-        return {
-          block: true,
-          reply: `${missing.join('、')} 今天还没测「人品」呢，双方先发「人品」再开决斗哦`,
-        };
+      const myEntry = getTodayLuckEntry(sessionKey, uid, config, '', today);
+      if (!target.liveVerified) {
+        // 无法确认对方实时在群时，不在应战前读取或披露对方的今日人品分
+        if (!myEntry) {
+          return {
+            block: true,
+            reply: `${myName} 今天还没测「人品」呢，先发「人品」再开决斗哦`,
+          };
+        }
+        myScore = myEntry.score;
+        myLuckKey = myEntry.key;
+        targetScore = null;
+        targetLuckKey = '';
+        showTargetScoreInInvite = false;
+      } else {
+        const targetEntry = getTodayLuckEntry(sessionKey, target.id, config, '', today);
+        if (!myEntry || !targetEntry) {
+          const missing = [];
+          if (!myEntry) missing.push(myName);
+          if (!targetEntry) missing.push(target.name);
+          return {
+            block: true,
+            reply: `${missing.join('、')} 今天还没测「人品」呢，双方先发「人品」再开决斗哦`,
+          };
+        }
+        if (myEntry.key === targetEntry.key) {
+          return { block: true, reply: '双方指向同一个今日人品账户，不能跟自己决斗刷分哦' };
+        }
+        myScore = myEntry.score;
+        targetScore = targetEntry.score;
+        myLuckKey = myEntry.key;
+        targetLuckKey = targetEntry.key;
       }
-      if (myEntry.key === targetEntry.key) {
-        return { block: true, reply: '双方指向同一个今日人品账户，不能跟自己决斗刷分哦' };
-      }
-      myScore = myEntry.score;
-      targetScore = targetEntry.score;
-      myLuckKey = myEntry.key;
-      targetLuckKey = targetEntry.key;
     } else {
       scoreMode = 'standalone';
       myScore = getStandalonePoints(freshStore, sessionKey, uid);
@@ -1463,7 +1632,9 @@ async function handleDuelMessage({ sessionKey, kind, userId, senderName, isOwner
       settlementId: crypto.randomUUID(),
       status: 'waiting',
       scoreMode,
+      luckDate: scoreMode === 'luck' ? today : '',
       syncCrossPlatformIdentity: config?.syncCrossPlatformIdentity !== false,
+      allowLanHttpOneBot: Boolean(config?.allowLanHttpOneBot),
       stake,
       maxHp,
       turnTimeoutMs,
@@ -1487,10 +1658,14 @@ async function handleDuelMessage({ sessionKey, kind, userId, senderName, isOwner
     const prefix = staleNotice ? `${staleNotice}\n\n` : '';
     const scoreTag = scoreMode === 'standalone' ? '积分' : '人品';
     const stakeUnit = scoreMode === 'standalone' ? '点决斗积分' : '点今日人品分';
+    const targetDisplay = showTargetScoreInInvite
+      ? `[${target.name}]（${scoreTag} ${targetScore}）`
+      : `[${target.name}]`;
+    const deferredHint = showTargetScoreInInvite ? '' : '（对方接战后校验今日人品并开局）';
     return {
       block: true,
       reply: [
-        `${prefix}🔫 [${myName}]（${scoreTag} ${myScore}）向 [${target.name}]（${scoreTag} ${targetScore}）发起了恶魔轮盘决斗！`,
+        `${prefix}🔫 [${myName}]（${scoreTag} ${myScore}）向 ${targetDisplay} 发起了恶魔轮盘决斗！${deferredHint}`,
         `💰 赌注：${stake} ${stakeUnit}`,
         `👉 请 [${target.name}] 在 60 秒内发「接战」应战，或发「拒绝」认怂（发起方发「取消决斗」可撤回）`,
       ].join('\n'),
@@ -1539,6 +1714,7 @@ async function handleDuelMessage({ sessionKey, kind, userId, senderName, isOwner
     if (/^取消决斗$/i.test(clean)) {
       if (pIdx !== 0 && !isOwner) return { block: false };
       clearMatchTimer(sessionKey);
+      invalidateBattleCard(sessionKey);
       delete store.active[sessionKey];
       saveStore(store);
       return { block: true, reply: `🏳️ [${match.players[0].name}] 的决斗邀请已取消，虚惊一场` };
@@ -1546,6 +1722,7 @@ async function handleDuelMessage({ sessionKey, kind, userId, senderName, isOwner
     if (/^拒绝$/i.test(clean)) {
       if (pIdx !== 1) return { block: false };
       clearMatchTimer(sessionKey);
+      invalidateBattleCard(sessionKey);
       delete store.active[sessionKey];
       saveStore(store);
       return { block: true, reply: `🏃 [${match.players[1].name}] 选择了战略性撤退，拒绝了 [${match.players[0].name}] 的决斗` };
@@ -1558,6 +1735,7 @@ async function handleDuelMessage({ sessionKey, kind, userId, senderName, isOwner
       const p1Count = Number(store.daily.counts[p1.id]) || 0;
       if (p0Count >= maxDaily || p1Count >= maxDaily) {
         clearMatchTimer(sessionKey);
+        invalidateBattleCard(sessionKey);
         delete store.active[sessionKey];
         saveStore(store);
         const overName = p1Count >= maxDaily ? p1.name : p0.name;
@@ -1568,16 +1746,42 @@ async function handleDuelMessage({ sessionKey, kind, userId, senderName, isOwner
         p0.luck = getStandalonePoints(store, sessionKey, p0.id);
         p1.luck = getStandalonePoints(store, sessionKey, p1.id);
       } else {
+        if (!isDailyLuckInstalled({ bypassCache: true })) {
+          clearMatchTimer(sessionKey);
+          invalidateBattleCard(sessionKey);
+          delete store.active[sessionKey];
+          saveStore(store);
+          return { block: true, reply: '「今日人品」插件已被停用或卸载，本局联动邀请已自动取消，重新发起将使用独立积分模式' };
+        }
+        const expectedLuckDate = match.luckDate || today;
+        if (expectedLuckDate !== today) {
+          clearMatchTimer(sessionKey);
+          invalidateBattleCard(sessionKey);
+          delete store.active[sessionKey];
+          saveStore(store);
+          return { block: true, reply: '今日人品已跨北京时间零点刷新，本局邀请已自动取消，请双方重新测「人品」后再开决斗' };
+        }
         const syncCfg = typeof match.syncCrossPlatformIdentity === 'boolean'
           ? { syncCrossPlatformIdentity: match.syncCrossPlatformIdentity }
           : config;
-        const e0 = getTodayLuckEntry(sessionKey, p0.id, syncCfg, p0.luckKey || '');
-        const e1 = getTodayLuckEntry(sessionKey, p1.id, syncCfg, p1.luckKey || '');
+        const e0 = getTodayLuckEntry(sessionKey, p0.id, syncCfg, p0.luckKey || '', expectedLuckDate);
+        const e1 = getTodayLuckEntry(sessionKey, p1.id, syncCfg, p1.luckKey || '', expectedLuckDate);
         if (!e0 || !e1) {
           clearMatchTimer(sessionKey);
+          invalidateBattleCard(sessionKey);
           delete store.active[sessionKey];
           saveStore(store);
-          return { block: true, reply: '今日人品数据已跨日或记录不完整，本局邀请已取消，请双方重新测「人品」后再开决斗' };
+          const missing = [];
+          if (!e0) missing.push(p0.name);
+          if (!e1) missing.push(p1.name);
+          return { block: true, reply: `${missing.join('、')} 今天还没测「人品」或记录不完整，本局邀请已取消，请双方先发「人品」后再开决斗` };
+        }
+        if (e0.key === e1.key) {
+          clearMatchTimer(sessionKey);
+          invalidateBattleCard(sessionKey);
+          delete store.active[sessionKey];
+          saveStore(store);
+          return { block: true, reply: '双方指向同一个今日人品账户，本局邀请已自动取消' };
         }
         p0.luck = e0.score;
         p0.luckKey = e0.key;
@@ -1592,6 +1796,7 @@ async function handleDuelMessage({ sessionKey, kind, userId, senderName, isOwner
       p1.items = dealItems([], 2 + p1Bonus);
 
       match.status = 'playing';
+      match.allowLanHttpOneBot = Boolean(config?.allowLanHttpOneBot ?? match.allowLanHttpOneBot);
       match.round = 1;
       match.shells = chamber.shells;
       match.publicLive = chamber.liveCount;
@@ -1624,7 +1829,9 @@ async function handleDuelMessage({ sessionKey, kind, userId, senderName, isOwner
       const cur = match.players[match.turnIdx];
       const startSummary = `恶魔轮盘开局：[${p0.name}] vs [${p1.name}]（赌注 ${match.stake} 分，[${cur.name}] 先手）`;
       if (canUseBattleCard(sessionKey, config)) {
-        dispatchBattleCardAsync(sessionKey, match, log, formatStatusPanel(match));
+        dispatchBattleCardAsync(sessionKey, match, log, formatStatusPanel(match), {
+          allowLanHttp: Boolean(config?.allowLanHttpOneBot),
+        });
         const lines = [
           `🔥 恶魔轮盘开局！[${p0.name}] vs [${p1.name}]（赌注 ${match.stake} 分 · 各 ${maxHp} 血）`,
           ...(bonusNote ? [bonusNote] : []),
@@ -1649,7 +1856,10 @@ async function handleDuelMessage({ sessionKey, kind, userId, senderName, isOwner
   // 3. 对战进行阶段
   if (/^战局$/i.test(clean)) {
     if (canUseBattleCard(sessionKey, config)) {
-      dispatchBattleCardAsync(sessionKey, match, log, formatStatusPanel(match));
+      dispatchBattleCardAsync(sessionKey, match, log, formatStatusPanel(match), {
+        allowLanHttp: Boolean(config?.allowLanHttpOneBot),
+        isQuery: true,
+      });
       return { block: true, reply: '' };
     }
     return { block: true, reply: formatStatusPanel(match) };
@@ -1673,6 +1883,7 @@ async function handleDuelMessage({ sessionKey, kind, userId, senderName, isOwner
     if (/^同意取消$/i.test(clean)) {
       if (!pending || pending.byIdx === pIdx) return { block: false };
       clearMatchTimer(sessionKey);
+      invalidateBattleCard(sessionKey);
       const [cp0, cp1] = match.players;
       delete store.active[sessionKey];
       saveStore(store);
@@ -1687,6 +1898,7 @@ async function handleDuelMessage({ sessionKey, kind, userId, senderName, isOwner
 
     if (pending && pending.byIdx !== pIdx) {
       clearMatchTimer(sessionKey);
+      invalidateBattleCard(sessionKey);
       const [cp0, cp1] = match.players;
       delete store.active[sessionKey];
       saveStore(store);
@@ -1824,7 +2036,9 @@ async function handleDuelMessage({ sessionKey, kind, userId, senderName, isOwner
       saveStore(store);
       scheduleMatchTimer(sessionKey, match, log);
       if (canUseBattleCard(sessionKey, config)) {
-        dispatchBattleCardAsync(sessionKey, match, log, formatStatusPanel(match));
+        dispatchBattleCardAsync(sessionKey, match, log, formatStatusPanel(match), {
+          allowLanHttp: Boolean(config?.allowLanHttpOneBot),
+        });
         return {
           block: true,
           reply: `🍺 [${me.name}] 吨吨喝完饮料拉栓退弹——退出来的是一发【${label}】！${reloadNote}\n👉 接下来继续由 [${me.name}] 行动`,
@@ -1928,7 +2142,9 @@ async function handleDuelMessage({ sessionKey, kind, userId, senderName, isOwner
         ? `👉 接下来继续由 [${nextPlayer.name}] 行动`
         : `👉 接下来轮到 [${nextPlayer.name}] 的回合`,
     );
-    dispatchBattleCardAsync(sessionKey, match, log, formatStatusPanel(match));
+    dispatchBattleCardAsync(sessionKey, match, log, formatStatusPanel(match), {
+      allowLanHttp: Boolean(config?.allowLanHttpOneBot),
+    });
     return {
       block: true,
       reply: events.join('\n'),
@@ -1969,6 +2185,13 @@ export default {
       type: 'boolean',
       default: true,
       description: '开局、开枪切换回合、饮料退弹及查「战局」时自动发送本地合成的像素战况图（失败自动回退纯文字）。',
+    },
+    {
+      key: 'allowLanHttpOneBot',
+      label: '允许向内网明文 HTTP OneBot 地址推送',
+      type: 'boolean',
+      default: false,
+      description: '默认仅允许向本机回环 HTTP（127.0.0.1 / localhost / ::1）或 HTTPS OneBot 地址发送战况图与超时播报。若你的 OneBot 运行在局域网其他机器的明文 HTTP 端口，请开启此项并确保局域网链路可信。',
     },
     {
       key: 'maxHp',
@@ -2082,7 +2305,10 @@ export default {
       run: async () => {
         const store = loadStore();
         const count = Object.keys(store.active).length;
-        for (const sk of Object.keys(store.active)) clearMatchTimer(sk);
+        for (const sk of Object.keys(store.active)) {
+          clearMatchTimer(sk);
+          invalidateBattleCard(sk);
+        }
         store.active = Object.create(null);
         saveStore(store);
         return { cleared: count };

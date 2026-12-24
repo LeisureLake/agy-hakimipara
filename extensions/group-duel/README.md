@@ -27,7 +27,7 @@
 
 ## 权限说明 (`capabilities`)
 
-- `network`：仅用于向用户本机/内网配置的 OneBot HTTP 接口（`/send_group_msg`）异步推送本地合成的战况图与回合超时自动播报，**不访问任何外部公网服务**。
+- `network`：仅用于向管理员在宿主中配置的 OneBot HTTP/HTTPS 接口（`/send_group_msg`）异步推送本地合成的战况图与回合超时自动播报。默认仅允许本机回环 HTTP（`127.0.0.1` / `localhost` / `::1`）及管理员配置的 HTTPS 地址（含公网 HTTPS，若配置了 OneBot 访问令牌会在请求头附带 `Authorization: Bearer`）；如需向局域网私网明文 HTTP 地址推送，须在插件设置中显式开启 `allowLanHttpOneBot`。除管理员配置的 OneBot 地址外，不访问任何其他外部服务。
 - `filesystem`：用于在插件沙箱目录原子读写对局与战绩状态（`group-duel-state.json`）、读取同沙箱的 `daily-luck-state.json`（联动模式），以及只读读取宿主配置与联系人缓存以解析群昵称和 OneBot HTTP 地址。
 - `process`：用于调用本机 `python` 执行插件自带的 `assets/render_duel_card.py` 本地合成 16-bit 像素战况图（需本机 Python 安装 `Pillow`；如未安装会自动回退纯文字面板，不影响游玩）。
 
