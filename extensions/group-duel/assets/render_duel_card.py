@@ -22,32 +22,45 @@ ITEM_LABELS = {
 }
 
 FONT_CANDIDATES = [
-    # Windows
+    # Windows CJK fonts
     r'C:\Windows\Fonts\msyhbd.ttc',
     r'C:\Windows\Fonts\simhei.ttf',
     r'C:\Windows\Fonts\msyh.ttc',
-    r'C:\Windows\Fonts\arialbd.ttf',
-    # macOS
+    # macOS CJK fonts
     '/System/Library/Fonts/PingFang.ttc',
     '/System/Library/Fonts/STHeiti Medium.ttc',
     '/System/Library/Fonts/Hiragino Sans GB.ttc',
-    # Linux
+    # Linux CJK fonts
     '/usr/share/fonts/opentype/noto/NotoSansCJK-Bold.ttc',
     '/usr/share/fonts/noto-cjk/NotoSansCJK-Bold.ttc',
     '/usr/share/fonts/truetype/wqy/wqy-zenhei.ttc',
     '/usr/share/fonts/truetype/wqy/wqy-microhei.ttc',
-    '/usr/share/fonts/truetype/dejavu/DejaVuSans-Bold.ttf',
 ]
+
+
+def _supports_cjk(font: ImageFont.FreeTypeFont) -> bool:
+    try:
+        missing = font.getmask('\u0378')
+        sample = font.getmask('中')
+        if sample.size[0] == 0 or sample.size[1] == 0:
+            return False
+        if sample.size == missing.size and bytes(sample) == bytes(missing):
+            return False
+        return True
+    except Exception:
+        return False
 
 
 def load_font(size: int) -> ImageFont.FreeTypeFont:
     for fp in FONT_CANDIDATES:
         if os.path.exists(fp):
             try:
-                return ImageFont.truetype(fp, size)
+                f = ImageFont.truetype(fp, size)
+                if _supports_cjk(f):
+                    return f
             except Exception:
                 continue
-    return ImageFont.load_default()
+    raise RuntimeError('未找到可用的中文字体，回退纯文字战报')
 
 
 def draw_text_outline(draw: ImageDraw.ImageDraw, pos, text: str, font, fill, outline=(18, 22, 28, 255), stroke=2, anchor='mm'):
