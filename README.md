@@ -4,21 +4,25 @@
 > 所有 `test-*` 仅测试用占位包均已剔除；每个扩展包均通过 `scripts/market-check.mjs` 静态安全与能力审计。
 
 - 索引地址：`https://raw.githubusercontent.com/LeisureLake/agy-hakimipara/mods-registry/index.json`
-- 收录插件数：**18**
+- 收录插件数：**24**
 
 | 插件 ID | 名称 | 版本 | 归属模块 / 胶囊 | 权限声明 | 包体积 |
 |---|---|---|---|---|---|
 | `agy-multiturn` | AGY 连续任务 · 多轮对话桥 | `0.2.1` | `daily` (连续任务) | `process, filesystem, network, onebot` | `41183 B` |
+| `anti-prompt-injector` | 提示词注入防护盾 · PTD 4.1 | `1.0.0` | `ops` (防注入护盾) | `filesystem` | `29930 B` |
 | `cat-farm` | 猫猫农场（测试中） | `1.2.3` | `daily` (猫猫农场（测试中）) | `filesystem, network, onebot` | `1785796 B` |
 | `daily-luck` | 今日人品 | `1.4.0` | `daily` (今日人品) | `filesystem` | `17665 B` |
 | `fluidsynth-composer` | FluidSynth · AI 编曲工坊 | `1.3.0` | `daily` (AI 编曲工坊) | `process, filesystem, network, onebot` | `41346 B` |
 | `game-watch` | 基米 · 话题跟进 | `2.2.0` | `daily` (话题跟进) | `network, filesystem` | `33588 B` |
+| `group-daily-analysis` | 群聊日常分析 · 活跃日报 | `1.0.0` | `daily` (群聊日报) | `filesystem` | `19188 B` |
 | `group-duel` | 恶魔轮盘 | `1.12.0` | `daily` (恶魔轮盘) | `network, filesystem, process` | `984448 B` |
 | `hakimi-autostart-launcher` | 伴随自启 · 全家桶极速启动器 | `1.1.1` | `ops` (全家桶自启) | `process, filesystem, network` | `46723 B` |
 | `hakimi-heart` | 哈基米之心 | `2.0.0` | `daily` (哈基米之心) | `filesystem` | `18904 B` |
 | `hakimi-scrapbook` | 猫猫的私藏册 | `0.2.2` | `daily` (私藏册) | `filesystem` | `57242 B` |
 | `heybox-community` | 小黑盒社区 · 混合 MCP、逛贴与记忆联动 | `2.0.0` | `channels` (小黑盒社区) | `network, filesystem, process, external-mcp` | `53311 B` |
+| `life-scheduler` | 拟人化生活日程 · 今日穿搭与作息 | `1.0.0` | `daily` (生活日程) | `filesystem` | `18383 B` |
 | `live-keyword-watch` | 日常围观 · 关键词哨兵 | `1.0.0` | `daily` (关键词哨兵) | `none` | `2744 B` |
+| `media-parser` | 流媒体聚合解析 | `1.0.5` | `channels` (流媒体解析) | `network, filesystem, process, onebot` | `405341 B` |
 | `napcat-assistant` | NapCat连接助手 | `0.0.2` | `channels` (NapCat连接助手) | `filesystem, process, plugin-config` | `25878 B` |
 | `ops-ping-doctor` | 调试运维 · 回声诊断 | `1.0.0` | `ops` (回声诊断) | `none` | `2133 B` |
 | `overview-quick-notes` | 运行总览 · 快捷备忘 | `1.0.0` | `daily` (快捷备忘) | `none` | `2617 B` |
@@ -26,6 +30,8 @@
 | `qq-file-bridge` | QQ 文件桥 · 双向收发 | `0.3.1` | `channels` (QQ 文件桥) | `filesystem, network, onebot, external-mcp` | `37673 B` |
 | `quota-sense` | 基米 · 额度自知 | `1.1.0` | `daily` (额度自知) | `filesystem, process` | `9117 B` |
 | `sing-cover` | 专属音色自然点歌 | `1.0.0` | `behavior` (自然点歌) | `network` | `7621 B` |
+| `steam-status-monitor` | Steam 状态监控 · 开黑雷达 | `1.0.0` | `channels` (Steam 监控) | `network, filesystem` | `20156 B` |
+| `what-to-eat` | 是啊，吃什么 · 干饭决策器 | `1.0.0` | `behavior` (是啊吃什么) | `filesystem` | `14050 B` |
 
 ## 安装与试装
 

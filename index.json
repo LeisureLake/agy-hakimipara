@@ -1,6 +1,6 @@
 {
   "schema": 1,
-  "generatedAt": "2026-12-24T11:05:00.989Z",
+  "generatedAt": "2026-12-24T15:44:21.499Z",
   "assetsBase": "https://raw.githubusercontent.com/LeisureLake/agy-hakimipara/mods-registry/",
   "modules": [
     {
@@ -35,6 +35,36 @@
       "sizeBytes": 41183,
       "publishedAt": "2026-12-22",
       "updatedAt": "2026-12-23"
+    },
+    {
+      "id": "anti-prompt-injector",
+      "name": "提示词注入防护盾 · PTD 4.1",
+      "version": "1.0.0",
+      "description": "移植自 oyxning/astrbot_plugin_antipromptinjector (AGPL-3.0)：内置 PTD 4.1 启发式检测引擎（28+特征正则、6种反编码解码、0-100评分）、四档防御模式、违规临时封禁与赛博安全态势运维面板。",
+      "module": "ops",
+      "capsuleId": "anti-prompt-injector",
+      "capsuleLabel": "防注入护盾",
+      "tags": [
+        "安全防护",
+        "防提示词注入",
+        "PTD",
+        "运维审计",
+        "AstrBot移植"
+      ],
+      "author": "LumineStory / oyxning (Ported by guyuedai)",
+      "license": "AGPL-3.0",
+      "homepage": "https://github.com/oyxning/astrbot_plugin_antipromptinjector",
+      "api": 1,
+      "minPluginVersion": "4.1.6",
+      "requires": [],
+      "capabilities": [
+        "filesystem"
+      ],
+      "path": "packages/anti-prompt-injector-v1.0.0.zip",
+      "sha256": "089314eb4145f114860a603be1164fc5c84cefe8d23d56886d03ade2f099c540",
+      "sizeBytes": 29930,
+      "publishedAt": "2026-12-24",
+      "updatedAt": "2026-12-24"
     },
     {
       "id": "cat-farm",
@@ -156,6 +186,36 @@
       "sizeBytes": 33588,
       "publishedAt": "2026-12-21",
       "updatedAt": "2026-12-21"
+    },
+    {
+      "id": "group-daily-analysis",
+      "name": "群聊日常分析 · 活跃日报",
+      "version": "1.0.0",
+      "description": "移植自 SXP-Simon/astrbot_plugin_qq_group_daily_analysis：0阻塞静默统计群聊活跃度、24h分布、龙王/熬夜冠军等趣味称号与热词榜，自带交互式控制台看板与话题唤醒联动。",
+      "module": "daily",
+      "capsuleId": "group-daily-analysis",
+      "capsuleLabel": "群聊日报",
+      "tags": [
+        "群聊分析",
+        "日报",
+        "排行榜",
+        "热词",
+        "AstrBot移植"
+      ],
+      "author": "SXP-Simon (Ported by guyuedai)",
+      "license": "MIT",
+      "homepage": "https://github.com/SXP-Simon/astrbot_plugin_qq_group_daily_analysis",
+      "api": 1,
+      "minPluginVersion": "4.1.6",
+      "requires": [],
+      "capabilities": [
+        "filesystem"
+      ],
+      "path": "packages/group-daily-analysis-v1.0.0.zip",
+      "sha256": "437513fb1159830f3d0323a52d19e64b7d79f6d6fcf1b0b4ab2abb8a45fc0a7f",
+      "sizeBytes": 19188,
+      "publishedAt": "2026-12-24",
+      "updatedAt": "2026-12-24"
     },
     {
       "id": "group-duel",
@@ -314,6 +374,36 @@
       "updatedAt": "2026-12-21"
     },
     {
+      "id": "life-scheduler",
+      "name": "拟人化生活日程 · 今日穿搭与作息",
+      "version": "1.0.0",
+      "description": "移植自 muyouzhi6/astrbot_plugin_life_scheduler：按日期/节日与创意池生成每日穿搭和带时间点的生活日程，支持固定编号衣柜、当前状态实时提取、按话题 <character_state> 注入与控制台衣柜日程面板。",
+      "module": "daily",
+      "capsuleId": "life-scheduler",
+      "capsuleLabel": "生活日程",
+      "tags": [
+        "生活日程",
+        "穿搭衣柜",
+        "拟人化",
+        "提示词联动",
+        "AstrBot移植"
+      ],
+      "author": "木有知 / muyouzhi6 (Ported by guyuedai)",
+      "license": "MIT",
+      "homepage": "https://github.com/muyouzhi6/astrbot_plugin_life_scheduler",
+      "api": 1,
+      "minPluginVersion": "4.1.6",
+      "requires": [],
+      "capabilities": [
+        "filesystem"
+      ],
+      "path": "packages/life-scheduler-v1.0.0.zip",
+      "sha256": "5ede9592546ace107fc03be5838dd6c5230131eeebc3c08b2e19ed1f692ad1cb",
+      "sizeBytes": 18383,
+      "publishedAt": "2026-12-24",
+      "updatedAt": "2026-12-24"
+    },
+    {
       "id": "live-keyword-watch",
       "name": "日常围观 · 关键词哨兵",
       "version": "1.0.0",
@@ -337,6 +427,40 @@
       "sha256": "d14c5a8ae34c1135a4117f62b3a624523eaf5f79b7b52a1a5885a2025bfdd76e",
       "sizeBytes": 2744,
       "publishedAt": "2026-12-10"
+    },
+    {
+      "id": "media-parser",
+      "name": "流媒体聚合解析",
+      "version": "1.0.5",
+      "description": "自动识别群/私聊里的 B站、抖音、小红书等 31 个平台链接与 QQ 分享卡片（0 Token），自动下载并以聊天记录卡片或媒体直接发群。",
+      "module": "channels",
+      "capsuleId": "media-parser",
+      "capsuleLabel": "流媒体解析",
+      "tags": [
+        "流媒体",
+        "视频解析",
+        "B站",
+        "抖音",
+        "小红书",
+        "0-Token"
+      ],
+      "author": "seele",
+      "license": "AGPL-3.0",
+      "homepage": "https://github.com/drdon1234/astrbot_plugin_media_parser",
+      "api": 1,
+      "minPluginVersion": "3.0.0",
+      "requires": [],
+      "capabilities": [
+        "network",
+        "filesystem",
+        "process",
+        "onebot"
+      ],
+      "path": "packages/media-parser-v1.0.5.zip",
+      "sha256": "fa5da3ff0be69f126a2d6f487812304634001520c5b23bc0e73fe602a582a92e",
+      "sizeBytes": 405341,
+      "publishedAt": "2026-12-24",
+      "updatedAt": "2026-12-24"
     },
     {
       "id": "napcat-assistant",
@@ -528,6 +652,67 @@
       "path": "packages/sing-cover-v1.0.0.zip",
       "sha256": "c55ee792254c4e259eebf4036ad91246a725d01b5f083be089e331ca26c236b1",
       "sizeBytes": 7621,
+      "publishedAt": "2026-12-24",
+      "updatedAt": "2026-12-24"
+    },
+    {
+      "id": "steam-status-monitor",
+      "name": "Steam 状态监控 · 开黑雷达",
+      "version": "1.0.0",
+      "description": "移植自 Maoer233/astrbot_plugin_steam_status_monitor：支持 SteamID64/好友码/自定义链接多格式绑定、批量状态查询、180秒防抖游玩会话状态机、凌晨4点分界时长排行与控制台雷达面板。",
+      "module": "channels",
+      "capsuleId": "steam-status-monitor",
+      "capsuleLabel": "Steam 监控",
+      "tags": [
+        "Steam",
+        "游戏监控",
+        "开黑",
+        "排行榜",
+        "AstrBot移植"
+      ],
+      "author": "Maoer233 (Ported by guyuedai)",
+      "license": "MIT",
+      "homepage": "https://github.com/Maoer233/astrbot_plugin_steam_status_monitor",
+      "api": 1,
+      "minPluginVersion": "4.1.6",
+      "requires": [],
+      "capabilities": [
+        "network",
+        "filesystem"
+      ],
+      "path": "packages/steam-status-monitor-v1.0.0.zip",
+      "sha256": "ce3d3b78ae399f8131c5f77a5f21b081855ff22f7ed3c6a8e25348718ccb3c35",
+      "sizeBytes": 20156,
+      "publishedAt": "2026-12-24",
+      "updatedAt": "2026-12-24"
+    },
+    {
+      "id": "what-to-eat",
+      "name": "是啊，吃什么 · 干饭决策器",
+      "version": "1.0.0",
+      "description": "移植自 Sisyphbaous-DT-Project/astrbot_plugin_what_to_eat：内置原版50种日常美食库，支持关键词接梗复读与概率推荐、防多Bot循环频控、复读冷却、群自建加菜/忌口与控制台抽奖转盘。",
+      "module": "behavior",
+      "capsuleId": "what-to-eat",
+      "capsuleLabel": "是啊吃什么",
+      "tags": [
+        "吃什么",
+        "接梗",
+        "互动",
+        "美食推荐",
+        "AstrBot移植"
+      ],
+      "author": "C₂₂H₂₅NO₆ (Ported by guyuedai)",
+      "license": "MIT",
+      "homepage": "https://github.com/Sisyphbaous-DT-Project/astrbot_plugin_what_to_eat",
+      "api": 1,
+      "minPluginVersion": "4.1.6",
+      "requires": [],
+      "capabilities": [
+        "filesystem"
+      ],
+      "path": "packages/what-to-eat-v1.0.0.zip",
+      "sha256": "67c4c499a8bd09aef5822924975277d0f9c0f16f86e46a225aee49ec4f56ec69",
+      "sizeBytes": 14050,
       "publishedAt": "2026-12-24",
       "updatedAt": "2026-12-24"
     }
