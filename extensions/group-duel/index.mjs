@@ -154,19 +154,19 @@ const ITEM_ALIASES = new Map([
 ]);
 
 const LUCK_TIERS = [
-  { min: -100, max: -100, label: '负满格' },
+  { min: -100, max: -100, label: '地心非酋' },
   { min: -99, max: -51, label: '破产' },
   { min: -50, max: -21, label: '血亏' },
   { min: -20, max: -1, label: '欠运' },
-  { min: 0, max: 0, label: '绝凶' },
+  { min: 0, max: 0, label: '非酋' },
   { min: 1, max: 15, label: '极凶' },
   { min: 16, max: 30, label: '凶' },
   { min: 31, max: 45, label: '小凶' },
   { min: 46, max: 60, label: '正常' },
   { min: 61, max: 75, label: '吉' },
   { min: 76, max: 90, label: '大吉' },
-  { min: 91, max: 99, label: '极吉' },
-  { min: 100, max: 100, label: '满格' },
+  { min: 91, max: 99, label: '欧皇' },
+  { min: 100, max: 100, label: '天选欧皇' },
 ];
 
 function getBeijingDateKey(nowMs = Date.now()) {
@@ -1168,7 +1168,7 @@ function finishMatch(store, sessionKey, match, winnerIdx, reasonLine, { stakeOve
       }
       summaryParts.push(`${winner.name} ${transfer.wBefore}→${transfer.wAfter}，${loser.name} ${transfer.lBefore}→${transfer.lAfter}`);
     } else if (transfer.hitFloor) {
-      lines.push(`💸 [${loser.name}] ${unitName}已经跌穿地心（${MIN_LUCK_SCORE} 分 · 负满格），连欠条都打不动了${halfTag}`);
+      lines.push(`💸 [${loser.name}] ${unitName}已经跌穿地心（${MIN_LUCK_SCORE} 分 · 地心非酋），连欠条都打不动了${halfTag}`);
       summaryParts.push(`[${loser.name}] 已跌至底线 ${MIN_LUCK_SCORE} 分未再扣分`);
     }
     if (transfer.kingNotice) lines.push('', transfer.kingNotice);
