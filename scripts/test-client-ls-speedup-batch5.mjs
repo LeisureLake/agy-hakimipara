@@ -1747,3 +1747,28 @@ test('group images defer only when async vision has a configured provider', asyn
     assert.equal(prompt.includes('若需看图，请对快照中对应消息调用'), !expected);
   }
 });
+
+test('owner delivery passes through the real wake scheduler and prompt queue without serializing a ticket', async () => {
+  const { takeReplyTicket } = await import('../src/bridge/reply-ticket.js');
+  const now = Date.now();
+  const seen = [];
+  const env = buildEndToEndPromptPipeline({
+    key: 'qq:private:10001',
+    hooks: { runHook: async (name, ctx, opts) => {
+      assert.equal(name, 'onBeforeWake');
+      assert.deepEqual(opts.replySource, { seq: 5, messageId: '106', receivedAt: now });
+      return { replyDelivery: messages => seen.push(messages) };
+    } },
+  });
+  Object.assign(env.st.unread[0], { userId: '10001', isOwner: true, receivedAt: now, text: '来听歌', plain: '来听歌' });
+  env.st.wakeTimes = [];
+  await env.scheduler.sendWakePromptV2(env.key, 'private', now);
+  const frame = { wakeTiming: { ...env.timings[0] }, turnId: 'local-turn', turn: 1 };
+  assert.equal(env.timings.length, 1);
+  assert.equal(takeReplyTicket(JSON.parse(JSON.stringify(frame)), env.key, 'sess-b5-9527'), null);
+  const turn = takeReplyTicket(frame, env.key, 'sess-b5-9527');
+  assert.ok(turn);
+  turn.ack(0, '来了', '42');
+  turn.seal({ kind: 'reply', throughSeq: 5, messages: ['来了'] }, null, 1, frame);
+  assert.deepEqual(seen, [['来了']]);
+});

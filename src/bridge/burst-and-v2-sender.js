@@ -374,7 +374,7 @@ export function createBurstAndV2Sender({
     return rememberSendChain(key, sendChain).then(() => sent);
   }
 
-  async function onebotSend(kind, id, message, replyToMessageId, atUserId = null, sessionKey = '') {
+  async function onebotSend(kind, id, message, replyToMessageId, atUserId = null, sessionKey = '', onTextAck, index) {
     const cfg = getCfg();
     const segments = [];
     if (replyToMessageId !== undefined && replyToMessageId !== null && String(replyToMessageId).trim() !== '') {
@@ -413,11 +413,17 @@ export function createBurstAndV2Sender({
       log(`发送内容包含会话令牌，已阻止发送 (${kind}:${id})`);
       throw new Error('发送内容包含会话令牌，已阻止发送');
     }
-    segments.push({ type: 'text', data: { text: escapeCqText(rawMessage) } });
+    const visible = escapeCqText(rawMessage);
+    segments.push({ type: 'text', data: { text: visible } });
     const action = kind === 'private' ? 'send_private_msg' : 'send_group_msg';
     const params = kind === 'private' ? { user_id: Number(id), message: segments } : { group_id: Number(id), message: segments };
     const targetBot = sessionKey ? getBotForKey(sessionKey) : getBotForKey(`${kind}:${id}`);
-    return await targetBot.call(action, params, { timeoutMs: 20000 });
+    const result = await targetBot.call(action, params, { timeoutMs: 20000 });
+    if (onTextAck && kind === 'private' && sessionKey === 'qq:private:' + id) {
+      // Only confirm the actual visible body, after all formatting and filtering.
+      try { onTextAck(index, visible, result?.message_id == null ? null : String(result.message_id)); } catch {}
+    }
+    return result;
   }
 
   function sendMessagesV2(key, messages, delays, replyToMessageId, atUserId = null, opts = null) {
@@ -489,7 +495,7 @@ export function createBurstAndV2Sender({
         if (packed) return null;
         assertSendAllowed();
       }
-      const sendRes = await onebotSend(kind, id, msg, useReply, useAt, key);
+      const sendRes = await onebotSend(kind, id, msg, useReply, useAt, key, opts?.onTextAck, i);
       const msgIdStr = sendRes?.message_id != null ? String(sendRes.message_id) : null;
       if (msgIdStr) rememberSelfSentMessageId(key, msgIdStr);
       return msgIdStr;

@@ -1,5 +1,6 @@
 import { isExternalChatBackendMode } from '../external-chat-backend.js';
 import { canBudgetHistory } from './simple-question-budget.js';
+import { attachReplyTicket } from './reply-ticket.js';
 import { passesMemoryQueryGate } from '../bm25-search.js';
 import { AsyncLocalStorage } from 'node:async_hooks';
 import { GEN1_ROLE_LINE_RE } from '../role-card.js';
@@ -1257,6 +1258,16 @@ export function createSendChainAndPromptQueue(deps) {
       return opts.wakeReason ? skipWake() : { ok: true, skipped: true };
     }
     if (opts.farewell) social.exitingSessions.add(sessionId);
+    if (opts.replyDelivery && wakeTiming && !opts.silent && !opts.lookupContinuation && !providerActive) {
+      const seq = opts.replyDelivery.source.seq;
+      attachReplyTicket({
+        key, sessionId, delivery: opts.replyDelivery, wakeTiming, snapshot: wakeSnapshot, st: wakeState,
+        intact: !!suffix && finalPromptWithSlang.endsWith(suffix),
+        current: () => !wakeBlocked() && isCurrentSession(key, sessionId) && isOwnerQqSessionKey?.(key)
+          && isSessionAllowedInCurrentMode(key) && socialV2.conversations.get(canonicalV2Key(key)) === wakeState
+          && wakeState.agentToken === wakeToken && wakeState.lastUnreadSeq === seq,
+      });
+    }
     let accepted;
     try {
       accepted = await api.sessions.prompt({

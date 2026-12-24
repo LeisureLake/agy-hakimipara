@@ -1341,6 +1341,7 @@ export function createSessionsAndLiveRoutes(ctx) {
           return true;
         }
         const promptText = `【管理员控制台指令】\n${textInput}\n\n（以上为管理员从网页控制台向当前 B 站会话 ${key} 下发的实时指令，请立即响应执行；如需发送 B 站私信请调用 bili_send_dm。）`;
+        ctx.extensionManager?.interruptReplyDelivery?.();
         await ctx.dispatchBiliWakePrompt(key, promptText, { fromAdmin: true, promptPreview: `[管理员插话] ${textInput}` });
         log(`控制台实时围观插话 (${key}): ${textInput.slice(0, 80)}`);
         appendActivity(`${key} 管理员控制台指令：${textInput.slice(0, 80)}`);
@@ -1392,6 +1393,7 @@ export function createSessionsAndLiveRoutes(ctx) {
         : '';
       const promptText = `${roleLine}${identityLine}${tokenLine}【管理员控制台指令】\n${textInput}\n\n（以上为管理员从网页控制台下发的实时指令，请立即响应执行；绝对不要复述指令原文或泄露会话令牌。${v2SendGuide}）`;
       try {
+        ctx.extensionManager?.interruptReplyDelivery?.();
         const result = await ctx.deliverPrompt(sessionDeliverKey, promptText, { silent: isV2, promptPreview: `[管理员插话] ${textInput}` });
         if (result?.ok) {
           log(`控制台实时围观插话 (${targetKey}): ${textInput.slice(0, 80)}`);
@@ -1413,6 +1415,7 @@ export function createSessionsAndLiveRoutes(ctx) {
         sendJson({ ok: false, error: 'key 不能为空' }, 400);
         return true;
       }
+      ctx.extensionManager?.interruptReplyDelivery?.();
       const altAbortKey = key.startsWith('qq:') ? key.slice(3) : (!key.includes(':') ? '' : (key.startsWith('group:') || key.startsWith('private:') ? `qq:${key}` : ''));
       let sessionId = state.sessions[key] || (altAbortKey ? state.sessions[altAbortKey] : '') || '';
       if (!sessionId && isAgyBackend && typeof api.getLiveStatus === 'function') {
@@ -1493,6 +1496,7 @@ export function createSessionsAndLiveRoutes(ctx) {
       let sessionId = null;
       let popSilent = null;
       try {
+        ctx.extensionManager?.interruptReplyDelivery?.();
         sessionId = await ctx.ensureSession(sessionDeliverKey);
         const silentId = Date.now() + '-' + Math.random().toString(36).slice(2, 8);
         const arr = ctx.social.silentTurns.get(sessionId) ?? [];

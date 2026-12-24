@@ -1,4 +1,5 @@
 import { sanitizeTickDeliveries } from './scheduled-text-policy.js';
+import { REPLY_DELIVERY_ERROR, replyHookContext } from './reply-subscriptions.js';
 /**
  * 扩展加载器辅助模块 (src/extensions/loader-helpers.js)
  *
@@ -311,7 +312,7 @@ export function normalizeExtensionDef(rawMod, fileName, manifest = null) {
 
   const hooks = {};
   const rawHooks = def.hooks && typeof def.hooks === 'object' ? def.hooks : def;
-  for (const hookName of ['onMessage', 'onBeforeWake', 'onAfterReply', 'onTick']) {
+  for (const hookName of ['onMessage', 'onBeforeWake', 'onAfterReply', 'onReplyDelivered', 'onTick']) {
     if (typeof rawHooks?.[hookName] === 'function') {
       hooks[hookName] = rawHooks[hookName];
     }
@@ -1010,6 +1011,7 @@ export function bindExtensionGroupContext(ctx = {}, { getGroupMemberName = null,
 }
 
 export async function dispatchExtensionHook({
+  requestReplyDelivery,
   hookTimeoutMs,
   hasActiveHook,
   maybeSyncQuotaSense,
@@ -1102,13 +1104,14 @@ export async function dispatchExtensionHook({
           const rec = registry.get(e.pluginId);
           if (rec) {
             rec.errorCount = (rec.errorCount || 0) + 1;
-            rec.lastError = String(e.error || '').slice(0, 200);
+            rec.lastError = hookName === 'onReplyDelivered' ? REPLY_DELIVERY_ERROR : String(e.error || '').slice(0, 200);
             log(`[extensions] 钩子 ${hookName} 执行异常 (${rec.id}): ${rec.lastError}`);
           }
         }
         for (const item of res?.results || []) {
           const out = item?.output;
           if (out && typeof out === 'object') {
+            requestReplyDelivery?.(item.pluginId, out.requestReplyDelivery);
             if (hookName === 'onTick') {
               collectTickOutputs(item.pluginId, out);
               continue;
@@ -1120,7 +1123,8 @@ export async function dispatchExtensionHook({
           }
         }
       } catch (err) {
-        log(`[extensions] 沙箱钩子 ${hookName} 调用异常: ${err?.message ?? err}`);
+        const detail = hookName === 'onReplyDelivered' ? REPLY_DELIVERY_ERROR : (err?.message ?? err);
+        log(`[extensions] 沙箱钩子 ${hookName} 调用异常: ${detail}`);
       }
       return formatHookReturn();
     }
@@ -1134,7 +1138,7 @@ export async function dispatchExtensionHook({
         const cfg = getConfig(rec.id, { maskSecrets: false });
         const res = await withTimeout(
           fn({
-            ...bindExtensionGroupContext(ctx, groupReaders || {}),
+            ...bindExtensionGroupContext(replyHookContext(hookName, ctx, rec.hooks), groupReaders || {}),
             ...(rec.id === 'hakimi-heart' && hookName === 'onBeforeWake' ? { heartSnapshot } : {}),
             ...(rec.needsMenuCatalog && menuCatalog ? { menuCatalog } : {}),
             config: cfg,
@@ -1145,6 +1149,7 @@ export async function dispatchExtensionHook({
         );
         rec.hitCount = (rec.hitCount || 0) + 1;
         if (res && typeof res === 'object') {
+          requestReplyDelivery?.(rec.id, res.requestReplyDelivery);
           if (hookName === 'onTick') {
             collectTickOutputs(rec.id, res);
             continue;
@@ -1156,7 +1161,7 @@ export async function dispatchExtensionHook({
         }
       } catch (err) {
         rec.errorCount = (rec.errorCount || 0) + 1;
-        rec.lastError = String(err?.message || err).slice(0, 200);
+        rec.lastError = hookName === 'onReplyDelivered' ? REPLY_DELIVERY_ERROR : String(err?.message || err).slice(0, 200);
         log(`[extensions] 钩子 ${hookName} 执行异常 (${rec.id}): ${rec.lastError}`);
       }
     }

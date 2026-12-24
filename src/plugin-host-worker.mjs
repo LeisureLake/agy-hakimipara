@@ -5,6 +5,7 @@
  * `Error: spawn ENAMETOOLONG` (Issue #65 / #67)，并保证作为模块被导入时不触发顶层副作用。
  */
 import fs from 'node:fs';
+import { REPLY_DELIVERY_ERROR, replyCommandContext, replyHookContext, validDeliveryRequest } from './extensions/reply-subscriptions.js';
 import path from 'node:path';
 import readline from 'node:readline';
 import { sanitizeTickDeliveries } from './extensions/scheduled-text-policy.js';
@@ -255,7 +256,7 @@ export function startPluginHostWorker() {
         }
       }
     } else {
-      for (const hk of ['onMessage', 'onBeforeWake', 'onAfterReply', 'onTick']) {
+      for (const hk of ['onMessage', 'onBeforeWake', 'onAfterReply', 'onReplyDelivered', 'onTick']) {
         if (typeof def[hk] === 'function') hooks[hk] = def[hk];
       }
     }
@@ -812,7 +813,7 @@ export function startPluginHostWorker() {
               const cfg = configs[pid] || {};
               try {
                 const out = await measure(pid, () => cmd.handler({
-                  ...attachWorkerGroupHelpers(params?.ctx),
+                  ...attachWorkerGroupHelpers(replyCommandContext(params?.ctx, item.norm.hooks)),
                   ...(item.norm.needsMenuCatalog && Array.isArray(params?.menuCatalog) ? { menuCatalog: params.menuCatalog } : {}),
                   text,
                   rawText: text,
@@ -872,7 +873,7 @@ export function startPluginHostWorker() {
         const cfg = params?.config && typeof params.config === 'object' ? params.config : {};
         try {
           const res = await measure(pid, () => cmd.handler({
-            ...attachWorkerGroupHelpers(params?.ctx),
+            ...attachWorkerGroupHelpers(replyCommandContext(params?.ctx, item.norm.hooks)),
             ...(item.norm.needsMenuCatalog && Array.isArray(params?.menuCatalog) ? { menuCatalog: params.menuCatalog } : {}),
             text: raw,
             rawText: raw,
@@ -1009,10 +1010,15 @@ export function startPluginHostWorker() {
           if (disabled.has(pid) || (params.only && !Object.hasOwn(configs, pid))) continue;
           const fn = item.norm.hooks?.[hookName];
           if (typeof fn !== 'function') continue;
+          if (hookName === 'onReplyDelivered') {
+            if (!params.only || !item.replyDelivery || item.replyDelivery !== params.ctx?.replyDelivery) continue;
+            delete item.replyDelivery;
+          }
+          if (hookName === 'onMessage' || hookName === 'onBeforeWake') delete item.replyDelivery;
           const cfg = configs[pid] || {};
           try {
             const out = await measure(pid, () => fn({
-              ...attachWorkerGroupHelpers(params?.ctx),
+              ...attachWorkerGroupHelpers(replyHookContext(hookName, params?.ctx, item.norm.hooks)),
               ...(pid === 'hakimi-heart' && hookName === 'onBeforeWake' ? { heartSnapshot: params.heartSnapshot } : {}),
               ...(item.norm.needsMenuCatalog && Array.isArray(params?.menuCatalog) ? { menuCatalog: params.menuCatalog } : {}),
               config: cfg,
@@ -1020,6 +1026,11 @@ export function startPluginHostWorker() {
               log: sandboxLog,
             }));
             hits.push(pid);
+            if (hookName === 'onBeforeWake' && params.ctx?.replyDeliveryAvailable && validDeliveryRequest(out?.requestReplyDelivery)
+              && item.norm.hooks.onAfterReply && item.norm.hooks.onReplyDelivered) {
+              item.replyDelivery = out.requestReplyDelivery;
+            }
+            if (hookName === 'onReplyDelivered') continue;
             if (hookName === 'onTick') {
               // Never serialize arbitrary extension output into the bridge process.
               const deliveries = sanitizeTickDeliveries(out?.deliveries);
@@ -1028,7 +1039,8 @@ export function startPluginHostWorker() {
               results.push({ pluginId: pid, output: out ?? null });
             }
           } catch (err) {
-            errors.push({ pluginId: pid, error: String(err?.message || err).slice(0, 200) });
+            const error = hookName === 'onReplyDelivered' ? REPLY_DELIVERY_ERROR : String(err?.message || err).slice(0, 200);
+            errors.push({ pluginId: pid, error });
           }
         }
         reply({ ok: true, result: { hookName, results, hits, errors } });

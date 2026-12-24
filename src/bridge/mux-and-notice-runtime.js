@@ -7,6 +7,7 @@ import { createMuxQueue } from '../mux-queue.js';
 import { loadMonitor } from '../load-monitor.js';
 import { canStreamIncomingReply } from './group-member-reply-resolver.js';
 import { TURN_CLOCK } from '../turn-performance.js';
+import { takeReplyTicket } from './reply-ticket.js';
 import { beginTextReceipt } from '../runtime-metrics.js';
 import { createTurnCollector } from '../turn-collector.js';
 import { resolveEffectiveContextGuard } from '../agy-client.js';
@@ -305,12 +306,14 @@ export function createMuxAndNoticeRuntime({
               pendingSendToolCalls.delete(frame.sessionId);
               nonSendToolCounts.delete(frame.sessionId);
               const timing = frame.event.data?.wakeTiming;
+              const replyReceipt = takeReplyTicket(frame.event.data, key, frame.sessionId);
               const receipt = currentMode === 'reserved2' ? beginTextReceipt(socialV2.conversations.get(key)) : null;
               const stForVoice = currentMode === 'reserved2' && key ? getSocialV2State?.(key) : null;
               const pendingVoice = stForVoice?._pendingAutoVoicePlan;
               if (stForVoice) stForVoice._pendingAutoVoicePlan = null;
               const voicePlan = currentMode === 'reserved2' && key ? ((pendingVoice && (Date.now() - (Number(pendingVoice.at) || 0)) < 120_000) ? pendingVoice : rollTurnAutoVoicePlan(key)) : { reserved: false, preRoll: undefined };
               wakeTimings.set(frame.sessionId, { timing, receipt, guidedWake: frame.event.data?.guidedWake === true, priority: frame.event.data?.priority, clock: frame.event.data?.[TURN_CLOCK], turn: frame.event.data?.turn, backend: String(frame.event.data?.backend || ''), autoVoiceReserved: voicePlan.reserved, autoVoicePreRoll: voicePlan.preRoll, imageTask: key ? (getSocialV2State?.(key)?._activeImageTask ?? null) : null, imageLease: key ? (activeTurnReadOnlyLeases?.get?.(canonicalV2Key(key) || key) ?? null) : null });
+              if (replyReceipt) wakeTimings.get(frame.sessionId).replyReceipt = replyReceipt;
               const startedAt = Number(frame.event.time);
               v2TurnStartAt.set(frame.sessionId, timing && startedAt >= timing.enqueuedAt ? startedAt : Date.now());
               turnLeaseNoted.delete(frame.sessionId);
@@ -586,6 +589,7 @@ export function createMuxAndNoticeRuntime({
                           [],
                           stStream.sentCount === 0 ? stStream.actualReplyId : null,
                           null,
+                          liveTurn?.replyReceipt ? { onTextAck: (_, text, id) => liveTurn.replyReceipt.ack(rawIdx, text, id) } : undefined,
                         );
                         const sentDoneAt = Date.now();
                         recordSentMessagesV2(key, sentOne);
@@ -639,6 +643,7 @@ export function createMuxAndNoticeRuntime({
               try {
               const streamSt = fastStreamStates.get(frame.sessionId) || null;
               const endedTurnId = String(frame.event?.data?.turnId || streamSt?.turnId || activeTurnIds.get(frame.sessionId) || '');
+              const replyReceipt = wakeTimings.get(frame.sessionId)?.replyReceipt;
               activeTurnIds.delete(frame.sessionId);
               const { timing: wakeTiming, receipt, clock, priority, backend: startedTurnBackend, autoVoicePreRoll } = wakeTimings.get(frame.sessionId) || {};
               wakeTimings.delete(frame.sessionId);
@@ -1085,6 +1090,7 @@ export function createMuxAndNoticeRuntime({
                                   const sentFast = await sendMessagesV2(key, bubbles, delays, actualReplyId, null, {
                                     forwardMode: isIdiomWakeReply ? (idiomPackForward ? 'force' : 'never') : undefined,
                                     returnAfterFirst: useFastRet,
+                                    onTextAck: replyReceipt ? (i, text, id) => replyReceipt.ack(streamedRawCnt + i, text, id) : undefined,
                                     onTailFinish: trackTail ? () => ownerContext.finishTailDelivery(key) : undefined,
                                     onFirstBubbleSent: (at) => { fastReplyFirstSentAt = at; },
                                     onTailBubbleSent: (msg, msgIdStr) => {
@@ -1104,6 +1110,7 @@ export function createMuxAndNoticeRuntime({
                                       }
                                     },
                                     onTailBubbleFailed: () => {
+                                      replyReceipt?.cancel();
                                       const idx = stFast.sendTimes.indexOf(nowFast);
                                       if (idx >= 0) stFast.sendTimes.splice(idx, 1);
                                       saveSocialV2State({ key });
@@ -1136,6 +1143,13 @@ export function createMuxAndNoticeRuntime({
                                 }
                               } else if (shouldSendFastSticker && alreadyStreamedCnt > 0) {
                                 try { await sendFastSticker(false); } catch {}
+                              }
+                              if (replyReceipt && !preExtractedScores.length && !activeRoamTurn && !isIdiomWakeReply
+                                && !clock?.sendFailed && !pendingSendToolCalls.get(frame.sessionId)?.size
+                                && fastEnv.messages.every(text => evaluateReplyGuard(text, {
+                                  shouldAudit: shouldAuditKey(key), hasKnownTokenFragment,
+                                }).allowed && !SENSITIVE_RE.test(text))) {
+                                replyReceipt.seal(fastEnv, streamSt, bubbles.length, frame.event.data);
                               }
                               if (fastEnv.pokeTarget && typeof sendFastPokeV2 === 'function') {
                                 try {

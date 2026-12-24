@@ -1342,7 +1342,9 @@ test('Batch 3 & Phase 4 Final: Pure <2,000-line bridge.js assembly layer + all 2
 
     const bridgeModFiles = fs.readdirSync(path.join(__dirname, '..', 'src', 'bridge')).filter((f) => f.endsWith('.js'));
     assert.ok(bridgeModFiles.includes('external-session-authorization.js'), 'the scoped external authorization module must exist');
-    assert.equal(bridgeModFiles.length, 38, `expected 38 src/bridge/*.js modules, got ${bridgeModFiles.length}`);
+    assert.ok(bridgeModFiles.includes('reply-delivery.js'));
+    assert.ok(bridgeModFiles.includes('reply-ticket.js'));
+    assert.equal(bridgeModFiles.length, 40, `expected 40 src/bridge/*.js modules, got ${bridgeModFiles.length}`);
 
     const bridgeLines = fs.readFileSync(path.join(__dirname, '..', 'src', 'bridge.js'), 'utf8').split('\n').length;
     assert.ok(bridgeLines < 2000, `src/bridge.js must be slimmed to a pure assembly layer under 2,000 lines, got ${bridgeLines}`);

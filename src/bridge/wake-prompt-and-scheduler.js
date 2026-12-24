@@ -1,6 +1,7 @@
 import fs from 'node:fs';
 import { createHash } from 'node:crypto';
 import { rememberIncomingRef } from './group-member-reply-resolver.js';
+import { ownerReplySource } from './reply-ticket.js';
 import { resolveEffectiveContextGuard } from '../agy-client.js';
 import { isExternalChatBackendMode } from '../external-chat-backend.js';
 import { resolveCodexBinary } from '../codex-imagegen.js';
@@ -1084,6 +1085,7 @@ export function createWakePromptAndScheduler(deps) {
       return;
     }
     st.pendingExtExtraPrompt = null;
+    let replyDelivery;
     if (extensionManager) {
       const recentUserText = (Array.isArray(st.unread) ? st.unread : [])
         .filter((m) => m && !m.isSelf)
@@ -1102,13 +1104,15 @@ export function createWakePromptAndScheduler(deps) {
         heartSnapshot = { ...profile, samples: m ? profile.samples : [], mood: m ? { name: m.label, v: m.valence, energy: m.arousal } : null,
           sleeping: Boolean(st.ownerProactive?.isSleeping || snap?.circadian?.phase === 'sleeping') };
       }
+      const replySource = !retry && ownerWake && !ownerContext?.isTargetKey?.(key)
+        ? ownerReplySource(key, st, isOwnerQqSessionKey?.(key)) : null;
       const wakeHook = await extensionManager.runHook('onBeforeWake', {
-        sessionKey: key,
-        reason,
-        unreadCount: Array.isArray(st.unread) ? st.unread.length : 0,
-        isOwnerSession: ownerWake,
-        recentUserText,
-      }, { heartSnapshot });
+        sessionKey: key, reason, unreadCount: Array.isArray(st.unread) ? st.unread.length : 0,
+        isOwnerSession: ownerWake, recentUserText,
+      }, { heartSnapshot, replySource });
+      if (replySource && typeof wakeHook?.replyDelivery === 'function') {
+        replyDelivery = { source: replySource, deliver: wakeHook.replyDelivery };
+      }
       if (wakeHook?.skip) {
         rollbackFactCheckAutoCooldown(key, reason);
         log(`[extensions] 扩展钩子跳过唤醒 ${key}（${reason}）`);
@@ -1190,6 +1194,7 @@ export function createWakePromptAndScheduler(deps) {
       ) || 0;
       const result = await deliverPrompt(key, promptText, {
         wakeReason: reason,
+        ...(replyDelivery ? { replyDelivery } : {}),
         scheduledAt,
         wakeAt,
         retry,

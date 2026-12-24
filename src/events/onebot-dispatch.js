@@ -42,7 +42,11 @@ export function attachOneBotEventDispatch(bot, ctx) {
     if (!eventFromMatchedPeer(event)) return;
     if (String(event?.user_id ?? '') === String(event?.self_id ?? '')) return;
     try {
-      await handleIncoming('private', event.user_id, event, getCfg());
+      // The transport also forwards message_sent echoes. Preserve its ordinary
+      // routing, but never use an echo or a conflicting sender as owner proof.
+      const liveOneBot = event.post_type === 'message' && event.message_type === 'private'
+        && (event.sender?.user_id == null || String(event.sender.user_id) === String(event.user_id));
+      await handleIncoming('private', event.user_id, event, getCfg(), { liveOneBot });
     } catch (error) {
       log?.('处理私聊消息出错:', error?.message ?? error);
     }

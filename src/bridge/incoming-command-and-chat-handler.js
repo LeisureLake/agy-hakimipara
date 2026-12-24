@@ -1,4 +1,5 @@
 import { noteSimpleQuestion } from './simple-question-budget.js';
+import { liveReplyInput } from './reply-ticket.js';
 import { loadMonitor } from '../load-monitor.js';
 import { createHash } from 'node:crypto';
 import fs from 'node:fs';
@@ -244,6 +245,7 @@ export function createIncomingCommandAndChatHandler({
   }
 
   function recallIncoming(event) {
+    if (event.notice_type === 'friend_recall') extensionManager?.interruptReplyDelivery?.();
     const group = event.group_id ?? event.groupId;
     const key = convKey(group != null ? 'group' : 'private', String(group ?? event.user_id),
       event._channel === 'wechat' ? 'wechat' : 'qq');
@@ -997,7 +999,12 @@ export function createIncomingCommandAndChatHandler({
 
   async function handleIncoming(kind, id, event, cfg, { liveOneBot = false } = {}) {
     const receivedAt = Date.now();
+    extensionManager?.interruptReplyDelivery?.();
     const ticket = { liveOneBot };
+    if (liveOneBot && kind === 'private' && String(id) === String(cfg.ownerQQ)) {
+      ticket.replySource = liveReplyInput(getBot?.(), getBot, getSelfUserId, event.self_id,
+        event.message_id ?? event.msg_id, receivedAt, event._peer?.peerId);
+    }
     try {
       const prep = await preprocessIncomingMessage(kind, id, event, cfg, ticket);
       if (!prep || prep.handled || ticket.recalled) return;
@@ -1296,7 +1303,7 @@ export function createIncomingCommandAndChatHandler({
         saveSocialV2State?.({ key });
       };
       if (plainContent.startsWith('/')) {
-        const cmdRes = await extensionManager.runCommand(plainContent, extCtx);
+        const cmdRes = await extensionManager.runCommand(plainContent, extCtx, { replySource: ticket.replySource });
         if (cmdRes?.handled) {
           if (cmdRes.reply) await sendToQQ(key, cmdRes.reply);
           if (cmdRes.recordToHistory === true) {
@@ -1310,7 +1317,7 @@ export function createIncomingCommandAndChatHandler({
           return;
         }
       }
-      const msgHook = await extensionManager.runHook('onMessage', extCtx);
+      const msgHook = await extensionManager.runHook('onMessage', extCtx, { replySource: ticket.replySource });
       const fallbackHistoryRecords = [];
       const repliedEntries = [];
       if (Array.isArray(msgHook?.replies)) {

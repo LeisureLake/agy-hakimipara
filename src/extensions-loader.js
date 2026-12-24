@@ -15,6 +15,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { runObservation } from './plugin-host.js';
 import { createPluginHosts, hostForEntry } from './plugin-hosts.js';
+import { createReplySubscriptions, replyCommandContext, verifiedOwnerInput } from './extensions/reply-subscriptions.js';
 import { normalizeExtensionModule } from './extension-modules.js';
 import { EXAMPLE_EXTENSION_SOURCE, buildExtensionScaffoldFiles } from './extension-scaffold-templates.js';
 import {
@@ -86,6 +87,7 @@ export function createExtensionManager({
   const disabledIds = new Set();
   const configsById = new Map(); // id -> plain config object
   const registry = new Map(); // id -> record
+  const subscriptions = createReplySubscriptions({ registry, disabledIds, dispatch: dispatchHook });
   let watcher = null;
   let watchDesired = false;
   let watchRetryCount = 0;
@@ -429,6 +431,7 @@ export function createExtensionManager({
 
   let initialized = false;
   async function reload({ changedEntry, warm = true, validate } = {}) {
+    subscriptions.reset();
     const scope = useSandbox && initialized && changedEntry ? hostForEntry(changedEntry) : null;
     const rolling = Boolean(scope && warm);
     const run = async () => {
@@ -561,6 +564,7 @@ export function createExtensionManager({
   }
 
   function close() {
+    subscriptions.reset();
     closed = true;
     for (const id of observers.keys()) discardObservations(id);
     stopWatch();
@@ -630,6 +634,7 @@ export function createExtensionManager({
   }
 
   function setEnabled(id, enabled) {
+    subscriptions.reset();
     const clean = String(id || '').trim();
     const rec = registry.get(clean);
     if (!rec) return { ok: false, error: '扩展不存在' };
@@ -648,6 +653,7 @@ export function createExtensionManager({
   }
 
   async function updateConfig(id, patch = {}, { clearSecrets = [], replaceAll = false } = {}) {
+    subscriptions.reset();
     await waitForPlugin(id);
     const clean = String(id || '').trim();
     const rec = registry.get(clean);
@@ -894,6 +900,7 @@ export function createExtensionManager({
   }
 
   async function testCommand(id, rawText, ctx = {}) {
+    ctx = { ...ctx, verifiedOwnerInput: false };
     await waitForPlugin(id);
     const clean = String(id || '').trim();
     const rec = registry.get(clean);
@@ -964,7 +971,7 @@ export function createExtensionManager({
       const handler = rec.commands[cmdToken];
       const res = await withTimeout(
         handler({
-          ...bindExtensionGroupContext(ctx, groupReaders),
+          ...bindExtensionGroupContext(replyCommandContext(ctx, rec.hooks), groupReaders),
           ...(menuCatalog ? { menuCatalog } : {}),
           command: cmdToken,
           args: restParts.join(' '),
@@ -1001,11 +1008,12 @@ export function createExtensionManager({
     }
   }
 
-  function runCommand(text, ctx = {}) {
-    return trackWait('command', () => dispatchCommand(text, ctx));
+  function runCommand(text, ctx = {}, { replySource } = {}) {
+    subscriptions.reset();
+    return trackWait('command', () => dispatchCommand(text, ctx, replySource));
   }
 
-  async function dispatchCommand(text, ctx) {
+  async function dispatchCommand(text, ctx, replySource) {
     await servingBarrier;
     const raw = String(text ?? '').trim();
     if (!raw.startsWith('/')) return { handled: false };
@@ -1020,6 +1028,7 @@ export function createExtensionManager({
     }
 
     const menuCatalog = hasMatchingMenuConsumer('commands', cmdToken) ? getMenuCatalog() : null;
+    ctx = { ...ctx, verifiedOwnerInput: verifiedOwnerInput(ctx, replySource) };
 
     if (useSandbox) {
       try {
@@ -1068,7 +1077,7 @@ export function createExtensionManager({
         const cfg = getConfig(rec.id, { maskSecrets: false });
         const res = await withTimeout(
           handler({
-            ...bindExtensionGroupContext(ctx, groupReaders),
+            ...bindExtensionGroupContext(replyCommandContext(ctx, rec.hooks), groupReaders),
             ...(rec.needsMenuCatalog && menuCatalog ? { menuCatalog } : {}),
             command: cmdToken,
             args: argsText,
@@ -1106,20 +1115,30 @@ export function createExtensionManager({
     );
   }
 
-  function runHook(hookName, ctx = {}, { tickAllowlist = [], heartSnapshot = null, heartOnly = false } = {}) {
+  function runHook(hookName, ctx = {}, { tickAllowlist = [], heartSnapshot = null, heartOnly = false, replySource } = {}) {
+    // Never allow broadcast, including when called manually without a ticket.
+    if (hookName === 'onReplyDelivered') return Promise.resolve({});
+    if (hookName === 'onMessage') subscriptions.incoming(ctx, replySource);
+    const offer = hookName === 'onBeforeWake' ? subscriptions.wake(ctx, replySource) : null;
     const selected = hookName === 'onTick' ? new Set(tickAllowlist) :
       hookName === 'onBeforeWake' && heartOnly ? new Set(['hakimi-heart']) : null;
     const dispatch = async () => {
       await servingBarrier;
       if (hookName === 'onMessage') enqueueObservations(ctx);
-      return dispatchHook(hookName, ctx, selected, hookName === 'onBeforeWake' && ctx.isOwnerSession === true ? heartSnapshot : null);
+      if (hookName !== 'onBeforeWake') return dispatchHook(hookName, ctx, selected, null);
+      const result = await dispatchHook(hookName, { ...ctx, replyDeliveryAvailable: !!offer },
+        selected, ctx.isOwnerSession === true ? heartSnapshot : null, offer?.request);
+      const deliver = offer?.deliver;
+      if (deliver && !result.skip && !result.blocked) result.replyDelivery = deliver;
+      return result;
     };
     return hookName === 'onMessage' || hookName === 'onBeforeWake'
       ? trackWait(hookName, dispatch) : dispatch();
   }
 
-  function dispatchHook(hookName, ctx, selected, heartSnapshot) {
+  function dispatchHook(hookName, ctx, selected, heartSnapshot, requestReplyDelivery) {
     return dispatchExtensionHook({
+      requestReplyDelivery,
       hookTimeoutMs: HOOK_TIMEOUT_MS,
       hasActiveHook,
       maybeSyncQuotaSense,
@@ -1157,6 +1176,7 @@ export function createExtensionManager({
     stateDir: stateDir ? path.resolve(stateDir) : '',
     getExtensionsDir: () => extDir,
     getStateDir: () => (stateDir ? path.resolve(stateDir) : ''),
+    interruptReplyDelivery: subscriptions.reset,
     init,
     reload,
     syncQuotaSense: (opts = {}) => maybeSyncQuotaSense(opts),
