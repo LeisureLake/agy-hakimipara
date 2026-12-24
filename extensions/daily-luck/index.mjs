@@ -460,6 +460,107 @@ function getTierForScore(score) {
   return TIERS[4];
 }
 
+function findTierIndexByScore(score) {
+  for (let i = 0; i < TIERS.length; i += 1) {
+    if (score >= TIERS[i].min && score <= TIERS[i].max) return i;
+  }
+  return 4;
+}
+
+function findTierIndexByComment(comment) {
+  if (!comment) return -1;
+  for (let i = 0; i < TIERS.length; i += 1) {
+    if (TIERS[i].comments.includes(comment)) return i;
+  }
+  return -1;
+}
+
+function pickOne(list) {
+  return list[crypto.randomInt(0, list.length)];
+}
+
+function resolveDisplayComment(rec, displayTier) {
+  const score = Number(rec.score) || 0;
+  if (rec.comment && Number.isFinite(Number(rec.commentScore)) && Number(rec.commentScore) === score) {
+    return rec.comment;
+  }
+
+  const curIdx = findTierIndexByScore(score);
+  const hasBase = Number.isFinite(Number(rec.baseScore));
+  const baseScore = hasBase ? Number(rec.baseScore) : null;
+  const delta = hasBase ? (score - baseScore) : (Number(rec.duelDelta) || 0);
+  const origIdx = hasBase ? findTierIndexByScore(baseScore) : findTierIndexByComment(rec.comment);
+  const tierDiff = origIdx >= 0 ? (curIdx - origIdx) : 0;
+
+  if (delta === 0 && displayTier.comments.includes(rec.comment)) {
+    return rec.comment;
+  }
+
+  // 大幅上涨（净涨 >= 20 分且至少跨档，或旧数据上跨 >= 2 档）
+  if ((delta >= 20 && (tierDiff >= 1 || origIdx < 0)) || (!hasBase && tierDiff >= 2)) {
+    const gainTag = hasBase ? `（原 ${baseScore} → ${score}）` : '';
+    const deltaTag = delta > 0 ? `+${delta}` : '';
+    if (score >= 100) {
+      return pickOne([
+        `满格 100 分竟是靠在轮盘桌上硬生生抢出来的${gainTag}？！这哪是欧皇，分明是群里头号强盗嘛`,
+        `好家伙，硬生生把运势抢到了满格 100 分${gainTag}！别人靠天吃饭，你全靠枪口说话是吧`,
+      ]);
+    }
+    if (score >= 76) {
+      return pickOne(hasBase ? [
+        `从 ${baseScore} 分一路反杀到 ${score} 分（${deltaTag}）！靠手艺抢来的欧气也是欧气，本小姐姑且承认你今天手热啦`,
+        `硬生生从 ${baseScore} 分抢成了 ${score} 分（${deltaTag}）的大佬，今天群里的欧气怕不是全被你抄家了`,
+      ] : [
+        `靠在轮盘桌上硬生生抢到了 ${score} 分！靠手艺赢来的欧气也是欧气，本小姐姑且承认你今天手热啦`,
+        `这 ${score} 分看着就不像正经抽出来的，怕不是在轮盘桌上把群友的欧气都抄家了吧`,
+      ]);
+    }
+    return pickOne(hasBase ? [
+      `本来今天手气也就 ${baseScore} 分，硬是靠轮盘桌一路反杀到了 ${score} 分（${deltaTag}），逆天改命成功啦`,
+      `从 ${baseScore} 分一路抢回 ${score} 分（${deltaTag}），虽然离欧皇还差口气，但硬气程度拉满了`,
+    ] : [
+      `这运势明显是在轮盘桌上硬抢回来的嘛，一路涨到 ${score} 分，逆天改命成功啦`,
+      `靠手艺把运气硬拽到了 ${score} 分，虽然离欧皇还差口气，但硬气程度拉满了`,
+    ]);
+  }
+
+  // 大幅下跌（净跌 <= -20 分且至少跨档，或旧数据下跨 >= 2 档）
+  if ((delta <= -20 && (tierDiff <= -1 || origIdx < 0)) || (!hasBase && tierDiff <= -2)) {
+    const deltaTag = delta < 0 ? `${delta}` : '';
+    if (score < 0) {
+      if (hasBase && baseScore >= 50) {
+        return pickOne([
+          `离谱！原本好好的 ${baseScore} 分居然能在轮盘桌上输成 ${score} 分负债，这反向操作本小姐都看呆了`,
+          `从 ${baseScore} 分一路暴跌成 ${score} 分欠债（${deltaTag}）……早让你见好就收，现在真成群里老赖啦`,
+        ]);
+      }
+      return pickOne(hasBase ? [
+        `从 ${baseScore} 分一路输成了 ${score} 分负债（${deltaTag}），赶紧找个软柿子翻盘还债吧`,
+        `本来还有 ${baseScore} 分打底，结果全交在轮盘桌上了（现 ${score} 分），惨得本小姐都不忍心嘲笑啦`,
+      ] : displayTier.comments);
+    }
+    if (score <= 15) {
+      return pickOne(hasBase ? [
+        `本来好端端的 ${baseScore} 分，硬生生在轮盘桌上输到只剩 ${score} 分（${deltaTag}）……笨蛋，早说过见好就收啦`,
+        `从 ${baseScore} 分暴跌到 ${score} 分（${deltaTag}），辛辛苦苦抽出来的运势全给别人做嫁衣咯`,
+      ] : [
+        `好端端的运势硬是在轮盘桌上输到只剩 ${score} 分……笨蛋，早说过见好就收啦`,
+        `这 ${score} 分一看就是在赌桌上翻车跌下来的，辛辛苦苦抽的运势全给别人做嫁衣咯`,
+      ]);
+    }
+    return pickOne(hasBase ? [
+      `从 ${baseScore} 分一路跌到 ${score} 分（${deltaTag}），在轮盘桌上交了不少学费嘛`,
+      `本来手气还行（${baseScore} 分），结果硬是输掉了 ${Math.abs(delta)} 分，剩下的 ${score} 分省着点花吧`,
+    ] : [
+      `好端端的运势在轮盘桌上大缩水到 ${score} 分，今天怕是交了不少学费嘛`,
+      `这波跳水有点狠哦，运势跌到 ${score} 分了，剩下的分省着点花吧`,
+    ]);
+  }
+
+  if (displayTier.comments.includes(rec.comment)) return rec.comment;
+  return pickOne(displayTier.comments);
+}
+
 function pickRandomDistinct(pool, count) {
   const arr = [...pool];
   const n = Math.min(arr.length, Math.max(0, count));
@@ -480,8 +581,10 @@ function drawFortune(config) {
   const picked = pickRandomDistinct(pool, itemCount * 2);
   return {
     score,
+    baseScore: score,
     tier: tier.label,
     comment,
+    commentScore: score,
     yi: picked.slice(0, itemCount),
     ji: picked.slice(itemCount, itemCount * 2),
     drawnAt: Date.now(),
@@ -564,16 +667,18 @@ function handleLuckDraw({ sessionKey, kind, userId, senderName, config }) {
     }
   }
 
+  const displayTier = getTierForScore(rec.score);
+  const displayComment = resolveDisplayComment(rec, displayTier);
+  rec.tier = displayTier.label;
+  rec.comment = displayComment;
+  rec.commentScore = rec.score;
+
   try {
     saveStore(store);
   } catch {
     return { reply: '⚠️ 今日人品存储写入失败，请稍后再试', historySummary: '' };
   }
 
-  const displayTier = getTierForScore(rec.score);
-  const displayComment = rec.score < 0
-    ? displayTier.comments[crypto.randomInt(0, displayTier.comments.length)]
-    : rec.comment;
   const lines = [
     `今日你的幸运指数${rec.score < 0 ? '已跌至' : '高达'}[${rec.score}]（${displayTier.label}）！`,
     displayComment,
@@ -582,7 +687,13 @@ function handleLuckDraw({ sessionKey, kind, userId, senderName, config }) {
     `[忌]${rec.ji.join('、')}`,
   ];
   if (isRepeat && config?.showRepeatHint !== false) {
-    lines.push('', rec.score < 0 ? '（当前处于人品负债中，赢下恶魔轮盘可触发翻盘回血哦）' : '（今天测过啦，还是这个数哦）');
+    const hasChangedBase = Number.isFinite(Number(rec.baseScore)) && Number(rec.baseScore) !== rec.score;
+    const repeatHint = rec.score < 0
+      ? '（当前处于人品负债中，赢下恶魔轮盘可触发翻盘回血哦）'
+      : (hasChangedBase
+        ? `（今天最初抽的是 ${rec.baseScore} 分，当前为决斗结算后的最新分数哦）`
+        : '（今天测过啦，还是这个数哦）');
+    lines.push('', repeatHint);
   }
   if (kingNotice) {
     lines.push('', kingNotice);
