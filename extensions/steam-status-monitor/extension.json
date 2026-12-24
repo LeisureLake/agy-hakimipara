@@ -1,0 +1,70 @@
+{
+  "id": "steam-status-monitor",
+  "name": "Steam 状态监控 · 开黑雷达",
+  "version": "1.0.0",
+  "description": "移植自 Maoer233/astrbot_plugin_steam_status_monitor：支持 SteamID64/好友码/自定义链接多格式绑定、批量状态查询、180秒防抖游玩会话状态机、凌晨4点分界时长排行与控制台雷达面板。",
+  "module": "channels",
+  "capsuleId": "steam-status-monitor",
+  "capsuleLabel": "Steam 监控",
+  "tags": [
+    "Steam",
+    "游戏监控",
+    "开黑",
+    "排行榜",
+    "AstrBot移植"
+  ],
+  "author": "Maoer233 (Ported by guyuedai)",
+  "license": "MIT",
+  "homepage": "https://github.com/Maoer233/astrbot_plugin_steam_status_monitor",
+  "api": 1,
+  "minPluginVersion": "4.1.6",
+  "requires": [],
+  "capabilities": [
+    "network",
+    "filesystem"
+  ],
+  "menuGroup": "游戏订阅",
+  "menuAliases": [
+    "steam",
+    "开黑",
+    "游玩排行"
+  ],
+  "menuCommands": [
+    {
+      "cmd": "/steam",
+      "usage": "/steam [list|who]",
+      "desc": "查看本群监控的 Steam 玩家实时在线与游玩状态",
+      "scope": "all"
+    },
+    {
+      "cmd": "/steam add",
+      "usage": "/steam add <SteamID64|好友码|主页链接> [备注]",
+      "desc": "添加 Steam 玩家到本群监控列表",
+      "scope": "all"
+    },
+    {
+      "cmd": "/steam del",
+      "usage": "/steam del <SteamID64|好友码|备注>",
+      "desc": "移除已监控的 Steam 玩家",
+      "scope": "all"
+    },
+    {
+      "cmd": "/steam check",
+      "usage": "/steam check <SteamID64|好友码|主页链接>",
+      "desc": "临时查询任意玩家的 Steam 状态",
+      "scope": "all"
+    },
+    {
+      "cmd": "/steam recent",
+      "usage": "/steam recent <SteamID64|好友码|备注>",
+      "desc": "查看玩家近两周游玩记录",
+      "scope": "all"
+    },
+    {
+      "cmd": "/steam rank",
+      "usage": "/steam rank [天数]",
+      "desc": "查看群友游戏时长排行榜（凌晨 04:00 日界线）",
+      "scope": "all"
+    }
+  ]
+}
