@@ -780,6 +780,11 @@ function clearMatchTimer(sessionKey) {
   }
 }
 
+function isLanHttpOneBotAllowedNow() {
+  const extCfg = readJsonSafe(path.join(DATA_STATE_DIR, 'extensions-config.json'));
+  return extCfg?.configs?.['group-duel']?.allowLanHttpOneBot === true;
+}
+
 function scheduleMatchTimer(sessionKey, matchSnapshot, log) {
   clearMatchTimer(sessionKey);
   if (!matchSnapshot) return;
@@ -795,11 +800,15 @@ function scheduleMatchTimer(sessionKey, matchSnapshot, log) {
     activeTimers.delete(sessionKey);
     const store = loadStore();
     const cur = store.active[sessionKey];
-    if (!cur || cur.status !== expectedStatus || cur.updatedAt !== expectedUpdatedAt) return;
+    if (!cur) return;
 
     let notice = '';
-    const allowLanHttp = Boolean(cur.allowLanHttpOneBot);
-    if (cur.status === 'waiting') {
+    const allowLanHttp = isLanHttpOneBotAllowedNow();
+    if (cur.status === 'settling' || cur.pendingVerdict) {
+      notice = finalizePendingVerdict(store, sessionKey, cur).reply;
+    } else if (cur.status !== expectedStatus || cur.updatedAt !== expectedUpdatedAt) {
+      return;
+    } else if (cur.status === 'waiting') {
       invalidateBattleCard(sessionKey);
       delete store.active[sessionKey];
       saveStore(store);
@@ -834,7 +843,16 @@ function scheduleMatchTimer(sessionKey, matchSnapshot, log) {
 function restoreActiveTimers(log = null) {
   const store = loadStore();
   for (const [sessionKey, match] of Object.entries(store.active)) {
-    if (!match || (match.status !== 'waiting' && match.status !== 'playing')) continue;
+    if (!match) continue;
+    if (match.status === 'settling' || match.pendingVerdict) {
+      try {
+        finalizePendingVerdict(store, sessionKey, match);
+      } catch (err) {
+        log?.(`[group-duel] 恢复待结算对局失败 (${sessionKey}): ${err?.message || err}`);
+      }
+      continue;
+    }
+    if (match.status !== 'waiting' && match.status !== 'playing') continue;
     scheduleMatchTimer(sessionKey, match, log);
   }
 }
@@ -993,6 +1011,7 @@ async function postOneBotGroupMessage(groupId, message, { allowLanHttp = false }
   const resp = await fetch(`${httpUrl}/send_group_msg`, {
     method: 'POST',
     headers,
+    redirect: 'error',
     body: JSON.stringify({ group_id: Number(groupId), message }),
     signal: AbortSignal.timeout(6000),
   });
@@ -1119,6 +1138,28 @@ function dispatchBattleCardAsync(sessionKey, matchSnapshot, log, fallbackText = 
         }
         if (job.seq !== groupCardSeq.get(sessionKey) || !isMatchStillValidForCard(sessionKey, job.expectedSettlementId, job.sig)) {
           state.activeSig = '';
+          // 若同一对局仍在进行中但状态已被锯子/华子/手铐/逆转更新，且没有后续排队的任务，则自动补排最新面板
+          if (!state.pending && job.seq === groupCardSeq.get(sessionKey)) {
+            const latestMatch = loadStore().active[sessionKey];
+            if (
+              latestMatch
+              && latestMatch.status === 'playing'
+              && (!job.expectedSettlementId || latestMatch.settlementId === job.expectedSettlementId)
+            ) {
+              const latestSig = computeBattleCardSignature(latestMatch);
+              if (latestSig !== job.sig) {
+                const nextSeq = (groupCardSeq.get(sessionKey) || 0) + 1;
+                groupCardSeq.set(sessionKey, nextSeq);
+                state.pending = {
+                  ...job,
+                  seq: nextSeq,
+                  sig: latestSig,
+                  cloned: JSON.parse(JSON.stringify(latestMatch)),
+                  fallbackText: formatStatusPanel(latestMatch),
+                };
+              }
+            }
+          }
           continue;
         }
         try {
@@ -1203,6 +1244,7 @@ function finishMatch(store, sessionKey, match, winnerIdx, reasonLine, { stakeOve
   if (!match.pendingVerdict) {
     const initialWinner = match.players[winnerIdx];
     const initialLoser = match.players[1 - winnerIdx];
+    match.status = 'settling';
     match.pendingVerdict = {
       winnerIdx,
       winnerId: initialWinner.id,
@@ -1212,6 +1254,9 @@ function finishMatch(store, sessionKey, match, winnerIdx, reasonLine, { stakeOve
       summaryTag: summaryTag || '',
       reasonLine,
     };
+    saveStore(store);
+  } else if (match.status !== 'settling') {
+    match.status = 'settling';
     saveStore(store);
   }
 
@@ -1333,9 +1378,35 @@ function finishMatch(store, sessionKey, match, winnerIdx, reasonLine, { stakeOve
   };
 }
 
+function finalizePendingVerdict(store, sessionKey, match, config = null) {
+  const pv = match?.pendingVerdict || {};
+  const fallbackIdx = Number.isInteger(pv.winnerIdx) ? pv.winnerIdx : 0;
+  return finishMatch(
+    store,
+    sessionKey,
+    match,
+    fallbackIdx,
+    pv.reasonLine || '⚖️ 恢复并完成先前已确定的决斗裁决',
+    {
+      stakeOverride: pv.effectiveStake ?? null,
+      timeoutHalf: Boolean(pv.timeoutHalf),
+      summaryTag: pv.summaryTag || '',
+      config,
+    },
+  );
+}
+
 function cleanupStaleMatch(store, sessionKey, now = Date.now(), config = null) {
   const match = store.active[sessionKey];
   if (!match) return null;
+  if (match.status === 'settling' || match.pendingVerdict) {
+    const finished = finalizePendingVerdict(store, sessionKey, match, config);
+    return {
+      reply: finished.reply,
+      summary: finished.summary,
+      isTimeoutSettle: true,
+    };
+  }
   if (match.status === 'waiting' && now - match.updatedAt > CHALLENGE_TIMEOUT_MS) {
     clearMatchTimer(sessionKey);
     invalidateBattleCard(sessionKey);
@@ -1510,6 +1581,16 @@ async function handleDuelMessage({ sessionKey, kind, userId, senderName, isOwner
     }
     if (!activeMatch) {
       return { block: true, reply: '当前本群没有正在进行的恶魔轮盘对局哦' };
+    }
+    if (activeMatch.status === 'settling' || activeMatch.pendingVerdict) {
+      const finished = finalizePendingVerdict(freshStore, sessionKey, activeMatch, config);
+      return {
+        block: true,
+        reply: finished.reply,
+        recordToHistory: true,
+        recordUserMessage: false,
+        historySummary: finished.summary,
+      };
     }
     clearMatchTimer(sessionKey);
     invalidateBattleCard(sessionKey);
@@ -2191,7 +2272,7 @@ export default {
       label: '允许向内网明文 HTTP OneBot 地址推送',
       type: 'boolean',
       default: false,
-      description: '默认仅允许向本机回环 HTTP（127.0.0.1 / localhost / ::1）或 HTTPS OneBot 地址发送战况图与超时播报。若你的 OneBot 运行在局域网其他机器的明文 HTTP 端口，请开启此项并确保局域网链路可信。',
+      description: '默认仅允许向本机回环 HTTP（127.0.0.1 / localhost / ::1）或 HTTPS OneBot 地址发送战况图与超时播报。开启此项后，如配置了 OneBot 访问令牌（httpAccessToken），令牌会随内网 HTTP 请求以明文传输；如需保护令牌请改用 HTTPS。',
     },
     {
       key: 'maxHp',
@@ -2301,17 +2382,25 @@ export default {
     },
     clearActive: {
       label: '清空卡住的活跃对局',
-      description: '强制结束所有进行中的对局（不扣分，保留历史战绩）',
+      description: '强制结束所有进行中的对局（对已确定裁决的待结算对局会优先补完结算，其余不扣分，保留历史战绩）',
       run: async () => {
         const store = loadStore();
-        const count = Object.keys(store.active).length;
+        let cleared = 0;
+        let finalized = 0;
         for (const sk of Object.keys(store.active)) {
+          const m = store.active[sk];
           clearMatchTimer(sk);
           invalidateBattleCard(sk);
+          if (m && (m.status === 'settling' || m.pendingVerdict)) {
+            finalizePendingVerdict(store, sk, m);
+            finalized += 1;
+          } else {
+            delete store.active[sk];
+            cleared += 1;
+          }
         }
-        store.active = Object.create(null);
         saveStore(store);
-        return { cleared: count };
+        return { cleared, finalized };
       },
     },
   },
