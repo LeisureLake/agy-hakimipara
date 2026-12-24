@@ -40,6 +40,12 @@ import {
 const NAME_BUDGET_MS = 120;
 const QUOTE_BUDGET_MS = 280;
 
+// A file placeholder can look identical to typed text and have no media entry.
+function hasOnlyTextSegments(segments) {
+  return Array.isArray(segments) && segments.length > 0
+    && segments.every(seg => seg?.type === 'text' && typeof seg.data?.text === 'string');
+}
+
 async function readBefore(stage, deadline, current, commits, read) {
   const started = performance.now();
   const remaining = deadline - Date.now();
@@ -294,6 +300,8 @@ export function createIncomingCommandAndChatHandler({
       log(`忽略名单中的发送者消息 ${key}`);
       return { handled: true };
     }
+    // Cancel after admission, before an async lookup can race the last ACK.
+    if (ticket) extensionManager?.interruptReplyDelivery?.();
     if (ticket && currentMode === 'reserved2') reserve(ticket, key, event);
     const bounded = ticket?.lane && incomingChannel === 'qq' && cfg.socialV2?.fastPath?.enabled !== false
       && Array.isArray(event.message) && event.message.some(seg => seg?.type === 'at' || seg?.type === 'reply');
@@ -999,9 +1007,8 @@ export function createIncomingCommandAndChatHandler({
 
   async function handleIncoming(kind, id, event, cfg, { liveOneBot = false } = {}) {
     const receivedAt = Date.now();
-    extensionManager?.interruptReplyDelivery?.();
     const ticket = { liveOneBot };
-    if (liveOneBot && kind === 'private' && String(id) === String(cfg.ownerQQ)) {
+    if (liveOneBot && kind === 'private' && String(id) === String(cfg.ownerQQ) && hasOnlyTextSegments(event.message)) {
       ticket.replySource = liveReplyInput(getBot?.(), getBot, getSelfUserId, event.self_id,
         event.message_id ?? event.msg_id, receivedAt, event._peer?.peerId);
     }
@@ -1561,8 +1568,7 @@ export function createIncomingCommandAndChatHandler({
       // synthetic/system messages remain usable as chat history, not habit proof.
       const habitEvidence = event.user_id != null
         && event.self_id != null && String(event.user_id) !== String(event.self_id)
-        && Array.isArray(event.message) && event.message.length > 0
-        && event.message.every((seg) => seg?.type === 'text' && typeof seg.data?.text === 'string')
+        && hasOnlyTextSegments(event.message)
         && !mediaList.length && !allForwardIds.length
         && event.message.map((seg) => seg.data.text).join('').trim() === String(plainContent || '').trim();
       const incoming = appendSocialV2Message(key, sender, textContent, plainContent, quoteTargetIsSelf, isOwner, event.message_id ?? event.msg_id ?? null, mediaList, event.user_id ?? null, allForwardIds, receivedAt, habitEvidence, quotedMessageId, explicitAtSelfForBot ? { atSelf: true } : null);

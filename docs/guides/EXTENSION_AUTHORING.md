@@ -183,9 +183,9 @@ actions: {
 - `onAfterReply({ sessionKey, messages, config })` 仍会按发送批次通知。一次回复可能触发多次。
 - `onReplyDelivered({ sessionKey, replyDelivery, messages, config })` 是按轮申请的可选通知。适用于已核验的主人 QQ 私聊单条文字和具有完整快照的 AGY 极速文字回复。
   - 同时实现 `onMessage`、`onBeforeWake`、`onAfterReply` 和新钩子。在自己的 `onMessage` 和唤醒中核实本人及授权。仅当 `onBeforeWake` 的 `replyDeliveryAvailable === true` 时，可生成新的 `randomUUID()`，在内存保留并返回 `{ requestReplyDelivery: 本轮标记 }`。每次重新生成，勿写日志或放入提示词。回调时再次核对标记、会话和授权，只消费一次。
-  - 实现上述四个钩子的扩展还可在命令中检查 `verifiedOwnerInput === true`。此标志要求本轮主人 QQ 私聊来自匹配的实时 OneBot 连接。试跑命令和发送回显不能提供该证明。扩展仍需独立核验主人、会话和授权状态。
+  - 实现上述四个钩子的扩展还可在命令中检查 `verifiedOwnerInput === true`。该标志和本轮通知资格都要求主人 QQ 私聊来自匹配的实时 OneBot 连接，且原始消息段全部为文字。文字夹带文件、试跑命令和发送回显均不符合条件。扩展仍需独立核验主人、会话和授权状态。
   - 宿主核对本轮生成已结束和文字逐条获得 OneBot 消息 ID。回执表示协议端已接受，无法保证收件人已读。只恢复有依据的自动逗号及分号断点。显式 `||` 和独立句仍分开。回调不附带模型原始输出、评分、工具参数或未送达内容，返回值忽略。
-  - 收到新消息或唤醒、重连、插件重载、部分失败、无法验证或格式变化时可能没有回调。申请后不要用超时或逐泡通知兜底。旧宿主没有 `replyDeliveryAvailable` 字段，可保留原有逐泡处理。
+  - 通过会话准入且发送者未被忽略的新消息会打断待送达通知，包括其他会话的消息。新唤醒、重连、插件重载、部分失败、无法验证或格式变化时也可能没有回调。申请后不要用超时或逐泡通知兜底。旧宿主没有 `replyDeliveryAvailable` 字段，可保留原有逐泡处理。
   - 宿主会隐藏 `onReplyDelivered` 抛出的异常正文，保留扩展名、失败次数和固定提示。扩展自行输出的日志不受此保护。请勿记录私聊原文、会话标识或本轮标记。
 - `onConfigChange({ config })`：用户在控制台保存设置后触发。
 

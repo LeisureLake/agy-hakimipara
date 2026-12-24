@@ -9,8 +9,12 @@ import { createBurstAndV2Sender } from '../src/bridge/burst-and-v2-sender.js';
 import { createMuxAndNoticeRuntime } from '../src/bridge/mux-and-notice-runtime.js';
 import { createRuntimeMetrics } from '../src/runtime-metrics.js';
 import { createSessionsAndLiveRoutes } from '../src/routes/sessions-and-live.js';
-import { escapeCqText } from '../src/bridge/bootstrap-fs-and-lock.js';
+import { convKey, escapeCqText, ignoredSender } from '../src/bridge/bootstrap-fs-and-lock.js';
+import { createConfigAndTokenGuard } from '../src/bridge/config-and-token-guard.js';
 import { createIncomingCommandAndChatHandler } from '../src/bridge/incoming-command-and-chat-handler.js';
+import { createWakePromptAndScheduler } from '../src/bridge/wake-prompt-and-scheduler.js';
+import { createReplySubscriptions } from '../src/extensions/reply-subscriptions.js';
+import { sanitizeDisplayName } from '../src/memory-sqlite.js';
 import * as tickets from '../src/bridge/reply-ticket.js';
 import { extractStreamableFastReplyPrefix, parseV2FastEnvelope } from '../src/v2-hybrid-speedup.js';
 import { createReplyReceipt } from '../src/bridge/reply-delivery.js';
@@ -447,12 +451,84 @@ test('a recall event cancels a pending delivery even when the unread sequence is
   assert.equal(stopped, true);
 });
 
-test('an actual console intervention invalidates sealed replies before the last ACK', async () => {
-  const { createReplySubscriptions } = await import('../src/extensions/reply-subscriptions.js');
+function subscriptionFixture() {
   const hooks = { onMessage: true, onBeforeWake: true, onAfterReply: true, onReplyDelivered: true };
   const registry = new Map([['example', { id: 'example', enabled: true, hooks }]]);
   const received = [];
   const broker = createReplySubscriptions({ registry, disabledIds: new Set(), dispatch: (_, c) => received.push(c) });
+  return { broker, received };
+}
+
+function privateIntake(broker) {
+  const cfg = { ownerQQ: 73001, allow: { private: ['74002', '74003'] }, ignore: { sendQQ: ['74002'] },
+    socialV2: { memoryV2: { enabled: false } } };
+  const { allowed, matchesPlatformScopedList, extractMediaFromSegments } = createConfigAndTokenGuard({});
+  const bot = { _connectionEpoch: 1, getActivePeerIdentity: () => ({ peerId: 'p', selfId: 70002 }),
+    isEventPeerMatched: peer => peer.peerId === 'p' };
+  const st = { unread: [], recentMessages: [] };
+  const deps = { cfg, getCurrentMode: () => 'reserved2', getSelfUserId: () => 70002, getSocialV2State: () => st,
+    seenMessageIds: new Set(), MAX_SEEN_MESSAGE_IDS: 10, rememberSeenForwardIds: (_, ids) => ids,
+    isOwnerQqSessionKey: key => key === sessionKey, onOwnerPrivateIncomingV2() {}, saveSocialV2State() {} };
+  const { appendSocialV2Message } = createWakePromptAndScheduler(deps);
+  const { handleIncoming } = createIncomingCommandAndChatHandler({
+    ...deps, getBot: () => bot, convKey, ignoredSender, matchesPlatformScopedList, extractMediaFromSegments,
+    modeAllowed: (_, kind, id, cfg, mode, platform) => allowed(kind, id, cfg, platform),
+    isSessionAllowedInCurrentMode: () => true, readRoleState: () => ({}), sanitizeDisplayName,
+    sessionTransportMap: new Map(), qqEntityIds: { friends: new Set() }, pending: new Map(), MAX_MEDIA_COUNT: 6,
+    appendSocialV2Message, isGroupMutedNow: () => false, getSocialV2: () => ({ paused: true }), log() {}, appendActivity() {},
+    extensionManager: { interruptReplyDelivery: broker.reset,
+      runHook(name, ctx, { replySource }) { if (name === 'onMessage') broker.incoming(ctx, replySource); } },
+  });
+  const send = (message, user = 73001, subtype = 'friend') => handleIncoming('private', user, {
+    user_id: user, self_id: 70002, message_id: 902, _peer: { peerId: 'p' }, sub_type: subtype, message,
+  }, cfg, { liveOneBot: true });
+  return { st, send };
+}
+
+test('only raw text earns a delivery offer even when file placeholders look identical', async () => {
+  const file = { type: 'file', data: { name: 'notes.pdf' } };
+  const text = s => ({ type: 'text', data: { text: s } });
+  const placeholder = '[文件notes.pdf]';
+  for (const [message, plain, eligible] of [
+    [[text(placeholder)], placeholder, true],
+    [[text('看'), text(placeholder)], '看' + placeholder, true],
+    [[file], placeholder, false],
+    [[text('看'), file], '看' + placeholder, false],
+    [[{ type: 'markdown', data: { content: '看' } }], '看', false],
+  ]) {
+    const { broker } = subscriptionFixture();
+    const { st, send } = privateIntake(broker);
+    await send(message);
+    assert.equal(st.unread[0].plain, plain, 'ordinary chat is preserved');
+    const offer = broker.wake({ ...wake, recentUserText: plain }, tickets.ownerReplySource(sessionKey, st, true));
+    assert.equal(!!offer, eligible, message.map(s => s.type).join('+'));
+  }
+});
+
+test('only admitted messages can cancel a pending receipt before the first async lookup', async () => {
+  for (const [user, subtype, expectedDeliveries] of [
+    [74001, 'friend', 1], [74001, 'stranger', 1], [74002, 'friend', 1],
+    [74003, 'friend', 0], [73001, 'friend', 0],
+  ]) {
+    const { broker, received } = subscriptionFixture();
+    const { send } = privateIntake(broker);
+    const src = source();
+    broker.incoming(incoming, src);
+    const grant = broker.wake(wake, src);
+    grant.request('example', '00000000-0000-4000-a000-000000000001');
+    const gate = createReplyReceipt(grant.deliver);
+    gate.seal(envelope(complete), null, 1);
+    const processing = send([{ type: 'text', data: { text: '下一条' } }], user, subtype);
+    // Even a completed rejection must be inert. Admitted traffic must cancel immediately.
+    if (expectedDeliveries) await processing;
+    gate.ack(0, complete, '31');
+    await processing;
+    assert.equal(received.length, expectedDeliveries, user + ' ' + subtype);
+  }
+});
+
+test('an actual console intervention invalidates sealed replies before the last ACK', async () => {
+  const { broker, received } = subscriptionFixture();
   const ok = () => true;
   const route = createSessionsAndLiveRoutes({
     cfg: {}, currentMode: 'reserved2', state: { sessions: { [sessionKey]: 'test' } },
