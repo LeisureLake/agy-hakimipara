@@ -14,7 +14,7 @@
 | `game-watch` | 基米 · 话题跟进 | `2.2.0` | `daily` (话题跟进) | `network, filesystem` | `33588 B` |
 | `hakimi-autostart-launcher` | 伴随自启 · 全家桶极速启动器 | `1.1.1` | `ops` (全家桶自启) | `process, filesystem, network` | `46723 B` |
 | `hakimi-heart` | 哈基米之心 | `2.0.0` | `daily` (哈基米之心) | `filesystem` | `18904 B` |
-| `hakimi-scrapbook` | 猫猫的私藏册 | `0.1.6` | `daily` (私藏册) | `filesystem` | `31615 B` |
+| `hakimi-scrapbook` | 猫猫的私藏册 | `0.2.1` | `daily` (私藏册) | `filesystem` | `55958 B` |
 | `heybox-community` | 小黑盒社区 · 混合 MCP、逛贴与记忆联动 | `2.0.0` | `channels` (小黑盒社区) | `network, filesystem, process, external-mcp` | `53311 B` |
 | `live-keyword-watch` | 日常围观 · 关键词哨兵 | `1.0.0` | `daily` (关键词哨兵) | `none` | `2744 B` |
 | `napcat-assistant` | NapCat连接助手 | `0.0.2` | `channels` (NapCat连接助手) | `filesystem, process, plugin-config` | `25878 B` |

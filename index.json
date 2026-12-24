@@ -1,6 +1,6 @@
 {
   "schema": 1,
-  "generatedAt": "2026-12-23T11:48:25.981Z",
+  "generatedAt": "2026-12-24T05:40:49.175Z",
   "assetsBase": "https://raw.githubusercontent.com/LeisureLake/agy-hakimipara/mods-registry/",
   "modules": [
     {
@@ -192,8 +192,8 @@
     {
       "id": "hakimi-scrapbook",
       "name": "猫猫的私藏册",
-      "version": "0.1.6",
-      "description": "把真想重温的音乐和影片留在一页纸上。自由心情签、分版手记、随手翻页和可撤销归档。仅主人 QQ 私聊。",
+      "version": "0.2.1",
+      "description": "上个月还嫌前奏太长，今天她却给那段写了追评。和猫猫留一本音乐与影片手账，也许哪天，她会挑个好时候把那一页递给你。主人 QQ 私聊 · 本地保存。",
       "module": "daily",
       "capsuleId": "hakimi-scrapbook",
       "capsuleLabel": "私藏册",
@@ -212,11 +212,11 @@
       "capabilities": [
         "filesystem"
       ],
-      "path": "packages/hakimi-scrapbook-v0.1.6.zip",
-      "sha256": "d47f823c0287bb4b680023a168121c17572fad8a80be7c3d93e98bf730a223c8",
-      "sizeBytes": 31615,
+      "path": "packages/hakimi-scrapbook-v0.2.1.zip",
+      "sha256": "3e918b42c7fcbdb7becc4b158eefae18bd7853a7abe05231f49f098203ff3116",
+      "sizeBytes": 55958,
       "publishedAt": "2026-12-23",
-      "updatedAt": "2026-12-23"
+      "updatedAt": "2026-12-24"
     },
     {
       "id": "heybox-community",

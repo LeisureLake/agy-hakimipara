@@ -1,0 +1,26 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 300 180" role="img" aria-label="窗边听歌，黑猫戴着耳机望向晚霞">
+<defs>
+  <linearGradient id="dusk" x2="0" y2="1"><stop stop-color="#394876"/><stop offset=".6" stop-color="#a887a7"/><stop offset="1" stop-color="#ffd59b"/></linearGradient>
+  <clipPath id="room"><path d="M8 169V79Q8 8 94 8H291V169Z"/></clipPath>
+</defs>
+<g clip-path="url(#room)">
+  <path fill="#243953" d="M0 0h300v180H0z"/>
+  <path fill="url(#dusk)" d="M22 10h260v111H22z"/>
+  <circle fill="#fff0bd" cx="178" cy="77" r="24"/>
+  <path stroke="#ffe0bd" d="M122 69h47m-28 4h22m32 10h61m-46 4h20M35 60h69"/>
+  <path fill="#ffd792" d="M86 21l2 8 7 2-7 2-2 8-2-8-7-2 7-2zm144 24 1 5 5 1-5 1-1 5-1-5-5-1 5-1z"/>
+  <path fill="#524e75" d="M20 95l35-17 43 15 18-8 41 12 38-8 57 11 37-20v40H20z"/>
+  <path fill="#38405e" d="M20 118V96h22v-6h16v15h31v-9h21v-9h3v19h28v-5h9v10h32V95h21v-5h11V76h2v15h8v11h16V86h43v32z"/>
+  <path stroke="#ffca83" stroke-width="3" stroke-dasharray="4 5" d="M151 114h26m12-14h11m7-3h8m28-5h35m-32 7h35"/>
+  <path fill="#23324e" d="M6 9h18v112H6zm102 0h7v112h-7zm128 0h6v112h-6zM7 42h282v5H7z"/>
+  <path fill="#bd7c63" d="M0 120h300v60H0z"/><path fill="#f8bd82" d="M0 120h300v5H0z"/>
+  <path fill="#1a2a42" d="M53 176q-7-30 12-55-12-15-4-47l17 12 18-2 17-13q9 35-7 52 18 27 17 53z"/>
+  <path fill="none" stroke="#172941" stroke-width="10" d="M106 163q64 0 57-18-2-6-11-3"/>
+  <path fill="none" stroke="#ecc689" stroke-width="5" d="M58 104c-7-54 70-54 62 0"/>
+  <rect fill="#dea356" x="49" y="95" width="19" height="25" rx="8"/><rect fill="#efc681" x="110" y="95" width="17" height="25" rx="8"/>
+  <path fill="none" stroke="#f6d99a" stroke-width="2" d="M119 118q13 47 80 29"/>
+  <rect fill="#2c425c" x="194" y="133" width="70" height="19" rx="4"/>
+  <circle fill="#ffd582" cx="250" cy="142" r="6"/><path stroke="#98c1c4" stroke-width="4" d="M201 142h26"/>
+  <path fill="#fff1c2" d="M147 50l19-6v13a5 4 0 1 1-2-3v-5l-15 5v9a5 4 0 1 1-2-3z"/>
+</g><path fill="#eab361" opacity=".82" d="M225 12l6-11 63 20-4 14z"/>
+</svg>

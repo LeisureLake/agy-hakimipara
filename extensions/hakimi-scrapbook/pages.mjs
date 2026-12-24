@@ -77,15 +77,42 @@ export function draw(pages) {
 }
 
 export function reference(text) {
-  const items=[...text.matchAll(/《([^《》]{1,72})》\s*([一-龥A-Za-z0-9]{1,10}版)?/gu)]
-  if (items.length!==1) return null
-  const [,title,version]=items[0]
-  const ref={title:safeText(title,72,true)}
-  if (version) ref.version=safeText(version,24)
+  const m=text.match(/^([^《》]*)《([^《》]{1,72})》([^《》]*)$/u)
+  if(!m) return null
+  const before=m[1].trim(),after=m[3].trim()
+  const qualifier=/(?:版|现场|原唱|翻唱|录音室|合唱|混音|重制|伴奏|独奏|完整版|live|cover|remix|acoustic|studio|demo)(?:的)?$/i
+  if(qualifier.test(before)) return null
+  const version=after.match(/^(?:（([^（）]{1,16})）|\(([^()]{1,16})\)|([一-龥A-Za-z0-9]{1,10}版))/u)
+  const tail=after.slice(version?.[0].length||0).trim()
+  if(/^[（(【\[\-—/]|^(?:的)?(?:现场|翻唱|原唱|录音室|合唱|混音|重制|伴奏|独奏|live|cover|remix|acoustic|studio|demo)|^[^，。！？：,!?]{0,20}版/i.test(tail)) return null
+  const ref={title:safeText(m[2],72,true)}
+  if(version) ref.version=safeText(version[1]||version[2]||version[3],16,true)
   return ref
 }
 
 const withdrawn=/(?:不想|不该|不用|不收|不记|不存|不要|不打算|别(?:了|再|给|把|收|记|存|留|添|写|加|放|贴)|取消收藏|撤回|收回刚才|作废|假如|假设|比如|示例|示范|举例|例子|如果|演示|指令|测试|转发|复述|引用|他说|她说|你说|原话|命令|脚本|插件)/
+export const scenes=['收工','想放松','想笑','雨天','夜宵','随缘']
+const work=String.raw`《[^《》]{1,72}》(?:[一-龥A-Za-z0-9]{1,10}版)?`
+const gift=new RegExp('^把('+work+')回给('+work+')(?:[，,：:]([^《》]+)|[。！!]*)$','u')
+const rethink=new RegExp('^(?:给)?('+work+'|这页)(?:我)?(?:改个口|改口|改主意了)[：:，,](.+)$','u')
+const keep=new RegExp('^('+work+')先留着[，,](?:随缘再分享|适合(收工|想放松|想笑|雨天|夜宵)(?:时)?(?:听|看|分享))[。！!]*$','u')
+const offer=new RegExp('^之前留的('+work+')[，,]现在(?:想)?给你(?:听|看)[。！!]*$','u')
+const otherIntent=/改个口|改口|改主意了|回给|先留着|收进|收本子|压箱底|添一句|补一笔|补一句|补个感想|先收起来|抽屉|恢复这页|现在想给你[听看]/
+
+function story(text) {
+  const g=text.match(gift)
+  if(g && !otherIntent.test(g[3]||'')) return {
+    op:'gift',...reference(g[1]),from:reference(g[2]),reason:safeText(g[3]||'',80)
+  }
+  const r=text.match(rethink)
+  if(r && !/[《》]/.test(r[2]) && !otherIntent.test(r[2])) return {
+    op:'rethink',...reference(r[1]),note:safeText(r[2],160,true)
+  }
+  const f=text.match(keep)
+  if(f) return {op:'fold',...reference(f[1]),scene:f[2]||'随缘'}
+  const o=text.match(offer)
+  return o ? {op:'offer',...reference(o[1])} : null
+}
 function sentence(raw) {
   if (raw.length>440) return null
   const links=raw.match(/https:\/\/[^\s，。！？]+/g)||[]
@@ -95,9 +122,10 @@ function sentence(raw) {
   if ((/[「」『』“”"‘’？?别]/.test(text) || withdrawn.test(text))
     && !/^(?:这页)?塞抽屉里别抽它[。！!]*$/.test(text)) return null
   if (sensitive.test(text)) return null
+  if(/改个口|改口|改主意了|回给|先留着|之前留的/.test(text)) return src ? null : story(text)
   const ref=reference(text)
   if (!ref && /[《》]/.test(text)) return null
-  const line=text.replace(/《[^《》]+》\s*(?:[一-龥A-Za-z0-9]{1,10}版)?/u,'').trim()
+  const line=text.replace(/《[^《》]+》\s*(?:（[^（）]{1,16}）|\([^()]{1,16}\)|[一-龥A-Za-z0-9]{1,10}版)?/u,'').trim()
     .replace(/^[，,。！\s]+/,'').trim()
   const simple=line.replace(/[。！!~～]+$/,'')
   if (/^(?:把)?(?:这页|这首|这部)?(?:先压箱底|压箱底|塞抽屉里别抽它|先收进抽屉|先收起来|放回抽屉)$/.test(simple)) {
@@ -134,7 +162,8 @@ export function listen(messages) {
     const intents=parsed.filter(Boolean)
     if(intents.length!==1) return null
     // A disclaimer in another bubble can invalidate the whole batch.
-    if(messages.some((m,i)=>!parsed[i] && typeof m==='string' && withdrawn.test(m))) return null
+    if(messages.some((m,i)=>!parsed[i] && (typeof m!=='string' || withdrawn.test(m) ||
+      /[《》]|转述|小样|未公开|不要保存|^https?:/i.test(m) || otherIntent.test(m)))) return null
     if(parsed.length===2 && parsed[0]?.op==='add' && !parsed[0].note) {
       const note=tailNote(messages[1])
       if(note) parsed[0].note=note

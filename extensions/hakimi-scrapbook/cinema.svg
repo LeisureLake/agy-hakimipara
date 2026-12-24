@@ -1,0 +1,21 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 300 180" role="img" aria-label="深夜放映，小猫在最后一排看海">
+<defs><clipPath id="hall"><path d="M8 169V79Q8 8 94 8H291V169Z"/></clipPath>
+<linearGradient id="film" x2="0" y2="1"><stop stop-color="#4b809c"/><stop offset=".75" stop-color="#ffe4b4"/></linearGradient></defs>
+<g clip-path="url(#hall)">
+  <path fill="#172b48" d="M0 0h300v180H0z"/>
+  <path fill="#36536d" d="M0 30L67 81 0 91zm300-16-74 58 74 31z"/>
+  <path fill="#dfb47c" d="M60 27h196v88H60z"/><path fill="url(#film)" d="M63 30h190v82H63z"/>
+  <circle cx="197" cy="59" r="21" fill="#fff4c9"/>
+  <path fill="#548094" d="M63 82h190v30H63z"/>
+  <path fill="#405c78" d="M63 72l39-9 43 18-82 19zm190 7-27-7-35 9 62 6z"/>
+  <path stroke="#ffdc9e" stroke-width="2" d="M189 84h22m-25 4h19m-29 4h28m-13 5h23m-9 6h-27m-13-43h24m-75-7h27m77-3h17"/>
+  <path fill="#253653" d="M100 72l5-28h10l5 35zM102 43v-6l8-6 8 6v6zM63 94l28-20 34-4 20 8-16 6-23 4-12 6z"/>
+  <path fill="#ffeabd" d="M106 38h8v6h-8zM116 40l55-14v21z" opacity=".82"/>
+  <path d="M-5 143v-14q8-26 39-8 23-20 46 0 26-20 50 0 26-20 50 0 25-20 47 0 26-20 50 0 20-12 34 0v33z" fill="#a76058"/>
+  <path d="M-5 174v-23q9-29 51-9 41-19 73 4 35-24 80 0 43-21 74-3 32-20 52 0v33z" fill="#6b4252"/>
+  <path fill="#0e203a" d="M117 170q0-21 13-35-11-9-6-41l17 13q12-3 20 0l17-14q8 28-5 42 14 12 14 38z"/>
+  <path fill="none" stroke="#e6ae63" stroke-width="4" d="M129 136q25 9 46-1"/>
+  <path fill="#172b48" d="M104 179q-3-27 17-28h62q17 2 17 29z"/>
+  <path fill="#ffde98" d="M28 86l1 6 6 2-6 1-1 6-2-6-5-1 5-2zm238-36 1 5 5 1-5 2-1 4-1-4-5-2 5-1z"/>
+</g><path fill="#eab361" opacity=".82" d="M223 11l5-10 66 20-4 14z"/>
+</svg>
