@@ -1,0 +1,28 @@
+{
+  "id": "bili-qq-parser",
+  "name": "QQ 群 B 站视频直链自动解析",
+  "version": "1.0.0",
+  "description": "自动识别 QQ 群里的 B 站链接（b23.tv / bili2233.cn / BV / av）与分享卡片（0 Token），强制国内直连下载 ≤480p MP4 发群，超限或失败自动降级封面图文并阅后即焚清理缓存。",
+  "module": "channels",
+  "capsuleId": "bili-qq-parser",
+  "capsuleLabel": "B站直链解析",
+  "tags": [
+    "B站",
+    "视频解析",
+    "直链",
+    "0-Token",
+    "防爆群"
+  ],
+  "author": "Unpppppppp(tob)",
+  "license": "MIT",
+  "homepage": "https://github.com/LeisureLake/agy-hakimipara/blob/mods-registry/extensions/bili-qq-parser/README.md",
+  "api": 1,
+  "minPluginVersion": "4.1.6",
+  "requires": [],
+  "capabilities": [
+    "network",
+    "filesystem",
+    "process",
+    "onebot"
+  ]
+}
