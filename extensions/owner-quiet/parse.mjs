@@ -5,7 +5,7 @@ const slashOnly = ['确认执行','取消执行','智能控制'];
 export const names = [...sessionActions,...drawActions,'安静','出来','取消安静','只听我的','取消只听我的','无视','解除无视',
   '全体安静','全体恢复','群状态','主人菜单','白名单','黑名单','加白','加黑',
   '运行状态','当前模型','当前角色','今日用量','今日日程','重置会话','全局静默','全局恢复',
-  '全局模型','全局角色','思考强度','本群恢复默认','待审列表','同意申请','拒绝申请','成长管理',...slashOnly];
+  '全局模型','全局角色','思考强度','本群恢复默认','待审列表','同意申请','拒绝申请','成长管理','功能介绍','同意邀群并加白',...slashOnly];
 const aliases = {本群角色卡:'本群角色',角色卡列表:'角色列表',查看白名单:'白名单',查看黑名单:'黑名单',加入白名单:'加白',加入黑名单:'加黑',
   查看群状态:'群状态',查看主人菜单:'主人菜单',群列表:'群状态',恢复正常:'出来'};
 export const commands = [...names,...Object.keys(aliases)].map(n=>'/'+n);
@@ -66,6 +66,7 @@ function parseSession(sentence, brief) {
 
 // 只有下列只读句式可带问号，避免把提问当成写操作。
 function query(text) {
+  if (/^你(?:能做(?:到)?什么|会什么|有哪些功能|能干什么)$/.test(text)) return '功能介绍';
   const s = text.replace(/^(?:看一下|查一下|看看|查询|查看|显示)\s*/,'').replace(/\s+/g,'');
   if (/^你?(?:现在|当前)?的?(?:运行状态|状态(?:怎么样|如何))$/.test(s)) return '运行状态';
   if (/^你?(?:现在|当前)(?:用|使用)?的?是?(?:什么|哪个|哪一个)?模型$/.test(s)) return '当前模型';
@@ -86,8 +87,10 @@ function management(sentence, s) {
   if (grant) return ['画图授权',/^[他她]$/.test(grant[1]) ? '' : grant[1]];
   const ban = /^(?:把|将)(?:这个)?QQ号?\s*(\d*)\s*拉黑$/i.exec(s);
   if (ban) return ['加黑',ban[1]];
-  const review = /^(同意|拒绝)(?:好友|加群|入群)?申请\s*(J\d+)$/i.exec(s);
-  if (review) return [review[1]+'申请',review[2].toUpperCase()];
+  const add = /^同意(?:邀请|群邀请|邀群)\s*(J\d+)\s*并(?:加白|加入白名单)$/i.exec(s);
+  if (add) return ['同意邀群并加白',add[1].toUpperCase()];
+  const review = /^(同意|拒绝)(?:(?:好友|加群|入群)?申请|群邀请|邀请|邀群)?(?:\s*(J\d+))?$/i.exec(s);
+  if (review) return [review[1]+'申请',(review[2]||'').toUpperCase()];
   const strength = /^(?:把|将)?思考强度(?:\s*(?:调到|设为|改成|调整为|调成)\s*|\s+)(\S+)$/.exec(s);
   if (strength) return ['思考强度',intensity(strength[1])];
   const growth = /^成长管理\s+(.+)$/.exec(sentence);

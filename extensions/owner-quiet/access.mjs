@@ -7,7 +7,8 @@ export async function request({ port = 3120, accessKey, deadline = Infinity }, r
   const response = await fetch('http://127.0.0.1:' + Number(port) + '/api/' + route, {
     method: patch ? 'POST' : 'GET',
     headers: {'x-console-token':accessKey, 'content-type':'application/json'},
-    redirect:'error', signal:AbortSignal.timeout(Math.min(remaining,route === 'engine/model' ? 2600 : 950)),
+    redirect:'error', signal:AbortSignal.timeout(Math.min(remaining,
+      route === 'engine/model' ? 2600 : route === 'join-requests/decide' ? 1900 : 950)),
     body:patch ? JSON.stringify(patch) : undefined,
   });
   if (response.status === 409) throw new Error('conflict');
