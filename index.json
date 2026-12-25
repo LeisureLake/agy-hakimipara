@@ -1,6 +1,6 @@
 {
   "schema": 1,
-  "generatedAt": "2026-12-24T19:05:11.490Z",
+  "generatedAt": "2026-12-25T03:59:13.494Z",
   "assetsBase": "https://raw.githubusercontent.com/LeisureLake/agy-hakimipara/mods-registry/",
   "modules": [
     {
@@ -543,6 +543,31 @@
       "publishedAt": "2026-12-10"
     },
     {
+      "id": "owner-quiet",
+      "name": "哈基米·主人特权",
+      "version": "1.1.1",
+      "description": "用指令或自然语言管理 QQ 群聊、查看和添加黑白名单。需配置本机控制台授权核验主人。",
+      "module": "ops",
+      "capsuleId": "owner-quiet",
+      "capsuleLabel": "哈基米·主人特权",
+      "tags": [],
+      "author": "seele",
+      "license": "MIT",
+      "homepage": "",
+      "api": 1,
+      "minPluginVersion": "4.6.1",
+      "requires": [],
+      "capabilities": [
+        "filesystem",
+        "network"
+      ],
+      "path": "packages/owner-quiet-v1.1.1.zip",
+      "sha256": "51c5a402f7ca6f1f415836f7553a3820c6f85ca1ea09ff720206bec40a034cf7",
+      "sizeBytes": 9688,
+      "publishedAt": "2026-12-25",
+      "updatedAt": "2026-12-25"
+    },
+    {
       "id": "persona-fortune",
       "name": "猫猫形象 · 今日运势签",
       "version": "1.0.0",
@@ -634,8 +659,8 @@
     {
       "id": "sing-cover",
       "name": "专属音色自然点歌",
-      "version": "1.0.3",
-      "description": "识别主人自然语言点歌并现场翻唱/清唱（随包内置零依赖 hakimi_singer.py 本地服务端与一键启动脚本，支持成品曲库缓存秒发与自定义 Demucs/Seed-VC 合成接入）。",
+      "version": "1.0.4",
+      "description": "识别主人自然语言点歌并现场翻唱/清唱（v1.0.4 升级：接入宿主一次性签名受控发声网关消除直连越权，内置 X-Singer-Token 鉴权、参数防注入、有界异步队列与零引擎原曲卡片优雅降级）。",
       "module": "behavior",
       "capsuleId": "sing-cover",
       "capsuleLabel": "自然点歌",
@@ -649,11 +674,11 @@
       "capabilities": [
         "network"
       ],
-      "path": "packages/sing-cover-v1.0.3.zip",
-      "sha256": "0264b2d1fb489193d35f28ea8186ba65b42b9217fe49b5e7fd967c7139159929",
-      "sizeBytes": 14810,
+      "path": "packages/sing-cover-v1.0.4.zip",
+      "sha256": "2a28ed199abfe17f4cbd900f3cf5016a39d7a8034342b9ca567931ec3e4320f8",
+      "sizeBytes": 19530,
       "publishedAt": "2026-12-24",
-      "updatedAt": "2026-12-24"
+      "updatedAt": "2026-12-25"
     },
     {
       "id": "steam-status-monitor",

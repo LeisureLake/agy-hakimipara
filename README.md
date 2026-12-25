@@ -4,7 +4,7 @@
 > 所有 `test-*` 仅测试用占位包均已剔除；每个扩展包均通过 `scripts/market-check.mjs` 静态安全与能力审计。
 
 - 索引地址：`https://raw.githubusercontent.com/LeisureLake/agy-hakimipara/mods-registry/index.json`
-- 收录插件数：**24**
+- 收录插件数：**25**
 
 | 插件 ID | 名称 | 版本 | 归属模块 / 胶囊 | 权限声明 | 包体积 |
 |---|---|---|---|---|---|
@@ -26,10 +26,11 @@
 | `napcat-assistant` | NapCat连接助手 | `0.0.2` | `channels` (NapCat连接助手) | `filesystem, process, plugin-config` | `25878 B` |
 | `ops-ping-doctor` | 调试运维 · 回声诊断 | `1.0.0` | `ops` (回声诊断) | `none` | `2133 B` |
 | `overview-quick-notes` | 运行总览 · 快捷备忘 | `1.0.0` | `daily` (快捷备忘) | `none` | `2617 B` |
+| `owner-quiet` | 哈基米·主人特权 | `1.1.1` | `ops` (哈基米·主人特权) | `filesystem, network` | `9688 B` |
 | `persona-fortune` | 猫猫形象 · 今日运势签 | `1.0.0` | `daily` (今日运势签) | `none` | `2608 B` |
 | `qq-file-bridge` | QQ 文件桥 · 双向收发 | `0.3.1` | `channels` (QQ 文件桥) | `filesystem, network, onebot, external-mcp` | `37673 B` |
 | `quota-sense` | 基米 · 额度自知 | `1.1.0` | `daily` (额度自知) | `filesystem, process` | `9117 B` |
-| `sing-cover` | 专属音色自然点歌 | `1.0.3` | `behavior` (自然点歌) | `network` | `14810 B` |
+| `sing-cover` | 专属音色自然点歌 | `1.0.4` | `behavior` (自然点歌) | `network` | `19530 B` |
 | `steam-status-monitor` | Steam 状态监控 · 开黑雷达 | `1.0.0` | `channels` (Steam 监控) | `network, filesystem` | `20156 B` |
 | `what-to-eat` | 是啊，吃什么 · 干饭决策器 | `1.0.0` | `behavior` (是啊吃什么) | `filesystem` | `14050 B` |
 
