@@ -1,0 +1,54 @@
+{
+  "id": "group-ban",
+  "name": "隐身封禁 (Ban)",
+  "version": "1.4.0",
+  "description": "管理员可在群聊/私聊用 /ban、/unban、/banlist 隐身屏蔽指定成员（支持 @精准定位、复合时长、封禁原因与 QQ/微信跨端联动），直接拒收其消息，不入未读与记忆，模型完全不可见。",
+  "module": "ops",
+  "capsuleId": "group-ban",
+  "capsuleLabel": "隐身封禁 (Ban)",
+  "tags": [
+    "群管",
+    "屏蔽",
+    "黑名单",
+    "风控"
+  ],
+  "menuGroup": "群管运维",
+  "menuAliases": [
+    "成员封禁",
+    "封禁",
+    "隐身封禁",
+    "ban"
+  ],
+  "menuCommands": [
+    {
+      "cmd": "/ban",
+      "usage": "/ban @某人 [时长如30m/1h30m/1d/永久] [原因]（支持 /ban global）",
+      "desc": "本群或全局隐身屏蔽该成员（机器人完全拒收其消息）",
+      "scope": "all",
+      "ownerOnly": true
+    },
+    {
+      "cmd": "/unban",
+      "usage": "/unban @某人 | /unban all | /unban global @某人",
+      "desc": "解除成员的隐身屏蔽（支持跨端联动解封）",
+      "scope": "all",
+      "ownerOnly": true
+    },
+    {
+      "cmd": "/banlist",
+      "usage": "/banlist [all]",
+      "desc": "查看本群/全局（或跨群全部）封禁名单、剩余时长与拦截计数",
+      "scope": "all",
+      "ownerOnly": true
+    }
+  ],
+  "author": "evencyan",
+  "license": "MIT",
+  "api": 1,
+  "minPluginVersion": "3.1.5",
+  "requires": [],
+  "capabilities": [
+    "filesystem"
+  ],
+  "homepage": ""
+}
