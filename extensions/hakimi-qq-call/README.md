@@ -1,6 +1,6 @@
-# 哈基米·QQ 语音电话 0.2.0
+# 哈基米·QQ 语音电话 0.2.1
 
-seele · MIT · Windows QQ 实验版。通过 Windows 辅助功能接口控制原生 QQ 窗口，保留 SnowLuma 消息连接。未实机验证 QQ 来电、拨号及双向音频，不承诺所有 QQ 版本可用。
+seele · MIT · Windows QQ 实验版。通过 Windows 辅助功能接口控制原生 QQ 窗口，保留 SnowLuma 消息连接。扩展面板内置「一键安装 Python 3.13」与「下载双虚拟声卡 (VB-CABLE)」快捷前置环境按钮。未实机验证 QQ 来电、拨号及双向音频，不承诺所有 QQ 版本可用。
 
 ## 首次安装
 

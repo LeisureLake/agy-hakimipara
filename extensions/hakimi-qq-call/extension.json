@@ -1,7 +1,7 @@
 {
   "id":"hakimi-qq-call",
   "name":"哈基米·QQ 语音电话",
-  "version":"0.2.0",
+  "version":"0.2.1",
   "author":"seele",
   "license":"MIT",
   "description":"Windows QQ 实验版，支持白名单来电接听与主人私聊回拨。依赖 QQ 通话控件兼容性及双虚拟声卡。",
