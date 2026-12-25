@@ -30,6 +30,13 @@ export function numbers(list, field) {
   return [...new Set(list[field].map(item => pattern.exec(String(item))?.[1]).filter(Boolean))];
 }
 
+// 群内消息已由宿主准入。私聊指定群时，需按当前群聊模式重新核对。
+export function groupAllowed(data,id,fromGroup) {
+  if (!valid(id) || numbers(data.deny,'groups').includes(id)) return false;
+  return Boolean(fromGroup) || (data.groupAccessMode ?? data.accessMode)==='blacklist'
+    || numbers(data.allow,'groups').includes(id);
+}
+
 export function page(rows, index, title) {
   const size = 20;
   const total = Math.max(1,Math.ceil(rows.length / size));
