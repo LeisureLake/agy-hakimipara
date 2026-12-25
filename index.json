@@ -1,6 +1,6 @@
 {
   "schema": 1,
-  "generatedAt": "2026-12-25T06:10:12.329Z",
+  "generatedAt": "2026-12-25T09:40:10.735Z",
   "assetsBase": "https://raw.githubusercontent.com/LeisureLake/agy-hakimipara/mods-registry/",
   "modules": [
     {
@@ -600,8 +600,8 @@
     {
       "id": "owner-quiet",
       "name": "哈基米·主人特权",
-      "version": "1.4.1",
-      "description": "主人用自然语言管理 QQ 群、模型、角色、用量和申请。可选 AI 识别。画图及名单写入需配套控制台。",
+      "version": "1.5.2",
+      "description": "主人可用自然语言管理 QQ 和审批申请。群管确认、新群邀请待审、画图及名单写入需配套控制台。",
       "module": "ops",
       "capsuleId": "owner-quiet",
       "capsuleLabel": "哈基米·主人特权",
@@ -616,9 +616,9 @@
         "filesystem",
         "network"
       ],
-      "path": "packages/owner-quiet-v1.4.1.zip",
-      "sha256": "8e56cf3f8a9da101be02d999d6bd4e458d817a72ecb74a840c78afb70496f0d9",
-      "sizeBytes": 27094,
+      "path": "packages/owner-quiet-v1.5.2.zip",
+      "sha256": "f9164df5f032744a229efbd53f0948715a1cb000f27b724c0359d8c60267e9f3",
+      "sizeBytes": 31899,
       "publishedAt": "2026-12-25",
       "updatedAt": "2026-12-25"
     },

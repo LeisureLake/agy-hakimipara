@@ -28,7 +28,7 @@
 | `napcat-assistant` | NapCat连接助手 | `0.0.2` | `channels` (NapCat连接助手) | `filesystem, process, plugin-config` | `25878 B` |
 | `ops-ping-doctor` | 调试运维 · 回声诊断 | `1.0.0` | `ops` (回声诊断) | `none` | `2133 B` |
 | `overview-quick-notes` | 运行总览 · 快捷备忘 | `1.0.0` | `daily` (快捷备忘) | `none` | `2617 B` |
-| `owner-quiet` | 哈基米·主人特权 | `1.4.1` | `ops` (哈基米·主人特权) | `filesystem, network` | `27094 B` |
+| `owner-quiet` | 哈基米·主人特权 | `1.5.2` | `ops` (哈基米·主人特权) | `filesystem, network` | `31899 B` |
 | `persona-fortune` | 猫猫形象 · 今日运势签 | `1.0.0` | `daily` (今日运势签) | `none` | `2608 B` |
 | `qq-file-bridge` | QQ 文件桥 · 双向收发 | `0.3.1` | `channels` (QQ 文件桥) | `filesystem, network, onebot, external-mcp` | `37673 B` |
 | `quota-sense` | 基米 · 额度自知 | `1.1.0` | `daily` (额度自知) | `filesystem, process` | `9117 B` |
