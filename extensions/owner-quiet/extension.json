@@ -1,8 +1,8 @@
 {
   "id": "owner-quiet",
   "name": "哈基米·主人特权",
-  "description": "用指令或自然语言管理 QQ 群聊、查看和添加黑白名单。需配置本机控制台授权核验主人。",
-  "version": "1.1.1",
+  "description": "主人可按 QQ 群管理画图权限、限额、模型和角色卡。画图及名单写入需要配套控制台。",
+  "version": "1.3.0",
   "api": 1,
   "module": "ops",
   "menuGroup": "群管运维",
