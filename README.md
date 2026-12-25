@@ -18,7 +18,7 @@
 | `group-duel` | 恶魔轮盘 | `1.12.0` | `daily` (恶魔轮盘) | `network, filesystem, process` | `984448 B` |
 | `hakimi-autostart-launcher` | 伴随自启 · 全家桶极速启动器 | `1.1.1` | `ops` (全家桶自启) | `process, filesystem, network` | `46723 B` |
 | `hakimi-heart` | 哈基米之心 | `2.0.0` | `daily` (哈基米之心) | `filesystem` | `18904 B` |
-| `hakimi-qq-call` | 哈基米·QQ 语音电话 | `0.2.0` | `channels` (哈基米·QQ 语音电话) | `process, filesystem, network` | `15862 B` |
+| `hakimi-qq-call` | 哈基米·QQ 语音电话 | `0.2.1` | `channels` (哈基米·QQ 语音电话) | `process, filesystem, network` | `17687 B` |
 | `hakimi-scrapbook` | 猫猫的私藏册 | `0.2.2` | `daily` (私藏册) | `filesystem` | `57242 B` |
 | `heybox-community` | 小黑盒社区 · 混合 MCP、逛贴与记忆联动 | `2.0.0` | `channels` (小黑盒社区) | `network, filesystem, process, external-mcp` | `53311 B` |
 | `life-scheduler` | 拟人化生活日程 · 今日穿搭与作息 | `1.0.0` | `daily` (生活日程) | `filesystem` | `18383 B` |

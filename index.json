@@ -1,6 +1,6 @@
 {
   "schema": 1,
-  "generatedAt": "2026-12-25T05:26:38.486Z",
+  "generatedAt": "2026-12-25T05:53:58.212Z",
   "assetsBase": "https://raw.githubusercontent.com/LeisureLake/agy-hakimipara/mods-registry/",
   "modules": [
     {
@@ -313,7 +313,7 @@
     {
       "id": "hakimi-qq-call",
       "name": "哈基米·QQ 语音电话",
-      "version": "0.2.0",
+      "version": "0.2.1",
       "description": "Windows QQ 实验版，支持白名单来电接听与主人私聊回拨。依赖 QQ 通话控件兼容性及双虚拟声卡。",
       "module": "channels",
       "capsuleId": "hakimi-qq-call",
@@ -330,9 +330,9 @@
         "filesystem",
         "network"
       ],
-      "path": "packages/hakimi-qq-call-v0.2.0.zip",
-      "sha256": "783c668a22afb5d562d3d972438613cef0228dd08bd96143f6b722cd2707d538",
-      "sizeBytes": 15862,
+      "path": "packages/hakimi-qq-call-v0.2.1.zip",
+      "sha256": "580baeb7793e9eb282595dba254d57d58c27024c77f9f7d00df3fb2b65410154",
+      "sizeBytes": 17687,
       "publishedAt": "2026-12-25",
       "updatedAt": "2026-12-25"
     },
