@@ -1,0 +1,12 @@
+{
+  "id": "owner-quiet",
+  "name": "哈基米·主人特权",
+  "description": "用指令或自然语言管理 QQ 群聊、查看和添加黑白名单。需配置本机控制台授权核验主人。",
+  "version": "1.1.1",
+  "api": 1,
+  "module": "ops",
+  "minPluginVersion": "4.6.1",
+  "author": "seele",
+  "license": "MIT",
+  "capabilities": ["filesystem", "network"]
+}
