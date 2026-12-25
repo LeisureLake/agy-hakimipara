@@ -74,7 +74,32 @@ function normalizeStoreObject(raw) {
   return store;
 }
 
-function applyPendingIncrementsToStore(store) {
+function cloneStore(store) {
+  const copy = emptyStore();
+  copy.version = store?.version || 1;
+  copy.updatedAt = Number(store?.updatedAt) || Date.now();
+  if (store?.groups && typeof store.groups === 'object') {
+    for (const [sk, map] of Object.entries(store.groups)) {
+      if (!sk || !map || typeof map !== 'object') continue;
+      copy.groups[sk] = Object.create(null);
+      for (const [uid, rec] of Object.entries(map)) {
+        if (uid && rec && typeof rec === 'object') {
+          copy.groups[sk][uid] = { ...rec };
+        }
+      }
+    }
+  }
+  if (store?.global && typeof store.global === 'object') {
+    for (const [uid, rec] of Object.entries(store.global)) {
+      if (uid && rec && typeof rec === 'object') {
+        copy.global[uid] = { ...rec };
+      }
+    }
+  }
+  return copy;
+}
+
+function applyPendingIncrementsToStore(store, { clear = false } = {}) {
   let applied = false;
   for (const [key, delta] of pendingCountIncrements.entries()) {
     if (!delta || delta.count <= 0) continue;
@@ -95,7 +120,7 @@ function applyPendingIncrementsToStore(store) {
       applied = true;
     }
   }
-  pendingCountIncrements.clear();
+  if (clear) pendingCountIncrements.clear();
   return applied;
 }
 
@@ -107,10 +132,9 @@ function loadStoreStrict({ useCache = false } = {}) {
     } catch (err) {
       if (err && err.code === 'ENOENT') {
         lastStoreMtimeMs = -1;
-        const empty = emptyStore();
-        lastValidStore = empty;
+        lastValidStore = emptyStore();
         pendingCountIncrements.clear();
-        return { ok: true, existed: false, store: empty };
+        return { ok: true, existed: false, store: emptyStore() };
       }
       throw err;
     }
@@ -120,10 +144,9 @@ function loadStoreStrict({ useCache = false } = {}) {
     const rawText = fs.readFileSync(STORE_FILE, 'utf8').replace(/^\uFEFF/, '');
     const parsed = JSON.parse(rawText);
     const store = normalizeStoreObject(parsed);
-    applyPendingIncrementsToStore(store);
     lastValidStore = store;
     lastStoreMtimeMs = st.mtimeMs;
-    return { ok: true, existed: true, store };
+    return { ok: true, existed: true, store: useCache ? store : cloneStore(store) };
   } catch (err) {
     return { ok: false, error: err?.message || String(err) };
   }
@@ -144,15 +167,19 @@ function writeJsonAtomic(filePath, payload) {
 }
 
 function saveStore(store) {
-  applyPendingIncrementsToStore(store);
+  const toSave = cloneStore(store);
+  applyPendingIncrementsToStore(toSave, { clear: false });
   const payload = {
     version: 1,
     updatedAt: Date.now(),
-    groups: store.groups,
-    global: store.global,
+    groups: toSave.groups,
+    global: toSave.global,
   };
   writeJsonAtomic(STORE_FILE, payload);
-  lastValidStore = store;
+  // 仅在原子保存成功后，才确认待写增量并发布更新后的缓存
+  pendingCountIncrements.clear();
+  toSave.updatedAt = payload.updatedAt;
+  lastValidStore = toSave;
   try {
     lastStoreMtimeMs = fs.statSync(STORE_FILE).mtimeMs;
   } catch {
@@ -179,17 +206,33 @@ function schedulePendingCountFlush() {
   pendingFlushTimer = timer;
 }
 
+function isRecordExpired(rec, now = Date.now()) {
+  return Boolean(rec?.expiresAt && Number(rec.expiresAt) > 0 && Number(rec.expiresAt) <= now);
+}
+
+function hasExpiredRecords(store, now = Date.now()) {
+  for (const rec of Object.values(store.global || {})) {
+    if (isRecordExpired(rec, now)) return true;
+  }
+  for (const map of Object.values(store.groups || {})) {
+    for (const rec of Object.values(map || {})) {
+      if (isRecordExpired(rec, now)) return true;
+    }
+  }
+  return false;
+}
+
 function pruneExpired(store, now = Date.now()) {
   let changed = false;
   for (const [uid, rec] of Object.entries(store.global)) {
-    if (rec?.expiresAt && Number(rec.expiresAt) > 0 && Number(rec.expiresAt) <= now) {
+    if (isRecordExpired(rec, now)) {
       delete store.global[uid];
       changed = true;
     }
   }
   for (const [sk, map] of Object.entries(store.groups)) {
     for (const [uid, rec] of Object.entries(map)) {
-      if (rec?.expiresAt && Number(rec.expiresAt) > 0 && Number(rec.expiresAt) <= now) {
+      if (isRecordExpired(rec, now)) {
         delete map[uid];
         changed = true;
       }
@@ -229,7 +272,7 @@ function normalizeNamePriority(config) {
   return 'group_card';
 }
 
-let banIdentityCache = { checkedAt: 0, peersById: new Map(), wxIdEntries: null };
+let banIdentityCache = { checkedAt: 0, peersById: new Map(), wxPeersById: new Map(), wxIdEntries: null };
 
 function loadIdentityCache() {
   const now = Date.now();
@@ -238,19 +281,20 @@ function loadIdentityCache() {
     return banIdentityCache;
   }
   const peersById = new Map();
+  const wxPeersById = new Map();
   const cfg = readJsonSafe(path.join(DATA_ROOT_DIR, 'config.json')) || {};
   const idMapRaw = readJsonSafe(path.join(DATA_STATE_DIR, 'wechat-id-map.json')) || {};
   const idEntries = (idMapRaw.entries && typeof idMapRaw.entries === 'object') ? idMapRaw.entries : idMapRaw;
 
-  const linkGroup = (ids) => {
+  const linkGroupInto = (targetMap, ids) => {
     const clean = [...new Set(ids.map((x) => String(x ?? '').trim()).filter(Boolean))];
     if (clean.length < 2) return;
     for (const a of clean) {
       const k = a.toLowerCase();
-      let set = peersById.get(k);
+      let set = targetMap.get(k);
       if (!set) {
         set = new Set();
-        peersById.set(k, set);
+        targetMap.set(k, set);
       }
       for (const b of clean) set.add(b);
     }
@@ -283,7 +327,7 @@ function loadIdentityCache() {
       .replace(/^private:/i, '')
       .trim();
     if (!/^\d{4,20}$/.test(qq)) return;
-    linkGroup([qq, ...expandWx(wxRaw)]);
+    linkGroupInto(peersById, [qq, ...expandWx(wxRaw)]);
   };
 
   if (Array.isArray(cfg.socialV2?.identityLinks)) {
@@ -301,44 +345,47 @@ function loadIdentityCache() {
       }
     }
   }
-  // 同一微信用户在 wechat-id-map.json 中的多种标识（数字映射 ID / wxid / wechatId）也互相打通
+  // 同一微信用户在 wechat-id-map.json 中的多种标识（数字映射 ID / wxid / wechatId）互相打通（不跨 QQ/微信平台）
   if (idEntries && typeof idEntries === 'object') {
     for (const [k, entry] of Object.entries(idEntries)) {
       if (!entry || typeof entry !== 'object' || entry.is_group === true || String(k).startsWith('g:')) continue;
       const cands = [entry.id, entry.wxid, entry.wechatId, entry.alias, entry.raw_id, entry.rawId]
         .map((v) => String(v ?? '').trim())
         .filter(Boolean);
-      if (cands.length >= 2) linkGroup(cands);
+      if (cands.length >= 2) {
+        linkGroupInto(wxPeersById, cands);
+        linkGroupInto(peersById, cands);
+      }
     }
   }
 
-  banIdentityCache = { checkedAt: now, peersById, wxIdEntries: idEntries };
+  banIdentityCache = { checkedAt: now, peersById, wxPeersById, wxIdEntries: idEntries };
   return banIdentityCache;
 }
 
-function getLinkedPeerIds(userId) {
+function getLinkedPeerIds(userId, { includeCrossPlatform = true } = {}) {
   const uid = String(userId ?? '').trim();
   const out = new Set(uid ? [uid] : []);
   if (!uid) return out;
   const cache = loadIdentityCache();
-  const peers = cache.peersById.get(uid.toLowerCase());
+  const sourceMap = includeCrossPlatform ? cache.peersById : cache.wxPeersById;
+  const peers = sourceMap.get(uid.toLowerCase());
   if (peers) {
     for (const p of peers) out.add(p);
   }
   return out;
 }
 
-function expandStaticIdWithWxMap(rawToken) {
+function expandStaticIdWithWxMap(rawToken, { syncCrossPlatform = true } = {}) {
   const clean = String(rawToken || '').trim().replace(/^[@＠]/, '');
   if (!clean) return [];
   if (/^\d{4,20}$/.test(clean) || /^wxid_[a-zA-Z0-9_-]+$/i.test(clean)) {
-    return [clean, ...getLinkedPeerIds(clean)];
+    return [...getLinkedPeerIds(clean, { includeCrossPlatform: syncCrossPlatform })];
   }
-  // 兼容微信号/别名（通过 wechat-id-map.json 解析）
+  // 兼容微信号/别名（通过 wechat-id-map.json 解析；未开启跨平台联动时仅解析同平台微信标识）
   if (/^[a-zA-Z][a-zA-Z0-9_-]{3,31}$/.test(clean)) {
-    const peers = getLinkedPeerIds(clean);
-    if (peers.size > 1) return [...peers];
-    return [clean];
+    const peers = getLinkedPeerIds(clean, { includeCrossPlatform: syncCrossPlatform });
+    return [...peers];
   }
   return [];
 }
@@ -346,6 +393,7 @@ function expandStaticIdWithWxMap(rawToken) {
 function parseConfigGlobalIds(config) {
   const raw = String(config?.globalBannedIds || '').trim();
   if (!raw) return { rawIds: [], matchLowerSet: new Set() };
+  const syncCrossPlatform = config?.syncCrossPlatformGlobalBan !== false;
   const rawList = raw
     .split(/[\r\n\s,，;；]+/)
     .map((s) => s.trim().replace(/^[@＠]/, ''))
@@ -354,7 +402,7 @@ function parseConfigGlobalIds(config) {
   const matchLowerSet = new Set();
   for (const token of rawIds) {
     matchLowerSet.add(token.toLowerCase());
-    for (const expanded of expandStaticIdWithWxMap(token)) {
+    for (const expanded of expandStaticIdWithWxMap(token, { syncCrossPlatform })) {
       matchLowerSet.add(String(expanded).toLowerCase());
     }
   }
@@ -373,7 +421,7 @@ function parseDurationSpec(token) {
   if (/^一刻钟$/u.test(s)) {
     return { permanent: false, ms: 15 * 60_000 };
   }
-  const partRe = /(\d{1,5})(s|sec|秒|m|min|分钟|分|h|hr|小时|时|d|day|天)/gi;
+  const partRe = /(\d{1,5})(secs|sec|s|秒|mins|min|分钟|分|m|hrs|hr|小时|时|h|days|day|d|天)/gi;
   let totalMs = 0;
   let consumed = 0;
   let matchedAny = false;
@@ -385,10 +433,10 @@ function parseDurationSpec(token) {
     const n = Number(m[1]);
     if (!Number.isFinite(n) || n <= 0) return null;
     const unit = m[2].toLowerCase();
-    if (unit === 's' || unit === 'sec' || unit === '秒') totalMs += n * 1000;
-    else if (unit === 'm' || unit === 'min' || unit === '分' || unit === '分钟') totalMs += n * 60_000;
-    else if (unit === 'h' || unit === 'hr' || unit === '小时' || unit === '时') totalMs += n * 3_600_000;
-    else if (unit === 'd' || unit === 'day' || unit === '天') totalMs += n * 86_400_000;
+    if (unit === 's' || unit === 'sec' || unit === 'secs' || unit === '秒') totalMs += n * 1000;
+    else if (unit === 'm' || unit === 'min' || unit === 'mins' || unit === '分' || unit === '分钟') totalMs += n * 60_000;
+    else if (unit === 'h' || unit === 'hr' || unit === 'hrs' || unit === '小时' || unit === '时') totalMs += n * 3_600_000;
+    else if (unit === 'd' || unit === 'day' || unit === 'days' || unit === '天') totalMs += n * 86_400_000;
   }
   if (!matchedAny || consumed !== s.length || totalMs <= 0) return null;
   return { permanent: false, ms: Math.min(totalMs, MAX_DURATION_MS) };
@@ -461,42 +509,123 @@ function extractExplicitReason(text) {
   };
 }
 
+function mentionAppearsInText(text, mention) {
+  const tokens = [mention.name, mention.id].filter(Boolean);
+  for (const tok of tokens) {
+    const re = new RegExp(`[@＠]${escapeRegExp(tok)}(?=\\s|[@＠]|$)`, 'i');
+    if (re.test(text)) return true;
+  }
+  return false;
+}
+
+function matchMentionAtStart(slice, mentionEntries, usedIndices) {
+  const candidates = [];
+  for (let idx = 0; idx < mentionEntries.length; idx += 1) {
+    const entry = mentionEntries[idx];
+    const toks = [entry.name, entry.id].filter(Boolean);
+    for (const tok of toks) {
+      candidates.push({ idx, entry, tok, used: usedIndices.has(idx) });
+    }
+  }
+  // 优先匹配更长的 @名片（支持含空格的群名片），同长度优先未认领的 mention
+  candidates.sort((a, b) => (b.tok.length - a.tok.length) || (Number(a.used) - Number(b.used)));
+  for (const c of candidates) {
+    const re = new RegExp(`^[@＠]${escapeRegExp(c.tok)}(?=\\s|[@＠]|$)`, 'i');
+    const m = re.exec(slice);
+    if (m) {
+      usedIndices.add(c.idx);
+      return { entry: c.entry, length: m[0].length };
+    }
+  }
+  return null;
+}
+
 function parseBanCommandArgs(argsText, mentions, isGroupNow) {
-  const { rest: afterMentions, mentionTargets } = stripMentionsFromArgs(argsText, mentions);
-  const { before: textWithoutExplicitReason, reason: explicitReason } = extractExplicitReason(afterMentions);
+  const rawText = String(argsText || '').trim();
+  const { before: textWithoutExplicitReason, reason: explicitReason } = extractExplicitReason(rawText);
 
-  let tokens = textWithoutExplicitReason ? textWithoutExplicitReason.split(/\s+/).filter(Boolean) : [];
+  const mentionEntries = [];
+  if (Array.isArray(mentions)) {
+    for (const m of mentions) {
+      if (!m || typeof m !== 'object') continue;
+      const uid = String(m.userId ?? m.user_id ?? '').trim();
+      const nm = String(m.name ?? '').trim();
+      if (!uid && !nm) continue;
+      mentionEntries.push({ id: uid, name: nm, isSelf: m.isSelf === true });
+    }
+  }
+
+  const mentionTargets = [];
+  const seenMentionIds = new Set();
+  const addMentionTarget = (entry) => {
+    if (!entry || entry.isSelf || !entry.id || seenMentionIds.has(entry.id)) return;
+    seenMentionIds.add(entry.id);
+    mentionTargets.push({ id: entry.id, name: entry.name });
+  };
+
+  // 若宿主已提前从 argsText 中剥离了 @提及文本（既不在目标段也不在原因段），仍保留为待封禁目标
+  for (const entry of mentionEntries) {
+    if (!entry.isSelf && entry.id && !mentionAppearsInText(rawText, entry)) {
+      addMentionTarget(entry);
+    }
+  }
+
+  let cursor = textWithoutExplicitReason;
+  const usedMentionIndices = new Set();
   let isGlobal = false;
-  if (tokens.length > 0 && /^(?:global|all|全局)$/i.test(tokens[0])) {
-    isGlobal = true;
-    tokens.shift();
-  }
-  if (!isGlobal && !isGroupNow) {
-    isGlobal = true;
-  }
-
+  let checkedGlobal = false;
   let durationSpec = null;
   let reason = explicitReason;
   const textTargetTokens = [];
 
-  for (let i = 0; i < tokens.length; i += 1) {
-    const tk = tokens[i];
+  while (cursor.length > 0) {
+    cursor = cursor.trimStart();
+    if (!cursor) break;
+
+    const matchedMention = matchMentionAtStart(cursor, mentionEntries, usedMentionIndices);
+    if (matchedMention) {
+      if (!matchedMention.entry.isSelf) {
+        checkedGlobal = true;
+        addMentionTarget(matchedMention.entry);
+      }
+      cursor = cursor.slice(matchedMention.length);
+      continue;
+    }
+
+    const spIdx = cursor.search(/\s/);
+    const tk = spIdx === -1 ? cursor : cursor.slice(0, spIdx);
+    const restAfterTk = spIdx === -1 ? '' : cursor.slice(spIdx).trim();
+
+    if (!checkedGlobal && mentionTargets.length === 0 && textTargetTokens.length === 0) {
+      checkedGlobal = true;
+      if (/^(?:global|all|全局)$/i.test(tk)) {
+        isGlobal = true;
+        cursor = restAfterTk;
+        continue;
+      }
+    }
+
     const hasTargetAlready = mentionTargets.length > 0 || textTargetTokens.length > 0;
     if (!durationSpec && hasTargetAlready) {
       const parsedDur = parseDurationSpec(tk);
       if (parsedDur) {
         durationSpec = parsedDur;
-        const tail = tokens.slice(i + 1).join(' ').trim();
-        if (tail && !reason) reason = sanitizeReason(tail);
+        if (restAfterTk && !reason) reason = sanitizeReason(restAfterTk);
         break;
       }
     }
+
     if (mentionTargets.length > 0 && !isExplicitIdToken(tk) && !/^[@＠]/.test(tk)) {
-      const tail = tokens.slice(i).join(' ').trim();
-      if (tail && !reason) reason = sanitizeReason(tail);
+      if (!reason) reason = sanitizeReason(cursor);
       break;
     }
+
     textTargetTokens.push(tk);
+    cursor = restAfterTk;
+  }
+
+  if (!isGlobal && !isGroupNow) {
+    isGlobal = true;
   }
 
   return {
@@ -508,16 +637,43 @@ function parseBanCommandArgs(argsText, mentions, isGroupNow) {
   };
 }
 
+function loadFriendRemarkSets(platform = null) {
+  const remarksById = new Map();
+  const nicknamesById = new Map();
+  const cc = readJsonSafe(path.join(DATA_STATE_DIR, 'contacts-cache.json'));
+  if (Array.isArray(cc?.friends)) {
+    for (const f of cc.friends) {
+      if (!f || f.user_id == null) continue;
+      if (platform && f.platform && String(f.platform).toLowerCase() !== platform) continue;
+      const uid = String(f.user_id).trim();
+      if (!uid) continue;
+      const rmk = String(f.remark || '').trim();
+      if (rmk) {
+        let set = remarksById.get(uid);
+        if (!set) { set = new Set(); remarksById.set(uid, set); }
+        set.add(rmk.toLowerCase());
+      }
+      const nick = String(f.nickname || '').trim();
+      if (nick) {
+        let set = nicknamesById.get(uid);
+        if (!set) { set = new Set(); nicknamesById.set(uid, set); }
+        set.add(nick.toLowerCase());
+      }
+    }
+  }
+  return { remarksById, nicknamesById };
+}
+
 function collectKnownMembers(sessionKey, config = null) {
   const platform = detectPlatform(sessionKey);
   const mode = normalizeNamePriority(config);
   const byId = new Map();
-  const add = (uid, name, priority = 0, inCurrentSession = false) => {
+  const add = (uid, name, priority = 0, source = 'group_card', inCurrentSession = false) => {
     const id = String(uid ?? '').trim();
     if (!id) return;
     let rec = byId.get(id);
     if (!rec) {
-      rec = { id, names: new Set(), primaryName: '', priority: -1, inCurrentSession: false };
+      rec = { id, names: new Set(), primaryName: '', primarySource: '', priority: -1, inCurrentSession: false };
       byId.set(id, rec);
     }
     if (inCurrentSession) rec.inCurrentSession = true;
@@ -526,6 +682,7 @@ function collectKnownMembers(sessionKey, config = null) {
       rec.names.add(clean);
       if (priority >= rec.priority || !rec.primaryName) {
         rec.primaryName = clean;
+        rec.primarySource = source;
         rec.priority = priority;
       }
     }
@@ -535,39 +692,71 @@ function collectKnownMembers(sessionKey, config = null) {
   const pNick = mode === 'group_card_then_remark' ? 3 : 2;
   const pRemark = mode === 'remark' ? 5 : (mode === 'group_card_then_remark' ? 2 : 0);
 
-  // 1. 当前会话最近消息（包含实时群名片）
+  // 1. 仅读取当前会话最近消息（包含实时群名片），严禁跨群/跨私聊串读其他会话名称
   const sv2 = readJsonSafe(path.join(DATA_STATE_DIR, 'social-v2.json'));
   const conv = sv2?.conversations?.[sessionKey];
   if (conv) {
     for (const pool of [conv.recentMessages, conv.unread]) {
       if (!Array.isArray(pool)) continue;
       for (const m of pool) {
-        if (m && !m.isSelf && m.userId != null) add(m.userId, m.sender, pSession, true);
+        if (m && !m.isSelf && m.userId != null) add(m.userId, m.sender, pSession, 'group_card', true);
       }
     }
   }
-  // 2. 同平台其他会话兜底
-  if (sv2?.conversations && typeof sv2.conversations === 'object') {
-    for (const [sk, c] of Object.entries(sv2.conversations)) {
-      if (sk === sessionKey || !c || detectPlatform(sk) !== platform) continue;
-      if (Array.isArray(c.recentMessages)) {
-        for (const m of c.recentMessages) {
-          if (m && !m.isSelf && m.userId != null) add(m.userId, m.sender, 1, false);
-        }
-      }
-    }
-  }
-  // 3. 同平台联系人缓存兜底
+  // 2. 同平台联系人缓存（按 namePriority 策略决定是否读取好友备注）
   const cc = readJsonSafe(path.join(DATA_STATE_DIR, 'contacts-cache.json'));
   if (Array.isArray(cc?.friends)) {
     for (const f of cc.friends) {
       if (!f || f.user_id == null) continue;
       if (f.platform && String(f.platform).toLowerCase() !== platform) continue;
-      if (pRemark > 0 && f.remark) add(f.user_id, f.remark, pRemark, false);
-      if (f.nickname) add(f.user_id, f.nickname, pNick, false);
+      if (pRemark > 0 && f.remark) add(f.user_id, f.remark, pRemark, 'remark', false);
+      if (f.nickname) add(f.user_id, f.nickname, pNick, 'nickname', false);
     }
   }
   return byId;
+}
+
+function isStoredNamePrivateRemark(uid, name, nameSource, remarkInfo, members) {
+  const cleanName = String(name || '').trim();
+  if (!cleanName) return false;
+  if (nameSource === 'remark') return true;
+  const low = cleanName.toLowerCase();
+  const remarks = remarkInfo?.remarksById?.get(uid);
+  if (!remarks || !remarks.has(low)) return false;
+  // 若该备注恰好等于公开昵称或当前群名片，则不视为仅好友可见的私密备注
+  const nicks = remarkInfo?.nicknamesById?.get(uid);
+  if (nicks && nicks.has(low)) return false;
+  const known = members?.get(uid);
+  if (known && known.primarySource !== 'remark' && known.names) {
+    for (const nm of known.names) {
+      if (nm.toLowerCase() === low) return false;
+    }
+  }
+  return true;
+}
+
+function resolveDisplayNameForReply(uid, storedName, nameSource, { inGroup, config, members, remarkInfo } = {}) {
+  const cleanStored = String(storedName || '').trim();
+  if (!inGroup || normalizeNamePriority(config) !== 'group_card') {
+    return cleanStored || members?.get(uid)?.primaryName || '';
+  }
+  if (!cleanStored) {
+    const known = members?.get(uid);
+    return (known && known.primarySource !== 'remark') ? known.primaryName : '';
+  }
+  if (isStoredNamePrivateRemark(uid, cleanStored, nameSource, remarkInfo, members)) {
+    const known = members?.get(uid);
+    if (known && known.primaryName && known.primarySource !== 'remark') {
+      return known.primaryName;
+    }
+    const nicks = remarkInfo?.nicknamesById?.get(uid);
+    if (nicks && nicks.size > 0) {
+      // 从 contacts-cache 中取回公开昵称时由 members 已提供；此处仅兜底隐藏私密备注
+      return '';
+    }
+    return '';
+  }
+  return cleanStored;
 }
 
 function resolveTarget(rawToken, sessionKey, store, config = null, membersCache = null) {
@@ -582,24 +771,40 @@ function resolveTarget(rawToken, sessionKey, store, config = null, membersCache 
   if (/^\d{4,20}$/.test(cleaned) || /^wxid_[a-zA-Z0-9_-]+$/i.test(cleaned)) {
     const known = members.get(cleaned);
     const existing = store.groups?.[sessionKey]?.[cleaned] || store.global?.[cleaned];
+    if (known?.primaryName) {
+      return { ok: true, id: cleaned, name: known.primaryName, nameSource: known.primarySource || 'group_card' };
+    }
     return {
       ok: true,
       id: cleaned,
-      name: known?.primaryName || existing?.name || '',
+      name: existing?.name || '',
+      nameSource: existing?.nameSource || '',
     };
   }
 
   // 把现有封禁记录里记过的名字也并入搜索池（方便 /unban @昵称）
   const searchPool = new Map();
   for (const [id, rec] of members.entries()) {
-    searchPool.set(id, { id, names: new Set(rec.names), primaryName: rec.primaryName, inCurrentSession: rec.inCurrentSession });
+    searchPool.set(id, {
+      id,
+      names: new Set(rec.names),
+      primaryName: rec.primaryName,
+      primarySource: rec.primarySource || '',
+      inCurrentSession: rec.inCurrentSession,
+    });
   }
   for (const [isGroupBucket, map] of [[true, store.groups?.[sessionKey]], [false, store.global]]) {
     if (!map) continue;
     for (const [id, rec] of Object.entries(map)) {
       let item = searchPool.get(id);
       if (!item) {
-        item = { id, names: new Set(), primaryName: rec.name || '', inCurrentSession: isGroupBucket };
+        item = {
+          id,
+          names: new Set(),
+          primaryName: rec.name || '',
+          primarySource: rec.nameSource || '',
+          inCurrentSession: isGroupBucket,
+        };
         searchPool.set(id, item);
       } else if (isGroupBucket) {
         item.inCurrentSession = true;
@@ -631,7 +836,12 @@ function resolveTarget(rawToken, sessionKey, store, config = null, membersCache 
 
   const hits = exact.length > 0 ? pickBest(exact) : pickBest(partial);
   if (hits.length === 1) {
-    return { ok: true, id: hits[0].id, name: hits[0].primaryName || cleaned };
+    return {
+      ok: true,
+      id: hits[0].id,
+      name: hits[0].primaryName || cleaned,
+      nameSource: hits[0].primarySource || (hits[0].primaryName ? '' : 'input'),
+    };
   }
   if (hits.length > 1) {
     const list = hits.slice(0, 5).map((h) => `${h.primaryName || '未知'}(${h.id})`).join('、');
@@ -640,8 +850,11 @@ function resolveTarget(rawToken, sessionKey, store, config = null, membersCache 
   return { ok: false, error: `找不到成员「${cleaned}」（可能近期未在本群发过言），请直接 @对方 或使用 QQ 号，如 /ban 123456789` };
 }
 
-function formatEntry(rec, now = Date.now()) {
-  const label = rec.name ? `${rec.name}(${rec.id})` : rec.id;
+function formatEntry(rec, now = Date.now(), displayOpts = null) {
+  const displayName = displayOpts
+    ? resolveDisplayNameForReply(rec.id, rec.name, rec.nameSource, displayOpts)
+    : rec.name;
+  const label = displayName ? `${displayName}(${rec.id})` : rec.id;
   const dur = formatDurationLeft(rec.expiresAt, now);
   const cnt = Number(rec.blockedCount) > 0 ? `，已拦截 ${rec.blockedCount} 条` : '';
   const rsn = rec.reason ? ` | 原因：${rec.reason}` : '';
@@ -774,6 +987,10 @@ export default {
       pruneExpired(store, now);
 
       const members = collectKnownMembers(sessionKey, config);
+      const remarkInfo = inGroup && normalizeNamePriority(config) === 'group_card'
+        ? loadFriendRemarkSets(detectPlatform(sessionKey))
+        : null;
+      const displayOpts = { inGroup, config, members, remarkInfo };
       const resolvedList = [];
       const seenTargetIds = new Set();
       const errors = [];
@@ -781,12 +998,16 @@ export default {
       for (const mt of parsed.mentionTargets) {
         if (seenTargetIds.has(mt.id)) continue;
         seenTargetIds.add(mt.id);
+        const mentionName = String(mt.name || '').trim();
         const known = members.get(mt.id);
         const existing = store.groups?.[sessionKey]?.[mt.id] || store.global?.[mt.id];
-        resolvedList.push({
-          id: mt.id,
-          name: known?.primaryName || mt.name || existing?.name || '',
-        });
+        if (mentionName) {
+          resolvedList.push({ id: mt.id, name: mentionName, nameSource: 'mention' });
+        } else if (known?.primaryName) {
+          resolvedList.push({ id: mt.id, name: known.primaryName, nameSource: known.primarySource || 'group_card' });
+        } else {
+          resolvedList.push({ id: mt.id, name: existing?.name || '', nameSource: existing?.nameSource || '' });
+        }
       }
       for (const tk of parsed.textTargetTokens) {
         const res = resolveTarget(tk, sessionKey, store, config, members);
@@ -796,10 +1017,10 @@ export default {
         }
         if (seenTargetIds.has(res.id)) continue;
         seenTargetIds.add(res.id);
-        resolvedList.push({ id: res.id, name: res.name });
+        resolvedList.push({ id: res.id, name: res.name, nameSource: res.nameSource || '' });
       }
 
-      const added = [];
+      const addedRecords = [];
       const selfOwnerId = String(userId ?? '').trim();
       const ownerPeers = selfOwnerId ? getLinkedPeerIds(selfOwnerId) : new Set();
 
@@ -812,9 +1033,12 @@ export default {
           ? store.global
           : (store.groups[sessionKey] || (store.groups[sessionKey] = Object.create(null)));
         const prev = bucket[target.id];
+        const chosenName = target.name || prev?.name || '';
+        const chosenSource = target.name ? (target.nameSource || '') : (prev?.nameSource || '');
         bucket[target.id] = {
           id: target.id,
-          name: target.name || prev?.name || '',
+          name: chosenName,
+          ...(chosenSource ? { nameSource: chosenSource } : {}),
           bannedAt: now,
           expiresAt: parsed.durationMs > 0 ? now + parsed.durationMs : 0,
           by: selfOwnerId,
@@ -822,16 +1046,24 @@ export default {
           blockedCount: Number(prev?.blockedCount) || 0,
           ...(prev?.lastBlockedAt ? { lastBlockedAt: prev.lastBlockedAt } : {}),
         };
-        added.push(formatEntry(bucket[target.id], now));
+        addedRecords.push({ id: target.id, isGlobal: parsed.isGlobal });
       }
 
-      if (added.length > 0) {
+      if (addedRecords.length > 0) {
         try {
           saveStore(store);
         } catch (err) {
           return { handled: true, reply: `⚠️ 保存封禁记录失败：${err?.message || err}` };
         }
       }
+
+      const added = addedRecords.map((item) => {
+        const savedRec = item.isGlobal
+          ? lastValidStore?.global?.[item.id]
+          : lastValidStore?.groups?.[sessionKey]?.[item.id];
+        const fallbackRec = item.isGlobal ? store.global[item.id] : store.groups[sessionKey]?.[item.id];
+        return formatEntry(savedRec || fallbackRec, now, displayOpts);
+      });
 
       if (config?.replyOnCommand === false && errors.length === 0) {
         return { handled: true, reply: '' };
@@ -874,7 +1106,13 @@ export default {
         if (isGlobal || !inGroup) {
           const count = Object.keys(store.global).length;
           store.global = Object.create(null);
-          if (count > 0 || changed) saveStore(store);
+          if (count > 0 || changed) {
+            try {
+              saveStore(store);
+            } catch (err) {
+              return { handled: true, reply: `⚠️ 保存封禁记录失败：${err?.message || err}` };
+            }
+          }
           return {
             handled: true,
             reply: count > 0
@@ -884,7 +1122,13 @@ export default {
         }
         const count = Object.keys(store.groups[sessionKey] || {}).length;
         delete store.groups[sessionKey];
-        if (count > 0 || changed) saveStore(store);
+        if (count > 0 || changed) {
+          try {
+            saveStore(store);
+          } catch (err) {
+            return { handled: true, reply: `⚠️ 保存封禁记录失败：${err?.message || err}` };
+          }
+        }
         return {
           handled: true,
           reply: count > 0
@@ -894,6 +1138,10 @@ export default {
       }
 
       const members = collectKnownMembers(sessionKey, config);
+      const remarkInfo = inGroup && normalizeNamePriority(config) === 'group_card'
+        ? loadFriendRemarkSets(detectPlatform(sessionKey))
+        : null;
+      const displayOpts = { inGroup, config, members, remarkInfo };
       const targets = [];
       const seenIds = new Set();
       const errors = [];
@@ -901,7 +1149,13 @@ export default {
       for (const mt of mentionTargets) {
         if (seenIds.has(mt.id)) continue;
         seenIds.add(mt.id);
-        targets.push({ id: mt.id, name: members.get(mt.id)?.primaryName || mt.name || '' });
+        const mentionName = String(mt.name || '').trim();
+        const known = members.get(mt.id);
+        targets.push({
+          id: mt.id,
+          name: mentionName || known?.primaryName || '',
+          nameSource: mentionName ? 'mention' : (known?.primarySource || ''),
+        });
       }
       for (const tk of tokens) {
         const res = resolveTarget(tk, sessionKey, store, config, members);
@@ -911,54 +1165,105 @@ export default {
         }
         if (seenIds.has(res.id)) continue;
         seenIds.add(res.id);
-        targets.push({ id: res.id, name: res.name });
+        targets.push({ id: res.id, name: res.name, nameSource: res.nameSource || '' });
       }
 
-      const removed = [];
+      const fullyRemoved = [];
+      const partiallyRemoved = [];
+      const stillBlockedNotes = [];
       const notFound = [];
-      const staticHits = [];
+      const staticOnlyHits = [];
       const { matchLowerSet: staticLower } = parseConfigGlobalIds(config);
       const syncCross = config?.syncCrossPlatformGlobalBan !== false;
 
+      const formatTargetLabel = (uid, name, nameSource) => {
+        const safeName = resolveDisplayNameForReply(uid, name, nameSource, displayOpts);
+        return safeName ? `${safeName}(${uid})` : uid;
+      };
+
       for (const target of targets) {
-        let hit = false;
-        let label = target.name ? `${target.name}(${target.id})` : target.id;
+        let removedGroup = false;
+        let removedGlobalKeys = [];
+        let displayName = target.name;
+        let displaySource = target.nameSource;
+
         if (!isGlobal && store.groups[sessionKey]?.[target.id]) {
           const rec = store.groups[sessionKey][target.id];
-          if (rec.name) label = `${rec.name}(${target.id})`;
+          if (!displayName && rec.name) {
+            displayName = rec.name;
+            displaySource = rec.nameSource || '';
+          }
           delete store.groups[sessionKey][target.id];
           if (Object.keys(store.groups[sessionKey]).length === 0) delete store.groups[sessionKey];
-          hit = true;
+          removedGroup = true;
         }
 
-        const peerIds = syncCross ? getLinkedPeerIds(target.id) : new Set([target.id]);
-        if (isGlobal || !hit) {
-          const removedGlobalKeys = [];
-          for (const pid of peerIds) {
+        const peerIds = getLinkedPeerIds(target.id, { includeCrossPlatform: syncCross });
+        const dynamicGlobalPeerIds = syncCross ? peerIds : new Set([target.id]);
+        if (isGlobal || !removedGroup) {
+          for (const pid of dynamicGlobalPeerIds) {
             const gKey = findGlobalRecordKeyCaseInsensitive(store.global, pid);
             if (gKey && store.global[gKey]) {
               const rec = store.global[gKey];
-              if (rec.name && gKey === target.id) label = `${rec.name}(${target.id})`;
+              if (!displayName && rec.name && gKey === target.id) {
+                displayName = rec.name;
+                displaySource = rec.nameSource || '';
+              }
               delete store.global[gKey];
               removedGlobalKeys.push(gKey);
-              hit = true;
             }
           }
-          if (removedGlobalKeys.length > 1) {
-            label = `${label}（含跨端联动 ${removedGlobalKeys.length} 个账号）`;
+        }
+
+        const hit = removedGroup || removedGlobalKeys.length > 0;
+        let label = formatTargetLabel(target.id, displayName, displaySource);
+        if (removedGlobalKeys.length > 1) {
+          label = `${label}（含跨端联动 ${removedGlobalKeys.length} 个账号）`;
+        }
+
+        // 检查该成员在当前会话中是否仍被其他层级封禁
+        const remainingReasons = [];
+        if (inGroup && store.groups[sessionKey]?.[target.id]) {
+          remainingReasons.push(`本群动态封禁（如需解除请发 /unban ${target.id}）`);
+        }
+        let stillGlobalDynamic = false;
+        for (const pid of dynamicGlobalPeerIds) {
+          if (findGlobalRecordKeyCaseInsensitive(store.global, pid)) {
+            stillGlobalDynamic = true;
+            break;
           }
+        }
+        if (stillGlobalDynamic) {
+          remainingReasons.push(`全局动态封禁（如需解除请发 /unban global ${target.id}）`);
+        }
+        let stillStatic = false;
+        for (const pid of peerIds) {
+          if (staticLower.has(String(pid).toLowerCase())) {
+            stillStatic = true;
+            break;
+          }
+        }
+        if (stillStatic) {
+          remainingReasons.push('控制台静态全局封禁（请在控制台扩展设置中移除）');
         }
 
         if (hit) {
           changed = true;
-          removed.push(label);
+          if (remainingReasons.length === 0) {
+            fullyRemoved.push(label);
+          } else {
+            const removedScope = removedGroup && removedGlobalKeys.length > 0
+              ? '本群与全局'
+              : (removedGroup ? '本群' : '全局');
+            partiallyRemoved.push(`${label}（已移除${removedScope}动态记录）`);
+            stillBlockedNotes.push(`${label} 仍命中：${remainingReasons.join('；')}`);
+          }
         } else {
           notFound.push(label);
-          for (const pid of peerIds) {
-            if (staticLower.has(String(pid).toLowerCase())) {
-              staticHits.push(label);
-              break;
-            }
+          if (stillStatic) {
+            staticOnlyHits.push(label);
+          } else if (remainingReasons.length > 0) {
+            stillBlockedNotes.push(`${label} 仍命中：${remainingReasons.join('；')}`);
           }
         }
       }
@@ -971,13 +1276,15 @@ export default {
         }
       }
 
-      if (config?.replyOnCommand === false && errors.length === 0 && notFound.length === 0) {
+      if (config?.replyOnCommand === false && errors.length === 0 && notFound.length === 0 && stillBlockedNotes.length === 0) {
         return { handled: true, reply: '' };
       }
       const lines = [];
-      if (removed.length > 0) lines.push(`✅ 已解除拒收：${removed.join('、')}`);
-      if (notFound.length > 0) lines.push(`ℹ️ 未在动态封禁名单中：${notFound.join('、')}`);
-      if (staticHits.length > 0) lines.push('💡 提示：静态全局封禁 ID 请在控制台扩展设置中移除');
+      if (fullyRemoved.length > 0) lines.push(`✅ 已解除拒收：${fullyRemoved.join('、')}`);
+      if (partiallyRemoved.length > 0) lines.push(`✅ 已移除部分封禁记录：${partiallyRemoved.join('、')}`);
+      if (stillBlockedNotes.length > 0) lines.push(`⚠️ 以下成员仍被拒收（消息尚未恢复）：${stillBlockedNotes.join('｜')}`);
+      if (notFound.length > 0) lines.push(`ℹ️ 未在对应动态封禁名单中：${notFound.join('、')}`);
+      if (staticOnlyHits.length > 0) lines.push('💡 提示：静态全局封禁 ID 请在控制台扩展设置中移除');
       if (errors.length > 0) lines.push(`⚠️ ${errors.join('；')}`);
       return { handled: true, reply: lines.join('\n') };
     },
@@ -993,9 +1300,17 @@ export default {
       if (pruneExpired(store, now)) {
         try { saveStore(store); } catch {}
       }
+      // 只读预览合并待写计数，但不清空 pendingCountIncrements（等待定时落盘或下次写入确认）
+      applyPendingIncrementsToStore(store, { clear: false });
 
       const showAll = /^(?:all|全部|汇总)$/i.test(String(argsText || '').trim());
       const inGroup = isGroupSession(sessionKey, kind, isGroup);
+      const members = inGroup ? collectKnownMembers(sessionKey, config) : null;
+      const remarkInfo = inGroup && normalizeNamePriority(config) === 'group_card'
+        ? loadFriendRemarkSets(showAll ? null : detectPlatform(sessionKey))
+        : null;
+      const displayOpts = inGroup ? { inGroup, config, members, remarkInfo } : null;
+
       const globalEntries = Object.values(store.global || {});
       const { rawIds: staticGlobal } = parseConfigGlobalIds(config);
 
@@ -1006,8 +1321,11 @@ export default {
           lines.push(`📋 各群拒收汇总（${groupKeys.length} 个群）：`);
           for (const sk of groupKeys) {
             const entries = Object.values(store.groups[sk] || {});
+            const skDisplayOpts = inGroup
+              ? (sk === sessionKey ? displayOpts : { inGroup, config, members: null, remarkInfo })
+              : null;
             lines.push(`【${sk}】(${entries.length})`);
-            for (const r of entries) lines.push(`- ${formatEntry(r, now)}`);
+            for (const r of entries) lines.push(`- ${formatEntry(r, now, skDisplayOpts)}`);
           }
         } else {
           lines.push('各群拒收：无');
@@ -1016,7 +1334,7 @@ export default {
         const groupEntries = Object.values(store.groups[sessionKey] || {});
         if (groupEntries.length > 0) {
           lines.push(`本群拒收 (${groupEntries.length})：`);
-          for (const r of groupEntries) lines.push(`- ${formatEntry(r, now)}`);
+          for (const r of groupEntries) lines.push(`- ${formatEntry(r, now, displayOpts)}`);
         } else {
           lines.push('本群拒收：无');
         }
@@ -1030,7 +1348,7 @@ export default {
       if (globalEntries.length > 0 || staticGlobal.length > 0) {
         const existingGlobalLow = new Set(Object.keys(store.global || {}).map((k) => k.toLowerCase()));
         const items = [
-          ...globalEntries.map((r) => formatEntry(r, now)),
+          ...globalEntries.map((r) => formatEntry(r, now, displayOpts)),
           ...staticGlobal
             .filter((id) => !existingGlobalLow.has(id.toLowerCase()))
             .map((id) => `${id} [控制台静态配置]`),
@@ -1051,7 +1369,7 @@ export default {
       if (!uid) return { block: false };
 
       const syncCross = config?.syncCrossPlatformGlobalBan !== false;
-      const peerIds = syncCross ? getLinkedPeerIds(uid) : new Set([uid]);
+      const peerIds = getLinkedPeerIds(uid, { includeCrossPlatform: syncCross });
       const { matchLowerSet: staticGlobals } = parseConfigGlobalIds(config);
       for (const pid of peerIds) {
         if (staticGlobals.has(String(pid).toLowerCase())) return { block: true };
@@ -1062,22 +1380,21 @@ export default {
       if (!store) return { block: false };
 
       const now = Date.now();
-      const dirty = pruneExpired(store, now);
-
       let rec = null;
       let pendingKey = '';
-      if (store.groups?.[sessionKey]?.[uid]) {
-        rec = store.groups[sessionKey][uid];
+      const groupRec = store.groups?.[sessionKey]?.[uid];
+      if (groupRec && !isRecordExpired(groupRec, now)) {
+        rec = groupRec;
         pendingKey = `g:${sessionKey}\u0000${uid}`;
       } else {
         const directGlobalKey = findGlobalRecordKeyCaseInsensitive(store.global, uid);
-        if (directGlobalKey) {
+        if (directGlobalKey && !isRecordExpired(store.global[directGlobalKey], now)) {
           rec = store.global[directGlobalKey];
           pendingKey = `G:${directGlobalKey}`;
         } else if (syncCross) {
           for (const pid of peerIds) {
             const gKey = findGlobalRecordKeyCaseInsensitive(store.global, pid);
-            if (gKey) {
+            if (gKey && !isRecordExpired(store.global[gKey], now)) {
               rec = store.global[gKey];
               pendingKey = `G:${gKey}`;
               break;
@@ -1087,23 +1404,32 @@ export default {
       }
 
       if (rec) {
-        if (loaded.ok && (process.env.GROUP_BAN_IMMEDIATE_FLUSH === '1' || (now - lastCountFlushAt) >= COUNT_FLUSH_INTERVAL_MS)) {
-          rec.blockedCount = (Number(rec.blockedCount) || 0) + 1;
-          rec.lastBlockedAt = now;
-          lastCountFlushAt = now;
-          try { saveStore(store); } catch {}
-        } else if (pendingKey) {
+        if (pendingKey) {
           const cur = pendingCountIncrements.get(pendingKey) || { count: 0, lastBlockedAt: 0 };
           cur.count += 1;
           cur.lastBlockedAt = now;
           pendingCountIncrements.set(pendingKey, cur);
+        }
+        if (loaded.ok && (process.env.GROUP_BAN_IMMEDIATE_FLUSH === '1' || (now - lastCountFlushAt) >= COUNT_FLUSH_INTERVAL_MS)) {
+          const work = cloneStore(store);
+          pruneExpired(work, now);
+          try {
+            saveStore(work);
+            lastCountFlushAt = now;
+          } catch {
+            schedulePendingCountFlush();
+          }
+        } else if (pendingKey) {
           schedulePendingCountFlush();
         }
         return { block: true };
       }
 
-      if (dirty && loaded.ok) {
-        try { saveStore(store); } catch {}
+      if (loaded.ok && hasExpiredRecords(store, now)) {
+        const work = cloneStore(store);
+        if (pruneExpired(work, now)) {
+          try { saveStore(work); } catch {}
+        }
       }
       return { block: false };
     },
@@ -1121,6 +1447,7 @@ export default {
         if (pruneExpired(store, now)) {
           try { saveStore(store); } catch {}
         }
+        applyPendingIncrementsToStore(store, { clear: false });
         return {
           storeFile: STORE_FILE,
           staticGlobalIds: parseConfigGlobalIds(config).rawIds,
@@ -1145,7 +1472,6 @@ export default {
       label: '清空全部动态封禁',
       description: '移除所有通过 /ban 添加的群与全局封禁记录（不影响控制台静态配置）',
       run: async () => {
-        pendingCountIncrements.clear();
         const store = emptyStore();
         saveStore(store);
         return { cleared: true, storeFile: STORE_FILE };
