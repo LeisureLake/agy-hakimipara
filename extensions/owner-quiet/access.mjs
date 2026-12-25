@@ -1,16 +1,24 @@
 export const valid = value => /^[1-9]\d{0,15}$/.test(value) && Number.isSafeInteger(Number(value));
 
-export async function access({ port = 3120, accessKey }, patch) {
+export async function request({ port = 3120, accessKey, deadline = Infinity }, route, patch) {
   if (!accessKey || !Number.isInteger(Number(port)) || port < 1 || port > 65535) throw new Error('auth');
-  const response = await fetch('http://127.0.0.1:' + Number(port) + '/api/whitelist', {
+  const remaining = deadline - Date.now();
+  if (remaining <= 0) throw new DOMException('操作已超时','TimeoutError');
+  const response = await fetch('http://127.0.0.1:' + Number(port) + '/api/' + route, {
     method: patch ? 'POST' : 'GET',
     headers: {'x-console-token':accessKey, 'content-type':'application/json'},
-    redirect:'error', signal:AbortSignal.timeout(950),
+    redirect:'error', signal:AbortSignal.timeout(Math.min(remaining,route === 'engine/model' ? 2600 : 950)),
     body:patch ? JSON.stringify(patch) : undefined,
   });
+  if (response.status === 409) throw new Error('conflict');
   if (!response.ok) throw new Error('auth');
   const data = await response.json();
   if (patch && !data.ok) throw new Error('write');
+  return data;
+}
+
+export async function access(config, patch) {
+  const data = await request(config,'whitelist',patch);
   for (const list of [data.allow, data.deny]) {
     if (!Array.isArray(list?.private) || !Array.isArray(list.groups)) throw new Error('format');
   }
@@ -48,7 +56,8 @@ export async function manage(data, config, action, args) {
   if (numbers(list,field).includes(id)) return '已在'+name+'中。';
   if (white && numbers(data.deny,field).includes(id)) return '该号码已在黑名单内，请先在控制台移出黑名单。';
   // 仅提交本次变更的一列，保留其他渠道的原值和准入模式。
-  const saved = await access(config,{[key]:{[field]:[...list[field],Number(id)]}});
+  if (!data.revision) return '请升级到支持名单版本校验的控制台，当前未更改名单。';
+  const saved = await access(config,{revision:data.revision,[key]:{[field]:[...list[field],Number(id)]}});
   if (!numbers(saved[key],field).includes(id)) throw new Error('verify');
   const alsoWhite = !white && numbers(data.allow,field).includes(id);
   return (group?'群聊 ':'私聊 ')+id+' 已加入'+name+'。'+(alsoWhite?'黑名单优先，原白名单记录保留。':'');
