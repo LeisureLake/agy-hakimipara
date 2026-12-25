@@ -1,12 +1,21 @@
 import {access, manage, valid} from './access.mjs';
 import {control, muted, ownerOnly, ignored} from './groups.mjs';
 import {parse, commands, names} from './parse.mjs';
-import {sessionActions, sessionSetting} from './session.mjs';
+import {sessionActions, sessionSetting, globalTarget} from './session.mjs';
 import {drawing, drawActions} from './drawing.mjs';
+import {consoleAction,validApplication} from './console.mjs';
+import {propose,consume,needsConfirmation,preview} from './confirm.mjs';
+import {recognize} from './intent.mjs';
 
 const menu = [
   '哈基米·主人特权',
-  '本群指令可省略 /，私聊控制时在指令后先填群号。',
+  '群控支持自然语言。私聊管理指定群时先填群号。',
+  '/当前模型  /当前角色  /本群恢复默认  /重置会话',
+  '私聊：/运行状态  /今日用量  /今日日程  /成长管理',
+  '私聊：/全局模型  /全局角色  /思考强度  /全局静默  /全局恢复',
+  '私聊：/待审列表  /同意申请 J1  /拒绝申请 J1',
+  '需确认时发送 /确认执行 六位码 或 /取消执行',
+  '可选：/智能控制 一句话（需先配置模型）',
   '/安静 [30分钟]  /出来  /取消安静',
   '/只听我的  /取消只听我的  /群状态',
   '/无视 @成员  /解除无视 @成员',
@@ -19,20 +28,74 @@ const menu = [
   '也可以说：请查看白名单、把群 123456 加入白名单。',
 ].join('\n');
 const lists = new Set(['白名单','黑名单','加白','加黑']);
+const settings = new Set([...sessionActions,'当前模型','当前角色','全局模型','全局角色','思考强度','本群恢复默认']);
+const admin = new Set(['运行状态','今日用量','今日日程','全局静默','全局恢复','待审列表','同意申请','拒绝申请','成长管理']);
+const privateOnly = new Set([...lists,...admin,'全局模型','全局角色','思考强度','全体安静','全体恢复','模型列表','角色列表']);
+const noArgs = new Set(['重置会话','全局静默','全局恢复','当前模型','当前角色','运行状态','今日用量','今日日程']);
 const session = /^(?:qq:)?(group|private):([1-9]\d{0,15})$/;
 const denied = {block:true, handled:true,recordToHistory:false};
 const answer = reply => ({...denied,reply});
 const unavailable = '无法核验主人或确认操作结果，请检查插件设置中的本机端口和控制台授权，并核对当前状态。';
 
-// 名单接口按列替换，串行化插件内的读改写，避免两条指令互相覆盖。
+// 不让只读查询占用写队列。名单读改写和确认、取消仍保持原来的先后顺序。
+const queries = new Set(['主人菜单','群状态','白名单','黑名单','画图白名单','待审列表',
+  '模型列表','角色列表','当前模型','当前角色','运行状态','今日用量','今日日程']);
+const optionalSettings = new Set(['本群模型','本群角色','全局模型','全局角色','思考强度']);
+function isQuery([action,args],group) {
+  if (queries.has(action)) return true;
+  if (action==='成长管理') return !args || args==='状态';
+  return optionalSettings.has(action) && (!args || (!group && action.startsWith('本群') && valid(args)));
+}
+
 let queue = Promise.resolve();
-async function execute(ctx,group,[action,args]) {
+async function execute(ctx,group,[action,args],explicit) {
   const data = await access(ctx.config);
-  if (String(data.ownerQQ) !== String(ctx.userId)) return denied;
-  if (group && (lists.has(action) || action.startsWith('全体'))) return answer('请在主人私聊中操作。');
+  if (String(data.ownerQQ) !== String(ctx.userId)) {
+    return explicit ? denied : ordinary(ctx,group,false);
+  }
+  const key = data.ownerQQ+':'+ctx.sessionKey;
+  const confirmed=action==='确认执行';
+  let pinned;
+  let inferred=false;
+  if (confirmed) {
+    const task=consume(key,args);
+    if (!task) return answer('确认码无效或已过期，请重新发起。');
+    [action,args,pinned]=task;
+  } else if (action==='取消执行') {
+    consume(key,null);
+    return answer('本会话已无待确认操作。');
+  } else if (action==='智能控制') {
+    if (!ctx.config.aiEnabled) return answer('智能控制未启用。请先在插件设置中配置模型并启用。');
+    if (!args) return answer('请在 /智能控制 后写一句请求。');
+    let task;
+    try { task=await recognize(ctx.config,args); }
+    catch { return answer('智能识别失败或超时，请检查模型配置或使用本地指令。'); }
+    if (!task) return answer('未识别到支持的操作，请查看 /主人菜单。');
+    [action,args]=task;
+    inferred=true;
+  }
+  if (group && privateOnly.has(action)) return answer('请在主人私聊中操作。');
+  if (noArgs.has(action) && args) return answer('请单独发送 /'+action+'。');
+  if (action==='本群恢复默认' && (group ? !!args : !valid(args))) return answer('在群内直接发送 /本群恢复默认，私聊时请附群号。');
+  if ((action==='同意申请'||action==='拒绝申请') && !validApplication(args)) return answer('请用 /待审列表 核对后指定单个申请编号，例如 J1。');
+  if (inferred && !group && !privateOnly.has(action) && !['当前角色','当前模型','群状态'].includes(action)) {
+    return answer('请在目标群内使用这项智能控制。');
+  }
+  if (!confirmed && (inferred || needsConfirmation(action,args))) {
+    let description=preview(action,args);
+    if (action==='全局模型' || action==='全局角色') {
+      pinned=await globalTarget(ctx.config,action,args);
+      if (typeof pinned==='string') return answer(pinned);
+      description=action+'「'+pinned.name+'」'+(pinned.id===pinned.name?'':' ('+pinned.id+')');
+    }
+    const code=propose(key,[action,args,pinned]);
+    return answer('待确认：'+description+'。60 秒内在这里发送 /确认执行 '+code+'，或 /取消执行。');
+  }
   if (action === '主人菜单') return answer(menu);
+  if (action==='画图授权' && !args && /允许\s*[他她]\s*画图/.test(ctx.text || '')) return answer('请用 /画图授权 @成员 或填写 QQ 号。');
+  if (admin.has(action)||action==='重置会话') return answer(await consoleAction(ctx,group,data,action,args));
   if (drawActions.includes(action)) return answer(await drawing(ctx,group,data,action,args));
-  if (sessionActions.includes(action)) return answer(await sessionSetting(ctx.config,data,group,action,args));
+  if (settings.has(action)) return answer(await sessionSetting(ctx.config,data,group,action,args,pinned));
   if (lists.has(action)) return answer(await manage(data,ctx.config,action,args));
   return answer(control(ctx,group,data,action,args));
 }
@@ -47,10 +110,20 @@ async function handle(ctx) {
   if (parsed) {
     if (!candidate) return denied;
     const timed = {...ctx,config:{...ctx.config,deadline:Date.now()+2700}};
-    queue = queue.then(()=>execute(timed,group,parsed)).catch(err=>answer(
-      err.message === 'conflict' ? '配置已变化，请刷新后重试。' : unavailable));
+    const run = () => execute(timed,group,parsed,rawInput.trim().startsWith('/')).catch(err=>{
+      if (err.name==='TimeoutError' || err.name==='AbortError') {
+        return answer('控制台请求超时，请先核对当前状态，再决定是否重试。');
+      }
+      return answer(err.message === 'conflict' ? '配置已变化，请刷新后重试。' : unavailable);
+    });
+    if (isQuery(parsed,group)) return run();
+    queue = queue.then(run);
     return queue;
   }
+  return ordinary(ctx,group,candidate);
+}
+
+async function ordinary(ctx,group,candidate) {
   if (group && muted(group)) return denied;
   if (group && ownerOnly(group)) {
     if (!candidate) return denied;
@@ -63,14 +136,18 @@ async function handle(ctx) {
 }
 
 export default {
-  id:'owner-quiet',name:'哈基米·主人特权',version:'1.3.0',author:'seele',
+  id:'owner-quiet',name:'哈基米·主人特权',version:'1.4.1',author:'seele',
   menuGroup:'群管运维',
   settings:[
     {key:'port',label:'本机哈基米控制台端口',type:'number',min:1,max:65535,default:3120},
     {key:'accessKey',label:'本机控制台访问令牌（核验主人、管理名单及群设置）',type:'password',secret:true,default:''},
+    {key:'aiEnabled',label:'启用 /智能控制，仅把主动提交的指令发给下方模型',type:'boolean',default:false},
+    {key:'aiUrl',label:'模型完整地址（HTTPS 或本机 HTTP，含 /v1/chat/completions）',type:'text',default:''},
+    {key:'aiModel',label:'模型 ID',type:'text',default:''},
+    {key:'aiKey',label:'模型 API 密钥（本机免鉴权可留空）',type:'password',secret:true,default:''},
   ],
   menuCommands:names.map(name=>({cmd:'/'+name,desc:name,ownerOnly:true,
-    scope:lists.has(name)||name.startsWith('全体')||name.endsWith('列表')?'private':'all'})),
+    scope:privateOnly.has(name)?'private':'all'})),
   commands:Object.fromEntries(commands.map(cmd=>[cmd,handle])),
   hooks:{
     onMessage:handle,

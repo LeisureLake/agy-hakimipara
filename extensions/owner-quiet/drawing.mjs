@@ -1,4 +1,4 @@
-import {numbers, request, valid} from './access.mjs';
+import {groupAllowed, request, valid} from './access.mjs';
 
 const modes = {仅主人画图:'owner',禁止画图:'disabled',允许画图:'all'};
 const labels = {owner:'仅主人',disabled:'禁止画图',all:'跟随控制台',members:'主人和授权成员'};
@@ -10,8 +10,7 @@ export async function drawing(ctx,group,data,action,args) {
   const id = group || match?.[1];
   const arg = group ? args : match?.[2] || '';
   if (!valid(id)) return '私聊请在指令后先填群号，例如 /画图白名单 123456。';
-  if (numbers(data.deny,'groups').includes(id) || (!group &&
-    (data.groupAccessMode ?? data.accessMode) !== 'blacklist' && !numbers(data.allow,'groups').includes(id))) {
+  if (!groupAllowed(data,id,group)) {
     return '该群未放行，请检查控制台准入设置。';
   }
   const policies = (await request(ctx.config,route)).config?.imagegenGuard?.groupPolicies;

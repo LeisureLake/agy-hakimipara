@@ -2,7 +2,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import {homedir} from 'node:os';
 import {createHash} from 'node:crypto';
-import {numbers, page, valid} from './access.mjs';
+import {groupAllowed, numbers, page, valid} from './access.mjs';
 
 const here = import.meta.dirname;
 const root = path.basename(path.dirname(here)) === '.hakimi-cache' ? path.resolve(here,'../..') : here;
@@ -69,6 +69,7 @@ export function control(ctx,group,data,action,args) {
   const target = group ? null : /^(\d+)(?:\s+(.+))?$/.exec(args);
   const id = group || target?.[1];
   if (!valid(id)) return '私聊时请先填群号，例如 /安静 123456 30分钟。';
+  if (!groupAllowed(data,id,group)) return '该群未放行，请检查控制台准入设置。';
   const arg = group ? args : target[2] || '';
   const label = group ? '本群' : '群 '+id;
   if (action==='无视' || action==='解除无视') {

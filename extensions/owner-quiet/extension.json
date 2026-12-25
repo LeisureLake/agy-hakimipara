@@ -1,8 +1,8 @@
 {
   "id": "owner-quiet",
   "name": "哈基米·主人特权",
-  "description": "主人可按 QQ 群管理画图权限、限额、模型和角色卡。画图及名单写入需要配套控制台。",
-  "version": "1.3.0",
+  "description": "主人用自然语言管理 QQ 群、模型、角色、用量和申请。可选 AI 识别。画图及名单写入需配套控制台。",
+  "version": "1.4.1",
   "api": 1,
   "module": "ops",
   "menuGroup": "群管运维",
