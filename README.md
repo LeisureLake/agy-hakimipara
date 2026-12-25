@@ -4,7 +4,7 @@
 > 所有 `test-*` 仅测试用占位包均已剔除；每个扩展包均通过 `scripts/market-check.mjs` 静态安全与能力审计。
 
 - 索引地址：`https://raw.githubusercontent.com/LeisureLake/agy-hakimipara/mods-registry/index.json`
-- 收录插件数：**25**
+- 收录插件数：**26**
 
 | 插件 ID | 名称 | 版本 | 归属模块 / 胶囊 | 权限声明 | 包体积 |
 |---|---|---|---|---|---|
@@ -18,6 +18,7 @@
 | `group-duel` | 恶魔轮盘 | `1.12.0` | `daily` (恶魔轮盘) | `network, filesystem, process` | `984448 B` |
 | `hakimi-autostart-launcher` | 伴随自启 · 全家桶极速启动器 | `1.1.1` | `ops` (全家桶自启) | `process, filesystem, network` | `46723 B` |
 | `hakimi-heart` | 哈基米之心 | `2.0.0` | `daily` (哈基米之心) | `filesystem` | `18904 B` |
+| `hakimi-qq-call` | 哈基米·QQ 语音电话 | `0.2.0` | `channels` (哈基米·QQ 语音电话) | `process, filesystem, network` | `15862 B` |
 | `hakimi-scrapbook` | 猫猫的私藏册 | `0.2.2` | `daily` (私藏册) | `filesystem` | `57242 B` |
 | `heybox-community` | 小黑盒社区 · 混合 MCP、逛贴与记忆联动 | `2.0.0` | `channels` (小黑盒社区) | `network, filesystem, process, external-mcp` | `53311 B` |
 | `life-scheduler` | 拟人化生活日程 · 今日穿搭与作息 | `1.0.0` | `daily` (生活日程) | `filesystem` | `18383 B` |
@@ -26,7 +27,7 @@
 | `napcat-assistant` | NapCat连接助手 | `0.0.2` | `channels` (NapCat连接助手) | `filesystem, process, plugin-config` | `25878 B` |
 | `ops-ping-doctor` | 调试运维 · 回声诊断 | `1.0.0` | `ops` (回声诊断) | `none` | `2133 B` |
 | `overview-quick-notes` | 运行总览 · 快捷备忘 | `1.0.0` | `daily` (快捷备忘) | `none` | `2617 B` |
-| `owner-quiet` | 哈基米·主人特权 | `1.1.1` | `ops` (哈基米·主人特权) | `filesystem, network` | `9688 B` |
+| `owner-quiet` | 哈基米·主人特权 | `1.3.0` | `ops` (哈基米·主人特权) | `filesystem, network` | `15572 B` |
 | `persona-fortune` | 猫猫形象 · 今日运势签 | `1.0.0` | `daily` (今日运势签) | `none` | `2608 B` |
 | `qq-file-bridge` | QQ 文件桥 · 双向收发 | `0.3.1` | `channels` (QQ 文件桥) | `filesystem, network, onebot, external-mcp` | `37673 B` |
 | `quota-sense` | 基米 · 额度自知 | `1.1.0` | `daily` (额度自知) | `filesystem, process` | `9117 B` |

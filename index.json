@@ -1,6 +1,6 @@
 {
   "schema": 1,
-  "generatedAt": "2026-12-25T03:59:13.494Z",
+  "generatedAt": "2026-12-25T05:26:38.486Z",
   "assetsBase": "https://raw.githubusercontent.com/LeisureLake/agy-hakimipara/mods-registry/",
   "modules": [
     {
@@ -311,6 +311,32 @@
       "publishedAt": "2026-12-19"
     },
     {
+      "id": "hakimi-qq-call",
+      "name": "哈基米·QQ 语音电话",
+      "version": "0.2.0",
+      "description": "Windows QQ 实验版，支持白名单来电接听与主人私聊回拨。依赖 QQ 通话控件兼容性及双虚拟声卡。",
+      "module": "channels",
+      "capsuleId": "hakimi-qq-call",
+      "capsuleLabel": "哈基米·QQ 语音电话",
+      "tags": [],
+      "author": "seele",
+      "license": "MIT",
+      "homepage": "",
+      "api": 1,
+      "minPluginVersion": "4.6.1",
+      "requires": [],
+      "capabilities": [
+        "process",
+        "filesystem",
+        "network"
+      ],
+      "path": "packages/hakimi-qq-call-v0.2.0.zip",
+      "sha256": "783c668a22afb5d562d3d972438613cef0228dd08bd96143f6b722cd2707d538",
+      "sizeBytes": 15862,
+      "publishedAt": "2026-12-25",
+      "updatedAt": "2026-12-25"
+    },
+    {
       "id": "hakimi-scrapbook",
       "name": "猫猫的私藏册",
       "version": "0.2.2",
@@ -545,8 +571,8 @@
     {
       "id": "owner-quiet",
       "name": "哈基米·主人特权",
-      "version": "1.1.1",
-      "description": "用指令或自然语言管理 QQ 群聊、查看和添加黑白名单。需配置本机控制台授权核验主人。",
+      "version": "1.3.0",
+      "description": "主人可按 QQ 群管理画图权限、限额、模型和角色卡。画图及名单写入需要配套控制台。",
       "module": "ops",
       "capsuleId": "owner-quiet",
       "capsuleLabel": "哈基米·主人特权",
@@ -561,9 +587,9 @@
         "filesystem",
         "network"
       ],
-      "path": "packages/owner-quiet-v1.1.1.zip",
-      "sha256": "51c5a402f7ca6f1f415836f7553a3820c6f85ca1ea09ff720206bec40a034cf7",
-      "sizeBytes": 9688,
+      "path": "packages/owner-quiet-v1.3.0.zip",
+      "sha256": "cd12c9afa45c4ae5bcac3eee094b47ad6c948028552d8c6e29368cfd6c41fe6d",
+      "sizeBytes": 15572,
       "publishedAt": "2026-12-25",
       "updatedAt": "2026-12-25"
     },
