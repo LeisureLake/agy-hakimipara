@@ -1,0 +1,438 @@
+import assert from 'node:assert/strict';
+import fs, { readFileSync } from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
+import test from 'node:test';
+import { runInNewContext } from 'node:vm';
+import { createMemoryV2Routes } from '../src/routes/memory-v2.js';
+import { atomicWriteJson } from '../src/bridge/bootstrap-fs-and-lock.js';
+import {
+  createSemanticAuxClient, maskSemanticAuxConfig, normalizeSemanticAuxConfig,
+} from '../src/semantic-backend.js';
+
+const config = {
+  enabled: true, backend: 'openai-compatible', timeoutMs: 1500,
+  openaiBaseUrl: 'https://main.example/v1', openaiChatModel: 'main', openaiApiKey: 'test-key-a',
+  openaiFallbacks: [
+    { baseUrl: 'https://backup.example/v1/', model: 'second', apiKey: 'test-key-b' },
+    { baseUrl: 'http://localhost:11434/v1', model: 'third' },
+  ],
+};
+const reply = (content = '{"pong":true}') => new Response(JSON.stringify({ choices: [{ message: { content } }] }));
+const fail = (status) => new Response('rejected test-key-a test-key-b', { status });
+
+function mockClient(respond, cfg = config) {
+  const calls = [], logs = [];
+  const client = createSemanticAuxClient({
+    getConfig: () => cfg,
+    log: (msg) => logs.push(msg),
+    fetchImpl: async (url, { body, headers, signal, redirect }) => {
+      calls.push({ url, ...JSON.parse(body), auth: headers.authorization, signal, redirect });
+      return respond(calls.length, signal);
+    },
+  });
+  return { client, calls, logs };
+}
+
+test('semanticAux 主通道优先，原单模型配置与 Antigravity 路径兼容', async () => {
+  const { client, calls } = mockClient(() => reply());
+  assert.deepEqual(await client.chatJson(), { pong: true });
+  assert.deepEqual(calls.map((c) => c.model), ['main']);
+  const single = mockClient(() => fail(429), { ...config, openaiFallbacks: undefined });
+  await assert.rejects(single.client.chat(), /HTTP 429/);
+  assert.equal(single.calls.length, 1);
+  const local = createSemanticAuxClient({
+    getConfig: () => ({ ...config, backend: 'antigravity' }),
+    antigravityChatFn: async () => '{"local":true}',
+    fetchImpl: () => assert.fail('不应向备用服务发送 Antigravity 请求'),
+  });
+  assert.deepEqual(await local.chatJson(), { local: true });
+});
+
+for (const status of [429, 502]) {
+  test(`semanticAux HTTP ${status} 切到第二顺位，保留输入并切换凭据`, async () => {
+    const { client, calls, logs } = mockClient((i) => i === 1 ? fail(status) : reply());
+    assert.deepEqual(await client.chatJson({ systemPrompt: 'system', userPrompt: 'prompt' }), { pong: true });
+    assert.deepEqual(calls.map((c) => [c.url, c.model, c.auth]), [
+      ['https://main.example/v1/chat/completions', 'main', 'Bearer test-key-a'],
+      ['https://backup.example/v1/chat/completions', 'second', 'Bearer test-key-b'],
+    ]);
+    assert.deepEqual(calls[0].messages, calls[1].messages);
+    assert.match(logs.join(' '), /#2 second/);
+    assert.doesNotMatch(logs.join(' '), /test-key-|prompt|https:/);
+  });
+}
+
+test('semanticAux 跳过禁用项，网络错误可切换，免密通道不继承主密钥，测速显示实际顺位', async () => {
+  const cfg = structuredClone(config);
+  cfg.openaiFallbacks[0].enabled = false;
+  const { client, calls, logs } = mockClient((i) => {
+    if (i === 1) throw new TypeError('connection reset test-key-a');
+    return reply();
+  }, cfg);
+  const result = await client.testConnectivity();
+  assert.equal(result.ok, true);
+  assert.equal(result.chat.model, 'third');
+  assert.equal(result.chat.position, 3);
+  assert.deepEqual(calls.map((c) => c.model), ['main', 'third']);
+  assert.equal(calls[1].auth, undefined);
+  assert.doesNotMatch(JSON.stringify({ logs, result }), /test-key-/);
+});
+
+test('semanticAux 超时覆盖响应体，忽略 abort 的请求也共享同一总预算', async () => {
+  const stuck = () => new Promise(() => {});
+  const { client, calls } = mockClient((i) => i === 1 ? { ok: true, text: stuck } : stuck());
+  const started = performance.now();
+  await assert.rejects(client.chatJson(), /超时/);
+  assert.deepEqual(calls.map((c) => c.model), ['main', 'second', 'third']);
+  assert.ok(calls.every((c) => c.signal.aborted));
+  assert.ok(performance.now() - started < 2800, '三个通道不能各自耗尽 1500 ms 超时');
+});
+
+test('semanticAux 超时后可成功转移，全部失败向调用方抛最后一个错误', async () => {
+  const first = mockClient((i) => {
+    if (i === 1) throw new DOMException('deadline', 'TimeoutError');
+    return reply('raw success');
+  });
+  assert.equal(await first.client.chat(), 'raw success');
+  const { client, calls, logs } = mockClient((i) => fail([429, 502, 503][i - 1]));
+  await assert.rejects(client.chatJson(), (err) => {
+    assert.equal(err.status, 503);
+    assert.match(err.message, /HTTP 503/);
+    assert.doesNotMatch(err.message, /test-key-/);
+    return true;
+  });
+  assert.deepEqual(calls.map((c) => c.model), ['main', 'second', 'third']);
+  assert.doesNotMatch(logs.join(' '), /test-key-/);
+});
+
+test('semanticAux 非重试错误立即停止，响应正文不进入日志或测速结果', async () => {
+  for (const response of [fail(401), fail(400), new Response('test-key-a'), reply('test-key-b')]) {
+    const { client, calls, logs } = mockClient(() => response);
+    const result = await client.testConnectivity();
+    assert.equal(result.ok, false);
+    assert.equal(calls.length, 1);
+    assert.doesNotMatch(JSON.stringify({ logs, result }), /test-key-/);
+  }
+});
+
+test('semanticAux 过滤无效条目、限制 5 个、主备脱敏，重排或改名不串密钥', () => {
+  const entries = Array.from({ length: 6 }, (_, i) => ({
+    baseUrl: 'https://shared.example/v1/', model: 'm' + i, apiKey: 'test-key-' + i,
+  }));
+  const credentialUrl = new URL('https://invalid.example/');
+  credentialUrl.username = 'name';
+  credentialUrl.password = 'test';
+  const normalized = normalizeSemanticAuxConfig({
+    ...config,
+    openaiFallbacks: [
+      null, {}, { baseUrl: 'file:///a', model: 'a' }, { baseUrl: credentialUrl.href, model: 'b' },
+      { baseUrl: 'https://bad.example/?token=secret', model: 'c' }, { ...entries[0], enabled: 'false' },
+      { ...entries[0], model: ' ' }, { ...entries[0], apiKey: {} }, ...entries,
+    ],
+  });
+  const masked = maskSemanticAuxConfig(normalized);
+  assert.equal(masked.openaiFallbacks.length, 5);
+  assert.ok(masked.openaiFallbacks.every((row) => row.enabled && row.hasApiKey && !('apiKey' in row)));
+  assert.doesNotMatch(JSON.stringify(masked), /test-key-|secret/);
+  const [a, b, c, d] = masked.openaiFallbacks;
+  const changed = normalizeSemanticAuxConfig({ openaiFallbacks: [
+    { ...b, model: 'renamed', apiKey: '' }, a, { ...c, baseUrl: 'https://new.example' }, { ...d, clearApiKey: true },
+  ] }, normalized);
+  assert.deepEqual(changed.openaiFallbacks.map((row) => row.apiKey), ['test-key-1', 'test-key-0', '', '']);
+  assert.deepEqual(normalizeSemanticAuxConfig({ enabled: false }, changed).openaiFallbacks, changed.openaiFallbacks);
+  assert.deepEqual(normalizeSemanticAuxConfig({ openaiFallbacks: [] }, changed).openaiFallbacks, []);
+});
+
+test('semanticAux 发送前重新检查通道授权，跳过停用、删除、改址或换密钥的通道', async () => {
+  for (const change of [
+    rows => { rows[0].enabled = false; },
+    rows => { rows.shift(); },
+    rows => { rows[0].baseUrl = 'https://other.example'; },
+    rows => { rows[0].apiKey = 'changed-key'; },
+    rows => { rows[0].model = 'changed'; },
+  ]) {
+    const cfg = structuredClone(config);
+    const { client, calls } = mockClient((n) => {
+      if (n === 1) { change(cfg.openaiFallbacks); return fail(429); }
+      return reply();
+    }, cfg);
+    await client.chatJson();
+    assert.deepEqual(calls.map(c => c.model), ['main', 'third']);
+    assert.equal(calls[1].auth, undefined);
+  }
+  for (const change of [
+    cfg => { cfg.enabled = false; },
+    cfg => { cfg.backend = 'antigravity'; },
+    cfg => { cfg.openaiFallbacks = []; },
+  ]) {
+    const cfg = structuredClone(config);
+    const { client, calls } = mockClient(() => { change(cfg); return fail(502); }, cfg);
+    await assert.rejects(client.chat(), /HTTP 502/);
+    assert.equal(calls.length, 1);
+  }
+});
+
+test('semanticAux 备用请求不自动跟随重定向', async () => {
+  const { client, calls } = mockClient(n => fail(n === 1 ? 429 : 307));
+  await assert.rejects(client.chat(), /HTTP 307/);
+  assert.equal(calls.length, 2);
+  assert.equal(calls[1].redirect, 'manual');
+});
+
+test('semanticAux 同地址同模型的两个条目不能借用对方的启用状态', async () => {
+  const [a, b] = config.openaiFallbacks;
+  const cfg = normalizeSemanticAuxConfig({ ...config, openaiFallbacks: [a, b, { ...a }] });
+  const { client, calls } = mockClient(n => {
+    if (n === 1) { cfg.openaiFallbacks.shift(); return fail(429); }
+    return reply();
+  }, cfg);
+  await client.chatJson();
+  assert.deepEqual(calls.map(x => x.model), ['main', 'third']);
+});
+
+function testRoutes(extra = {}) {
+  const cfg = { semanticAux: normalizeSemanticAuxConfig(config) };
+  const protectedKeys = new Set();
+  const disk = {};
+  let failWrite = false;
+  const handler = createMemoryV2Routes({
+    getCfg: () => cfg, ROOT: '.', readConfigObject: () => structuredClone(disk),
+    atomicWriteJson: (_, file) => {
+      if (failWrite) throw new Error('write failed');
+      Object.assign(disk, file);
+    },
+    silenceJudge: { getConfig: () => ({}), getStats: () => ({}), updateConfig: value => value },
+    rememberProtectedCredential: (key) => protectedKeys.add(key),
+    ...extra,
+  });
+  async function request(path, body, expectedStatus = 200) {
+    let result;
+    await handler({ method: body ? 'POST' : 'GET', headers: {} }, null, new URL(path, 'http://localhost/api/'),
+      { readBody: async () => body, sendJson: (r, status = 200) => { assert.equal(status, expectedStatus); result = r; } });
+    assert.equal(result.ok, expectedStatus === 200);
+    assert.doesNotMatch(JSON.stringify(result), /test-key-/);
+    return result.config || result.semanticAux || result;
+  }
+  return { request, cfg, protectedKeys, disk, failWrites: () => { failWrite = true; } };
+}
+
+test('semanticAux 拒绝两入口的明文远程密钥，保留回环、HTTPS 和免密服务', async () => {
+  const { request, disk } = testRoutes();
+  const original = await request('semantic-aux');
+  for (const baseUrl of ['http://fallback.example', 'http://127.0.0.1.example/v1', 'http://192.0.2.1', 'http://[2001:db8::1]']) {
+    const patch = { openaiFallbacksRevision: original.openaiFallbacksRevision,
+      openaiFallbacks: [{ baseUrl, model: 'http', apiKey: 'test-key-c' }] };
+    for (const warning of [
+      await request('semantic-aux', patch, 400),
+      await request('small-model-hub', { semanticAux: patch }, 400),
+    ]) assert.match(warning.error, /HTTPS/);
+    assert.equal(disk.semanticAux, undefined);
+    const { client, calls } = mockClient(() => fail(502), { ...config, ...patch });
+    await assert.rejects(client.chat(), /502/);
+    assert.equal(calls.length, 1, '手写不安全配置也不能发出备用请求');
+  }
+  const rows = ['https://backup.example', 'http://127.0.0.2', 'http://[::1]', 'http://localhost:8080', 'http://fallback.example']
+    .map((baseUrl, i) => ({ baseUrl, model: 'm' + i, apiKey: i === 4 ? '' : 'test-key-c' }));
+  const next = await request('semantic-aux', { openaiFallbacks: rows, openaiFallbacksRevision: original.openaiFallbacksRevision });
+  assert.deepEqual(next.openaiFallbacks.map(x => x.hasApiKey), [true, true, true, true, false]);
+  const { client, calls } = mockClient(n => n <= 5 ? fail(429) : reply(), disk.semanticAux);
+  await client.chat();
+  assert.deepEqual(calls.slice(1).map(c => c.auth), [...Array(4).fill('Bearer test-key-c'), undefined]);
+});
+
+test('semanticAux 测速拒绝过期顺位，旧版主通道表单不继承备用列表', async () => {
+  const overrides = [];
+  const { request } = testRoutes({ semanticAux: { testConnectivity: async override => {
+    overrides.push(override); return { ok: true };
+  } } });
+  const before = await request('small-model-hub');
+  const old = { openaiFallbacksRevision: before.openaiFallbacksRevision };
+  const next = await request('semantic-aux', { ...old, openaiFallbacks: before.openaiFallbacks.reverse() });
+  await request('semantic-aux/test', old, 409);
+  assert.equal(overrides.length, 0);
+  await request('semantic-aux/test', { openaiFallbacksRevision: next.openaiFallbacksRevision });
+  await request('semantic-aux/test', {});
+  await request('semantic-aux/test', { openaiChatModel: 'test' });
+  assert.deepEqual(overrides, [null, null, { openaiChatModel: 'test', openaiFallbacks: [] }]);
+});
+
+test('semanticAux 配置替换失败时两入口均保留原文件并清理临时文件', async (t) => {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'aux-rename-'));
+  t.after(() => fs.rmSync(root, { recursive: true, force: true }));
+  const file = path.join(root, 'config.json');
+  const original = JSON.stringify({ semanticAux: config });
+  fs.writeFileSync(file, original);
+  const rename = fs.renameSync;
+  t.mock.method(fs, 'renameSync', (from, to) => {
+    if (to === file) throw Object.assign(new Error('busy'), { code: 'EBUSY' });
+    return rename(from, to);
+  });
+  const { request, cfg } = testRoutes({ ROOT: root, atomicWriteJson, readConfigObject: () => JSON.parse(original) });
+  for (const route of ['semantic-aux', 'small-model-hub']) {
+    const patch = { openaiChatModel: 'new-model' };
+    await assert.rejects(request(route, route === 'semantic-aux' ? patch : { semanticAux: patch }), /busy/);
+    assert.equal(readFileSync(file, 'utf8'), original);
+    assert.deepEqual(fs.readdirSync(root), ['config.json']);
+    assert.equal(cfg.semanticAux.openaiChatModel, 'main');
+  }
+});
+
+test('semanticAux 两个控制台入口均脱敏并保留旧版表单未提交的通道', async () => {
+  const { request, protectedKeys, disk } = testRoutes();
+  const snapshot = await request('small-model-hub');
+  assert.ok(snapshot.openaiFallbacks[0].hasApiKey);
+  const sorted = await request('small-model-hub', { semanticAux: {
+    openaiFallbacks: snapshot.openaiFallbacks.reverse(), openaiFallbacksRevision: snapshot.openaiFallbacksRevision,
+  }, tasks: { sleepLlmEnabled: true } });
+  assert.equal(disk.semanticAux.openaiFallbacks[1].apiKey, 'test-key-b');
+  assert.ok(protectedKeys.has('test-key-b'));
+  assert.ok((await request('semantic-aux')).openaiFallbacks[1].hasApiKey);
+  await request('semantic-aux', { embeddingEnabled: true });
+  assert.equal(disk.semanticAux.openaiFallbacks[1].apiKey, 'test-key-b');
+  await request('small-model-hub', { semanticAux: { openaiFallbacks: [], openaiFallbacksRevision: sorted.openaiFallbacksRevision } });
+  assert.deepEqual(disk.semanticAux.openaiFallbacks, []);
+});
+
+test('semanticAux 写盘失败不发布配置、启用任务或登记新密钥', async () => {
+  const { request, protectedKeys, cfg, failWrites } = testRoutes();
+  const previous = structuredClone(cfg);
+  const snapshot = await request('semantic-aux');
+  const patch = { openaiFallbacksRevision: snapshot.openaiFallbacksRevision,
+    openaiFallbacks: [{ baseUrl: 'https://new.example', model: 'new', apiKey: 'test-key-c' }] };
+  failWrites();
+  await assert.rejects(request('small-model-hub', {
+    semanticAux: patch, tasks: { sleepLlmEnabled: true, affectionAutoBg: true, rolloverAutoSummary: true },
+    silenceJudge: { mode: 'active' },
+  }), /write failed/);
+  await assert.rejects(request('semantic-aux', patch), /write failed/);
+  assert.deepEqual(cfg, previous);
+  assert.equal(protectedKeys.size, 0);
+});
+
+test('semanticAux 两个入口拒绝过期或无版本的整表覆盖，不能复活已停用或删除的通道', async () => {
+  const { request, cfg, disk } = testRoutes();
+  const stale = await request('small-model-hub');
+  assert.ok(stale.openaiFallbacksRevision);
+  await request('semantic-aux', { openaiFallbacksRevision: stale.openaiFallbacksRevision,
+    openaiFallbacks: [{ ...stale.openaiFallbacks[0], model: '' }] }, 400);
+  assert.equal(disk.semanticAux, undefined, '非法替换应完整拒绝，不应截断旧列表');
+  const disabled = await request('semantic-aux', { openaiFallbacksRevision: stale.openaiFallbacksRevision,
+    openaiFallbacks: stale.openaiFallbacks.map(x => ({ ...x, enabled: false })) });
+  assert.notEqual(stale.openaiFallbacksRevision, disabled.openaiFallbacksRevision);
+  await request('small-model-hub', { semanticAux: stale, tasks: { sleepLlmEnabled: true } }, 409);
+  assert.equal(cfg.semanticAux.sleepLlmEnabled, false);
+  assert.equal(cfg.semanticAux.openaiFallbacks[0].enabled, false);
+  await request('small-model-hub', { tasks: { sleepLlmEnabled: true, affectionAutoBg: true } });
+  assert.equal(cfg.semanticAux.sleepLlmEnabled, true);
+  assert.equal(disk.socialV2.affection.autoBackgroundEval, true);
+  assert.equal(disk.semanticAux.openaiFallbacks[0].enabled, false);
+  await request('small-model-hub', { semanticAux: { openaiFallbacksRevision: disabled.openaiFallbacksRevision, openaiFallbacks: [] } });
+  await request('semantic-aux', stale, 409);
+  await request('semantic-aux', { openaiFallbacks: stale.openaiFallbacks }, 409);
+  assert.deepEqual(disk.semanticAux.openaiFallbacks, []);
+  assert.deepEqual(cfg.semanticAux.openaiFallbacks, []);
+});
+
+test('semanticAux 延迟提交的旧草稿在读取请求体后校验版本，开关更新保留新列表', async () => {
+  const { request, cfg } = testRoutes();
+  const first = await request('semantic-aux');
+  const { promise, resolve } = Promise.withResolvers();
+  const delayed = request('semantic-aux', promise, 409);
+  await request('small-model-hub', { semanticAux: { openaiFallbacks: [], openaiFallbacksRevision: first.openaiFallbacksRevision } });
+  resolve(first);
+  await delayed;
+  assert.deepEqual(cfg.semanticAux.openaiFallbacks, []);
+});
+
+test('小模型面板保留未完成的备用草稿，独立保存任务开关并阻止错误测速', async () => {
+  const elements = {};
+  const field = () => ({ dataset: {}, value: '', parentElement: {}, focus() {}, addEventListener(k, fn) { this[k] = fn; } });
+  for (const id of ['smallModelHubPanel', 'smhModelSelect', 'smhTaskSleepChk', 'smhFallbacks', 'smhSaveStatus',
+    'smhAddFallback', 'smhReloadFallbacks', 'smhTestBtn', 'smhOpenaiSaveBtn']) elements[id] = field();
+  const list = elements.smhFallbacks;
+  list.replaceChildren = () => { list.children = []; };
+  list.append = row => { list.children.push(row); list.lastElementChild = row; };
+  const inputs = {};
+  const row = { dataset: {}, remove() { list.replaceChildren(); }, querySelector(selector) { return inputs[selector] ??= field(); } };
+  elements.smhFallbackRow = { content: { firstElementChild: { cloneNode: () => row } } };
+  const document = { getElementById: id => elements[id], querySelectorAll: () => [] };
+  const posts = [], window = {};
+  let revision = 'first', releaseRead, confirmed = false;
+  const api = async (path, method, body) => {
+    if (method === 'POST') posts.push({ path, body });
+    if (revision === 'conflict' && method === 'POST') return { ok: false, error: '备用列表已变更' };
+    if (revision === 'unavailable') throw new Error('offline');
+    if (method !== 'POST' && revision === 'delayed') {
+      await new Promise(resolve => { releaseRead = resolve; });
+      return { ok: true, semanticAux: { openaiFallbacks: [{ model: 'stale' }] } };
+    }
+    return { ok: true, semanticAux: { enabled: true, backend: 'openai-compatible',
+      openaiFallbacks: [], openaiFallbacksRevision: revision } };
+  };
+  const tick = () => new Promise(resolve => setImmediate(resolve));
+  runInNewContext(readFileSync(new URL('../public/views/small-model-hub.js', import.meta.url), 'utf8'),
+    { window, document, api, URL, esc: String, uiConfirm: async () => confirmed });
+  await tick();
+  elements.smhAddFallback.click();
+  inputs['[type=url]'].value = 'https://draft.example';
+  elements.smhTaskSleepChk.checked = true;
+  elements.smhTaskSleepChk.change();
+  await tick();
+  assert.equal(posts.length, 1);
+  assert.equal(posts[0].body.tasks.sleepLlmEnabled, true);
+  assert.ok(!Object.hasOwn(posts[0].body.semanticAux, 'openaiFallbacks'));
+  assert.match(elements.smhSaveStatus.textContent, /备用列表未保存/);
+  revision = 'another-tab';
+  await window.refreshSmallModelHub();
+  assert.equal(list.children[0], row);
+  await elements.smhTestBtn.click();
+  assert.equal(posts.length, 1);
+  assert.match(elements.smhSaveStatus.textContent, /请检查备用模型/);
+  inputs['[type=text]'].value = 'ready';
+  row.oninput();
+  revision = 'delayed';
+  const older = window.refreshSmallModelHub();
+  revision = 'saved';
+  elements.smhOpenaiSaveBtn.click();
+  await tick();
+  assert.equal(posts[1].body.semanticAux.openaiFallbacksRevision, 'first');
+  assert.equal(posts[1].body.semanticAux.openaiFallbacks[0].model, 'ready');
+  releaseRead();
+  await older;
+  assert.equal(list.children.length, 0, '提交前发出的旧请求不能覆盖已保存的列表');
+
+  elements.smhAddFallback.click();
+  inputs['[type=url]'].value = 'https://draft.example';
+  inputs['[type=text]'].value = 'draft';
+  revision = 'conflict';
+  await elements.smhTestBtn.click();
+  assert.equal(posts.at(-1).body.semanticAux.openaiFallbacksRevision, 'saved');
+  assert.match(elements.smhSaveStatus.textContent, /备用列表已变更/);
+  await elements.smhReloadFallbacks.click();
+  assert.equal(list.children[0], row, '取消不放弃草稿');
+  confirmed = true;
+  revision = 'unavailable';
+  await elements.smhReloadFallbacks.click();
+  assert.match(elements.smhSaveStatus.textContent, /重载失败/);
+  assert.equal(inputs['[type=text]'].value, 'draft');
+  assert.equal(list.children[0], row);
+  revision = 'delayed';
+  const reload = elements.smhReloadFallbacks.click();
+  await tick();
+  row.oninput();
+  releaseRead();
+  await reload;
+  assert.equal(inputs['[type=text]'].value, 'draft', '重载期间的新输入不可被迟到的响应覆盖');
+  inputs['[data-remove]'].onclick();
+  revision = 'latest';
+  await elements.smhReloadFallbacks.click();
+  assert.match(elements.smhSaveStatus.textContent, /已重载/);
+  elements.smhAddFallback.click();
+  inputs['[type=url]'].value = 'https://new.example';
+  inputs['[type=text]'].value = 'new';
+  await elements.smhTestBtn.click();
+  assert.equal(posts.at(-2).body.semanticAux.openaiFallbacksRevision, 'latest');
+  assert.equal(posts.at(-1).path, '/api/semantic-aux/test');
+  assert.equal(posts.at(-1).body.openaiFallbacksRevision, 'latest');
+});

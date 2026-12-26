@@ -74,7 +74,7 @@ import { normalizeTrpgConfig } from '../trpg-dice.js';
 import { normalizeTabletopConfig } from '../tabletop-games.js';
 import { normalizeFactCheckConfig } from '../fact-check.js';
 import { normalizeIdiomAnalyzerConfig } from '../idiom-analyzer.js';
-import { normalizeSemanticAuxConfig } from '../semantic-backend.js';
+import { hasInsecureFallbackKey, normalizeSemanticAuxConfig, protectSemanticAuxKeys } from '../semantic-backend.js';
 import { normalizeDesktopPetConfig } from '../desktop-pet.js';
 import { cleanWechatAccountRef, normalizeIdentityLinks } from '../identity-links.js';
 import {
@@ -930,6 +930,10 @@ export function createConfigAndTokenGuard({
     }
 
     cfg.semanticAux = normalizeSemanticAuxConfig(file.semanticAux);
+    protectSemanticAuxKeys(cfg.semanticAux, rememberProtectedCredential);
+    if (cfg.semanticAux.openaiFallbacks.some(hasInsecureFallbackKey)) {
+      log('已停用携带密钥的非回环 HTTP 备用模型，请改用 HTTPS 或清除密钥。');
+    }
     cfg.douyin = normalizeDouyinConfig(file.douyin ?? DEFAULT_DOUYIN_CONFIG);
     cfg.bilibili = normalizeBiliConfig(file.bilibili);
     cfg.sharedMemory = normalizeSharedMemoryConfig(file.sharedMemory);

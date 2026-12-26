@@ -1039,7 +1039,8 @@ document.getElementById('semAuxTestBtn')?.addEventListener('click', async functi
   const msg = document.getElementById('semAuxStatusMsg');
   if (msg) { msg.textContent = '正在按当前表单配置测试模型与 Embedding 连通性…'; msg.className = 'meta'; }
   try {
-    const r = await api('/api/semantic-aux/test', 'POST', collectSemanticAuxFormPayload());
+    // 此页只验证表单中的主通道，完整备用链在小模型中枢测速。
+    const r = await api('/api/semantic-aux/test', 'POST', { ...collectSemanticAuxFormPayload(), openaiFallbacks: [] });
     const chatPart = r?.chat?.ok ? `对话连通(${r.chat.model}, ${r.chat.latencyMs}ms)` : `对话失败(${r?.chat?.error || 'err'})`;
     const embPart = r?.embedding
       ? (r.embedding.ok ? ` · 向量连通(${r.embedding.dim}维, ${r.embedding.latencyMs}ms)` : ` · 向量失败(${r.embedding.error})`)

@@ -98,7 +98,7 @@ export function writeFileSyncWithRetry(file, content, attempts = 3) {
   throw lastError;
 }
 
-export function atomicWriteText(file, text) {
+export function atomicWriteText(file, text, { allowInPlace = true } = {}) {
   fs.mkdirSync(path.dirname(file), { recursive: true });
   const content = String(text ?? '');
   const tmp = `${file}.${process.pid}.${crypto.randomBytes(6).toString('hex')}.tmp`;
@@ -107,7 +107,7 @@ export function atomicWriteText(file, text) {
     try {
       renameWithRetry(tmp, file);
     } catch (error) {
-      if (error?.code !== 'EPERM' && error?.code !== 'EBUSY' && error?.code !== 'EACCES') throw error;
+      if (!allowInPlace || !['EPERM', 'EBUSY', 'EACCES'].includes(error?.code)) throw error;
       writeFileSyncWithRetry(file, content);
     }
   } finally {
@@ -126,7 +126,7 @@ export function registerConfigSnapshotHook(configPath, hookFn) {
   _configSnapshotHook = typeof hookFn === 'function' ? hookFn : null;
 }
 
-export function atomicWriteJson(file, obj) {
+export function atomicWriteJson(file, obj, options) {
   if (_configSnapshotHook && _configSnapshotTargetPath && file) {
     try {
       const target = path.resolve(file);
@@ -136,7 +136,7 @@ export function atomicWriteJson(file, obj) {
       if (match) _configSnapshotHook(target, 'auto_save');
     } catch {}
   }
-  atomicWriteText(file, JSON.stringify(obj, null, 2) + '\n');
+  atomicWriteText(file, JSON.stringify(obj, null, 2) + '\n', options);
 }
 
 export const SILENT_MARKER = '[SILENT]';

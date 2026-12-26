@@ -107,6 +107,70 @@
     box.hidden = sel.value !== 'custom-openai';
   }
 
+  var fallbackList = document.getElementById('smhFallbacks');
+  var addFallback = document.getElementById('smhAddFallback');
+  var fallbackEdits = 0;
+  var fallbackRevision;
+  var snapshotSeq = 0;
+
+  function updateFallbackOrder() {
+    addFallback.disabled = fallbackList.children.length >= 5;
+    for (const row of fallbackList.children) {
+      row.querySelector('[data-up]').disabled = !row.previousElementSibling;
+      row.querySelector('[data-down]').disabled = !row.nextElementSibling;
+    }
+  }
+
+  function appendFallback(entry) {
+    const row = document.getElementById('smhFallbackRow').content.firstElementChild.cloneNode(true);
+    const field = (selector) => row.querySelector(selector);
+    row.dataset.id = entry.id || '';
+    field('[data-enabled]').checked = entry.enabled !== false;
+    field('[type=url]').value = entry.baseUrl || '';
+    field('[type=text]').value = entry.model || '';
+    const key = field('[type=password]');
+    const clear = field('[data-clear]');
+    clear.parentElement.hidden = !entry.hasApiKey;
+    if (entry.hasApiKey) key.placeholder = '留空保留已保存密钥';
+    clear.onchange = () => { key.disabled = clear.checked; };
+    row.oninput = () => { fallbackEdits++; };
+    const reorder = (change) => () => {
+      change();
+      fallbackEdits++;
+      updateFallbackOrder();
+    };
+    field('[data-up]').onclick = reorder(() => row.previousElementSibling.before(row));
+    field('[data-down]').onclick = reorder(() => row.nextElementSibling.after(row));
+    field('[data-remove]').onclick = reorder(() => row.remove());
+    fallbackList.append(row);
+  }
+
+  function loadFallbackRows(sem) {
+    fallbackRevision = sem.openaiFallbacksRevision;
+    fallbackList.replaceChildren();
+    (sem.openaiFallbacks || []).forEach(appendFallback);
+    updateFallbackOrder();
+    fallbackEdits = 0;
+  }
+
+  function readFallbacks() {
+    return Array.from(fallbackList.children, (row, i) => {
+      const id = row.dataset.id;
+      const enabled = row.querySelector('[data-enabled]').checked;
+      const baseUrl = row.querySelector('[type=url]').value.trim();
+      const model = row.querySelector('[type=text]').value.trim();
+      const clear = row.querySelector('[data-clear]').checked;
+      const apiKey = clear ? '' : row.querySelector('[type=password]').value.trim();
+      const clearApiKey = clear || (!id && !apiKey);
+      let url;
+      try { url = new URL(baseUrl); } catch {}
+      if (!model || !url || !/^https?:\/\/[^/?#@\\\s]+(?:\/[^?#\\\s]*)?$/i.test(baseUrl)) {
+        throw new Error('请检查备用模型 ' + (i + 1) + ' 的名称和 HTTP(S) 地址');
+      }
+      return { id, enabled, baseUrl, model, apiKey, clearApiKey };
+    });
+  }
+
   function renderStatsLine(stats) {
     var el = document.getElementById('smhStatsSummary');
     if (!el) return;
@@ -164,6 +228,7 @@
 
     populateModelDropdown(hubState.semanticAux);
     syncCustomOpenaiVisibility();
+    if (fallbackList && !fallbackEdits) loadFallbackRows(hubState.semanticAux);
 
     var stratEl = document.getElementById('smhStrategySelect');
     if (stratEl) {
@@ -214,10 +279,11 @@
   }
 
   async function refreshSmallModelHub() {
-    if (typeof api !== 'function') return;
+    if (typeof api !== 'function' || hubState.saving) return;
+    var seq = ++snapshotSeq;
     try {
       var res = await api('/api/small-model-hub');
-      if (res && res.ok) applyHubSnapshotToDom(res);
+      if (seq === snapshotSeq && res?.ok) applyHubSnapshotToDom(res);
     } catch (_) {}
   }
 
@@ -298,25 +364,54 @@
     };
   }
 
-  async function saveSmallModelHub(toastText) {
+  async function saveSmallModelHub(toastText, action = 'auto') {
     if (typeof api !== 'function' || hubState.saving) return;
     hubState.saving = true;
+    snapshotSeq++;
     var statusMsg = document.getElementById('smhSaveStatus');
     if (statusMsg) statusMsg.textContent = '保存中…';
     try {
       var payload = buildSavePayloadFromDom();
+      var edits = fallbackEdits;
+      var draftError = '';
+      // 任务开关和预判设置独立保存。只有明确点击保存或测速才提交备用地址。
+      if (edits && action !== 'auto' && payload.semanticAux.backend === 'openai-compatible') {
+        try {
+          payload.semanticAux.openaiFallbacks = readFallbacks();
+          payload.semanticAux.openaiFallbacksRevision = fallbackRevision;
+          fallbackList.inert = true;
+          addFallback.disabled = true;
+        } catch (err) {
+          if (action === 'test') throw err;
+          draftError = '，' + err.message;
+        }
+      }
       var res = await api('/api/small-model-hub', 'POST', payload);
+      if (!res?.ok) throw new Error(res?.error || '未能保存配置');
       var keyEl = document.getElementById('smhOpenaiKey');
       if (keyEl) keyEl.value = '';
-      if (res && res.ok) {
-        applyHubSnapshotToDom(res);
-        if (statusMsg) statusMsg.textContent = '已生效';
-        if (toastText && typeof showConsoleToast === 'function') showConsoleToast(toastText);
+      if (payload.semanticAux.openaiFallbacks) {
+        fallbackRevision = res.semanticAux.openaiFallbacksRevision;
+        if (edits === fallbackEdits) fallbackEdits = 0;
       }
+      applyHubSnapshotToDom(res);
+      if (fallbackEdits) {
+        var pending = '其他设置已生效，备用列表未保存' + draftError;
+        if (statusMsg) statusMsg.textContent = pending;
+        if (typeof showConsoleToast === 'function') showConsoleToast(pending);
+        return false;
+      }
+      if (statusMsg) statusMsg.textContent = '已生效';
+      if (toastText && typeof showConsoleToast === 'function') showConsoleToast(toastText);
+      return true;
     } catch (err) {
       if (statusMsg) statusMsg.textContent = '保存失败：' + (err?.message || err);
       if (typeof showConsoleToast === 'function') showConsoleToast('❌ 小模型配置保存失败：' + (err?.message || err));
     } finally {
+      if (fallbackList?.inert) {
+        fallbackList.inert = false;
+        updateFallbackOrder();
+      }
       hubState.saving = false;
     }
   }
@@ -325,6 +420,31 @@
     var panel = document.getElementById('smallModelHubPanel');
     if (!panel || panel.dataset.smhBound === '1') return;
     panel.dataset.smhBound = '1';
+    addFallback?.addEventListener('click', function () {
+      if (fallbackList.children.length >= 5) return;
+      appendFallback({});
+      fallbackEdits++;
+      updateFallbackOrder();
+      fallbackList.lastElementChild.querySelector('[type=url]').focus();
+    });
+    document.getElementById('smhReloadFallbacks')?.addEventListener('click', async function () {
+      if (hubState.saving) return;
+      const edits = fallbackEdits;
+      if (edits && !await uiConfirm('放弃未保存的备用模型草稿并重载最新列表？')) return;
+      if (hubState.saving || edits !== fallbackEdits) return;
+      const seq = ++snapshotSeq;
+      const status = document.getElementById('smhSaveStatus');
+      try {
+        const res = await api('/api/small-model-hub');
+        if (seq !== snapshotSeq || edits !== fallbackEdits) return;
+        const sem = res?.semanticAux;
+        if (!res?.ok || !Array.isArray(sem?.openaiFallbacks) || !sem.openaiFallbacksRevision) throw new Error();
+        loadFallbackRows(sem);
+        status.textContent = '已重载备用列表';
+      } catch {
+        if (seq === snapshotSeq) status.textContent = '重载失败，已保留草稿';
+      }
+    });
 
     document.getElementById('smhModelSelect')?.addEventListener('change', function () {
       syncCustomOpenaiVisibility();
@@ -360,18 +480,19 @@
     });
 
     document.getElementById('smhOpenaiSaveBtn')?.addEventListener('click', function () {
-      void saveSmallModelHub('✅ 自定义小模型 API 已保存生效');
+      void saveSmallModelHub('✅ 自定义小模型 API 已保存生效', 'save');
     });
 
     document.getElementById('smhTestBtn')?.addEventListener('click', async function () {
       if (typeof api !== 'function') return;
       var statusMsg = document.getElementById('smhSaveStatus');
-      if (statusMsg) statusMsg.textContent = '测速中…';
       try {
-        await saveSmallModelHub('');
-        var r = await api('/api/semantic-aux/test', 'POST', {});
+        if (!await saveSmallModelHub('', 'test')) return;
+        if (statusMsg) statusMsg.textContent = '测速中…';
+        var r = await api('/api/semantic-aux/test', 'POST', { openaiFallbacksRevision: fallbackRevision });
         if (r && r.chat && r.chat.ok) {
-          var txt = '连通正常 (' + r.chat.model + ' · ' + r.chat.latencyMs + 'ms)';
+          var prefix = r.chat.position ? '#' + r.chat.position + ' ' : '';
+          var txt = '连通正常 (' + prefix + r.chat.model + ' · ' + r.chat.latencyMs + 'ms)';
           if (statusMsg) statusMsg.textContent = txt;
           if (typeof showConsoleToast === 'function') showConsoleToast('✅ 小模型' + txt);
         } else {
@@ -385,10 +506,11 @@
     });
 
     document.getElementById('smhResetStatsBtn')?.addEventListener('click', async function () {
-      if (typeof api !== 'function') return;
+      if (typeof api !== 'function' || hubState.saving) return;
+      var seq = ++snapshotSeq;
       try {
         var r = await api('/api/small-model-hub', 'POST', { resetStats: true });
-        if (r && r.ok) {
+        if (seq === snapshotSeq && r?.ok) {
           applyHubSnapshotToDom(r);
           if (typeof showConsoleToast === 'function') showConsoleToast('✅ 已清空唤醒预判统计');
         }
