@@ -785,6 +785,7 @@ export function createSnapshotAndNoticesRuntime({
     ['image/webp', 'webp'], ['image/gif', 'gif'],
   ]);
   const imageLoads = new Map();
+  const warmedImages = new Map();
   const imageWrites = new Map();
   let nextCleanupAt = 0;
 
@@ -806,9 +807,14 @@ export function createSnapshotAndNoticesRuntime({
     }
   }
 
-  function loadSnapshotImages(key, messageId, items) {
-    const id = JSON.stringify([key, messageId, items]);
+  function loadSnapshotImages(key, messageId, items, warm = false) {
+    const id = crypto.createHash('sha256').update(JSON.stringify([key, messageId, items])).digest('hex');
     if (imageLoads.has(id)) return imageLoads.get(id);
+    const cached = warmedImages.get(id);
+    if (cached && cached.until > Date.now()) {
+      return { ready: cached.paths.map(filePath => ({ messageId, filePath })), done: Promise.resolve() };
+    }
+    warmedImages.delete(id);
     const dir = path.join(STATE_DIR, 'media-cache');
     const entry = { ready: [] };
     const seen = new Set();
@@ -838,6 +844,11 @@ export function createSnapshotAndNoticesRuntime({
     entry.done = Promise.resolve().then(async () => {
       const fetched = await fetchMediaData(items, { sessionKey: key, onImage });
       for (const item of fetched || []) await onImage(item);
+      // Only retain paths from complete intake prefetches across the merge window.
+      if (warm && entry.ready.length === items.length) {
+        if (warmedImages.size >= 128) warmedImages.delete(warmedImages.keys().next().value);
+        warmedImages.set(id, { until: Date.now() + 3000, paths: entry.ready.map(row => row.filePath) });
+      }
     }).catch(() => {}).finally(() => {
       imageLoads.delete(id);
       if (entry.ready.length) void trimImageCache(dir).catch(() => {});
@@ -853,7 +864,7 @@ export function createSnapshotAndNoticesRuntime({
       .filter((it) => it && !['video', 'record', 'audio'].includes(it.kind))
       .slice(0, Math.max(1, Number(maxImages) || 2));
     if (!items.length) return null;
-    return loadSnapshotImages(key, messageRef, items);
+    return loadSnapshotImages(key, messageRef, items, true);
   }
 
   async function preCacheWakeSnapshotImages(key, wakeSnapshot, { maxImages = 2, timeoutMs = 2200, timing = null } = {}) {
@@ -1090,7 +1101,7 @@ export function createSnapshotAndNoticesRuntime({
         : null;
       if (deltaSeen) {
         const anchorKeep = Math.max(0, Math.min(maxRecent, Number(opts?.deltaAnchorRecent ?? 2) || 0));
-        const seenAnchors = recentCandidates.filter((m) => Number.isSafeInteger(m?.seq) && deltaSeen.has(m.seq)).slice(-anchorKeep);
+        const seenAnchors = anchorKeep ? recentCandidates.filter((m) => Number.isSafeInteger(m?.seq) && deltaSeen.has(m.seq)).slice(-anchorKeep) : [];
         const anchorSet = new Set(seenAnchors);
         recentCandidates = recentCandidates.filter((m) => !Number.isSafeInteger(m?.seq) || !deltaSeen.has(m.seq) || anchorSet.has(m));
       }

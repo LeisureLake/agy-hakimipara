@@ -535,7 +535,12 @@ export function extractStreamableFastReplyPrefix(rawPartialText, {
     if (allowSentenceSplit) {
       const sentenceFirst = extractSafeSentencePrefix(
         bodyPortion,
-        guidedWake ? { minFirstChars: 6, minTrailingChars: 4, allowClauseSplit: true } : undefined,
+        guidedWake ? {
+          minFirstChars: 6,
+          // Three unambiguous Han characters after a full stop confirm the next sentence.
+          minTrailingChars: /。\s*\p{Script=Han}{3}$/u.test(bodyPortion) ? 3 : 4,
+          allowClauseSplit: true,
+        } : undefined,
       );
       if (sentenceFirst) {
         return {

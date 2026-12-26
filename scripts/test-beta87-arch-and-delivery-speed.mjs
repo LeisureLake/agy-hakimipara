@@ -293,6 +293,12 @@ test('5. [提速 1 & 2] 外部 OpenAI/Gemini 后端 6+4 流式首泡抢发与 10
   assert.equal(defaultCut.completedBubbles.length, 0, '传统 8+6 阈值在 7+4 字时尚未切泡');
   assert.deepEqual(guidedCut.completedBubbles, ['好呀，马上看！']);
   assert.equal(guidedCut.throughSeq, 18);
+  const split = text => extractStreamableFastReplyPrefix('<cat-reply seq="18">' + text,
+    { allowSentenceSplit: true, guidedWake: true }).completedBubbles;
+  assert.deepEqual(split('我也很想你呀。今天过'), ['我也很想你呀。']);
+  for (const text of ['我也很想你呀。今天', '我也很想你呀。123', '我也很想你呀！今天过', '我也很想你呀。。今天过']) {
+    assert.deepEqual(split(text), []);
+  }
 
   // 闭合短单泡在 guidedWake=true 下放宽至 160 字即刻流式直出
   const closed90 = `<cat-reply seq="19">${'喵呜开心转圈圈'.repeat(11)}</cat-reply>`;

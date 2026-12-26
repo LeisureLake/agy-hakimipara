@@ -1796,3 +1796,49 @@ test('拦截钩子存在时合并期只预热连接和额度，不提前读取�
     clearTimeout(env.st.pendingWakeTimer);
   }
 });
+test('完成的图片预热仅复用于相同会话、消息和媒体，过期后重取', async t => {
+  const dir = await fs.promises.mkdtemp(path.join(os.tmpdir(), 'hakimi-warm-'));
+  let calls = 0;
+  const media = [{ kind: 'image', file: 'a' }];
+  const runtime = createSnapshotAndNoticesRuntime({
+    STATE_DIR: dir,
+    findMessageMedia: () => media,
+    fetchMediaData: async () => [{ mimeType: 'image/png', data: Buffer.from(String(++calls)).toString('base64') }],
+  });
+  const read = (key, messageId) => runtime.preCacheWakeSnapshotImages(key, { messages: [{ messageId }] });
+  try {
+    await runtime.warmIncomingMediaForWake('qq:private:1', 'm', media).done;
+    const [img] = await read('qq:private:1', 'm');
+    assert.equal(await fs.promises.readFile(img.filePath, 'utf8'), '1');
+    assert.equal(calls, 1);
+    await read('qq:private:2', 'm');
+    await read('qq:private:1', 'other');
+    media[0].file = 'replacement';
+    await read('qq:private:1', 'm');
+    assert.equal(calls, 4);
+    media[0].file = 'a';
+    const later = Date.now() + 3001;
+    t.mock.method(Date, 'now', () => later);
+    await read('qq:private:1', 'm');
+    assert.equal(calls, 5);
+  } finally {
+    await fs.promises.rm(dir, { recursive: true, force: true, maxRetries: 3 });
+  }
+});
+
+test('简单私聊只省略模型已读锚点，未读历史和回忆问题保留', async () => {
+  for (const [text, enabled, keep] of [['什么是CPU', true, false], ['什么是CPU', false, true], ['还记得上次吗', true, true]]) {
+    const env = buildEndToEndPromptPipeline({ key: 'qq:private:88', promptDiet: false });
+    env.cfg.socialV2.fastPath.dynamicPromptBudget = enabled;
+    Object.assign(env.sessionStats, { conversationId: 'active', convTurns: 1 });
+    env.pushIncoming(6, '好友', '未展示');
+    env.pushIncoming(7, '好友', '已展示');
+    env.snapRuntime.acknowledgeMessagesV2(env.st, 7);
+    env.st.modelSeenSeqs = new Set([7]);
+    env.pushIncoming(8, '好友', text);
+    await env.queueRuntime.deliverPromptNow(env.key, '', { wakeReason: 'private' });
+    const snap = extractSnapshotFromPrompt(env.dispatchedPrompts.at(-1));
+    assert.ok(snap.recent.some(row => row.seq === 6));
+    assert.equal(snap.recent.some(row => row.seq === 7), keep);
+  }
+});

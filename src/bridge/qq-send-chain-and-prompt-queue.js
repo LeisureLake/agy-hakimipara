@@ -1,5 +1,5 @@
 import { isExternalChatBackendMode } from '../external-chat-backend.js';
-import { canBudgetHistory } from './simple-question-budget.js';
+import { canBudgetHistory, classifyTurnComplexity } from './simple-question-budget.js';
 import { attachReplyTicket } from './reply-ticket.js';
 import { passesMemoryQueryGate } from '../bm25-search.js';
 import { AsyncLocalStorage } from 'node:async_hooks';
@@ -1014,6 +1014,17 @@ export function createSendChainAndPromptQueue(deps) {
         && wakeState.modelSeenSeqs.size > 0,
       );
       const effectiveWakeTriggerSeq = Number(opts.triggerSeq || opts.retry?.triggerSeq || (typeof wakeReasonSeq === 'function' ? wakeReasonSeq(opts.wakeReason) : 0) || 0) || 0;
+      let deltaAnchorRecent = 2;
+      const only = wakeState.unread?.length === 1 ? wakeState.unread[0] : null;
+      if (useDeltaSeenFilter && cfg.socialV2?.fastPath?.enabled !== false
+        && cfg.socialV2?.fastPath?.dynamicPromptBudget === true && cfg.socialV2?.fastPath?.simpleQuestionCompact !== false
+        && !providerActive && !opts.retry && !opts.lookupContinuation && !opts.media?.length
+        && opts.wakeReason === 'private' && isPrivateSessionKey(key)
+        && only && !only.isSelf && !only.recalled && !only.replyToMessageId && !only.hasForward && !only.forwardIds?.length
+        && !only.hasMedia && !only.media?.length && only.plain && only.plain === only.text) {
+        const budget = classifyTurnComplexity(only.plain);
+        deltaAnchorRecent = Math.min(deltaAnchorRecent, budget.maxRecentMessages);
+      }
       wakeSnapshot = buildWakeSnapshotV2(
         key,
         {
@@ -1021,7 +1032,7 @@ export function createSendChainAndPromptQueue(deps) {
           wakeReason: opts.wakeReason,
           ...(effectiveWakeTriggerSeq > 0 ? { triggerSeq: effectiveWakeTriggerSeq } : {}),
           minRecentAfterSeq: dietEligible ? Number(dietCursor.lastDeliveredSeq) || 0 : 0,
-          ...(useDeltaSeenFilter ? { deltaSeenSeqs: wakeState.modelSeenSeqs, deltaAnchorRecent: 2 } : {}),
+          ...(useDeltaSeenFilter ? { deltaSeenSeqs: wakeState.modelSeenSeqs, deltaAnchorRecent } : {}),
         },
       );
       if (isAgyBackend && opts.scheduledAt && opts.wakeAt && wakeSnapshot?.messages?.length) {
