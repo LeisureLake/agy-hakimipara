@@ -633,7 +633,7 @@ export function buildMemoryOverview(ctx, { groupId = '', scope = '', factQuery =
       ORDER BY updated_at DESC LIMIT 50
     `).all();
   }
-  const profiles = listProfiles({ groupId, limit: 60 });
+  const profiles = listProfiles({ groupId, limit: 200 });
   return {
     ok: true,
     dbPath,

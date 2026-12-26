@@ -508,10 +508,10 @@ function getFilteredMemProfiles() {
   const baseList = selected ? matching : mergeProfilesByUser(matching, ['friends', 'wechat_friends', 'dm'].includes(filter));
   const q = memUiState.search.trim().toLowerCase();
   const filtered = baseList.filter((p) => {
-    if (memUiState.filter === 'summary' && !String(p.summary || '').trim()) return false;
+    if (memUiState.filter === 'summary' && !String(p.summary || p.dmSummary || '').trim()) return false;
     if (memUiState.filter === 'tags' && !(Array.isArray(p.tags) && p.tags.length > 0)) return false;
     if (q) {
-      const hay = `${p.remark || ''} ${p.nickname || ''} ${p.qqNickname || ''} ${p.userId || ''} ${p.groupId || ''} ${p.groupName || ''} ${p._mergedScopeLabel || ''} ${p.summary || ''} ${(p.tags || []).join(' ')} ${(p.aliases || []).join(' ')}`.toLowerCase();
+      const hay = `${p.remark || ''} ${p.nickname || ''} ${p.qqNickname || ''} ${p.userId || ''} ${p.groupId || ''} ${p.groupName || ''} ${p._mergedScopeLabel || ''} ${p.summary || ''} ${p.dmSummary || ''} ${(p.tags || []).join(' ')} ${(p.aliases || []).join(' ')}`.toLowerCase();
       if (!hay.includes(q)) return false;
     }
     return true;
@@ -1239,12 +1239,20 @@ function renderMemDetailPane(overrideProfile = null, fetchDetail = true, preserv
       }, 3000);
       return;
     }
-    const r = await api('/api/memory-v2/profile-delete', 'POST', { groupId: prof.groupId, userId: prof.userId });
+    const scopes = Array.isArray(prof._scopes) && prof._scopes.length > 1
+      ? prof._scopes.map((s) => ({ groupId: s.groupId, userId: s.userId || prof.userId }))
+      : [{ groupId: prof.groupId, userId: prof.userId }];
+    const r = await api('/api/memory-v2/profile-delete', 'POST', {
+      groupId: prof.groupId,
+      userId: prof.userId,
+      scopes,
+      cascade: true,
+    });
     if (r?.ok || r?.deletedRow) {
-      showConsoleToast(r.ok ? '🗑 已删除该群友画像档案' : '⚠️ 档案已删除，但未能保存好友隐藏状态');
+      showConsoleToast(r.ok ? `🗑 已删除该成员档案与关联记忆（${scopes.length} 个作用域）` : '⚠️ 档案已删除，但未能保存好友隐藏状态');
       memUiState.selectedKey = '';
       memUiState.memberDetail = null;
-      void refreshSqliteMemoryOverview();
+      void refreshSqliteMemoryOverview({ force: true });
     } else {
       showConsoleToast(r?.error || '⚠️ 删除未生效或档案已不存在');
     }
@@ -1825,7 +1833,7 @@ function renderMemMemberList({ skipDetailRender = false } = {}) {
     const origNick = cleanRealNick(p.qqNickname) || cleanRealNick(p.nickname);
     const uidText = String(p.userId || '').startsWith('name:') ? '仅昵称' : p.userId;
     const tagStr = p.tags?.length ? p.tags.slice(0, 3).map((t) => `#${t}`).join(' ') : '';
-    const snippet = p.summary || tagStr || (p.isFriend && !p.msgCount ? `${isMemWechat(p) ? '微信' : 'QQ'} 好友（可点击补充公开/私聊印象）` : '暂无摘要与标签，点击右侧可编辑');
+    const snippet = p.summary || p.dmSummary || tagStr || (p.isFriend && !p.msgCount ? `${isMemWechat(p) ? '微信' : 'QQ'} 好友（可点击补充公开/私聊印象）` : '暂无摘要与标签，点击右侧可编辑');
     const subParts = [
       p.remark && origNick && p.remark !== origNick ? `昵称:${origNick}` : '',
       uidText,
@@ -2047,7 +2055,7 @@ function applySqliteMemoryOverviewData(r, { skipDetailRender = false, loadActive
   if (memUiState.topTab === 'dlq') void loadMemDlqTab();
 }
 
-async function refreshSqliteMemoryOverview({ skipDetailRender = false } = {}) {
+async function refreshSqliteMemoryOverview({ skipDetailRender = false, force = false } = {}) {
   const semSec = document.getElementById('section-semantic-aux');
   if (semSec && !semSec.hidden && typeof loadSemanticAuxPanel === 'function') void loadSemanticAuxPanel();
   if (memUiState.topTab === 'users') { if (typeof loadMemIdentityLinksPanel === 'function') void loadMemIdentityLinksPanel(); if (typeof loadMemLinkedGroupsPanel === 'function') void loadMemLinkedGroupsPanel(); }
@@ -2063,12 +2071,12 @@ async function refreshSqliteMemoryOverview({ skipDetailRender = false } = {}) {
   ) {
     void loadMemStarmapTab({ softRefresh: false });
   }
-  if (!memUiState.overview && typeof __ovLastMemOverview === 'object' && __ovLastMemOverview?.ok) {
+  if (!force && !memUiState.overview && typeof __ovLastMemOverview === 'object' && __ovLastMemOverview?.ok) {
     try {
       applySqliteMemoryOverviewData(__ovLastMemOverview, { skipDetailRender: true, loadActiveSubTab: false, isOptimisticWarm: true });
     } catch {}
   }
-  if (__memOverviewInFlightPromise && (Date.now() - __memOverviewInFlightAt) < 600) {
+  if (!force && __memOverviewInFlightPromise && (Date.now() - __memOverviewInFlightAt) < 600) {
     return __memOverviewInFlightPromise;
   }
   if (__memOverviewRetryTimer) {

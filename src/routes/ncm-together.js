@@ -193,10 +193,6 @@ export function createNcmTogetherRoutes(ctx) {
       }
       const body = req.method === 'POST' ? await readBody() : {};
       const key = String(body?.key || url.searchParams.get('key') || '').trim();
-      if (req.headers['x-agent-token'] !== undefined && !key) {
-        sendJson({ ok: false, error: 'agent token 无效或缺少绑定会话 key' }, 403);
-        return true;
-      }
       const ncmAuth = verifyAgentRouteAuth(req, ctx, { key });
       if (!ncmAuth.ok) {
         sendJson({ ok: false, error: ncmAuth.error }, ncmAuth.status || 403);

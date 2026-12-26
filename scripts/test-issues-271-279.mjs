@@ -887,3 +887,48 @@ test('Issue #288: 大群纯围观好感封顶 8 分、未整理画像独立查�
     fs.rmSync(dir, { recursive: true, force: true });
   }
 });
+
+test('Issues #296, #294, #284, #289: Wiki 跨群隔离、级联删档、手账通道提取、bot承诺核销与 ncm/冬装完整性', async () => {
+  const { createSqliteMemoryEngine } = await import('../src/memory-sqlite.js');
+  const { matchCompletedPromises } = await import('../src/cat-memory-v20.js');
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'hakimi-296-'));
+  const store = createSqliteMemoryEngine({ stateDir: dir, log() {} });
+  try {
+    const now = Date.now();
+    // 1) 非私聊成员 Wiki 严格按群 scope 隔离，不得跨群串线
+    store.upsertProfile({ groupId: '1001', userId: '5001', nickname: '阿明', summary: '群A成员', nowMs: now });
+    store.upsertProfile({ groupId: '2002', userId: '5001', nickname: '阿明', summary: '群B成员', nowMs: now });
+    store.addFact({ scope: 'group:1001', ownerUid: '5001', category: '喜好', content: '阿明在群A喜欢喝拿铁', importance: 4, nowMs: now });
+    store.addFact({ scope: 'group:2002', ownerUid: '5001', category: '喜好', content: '阿明在群B养了一只布偶猫', importance: 4, nowMs: now });
+    store.rebuildWikiPages(now);
+    const wikiA = store.getWikiPage('member:1001:5001');
+    assert.ok(wikiA?.markdown?.includes('拿铁'), '群A成员Wiki应包含群A事实');
+    assert.equal(wikiA?.markdown?.includes('布偶猫'), false, '群A成员Wiki绝不可混入群B事实');
+
+    // 2) deleteProfile(cascade: true) 事务级联清理事实与成员Wiki
+    const delOk = store.deleteProfile({ groupId: '1001', userId: '5001', cascade: true });
+    assert.equal(delOk, true);
+    assert.equal(store.getWikiPage('member:1001:5001'), null, '级联删档必须同时清理成员Wiki');
+    const remFacts = (store.getOverview({ scope: 'group:1001' }).facts || []).filter((f) => String(f.ownerUid || '') === '5001');
+    assert.equal(remFacts.length, 0, '级联删档必须同时清理该作用域记忆事实');
+
+    // 3) matchCompletedPromises 允许核销 actor=bot 的承诺
+    const matched = matchCompletedPromises('昨天答应你的脚本已经写完了', [
+      { id: 77, actor: 'bot', content: '帮你写脚本' },
+    ]);
+    assert.deepEqual(matched, [77]);
+
+    // 4) 源码静态校验：#294 ncm-together 移除多余 403 拦截、#284 parity-helpers 不把 remark 写入 displayName、#289 冬装失败保持可重试、#296 极速通道提取手账
+    const ncmRoute = fs.readFileSync(new URL('../src/routes/ncm-together.js', import.meta.url), 'utf8');
+    assert.equal(ncmRoute.includes("req.headers['x-agent-token'] !== undefined && !key"), false);
+    const paritySrc = fs.readFileSync(new URL('../src/whale/parity-helpers.js', import.meta.url), 'utf8');
+    assert.equal(paritySrc.includes('displayName: name || remark || wxid'), false);
+    const petUpdSrc = fs.readFileSync(new URL('../sidecars/pet/lib/updater.mjs', import.meta.url), 'utf8');
+    assert.ok(petUpdSrc.includes('outfit_assets_incomplete'));
+    const muxSrc = fs.readFileSync(new URL('../src/bridge/mux-and-notice-runtime.js', import.meta.url), 'utf8');
+    assert.ok(muxSrc.includes('applyRoleBondTagsForSession'));
+  } finally {
+    store.close();
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+});

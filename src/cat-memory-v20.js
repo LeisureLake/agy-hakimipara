@@ -259,8 +259,8 @@ const OWNER_PROMISE_PATTERNS = [
   /(?:我们|咱们)?(?:约好了?|说好了?)([^，。！？!?~～\n]{3,28})/,
 ];
 const BOT_PROMISE_PATTERNS = [
-  /我(?:答应你|记下了|帮你记着|到时候提醒你|明早叫你|准时叫你)([^，。！？!?~～\n]{2,28})/,
-  /(?:一言为定|说好了|拉钩)[，, ]*([^，。！？!?~～\n]{3,26})/,
+  /我(?:答应你|帮你记着|到时候提醒你|明早叫你|准时叫你)([^，。！？!?~～\n]{3,28})/,
+  /(?:一言为定|拉钩)[，, ]*((?:明天|明早|明晚|今晚|后天|周末|下周|\d{1,2}点)[^，。！？!?~～\n]{2,26})/,
 ];
 
 /**
@@ -311,7 +311,7 @@ export function matchCompletedPromises(text = '', openPromises = []) {
   const msgTokens = new Set(tokenizeMultilingual(s).filter((t) => t.length >= 2 && !PROMISE_GENERIC_TOKEN_RE.test(t)));
   const matchedIds = [];
   for (const p of openPromises) {
-    if (!p || !p.id || !p.content || p.actor === 'bot') continue;
+    if (!p || !p.id || !p.content) continue;
     const pTokens = tokenizeMultilingual(p.content).filter((t) => t.length >= 2 && !PROMISE_GENERIC_TOKEN_RE.test(t));
     if (!pTokens.length) continue;
     let hits = 0;

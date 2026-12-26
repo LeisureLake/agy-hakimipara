@@ -447,6 +447,9 @@ export function createMuxAndNoticeRuntime({
                         stStream.sleepTagNoted = true;
                         onOwnerRawSleepTagV2?.(key);
                       }
+                      if (typeof sqliteMemory?.applyRoleBondTagsForSession === 'function') {
+                        try { sqliteMemory.applyRoleBondTagsForSession(key, String(rawBubble || '')); } catch {}
+                      }
                       let cleanMsg = truncateText(stripHiddenProactiveTags(rawBubble), maxCharsStream);
                       const guardRes = evaluateReplyGuard(cleanMsg, { shouldAudit: shouldAuditKey(key), hasKnownTokenFragment });
                       if (!guardRes.allowed || (shouldAuditKey(key) && SENSITIVE_RE.test(cleanMsg))) {
@@ -725,6 +728,12 @@ export function createMuxAndNoticeRuntime({
                             : reconciledRawMessages.slice(0, maxMsgs));
                         if (!streamSt?.sleepTagNoted && cappedRaw.some((m) => /\[sleep\]/i.test(String(m || '')))) {
                           onOwnerRawSleepTagV2?.(key);
+                        }
+                        if (typeof sqliteMemory?.applyRoleBondTagsForSession === 'function') {
+                          const toExtract = streamedRawCnt > 0 ? cappedRaw.slice(streamedRawCnt) : cappedRaw;
+                          for (const rawM of toExtract) {
+                            try { sqliteMemory.applyRoleBondTagsForSession(key, String(rawM || '')); } catch {}
+                          }
                         }
                         const allSanitized = cappedRaw.map((m) => truncateText(stripHiddenProactiveTags(m), maxChars)).filter(Boolean);
                         let failedFastGuardRes = null;

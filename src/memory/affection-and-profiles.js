@@ -239,12 +239,27 @@ export function createAffectionAndProfileMethods({
           uid,
         );
       }
+    } else if (gid === privGid && (cleanDmNick !== null || cleanDmRel !== null || cleanDmSum !== null)) {
+      // 反向同步：更新权威 private 行时同步刷新同平台群行上的 dm_* 缓存，防止单群视图读到过期私聊摘要
+      const isWcPriv = privGid === 'wechat:private';
+      const setParts = [];
+      const syncParams = [];
+      if (cleanDmNick !== null) { setParts.push('dm_nickname = ?'); syncParams.push(cleanDmNick); }
+      if (cleanDmRel !== null) { setParts.push('dm_relation = ?'); syncParams.push(cleanDmRel); }
+      if (cleanDmSum !== null) { setParts.push('dm_summary = ?'); syncParams.push(cleanDmSum); }
+      if (setParts.length) {
+        db.prepareCached(`
+          UPDATE member_profiles SET ${setParts.join(', ')}, updated_at = ?
+          WHERE user_id = ? AND group_id <> ?
+            AND (${isWcPriv ? "LOWER(group_id) LIKE 'wechat:%'" : "LOWER(group_id) NOT LIKE 'wechat:%'"})
+        `).run(...syncParams, nowMs, uid, privGid);
+      }
     }
     writeAudit('update', 'profile', formatProfileScope(gid, uid), uid, `更新画像 ${cleanName || uid}`, nowMs);
     return true;
   }
 
-  function deleteProfile({ groupId = '', userId = '' } = {}) {
+  function deleteProfile({ groupId = '', userId = '', cascade = false } = {}) {
     if (isClosed()) return false;
     const gid = normalizeProfileGroupId(groupId);
     const rawUid = String(userId || '').trim();
@@ -252,8 +267,45 @@ export function createAffectionAndProfileMethods({
     const uid = rawUid.startsWith('name:') ? rawUid : (digitUid || rawUid);
     if (!gid || !uid) return false;
     markProfileDeleted(gid, uid);
-    const res = db.prepareCached(`DELETE FROM member_profiles WHERE group_id = ? AND user_id = ?`).run(gid, uid);
-    return Number(res.changes) > 0;
+    const nowMs = Date.now();
+    const scopeKey = formatProfileScope(gid, uid);
+    const compatScopes = [scopeKey];
+    if (scopeKey.startsWith('group:') || scopeKey.startsWith('private:')) compatScopes.push(`qq:${scopeKey}`);
+    else if (scopeKey.startsWith('qq:group:') || scopeKey.startsWith('qq:private:')) compatScopes.push(scopeKey.slice(3));
+    const scopeHolders = compatScopes.map(() => '?').join(', ');
+    let deleted = false;
+    db.exec('BEGIN IMMEDIATE');
+    try {
+      const res = db.prepareCached(`DELETE FROM member_profiles WHERE group_id = ? AND user_id = ?`).run(gid, uid);
+      deleted = Number(res.changes) > 0;
+      db.prepareCached(`DELETE FROM memory_wiki WHERE wiki_key = ?`).run(`member:${gid}:${uid}`);
+      if (cascade) {
+        const factIds = db.prepareCached(`
+          SELECT id FROM memory_facts
+          WHERE owner_uid = ? AND scope IN (${scopeHolders})
+        `).all(uid, ...compatScopes).map((r) => r.id);
+        if (factIds.length) {
+          const fHolders = factIds.map(() => '?').join(', ');
+          try { db.prepareCached(`DELETE FROM memory_embeddings WHERE fact_id IN (${fHolders})`).run(...factIds); } catch {}
+          try { db.prepareCached(`DELETE FROM memory_conflicts WHERE existing_fact_id IN (${fHolders}) OR candidate_fact_id IN (${fHolders})`).run(...factIds, ...factIds); } catch {}
+          db.prepareCached(`DELETE FROM memory_facts WHERE id IN (${fHolders})`).run(...factIds);
+        }
+        try { db.prepareCached(`DELETE FROM member_relations WHERE group_id = ? AND (from_uid = ? OR to_uid = ?)`).run(gid, uid, uid); } catch {}
+        try { db.prepareCached(`DELETE FROM member_affection_logs WHERE group_id = ? AND user_id = ?`).run(gid, uid); } catch {}
+        try { db.prepareCached(`DELETE FROM cat_promises WHERE owner_uid = ? AND scope IN (${scopeHolders})`).run(uid, ...compatScopes); } catch {}
+        try { db.prepareCached(`DELETE FROM cat_special_days WHERE owner_uid = ? AND scope IN (${scopeHolders})`).run(uid, ...compatScopes); } catch {}
+        try { db.prepareCached(`DELETE FROM memory_dlq WHERE scope IN (${scopeHolders})`).run(...compatScopes); } catch {}
+        if (isPrivateProfileGroupId(gid)) {
+          try { db.prepareCached(`DELETE FROM raw_events WHERE scope IN (${scopeHolders})`).run(...compatScopes); } catch {}
+        }
+      }
+      writeAudit('delete', 'profile', scopeKey, uid, `${cascade ? '级联清除' : '删除'}画像 ${uid}`, nowMs);
+      db.exec('COMMIT');
+    } catch (err) {
+      try { db.exec('ROLLBACK'); } catch {}
+      throw err;
+    }
+    return deleted;
   }
 
   function listMemberEvents({ groupId = '', userId = '', limit = 30 } = {}) {

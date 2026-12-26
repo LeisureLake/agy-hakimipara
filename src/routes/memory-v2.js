@@ -1254,21 +1254,34 @@ export function createMemoryV2Routes(ctx) {
       const body = await readBody();
       const groupId = normalizeProfileGroupId(body?.groupId);
       const userId = String(body?.userId || '').trim();
+      const cascade = body?.cascade === true;
+      const scopeList = Array.isArray(body?.scopes) && body.scopes.length
+        ? body.scopes.map((s) => ({
+            groupId: normalizeProfileGroupId(s?.groupId ?? s),
+            userId: String(s?.userId || userId || '').trim(),
+          })).filter((s) => s.groupId && s.userId)
+        : (groupId && userId ? [{ groupId, userId }] : []);
       let dismissed = false;
-      if (isPrivateProfile(groupId) && userId) {
-        try {
-          // 先持久化隐藏键。离线时以尚未删除的档案为依据，写盘失败后仍可原样重试。
-          const allowMissing = Boolean(sqliteMemory.hasProfile?.({ groupId, userId }));
-          dismissed = Boolean((groupId === 'private' && /^\d+$/.test(userId) && dismissFriendProfile(userId))
-            || dismissFriendProfile(contactCompositeKey(profilePlatform(groupId), userId), { allowMissing }));
-        } catch {
-          sendJson({ ok: false, deletedRow: false, dismissed: false, error: '未能保存好友隐藏状态，档案未删除，请重试' }, 500, { safeError: true });
-          return true;
+      for (const sc of scopeList) {
+        if (isPrivateProfile(sc.groupId) && sc.userId) {
+          try {
+            // 先持久化隐藏键。离线时以尚未删除的档案为依据，写盘失败后仍可原样重试。
+            const allowMissing = Boolean(sqliteMemory.hasProfile?.({ groupId: sc.groupId, userId: sc.userId }));
+            const did = Boolean((sc.groupId === 'private' && /^\d+$/.test(sc.userId) && dismissFriendProfile(sc.userId))
+              || dismissFriendProfile(contactCompositeKey(profilePlatform(sc.groupId), sc.userId), { allowMissing }));
+            if (did) dismissed = true;
+          } catch {
+            sendJson({ ok: false, deletedRow: false, dismissed: false, error: '未能保存好友隐藏状态，档案未删除，请重试' }, 500, { safeError: true });
+            return true;
+          }
         }
       }
-      const deletedRow = sqliteMemory.deleteProfile({ groupId, userId });
-      sqliteMemory.markProfileDeleted?.(groupId, userId);
-      sendJson({ ok: Boolean(deletedRow || dismissed), deletedRow, dismissed });
+      let deletedRow = false;
+      for (const sc of scopeList) {
+        if (sqliteMemory.deleteProfile({ groupId: sc.groupId, userId: sc.userId, cascade })) deletedRow = true;
+        sqliteMemory.markProfileDeleted?.(sc.groupId, sc.userId);
+      }
+      sendJson({ ok: Boolean(deletedRow || dismissed), deletedRow, dismissed, deletedCount: scopeList.length });
       return true;
     }
 

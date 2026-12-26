@@ -852,11 +852,15 @@ export function createSqliteMemoryEngine({
         }
       }
       if (isSelf) {
-        applyRoleBondTagsForSession(sc, cleanText, { userId: uid, nowMs: now });
+        const privPeerMatch = /^(?:(?:qq|wechat):)?private:(.+)$/i.exec(sc);
+        const peerUidForSelf = privPeerMatch ? String(privPeerMatch[1] || '').trim() : '';
+        if (peerUidForSelf || isDesktopPet) {
+          applyRoleBondTagsForSession(sc, cleanText, { userId: peerUidForSelf, nowMs: now });
+        }
         recordSelfFactsFromReply(cleanText, { scope: 'global', nowMs: now });
         const botPromises = extractPromisesFromText(cleanText, { isSelf: true, nowMs: now });
         for (const bp of botPromises) {
-          addPromise({ scope: sc, ownerUid: uid, actor: 'bot', content: bp.content, sourceQuote: bp.sourceQuote, dueAt: bp.dueAt, nowMs: now });
+          addPromise({ scope: sc, ownerUid: peerUidForSelf, actor: 'bot', content: bp.content, sourceQuote: bp.sourceQuote, dueAt: bp.dueAt, nowMs: now });
         }
       } else {
         if (isDesktopPet || isPrivateMemoryScope(sc) || isDirectToBot) {
@@ -2893,14 +2897,17 @@ export function createSqliteMemoryEngine({
       }
     }
     const onlyRelBond = promptProfile === 'on_demand' || promptProfile === 'thin_shell';
+    let diaryReminderLine = '';
     for (const bl of buildRoleBondPromptLines({ roleName, scope: sc, userId: isPrivate ? resolvedOwnerUid : cleanSpeaker, isPrivate, ownerInterop, query, onlyRelevant: onlyRelBond, thinShell: promptProfile === 'thin_shell' })) {
-      lines.push(bl);
+      if (bl.startsWith('- [手账小提醒]')) diaryReminderLine = bl;
+      else lines.push(bl);
     }
-    if (!lines.length) return '';
+    if (!lines.length && !diaryReminderLine) return '';
     const header = isPrivate ? '【L1/L2 私聊与跨场景记忆召回】' : '【L1/L2 分层长期记忆召回】';
-    const rawText = `${header}\n${lines.join('\n')}`;
+    const rawBody = `${header}\n${lines.join('\n')}`;
     const cap = Math.max(150, Math.min(1200, Number(maxChars) || 640));
-    const finalText = rawText.length <= cap ? rawText : `${rawText.slice(0, cap - 1)}…`;
+    const trimmedBody = lines.length ? (rawBody.length <= cap ? rawBody : `${rawBody.slice(0, cap - 1)}…`) : header;
+    const finalText = diaryReminderLine ? `${trimmedBody}\n${diaryReminderLine}` : trimmedBody;
     let confirmed = false;
     const confirm = prompt => {
       if (closed || confirmed || !prompt?.includes(finalText)) return;
