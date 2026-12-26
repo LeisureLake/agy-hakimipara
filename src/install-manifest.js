@@ -61,7 +61,7 @@ export const REQUIRED_RUNTIME_FILES = Object.freeze([
   ['src', 'routes', 'whale-wechat-routes.js'], ['src', 'routes', 'console-ops-hub.js'],
   ['src', 'decision-trace.js'], ['src', 'config-snapshots.js'], ['public', 'views', 'ops-hub.js'], ['src', 'bridge', 'lifecycle-and-whale-wiring.js'],
   ['src', 'bridge', 'mux-pending-and-notices.js'], ['src', 'bridge', 'wake-scheduler-runtime.js'],
-  ['src', 'extensions', 'loader-helpers.js'], ['src', 'extensions', 'hook-budget.js'], ['src', 'group-enhancements.js'],
+  ['src', 'extensions', 'loader-helpers.js'], ['src', 'extensions', 'hook-budget.js'], ['src', 'extensions', 'hook-deadline.js'], ['src', 'group-enhancements.js'],
   ['src', 'trpg-dice.js'], ['src', 'trpg', 'store-and-sheets.js'],
   ['src', 'trpg-deck.js'], ['src', 'trpg-log.js'],
   ['src', 'trpg-helpdoc.js'], ['src', 'trpg-team-and-names.js'],

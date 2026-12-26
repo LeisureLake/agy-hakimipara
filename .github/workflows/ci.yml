@@ -2,7 +2,7 @@ name: CI & Privacy Audit
 
 on:
   push:
-    branches: [main]
+    branches: [main, beta]
   pull_request:
 
 permissions:
@@ -35,6 +35,9 @@ jobs:
 
       - name: Run full test suite (OneBot v11 + Dual Engine + Sandbox Guard)
         run: npm test
+
+      - name: Check reply latency budgets
+        run: npm run perf:gate
 
       - name: Run repository & git history privacy scan
         run: npm run privacy-scan:history

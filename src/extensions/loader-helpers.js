@@ -1,3 +1,4 @@
+import { runHookWithDeadline } from './hook-deadline.js';
 import { tickHealth, eligibleTicks, recordTick } from './tick-health.js';
 import {
   NON_BLOCKING_COOLDOWN_HOOKS,
@@ -1127,16 +1128,16 @@ export async function dispatchExtensionHook({
       const t0 = performance.now();
       try {
         const cfg = getConfig(rec.id, { maskSecrets: false });
-        const res = await withTimeout(
-          fn({
+        const res = await runHookWithDeadline(
+          signal => fn({
             ...bindExtensionGroupContext(replyHookContext(hookName, ctx, rec.hooks), groupReaders || {}),
+            signal,
             ...(rec.id === 'hakimi-heart' && hookName === 'onBeforeWake' ? { heartSnapshot } : {}),
             ...(rec.needsMenuCatalog && menuCatalog ? { menuCatalog } : {}),
             config: cfg,
             getConfig: () => getConfig(rec.id, { maskSecrets: false }),
           }),
           perPluginBudgetMs,
-          `ext:${rec.id}:${hookName}`,
         );
         recordHookExecution(rec, hookName, performance.now() - t0, { failed: false, slowThresholdMs });
         rec.hitCount = (rec.hitCount || 0) + 1;

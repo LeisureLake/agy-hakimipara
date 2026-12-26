@@ -1,3 +1,4 @@
+import { runHookWithDeadline } from './extensions/hook-deadline.js';
 /**
  * 隔离插件沙箱子进程静态执行器 (src/plugin-host-worker.mjs)
  *
@@ -32,15 +33,19 @@ import { fileURLToPath, pathToFileURL } from 'node:url';
 export async function runObservation(busy, fn, ctx) {
   if (busy.has(fn)) return 'busy';
   busy.add(fn);
-  let timer;
-  const work = Promise.resolve().then(() => fn(ctx)).then(() => 'done')
-    .finally(() => busy.delete(fn));
   try {
-    return await Promise.race([work, new Promise(resolve => {
-      timer = setTimeout(() => resolve('timeout'), 500);
-    })]);
-  } finally {
-    clearTimeout(timer);
+    return await runHookWithDeadline(async signal => {
+      try {
+        await fn({ ...ctx, signal });
+        return 'done';
+      } finally {
+        // A non-cooperating observer stays busy until its actual work settles.
+        busy.delete(fn);
+      }
+    }, 500);
+  } catch (err) {
+    if (err?.code === 'EPLUGIN_HOOK_TIMEOUT') return 'timeout';
+    throw err;
   }
 }
 
@@ -600,28 +605,18 @@ export function startPluginHostWorker() {
     }
     const { id, method, params } = req || {};
     const timings = [];
-    const measure = async (pluginId, fn, perTimeoutMs = 0) => {
+    const measure = async (pluginId, fn) => {
       const start = performance.now();
       let failed = true;
       let timedOut = false;
-      let timer = null;
       try {
-        const value = perTimeoutMs > 0
-          ? await Promise.race([
-              Promise.resolve().then(fn),
-              new Promise((_, reject) => {
-                timer = setTimeout(() => {
-                  timedOut = true;
-                  reject(Object.assign(new Error(`hook timed out after ${perTimeoutMs}ms`), { code: 'EPLUGIN_HOOK_TIMEOUT' }));
-                }, perTimeoutMs);
-                timer.unref?.();
-              }),
-            ])
-          : await fn();
+        const value = await fn();
         failed = false;
         return value;
+      } catch (err) {
+        timedOut = err?.code === 'EPLUGIN_HOOK_TIMEOUT';
+        throw err;
       } finally {
-        if (timer) clearTimeout(timer);
         timings.push({ pluginId, ms: performance.now() - start, failed, ...(timedOut ? { timedOut: true } : {}) });
       }
     };
@@ -847,6 +842,7 @@ export function startPluginHostWorker() {
         return;
       }
       if (method === 'runHook') {
+        const cancelAt = Date.now() + Math.max(1, (Number(params?.hostTimeoutMs) || 3000) - 75);
         const hookName = String(params?.hookName || '').trim();
         const disabled = new Set(Array.isArray(params?.disabledIds) ? params.disabledIds : []);
         const configs = params?.configs && typeof params.configs === 'object' ? params.configs : {};
@@ -865,14 +861,17 @@ export function startPluginHostWorker() {
           const cfg = configs[pid] || {};
           const perPluginTimeoutMs = Number(params?.perPluginTimeoutMs) > 0 ? Number(params.perPluginTimeoutMs) : 0;
           try {
-            const out = await measure(pid, () => fn({
+            const remaining = Math.max(1, cancelAt - Date.now());
+            const out = await measure(pid, () => runHookWithDeadline(signal => fn({
               ...attachWorkerGroupHelpers(replyHookContext(hookName, params?.ctx, item.norm.hooks)),
+              signal,
               ...(pid === 'hakimi-heart' && hookName === 'onBeforeWake' ? { heartSnapshot: params.heartSnapshot } : {}),
               ...(item.norm.needsMenuCatalog && Array.isArray(params?.menuCatalog) ? { menuCatalog: params.menuCatalog } : {}),
               config: cfg,
               getConfig: () => ({ ...cfg }),
               log: sandboxLog,
-            }), perPluginTimeoutMs);
+            }), perPluginTimeoutMs ? Math.min(perPluginTimeoutMs, remaining) : remaining,
+            { cooperativeOnly: !perPluginTimeoutMs }));
             hits.push(pid);
             if (hookName === 'onBeforeWake' && params.ctx?.replyDeliveryAvailable && validDeliveryRequest(out?.requestReplyDelivery)
               && item.norm.hooks.onAfterReply && item.norm.hooks.onReplyDelivered) {
