@@ -100,8 +100,10 @@ test('semanticAux 仅因不支持思考参数的 400 去参重试，同一预算
     ['qwen3', { detail: [{ loc: ['body', 'enable_thinking'], type: 'extra_forbidden', msg: 'Extra inputs are not permitted' }] }],
     ['qwen3', '不支持参数 enable_thinking'],
     ['qwen3', 'Unrecognized request argument supplied: enable_thinking'],
-    ['qwen3', 'Unknown parameter'],
-    ['qwen3', "unexpected keyword argument 'extra_body'"],
+    ['qwen3', "unexpected keyword argument 'extra_body.enable_thinking'"],
+    ['glm-4.7-flash', 'extra_body.thinking.type is not supported'],
+    ['qwen3', "Parameter 'enable_thinking' is not supported by this model."],
+    ['qwen3', { error: { param: 'enable_thinking', message: 'Unknown parameter' } }],
   ]) {
     const { client, calls, logs } = mockClient(i => i === 1
       ? new Response(typeof error === 'string' ? error : JSON.stringify(error), { status: 400 }) : reply(),
@@ -121,16 +123,31 @@ test('semanticAux 无关 400 不重试，第二次 400 立即停止，去参后 
   const cfg = { ...config, openaiChatModel: 'qwen3', disableThinking: true };
   const unsupported = () => new Response('unknown parameter: enable_thinking', { status: 400 });
   for (const [message, enabled] of [
+    ['Unknown parameter', true], ['Unrecognized argument.', true], ['未知参数', true],
+    ["unexpected keyword argument 'extra_body'", true],
+    ['{"error":{"param":"extra_body","code":"unsupported_parameter"}}', true],
     ['unknown parameter: temperature', true], ['unknown parameter: thinking', true],
+    ['unknown parameter: enable_thinking_mode', true], ['unknown parameter: messages.enable_thinking', true],
     ['unknown parameter: extra_body.temperature', true],
     ['unknown parameter: temperature; sent enable_thinking=false', true],
+    ['unknown parameter: temperature (enable_thinking=false)', true],
+    ['prompt rejected: "enable_thinking is not supported" is quoted input', true],
+    ['"enable_thinking is not supported" occurs in the prompt', true],
+    ['unknown parameter: enable_thinking[0]', true],
+    ['Bad request. Example: unknown parameter: enable_thinking', true],
+    ['{"error":{"message":"invalid temperature; enable_thinking is not supported"}}', true],
+    ['{"error":{"param":"enable_thinking","message":"bad input quoting unknown parameter: temperature"}}', true],
     ['{"error":{"param":"temperature","message":"unsupported with enable_thinking"}}', true],
     ['context length exceeded', true], ['unknown parameter: enable_thinking', false],
   ]) {
     const { client, calls } = mockClient(() => new Response(message, { status: 400 }), { ...cfg, disableThinking: enabled });
     await assert.rejects(client.chat(), /HTTP 400/);
-    assert.equal(calls.length, 1);
+    assert.equal(calls.length, 1, message);
   }
+  const image = mockClient(() => new Response('Unknown parameter: enable_thinking', { status: 400 }),
+    { ...cfg, openaiChatModel: 'glm-4.7' });
+  assert.equal(await image.client.describeImageWithLlm({ base64Data: 'AA==' }), '');
+  assert.equal(image.calls.length, 1, '未拒绝本次发送的 thinking，不重发图片');
   const repeated = mockClient(unsupported, cfg);
   await assert.rejects(repeated.client.chat(), /HTTP 400/);
   assert.equal(repeated.calls.length, 2);
@@ -171,19 +188,36 @@ test('semanticAux 备用去参重试保留顺位和禁重定向，已撤销的�
   }
 });
 
-test('semanticAux 超时后迟到的 400 正文不会补发，超长错误不触发参数重试', async () => {
+test('semanticAux 已收到 400，诊断超时、迟到、读失败或超长均不重发或切备用', async () => {
   const cfg = { ...config, disableThinking: true };
   const late = Promise.withResolvers();
-  const { client, calls } = mockClient(i => i === 1
+  const { client, calls, logs } = mockClient(i => i === 1
     ? { status: 400, ok: false, text: () => late.promise } : reply(), cfg);
-  assert.deepEqual(await client.chatJson(), { pong: true });
+  await assert.rejects(client.chatJson(), { status: 400, retryable: false });
   assert.ok(calls[0].signal.aborted);
   late.resolve('unsupported parameter: enable_thinking');
   await new Promise(resolve => setImmediate(resolve));
-  assert.deepEqual(calls.map(c => c.model), ['main', 'second']);
+  assert.deepEqual(calls.map(c => c.model), ['main']);
+  assert.equal(logs.length, 0);
+  const broken = mockClient(() => ({ status: 400, ok: false, text: async () => { throw new Error('read failed'); } }), cfg);
+  await assert.rejects(broken.client.chat(), { status: 400, retryable: false });
+  assert.equal(broken.calls.length, 1);
   const huge = mockClient(() => new Response('unknown parameter: enable_thinking ' + 'x'.repeat(9000), { status: 400 }), cfg);
   await assert.rejects(huge.client.chat(), /HTTP 400/);
   assert.equal(huge.calls.length, 1);
+});
+
+test('semanticAux 明确拒绝思考参数后，去参请求自身超时仍可切备用', async () => {
+  const { client, calls } = mockClient(i => {
+    if (i === 1) return new Response('unsupported parameter: enable_thinking', { status: 400 });
+    if (i === 2) return new Promise(() => {});
+    return reply();
+  }, { ...config, disableThinking: true });
+  assert.deepEqual(await client.chatJson(), { pong: true });
+  assert.deepEqual(calls.map(c => c.model), ['main', 'main', 'second']);
+  assert.equal(calls[1].signal, calls[0].signal);
+  assert.ok(calls[1].signal.aborted);
+  assert.ok(!('enable_thinking' in calls[1]));
 });
 
 test('semanticAux 关思考仅作用于聊天，图片仍只发给主模型，向量请求不加字段', async () => {
@@ -329,6 +363,33 @@ test('semanticAux 发送前重新检查通道授权，跳过停用、删除、�
   }
 });
 
+test('semanticAux 切备用时采纳最新思考开关，发送后策略改变不再去参重发', async () => {
+  for (const current of [true, false]) {
+    const cfg = structuredClone(config);
+    cfg.openaiFallbacks[0].disableThinking = !current;
+    const { client, calls } = mockClient(i => {
+      if (i === 1) {
+        cfg.openaiFallbacks[0].disableThinking = current;
+        return fail(429);
+      }
+      return reply();
+    }, cfg);
+    assert.deepEqual(await client.chatJson(), { pong: true });
+    assert.deepEqual(calls.map(c => c.model), ['main', 'second']);
+    assert.equal(calls[1].enable_thinking, current ? false : undefined);
+  }
+  const cfg = normalizeSemanticAuxConfig(config);
+  cfg.openaiFallbacks[0].disableThinking = true;
+  const { client, calls } = mockClient(i => {
+    if (i === 1) return fail(502);
+    cfg.openaiFallbacks[0].disableThinking = false;
+    return new Response('unsupported parameter: enable_thinking', { status: 400 });
+  }, cfg);
+  await assert.rejects(client.chat(), { status: 400, retryable: false });
+  assert.deepEqual(calls.map(c => c.model), ['main', 'second']);
+  assert.equal(calls[1].enable_thinking, false);
+});
+
 test('semanticAux 备用请求不自动跟随重定向', async () => {
   const { client, calls } = mockClient(n => fail(n === 1 ? 429 : 307));
   await assert.rejects(client.chat(), /HTTP 307/);
@@ -461,6 +522,21 @@ test('semanticAux 关思考随通道保存、回显及排序，旧表单省略�
   assert.equal(reset.openaiFallbacks[0].disableThinking, false);
 });
 
+test('semanticAux 旧表单仅在主地址和模型都未变化时继承关闭思考设置', async () => {
+  for (const route of ['semantic-aux', 'small-model-hub']) {
+    const { request, disk } = testRoutes();
+    const save = patch => request(route, route === 'semantic-aux' ? patch : { semanticAux: patch });
+    await save({ disableThinking: true });
+    assert.equal((await save({ embeddingEnabled: true })).disableThinking, true);
+    assert.equal((await save({ openaiChatModel: ' main ', openaiBaseUrl: config.openaiBaseUrl + '/' })).disableThinking, true);
+    assert.equal((await save({ openaiChatModel: 'new' })).disableThinking, false);
+    assert.equal(disk.semanticAux.disableThinking, false);
+    assert.equal((await save({ openaiChatModel: 'other', disableThinking: true })).disableThinking, true);
+    assert.equal((await save({ openaiBaseUrl: 'https://other.example/v1' })).disableThinking, false);
+    assert.equal(normalizeSemanticAuxConfig(disk.semanticAux).disableThinking, false);
+  }
+});
+
 test('semanticAux 两个控制台入口均脱敏并保留旧版表单未提交的通道', async () => {
   const { request, protectedKeys, disk } = testRoutes();
   const snapshot = await request('small-model-hub');
@@ -528,10 +604,11 @@ test('semanticAux 延迟提交的旧草稿在读取请求体后校验版本，�
   assert.deepEqual(cfg.semanticAux.openaiFallbacks, []);
 });
 
-test('小模型面板保留未完成的备用草稿，独立保存任务开关并阻止错误测速', async () => {
+async function setupSmallModelHub(customApi) {
   const elements = {};
   const field = () => ({ dataset: {}, value: '', parentElement: {}, focus() {}, addEventListener(k, fn) { this[k] = fn; } });
   for (const id of ['smallModelHubPanel', 'smhModelSelect', 'smhTaskSleepChk', 'smhFallbacks', 'smhSaveStatus',
+    'smhOpenaiUrl', 'smhOpenaiModel', 'smhResetStatsBtn',
     'smhAddFallback', 'smhReloadFallbacks', 'smhTestBtn', 'smhOpenaiSaveBtn', 'smhDisableThinking']) elements[id] = field();
   const list = elements.smhFallbacks;
   list.replaceChildren = () => { list.children = []; };
@@ -543,6 +620,7 @@ test('小模型面板保留未完成的备用草稿，独立保存任务开关�
   const posts = [], window = {};
   let revision = 'first', releaseRead, confirmed = false;
   const api = async (path, method, body) => {
+    if (customApi) return customApi(path, method, body);
     if (method === 'POST') posts.push({ path, body });
     if (revision === 'conflict' && method === 'POST') return { ok: false, error: '备用列表已变更' };
     if (revision === 'unavailable') throw new Error('offline');
@@ -550,13 +628,81 @@ test('小模型面板保留未完成的备用草稿，独立保存任务开关�
       await new Promise(resolve => { releaseRead = resolve; });
       return { ok: true, semanticAux: { openaiFallbacks: [{ model: 'stale' }] } };
     }
+    const entries = revision === 'toggle' ? [{ baseUrl: 'https://one.example', model: 'one', disableThinking: true }] : [];
     return { ok: true, semanticAux: { enabled: true, backend: 'openai-compatible', disableThinking: true,
-      openaiFallbacks: [], openaiFallbacksRevision: revision } };
+      openaiFallbacks: entries, openaiFallbacksRevision: revision } };
   };
   const tick = () => new Promise(resolve => setImmediate(resolve));
   runInNewContext(readConsoleViewSource('small-model-hub'),
     { window, document, api, URL, esc: String, uiConfirm: async () => confirmed });
   await tick();
+  return {
+    window, elements, tick, inputs, list, row, posts,
+    setRevision(value) { revision = value; },
+    finishRead() { releaseRead(); },
+    confirmReload() { confirmed = true; },
+  };
+}
+
+test('小模型面板保存和刷新不覆盖在途期间的新思考开关编辑，保存最新值后才恢复同步', async () => {
+  const pending = Promise.withResolvers(), saved = [];
+  const channel = { openaiBaseUrl: config.openaiBaseUrl, openaiChatModel: 'main', disableThinking: false };
+  const api = async (path, method, body) => {
+    assert.equal(path, '/api/small-model-hub', '仍有修改未保存时不应测速');
+    if (body?.semanticAux) {
+      saved.push(body.semanticAux.disableThinking);
+      if (saved.length === 1) await pending.promise;
+      Object.assign(channel, body.semanticAux);
+    }
+    return { ok: true, semanticAux: { enabled: true, backend: 'openai-compatible', ...channel } };
+  };
+  const { window, elements, tick } = await setupSmallModelHub(api);
+  const toggle = elements.smhDisableThinking;
+  assert.equal(toggle.checked, false);
+  toggle.checked = true;
+  toggle.change();
+  const first = elements.smhTestBtn.click();
+  toggle.checked = false;
+  toggle.change();
+  pending.resolve();
+  await first;
+  assert.equal(toggle.checked, false);
+  assert.match(elements.smhSaveStatus.textContent, /未保存/);
+  await window.refreshSmallModelHub();
+  await elements.smhResetStatsBtn.click();
+  assert.equal(toggle.checked, false);
+  elements.smhOpenaiSaveBtn.click();
+  await tick();
+  assert.deepEqual(saved, [true, false]);
+  assert.equal(elements.smhSaveStatus.textContent, '已生效');
+  channel.disableThinking = true;
+  await window.refreshSmallModelHub();
+  assert.equal(toggle.checked, true);
+  const url = elements.smhOpenaiUrl, model = elements.smhOpenaiModel;
+  url.value += '/';
+  url.oninput();
+  model.value = ' main ';
+  model.oninput();
+  assert.equal(toggle.checked, true, '规范化后身份未变');
+  model.value = 'other';
+  model.oninput();
+  await window.refreshSmallModelHub();
+  assert.equal(model.value, 'other');
+  assert.equal(toggle.checked, false, '新模型不会继承旧开关');
+  toggle.checked = true;
+  toggle.change();
+  elements.smhOpenaiSaveBtn.click();
+  await tick();
+  assert.equal(channel.openaiChatModel, 'other');
+  assert.equal(channel.disableThinking, true, '允许为新模型显式开启');
+  url.value = 'https://other.example/v1';
+  elements.smhOpenaiSaveBtn.click();
+  await tick();
+  assert.equal(channel.disableThinking, false, '即使自动填充未触发 input，换地址也不能套用旧设置');
+});
+
+test('小模型面板保留未完成的备用草稿，独立保存任务开关并阻止错误测速', async () => {
+  const { window, elements, tick, inputs, list, row, posts, setRevision, finishRead, confirmReload } = await setupSmallModelHub();
   assert.equal(elements.smhDisableThinking.checked, true);
   elements.smhAddFallback.click();
   assert.equal(inputs['[data-disable-thinking]'].checked, false);
@@ -568,7 +714,7 @@ test('小模型面板保留未完成的备用草稿，独立保存任务开关�
   assert.equal(posts[0].body.tasks.sleepLlmEnabled, true);
   assert.ok(!Object.hasOwn(posts[0].body.semanticAux, 'openaiFallbacks'));
   assert.match(elements.smhSaveStatus.textContent, /备用列表未保存/);
-  revision = 'another-tab';
+  setRevision('another-tab');
   await window.refreshSmallModelHub();
   assert.equal(list.children[0], row);
   await elements.smhTestBtn.click();
@@ -576,45 +722,46 @@ test('小模型面板保留未完成的备用草稿，独立保存任务开关�
   assert.match(elements.smhSaveStatus.textContent, /请检查备用模型/);
   inputs['[type=text]'].value = 'ready';
   inputs['[data-disable-thinking]'].checked = true;
+  inputs['[data-disable-thinking]'].change();
   elements.smhDisableThinking.checked = false;
   row.oninput();
-  revision = 'delayed';
+  setRevision('delayed');
   const older = window.refreshSmallModelHub();
-  revision = 'saved';
+  setRevision('saved');
   elements.smhOpenaiSaveBtn.click();
   await tick();
   assert.equal(posts[1].body.semanticAux.openaiFallbacksRevision, 'first');
   assert.equal(posts[1].body.semanticAux.openaiFallbacks[0].model, 'ready');
   assert.equal(posts[1].body.semanticAux.disableThinking, false);
   assert.equal(posts[1].body.semanticAux.openaiFallbacks[0].disableThinking, true);
-  releaseRead();
+  finishRead();
   await older;
   assert.equal(list.children.length, 0, '提交前发出的旧请求不能覆盖已保存的列表');
 
   elements.smhAddFallback.click();
   inputs['[type=url]'].value = 'https://draft.example';
   inputs['[type=text]'].value = 'draft';
-  revision = 'conflict';
+  setRevision('conflict');
   await elements.smhTestBtn.click();
   assert.equal(posts.at(-1).body.semanticAux.openaiFallbacksRevision, 'saved');
   assert.match(elements.smhSaveStatus.textContent, /备用列表已变更/);
   await elements.smhReloadFallbacks.click();
   assert.equal(list.children[0], row, '取消不放弃草稿');
-  confirmed = true;
-  revision = 'unavailable';
+  confirmReload();
+  setRevision('unavailable');
   await elements.smhReloadFallbacks.click();
   assert.match(elements.smhSaveStatus.textContent, /重载失败/);
   assert.equal(inputs['[type=text]'].value, 'draft');
   assert.equal(list.children[0], row);
-  revision = 'delayed';
+  setRevision('delayed');
   const reload = elements.smhReloadFallbacks.click();
   await tick();
   row.oninput();
-  releaseRead();
+  finishRead();
   await reload;
   assert.equal(inputs['[type=text]'].value, 'draft', '重载期间的新输入不可被迟到的响应覆盖');
   inputs['[data-remove]'].onclick();
-  revision = 'latest';
+  setRevision('latest');
   await elements.smhReloadFallbacks.click();
   assert.match(elements.smhSaveStatus.textContent, /已重载/);
   elements.smhAddFallback.click();
@@ -624,6 +771,24 @@ test('小模型面板保留未完成的备用草稿，独立保存任务开关�
   assert.equal(posts.at(-2).body.semanticAux.openaiFallbacksRevision, 'latest');
   assert.equal(posts.at(-1).path, '/api/semantic-aux/test');
   assert.equal(posts.at(-1).body.openaiFallbacksRevision, 'latest');
+
+  setRevision('toggle');
+  await window.refreshSmallModelHub();
+  const toggle = inputs['[data-disable-thinking]'];
+  assert.equal(toggle.checked, true);
+  inputs['[type=url]'].value = 'https://two.example';
+  inputs['[type=url]'].oninput();
+  assert.equal(toggle.checked, false);
+  toggle.checked = true;
+  toggle.change();
+  inputs['[type=text]'].value = 'two';
+  inputs['[type=text]'].oninput();
+  assert.equal(toggle.checked, false);
+  row.oninput();
+  setRevision('saved');
+  elements.smhOpenaiSaveBtn.click();
+  await tick();
+  assert.equal(posts.at(-1).body.semanticAux.openaiFallbacks[0].disableThinking, false);
 
   // 缓存的旧版模板没有关思考控件，不能阻止保存或把已存开关覆盖为 false。
   const query = row.querySelector;

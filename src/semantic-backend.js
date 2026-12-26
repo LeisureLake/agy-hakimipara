@@ -126,16 +126,22 @@ export function normalizeSemanticAuxConfig(raw = {}, existing = DEFAULT_SEMANTIC
   };
   const k1 = nextOpenaiKey.slice(0, 240);
   const k2 = nextEmbedKey.slice(0, 240);
+  const previousBase = sanitizeUrlBase(prev.openaiBaseUrl);
+  const previousModel = String(prev.openaiChatModel ?? '').trim().slice(0, 100);
+  const openaiBaseUrl = src.openaiBaseUrl !== undefined ? sanitizeUrlBase(src.openaiBaseUrl) : previousBase;
+  const openaiChatModel = String(src.openaiChatModel ?? previousModel).trim().slice(0, 100);
+  // 旧表单省略开关时，只能沿用同一地址、同一模型的设置。
+  const samePrimary = openaiBaseUrl === previousBase && openaiChatModel === previousModel;
 
   return {
     enabled: src.enabled !== undefined ? Boolean(src.enabled) : Boolean(prev.enabled),
     deleteCompletedSemanticTurn: (src.deleteCompletedSemanticTurn ?? prev.deleteCompletedSemanticTurn) === true,
     backend,
     antigravityModel: String(src.antigravityModel ?? prev.antigravityModel ?? DEFAULT_SEMANTIC_AUX_CONFIG.antigravityModel).trim().slice(0, 80) || DEFAULT_SEMANTIC_AUX_CONFIG.antigravityModel,
-    openaiBaseUrl: src.openaiBaseUrl !== undefined ? sanitizeUrlBase(src.openaiBaseUrl) : sanitizeUrlBase(prev.openaiBaseUrl),
+    openaiBaseUrl,
     openaiApiKey: k1,
-    openaiChatModel: String(src.openaiChatModel ?? prev.openaiChatModel ?? '').trim().slice(0, 100),
-    disableThinking: (src.disableThinking ?? prev.disableThinking) === true,
+    openaiChatModel,
+    disableThinking: (src.disableThinking ?? (samePrimary && prev.disableThinking)) === true,
     openaiFallbacks: normalizeOpenaiFallbacks(src.openaiFallbacks, prev.openaiFallbacks),
     embeddingEnabled: src.embeddingEnabled !== undefined ? Boolean(src.embeddingEnabled) : Boolean(prev.embeddingEnabled),
     embeddingBackend,
@@ -305,6 +311,31 @@ function thinkingOffParams(model) {
     : { enable_thinking: false };
 }
 
+function isThinkingRejection(err, field) {
+  const namesField = value => {
+    if (typeof value !== 'string') return false;
+    const key = value.trim().toLowerCase().replace(/^(?:body\.)?(?:extra_body\.)?/, '');
+    return key === field || (field === 'thinking' && key === 'thinking.type');
+  };
+  const message = (typeof err === 'string' ? err : String(err?.message ?? err?.msg ?? '')).trim();
+  const param = err?.param || err?.field || (Array.isArray(err?.loc) && err.loc.join('.'));
+  if (param) {
+    // 结构化错误以参数路径为准，不能用消息里提到的其他字段替代。
+    if (!namesField(param)) return false;
+    const code = /^(?:extra_forbidden|(?:unknown|unrecognized|unsupported|unexpected)_(?:parameter|argument|field|keyword_argument))$/i;
+    if (code.test(err.code) || code.test(err.type)) return true;
+    if (/^(?:(?:unknown|unrecognized|unsupported|unexpected) (?:parameter|argument|field)|未知参数|不支持该参数)[.!。！]?$/i.test(message)) return true;
+  }
+  // 只识别以参数拒绝开头的诊断，不在提示词回显、示例或引文里搜索可重发的理由。
+  const prefix = /^(?:(?:unknown|unrecognized|unsupported|unexpected)(?: (?:request|keyword))?(?: (?:parameter|argument|field|key)(?: supplied)?)?|(?:不支持|未知|无法识别)(?:的)?(?:参数|字段)?)[\s:：]+/i.exec(message);
+  if (prefix) {
+    const name = /^(['"`]?)([\w-]+(?:\.[\w-]+)*)\1(?=$|[\s,，;；。!！]|\.(?!\w))/.exec(message.slice(prefix[0].length));
+    return namesField(name?.[2]);
+  }
+  const suffix = /^(?:(?:parameter|argument|field|参数|字段)\s*)?(['"`]?)([\w-]+(?:\.[\w-]+)*)\1\s+(?:is )?(?:unsupported|not (?:supported|allowed|permitted)|不支持)(?=$|[\s,，;；。.!！])/i;
+  return namesField(suffix.exec(message)?.[2]);
+}
+
 // 只读少量 400 诊断，不记录或转发可能含提示词、密钥的上游正文。
 async function rejectedThinkingParam(res, field) {
   const limit = 8192;
@@ -330,20 +361,7 @@ async function rejectedThinkingParam(res, field) {
     const json = JSON.parse(text);
     detail = json?.error ?? json?.detail ?? json;
   } catch { /* 部分兼容接口返回纯文本 */ }
-  return (Array.isArray(detail) ? detail : [detail]).some(err => {
-    const message = (typeof err === 'string' ? err : String(err?.message ?? err?.msg ?? '')).trim();
-    const rejected = /unknown|unrecognized|unsupported|unexpected|not (?:supported|allowed|permitted)|extra_forbidden|不支持|未知参数|无法识别/i;
-    // 优先使用结构化字段，避免误把其他参数的 400 当作可重试错误。
-    const param = err?.param || err?.field || (Array.isArray(err?.loc) && err.loc.join('.'));
-    const namesField = value => {
-      const key = String(value).toLowerCase();
-      return key.match(/\b(?:enable_thinking|thinking)\b/)?.[0] === field || /\bextra_body\b(?!\.\w|\[)/.test(key);
-    };
-    const code = `${err?.code || ''} ${err?.type || ''}`;
-    if (param) return namesField(param) && (rejected.test(code) || rejected.test(message));
-    if (/^(?:unknown parameter|unrecognized argument|未知参数)[.!。！]?$/i.test(message)) return true;
-    return message.split(/[;\r\n；。]+/).some(part => namesField(part) && (rejected.test(code) || rejected.test(part)));
-  });
+  return (Array.isArray(detail) ? detail : [detail]).some(err => isThinkingRejection(err, field));
 }
 
 /**
@@ -366,14 +384,16 @@ export function createSemanticAuxClient({
   }
 
   // 两次请求复用同一信号和原始载荷，不延长当前通道的总预算，也不改变下一通道的设置。
-  async function postChat(endpoint, init, payload, { disableThinking, position = 1, stillActive }) {
-    const send = body => fetchImpl(endpoint, { ...init, body: JSON.stringify(body) });
+  async function postChat(endpoint, init, payload, { disableThinking, position = 1, stillActive }, timeout) {
+    const withinBudget = promise => timeout ? Promise.race([promise, timeout]) : promise;
+    const send = body => withinBudget(fetchImpl(endpoint, { ...init, body: JSON.stringify(body) }));
     if (!disableThinking) return send(payload);
     const extra = thinkingOffParams(payload.model);
     const res = await send({ ...payload, ...extra });
     if (res.status !== 400 || init.signal.aborted) return res;
-    if (!await rejectedThinkingParam(res, Object.keys(extra)[0])) return res;
-    if (init.signal.aborted || !stillActive()) return res;
+    // 已收到 400。诊断超时仍保留该拒绝，不能将原内容转发给备用通道。
+    const rejected = await withinBudget(rejectedThinkingParam(res, Object.keys(extra)[0])).catch(() => false);
+    if (!rejected || init.signal.aborted || !stillActive()) return res;
     log(`[semantic-aux] #${position} 不支持关闭思考参数，移除参数重试一次`);
     return send(payload);
   }
@@ -384,7 +404,7 @@ export function createSemanticAuxClient({
       { baseUrl, apiKey, model: model || 'gpt-4o-mini', position: 1,
         disableThinking: cfg.disableThinking, stillActive: () => primaryUnchanged(saved) },
       ...cfg.openaiFallbacks.map((entry, index) => ({
-        ...entry, position: index + 2, stillActive: () => fallbackActive(entry),
+        ...entry, position: index + 2,
       })).filter(entry => entry.enabled),
     ];
     const messages = [
@@ -395,17 +415,22 @@ export function createSemanticAuxClient({
     const deadline = performance.now() + timeoutMs;
     // 手写配置可能没有 ID。只按唯一的地址和模型补齐 ID，绝不继承已撤销的密钥。
     const refs = cfg.openaiFallbacks.map(({ id, baseUrl, model }) => ({ id, baseUrl, model }));
-    function fallbackActive(channel) {
+    function currentFallback(channel) {
       const live = sourceCfg();
-      if (live.backend !== cfg.backend || (cfg.enabled && !live.enabled) || !Array.isArray(live.openaiFallbacks)) return false;
+      if (live.backend !== cfg.backend || (cfg.enabled && !live.enabled) || !Array.isArray(live.openaiFallbacks)) return;
       const active = normalizeOpenaiFallbacks(live.openaiFallbacks, refs);
-      return active.some(entry => entry.id === channel.id && entry.enabled && entry.baseUrl === channel.baseUrl
+      return active.find(entry => entry.id === channel.id && entry.enabled && entry.baseUrl === channel.baseUrl
         && entry.model === channel.model && entry.apiKey === channel.apiKey);
     }
     let lastError;
     for (const [index, channel] of channels.entries()) {
-      // 首次切换和去参重试均需再次确认地址、模型和凭据仍获授权。
-      if (index > 0 && !channel.stillActive()) continue;
+      // 切换前复核授权并采用最新策略。若收到 400 时策略又变了，不再按旧设置重发。
+      if (index > 0) {
+        const live = currentFallback(channel);
+        if (!live) continue;
+        channel.disableThinking = live.disableThinking;
+        channel.stillActive = () => currentFallback(channel)?.disableThinking === live.disableThinking;
+      }
       const remaining = deadline - performance.now();
       if (remaining <= 0) throw Object.assign(new Error('OpenAI Chat 总请求超时'), { timedOut: true });
       const budget = Math.ceil(remaining / (channels.length - index));
@@ -444,7 +469,7 @@ export function createSemanticAuxClient({
     try {
       const redirect = position > 1 ? 'manual' : 'follow';
       const init = { method: 'POST', headers, signal: controller.signal, redirect };
-      res = await Promise.race([postChat(endpoint, init, payload, channel), timeout]);
+      res = await postChat(endpoint, init, payload, channel, timeout);
       if (res.ok) text = await Promise.race([res.text(), timeout]);
       else controller.abort();
     } catch (err) {
