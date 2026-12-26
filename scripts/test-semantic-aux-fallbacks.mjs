@@ -1,8 +1,11 @@
 import assert from 'node:assert/strict';
-import { readFileSync } from 'node:fs';
+import fs, { readFileSync } from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
 import test from 'node:test';
 import { runInNewContext } from 'node:vm';
 import { createMemoryV2Routes } from '../src/routes/memory-v2.js';
+import { atomicWriteJson } from '../src/bridge/bootstrap-fs-and-lock.js';
 import {
   createSemanticAuxClient, maskSemanticAuxConfig, normalizeSemanticAuxConfig,
 } from '../src/semantic-backend.js';
@@ -177,7 +180,18 @@ test('semanticAux 备用请求不自动跟随重定向', async () => {
   assert.equal(calls[1].redirect, 'manual');
 });
 
-function testRoutes() {
+test('semanticAux 同地址同模型的两个条目不能借用对方的启用状态', async () => {
+  const [a, b] = config.openaiFallbacks;
+  const cfg = normalizeSemanticAuxConfig({ ...config, openaiFallbacks: [a, b, { ...a }] });
+  const { client, calls } = mockClient(n => {
+    if (n === 1) { cfg.openaiFallbacks.shift(); return fail(429); }
+    return reply();
+  }, cfg);
+  await client.chatJson();
+  assert.deepEqual(calls.map(x => x.model), ['main', 'third']);
+});
+
+function testRoutes(extra = {}) {
   const cfg = { semanticAux: normalizeSemanticAuxConfig(config) };
   const protectedKeys = new Set();
   const disk = {};
@@ -190,6 +204,7 @@ function testRoutes() {
     },
     silenceJudge: { getConfig: () => ({}), getStats: () => ({}), updateConfig: value => value },
     rememberProtectedCredential: (key) => protectedKeys.add(key),
+    ...extra,
   });
   async function request(path, body, expectedStatus = 200) {
     let result;
@@ -197,10 +212,71 @@ function testRoutes() {
       { readBody: async () => body, sendJson: (r, status = 200) => { assert.equal(status, expectedStatus); result = r; } });
     assert.equal(result.ok, expectedStatus === 200);
     assert.doesNotMatch(JSON.stringify(result), /test-key-/);
-    return result.config || result.semanticAux;
+    return result.config || result.semanticAux || result;
   }
   return { request, cfg, protectedKeys, disk, failWrites: () => { failWrite = true; } };
 }
+
+test('semanticAux 拒绝两入口的明文远程密钥，保留回环、HTTPS 和免密服务', async () => {
+  const { request, disk } = testRoutes();
+  const original = await request('semantic-aux');
+  for (const baseUrl of ['http://fallback.example', 'http://127.0.0.1.example/v1', 'http://192.0.2.1', 'http://[2001:db8::1]']) {
+    const patch = { openaiFallbacksRevision: original.openaiFallbacksRevision,
+      openaiFallbacks: [{ baseUrl, model: 'http', apiKey: 'test-key-c' }] };
+    for (const warning of [
+      await request('semantic-aux', patch, 400),
+      await request('small-model-hub', { semanticAux: patch }, 400),
+    ]) assert.match(warning.error, /HTTPS/);
+    assert.equal(disk.semanticAux, undefined);
+    const { client, calls } = mockClient(() => fail(502), { ...config, ...patch });
+    await assert.rejects(client.chat(), /502/);
+    assert.equal(calls.length, 1, '手写不安全配置也不能发出备用请求');
+  }
+  const rows = ['https://backup.example', 'http://127.0.0.2', 'http://[::1]', 'http://localhost:8080', 'http://fallback.example']
+    .map((baseUrl, i) => ({ baseUrl, model: 'm' + i, apiKey: i === 4 ? '' : 'test-key-c' }));
+  const next = await request('semantic-aux', { openaiFallbacks: rows, openaiFallbacksRevision: original.openaiFallbacksRevision });
+  assert.deepEqual(next.openaiFallbacks.map(x => x.hasApiKey), [true, true, true, true, false]);
+  const { client, calls } = mockClient(n => n <= 5 ? fail(429) : reply(), disk.semanticAux);
+  await client.chat();
+  assert.deepEqual(calls.slice(1).map(c => c.auth), [...Array(4).fill('Bearer test-key-c'), undefined]);
+});
+
+test('semanticAux 测速拒绝过期顺位，旧版主通道表单不继承备用列表', async () => {
+  const overrides = [];
+  const { request } = testRoutes({ semanticAux: { testConnectivity: async override => {
+    overrides.push(override); return { ok: true };
+  } } });
+  const before = await request('small-model-hub');
+  const old = { openaiFallbacksRevision: before.openaiFallbacksRevision };
+  const next = await request('semantic-aux', { ...old, openaiFallbacks: before.openaiFallbacks.reverse() });
+  await request('semantic-aux/test', old, 409);
+  assert.equal(overrides.length, 0);
+  await request('semantic-aux/test', { openaiFallbacksRevision: next.openaiFallbacksRevision });
+  await request('semantic-aux/test', {});
+  await request('semantic-aux/test', { openaiChatModel: 'test' });
+  assert.deepEqual(overrides, [null, null, { openaiChatModel: 'test', openaiFallbacks: [] }]);
+});
+
+test('semanticAux 配置替换失败时两入口均保留原文件并清理临时文件', async (t) => {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'aux-rename-'));
+  t.after(() => fs.rmSync(root, { recursive: true, force: true }));
+  const file = path.join(root, 'config.json');
+  const original = JSON.stringify({ semanticAux: config });
+  fs.writeFileSync(file, original);
+  const rename = fs.renameSync;
+  t.mock.method(fs, 'renameSync', (from, to) => {
+    if (to === file) throw Object.assign(new Error('busy'), { code: 'EBUSY' });
+    return rename(from, to);
+  });
+  const { request, cfg } = testRoutes({ ROOT: root, atomicWriteJson, readConfigObject: () => JSON.parse(original) });
+  for (const route of ['semantic-aux', 'small-model-hub']) {
+    const patch = { openaiChatModel: 'new-model' };
+    await assert.rejects(request(route, route === 'semantic-aux' ? patch : { semanticAux: patch }), /busy/);
+    assert.equal(readFileSync(file, 'utf8'), original);
+    assert.deepEqual(fs.readdirSync(root), ['config.json']);
+    assert.equal(cfg.semanticAux.openaiChatModel, 'main');
+  }
+});
 
 test('semanticAux 两个控制台入口均脱敏并保留旧版表单未提交的通道', async () => {
   const { request, protectedKeys, disk } = testRoutes();
@@ -273,18 +349,20 @@ test('小模型面板保留未完成的备用草稿，独立保存任务开关�
   const elements = {};
   const field = () => ({ dataset: {}, value: '', parentElement: {}, focus() {}, addEventListener(k, fn) { this[k] = fn; } });
   for (const id of ['smallModelHubPanel', 'smhModelSelect', 'smhTaskSleepChk', 'smhFallbacks', 'smhSaveStatus',
-    'smhAddFallback', 'smhTestBtn', 'smhOpenaiSaveBtn']) elements[id] = field();
+    'smhAddFallback', 'smhReloadFallbacks', 'smhTestBtn', 'smhOpenaiSaveBtn']) elements[id] = field();
   const list = elements.smhFallbacks;
   list.replaceChildren = () => { list.children = []; };
   list.append = row => { list.children.push(row); list.lastElementChild = row; };
   const inputs = {};
-  const row = { dataset: {}, querySelector(selector) { return inputs[selector] ??= field(); } };
+  const row = { dataset: {}, remove() { list.replaceChildren(); }, querySelector(selector) { return inputs[selector] ??= field(); } };
   elements.smhFallbackRow = { content: { firstElementChild: { cloneNode: () => row } } };
   const document = { getElementById: id => elements[id], querySelectorAll: () => [] };
   const posts = [], window = {};
-  let revision = 'first', releaseRead;
+  let revision = 'first', releaseRead, confirmed = false;
   const api = async (path, method, body) => {
     if (method === 'POST') posts.push({ path, body });
+    if (revision === 'conflict' && method === 'POST') return { ok: false, error: '备用列表已变更' };
+    if (revision === 'unavailable') throw new Error('offline');
     if (method !== 'POST' && revision === 'delayed') {
       await new Promise(resolve => { releaseRead = resolve; });
       return { ok: true, semanticAux: { openaiFallbacks: [{ model: 'stale' }] } };
@@ -294,7 +372,7 @@ test('小模型面板保留未完成的备用草稿，独立保存任务开关�
   };
   const tick = () => new Promise(resolve => setImmediate(resolve));
   runInNewContext(readFileSync(new URL('../public/views/small-model-hub.js', import.meta.url), 'utf8'),
-    { window, document, api, URL, esc: String });
+    { window, document, api, URL, esc: String, uiConfirm: async () => confirmed });
   await tick();
   elements.smhAddFallback.click();
   inputs['[type=url]'].value = 'https://draft.example';
@@ -323,4 +401,38 @@ test('小模型面板保留未完成的备用草稿，独立保存任务开关�
   releaseRead();
   await older;
   assert.equal(list.children.length, 0, '提交前发出的旧请求不能覆盖已保存的列表');
+
+  elements.smhAddFallback.click();
+  inputs['[type=url]'].value = 'https://draft.example';
+  inputs['[type=text]'].value = 'draft';
+  revision = 'conflict';
+  await elements.smhTestBtn.click();
+  assert.equal(posts.at(-1).body.semanticAux.openaiFallbacksRevision, 'saved');
+  assert.match(elements.smhSaveStatus.textContent, /备用列表已变更/);
+  await elements.smhReloadFallbacks.click();
+  assert.equal(list.children[0], row, '取消不放弃草稿');
+  confirmed = true;
+  revision = 'unavailable';
+  await elements.smhReloadFallbacks.click();
+  assert.match(elements.smhSaveStatus.textContent, /重载失败/);
+  assert.equal(inputs['[type=text]'].value, 'draft');
+  assert.equal(list.children[0], row);
+  revision = 'delayed';
+  const reload = elements.smhReloadFallbacks.click();
+  await tick();
+  row.oninput();
+  releaseRead();
+  await reload;
+  assert.equal(inputs['[type=text]'].value, 'draft', '重载期间的新输入不可被迟到的响应覆盖');
+  inputs['[data-remove]'].onclick();
+  revision = 'latest';
+  await elements.smhReloadFallbacks.click();
+  assert.match(elements.smhSaveStatus.textContent, /已重载/);
+  elements.smhAddFallback.click();
+  inputs['[type=url]'].value = 'https://new.example';
+  inputs['[type=text]'].value = 'new';
+  await elements.smhTestBtn.click();
+  assert.equal(posts.at(-2).body.semanticAux.openaiFallbacksRevision, 'latest');
+  assert.equal(posts.at(-1).path, '/api/semantic-aux/test');
+  assert.equal(posts.at(-1).body.openaiFallbacksRevision, 'latest');
 });

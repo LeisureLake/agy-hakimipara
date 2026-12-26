@@ -4,6 +4,7 @@
 import { createHmac, randomBytes } from 'node:crypto';
 import { normalizeSilenceJudgeConfig } from '../silence-judge.js';
 import {
+  hasInsecureFallbackKey,
   maskSemanticAuxConfig as maskSemanticConfig,
   normalizeSemanticAuxConfig as normalizeSemanticConfig,
   protectSemanticAuxKeys,
@@ -44,15 +45,25 @@ export function createMemoryV2Routes(ctx) {
   const fallbackRevision = (sem) => createHmac('sha256', revisionKey)
     .update(JSON.stringify(sem?.openaiFallbacks ?? [])).digest('hex');
   const maskedConfig = (sem) => ({ ...maskFn(sem), openaiFallbacksRevision: fallbackRevision(sem) });
+  function rejectStaleList(sendJson) {
+    sendJson({ ok: false, error: '备用列表已变更，草稿已保留。请点击“重载备用列表”后重试' }, 409);
+    return true;
+  }
   function acceptFallbackEdit(patch, previous, sendJson) {
     if (!patch || !Object.hasOwn(patch, 'openaiFallbacks')) return true;
     if (patch.openaiFallbacksRevision !== fallbackRevision(previous)) {
-      sendJson({ ok: false, error: '备用列表已变更，请保留草稿并刷新页面后重试' }, 409);
+      rejectStaleList(sendJson);
       return false;
     }
     const rows = patch.openaiFallbacks;
-    if (!Array.isArray(rows) || normFn({ openaiFallbacks: rows }, previous).openaiFallbacks.length !== rows.length) {
+    const normalized = Array.isArray(rows) ? normFn({ openaiFallbacks: rows }, previous).openaiFallbacks : null;
+    if (!normalized || normalized.length !== rows.length) {
       sendJson({ ok: false, error: '请检查备用模型配置，最多可添加 5 个有效通道' }, 400);
+      return false;
+    }
+    const unsafe = normalized.findIndex(hasInsecureFallbackKey);
+    if (unsafe !== -1) {
+      sendJson({ ok: false, error: `备用模型 ${unsafe + 1} 不能通过非回环 HTTP 地址发送密钥，请改用 HTTPS 或清除密钥` }, 400);
       return false;
     }
     return true;
@@ -205,7 +216,7 @@ export function createMemoryV2Routes(ctx) {
 
         const nextSem = Object.keys(patchSem).length ? normFn(patchSem, cfg.semanticAux) : null;
         if (nextSem) file.semanticAux = nextSem;
-        atomicWriteJson(configFile, file);
+        atomicWriteJson(configFile, file, { allowInPlace: false });
         if (nextSem) {
           protectSemanticAuxKeys(nextSem, ctx.rememberProtectedCredential);
           cfg.semanticAux = nextSem;
@@ -247,7 +258,7 @@ export function createMemoryV2Routes(ctx) {
         const configFile = path.join(ROOT, 'config.json');
         const file = { ...readConfigObject(configFile) };
         file.semanticAux = next;
-        atomicWriteJson(configFile, file);
+        atomicWriteJson(configFile, file, { allowInPlace: false });
         protectSemanticAuxKeys(next, ctx.rememberProtectedCredential);
         cfg.semanticAux = next;
         const activeModel = resolveActiveEmbedModel();
@@ -278,8 +289,13 @@ export function createMemoryV2Routes(ctx) {
         }
         let body = {};
         try { body = await readBody(); } catch { body = {}; }
-        const overrideCfg = body && typeof body === 'object' && Object.keys(body).length > 0 ? body : null;
+        const { openaiFallbacksRevision: revision, ...overrides } = body || {};
+        const stale = () => revision !== undefined && revision !== fallbackRevision(getCfg().semanticAux);
+        if (stale()) return rejectStaleList(sendJson);
+        // 旧版主通道表单不应悄悄使用已保存的备用列表。空请求仍测试已保存的完整顺序。
+        const overrideCfg = Object.keys(overrides).length ? { openaiFallbacks: [], ...overrides } : null;
         const testRes = await semanticAux.testConnectivity(overrideCfg);
+        if (stale()) return rejectStaleList(sendJson);
         sendJson(testRes, 200);
         return true;
       }

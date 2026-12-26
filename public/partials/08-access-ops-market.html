@@ -533,9 +533,10 @@
               </div>
               <details style="flex:1 0 100%;min-width:0">
                 <summary>备用模型（可选，最多 5 个）</summary>
-                <p class="meta">遇到网络错误、超时、429 或 5xx 时顺序重试，共用超时预算。仅添加可信服务，修改地址后需重填密钥。点击「保存」或「测速」才会提交备用列表。</p>
+                <p class="meta">网络错误、超时、429 或 5xx 时顺序重试，共用超时预算。仅添加可信服务。带密钥时须用 HTTPS 或本机回环地址，改址需重填密钥。点击「保存」或「测速」提交列表。</p>
                 <ol id="smhFallbacks"></ol>
                 <button type="button" class="small" id="smhAddFallback">＋ 添加备用模型</button>
+                <button type="button" class="small" id="smhReloadFallbacks">重载备用列表</button>
                 <template id="smhFallbackRow">
                   <li><div class="smh-openai-row">
                     <label><input type="checkbox" data-enabled data-no-autosave="1"> 启用</label>

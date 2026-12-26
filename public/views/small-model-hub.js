@@ -145,6 +145,14 @@
     fallbackList.append(row);
   }
 
+  function loadFallbackRows(sem) {
+    fallbackRevision = sem.openaiFallbacksRevision;
+    fallbackList.replaceChildren();
+    (sem.openaiFallbacks || []).forEach(appendFallback);
+    updateFallbackOrder();
+    fallbackEdits = 0;
+  }
+
   function readFallbacks() {
     return Array.from(fallbackList.children, (row, i) => {
       const id = row.dataset.id;
@@ -220,12 +228,7 @@
 
     populateModelDropdown(hubState.semanticAux);
     syncCustomOpenaiVisibility();
-    if (fallbackList && !fallbackEdits) {
-      fallbackRevision = hubState.semanticAux.openaiFallbacksRevision;
-      fallbackList.replaceChildren();
-      (hubState.semanticAux.openaiFallbacks || []).forEach(appendFallback);
-      updateFallbackOrder();
-    }
+    if (fallbackList && !fallbackEdits) loadFallbackRows(hubState.semanticAux);
 
     var stratEl = document.getElementById('smhStrategySelect');
     if (stratEl) {
@@ -424,6 +427,24 @@
       updateFallbackOrder();
       fallbackList.lastElementChild.querySelector('[type=url]').focus();
     });
+    document.getElementById('smhReloadFallbacks')?.addEventListener('click', async function () {
+      if (hubState.saving) return;
+      const edits = fallbackEdits;
+      if (edits && !await uiConfirm('放弃未保存的备用模型草稿并重载最新列表？')) return;
+      if (hubState.saving || edits !== fallbackEdits) return;
+      const seq = ++snapshotSeq;
+      const status = document.getElementById('smhSaveStatus');
+      try {
+        const res = await api('/api/small-model-hub');
+        if (seq !== snapshotSeq || edits !== fallbackEdits) return;
+        const sem = res?.semanticAux;
+        if (!res?.ok || !Array.isArray(sem?.openaiFallbacks) || !sem.openaiFallbacksRevision) throw new Error();
+        loadFallbackRows(sem);
+        status.textContent = '已重载备用列表';
+      } catch {
+        if (seq === snapshotSeq) status.textContent = '重载失败，已保留草稿';
+      }
+    });
 
     document.getElementById('smhModelSelect')?.addEventListener('change', function () {
       syncCustomOpenaiVisibility();
@@ -468,7 +489,7 @@
       try {
         if (!await saveSmallModelHub('', 'test')) return;
         if (statusMsg) statusMsg.textContent = '测速中…';
-        var r = await api('/api/semantic-aux/test', 'POST', {});
+        var r = await api('/api/semantic-aux/test', 'POST', { openaiFallbacksRevision: fallbackRevision });
         if (r && r.chat && r.chat.ok) {
           var prefix = r.chat.position ? '#' + r.chat.position + ' ' : '';
           var txt = '连通正常 (' + prefix + r.chat.model + ' · ' + r.chat.latencyMs + 'ms)';

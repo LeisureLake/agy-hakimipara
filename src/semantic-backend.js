@@ -40,6 +40,14 @@ function sanitizeUrlBase(raw) {
   return s.slice(0, 300);
 }
 
+// 这里使用已校验的 URL。解析 hostname 后再判断，避免把 127.0.0.1.example 当成本机。
+export function hasInsecureFallbackKey({ baseUrl, apiKey }) {
+  if (!apiKey) return false;
+  const { protocol, hostname } = new URL(baseUrl);
+  return protocol === 'http:' && hostname !== 'localhost' && hostname !== 'localhost.'
+    && hostname !== '[::1]' && !/^127(?:\.\d{1,3}){3}$/.test(hostname);
+}
+
 function normalizeOpenaiFallbacks(raw, previous) {
   const prev = Array.isArray(previous) ? previous : [];
   const rows = Array.isArray(raw) ? raw : prev;
@@ -73,7 +81,8 @@ function normalizeOpenaiFallbacks(raw, previous) {
       baseUrl,
       apiKey,
       model,
-      enabled: row.enabled !== false,
+      // 手写配置可能绕过保存路由。保留条目供修正，但不能携带密钥通过公网明文发送。
+      enabled: row.enabled !== false && !hasInsecureFallbackKey({ baseUrl, apiKey }),
     });
     if (result.length === MAX_OPENAI_FALLBACKS) break;
   }
@@ -294,7 +303,8 @@ export function createSemanticAuxClient({
   fetchImpl = fetch,
   log = () => {},
 } = {}) {
-  const readCfg = () => normalizeSemanticAuxConfig(typeof getConfig === 'function' ? getConfig() : {});
+  const sourceCfg = () => (typeof getConfig === 'function' && getConfig()) || {};
+  const readCfg = () => normalizeSemanticAuxConfig(sourceCfg());
 
   async function callOpenAiChat({ systemPrompt, userPrompt, cfg, timeoutMs }) {
     const { openaiBaseUrl: baseUrl, openaiApiKey: apiKey, openaiChatModel: model } = cfg;
@@ -308,13 +318,17 @@ export function createSemanticAuxClient({
     ];
     // 总预算不随通道数增加。为每个可用通道留出时间，快速失败时剩余时间留给后续模型。
     const deadline = performance.now() + timeoutMs;
+    // 手写配置可能没有 ID。只按唯一的地址和模型补齐 ID，绝不继承已撤销的密钥。
+    const refs = cfg.openaiFallbacks.map(({ id, baseUrl, model }) => ({ id, baseUrl, model }));
     let lastError;
     for (const [index, channel] of channels.entries()) {
       if (index > 0) {
         // 只尝试本次调用开始时已选中的通道，发出请求前再次确认地址、模型和凭据仍获授权。
-        const live = readCfg();
+        const live = sourceCfg();
         if (live.backend !== cfg.backend || (cfg.enabled && !live.enabled)) break;
-        if (!live.openaiFallbacks.some(entry => entry.enabled && entry.baseUrl === channel.baseUrl
+        if (!Array.isArray(live.openaiFallbacks)) break;
+        const active = normalizeOpenaiFallbacks(live.openaiFallbacks, refs);
+        if (!active.some(entry => entry.id === channel.id && entry.enabled && entry.baseUrl === channel.baseUrl
           && entry.model === channel.model && entry.apiKey === channel.apiKey)) continue;
       }
       const remaining = deadline - performance.now();
