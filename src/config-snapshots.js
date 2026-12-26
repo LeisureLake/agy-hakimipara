@@ -157,10 +157,13 @@ export function createConfigSnapshotManager({
           return { skipped: true, id: latest.parsed.id, hash: curHash };
         }
       }
+      // 文件名按时间倒序用于去重与裁剪。即使同毫秒写入或系统时间回拨，也让后一次快照排在前面。
       const now = Date.now();
+      const latestFileTime = Number(existingFiles[0]?.match(/^snap-(\d+)-/)?.[1] || 0);
+      const sequenceTime = Math.max(now, latestFileTime + 1);
       const shortRand = crypto.randomBytes(3).toString('hex');
-      const id = `${now}-${shortRand}`;
-      const fileName = `snap-${now}-${shortRand}.json`;
+      const id = `${sequenceTime}-${shortRand}`;
+      const fileName = `snap-${id}.json`;
       const record = {
         id,
         createdAt: now,

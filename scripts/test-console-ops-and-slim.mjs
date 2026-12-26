@@ -61,7 +61,9 @@ test('1. decisionTrace 环形缓冲、筛选统计与 actionHint 透传', () => 
   assert.equal(store.list().entries.length, 0);
 });
 
-test('2. configSnapshots 自动去重快照、最多保留 5 份、回滚与脱敏换机迁移包', () => {
+test('2. configSnapshots 自动去重快照、最多保留 5 份、回滚与脱敏换机迁移包', (t) => {
+  // 同一毫秒内连续写入必须按实际捕获顺序排序，而不是随机后缀。
+  t.mock.method(Date, 'now', () => 1700000000000);
   const dataDir = makeTmp('hakimi-snap-data-');
   const stateDir = makeTmp('hakimi-snap-state-');
   try {
