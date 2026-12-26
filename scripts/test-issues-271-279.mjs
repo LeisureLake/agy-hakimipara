@@ -3,9 +3,11 @@ import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
+import vm from 'node:vm';
 import { execFileSync } from 'node:child_process';
 
 import { createConfigAndTokenGuard, formatOwnerLabel } from '../src/bridge/config-and-token-guard.js';
+import { createMemoryV2Routes } from '../src/routes/memory-v2.js';
 import { createAgyDailySchedule } from '../src/agy-daily-schedule.js';
 import { detectModelRefusalOutput, isDefaultInternalSummaryOutput } from '../src/v2-hybrid-speedup.js';
 import {
@@ -335,20 +337,158 @@ test('Issue #284: 微信群撤回通知未携带昵称时回退使用原消息�
   assert.doesNotMatch(notice.text, /wxid_abc123456/);
 });
 
-test('Issue #285: 记忆与好感度范围筛选器正确区分 QQ 私聊 / 微信私聊 / QQ 群 / 微信群，不再出现「群 wechat:private」', () => {
-  const memJs = fs.readFileSync(path.join(process.cwd(), 'public/views/memory.js'), 'utf8');
+function memoryPanel(overview) {
+  const elements = {};
+  for (const id of ['memGroupFilter', 'memEventsGroupFilter', 'affGroupFilter', 'affTableWrap', 'memV2ProfileList']) {
+    elements[id] = { innerHTML: '', querySelectorAll: () => [], addEventListener() {} };
+  }
+  const requests = [];
+  const panel = vm.createContext({
+    window: {}, URLSearchParams,
+    document: { getElementById: (id) => elements[id] },
+    memAffReqSeq: 0, memAffConfigLoaded: true,
+    AFF_UI_STAGES: Array(6).fill({ label: '普通', icon: '', color: '#ccc' }),
+    esc: (s) => String(s ?? '').replaceAll('<', '&lt;'),
+    patchHtmlIfChanged(el, html) { el.innerHTML = html; return true; },
+    api: async (path) => {
+      requests.push(new URL(path, 'http://localhost'));
+      return { ok: true, ...overview };
+    },
+  });
+  const source = fs.readFileSync(new URL('../public/views/memory.js', import.meta.url), 'utf8');
+  vm.runInContext(source + '\nthis.state = memUiState;', panel);
+  panel.state.overview = overview;
+  return { panel, elements, requests };
+}
+
+test('Issue #285: 记忆、事件与好感度使用相同的去重范围，并保留微信筛选值', async () => {
+  const overview = {
+    groups: ['123450001', 'qq:group:123450001', 'wechat:group:700000001', 'wechat:700000001'],
+    groupNames: { 123450001: '群A', 700000001: '微信群B', 'wechat:group:77777': '群C' },
+    profiles: [{
+      userId: '800000001', groupId: 'wechat:700000001', platform: null,
+      mergedScopes: [{ groupId: 'wechat:private' }, { groupId: 'private' }, { groupId: 'wechat:77777' }],
+    }],
+  };
+  const { panel, elements, requests } = memoryPanel(overview);
+  Object.assign(panel.state, { groupId: 'wechat:group:700000001', eventsGroup: 'wechat:private', affGroupId: 'wechat:group:700000001' });
+  panel.syncMemGroupDropdowns(overview);
+  await panel.loadMemAffectionTab();
+  for (const id of ['memGroupFilter', 'memEventsGroupFilter', 'affGroupFilter']) {
+    const html = elements[id].innerHTML;
+    assert.deepEqual([...html.matchAll(/value="([^"]+)"/g)].map((m) => m[1]).sort(),
+      ['123450001', 'private', 'wechat:700000001', 'wechat:77777', 'wechat:private']);
+    assert.match(html, /value="private">QQ 私聊/);
+    assert.match(html, /value="wechat:private">微信私聊/);
+    assert.match(html, /\[QQ群\] 群A \(123450001\)/);
+    assert.match(html, /\[微信群\] 微信群B \(700000001\)/);
+    assert.match(html, /\[微信群\] 群C \(77777\)/);
+  }
+  assert.equal(elements.memEventsGroupFilter.value, 'wechat:private');
+  assert.equal(elements.memGroupFilter.value, 'wechat:700000001');
+  assert.equal(elements.affGroupFilter.value, 'wechat:700000001');
+  assert.equal(requests[0].searchParams.get('groupId'), 'wechat:700000001');
+  assert.match(elements.affTableWrap.innerHTML, /微信私聊 \+ QQ 私聊 \+ \[微信群\] 群C/);
+  assert.doesNotMatch(elements.affTableWrap.innerHTML, /群 wechat:private|<img/);
+  assert.equal(panel.formatMemScopeOption('wechat:12345', { 'wechat:12345': '微信', 12345: 'QQ' }), '[微信群] 微信 (12345)');
   const memHtml = fs.readFileSync(path.join(process.cwd(), 'public/partials/06-cat-memory.html'), 'utf8');
-  assert.ok(memJs.includes("if (s === 'wechat:private') return '微信私聊'"));
-  assert.ok(memJs.includes("s === 'wechat:private' ? '微信私聊'"));
-  assert.ok(memJs.includes("memUiState.filter === 'wechat_friends'"));
-  assert.ok(memJs.includes("memUiState.filter === 'wechat_groups'"));
-  assert.ok(memJs.includes('const scopes = Array.isArray(p._scopes) && p._scopes.length ? p._scopes : [p]'), '同人合并后必须按全部 _scopes 筛选，不漏关联微信好友或群成员');
   assert.ok(memHtml.includes('data-mem-filter="wechat_friends"'));
   assert.ok(memHtml.includes('data-mem-filter="qq_groups"'));
   assert.ok(memHtml.includes('data-mem-filter="wechat_groups"'));
 
   const whaleSrc = fs.readFileSync(path.join(process.cwd(), 'src/whale-wechat-adapter.js'), 'utf8');
   assert.ok(whaleSrc.includes('safeGroupCachedName') && whaleSrc.includes('recName !== recRemark'), '微信群聊缺少昵称时严禁回退读取私人通讯录备注 remark');
+});
+
+test('Issue #285: platform 为空时按原始范围筛选，互通档案从匹配的平台打开', () => {
+  const linkedIdentity = { qq: '1234567', wechat: '800000001', label: '双端' };
+  const profiles = ['123450001', 'wechat:700000001', 'private', 'wechat:private'].map((groupId) => ({
+    userId: groupId.startsWith('wechat:') ? linkedIdentity.wechat : linkedIdentity.qq,
+    groupId, platform: null, isFriend: true, linkedIdentity, dmSummary: groupId,
+  }));
+  const { panel } = memoryPanel({ profiles });
+  const filter = (filter, groupId = '') => {
+    Object.assign(panel.state, { filter, groupId });
+    return panel.getFilteredMemProfiles();
+  };
+  assert.equal(filter('all').length, 1);
+  for (const [key, gid] of [['friends', 'private'], ['wechat_friends', 'wechat:private'],
+    ['qq_groups', '123450001'], ['wechat_groups', 'wechat:700000001']]) {
+    const rows = filter(key);
+    assert.deepEqual(Array.from(rows, (p) => p.groupId), [gid]);
+    assert.equal(rows[0].dmSummary, gid);
+    assert.equal(filter('all', gid)[0].groupId, gid);
+  }
+  assert.equal(filter('friends', 'wechat:private').length, 0);
+  assert.equal(filter('wechat_friends', 'private').length, 0);
+  assert.equal(filter('wechat_groups', 'wechat:private').length, 0);
+  assert.equal(filter('qq_groups', 'private').length, 0);
+  assert.equal(filter('wechat_friends', 'wechat:group:700000001')[0].userId, linkedIdentity.wechat);
+  panel.state.overview.profiles = profiles.slice(0, 2).map((p) => ({ ...p, userId: '800000001', linkedIdentity: null }));
+  assert.equal(filter('all').length, 2, '同号未绑定时保持独立');
+  assert.equal(filter('friends')[0].groupId, '123450001');
+  assert.equal(filter('wechat_friends')[0].groupId, 'wechat:700000001');
+});
+
+test('Issue #285: 虚拟微信号不请求或复用 QQ 头像，已绑定时使用对应 QQ 号', async () => {
+  const wx = { userId: '800000001', groupId: 'wechat:private', nickname: '小明', platform: null };
+  const { panel, elements } = memoryPanel({ profiles: [wx] });
+  vm.runInContext("memAvatarDataUriCache.set('800000001', 'cached-qq')", panel);
+  panel.renderMemMemberList({ skipDetailRender: true });
+  assert.match(elements.memV2ProfileList.innerHTML, /<span>小<\/span>/);
+  assert.doesNotMatch(elements.memV2ProfileList.innerHTML, /<img|cached-qq/);
+  wx.linkedIdentity = { qq: '1234567', wechat: wx.userId };
+  panel.renderMemMemberList({ skipDetailRender: true });
+  await panel.loadMemAffectionTab();
+  for (const el of [elements.memV2ProfileList, elements.affTableWrap]) {
+    assert.match(el.innerHTML, /avatar\?uid=1234567/);
+    assert.doesNotMatch(el.innerHTML, /cached-qq|avatar\?uid=800000001/);
+  }
+  assert.match(panel.renderMemAvatarHtml('1234567', 'Q'), /avatar\?uid=1234567/);
+  panel.window.__CAT_SIDECAR__ = { mcpApp: true };
+  assert.doesNotMatch(panel.renderMemAvatarHtml(wx.userId, '明', true, { groupId: 'wechat:700000001' }), /<img|data-avatar-uid/);
+  assert.match(panel.renderMemAvatarHtml(wx.userId, '明', true, wx), /data-avatar-uid="1234567"/);
+});
+
+test('Issue #285: 双平台同号时，通讯录补齐、隐藏与恢复、群名按平台隔离', async () => {
+  const uid = '800000001';
+  const friends = ['qq', 'wechat'].map((platform) => ({ platform, user_id: uid, nickname: platform }));
+  const profiles = ['700000001', 'wechat:700000001'].map((groupId) => ({ groupId, userId: uid, nickname: '私聊' }));
+  const dismissedFriendUids = new Set();
+  const handler = createMemoryV2Routes({
+    getCfg: () => ({}), sanitizeDisplayName: (s) => String(s || ''),
+    sqliteMemory: {
+      getOverview: ({ groupId }) => ({ profiles: groupId ? [] : profiles }),
+      getAffectionOverview: () => ({ profiles }),
+      deleteProfile: () => false, upsertProfile: () => true,
+    },
+    getMemContactsCached: async () => ({
+      friends, dismissedFriendUids, friendMap: new Map(), groupMap: new Map(),
+      friendPlatformMap: new Map(friends.map((f) => [f.platform + ':' + uid, f])),
+      groupPlatformMap: new Map([['qq:700000001', '群A'], ['wechat:700000001', '微信群B']]),
+    }),
+    dismissFriendProfile: (key) => Boolean(dismissedFriendUids.add(key)),
+    undismissFriendProfile: (key) => dismissedFriendUids.delete(key),
+  });
+  async function request(path, body) {
+    let result;
+    await handler({ method: body ? 'POST' : 'GET', headers: {} }, null, new URL(path, 'http://localhost/api/memory-v2/'),
+      { sendJson: (r) => { result = r; }, readBody: async () => body });
+    return result;
+  }
+  for (const path of ['overview', 'affection']) {
+    const result = await request(path);
+    assert.deepEqual(result.profiles.slice(0, 2).map((p) => [p.platform, p.nickname, p.groupName, p.isFriend]),
+      [['qq', 'qq', '群A', true], ['wechat', 'wechat', '微信群B', true]]);
+  }
+  const privateIds = async (query = '') => (await request('overview' + query)).profiles.map((p) => p.groupId).filter((g) => g.endsWith('private'));
+  assert.deepEqual(await privateIds(), ['private', 'wechat:private']);
+  assert.deepEqual(await privateIds('?groupId=wechat:private'), ['wechat:private']);
+  const wx = { groupId: 'wechat:private', userId: uid };
+  await request('profile-delete', wx);
+  assert.deepEqual(await privateIds(), ['private']);
+  await request('profile', wx);
+  assert.deepEqual(await privateIds(), ['private', 'wechat:private']);
 });
 
 test('Issue #287: 自定义非猫猫角色卡在 Sleep/预洗白/高好感/尾锚 Frontmatter/手账与本地兜底日程中无硬编码猫猫污染', async () => {

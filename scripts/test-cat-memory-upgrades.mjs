@@ -961,7 +961,8 @@ test('9. 喵星图谱高密度羁绊合并、跨群同好隔离与防塌缩物�
     const startIdx = uiCode.indexOf('const memStarmapState = {');
     const endIdx = uiCode.indexOf("document.getElementById('memStarmapGroupFilter')?.addEventListener");
     assert.ok(startIdx > 0 && endIdx > startIdx, '应能在 memory.js 中定位完整喵星图谱模块');
-    const starmapSnippet = uiCode.slice(startIdx, endIdx);
+    // 星图与记忆面板共用范围规范化、头像选择等函数。
+    const starmapSnippet = uiCode.slice(0, endIdx);
 
     const makeCanvasStub = (w = 920, h = 500) => {
       const ctxStub = new Proxy({}, {

@@ -6,6 +6,8 @@ import path from 'node:path';
 import { normalizeAffectionConfig } from '../affection-system.js';
 import { extractPromisesFromText } from '../cat-memory-v20.js';
 import { isVirtualSystemFriend } from '../contacts-filter.js';
+import { contactCompositeKey } from '../platform-key.js';
+import { normalizeProfileGroupId } from '../memory/text-and-member-heuristics.js';
 import {
   cleanQqAccountRef,
   cleanWechatAccountRef,
@@ -26,6 +28,38 @@ import {
   solarToLunar,
   toBeijingYmd,
 } from '../lunar-days.js';
+
+const profilePlatform = (gid) => /^wechat:/i.test(String(gid || '')) ? 'wechat' : 'qq';
+const isPrivateProfile = (gid) => gid === 'private' || gid === 'wechat:private';
+
+// 缓存的裸号索引在两平台同号时没有该条记录，优先查询带平台的索引。
+function memoryFriend(contacts, gid, uid, includeVirtual = false) {
+  const platform = profilePlatform(gid);
+  const key = contactCompositeKey(platform, uid);
+  const friend = contacts.friendPlatformMap?.get(key) || contacts.friendMap?.get(String(uid));
+  if (!friend || (friend.platform || 'qq') !== platform || (!includeVirtual && isVirtualSystemFriend(friend))) return null;
+  return friend;
+}
+
+function applyPrivateFriendAction(action, gid, uid) {
+  if (!uid || !isPrivateProfile(gid)) return false;
+  // 旧版 QQ 联系人和隐藏记录使用裸号，撞号时仅能使用带平台的索引。
+  if (gid === 'private' && action(uid)) return true;
+  return Boolean(action(contactCompositeKey(profilePlatform(gid), uid)));
+}
+
+function memoryGroupNames(contacts) {
+  return Object.fromEntries([...(contacts.groupMap || []), ...(contacts.groupPlatformMap || [])]);
+}
+
+function memoryGroupName(names, gid) {
+  const id = normalizeProfileGroupId(gid);
+  if (id === 'private') return '私聊好友';
+  if (id === 'wechat:private') return '微信私聊';
+  const bare = id.replace(/^wechat:/, '');
+  const platform = profilePlatform(id);
+  return names[contactCompositeKey(platform, bare)] || names[`${platform}:group:${bare}`] || names[bare] || '';
+}
 
 /**
  * 创建权限矩阵 / 沉默判官 / SQLite 记忆路由处理器。
@@ -625,24 +659,27 @@ export function createMemoryV2Routes(ctx) {
       const query = String(url.searchParams.get('q') ?? '').trim();
       const forceContacts = url.searchParams.get('refresh') === '1';
       const ov = sqliteMemory.getOverview({ groupId, scope, factQuery: query });
-      const { friends, friendMap, groupMap, dismissedFriendUids } = await getMemContactsCached(forceContacts);
+      const contacts = await getMemContactsCached(forceContacts);
+      const { friends, dismissedFriendUids } = contacts;
+      const groupNames = memoryGroupNames(contacts);
       const visibleFriends = (Array.isArray(friends) ? friends : []).filter((f) => !isVirtualSystemFriend(f));
       const rawProfiles = Array.isArray(ov.profiles) ? ov.profiles : [];
       const uidFallbackNick = new Map();
       for (const p of rawProfiles) {
         const n = sanitizeDisplayName(p?.nickname, 40);
-        if (p?.userId && n && n !== '私聊') uidFallbackNick.set(String(p.userId), n);
+        if (p?.userId && n && n !== '私聊') uidFallbackNick.set(contactCompositeKey(profilePlatform(p.groupId), p.userId), n);
       }
       const enriched = rawProfiles.map((p) => {
-        const rawFriendInfo = friendMap.get(String(p.userId || ''));
-        const fInfo = rawFriendInfo && !isVirtualSystemFriend(rawFriendInfo) ? rawFriendInfo : null;
-        const gName = p.groupId === 'private' ? '私聊好友' : (groupMap.get(String(p.groupId || '')) || '');
+        const platform = profilePlatform(p.groupId);
+        const fInfo = memoryFriend(contacts, p.groupId, p.userId);
+        const gName = memoryGroupName(groupNames, p.groupId);
         const curNick = sanitizeDisplayName(p.nickname, 40);
         const resolvedNick = (curNick && curNick !== '私聊')
           ? curNick
-          : (fInfo?.nickname || uidFallbackNick.get(String(p.userId || '')) || '');
+          : (fInfo?.nickname || uidFallbackNick.get(contactCompositeKey(platform, p.userId)) || '');
         return {
           ...p,
+          platform,
           nickname: resolvedNick,
           isFriend: Boolean(fInfo),
           remark: fInfo?.remark || '',
@@ -650,16 +687,35 @@ export function createMemoryV2Routes(ctx) {
           groupName: gName,
         };
       });
-      if (!groupId || groupId === 'private') {
-        const existingPrivUids = new Set(
-          enriched.filter((p) => p.groupId === 'private').map((p) => String(p.userId || '')),
-        );
+      const selected = normalizeProfileGroupId(groupId);
+      if (!groupId || isPrivateProfile(selected)) {
+        const existing = new Set();
+        const linked = new Map();
+        const links = ctx.getResolvedIdentityLinks?.() || [];
+        for (const { qq, wechat, label, isOwner } of links) {
+          if (!qq || !wechat) continue;
+          const identity = { qq, wechat, label, isOwner };
+          linked.set(contactCompositeKey('qq', qq), identity);
+          linked.set(contactCompositeKey('wechat', wechat), identity);
+        }
+        for (const p of enriched) {
+          const key = contactCompositeKey(p.platform, p.userId);
+          if (isPrivateProfile(p.groupId)) existing.add(key);
+          if (p.linkedIdentity) linked.set(key, p.linkedIdentity);
+        }
         for (const f of visibleFriends) {
           const uid = String(f.user_id || '').trim();
-          if (!uid || existingPrivUids.has(uid) || dismissedFriendUids?.has(uid)) continue;
+          const platform = f.platform === 'wechat' ? 'wechat' : 'qq';
+          const gid = platform === 'wechat' ? 'wechat:private' : 'private';
+          const key = contactCompositeKey(platform, uid);
+          if (!uid || (selected && gid !== selected) || existing.has(key)
+            || dismissedFriendUids?.has(key) || (platform === 'qq' && dismissedFriendUids?.has(uid))) continue;
+          existing.add(key);
           enriched.push({
-            groupId: 'private',
+            groupId: gid,
+            platform,
             userId: uid,
+            linkedIdentity: linked.get(key) || null,
             nickname: f.nickname || uid,
             summary: '',
             tags: [],
@@ -671,7 +727,7 @@ export function createMemoryV2Routes(ctx) {
             isFriend: true,
             remark: f.remark || '',
             qqNickname: f.nickname || '',
-            groupName: '私聊好友',
+            groupName: memoryGroupName(groupNames, gid),
           });
         }
       }
@@ -679,7 +735,7 @@ export function createMemoryV2Routes(ctx) {
         ...ov,
         profiles: enriched,
         groups: cfg.allow?.groups || [],
-        groupNames: Object.fromEntries(groupMap.entries()),
+        groupNames,
         friendsCount: visibleFriends.length,
       });
       return true;
@@ -994,9 +1050,7 @@ export function createMemoryV2Routes(ctx) {
         affinityLocked: body?.affinityLocked,
         affinityNote: body?.affinityNote,
       });
-      if (ok && targetGroupId === 'private' && targetUserId) {
-        undismissFriendProfile(targetUserId);
-      }
+      if (ok) applyPrivateFriendAction(undismissFriendProfile, targetGroupId, targetUserId);
       sendJson({ ok }, ok ? 200 : 400);
       return true;
     }
@@ -1008,19 +1062,21 @@ export function createMemoryV2Routes(ctx) {
       const query = String(url.searchParams.get('q') ?? '').trim();
       const forceContacts = url.searchParams.get('refresh') === '1';
       const ov = sqliteMemory.getAffectionOverview({ groupId, stage, lockedOnly, query });
-      const { friendMap, groupMap } = await getMemContactsCached(forceContacts);
+      const contacts = await getMemContactsCached(forceContacts);
+      const groupNames = memoryGroupNames(contacts);
       const enriched = (Array.isArray(ov.profiles) ? ov.profiles : []).map((p) => {
-        const fInfo = friendMap.get(String(p.userId || ''));
-        const gName = p.groupId === 'private' ? '私聊好友' : (groupMap.get(String(p.groupId || '')) || '');
+        const fInfo = memoryFriend(contacts, p.groupId, p.userId);
+        const gName = memoryGroupName(groupNames, p.groupId);
         const curNick = sanitizeDisplayName(p.nickname, 40);
         const mergedScopes = Array.isArray(p.mergedGroupIds) && p.mergedGroupIds.length > 0
           ? p.mergedGroupIds.map((gid) => ({
               groupId: String(gid),
-              name: gid === 'private' ? '私聊好友' : (groupMap.get(String(gid)) || `群 ${gid}`),
+              name: memoryGroupName(groupNames, gid),
             }))
           : undefined;
         return {
           ...p,
+          platform: profilePlatform(p.groupId),
           nickname: (curNick && curNick !== '私聊') ? curNick : (fInfo?.nickname || p.userId || ''),
           isFriend: Boolean(fInfo),
           remark: fInfo?.remark || '',
@@ -1033,7 +1089,7 @@ export function createMemoryV2Routes(ctx) {
         ...ov,
         profiles: enriched,
         groups: cfg.allow?.groups || [],
-        groupNames: Object.fromEntries(groupMap.entries()),
+        groupNames,
       });
       return true;
     }
@@ -1156,9 +1212,7 @@ export function createMemoryV2Routes(ctx) {
       const userId = String(body?.userId || '').trim();
       const deletedRow = sqliteMemory.deleteProfile({ groupId, userId });
       sqliteMemory.markProfileDeleted?.(groupId, userId);
-      const dismissed = (groupId === 'private' && userId)
-        ? Boolean(dismissFriendProfile(userId))
-        : false;
+      const dismissed = applyPrivateFriendAction(dismissFriendProfile, groupId, userId);
       sendJson({ ok: Boolean(deletedRow || dismissed), deletedRow, dismissed });
       return true;
     }
@@ -1179,9 +1233,7 @@ export function createMemoryV2Routes(ctx) {
         allowBootstrapPrivate: true,
         llmConsolidate: useSemantic ? (args) => semanticAux.consolidateMemberProfileWithLlm(args) : null,
       });
-      if (res?.ok && targetGroupId === 'private' && targetUserId) {
-        undismissFriendProfile(targetUserId);
-      }
+      if (res?.ok) applyPrivateFriendAction(undismissFriendProfile, targetGroupId, targetUserId);
       if (res?.ok && res.factsAdded > 0) {
         embedRecentMemberFacts(targetGroupId, targetUserId, res.addedFacts);
       }
@@ -1193,9 +1245,9 @@ export function createMemoryV2Routes(ctx) {
       const groupId = String(url.searchParams.get('groupId') ?? '').trim();
       const userId = String(url.searchParams.get('userId') ?? '').trim();
       const detail = sqliteMemory.getMemberDetail({ groupId, userId });
-      const { friendMap, groupMap } = await getMemContactsCached();
-      const fInfo = friendMap.get(userId);
-      const gName = groupId === 'private' ? '私聊好友' : (groupMap.get(groupId) || '');
+      const contacts = await getMemContactsCached();
+      const fInfo = memoryFriend(contacts, groupId, userId);
+      const gName = memoryGroupName(memoryGroupNames(contacts), groupId);
       sendJson({
         ...detail,
         friendMeta: {
@@ -1362,7 +1414,8 @@ export function createMemoryV2Routes(ctx) {
       const graph = typeof sqliteMemory.getStarMapGraph === 'function'
         ? sqliteMemory.getStarMapGraph({ groupId, scope, limitNodes })
         : { ok: false, nodes: [], edges: [], stats: {} };
-      const { friendMap, groupMap } = await getMemContactsCached();
+      const contacts = await getMemContactsCached();
+      const groupNames = memoryGroupNames(contacts);
       const cleanNameFn = typeof sanitizeDisplayName === 'function'
         ? sanitizeDisplayName
         : ((s, n = 32) => String(s || '').trim().slice(0, n));
@@ -1394,13 +1447,13 @@ export function createMemoryV2Routes(ctx) {
         }
         const u = rawStr.replace(/^(?:qq:)?(?:private:)?/i, '').replace(/\D/g, '');
         if (!u) continue;
-        const fInfo = friendMap.get(u);
+        const fInfo = memoryFriend(contacts, 'private', u, true);
         if (fInfo && isVirtualSystemFriend(fInfo)) continue;
         privContactMap.set(u, cleanNameFn(fInfo?.remark || fInfo?.nickname || u, 28) || u);
       }
       for (const u of ownerSet) {
         if (/^\d{5,12}$/.test(u) && !privContactMap.has(u)) {
-          const fInfo = friendMap.get(u);
+          const fInfo = memoryFriend(contacts, 'private', u);
           privContactMap.set(u, cleanNameFn(fInfo?.remark || fInfo?.nickname || u, 28) || u);
         }
       }
@@ -1408,7 +1461,7 @@ export function createMemoryV2Routes(ctx) {
         for (const p of sqliteMemory.listProfiles({ groupId: 'private', limit: 60 })) {
           const u = String(p?.userId || '').trim();
           if (!u || u.startsWith('name:')) continue;
-          const fInfo = friendMap.get(u);
+          const fInfo = memoryFriend(contacts, 'private', u, true);
           if (fInfo && isVirtualSystemFriend(fInfo)) continue;
           const lbl = cleanNameFn(fInfo?.remark || p.nickname || fInfo?.nickname || u, 28) || u;
           privContactMap.set(u, lbl);
@@ -1432,20 +1485,19 @@ export function createMemoryV2Routes(ctx) {
         wxPrivContactMap.set(resolvedOwnerWx, `主人微信 (${resolvedOwnerWx})`);
       }
       const privTargetMatch = /^(?:(qq|wechat):)?private:([^:\s]+)$/i.exec(scope || groupId);
-      const privTargetIsWc = privTargetMatch?.[1]?.toLowerCase() === 'wechat';
       const privTargetUid = privTargetMatch?.[2] ? String(privTargetMatch[2]).trim() : '';
       const enrichedNodes = (Array.isArray(graph?.nodes) ? graph.nodes : []).map((n) => {
         if (n.type === 'group') {
           if (n.groupId === 'private' || n.groupId === 'wechat:private') {
             const isNodeWc = n.groupId === 'wechat:private';
             const pName = privTargetUid
-              ? ((isNodeWc || privTargetIsWc ? wxPrivContactMap.get(privTargetUid) : privContactMap.get(privTargetUid)) || privContactMap.get(privTargetUid) || wxPrivContactMap.get(privTargetUid) || privTargetUid)
+              ? ((isNodeWc ? wxPrivContactMap : privContactMap).get(privTargetUid) || privTargetUid)
               : '';
             const prefix = isNodeWc ? '🔒 微信私聊猫窝' : '🔒 私聊猫窝';
             return { ...n, label: pName ? `${prefix} · ${pName}` : prefix };
           }
           if (n.groupId && n.groupId !== 'global') {
-            const gName = groupMap.get(String(n.groupId)) || '';
+            const gName = memoryGroupName(groupNames, n.groupId);
             return gName ? { ...n, label: `${gName} (${n.groupId})` } : n;
           }
           return n;
@@ -1453,7 +1505,7 @@ export function createMemoryV2Routes(ctx) {
         if (n.type === 'member' && n.userId) {
           const uidStr = String(n.userId);
           const isNodeWc = String(n.groupId || '').toLowerCase().startsWith('wechat:');
-          const fInfo = !isNodeWc ? friendMap.get(uidStr) : null;
+          const fInfo = memoryFriend(contacts, n.groupId, uidStr);
           const display = cleanNameFn(fInfo?.remark || n.label || fInfo?.nickname || uidStr, 32);
           const isNodeOwner = isNodeWc
             ? Boolean(resolvedOwnerWx && uidStr === resolvedOwnerWx)
@@ -1486,7 +1538,7 @@ export function createMemoryV2Routes(ctx) {
         ...graph,
         nodes: enrichedNodes,
         groups: cfg.allow?.groups || [],
-        groupNames: Object.fromEntries(groupMap.entries()),
+        groupNames,
         privateContacts,
       });
       return true;
