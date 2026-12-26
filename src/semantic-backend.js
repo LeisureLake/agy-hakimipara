@@ -20,6 +20,7 @@ export const DEFAULT_SEMANTIC_AUX_CONFIG = Object.freeze({
   openaiBaseUrl: '',
   openaiApiKey: '',
   openaiChatModel: '',
+  disableThinking: false,
   openaiFallbacks: Object.freeze([]),
   embeddingEnabled: false,
   embeddingBackend: 'local-hash', // 'local-hash' | 'openai-compatible'
@@ -81,6 +82,8 @@ function normalizeOpenaiFallbacks(raw, previous) {
       baseUrl,
       apiKey,
       model,
+      // 旧面板未提交开关时只保留原通道的设置，新模型不继承主通道或其他行。
+      disableThinking: (row.disableThinking ?? (!duplicate && saved?.model === model && saved.disableThinking)) === true,
       // 手写配置可能绕过保存路由。保留条目供修正，但不能携带密钥通过公网明文发送。
       enabled: row.enabled !== false && !hasInsecureFallbackKey({ baseUrl, apiKey }),
     });
@@ -132,6 +135,7 @@ export function normalizeSemanticAuxConfig(raw = {}, existing = DEFAULT_SEMANTIC
     openaiBaseUrl: src.openaiBaseUrl !== undefined ? sanitizeUrlBase(src.openaiBaseUrl) : sanitizeUrlBase(prev.openaiBaseUrl),
     openaiApiKey: k1,
     openaiChatModel: String(src.openaiChatModel ?? prev.openaiChatModel ?? '').trim().slice(0, 100),
+    disableThinking: (src.disableThinking ?? prev.disableThinking) === true,
     openaiFallbacks: normalizeOpenaiFallbacks(src.openaiFallbacks, prev.openaiFallbacks),
     embeddingEnabled: src.embeddingEnabled !== undefined ? Boolean(src.embeddingEnabled) : Boolean(prev.embeddingEnabled),
     embeddingBackend,
@@ -169,8 +173,9 @@ export function maskSemanticAuxConfig(cfg = DEFAULT_SEMANTIC_AUX_CONFIG) {
     openaiBaseUrl: c.openaiBaseUrl,
     hasOpenaiApiKey: Boolean(c.openaiApiKey),
     openaiChatModel: c.openaiChatModel,
-    openaiFallbacks: c.openaiFallbacks.map(({ id, baseUrl, apiKey, model, enabled }) => ({
-      id, baseUrl, model, enabled, hasApiKey: Boolean(apiKey),
+    disableThinking: c.disableThinking,
+    openaiFallbacks: c.openaiFallbacks.map(({ id, baseUrl, apiKey, model, enabled, disableThinking }) => ({
+      id, baseUrl, model, enabled, disableThinking, hasApiKey: Boolean(apiKey),
     })),
     embeddingEnabled: c.embeddingEnabled,
     embeddingBackend: c.embeddingBackend,
@@ -294,6 +299,53 @@ function buildApiUrl(baseUrl, suffixPath) {
   return `${cleanBase}${cleanSuffix}`;
 }
 
+function thinkingOffParams(model) {
+  return /glm|^zhipu/i.test(model)
+    ? { thinking: { type: 'disabled' } }
+    : { enable_thinking: false };
+}
+
+// 只读少量 400 诊断，不记录或转发可能含提示词、密钥的上游正文。
+async function rejectedThinkingParam(res, field) {
+  const limit = 8192;
+  let text;
+  try {
+    if (res.body?.[Symbol.asyncIterator]) {
+      const chunks = [];
+      let size = 0;
+      for await (const chunk of res.body) {
+        size += chunk.byteLength;
+        if (size > limit) return false;
+        chunks.push(chunk);
+      }
+      text = Buffer.concat(chunks).toString('utf8');
+    } else {
+      text = await res.text();
+      if (text.length > limit) return false;
+    }
+  } catch { return false; }
+
+  let detail = text;
+  try {
+    const json = JSON.parse(text);
+    detail = json?.error ?? json?.detail ?? json;
+  } catch { /* 部分兼容接口返回纯文本 */ }
+  return (Array.isArray(detail) ? detail : [detail]).some(err => {
+    const message = (typeof err === 'string' ? err : String(err?.message ?? err?.msg ?? '')).trim();
+    const rejected = /unknown|unrecognized|unsupported|unexpected|not (?:supported|allowed|permitted)|extra_forbidden|不支持|未知参数|无法识别/i;
+    // 优先使用结构化字段，避免误把其他参数的 400 当作可重试错误。
+    const param = err?.param || err?.field || (Array.isArray(err?.loc) && err.loc.join('.'));
+    const namesField = value => {
+      const key = String(value).toLowerCase();
+      return key.match(/\b(?:enable_thinking|thinking)\b/)?.[0] === field || /\bextra_body\b(?!\.\w|\[)/.test(key);
+    };
+    const code = `${err?.code || ''} ${err?.type || ''}`;
+    if (param) return namesField(param) && (rejected.test(code) || rejected.test(message));
+    if (/^(?:unknown parameter|unrecognized argument|未知参数)[.!。！]?$/i.test(message)) return true;
+    return message.split(/[;\r\n；。]+/).some(part => namesField(part) && (rejected.test(code) || rejected.test(part)));
+  });
+}
+
 /**
  * 创建统一双后端语义辅助客户端。
  */
@@ -307,11 +359,33 @@ export function createSemanticAuxClient({
   const sourceCfg = () => (typeof getConfig === 'function' && getConfig()) || {};
   const readCfg = () => normalizeSemanticAuxConfig(sourceCfg());
 
-  async function callOpenAiChat({ systemPrompt, userPrompt, cfg, timeoutMs }) {
+  function primaryUnchanged(saved) {
+    const live = readCfg();
+    return ['enabled', 'backend', 'openaiBaseUrl', 'openaiChatModel', 'openaiApiKey', 'disableThinking']
+      .every(key => live[key] === saved[key]);
+  }
+
+  // 两次请求复用同一信号和原始载荷，不延长当前通道的总预算，也不改变下一通道的设置。
+  async function postChat(endpoint, init, payload, { disableThinking, position = 1, stillActive }) {
+    const send = body => fetchImpl(endpoint, { ...init, body: JSON.stringify(body) });
+    if (!disableThinking) return send(payload);
+    const extra = thinkingOffParams(payload.model);
+    const res = await send({ ...payload, ...extra });
+    if (res.status !== 400 || init.signal.aborted) return res;
+    if (!await rejectedThinkingParam(res, Object.keys(extra)[0])) return res;
+    if (init.signal.aborted || !stillActive()) return res;
+    log(`[semantic-aux] #${position} 不支持关闭思考参数，移除参数重试一次`);
+    return send(payload);
+  }
+
+  async function callOpenAiChat({ systemPrompt, userPrompt, cfg, saved, timeoutMs }) {
     const { openaiBaseUrl: baseUrl, openaiApiKey: apiKey, openaiChatModel: model } = cfg;
     const channels = [
-      { baseUrl, apiKey, model: model || 'gpt-4o-mini', position: 1 },
-      ...cfg.openaiFallbacks.map((entry, index) => ({ ...entry, position: index + 2 })).filter((entry) => entry.enabled),
+      { baseUrl, apiKey, model: model || 'gpt-4o-mini', position: 1,
+        disableThinking: cfg.disableThinking, stillActive: () => primaryUnchanged(saved) },
+      ...cfg.openaiFallbacks.map((entry, index) => ({
+        ...entry, position: index + 2, stillActive: () => fallbackActive(entry),
+      })).filter(entry => entry.enabled),
     ];
     const messages = [
       ...(systemPrompt ? [{ role: 'system', content: systemPrompt }] : []),
@@ -321,17 +395,17 @@ export function createSemanticAuxClient({
     const deadline = performance.now() + timeoutMs;
     // 手写配置可能没有 ID。只按唯一的地址和模型补齐 ID，绝不继承已撤销的密钥。
     const refs = cfg.openaiFallbacks.map(({ id, baseUrl, model }) => ({ id, baseUrl, model }));
+    function fallbackActive(channel) {
+      const live = sourceCfg();
+      if (live.backend !== cfg.backend || (cfg.enabled && !live.enabled) || !Array.isArray(live.openaiFallbacks)) return false;
+      const active = normalizeOpenaiFallbacks(live.openaiFallbacks, refs);
+      return active.some(entry => entry.id === channel.id && entry.enabled && entry.baseUrl === channel.baseUrl
+        && entry.model === channel.model && entry.apiKey === channel.apiKey);
+    }
     let lastError;
     for (const [index, channel] of channels.entries()) {
-      if (index > 0) {
-        // 只尝试本次调用开始时已选中的通道，发出请求前再次确认地址、模型和凭据仍获授权。
-        const live = sourceCfg();
-        if (live.backend !== cfg.backend || (cfg.enabled && !live.enabled)) break;
-        if (!Array.isArray(live.openaiFallbacks)) break;
-        const active = normalizeOpenaiFallbacks(live.openaiFallbacks, refs);
-        if (!active.some(entry => entry.id === channel.id && entry.enabled && entry.baseUrl === channel.baseUrl
-          && entry.model === channel.model && entry.apiKey === channel.apiKey)) continue;
-      }
+      // 首次切换和去参重试均需再次确认地址、模型和凭据仍获授权。
+      if (index > 0 && !channel.stillActive()) continue;
       const remaining = deadline - performance.now();
       if (remaining <= 0) throw Object.assign(new Error('OpenAI Chat 总请求超时'), { timedOut: true });
       const budget = Math.ceil(remaining / (channels.length - index));
@@ -350,11 +424,12 @@ export function createSemanticAuxClient({
     throw lastError;
   }
 
-  async function requestOpenAiChat({ baseUrl, apiKey, model, position }, messages, budget) {
+  async function requestOpenAiChat(channel, messages, budget) {
+    const { baseUrl, apiKey, model, position } = channel;
     const endpoint = buildApiUrl(baseUrl, '/chat/completions');
     const headers = { 'content-type': 'application/json' };
     if (apiKey) headers.authorization = `Bearer ${apiKey}`;
-    const body = JSON.stringify({ model, temperature: 0.1, messages });
+    const payload = { model, temperature: 0.1, messages };
     const controller = new AbortController();
     let timer;
     // 包含读取响应体的耗时。即便自定义 fetch 忽略 abort，也要按时释放调用方。
@@ -367,7 +442,8 @@ export function createSemanticAuxClient({
     let res, text;
     try {
       const redirect = position > 1 ? 'manual' : 'follow';
-      res = await Promise.race([fetchImpl(endpoint, { method: 'POST', headers, signal: controller.signal, body, redirect }), timeout]);
+      const init = { method: 'POST', headers, signal: controller.signal, redirect };
+      res = await Promise.race([postChat(endpoint, init, payload, channel), timeout]);
       if (res.ok) text = await Promise.race([res.text(), timeout]);
       else controller.abort();
     } catch (err) {
@@ -391,10 +467,11 @@ export function createSemanticAuxClient({
   }
 
   async function requestChat({ systemPrompt = '', userPrompt = '', timeoutMs, configOverride = null } = {}) {
-    const cfg = configOverride ? normalizeSemanticAuxConfig(configOverride, readCfg()) : readCfg();
+    const saved = readCfg();
+    const cfg = configOverride ? normalizeSemanticAuxConfig(configOverride, saved) : saved;
     const effTimeout = Math.min(60_000, Math.max(1500, Number(timeoutMs) || cfg.timeoutMs));
     if (cfg.backend === 'openai-compatible') {
-      return callOpenAiChat({ systemPrompt, userPrompt, cfg, timeoutMs: effTimeout });
+      return callOpenAiChat({ systemPrompt, userPrompt, cfg, saved, timeoutMs: effTimeout });
     }
     if (typeof antigravityChatFn !== 'function') {
       throw new Error('Antigravity 无状态轻量模型通道当前不可用');
@@ -851,28 +928,28 @@ export function createSemanticAuxClient({
     if (cfg.openaiApiKey) headers.authorization = `Bearer ${cfg.openaiApiKey}`;
     const effTimeout = Math.min(20_000, Math.max(2000, Number(timeoutMs) || 8000));
 
-    const res = await fetchImpl(endpoint, {
-      method: 'POST',
-      headers,
-      signal: AbortSignal.timeout(effTimeout),
-      body: JSON.stringify({
-        model,
-        temperature: 0.1,
-        max_tokens: 120,
-        messages: [
-          {
-            role: 'system',
-            content: '你是群聊后台客观图片摘要器。请用一句话（15~45个汉字）客观概括图片核心内容（如截图文字重点、事物、表情包梗点），严禁编造，仅输出 JSON：{"caption":"客观画面摘要"}。',
-          },
-          {
-            role: 'user',
-            content: [
-              { type: 'text', text: `发送者: ${sender}${contextText ? ` | 附文: ${contextText.slice(0, 80)}` : ''}` },
-              { type: 'image_url', image_url: { url: `data:${mimeType};base64,${base64Data}` } },
-            ],
-          },
-        ],
-      }),
+    // 图片仍仅发送给主模型，不能因开启了文本备用通道而转发图片。
+    const init = { method: 'POST', headers, signal: AbortSignal.timeout(effTimeout) };
+    const payload = {
+      model,
+      temperature: 0.1,
+      max_tokens: 120,
+      messages: [
+        {
+          role: 'system',
+          content: '你是群聊后台客观图片摘要器。请用一句话（15~45个汉字）客观概括图片核心内容（如截图文字重点、事物、表情包梗点），严禁编造，仅输出 JSON：{"caption":"客观画面摘要"}。',
+        },
+        {
+          role: 'user',
+          content: [
+            { type: 'text', text: `发送者: ${sender}${contextText ? ` | 附文: ${contextText.slice(0, 80)}` : ''}` },
+            { type: 'image_url', image_url: { url: `data:${mimeType};base64,${base64Data}` } },
+          ],
+        },
+      ],
+    };
+    const res = await postChat(endpoint, init, payload, {
+      disableThinking: cfg.disableThinking, stillActive: () => primaryUnchanged(cfg),
     });
     if (!res.ok) return '';
     const json = JSON.parse(await res.text());

@@ -107,6 +107,7 @@
     box.hidden = sel.value !== 'custom-openai';
   }
 
+  var thinking = document.getElementById('smhDisableThinking');
   var fallbackList = document.getElementById('smhFallbacks');
   var addFallback = document.getElementById('smhAddFallback');
   var fallbackEdits = 0;
@@ -126,6 +127,8 @@
     const field = (selector) => row.querySelector(selector);
     row.dataset.id = entry.id || '';
     field('[data-enabled]').checked = entry.enabled !== false;
+    const toggle = field('[data-disable-thinking]');
+    if (toggle) toggle.checked = entry.disableThinking === true;
     field('[type=url]').value = entry.baseUrl || '';
     field('[type=text]').value = entry.model || '';
     const key = field('[type=password]');
@@ -157,6 +160,7 @@
     return Array.from(fallbackList.children, (row, i) => {
       const id = row.dataset.id;
       const enabled = row.querySelector('[data-enabled]').checked;
+      const disableThinking = row.querySelector('[data-disable-thinking]')?.checked;
       const baseUrl = row.querySelector('[type=url]').value.trim();
       const model = row.querySelector('[type=text]').value.trim();
       const clear = row.querySelector('[data-clear]').checked;
@@ -167,7 +171,7 @@
       if (!model || !url || !/^https?:\/\/[^/?#@\\\s]+(?:\/[^?#\\\s]*)?$/i.test(baseUrl)) {
         throw new Error('请检查备用模型 ' + (i + 1) + ' 的名称和 HTTP(S) 地址');
       }
-      return { id, enabled, baseUrl, model, apiKey, clearApiKey };
+      return { id, enabled, baseUrl, model, disableThinking, apiKey, clearApiKey };
     });
   }
 
@@ -239,6 +243,7 @@
     if (urlEl && document.activeElement !== urlEl) urlEl.value = hubState.semanticAux.openaiBaseUrl || '';
     var modEl = document.getElementById('smhOpenaiModel');
     if (modEl && document.activeElement !== modEl) modEl.value = hubState.semanticAux.openaiChatModel || '';
+    if (thinking) thinking.checked = hubState.semanticAux.disableThinking === true;
     var keyEl = document.getElementById('smhOpenaiKey');
     if (keyEl) {
       keyEl.placeholder = hubState.semanticAux.hasOpenaiApiKey
@@ -345,6 +350,7 @@
     if (backend === 'openai-compatible') {
       semPatch.openaiBaseUrl = document.getElementById('smhOpenaiUrl')?.value?.trim() || '';
       semPatch.openaiChatModel = document.getElementById('smhOpenaiModel')?.value?.trim() || '';
+      if (thinking) semPatch.disableThinking = thinking.checked;
       var k = document.getElementById('smhOpenaiKey')?.value?.trim() || '';
       if (k) semPatch.openaiApiKey = k;
     }
