@@ -111,6 +111,7 @@ export function createConfigSnapshotManager({
   dataDir = '',
   stateDir = '',
   maxSnapshots = 5,
+  nowMs = Date.now,
   getAppVersion = () => '',
   log = () => {},
 } = {}) {
@@ -157,7 +158,9 @@ export function createConfigSnapshotManager({
           return { skipped: true, id: latest.parsed.id, hash: curHash };
         }
       }
-      const now = Date.now();
+      // The suffix is random, so it cannot order writes within the same millisecond.
+      const previous = Number(existingFiles[0]?.split('-')[1]);
+      const now = Math.max(nowMs(), Number.isSafeInteger(previous) ? previous + 1 : 0);
       const shortRand = crypto.randomBytes(3).toString('hex');
       const id = `${now}-${shortRand}`;
       const fileName = `snap-${now}-${shortRand}.json`;
