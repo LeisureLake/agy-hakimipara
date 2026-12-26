@@ -341,7 +341,7 @@ export function isRawWxidLike(name, rawSenderId = '') {
   if (!s) return true;
   if (/^wxid_[a-z0-9_-]{3,}$/i.test(s)) return true;
   const raw = String(rawSenderId ?? '').trim();
-  if (raw && s.toLowerCase() === raw.toLowerCase() && /^(?:wxid_|gh_|wx_member)/i.test(raw)) return true;
+  if (raw && s.toLowerCase() === raw.toLowerCase()) return true;
   return false;
 }
 
@@ -359,6 +359,7 @@ export function handleWhaleInboundRecallNotice({
   const targetId = String(
     body?.recalled_msg_id ?? body?.recalledMsgId ?? body?.target_msg_id ?? body?.msg_id ?? body?.msgId ?? '',
   ).trim();
+  const groupRecall = String(sessionKey).startsWith('wechat:group:');
   let matched = false;
   let originalSenderName = '';
   if (st) {
@@ -368,7 +369,7 @@ export function handleWhaleInboundRecallNotice({
         if (!m) continue;
         if (targetId && String(m.messageId || '') === targetId) {
           m.recalled = true;
-          if (!originalSenderName && m.sender && m.sender !== '系统' && !isRawWxidLike(m.sender, rawSenderId)) {
+          if (!originalSenderName && (!groupRecall || m.senderNamePublic === true) && m.sender && m.sender !== '系统' && !isRawWxidLike(m.sender, rawSenderId)) {
             originalSenderName = String(m.sender).trim();
           }
           if (m.text && !String(m.text).startsWith('[已撤回]')) {
@@ -384,7 +385,7 @@ export function handleWhaleInboundRecallNotice({
     st.lastUnreadSeq = seq;
     const effectiveSender = (!isRawWxidLike(senderName, rawSenderId) ? String(senderName).trim() : '')
       || originalSenderName
-      || String(senderName || '').trim()
+      || (groupRecall ? '' : String(senderName || '').trim())
       || '微信用户';
     const noticeText = `[撤回通知] ${effectiveSender} 撤回了一条消息${targetId ? ` (id=${targetId})` : ''}`;
     st.recentMessages.push({
@@ -500,6 +501,7 @@ export function syncWhaleContactsBatch({
     const resUp = idStore.upsert({
       wxKey: wxid,
       displayName: name || '',
+      publicContactName: !isGroup && !isRawWxidLike(name, wxid) ? name : '',
       remark,
       wechatId,
       accountId: account,

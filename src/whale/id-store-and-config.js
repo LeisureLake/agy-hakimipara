@@ -248,6 +248,7 @@ export class WhaleWeChatIdStore {
           wechatId: String(item.wechatId || ''),
           scopedKey: String(scopedKey),
           name: String(item.name || rawKey),
+          publicContactName: String(item.publicContactName || ''),
           remark: String(item.remark || ''),
           is_group: isGroup,
           accountId: String(item.accountId || ''),
@@ -286,6 +287,7 @@ export class WhaleWeChatIdStore {
     wxKey,
     displayName = '',
     remark = '',
+    publicContactName = '',
     wechatId = '',
     accountId = '',
     isGroup = false,
@@ -301,6 +303,7 @@ export class WhaleWeChatIdStore {
     const bareWxid = cleanKey.replace(/^[gp]:/, '');
     const cleanName = String(displayName || '').trim();
     const cleanRemark = String(remark || '').trim();
+    const cleanPublicName = String(publicContactName || '').trim();
     const cleanCustomWxId = String(wechatId || '').trim();
     const cleanAcc = String(accountId || '').trim();
 
@@ -311,6 +314,7 @@ export class WhaleWeChatIdStore {
       if (existing.sessionKey !== expectedSessionKey) { existing.sessionKey = expectedSessionKey; dirty = true; }
       if (!existing.wxid && bareWxid) { existing.wxid = bareWxid; dirty = true; }
       if (cleanName && cleanName !== bareWxid && existing.name !== cleanName) { existing.name = cleanName; dirty = true; }
+      if (cleanPublicName && cleanPublicName !== bareWxid && existing.publicContactName !== cleanPublicName) { existing.publicContactName = cleanPublicName; dirty = true; }
       if (cleanRemark && existing.remark !== cleanRemark) { existing.remark = cleanRemark; dirty = true; }
       if (cleanCustomWxId && existing.wechatId !== cleanCustomWxId) { existing.wechatId = cleanCustomWxId; dirty = true; }
       if (cleanAcc && existing.accountId !== cleanAcc) { existing.accountId = cleanAcc; dirty = true; }
@@ -328,6 +332,7 @@ export class WhaleWeChatIdStore {
       wechatId: cleanCustomWxId,
       scopedKey,
       name: cleanName || bareWxid,
+      publicContactName: cleanPublicName !== bareWxid ? cleanPublicName : '',
       remark: cleanRemark,
       is_group: Boolean(isGroup),
       accountId: cleanAcc,

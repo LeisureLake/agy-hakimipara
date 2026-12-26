@@ -129,3 +129,50 @@ test('Fix 4 & 5: 重型模态反双层玻璃退避（外观浮层实时预览不
   assert.match(enhJs, /!c\.classList\.contains\("is-stagger-pop"\)/);
   assert.match(obJs, /const hadObPresets = Boolean\(document\.querySelector\('#obPresetGrid \.ob-preset-card'\)\);/);
 });
+
+test('Issue #289: winter asset cache is verified by Git blob hash; old or corrupt stamps permit same-version repair', async () => {
+  const { createHash } = await import('node:crypto');
+  const { computePetCodeFingerprint } = await import('../sidecars/pet/lib/updater.mjs');
+  const { hagemiPaths } = await import('../sidecars/pet/lib/paths.mjs');
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'hakimi-pet-verified-'));
+  const old = process.env.QQ_CAT_DATA_DIR;
+  process.env.QQ_CAT_DATA_DIR = root;
+  try {
+    const dataDir = path.join(root, 'data');
+    const codeDir = path.join(root, 'sidecars', 'pet');
+    fs.mkdirSync(codeDir, { recursive: true });
+    fs.mkdirSync(dataDir, { recursive: true });
+    fs.writeFileSync(path.join(codeDir, 'main.mjs'), '// stub');
+    const bytes = Buffer.from([82, 73, 70, 70, 14, 0, 0, 0, 87, 69, 66, 80, 86, 80, 56, 76, 6, 0, 0, 0, 47, 0, 0, 0, 0, 0]);
+    bytes.writeUInt32LE(bytes.length - 8, 4);
+    const sha = createHash('sha1').update(`blob ${bytes.length}\0`).update(bytes).digest('hex');
+    const assetPath = 'winter/idle.webp';
+    const dest = path.join(hagemiPaths().artInstallDir, ...assetPath.split('/'));
+    fs.mkdirSync(path.dirname(dest), { recursive: true });
+    fs.writeFileSync(dest, 'broken previous cache');
+    const tree = [{ path: 'sidecars/pet/art/' + assetPath, type: 'blob', sha }];
+    const updater = new Updater({ root, dataDir });
+    updater.latestRelease = async () => ({ version: '0.2.10', tagName: 'v0.2.10' });
+    updater.fetchUpstreamBinary = async () => Buffer.from('download also broken');
+    assert.equal((await updater.syncUpstreamOutfitWebps('v0.2.10', tree)).failed, 1);
+    updater.fetchUpstreamBinary = async () => bytes;
+    const good = await updater.syncUpstreamOutfitWebps('v0.2.10', tree);
+    assert.equal(good.failed, 0);
+    assert.deepEqual(fs.readFileSync(dest), bytes);
+    const stamp = { version: '0.2.10', codeFingerprint: computePetCodeFingerprint(root) };
+    const stampFile = path.join(dataDir, 'upstream-baseline.json');
+    fs.writeFileSync(stampFile, JSON.stringify(stamp));
+    assert.equal((await updater.checkNow()).phase, 'available', 'legacy asset-unverified stamp must permit repair');
+    fs.writeFileSync(stampFile, JSON.stringify({ ...stamp, outfitAssets: good.assets }));
+    assert.equal((await updater.checkNow()).phase, 'current');
+    fs.writeFileSync(dest, Buffer.alloc(bytes.length));
+    assert.equal((await updater.checkNow()).phase, 'available', 'corrupt cache must permit repair');
+    updater.json = async () => ({ truncated: true, tree });
+    const result = await updater.installNow();
+    assert.equal(result.phase, 'error', 'truncated upstream tree cannot be installed');
+    assert.equal(JSON.parse(fs.readFileSync(stampFile, 'utf8')).version, '0.2.10');
+  } finally {
+    if (old === undefined) delete process.env.QQ_CAT_DATA_DIR; else process.env.QQ_CAT_DATA_DIR = old;
+    fs.rmSync(root, { recursive: true, force: true });
+  }
+});

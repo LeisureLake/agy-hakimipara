@@ -27,6 +27,28 @@ const JSDELIVR_BASE = `https://cdn.jsdelivr.net/gh/${UPSTREAM_REPO_SLUG}`;
 const SHA = /^[a-f0-9]{40}$/;
 const TAG = /^[A-Za-z0-9][A-Za-z0-9._+-]{0,63}$/;
 export const UPDATE_INTERVAL_MS = 6 * 60 * 60 * 1000;
+const OUTFIT_WEBP_PATH = /^winter\/(?:(?:blink|cut|tail|under)\/)?[a-z0-9_-]{1,40}\.webp$/i;
+const OUTFIT_PREFIX = 'sidecars/pet/art/';
+function validOutfitBlob(buf, sha) {
+  return Buffer.isBuffer(buf) && buf.length >= 16 && SHA.test(sha || '')
+    && buf.toString('ascii', 0, 4) === 'RIFF' && buf.toString('ascii', 8, 12) === 'WEBP'
+    && buf.readUInt32LE(4) + 8 === buf.length
+    && createHash('sha1').update(`blob ${buf.length}\0`).update(buf).digest('hex') === sha;
+}
+function verifiedOutfitFile(file, sha) {
+  try { return validOutfitBlob(readFileSync(file), sha); } catch { return false; }
+}
+function outfitItemsForTree(treeList) {
+  return treeList.filter(item => item?.type === 'blob' && typeof item.path === 'string'
+    && item.path.startsWith(OUTFIT_PREFIX) && OUTFIT_WEBP_PATH.test(item.path.slice(OUTFIT_PREFIX.length)));
+}
+function outfitManifestComplete(stamp, targetBase) {
+  const manifest = stamp?.outfitAssets;
+  if (!Array.isArray(manifest) || !targetBase) return false;
+  return manifest.every(item => item && OUTFIT_WEBP_PATH.test(item.path || '')
+    && verifiedOutfitFile(join(targetBase, ...item.path.split('/')), item.sha));
+}
+
 
 const real = path => { try { return realpathSync.native(resolve(path)); } catch { return resolve(path); } };
 export const samePath = (a, b, platform = process.platform) => {
@@ -127,7 +149,6 @@ export function readInstalledUpstreamBaseline({ root = '', dataDir = '', fallbac
       // 插件本体热更新会覆写 sidecars/pet/ 代码但保留 dataDir/upstream-baseline.json；
       // 当 root 下存在桌宠代码时，仅当 .upstream-version.json 校验通过、或 codeFingerprint 严格匹配、或旧记录通过代码特征校验时才采信。
       const canTrustDataStamp = !codeFp
-        || Boolean(rootVer)
         || (parsed?.codeFingerprint
           ? parsed.codeFingerprint === codeFp
           : isLegacyStampConsistentWithCode(root, ver, baseVer));
@@ -162,6 +183,7 @@ export class Updater {
       ? normalizeVersionTag(baselineVersion)
       : readInstalledUpstreamBaseline({ root: this.root, dataDir: this.dataDir, fallback: HAGEMI_BASELINE_VERSION });
     this.baselineVersion = resolvedBase || HAGEMI_BASELINE_VERSION;
+    this.bundledBaseline = normalizeVersionTag(baselineVersion) || HAGEMI_BASELINE_VERSION;
     this.isInstalled = installedRoot ? samePath(this.root, installedRoot, platform) : true;
     this.git = args => git(this.root, args);
     this.fetch = fetchFn;
@@ -204,7 +226,7 @@ export class Updater {
     const currentVersion = readInstalledUpstreamBaseline({
       root: this.root,
       dataDir: this.dataDir,
-      fallback: this.baselineVersion,
+      fallback: this.bundledBaseline,
     });
     this.baselineVersion = currentVersion;
     this.canSmartMerge = existsSync(join(this.root, 'sidecars', 'pet', 'main.mjs'));
@@ -265,11 +287,18 @@ export class Updater {
     const sources = [
       () => this.bytes(`${RAW_BASE}/${encodedTag}/${encodedPath}`),
       () => this.bytes(`${JSDELIVR_BASE}@${encodedTag}/${encodedPath}`),
+      ...(SHA.test(item.sha || '') ? [async () => {
+        const blob = await this.json(`${API}/git/blobs/${item.sha}`);
+        if (blob?.encoding !== 'base64' || typeof blob.content !== 'string') throw new Error('invalid_outfit_blob');
+        return Buffer.from(blob.content.replace(/\s+/g, ''), 'base64');
+      }] : []),
     ];
     let lastError = null;
     for (let i = 0; i < sources.length; i += 1) {
       try {
-        return await sources[i]();
+        const bytes = await sources[i]();
+        if (!validOutfitBlob(bytes, item.sha)) throw new Error('invalid_outfit_blob');
+        return bytes;
       } catch (err) {
         lastError = err;
         if (err?.message === 'rate_limited') throw err;
@@ -278,45 +307,55 @@ export class Updater {
     throw lastError || new Error('network');
   }
 
+  hasVerifiedOutfitStamp(version) {
+    const targetBase = hagemiPaths().artInstallDir;
+    const fingerprint = computePetCodeFingerprint(this.root);
+    for (const file of [join(this.root, 'sidecars', 'pet', '.upstream-version.json'),
+      this.dataDir ? join(this.dataDir, 'upstream-baseline.json') : ''].filter(Boolean)) {
+      try {
+        const stamp = JSON.parse(readFileSync(file, 'utf8'));
+        if (normalizeVersionTag(stamp.version) === version && fingerprint && stamp.codeFingerprint === fingerprint
+            && outfitManifestComplete(stamp, targetBase)) return true;
+      } catch {}
+    }
+    return false;
+  }
+
   async syncUpstreamOutfitWebps(targetTag, treeList) {
-    const outfitItems = treeList.filter(item => {
-      if (!item || item.type !== 'blob' || typeof item.path !== 'string') return false;
-      return /^sidecars\/pet\/art\/winter\/(?:(?:blink|cut|tail|under)\/)?[a-z0-9_-]{1,40}\.webp$/i.test(item.path);
-    });
-    if (!outfitItems.length) return { expected: 0, synced: 0, failed: 0 };
-    const hp = hagemiPaths();
-    const targetBase = hp.artInstallDir;
-    if (!targetBase) return { expected: outfitItems.length, synced: 0, failed: outfitItems.length };
+    const outfitItems = outfitItemsForTree(treeList);
+    const expected = outfitItems.length;
+    if (!expected) return { expected, synced: 0, failed: 0, assets: [] };
+    const targetBase = hagemiPaths().artInstallDir;
+    if (!targetBase) return { expected, synced: 0, failed: expected, assets: [] };
     mkdirSync(targetBase, { recursive: true });
     let synced = 0;
     let failed = 0;
+    const assets = [];
     const CONCURRENCY = 4;
-    for (let i = 0; i < outfitItems.length; i += CONCURRENCY) {
+    for (let i = 0; i < expected; i += CONCURRENCY) {
       const batch = outfitItems.slice(i, i + CONCURRENCY);
       await Promise.all(batch.map(async item => {
-        const rel = item.path.slice('sidecars/pet/art/'.length);
+        const rel = item.path.slice(OUTFIT_PREFIX.length);
         const dst = join(targetBase, ...rel.split('/'));
-        if (existsSync(dst)) {
-          synced += 1;
-          return;
-        }
+        const tmpFile = `${dst}.${process.pid}.tmp`;
         try {
-          const buf = await this.fetchUpstreamBinary(targetTag, item);
-          if (!buf || buf.length < 16) {
-            failed += 1;
-            return;
+          if (!SHA.test(item.sha || '')) throw new Error('missing_outfit_blob_hash');
+          if (!verifiedOutfitFile(dst, item.sha)) {
+            const buf = await this.fetchUpstreamBinary(targetTag, item);
+            if (!validOutfitBlob(buf, item.sha)) throw new Error('invalid_outfit_blob');
+            mkdirSync(dirname(dst), { recursive: true });
+            writeFileSync(tmpFile, buf);
+            renameSync(tmpFile, dst);
           }
-          mkdirSync(dirname(dst), { recursive: true });
-          const tmpFile = `${dst}.${process.pid}.tmp`;
-          writeFileSync(tmpFile, buf);
-          renameSync(tmpFile, dst);
+          assets.push({ path: rel, sha: item.sha });
           synced += 1;
         } catch {
           failed += 1;
-        }
+        } finally { try { rmSync(tmpFile, { force: true }); } catch {} }
       }));
     }
-    return { expected: outfitItems.length, synced, failed };
+    assets.sort((a, b) => a.path.localeCompare(b.path));
+    return { expected, synced, failed, assets };
   }
 
   async fetchUpstreamFile(targetTag, item) {
@@ -432,9 +471,11 @@ export class Updater {
           publishedAt: '',
         });
       }
-      const isNewer = latest.version
-        ? compareHagemiSemver(latest.version, local.currentVersion) > 0
-        : false;
+      const versionOrder = compareHagemiSemver(latest.version, local.currentVersion);
+      // Old stamps never verified outfit assets. Also detect deleted/corrupt assets after a successful install.
+      const sameVersionNeedsRepair = versionOrder === 0 && compareHagemiSemver(latest.version, '0.2.7') >= 0
+        && !this.hasVerifiedOutfitStamp(local.currentVersion);
+      const isNewer = Boolean(latest.version) && (versionOrder > 0 || sameVersionNeedsRepair);
       return this.publish({
         ...local,
         phase: isNewer ? 'available' : 'current',
@@ -487,7 +528,11 @@ export class Updater {
     try {
       // 1) Fetch upstream file tree for the target tag
       const treeData = await this.json(`${API}/git/trees/${encodeURIComponent(targetTag)}?recursive=1`);
-      const treeList = Array.isArray(treeData?.tree) ? treeData.tree : [];
+      if (treeData?.truncated === true || !Array.isArray(treeData?.tree)) throw new Error('incomplete_upstream_tree');
+      const treeList = treeData.tree;
+      if (treeList.some(item => item?.path === `${OUTFIT_PREFIX}winter/rig.json`) && !outfitItemsForTree(treeList).length) {
+        throw new Error('incomplete_outfit_tree');
+      }
       const syncItems = treeList.filter(item => {
         if (!item || item.type !== 'blob' || typeof item.path !== 'string') return false;
         const p = item.path;
@@ -547,16 +592,7 @@ export class Updater {
         }
       }
 
-      // 6) Atomically write verified merged files into live plugin directory
-      for (const [relPath, content] of wovenFiles.entries()) {
-        const dst = join(this.root, ...relPath.split('/'));
-        mkdirSync(dirname(dst), { recursive: true });
-        const tmpFile = `${dst}.${process.pid}.tmp`;
-        writeFileSync(tmpFile, content, 'utf8');
-        renameSync(tmpFile, dst);
-      }
-
-      // 6.5) Sync upstream outfit .webp assets (e.g. winter/) into managed artInstallDir with integrity verification
+      // 5.5) Sync upstream outfit .webp assets (e.g. winter/) into managed artInstallDir with integrity verification
       const outfitSync = await this.syncUpstreamOutfitWebps(targetTag, treeList);
       if (outfitSync.synced > 0) this.log(`synced ${outfitSync.synced}/${outfitSync.expected} upstream outfit webp files into artInstallDir`);
       if (outfitSync.failed > 0) {
@@ -568,6 +604,15 @@ export class Updater {
         });
       }
 
+      // 6) Atomically write verified merged files into live plugin directory
+      for (const [relPath, content] of wovenFiles.entries()) {
+        const dst = join(this.root, ...relPath.split('/'));
+        mkdirSync(dirname(dst), { recursive: true });
+        const tmpFile = `${dst}.${process.pid}.tmp`;
+        writeFileSync(tmpFile, content, 'utf8');
+        renameSync(tmpFile, dst);
+      }
+
       // 7) Persist updated upstream baseline version with code fingerprint (prevents stale baseline after host hot-update)
       const codeFingerprint = computePetCodeFingerprint(this.root);
       const stamp = JSON.stringify({
@@ -575,6 +620,7 @@ export class Updater {
         tagName: targetTag,
         sha: this.state.latestSha || '',
         codeFingerprint,
+        outfitAssets: outfitSync.assets,
         repoSlug: UPSTREAM_REPO_SLUG,
         updatedAt: Date.now(),
       }, null, 2);

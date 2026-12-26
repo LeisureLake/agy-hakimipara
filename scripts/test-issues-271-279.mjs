@@ -321,7 +321,7 @@ test('Issue #284: 微信群撤回通知未携带昵称时回退使用原消息�
   const st = {
     unread: [],
     recentMessages: [
-      { seq: 1, messageId: '8435593142224009275', sender: '阿明', text: '发错了', plain: '发错了' },
+      { seq: 1, messageId: '8435593142224009275', sender: '阿明', senderNamePublic: true, text: '发错了', plain: '发错了' },
     ],
     lastUnreadSeq: 1,
   };
@@ -398,7 +398,7 @@ test('Issue #285: 记忆、事件与好感度使用相同的去重范围，并�
   assert.ok(memHtml.includes('data-mem-filter="wechat_groups"'));
 
   const whaleSrc = fs.readFileSync(path.join(process.cwd(), 'src/whale-wechat-adapter.js'), 'utf8');
-  assert.ok(whaleSrc.includes('safeGroupCachedName') && whaleSrc.includes('recName !== recRemark'), '微信群聊缺少昵称时严禁回退读取私人通讯录备注 remark');
+  assert.ok(whaleSrc.includes('[observed?.card, observed?.nickname, rec.publicContactName]') && whaleSrc.includes(': [rec.remark, rec.name]'), '微信群聊缺少昵称时严禁回退读取私人通讯录备注 remark');
 });
 
 test('Issue #285: platform 为空时按原始范围筛选，互通档案从匹配的平台打开', () => {
