@@ -98,7 +98,7 @@ export function writeFileSyncWithRetry(file, content, attempts = 3) {
   throw lastError;
 }
 
-export function atomicWriteText(file, text) {
+export function atomicWriteText(file, text, { allowInPlace = true } = {}) {
   fs.mkdirSync(path.dirname(file), { recursive: true });
   const content = String(text ?? '');
   const tmp = `${file}.${process.pid}.${crypto.randomBytes(6).toString('hex')}.tmp`;
@@ -107,7 +107,7 @@ export function atomicWriteText(file, text) {
     try {
       renameWithRetry(tmp, file);
     } catch (error) {
-      if (error?.code !== 'EPERM' && error?.code !== 'EBUSY' && error?.code !== 'EACCES') throw error;
+      if (!allowInPlace || !['EPERM', 'EBUSY', 'EACCES'].includes(error?.code)) throw error;
       writeFileSyncWithRetry(file, content);
     }
   } finally {
@@ -115,8 +115,28 @@ export function atomicWriteText(file, text) {
   }
 }
 
-export function atomicWriteJson(file, obj) {
-  atomicWriteText(file, JSON.stringify(obj, null, 2) + '\n');
+let _configSnapshotTargetPath = '';
+let _configSnapshotHook = null;
+
+/**
+ * 注册指定 config.json 绝对路径的自动快照钩子（仅精确匹配该路径才触发，绝不误扫临时测试目录）。
+ */
+export function registerConfigSnapshotHook(configPath, hookFn) {
+  _configSnapshotTargetPath = configPath ? path.resolve(configPath) : '';
+  _configSnapshotHook = typeof hookFn === 'function' ? hookFn : null;
+}
+
+export function atomicWriteJson(file, obj, options) {
+  if (_configSnapshotHook && _configSnapshotTargetPath && file) {
+    try {
+      const target = path.resolve(file);
+      const match = process.platform === 'win32'
+        ? target.toLowerCase() === _configSnapshotTargetPath.toLowerCase()
+        : target === _configSnapshotTargetPath;
+      if (match) _configSnapshotHook(target, 'auto_save');
+    } catch {}
+  }
+  atomicWriteText(file, JSON.stringify(obj, null, 2) + '\n', options);
 }
 
 export const SILENT_MARKER = '[SILENT]';

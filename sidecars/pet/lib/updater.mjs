@@ -283,30 +283,40 @@ export class Updater {
       if (!item || item.type !== 'blob' || typeof item.path !== 'string') return false;
       return /^sidecars\/pet\/art\/winter\/(?:(?:blink|cut|tail|under)\/)?[a-z0-9_-]{1,40}\.webp$/i.test(item.path);
     });
-    if (!outfitItems.length) return 0;
+    if (!outfitItems.length) return { expected: 0, synced: 0, failed: 0 };
     const hp = hagemiPaths();
     const targetBase = hp.artInstallDir;
-    if (!targetBase || !existsSync(targetBase)) return 0;
+    if (!targetBase) return { expected: outfitItems.length, synced: 0, failed: outfitItems.length };
+    mkdirSync(targetBase, { recursive: true });
     let synced = 0;
+    let failed = 0;
     const CONCURRENCY = 4;
     for (let i = 0; i < outfitItems.length; i += CONCURRENCY) {
       const batch = outfitItems.slice(i, i + CONCURRENCY);
       await Promise.all(batch.map(async item => {
         const rel = item.path.slice('sidecars/pet/art/'.length);
         const dst = join(targetBase, ...rel.split('/'));
-        if (existsSync(dst)) return;
+        if (existsSync(dst)) {
+          synced += 1;
+          return;
+        }
         try {
           const buf = await this.fetchUpstreamBinary(targetTag, item);
-          if (!buf || buf.length < 16) return;
+          if (!buf || buf.length < 16) {
+            failed += 1;
+            return;
+          }
           mkdirSync(dirname(dst), { recursive: true });
           const tmpFile = `${dst}.${process.pid}.tmp`;
           writeFileSync(tmpFile, buf);
           renameSync(tmpFile, dst);
           synced += 1;
-        } catch {}
+        } catch {
+          failed += 1;
+        }
       }));
     }
-    return synced;
+    return { expected: outfitItems.length, synced, failed };
   }
 
   async fetchUpstreamFile(targetTag, item) {
@@ -546,12 +556,16 @@ export class Updater {
         renameSync(tmpFile, dst);
       }
 
-      // 6.5) Sync upstream outfit .webp assets (e.g. winter/) into managed artInstallDir without bloating main plugin
-      try {
-        const syncedOutfit = await this.syncUpstreamOutfitWebps(targetTag, treeList);
-        if (syncedOutfit > 0) this.log(`synced ${syncedOutfit} upstream outfit webp files into artInstallDir`);
-      } catch (outfitErr) {
-        this.log(`outfit webp sync warning: ${outfitErr?.message || outfitErr}`);
+      // 6.5) Sync upstream outfit .webp assets (e.g. winter/) into managed artInstallDir with integrity verification
+      const outfitSync = await this.syncUpstreamOutfitWebps(targetTag, treeList);
+      if (outfitSync.synced > 0) this.log(`synced ${outfitSync.synced}/${outfitSync.expected} upstream outfit webp files into artInstallDir`);
+      if (outfitSync.failed > 0) {
+        this.log(`outfit webp sync incomplete: ${outfitSync.failed}/${outfitSync.expected} failed, keeping update retryable`);
+        return this.publish({
+          phase: 'available',
+          reason: 'outfit_assets_incomplete',
+          canInstall: true,
+        });
       }
 
       // 7) Persist updated upstream baseline version with code fingerprint (prevents stale baseline after host hot-update)

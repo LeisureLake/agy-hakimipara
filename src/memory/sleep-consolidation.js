@@ -33,6 +33,7 @@ import {
   extractNicknameRoots,
   filterEventsWithAntiFeedbackFirewall,
   extractBigramsAndWords,
+  jaccardBigram,
   isCleanTagToken,
   jaccardBigramSets,
   normalizeProfileGroupId,
@@ -342,7 +343,7 @@ export function createSleepConsolidationMethods({
       // 阶段 4：自动汇总生成人物 / 群组 / 日记结构化 Markdown Wiki 知识页
       wikiPagesUpdated = synthesizeWikiPagesInTx(nowMs, 40);
 
-      // 裁剪过旧的 L0 原始流，保留最近 maxRawEvents 条，并对未消化的 memory_watermarks 提供水位线保护
+      // 裁剪过旧的 L0 原始流：私聊保留独立保底配额（不被高流量水群冲掉），并对未消化的 memory_watermarks 提供水位线保护
       const cntRow = db.prepareCached(`SELECT COUNT(*) AS cnt FROM raw_events`).get();
       const total = Number(cntRow?.cnt) || 0;
       const keepLimit = Math.max(200, Number(maxRawEvents) || 3000);
@@ -365,8 +366,26 @@ export function createSleepConsolidationMethods({
             } catch {}
           }
           if (safeCutoffId > 0) {
-            const trimRes = db.prepareCached(`DELETE FROM raw_events WHERE id < ?`).run(safeCutoffId);
-            trimmedEvents += Number(trimRes.changes) || 0;
+            // 保护私聊：为私聊记录保留至少 35% 的独立保底窗口，仅裁剪更早的群聊/超出私聊保底配额的旧记录
+            const dmFloor = Math.max(100, Math.floor(keepLimit * 0.35));
+            const dmCutoffRow = db.prepareCached(`
+              SELECT id FROM raw_events
+              WHERE (scope LIKE 'private:%' OR scope LIKE 'qq:private:%' OR scope LIKE 'wechat:private:%')
+              ORDER BY id DESC LIMIT 1 OFFSET ?
+            `).get(dmFloor - 1);
+            const dmSafeId = dmCutoffRow?.id ? Math.min(safeCutoffId, Number(dmCutoffRow.id)) : 0;
+            const grpTrim = db.prepareCached(`
+              DELETE FROM raw_events
+              WHERE id < ? AND NOT (scope LIKE 'private:%' OR scope LIKE 'qq:private:%' OR scope LIKE 'wechat:private:%')
+            `).run(safeCutoffId);
+            trimmedEvents += Number(grpTrim.changes) || 0;
+            if (dmSafeId > 0) {
+              const dmTrim = db.prepareCached(`
+                DELETE FROM raw_events
+                WHERE id < ? AND (scope LIKE 'private:%' OR scope LIKE 'qq:private:%' OR scope LIKE 'wechat:private:%')
+              `).run(dmSafeId);
+              trimmedEvents += Number(dmTrim.changes) || 0;
+            }
           }
         }
       }
@@ -1247,11 +1266,16 @@ export function createSleepConsolidationMethods({
     const aliasesAdded = mergedAliases.filter((a) => !oldAliasSet.has(a)).length;
 
     const oldJokes = safeParseJsonArray(cur.jokes_json, 12);
-    const archivedJokeSet = new Set(safeParseJsonArray(cur.archived_jokes_json, 30));
+    const archivedJokes = safeParseJsonArray(cur.archived_jokes_json, 30);
+    const isNearJoke = (cand, pool) => pool.some((ex) => ex === cand || jaccardBigram(ex, cand) >= 0.62);
     const llmJokes = Array.isArray(llmResult?.jokes)
-      ? llmResult.jokes.map((j) => String(j || '').trim().slice(0, 80)).filter((j) => j.length >= 2 && !archivedJokeSet.has(j))
+      ? llmResult.jokes.map((j) => String(j || '').trim().slice(0, 80)).filter((j) => j.length >= 2 && !isNearJoke(j, archivedJokes))
       : [];
-    const mergedJokes = [...new Set([...oldJokes, ...llmJokes])].slice(0, 12);
+    const mergedJokes = [...oldJokes];
+    for (const j of llmJokes) {
+      if (mergedJokes.length >= 12) break;
+      if (!isNearJoke(j, mergedJokes)) mergedJokes.push(j);
+    }
     const jokesAdded = Math.max(0, mergedJokes.length - oldJokes.length);
 
     // 3. 客观事实与偏好（支持长期特征 fact 与短期事件 episodic）：LLM 提炼优先 + 0 Token 自述兜底
@@ -1269,10 +1293,16 @@ export function createSleepConsolidationMethods({
     let groundingDropped = 0;
     const groundingCorpus = ctxBundle.dialogueEvents.length ? ctxBundle.dialogueEvents : events;
     const seenFactContent = new Set();
+    const archivedFactContents = db.prepareCached(`
+      SELECT content FROM memory_facts
+      WHERE scope = ? AND owner_uid = ? AND archived = 1
+      ORDER BY updated_at DESC LIMIT 60
+    `).all(scope, uid).map((r) => String(r.content || '').trim()).filter(Boolean);
     for (const f of candidateFacts) {
       if (factsAdded >= 8) break;
       const content = String(f?.content || '').trim().slice(0, 180);
       if (!content || seenFactContent.has(content)) continue;
+      if (archivedFactContents.some((ac) => ac === content || jaccardBigram(ac, content) >= 0.72)) continue;
       seenFactContent.add(content);
       const isLlmFact = llmFactSet.has(f);
       let factQuote = '';
@@ -1563,8 +1593,8 @@ export function createSleepConsolidationMethods({
         groupId: gid,
         userId: uid,
         nickname: cur.nickname || '',
-        ownLimit: 60,
-        contextLimit: 85,
+        ownLimit: 120,
+        contextLimit: 160,
       });
       const validOwnEvents = ctxBundle.ownEvents.filter((e) => String(e?.text || '').trim().length > 0);
       if (validOwnEvents.length >= 1 || ctxBundle.dialogueEvents.length >= 2) {

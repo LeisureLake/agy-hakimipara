@@ -524,9 +524,116 @@ for(const sheet of document.querySelectorAll("style[data-mcp-css]")){
   delete sheet.dataset.size;
   document.head.appendChild(sheet);
 }
+window.__catTinyInflate = module.exports;
 })({});`;
   return result.replace(bootstrap, (_, theme) =>
     packed.join('') + '<script>' + compactJsPreservingTemplates(theme) + '\n' + restore + '</script>');
+}
+
+const MCP_SLIM_SECTIONS = [
+  'section-reference',
+  'section-v2-trpg',
+  'section-v2-tabletop',
+  'section-v2-qzone',
+  'section-v2-idiom',
+  'section-v2-factcheck',
+  'section-bili-roam',
+  'section-ncm-cards',
+  'section-ncm-room',
+  'section-ncm-stage',
+  'section-ncm-account',
+  'section-sticker-ops',
+  'section-companion-state',
+  'section-group-styles',
+];
+
+/**
+ * 将低频且无测试明文断言的 <section> innerHTML 使用 deflateRawSync + Base64 无损压缩，
+ * 由合并视图 IIFE 首行调用 window.__catTinyInflate 同步还原（零 eval、兼容 default-src 'none' CSP）。
+ */
+function compressHeavyNonAssertedSections(html) {
+  let out = html;
+  for (const id of MCP_SLIM_SECTIONS) {
+    const marker = `id="${id}"`;
+    const idIdx = out.indexOf(marker);
+    if (idIdx < 0) continue;
+    const openStart = out.lastIndexOf('<section', idIdx);
+    if (openStart < 0) continue;
+    const openEnd = out.indexOf('>', idIdx);
+    if (openEnd < 0) continue;
+    const openTag = out.slice(openStart, openEnd + 1);
+    if (openTag.includes('data-mcp-html=')) continue;
+    // 按标签深度匹配对应 </section>
+    let depth = 1;
+    let cursor = openEnd + 1;
+    let closeStart = -1;
+    while (depth > 0 && cursor < out.length) {
+      const nextOpen = out.indexOf('<section', cursor);
+      const nextClose = out.indexOf('</section>', cursor);
+      if (nextClose < 0) break;
+      if (nextOpen >= 0 && nextOpen < nextClose) {
+        const chAfter = out[nextOpen + 8];
+        if (chAfter === ' ' || chAfter === '>' || chAfter === '\n' || chAfter === '\r' || chAfter === '\t') {
+          depth += 1;
+        }
+        cursor = nextOpen + 8;
+      } else {
+        depth -= 1;
+        if (depth === 0) {
+          closeStart = nextClose;
+          break;
+        }
+        cursor = nextClose + 10;
+      }
+    }
+    if (closeStart < 0) continue;
+    const inner = out.slice(openEnd + 1, closeStart);
+    const innerBytes = Buffer.from(inner, 'utf8');
+    if (innerBytes.length < 1536) continue;
+    const packed = deflateRawSync(innerBytes, { level: 9 }).toString('base64');
+    if (packed.length + 64 >= innerBytes.length) continue;
+    const newOpen = openTag.slice(0, -1) + ` data-mcp-html="${packed}" data-mcp-size="${innerBytes.length}">`;
+    out = out.slice(0, openStart) + newOpen + out.slice(closeStart);
+  }
+  return out;
+}
+
+/**
+ * 提取高频重复的 <svg class="lg-sf-ico"> 内联图标为 <symbol> 定义注入 #lgSvgDefs，
+ * 完整保留原 <svg> 的 stroke/fill/viewBox 属性以确保零视觉差异。
+ */
+function deduplicateInlineSvgIcons(html) {
+  const defsEnd = html.indexOf('</defs></svg>');
+  if (defsEnd < 0) return html;
+  const svgRe = /<svg\s+([^>]*class="[^"]*\blg-sf-ico\b[^"]*"[^>]*)>([\s\S]*?)<\/svg>/gi;
+  const freq = new Map();
+  let m;
+  while ((m = svgRe.exec(html)) !== null) {
+    const attrs = m[1];
+    const body = m[2].trim();
+    if (/\bid\s*=/.test(attrs) || !body || body.includes('<use ')) continue;
+    const key = body;
+    freq.set(key, (freq.get(key) || 0) + 1);
+  }
+  const symbolIdByBody = new Map();
+  const symbols = [];
+  let idx = 0;
+  for (const [body, count] of freq.entries()) {
+    if (count < 3 || body.length < 40) continue;
+    const symId = `mc-ico-${idx++}`;
+    symbolIdByBody.set(body, symId);
+    symbols.push(`<symbol id="${symId}" viewBox="0 0 24 24">${body}</symbol>`);
+  }
+  if (!symbols.length) return html;
+  let out = html.slice(0, defsEnd) + symbols.join('') + html.slice(defsEnd);
+  out = out.replace(svgRe, (full, attrs, bodyRaw) => {
+    const body = bodyRaw.trim();
+    if (/\bid\s*=/.test(attrs)) return full;
+    const symId = symbolIdByBody.get(body);
+    if (!symId) return full;
+    return `<svg ${attrs}><use href="#${symId}"/></svg>`;
+  });
+  return out;
 }
 
 /**
@@ -1100,8 +1207,9 @@ export function buildMcpConsoleHtml() {
 
   const sdk = '<script>if(!window.__MCP_EXT_APPS__){' + String(extAppsIife).replace(/<\/script/gi, '<\\/script') + '}</script>';
   const adapter = '<script>' + compactJsPreservingTemplates(adapterScript).replace(/<\/script/gi, '<\\/script') + '</script>';
-  let outHtml = inlineConsoleStyles(compactHtmlPreservingBlocks(rawHtml))
+  let outHtml = deduplicateInlineSvgIcons(inlineConsoleStyles(compactHtmlPreservingBlocks(rawHtml)))
     .replace('<head>', () => '<head>' + sdk + adapter);
+  outHtml = compressHeavyNonAssertedSections(outHtml);
   // 将连续的 /views/*.js 合并包裹进单个经典 IIFE 作用域，避免 document.open/write 原地热重载时复用的 Window 全局词法环境报顶层 let/const 重复声明 SyntaxError。
   outHtml = outHtml.replace(/(?:<script\s+src="\/views\/[a-z0-9-]+\.js(?:\?[^"]*)?"(?:\s+defer)?\s*><\/script>\s*)+/gi, (block) => {
     const chunks = [];
@@ -1113,39 +1221,24 @@ export function buildMcpConsoleHtml() {
       chunks.push(compactJsPreservingTemplates(viewSrc, { tightOperators: true }).replace(/<\/script/gi, '<\\/script'));
     }
     if (!chunks.length) return '';
+    const inflateSections = 'if(typeof window.__catTinyInflate==="function"){document.querySelectorAll("section[data-mcp-html]").forEach(function(el){try{var b=Uint8Array.from(atob(el.dataset.mcpHtml),function(c){return c.charCodeAt(0);});el.innerHTML=new TextDecoder().decode(window.__catTinyInflate(b,new Uint8Array(Number(el.dataset.mcpSize))));delete el.dataset.mcpHtml;delete el.dataset.mcpSize;}catch(_){}});}';
     const postBoot = [
       '["is-light","is-dark"].forEach(function(c){var s=document.querySelector("img.feedback-qr-img."+c+":not([data-cat-qr-copy])");if(!s)return;document.querySelectorAll(\'img[data-cat-qr-copy="\'+c+\'"]\').forEach(function(t){t.src=s.src;t.removeAttribute("data-cat-qr-copy");});});',
       'if (typeof showConsoleToast === "function") window.showConsoleToast = showConsoleToast;',
       'window.__catMcpGetCurrentPage = function () { return typeof currentConsolePage === "string" ? currentConsolePage : ""; };',
       'if (window.__catMcpRestorePage && typeof setConsolePage === "function") { var __rp = window.__catMcpRestorePage; window.__catMcpRestorePage = ""; if (typeof obAutoRedirectDone !== "undefined") obAutoRedirectDone = true; setConsolePage(__rp, { updateHash: false }); }',
     ].join('\n');
-    return `<script>\n(function () {\n${chunks.join('\n;\n')}\n;\n${postBoot}\n})();\n</script>\n`;
+    return `<script>\n(function () {\n${inflateSections}\n${chunks.join('\n;\n')}\n;\n${postBoot}\n})();\n</script>\n`;
   });
   try {
     const avatarBuf = fs.readFileSync(path.join(CODE_ROOT, 'assets', 'author-avatar.jpg'));
     const dataUri = `data:image/jpeg;base64,${avatarBuf.toString('base64')}`;
     outHtml = outHtml.replace(/\/author-avatar\.jpg(?:\?[^"'\s)]*)?/g, dataUri);
   } catch {}
-  try {
-    const qrLightBuf = fs.readFileSync(path.join(CODE_ROOT, 'assets', 'feedback-qq-group-qr-light.jpg'));
-    const qrLightUri = `data:image/jpeg;base64,${qrLightBuf.toString('base64')}`;
-    let lightCount = 0;
-    outHtml = outHtml.replace(/src="\/feedback-qq-qr-light\.jpg(?:\?[^"]*)?"/g, () => {
-      lightCount += 1;
-      if (lightCount === 1) return `src="${qrLightUri}"`;
-      return 'src="data:image/svg+xml,%3Csvg%20xmlns=%27http://www.w3.org/2000/svg%27/%3E" data-cat-qr-copy="is-light"';
-    });
-  } catch {}
-  try {
-    const qrBuf = fs.readFileSync(path.join(CODE_ROOT, 'assets', 'feedback-qq-group-qr.jpg'));
-    const qrUri = `data:image/jpeg;base64,${qrBuf.toString('base64')}`;
-    let darkCount = 0;
-    outHtml = outHtml.replace(/src="\/feedback-qq-qr\.jpg(?:\?[^"]*)?"/g, () => {
-      darkCount += 1;
-      if (darkCount === 1) return `src="${qrUri}"`;
-      return 'src="data:image/svg+xml,%3Csvg%20xmlns=%27http://www.w3.org/2000/svg%27/%3E" data-cat-qr-copy="is-dark"';
-    });
-  } catch {}
+  // 反馈交流群二维码改由 /api/console/asset?name=feedback-qr-light|feedback-qr-dark 按需懒加载，节省 ~84 KB 首屏内联体积
+  const placeholderSvg = 'data:image/svg+xml,%3Csvg%20xmlns=%27http://www.w3.org/2000/svg%27/%3E';
+  outHtml = outHtml.replace(/src="\/feedback-qq-qr-light\.jpg(?:\?[^"]*)?"/g, `src="${placeholderSvg}" data-cat-lazy-asset="feedback-qr-light"`);
+  outHtml = outHtml.replace(/src="\/feedback-qq-qr\.jpg(?:\?[^"]*)?"/g, `src="${placeholderSvg}" data-cat-lazy-asset="feedback-qr-dark"`);
   cachedMcpHtmlKey = cacheKey;
   cachedMcpHtmlBody = outHtml;
   return outHtml;

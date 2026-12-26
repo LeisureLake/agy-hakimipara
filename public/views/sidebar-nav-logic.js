@@ -295,7 +295,30 @@
   var PLUGIN_ICON_PATHS = {
     music: '<path d="M9 18V5l12-2v13"/><circle cx="6" cy="18" r="3"/><circle cx="18" cy="16" r="3"/>',
     waveform: '<path d="M4 10v4M8 7v10M12 4v16M16 8v8M20 10v4"/>',
+    mic: '<rect x="9" y="3" width="6" height="11" rx="3"/><path d="M5 11a7 7 0 0 0 14 0M12 18v3M8.5 21h7"/>',
+    phone: '<path d="M22 16.9v3a2 2 0 0 1-2.2 2 19.8 19.8 0 0 1-8.6-3.1 19.5 19.5 0 0 1-6-6A19.8 19.8 0 0 1 2.1 4.2 2 2 0 0 1 4.1 2h3a2 2 0 0 1 2 1.7c.1 1 .4 1.9.7 2.8a2 2 0 0 1-.5 2.1L8 9.9a16 16 0 0 0 6 6l1.3-1.3a2 2 0 0 1 2.1-.5c.9.3 1.8.6 2.8.7a2 2 0 0 1 1.8 2.1Z"/>',
     sparkles: '<path d="M12 3l1.9 5.1L19 10l-5.1 1.9L12 17l-1.9-5.1L5 10l5.1-1.9z"/><path d="M18.5 15.5l.7 1.8 1.8.7-1.8.7-.7 1.8-.7-1.8-1.8-.7 1.8-.7z"/>',
+    clover: '<circle cx="9.2" cy="9.2" r="3.2"/><circle cx="14.8" cy="9.2" r="3.2"/><circle cx="9.2" cy="14.8" r="3.2"/><circle cx="14.8" cy="14.8" r="3.2"/><path d="M12 16.5V21"/>',
+    heart: '<path d="M19.5 12.6 12 20l-7.5-7.4A4.9 4.9 0 0 1 12 6.3a4.9 4.9 0 0 1 7.5 6.3Z"/>',
+    sprout: '<path d="M12 21v-9"/><path d="M12 12C12 7.5 15.5 5 20 5c0 4.5-2.5 8-8 7Z"/><path d="M12 14C12 10 8.8 7.5 4.5 7.5c0 4 2.3 6.8 7.5 6.5Z"/>',
+    utensils: '<path d="M7 3v7a2.5 2.5 0 0 0 5 0V3M9.5 3v18M17 3v18M17 3c2.2 0 3.5 2.2 3.5 5.5S19.2 14 17 14"/>',
+    gamepad: '<rect x="2.5" y="6.5" width="19" height="11" rx="4.5"/><path d="M7.5 10v4M5.5 12h4"/><circle cx="15.5" cy="10.8" r=".8" fill="currentColor"/><circle cx="17.8" cy="13.2" r=".8" fill="currentColor"/>',
+    crosshair: '<circle cx="12" cy="12" r="8"/><circle cx="12" cy="12" r="2.6"/><path d="M12 2v3.5M12 18.5V22M2 12h3.5M18.5 12H22"/>',
+    radar: '<circle cx="12" cy="12" r="9"/><circle cx="12" cy="12" r="5"/><path d="M12 12l5.8-5.8"/><circle cx="12" cy="12" r="1.4" fill="currentColor"/>',
+    video: '<rect x="3" y="5" width="18" height="14" rx="2.6"/><path d="m10 9.2 5.2 2.8-5.2 2.8Z"/>',
+    film: '<rect x="3" y="4" width="18" height="16" rx="2.2"/><path d="M7.5 4v16M16.5 4v16M3 9.5h4.5M3 14.5h4.5M16.5 9.5H21M16.5 14.5H21"/>',
+    book: '<path d="M4.5 5.5A2.5 2.5 0 0 1 7 3h12.5v16.5H7a2.5 2.5 0 0 0-2.5 2Z"/><path d="M4.5 19.5A2.5 2.5 0 0 1 7 17h12.5M9 7.5h6M9 11h4"/>',
+    note: '<path d="M6 3.5h9l4 4v13H6Z"/><path d="M15 3.5v4h4M9 11.5h6M9 15.5h4"/>',
+    folder: '<path d="M3 6.5A2 2 0 0 1 5 4.5h4.5l2 2.5H19a2 2 0 0 1 2 2v8.5a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2Z"/><path d="m9.5 13.5 2.5-2.5 2.5 2.5M12 11v5"/>',
+    calendar: '<rect x="3.5" y="5" width="17" height="15.5" rx="2.4"/><path d="M8 3v4M16 3v4M3.5 10h17M8.5 14h2M13.5 14h2M8.5 17.2h2"/>',
+    chart: '<path d="M4 20V11M10 20V5M16 20v-7M21 20H3"/>',
+    gauge: '<path d="M4.5 17.5a8.5 8.5 0 1 1 15 0"/><path d="M12 14l4-4"/><circle cx="12" cy="14" r="1.5"/>',
+    message: '<path d="M21 14.5a2 2 0 0 1-2 2H8l-5 4V5a2 2 0 0 1 2-2h14a2 2 0 0 1 2 2Z"/><path d="M8 9h8M8 12.5h5"/>',
+    rocket: '<path d="M4.5 16.5c-1.5 1.26-2 5-2 5s3.74-.5 5-2c.71-.84.7-2.13-.09-2.91a2.18 2.18 0 0 0-2.91-.09Z"/><path d="m12 15-3-3a22 22 0 0 1 3.8-9.4A12.9 12.9 0 0 1 21 3a12.9 12.9 0 0 1-.4 8.2A22 22 0 0 1 12 15Z"/>',
+    plug: '<path d="M9 3v5M15 3v5M6 8h12v3.5a6 6 0 0 1-12 0Z"/><path d="M12 17.5V21"/>',
+    pulse: '<path d="M3 12h4l2.5-6 5 12 2.5-6H21"/>',
+    crown: '<path d="M3.5 18.5h17l-1.5-10-4.5 4L12 6.5l-2.5 6-4.5-4Z"/>',
+    ban: '<circle cx="12" cy="12" r="8.5"/><path d="m6.2 6.2 11.6 11.6"/>',
     eye: '<path d="M2.2 12S5.8 5.5 12 5.5 21.8 12 21.8 12 18.2 18.5 12 18.5 2.2 12 2.2 12Z"/><circle cx="12" cy="12" r="3"/>',
     clock: '<circle cx="12" cy="12" r="8.5"/><path d="M12 7.5v4.8l3.2 1.9"/>',
     dice: '<rect x="3.5" y="3.5" width="17" height="17" rx="3.5"/><circle cx="8.5" cy="8.5" r="1"/><circle cx="15.5" cy="8.5" r="1"/><circle cx="12" cy="12" r="1"/><circle cx="8.5" cy="15.5" r="1"/><circle cx="15.5" cy="15.5" r="1"/>',
@@ -303,6 +326,36 @@
     shield: '<path d="M12 3l7.8 3v5.8c0 4.7-3.3 7.9-7.8 9-4.5-1.1-7.8-4.3-7.8-9V6z"/><path d="m9 12 2 2 4-4"/>',
     terminal: '<path d="M4 17l5.5-5L4 7"/><path d="M12.5 19H20"/>',
     puzzle: '<rect x="3.5" y="3.5" width="7" height="7" rx="1.6"/><rect x="13.5" y="3.5" width="7" height="7" rx="1.6"/><rect x="3.5" y="13.5" width="7" height="7" rx="1.6"/><path d="M17 14v6M14 17h6"/>',
+  };
+
+  var KNOWN_PLUGIN_ICONS = {
+    'anti-prompt-injector': 'shield',
+    'bili-qq-parser': 'video',
+    'cat-farm': 'sprout',
+    'daily-luck': 'clover',
+    'fluidsynth-composer': 'music',
+    'game-watch': 'message',
+    'group-ban': 'ban',
+    'group-daily-analysis': 'chart',
+    'group-duel': 'crosshair',
+    'hakimi-autostart-launcher': 'rocket',
+    'hakimi-heart': 'heart',
+    'hakimi-qq-call': 'phone',
+    'hakimi-scrapbook': 'book',
+    'heybox-community': 'gamepad',
+    'life-scheduler': 'calendar',
+    'live-keyword-watch': 'eye',
+    'media-parser': 'film',
+    'napcat-assistant': 'plug',
+    'ops-ping-doctor': 'terminal',
+    'overview-quick-notes': 'puzzle',
+    'owner-quiet': 'crown',
+    'persona-fortune': 'sparkles',
+    'qq-file-bridge': 'folder',
+    'quota-sense': 'gauge',
+    'sing-cover': 'mic',
+    'steam-status-monitor': 'radar',
+    'what-to-eat': 'utensils',
   };
 
   var EXPLICIT_ICON_ALIASES = {
@@ -350,8 +403,15 @@
   function resolvePluginIconKey(ext) {
     if (!ext || typeof ext !== 'object') return 'puzzle';
     var rawIcon = typeof ext.icon === 'string' ? ext.icon.trim().toLowerCase() : '';
+    if (rawIcon && Object.prototype.hasOwnProperty.call(PLUGIN_ICON_PATHS, rawIcon)) {
+      return rawIcon;
+    }
     if (rawIcon && Object.prototype.hasOwnProperty.call(EXPLICIT_ICON_ALIASES, rawIcon)) {
       return EXPLICIT_ICON_ALIASES[rawIcon];
+    }
+    var cleanId = typeof ext.id === 'string' ? ext.id.trim().toLowerCase() : '';
+    if (cleanId && Object.prototype.hasOwnProperty.call(KNOWN_PLUGIN_ICONS, cleanId)) {
+      return KNOWN_PLUGIN_ICONS[cleanId];
     }
     var parts = [
       ext.id,
@@ -370,13 +430,33 @@
     }
     var hay = parts.filter(Boolean).join(' ').toLowerCase();
     if (/(fluidsynth|composer|midi|synth|music|piano|chord|song|ncm|编曲|音乐|曲谱|和弦|合成器)/.test(hay)) return 'music';
+    if (/(sing|cover|karaoke|点歌|翻唱|唱歌|k歌)/.test(hay)) return 'mic';
+    if (/(call|phone|dial|电话|通话|来电)/.test(hay)) return 'phone';
     if (/(waveform|tts|voice|sound|audio|语音|声纹|音色)/.test(hay)) return 'waveform';
+    if (/(farm|plant|garden|农场|种菜|种植)/.test(hay)) return 'sprout';
+    if (/(eat|food|meal|dinner|lunch|吃什么|干饭|美食|点餐)/.test(hay)) return 'utensils';
+    if (/(heart|mood|emotion|心情|陪伴|手记)/.test(hay)) return 'heart';
+    if (/(duel|roulette|轮盘|决斗)/.test(hay)) return 'crosshair';
+    if (/(steam|radar|开黑|雷达)/.test(hay)) return 'radar';
+    if (/(heybox|game|游戏|小黑盒)/.test(hay)) return 'gamepad';
+    if (/(bili|video|视频|解析)/.test(hay)) return 'video';
+    if (/(media|stream|流媒体|抖音)/.test(hay)) return 'film';
+    if (/(file|bridge|文件桥|传输)/.test(hay)) return 'folder';
+    if (/(ban|mute|block|封禁|拉黑|屏蔽)/.test(hay)) return 'ban';
+    if (/(owner|quiet|admin|特权|皇冠)/.test(hay)) return 'crown';
+    if (/(launch|autostart|starter|启动器|自启)/.test(hay)) return 'rocket';
+    if (/(napcat|onebot|connect|连接助手)/.test(hay)) return 'plug';
+    if (/(analysis|report|stat|日报|分析|统计)/.test(hay)) return 'chart';
+    if (/(quota|usage|budget|额度|用量)/.test(hay)) return 'gauge';
+    if (/(scrapbook|album|diary|私藏|相册)/.test(hay)) return 'book';
+    if (/(luck|jrrp|人品|签到)/.test(hay)) return 'clover';
     if (/(dice|trpg|coc|dnd|roll|骰|跑团)/.test(hay)) return 'dice';
     if (/(fortune|tarot|horoscope|lucky|divin|运势|占卜|塔罗|求签|抽签|星座)/.test(hay)) return 'sparkles';
-    if (/(rss|monitor|watch|feed|radar|stock|tracker|订阅|监控|盯盘|热榜|巡检)/.test(hay)) return 'eye';
-    if (/(remind|timer|cron|schedul|pomodoro|alarm|checkin|提醒|定时|番茄|闹钟|打卡)/.test(hay)) return 'clock';
-    if (/(guard|secur|audit|moderat|filter|拦截|风控|安全|审计)/.test(hay)) return 'shield';
-    if (/(translat|webhook|weather|wiki|bridge|search|翻译|天气|百科|联网)/.test(hay)) return 'globe';
+    if (/(rss|monitor|watch|feed|stock|tracker|订阅|监控|盯盘|热榜|巡检|哨兵)/.test(hay)) return 'eye';
+    if (/(schedul|calendar|outfit|日程|作息|穿搭)/.test(hay)) return 'calendar';
+    if (/(remind|timer|cron|pomodoro|alarm|checkin|提醒|定时|番茄|闹钟|打卡)/.test(hay)) return 'clock';
+    if (/(guard|secur|audit|moderat|filter|prompt|拦截|风控|安全|审计|防护)/.test(hay)) return 'shield';
+    if (/(translat|webhook|weather|wiki|search|翻译|天气|百科|联网)/.test(hay)) return 'globe';
     if (/(terminal|shell|cli|devtools|exec|debug|终端|命令行|调试)/.test(hay)) return 'terminal';
     if (ext.source === 'local') return 'terminal';
     return 'puzzle';

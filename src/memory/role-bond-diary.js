@@ -437,8 +437,10 @@ export function createRoleBondDiaryMethods({
 
     const every = Math.max(4, Number(diaryReminderEveryTurns) || 10);
     const turnsSinceDiary = bond ? Math.max(0, bond.turnCount - bond.lastDiaryTurn) : 0;
-    if (!thinShell && isPrivate && turnsSinceDiary >= every) {
-      out.push(`- [手账小提醒] 你以「${rn}」身份已与对方新聊了 ${turnsSinceDiary} 轮；若本轮有值得记下的小默契，可在回复最末尾附隐藏标签 [手账: 第一人称一句话日记] 或 [羁绊印象: 我眼中的Ta]（发送前自动剥离存入长期记忆）`);
+    if (isPrivate && turnsSinceDiary >= every) {
+      out.push(thinShell
+        ? `- [手账小提醒] 已新聊 ${turnsSinceDiary} 轮，若有值得记下的默契可在末尾附 [手账: 一句话日记]`
+        : `- [手账小提醒] 你以「${rn}」身份已与对方新聊了 ${turnsSinceDiary} 轮；若本轮有值得记下的小默契，可在回复最末尾附隐藏标签 [手账: 第一人称一句话日记] 或 [羁绊印象: 我眼中的Ta]（发送前自动剥离存入长期记忆）`);
     }
     return out;
   }

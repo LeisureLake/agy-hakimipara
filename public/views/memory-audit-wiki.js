@@ -377,12 +377,13 @@ async function persistDraftJokesAndRefresh(prof, nextJokes, toastText, nextArchi
   const payload = {
     groupId: prof.groupId,
     userId: prof.userId,
+    autoSave: true,
     jokes: cleanJokes,
   };
   if (hasArchivedPatch) payload.archivedJokes = cleanArchived;
   const r = await api('/api/memory-v2/profile', 'POST', payload);
   if (!r?.ok) {
-    showConsoleToast('⚠️ 共同梗保存失败');
+    showConsoleToast(r?.error || '⚠️ 共同梗保存失败');
     return false;
   }
   memUiState.draftJokes = [...cleanJokes];
@@ -1038,7 +1039,8 @@ document.getElementById('semAuxTestBtn')?.addEventListener('click', async functi
   const msg = document.getElementById('semAuxStatusMsg');
   if (msg) { msg.textContent = '正在按当前表单配置测试模型与 Embedding 连通性…'; msg.className = 'meta'; }
   try {
-    const r = await api('/api/semantic-aux/test', 'POST', collectSemanticAuxFormPayload());
+    // 此页只验证表单中的主通道，完整备用链在小模型中枢测速。
+    const r = await api('/api/semantic-aux/test', 'POST', { ...collectSemanticAuxFormPayload(), openaiFallbacks: [] });
     const chatPart = r?.chat?.ok ? `对话连通(${r.chat.model}, ${r.chat.latencyMs}ms)` : `对话失败(${r?.chat?.error || 'err'})`;
     const embPart = r?.embedding
       ? (r.embedding.ok ? ` · 向量连通(${r.embedding.dim}维, ${r.embedding.latencyMs}ms)` : ` · 向量失败(${r.embedding.error})`)
@@ -1211,7 +1213,7 @@ async function loadMemWikiTab({ rebuild = false } = {}) {
       const active = p.wikiKey === memWikiSelectedKey;
       const badge = p.kind === 'group' ? '群组' : (p.kind === 'diary' ? '📔 日记' : '人物');
       const tStr = p.updatedAt ? new Date(p.updatedAt).toLocaleDateString('zh-CN') : '';
-      return `<button type="button" class="mem-member-item${active ? ' is-active' : ''}" data-wiki-key="${esc(p.wikiKey)}" style="text-align:left;width:100%">`
+      return `<button type="button" class="mem-member-item${active ? ' is-active is-selected' : ''}" data-wiki-key="${esc(p.wikiKey)}" style="text-align:left;width:100%">`
         + `<div style="flex:1;min-width:0">`
         + `<div style="display:flex;justify-content:space-between;gap:6px;align-items:center"><strong>${esc(p.title || p.wikiKey)}</strong><span class="pill" style="font-size:11px">${badge}</span></div>`
         + `<div class="meta" style="overflow:hidden;text-overflow:ellipsis;white-space:nowrap">${esc(p.scope || '')} · ${Number(p.factCount) || 0} 条事实 · ${esc(tStr)}</div>`
@@ -1220,7 +1222,11 @@ async function loadMemWikiTab({ rebuild = false } = {}) {
     listEl.querySelectorAll('[data-wiki-key]').forEach((btn) => {
       btn.addEventListener('click', () => {
         memWikiSelectedKey = btn.dataset.wikiKey;
-        listEl.querySelectorAll('[data-wiki-key]').forEach((b) => b.classList.toggle('is-active', b.dataset.wikiKey === memWikiSelectedKey));
+        listEl.querySelectorAll('[data-wiki-key]').forEach((b) => {
+          const on = b.dataset.wikiKey === memWikiSelectedKey;
+          b.classList.toggle('is-active', on);
+          b.classList.toggle('is-selected', on);
+        });
         const chosen = memWikiPagesCache.find((x) => x.wikiKey === memWikiSelectedKey) || null;
         renderMemWikiDetail(chosen);
       });

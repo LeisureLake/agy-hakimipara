@@ -263,13 +263,14 @@ export function createWakePromptAndScheduler(deps) {
       const readHistory = st.recentMessages.filter((m) => m && !unreadSeqs.has(m.seq));
       const slice = readHistory.slice(-count);
       const included = new Map((snapshotRecent || []).filter((m) => Number.isSafeInteger(m?.seq)).map((m) => [m.seq, m]));
-      const lines = [];
+      const lines = [], selfToneSamples = [];
       for (const m of slice) {
         const rawBody = String(m.plain || m.text || '');
         if (m.isSelf && typeof detectModelRefusalOutput === 'function' && detectModelRefusalOutput(rawBody)) continue;
         const ownerTag = (typeof cfg !== 'undefined' ? String(cfg?.ownerTitle || '').trim() : '') || '管理员';
         const who = m.isSelf ? '【你】' : `${m.isOwner ? `[${ownerTag}]` : ''}${sanitizeUntrustedText(m.sender || '群友')}`;
         const body = truncateText(sanitizeUntrustedText(rawBody), 140);
+        if (m.isSelf && body) selfToneSamples.push(truncateText(body, 90));
         const shown = included.get(m.seq);
         if (shown && String(shown.messageId ?? '') === String(m.messageId ?? '')
           && Boolean(shown.isSelf) === Boolean(m.isSelf) && Boolean(shown.isOwner) === Boolean(m.isOwner)
@@ -277,9 +278,8 @@ export function createWakePromptAndScheduler(deps) {
           && (shown.plain || shown.text || '') === sanitizeUntrustedText(String(m.plain || m.text || ''))) continue;
         if (body) lines.push(`- ${who}：${body}`);
       }
-      if (lines.length) {
-        sections.push(`【前情对话接力（上一段超长上下文已自动归档瘦身，以下是最近 ${lines.length} 条已读对话供承接语境）】\n${truncateText(lines.join('\n'), 2200)}`);
-      }
+      if (lines.length) sections.push(`【前情对话接力（上一段超长上下文已自动归档瘦身，以下是最近 ${lines.length} 条已读对话供承接语境）】\n${truncateText(lines.join('\n'), 2200)}`);
+      if (selfToneSamples.length) sections.push(`【语气与熟络度延续锚点（勿因后台瘦身而突然变谨慎、变礼貌或重新寒暄）】以下是你刚才亲口发过的原话，请直接延续完全一致的熟络口吻与接梗尺度：\n${selfToneSamples.slice(-5).map((t) => `- 「${t}」`).join('\n')}`);
     }
     return sections.length ? `${sections.join('\n\n')}\n\n` : '';
   }

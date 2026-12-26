@@ -447,6 +447,9 @@ export function createMuxAndNoticeRuntime({
                         stStream.sleepTagNoted = true;
                         onOwnerRawSleepTagV2?.(key);
                       }
+                      if (typeof sqliteMemory?.applyRoleBondTagsForSession === 'function') {
+                        try { sqliteMemory.applyRoleBondTagsForSession(key, String(rawBubble || '')); } catch {}
+                      }
                       let cleanMsg = truncateText(stripHiddenProactiveTags(rawBubble), maxCharsStream);
                       const guardRes = evaluateReplyGuard(cleanMsg, { shouldAudit: shouldAuditKey(key), hasKnownTokenFragment });
                       if (!guardRes.allowed || (shouldAuditKey(key) && SENSITIVE_RE.test(cleanMsg))) {
@@ -726,6 +729,12 @@ export function createMuxAndNoticeRuntime({
                         if (!streamSt?.sleepTagNoted && cappedRaw.some((m) => /\[sleep\]/i.test(String(m || '')))) {
                           onOwnerRawSleepTagV2?.(key);
                         }
+                        if (typeof sqliteMemory?.applyRoleBondTagsForSession === 'function') {
+                          const toExtract = streamedRawCnt > 0 ? cappedRaw.slice(streamedRawCnt) : cappedRaw;
+                          for (const rawM of toExtract) {
+                            try { sqliteMemory.applyRoleBondTagsForSession(key, String(rawM || '')); } catch {}
+                          }
+                        }
                         const allSanitized = cappedRaw.map((m) => truncateText(stripHiddenProactiveTags(m), maxChars)).filter(Boolean);
                         let failedFastGuardRes = null;
                         const guardFailed = allSanitized.find((m) => {
@@ -913,6 +922,7 @@ export function createMuxAndNoticeRuntime({
                                         avGuard?.markTextFallback?.();
                                         const stFb = getSocialV2State(key);
                                         if (stFb) stFb.lastDeliveryFeedback = { mode: 'voice_fallback_text', at: Date.now() };
+                                        globalThis.__hakimiDecisionTrace?.record?.({ key, category: 'voice', outcome: 'degraded', stage: 'tts_timeout_fallback', reason: `自动转语音降级为纯文本：${vErr?.message ?? vErr}`, detail: String(bubbles[0] || '').slice(0, 80), actionHint: { label: '调整语音超时与引擎', view: 'persona', targetId: 'section-voice-tts' } });
                                         log(`[tts] ${key} 极速标签回复自动转语音降级为文字发送（${vErr?.message ?? vErr}）`);
                                       }
                                     }

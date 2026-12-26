@@ -194,7 +194,7 @@ async function legacyReadToolAllowed() {
   return String(status?.mode ?? '') === 'closed-agent';
 }
 
-const server = new McpServer({ name: 'onebot-safe', version: '4.6.6' });
+const server = new McpServer({ name: 'onebot-safe', version: '4.7.0' });
 
 // ── 工具开关必须在**注册期**生效，而不是只在校验期 ──────────────────────────
 //
@@ -783,7 +783,7 @@ export function resolveMcpToolRegistrationPolicy(name, {
     return { allowed: false, reason: 'composerPhysicalOff', profile: effectiveProfile };
   }
   if (name === 'qq_list_faces') {
-    if (cfg?.socialV2?.qqFace?.enabled === false || cfg?.qq?.allowNativeFace === false) {
+    if (cfg?.socialV2?.qqFace?.enabled !== true || cfg?.qq?.allowNativeFace === false) {
       return { allowed: false, reason: 'qqFaceOff', profile: effectiveProfile };
     }
     if (normSelf && normSelf.startsWith('wechat:')) {

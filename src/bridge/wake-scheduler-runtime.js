@@ -634,6 +634,7 @@ export function createWakeSchedulerRuntime({
           maxChars: Number(cfg.socialV2?.memoryV2?.injectMaxChars) || 420,
           linkedGroups: cfg.socialV2?.memoryV2?.linkedGroups || [],
           recordTrace: false,
+          promptProfile: useDietGuess ? 'on_demand' : 'full',
           recentContext: recentHumanLines,
           suppressRecentRepeats: Boolean(useDietGuess && cfg.socialV2?.memoryV2?.suppressRecentRepeats !== false),
         })

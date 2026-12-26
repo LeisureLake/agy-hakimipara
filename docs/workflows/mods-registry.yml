@@ -6,6 +6,8 @@ on:
     branches: [mods-registry]
     paths: ['extensions/**']
   workflow_dispatch:
+  schedule:
+    - cron: '0 4 * * *'
   issues:
     types: [opened, edited]
 
@@ -51,12 +53,13 @@ jobs:
         run: if test -f audit.md; then cat audit.md >> "$GITHUB_STEP_SUMMARY"; fi
 
   auto-build-registry:
-    if: github.event_name == 'push' || (github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main')
+    if: github.event_name == 'push' || github.event_name == 'schedule' || (github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main')
     runs-on: ubuntu-latest
     timeout-minutes: 10
     concurrency: mods-registry-publication
     permissions:
       contents: write
+      discussions: read
     steps:
       - uses: actions/checkout@v4
         with:
@@ -72,14 +75,20 @@ jobs:
         with:
           ref: mods-registry
           path: registry
-      - run: node tools/scripts/mods-registry-build.mjs --build --registry-dir registry --repo "$GITHUB_REPOSITORY" --branch mods-registry
+      - if: github.event_name != 'schedule'
+        run: node tools/scripts/mods-registry-build.mjs --build --registry-dir registry --repo "$GITHUB_REPOSITORY" --branch mods-registry
+      - name: Sync jsDelivr downloads & Discussions stats
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: node tools/scripts/sync-discussions-stats.mjs --catalog registry/index.json --stats-out registry/stats.json --write-catalog --mode mods --repo "$GITHUB_REPOSITORY" --downloads-branch mods-registry || true
       - working-directory: registry
         run: |
           git add -- packages index.json README.md
+          if test -f stats.json; then git add -- stats.json; fi
           if git diff --cached --quiet; then exit 0; fi
           git config user.name "github-actions[bot]"
           git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
-          git commit -m "chore(market): update verified packages and index"
+          git commit -m "chore(market): update verified packages, index and download stats"
           git push origin HEAD:mods-registry
 
   issue-zip-bot:

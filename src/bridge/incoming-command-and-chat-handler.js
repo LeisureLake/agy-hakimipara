@@ -1731,10 +1731,12 @@ export function createIncomingCommandAndChatHandler({
       }
       if (kind === 'group') feedSlangWindow(key, sender, plainContent);
       if (isGroupMutedNow(key)) {
+        globalThis.__hakimiDecisionTrace?.record?.({ key, category: 'wake', outcome: 'blocked', stage: 'group_muted', reason: '群禁言退避中，消息仅记录不唤醒', detail: textContent.slice(0, 80), actionHint: { label: '查看群聊与权限', view: 'sessions', targetId: 'section-sessions' } });
         appendActivity(`${key} [reserved2] 群禁言退避中，消息仅记录不唤醒：${textContent.slice(0, 60)}`);
         return;
       }
       if (socialV2.paused) {
+        globalThis.__hakimiDecisionTrace?.record?.({ key, category: 'wake', outcome: 'blocked', stage: 'global_paused', reason: 'AI 已全局暂停，消息仅入库不唤醒', detail: textContent.slice(0, 80), actionHint: { label: '打开运行总览', view: 'overview' } });
         appendActivity(`${key} [reserved2] AI 已暂停，消息仅入库不唤醒：${textContent.slice(0, 80)}`);
         return;
       }
@@ -2164,10 +2166,12 @@ export function createIncomingCommandAndChatHandler({
           void sendToQQ(key, hit.text, { ai: false, segments: hit.segments })
             .then(() => {
               recordSentMessagesV2(key, [hit.text]);
+              globalThis.__hakimiDecisionTrace?.record?.({ key, category: 'wake', outcome: 'passed', stage: 'repeat_chain', reason: '0 Token 跟风复读已触发', detail: hit.text });
               appendActivity(`${key} [repeat_chain] 0 Token 跟风复读：${hit.text}`);
               log(`[repeat_chain] ${key} 触发 0 Token 跟风复读: ${hit.text}`);
             })
             .catch((err) => {
+              globalThis.__hakimiDecisionTrace?.record?.({ key, category: 'wake', outcome: 'error', stage: 'repeat_chain', reason: `跟风复读发送失败：${err?.message ?? err}`, detail: hit.text });
               appendActivity(`${key} [repeat_chain] 0 Token 跟风复读发送失败：${err?.message ?? err}`);
               log(`[repeat_chain] ${key} 跟风复读发送失败: ${err?.message ?? err}`);
             });
@@ -2212,6 +2216,7 @@ export function createIncomingCommandAndChatHandler({
             llmJudge: useLlmSilence ? (args) => semanticAux.judgeSilenceWithLlm(args) : null,
           });
           if (judge.blocked) {
+            globalThis.__hakimiDecisionTrace?.record?.({ key, category: 'wake', outcome: 'blocked', stage: 'silence_judge', reason: `旁路判官拦截（score=${judge.score}）：${judge.reason}`, detail: plainContent.slice(0, 80), actionHint: { label: '调整发言模式与阈值', view: 'social-v2', targetId: 'section-social-v2' } });
             appendActivity(`${key} [silence_judge] 旁路拦截低价值唤醒 (score=${judge.score}, ${judge.reason})`);
             log(`[silence_judge] ${key} 0 Token 拦截唤醒 (${reason}, score=${judge.score}, ${judge.reason})`);
           } else {

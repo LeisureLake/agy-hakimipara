@@ -1343,7 +1343,6 @@ export function createWhaleWeChatAdapter({
               }
               if (sqliteMemory && cfg.socialV2?.memoryV2?.enabled !== false) {
                 try {
-                  sqliteMemory.noteRoleBondTurn?.({ roleName: activeRoleName, scope: sessionKey, userId: String(senderNumId), ownerInterop, peerName: userLabel });
                   sqliteMemory.applyRoleBondTagsForSession?.(sessionKey, rawStr, { roleName: activeRoleName, userId: String(senderNumId), peerName: userLabel, ownerInterop });
                 } catch {}
               }
@@ -1440,13 +1439,6 @@ export function createWhaleWeChatAdapter({
 
         if (sqliteMemory && cfg.socialV2?.memoryV2?.enabled !== false) {
           try {
-            sqliteMemory.noteRoleBondTurn?.({
-              roleName: activeRoleName,
-              scope: sessionKey,
-              userId: String(senderNumId),
-              ownerInterop,
-              peerName: userLabel,
-            });
             sqliteMemory.applyRoleBondTagsForSession?.(sessionKey, String(rawReply || ''), {
               roleName: activeRoleName,
               userId: String(senderNumId),

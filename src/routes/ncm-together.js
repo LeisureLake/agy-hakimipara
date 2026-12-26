@@ -192,10 +192,18 @@ export function createNcmTogetherRoutes(ctx) {
         return true;
       }
       const body = req.method === 'POST' ? await readBody() : {};
-      const key = String(body?.key || url.searchParams.get('key') || '').trim();
+      let key = String(body?.key || url.searchParams.get('key') || '').trim();
+      const hdrTok = String(req.headers['x-agent-token'] || '').trim();
       if (req.headers['x-agent-token'] !== undefined && !key) {
-        sendJson({ ok: false, error: 'agent token 无效或缺少绑定会话 key' }, 403);
-        return true;
+        const resolved = hdrTok && typeof ctx.resolveAgentTokenIdentity === 'function'
+          ? ctx.resolveAgentTokenIdentity(hdrTok)
+          : null;
+        if (resolved?.key) {
+          key = String(resolved.key).trim();
+        } else {
+          sendJson({ ok: false, error: 'agent token 无效或缺少绑定会话 key' }, 403);
+          return true;
+        }
       }
       const ncmAuth = verifyAgentRouteAuth(req, ctx, { key });
       if (!ncmAuth.ok) {

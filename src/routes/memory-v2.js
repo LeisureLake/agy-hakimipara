@@ -1,11 +1,21 @@
 /**
  * SQLite 分层记忆、三维权限矩阵与沉默判官 HTTP 路由模块 (src/routes/memory-v2.js)
  */
+import { createHmac, randomBytes } from 'node:crypto';
+import { normalizeSilenceJudgeConfig } from '../silence-judge.js';
+import {
+  hasInsecureFallbackKey,
+  maskSemanticAuxConfig as maskSemanticConfig,
+  normalizeSemanticAuxConfig as normalizeSemanticConfig,
+  protectSemanticAuxKeys,
+} from '../semantic-backend.js';
 import { applyAffectionMood } from '../affection-mood.js';
 import path from 'node:path';
 import { normalizeAffectionConfig } from '../affection-system.js';
 import { extractPromisesFromText } from '../cat-memory-v20.js';
 import { isVirtualSystemFriend } from '../contacts-filter.js';
+import { contactCompositeKey } from '../platform-key.js';
+import { normalizeProfileGroupId } from '../memory/text-and-member-heuristics.js';
 import {
   cleanQqAccountRef,
   cleanWechatAccountRef,
@@ -27,11 +37,70 @@ import {
   toBeijingYmd,
 } from '../lunar-days.js';
 
+const profilePlatform = (gid) => /^wechat:/i.test(String(gid || '')) ? 'wechat' : 'qq';
+const isPrivateProfile = (gid) => gid === 'private' || gid === 'wechat:private';
+
+// 缓存的裸号索引在两平台同号时没有该条记录，优先查询带平台的索引。
+function memoryFriend(contacts, gid, uid, includeVirtual = false) {
+  const platform = profilePlatform(gid);
+  const key = contactCompositeKey(platform, uid);
+  const friend = contacts.friendPlatformMap?.get(key) || contacts.friendMap?.get(String(uid));
+  if (!friend || (friend.platform || 'qq') !== platform || (!includeVirtual && isVirtualSystemFriend(friend))) return null;
+  return friend;
+}
+
+function isDismissedFriend(keys, platform, uid) {
+  return keys?.has(contactCompositeKey(platform, uid)) || (platform === 'qq' && keys?.has(uid));
+}
+
+function memoryGroupNames(contacts) {
+  return Object.fromEntries([...(contacts.groupMap || []), ...(contacts.groupPlatformMap || [])]);
+}
+
+function memoryGroupName(names, gid) {
+  const id = normalizeProfileGroupId(gid);
+  if (id === 'private') return '私聊好友';
+  if (id === 'wechat:private') return '微信私聊';
+  const bare = id.replace(/^wechat:/, '');
+  const platform = profilePlatform(id);
+  const scoped = (p) => names[contactCompositeKey(p, bare)] || names[`${p}:group:${bare}`];
+  return scoped(platform) || (!scoped(platform === 'qq' ? 'wechat' : 'qq') && names[bare]) || '';
+}
+
 /**
  * 创建权限矩阵 / 沉默判官 / SQLite 记忆路由处理器。
  * @param {object} ctx
  */
 export function createMemoryV2Routes(ctx) {
+  // 列表版本随顺序、启停或密钥变动而改变。进程密钥仅驻留内存，重启后旧表单需刷新。
+  const revisionKey = randomBytes(32);
+  const fallbackRevision = (sem) => createHmac('sha256', revisionKey)
+    .update(JSON.stringify(sem?.openaiFallbacks ?? [])).digest('hex');
+  const maskedConfig = (sem) => ({ ...maskFn(sem), openaiFallbacksRevision: fallbackRevision(sem) });
+  function rejectStaleList(sendJson) {
+    sendJson({ ok: false, error: '备用列表已变更，草稿已保留。请点击“重载备用列表”后重试' }, 409);
+    return true;
+  }
+  function acceptFallbackEdit(patch, previous, sendJson) {
+    if (!patch || !Object.hasOwn(patch, 'openaiFallbacks')) return true;
+    if (patch.openaiFallbacksRevision !== fallbackRevision(previous)) {
+      rejectStaleList(sendJson);
+      return false;
+    }
+    const rows = patch.openaiFallbacks;
+    const normalized = Array.isArray(rows) ? normFn({ openaiFallbacks: rows }, previous).openaiFallbacks : null;
+    if (!normalized || normalized.length !== rows.length) {
+      sendJson({ ok: false, error: '请检查备用模型配置，最多可添加 5 个有效通道' }, 400);
+      return false;
+    }
+    const unsafe = normalized.findIndex(hasInsecureFallbackKey);
+    if (unsafe !== -1) {
+      sendJson({ ok: false, error: `备用模型 ${unsafe + 1} 不能通过非回环 HTTP 地址发送密钥，请改用 HTTPS 或清除密钥` }, 400);
+      return false;
+    }
+    return true;
+  }
+
   const {
     getCfg,
     ROOT,
@@ -41,8 +110,8 @@ export function createMemoryV2Routes(ctx) {
     silenceJudge,
     sqliteMemory,
     semanticAux,
-    normalizeSemanticAuxConfig,
-    maskSemanticAuxConfig,
+    normalizeSemanticAuxConfig: normFn = normalizeSemanticConfig,
+    maskSemanticAuxConfig: maskFn = maskSemanticConfig,
     runSleepWithSemantic,
     embedSingleFactQuietly,
     currentEmbeddingModelLabel,
@@ -53,6 +122,17 @@ export function createMemoryV2Routes(ctx) {
     getRoleName = () => '哈基米',
     log = () => {},
   } = ctx;
+
+  function restorePrivateFriend(gid, uid) {
+    if (!uid || !isPrivateProfile(gid)) return;
+    try {
+      // 兼容仅支持裸号的旧版通讯录实现。
+      if (gid === 'private' && /^\d+$/.test(uid)) undismissFriendProfile(uid);
+      undismissFriendProfile(contactCompositeKey(profilePlatform(gid), uid));
+    } catch {
+      return '档案已写入，但未能解除隐藏。请检查通讯录快照写权限后重试。';
+    }
+  }
 
   // 进程内记录 /api/memory-v2/flush 的无可用语料跳过状态、瞬时失败退避与轮转游标，避免坏候选长期霸占前 3 槽位饿死其他成员
   const FLUSH_ERROR_BACKOFF_MS = 5 * 60_000;
@@ -71,7 +151,7 @@ export function createMemoryV2Routes(ctx) {
   };
 
   return async function handleMemoryV2Routes(req, _res, url, { readBody, sendJson }) {
-    const cfg = getCfg();
+    let cfg = getCfg();
 
     if (url.pathname === '/api/permissions') {
       if (req.headers['x-agent-token'] || req.headers['x-agent-call'] !== undefined) {
@@ -124,14 +204,12 @@ export function createMemoryV2Routes(ctx) {
         sendJson({ ok: false, error: '该接口仅控制台管理员可用' }, 403);
         return true;
       }
-      const normFn = typeof normalizeSemanticAuxConfig === 'function' ? normalizeSemanticAuxConfig : ((x) => x);
-      const maskFn = typeof maskSemanticAuxConfig === 'function' ? maskSemanticAuxConfig : ((x) => x);
       const buildSnapshot = () => {
         const cg = cfg.socialV2?.contextGovernance || {};
         const aff = cfg.socialV2?.affection || {};
         return {
           ok: true,
-          semanticAux: maskFn(cfg.semanticAux),
+          semanticAux: maskedConfig(cfg.semanticAux),
           silenceJudge: silenceJudge.getConfig(),
           silenceStats: silenceJudge.getStats(),
           tasks: {
@@ -147,74 +225,49 @@ export function createMemoryV2Routes(ctx) {
       }
       if (req.method === 'POST') {
         const body = (await readBody()) || {};
-        if (body.resetStats === true) silenceJudge.resetStats();
+        cfg = getCfg();
+        if (!acceptFallbackEdit(body.semanticAux, cfg.semanticAux, sendJson)) return true;
 
         const configFile = path.join(ROOT, 'config.json');
-        const file = readConfigObject(configFile);
+        const file = { ...readConfigObject(configFile) };
+        const social = {};
+        const stageSocial = (key, patch) => {
+          social[key] = { ...cfg.socialV2?.[key], ...patch };
+          file.socialV2 = { ...file.socialV2, [key]: { ...file.socialV2?.[key], ...patch } };
+        };
 
         if (body.silenceJudge && typeof body.silenceJudge === 'object' && !Array.isArray(body.silenceJudge)) {
-          const nextSj = silenceJudge.updateConfig(body.silenceJudge);
-          if (!cfg.socialV2 || typeof cfg.socialV2 !== 'object') cfg.socialV2 = {};
-          cfg.socialV2.silenceJudge = nextSj;
-          file.socialV2 = { ...(file.socialV2 ?? {}), silenceJudge: nextSj };
+          stageSocial('silenceJudge', normalizeSilenceJudgeConfig({ ...silenceJudge.getConfig(), ...body.silenceJudge }));
         }
 
-        if (body.semanticAux && typeof body.semanticAux === 'object' && !Array.isArray(body.semanticAux)) {
-          // 仅更新对话小模型与相关开关，严格保留现有的向量 Embedding 字段不被覆盖
-          const prevSem = cfg.semanticAux || {};
-          const patchSem = { ...prevSem, ...body.semanticAux };
-          if (!Object.hasOwn(body.semanticAux, 'embeddingEnabled')) patchSem.embeddingEnabled = prevSem.embeddingEnabled;
-          if (!Object.hasOwn(body.semanticAux, 'embeddingBackend')) patchSem.embeddingBackend = prevSem.embeddingBackend;
-          if (!Object.hasOwn(body.semanticAux, 'embeddingBaseUrl')) patchSem.embeddingBaseUrl = prevSem.embeddingBaseUrl;
-          if (!Object.hasOwn(body.semanticAux, 'embeddingModel')) patchSem.embeddingModel = prevSem.embeddingModel;
-          if (!body.semanticAux.openaiApiKey) delete patchSem.openaiApiKey;
-          if (!body.semanticAux.embeddingApiKey) delete patchSem.embeddingApiKey;
-          const nextSem = normFn(patchSem, prevSem);
-          cfg.semanticAux = nextSem;
-          file.semanticAux = nextSem;
-        }
+        // 交给同一规范化器合并部分更新，保留旧表单未提交的向量、密钥和备用字段。
+        const patchSem = body.semanticAux && typeof body.semanticAux === 'object' && !Array.isArray(body.semanticAux)
+          ? { ...body.semanticAux } : {};
 
         if (body.tasks && typeof body.tasks === 'object' && !Array.isArray(body.tasks)) {
           if (typeof body.tasks.sleepLlmEnabled === 'boolean') {
-            const nextSem = normFn({ ...(cfg.semanticAux || {}), sleepLlmEnabled: body.tasks.sleepLlmEnabled }, cfg.semanticAux);
-            cfg.semanticAux = nextSem;
-            file.semanticAux = nextSem;
+            patchSem.sleepLlmEnabled = body.tasks.sleepLlmEnabled;
           }
           if (typeof body.tasks.rolloverAutoSummary === 'boolean') {
             const modeVal = body.tasks.rolloverAutoSummary ? 'auto' : 'zero_token';
-            if (!cfg.socialV2 || typeof cfg.socialV2 !== 'object') cfg.socialV2 = {};
-            cfg.socialV2.contextGovernance = {
-              ...(cfg.socialV2.contextGovernance ?? {}),
-              compressMode: modeVal,
-              privateCompressMode: modeVal,
-            };
-            file.socialV2 = {
-              ...(file.socialV2 ?? {}),
-              contextGovernance: {
-                ...(file.socialV2?.contextGovernance ?? {}),
-                compressMode: modeVal,
-                privateCompressMode: modeVal,
-              },
-            };
+            stageSocial('contextGovernance', { compressMode: modeVal, privateCompressMode: modeVal });
           }
           if (typeof body.tasks.affectionAutoBg === 'boolean') {
-            if (!cfg.socialV2 || typeof cfg.socialV2 !== 'object') cfg.socialV2 = {};
-            cfg.socialV2.affection = {
-              ...(cfg.socialV2.affection ?? {}),
-              autoBackgroundEval: body.tasks.affectionAutoBg,
-            };
-            ctx.sqliteMemory?.setAffectionConfig?.(cfg.socialV2.affection);
-            file.socialV2 = {
-              ...(file.socialV2 ?? {}),
-              affection: {
-                ...(file.socialV2?.affection ?? {}),
-                autoBackgroundEval: body.tasks.affectionAutoBg,
-              },
-            };
+            stageSocial('affection', { autoBackgroundEval: body.tasks.affectionAutoBg });
           }
         }
 
-        atomicWriteJson(configFile, file);
+        const nextSem = Object.keys(patchSem).length ? normFn(patchSem, cfg.semanticAux) : null;
+        if (nextSem) file.semanticAux = nextSem;
+        atomicWriteJson(configFile, file, { allowInPlace: false });
+        if (nextSem) {
+          protectSemanticAuxKeys(nextSem, ctx.rememberProtectedCredential);
+          cfg.semanticAux = nextSem;
+        }
+        if (Object.keys(social).length) Object.assign(cfg.socialV2 ??= {}, social);
+        if (social.silenceJudge) silenceJudge.updateConfig(social.silenceJudge);
+        if (social.affection) sqliteMemory?.setAffectionConfig?.(social.affection);
+        if (body.resetStats === true) silenceJudge.resetStats();
         log(`控制台：小模型与唤醒预判中枢已更新 (aux=${Boolean(cfg.semanticAux?.enabled)}, sj=${cfg.socialV2?.silenceJudge?.mode}/${cfg.socialV2?.silenceJudge?.judgeDriver})`);
         sendJson(buildSnapshot());
         return true;
@@ -226,8 +279,6 @@ export function createMemoryV2Routes(ctx) {
         sendJson({ ok: false, error: '该接口仅控制台管理员可用' }, 403);
         return true;
       }
-      const normFn = typeof normalizeSemanticAuxConfig === 'function' ? normalizeSemanticAuxConfig : ((x) => x);
-      const maskFn = typeof maskSemanticAuxConfig === 'function' ? maskSemanticAuxConfig : ((x) => x);
       const resolveActiveEmbedModel = () => {
         const lbl = typeof currentEmbeddingModelLabel === 'function' ? String(currentEmbeddingModelLabel() || '').trim() : '';
         return lbl && lbl !== 'none' ? lbl : '';
@@ -236,7 +287,7 @@ export function createMemoryV2Routes(ctx) {
         const activeModel = resolveActiveEmbedModel();
         sendJson({
           ok: true,
-          config: maskFn(cfg.semanticAux),
+          config: maskedConfig(cfg.semanticAux),
           embeddingStats: sqliteMemory?.getEmbeddingStats?.(activeModel) || { totalFacts: 0, embeddedFacts: 0, missingFacts: 0, mismatchedFacts: 0, models: [] },
           silenceStats: silenceJudge?.getStats?.() || {},
         });
@@ -244,11 +295,14 @@ export function createMemoryV2Routes(ctx) {
       }
       if (req.method === 'POST' && url.pathname === '/api/semantic-aux') {
         const body = await readBody();
+        cfg = getCfg();
+        if (!acceptFallbackEdit(body, cfg.semanticAux, sendJson)) return true;
         const next = normFn(body && typeof body === 'object' ? body : {}, cfg.semanticAux);
         const configFile = path.join(ROOT, 'config.json');
-        const file = readConfigObject(configFile);
+        const file = { ...readConfigObject(configFile) };
         file.semanticAux = next;
-        atomicWriteJson(configFile, file);
+        atomicWriteJson(configFile, file, { allowInPlace: false });
+        protectSemanticAuxKeys(next, ctx.rememberProtectedCredential);
         cfg.semanticAux = next;
         const activeModel = resolveActiveEmbedModel();
         let autoSynced = null;
@@ -265,7 +319,7 @@ export function createMemoryV2Routes(ctx) {
         log(`控制台：可选语义增强配置已更新 (enabled=${next.enabled}, backend=${next.backend}, embed=${next.embeddingEnabled ? next.embeddingBackend : 'off'})`);
         sendJson({
           ok: true,
-          config: maskFn(next),
+          config: maskedConfig(next),
           autoSynced,
           embeddingStats: sqliteMemory?.getEmbeddingStats?.(activeModel) || { totalFacts: 0, embeddedFacts: 0, missingFacts: 0, mismatchedFacts: 0, models: [] },
         });
@@ -278,8 +332,13 @@ export function createMemoryV2Routes(ctx) {
         }
         let body = {};
         try { body = await readBody(); } catch { body = {}; }
-        const overrideCfg = body && typeof body === 'object' && Object.keys(body).length > 0 ? body : null;
+        const { openaiFallbacksRevision: revision, ...overrides } = body || {};
+        const stale = () => revision !== undefined && revision !== fallbackRevision(getCfg().semanticAux);
+        if (stale()) return rejectStaleList(sendJson);
+        // 旧版主通道表单不应悄悄使用已保存的备用列表。空请求仍测试已保存的完整顺序。
+        const overrideCfg = Object.keys(overrides).length ? { openaiFallbacks: [], ...overrides } : null;
         const testRes = await semanticAux.testConnectivity(overrideCfg);
+        if (stale()) return rejectStaleList(sendJson);
         sendJson(testRes, 200);
         return true;
       }
@@ -625,24 +684,27 @@ export function createMemoryV2Routes(ctx) {
       const query = String(url.searchParams.get('q') ?? '').trim();
       const forceContacts = url.searchParams.get('refresh') === '1';
       const ov = sqliteMemory.getOverview({ groupId, scope, factQuery: query });
-      const { friends, friendMap, groupMap, dismissedFriendUids } = await getMemContactsCached(forceContacts);
+      const contacts = await getMemContactsCached(forceContacts);
+      const { friends, dismissedFriendUids } = contacts;
+      const groupNames = memoryGroupNames(contacts);
       const visibleFriends = (Array.isArray(friends) ? friends : []).filter((f) => !isVirtualSystemFriend(f));
       const rawProfiles = Array.isArray(ov.profiles) ? ov.profiles : [];
       const uidFallbackNick = new Map();
       for (const p of rawProfiles) {
         const n = sanitizeDisplayName(p?.nickname, 40);
-        if (p?.userId && n && n !== '私聊') uidFallbackNick.set(String(p.userId), n);
+        if (p?.userId && n && n !== '私聊') uidFallbackNick.set(contactCompositeKey(profilePlatform(p.groupId), p.userId), n);
       }
       const enriched = rawProfiles.map((p) => {
-        const rawFriendInfo = friendMap.get(String(p.userId || ''));
-        const fInfo = rawFriendInfo && !isVirtualSystemFriend(rawFriendInfo) ? rawFriendInfo : null;
-        const gName = p.groupId === 'private' ? '私聊好友' : (groupMap.get(String(p.groupId || '')) || '');
+        const platform = profilePlatform(p.groupId);
+        const fInfo = memoryFriend(contacts, p.groupId, p.userId);
+        const gName = memoryGroupName(groupNames, p.groupId);
         const curNick = sanitizeDisplayName(p.nickname, 40);
         const resolvedNick = (curNick && curNick !== '私聊')
           ? curNick
-          : (fInfo?.nickname || uidFallbackNick.get(String(p.userId || '')) || '');
+          : (fInfo?.nickname || uidFallbackNick.get(contactCompositeKey(platform, p.userId)) || '');
         return {
           ...p,
+          platform,
           nickname: resolvedNick,
           isFriend: Boolean(fInfo),
           remark: fInfo?.remark || '',
@@ -650,16 +712,35 @@ export function createMemoryV2Routes(ctx) {
           groupName: gName,
         };
       });
-      if (!groupId || groupId === 'private') {
-        const existingPrivUids = new Set(
-          enriched.filter((p) => p.groupId === 'private').map((p) => String(p.userId || '')),
-        );
+      const selected = normalizeProfileGroupId(groupId);
+      if (!groupId || isPrivateProfile(selected)) {
+        const existing = new Set();
+        const linked = new Map();
+        const links = ctx.getResolvedIdentityLinks?.() || [];
+        for (const { qq, wechat, label, isOwner } of links) {
+          if (!qq || !wechat) continue;
+          const identity = { qq, wechat, label, isOwner };
+          linked.set(contactCompositeKey('qq', qq), identity);
+          linked.set(contactCompositeKey('wechat', wechat), identity);
+        }
+        for (const p of enriched) {
+          const key = contactCompositeKey(p.platform, p.userId);
+          if (isPrivateProfile(p.groupId)) existing.add(key);
+          if (p.linkedIdentity) linked.set(key, p.linkedIdentity);
+        }
         for (const f of visibleFriends) {
           const uid = String(f.user_id || '').trim();
-          if (!uid || existingPrivUids.has(uid) || dismissedFriendUids?.has(uid)) continue;
+          const platform = f.platform === 'wechat' ? 'wechat' : 'qq';
+          const gid = platform === 'wechat' ? 'wechat:private' : 'private';
+          const key = contactCompositeKey(platform, uid);
+          if (!uid || (selected && gid !== selected) || existing.has(key)
+            || isDismissedFriend(dismissedFriendUids, platform, uid)) continue;
+          existing.add(key);
           enriched.push({
-            groupId: 'private',
+            groupId: gid,
+            platform,
             userId: uid,
+            linkedIdentity: linked.get(key) || null,
             nickname: f.nickname || uid,
             summary: '',
             tags: [],
@@ -671,7 +752,7 @@ export function createMemoryV2Routes(ctx) {
             isFriend: true,
             remark: f.remark || '',
             qqNickname: f.nickname || '',
-            groupName: '私聊好友',
+            groupName: memoryGroupName(groupNames, gid),
           });
         }
       }
@@ -679,7 +760,7 @@ export function createMemoryV2Routes(ctx) {
         ...ov,
         profiles: enriched,
         groups: cfg.allow?.groups || [],
-        groupNames: Object.fromEntries(groupMap.entries()),
+        groupNames,
         friendsCount: visibleFriends.length,
       });
       return true;
@@ -975,12 +1056,31 @@ export function createMemoryV2Routes(ctx) {
 
     if (req.method === 'POST' && url.pathname === '/api/memory-v2/profile') {
       const body = await readBody();
-      const targetGroupId = String(body?.groupId || '').trim();
+      const targetGroupId = normalizeProfileGroupId(body?.groupId);
       const targetUserId = String(body?.userId || '').trim();
+      // 群成员的 dm_* 字段也会同步写入同平台私聊行，检查必须早于整次 upsert。
+      const writesDm = isPrivateProfile(targetGroupId)
+        || ['dmNickname', 'dmRelation', 'dmSummary'].some(key => body?.[key] !== undefined);
+      const platform = profilePlatform(targetGroupId);
+      let restore = false;
+      if (writesDm) {
+        const contacts = ctx.memContactsCache;
+        const cached = contacts?.hydrated ? contacts : await getMemContactsCached?.();
+        if (isDismissedFriend(cached?.dismissedFriendUids, platform, targetUserId)) {
+          // 旧版 QQ 手动重建只提交昵称和摘要。缺少 autoSave 的单字段编辑不代表恢复。
+          const legacyQq = targetGroupId === 'private' && body.nickname && body.summary
+            && Object.keys(body).every(key => ['groupId', 'userId', 'nickname', 'summary'].includes(key));
+          restore = body.autoSave !== true && (body.restorePrivate === true || Boolean(legacyQq));
+          if (!restore) {
+            sendJson({ ok: false, restoreRequired: true, error: '该私聊档案已隐藏，请刷新后再编辑' }, 409);
+            return true;
+          }
+        }
+      }
       const ok = sqliteMemory.upsertProfile({
         groupId: targetGroupId,
         userId: targetUserId,
-        nickname: body?.nickname !== undefined ? String(body.nickname || '').trim() : '',
+        nickname: body?.nickname !== undefined ? String(body.nickname || '').trim() : undefined,
         summary: body?.summary !== undefined ? String(body.summary || '').trim() : undefined,
         tags: Array.isArray(body?.tags) ? body.tags : null,
         aliases: Array.isArray(body?.aliases) ? body.aliases : null,
@@ -994,10 +1094,8 @@ export function createMemoryV2Routes(ctx) {
         affinityLocked: body?.affinityLocked,
         affinityNote: body?.affinityNote,
       });
-      if (ok && targetGroupId === 'private' && targetUserId) {
-        undismissFriendProfile(targetUserId);
-      }
-      sendJson({ ok }, ok ? 200 : 400);
+      const warning = ok && restore ? restorePrivateFriend(platform === 'wechat' ? 'wechat:private' : 'private', targetUserId) : undefined;
+      sendJson({ ok, ...(warning && { warning }) }, ok ? 200 : 400);
       return true;
     }
 
@@ -1008,19 +1106,21 @@ export function createMemoryV2Routes(ctx) {
       const query = String(url.searchParams.get('q') ?? '').trim();
       const forceContacts = url.searchParams.get('refresh') === '1';
       const ov = sqliteMemory.getAffectionOverview({ groupId, stage, lockedOnly, query });
-      const { friendMap, groupMap } = await getMemContactsCached(forceContacts);
+      const contacts = await getMemContactsCached(forceContacts);
+      const groupNames = memoryGroupNames(contacts);
       const enriched = (Array.isArray(ov.profiles) ? ov.profiles : []).map((p) => {
-        const fInfo = friendMap.get(String(p.userId || ''));
-        const gName = p.groupId === 'private' ? '私聊好友' : (groupMap.get(String(p.groupId || '')) || '');
+        const fInfo = memoryFriend(contacts, p.groupId, p.userId);
+        const gName = memoryGroupName(groupNames, p.groupId);
         const curNick = sanitizeDisplayName(p.nickname, 40);
         const mergedScopes = Array.isArray(p.mergedGroupIds) && p.mergedGroupIds.length > 0
           ? p.mergedGroupIds.map((gid) => ({
               groupId: String(gid),
-              name: gid === 'private' ? '私聊好友' : (groupMap.get(String(gid)) || `群 ${gid}`),
+              name: memoryGroupName(groupNames, gid),
             }))
           : undefined;
         return {
           ...p,
+          platform: profilePlatform(p.groupId),
           nickname: (curNick && curNick !== '私聊') ? curNick : (fInfo?.nickname || p.userId || ''),
           isFriend: Boolean(fInfo),
           remark: fInfo?.remark || '',
@@ -1033,7 +1133,7 @@ export function createMemoryV2Routes(ctx) {
         ...ov,
         profiles: enriched,
         groups: cfg.allow?.groups || [],
-        groupNames: Object.fromEntries(groupMap.entries()),
+        groupNames,
       });
       return true;
     }
@@ -1152,14 +1252,36 @@ export function createMemoryV2Routes(ctx) {
 
     if (req.method === 'POST' && url.pathname === '/api/memory-v2/profile-delete') {
       const body = await readBody();
-      const groupId = String(body?.groupId || '').trim();
+      const groupId = normalizeProfileGroupId(body?.groupId);
       const userId = String(body?.userId || '').trim();
-      const deletedRow = sqliteMemory.deleteProfile({ groupId, userId });
-      sqliteMemory.markProfileDeleted?.(groupId, userId);
-      const dismissed = (groupId === 'private' && userId)
-        ? Boolean(dismissFriendProfile(userId))
-        : false;
-      sendJson({ ok: Boolean(deletedRow || dismissed), deletedRow, dismissed });
+      const cascade = body?.cascade === true;
+      const scopeList = Array.isArray(body?.scopes) && body.scopes.length
+        ? body.scopes.map((s) => ({
+            groupId: normalizeProfileGroupId(s?.groupId ?? s),
+            userId: String(s?.userId || userId || '').trim(),
+          })).filter((s) => s.groupId && s.userId)
+        : (groupId && userId ? [{ groupId, userId }] : []);
+      let dismissed = false;
+      for (const sc of scopeList) {
+        if (isPrivateProfile(sc.groupId) && sc.userId) {
+          try {
+            // 先持久化隐藏键。离线时以尚未删除的档案为依据，写盘失败后仍可原样重试。
+            const allowMissing = Boolean(sqliteMemory.hasProfile?.({ groupId: sc.groupId, userId: sc.userId }));
+            const did = Boolean((sc.groupId === 'private' && /^\d+$/.test(sc.userId) && dismissFriendProfile(sc.userId))
+              || dismissFriendProfile(contactCompositeKey(profilePlatform(sc.groupId), sc.userId), { allowMissing }));
+            if (did) dismissed = true;
+          } catch {
+            sendJson({ ok: false, deletedRow: false, dismissed: false, error: '未能保存好友隐藏状态，档案未删除，请重试' }, 500, { safeError: true });
+            return true;
+          }
+        }
+      }
+      let deletedRow = false;
+      for (const sc of scopeList) {
+        if (sqliteMemory.deleteProfile({ groupId: sc.groupId, userId: sc.userId, cascade })) deletedRow = true;
+        sqliteMemory.markProfileDeleted?.(sc.groupId, sc.userId);
+      }
+      sendJson({ ok: Boolean(deletedRow || dismissed), deletedRow, dismissed, deletedCount: scopeList.length });
       return true;
     }
 
@@ -1179,13 +1301,11 @@ export function createMemoryV2Routes(ctx) {
         allowBootstrapPrivate: true,
         llmConsolidate: useSemantic ? (args) => semanticAux.consolidateMemberProfileWithLlm(args) : null,
       });
-      if (res?.ok && targetGroupId === 'private' && targetUserId) {
-        undismissFriendProfile(targetUserId);
-      }
       if (res?.ok && res.factsAdded > 0) {
         embedRecentMemberFacts(targetGroupId, targetUserId, res.addedFacts);
       }
-      sendJson(res, res.ok ? 200 : 400);
+      const warning = res?.ok && restorePrivateFriend(normalizeProfileGroupId(targetGroupId), targetUserId);
+      sendJson(warning ? { ...res, warning } : res, res.ok ? 200 : 400);
       return true;
     }
 
@@ -1193,9 +1313,9 @@ export function createMemoryV2Routes(ctx) {
       const groupId = String(url.searchParams.get('groupId') ?? '').trim();
       const userId = String(url.searchParams.get('userId') ?? '').trim();
       const detail = sqliteMemory.getMemberDetail({ groupId, userId });
-      const { friendMap, groupMap } = await getMemContactsCached();
-      const fInfo = friendMap.get(userId);
-      const gName = groupId === 'private' ? '私聊好友' : (groupMap.get(groupId) || '');
+      const contacts = await getMemContactsCached();
+      const fInfo = memoryFriend(contacts, groupId, userId);
+      const gName = memoryGroupName(memoryGroupNames(contacts), groupId);
       sendJson({
         ...detail,
         friendMeta: {
@@ -1362,7 +1482,8 @@ export function createMemoryV2Routes(ctx) {
       const graph = typeof sqliteMemory.getStarMapGraph === 'function'
         ? sqliteMemory.getStarMapGraph({ groupId, scope, limitNodes })
         : { ok: false, nodes: [], edges: [], stats: {} };
-      const { friendMap, groupMap } = await getMemContactsCached();
+      const contacts = await getMemContactsCached();
+      const groupNames = memoryGroupNames(contacts);
       const cleanNameFn = typeof sanitizeDisplayName === 'function'
         ? sanitizeDisplayName
         : ((s, n = 32) => String(s || '').trim().slice(0, n));
@@ -1394,13 +1515,13 @@ export function createMemoryV2Routes(ctx) {
         }
         const u = rawStr.replace(/^(?:qq:)?(?:private:)?/i, '').replace(/\D/g, '');
         if (!u) continue;
-        const fInfo = friendMap.get(u);
+        const fInfo = memoryFriend(contacts, 'private', u, true);
         if (fInfo && isVirtualSystemFriend(fInfo)) continue;
         privContactMap.set(u, cleanNameFn(fInfo?.remark || fInfo?.nickname || u, 28) || u);
       }
       for (const u of ownerSet) {
         if (/^\d{5,12}$/.test(u) && !privContactMap.has(u)) {
-          const fInfo = friendMap.get(u);
+          const fInfo = memoryFriend(contacts, 'private', u);
           privContactMap.set(u, cleanNameFn(fInfo?.remark || fInfo?.nickname || u, 28) || u);
         }
       }
@@ -1408,7 +1529,7 @@ export function createMemoryV2Routes(ctx) {
         for (const p of sqliteMemory.listProfiles({ groupId: 'private', limit: 60 })) {
           const u = String(p?.userId || '').trim();
           if (!u || u.startsWith('name:')) continue;
-          const fInfo = friendMap.get(u);
+          const fInfo = memoryFriend(contacts, 'private', u, true);
           if (fInfo && isVirtualSystemFriend(fInfo)) continue;
           const lbl = cleanNameFn(fInfo?.remark || p.nickname || fInfo?.nickname || u, 28) || u;
           privContactMap.set(u, lbl);
@@ -1432,20 +1553,21 @@ export function createMemoryV2Routes(ctx) {
         wxPrivContactMap.set(resolvedOwnerWx, `主人微信 (${resolvedOwnerWx})`);
       }
       const privTargetMatch = /^(?:(qq|wechat):)?private:([^:\s]+)$/i.exec(scope || groupId);
-      const privTargetIsWc = privTargetMatch?.[1]?.toLowerCase() === 'wechat';
       const privTargetUid = privTargetMatch?.[2] ? String(privTargetMatch[2]).trim() : '';
+      const targetPlatform = privTargetMatch?.[1]?.toLowerCase() || 'qq';
+      const peer = privTargetUid ? ctx.resolveLinkedPeer?.(privTargetUid, targetPlatform) : null;
       const enrichedNodes = (Array.isArray(graph?.nodes) ? graph.nodes : []).map((n) => {
         if (n.type === 'group') {
           if (n.groupId === 'private' || n.groupId === 'wechat:private') {
             const isNodeWc = n.groupId === 'wechat:private';
-            const pName = privTargetUid
-              ? ((isNodeWc || privTargetIsWc ? wxPrivContactMap.get(privTargetUid) : privContactMap.get(privTargetUid)) || privContactMap.get(privTargetUid) || wxPrivContactMap.get(privTargetUid) || privTargetUid)
-              : '';
+            const platform = profilePlatform(n.groupId);
+            const uid = platform === targetPlatform ? privTargetUid : (peer?.peerPlatform === platform ? peer.peerUid : '');
+            const pName = uid ? ((isNodeWc ? wxPrivContactMap : privContactMap).get(uid) || uid) : '';
             const prefix = isNodeWc ? '🔒 微信私聊猫窝' : '🔒 私聊猫窝';
             return { ...n, label: pName ? `${prefix} · ${pName}` : prefix };
           }
           if (n.groupId && n.groupId !== 'global') {
-            const gName = groupMap.get(String(n.groupId)) || '';
+            const gName = memoryGroupName(groupNames, n.groupId);
             return gName ? { ...n, label: `${gName} (${n.groupId})` } : n;
           }
           return n;
@@ -1453,7 +1575,7 @@ export function createMemoryV2Routes(ctx) {
         if (n.type === 'member' && n.userId) {
           const uidStr = String(n.userId);
           const isNodeWc = String(n.groupId || '').toLowerCase().startsWith('wechat:');
-          const fInfo = !isNodeWc ? friendMap.get(uidStr) : null;
+          const fInfo = memoryFriend(contacts, n.groupId, uidStr);
           const display = cleanNameFn(fInfo?.remark || n.label || fInfo?.nickname || uidStr, 32);
           const isNodeOwner = isNodeWc
             ? Boolean(resolvedOwnerWx && uidStr === resolvedOwnerWx)
@@ -1486,7 +1608,7 @@ export function createMemoryV2Routes(ctx) {
         ...graph,
         nodes: enrichedNodes,
         groups: cfg.allow?.groups || [],
-        groupNames: Object.fromEntries(groupMap.entries()),
+        groupNames,
         privateContacts,
       });
       return true;

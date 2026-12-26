@@ -499,7 +499,7 @@ export function syncWhaleContactsBatch({
     const wechatId = String(item.wechatId ?? item.alias ?? '').trim().slice(0, 64);
     const resUp = idStore.upsert({
       wxKey: wxid,
-      displayName: name || remark || wxid,
+      displayName: name || '',
       remark,
       wechatId,
       accountId: account,

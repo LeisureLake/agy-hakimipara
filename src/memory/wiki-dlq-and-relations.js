@@ -98,22 +98,24 @@ export function createWikiDlqAndRelationMethods({
       const scopeKey = formatProfileScope(p.group_id, p.user_id);
       const isPriv = isPrivateProfileGroupId(p.group_id);
       const wcFlag = String(p.group_id || '').toLowerCase().startsWith('wechat:') ? 1 : 0;
-      const privScopes = isPriv ? expandQqCompatibleScopes(scopeKey) : [];
-      const privHolders = privScopes.map(() => '?').join(', ');
+      const compatScopes = expandQqCompatibleScopes(scopeKey);
+      const scopeHolders = compatScopes.map(() => '?').join(', ');
       const facts = isPriv
         ? db.prepareCached(`
             SELECT category, content, importance FROM memory_facts
             WHERE archived = 0 AND NOT (kind = 'habit' AND category = '候选习惯')
-              AND (owner_uid = ? OR scope IN (${privHolders}))
+              AND (owner_uid = ? OR scope IN (${scopeHolders}))
               AND COALESCE(visibility, 'public') = 'dm'
               AND ((? = 1 AND LOWER(scope) LIKE 'wechat:%') OR (? = 0 AND LOWER(scope) NOT LIKE 'wechat:%'))
             ORDER BY importance DESC, updated_at DESC LIMIT 14
-          `).all(p.user_id, ...privScopes, wcFlag, wcFlag)
+          `).all(p.user_id, ...compatScopes, wcFlag, wcFlag)
         : db.prepareCached(`
             SELECT category, content, importance FROM memory_facts
-            WHERE archived = 0 AND NOT (kind = 'habit' AND category = '候选习惯') AND owner_uid = ? AND COALESCE(visibility, 'public') <> 'dm'
+            WHERE archived = 0 AND NOT (kind = 'habit' AND category = '候选习惯')
+              AND owner_uid = ? AND scope IN (${scopeHolders})
+              AND COALESCE(visibility, 'public') <> 'dm'
             ORDER BY importance DESC, updated_at DESC LIMIT 14
-          `).all(p.user_id);
+          `).all(p.user_id, ...compatScopes);
       const tags = safeParseJsonArray(p.tags_json, 8);
       const aliases = safeParseJsonArray(p.aliases_json, 8);
       const summaryTxt = String((isPriv ? p.dm_summary : p.summary) || p.summary || '').trim();
@@ -148,9 +150,10 @@ export function createWikiDlqAndRelationMethods({
         updated += 1;
       }
     }
-    // 3) 猫的记忆 0-Token 每日轻量日记页
+    // 3) 猫的记忆 0-Token 每日轻量日记页（凌晨 00:00-05:59 运行的 24h 窗口归属前一日，且 0-fact 不生成空壳日记）
     const dayWindowStart = nowMs - 24 * 3600_000;
-    const todayStr = getAffectionBeijingDate(nowMs);
+    const bjHour = new Date(nowMs + 8 * 3600_000).getUTCHours();
+    const todayStr = getAffectionBeijingDate(bjHour < 6 ? (nowMs - 6 * 3600_000) : nowMs);
     const activeDayScopes = db.prepareCached(`
       SELECT scope, COUNT(*) AS cnt FROM raw_events
       WHERE created_at >= ? AND is_self = 0 AND (
@@ -186,6 +189,7 @@ export function createWikiDlqAndRelationMethods({
           AND (${isPriv ? '1 = 1' : "COALESCE(visibility, 'public') <> 'dm'"})
         ORDER BY importance DESC, updated_at DESC LIMIT 8
       `).all(...diaryScopes, dayWindowStart);
+      if (dayFacts.length === 0) continue;
       const md = [
         `# ${todayStr} · ${isPriv ? '私聊日记' : '群聊日常纪要'} (${sc})`,
         '',
@@ -193,11 +197,9 @@ export function createWikiDlqAndRelationMethods({
         hotTags.length ? `- **高频话题词**: ${hotTags.join(' / ')}` : '',
         '',
       ].filter(Boolean);
-      if (dayFacts.length > 0) {
-        md.push('## 当日沉淀事实');
-        for (const df of dayFacts) md.push(`- [${df.category || '记录'}] ${df.content}`);
-        md.push('');
-      }
+      md.push('## 当日沉淀事实');
+      for (const df of dayFacts) md.push(`- [${df.category || '记录'}] ${df.content}`);
+      md.push('');
       if (upsertWikiPageRow({
         wikiKey: diaryKey,
         kind: 'diary',
@@ -210,6 +212,21 @@ export function createWikiDlqAndRelationMethods({
         updated += 1;
       }
     }
+    // 4) 清理孤儿 Wiki 页（已删成员对应的 member:* 页与 0-fact 空壳自动日记）
+    try {
+      db.prepareCached(`
+        DELETE FROM memory_wiki
+        WHERE kind = 'member'
+          AND NOT EXISTS (
+            SELECT 1 FROM member_profiles mp
+            WHERE memory_wiki.wiki_key = ('member:' || mp.group_id || ':' || mp.user_id)
+          )
+      `).run();
+      db.prepareCached(`
+        DELETE FROM memory_wiki
+        WHERE kind = 'diary' AND fact_count <= 0 AND markdown NOT LIKE '%<!-- llm-diary -->%'
+      `).run();
+    } catch {}
     return updated;
   }
 

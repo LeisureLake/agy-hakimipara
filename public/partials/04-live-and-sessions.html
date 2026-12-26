@@ -20,6 +20,29 @@
       <div id="liveSessionChips" class="live-sessions-bar" aria-label="活跃 QQ 会话状态">
         <span class="meta">暂无活跃会话，等待 QQ 消息或下方管理员插话…</span>
       </div>
+      <div id="liveActiveOpsBar" class="ops-bar" aria-label="活跃回合与发送限流状态">
+        <div id="liveActiveTurnsWrap" class="ops-turns-wrap"><span class="meta">当前无运行中长任务</span></div>
+        <div class="ops-bar-right">
+          <span id="liveQuotaBadge" class="ops-quota-badge" title="当前内存滑动窗口发送额度">生图 0/10/时</span>
+          <button type="button" class="small" id="liveQuotaResetBtn" title="一键清空生图内存冷却限制">清零冷却</button>
+          <button type="button" class="small" id="liveDecisionToggleBtn" title="查看最近为什么没回、没画图、没发语音">决策追踪 <span id="liveDecisionCount" class="ops-badge-num">0</span></button>
+        </div>
+      </div>
+      <div id="liveDecisionPanel" class="ops-decision-panel" hidden>
+        <div class="ops-decision-head">
+          <div id="liveDecisionFilters" class="lg-tag-seg" role="group" aria-label="决策分类筛选">
+            <button type="button" class="tag is-active" data-ops-cat="">全部</button>
+            <button type="button" class="tag" data-ops-cat="wake">唤醒拦截</button>
+            <button type="button" class="tag" data-ops-cat="image">生图限流</button>
+            <button type="button" class="tag" data-ops-cat="voice">语音降级</button>
+          </div>
+          <div class="ops-decision-actions">
+            <button type="button" class="small" id="liveDecisionRefreshBtn">刷新</button>
+            <button type="button" class="small is-subtle-danger" id="liveDecisionClearBtn">清空</button>
+          </div>
+        </div>
+        <div id="liveDecisionList" class="ops-decision-list"><div class="meta ops-empty-hint">暂无拦截或降级记录</div></div>
+      </div>
       <div id="liveOutcomeBar" class="live-outcome-bar" role="group" aria-label="按决策结果筛选">
         <button type="button" class="live-outcome-chip is-active" data-live-outcome="all">全部</button>
         <button type="button" class="live-outcome-chip" data-live-outcome="spoke"><svg class="lg-sf-ico" viewBox="0 0 24 24" aria-hidden="true" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M21 14.5a2 2 0 0 1-2 2H8l-5 4V5a2 2 0 0 1 2-2h14a2 2 0 0 1 2 2z"/></svg>只看发言</button>

@@ -24,6 +24,9 @@ import {
 } from '../external-chat-backend.js';
 import { createSemanticAuxClient } from '../semantic-backend.js';
 import { createElasticRolloverManager } from '../v2-hybrid-speedup.js';
+import { createDecisionTraceStore } from '../decision-trace.js';
+import { createConfigSnapshotManager } from '../config-snapshots.js';
+import { registerConfigSnapshotHook } from './bootstrap-fs-and-lock.js';
 
 /**
  * 解析 semanticAux 实际生效配置：
@@ -91,6 +94,20 @@ export function createSemanticAndRolloverRuntime({
   const SEMANTIC_AUX_WS_DIR = path.join(STATE_DIR, 'semantic-aux-workspace');
   try { fs.mkdirSync(SEMANTIC_AUX_WS_DIR, { recursive: true }); } catch {}
   let activeSemanticAuxTurns = 0;
+
+  // 初始化控制台运维中心共享设施：决策追踪环形缓冲 & config.json 自动快照回滚器
+  const decisionTrace = createDecisionTraceStore({ maxEntries: 120 });
+  const configSnapshots = createConfigSnapshotManager({
+    dataDir: ROOT,
+    stateDir: STATE_DIR,
+    maxSnapshots: 5,
+    log,
+  });
+  registerConfigSnapshotHook(path.join(ROOT, 'config.json'), (fp, reason) => {
+    configSnapshots.captureBeforeWrite(fp, reason);
+  });
+  globalThis.__hakimiDecisionTrace = decisionTrace;
+  globalThis.__hakimiConfigSnapshots = configSnapshots;
 
   const semanticAux = createSemanticAuxClient({
     getConfig: () => {
@@ -232,6 +249,8 @@ export function createSemanticAndRolloverRuntime({
   return {
     semanticAux,
     elasticRollover,
+    decisionTrace,
+    configSnapshots,
     hasActiveSemanticAuxTurns: () => activeSemanticAuxTurns > 0,
   };
 }

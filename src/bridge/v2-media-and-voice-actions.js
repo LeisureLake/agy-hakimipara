@@ -404,7 +404,20 @@ export function createMediaAndVoiceActions(deps) {
 
     try {
       if (signal?.aborted || avGuard?.cancelled || avGuard?.textFallbackCommitted) throw createAutoVoiceAbortError(signal);
-      voiceBudgetCheck(key, vc);
+      try {
+        voiceBudgetCheck(key, vc);
+      } catch (vLimitErr) {
+        globalThis.__hakimiDecisionTrace?.record?.({
+          key,
+          category: 'voice',
+          outcome: 'blocked',
+          stage: 'voice_rate_limit',
+          reason: vLimitErr?.message || '语音发送频率超限',
+          detail: safeText.slice(0, 60),
+          actionHint: { label: '查看限流与清零冷却', view: 'live', targetId: 'liveActiveOpsBar' },
+        });
+        throw vLimitErr;
+      }
       if (typeof onBeforeSend === 'function') {
         await onBeforeSend();
       }
@@ -879,9 +892,84 @@ export function createMediaAndVoiceActions(deps) {
         sendCfg.maxImagesPerMinute = 0;
       }
     }
-    checkImageRateLimit(genImageSendTimes.get(session) ?? [], sendCfg, owner);
+    try {
+      checkImageRateLimit(genImageSendTimes.get(session) ?? [], sendCfg, owner);
+    } catch (imgLimitErr) {
+      globalThis.__hakimiDecisionTrace?.record?.({
+        key: session,
+        category: 'image',
+        outcome: 'blocked',
+        stage: 'image_rate_limit',
+        reason: imgLimitErr?.message || '生图发送频率超限',
+        actionHint: { label: '查看限流与清零冷却', view: 'live', targetId: 'liveActiveOpsBar' },
+      });
+      throw imgLimitErr;
+    }
     return session;
   }
+
+  function getRateLimitStatus() {
+    const now = Date.now();
+    const sendCfg = cfg.socialV2?.send ?? {};
+    const igGuard = refImageStore?.getImagegenGuard?.() || cfg.imagegenGuard || null;
+    const effImgMin = Number.isSafeInteger(sendCfg.maxImagesPerMinute)
+      ? sendCfg.maxImagesPerMinute
+      : (igGuard?.cooldownSec === 0 ? 0 : 2);
+    const effImgHour = Number.isSafeInteger(sendCfg.maxImagesPerHour)
+      ? sendCfg.maxImagesPerHour
+      : (igGuard?.maxPerHourPerSession === 0 ? 0 : 10);
+    let imageUsedMin = 0;
+    let imageUsedHour = 0;
+    const imageSessions = [];
+    for (const [k, times] of genImageSendTimes.entries()) {
+      const inMin = times.filter((t) => now - t < 60_000).length;
+      const inHour = times.filter((t) => now - t < 3_600_000).length;
+      imageUsedMin += inMin;
+      imageUsedHour += inHour;
+      if (inHour > 0) imageSessions.push({ key: k, minute: inMin, hour: inHour });
+    }
+    const vc = typeof voiceCfg === 'function' ? voiceCfg() : {};
+    return {
+      image: {
+        usedMinute: imageUsedMin,
+        usedHour: imageUsedHour,
+        limitMinutePerSession: effImgMin,
+        limitHourPerSession: effImgHour,
+        sessions: imageSessions,
+      },
+      voice: {
+        limitMinute: Number(vc?.maxPerMinute) || 0,
+        limitHour: Number(vc?.maxPerHour) || 0,
+      },
+      imagegenGuard: igGuard ? {
+        maxPerHourPerSession: Number(igGuard.maxPerHourPerSession) || 0,
+        maxPerDayGlobal: Number(igGuard.maxPerDayGlobal) || 0,
+        cooldownSec: Number(igGuard.cooldownSec) || 0,
+      } : null,
+    };
+  }
+
+  function resetRateLimits({ scope = 'all', key = '' } = {}) {
+    const cleanScope = String(scope || 'all').toLowerCase();
+    const cleanKey = String(key || '').trim();
+    const canon = cleanKey ? (canonicalV2Key(cleanKey) || cleanKey) : '';
+    let clearedImage = 0;
+    if (cleanScope === 'all' || cleanScope === 'image') {
+      if (canon) {
+        if (genImageSendTimes.delete(canon)) clearedImage += 1;
+      } else {
+        clearedImage = genImageSendTimes.size;
+        genImageSendTimes.clear();
+      }
+    }
+    return { ok: true, scope: cleanScope, key: canon, clearedImage };
+  }
+
+  globalThis.__hakimiMediaBudget = {
+    checkImageBudget,
+    getRateLimitStatus,
+    resetRateLimits,
+  };
 
   async function sendImageOnChain(key, action, params) {
     // Recheck after waiting in the queue, before calling OneBot.
@@ -1848,6 +1936,9 @@ export function createMediaAndVoiceActions(deps) {
     recentSpeakDedup,
     selfRefShownSessions,
     genImageSendTimes,
+    checkImageBudget,
+    getRateLimitStatus,
+    resetRateLimits,
     recordVoiceSentV2,
     verifyVoiceMessageSent,
     sendVoiceForV2,

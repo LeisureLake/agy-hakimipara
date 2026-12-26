@@ -810,8 +810,8 @@ server.tool(
   '创建网易云音乐「一起听」房间，或接受主人发来的邀请链接/短链/roomId 加入一起听房间（仅主人私聊或桌面端可用）。',
   {
     input: z.string().optional().describe('可选：一起听邀请链接、163cn.tv 短链、分享文案或 roomId；留空则主动创建新房间并返回邀请链接'),
-    key: z.string().optional().describe('可选：当前会话 key'),
-    token: z.string().optional().describe('可选：当前会话令牌'),
+    key: z.string().optional().describe('当前会话 key（client-ls / 非 agy-cli 模式下请透传系统提供的目标会话 key）'),
+    token: z.string().optional().describe('当前会话令牌（client-ls / 非 agy-cli 模式下请透传系统提供的会话令牌）'),
   },
   async ({ input = '', key = '', token = '' } = {}) => {
     try {
@@ -820,7 +820,7 @@ server.tool(
         method: 'POST',
         body: JSON.stringify({ input: String(input || ''), key: key ? (resolveBoundKey(key) || key) : '' }),
         timeoutMs: 30000,
-        ...(tok ? { headers: { 'x-agent-token': tok } } : {}),
+        headers: tok ? { 'x-agent-token': tok } : desktopOwnerHeaders(),
       });
       return { content: [{ type: 'text', text: serializeModelData(data) }] };
     } catch (error) {
@@ -833,8 +833,8 @@ server.tool(
   'ncm_room_status',
   '查询当前网易云小号登录态、「一起听」房间实时曲目、当前播放秒数、当前句前后同步歌词以及本机客户端状态（只读）。',
   {
-    key: z.string().optional().describe('可选：当前会话 key'),
-    token: z.string().optional().describe('可选：当前会话令牌'),
+    key: z.string().optional().describe('当前会话 key（client-ls / 非 agy-cli 模式下请透传目标会话 key）'),
+    token: z.string().optional().describe('当前会话令牌（client-ls / 非 agy-cli 模式下请透传会话令牌）'),
   },
   async ({ key = '', token = '' } = {}) => {
     try {
@@ -843,7 +843,7 @@ server.tool(
         method: 'POST',
         body: JSON.stringify({ key: key ? (resolveBoundKey(key) || key) : '' }),
         timeoutMs: 15000,
-        ...(tok ? { headers: { 'x-agent-token': tok } } : {}),
+        headers: tok ? { 'x-agent-token': tok } : desktopOwnerHeaders(),
       });
       return { content: [{ type: 'text', text: serializeModelData(data) }] };
     } catch (error) {
@@ -876,7 +876,7 @@ server.tool(
           key: key ? (resolveBoundKey(key) || key) : '',
         }),
         timeoutMs: 25000,
-        ...(tok ? { headers: { 'x-agent-token': tok } } : {}),
+        headers: tok ? { 'x-agent-token': tok } : desktopOwnerHeaders(),
       });
       return { content: [{ type: 'text', text: serializeModelData(data) }] };
     } catch (error) {
@@ -904,7 +904,7 @@ server.tool(
         method: 'POST',
         body: JSON.stringify(payload),
         timeoutMs: 15000,
-        ...(tok ? { headers: { 'x-agent-token': tok } } : {}),
+        headers: tok ? { 'x-agent-token': tok } : desktopOwnerHeaders(),
       });
       return { content: [{ type: 'text', text: serializeModelData(data) }] };
     } catch (error) {
@@ -952,7 +952,7 @@ server.tool(
         method: 'POST',
         body: JSON.stringify(payload),
         timeoutMs: 60000,
-        ...(tok ? { headers: { 'x-agent-token': tok } } : {}),
+        headers: tok ? { 'x-agent-token': tok } : desktopOwnerHeaders(),
       });
       const lines = [];
       const audioPath = data?.audioFilePath || data?.audioFile || '';

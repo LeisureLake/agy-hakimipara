@@ -1,6 +1,7 @@
 import { sessionSendConfig } from '../send-limits.js';
 import { ImageRateLimitError } from '../image-send-limits.js';
 import { createWaitAndInspectRoutes } from './social-v2-wait-and-inspect.js';
+import { precheckImageBudgetOrReject } from './console-ops-hub.js';
 import { handleExtractAndSendVideoRoute, handleSendBiliDigestForwardRoute, handleWechatSendFileRoute, reserveGroupImageQuotaSync, reserveImagegenGuardOrReject, shouldRollbackImageQuota } from './social-v2-wechat-file.js';
 /** 二代社交贴图/语音与媒体发送 HTTP 路由模块 (src/routes/social-v2-media.js) */
 import fs from 'node:fs';
@@ -386,14 +387,11 @@ export function createSocialV2MediaRoutes(ctx) {
       }
       if (ctx.shouldBlockSilentReply(canonicalKey)) { sendJson({ ok: false, error: '静默模式已开启，当前不允许发送' }, 403); return true; }
       const igGuardRes = reserveImagegenGuardOrReject(ctx, canonicalKey, body, sendJson);
-      if (!igGuardRes.allowed) return true;
+      if (!igGuardRes.allowed) { (ctx.decisionTrace || globalThis.__hakimiDecisionTrace)?.record?.({ key: canonicalKey, category: 'image', outcome: 'blocked', stage: 'imagegen_guard', reason: '命中生图工作室配额或冷却限制', detail: promptText.slice(0, 80), actionHint: { label: '调整生图工作室限流', view: 'persona', targetId: 'section-image-studio' } }); return true; }
       const hasCodexAt = body.atUserId !== undefined && body.atUserId !== null && String(body.atUserId).trim() !== '';
       const codexReserve = reserveGroupImageQuotaSync(ctx, kind, id, canonicalKey, hasCodexAt);
-      if (!codexReserve.allowed) {
-        if (igGuardRes.reservation) ctx.refImageStore?.imagegenGuard?.rollback?.(igGuardRes.reservation);
-        sendJson({ ok: false, error: codexReserve.reason }, 403);
-        return true;
-      }
+      if (!codexReserve.allowed) { if (igGuardRes.reservation) ctx.refImageStore?.imagegenGuard?.rollback?.(igGuardRes.reservation); (ctx.decisionTrace || globalThis.__hakimiDecisionTrace)?.record?.({ key: canonicalKey, category: 'image', outcome: 'blocked', stage: 'group_image_quota', reason: codexReserve.reason || '命中群图片配额限制', detail: promptText.slice(0, 80), actionHint: { label: '调整群聊图片权限', view: 'sessions', targetId: 'section-bot-permissions' } }); sendJson({ ok: false, error: codexReserve.reason }, 403); return true; }
+      if (precheckImageBudgetOrReject({ ctx, canonicalKey, kind, id, promptText, igGuardRes, codexReserve, sendJson })) return true;
       let outFile = '';
       let qqSendStarted = false;
       try {
