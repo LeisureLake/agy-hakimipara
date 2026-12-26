@@ -427,7 +427,15 @@ export async function executeCliTurnWithSlot(session, job, isRetryWithoutConvers
     };
 
     let turnDurationOverride = null;
-    const exitCode = this.warmPoolEnabled
+    const stopRecalledTurn = () => {
+      turnState.aborted = true;
+      turnState.abortThinkingGuard?.();
+    };
+    if (job.recallSignal?.aborted) stopRecalledTurn();
+    job.recallSignal?.addEventListener('abort', stopRecalledTurn, { once: true });
+    let exitCode;
+    try {
+      exitCode = turnState.aborted ? -1 : this.warmPoolEnabled
       ? await (async () => {
         let entry;
         try {
@@ -641,6 +649,9 @@ export async function executeCliTurnWithSlot(session, job, isRetryWithoutConvers
         });
       });
 
+    } finally {
+      job.recallSignal?.removeEventListener('abort', stopRecalledTurn);
+    }
     const durationSeconds = turnDurationOverride !== null
       ? turnDurationOverride
       : (Number.isFinite(Number(finalResult?.duration_seconds))

@@ -761,6 +761,15 @@ test('7. [提速 3 & 提速 4] 同会话续聊 Delta Snapshot 指纹去重 + del
   assert.equal(meta2.loreSkipped, true, 'Unchanged lorebook block must be skipped on follow-up turn');
   assert.equal(p2.includes('【此刻伴随状态】精神抖擞'), false);
   assert.equal(p2.includes('【世界书】东门地铁口旁有奶茶店'), false);
+  scheduler.prebuildWakePromptBundleV2(key, 'atMention:6', st);
+  const builds = [sqliteBuildCalls, loreBuildCalls];
+  scheduler.buildWakePromptV2(key, 'atMention:6', { dietActive: false, dietMeta: {}, precomputedFacts: [] });
+  assert.deepEqual([sqliteBuildCalls, loreBuildCalls], [builds[0] + 1, builds[1]]);
+  scheduler.prebuildWakePromptBundleV2(key, 'atMention:6', st);
+  st.agentToken = 'different-session';
+  const stale = {};
+  scheduler.buildWakePromptV2(key, 'atMention:6', { dietActive: false, dietMeta: stale });
+  assert.notEqual(stale.speculativePrebuildHit, true);
   assert.ok(p2.length < p1.length * 0.5, `Follow-up delta prompt (${p2.length}) should be <50% of full prompt (${p1.length})`);
 });
 

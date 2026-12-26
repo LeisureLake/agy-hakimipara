@@ -115,6 +115,7 @@ function buildEndToEndPromptPipeline({ key = 'qq:group:952700', hooks = null, pr
   const timings = [];
   const dispatchedPrompts = [];
   const guidedWakes = [];
+  const quickModels = [];
   const budgets = { recall: [], images: [] };
   let inFlightJobs = 0;
 
@@ -127,6 +128,7 @@ function buildEndToEndPromptPipeline({ key = 'qq:group:952700', hooks = null, pr
         timings.push(payload.wakeTiming);
         dispatchedPrompts.push(txt);
         guidedWakes.push(payload.guidedWake === true);
+        quickModels.push(payload.quickModel);
         return { result: { ok: true, value: { accepted: true } } };
       },
     },
@@ -388,6 +390,7 @@ function buildEndToEndPromptPipeline({ key = 'qq:group:952700', hooks = null, pr
     sessionStats, socialV2,
     dispatchedPrompts, timings,
     guidedWakes,
+    quickModels,
     budgets,
     auditRecords,
     snapRuntime,
@@ -1840,5 +1843,33 @@ test('简单私聊只省略模型已读锚点，未读历史和回忆问题保�
     const snap = extractSnapshotFromPrompt(env.dispatchedPrompts.at(-1));
     assert.ok(snap.recent.some(row => row.seq === 6));
     assert.equal(snap.recent.some(row => row.seq === 7), keep);
+  }
+});
+test('撤回正在准备的消息立即停止投递', async () => {
+  const { createMuxPendingAndNoticeHelpers } = await import('../src/bridge/mux-pending-and-notices.js');
+  let notice;
+  const env = buildEndToEndPromptPipeline({ recallDelayMs: 80, onConcurrencyTick: () => notice() });
+  const { handleRecallNotice } = createMuxPendingAndNoticeHelpers({
+    convKey: () => env.key, canonicalV2Key: k => k, getSocialV2: () => env.socialV2,
+    replyInfoCache: new Map(), messageMediaStore: new Map(), seenForwardIds: new Map(),
+    saveSocialV2State() {}, log() {},
+  });
+  notice = () => handleRecallNotice({ notice_type: 'group_recall', group_id: 952700, message_id: 106 });
+  env.pushIncoming(6, '群友', '撤回这条');
+  const result = await env.queueRuntime.deliverPromptNow(env.key, '', { wakeReason: 'atMention' });
+  assert.ok(env.st.unread.at(-1).recalled);
+  assert.equal(result.skipped, true);
+  assert.equal(env.dispatchedPrompts.length, 0);
+});
+
+test('轻量模型仅接收配置启用的简单私聊', async () => {
+  for (const [text, model, expected] of [['什么是CPU', 'light', 'light'], ['你好', 'light', 'light'],
+    ['还记得上次吗', 'light', undefined], ['你好', '', undefined]]) {
+    const env = buildEndToEndPromptPipeline({ key: 'qq:private:88' });
+    env.cfg.socialV2.fastPath.openaiQuickModel = model;
+    env.snapRuntime.acknowledgeMessagesV2(env.st, 5);
+    env.pushIncoming(6, '好友', text);
+    await env.queueRuntime.deliverPromptNow(env.key, '', { wakeReason: 'private' });
+    assert.deepEqual(env.quickModels, [expected], text);
   }
 });

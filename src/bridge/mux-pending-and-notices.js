@@ -3,6 +3,7 @@
  * (src/bridge/mux-pending-and-notices.js)
  */
 import { finishReplyTurn } from '../reply-completion.js';
+import { cancelRecalledMessage } from './message-intake.js';
 import crypto from 'node:crypto';
 import { createMuxQueue } from '../mux-queue.js';
 import { createTurnCollector } from '../turn-collector.js';
@@ -203,6 +204,7 @@ export function createMuxPendingAndNoticeHelpers({
     const originals = [...(st.recentMessages || []), ...(st.unread || [])]
       .filter((m) => m && String(m.messageId ?? '') === messageId);
     if (!originals.length) return false;
+    for (const original of originals) cancelRecalledMessage(original);
 
     const placeholder = (m) => ({
       ...m,

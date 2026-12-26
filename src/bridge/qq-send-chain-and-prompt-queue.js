@@ -1,5 +1,6 @@
 import { isExternalChatBackendMode } from '../external-chat-backend.js';
 import { canBudgetHistory, classifyTurnComplexity } from './simple-question-budget.js';
+import { watchWakeMessages } from './message-intake.js';
 import { attachReplyTicket } from './reply-ticket.js';
 import { passesMemoryQueryGate } from '../bm25-search.js';
 import { AsyncLocalStorage } from 'node:async_hooks';
@@ -845,6 +846,7 @@ export function createSendChainAndPromptQueue(deps) {
     }
     let wakeState;
     let wakeToken;
+    let recallSignal;
     let wakeSnapshot;
     const sessionReadyAt = Date.now();
     let wakeTiming;
@@ -1016,14 +1018,14 @@ export function createSendChainAndPromptQueue(deps) {
       const effectiveWakeTriggerSeq = Number(opts.triggerSeq || opts.retry?.triggerSeq || (typeof wakeReasonSeq === 'function' ? wakeReasonSeq(opts.wakeReason) : 0) || 0) || 0;
       let deltaAnchorRecent = 2;
       const only = wakeState.unread?.length === 1 ? wakeState.unread[0] : null;
-      if (useDeltaSeenFilter && cfg.socialV2?.fastPath?.enabled !== false
-        && cfg.socialV2?.fastPath?.dynamicPromptBudget === true && cfg.socialV2?.fastPath?.simpleQuestionCompact !== false
-        && !providerActive && !opts.retry && !opts.lookupContinuation && !opts.media?.length
+      const fast = cfg.socialV2?.fastPath;
+      const privateBudget = fast?.enabled !== false && !providerActive && !opts.retry && !opts.lookupContinuation && !opts.media?.length
         && opts.wakeReason === 'private' && isPrivateSessionKey(key)
-        && only && !only.isSelf && !only.recalled && !only.replyToMessageId && !only.hasForward && !only.forwardIds?.length
-        && !only.hasMedia && !only.media?.length && only.plain && only.plain === only.text) {
-        const budget = classifyTurnComplexity(only.plain);
-        deltaAnchorRecent = Math.min(deltaAnchorRecent, budget.maxRecentMessages);
+        && only && !only.isSelf && !only.recalled && !only.replyToMessageId && !only.replyTo && !only.hasForward && !only.forwardIds?.length
+        && !only.hasMedia && !only.media?.length && only.plain && only.plain === only.text && (!only.tail || only.tail === only.text)
+        ? classifyTurnComplexity(only.plain) : null;
+      if (privateBudget && useDeltaSeenFilter && fast?.dynamicPromptBudget === true && fast.simpleQuestionCompact !== false) {
+        deltaAnchorRecent = Math.min(deltaAnchorRecent, privateBudget.maxRecentMessages);
       }
       wakeSnapshot = buildWakeSnapshotV2(
         key,
@@ -1068,6 +1070,7 @@ export function createSendChainAndPromptQueue(deps) {
       // arrivals after the snapshot window. Keep raw media metadata for classification.
       const visionSeqs = new Set(wakeSnapshot?.messages?.map(msg => msg.seq));
       const visionRows = (wakeState.unread || []).filter(msg => visionSeqs.has(msg.seq));
+      recallSignal = watchWakeMessages(visionRows);
       const plan = inputPlan(key, wakeState, wakeContextQuery, opts.wakeReason, visionRows);
       const deferVision = !wakeSnapshot || plan.deferVision;
       const reuse = early && early.access === plan.access && early.st === wakeState && early.seq === wakeState.lastUnreadSeq
@@ -1081,7 +1084,16 @@ export function createSendChainAndPromptQueue(deps) {
           ? early.images
           : cacheWakeImages(key, wakeSnapshot, plan))
         : null;
-      const [facts, rawPreCachedImages] = await Promise.all([recallTask?.task, preCacheTask?.task]);
+      const inputs = Promise.all([recallTask?.task, preCacheTask?.task]);
+      let stopWaiting;
+      const cancelled = new Promise(resolve => { stopWaiting = () => resolve([]); });
+      recallSignal?.addEventListener('abort', stopWaiting, { once: true });
+      const [facts, rawPreCachedImages] = await (recallSignal ? Promise.race([inputs, cancelled]) : inputs)
+        .finally(() => recallSignal?.removeEventListener('abort', stopWaiting));
+      if (recallSignal?.aborted || wakeState !== getSocialV2State(key) || wakeState.agentToken !== wakeToken) {
+        if (providerActive && !opts.isProviderContinuation) ownerContext?.clearActiveTurn?.(key);
+        return skipWake();
+      }
       const precomputedFacts = recallTask && plan.access === accessKey(wakeAccess(key)) ? facts : null;
       if (wakeTiming) Object.assign(wakeTiming, {
         sessionStartAt, sessionReadyAt, inputsStartedAt: plan.start, inputsReadyAt: Date.now(),
@@ -1193,6 +1205,11 @@ export function createSendChainAndPromptQueue(deps) {
         throw new Error('消息快照超过投递预算，保留未读');
       }
       dietMeta.guidedWake = guidedWake;
+      const quick = fast?.openaiQuickModel;
+      if (guidedWake && typeof quick === 'string' && quick.trim() && !opts.silent && !episode?.explicit
+        && !preCachedImages.length && ['simple_question', 'greeting'].includes(privateBudget?.tier)) {
+        dietMeta.quickModel = quick.trim();
+      }
       promptText += snapBlock;
       if (wakeTiming) wakeTiming.promptReadyAt = Date.now();
       if (!livePromptPreview) {
@@ -1353,6 +1370,8 @@ export function createSendChainAndPromptQueue(deps) {
           wakeTiming: opts.lookupContinuation.timing,
         } : {}),
         ...(dietMeta.guidedWake ? { guidedWake: true } : {}),
+        ...(recallSignal ? { recallSignal } : {}),
+        ...(dietMeta.quickModel ? { quickModel: dietMeta.quickModel } : {}),
         ...(livePromptPreview ? { promptPreview: livePromptPreview } : {}),
       });
     } catch (error) {

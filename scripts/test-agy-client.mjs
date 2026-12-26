@@ -545,6 +545,34 @@ try {
     assert.equal(endReason?.message, 'mock agy failure');
   });
 
+  await test('recall stops only the active CLI turn and preserves the queued reply', async () => {
+    const api = new AgyApiClient({
+      binaryPath: fakeAgyScript, workspaceDir: path.join(ROOT, 'cat-workspace'), stateFile,
+      resolveKey: () => 'group:998', spawnImpl: fakeSpawn, execFileImpl: fakeExecFile,
+    });
+    const sessionId = 'qq-group-998';
+    unwrap(await api.sessions.create({ sessionId }), 'create');
+    api.events.follow(sessionId);
+    const recall = new AbortController();
+    const stop = AbortSignal.timeout(10000);
+    const ends = [];
+    const done = (async () => {
+      for await (const env of api.events.mux({}, stop)) {
+        if (env.payload?.sessionId !== sessionId || env.payload.event?.type !== 'turn/end') continue;
+        ends.push(env.payload.event.data.reason.kind);
+        if (ends.length === 2) break;
+      }
+    })();
+    const unsub = api.subscribeLive(ev => {
+      if (ev.type === 'init' && ev.sessionId === sessionId) recall.abort();
+    });
+    unwrap(await api.sessions.prompt({ sessionId, text: '__HANG__', recallSignal: recall.signal }), 'first');
+    unwrap(await api.sessions.prompt({ sessionId, text: 'queued follow-up' }), 'second');
+    await done;
+    unsub();
+    assert.deepEqual(ends, ['aborted', 'completed']);
+  });
+
   await test('stopSessionWork & workspace.archiveSession abort active turn and clear mapping', async () => {
     const api = new AgyApiClient({
       binaryPath: fakeAgyScript,

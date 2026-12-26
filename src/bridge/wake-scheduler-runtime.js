@@ -699,6 +699,13 @@ export function createWakeSchedulerRuntime({
 
   const SPECULATIVE_PREBUILD_TTL_MS = 1500;
   const speculativePromptBundles = new Map();
+  const bundleSources = new WeakMap();
+  function bundleContext(st, owner) {
+    return JSON.stringify([st.agentToken, !!owner, owner?.ownerQq ?? owner?.ownerQQ, owner?.ownerWechatId,
+      cfg.socialV2?.memoryV2?.enabled, st.recentMessages?.slice(-8).map(m =>
+      [m?.seq, m?.messageId, m?.userId, m?.recalled, m?.plain || m?.text]), cfg.socialV2?.sticker,
+      cfg.socialV2?.memoryV2?.linkedGroups, cfg.socialV2?.memoryV2?.injectMaxChars]);
+  }
   let speculativePrebuildHits = 0;
   let speculativePrebuildBuilds = 0;
 
@@ -789,12 +796,13 @@ export function createWakeSchedulerRuntime({
       const oldestKey = speculativePromptBundles.keys().next().value;
       if (oldestKey !== undefined) speculativePromptBundles.delete(oldestKey);
     }
+    bundleSources.set(bundle, { state: new WeakRef(st), context: bundleContext(st, activeOwnerInterop), asyncRecall: wantAsyncEmbed });
     speculativePromptBundles.set(key, bundle);
     speculativePrebuildBuilds += 1;
     return bundle;
   }
 
-  function consumeSpeculativeWakeBundleV2(key, st, contextQuery, activeRole, useDiet) {
+  function consumeSpeculativeWakeBundleV2(key, st, contextQuery, activeRole, useDiet, hasFacts = false, owner = null) {
     const bundle = speculativePromptBundles.get(key);
     if (!bundle) return null;
     speculativePromptBundles.delete(key);
@@ -802,6 +810,10 @@ export function createWakeSchedulerRuntime({
     if (bundle.seq !== st?.lastUnreadSeq || bundle.unreadLen !== (st?.unread?.length || 0)) return null;
     if (bundle.query !== contextQuery || bundle.roleName !== activeRole) return null;
     if (bundle.useDietGuess !== Boolean(useDiet)) return null;
+    const source = bundleSources.get(bundle);
+    if (!source || source.state.deref() !== st || source.context !== bundleContext(st, owner)) return null;
+    // Async prebuild never contains authoritative SQLite text, even on timeout.
+    if (source.asyncRecall || hasFacts) bundle.sqliteMemText = null;
     speculativePrebuildHits += 1;
     return bundle;
   }

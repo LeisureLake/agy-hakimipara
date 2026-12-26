@@ -400,8 +400,8 @@ export function createWakePromptAndScheduler(deps) {
       .filter((m) => m && !m.isSelf)
       .slice(-4)
       .map((m) => String(m.plain || m.text || ''));
-    const specBundle = (!onDemandActive && !isFreshRotation && reason !== 'bootstrap' && !precomputedFacts)
-      ? consumeSpeculativeWakeBundleV2(key, st, contextQuery, activeRole, Boolean(useDiet))
+    const specBundle = (!providerActive && !onDemandActive && !isFreshRotation && reason !== 'bootstrap')
+      ? consumeSpeculativeWakeBundleV2(key, st, contextQuery, activeRole, Boolean(useDiet), Boolean(precomputedFacts), activeOwnerInterop)
       : null;
     if (specBundle && dietMeta && typeof dietMeta === 'object') {
       dietMeta.speculativePrebuildHit = true;

@@ -68,3 +68,18 @@ export function createMessageIntake({ convKey, extensionManager, loadMonitor }) 
 
   return { reserve, recallIncoming, waitForTurn, isClear: key => !intake.has(key) };
 }
+// A recall replaces the message object. Track the original, never a platform-wide ID.
+const recallControllers = new WeakMap();
+export function watchWakeMessages(rows) {
+  const signals = [];
+  for (const row of rows) {
+    if (!row || row.isSelf || row.recalled || row.messageId == null) continue;
+    if (!recallControllers.has(row)) recallControllers.set(row, new AbortController());
+    signals.push(recallControllers.get(row).signal);
+  }
+  return signals.length ? AbortSignal.any(signals) : null;
+}
+
+export function cancelRecalledMessage(row) {
+  recallControllers.get(row)?.abort();
+}

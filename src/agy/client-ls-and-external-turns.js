@@ -4,6 +4,7 @@
  * 从 src/agy-client.js 拆出的独立回合执行层（绑定 AgyApiClient 实例上下文调用）。
  */
 import path from 'node:path';
+import { isPrivateSessionKey } from '../platform-key.js';
 import { TURN_CLOCK } from '../turn-performance.js';
 import {
   archiveClientConversationQuietly,
@@ -28,6 +29,22 @@ import {
   startInputSample,
   summarizePromptForLivePreview,
 } from './prompt-budget-and-preview.js';
+
+function bindRecall(signal, state) {
+  const abort = () => {
+    if (state.finished) return;
+    state.aborted = true;
+    Promise.resolve(state.cancelClientLs?.()).catch(() => {});
+  };
+  signal?.addEventListener('abort', abort, { once: true });
+  return () => signal?.removeEventListener('abort', abort);
+}
+
+function finishRecall(client, sessionId, turnId, turn, backend, model, durationSeconds) {
+  client._emitLive({ type: 'turn_aborted', sessionId, turnId, backend, model, status: 'ABORTED', durationSeconds });
+  client._emitSessionEvent(sessionId, 'turn/end', { turn, turnId, backend,
+    reason: { kind: 'aborted', message: 'message recalled' } });
+}
 
 export async function executeClientLsTurnMethod(session, job) {
     const sessionId = session.sessionId;
@@ -167,7 +184,9 @@ export async function executeClientLsTurnMethod(session, job) {
       session._standbyBootstrapPending = false;
       session._standbyCascadeConfig = null;
     }
+    const releaseRecall = bindRecall(job.recallSignal, turnState);
     try {
+      if (job.recallSignal?.aborted) throw new Error('message recalled');
       const stateDir = this.stateFile ? path.dirname(this.stateFile) : '';
       const hotLookupContinuation = Boolean(
         job.lookupContinuation
@@ -408,6 +427,7 @@ export async function executeClientLsTurnMethod(session, job) {
       turnState.finished = true;
       const durationSeconds = Number(((Date.now() - startedAt) / 1000).toFixed(3));
       const errMsg = error?.message || String(error);
+      if (job.recallSignal?.aborted) return finishRecall(this, sessionId, turnId, turnNumber, 'client-ls', turnModel, durationSeconds);
       const toolStallTripped = Boolean(error?.toolStallTripped);
       const firstOutputStallTripped = Boolean(error?.firstOutputStallTripped);
       const fbFromLs = (!toolStallTripped && !firstOutputStallTripped && !error?.thinkingGuardTripped && !error?.timedOut)
@@ -499,6 +519,8 @@ export async function executeClientLsTurnMethod(session, job) {
           },
         },
       });
+    } finally {
+      releaseRecall();
     }
 }
 
@@ -513,8 +535,13 @@ export async function executeExternalApiTurnMethod(session, job, provider = 'ope
     const sessionKey = this._resolveSessionKey(sessionId);
     const turnNumber = reuseTurn ? reuseTurn.turnNumber : (session.turnSeq = (session.turnSeq || 0) + 1);
     const turnId = reuseTurn ? reuseTurn.turnId : `t-${sessionId}-${turnNumber}-${Date.now().toString(36)}`;
-    const requestedModel = session.model || this.defaultModel;
-    const turnModel = resolveExternalTurnModel(effProvider, this.externalApi, requestedModel, { isQuotaFallback });
+    const baseModel = session.model || this.defaultModel;
+    const boundModel = resolveExternalTurnModel(effProvider, this.externalApi, baseModel, { isQuotaFallback });
+    // A one-turn override must not rotate or rebind the user's conversation.
+    const quick = effProvider === 'openai-compat' && !isQuotaFallback && !reuseTurn
+      && job.guidedWake && job.quickModel && isPrivateSessionKey(sessionKey);
+    const requestedModel = quick ? job.quickModel : baseModel;
+    const turnModel = quick ? resolveExternalTurnModel(effProvider, this.externalApi, requestedModel) : boundModel;
     const reasoning = effProvider === 'openai-compat' && resolveExternalReasoning(this.externalApi, turnModel);
     const turnEffort = reasoning ? (reasoning.effort === 'off' ? 'none' : reasoning.effort) : (session.effort ?? this.defaultEffort);
 
@@ -523,7 +550,7 @@ export async function executeExternalApiTurnMethod(session, job, provider = 'ope
       && (
         !String(session.conversationId).startsWith(expectedPrefix)
         || !this._externalConvStore.has(session.conversationId)
-        || (session.conversationModel && session.conversationModel !== turnModel)
+        || (session.conversationModel && session.conversationModel !== boundModel)
       )
     ) {
       const oldConv = session.conversationId;
@@ -640,8 +667,8 @@ export async function executeExternalApiTurnMethod(session, job, provider = 'ope
           session.conversationId = cleanId;
           dirty = true;
         }
-        if (session.conversationModel !== turnModel) {
-          session.conversationModel = turnModel;
+        if (session.conversationModel !== boundModel) {
+          session.conversationModel = boundModel;
           dirty = true;
         }
         if (dirty) {
@@ -651,7 +678,9 @@ export async function executeExternalApiTurnMethod(session, job, provider = 'ope
       }
     };
 
+    const releaseRecall = bindRecall(job.recallSignal, turnState);
     try {
+      if (job.recallSignal?.aborted) throw new Error('message recalled');
       const stateDir = this.stateFile ? path.dirname(this.stateFile) : '';
       const boundToken = this._resolveSessionToken(sessionId);
       const emittedToolCalls = new Map();
@@ -891,6 +920,7 @@ export async function executeExternalApiTurnMethod(session, job, provider = 'ope
     } catch (error) {
       turnState.finished = true;
       const durationSeconds = Number(((Date.now() - startedAt) / 1000).toFixed(3));
+      if (job.recallSignal?.aborted) return finishRecall(this, sessionId, turnId, turnNumber, effProvider, turnModel, durationSeconds);
       const errMsg = error?.message || String(error);
       this._emitLive({
         type: 'turn_error',
@@ -916,5 +946,7 @@ export async function executeExternalApiTurnMethod(session, job, provider = 'ope
           error: { message: errMsg },
         },
       });
+    } finally {
+      releaseRecall();
     }
 }
