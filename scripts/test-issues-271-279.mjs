@@ -508,12 +508,55 @@ test('Issue #285: 双平台同号时，通讯录补齐、隐藏与恢复、群�
   await request('profile-delete', wx);
   assert.deepEqual(await privateIds(), ['private']);
   assert.equal((await request('profile', { ...wx, autoSave: true, tags: ['过期'] })).ok, false);
+  assert.equal((await request('profile', { ...wx, jokes: ['旧页面'] })).ok, false);
+  assert.equal((await request('profile', { ...wx, aliases: ['旧页面'] })).ok, false);
   assert.equal(saves, 0);
   dismissedFriendUids.add(uid).add('qq:' + uid);
-  await request('profile', { groupId: 'private', userId: uid });
+  await request('profile', { groupId: 'private', userId: uid, restorePrivate: true });
   assert.deepEqual([...dismissedFriendUids], ['wechat:' + uid]);
-  await request('profile', wx);
+  await request('profile', { ...wx, restorePrivate: true });
   assert.deepEqual(await privateIds(), ['private', 'wechat:private']);
+});
+
+test('Issue #285: 群成员修改私聊字段先检查同平台隐藏状态，公开字段和另一平台不受影响', async (t) => {
+  const { createSqliteMemoryEngine } = await import('../src/memory-sqlite.js');
+  const stateDir = fs.mkdtempSync(path.join(os.tmpdir(), 'hakimi-285-'));
+  const db = createSqliteMemoryEngine({ stateDir, log() {} });
+  t.after(() => { db.close(); fs.rmSync(stateDir, { recursive: true, force: true }); });
+  const uid = '800000001';
+  const hidden = new Set();
+  const handler = createMemoryV2Routes({
+    getCfg: () => ({}), sqliteMemory: db, memContactsCache: { hydrated: true, dismissedFriendUids: hidden },
+    undismissFriendProfile: key => hidden.delete(key),
+  });
+  async function save(groupId, fields, opts = { autoSave: true }) {
+    let result;
+    await handler({ method: 'POST', headers: {} }, null, new URL('http://localhost/api/memory-v2/profile'), {
+      readBody: async () => ({ groupId, userId: uid, ...fields, ...opts }),
+      sendJson: (r, status = 200) => { result = { ...r, status }; },
+    });
+    return result;
+  }
+  for (const [platform, groupId, priv, other] of [
+    ['wechat', 'wechat:group:700000001', 'wechat:private', '123450001'],
+    ['qq', '123450001', 'private', 'wechat:700000001'],
+  ]) {
+    hidden.add(platform + ':' + uid);
+    db.deleteProfile({ groupId: priv, userId: uid });
+    assert.equal((await save(groupId, { summary: '公开资料' })).status, 200);
+    for (const key of ['dmNickname', 'dmRelation', 'dmSummary']) {
+      const blocked = await save(groupId, { [key]: '过期内容', summary: '不能写入' });
+      assert.equal(blocked.status, 409);
+      assert.equal(db.listProfiles({ groupId })[0].summary, '公开资料');
+      assert.equal(db.listProfiles({ groupId: priv }).length, 0);
+    }
+    assert.equal((await save(groupId, { dmSummary: '旧页面' }, {})).status, 409);
+    assert.equal((await save(other, { dmSummary: '另一平台' })).status, 200);
+    assert.equal(db.listProfiles({ groupId: priv }).length, 0);
+    assert.equal((await save(groupId, { dmSummary: '明确恢复' }, { restorePrivate: true })).status, 200);
+    assert.equal(db.listProfiles({ groupId: priv })[0].dmSummary, '明确恢复');
+    assert.equal(hidden.size, 0);
+  }
 });
 
 test('Issue #285: 私聊星图用绑定的对端账号查询，不借用同号联系人', async () => {
@@ -540,7 +583,7 @@ test('Issue #285: 私聊星图用绑定的对端账号查询，不借用同号�
   }
 });
 
-test('Issue #285: 私聊隐藏写盘失败可重试，快照缺少联系人时仍能隐藏已删除档案', async () => {
+test('Issue #285: 联系人持续离线时隐藏写盘失败可原样重试', async (t) => {
   const mem = { hydrated: true, dismissedFriendUids: new Set(), friendMap: new Map(), friendPlatformMap: new Map() };
   const ids = { friends: new Set(), groups: new Set() };
   let snapshot, fail = true;
@@ -548,31 +591,35 @@ test('Issue #285: 私聊隐藏写盘失败可重试，快照缺少联系人时�
     memContactsCache: mem, qqEntityIds: ids, wechatEntityIds: ids,
     atomicWriteJson(_, next) { if (fail) throw new Error('disk full'); snapshot = next; },
   });
-  let hasRow = true;
+  const { createSqliteMemoryEngine } = await import('../src/memory-sqlite.js');
+  const stateDir = fs.mkdtempSync(path.join(os.tmpdir(), 'hakimi-285-offline-'));
+  const sqliteMemory = createSqliteMemoryEngine({ stateDir, log() {} });
+  t.after(() => { sqliteMemory.close(); fs.rmSync(stateDir, { recursive: true, force: true }); });
+  const profile = { groupId: 'wechat:private', userId: '800000001' };
+  assert.ok(sqliteMemory.upsertProfile({ ...profile, nickname: '离线' }));
   const handler = createMemoryV2Routes({
-    ...controls, getCfg: () => ({}),
-    sqliteMemory: { deleteProfile() { const prev = hasRow; hasRow = false; return prev; } },
+    ...controls, getCfg: () => ({}), sqliteMemory,
   });
   const remove = async () => {
     let result;
     await handler({ method: 'POST', headers: {} }, null, new URL('http://localhost/api/memory-v2/profile-delete'), {
-      readBody: async () => ({ groupId: 'wechat:private', userId: '800000001' }), sendJson: r => { result = r; },
+      readBody: async () => profile, sendJson: r => { result = r; },
     });
     return result;
   };
   const partial = await remove();
-  assert.equal(partial.deletedRow, true);
+  assert.equal(partial.deletedRow, false);
+  assert.equal(sqliteMemory.hasProfile(profile), true, '快照失败保留数据库行以便重试');
   assert.equal(partial.ok, false);
   assert.equal(mem.dismissedFriendUids.size, 0);
   fail = false;
-  mem.friendPlatformMap.set('wechat:800000001', {});
   assert.equal((await remove()).dismissed, true);
+  assert.equal(sqliteMemory.hasProfile(profile), false);
+  assert.equal(mem.friendPlatformMap.size, 0);
   assert.deepEqual(snapshot.dismissedFriendUids, ['wechat:800000001']);
   controls.undismissFriendProfile('wechat:800000001');
-  mem.friendPlatformMap.clear();
-  hasRow = true;
-  assert.equal((await remove()).dismissed, true);
-  assert.deepEqual(snapshot.dismissedFriendUids, ['wechat:800000001']);
+  assert.equal((await remove()).dismissed, false, '没有档案或联系人时不创建隐藏键');
+  assert.deepEqual(snapshot.dismissedFriendUids, []);
 });
 
 test('Issue #285: 双键恢复只提交一次快照，写入失败时不留下半恢复状态', async () => {
@@ -600,7 +647,7 @@ test('Issue #285: 双键恢复只提交一次快照，写入失败时不留下�
   const save = async (groupId, autoSave) => {
     let status;
     await handler({ method: 'POST', headers: {} }, null, new URL('http://localhost/api/memory-v2/profile'), {
-      readBody: async () => ({ groupId, userId: uid, autoSave }), sendJson: (_r, code = 200) => { status = code; },
+      readBody: async () => ({ groupId, userId: uid, autoSave, restorePrivate: !autoSave }), sendJson: (_r, code = 200) => { status = code; },
     });
     return status;
   };
@@ -608,6 +655,29 @@ test('Issue #285: 双键恢复只提交一次快照，写入失败时不留下�
   assert.deepEqual(writes, [['wechat:' + uid]]);
   assert.equal(await save('private', true), 200);
   assert.equal(await save('wechat:private', true), 409);
+});
+
+test('Issue #285: 解除隐藏失败不吞掉已提交的保存或事实索引', async () => {
+  const indexed = [];
+  const handler = createMemoryV2Routes({
+    getCfg: () => ({}), memContactsCache: { hydrated: true, dismissedFriendUids: new Set(['wechat:800000001']) },
+    undismissFriendProfile() { throw new Error('disk full'); },
+    embedSingleFactQuietly: id => indexed.push(id),
+    sqliteMemory: {
+      upsertProfile: () => true,
+      consolidateMemberAsync: async () => ({ ok: true, factsAdded: 1, addedFacts: [{ id: 42, content: '新事实' }] }),
+    },
+  });
+  for (const name of ['profile', 'member-consolidate']) {
+    let response;
+    await handler({ method: 'POST', headers: {} }, null, new URL('http://localhost/api/memory-v2/' + name), {
+      readBody: async () => ({ groupId: 'wechat:private', userId: '800000001', restorePrivate: true }),
+      sendJson: r => { response = r; },
+    });
+    assert.ok(response.ok);
+    assert.match(response.warning, /解除隐藏/);
+  }
+  assert.deepEqual(indexed, [42]);
 });
 
 test('Issue #287: 自定义非猫猫角色卡在 Sleep/预洗白/高好感/尾锚 Frontmatter/手账与本地兜底日程中无硬编码猫猫污染', async () => {

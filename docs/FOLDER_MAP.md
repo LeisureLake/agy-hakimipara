@@ -9,7 +9,7 @@
 - **代码目录（`CODE_ROOT`）**：本仓库或 `~/.gemini/config/plugins/agy-hakimipara/`（只读代码、前端控制台与初始化模板）。
 - **用户数据目录（`DATA_DIR`）**：默认 `~/.gemini/agy-hakimipara/`（也可通过环境变量 `QQ_CAT_DATA_DIR` 指定），存放 `config.json`、`state/`、`audio/`、用户编辑后的 `roles/` 与猫猫隔离工作区 `cat-workspace/`。
 
-`state/contacts-cache.json` 中的 `dismissedFriendUids` 控制是否从通讯录补齐空私聊卡片。QQ 兼容裸号和 `qq:<id>`，微信只用 `wechat:<id>`。删除档案和隐藏卡片分别写入 SQLite 与通讯录快照。如果页面提示隐藏失败，请检查数据目录写权限，刷新后重试删除空卡片。
+`state/contacts-cache.json` 中的 `dismissedFriendUids` 控制是否从通讯录补齐空私聊卡片。QQ 兼容裸号和 `qq:<id>`，微信只用 `wechat:<id>`。删除私聊档案时先保存隐藏键，再删除 SQLite 档案。快照写入失败时档案保留，修复数据目录写权限后可直接重试，无需等待通讯录同步。私聊档案隐藏后，群成员页仍可自动保存公开字段。若要恢复私聊，请在保存全部修改时确认，或主动整理私聊画像。
 
 回退到只读裸号的旧版前，请停服并在受限的本地目录备份快照。旧版可能重新显示空卡片，此时已删除的档案仍为空。请勿将微信隐藏键改成裸号，以免误隐藏同号 QQ 好友。重新升级后核对两个平台的卡片，若旧版改写了快照，在停服时按平台核对并补回仍需隐藏的键。
 

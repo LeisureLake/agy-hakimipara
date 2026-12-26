@@ -88,9 +88,13 @@ export function createMemoryV2Routes(ctx) {
 
   function restorePrivateFriend(gid, uid) {
     if (!uid || !isPrivateProfile(gid)) return;
-    // 旧快照和同号快照中的两个 QQ 键可以并存，恢复时需同时清除。
-    if (gid === 'private' && /^\d+$/.test(uid)) undismissFriendProfile(uid);
-    undismissFriendProfile(contactCompositeKey(profilePlatform(gid), uid));
+    try {
+      // 兼容仅支持裸号的旧版通讯录实现。
+      if (gid === 'private' && /^\d+$/.test(uid)) undismissFriendProfile(uid);
+      undismissFriendProfile(contactCompositeKey(profilePlatform(gid), uid));
+    } catch {
+      return '档案已写入，但未能解除隐藏。请检查通讯录快照写权限后重试。';
+    }
   }
 
   // 进程内记录 /api/memory-v2/flush 的无可用语料跳过状态、瞬时失败退避与轮转游标，避免坏候选长期霸占前 3 槽位饿死其他成员
@@ -1038,19 +1042,29 @@ export function createMemoryV2Routes(ctx) {
       const body = await readBody();
       const targetGroupId = normalizeProfileGroupId(body?.groupId);
       const targetUserId = String(body?.userId || '').trim();
-      if (body?.autoSave === true && isPrivateProfile(targetGroupId)) {
-        // 隐藏集合由本地快照维护，已加载时不为自动保存触发远端同步。
+      // 群成员的 dm_* 字段也会同步写入同平台私聊行，检查必须早于整次 upsert。
+      const writesDm = isPrivateProfile(targetGroupId)
+        || ['dmNickname', 'dmRelation', 'dmSummary'].some(key => body?.[key] !== undefined);
+      const platform = profilePlatform(targetGroupId);
+      let restore = false;
+      if (writesDm) {
         const contacts = ctx.memContactsCache;
-        const { dismissedFriendUids } = contacts?.hydrated ? contacts : await getMemContactsCached();
-        if (isDismissedFriend(dismissedFriendUids, profilePlatform(targetGroupId), targetUserId)) {
-          sendJson({ ok: false, error: '该私聊档案已隐藏，请刷新后再编辑' }, 409);
-          return true;
+        const cached = contacts?.hydrated ? contacts : await getMemContactsCached?.();
+        if (isDismissedFriend(cached?.dismissedFriendUids, platform, targetUserId)) {
+          // 旧版 QQ 手动重建只提交昵称和摘要。缺少 autoSave 的单字段编辑不代表恢复。
+          const legacyQq = targetGroupId === 'private' && body.nickname && body.summary
+            && Object.keys(body).every(key => ['groupId', 'userId', 'nickname', 'summary'].includes(key));
+          restore = body.autoSave !== true && (body.restorePrivate === true || Boolean(legacyQq));
+          if (!restore) {
+            sendJson({ ok: false, restoreRequired: true, error: '该私聊档案已隐藏，请刷新后再编辑' }, 409);
+            return true;
+          }
         }
       }
       const ok = sqliteMemory.upsertProfile({
         groupId: targetGroupId,
         userId: targetUserId,
-        nickname: body?.nickname !== undefined ? String(body.nickname || '').trim() : '',
+        nickname: body?.nickname !== undefined ? String(body.nickname || '').trim() : undefined,
         summary: body?.summary !== undefined ? String(body.summary || '').trim() : undefined,
         tags: Array.isArray(body?.tags) ? body.tags : null,
         aliases: Array.isArray(body?.aliases) ? body.aliases : null,
@@ -1064,8 +1078,8 @@ export function createMemoryV2Routes(ctx) {
         affinityLocked: body?.affinityLocked,
         affinityNote: body?.affinityNote,
       });
-      if (ok && body?.autoSave !== true) restorePrivateFriend(targetGroupId, targetUserId);
-      sendJson({ ok }, ok ? 200 : 400);
+      const warning = ok && restore ? restorePrivateFriend(platform === 'wechat' ? 'wechat:private' : 'private', targetUserId) : undefined;
+      sendJson({ ok, ...(warning && { warning }) }, ok ? 200 : 400);
       return true;
     }
 
@@ -1224,19 +1238,20 @@ export function createMemoryV2Routes(ctx) {
       const body = await readBody();
       const groupId = normalizeProfileGroupId(body?.groupId);
       const userId = String(body?.userId || '').trim();
-      const deletedRow = sqliteMemory.deleteProfile({ groupId, userId });
-      sqliteMemory.markProfileDeleted?.(groupId, userId);
       let dismissed = false;
       if (isPrivateProfile(groupId) && userId) {
         try {
-          // 已删除真实档案时，即使通讯录暂时离线也保留平台隐藏键。
+          // 先持久化隐藏键。离线时以尚未删除的档案为依据，写盘失败后仍可原样重试。
+          const allowMissing = Boolean(sqliteMemory.hasProfile?.({ groupId, userId }));
           dismissed = Boolean((groupId === 'private' && /^\d+$/.test(userId) && dismissFriendProfile(userId))
-            || dismissFriendProfile(contactCompositeKey(profilePlatform(groupId), userId), { allowMissing: deletedRow }));
+            || dismissFriendProfile(contactCompositeKey(profilePlatform(groupId), userId), { allowMissing }));
         } catch {
-          sendJson({ ok: false, deletedRow, dismissed: false, error: '未能保存好友隐藏状态' }, 500, { safeError: true });
+          sendJson({ ok: false, deletedRow: false, dismissed: false, error: '未能保存好友隐藏状态，档案未删除，请重试' }, 500, { safeError: true });
           return true;
         }
       }
+      const deletedRow = sqliteMemory.deleteProfile({ groupId, userId });
+      sqliteMemory.markProfileDeleted?.(groupId, userId);
       sendJson({ ok: Boolean(deletedRow || dismissed), deletedRow, dismissed });
       return true;
     }
@@ -1257,11 +1272,11 @@ export function createMemoryV2Routes(ctx) {
         allowBootstrapPrivate: true,
         llmConsolidate: useSemantic ? (args) => semanticAux.consolidateMemberProfileWithLlm(args) : null,
       });
-      if (res?.ok) restorePrivateFriend(normalizeProfileGroupId(targetGroupId), targetUserId);
       if (res?.ok && res.factsAdded > 0) {
         embedRecentMemberFacts(targetGroupId, targetUserId, res.addedFacts);
       }
-      sendJson(res, res.ok ? 200 : 400);
+      const warning = res?.ok && restorePrivateFriend(normalizeProfileGroupId(targetGroupId), targetUserId);
+      sendJson(warning ? { ...res, warning } : res, res.ok ? 200 : 400);
       return true;
     }
 

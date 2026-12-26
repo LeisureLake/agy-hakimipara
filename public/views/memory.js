@@ -1195,7 +1195,7 @@ function renderMemDetailPane(overrideProfile = null, fetchDetail = true, preserv
         const emptyHint = r.noEvents ? (isDmTarget ? '暂无私聊互动记录' : '暂无近期发言记录') : '画像已是最新';
         const detail = parts.length ? parts.join(' · ') : emptyHint;
         const fallbackTip = r.llmFallbackReason ? `（AI 通道暂不可用，已回退规则：${r.llmFallbackReason.slice(0, 42)}）` : '';
-        showConsoleToast(`⚡ ${scopeTitle}整理完成（${modeLabel}）：${detail}${fallbackTip}`);
+        showConsoleToast(r.warning || `⚡ ${scopeTitle}整理完成（${modeLabel}）：${detail}${fallbackTip}`);
         memUiState.memberDetail = null;
         await refreshSqliteMemoryOverview();
         if (typeof fetchSelectedMemberDetail === 'function') {
@@ -1246,7 +1246,7 @@ function renderMemDetailPane(overrideProfile = null, fetchDetail = true, preserv
       memUiState.memberDetail = null;
       void refreshSqliteMemoryOverview();
     } else {
-      showConsoleToast('⚠️ 删除未生效或档案已不存在');
+      showConsoleToast(r?.error || '⚠️ 删除未生效或档案已不存在');
     }
   });
 
@@ -1601,7 +1601,7 @@ function renderMemDetailPane(overrideProfile = null, fetchDetail = true, preserv
       }
     });
     document.getElementById('memSaveProfileBtn')?.addEventListener('click', async () => {
-      const r = await api('/api/memory-v2/profile', 'POST', {
+      const payload = {
         groupId: prof.groupId,
         userId: prof.userId,
         nickname: document.getElementById('memEditNickname')?.value?.trim() || prof.nickname,
@@ -1616,13 +1616,15 @@ function renderMemDetailPane(overrideProfile = null, fetchDetail = true, preserv
         affinity: document.getElementById('memEditAffInput') ? Number(document.getElementById('memEditAffInput').value) : undefined,
         affinityLocked: document.getElementById('memEditAffLocked') ? Boolean(document.getElementById('memEditAffLocked').checked) : undefined,
         affinityNote: document.getElementById('memEditAffNote') ? document.getElementById('memEditAffNote').value.trim() : undefined,
-      });
-      if (r?.ok) {
-        showConsoleToast('✅ 已保存公开与私聊立体画像档案');
-        reloadMember({ preserveDrafts: false });
-      } else {
-        showConsoleToast('⚠️ 保存失败');
+      };
+      let r = await api('/api/memory-v2/profile', 'POST', payload);
+      if (r?.restoreRequired) {
+        if (!await uiConfirm('该成员的私聊档案已隐藏。确定恢复并保存当前修改吗？')) return;
+        r = await api('/api/memory-v2/profile', 'POST', { ...payload, restorePrivate: true });
       }
+      if (!r?.ok) return showConsoleToast(r?.error || '⚠️ 保存失败');
+      showConsoleToast(r.warning || '✅ 已保存公开与私聊立体画像档案');
+      reloadMember({ preserveDrafts: false });
     });
     document.getElementById('memQuickGroupFactBtn')?.addEventListener('click', async () => {
       const inp = document.getElementById('memQuickGroupFactInput');
