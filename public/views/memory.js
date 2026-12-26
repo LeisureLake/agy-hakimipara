@@ -1814,7 +1814,7 @@ function renderMemMemberList({ skipDetailRender = false } = {}) {
   const nextSig = visible.map((p) => {
     const key = profileKey(p);
     const tagStr = p.tags?.length ? p.tags.slice(0, 3).join(',') : '';
-    return `${key}:${memAvatarUid(p.userId, p)}:${memScopeLabel(p)}:${memDisplayTitle(p)}:${p.msgCount || 0}:${p.affinity ?? ''}:${p.affinityLocked ? 1 : 0}:${p.factCount || 0}:${p.remark || ''}:${p.isFriend ? 1 : 0}:${p.hasDm ? 1 : 0}:${p.isOwnerMerged ? 1 : 0}:${p.isAffectionMerged ? 1 : 0}:${tagStr}:${(p.summary || '').slice(0, 24)}`;
+    return `${key}:${memAvatarUid(p.userId, p)}:${memScopeLabel(p)}:${p._mergedScopeLabel || ''}:${p.groupName || ''}:${memDisplayTitle(p)}:${p.msgCount || 0}:${p.affinity ?? ''}:${p.affinityLocked ? 1 : 0}:${p.factCount || 0}:${p.remark || ''}:${p.isFriend ? 1 : 0}:${p.hasDm ? 1 : 0}:${p.isOwnerMerged ? 1 : 0}:${p.isAffectionMerged ? 1 : 0}:${tagStr}:${(p.summary || '').slice(0, 24)}:${(p.dmSummary || '').slice(0, 24)}`;
   }).join('|');
   if (profList.__memRenderedSig === nextSig && profList.children && profList.children.length === visible.length) {
     profList.querySelectorAll('[data-mem-select]').forEach((itemBtn) => {
@@ -1957,7 +1957,7 @@ function applySqliteMemoryOverviewData(r, { skipDetailRender = false, loadActive
   const wCnt = document.getElementById('memTabWikiCnt');
   const dCnt = document.getElementById('memTabDlqCnt');
   if (uCnt) uCnt.textContent = String(totalVisibleProfiles);
-  if (aCnt) aCnt.textContent = String(c.l2 || totalVisibleProfiles);
+  if (aCnt) aCnt.textContent = String(totalVisibleProfiles);
   if (fCnt) fCnt.textContent = String(c.l1 || 0);
   if (cCnt) {
     cCnt.textContent = String(c.conflicts || 0);

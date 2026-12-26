@@ -368,7 +368,7 @@ export function createSleepConsolidationMethods({
             } catch {}
           }
           if (safeCutoffId > 0) {
-            // 保护私聊：为私聊记录保留至少 35% 的独立保底窗口，仅裁剪更早的群聊/超出私聊保底配额的旧记录
+            // 按 scope 独立水位线保护 + 私聊 35% 独立保底窗口，避免单群死水游标拖死全库裁剪或水群冲掉私聊
             const dmFloor = Math.max(100, Math.floor(keepLimit * 0.35));
             const dmCutoffRow = db.prepareCached(`
               SELECT id FROM raw_events
@@ -376,17 +376,27 @@ export function createSleepConsolidationMethods({
               ORDER BY id DESC LIMIT 1 OFFSET ?
             `).get(dmFloor - 1);
             const dmSafeId = dmCutoffRow?.id ? Math.min(safeCutoffId, Number(dmCutoffRow.id)) : 0;
-            const grpTrim = db.prepareCached(`
-              DELETE FROM raw_events
-              WHERE id < ? AND NOT (scope LIKE 'private:%' OR scope LIKE 'qq:private:%' OR scope LIKE 'wechat:private:%')
-            `).run(safeCutoffId);
-            trimmedEvents += Number(grpTrim.changes) || 0;
-            if (dmSafeId > 0) {
-              const dmTrim = db.prepareCached(`
-                DELETE FROM raw_events
-                WHERE id < ? AND (scope LIKE 'private:%' OR scope LIKE 'qq:private:%' OR scope LIKE 'wechat:private:%')
-              `).run(dmSafeId);
-              trimmedEvents += Number(dmTrim.changes) || 0;
+            const wmByScope = new Map();
+            if (total <= hardOverflowLimit) {
+              try {
+                const wmRows = db.prepareCached(`SELECT scope, last_event_id FROM memory_watermarks WHERE last_event_id > 0`).all();
+                for (const wr of wmRows) {
+                  if (wr?.scope && Number(wr.last_event_id) > 0) wmByScope.set(String(wr.scope), Number(wr.last_event_id));
+                }
+              } catch {}
+            }
+            const distinctScopes = db.prepareCached(`SELECT DISTINCT scope FROM raw_events WHERE id < ?`).all(safeCutoffId);
+            for (const row of distinctScopes) {
+              const scKey = String(row?.scope || '');
+              const isDmSc = /^(?:(?:qq|wechat):)?private:/i.test(scKey);
+              if (isDmSc && dmSafeId <= 0) continue;
+              let scCut = isDmSc ? dmSafeId : safeCutoffId;
+              const scWm = wmByScope.get(scKey) || 0;
+              if (scWm > 0 && scWm < scCut) scCut = scWm;
+              if (scCut > 0) {
+                const rTrim = db.prepareCached(`DELETE FROM raw_events WHERE scope = ? AND id < ?`).run(scKey, scCut);
+                trimmedEvents += Number(rTrim.changes) || 0;
+              }
             }
           }
         }

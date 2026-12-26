@@ -307,6 +307,17 @@ export function createAffectionAndProfileMethods({
           db.prepareCached(`DELETE FROM memory_wiki WHERE scope IN (${scopeHolders})`).run(...compatScopes);
           db.prepareCached(`DELETE FROM memory_dlq WHERE scope IN (${scopeHolders})`).run(...compatScopes);
           db.prepareCached(`DELETE FROM raw_events WHERE scope IN (${scopeHolders})`).run(...compatScopes);
+          // 共享羁绊删除边界：仅当同平台已无其他任何档案时，才级联清理 role_persona_bonds / role_persona_diaries，避免误伤跨群共享羁绊
+          const isWcPriv = gid === 'wechat:private';
+          const remainRow = db.prepareCached(`
+            SELECT COUNT(*) AS cnt FROM member_profiles
+            WHERE user_id = ? AND (${isWcPriv ? "LOWER(group_id) LIKE 'wechat:%'" : "LOWER(group_id) NOT LIKE 'wechat:%'"})
+          `).get(uid);
+          if ((Number(remainRow?.cnt) || 0) === 0) {
+            const peerKey = isWcPriv ? `user:wechat:${uid}` : `user:qq:${uid}`;
+            try { db.prepareCached(`DELETE FROM role_persona_bonds WHERE peer_key = ?`).run(peerKey); } catch {}
+            try { db.prepareCached(`DELETE FROM role_persona_diaries WHERE peer_key = ?`).run(peerKey); } catch {}
+          }
         } else {
           db.prepareCached(`DELETE FROM memory_dlq WHERE scope IN (${scopeHolders}) AND user_id = ?`).run(...compatScopes, uid);
           db.prepareCached(`DELETE FROM raw_events WHERE scope IN (${scopeHolders}) AND user_id = ? AND is_self = 0`).run(...compatScopes, uid);

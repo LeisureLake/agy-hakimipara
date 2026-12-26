@@ -406,12 +406,13 @@ export function createCompanionAndSlowRuntime({
             out = sqliteMemory.rebuildWikiPages?.() ?? null;
           } else if (task.taskType === 'dlq_replay') {
             const sc = cfg.semanticAux || {};
+            const canUseBuiltinMemberLlm = sc.backend !== 'openai-compatible' || Boolean(String(sc.openaiBaseUrl || '').trim());
             const activeRoleFor = (scopeKey = '') => String((typeof resolveSessionRole === 'function' ? resolveSessionRole(scopeKey) : '') || (typeof getSelfDisplayName === 'function' ? getSelfDisplayName() : '') || '当前角色').trim();
             out = await sqliteMemory.replayAllPendingDlq({
-              llmConsolidate: sc.enabled && typeof semanticAux?.consolidateEventsWithLlm === 'function'
+              llmConsolidate: (sc.enabled || canUseBuiltinMemberLlm) && typeof semanticAux?.consolidateEventsWithLlm === 'function'
                 ? (args) => semanticAux.consolidateEventsWithLlm({ ...args, roleName: activeRoleFor(args?.scope) })
                 : null,
-              llmMemberConsolidate: sc.enabled && typeof semanticAux?.consolidateMemberProfileWithLlm === 'function'
+              llmMemberConsolidate: (sc.enabled || canUseBuiltinMemberLlm) && typeof semanticAux?.consolidateMemberProfileWithLlm === 'function'
                 ? (args) => semanticAux.consolidateMemberProfileWithLlm({ ...args, roleName: activeRoleFor(args?.groupId) })
                 : null,
             });
@@ -507,12 +508,13 @@ export function createCompanionAndSlowRuntime({
     replayDlqFn: () => {
       const sc = getCfg().semanticAux || {};
       const semanticAux = getSemanticAux();
+      const canUseBuiltinMemberLlm = sc.backend !== 'openai-compatible' || Boolean(String(sc.openaiBaseUrl || '').trim());
       const activeRoleFor = (scopeKey = '') => String((typeof resolveSessionRole === 'function' ? resolveSessionRole(scopeKey) : '') || (typeof getSelfDisplayName === 'function' ? getSelfDisplayName() : '') || '当前角色').trim();
       return sqliteMemory.replayAllPendingDlq({
-        llmConsolidate: sc.enabled && typeof semanticAux?.consolidateEventsWithLlm === 'function'
+        llmConsolidate: (sc.enabled || canUseBuiltinMemberLlm) && typeof semanticAux?.consolidateEventsWithLlm === 'function'
           ? (args) => semanticAux.consolidateEventsWithLlm({ ...args, roleName: activeRoleFor(args?.scope) })
           : null,
-        llmMemberConsolidate: sc.enabled && typeof semanticAux?.consolidateMemberProfileWithLlm === 'function'
+        llmMemberConsolidate: (sc.enabled || canUseBuiltinMemberLlm) && typeof semanticAux?.consolidateMemberProfileWithLlm === 'function'
           ? (args) => semanticAux.consolidateMemberProfileWithLlm({ ...args, roleName: activeRoleFor(args?.groupId) })
           : null,
       });
