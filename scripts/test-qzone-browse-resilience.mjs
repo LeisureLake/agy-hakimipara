@@ -464,3 +464,58 @@ test('真实客户端、账本和共享记忆在 502 或无效 JSON 后恢复，
     assert.equal(store.query({ category: 'group_fun' }).totalVisible, 0);
   }
 });
+
+test('自主评论远端可能收到但回执丢失时，重启不重发；手动确认路径仍可发送', async t => {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'qzone-ambiguous-comment-'));
+  t.after(() => fs.rmSync(root, { recursive: true, force: true }));
+  const sent = [];
+  let loseReceipt = true;
+  const deps = {
+    stateDir: root, getConfig: () => ({ enabled: true, cookieMode: 'webhook', webhookUrl: 'https://gateway.example' }),
+    getSelfUserId: () => '10001', fetchImpl: async (_, init) => {
+      sent.push(JSON.parse(init.body));
+      if (loseReceipt) throw new DOMException('lost response', 'TimeoutError');
+      return Response.json({ ok: true });
+    },
+  };
+  const payload = { tid: feed.tid, targetUin: feed.uin, content: '晚霞真美', autonomous: true };
+  await assert.rejects(createQzoneClient(deps).commentFeed(payload, nowMs), /lost response/);
+  loseReceipt = false;
+  const next = createQzoneClient(deps);
+  assert.equal(next.hasFeedInteraction('comment', feed.tid, feed.uin, nowMs), false, '不能把预留当作已送达');
+  assert.equal(next.hasAutonomousCommentAttempt(feed.tid, feed.uin, '', nowMs + 86_400_000), true);
+  assert.equal((await next.commentFeed(payload, nowMs + 86_400_000)).reason, 'autonomous_comment_already_attempted');
+  assert.equal(sent.length, 1);
+  assert.equal((await next.commentFeed({ ...payload, autonomous: false }, nowMs + 86_400_000)).ok, true);
+  assert.equal(sent.length, 2);
+  // 独立楼中楼子评论共享父 ID 时，仍各自拥有不同预留键。
+  for (const autonomousReplyId of ['child1', 'child2']) {
+    assert.equal((await next.commentFeed({ ...payload, commentId: 'parent', replyUin: '20002', autonomousReplyId }, nowMs + 86_400_000)).ok, true);
+  }
+  assert.equal((await createQzoneClient(deps).commentFeed({ ...payload, commentId: 'parent', replyUin: '20002', autonomousReplyId: 'child2' }, nowMs + 86_400_000)).reason, 'autonomous_comment_already_attempted');
+  assert.equal(sent.length, 4);
+});
+
+test('自主评论预留无法原子落盘时不发请求，修复存储后可重试', async t => {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'qzone-no-reservation-'));
+  t.after(() => fs.rmSync(root, { recursive: true, force: true }));
+  let fail = true, sent = 0;
+  const client = createQzoneClient({
+    stateDir: root,
+    getConfig: () => ({ enabled: true, cookieMode: 'webhook', webhookUrl: 'https://gateway.example' }),
+    getSelfUserId: () => '10001',
+    atomicWriteJson(file, data, options) {
+      if (fail) throw new Error('disk full');
+      fs.writeFileSync(file, JSON.stringify(data));
+      if (options) assert.equal(options.allowInPlace, false);
+    },
+    fetchImpl: async () => { sent++; return Response.json({ ok: true }); },
+  });
+  const payload = { tid: feed.tid, targetUin: feed.uin, content: '晚霞真美', autonomous: true };
+  assert.equal((await client.commentFeed(payload, nowMs)).reason, 'autonomous_reservation_persist_failed');
+  assert.equal(sent, 0);
+  assert.equal(client.hasAutonomousCommentAttempt(feed.tid, feed.uin, '', nowMs), false);
+  fail = false;
+  assert.equal((await client.commentFeed(payload, nowMs)).ok, true);
+  assert.equal(sent, 1);
+});

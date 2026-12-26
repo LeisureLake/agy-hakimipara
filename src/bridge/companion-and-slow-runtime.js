@@ -1171,7 +1171,8 @@ export function createQzoneBrowseRunner({
 
       // 例如上轮点赞已成功、随后评论触发熔断，此时动态仍未读，动态流的已赞状态也可能滞后。
       const alreadySent = type => qzoneClient.hasFeedInteraction?.(type, feed.tid, feed.uin, nowMs);
-      const alreadyCommented = alreadySent('comment');
+      const alreadyCommented = alreadySent('comment')
+        || qzoneClient.hasAutonomousCommentAttempt?.(feed.tid, feed.uin, '', nowMs);
       if ((decision === 'like' || decision === 'comment') && !alreadyCommented && !feed.alreadyLiked && !alreadySent('like')) {
         const likeOut = await qzoneClient.likeFeed({
           tid: feed.tid,
@@ -1193,12 +1194,13 @@ export function createQzoneBrowseRunner({
         const check = qzoneClient.validateOutboundQzoneText(commentText, 140);
         if (check.ok && current.interactStrategy === 'like_and_comment' && commentRoll < current.commentProbability
           && qzoneClient.getLedgerSummary(nowMs).interactions < Math.min(current.dailyInteractLimit, qCfg.dailyInteractLimit)) {
-          const cmtOut = await qzoneClient.commentFeed({ tid: feed.tid, targetUin: feed.uin, content: check.text, feedContentPreview: feed.content || '' }, nowMs);
+          const cmtOut = await qzoneClient.commentFeed({ tid: feed.tid, targetUin: feed.uin, content: check.text, feedContentPreview: feed.content || '', autonomous: true }, nowMs);
           if (cmtOut?.ok) {
             commented += 1;
             actions.push({ type: 'comment', tid: feed.tid, uin: feed.uin, nickname: feed.nickname || '', content: check.text });
           }
           if (cmtOut?.paused || paused()) return summary(true);
+          if (cmtOut?.reason === 'autonomous_reservation_persist_failed') continue;
         }
       }
 
@@ -1249,7 +1251,7 @@ export function createQzoneBrowseRunner({
           const cid = String(cmt?.commentId || '').trim();
           const cUin = String(cmt?.uin || '').replace(/\D/g, '');
           if (!cid || !cUin || (selfUinStr && cUin === selfUinStr)) continue;
-          if (qzoneClient.hasRepliedComment?.(cid, nowMs)) continue;
+          if (qzoneClient.hasRepliedComment?.(cid, nowMs) || qzoneClient.hasAutonomousCommentAttempt?.(item.tid, item.hostUin, cid, nowMs)) continue;
           const targetsSelf = item.isSelfFeed || (selfUinStr && String(cmt.replyToUin || '').replace(/\D/g, '') === selfUinStr);
           if (!targetsSelf) continue;
           if (!isQzoneFriendAllowed(cUin, qCfg, selfUinStr) || !livePolicy(cUin, selfUinStr)?.replyToCommentsEnabled) continue;
@@ -1290,6 +1292,8 @@ export function createQzoneBrowseRunner({
             content: check.text,
             commentId: cmt.parentCommentId || cid,
             replyUin: cUin,
+            autonomous: true,
+            autonomousReplyId: cid,
           }, nowMs);
           if (repOut?.ok) {
             if (cmt.parentCommentId && cmt.parentCommentId !== cid) {

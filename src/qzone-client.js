@@ -7,6 +7,7 @@
  * - 纵深安全护栏：出站正文 `evaluateReplyGuard` + `SENSITIVE_RE`、配图白名单 `realpath` 校验、私聊记忆物理隔离、`state/qzone-state.json` 频控账本。
  */
 
+import crypto from 'node:crypto';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
@@ -667,6 +668,7 @@ export function createQzoneClient({
       selfPublishedTids: [],
       trackedFeeds: [],
       repliedCommentIds: [],
+      autonomousCommentAttempts: [],
       autoPostedDates: [],
       pausedReason: '',
       records: [],
@@ -720,6 +722,9 @@ export function createQzoneClient({
       repliedCommentIds: Array.isArray(raw.repliedCommentIds)
         ? [...new Set(raw.repliedCommentIds.map((x) => String(x || '').trim()).filter(Boolean))].slice(-300)
         : [],
+      autonomousCommentAttempts: Array.isArray(raw.autonomousCommentAttempts)
+        ? [...new Set(raw.autonomousCommentAttempts.filter(x => typeof x === 'string' && /^[0-9a-f]{64}$/.test(x)))].slice(-800)
+        : [],
       autoPostedDates: Array.isArray(raw.autoPostedDates)
         ? raw.autoPostedDates.map((x) => String(x || '').trim()).filter(Boolean).slice(-30)
         : [],
@@ -739,17 +744,17 @@ export function createQzoneClient({
     } catch {}
   }
 
-  function saveState() {
+  function saveState({ strict = false } = {}) {
     try {
       fs.mkdirSync(path.dirname(storePath), { recursive: true });
       if (typeof atomicWriteJson === 'function') {
-        atomicWriteJson(storePath, state);
+        atomicWriteJson(storePath, state, strict ? { allowInPlace: false } : undefined);
       } else {
         const tmp = `${storePath}.${process.pid}.tmp`;
-        fs.writeFileSync(tmp, `${JSON.stringify(state, null, 2)}\n`, 'utf8');
+        fs.writeFileSync(tmp, `${JSON.stringify(state, null, 2)}\n`, { encoding: 'utf8', mode: 0o600 });
         fs.renameSync(tmp, storePath);
       }
-    } catch {}
+    } catch (err) { if (strict) throw err; }
   }
 
   loadState();
@@ -768,6 +773,8 @@ export function createQzoneClient({
         selfPublishedTids: Array.isArray(state.ledger.selfPublishedTids) ? state.ledger.selfPublishedTids.slice(-200) : [],
         trackedFeeds: normalizeTrackedFeeds(state.ledger.trackedFeeds),
         repliedCommentIds: Array.isArray(state.ledger.repliedCommentIds) ? state.ledger.repliedCommentIds.slice(-300) : [],
+        autonomousCommentAttempts: Array.isArray(state.ledger.autonomousCommentAttempts)
+          ? state.ledger.autonomousCommentAttempts.slice(-800) : [],
         autoPostedDates: Array.isArray(state.ledger.autoPostedDates) ? state.ledger.autoPostedDates.slice(-30) : [],
         pausedReason: cleanShortText(state.ledger.pausedReason, 200),
         records: Array.isArray(state.ledger.records) ? state.ledger.records.slice(0, 50) : [],
@@ -844,6 +851,37 @@ export function createQzoneClient({
     const l = ensureLedgerToday(nowMs);
     const cutoff = nowMs - 48 * 3600_000;
     return (Array.isArray(l.trackedFeeds) ? l.trackedFeeds : []).filter((x) => x && (Number(x.trackedAt) || 0) >= cutoff);
+  }
+
+  // These keys are send-attempt reservations, not delivery receipts: if a timeout leaves
+  // the result unknown, intentionally do not send the same autonomous comment again.
+  function autonomousCommentKey(tid, uin, replyId = '') {
+    const feedKey = makeSeenFeedKey(tid, uin);
+    const rawReply = String(replyId || '').trim();
+    if (!feedKey || feedKey.length > 110 || rawReply.length > 180) return '';
+    return crypto.createHash('sha256').update(JSON.stringify([feedKey, rawReply])).digest('hex');
+  }
+
+  function hasAutonomousCommentAttempt(tid, uin, replyId = '', nowMs = Date.now()) {
+    const key = autonomousCommentKey(tid, uin, replyId);
+    return !!key && ensureLedgerToday(nowMs).autonomousCommentAttempts.includes(key);
+  }
+
+  function reserveAutonomousCommentAttempt(tid, uin, replyId, nowMs) {
+    const key = autonomousCommentKey(tid, uin, replyId);
+    if (!key) return { ok: false, reason: 'invalid_autonomous_attempt_key' };
+    const ledger = ensureLedgerToday(nowMs);
+    const previous = ledger.autonomousCommentAttempts;
+    if (previous.includes(key)) return { ok: false, reason: 'autonomous_comment_already_attempted' };
+    // Keep a bounded history spanning dates, just like the existing seen/replied ledgers.
+    // A deliberate manual comment is not restricted by this autonomous reservation.
+    ledger.autonomousCommentAttempts = [...previous, key].slice(-800);
+    try { saveState({ strict: true }); }
+    catch {
+      ledger.autonomousCommentAttempts = previous;
+      return { ok: false, reason: 'autonomous_reservation_persist_failed' };
+    }
+    return { ok: true };
   }
 
   function hasFeedInteraction(type, tid, uin, nowMs = Date.now()) {
@@ -1533,7 +1571,7 @@ export function createQzoneClient({
     }
   }
 
-  async function commentFeed({ tid = '', targetUin = '', content = '', commentId = '', replyUin = '', feedContentPreview = '' } = {}, nowMs = Date.now()) {
+  async function commentFeed({ tid = '', targetUin = '', content = '', commentId = '', replyUin = '', feedContentPreview = '', autonomous = false, autonomousReplyId = '' } = {}, nowMs = Date.now()) {
     const cfg = normalizeQzoneConfig(getConfig());
     const ledger = ensureLedgerToday(nowMs);
     if (!cfg.enabled) return { ok: false, statusCode: 403, reason: 'disabled', error: '物理关闭拦截：QQ 空间总开关已关闭' };
@@ -1549,6 +1587,16 @@ export function createQzoneClient({
     const cleanCommentId = String(commentId || '').trim().slice(0, 64);
     const cleanReplyUin = String(replyUin || '').replace(/\D/g, '');
     const isReply = Boolean(cleanCommentId);
+    if (autonomous === true) {
+      const attempt = reserveAutonomousCommentAttempt(cleanTid, hostUin,
+        isReply ? (autonomousReplyId || cleanCommentId) : '', nowMs);
+      if (!attempt.ok) return {
+        ok: false, statusCode: 409, reason: attempt.reason,
+        error: attempt.reason === 'autonomous_reservation_persist_failed'
+          ? '空间自主评论防重记录保存失败，本次未发送'
+          : '该自主评论已尝试发送或标识无效，请勿自动重发；主人可手动检查后处理',
+      };
+    }
     if (creds.mode === 'webhook') {
       const wh = await callWebhookGateway(creds.webhookUrl, {
         action: isReply ? 'reply_comment' : 'comment',
@@ -1675,6 +1723,7 @@ export function createQzoneClient({
     getStatusSnapshot,
     hasSeenFeed,
     hasFeedInteraction,
+    hasAutonomousCommentAttempt,
     markFeedSeen,
     trackFeedForReplies,
     getTrackedFeeds,
