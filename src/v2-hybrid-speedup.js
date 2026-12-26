@@ -634,9 +634,13 @@ const SYSTEM_PROMPT_LEAK_RE = new RegExp(
   'i',
 );
 
+// 模型内部思维链（CoT）与英文元思考残留防泄漏护盾（吸收 omni-neko-agy-qq）
+const COT_LEAK_RE = /(?:<\/?think(?:ing)?>|<\/?thought>|NO_?REPL(?:Y|AY)route|\[(?:SILENT|SKIP)\][a-z0-9_\-]+|visible response buffer|silence sentinel|token generator append|emit the final response|stop thinking right now|inside (?:my )?`?thought`?|(?:`?thought`?|thinking) block|accidentally hit `?\[(?:SILENT|SKIP)\]|nothing gets appended after `?\[(?:SILENT|SKIP)\])/i;
+const ENGLISH_COT_META_RE = /(?:^|\n)\s*(?:Wait[—\-:,!]|Hold on[—\-:,!]|Let me verify[:\s]|Let's make sure|Look carefully:)[\s\S]{0,600}(?:thought|tool call|final (?:response|text)|previous turns|\[SILENT\]|NO_REPLY|system prompt)/i;
+
 /**
  * 统一出站防泄露守卫 (`reply_guard`)：
- * 同时覆盖：1) 已知运行时令牌碎片；2) 本机路径与密钥赋值（含 NFKC/零宽/Base64 变形）；3) 系统提示词与内部协议泄露。
+ * 同时覆盖：1) 已知运行时令牌碎片；2) 本机路径与密钥赋值（含 NFKC/零宽/Base64 变形）；3) 系统提示词与内部协议泄露；4) 思维链/静默控制符残留。
  */
 export function evaluateReplyGuard(text, {
   shouldAudit = true,
@@ -676,6 +680,14 @@ export function evaluateReplyGuard(text, {
       allowed: false,
       category: 'system_prompt_leak',
       reason: '疑似包含系统提示词片段、内部协议标签或沙箱配置标识',
+    };
+  }
+
+  if (COT_LEAK_RE.test(raw) || ENGLISH_COT_META_RE.test(raw)) {
+    return {
+      allowed: false,
+      category: 'cot_leak',
+      reason: '疑似包含模型内部思维链或静默控制符残留',
     };
   }
 

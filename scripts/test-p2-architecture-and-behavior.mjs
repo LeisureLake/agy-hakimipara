@@ -11,6 +11,8 @@ import { createRecentInjectionTracker } from '../src/cat-memory-v20.js';
 import { DEFAULT_AFFECTION_CONFIG, normalizeAffectionConfig } from '../src/affection-system.js';
 import { createAdminLegacyAndPokeHandlers, isBuiltinAdminSlashCommand } from '../src/bridge/admin-legacy-and-poke.js';
 import { createIncomingPreprocess, hasOnlyTextSegments } from '../src/bridge/incoming-preprocess.js';
+import { evaluateQuotaBrake } from '../src/bridge/quota-brake.js';
+import { evaluateReplyGuard } from '../src/v2-hybrid-speedup.js';
 import {
   WAKE_PRIORITY,
   evaluateCatchReplyFollowup,
@@ -466,4 +468,44 @@ test('#309: sticker vector index hybrid search, sync warm-up & silent degradatio
   assert.equal(evaluateCatchReplyFollowup(st, 'u1', { message: [{ type: 'text', data: { text: '那具体怎么弄' } }] }, '90000', t0 + 3000), true);
   // 超过 180s 窗口后自动失效
   assert.equal(evaluateCatchReplyFollowup(st, 'u1', { message: [{ type: 'text', data: { text: '还在吗' } }] }, '90000', t0 + 200_000), false);
+});
+
+test('CoT leak guard blocks leaked reasoning/sentinel while preserving normal bilingual chat', () => {
+  const r1 = evaluateReplyGuard('<thought>Let me check whether to reply</thought> 哈哈');
+  assert.equal(r1.allowed, false);
+  assert.equal(r1.category, 'cot_leak');
+
+  const r2 = evaluateReplyGuard('Wait— Let me verify the previous turns before emitting the final response to avoid leaking system prompt.');
+  assert.equal(r2.allowed, false);
+  assert.equal(r2.category, 'cot_leak');
+
+  const r3 = evaluateReplyGuard('Wait, let me check that movie name for you! 这部片子我记得超好看。');
+  assert.equal(r3.allowed, true);
+});
+
+test('quota-brake activates on low fresh snapshot, ignores stale snapshot and respects disabled flag', () => {
+  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'hakimi-qbrake-'));
+  try {
+    const qDir = path.join(tmpDir, 'quota-sense');
+    fs.mkdirSync(qDir, { recursive: true });
+    const now = 1_700_000_000_000;
+    const snapFile = path.join(qDir, 'snapshot.json');
+    fs.writeFileSync(snapFile, JSON.stringify({ fiveHourPct: 12, weeklyPct: 60, fetchedAt: now - 60_000 }), 'utf8');
+
+    const hit = evaluateQuotaBrake({ stateDir: tmpDir, nowMs: now });
+    assert.equal(hit.active, true);
+    assert.match(hit.reason, /5小时额度偏低/);
+
+    const off = evaluateQuotaBrake({ stateDir: tmpDir, config: { enabled: false }, nowMs: now });
+    assert.equal(off.active, false);
+
+    const stale = evaluateQuotaBrake({ stateDir: tmpDir, nowMs: now + 30 * 60_000 });
+    assert.equal(stale.active, false);
+
+    fs.writeFileSync(snapFile, JSON.stringify({ fiveHourPct: 80, weeklyPct: 50, fetchedAt: now }), 'utf8');
+    const healthy = evaluateQuotaBrake({ stateDir: tmpDir, nowMs: now + 1000 });
+    assert.equal(healthy.active, false);
+  } finally {
+    fs.rmSync(tmpDir, { recursive: true, force: true, maxRetries: 5, retryDelay: 50 });
+  }
 });

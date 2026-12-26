@@ -40,6 +40,7 @@ import {
 } from '../message-merge.js';
 import { sanitizeUntrustedText } from '../qq-model-view.js';
 import { buildStickerContext } from '../sticker-lib.js';
+import { evaluateQuotaBrake } from './quota-brake.js';
 import { boundedTimerDelay, convKey } from './bootstrap-fs-and-lock.js';
 import {
   lookupFriendProactiveConfig,
@@ -1570,6 +1571,7 @@ export function createWakeSchedulerRuntime({
 }
 
 export function createWakeTriggerAndDigestHelpers({
+  STATE_DIR = '',
   cfg,
   ownerContext,
   isGroupMutedNow,
@@ -1641,6 +1643,11 @@ export function createWakeTriggerAndDigestHelpers({
       }
       return '';
     };
+    const quotaBrakeState = evaluateQuotaBrake({
+      stateDir: STATE_DIR || cfg?.stateDir || '',
+      config: cfg?.socialV2?.wake?.quotaBrake,
+      nowMs,
+    });
     if (tr.anyMessage) {
       if (matchNameMention()) {
         recordCatchReplyParticipant(st, speakerUid, nowMs);
@@ -1648,6 +1655,7 @@ export function createWakeTriggerAndDigestHelpers({
       }
       const kwReason = matchKeyword();
       if (kwReason) return kwReason;
+      if (quotaBrakeState.active) return null;
       return 'anyMessage';
     }
     const parsedGrp = parsePlatformKey(key);
@@ -1674,6 +1682,7 @@ export function createWakeTriggerAndDigestHelpers({
         return `speaker:${senderLabel}`;
       }
     }
+    if (quotaBrakeState.active) return null;
     if (hasSmartChime) {
       const ecoZeroed = (sessionOv?.preset === 'eco' || cfg.socialV2?.activePreset === 'eco') && Number(tr.probability) <= 0;
       const slangTerms = typeof confirmedSlangListV2 === 'function'

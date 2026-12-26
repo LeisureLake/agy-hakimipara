@@ -233,7 +233,7 @@ export function createWakePromptAndScheduler(deps) {
     evaluateWakeTriggerV2, hashDietTextSig,
     buildWakeReminderPromptV2, wakeRateLimitV2,
   } = createWakeTriggerAndDigestHelpers({
-    cfg, ownerContext, isGroupMutedNow,
+    STATE_DIR, cfg, ownerContext, isGroupMutedNow,
     getSelfUserId: () => (typeof getSelfUserId === 'function' ? getSelfUserId() : (typeof selfUserId !== 'undefined' ? selfUserId : '')),
     hasAtAllWithoutExplicitSelf, saveSocialV2State, resolveSessionWakeOverrideV2,
     getSelfNickCandidates, isOwnerUser, isDirectedAtAi, confirmedSlangListV2,
