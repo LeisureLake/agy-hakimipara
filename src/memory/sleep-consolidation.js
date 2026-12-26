@@ -547,8 +547,14 @@ export function createSleepConsolidationMethods({
             continue;
           }
 
+          // An erase operation can invalidate the L0 batch while the model is
+          // running. Retry from the unchanged watermark rather than restoring deleted data.
+          const sourceIds = rawEvents.map(e => e.id);
+          const stillExists = () => Number(db.prepareCached(`SELECT COUNT(*) AS c FROM raw_events WHERE id IN (${sourceIds.map(() => '?').join(',')})`).get(...sourceIds)?.c) === sourceIds.length;
           try {
+            if (!stillExists()) break;
             const out = await llmConsolidate({ scope: sc, events });
+            if (!stillExists()) break;
             if (!scopeProcessed) {
               llmScopesProcessed += 1;
               scopeProcessed = true;
@@ -618,6 +624,7 @@ export function createSleepConsolidationMethods({
             watermarkBatchesAdvanced += 1;
             cursorId = maxEventId;
           } catch (err) {
+            if (!stillExists()) break;
             const errMsg = err?.message ?? String(err);
             const dlqRes = enqueueDlq({
               taskType: 'sleep_scope_llm',
