@@ -29,7 +29,37 @@ export function normalizeSilenceJudgeConfig(raw = {}) {
 }
 
 const NOISE_ONLY_RE = /^(?:[哈啊哦嗯哼啧呃额呵嘿嘻呀哇草艹卧槽牛批nb6？?！!。.、,~～]+|\[(?:表情|动画表情|图片|语音|视频)[^\]]*\]|\d{1,6}|[a-zA-Z]{1,3}|[+＋]1|确实|好耶|收到|行吧|可以|懂了|乐|典|绷|急|寄|笑死|哈哈+|[123456]+)$/i;
-const ENGAGING_TOPIC_RE = /[?？吗呢啥怎么为啥为什么谁哪推荐看看试试帮觉得意思好不好]/;
+
+// 只用完整词组。疑问词可以跟在话题之后，求助则要求起句线索，排除“他帮我”“我来推荐一下”。
+const ENGAGING_TOPIC_RE = new RegExp([
+  '为什么|为啥|怎么(?:看(?!都|也)|办|用|做|选|打|走|弄|修|解|改|处理|设置|回事)|咋(?:办|整)',
+  '好不好|行不行|能不能|要不要|有没有|是不是|对不对|可不可以',
+  '(?:什么|啥)(?:意思|情况)|(?:你们?|大家|各位)觉得(?!的)|谁知道|推荐(?:玩|看|吃|用)?(?:什么|哪[个款种])',
+].join('|'));
+const REQUEST_RE = /^(?:(?:我想)?请问|求(?:推荐|帮忙)|(?:群里)?有人知道|(?:请|麻烦|劳烦)?(?:大家|各位|你们?|大佬|有人)?(?:能否?|可以)?(?:给我推荐一下|推荐一下|帮我|帮忙(?!的)))/;
+const INDIRECT_RE = /不(?:知道|清楚|确定|明白)|没(?:有)?(?:想好|决定|弄清楚)|(?:我|已经|终于)知道|看看|试试|不管|无论/;
+const CLAUSE_BREAK_RE = /[，,。；;：:！!\n]+/;
+
+function hasEngagingTopic(text) {
+  if (/[?？]/.test(text)) return true;
+  // 语气词只看消息末尾。“还在吃饭呢”表示进行中，不等同于“那你呢”。
+  const tail = /([吗呢])[啊呀。.!！~～…\s”」]*$/.exec(text);
+  if (tail) {
+    const last = text.slice(0, tail.index).split(CLAUSE_BREAK_RE).at(-1).trim();
+    if (tail[1] === '吗' || !/(?:正在|还在|还没|^我在|着$)/.test(last)) return true;
+  }
+  // 按分句隔离间接疑问，例如“我不知道怎么办，大家觉得怎样”仍是邀请讨论。
+  return text.split(CLAUSE_BREAK_RE).some(part => {
+    const clause = part.trim();
+    if (REQUEST_RE.test(clause)) return true;
+    const cue = ENGAGING_TOPIC_RE.exec(clause);
+    // 只看信号前的引导词：“看看有没有”和“能不能帮我看看”的意图不同。
+    if (!cue) return false;
+    const before = clause.slice(0, cue.index);
+    if (cue[0].startsWith('怎么') && /没(?:有)?$/.test(before)) return false;
+    return !INDIRECT_RE.test(before);
+  });
+}
 
 export function createSilenceJudge(initialConfig = DEFAULT_SILENCE_JUDGE_CONFIG) {
   let config = normalizeSilenceJudgeConfig(initialConfig);
@@ -103,7 +133,7 @@ export function createSilenceJudge(initialConfig = DEFAULT_SILENCE_JUDGE_CONFIG)
     }
 
     // 2. 含问号/求助/讨论意图的句子加分
-    if (ENGAGING_TOPIC_RE.test(cleanText)) {
+    if (hasEngagingTopic(cleanText)) {
       score += 0.22;
       reasons.push('包含讨论/提问信号');
     }

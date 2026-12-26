@@ -531,6 +531,10 @@
                 <button type="button" class="small primary" id="smhOpenaiSaveBtn">保存</button>
                 <button type="button" class="small" id="smhTestBtn">测速</button>
               </div>
+              <div style="flex:1 0 100%">
+                <label class="smh-label"><input type="checkbox" id="smhDisableThinking" aria-describedby="smhThinkingHint" data-no-autosave="1"> 关闭思考模式</label>
+                <div id="smhThinkingHint" class="meta smh-subhint">推荐 GLM-4.7-Flash、Qwen3 等模型开启，可缩短等待、减少空回复。备用模型请单独勾选。</div>
+              </div>
               <details style="flex:1 0 100%;min-width:0">
                 <summary>备用模型（可选，最多 5 个）</summary>
                 <p class="meta">网络错误、超时、429 或 5xx 时顺序重试，共用超时预算。仅添加可信服务。带密钥时须用 HTTPS 或本机回环地址，改址需重填密钥。点击「保存」或「测速」提交列表。</p>
@@ -543,6 +547,7 @@
                     <input type="url" aria-label="备用 Base URL" placeholder="https://…/v1" maxlength="300" data-no-autosave="1">
                     <input type="text" aria-label="备用模型名称" placeholder="模型名称" maxlength="100" data-no-autosave="1">
                     <input type="password" aria-label="备用 API Key" placeholder="独立 API Key（可选）" autocomplete="new-password" maxlength="240" data-no-autosave="1">
+                    <label><input type="checkbox" data-disable-thinking data-no-autosave="1"> 关思考</label>
                     <label><input type="checkbox" data-clear data-no-autosave="1"> 清除密钥</label>
                     <div class="smh-openai-actions">
                       <button type="button" class="small" data-up>上移</button>

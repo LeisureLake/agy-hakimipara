@@ -33,6 +33,64 @@ function loadSidebarLogic() {
   return scope.SidebarNavLogic;
 }
 
+test('silence-judge: 问号、句尾疑问、主动求助与讨论邀请只加分一次', () => {
+  const judge = createSilenceJudge({ mode: 'active', judgeDriver: 'rule-only' });
+  const questions = [
+    '明天上线？', '能一起去吗?', '今天开会吗', '在吗～', '那你呢', '例会改到哪天了呢…',
+    '为什么又断线了', '这次为啥没更新', '这件事你怎么看', '这个怎么办啊', '忘带钥匙咋办',
+    '周末去爬山好不好', '这样行不行', '能不能换一个', '要不要一起去', '有没有人愿意组队',
+    '这个是不是坏了', '这么写对不对', '求推荐一款键盘', '推荐一下入门教程', '帮我看看报错',
+    '麻烦大家帮忙看下', '请问几点关门', '大家觉得要改吗', '你们觉得哪种好',
+    '有人知道怎么设置路由器', '谁知道附近哪有修电脑的地方', '这个词是什么意思', '这是啥意思',
+    '大家周末推荐玩什么联机游戏比较好', '前面的问题解决了，帮我看看这个', '我不知道，你们觉得呢',
+    '能不能帮我看看配置', '要不要试试这个办法', '这个问题有谁知道', '有人能帮忙查一下',
+    '我还在路上，你呢', '这个怎么用', '我想请问一下时间', '周末推荐吃什么', '这道题怎么解',
+    '这个报错怎么处理', '能否帮我找一下', '给我推荐一下小说', '能不能试试这个', '这是怎么回事',
+  ];
+  for (const text of questions) {
+    const { score, reason } = judge.evaluate({ text });
+    assert.match(reason, /包含讨论\/提问信号/, text);
+    assert.equal(score, text.length >= 16 ? 0.78 : text.length >= 8 ? 0.64 : 0.50, text);
+  }
+});
+
+test('silence-judge: 陈述、感叹、转述与句中语气词不加提问分', () => {
+  const judge = createSilenceJudge();
+  const statements = [
+    '我人生中第一个不及格是高二上政治', '我感觉我有可能超过他', '啥也没记住', '没意思', '好吧',
+    '我要主观题大扯特扯了', '今天天气真好', '我觉得不太行', '我也觉得', '这个画面真好看！',
+    '刚才看了一遍', '我再去试试', '我想看看结果', '我收到了系统推送', '这是昨天推荐的电影',
+    '我来推荐一下这本书', '他帮我修好了电脑', '谢谢大家帮忙', '我还在写呢，先不去了',
+    '他问了句在吗就走了', '我正在吃饭呢', '我还没看完呢', '我不知道为什么会这样',
+    '我也不知道怎么办', '我没有想好要不要报名', '我还不确定能不能到', '看看有没有新消息',
+    '没有人知道答案', '我怎么也睡不着', '啥都没发生', '谁都能学会', '哪有那么简单',
+    '这图怎么看都像假的', '我终于知道为什么了', '我先看看有没有更新', '帮忙的人已经到了',
+    '他还在忙着呢', '我想了半天也没想好要不要试试', '你们觉得的好看和我理解的不一样',
+    '最近没怎么用这个软件', '我知道为什么要这样写了', '他说在吗然后就下线了', '今天我来帮忙',
+  ];
+  for (const text of statements) assert.doesNotMatch(judge.evaluate({ text }).reason, /包含讨论\/提问信号/, text);
+  assert.doesNotMatch(judge.evaluate({ text: '好不怎么也没啥'.repeat(10_000) + '呢，后来试试' }).reason, /包含讨论\/提问信号/);
+});
+
+test('silence-judge: 近期对话流中的中等长度陈述留在 hybrid 灰区，真实提问直放', async () => {
+  const judge = createSilenceJudge({ mode: 'active', judgeDriver: 'hybrid' });
+  const seen = [];
+  const evaluate = text => judge.evaluateAsync({
+    text, key: 'group:test', reason: 'random', nowMs: 100_000,
+    recentMessages: [{ isSelf: true, time: 90_000 }],
+    llmJudge: async ({ text }) => { seen.push(text); return { speak: false, confidence: 0.9 }; },
+  });
+  const statement = '我感觉我有可能超过他';
+  const review = await evaluate(statement);
+  assert.equal(review.score, 0.67);
+  assert.equal(review.llmUsed, true);
+  assert.equal(review.blocked, true);
+  const question = await evaluate('这件事你们怎么看');
+  assert.equal(question.score, 0.89);
+  assert.equal(question.blocked, false);
+  assert.deepEqual(seen, [statement]);
+});
+
 test('Small-Model Hub: silenceJudge supports hybrid, llm-all, and rule-only while bypassing all hard triggers', async () => {
   assert.deepEqual(normalizeSilenceJudgeConfig({ mode: 'active', threshold: 0.5, judgeDriver: 'llm-all' }), {
     mode: 'active',
