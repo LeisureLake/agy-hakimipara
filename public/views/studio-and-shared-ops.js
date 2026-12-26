@@ -10,17 +10,31 @@ function fillSharedMemoryForm(cfg) {
   smFormInitialized = true;
 }
 
+const smFilterScopes = {
+  all: { label: '全部' },
+  owner: { label: '主人私密', visibility: 'owner' },
+  public: { label: '公开日常', visibility: 'public' },
+  group_fun: { label: '群聊见闻', category: 'group_fun' },
+  qzone: { label: '空间见闻', category: 'qzone' },
+};
+
+// 旧 Bridge 会忽略未知分类，尤其不能把空间清空请求发给旧的通用清空接口。
+function smAdminPath(action, category) {
+  return `/api/shared-memory/admin/${category === 'qzone' ? 'qzone/' : ''}${action}`;
+}
+
 async function refreshSharedMemory({ fillForm = false } = {}) {
   const box = document.getElementById('smEntryList');
   if (!box) return;
   const reqFilter = smCurrentFilter;
   const seq = ++smListReqSeq;
   try {
+    const { visibility, category } = smFilterScopes[reqFilter];
     const q = new URLSearchParams();
-    if (reqFilter === 'owner' || reqFilter === 'public') q.set('visibility', reqFilter);
-    else if (reqFilter === 'group_fun') q.set('category', 'group_fun');
+    if (visibility) q.set('visibility', visibility);
+    if (category) q.set('category', category);
     q.set('limit', '100');
-    const r = await api('/api/shared-memory/admin/list?' + q.toString());
+    const r = await api(smAdminPath('list', category) + '?' + q.toString());
     if (seq !== smListReqSeq || reqFilter !== smCurrentFilter) return;
     if (!r || !r.ok) {
       box.innerHTML = `<span class="meta err">读取失败：${esc(r?.error || '未知错误')}</span>`;
@@ -37,6 +51,7 @@ async function refreshSharedMemory({ fillForm = false } = {}) {
       event: '📅 近期动态',
       note: '📌 备忘笔记',
       group_fun: '🐾 群聊见闻',
+      qzone: '✨ 空间见闻',
     };
     const frag = typeof document.createDocumentFragment === 'function' ? document.createDocumentFragment() : box;
     if (frag === box) box.replaceChildren();
@@ -166,10 +181,11 @@ document.getElementById('smAddBtn')?.addEventListener('click', async function ()
   }
   this.disabled = true;
   try {
-    const r = await api('/api/shared-memory/admin/upsert', 'POST', {
+    const category = document.getElementById('smNewCat').value;
+    const r = await api(smAdminPath('upsert', category), 'POST', {
       content,
       visibility: document.getElementById('smNewVis').value,
-      category: document.getElementById('smNewCat').value,
+      category,
       pinned: document.getElementById('smNewPinned').checked,
       source: 'console',
     });
@@ -207,22 +223,14 @@ document.querySelectorAll('#smFilterTabs [data-sm-filter]').forEach((btn) => {
 
 document.getElementById('smRefreshBtn')?.addEventListener('click', () => void refreshSharedMemory({ fillForm: false }));
 document.getElementById('smClearBtn')?.addEventListener('click', async () => {
-  const visLabel = smCurrentFilter === 'owner'
-    ? '主人私密'
-    : smCurrentFilter === 'public'
-      ? '公开日常'
-      : smCurrentFilter === 'group_fun'
-        ? '群聊见闻'
-        : '全部';
-  if (!(await uiConfirm(`确定要清空「${visLabel}」跨端共享记忆吗？`))) return;
-  const payload = smCurrentFilter === 'group_fun'
-    ? { visibility: 'all', category: 'group_fun' }
-    : { visibility: (smCurrentFilter === 'owner' || smCurrentFilter === 'public') ? smCurrentFilter : 'all', category: 'all' };
-  const r = await api('/api/shared-memory/admin/clear', 'POST', payload);
+  if (!Object.hasOwn(smFilterScopes, smCurrentFilter)) return;
+  const { label, visibility = 'all', category = 'all' } = smFilterScopes[smCurrentFilter];
+  if (!(await uiConfirm(`确定要清空「${label}」跨端共享记忆吗？`))) return;
+  const r = await api(smAdminPath('clear', category), 'POST', { visibility, category });
   if (r.ok) {
     showConsoleToast(`已清空 ${r.removedCount || 0} 条共享记忆`);
     await refreshSharedMemory();
-  }
+  } else showConsoleToast(r.error || '清空失败');
 });
 
 let __cgAutoSaveTimer = null;

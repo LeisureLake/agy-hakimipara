@@ -1294,6 +1294,7 @@ function renderQzoneSnapshot(data = {}, { fillForm = false } = {}) {
       setChk('qzLinkStudioSelfie', cfg.linkStudioSelfie !== false);
       setVal('qzPostImageMode', cfg.postImageMode || (cfg.linkStudioSelfie === false ? 'none' : 'dynamic'));
       setChk('qzAutoBrowseEnabled', cfg.autoBrowseEnabled === true);
+      setChk('qzFallbackLikeOnAuxError', cfg.fallbackLikeOnAuxError === true);
       setChk('qzRecordSightings', cfg.recordSightingsToSharedMemory !== false);
       setChk('qzReplyToCommentsEnabled', cfg.replyToCommentsEnabled === true);
       setVal('qzCookieMode', cfg.cookieMode || 'onebot');
@@ -1347,6 +1348,7 @@ async function saveQzoneConfigFromUi({ silentToast = false } = {}) {
       linkStudioSelfie: Boolean(document.getElementById('qzLinkStudioSelfie')?.checked),
       postImageMode: document.getElementById('qzPostImageMode')?.value || 'dynamic',
       autoBrowseEnabled: Boolean(document.getElementById('qzAutoBrowseEnabled')?.checked),
+      fallbackLikeOnAuxError: Boolean(document.getElementById('qzFallbackLikeOnAuxError')?.checked),
       recordSightingsToSharedMemory: Boolean(document.getElementById('qzRecordSightings')?.checked),
       replyToCommentsEnabled: Boolean(document.getElementById('qzReplyToCommentsEnabled')?.checked),
       cookieMode: document.getElementById('qzCookieMode')?.value || 'onebot',
@@ -1393,7 +1395,7 @@ document.getElementById('qzSaveConfigBtn')?.addEventListener('click', function (
   if (__qzAutoSaveTimer) { clearTimeout(__qzAutoSaveTimer); __qzAutoSaveTimer = null; }
   void saveQzoneConfigFromUi({ silentToast: false });
 });
-for (const id of ['qzEnabled', 'qzAllowAutoSchedulePost', 'qzLinkStudioSelfie', 'qzPostImageMode', 'qzAutoBrowseEnabled', 'qzRecordSightings', 'qzReplyToCommentsEnabled', 'qzCookieMode', 'qzDailyPostLimit', 'qzMinPostIntervalMin', 'qzDailyInteractLimit', 'qzAutoPostHour', 'qzFriendFilterMode', 'qzInteractStrategy', 'qzCommentProbability', 'qzBrowseActiveHours', 'qzBrowseMinIntervalMin', 'qzBrowseMaxIntervalMin', 'qzBrowseBatchSize', 'qzMaxRepliesPerFeed', 'qzFriendWhitelist', 'qzFriendBlacklist', 'qzManualCookie', 'qzWebhookUrl']) {
+for (const id of ['qzEnabled', 'qzAllowAutoSchedulePost', 'qzLinkStudioSelfie', 'qzPostImageMode', 'qzAutoBrowseEnabled', 'qzFallbackLikeOnAuxError', 'qzRecordSightings', 'qzReplyToCommentsEnabled', 'qzCookieMode', 'qzDailyPostLimit', 'qzMinPostIntervalMin', 'qzDailyInteractLimit', 'qzAutoPostHour', 'qzFriendFilterMode', 'qzInteractStrategy', 'qzCommentProbability', 'qzBrowseActiveHours', 'qzBrowseMinIntervalMin', 'qzBrowseMaxIntervalMin', 'qzBrowseBatchSize', 'qzMaxRepliesPerFeed', 'qzFriendWhitelist', 'qzFriendBlacklist', 'qzManualCookie', 'qzWebhookUrl']) {
   document.getElementById(id)?.addEventListener('change', (ev) => {
     if (ev) ev.__v2AutoSaveHandled = true;
     if (typeof window !== 'undefined' && (window.__qzHydratingForm || window.__v2HydratingForm)) return;
@@ -1456,7 +1458,10 @@ document.getElementById('qzAutoBrowseNowBtn')?.addEventListener('click', async f
   try {
     const r = await api('/api/qzone/action', 'POST', { action: 'auto_browse_now' });
     if (!r?.ok) throw new Error(r?.error || '试刷好友动态失败');
-    if (msgEl) { msgEl.textContent = `已巡逻 ${r.inspected ?? 0} 条动态（点赞 ${r.liked ?? 0}，评论 ${r.commented ?? 0}）`; msgEl.className = 'meta ok'; }
+    if (msgEl) {
+      msgEl.textContent = `已巡逻 ${r.inspected ?? 0} 条动态（点赞 ${r.liked ?? 0}，评论 ${r.commented ?? 0}）` + (r.paused ? '，触发风控，已暂停' : '');
+      msgEl.className = r.paused ? 'meta err' : 'meta ok';
+    }
     await loadQzoneStatus({ fillForm: false });
   } catch (err) {
     if (msgEl) { msgEl.textContent = String(err?.message ?? err); msgEl.className = 'meta err'; }

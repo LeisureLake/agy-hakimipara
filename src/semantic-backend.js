@@ -248,7 +248,7 @@ export function computeLocalSemanticVector(text, dim = 256) {
  */
 export function parseStrictJsonObject(rawText) {
   const s = String(rawText ?? '').trim();
-  if (!s) throw new Error('模型返回为空');
+  if (!s) throw new SyntaxError('模型返回为空');
   const fenced = /```(?:json)?\s*([\s\S]*?)```/i.exec(s);
   const candidate = fenced ? fenced[1].trim() : s;
   try {
@@ -263,7 +263,7 @@ export function parseStrictJsonObject(rawText) {
     const parsed = JSON.parse(sliced);
     if (parsed && typeof parsed === 'object' && !Array.isArray(parsed)) return parsed;
   }
-  throw new Error(`无法解析模型 JSON 输出: ${s.slice(0, 80)}`);
+  throw new SyntaxError('无法解析模型 JSON 输出');
 }
 
 /**
@@ -300,6 +300,7 @@ function buildApiUrl(baseUrl, suffixPath) {
 export function createSemanticAuxClient({
   getConfig,
   antigravityChatFn = null,
+  antigravityReadyFn = null,
   fetchImpl = fetch,
   log = () => {},
 } = {}) {
@@ -332,7 +333,7 @@ export function createSemanticAuxClient({
           && entry.model === channel.model && entry.apiKey === channel.apiKey)) continue;
       }
       const remaining = deadline - performance.now();
-      if (remaining <= 0) throw new Error('OpenAI Chat 总请求超时');
+      if (remaining <= 0) throw Object.assign(new Error('OpenAI Chat 总请求超时'), { timedOut: true });
       const budget = Math.ceil(remaining / (channels.length - index));
       const { model, position } = channel;
       const label = `[semantic-aux] #${position} ${model.replace(/[\r\n]/g, ' ')}`;
@@ -372,7 +373,9 @@ export function createSemanticAuxClient({
     } catch (err) {
       const timedOut = controller.signal.aborted || err?.name === 'TimeoutError' || err?.name === 'AbortError';
       // 不输出请求头、供应商错误正文或可能携带密钥的底层异常。
-      throw Object.assign(new Error(timedOut ? 'OpenAI Chat 请求超时' : 'OpenAI Chat 网络错误'), { retryable: true });
+      throw Object.assign(new Error(timedOut ? 'OpenAI Chat 请求超时' : 'OpenAI Chat 网络错误'), {
+        retryable: true, timedOut, code: timedOut ? 'ETIMEDOUT' : 'NETWORK_ERROR',
+      });
     } finally {
       clearTimeout(timer);
     }
@@ -383,7 +386,7 @@ export function createSemanticAuxClient({
       });
     }
     let json;
-    try { json = JSON.parse(text); } catch { throw new Error('OpenAI Chat 响应不是有效 JSON'); }
+    try { json = JSON.parse(text); } catch { throw new SyntaxError('OpenAI Chat 响应不是有效 JSON'); }
     return String(json?.choices?.[0]?.message?.content ?? json?.message?.content ?? '');
   }
 
@@ -415,7 +418,7 @@ export function createSemanticAuxClient({
 
   function parseChatJson(raw) {
     try { return parseStrictJsonObject(raw); }
-    catch { throw new Error(raw ? '无法解析模型 JSON 输出' : '模型返回为空'); }
+    catch { throw new SyntaxError(raw ? '无法解析模型 JSON 输出' : '模型返回为空'); }
   }
 
   async function embedText(text, { timeoutMs, configOverride = null } = {}) {
@@ -886,6 +889,12 @@ export function createSemanticAuxClient({
   return {
     getConfig: readCfg,
     chat,
+    async isChatReady({ force = false } = {}) {
+      const cfg = readCfg();
+      if (!cfg.enabled) return false;
+      if (cfg.backend === 'openai-compatible') return URL.canParse(cfg.openaiBaseUrl);
+      return typeof antigravityChatFn === 'function' && (!antigravityReadyFn || await antigravityReadyFn({ force }));
+    },
     chatJson,
     embedText,
     judgeSilenceWithLlm,

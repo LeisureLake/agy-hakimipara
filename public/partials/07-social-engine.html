@@ -1523,7 +1523,14 @@
           <input type="checkbox" id="qzAutoBrowseEnabled">
           <div>
             <strong>拟人化低频自主刷好友动态与点赞/评论互动</strong>
-            <div class="meta">默认关闭（0 请求 0 Token）；开启后在活跃时段随机巡逻好友说说并按人设自然点赞或简短评论。</div>
+            <div class="meta">开启后在活跃时段浏览好友动态。小模型按人设决定是否点赞，评论概率只决定是否允许评论。</div>
+          </div>
+        </label>
+        <label class="bili-switch-item">
+          <input type="checkbox" id="qzFallbackLikeOnAuxError">
+          <div>
+            <strong>无小模型或判定失败时自动点赞</strong>
+            <div class="meta">默认关闭，判定失败后下轮再试一次。开启后遇到故障只点赞，不评论。模型主动跳过时仍不点赞。</div>
           </div>
         </label>
         <label class="bili-switch-item">
@@ -1590,8 +1597,8 @@
         <div style="flex:0 0 170px">
           <label for="qzInteractStrategy">自主互动策略</label>
           <select id="qzInteractStrategy">
-            <option value="like_and_comment">点赞 + 概率评论</option>
-            <option value="like_only">仅点赞不评论</option>
+            <option value="like_and_comment">按需点赞，可评论</option>
+            <option value="like_only">按需点赞，不评论</option>
           </select>
         </div>
         <div style="flex:0 0 105px">
