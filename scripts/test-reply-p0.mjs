@@ -8,6 +8,17 @@ import { dispatchExtensionHook } from '../src/extensions/loader-helpers.js';
 const question = '周末你还记得我们上个月在河边一起讨论的那台夜景摄影相机叫什么名字吗？';
 const options = { lastMessageText: question, smartMerge: true, adaptiveQuestions: true, punctFastMs: 220 };
 
+test('single complete long questions without punctuation use the same short window', () => {
+  const opts = { ...options, lastMessageText: question.slice(0, -1) };
+  assert.equal(privateWait(opts), 120);
+  assert.equal(groupWait({ ...opts, isGroup:true, reason:'atMention' }), 150);
+  for (const extra of [{ hasMedia:true }, { isBurstContinuation:true }, { cadenceStyle:'burst' },
+    { accelerateQuestions:false }, { smartMerge:false }, { adaptiveQuestions:false },
+    { lastMessageText:'还有呢？' + opts.lastMessageText }, { lastMessageText:opts.lastMessageText + '然后，' }]) {
+    assert.ok(privateWait({ ...opts, ...extra }) >= 220);
+  }
+});
+
 test('speed up complete direct questions without overriding explicit or burst windows', () => {
   assert.equal(privateWait(options), 120);
   assert.equal(groupWait({ ...options, isGroup:true, reason:'atMention' }), 150);

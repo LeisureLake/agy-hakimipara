@@ -30,9 +30,12 @@ export function createUserCadenceLearner({ maxUsers = 512 } = {}) {
 
   function observe(userId, nowMs = Date.now()) {
     const uid = String(userId ?? '').trim();
-    if (!uid || !(nowMs > 0)) return null;
+    if (!uid || !Number.isFinite(nowMs) || !(nowMs > 0)) return null;
     const prev = users.get(uid);
-    if (!prev) {
+    if (prev && nowMs <= prev.lastAt) return prev;
+    // Discard stale typing habits after a conversation break.
+    if (!prev || nowMs - prev.lastAt > 180_000) {
+      users.delete(uid);
       if (users.size >= cap) {
         const oldestKey = users.keys().next().value;
         if (oldestKey !== undefined) users.delete(oldestKey);
@@ -185,7 +188,10 @@ function isCompleteQuestion(text) {
 function completeQuestionWait(text, budget, privateChat, accelerate, adaptive) {
   if (!accelerate || !adaptive || Number(budget) !== DEFAULT_PUNCT_FAST_WAIT_MS) return budget;
   const body = String(text ?? '').trim();
-  if (body.length < 29 || body.length > 100 || !/[?？]$/u.test(body)
+  const explicit = /[?？]$/u.test(body);
+  if (!explicit && (!isCompleteQuestion(body) || /[?？。！!；;]|https?:/iu.test(body)
+    || !/(?:吗|好不好|行不行|怎么样|怎么办)$/u.test(body))) return budget;
+  if (body.length < 29 || body.length > 100
       || /[\r\n]|https?:|^[/。]|[?？].+[?？]$/u.test(body) || looksLikeUnfinished(body)) return budget;
   return Math.min(budget, privateChat ? 120 : 150);
 }

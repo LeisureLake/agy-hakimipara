@@ -875,7 +875,10 @@ export function createWakeSchedulerRuntime({
       && !wakeRateLimitV2(key, 'atMention', st, Date.now()).waitMs;
   }
 
+  const pendingPrewarms = new WeakMap();
   function armPendingWakeTimerV2(key, st, delayMs, fallbackReason, direct = null) {
+    clearTimeout(pendingPrewarms.get(st));
+    pendingPrewarms.delete(st);
     if (st.pendingWakeTimer) {
       clearTimeout(st.pendingWakeTimer);
       st.pendingWakeTimer = null;
@@ -925,9 +928,12 @@ export function createWakeSchedulerRuntime({
       && cleanDelay >= 45 && /^(?:private|atMention|nameMention|direct|poke|question|speaker|keyword|anyMessage)(?:[:@]|$)/.test(fallbackReason)) {
       const timer = st.pendingWakeTimer;
       const prewarmLeadDelay = cleanDelay <= 620 ? 15 : Math.max(45, cleanDelay - 500);
-      setTimeout(() => {
+      const prewarmTimer = setTimeout(() => {
+        pendingPrewarms.delete(st);
         if (timer === st.pendingWakeTimer) void prepareDuringMerge(key, st, fallbackReason, timer, prepTicket).catch(() => {});
-      }, prewarmLeadDelay).unref?.();
+      }, prewarmLeadDelay);
+      pendingPrewarms.set(st, prewarmTimer);
+      prewarmTimer.unref?.();
     }
   }
 
@@ -1012,12 +1018,12 @@ export function createWakeSchedulerRuntime({
       && cfg.socialV2?.fastPath?.enabled !== false
       && cfg.socialV2?.fastPath?.smartMergeCadence === true;
     const latestMsg = cadence ? latestIncomingV2(cadence) : null;
-    if (smartMergeEnabled && latestMsg?.userId && !latestMsg.isSelf && latestMsg.receivedAt > 0) {
-      userCadenceLearner.observe(latestMsg.userId, latestMsg.receivedAt);
+    let cadenceStyle = 'unknown';
+    if (smartMergeEnabled && latestMsg?.userId && !latestMsg.isSelf && !latestMsg.recalled && latestMsg.receivedAt > 0) {
+      const sender = JSON.stringify([key, String(latestMsg.userId)]);
+      userCadenceLearner.observe(sender, latestMsg.receivedAt);
+      cadenceStyle = userCadenceLearner.getHint(sender).style;
     }
-    const cadenceStyle = (smartMergeEnabled && latestMsg?.userId)
-      ? userCadenceLearner.getHint(latestMsg.userId).style
-      : 'unknown';
     const hasMedia = Boolean(latestMsg?.hasMedia || latestMsg?.media?.length);
     const isBurstContinuation = Boolean((cadence?.unread?.length || 0) >= 2);
     const rawPunctFast = Number(cfg.socialV2?.wake?.punctFastWaitMs);
