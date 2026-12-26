@@ -1,9 +1,11 @@
 import { spawn, execFile } from 'node:child_process';
 import fs from 'node:fs';
 import http from 'node:http';
+import https from 'node:https';
 import net from 'node:net';
 import os from 'node:os';
 import path from 'node:path';
+import tls from 'node:tls';
 import { fileURLToPath } from 'node:url';
 import { appendStoreLog, loadStore, updateStore } from './store.mjs';
 
@@ -259,10 +261,7 @@ export async function stopHungSnowLuma(dirPath) {
     "  $exeNorm = if ($exe) { $exe.Replace('/', $sep) } else { '' }",
     "  $cmdNorm = if ($cmd) { $cmd.Replace('/', $sep) } else { '' }",
     "  $matchExe = $exeNorm -and $exeNorm.StartsWith($dirPrefix, [System.StringComparison]::OrdinalIgnoreCase)",
-    "  $tokens = [regex]::Matches($cmd, '(?:\"([^\"]+)\"|(\S+))') | ForEach-Object { if ($_.Groups[1].Success) { $_.Groups[1].Value } else { $_.Groups[2].Value } }",
-    "  $entryArg = ''; for ($ti = 1; $ti -lt $tokens.Count; $ti++) { $tk = [string]$tokens[$ti]; if (-not $tk) { continue }; if ($tk.StartsWith('-')) { if ($tk -in @('-r','--require','--import','--loader') -and ($ti + 1) -lt $tokens.Count) { $ti++ }; continue }; $entryArg = $tk; break }",
-    "  $entryNorm = if ($entryArg) { $entryArg.Replace('/', $sep) } else { '' }",
-    "  $matchCmd = $entryNorm -and $entryNorm.StartsWith($dirPrefix, [System.StringComparison]::OrdinalIgnoreCase) -and $entryNorm.EndsWith(($sep + 'index.mjs'), [System.StringComparison]::OrdinalIgnoreCase)",
+    "  $matchCmd = $cmdNorm -and ($cmdNorm.IndexOf($dirPrefix, [System.StringComparison]::OrdinalIgnoreCase) -ge 0) -and ($cmd -match 'index\\.mjs')",
     "  if ($matchExe -or $matchCmd) {",
     "    Stop-Process -Id $p.ProcessId -Force -ErrorAction SilentlyContinue",
     "    $killed += [int]$p.ProcessId",
@@ -473,6 +472,360 @@ export async function sendCrossPlatformAlert({ targetKey, message }) {
     targetKey: key,
     error: res.error || null,
   };
+}
+
+// ── 梯子（代理）检测 + 绕过代理直连 OneBot 发消息（断开 Google 仍可独立运行） ──
+
+function readOneBotEndpoint() {
+  const dataDir = resolveHakimiDataDir();
+  let httpUrl = '';
+  let token = '';
+  let ownerQQ = '';
+  try {
+    const cfgRaw = fs.readFileSync(path.join(dataDir, 'config.json'), 'utf8').replace(/^\uFEFF/, '');
+    const parsed = JSON.parse(cfgRaw);
+    const ob = parsed?.onebot || {};
+    httpUrl = String(ob.httpUrl || '').trim().replace(/\/+$/, '');
+    token = String(ob.httpAccessToken || ob.accessToken || '').trim();
+    if (parsed?.ownerQQ !== undefined && parsed?.ownerQQ !== null) {
+      ownerQQ = String(parsed.ownerQQ).trim();
+    }
+  } catch {}
+  if (!httpUrl) {
+    try {
+      const st = loadStore();
+      const port = Number(st?.builtins?.snowluma?.onebotHttpPort) || 3000;
+      httpUrl = `http://127.0.0.1:${port}`;
+    } catch {
+      httpUrl = 'http://127.0.0.1:3000';
+    }
+  }
+  return { httpUrl, token, ownerQQ };
+}
+
+export function getOneBotPublicInfo() {
+  const ep = readOneBotEndpoint();
+  return {
+    httpUrl: ep.httpUrl,
+    hasToken: Boolean(ep.token),
+    ownerQQ: ep.ownerQQ,
+  };
+}
+
+/**
+ * 绕过一切环境变量与系统代理，直接调用本地 OneBot v11 HTTP 接口发送私聊消息。
+ * 完全不依赖 Google / Antigravity LLM，断梯子时只要本地 OneBot 与国内 QQ 在线即可发出报警。
+ */
+export function sendDirectOneBotPrivateMessage({ userId, message, timeoutMs = 8000 } = {}) {
+  const ep = readOneBotEndpoint();
+  const targetStr = String(userId || ep.ownerQQ || '').trim();
+  const cleanMsg = String(message || '').trim().slice(0, 800);
+  if (!/^[1-9]\d{4,12}$/.test(targetStr)) {
+    return Promise.resolve({ ok: false, error: `无效的目标 QQ 号: ${targetStr || '未配置'}` });
+  }
+  if (!cleanMsg) {
+    return Promise.resolve({ ok: false, error: '消息内容不能为空' });
+  }
+  let parsedUrl;
+  try {
+    parsedUrl = new URL(`${ep.httpUrl}/send_private_msg`);
+  } catch {
+    return Promise.resolve({ ok: false, error: `无效的 OneBot HTTP 地址: ${ep.httpUrl}` });
+  }
+  const client = parsedUrl.protocol === 'https:' ? https : http;
+  const payload = Buffer.from(
+    JSON.stringify({ user_id: Number(targetStr), message: cleanMsg }),
+    'utf8',
+  );
+  const headers = {
+    'content-type': 'application/json',
+    'content-length': payload.length,
+    ...(ep.token ? { authorization: `Bearer ${ep.token}` } : {}),
+  };
+
+  return new Promise((resolve) => {
+    let settled = false;
+    const finish = (res) => {
+      if (settled) return;
+      settled = true;
+      resolve(res);
+    };
+    try {
+      const req = client.request(
+        {
+          protocol: parsedUrl.protocol,
+          hostname: parsedUrl.hostname,
+          port: parsedUrl.port || (parsedUrl.protocol === 'https:' ? 443 : 80),
+          path: parsedUrl.pathname + parsedUrl.search,
+          method: 'POST',
+          agent: false, // 强制直连，不复用或走任何代理 agent
+          headers,
+          timeout: Math.max(2000, Number(timeoutMs) || 8000),
+        },
+        (res) => {
+          let raw = '';
+          res.setEncoding('utf8');
+          res.on('data', (chunk) => {
+            if (raw.length < 32768) raw += chunk;
+          });
+          res.on('end', () => {
+            const code = res.statusCode || 0;
+            let json = null;
+            try { json = raw.trim() ? JSON.parse(raw) : {}; } catch {}
+            if (code < 200 || code >= 300) {
+              finish({ ok: false, statusCode: code, error: json?.wording || json?.message || `HTTP ${code}` });
+              return;
+            }
+            if (json && ((json.status && json.status !== 'ok') || (json.retcode !== undefined && json.retcode !== 0))) {
+              finish({
+                ok: false,
+                statusCode: code,
+                error: `OneBot retcode=${json.retcode}: ${json.wording || json.message || json.status}`,
+              });
+              return;
+            }
+            finish({
+              ok: true,
+              statusCode: code,
+              targetQQ: targetStr,
+              messageId: json?.data?.message_id ?? null,
+              httpUrl: ep.httpUrl,
+            });
+          });
+        },
+      );
+      req.on('timeout', () => {
+        req.destroy();
+        finish({ ok: false, statusCode: 0, error: 'onebot_timeout' });
+      });
+      req.on('error', (err) => {
+        finish({ ok: false, statusCode: 0, error: err?.message || String(err) });
+      });
+      req.write(payload);
+      req.end();
+    } catch (err) {
+      finish({ ok: false, statusCode: 0, error: err?.message || String(err) });
+    }
+  });
+}
+
+function parseProxyServerString(rawServer) {
+  const s = String(rawServer || '').trim();
+  if (!s) return '';
+  let picked = s;
+  if (s.includes('=')) {
+    const map = {};
+    for (const part of s.split(';')) {
+      const idx = part.indexOf('=');
+      if (idx > 0) {
+        map[part.slice(0, idx).trim().toLowerCase()] = part.slice(idx + 1).trim();
+      }
+    }
+    picked = map.https || map.http || '';
+  }
+  if (!picked) return '';
+  if (!/^[a-z]+:\/\//i.test(picked)) {
+    picked = `http://${picked}`;
+  }
+  try {
+    const u = new URL(picked);
+    if (!u.hostname) return '';
+    return u.toString();
+  } catch {
+    return '';
+  }
+}
+
+async function resolveCurrentSystemProxy(targetUrlStr) {
+  const envRaw = String(process.env.HTTPS_PROXY || process.env.https_proxy || process.env.HTTP_PROXY || process.env.http_proxy || process.env.ALL_PROXY || process.env.all_proxy || '').trim();
+  if (envRaw) {
+    const noProxy = String(process.env.NO_PROXY || process.env.no_proxy || '').trim();
+    if (noProxy) {
+      try {
+        const host = new URL(targetUrlStr).hostname.toLowerCase();
+        const bypassed = noProxy.split(',').map((x) => x.trim().toLowerCase()).filter(Boolean)
+          .some((rule) => rule === '*' || host === rule || (rule.startsWith('.') && host.endsWith(rule)) || host.endsWith(`.${rule}`));
+        if (bypassed) return '';
+      } catch {}
+    }
+    const parsedEnv = parseProxyServerString(envRaw);
+    if (parsedEnv) return parsedEnv;
+  }
+
+  if (process.platform !== 'win32') return '';
+  const res = await execFileAsync(
+    'reg.exe',
+    ['query', 'HKCU\\Software\\Microsoft\\Windows\\CurrentVersion\\Internet Settings'],
+    { timeout: 2500 },
+  );
+  if (!res.ok || !res.stdout) return '';
+  const enableMatch = res.stdout.match(/^\s*ProxyEnable\s+REG_DWORD\s+0x([0-9a-f]+)/im);
+  const enabled = enableMatch ? parseInt(enableMatch[1], 16) === 1 : false;
+  if (!enabled) return '';
+  const serverMatch = res.stdout.match(/^\s*ProxyServer\s+REG_SZ\s+(.+)$/im);
+  if (!serverMatch) return '';
+  return parseProxyServerString(serverMatch[1]);
+}
+
+function checkHttpsViaHttpProxy(targetUrl, proxyUrl, timeoutMs) {
+  const startedAt = Date.now();
+  const targetPort = Number(targetUrl.port) || 443;
+  const proxyHost = proxyUrl.hostname;
+  const proxyPort = Number(proxyUrl.port) || 80;
+  const reqPath = `${targetUrl.pathname || '/'}${targetUrl.search || ''}`;
+
+  return new Promise((resolve) => {
+    let settled = false;
+    let connectReq = null;
+    let tlsSocket = null;
+    let innerReq = null;
+    const finish = (out) => {
+      if (settled) return;
+      settled = true;
+      clearTimeout(totalTimer);
+      try { innerReq?.destroy(); } catch {}
+      try { tlsSocket?.destroy(); } catch {}
+      try { connectReq?.destroy(); } catch {}
+      resolve({ ...out, latencyMs: Date.now() - startedAt, viaProxy: proxyUrl.host });
+    };
+    const totalTimer = setTimeout(() => finish({ ok: false, statusCode: 0, error: 'timeout' }), timeoutMs);
+
+    try {
+      const headers = { Host: `${targetUrl.hostname}:${targetPort}` };
+      if (proxyUrl.username) {
+        const auth = `${decodeURIComponent(proxyUrl.username)}:${decodeURIComponent(proxyUrl.password || '')}`;
+        headers['Proxy-Authorization'] = `Basic ${Buffer.from(auth).toString('base64')}`;
+      }
+      connectReq = http.request({
+        hostname: proxyHost,
+        port: proxyPort,
+        method: 'CONNECT',
+        path: `${targetUrl.hostname}:${targetPort}`,
+        headers,
+        agent: false,
+      });
+      connectReq.on('error', (err) => finish({ ok: false, statusCode: 0, error: `proxy_error: ${err?.message || err}` }));
+      connectReq.on('connect', (res, socket) => {
+        if ((res.statusCode || 0) < 200 || (res.statusCode || 0) >= 300) {
+          socket.destroy();
+          finish({ ok: false, statusCode: res.statusCode || 0, error: `proxy_connect_http_${res.statusCode}` });
+          return;
+        }
+        tlsSocket = tls.connect({
+          socket,
+          servername: targetUrl.hostname,
+        });
+        tlsSocket.on('error', (err) => finish({ ok: false, statusCode: 0, error: `tls_error: ${err?.message || err}` }));
+        const remainingMs = Math.max(800, timeoutMs - (Date.now() - startedAt));
+        innerReq = https.request({
+          hostname: targetUrl.hostname,
+          port: targetPort,
+          path: reqPath,
+          method: 'GET',
+          createConnection: () => tlsSocket,
+          agent: false,
+          headers: {
+            'User-Agent': 'Mozilla/5.0 HakimiProxyMonitor/1.2',
+            'Cache-Control': 'no-cache',
+            Connection: 'close',
+          },
+          timeout: remainingMs,
+        }, (innerRes) => {
+          const code = innerRes.statusCode || 0;
+          innerRes.resume();
+          if (code === 204 || code === 200) {
+            finish({ ok: true, statusCode: code, error: null });
+          } else {
+            finish({ ok: false, statusCode: code, error: `HTTP ${code}` });
+          }
+        });
+        innerReq.on('timeout', () => finish({ ok: false, statusCode: 0, error: 'timeout' }));
+        innerReq.on('error', (err) => finish({ ok: false, statusCode: 0, error: err?.message || String(err) }));
+        innerReq.end();
+      });
+      connectReq.end();
+    } catch (err) {
+      finish({ ok: false, statusCode: 0, error: err?.message || String(err) });
+    }
+  });
+}
+
+function checkUrlDirect(targetUrl, timeoutMs) {
+  const startedAt = Date.now();
+  const isHttps = targetUrl.protocol === 'https:';
+  const client = isHttps ? https : http;
+  return new Promise((resolve) => {
+    let settled = false;
+    const finish = (out) => {
+      if (settled) return;
+      settled = true;
+      resolve({ ...out, latencyMs: Date.now() - startedAt, viaProxy: '' });
+    };
+    try {
+      const req = client.request(
+        {
+          protocol: targetUrl.protocol,
+          hostname: targetUrl.hostname,
+          port: targetUrl.port || (isHttps ? 443 : 80),
+          path: `${targetUrl.pathname || '/'}${targetUrl.search || ''}`,
+          method: 'GET',
+          agent: false,
+          timeout: timeoutMs,
+          headers: {
+            'User-Agent': 'Mozilla/5.0 HakimiProxyMonitor/1.2',
+            'Cache-Control': 'no-cache',
+            Connection: 'close',
+          },
+        },
+        (res) => {
+          const code = res.statusCode || 0;
+          res.resume();
+          if (code === 204 || code === 200) {
+            finish({ ok: true, statusCode: code, error: null });
+          } else {
+            finish({ ok: false, statusCode: code, error: `HTTP ${code}` });
+          }
+        },
+      );
+      req.on('timeout', () => {
+        req.destroy();
+        finish({ ok: false, statusCode: 0, error: 'timeout' });
+      });
+      req.on('error', (err) => {
+        finish({ ok: false, statusCode: 0, error: err?.message || String(err) });
+      });
+      req.end();
+    } catch (err) {
+      finish({ ok: false, statusCode: 0, error: err?.message || String(err) });
+    }
+  });
+}
+
+export async function checkGoogleConnectivity({
+  url = 'https://www.google.com/generate_204',
+  timeoutMs = 5000,
+} = {}) {
+  let targetUrl;
+  try {
+    targetUrl = new URL(String(url || 'https://www.google.com/generate_204').trim());
+  } catch {
+    return { ok: false, statusCode: 0, latencyMs: 0, viaProxy: '', error: `无效检测地址: ${url}` };
+  }
+  const safeTimeout = Math.max(1500, Math.min(30000, Number(timeoutMs) || 5000));
+  let proxyStr = '';
+  try {
+    proxyStr = await resolveCurrentSystemProxy(targetUrl.toString());
+  } catch {}
+
+  if (proxyStr && targetUrl.protocol === 'https:') {
+    try {
+      const proxyUrl = new URL(proxyStr);
+      if (proxyUrl.protocol === 'http:' || proxyUrl.protocol === 'https:') {
+        return await checkHttpsViaHttpProxy(targetUrl, proxyUrl, safeTimeout);
+      }
+    } catch {}
+  }
+  return checkUrlDirect(targetUrl, safeTimeout);
 }
 
 function parseArgString(raw) {
