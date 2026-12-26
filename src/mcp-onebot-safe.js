@@ -341,6 +341,8 @@ function normalizeWakeArguments(config) {
   return next;
 }
 
+// 独立 MCP 客户端不加载账本或检索模块。协议测试会核对这里与账本的分类一致。
+const SHARED_MEMORY_CATEGORIES = ['preference', 'event', 'note', 'group_fun', 'qzone'];
 const SHARED_MEMORY_KEY_TOOLS = new Set(['qq_shared_memory_list', 'qq_shared_memory_add']);
 const RAW_OWNER_QQ_FOR_MCP = cfg.ownerQQ != null && String(cfg.ownerQQ).trim() !== '' ? String(cfg.ownerQQ).trim() : '';
 const RAW_OWNER_WX_FOR_MCP = resolveOwnerWechatUidForMcp(cfg);
@@ -1923,7 +1925,7 @@ if (!RAW_SELF_KEY_ENV && !BOUND_AGENT_TOKEN_ENV) {
     '【仅限 Antigravity 桌面 IDE 编程窗口调用 · 严禁在任何 QQ/微信/B站 聊天会话（含主人私聊）调用】在无会话 key 的桌面 IDE 窗口中读取与哈基米猫猫、桌面桌宠实时共用的「跨端共享记忆账本」（含主人私密记忆 owner、公开日常记忆 public 及群聊见闻 group_fun）。若当前上下文带有【目标会话】key（如 qq:private:* / qq:group:* / wechat:* / bili-dm:*），绝对禁止调用本工具，必须改调 qq_shared_memory_list！',
     {
       visibility: z.enum(['all', 'owner', 'public']).optional().describe('筛选可见层：all（默认）、owner（主人私密）、public（公开日常）'),
-      category: z.enum(['all', 'preference', 'event', 'note', 'group_fun']).optional().describe('筛选分类：group_fun 为猫猫在群聊记录的趣事'),
+      category: z.enum(['all', ...SHARED_MEMORY_CATEGORIES]).optional().describe('筛选分类：group_fun 为群聊见闻，qzone 为空间见闻'),
       keyword: z.string().optional().describe('可选搜索关键词'),
       limit: z.number().int().min(1).max(100).optional().describe('返回条数，默认 50'),
     },
@@ -1948,7 +1950,7 @@ if (!RAW_SELF_KEY_ENV && !BOUND_AGENT_TOKEN_ENV) {
     {
       content: z.string().min(1).max(360).describe('要同步给哈基米记住的内容（简明扼要的一句话）'),
       visibility: z.enum(['owner', 'public']).optional().describe('可见范围：owner（默认，仅主人私聊与桌面互通）或 public（公开群聊也可提及的脱敏日常）'),
-      category: z.enum(['preference', 'event', 'note', 'group_fun']).optional().describe('分类：preference（喜好约定）、event（近期动态）、note（备忘）'),
+      category: z.enum(SHARED_MEMORY_CATEGORIES).optional().describe('分类：preference（喜好约定）、event（近期动态）、note（备忘）、group_fun（群聊见闻）、qzone（空间见闻）'),
       pinned: z.boolean().optional().describe('是否置顶常驻（不随容量淘汰），默认 false'),
     },
     async ({ content, visibility = 'owner', category = 'note', pinned = false }) => {
@@ -2021,7 +2023,7 @@ server.tool(
     token: z.string().describe('当前会话令牌'),
     content: z.string().min(1).max(360).describe('简明记录内容（勿包含任何隐私或凭据）'),
     visibility: z.enum(['owner', 'public']).optional().describe('可见层（群聊会话会被服务端强制锁定为 public）'),
-    category: z.enum(['preference', 'event', 'note', 'group_fun']).optional().describe('分类'),
+    category: z.enum(SHARED_MEMORY_CATEGORIES).optional().describe('分类'),
   },
   async ({ key, token, content, visibility, category }) => {
     const denied = sharedMemoryKeyGuard(key);

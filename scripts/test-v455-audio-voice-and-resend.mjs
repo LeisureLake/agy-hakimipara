@@ -843,13 +843,15 @@ test('Issue #198: Qzone list_friend_feeds (HTML/JSON + whitelist fallback), frie
     sm.upsert({
       content: '刷空间看到阿杰去吃烤肉了',
       visibility: 'public',
-      category: 'daily',
+      category: 'qzone',
       source: 'qzone_plaza',
       pinned: false,
       canWriteOwner: false,
     });
     const pubItems = sm.query({ canReadOwner: false, visibility: 'public' }).items;
     assert.equal(pubItems.length, 1);
+    assert.equal(pubItems[0].category, 'qzone');
+    assert.equal(sm.query({ category: 'group_fun' }).totalVisible, 0);
     assert.match(pubItems[0].content, /阿杰去吃烤肉/);
   } finally {
     fs.rmSync(tmpDir, { recursive: true, force: true, maxRetries: 6, retryDelay: 100 });

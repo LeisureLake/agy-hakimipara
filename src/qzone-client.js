@@ -35,6 +35,7 @@ export const DEFAULT_QZONE_CONFIG = Object.freeze({
   browseMaxIntervalMin: 90,
   browseBatchSize: 5,
   interactStrategy: 'like_and_comment', // 'like_only' | 'like_and_comment'
+  fallbackLikeOnAuxError: false,
   commentProbability: 0.35,
   recordSightingsToSharedMemory: true,
   replyToCommentsEnabled: false,
@@ -463,6 +464,9 @@ export function normalizeQzoneConfig(raw = {}, prev = DEFAULT_QZONE_CONFIG) {
     interactStrategy: ['like_only', 'like_and_comment'].includes(String(src.interactStrategy ?? base.interactStrategy ?? 'like_and_comment').trim().toLowerCase())
       ? String(src.interactStrategy ?? base.interactStrategy ?? 'like_and_comment').trim().toLowerCase()
       : 'like_and_comment',
+    fallbackLikeOnAuxError: src.fallbackLikeOnAuxError !== undefined
+      ? src.fallbackLikeOnAuxError === true
+      : base.fallbackLikeOnAuxError === true,
     commentProbability: (() => {
       const rawP = Number(src.commentProbability ?? base.commentProbability ?? DEFAULT_QZONE_CONFIG.commentProbability);
       return Number.isFinite(rawP) ? Math.min(1, Math.max(0, Math.round(rawP * 100) / 100)) : DEFAULT_QZONE_CONFIG.commentProbability;

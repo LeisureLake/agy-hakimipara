@@ -103,9 +103,16 @@ export function createSharedMemoryAndGenericRoutes(ctx) {
       }
       if (req.method === 'POST' && url.pathname === '/api/shared-memory/admin/clear') {
         const body = await readBody();
-        const vis = body?.visibility || 'all';
-        const cat = body?.category || 'all';
+        if (!body || (!Object.hasOwn(body, 'visibility') && !Object.hasOwn(body, 'category'))) {
+          sendJson({ ok: false, error: '请指定共享记忆清空范围' }, 400, { safeError: true });
+          return true;
+        }
+        const { visibility: vis = 'all', category: cat = 'all' } = body;
         const r = sharedMemory.clear({ visibility: vis, category: cat, canWriteOwner: true });
+        if (!r.ok) {
+          sendJson(r, 400, { safeError: true });
+          return true;
+        }
         log(`控制台：已清空跨端共享记忆 (visibility=${vis}, category=${cat}, 共 ${r.removedCount} 条)`);
         sendJson(r);
         return true;

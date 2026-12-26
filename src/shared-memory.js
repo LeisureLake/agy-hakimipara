@@ -19,7 +19,13 @@ import { SENSITIVE_RE } from './sensitive.js';
 import { rankByBm25, selectHybridMemories } from './bm25-search.js';
 
 export const SHARED_MEMORY_VISIBILITY = Object.freeze(['owner', 'public']);
-export const SHARED_MEMORY_CATEGORIES = Object.freeze(['preference', 'event', 'note', 'group_fun']);
+export const SHARED_MEMORY_CATEGORIES = Object.freeze(['preference', 'event', 'note', 'group_fun', 'qzone']);
+
+function normalizeCategory(category, source, fallback) {
+  const value = SHARED_MEMORY_CATEGORIES.includes(category) ? category : fallback;
+  // 旧版刷空间写入的 daily 曾回退为 group_fun。其他来源和手工分类保持原样。
+  return source === 'qzone_plaza' && value === 'group_fun' ? 'qzone' : value;
+}
 
 export const DEFAULT_SHARED_MEMORY_CONFIG = Object.freeze({
   enabled: true,
@@ -65,7 +71,7 @@ function normalizeEntry(raw) {
   const content = cleanText(raw.content, 360);
   if (!content) return null;
   const visibility = raw.visibility === 'public' ? 'public' : 'owner';
-  const category = SHARED_MEMORY_CATEGORIES.includes(raw.category) ? raw.category : 'note';
+  const category = normalizeCategory(raw.category, raw.source, 'note');
   const createdAt = Number.isFinite(Number(raw.createdAt)) && Number(raw.createdAt) > 0 ? Number(raw.createdAt) : Date.now();
   const updatedAt = Number.isFinite(Number(raw.updatedAt)) && Number(raw.updatedAt) > 0 ? Number(raw.updatedAt) : createdAt;
   return {
@@ -246,16 +252,16 @@ export function createSharedMemoryStore({ filePath, getConfig = () => DEFAULT_SH
       }
     }
 
-    const finalCat = SHARED_MEMORY_CATEGORIES.includes(category)
-      ? category
-      : (!canWriteOwner ? 'group_fun' : 'note');
     const finalPinned = canWriteOwner ? Boolean(pinned) : false;
     const finalSource = cleanText(source || 'desktop', 48) || 'desktop';
+    const finalCat = normalizeCategory(category, finalSource, canWriteOwner ? 'note' : 'group_fun');
     const now = Date.now();
 
     const list = [...loadAll()];
     const dupIdx = list.findIndex(
-      (e) => e.visibility === finalVis && e.content.toLowerCase() === cleaned.toLowerCase(),
+      // 空间动态与群聊可能恰好同文，不能通过去重改写彼此的来源和分类。
+      (e) => e.visibility === finalVis && (e.category === 'qzone') === (finalCat === 'qzone')
+        && e.content.toLowerCase() === cleaned.toLowerCase(),
     );
 
     let groupBucketForCommit = null;
@@ -345,7 +351,7 @@ export function createSharedMemoryStore({ filePath, getConfig = () => DEFAULT_SH
       ...cur,
       content: nextContent,
       visibility: nextVis,
-      category: patch.category && SHARED_MEMORY_CATEGORIES.includes(patch.category) ? patch.category : cur.category,
+      category: normalizeCategory(patch.category, cur.source, cur.category),
       pinned: patch.pinned !== undefined && canWriteOwner ? Boolean(patch.pinned) : cur.pinned,
       updatedAt: Date.now(),
     };
@@ -369,14 +375,13 @@ export function createSharedMemoryStore({ filePath, getConfig = () => DEFAULT_SH
 
   function clear({ visibility = 'all', category = 'all', canWriteOwner = false } = {}) {
     if (!canWriteOwner) throw new Error('仅主人或控制台可批量清空共享记忆');
+    if ((visibility !== 'all' && !SHARED_MEMORY_VISIBILITY.includes(visibility))
+      || (category !== 'all' && !SHARED_MEMORY_CATEGORIES.includes(category))) {
+      return { ok: false, removedCount: 0, error: '共享记忆筛选范围无效，未清空任何记录' };
+    }
     const list = loadAll();
-    const matchTarget = (e) => {
-      const visMatch = (visibility === 'owner' || visibility === 'public') ? e.visibility === visibility : true;
-      const catMatch = (category && category !== 'all' && SHARED_MEMORY_CATEGORIES.includes(category))
-        ? e.category === category
-        : true;
-      return visMatch && catMatch;
-    };
+    const matchTarget = (e) => (visibility === 'all' || e.visibility === visibility)
+      && (category === 'all' || e.category === category);
     const next = list.filter((e) => !matchTarget(e));
     const removedCount = list.length - next.length;
     saveAll(next);
@@ -423,6 +428,7 @@ export function createSharedMemoryStore({ filePath, getConfig = () => DEFAULT_SH
       event: '近期动态',
       note: '记忆',
       group_fun: '群聊见闻',
+      qzone: '空间见闻',
     };
     const lines = items.map((it) => {
       const tag = it.visibility === 'owner' ? '[主人专属]' : '[公开日常]';

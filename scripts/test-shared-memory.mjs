@@ -8,6 +8,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { mock } from 'node:test';
 import { createSharedMemoryStore, normalizeSharedMemoryConfig } from '../src/shared-memory.js';
+import { createSharedMemoryAndGenericRoutes } from '../src/routes/shared-memory.js';
 import { decide } from '../cat-workspace/.agents/plugins/qq-cat-runtime/guard-hook.mjs';
 import { evaluateClientHook } from '../hooks/client-guard.mjs';
 
@@ -201,6 +202,52 @@ try {
   assert.equal(clrRes.removedCount, 8);
   assert.equal(qStore.query({ canReadOwner: true, visibility: 'owner' }).items.length, 10);
   assert.equal(qStore.query({ canReadOwner: true, category: 'preference' }).items.length, 1);
+
+  // 空间和群聊即使有同文见闻，仍可独立筛选和清空。旧记录读取时归类，下次保存时落盘。
+  const filePath = path.join(tmpDir, 'qzone-legacy.json');
+  const old = {
+    id: 'sm_plaza01', visibility: 'public', source: 'qzone_plaza', category: 'group_fun',
+    content: '周末一起野餐', createdAt: 100, updatedAt: 200, pinned: true,
+  };
+  const entries = [
+    old,
+    { ...old, id: 'sm_group01', source: 'group:12345', content: '雨后彩虹' },
+    { ...old, id: 'sm_other01', category: 'note', content: '普通笔记' },
+    { ...old, id: 'sm_owner01', visibility: 'owner', content: '私人记录' },
+  ];
+  fs.writeFileSync(filePath, JSON.stringify({ entries }));
+  const plaza = createSharedMemoryStore({ filePath });
+  assert.deepEqual(plaza.query({ category: 'qzone' }).items, [{ ...old, category: 'qzone' }]);
+  assert.deepEqual(plaza.query({ category: 'group_fun' }).items, [entries[1]]);
+  assert.deepEqual(plaza.query({ category: 'note' }).items, [entries[2]]);
+  assert.equal(plaza.query({ category: 'qzone', canReadOwner: true }).totalVisible, 2);
+  assert.equal(JSON.parse(fs.readFileSync(filePath, 'utf8')).entries[0].category, 'group_fun');
+  const prompt = plaza.buildPromptInjection({ isGroupSession: true });
+  assert.match(prompt, /空间见闻\) 周末一起野餐/);
+  assert.match(prompt, /群聊见闻\) 雨后彩虹/);
+  assert.doesNotMatch(prompt, /私人记录/);
+  const sighting = { content: '雨后彩虹', visibility: 'public', category: 'qzone', source: 'qzone_plaza', canWriteOwner: false };
+  const created = plaza.upsert(sighting);
+  assert.equal(created.entry.category, 'qzone');
+  assert.equal(created.updatedExisting, false);
+  assert.equal(plaza.upsert(sighting).updatedExisting, true);
+  const reloaded = createSharedMemoryStore({ filePath });
+  assert.equal(reloaded.query({ category: 'qzone' }).totalVisible, 2);
+  assert.deepEqual(reloaded.query({ category: 'group_fun' }).items, [entries[1]]);
+  const admin = createSharedMemoryAndGenericRoutes({ sharedMemory: reloaded, getCfg: () => ({}), log() {} });
+  for (const body of [{}, { category: 'qzon' }, { category: '' }, { visibility: 'alll' }, { visibility: null }]) {
+    let status;
+    await admin({ method: 'POST', headers: {} }, null, new URL('http://localhost/api/shared-memory/admin/clear'), {
+      readBody: async () => body,
+      sendJson: (r, code) => { status = code; assert.equal(r.ok, false); },
+    });
+    assert.equal(status, 400, '无效范围不能退化为清空全部');
+  }
+  assert.equal(reloaded.query({ canReadOwner: true }).totalVisible, 5);
+  assert.equal(reloaded.clear({ category: 'qzone', visibility: 'public', canWriteOwner: true }).removedCount, 2);
+  assert.equal(reloaded.clear({ category: 'group_fun', canWriteOwner: true }).removedCount, 1);
+  assert.equal(reloaded.query({ canReadOwner: true, category: 'qzone' }).totalVisible, 1);
+  assert.equal(reloaded.query({ category: 'note' }).totalVisible, 1);
 
   // 10. 损坏 JSON 文件自动留存 .corrupt.*.bak 备份，绝不静默覆盖丢数据
   const corruptFile = path.join(tmpDir, 'corrupt-mem.json');
