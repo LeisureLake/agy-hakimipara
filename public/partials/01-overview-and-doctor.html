@@ -219,6 +219,28 @@
               </details>
             </div>
           </details>
+          <details id="ovStabilityDiagDrawer" class="lg-inset-box u-mt-8">
+            <summary class="ov-cls-summary">
+              <span class="ov-cls-title"><svg class="lg-sf-ico" viewBox="0 0 24 24" aria-hidden="true" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M22 12h-4l-3 9L9 3l-3 9H2"/></svg>系统健康与长期运行诊断</span>
+              <span class="ov-cls-status" id="ovStabBadge">待采样</span>
+            </summary>
+            <div style="margin-top:10px;display:flex;flex-direction:column;gap:10px">
+              <div class="ov-stat-bar" style="margin:0;flex-wrap:wrap;gap:6px">
+                <span class="ov-stat-chip">内存 RSS / Heap <strong id="ovStabMem">—</strong></span>
+                <span class="ov-stat-chip">内存增长趋势 <strong id="ovStabGrowth">—</strong></span>
+                <span class="ov-stat-chip">事件循环 P95 <strong id="ovStabLoop">—</strong></span>
+                <span class="ov-stat-chip">SQLite 健康 / WAL <strong id="ovStabSqlite">未自检</strong></span>
+                <span class="ov-stat-chip">沉默判官拦截 <strong id="ovStabSilence">—</strong></span>
+                <span class="ov-stat-chip">运行时长 <strong id="ovStabUptime">—</strong></span>
+              </div>
+              <div style="display:flex;align-items:center;gap:6px;flex-wrap:wrap">
+                <button type="button" class="small" id="btnOvStabRefresh">刷新健康采样</button>
+                <button type="button" class="small" id="btnOvStabMaintain">执行 SQLite 自检与 WAL 清理</button>
+                <button type="button" class="small" id="btnOvStabCopy">复制脱敏诊断 JSON</button>
+              </div>
+              <p class="meta u-m-0" id="ovStabHint">每 5 分钟自动采样内存与事件循环延迟，每 6 小时自动执行 SQLite 完整性校验与 WAL 截断；导出诊断包已自动剥离密钥与本机路径。</p>
+            </div>
+          </details>
         </section>
         <section id="section-overview-capabilities" data-page="overview" class="card span-all">
           <div class="ov-cap-head">

@@ -1,4 +1,4 @@
-import { createMemoryAndLoopMonitor, buildSanitizedDiagnosticBundle } from '../runtime-stability.js';
+import { createMemoryAndLoopMonitor, buildSanitizedDiagnosticBundle, createStabilityMaintenanceScheduler } from '../runtime-stability.js';
 import { getSoftErrorSnapshot } from '../runtime-error-telemetry.js';
 /**
  * 用量分析（Token / Prompt Audit）、环境体检 Doctor 与系统版本热更新 HTTP 路由模块 (src/routes/usage-and-system.js)
@@ -258,22 +258,36 @@ export function createUsageAndSystemRoutes(ctx) {
       }
       if (req.method === 'GET' && url.pathname === '/api/system/stability-diagnostics') {
         globalThis.__hakimiStabilityMonitor ??= createMemoryAndLoopMonitor();
+        if (!globalThis.__hakimiStabilityScheduler) {
+          globalThis.__hakimiStabilityScheduler = createStabilityMaintenanceScheduler({
+            memoryMonitor: globalThis.__hakimiStabilityMonitor,
+            sqliteMemory,
+            log,
+          });
+          globalThis.__hakimiStabilityScheduler.start();
+        }
         globalThis.__hakimiStabilityMonitor.sampleNow();
         const memHealth = globalThis.__hakimiStabilityMonitor.getHealthSummary();
         const runMaint = url.searchParams.get('maintain') === '1';
-        const sqliteHealth = runMaint && typeof sqliteMemory?.runMaintenance === 'function'
-          ? sqliteMemory.runMaintenance()
-          : null;
+        const sqliteHealth = runMaint
+          ? globalThis.__hakimiStabilityScheduler.runMaintenanceNow()
+          : globalThis.__hakimiStabilityScheduler.getLastMaintenance();
         const bundle = buildSanitizedDiagnosticBundle({
           version: getLocalVersionInfo?.()?.version || '',
           memoryHealth: memHealth,
           sqliteHealth,
-          queueStats: typeof slowWorkerPool?.stats === 'function' ? slowWorkerPool.stats() : null,
-          pluginStats: typeof extensionManager?.getDiagnostics === 'function' ? extensionManager.getDiagnostics() : null,
+          queueStats: typeof ctx.slowWorkerPool?.stats === 'function' ? ctx.slowWorkerPool.stats() : null,
+          pluginStats: typeof ctx.extensionManager?.getDiagnostics === 'function' ? ctx.extensionManager.getDiagnostics() : null,
           recentErrors: getSoftErrorSnapshot()?.recent || [],
-          redactFn: redactSensitiveText || ((s) => String(s ?? '')),
+          redactFn: ctx.redactSensitiveText || ((s) => String(s ?? '')),
         });
-        sendJson({ ok: true, diagnostics: bundle });
+        sendJson({
+          ok: true,
+          diagnostics: {
+            ...bundle,
+            silenceJudgeStats: typeof ctx.silenceJudge?.getStats === 'function' ? ctx.silenceJudge.getStats() : null,
+          },
+        });
         return true;
       }
       if (req.method === 'GET' && url.pathname === '/api/system/runtime-queue') {

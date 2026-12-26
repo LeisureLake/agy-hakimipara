@@ -161,3 +161,63 @@ export function buildSanitizedDiagnosticBundle({
     recentErrors: cleanErrors,
   };
 }
+
+/**
+ * 7x24 长期挂机定时维护调度器：
+ * - 默认每 5 分钟采样内存与事件循环延迟；
+ * - 默认每 6 小时执行一次 SQLite quick_check + WAL checkpoint；
+ * - 所有定时器均 unref()，绝不阻塞测试或进程退出。
+ */
+export function createStabilityMaintenanceScheduler({
+  memoryMonitor = null,
+  sqliteMemory = null,
+  sampleIntervalMs = 5 * 60_000,
+  maintenanceIntervalMs = 6 * 3600_000,
+  log = () => {},
+} = {}) {
+  let sampleTimer = null;
+  let maintTimer = null;
+  let lastMaintenance = null;
+
+  function runMaintenanceNow() {
+    if (typeof sqliteMemory?.runMaintenance !== 'function') return null;
+    try {
+      lastMaintenance = sqliteMemory.runMaintenance();
+      if (lastMaintenance && !lastMaintenance.ok) {
+        log(`[stability] ⚠️ SQLite 定期自检异常: ${lastMaintenance.error || 'integrity_failed'}`);
+      }
+      return lastMaintenance;
+    } catch (err) {
+      lastMaintenance = { ok: false, integrityOk: false, error: String(err?.message ?? err), checkedAt: Date.now() };
+      return lastMaintenance;
+    }
+  }
+
+  function start() {
+    if (!sampleTimer && memoryMonitor && sampleIntervalMs > 0) {
+      sampleTimer = setInterval(() => {
+        try { memoryMonitor.sampleNow(); } catch {}
+      }, Math.max(10_000, Number(sampleIntervalMs) || 300_000));
+      sampleTimer.unref?.();
+    }
+    if (!maintTimer && sqliteMemory && maintenanceIntervalMs > 0) {
+      maintTimer = setInterval(() => {
+        runMaintenanceNow();
+      }, Math.max(60_000, Number(maintenanceIntervalMs) || 6 * 3600_000));
+      maintTimer.unref?.();
+    }
+  }
+
+  function stop() {
+    if (sampleTimer) { clearInterval(sampleTimer); sampleTimer = null; }
+    if (maintTimer) { clearInterval(maintTimer); maintTimer = null; }
+    try { memoryMonitor?.stop?.(); } catch {}
+  }
+
+  return {
+    start,
+    stop,
+    runMaintenanceNow,
+    getLastMaintenance: () => lastMaintenance,
+  };
+}
