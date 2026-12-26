@@ -337,7 +337,7 @@ if (cfg.socialV2?.tools?.getForwardMsg !== false) {
         const isFollowUpImagePage = hasZoomIndex || hasSliceIndex || startOffset > 0;
         const isFollowUpVideoOnlyPage = !isFollowUpImagePage && videoStartOffset > 0 && !hasExplicitImageOffset;
         const isFollowUpPage = isFollowUpImagePage || videoStartOffset > 0;
-        if (hasZoomIndex && (imageIndex < 1 || imageIndex > Math.max(1, images.length))) {
+        if (hasZoomIndex && (images.length === 0 || imageIndex < 1 || imageIndex > images.length)) {
           return {
             content: [{
               type: 'text',

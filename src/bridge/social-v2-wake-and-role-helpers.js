@@ -491,7 +491,7 @@ export function createWakeAndRoleHelpers({
   }
 
   function formatMemoryV2(st, contextQuery = '', shortHistory = null) {
-    if (!st) return '';
+    if (!st || getCfg?.()?.socialV2?.memoryV2?.enabled === false) return '';
     const queryStr = String(contextQuery || extractContextQueryV2(st) || '').trim();
     const lines = [];
     // 先沿用原来的筛选、排序和净化；仅裁掉排序靠后的非置顶历史，保留整行。

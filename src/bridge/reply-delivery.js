@@ -75,3 +75,31 @@ export function createReplyReceipt(deliver) {
     cancel,
   };
 }
+
+/**
+ * 流式尾段精确对齐器 (P0-02)：
+ * 当流式抢发中途发生瞬时错误或模型最终输出前插新段时，优先按实际已送达的 `sentTexts`
+ * 顺序与出现次数消费已发气泡，避免重发已送达气泡或因索引错位漏发尾段。
+ */
+export function alignStreamedTailBubbles(cappedRaw = [], sentTexts = [], streamedRawCnt = 0, sanitizeFn = (s) => String(s ?? '').trim()) {
+  const list = Array.isArray(cappedRaw) ? cappedRaw : [];
+  const sent = Array.isArray(sentTexts) ? sentTexts.map((t) => sanitizeFn(t)).filter(Boolean) : [];
+  if (sent.length === 0) {
+    return streamedRawCnt > 0 ? list.slice(streamedRawCnt) : list.slice();
+  }
+  const remaining = [];
+  let sentIdx = 0;
+  for (let i = 0; i < list.length; i += 1) {
+    const clean = sanitizeFn(list[i]);
+    if (sentIdx < sent.length && clean && clean === sent[sentIdx]) {
+      sentIdx += 1;
+      continue;
+    }
+    remaining.push(list[i]);
+  }
+  if (sentIdx === sent.length) {
+    return remaining;
+  }
+  // 没有可靠文本锚点完全匹配时，按实际已送达数量安全回退
+  return list.slice(Math.min(list.length, Math.max(sent.length, Number(streamedRawCnt) || 0)));
+}

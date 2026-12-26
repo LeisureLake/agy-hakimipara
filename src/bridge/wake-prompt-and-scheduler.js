@@ -27,7 +27,7 @@ import { describeAge, sanitizeUntrustedText } from '../qq-model-view.js';
 import { buildProviderMemoryBlock, buildProviderPersonaBlock } from '../owner-context.js';
 import { buildFactCheckDirective } from '../fact-check.js';
 import { formatOwnerLabel } from './config-and-token-guard.js';
-import { detectModelRefusalOutput } from '../v2-hybrid-speedup.js';
+import { detectModelRefusalOutput, computeTurnReadOnlyLeaseMs } from '../v2-hybrid-speedup.js';
 import { findBiliMemberBindingByGroupUser } from '../bili-client.js';
 import { buildStickerContext, buildStickerStrategyHint, evaluateStickerTurnGate } from '../sticker-lib.js';
 import { evaluateKaomojiTurnGate, buildKaomojiPromptLine } from '../kaomoji-lib.js';
@@ -712,7 +712,7 @@ export function createWakePromptAndScheduler(deps) {
       const imgTask = (reason !== 'bootstrap' || intentSniff?.imageGenUserIds?.length > 0) ? syncWakeImageTaskLease({ key: canonLeaseKey, intentSniff, imagegenAllowed: imagegenAllowedForSession, conversationId: st?.lastConversationId || '', triggerUserId: st?.lastWakeOwnerCtx?.triggerUserId || '' }) : null;
       if (st) st._activeImageTask = imgTask ? { taskId: imgTask.id, requesterUserIds: [...imgTask.requesterSet], expiresAt: imgTask.expiresAt } : null;
       if (turnRoPolicy.enforceTextReadOnly || turnRoPolicy.enforceActionGate) {
-        activeTurnReadOnlyLeases.set(canonLeaseKey, { ...turnRoPolicy, ...(imgTask ? { imageTaskId: imgTask.id, imageGenUserIds: [...imgTask.requesterSet] } : {}), expiresAt: Date.now() + 120_000 });
+        activeTurnReadOnlyLeases.set(canonLeaseKey, { ...turnRoPolicy, ...(imgTask ? { imageTaskId: imgTask.id, imageGenUserIds: [...imgTask.requesterSet] } : {}), expiresAt: Date.now() + computeTurnReadOnlyLeaseMs(cfg) });
       } else {
         activeTurnReadOnlyLeases.delete(canonLeaseKey);
       }

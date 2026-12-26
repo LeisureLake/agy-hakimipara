@@ -1,3 +1,4 @@
+import { isShortMusicRequest } from './p2-enhancements.js';
 // Only current user content should opt into optional tool instructions.
 const MUSIC_LINK = /(?:music\.163\.com|y\.qq\.com|163cn\.tv)|\[音乐分享\s*[|｜\]]|\b(?:163:\d+|qq:songmid)/i;
 const MUSIC_REQUEST = /^(?:点歌|推歌|搜歌|查歌|歌词|一起听)[!！。?？]?\s*$|(?:听听|播|播放|放|唱|来|发|分享|推荐|安利|搜|查|找)(?:.{0,12})(?:首歌|歌曲|歌词|音乐|歌单|曲子)|(?:播|放|来|发|推荐)(?:给我|一下|一)?首|(?:点歌|推歌|搜歌|查歌)\s*[:：]|(?:想|要|来|叫|邀|拉|进|加|建|开).{0,8}一起听|一起听.{0,8}(?:房间|链接|邀请)|(?:正在|现在)放的(?:歌|曲)/i;
@@ -12,7 +13,7 @@ export function sniffOptionalChatToolIntents(text = '', { recentText = '', wakeR
   const reason = String(wakeReason || '').trim();
   const needsReminder = REMINDER_REQUEST.test(corpus);
   return {
-    needsSongTools: MUSIC_LINK.test(corpus) || MUSIC_REQUEST.test(corpus),
+    needsSongTools: MUSIC_LINK.test(corpus) || MUSIC_REQUEST.test(corpus) || isShortMusicRequest(corpus),
     needsReminder,
     needsOwnerControl: needsReminder || OWNER_CONTROL.test(corpus) || /^owner(?:Morning|Event)Alarm\b/i.test(reason),
   };

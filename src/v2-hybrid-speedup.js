@@ -1007,10 +1007,18 @@ export function resolveTurnReadOnlyPolicy({
   };
 }
 
+export function computeTurnReadOnlyLeaseMs(cfg = {}) {
+  const fp = cfg?.socialV2?.fastPath || {};
+  const minMs = Math.max(60_000, Number(fp.leaseMinMs) || 210_000);
+  const graceMs = Math.max(10_000, Number(fp.leaseGraceMs) || 60_000);
+  const turnTimeoutMs = Math.max(60_000, Number(cfg?.agy?.turnTimeoutMs) || 600_000);
+  return Math.max(minMs, turnTimeoutMs + graceMs);
+}
+
 /**
  * 域限 MCP 访问护栏（Scoped Read-Only / Session-Locked MCP Guard）：
  * - 严格禁止跨会话读写（阻断跨群/群转私聊横向越权）；
- * - 支持静态 `scopedReadOnlyMcp === true` 或动态唤醒租约 `turnPolicy`（普通群聊闲聊零写工具，按需意图放行）。
+ * - 支持静态 `scopedReadOnlyMcp === true`、`auto` 无租约默认只读兜底，或动态唤醒租约 `turnPolicy`。
  */
 export function evaluateScopedMcpAccess({
   boundKey = '',
@@ -1018,6 +1026,7 @@ export function evaluateScopedMcpAccess({
   toolName = '',
   scopedReadOnlyMcp = false,
   turnPolicy = null,
+  denyWritesWithoutLease = true,
   canonicalizeKey = null,
 } = {}) {
   const cleanBound = normalizeComparableSessionKey(boundKey, canonicalizeKey);
@@ -1036,7 +1045,9 @@ export function evaluateScopedMcpAccess({
   }
 
   const cleanTool = normalizeMcpToolOrRoute(toolName);
-  const enforceTextRo = scopedReadOnlyMcp === true || Boolean(turnPolicy?.enforceTextReadOnly);
+  const isManagedGroup = /(?:^|:)group:/i.test(cleanBound || cleanReq);
+  const autoMissingLease = scopedReadOnlyMcp === 'auto' && isManagedGroup && !turnPolicy && denyWritesWithoutLease !== false;
+  const enforceTextRo = scopedReadOnlyMcp === true || autoMissingLease || Boolean(turnPolicy?.enforceTextReadOnly);
   if (enforceTextRo && WRITE_SIDE_TEXT_MCP_TOOLS.has(cleanTool)) {
     return {
       allowed: false,
@@ -1046,9 +1057,9 @@ export function evaluateScopedMcpAccess({
     };
   }
 
-  if (turnPolicy?.enforceActionGate && ACTION_TOOL_TO_CATEGORY.has(cleanTool)) {
+  if ((turnPolicy?.enforceActionGate || autoMissingLease) && ACTION_TOOL_TO_CATEGORY.has(cleanTool)) {
     const cat = ACTION_TOOL_TO_CATEGORY.get(cleanTool);
-    const allowedList = Array.isArray(turnPolicy.allowedCategories) ? turnPolicy.allowedCategories : [];
+    const allowedList = Array.isArray(turnPolicy?.allowedCategories) ? turnPolicy.allowedCategories : [];
     const allowed = allowedList.includes(cat) || (cat === 'imageSend' && allowedList.includes('imageGen'));
     if (!allowed) {
       return {

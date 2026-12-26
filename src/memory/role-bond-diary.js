@@ -56,6 +56,17 @@ export function createRoleBondDiaryMethods({
   resolveOwnerWechatId = () => '',
   sanitizeDisplayName = (s, n = 30) => String(s ?? '').trim().slice(0, n),
 }) {
+  function resolveDiaryConversationKey(scope = '') {
+    const sc = String(scope || '').trim();
+    if (!sc) return '';
+    if (/^desktop:pet$/i.test(sc)) return 'desktop:pet';
+    const gm = /^(?:(qq|wechat):)?group:(.+)$/i.exec(sc);
+    if (gm) return `conv:${(gm[1] || 'qq').toLowerCase()}:group:${gm[2].trim()}`.slice(0, 80);
+    const pm = /^(?:(qq|wechat):)?private:(.+)$/i.exec(sc);
+    if (pm) return `conv:${(pm[1] || 'qq').toLowerCase()}:private:${pm[2].trim()}`.slice(0, 80);
+    return `scope:${sc}`.slice(0, 80);
+  }
+
   function resolveRoleBondPeerKey({
     peerKey = '',
     scope = '',
@@ -259,7 +270,12 @@ export function createRoleBondDiaryMethods({
     if (SENSITIVE_RE.test(cleanEntry)) {
       throw new Error('手账内容包含疑似敏感路径或凭据片段，已拒绝写入');
     }
-    const pk = resolveRoleBondPeerKey({ peerKey, scope, userId, ownerInterop });
+    const resolvedPeer = resolveRoleBondPeerKey({ peerKey, scope, userId, ownerInterop });
+    const isGroupScope = /^(?:(?:qq|wechat):)?group:/i.test(String(scope || '').trim());
+    const convKey = (!peerKey && scope && (isGroupScope || resolvedPeer !== 'owner'))
+      ? resolveDiaryConversationKey(scope)
+      : '';
+    const pk = convKey || resolvedPeer;
     const ts = Number(nowMs) || Date.now();
     const cleanPeer = sanitizeDisplayName(peerName, 32) || (pk === 'owner' ? '主人' : '');
     const cleanMood = String(mood ?? '').trim().slice(0, 24);
@@ -394,6 +410,8 @@ export function createRoleBondDiaryMethods({
     isPrivate = false,
     ownerInterop = null,
     diaryReminderEveryTurns = 10,
+    diaryLimit = 2,
+    allowLegacyPrivateDiary = true,
     query = '',
     onlyRelevant = false,
     thinShell = false,
@@ -401,12 +419,30 @@ export function createRoleBondDiaryMethods({
     if (isClosed()) return [];
     const rn = resolveEffectiveRoleName(roleName, scope);
     if (!rn) return [];
-    // 群聊仅在明确锁定发言人 userId 时才查询该角色对该群友的专属印象；无明确对象时 0 字占用
-    if (!isPrivate && !String(userId || '').trim()) return [];
+    const hasUser = Boolean(String(userId || '').trim());
+    const convKey = resolveDiaryConversationKey(scope);
+    const pk = (isPrivate || hasUser) ? resolveRoleBondPeerKey({ scope, userId, ownerInterop }) : '';
+    const bond = pk ? getRoleBond({ roleName: rn, peerKey: pk }) : null;
 
-    const pk = resolveRoleBondPeerKey({ scope, userId, ownerInterop });
-    const bond = getRoleBond({ roleName: rn, peerKey: pk });
-    let diaries = listRoleDiaries({ roleName: rn, peerKey: pk, limit: onlyRelevant ? 4 : 2 });
+    const maxDiaries = Math.max(1, Math.min(6, Number(diaryLimit) || 2));
+    const fetchLimit = onlyRelevant ? Math.max(4, maxDiaries * 2) : maxDiaries;
+    let diaries = [];
+    if (convKey) {
+      diaries = listRoleDiaries({ roleName: rn, peerKey: convKey, limit: fetchLimit });
+    }
+    if (isPrivate && allowLegacyPrivateDiary !== false && pk && pk !== convKey) {
+      const legacy = listRoleDiaries({ roleName: rn, peerKey: pk, limit: fetchLimit });
+      const seenEntries = new Set(diaries.map((d) => String(d?.entry || '').trim()));
+      for (const item of legacy) {
+        const keyTxt = String(item?.entry || '').trim();
+        if (keyTxt && !seenEntries.has(keyTxt)) {
+          seenEntries.add(keyTxt);
+          diaries.push(item);
+        }
+      }
+    } else if (!convKey && pk) {
+      diaries = listRoleDiaries({ roleName: rn, peerKey: pk, limit: fetchLimit });
+    }
     if (onlyRelevant && diaries.length > 0) {
       const q = String(query || '').trim().toLowerCase();
       const qBigrams = new Set((q.match(/[\u4e00-\u9fff]{2}/g) || []).concat(q.match(/[a-z0-9_]{2,}/g) || []));
@@ -417,8 +453,10 @@ export function createRoleBondDiaryMethods({
               if (txt.includes(tok)) return true;
             }
             return false;
-          }).slice(0, 2)
+          }).slice(0, maxDiaries)
         : [];
+    } else {
+      diaries = diaries.slice(0, maxDiaries);
     }
 
     const out = [];
@@ -446,6 +484,7 @@ export function createRoleBondDiaryMethods({
   }
 
   return {
+    resolveDiaryConversationKey,
     resolveRoleBondPeerKey,
     getRoleBond,
     listRoleBonds,

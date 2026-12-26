@@ -10,6 +10,7 @@ import { mdToPlain } from '../md-to-plain.js';
 import { sanitizeUntrustedText } from '../qq-model-view.js';
 import { parsePlatformKey, isPrivateSessionKey } from '../platform-key.js';
 import {
+  computeTurnReadOnlyLeaseMs,
   evaluateReplyGuard,
   executeHostLookupAsync,
   sanitizeInterceptPreview,
@@ -315,7 +316,7 @@ export function createMuxPendingAndNoticeHelpers({
     const lkp = await runAsyncHostLookupForSession(key, lookupEnv, stFast);
     const prevLease = activeTurnReadOnlyLeases.get(canonFastKey);
     if (prevLease) {
-      activeTurnReadOnlyLeases.set(canonFastKey, { ...prevLease, expiresAt: Date.now() + 90_000 });
+      activeTurnReadOnlyLeases.set(canonFastKey, { ...prevLease, expiresAt: Date.now() + computeTurnReadOnlyLeaseMs(cfg) });
     }
     log(`[reserved2] ⚡ 同栈原位代查 <lookup type="${lkp.lookupType}" query="${lkp.query}"/> (${key}, 来源=${lkp.source || 'local'}, 命中 ${lkp.hitCount} 条)，0 拆建热续写二跳`);
     return {
@@ -763,7 +764,7 @@ export function createMuxPendingAndNoticeHelpers({
               armPendingWakeLease(key);
               const prevLease = activeTurnReadOnlyLeases.get(canonRescueKey);
               if (prevLease) {
-                activeTurnReadOnlyLeases.set(canonRescueKey, { ...prevLease, expiresAt: Date.now() + 90_000 });
+                activeTurnReadOnlyLeases.set(canonRescueKey, { ...prevLease, expiresAt: Date.now() + computeTurnReadOnlyLeaseMs(cfg) });
               }
               log(`[reserved2] 🚀 触发防长思考联网查梗救援 (${key}, query="${cleanMemeQuery}", hits=${lkp.hitCount})`);
               void deliverPrompt(key, rescuePrompt, {
@@ -1099,7 +1100,7 @@ export function createMuxPendingAndNoticeHelpers({
         }
         const prevLease = activeTurnReadOnlyLeases.get(canonFastKey);
         if (prevLease) {
-          activeTurnReadOnlyLeases.set(canonFastKey, { ...prevLease, expiresAt: Date.now() + 90_000 });
+          activeTurnReadOnlyLeases.set(canonFastKey, { ...prevLease, expiresAt: Date.now() + computeTurnReadOnlyLeaseMs(cfg) });
         }
         armPendingWakeLease(key);
         v2TurnStartAt.delete(frame.sessionId);

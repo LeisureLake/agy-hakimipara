@@ -1,6 +1,7 @@
 import { sessionSendConfig } from '../send-limits.js';
 import fs from 'node:fs';
 import path from 'node:path';
+import { readBoundedRegularFileSync } from '../voice/tts-pool-and-safety.js';
 import {
   AUDIO_EXTS,
   cleanupTemp,
@@ -265,12 +266,17 @@ export function createVoiceAndMusicRuntime({
         throw new Error('微信通道暂不支持发送 QQ 语音条（record）');
       }
       const { kind, id } = partsVoice;
-      const audioBuf = await fs.promises.readFile(sendPath);
-      if (!audioBuf.length) throw new Error('音频文件为空，无法发送');
-      const maxPayloadBytes = Math.max(Number(vc.maxBytes) || 0, 16 * 1024 * 1024);
-      if (audioBuf.length > maxPayloadBytes) {
-        throw new Error(`音量处理后的音频超过上限（${Math.round(audioBuf.length / 1024)}KB > ${Math.round(maxPayloadBytes / 1024)}KB）`);
+      const maxPayloadBytes = Number(vc.maxBytes) > 0 ? Number(vc.maxBytes) : 16 * 1024 * 1024;
+      let audioBuf;
+      try {
+        audioBuf = readBoundedRegularFileSync(sendPath, maxPayloadBytes);
+      } catch (readErr) {
+        if (/file_too_large/i.test(String(readErr?.message || ''))) {
+          throw new Error(`音量处理后的音频超过上限（上限 ${Math.round(maxPayloadBytes / 1024)}KB）`);
+        }
+        throw readErr;
       }
+      if (!audioBuf.length) throw new Error('音频文件为空，无法发送');
       const recordSegment = { type: 'record', data: { file: 'base64://' + audioBuf.toString('base64') } };
       let resolveSend;
       let rejectSend;
