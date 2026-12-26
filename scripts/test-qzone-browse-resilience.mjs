@@ -436,18 +436,6 @@ test('一级评论跟踪已落盘而已读尚未保存时重启，仍可补赞�
   assert.deepEqual(like.events, ['like', 'seen']);
 });
 
-test('点赞被明确拒绝时仍可独立评论，成功后不再反复尝试点赞', async () => {
-  const f = fixture({
-    judge: () => ({ decision: 'comment', comment: '真好看的晚霞' }),
-    client: { likeFeed: async () => { f.events.push('like-failed'); return { ok: false }; } },
-  });
-  const result = await f.run();
-  assert.equal(result.liked, 0);
-  assert.equal(result.commented, 1);
-  assert.equal((await f.run()).inspected, 0);
-  assert.deepEqual(f.events, ['like-failed', 'comment', 'seen']);
-});
-
 function guardedClient(t, respond, overrides = {}) {
   const root = fs.mkdtempSync(path.join(os.tmpdir(), 'qzone-guard-'));
   t.after(() => fs.rmSync(root, { recursive: true, force: true, maxRetries: 4, retryDelay: 80 }));
@@ -467,6 +455,47 @@ function guardedClient(t, respond, overrides = {}) {
   const run = () => fixture({ client: load(), judge: () => ({ decision: 'comment', comment: '晚霞真的很好看' }) }).run();
   return { root, load, run, sent, logs, current };
 }
+
+test('点赞被拒仍可独立评论，重启且短期流水过期后只补赞，不重发评论', async t => {
+  let likes = 0;
+  const g = guardedClient(t, type => Response.json({ ok: type !== 'like' || ++likes > 1 }));
+  const first = await g.run();
+  assert.equal(first.liked, 0);
+  assert.equal(first.commented, 1);
+  assert.equal(g.load().hasSeenFeed(feed.tid, feed.uin, nowMs), false);
+  const stateFile = path.join(g.root, 'qzone-state.json');
+  const state = JSON.parse(fs.readFileSync(stateFile, 'utf8'));
+  state.ledger.records = [];
+  state.ledger.trackedFeeds = [];
+  fs.writeFileSync(stateFile, JSON.stringify(state));
+  const second = await g.run();
+  assert.equal(second.liked, 1);
+  assert.equal(second.commented, 0);
+  assert.equal(g.load().hasSeenFeed(feed.tid, feed.uin, nowMs), true);
+  assert.deepEqual(g.sent, ['like', 'comment', 'like']);
+  assert.equal((await g.run()).inspected, 0);
+});
+
+test('楼中楼回执丢失时重启不重发，同一父评论下另一条新回复不受影响', async t => {
+  const g = guardedClient(t, () => { throw new Error('连接中断'); });
+  const run = cid => fixture({
+    qzone: { replyToCommentsEnabled: true },
+    judge: () => ({ decision: 'reply', reply: '下次一起去看' }),
+    client: {
+      ...g.load(),
+      listFriendFeeds: async () => ({ ok: true, feeds: [], selfUin: '10001' }),
+      getTrackedFeeds: () => [{ tid: feed.tid, hostUin: '10001', isSelfFeed: true }],
+      listFeedComments: async () => ({ ok: true, comments: [
+        { uin: feed.uin, commentId: cid, parentCommentId: 'parent', content: '下次一起吗' },
+      ] }),
+    },
+  }).run();
+  await run('reply-1');
+  await run('reply-1');
+  assert.deepEqual(g.sent, ['reply_comment']);
+  await run('reply-2');
+  assert.deepEqual(g.sent, ['reply_comment', 'reply_comment']);
+});
 
 test('上游接收后断连、502 或回包损坏，重启和跨日后不重复自动发送，保留未读', async t => {
   for (const action of ['like', 'comment']) {

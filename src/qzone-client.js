@@ -8,6 +8,7 @@
  */
 
 import fs from 'node:fs';
+import { createHash } from 'node:crypto';
 import os from 'node:os';
 import path from 'node:path';
 import { SENSITIVE_RE } from './sensitive.js';
@@ -666,6 +667,7 @@ export function createQzoneClient({
       lastBrowseAt: 0,
       seenTids: [],
       pendingBrowse: [],
+      browseComments: [],
       selfPublishedTids: [],
       trackedFeeds: [],
       repliedCommentIds: [],
@@ -702,6 +704,11 @@ export function createQzoneClient({
     return out.slice(-15);
   }
 
+  function normalizeBrowseKeys(keys) {
+    if (!Array.isArray(keys)) return [];
+    return [...new Set(keys.filter(k => typeof k === 'string' && k.length > 0 && k.length <= 160))].slice(-pendingLimit);
+  }
+
   function normalizeLedger(raw) {
     const def = createEmptyLedger();
     if (!raw || typeof raw !== 'object') return def;
@@ -715,9 +722,8 @@ export function createQzoneClient({
       seenTids: Array.isArray(raw.seenTids)
         ? raw.seenTids.map((x) => String(x || '').trim()).filter(Boolean).slice(-400)
         : [],
-      pendingBrowse: Array.isArray(raw.pendingBrowse)
-        ? [...new Set(raw.pendingBrowse.filter(k => typeof k === 'string' && k.length <= 160))].slice(0, pendingLimit)
-        : [],
+      pendingBrowse: normalizeBrowseKeys(raw.pendingBrowse),
+      browseComments: normalizeBrowseKeys(raw.browseComments),
       selfPublishedTids: Array.isArray(raw.selfPublishedTids)
         ? raw.selfPublishedTids.map((x) => String(x || '').trim()).filter(Boolean).slice(-200)
         : [],
@@ -772,6 +778,7 @@ export function createQzoneClient({
         lastBrowseAt: state.ledger.lastBrowseAt || 0,
         seenTids: Array.isArray(state.ledger.seenTids) ? state.ledger.seenTids.slice(-400) : [],
         pendingBrowse: state.ledger.pendingBrowse,
+        browseComments: state.ledger.browseComments,
         selfPublishedTids: Array.isArray(state.ledger.selfPublishedTids) ? state.ledger.selfPublishedTids.slice(-200) : [],
         trackedFeeds: normalizeTrackedFeeds(state.ledger.trackedFeeds),
         repliedCommentIds: Array.isArray(state.ledger.repliedCommentIds) ? state.ledger.repliedCommentIds.slice(-300) : [],
@@ -853,8 +860,9 @@ export function createQzoneClient({
     return (Array.isArray(l.trackedFeeds) ? l.trackedFeeds : []).filter((x) => x && (Number(x.trackedAt) || 0) >= cutoff);
   }
 
-  function hasFeedInteraction(type, tid, uin, nowMs = Date.now()) {
+  function hasFeedInteraction(type, tid, uin, nowMs = Date.now(), self = getSelfUserId()) {
     const ledger = ensureLedgerToday(nowMs);
+    if (type === 'comment' && ledger.browseComments.includes(browseKey(type, tid, uin, self))) return true;
     if (ledger.records.some(r => r?.type === type && r.tid === tid && r.targetUin === uin)) return true;
     // 发送一级评论后先保存跟踪记录，再写互动流水。即使中途重启也不能再次评论。
     return type === 'comment' && getTrackedFeeds(nowMs).some(
@@ -862,8 +870,16 @@ export function createQzoneClient({
     );
   }
 
-  function browseKey(type, tid, uin, self) {
-    return `${String(self).replace(/\D/g, '') || '-'}:${type}:${makeSeenFeedKey(tid, uin)}`;
+  function browseKey(type, tid, uin, self, replyId = '') {
+    const key = `${String(self).replace(/\D/g, '') || '-'}:${type}:${makeSeenFeedKey(tid, uin)}`;
+    // 楼中楼可能共用父评论 ID。使用触发回复的那条评论做区分，不落盘评论原文。
+    return replyId ? createHash('sha256').update(JSON.stringify([key, replyId])).digest('hex') : key;
+  }
+
+  function hasBrowseReply(tid, uin, replyId, self, nowMs) {
+    const key = browseKey('comment', tid, uin, self, replyId);
+    const ledger = ensureLedgerToday(nowMs);
+    return ledger.pendingBrowse.includes(key) || ledger.browseComments.includes(key);
   }
 
   function hasUnconfirmedBrowse(feed, self, nowMs) {
@@ -872,20 +888,21 @@ export function createQzoneClient({
       const key = browseKey(type, feed.tid, feed.uin, self);
       const index = ledger.pendingBrowse.indexOf(key);
       if (index < 0) continue;
-      if (!(type === 'like' && feed.alreadyLiked) && !hasFeedInteraction(type, feed.tid, feed.uin, nowMs)) return true;
+      if (!(type === 'like' && feed.alreadyLiked) && !hasFeedInteraction(type, feed.tid, feed.uin, nowMs, self)) return true;
       ledger.pendingBrowse.splice(index, 1);
       saveState();
     }
     return false;
   }
 
-  // 仅巡检的一级互动需要写前保护。若上游已接收但回包或本地进程中断，
+  // 仅自主巡检需要写前保护。若上游已接收但回包或本地进程中断，
   // 保留待确认标记，不能把「结果未知」当作「发送失败」再次自动提交。
   function guardBrowseSend(type, send) {
-    return async (args = {}, nowMs = Date.now(), { browseAs } = {}) => {
+    return async (args = {}, nowMs = Date.now(), { browseAs, replyId } = {}) => {
       if (!browseAs) return send(args, nowMs);
-      const pending = ensureLedgerToday(nowMs).pendingBrowse;
-      const key = browseKey(type, args.tid, args.targetUin, browseAs);
+      const { pendingBrowse: pending, browseComments } = ensureLedgerToday(nowMs);
+      const key = browseKey(type, args.tid, args.targetUin, browseAs, replyId);
+      if (type === 'comment' && browseComments.includes(key)) return { ok: false, reason: 'already_commented' };
       const blocked = { ok: false, uncertain: true, reason: 'unconfirmed_browse' };
       if (pending.includes(key)) return blocked;
       if (key.length > 160 || pending.length >= pendingLimit) {
@@ -906,6 +923,11 @@ export function createQzoneClient({
         return blocked;
       }
       // 成功的流水已保存，或上游明确拒绝。中途崩溃时可由流水核销标记。
+      // 点赞可能多轮被拒，保留独立评论回执，避免普通流水和短期跟踪过期后重复评论。
+      if (result.ok && type === 'comment') {
+        browseComments.push(key);
+        if (browseComments.length > pendingLimit) browseComments.shift();
+      }
       const index = pending.indexOf(key);
       if (index >= 0) pending.splice(index, 1);
       saveState();
@@ -1742,6 +1764,7 @@ export function createQzoneClient({
     hasSeenFeed,
     hasFeedInteraction,
     hasUnconfirmedBrowse,
+    hasBrowseReply,
     markFeedSeen,
     trackFeedForReplies,
     getTrackedFeeds,

@@ -1173,10 +1173,9 @@ export function createQzoneBrowseRunner({
       const commentText = allowCommentRoll && typeof judged?.comment === 'string' ? judged.comment.trim().slice(0, 120) : '';
 
       // 例如上轮点赞已成功、随后评论触发熔断，此时动态仍未读，动态流的已赞状态也可能滞后。
-      const alreadySent = type => qzoneClient.hasFeedInteraction?.(type, feed.tid, feed.uin, nowMs);
+      const alreadySent = type => qzoneClient.hasFeedInteraction?.(type, feed.tid, feed.uin, nowMs, browseAs);
       const alreadyCommented = alreadySent('comment');
       let likeFailed = false;
-      let commentSent = false;
       if ((decision === 'like' || decision === 'comment') && !feed.alreadyLiked && !alreadySent('like')) {
         const likeOut = await qzoneClient.likeFeed({
           tid: feed.tid,
@@ -1203,7 +1202,6 @@ export function createQzoneBrowseRunner({
             tid: feed.tid, targetUin: feed.uin, content: check.text, feedContentPreview: feed.content || '',
           }, nowMs, { browseAs });
           if (cmtOut?.ok) {
-            commentSent = true;
             commented += 1;
             actions.push({ type: 'comment', tid: feed.tid, uin: feed.uin, nickname: feed.nickname || '', content: check.text });
           }
@@ -1212,8 +1210,8 @@ export function createQzoneBrowseRunner({
         }
       }
 
-      // 普通点赞失败不阻止一级评论；未完成任何计划互动时仍保留重试机会。
-      if (likeFailed && !commentSent) continue;
+      // 普通点赞失败不阻止一级评论。已完成的评论单独去重，下轮仍有机会补赞。
+      if (likeFailed) continue;
       qzoneClient.markFeedSeen(feed.tid, feed.uin, nowMs);
       if (judged && qCfg.recordSightingsToSharedMemory && livePolicy(feed.uin)?.recordSightingsToSharedMemory
         && typeof sharedMemory?.upsert === 'function') {
@@ -1261,7 +1259,8 @@ export function createQzoneBrowseRunner({
           const cid = String(cmt?.commentId || '').trim();
           const cUin = String(cmt?.uin || '').replace(/\D/g, '');
           if (!cid || !cUin || (selfUinStr && cUin === selfUinStr)) continue;
-          if (qzoneClient.hasRepliedComment?.(cid, nowMs)) continue;
+          if (qzoneClient.hasRepliedComment?.(cid, nowMs)
+            || qzoneClient.hasBrowseReply?.(item.tid, item.hostUin, cid, browseAs, nowMs)) continue;
           const targetsSelf = item.isSelfFeed || (selfUinStr && String(cmt.replyToUin || '').replace(/\D/g, '') === selfUinStr);
           if (!targetsSelf) continue;
           if (!isQzoneFriendAllowed(cUin, qCfg, selfUinStr) || !livePolicy(cUin, selfUinStr)?.replyToCommentsEnabled) continue;
@@ -1302,7 +1301,7 @@ export function createQzoneBrowseRunner({
             content: check.text,
             commentId: cmt.parentCommentId || cid,
             replyUin: cUin,
-          }, nowMs);
+          }, nowMs, { browseAs, replyId: cid });
           if (repOut?.ok) {
             if (cmt.parentCommentId && cmt.parentCommentId !== cid) {
               qzoneClient.markCommentReplied?.(cid, item.tid, item.hostUin, false, nowMs);
