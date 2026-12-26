@@ -1,5 +1,7 @@
 import assert from 'node:assert/strict';
+import { readFileSync } from 'node:fs';
 import test from 'node:test';
+import { runInNewContext } from 'node:vm';
 import { createMemoryV2Routes } from '../src/routes/memory-v2.js';
 import {
   createSemanticAuxClient, maskSemanticAuxConfig, normalizeSemanticAuxConfig,
@@ -21,8 +23,8 @@ function mockClient(respond, cfg = config) {
   const client = createSemanticAuxClient({
     getConfig: () => cfg,
     log: (msg) => logs.push(msg),
-    fetchImpl: async (url, { body, headers, signal }) => {
-      calls.push({ url, ...JSON.parse(body), auth: headers.authorization, signal });
+    fetchImpl: async (url, { body, headers, signal, redirect }) => {
+      calls.push({ url, ...JSON.parse(body), auth: headers.authorization, signal, redirect });
       return respond(calls.length, signal);
     },
   });
@@ -139,31 +141,186 @@ test('semanticAux 过滤无效条目、限制 5 个、主备脱敏，重排或�
   assert.deepEqual(normalizeSemanticAuxConfig({ openaiFallbacks: [] }, changed).openaiFallbacks, []);
 });
 
-test('semanticAux 两个控制台入口均脱敏并保留旧版表单未提交的通道', async () => {
+test('semanticAux 发送前重新检查通道授权，跳过停用、删除、改址或换密钥的通道', async () => {
+  for (const change of [
+    rows => { rows[0].enabled = false; },
+    rows => { rows.shift(); },
+    rows => { rows[0].baseUrl = 'https://other.example'; },
+    rows => { rows[0].apiKey = 'changed-key'; },
+    rows => { rows[0].model = 'changed'; },
+  ]) {
+    const cfg = structuredClone(config);
+    const { client, calls } = mockClient((n) => {
+      if (n === 1) { change(cfg.openaiFallbacks); return fail(429); }
+      return reply();
+    }, cfg);
+    await client.chatJson();
+    assert.deepEqual(calls.map(c => c.model), ['main', 'third']);
+    assert.equal(calls[1].auth, undefined);
+  }
+  for (const change of [
+    cfg => { cfg.enabled = false; },
+    cfg => { cfg.backend = 'antigravity'; },
+    cfg => { cfg.openaiFallbacks = []; },
+  ]) {
+    const cfg = structuredClone(config);
+    const { client, calls } = mockClient(() => { change(cfg); return fail(502); }, cfg);
+    await assert.rejects(client.chat(), /HTTP 502/);
+    assert.equal(calls.length, 1);
+  }
+});
+
+test('semanticAux 备用请求不自动跟随重定向', async () => {
+  const { client, calls } = mockClient(n => fail(n === 1 ? 429 : 307));
+  await assert.rejects(client.chat(), /HTTP 307/);
+  assert.equal(calls.length, 2);
+  assert.equal(calls[1].redirect, 'manual');
+});
+
+function testRoutes() {
   const cfg = { semanticAux: normalizeSemanticAuxConfig(config) };
   const protectedKeys = new Set();
-  let saved;
+  const disk = {};
+  let failWrite = false;
   const handler = createMemoryV2Routes({
-    getCfg: () => cfg, ROOT: '.', readConfigObject: () => ({}), atomicWriteJson: (_, file) => { saved = file.semanticAux; },
-    silenceJudge: { getConfig: () => ({}), getStats: () => ({}) },
+    getCfg: () => cfg, ROOT: '.', readConfigObject: () => structuredClone(disk),
+    atomicWriteJson: (_, file) => {
+      if (failWrite) throw new Error('write failed');
+      Object.assign(disk, file);
+    },
+    silenceJudge: { getConfig: () => ({}), getStats: () => ({}), updateConfig: value => value },
     rememberProtectedCredential: (key) => protectedKeys.add(key),
   });
-  async function request(path, body) {
+  async function request(path, body, expectedStatus = 200) {
     let result;
     await handler({ method: body ? 'POST' : 'GET', headers: {} }, null, new URL(path, 'http://localhost/api/'),
-      { readBody: async () => body, sendJson: (r) => { result = r; } });
-    assert.ok(result.ok);
+      { readBody: async () => body, sendJson: (r, status = 200) => { assert.equal(status, expectedStatus); result = r; } });
+    assert.equal(result.ok, expectedStatus === 200);
     assert.doesNotMatch(JSON.stringify(result), /test-key-/);
     return result.config || result.semanticAux;
   }
+  return { request, cfg, protectedKeys, disk, failWrites: () => { failWrite = true; } };
+}
+
+test('semanticAux 两个控制台入口均脱敏并保留旧版表单未提交的通道', async () => {
+  const { request, protectedKeys, disk } = testRoutes();
   const snapshot = await request('small-model-hub');
   assert.ok(snapshot.openaiFallbacks[0].hasApiKey);
-  await request('small-model-hub', { semanticAux: { openaiFallbacks: snapshot.openaiFallbacks.reverse() }, tasks: { sleepLlmEnabled: true } });
-  assert.equal(saved.openaiFallbacks[1].apiKey, 'test-key-b');
+  const sorted = await request('small-model-hub', { semanticAux: {
+    openaiFallbacks: snapshot.openaiFallbacks.reverse(), openaiFallbacksRevision: snapshot.openaiFallbacksRevision,
+  }, tasks: { sleepLlmEnabled: true } });
+  assert.equal(disk.semanticAux.openaiFallbacks[1].apiKey, 'test-key-b');
   assert.ok(protectedKeys.has('test-key-b'));
   assert.ok((await request('semantic-aux')).openaiFallbacks[1].hasApiKey);
   await request('semantic-aux', { embeddingEnabled: true });
-  assert.equal(saved.openaiFallbacks[1].apiKey, 'test-key-b');
-  await request('small-model-hub', { semanticAux: { openaiFallbacks: [] } });
-  assert.deepEqual(saved.openaiFallbacks, []);
+  assert.equal(disk.semanticAux.openaiFallbacks[1].apiKey, 'test-key-b');
+  await request('small-model-hub', { semanticAux: { openaiFallbacks: [], openaiFallbacksRevision: sorted.openaiFallbacksRevision } });
+  assert.deepEqual(disk.semanticAux.openaiFallbacks, []);
+});
+
+test('semanticAux 写盘失败不发布配置、启用任务或登记新密钥', async () => {
+  const { request, protectedKeys, cfg, failWrites } = testRoutes();
+  const previous = structuredClone(cfg);
+  const snapshot = await request('semantic-aux');
+  const patch = { openaiFallbacksRevision: snapshot.openaiFallbacksRevision,
+    openaiFallbacks: [{ baseUrl: 'https://new.example', model: 'new', apiKey: 'test-key-c' }] };
+  failWrites();
+  await assert.rejects(request('small-model-hub', {
+    semanticAux: patch, tasks: { sleepLlmEnabled: true, affectionAutoBg: true, rolloverAutoSummary: true },
+    silenceJudge: { mode: 'active' },
+  }), /write failed/);
+  await assert.rejects(request('semantic-aux', patch), /write failed/);
+  assert.deepEqual(cfg, previous);
+  assert.equal(protectedKeys.size, 0);
+});
+
+test('semanticAux 两个入口拒绝过期或无版本的整表覆盖，不能复活已停用或删除的通道', async () => {
+  const { request, cfg, disk } = testRoutes();
+  const stale = await request('small-model-hub');
+  assert.ok(stale.openaiFallbacksRevision);
+  await request('semantic-aux', { openaiFallbacksRevision: stale.openaiFallbacksRevision,
+    openaiFallbacks: [{ ...stale.openaiFallbacks[0], model: '' }] }, 400);
+  assert.equal(disk.semanticAux, undefined, '非法替换应完整拒绝，不应截断旧列表');
+  const disabled = await request('semantic-aux', { openaiFallbacksRevision: stale.openaiFallbacksRevision,
+    openaiFallbacks: stale.openaiFallbacks.map(x => ({ ...x, enabled: false })) });
+  assert.notEqual(stale.openaiFallbacksRevision, disabled.openaiFallbacksRevision);
+  await request('small-model-hub', { semanticAux: stale, tasks: { sleepLlmEnabled: true } }, 409);
+  assert.equal(cfg.semanticAux.sleepLlmEnabled, false);
+  assert.equal(cfg.semanticAux.openaiFallbacks[0].enabled, false);
+  await request('small-model-hub', { tasks: { sleepLlmEnabled: true, affectionAutoBg: true } });
+  assert.equal(cfg.semanticAux.sleepLlmEnabled, true);
+  assert.equal(disk.socialV2.affection.autoBackgroundEval, true);
+  assert.equal(disk.semanticAux.openaiFallbacks[0].enabled, false);
+  await request('small-model-hub', { semanticAux: { openaiFallbacksRevision: disabled.openaiFallbacksRevision, openaiFallbacks: [] } });
+  await request('semantic-aux', stale, 409);
+  await request('semantic-aux', { openaiFallbacks: stale.openaiFallbacks }, 409);
+  assert.deepEqual(disk.semanticAux.openaiFallbacks, []);
+  assert.deepEqual(cfg.semanticAux.openaiFallbacks, []);
+});
+
+test('semanticAux 延迟提交的旧草稿在读取请求体后校验版本，开关更新保留新列表', async () => {
+  const { request, cfg } = testRoutes();
+  const first = await request('semantic-aux');
+  const { promise, resolve } = Promise.withResolvers();
+  const delayed = request('semantic-aux', promise, 409);
+  await request('small-model-hub', { semanticAux: { openaiFallbacks: [], openaiFallbacksRevision: first.openaiFallbacksRevision } });
+  resolve(first);
+  await delayed;
+  assert.deepEqual(cfg.semanticAux.openaiFallbacks, []);
+});
+
+test('小模型面板保留未完成的备用草稿，独立保存任务开关并阻止错误测速', async () => {
+  const elements = {};
+  const field = () => ({ dataset: {}, value: '', parentElement: {}, focus() {}, addEventListener(k, fn) { this[k] = fn; } });
+  for (const id of ['smallModelHubPanel', 'smhModelSelect', 'smhTaskSleepChk', 'smhFallbacks', 'smhSaveStatus',
+    'smhAddFallback', 'smhTestBtn', 'smhOpenaiSaveBtn']) elements[id] = field();
+  const list = elements.smhFallbacks;
+  list.replaceChildren = () => { list.children = []; };
+  list.append = row => { list.children.push(row); list.lastElementChild = row; };
+  const inputs = {};
+  const row = { dataset: {}, querySelector(selector) { return inputs[selector] ??= field(); } };
+  elements.smhFallbackRow = { content: { firstElementChild: { cloneNode: () => row } } };
+  const document = { getElementById: id => elements[id], querySelectorAll: () => [] };
+  const posts = [], window = {};
+  let revision = 'first', releaseRead;
+  const api = async (path, method, body) => {
+    if (method === 'POST') posts.push({ path, body });
+    if (method !== 'POST' && revision === 'delayed') {
+      await new Promise(resolve => { releaseRead = resolve; });
+      return { ok: true, semanticAux: { openaiFallbacks: [{ model: 'stale' }] } };
+    }
+    return { ok: true, semanticAux: { enabled: true, backend: 'openai-compatible',
+      openaiFallbacks: [], openaiFallbacksRevision: revision } };
+  };
+  const tick = () => new Promise(resolve => setImmediate(resolve));
+  runInNewContext(readFileSync(new URL('../public/views/small-model-hub.js', import.meta.url), 'utf8'),
+    { window, document, api, URL, esc: String });
+  await tick();
+  elements.smhAddFallback.click();
+  inputs['[type=url]'].value = 'https://draft.example';
+  elements.smhTaskSleepChk.checked = true;
+  elements.smhTaskSleepChk.change();
+  await tick();
+  assert.equal(posts.length, 1);
+  assert.equal(posts[0].body.tasks.sleepLlmEnabled, true);
+  assert.ok(!Object.hasOwn(posts[0].body.semanticAux, 'openaiFallbacks'));
+  assert.match(elements.smhSaveStatus.textContent, /备用列表未保存/);
+  revision = 'another-tab';
+  await window.refreshSmallModelHub();
+  assert.equal(list.children[0], row);
+  await elements.smhTestBtn.click();
+  assert.equal(posts.length, 1);
+  assert.match(elements.smhSaveStatus.textContent, /请检查备用模型/);
+  inputs['[type=text]'].value = 'ready';
+  row.oninput();
+  revision = 'delayed';
+  const older = window.refreshSmallModelHub();
+  revision = 'saved';
+  elements.smhOpenaiSaveBtn.click();
+  await tick();
+  assert.equal(posts[1].body.semanticAux.openaiFallbacksRevision, 'first');
+  assert.equal(posts[1].body.semanticAux.openaiFallbacks[0].model, 'ready');
+  releaseRead();
+  await older;
+  assert.equal(list.children.length, 0, '提交前发出的旧请求不能覆盖已保存的列表');
 });

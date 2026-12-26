@@ -1,6 +1,8 @@
 /**
  * SQLite 分层记忆、三维权限矩阵与沉默判官 HTTP 路由模块 (src/routes/memory-v2.js)
  */
+import { createHmac, randomBytes } from 'node:crypto';
+import { normalizeSilenceJudgeConfig } from '../silence-judge.js';
 import {
   maskSemanticAuxConfig as maskSemanticConfig,
   normalizeSemanticAuxConfig as normalizeSemanticConfig,
@@ -37,6 +39,25 @@ import {
  * @param {object} ctx
  */
 export function createMemoryV2Routes(ctx) {
+  // 列表版本随顺序、启停或密钥变动而改变。进程密钥仅驻留内存，重启后旧表单需刷新。
+  const revisionKey = randomBytes(32);
+  const fallbackRevision = (sem) => createHmac('sha256', revisionKey)
+    .update(JSON.stringify(sem?.openaiFallbacks ?? [])).digest('hex');
+  const maskedConfig = (sem) => ({ ...maskFn(sem), openaiFallbacksRevision: fallbackRevision(sem) });
+  function acceptFallbackEdit(patch, previous, sendJson) {
+    if (!patch || !Object.hasOwn(patch, 'openaiFallbacks')) return true;
+    if (patch.openaiFallbacksRevision !== fallbackRevision(previous)) {
+      sendJson({ ok: false, error: '备用列表已变更，请保留草稿并刷新页面后重试' }, 409);
+      return false;
+    }
+    const rows = patch.openaiFallbacks;
+    if (!Array.isArray(rows) || normFn({ openaiFallbacks: rows }, previous).openaiFallbacks.length !== rows.length) {
+      sendJson({ ok: false, error: '请检查备用模型配置，最多可添加 5 个有效通道' }, 400);
+      return false;
+    }
+    return true;
+  }
+
   const {
     getCfg,
     ROOT,
@@ -76,7 +97,7 @@ export function createMemoryV2Routes(ctx) {
   };
 
   return async function handleMemoryV2Routes(req, _res, url, { readBody, sendJson }) {
-    const cfg = getCfg();
+    let cfg = getCfg();
 
     if (url.pathname === '/api/permissions') {
       if (req.headers['x-agent-token'] || req.headers['x-agent-call'] !== undefined) {
@@ -134,7 +155,7 @@ export function createMemoryV2Routes(ctx) {
         const aff = cfg.socialV2?.affection || {};
         return {
           ok: true,
-          semanticAux: maskFn(cfg.semanticAux),
+          semanticAux: maskedConfig(cfg.semanticAux),
           silenceJudge: silenceJudge.getConfig(),
           silenceStats: silenceJudge.getStats(),
           tasks: {
@@ -150,75 +171,49 @@ export function createMemoryV2Routes(ctx) {
       }
       if (req.method === 'POST') {
         const body = (await readBody()) || {};
-        if (body.resetStats === true) silenceJudge.resetStats();
+        cfg = getCfg();
+        if (!acceptFallbackEdit(body.semanticAux, cfg.semanticAux, sendJson)) return true;
 
         const configFile = path.join(ROOT, 'config.json');
-        const file = readConfigObject(configFile);
+        const file = { ...readConfigObject(configFile) };
+        const social = {};
+        const stageSocial = (key, patch) => {
+          social[key] = { ...cfg.socialV2?.[key], ...patch };
+          file.socialV2 = { ...file.socialV2, [key]: { ...file.socialV2?.[key], ...patch } };
+        };
 
         if (body.silenceJudge && typeof body.silenceJudge === 'object' && !Array.isArray(body.silenceJudge)) {
-          const nextSj = silenceJudge.updateConfig(body.silenceJudge);
-          if (!cfg.socialV2 || typeof cfg.socialV2 !== 'object') cfg.socialV2 = {};
-          cfg.socialV2.silenceJudge = nextSj;
-          file.socialV2 = { ...(file.socialV2 ?? {}), silenceJudge: nextSj };
+          stageSocial('silenceJudge', normalizeSilenceJudgeConfig({ ...silenceJudge.getConfig(), ...body.silenceJudge }));
         }
 
-        if (body.semanticAux && typeof body.semanticAux === 'object' && !Array.isArray(body.semanticAux)) {
-          // 仅更新对话小模型与相关开关，严格保留现有的向量 Embedding 字段不被覆盖
-          const prevSem = cfg.semanticAux || {};
-          const patchSem = { ...prevSem, ...body.semanticAux };
-          if (!Object.hasOwn(body.semanticAux, 'embeddingEnabled')) patchSem.embeddingEnabled = prevSem.embeddingEnabled;
-          if (!Object.hasOwn(body.semanticAux, 'embeddingBackend')) patchSem.embeddingBackend = prevSem.embeddingBackend;
-          if (!Object.hasOwn(body.semanticAux, 'embeddingBaseUrl')) patchSem.embeddingBaseUrl = prevSem.embeddingBaseUrl;
-          if (!Object.hasOwn(body.semanticAux, 'embeddingModel')) patchSem.embeddingModel = prevSem.embeddingModel;
-          if (!body.semanticAux.openaiApiKey) delete patchSem.openaiApiKey;
-          if (!body.semanticAux.embeddingApiKey) delete patchSem.embeddingApiKey;
-          const nextSem = normFn(patchSem, prevSem);
-          cfg.semanticAux = nextSem;
-          file.semanticAux = nextSem;
-        }
+        // 交给同一规范化器合并部分更新，保留旧表单未提交的向量、密钥和备用字段。
+        const patchSem = body.semanticAux && typeof body.semanticAux === 'object' && !Array.isArray(body.semanticAux)
+          ? { ...body.semanticAux } : {};
 
         if (body.tasks && typeof body.tasks === 'object' && !Array.isArray(body.tasks)) {
           if (typeof body.tasks.sleepLlmEnabled === 'boolean') {
-            const nextSem = normFn({ ...(cfg.semanticAux || {}), sleepLlmEnabled: body.tasks.sleepLlmEnabled }, cfg.semanticAux);
-            cfg.semanticAux = nextSem;
-            file.semanticAux = nextSem;
+            patchSem.sleepLlmEnabled = body.tasks.sleepLlmEnabled;
           }
           if (typeof body.tasks.rolloverAutoSummary === 'boolean') {
             const modeVal = body.tasks.rolloverAutoSummary ? 'auto' : 'zero_token';
-            if (!cfg.socialV2 || typeof cfg.socialV2 !== 'object') cfg.socialV2 = {};
-            cfg.socialV2.contextGovernance = {
-              ...(cfg.socialV2.contextGovernance ?? {}),
-              compressMode: modeVal,
-              privateCompressMode: modeVal,
-            };
-            file.socialV2 = {
-              ...(file.socialV2 ?? {}),
-              contextGovernance: {
-                ...(file.socialV2?.contextGovernance ?? {}),
-                compressMode: modeVal,
-                privateCompressMode: modeVal,
-              },
-            };
+            stageSocial('contextGovernance', { compressMode: modeVal, privateCompressMode: modeVal });
           }
           if (typeof body.tasks.affectionAutoBg === 'boolean') {
-            if (!cfg.socialV2 || typeof cfg.socialV2 !== 'object') cfg.socialV2 = {};
-            cfg.socialV2.affection = {
-              ...(cfg.socialV2.affection ?? {}),
-              autoBackgroundEval: body.tasks.affectionAutoBg,
-            };
-            ctx.sqliteMemory?.setAffectionConfig?.(cfg.socialV2.affection);
-            file.socialV2 = {
-              ...(file.socialV2 ?? {}),
-              affection: {
-                ...(file.socialV2?.affection ?? {}),
-                autoBackgroundEval: body.tasks.affectionAutoBg,
-              },
-            };
+            stageSocial('affection', { autoBackgroundEval: body.tasks.affectionAutoBg });
           }
         }
 
+        const nextSem = Object.keys(patchSem).length ? normFn(patchSem, cfg.semanticAux) : null;
+        if (nextSem) file.semanticAux = nextSem;
         atomicWriteJson(configFile, file);
-        protectSemanticAuxKeys(cfg.semanticAux, ctx.rememberProtectedCredential);
+        if (nextSem) {
+          protectSemanticAuxKeys(nextSem, ctx.rememberProtectedCredential);
+          cfg.semanticAux = nextSem;
+        }
+        if (Object.keys(social).length) Object.assign(cfg.socialV2 ??= {}, social);
+        if (social.silenceJudge) silenceJudge.updateConfig(social.silenceJudge);
+        if (social.affection) sqliteMemory?.setAffectionConfig?.(social.affection);
+        if (body.resetStats === true) silenceJudge.resetStats();
         log(`控制台：小模型与唤醒预判中枢已更新 (aux=${Boolean(cfg.semanticAux?.enabled)}, sj=${cfg.socialV2?.silenceJudge?.mode}/${cfg.socialV2?.silenceJudge?.judgeDriver})`);
         sendJson(buildSnapshot());
         return true;
@@ -238,7 +233,7 @@ export function createMemoryV2Routes(ctx) {
         const activeModel = resolveActiveEmbedModel();
         sendJson({
           ok: true,
-          config: maskFn(cfg.semanticAux),
+          config: maskedConfig(cfg.semanticAux),
           embeddingStats: sqliteMemory?.getEmbeddingStats?.(activeModel) || { totalFacts: 0, embeddedFacts: 0, missingFacts: 0, mismatchedFacts: 0, models: [] },
           silenceStats: silenceJudge?.getStats?.() || {},
         });
@@ -246,13 +241,15 @@ export function createMemoryV2Routes(ctx) {
       }
       if (req.method === 'POST' && url.pathname === '/api/semantic-aux') {
         const body = await readBody();
+        cfg = getCfg();
+        if (!acceptFallbackEdit(body, cfg.semanticAux, sendJson)) return true;
         const next = normFn(body && typeof body === 'object' ? body : {}, cfg.semanticAux);
         const configFile = path.join(ROOT, 'config.json');
-        const file = readConfigObject(configFile);
+        const file = { ...readConfigObject(configFile) };
         file.semanticAux = next;
         atomicWriteJson(configFile, file);
-        cfg.semanticAux = next;
         protectSemanticAuxKeys(next, ctx.rememberProtectedCredential);
+        cfg.semanticAux = next;
         const activeModel = resolveActiveEmbedModel();
         let autoSynced = null;
         if (next.enabled && next.embeddingEnabled && next.embeddingBackend === 'local-hash' && semanticAux && typeof sqliteMemory?.syncMissingEmbeddings === 'function') {
@@ -268,7 +265,7 @@ export function createMemoryV2Routes(ctx) {
         log(`控制台：可选语义增强配置已更新 (enabled=${next.enabled}, backend=${next.backend}, embed=${next.embeddingEnabled ? next.embeddingBackend : 'off'})`);
         sendJson({
           ok: true,
-          config: maskFn(next),
+          config: maskedConfig(next),
           autoSynced,
           embeddingStats: sqliteMemory?.getEmbeddingStats?.(activeModel) || { totalFacts: 0, embeddedFacts: 0, missingFacts: 0, mismatchedFacts: 0, models: [] },
         });

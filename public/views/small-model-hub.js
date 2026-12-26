@@ -110,6 +110,8 @@
   var fallbackList = document.getElementById('smhFallbacks');
   var addFallback = document.getElementById('smhAddFallback');
   var fallbackEdits = 0;
+  var fallbackRevision;
+  var snapshotSeq = 0;
 
   function updateFallbackOrder() {
     addFallback.disabled = fallbackList.children.length >= 5;
@@ -219,6 +221,7 @@
     populateModelDropdown(hubState.semanticAux);
     syncCustomOpenaiVisibility();
     if (fallbackList && !fallbackEdits) {
+      fallbackRevision = hubState.semanticAux.openaiFallbacksRevision;
       fallbackList.replaceChildren();
       (hubState.semanticAux.openaiFallbacks || []).forEach(appendFallback);
       updateFallbackOrder();
@@ -273,10 +276,11 @@
   }
 
   async function refreshSmallModelHub() {
-    if (typeof api !== 'function') return;
+    if (typeof api !== 'function' || hubState.saving) return;
+    var seq = ++snapshotSeq;
     try {
       var res = await api('/api/small-model-hub');
-      if (res && res.ok) applyHubSnapshotToDom(res);
+      if (seq === snapshotSeq && res?.ok) applyHubSnapshotToDom(res);
     } catch (_) {}
   }
 
@@ -340,7 +344,6 @@
       semPatch.openaiChatModel = document.getElementById('smhOpenaiModel')?.value?.trim() || '';
       var k = document.getElementById('smhOpenaiKey')?.value?.trim() || '';
       if (k) semPatch.openaiApiKey = k;
-      if (fallbackEdits) semPatch.openaiFallbacks = readFallbacks();
     }
 
     return {
@@ -358,20 +361,43 @@
     };
   }
 
-  async function saveSmallModelHub(toastText) {
+  async function saveSmallModelHub(toastText, action = 'auto') {
     if (typeof api !== 'function' || hubState.saving) return;
     hubState.saving = true;
+    snapshotSeq++;
     var statusMsg = document.getElementById('smhSaveStatus');
     if (statusMsg) statusMsg.textContent = '保存中…';
     try {
       var payload = buildSavePayloadFromDom();
       var edits = fallbackEdits;
+      var draftError = '';
+      // 任务开关和预判设置独立保存。只有明确点击保存或测速才提交备用地址。
+      if (edits && action !== 'auto' && payload.semanticAux.backend === 'openai-compatible') {
+        try {
+          payload.semanticAux.openaiFallbacks = readFallbacks();
+          payload.semanticAux.openaiFallbacksRevision = fallbackRevision;
+          fallbackList.inert = true;
+          addFallback.disabled = true;
+        } catch (err) {
+          if (action === 'test') throw err;
+          draftError = '，' + err.message;
+        }
+      }
       var res = await api('/api/small-model-hub', 'POST', payload);
       if (!res?.ok) throw new Error(res?.error || '未能保存配置');
       var keyEl = document.getElementById('smhOpenaiKey');
       if (keyEl) keyEl.value = '';
-      if (payload.semanticAux.openaiFallbacks && edits === fallbackEdits) fallbackEdits = 0;
+      if (payload.semanticAux.openaiFallbacks) {
+        fallbackRevision = res.semanticAux.openaiFallbacksRevision;
+        if (edits === fallbackEdits) fallbackEdits = 0;
+      }
       applyHubSnapshotToDom(res);
+      if (fallbackEdits) {
+        var pending = '其他设置已生效，备用列表未保存' + draftError;
+        if (statusMsg) statusMsg.textContent = pending;
+        if (typeof showConsoleToast === 'function') showConsoleToast(pending);
+        return false;
+      }
       if (statusMsg) statusMsg.textContent = '已生效';
       if (toastText && typeof showConsoleToast === 'function') showConsoleToast(toastText);
       return true;
@@ -379,6 +405,10 @@
       if (statusMsg) statusMsg.textContent = '保存失败：' + (err?.message || err);
       if (typeof showConsoleToast === 'function') showConsoleToast('❌ 小模型配置保存失败：' + (err?.message || err));
     } finally {
+      if (fallbackList?.inert) {
+        fallbackList.inert = false;
+        updateFallbackOrder();
+      }
       hubState.saving = false;
     }
   }
@@ -429,14 +459,14 @@
     });
 
     document.getElementById('smhOpenaiSaveBtn')?.addEventListener('click', function () {
-      void saveSmallModelHub('✅ 自定义小模型 API 已保存生效');
+      void saveSmallModelHub('✅ 自定义小模型 API 已保存生效', 'save');
     });
 
     document.getElementById('smhTestBtn')?.addEventListener('click', async function () {
       if (typeof api !== 'function') return;
       var statusMsg = document.getElementById('smhSaveStatus');
       try {
-        if (!await saveSmallModelHub('')) return;
+        if (!await saveSmallModelHub('', 'test')) return;
         if (statusMsg) statusMsg.textContent = '测速中…';
         var r = await api('/api/semantic-aux/test', 'POST', {});
         if (r && r.chat && r.chat.ok) {
@@ -455,10 +485,11 @@
     });
 
     document.getElementById('smhResetStatsBtn')?.addEventListener('click', async function () {
-      if (typeof api !== 'function') return;
+      if (typeof api !== 'function' || hubState.saving) return;
+      var seq = ++snapshotSeq;
       try {
         var r = await api('/api/small-model-hub', 'POST', { resetStats: true });
-        if (r && r.ok) {
+        if (seq === snapshotSeq && r?.ok) {
           applyHubSnapshotToDom(r);
           if (typeof showConsoleToast === 'function') showConsoleToast('✅ 已清空唤醒预判统计');
         }

@@ -308,24 +308,34 @@ export function createSemanticAuxClient({
     ];
     // 总预算不随通道数增加。为每个可用通道留出时间，快速失败时剩余时间留给后续模型。
     const deadline = performance.now() + timeoutMs;
+    let lastError;
     for (const [index, channel] of channels.entries()) {
+      if (index > 0) {
+        // 只尝试本次调用开始时已选中的通道，发出请求前再次确认地址、模型和凭据仍获授权。
+        const live = readCfg();
+        if (live.backend !== cfg.backend || (cfg.enabled && !live.enabled)) break;
+        if (!live.openaiFallbacks.some(entry => entry.enabled && entry.baseUrl === channel.baseUrl
+          && entry.model === channel.model && entry.apiKey === channel.apiKey)) continue;
+      }
       const remaining = deadline - performance.now();
       if (remaining <= 0) throw new Error('OpenAI Chat 总请求超时');
       const budget = Math.ceil(remaining / (channels.length - index));
       const { model, position } = channel;
       const label = `[semantic-aux] #${position} ${model.replace(/[\r\n]/g, ' ')}`;
+      if (lastError) log(`${label} 开始重试（${lastError.message}）`);
       try {
         const content = await requestOpenAiChat(channel, messages, budget);
         if (channels.length > 1) log(`${label} 成功`);
         return { content, model, position };
       } catch (err) {
         if (!err.retryable || index === channels.length - 1) throw err;
-        log(`${label} ${err.message}，切换到 #${channels[index + 1].position}`);
+        lastError = err;
       }
     }
+    throw lastError;
   }
 
-  async function requestOpenAiChat({ baseUrl, apiKey, model }, messages, budget) {
+  async function requestOpenAiChat({ baseUrl, apiKey, model, position }, messages, budget) {
     const endpoint = buildApiUrl(baseUrl, '/chat/completions');
     const headers = { 'content-type': 'application/json' };
     if (apiKey) headers.authorization = `Bearer ${apiKey}`;
@@ -341,7 +351,8 @@ export function createSemanticAuxClient({
     });
     let res, text;
     try {
-      res = await Promise.race([fetchImpl(endpoint, { method: 'POST', headers, signal: controller.signal, body }), timeout]);
+      const redirect = position > 1 ? 'manual' : 'follow';
+      res = await Promise.race([fetchImpl(endpoint, { method: 'POST', headers, signal: controller.signal, body, redirect }), timeout]);
       if (res.ok) text = await Promise.race([res.text(), timeout]);
       else controller.abort();
     } catch (err) {
