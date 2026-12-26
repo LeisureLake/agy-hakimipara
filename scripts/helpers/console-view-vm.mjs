@@ -14,13 +14,13 @@ const ROOT = path.resolve(__dirname, '..', '..');
 
 const VIEW_BUNDLES = Object.freeze({
   persona: ['persona.js', 'persona-soul-market.js', 'persona-companion-and-pet.js'],
-  memory: ['memory.js', 'memory-starmap.js', 'memory-growth.js', 'memory-audit-wiki.js'],
+  memory: ['memory-formatters.js', 'memory.js', 'memory-starmap.js', 'memory-growth.js', 'memory-audit-wiki.js'],
   'social-v2': ['social-v2.js', 'social-v2-proactive-and-groups.js', 'social-v2-addons.js'],
   'updater-shared': ['updater-shared.js', 'sticker-manager.js', 'studio-and-shared-ops.js'],
   onboarding: ['onboarding.js', 'onboarding-presets-and-doctor.js', 'onboarding-wechat.js'],
   router: ['overview-dashboard.js', 'navigation-motion.js', 'router.js', 'console-search.js'],
   'liquid-glass': ['liquid-glass-optics.js', 'liquid-glass.js', 'liquid-glass-enhancers.js'],
-  market: ['market-diagnostics.js', 'market-install.js', 'market.js', 'market-publish.js'],
+  market: ['market-diagnostics.js', 'market-install.js', 'market-cards.js', 'market.js', 'market-publish.js'],
 });
 
 export function readConsoleViewSource(viewName, { includeCompanions = true } = {}) {

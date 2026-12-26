@@ -1,11 +1,13 @@
 import { Worker } from 'node:worker_threads';
 import { computeMemoryDecayFactor, fuseRrfAndMmr, isShortTermStateFact, passesMemoryQueryGate } from '../bm25-search.js';
 import { expandQueryWithRecentContext } from '../cat-memory-v20.js';
+import { createRecallCoalescer } from './recall-coalescer.js';
 
 export function createHybridRecall({
   db, dbPath, recall, vectorRecall, isPrivateMemoryScope, buildOwnerInteropPlan, getFactBm25DocKey, metrics,
   isClosed,
 }) {
+  const recallCoalescer = createRecallCoalescer({ ttlMs: 4000, maxEntries: 128 });
   const readMatchedFacts = db.prepareCached(`
     SELECT f.* FROM json_each(?) ids JOIN memory_facts f ON f.id = ids.value
     ORDER BY ids.key
@@ -78,10 +80,36 @@ export function createHybridRecall({
     const rawQueryTrimmed = String(query ?? '').trim();
     const rawFailsGate = Boolean(rawQueryTrimmed && !includeNoInject && !passesMemoryQueryGate(rawQueryTrimmed));
     const q = expandQueryWithRecentContext(query, recentContext);
-    if (!q || typeof embedFn !== 'function' || skipRemoteEmbed === true || rawFailsGate || (!includeNoInject && !passesMemoryQueryGate(q))) {
+    const hasEmbedFn = typeof embedFn === 'function' && skipRemoteEmbed !== true;
+    const canCoalesce = Boolean(q && !rawFailsGate && (includeNoInject || passesMemoryQueryGate(q)));
+    const interopKey = ownerInterop && typeof ownerInterop === 'object'
+      ? `${String(ownerInterop.ownerQq || '')}:${String(ownerInterop.ownerWechatId || '')}`
+      : '';
+    // 传入 timing 时仅做在途并发合并，避免结果缓存遮盖底层 vectorHits/vectorReads 遥测。
+    const skipResultCache = Boolean(timing);
+    const coalesceKey = canCoalesce
+      ? recallCoalescer.buildKey(scope, {
+          q,
+          lim,
+          includeDm: Boolean(includeDm),
+          includeNoInject: Boolean(includeNoInject),
+          ownerUid: String(ownerUid || '').trim(),
+          interopKey,
+          skipRemoteEmbed: !hasEmbedFn,
+          vectorWeight: Math.min(0.85, Math.max(0.05, Number(vectorWeight) || 0.35)),
+        })
+      : '';
+    if (!canCoalesce || !hasEmbedFn) {
       if (timing) timing.skipped = true;
-      return recall({ scope, query: q, limit: lim, includeDm, includeNoInject, ownerUid, ownerInterop });
+      if (!canCoalesce) return recall({ scope, query: q, limit: lim, includeDm, includeNoInject, ownerUid, ownerInterop });
+      return recallCoalescer.run(
+        coalesceKey,
+        () => recall({ scope, query: q, limit: lim, includeDm, includeNoInject, ownerUid, ownerInterop }),
+        { timing, scope, skipCache: skipResultCache },
+      );
     }
+
+    return recallCoalescer.run(coalesceKey, async () => {
 
     const poolSize = Math.max(12, lim * 3);
     const cacheKey = vectorRecall.queryKey(embedFn, q);
@@ -258,12 +286,19 @@ export function createHybridRecall({
         getDecay: factDecay,
       },
     );
+    }, { timing, scope, skipCache: skipResultCache });
   }
 
   function stopHistoryScan() {
+    recallCoalescer.clear();
     pendingScan?.(null);
     reader?.terminate();
     reader = null;
   }
-  return { recallHybrid, stopHistoryScan };
+  return {
+    recallHybrid,
+    stopHistoryScan,
+    getCoalescerStats: () => recallCoalescer.getStats(),
+    invalidateRecallCache: (scope) => recallCoalescer.invalidateScope(scope),
+  };
 }

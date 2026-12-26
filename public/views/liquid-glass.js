@@ -21,8 +21,20 @@
   function isEmbeddedClientPanel() {
     return Boolean(window.__CAT_MCP_APP__ || (window.__CAT_SIDECAR__ && window.__CAT_SIDECAR__.embedded));
   }
+  var hardwareConcurrency = (typeof navigator !== 'undefined' && Number(navigator.hardwareConcurrency)) || 0;
+  var deviceMemory = (typeof navigator !== 'undefined' && Number(navigator.deviceMemory)) || 0;
+  var isLowPowerHardware = Boolean(
+    reducedMotion
+    || (hardwareConcurrency > 0 && hardwareConcurrency <= 4)
+    || (deviceMemory > 0 && deviceMemory <= 4)
+  );
+  var powerMode = isLowPowerHardware ? 'low-power' : 'standard';
+  if (isLowPowerHardware && document.documentElement && document.documentElement.dataset) {
+    document.documentElement.dataset.lgPowerMode = 'low-power';
+  }
   var DEFAULT_OPTICS = { refract: 1.20, disp: 0.32, rim: 0.82, mag: 0.28, svgScale: 22, curvature: 1.00, vibrancy: 1.35, frost: 8, cardOpacity: 64 };
   var opts = { refract: 1.20, disp: 0.32, rim: 0.82, mag: 0.28, svgScale: 22, curvature: 1.00, vibrancy: 1.35, frost: 8, cardOpacity: 64 };
+  var hasUserSavedOptics = false;
   var opticsUserEdited = false;
   var opticsRemoteTimer = 0;
   var sdfCurvRebuildTimer = 0;
@@ -60,10 +72,18 @@
   }
   try {
     var savedOpts = JSON.parse(localStorage.getItem('agy-hakimi-optics') || 'null');
-    if (savedOpts && typeof savedOpts === 'object') assignNormalizedOptics(savedOpts);
+    if (savedOpts && typeof savedOpts === 'object') {
+      hasUserSavedOptics = true;
+      assignNormalizedOptics(savedOpts);
+    }
   } catch (e) {}
   if (window.__hydratedUiOptics && typeof window.__hydratedUiOptics === 'object') {
+    hasUserSavedOptics = true;
     assignNormalizedOptics(window.__hydratedUiOptics);
+  }
+  if (isLowPowerHardware && !hasUserSavedOptics) {
+    assignNormalizedOptics({ svgScale: 10, frost: 6, disp: 0.16 });
+    opts.mag = 0;
   }
   // ── 1. 多比例各向同性解析圆角矩形与 Apple iOS 26 凸水滴 SDF 位移贴图 + objectBoundingBox Retina 自适应 RGB 色散管线 ──
   var cachedSdfMaps = null;
@@ -2716,4 +2736,15 @@
       attributeFilter: ['data-theme-variant', 'data-no-magnetic', 'data-has-custom-bg', 'data-custom-bg-fit', 'data-reduced-transparency', 'data-theme'],
     });
   }
+  window.HakimiLiquidGlass = Object.assign(window.HakimiLiquidGlass || {}, {
+    getPowerProfile: function () {
+      return {
+        lowPower: isLowPowerHardware,
+        hardwareConcurrency: hardwareConcurrency,
+        deviceMemory: deviceMemory,
+        reducedMotion: reducedMotion,
+        powerMode: powerMode,
+      };
+    },
+  });
 })();

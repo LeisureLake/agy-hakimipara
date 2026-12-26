@@ -990,7 +990,7 @@ async function invokeMemoryRoute(handler, { method = 'POST', pathname = '', body
 
 // 10. Frontend contracts: dedicated private consolidation button, flush pending/unready toast, and merged-card same-platform DM binding
 {
-  const memJs = fs.readFileSync(path.resolve('public/views/memory.js'), 'utf8');
+  const memJs = fs.readFileSync(path.resolve('public/views/memory-formatters.js'), 'utf8') + '\n' + fs.readFileSync(path.resolve('public/views/memory.js'), 'utf8');
   const auditJs = fs.readFileSync(path.resolve('public/views/memory-audit-wiki.js'), 'utf8');
   assert.ok(memJs.includes('id="memConsolidateDmBtn"'), '私聊专属记忆区必须提供独立的整理私聊画像按钮');
   assert.ok(memJs.includes('⚡ 整理私聊画像') && memJs.includes('⚡ 整理群聊画像'), '群聊与私聊画像整理按钮文案应明确区分作用域');

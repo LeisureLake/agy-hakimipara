@@ -958,7 +958,7 @@ test('9. 喵星图谱高密度羁绊合并、跨群同好隔离与防塌缩物�
     assert.equal(orphanMembers.length, 0, '多群图谱不应出现没有归属 group Hub 的孤儿成员节点');
 
     // 2) 前端物理引擎：在 Node vm 沙盒中直接运行真实 public/views/memory.js 图谱布局代码
-    const uiCode = (fs.readFileSync(new URL('../public/views/memory.js', import.meta.url), 'utf8') + '\n' + fs.readFileSync(new URL('../public/views/memory-starmap.js', import.meta.url), 'utf8'));
+    const uiCode = (fs.readFileSync(new URL('../public/views/memory-formatters.js', import.meta.url), 'utf8') + '\n' + fs.readFileSync(new URL('../public/views/memory.js', import.meta.url), 'utf8') + '\n' + fs.readFileSync(new URL('../public/views/memory-starmap.js', import.meta.url), 'utf8'));
     const startIdx = uiCode.indexOf('const memStarmapState = {');
     const endIdx = uiCode.indexOf("document.getElementById('memStarmapGroupFilter')?.addEventListener");
     assert.ok(startIdx > 0 && endIdx > startIdx, '应能在 memory.js 中定位完整喵星图谱模块');

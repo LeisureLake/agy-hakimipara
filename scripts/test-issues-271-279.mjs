@@ -356,7 +356,7 @@ function memoryPanel(overview) {
       return { ok: true, ...overview };
     },
   });
-  const source = fs.readFileSync(new URL('../public/views/memory.js', import.meta.url), 'utf8');
+  const source = fs.readFileSync(new URL('../public/views/memory-formatters.js', import.meta.url), 'utf8') + '\n' + fs.readFileSync(new URL('../public/views/memory.js', import.meta.url), 'utf8');
   vm.runInContext(source + '\nthis.state = memUiState;', panel);
   panel.state.overview = overview;
   return { panel, elements, requests };

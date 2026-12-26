@@ -53,7 +53,7 @@ function harness(api) {
     showConsoleToast() {},
   });
   const run = (src) => vm.runInContext(src, context);
-  run(sliceView('memory', 'const PERM_UI_ACTIONS', 'function resolveAffectionStageUi'));
+  run(sliceView('memory', 'const PERM_UI_ACTIONS', '// 好感度阶段'));
   run(sliceView('onboarding', 'let genericChannelLoaded', 'async function copyTextWithFallback')
     + sliceView('onboarding', "document.getElementById('gcRetryBtn')?.addEventListener", "document.getElementById('gcCopyHttpBtn')"));
   run(sliceView('social-v2-proactive-and-groups', 'var pageSubTabState', 'window.applyPageSubTab = applyPageSubTab;'));

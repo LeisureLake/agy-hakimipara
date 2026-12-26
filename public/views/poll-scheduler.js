@@ -5,10 +5,12 @@
   if (!globalScope || globalScope.HakimiPollScheduler) return;
 
   const tasks = new Map();
+  const scopedListeners = new Map();
   let totalTicks = 0;
   let skippedHidden = 0;
   let skippedPageMismatch = 0;
   let skippedInFlight = 0;
+  let backgroundThrottled = 0;
 
   function getActivePage() {
     if (typeof globalScope.currentConsolePage === 'string' && globalScope.currentConsolePage) {
@@ -64,18 +66,35 @@
       });
   }
 
+  function effectiveIntervalMs(task) {
+    if (!task) return 3000;
+    if (task.allowWhenHidden && isDocHidden()) {
+      const mult = Math.max(1, Number(task.backgroundMultiplier) || 4);
+      return Math.round(task.intervalMs * mult);
+    }
+    return task.intervalMs;
+  }
+
   function startTimer(task) {
     if (task.timer || !task.enabled) return;
     if (!task.allowWhenHidden && isDocHidden()) return;
+    const ms = effectiveIntervalMs(task);
+    task.activeIntervalMs = ms;
     task.timer = setInterval(() => {
+      if (task.allowWhenHidden && isDocHidden() && task.activeIntervalMs !== effectiveIntervalMs(task)) {
+        backgroundThrottled += 1;
+        stopTimer(task);
+        startTimer(task);
+      }
       void invokeTask(task);
-    }, task.intervalMs);
+    }, ms);
   }
 
   function stopTimer(task) {
     if (!task.timer) return;
     clearInterval(task.timer);
     task.timer = null;
+    task.activeIntervalMs = 0;
   }
 
   function register(id, fn, options = {}) {
@@ -95,10 +114,12 @@
       pages,
       activePredicate: typeof options.activePredicate === 'function' ? options.activePredicate : null,
       allowWhenHidden: options.allowWhenHidden === true,
+      backgroundMultiplier: Math.max(1, Number(options.backgroundMultiplier) || 4),
       immediateOnShow: options.immediateOnShow !== false,
       enabled: options.enabled !== false,
       inFlight: false,
       lastRunAt: 0,
+      activeIntervalMs: 0,
       timer: null,
     };
     tasks.set(cleanId, task);
@@ -137,7 +158,16 @@
     const hidden = isDocHidden();
     const now = Date.now();
     for (const task of tasks.values()) {
-      if (!task.enabled || task.allowWhenHidden) continue;
+      if (!task.enabled) continue;
+      if (task.allowWhenHidden) {
+        const nextMs = effectiveIntervalMs(task);
+        if (task.timer && task.activeIntervalMs !== nextMs) {
+          if (hidden) backgroundThrottled += 1;
+          stopTimer(task);
+          startTimer(task);
+        }
+        continue;
+      }
       if (hidden) {
         stopTimer(task);
       } else {
@@ -147,6 +177,44 @@
         }
       }
     }
+  }
+
+  function registerScopedListener(scopeId, target, event, handler, options) {
+    const cleanScope = String(scopeId || '').trim();
+    if (!cleanScope || !target || typeof target.addEventListener !== 'function' || typeof handler !== 'function') {
+      return () => {};
+    }
+    target.addEventListener(event, handler, options);
+    let list = scopedListeners.get(cleanScope);
+    if (!list) {
+      list = [];
+      scopedListeners.set(cleanScope, list);
+    }
+    const entry = { target, event, handler, options };
+    list.push(entry);
+    return () => {
+      try { target.removeEventListener(event, handler, options); } catch {}
+      const idx = list.indexOf(entry);
+      if (idx >= 0) list.splice(idx, 1);
+      if (list.length === 0) scopedListeners.delete(cleanScope);
+    };
+  }
+
+  function cleanupScopeListeners(scopeId) {
+    const cleanScope = String(scopeId || '').trim();
+    const list = scopedListeners.get(cleanScope);
+    if (!list) return 0;
+    let removed = 0;
+    for (const entry of list) {
+      try {
+        if (entry.target && typeof entry.target.removeEventListener === 'function') {
+          entry.target.removeEventListener(entry.event, entry.handler, entry.options);
+          removed += 1;
+        }
+      } catch {}
+    }
+    scopedListeners.delete(cleanScope);
+    return removed;
   }
 
   function notifyPageChange(nextPage) {
@@ -165,6 +233,8 @@
   }
 
   function getStats() {
+    let scopedListenerCount = 0;
+    for (const list of scopedListeners.values()) scopedListenerCount += list.length;
     return {
       registeredTasks: tasks.size,
       activeTimers: Array.from(tasks.values()).filter((t) => t.timer !== null).length,
@@ -172,6 +242,8 @@
       skippedHidden,
       skippedPageMismatch,
       skippedInFlight,
+      backgroundThrottled,
+      scopedListenerCount,
       taskIds: Array.from(tasks.keys()),
     };
   }
@@ -186,6 +258,8 @@
     setEnabled,
     notifyVisibilityChange,
     notifyPageChange,
+    registerScopedListener,
+    cleanupScopeListeners,
     getStats,
   });
 

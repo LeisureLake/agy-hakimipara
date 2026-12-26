@@ -22,6 +22,7 @@ import { buildLocalVideoTurnPromptLine, hasExplicitBiliDigestIntent, hasExplicit
 import { canBackfillVision, pickBackfillableImages } from '../async-vision-backfill.js';
 import { looksLikeUnfinished } from '../v2-wait.js';
 import { buildThinShellProtocolBlock, filterExtensionExtraPromptOnDemand, hasQueryRelevanceOverlap, isOnDemandPromptProfile, isThinShellPromptProfile, resolvePromptProfileFromConfig } from '../prompt-profile.js';
+import { globalPromptPrefixCache } from '../prompt-prefix-cache.js';
 import { DEFAULT_MESSAGE_MERGE_WAIT_MS, DEFAULT_MESSAGE_MERGE_MAX_WAIT_MS, DEFAULT_PUNCT_FAST_WAIT_MS, DIRECT_CALLOUT_WAKE_REASON_RE, hasTerminalSentencePunctuation, canShortenQuestionWindow, computeMessageMergeDelay, createUserCadenceLearner, normalizeMessageMergeConfig, resolveExistingWakeUpdate, resolvePrivateFastMergeWaitMs, resolveSmartDirectMergeWaitMs, shouldApplyMessageMerge } from '../message-merge.js';
 import { describeAge, sanitizeUntrustedText } from '../qq-model-view.js';
 import { buildProviderMemoryBlock, buildProviderPersonaBlock } from '../owner-context.js';
@@ -910,9 +911,13 @@ export function createWakePromptAndScheduler(deps) {
     const loreLine = providerActive || loreSkipped ? '' : rawLoreLine;
     // 将固定不变的静态角色设定与行为契约严格置顶、易变秒级时间与未读状态后置，最大化免 CLI 云端 Prefix Cache 命中率
     const staticPrefixBlock = roleLine + identityLine + initialPromptLine + antiAiLine + chineseThinkingLine + proactiveLine + preSleepLine;
+    const cachedPrefixBlock = globalPromptPrefixCache.getOrBuild(
+      [key, providerActive ? 'p' : 'n', roleLine, identityLine, initialPromptLine, antiAiLine, chineseThinkingLine, proactiveLine, preSleepLine],
+      () => staticPrefixBlock,
+    );
     const dynamicTurnBlock = effectiveTokenLine + providerMemLine + effAffectionGuideLine + ownerProactiveGuideLine + effSharedMemLine + memoryLine + effGroupStyleLine + effCrossGroupLine + effScheduleLine + effCompanionLine + extExtraPromptLine + effWakeLine + imageGenLine + refImageLine + ttsLine + reminderLine + musicLine + biliLine + localVideoLine + videoExtractLine + composerLine + effLazyToolHintLine + loreLine + effSqliteMemLine + episodeLine + stickerLine + kaomojiLine + qqFaceLine + carryoverLine + collectStickerHintLine + effReplyLine + participationLine + statusLine + suspectedMemeLine + timeSenseLine;
     const base = staticPrefixBlock + dynamicTurnBlock;
-    const effBase = useDiet ? (roleLine + initialPromptLine + effPreSleepLine + dynamicTurnBlock) : base;
+    const effBase = useDiet ? (roleLine + initialPromptLine + effPreSleepLine + dynamicTurnBlock) : (cachedPrefixBlock + dynamicTurnBlock);
     const triggeredSeq = wakeReasonSeq(reason);
     const triggeredMsg = triggeredSeq ? findV2MessageBySeq(st, triggeredSeq) : null;
     const triggeredAgo = triggeredMsg ? describeAge(triggeredMsg.time, Date.now()) : '';
