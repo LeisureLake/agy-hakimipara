@@ -29,6 +29,7 @@ export function createProxyMonitor({
   let consecutiveFailures = 0;
   let isDown = false;
   let alertSent = false;
+  let pendingRecoveryAlert = false;
   let lastCheckAt = 0;
   let lastOkAt = 0;
   let lastDownAt = 0;
@@ -121,6 +122,7 @@ export function createProxyMonitor({
       const curTargetQQ = cfg.targetQQ || getOneBotInfoFn().ownerQQ || '';
       if (curTargetQQ && lastAlertTargetQQ && curTargetQQ !== lastAlertTargetQQ) {
         alertSent = false;
+        pendingRecoveryAlert = false;
       }
       lastAlertTargetQQ = curTargetQQ;
       lastStatusCode = res.statusCode || 0;
@@ -132,9 +134,14 @@ export function createProxyMonitor({
 
       if (res.ok) {
         lastOkAt = nowMs;
-        if (isDown) {
-          emitLog('info', `检测到 Google 已恢复连通 (HTTP ${lastStatusCode}, ${lastLatencyMs}ms, ${modeText})`);
-          if (alertSent) {
+        if (isDown || pendingRecoveryAlert) {
+          const wasDown = isDown;
+          isDown = false;
+          consecutiveFailures = 0;
+          if (wasDown) {
+            emitLog('info', `检测到 Google 已恢复连通 (HTTP ${lastStatusCode}, ${lastLatencyMs}ms, ${modeText})`);
+          }
+          if (alertSent || pendingRecoveryAlert) {
             const sendRes = await notifyAlert({
               cfg,
               message: cfg.upMessage,
@@ -143,16 +150,15 @@ export function createProxyMonitor({
             });
             if (!isCurrent()) return { ok: true, skipped: true, reason: 'cancelled', status: getStatus() };
             if (sendRes?.ok) {
-              isDown = false;
               alertSent = false;
-              consecutiveFailures = 0;
+              pendingRecoveryAlert = false;
               lastSummary = `Google 已恢复连通（HTTP ${lastStatusCode}, ${lastLatencyMs}ms, ${modeText}），已通知大号`;
             } else {
+              alertSent = false;
+              pendingRecoveryAlert = true;
               lastSummary = `Google 已恢复连通，但恢复通知发送失败，将在下次检测重试`;
             }
           } else {
-            isDown = false;
-            consecutiveFailures = 0;
             lastSummary = `Google 已恢复连通（HTTP ${lastStatusCode}, ${lastLatencyMs}ms, ${modeText}）`;
           }
         } else if (consecutiveFailures > 0) {
@@ -237,6 +243,7 @@ export function createProxyMonitor({
     consecutiveFailures = 0;
     isDown = false;
     alertSent = false;
+    pendingRecoveryAlert = false;
     lastAlertTargetQQ = '';
     lastError = '';
     lastSummary = '已手动重置梯子监控状态与失败计数';

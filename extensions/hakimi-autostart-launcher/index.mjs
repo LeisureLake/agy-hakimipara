@@ -54,7 +54,7 @@ if (process.env.QQ_CAT_PLUGIN_SANDBOX === '1') {
 export default {
   id: 'hakimi-autostart-launcher',
   name: '伴随自启 · 全家桶极速启动器',
-  version: '1.2.2',
+  version: '1.2.3',
   description: '随 AGY 哈基米控制台启动自动并行拉起 SnowLuma、QQ（支持自动登录）、新版微信（Weixin 4.x）及任意自定义程序/脚本/网页，内置掉线自愈看门狗、梯子（代理）断连直连 OneBot 报警监控、可视化管理面板与毫秒级状态探针。',
   module: 'ops',
   capsuleId: 'hakimi-autostart-launcher',

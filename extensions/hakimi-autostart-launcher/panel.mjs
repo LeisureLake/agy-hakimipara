@@ -492,14 +492,51 @@ export function renderLauncherPanelHtml() {
     toastTimer = setTimeout(() => { el.style.display = 'none'; }, 3200);
   }
 
+  function hydrateBootForm(st) {
+    if (!st) return;
+    document.getElementById('chkAutoStart').checked = Boolean(st.autoStartOnBoot);
+    document.getElementById('inpBootDelay').value = Number(st.bootDelayMs || 0);
+  }
+
+  function hydrateWatchdogForm(st) {
+    if (!st) return;
+    const wdCfg = st.watchdog || {};
+    document.getElementById('chkWdEnabled').checked = wdCfg.enabled !== false;
+    document.getElementById('chkWdSnowluma').checked = wdCfg.monitorSnowluma !== false;
+    document.getElementById('chkWdQQ').checked = wdCfg.monitorQQ !== false;
+    document.getElementById('chkWdWechat').checked = wdCfg.monitorWechat !== false;
+    document.getElementById('chkWdCrossNotify').checked = wdCfg.crossNotifyEnabled !== false;
+    document.getElementById('chkWdNotify').checked = wdCfg.notifyOnAction !== false;
+    document.getElementById('inpWdInterval').value = Number(wdCfg.intervalSec || 45);
+    document.getElementById('inpWdThreshold').value = Number(wdCfg.failThreshold || 2);
+    document.getElementById('inpWdCooldown').value = Number(wdCfg.cooldownSec || 90);
+    document.getElementById('inpWdNotifyQQ').value = wdCfg.notifyQQTarget || '';
+    document.getElementById('inpWdNotifyWechat').value = wdCfg.notifyWechatTarget || '';
+  }
+
+  function hydrateProxyMonitorForm(st) {
+    if (!st) return;
+    const pmCfg = st.proxyMonitor || {};
+    document.getElementById('chkPmEnabled').checked = Boolean(pmCfg.enabled);
+    document.getElementById('inpPmInterval').value = Number(pmCfg.intervalSec || 60);
+    document.getElementById('inpPmThreshold').value = Number(pmCfg.failThreshold || 3);
+    document.getElementById('inpPmTimeout').value = Number(pmCfg.timeoutSec || 5);
+    document.getElementById('inpPmTargetQQ').value = pmCfg.targetQQ || '';
+    document.getElementById('chkPmDesktop').checked = pmCfg.notifyDesktop !== false;
+  }
+
+  function hydrateAllForms(st) {
+    hydrateBootForm(st);
+    hydrateWatchdogForm(st);
+    hydrateProxyMonitorForm(st);
+  }
+
   function renderAll() {
     const st = state.store;
     const pr = state.probe;
     if (!st) return;
 
-    document.getElementById('chkAutoStart').checked = Boolean(st.autoStartOnBoot);
     document.getElementById('kpiBootText').textContent = st.autoStartOnBoot ? '已开启' : '已关闭';
-    document.getElementById('inpBootDelay').value = Number(st.bootDelayMs || 0);
 
     // KPI counts
     const enabledBuiltins = ['snowluma', 'qq', 'wechat'].filter((k) => st.builtins[k]?.enabled);
@@ -535,17 +572,6 @@ export function renderLauncherPanelHtml() {
     // Watchdog section
     const wdCfg = st.watchdog || {};
     const wd = state.watchdog || {};
-    document.getElementById('chkWdEnabled').checked = wdCfg.enabled !== false;
-    document.getElementById('chkWdSnowluma').checked = wdCfg.monitorSnowluma !== false;
-    document.getElementById('chkWdQQ').checked = wdCfg.monitorQQ !== false;
-    document.getElementById('chkWdWechat').checked = wdCfg.monitorWechat !== false;
-    document.getElementById('chkWdCrossNotify').checked = wdCfg.crossNotifyEnabled !== false;
-    document.getElementById('chkWdNotify').checked = wdCfg.notifyOnAction !== false;
-    document.getElementById('inpWdInterval').value = Number(wdCfg.intervalSec || 45);
-    document.getElementById('inpWdThreshold').value = Number(wdCfg.failThreshold || 2);
-    document.getElementById('inpWdCooldown').value = Number(wdCfg.cooldownSec || 90);
-    document.getElementById('inpWdNotifyQQ').value = wdCfg.notifyQQTarget || '';
-    document.getElementById('inpWdNotifyWechat').value = wdCfg.notifyWechatTarget || '';
     const wdPill = document.getElementById('wdStatusPill');
     if (wdCfg.enabled === false) {
       wdPill.textContent = '已关闭';
@@ -573,12 +599,6 @@ export function renderLauncherPanelHtml() {
     // Proxy monitor section
     const pmCfg = st.proxyMonitor || {};
     const pm = state.proxyMonitor || {};
-    document.getElementById('chkPmEnabled').checked = Boolean(pmCfg.enabled);
-    document.getElementById('inpPmInterval').value = Number(pmCfg.intervalSec || 60);
-    document.getElementById('inpPmThreshold').value = Number(pmCfg.failThreshold || 3);
-    document.getElementById('inpPmTimeout').value = Number(pmCfg.timeoutSec || 5);
-    document.getElementById('inpPmTargetQQ').value = pmCfg.targetQQ || '';
-    document.getElementById('chkPmDesktop').checked = pmCfg.notifyDesktop !== false;
     const pmPill = document.getElementById('pmStatusPill');
     if (!pmCfg.enabled) {
       pmPill.textContent = '已关闭';
@@ -750,13 +770,14 @@ export function renderLauncherPanelHtml() {
     setTimeout(reportHeight, 40);
   }
 
-  async function refreshState() {
+  async function refreshState({ hydrateForms = false } = {}) {
     try {
       const res = await callAction('getState');
       state.store = res.store;
       state.probe = res.probe;
       state.watchdog = res.watchdog || null;
       state.proxyMonitor = res.proxyMonitor || null;
+      if (hydrateForms) hydrateAllForms(state.store);
       renderAll();
     } catch (err) {
       toast('读取状态失败: ' + err.message, true);
@@ -877,15 +898,20 @@ export function renderLauncherPanelHtml() {
   document.getElementById('btnAddCustom2').addEventListener('click', () => openCustomModal(null, 'exe'));
 
   document.getElementById('chkAutoStart').addEventListener('change', async (e) => {
+    const chk = e.currentTarget;
     try {
       const res = await callAction('updateBootConfig', {
-        autoStartOnBoot: e.target.checked,
+        autoStartOnBoot: chk.checked,
         bootDelayMs: Number(document.getElementById('inpBootDelay').value || 1200),
       });
       state.store = res.store;
+      hydrateBootForm(state.store);
       renderAll();
-      toast(e.target.checked ? '已开启随控制台自动启动' : '已关闭随控制台自动启动');
+      toast(chk.checked ? '已开启随控制台自动启动' : '已关闭随控制台自动启动');
     } catch (err) {
+      await refreshState({ hydrateForms: false });
+      chk.checked = Boolean(state.store?.autoStartOnBoot);
+      renderAll();
       toast(err.message, true);
     }
   });
@@ -897,6 +923,7 @@ export function renderLauncherPanelHtml() {
         bootDelayMs: Number(document.getElementById('inpBootDelay').value || 1200),
       });
       state.store = res.store;
+      hydrateBootForm(state.store);
       renderAll();
       toast('自启配置已保存');
     } catch (err) {
@@ -927,13 +954,20 @@ export function renderLauncherPanelHtml() {
   }
 
   document.getElementById('chkWdEnabled').addEventListener('change', async (e) => {
+    const chk = e.currentTarget;
     try {
       const res = await callAction('updateWatchdogConfig', collectWatchdogForm());
       state.store = res.store;
       state.watchdog = res.watchdog;
+      hydrateWatchdogForm(state.store);
       renderAll();
-      toast(e.target.checked ? '已开启掉线自愈看门狗' : '已关闭掉线自愈看门狗');
+      toast(chk.checked ? '已开启掉线自愈看门狗' : '已关闭掉线自愈看门狗');
     } catch (err) {
+      await refreshState({ hydrateForms: false });
+      chk.checked = state.watchdog?.enabled !== undefined
+        ? Boolean(state.watchdog.enabled)
+        : (state.store?.watchdog?.enabled !== false);
+      renderAll();
       toast(err.message, true);
     }
   });
@@ -943,6 +977,7 @@ export function renderLauncherPanelHtml() {
       const res = await callAction('updateWatchdogConfig', collectWatchdogForm());
       state.store = res.store;
       state.watchdog = res.watchdog;
+      hydrateWatchdogForm(state.store);
       renderAll();
       toast('看门狗配置已保存');
     } catch (err) {
@@ -993,13 +1028,18 @@ export function renderLauncherPanelHtml() {
   }
 
   document.getElementById('chkPmEnabled').addEventListener('change', async (e) => {
+    const chk = e.currentTarget;
     try {
       const res = await callAction('updateProxyMonitorConfig', collectProxyMonitorForm());
       state.store = res.store;
       state.proxyMonitor = res.proxyMonitor;
+      hydrateProxyMonitorForm(state.store);
       renderAll();
-      toast(e.target.checked ? '已开启梯子断连监控' : '已关闭梯子断连监控');
+      toast(chk.checked ? '已开启梯子断连监控' : '已关闭梯子断连监控');
     } catch (err) {
+      await refreshState({ hydrateForms: false });
+      chk.checked = Boolean(state.proxyMonitor?.enabled ?? state.store?.proxyMonitor?.enabled);
+      renderAll();
       toast(err.message, true);
     }
   });
@@ -1009,6 +1049,7 @@ export function renderLauncherPanelHtml() {
       const res = await callAction('updateProxyMonitorConfig', collectProxyMonitorForm());
       state.store = res.store;
       state.proxyMonitor = res.proxyMonitor;
+      hydrateProxyMonitorForm(state.store);
       renderAll();
       toast('梯子监控配置已保存');
     } catch (err) {
@@ -1152,7 +1193,7 @@ export function renderLauncherPanelHtml() {
     }
   });
 
-  refreshState();
+  refreshState({ hydrateForms: true });
 </script>
 </body>
 </html>`;
