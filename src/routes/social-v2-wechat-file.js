@@ -1,3 +1,4 @@
+import { recordReplySuccess } from '../reply-completion.js';
 import crypto from 'node:crypto';
 import fs from 'node:fs';
 import os from 'node:os';
@@ -259,9 +260,7 @@ export async function handleWechatSendFileRoute(ctx, req, url, { readBody, sendJ
         });
         const rLim = Number(ctx.cfg.socialV2?.context?.recentLimit) || 100;
         if (st.recentMessages.length > rLim) st.recentMessages.splice(0, st.recentMessages.length - rLim);
-        st.lastAiReplyAt = now;
-        st.lastActionAt = now;
-        st.wakeConfig.noActionCount = 0;
+        recordReplySuccess(st, now);
         const sid = ctx.state?.sessions?.[canonicalKey] || ctx.state?.sessions?.[key];
         if (sid) ctx.sendToolSucceededSessions?.add(sid);
         let autoMarkedRead = false;
@@ -528,9 +527,7 @@ export async function handleExtractAndSendVideoRoute(ctx, req, url, { readBody, 
     const st = ctx.getSocialV2State?.(canonicalKey);
     const now = Date.now();
     if (st) {
-      st.lastAiReplyAt = now;
-      st.lastActionAt = now;
-      if (st.wakeConfig) st.wakeConfig.noActionCount = 0;
+      recordReplySuccess(st, now);
     }
     const sid = ctx.state?.sessions?.[canonicalKey] || ctx.state?.sessions?.[key];
     if (sid) ctx.sendToolSucceededSessions?.add(sid);
@@ -633,9 +630,7 @@ function finalizeDigestSessionAck(ctx, { key, canonicalKey, body, confirmedBy, s
   if (summaryLine) ctx.recordSentMessagesV2?.(canonicalKey, [summaryLine]);
   const st = ctx.getSocialV2State?.(canonicalKey);
   if (st) {
-    st.lastAiReplyAt = now;
-    st.lastActionAt = now;
-    if (st.wakeConfig) st.wakeConfig.noActionCount = 0;
+    recordReplySuccess(st, now);
   }
   const sid = ctx.state?.sessions?.[canonicalKey] || ctx.state?.sessions?.[key];
   if (sid) ctx.sendToolSucceededSessions?.add(sid);

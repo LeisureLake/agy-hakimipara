@@ -1,3 +1,4 @@
+import { recordReplySuccess } from '../reply-completion.js';
 import { sessionSendConfig, normalizeOwnerSendLimits } from '../send-limits.js';
 import { imageLimitDefaults, validImageLimit } from '../image-send-limits.js';
 import {
@@ -1770,9 +1771,7 @@ export function createSocialV2WakeAndWaitRoutes(ctx) {
               groupId: id,
               userId: resolvedTargetUid,
             });
-        st.lastActionAt = now;
-        st.lastAiReplyAt = now;
-        st.wakeConfig.noActionCount = 0;
+        recordReplySuccess(st, now);
         const canonKey = typeof ctx.canonicalV2Key === 'function' ? (ctx.canonicalV2Key(key) || key) : key;
         const sid = ctx.state?.sessions?.[canonKey] || ctx.state?.sessions?.[key];
         if (sid) ctx.sendToolSucceededSessions?.add(sid);

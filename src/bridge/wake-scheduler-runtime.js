@@ -905,6 +905,9 @@ export function createWakeSchedulerRuntime({
     const hasMedia = Boolean(latestMsg?.hasMedia || latestMsg?.media?.length);
     const isBurstContinuation = Boolean((cadence?.unread?.length || 0) >= 2);
     const rawPunctFast = Number(cfg.socialV2?.wake?.punctFastWaitMs);
+    const accelerateQuestions = Boolean(latestMsg && cadence?.unread?.length === 1
+      && !latestMsg.hasForward && !latestMsg.forwardIds?.length && !latestMsg.recalled && !latestMsg.isSelf
+      && !Number.isFinite(rawPunctFast) && cfg.socialV2?.fastPath?.adaptiveMerge !== false);
     const defaultPunctMs = typeof DEFAULT_PUNCT_FAST_WAIT_MS === 'number' ? DEFAULT_PUNCT_FAST_WAIT_MS : 220;
     let punctFastMs = punctFastEnabled
       ? Math.min(2000, Math.max(50, Math.round(Number.isFinite(rawPunctFast) && rawPunctFast > 0 ? rawPunctFast : defaultPunctMs)))
@@ -925,6 +928,7 @@ export function createWakeSchedulerRuntime({
           directBatchMs,
           punctFastMs,
           adaptiveQuestions,
+          accelerateQuestions,
           smartMerge: smartMergeEnabled,
           hasMedia,
           isBurstContinuation,
@@ -944,6 +948,7 @@ export function createWakeSchedulerRuntime({
         privateWaitMs: privNum,
         adaptiveQuestions,
         punctFastMs,
+        accelerateQuestions,
         smartMerge: smartMergeEnabled,
         hasMedia,
         isBurstContinuation,

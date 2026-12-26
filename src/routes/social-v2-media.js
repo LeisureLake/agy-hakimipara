@@ -1,3 +1,4 @@
+import { recordReplySuccess } from '../reply-completion.js';
 import { sessionSendConfig } from '../send-limits.js';
 import { ImageRateLimitError } from '../image-send-limits.js';
 import { createWaitAndInspectRoutes } from './social-v2-wait-and-inspect.js';
@@ -314,9 +315,7 @@ export function createSocialV2MediaRoutes(ctx) {
         });
         const rLim = Number(ctx.cfg.socialV2?.context?.recentLimit) || 100;
         if (st.recentMessages.length > rLim) st.recentMessages.splice(0, st.recentMessages.length - rLim);
-        st.lastAiReplyAt = now;
-        st.lastActionAt = now;
-        st.wakeConfig.noActionCount = 0;
+        recordReplySuccess(st, now);
         st.preSleepWaitSatisfiedAt = 0;
         st.preSleepWaitObservedAt = 0;
         st.preSleepWaitAccumMs = 0;
@@ -1114,9 +1113,7 @@ export function createSocialV2MediaRoutes(ctx) {
         });
         const recentLimit = Number(ctx.cfg.socialV2?.context?.recentLimit) || 100;
         if (st.recentMessages.length > recentLimit) st.recentMessages.splice(0, st.recentMessages.length - recentLimit);
-        st.lastAiReplyAt = now;
-        st.lastActionAt = now;
-        st.wakeConfig.noActionCount = 0;
+        recordReplySuccess(st, now);
         st.preSleepWaitSatisfiedAt = 0;
         st.preSleepWaitObservedAt = 0;
         st.preSleepWaitAccumMs = 0;
@@ -1409,9 +1406,7 @@ export function createSocialV2MediaRoutes(ctx) {
       let markedCount = 0;
       const doneTs = Date.now();
       if (st) {
-        st.lastAiReplyAt = doneTs;
-        st.lastActionAt = doneTs;
-        if (st.wakeConfig) st.wakeConfig.noActionCount = 0;
+        recordReplySuccess(st, doneTs);
       }
       const composeSid = ctx.state?.sessions?.[canonicalKey] || ctx.state?.sessions?.[key];
       if (composeSid) {

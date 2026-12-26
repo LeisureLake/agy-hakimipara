@@ -114,6 +114,7 @@ const COMPANION_MODULES = Object.freeze({
   'public/views/memory.js': {
     after: [
       'public/views/memory-starmap.js',
+      'public/views/memory-growth.js',
       'public/views/memory-audit-wiki.js',
     ],
   },

@@ -182,6 +182,14 @@ function isCompleteQuestion(text) {
   return /^(?:你(?:是谁|在干嘛|在做什么|叫什么名字|多大了|在哪|在不在)|现在几点了?|今天(?:几号|星期几|周几)|明天(?:星期几|周几)|几点了|怎么回事|怎么了|发生什么事了)[呀啊]?$/.test(s);
 }
 
+function completeQuestionWait(text, budget, privateChat, accelerate, adaptive) {
+  if (!accelerate || !adaptive || Number(budget) !== DEFAULT_PUNCT_FAST_WAIT_MS) return budget;
+  const body = String(text ?? '').trim();
+  if (body.length < 29 || body.length > 100 || !/[?？]$/u.test(body)
+      || /[\r\n]|https?:|^[/。]|[?？].+[?？]$/u.test(body) || looksLikeUnfinished(body)) return budget;
+  return Math.min(budget, privateChat ? 120 : 150);
+}
+
 /**
  * 群聊直接点名（@ / 叫名字 / 拍一拍）完句秒通防抖计算：
  * 当群友话已说完（非逗号/“我跟你说/等一下”等半截话）时，直接走 directBatchMs（默认 500ms）极速唤醒，立省 1.5s；
@@ -197,6 +205,7 @@ export function resolveSmartDirectMergeWaitMs({
   punctFastMs = 0,
   adaptiveQuestions = false,
   smartMerge = false,
+  accelerateQuestions = true,
   hasMedia = false,
   isBurstContinuation = false,
   cadenceStyle = 'unknown',
@@ -215,7 +224,9 @@ export function resolveSmartDirectMergeWaitMs({
       baseWaitMs: fastWait,
     });
     if (smartMs !== null) return Math.min(baseWait, smartMs);
+    punctFastMs = completeQuestionWait(lastMessageText, punctFastMs, false, accelerateQuestions, adaptiveQuestions);
   }
+
   if (Number(punctFastMs) > 0 && (hasTerminalSentencePunctuation(lastMessageText) || (adaptiveQuestions && isCompleteQuestion(lastMessageText)))) {
     const sprintWait = Math.max(50, Math.round(Number(punctFastMs)));
     return Math.min(baseWait, fastWait, sprintWait);
@@ -236,6 +247,7 @@ export function resolvePrivateFastMergeWaitMs({
   punctFastMs = 0,
   adaptiveQuestions = false,
   smartMerge = false,
+  accelerateQuestions = true,
   hasMedia = false,
   isBurstContinuation = false,
   cadenceStyle = 'unknown',
@@ -256,7 +268,9 @@ export function resolvePrivateFastMergeWaitMs({
       baseWaitMs: clampedPriv,
     });
     if (smartMs !== null) return Math.min(clampedPriv, smartMs);
+    punctFastMs = completeQuestionWait(lastMessageText, punctFastMs, true, accelerateQuestions, adaptiveQuestions);
   }
+
   if (Number(punctFastMs) > 0 && (hasTerminalSentencePunctuation(lastMessageText) || (adaptiveQuestions && isCompleteQuestion(lastMessageText)))) {
     const sprintWait = Math.max(50, Math.round(Number(punctFastMs)));
     return Math.min(clampedPriv, sprintWait);

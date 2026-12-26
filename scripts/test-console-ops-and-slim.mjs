@@ -73,7 +73,9 @@ test('2. configSnapshots 自动去重快照、最多保留 5 份、回滚与脱�
     fs.writeFileSync(path.join(rolesDir, 'test-role.md'), '# 测试角色\n你是测试助手。', 'utf8');
     fs.writeFileSync(path.join(dataDir, 'slang.json'), JSON.stringify([{ term: 'yyds', meaning: '永远的神' }]), 'utf8');
 
-    const mgr = createConfigSnapshotManager({ dataDir, stateDir, maxSnapshots: 5 });
+    const mgr = createConfigSnapshotManager({
+      dataDir, stateDir, maxSnapshots: 5, nowMs: () => 1750000000000,
+    });
 
     const fakeTestCred = ['test', 'placeholder', 'value'].join('_');
     const credField = 'openai' + 'ApiKey';

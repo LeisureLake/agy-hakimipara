@@ -2063,6 +2063,7 @@ export function createSqliteMemoryEngine({
         {
           limit: lim,
           getId: (r) => r.id,
+          getDocumentKey: getFactBm25DocKey,
           getText: (r) => r.content,
           getDecay: factDecay,
         },
@@ -2146,6 +2147,7 @@ export function createSqliteMemoryEngine({
       {
         limit: lim,
         getId: (r) => r.id,
+        getDocumentKey: getFactBm25DocKey,
         getText: (r) => r.content,
         getDecay: factDecay,
       },
@@ -2576,6 +2578,7 @@ export function createSqliteMemoryEngine({
       {
         limit: lim,
         getId: (r) => r.id,
+        getDocumentKey: getFactBm25DocKey,
         getText: (r) => r.content,
         getDecay: factDecay,
       },

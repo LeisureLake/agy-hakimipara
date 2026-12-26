@@ -156,6 +156,17 @@ export function computeEvidenceSaturation(evidenceRaw, k = 1.15) {
 
 // 每个会话状态至多保留一份短语料统计。权限、候选集、查询及最终摘要均不缓存。
 const documentStats = new WeakMap();
+// Keep diversity tokens separate from BM25, whose input also contains hooks and fact keys.
+const diversityTokens = new WeakMap();
+function documentTokens(text, key) {
+  if (!key || typeof key !== 'object' || typeof text !== 'string' || text.length > 2048)
+    return new Set(tokenizeMultilingual(text));
+  const cached = diversityTokens.get(key);
+  if (cached?.text === text) return cached.tokens;
+  const tokens = new Set(tokenizeMultilingual(text));
+  diversityTokens.set(key, { text, tokens });
+  return tokens;
+}
 
 function bm25Document(text, key) {
   const cacheable = key && typeof key === 'object' && typeof text === 'string' && text.length <= 2048;
@@ -921,6 +932,7 @@ export function computeJaccardSimilarity(setA, setB) {
  *   mmrLambda?: number,
  *   getId?: (item: T) => string | number,
  *   getText?: (item: T) => string,
+ *   getDocumentKey?: (item: T) => object,
  *   getDecay?: (item: T) => number,
  * }} [opts]
  * @returns {T[]}
@@ -963,7 +975,7 @@ export function fuseRrfAndMmr(rankLists = [], opts = {}) {
     candidates.push({
       ...rec,
       score,
-      tokens: new Set(tokenizeMultilingual(getText(rec.item))),
+      tokens: documentTokens(getText(rec.item), opts.getDocumentKey?.(rec.item)),
     });
   }
   if (!candidates.length) return [];
