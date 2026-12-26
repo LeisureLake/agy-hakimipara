@@ -2179,14 +2179,14 @@ async function runMarketOperation(operation) {
 
 function setMarketInstallSpinning(id, spinning) {
   if (!id || typeof document === 'undefined') return;
-  for (const btn of document.querySelectorAll(`[data-mkt-install="${CSS.escape ? CSS.escape(id) : id}"]`)) {
+  for (const btn of document.querySelectorAll(`[data-mkt-install="${cssAttrEsc(id)}"]`)) {
     btn.classList.toggle('is-installing', Boolean(spinning));
     btn.setAttribute('aria-busy', spinning ? 'true' : 'false');
   }
 }
 
 async function installMarketExtension(id) {
-  if (!id) return;
+  if (!id || marketBusy) return;
   setMarketInstallSpinning(id, true);
   try {
     await runMarketOperation(async () => {

@@ -140,11 +140,16 @@ test('Issue #236: QQ 黄豆表情白名单、入站可读渲染、出站分段�
   assert.ok(searchRes.total >= 1 && searchRes.faces[0].id === 179);
   assert.match(buildQqFacePromptHint(5), /\[表情:名称\]/);
 
-  // MCP registration policy: allowed on QQ / full profile, pruned in client_ls_slim (prompt already carries face quick-ref), blocked on WeChat
-  assert.equal(resolveMcpToolRegistrationPolicy('qq_list_faces', { selfKey: 'qq:group:10001' }).allowed, true);
-  assert.equal(resolveMcpToolRegistrationPolicy('qq_list_faces', { mcpProfile: 'full' }).allowed, true);
-  assert.equal(resolveMcpToolRegistrationPolicy('qq_list_faces', { mcpHost: 'client-ls', selfKey: '' }).allowed, false);
-  const wxPol = resolveMcpToolRegistrationPolicy('qq_list_faces', { selfKey: 'wechat:group:700000001' });
+  // Native faces are disabled by default; once enabled, preserve the earlier profile and platform gates.
+  assert.equal(normalizeQqFaceConfig().enabled, false);
+  assert.equal(isQqFaceEnabled({}, 'qq:group:10001'), false);
+  assert.equal(resolveMcpToolRegistrationPolicy('qq_list_faces', { qqFaceEnabled: false, mcpProfile: 'full' }).reason, 'qqFaceOff');
+  assert.equal(resolveMcpToolRegistrationPolicy('qq_list_faces', { qqFaceEnabled: true, allowNativeFace: false }).reason, 'qqFaceOff');
+  const enabled = { qqFaceEnabled: true, allowNativeFace: true, qqFaceExposeInClientLs: false };
+  assert.equal(resolveMcpToolRegistrationPolicy('qq_list_faces', { ...enabled, selfKey: 'qq:group:10001' }).allowed, true);
+  assert.equal(resolveMcpToolRegistrationPolicy('qq_list_faces', { ...enabled, mcpProfile: 'full' }).allowed, true);
+  assert.equal(resolveMcpToolRegistrationPolicy('qq_list_faces', { ...enabled, mcpHost: 'client-ls', selfKey: '' }).reason, 'clientLsSlimFaceHinted');
+  const wxPol = resolveMcpToolRegistrationPolicy('qq_list_faces', { ...enabled, selfKey: 'wechat:group:700000001' });
   assert.equal(wxPol.allowed, false);
 });
 

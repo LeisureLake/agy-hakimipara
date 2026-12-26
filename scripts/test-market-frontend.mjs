@@ -25,7 +25,7 @@ function harness() {
   };
   const ctx = {
     currentConsolePage: 'market',
-    document: { getElementById: (id) => elements[id], querySelector: () => null },
+    document: { getElementById: (id) => elements[id], querySelector: () => null, querySelectorAll: () => [] },
     setTimeout(fn, ms) {
       const handle = { fn, ms };
       timers.add(handle);
@@ -162,6 +162,24 @@ test('权限确认覆盖整个安装锁；阶段之间暂停轮询，取消时�
   assert.equal(ctx.marketBusy, false);
 });
 
+test('安装状态在无 CSS.escape 环境仍可更新；重复点击不会清除进行中的状态', async () => {
+  const { ctx, calls } = harness();
+  const progress = [];
+  const button = { classList: { toggle: (name, value) => progress.push([name, value]) }, setAttribute: (name, value) => progress.push([name, value]) };
+  const id = 'fixture-plugin';
+  ctx.document.querySelectorAll = selector => {
+    assert.equal(selector, '[data-mkt-install="fixture-plugin"]');
+    return [button];
+  };
+  const installing = ctx.installMarketExtension(id);
+  await ctx.installMarketExtension(id);
+  assert.equal(calls.length, 1);
+  assert.deepEqual(progress, [['is-installing', true], ['aria-busy', 'true']]);
+  calls[0].resolve({ ok: false, error: '模拟失败' });
+  await installing;
+  assert.deepEqual(progress.slice(-2), [['is-installing', false], ['aria-busy', 'false']]);
+});
+
 test('等待卸载确认时不重复弹窗，也不能同时开始批量更新', async () => {
   const { ctx, calls, updateAll } = harness();
   let prompts = 0;
@@ -229,7 +247,7 @@ test('已安装页按 P95 展示诊断，手动刷新仅读取本地统计', asy
     stages: [{ name: 'onMessage', count: 11, p50: 0.4, p95: 2.5 }] };
   ctx.marketState = { list: [], stats: { diagnostics, chatDiagnostics } };
   const button = {};
-  const panelInstalled = { querySelector: () => button };
+  const panelInstalled = { querySelector: selector => selector === '[data-refresh-diagnostics]' ? button : null, querySelectorAll: () => [] };
   ctx.renderMarketInstalledPanel({ panelInstalled });
   assert.match(panelInstalled.innerHTML, /宿主超时 2/);
   assert.match(panelInstalled.innerHTML, /共享宿主.*编曲工坊.*10.0 MiB · CPU 35 ms/s);

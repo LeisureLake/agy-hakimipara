@@ -73,8 +73,7 @@ function renderPermGroupOverrides(groupsObj = {}) {
   if (!listEl) return;
   const entries = Object.entries(groupsObj || {});
   if (!entries.length) {
-    listEl.textContent = '当前未设置单群独立覆写（所有白名单群均遵循上方全局细粒度权限表）。';
-    return;
+    listEl.textContent = '当前未设置单群独立覆写（所有白名单群均遵循上方全局细粒度权限表）。'; return;
   }
   listEl.innerHTML = '已配置单群覆写：'
     + entries.map(([gid, map]) => {
@@ -1975,16 +1974,11 @@ function applySqliteMemoryOverviewData(r, { skipDetailRender = false, loadActive
   if (!r || !r.ok) return;
   const growth = document.getElementById('personalityGrowth');
   if (growth && !growth.ontoggle) growth.ontoggle = () => { if (growth.open) void renderGrowthProfiles(); };
-  if (!isOptimisticWarm || !memUiState.overview) {
-    memUiState.overview = r;
-  }
+  if (!isOptimisticWarm || !memUiState.overview) memUiState.overview = r;
   const c = r.counts || {};
   const rawList = Array.isArray(r.profiles) ? r.profiles : [];
   const totalVisibleProfiles = rawList.length ? mergeProfilesByUser(rawList).length : (c.l2 || 0);
-  const setBold = (id, label, val) => {
-    const el = document.getElementById(id);
-    if (el) el.innerHTML = `${label} <b>${val}</b>`;
-  };
+  const setBold = (id, label, val) => { const el = document.getElementById(id); if (el) el.innerHTML = `${label} <b>${val}</b>`; };
   setBold('memV2CountL0', '事件', c.l0 || 0);
   setBold('memV2CountL1', '事实', c.l1 || 0);
   setBold('memV2CountL2', '画像', c.l2 || 0);

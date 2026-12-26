@@ -741,6 +741,9 @@ export function resolveMcpToolRegistrationPolicy(name, {
   remoteTaskActive = BOOT_REMOTE_TASK_ACTIVE,
   groupAdminActive = BOOT_GROUP_ADMIN_ACTIVE,
   qzoneActive = BOOT_QZONE_ACTIVE,
+  qqFaceEnabled = cfg.socialV2?.qqFace?.enabled === true,
+  qqFaceExposeInClientLs = cfg.socialV2?.qqFace?.exposeInClientLs === true,
+  allowNativeFace = cfg.qq?.allowNativeFace !== false,
   composerActive = BOOT_COMPOSER_ACTIVE,
   whaleWechatActive = BOOT_WHALE_WECHAT_ACTIVE,
 } = {}) {
@@ -781,13 +784,13 @@ export function resolveMcpToolRegistrationPolicy(name, {
     return { allowed: false, reason: 'composerPhysicalOff', profile: effectiveProfile };
   }
   if (name === 'qq_list_faces') {
-    if (cfg?.socialV2?.qqFace?.enabled !== true || cfg?.qq?.allowNativeFace === false) {
+    if (qqFaceEnabled !== true || allowNativeFace === false) {
       return { allowed: false, reason: 'qqFaceOff', profile: effectiveProfile };
     }
     if (normSelf && normSelf.startsWith('wechat:')) {
       return { allowed: false, reason: 'qqOnlySession', profile: effectiveProfile };
     }
-    if (effectiveProfile === 'client_ls_slim' && cfg?.socialV2?.qqFace?.exposeInClientLs !== true) {
+    if (effectiveProfile === 'client_ls_slim' && qqFaceExposeInClientLs !== true) {
       return { allowed: false, reason: 'clientLsSlimFaceHinted', profile: effectiveProfile };
     }
   }
