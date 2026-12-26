@@ -22,6 +22,7 @@
 // - 响应体有大小上限；请求有总超时；查询词在 MCP 层已清洗。
 // - Bing 走 safe-fetch（SSRF 防护 + 多地址故障切换）。
 import crypto from 'node:crypto';
+import { searchSearxng } from './p2-enhancements.js';
 import fs from 'node:fs';
 import { buildMemeCascadePlan } from './meme-suspect.js';
 import os from 'node:os';
@@ -68,10 +69,11 @@ export function loadSearchConfig(root) {
     file = JSON.parse(text.charCodeAt(0) === 0xfeff ? text.slice(1) : text);
   } catch {}
   const raw = file?.webSearch && typeof file.webSearch === 'object' && !Array.isArray(file.webSearch) ? file.webSearch : {};
-  const provider = raw.provider === 'deepseek' || raw.provider === 'bing' ? raw.provider : 'auto';
+  const provider = raw.provider === 'deepseek' || raw.provider === 'bing' || raw.provider === 'searxng' ? raw.provider : 'auto';
   return {
     ...defaultConfig,
     provider,
+    searxng: raw.searxng && typeof raw.searxng === 'object' ? raw.searxng : null,
     apiKey: typeof raw.apiKey === 'string' ? raw.apiKey.trim() : '',
     apiKeyEnv: typeof raw.apiKeyEnv === 'string' && raw.apiKeyEnv.trim() ? raw.apiKeyEnv.trim() : DEFAULT_API_KEY_ENV,
     baseURL: typeof raw.baseURL === 'string' ? raw.baseURL.trim().replace(/\/+$/, '') : '',
@@ -475,7 +477,26 @@ export async function webSearch(query, options = {}) {
   };
 
   let value;
-  if (wanted === 'deepseek') {
+  if (wanted === 'searxng') {
+    const sxCfg = config.searxng || {};
+    const sxRes = await searchSearxng({
+      baseUrl: sxCfg.baseUrl || '',
+      query: q,
+      limit: config.maxResults,
+      pageno: options.pageno || 1,
+      timeRange: options.timeRange || '',
+      timeoutMs: sxCfg.timeoutMs || config.timeoutMs,
+      maxResponseKiB: sxCfg.maxResponseKiB || 512,
+    });
+    if (sxRes.ok && sxRes.items.length > 0) {
+      value = { query: q, provider: 'searxng', results: sxRes.items };
+    } else if (sxCfg.fallback === 'bing') {
+      const fb = await attemptBing();
+      value = { ...fb, fallbackFrom: 'searxng', note: `SearXNG 不可用(${sxRes.error || '空结果'})，已回退 Bing` };
+    } else {
+      value = { query: q, provider: 'searxng', results: [] };
+    }
+  } else if (wanted === 'deepseek') {
     value = await attemptDeepSeek();
   } else if (wanted === 'bing') {
     value = await attemptBing();

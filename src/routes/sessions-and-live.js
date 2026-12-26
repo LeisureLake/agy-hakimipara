@@ -692,6 +692,17 @@ export function createSessionsAndLiveRoutes(ctx) {
           skipped.push({ key: k, reason: 'below_threshold' });
           continue;
         }
+        if (body?.inPlace === true && typeof api.compactSessionInPlace === 'function') {
+          const rIn = await api.compactSessionInPlace(sid, { compactCfg: cfg.agy?.privateCompact });
+          if (rIn?.ok) {
+            compacted.push({ key: k, inPlace: true, count: rIn.count, conversationId: rIn.conversationId });
+            log(`[context-guard] 🗜️ 管理员手动原地压缩 ${k}（保留原会话 ${rIn.conversationId}，第 ${rIn.count} 次）`);
+            appendActivity(`${k} 已原地压缩检查点（不换会话，第 ${rIn.count} 次）`);
+          } else {
+            skipped.push({ key: k, reason: rIn?.reason || rIn?.error || 'in_place_compact_failed' });
+          }
+          continue;
+        }
         const r = api.rotateSessionConversation(sid, '管理员手动无损瘦身');
         if (r.rotated) {
           ctx.pendingCarryoverReasons.set(k, r.reason);
