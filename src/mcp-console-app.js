@@ -75,11 +75,16 @@ export function guardMcpProxyToolPayload(res, maxBytes = MAX_MCP_PROXY_FRAME_BYT
 }
 const SELF_MODULE_PATH = fileURLToPath(import.meta.url);
 const IS_HOT_IMPORT = import.meta.url.includes('?');
-const IS_MAIN_CONSOLE_MCP = Boolean(
-  process.argv[1]
-  && !IS_HOT_IMPORT
-  && import.meta.url === pathToFileURL(path.resolve(process.argv[1])).href,
-);
+const IS_MAIN_CONSOLE_MCP = (() => {
+  if (!process.argv[1] || IS_HOT_IMPORT) return false;
+  const entryPath = path.resolve(process.argv[1]);
+  if (import.meta.url === pathToFileURL(entryPath).href) return true;
+  try {
+    return fs.realpathSync(entryPath) === fs.realpathSync(SELF_MODULE_PATH);
+  } catch {
+    return false;
+  }
+})();
 export const CONSOLE_APP_URI = 'ui://qq-cat/console.html';
 export const STABLE_HAKIMI_APP_URI = 'ui://hakimipara/console.html';
 if (!IS_HOT_IMPORT) {

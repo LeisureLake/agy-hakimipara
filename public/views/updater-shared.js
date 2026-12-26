@@ -798,7 +798,7 @@ function collectWakeSlidersPayload(forceSyncMode = true) {
   const stickerProb = stickerSlider
     ? Math.min(1, Math.max(0, Number((Number(stickerSlider.value) / 100).toFixed(2))))
     : null;
-  const syncMergedStickerProb = stickerProb !== null && document.documentElement?.dataset?.devMode !== '1';
+  const syncMergedStickerProb = stickerProb === 0 && document.documentElement?.dataset?.devMode !== '1';
   if (syncMergedStickerProb) {
     const pctStr = String(Math.round(stickerProb * 100));
     const privEl = document.getElementById('v2ScPrivStickerProb');

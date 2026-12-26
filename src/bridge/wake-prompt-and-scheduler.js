@@ -41,7 +41,7 @@ import { WAKE_PRIORITY, wakePriorityV2, isDirectedWakeReason, isTimerWakeReason,
 export function createWakePromptAndScheduler(deps) {
   const {
     STATE_DIR = '', TURN_BUSY_LEASE_MS, MAX_SEEN_MESSAGE_IDS, cfg, socialV2, sqliteMemory, runtimeDb, sharedMemory,
-    refImageStore, companionState, agyDailySchedule, groupStyleManager, ncmTogether, semanticAux, extensionManager,
+    refImageStore, companionState, agyDailySchedule, groupStyleManager, ncmTogether, semanticAux, stickerVectorIndex = null, extensionManager,
     ownerProactiveScheduler, seenMessageIds, selfRefShownSessions, activeTurnReadOnlyLeases, hostLookupUsedKeys,
     activeWaits = null, ACTIVE_WAIT_LEASE_MS = 900_000, pendingFactCheckByKey, pendingIdiomByKey, pendingNcmEventByKey,
     pendingWakeKeys, wakeConfigUpdatedKeys, markReadCalledKeys, wakeConfigMissCount, messageMediaStore, promptQueues,
@@ -528,12 +528,12 @@ export function createWakePromptAndScheduler(deps) {
               const shareCollectedAcrossGroups = stickerCfg.collect?.shareAcrossGroups === true;
               if (onDemandActive && !intentSniff.needsStickerOp && reason !== 'bootstrap') {
                 const compactMax = Math.min(4, Math.max(2, Number(stickerCfg.promptMaxStickers ?? 8)));
-                const ctxText = buildStickerContext(getVisibleStickerEntries(liveStickers, key), compactMax, key, { contextQuery, includeBuiltin: stickerCfg.includeBuiltinStickers !== false, disabledPacks: stickerCfg.disabledPacks ?? [], shareCollectedAcrossGroups });
+                const ctxText = buildStickerContext(getVisibleStickerEntries(liveStickers, key), compactMax, key, { contextQuery, includeBuiltin: stickerCfg.includeBuiltinStickers !== false, disabledPacks: stickerCfg.disabledPacks ?? [], shareCollectedAcrossGroups, vectorScores: stickerVectorIndex?.getStickerVectorScoresSync?.(contextQuery) || null });
                 return ctxText ? `${ctxText}\n\n` : '';
               }
               const ctxText = (specBundle && typeof specBundle.stickerCtxText === 'string')
                 ? specBundle.stickerCtxText
-                : buildStickerContext(getVisibleStickerEntries(liveStickers, key), stickerCfg.promptMaxStickers ?? 8, key, { contextQuery, includeBuiltin: stickerCfg.includeBuiltinStickers !== false, disabledPacks: stickerCfg.disabledPacks ?? [], shareCollectedAcrossGroups });
+                : buildStickerContext(getVisibleStickerEntries(liveStickers, key), stickerCfg.promptMaxStickers ?? 8, key, { contextQuery, includeBuiltin: stickerCfg.includeBuiltinStickers !== false, disabledPacks: stickerCfg.disabledPacks ?? [], shareCollectedAcrossGroups, vectorScores: stickerVectorIndex?.getStickerVectorScoresSync?.(contextQuery) || null });
               if (useDiet || onDemandActive) return ctxText ? `${ctxText}\n\n` : '';
               return `${buildStickerStrategyHint(stickerGate.probability)}\n${ctxText}\n\n`;
             })()
@@ -1318,6 +1318,7 @@ export function createWakePromptAndScheduler(deps) {
     socialV2,
     sqliteMemory,
     semanticAux,
+    stickerVectorIndex,
     extensionManager,
     ownerProactiveScheduler,
     lorebookManager,

@@ -59,6 +59,7 @@ import { createExtensionManager } from './extensions-loader.js';
 import { startBridgeExtensionScheduler } from './extensions/scheduler.js';
 import { createExtensionMarket } from './extension-market.js';
 import { createSemanticAuxClient, maskSemanticAuxConfig, normalizeSemanticAuxConfig } from './semantic-backend.js';
+import { createStickerVectorIndex } from './sticker-vector-index.js';
 import {
   DESKTOP_PET_SESSION_KEY,
   resolveOwnerChannelPersonaSignature,
@@ -1254,14 +1255,11 @@ async function main() {
     appendActivity, log,
   });
 
-  const {
-    readFeedbackEntries, appendFeedbackEntry, readToolLog, appendToolLog, sanitizeToolArgs,
-  } = createAuditAndToolLogManager({
-    feedbackFile: FEEDBACK_FILE,
-    toolLogFile: TOOL_LOG_FILE,
+  const { readFeedbackEntries, appendFeedbackEntry, readToolLog, appendToolLog, sanitizeToolArgs } = createAuditAndToolLogManager({
+    feedbackFile: FEEDBACK_FILE, toolLogFile: TOOL_LOG_FILE,
     readJsonSafe, atomicWriteJson, createCappedLogger, redactSensitiveText, log,
   });
-
+  const stickerVectorIndex = createStickerVectorIndex({ stateDir: STATE_DIR, getCfg: () => cfg, semanticAux, log });
   const {
     appendSocialV2Message, appendSocialV2Poke, evaluateWakeTriggerV2, buildV2TargetTokenHeader,
     compressPrivateSessionSummaryV2, buildWakePromptV2, buildWakeReminderPromptV2,
@@ -1274,7 +1272,7 @@ async function main() {
   } = createWakePromptAndScheduler({
     STATE_DIR, TURN_BUSY_LEASE_MS, MAX_SEEN_MESSAGE_IDS, cfg, socialV2, sqliteMemory, runtimeDb, observeIncomingSlangReactionV2,
     sharedMemory, refImageStore, companionState, agyDailySchedule, groupStyleManager,
-    ncmTogether, semanticAux, extensionManager, ownerProactiveScheduler, seenMessageIds,
+    ncmTogether, semanticAux, stickerVectorIndex, extensionManager, ownerProactiveScheduler, seenMessageIds,
     selfRefShownSessions, activeTurnReadOnlyLeases, hostLookupUsedKeys, activeWaits, ACTIVE_WAIT_LEASE_MS, pendingFactCheckByKey, pendingIdiomByKey, sessionRegistry,
     pendingNcmEventByKey, pendingWakeKeys, wakeConfigUpdatedKeys, markReadCalledKeys,
     wakeConfigMissCount, messageMediaStore, promptQueues, v2TurnStartAt, collectors,
@@ -1436,7 +1434,7 @@ async function main() {
         ownerContext, botPermissions, silenceJudge, sqliteMemory, semanticAux, sharedMemory, genericAdapter, whaleWechatAdapter, biliClient, BiliAuthError, companionState, agyDailySchedule, groupStyleManager, douyinCdp, douyinWatch, qzoneClient, runAutonomousQzonePost, resolveDynamicQzoneImages, syncQzoneAutoScheduler, tokenLedger, runtimeDb, slowWorkerPool, elasticRollover, promptAudit, runtimeMetrics, onebotLauncher, priceTable, extensionManager, extensionMarket, refImageStore, trpgStore, factCheckStore, idiomHistoryStore, reminderStore, musicClient, ncmTogether, autoHealWatchdog,
         drainSlowRuntimeQueue, readConfigObject, atomicWriteJson, atomicWriteText, readJsonSafe, normalizeSemanticAuxConfig, maskSemanticAuxConfig, runSleepWithSemantic, embedSingleFactQuietly, currentEmbeddingModelLabel, getMemContactsCached, getContactsCacheControls, setContactsCachePaused, dismissFriendProfile, undismissFriendProfile, sanitizeDisplayName, normalizeSharedMemoryConfig, normalizeGenericChannelConfig, getAllowedBiliMids, isOwnerBiliSessionKey, isOwnerQqSessionKey, isOwnerWechatSessionKey, isOwnerChatSessionKey, isOwnerPrivateSessionKey, isOwnerUser, resolveWechatUid, resolveOwnerWechatUid, getResolvedIdentityLinks, resolveLinkedPeer, sendToQQ, canonicalV2Key,
         normalizeBiliConfig, parseRoamShareTargets, normalizeCompanionConfig, normalizeGroupStyleConfig, getGroupRecentMessagesForStyle, getBiliShareCandidates, isSessionAllowedInCurrentMode, normalizeDouyinConfig, scheduleBiliWatch, triggerBiliRoamShare, resolveBiliStickerFilePath, rememberProtectedCredential, hasKnownTokenFragment, redactSensitiveText, redactKnownTokensOnly, onebotHealthSnapshot, wechatHealthSnapshot, isAgyEngineReady, getLocalVersionInfo, getInstalledPluginDir, checkPluginUpdate, performOnlineUpdate, discoverClientLanguageServer, callClientLsRpc,
-        saveState, saveSocialV2State, syncStickerLibrary, scanLocalStickerEntries, saveStickerStoreSafe, readStickerImageBuffer, getSelfAvatarThumbForSession, releaseLock, spawnDetached, appendActivity, readActivityTail, log, acknowledgeMessagesV2, agyEffortOptions, allowSlangSubmit, allowed, appendFeedbackEntry, appendMemoryV2, applyContactsSnapshot, applyRoleInjectLimit, applyStickerNoteV2, assertGroupMember, backupPresetFile, invalidateRolePresetCache, resolveWechatLauncherConfig, normalizeWechatConfig, isWechatKey, getBotForKey, resolveSessionPlatform, parsePlatformKey, makePlatformKey, contactCompositeKey, isGroupSessionKey, isPrivateSessionKey,
+        saveState, saveSocialV2State, syncStickerLibrary, stickerVectorIndex, scanLocalStickerEntries, saveStickerStoreSafe, readStickerImageBuffer, getSelfAvatarThumbForSession, releaseLock, spawnDetached, appendActivity, readActivityTail, log, acknowledgeMessagesV2, agyEffortOptions, allowSlangSubmit, allowed, appendFeedbackEntry, appendMemoryV2, applyContactsSnapshot, applyRoleInjectLimit, applyStickerNoteV2, assertGroupMember, backupPresetFile, invalidateRolePresetCache, resolveWechatLauncherConfig, normalizeWechatConfig, isWechatKey, getBotForKey, resolveSessionPlatform, parsePlatformKey, makePlatformKey, contactCompositeKey, isGroupSessionKey, isPrivateSessionKey,
         buildV2TargetTokenHeader, isCliProcessIdentityBound, cancelAllSocialTimers, cancelPendingEntry, cancelProactiveCheckV2, cancelReplyCheckV2, cancelSocialTimers, captureSendGuard, catAgentsMdPath, checkDsh, cleanupSocialForModeChange, clearAllPendingWakeLeases, disarmPendingWakeLease, resetSendChain, clearAllSocialV2Timers, clearSocialV2Timers, collectStickerV2, computeGapsV2, computeWakeSafetyV2, confirmedSlangListV2, currentRoleHint, currentRoleHintV2, deliverPrompt, dispatchBiliWakePrompt, drainAllPromptQueues, drainPromptQueue, ensureMissingGroupNames, ensureSession, ensureWakeableV2,
         enterActive, escapeCqText, fetchMediaData, fetchModelCatalog, fetchOneBotAvBuffer, findCjkSpaceWarning, findMessageMedia, findSplitBoundaryWarning, flushSummaries, forgetAgentToken, forgetDeliveryCursor, formatMemoryV2, formatParticipationV2, resolveSessionPromptHintsV2, resolveSessionWakeOverrideV2, resolveSessionWakeCustomV2, applySessionWakeOverrideNowV2, defaultWakeConfigV2, forwardMediaKey, getSocialV2State, getStickerImageData, hardenStateDirAcl, initialPromptMaxChars, invalidateSlangLearnerSession, isSelfSentMessageId, isSleepingConfigV2, knownPresetName, leaveActive, listPresetBackups, maybeQueueSlangResearch, modeAllowed, normalizeModeInput,
         normalizeOwnerQQ, normalizeAdminQQs, normalizeAccessMode, normalizeReasoningEffort, normalizeSpeakerIdsV2, noteModelMessagesV2, pickWakeTriggersV2, preSleepWaitBlockedV2, presetPromptWarnings, presetStatus, publicSlangEntry, queueSlangTask, readFeedbackEntries, readPresetPromptText, readRoleContent, readRoleState, readThroughSeqV2, readToolLog, reconcileSessionPolicies, recordSentMessagesV2, refreshAllDefaultWakeConfigsV2, rememberForwardMedia, replyTimingV2, requestedReadThroughSeqV2, resolveReplyInfo, resolveReplyTargetV2, resolveSelfAvatarPath, resolveVoicePathForOperator, resolveVoicePathForV2, roleFilePath, roleForWake, roleSummaries, roleWarnings,

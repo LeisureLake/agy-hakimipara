@@ -11,9 +11,21 @@ import { createRecentInjectionTracker } from '../src/cat-memory-v20.js';
 import { DEFAULT_AFFECTION_CONFIG, normalizeAffectionConfig } from '../src/affection-system.js';
 import { createAdminLegacyAndPokeHandlers, isBuiltinAdminSlashCommand } from '../src/bridge/admin-legacy-and-poke.js';
 import { createIncomingPreprocess, hasOnlyTextSegments } from '../src/bridge/incoming-preprocess.js';
+import {
+  WAKE_PRIORITY,
+  evaluateCatchReplyFollowup,
+  isDirectedWakeReason,
+  recordCatchReplyParticipant,
+} from '../src/bridge/wake-scheduler-runtime.js';
+import { pickContextualAutoSticker } from '../src/group-enhancements.js';
 import { createEmbeddingSyncMethods } from '../src/memory/embedding-sync.js';
 import { createPromptInjectionMethods } from '../src/memory/prompt-injection.js';
 import { initSqliteMemorySchema } from '../src/memory/schema-and-migrations.js';
+import { buildStickerContext, formatStickerList } from '../src/sticker-lib.js';
+import { createStickerVectorIndex } from '../src/sticker-vector-index.js';
+import fs from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
 
 function createInMemorySqlite() {
   const db = new DatabaseSync(':memory:');
@@ -358,4 +370,100 @@ test('incoming-preprocess & admin-legacy-and-poke: stranger guard, silent mode, 
     plainContent: '/reset', isOwner: true, roleState: { role: null, mode: 'active' }, cfg,
   }), true);
   assert.equal(state.sessions['qq:group:30001'], undefined);
+});
+
+test('#308: pickContextualAutoSticker returns null on zero score instead of random fallback', () => {
+  const entries = [
+    { id: 'stk-toxic', desc: '暴躁互怼拿刀警告', tags: ['生气', '互怼'] },
+    { id: 'stk-happy', desc: '开心撒花庆祝', tags: ['开心', '庆祝'] },
+  ];
+  const zeroHit = pickContextualAutoSticker({
+    kind: 'group',
+    config: { groupAutoStickerProb: 1 },
+    stickerEntries: entries,
+    replyText: '今天的构建日志里显示版本号已经同步完成',
+    recentMessages: [{ sender: '群友', text: '发版了吗' }],
+    rng: () => 0.1,
+  });
+  assert.equal(zeroHit, null);
+
+  const validHit = pickContextualAutoSticker({
+    kind: 'group',
+    config: { groupAutoStickerProb: 1 },
+    stickerEntries: entries,
+    replyText: '太棒了，开心庆祝一下！',
+    recentMessages: [],
+    rng: () => 0.1,
+  });
+  assert.equal(validHit?.id, 'stk-happy');
+});
+
+test('#309: sticker vector index hybrid search, sync warm-up & silent degradation + 180s catchReply direct:followup', async () => {
+  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'hakimi-stk-vec-'));
+  try {
+    fs.writeFileSync(path.join(tmpDir, 'sticker-embeddings.json'), JSON.stringify({
+      model: 'bge-m3',
+      items: {
+        'stk-cat-tired': [1, 0, 0],
+        'stk-cat-happy': [0, 1, 0],
+      },
+    }), 'utf8');
+
+    let embedCalls = 0;
+    let enabled = true;
+    const idx = createStickerVectorIndex({
+      stateDir: tmpDir,
+      getCfg: () => ({ semanticAux: { embeddingEnabled: enabled, embeddingBackend: 'openai-compatible', embeddingModel: 'bge-m3' } }),
+      semanticAux: {
+        embedText: async () => {
+          embedCalls += 1;
+          return [0.98, 0.1, 0];
+        },
+      },
+    });
+
+    // 同步热路径冷查询零阻塞返回 null 并触发后台预热
+    assert.equal(idx.getStickerVectorScoresSync('打工人累瘫了'), null);
+    const asyncScores = await idx.queryStickerVectorScores('打工人累瘫了');
+    assert.ok(asyncScores instanceof Map);
+    assert.ok(asyncScores.get('stk-cat-tired') > 0.9);
+    assert.equal(embedCalls, 1);
+    // 命中 LRU 缓存后同步热路径即时返回分数
+    const syncCached = idx.getStickerVectorScoresSync('打工人累瘫了');
+    assert.ok(syncCached instanceof Map && syncCached.get('stk-cat-tired') > 0.9);
+
+    const entries = [
+      { id: 'stk-cat-tired', desc: '胖橘猫瘫成肉山', tags: ['橘猫'] },
+      { id: 'stk-cat-happy', desc: '小猫转圈圈', tags: ['可爱'] },
+    ];
+    const listed = formatStickerList(entries, '打工人累瘫了', 10, 'qq:group:1', { vectorScores: asyncScores });
+    assert.equal(listed.stickers.length, 1);
+    assert.equal(listed.stickers[0].id, 'stk-cat-tired');
+
+    const ctxStr = buildStickerContext(entries, 1, 'qq:group:1', { contextQuery: '打工人累瘫了', vectorScores: asyncScores });
+    assert.match(ctxStr, /stk-cat-tired/);
+
+    // 关闭 embeddingEnabled 时静默降级返回 null
+    enabled = false;
+    assert.equal(await idx.queryStickerVectorScores('新查询'), null);
+  } finally {
+    fs.rmSync(tmpDir, { recursive: true, force: true, maxRetries: 5, retryDelay: 50 });
+  }
+
+  // 180s 多人追问续聊 (direct:followup)
+  assert.equal(WAKE_PRIORITY.direct, 85);
+  assert.equal(isDirectedWakeReason('direct:followup'), true);
+  const st = {};
+  const t0 = 1_700_000_000_000;
+  recordCatchReplyParticipant(st, 'u1', t0);
+  // 5 次他人插话内仍允许 u1 追问
+  for (let i = 0; i < 5; i += 1) {
+    assert.equal(evaluateCatchReplyFollowup(st, 'other', { message: [{ type: 'text', data: { text: '插话' } }] }, '90000', t0 + 1000 + i), false);
+  }
+  // 若 u1 显式 @ 其他群友则不抢话
+  assert.equal(evaluateCatchReplyFollowup(st, 'u1', { message: [{ type: 'at', data: { qq: '88888' } }] }, '90000', t0 + 2000), false);
+  // 正常追问命中并消耗 1 轮
+  assert.equal(evaluateCatchReplyFollowup(st, 'u1', { message: [{ type: 'text', data: { text: '那具体怎么弄' } }] }, '90000', t0 + 3000), true);
+  // 超过 180s 窗口后自动失效
+  assert.equal(evaluateCatchReplyFollowup(st, 'u1', { message: [{ type: 'text', data: { text: '还在吗' } }] }, '90000', t0 + 200_000), false);
 });

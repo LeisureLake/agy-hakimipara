@@ -628,7 +628,17 @@ function startImmortalSidecarProxy(sidecarPort, sidecarToken) {
   // 宿主存活已由上方 5 秒轮询的 isParentDead() 守护，切勿监听 process.stdin 的 end/close，否则会导致 Sidecar 秒退。
 }
 
-const isMainEntry = process.argv[1] && path.resolve(process.argv[1]) === path.resolve(fileURLToPath(import.meta.url));
+const isMainEntry = (() => {
+  if (!process.argv[1]) return false;
+  const selfPath = path.resolve(fileURLToPath(import.meta.url));
+  const entryPath = path.resolve(process.argv[1]);
+  if (entryPath === selfPath) return true;
+  try {
+    return fs.realpathSync(entryPath) === fs.realpathSync(selfPath);
+  } catch {
+    return false;
+  }
+})();
 if (isMainEntry) {
   ensureRuntimeInitialized(resolveDataDir());
 

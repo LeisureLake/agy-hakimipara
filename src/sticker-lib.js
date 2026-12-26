@@ -579,11 +579,29 @@ export function formatStickerList(entries, query = '', limit = 120, currentKey =
     : list;
 
   const q = String(query ?? '').trim().toLowerCase();
+  const vectorScores = opts.vectorScores instanceof Map
+    ? opts.vectorScores
+    : (opts.vectorScores && typeof opts.vectorScores === 'object' ? new Map(Object.entries(opts.vectorScores)) : null);
   const filtered = q
-    ? packFiltered.filter((e) => {
-        const haystack = [e.desc, e.localNote, e.usage, e.id, e.resId, e.md5, getStickerPack(e), ...(e.tags || [])].join(' ').toLowerCase();
-        return haystack.includes(q);
-      })
+    ? (() => {
+        if (!vectorScores || vectorScores.size === 0) {
+          return packFiltered.filter((e) => {
+            const haystack = [e.desc, e.localNote, e.usage, e.id, e.resId, e.md5, getStickerPack(e), ...(e.tags || [])].join(' ').toLowerCase();
+            return haystack.includes(q);
+          });
+        }
+        const scored = [];
+        for (const e of packFiltered) {
+          const haystack = [e.desc, e.localNote, e.usage, e.id, e.resId, e.md5, getStickerPack(e), ...(e.tags || [])].join(' ').toLowerCase();
+          const lexHit = haystack.includes(q);
+          const vecSim = Number(vectorScores.get(e.id)) || 0;
+          if (!lexHit && vecSim < 0.36) continue;
+          const totalScore = (lexHit ? 6 : 0) + (vecSim >= 0.36 ? vecSim * 10 : 0);
+          scored.push({ e, totalScore });
+        }
+        scored.sort((a, b) => b.totalScore - a.totalScore);
+        return scored.map((x) => x.e);
+      })()
     : interleaveStickerPacks(packFiltered);
 
   const defaultLimit = compact ? 20 : 120;
@@ -694,8 +712,12 @@ export function buildStickerContext(entries, max = 8, currentKey = '', options =
     includeBuiltin = true,
     disabledPacks = [],
     shareCollectedAcrossGroups = false,
+    vectorScores: rawVectorScores = null,
     rng = Math.random,
   } = options && typeof options === 'object' ? options : {};
+  const vectorScores = rawVectorScores instanceof Map
+    ? rawVectorScores
+    : (rawVectorScores && typeof rawVectorScores === 'object' ? new Map(Object.entries(rawVectorScores)) : null);
 
   const filteredByOrigin = filterStickerEntries(entries, { includeBuiltin, includeDisabled: false, disabledPacks, currentKey, shareCollectedAcrossGroups });
   if (!filteredByOrigin.length) return '';
@@ -726,18 +748,21 @@ export function buildStickerContext(entries, max = 8, currentKey = '', options =
     return true;
   };
 
-  // 2) 语境命中优先（最多占 40% 槽位）：当前群聊话题对得上的表情先露脸
+  // 2) 语境命中优先（最多占 40% 槽位）：当前群聊话题对得上的表情先露脸（支持本地向量语义重排）
   const queryTerms = extractStickerQueryTerms(contextQuery);
   const ctxLimit = Math.max(1, Math.ceil(targetMax * 0.4));
-  if (queryTerms.length > 0 && freshPool.length > 0) {
+  if ((queryTerms.length > 0 || (vectorScores && vectorScores.size > 0)) && freshPool.length > 0) {
     const scored = [];
     for (const e of freshPool) {
       const hay = [e.desc, e.localNote, e.usage, ...(e.tags || [])].join(' ').toLowerCase();
-      if (!hay.trim()) continue;
       let score = 0;
-      for (const t of queryTerms) {
-        if (hay.includes(t)) score += t.length >= 3 ? 2 : 1;
+      if (hay.trim()) {
+        for (const t of queryTerms) {
+          if (hay.includes(t)) score += t.length >= 3 ? 2 : 1;
+        }
       }
+      const vecSim = vectorScores ? (Number(vectorScores.get(e.id)) || 0) : 0;
+      if (vecSim >= 0.42) score += vecSim * 5;
       if (score > 0) {
         if (!isBuiltinStickerEntry(e)) score += 0.5;
         scored.push({ e, score });

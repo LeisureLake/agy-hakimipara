@@ -199,7 +199,7 @@ export const REQUIRED_RUNTIME_FILES = Object.freeze([
   ['src', 'send-voice-lib.js'], ['src', 'sensitive.js'],
   ['src', 'slang-learner.js'], ['src', 'slow-worker-pool.js'],
   ['src', 'soul-market.js'], ['src', 'state-acl.mjs'],
-  ['src', 'sticker-lib.js'], ['src', 'sticker-ops.js'],
+  ['src', 'sticker-lib.js'], ['src', 'sticker-ops.js'], ['src', 'sticker-vector-index.js'],
   ['src', 'sticker-pack-store.js'], ['src', 'system-proxy.js'],
   ['src', 'token-ledger.js'], ['src', 'tts-engine.js'],
   ['src', 'turn-collector.js'], ['src', 'turn-micro-tactics.js'],

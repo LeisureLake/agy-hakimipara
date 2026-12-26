@@ -1269,9 +1269,8 @@ export function pickContextualAutoSticker({
 
   scored.sort((a, b) => b.score - a.score);
   const topScore = scored[0]?.score ?? 0;
-  const topMatches = topScore > 0
-    ? scored.filter((x) => x.score >= Math.max(1, topScore - 2)).slice(0, 6)
-    : scored;
+  if (topScore <= 0) return null;
+  const topMatches = scored.filter((x) => x.score >= Math.max(1, topScore - 2)).slice(0, 6);
   const pickIdx = Math.min(topMatches.length - 1, Math.floor(rng() * topMatches.length));
   return topMatches[pickIdx]?.entry ?? null;
 }

@@ -1228,7 +1228,7 @@ function ensurePageBootLoaded(page) {
     if (typeof loadRemoteTaskPanel === 'function') void loadRemoteTaskPanel({ fillForm: true });
     if (typeof loadJoinRequestsPanel === 'function') void loadJoinRequestsPanel({ fillForm: true });
   } else if (page === 'social-v2') {
-    if (typeof loadV2Config === 'function') void loadV2Config();
+    if (typeof loadV2Config === 'function') void loadV2Config({ preserveFocused: true });
     if (typeof refreshV2Activity === 'function') void refreshV2Activity();
     if (typeof loadV2ToolLog === 'function') void loadV2ToolLog();
     if (typeof loadQzoneStatus === 'function') void loadQzoneStatus({ fillForm: true });
@@ -1608,6 +1608,9 @@ function setConsolePage(page, { updateHash = true, focus = false, target = '' } 
         void fetchContactsQuietly({ manual: false });
       }
     } else if (page === 'social-v2') {
+      if (typeof loadV2Config === 'function' && !(typeof v2Dirty !== 'undefined' && v2Dirty && v2Dirty.size > 0)) {
+        void loadV2Config({ preserveFocused: true });
+      }
       if (typeof loadVoiceLibrary === 'function') loadVoiceLibrary();
       if (typeof renderV2WakeMonitor === 'function') void renderV2WakeMonitor();
       if (typeof loadSilenceJudge === 'function') void loadSilenceJudge();

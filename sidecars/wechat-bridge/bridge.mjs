@@ -1638,7 +1638,17 @@ async function main() {
 
 export { WinUiaDriver, MacAxDriver, WeChatOneBotBridge };
 
-const isEntry = process.argv[1] && path.resolve(process.argv[1]) === path.resolve(fileURLToPath(import.meta.url));
+const isEntry = (() => {
+  if (!process.argv[1]) return false;
+  const selfPath = path.resolve(fileURLToPath(import.meta.url));
+  const entryPath = path.resolve(process.argv[1]);
+  if (entryPath === selfPath) return true;
+  try {
+    return fs.realpathSync(entryPath) === fs.realpathSync(selfPath);
+  } catch {
+    return false;
+  }
+})();
 if (isEntry) {
   main().catch((err) => {
     console.error(err);

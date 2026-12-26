@@ -57,6 +57,7 @@ const WAKE_PRIORITY_TABLE = Object.freeze({
   tabletop_host: 95,
   atMention: 90,
   fact_check_auto: 90,
+  direct: 85,
   question: 80,
   speaker: 75,
   nameMention: 70,
@@ -89,9 +90,60 @@ export function wakePriorityV2(reason) {
 }
 
 export function isDirectedWakeReason(reason) {
-  return ['private', 'atMention', 'nameMention', 'poke', 'fact_check', 'fact_check_auto', 'idiom_analyze', 'trpg_crit', 'tabletop_host'].includes(
+  return ['private', 'atMention', 'nameMention', 'poke', 'direct', 'fact_check', 'fact_check_auto', 'idiom_analyze', 'trpg_crit', 'tabletop_host'].includes(
     String(reason ?? '').split(':')[0],
   );
+}
+
+const CATCH_REPLY_WINDOW_MS = 180_000;
+const CATCH_REPLY_MAX_PARTICIPANTS = 6;
+const CATCH_REPLY_MAX_ROUNDS = 5;
+const CATCH_REPLY_MAX_OTHER_MSGS = 5;
+
+export function recordCatchReplyParticipant(st, speakerUid, nowMs = Date.now()) {
+  const uid = String(speakerUid || '').trim();
+  if (!st || !uid) return;
+  if (!(st._catchReplyMap instanceof Map)) st._catchReplyMap = new Map();
+  st._catchReplyMap.delete(uid);
+  st._catchReplyMap.set(uid, { at: nowMs, rounds: 0, otherMsgs: 0 });
+  for (const [k, v] of st._catchReplyMap.entries()) {
+    if (!v || (nowMs - v.at) > CATCH_REPLY_WINDOW_MS) st._catchReplyMap.delete(k);
+  }
+  while (st._catchReplyMap.size > CATCH_REPLY_MAX_PARTICIPANTS) {
+    const oldest = st._catchReplyMap.keys().next().value;
+    if (oldest === undefined) break;
+    st._catchReplyMap.delete(oldest);
+  }
+}
+
+export function evaluateCatchReplyFollowup(st, speakerUid, event, effectiveSelfId = '', nowMs = Date.now()) {
+  const uid = String(speakerUid || '').trim();
+  if (!st || !uid || !(st._catchReplyMap instanceof Map) || st._catchReplyMap.size === 0) return false;
+  const selfStr = String(effectiveSelfId || '').trim();
+  const mentionsOther = Array.isArray(event?.message) && event.message.some((seg) => {
+    if (seg?.type !== 'at') return false;
+    const qq = String(seg.data?.qq ?? '').trim();
+    return Boolean(qq && qq !== 'all' && (!selfStr || qq !== selfStr));
+  });
+  let matched = false;
+  for (const [k, entry] of [...st._catchReplyMap.entries()]) {
+    if (!entry || (nowMs - entry.at) > CATCH_REPLY_WINDOW_MS) {
+      st._catchReplyMap.delete(k);
+      continue;
+    }
+    if (k === uid) {
+      if (!mentionsOther && entry.rounds < CATCH_REPLY_MAX_ROUNDS && entry.otherMsgs <= CATCH_REPLY_MAX_OTHER_MSGS) {
+        entry.rounds += 1;
+        entry.otherMsgs = 0;
+        entry.at = nowMs;
+        matched = true;
+      }
+    } else {
+      entry.otherMsgs += 1;
+      if (entry.otherMsgs > CATCH_REPLY_MAX_OTHER_MSGS) st._catchReplyMap.delete(k);
+    }
+  }
+  return matched;
 }
 
 export function isTimerWakeReason(reason) {
@@ -439,6 +491,7 @@ export function createWakeSchedulerRuntime({
   socialV2,
   sqliteMemory,
   semanticAux,
+  stickerVectorIndex = null,
   extensionManager,
   ownerProactiveScheduler,
   lorebookManager,
@@ -651,6 +704,7 @@ export function createWakeSchedulerRuntime({
             includeBuiltin: stickerCfg.includeBuiltinStickers !== false,
             disabledPacks: stickerCfg.disabledPacks ?? [],
             shareCollectedAcrossGroups: stickerCfg.collect?.shareAcrossGroups === true,
+            vectorScores: stickerVectorIndex?.getStickerVectorScoresSync?.(contextQuery) || null,
           },
         )
       : '';
@@ -851,7 +905,7 @@ export function createWakeSchedulerRuntime({
   }
 
   function isDirectedWakeReason(reason) {
-    return ['private', 'atMention', 'nameMention', 'poke', 'fact_check', 'fact_check_auto', 'idiom_analyze', 'trpg_crit', 'tabletop_host'].includes(
+    return ['private', 'atMention', 'nameMention', 'poke', 'direct', 'fact_check', 'fact_check_auto', 'idiom_analyze', 'trpg_crit', 'tabletop_host'].includes(
       String(reason ?? '').split(':')[0],
     );
   }
@@ -919,6 +973,9 @@ export function createWakeSchedulerRuntime({
       punctFastMs = 150;
     }
     if (!isPriv) {
+      if (String(reason || '').trim() === 'direct:followup') {
+        return Math.min(mergeCfg.waitMs, Math.max(directBatchMs, 1500));
+      }
       if (typeof resolveSmartDirectMergeWaitMs === 'function') {
         return resolveSmartDirectMergeWaitMs({
           isGroup: true,
@@ -1555,8 +1612,12 @@ export function createWakeTriggerAndDigestHelpers({
     if (sessionOv?.preset === 'at_only') {
       return (explicitAtSelf || quoteTargetIsSelf) ? 'atMention' : null;
     }
+    const speakerUid = String(event?.user_id ?? event?.sender?.user_id ?? '');
     const tr = st.wakeConfig?.triggers ?? {};
-    if (tr.atMention && (explicitAtSelf || quoteTargetIsSelf)) return 'atMention';
+    if (tr.atMention && (explicitAtSelf || quoteTargetIsSelf)) {
+      recordCatchReplyParticipant(st, speakerUid);
+      return 'atMention';
+    }
     const scCfg = cfg.socialV2?.smartChime;
     const hasSmartChime = Boolean(scCfg && typeof scCfg === 'object' && !Array.isArray(scCfg));
     const nowMs = Date.now();
@@ -1581,12 +1642,14 @@ export function createWakeTriggerAndDigestHelpers({
       return '';
     };
     if (tr.anyMessage) {
-      if (matchNameMention()) return 'nameMention';
+      if (matchNameMention()) {
+        recordCatchReplyParticipant(st, speakerUid, nowMs);
+        return 'nameMention';
+      }
       const kwReason = matchKeyword();
       if (kwReason) return kwReason;
       return 'anyMessage';
     }
-    const speakerUid = String(event?.user_id ?? event?.sender?.user_id ?? '');
     const parsedGrp = parsePlatformKey(key);
     const isOwnerSpeaker = typeof isOwnerUser === 'function'
       ? Boolean(isOwnerUser(speakerUid, parsedGrp?.platform || 'qq'))
@@ -1594,7 +1657,13 @@ export function createWakeTriggerAndDigestHelpers({
     const rhythmGuard = hasSmartChime
       ? evaluateGroupRhythmGuardrails({ st, config: scCfg, isOwner: isOwnerSpeaker, isChimeAttempt: false, now: nowMs })
       : { allowed: true, blockedReason: null };
-    if (rhythmGuard.blockedReason !== 'burst_cap' && matchNameMention()) return 'nameMention';
+    if (rhythmGuard.blockedReason !== 'burst_cap' && matchNameMention()) {
+      recordCatchReplyParticipant(st, speakerUid, nowMs);
+      return 'nameMention';
+    }
+    if (rhythmGuard.blockedReason !== 'burst_cap' && evaluateCatchReplyFollowup(st, speakerUid, event, effectiveSelfId, nowMs)) {
+      return 'direct:followup';
+    }
     if (!rhythmGuard.allowed) return null;
     const kwReason = matchKeyword();
     if (kwReason) return kwReason;

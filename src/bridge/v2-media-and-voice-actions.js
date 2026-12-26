@@ -1800,10 +1800,12 @@ export function createMediaAndVoiceActions(deps) {
         entry.lastInferenceCount = entry.count;
         entry.updatedAt = new Date().toISOString();
         updatedCount += 1;
+        const effectiveRiskText = String(entry.risk || '')
+          .replace(/(?:避免|防止|切勿|不要|勿|严禁)[^，。；;]*?(?:攻击|暴力|辱骂)/g, '');
         if (
           cfg.slang?.autoConfirm === true
           && entry.meaning
-          && !/(?:高风险|严重敏感|涉政|色情|暴力|攻击|辱骂)/i.test(String(entry.risk || ''))
+          && !/(?:高风险|严重敏感|涉政|色情|暴力|攻击|辱骂)/i.test(effectiveRiskText)
           && entry.status !== SLANG_STATUS.CONFIRMED
         ) {
           entry.status = SLANG_STATUS.CONFIRMED;
