@@ -31,6 +31,7 @@ import {
   normalizeExtensionModule,
 } from './extension-modules.js';
 import { MARKET_SOURCE_FILE } from './extensions-loader.js';
+import { normalizeMarketMetadata } from './extension-market-metadata.js';
 import { createExtensionPublisher, normalizeLocalExtensionInput } from './extension-publisher.js';
 import { isRemoteExtensionSpec, resolveRemoteExtensionInput } from './market-remote-import.js';
 import { proxyAwareFetch } from './system-proxy.js';
@@ -222,6 +223,29 @@ export function createExtensionMarket({
     }
   }
 
+  function localMarketMetadata(rec) {
+    const metadata = normalizeMarketMetadata(rec);
+    if (rec.isDirectory === false || Object.values(metadata).every((value) => value.length)) return metadata;
+    // 加载器的公开记录不一定包含预览。仅读取扩展根目录下的普通清单文件。
+    const folder = rec.isDirectory && typeof rec.fileName === 'string' ? rec.fileName.split(/[\\/]/)[0] : rec.id;
+    if (!safeZipPath(folder) || /[:/]|[. ]$/.test(folder)) return metadata;
+    try {
+      const dir = dirOf(folder);
+      if (!fs.lstatSync(dir, { throwIfNoEntry: false })?.isDirectory()) return metadata;
+      const file = path.join(dir, 'extension.json');
+      const stat = fs.lstatSync(file, { throwIfNoEntry: false });
+      if (!stat?.isFile() || stat.size > 1024 * 1024) return metadata;
+      const manifest = JSON.parse(fs.readFileSync(file, 'utf8').replace(/^\uFEFF/, ''));
+      if (manifest?.id && manifest.id !== rec.id) return metadata;
+      for (const [key, value] of Object.entries(normalizeMarketMetadata(manifest))) {
+        if (!metadata[key].length) metadata[key] = value;
+      }
+    } catch {
+      // 本地清单损坏或正在热重载，仍可展示已加载的记录。
+    }
+    return metadata;
+  }
+
   function hasAnyExtensionTarget(id) {
     return fs.existsSync(dirOf(id))
       || fs.existsSync(path.join(extDir(), `${id}.mjs`))
@@ -388,6 +412,7 @@ export function createExtensionMarket({
       rawModule: modNorm.rawModule,
       fellBackToOperations: modNorm.fellBack,
       tags: Array.isArray(rawEntry.tags) ? rawEntry.tags.slice(0, 10) : [],
+      ...normalizeMarketMetadata(rawEntry),
       capabilities: caps,
       capabilityDetails: caps.map((c) => EXTENSION_CAPABILITIES[c]).filter(Boolean),
       api: Number(rawEntry.api ?? 1) || 1,
@@ -423,9 +448,12 @@ export function createExtensionMarket({
 
     const knownIds = new Set(entries.map((e) => e.id));
     const delisted = [];
+    const localExtensions = [];
     for (const rec of currentInstalled) {
-      if (knownIds.has(rec.id)) continue;
-      const src = readSource(rec.id);
+      const src = knownIds.has(rec.id) ? null : readSource(rec.id);
+      if (!src && rec.source === 'market') continue;
+      const metadata = localMarketMetadata(rec);
+      if (rec.source !== 'market') localExtensions.push({ ...rec, ...metadata });
       if (!src) continue;
       const modNorm = normalizeExtensionModule(rec.module);
       delisted.push({
@@ -441,6 +469,7 @@ export function createExtensionMarket({
         rawModule: modNorm.module,
         fellBackToOperations: false,
         tags: rec.tags || [],
+        ...metadata,
         capabilities: rec.capabilities || [],
         capabilityDetails: (rec.capabilities || []).map((c) => EXTENSION_CAPABILITIES[c]).filter(Boolean),
         api: rec.api || 1,
@@ -480,7 +509,6 @@ export function createExtensionMarket({
       if (item.update && !item.blocked) bucket.updatable += 1;
     }
 
-    const localExtensions = currentInstalled.filter((rec) => rec.source !== 'market');
     const requestedMod = module ? normalizeExtensionModule(module) : null;
 
     return {

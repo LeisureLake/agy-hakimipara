@@ -93,6 +93,7 @@ export const REQUIRED_RUNTIME_FILES = Object.freeze([
   ['src', 'desktop-pet.js'], ['src', 'douyin-im-dom.js'],
   ['src', 'load-monitor.js'], ['src', 'mux-queue.js'],
   ['src', 'extension-modules.js'], ['src', 'extension-market.js'],
+  ['src', 'extension-market-metadata.js'],
   ['src', 'wallpaper-engine.js'], ['src', 'routes', 'desktop-pet.js'],
   ['src', 'routes', 'image-response.js'], ['src', 'routes', 'wallpaper-routes.js'],
   ['src', 'routes', 'social-v2-wechat-file.js'], ['desktop', 'main.mjs'],

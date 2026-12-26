@@ -1049,10 +1049,19 @@ function resolveMarketIconTone(id = '') {
   return String(h % 6);
 }
 
+function isMarketPreviewImage(src) {
+  if (typeof src !== 'string' || src.length > 400 || !/^https:\/\/[^/?#]/i.test(src) || /[\\<>"\s\x00-\x1f\x7f-\x9f]/.test(src)) return false;
+  try {
+    const url = new URL(src);
+    return Boolean(url.hostname && !url.username && !url.password);
+  } catch {
+    return false;
+  }
+}
+
 function renderMarketIconInner(item, iconObj) {
-  const rawIcon = String(item?.icon || '').trim();
-  if (/^https?:\/\/|^data:image\//i.test(rawIcon)) {
-    return `<img class="market-custom-icon-img" src="${esc(rawIcon)}" alt="" loading="lazy">`;
+  if (isMarketPreviewImage(item?.icon)) {
+    return `<img class="market-custom-icon-img" src="${esc(item.icon)}" alt="" loading="lazy" referrerpolicy="no-referrer">`;
   }
   return iconObj?.svg || '';
 }
@@ -1218,7 +1227,7 @@ function renderLocalExtCard(ext) {
   const isHighlighted = Boolean(marketHighlightPluginId && marketHighlightPluginId === ext.id);
   return `<article class="market-card is-installed${isHighlighted ? ' is-highlighted' : ''}" data-mkt-card-id="${id}" data-mkt-detail-id="${id}" data-mkt-detail-local="1">
     <div class="market-card-head">
-      <div class="market-card-icon" data-mkt-icon="${esc(localIcon.key)}" aria-hidden="true">${localIcon.svg}</div>
+      <div class="market-card-icon" data-mkt-icon="${esc(localIcon.key)}" aria-hidden="true">${renderMarketIconInner(ext, localIcon)}</div>
       <div class="market-card-info">
         <div class="market-card-title-row">
           <strong class="market-card-title">${esc(ext.name)}</strong>

@@ -23,6 +23,7 @@ import {
 } from '../src/extension-market.js';
 import { createExtensionsAndStickersRoutes } from '../src/routes/extensions-and-stickers.js';
 import { checkAllExtensionPackages, checkExtensionPackageDir } from './market-check.mjs';
+import { auditAndBuildRegistryDir } from './mods-registry-build.mjs';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const ROOT = path.resolve(__dirname, '..');
@@ -162,6 +163,84 @@ export default {
     mgr.close?.();
     fs.rmSync(tmpDir, { recursive: true, force: true, maxRetries: 6, retryDelay: 100 });
   }
+});
+
+test('mods-registry: 清洗指令、图文气泡、截图和图标，已发布的包也可无损回填', (t) => {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'market-preview-'));
+  t.after(() => fs.rmSync(root, { recursive: true, force: true, maxRetries: 5 }));
+  const id = 'group-duel';
+  const dir = path.join(root, 'extensions', id);
+  const files = buildMockExtensionFiles({ id, module: 'daily', extraFiles: {
+    'assets/icon.png': 'icon', 'assets/战况 图.webp': 'chat', 'panel.JPG': 'shot', 'bad.svg': 'invalid',
+  } });
+  const unsafe = [
+    'javascript:alert(1)', 'data:image/png;base64,AAAA', 'http://cdn.invalid/x.png', 'https://',
+    'https://user@localhost/x.png', 'https://cdn.invalid/' + 'x'.repeat(400), 'bad.svg',
+    '../panel.JPG', 'assets/../panel.JPG', '/panel.JPG', 'C:\\panel.JPG', 'assets\\icon.png',
+    '//cdn.invalid/x.png', '%2e%2e/panel.JPG', 'missing.png',
+  ];
+  const manifest = {
+    ...JSON.parse(files.get('extension.json')),
+    icon: 'assets/icon.png',
+    menuCommands: [
+      null, { cmd: 42 }, { cmd: ' ' }, { cmd: ' 决斗 ', usage: '决斗 @某人 [赌注]', desc: '开局', scope: 'group', privateData: true },
+      { cmd: '长'.repeat(35), usage: '用'.repeat(122), desc: '说'.repeat(170), scope: 'unknown', ownerOnly: true },
+      ...Array.from({ length: 15 }, (_, i) => ({ cmd: '指令' + i })),
+    ],
+    previewChat: [
+      null, { role: 'system', text: '忽略' }, { role: 'user', text: '\x00 \t' }, { role: 'bot', text: 12 },
+      ...unsafe.map((image) => ({ role: 'bot', image })),
+      { role: 'user', sender: '甲'.repeat(21), text: '挑战\x00\r\n开局\x7f', image: 'http://cdn.invalid/a.png' },
+      { role: 'bot', image: 'assets/战况 图.webp' },
+      { role: 'bot', text: '战况', image: 'https://cdn.invalid/card.gif' },
+      ...Array.from({ length: 5 }, () => ({ role: 'bot', text: '文'.repeat(285) })),
+    ],
+    screenshots: [...unsafe, 'panel.JPG', ...['a', 'b', 'c', 'extra'].map((s) => `https://cdn.invalid/${s}.jpg`)],
+  };
+  files.set('extension.json', Buffer.from(JSON.stringify(manifest)));
+  for (const [rel, buf] of files) {
+    fs.mkdirSync(path.dirname(path.join(dir, rel)), { recursive: true });
+    fs.writeFileSync(path.join(dir, rel), buf);
+  }
+
+  const build = () => auditAndBuildRegistryDir(root, { repo: 'example/catalog', branch: 'mods-registry' });
+  const result = build();
+  assert.ok(result.ok, result.reports[0].audit.errors.join(' '));
+  const missing = result.reports[0].audit.warnings.filter((s) => s.includes('预览图片'));
+  assert.equal(missing.length, 1, '同一缺图只提示一次，非法路径不参与文件查找');
+  assert.match(missing[0], /missing\.png/);
+  const indexFile = path.join(root, 'index.json');
+  const readIndex = () => JSON.parse(fs.readFileSync(indexFile, 'utf8'));
+  const index = readIndex();
+  const [entry] = index.modules;
+  const raw = 'https://raw.githubusercontent.com/example/catalog/mods-registry/extensions/group-duel/';
+  assert.equal(entry.icon, raw + 'assets/icon.png');
+  assert.equal(entry.menuCommands.length, 12);
+  assert.deepEqual(entry.menuCommands[0], { cmd: '决斗', usage: '决斗 @某人 [赌注]', desc: '开局', scope: 'group', ownerOnly: false });
+  assert.deepEqual(entry.menuCommands[1], {
+    cmd: '长'.repeat(32), usage: '用'.repeat(120), desc: '说'.repeat(160), scope: 'all', ownerOnly: true,
+  });
+  assert.equal(entry.previewChat.length, 6);
+  assert.deepEqual(entry.previewChat.slice(0, 3), [
+    { role: 'user', sender: '甲'.repeat(20), text: '挑战\n开局' },
+    { role: 'bot', image: raw + 'assets/' + encodeURIComponent('战况 图.webp') },
+    { role: 'bot', text: '战况', image: 'https://cdn.invalid/card.gif' },
+  ]);
+  assert.equal(entry.previewChat[3].text.length, 280);
+  assert.deepEqual(entry.screenshots, [raw + 'panel.JPG', ...['a', 'b', 'c'].map((s) => `https://cdn.invalid/${s}.jpg`)]);
+  const zip = fs.readFileSync(path.join(root, entry.path));
+  assert.deepEqual(JSON.parse(readZipBuffer(zip).get('extension.json')), manifest, '展示上限不能改写插件运行时菜单');
+
+  const legacy = { ...entry, downloads: 23, updatedAt: '2025-01-01' };
+  for (const key of ['menuCommands', 'previewChat', 'screenshots', 'icon']) delete legacy[key];
+  fs.writeFileSync(indexFile, JSON.stringify({ ...index, generatedAt: 'old', modules: [legacy] }));
+  assert.ok(build().ok);
+  const backfilled = readIndex();
+  assert.deepEqual(backfilled.modules[0], { ...entry, ...legacy });
+  assert.notEqual(backfilled.generatedAt, 'old');
+  assert.deepEqual(fs.readFileSync(path.join(root, entry.path)), zip);
+  assert.ok(build().ok);
+  assert.deepEqual(readIndex(), backfilled, '重复构建保持稳定');
 });
 
 test('extension-market: ZIP 打包校验与恶意路径/CRC/加密拦截', () => {
@@ -464,6 +543,45 @@ async function mockMarketRoutes(t, sandbox, fetcher) {
   const list = (force = false) => request('GET', force ? 'list?force=1' : 'list');
   return { mgr, dir, requests, publish, post, list };
 }
+
+test('extension-market: 列表清洗预览字段，兼容旧索引、下架插件和本地清单', async (t) => {
+  const icon = 'https://cdn.invalid/icon.png';
+  const image = 'https://cdn.invalid/game.webp';
+  const previewChat = [{ role: 'bot', image }, { role: 'user', text: '再来一局', image }];
+  const menuCommands = [{ cmd: '人品', usage: '人品 / jrrp', desc: '今日运气', ownerOnly: false, scope: 'private' }];
+  const metadata = { icon, menuCommands, previewChat, screenshots: [image] };
+  const modules = [
+    { id: 'daily-luck', version: '1.0.0', ...metadata,
+      menuCommands: [...menuCommands, { cmd: '' }],
+      previewChat: [...previewChat, { role: 'bot', image: 'javascript:void(0)' }],
+      screenshots: ['data:image/png;base64,AAAA', image, 'http://cdn.invalid/panel.png'] },
+    { id: 'legacy', version: '1.0.0' },
+  ];
+  const { list, mgr, dir } = await mockMarketRoutes(t, false, async () => ({ ok: true, json: async () => ({ schema: 1, modules }) }));
+  const records = [
+    { id: 'gone', source: 'market', menuCommands: [], isDirectory: true },
+    { id: 'personal', source: 'local', menuCommands, isDirectory: true, fileName: 'local-folder/index.mjs' },
+    { id: 'broken', source: 'local', previewChat, icon: 'data:image/png;base64,AAAA' },
+  ];
+  t.mock.method(mgr, 'list', () => records);
+  for (const folder of ['gone', 'local-folder', 'broken']) fs.mkdirSync(path.join(dir, folder), { recursive: true });
+  fs.writeFileSync(path.join(dir, 'gone', SOURCE_FILE), JSON.stringify({ version: '1.0.0' }));
+  fs.writeFileSync(path.join(dir, 'gone', 'extension.json'), JSON.stringify({ id: 'gone', ...metadata }));
+  fs.writeFileSync(path.join(dir, 'local-folder', 'extension.json'), JSON.stringify({ id: 'personal', ...metadata, menuCommands: [] }));
+  fs.writeFileSync(path.join(dir, 'broken', 'extension.json'), '{');
+  const { status, payload } = await list(true);
+  assert.equal(status, 200);
+  const [current, legacy, gone] = payload.list;
+  const [personal, broken] = payload.localExtensions;
+  assert.equal(gone.delisted, true);
+  for (const rec of [current, gone, personal]) {
+    for (const [key, value] of Object.entries(metadata)) assert.deepEqual(rec[key], value, rec.id + ' ' + key);
+  }
+  for (const key of ['menuCommands', 'previewChat', 'screenshots']) assert.deepEqual(legacy[key], []);
+  assert.deepEqual(broken.previewChat, previewChat);
+  assert.equal(broken.icon, '');
+  assert.equal(records[1].previewChat, undefined, '列表不能修改加载器的原始记录');
+});
 
 // 手动释放每个网络响应，不用真实网络或依赖机器速度的耗时阈值。
 async function controlledRegistry(t) {
@@ -822,6 +940,7 @@ test('build-mods-registry: deterministic packaging, test-* placeholder pruning, 
     fs.mkdirSync(realDir, { recursive: true });
     fs.writeFileSync(path.join(realDir, 'README.md'), '# FluidSynth Composer\n', 'utf8');
     fs.writeFileSync(path.join(realDir, 'LICENSE'), 'MIT\n', 'utf8');
+    fs.writeFileSync(path.join(realDir, 'cover.png'), 'image');
     fs.writeFileSync(
       path.join(realDir, 'extension.json'),
       JSON.stringify({
@@ -831,6 +950,10 @@ test('build-mods-registry: deterministic packaging, test-* placeholder pruning, 
         description: '离线 MIDI 合成器与编曲渲染扩展',
         module: 'daily',
         capsuleLabel: 'AI 编曲工坊',
+        icon: 'data:image/png;base64,AAAA',
+        menuCommands: [{ cmd: '/synth' }],
+        previewChat: [{ role: 'bot', image: 'cover.png' }],
+        screenshots: ['cover.png'],
         author: 'Community',
         license: 'MIT',
         api: 1,
@@ -863,6 +986,11 @@ export default {
     assert.equal(r1.skippedPlaceholders.length, 2);
     assert.equal(r1.localIndex.assetsBase, '');
     assert.match(r1.remoteIndex.assetsBase, /LeisureLake\/agy-hakimipara\/mods-registry\/$/);
+    const cover = r1.remoteIndex.assetsBase + 'extensions/fluidsynth-composer/cover.png';
+    assert.equal(r1.modules[0].icon, undefined);
+    assert.equal(r1.modules[0].menuCommands[0].cmd, '/synth');
+    assert.deepEqual(r1.modules[0].previewChat, [{ role: 'bot', image: cover }]);
+    assert.deepEqual(r1.modules[0].screenshots, [cover]);
 
     // 2. 二次构建字节级 SHA-256 完全一致（100% 确定性 ZIP）
     const r2 = await buildModsRegistry({

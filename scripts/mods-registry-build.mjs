@@ -177,7 +177,7 @@ export function auditAndBuildRegistryDir(registryDir, {
   for (const extId of scanSet) {
     const dir = path.join(extBaseDir, extId);
     const entries = collectExtensionFiles(dir);
-    const audit = auditExtensionFileEntries(extId, entries, { rejectTestPlaceholder: true });
+    const audit = auditExtensionFileEntries(extId, entries, { repo, branch });
     const syntaxErrs = checkJsSyntaxInDir(dir, entries);
     if (syntaxErrs.length > 0) {
       audit.ok = false;
@@ -222,7 +222,7 @@ export function auditAndBuildRegistryDir(registryDir, {
 
     const modNorm = normalizeExtensionModule(manifest.module || prev?.module || 'ops');
     const unchanged = Boolean(prev && prev.version === ver && prev.sha256 === sha256);
-    const entry = unchanged ? prev : {
+    const entry = unchanged ? { ...prev } : {
       id: extId,
       name: String(manifest.name || prev?.name || extId),
       version: ver,
@@ -242,8 +242,13 @@ export function auditAndBuildRegistryDir(registryDir, {
       sha256,
       sizeBytes: zipBuf.length,
       publishedAt: String(prev?.publishedAt || manifest.publishedAt || today),
-      updatedAt: unchanged ? String(prev?.updatedAt || today) : today,
+      updatedAt: today,
     };
+    // 已发布的包也要从现有清单回填展示字段，保留原有发布时间、统计和包校验值。
+    for (const key of ['icon', 'menuCommands', 'previewChat', 'screenshots']) {
+      if (audit.marketMetadata[key]) entry[key] = audit.marketMetadata[key];
+      else delete entry[key];
+    }
 
     builtModules.push({ entry, zipBuf, zipFileName });
 
@@ -305,7 +310,7 @@ export async function importZipIntoRegistry(zipSource, registryDir, {
   if (!SEMVER_RE.test(pluginVersion)) throw Error('主程序版本号无效，无法审核插件兼容性');
   const normalized = normalizeLocalExtensionInput({ ...rawInput, pluginVersion });
   const sortedEntries = [...normalized.files.entries()].sort(([a], [b]) => (a < b ? -1 : (a > b ? 1 : 0)));
-  const audit = auditExtensionFileEntries(normalized.id, sortedEntries, { rejectTestPlaceholder: true });
+  const audit = auditExtensionFileEntries(normalized.id, normalized.files, { repo, branch });
 
   // 在临时目录做一次 Node --check 语法校验
   const tmpCheckDir = fs.mkdtempSync(path.join(os.tmpdir(), 'hakimi-mod-zip-audit-'));

@@ -13,6 +13,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { normalizeCapabilities, normalizeExtensionModule } from '../src/extension-modules.js';
+import { registryMarketMetadata } from '../src/extension-market-metadata.js';
 import { MARKET_SCHEMA_VERSION, createZipBuffer } from '../src/extension-market.js';
 import { checkAllExtensionPackages } from './market-check.mjs';
 
@@ -251,6 +252,7 @@ export async function buildModsRegistry({
       capsuleId: String(manifest.capsuleId || prevEntry?.capsuleId || manifest.id),
       capsuleLabel: String(manifest.capsuleLabel || prevEntry?.capsuleLabel || manifest.name || manifest.id),
       tags: Array.isArray(manifest.tags) ? manifest.tags.slice(0, 10) : [],
+      ...registryMarketMetadata(manifest, { files: new Map(files), assetsBase }),
       author: String(manifest.author || ''),
       license: String(manifest.license || 'MIT'),
       homepage: String(manifest.homepage || ''),

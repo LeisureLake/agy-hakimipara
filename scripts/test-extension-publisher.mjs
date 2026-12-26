@@ -356,8 +356,25 @@ test('发布前审计与 GitHub MOD 仓库提交流程（单文件自动升级�
   assert.equal(fs.existsSync(path.join(extDir, 'hello-mod', 'extension.json')), true);
 
   // 2. 导出确定性 .zip 安装包并校验内容
+  const manifestPath = path.join(extDir, 'hello-mod', 'extension.json');
+  const manifest = JSON.parse(fs.readFileSync(manifestPath, 'utf8'));
+  fs.writeFileSync(manifestPath, JSON.stringify({
+    ...manifest, icon: 'icon.png', menuCommands: [{ cmd: cmdHello, usage: cmdHello + ' 名字' }],
+    previewChat: [{ role: 'bot', image: 'reply.webp' }, { role: 'bot', text: '你好', image: 'data:image/png;base64,AAAA' }],
+    screenshots: ['https://cdn.invalid/panel.jpg', 'missing.jpg'],
+  }));
+  for (const file of ['icon.png', 'reply.webp']) fs.writeFileSync(path.join(extDir, 'hello-mod', file), 'image');
+  const custom = await market.inspectForPublish('hello-mod', { repo: 'example/plugins', branch: 'custom' });
+  assert.equal(custom.registryEntry.icon, 'https://raw.githubusercontent.com/example/plugins/custom/extensions/hello-mod/icon.png');
   const exported = await market.exportZipPackage('hello-mod');
   assert.equal(exported.ok, true);
+  assert.equal(exported.audit.ok, true);
+  assert.match(exported.audit.warnings.join(' '), /missing\.jpg/);
+  const raw = 'https://raw.githubusercontent.com/LeisureLake/agy-hakimipara/mods-registry/extensions/hello-mod/';
+  assert.equal(exported.registryEntry.icon, raw + 'icon.png');
+  assert.equal(exported.registryEntry.menuCommands[0].cmd, cmdHello);
+  assert.deepEqual(exported.registryEntry.previewChat, [{ role: 'bot', image: raw + 'reply.webp' }, { role: 'bot', text: '你好' }]);
+  assert.deepEqual(exported.registryEntry.screenshots, ['https://cdn.invalid/panel.jpg']);
   assert.equal(exported.fileName, 'hello-mod-v1.0.0.zip');
   const unzipped = readZipBuffer(Buffer.from(exported.zipBase64, 'base64'));
   assert.equal(unzipped.has('extension.json'), true);
@@ -404,6 +421,8 @@ test('发布前审计与 GitHub MOD 仓库提交流程（单文件自动升级�
 
   const committedIndex = prRes.computedIndex;
   assert.deepEqual(committedIndex.modules.map((m) => m.id), ['hello-mod', 'ops-ping-doctor']);
+  assert.equal(committedIndex.modules[0].icon, raw + 'icon.png');
+  assert.doesNotMatch(JSON.stringify(committedIndex), /data:image/);
 
   // 5. 仓库维护者直推模式 + 同版本号防冲突提示（自动建议 1.0.1）
   ghState.login = 'LeisureLake';
