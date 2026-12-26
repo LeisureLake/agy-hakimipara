@@ -5060,6 +5060,19 @@ section.card .v2-hub {
   padding-top: 6px;
   border-top: 1px solid var(--border-chip, rgba(120, 130, 145, 0.2));
 }
+#smhFallbacks {
+  padding-left: 22px;
+  margin: 8px 0;
+}
+#smhFallbacks .smh-openai-row {
+  align-items: center;
+  margin-bottom: 8px;
+}
+#smhFallbacks input:not([type=checkbox]) {
+  flex: 1 1 140px;
+  min-width: 0;
+}
+#smhFallbacks input[type=url] { flex-basis: 190px }
 .smh-openai-actions {
   display: flex;
   gap: 6px;

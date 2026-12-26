@@ -7,7 +7,10 @@
  * 外加 `local-hash` 纯本地零依赖 256 维多粒度语义向量兜底。
  */
 
+import { randomUUID } from 'node:crypto';
 import { DEFAULT_AGY_MODEL } from './agy-client.js';
+
+const MAX_OPENAI_FALLBACKS = 5;
 
 export const DEFAULT_SEMANTIC_AUX_CONFIG = Object.freeze({
   enabled: false,
@@ -17,6 +20,7 @@ export const DEFAULT_SEMANTIC_AUX_CONFIG = Object.freeze({
   openaiBaseUrl: '',
   openaiApiKey: '',
   openaiChatModel: '',
+  openaiFallbacks: Object.freeze([]),
   embeddingEnabled: false,
   embeddingBackend: 'local-hash', // 'local-hash' | 'openai-compatible'
   embeddingBaseUrl: '',
@@ -34,6 +38,46 @@ function sanitizeUrlBase(raw) {
   if (!s) return '';
   if (!/^https?:\/\//i.test(s)) return '';
   return s.slice(0, 300);
+}
+
+function normalizeOpenaiFallbacks(raw, previous) {
+  const prev = Array.isArray(previous) ? previous : [];
+  const rows = Array.isArray(raw) ? raw : prev;
+  const result = [];
+  for (const row of rows) {
+    if (!row || typeof row.baseUrl !== 'string' || typeof row.model !== 'string') continue;
+    const baseUrl = row.baseUrl.trim().replace(/\/+$/, '');
+    const model = row.model.trim();
+    if (!model || model.length > 100 || /[\u0000-\u001f\u007f]/.test(model)) continue;
+    if (baseUrl.length > 300 || !/^https?:\/\/[^/?#\\\s]+(?:\/[^?#\\\s]*)?$/i.test(baseUrl)) continue;
+    try {
+      const url = new URL(baseUrl);
+      if (url.username || url.password) continue;
+    } catch { continue; }
+    if (row.enabled !== undefined && typeof row.enabled !== 'boolean') continue;
+    if (row.apiKey != null && typeof row.apiKey !== 'string') continue;
+
+    // 按稳定 ID 匹配，禁止按列表位置继承密钥，也不能把旧密钥发往新地址。
+    // 无 ID 的手写配置仅在地址和模型唯一匹配时沿用旧密钥。
+    const id = typeof row.id === 'string' && /^[\da-f-]{36}$/i.test(row.id) ? row.id : '';
+    const matches = prev.filter((p) => p?.baseUrl === baseUrl && (id ? p.id === id : p.model === model));
+    const saved = matches.length === 1 ? matches[0] : null;
+    const savedId = id || saved?.id;
+    const duplicate = result.some((item) => item.id === savedId);
+    let apiKey = (row.apiKey || '').trim();
+    if (!apiKey && !duplicate) apiKey = saved?.apiKey || '';
+    if (row.clearApiKey === true) apiKey = '';
+    if (apiKey.length > 240 || /[\u0000-\u001f\u007f]/.test(apiKey)) continue;
+    result.push({
+      id: savedId && !duplicate ? savedId : randomUUID(),
+      baseUrl,
+      apiKey,
+      model,
+      enabled: row.enabled !== false,
+    });
+    if (result.length === MAX_OPENAI_FALLBACKS) break;
+  }
+  return result;
 }
 
 export function normalizeSemanticAuxConfig(raw = {}, existing = DEFAULT_SEMANTIC_AUX_CONFIG) {
@@ -79,6 +123,7 @@ export function normalizeSemanticAuxConfig(raw = {}, existing = DEFAULT_SEMANTIC
     openaiBaseUrl: src.openaiBaseUrl !== undefined ? sanitizeUrlBase(src.openaiBaseUrl) : sanitizeUrlBase(prev.openaiBaseUrl),
     openaiApiKey: k1,
     openaiChatModel: String(src.openaiChatModel ?? prev.openaiChatModel ?? '').trim().slice(0, 100),
+    openaiFallbacks: normalizeOpenaiFallbacks(src.openaiFallbacks, prev.openaiFallbacks),
     embeddingEnabled: src.embeddingEnabled !== undefined ? Boolean(src.embeddingEnabled) : Boolean(prev.embeddingEnabled),
     embeddingBackend,
     embeddingBaseUrl: src.embeddingBaseUrl !== undefined ? sanitizeUrlBase(src.embeddingBaseUrl) : sanitizeUrlBase(prev.embeddingBaseUrl),
@@ -90,6 +135,16 @@ export function normalizeSemanticAuxConfig(raw = {}, existing = DEFAULT_SEMANTIC
     sleepLlmEnabled: src.sleepLlmEnabled !== undefined ? Boolean(src.sleepLlmEnabled) : Boolean(prev.sleepLlmEnabled),
     timeoutMs,
   };
+}
+
+// 配置加载和热更新都将密钥加入现有的日志脱敏机制。
+export function protectSemanticAuxKeys(cfg, remember) {
+  if (!cfg || typeof remember !== 'function') return;
+  if (cfg.openaiApiKey) remember(cfg.openaiApiKey);
+  if (cfg.embeddingApiKey) remember(cfg.embeddingApiKey);
+  for (const entry of cfg.openaiFallbacks || []) {
+    if (entry.apiKey) remember(entry.apiKey);
+  }
 }
 
 /**
@@ -105,6 +160,9 @@ export function maskSemanticAuxConfig(cfg = DEFAULT_SEMANTIC_AUX_CONFIG) {
     openaiBaseUrl: c.openaiBaseUrl,
     hasOpenaiApiKey: Boolean(c.openaiApiKey),
     openaiChatModel: c.openaiChatModel,
+    openaiFallbacks: c.openaiFallbacks.map(({ id, baseUrl, apiKey, model, enabled }) => ({
+      id, baseUrl, model, enabled, hasApiKey: Boolean(apiKey),
+    })),
     embeddingEnabled: c.embeddingEnabled,
     embeddingBackend: c.embeddingBackend,
     embeddingBaseUrl: c.embeddingBaseUrl,
@@ -239,50 +297,100 @@ export function createSemanticAuxClient({
   const readCfg = () => normalizeSemanticAuxConfig(typeof getConfig === 'function' ? getConfig() : {});
 
   async function callOpenAiChat({ systemPrompt, userPrompt, cfg, timeoutMs }) {
-    const endpoint = buildApiUrl(cfg.openaiBaseUrl, '/chat/completions');
-    const model = cfg.openaiChatModel || 'gpt-4o-mini';
-    const headers = { 'content-type': 'application/json' };
-    if (cfg.openaiApiKey) headers.authorization = `Bearer ${cfg.openaiApiKey}`;
-
-    const res = await fetchImpl(endpoint, {
-      method: 'POST',
-      headers,
-      signal: AbortSignal.timeout(timeoutMs),
-      body: JSON.stringify({
-        model,
-        temperature: 0.1,
-        messages: [
-          ...(systemPrompt ? [{ role: 'system', content: systemPrompt }] : []),
-          { role: 'user', content: userPrompt },
-        ],
-      }),
-    });
-    const text = await res.text();
-    if (!res.ok) {
-      throw new Error(`OpenAI Chat HTTP ${res.status}: ${text.slice(0, 160)}`);
+    const { openaiBaseUrl: baseUrl, openaiApiKey: apiKey, openaiChatModel: model } = cfg;
+    const channels = [
+      { baseUrl, apiKey, model: model || 'gpt-4o-mini', position: 1 },
+      ...cfg.openaiFallbacks.map((entry, index) => ({ ...entry, position: index + 2 })).filter((entry) => entry.enabled),
+    ];
+    const messages = [
+      ...(systemPrompt ? [{ role: 'system', content: systemPrompt }] : []),
+      { role: 'user', content: userPrompt },
+    ];
+    // 总预算不随通道数增加。为每个可用通道留出时间，快速失败时剩余时间留给后续模型。
+    const deadline = performance.now() + timeoutMs;
+    for (const [index, channel] of channels.entries()) {
+      const remaining = deadline - performance.now();
+      if (remaining <= 0) throw new Error('OpenAI Chat 总请求超时');
+      const budget = Math.ceil(remaining / (channels.length - index));
+      const { model, position } = channel;
+      const label = `[semantic-aux] #${position} ${model.replace(/[\r\n]/g, ' ')}`;
+      try {
+        const content = await requestOpenAiChat(channel, messages, budget);
+        if (channels.length > 1) log(`${label} 成功`);
+        return { content, model, position };
+      } catch (err) {
+        if (!err.retryable || index === channels.length - 1) throw err;
+        log(`${label} ${err.message}，切换到 #${channels[index + 1].position}`);
+      }
     }
-    const json = JSON.parse(text);
-    const content = json?.choices?.[0]?.message?.content ?? json?.message?.content ?? '';
-    return String(content || '');
   }
 
-  async function chatJson({ systemPrompt = '', userPrompt = '', timeoutMs, configOverride = null } = {}) {
-    const cfg = configOverride ? normalizeSemanticAuxConfig(configOverride, readCfg()) : readCfg();
-    const effTimeout = Math.min(60_000, Math.max(1500, Number(timeoutMs) || cfg.timeoutMs));
-    let raw = '';
-    if (cfg.backend === 'openai-compatible') {
-      raw = await callOpenAiChat({ systemPrompt, userPrompt, cfg, timeoutMs: effTimeout });
-    } else {
-      if (typeof antigravityChatFn !== 'function') {
-        throw new Error('Antigravity 无状态轻量模型通道当前不可用');
-      }
-      raw = await antigravityChatFn({
-        model: cfg.antigravityModel,
-        prompt: systemPrompt ? `${systemPrompt}\n\n${userPrompt}` : userPrompt,
-        timeoutMs: effTimeout,
+  async function requestOpenAiChat({ baseUrl, apiKey, model }, messages, budget) {
+    const endpoint = buildApiUrl(baseUrl, '/chat/completions');
+    const headers = { 'content-type': 'application/json' };
+    if (apiKey) headers.authorization = `Bearer ${apiKey}`;
+    const body = JSON.stringify({ model, temperature: 0.1, messages });
+    const controller = new AbortController();
+    let timer;
+    // 包含读取响应体的耗时。即便自定义 fetch 忽略 abort，也要按时释放调用方。
+    const timeout = new Promise((_, reject) => {
+      timer = setTimeout(() => {
+        controller.abort();
+        reject(new Error('timeout'));
+      }, budget);
+    });
+    let res, text;
+    try {
+      res = await Promise.race([fetchImpl(endpoint, { method: 'POST', headers, signal: controller.signal, body }), timeout]);
+      if (res.ok) text = await Promise.race([res.text(), timeout]);
+      else controller.abort();
+    } catch (err) {
+      const timedOut = controller.signal.aborted || err?.name === 'TimeoutError' || err?.name === 'AbortError';
+      // 不输出请求头、供应商错误正文或可能携带密钥的底层异常。
+      throw Object.assign(new Error(timedOut ? 'OpenAI Chat 请求超时' : 'OpenAI Chat 网络错误'), { retryable: true });
+    } finally {
+      clearTimeout(timer);
+    }
+    if (!res.ok) {
+      const status = Number(res.status);
+      throw Object.assign(new Error(`OpenAI Chat HTTP ${status}`), {
+        status, retryable: status === 429 || (status >= 500 && status < 600),
       });
     }
-    return parseStrictJsonObject(raw);
+    let json;
+    try { json = JSON.parse(text); } catch { throw new Error('OpenAI Chat 响应不是有效 JSON'); }
+    return String(json?.choices?.[0]?.message?.content ?? json?.message?.content ?? '');
+  }
+
+  async function requestChat({ systemPrompt = '', userPrompt = '', timeoutMs, configOverride = null } = {}) {
+    const cfg = configOverride ? normalizeSemanticAuxConfig(configOverride, readCfg()) : readCfg();
+    const effTimeout = Math.min(60_000, Math.max(1500, Number(timeoutMs) || cfg.timeoutMs));
+    if (cfg.backend === 'openai-compatible') {
+      return callOpenAiChat({ systemPrompt, userPrompt, cfg, timeoutMs: effTimeout });
+    }
+    if (typeof antigravityChatFn !== 'function') {
+      throw new Error('Antigravity 无状态轻量模型通道当前不可用');
+    }
+    const content = await antigravityChatFn({
+      model: cfg.antigravityModel,
+      prompt: systemPrompt ? `${systemPrompt}\n\n${userPrompt}` : userPrompt,
+      timeoutMs: effTimeout,
+    });
+    return { content, model: cfg.antigravityModel };
+  }
+
+  async function chat(options) {
+    return (await requestChat(options)).content;
+  }
+
+  async function chatJson(options) {
+    const raw = await chat(options);
+    return parseChatJson(raw);
+  }
+
+  function parseChatJson(raw) {
+    try { return parseStrictJsonObject(raw); }
+    catch { throw new Error(raw ? '无法解析模型 JSON 输出' : '模型返回为空'); }
   }
 
   async function embedText(text, { timeoutMs, configOverride = null } = {}) {
@@ -572,16 +680,18 @@ export function createSemanticAuxClient({
     const out = { ok: true, chat: null, embedding: null };
     try {
       const t0 = Date.now();
-      const chatRes = await chatJson({
+      const { content, model, position } = await requestChat({
         systemPrompt: '仅输出 {"pong": true}',
         userPrompt: 'ping',
         timeoutMs: cfg.timeoutMs,
-        configOverride: cfg,
+        configOverride: rawOverride,
       });
+      const chatRes = parseChatJson(content);
       out.chat = {
         ok: Boolean(chatRes && typeof chatRes === 'object'),
         backend: cfg.backend,
-        model: cfg.backend === 'openai-compatible' ? (cfg.openaiChatModel || 'gpt-4o-mini') : cfg.antigravityModel,
+        model,
+        position,
         latencyMs: Date.now() - t0,
       };
     } catch (err) {
@@ -750,6 +860,7 @@ export function createSemanticAuxClient({
 
   return {
     getConfig: readCfg,
+    chat,
     chatJson,
     embedText,
     judgeSilenceWithLlm,

@@ -531,6 +531,26 @@
                 <button type="button" class="small primary" id="smhOpenaiSaveBtn">保存</button>
                 <button type="button" class="small" id="smhTestBtn">测速</button>
               </div>
+              <details style="flex:1 0 100%;min-width:0">
+                <summary>备用模型（可选，最多 5 个）</summary>
+                <p class="meta">主模型遇到网络错误、超时、429 或 5xx 时，按下列顺序重试，共用超时预算。请只添加可信服务。每项独立使用密钥，修改地址后需重新填写。</p>
+                <ol id="smhFallbacks"></ol>
+                <button type="button" class="small" id="smhAddFallback">＋ 添加备用模型</button>
+                <template id="smhFallbackRow">
+                  <li><div class="smh-openai-row">
+                    <label><input type="checkbox" data-enabled data-no-autosave="1"> 启用</label>
+                    <input type="url" aria-label="备用 Base URL" placeholder="https://…/v1" maxlength="300" data-no-autosave="1">
+                    <input type="text" aria-label="备用模型名称" placeholder="模型名称" maxlength="100" data-no-autosave="1">
+                    <input type="password" aria-label="备用 API Key" placeholder="独立 API Key（可选）" autocomplete="new-password" maxlength="240" data-no-autosave="1">
+                    <label><input type="checkbox" data-clear data-no-autosave="1"> 清除密钥</label>
+                    <div class="smh-openai-actions">
+                      <button type="button" class="small" data-up>上移</button>
+                      <button type="button" class="small" data-down>下移</button>
+                      <button type="button" class="small" data-remove>删除</button>
+                    </div>
+                  </div></li>
+                </template>
+              </details>
             </div>
 
             <div class="smh-stats-bar">

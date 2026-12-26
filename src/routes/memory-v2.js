@@ -1,6 +1,11 @@
 /**
  * SQLite 分层记忆、三维权限矩阵与沉默判官 HTTP 路由模块 (src/routes/memory-v2.js)
  */
+import {
+  maskSemanticAuxConfig as maskSemanticConfig,
+  normalizeSemanticAuxConfig as normalizeSemanticConfig,
+  protectSemanticAuxKeys,
+} from '../semantic-backend.js';
 import { applyAffectionMood } from '../affection-mood.js';
 import path from 'node:path';
 import { normalizeAffectionConfig } from '../affection-system.js';
@@ -41,8 +46,8 @@ export function createMemoryV2Routes(ctx) {
     silenceJudge,
     sqliteMemory,
     semanticAux,
-    normalizeSemanticAuxConfig,
-    maskSemanticAuxConfig,
+    normalizeSemanticAuxConfig: normFn = normalizeSemanticConfig,
+    maskSemanticAuxConfig: maskFn = maskSemanticConfig,
     runSleepWithSemantic,
     embedSingleFactQuietly,
     currentEmbeddingModelLabel,
@@ -124,8 +129,6 @@ export function createMemoryV2Routes(ctx) {
         sendJson({ ok: false, error: '该接口仅控制台管理员可用' }, 403);
         return true;
       }
-      const normFn = typeof normalizeSemanticAuxConfig === 'function' ? normalizeSemanticAuxConfig : ((x) => x);
-      const maskFn = typeof maskSemanticAuxConfig === 'function' ? maskSemanticAuxConfig : ((x) => x);
       const buildSnapshot = () => {
         const cg = cfg.socialV2?.contextGovernance || {};
         const aff = cfg.socialV2?.affection || {};
@@ -215,6 +218,7 @@ export function createMemoryV2Routes(ctx) {
         }
 
         atomicWriteJson(configFile, file);
+        protectSemanticAuxKeys(cfg.semanticAux, ctx.rememberProtectedCredential);
         log(`控制台：小模型与唤醒预判中枢已更新 (aux=${Boolean(cfg.semanticAux?.enabled)}, sj=${cfg.socialV2?.silenceJudge?.mode}/${cfg.socialV2?.silenceJudge?.judgeDriver})`);
         sendJson(buildSnapshot());
         return true;
@@ -226,8 +230,6 @@ export function createMemoryV2Routes(ctx) {
         sendJson({ ok: false, error: '该接口仅控制台管理员可用' }, 403);
         return true;
       }
-      const normFn = typeof normalizeSemanticAuxConfig === 'function' ? normalizeSemanticAuxConfig : ((x) => x);
-      const maskFn = typeof maskSemanticAuxConfig === 'function' ? maskSemanticAuxConfig : ((x) => x);
       const resolveActiveEmbedModel = () => {
         const lbl = typeof currentEmbeddingModelLabel === 'function' ? String(currentEmbeddingModelLabel() || '').trim() : '';
         return lbl && lbl !== 'none' ? lbl : '';
@@ -250,6 +252,7 @@ export function createMemoryV2Routes(ctx) {
         file.semanticAux = next;
         atomicWriteJson(configFile, file);
         cfg.semanticAux = next;
+        protectSemanticAuxKeys(next, ctx.rememberProtectedCredential);
         const activeModel = resolveActiveEmbedModel();
         let autoSynced = null;
         if (next.enabled && next.embeddingEnabled && next.embeddingBackend === 'local-hash' && semanticAux && typeof sqliteMemory?.syncMissingEmbeddings === 'function') {

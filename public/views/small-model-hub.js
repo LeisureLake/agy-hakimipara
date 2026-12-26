@@ -107,6 +107,60 @@
     box.hidden = sel.value !== 'custom-openai';
   }
 
+  var fallbackList = document.getElementById('smhFallbacks');
+  var addFallback = document.getElementById('smhAddFallback');
+  var fallbackEdits = 0;
+
+  function updateFallbackOrder() {
+    addFallback.disabled = fallbackList.children.length >= 5;
+    for (const row of fallbackList.children) {
+      row.querySelector('[data-up]').disabled = !row.previousElementSibling;
+      row.querySelector('[data-down]').disabled = !row.nextElementSibling;
+    }
+  }
+
+  function appendFallback(entry) {
+    const row = document.getElementById('smhFallbackRow').content.firstElementChild.cloneNode(true);
+    const field = (selector) => row.querySelector(selector);
+    row.dataset.id = entry.id || '';
+    field('[data-enabled]').checked = entry.enabled !== false;
+    field('[type=url]').value = entry.baseUrl || '';
+    field('[type=text]').value = entry.model || '';
+    const key = field('[type=password]');
+    const clear = field('[data-clear]');
+    clear.parentElement.hidden = !entry.hasApiKey;
+    if (entry.hasApiKey) key.placeholder = '留空保留已保存密钥';
+    clear.onchange = () => { key.disabled = clear.checked; };
+    row.oninput = () => { fallbackEdits++; };
+    const reorder = (change) => () => {
+      change();
+      fallbackEdits++;
+      updateFallbackOrder();
+    };
+    field('[data-up]').onclick = reorder(() => row.previousElementSibling.before(row));
+    field('[data-down]').onclick = reorder(() => row.nextElementSibling.after(row));
+    field('[data-remove]').onclick = reorder(() => row.remove());
+    fallbackList.append(row);
+  }
+
+  function readFallbacks() {
+    return Array.from(fallbackList.children, (row, i) => {
+      const id = row.dataset.id;
+      const enabled = row.querySelector('[data-enabled]').checked;
+      const baseUrl = row.querySelector('[type=url]').value.trim();
+      const model = row.querySelector('[type=text]').value.trim();
+      const clear = row.querySelector('[data-clear]').checked;
+      const apiKey = clear ? '' : row.querySelector('[type=password]').value.trim();
+      const clearApiKey = clear || (!id && !apiKey);
+      let url;
+      try { url = new URL(baseUrl); } catch {}
+      if (!model || !url || !/^https?:\/\/[^/?#@\\\s]+(?:\/[^?#\\\s]*)?$/i.test(baseUrl)) {
+        throw new Error('请检查备用模型 ' + (i + 1) + ' 的名称和 HTTP(S) 地址');
+      }
+      return { id, enabled, baseUrl, model, apiKey, clearApiKey };
+    });
+  }
+
   function renderStatsLine(stats) {
     var el = document.getElementById('smhStatsSummary');
     if (!el) return;
@@ -164,6 +218,11 @@
 
     populateModelDropdown(hubState.semanticAux);
     syncCustomOpenaiVisibility();
+    if (fallbackList && !fallbackEdits) {
+      fallbackList.replaceChildren();
+      (hubState.semanticAux.openaiFallbacks || []).forEach(appendFallback);
+      updateFallbackOrder();
+    }
 
     var stratEl = document.getElementById('smhStrategySelect');
     if (stratEl) {
@@ -281,6 +340,7 @@
       semPatch.openaiChatModel = document.getElementById('smhOpenaiModel')?.value?.trim() || '';
       var k = document.getElementById('smhOpenaiKey')?.value?.trim() || '';
       if (k) semPatch.openaiApiKey = k;
+      if (fallbackEdits) semPatch.openaiFallbacks = readFallbacks();
     }
 
     return {
@@ -305,14 +365,16 @@
     if (statusMsg) statusMsg.textContent = '保存中…';
     try {
       var payload = buildSavePayloadFromDom();
+      var edits = fallbackEdits;
       var res = await api('/api/small-model-hub', 'POST', payload);
+      if (!res?.ok) throw new Error(res?.error || '未能保存配置');
       var keyEl = document.getElementById('smhOpenaiKey');
       if (keyEl) keyEl.value = '';
-      if (res && res.ok) {
-        applyHubSnapshotToDom(res);
-        if (statusMsg) statusMsg.textContent = '已生效';
-        if (toastText && typeof showConsoleToast === 'function') showConsoleToast(toastText);
-      }
+      if (payload.semanticAux.openaiFallbacks && edits === fallbackEdits) fallbackEdits = 0;
+      applyHubSnapshotToDom(res);
+      if (statusMsg) statusMsg.textContent = '已生效';
+      if (toastText && typeof showConsoleToast === 'function') showConsoleToast(toastText);
+      return true;
     } catch (err) {
       if (statusMsg) statusMsg.textContent = '保存失败：' + (err?.message || err);
       if (typeof showConsoleToast === 'function') showConsoleToast('❌ 小模型配置保存失败：' + (err?.message || err));
@@ -325,6 +387,13 @@
     var panel = document.getElementById('smallModelHubPanel');
     if (!panel || panel.dataset.smhBound === '1') return;
     panel.dataset.smhBound = '1';
+    addFallback?.addEventListener('click', function () {
+      if (fallbackList.children.length >= 5) return;
+      appendFallback({});
+      fallbackEdits++;
+      updateFallbackOrder();
+      fallbackList.lastElementChild.querySelector('[type=url]').focus();
+    });
 
     document.getElementById('smhModelSelect')?.addEventListener('change', function () {
       syncCustomOpenaiVisibility();
@@ -366,12 +435,13 @@
     document.getElementById('smhTestBtn')?.addEventListener('click', async function () {
       if (typeof api !== 'function') return;
       var statusMsg = document.getElementById('smhSaveStatus');
-      if (statusMsg) statusMsg.textContent = '测速中…';
       try {
-        await saveSmallModelHub('');
+        if (!await saveSmallModelHub('')) return;
+        if (statusMsg) statusMsg.textContent = '测速中…';
         var r = await api('/api/semantic-aux/test', 'POST', {});
         if (r && r.chat && r.chat.ok) {
-          var txt = '连通正常 (' + r.chat.model + ' · ' + r.chat.latencyMs + 'ms)';
+          var prefix = r.chat.position ? '#' + r.chat.position + ' ' : '';
+          var txt = '连通正常 (' + prefix + r.chat.model + ' · ' + r.chat.latencyMs + 'ms)';
           if (statusMsg) statusMsg.textContent = txt;
           if (typeof showConsoleToast === 'function') showConsoleToast('✅ 小模型' + txt);
         } else {

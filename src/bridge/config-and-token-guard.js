@@ -74,7 +74,7 @@ import { normalizeTrpgConfig } from '../trpg-dice.js';
 import { normalizeTabletopConfig } from '../tabletop-games.js';
 import { normalizeFactCheckConfig } from '../fact-check.js';
 import { normalizeIdiomAnalyzerConfig } from '../idiom-analyzer.js';
-import { normalizeSemanticAuxConfig } from '../semantic-backend.js';
+import { normalizeSemanticAuxConfig, protectSemanticAuxKeys } from '../semantic-backend.js';
 import { normalizeDesktopPetConfig } from '../desktop-pet.js';
 import { cleanWechatAccountRef, normalizeIdentityLinks } from '../identity-links.js';
 import {
@@ -930,6 +930,7 @@ export function createConfigAndTokenGuard({
     }
 
     cfg.semanticAux = normalizeSemanticAuxConfig(file.semanticAux);
+    protectSemanticAuxKeys(cfg.semanticAux, rememberProtectedCredential);
     cfg.douyin = normalizeDouyinConfig(file.douyin ?? DEFAULT_DOUYIN_CONFIG);
     cfg.bilibili = normalizeBiliConfig(file.bilibili);
     cfg.sharedMemory = normalizeSharedMemoryConfig(file.sharedMemory);
