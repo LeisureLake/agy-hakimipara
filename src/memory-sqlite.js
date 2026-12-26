@@ -3187,6 +3187,10 @@ export function createSqliteMemoryEngine({
     deleteFact,
     upsertProfile,
     deleteProfile,
+    hasProfile({ groupId, userId }) {
+      return !closed && Boolean(db.prepareCached('SELECT 1 FROM member_profiles WHERE group_id = ? AND user_id = ?')
+        .get(normalizeProfileGroupId(groupId), String(userId || '').trim()));
+    },
     markProfileDeleted,
     listProfiles,
     listUnconsolidatedProfiles,

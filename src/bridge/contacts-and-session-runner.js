@@ -258,13 +258,16 @@ export function createContactsAndSessionRunner({
     return Array.isArray(rows) ? rows.filter(row => !paused[row?.platform === 'wechat' ? 'wechat' : 'qq'][scope]) : rows;
   }
 
-  function writeContactsCacheSnapshot({ friends = memContactsCache.friends, groups = memContactsCache.groups, paused = contactPauses } = {}) {
+  function writeContactsCacheSnapshot({
+    friends = memContactsCache.friends, groups = memContactsCache.groups, paused = contactPauses,
+    dismissedFriendUids = memContactsCache.dismissedFriendUids,
+  } = {}) {
     atomicWriteJson(CONTACTS_CACHE_FILE, {
       updatedAt: Date.now(),
       friends,
       groups,
       contactPauses: paused,
-      dismissedFriendUids: [...memContactsCache.dismissedFriendUids],
+      dismissedFriendUids: [...dismissedFriendUids],
       // These sets are routing/ambiguity evidence, not disposable list data.
       qqGroups: [...qqEntityIds.groups],
       qqFriends: [...qqEntityIds.friends],
@@ -502,7 +505,7 @@ export function createContactsAndSessionRunner({
     }
   }
 
-  function dismissFriendProfile(userId) {
+  function dismissFriendProfile(userId, { allowMissing = false } = {}) {
     seedContactsCacheFromDiskImpl();
     const raw = String(userId ?? '').trim();
     if (!raw) return false;
@@ -510,10 +513,11 @@ export function createContactsAndSessionRunner({
     const normKey = parsed?.kind === 'private' && parsed.explicit ? `${parsed.platform}:${parsed.id}` : raw;
     const inFriends = memContactsCache.friendPlatformMap.has(normKey) || memContactsCache.friendMap.has(normKey);
     const alreadyDismissed = memContactsCache.dismissedFriendUids.has(normKey);
-    if (!inFriends && !alreadyDismissed) return false;
+    if (!inFriends && !alreadyDismissed && !allowMissing) return false;
     if (!alreadyDismissed) {
-      memContactsCache.dismissedFriendUids.add(normKey);
-      persistContactsCacheSnapshot();
+      const next = new Set(memContactsCache.dismissedFriendUids).add(normKey);
+      writeContactsCacheSnapshot({ dismissedFriendUids: next });
+      memContactsCache.dismissedFriendUids = next;
     }
     return true;
   }
@@ -524,8 +528,15 @@ export function createContactsAndSessionRunner({
     if (!raw) return false;
     const parsed = parsePlatformKey(raw);
     const normKey = parsed?.kind === 'private' && parsed.explicit ? `${parsed.platform}:${parsed.id}` : raw;
-    if (!memContactsCache.dismissedFriendUids.delete(normKey) && !memContactsCache.dismissedFriendUids.delete(raw)) return false;
-    persistContactsCacheSnapshot();
+    const previous = memContactsCache.dismissedFriendUids;
+    // QQ 裸号和显式键代表同一张卡片。一次写入，避免两次写盘间留下半恢复状态。
+    const qqUid = /^(?:qq:)?(\d+)$/.exec(normKey)?.[1];
+    const keys = qqUid ? [raw, qqUid, `qq:${qqUid}`] : [raw, normKey];
+    if (!keys.some(key => previous.has(key))) return false;
+    const next = new Set(previous);
+    for (const key of keys) next.delete(key);
+    writeContactsCacheSnapshot({ dismissedFriendUids: next });
+    memContactsCache.dismissedFriendUids = next;
     return true;
   }
 

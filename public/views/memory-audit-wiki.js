@@ -377,12 +377,13 @@ async function persistDraftJokesAndRefresh(prof, nextJokes, toastText, nextArchi
   const payload = {
     groupId: prof.groupId,
     userId: prof.userId,
+    autoSave: true,
     jokes: cleanJokes,
   };
   if (hasArchivedPatch) payload.archivedJokes = cleanArchived;
   const r = await api('/api/memory-v2/profile', 'POST', payload);
   if (!r?.ok) {
-    showConsoleToast('⚠️ 共同梗保存失败');
+    showConsoleToast(r?.error || '⚠️ 共同梗保存失败');
     return false;
   }
   memUiState.draftJokes = [...cleanJokes];

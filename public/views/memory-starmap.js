@@ -1174,7 +1174,7 @@ function drawMemStarmapFrame() {
     }
 
     if (nd.type === 'member') {
-      const avatarImg = (r * scale >= 6.2) ? ensureStarmapAvatarImage(nd.userId) : null;
+      const avatarImg = (r * scale >= 6.2) ? ensureStarmapAvatarImage(memAvatarUid(nd.userId, nd)) : null;
       if (avatarImg) {
         ctx.save();
         ctx.beginPath();
@@ -1721,10 +1721,10 @@ function renderMemStarmapInspector(nd, { animate = true } = {}) {
     const ownerPill = nd.isOwner ? '<span class="pill y" style="margin-left:4px">👑 主人</span>' : '';
     box.innerHTML = `
       <div style="display:flex;align-items:center;gap:10px">
-        ${renderMemAvatarHtml(nd.userId, nd.label, false)}
+        ${renderMemAvatarHtml(nd.userId, nd.label, false, nd)}
         <div style="min-width:0">
           <div style="font-weight:700;font-size:14px">${esc(nd.label)}${ownerPill}</div>
-          <div class="meta">QQ ${esc(nd.userId)} · 发言 ${nd.msgCount || 0} 条</div>
+          <div class="meta">${isMemWechat(nd) ? '微信' : 'QQ'} ${esc(nd.userId)} · 发言 ${nd.msgCount || 0} 条</div>
         </div>
       </div>
       <div>${renderAffectionBadgeHtml(nd.affinity, false, true)} <span class="meta">信任 ${nd.trust ?? 0} · 亲密 ${nd.intimacy ?? 0}</span></div>
@@ -1736,11 +1736,11 @@ function renderMemStarmapInspector(nd, { animate = true } = {}) {
       <button type="button" class="small primary" id="memStarmapOpenMemberBtn">📂 打开完整记忆档案</button>`;
     bindAvatarFallbacks(box);
     document.getElementById('memStarmapOpenMemberBtn')?.addEventListener('click', () => {
-      memUiState.groupId = String(nd.groupId || '');
+      memUiState.groupId = normalizeMemGroupId(nd.groupId);
       const gSel = document.getElementById('memGroupFilter');
       if (gSel) gSel.value = memUiState.groupId;
       memUiState.filter = 'all';
-      memUiState.selectedKey = `${nd.groupId}:${nd.userId}`;
+      memUiState.selectedKey = `${memUiState.groupId}:${nd.userId}`;
       memUiState.memberDetail = null;
       setMemTopTab('users');
       renderMemMemberList();
@@ -2133,17 +2133,16 @@ async function loadMemStarmapTab({ softRefresh = false } = {}) {
 
     const gSel = document.getElementById('memStarmapGroupFilter');
     if (gSel) {
-      const gNames = r.groupNames || {};
-      const groups = [...new Set((Array.isArray(r.groups) ? r.groups : []).map((g) => String(g || '').replace(/\D/g, '')).filter(Boolean))];
+      const { groups, names } = collectMemScopes(r);
       const privContacts = Array.isArray(r.privateContacts) ? r.privateContacts : [];
       const validVals = new Set(['']);
-      const pubOpts = groups.map((g) => {
+      const pubOpts = [...groups].filter((g) => !isMemPrivate(g)).map((g) => {
         validVals.add(g);
-        const lbl = gNames[g] ? `🐾 ${gNames[g]} (${g})` : `🐾 群 ${g}`;
-        return `<option value="${esc(g)}">${esc(lbl)}</option>`;
+        return `<option value="${esc(g)}">🐾 ${esc(formatMemScopeOption(g, names))}</option>`;
       }).join('');
       const privOpts = privContacts.map((c) => {
-        const val = `scope:private:${c.uid}`;
+        const scope = c.scope || `${c.platform === 'wechat' ? 'wechat:' : ''}private:${c.uid}`;
+        const val = `scope:${scope}`;
         validVals.add(val);
         const prefix = c.isOwner ? '👑 ' : '🔒 ';
         return `<option value="${esc(val)}">${prefix}${esc(c.label)} (${esc(c.uid)})</option>`;
@@ -2169,11 +2168,11 @@ async function loadMemStarmapTab({ softRefresh = false } = {}) {
 
     const rawNodes = Array.isArray(r.nodes) ? r.nodes : [];
     const rawEdges = Array.isArray(r.edges) ? r.edges : [];
-    const graphSig = `${tv}|${rawNodes.map((n) => `${n.id}:${n.importance || ''}:${n.affinity || ''}:${n.noInject ? 1 : 0}`).join(',')}|${rawEdges.length}`;
+    const graphSig = `${tv}|${rawNodes.map((n) => `${n.id}:${n.importance || ''}:${n.affinity || ''}:${n.noInject ? 1 : 0}:${n.linkedIdentity?.qq || ''}`).join(',')}|${rawEdges.length}`;
     if (softRefresh && memStarmapState.nodes.length > 0 && memStarmapState.lastGraphSig === graphSig) {
       const st = r.stats || {};
       if (metaEl) {
-        const modeLabel = tv.startsWith('scope:private:') ? '🔒 单好友私聊视图 · ' : '';
+        const modeLabel = /^scope:(?:(?:wechat|qq):)?private:/.test(tv) ? '🔒 单好友私聊视图 · ' : '';
         metaEl.textContent = `${modeLabel}节点 ${st.totalNodes || memStarmapState.nodes.length}（群友 ${st.members || 0} · 毛球 ${st.facts || 0} · 手账 ${st.wikis || 0}）· 连线 ${st.totalEdges || rawEdges.length}（羁绊 ${st.relationEdges || 0} · 同好 ${st.sharedTopicEdges || 0}）`;
       }
       ensureMemStarmapAnimLoop();
@@ -2352,7 +2351,7 @@ async function loadMemStarmapTab({ softRefresh = false } = {}) {
     }
     const st = r.stats || {};
     if (metaEl) {
-      const modeLabel = tv.startsWith('scope:private:') ? '🔒 单好友私聊视图 · ' : '';
+      const modeLabel = /^scope:(?:(?:wechat|qq):)?private:/.test(tv) ? '🔒 单好友私聊视图 · ' : '';
       metaEl.textContent = `${modeLabel}节点 ${st.totalNodes || memStarmapState.nodes.length}（群友 ${st.members || 0} · 毛球 ${st.facts || 0} · 手账 ${st.wikis || 0}）· 连线 ${st.totalEdges || rawEdges.length}（羁绊 ${st.relationEdges || 0} · 同好 ${st.sharedTopicEdges || 0}）`;
     }
     const selNode = memStarmapState.selectedId ? memStarmapState.nodeById.get(memStarmapState.selectedId) : null;
