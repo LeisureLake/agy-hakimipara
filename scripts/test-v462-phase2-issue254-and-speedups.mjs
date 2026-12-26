@@ -410,8 +410,11 @@ test('4. 路由统一守卫 (route-guards) + music / ncm-together 跨会话拦�
     cfg: { ncm: { enabled: true }, socialV2: { music: { enabled: true } } },
     canonicalV2Key: canonicalPlatformSessionKey,
     v2ToolEnabled: () => true,
-    resolveAgentTokenIdentity: (tok) => (tok === 'tok-group-100' ? { key: 'qq:group:100' } : null),
-    agentTokenOk: (k, tok) => canonicalPlatformSessionKey(k) === 'qq:group:100' && tok === 'tok-group-100',
+    resolveAgentTokenIdentity: (tok) => tok === 'tok-group-100'
+      ? { valid: true, kind: 'qq-other', key: 'qq:group:100' }
+      : tok === 'tok-owner-100' ? { valid: true, kind: 'qq-owner', key: 'qq:private:100' } : null,
+    agentTokenOk: (k, tok) => (canonicalPlatformSessionKey(k) === 'qq:group:100' && tok === 'tok-group-100')
+      || (canonicalPlatformSessionKey(k) === 'qq:private:100' && tok === 'tok-owner-100'),
     isCliProcessIdentityBound: () => false,
     isConsoleAdminRequest: () => false,
     domains: {
@@ -459,10 +462,10 @@ test('4. 路由统一守卫 (route-guards) + music / ncm-together 跨会话拦�
 
   let ncmErrOut = null;
   await ncmHandler(
-    { method: 'POST', headers: { 'x-agent-token': 'tok-group-100' } },
+    { method: 'POST', headers: { 'x-agent-token': 'tok-owner-100' } },
     {},
     new URL('http://127.0.0.1/api/ncm/agent/queue'),
-    { readBody: async () => ({ key: 'qq:group:100', action: 'next' }), sendJson: (body, status = 200) => { ncmErrOut = { body, status }; } },
+    { readBody: async () => ({ key: 'qq:private:100', action: 'next' }), sendJson: (body, status = 200) => { ncmErrOut = { body, status }; } },
   );
   assert.equal(ncmErrOut.status, 400, 'ncm/agent 异常不得再伪装成 HTTP 200');
   assert.equal(ncmErrOut.body.ok, false);

@@ -632,7 +632,8 @@ export function createWakePromptAndScheduler(deps) {
       : '';
     const autoJoinedNcm = (st.lastAutoJoinedNcmRoom && (Date.now() - Number(st.lastAutoJoinedNcmRoom.at || 0)) < 120_000) ? st.lastAutoJoinedNcmRoom : null;
     if (autoJoinedNcm) st.lastAutoJoinedNcmRoom = null;
-    const ncmAutoJoinLine = autoJoinedNcm ? `【网易云一起听已自动入房】系统后台刚刚已自动识别主人发来的一起听邀请并成功加入房间（roomId=${autoJoinedNcm.roomId}），严禁再次调用 ncm_room_join 重复进房！请直接自然回复主人，或按需调用 ncm_room_status 查看当前曲目。\n\n` : '';
+    const ncmToolArgs = `key="${key}"${isCliProcessIdentityBound() ? '' : `, token="${st.agentToken}"`}`;
+    const ncmAutoJoinLine = autoJoinedNcm ? `【网易云一起听已自动入房】系统后台刚刚已自动识别主人发来的一起听邀请并成功加入房间（roomId=${autoJoinedNcm.roomId}），严禁再次调用 ncm_room_join 重复进房！请直接自然回复主人，或按需调用 ncm_room_status(${ncmToolArgs}) 查看当前曲目。\n\n` : '';
     const musicLine = ncmAutoJoinLine + ((intentSniff.needsSongTools && v2ToolEnabled('music'))
       ? '【听歌与点歌】当消息里出现网易云音乐 / QQ 音乐链接、短链或 `[音乐分享 | ...]` 卡片时，先调 `music_listen(target, audioUrl?, token)` 获取双语歌词、封面、热评与受控音轨 `audio.filePath`，若 `audio.available` 为 true 则紧接着调 `read_file(Path=audio.filePath)` 真用耳朵听旋律、唱腔和编曲后再聊；想主动推歌/点歌时直接调 `qq_share_music(key, token, target="歌名 歌手", comment?, throughSeq?)` 一步发出音乐卡片。\n\n'
       : '');
@@ -998,15 +999,15 @@ export function createWakePromptAndScheduler(deps) {
       pendingNcmEventByKey.delete(key);
       const bjFmt = (ts) => (ts ? new Date(Number(ts) + 8 * 3600_000).toISOString().replace('T', ' ').slice(0, 19) : '未知');
       const trackFact = ev?.track?.title ? `；本机当前曲目：《${ev.track.title}》${ev.track.artist ? ` - ${ev.track.artist}` : ''}` : '';
-      resultPrompt = `${effBase}【唤醒 · 网易云客观事件】${key}\n客观事实：当前北京时间 ${bjFmt(Date.now())}；上次与主人聊天时间 ${st.lastIncomingAt ? bjFmt(st.lastIncomingAt) : '无近期记录'}；主人刚刚于北京时间 ${bjFmt(ev?.openedAt || Date.now())} 打开了本机网易云音乐客户端（当前尚未在一起听房间中${trackFact}）。\n请结合当前作息时段、上次聊天语境（例如是否刚说过晚安或正在忙碌）以及你的人设自主决定是否主动发消息（或调用 ncm_room_join 创建一起听房间邀请主人）；若判断不宜打扰，直接仅输出单个句号「。」安静结束本轮。`;
+      resultPrompt = `${effBase}【唤醒 · 网易云客观事件】${key}\n客观事实：当前北京时间 ${bjFmt(Date.now())}；上次与主人聊天时间 ${st.lastIncomingAt ? bjFmt(st.lastIncomingAt) : '无近期记录'}；主人刚刚于北京时间 ${bjFmt(ev?.openedAt || Date.now())} 打开了本机网易云音乐客户端（当前尚未在一起听房间中${trackFact}）。\n请结合当前作息时段、上次聊天语境（例如是否刚说过晚安或正在忙碌）以及你的人设自主决定是否主动发消息（或调用 ncm_room_join(${ncmToolArgs}) 创建一起听房间邀请主人）；若判断不宜打扰，直接仅输出单个句号「。」安静结束本轮。`;
     } else if (/^(?:ncmTrackChange|ncm_track_change|ncmInviteAuto|ncm_invite_auto)\b/i.test(reason)) {
       const ev = pendingNcmEventByKey.get(key) || null;
       pendingNcmEventByKey.delete(key);
       const rm = ev?.room || ncmTogether.getState()?.room || {};
       const card = ev?.cachedCard || (rm.songId ? ncmTogether.getSongCard(rm.songId) : null);
       const cacheGuide = card
-        ? `该曲目已命中 Song ID(${rm.songId}) 永久听感卡片缓存（曲风：${card.style || '未知'}；氛围：${card.mood || '未知'}；摘要：${card.summary || card.highlights || '已缓存'}），无需再拉取音频（0 音频消耗），可直接用 ncm_room_status / ncm_get_lyrics 看当前秒数歌词并决定是否和主人聊两句。`
-        : `该曲目 Song ID(${rm.songId || '未知'}) 尚未缓存听感卡片，可调用 ncm_analyze_track(songId="${rm.songId || ''}") 拉取收听音频并用 read_file 原生收听，随后用 save_card 永久保存卡片。`;
+        ? `该曲目已命中 Song ID(${rm.songId}) 永久听感卡片缓存（曲风：${card.style || '未知'}；氛围：${card.mood || '未知'}；摘要：${card.summary || card.highlights || '已缓存'}），无需再拉取音频（0 音频消耗），可直接用 ncm_room_status(${ncmToolArgs}) / ncm_get_lyrics(${ncmToolArgs}) 看当前秒数歌词并决定是否和主人聊两句。`
+        : `该曲目 Song ID(${rm.songId || '未知'}) 尚未缓存听感卡片，可调用 ncm_analyze_track(songId="${rm.songId || ''}", ${ncmToolArgs}) 拉取收听音频并用 read_file 原生收听，随后调用 ncm_analyze_track(action="save_card", songId="${rm.songId || ''}", card=听感卡片, ${ncmToolArgs}) 永久保存卡片。`;
       resultPrompt = `${effBase}【唤醒 · 网易云一起听切歌同步】${key}\n当前房间正在播放：《${rm.name || '未知曲目'}》 - ${rm.artist || '未知歌手'}（Song ID: ${rm.songId || '未知'}）。\n${cacheGuide}\n你有真正想分享的听感再自然发消息；若只想安静陪听不打断，直接仅输出单个句号「。」结束本轮。`;
     } else if (directText) {
       resultPrompt = `${effBase}【${useDiet ? '续聊唤醒' : '唤醒'}】${key}（${reason}）${triggeredLine}\n按角色决定是否参与。发言用 <cat-reply seq="${directSeq}">回复</cat-reply>（多条用 ||，仅回复旧消息加 reply="messageId"${stickerGate.allowed ? '，配表情可加 sticker="表情ID"' : ''}），不回应则用 <cat-silent seq="${directSeq}"/>。需要实际操作时按授权调用工具。`;
