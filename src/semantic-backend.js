@@ -126,16 +126,22 @@ export function normalizeSemanticAuxConfig(raw = {}, existing = DEFAULT_SEMANTIC
   };
   const k1 = nextOpenaiKey.slice(0, 240);
   const k2 = nextEmbedKey.slice(0, 240);
+  const previousBase = sanitizeUrlBase(prev.openaiBaseUrl);
+  const previousModel = String(prev.openaiChatModel ?? '').trim().slice(0, 100);
+  const openaiBaseUrl = src.openaiBaseUrl !== undefined ? sanitizeUrlBase(src.openaiBaseUrl) : previousBase;
+  const openaiChatModel = String(src.openaiChatModel ?? previousModel).trim().slice(0, 100);
+  // 旧表单省略开关时，只能沿用同一地址、同一模型的设置。
+  const samePrimary = openaiBaseUrl === previousBase && openaiChatModel === previousModel;
 
   return {
     enabled: src.enabled !== undefined ? Boolean(src.enabled) : Boolean(prev.enabled),
     deleteCompletedSemanticTurn: (src.deleteCompletedSemanticTurn ?? prev.deleteCompletedSemanticTurn) === true,
     backend,
     antigravityModel: String(src.antigravityModel ?? prev.antigravityModel ?? DEFAULT_SEMANTIC_AUX_CONFIG.antigravityModel).trim().slice(0, 80) || DEFAULT_SEMANTIC_AUX_CONFIG.antigravityModel,
-    openaiBaseUrl: src.openaiBaseUrl !== undefined ? sanitizeUrlBase(src.openaiBaseUrl) : sanitizeUrlBase(prev.openaiBaseUrl),
+    openaiBaseUrl,
     openaiApiKey: k1,
-    openaiChatModel: String(src.openaiChatModel ?? prev.openaiChatModel ?? '').trim().slice(0, 100),
-    disableThinking: (src.disableThinking ?? prev.disableThinking) === true,
+    openaiChatModel,
+    disableThinking: (src.disableThinking ?? (samePrimary && prev.disableThinking)) === true,
     openaiFallbacks: normalizeOpenaiFallbacks(src.openaiFallbacks, prev.openaiFallbacks),
     embeddingEnabled: src.embeddingEnabled !== undefined ? Boolean(src.embeddingEnabled) : Boolean(prev.embeddingEnabled),
     embeddingBackend,
@@ -305,6 +311,24 @@ function thinkingOffParams(model) {
     : { enable_thinking: false };
 }
 
+function isThinkingRejection(err, field) {
+  const namesField = value => {
+    const key = String(value).trim().toLowerCase().replace(/^(?:body\.)?(?:extra_body\.)?/, '');
+    return key === field || (field === 'thinking' && key === 'thinking.type');
+  };
+  const message = (typeof err === 'string' ? err : String(err?.message ?? err?.msg ?? '')).trim();
+  const param = err?.param || err?.field || (Array.isArray(err?.loc) && err.loc.join('.'));
+  if (param) {
+    // 结构化错误以参数路径为准，不能用消息里提到的其他字段替代。
+    const rejected = /unknown|unrecognized|unsupported|unexpected|not (?:supported|allowed|permitted)|extra_forbidden|不支持|未知参数|无法识别/i;
+    return namesField(param) && rejected.test(`${err.code || ''} ${err.type || ''} ${message}`);
+  }
+  // 纯文本只提取紧邻拒绝措辞的参数名。通用报错、裸 extra_body 和请求回显均不足以重发。
+  const before = /(?:\b(?:unknown|unrecognized|unsupported|unexpected)(?: (?:request|keyword))?(?: (?:parameter|argument|field|key)(?: supplied)?)?|(?:不支持|未知|无法识别)(?:的)?(?:参数|字段)?)[\s:：'"`]+([\w-]+(?:\.[\w-]+)*)/i;
+  const after = /(?:^|[\s:：'"`])([\w-]+(?:\.[\w-]+)*)['"`]?\s+(?:is )?(?:unsupported|not (?:supported|allowed|permitted)|不支持)/i;
+  return namesField(before.exec(message)?.[1]) || namesField(after.exec(message)?.[1]);
+}
+
 // 只读少量 400 诊断，不记录或转发可能含提示词、密钥的上游正文。
 async function rejectedThinkingParam(res, field) {
   const limit = 8192;
@@ -330,20 +354,7 @@ async function rejectedThinkingParam(res, field) {
     const json = JSON.parse(text);
     detail = json?.error ?? json?.detail ?? json;
   } catch { /* 部分兼容接口返回纯文本 */ }
-  return (Array.isArray(detail) ? detail : [detail]).some(err => {
-    const message = (typeof err === 'string' ? err : String(err?.message ?? err?.msg ?? '')).trim();
-    const rejected = /unknown|unrecognized|unsupported|unexpected|not (?:supported|allowed|permitted)|extra_forbidden|不支持|未知参数|无法识别/i;
-    // 优先使用结构化字段，避免误把其他参数的 400 当作可重试错误。
-    const param = err?.param || err?.field || (Array.isArray(err?.loc) && err.loc.join('.'));
-    const namesField = value => {
-      const key = String(value).toLowerCase();
-      return key.match(/\b(?:enable_thinking|thinking)\b/)?.[0] === field || /\bextra_body\b(?!\.\w|\[)/.test(key);
-    };
-    const code = `${err?.code || ''} ${err?.type || ''}`;
-    if (param) return namesField(param) && (rejected.test(code) || rejected.test(message));
-    if (/^(?:unknown parameter|unrecognized argument|未知参数)[.!。！]?$/i.test(message)) return true;
-    return message.split(/[;\r\n；。]+/).some(part => namesField(part) && (rejected.test(code) || rejected.test(part)));
-  });
+  return (Array.isArray(detail) ? detail : [detail]).some(err => isThinkingRejection(err, field));
 }
 
 /**
@@ -366,14 +377,16 @@ export function createSemanticAuxClient({
   }
 
   // 两次请求复用同一信号和原始载荷，不延长当前通道的总预算，也不改变下一通道的设置。
-  async function postChat(endpoint, init, payload, { disableThinking, position = 1, stillActive }) {
-    const send = body => fetchImpl(endpoint, { ...init, body: JSON.stringify(body) });
+  async function postChat(endpoint, init, payload, { disableThinking, position = 1, stillActive }, timeout) {
+    const withinBudget = promise => timeout ? Promise.race([promise, timeout]) : promise;
+    const send = body => withinBudget(fetchImpl(endpoint, { ...init, body: JSON.stringify(body) }));
     if (!disableThinking) return send(payload);
     const extra = thinkingOffParams(payload.model);
     const res = await send({ ...payload, ...extra });
     if (res.status !== 400 || init.signal.aborted) return res;
-    if (!await rejectedThinkingParam(res, Object.keys(extra)[0])) return res;
-    if (init.signal.aborted || !stillActive()) return res;
+    // 已收到 400。诊断超时仍保留该拒绝，不能将原内容转发给备用通道。
+    const rejected = await withinBudget(rejectedThinkingParam(res, Object.keys(extra)[0])).catch(() => false);
+    if (!rejected || init.signal.aborted || !stillActive()) return res;
     log(`[semantic-aux] #${position} 不支持关闭思考参数，移除参数重试一次`);
     return send(payload);
   }
@@ -443,7 +456,7 @@ export function createSemanticAuxClient({
     try {
       const redirect = position > 1 ? 'manual' : 'follow';
       const init = { method: 'POST', headers, signal: controller.signal, redirect };
-      res = await Promise.race([postChat(endpoint, init, payload, channel), timeout]);
+      res = await postChat(endpoint, init, payload, channel, timeout);
       if (res.ok) text = await Promise.race([res.text(), timeout]);
       else controller.abort();
     } catch (err) {

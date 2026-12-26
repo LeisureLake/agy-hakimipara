@@ -108,6 +108,7 @@
   }
 
   var thinking = document.getElementById('smhDisableThinking');
+  var thinkingEdits = 0;
   var fallbackList = document.getElementById('smhFallbacks');
   var addFallback = document.getElementById('smhAddFallback');
   var fallbackEdits = 0;
@@ -194,18 +195,20 @@
     el.textContent = parts.join(' · ');
   }
 
+  function setChk(id, val) {
+    var n = document.getElementById(id);
+    if (n) n.checked = Boolean(val);
+  }
+
+  function setVal(id, val) {
+    var n = document.getElementById(id);
+    if (n && document.activeElement !== n) n.value = String(val == null ? '' : val);
+  }
+
   function syncLegacyMirrorInputs(data) {
     if (!data) return;
     var sem = data.semanticAux || {};
     var sj = data.silenceJudge || {};
-    var setChk = function (id, val) {
-      var n = document.getElementById(id);
-      if (n) n.checked = Boolean(val);
-    };
-    var setVal = function (id, val) {
-      var n = document.getElementById(id);
-      if (n && document.activeElement !== n) n.value = String(val == null ? '' : val);
-    };
     setChk('semAuxEnabled', sem.enabled);
     setChk('semAuxSilenceLlm', sem.llmSilenceJudgeEnabled);
     setChk('semAuxSleepLlm', sem.sleepLlmEnabled);
@@ -239,11 +242,9 @@
       stratEl.value = encodeStrategyValue(hubState.silenceJudge, hubState.semanticAux);
     }
 
-    var urlEl = document.getElementById('smhOpenaiUrl');
-    if (urlEl && document.activeElement !== urlEl) urlEl.value = hubState.semanticAux.openaiBaseUrl || '';
-    var modEl = document.getElementById('smhOpenaiModel');
-    if (modEl && document.activeElement !== modEl) modEl.value = hubState.semanticAux.openaiChatModel || '';
-    if (thinking) thinking.checked = hubState.semanticAux.disableThinking === true;
+    setVal('smhOpenaiUrl', hubState.semanticAux.openaiBaseUrl);
+    setVal('smhOpenaiModel', hubState.semanticAux.openaiChatModel);
+    if (thinking && !thinkingEdits) thinking.checked = hubState.semanticAux.disableThinking === true;
     var keyEl = document.getElementById('smhOpenaiKey');
     if (keyEl) {
       keyEl.placeholder = hubState.semanticAux.hasOpenaiApiKey
@@ -252,19 +253,14 @@
     }
 
     var thPct = Math.round((Number(hubState.silenceJudge.threshold) || 0.45) * 100);
-    var thSlider = document.getElementById('smhThresholdSlider');
     var thLabel = document.getElementById('smhThresholdVal');
-    if (thSlider && document.activeElement !== thSlider) thSlider.value = String(thPct);
+    setVal('smhThresholdSlider', thPct);
     if (thLabel) thLabel.textContent = (thPct / 100).toFixed(2);
 
-    var cleanup = document.getElementById('smhCleanupSemantic');
-    if (cleanup) cleanup.checked = hubState.semanticAux.deleteCompletedSemanticTurn === true;
-    var chkSleep = document.getElementById('smhTaskSleepChk');
-    if (chkSleep) chkSleep.checked = Boolean(hubState.tasks.sleepLlmEnabled);
-    var chkRoll = document.getElementById('smhTaskRolloverChk');
-    if (chkRoll) chkRoll.checked = Boolean(hubState.tasks.rolloverAutoSummary);
-    var chkAff = document.getElementById('smhTaskAffectionChk');
-    if (chkAff) chkAff.checked = Boolean(hubState.tasks.affectionAutoBg);
+    setChk('smhCleanupSemantic', hubState.semanticAux.deleteCompletedSemanticTurn === true);
+    setChk('smhTaskSleepChk', hubState.tasks.sleepLlmEnabled);
+    setChk('smhTaskRolloverChk', hubState.tasks.rolloverAutoSummary);
+    setChk('smhTaskAffectionChk', hubState.tasks.affectionAutoBg);
 
     var hintEl = document.getElementById('smhCurrentModelHint');
     if (hintEl) {
@@ -378,6 +374,7 @@
     if (statusMsg) statusMsg.textContent = '保存中…';
     try {
       var payload = buildSavePayloadFromDom();
+      var thinkingVersion = thinkingEdits;
       var edits = fallbackEdits;
       var draftError = '';
       // 任务开关和预判设置独立保存。只有明确点击保存或测速才提交备用地址。
@@ -400,9 +397,13 @@
         fallbackRevision = res.semanticAux.openaiFallbacksRevision;
         if (edits === fallbackEdits) fallbackEdits = 0;
       }
+      var sentToggle = payload.semanticAux.disableThinking !== undefined;
+      if (sentToggle && thinkingVersion === thinkingEdits) thinkingEdits = 0;
       applyHubSnapshotToDom(res);
-      if (fallbackEdits) {
-        var pending = '其他设置已生效，备用列表未保存' + draftError;
+      var pendingThinking = sentToggle && thinkingEdits;
+      if (fallbackEdits || pendingThinking) {
+        var pending = '其他设置已生效' + (fallbackEdits ? '，备用列表未保存' + draftError : '')
+          + (pendingThinking ? '，思考开关未保存' : '');
         if (statusMsg) statusMsg.textContent = pending;
         if (typeof showConsoleToast === 'function') showConsoleToast(pending);
         return false;
@@ -426,6 +427,7 @@
     var panel = document.getElementById('smallModelHubPanel');
     if (!panel || panel.dataset.smhBound === '1') return;
     panel.dataset.smhBound = '1';
+    thinking?.addEventListener('change', () => { thinkingEdits++; });
     addFallback?.addEventListener('click', function () {
       if (fallbackList.children.length >= 5) return;
       appendFallback({});
