@@ -413,10 +413,11 @@ export function createSemanticAuxClient({
       const label = `[semantic-aux] #${position} ${model.replace(/[\r\n]/g, ' ')}`;
       if (lastError) log(`${label} 开始重试（${lastError.message}）`);
       try {
-        const content = await requestOpenAiChat(channel, messages, budget);
+        const result = await requestOpenAiChat(channel, messages, budget);
         if (channels.length > 1) log(`${label} 成功`);
-        return { content, model, position };
+        return { ...result, model, position };
       } catch (err) {
+        Object.defineProperty(err, 'auxModel', { value: model });
         if (!err.retryable || index === channels.length - 1) throw err;
         lastError = err;
       }
@@ -463,7 +464,11 @@ export function createSemanticAuxClient({
     }
     let json;
     try { json = JSON.parse(text); } catch { throw new SyntaxError('OpenAI Chat 响应不是有效 JSON'); }
-    return String(json?.choices?.[0]?.message?.content ?? json?.message?.content ?? '');
+    const message = json?.choices?.[0]?.message ?? json?.message;
+    return {
+      content: String(message?.content ?? json?.message?.content ?? ''),
+      reasoning: typeof message?.reasoning_content === 'string' ? message.reasoning_content.slice(0, 2000) : '',
+    };
   }
 
   async function requestChat({ systemPrompt = '', userPrompt = '', timeoutMs, configOverride = null } = {}) {
@@ -476,12 +481,16 @@ export function createSemanticAuxClient({
     if (typeof antigravityChatFn !== 'function') {
       throw new Error('Antigravity 无状态轻量模型通道当前不可用');
     }
-    const content = await antigravityChatFn({
+    const result = await antigravityChatFn({
       model: cfg.antigravityModel,
       prompt: systemPrompt ? `${systemPrompt}\n\n${userPrompt}` : userPrompt,
       timeoutMs: effTimeout,
     });
-    return { content, model: cfg.antigravityModel };
+    // 兼容只返回文本的旧适配器，也接受 Bridge 返回的实际命中模型。
+    return {
+      content: typeof result === 'string' ? result : String(result?.response ?? ''),
+      model: result?.model || cfg.antigravityModel,
+    };
   }
 
   async function chat(options) {
@@ -491,6 +500,25 @@ export function createSemanticAuxClient({
   async function chatJson(options) {
     const raw = await chat(options);
     return parseChatJson(raw);
+  }
+
+  async function chatJsonWithMeta(options) {
+    const started = performance.now();
+    const { content, reasoning = '', model } = await requestChat(options);
+    const meta = {
+      rawText: content.slice(0, 2000),
+      reasoning,
+      model,
+      latencyMs: Math.round(performance.now() - started),
+    };
+    try {
+      // 只裁剪展示副本，长响应仍按完整文本解析。
+      return { data: parseChatJson(content), ...meta };
+    } catch (err) {
+      // 仅供显式请求元数据的调用方诊断；不写入错误消息或可枚举字段。
+      Object.defineProperty(err, 'chatMeta', { value: meta });
+      throw err;
+    }
   }
 
   function parseChatJson(raw) {
@@ -973,6 +1001,7 @@ export function createSemanticAuxClient({
       return typeof antigravityChatFn === 'function' && (!antigravityReadyFn || await antigravityReadyFn({ force }));
     },
     chatJson,
+    chatJsonWithMeta,
     embedText,
     judgeSilenceWithLlm,
     consolidateEventsWithLlm,

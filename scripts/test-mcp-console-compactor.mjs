@@ -2,6 +2,7 @@ import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import test from 'node:test';
 import vm from 'node:vm';
+import { inflateRawSync } from 'node:zlib';
 import { buildMcpConsoleHtml, getExtAppsInlineIife } from '../src/mcp-console-app.js';
 import { REQUIRED_DEP_FILES } from '../src/install-manifest.js';
 import {
@@ -115,9 +116,20 @@ test('the single file stays below 3500 KB and synchronously restores all packed 
   };
   compiled[2].runInNewContext({ document, window: {}, atob, TextDecoder });
   const source = name => fs.readFileSync(new URL('../public/styles/' + name, import.meta.url), 'utf8');
-  assert.deepEqual(restored, ['base.css', 'components.css', 'components-market-and-views.css', 'components-sections.css', 'liquid-glass.css', 'liquid-glass-dark.css'].map(name => css(source(name))));
+  assert.deepEqual(restored, ['base.css', 'components.css', 'components-market-and-views.css', 'components-sections.css', 'liquid-glass.css', 'liquid-glass-dark.css', 'qzone-browse-history.css'].map(name => css(source(name))));
   assert.ok(sheets.every(sheet => !sheet.dataset.mcpCss));
   const override = '<style>' + css(source('google-dark.css')) + '</style>';
   assert.ok(bundle.indexOf(override) > scripts[2].index);
   assert.ok(bundle.indexOf(override) < bundle.indexOf('</head>'));
+
+  // 这些面板的控件须在视图脚本绑定事件前完整还原。
+  const controlIds = body => [...body.matchAll(/\sid="([^"]+)"/g)].map(m => m[1]);
+  for (const [id, file] of [['section-v2-qzone', '07-social-engine'], ['section-engine', '08-access-ops-market']]) {
+    const partial = fs.readFileSync(new URL(`../public/partials/${file}.html`, import.meta.url), 'utf8');
+    const sourceSection = partial.split(`id="${id}"`)[1].split('</section>')[0];
+    const tag = bundle.split(`id="${id}"`)[1].split('>')[0];
+    const bytes = inflateRawSync(Buffer.from(tag.match(/data-mcp-html="([^"]+)"/)[1], 'base64'));
+    assert.equal(bytes.length, Number(tag.match(/data-mcp-size="(\d+)"/)[1]));
+    assert.deepEqual(controlIds(bytes.toString('utf8')), controlIds(sourceSection), id);
+  }
 });

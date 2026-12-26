@@ -728,6 +728,13 @@ export function createCompanionAndSlowRuntime({
     codeRoot: CODE_ROOT,
     stateDir: STATE_DIR,
     getConfig: () => getCfg().qzone,
+    getHistorySecrets: () => {
+      const cfg = getCfg();
+      const aux = getSemanticAux?.()?.getConfig?.() || cfg.semanticAux || {};
+      const ext = cfg.agy?.externalApi;
+      return [aux.openaiApiKey, aux.apiKey, aux.embeddingApiKey, ext?.openaiApiKey, ext?.geminiApiKey,
+        ...(Array.isArray(aux.openaiFallbacks) ? aux.openaiFallbacks.map(c => c?.apiKey) : [])];
+    },
     getBot,
     getSelfUserId: () => (typeof getSelfUserId === 'function' ? getSelfUserId() : ''),
     fetchImpl: proxyAwareFetch,
@@ -999,6 +1006,12 @@ export function createCompanionAndSlowRuntime({
 // 上游错误消息可能包含响应正文或模型原文，只记录可诊断的错误类别。
 function describeBrowseError(err) {
   if (err instanceof SyntaxError) return '模型返回的 JSON 或决策无效';
+  if (err?.uncertain) return '发送结果待确认，已暂停自动重发';
+  if (err?.paused) return '触发风控，已暂停';
+  if (err?.reason === 'auth_unavailable') return '空间凭据不可用';
+  if (err?.reason === 'cookie_expired') return '空间凭据已过期';
+  if (err?.reason === 'network_error') return '网络连接失败';
+  if (err?.reason === 'daily_limit') return '今日互动已达上限';
   const status = String(err?.status ?? err?.statusCode ?? '');
   if (/^[45]\d\d$/.test(status)) return `HTTP ${status}`;
   const code = err?.code || err?.cause?.code || '';
@@ -1006,6 +1019,22 @@ function describeBrowseError(err) {
     || /^(?:ETIMEDOUT|UND_ERR_.*_TIMEOUT)$/.test(code)) return '请求超时';
   if (/^(?:ECONN|ENOTFOUND|EAI_AGAIN|UND_ERR_SOCKET|NETWORK_ERROR)/.test(code)) return '网络连接失败';
   return '调用异常';
+}
+
+function browseItem(feed) {
+  const { tid, uin, nickname, createdTime, createTimeText, content, imageCount, imageUrls, alreadyLiked, unikey, curkey } = feed;
+  return {
+    tid, uin, nickname, createdTime, createTimeText, content, imageCount, imageUrls, alreadyLiked,
+    rawFeed: { unikey, curkey }, llm: { status: 'not_run' }, actions: [],
+  };
+}
+
+function recordBrowseAction(run, item, type, result, content = '') {
+  const ok = result?.ok === true;
+  item.actions.push({
+    type, ok, content, uncertain: result?.uncertain, error: ok ? '' : describeBrowseError(result),
+  });
+  if (!ok) run.summary.errors++;
 }
 
 // 仅记录固定分类，模型自由文本可能复述好友的姓名、动态或私人经历。
@@ -1028,26 +1057,47 @@ export function createQzoneBrowseRunner({
       || (sc.backend === 'openai-compatible' && /^https?:\/\//i.test(base) && URL.canParse(base))
     );
     const semanticAux = auxReady ? getSemanticAux?.() : null;
-    if (!auxReady || typeof semanticAux?.chatJson !== 'function') return null;
+    const supportsMeta = typeof semanticAux?.chatJsonWithMeta === 'function';
+    if (!auxReady || typeof semanticAux?.chatJson !== 'function' && !supportsMeta) return null;
     try {
       if (semanticAux.isChatReady && !await semanticAux.isChatReady({ force })) return null;
     } catch { return null; }
     return semanticAux;
   }
 
-  async function judge(semanticAux, tid, systemPrompt, userPrompt, isReply = false) {
+  async function judge(semanticAux, item, run, systemPrompt, userPrompt, isReply = false) {
+    const { tid, llm } = item;
     const tag = `[qzone-browse] ${isReply ? '楼中楼' : '动态'} tid=${String(tid).replace(/[^a-zA-Z0-9_-]/g, '').slice(0, 80)}`;
+    const started = performance.now();
+    let meta;
     try {
-      const result = await semanticAux.chatJson({ systemPrompt, userPrompt, timeoutMs: 20_000 });
+      const request = { systemPrompt, userPrompt, timeoutMs: 20_000 };
+      meta = typeof semanticAux.chatJsonWithMeta === 'function'
+        ? await semanticAux.chatJsonWithMeta(request) : { data: await semanticAux.chatJson(request) };
+      const result = meta.data;
       const decision = typeof result?.decision === 'string' ? result.decision.trim().toLowerCase() : '';
       const allowed = isReply ? ['skip', 'reply'] : ['skip', 'like', 'comment'];
       if (Array.isArray(result) || !allowed.includes(decision)) throw new SyntaxError('invalid decision');
       const reason = BROWSE_REASONS.includes(result.reason) ? result.reason : '其他';
+      Object.assign(llm, { status: 'ok', decision, reason: result.reason,
+        comment: isReply ? result.reply : result.comment, sighting: result.sighting });
+      if (!isReply && decision === 'skip') run.summary.skipped++;
       log(`${tag} decision=${decision}${isReply ? '' : ' reason=' + reason}`);
       return { ...result, decision };
     } catch (err) {
+      meta ??= err?.chatMeta;
+      llm.status = 'error';
+      llm.error = describeBrowseError(err);
+      llm.model = err?.auxModel;
+      run.summary.errors++;
       log(`${tag} 小模型判定失败：${describeBrowseError(err)}`);
       return null;
+    } finally {
+      llm.latencyMs = meta?.latencyMs ?? Math.round(performance.now() - started);
+      llm.model = meta?.model || llm.model || run.configuredModel;
+      llm.rawOutput = meta?.rawText;
+      llm.reasoning = meta?.reasoning;
+      if (typeof llm.model === 'string' && llm.model) run.models.add(llm.model);
     }
   }
 
@@ -1057,15 +1107,18 @@ export function createQzoneBrowseRunner({
       qzoneClient.markFeedSeen(feed.tid, feed.uin, nowMs);
       feedRetryCounts.delete(key);
       log(`[qzone-browse] tid=${feed.tid} 连续两次判定失败，停止重试`);
-      return;
+      return true;
     }
     // 动态可能在下次巡检前被删除。与已读账本一样，最多保留 400 个键。
     if (feedRetryCounts.size >= 400) feedRetryCounts.delete(feedRetryCounts.keys().next().value);
     feedRetryCounts.set(key, failures);
+    return false;
   }
 
-  async function browse({ force = false, nowMs = Date.now(), rng = Math.random, isCurrent = () => true } = {}) {
+  async function browse({ force = false, nowMs = Date.now(), rng = Math.random, isCurrent = () => true }, run) {
     const qCfg = normalizeQzoneConfig(getCfg().qzone);
+    run.strategy = qCfg.interactStrategy;
+    run.commentProbability = qCfg.commentProbability;
     if (!qCfg.enabled) return { ok: false, skipped: true, error: 'QQ 空间物理总开关处于关闭状态' };
     if (!force && (!qCfg.autoBrowseEnabled || getSocialV2().paused)) {
       return { ok: false, skipped: true, error: '未开启自主刷空间互动或全局暂停中' };
@@ -1083,6 +1136,8 @@ export function createQzoneBrowseRunner({
 
     const fallbackLike = qCfg.fallbackLikeOnAuxError && ['like_only', 'like_and_comment'].includes(qCfg.interactStrategy);
     const aux = await browseAux();
+    const sc = getCfg().semanticAux || {};
+    run.configuredModel = sc.backend === 'openai-compatible' ? sc.openaiChatModel || 'gpt-4o-mini' : sc.antigravityModel || 'Antigravity';
     if (!isCurrent()) return { ok: false, skipped: true, error: '本轮巡检已取消' };
     if (!aux) {
       const error = getCfg().semanticAux?.enabled === true
@@ -1092,8 +1147,15 @@ export function createQzoneBrowseRunner({
       if (!fallbackLike) return { ok: false, skipped: true, error };
     } else unavailableLogged = false;
 
+    run.stage = '拉取好友动态';
     const feedRes = await qzoneClient.listFriendFeeds({ count: qCfg.browseBatchSize, applyFilter: true }, nowMs);
-    if (!feedRes?.ok) return feedRes || { ok: false, error: '读取好友动态流失败' };
+    if (!feedRes?.ok) {
+      run.summary.errors++;
+      run.error = `拉取好友动态失败（${describeBrowseError(feedRes)}）`;
+      return { ...feedRes, ok: false, error: run.error };
+    }
+    run.summary.fetched = Array.isArray(feedRes.feeds) ? feedRes.feeds.length : 0;
+    run.stage = '处理好友动态';
 
     // 巡检会跨越多次网络等待。开始时的配置限定本轮上限，后续收紧的权限立即生效。
     const paused = () => Boolean(qzoneClient.getLedgerSummary(nowMs).pausedReason);
@@ -1118,14 +1180,11 @@ export function createQzoneBrowseRunner({
     const roleName = String(readRoleState()?.role || getSelfDisplayName() || '哈基米').trim() || '哈基米';
     const roleCard = aux ? String(currentRoleHintV2() || '').slice(0, 3500) : '';
 
-    let inspected = 0;
-    let liked = 0;
-    let commented = 0;
-    let repliedComments = 0;
+    const stats = run.summary;
     const actions = [];
     const attempted = new Set();
     const summary = (paused = false) => ({
-      ok: true, inspected, liked, commented, repliedComments, actions,
+      ok: true, inspected: stats.inspected, liked: stats.liked, commented: stats.commented, repliedComments: stats.repliedComments, actions,
       ...(paused && { paused: true }), ledger: qzoneClient.getLedgerSummary(nowMs),
     });
 
@@ -1137,11 +1196,15 @@ export function createQzoneBrowseRunner({
       const key = `${feed.uin}:${feed.tid}`;
       if (attempted.has(key)) continue;
       attempted.add(key);
-      inspected += 1;
+      stats.inspected++;
+      const item = browseItem(feed);
+      run.items.push(item);
 
-      const commentRoll = qCfg.interactStrategy === 'like_and_comment'
-        && curLedger.interactions + 2 <= qCfg.dailyInteractLimit ? rng() : 1;
+      const canRoll = qCfg.interactStrategy === 'like_and_comment' && curLedger.interactions + 2 <= qCfg.dailyInteractLimit;
+      const commentRoll = canRoll ? rng() : 1;
       const allowCommentRoll = commentRoll < qCfg.commentProbability;
+      item.allowCommentRoll = allowCommentRoll;
+      item.commentRoll = canRoll ? commentRoll : null;
 
       const semanticAux = aux && await browseAux();
       if (paused()) return summary(true);
@@ -1158,9 +1221,11 @@ export function createQzoneBrowseRunner({
             : '仅点赞模式，decision 可选 skip 或 like。返回 JSON {"decision":"skip","reason":"不适合点赞","sighting":"可选25字内脱敏见闻"}',
         ].filter(Boolean).join('\n');
         const usr = `好友「${feed.nickname || '好友'}」发布说说：${feed.content || '[纯图片动态]'}（配图 ${feed.imageCount || 0} 张）`;
-        judged = await judge(semanticAux, feed.tid, sys, usr);
+        judged = await judge(semanticAux, item, run, sys, usr);
         // 等待模型期间，其他空间操作可能触发熔断。保留本条的已读状态与重试次数。
         if (paused()) return summary(true);
+      } else {
+        item.llm.status = getCfg().semanticAux?.enabled === true ? 'unavailable' : 'disabled';
       }
       const policy = livePolicy(feed.uin);
       if (!policy) continue;
@@ -1168,10 +1233,14 @@ export function createQzoneBrowseRunner({
         // 连接可能在模型调用期间断开。无可用通道时不消耗本帖的判定重试次数。
         const ready = semanticAux && await browseAux(true);
         if (paused()) return summary(true);
-        if (ready && livePolicy(feed.uin)) retryLater(feed, key, nowMs);
+        if (ready && livePolicy(feed.uin)) {
+          item.seen = retryLater(feed, key, nowMs);
+          item.outcome = item.seen ? '连续两次判定失败，停止重试' : '保留未读，下轮重试';
+        } else item.outcome = '通道不可用，保留未读';
         continue;
       }
       feedRetryCounts.delete(key);
+      item.fallbackLike = !judged;
       const decision = judged?.decision ?? 'like';
       const commentText = allowCommentRoll && typeof judged?.comment === 'string' ? judged.comment.trim().slice(0, 120) : '';
 
@@ -1186,8 +1255,9 @@ export function createQzoneBrowseRunner({
           unikey: feed.unikey,
           curkey: feed.curkey,
         }, nowMs, { browseAs });
+        recordBrowseAction(run, item, 'like', likeOut);
         if (likeOut?.ok) {
-          liked += 1;
+          stats.liked++;
           actions.push({ type: 'like', tid: feed.tid, uin: feed.uin, nickname: feed.nickname || '' });
         }
         if (likeOut?.paused || paused()) return summary(true);
@@ -1199,13 +1269,15 @@ export function createQzoneBrowseRunner({
         const current = livePolicy(feed.uin);
         if (!current) continue;
         const check = qzoneClient.validateOutboundQzoneText(commentText, 140);
+        if (!check.ok) item.outcome = '评论未通过发布检查';
         if (check.ok && current.interactStrategy === 'like_and_comment' && commentRoll < current.commentProbability
           && qzoneClient.getLedgerSummary(nowMs).interactions < Math.min(current.dailyInteractLimit, qCfg.dailyInteractLimit)) {
           const cmtOut = await qzoneClient.commentFeed({
             tid: feed.tid, targetUin: feed.uin, content: check.text, feedContentPreview: feed.content || '',
           }, nowMs, { browseAs });
+          recordBrowseAction(run, item, 'comment', cmtOut, check.text);
           if (cmtOut?.ok) {
-            commented += 1;
+            stats.commented++;
             actions.push({ type: 'comment', tid: feed.tid, uin: feed.uin, nickname: feed.nickname || '', content: check.text });
           }
           if (cmtOut?.paused || paused()) return summary(true);
@@ -1216,6 +1288,10 @@ export function createQzoneBrowseRunner({
       // 普通点赞失败不阻止一级评论。已完成的评论单独去重，下轮仍有机会补赞。
       if (likeFailed) continue;
       qzoneClient.markFeedSeen(feed.tid, feed.uin, nowMs);
+      item.seen = true;
+      if (!item.outcome && decision === 'comment' && !item.actions.some(action => action.type === 'comment')) {
+        item.outcome = alreadyCommented ? '已评论，不重复发送' : '评论未发送';
+      }
       if (judged && qCfg.recordSightingsToSharedMemory && livePolicy(feed.uin)?.recordSightingsToSharedMemory
         && typeof sharedMemory?.upsert === 'function') {
         const sightingText = typeof judged.sighting === 'string' ? judged.sighting.trim().slice(0, 80) : '';
@@ -1223,7 +1299,7 @@ export function createQzoneBrowseRunner({
         const safeArr = filterPublicSafeMemoriesForQzone([{ category: '空间见闻', source: 'qzone_plaza', content: rawNote }], { hasKnownTokenFragment });
         if (safeArr.length > 0) {
           try {
-            sharedMemory.upsert({
+            const saved = sharedMemory.upsert({
               content: safeArr[0].content,
               visibility: 'public',
               category: 'qzone',
@@ -1231,7 +1307,12 @@ export function createQzoneBrowseRunner({
               pinned: false,
               canWriteOwner: false,
             });
-          } catch {}
+            if (saved?.ok === false) throw new Error('upsert failed');
+            item.savedSighting = saved?.entry?.content || safeArr[0].content;
+          } catch {
+            item.outcome = '空间见闻保存失败';
+            stats.errors++;
+          }
         }
       }
     }
@@ -1244,6 +1325,7 @@ export function createQzoneBrowseRunner({
       && typeof qzoneClient.getTrackedFeeds === 'function'
       && typeof qzoneClient.listFeedComments === 'function'
     ) {
+      run.stage = '处理楼中楼回复';
       const selfUinStr = String(getSelfUserId?.() || '').replace(/\D/g, '');
       const tracked = qzoneClient.getTrackedFeeds(nowMs)
         .filter((item) => (Number(item.replyCount) || 0) < qCfg.maxRepliesPerFeed)
@@ -1252,7 +1334,12 @@ export function createQzoneBrowseRunner({
         if (paused()) return summary(true);
         if (!livePolicy()?.replyToCommentsEnabled) break;
         if (qzoneClient.getLedgerSummary(nowMs).interactions >= qCfg.dailyInteractLimit) break;
-        const cmtRes = await qzoneClient.listFeedComments({ tid: item.tid, targetUin: item.hostUin }, nowMs).catch(() => null);
+        const cmtRes = await qzoneClient.listFeedComments({ tid: item.tid, targetUin: item.hostUin }, nowMs)
+          .catch(err => ({ ok: false, status: err?.status, code: err?.code, name: err?.name }));
+        if (!cmtRes?.ok) {
+          stats.errors++;
+          run.error = `拉取楼中楼评论失败（${describeBrowseError(cmtRes)}）`;
+        }
         if (cmtRes?.paused || paused()) return summary(true);
         if (!cmtRes?.ok || !Array.isArray(cmtRes.comments) || cmtRes.comments.length === 0) continue;
         let feedReplies = Number(item.replyCount) || 0;
@@ -1283,7 +1370,10 @@ export function createQzoneBrowseRunner({
             '原则：对纯附和/自然收尾（如“哈哈”“确实”“好耶”“666”）一律返回 skip 避免尬聊；值得接话时再回复，绝不提及私聊秘密。',
           ].filter(Boolean).join('\n');
           const usr = `原说说：${item.contentPreview || '(动态)'}\n我之前的评论：${item.myComment || '(本人发的说说)'}\n好友「${cmt.nickname || cUin}」新回复：${cText}`;
-          const judged = await judge(semanticAux, item.tid, sys, usr, true);
+          const reply = browseItem({ ...cmt, tid: item.tid, content: cText });
+          reply.commentId = cid;
+          run.commentReplies.push(reply);
+          const judged = await judge(semanticAux, reply, run, sys, usr, true);
           if (paused()) return summary(true);
           const current = livePolicy(cUin, selfUinStr);
           if (!current?.replyToCommentsEnabled || feedReplies >= current.maxRepliesPerFeed) continue;
@@ -1295,6 +1385,7 @@ export function createQzoneBrowseRunner({
           }
           const check = qzoneClient.validateOutboundQzoneText(replyText, 120);
           if (!check.ok) {
+            reply.outcome = '回复未通过发布检查';
             qzoneClient.markCommentReplied?.(cid, item.tid, item.hostUin, false, nowMs);
             continue;
           }
@@ -1305,12 +1396,13 @@ export function createQzoneBrowseRunner({
             commentId: cmt.parentCommentId || cid,
             replyUin: cUin,
           }, nowMs, { browseAs, replyId: cid });
+          recordBrowseAction(run, reply, 'reply_comment', repOut, check.text);
           if (repOut?.ok) {
             if (cmt.parentCommentId && cmt.parentCommentId !== cid) {
               qzoneClient.markCommentReplied?.(cid, item.tid, item.hostUin, false, nowMs);
             }
             feedReplies += 1;
-            repliedComments += 1;
+            stats.repliedComments++;
             actions.push({ type: 'reply_comment', tid: item.tid, uin: cUin, commentId: cid, content: check.text });
           }
           if (repOut?.paused || paused()) return summary(true);
@@ -1321,9 +1413,41 @@ export function createQzoneBrowseRunner({
     return summary();
   }
 
-  return async function runAutonomousQzoneBrowse(options) {
+  async function runAutonomousQzoneBrowse(options = {}) {
     if (running) return { ok: false, skipped: true, statusCode: 409, error: '正在浏览好友动态，请稍后再试' };
     running = true;
-    try { return await browse(options); } finally { running = false; }
-  };
+    const history = qzoneClient.browseHistory;
+    const generation = history?.generation;
+    const run = {
+      ts: options.nowMs ?? Date.now(), trigger: options.force ? 'manual' : 'auto',
+      models: new Set(), items: [], commentReplies: [],
+      summary: { fetched: 0, inspected: 0, liked: 0, commented: 0, skipped: 0, errors: 0, repliedComments: 0 },
+    };
+    let result;
+    try {
+      result = await browse(options, run);
+      run.paused = result?.paused;
+      return result;
+    } catch (err) {
+      run.summary.errors++;
+      run.error = `${run.stage || '巡检'}失败（${describeBrowseError(err)}）`;
+      throw err;
+    } finally {
+      try {
+        if (history && (run.summary.inspected || run.summary.errors || run.summary.repliedComments || run.commentReplies.length)) {
+          run.model = [...run.models].join(' / ');
+          const id = history.append(run, generation);
+          if (id) {
+            if (result) result.historyRunId = id;
+            // 网关可能直接抛错，回执仍需关联已落盘的轮次，保留原异常不变。
+            options.onHistorySaved?.(id);
+          }
+        }
+      } catch {
+        log('[qzone-browse] 历史保存失败，互动结果不受影响');
+      } finally { running = false; }
+    }
+  }
+  runAutonomousQzoneBrowse.isRunning = () => running;
+  return runAutonomousQzoneBrowse;
 }

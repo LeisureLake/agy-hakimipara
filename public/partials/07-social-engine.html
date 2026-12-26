@@ -1653,6 +1653,45 @@
         <button type="button" class="small" id="qzAutoPostNowBtn"><svg class="lg-sf-ico" viewBox="0 0 24 24" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="m12 3 1.9 4.8L18.8 9.7l-4.9 1.9L12 16.5l-1.9-4.9L5.2 9.7l4.9-1.9Z"/><path d="M18.5 16.5v3.5M16.8 18.2h3.5"/></svg>试发一条日程说说</button>
       </div>
       <div id="qzLedgerSummary" class="meta u-mt-8">今日空间账本：未加载</div>
+
+      <div id="qzHistory" class="qbh" role="region" aria-labelledby="qzHistoryTitle">
+        <div class="qbh-head">
+          <div>
+            <h3 id="qzHistoryTitle">
+              <svg class="lg-sf-ico" aria-hidden="true" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linejoin="round"><path d="M2 12s3.5-7 10-7 10 7 10 7-3.5 7-10 7S2 12 2 12Z"/><circle cx="12" cy="12" r="3"/></svg>
+              刷空间围观与历史
+            </h3>
+            <p class="qbh-muted">保留最近 30 轮。手动试刷会按当前设置真实点赞或评论。</p>
+          </div>
+          <div class="qbh-tools">
+            <button type="button" class="small" id="qzHistoryRefresh">
+              <svg class="lg-sf-ico" aria-hidden="true" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M20 10a8 8 0 1 0-.5 6M20 4v6h-6"/></svg>刷新记录
+            </button>
+            <button type="button" class="small" id="qzHistoryBrowse">
+              <svg class="lg-sf-ico" aria-hidden="true" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linejoin="round"><path d="m7 4 13 8-13 8Z"/></svg>立即刷一次并围观
+            </button>
+            <button type="button" class="small" id="qzHistoryClear" disabled>清空历史</button>
+          </div>
+        </div>
+        <div id="qzHistoryStatus" class="qbh-muted" role="status" aria-live="polite"></div>
+        <div id="qzHistoryEmpty" class="qbh-empty">暂无浏览记录，试刷一次或等下一轮自动巡检。</div>
+        <div class="qbh-layout" id="qzHistoryLayout" hidden>
+          <div class="qbh-side">
+            <div class="qbh-side-title">浏览轮次 <span id="qzHistoryCount"></span></div>
+            <nav id="qzHistoryRuns" aria-label="浏览轮次"></nav>
+          </div>
+          <div class="qbh-main">
+            <div class="qbh-viewbar">
+              <strong id="qzHistoryHeading">本轮动态</strong>
+              <div class="qbh-switch" role="group" aria-label="历史视图">
+                <button type="button" id="qzHistoryCards" aria-pressed="true">卡片视图</button>
+                <button type="button" id="qzHistoryJson" aria-pressed="false">原始信息流 (JSON)</button>
+              </div>
+            </div>
+            <div id="qzHistoryDetail" role="region" aria-labelledby="qzHistoryHeading" tabindex="0"></div>
+          </div>
+        </div>
+      </div>
     </section>
 
     <section id="section-v2-trpg" data-page="social-v2" class="card span-all">

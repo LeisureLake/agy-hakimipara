@@ -198,7 +198,7 @@ export function createSemanticAndRolloverRuntime({
             });
             convId = res?.conversationId || convId;
             settledCleanly = true;
-            return res?.response || '';
+            return res;
           } finally {
             if (convId && !settledCleanly) {
               void archiveClientConversationQuietly(convId, { tags: ['qq-cat', 'semantic-aux'] }).catch(() => {});
@@ -217,8 +217,8 @@ export function createSemanticAndRolloverRuntime({
           fetchImpl: proxyAwareFetch,
         });
         try { fs.mkdirSync(SEMANTIC_AUX_WS_DIR, { recursive: true }); } catch {}
-        if (isExternalChatBackendMode(backendMode)) return (await runExt(backendMode, false))?.response || '';
-        if (backendMode === 'agy-cli') return (await runCliFallback(availableCliPath(cliBin) || cliBin))?.response || '';
+        if (isExternalChatBackendMode(backendMode)) return await runExt(backendMode, false);
+        if (backendMode === 'agy-cli') return await runCliFallback(availableCliPath(cliBin) || cliBin);
         if (backendMode === 'client-ls') return await runClientLs();
         try {
           return await runClientLs();
@@ -226,10 +226,10 @@ export function createSemanticAndRolloverRuntime({
           const available = availableCliPath(cliBin);
           if (available) {
             log(`[semantic-aux] 客户端 LS 不可用 (${lsErr?.message ?? lsErr})，自动回退 agy --print 单轮执行`);
-            return (await runCliFallback(available))?.response || '';
+            return await runCliFallback(available);
           }
           const fbExt = api?.getFallbackExternalBackend?.();
-          if (fbExt) return (await runExt(fbExt, true))?.response || '';
+          if (fbExt) return await runExt(fbExt, true);
           throw lsErr;
         }
       } finally {

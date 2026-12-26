@@ -6,14 +6,45 @@
  * - POST /api/qzone/config       : 保存配置并在物理总开关切换时自动触发 `RefreshMcpServers` 热插拔
  * - POST /api/qzone/test-cookie  : 一键检测 OneBot / 手动空间 Cookie 连通性与 `g_tk`
  * - POST /api/qzone/action       : 控制台手动测试读取动态、发说说、删说说或触发一次日常自主说说
+ * - GET /api/qzone/browse-history 与 /detail、POST /clear：控制台查看和清空独立巡检历史
  * - POST /api/qzone/clear-pause  : 解除风控熔断暂停
  */
+import { createHash } from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
 import { refreshClientLsOnebotMcp } from '../client-ls-runner.js';
 import { maskQzoneConfig, normalizeQzoneConfig } from '../qzone-client.js';
+import { safeFetchBuffer, looksLikeImageBuffer } from '../safe-fetch.js';
+import { mimeFromBuffer } from '../bridge/media-pipeline.js';
+
+const PHOTO_LIMIT = 1024 * 1024;
+const photoId = src => createHash('sha256').update(src).digest('hex');
+const allowPhotoHost = host => /(?:^|\.)(?:qpic\.cn|photo\.store\.qq\.com|qzone(?:pic|style)\.gtimg\.cn)$/i.test(host);
+
+// 详情返回后，重新脱敏可能让配图下标变化。只按标识核对仍可见的 URL，不接受客户端指定地址。
+async function historyPhoto(history, params, fetchImage) {
+  const runId = params.get('runId');
+  const item = params.get('item');
+  const imageId = params.get('imageId');
+  if (!runId || !/^(?:\d|1\d)$/.test(item) || !/^[a-f0-9]{64}$/.test(imageId)) return null;
+  const generation = history.generation;
+  const src = history.detail(runId)?.items[item]?.imageUrls.find(url => photoId(url) === imageId);
+  if (!src) return null;
+  const url = new URL(src);
+  if (url.protocol !== 'https:' || url.port || !allowPhotoHost(url.hostname)) return null;
+  const { buffer } = await fetchImage(src, PHOTO_LIMIT, {
+    requireImage: true, httpsOnly: true, allowPorts: [443], allowHostname: allowPhotoHost,
+    directOnly: true, followRedirects: false, signal: AbortSignal.timeout(8000),
+  });
+  if (generation !== history.generation || !history.detail(runId)?.items[item]?.imageUrls.includes(src)
+    || !Buffer.isBuffer(buffer)
+    || buffer.length > PHOTO_LIMIT || !looksLikeImageBuffer(buffer)) return null;
+  return `data:${mimeFromBuffer(buffer)};base64,${buffer.toString('base64')}`;
+}
 
 export function createQzoneRoutes(ctx) {
+  // 只保留手动请求与历史轮次的短期关联，不保留动态、模型输出或整份互动结果。
+  const receipts = new Map();
   return async function handleQzoneRoutes(req, _res, url, { readBody, sendJson }) {
     if (!url?.pathname?.startsWith('/api/qzone/')) {
       return false;
@@ -27,6 +58,10 @@ export function createQzoneRoutes(ctx) {
 
     const liveCfg = typeof ctx.getCfg === 'function' ? ctx.getCfg() : (ctx.cfg || {});
     const qCfg = normalizeQzoneConfig(liveCfg?.qzone);
+    function publicResult(action, out) {
+      if (!out || !['auto_browse_now', 'list_friend_feeds', 'friend_feeds'].includes(action)) return out;
+      return qzoneClient.browseHistory?.redactResult?.(out) ?? out;
+    }
 
     // ── 1. 智能体 / MCP 代理接口 (/api/qzone/agent/action) ───────────────────
     if (req.method === 'POST' && url.pathname === '/api/qzone/agent/action') {
@@ -123,13 +158,59 @@ export function createQzoneRoutes(ctx) {
       if (out?.ok && isPublishAction) {
         ctx.appendActivity?.(`QQ 空间发布说说：${String(out.content || '').slice(0, 40)}`);
       }
-      sendJson(out, out?.ok ? 200 : (out?.statusCode || 400), { safeError: true });
+      sendJson(publicResult(action, out), out?.ok ? 200 : (out?.statusCode || 400), { safeError: true });
       return true;
     }
 
     // ── 2. 以下管理端接口严禁智能体越权访问 ─────────────────────────────────
-    if (req.headers['x-agent-call'] !== undefined || req.headers['x-agent-token']) {
+    if (req.headers['x-agent-call'] !== undefined || req.headers['x-agent-token'] !== undefined) {
       sendJson({ ok: false, error: 'QQ 空间管理接口仅控制台管理员可用' }, 403, { safeError: true });
+      return true;
+    }
+
+    const historyPath = '/api/qzone/browse-history';
+    if (url.pathname === historyPath || url.pathname.startsWith(historyPath + '/')) {
+      _res?.setHeader?.('Cache-Control', 'no-store');
+      const history = qzoneClient.browseHistory;
+      if (!history) {
+        sendJson({ ok: false, error: '空间浏览历史尚未初始化' }, 503, { safeError: true });
+        return true;
+      }
+      try {
+        if (req.method === 'GET' && url.pathname === historyPath) {
+          const { searchParams } = url;
+          const browse = ctx.runAutonomousQzoneBrowse || qzoneClient.runAutonomousBrowse;
+          const requestId = searchParams.get('requestId');
+          const listing = history.list({
+            limit: searchParams.get('limit') ?? 15,
+            includeRaw: searchParams.get('includeRaw') === '1',
+            summaryOnly: searchParams.get('summaryOnly') === '1',
+          });
+          sendJson({
+            ok: true, running: Boolean(browse?.isRunning?.()), ...listing,
+            ...(requestId ? { receipt: receipts.get(requestId) ?? null } : {}),
+          });
+        } else if (req.method === 'GET' && url.pathname === historyPath + '/detail') {
+          const runId = url.searchParams.get('runId');
+          const run = runId && history.detail(runId);
+          if (run) {
+            for (const item of run.items) item.imageIds = item.imageUrls.map(photoId);
+            sendJson({ ok: true, run });
+          } else sendJson({ ok: false, error: runId ? '记录已清空或过期' : '缺少轮次 ID' }, runId ? 404 : 400, { safeError: true });
+        } else if (req.method === 'GET' && url.pathname === historyPath + '/image') {
+          const image = await historyPhoto(history, url.searchParams, ctx.safeFetchBuffer || safeFetchBuffer).catch(() => null);
+          if (image) sendJson({ ok: true, image });
+          else sendJson({ ok: false, error: '配图不可用' }, 404, { safeError: true });
+        } else if (req.method === 'POST' && url.pathname === historyPath + '/clear') {
+          history.clear();
+          receipts.clear();
+          sendJson({ ok: true });
+        } else {
+          sendJson({ ok: false, error: '不支持的历史操作' }, 405, { safeError: true });
+        }
+      } catch {
+        sendJson({ ok: false, error: '空间浏览历史读写失败' }, 500, { safeError: true });
+      }
       return true;
     }
 
@@ -222,8 +303,36 @@ export function createQzoneRoutes(ctx) {
           sendJson({ ok: false, error: '自主刷空间互动执行器未就绪' }, 400, { safeError: true });
           return true;
         }
-        const out = await browseFn({ force: true });
-        sendJson(out, out?.ok ? 200 : (out?.statusCode || 400), { safeError: true });
+        const id = body.requestId;
+        if (id !== undefined && (typeof id !== 'string' || !/^[a-f0-9]{32}$/.test(id))) {
+          sendJson({ ok: false, skipped: true, error: '试刷请求标识无效' }, 400, { safeError: true });
+          return true;
+        }
+        // Sidecar 断线直连时会重放同一请求。复用首次回执，不重复执行或误报为其他巡检。
+        if (id && receipts.has(id)) {
+          const receipt = receipts.get(id);
+          sendJson({ ok: true, receipt: { ...receipt } }, receipt.running ? 202 : 200);
+          return true;
+        }
+        if (id && browseFn.isRunning?.()) {
+          sendJson({ ok: false, skipped: true, statusCode: 409, error: '已有巡检正在进行，本次未启动' }, 409, { safeError: true });
+          return true;
+        }
+        const receipt = { running: true, historyRunId: null };
+        if (id) {
+          if (receipts.size >= 30) receipts.delete(receipts.keys().next().value);
+          receipts.set(id, receipt);
+        }
+        try {
+          const out = await browseFn({
+            force: true,
+            onHistorySaved(runId) { receipt.historyRunId = runId; },
+          });
+          receipt.historyRunId ??= out?.historyRunId || null;
+          sendJson(publicResult(action, out), out?.ok ? 200 : (out?.statusCode || 400), { safeError: true });
+        } finally {
+          receipt.running = false;
+        }
         return true;
       }
       const out = await qzoneClient.executeAction({
@@ -235,7 +344,7 @@ export function createQzoneRoutes(ctx) {
       if (out?.ok && action === 'publish') {
         ctx.appendActivity?.(`控制台手动发空间说说：${String(out.content || '').slice(0, 40)}`);
       }
-      sendJson(out, out?.ok ? 200 : (out?.statusCode || 400), { safeError: true });
+      sendJson(publicResult(action, out), out?.ok ? 200 : (out?.statusCode || 400), { safeError: true });
       return true;
     }
 

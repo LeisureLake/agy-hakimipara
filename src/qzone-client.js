@@ -12,6 +12,7 @@ import { createHash } from 'node:crypto';
 import os from 'node:os';
 import path from 'node:path';
 import { SENSITIVE_RE } from './sensitive.js';
+import { createQzoneBrowseHistory, safeQzoneImageUrl } from './qzone-browse-history.js';
 import { evaluateReplyGuard } from './v2-hybrid-speedup.js';
 import { getBeijingDateParts } from './douyin-watch.js';
 
@@ -282,18 +283,34 @@ function isRealQzoneFeedImageUrl(urlStr = '') {
   return true;
 }
 
-function countFeedImagesInHtml(htmlChunk = '') {
-  if (!htmlChunk) return 0;
+function feedImages(raw, htmlChunk = '') {
+  const pictures = Array.isArray(raw.pics) && raw.pics.length ? raw.pics : (Array.isArray(raw.pic) ? raw.pic : []);
   const urls = new Set();
+  function add(value) {
+    if (urls.size >= 9 || typeof value !== 'string' || !isRealQzoneFeedImageUrl(value)) return false;
+    const url = safeQzoneImageUrl(decodeHtmlEntities(value));
+    if (url) urls.add(url);
+    return Boolean(url);
+  }
+  for (const pic of pictures) {
+    if (urls.size >= 9) break;
+    if (typeof pic === 'string') add(pic);
+    else [pic?.url2, pic?.url3, pic?.smallurl, pic?.url].some(add);
+  }
+  const useHtml = !urls.size;
+  const inHtml = new Set();
   for (const m of htmlChunk.matchAll(/<img\b[^>]*>/gi)) {
     const tag = m[0];
     if (/\bclass=["'][^"']*\b(?:avatar|user-avatar|qzone-emoticon|ui-icon)\b/i.test(tag)) continue;
     const candidate = (/\b(?:data-src|orgsrc|delay-src)=["'](https?:\/\/[^"']+)["']/i.exec(tag)?.[1])
       || (/\bsrc=["'](https?:\/\/[^"']+)["']/i.exec(tag)?.[1])
       || '';
-    if (candidate && isRealQzoneFeedImageUrl(candidate)) urls.add(candidate);
+    if (candidate && isRealQzoneFeedImageUrl(candidate)) {
+      inHtml.add(candidate);
+      if (useHtml) add(candidate);
+    }
   }
-  return urls.size;
+  return { imageCount: pictures.length || inHtml.size, imageUrls: [...urls] };
 }
 
 export function parseQzoneFriendFeedsPayload(rawOrParsed, selfUin = '') {
@@ -331,9 +348,7 @@ export function parseQzoneFriendFeedsPayload(rawOrParsed, selfUin = '') {
         || /<div\b[^>]*class=["'][^"']*\btxt-box-title\b[^"']*["'][^>]*>([\s\S]*?)<\/div>/i.exec(htmlChunk);
       content = infoMatch ? stripHtmlTagsToPlain(infoMatch[1]) : '';
     }
-    const pics = Array.isArray(raw.pics) ? raw.pics : (Array.isArray(raw.pic) ? raw.pic : []);
-    const htmlImgs = htmlChunk ? countFeedImagesInHtml(htmlChunk) : 0;
-    const imageCount = pics.length > 0 ? pics.length : htmlImgs;
+    const { imageCount, imageUrls } = feedImages(raw, htmlChunk);
     const createdTime = Number(raw.createdTime ?? raw.created_time ?? raw.abstime ?? 0) || 0;
     const createTimeText = cleanShortText(raw.createTimeText || raw.createTime || raw.feedstime || '', 32);
     if (!content && imageCount === 0) return;
@@ -352,6 +367,7 @@ export function parseQzoneFriendFeedsPayload(rawOrParsed, selfUin = '') {
       createdTime,
       createTimeText,
       imageCount,
+      imageUrls,
       alreadyLiked,
       ...(unikey ? { unikey } : {}),
       ...(curkey ? { curkey } : {}),
@@ -647,6 +663,7 @@ export function createQzoneClient({
   fetchImpl = fetch,
   hasKnownTokenFragment = null,
   rememberProtectedCredential = null,
+  getHistorySecrets,
   atomicWriteJson = null,
   log = () => {},
 } = {}) {
@@ -656,6 +673,14 @@ export function createQzoneClient({
 
   let cachedCreds = null;
   let cachedCredsAt = 0;
+  const browseHistory = stateDir || rootDir ? createQzoneBrowseHistory({
+    stateDir: effectiveStateDir, hasKnownTokenFragment, log,
+    getSecrets() {
+      const cfg = getConfig() || {};
+      const manual = cfg.manualCookie ? parseQzoneCookieString(cfg.manualCookie).tokens : [];
+      return [...(getHistorySecrets?.() || []), ...manual, ...(cachedCreds?.tokens || []), cfg.webhookUrl];
+    },
+  }) : null;
 
   function createEmptyLedger(dateStr = getBeijingDateParts().dateStr) {
     return {
@@ -1220,7 +1245,7 @@ export function createQzoneClient({
       content: cleanShortText(item?.content || '', 360),
       createdTime: Number(item?.created_time) || 0,
       createTimeText: cleanShortText(item?.createTime || '', 32),
-      imageCount: Array.isArray(item?.pic) ? item.pic.length : 0,
+      ...feedImages(item || {}),
       commentCount: Math.max(0, Number(item?.cmtnum) || 0),
       comments: (Array.isArray(item?.commentlist) ? item.commentlist : []).slice(0, 5).map((c) => ({
         uin: String(c?.uin || ''),
@@ -1757,6 +1782,7 @@ export function createQzoneClient({
 
   return {
     resolveCredentials,
+    browseHistory,
     invalidateCookieCache,
     getLedgerSummary,
     clearLedgerPause,
