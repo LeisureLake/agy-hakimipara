@@ -3,6 +3,7 @@
 (function initSmallModelHub() {
   'use strict';
 
+  const byId = id => document.getElementById(id);
   var hubState = {
     loaded: false,
     saving: false,
@@ -68,7 +69,7 @@
   }
 
   function populateModelDropdown(currentSem) {
-    var sel = document.getElementById('smhModelSelect');
+    var sel = byId('smhModelSelect');
     if (!sel) return;
     var curVal = encodeModelOptionValue(currentSem);
     var catalog = collectCatalogLightModels();
@@ -101,15 +102,40 @@
   }
 
   function syncCustomOpenaiVisibility() {
-    var sel = document.getElementById('smhModelSelect');
-    var box = document.getElementById('smhOpenaiBox');
+    var sel = byId('smhModelSelect');
+    var box = byId('smhOpenaiBox');
     if (!sel || !box) return;
     box.hidden = sel.value !== 'custom-openai';
   }
 
-  var thinking = document.getElementById('smhDisableThinking');
-  var fallbackList = document.getElementById('smhFallbacks');
-  var addFallback = document.getElementById('smhAddFallback');
+  // 主备共用相同的身份规则。回显只适用于当时的地址和模型，改动后需重新勾选。
+  function bindChannel(url, model, toggle, edited) {
+    const identity = () => JSON.stringify([url?.value.trim().replace(/\/+$/, ''), model?.value.trim()]);
+    let target = identity();
+    function read() {
+      const next = identity();
+      if (target !== next) {
+        target = next;
+        if (toggle) toggle.checked = false;
+        edited?.();
+      }
+      return { baseUrl: url?.value.trim() || '', model: model?.value.trim() || '', disableThinking: toggle?.checked };
+    }
+    if (url && model) url.oninput = model.oninput = read;
+    toggle?.addEventListener('change', () => { target = identity(); edited?.(); });
+    return { read, load(baseUrl, name, disabled) {
+      if (url) url.value = baseUrl || '';
+      if (model) model.value = name || '';
+      if (toggle) toggle.checked = disabled === true;
+      target = identity();
+    } };
+  }
+
+  var primaryEdits = 0;
+  var primary = bindChannel(byId('smhOpenaiUrl'), byId('smhOpenaiModel'),
+    byId('smhDisableThinking'), () => { primaryEdits++; });
+  var fallbackList = byId('smhFallbacks');
+  var addFallback = byId('smhAddFallback');
   var fallbackEdits = 0;
   var fallbackRevision;
   var snapshotSeq = 0;
@@ -123,14 +149,12 @@
   }
 
   function appendFallback(entry) {
-    const row = document.getElementById('smhFallbackRow').content.firstElementChild.cloneNode(true);
+    const row = byId('smhFallbackRow').content.firstElementChild.cloneNode(true);
     const field = (selector) => row.querySelector(selector);
     row.dataset.id = entry.id || '';
     field('[data-enabled]').checked = entry.enabled !== false;
-    const toggle = field('[data-disable-thinking]');
-    if (toggle) toggle.checked = entry.disableThinking === true;
-    field('[type=url]').value = entry.baseUrl || '';
-    field('[type=text]').value = entry.model || '';
+    row.channel = bindChannel(field('[type=url]'), field('[type=text]'), field('[data-disable-thinking]'));
+    row.channel.load(entry.baseUrl, entry.model, entry.disableThinking);
     const key = field('[type=password]');
     const clear = field('[data-clear]');
     clear.parentElement.hidden = !entry.hasApiKey;
@@ -160,9 +184,7 @@
     return Array.from(fallbackList.children, (row, i) => {
       const id = row.dataset.id;
       const enabled = row.querySelector('[data-enabled]').checked;
-      const disableThinking = row.querySelector('[data-disable-thinking]')?.checked;
-      const baseUrl = row.querySelector('[type=url]').value.trim();
-      const model = row.querySelector('[type=text]').value.trim();
+      const { baseUrl, model, disableThinking } = row.channel.read();
       const clear = row.querySelector('[data-clear]').checked;
       const apiKey = clear ? '' : row.querySelector('[type=password]').value.trim();
       const clearApiKey = clear || (!id && !apiKey);
@@ -176,7 +198,7 @@
   }
 
   function renderStatsLine(stats) {
-    var el = document.getElementById('smhStatsSummary');
+    var el = byId('smhStatsSummary');
     if (!el) return;
     if (!stats || typeof stats !== 'object') {
       el.textContent = '暂无预判统计';
@@ -194,18 +216,20 @@
     el.textContent = parts.join(' · ');
   }
 
+  function setChk(id, val) {
+    var n = byId(id);
+    if (n) n.checked = Boolean(val);
+  }
+
+  function setVal(id, val) {
+    var n = byId(id);
+    if (n && document.activeElement !== n) n.value = String(val == null ? '' : val);
+  }
+
   function syncLegacyMirrorInputs(data) {
     if (!data) return;
     var sem = data.semanticAux || {};
     var sj = data.silenceJudge || {};
-    var setChk = function (id, val) {
-      var n = document.getElementById(id);
-      if (n) n.checked = Boolean(val);
-    };
-    var setVal = function (id, val) {
-      var n = document.getElementById(id);
-      if (n && document.activeElement !== n) n.value = String(val == null ? '' : val);
-    };
     setChk('semAuxEnabled', sem.enabled);
     setChk('semAuxSilenceLlm', sem.llmSilenceJudgeEnabled);
     setChk('semAuxSleepLlm', sem.sleepLlmEnabled);
@@ -218,7 +242,7 @@
     setVal('sjModeSelect', sj.mode || 'shadow');
     var pct = Math.round((Number(sj.threshold) || 0.45) * 100);
     setVal('sjThresholdSlider', pct);
-    var sjVal = document.getElementById('sjThresholdVal');
+    var sjVal = byId('sjThresholdVal');
     if (sjVal) sjVal.textContent = (pct / 100).toFixed(2);
   }
 
@@ -234,17 +258,16 @@
     syncCustomOpenaiVisibility();
     if (fallbackList && !fallbackEdits) loadFallbackRows(hubState.semanticAux);
 
-    var stratEl = document.getElementById('smhStrategySelect');
+    var stratEl = byId('smhStrategySelect');
     if (stratEl) {
       stratEl.value = encodeStrategyValue(hubState.silenceJudge, hubState.semanticAux);
     }
 
-    var urlEl = document.getElementById('smhOpenaiUrl');
-    if (urlEl && document.activeElement !== urlEl) urlEl.value = hubState.semanticAux.openaiBaseUrl || '';
-    var modEl = document.getElementById('smhOpenaiModel');
-    if (modEl && document.activeElement !== modEl) modEl.value = hubState.semanticAux.openaiChatModel || '';
-    if (thinking) thinking.checked = hubState.semanticAux.disableThinking === true;
-    var keyEl = document.getElementById('smhOpenaiKey');
+    if (!primaryEdits) {
+      const sem = hubState.semanticAux;
+      primary.load(sem.openaiBaseUrl, sem.openaiChatModel, sem.disableThinking);
+    }
+    var keyEl = byId('smhOpenaiKey');
     if (keyEl) {
       keyEl.placeholder = hubState.semanticAux.hasOpenaiApiKey
         ? '已保存密钥（留空保持不变，不填则自动复用主 API Key）'
@@ -252,21 +275,16 @@
     }
 
     var thPct = Math.round((Number(hubState.silenceJudge.threshold) || 0.45) * 100);
-    var thSlider = document.getElementById('smhThresholdSlider');
-    var thLabel = document.getElementById('smhThresholdVal');
-    if (thSlider && document.activeElement !== thSlider) thSlider.value = String(thPct);
+    var thLabel = byId('smhThresholdVal');
+    setVal('smhThresholdSlider', thPct);
     if (thLabel) thLabel.textContent = (thPct / 100).toFixed(2);
 
-    var cleanup = document.getElementById('smhCleanupSemantic');
-    if (cleanup) cleanup.checked = hubState.semanticAux.deleteCompletedSemanticTurn === true;
-    var chkSleep = document.getElementById('smhTaskSleepChk');
-    if (chkSleep) chkSleep.checked = Boolean(hubState.tasks.sleepLlmEnabled);
-    var chkRoll = document.getElementById('smhTaskRolloverChk');
-    if (chkRoll) chkRoll.checked = Boolean(hubState.tasks.rolloverAutoSummary);
-    var chkAff = document.getElementById('smhTaskAffectionChk');
-    if (chkAff) chkAff.checked = Boolean(hubState.tasks.affectionAutoBg);
+    setChk('smhCleanupSemantic', hubState.semanticAux.deleteCompletedSemanticTurn === true);
+    setChk('smhTaskSleepChk', hubState.tasks.sleepLlmEnabled);
+    setChk('smhTaskRolloverChk', hubState.tasks.rolloverAutoSummary);
+    setChk('smhTaskAffectionChk', hubState.tasks.affectionAutoBg);
 
-    var hintEl = document.getElementById('smhCurrentModelHint');
+    var hintEl = byId('smhCurrentModelHint');
     if (hintEl) {
       if (!hubState.semanticAux.enabled) {
         hintEl.textContent = '当前：未启用小模型（零额外 Token 开销，水话过滤走纯本地规则打分）。';
@@ -293,9 +311,9 @@
   }
 
   function buildSavePayloadFromDom() {
-    var modelVal = document.getElementById('smhModelSelect')?.value || 'off';
-    var stratVal = document.getElementById('smhStrategySelect')?.value || 'hybrid_active';
-    var thPct = Number(document.getElementById('smhThresholdSlider')?.value || 45);
+    var modelVal = byId('smhModelSelect')?.value || 'off';
+    var stratVal = byId('smhStrategySelect')?.value || 'hybrid_active';
+    var thPct = Number(byId('smhThresholdSlider')?.value || 45);
     var threshold = Math.min(0.85, Math.max(0.15, Number((thPct / 100).toFixed(2))));
 
     if (modelVal === 'reselect') throw new Error('请先重新选择小模型或本地规则');
@@ -335,23 +353,24 @@
       llmSilenceJudgeEnabled = true;
     }
 
-    var sleepChk = Boolean(document.getElementById('smhTaskSleepChk')?.checked);
-    var rollChk = Boolean(document.getElementById('smhTaskRolloverChk')?.checked);
-    var affChk = Boolean(document.getElementById('smhTaskAffectionChk')?.checked);
+    var sleepChk = Boolean(byId('smhTaskSleepChk')?.checked);
+    var rollChk = Boolean(byId('smhTaskRolloverChk')?.checked);
+    var affChk = Boolean(byId('smhTaskAffectionChk')?.checked);
 
     var semPatch = {
       enabled: semEnabled,
       backend: backend,
       antigravityModel: agyModel,
       llmSilenceJudgeEnabled: llmSilenceJudgeEnabled,
-      deleteCompletedSemanticTurn: document.getElementById('smhCleanupSemantic')?.checked === true,
+      deleteCompletedSemanticTurn: byId('smhCleanupSemantic')?.checked === true,
       sleepLlmEnabled: sleepChk,
     };
     if (backend === 'openai-compatible') {
-      semPatch.openaiBaseUrl = document.getElementById('smhOpenaiUrl')?.value?.trim() || '';
-      semPatch.openaiChatModel = document.getElementById('smhOpenaiModel')?.value?.trim() || '';
-      if (thinking) semPatch.disableThinking = thinking.checked;
-      var k = document.getElementById('smhOpenaiKey')?.value?.trim() || '';
+      const channel = primary.read();
+      semPatch.openaiBaseUrl = channel.baseUrl;
+      semPatch.openaiChatModel = channel.model;
+      if (channel.disableThinking !== undefined) semPatch.disableThinking = channel.disableThinking;
+      var k = byId('smhOpenaiKey')?.value?.trim() || '';
       if (k) semPatch.openaiApiKey = k;
     }
 
@@ -374,10 +393,11 @@
     if (typeof api !== 'function' || hubState.saving) return;
     hubState.saving = true;
     snapshotSeq++;
-    var statusMsg = document.getElementById('smhSaveStatus');
+    var statusMsg = byId('smhSaveStatus');
     if (statusMsg) statusMsg.textContent = '保存中…';
     try {
       var payload = buildSavePayloadFromDom();
+      var primaryVersion = primaryEdits;
       var edits = fallbackEdits;
       var draftError = '';
       // 任务开关和预判设置独立保存。只有明确点击保存或测速才提交备用地址。
@@ -394,15 +414,19 @@
       }
       var res = await api('/api/small-model-hub', 'POST', payload);
       if (!res?.ok) throw new Error(res?.error || '未能保存配置');
-      var keyEl = document.getElementById('smhOpenaiKey');
+      var keyEl = byId('smhOpenaiKey');
       if (keyEl) keyEl.value = '';
       if (payload.semanticAux.openaiFallbacks) {
         fallbackRevision = res.semanticAux.openaiFallbacksRevision;
         if (edits === fallbackEdits) fallbackEdits = 0;
       }
+      var sentPrimary = payload.semanticAux.backend === 'openai-compatible';
+      if (sentPrimary && primaryVersion === primaryEdits) primaryEdits = 0;
       applyHubSnapshotToDom(res);
-      if (fallbackEdits) {
-        var pending = '其他设置已生效，备用列表未保存' + draftError;
+      var pendingPrimary = sentPrimary && primaryEdits;
+      if (fallbackEdits || pendingPrimary) {
+        var pending = '其他设置已生效' + (fallbackEdits ? '，备用列表未保存' + draftError : '')
+          + (pendingPrimary ? '，主通道修改未保存' : '');
         if (statusMsg) statusMsg.textContent = pending;
         if (typeof showConsoleToast === 'function') showConsoleToast(pending);
         return false;
@@ -423,7 +447,7 @@
   }
 
   function bindSmallModelHubEvents() {
-    var panel = document.getElementById('smallModelHubPanel');
+    var panel = byId('smallModelHubPanel');
     if (!panel || panel.dataset.smhBound === '1') return;
     panel.dataset.smhBound = '1';
     addFallback?.addEventListener('click', function () {
@@ -433,13 +457,13 @@
       updateFallbackOrder();
       fallbackList.lastElementChild.querySelector('[type=url]').focus();
     });
-    document.getElementById('smhReloadFallbacks')?.addEventListener('click', async function () {
+    byId('smhReloadFallbacks')?.addEventListener('click', async function () {
       if (hubState.saving) return;
       const edits = fallbackEdits;
       if (edits && !await uiConfirm('放弃未保存的备用模型草稿并重载最新列表？')) return;
       if (hubState.saving || edits !== fallbackEdits) return;
       const seq = ++snapshotSeq;
-      const status = document.getElementById('smhSaveStatus');
+      const status = byId('smhSaveStatus');
       try {
         const res = await api('/api/small-model-hub');
         if (seq !== snapshotSeq || edits !== fallbackEdits) return;
@@ -452,10 +476,10 @@
       }
     });
 
-    document.getElementById('smhModelSelect')?.addEventListener('change', function () {
+    byId('smhModelSelect')?.addEventListener('change', function () {
       syncCustomOpenaiVisibility();
       var val = this.value;
-      var stratEl = document.getElementById('smhStrategySelect');
+      var stratEl = byId('smhStrategySelect');
       // 选了具体小模型且原先在纯规则档时，顺手切到省流推荐档；选了不使用小模型且原先在小模型档时，回退纯规则档
       if (val !== 'off' && stratEl && stratEl.value === 'rule_active') {
         stratEl.value = 'hybrid_active';
@@ -467,31 +491,31 @@
       }
     });
 
-    document.getElementById('smhStrategySelect')?.addEventListener('change', function () {
+    byId('smhStrategySelect')?.addEventListener('change', function () {
       void saveSmallModelHub('✅ 唤醒预判范围已更新');
     });
 
-    document.getElementById('smhThresholdSlider')?.addEventListener('input', function () {
-      var lbl = document.getElementById('smhThresholdVal');
+    byId('smhThresholdSlider')?.addEventListener('input', function () {
+      var lbl = byId('smhThresholdVal');
       if (lbl) lbl.textContent = (Number(this.value || 45) / 100).toFixed(2);
     });
-    document.getElementById('smhThresholdSlider')?.addEventListener('change', function () {
+    byId('smhThresholdSlider')?.addEventListener('change', function () {
       void saveSmallModelHub('✅ 预判严格度已更新');
     });
 
     ['smhCleanupSemantic', 'smhTaskSleepChk', 'smhTaskRolloverChk', 'smhTaskAffectionChk'].forEach(function (cid) {
-      document.getElementById(cid)?.addEventListener('change', function () {
+      byId(cid)?.addEventListener('change', function () {
         void saveSmallModelHub('✅ 小模型后台任务开关已同步');
       });
     });
 
-    document.getElementById('smhOpenaiSaveBtn')?.addEventListener('click', function () {
+    byId('smhOpenaiSaveBtn')?.addEventListener('click', function () {
       void saveSmallModelHub('✅ 自定义小模型 API 已保存生效', 'save');
     });
 
-    document.getElementById('smhTestBtn')?.addEventListener('click', async function () {
+    byId('smhTestBtn')?.addEventListener('click', async function () {
       if (typeof api !== 'function') return;
-      var statusMsg = document.getElementById('smhSaveStatus');
+      var statusMsg = byId('smhSaveStatus');
       try {
         if (!await saveSmallModelHub('', 'test')) return;
         if (statusMsg) statusMsg.textContent = '测速中…';
@@ -511,7 +535,7 @@
       }
     });
 
-    document.getElementById('smhResetStatsBtn')?.addEventListener('click', async function () {
+    byId('smhResetStatsBtn')?.addEventListener('click', async function () {
       if (typeof api !== 'function' || hubState.saving) return;
       var seq = ++snapshotSeq;
       try {
@@ -529,7 +553,7 @@
         var ovBtn = document.querySelector('#mainNav .nav-item[data-view="overview"]');
         if (ovBtn && typeof ovBtn.click === 'function') ovBtn.click();
         setTimeout(function () {
-          var target = document.getElementById('smallModelHubPanel');
+          var target = byId('smallModelHubPanel');
           if (target && typeof target.scrollIntoView === 'function') {
             target.scrollIntoView({ behavior: 'smooth', block: 'center' });
           }
@@ -539,7 +563,7 @@
   }
 
   window.updateSmallModelCatalog = function () {
-    var value = document.getElementById('smhModelSelect')?.value || 'off';
+    var value = byId('smhModelSelect')?.value || 'off';
     if (value === 'reselect') return populateModelDropdown(hubState.semanticAux);
     populateModelDropdown({ enabled: value !== 'off', backend: value === 'custom-openai' ? 'openai-compatible' : 'antigravity', antigravityModel: value.slice(4) });
   };
