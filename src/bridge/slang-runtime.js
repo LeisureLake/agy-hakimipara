@@ -14,9 +14,17 @@ import {
   parseExtractionJson,
   normalizeSlangScope,
   slangScopeVisible,
+  shouldReinferSlangEntry,
+  parseInlineSlangTeaching,
+  upsertSlangEntry,
   SLANG_STATUS,
+  SLANG_KIND,
   SLANG_MAX_ENTRIES,
 } from '../slang-learner.js';
+import { HIGH_RISK_SLANG_RE } from '../slang-packs.js';
+import { SENSITIVE_RE } from '../sensitive.js';
+import { createSlangVectorIndex } from '../slang-vector-index.js';
+import { createMemeWikiStore } from '../meme-wiki-store.js';
 import { evaluateSlangReaction } from '../turn-micro-tactics.js';
 import { isOnDemandPromptProfile, resolvePromptProfileFromConfig } from '../prompt-profile.js';
 
@@ -47,12 +55,20 @@ export function createSlangRuntime({
   canonicalV2Key,
   getSocialV2State,
   maybeQueueSlangResearch,
+  semanticAux = null,
   readJsonSafe,
   atomicWriteJson,
   log,
 }) {
   let slangTaskChain = Promise.resolve();
   let nextLearnerWaiterId = 0;
+  const slangVectorIndex = createSlangVectorIndex({ stateDir: STATE_DIR, getCfg, semanticAux });
+  let memeWikiStore = null;
+  try {
+    memeWikiStore = createMemeWikiStore({ stateDir: STATE_DIR || '', lazyFile: true });
+  } catch (error) {
+    log?.('初始化离线梗百科底库失败（已降级跳过）:', error?.message ?? error);
+  }
 
   function saveSlangStore() {
     if (!getSlangStoreWritable()) {
@@ -64,6 +80,9 @@ export function createSlangRuntime({
       if (result?.dropped > 0) {
         setSlangEntries(result.entries);
         log(`黑话库超过 ${SLANG_MAX_ENTRIES} 条上限，已按「已确认优先」丢弃 ${result.dropped} 条最不活跃的词条`);
+      }
+      if (semanticAux && getCfg()?.semanticAux?.embeddingEnabled === true) {
+        void slangVectorIndex.syncMissingSlangEmbeddings(getSlangEntries(), { maxPerRun: 30 }).catch(() => {});
       }
     } catch (error) {
       log('保存黑话库失败:', error?.message ?? error);
@@ -222,11 +241,24 @@ export function createSlangRuntime({
       const researchCandidates = researchable.filter((entry) => (
         !String(entry.meaning || '').trim() && entry.count >= minThreshold && entry.count > entry.lastInferenceCount
       ));
+      const queuedIds = new Set(researchCandidates.map((e) => e.id || e.content));
+      const reinferCandidates = [];
+      for (const entry of getSlangEntries() || []) {
+        if (!entry || !slangScopeVisible(entry.scope, scope)) continue;
+        const k = entry.id || entry.content;
+        if (queuedIds.has(k)) continue;
+        if (entry.count >= minThreshold && shouldReinferSlangEntry(entry)) {
+          reinferCandidates.push(entry);
+          queuedIds.add(k);
+          if (reinferCandidates.length >= 3) break;
+        }
+      }
+      const allResearchCandidates = [...researchCandidates, ...reinferCandidates];
       discardExtractedSlangMessages(key, messages);
       if (added || updated) saveSlangStore();
-      log(`黑话提取：${key} 新增 ${added} 条，更新 ${updated} 条`);
-      if (researchCandidates.length) {
-        maybeQueueSlangResearch(researchCandidates);
+      log(`黑话提取：${key} 新增 ${added} 条，更新 ${updated} 条${reinferCandidates.length ? `，触发阶梯纠偏重修 ${reinferCandidates.length} 条` : ''}`);
+      if (allResearchCandidates.length) {
+        maybeQueueSlangResearch(allResearchCandidates);
       }
     } catch (error) {
       const errMsg = String(error?.message ?? error);
@@ -257,13 +289,63 @@ export function createSlangRuntime({
     queueSlangTask(() => runSlangExtraction(key));
   }
 
-  function feedSlangWindow(key, sender, plainContent) {
+  function tryCaptureInlineSlangTeaching(key, rawText, { sender = '', isOwner = false } = {}) {
+    const cfg = getCfg();
+    if (cfg.slang?.enabled === false) return { captured: false };
+    const parsed = parseInlineSlangTeaching(rawText);
+    const term = String(parsed?.content ?? parsed?.term ?? '').trim();
+    if (!parsed || !term) return { captured: false };
+    const combinedCheck = `${term} ${parsed.meaning || ''} ${parsed.replyHint || ''}`;
+    if (HIGH_RISK_SLANG_RE.test(combinedCheck) || SENSITIVE_RE.test(combinedCheck)) {
+      return { captured: false, blocked: true };
+    }
+    const scope = normalizeSlangScope(canonicalV2Key(key) || key);
+    const entries = getSlangEntries();
+    const evidenceText = truncateText(String(rawText || '').trim(), 200);
+    const existing = entries.find((e) => (
+      String(e?.content || '').trim().toLowerCase() === term.toLowerCase()
+      && normalizeSlangScope(e?.scope) === scope
+    ));
+    if (isOwner) {
+      const { entry } = upsertSlangEntry(entries, term, {
+        meaning: parsed.meaning,
+        usage: parsed.usage || '',
+        kind: parsed.kind || SLANG_KIND.TERM,
+        replyHint: parsed.replyHint || '',
+        status: SLANG_STATUS.CONFIRMED,
+        source: 'manual',
+        scope,
+        evidence: [{ text: evidenceText }],
+      });
+      saveSlangStore();
+      log?.(`[slang-teach] 主人现场教学已入库 (${scope}): ${term} (${parsed.kind})`);
+      return { captured: true, confirmed: true, entry };
+    }
+    if (existing && existing.status === SLANG_STATUS.CONFIRMED && existing.source === 'manual') {
+      return { captured: false, protected: true };
+    }
+    const { entry } = upsertSlangEntry(entries, term, {
+      meaning: existing?.meaning || parsed.meaning,
+      usage: existing?.usage || parsed.usage || '',
+      kind: existing?.kind || parsed.kind || SLANG_KIND.TERM,
+      replyHint: existing?.replyHint || parsed.replyHint || '',
+      status: existing?.status === SLANG_STATUS.CONFIRMED ? SLANG_STATUS.CONFIRMED : SLANG_STATUS.CANDIDATE,
+      source: existing?.source || 'ai',
+      scope,
+      evidence: [{ text: sender ? `${sender}: ${evidenceText}` : evidenceText }],
+    });
+    saveSlangStore();
+    return { captured: true, confirmed: false, entry };
+  }
+
+  function feedSlangWindow(key, sender, plainContent, opts = undefined) {
     const cfg = getCfg();
     if (cfg.slang?.enabled === false) return;
     if (!key || !plainContent || typeof plainContent !== 'string') return;
     const text = plainContent.trim();
     if (!text || text.startsWith('/')) return;
     if (/进入角色扮演|退出角色扮演|切换角色|设置角色|改角色|换角色|关闭角色扮演|开启角色扮演/.test(text)) return;
+    tryCaptureInlineSlangTeaching(key, text, { sender, isOwner: Boolean(opts?.isOwner) });
     if (!slangWindows.has(key)) slangWindows.set(key, []);
     const win = slangWindows.get(key);
     win.push({ sender: String(sender || '未知'), text: truncateText(text, 200), time: Date.now() });
@@ -292,6 +374,8 @@ export function createSlangRuntime({
       usage: e?.usage ?? '',
       example: e?.example ?? '',
       risk: e?.risk ?? '',
+      kind: e?.kind === SLANG_KIND.CALL_RESPONSE ? SLANG_KIND.CALL_RESPONSE : SLANG_KIND.TERM,
+      replyHint: e?.replyHint ?? '',
       status: e?.status ?? SLANG_STATUS.CANDIDATE,
       source: e?.source ?? 'ai',
       count: Number(e?.count) || 0,
@@ -392,13 +476,28 @@ export function createSlangRuntime({
         : isOnDemandPromptProfile(resolvePromptProfileFromConfig(cfg));
       const hasExplicitCtx = Boolean(opts && typeof opts === 'object' && Object.prototype.hasOwnProperty.call(opts, 'contextQuery'));
       const contextQuery = hasExplicitCtx ? String(opts.contextQuery ?? '') : (matchOnly ? '' : String(promptText ?? ''));
+      const vectorScores = contextQuery ? slangVectorIndex.getSlangVectorScoresSync(contextQuery) : null;
+      if (contextQuery && !vectorScores && semanticAux && cfg.semanticAux?.embeddingEnabled === true) {
+        void slangVectorIndex.querySlangVectorScores(contextQuery).catch(() => {});
+      }
       const block = buildSlangContext(getSlangEntries(), cfg.slang?.injectMax ?? 8, currentKey, {
         contextQuery,
         matchOnly,
+        ...(vectorScores ? { vectorScores } : {}),
         ...(opts && typeof opts === 'object' && typeof opts.rng === 'function' ? { rng: opts.rng } : {}),
         ...(opts && typeof opts === 'object' && opts.nowMs !== undefined ? { nowMs: opts.nowMs } : {}),
       });
       if (block) parts.push(block);
+      if (contextQuery && memeWikiStore) {
+        try {
+          const blockLower = String(block || '').toLowerCase();
+          const wikiHits = memeWikiStore.lookupMemeWiki(contextQuery, { limit: 2 })
+            .filter((item) => item?.term && !blockLower.includes(`「${String(item.term).toLowerCase()}」`));
+          if (wikiHits.length > 0) {
+            parts.push('【离线梗百科参考】\n' + wikiHits.map((item) => `- 「${item.term}」：${item.meaning}${item.usage ? `（用法：${item.usage}）` : ''}`).join('\n'));
+          }
+        } catch {}
+      }
     }
     return parts.join('\n\n') + '\n\n' + promptText;
   }
@@ -411,6 +510,7 @@ export function createSlangRuntime({
     waitLearnerTurn,
     runSlangExtraction,
     maybeQueueSlangExtraction,
+    tryCaptureInlineSlangTeaching,
     feedSlangWindow,
     allowSlangSubmit,
     publicSlangEntry,
@@ -418,5 +518,7 @@ export function createSlangRuntime({
     withSlangContext,
     recordSlangUsedOnSendV2,
     observeIncomingSlangReactionV2,
+    slangVectorIndex,
+    memeWikiStore,
   };
 }

@@ -546,7 +546,7 @@ export function createIncomingCommandAndChatHandler({
         appendActivity(`${key} [trpg] 大成功/大失败触发 AI 人设吐槽唤醒`);
         return;
       }
-      if (kind === 'group') feedSlangWindow(key, sender, plainContent);
+      if (kind === 'group') feedSlangWindow(key, sender, plainContent, { isOwner });
       if (isGroupMutedNow(key)) {
         globalThis.__hakimiDecisionTrace?.record?.({ key, category: 'wake', outcome: 'blocked', stage: 'group_muted', reason: '群禁言退避中，消息仅记录不唤醒', detail: textContent.slice(0, 80), actionHint: { label: '查看群聊与权限', view: 'sessions', targetId: 'section-sessions' } });
         appendActivity(`${key} [reserved2] 群禁言退避中，消息仅记录不唤醒：${textContent.slice(0, 60)}`);
