@@ -293,12 +293,29 @@ try {
   for (const row of rollback.entries) if (row.category === 'qzone') row.category = 'note';
   const rollbackPath = path.join(tmpDir, 'rollback.json');
   fs.writeFileSync(rollbackPath, JSON.stringify(rollback));
+  fs.copyFileSync(`${isolatedPath}.qzone-key`, `${rollbackPath}.qzone-key`);
   const restored = createSharedMemoryStore({ filePath: rollbackPath });
   assert.deepEqual(restored.query({ canReadOwner: true, category: 'qzone' }).items, beforeRollback);
   restored.updateById(manual.data.entry.id, { category: 'note' }, { canWriteOwner: true });
   assert.equal(createSharedMemoryStore({ filePath: rollbackPath }).query({ canReadOwner: true, category: 'note' }).totalVisible, 2);
   assert.equal((await call(clearSpace, { category: 'qzone', visibility: 'all' })).data.removedCount, 3);
   assert.deepEqual(scoped.query({ canReadOwner: true }).items, [owner.entry]);
+
+  // Old ordinary notes can deliberately use the old custom source prefix, or carry a bogus/borrowed newer tag.
+  const signedSource = rollback.entries.find(row => row.id === manual.data.entry.id).source;
+  const forgedPath = path.join(tmpDir, 'forged-qzone-marker.json');
+  const ordinaryNotes = [
+    { ...owner.entry, id: 'sm_oldcustom1', source: 'qzone:v1:ordinary', category: 'note' },
+    { ...owner.entry, id: 'sm_oldcustom2', source: 'qzone:v2:0000000000000000:ordinary', category: 'note' },
+    { ...owner.entry, id: 'sm_oldcustom3', source: signedSource, category: 'note' },
+  ];
+  fs.writeFileSync(forgedPath, JSON.stringify({ entries: ordinaryNotes }));
+  fs.copyFileSync(`${isolatedPath}.qzone-key`, `${forgedPath}.qzone-key`);
+  const forged = createSharedMemoryStore({ filePath: forgedPath });
+  assert.equal(forged.query({ canReadOwner: true, category: 'qzone' }).totalVisible, 0);
+  assert.equal(forged.clear({ canWriteOwner: true, category: 'qzone' }).removedCount, 0);
+  const retained = forged.query({ canReadOwner: true, category: 'note' }).items;
+  assert.deepEqual(retained.map(row => row.source).sort(), ordinaryNotes.map(row => row.source).sort());
 
   // 10. 损坏 JSON 文件自动留存 .corrupt.*.bak 备份，绝不静默覆盖丢数据
   const corruptFile = path.join(tmpDir, 'corrupt-mem.json');

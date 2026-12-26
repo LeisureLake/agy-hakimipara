@@ -1173,7 +1173,8 @@ export function createQzoneBrowseRunner({
       const alreadySent = type => qzoneClient.hasFeedInteraction?.(type, feed.tid, feed.uin, nowMs);
       const alreadyCommented = alreadySent('comment')
         || qzoneClient.hasAutonomousCommentAttempt?.(feed.tid, feed.uin, '', nowMs);
-      if ((decision === 'like' || decision === 'comment') && !alreadyCommented && !feed.alreadyLiked && !alreadySent('like')) {
+      let likePending = false;
+      if ((decision === 'like' || decision === 'comment') && !feed.alreadyLiked && !alreadySent('like')) {
         const likeOut = await qzoneClient.likeFeed({
           tid: feed.tid,
           targetUin: feed.uin,
@@ -1185,7 +1186,7 @@ export function createQzoneBrowseRunner({
           actions.push({ type: 'like', tid: feed.tid, uin: feed.uin, nickname: feed.nickname || '' });
         }
         if (likeOut?.paused || paused()) return summary(true);
-        if (!likeOut?.ok) continue;
+        if (!likeOut?.ok) likePending = true;
       }
 
       if (decision === 'comment' && commentText && !alreadyCommented) {
@@ -1204,6 +1205,9 @@ export function createQzoneBrowseRunner({
         }
       }
 
+      // A rejected like must neither block an independently authorized comment
+      // nor mark the pending like as read. The comment reservation prevents repeats.
+      if (likePending) continue;
       qzoneClient.markFeedSeen(feed.tid, feed.uin, nowMs);
       if (judged && qCfg.recordSightingsToSharedMemory && livePolicy(feed.uin)?.recordSightingsToSharedMemory
         && typeof sharedMemory?.upsert === 'function') {

@@ -158,6 +158,22 @@ test('真实通道探测区分客户端、CLI 和外部回退，离线不扣重�
   await f.run();
   assert.deepEqual(f.events, ['like', 'seen']);
   assert.doesNotMatch(f.logs.join('\n'), /小明|失恋/);
+  const pathKey = Object.keys(process.env).find(k => k.toUpperCase() === 'PATH') || 'PATH';
+  const originalPath = process.env[pathKey];
+  try {
+    process.env[pathKey] = root;
+    fs.writeFileSync(path.join(root, process.platform === 'win32' ? 'agy.exe' : 'agy'), '#!/bin/sh\nexit 0\n', { mode: 0o700 });
+    cfg.agy.binaryPath = 'agy';
+    for (const mode of ['agy-cli', 'auto']) {
+      cfg.agy.backendMode = mode;
+      assert.equal(await isChatReady({ force: true }), true);
+    }
+    cfg.agy.binaryPath = 'antigravity';
+    assert.equal(await isChatReady({ force: true }), false);
+  } finally {
+    if (originalPath === undefined) delete process.env[pathKey];
+    else process.env[pathKey] = originalPath;
+  }
   cfg.agy.binaryPath = missing;
   external = true;
   assert.equal(await isChatReady(), true);
@@ -405,7 +421,7 @@ test('一级评论跟踪已落盘而已读尚未保存时重启，不对同一�
     client: { hasFeedInteraction: reloaded.hasFeedInteraction },
   });
   const result = await f.run();
-  assert.deepEqual(result.actions.map(a => [a.type, a.uin]), [['like', nextFeed.uin], ['comment', nextFeed.uin]]);
+  assert.deepEqual(result.actions.map(a => [a.type, a.uin]), [['like', feed.uin], ['like', nextFeed.uin], ['comment', nextFeed.uin]]);
   assert.equal(f.seen.size, 2);
 });
 
@@ -518,4 +534,33 @@ test('自主评论预留无法原子落盘时不发请求，修复存储后可�
   fail = false;
   assert.equal((await client.commentFeed(payload, nowMs)).ok, true);
   assert.equal(sent, 1);
+});
+
+
+test('点赞拒绝不阻止独立评论，保留未读后重试点赞且不重复评论', async () => {
+  let likes = 0, comments = 0;
+  const records = new Set();
+  const f = fixture({ judge: () => ({ decision: 'comment', comment: '好漂亮' }), client: {
+    likeFeed: async () => { likes++; if (likes === 1) return { ok: false }; records.add('like'); return { ok: true }; },
+    commentFeed: async () => { comments++; records.add('comment'); return { ok: true }; },
+    hasFeedInteraction: type => records.has(type),
+  } });
+  const first = await f.run();
+  assert.equal(first.liked, 0);
+  assert.equal(first.commented, 1);
+  assert.equal(f.seen.size, 0);
+  const second = await f.run();
+  assert.equal(second.liked, 1);
+  assert.equal(second.commented, 0);
+  assert.equal(f.seen.size, 1);
+  assert.equal(comments, 1);
+  assert.equal(likes, 2);
+});
+
+test('已有独立评论不阻止模型选中的点赞', async () => {
+  const f = fixture({ judge: () => ({ decision: 'like' }), client: {
+    hasFeedInteraction: type => type === 'comment',
+  } });
+  assert.equal((await f.run()).liked, 1);
+  assert.deepEqual(f.events, ['like', 'seen']);
 });

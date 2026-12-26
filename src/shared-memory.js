@@ -27,12 +27,17 @@ function normalizeCategory(category, source, fallback) {
   return source === 'qzone_plaza' && value === 'group_fun' ? 'qzone' : value;
 }
 
-// 旧 Bridge 会把未知分类保存为 note，且只保留既有字段。仅在磁盘上给空间来源加标记，
-// 读出时还原真实来源。保留旧版的 48 字上限，不截断自定义来源，也不猜测未标记的 note。
-const QZONE_SOURCE_PREFIX = 'qzone:v1:';
-function entryForDisk(entry) {
-  if (entry.category !== 'qzone' || entry.source.length + QZONE_SOURCE_PREFIX.length > 48) return entry;
-  return { ...entry, source: QZONE_SOURCE_PREFIX + entry.source };
+// 旧 Bridge 把未知分类归为 note；自定义 source 不能用可由旧版任填的前缀来判定归类。
+// 新标记由本账本独立随机密钥签名，只有匹配 ID、内容、可见层及真实来源的旧 note 才恢复 qzone。
+const QZONE_SOURCE_PREFIX = 'qzone:v2:';
+function qzoneSourceTag(entry, key) {
+  return crypto.createHmac('sha256', key).update(JSON.stringify([entry.id, entry.content, entry.visibility, entry.source])).digest('hex').slice(0, 16);
+}
+function entryForDisk(entry, key) {
+  if (entry.category !== 'qzone' || !key) return entry;
+  const source = QZONE_SOURCE_PREFIX + qzoneSourceTag(entry, key) + ':' + entry.source;
+  // 旧 writer 最多保留 48 字；不可截断自定义来源，更不能误归旧 note。
+  return source.length <= 48 ? { ...entry, source } : entry;
 }
 
 export const DEFAULT_SHARED_MEMORY_CONFIG = Object.freeze({
@@ -74,14 +79,16 @@ function cleanText(raw, maxLen = 360, { untrusted = false } = {}) {
   return s.slice(0, maxLen);
 }
 
-function normalizeEntry(raw) {
+function normalizeEntry(raw, markerKey) {
   if (!raw || typeof raw !== 'object') return null;
   const content = cleanText(raw.content, 360);
   if (!content) return null;
   const visibility = raw.visibility === 'public' ? 'public' : 'owner';
   const storedSource = cleanText(raw.source || 'desktop', 48) || 'desktop';
-  const tagged = storedSource.startsWith(QZONE_SOURCE_PREFIX) && ['qzone', 'note'].includes(raw.category);
-  const source = tagged ? storedSource.slice(QZONE_SOURCE_PREFIX.length) : storedSource;
+  const tagMatch = /^qzone:v2:([0-9a-f]{16}):(.+)$/.exec(storedSource);
+  const tagged = markerKey && tagMatch && ['qzone', 'note'].includes(raw.category)
+    && qzoneSourceTag({ id: raw.id, content, visibility, source: tagMatch[2] }, markerKey) === tagMatch[1];
+  const source = tagged ? tagMatch[2] : storedSource;
   const category = tagged ? 'qzone' : normalizeCategory(raw.category, source, 'note');
   const createdAt = Number.isFinite(Number(raw.createdAt)) && Number(raw.createdAt) > 0 ? Number(raw.createdAt) : Date.now();
   const updatedAt = Number.isFinite(Number(raw.updatedAt)) && Number(raw.updatedAt) > 0 ? Number(raw.updatedAt) : createdAt;
@@ -103,6 +110,20 @@ export function createSharedMemoryStore({ filePath, getConfig = () => DEFAULT_SH
   if (!filePath) throw new Error('shared-memory filePath is required');
 
   let cache = null;
+  // Kept beside the ledger so old versions cannot overwrite migration provenance.
+  const markerKeyPath = `${filePath}.qzone-key`;
+  function loadMarkerKey(create = false) {
+    try {
+      if (create && !fs.existsSync(markerKeyPath)) {
+        const bytes = crypto.randomBytes(32);
+        try { fs.writeFileSync(markerKeyPath, bytes, { mode: 0o600, flag: 'wx' }); }
+        catch (err) { if (err?.code !== 'EEXIST') throw err; }
+      }
+      const stat = fs.lstatSync(markerKeyPath);
+      if (!stat.isFile() || stat.isSymbolicLink() || stat.size !== 32) return null;
+      return fs.readFileSync(markerKeyPath);
+    } catch { return null; } // Missing/invalid provenance must never migrate a normal note.
+  }
   /** 群聊来源写入限频窗口：source -> number[] (timestamps) */
   const groupWriteBuckets = new Map();
   const GROUP_WRITE_WINDOW_MS = 180_000;
@@ -117,7 +138,8 @@ export function createSharedMemoryStore({ filePath, getConfig = () => DEFAULT_SH
       }
       const raw = JSON.parse(fs.readFileSync(filePath, 'utf8').replace(/^\uFEFF/, ''));
       const list = Array.isArray(raw?.entries) ? raw.entries : (Array.isArray(raw) ? raw : []);
-      cache = list.map(normalizeEntry).filter(Boolean);
+      const markerKey = loadMarkerKey();
+      cache = list.map(raw => normalizeEntry(raw, markerKey)).filter(Boolean);
     } catch {
       // 若磁盘原文件非空但 JSON 损坏，先自动留存备份，绝不静默覆盖丢失用户原有记忆
       try {
@@ -136,10 +158,11 @@ export function createSharedMemoryStore({ filePath, getConfig = () => DEFAULT_SH
       throw new Error('拒绝写入符号链接文件');
     }
     const tmp = `${filePath}.${process.pid}.${crypto.randomBytes(3).toString('hex')}.tmp`;
+    const markerKey = loadMarkerKey(entries.some(e => e.category === 'qzone'));
     try {
       fs.writeFileSync(
         tmp,
-        `${JSON.stringify({ version: 1, updatedAt: Date.now(), entries: entries.map(entryForDisk) }, null, 2)}\n`,
+        `${JSON.stringify({ version: 1, updatedAt: Date.now(), entries: entries.map(entry => entryForDisk(entry, markerKey)) }, null, 2)}\n`,
         { encoding: 'utf8', mode: 0o600 },
       );
       try { fs.chmodSync(tmp, 0o600); } catch {}

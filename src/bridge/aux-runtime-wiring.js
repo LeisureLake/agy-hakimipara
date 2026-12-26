@@ -112,10 +112,23 @@ export function createSemanticAndRolloverRuntime({
 
   // resolveAgyBinary 在未安装时也会给出候选路径，不能据此判定 CLI 已就绪。
   function cliAvailable(bin) {
-    try {
-      fs.accessSync(bin, fs.constants.X_OK);
-      return fs.statSync(bin).isFile();
-    } catch { return false; }
+    const isFileExecutable = candidate => {
+      try {
+        fs.accessSync(candidate, fs.constants.X_OK);
+        return fs.statSync(candidate).isFile();
+      } catch { return false; }
+    };
+    if (/[\\/]/.test(bin) || path.isAbsolute(bin)) {
+      return isFileExecutable(path.resolve(SEMANTIC_AUX_WS_DIR, bin));
+    }
+    // CLI print-turn uses spawn with the inherited environment and its own cwd.
+    // Bare command names must be looked up through that same PATH, not Bridge cwd.
+    const isWin = process.platform === 'win32';
+    const pathKey = isWin ? Object.keys(process.env).sort().find(k => k.toUpperCase() === 'PATH') : 'PATH';
+    const pathValue = pathKey ? process.env[pathKey] : undefined;
+    const dirs = (pathValue ?? (isWin ? '' : '/usr/bin:/bin')).split(path.delimiter);
+    const names = isWin && !path.extname(bin) ? [bin + '.exe', bin] : [bin];
+    return dirs.some(dir => names.some(name => isFileExecutable(path.resolve(SEMANTIC_AUX_WS_DIR, dir, name))));
   }
 
   const semanticAux = createSemanticAuxClient({
