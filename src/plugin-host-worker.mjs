@@ -600,15 +600,29 @@ export function startPluginHostWorker() {
     }
     const { id, method, params } = req || {};
     const timings = [];
-    const measure = async (pluginId, fn) => {
+    const measure = async (pluginId, fn, perTimeoutMs = 0) => {
       const start = performance.now();
       let failed = true;
+      let timedOut = false;
+      let timer = null;
       try {
-        const value = await fn();
+        const value = perTimeoutMs > 0
+          ? await Promise.race([
+              Promise.resolve().then(fn),
+              new Promise((_, reject) => {
+                timer = setTimeout(() => {
+                  timedOut = true;
+                  reject(Object.assign(new Error(`hook timed out after ${perTimeoutMs}ms`), { code: 'EPLUGIN_HOOK_TIMEOUT' }));
+                }, perTimeoutMs);
+                timer.unref?.();
+              }),
+            ])
+          : await fn();
         failed = false;
         return value;
       } finally {
-        timings.push({ pluginId, ms: performance.now() - start, failed });
+        if (timer) clearTimeout(timer);
+        timings.push({ pluginId, ms: performance.now() - start, failed, ...(timedOut ? { timedOut: true } : {}) });
       }
     };
     const reply = (payload) => {
@@ -849,6 +863,7 @@ export function startPluginHostWorker() {
           }
           if (hookName === 'onMessage' || hookName === 'onBeforeWake') delete item.replyDelivery;
           const cfg = configs[pid] || {};
+          const perPluginTimeoutMs = Number(params?.perPluginTimeoutMs) > 0 ? Number(params.perPluginTimeoutMs) : 0;
           try {
             const out = await measure(pid, () => fn({
               ...attachWorkerGroupHelpers(replyHookContext(hookName, params?.ctx, item.norm.hooks)),
@@ -857,7 +872,7 @@ export function startPluginHostWorker() {
               config: cfg,
               getConfig: () => ({ ...cfg }),
               log: sandboxLog,
-            }));
+            }), perPluginTimeoutMs);
             hits.push(pid);
             if (hookName === 'onBeforeWake' && params.ctx?.replyDeliveryAvailable && validDeliveryRequest(out?.requestReplyDelivery)
               && item.norm.hooks.onAfterReply && item.norm.hooks.onReplyDelivered) {
@@ -872,11 +887,12 @@ export function startPluginHostWorker() {
               results.push({ pluginId: pid, output: out ?? null });
             }
           } catch (err) {
+            const timedOut = err?.code === 'EPLUGIN_HOOK_TIMEOUT';
             const error = hookName === 'onReplyDelivered' ? REPLY_DELIVERY_ERROR : String(err?.message || err).slice(0, 200);
-            errors.push({ pluginId: pid, error });
+            errors.push({ pluginId: pid, error, ...(timedOut ? { timedOut: true } : {}) });
           }
         }
-        reply({ ok: true, result: { hookName, results, hits, errors } });
+        reply({ ok: true, result: { hookName, results, hits, errors, timings } });
         return;
       }
       reply({ ok: false, error: 'Unknown method: ' + String(method) });

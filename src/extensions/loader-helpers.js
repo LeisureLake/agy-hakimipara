@@ -1,4 +1,13 @@
 import { tickHealth, eligibleTicks, recordTick } from './tick-health.js';
+import {
+  NON_BLOCKING_COOLDOWN_HOOKS,
+  collectActiveHookPluginIds,
+  computePerPluginHookBudgetMs,
+  filterEligibleHookIds,
+  hookBudgetHealth,
+  recordHookExecution,
+  resolveSlowHookThresholdMs,
+} from './hook-budget.js';
 import { sanitizeTickDeliveries } from './scheduled-text-policy.js';
 import { REPLY_DELIVERY_ERROR, replyHookContext } from './reply-subscriptions.js';
 /**
@@ -63,7 +72,7 @@ export function withTimeout(promise, ms, label) {
   return Promise.race([
     Promise.resolve(promise),
     new Promise((_, reject) => {
-      timer = setTimeout(() => reject(new Error(`${label} timeout (${ms}ms)`)), ms);
+      timer = setTimeout(() => reject(Object.assign(new Error(`${label} timeout (${ms}ms)`), { code: 'EPLUGIN_HOOK_TIMEOUT' })), ms);
       timer.unref?.();
     }),
   ]).finally(() => {
@@ -893,6 +902,7 @@ export function formatExtensionRegistryEntry(r, { disabledIds, useSandbox, getCo
     errorCount: r.errorCount || 0,
     lastError: r.lastError || '',
     ...(r.hooks?.onTick ? { tickHealth: tickHealth(r) } : {}),
+    ...(hookBudgetHealth(r) ? { hookHealth: hookBudgetHealth(r) } : {}),
     hitCount: r.hitCount || 0,
     loadedAt: r.loadedAt || 0,
   };
@@ -1026,6 +1036,15 @@ export async function dispatchExtensionHook({
     if (!hasActiveHook(hookName, selected)) {
       return formatHookReturn();
     }
+    const rawCandidates = collectActiveHookPluginIds(registry, hookName, { disabledIds, selected });
+    if (NON_BLOCKING_COOLDOWN_HOOKS.has(hookName) && rawCandidates.size > 0) {
+      const eligible = filterEligibleHookIds(registry, hookName, rawCandidates);
+      if (!eligible.size) return formatHookReturn();
+      if (eligible.size !== rawCandidates.size) selected = eligible;
+    }
+    const activeCandidateCount = selected ? selected.size : rawCandidates.size;
+    const perPluginBudgetMs = computePerPluginHookBudgetMs(hookTimeoutMs, activeCandidateCount);
+    const slowThresholdMs = resolveSlowHookThresholdMs(perPluginBudgetMs);
     if (hookName === 'onBeforeWake' && (!selected || selected.has('quota-sense'))) {
       // Only the optional snapshot refresh can spill over. Always execute the actual hooks.
       await withTimeout(maybeSyncQuotaSense({ force: false, maxAgeMs: 90_000 }),
@@ -1044,7 +1063,20 @@ export async function dispatchExtensionHook({
           only: Boolean(selected),
           disabledIds: [...disabledIds],
           timeoutMs: hookTimeoutMs,
+          ...(activeCandidateCount >= 2 ? { perPluginTimeoutMs: perPluginBudgetMs } : {}),
         });
+        if (Array.isArray(res?.timings)) {
+          for (const t of res.timings) {
+            const rec = registry.get(t?.pluginId);
+            if (rec) {
+              recordHookExecution(rec, hookName, t.ms, {
+                failed: t.failed === true,
+                timedOut: t.timedOut === true,
+                slowThresholdMs,
+              });
+            }
+          }
+        }
         // A host failure is not evidence against every plugin in the batch.
         if (ticking) {
           const failed = new Set((res?.errors || []).map(e => e.pluginId));
@@ -1091,6 +1123,7 @@ export async function dispatchExtensionHook({
       if (selected && !selected.has(rec.id)) continue;
       const fn = rec.hooks?.[hookName];
       if (typeof fn !== 'function') continue;
+      const t0 = performance.now();
       try {
         const cfg = getConfig(rec.id, { maskSecrets: false });
         const res = await withTimeout(
@@ -1101,9 +1134,10 @@ export async function dispatchExtensionHook({
             config: cfg,
             getConfig: () => getConfig(rec.id, { maskSecrets: false }),
           }),
-          hookTimeoutMs,
+          perPluginBudgetMs,
           `ext:${rec.id}:${hookName}`,
         );
+        recordHookExecution(rec, hookName, performance.now() - t0, { failed: false, slowThresholdMs });
         rec.hitCount = (rec.hitCount || 0) + 1;
         if (res && typeof res === 'object') {
           requestReplyDelivery?.(rec.id, res.requestReplyDelivery);
@@ -1119,6 +1153,9 @@ export async function dispatchExtensionHook({
         }
         if (ticking) recordTick(rec, true);
       } catch (err) {
+        const elapsedMs = performance.now() - t0;
+        const timedOut = err?.code === 'EPLUGIN_HOOK_TIMEOUT' || /time(?:d\s*)?out/i.test(String(err?.message || ''));
+        recordHookExecution(rec, hookName, elapsedMs, { failed: true, timedOut, slowThresholdMs });
         if (ticking) recordTick(rec, false);
         rec.errorCount = (rec.errorCount || 0) + 1;
         rec.lastError = hookName === 'onReplyDelivered' ? REPLY_DELIVERY_ERROR : String(err?.message || err).slice(0, 200);

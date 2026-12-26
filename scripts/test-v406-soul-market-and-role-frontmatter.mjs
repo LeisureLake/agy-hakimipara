@@ -852,7 +852,10 @@ test('4) 端到端集市路由 & GitHub 目录链接导入 & 领养同步 AGY �
 
 test('5) 前端控制台面板与 MCP 单文件构建契约：人格集市抽屉、YAML 编辑器剔除统计与头像同步按钮齐全且零孤儿异常', () => {
   const personaHtml = fs.readFileSync(path.join(REPO_ROOT, 'public', 'partials', '05-persona-studio.html'), 'utf8');
-  const personaJs = fs.readFileSync(path.join(REPO_ROOT, 'public', 'views', 'persona.js'), 'utf8');
+  const personaJs = [
+    fs.readFileSync(path.join(REPO_ROOT, 'public', 'views', 'persona.js'), 'utf8'),
+    fs.readFileSync(path.join(REPO_ROOT, 'public', 'views', 'persona-soul-market.js'), 'utf8'),
+  ].join('\n');
   const componentsCss = fs.readFileSync(path.join(REPO_ROOT, 'public', 'styles', 'components.css'), 'utf8');
 
   for (const requiredId of [

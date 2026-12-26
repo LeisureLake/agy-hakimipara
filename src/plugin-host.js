@@ -883,8 +883,8 @@ export function createSandboxedPluginHost({
     runConfigChange: (id, { config = {}, timeoutMs = callTimeoutMs } = {}) =>
       callRpc('runConfigChange', { id, config }, timeoutMs),
     observeMessage: (id, ctx, config) => callRpc('observeMessage', { id, ctx, config }),
-    runHook: (hookName, { ctx = {}, configs = {}, heartSnapshot = null, menuCatalog = null, disabledIds = [], only = false, timeoutMs = callTimeoutMs } = {}) =>
-      callRpc('runHook', { hookName, ctx, configs, disabledIds, only, heartSnapshot, ...(menuCatalog ? { menuCatalog } : {}) }, timeoutMs),
+    runHook: (hookName, { ctx = {}, configs = {}, heartSnapshot = null, menuCatalog = null, disabledIds = [], only = false, timeoutMs = callTimeoutMs, perPluginTimeoutMs = 0 } = {}) =>
+      callRpc('runHook', { hookName, ctx, configs, disabledIds, only, heartSnapshot, ...(perPluginTimeoutMs > 0 ? { perPluginTimeoutMs } : {}), ...(menuCatalog ? { menuCatalog } : {}) }, timeoutMs),
     startWatch,
     stopWatch,
     close,

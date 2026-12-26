@@ -55,6 +55,8 @@ const COMPANION_MODULES = Object.freeze({
       'src/memory/recall-explainer.js',
       'src/memory/sleep-consolidation.js',
       'src/memory/linked-groups.js',
+      'src/memory/embedding-sync.js',
+      'src/memory/prompt-injection.js',
     ],
   },
   'src/mcp-onebot-safe.js': {
@@ -116,6 +118,12 @@ const COMPANION_MODULES = Object.freeze({
       'public/views/memory-starmap.js',
       'public/views/memory-growth.js',
       'public/views/memory-audit-wiki.js',
+    ],
+  },
+  'public/views/persona.js': {
+    after: [
+      'public/views/persona-soul-market.js',
+      'public/views/persona-companion-and-pet.js',
     ],
   },
   'public/views/router.js': {

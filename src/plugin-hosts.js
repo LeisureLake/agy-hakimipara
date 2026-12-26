@@ -121,7 +121,7 @@ export function createPluginHosts(options) {
   }
 
   async function deliver(groups, method, input, opts) {
-    const merged = { hits: [], errors: [], results: [] };
+    const merged = { hits: [], errors: [], results: [], timings: [] };
     const deadline = Date.now() + (opts.timeoutMs || options.callTimeoutMs || 3000);
     for (const { host, configs } of groups) {
       const timeoutMs = deadline - Date.now();
@@ -129,6 +129,7 @@ export function createPluginHosts(options) {
       let result;
       try {
         result = await host[method](input, { ctx: opts.ctx, configs, only: true, timeoutMs,
+          ...(opts.perPluginTimeoutMs > 0 ? { perPluginTimeoutMs: Math.min(opts.perPluginTimeoutMs, timeoutMs) } : {}),
           ...(Object.hasOwn(configs, 'hakimi-heart') ? { heartSnapshot: opts.heartSnapshot } : {}),
           ...(opts.menuCatalog ? { menuCatalog: opts.menuCatalog } : {}) });
       } catch (err) {
@@ -139,6 +140,7 @@ export function createPluginHosts(options) {
       }
       merged.hits.push(...result.hits);
       merged.errors.push(...result.errors);
+      if (Array.isArray(result.timings)) merged.timings.push(...result.timings);
       if (method === 'runCommand' && (result.handled || result.matched)) return { ...result, ...merged };
       if (result.results) merged.results.push(...result.results);
     }

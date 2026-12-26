@@ -1,5 +1,15 @@
 import { allowsDirectAt, evaluateSilence } from '../src/bridge/wake-policy.js';
+import { createExtensionManager } from '../src/extensions-loader.js';
+import {
+  computePerPluginHookBudgetMs,
+  filterEligibleHookIds,
+  hookBudgetHealth,
+  recordHookExecution,
+} from '../src/extensions/hook-budget.js';
 import { dispatchExtensionHook } from '../src/extensions/loader-helpers.js';
+import fs from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
 import { eligibleTicks, recordTick, tickHealth } from '../src/extensions/tick-health.js';
 import { createPersonalityGrowth } from '../src/memory/personality-growth.js';
 import { mergeAffectionSnapshot } from '../src/memory/affection-sync.js';
@@ -159,3 +169,77 @@ test('rule-only silence policy never offers the model callback', () => {
     assert.equal(typeof policy.llmJudge === 'function', judgeDriver === 'llm-all');
   }
 });
+
+test('slow background hooks enter cooldown after 3 slow strikes while security hooks never auto-skip', () => {
+  const bgRec = { id: 'slow-bg', hooks: { onAfterReply() {} } };
+  const secRec = { id: 'guard-sec', hooks: { onMessage() {} } };
+  const registry = new Map([['slow-bg', bgRec], ['guard-sec', secRec]]);
+  const now = 100_000;
+
+  for (let i = 0; i < 3; i += 1) {
+    recordHookExecution(bgRec, 'onAfterReply', 950, { slowThresholdMs: 800, cooldownMs: 60_000, now });
+    recordHookExecution(secRec, 'onMessage', 950, { slowThresholdMs: 800, cooldownMs: 60_000, now });
+  }
+
+  assert.equal(hookBudgetHealth(bgRec).slowCount, 3);
+  assert.equal(hookBudgetHealth(bgRec).slowRetryAt, now + 60_000);
+  assert.equal(filterEligibleHookIds(registry, 'onAfterReply', ['slow-bg'], now + 1000).has('slow-bg'), false);
+  assert.equal(hookBudgetHealth(bgRec).skippedSlow, 1);
+
+  // 安全前置钩子 (onMessage / onBeforeWake) 绝不因慢执行自动熔断跳过
+  assert.equal(hookBudgetHealth(secRec).slowRetryAt, 0);
+  assert.equal(filterEligibleHookIds(registry, 'onMessage', ['guard-sec'], now + 1000).has('guard-sec'), true);
+
+  // 冷却期过后且执行恢复快速，清除慢执行计数
+  assert.equal(filterEligibleHookIds(registry, 'onAfterReply', ['slow-bg'], now + 60_001).has('slow-bg'), true);
+  recordHookExecution(bgRec, 'onAfterReply', 45, { slowThresholdMs: 800, cooldownMs: 60_000, now: now + 60_002 });
+  assert.equal(hookBudgetHealth(bgRec).consecutiveSlow, 0);
+  assert.equal(hookBudgetHealth(bgRec).slowRetryAt, 0);
+  assert.equal(computePerPluginHookBudgetMs(3000, 1), 3000);
+  assert.equal(computePerPluginHookBudgetMs(3000, 3), 1200);
+});
+
+for (const sandbox of [false, true]) {
+  test(`multi-plugin hook budget isolates slow async plugin without killing healthy sibling (sandbox=${sandbox})`, async (t) => {
+    const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'hakimi-hook-budget-'));
+    let mgr = null;
+    t.after(async () => {
+      await mgr?.close?.();
+      fs.rmSync(tmpDir, { recursive: true, force: true, maxRetries: 5, retryDelay: 60 });
+    });
+    fs.writeFileSync(path.join(tmpDir, '01-hang.mjs'), `
+      export default {
+        id: '01-hang',
+        name: 'Hang Hook',
+        hooks: {
+          async onBeforeWake() {
+            await new Promise((r) => setTimeout(r, 2200));
+            return { extraPrompt: 'late' };
+          }
+        }
+      };
+    `);
+    fs.writeFileSync(path.join(tmpDir, '02-healthy.mjs'), `
+      export default {
+        id: '02-healthy',
+        name: 'Healthy Hook',
+        hooks: {
+          async onBeforeWake() {
+            return { extraPrompt: 'healthy-ok' };
+          }
+        }
+      };
+    `);
+    mgr = createExtensionManager({ extensionsDir: tmpDir, stateDir: tmpDir, sandbox });
+    await mgr.init();
+    const out = await mgr.runHook('onBeforeWake', { sessionKey: 'qq:group:1001', text: 'hi' });
+    assert.deepEqual(out.extraPrompts, [{ extensionId: '02-healthy', text: 'healthy-ok' }]);
+    const list = mgr.list();
+    const hangEntry = list.find((e) => e.id === '01-hang');
+    const healthyEntry = list.find((e) => e.id === '02-healthy');
+    assert.equal(hangEntry.errorCount, 1);
+    assert.equal(hangEntry.hookHealth.timeouts, 1);
+    assert.equal(healthyEntry.hitCount, 1);
+    assert.equal(healthyEntry.hookHealth.timeouts, 0);
+  });
+}

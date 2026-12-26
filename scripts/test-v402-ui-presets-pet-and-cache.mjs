@@ -277,8 +277,8 @@ test('Bug 6: 桌宠右键大小菜单对齐控制台 5 档 (XS/S/M/L/XL) 且 int
 });
 
 test('Bonus Bugs 7/8/9/11/12: 启动 ReferenceError 修复、省电模式自动保存解封、SVG 命名空间、音视频 _s0_t0 缓存清理与上游 deepseek 默认昵称清理', () => {
-  // Bug 7: persona.js 未定义 stickerMgrLastData 防护
-  const personaSrc = fs.readFileSync(path.join(ROOT, 'public', 'views', 'persona.js'), 'utf8');
+  // Bug 7: persona-companion-and-pet.js 未定义 stickerMgrLastData 防护
+  const personaSrc = fs.readFileSync(path.join(ROOT, 'public', 'views', 'persona-companion-and-pet.js'), 'utf8');
   assert.match(personaSrc, /typeof stickerMgrLastData !== 'undefined' && Boolean\(stickerMgrLastData\)/);
 
   // Bugs 8 & 11: liquid-glass-enhancers.js 省电/磨砂模式不再屏蔽自动保存与轻提示 + createElementNS + [data-view]
