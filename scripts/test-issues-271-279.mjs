@@ -433,6 +433,9 @@ test('Issue #285: platform 为空时按原始范围筛选，互通档案从匹�
   assert.equal(filter('all').length, 2, '同号未绑定时保持独立');
   assert.equal(filter('friends')[0].groupId, '123450001');
   assert.equal(filter('wechat_friends')[0].groupId, 'wechat:700000001');
+  panel.state.overview.profiles.push({ groupId: 'qq:private', userId: '800000001', dmSummary: 'QQ 私聊' });
+  assert.equal(filter('friends')[0].groupId, 'qq:private', '旧版显式 QQ 私聊键仍优先于群档案');
+  assert.equal(filter('friends')[0].dmSummary, 'QQ 私聊');
 });
 
 test('Issue #285: 虚拟微信号不请求或复用 QQ 头像，已绑定时使用对应 QQ 号', async () => {
@@ -570,6 +573,41 @@ test('Issue #285: 私聊隐藏写盘失败可重试，快照缺少联系人时�
   hasRow = true;
   assert.equal((await remove()).dismissed, true);
   assert.deepEqual(snapshot.dismissedFriendUids, ['wechat:800000001']);
+});
+
+test('Issue #285: 双键恢复只提交一次快照，写入失败时不留下半恢复状态', async () => {
+  const uid = '800000001';
+  const keys = [uid, 'qq:' + uid, 'wechat:' + uid];
+  const mem = { hydrated: true, dismissedFriendUids: new Set(keys) };
+  const ids = { friends: new Set(), groups: new Set() };
+  let fail = true;
+  const writes = [];
+  const controls = createContactsAndSessionRunner({
+    memContactsCache: mem, qqEntityIds: ids, wechatEntityIds: ids,
+    atomicWriteJson(_, next) {
+      if (fail) throw new Error('disk full');
+      writes.push(next.dismissedFriendUids);
+    },
+  });
+  assert.throws(() => controls.undismissFriendProfile(uid), /disk full/);
+  assert.deepEqual([...mem.dismissedFriendUids], keys);
+  fail = false;
+  const handler = createMemoryV2Routes({
+    ...controls, getCfg: () => ({}), memContactsCache: mem,
+    getMemContactsCached() { throw new Error('自动保存不应发起通讯录同步'); },
+    sqliteMemory: { upsertProfile: () => true },
+  });
+  const save = async (groupId, autoSave) => {
+    let status;
+    await handler({ method: 'POST', headers: {} }, null, new URL('http://localhost/api/memory-v2/profile'), {
+      readBody: async () => ({ groupId, userId: uid, autoSave }), sendJson: (_r, code = 200) => { status = code; },
+    });
+    return status;
+  };
+  assert.equal(await save('qq:private', false), 200);
+  assert.deepEqual(writes, [['wechat:' + uid]]);
+  assert.equal(await save('private', true), 200);
+  assert.equal(await save('wechat:private', true), 409);
 });
 
 test('Issue #287: 自定义非猫猫角色卡在 Sleep/预洗白/高好感/尾锚 Frontmatter/手账与本地兜底日程中无硬编码猫猫污染', async () => {

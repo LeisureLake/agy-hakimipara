@@ -353,7 +353,7 @@ function isMemWechat(p) {
   const gid = String(p?.groupId || p?.scope || '').trim();
   return gid ? /^wechat:/i.test(gid) : p?.platform === 'wechat';
 }
-const isMemPrivate = (gid) => gid === 'private' || gid === 'wechat:private';
+const isMemPrivate = (gid) => normalizeMemGroupId(gid).endsWith('private');
 function memAvatarUid(uid, profile) {
   const qq = String(profile?.linkedIdentity?.qq ?? '').trim();
   if (/^\d{5,12}$/.test(qq)) return qq;
@@ -403,8 +403,8 @@ function memScopeLabel(p, names = memUiState.overview?.groupNames) {
 function memScopeSummary(rows, names) {
   const scopes = [...new Map(rows.map((p) => [normalizeMemGroupId(p.groupId), p])).values()];
   if (scopes.length < 2) return '';
-  const privates = scopes.filter((p) => isMemPrivate(normalizeMemGroupId(p.groupId)));
-  const groups = scopes.filter((p) => !isMemPrivate(normalizeMemGroupId(p.groupId)));
+  const privates = scopes.filter((p) => isMemPrivate(p.groupId));
+  const groups = scopes.filter((p) => !isMemPrivate(p.groupId));
   const labels = privates.map((p) => memScopeLabel(p, names));
   if (groups.length === 1) labels.push(memScopeLabel(groups[0], names));
   if (groups.length > 1) {
@@ -855,7 +855,7 @@ function renderMemDetailPane(overrideProfile = null, fetchDetail = true, preserv
   const scopeKey = memScopeKey(prof);
   const scopeLabel = memScopeLabel(prof);
   const platformLabel = isMemWechat(prof) ? '微信' : 'QQ';
-  const isPrivProf = prof.groupId === 'private' || prof.groupId === 'wechat:private';
+  const isPrivProf = isMemPrivate(prof.groupId);
   const dmGroupId = String(prof.groupId || '').toLowerCase().startsWith('wechat:') ? 'wechat:private' : 'private';
   const titleName = memDisplayTitle(prof);
   const origNick = cleanDisplayName(prof.qqNickname) || cleanDisplayName(prof.nickname);
@@ -1191,7 +1191,7 @@ function renderMemDetailPane(overrideProfile = null, fetchDetail = true, preserv
         if (r.jokesAdded) parts.push(`梗 +${r.jokesAdded}`);
         if (r.relationsAdded) parts.push(`关系网 +${r.relationsAdded}`);
         const modeLabel = r.mode === 'llm' ? 'AI 深度归纳' : '本地增强规则';
-        const isDmTarget = targetGroupId === 'private' || targetGroupId === 'wechat:private';
+        const isDmTarget = isMemPrivate(targetGroupId);
         const emptyHint = r.noEvents ? (isDmTarget ? '暂无私聊互动记录' : '暂无近期发言记录') : '画像已是最新';
         const detail = parts.length ? parts.join(' · ') : emptyHint;
         const fallbackTip = r.llmFallbackReason ? `（AI 通道暂不可用，已回退规则：${r.llmFallbackReason.slice(0, 42)}）` : '';

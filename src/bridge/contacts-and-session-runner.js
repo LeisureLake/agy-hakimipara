@@ -529,10 +529,12 @@ export function createContactsAndSessionRunner({
     const parsed = parsePlatformKey(raw);
     const normKey = parsed?.kind === 'private' && parsed.explicit ? `${parsed.platform}:${parsed.id}` : raw;
     const previous = memContactsCache.dismissedFriendUids;
-    if (!previous.has(normKey) && !previous.has(raw)) return false;
+    // QQ 裸号和显式键代表同一张卡片。一次写入，避免两次写盘间留下半恢复状态。
+    const qqUid = /^(?:qq:)?(\d+)$/.exec(normKey)?.[1];
+    const keys = qqUid ? [raw, qqUid, `qq:${qqUid}`] : [raw, normKey];
+    if (!keys.some(key => previous.has(key))) return false;
     const next = new Set(previous);
-    next.delete(normKey);
-    next.delete(raw);
+    for (const key of keys) next.delete(key);
     writeContactsCacheSnapshot({ dismissedFriendUids: next });
     memContactsCache.dismissedFriendUids = next;
     return true;

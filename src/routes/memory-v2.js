@@ -1039,7 +1039,9 @@ export function createMemoryV2Routes(ctx) {
       const targetGroupId = normalizeProfileGroupId(body?.groupId);
       const targetUserId = String(body?.userId || '').trim();
       if (body?.autoSave === true && isPrivateProfile(targetGroupId)) {
-        const { dismissedFriendUids } = await getMemContactsCached();
+        // 隐藏集合由本地快照维护，已加载时不为自动保存触发远端同步。
+        const contacts = ctx.memContactsCache;
+        const { dismissedFriendUids } = contacts?.hydrated ? contacts : await getMemContactsCached();
         if (isDismissedFriend(dismissedFriendUids, profilePlatform(targetGroupId), targetUserId)) {
           sendJson({ ok: false, error: '该私聊档案已隐藏，请刷新后再编辑' }, 409);
           return true;
