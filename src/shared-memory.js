@@ -27,12 +27,12 @@ function normalizeCategory(category, source, fallback) {
   return source === 'qzone_plaza' && value === 'group_fun' ? 'qzone' : value;
 }
 
-// 旧 Bridge 会把未知分类保存为 note，且只保留既有字段。仅在磁盘上给空间来源加标记，
-// 读出时还原真实来源。保留旧版的 48 字上限，不截断自定义来源，也不猜测未标记的 note。
-const QZONE_SOURCE_PREFIX = 'qzone:v1:';
-function entryForDisk(entry) {
-  if (entry.category !== 'qzone' || entry.source.length + QZONE_SOURCE_PREFIX.length > 48) return entry;
-  return { ...entry, source: QZONE_SOURCE_PREFIX + entry.source };
+// 旧 Bridge 保存时只保留已知字段，将未知分类改成 note。独立保存空间记录的摘要，
+// 仅恢复除分类外完全未变的记录。来源可由管理员自定义，不能用作版本标记。
+function sightingFingerprint({ id, visibility, source, content, pinned, createdAt, updatedAt }) {
+  return crypto.createHash('sha256').update(JSON.stringify([
+    id, visibility, source, content, pinned, createdAt, updatedAt,
+  ])).digest('hex');
 }
 
 export const DEFAULT_SHARED_MEMORY_CONFIG = Object.freeze({
@@ -79,10 +79,8 @@ function normalizeEntry(raw) {
   const content = cleanText(raw.content, 360);
   if (!content) return null;
   const visibility = raw.visibility === 'public' ? 'public' : 'owner';
-  const storedSource = cleanText(raw.source || 'desktop', 48) || 'desktop';
-  const tagged = storedSource.startsWith(QZONE_SOURCE_PREFIX) && ['qzone', 'note'].includes(raw.category);
-  const source = tagged ? storedSource.slice(QZONE_SOURCE_PREFIX.length) : storedSource;
-  const category = tagged ? 'qzone' : normalizeCategory(raw.category, source, 'note');
+  const source = cleanText(raw.source || 'desktop', 48) || 'desktop';
+  const category = normalizeCategory(raw.category, source, 'note');
   const createdAt = Number.isFinite(Number(raw.createdAt)) && Number(raw.createdAt) > 0 ? Number(raw.createdAt) : Date.now();
   const updatedAt = Number.isFinite(Number(raw.updatedAt)) && Number(raw.updatedAt) > 0 ? Number(raw.updatedAt) : createdAt;
   return {
@@ -108,6 +106,17 @@ export function createSharedMemoryStore({ filePath, getConfig = () => DEFAULT_SH
   const GROUP_WRITE_WINDOW_MS = 180_000;
   const GROUP_WRITE_MAX_PER_WINDOW = 2;
 
+  const indexPath = `${filePath}.qzone-index.json`;
+  function readSightingIndex() {
+    try {
+      const stat = fs.lstatSync(indexPath);
+      if (!stat.isFile() || stat.size > 64 * 1024) return null;
+      const data = JSON.parse(fs.readFileSync(indexPath, 'utf8'));
+      if (data?.version === 1 && Array.isArray(data.fingerprints)) return new Set(data.fingerprints);
+    } catch { /* 缺失或不可读的兼容索引不影响主账本 */ }
+    return null;
+  }
+
   function loadAll() {
     if (cache) return cache;
     try {
@@ -117,7 +126,12 @@ export function createSharedMemoryStore({ filePath, getConfig = () => DEFAULT_SH
       }
       const raw = JSON.parse(fs.readFileSync(filePath, 'utf8').replace(/^\uFEFF/, ''));
       const list = Array.isArray(raw?.entries) ? raw.entries : (Array.isArray(raw) ? raw : []);
-      cache = list.map(normalizeEntry).filter(Boolean);
+      const index = raw?.qzoneIndexVersion == null ? readSightingIndex() : null;
+      cache = list.map(row => {
+        const entry = normalizeEntry(row);
+        if (entry && row.category === 'note' && index?.has(sightingFingerprint(entry))) entry.category = 'qzone';
+        return entry;
+      }).filter(Boolean);
     } catch {
       // 若磁盘原文件非空但 JSON 损坏，先自动留存备份，绝不静默覆盖丢失用户原有记忆
       try {
@@ -130,23 +144,27 @@ export function createSharedMemoryStore({ filePath, getConfig = () => DEFAULT_SH
     return cache;
   }
 
-  function saveAll(entries) {
-    fs.mkdirSync(path.dirname(filePath), { recursive: true });
-    if (fs.existsSync(filePath) && fs.lstatSync(filePath).isSymbolicLink()) {
+  function writeJson(target, data) {
+    if (fs.existsSync(target) && fs.lstatSync(target).isSymbolicLink()) {
       throw new Error('拒绝写入符号链接文件');
     }
-    const tmp = `${filePath}.${process.pid}.${crypto.randomBytes(3).toString('hex')}.tmp`;
+    const tmp = `${target}.${process.pid}.${crypto.randomBytes(3).toString('hex')}.tmp`;
     try {
-      fs.writeFileSync(
-        tmp,
-        `${JSON.stringify({ version: 1, updatedAt: Date.now(), entries: entries.map(entryForDisk) }, null, 2)}\n`,
-        { encoding: 'utf8', mode: 0o600 },
-      );
-      try { fs.chmodSync(tmp, 0o600); } catch {}
-      fs.renameSync(tmp, filePath);
-      cache = entries;
+      fs.writeFileSync(tmp, `${JSON.stringify(data, null, 2)}\n`, { mode: 0o600, flag: 'wx' });
+      fs.renameSync(tmp, target);
     } finally {
       try { if (fs.existsSync(tmp)) fs.unlinkSync(tmp); } catch {}
+    }
+  }
+
+  function saveAll(entries) {
+    fs.mkdirSync(path.dirname(filePath), { recursive: true });
+    // 新版账本的分类始终权威。旧版重新保存会移除版本标记，此时才需要读取索引。
+    writeJson(filePath, { version: 1, qzoneIndexVersion: 1, updatedAt: Date.now(), entries });
+    cache = entries;
+    const fingerprints = entries.filter(e => e.category === 'qzone').map(sightingFingerprint);
+    if (fingerprints.length || fs.existsSync(indexPath)) {
+      try { writeJson(indexPath, { version: 1, fingerprints }); } catch { /* 索引不可写时仍保留主账本 */ }
     }
   }
 

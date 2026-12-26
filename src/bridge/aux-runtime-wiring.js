@@ -11,6 +11,7 @@ import {
   executeAgyCliPrintTurn,
   resolveAgyBinary,
   resolveEffectiveContextGuard,
+  validateSafeAgyBinaryPath,
 } from '../agy-client.js';
 import {
   archiveClientConversationQuietly,
@@ -110,12 +111,26 @@ export function createSemanticAndRolloverRuntime({
   globalThis.__hakimiDecisionTrace = decisionTrace;
   globalThis.__hakimiConfigSnapshots = configSnapshots;
 
-  // resolveAgyBinary 在未安装时也会给出候选路径，不能据此判定 CLI 已就绪。
-  function cliAvailable(bin) {
-    try {
-      fs.accessSync(bin, fs.constants.X_OK);
-      return fs.statSync(bin).isFile();
-    } catch { return false; }
+  // 探测与实际启动使用同一个路径。裸命令查 PATH，相对路径以子进程的工作目录为准。
+  function availableCliPath(bin) {
+    const check = validateSafeAgyBinaryPath(bin);
+    if (!check.ok || !check.value) return '';
+    const command = check.value;
+    const dirs = path.basename(command) === command
+      ? (process.env.PATH ?? (process.platform === 'win32' ? '' : '/usr/bin:/bin')).split(path.delimiter)
+      : [''];
+    // spawn 不经过 shell，Windows 的裸命令对应 .exe，不能直接运行 .cmd。
+    const name = process.platform === 'win32' && !path.extname(command) ? command + '.exe' : command;
+    if (process.platform === 'win32' && !/\.exe$/i.test(name)) return '';
+    for (const dir of dirs) {
+      const file = path.resolve(SEMANTIC_AUX_WS_DIR, dir.replace(/^"(.*)"$/, '$1'), name);
+      if (!validateSafeAgyBinaryPath(file).ok) continue;
+      try {
+        fs.accessSync(file, fs.constants.X_OK);
+        if (fs.statSync(file).isFile()) return file;
+      } catch { /* 继续查找 PATH 中的下一项 */ }
+    }
+    return '';
   }
 
   const semanticAux = createSemanticAuxClient({
@@ -132,7 +147,7 @@ export function createSemanticAndRolloverRuntime({
       if (isExternalChatBackendMode(mode)) {
         return isExternalProviderConfigured(api?.getExternalApiConfig?.({ maskSecret: false }), mode);
       }
-      if (mode !== 'client-ls' && cliAvailable(resolveAgyBinary(cfg.agy?.binaryPath || '', { dataDir: ROOT }))) return true;
+      if (mode !== 'client-ls' && availableCliPath(resolveAgyBinary(cfg.agy?.binaryPath || '', { dataDir: ROOT }))) return true;
       if (mode === 'agy-cli') return false;
       if (mode !== 'client-ls' && api?.getFallbackExternalBackend?.()) return true;
       if (typeof api?.refreshClientLsStatus === 'function') {
@@ -148,8 +163,8 @@ export function createSemanticAndRolloverRuntime({
         const targetModel = model || cfg.agy?.model || DEFAULT_AGY_MODEL;
         const backendMode = String(cfg.agy?.backendMode || 'auto').toLowerCase();
         const cliBin = resolveAgyBinary(cfg.agy?.binaryPath || '', { dataDir: ROOT });
-        const runCliFallback = () => executeAgyCliPrintTurn({
-          binaryPath: cliBin,
+        const runCliFallback = binaryPath => executeAgyCliPrintTurn({
+          binaryPath,
           dataDir: ROOT,
           workspaceDir: SEMANTIC_AUX_WS_DIR,
           botAgyHome: cfg.agy?.botAgyHome || process.env.BOT_AGY_HOME || '',
@@ -203,14 +218,15 @@ export function createSemanticAndRolloverRuntime({
         });
         try { fs.mkdirSync(SEMANTIC_AUX_WS_DIR, { recursive: true }); } catch {}
         if (isExternalChatBackendMode(backendMode)) return (await runExt(backendMode, false))?.response || '';
-        if (backendMode === 'agy-cli') return (await runCliFallback())?.response || '';
+        if (backendMode === 'agy-cli') return (await runCliFallback(availableCliPath(cliBin) || cliBin))?.response || '';
         if (backendMode === 'client-ls') return await runClientLs();
         try {
           return await runClientLs();
         } catch (lsErr) {
-          if (cliAvailable(cliBin)) {
+          const available = availableCliPath(cliBin);
+          if (available) {
             log(`[semantic-aux] 客户端 LS 不可用 (${lsErr?.message ?? lsErr})，自动回退 agy --print 单轮执行`);
-            return (await runCliFallback())?.response || '';
+            return (await runCliFallback(available))?.response || '';
           }
           const fbExt = api?.getFallbackExternalBackend?.();
           if (fbExt) return (await runExt(fbExt, true))?.response || '';

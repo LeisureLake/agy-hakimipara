@@ -290,8 +290,10 @@ try {
   // 模拟旧 Bridge 读入新账本后又保存。旧枚举把未知分类归为 note，保留原有字段。
   const beforeRollback = scoped.query({ canReadOwner: true, category: 'qzone' }).items;
   const rollback = JSON.parse(fs.readFileSync(isolatedPath, 'utf8'));
+  delete rollback.qzoneIndexVersion;
   for (const row of rollback.entries) if (row.category === 'qzone') row.category = 'note';
   const rollbackPath = path.join(tmpDir, 'rollback.json');
+  fs.copyFileSync(isolatedPath + '.qzone-index.json', rollbackPath + '.qzone-index.json');
   fs.writeFileSync(rollbackPath, JSON.stringify(rollback));
   const restored = createSharedMemoryStore({ filePath: rollbackPath });
   assert.deepEqual(restored.query({ canReadOwner: true, category: 'qzone' }).items, beforeRollback);
@@ -299,6 +301,29 @@ try {
   assert.equal(createSharedMemoryStore({ filePath: rollbackPath }).query({ canReadOwner: true, category: 'note' }).totalVisible, 2);
   assert.equal((await call(clearSpace, { category: 'qzone', visibility: 'all' })).data.removedCount, 3);
   assert.deepEqual(scoped.query({ canReadOwner: true }).items, [owner.entry]);
+
+  // 普通笔记可使用任意自定义来源。即使有相同前缀、来自旧版或索引丢失也不能误删。
+  const customPath = path.join(tmpDir, 'custom-source.json');
+  const custom = { ...old, id: 'sm_custom01', source: 'qzone:v1:console', category: 'note' };
+  fs.writeFileSync(customPath, JSON.stringify({ entries: [custom] }));
+  const customStore = createSharedMemoryStore({ filePath: customPath });
+  assert.deepEqual(customStore.query({ category: 'note' }).items, [custom]);
+  const long = customStore.upsert({ ...sighting, source: 'qzone:v1:' + 'x'.repeat(39), canWriteOwner: true }).entry;
+  const saved = JSON.parse(fs.readFileSync(customPath, 'utf8'));
+  assert.equal(saved.entries.find(row => row.id === long.id).source, long.source);
+  assert.doesNotMatch(fs.readFileSync(customPath + '.qzone-index.json', 'utf8'), /qzone:v1:|雨后彩虹/);
+  const downgraded = { ...long, category: 'note' };
+  const loadCustom = () => createSharedMemoryStore({ filePath: customPath });
+  fs.writeFileSync(customPath, JSON.stringify({ entries: [custom, { ...downgraded, content: '旧版中编辑了内容' }] }));
+  assert.equal(loadCustom().query({ category: 'qzone' }).totalVisible, 0);
+  fs.writeFileSync(customPath, JSON.stringify({ entries: [custom, downgraded] }));
+  const recovered = loadCustom();
+  assert.deepEqual(recovered.query({ category: 'qzone' }).items, [long]);
+  assert.equal(recovered.clear({ category: 'qzone', canWriteOwner: true }).removedCount, 1);
+  assert.deepEqual(loadCustom().query({ category: 'note' }).items, [custom]);
+  fs.writeFileSync(customPath + '.qzone-index.json', '{ invalid');
+  fs.writeFileSync(customPath, JSON.stringify({ entries: [custom, downgraded] }));
+  assert.equal(loadCustom().query({ category: 'note' }).totalVisible, 2);
 
   // 10. 损坏 JSON 文件自动留存 .corrupt.*.bak 备份，绝不静默覆盖丢数据
   const corruptFile = path.join(tmpDir, 'corrupt-mem.json');

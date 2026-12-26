@@ -1102,8 +1102,11 @@ export function createQzoneBrowseRunner({
       return current;
     }
 
+    const browseAs = feedRes.selfUin || getSelfUserId?.() || '-';
     const candidates = (Array.isArray(feedRes.feeds) ? feedRes.feeds : []).filter(
-      (f) => f && f.tid && f.uin && isQzoneFriendAllowed(f.uin, qCfg, feedRes.selfUin) && !qzoneClient.hasSeenFeed(f.tid, f.uin, nowMs),
+      f => f && f.tid && f.uin && isQzoneFriendAllowed(f.uin, qCfg, feedRes.selfUin)
+        && !qzoneClient.hasSeenFeed(f.tid, f.uin, nowMs)
+        && !qzoneClient.hasUnconfirmedBrowse?.(f, browseAs, nowMs),
     );
     if (candidates.length === 0 && qCfg.replyToCommentsEnabled !== true) {
       return { ok: true, inspected: 0, liked: 0, commented: 0, repliedComments: 0, actions: [], ledger: qzoneClient.getLedgerSummary(nowMs) };
@@ -1172,19 +1175,22 @@ export function createQzoneBrowseRunner({
       // 例如上轮点赞已成功、随后评论触发熔断，此时动态仍未读，动态流的已赞状态也可能滞后。
       const alreadySent = type => qzoneClient.hasFeedInteraction?.(type, feed.tid, feed.uin, nowMs);
       const alreadyCommented = alreadySent('comment');
-      if ((decision === 'like' || decision === 'comment') && !alreadyCommented && !feed.alreadyLiked && !alreadySent('like')) {
+      let likeFailed = false;
+      let commentSent = false;
+      if ((decision === 'like' || decision === 'comment') && !feed.alreadyLiked && !alreadySent('like')) {
         const likeOut = await qzoneClient.likeFeed({
           tid: feed.tid,
           targetUin: feed.uin,
           unikey: feed.unikey,
           curkey: feed.curkey,
-        }, nowMs);
+        }, nowMs, { browseAs });
         if (likeOut?.ok) {
           liked += 1;
           actions.push({ type: 'like', tid: feed.tid, uin: feed.uin, nickname: feed.nickname || '' });
         }
         if (likeOut?.paused || paused()) return summary(true);
-        if (!likeOut?.ok) continue;
+        if (likeOut?.uncertain) continue;
+        likeFailed = !likeOut?.ok;
       }
 
       if (decision === 'comment' && commentText && !alreadyCommented) {
@@ -1193,15 +1199,21 @@ export function createQzoneBrowseRunner({
         const check = qzoneClient.validateOutboundQzoneText(commentText, 140);
         if (check.ok && current.interactStrategy === 'like_and_comment' && commentRoll < current.commentProbability
           && qzoneClient.getLedgerSummary(nowMs).interactions < Math.min(current.dailyInteractLimit, qCfg.dailyInteractLimit)) {
-          const cmtOut = await qzoneClient.commentFeed({ tid: feed.tid, targetUin: feed.uin, content: check.text, feedContentPreview: feed.content || '' }, nowMs);
+          const cmtOut = await qzoneClient.commentFeed({
+            tid: feed.tid, targetUin: feed.uin, content: check.text, feedContentPreview: feed.content || '',
+          }, nowMs, { browseAs });
           if (cmtOut?.ok) {
+            commentSent = true;
             commented += 1;
             actions.push({ type: 'comment', tid: feed.tid, uin: feed.uin, nickname: feed.nickname || '', content: check.text });
           }
           if (cmtOut?.paused || paused()) return summary(true);
+          if (cmtOut?.uncertain) continue;
         }
       }
 
+      // 普通点赞失败不阻止一级评论；未完成任何计划互动时仍保留重试机会。
+      if (likeFailed && !commentSent) continue;
       qzoneClient.markFeedSeen(feed.tid, feed.uin, nowMs);
       if (judged && qCfg.recordSightingsToSharedMemory && livePolicy(feed.uin)?.recordSightingsToSharedMemory
         && typeof sharedMemory?.upsert === 'function') {

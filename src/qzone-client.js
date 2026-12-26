@@ -651,6 +651,7 @@ export function createQzoneClient({
 } = {}) {
   const effectiveStateDir = stateDir || (rootDir ? path.join(rootDir, 'state') : os.tmpdir());
   const storePath = path.join(effectiveStateDir, 'qzone-state.json');
+  const pendingLimit = 400;
 
   let cachedCreds = null;
   let cachedCredsAt = 0;
@@ -664,6 +665,7 @@ export function createQzoneClient({
       browsedCount: 0,
       lastBrowseAt: 0,
       seenTids: [],
+      pendingBrowse: [],
       selfPublishedTids: [],
       trackedFeeds: [],
       repliedCommentIds: [],
@@ -713,6 +715,9 @@ export function createQzoneClient({
       seenTids: Array.isArray(raw.seenTids)
         ? raw.seenTids.map((x) => String(x || '').trim()).filter(Boolean).slice(-400)
         : [],
+      pendingBrowse: Array.isArray(raw.pendingBrowse)
+        ? [...new Set(raw.pendingBrowse.filter(k => typeof k === 'string' && k.length <= 160))].slice(0, pendingLimit)
+        : [],
       selfPublishedTids: Array.isArray(raw.selfPublishedTids)
         ? raw.selfPublishedTids.map((x) => String(x || '').trim()).filter(Boolean).slice(-200)
         : [],
@@ -743,13 +748,14 @@ export function createQzoneClient({
     try {
       fs.mkdirSync(path.dirname(storePath), { recursive: true });
       if (typeof atomicWriteJson === 'function') {
-        atomicWriteJson(storePath, state);
+        if (atomicWriteJson(storePath, state, { allowInPlace: false }) === false) return false;
       } else {
         const tmp = `${storePath}.${process.pid}.tmp`;
         fs.writeFileSync(tmp, `${JSON.stringify(state, null, 2)}\n`, 'utf8');
         fs.renameSync(tmp, storePath);
       }
-    } catch {}
+      return true;
+    } catch { return false; }
   }
 
   loadState();
@@ -765,6 +771,7 @@ export function createQzoneClient({
         lastPostAt: state.ledger.lastPostAt || 0,
         lastBrowseAt: state.ledger.lastBrowseAt || 0,
         seenTids: Array.isArray(state.ledger.seenTids) ? state.ledger.seenTids.slice(-400) : [],
+        pendingBrowse: state.ledger.pendingBrowse,
         selfPublishedTids: Array.isArray(state.ledger.selfPublishedTids) ? state.ledger.selfPublishedTids.slice(-200) : [],
         trackedFeeds: normalizeTrackedFeeds(state.ledger.trackedFeeds),
         repliedCommentIds: Array.isArray(state.ledger.repliedCommentIds) ? state.ledger.repliedCommentIds.slice(-300) : [],
@@ -853,6 +860,57 @@ export function createQzoneClient({
     return type === 'comment' && getTrackedFeeds(nowMs).some(
       r => !r.isSelfFeed && r.tid === tid && r.hostUin === uin && !!r.myComment,
     );
+  }
+
+  function browseKey(type, tid, uin, self) {
+    return `${String(self).replace(/\D/g, '') || '-'}:${type}:${makeSeenFeedKey(tid, uin)}`;
+  }
+
+  function hasUnconfirmedBrowse(feed, self, nowMs) {
+    const ledger = ensureLedgerToday(nowMs);
+    for (const type of ['like', 'comment']) {
+      const key = browseKey(type, feed.tid, feed.uin, self);
+      const index = ledger.pendingBrowse.indexOf(key);
+      if (index < 0) continue;
+      if (!(type === 'like' && feed.alreadyLiked) && !hasFeedInteraction(type, feed.tid, feed.uin, nowMs)) return true;
+      ledger.pendingBrowse.splice(index, 1);
+      saveState();
+    }
+    return false;
+  }
+
+  // 仅巡检的一级互动需要写前保护。若上游已接收但回包或本地进程中断，
+  // 保留待确认标记，不能把「结果未知」当作「发送失败」再次自动提交。
+  function guardBrowseSend(type, send) {
+    return async (args = {}, nowMs = Date.now(), { browseAs } = {}) => {
+      if (!browseAs) return send(args, nowMs);
+      const pending = ensureLedgerToday(nowMs).pendingBrowse;
+      const key = browseKey(type, args.tid, args.targetUin, browseAs);
+      const blocked = { ok: false, uncertain: true, reason: 'unconfirmed_browse' };
+      if (pending.includes(key)) return blocked;
+      if (key.length > 160 || pending.length >= pendingLimit) {
+        log('[qzone-browse] 无法记录待确认互动，已停止本次发送');
+        return blocked;
+      }
+      pending.push(key);
+      if (!saveState()) {
+        pending.pop();
+        log('[qzone-browse] 互动账本写入失败，已停止本次发送');
+        return blocked;
+      }
+      let result;
+      try {
+        result = await send(args, nowMs, true);
+      } catch {
+        log(`[qzone-browse] ${type} 结果未确认，暂停对此动态的自动重发`);
+        return blocked;
+      }
+      // 成功的流水已保存，或上游明确拒绝。中途崩溃时可由流水核销标记。
+      const index = pending.indexOf(key);
+      if (index >= 0) pending.splice(index, 1);
+      saveState();
+      return result;
+    };
   }
 
   function hasRepliedComment(commentId, nowMs = Date.now()) {
@@ -1069,7 +1127,7 @@ export function createQzoneClient({
     return { ok: true, text: cleaned };
   }
 
-  async function callWebhookGateway(webhookUrl, payload) {
+  async function callWebhookGateway(webhookUrl, payload, requireAck = false) {
     const resp = await fetchImpl(webhookUrl, {
       method: 'POST',
       headers: { 'Content-Type': 'application/json; charset=utf-8' },
@@ -1077,6 +1135,9 @@ export function createQzoneClient({
       signal: AbortSignal.timeout(25_000),
     });
     const json = await resp.json().catch(() => null);
+    if (requireAck && (resp.status === 408 || resp.status >= 500 || (resp.ok && typeof json?.ok !== 'boolean'))) {
+      throw new Error('Webhook 未确认互动结果');
+    }
     if (!resp.ok || json?.ok === false) {
       return { ok: false, error: cleanShortText(json?.error || json?.message || `Webhook HTTP ${resp.status}`, 160) };
     }
@@ -1417,7 +1478,7 @@ export function createQzoneClient({
 
   const QZONE_PROXY_BASE = 'https://user.qzone.qq.com/proxy/domain';
 
-  async function postQzoneForm(cgiPath, creds, formObj) {
+  async function postQzoneForm(cgiPath, creds, formObj, requireAck = false) {
     const targetUrl = `${QZONE_PROXY_BASE}/${cgiPath}?g_tk=${creds.gtk}`;
     const resp = await fetchImpl(targetUrl, {
       method: 'POST',
@@ -1427,11 +1488,16 @@ export function createQzoneClient({
     });
     const parsed = parseQzoneJsonp(await resp.text());
     const code = Number(parsed?.code ?? 0);
+    const paused = code === -10001 || /验证|频繁|安全/.test(String(parsed?.message || ''));
+    if (requireAck && !paused && (resp.status === 408 || resp.status >= 500
+      || (resp.ok && (parsed?.code == null || !Number.isFinite(code))))) {
+      throw new Error('QQ 空间未确认互动结果');
+    }
     if (code === -3000) invalidateCookieCache();
-    return { ok: Boolean(resp.ok && code === 0), code, parsed };
+    return { ok: Boolean(resp.ok && code === 0 && !(requireAck && paused)), code, parsed, paused };
   }
 
-  async function likeFeed({ tid = '', targetUin = '', unikey = '', curkey = '' } = {}, nowMs = Date.now()) {
+  async function likeFeed({ tid = '', targetUin = '', unikey = '', curkey = '' } = {}, nowMs = Date.now(), requireAck = false) {
     const cfg = normalizeQzoneConfig(getConfig());
     const ledger = ensureLedgerToday(nowMs);
     if (!cfg.enabled) return { ok: false, statusCode: 403, reason: 'disabled', error: '物理关闭拦截：QQ 空间总开关已关闭' };
@@ -1443,7 +1509,7 @@ export function createQzoneClient({
     if (!creds.ok) return { ok: false, statusCode: 400, reason: 'auth_unavailable', error: creds.error };
     const hostUin = String(targetUin || creds.uin || '').replace(/\D/g, '') || creds.uin;
     if (creds.mode === 'webhook') {
-      const wh = await callWebhookGateway(creds.webhookUrl, { action: 'like', tid: cleanTid, targetUin: hostUin });
+      const wh = await callWebhookGateway(creds.webhookUrl, { action: 'like', tid: cleanTid, targetUin: hostUin }, requireAck);
       if (!wh.ok) return { ok: false, statusCode: 502, reason: 'webhook_failed', error: wh.error };
     } else {
       const defaultMoodRef = `${['ht', 'tp:', '/', '/user.qzone.qq.com'].join('')}/${hostUin}/mood/${cleanTid}`;
@@ -1454,9 +1520,9 @@ export function createQzoneClient({
       const r = await postQzoneForm('w.qzone.qq.com/cgi-bin/likes/internal_dolike_app', creds, {
         qzreferrer: qzRef, opuin: creds.uin, unikey: effUnikey, curkey: effCurkey,
         from: '1', appid: '311', typeid: '0', abstime: String(Math.floor(nowMs / 1000)), fid: cleanTid, active: '0', fupdate: '1',
-      });
+      }, requireAck);
       if (!r.ok) {
-        if (r.code === -10001 || /验证|频繁|安全/.test(String(r.parsed?.message || ''))) {
+        if (r.paused) {
           ledger.pausedReason = cleanShortText(r.parsed?.message || '空间点赞触发风控或验证码，已自动熔断暂停', 200);
           saveState();
         }
@@ -1533,7 +1599,7 @@ export function createQzoneClient({
     }
   }
 
-  async function commentFeed({ tid = '', targetUin = '', content = '', commentId = '', replyUin = '', feedContentPreview = '' } = {}, nowMs = Date.now()) {
+  async function commentFeed({ tid = '', targetUin = '', content = '', commentId = '', replyUin = '', feedContentPreview = '' } = {}, nowMs = Date.now(), requireAck = false) {
     const cfg = normalizeQzoneConfig(getConfig());
     const ledger = ensureLedgerToday(nowMs);
     if (!cfg.enabled) return { ok: false, statusCode: 403, reason: 'disabled', error: '物理关闭拦截：QQ 空间总开关已关闭' };
@@ -1556,7 +1622,7 @@ export function createQzoneClient({
         targetUin: hostUin,
         content: textCheck.text,
         ...(isReply ? { commentId: cleanCommentId, replyUin: cleanReplyUin } : {}),
-      });
+      }, requireAck);
       if (!wh.ok) return { ok: false, statusCode: 502, reason: 'webhook_failed', error: wh.error };
     } else {
       const cgiPath = isReply
@@ -1569,9 +1635,9 @@ export function createQzoneClient({
         qzreferrer: `https://user.qzone.qq.com/${creds.uin}`,
         ...(isReply ? { commentid: cleanCommentId, ...(cleanReplyUin ? { replyuin: cleanReplyUin } : {}) } : {}),
       };
-      const r = await postQzoneForm(cgiPath, creds, formPayload);
+      const r = await postQzoneForm(cgiPath, creds, formPayload, requireAck);
       if (!r.ok) {
-        if (r.code === -10001 || /验证|频繁|安全/.test(String(r.parsed?.message || ''))) {
+        if (r.paused) {
           ledger.pausedReason = cleanShortText(r.parsed?.message || '空间评论触发风控或验证码，已自动熔断暂停', 200);
           saveState();
         }
@@ -1675,6 +1741,7 @@ export function createQzoneClient({
     getStatusSnapshot,
     hasSeenFeed,
     hasFeedInteraction,
+    hasUnconfirmedBrowse,
     markFeedSeen,
     trackFeedForReplies,
     getTrackedFeeds,
@@ -1685,8 +1752,8 @@ export function createQzoneClient({
     listFriendFeeds,
     listFeedComments,
     publishEmotion,
-    likeFeed,
-    commentFeed,
+    likeFeed: guardBrowseSend('like', likeFeed),
+    commentFeed: guardBrowseSend('comment', commentFeed),
     deleteFeed: removeFeed,
     executeAction,
   };

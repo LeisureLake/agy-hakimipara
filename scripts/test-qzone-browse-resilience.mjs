@@ -154,10 +154,32 @@ test('真实通道探测区分客户端、CLI 和外部回退，离线不扣重�
   connected = false;
   await f.run();
   assert.deepEqual(f.events, []);
-  cfg.agy.binaryPath = process.execPath; // 只检查可执行文件存在，不启动进程
+  const binDir = path.join(root, 'test bin');
+  const binary = path.join(binDir, process.platform === 'win32' ? 'agy.exe' : 'agy');
+  fs.mkdirSync(binDir);
+  fs.writeFileSync(binary, '', { mode: 0o700 }); // 只探测，不启动进程
+  cfg.agy.binaryPath = binary;
   await f.run();
   assert.deepEqual(f.events, ['like', 'seen']);
   assert.doesNotMatch(f.logs.join('\n'), /小明|失恋/);
+  const originalPath = process.env.PATH;
+  try {
+    cfg.agy.binaryPath = 'agy';
+    process.env.PATH = [missing, binDir].join(path.delimiter);
+    assert.equal(await isChatReady(), true);
+    cfg.agy.backendMode = 'agy-cli';
+    assert.equal(await isChatReady(), true);
+    process.env.PATH = root;
+    assert.equal(await isChatReady(), false);
+    cfg.agy.binaryPath = path.join('..', 'test bin', 'agy');
+    assert.equal(await isChatReady(), true);
+    cfg.agy.binaryPath = process.execPath;
+    assert.equal(await isChatReady(), false);
+  } finally {
+    if (originalPath === undefined) delete process.env.PATH;
+    else process.env.PATH = originalPath;
+  }
+  cfg.agy.backendMode = 'auto';
   cfg.agy.binaryPath = missing;
   external = true;
   assert.equal(await isChatReady(), true);
@@ -393,7 +415,7 @@ test('被屏蔽、已点赞或不记录见闻的动态遵循原有过滤与开�
   assert.doesNotMatch(f.logs.join('\n'), /12345678/);
 });
 
-test('一级评论跟踪已落盘而已读尚未保存时重启，不对同一好友重发评论', async t => {
+test('一级评论跟踪已落盘而已读尚未保存时重启，仍可补赞但不重发评论', async t => {
   const root = fs.mkdtempSync(path.join(os.tmpdir(), 'qzone-comment-'));
   t.after(() => fs.rmSync(root, { recursive: true, force: true }));
   const deps = { stateDir: root, getConfig: () => ({ enabled: true }) };
@@ -405,8 +427,112 @@ test('一级评论跟踪已落盘而已读尚未保存时重启，不对同一�
     client: { hasFeedInteraction: reloaded.hasFeedInteraction },
   });
   const result = await f.run();
-  assert.deepEqual(result.actions.map(a => [a.type, a.uin]), [['like', nextFeed.uin], ['comment', nextFeed.uin]]);
+  assert.deepEqual(result.actions.map(a => [a.type, a.uin]), [
+    ['like', feed.uin], ['like', nextFeed.uin], ['comment', nextFeed.uin],
+  ]);
   assert.equal(f.seen.size, 2);
+  const like = fixture({ client: { hasFeedInteraction: reloaded.hasFeedInteraction } });
+  await like.run();
+  assert.deepEqual(like.events, ['like', 'seen']);
+});
+
+test('点赞被明确拒绝时仍可独立评论，成功后不再反复尝试点赞', async () => {
+  const f = fixture({
+    judge: () => ({ decision: 'comment', comment: '真好看的晚霞' }),
+    client: { likeFeed: async () => { f.events.push('like-failed'); return { ok: false }; } },
+  });
+  const result = await f.run();
+  assert.equal(result.liked, 0);
+  assert.equal(result.commented, 1);
+  assert.equal((await f.run()).inspected, 0);
+  assert.deepEqual(f.events, ['like-failed', 'comment', 'seen']);
+});
+
+function guardedClient(t, respond, overrides = {}) {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'qzone-guard-'));
+  t.after(() => fs.rmSync(root, { recursive: true, force: true, maxRetries: 4, retryDelay: 80 }));
+  const sent = [], logs = [];
+  const current = { ...feed };
+  const load = () => createQzoneClient({
+    stateDir: root, getSelfUserId: () => '10001', log: line => logs.push(line),
+    getConfig: () => ({ enabled: true, cookieMode: 'webhook', webhookUrl: 'https://gateway.example' }),
+    fetchImpl: async (_, init) => {
+      const { action } = JSON.parse(init.body);
+      if (action === 'list_friend_feeds') return Response.json({ ok: true, feeds: [current] });
+      sent.push(action);
+      return respond(action);
+    },
+    ...overrides,
+  });
+  const run = () => fixture({ client: load(), judge: () => ({ decision: 'comment', comment: '晚霞真的很好看' }) }).run();
+  return { root, load, run, sent, logs, current };
+}
+
+test('上游接收后断连、502 或回包损坏，重启和跨日后不重复自动发送，保留未读', async t => {
+  for (const action of ['like', 'comment']) {
+    for (const failure of ['disconnect', '502', 'malformed']) {
+      let beforeResponse;
+      const g = guardedClient(t, type => {
+        if (type !== action) return Response.json({ ok: true });
+        beforeResponse = fs.readFileSync(path.join(g.root, 'qzone-state.json'), 'utf8');
+        if (failure === 'disconnect') throw new Error('网关内部诊断');
+        if (failure === '502') return Response.json({ ok: false }, { status: 502 });
+        return new Response('not-json');
+      });
+      await g.run();
+      assert.deepEqual(JSON.parse(beforeResponse).ledger.pendingBrowse, [`10001:${action}:20001:post_1`]);
+      assert.doesNotMatch(beforeResponse, /晚霞真的很好看/);
+      const client = g.load();
+      assert.equal(client.hasSeenFeed(feed.tid, feed.uin, nowMs), false);
+      assert.equal(client.hasUnconfirmedBrowse(feed, '10001', nowMs + 86400000), true);
+      assert.equal(client.hasUnconfirmedBrowse(nextFeed, '10001', nowMs), false);
+      assert.equal(client.hasUnconfirmedBrowse(feed, '10002', nowMs), false);
+      assert.equal((await g.run()).inspected, 0);
+      assert.deepEqual(g.sent, action === 'like' ? ['like'] : ['like', 'comment']);
+      assert.doesNotMatch(g.logs.join('\n'), /网关内部诊断/);
+      if (action === 'like') {
+        g.current.alreadyLiked = true;
+        assert.equal((await g.run()).commented, 1);
+        assert.deepEqual(g.sent, ['like', 'comment']);
+        assert.equal(g.load().hasSeenFeed(feed.tid, feed.uin, nowMs), true);
+      }
+    }
+  }
+});
+
+test('直连空间 HTTP 回包缺少结果码时不重发，明确风控仍优先熔断', async t => {
+  for (const paused of [false, true]) {
+    let requests = 0;
+    const g = guardedClient(t, null, {
+      getConfig: () => ({ enabled: true, cookieMode: 'manual', manualCookie: 'uin=o10001; skey=test' }),
+      fetchImpl: async () => {
+        requests++;
+        return paused ? Response.json({ code: -10001 }, { status: 503 }) : Response.json({});
+      },
+    });
+    const client = g.load();
+    const result = await client.likeFeed({ tid: feed.tid, targetUin: feed.uin }, nowMs, { browseAs: '10001' });
+    assert.equal(result.ok, false);
+    assert.equal(Boolean(result.paused), paused);
+    assert.equal(g.load().hasUnconfirmedBrowse(feed, '10001', nowMs), !paused);
+    assert.equal(requests, 1);
+  }
+});
+
+test('待确认标记写入失败不外发，明确拒绝则解除标记，不影响手工互动', async t => {
+  const blocked = guardedClient(t, () => Response.json({ ok: true }), {
+    atomicWriteJson() { throw new Error('不可写'); },
+  });
+  assert.equal((await blocked.run()).liked, 0);
+  assert.deepEqual(blocked.sent, []);
+  assert.equal(blocked.load().hasSeenFeed(feed.tid, feed.uin, nowMs), false);
+  const args = { tid: feed.tid, targetUin: feed.uin };
+  assert.equal((await blocked.load().executeAction({ action: 'like', ...args }, nowMs)).ok, true);
+  assert.deepEqual(blocked.sent, ['like']);
+  const declined = guardedClient(t, type => Response.json({ ok: type === 'comment' }));
+  assert.equal((await declined.run()).commented, 1);
+  assert.deepEqual(declined.sent, ['like', 'comment']);
+  assert.equal(declined.load().hasUnconfirmedBrowse(feed, '10001', nowMs), false);
 });
 
 test('巡检停止后，旧回调不能在等待模型结束后发出互动', async () => {
