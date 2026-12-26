@@ -10,14 +10,14 @@
 |---|---|---|---|---|---|
 | `anti-prompt-injector` | 提示词注入防护盾 · PTD 4.1 | `1.0.0` | `ops` (防注入护盾) | `filesystem` | `29930 B` |
 | `bili-qq-parser` | QQ 群 B 站视频直链自动解析 | `1.0.0` | `channels` (B站直链解析) | `network, filesystem, process, onebot` | `14099 B` |
-| `cat-farm` | 猫猫农场（测试中） | `1.3.0` | `daily` (猫猫农场（测试中）) | `filesystem, network, onebot` | `1795052 B` |
+| `cat-farm` | 猫猫农场（测试中） | `1.3.1` | `daily` (猫猫农场（测试中）) | `filesystem, network, onebot` | `1796779 B` |
 | `daily-luck` | 今日人品 | `1.4.0` | `daily` (今日人品) | `filesystem` | `17665 B` |
 | `fluidsynth-composer` | FluidSynth · AI 编曲工坊 | `1.3.0` | `daily` (AI 编曲工坊) | `process, filesystem, network, onebot` | `41346 B` |
 | `game-watch` | 基米 · 话题跟进 | `2.2.0` | `daily` (话题跟进) | `network, filesystem` | `33588 B` |
 | `group-ban` | 隐身封禁 (Ban) | `1.4.0` | `ops` (隐身封禁 (Ban)) | `filesystem` | `18280 B` |
 | `group-daily-analysis` | 群聊日常分析 · 活跃日报 | `1.0.0` | `daily` (群聊日报) | `filesystem` | `19188 B` |
 | `group-duel` | 恶魔轮盘 | `1.12.0` | `daily` (恶魔轮盘) | `network, filesystem, process` | `984448 B` |
-| `hakimi-autostart-launcher` | 伴随自启 · 全家桶极速启动器 | `1.2.0` | `ops` (全家桶自启) | `process, filesystem, network` | `55457 B` |
+| `hakimi-autostart-launcher` | 伴随自启 · 全家桶极速启动器 | `1.2.2` | `ops` (全家桶自启) | `process, filesystem, network` | `57026 B` |
 | `hakimi-heart` | 哈基米之心 | `2.0.0` | `daily` (哈基米之心) | `filesystem` | `18904 B` |
 | `hakimi-qq-call` | 哈基米·QQ 语音电话 | `0.2.1` | `channels` (哈基米·QQ 语音电话) | `process, filesystem, network` | `17687 B` |
 | `hakimi-scrapbook` | 猫猫的私藏册 | `0.2.2` | `daily` (私藏册) | `filesystem` | `57242 B` |

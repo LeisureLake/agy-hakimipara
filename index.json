@@ -1,6 +1,6 @@
 {
   "schema": 1,
-  "generatedAt": "2026-12-26T07:47:24.220Z",
+  "generatedAt": "2026-12-26T09:39:41.911Z",
   "assetsBase": "https://raw.githubusercontent.com/LeisureLake/agy-hakimipara/mods-registry/",
   "modules": [
     {
@@ -69,7 +69,7 @@
     {
       "id": "cat-farm",
       "name": "猫猫农场（测试中）",
-      "version": "1.3.0",
+      "version": "1.3.1",
       "description": "仅限QQ主人私聊的0-Token省额度户外猫猫花园：2×2逐格开垦至4×5，品质驱动成长，支持免斜杠自然语言、定时/条件主动巡园、行为标签双向已读日志、系统心情联动与高清实拍海报。",
       "module": "daily",
       "capsuleId": "cat-farm",
@@ -90,9 +90,9 @@
         "network",
         "onebot"
       ],
-      "path": "packages/cat-farm-v1.3.0.zip",
-      "sha256": "0bc75541c7b4ce3912fb41a5389d7b4088fa6a08b2e332cfb12e27bcb4f297f4",
-      "sizeBytes": 1795052,
+      "path": "packages/cat-farm-v1.3.1.zip",
+      "sha256": "f98d0d91452be7d5f4f5dfdceb0b0002e323e0ec5ff6f462306cc382197726be",
+      "sizeBytes": 1796779,
       "publishedAt": "2026-12-16",
       "updatedAt": "2026-12-26"
     },
@@ -281,7 +281,7 @@
     {
       "id": "hakimi-autostart-launcher",
       "name": "伴随自启 · 全家桶极速启动器",
-      "version": "1.2.0",
+      "version": "1.2.2",
       "description": "默认关闭自启、看门狗、梯子监控和 QQ 自动登录。启用后可启动本机程序、运行脚本、读写配置并访问网络，请只添加可信目标。可随 AGY 哈基米控制台启动并行拉起 SnowLuma、QQ（支持自动登录）、新版微信（Weixin 4.x）及任意自定义程序/脚本/网页，内置掉线自愈看门狗、QQ↔微信互为掉线通知、梯子（代理）断连直连 OneBot 报警监控、可视化管理面板与毫秒级状态探针。",
       "module": "ops",
       "capsuleId": "hakimi-autostart-launcher",
@@ -307,9 +307,9 @@
         "filesystem",
         "network"
       ],
-      "path": "packages/hakimi-autostart-launcher-v1.2.0.zip",
-      "sha256": "538766277d84d208ec206858f989f9dd3fcd9a850ff8f7a554e46328fda99a5f",
-      "sizeBytes": 55457,
+      "path": "packages/hakimi-autostart-launcher-v1.2.2.zip",
+      "sha256": "ca288139fdd9eefcd078f7a9785d70f5f78100df1d7fc9d539c3b2bbf928005e",
+      "sizeBytes": 57026,
       "publishedAt": "2026-12-20",
       "updatedAt": "2026-12-26"
     },
