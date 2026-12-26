@@ -241,7 +241,7 @@ export async function probeSnowLumaQuick(slCfg = {}) {
   };
 }
 
-export async function stopHungSnowLuma(dirPath) {
+export async function stopHungSnowLuma(dirPath, entryScript = 'index.mjs') {
   if (process.platform !== 'win32' || !dirPath) {
     return { ok: true, killedPids: [] };
   }
@@ -256,26 +256,27 @@ export async function stopHungSnowLuma(dirPath) {
     "$killed = @()",
     "$procs = Get-CimInstance Win32_Process -Filter \"Name='node.exe'\" -ErrorAction SilentlyContinue",
     "foreach ($p in $procs) {",
-    "  $exe = [string]$p.ExecutablePath",
     "  $cmd = [string]$p.CommandLine",
-    "  $exeNorm = if ($exe) { $exe.Replace('/', $sep) } else { '' }",
-    "  $cmdNorm = if ($cmd) { $cmd.Replace('/', $sep) } else { '' }",
-    "  $isSelf = ($p.ProcessId -eq $PID)",
-    "  $matchDir = ($exeNorm -and $exeNorm.StartsWith($dirPrefix, [System.StringComparison]::OrdinalIgnoreCase)) -or ($cmdNorm -and ($cmdNorm.IndexOf($dirPrefix, [System.StringComparison]::OrdinalIgnoreCase) -ge 0))",
-    "  $matchSnowLuma = $cmdNorm -and (($cmdNorm -match 'snowluma') -or ($cmdNorm.IndexOf($dirPrefix + 'index.mjs', [System.StringComparison]::OrdinalIgnoreCase) -ge 0) -or ($cmdNorm.IndexOf($dirPrefix + 'dist' + $sep + 'index.mjs', [System.StringComparison]::OrdinalIgnoreCase) -ge 0))",
-    "  if (-not $isSelf -and $matchDir -and $matchSnowLuma) {",
+    "  $target = [System.IO.Path]::GetFullPath([string]$env:HAKIMI_SL_ENTRY)",
+    // Silent launch passes exactly the absolute entry script as the first argument.
+    // Do not match an arbitrary later option or another Node app's data path.
+    "  $match = [regex]::Match($cmd, '^\\s*(?:\"[^\"]+\"|[^\\s]+)\\s+(?:\"([^\"]+)\"|([^\\s]+))(?:\\s|$)')",
+    "  $entry = if ($match.Success) { if ($match.Groups[1].Success) { $match.Groups[1].Value } else { $match.Groups[2].Value } } else { '' }",
+    "  $matchEntry = $false",
+    "  if ($entry -and [System.IO.Path]::IsPathRooted($entry)) { try { $matchEntry = [string]::Equals([System.IO.Path]::GetFullPath($entry), $target, [System.StringComparison]::OrdinalIgnoreCase) } catch {} }",
+    "  if ($p.ProcessId -ne $PID -and $matchEntry) {",
     "    Stop-Process -Id $p.ProcessId -Force -ErrorAction SilentlyContinue",
     "    $killed += [int]$p.ProcessId",
     "  }",
     "}",
     "@{ ok = $true; killedPids = $killed } | ConvertTo-Json -Compress",
-  ].join('; ');
+  ].join('\n');
   const res = await execFileAsync(
     'powershell.exe',
     ['-NoProfile', '-NonInteractive', '-ExecutionPolicy', 'Bypass', '-Command', ps],
     {
       timeout: 10000,
-      env: { ...process.env, HAKIMI_SL_DIR: String(dirPath) },
+      env: { ...process.env, HAKIMI_SL_DIR: String(dirPath), HAKIMI_SL_ENTRY: path.resolve(dirPath, entryScript) },
     },
   );
   const parsed = extractLastJson(res.stdout);
@@ -492,6 +493,10 @@ function readOneBotEndpoint() {
       ownerQQ = String(parsed.ownerQQ).trim();
     }
   } catch {}
+  if (!httpUrl && token) {
+    // A configured secret must never be sent to an unrelated fallback port.
+    return { httpUrl: '', token: '', ownerQQ, error: 'OneBot 已配置令牌但无 HTTP 地址；请先配置与令牌绑定的地址' };
+  }
   if (!httpUrl) {
     try {
       const st = loadStore();
@@ -506,7 +511,7 @@ function readOneBotEndpoint() {
 
 function isLoopbackHost(hostname) {
   const h = String(hostname || '').trim().replace(/^\[|\]$/g, '').toLowerCase();
-  return h === '127.0.0.1' || h === 'localhost' || h === '::1' || h.startsWith('127.');
+  return h === 'localhost' || h === '::1' || (net.isIPv4(h) && h.startsWith('127.'));
 }
 
 function sanitizeHttpUrlForPublic(rawUrl) {
@@ -533,6 +538,7 @@ export function getOneBotPublicInfo() {
  */
 export function sendDirectOneBotPrivateMessage({ userId, message, timeoutMs = 8000 } = {}) {
   const ep = readOneBotEndpoint();
+  if (ep.error) return Promise.resolve({ ok: false, error: ep.error });
   const targetStr = String(userId || ep.ownerQQ || '').trim();
   const cleanMsg = String(message || '').trim().slice(0, 800);
   if (!/^[1-9]\d{4,12}$/.test(targetStr)) {
@@ -543,7 +549,9 @@ export function sendDirectOneBotPrivateMessage({ userId, message, timeoutMs = 80
   }
   let parsedUrl;
   try {
-    parsedUrl = new URL(`${ep.httpUrl}/send_private_msg`);
+    parsedUrl = new URL(ep.httpUrl);
+    parsedUrl.pathname = `${parsedUrl.pathname.replace(/\/+$/, '')}/send_private_msg`;
+    if (!['http:', 'https:'].includes(parsedUrl.protocol)) throw new Error('invalid protocol');
   } catch {
     return Promise.resolve({ ok: false, error: `无效的 OneBot HTTP 地址: ${sanitizeHttpUrlForPublic(ep.httpUrl) || '未配置'}` });
   }
@@ -563,16 +571,20 @@ export function sendDirectOneBotPrivateMessage({ userId, message, timeoutMs = 80
 
   return new Promise((resolve) => {
     let settled = false;
+    let req;
     const finish = (res) => {
       if (settled) return;
       settled = true;
+      clearTimeout(timer);
+      if (!res.ok) req?.destroy();
       resolve(res);
     };
+    const timer = setTimeout(() => finish({ ok: false, error: 'onebot_timeout' }), Math.max(2000, Number(timeoutMs) || 8000));
     try {
-      const req = client.request(
+      req = client.request(
         {
           protocol: parsedUrl.protocol,
-          hostname: parsedUrl.hostname,
+          hostname: parsedUrl.hostname.replace(/^\[|\]$/g, ''),
           port: parsedUrl.port || (parsedUrl.protocol === 'https:' ? 443 : 80),
           path: parsedUrl.pathname + parsedUrl.search,
           method: 'POST',
@@ -586,19 +598,21 @@ export function sendDirectOneBotPrivateMessage({ userId, message, timeoutMs = 80
           res.on('data', (chunk) => {
             if (raw.length < 32768) raw += chunk;
           });
+          res.on('error', () => finish({ ok: false, error: 'onebot_response_error' }));
+          res.on('aborted', () => finish({ ok: false, error: 'onebot_response_aborted' }));
           res.on('end', () => {
             const code = res.statusCode || 0;
             let json = null;
             try { json = raw.trim() ? JSON.parse(raw) : {}; } catch {}
             if (code < 200 || code >= 300) {
-              finish({ ok: false, statusCode: code, error: json?.wording || json?.message || `HTTP ${code}` });
+              finish({ ok: false, statusCode: code, error: `OneBot HTTP ${code}` });
               return;
             }
-            if (json && ((json.status && json.status !== 'ok') || (json.retcode !== undefined && json.retcode !== 0))) {
+            if (!json || (json.status !== 'ok' && json.retcode !== 0) || (json.status !== undefined && json.status !== 'ok') || (json.retcode !== undefined && json.retcode !== 0)) {
               finish({
                 ok: false,
                 statusCode: code,
-                error: `OneBot retcode=${json.retcode}: ${json.wording || json.message || json.status}`,
+                error: 'OneBot 未返回成功业务回执',
               });
               return;
             }
@@ -607,7 +621,7 @@ export function sendDirectOneBotPrivateMessage({ userId, message, timeoutMs = 80
               statusCode: code,
               targetQQ: targetStr,
               messageId: json?.data?.message_id ?? null,
-              httpUrl: ep.httpUrl,
+              httpUrl: sanitizeHttpUrlForPublic(ep.httpUrl),
             });
           });
         },
@@ -631,7 +645,7 @@ function parseProxyServerString(rawServer) {
   const s = String(rawServer || '').trim();
   if (!s) return '';
   let picked = s;
-  if (s.includes('=')) {
+  if (/^(?:https?|socks5?)\s*=/i.test(s)) {
     const map = {};
     for (const part of s.split(';')) {
       const idx = part.indexOf('=');
@@ -667,7 +681,7 @@ async function resolveCurrentSystemProxy(targetUrlStr) {
       } catch {}
     }
     const parsedEnv = parseProxyServerString(envRaw);
-    if (parsedEnv) return parsedEnv;
+    return parsedEnv || envRaw;
   }
 
   if (process.platform !== 'win32') return '';
@@ -681,14 +695,14 @@ async function resolveCurrentSystemProxy(targetUrlStr) {
   const enabled = enableMatch ? parseInt(enableMatch[1], 16) === 1 : false;
   if (!enabled) return '';
   const serverMatch = res.stdout.match(/^\s*ProxyServer\s+REG_SZ\s+(.+)$/im);
-  if (!serverMatch) return '';
-  return parseProxyServerString(serverMatch[1]);
+  if (!serverMatch) return 'invalid-proxy-config';
+  return parseProxyServerString(serverMatch[1]) || serverMatch[1];
 }
 
 function checkHttpsViaHttpProxy(targetUrl, proxyUrl, timeoutMs) {
   const startedAt = Date.now();
   const targetPort = Number(targetUrl.port) || 443;
-  const proxyHost = proxyUrl.hostname;
+  const proxyHost = proxyUrl.hostname.replace(/^\[|\]$/g, '');
   const proxyPort = Number(proxyUrl.port) || 80;
   const reqPath = `${targetUrl.pathname || '/'}${targetUrl.search || ''}`;
 
@@ -697,11 +711,13 @@ function checkHttpsViaHttpProxy(targetUrl, proxyUrl, timeoutMs) {
     let connectReq = null;
     let tlsSocket = null;
     let innerReq = null;
+    let tunnelAgent = null;
     const finish = (out) => {
       if (settled) return;
       settled = true;
       clearTimeout(totalTimer);
       try { innerReq?.destroy(); } catch {}
+      try { tunnelAgent?.destroy(); } catch {}
       try { tlsSocket?.destroy(); } catch {}
       try { connectReq?.destroy(); } catch {}
       resolve({ ...out, latencyMs: Date.now() - startedAt, viaProxy: proxyUrl.host });
@@ -735,13 +751,16 @@ function checkHttpsViaHttpProxy(targetUrl, proxyUrl, timeoutMs) {
         });
         tlsSocket.on('error', (err) => finish({ ok: false, statusCode: 0, error: `tls_error: ${err?.message || err}` }));
         const remainingMs = Math.max(800, timeoutMs - (Date.now() - startedAt));
+        // An explicit agent is required: agent:false creates a fresh agent and can
+        // ignore request-level createConnection, silently bypassing the CONNECT socket.
+        tunnelAgent = new https.Agent({ keepAlive: false });
+        tunnelAgent.createConnection = () => tlsSocket;
         innerReq = https.request({
           hostname: targetUrl.hostname,
           port: targetPort,
           path: reqPath,
           method: 'GET',
-          createConnection: () => tlsSocket,
-          agent: false,
+          agent: tunnelAgent,
           headers: {
             'User-Agent': 'Mozilla/5.0 HakimiProxyMonitor/1.2',
             'Cache-Control': 'no-cache',
@@ -774,13 +793,17 @@ function checkUrlDirect(targetUrl, timeoutMs) {
   const client = isHttps ? https : http;
   return new Promise((resolve) => {
     let settled = false;
+    let req;
     const finish = (out) => {
       if (settled) return;
       settled = true;
+      clearTimeout(totalTimer);
+      try { req?.destroy(); } catch {}
       resolve({ ...out, latencyMs: Date.now() - startedAt, viaProxy: '' });
     };
+    const totalTimer = setTimeout(() => finish({ ok: false, statusCode: 0, error: 'timeout' }), timeoutMs);
     try {
-      const req = client.request(
+      req = client.request(
         {
           protocol: targetUrl.protocol,
           hostname: targetUrl.hostname,
@@ -851,6 +874,7 @@ export async function checkGoogleConnectivity({
     if (targetUrl.protocol === 'https:') {
       return await checkHttpsViaHttpProxy(targetUrl, proxyUrl, safeTimeout);
     }
+    return { ok: false, statusCode: 0, latencyMs: 0, viaProxy: proxyUrl.host, error: 'HTTP 检测目标暂不支持代理模式；拒绝静默直连' };
   }
   return checkUrlDirect(targetUrl, safeTimeout);
 }

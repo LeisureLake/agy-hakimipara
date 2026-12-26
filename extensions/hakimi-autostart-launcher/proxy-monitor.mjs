@@ -69,7 +69,8 @@ export function createProxyMonitor({
     };
   }
 
-  async function notifyAlert({ cfg, message, toastTitle }) {
+  async function notifyAlert({ cfg, message, toastTitle, isCurrent = () => true }) {
+    if (!isCurrent()) return { ok: false, cancelled: true };
     const targetQQ = cfg.targetQQ || getOneBotInfoFn().ownerQQ || '';
     const qqRes = await sendQqFn({ userId: targetQQ, message, timeoutMs: 8000 });
     if (qqRes?.ok) {
@@ -77,7 +78,7 @@ export function createProxyMonitor({
     } else {
       emitLog('error', `OneBot(直连) 发送失败: ${qqRes?.error || '未知错误'}`);
     }
-    if (cfg.notifyDesktop) {
+    if (cfg.notifyDesktop && isCurrent()) {
       try {
         void Promise.resolve(notifyFn(toastTitle, message)).catch(() => {});
       } catch {}
@@ -108,6 +109,15 @@ export function createProxyMonitor({
       if (stopped || myEpoch !== epoch) {
         return { ok: true, skipped: true, reason: 'cancelled', status: getStatus() };
       }
+      const isCurrent = () => !stopped && myEpoch === epoch && JSON.stringify(sanitizeProxyMonitorConfig(loadStoreFn()?.proxyMonitor)) === JSON.stringify(cfg);
+      const latest = sanitizeProxyMonitorConfig(loadStoreFn()?.proxyMonitor);
+      if (JSON.stringify(latest) !== JSON.stringify(cfg) || (!manual && !latest.enabled)) {
+        return { ok: true, skipped: true, reason: 'cancelled', status: getStatus() };
+      }
+      if (manual) {
+        // Manual connectivity checks are read-only; the explicit test-alert button sends.
+        return { ok: true, skipped: false, reachable: Boolean(res.ok), result: res, status: { ...getStatus(), checking: false, lastSummary: res.ok ? '本次手动检测连通' : '本次手动检测失败' } };
+      }
       const curTargetQQ = cfg.targetQQ || getOneBotInfoFn().ownerQQ || '';
       if (curTargetQQ && lastAlertTargetQQ && curTargetQQ !== lastAlertTargetQQ) {
         alertSent = false;
@@ -129,7 +139,9 @@ export function createProxyMonitor({
               cfg,
               message: cfg.upMessage,
               toastTitle: '梯子已恢复',
+              isCurrent,
             });
+            if (!isCurrent()) return { ok: true, skipped: true, reason: 'cancelled', status: getStatus() };
             if (sendRes?.ok) {
               isDown = false;
               alertSent = false;
@@ -169,7 +181,9 @@ export function createProxyMonitor({
             cfg,
             message: cfg.downMessage,
             toastTitle: '梯子已断开',
+            isCurrent,
           });
+          if (!isCurrent()) return { ok: true, skipped: true, reason: 'cancelled', status: getStatus() };
           if (sendRes?.ok) {
             alertSent = true;
             lastSummary = `梯子已断开（连续失败 ${consecutiveFailures} 次：${errText}），已通知大号`;

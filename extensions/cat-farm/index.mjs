@@ -273,11 +273,7 @@ export function createCatFarmExtension({ storageDir = '', nowFn = () => Date.now
     const k = String(sessionKey || '').trim();
     if (!k) return;
     lastProactiveWakeAtBySession.set(k, nowMs);
-    if (lastProactiveWakeAtBySession.size > 32) {
-      for (const [sk, ts] of lastProactiveWakeAtBySession.entries()) {
-        if (nowMs - ts > FARM_TOPIC_TTL_MS) lastProactiveWakeAtBySession.delete(sk);
-      }
-    }
+    // A pending autonomous reply retains its restriction until it completes.
   }
 
   function consumeRecentProactiveWake(sessionKey, nowMs) {
@@ -286,7 +282,7 @@ export function createCatFarmExtension({ storageDir = '', nowFn = () => Date.now
     const ts = lastProactiveWakeAtBySession.get(k);
     if (!ts) return false;
     lastProactiveWakeAtBySession.delete(k);
-    return nowMs - ts <= FARM_TOPIC_TTL_MS;
+    return true; // An expired autonomous reply must not become a user-authorized reply.
   }
 
   function markFarmTopicActive(sessionKey, nowMs) {
@@ -355,7 +351,7 @@ export function createCatFarmExtension({ storageDir = '', nowFn = () => Date.now
         key: 'aiAutonomyMode',
         label: '基米自主园长模式',
         type: 'select',
-        default: 'full',
+        default: 'off',
         description: '挂靠宿主主动搭话(proactiveCheck)让猫猫自己逛园、决定照料/买卖/开垦/拍照，零改宿主且自动防刷屏',
         options: [
           { label: '全权园长 · 挂靠主动搭话自由经营 (推荐)', value: 'full' },
@@ -482,6 +478,7 @@ export function createCatFarmExtension({ storageDir = '', nowFn = () => Date.now
 
     hooks: {
       onConfigChange: async ({ config }) => {
+        const previousConfig = latestConfig;
         latestConfig = config && typeof config === 'object' ? { ...config } : {};
         if (!config) return;
         const nowMs = nowFn();
@@ -501,13 +498,13 @@ export function createCatFarmExtension({ storageDir = '', nowFn = () => Date.now
         if (config.autoCareMode && state.autoCare) {
           state.autoCare.modeOverride = '';
         }
-        if (config.aiAutonomyMode !== undefined && state.autoCare) {
+        if (config.aiAutonomyMode !== undefined && previousConfig.aiAutonomyMode !== undefined && config.aiAutonomyMode !== previousConfig.aiAutonomyMode && state.autoCare) {
           state.autoCare.autonomyModeOverride = '';
         }
-        if (config.aiProactiveCooldownHours !== undefined && state.autoCare) {
+        if (config.aiProactiveCooldownHours !== undefined && previousConfig.aiProactiveCooldownHours !== undefined && config.aiProactiveCooldownHours !== previousConfig.aiProactiveCooldownHours && state.autoCare) {
           state.autoCare.proactiveCooldownHours = 0;
         }
-        if (config.aiReserveCoins !== undefined && state.autoCare) {
+        if (config.aiReserveCoins !== undefined && previousConfig.aiReserveCoins !== undefined && config.aiReserveCoins !== previousConfig.aiReserveCoins && state.autoCare) {
           state.autoCare.reserveCoins = null;
         }
         updatePatrolSchedule(state, {
@@ -649,13 +646,13 @@ export function createCatFarmExtension({ storageDir = '', nowFn = () => Date.now
 
         const cfg = ctx?.config && typeof ctx.config === 'object' ? ctx.config : latestConfig;
         const nowMs = nowFn();
-        const { state, photosDir } = storage.loadOwnerFarm({
+        let { state, photosDir } = storage.loadOwnerFarm({
           farmNameFallback: cfg?.farmName || '哈基米的向阳小菜园',
           nowMs,
         });
-        const effConfig = resolveEffectiveConfig(cfg, state);
-        const simRes = simulateFarmTo(state, nowMs, effConfig);
         const isProactiveTurn = consumeRecentProactiveWake(sess, nowMs);
+        const effConfig = resolveEffectiveConfig(isProactiveTurn && Object.keys(latestConfig).length ? latestConfig : cfg, state);
+        const simRes = simulateFarmTo(state, nowMs, effConfig);
         if (isProactiveTurn && effConfig.aiAutonomyMode === 'off') {
           return { executedCount: 0, blockedReason: 'autonomy_off' };
         }
@@ -671,14 +668,15 @@ export function createCatFarmExtension({ storageDir = '', nowFn = () => Date.now
           let res;
           let actionType = d.kind;
           let skipAppendLog = false;
+          const beforeAction = isProactiveTurn ? structuredClone(state) : null;
           const estCost = isProactiveTurn ? estimateDirectiveCoinCost(state, d) : 0;
           const isSpendAction = isProactiveTurn && (
             ['unlock', 'upgrade', 'buy', 'buy_seed', 'buy_pot'].includes(d.kind)
             || (d.kind === 'facility' && ['建', 'build', '安放'].includes(String(d.act || '建')))
             || (d.kind === 'plant' && estCost > 0)
           );
-          if (isProactiveTurn && effConfig.aiAutonomyMode === 'care' && d.kind === 'sell') {
-            res = { ok: false, changed: false, shouldPhoto: false, message: '当前为「日常管家」模式，出售果篮或资产需先征得主人同意' };
+          if (isProactiveTurn && effConfig.aiAutonomyMode === 'care' && (!['photo', 'mark_read', 'logs', 'note', 'plant', 'water', 'harvest', 'fertilize', 'drain', 'transplant', 'irrigate', 'shop', 'compost'].includes(d.kind) || (d.kind === 'compost' && !['落叶', 'leaves'].includes(d.target || '落叶')))) {
+            res = { ok: false, changed: false, shouldPhoto: false, message: '当前为「日常管家」模式，非照料操作需先征得主人同意' };
           } else if (isSpendAction && effConfig.aiAutonomyMode === 'care') {
             res = { ok: false, changed: false, shouldPhoto: false, message: '当前为「日常管家」模式，花钱采购/开垦/升级需先征得主人同意' };
           } else if (isProactiveTurn && effConfig.aiReserveCoins > 0 && estCost > 0 && state.coins - estCost < effConfig.aiReserveCoins) {
@@ -793,6 +791,13 @@ export function createCatFarmExtension({ storageDir = '', nowFn = () => Date.now
             actionType = res.actionType || 'buy';
           }
 
+          // Guard actual mutations: the shop can parse a directive differently from
+          // the estimate. Reject any debit that violates the owner's permission.
+          if (beforeAction && state.coins < beforeAction.coins &&
+              (effConfig.aiAutonomyMode === 'care' || state.coins < effConfig.aiReserveCoins)) {
+            state = beforeAction;
+            res = { ok: false, changed: false, shouldPhoto: false, message: '实际扣币触及自主授权或消费保底，已取消本次操作' };
+          }
           if (res.shouldPhoto) wantsPhoto = true;
           if (res.changed) {
             changedCount += 1;

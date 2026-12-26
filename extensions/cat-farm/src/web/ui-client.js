@@ -814,7 +814,7 @@
       const pCond = ec.patrolCondition || 'on_need';
       const pActs = ec.patrolActions || { water: true, harvest: false, compost: false };
       const pRep = ec.patrolReportMode || 'photo_text';
-      const autoMode = ec.aiAutonomyMode || 'full';
+      const autoMode = ec.aiAutonomyMode || 'off';
       const autoCooldown = Number(ec.aiProactiveCooldownHours) || 3;
       const reserveCoins = Number(ec.aiReserveCoins) || 0;
       const activePosterUrl = BRIDGE_MODE === 'postMessage'
@@ -1127,7 +1127,7 @@
         const water = Boolean(document.getElementById('patrolActWater')?.checked);
         const harvest = Boolean(document.getElementById('patrolActHarvest')?.checked);
         const compost = Boolean(document.getElementById('patrolActCompost')?.checked);
-        const autonomyModeOverride = document.getElementById('autonomyModeSelect')?.value || 'full';
+        const autonomyModeOverride = document.getElementById('autonomyModeSelect')?.value || 'off';
         const proactiveCooldownHours = Number(document.getElementById('autonomyCooldownInput')?.value) || 3;
         const reserveRaw = document.getElementById('autonomyReserveInput')?.value;
         const reserveCoins = reserveRaw === '' || reserveRaw === undefined ? 0 : Math.max(0, Math.floor(Number(reserveRaw) || 0));
@@ -1136,9 +1136,14 @@
           patrolCondition: cond,
           patrolReportMode: rep,
           patrolActions: { water, harvest, compost },
-          autonomyModeOverride,
-          proactiveCooldownHours,
-          reserveCoins,
+          expectedAutonomy: {
+            aiAutonomyMode: DATA.effectiveConfig?.aiAutonomyMode,
+            aiProactiveCooldownHours: DATA.effectiveConfig?.aiProactiveCooldownHours,
+            aiReserveCoins: DATA.effectiveConfig?.aiReserveCoins,
+          },
+          ...(autonomyModeOverride !== DATA.effectiveConfig?.aiAutonomyMode ? { autonomyModeOverride } : {}),
+          ...(proactiveCooldownHours !== DATA.effectiveConfig?.aiProactiveCooldownHours ? { proactiveCooldownHours } : {}),
+          ...(reserveCoins !== DATA.effectiveConfig?.aiReserveCoins ? { reserveCoins } : {}),
         });
       }
       return;

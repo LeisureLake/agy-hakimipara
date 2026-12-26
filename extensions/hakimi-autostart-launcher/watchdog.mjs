@@ -248,7 +248,7 @@ export function createWatchdog({
       ...healthFlags,
     });
     try {
-      const cleanRes = await stopHungSnowLumaFn(store.builtins.snowluma.dirPath);
+      const cleanRes = await stopHungSnowLumaFn(store.builtins.snowluma.dirPath, store.builtins.snowluma.entryScript);
       if (cleanRes?.killedPids?.length) {
         emitLog('info', `已清理 SnowLuma 残留进程 PID=${cleanRes.killedPids.join(',')}`);
         await sleepFn(800);

@@ -170,7 +170,16 @@ export function createFarmUiController({
           message: msg,
         };
       }
-      case 'patrol_config': return updatePatrolSchedule(state, body);
+      case 'patrol_config': {
+        const cur = resolveEffectiveConfig(body._config || {}, state);
+        const keys = { autonomyModeOverride: 'aiAutonomyMode', proactiveCooldownHours: 'aiProactiveCooldownHours', reserveCoins: 'aiReserveCoins' };
+        for (const [k, target] of Object.entries(keys)) {
+          if (body[k] !== undefined && body.expectedAutonomy?.[target] !== cur[target]) {
+            return { ok: false, changed: false, message: '自主授权设置已改变，请刷新后重新确认' };
+          }
+        }
+        return updatePatrolSchedule(state, body);
+      }
       case 'patrol_now': {
         const res = runScheduledPatrol(state, resolveEffectiveConfig(body._config || {}, state), nowMs, { force: true });
         return {

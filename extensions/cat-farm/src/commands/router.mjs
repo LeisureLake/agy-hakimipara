@@ -59,9 +59,9 @@ export function resolveEffectiveConfig(config = {}, state = null) {
   const rawOverride = String(state?.autoCare?.modeOverride || '');
   const rawCfg = String(config.autoCareMode || 'off');
   const norm = (v) => (v === 'ai-patrol' || v === 'ai-remind' ? 'ai-patrol' : 'off');
-  const normAutonomy = (v) => (['full', 'care', 'off'].includes(v) ? v : 'full');
+  const normAutonomy = (v) => (['full', 'care', 'off'].includes(v) ? v : 'off');
   const rawAutoOverride = String(state?.autoCare?.autonomyModeOverride || '');
-  const rawAutoCfg = String(config.aiAutonomyMode || 'full');
+  const rawAutoCfg = String(config.aiAutonomyMode || 'off');
   const stateCooldown = Number(state?.autoCare?.proactiveCooldownHours);
   const cfgCooldown = Number(config.aiProactiveCooldownHours);
   const aiProactiveCooldownHours = Number.isFinite(stateCooldown) && stateCooldown > 0

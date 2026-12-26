@@ -1438,7 +1438,7 @@ export function runScheduledPatrol(state, config = {}, nowMs = Date.now(), { for
 }
 
 export function evaluateAutonomousOpportunities(state, config = {}, nowMs = Date.now()) {
-  const autonomyMode = ['full', 'care', 'off'].includes(config.aiAutonomyMode) ? config.aiAutonomyMode : 'full';
+  const autonomyMode = ['full', 'care', 'off'].includes(config.aiAutonomyMode) ? config.aiAutonomyMode : 'off';
   const reserveCoins = Math.max(0, Math.min(999999, Math.floor(Number(config.aiReserveCoins) || 0)));
   if (autonomyMode === 'off') {
     return { hasOpportunity: false, reasons: [], autonomyMode, reserveCoins };
