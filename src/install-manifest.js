@@ -74,6 +74,7 @@ export const REQUIRED_RUNTIME_FILES = Object.freeze([
   ['src', 'bridge', 'session-registry.js'], ['src', 'bridge', 'outbound-reply-pipeline.js'],
   ['src', 'market-remote-import.js'], ['public', 'views', 'market-publish.js'],
   ['src', 'onebot-mcp', 'runtime-config-and-http.js'], ['src', 'memory', 'schema-and-migrations.js'], ['src', 'memory', 'erasure-guards.js'],
+  ['src', 'memory', 'vector-recall.js'], ['src', 'bridge', 'message-intake.js'],
   ['src', 'memory', 'wiki-dlq-and-relations.js'], ['src', 'client-ls', 'model-catalog-and-bootstrap.js'],
   ['src', 'client-ls', 'transcript-and-trajectory.js'], ['src', 'client-ls', 'conversation-archiver.js'],
   ['src', 'agy', 'prompt-budget-and-preview.js'], ['src', 'agy', 'bot-home-isolation.js'],

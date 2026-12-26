@@ -176,8 +176,27 @@ test('P2-4: SQLite memory_embeddings 支持 Float32Array vector_blob 双写双�
     assert.ok(workerHits.some((r) => r.id === oldTarget.id), 'memory-history-worker 必须能从 vector_blob 二进制列跨历史窗口精确召回旧记忆');
 
     // 5) 2048 容量紧凑 Float32Array 缓存契约检查
-    const sqliteSrc = fs.readFileSync(path.join(ROOT, 'src/memory-sqlite.js'), 'utf8');
-    assert.match(sqliteSrc, /const FACT_VECTOR_CACHE_MAX = 2048;/, 'factVectors LRU 容量应扩容至 2048');
+    const { createVectorRecall } = await import('../src/memory/vector-recall.js');
+    let version = 1;
+    const cache = createVectorRecall({
+      prepareCached: () => ({
+        get: () => ({ data_version: version }),
+        all: ids => JSON.parse(ids).map(fact_id => ({ fact_id, vector_json: '[3,4]' })),
+      }),
+    }, () => false);
+    const cacheStats = {};
+    cache.loadFactVectors(Array.from({length: 2048}, (_, id) => ({ id })), cacheStats);
+    cache.loadFactVectors([{id: 0}], cacheStats);
+    assert.equal(cacheStats.vectorHits, 1);
+    cache.loadFactVectors([{id: 2048}], cacheStats);
+    cache.loadFactVectors([{id: 0}, {id: 1}], cacheStats);
+    assert.equal(cacheStats.vectorHits, 1, 'LRU should evict id 1 after touching id 0');
+    cache.invalidate(0);
+    cache.loadFactVectors([{id: 0}], cacheStats);
+    assert.equal(cacheStats.vectorReads, 1);
+    version++;
+    cache.loadFactVectors([{id: 0}], cacheStats);
+    assert.equal(cacheStats.vectorHits, 0, 'external commit invalidates cached vectors');
   } finally {
     rawDb.close();
     mem.close();
