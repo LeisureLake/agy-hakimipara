@@ -22,6 +22,7 @@ import {
   readZipBuffer,
 } from '../src/extension-market.js';
 import { createExtensionsAndStickersRoutes } from '../src/routes/extensions-and-stickers.js';
+import { sendImageFile } from '../src/routes/image-response.js';
 import { checkAllExtensionPackages, checkExtensionPackageDir } from './market-check.mjs';
 import { auditAndBuildRegistryDir } from './mods-registry-build.mjs';
 
@@ -494,7 +495,7 @@ test('extension-market: 完整安装、权限确认、升级、撤回提示、�
   }
 });
 
-async function mockMarketRoutes(t, sandbox, fetcher) {
+async function mockMarketRoutes(t, sandbox, fetcher, localCatalogDir = '') {
   const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'hakimi-market-upgrade-'));
   const dir = path.join(tmp, 'extensions');
   const mgr = createExtensionManager({ extensionsDir: dir, stateDir: path.join(tmp, 'state'), sandbox });
@@ -515,6 +516,7 @@ async function mockMarketRoutes(t, sandbox, fetcher) {
   let config = { sourceMode: 'custom', registryUrl: 'https://fixture.invalid/index.json' };
   const market = createExtensionMarket({
     extensionManager: mgr,
+    localCatalogDir,
     getConfig: () => ({ extensions: { market: config } }),
     saveMarketConfig: (next) => { config = next; },
     fetcher: fetcher || (async (url) => {
@@ -530,18 +532,19 @@ async function mockMarketRoutes(t, sandbox, fetcher) {
     }),
   });
   const router = createExtensionsAndStickersRoutes({ extensionManager: mgr, extensionMarket: market });
-  async function request(method, action, body = {}) {
+  async function request(method, action, body = {}, headers = {}) {
     let result;
     await router(
-      { method, headers: {} }, {},
-      new URL('http://127.0.0.1/api/extensions/market/' + action),
+      { method, headers }, {},
+      new URL(action, 'http://127.0.0.1/api/extensions/market/'),
       { readBody: async () => body, sendJson: (payload, status = 200) => { result = { status, payload }; } },
     );
     return result;
   }
   const post = (action, body) => request('POST', action, body);
+  const get = (action, headers) => request('GET', action, {}, headers);
   const list = (force = false) => request('GET', force ? 'list?force=1' : 'list');
-  return { mgr, dir, requests, publish, post, list };
+  return { mgr, dir, requests, publish, post, get, list };
 }
 
 test('extension-market: 列表清洗预览字段，兼容旧索引、下架插件和本地清单', async (t) => {
@@ -581,6 +584,82 @@ test('extension-market: 列表清洗预览字段，兼容旧索引、下架插�
   assert.deepEqual(broken.previewChat, previewChat);
   assert.equal(broken.icon, '');
   assert.equal(records[1].previewChat, undefined, '列表不能修改加载器的原始记录');
+});
+
+// 1×1 PNG，按文件头、IHDR、IDAT、IEND 分段。
+const previewPng = Buffer.from([
+  '89504e470d0a1a0a',
+  '0000000d49484452', '0000000100000001', '0804000000b51c0c02',
+  '0000000b49444154', '78da6364f80f0001050101', '2718e366',
+  '0000000049454e44ae426082',
+].join(''), 'hex');
+
+test('extension-market: 包内预览仅允许管理员读取当前插件声明的普通图片，外部图片可关闭', async (t) => {
+  const remote = 'https://cdn.invalid/preview.png';
+  const modules = [{ id: 'online', icon: remote, screenshots: ['assets/hidden.png', remote],
+    previewChat: [{ role: 'bot', image: remote }, { role: 'user', text: '保留', image: remote }] }];
+  const { dir, mgr, list, get, post } = await mockMarketRoutes(t, false, async () => ({
+    ok: true, json: async () => ({ schema: 1, modules }),
+  }));
+  const records = [
+    { id: 'mine', source: 'local', isDirectory: true, fileName: 'other-name/index.mjs' },
+    { id: 'gone', source: 'market', isDirectory: true },
+  ];
+  t.mock.method(mgr, 'list', () => records);
+  const local = path.join(dir, 'other-name');
+  const gone = path.join(dir, 'gone');
+  fs.mkdirSync(path.join(local, 'assets'), { recursive: true });
+  fs.mkdirSync(gone);
+  fs.writeFileSync(path.join(gone, SOURCE_FILE), JSON.stringify({ version: '1.0.0' }));
+  fs.writeFileSync(path.join(gone, 'card.png'), previewPng);
+  fs.writeFileSync(path.join(gone, 'extension.json'), JSON.stringify({ id: 'gone', icon: 'card.png' }));
+  fs.symlinkSync(gone, path.join(local, 'linked'), 'junction');
+  fs.writeFileSync(path.join(local, 'assets', '图 标.png'), previewPng);
+  fs.writeFileSync(path.join(local, 'fake.png'), '<svg></svg>');
+  fs.writeFileSync(path.join(local, 'card.png'), Buffer.concat([previewPng, Buffer.alloc(270000)]));
+  fs.writeFileSync(path.join(local, 'extra.png'), previewPng);
+  const manifest = {
+    id: 'mine', icon: 'assets/图 标.png', screenshots: ['assets/图 标.png', 'linked/card.png', 'fake.png', remote, 'extra.png'],
+    previewChat: [{ role: 'bot', image: 'card.png' }],
+  };
+  fs.writeFileSync(path.join(local, 'extension.json'), JSON.stringify(manifest));
+  const result = (await list()).payload;
+  const [item] = result.localExtensions;
+  const [online, delisted] = result.list;
+  assert.deepEqual(online.screenshots, [remote]);
+  assert.match(item.icon, /^\/api\/extensions\/market\/preview-image\?source=installed&id=mine&key=[a-f0-9]{64}$/);
+  assert.equal(item.icon, item.screenshots[0]);
+  assert.equal((await get(item.icon)).payload.dataUrl, 'data:image/png;base64,' + previewPng.toString('base64'));
+  assert.equal((await get(delisted.icon)).status, 200);
+  assert.equal((await get(item.icon, { 'x-agent-call': '1' })).status, 403);
+  assert.equal((await get(item.icon, { 'x-agent-token': 'fixture' })).status, 403);
+  assert.equal((await get(item.icon.replace('id=mine', 'id=gone'))).status, 404);
+  assert.equal((await get(item.icon.replace(/key=.*/, 'key=../gone/card.png'))).status, 404);
+  assert.equal((await get(item.screenshots[1])).status, 404, '拒绝跨目录链接');
+  assert.equal((await get(item.screenshots[2])).status, 404, '拒绝伪装成 PNG 的文件');
+  await assert.rejects(sendImageFile({
+    path: path.join(gone, 'card.png'), expectedStat: fs.statSync(path.join(local, 'card.png')),
+  }), /图片文件已替换/, '校验后若文件被替换则拒绝读取');
+  const chatUrl = item.previewChat[0].image;
+  assert.equal((await get(chatUrl)).payload.totalChunks, 2);
+  assert.equal((await get(chatUrl + '&chunk=1')).payload.chunk, 1);
+
+  assert.equal((await post('config', { allowRemoteImages: 'false' })).status, 400);
+  assert.equal((await post('config', { allowRemoteImages: false })).status, 200);
+  await post('config', { sourceMode: 'custom' });
+  const disabled = (await list()).payload;
+  assert.equal(disabled.sourceInfo.allowRemoteImages, false);
+  assert.equal(disabled.list[0].icon, '');
+  assert.deepEqual(disabled.list[0].previewChat, [{ role: 'user', text: '保留' }]);
+  assert.deepEqual(disabled.list[0].screenshots, []);
+  assert.equal(disabled.localExtensions[0].icon, item.icon);
+  assert.ok(!disabled.localExtensions[0].screenshots.includes(remote));
+  assert.equal((await get(disabled.localExtensions[0].screenshots[3])).status, 200, '关闭外部图后补位的本地图仍可读取');
+  assert.equal((await get(item.icon)).status, 200);
+  fs.writeFileSync(path.join(local, 'extension.json'), JSON.stringify({ id: 'mine' }));
+  assert.equal((await get(item.icon)).status, 404, '清单撤销后旧地址失效');
+  records.pop();
+  assert.equal((await get(delisted.icon)).status, 404, '卸载后旧地址失效');
 });
 
 // 手动释放每个网络响应，不用真实网络或依赖机器速度的耗时阈值。
@@ -924,7 +1003,7 @@ test('setupGuide + capsuleId/capsuleLabel + extensionDir + action timeoutMs work
   }
 });
 
-test('build-mods-registry: deterministic packaging, test-* placeholder pruning, and exact sha256/sizeBytes', async () => {
+test('build-mods-registry: deterministic packaging, test-* placeholder pruning, and exact sha256/sizeBytes', async (t) => {
   const { buildModsRegistry } = await import('./build-mods-registry.mjs');
   const tmpRoot = fs.mkdtempSync(path.join(os.tmpdir(), 'hakimi-reg-build-'));
   const upstreamMock = path.join(tmpRoot, 'upstream');
@@ -940,7 +1019,7 @@ test('build-mods-registry: deterministic packaging, test-* placeholder pruning, 
     fs.mkdirSync(realDir, { recursive: true });
     fs.writeFileSync(path.join(realDir, 'README.md'), '# FluidSynth Composer\n', 'utf8');
     fs.writeFileSync(path.join(realDir, 'LICENSE'), 'MIT\n', 'utf8');
-    fs.writeFileSync(path.join(realDir, 'cover.png'), 'image');
+    fs.writeFileSync(path.join(realDir, 'cover.png'), previewPng);
     fs.writeFileSync(
       path.join(realDir, 'extension.json'),
       JSON.stringify({
@@ -991,6 +1070,8 @@ export default {
     assert.equal(r1.modules[0].menuCommands[0].cmd, '/synth');
     assert.deepEqual(r1.modules[0].previewChat, [{ role: 'bot', image: cover }]);
     assert.deepEqual(r1.modules[0].screenshots, [cover]);
+    assert.deepEqual(r1.localIndex.modules[0].screenshots, ['cover.png']);
+    assert.deepEqual(r1.localIndex.modules[0].previewChat, [{ role: 'bot', image: 'cover.png' }]);
 
     // 2. 二次构建字节级 SHA-256 完全一致（100% 确定性 ZIP）
     const r2 = await buildModsRegistry({
@@ -999,6 +1080,23 @@ export default {
     });
     assert.equal(r1.modules[0].sha256, r2.modules[0].sha256);
     assert.equal(r1.modules[0].sizeBytes, r2.modules[0].sizeBytes);
+
+    // 离线预览只依赖索引和完整的本地包，切换来源或包校验失败后不再提供图片。
+    const { list, get, post, requests } = await mockMarketRoutes(t, false, null, catalogMock);
+    await post('config', { sourceMode: 'local' });
+    const [item] = (await list()).payload.list;
+    const preview = item.screenshots[0];
+    assert.match(preview, /^\/api\/extensions\/market\/preview-image\?source=catalog&/);
+    assert.equal(item.previewChat[0].image, preview);
+    assert.equal((await get(preview)).payload.dataUrl, 'data:image/png;base64,' + previewPng.toString('base64'));
+    await post('config', { sourceMode: 'github' });
+    assert.equal((await get(preview)).status, 404, '切源后旧索引不可用');
+    await post('config', { sourceMode: 'local', allowRemoteImages: false });
+    assert.equal((await list()).payload.list[0].screenshots[0], preview);
+    assert.equal((await get(preview)).status, 200);
+    fs.appendFileSync(path.join(catalogMock, item.path), 'tampered');
+    assert.equal((await get(preview)).status, 404, '缓存不能绕过包完整性校验');
+    assert.deepEqual(requests, []);
   } finally {
     fs.rmSync(tmpRoot, { recursive: true, force: true, maxRetries: 6, retryDelay: 100 });
   }

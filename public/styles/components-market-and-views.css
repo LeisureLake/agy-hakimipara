@@ -446,6 +446,7 @@
   :is(.market-card-icon, .market-chart-icon, .market-row-icon, .market-hero-art, .market-hero-mini-icon, .market-stage-icon, .market-detail-appicon)[data-mkt-tone="4"] { background: linear-gradient(145deg, #ec4899 0%, #db2777 100%); }
   :is(.market-card-icon, .market-chart-icon, .market-row-icon, .market-hero-art, .market-hero-mini-icon, .market-stage-icon, .market-detail-appicon)[data-mkt-tone="5"] { background: linear-gradient(145deg, #06b6d4 0%, #0284c7 100%); }
   .market-custom-icon-img { width: 100%; height: 100%; object-fit: cover; display: block; }
+  .market-custom-icon-img + svg { display: none !important; }
   /* 首次打开商店卡片骨架屏 */
   .market-skeleton-grid { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 14px; }
   @media (min-width: 1080px) { .market-skeleton-grid { grid-template-columns: repeat(3, minmax(0, 1fr)); } }

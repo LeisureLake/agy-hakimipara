@@ -489,6 +489,52 @@
   let mktFullDetailId = '';
   let mktSavedScrollY = 0;
 
+  // 包内图片使用控制台的鉴权与分块传输，避免把令牌或文件路径拼入 img.src。
+  const marketImageRequests = new Map();
+  async function loadMarketImage(img) {
+    const url = img.dataset.mktPreview;
+    if (!url || !MARKET_LOCAL_IMAGE.test(url)) return;
+    delete img.dataset.mktPreview;
+    try {
+      let pending = marketImageRequests.get(url);
+      if (!pending) {
+        pending = window.__catFetchChunkedImageDataUrl(url).finally(() => marketImageRequests.delete(url));
+        marketImageRequests.set(url, pending);
+      }
+      const result = await pending;
+      if (!img.isConnected) return;
+      if (result?.ok && /^data:image\/(?:png|jpeg|webp|gif);base64,/.test(result.dataUrl)) {
+        img.src = result.dataUrl;
+        return;
+      }
+    } catch {}
+    if (img.classList.contains('market-custom-icon-img')) img.remove();
+  }
+
+  window.__catLoadMarketImages = (root) => {
+    root.__marketImageObserver?.disconnect();
+    const images = root.querySelectorAll?.('img[data-mkt-preview]');
+    if (!images?.length) return;
+    if (typeof IntersectionObserver !== 'function') {
+      images.forEach(loadMarketImage);
+      return;
+    }
+    const observer = new IntersectionObserver((entries) => {
+      for (const entry of entries) {
+        if (!entry.isIntersecting) continue;
+        observer.unobserve(entry.target);
+        void loadMarketImage(entry.target);
+      }
+    }, { rootMargin: '160px' });
+    root.__marketImageObserver = observer;
+    images.forEach((img) => observer.observe(img));
+  };
+
+  // 自定义图标解码或网络失败时移除图片，显示旁边已有的内置 SVG。
+  document.addEventListener('error', (event) => {
+    if (event.target?.matches?.('img.market-custom-icon-img')) event.target.remove();
+  }, true);
+
   function closeMktFullDetailPage() {
     if (!mktFullDetailId) return;
     mktFullDetailId = '';
@@ -534,11 +580,14 @@
       const usage = typeof entry.usage === 'string' ? entry.usage.trim() : '';
       let display = cmd;
       if (usage.startsWith(cmd)) {
-        // 仅空格包围的斜杠分隔别名，保留时长参数里的 30m/1h。
-        const first = usage.split(/\s+\/\s+|[｜|（(]/, 1)[0].trim();
-        const short = first.replace(/\[[^\]]*\]/g, '').replace(/\s+/g, ' ').trim();
-        if (first && first.length <= 16) display = first;
-        else if (short && short.length <= 18) display = short;
+        // 只精简参数。保留指令本身的括号、竖线等，以及「人品 / jrrp」分隔符前的空格。
+        const suffix = usage.slice(cmd.length).split(/\s+\/\s+|[｜|（(]/, 1)[0];
+        const first = cmd + suffix.trimEnd();
+        if (first.length <= 16) display = first;
+        else {
+          const short = cmd + suffix.replace(/\[[^\]]*\]/g, '').replace(/\s+/g, ' ').trimEnd();
+          if (short.length <= 18) display = short;
+        }
       }
       return { cmd: display, usage, mode: 'chat', ownerOnly: Boolean(entry.ownerOnly), isSlash: /^[/!]/.test(cmd) };
     }
@@ -577,7 +626,7 @@
       const bubbles = chat.map(({ role, sender, text, image }) => {
         const label = (typeof sender === 'string' && sender.trim()) || (role === 'user' ? '群友' : '哈基米');
         const picture = image
-          ? `<img class="market-pv-chat-img" loading="lazy" src="${escHtml(image)}" alt="${escHtml(label)}发送的图片" referrerpolicy="no-referrer">`
+          ? `<img class="market-pv-chat-img" loading="lazy" ${marketImageAttribute(image, escHtml)} alt="${escHtml(label)}发送的图片" referrerpolicy="no-referrer">`
           : '';
         return `<div class="market-pv-bubble is-${role}"><span class="market-pv-sender">${escHtml(label)}</span><div class="market-pv-msg">${escHtml(text)}${picture}</div></div>`;
       }).join('');
@@ -587,7 +636,7 @@
       </div>`);
     }
     screenshots.forEach((src, i) => {
-      cards.push(`<div class="market-preview-shot"><img src="${escHtml(src)}" alt="${escHtml(item.name)} 预览 ${i + 1}" loading="lazy" referrerpolicy="no-referrer"></div>`);
+      cards.push(`<div class="market-preview-shot"><img ${marketImageAttribute(src, escHtml)} alt="${escHtml(item.name)} 预览 ${i + 1}" loading="lazy" referrerpolicy="no-referrer"></div>`);
     });
 
     const tagChips = (tags.length ? tags.slice(0, 5) : [item.moduleLabel || '扩展插件', isZeroToken ? '0-Token' : '一键即用'])
@@ -884,6 +933,7 @@
       <section class="market-detail-section"><h3>功能简介</h3><p class="market-detail-desc">${escHtml(d.item.description || '暂无详细简介')}</p></section>
       <section class="market-detail-section"><h3>隐私与权限说明</h3><div class="market-detail-cap-grid">${d.capRows}</div></section>
       ${peersHtml}`;
+    window.__catLoadMarketImages(page);
     const body = document.getElementById('marketBody');
     const head = document.querySelector('#section-market > .market-page-head');
     if (body) body.hidden = true;
@@ -923,6 +973,7 @@
         <section class="market-detail-section"><h3>功能简介</h3><p class="market-detail-desc">${escHtml(d.item.description || '暂无详细简介')}</p></section>
         <section class="market-detail-section"><h3>隐私与权限说明</h3><div class="market-detail-cap-grid">${d.capRows}</div></section>
       </div>`;
+      window.__catLoadMarketImages(bodyEl);
       bodyEl.scrollTop = 0;
     }
 

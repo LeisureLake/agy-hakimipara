@@ -70,10 +70,13 @@ async function readPart(file, offset, length) {
 
 // Keep one file descriptor for metadata and data during asset replacement.
 export async function sendImageFile({ req, res, path, url, sendJson, id, mimeType, cacheControl,
-  asJson = false, detectMime, maxBytes, extraMeta, inline = false }) {
+  asJson = false, detectMime, maxBytes, extraMeta, inline = false, expectedStat }) {
   const file = await open(path, 'r');
   try {
     const stat = await file.stat();
+    if (expectedStat && (stat.dev !== expectedStat.dev || stat.ino !== expectedStat.ino)) {
+      throw new Error('图片文件已替换，请刷新重试');
+    }
     const size = stat.size;
     if (!stat.isFile() || (maxBytes && (!size || size > maxBytes))) throw new Error('图片文件无效或超出限制');
     if (detectMime) mimeType = detectMime(await readPart(file, 0, Math.min(12, size))) || mimeType;

@@ -20,6 +20,7 @@ import {
   isKnownConsoleModule,
   normalizeCapabilities,
   normalizeExtensionModule,
+  registryMarketMetadata,
 } from './extension-modules.js';
 import {
   EXTENSION_API_VERSION,
@@ -31,7 +32,6 @@ import {
   safeZipPath,
 } from './extension-zip.js';
 import { MARKET_SOURCE_FILE } from './extensions-loader.js';
-import { registryMarketMetadata } from './extension-market-metadata.js';
 import { proxyAwareFetch } from './system-proxy.js';
 import { isRemoteExtensionSpec, resolveRemoteExtensionInput } from './market-remote-import.js';
 

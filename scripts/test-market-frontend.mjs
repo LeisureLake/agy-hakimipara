@@ -59,21 +59,23 @@ function harness() {
 
 function detailHarness() {
   const { ctx, elements } = harness();
+  const listeners = new Map();
   Object.assign(elements, {
     marketDetailDrawer: { dataset: {}, classList: { add() {} } },
     marketDetailBackdrop: { classList: { add() {} } },
     mktDetailBody: {},
   });
-  Object.assign(ctx.document, { body: {}, addEventListener() {} });
+  Object.assign(ctx.document, { body: {}, addEventListener(type, fn) { listeners.set(type, fn); } });
   Object.assign(ctx, { URL, setInterval() {}, requestAnimationFrame: (fn) => fn(), esc: (s) => String(s).replaceAll('&', '&amp;') });
   evalConsoleViewInVm('ops-hub', ctx);
-  return (item, isLocal = false) => {
+  const render = (item, isLocal = false, sourceInfo = {}) => {
     const entry = { id: 'demo', name: '演示', ...item };
-    ctx.marketState = { list: isLocal ? [] : [entry], localExtensions: isLocal ? [entry] : [] };
+    ctx.marketState = { list: isLocal ? [] : [entry], localExtensions: isLocal ? [entry] : [], sourceInfo };
     elements.mktDetailBody.innerHTML = '';
     ctx.__catOpenMarketDetailDrawer(entry.id, { isLocal });
     return elements.mktDetailBody.innerHTML;
   };
+  return Object.assign(render, { ctx, listeners });
 }
 
 test('商店详情：优先普通触发指令，保留短参数，管理员和斜杠命令不加称呼', () => {
@@ -104,6 +106,23 @@ test('商店详情：优先普通触发指令，保留短参数，管理员和�
   }
 });
 
+test('商店详情：仅精简用法后缀，显示和复制保留触发词及原始参数分隔', () => {
+  const render = detailHarness();
+  for (const [cmd, usage, expected] of [
+    ['/天(气)', '/天(气) 城市', '/天(气) 城市'],
+    ['/x[1]', '/x[1] 玩家 [很长的可选参数] [原因]', '/x[1] 玩家'],
+    ['查（群）', '查（群） @玩家（举例）', '查（群） @玩家'],
+    ['A|B｜C', 'A|B｜C 关键词｜别名', 'A|B｜C 关键词'],
+    ['接战 / 拒绝', '接战 / 拒绝 / 取消', '接战 / 拒绝'],
+    ['!查', '!查:城市 | 别名', '!查:城市'],
+    ['人品', '人品 / jrrp', '人品'],
+  ]) {
+    const html = render({ menuCommands: [{ cmd, usage }] });
+    assert.ok(html.includes(`data-mkt-copy-cmd="${expected}" title="${usage}"`), usage);
+    assert.ok(html.includes(`>${expected}</strong>`), usage);
+  }
+});
+
 test('商店详情：纯图与图文气泡、独立截图和指令共存，拒绝非法图片并转义所有字段', () => {
   const render = detailHarness();
   const unsafe = ['javascript:alert(1)', 'data:image/png;base64,AAAA', 'http://cdn.invalid/p.jpg', '../p.png', 'https://cdn.invalid/" onerror="oops'];
@@ -130,6 +149,38 @@ test('商店详情：纯图与图文气泡、独立截图和指令共存，拒�
   assert.match(html, /群友.*消息2/);
   assert.match(html, /market-preview-card is-chat[\s\S]*market-preview-shot.*panel\.png\?a=1&amp;b=2.*loading="lazy"[\s\S]*控制台挂载与能力概览/);
   assert.doesNotMatch(html, /不应出现|消息3|<script>|<b>详情|onerror|javascript:|data:image|http:|已响应/);
+});
+
+test('商店图片：只接受限定的本地预览接口，鉴权读取并复用请求，图标加载失败回退 SVG', async () => {
+  const render = detailHarness();
+  const { ctx, listeners } = render;
+  const url = '/api/extensions/market/preview-image?source=installed&id=demo&key=' + 'a'.repeat(64);
+  const external = 'https://cdn.invalid/online.jpg';
+  const html = render({
+    icon: url, screenshots: [url, url + '&extra=1', '/api/status', '//cdn.invalid/file.png', external],
+    previewChat: [{ role: 'bot', image: url }, { role: 'user', image: '../image.png' }],
+  }, true, { allowRemoteImages: false });
+  assert.equal(html.match(/data-mkt-preview=/g).length, 3);
+  assert.match(html, /market-pv-chat-img.*source=installed&amp;id=demo&amp;key=/);
+  assert.doesNotMatch(html, /src="\/api|cdn\.invalid|已响应|extra=1|\.{2}\/image/);
+  assert.equal(ctx.renderMarketIconInner({ icon: external }, { svg: '<svg/>' }), '<svg/>');
+  const iconHtml = ctx.renderMarketIconInner({ icon: url }, { svg: '<svg/>' });
+  assert.match(iconHtml, /market-custom-icon-img.*><svg\/>$/);
+  let removed = false;
+  listeners.get('error')({ target: { matches: (selector) => selector === 'img.market-custom-icon-img', remove() { removed = true; } } });
+  assert.equal(removed, true);
+
+  const images = [url, url, '/api/status'].map((value) => ({ dataset: { mktPreview: value }, isConnected: true }));
+  const requests = [];
+  const dataUrl = 'data:image/png;base64,AAAA';
+  ctx.__catFetchChunkedImageDataUrl = async (src) => { requests.push(src); return { ok: true, dataUrl }; };
+  ctx.__catLoadMarketImages({ querySelectorAll: () => images });
+  images[1].isConnected = false;
+  await flush();
+  assert.deepEqual(requests, [url]);
+  assert.equal(images[0].src, dataUrl);
+  assert.equal(images[1].src, undefined);
+  assert.equal(images[2].src, undefined);
 });
 
 test('商店详情：仅截图时不虚构对话，旧索引保留描述提取与面板、自动兜底', () => {
