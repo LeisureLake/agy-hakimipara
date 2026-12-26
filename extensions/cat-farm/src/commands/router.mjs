@@ -31,7 +31,7 @@ import {
   upgradeFarm,
   waterTiles,
 } from '../engine/actions.mjs';
-import { appendFarmLog, countUnreadLogs, formatFarmLogsText, markLogsRead, parseLogSeqList } from '../engine/logs.mjs';
+import { appendFarmLog, countUnreadLogs, formatFarmLogsText, formatLocalDateKey, markLogsRead, parseLogSeqList } from '../engine/logs.mjs';
 import { calculateFarmRating } from '../engine/scoring.mjs';
 import { simulateFarmTo } from '../engine/simulation.mjs';
 import { renderFarmPosterPng } from '../render/png-renderer.mjs';
@@ -59,12 +59,30 @@ export function resolveEffectiveConfig(config = {}, state = null) {
   const rawOverride = String(state?.autoCare?.modeOverride || '');
   const rawCfg = String(config.autoCareMode || 'off');
   const norm = (v) => (v === 'ai-patrol' || v === 'ai-remind' ? 'ai-patrol' : 'off');
+  const normAutonomy = (v) => (['full', 'care', 'off'].includes(v) ? v : 'full');
+  const rawAutoOverride = String(state?.autoCare?.autonomyModeOverride || '');
+  const rawAutoCfg = String(config.aiAutonomyMode || 'full');
+  const stateCooldown = Number(state?.autoCare?.proactiveCooldownHours);
+  const cfgCooldown = Number(config.aiProactiveCooldownHours);
+  const aiProactiveCooldownHours = Number.isFinite(stateCooldown) && stateCooldown > 0
+    ? Math.max(1, Math.min(24, Math.floor(stateCooldown)))
+    : (Number.isFinite(cfgCooldown) && cfgCooldown > 0
+      ? Math.max(1, Math.min(24, Math.floor(cfgCooldown)))
+      : 3);
+  const hasStateReserve = state?.autoCare?.reserveCoins !== null && state?.autoCare?.reserveCoins !== undefined;
+  const rawReserve = hasStateReserve ? Number(state.autoCare.reserveCoins) : Number(config.aiReserveCoins);
+  const aiReserveCoins = Number.isFinite(rawReserve) && rawReserve >= 0
+    ? Math.max(0, Math.min(999999, Math.floor(rawReserve)))
+    : 0;
   const stateTimes = Array.isArray(state?.autoCare?.patrolTimes) && state.autoCare.patrolTimes.length > 0
     ? state.autoCare.patrolTimes
     : parsePatrolTimes(config.patrolTimes);
   return {
     ...config,
     autoCareMode: rawOverride ? norm(rawOverride) : norm(rawCfg),
+    aiAutonomyMode: rawAutoOverride ? normAutonomy(rawAutoOverride) : normAutonomy(rawAutoCfg),
+    aiProactiveCooldownHours,
+    aiReserveCoins,
     patrolTimes: stateTimes,
     patrolCondition: String(state?.autoCare?.patrolCondition || config.patrolCondition || 'on_need'),
     patrolActions: state?.autoCare?.patrolActions && typeof state.autoCare.patrolActions === 'object'
@@ -224,14 +242,22 @@ export function createFarmCommandHandler({
       } else {
         let actorFilter = 'all';
         let unreadOnlyFor = '';
+        let dateFilter = '';
         let limitNum = 12;
-        if (fArg === '未读' || fArg === 'unread') unreadOnlyFor = 'owner';
-        else if (fArg === '猫未读' || fArg === 'cat_unread') unreadOnlyFor = 'cat';
-        else if (fArg === '主人' || fArg === 'owner') actorFilter = 'owner';
-        else if (fArg === '猫猫' || fArg === 'cat') actorFilter = 'cat';
-        else if (fArg === '菜园' || fArg === 'farm') actorFilter = 'farm';
-        else if (/^\d+$/.test(fArg)) limitNum = Number(fArg);
-        const msg = formatFarmLogsText(state, { actor: actorFilter, limit: limitNum, unreadOnlyFor });
+        for (const rawTok of tokens.slice(1)) {
+          const tok = String(rawTok || '').trim().toLowerCase();
+          if (!tok) continue;
+          if (tok === '未读' || tok === 'unread') unreadOnlyFor = 'owner';
+          else if (tok === '猫未读' || tok === 'cat_unread') unreadOnlyFor = 'cat';
+          else if (tok === '主人' || tok === 'owner') actorFilter = 'owner';
+          else if (tok === '猫猫' || tok === 'cat') actorFilter = 'cat';
+          else if (tok === '菜园' || tok === 'farm') actorFilter = 'farm';
+          else if (tok === '今天' || tok === 'today') dateFilter = formatLocalDateKey(nowMs);
+          else if (tok === '昨天' || tok === 'yesterday') dateFilter = formatLocalDateKey(nowMs - 86400_000);
+          else if (/^\d{4}-\d{2}-\d{2}$/.test(tok)) dateFilter = tok;
+          else if (/^\d+$/.test(tok)) limitNum = Number(tok);
+        }
+        const msg = formatFarmLogsText(state, { actor: actorFilter, limit: limitNum, unreadOnlyFor, date: dateFilter });
         result = {
           ok: true,
           changed: false,
@@ -242,6 +268,48 @@ export function createFarmCommandHandler({
       }
     } else if (sub === '留言' || sub === '记一笔' || sub === 'note') {
       result = addFarmNote(state, tokens.slice(1).join(' '), nowMs);
+    } else if (sub === '自主' || sub === '自主经营' || sub === 'autonomy') {
+      const mArg = String(tokens[1] || '').trim().toLowerCase();
+      const mapAuto = {
+        '全权': 'full',
+        '开': 'full',
+        on: 'full',
+        full: 'full',
+        '管家': 'care',
+        '照料': 'care',
+        care: 'care',
+        '关': 'off',
+        '停': 'off',
+        off: 'off',
+      };
+      const labelMap = {
+        full: '全权园长（自由打理、买卖、开垦、升级与拍照）',
+        care: '日常管家（仅自主照料与用现有种子播种，不花钱）',
+        off: '关闭（仅在主人主动提及农场时响应）',
+      };
+      if (!mArg) {
+        result = {
+          ok: true,
+          changed: false,
+          shouldPhoto: false,
+          plainOnly: true,
+          message: `当前自主园长模式：${labelMap[effConfig.aiAutonomyMode] || effConfig.aiAutonomyMode}\n• 防刷屏冷却：${effConfig.aiProactiveCooldownHours} 小时 · 猫币保底线：${effConfig.aiReserveCoins} 币\n用法：/农场 自主 <全权|管家|关>`,
+        };
+      } else if (!mapAuto[mArg]) {
+        result = { ok: false, changed: false, shouldPhoto: false, plainOnly: true, message: '自主模式仅支持：全权 / 管家 / 关' };
+      } else {
+        const nextAuto = mapAuto[mArg];
+        state.autoCare.autonomyModeOverride = nextAuto;
+        effConfig.aiAutonomyMode = nextAuto;
+        result = {
+          ok: true,
+          changed: true,
+          shouldPhoto: false,
+          plainOnly: true,
+          skipActionLog: true,
+          message: `已切换自主园长模式为：${labelMap[nextAuto]}`,
+        };
+      }
     } else if (sub === '自动打理' || sub === '提醒' || sub === 'autocare') {
       const mArg = String(tokens[1] || '').trim().toLowerCase();
       const mapMode = {

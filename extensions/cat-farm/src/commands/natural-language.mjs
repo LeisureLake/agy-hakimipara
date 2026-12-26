@@ -180,7 +180,7 @@ export function parseNaturalFarmCommand(rawText = '', farmName = '') {
   return null;
 }
 
-const PLACEHOLDER_TOKEN_RE = /^(?:作物|花盆|设施名?|数量|坐标|名称|物品|编号|编号1|编号2|内容)$/;
+const PLACEHOLDER_TOKEN_RE = /^(?:作物|花盆|设施名?|数量|坐标|名称|物品|编号|编号1|编号2|内容|目标湿度|模式)$/;
 const TUTORIAL_PREFIX_RE = /(?:例如|示例|格式|发送|输入|用法|标签)/;
 
 function isPlaceholderOrTutorial(rawBody, linePrefix = '') {
@@ -313,7 +313,6 @@ function parseDirectiveBody(body, { defaultToBuy = false } = {}) {
 
   if (['开垦', '开地', 'unlock'].includes(head)) {
     const coord = rest.map((t) => extractCoordToken(t)).find(Boolean) || '';
-    if (!coord) return null;
     return { kind: 'unlock', coord };
   }
 
@@ -338,6 +337,52 @@ function parseDirectiveBody(body, { defaultToBuy = false } = {}) {
     const coord = rest.map((t) => extractCoordToken(t)).find(Boolean) || '';
     if (!coord) return null;
     return { kind: 'remove_pot', coord };
+  }
+
+  if (['灌溉', '滴灌', 'irrigate'].includes(head)) {
+    let target = '';
+    let mode = '';
+    for (const tok of rest) {
+      if (!target) {
+        if (tok === '全部' || tok === '全' || tok.toLowerCase() === 'all') {
+          target = '全部';
+          continue;
+        }
+        const c = extractCoordToken(tok);
+        if (c) {
+          target = c;
+          continue;
+        }
+      } else if (!mode) {
+        mode = tok;
+      }
+    }
+    if (!target) return null;
+    return { kind: 'irrigate', target, mode: mode || '60' };
+  }
+
+  if (['标本', '收藏', 'collection'].includes(head)) {
+    if (head === '收藏') {
+      const coord = extractCoordToken(rest[0] || '');
+      if (!coord) return null;
+      return { kind: 'collection', sub: '收藏', arg1: coord, arg2: '' };
+    }
+    const subRaw = String(rest[0] || '列表').trim().toLowerCase();
+    if (['收藏', 'collect'].includes(subRaw)) {
+      const coord = extractCoordToken(rest[1] || '');
+      if (!coord) return null;
+      return { kind: 'collection', sub: '收藏', arg1: coord, arg2: '' };
+    }
+    if (['放回', 'restore'].includes(subRaw)) {
+      const idxTok = String(rest[1] || '').trim();
+      const coord = extractCoordToken(rest[2] || '');
+      if (!/^\d+$/.test(idxTok) || !coord) return null;
+      return { kind: 'collection', sub: '放回', arg1: idxTok, arg2: coord };
+    }
+    if (['列表', 'list'].includes(subRaw)) {
+      return { kind: 'collection', sub: '列表', arg1: '', arg2: '' };
+    }
+    return null;
   }
 
   if (['卖', '出售', 'sell'].includes(head)) {
@@ -435,7 +480,7 @@ export function parseAiFarmDirectives(messagesOrText) {
   const tagRe = /[\[【]\s*农场(操作|购买)\s*[:：]\s*([^\]】\r\n]+?)\s*[\]】]/g;
 
   for (const line of fullText.split(/\r?\n/)) {
-    if (directives.length >= 5) break;
+    if (directives.length >= 8) break;
     tagRe.lastIndex = 0;
     let m;
     let matchedTagOnLine = false;
@@ -448,10 +493,10 @@ export function parseAiFarmDirectives(messagesOrText) {
       const parsed = parseDirectiveBody(body, { defaultToBuy: tagKind === '购买' });
       if (parsed) {
         directives.push({ ...parsed, raw: m[0] });
-        if (directives.length >= 5) break;
+        if (directives.length >= 8) break;
       }
     }
-    if (matchedTagOnLine || directives.length >= 5) continue;
+    if (matchedTagOnLine || directives.length >= 8) continue;
 
     const slashMatch = /^\s*(?:[-*•]\s*)?(\/(?:农场|farm|种菜)\s+(.+))$/i.exec(line);
     if (slashMatch) {

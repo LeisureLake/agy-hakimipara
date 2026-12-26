@@ -19,6 +19,7 @@ import {
   calculateFarmRating,
   calculateFruitUnitPrice,
   calculateLivePlantPrice,
+  getNextLevelInfo,
   getQualityTier,
 } from './scoring.mjs';
 import {
@@ -53,10 +54,29 @@ export function renameFarm(state, rawName) {
   return { ok: true, changed: true, shouldPhoto: true, skipActionLog: true, message: `已将农场招牌改名为「${state.farmName}」` };
 }
 
-export function unlockTile(state, coordInput) {
-  const coord = parseCoordInput(coordInput);
-  if (!coord) {
-    return { ok: false, changed: false, shouldPhoto: false, message: `请输入有效坐标（支持「行-列」如 1行3列 或 x:1~${GRID_COLS}, y:1~${GRID_ROWS}）` };
+export function unlockTile(state, coordInput = '') {
+  const cleanInput = String(coordInput ?? '').trim();
+  let coord = null;
+  if (!cleanInput) {
+    for (let y = 1; y <= GRID_ROWS; y += 1) {
+      for (let x = 1; x <= GRID_COLS; x += 1) {
+        const k = coordKey(x, y);
+        const t = state.tiles[k];
+        if (t && !t.unlocked && isAdjacentToUnlocked(state, x, y)) {
+          coord = { x, y, key: k };
+          break;
+        }
+      }
+      if (coord) break;
+    }
+    if (!coord) {
+      return { ok: false, changed: false, shouldPhoto: false, message: `全园 ${GRID_ROWS}×${GRID_COLS} 共 ${MAX_TILES} 格已全部开垦完毕！` };
+    }
+  } else {
+    coord = parseCoordInput(cleanInput);
+    if (!coord) {
+      return { ok: false, changed: false, shouldPhoto: false, message: `请输入有效坐标（支持「行-列」如 1行3列 或 x:1~${GRID_COLS}, y:1~${GRID_ROWS}）` };
+    }
   }
   const tile = state.tiles[coord.key];
   if (!tile) return { ok: false, changed: false, shouldPhoto: false, message: `坐标越界，户外花园最大为 ${GRID_ROWS}×${GRID_COLS}。` };
@@ -252,10 +272,17 @@ export function waterTiles(state, target = '', { preview = false } = {}) {
   }
 
   if (!preview) state.lastActionAt = Date.now();
+  const wateredCrops = [...new Set(
+    targets
+      .map((t) => (t.plant ? (CROPS[t.plant.cropId]?.name || '') : ''))
+      .filter(Boolean),
+  )];
   return {
     ok: true,
     changed: !preview,
     shouldPhoto: !preview,
+    wateredCount: targets.length,
+    wateredCrops,
     message: `${preview ? '[预览] ' : ''}已为 ${targets.length} 格补水至黄金湿度（${details.join('，')}）。`,
   };
 }
@@ -319,6 +346,7 @@ export function harvestCrops(state, targetInput = '', nowMs = Date.now()) {
 
   const tiles = coord ? [state.tiles[coord.key]] : Object.values(state.tiles).filter((t) => t.unlocked);
   const gainedList = [];
+  const harvestedFruits = [];
   let catnipUsed = false;
   let highQualityHit = false;
 
@@ -349,6 +377,9 @@ export function harvestCrops(state, targetInput = '', nowMs = Date.now()) {
     state.basket[bk].count += yieldCount;
     p.harvestReadyRounds = 0;
     gainedList.push(`${tier.starsText}${crop.fruitName}×${yieldCount}`);
+    if (crop.fruitName && !harvestedFruits.includes(crop.fruitName)) {
+      harvestedFruits.push(crop.fruitName);
+    }
   }
 
   if (gainedList.length === 0) {
@@ -374,6 +405,8 @@ export function harvestCrops(state, targetInput = '', nowMs = Date.now()) {
     changed: true,
     shouldPhoto: true,
     moodDelta,
+    harvestedFruits,
+    catnipUsed,
     message: `采收成功！收获 ${gainedList.join('、')}${catnipUsed ? '（触发猫薄荷品质暴击+1！）' : ''}，已放入果篮（发 /农场 卖 果篮 可一键变现）。`,
   };
 }
@@ -435,7 +468,13 @@ export function compostLeavesOrPlant(state, targetInput = '落叶') {
     }
     state.fertilizer += gained;
     state.lastActionAt = Date.now();
-    return { ok: true, changed: true, shouldPhoto: false, message: `分解了 ${usedLeaves} 份落叶，获得 ${gained} 份肥料（库存 ${state.fertilizer} 份）！` };
+    return {
+      ok: true,
+      changed: true,
+      shouldPhoto: false,
+      compostedFertilizer: gained,
+      message: `分解了 ${usedLeaves} 份落叶，获得 ${gained} 份肥料（库存 ${state.fertilizer} 份）！`,
+    };
   }
 
   const coord = parseCoordInput(clean);
@@ -1166,6 +1205,30 @@ export function updatePatrolSchedule(state, patch = {}) {
       state.autoCare.modeOverride = rawM;
     }
   }
+  if (patch.autonomyModeOverride !== undefined) {
+    const rawAuto = String(patch.autonomyModeOverride || '').trim();
+    if (rawAuto === '' || rawAuto === 'full' || rawAuto === 'care' || rawAuto === 'off') {
+      state.autoCare.autonomyModeOverride = rawAuto;
+    }
+  }
+  if (patch.proactiveCooldownHours !== undefined) {
+    const cd = Number(patch.proactiveCooldownHours);
+    if (Number.isFinite(cd) && cd > 0) {
+      state.autoCare.proactiveCooldownHours = Math.max(1, Math.min(24, Math.floor(cd)));
+    } else if (cd === 0 || patch.proactiveCooldownHours === '') {
+      state.autoCare.proactiveCooldownHours = 0;
+    }
+  }
+  if (patch.reserveCoins !== undefined) {
+    if (patch.reserveCoins === null || patch.reserveCoins === '') {
+      state.autoCare.reserveCoins = null;
+    } else {
+      const rv = Number(patch.reserveCoins);
+      if (Number.isFinite(rv) && rv >= 0) {
+        state.autoCare.reserveCoins = Math.max(0, Math.min(999999, Math.floor(rv)));
+      }
+    }
+  }
   if (patch.patrolTimes !== undefined) {
     state.autoCare.patrolTimes = parsePatrolTimes(patch.patrolTimes);
   }
@@ -1275,16 +1338,20 @@ export function runScheduledPatrol(state, config = {}, nowMs = Date.now(), { for
     };
   }
 
-  const actionsDone = [];
+  const naturalActions = [];
   if (actions.water && hasDry) {
     const wRes = waterTiles(state, '');
     if (wRes.changed) {
-      actionsDone.push(wRes.message);
+      const crops = Array.isArray(wRes.wateredCrops) ? wRes.wateredCrops : [];
+      const phrase = crops.length > 0 && crops.length <= 3
+        ? `给偏干的${crops.join('、')}浇了水`
+        : '给偏干的地块浇了水';
+      naturalActions.push(phrase);
       appendFarmLog(state, {
         actor: 'cat',
         source: 'ai-patrol',
         action: 'water',
-        summary: `猫猫巡园：${wRes.message}`,
+        summary: `猫猫巡园：${phrase}`,
         nowMs,
       });
     }
@@ -1292,12 +1359,15 @@ export function runScheduledPatrol(state, config = {}, nowMs = Date.now(), { for
   if (actions.harvest && hasReady) {
     const hRes = harvestCrops(state, '', nowMs);
     if (hRes.changed) {
-      actionsDone.push(hRes.message);
+      const fruits = Array.isArray(hRes.harvestedFruits) ? hRes.harvestedFruits : [];
+      const fruitNames = fruits.slice(0, 3).join('、') || '果蔬';
+      const phrase = `把成熟的${fruitNames}收进了果篮${hRes.catnipUsed ? '（带猫薄荷加成）' : ''}`;
+      naturalActions.push(phrase);
       appendFarmLog(state, {
         actor: 'cat',
         source: 'ai-patrol',
         action: 'harvest',
-        summary: `猫猫巡园：${hRes.message}`,
+        summary: `猫猫巡园：${phrase}`,
         nowMs,
       });
     }
@@ -1305,48 +1375,199 @@ export function runScheduledPatrol(state, config = {}, nowMs = Date.now(), { for
   if (actions.compost && hasLeaves) {
     const cRes = compostLeavesOrPlant(state, '落叶');
     if (cRes.changed) {
-      actionsDone.push(cRes.message);
+      const phrase = '把园里的落叶堆成了肥料';
+      naturalActions.push(phrase);
       appendFarmLog(state, {
         actor: 'cat',
         source: 'ai-patrol',
         action: 'compost',
-        summary: `猫猫巡园：${cRes.message}`,
+        summary: `猫猫巡园：${phrase}`,
         nowMs,
       });
     }
   }
 
   const afterTodo = getFarmTodoSummary(state, config.daylightMode || 'realtime', nowMs);
-  const statusLine = [
-    afterTodo.readyTiles.length ? `待收 ${afterTodo.readyTiles.length} 处` : '',
-    afterTodo.dryTiles.length ? `偏干 ${afterTodo.dryTiles.length} 格` : '',
-    afterTodo.wiltedTiles.length ? `打蔫 ${afterTodo.wiltedTiles.length} 格` : '',
-  ].filter(Boolean).join(' · ') || '田间水光状态良好';
+  const statusNotes = [];
+  if (afterTodo.wiltedTiles.length > 0) statusNotes.push('有些作物有点打蔫');
+  if (afterTodo.dryTiles.length > 0) statusNotes.push('土还有点偏干');
+  if (afterTodo.readyTiles.length > 0) statusNotes.push('枝头还有熟果可以收');
+  const naturalStatus = statusNotes.length > 0
+    ? `现在${statusNotes.join('，')}。`
+    : '现在园里水土都挺合适，长势不错。';
 
-  if (actionsDone.length === 0) {
+  if (naturalActions.length === 0) {
     appendFarmLog(state, {
       actor: 'cat',
       source: 'ai-patrol',
       action: 'patrol',
-      summary: `猫猫巡视了一圈「${state.farmName}」：${statusLine}`,
+      summary: `猫猫巡园：去「${state.farmName}」转了一圈，${naturalStatus}`,
       nowMs,
     });
   }
 
   recordAiPatrolWake(state, nowMs);
 
-  const reportText = actionsDone.length > 0
-    ? `🐾 「${state.farmName}」巡园战报：\n${actionsDone.map((a) => `• ${a}`).join('\n')}\n📌 巡后现状：${statusLine}`
-    : `🐾 「${state.farmName}」巡园完毕：暂未动手改动田地。\n📌 现状：${statusLine}`;
+  const summaryRaw = naturalActions.length > 0 ? naturalActions.join('，') : naturalStatus;
+  state.autoCare.lastPatrolAt = nowMs;
+  state.autoCare.lastPatrolSummary = summaryRaw.replace(/[\x00-\x1f\x7f]/g, ' ').trim().slice(0, 120);
+
+  let joinedActions = '';
+  if (naturalActions.length === 1) joinedActions = naturalActions[0];
+  else if (naturalActions.length === 2) joinedActions = `${naturalActions[0]}，还${naturalActions[1]}`;
+  else if (naturalActions.length >= 3) joinedActions = `${naturalActions.slice(0, -1).join('、')}，还${naturalActions[naturalActions.length - 1]}`;
+
+  const reportText = naturalActions.length > 0
+    ? `刚去「${state.farmName}」转了一圈，顺手${joinedActions}。${naturalStatus}`
+    : `刚去「${state.farmName}」看了一圈，暂时不用动手打理。${naturalStatus}`;
 
   return {
     ok: true,
     ran: true,
     changed: true,
     didReport: true,
-    actionsDone,
+    actionsDone: naturalActions,
     reportMode: slotInfo.reportMode,
     reportText,
     todo: afterTodo,
   };
+}
+
+export function evaluateAutonomousOpportunities(state, config = {}, nowMs = Date.now()) {
+  const autonomyMode = ['full', 'care', 'off'].includes(config.aiAutonomyMode) ? config.aiAutonomyMode : 'full';
+  const reserveCoins = Math.max(0, Math.min(999999, Math.floor(Number(config.aiReserveCoins) || 0)));
+  if (autonomyMode === 'off') {
+    return { hasOpportunity: false, reasons: [], autonomyMode, reserveCoins };
+  }
+
+  const todo = getFarmTodoSummary(state, config.daylightMode || 'realtime', nowMs);
+  const emptyCoords = [];
+  const unlockableCoords = [];
+  const levelSpec = FARM_LEVELS[state.level] || FARM_LEVELS[1];
+  const unlockedCount = countUnlockedTiles(state);
+  const canGrowMoreTiles = unlockedCount < levelSpec.maxUnlockedTiles;
+
+  for (let y = 1; y <= GRID_ROWS; y += 1) {
+    for (let x = 1; x <= GRID_COLS; x += 1) {
+      const k = coordKey(x, y);
+      const t = state.tiles?.[k];
+      if (!t) continue;
+      if (t.unlocked) {
+        if (!t.plant) emptyCoords.push(k);
+      } else if (canGrowMoreTiles && isAdjacentToUnlocked(state, x, y)) {
+        unlockableCoords.push(k);
+      }
+    }
+  }
+
+  const nextTileCost = getNextTileUnlockCost(state);
+  const canUnlock = autonomyMode === 'full'
+    && nextTileCost !== null
+    && unlockableCoords.length > 0
+    && state.coins >= nextTileCost + reserveCoins;
+
+  const { rating } = calculateFarmRating(state);
+  const nextLv = getNextLevelInfo(state);
+  const bestRating = Math.max(rating, state.peakRating || 0);
+  const canUpgrade = autonomyMode === 'full'
+    && Boolean(nextLv && bestRating >= nextLv.requiredRating && state.coins >= nextLv.upgradeCost + reserveCoins);
+
+  const basket = calculateBasketSummary(state.basket);
+  const canSellBasket = autonomyMode === 'full' && basket.totalCount > 0;
+
+  const hasSeedPacks = Object.values(state.seedPacks || {}).some((n) => n > 0);
+  const unlockedCrops = Object.values(CROPS).filter((c) => state.level >= c.unlockLevel);
+  const minSeedPrice = unlockedCrops.length > 0 ? Math.min(...unlockedCrops.map((c) => c.seedPrice)) : 999;
+  const canPlantEmpty = emptyCoords.length > 0 && (hasSeedPacks || (autonomyMode === 'full' && state.coins >= minSeedPrice + reserveCoins));
+
+  const canCompost = todo.totalLeaves >= 3 && Boolean(state.facilities?.compost_bin?.built && state.facilities?.compost_bin?.enabled);
+  const hasCatnipInBasket = Object.values(state.basket || {}).some((e) => e?.cropId === 'catnip' && e.count > 0);
+  const catnipReady = hasCatnipInBasket && (nowMs - (state.cat?.lastCatnipAt || 0) >= 3 * 3600_000);
+  const unreadCatLogs = (Array.isArray(state.logs) ? state.logs : [])
+    .filter((l) => l && l.actor === 'owner' && !l.readByCat)
+    .length;
+
+  const affordableFacilities = autonomyMode === 'full'
+    ? Object.values(FACILITIES).filter((f) => state.level >= f.unlockLevel && !state.facilities?.[f.id]?.built && state.coins >= f.cost + reserveCoins)
+    : [];
+  const hasUnpottedUnlocked = Object.values(state.tiles || {}).some((t) => t?.unlocked && !t.potId);
+  const affordablePots = autonomyMode === 'full' && hasUnpottedUnlocked
+    ? Object.values(POTS).filter((p) => state.level >= p.unlockLevel && state.coins >= p.price + reserveCoins)
+    : [];
+
+  const reasons = [];
+  if (todo.readyTiles.length > 0) reasons.push('ready');
+  if (todo.dryTiles.length > 0) reasons.push('dry');
+  if (todo.wiltedTiles.length > 0) reasons.push('wilted');
+  if (canPlantEmpty) reasons.push('plant');
+  if (canSellBasket) reasons.push('sell');
+  if (canUpgrade) reasons.push('upgrade');
+  if (canUnlock) reasons.push('unlock');
+  if (canCompost) reasons.push('compost');
+  if (catnipReady) reasons.push('catnip');
+  if (unreadCatLogs > 0) reasons.push('unread_logs');
+
+  return {
+    hasOpportunity: reasons.length > 0,
+    reasons,
+    autonomyMode,
+    todo,
+    rating,
+    basket,
+    emptyCoords,
+    unlockableCoords,
+    nextTileCost,
+    canUnlock,
+    nextLv,
+    canUpgrade,
+    canSellBasket,
+    canPlantEmpty,
+    canCompost,
+    catnipReady,
+    unreadCatLogs,
+    reserveCoins,
+    affordableFacilities,
+    affordablePots,
+  };
+}
+
+export function estimateDirectiveCoinCost(state, directive = {}) {
+  const kind = String(directive?.kind || '');
+  if (!kind) return 0;
+  if (kind === 'unlock') return getNextTileUnlockCost(state) || 0;
+  if (kind === 'upgrade') return FARM_LEVELS[state.level + 1]?.upgradeCost || 0;
+  if (kind === 'buy_seed') {
+    const crop = resolveCropWithSeedSuffix(directive.item);
+    if (!crop) return 0;
+    return crop.seedPrice * parseZhOrNumCount(directive.count, 1);
+  }
+  if (kind === 'buy_pot') {
+    const pot = resolvePot(directive.item);
+    if (!pot) return 0;
+    return pot.price * parseZhOrNumCount(directive.count, 1);
+  }
+  if (kind === 'facility') {
+    const act = String(directive.act || '建');
+    if (!['建', 'build', '安放'].includes(act)) return 0;
+    const fac = resolveFacility(directive.item);
+    if (!fac || state.facilities?.[fac.id]?.built) return 0;
+    return fac.cost;
+  }
+  if (kind === 'buy') {
+    const itemName = String(directive.item || '').trim();
+    const count = parseZhOrNumCount(directive.count, 1);
+    const pot = resolvePot(itemName);
+    if (pot) return pot.price * count;
+    const fac = resolveFacility(itemName);
+    if (fac) return state.facilities?.[fac.id]?.built ? 0 : fac.cost;
+    const crop = resolveCropWithSeedSuffix(itemName);
+    if (crop) return crop.seedPrice * count;
+    return 0;
+  }
+  if (kind === 'plant') {
+    const crop = resolveCrop(directive.item);
+    if (!crop) return 0;
+    return (state.seedPacks?.[crop.id] || 0) > 0 ? 0 : crop.seedPrice;
+  }
+  return 0;
 }

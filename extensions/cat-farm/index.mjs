@@ -14,12 +14,15 @@ import {
   canTriggerAiPatrol,
   compostLeavesOrPlant,
   drainTile,
+  estimateDirectiveCoinCost,
+  evaluateAutonomousOpportunities,
   evaluateScheduledPatrolSlot,
   feedCatnip,
   fertilizeTile,
   formatShopText,
   getShopCatalogSnapshot,
   harvestCrops,
+  manageCollection,
   manageFacility,
   placePot,
   plantCrop,
@@ -28,6 +31,7 @@ import {
   removePot,
   runScheduledPatrol,
   sellItems,
+  setIrrigation,
   transplantCrop,
   unlockTile,
   updatePatrolSchedule,
@@ -55,14 +59,64 @@ import { createFarmUiServer } from './src/web/ui-server.mjs';
 import { getFarmUiAssetsMap } from './src/web/ui-assets.mjs';
 import { renderInteractiveFarmHtml } from './src/web/ui-html.mjs';
 
-const FARM_TOPIC_RE = /(?:农场|菜园|花园|菜地|种菜|种花|浇水|施肥|播种|种植|收获|摘菜|开垦|开地|猫草|猫薄荷|木天蓼|草莓|番茄|西瓜|甜瓜|向日葵|薰衣草|雏菊|苔藓|罗勒|星空铃兰|果篮|花盆|堆肥|滴灌|巡园|作物|农田|猫币|货摊|买种|买盆|素陶盆|青瓷盆|缓时盆|蓄露盆|透雨盆|春醒盆|苔荫盆|养叶盆|留景盆|保湿覆盖|堆肥桶|遮阴棚|育苗灯|农场日志|菜园日志|花园日志|农场留言|菜园留言|共同日志|农场记录)/;
+const FARM_TOPIC_RE = /(?:农场|菜园|花园|菜地|种菜|种花|浇水|施肥|播种|种植|收获|摘菜|开垦|开地|看看田|看田|看地|种地|去田里|卖果子|果子|猫草|猫薄荷|木天蓼|草莓|番茄|西瓜|甜瓜|向日葵|薰衣草|雏菊|苔藓|罗勒|星空铃兰|果篮|花盆|堆肥|滴灌|巡园|作物|农田|猫币|货摊|买种|买盆|素陶盆|青瓷盆|缓时盆|蓄露盆|透雨盆|春醒盆|苔荫盆|养叶盆|留景盆|保湿覆盖|堆肥桶|遮阴棚|育苗灯|农场日志|菜园日志|花园日志|农场留言|菜园留言|共同日志|农场记录)/;
 const LOG_INTENT_RE = /(?:日志|留言|日记|已读|未读)/;
 const SHOP_INTENT_RE = /(?:商店|货摊|货架|购买|买|卖什么|种子|花盆|盆|设施|价格|多少钱|猫币|推荐|挑|选|库存|背包|素陶|青瓷|缓时|蓄露|透雨|春醒|苔荫|养叶|留景|保湿覆盖|堆肥桶|遮阴棚|育苗灯)/;
-const FARM_FOLLOWUP_RE = /(?:商店|货摊|货架|购买|买|卖什么|种子|花盆|盆|设施|猫币|多少钱|包|只|个|那就|就这|帮我|来[一二两三四五六七八九十\d]|拍[张个]?照|看看图|种|浇|收|施|开垦|升级|日志|留言|日记|已读|未读)/;
+const FARM_FOLLOWUP_RE = /(?:商店|货摊|货架|购买|买|卖什么|种子|花盆|盆|设施|猫币|多少钱|包|只|个|那就|就这|帮我|来[一二两三四五六七八九十\d]|拍[张个]?照|看看图|看看田|看看地|没看见|没收到|发图|再拍|重拍|再发|照片|果子|开地|种地|种|浇|收|施|开垦|升级|日志|留言|日记|已读|未读)/;
 const FARM_TOPIC_TTL_MS = 5 * 60_000;
-const SHOP_DIRECTIVE_TAIL = '【严禁调生图冒充农场拍照】需执行请附:[农场操作:拍照]/[农场操作:种 作物 [坐标]]/[农场操作:买种 作物 数量]/[农场操作:买盆 花盆 数量]/[农场操作:设施 名称 坐标](可多行，勿只口头答应)。';
-const LOG_DIRECTIVE_TAIL = '【严禁调生图】读完日志需标已读请附:[农场操作:已读]或[农场操作:已读 编号1,编号2];查看请附:[农场操作:日志];回留言请附:[农场操作:留言 内容](勿只口头答应)。';
-const GENERAL_DIRECTIVE_TAIL = '【严禁调生图冒充农场拍照】执行请附:[农场操作:拍照]/[农场操作:种 作物 [坐标]]/[农场操作:浇水 [坐标]]/[农场操作:收获]/[农场操作:商店]/[农场操作:买 物品 [数量]]/[农场操作:卖 果篮]/[农场操作:喂薄荷]/[农场操作:已读](可多行，勿只口头答应)。';
+const PROACTIVE_WAKE_REASONS = new Set(['proactiveCheck', 'ownerEventAlarm', 'proactive']);
+const SHOP_DIRECTIVE_TAIL = '【严禁调生图冒充农场拍照】操作须写在<cat-reply>内(放标签外无效):[农场操作:拍照]/[农场操作:卖 果篮]/[农场操作:开垦]/[农场操作:买种 作物 数量]/[农场操作:种 作物 [坐标]]/[农场操作:买盆 花盆]/[农场操作:设施 名称 坐标](勿只口头答应)。';
+const LOG_DIRECTIVE_TAIL = '【严禁调生图】须写在<cat-reply>内(放标签外无效):读完标已读附[农场操作:已读]或[农场操作:已读 编号1,编号2];查看[农场操作:日志];回留言[农场操作:留言 内容](勿只口头答应)。';
+const GENERAL_DIRECTIVE_TAIL = '【严禁调生图冒充农场拍照】操作须写在<cat-reply>内(放外无效):[农场操作:拍照]/[农场操作:种 作物 [坐标]]/[农场操作:开垦]/[农场操作:浇水]/[农场操作:收获]/[农场操作:卖 果篮]/[农场操作:买 物品 数量]/[农场操作:已读](勿只口头答应)。';
+const AUTONOMY_FULL_TAIL = '可自由顺手打理并分享;【严禁调生图】须写在<cat-reply>内(放外无效):[农场操作:收获/卖 果篮/浇水/堆肥/喂薄荷/种 作物 [坐标]/买种 作物 数量/开垦 [坐标]/升级/买盆/放盆/设施 建 名称/灌溉 坐标 湿度/标本 收藏 坐标/拍照](≤8行)。';
+const AUTONOMY_CARE_TAIL = '可自由顺手照料(花钱需问主人);【严禁调生图】须写在<cat-reply>内(放外无效):[农场操作:收获/浇水/堆肥/喂薄荷/种 作物 [坐标]/灌溉 坐标 湿度/标本 收藏 坐标/拍照](≤8行)。';
+
+function buildAutonomousProactivePrompt(state, effConfig, nowMs, opp, unread) {
+  const unlocked = countUnlockedTiles(state);
+  const tail = effConfig.aiAutonomyMode === 'care' ? AUTONOMY_CARE_TAIL : AUTONOMY_FULL_TAIL;
+  const maxTotal = 495;
+  const maxBody = maxTotal - tail.length;
+  const parts = [];
+  parts.push(`主动逛园「${state.farmName}」Lv.${state.level}(${unlocked}/20格) 币${state.coins}${effConfig.aiReserveCoins > 0 ? `(保底${effConfig.aiReserveCoins})` : ''} 评${opp.rating} 果篮${opp.basket.totalCount}件(约${opp.basket.totalValue}币)。`);
+
+  const todoBits = [];
+  if (opp.todo.readyTiles.length > 0) todoBits.push(`待收:${opp.todo.readyTiles.slice(0, 4).join('/')}`);
+  if (opp.todo.dryTiles.length > 0) todoBits.push(`偏干:${opp.todo.dryTiles.slice(0, 4).join('/')}`);
+  if (opp.todo.wiltedTiles.length > 0) todoBits.push(`打蔫:${opp.todo.wiltedTiles.slice(0, 3).join('/')}`);
+  if (opp.canCompost) todoBits.push(`可堆肥落叶${opp.todo.totalLeaves}`);
+  if (opp.catnipReady) todoBits.push('可喂猫薄荷');
+  if (todoBits.length > 0) parts.push(`${todoBits.join('，')}。`);
+
+  if (opp.emptyCoords.length > 0) {
+    const seeds = Object.entries(state.seedPacks || {})
+      .filter(([, cnt]) => cnt > 0)
+      .map(([cid, cnt]) => `${CROPS[cid]?.name || cid}${cnt}`);
+    parts.push(`空地:${opp.emptyCoords.slice(0, 4).join('/')}${seeds.length > 0 ? `(包:${seeds.slice(0, 4).join('/')})` : ''}。`);
+  }
+  if (effConfig.aiAutonomyMode === 'full') {
+    const growBits = [];
+    if (opp.canUpgrade && opp.nextLv) growBits.push(`可升Lv.${opp.nextLv.level}(${opp.nextLv.upgradeCost}币)`);
+    if (opp.canUnlock && opp.nextTileCost !== null) growBits.push(`可开垦:${opp.unlockableCoords.slice(0, 2).join('/')}(${opp.nextTileCost}币)`);
+    if (opp.affordableFacilities?.length > 0) growBits.push(`可建:${opp.affordableFacilities.slice(0, 2).map((f) => `${f.name}${f.cost}`).join('/')}`);
+    if (growBits.length > 0) parts.push(`${growBits.join('，')}。`);
+  }
+  if (unread?.unreadCount > 0 && unread.summaryText) {
+    parts.push(`未读:${unread.summaryText.slice(0, 36)}。`);
+  }
+  if (state.autoCare?.lastPatrolSummary && nowMs - (state.autoCare.lastPatrolAt || 0) <= 24 * 3600_000) {
+    parts.push(`近巡:${state.autoCare.lastPatrolSummary.slice(0, 36)}。`);
+  }
+
+  let body = '';
+  for (const p of parts) {
+    if (body.length + p.length <= maxBody) {
+      body += p;
+    } else if (!body) {
+      body = p.slice(0, maxBody);
+    }
+  }
+  return `${body}${tail}`;
+}
 
 function buildShopExtraPrompt(state, effConfig, nowMs, unread) {
   const snap = getShopCatalogSnapshot(state);
@@ -169,6 +223,9 @@ function buildFarmExtraPrompt(state, effConfig, nowMs, { topicText = '', forceSh
 
   const header = `猫猫农场(cat-farm)「${state.farmName}」Lv.${state.level}，${unlocked}/20格，评级${rating}，猫币${state.coins}，果篮${basket.totalCount}，${careText}。`;
   const unreadPart = unread.unreadCount > 0 && unread.summaryText ? `未读:${unread.summaryText}。` : '';
+  const patrolPart = state.autoCare?.lastPatrolSummary && nowMs - (state.autoCare.lastPatrolAt || 0) <= 24 * 3600_000
+    ? `近巡:${state.autoCare.lastPatrolSummary.slice(0, 40)}。`
+    : '';
   const emptyPart = emptyCoords.length > 0 ? `空地:${emptyCoords.join('/')}${unlocked > emptyCoords.length ? '' : ''}。` : '空地:无。';
   const seedPart = seedList.length > 0 ? `种子包:${seedList.join('/')}。` : '';
   const plantedPart = plantedCounts.size > 0
@@ -184,7 +241,7 @@ function buildFarmExtraPrompt(state, effConfig, nowMs, { topicText = '', forceSh
   if (body.length > maxBody) {
     body = body.slice(0, maxBody);
   }
-  for (const part of [emptyPart, seedPart, plantedPart]) {
+  for (const part of [patrolPart, emptyPart, seedPart, plantedPart]) {
     if (part && body.length + part.length <= maxBody) {
       body += part;
     }
@@ -210,6 +267,27 @@ export function createCatFarmExtension({ storageDir = '', nowFn = () => Date.now
     nowFn,
   });
   const lastFarmTopicAtBySession = new Map();
+  const lastProactiveWakeAtBySession = new Map();
+
+  function markProactiveWakeActive(sessionKey, nowMs) {
+    const k = String(sessionKey || '').trim();
+    if (!k) return;
+    lastProactiveWakeAtBySession.set(k, nowMs);
+    if (lastProactiveWakeAtBySession.size > 32) {
+      for (const [sk, ts] of lastProactiveWakeAtBySession.entries()) {
+        if (nowMs - ts > FARM_TOPIC_TTL_MS) lastProactiveWakeAtBySession.delete(sk);
+      }
+    }
+  }
+
+  function consumeRecentProactiveWake(sessionKey, nowMs) {
+    const k = String(sessionKey || '').trim();
+    if (!k) return false;
+    const ts = lastProactiveWakeAtBySession.get(k);
+    if (!ts) return false;
+    lastProactiveWakeAtBySession.delete(k);
+    return nowMs - ts <= FARM_TOPIC_TTL_MS;
+  }
 
   function markFarmTopicActive(sessionKey, nowMs) {
     const k = String(sessionKey || '').trim();
@@ -245,7 +323,7 @@ export function createCatFarmExtension({ storageDir = '', nowFn = () => Date.now
   return {
     id: 'cat-farm',
     name: '猫猫农场（测试中）',
-    version: '1.2.3',
+    version: '1.3.0',
     description: '仅限QQ主人私聊的户外猫猫花园：/农场 全程0-Token、自然语言交由猫猫精准操控、内置跨平台WASM高清实拍海报、2×2逐格开垦至4×5、品质驱动成长、定时巡园与共同日志。',
     module: 'daily',
     capsuleId: 'cat-farm',
@@ -272,6 +350,38 @@ export function createCatFarmExtension({ storageDir = '', nowFn = () => Date.now
           { label: '关闭 · 纯手动打理 (0 Token · 默认)', value: 'off' },
           { label: '开启 · 宠物主动提醒主人 (限频省额度)', value: 'ai-patrol' },
         ],
+      },
+      {
+        key: 'aiAutonomyMode',
+        label: '基米自主园长模式',
+        type: 'select',
+        default: 'full',
+        description: '挂靠宿主主动搭话(proactiveCheck)让猫猫自己逛园、决定照料/买卖/开垦/拍照，零改宿主且自动防刷屏',
+        options: [
+          { label: '全权园长 · 挂靠主动搭话自由经营 (推荐)', value: 'full' },
+          { label: '日常管家 · 仅自主照料与播种不花钱', value: 'care' },
+          { label: '关闭 · 仅在主人主动提及农场时响应', value: 'off' },
+        ],
+      },
+      {
+        key: 'aiProactiveCooldownHours',
+        label: '自主逛园防刷屏冷却（小时）',
+        type: 'number',
+        default: 3,
+        min: 1,
+        max: 24,
+        step: 1,
+        description: '两次自主逛园注入之间的最小间隔（1–24 小时，且仅在菜园确有待办/机会时才注入）',
+      },
+      {
+        key: 'aiReserveCoins',
+        label: '自主消费猫币保底线',
+        type: 'number',
+        default: 0,
+        min: 0,
+        max: 999999,
+        step: 10,
+        description: '基米自主逛园花钱后至少保留的猫币余额（0 表示不限；主人亲口嘱咐代购不受此限制）',
       },
       {
         key: 'aiPatrolMaxPerDay',
@@ -391,6 +501,15 @@ export function createCatFarmExtension({ storageDir = '', nowFn = () => Date.now
         if (config.autoCareMode && state.autoCare) {
           state.autoCare.modeOverride = '';
         }
+        if (config.aiAutonomyMode !== undefined && state.autoCare) {
+          state.autoCare.autonomyModeOverride = '';
+        }
+        if (config.aiProactiveCooldownHours !== undefined && state.autoCare) {
+          state.autoCare.proactiveCooldownHours = 0;
+        }
+        if (config.aiReserveCoins !== undefined && state.autoCare) {
+          state.autoCare.reserveCoins = null;
+        }
         updatePatrolSchedule(state, {
           patrolTimes: config.patrolTimes,
           patrolCondition: config.patrolCondition,
@@ -412,10 +531,39 @@ export function createCatFarmExtension({ storageDir = '', nowFn = () => Date.now
             return { skip: false };
           }
           const topicText = String(recentUserText || '').trim();
-          if (!topicText) {
-            return { skip: false };
-          }
           const nowMs = nowFn();
+          if (!topicText) {
+            if (!PROACTIVE_WAKE_REASONS.has(reasonStr)) {
+              return { skip: false };
+            }
+            const { state } = storage.loadOwnerFarm({
+              farmNameFallback: config?.farmName || '哈基米的向阳小菜园',
+              nowMs,
+            });
+            const effConfig = resolveEffectiveConfig(config, state);
+            if (effConfig.aiAutonomyMode === 'off') {
+              return { skip: false };
+            }
+            const cooldownMs = effConfig.aiProactiveCooldownHours * 3600_000;
+            if (nowMs - (state.autoCare?.lastProactiveFarmAt || 0) < cooldownMs) {
+              return { skip: false };
+            }
+            const simRes = simulateFarmTo(state, nowMs, effConfig);
+            const opp = evaluateAutonomousOpportunities(state, effConfig, nowMs);
+            if (!opp.hasOpportunity) {
+              if (simRes.simulatedHours > 0) storage.saveOwnerFarm(state);
+              return { skip: false };
+            }
+            state.autoCare.lastProactiveFarmAt = nowMs;
+            markFarmTopicActive(sess, nowMs);
+            markProactiveWakeActive(sess, nowMs);
+            const unread = summarizeUnreadLogsForCat(state);
+            markLogsRead(state, 'cat');
+            storage.saveOwnerFarm(state);
+            const extraPrompt = buildAutonomousProactivePrompt(state, effConfig, nowMs, opp, unread);
+            return { skip: false, extraPrompt };
+          }
+          lastProactiveWakeAtBySession.delete(sess);
           const { state } = storage.loadOwnerFarm({
             farmNameFallback: config?.farmName || '哈基米的向阳小菜园',
             nowMs,
@@ -507,6 +655,7 @@ export function createCatFarmExtension({ storageDir = '', nowFn = () => Date.now
         });
         const effConfig = resolveEffectiveConfig(cfg, state);
         const simRes = simulateFarmTo(state, nowMs, effConfig);
+        const isProactiveTurn = consumeRecentProactiveWake(sess, nowMs);
 
         const results = [];
         let changedCount = 0;
@@ -519,7 +668,17 @@ export function createCatFarmExtension({ storageDir = '', nowFn = () => Date.now
           let res;
           let actionType = d.kind;
           let skipAppendLog = false;
-          if (d.kind === 'photo') {
+          const estCost = isProactiveTurn ? estimateDirectiveCoinCost(state, d) : 0;
+          const isSpendAction = isProactiveTurn && (
+            ['unlock', 'upgrade', 'buy', 'buy_seed', 'buy_pot'].includes(d.kind)
+            || (d.kind === 'facility' && ['建', 'build', '安放'].includes(String(d.act || '建')))
+            || (d.kind === 'plant' && estCost > 0)
+          );
+          if (isSpendAction && effConfig.aiAutonomyMode === 'care') {
+            res = { ok: false, changed: false, shouldPhoto: false, message: '当前为「日常管家」模式，花钱采购/开垦/升级需先征得主人同意' };
+          } else if (isProactiveTurn && effConfig.aiReserveCoins > 0 && estCost > 0 && state.coins - estCost < effConfig.aiReserveCoins) {
+            res = { ok: false, changed: false, shouldPhoto: false, message: `已触及自主消费保底线（保留 ${effConfig.aiReserveCoins} 币，当前 ${state.coins} 币，需 ${estCost} 币）` };
+          } else if (d.kind === 'photo') {
             wantsPhoto = true;
             res = { ok: true, changed: false, shouldPhoto: true, message: `「${state.farmName}」最新实拍` };
           } else if (d.kind === 'mark_read') {
@@ -596,6 +755,12 @@ export function createCatFarmExtension({ storageDir = '', nowFn = () => Date.now
           } else if (d.kind === 'remove_pot') {
             res = removePot(state, d.coord);
             actionType = 'remove_pot';
+          } else if (d.kind === 'irrigate') {
+            res = setIrrigation(state, d.target, d.mode);
+            actionType = 'irrigate';
+          } else if (d.kind === 'collection') {
+            res = manageCollection(state, d.sub, d.arg1, d.arg2);
+            actionType = 'collection';
           } else if (d.kind === 'sell') {
             res = sellItems(state, d.args || ['果篮']);
             actionType = 'sell';
@@ -691,7 +856,7 @@ export function createCatFarmExtension({ storageDir = '', nowFn = () => Date.now
                   userId: targetQq,
                   pngBuffer: rendered.pngBuffer,
                   caption,
-                  timeoutMs: 1400,
+                  timeoutMs: 3000,
                   fetchImpl,
                 });
                 photoSent = Boolean(sr?.sent);
@@ -705,7 +870,7 @@ export function createCatFarmExtension({ storageDir = '', nowFn = () => Date.now
                 accessToken: cfg.onebotAccessToken || '',
                 userId: targetQq,
                 text: receiptText,
-                timeoutMs: 1400,
+                timeoutMs: 2500,
                 fetchImpl,
               });
               receiptSent = Boolean(sr?.sent);
@@ -741,7 +906,7 @@ export function createCatFarmExtension({ storageDir = '', nowFn = () => Date.now
         if (!pRes.didReport) {
           return { deliveries: [] };
         }
-        const caption = buildCatCaption(state, pRes.reportText, effConfig, effNow);
+        const reportCaption = String(pRes.reportText || '').trim();
         const targetQq = String(cfg?.ownerQqForWebPhoto || '').trim();
         if (/^\d+$/.test(targetQq) && isAllowedLocalOneBotUrl(cfg?.onebotHttpUrl) && isResvgAvailable()) {
           try {
@@ -752,7 +917,7 @@ export function createCatFarmExtension({ storageDir = '', nowFn = () => Date.now
                 accessToken: cfg.onebotAccessToken || '',
                 userId: targetQq,
                 pngBuffer: rendered.pngBuffer,
-                caption,
+                caption: reportCaption,
                 timeoutMs: 1200,
                 fetchImpl,
               });
@@ -762,9 +927,18 @@ export function createCatFarmExtension({ storageDir = '', nowFn = () => Date.now
             }
           } catch {}
         }
-        const deliveryText = String(caption || pRes.reportText || '').trim().slice(0, 500);
+        const deliveryText = reportCaption.slice(0, 500);
+        const patrolSummary = String(state.autoCare?.lastPatrolSummary || reportCaption).replace(/[\x00-\x1f\x7f]/g, ' ').replace(/\s+/g, ' ').trim();
+        const historySummary = `在「${state.farmName}」巡园：${patrolSummary}。`.slice(0, 200);
         return deliveryText
-          ? { deliveries: [{ target: 'owner_private', text: deliveryText }] }
+          ? {
+              deliveries: [{
+                target: 'owner_private',
+                text: deliveryText,
+                recordToHistory: true,
+                historySummary,
+              }],
+            }
           : { deliveries: [] };
       },
     },
@@ -996,31 +1170,46 @@ export function createCatFarmExtension({ storageDir = '', nowFn = () => Date.now
           if (!pRes.didReport) {
             return { ok: true, ran: false, didReport: false, reason: pRes.reason || 'skipped' };
           }
+          const reportCaption = String(pRes.reportText || '').trim();
           const targetQq = String(payload?.ownerQq || latestConfig?.ownerQqForWebPhoto || '').trim();
           let photoSent = false;
+          let textSent = false;
           if (/^\d+$/.test(targetQq) && isAllowedLocalOneBotUrl(latestConfig?.onebotHttpUrl)) {
             try {
               const rendered = renderFarmPosterPng(state, effConfig, nowMs, { saveToDir: photosDir });
               if (rendered?.pngBuffer) {
-                const caption = buildCatCaption(state, pRes.reportText, effConfig, nowMs);
                 const sr = await sendFarmPhotoToOwnerQq({
                   onebotHttpUrl: latestConfig.onebotHttpUrl,
                   accessToken: latestConfig.onebotAccessToken || '',
                   userId: targetQq,
                   pngBuffer: rendered.pngBuffer,
-                  caption,
-                  timeoutMs: 1600,
+                  caption: reportCaption,
+                  timeoutMs: 3000,
                   fetchImpl,
                 });
                 photoSent = Boolean(sr?.sent);
               }
             } catch {}
+            if (!photoSent && reportCaption) {
+              try {
+                const tr = await sendFarmTextToOwnerQq({
+                  onebotHttpUrl: latestConfig.onebotHttpUrl,
+                  accessToken: latestConfig.onebotAccessToken || '',
+                  userId: targetQq,
+                  text: reportCaption,
+                  timeoutMs: 2500,
+                  fetchImpl,
+                });
+                textSent = Boolean(tr?.sent);
+              } catch {}
+            }
           }
           return {
             ok: true,
             ran: true,
             didReport: true,
             photoSent,
+            textSent,
             reportText: pRes.reportText,
             patrolReportMode: pRes.reportMode || 'photo_text',
           };

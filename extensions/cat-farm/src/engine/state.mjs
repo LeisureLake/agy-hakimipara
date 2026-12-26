@@ -134,6 +134,12 @@ export function createInitialFarmState({ farmName = '哈基米的向阳小菜园
       aiPatrolCountToday: 0,
       lastDailyReportDay: '',
       modeOverride: '',
+      autonomyModeOverride: '',
+      proactiveCooldownHours: 0,
+      reserveCoins: null,
+      lastProactiveFarmAt: 0,
+      lastPatrolAt: 0,
+      lastPatrolSummary: '',
       patrolTimes: [],
       patrolCondition: 'on_need', // 'on_need' | 'always' | 'dry_only' | 'ready_only'
       patrolActions: { water: true, harvest: false, compost: false },
@@ -290,6 +296,12 @@ export function normalizeFarmState(raw, { farmNameFallback = '哈基米的向阳
 
   if (raw.autoCare && typeof raw.autoCare === 'object') {
     const rawOverride = String(raw.autoCare.modeOverride || '');
+    const rawAutoOverride = String(raw.autoCare.autonomyModeOverride || '');
+    const rawCooldown = Number(raw.autoCare.proactiveCooldownHours);
+    const hasReserve = raw.autoCare.reserveCoins !== null
+      && raw.autoCare.reserveCoins !== undefined
+      && raw.autoCare.reserveCoins !== ''
+      && Number.isFinite(Number(raw.autoCare.reserveCoins));
     const rawCond = String(raw.autoCare.patrolCondition || 'on_need');
     const rawRpt = String(raw.autoCare.patrolReportMode || 'photo_text');
     const rawActs = raw.autoCare.patrolActions && typeof raw.autoCare.patrolActions === 'object'
@@ -307,6 +319,16 @@ export function normalizeFarmState(raw, { farmNameFallback = '哈基米的向阳
       aiPatrolCountToday: Math.max(0, Math.floor(Number(raw.autoCare.aiPatrolCountToday) || 0)),
       lastDailyReportDay: String(raw.autoCare.lastDailyReportDay || ''),
       modeOverride: rawOverride === 'ai-patrol' || rawOverride === 'off' ? rawOverride : '',
+      autonomyModeOverride: ['full', 'care', 'off'].includes(rawAutoOverride) ? rawAutoOverride : '',
+      proactiveCooldownHours: Number.isFinite(rawCooldown) && rawCooldown > 0
+        ? Math.max(1, Math.min(24, Math.floor(rawCooldown)))
+        : 0,
+      reserveCoins: hasReserve
+        ? Math.max(0, Math.min(999999, Math.floor(Number(raw.autoCare.reserveCoins))))
+        : null,
+      lastProactiveFarmAt: Math.max(0, Number(raw.autoCare.lastProactiveFarmAt) || 0),
+      lastPatrolAt: Math.max(0, Number(raw.autoCare.lastPatrolAt) || 0),
+      lastPatrolSummary: String(raw.autoCare.lastPatrolSummary || '').replace(/[\x00-\x1f\x7f]/g, ' ').trim().slice(0, 120),
       patrolTimes: [...new Set(times)].sort(),
       patrolCondition: ['on_need', 'always', 'dry_only', 'ready_only'].includes(rawCond) ? rawCond : 'on_need',
       patrolActions: {
