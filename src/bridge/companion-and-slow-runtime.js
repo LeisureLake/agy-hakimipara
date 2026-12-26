@@ -26,6 +26,7 @@ import { mdToPlain, splitForQQ, truncateText } from '../md-to-plain.js';
 import { sanitizeUntrustedText } from '../qq-model-view.js';
 import { parsePlatformKey, isGroupSessionKey } from '../platform-key.js';
 import { SENSITIVE_RE } from '../sensitive.js';
+import { getOrCreateBuiltinHakimiHeart } from '../memory/hakimi-heart-core.js';
 
 export function createCompanionAndSlowRuntime({
   extensionManager,
@@ -126,17 +127,30 @@ export function createCompanionAndSlowRuntime({
         const text = payload.proactive ? '' : payload.row.text;
         if (text) growth.observe(scope, payload.owner, text, now);
         const profile = growth.snapshot(scope, now, text ? now : 0);
-        if (profile?.enabled && profile.linked) {
-          const snap = companionState.getSnapshot();
-          const mood = snap?.config?.moodEnabled === false ? null : snap?.mood;
-          const sleeping = snap?.circadian?.phase === 'sleeping';
+        const snap = companionState.getSnapshot();
+        const mood = snap?.config?.moodEnabled === false ? null : snap?.mood;
+        const sleeping = snap?.circadian?.phase === 'sleeping';
+        const builtIn = getOrCreateBuiltinHakimiHeart({ stateDir: STATE_DIR, log });
+        const snapPayload = (profile?.enabled && profile.linked)
+          ? { ...profile, sleeping, samples: mood ? profile.samples : [], mood: mood ? { name: mood.label, v: mood.valence, energy: mood.arousal } : null }
+          : null;
+        const bhRes = builtIn.onBeforeWake({
+          sessionKey: scope,
+          isOwnerSession: true,
+          reason: payload.proactive ? 'proactive' : 'private',
+          unreadCount: text ? 1 : 0,
+          recentUserText: text,
+          heartSnapshot: snapPayload,
+        });
+        if (bhRes?.active) {
+          heartHint = String(bhRes.extraPrompt || '').slice(0, 1200);
+        } else if (profile?.enabled && profile.linked) {
           if (payload.proactive && (sleeping || profile.quiet)) return { ok:true, silent:true };
           const hook = await extensionManager.runHook('onBeforeWake', {
             sessionKey:scope, isOwnerSession:true, reason:payload.proactive ? 'proactive' : 'private',
             unreadCount:text ? 1 : 0, recentUserText:text,
             channelMessage: payload.channelMessage ?? null,
-          }, { heartOnly:true, heartSnapshot:{ ...profile, sleeping, samples:mood ? profile.samples : [],
-            mood:mood ? { name:mood.label, v:mood.valence, energy:mood.arousal } : null } });
+          }, { heartOnly:true, heartSnapshot:snapPayload });
           if (hook?.skip) return { ok:true, silent:true };
           heartHint = (hook?.extraPrompts || []).filter(p => p.extensionId === 'hakimi-heart').map(p => p.text).join('\n').slice(0,1200);
         }

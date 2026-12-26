@@ -10,6 +10,7 @@ import {
   protectSemanticAuxKeys,
 } from '../semantic-backend.js';
 import { applyAffectionMood } from '../affection-mood.js';
+import { getOrCreateBuiltinHakimiHeart } from '../memory/hakimi-heart-core.js';
 import path from 'node:path';
 import { normalizeAffectionConfig } from '../affection-system.js';
 import { extractPromisesFromText } from '../cat-memory-v20.js';
@@ -363,6 +364,29 @@ export function createMemoryV2Routes(ctx) {
       }
       sendJson({ ok: false, error: 'not found' }, 404);
       return true;
+    }
+
+    if (url.pathname.startsWith('/api/hakimi-heart/')) {
+      if (req.headers['x-agent-token'] || req.headers['x-agent-call'] !== undefined) {
+        sendJson({ ok: false, error: '该接口仅控制台管理员可用' }, 403);
+        return true;
+      }
+      const builtinHeart = getOrCreateBuiltinHakimiHeart({ stateDir: ctx.STATE_DIR || ROOT || '', log: ctx.log });
+      if (req.method === 'GET' && url.pathname === '/api/hakimi-heart/state') {
+        sendJson(builtinHeart.getUiSnapshot({ id: String(url.searchParams.get('id') || '') }));
+        return true;
+      }
+      if (req.method === 'POST' && url.pathname === '/api/hakimi-heart/action') {
+        const body = (await readBody()) || {};
+        sendJson(builtinHeart.performUiAction({ id: String(body.id || ''), action: String(body.action || ''), k: String(body.k || '') }));
+        return true;
+      }
+      if (req.method === 'POST' && url.pathname === '/api/hakimi-heart/settings') {
+        const body = (await readBody()) || {};
+        sendJson({ ok: true, config: builtinHeart.updateConfig(body) });
+        return true;
+      }
+      return false;
     }
 
     if (!url.pathname.startsWith('/api/memory-v2/')) return false;

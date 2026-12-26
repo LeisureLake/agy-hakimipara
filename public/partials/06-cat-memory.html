@@ -727,4 +727,36 @@
         <button type="button" class="small" id="semAuxRebuildEmbedBtn" title="将全部有效事实统一重新生成当前模型的向量"><svg class="lg-sf-ico" viewBox="0 0 24 24" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M21 12a9 9 0 1 1-2.64-6.36"/><path d="M21 3v6h-6"/></svg>全量重建向量</button>
         <span class="meta" id="semAuxStatusMsg" role="status"></span>
       </div>
+      <details id="memBuiltinHeartDrawer" class="lg-inset-box u-mt-8">
+        <summary class="ov-cls-summary">
+          <span class="ov-cls-title"><svg class="lg-sf-ico" viewBox="0 0 24 24" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M12 20.5s-7-4.5-9-9.2A5 5 0 0 1 12 6.8a5 5 0 0 1 9 4.5c-2 4.7-9 9.2-9 9.2z"/></svg>哈基米之心 3.0（内置免 MOD）</span>
+          <span class="ov-cls-status" id="hhBadge">展开查看</span>
+        </summary>
+        <div style="margin-top:10px;display:flex;flex-direction:column;gap:10px">
+          <div class="ov-stat-bar" style="margin:0;flex-wrap:wrap;gap:6px">
+            <span class="ov-stat-chip">当前心情 <strong id="hhMood">—</strong></span>
+            <span class="ov-stat-chip">今日灵感 <strong id="hhThought">—</strong></span>
+            <span class="ov-stat-chip">最近梦境 <strong id="hhDream">—</strong></span>
+            <span class="ov-stat-chip">未完成心愿 <strong id="hhWishes">—</strong></span>
+          </div>
+          <div class="meta u-m-0" id="hhDiary">展开后自动读取最近手记；在主人私聊发送 <code>/心 开启</code> 即可启用（自动联动成长，旧 MOD 记录自动迁移）。</div>
+          <div style="display:flex;flex-wrap:wrap;gap:10px;align-items:center">
+            <label class="inline-check-label" style="width:auto;margin:0"><input type="checkbox" id="hhHints" style="width:auto" checked> 启用灵感/梦境提示</label>
+            <label class="inline-check-label" style="width:auto;margin:0"><input type="checkbox" id="hhDreams" style="width:auto" checked> 晚安后组合梦境</label>
+            <label class="inline-check-label" style="width:auto;margin:0"><input type="checkbox" id="hhShare" style="width:auto"> 允许主动分享灵感</label>
+            <label class="inline-check-label" style="width:auto;margin:0"><input type="checkbox" id="hhMuted" style="width:auto"> 一键静音主动</label>
+            <label class="inline-check-label" style="width:auto;margin:0"><input type="checkbox" id="hhDndEnabled" style="width:auto" checked> 免打扰</label>
+            <input type="number" id="hhDndStart" min="0" max="23" value="23" style="width:54px;padding:2px 6px" aria-label="免打扰开始小时">
+            <span>-</span>
+            <input type="number" id="hhDndEnd" min="0" max="23" value="7" style="width:54px;padding:2px 6px" aria-label="免打扰结束小时">
+            <span class="meta">每日上限</span>
+            <input type="number" id="hhMaxDaily" min="1" max="5" value="1" style="width:48px;padding:2px 6px" aria-label="每日主动上限">
+          </div>
+          <div class="row" style="gap:8px;flex-wrap:wrap">
+            <button type="button" class="small" id="btnHhRefresh">刷新状态</button>
+            <button type="button" class="small primary" id="btnHhSave">保存设置</button>
+            <span class="meta" id="hhStatusMsg" role="status"></span>
+          </div>
+        </div>
+      </details>
     </section>

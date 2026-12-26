@@ -28,6 +28,7 @@ import { buildProviderMemoryBlock, buildProviderPersonaBlock } from '../owner-co
 import { buildFactCheckDirective } from '../fact-check.js';
 import { formatOwnerLabel } from './config-and-token-guard.js';
 import { detectModelRefusalOutput, computeTurnReadOnlyLeaseMs } from '../v2-hybrid-speedup.js';
+import { mergeBuiltinHeartExtraPrompts } from '../memory/hakimi-heart-core.js';
 import { findBiliMemberBindingByGroupUser } from '../bili-client.js';
 import { buildStickerContext, buildStickerStrategyHint, evaluateStickerTurnGate } from '../sticker-lib.js';
 import { evaluateKaomojiTurnGate, buildKaomojiPromptLine } from '../kaomoji-lib.js';
@@ -1194,16 +1195,8 @@ export function createWakePromptAndScheduler(deps) {
         log(`[extensions] 扩展钩子跳过唤醒 ${key}（${reason}）`);
         return;
       }
-      if (Array.isArray(wakeHook?.extraPrompts) && wakeHook.extraPrompts.length > 0) {
-        const mergedExtra = wakeHook.extraPrompts
-          .map((item) => String(item?.text || '').trim())
-          .filter(Boolean)
-          .join('\n\n')
-          .slice(0, 1200);
-        if (mergedExtra) {
-          st.pendingExtExtraPrompt = { text: mergedExtra, at: Date.now() };
-        }
-      }
+      const mergedExtra = mergeBuiltinHeartExtraPrompts({ stateDir: STATE_DIR, log, key, ownerWake, isPrivate: isPrivateSessionKey(key), isTargetKey: Boolean(ownerContext?.isTargetKey?.(key)), reason, unreadCount: Array.isArray(st.unread) ? st.unread.length : 0, recentUserText, heartSnapshot, extraPrompts: wakeHook?.extraPrompts });
+      if (mergedExtra) st.pendingExtExtraPrompt = { text: mergedExtra, at: Date.now() };
     }
     if (isConversationBusyV2(key, st)) {
       queueBusyWakeV2(key, st, reason, scheduledAt);

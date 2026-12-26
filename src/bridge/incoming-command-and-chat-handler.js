@@ -3,6 +3,7 @@ import { allowsDirectAt, evaluateSilence } from './wake-policy.js';
 import { createPriorityCommands } from './priority-commands.js';
 import { createMessageIntake, cancelPendingRowsByCorrection } from './message-intake.js';
 import { createBotLoopGuard } from '../group-intelligence.js';
+import { getOrCreateBuiltinHakimiHeart } from '../memory/hakimi-heart-core.js';
 import { createIncomingPreprocess, hasOnlyTextSegments } from './incoming-preprocess.js';
 import { createAdminLegacyAndPokeHandlers, isBuiltinAdminSlashCommand } from './admin-legacy-and-poke.js';
 import { noteSimpleQuestion } from './simple-question-budget.js';
@@ -402,6 +403,23 @@ export function createIncomingCommandAndChatHandler({
       await sendToQQ(key, reply || '成长模块暂不可用。');
       return;
     }
+
+    if (/^(?:\/心|\/heart)(?:\s|$)/iu.test(plainContent)) {
+      if (!isOwner || ownerContext?.isTargetKey?.(key) || kind !== 'private') return;
+      const args = plainContent.trim().replace(/^(?:\/心|\/heart)\s*/iu, '');
+      const builtinHeart = getOrCreateBuiltinHakimiHeart({ stateDir: STATE_DIR, log });
+      const res = builtinHeart.handleCommand({
+        sessionKey: key,
+        isOwner,
+        kind,
+        args,
+        growth: sqliteMemory?.growth || null,
+      });
+      if (res?.handled && res.reply) {
+        await sendToQQ(key, res.reply);
+      }
+      return;
+    }
     const idiomCfgEarly = normalizeIdiomAnalyzerConfig(cfg.socialV2?.idiomAnalyzer ?? {});
     if (idiomCfgEarly.enabled) {
       const idiomAdmin = parseIdiomAdminCommand({
@@ -549,6 +567,12 @@ export function createIncomingCommandAndChatHandler({
         return;
       }
       if (kind === 'group') feedSlangWindow(key, sender, plainContent, { isOwner });
+      else if (kind === 'private' && isOwner && plainContent && !ownerContext?.isTargetKey?.(key)) {
+        try {
+          const builtinHeart = getOrCreateBuiltinHakimiHeart({ stateDir: STATE_DIR, log });
+          builtinHeart.observeMessage({ sessionKey: key, text: plainContent });
+        } catch {}
+      }
       if (isGroupMutedNow(key)) {
         globalThis.__hakimiDecisionTrace?.record?.({ key, category: 'wake', outcome: 'blocked', stage: 'group_muted', reason: '群禁言退避中，消息仅记录不唤醒', detail: textContent.slice(0, 80), actionHint: { label: '查看群聊与权限', view: 'sessions', targetId: 'section-sessions' } });
         appendActivity(`${key} [reserved2] 群禁言退避中，消息仅记录不唤醒：${textContent.slice(0, 60)}`);

@@ -379,6 +379,7 @@ export function createSnapshotAndNoticesRuntime({
     const isOwnerSession = (typeof isOwnerChatSessionKey === 'function' ? isOwnerChatSessionKey : isOwnerQqSessionKey)(key);
     if (isOwnerSession && list.length > 0) {
       onOwnerPrivateSentV2(key, st, list);
+      try { globalThis.__hakimiBuiltinHeart?.onAfterReply?.({ sessionKey: key, messages: list, nowMs: now }); } catch {}
     } else if (!isOwnerSession && list.length > 0) {
       try { companionState?.recordChatInteraction?.({ scope: key, consumeEnergy: true, isGroup: isGroupSessionKey(key), nowMs: now }); } catch {}
     }
