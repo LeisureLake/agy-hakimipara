@@ -39,18 +39,18 @@ function readCachedQuotaSnapshot(filePath) {
       snapshotCache.delete(filePath);
       return null;
     }
-    const st = fs.statSync(filePath);
-    const sig = `${st.mtimeMs}:${st.size}`;
+    const raw = fs.readFileSync(filePath, 'utf8');
     const hit = snapshotCache.get(filePath);
-    if (hit && hit.sig === sig) return hit.data;
-    const parsed = JSON.parse(fs.readFileSync(filePath, 'utf8'));
+    if (hit && hit.raw === raw) return hit.data;
+    const parsed = JSON.parse(raw);
     if (!parsed || typeof parsed !== 'object') return null;
+    const st = fs.statSync(filePath);
     const data = {
       fiveHourPct: Number(parsed.fiveHourPct),
       weeklyPct: Number(parsed.weeklyPct),
       fetchedAt: Number(parsed.fetchedAt || parsed.updatedAt || st.mtimeMs) || 0,
     };
-    snapshotCache.set(filePath, { sig, data });
+    snapshotCache.set(filePath, { raw, data });
     if (snapshotCache.size > 16) {
       const oldest = snapshotCache.keys().next().value;
       if (oldest !== undefined) snapshotCache.delete(oldest);
