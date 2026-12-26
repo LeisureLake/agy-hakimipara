@@ -781,7 +781,7 @@ export function resolveMcpToolRegistrationPolicy(name, {
     return { allowed: false, reason: 'composerPhysicalOff', profile: effectiveProfile };
   }
   if (name === 'qq_list_faces') {
-    if (cfg?.socialV2?.qqFace?.enabled === false || cfg?.qq?.allowNativeFace === false) {
+    if (cfg?.socialV2?.qqFace?.enabled !== true || cfg?.qq?.allowNativeFace === false) {
       return { allowed: false, reason: 'qqFaceOff', profile: effectiveProfile };
     }
     if (normSelf && normSelf.startsWith('wechat:')) {

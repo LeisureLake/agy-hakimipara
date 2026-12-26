@@ -592,7 +592,7 @@ async function loadV2Config(options = {}) {
     if (rcMaxCharsEl) rcMaxCharsEl.value = String(Math.min(400, Math.max(10, Math.round(Number(rc.maxChars) || 40))));
     if (rcAllowAtOnlyEl) rcAllowAtOnlyEl.checked = rc.allowInAtOnly === true;
     if (lfEl) lfEl.checked = lf.enabled !== false;
-    if (qfEl) qfEl.checked = qf.enabled !== false;
+    if (qfEl) qfEl.checked = qf.enabled === true;
     if (lmfEl) lmfEl.checked = lmf.enabled !== false;
     if (gwEl) gwEl.checked = gw.enabled === true;
     if (gwModeEl) gwModeEl.value = gw.mode === 'ai' ? 'ai' : 'template';
@@ -749,7 +749,7 @@ async function saveV2Config(options = {}) {
       },
     },
     qqFace: {
-      enabled: document.getElementById('v2QqFaceEnabled')?.checked !== false,
+      enabled: document.getElementById('v2QqFaceEnabled')?.checked === true,
     },
     feedback: {
       maxLength: Math.round(Number(document.getElementById('v2FeedbackMaxLength').value) || 500),

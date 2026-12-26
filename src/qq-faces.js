@@ -2,7 +2,7 @@
 // Pure zero-dependency module safe to import across bridge, routes, and desktop-pet.
 
 export const DEFAULT_QQ_FACE_CONFIG = Object.freeze({
-  enabled: true,
+  enabled: false,
   maxPerBubble: 5,
   nonQqFallback: 'emoji', // 'emoji' | 'strip'
 });
