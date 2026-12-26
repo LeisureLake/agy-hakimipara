@@ -1049,10 +1049,26 @@ function resolveMarketIconTone(id = '') {
   return String(h % 6);
 }
 
+const MARKET_LOCAL_IMAGE = /^\/api\/extensions\/market\/preview-image\?source=(?:installed|catalog)&id=[\w.-]+&key=[a-f0-9]{64}$/;
+function isMarketPreviewImage(src) {
+  if (typeof src === 'string' && MARKET_LOCAL_IMAGE.test(src)) return true;
+  if (marketState?.sourceInfo?.allowRemoteImages === false) return false;
+  if (typeof src !== 'string' || src.length > 400 || !/^https:\/\/[^/?#]/i.test(src) || /[\\<>"\s\x00-\x1f\x7f-\x9f]/.test(src)) return false;
+  try {
+    const url = new URL(src);
+    return Boolean(url.hostname && !url.username && !url.password);
+  } catch {
+    return false;
+  }
+}
+
+function marketImageAttribute(src, escape = esc) {
+  return `${MARKET_LOCAL_IMAGE.test(src) ? 'data-mkt-preview' : 'src'}="${escape(src)}"`;
+}
+
 function renderMarketIconInner(item, iconObj) {
-  const rawIcon = String(item?.icon || '').trim();
-  if (/^https?:\/\/|^data:image\//i.test(rawIcon)) {
-    return `<img class="market-custom-icon-img" src="${esc(rawIcon)}" alt="" loading="lazy">`;
+  if (isMarketPreviewImage(item?.icon)) {
+    return `<img class="market-custom-icon-img" ${marketImageAttribute(item.icon)} alt="" loading="lazy" referrerpolicy="no-referrer">${iconObj?.svg || ''}`;
   }
   return iconObj?.svg || '';
 }
@@ -1218,7 +1234,7 @@ function renderLocalExtCard(ext) {
   const isHighlighted = Boolean(marketHighlightPluginId && marketHighlightPluginId === ext.id);
   return `<article class="market-card is-installed${isHighlighted ? ' is-highlighted' : ''}" data-mkt-card-id="${id}" data-mkt-detail-id="${id}" data-mkt-detail-local="1">
     <div class="market-card-head">
-      <div class="market-card-icon" data-mkt-icon="${esc(localIcon.key)}" aria-hidden="true">${localIcon.svg}</div>
+      <div class="market-card-icon" data-mkt-icon="${esc(localIcon.key)}" aria-hidden="true">${renderMarketIconInner(ext, localIcon)}</div>
       <div class="market-card-info">
         <div class="market-card-title-row">
           <strong class="market-card-title">${esc(ext.name)}</strong>
@@ -1478,7 +1494,8 @@ function ensureMarketBodyScaffold(body) {
       if (saveSourceBtn && !saveSourceBtn.disabled) {
         const sourceMode = document.getElementById('mktSourceMode')?.value || 'auto';
         const registryUrl = document.getElementById('mktRegistryUrl')?.value || '';
-        const r = await api('/api/extensions/market/config', 'POST', { sourceMode, registryUrl });
+        const allowRemoteImages = document.getElementById('mktAllowRemoteImages')?.checked;
+        const r = await api('/api/extensions/market/config', 'POST', { sourceMode, registryUrl, allowRemoteImages });
         if (!r?.ok) {
           await uiAlert(r?.error || '保存失败');
           return;
@@ -1753,6 +1770,7 @@ function renderMarketBrowseGrid(sc) {
       : `<div class="market-grid">${ordered.map((it) => renderMarketCard(it)).join('')}</div>`;
   }
   patchMarketHtml(sc.browseGridWrap, html);
+  window.__catLoadMarketImages?.(sc.browseGridWrap);
 }
 
 function renderHookDiagnostics(items) {
@@ -1857,6 +1875,7 @@ function renderMarketInstalledPanel(sc) {
     }));
   }
   patchMarketHtml(sc.panelInstalled, htmlParts.join(''));
+  window.__catLoadMarketImages?.(sc.panelInstalled);
   sc.panelInstalled.querySelector?.('[data-mkt-update-all-inline]')?.addEventListener('click', () => {
     void updateAllMarketExtensions();
   });
@@ -1893,6 +1912,7 @@ function renderMarketSourcePanel(sc) {
   const sig = JSON.stringify([
     cfg.sourceMode || 'auto',
     cfg.registryUrl || '',
+    cfg.allowRemoteImages !== false,
     Boolean(cfg.fallbackUsed),
     cfg.fallbackReason || '',
     mods.map((m) => `${m.id}:${m.label}`),
@@ -1937,6 +1957,8 @@ function renderMarketSourcePanel(sc) {
       </select>
       <label for="mktRegistryUrl">自定义索引 URL（选填）</label>
       <input type="url" id="mktRegistryUrl" value="${esc(cfg.registryUrl || '')}" placeholder="https://.../index.json">
+      <label class="row"><input type="checkbox" id="mktAllowRemoteImages"${cfg.allowRemoteImages !== false ? ' checked' : ''}>加载外部图标和预览图</label>
+      <div class="meta">浏览时，外部图片服务器可以看到你的 IP 地址和访问时间。关闭后仍可查看本地包内图片。</div>
       ${cfg.fallbackUsed ? `<div class="meta">当前已自动回退至本地内置源（${esc(cfg.fallbackReason || '远端暂不可达')}）</div>` : ''}
       <div class="row u-mt-8" style="gap:8px">
         <button type="button" class="small primary" id="mktSaveSourceBtn">保存并刷新索引</button>

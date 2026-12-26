@@ -446,6 +446,7 @@
   :is(.market-card-icon, .market-chart-icon, .market-row-icon, .market-hero-art, .market-hero-mini-icon, .market-stage-icon, .market-detail-appicon)[data-mkt-tone="4"] { background: linear-gradient(145deg, #ec4899 0%, #db2777 100%); }
   :is(.market-card-icon, .market-chart-icon, .market-row-icon, .market-hero-art, .market-hero-mini-icon, .market-stage-icon, .market-detail-appicon)[data-mkt-tone="5"] { background: linear-gradient(145deg, #06b6d4 0%, #0284c7 100%); }
   .market-custom-icon-img { width: 100%; height: 100%; object-fit: cover; display: block; }
+  .market-custom-icon-img + svg { display: none !important; }
   /* 首次打开商店卡片骨架屏 */
   .market-skeleton-grid { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 14px; }
   @media (min-width: 1080px) { .market-skeleton-grid { grid-template-columns: repeat(3, minmax(0, 1fr)); } }
@@ -894,7 +895,7 @@
   }
   .market-ribbon-v.is-compact { font-size: 14px; }
   .market-ribbon-v.is-safe { color: #059669; }
-  .market-ribbon-v.is-accent { color: #007aff; }
+  .market-ribbon-v.is-accent { color: #007aff; white-space: normal; overflow-wrap: anywhere; }
   html[data-theme="dark"] .market-ribbon-v.is-safe { color: #34d399; }
   html[data-theme="dark"] .market-ribbon-v.is-accent { color: #38bdf8; }
   .market-ribbon-s {
@@ -934,13 +935,25 @@
     .market-preview-gallery { grid-template-columns: 1fr; }
   }
   .market-preview-shot {
+    display: grid;
+    place-items: center;
+    min-width: 0;
+    min-height: 150px;
     border-radius: 16px;
     overflow: hidden;
     border: 1px solid var(--border-subtle);
     background: var(--surface-subtle);
   }
-  .market-preview-shot img { width: 100%; height: 220px; object-fit: cover; display: block; }
+  .market-preview-shot img { width: 100%; height: auto; max-height: 360px; object-fit: contain; display: block; }
+  .market-preview-card.is-panel:nth-child(odd) { grid-column: 1 / -1; }
+  @media (min-width: 821px) {
+    /* 单张截图与概览上下排列在图文对话右侧。 */
+    .market-detail-page .is-chat:first-child:nth-last-child(3):has(.market-pv-chat-img) { grid-row: span 2; }
+    .market-detail-page .is-chat:has(.market-pv-chat-img) + .market-preview-shot + .is-panel { grid-column: auto; }
+  }
   .market-preview-card {
+    min-width: 0;
+    overflow-wrap: anywhere;
     border-radius: 16px;
     overflow: hidden;
     border: 1px solid var(--border-subtle);
@@ -982,10 +995,25 @@
   .market-pv-bubble.is-bot { align-self: flex-start; align-items: flex-start; }
   .market-pv-sender { font-size: 11px; color: var(--muted); }
   .market-pv-msg {
+    white-space: pre-wrap;
+    max-width: 100%;
     padding: 9px 13px;
     border-radius: 14px;
     font-size: 12.5px;
     line-height: 1.5;
+  }
+  .market-pv-chat-img {
+    display: block;
+    max-width: 100%;
+    max-height: 220px;
+    border-radius: 9px;
+    object-fit: contain;
+  }
+  .market-pv-msg:has(.market-pv-chat-img) {
+    display: flex;
+    flex-direction: column;
+    align-items: flex-start;
+    gap: 7px;
   }
   .market-pv-bubble.is-user .market-pv-msg {
     background: #007aff;
@@ -1014,6 +1042,16 @@
     color: var(--text-strong);
   }
   .market-pv-k { font-size: 11px; font-weight: 600; color: var(--muted); }
+  .market-pv-commands {
+    display: grid;
+    gap: 9px;
+    margin: 0;
+    padding: 0;
+    list-style: none;
+  }
+  .market-pv-commands code { white-space: normal; font-weight: 600; }
+  .market-pv-commands .market-pv-tag { margin-left: 6px; white-space: nowrap; }
+  .market-pv-command-desc { display: block; margin-top: 2px; color: var(--muted); }
   .market-pv-tags { display: flex; flex-wrap: wrap; gap: 6px; }
   .market-pv-tag {
     font-size: 11.5px;

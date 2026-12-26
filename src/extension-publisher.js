@@ -20,6 +20,7 @@ import {
   isKnownConsoleModule,
   normalizeCapabilities,
   normalizeExtensionModule,
+  registryMarketMetadata,
 } from './extension-modules.js';
 import {
   EXTENSION_API_VERSION,
@@ -528,7 +529,9 @@ function collectDeterministicExtensionFiles(extRootDir) {
 /**
  * 执行与 scripts/market-check.mjs 一致的发布前静态安全、反混淆与隐私审计。
  */
-export function auditExtensionFileEntries(extId, fileEntries, { rejectTestPlaceholder = true } = {}) {
+export function auditExtensionFileEntries(extId, fileEntries, {
+  rejectTestPlaceholder = true, repo = DEFAULT_MOD_REPO, branch = DEFAULT_MOD_BRANCH,
+} = {}) {
   const fileMap = fileEntries instanceof Map ? fileEntries : new Map(fileEntries);
   const errors = [];
   const warnings = [];
@@ -656,6 +659,9 @@ export function auditExtensionFileEntries(extId, fileEntries, { rejectTestPlaceh
     module: modNorm.module,
     moduleLabel: modNorm.moduleLabel,
     manifest,
+    marketMetadata: registryMarketMetadata(manifest, {
+      files: fileMap, assetsBase: `https://raw.githubusercontent.com/${repo}/${branch}/`, warnings,
+    }),
   };
 }
 
@@ -964,6 +970,8 @@ export function createExtensionPublisher({
     autoFix = false,
     persistChanges = false,
     rawInput = null,
+    repo,
+    branch,
   } = {}) {
     const hasRawInput = Boolean(
       isPlainObject(rawInput)
@@ -1110,7 +1118,10 @@ export function createExtensionPublisher({
     }
 
     const sortedEntries = [...fileMap.entries()].sort(([a], [b]) => (a < b ? -1 : (a > b ? 1 : 0)));
-    const audit = auditExtensionFileEntries(cleanId, sortedEntries, { rejectTestPlaceholder: true });
+    const saved = readSavedSettings();
+    const audit = auditExtensionFileEntries(cleanId, fileMap, {
+      repo: repo || saved.repo, branch: branch || saved.branch,
+    });
     const latestRec = hasRawInput ? null : (extensionManager.list().find((x) => x.id === cleanId) || loadedRec);
     if (latestRec?.loadFailed) {
       audit.ok = false;
@@ -1134,6 +1145,7 @@ export function createExtensionPublisher({
       capsuleId: String(effManifest.capsuleId || latestRec?.capsuleId || cleanId),
       capsuleLabel: String(effManifest.capsuleLabel || latestRec?.capsuleLabel || effManifest.name || cleanId),
       tags: Array.isArray(effManifest.tags) ? effManifest.tags.slice(0, 10) : [],
+      ...audit.marketMetadata,
       author: String(effManifest.author || latestRec?.author || 'HAKIMI☆PARA Community'),
       license: String(effManifest.license || latestRec?.license || 'MIT'),
       homepage: String(effManifest.homepage || latestRec?.homepage || ''),
@@ -1154,7 +1166,6 @@ export function createExtensionPublisher({
       fileCount: sortedEntries.length,
     });
 
-    const saved = readSavedSettings();
     const issueTitle = `[MOD投稿] ${registryEntry.name} (${registryEntry.id}@v${registryEntry.version})`;
     const issueBody = `${reviewMarkdown}\n\n---\n**附件上传提示**：请将导出的 \`${zipFileName}\` 直接拖入下方评论框完成附上。`;
     const issueFallbackUrl = `https://github.com/${saved.repo}/issues/new?title=${encodeURIComponent(issueTitle)}&body=${encodeURIComponent(issueBody)}`;
@@ -1256,6 +1267,8 @@ export function createExtensionPublisher({
       autoFix,
       persistChanges: Boolean(!rawInput && (patch || autoFix)),
       rawInput,
+      repo: targetRepo,
+      branch: targetBranch,
     });
     if (!inspected.audit.ok) {
       return {
