@@ -1,6 +1,6 @@
 {
   "schema": 1,
-  "generatedAt": "2026-12-26T10:00:42.672Z",
+  "generatedAt": "2026-12-26T11:10:02.079Z",
   "assetsBase": "https://raw.githubusercontent.com/LeisureLake/agy-hakimipara/mods-registry/",
   "modules": [
     {
@@ -548,6 +548,37 @@
       "updatedAt": "2026-12-20"
     },
     {
+      "id": "office-doc-studio",
+      "name": "Office 文档工坊 · 群文件解析与生成",
+      "version": "1.0.0",
+      "description": "免重依赖解析 .docx / .xlsx（含 WPS 兼容兜底）/ .csv / .md / .txt 文档，并支持一键生成 Markdown、HTML、CSV 与 Word 兼容文档。严格沙箱目录隔离，支持主人快捷命令与可视化面板。",
+      "module": "daily",
+      "capsuleId": "office-doc-studio",
+      "capsuleLabel": "文档工坊",
+      "tags": [
+        "Office",
+        "文档解析",
+        "Word",
+        "Excel",
+        "生产力"
+      ],
+      "author": "HAKIMI☆PARA Community",
+      "license": "MIT",
+      "homepage": "",
+      "api": 1,
+      "minPluginVersion": "4.1.6",
+      "requires": [],
+      "capabilities": [
+        "filesystem",
+        "process"
+      ],
+      "path": "packages/office-doc-studio-v1.0.0.zip",
+      "sha256": "abfd1c4e29688d9f8f4cfb42aa5f1e878162c0357938f8918a7cb61fb4024760",
+      "sizeBytes": 7514,
+      "publishedAt": "2026-12-26",
+      "updatedAt": "2026-12-26"
+    },
+    {
       "id": "ops-ping-doctor",
       "name": "调试运维 · 回声诊断",
       "version": "1.0.0",
@@ -736,6 +767,36 @@
       "updatedAt": "2026-12-25"
     },
     {
+      "id": "soul-doodle-sticker",
+      "name": "灵魂手绘 · SVG 涂鸦与举牌表情工坊",
+      "version": "1.0.0",
+      "description": "零浏览器重依赖、纯矢量生成猫猫举牌、情绪印章、吐槽气泡与手绘涂鸦表情（SVG），支持 0-Token 快捷命令与自定义文案落盘导出。",
+      "module": "behavior",
+      "capsuleId": "soul-doodle-sticker",
+      "capsuleLabel": "灵魂手绘",
+      "tags": [
+        "表情包",
+        "灵魂手绘",
+        "举牌",
+        "SVG",
+        "0-Token"
+      ],
+      "author": "HAKIMI☆PARA Community",
+      "license": "MIT",
+      "homepage": "",
+      "api": 1,
+      "minPluginVersion": "4.1.6",
+      "requires": [],
+      "capabilities": [
+        "filesystem"
+      ],
+      "path": "packages/soul-doodle-sticker-v1.0.0.zip",
+      "sha256": "3a714d751a583e51ce3cbeb1067be9b3cb1448a791dd0e6c73ffe08e9aa0fd90",
+      "sizeBytes": 5365,
+      "publishedAt": "2026-12-26",
+      "updatedAt": "2026-12-26"
+    },
+    {
       "id": "steam-status-monitor",
       "name": "Steam 状态监控 · 开黑雷达",
       "version": "1.0.0",
@@ -765,6 +826,37 @@
       "sizeBytes": 20156,
       "publishedAt": "2026-12-24",
       "updatedAt": "2026-12-24"
+    },
+    {
+      "id": "trpg-replay-studio",
+      "name": "TRPG 剧场 · AVG Replay 视频渲染工坊",
+      "version": "1.0.0",
+      "description": "将跑团记录或 AVG 台本渲染为三栏立绘 + 骰点音效 + edge-tts 配音 + BGM 剧场视频（需本机 Python 3.10+、ffmpeg 与 Pillow/edge-tts）。默认仅限主人触发，严格限定沙箱工作目录。",
+      "module": "daily",
+      "capsuleId": "trpg-replay-studio",
+      "capsuleLabel": "跑团剧场",
+      "tags": [
+        "TRPG",
+        "跑团",
+        "Replay",
+        "视频渲染",
+        "AVG"
+      ],
+      "author": "HAKIMI☆PARA Community",
+      "license": "MIT",
+      "homepage": "",
+      "api": 1,
+      "minPluginVersion": "4.1.6",
+      "requires": [],
+      "capabilities": [
+        "filesystem",
+        "process"
+      ],
+      "path": "packages/trpg-replay-studio-v1.0.0.zip",
+      "sha256": "5907345b5f5689b10b713c4ad18481681e24173ddf266caaec5b64917fcb04c9",
+      "sizeBytes": 17813,
+      "publishedAt": "2026-12-26",
+      "updatedAt": "2026-12-26"
     },
     {
       "id": "what-to-eat",

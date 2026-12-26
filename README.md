@@ -4,7 +4,7 @@
 > 所有 `test-*` 仅测试用占位包均已剔除；每个扩展包均通过 `scripts/market-check.mjs` 静态安全与能力审计。
 
 - 索引地址：`https://raw.githubusercontent.com/LeisureLake/agy-hakimipara/mods-registry/index.json`
-- 收录插件数：**27**
+- 收录插件数：**30**
 
 | 插件 ID | 名称 | 版本 | 归属模块 / 胶囊 | 权限声明 | 包体积 |
 |---|---|---|---|---|---|
@@ -26,6 +26,7 @@
 | `live-keyword-watch` | 日常围观 · 关键词哨兵 | `1.0.0` | `daily` (关键词哨兵) | `none` | `2744 B` |
 | `media-parser` | 流媒体聚合解析 | `1.0.5` | `channels` (流媒体解析) | `network, filesystem, process, onebot` | `405341 B` |
 | `napcat-assistant` | NapCat连接助手 | `0.0.2` | `channels` (NapCat连接助手) | `filesystem, process, plugin-config` | `25878 B` |
+| `office-doc-studio` | Office 文档工坊 · 群文件解析与生成 | `1.0.0` | `daily` (文档工坊) | `filesystem, process` | `7514 B` |
 | `ops-ping-doctor` | 调试运维 · 回声诊断 | `1.0.0` | `ops` (回声诊断) | `none` | `2133 B` |
 | `overview-quick-notes` | 运行总览 · 快捷备忘 | `1.0.0` | `daily` (快捷备忘) | `none` | `2617 B` |
 | `owner-quiet` | 哈基米·主人特权 | `1.5.2` | `ops` (哈基米·主人特权) | `filesystem, network` | `31899 B` |
@@ -33,7 +34,9 @@
 | `qq-file-bridge` | QQ 文件桥 · 双向收发 | `0.3.1` | `channels` (QQ 文件桥) | `filesystem, network, onebot, external-mcp` | `37673 B` |
 | `quota-sense` | 基米 · 额度自知 | `1.1.0` | `daily` (额度自知) | `filesystem, process` | `9117 B` |
 | `sing-cover` | 专属音色自然点歌 | `1.0.4` | `behavior` (自然点歌) | `network` | `19530 B` |
+| `soul-doodle-sticker` | 灵魂手绘 · SVG 涂鸦与举牌表情工坊 | `1.0.0` | `behavior` (灵魂手绘) | `filesystem` | `5365 B` |
 | `steam-status-monitor` | Steam 状态监控 · 开黑雷达 | `1.0.0` | `channels` (Steam 监控) | `network, filesystem` | `20156 B` |
+| `trpg-replay-studio` | TRPG 剧场 · AVG Replay 视频渲染工坊 | `1.0.0` | `daily` (跑团剧场) | `filesystem, process` | `17813 B` |
 | `what-to-eat` | 是啊，吃什么 · 干饭决策器 | `1.0.0` | `behavior` (是啊吃什么) | `filesystem` | `14050 B` |
 
 ## 安装与试装
