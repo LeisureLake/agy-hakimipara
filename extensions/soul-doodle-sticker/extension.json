@@ -1,0 +1,16 @@
+{
+  "id": "soul-doodle-sticker",
+  "name": "灵魂手绘 · SVG 涂鸦与举牌表情工坊",
+  "version": "1.0.0",
+  "description": "零浏览器重依赖、纯矢量生成猫猫举牌、情绪印章、吐槽气泡与手绘涂鸦表情（SVG），支持 0-Token 快捷命令与自定义文案落盘导出。",
+  "module": "behavior",
+  "capsuleId": "soul-doodle-sticker",
+  "capsuleLabel": "灵魂手绘",
+  "tags": ["表情包", "灵魂手绘", "举牌", "SVG", "0-Token"],
+  "author": "HAKIMI☆PARA Community",
+  "license": "MIT",
+  "api": 1,
+  "minPluginVersion": "4.1.6",
+  "requires": [],
+  "capabilities": ["filesystem"]
+}

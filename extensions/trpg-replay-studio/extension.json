@@ -1,0 +1,16 @@
+{
+  "id": "trpg-replay-studio",
+  "name": "TRPG 剧场 · AVG Replay 视频渲染工坊",
+  "version": "1.0.0",
+  "description": "将跑团记录或 AVG 台本渲染为三栏立绘 + 骰点音效 + edge-tts 配音 + BGM 剧场视频（需本机 Python 3.10+、ffmpeg 与 Pillow/edge-tts）。默认仅限主人触发，严格限定沙箱工作目录。",
+  "module": "daily",
+  "capsuleId": "trpg-replay-studio",
+  "capsuleLabel": "跑团剧场",
+  "tags": ["TRPG", "跑团", "Replay", "视频渲染", "AVG"],
+  "author": "HAKIMI☆PARA Community",
+  "license": "MIT",
+  "api": 1,
+  "minPluginVersion": "4.1.6",
+  "requires": [],
+  "capabilities": ["filesystem", "process"]
+}

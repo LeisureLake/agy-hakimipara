@@ -1,0 +1,16 @@
+{
+  "id": "office-doc-studio",
+  "name": "Office 文档工坊 · 群文件解析与生成",
+  "version": "1.0.0",
+  "description": "免重依赖解析 .docx / .xlsx（含 WPS 兼容兜底）/ .csv / .md / .txt 文档，并支持一键生成 Markdown、HTML、CSV 与 Word 兼容文档。严格沙箱目录隔离，支持主人快捷命令与可视化面板。",
+  "module": "daily",
+  "capsuleId": "office-doc-studio",
+  "capsuleLabel": "文档工坊",
+  "tags": ["Office", "文档解析", "Word", "Excel", "生产力"],
+  "author": "HAKIMI☆PARA Community",
+  "license": "MIT",
+  "api": 1,
+  "minPluginVersion": "4.1.6",
+  "requires": [],
+  "capabilities": ["filesystem", "process"]
+}
