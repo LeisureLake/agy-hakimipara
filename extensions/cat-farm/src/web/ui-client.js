@@ -14,6 +14,10 @@
   let openPanel = '';
   let shopTab = 'buy';
   let logFilter = 'all';
+  let logDatePreset = 'all';
+  let logCustomDate = '';
+  let logPage = 1;
+  let logPageSize = 8;
   let selectedLogIds = new Set();
   let transplantFrom = '';
   let editingName = false;
@@ -45,6 +49,48 @@
 
   function fmtCoord(x, y) {
     return `${y}行${x}列`;
+  }
+
+  function toLocalDateKey(ts) {
+    const dt = new Date(Number(ts) || Date.now());
+    return `${dt.getFullYear()}-${String(dt.getMonth() + 1).padStart(2, '0')}-${String(dt.getDate()).padStart(2, '0')}`;
+  }
+
+  function formatDayGroupLabel(dateKey, todayKey, yesterdayKey) {
+    const shortMmDd = dateKey.slice(5);
+    if (dateKey === todayKey) return `今天 · ${shortMmDd}`;
+    if (dateKey === yesterdayKey) return `昨天 · ${shortMmDd}`;
+    return dateKey;
+  }
+
+  function getFilteredLogs(allLogs) {
+    const nowMs = Date.now();
+    const todayKey = toLocalDateKey(nowMs);
+    const yesterdayKey = toLocalDateKey(nowMs - 86400_000);
+    const dateCounts = new Map();
+    for (const l of allLogs) {
+      if (!l) continue;
+      const dk = toLocalDateKey(l.at);
+      dateCounts.set(dk, (dateCounts.get(dk) || 0) + 1);
+    }
+    const availableDates = [...dateCounts.entries()]
+      .sort((a, b) => b[0].localeCompare(a[0]))
+      .map(([date, count]) => ({ date, count }));
+
+    const filtered = allLogs.filter((l) => {
+      if (!l) return false;
+      if (logFilter === 'unread' && l.readByOwner) return false;
+      if (logFilter === 'cat_unread' && l.readByCat) return false;
+      if (['owner', 'cat', 'farm'].includes(logFilter) && l.actor !== logFilter) return false;
+
+      if (logDatePreset === 'today') return toLocalDateKey(l.at) === todayKey;
+      if (logDatePreset === 'yesterday') return toLocalDateKey(l.at) === yesterdayKey;
+      if (logDatePreset === '7d') return nowMs - (Number(l.at) || 0) <= 7 * 86400_000;
+      if (logDatePreset === 'custom' && logCustomDate) return toLocalDateKey(l.at) === logCustomDate;
+      return true;
+    });
+
+    return { filtered, availableDates, todayKey, yesterdayKey };
   }
 
   function fmtKey(key) {
@@ -630,14 +676,18 @@
       for (const sid of [...selectedLogIds]) {
         if (!unreadOwnerIdSet.has(sid)) selectedLogIds.delete(sid);
       }
-      const shown = logFilter === 'unread'
-        ? allLogs.filter((l) => !l.readByOwner)
-        : (logFilter === 'cat_unread'
-          ? allLogs.filter((l) => !l.readByCat)
-          : (logFilter === 'all' ? allLogs : allLogs.filter((l) => l.actor === logFilter)));
-      const visibleSlice = shown.slice(0, 30);
+      const { filtered, availableDates, todayKey, yesterdayKey } = getFilteredLogs(allLogs);
+      const totalPages = Math.max(1, Math.ceil(filtered.length / logPageSize));
+      logPage = Math.max(1, Math.min(logPage, totalPages));
+      const startIdx = (logPage - 1) * logPageSize;
+      const visibleSlice = filtered.slice(startIdx, startIdx + logPageSize);
       const visibleUnreadIds = visibleSlice.filter((l) => !l.readByOwner && l.id).map((l) => String(l.id));
       const allVisibleSelected = visibleUnreadIds.length > 0 && visibleUnreadIds.every((id) => selectedLogIds.has(id));
+      const filteredDayCounts = new Map();
+      for (const l of filtered) {
+        const dk = toLocalDateKey(l.at);
+        filteredDayCounts.set(dk, (filteredDayCounts.get(dk) || 0) + 1);
+      }
       const srcNames = {
         qq: '主人·QQ',
         console: '主人·控制台',
@@ -647,11 +697,17 @@
         'ai-reply': '猫猫·操作',
         sim: '菜园·自然',
       };
+      let lastDayKey = '';
       const rowsHtml = visibleSlice.length === 0
-        ? '<div class="meta">暂无符合条件的共同日志，主人在 QQ/控制台操作或猫猫巡园后都会记在这里~</div>'
+        ? '<div class="meta" style="padding:12px 4px;text-align:center">当前筛选条件下暂无共同日志，可切换日期或分类查看~</div>'
         : visibleSlice.map((l) => {
             const dt = new Date(l.at);
-            const ts = `${String(dt.getMonth() + 1).padStart(2, '0')}-${String(dt.getDate()).padStart(2, '0')} ${String(dt.getHours()).padStart(2, '0')}:${String(dt.getMinutes()).padStart(2, '0')}`;
+            const dayKey = toLocalDateKey(l.at);
+            const hhmm = `${String(dt.getHours()).padStart(2, '0')}:${String(dt.getMinutes()).padStart(2, '0')}`;
+            const dayHdr = dayKey !== lastDayKey
+              ? `<div class="cf-log-day-hdr"><span>📅 ${esc(formatDayGroupLabel(dayKey, todayKey, yesterdayKey))}</span><span>当日共 ${filteredDayCounts.get(dayKey) || 0} 条</span></div>`
+              : '';
+            lastDayKey = dayKey;
             const pillCls = l.actor === 'cat' ? 'gold' : (l.actor === 'farm' ? 'green' : 'blue');
             const actTag = l.actionTag || '📝 动态';
             const logId = String(l.id || '');
@@ -664,24 +720,27 @@
                   ? '<span class="pill blue">🐱 猫未读</span>'
                   : '<span class="pill green">✓ 双方已读</span>'));
             const selectBox = !l.readByOwner && logId
-              ? `<input type="checkbox" data-log-select="${esc(logId)}" ${selectedLogIds.has(logId) ? 'checked' : ''} style="cursor:pointer;margin-right:4px;vertical-align:middle" />`
+              ? `<input type="checkbox" data-log-select="${esc(logId)}" ${selectedLogIds.has(logId) ? 'checked' : ''} style="cursor:pointer;margin-right:2px;vertical-align:middle" />`
               : '';
             const markOneBtn = !l.readByOwner && logId
               ? `<button type="button" class="small green" data-ui-cmd="mark-one-read" data-log-id="${esc(logId)}">✓ 已读</button>`
               : '';
+            const cardCls = !l.readByOwner ? 'cf-log-card is-unread' : 'cf-log-card';
             return [
-              '<div class="between" style="padding:6px 8px;border-bottom:1px solid rgba(148,163,184,0.16);font-size:12.5px">',
-              `<span>${selectBox}${seqLabel ? `<span class="pill" style="margin-right:4px">${esc(seqLabel)}</span>` : ''}`,
-              `<span class="pill ${pillCls}" style="margin-right:4px">${esc(srcNames[l.source] || l.actor)}</span>`,
-              `<span class="pill" style="margin-right:6px">${esc(actTag)}</span>${esc(l.summary)}</span>`,
-              `<span class="row" style="gap:5px">${readBadge}${markOneBtn}<span class="meta">${ts}</span></span>`,
+              dayHdr,
+              `<div class="${cardCls}">`,
+              '<div class="cf-log-card-head">',
+              `<span class="row" style="gap:4px">${selectBox}${seqLabel ? `<span class="pill">${esc(seqLabel)}</span>` : ''}<span class="pill ${pillCls}">${esc(srcNames[l.source] || l.actor)}</span><span class="pill">${esc(actTag)}</span></span>`,
+              `<span class="row" style="gap:5px">${readBadge}${markOneBtn}<span class="meta">${hhmm}</span></span>`,
+              '</div>',
+              `<div class="cf-log-card-body">${esc(l.summary)}</div>`,
               '</div>',
             ].join('');
           }).join('');
       const readToolbarBtns = unreadOwnerCnt > 0
         ? [
             visibleUnreadIds.length > 0
-              ? `<button type="button" class="small" data-ui-cmd="toggle-select-unread-logs">${allVisibleSelected ? '取消全选' : '全选当前未读'}</button>`
+              ? `<button type="button" class="small" data-ui-cmd="toggle-select-unread-logs">${allVisibleSelected ? '取消本页全选' : '全选本页未读'}</button>`
               : '',
             selectedLogIds.size > 0
               ? `<button type="button" class="small primary" data-ui-cmd="mark-selected-read">☑️ 标选中已读 (${selectedLogIds.size})</button>`
@@ -689,9 +748,21 @@
             '<button type="button" class="small green" data-act="mark_logs_read">✅ 全部标已读</button>',
           ].join('')
         : '<span class="meta">✓ 主人已全读</span>';
+      const dateOptsHtml = [
+        '<option value="">按有记录的日期快选</option>',
+        ...availableDates.map((d) => {
+          const lbl = formatDayGroupLabel(d.date, todayKey, yesterdayKey);
+          const sel = logDatePreset === 'custom' && logCustomDate === d.date ? ' selected' : '';
+          return `<option value="${esc(d.date)}"${sel}>${esc(lbl)} (${d.count}条)</option>`;
+        }),
+      ].join('');
       bodyHtml = `
-        <div class="subbox">
-          <div class="between">
+        <div class="subbox cf-log-toolbar">
+          <div class="cf-log-note-bar">
+            <input type="text" id="noteInput" class="inline-input" maxlength="60" placeholder="给猫猫和自己留一句小记（1–60字）" value="${esc(noteDraft)}" />
+            <button type="button" class="small primary" data-ui-cmd="note-submit">✏️ 记一笔</button>
+          </div>
+          <div class="cf-log-filter-row">
             <div class="row">
               <button type="button" class="small ${logFilter === 'all' ? 'primary' : ''}" data-log-filter="all">全部 (${allLogs.length})</button>
               <button type="button" class="small ${logFilter === 'unread' ? 'primary' : ''}" data-log-filter="unread">未读 (${unreadOwnerCnt})</button>
@@ -699,14 +770,41 @@
               <button type="button" class="small ${logFilter === 'owner' ? 'primary' : ''}" data-log-filter="owner">🧑 主人</button>
               <button type="button" class="small ${logFilter === 'cat' ? 'primary' : ''}" data-log-filter="cat">🐱 猫猫</button>
               <button type="button" class="small ${logFilter === 'farm' ? 'primary' : ''}" data-log-filter="farm">🌿 菜园自然</button>
-              ${readToolbarBtns}
+            </div>
+            <div class="row">${readToolbarBtns}</div>
+          </div>
+          <div class="cf-log-filter-row">
+            <div class="row">
+              <span class="meta">📅 日期：</span>
+              <button type="button" class="small ${logDatePreset === 'all' ? 'primary' : ''}" data-log-date-preset="all">全部日期</button>
+              <button type="button" class="small ${logDatePreset === 'today' ? 'primary' : ''}" data-log-date-preset="today">今天</button>
+              <button type="button" class="small ${logDatePreset === 'yesterday' ? 'primary' : ''}" data-log-date-preset="yesterday">昨天</button>
+              <button type="button" class="small ${logDatePreset === '7d' ? 'primary' : ''}" data-log-date-preset="7d">近7天</button>
             </div>
             <div class="row">
-              <input type="text" id="noteInput" class="inline-input" maxlength="60" placeholder="给猫猫和自己留一句小记（1–60字）" value="${esc(noteDraft)}" style="width:220px" />
-              <button type="button" class="small primary" data-ui-cmd="note-submit">✏️ 记一笔</button>
+              <select id="logDateSelect" class="inline-input" style="height:28px;font-size:12px">${dateOptsHtml}</select>
+              <input type="date" id="logDateInput" class="inline-input" style="height:28px;font-size:12px${logDatePreset === 'custom' && logCustomDate ? ';border-color:#f59e0b' : ''}" value="${esc(logDatePreset === 'custom' ? logCustomDate : '')}" />
+              ${logDatePreset !== 'all' ? '<button type="button" class="small" data-log-date-preset="all">清除</button>' : ''}
             </div>
           </div>
-          <div>${rowsHtml}</div>
+        </div>
+        <div class="subbox">
+          <div class="cf-log-list">${rowsHtml}</div>
+          <div class="cf-log-pager">
+            <span class="meta">共 ${filtered.length} 条 · 第 ${logPage}/${totalPages} 页</span>
+            <div class="row">
+              <span class="meta">每页</span>
+              <select id="logPageSizeSelect" class="inline-input" style="height:26px;font-size:12px">
+                <option value="8" ${logPageSize === 8 ? 'selected' : ''}>8</option>
+                <option value="15" ${logPageSize === 15 ? 'selected' : ''}>15</option>
+                <option value="30" ${logPageSize === 30 ? 'selected' : ''}>30</option>
+              </select>
+              <button type="button" class="small" data-log-page="1" ${logPage <= 1 ? 'disabled' : ''}>« 首页</button>
+              <button type="button" class="small" data-log-page="${Math.max(1, logPage - 1)}" ${logPage <= 1 ? 'disabled' : ''}>‹ 上一页</button>
+              <button type="button" class="small" data-log-page="${Math.min(totalPages, logPage + 1)}" ${logPage >= totalPages ? 'disabled' : ''}>下一页 ›</button>
+              <button type="button" class="small" data-log-page="${totalPages}" ${logPage >= totalPages ? 'disabled' : ''}>末页 »</button>
+            </div>
+          </div>
         </div>`;
     } else if (openPanel === 'poster') {
       panelTitle = '📸 实时花园海报与定时条件巡园';
@@ -716,6 +814,9 @@
       const pCond = ec.patrolCondition || 'on_need';
       const pActs = ec.patrolActions || { water: true, harvest: false, compost: false };
       const pRep = ec.patrolReportMode || 'photo_text';
+      const autoMode = ec.aiAutonomyMode || 'full';
+      const autoCooldown = Number(ec.aiProactiveCooldownHours) || 3;
+      const reserveCoins = Number(ec.aiReserveCoins) || 0;
       const activePosterUrl = BRIDGE_MODE === 'postMessage'
         ? posterUrl
         : `/api/poster.png?token=${encodeURIComponent(API_TOKEN)}&t=${Date.now()}`;
@@ -742,6 +843,15 @@
               <option value="photo_text" ${pRep === 'photo_text' ? 'selected' : ''}>实拍图+战报(0 Token)</option>
               <option value="persona_wake" ${pRep === 'persona_wake' ? 'selected' : ''}>实拍图+唤醒猫猫口头汇报</option>
             </select></div>
+          </div>
+          <div class="cf-patrol-grid">
+            <div class="cf-field"><span>自主园长模式（挂靠主动搭话）</span><select id="autonomyModeSelect" class="inline-input">
+              <option value="full" ${autoMode === 'full' ? 'selected' : ''}>全权园长（自由经营）</option>
+              <option value="care" ${autoMode === 'care' ? 'selected' : ''}>日常管家（不花钱）</option>
+              <option value="off" ${autoMode === 'off' ? 'selected' : ''}>关闭（仅提及触发）</option>
+            </select></div>
+            <div class="cf-field"><span>自主逛园冷却（小时）</span><input type="number" id="autonomyCooldownInput" class="inline-input" min="1" max="24" step="1" value="${esc(String(autoCooldown))}" /></div>
+            <div class="cf-field"><span>自主消费保底（猫币）</span><input type="number" id="autonomyReserveInput" class="inline-input" min="0" max="999999" step="10" value="${esc(String(reserveCoins))}" /></div>
           </div>
           <div class="cf-patrol-actions-row">
             <div class="cf-check-group">
@@ -837,6 +947,28 @@
         else selectedLogIds.delete(logId);
         renderTabBody();
       }
+      return;
+    }
+    if (ev.target.id === 'logDateSelect' || ev.target.id === 'logDateInput') {
+      const val = String(ev.target.value || '').trim();
+      if (/^\d{4}-\d{2}-\d{2}$/.test(val)) {
+        logDatePreset = 'custom';
+        logCustomDate = val;
+      } else {
+        logDatePreset = 'all';
+        logCustomDate = '';
+      }
+      logPage = 1;
+      renderTabBody();
+      return;
+    }
+    if (ev.target.id === 'logPageSizeSelect') {
+      const n = Number(ev.target.value);
+      if ([8, 15, 30].includes(n)) {
+        logPageSize = n;
+        logPage = 1;
+        renderTabBody();
+      }
     }
   });
 
@@ -870,6 +1002,25 @@
     const lfBtn = ev.target.closest('[data-log-filter]');
     if (lfBtn) {
       logFilter = lfBtn.dataset.logFilter || 'all';
+      logPage = 1;
+      renderTabBody();
+      return;
+    }
+
+    const ldBtn = ev.target.closest('[data-log-date-preset]');
+    if (ldBtn) {
+      const nextPreset = ldBtn.dataset.logDatePreset || 'all';
+      logDatePreset = nextPreset;
+      if (nextPreset !== 'custom') logCustomDate = '';
+      logPage = 1;
+      renderTabBody();
+      return;
+    }
+
+    const lpBtn = ev.target.closest('[data-log-page]');
+    if (lpBtn && !lpBtn.disabled) {
+      const targetPage = Math.floor(Number(lpBtn.dataset.logPage) || 1);
+      logPage = Math.max(1, targetPage);
       renderTabBody();
       return;
     }
@@ -948,12 +1099,11 @@
         }
       } else if (cmd === 'toggle-select-unread-logs') {
         const allLogs = Array.isArray(DATA?.logs) ? DATA.logs : [];
-        const shown = logFilter === 'unread'
-          ? allLogs.filter((l) => !l.readByOwner)
-          : (logFilter === 'cat_unread'
-            ? allLogs.filter((l) => !l.readByCat)
-            : (logFilter === 'all' ? allLogs : allLogs.filter((l) => l.actor === logFilter)));
-        const visIds = shown.slice(0, 30).filter((l) => !l.readByOwner && l.id).map((l) => String(l.id));
+        const { filtered } = getFilteredLogs(allLogs);
+        const totalPages = Math.max(1, Math.ceil(filtered.length / logPageSize));
+        logPage = Math.max(1, Math.min(logPage, totalPages));
+        const startIdx = (logPage - 1) * logPageSize;
+        const visIds = filtered.slice(startIdx, startIdx + logPageSize).filter((l) => !l.readByOwner && l.id).map((l) => String(l.id));
         const allSel = visIds.length > 0 && visIds.every((id) => selectedLogIds.has(id));
         for (const id of visIds) {
           if (allSel) selectedLogIds.delete(id);
@@ -977,11 +1127,18 @@
         const water = Boolean(document.getElementById('patrolActWater')?.checked);
         const harvest = Boolean(document.getElementById('patrolActHarvest')?.checked);
         const compost = Boolean(document.getElementById('patrolActCompost')?.checked);
+        const autonomyModeOverride = document.getElementById('autonomyModeSelect')?.value || 'full';
+        const proactiveCooldownHours = Number(document.getElementById('autonomyCooldownInput')?.value) || 3;
+        const reserveRaw = document.getElementById('autonomyReserveInput')?.value;
+        const reserveCoins = reserveRaw === '' || reserveRaw === undefined ? 0 : Math.max(0, Math.floor(Number(reserveRaw) || 0));
         void doAction('patrol_config', {
           patrolTimes: times,
           patrolCondition: cond,
           patrolReportMode: rep,
           patrolActions: { water, harvest, compost },
+          autonomyModeOverride,
+          proactiveCooldownHours,
+          reserveCoins,
         });
       }
       return;

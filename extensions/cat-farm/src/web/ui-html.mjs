@@ -146,6 +146,18 @@ export function renderInteractiveFarmHtml({
   .cf-subtab-btn.is-active { background: linear-gradient(135deg, #f59e0b, #ea580c); color: #fff; }
   .poster-preview { max-width: 420px; width: 100%; border-radius: 14px; border: 1px solid rgba(148,163,184,0.3); }
   .inline-input { font-family: inherit; font-size: 12.5px; padding: 4px 8px; border-radius: 8px; border: 1px solid rgba(148,163,184,0.5); background: rgba(15, 23, 42, 0.78); color: #f8fafc; outline: none; }
+  .cf-log-toolbar { display: flex; flex-direction: column; gap: 8px; }
+  .cf-log-note-bar { display: flex; align-items: center; gap: 6px; width: 100%; }
+  .cf-log-note-bar .inline-input { flex: 1; min-width: 180px; }
+  .cf-log-note-bar button { flex-shrink: 0; white-space: nowrap; }
+  .cf-log-filter-row { display: flex; align-items: center; justify-content: space-between; gap: 6px; flex-wrap: wrap; }
+  .cf-log-day-hdr { display: flex; align-items: center; justify-content: space-between; font-size: 11.5px; font-weight: 700; color: #94a3b8; padding: 6px 4px 3px; border-bottom: 1px dashed rgba(148,163,184,0.24); margin-top: 4px; }
+  .cf-log-list { display: flex; flex-direction: column; gap: 6px; }
+  .cf-log-card { border-radius: 10px; background: rgba(15,23,42,0.42); border: 1px solid rgba(148,163,184,0.18); padding: 7px 10px; display: flex; flex-direction: column; gap: 5px; }
+  .cf-log-card.is-unread { border-left: 3px solid #f59e0b; background: rgba(245,158,11,0.08); }
+  .cf-log-card-head { display: flex; align-items: center; justify-content: space-between; gap: 6px; flex-wrap: wrap; }
+  .cf-log-card-body { font-size: 12.5px; line-height: 1.5; color: #f1f5f9; word-break: break-word; padding-left: 2px; }
+  .cf-log-pager { display: flex; align-items: center; justify-content: space-between; gap: 8px; flex-wrap: wrap; padding-top: 8px; margin-top: 4px; border-top: 1px solid rgba(148,163,184,0.18); }
   .toast { display: none; }
   @media (max-width: 960px) {
     .iso-stage-card { height: auto; min-height: 760px; }

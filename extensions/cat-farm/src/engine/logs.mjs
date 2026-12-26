@@ -218,16 +218,23 @@ export function markLogsRead(state, reader = 'owner', throughSeqOrOpts = Infinit
   return updated;
 }
 
-export function queryFarmLogs(state, { actor = 'all', unreadOnlyFor = '', limit = 15 } = {}) {
+export function formatLocalDateKey(ts) {
+  const d = new Date(Number(ts) || Date.now());
+  return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`;
+}
+
+export function queryFarmLogs(state, { actor = 'all', unreadOnlyFor = '', date = '', limit = 15 } = {}) {
   const list = Array.isArray(state?.logs) ? state.logs : [];
+  const dateFilter = /^\d{4}-\d{2}-\d{2}$/.test(String(date || '').trim()) ? String(date).trim() : '';
   const filtered = list.filter((item) => {
     if (!item) return false;
     if (actor && actor !== 'all' && item.actor !== actor) return false;
     if (unreadOnlyFor === 'cat' && item.readByCat) return false;
     if (unreadOnlyFor === 'owner' && item.readByOwner) return false;
+    if (dateFilter && formatLocalDateKey(item.at) !== dateFilter) return false;
     return true;
   });
-  const max = Math.max(1, Math.min(50, Math.floor(Number(limit) || 15)));
+  const max = Math.max(1, Math.min(MAX_FARM_LOGS, Math.floor(Number(limit) || 15)));
   return filtered.slice(-max).reverse().map((item) => {
     const tagMeta = getActionTagMeta(item.action);
     return {
@@ -324,15 +331,17 @@ export function getLogBadge(entry) {
   return SOURCE_LABELS[entry?.source] || ACTOR_LABELS[entry?.actor] || '记录';
 }
 
-export function formatFarmLogsText(state, { actor = 'all', limit = 12, unreadOnlyFor = '' } = {}) {
-  const rows = queryFarmLogs(state, { actor, limit, unreadOnlyFor });
+export function formatFarmLogsText(state, { actor = 'all', limit = 12, unreadOnlyFor = '', date = '' } = {}) {
+  const dateFilter = /^\d{4}-\d{2}-\d{2}$/.test(String(date || '').trim()) ? String(date).trim() : '';
+  const rows = queryFarmLogs(state, { actor, limit, unreadOnlyFor, date: dateFilter });
   const ownerUnread = countUnreadLogs(state, 'owner');
   const catUnread = countUnreadLogs(state, 'cat');
-  const filterName = unreadOnlyFor === 'owner'
+  const baseFilterName = unreadOnlyFor === 'owner'
     ? '主人未读日志'
     : (unreadOnlyFor === 'cat'
       ? '猫未读日志'
       : (actor === 'owner' ? '主人记录' : (actor === 'cat' ? '猫猫记录' : (actor === 'farm' ? '菜园自然记录' : '共同日志'))));
+  const filterName = dateFilter ? `${dateFilter} ${baseFilterName}` : baseFilterName;
   if (rows.length === 0) {
     return `📜 「${state.farmName}」${filterName}暂无记录（主人未读 ${ownerUnread} 条 · 猫未读 ${catUnread} 条）。\n主人在 QQ/控制台打理菜园，或猫猫巡园后，都会记在这里方便互相查看！`;
   }
@@ -345,7 +354,7 @@ export function formatFarmLogsText(state, { actor = 'all', limit = 12, unreadOnl
   return [
     `📜 「${state.farmName}」${filterName}（最近 ${rows.length} 条 · 主人未读 ${ownerUnread} / 猫未读 ${catUnread}）：`,
     ...lines,
-    '💡 用法：/农场 日志 [未读|猫未读|主人|猫猫|菜园] | /农场 日志 已读 <编号|全部> | /农场 留言 <内容>',
+    '💡 用法：/农场 日志 [今天|昨天|YYYY-MM-DD|未读|猫未读|主人|猫猫|菜园] | /农场 日志 已读 <编号|全部> | /农场 留言 <内容>',
   ].join('\n');
 }
 
