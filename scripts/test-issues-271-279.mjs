@@ -1042,3 +1042,28 @@ test('Issue #296: 高频私聊增量分页、失败不推进、重启继续、�
     assert.notEqual(db.prepare('SELECT dm_summary FROM member_profiles WHERE group_id=? AND user_id=?').get('wechat:1001', '55501').dm_summary, '逐批摘要 3');
   } finally { db?.close(); store.close(); fs.rmSync(dir, { recursive: true, force: true }); }
 });
+
+test('Issue #296: 归档/删除事实、彻底删除共同梗与标签不能被相同自动整理恢复；手动恢复仍允许', async () => {
+  const { createSqliteMemoryEngine } = await import('../src/memory-sqlite.js');
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'hakimi-296-forget-'));
+  const open = () => createSqliteMemoryEngine({ stateDir: dir, log() {} });
+  let store = open();
+  try {
+    store.upsertProfile({ groupId: 'private', userId: '55502', nickname: '测试好友', tags: ['羽毛球'], jokes: ['绝世羽毛球选手'], archivedJokes: ['天台打球梗'] });
+    store.upsertProfile({ groupId: 'private', userId: '55502', tags: [], jokes: [], archivedJokes: [] });
+    const a = store.addFact({ scope: 'private:55502', content: '最近喜欢在公园打羽毛球', ownerUid: '55502' }).id;
+    const b = store.addFact({ scope: 'private:55502', content: '每天晚上练习弹奏钢琴', ownerUid: '55502' }).id;
+    assert.equal(store.archiveFact(a), true); assert.equal(store.deleteFact(b), true);
+    store.close(); store = open();
+    assert.equal(store.addFact({ scope: 'qq:private:55502', content: '最近喜欢在公园打羽毛球。', ownerUid: '55502', source: 'member_llm' }).reason, 'explicitly_removed_fact');
+    assert.equal(store.addFact({ scope: 'qq:private:55502', content: '每天晚上练习弹奏钢琴。', ownerUid: '55502', source: 'sleep_llm' }).reason, 'explicitly_removed_fact');
+    assert.equal(store.addFact({ scope: 'private:55502', content: '每天晚上练习弹奏钢琴', ownerUid: '55502' }).ok, true, '手工新增仍然允许');
+    assert.equal(store.addFact({ scope: 'wechat:private:55502', content: '每天晚上练习弹奏钢琴', ownerUid: '55502', source: 'sleep_llm' }).ok, true, '隔离的微信同号不受QQ删除记录影响');
+    store.recordEvent({ scope: 'private:55502', userId: '55502', text: '最近在公园打羽毛球，绝世羽毛球选手，开玩笑说天台打球梗' });
+    const r = await store.consolidateMemberAsync({ groupId: 'private', userId: '55502', llmConsolidate: async () => ({ summary: '朋友喜欢体育运动', tags: ['羽毛球'], jokes: ['绝世羽毛球选手。', '天台打球梗'], facts: [] }) });
+    assert.ok(!r.tags.includes('羽毛球')); assert.deepEqual(r.jokes, []);
+    store.upsertProfile({ groupId: 'private', userId: '55502', tags: ['羽毛球'], jokes: ['绝世羽毛球选手'] });
+    const p = store.listProfiles({ groupId: 'private' }).find(p => p.userId === '55502');
+    assert.ok(p.tags.includes('羽毛球')); assert.ok(p.jokes.includes('绝世羽毛球选手'));
+  } finally { store.close(); fs.rmSync(dir, { recursive: true, force: true }); }
+});

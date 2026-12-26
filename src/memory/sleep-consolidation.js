@@ -1,3 +1,4 @@
+import { blockedProfileText, memoryTextDigest } from './erasure-guards.js';
 /**
  * 猫的记忆 — 夜间 4 阶段记忆巩固、立体画像异步归纳与积压消化子模块 (src/memory/sleep-consolidation.js)
  *
@@ -331,7 +332,8 @@ export function createSleepConsolidationMethods({
         const cur = db.prepareCached(`SELECT nickname, tags_json, aliases_json FROM member_profiles WHERE group_id = ? AND user_id = ?`).get(pair.group_id, pair.user_id);
         if (cur) {
           const cleanOld = safeParseJsonArray(cur.tags_json, 8).filter((t) => isCleanTagToken(t));
-          const mergedTags = [...new Set([...cleanOld, ...tags])].slice(0, 6);
+          const blocked = blockedProfileText(db, pair.group_id, pair.user_id, 'tag');
+          const mergedTags = [...new Set([...cleanOld, ...tags.filter(t => !blocked.has(memoryTextDigest(t)))])].slice(0, 6);
           if (JSON.stringify(mergedTags) !== (cur.tags_json || '[]')) {
             db.prepareCached(`UPDATE member_profiles SET tags_json = ?, updated_at = ? WHERE group_id = ? AND user_id = ?`)
               .run(JSON.stringify(mergedTags), nowMs, pair.group_id, pair.user_id);
@@ -1261,7 +1263,9 @@ export function createSleepConsolidationMethods({
       ? [...llmTags, ...cleanOldTags, ...ruleTags.slice(0, 2)]
       : [...cleanOldTags, ...llmTags, ...ruleTags];
     const dedupedTags = [];
+    const blockedTags = blockedProfileText(db, gid, uid, 'tag');
     for (const t of tagPool) {
+      if (blockedTags.has(memoryTextDigest(t))) continue;
       const low = t.toLowerCase();
       if (dedupedTags.some((x) => x.toLowerCase() === low)) continue;
       // 若已有更具体完整标签包含该短词（如已有「IMAX观影」则跳过孤立旧词「imax」），避免同义冗余
@@ -1301,8 +1305,9 @@ export function createSleepConsolidationMethods({
     const oldJokes = safeParseJsonArray(cur.jokes_json, 12);
     const archivedJokes = safeParseJsonArray(cur.archived_jokes_json, 30);
     const isNearJoke = (cand, pool) => pool.some((ex) => ex === cand || jaccardBigram(ex, cand) >= 0.62);
+    const blockedJokes = blockedProfileText(db, gid, uid, 'joke');
     const llmJokes = Array.isArray(llmResult?.jokes)
-      ? llmResult.jokes.map((j) => String(j || '').trim().slice(0, 80)).filter((j) => j.length >= 2 && !isNearJoke(j, archivedJokes))
+      ? llmResult.jokes.map((j) => String(j || '').trim().slice(0, 80)).filter((j) => j.length >= 2 && !blockedJokes.has(memoryTextDigest(j)) && !isNearJoke(j, archivedJokes))
       : [];
     const mergedJokes = [...oldJokes];
     for (const j of llmJokes) {
@@ -1326,16 +1331,16 @@ export function createSleepConsolidationMethods({
     let groundingDropped = 0;
     const groundingCorpus = ctxBundle.dialogueEvents.length ? ctxBundle.dialogueEvents : events;
     const seenFactContent = new Set();
+    const archivedScopes = expandQqCompatibleScopes(scope);
     const archivedFactContents = db.prepareCached(`
-      SELECT content FROM memory_facts
-      WHERE scope = ? AND owner_uid = ? AND archived = 1
-      ORDER BY updated_at DESC LIMIT 60
-    `).all(scope, uid).map((r) => String(r.content || '').trim()).filter(Boolean);
+      SELECT content FROM memory_facts WHERE scope IN (${archivedScopes.map(() => '?').join(',')})
+      AND owner_uid=? AND archived=1 AND superseded_by=0 AND visibility=?
+    `).all(...archivedScopes, uid, visibility).map(r => String(r.content || '').trim()).filter(Boolean);
     for (const f of candidateFacts) {
       if (factsAdded >= 8) break;
       const content = String(f?.content || '').trim().slice(0, 180);
       if (!content || seenFactContent.has(content)) continue;
-      if (archivedFactContents.some((ac) => ac === content || jaccardBigram(ac, content) >= 0.72)) continue;
+      if (archivedFactContents.some(ac => memoryTextDigest(ac) === memoryTextDigest(content))) continue;
       seenFactContent.add(content);
       const isLlmFact = llmFactSet.has(f);
       let factQuote = '';

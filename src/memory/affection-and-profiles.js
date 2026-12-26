@@ -1,3 +1,4 @@
+import { noteProfileTextEdit } from './erasure-guards.js';
 /**
  * 猫的记忆 — 群友立体画像与多维好感度关系引擎子模块 (src/memory/affection-and-profiles.js)
  *
@@ -254,6 +255,13 @@ export function createAffectionAndProfileMethods({
             AND (${isWcPriv ? "LOWER(group_id) LIKE 'wechat:%'" : "LOWER(group_id) NOT LIKE 'wechat:%'"})
         `).run(...syncParams, nowMs, uid, privGid);
       }
+    }
+    if (tags !== null) noteProfileTextEdit(db, gid, uid, 'tag', safeParseJsonArray(cur?.tags_json, 8), JSON.parse(tagsJson));
+    if (jokes !== null || archivedJokes !== null) {
+      const oldLive = safeParseJsonArray(cur?.jokes_json, 12), oldArchived = safeParseJsonArray(cur?.archived_jokes_json, 30);
+      noteProfileTextEdit(db, gid, uid, 'joke', [...oldLive, ...oldArchived], [
+        ...(jokes !== null ? JSON.parse(jokesJson) : oldLive), ...(archivedJokes !== null ? JSON.parse(archivedJokesJson) : oldArchived),
+      ]);
     }
     writeAudit('update', 'profile', formatProfileScope(gid, uid), uid, `更新画像 ${cleanName || uid}`, nowMs);
     return true;
