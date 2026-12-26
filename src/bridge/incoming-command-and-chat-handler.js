@@ -1,3 +1,4 @@
+import { createPriorityCommands } from './priority-commands.js';
 import { createMessageIntake } from './message-intake.js';
 import { channelMessage } from '../channel-message.js';
 import { notifySessionUnreadAdvancement } from '../routes/http-abort-and-error-helpers.js';
@@ -981,6 +982,8 @@ export function createIncomingCommandAndChatHandler({
     }
   }
 
+  const handlePriorityCommands = createPriorityCommands({ remoteTaskRunner, joinRequestManager, handleAdminSlashCommand });
+
   async function dispatchIncoming(kind, id, event, cfg, receivedAt, prep, ticket) {
     const {
       incomingChannel,
@@ -1003,47 +1006,7 @@ export function createIncomingCommandAndChatHandler({
       if (sid && /^[1-9]\d{4,12}$/.test(sid)) void warmSelfGroupCard(key, sid).catch(() => {});
     }
 
-    if (remoteTaskRunner) {
-      const allForwardIdsPre = [...new Set([...extractForwardIds(event.message ?? []), ...(quotedForwardIds || [])])];
-      const hasReplySeg = Array.isArray(event.message) && event.message.some((s) => s?.type === 'reply' && s?.data?.id != null);
-      const quotedNonOwner = Boolean(hasReplySeg && !quoteTargetIsSelf && kind === 'group');
-      const rtRes = await remoteTaskRunner.tryHandleIncomingMessage({
-        key,
-        kind,
-        incomingChannel,
-        userId: event.user_id,
-        plainContent,
-        isOwner,
-        forwardIds: allForwardIdsPre,
-        quotedNonOwner,
-        quotedMessageId,
-        hasMedia: Array.isArray(mediaList) && mediaList.length > 0,
-        cfg,
-      });
-      if (rtRes?.handled) {
-        return;
-      }
-    }
-
-    if (joinRequestManager) {
-      const jrRes = await joinRequestManager.tryHandleIncomingOwnerCommand({
-        key,
-        kind,
-        id,
-        incomingChannel,
-        userId: event.user_id,
-        plainContent,
-        rawSegments: event.message ?? [],
-        isOwner,
-      });
-      if (jrRes?.handled) {
-        return;
-      }
-    }
-
-    if (await handleAdminSlashCommand({ key, kind, id, incomingChannel, plainContent, isOwner, roleState, cfg })) {
-      return;
-    }
+    if (await handlePriorityCommands({ kind, id, event, cfg, prep })) return;
 
     const globalHelpRes = handleGlobalHelpCommand(plainContent, { cfg, extensionManager, kind, sessionKey: key, isOwner });
     if (globalHelpRes?.handled) {
