@@ -1,3 +1,5 @@
+import { applyAffectionMood } from '../affection-mood.js';
+import { recordReplySuccess } from '../reply-completion.js';
 import { sessionSendConfig } from '../send-limits.js';
 import {
   MAX_CUSTOM_PRESETS,
@@ -598,9 +600,7 @@ export function createSocialV2CoreRoutes(ctx) {
         ctx.recordSentMessagesV2(key, sentBurst);
         const queuedTailB = sentBurst?.tailScheduled ? (Number(sentBurst.queuedTailCount) || 0) : 0;
         const acceptedB = sentBurst.length + queuedTailB;
-        stBurst.lastAiReplyAt = firstSentAtB || Date.now();
-        stBurst.lastActionAt = stBurst.lastAiReplyAt;
-        stBurst.wakeConfig.noActionCount = 0;
+        recordReplySuccess(stBurst, firstSentAtB || Date.now());
         ctx.saveSocialV2State({ key });
         ctx.log(`[reserved2] 工具分条发送 ${key}: 成功 ${acceptedB}/${messages.length} 条${queuedTailB > 0 ? `（首条已送达，余 ${queuedTailB} 条后台保序连发）` : ''}`);
         ctx.appendActivity(`${key} [reserved2] 工具分条发送：成功 ${acceptedB}/${messages.length} 条`);
@@ -1031,11 +1031,7 @@ export function createSocialV2CoreRoutes(ctx) {
               if (affectionApplied?.ok && (Math.abs(affectionApplied.appliedDelta || 0) >= 0.05 || reqTrustDelta !== undefined || reqIntimacyDelta !== undefined)) {
                 const sign = (affectionApplied.appliedDelta || 0) > 0 ? '+' : '';
                 ctx.log(`[affection] ${key} ${affectionApplied.nickname}: 好感 ${affectionApplied.beforeScore} -> ${affectionApplied.afterScore} (${sign}${affectionApplied.appliedDelta ?? 0}), 信任=${affectionApplied.trust ?? 0}, 亲密=${affectionApplied.intimacy ?? 0}${affectionApplied.damperNote ? ` (${affectionApplied.damperNote})` : ''} [${affectionApplied.afterStage?.label}]`);
-                try {
-                  const ad = Number(affectionApplied.appliedDelta) || 0;
-                  if (ad > 0) ctx.companionState?.nudgeMood?.({ dValence: Math.min(10, ad * 2), dArousal: 3, reason: `${affectionApplied.nickname || '群友'}聊得开心`, source: 'qq' });
-                  else if (ad < 0 && !body.affectionFriendlyBanter) ctx.companionState?.nudgeMood?.({ dValence: Math.max(-14, ad * 2.5), dArousal: 4, reason: `${affectionApplied.nickname || '群友'}惹猫猫不爽`, source: 'qq' });
-                } catch {}
+                applyAffectionMood(ctx.companionState, affectionApplied, body.affectionFriendlyBanter);
               }
             } else if (tgt.ambiguous) {
               const candStr = (tgt.candidateNames || []).join('、');
@@ -1055,9 +1051,7 @@ export function createSocialV2CoreRoutes(ctx) {
 
         const queuedTailCount = sentMessages?.tailScheduled ? (Number(sentMessages.queuedTailCount) || 0) : 0;
         const acceptedCount = sentMessages.length + queuedTailCount;
-        st.lastAiReplyAt = firstSentAt || Date.now();
-        st.lastActionAt = st.lastAiReplyAt;
-        st.wakeConfig.noActionCount = 0;
+        recordReplySuccess(st, firstSentAt || Date.now());
         ctx.saveSocialV2State({ key });
         ctx.log(`[reserved2] 工具统一发送 ${key}: 成功 ${acceptedCount}/${messages.length} 条${queuedTailCount > 0 ? `（首条已送达，余 ${queuedTailCount} 条后台保序连发）` : ''}${sentStickerEntry ? ' (+1表情)' : ''}${autoMarkedRead ? ` (一步标已读 ${markedCount} 条)` : ''}`);
         ctx.appendActivity(`${key} [reserved2] 工具统一发送：成功 ${acceptedCount}/${messages.length} 条${sentStickerEntry ? ' +表情' : ''}`);

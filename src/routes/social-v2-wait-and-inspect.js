@@ -1,3 +1,4 @@
+import { recordReplySuccess } from '../reply-completion.js';
 import { attachRequestDisconnectGuard, waitForSessionActivityOrBudget } from './http-abort-and-error-helpers.js';
 import { sessionSendConfig } from '../send-limits.js';
 import { buildProviderMemoryBlock } from '../owner-context.js';
@@ -1904,9 +1905,7 @@ export function createWaitAndInspectRoutes(ctx) {
         if (st.sendTimes.length > 500) st.sendTimes = st.sendTimes.slice(-500);
         const sentMessages = await ctx.sendMessagesV2(key, [message], [], actualReplyToMessageId, atUserId);
         ctx.recordSentMessagesV2(key, sentMessages);
-        st.lastAiReplyAt = now;
-        st.lastActionAt = now;
-        st.wakeConfig.noActionCount = 0;
+        recordReplySuccess(st, now);
         ctx.saveSocialV2State();
         ctx.log(`[send] ${url.pathname} ${key}: 成功 ${sentMessages.length}/1 条`);
         ctx.appendActivity(`${key} [send] 成功 ${sentMessages.length}/1 条：${message.slice(0, 80)}`);

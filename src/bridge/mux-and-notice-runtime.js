@@ -1,3 +1,4 @@
+import { recordReplySuccess } from '../reply-completion.js';
 import { applyFastAffection } from '../affection-mood.js';
 import { sessionSendConfig } from '../send-limits.js';
 import { buildAssistantStickerRecord, evaluateContinuationRateLimit, hasRecentCrossChannelEcho, raceAutoVoiceWithTimeout, resolveAutoVoiceTimeoutMs } from './outbound-reply-pipeline.js';
@@ -554,8 +555,7 @@ export function createMuxAndNoticeRuntime({
                         stStream.lastSentAt = sentDoneAt;
                         stStream.lastSentText = cleanMsg;
                         stStream.sentTexts.push(cleanMsg);
-                        stFastLive.lastAiReplyAt = stStream.lastSentAt;
-                        stFastLive.lastActionAt = stStream.lastSentAt;
+                        recordReplySuccess(stFastLive, stStream.lastSentAt, stStream.lastSentAt, { partial: true });
                         if (sentOne.length > 0) {
                           emitFastReplyLive(api, {
                             sessionId: frame.sessionId,
@@ -1061,11 +1061,9 @@ export function createMuxAndNoticeRuntime({
                               } else {
                                 scheduleReplyCheckV2(key);
                               }
-                              stFast.lastAiReplyAt = (Number(streamSt?.lastSentAt) > 0 && bubbles.length === 0)
+                              recordReplySuccess(stFast, (Number(streamSt?.lastSentAt) > 0 && bubbles.length === 0)
                                 ? Number(streamSt.lastSentAt)
-                                : (fastReplyFirstSentAt || doneFastAt);
-                              stFast.lastActionAt = doneFastAt;
-                              stFast.wakeConfig.noActionCount = 0;
+                                : (fastReplyFirstSentAt || doneFastAt), doneFastAt);
                               sendToolSucceededSessions.add(frame.sessionId);
                               fastEnvelopeHandled = true;
                               saveSocialV2State({ key });
