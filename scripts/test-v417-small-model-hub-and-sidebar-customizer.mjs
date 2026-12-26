@@ -50,6 +50,8 @@ test('silence-judge: 问号、句尾疑问、主动求助与讨论邀请只加�
     '群里有人知道哪里能修电脑', '有人知道答案吗', '你在哪里', '谁来负责', '怎么会这样',
     '今天开会吗.时间要定下来', '我不知道为啥不过要不要试一试', '我不清楚细节但各位觉得如何',
     '他只说了一句话吗', '他问了一句为什么但大家觉得该怎么做',
+    '我想问怎么修电脑', '问一下怎么办', '我想问能不能换时间', '他刚才说了句实话吗',
+    '正在吃饭的你呢', '还在路上的你们呢', '他说了句“行”吗', '他问了句“在吗”就走了吗',
   ];
   for (const text of questions) {
     const { score, reason } = judge.evaluate({ text });
@@ -76,6 +78,8 @@ test('silence-judge: 陈述、感叹、转述与句中语气词不加提问分',
     '我还没决定谁来负责', '我也不清楚怎么会这样', '看看有没有更新再试试能不能用',
     '我不知道有没有人知道怎么做', '我不知道为什么会有人问怎么办', '我不知道大家觉得能不能去',
     '我还没想好要不要问大家觉得怎样', '他问了句在吗，就回去了', '他问我为什么又要这么做',
+    '有人问我怎么修电脑', '她问能不能换时间', '我还在等你呢', '他们正在等你们呢',
+    '他说了句“你还好吗”就走了', '他问了句“你还好吗”，就回去了', '他问了一句在吗',
   ];
   for (const text of statements) assert.doesNotMatch(judge.evaluate({ text }).reason, /包含讨论\/提问信号/, text);
   assert.doesNotMatch(judge.evaluate({ text: '看看有没有'.repeat(10_000) }).reason, /包含讨论\/提问信号/);
@@ -99,6 +103,36 @@ test('silence-judge: 近期对话流中的中等长度陈述留在 hybrid 灰区
   assert.equal(question.score, 0.89);
   assert.equal(question.blocked, false);
   assert.deepEqual(seen, [statement]);
+});
+
+test('silence-judge: 二审期间切到 off 或 shadow 时不拦截，降级与清空统计也遵循当前模式', async () => {
+  for (const mode of ['off', 'shadow']) {
+    for (const scenario of ['veto', 'alreadyBlocked', 'lowConfidence', 'error', 'reset']) {
+      const judge = createSilenceJudge({ mode: 'active', judgeDriver: 'hybrid' });
+      const pending = Promise.withResolvers();
+      const result = judge.evaluateAsync({
+        text: '我感觉我有可能超过他', nowMs: 100_000, llmJudge: () => pending.promise,
+        recentMessages: scenario === 'veto' ? [{ isSelf: true, time: 90_000 }] : [],
+      });
+      assert.equal(judge.getStats().llmEvaluated, 1);
+      judge.updateConfig({ mode });
+      if (scenario === 'reset') judge.resetStats();
+      if (scenario === 'error') pending.reject(new Error('offline'));
+      else pending.resolve({ speak: false, confidence: scenario === 'lowConfidence' ? 0.1 : 1 });
+      const verdict = await result;
+      assert.equal(verdict.blocked, false, mode + '/' + scenario);
+      assert.equal(verdict.speak, true);
+      const stats = judge.getStats();
+      assert.equal(stats.actuallyBlocked, 0);
+      assert.equal(stats.estimatedSavedTokens, 0);
+      if (scenario === 'reset') {
+        assert.deepEqual(stats, createSilenceJudge({ mode }).getStats());
+      } else {
+        assert.equal(stats.wouldSkip + stats.passed, 1);
+        assert.notEqual(stats.recentDecisions[0].verdict, 'blocked');
+      }
+    }
+  }
 });
 
 test('Small-Model Hub: silenceJudge supports hybrid, llm-all, and rule-only while bypassing all hard triggers', async () => {

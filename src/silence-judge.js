@@ -42,8 +42,9 @@ const REQUEST_RE = new RegExp('^(?:' + [
   '(?:群里)?有人知道(?:哪[里儿个天]|几点|多少|多久|怎么)',
   '(?:请|麻烦|劳烦)?(?:大家|各位|你们?|大佬|有人)?(?:能否?|可以)?(?:给我推荐一下|推荐一下|帮我|帮忙(?!的))',
 ].join('|') + ')');
-const INDIRECT_RE = /不(?:知道|清楚|确定|明白)|没(?:有)?(?:想好|决定|弄清楚)|(?:我|已经|终于)知道|看看|试试|不管|无论|(?:他|她|有人)问我|问$/;
-const QUOTED_RE = /(?:问|说)了(?:一)?句(?!话)/;
+const INDIRECT_RE = /不(?:知道|清楚|确定|明白)|没(?:有)?(?:想好|决定|弄清楚)|(?:我|已经|终于)知道|看看|试试|不管|无论|(?:他|她|有人)问|(?:问|说)了一?句/;
+// 无引号的简短引述常见于“他问了句在吗”。引号已闭合时，其后的“吗”属于外层提问。
+const QUOTED_TAIL_RE = /(?:问|说)了一?句(?:[“「"][^“”「」"]*|在|好|行|可以)$/;
 const CLAUSE_BREAK_RE = /[，,。.；;：:！!\r\n]+/;
 
 function hasEngagingTopic(text) {
@@ -53,9 +54,10 @@ function hasEngagingTopic(text) {
     if (!clause) return false;
     // 每个分句独立判断。“还在吃饭呢”表示进行中，不等同于“那你呢”。
     const tail = /([吗呢])[啊呀~～…\s”」]*$/.exec(clause);
-    if (tail && !QUOTED_RE.test(clause)) {
+    if (tail) {
       const before = clause.slice(0, tail.index);
-      if (tail[1] === '吗' || !/(?:正在|还在|还没|^我在|着$|没(?:啥|什么)$)/.test(before)) return true;
+      const statement = /(?:正在|还在|还没|^我在|着$|没(?:啥|什么)$)/.test(before);
+      if (!QUOTED_TAIL_RE.test(before) && (tail[1] === '吗' || !statement || /的你们?$/.test(before))) return true;
     }
     if (REQUEST_RE.test(clause)) return true;
     // 嵌套疑问仍可能是陈述（“不知道有没有人知道怎么做”），但后续转折或“大家觉得”可重新发起讨论。
@@ -66,8 +68,8 @@ function hasEngagingTopic(text) {
       start = cue.index + cue[0].length;
       if (cue[0].startsWith('怎么') && /没(?:有)?$/.test(before)) continue;
       if (/(?:但是?|不过|可是|那么|所以)$/.test(before)) return true;
-      if (INDIRECT_RE.test(before) || QUOTED_RE.test(before)) indirect = true;
-      else if (!indirect || cue[0].endsWith('觉得')) return true;
+      if (INDIRECT_RE.test(before)) indirect = true;
+      else if (!indirect || (cue[0].endsWith('觉得') && !/问$/.test(before))) return true;
     }
     return false;
   });
@@ -229,54 +231,43 @@ export function createSilenceJudge(initialConfig = DEFAULT_SILENCE_JUDGE_CONFIG)
 
   async function reviewWithLlm({ base, key, text, recentMessages, llmJudge, mode, traces, trace }) {
     stats.llmEvaluated += 1;
+    let decision;
     try {
       const llmRes = await llmJudge({ key, text, recentMessages });
-      if (stats.recentDecisions !== traces) return base; // 已清空统计，丢弃迟到结果
       const conf = Number(llmRes?.confidence);
-      if (!llmRes || typeof llmRes.speak !== 'boolean' || (Number.isFinite(conf) && conf < 0.6)) {
-        stats.llmFallbacks += 1;
-        return { ...base, llmFallback: true };
+      if (typeof llmRes?.speak === 'boolean' && (!Number.isFinite(conf) || conf >= 0.6)) {
+        decision = { skip: !llmRes.speak, reason: llmRes.reason || (llmRes.speak ? '建议接话' : '建议略过') };
       }
+    } catch { /* 异常与低置信度统一回退到规则判断。 */ }
 
-      const nextWouldSkip = !llmRes.speak;
-      const nextBlocked = mode === 'active' && nextWouldSkip;
-      const changedDirection = nextWouldSkip !== base.wouldSkip;
-      if (changedDirection) {
-        stats.llmOverrides += 1;
-        if (base.wouldSkip) stats.wouldSkip = Math.max(0, stats.wouldSkip - 1);
-        else stats.passed = Math.max(0, stats.passed - 1);
-        if (nextWouldSkip) stats.wouldSkip += 1;
-        else stats.passed += 1;
-
-        if (base.blocked && !nextBlocked) {
-          stats.actuallyBlocked = Math.max(0, stats.actuallyBlocked - 1);
-          stats.estimatedSavedTokens = Math.max(0, stats.estimatedSavedTokens - 18000);
-        } else if (!base.blocked && nextBlocked) {
-          stats.actuallyBlocked += 1;
-          stats.estimatedSavedTokens += 18000;
-        }
-      }
-
-      const finalReason = `${base.reason} -> LLM:${llmRes.reason || (llmRes.speak ? '建议接话' : '建议略过')}`;
-      if (trace) {
-        trace.verdict = nextBlocked ? 'blocked' : (nextWouldSkip ? 'shadow_skip' : 'pass');
-        trace.reason = finalReason;
-      }
-
-      return {
-        speak: !nextBlocked,
-        blocked: nextBlocked,
-        bypassed: false,
-        wouldSkip: nextWouldSkip,
-        score: base.score,
-        reason: finalReason,
-        llmUsed: true,
-        llmOverride: changedDirection,
-      };
-    } catch {
-      if (stats.recentDecisions === traces) stats.llmFallbacks += 1;
-      return { ...base, llmFallback: true };
+    // 仅在发起和返回时均为主动模式才可拦截，不能追溯拦截影子评估。
+    const canBlock = mode === 'active' && config.mode === 'active';
+    if (stats.recentDecisions !== traces) {
+      // 统计已重置，丢弃迟到的二审结果，也不把旧计数写回。
+      return base.blocked && !canBlock ? { ...base, blocked: false, speak: true } : base;
     }
+    const wouldSkip = decision?.skip ?? base.wouldSkip;
+    const blocked = canBlock && wouldSkip;
+    const changed = wouldSkip !== base.wouldSkip;
+    if (!decision) stats.llmFallbacks += 1;
+    if (changed) {
+      stats.llmOverrides += 1;
+      stats.wouldSkip += wouldSkip ? 1 : -1;
+      stats.passed += wouldSkip ? -1 : 1;
+    }
+    // 模式切换时，建议可能未变，实际拦截与节省量仍需独立修正。
+    const delta = Number(blocked) - Number(base.blocked);
+    stats.actuallyBlocked += delta;
+    stats.estimatedSavedTokens += delta * 18000;
+    const reason = decision ? `${base.reason} -> LLM:${decision.reason}` : base.reason;
+    if (trace) {
+      trace.verdict = blocked ? 'blocked' : (wouldSkip ? 'shadow_skip' : 'pass');
+      trace.reason = reason;
+    }
+    return {
+      ...base, speak: !blocked, blocked, wouldSkip, reason,
+      ...(decision ? { llmUsed: true, llmOverride: changed } : { llmFallback: true }),
+    };
   }
 
   function getStats() {

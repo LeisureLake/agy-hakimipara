@@ -313,20 +313,27 @@ function thinkingOffParams(model) {
 
 function isThinkingRejection(err, field) {
   const namesField = value => {
-    const key = String(value).trim().toLowerCase().replace(/^(?:body\.)?(?:extra_body\.)?/, '');
+    if (typeof value !== 'string') return false;
+    const key = value.trim().toLowerCase().replace(/^(?:body\.)?(?:extra_body\.)?/, '');
     return key === field || (field === 'thinking' && key === 'thinking.type');
   };
   const message = (typeof err === 'string' ? err : String(err?.message ?? err?.msg ?? '')).trim();
   const param = err?.param || err?.field || (Array.isArray(err?.loc) && err.loc.join('.'));
   if (param) {
     // 结构化错误以参数路径为准，不能用消息里提到的其他字段替代。
-    const rejected = /unknown|unrecognized|unsupported|unexpected|not (?:supported|allowed|permitted)|extra_forbidden|不支持|未知参数|无法识别/i;
-    return namesField(param) && rejected.test(`${err.code || ''} ${err.type || ''} ${message}`);
+    if (!namesField(param)) return false;
+    const code = /^(?:extra_forbidden|(?:unknown|unrecognized|unsupported|unexpected)_(?:parameter|argument|field|keyword_argument))$/i;
+    if (code.test(err.code) || code.test(err.type)) return true;
+    if (/^(?:(?:unknown|unrecognized|unsupported|unexpected) (?:parameter|argument|field)|未知参数|不支持该参数)[.!。！]?$/i.test(message)) return true;
   }
-  // 纯文本只提取紧邻拒绝措辞的参数名。通用报错、裸 extra_body 和请求回显均不足以重发。
-  const before = /(?:\b(?:unknown|unrecognized|unsupported|unexpected)(?: (?:request|keyword))?(?: (?:parameter|argument|field|key)(?: supplied)?)?|(?:不支持|未知|无法识别)(?:的)?(?:参数|字段)?)[\s:：'"`]+([\w-]+(?:\.[\w-]+)*)/i;
-  const after = /(?:^|[\s:：'"`])([\w-]+(?:\.[\w-]+)*)['"`]?\s+(?:is )?(?:unsupported|not (?:supported|allowed|permitted)|不支持)/i;
-  return namesField(before.exec(message)?.[1]) || namesField(after.exec(message)?.[1]);
+  // 只识别以参数拒绝开头的诊断，不在提示词回显、示例或引文里搜索可重发的理由。
+  const prefix = /^(?:(?:unknown|unrecognized|unsupported|unexpected)(?: (?:request|keyword))?(?: (?:parameter|argument|field|key)(?: supplied)?)?|(?:不支持|未知|无法识别)(?:的)?(?:参数|字段)?)[\s:：]+/i.exec(message);
+  if (prefix) {
+    const name = /^(['"`]?)([\w-]+(?:\.[\w-]+)*)\1(?=$|[\s,，;；。!！]|\.(?!\w))/.exec(message.slice(prefix[0].length));
+    return namesField(name?.[2]);
+  }
+  const suffix = /^(?:(?:parameter|argument|field|参数|字段)\s*)?(['"`]?)([\w-]+(?:\.[\w-]+)*)\1\s+(?:is )?(?:unsupported|not (?:supported|allowed|permitted)|不支持)(?=$|[\s,，;；。.!！])/i;
+  return namesField(suffix.exec(message)?.[2]);
 }
 
 // 只读少量 400 诊断，不记录或转发可能含提示词、密钥的上游正文。
@@ -397,7 +404,7 @@ export function createSemanticAuxClient({
       { baseUrl, apiKey, model: model || 'gpt-4o-mini', position: 1,
         disableThinking: cfg.disableThinking, stillActive: () => primaryUnchanged(saved) },
       ...cfg.openaiFallbacks.map((entry, index) => ({
-        ...entry, position: index + 2, stillActive: () => fallbackActive(entry),
+        ...entry, position: index + 2,
       })).filter(entry => entry.enabled),
     ];
     const messages = [
@@ -408,17 +415,22 @@ export function createSemanticAuxClient({
     const deadline = performance.now() + timeoutMs;
     // 手写配置可能没有 ID。只按唯一的地址和模型补齐 ID，绝不继承已撤销的密钥。
     const refs = cfg.openaiFallbacks.map(({ id, baseUrl, model }) => ({ id, baseUrl, model }));
-    function fallbackActive(channel) {
+    function currentFallback(channel) {
       const live = sourceCfg();
-      if (live.backend !== cfg.backend || (cfg.enabled && !live.enabled) || !Array.isArray(live.openaiFallbacks)) return false;
+      if (live.backend !== cfg.backend || (cfg.enabled && !live.enabled) || !Array.isArray(live.openaiFallbacks)) return;
       const active = normalizeOpenaiFallbacks(live.openaiFallbacks, refs);
-      return active.some(entry => entry.id === channel.id && entry.enabled && entry.baseUrl === channel.baseUrl
+      return active.find(entry => entry.id === channel.id && entry.enabled && entry.baseUrl === channel.baseUrl
         && entry.model === channel.model && entry.apiKey === channel.apiKey);
     }
     let lastError;
     for (const [index, channel] of channels.entries()) {
-      // 首次切换和去参重试均需再次确认地址、模型和凭据仍获授权。
-      if (index > 0 && !channel.stillActive()) continue;
+      // 切换前复核授权并采用最新策略。若收到 400 时策略又变了，不再按旧设置重发。
+      if (index > 0) {
+        const live = currentFallback(channel);
+        if (!live) continue;
+        channel.disableThinking = live.disableThinking;
+        channel.stillActive = () => currentFallback(channel)?.disableThinking === live.disableThinking;
+      }
       const remaining = deadline - performance.now();
       if (remaining <= 0) throw Object.assign(new Error('OpenAI Chat 总请求超时'), { timedOut: true });
       const budget = Math.ceil(remaining / (channels.length - index));
