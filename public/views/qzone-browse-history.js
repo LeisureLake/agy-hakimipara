@@ -1,0 +1,267 @@
+/* 控制台巡检历史。所有动态文字只作为文本节点插入，详情按轮次加载。 */
+(() => {
+  const byId = id => document.getElementById('qzHistory' + id);
+  if (!byId('')) return;
+  const root = '/api/qzone/browse-history';
+  const list = byId('Runs'), detail = byId('Detail'), clear = byId('Clear');
+  const cached = new Map();
+  let runs = [], selectedId = '', jsonView = false, version = 0, clearing = false;
+
+  function el(tag, cls, text) {
+    const node = document.createElement(tag);
+    if (cls) node.className = cls;
+    if (text != null) node.textContent = String(text);
+    return node;
+  }
+
+  function status(message, error = false) {
+    byId('Status').textContent = message;
+    byId('Status').classList.toggle('qbh-bad', Boolean(error));
+  }
+
+  function dateText(ts) {
+    if (!ts) return '';
+    const date = new Date(ts < 1e12 ? ts * 1000 : ts);
+    if (!Number.isFinite(date.getTime())) return '';
+    return date.toLocaleString('zh-CN', {
+      month: '2-digit', day: '2-digit', hour: '2-digit', minute: '2-digit', second: '2-digit', hour12: false,
+    });
+  }
+
+  function badge(text, kind = '') {
+    return el('span', 'qbh-badge ' + kind, text);
+  }
+
+  function disclosure(label, text) {
+    const box = el('details');
+    box.append(el('summary', '', label), el('pre', '', text));
+    return box;
+  }
+
+  function imageGrid(item) {
+    const urls = (item.imageUrls || []).filter(src => typeof src === 'string' && /^https?:\/\//i.test(src)).slice(0, 9);
+    const count = Math.max(item.imageCount || 0, urls.length);
+    const box = el('div', 'qbh-media');
+    const grid = el('div', 'qbh-photos');
+    const fallback = el('span', 'qbh-muted', `🖼️ 配图 ${count} 张`);
+    fallback.hidden = count === urls.length;
+    box.append(grid, fallback);
+    for (const [i, url] of urls.entries()) {
+      const image = el('img');
+      image.alt = `动态配图 ${i + 1}`;
+      image.referrerPolicy = 'no-referrer';
+      image.loading = 'lazy';
+      image.decoding = 'async';
+      image.addEventListener('error', () => {
+        image.remove();
+        fallback.hidden = false;
+      }, { once: true });
+      image.src = url;
+      grid.append(image);
+    }
+    return box;
+  }
+
+  function renderTrace(item, isReply) {
+    const llm = item.llm || {};
+    const trace = el('div', 'qbh-trace');
+    const meta = el('div', 'qbh-line');
+    meta.append(el('strong', '', '💭 思考历程'));
+    if (!isReply) {
+      const roll = item.commentRoll == null ? '本轮仅点赞' : item.allowCommentRoll ? '评论概率命中' : '评论概率未命中';
+      meta.append(el('span', 'qbh-muted', roll));
+    }
+    if (llm.model) meta.append(el('span', 'qbh-muted', llm.model));
+    if (llm.status === 'ok' || llm.status === 'error') meta.append(el('span', 'qbh-muted', `${llm.latencyMs} ms`));
+    trace.append(meta);
+    const decision = { comment: '建议评论', like: '建议点赞', skip: '建议跳过', reply: '建议回复' }[llm.decision];
+    const reason = decision ? [decision, llm.reason].filter(Boolean).join(' · ') : {
+      disabled: '未启用辅助模型', unavailable: '辅助通道不可用', not_run: '未进行判定',
+    }[llm.status];
+    if (reason) trace.append(el('p', '', reason));
+    if (item.fallbackLike) trace.append(el('p', 'qbh-muted', '按降级策略仅尝试点赞'));
+    if (llm.error) trace.append(el('p', 'qbh-error', '模型判定失败 · ' + llm.error));
+    for (const action of item.actions || []) {
+      if (!action.ok) {
+        const name = { like: '点赞', comment: '评论', reply_comment: '回复' }[action.type] || '互动';
+        trace.append(el('p', 'qbh-error', name + ' · ' + (action.error || '未成功')));
+      }
+    }
+    const sent = item.actions?.find(a => a.ok && a.type !== 'like');
+    if (sent) trace.append(el('p', 'qbh-quote', (isReply ? '她的回复：' : '她的评论：') + sent.content));
+    else if (llm.comment) trace.append(el('p', 'qbh-muted', '模型草稿：' + llm.comment));
+    if (item.savedSighting) trace.append(el('p', 'qbh-memory', '记住见闻：' + item.savedSighting));
+    else if (llm.sighting) trace.append(el('p', 'qbh-muted', '提炼见闻（未写入）：' + llm.sighting));
+    if (item.outcome) trace.append(el('p', 'qbh-muted', item.outcome));
+    if (llm.reasoning || llm.rawOutput) {
+      const output = [llm.reasoning && '模型思考链\n' + llm.reasoning, llm.rawOutput && '模型原始输出\n' + llm.rawOutput];
+      trace.append(disclosure('展开模型思考链 / 原始输出', output.filter(Boolean).join('\n\n')));
+    }
+    trace.append(disclosure('查看本条原始信息流 JSON', JSON.stringify(item.rawFeed, null, 2)));
+    return trace;
+  }
+
+  function renderCard(item, isReply = false) {
+    const card = el('article', 'qbh-card');
+    const head = el('div', 'qbh-card-head');
+    const author = el('div', 'qbh-author');
+    const name = item.nickname || item.uin || '好友';
+    const time = item.createTimeText || dateText(item.createdTime);
+    author.append(el('strong', '', name), el('div', 'qbh-muted', [isReply && '楼中楼', time].filter(Boolean).join(' · ')));
+    head.append(el('span', 'qbh-avatar', Array.from(name)[0]), author);
+    const badges = el('div', 'qbh-badges');
+    if (item.alreadyLiked) badges.append(badge('此前已赞'));
+    for (const action of item.actions || []) {
+      const name = { like: '点赞', comment: '评论', reply_comment: '回复' }[action.type];
+      if (action.ok) badges.append(badge({ like: '已赞', comment: '已评', reply_comment: '已回复' }[action.type], 'is-good'));
+      else badges.append(badge(name + (action.uncertain ? '待确认' : '失败'), 'is-error'));
+    }
+    if (item.llm?.status === 'error') badges.append(badge('模型失败', 'is-error'));
+    if (item.llm?.decision === 'skip') badges.append(badge('跳过'));
+    if (!badges.childElementCount) badges.append(badge(item.seen ? '已浏览' : '未互动'));
+    head.append(badges);
+    card.append(head);
+    if (item.content) card.append(el('p', 'qbh-text', item.content));
+    if (item.imageCount || item.imageUrls?.length) card.append(imageGrid(item));
+    card.append(renderTrace(item, isReply));
+    return card;
+  }
+
+  function show(run) {
+    const frag = document.createDocumentFragment();
+    if (run.error) frag.append(el('p', 'qbh-error', run.error));
+    if (run.paused) frag.append(el('p', 'qbh-error', '本轮触发风控，巡检已暂停。'));
+    if (jsonView) {
+      const data = { runId: run.runId, feeds: run.items.map(item => item.rawFeed),
+        commentReplies: run.commentReplies.map(item => item.rawFeed) };
+      frag.append(el('pre', 'qbh-json', JSON.stringify(data, null, 2)));
+    } else {
+      for (const item of run.items) frag.append(renderCard(item));
+      if (run.commentReplies.length) {
+        frag.append(el('strong', 'qbh-replies', '楼中楼回复'));
+        for (const item of run.commentReplies) frag.append(renderCard(item, true));
+      }
+    }
+    detail.replaceChildren(frag);
+    detail.scrollTop = 0;
+  }
+
+  async function selectRun(id) {
+    const current = version;
+    const selected = runs.find(run => run.runId === id);
+    if (!selected) return;
+    selectedId = id;
+    for (const b of list.children) b.setAttribute('aria-pressed', String(b.dataset.runId === id));
+    const s = selected.summary;
+    const strategy = selected.strategy === 'like_only' ? '仅点赞' : `评论概率 ${Math.round(selected.commentProbability * 100)}%`;
+    byId('Heading').textContent = `获取 ${s.fetched} · 浏览 ${s.inspected} · 回复 ${s.repliedComments} · ${strategy}`;
+    if (!cached.has(id)) {
+      detail.replaceChildren(el('div', 'qbh-empty', '正在加载本轮动态…'));
+      cached.set(id, api(root + '/detail?runId=' + encodeURIComponent(id)));
+    }
+    const request = cached.get(id);
+    try {
+      const result = await request;
+      if (current !== version || selectedId !== id) return;
+      if (!result?.ok || result.run?.runId !== id) throw new Error('invalid history');
+      show(result.run);
+    } catch {
+      if (cached.get(id) === request) cached.delete(id);
+      if (current === version && selectedId === id) {
+        detail.replaceChildren(el('div', 'qbh-empty', '这轮记录暂时无法读取，请刷新记录。'));
+      }
+    }
+  }
+
+  function renderList() {
+    const empty = !runs.length;
+    byId('Layout').hidden = empty;
+    byId('Empty').hidden = !empty;
+    byId('Count').textContent = String(runs.length);
+    clear.disabled = empty || clearing;
+    list.replaceChildren();
+    if (empty) {
+      selectedId = '';
+      detail.replaceChildren();
+      cached.clear();
+      return;
+    }
+    for (const run of runs) {
+      const row = el('button', 'qbh-run');
+      row.type = 'button';
+      row.dataset.runId = run.runId;
+      const top = el('div', 'qbh-line');
+      top.append(el('strong', '', dateText(run.ts)), badge(run.trigger === 'manual' ? '手动' : '自动'));
+      const model = el('span', 'qbh-model', run.model || '未调用模型');
+      model.title = model.textContent;
+      const s = run.summary;
+      const stats = el('span', 'qbh-stats', `看 ${s.inspected} · 赞 ${s.liked} · 评 ${s.commented} · 跳 ${s.skipped} · `);
+      stats.append(el('span', s.errors ? 'qbh-bad' : '', '错 ' + s.errors));
+      row.append(top, model, stats);
+      row.addEventListener('click', () => void selectRun(run.runId));
+      list.append(row);
+    }
+  }
+
+  async function refresh(preferred, follow) {
+    if (clearing) return;
+    const current = ++version;
+    try {
+      // 内嵌代理可能先于多条动态的判定结束。只跟踪原巡检，绝不重发试刷请求。
+      const read = () => api(root + '?limit=30&includeRaw=0&summaryOnly=1');
+      let result = await read();
+      for (let i = 0; follow && result?.running && i < 120; i++) {
+        if (version !== current) return;
+        status('巡检仍在进行，正在等待最新记录…');
+        await new Promise(resolve => setTimeout(resolve, 3000));
+        if (version !== current) return;
+        result = await read();
+        if (version === current && !result?.running) status('巡检已结束，请查看最新记录。');
+      }
+      if (version !== current) return;
+      if (follow && result?.running) status('巡检仍在进行，稍后可刷新记录。');
+      if (!result?.ok || !Array.isArray(result.runs)) throw new Error('invalid history');
+      runs = result.runs;
+      const visible = new Set(runs.map(r => r.runId));
+      for (const key of cached.keys()) if (!visible.has(key)) cached.delete(key);
+      renderList();
+      if (runs.length) await selectRun(visible.has(preferred) ? preferred : runs[0].runId);
+    } catch {
+      if (version !== current) return;
+      runs = [];
+      renderList();
+      byId('Empty').hidden = true;
+      status('无法读取浏览历史，请稍后刷新。', true);
+    }
+  }
+
+  for (const [mode, json] of [['Cards', false], ['Json', true]]) {
+    byId(mode).addEventListener('click', () => {
+      if (jsonView === json) return;
+      jsonView = json;
+      byId('Cards').setAttribute('aria-pressed', String(!json));
+      byId('Json').setAttribute('aria-pressed', String(json));
+      void selectRun(selectedId);
+    });
+  }
+  byId('Refresh').addEventListener('click', () => { status(''); void refresh(); });
+  clear.addEventListener('click', async () => {
+    if (clearing || !await uiConfirm('清空全部刷空间历史？已读状态、互动账本和共享记忆将保留。')) return;
+    clearing = clear.disabled = true;
+    version++;
+    try {
+      const result = await api(root + '/clear', 'POST', {});
+      if (!result?.ok) throw new Error('clear failed');
+      runs = [];
+      renderList();
+      status('已清空浏览历史。');
+    } catch {
+      status('清空结果未确认，请刷新记录。', true);
+    } finally {
+      clearing = false;
+      clear.disabled = !runs.length;
+    }
+  });
+
+  window.qzoneBrowseHistoryPanel = { refresh, status };
+})();

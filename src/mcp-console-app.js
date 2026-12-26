@@ -499,7 +499,7 @@ function inlineConsoleStyles(html) {
   const packed = [];
   const result = html.replace(link, (_match, name) => {
     const cssText = compactCssPreservingStrings(fs.readFileSync(path.join(CODE_ROOT, 'public', 'styles', name), 'utf8'));
-    if (!['base.css', 'components.css', 'liquid-glass.css'].includes(name)) {
+    if (!['base.css', 'components.css', 'liquid-glass.css', 'qzone-browse-history.css'].includes(name)) {
       return '<style>' + cssText.replace(/<\/style/gi, '<\\/style') + '</style>';
     }
     const cssBytes = Buffer.from(cssText, 'utf8');
@@ -535,6 +535,7 @@ const MCP_SLIM_SECTIONS = [
   'section-v2-trpg',
   'section-v2-tabletop',
   'section-v2-qzone',
+  'section-engine',
   'section-v2-idiom',
   'section-v2-factcheck',
   'section-bili-roam',

@@ -6,6 +6,7 @@
  * - POST /api/qzone/config       : 保存配置并在物理总开关切换时自动触发 `RefreshMcpServers` 热插拔
  * - POST /api/qzone/test-cookie  : 一键检测 OneBot / 手动空间 Cookie 连通性与 `g_tk`
  * - POST /api/qzone/action       : 控制台手动测试读取动态、发说说、删说说或触发一次日常自主说说
+ * - GET /api/qzone/browse-history 与 /detail、POST /clear：控制台查看和清空独立巡检历史
  * - POST /api/qzone/clear-pause  : 解除风控熔断暂停
  */
 import fs from 'node:fs';
@@ -27,6 +28,10 @@ export function createQzoneRoutes(ctx) {
 
     const liveCfg = typeof ctx.getCfg === 'function' ? ctx.getCfg() : (ctx.cfg || {});
     const qCfg = normalizeQzoneConfig(liveCfg?.qzone);
+    function publicResult(action, out) {
+      if (!out || !['auto_browse_now', 'list_friend_feeds', 'friend_feeds'].includes(action)) return out;
+      return qzoneClient.browseHistory?.redactResult?.(out) ?? out;
+    }
 
     // ── 1. 智能体 / MCP 代理接口 (/api/qzone/agent/action) ───────────────────
     if (req.method === 'POST' && url.pathname === '/api/qzone/agent/action') {
@@ -123,13 +128,47 @@ export function createQzoneRoutes(ctx) {
       if (out?.ok && isPublishAction) {
         ctx.appendActivity?.(`QQ 空间发布说说：${String(out.content || '').slice(0, 40)}`);
       }
-      sendJson(out, out?.ok ? 200 : (out?.statusCode || 400), { safeError: true });
+      sendJson(publicResult(action, out), out?.ok ? 200 : (out?.statusCode || 400), { safeError: true });
       return true;
     }
 
     // ── 2. 以下管理端接口严禁智能体越权访问 ─────────────────────────────────
-    if (req.headers['x-agent-call'] !== undefined || req.headers['x-agent-token']) {
+    if (req.headers['x-agent-call'] !== undefined || req.headers['x-agent-token'] !== undefined) {
       sendJson({ ok: false, error: 'QQ 空间管理接口仅控制台管理员可用' }, 403, { safeError: true });
+      return true;
+    }
+
+    const historyPath = '/api/qzone/browse-history';
+    if (url.pathname === historyPath || url.pathname.startsWith(historyPath + '/')) {
+      _res?.setHeader?.('Cache-Control', 'no-store');
+      const history = qzoneClient.browseHistory;
+      if (!history) {
+        sendJson({ ok: false, error: '空间浏览历史尚未初始化' }, 503, { safeError: true });
+        return true;
+      }
+      try {
+        if (req.method === 'GET' && url.pathname === historyPath) {
+          const { searchParams } = url;
+          const browse = ctx.runAutonomousQzoneBrowse || qzoneClient.runAutonomousBrowse;
+          sendJson({ ok: true, running: Boolean(browse?.isRunning?.()), ...history.list({
+            limit: searchParams.get('limit') ?? 15,
+            includeRaw: searchParams.get('includeRaw') === '1',
+            summaryOnly: searchParams.get('summaryOnly') === '1',
+          }) });
+        } else if (req.method === 'GET' && url.pathname === historyPath + '/detail') {
+          const runId = url.searchParams.get('runId');
+          const run = runId && history.detail(runId);
+          if (run) sendJson({ ok: true, run });
+          else sendJson({ ok: false, error: runId ? '记录已清空或过期' : '缺少轮次 ID' }, runId ? 404 : 400, { safeError: true });
+        } else if (req.method === 'POST' && url.pathname === historyPath + '/clear') {
+          history.clear();
+          sendJson({ ok: true });
+        } else {
+          sendJson({ ok: false, error: '不支持的历史操作' }, 405, { safeError: true });
+        }
+      } catch {
+        sendJson({ ok: false, error: '空间浏览历史读写失败' }, 500, { safeError: true });
+      }
       return true;
     }
 
@@ -223,7 +262,7 @@ export function createQzoneRoutes(ctx) {
           return true;
         }
         const out = await browseFn({ force: true });
-        sendJson(out, out?.ok ? 200 : (out?.statusCode || 400), { safeError: true });
+        sendJson(publicResult(action, out), out?.ok ? 200 : (out?.statusCode || 400), { safeError: true });
         return true;
       }
       const out = await qzoneClient.executeAction({
@@ -235,7 +274,7 @@ export function createQzoneRoutes(ctx) {
       if (out?.ok && action === 'publish') {
         ctx.appendActivity?.(`控制台手动发空间说说：${String(out.content || '').slice(0, 40)}`);
       }
-      sendJson(out, out?.ok ? 200 : (out?.statusCode || 400), { safeError: true });
+      sendJson(publicResult(action, out), out?.ok ? 200 : (out?.statusCode || 400), { safeError: true });
       return true;
     }
 

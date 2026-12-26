@@ -1322,8 +1322,16 @@ function renderQzoneSnapshot(data = {}, { fillForm = false } = {}) {
   }
 }
 
+async function refreshQzoneBrowseHistory(selectedId, follow) {
+  return window.qzoneBrowseHistoryPanel?.refresh(selectedId, follow);
+}
+
 async function loadQzoneStatus({ fillForm = false, verify = false } = {}) {
   const editSeq = __qzEditSeq;
+  if (fillForm && document.getElementById('section-v2-qzone')?.hidden === false
+    && (typeof currentV2AddonTab === 'undefined' || currentV2AddonTab === 'section-v2-qzone')) {
+    void refreshQzoneBrowseHistory();
+  }
   try {
     const r = await api('/api/qzone/status' + (verify ? '?verify=1' : ''));
     if (r?.ok) renderQzoneSnapshot(r, { fillForm: Boolean(fillForm && editSeq === __qzEditSeq) });
@@ -1452,23 +1460,38 @@ document.getElementById('qzListFriendFeedsBtn')?.addEventListener('click', async
   }
 });
 
-document.getElementById('qzAutoBrowseNowBtn')?.addEventListener('click', async function () {
-  this.disabled = true;
+async function runQzoneBrowseNow() {
+  const buttons = ['qzAutoBrowseNowBtn', 'qzHistoryBrowse'].map(id => document.getElementById(id)).filter(Boolean);
+  if (buttons.some(button => button.disabled)) return;
+  for (const button of buttons) button.disabled = true;
   const msgEl = document.getElementById('qzStatusMsg');
+  const panel = window.qzoneBrowseHistoryPanel;
+  panel?.status('正在刷空间，等待本轮互动完成…');
+  let selectedId;
+  let follow = false;
   try {
     const r = await api('/api/qzone/action', 'POST', { action: 'auto_browse_now' });
+    selectedId = r?.historyRunId;
     if (!r?.ok) throw new Error(r?.error || '试刷好友动态失败');
-    if (msgEl) {
-      msgEl.textContent = `已巡逻 ${r.inspected ?? 0} 条动态（点赞 ${r.liked ?? 0}，评论 ${r.commented ?? 0}）` + (r.paused ? '，触发风控，已暂停' : '');
-      msgEl.className = r.paused ? 'meta err' : 'meta ok';
-    }
-    await loadQzoneStatus({ fillForm: false });
+    const message = `已巡逻 ${r.inspected ?? 0} 条动态（点赞 ${r.liked ?? 0}，评论 ${r.commented ?? 0}）`
+      + (r.paused ? '，触发风控，已暂停' : '');
+    if (msgEl) { msgEl.textContent = message; msgEl.className = r.paused ? 'meta err' : 'meta ok'; }
+    panel?.status(message + (selectedId ? '' : '，本轮未新增历史'), r.paused);
   } catch (err) {
     if (msgEl) { msgEl.textContent = String(err?.message ?? err); msgEl.className = 'meta err'; }
+    follow = true;
+    panel?.status('试刷未完成，请检查空间开关、凭据及互动配额。', true);
   } finally {
-    this.disabled = false;
+    try {
+      await refreshQzoneBrowseHistory(selectedId, follow);
+      await loadQzoneStatus({ fillForm: false });
+    } finally {
+      for (const button of buttons) button.disabled = false;
+    }
   }
-});
+}
+document.getElementById('qzAutoBrowseNowBtn')?.addEventListener('click', runQzoneBrowseNow);
+document.getElementById('qzHistoryBrowse')?.addEventListener('click', runQzoneBrowseNow);
 
 document.getElementById('qzListFeedsBtn')?.addEventListener('click', async function () {
   this.disabled = true;
