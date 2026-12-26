@@ -260,9 +260,10 @@ export async function stopHungSnowLuma(dirPath) {
     "  $cmd = [string]$p.CommandLine",
     "  $exeNorm = if ($exe) { $exe.Replace('/', $sep) } else { '' }",
     "  $cmdNorm = if ($cmd) { $cmd.Replace('/', $sep) } else { '' }",
-    "  $matchExe = $exeNorm -and $exeNorm.StartsWith($dirPrefix, [System.StringComparison]::OrdinalIgnoreCase)",
-    "  $matchCmd = $cmdNorm -and ($cmdNorm.IndexOf($dirPrefix, [System.StringComparison]::OrdinalIgnoreCase) -ge 0) -and ($cmd -match 'index\\.mjs')",
-    "  if ($matchExe -or $matchCmd) {",
+    "  $isSelf = ($p.ProcessId -eq $PID)",
+    "  $matchDir = ($exeNorm -and $exeNorm.StartsWith($dirPrefix, [System.StringComparison]::OrdinalIgnoreCase)) -or ($cmdNorm -and ($cmdNorm.IndexOf($dirPrefix, [System.StringComparison]::OrdinalIgnoreCase) -ge 0))",
+    "  $matchSnowLuma = $cmdNorm -and (($cmdNorm -match 'snowluma') -or ($cmdNorm.IndexOf($dirPrefix + 'index.mjs', [System.StringComparison]::OrdinalIgnoreCase) -ge 0) -or ($cmdNorm.IndexOf($dirPrefix + 'dist' + $sep + 'index.mjs', [System.StringComparison]::OrdinalIgnoreCase) -ge 0))",
+    "  if (-not $isSelf -and $matchDir -and $matchSnowLuma) {",
     "    Stop-Process -Id $p.ProcessId -Force -ErrorAction SilentlyContinue",
     "    $killed += [int]$p.ProcessId",
     "  }",
@@ -503,10 +504,24 @@ function readOneBotEndpoint() {
   return { httpUrl, token, ownerQQ };
 }
 
+function isLoopbackHost(hostname) {
+  const h = String(hostname || '').trim().replace(/^\[|\]$/g, '').toLowerCase();
+  return h === '127.0.0.1' || h === 'localhost' || h === '::1' || h.startsWith('127.');
+}
+
+function sanitizeHttpUrlForPublic(rawUrl) {
+  try {
+    const u = new URL(String(rawUrl || ''));
+    return `${u.protocol}//${u.host}`;
+  } catch {
+    return '';
+  }
+}
+
 export function getOneBotPublicInfo() {
   const ep = readOneBotEndpoint();
   return {
-    httpUrl: ep.httpUrl,
+    httpUrl: sanitizeHttpUrlForPublic(ep.httpUrl),
     hasToken: Boolean(ep.token),
     ownerQQ: ep.ownerQQ,
   };
@@ -530,7 +545,10 @@ export function sendDirectOneBotPrivateMessage({ userId, message, timeoutMs = 80
   try {
     parsedUrl = new URL(`${ep.httpUrl}/send_private_msg`);
   } catch {
-    return Promise.resolve({ ok: false, error: `无效的 OneBot HTTP 地址: ${ep.httpUrl}` });
+    return Promise.resolve({ ok: false, error: `无效的 OneBot HTTP 地址: ${sanitizeHttpUrlForPublic(ep.httpUrl) || '未配置'}` });
+  }
+  if (parsedUrl.protocol === 'http:' && !isLoopbackHost(parsedUrl.hostname)) {
+    return Promise.resolve({ ok: false, error: '安全拦截：禁止通过明文 HTTP 向非本机 OneBot 发送令牌与消息，请改用 HTTPS 或本机回环地址' });
   }
   const client = parsedUrl.protocol === 'https:' ? https : http;
   const payload = Buffer.from(
@@ -817,13 +835,22 @@ export async function checkGoogleConnectivity({
     proxyStr = await resolveCurrentSystemProxy(targetUrl.toString());
   } catch {}
 
-  if (proxyStr && targetUrl.protocol === 'https:') {
+  if (proxyStr) {
+    let proxyUrl;
     try {
-      const proxyUrl = new URL(proxyStr);
-      if (proxyUrl.protocol === 'http:' || proxyUrl.protocol === 'https:') {
-        return await checkHttpsViaHttpProxy(targetUrl, proxyUrl, safeTimeout);
-      }
-    } catch {}
+      proxyUrl = new URL(proxyStr);
+    } catch {
+      return { ok: false, statusCode: 0, latencyMs: 0, viaProxy: '', error: '系统代理地址格式无效，已拒绝回退直连' };
+    }
+    if (proxyUrl.protocol === 'https:' && (proxyUrl.username || proxyUrl.password)) {
+      return { ok: false, statusCode: 0, latencyMs: 0, viaProxy: `${proxyUrl.protocol}//${proxyUrl.host}`, error: '安全拦截：禁止明文透传 HTTPS 代理认证凭据' };
+    }
+    if (proxyUrl.protocol !== 'http:') {
+      return { ok: false, statusCode: 0, latencyMs: 0, viaProxy: `${proxyUrl.protocol}//${proxyUrl.host}`, error: `不支持的系统代理协议 (${proxyUrl.protocol})，已拒绝偷偷直连` };
+    }
+    if (targetUrl.protocol === 'https:') {
+      return await checkHttpsViaHttpProxy(targetUrl, proxyUrl, safeTimeout);
+    }
   }
   return checkUrlDirect(targetUrl, safeTimeout);
 }

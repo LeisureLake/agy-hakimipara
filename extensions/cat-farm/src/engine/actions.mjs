@@ -316,7 +316,11 @@ export function setIrrigation(state, targetInput, modeInput) {
 
   const modeStr = String(modeInput || '').trim().toLowerCase();
   const disable = modeStr === '关' || modeStr === 'off' || modeStr === '0' || modeStr === 'false';
-  const targetVal = disable ? 60 : Math.max(25, Math.min(80, Math.round(Number(modeStr) || 60)));
+  const numMatch = !disable ? modeStr.match(/^(\d+(?:\.\d+)?)%?$/) : null;
+  if (!disable && !numMatch) {
+    return { ok: false, changed: false, shouldPhoto: false, message: '请指定具体的目标湿度数值（25~80）或输入「关」' };
+  }
+  const targetVal = disable ? 60 : Math.max(25, Math.min(80, Math.round(Number(numMatch[1]))));
 
   const list = coord ? [state.tiles[coord.key]] : Object.values(state.tiles).filter((t) => t.unlocked);
   if (!list[0]?.unlocked) return { ok: false, changed: false, shouldPhoto: false, message: '目标地块尚未开垦！' };

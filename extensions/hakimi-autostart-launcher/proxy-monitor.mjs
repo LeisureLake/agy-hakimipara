@@ -22,6 +22,8 @@ export function createProxyMonitor({
   let warmupTimer = null;
   let checking = false;
   let stopped = false;
+  let epoch = 0;
+  let lastAlertTargetQQ = '';
 
   let totalChecks = 0;
   let consecutiveFailures = 0;
@@ -94,6 +96,7 @@ export function createProxyMonitor({
     }
 
     checking = true;
+    const myEpoch = epoch;
     const nowMs = nowFn();
     totalChecks += 1;
     lastCheckAt = nowMs;
@@ -102,6 +105,14 @@ export function createProxyMonitor({
         url: cfg.checkUrl,
         timeoutMs: cfg.timeoutSec * 1000,
       });
+      if (stopped || myEpoch !== epoch) {
+        return { ok: true, skipped: true, reason: 'cancelled', status: getStatus() };
+      }
+      const curTargetQQ = cfg.targetQQ || getOneBotInfoFn().ownerQQ || '';
+      if (curTargetQQ && lastAlertTargetQQ && curTargetQQ !== lastAlertTargetQQ) {
+        alertSent = false;
+      }
+      lastAlertTargetQQ = curTargetQQ;
       lastStatusCode = res.statusCode || 0;
       lastLatencyMs = res.latencyMs || 0;
       lastViaProxy = res.viaProxy || '';
@@ -208,9 +219,11 @@ export function createProxyMonitor({
   }
 
   function resetState() {
+    epoch += 1;
     consecutiveFailures = 0;
     isDown = false;
     alertSent = false;
+    lastAlertTargetQQ = '';
     lastError = '';
     lastSummary = '已手动重置梯子监控状态与失败计数';
     emitLog('info', lastSummary);
@@ -252,6 +265,7 @@ export function createProxyMonitor({
 
   function stop() {
     stopped = true;
+    epoch += 1;
     if (warmupTimer) {
       clearTimeout(warmupTimer);
       warmupTimer = null;
@@ -264,6 +278,7 @@ export function createProxyMonitor({
 
   function refreshSchedule() {
     stopped = false;
+    epoch += 1;
     reschedule();
     const store = loadStoreFn();
     const cfg = sanitizeProxyMonitorConfig(store?.proxyMonitor);

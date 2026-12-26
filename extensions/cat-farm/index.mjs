@@ -656,6 +656,9 @@ export function createCatFarmExtension({ storageDir = '', nowFn = () => Date.now
         const effConfig = resolveEffectiveConfig(cfg, state);
         const simRes = simulateFarmTo(state, nowMs, effConfig);
         const isProactiveTurn = consumeRecentProactiveWake(sess, nowMs);
+        if (isProactiveTurn && effConfig.aiAutonomyMode === 'off') {
+          return { executedCount: 0, blockedReason: 'autonomy_off' };
+        }
 
         const results = [];
         let changedCount = 0;
@@ -674,7 +677,9 @@ export function createCatFarmExtension({ storageDir = '', nowFn = () => Date.now
             || (d.kind === 'facility' && ['建', 'build', '安放'].includes(String(d.act || '建')))
             || (d.kind === 'plant' && estCost > 0)
           );
-          if (isSpendAction && effConfig.aiAutonomyMode === 'care') {
+          if (isProactiveTurn && effConfig.aiAutonomyMode === 'care' && d.kind === 'sell') {
+            res = { ok: false, changed: false, shouldPhoto: false, message: '当前为「日常管家」模式，出售果篮或资产需先征得主人同意' };
+          } else if (isSpendAction && effConfig.aiAutonomyMode === 'care') {
             res = { ok: false, changed: false, shouldPhoto: false, message: '当前为「日常管家」模式，花钱采购/开垦/升级需先征得主人同意' };
           } else if (isProactiveTurn && effConfig.aiReserveCoins > 0 && estCost > 0 && state.coins - estCost < effConfig.aiReserveCoins) {
             res = { ok: false, changed: false, shouldPhoto: false, message: `已触及自主消费保底线（保留 ${effConfig.aiReserveCoins} 币，当前 ${state.coins} 币，需 ${estCost} 币）` };
