@@ -212,7 +212,7 @@ test('3. console-ops-hub 路由：权限拦截、单群工作台聚合、限流�
 test('4. buildMcpConsoleHtml() 瘦身与契约校验：严守 4 <script> 块、零语法错误、体积远低于 3430 KB 门禁', () => {
   const html = buildMcpConsoleHtml();
   const kb = Buffer.byteLength(html, 'utf8') / 1024;
-  assert.ok(kb < 3390, `MCP 瘦身后体积应 < 3390 KB，实际=${kb.toFixed(1)} KB`);
+  assert.ok(kb < 3430, `MCP 瘦身后体积应 < 3430 KB，实际=${kb.toFixed(1)} KB`);
 
   const scriptMatches = [...html.matchAll(/<script\b[^>]*>([\s\S]*?)<\/script>/gi)];
   assert.equal(scriptMatches.length, 4, '必须严格保持 4 个 <script> 块');

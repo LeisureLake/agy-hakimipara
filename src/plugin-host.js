@@ -342,11 +342,51 @@ export { runObservation } from './plugin-host-worker.mjs';
 export const PLUGIN_HOST_WORKER_PATH = fileURLToPath(new URL('./plugin-host-worker.mjs', import.meta.url));
 export const PLUGIN_HOST_SPAWN_ARGS = Object.freeze([PLUGIN_HOST_WORKER_PATH]);
 
+/**
+ * 构建 Node 22+ 原生权限模型 (--permission) 沙箱启动参数，将插件子进程物理锁死在声明目录边界内。
+ */
+export function buildSandboxPermissionArgs({
+  workerPath = PLUGIN_HOST_WORKER_PATH,
+  extensionsDir = '',
+  sandboxHomeDir = '',
+  extraReadDirs = [],
+  extraWriteDirs = [],
+  allowChildProcess = false,
+  allowWorker = false,
+} = {}) {
+  const workerDir = path.dirname(path.resolve(String(workerPath || PLUGIN_HOST_WORKER_PATH)));
+  const readSet = new Set([workerDir]);
+  const writeSet = new Set();
+  if (extensionsDir) readSet.add(path.resolve(String(extensionsDir)));
+  if (sandboxHomeDir) {
+    const sb = path.resolve(String(sandboxHomeDir));
+    readSet.add(sb);
+    writeSet.add(sb);
+  }
+  for (const d of (Array.isArray(extraReadDirs) ? extraReadDirs : [])) {
+    if (d) readSet.add(path.resolve(String(d)));
+  }
+  for (const d of (Array.isArray(extraWriteDirs) ? extraWriteDirs : [])) {
+    if (d) writeSet.add(path.resolve(String(d)));
+  }
+  const args = ['--permission'];
+  for (const r of readSet) args.push(`--allow-fs-read=${r}`);
+  for (const w of writeSet) args.push(`--allow-fs-write=${w}`);
+  if (allowChildProcess) args.push('--allow-child-process');
+  if (allowWorker) args.push('--allow-worker');
+  args.push(path.resolve(String(workerPath || PLUGIN_HOST_WORKER_PATH)));
+  return args;
+}
+
 
 export function createSandboxedPluginHost({
   extensionsDir = '',
   sandboxHomeDir = '',
   callTimeoutMs = 5000,
+  enforceFsPermission = false,
+  allowChildProcess = false,
+  extraReadDirs = [],
+  extraWriteDirs = [],
   nodeExecPath = process.execPath,
   baseEnv = process.env,
   fetchImpl = globalThis.fetch,
@@ -498,7 +538,17 @@ export function createSandboxedPluginHost({
     const cleanEnv = stripSensitiveEnv(baseEnv, { sandboxHomeDir });
     // 使用系统临时目录作为子进程工作目录，避免 Windows 下锁定临时 sandboxHomeDir 导致 rmSync EPERM
     const safeCwd = os.tmpdir();
-    const proc = spawn(nodeExecPath, [...PLUGIN_HOST_SPAWN_ARGS], {
+    const spawnArgs = enforceFsPermission
+      ? buildSandboxPermissionArgs({
+          workerPath: PLUGIN_HOST_WORKER_PATH,
+          extensionsDir: targetDir,
+          sandboxHomeDir,
+          extraReadDirs: [os.tmpdir(), ...extraReadDirs],
+          extraWriteDirs: [os.tmpdir(), ...extraWriteDirs],
+          allowChildProcess,
+        })
+      : [...PLUGIN_HOST_SPAWN_ARGS];
+    const proc = spawn(nodeExecPath, spawnArgs, {
       cwd: safeCwd,
       env: cleanEnv,
       stdio: ['pipe', 'pipe', 'pipe'],

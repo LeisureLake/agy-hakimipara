@@ -137,18 +137,22 @@ const LINE_BUDGET_RULES = [
   { rel: 'src/routes/slang-admin-routes.js', maxExclusive: 800 },
   { rel: 'src/slang-packs.js', maxExclusive: 800 },
   { rel: 'src/agy-client.js', maxExclusive: 2600 },
-  { rel: 'src/bridge/incoming-command-and-chat-handler.js', maxExclusive: 1750 },
-  { rel: 'src/memory-sqlite.js', maxExclusive: 2750 },
+  { rel: 'src/bili-client.js', maxExclusive: 2750 },
+  { rel: 'src/douyin-cdp.js', maxExclusive: 1850 },
+  { rel: 'src/remote-task-runner.js', maxExclusive: 2400 },
+  { rel: 'src/bridge/incoming-command-and-chat-handler.js', maxExclusive: 1300 },
+  { rel: 'src/memory-sqlite.js', maxExclusive: 2000 },
   { rel: 'public/console.html', maxExclusive: 1150 },
-  { rel: 'public/views/router.js', maxExclusive: 3150 },
+  { rel: 'public/views/router.js', maxExclusive: 1850 },
   { rel: 'public/views/persona.js', maxExclusive: 2400 },
   { rel: 'public/views/persona-companion-and-pet.js', maxExclusive: 1600 },
-  { rel: 'public/views/onboarding.js', maxExclusive: 3400 },
+  { rel: 'public/views/onboarding.js', maxExclusive: 1900 },
   { rel: 'public/views/market.js', maxExclusive: 2650 },
   { rel: 'public/views/memory.js', maxExclusive: 2500 },
   { rel: 'public/views/liquid-glass.js', maxExclusive: 2800 },
   { rel: 'public/views/social-v2.js', maxExclusive: 2500 },
   { rel: 'public/views/updater-shared.js', maxExclusive: 2200 },
+  { rel: 'public/styles/components.css', maxInclusive: 5500 },
   { rel: 'public/styles/liquid-glass.css', maxInclusive: 9000 },
 ];
 
@@ -165,6 +169,23 @@ for (const rule of LINE_BUDGET_RULES) {
   }
 }
 console.log(`[check-all]    架构行数护栏通过（${LINE_BUDGET_RULES.length} 个核心巨型文件均在预算内）`);
+
+// 源码文本耦合测试水位护栏（只减不增，防止新增依赖 readFileSync 匹配源码字符串的脆弱测试）
+const MAX_SOURCE_COUPLED_TESTS = 127;
+const allTestScripts = fs.readdirSync(path.join(ROOT, 'scripts'))
+  .filter((f) => /^test-.*\.mjs$/.test(f));
+let sourceCoupledTestCount = 0;
+for (const fname of allTestScripts) {
+  const txt = fs.readFileSync(path.join(ROOT, 'scripts', fname), 'utf8');
+  if (/readFileSync\s*\(/.test(txt) && /(?:src\/|public\/|['"]src['"]|['"]public['"])/.test(txt)) {
+    sourceCoupledTestCount += 1;
+  }
+}
+if (sourceCoupledTestCount > MAX_SOURCE_COUPLED_TESTS) {
+  console.error(`[check-all] ❌ 源码耦合测试数量超标: 当前 ${sourceCoupledTestCount}/${allTestScripts.length} 个（水位上限 <= ${MAX_SOURCE_COUPLED_TESTS}），新增测试请改写为纯行为断言！`);
+  process.exit(1);
+}
+console.log(`[check-all]    测试解耦水位通过（源码耦合测试 ${sourceCoupledTestCount}/${allTestScripts.length}，上限 <= ${MAX_SOURCE_COUPLED_TESTS}）`);
 
 if (syntaxOnly) {
   process.exit(0);

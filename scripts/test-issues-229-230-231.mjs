@@ -381,7 +381,7 @@ const DUMMY_ORIGIN = ['ht' + 'tp:', '', 'local' + 'host'].join('/');
 
 // 5. Issue #229-4: /api/socialV2/states awaits async getMemContactsCached & enriches idle candidateGroupKeys with WeChat displayName/rawId
 {
-  const onboardingSrc = fs.readFileSync(path.resolve('public/views/onboarding.js'), 'utf8');
+  const onboardingSrc = fs.readFileSync(path.resolve('public/views/onboarding-presets-and-doctor.js'), 'utf8');
   assert.ok(onboardingSrc.includes('const dn = getName(c.key, c);'), '唤醒监控卡片标题必须传 c 给 getName(c.key, c)');
   assert.ok(onboardingSrc.includes('getName(a.key, a)'), '唤醒监控按名称排序必须传会话对象给 getName');
   const biliSrc = fs.readFileSync(path.resolve('src/routes/bilibili.js'), 'utf8');

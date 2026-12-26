@@ -8,10 +8,25 @@
  * - 提供异步 `queryStickerVectorScores(query, { timeoutMs })`（供 `/api/socialV2/sticker-list`）与
  *   同步零阻塞 `getStickerVectorScoresSync(query)`（供唤醒提示词热路径，未命中时后台预热）。
  */
+import crypto from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
 
 const MAX_QUERY_CACHE = 128;
+
+function stickerEmbeddingText(entry) {
+  if (!entry || typeof entry !== 'object') return '';
+  return [
+    entry.desc || entry.remark || '',
+    entry.localNote || entry.note || '',
+    entry.usage || '',
+    ...(Array.isArray(entry.tags) ? entry.tags : []),
+  ].filter(Boolean).join(' ').replace(/\s+/g, ' ').trim().slice(0, 240);
+}
+
+function hashTextShort(text) {
+  return crypto.createHash('sha1').update(String(text || ''), 'utf8').digest('hex').slice(0, 12);
+}
 
 function normalizeToFloat32(vec) {
   if (!Array.isArray(vec) || vec.length === 0) return null;
@@ -58,8 +73,10 @@ export function createStickerVectorIndex({
   let loadedModel = '';
   let loadedDim = 0;
   let loadedEntries = []; // [{ id: string, vec: Float32Array }]
+  let loadedHashes = new Map(); // id -> textHash
   const queryVecCache = new Map(); // cacheKey -> Float32Array
   const inFlight = new Map(); // cacheKey -> Promise<Float32Array | null>
+  let syncInFlight = null;
 
   function reloadIndexIfNeeded() {
     if (!filePath) return false;
@@ -100,6 +117,9 @@ export function createStickerVectorIndex({
       loadedModel = model;
       loadedDim = dim;
       loadedEntries = nextEntries;
+      loadedHashes = new Map(
+        raw?.hashes && typeof raw.hashes === 'object' ? Object.entries(raw.hashes) : [],
+      );
       return loadedEntries.length > 0;
     } catch (err) {
       log(`[sticker-vector] 读取表情向量索引失败，已静默降级: ${err?.message ?? err}`);
@@ -193,14 +213,104 @@ export function createStickerVectorIndex({
     return null;
   }
 
+  async function syncMissingStickerEmbeddings(entries = [], { maxPerRun = 20, timeoutMs = 2000 } = {}) {
+    if (!filePath || !Array.isArray(entries) || entries.length === 0) {
+      return { processed: 0, embedded: 0, skipped: 0, failed: 0 };
+    }
+    const cfg = typeof getCfg === 'function' ? getCfg() : {};
+    const activeModel = resolveActiveEmbeddingModel(cfg);
+    if (!activeModel || !semanticAux || typeof semanticAux.embedText !== 'function') {
+      return { processed: 0, embedded: 0, skipped: 0, failed: 0 };
+    }
+    if (syncInFlight) return syncInFlight;
+    const run = (async () => {
+      await Promise.resolve();
+      reloadIndexIfNeeded();
+        const existingItems = Object.create(null);
+        const existingHashes = Object.create(null);
+        if (loadedModel === activeModel && fs.existsSync(filePath)) {
+          try {
+            const disk = JSON.parse(fs.readFileSync(filePath, 'utf8'));
+            if (disk?.items && typeof disk.items === 'object' && !Array.isArray(disk.items)) {
+              Object.assign(existingItems, disk.items);
+            }
+            if (disk?.hashes && typeof disk.hashes === 'object') {
+              Object.assign(existingHashes, disk.hashes);
+            }
+          } catch {}
+        }
+        const limit = Math.max(1, Math.min(200, Number(maxPerRun) || 20));
+        const toEmbed = [];
+        let skipped = 0;
+        for (const e of entries) {
+          if (!e || e.disabled === true || !e.id) continue;
+          const text = stickerEmbeddingText(e);
+          if (!text) { skipped += 1; continue; }
+          const h = hashTextShort(text);
+          if (Array.isArray(existingItems[e.id]) && existingItems[e.id].length > 0 && existingHashes[e.id] === h) {
+            skipped += 1;
+            continue;
+          }
+          toEmbed.push({ id: String(e.id), text, hash: h });
+          if (toEmbed.length >= limit) break;
+        }
+        if (toEmbed.length === 0) {
+          return { processed: 0, embedded: 0, skipped, failed: 0 };
+        }
+        let embedded = 0;
+        let failed = 0;
+        for (const item of toEmbed) {
+          try {
+            const res = await semanticAux.embedText(item.text, {
+              timeoutMs: Math.max(200, Math.min(8000, Number(timeoutMs) || 2000)),
+            });
+            const vec = Array.isArray(res) ? res : (Array.isArray(res?.vector) ? res.vector : null);
+            if (Array.isArray(vec) && vec.length > 0) {
+              existingItems[item.id] = vec.map((n) => Number(Number(n).toFixed(6)) || 0);
+              existingHashes[item.id] = item.hash;
+              embedded += 1;
+            } else {
+              failed += 1;
+            }
+          } catch {
+            failed += 1;
+          }
+        }
+        if (embedded > 0) {
+          fs.mkdirSync(path.dirname(filePath), { recursive: true });
+          const tmp = `${filePath}.${process.pid}.${crypto.randomBytes(3).toString('hex')}.tmp`;
+          try {
+            fs.writeFileSync(tmp, JSON.stringify({
+              model: activeModel,
+              updatedAt: Date.now(),
+              items: existingItems,
+              hashes: existingHashes,
+            }), 'utf8');
+            fs.renameSync(tmp, filePath);
+          } finally {
+            try { if (fs.existsSync(tmp)) fs.unlinkSync(tmp); } catch {}
+          }
+          loadedSig = '';
+          reloadIndexIfNeeded();
+        }
+        return { processed: toEmbed.length, embedded, skipped, failed };
+    })().finally(() => {
+      if (syncInFlight === run) syncInFlight = null;
+    });
+    syncInFlight = run;
+    return run;
+  }
+
   return {
     queryStickerVectorScores,
     getStickerVectorScoresSync,
+    syncMissingStickerEmbeddings,
     clearCache: () => {
       queryVecCache.clear();
       inFlight.clear();
       loadedSig = '';
       loadedEntries = [];
+      loadedHashes.clear();
     },
   };
 }

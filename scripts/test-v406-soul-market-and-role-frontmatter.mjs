@@ -7,6 +7,8 @@ import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
+import { installSplitSourceTestShim } from './helpers/split-source-test-shim.mjs';
+installSplitSourceTestShim(path.resolve(import.meta.dirname, '..'));
 import zlib from 'node:zlib';
 import { createHash } from 'node:crypto';
 import { fileURLToPath } from 'node:url';

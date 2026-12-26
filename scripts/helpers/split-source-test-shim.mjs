@@ -29,6 +29,21 @@ const COMPANION_MODULES = Object.freeze({
       'src/trpg/store-and-sheets.js',
     ],
   },
+  'src/bili-client.js': {
+    before: [
+      'src/bili/helpers-and-wbi.js',
+    ],
+  },
+  'src/douyin-cdp.js': {
+    before: [
+      'src/douyin/cdp-helpers-and-capture.js',
+    ],
+  },
+  'src/remote-task-runner.js': {
+    before: [
+      'src/remote-task/command-and-prompt.js',
+    ],
+  },
   'src/extensions-loader.js': {
     after: [
       'src/extensions/loader-helpers.js',
@@ -140,7 +155,13 @@ const COMPANION_MODULES = Object.freeze({
   },
   'public/views/onboarding.js': {
     after: [
+      'public/views/onboarding-presets-and-doctor.js',
       'public/views/onboarding-wechat.js',
+    ],
+  },
+  'public/styles/components.css': {
+    after: [
+      'public/styles/components-sections.css',
     ],
   },
 });
