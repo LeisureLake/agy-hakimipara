@@ -8,6 +8,7 @@ import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { Client } from '@modelcontextprotocol/sdk/client/index.js';
 import { StdioClientTransport } from '@modelcontextprotocol/sdk/client/stdio.js';
+import { createNcmTogetherRoutes } from '../src/routes/ncm-together.js';
 import { createSocialV2CoreRoutes } from '../src/routes/social-v2-core.js';
 import { createSnapshotAndNoticesRuntime } from '../src/bridge/social-v2-snapshot-and-notices.js';
 
@@ -214,4 +215,120 @@ test('media tools describe the existing CLI binding only for a bound session', a
       assert.equal(new URLSearchParams(requests.at(-1).search).get('key'), key);
     }
   }
+});
+
+
+test('#294: real MCP NCM tools bind owner/desktop identity and isolate non-owner room state', async t => {
+  const dir = mkdtempSync(join(tmpdir(), 'hakimi-ncm-294-'));
+  const config = join(dir, 'config.json');
+  const desktopFile = join(dir, 'state', 'desktop-owner-token');
+  mkdirSync(join(dir, 'state'));
+  const desktopToken = 'test-desktop-ncm-owner';
+  const ownerKey = 'qq:private:123456';
+  const friendKey = 'qq:private:123457';
+  const wxKey = 'wechat:private:123458';
+  const wxOwnerToken = 'test-wx-owner';
+  const ownerToken = 'test-qq-owner';
+  const friendToken = 'test-qq-friend';
+  const tokens = new Map([
+    [ownerToken, { valid: true, kind: 'qq-owner', key: ownerKey }],
+    [wxOwnerToken, { valid: true, kind: 'qq-owner', key: wxKey }],
+    [friendToken, { valid: true, kind: 'qq-other', key: friendKey }],
+  ]);
+  const requests = [], effects = [];
+  let nonOwnerActive = false;
+  const ctx = {
+    cfg: { ncm: { enabled: true }, socialV2: {} },
+    canonicalV2Key: k => /^private:/.test(k) ? 'qq:' + k : k,
+    resolveAgentTokenIdentity: tok => tokens.get(tok) || { valid: false },
+    agentTokenOk: (k, tok) => tokens.get(tok)?.key === k,
+    isOwnerChatSessionKey: k => [ownerKey, wxKey].includes(k),
+    isCliProcessIdentityBound: () => true, // mode alone is never authentication
+    verifyDesktopOwnerCall: req => req.headers['x-desktop-token'] === desktopToken
+      && !req.headers['x-agent-self-key'] && !nonOwnerActive,
+    ncmTogether: {
+      getStatusSnapshot: async () => { effects.push('status'); return { room: {}, account: { nickname: 'mock' } }; },
+      createOrJoinRoom: async () => { effects.push('join'); return { ok: true }; },
+      controlQueue: async ({ action }) => { effects.push(action); return { ok: true }; },
+      getState: () => ({ room: { songId: 'current' } }),
+      getCurrentPositionSec: () => 42,
+      getLyricsWindowAt: async (songId, sec) => { effects.push(['lyrics', songId, sec]); return {}; },
+      prepareTrackForListening: async id => { effects.push(['prepare', id]); return { ok: true }; },
+      saveSongCard: id => { effects.push(['save', id]); return { ok: true }; },
+      resolveLinkFromText: async () => ({}),
+    },
+  };
+  const route = createNcmTogetherRoutes(ctx);
+  const server = createServer(async (req, res) => {
+    const sendJson = (data, code = 200) => res.writeHead(code, { 'content-type': 'application/json' }).end(JSON.stringify(data));
+    let raw = '';
+    for await (const chunk of req) raw += chunk;
+    const body = JSON.parse(raw || '{}');
+    requests.push({ headers: req.headers, body });
+    try {
+      await route(req, res, new URL(req.url, 'http://localhost'), { readBody: async () => body, sendJson });
+    } catch (e) { sendJson({ ok: false, error: e.message }, 500); }
+  });
+  server.listen(0, '127.0.0.1');
+  await once(server, 'listening');
+  writeFileSync(config, JSON.stringify({
+    consolePort: server.address().port, mode: 'reserved2', ownerQQ: '123456',
+    wechat: { ownerWechatId: '123458' }, ncm: { enabled: true, exposeInClientLs: true },
+    socialV2: { enabled: true, tools: {} },
+  }));
+  writeFileSync(desktopFile, desktopToken);
+  t.after(async () => {
+    server.closeAllConnections();
+    await new Promise(resolve => server.close(resolve));
+    unlinkSync(config); unlinkSync(desktopFile); rmdirSync(join(dir, 'state')); rmdirSync(dir);
+  });
+  async function connect(profile, self = '', binding = '') {
+    const client = new Client({ name: 'ncm-auth-test', version: '1' }, { capabilities: {} });
+    const transport = new StdioClientTransport({
+      command: process.execPath, args: [fileURLToPath(new URL('../src/mcp-onebot-safe.js', import.meta.url))],
+      env: { QQ_CAT_DATA_DIR: dir, QQ_MCP_PROFILE: profile, QQ_BRIDGE_SELF_KEY: self,
+        QQ_BRIDGE_AGENT_TOKEN: binding, QQ_MCP_ALLOWED_CATEGORIES: 'music' },
+      stderr: 'ignore',
+    });
+    await client.connect(transport);
+    t.after(() => client.close());
+    const list = await client.listTools();
+    assert.ok(list.tools.some(tool => tool.name === 'ncm_room_status'));
+    assert.ok(!JSON.stringify(list).includes(desktopToken));
+    return (name, args = {}) => client.callTool({ name, arguments: args });
+  }
+  const clientLs = await connect('client_ls_slim');
+  for (const [name, extra] of [
+    ['ncm_room_join', {}], ['ncm_room_status', {}], ['ncm_queue_control', { action: 'next' }],
+    ['ncm_get_lyrics', {}], ['ncm_analyze_track', { songId: 'mock-song' }],
+  ]) {
+    assert.ok(!(await clientLs(name, { ...extra, token: ownerToken })).isError, name);
+    assert.equal(requests.at(-1).headers['x-agent-token'], ownerToken);
+    assert.equal(requests.at(-1).headers['x-desktop-token'], undefined);
+  }
+  assert.ok(!(await clientLs('ncm_room_status', { token: wxOwnerToken, key: wxKey })).isError);
+  assert.ok(!(await clientLs('ncm_room_status')).isError, 'verified desktop needs no explicit key/token');
+  assert.equal(requests.at(-1).headers['x-desktop-token'], desktopToken);
+  nonOwnerActive = true;
+  const before = effects.length;
+  assert.ok((await clientLs('ncm_room_status')).isError, 'desktop credentials must not bypass an active non-owner turn');
+  assert.ok((await clientLs('ncm_room_status', { token: 'invalid' })).isError);
+  assert.ok((await clientLs('ncm_room_status', { token: ownerToken, key: friendKey })).isError);
+  assert.ok((await clientLs('ncm_room_status', { token: friendToken })).isError);
+  assert.ok((await clientLs('ncm_room_join', { token: friendToken })).isError);
+  assert.ok((await clientLs('ncm_queue_control', { token: friendToken, action: 'next' })).isError);
+  assert.ok((await clientLs('ncm_get_lyrics', { token: friendToken })).isError);
+  assert.ok((await clientLs('ncm_analyze_track', { token: friendToken })).isError);
+  assert.ok((await clientLs('ncm_analyze_track', { token: friendToken, action: 'save_card', songId: 'mock' })).isError);
+  assert.ok((await clientLs('ncm_analyze_track', { token: friendToken, url: 'not-a-song' })).isError);
+  assert.equal(effects.length, before, 'denied operations must have no side effects');
+  assert.ok(!(await clientLs('ncm_get_lyrics', { token: friendToken, songId: 'mock' })).isError);
+  assert.deepEqual(effects.at(-1), ['lyrics', 'mock', 0]);
+  const cli = await connect('full', ownerKey, ownerToken);
+  assert.ok(!(await cli('ncm_room_status')).isError, 'bound CLI omits both key and token');
+  assert.equal(requests.at(-1).headers['x-agent-token'], ownerToken);
+  assert.equal(requests.at(-1).body.key, ownerKey);
+  const n = requests.length;
+  assert.ok((await cli('ncm_room_status', { key: wxKey })).isError);
+  assert.equal(requests.length, n, 'bound process cannot escape its session');
 });

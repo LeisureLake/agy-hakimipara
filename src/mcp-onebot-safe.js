@@ -950,6 +950,12 @@ export const registeredTools = new Map();
         }
       }
       catch (error) { return { content: [{ type: 'text', text: `参数错误：${error.message}` }], isError: true }; }
+      // NCM keys are optional on an authenticated bound CLI process. Fill
+      // only an omitted key from the process binding, never a mismatched key.
+      if (name.startsWith('ncm_') && SELF_KEY_PRESERVED && BOUND_AGENT_TOKEN_ENV
+        && (canonicalArgs.key === undefined || canonicalArgs.key === '')) {
+        canonicalArgs.key = SELF_KEY_PRESERVED;
+      }
       if (SHARED_MEMORY_KEY_TOOLS.has(name)) {
         const denial = sharedMemoryKeyGuard(canonicalArgs?.key);
         if (denial) return { content: [{ type: 'text', text: denial }], isError: true };

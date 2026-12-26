@@ -1,4 +1,4 @@
-import { verifyAgentRouteAuth } from './route-guards.js';
+import { checkLoopbackRequest, verifyAgentRouteAuth } from './route-guards.js';
 /**
  * 网易云音乐「一起听」与高潮试听 HTTP 路由模块 (src/routes/ncm-together.js)
  */
@@ -14,7 +14,7 @@ export function createNcmTogetherRoutes(ctx) {
       || ((opts) => import('../client-ls-runner.js').then((m) => m.refreshClientLsOnebotMcp?.(opts)));
     void Promise.resolve().then(() => refresh({ log: ctx.log })).catch(() => {});
   }
-  return async function handleNcmTogetherRoute(req, res, url, { readBody, sendJson }) {
+  return async function handleNcmTogetherRoute(req, res, url, { readBody, sendJson, isLoopback }) {
     if (!url.pathname.startsWith('/api/ncm/')) return false;
     const mgr = ctx.domains?.media?.ncmTogether ?? ctx.ncmTogether;
     if (!mgr) {
@@ -205,9 +205,41 @@ export function createNcmTogetherRoutes(ctx) {
           return true;
         }
       }
-      const ncmAuth = verifyAgentRouteAuth(req, ctx, { key });
+      // The desktop MCP legitimately uses x-agent-call without a session token,
+      // but a client-ls conversation may use that same process. Verify the
+      // desktop credential (including the active non-owner turn guard), never
+      // treat an unbound agent as the owner merely because CLI mode is active.
+      const hasToken = req.headers['x-agent-token'] !== undefined;
+      const hasResolver = typeof ctx.resolveAgentTokenIdentity === 'function';
+      const desktopOwner = !hasToken && req.headers['x-agent-call'] !== undefined
+        && checkLoopbackRequest(req, isLoopback) && typeof ctx.verifyDesktopOwnerCall === 'function' && ctx.verifyDesktopOwnerCall(req);
+      const ncmAuth = desktopOwner ? { ok: true, canonicalKey: key }
+        : hasResolver && !hasToken && req.headers['x-agent-call'] !== undefined
+          ? { ok: false, error: '请提供当前会话 key/token 或经验证的桌面身份', status: 403 }
+          : verifyAgentRouteAuth(req, ctx, { key });
       if (!ncmAuth.ok) {
         sendJson({ ok: false, error: ncmAuth.error }, ncmAuth.status || 403);
+        return true;
+      }
+      if (desktopOwner && key && !ctx.isOwnerChatSessionKey?.(key)) {
+        sendJson({ ok: false, error: '桌面调用不得使用非主人会话 key' }, 403);
+        return true;
+      }
+      const ident = hasToken && hasResolver ? ctx.resolveAgentTokenIdentity(hdrTok) : null;
+      if (hasToken && hasResolver && !ident?.valid) {
+        sendJson({ ok: false, error: '会话令牌无效或已过期' }, 403);
+        return true;
+      }
+      const isOwner = !hasResolver || desktopOwner || ident?.kind === 'qq-owner'
+        || ident?.kind === 'bili-owner-dm' || (!hasToken && ctx.isConsoleAdminRequest?.(req));
+      // A group or friend's session may look up an explicitly identified song,
+      // but not access the owner's current room/account or alter global state.
+      const publicLookup = (url.pathname === '/api/ncm/agent/queue' && String(body?.action || '').trim().toLowerCase() === 'search')
+        || (url.pathname === '/api/ncm/agent/lyrics' && String(body?.songId || '').trim())
+        || (url.pathname === '/api/ncm/agent/analyze' && String(body?.action || 'prepare').trim() === 'prepare'
+          && String(body?.songId || body?.url || '').trim());
+      if (!isOwner && !publicLookup) {
+        sendJson({ ok: false, error: '网易云房间与全局状态仅主人私聊或经验证的桌面端可用' }, 403);
         return true;
       }
 
@@ -246,7 +278,7 @@ export function createNcmTogetherRoutes(ctx) {
             sendJson({ ok: false, error: '当前没有播放中的歌曲，也未提供 songId' }, 400);
             return true;
           }
-          const pos = body?.positionSec !== undefined ? Number(body.positionSec) : mgr.getCurrentPositionSec();
+          const pos = body?.positionSec !== undefined ? Number(body.positionSec) : (isOwner ? mgr.getCurrentPositionSec() : 0);
           const win = await mgr.getLyricsWindowAt(songId, pos);
           sendJson({ ok: true, songId, positionSec: pos, ...win });
           return true;
@@ -263,7 +295,7 @@ export function createNcmTogetherRoutes(ctx) {
             const parsed = await mgr.resolveLinkFromText(String(body.url));
             songId = parsed?.songId || '';
           }
-          if (!songId) songId = String(mgr.getState()?.room?.songId || '').trim();
+          if (!songId && isOwner) songId = String(mgr.getState()?.room?.songId || '').trim();
           if (!songId) {
             sendJson({ ok: false, error: '请提供 songId 或网易云歌曲链接' }, 400);
             return true;

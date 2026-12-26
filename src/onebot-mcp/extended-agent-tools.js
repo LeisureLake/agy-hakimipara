@@ -831,7 +831,7 @@ server.tool(
 
 server.tool(
   'ncm_room_status',
-  '查询当前网易云小号登录态、「一起听」房间实时曲目、当前播放秒数、当前句前后同步歌词以及本机客户端状态（只读）。',
+  '查询当前网易云小号登录态、「一起听」房间实时曲目、当前播放秒数、当前句前后同步歌词以及本机客户端状态（只读；仅主人私聊或桌面端）。',
   {
     key: z.string().optional().describe('当前会话 key（client-ls / 非 agy-cli 模式下请透传目标会话 key）'),
     token: z.string().optional().describe('当前会话令牌（client-ls / 非 agy-cli 模式下请透传会话令牌）'),
@@ -860,8 +860,8 @@ server.tool(
     query: z.string().optional().describe('action 为 search / add / next 时可选：搜歌关键词（如“夏夜晚风 伍佰”）或网易云歌曲链接'),
     songId: z.union([z.string(), z.number()]).optional().describe('action 为 add / next / search 时可选：指定网易云纯数字 songId'),
     playMode: z.string().optional().describe('action="mode" 时必填：ORDER_LOOP（兼容 LIST_LOOP）/ SINGLE_LOOP / RANDOM'),
-    key: z.string().optional().describe('可选：当前会话 key'),
-    token: z.string().optional().describe('可选：当前会话令牌'),
+    key: z.string().optional().describe('当前会话 key（client-ls 聊天须透传；绑定 CLI 或桌面端可省略）'),
+    token: z.string().optional().describe('当前会话令牌（client-ls 聊天须透传；绑定 CLI 或桌面端可省略）'),
   },
   async ({ action, query = '', songId = '', playMode = '', key = '', token = '' }) => {
     try {
@@ -889,10 +889,10 @@ server.tool(
   'ncm_get_lyrics',
   '读取网易云当前播放歌曲或指定 songId 在某个播放秒数附近的逐字/LRC 歌词窗口（只读）。',
   {
-    songId: z.union([z.string(), z.number()]).optional().describe('可选：网易云 songId；留空默认取当前一起听房间正在播放的歌曲'),
-    positionSec: z.number().min(0).optional().describe('可选：定位秒数；留空默认取当前房间实时播放进度'),
-    key: z.string().optional().describe('可选：当前会话 key'),
-    token: z.string().optional().describe('可选：当前会话令牌'),
+    songId: z.union([z.string(), z.number()]).optional().describe('可选：网易云 songId；留空默认取当前一起听房间正在播放的歌曲（仅主人）'),
+    positionSec: z.number().min(0).optional().describe('可选：定位秒数；主人留空默认取当前房间实时播放进度，其他会话默认 0 秒'),
+    key: z.string().optional().describe('当前会话 key（client-ls 聊天须透传；绑定 CLI 或桌面端可省略）'),
+    token: z.string().optional().describe('当前会话令牌（client-ls 聊天须透传；绑定 CLI 或桌面端可省略）'),
   },
   async ({ songId, positionSec, key = '', token = '' } = {}) => {
     try {
@@ -915,9 +915,9 @@ server.tool(
 
 server.tool(
   'ncm_analyze_track',
-  '解析网易云歌曲（传 songId 或链接）获取完整整首/指定时长音频与歌词，或将收听后的结构化听感卡片按 Song ID 永久缓存（已缓存曲目直接返回卡片+歌词，0 音频消耗）。当返回 audioFilePath 时请调用 read_file(Path=audioFilePath) 原生收听，随后调用 action="save_card" 保存听感卡片。',
+  '解析网易云歌曲（传 songId 或链接）获取完整整首/指定时长音频与歌词，或将收听后的结构化听感卡片按 Song ID 永久缓存（已缓存曲目直接返回卡片+歌词，0 音频消耗）。当返回 audioFilePath 时请调用 read_file(Path=audioFilePath) 原生收听，主人或桌面端随后调用 action="save_card" 保存听感卡片。',
   {
-    action: z.enum(['prepare', 'save_card']).optional().describe('prepare=解析歌曲/拉取缓存或整首/指定时长收听音频（默认）；save_card=保存收听后的结构化听感卡片'),
+    action: z.enum(['prepare', 'save_card']).optional().describe('prepare=解析歌曲/拉取缓存或整首/指定时长收听音频（默认）；save_card=保存收听后的结构化听感卡片（仅主人或桌面端）'),
     songId: z.union([z.string(), z.number()]).optional().describe('网易云 songId（prepare 时可留空取当前房间歌曲；save_card 时必填）'),
     url: z.string().optional().describe('prepare 时可选：网易云歌曲链接或 163cn.tv 短链'),
     clipSec: z.number().int().min(0).max(1800).optional().describe('prepare 时可选：收听时长秒数（0 表示不设限收听整首，或填 15~1800 秒；不填按控制台设置）'),
@@ -934,8 +934,8 @@ server.tool(
       highlights: z.string().optional().describe('highlight 的兼容别名'),
       summary: z.string().optional().describe('一句话听感总结'),
     }).optional().describe('action="save_card" 时传入结构化听感卡片'),
-    key: z.string().optional().describe('可选：当前会话 key'),
-    token: z.string().optional().describe('可选：当前会话令牌'),
+    key: z.string().optional().describe('当前会话 key（client-ls 聊天须透传；绑定 CLI 或桌面端可省略）'),
+    token: z.string().optional().describe('当前会话令牌（client-ls 聊天须透传；绑定 CLI 或桌面端可省略）'),
   },
   async ({ action = 'prepare', songId, url = '', clipSec, card, key = '', token = '' } = {}) => {
     try {
