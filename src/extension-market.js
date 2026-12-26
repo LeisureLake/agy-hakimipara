@@ -29,6 +29,8 @@ import {
   FALLBACK_MODULE_ID,
   normalizeCapabilities,
   normalizeExtensionModule,
+  normalizeMarketMetadata,
+  registryMarketMetadata,
 } from './extension-modules.js';
 import { MARKET_SOURCE_FILE } from './extensions-loader.js';
 import { createExtensionPublisher, normalizeLocalExtensionInput } from './extension-publisher.js';
@@ -53,6 +55,37 @@ const INDEX_TTL_MS = 5 * 60_000;
 const INDEX_MAX_AGE_MS = 60 * 60_000; // 仅远端目录浏览可短暂使用旧索引
 const INDEX_REFRESH_BACKOFF_MS = 30_000;
 const RETRY_MS = 800;
+
+// URL 只标识清单里的图片，不接受请求方指定的文件路径。
+function previewKey(entry, rel) {
+  return crypto.createHash('sha256')
+    .update(JSON.stringify([entry.id, entry.version, entry.sha256, entry.fileName, rel])).digest('hex');
+}
+
+function previewOptions(source, entry, allowRemote) {
+  return {
+    allowRemote,
+    resolveLocal: (rel) => `/api/extensions/market/preview-image?source=${source}&id=${encodeURIComponent(entry.id)}&key=${previewKey(entry, rel)}`,
+  };
+}
+
+function declaredImages({ icon, screenshots = [], previewChat = [] }) {
+  return [icon, ...screenshots, ...previewChat.map((msg) => msg.image)]
+    .filter((src) => src && !/^https:/i.test(src));
+}
+
+function regularFile(root, rel) {
+  if (!safeZipPath(rel) || rel.includes(':')) return null;
+  let file = root;
+  let stat;
+  for (const part of rel.split('/')) {
+    if (/[. ]$/.test(part)) return null;
+    file = path.join(file, part);
+    stat = fs.lstatSync(file, { throwIfNoEntry: false });
+    if (!stat || stat.isSymbolicLink()) return null;
+  }
+  return stat?.isFile() && isInsideDir(root, file) ? { path: file, stat } : null;
+}
 
 function isPlainObject(v) {
   return Boolean(v) && typeof v === 'object' && !Array.isArray(v);
@@ -174,6 +207,7 @@ export function createExtensionMarket({
     return {
       sourceMode: mode,
       registryUrl: customUrl,
+      allowRemoteImages: raw.allowRemoteImages !== false,
       activeUrl,
       hasLocalCatalog: Boolean(resolvedLocalCatalogDir && fs.existsSync(path.join(resolvedLocalCatalogDir, 'index.json'))),
       defaultGithubUrl: DEFAULT_GITHUB_REGISTRY_URL,
@@ -181,7 +215,7 @@ export function createExtensionMarket({
     };
   }
 
-  function updateMarketConfig({ sourceMode, registryUrl } = {}) {
+  function updateMarketConfig({ sourceMode, registryUrl, allowRemoteImages } = {}) {
     const prev = getMarketConfig();
     const nextMode = sourceMode !== undefined
       ? (VALID_SOURCE_MODES.includes(sourceMode) ? sourceMode : null)
@@ -203,7 +237,10 @@ export function createExtensionMarket({
     if (nextMode === 'custom' && !nextUrl) {
       return { ok: false, status: 400, error: '切换到「自定义源」时必须填写有效的索引 URL' };
     }
-    const persisted = { sourceMode: nextMode, registryUrl: nextUrl };
+    if (allowRemoteImages !== undefined && typeof allowRemoteImages !== 'boolean') {
+      return { ok: false, status: 400, error: '外部图片开关须为布尔值' };
+    }
+    const persisted = { sourceMode: nextMode, registryUrl: nextUrl, allowRemoteImages: allowRemoteImages ?? prev.allowRemoteImages };
     if (typeof saveMarketConfig === 'function') {
       saveMarketConfig(persisted);
     }
@@ -220,6 +257,71 @@ export function createExtensionMarket({
     } catch {
       return null;
     }
+  }
+
+  function extensionFolder(rec) {
+    if (rec.isDirectory === false) return '';
+    const folder = rec.isDirectory && typeof rec.fileName === 'string' ? rec.fileName.split(/[\\/]/)[0] : rec.id;
+    return safeZipPath(folder) && !/[:/]|[. ]$/.test(folder) ? folder : '';
+  }
+
+  function localMarketMetadata(rec, options) {
+    const metadata = normalizeMarketMetadata(rec, options);
+    const folder = extensionFolder(rec);
+    if (!folder || Object.values(metadata).every((value) => value.length)) return metadata;
+    // 加载器的公开记录不一定包含预览。仅读取扩展根目录下的普通清单文件。
+    try {
+      const dir = dirOf(folder);
+      if (!fs.lstatSync(dir, { throwIfNoEntry: false })?.isDirectory()) return metadata;
+      const file = path.join(dir, 'extension.json');
+      const stat = fs.lstatSync(file, { throwIfNoEntry: false });
+      if (!stat?.isFile() || stat.size > 1024 * 1024) return metadata;
+      const manifest = JSON.parse(fs.readFileSync(file, 'utf8').replace(/^\uFEFF/, ''));
+      if (manifest?.id && manifest.id !== rec.id) return metadata;
+      for (const [key, value] of Object.entries(normalizeMarketMetadata(manifest, options))) {
+        if (!metadata[key].length) metadata[key] = value;
+      }
+    } catch {
+      // 本地清单损坏或正在热重载，仍可展示已加载的记录。
+    }
+    return metadata;
+  }
+
+  // 仅随当前索引缓存最近一个已校验的本地包，避免 MCP 逐块读取时重复解压。
+  function catalogImage(cached, entry, rel) {
+    const file = regularFile(resolvedLocalCatalogDir, entry.path);
+    if (!file || !file.path.endsWith('.zip') || file.stat.size > MAX_ZIP_BYTES) return null;
+    const { stat } = file;
+    const stamp = [stat.ino, stat.size, stat.mtimeMs, stat.ctimeMs].join(':');
+    if (cached.previewPackage?.entry !== entry || cached.previewPackage.stamp !== stamp) {
+      const bytes = fs.readFileSync(file.path);
+      if (crypto.createHash('sha256').update(bytes).digest('hex') !== entry.sha256) return null;
+      const files = readZipBuffer(bytes);
+      const manifest = JSON.parse(files.get('extension.json').toString('utf8').replace(/^\uFEFF/, ''));
+      if (manifest.id !== entry.id || manifest.version !== entry.version) return null;
+      const images = new Map();
+      for (const name of declaredImages(registryMarketMetadata(manifest, { files }))) images.set(name, files.get(name));
+      cached.previewPackage = { entry, stamp, images };
+    }
+    const buffer = cached.previewPackage.images.get(rel);
+    return buffer ? { buffer } : null;
+  }
+
+  function getPreviewImage({ source, id, key }) {
+    if (!id || !/^[\w.-]+$/.test(id) || !/^[a-f0-9]{64}$/.test(key)) return null;
+    const { config, cached } = currentIndexState();
+    const loaded = cached?.loaded;
+    const catalog = source === 'catalog';
+    if (catalog ? loaded?.origin !== 'local' : source !== 'installed') return null;
+    const entry = (catalog ? loaded.index.modules : extensionManager.list())?.find((rec) => rec?.id === id);
+    if (!entry) return null;
+    const options = { allowRemote: config.allowRemoteImages };
+    const metadata = catalog ? normalizeMarketMetadata(entry, options) : localMarketMetadata(entry, options);
+    const rel = declaredImages(metadata).find((name) => previewKey(entry, name) === key);
+    if (!rel) return null;
+    if (catalog) return catalogImage(cached, entry, rel);
+    const folder = extensionFolder(entry);
+    return folder ? regularFile(extDir(), `${folder}/${rel}`) : null;
   }
 
   function hasAnyExtensionTarget(id) {
@@ -286,6 +388,7 @@ export function createExtensionMarket({
     const key = `${config.sourceMode}:${config.activeUrl}`;
     if (indexState?.key !== key
       || indexState.config.registryUrl !== config.registryUrl
+      || indexState.config.allowRemoteImages !== config.allowRemoteImages
       || indexState.config.hasLocalCatalog !== config.hasLocalCatalog) {
       indexState = { key, config, cached: null, pending: null, retryAt: 0 };
     }
@@ -360,7 +463,8 @@ export function createExtensionMarket({
     return '';
   }
 
-  function formatEntry(index, rawEntry, installedMap) {
+  function formatEntry(loaded, rawEntry, installedMap) {
+    const { index, config, origin } = loaded;
     const modNorm = normalizeExtensionModule(rawEntry.module);
     const caps = normalizeCapabilities(rawEntry.capabilities);
     const src = readSource(rawEntry.id);
@@ -388,6 +492,9 @@ export function createExtensionMarket({
       rawModule: modNorm.rawModule,
       fellBackToOperations: modNorm.fellBack,
       tags: Array.isArray(rawEntry.tags) ? rawEntry.tags.slice(0, 10) : [],
+      ...normalizeMarketMetadata(rawEntry, origin === 'local'
+        ? previewOptions('catalog', rawEntry, config.allowRemoteImages)
+        : { allowRemote: config.allowRemoteImages, resolveLocal: () => '' }),
       capabilities: caps,
       capabilityDetails: caps.map((c) => EXTENSION_CAPABILITIES[c]).filter(Boolean),
       api: Number(rawEntry.api ?? 1) || 1,
@@ -419,13 +526,16 @@ export function createExtensionMarket({
 
     const entries = (Array.isArray(index.modules) ? index.modules : [])
       .filter((e) => e && ID_RE.test(String(e.id || '')))
-      .map((e) => formatEntry(index, e, installedMap));
+      .map((e) => formatEntry(loaded, e, installedMap));
 
     const knownIds = new Set(entries.map((e) => e.id));
     const delisted = [];
+    const localExtensions = [];
     for (const rec of currentInstalled) {
-      if (knownIds.has(rec.id)) continue;
-      const src = readSource(rec.id);
+      const src = knownIds.has(rec.id) ? null : readSource(rec.id);
+      if (!src && rec.source === 'market') continue;
+      const metadata = localMarketMetadata(rec, previewOptions('installed', rec, loaded.config.allowRemoteImages));
+      if (rec.source !== 'market') localExtensions.push({ ...rec, ...metadata });
       if (!src) continue;
       const modNorm = normalizeExtensionModule(rec.module);
       delisted.push({
@@ -441,6 +551,7 @@ export function createExtensionMarket({
         rawModule: modNorm.module,
         fellBackToOperations: false,
         tags: rec.tags || [],
+        ...metadata,
         capabilities: rec.capabilities || [],
         capabilityDetails: (rec.capabilities || []).map((c) => EXTENSION_CAPABILITIES[c]).filter(Boolean),
         api: rec.api || 1,
@@ -480,7 +591,6 @@ export function createExtensionMarket({
       if (item.update && !item.blocked) bucket.updatable += 1;
     }
 
-    const localExtensions = currentInstalled.filter((rec) => rec.source !== 'market');
     const requestedMod = module ? normalizeExtensionModule(module) : null;
 
     return {
@@ -732,7 +842,7 @@ export function createExtensionMarket({
 
     const currentInstalled = extensionManager.list();
     const installedMap = new Map(currentInstalled.map((item) => [item.id, item]));
-    const entry = formatEntry(index, rawEntry, installedMap);
+    const entry = formatEntry(loaded, rawEntry, installedMap);
 
     if (entry.foreign) {
       return {
@@ -822,7 +932,7 @@ export function createExtensionMarket({
     const skipped = [];
     for (const rawEntry of Array.isArray(index.modules) ? index.modules : []) {
       if (!rawEntry || !ID_RE.test(String(rawEntry.id || ''))) continue;
-      const entry = formatEntry(index, rawEntry, installedMap);
+      const entry = formatEntry(loaded, rawEntry, installedMap);
       if (!entry.installed || !entry.update) continue;
       if (entry.blocked) {
         skipped.push({ id: entry.id, name: entry.name, message: entry.blocked });
@@ -1192,6 +1302,7 @@ export function createExtensionMarket({
     getMarketConfig,
     updateMarketConfig,
     list,
+    getPreviewImage,
     install,
     installLocal,
     updateAll,

@@ -118,6 +118,10 @@ function detectStickerMime(buf) {
   return 'application/octet-stream';
 }
 
+function detectMarketImageMime(buf) {
+  return detectStickerMime(buf) === 'image/gif' ? 'image/gif' : detectRefImageMime(buf);
+}
+
 function classifyStickerOrigin(entry) {
   if (isBuiltinStickerEntry(entry)) return 'builtin';
   if (entry?.source === 'qq' || !String(entry?.id || '').startsWith('local:')) return 'qq';
@@ -479,6 +483,31 @@ export function createExtensionsAndStickersRoutes(ctx) {
           }
           return true;
         }
+        if (req.method === 'GET' && url.pathname === '/api/extensions/market/preview-image') {
+          const source = url.searchParams.get('source');
+          const id = url.searchParams.get('id');
+          const key = url.searchParams.get('key');
+          try {
+            const image = extensionMarket.getPreviewImage({ source, id, key });
+            if (image?.path) {
+              await sendImageFile({
+                req, res, url, sendJson, id, path: image.path, expectedStat: image.stat, asJson: true,
+                maxBytes: MAX_REF_IMAGE_BYTES, detectMime: detectMarketImageMime,
+              });
+              return true;
+            }
+            const buffer = image?.buffer;
+            const mimeType = buffer?.length <= MAX_REF_IMAGE_BYTES && detectMarketImageMime(buffer);
+            if (mimeType) {
+              sendChunkableImageJson({ url, sendJson, id, buffer, mimeType });
+              return true;
+            }
+          } catch {
+            // 资源可能在热重载或切换目录时消失，响应中不暴露本地路径。
+          }
+          sendJson({ ok: false, error: '预览图片不可用' }, 404);
+          return true;
+        }
         if (req.method === 'GET' && url.pathname === '/api/extensions/market/progress') {
           sendJson({ ok: true, progress: extensionMarket.getProgress() });
           return true;
@@ -492,6 +521,7 @@ export function createExtensionsAndStickersRoutes(ctx) {
           const res = extensionMarket.updateMarketConfig({
             sourceMode: body?.sourceMode,
             registryUrl: body?.registryUrl,
+            allowRemoteImages: body?.allowRemoteImages,
           });
           sendJson(res, res.ok ? 200 : (res.status || 400));
           return true;

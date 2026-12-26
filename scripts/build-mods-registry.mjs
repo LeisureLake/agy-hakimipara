@@ -12,7 +12,7 @@ import crypto from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { normalizeCapabilities, normalizeExtensionModule } from '../src/extension-modules.js';
+import { normalizeCapabilities, normalizeExtensionModule, registryMarketMetadata } from '../src/extension-modules.js';
 import { MARKET_SCHEMA_VERSION, createZipBuffer } from '../src/extension-market.js';
 import { checkAllExtensionPackages } from './market-check.mjs';
 
@@ -222,6 +222,7 @@ export async function buildModsRegistry({
 
   const expectedZipNames = new Set();
   const modules = [];
+  const localModules = [];
   const zipBuffers = new Map();
   const sourceFilesByExt = new Map();
 
@@ -242,7 +243,7 @@ export async function buildModsRegistry({
     sourceFilesByExt.set(manifest.id, files);
 
     const prevEntry = prevById.get(manifest.id);
-    modules.push({
+    const entry = {
       id: manifest.id,
       name: String(manifest.name || manifest.id),
       version: String(manifest.version || '1.0.0'),
@@ -262,7 +263,10 @@ export async function buildModsRegistry({
       sha256,
       sizeBytes: zipBuf.length,
       publishedAt: String(manifest.publishedAt || prevEntry?.publishedAt || publishedAt),
-    });
+    };
+    const fileMap = new Map(files);
+    modules.push({ ...entry, ...registryMarketMetadata(manifest, { files: fileMap, assetsBase }) });
+    localModules.push({ ...entry, ...registryMarketMetadata(manifest, { files: fileMap }) });
   }
 
   for (const ent of fs.readdirSync(pkgRoot, { withFileTypes: true })) {
@@ -278,7 +282,7 @@ export async function buildModsRegistry({
     schema: MARKET_SCHEMA_VERSION,
     generatedAt: effectiveGeneratedAt,
     assetsBase: '',
-    modules,
+    modules: localModules,
     revoked,
   };
   const remoteIndex = {

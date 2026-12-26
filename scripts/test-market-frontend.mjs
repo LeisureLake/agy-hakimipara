@@ -1,7 +1,7 @@
 // node --test scripts/test-market-frontend.mjs
 // 加载实际的商店页面脚本。用可手动完成的请求/时钟模拟 MCP 和 HTTP 延迟，不启动真实插件。
 import assert from 'node:assert/strict';
-import { readConsoleViewSource } from './helpers/console-view-vm.mjs';
+import { evalConsoleViewInVm, readConsoleViewSource } from './helpers/console-view-vm.mjs';
 import { test } from 'node:test';
 import vm from 'node:vm';
 
@@ -56,6 +56,151 @@ function harness() {
     refresh: () => events.get('refresh:click')(),
   };
 }
+
+function detailHarness() {
+  const { ctx, elements } = harness();
+  const listeners = new Map();
+  Object.assign(elements, {
+    marketDetailDrawer: { dataset: {}, classList: { add() {} } },
+    marketDetailBackdrop: { classList: { add() {} } },
+    mktDetailBody: {},
+  });
+  Object.assign(ctx.document, { body: {}, addEventListener(type, fn) { listeners.set(type, fn); } });
+  Object.assign(ctx, { URL, setInterval() {}, requestAnimationFrame: (fn) => fn(), esc: (s) => String(s).replaceAll('&', '&amp;') });
+  evalConsoleViewInVm('ops-hub', ctx);
+  const render = (item, isLocal = false, sourceInfo = {}) => {
+    const entry = { id: 'demo', name: '演示', ...item };
+    ctx.marketState = { list: isLocal ? [] : [entry], localExtensions: isLocal ? [entry] : [], sourceInfo };
+    elements.mktDetailBody.innerHTML = '';
+    ctx.__catOpenMarketDetailDrawer(entry.id, { isLocal });
+    return elements.mktDetailBody.innerHTML;
+  };
+  return Object.assign(render, { ctx, listeners });
+}
+
+test('商店详情：优先普通触发指令，保留短参数，管理员和斜杠命令不加称呼', () => {
+  const render = detailHarness();
+  const ban = { cmd: '/ban', usage: '/ban @某人 [时长] [原因]', ownerOnly: true, desc: '禁言成员' };
+  const luck = render({ id: 'daily-luck', description: '旧说明 /old', capsuleLabel: '面板',
+    menuCommands: [ban, { cmd: '人品', usage: '人品 / jrrp' }] });
+  assert.match(luck, /data-mkt-copy-cmd="人品" title="人品 \/ jrrp"/);
+  assert.match(luck, /@哈基米 人品/);
+  assert.doesNotMatch(luck, /侧边栏直达/);
+  const duel = render({ id: 'group-duel', menuCommands: [{ cmd: '决斗', usage: '决斗 @某人 [赌注]' }] }, true);
+  assert.match(duel, /data-mkt-copy-cmd="决斗 @某人 \[赌注\]"/);
+  assert.match(duel, /market-ribbon-v is-accent is-compact/);
+  const admin = render({ id: 'group-ban', menuCommands: [ban, { cmd: '解除', ownerOnly: true }] });
+  assert.match(admin, /data-mkt-copy-cmd="\/ban @某人" title="\/ban @某人 \[时长\] \[原因\]"/);
+  assert.match(admin, /market-pv-sender">管理员<\/span><div class="market-pv-msg">\/ban @某人</);
+  assert.match(admin, /常用指令.*仅管理员.*禁言成员/);
+  assert.doesNotMatch(admin, /@哈基米/);
+  const fullBan = render({ menuCommands: [{ ...ban, usage: '/ban @某人 [时长如30m/1h30m/1d/永久] [原因]（支持 /ban global）' }] });
+  assert.match(fullBan, /data-mkt-copy-cmd="\/ban @某人"/);
+  for (const usage of ['!玩 @玩家｜别名', '!玩 @玩家|别名', '!玩 @玩家（示例）', '!玩 @玩家(示例)']) {
+    const html = render({ menuCommands: [{ cmd: '!玩', usage }] });
+    assert.match(html, /data-mkt-copy-cmd="!玩 @玩家"/);
+    assert.doesNotMatch(html, /@哈基米/);
+  }
+  for (const usage of ['另一条命令', '查 ' + '必填'.repeat(10)]) {
+    assert.match(render({ menuCommands: [{ cmd: '查', usage }] }), /data-mkt-copy-cmd="查"/);
+  }
+});
+
+test('商店详情：仅精简用法后缀，显示和复制保留触发词及原始参数分隔', () => {
+  const render = detailHarness();
+  for (const [cmd, usage, expected] of [
+    ['/天(气)', '/天(气) 城市', '/天(气) 城市'],
+    ['/x[1]', '/x[1] 玩家 [很长的可选参数] [原因]', '/x[1] 玩家'],
+    ['查（群）', '查（群） @玩家（举例）', '查（群） @玩家'],
+    ['A|B｜C', 'A|B｜C 关键词｜别名', 'A|B｜C 关键词'],
+    ['接战 / 拒绝', '接战 / 拒绝 / 取消', '接战 / 拒绝'],
+    ['!查', '!查:城市 | 别名', '!查:城市'],
+    ['人品', '人品 / jrrp', '人品'],
+  ]) {
+    const html = render({ menuCommands: [{ cmd, usage }] });
+    assert.ok(html.includes(`data-mkt-copy-cmd="${expected}" title="${usage}"`), usage);
+    assert.ok(html.includes(`>${expected}</strong>`), usage);
+  }
+});
+
+test('商店详情：纯图与图文气泡、独立截图和指令共存，拒绝非法图片并转义所有字段', () => {
+  const render = detailHarness();
+  const unsafe = ['javascript:alert(1)', 'data:image/png;base64,AAAA', 'http://cdn.invalid/p.jpg', '../p.png', 'https://cdn.invalid/" onerror="oops'];
+  const html = render({
+    icon: 'https://cdn.invalid/icon.png',
+    menuCommands: Array.from({ length: 7 }, (_, i) => ({ cmd: '玩"<' + i, usage: '玩"<' + i + ' <玩家>', desc: '<b>详情</b>' })),
+    previewChat: [
+      { role: 'system', text: '不应出现' }, ...unsafe.map((image) => ({ role: 'bot', image })),
+      { role: 'user', sender: '管理员<&', text: '开局\n第二行', image: unsafe[0] },
+      { role: 'bot', image: 'https://cdn.invalid/card.webp?a=1&b=2' },
+      { role: 'bot', sender: '裁判', text: '<script>结算</script>', image: 'https://cdn.invalid/result.png' },
+      ...Array.from({ length: 5 }, (_, i) => ({ role: 'user', text: '消息' + i })),
+    ],
+    screenshots: [...unsafe, 'https://cdn.invalid/panel.png?a=1&b=2'],
+  });
+  assert.equal(html.match(/market-pv-bubble/g).length, 6);
+  assert.equal(html.match(/market-pv-chat-img/g).length, 2);
+  assert.equal(html.match(/&lt;b&gt;详情/g).length, 5);
+  assert.match(html, /market-custom-icon-img.*icon\.png/);
+  assert.match(html, /data-mkt-copy-cmd="玩&quot;&lt;0 &lt;玩家&gt;"/);
+  assert.match(html, /is-user.*管理员&lt;&amp;.*开局\n第二行/);
+  assert.match(html, /is-bot.*哈基米.*market-pv-msg"><img class="market-pv-chat-img" loading="lazy".*card\.webp\?a=1&amp;b=2/);
+  assert.match(html, /裁判.*&lt;script&gt;结算&lt;\/script&gt;<img.*result\.png/);
+  assert.match(html, /群友.*消息2/);
+  assert.match(html, /market-preview-card is-chat[\s\S]*market-preview-shot.*panel\.png\?a=1&amp;b=2.*loading="lazy"[\s\S]*控制台挂载与能力概览/);
+  assert.doesNotMatch(html, /不应出现|消息3|<script>|<b>详情|onerror|javascript:|data:image|http:|已响应/);
+});
+
+test('商店图片：只接受限定的本地预览接口，鉴权读取并复用请求，图标加载失败回退 SVG', async () => {
+  const render = detailHarness();
+  const { ctx, listeners } = render;
+  const url = '/api/extensions/market/preview-image?source=installed&id=demo&key=' + 'a'.repeat(64);
+  const external = 'https://cdn.invalid/online.jpg';
+  const html = render({
+    icon: url, screenshots: [url, url + '&extra=1', '/api/status', '//cdn.invalid/file.png', external],
+    previewChat: [{ role: 'bot', image: url }, { role: 'user', image: '../image.png' }],
+  }, true, { allowRemoteImages: false });
+  assert.equal(html.match(/data-mkt-preview=/g).length, 3);
+  assert.match(html, /market-pv-chat-img.*source=installed&amp;id=demo&amp;key=/);
+  assert.doesNotMatch(html, /src="\/api|cdn\.invalid|已响应|extra=1|\.{2}\/image/);
+  assert.equal(ctx.renderMarketIconInner({ icon: external }, { svg: '<svg/>' }), '<svg/>');
+  const iconHtml = ctx.renderMarketIconInner({ icon: url }, { svg: '<svg/>' });
+  assert.match(iconHtml, /market-custom-icon-img.*><svg\/>$/);
+  let removed = false;
+  listeners.get('error')({ target: { matches: (selector) => selector === 'img.market-custom-icon-img', remove() { removed = true; } } });
+  assert.equal(removed, true);
+
+  const images = [url, url, '/api/status'].map((value) => ({ dataset: { mktPreview: value }, isConnected: true }));
+  const requests = [];
+  const dataUrl = 'data:image/png;base64,AAAA';
+  ctx.__catFetchChunkedImageDataUrl = async (src) => { requests.push(src); return { ok: true, dataUrl }; };
+  ctx.__catLoadMarketImages({ querySelectorAll: () => images });
+  images[1].isConnected = false;
+  await flush();
+  assert.deepEqual(requests, [url]);
+  assert.equal(images[0].src, dataUrl);
+  assert.equal(images[1].src, undefined);
+  assert.equal(images[2].src, undefined);
+});
+
+test('商店详情：仅截图时不虚构对话，旧索引保留描述提取与面板、自动兜底', () => {
+  const render = detailHarness();
+  const shots = render({ screenshots: Array.from({ length: 5 }, (_, i) => `https://cdn.invalid/${i}.png`) });
+  assert.equal(shots.match(/market-preview-shot/g).length, 4);
+  assert.match(shots, /控制台挂载与能力概览/);
+  assert.doesNotMatch(shots, /market-pv-bubble|已响应/);
+  for (const [description, cmd] of [['使用 /ping', '/ping'], ['使用 .roll', '.roll'], ['发送「签到」', '签到']]) {
+    const html = render({ description });
+    assert.ok(html.includes(`data-mkt-copy-cmd="${cmd}"`));
+    assert.ok(html.includes(`已响应「演示」：${description}`));
+    assert.doesNotMatch(html, /@哈基米 \/ping|常用指令/);
+  }
+  const legacy = render({ capsuleLabel: '工具箱', icon: 'data:image/png;base64,AAAA', previewChat: [{ role: 'user', image: 'http://cdn.invalid/a' }] });
+  assert.match(legacy, /侧边栏直达/);
+  assert.match(legacy, /开启「演示」试试看/);
+  assert.doesNotMatch(legacy, /market-custom-icon-img|market-pv-chat-img/);
+  assert.match(render({}), /后台静默运行/);
+});
 
 test('并发打开、启动同步只读一次；强制刷新后旧结果与过期错误均不覆盖新视图', async () => {
   const { ctx, calls, tick } = harness();
