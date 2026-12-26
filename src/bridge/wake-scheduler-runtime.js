@@ -182,7 +182,9 @@ export async function executeControlledPokeBackV2({
       return false;
     }
     const seq = Number(lastPoke.seq) || 0;
-    if (seq > 0) st.unread = st.unread.filter((m) => (Number(m?.seq) || 0) > seq);
+    if (Array.isArray(st.unread)) {
+      st.unread = st.unread.filter((m) => m !== lastPoke && !(seq > 0 && m?.isPoke && Number(m?.seq) === seq));
+    }
     const label = sanitizeDisplayName(lastPoke.sender || targetUid) || targetUid;
     if (Array.isArray(st.recentMessages)) {
       st.recentMessages.push({
