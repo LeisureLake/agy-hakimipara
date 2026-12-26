@@ -7,7 +7,7 @@
  * - enqueueTrace / flushTraces / listRecentRecalls：异步微批落盘最近 300 条召回追踪记录。
  */
 import { computeMemoryDecayFactor, isShortTermStateFact, formatFactByClarity, tokenizeMultilingual } from '../bm25-search.js';
-import { buildProactiveMemoryRecallHint } from './memory-v3-intelligence.js';
+import { buildProactiveMemoryRecallHint, buildConflictConfirmationHint } from './memory-v3-intelligence.js';
 import {
   formatMultiDimAffectionPrompt,
   roundAffectionScore,
@@ -127,6 +127,7 @@ export function createPromptInjectionMethods({
   const traces = [];
   let traceTimer;
   const proactiveRecallCooldowns = new Map();
+  const conflictHintCooldowns = new Map();
   function enqueueTrace(row) {
     if (traces.length >= 128) { traces.shift(); metrics.traceDrops++; }
     traces.push(row);
@@ -474,6 +475,30 @@ export function createPromptInjectionMethods({
           proactiveRecallCooldowns.set(sc, nowMs);
         }
       }
+    }
+    if (sc && (nowMs - (conflictHintCooldowns.get(sc) || 0)) >= 12 * 3600_000) {
+      try {
+        const conflictRow = db.prepareCached(`
+          SELECT c.id, l.content AS old_content, r.content AS new_content, r.quote AS new_quote
+          FROM memory_conflicts c
+          JOIN memory_facts l ON l.id = c.left_fact_id
+          JOIN memory_facts r ON r.id = c.right_fact_id
+          WHERE c.scope = ? AND c.status = 'pending'
+          ORDER BY c.created_at DESC, c.id DESC
+          LIMIT 1
+        `).get(sc);
+        if (conflictRow?.old_content && conflictRow?.new_content) {
+          const confHint = buildConflictConfirmationHint({
+            oldContent: conflictRow.old_content,
+            newContent: conflictRow.new_content,
+            newQuote: conflictRow.new_quote || '',
+          });
+          if (confHint) {
+            lines.push(`- ${confHint}`);
+            conflictHintCooldowns.set(sc, nowMs);
+          }
+        }
+      } catch {}
     }
     if (!lines.length && !diaryReminderLine) return '';
     const header = isPrivate ? '【L1/L2 私聊与跨场景记忆召回】' : '【L1/L2 分层长期记忆召回】';

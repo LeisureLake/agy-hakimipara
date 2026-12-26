@@ -19,6 +19,8 @@ import {
   TOKENLESS_AGENT_ALLOWED_PREFIXES,
   createConsoleAuthAndTurnGuards,
 } from './aux-runtime-wiring.js';
+import { createMemoryAndLoopMonitor, createStabilityMaintenanceScheduler } from '../runtime-stability.js';
+import { runStartupRecoveryAudit } from '../startup-recovery.js';
 
 /**
  * 将推理引擎内部 sessionId 解析为真实业务会话 key。
@@ -563,6 +565,29 @@ export function launchBridgeConsoleServer(ctx) {
     log,
   });
 
+  // P6-0.4: 桥接启动时自动初始化稳定性监控、SQLite 定时维护与异常重启自恢复，不依赖控制台诊断接口触发
+  if (!globalThis.__hakimiStabilityScheduler) {
+    try {
+      globalThis.__hakimiStabilityMonitor ??= createMemoryAndLoopMonitor();
+      globalThis.__hakimiStabilityScheduler = createStabilityMaintenanceScheduler({
+        memoryMonitor: globalThis.__hakimiStabilityMonitor,
+        sqliteMemory,
+        log,
+      });
+      globalThis.__hakimiStabilityScheduler.start();
+    } catch {}
+  }
+  if (!globalThis.__hakimiStartupRecovery) {
+    try {
+      globalThis.__hakimiStartupRecovery = runStartupRecoveryAudit({
+        reminderStore: ctx?.reminderStore || null,
+        remoteTaskRunner: ctx?.remoteTaskRunner || null,
+        sqliteMemory,
+        log,
+      });
+    } catch {}
+  }
+
   return startConsoleServerRuntime({
     ...runtimeParams,
     port,
@@ -639,6 +664,7 @@ export function createGracefulShutdownController({
     if (closeServers) {
       try { closeConsoleServers(); } catch {}
     }
+    try { globalThis.__hakimiStabilityScheduler?.stop?.(); } catch {}
     try { closeSqliteMemory(); } catch {}
     try { closeRuntimeDb(); } catch {}
   }

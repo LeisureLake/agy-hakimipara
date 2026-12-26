@@ -6,6 +6,7 @@ import { sanitizeDisplayName } from '../memory-sqlite.js';
 import { buildPrivateCrossGroupMemory } from '../bm25-search.js';
 import { buildOwnerRecentCrossChannelDialog, resolveOwnerChannelPersonaSignature } from '../desktop-pet.js';
 import { evaluateGroupRhythmGuardrails, evaluateGroupSmartChime, isInNightQuietHours } from '../group-enhancements.js';
+import { computeDynamicGroupCadence } from '../group-intelligence.js';
 import { truncateText } from '../md-to-plain.js';
 import {
   buildOwnerAlarmPrompt,
@@ -1234,11 +1235,15 @@ export function createWakeSchedulerRuntime({
       ? replay.queuedAt : now;
     const queuedMs = now - firstAt;
     const quietMs = useMerge ? mergeElapsedV2(mergeMessage, Boolean(replay)) : 0;
-    const replayMinWaitMs = (Boolean(replay) && useMerge)
-      ? Math.min(effectiveWaitMs, isPrivWake ? 3500 : 2000)
+    // #317: 仅当最后一条消息尚未度过安静窗口（用户可能仍在连续拆句）时，为 replay 保留最低防拆句缓冲；
+    // 若最后一条消息在繁忙期间已安静等满整个 effectiveWaitMs，则允许下一拍直接唤醒。
+    const remainQuietMs = Math.max(0, effectiveWaitMs - quietMs);
+    const remainMaxMs = Math.max(0, effectiveMaxWaitMs - queuedMs);
+    const replayMinWaitMs = (Boolean(replay) && useMerge && remainQuietMs > 0 && remainMaxMs > 0)
+      ? Math.min(remainQuietMs, remainMaxMs, isPrivWake ? 3500 : 2000)
       : 0;
     const targetBatchMs = useMerge
-      ? Math.max(replayMinWaitMs, Math.min(effectiveWaitMs - quietMs, effectiveMaxWaitMs - queuedMs))
+      ? Math.max(replayMinWaitMs, Math.min(remainQuietMs, remainMaxMs))
       : Math.max(0, (isDirectWake ? Math.min(normalBatchMs, directBatchMs) : normalBatchMs) - queuedMs);
 
     if (st.pendingWakeTimer) {
@@ -1765,14 +1770,22 @@ export function createWakeTriggerAndDigestHelpers({
       }
     }
     if (quotaBrakeState.active) return null;
+    const cadence = computeDynamicGroupCadence(st.recentMessages, nowMs);
     if (hasSmartChime) {
       const ecoZeroed = (sessionOv?.preset === 'eco' || cfg.socialV2?.activePreset === 'eco') && Number(tr.probability) <= 0;
       const slangTerms = typeof confirmedSlangListV2 === 'function'
         ? confirmedSlangListV2(key, { query: '', limit: 200 }).map((e) => e?.content).filter(Boolean)
         : [];
+      const effScCfg = (!ecoZeroed && scCfg?.dynamicCadence !== false)
+        ? {
+            ...scCfg,
+            chimeProbability: Math.min(1, Math.max(0, Number(scCfg.chimeProbability || 0) * cadence.probabilityScale)),
+            minCooldownMs: Math.round((Number(scCfg.minCooldownMs) || 0) * cadence.cooldownScale),
+          }
+        : scCfg;
       const chimeRes = evaluateGroupSmartChime({
         st,
-        config: scCfg,
+        config: effScCfg,
         isOwner: isOwnerSpeaker,
         plainContent,
         recentMessages: st.recentMessages,
@@ -1787,7 +1800,9 @@ export function createWakeTriggerAndDigestHelpers({
       }
       return null;
     }
-    if (Number(tr.probability) > 0 && Math.random() < Number(tr.probability)) return 'probability';
+    const baseProb = Number(tr.probability);
+    const effProb = baseProb > 0 ? Math.min(1, baseProb * cadence.probabilityScale) : 0;
+    if (effProb > 0 && Math.random() < effProb) return 'probability';
     return null;
   }
 

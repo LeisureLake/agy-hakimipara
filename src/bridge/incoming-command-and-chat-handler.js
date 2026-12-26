@@ -357,7 +357,7 @@ export function createIncomingCommandAndChatHandler({
     recordSentMessagesV2, saveSocialV2State, sendToQQ, appendActivity, log,
   });
   const handlePriorityCommands = createPriorityCommands({ remoteTaskRunner, joinRequestManager, handleAdminSlashCommand });
-  const botLoopGuard = createBotLoopGuard();
+  const botLoopGuard = (globalThis.__hakimiBotLoopGuard ??= createBotLoopGuard());
 
   async function dispatchIncoming(kind, id, event, cfg, receivedAt, prep, ticket) {
     const {
