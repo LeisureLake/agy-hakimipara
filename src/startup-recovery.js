@@ -1,0 +1,105 @@
+// @ts-check
+/**
+ * 异常重启后挂起提醒与未完成任务启动自恢复校验 (src/startup-recovery.js)
+ *
+ * 在桥接进程启动阶段执行确定性自愈：
+ * 1. 挂起提醒自恢复：识别离线期间错过的已到期未触发提醒（宽限窗默认 24h 内标记待补偿，
+ *    超过 24h 的过期一次性提醒安全归档，避免重启瞬间炸屏）；
+ * 2. 未完成任务自恢复：清理异常退出残留的 running / queued 孤儿任务并标记 interrupted_on_restart，
+ *    释放并发锁且允许用户/系统继续恢复；
+ * 3. SQLite 启动完整性自检：调用 sqliteMemory.runMaintenance() 确认表结构与 WAL 健康。
+ */
+
+const DEFAULT_MISSED_REMINDER_GRACE_MS = 24 * 3600_000;
+
+export function runStartupRecoveryAudit({
+  reminderStore = null,
+  remoteTaskRunner = null,
+  sqliteMemory = null,
+  nowMs = Date.now(),
+  missedReminderGraceMs = DEFAULT_MISSED_REMINDER_GRACE_MS,
+  log = () => {},
+} = {}) {
+  const graceMs = Math.max(60_000, Number(missedReminderGraceMs) || DEFAULT_MISSED_REMINDER_GRACE_MS);
+  const recoveredMissedReminders = [];
+  const expiredStaleReminders = [];
+  const interruptedTasks = [];
+
+  // 1) 扫描挂起提醒
+  if (reminderStore && typeof reminderStore.list === 'function') {
+    const items = reminderStore.list() || [];
+    for (const r of items) {
+      if (!r || r.enabled === false || r.completed === true) continue;
+      const fireAt = Number(r.nextFireAt ?? r.fireAt ?? 0);
+      if (!Number.isFinite(fireAt) || fireAt <= 0 || fireAt > nowMs) continue;
+      const overdueMs = nowMs - fireAt;
+      if (overdueMs <= graceMs) {
+        recoveredMissedReminders.push({
+          id: String(r.id || ''),
+          key: String(r.key || r.sessionKey || ''),
+          message: String(r.message || '').slice(0, 80),
+          overdueSec: Math.round(overdueMs / 1000),
+        });
+      } else if (String(r.scheduleType || r.type || '').toLowerCase() === 'once') {
+        expiredStaleReminders.push(String(r.id || ''));
+        if (typeof reminderStore.remove === 'function') {
+          try { reminderStore.remove(r.id); } catch {}
+        } else if (typeof reminderStore.disable === 'function') {
+          try { reminderStore.disable(r.id); } catch {}
+        }
+      }
+    }
+  }
+
+  // 2) 扫描未完成孤儿任务
+  if (remoteTaskRunner) {
+    const tasks = typeof remoteTaskRunner.listTasks === 'function'
+      ? (remoteTaskRunner.listTasks() || [])
+      : (Array.isArray(remoteTaskRunner.tasks) ? remoteTaskRunner.tasks : []);
+    for (const task of tasks) {
+      if (!task || typeof task !== 'object') continue;
+      const st = String(task.status || '').toLowerCase();
+      if (st === 'running' || st === 'queued' || st === 'in_progress') {
+        interruptedTasks.push({
+          id: String(task.id || task.taskId || ''),
+          originKey: String(task.originKey || ''),
+          prevStatus: st,
+        });
+        if (typeof remoteTaskRunner.markInterrupted === 'function') {
+          try { remoteTaskRunner.markInterrupted(task.id || task.taskId, 'interrupted_on_restart'); } catch {}
+        } else {
+          task.status = 'interrupted_on_restart';
+          task.interruptedAt = nowMs;
+        }
+      }
+    }
+  }
+
+  // 3) SQLite 启动自检
+  let sqliteHealth = null;
+  if (sqliteMemory && typeof sqliteMemory.runMaintenance === 'function') {
+    try {
+      sqliteHealth = sqliteMemory.runMaintenance();
+    } catch (err) {
+      sqliteHealth = { ok: false, integrityOk: false, error: String(err?.message ?? err) };
+    }
+  }
+
+  const summary = {
+    checkedAt: nowMs,
+    ok: sqliteHealth ? Boolean(sqliteHealth.ok) : true,
+    recoveredMissedReminders,
+    expiredStaleRemindersCount: expiredStaleReminders.length,
+    interruptedTasks,
+    sqliteHealth,
+  };
+
+  if (recoveredMissedReminders.length || expiredStaleReminders.length || interruptedTasks.length) {
+    log(
+      `[startup-recovery] 启动自恢复完成：待补偿提醒 ${recoveredMissedReminders.length} 条，`
+      + `归档陈旧一次性提醒 ${expiredStaleReminders.length} 条，`
+      + `标记重启中断任务 ${interruptedTasks.length} 个`,
+    );
+  }
+  return summary;
+}

@@ -1,4 +1,5 @@
 import { createMemoryAndLoopMonitor, buildSanitizedDiagnosticBundle, createStabilityMaintenanceScheduler } from '../runtime-stability.js';
+import { runStartupRecoveryAudit } from '../startup-recovery.js';
 import { getSoftErrorSnapshot } from '../runtime-error-telemetry.js';
 /**
  * 用量分析（Token / Prompt Audit）、环境体检 Doctor 与系统版本热更新 HTTP 路由模块 (src/routes/usage-and-system.js)
@@ -286,6 +287,11 @@ export function createUsageAndSystemRoutes(ctx) {
           diagnostics: {
             ...bundle,
             silenceJudgeStats: typeof ctx.silenceJudge?.getStats === 'function' ? ctx.silenceJudge.getStats() : null,
+            startupRecovery: globalThis.__hakimiStartupRecovery || runStartupRecoveryAudit({
+              reminderStore: ctx.reminderStore,
+              remoteTaskRunner: ctx.remoteTaskRunner,
+              sqliteMemory: null,
+            }),
           },
         });
         return true;
