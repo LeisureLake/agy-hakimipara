@@ -319,7 +319,7 @@ export function createCatFarmExtension({ storageDir = '', nowFn = () => Date.now
   return {
     id: 'cat-farm',
     name: '猫猫农场（测试中）',
-    version: '1.3.0',
+    version: '1.3.1',
     description: '仅限QQ主人私聊的户外猫猫花园：/农场 全程0-Token、自然语言交由猫猫精准操控、内置跨平台WASM高清实拍海报、2×2逐格开垦至4×5、品质驱动成长、定时巡园与共同日志。',
     module: 'daily',
     capsuleId: 'cat-farm',
