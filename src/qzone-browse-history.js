@@ -184,7 +184,13 @@ export function createQzoneBrowseHistory({ stateDir, hasKnownTokenFragment, getS
     },
     append(record, startedAt = generation) {
       // 清空时一并作废仍在请求模型的旧轮次。
-      if (startedAt !== generation || (!record.summary?.inspected && !record.summary?.errors)) return null;
+      const hasActivity = Boolean(
+        record.summary?.inspected
+        || record.summary?.errors
+        || record.summary?.repliedComments
+        || (Array.isArray(record.commentReplies) && record.commentReplies.length > 0),
+      );
+      if (startedAt !== generation || !hasActivity) return null;
       const ts = count(record.ts) || Date.now();
       const runId = `qb_${ts}_${randomBytes(6).toString('hex')}`;
       const run = normalizeRun({ ...record, ts, runId }, credentialCheck());

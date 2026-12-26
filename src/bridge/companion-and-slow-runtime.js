@@ -1434,7 +1434,7 @@ export function createQzoneBrowseRunner({
       throw err;
     } finally {
       try {
-        if (history && (run.summary.inspected || run.summary.errors)) {
+        if (history && (run.summary.inspected || run.summary.errors || run.summary.repliedComments || run.commentReplies.length)) {
           run.model = [...run.models].join(' / ');
           const id = history.append(run, generation);
           if (result && id) result.historyRunId = id;
