@@ -1,6 +1,6 @@
 {
   "schema": 1,
-  "generatedAt": "2026-12-26T09:39:41.911Z",
+  "generatedAt": "2026-12-26T10:00:42.672Z",
   "assetsBase": "https://raw.githubusercontent.com/LeisureLake/agy-hakimipara/mods-registry/",
   "modules": [
     {
@@ -281,7 +281,7 @@
     {
       "id": "hakimi-autostart-launcher",
       "name": "伴随自启 · 全家桶极速启动器",
-      "version": "1.2.2",
+      "version": "1.2.3",
       "description": "默认关闭自启、看门狗、梯子监控和 QQ 自动登录。启用后可启动本机程序、运行脚本、读写配置并访问网络，请只添加可信目标。可随 AGY 哈基米控制台启动并行拉起 SnowLuma、QQ（支持自动登录）、新版微信（Weixin 4.x）及任意自定义程序/脚本/网页，内置掉线自愈看门狗、QQ↔微信互为掉线通知、梯子（代理）断连直连 OneBot 报警监控、可视化管理面板与毫秒级状态探针。",
       "module": "ops",
       "capsuleId": "hakimi-autostart-launcher",
@@ -307,9 +307,9 @@
         "filesystem",
         "network"
       ],
-      "path": "packages/hakimi-autostart-launcher-v1.2.2.zip",
-      "sha256": "ca288139fdd9eefcd078f7a9785d70f5f78100df1d7fc9d539c3b2bbf928005e",
-      "sizeBytes": 57026,
+      "path": "packages/hakimi-autostart-launcher-v1.2.3.zip",
+      "sha256": "e9d50d06143f512f805e0862a8c8ea8fb2ad2e3ff2e7173edd97d3765aa664e6",
+      "sizeBytes": 57614,
       "publishedAt": "2026-12-20",
       "updatedAt": "2026-12-26"
     },

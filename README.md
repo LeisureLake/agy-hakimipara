@@ -17,7 +17,7 @@
 | `group-ban` | 隐身封禁 (Ban) | `1.4.0` | `ops` (隐身封禁 (Ban)) | `filesystem` | `18280 B` |
 | `group-daily-analysis` | 群聊日常分析 · 活跃日报 | `1.0.0` | `daily` (群聊日报) | `filesystem` | `19188 B` |
 | `group-duel` | 恶魔轮盘 | `1.12.0` | `daily` (恶魔轮盘) | `network, filesystem, process` | `984448 B` |
-| `hakimi-autostart-launcher` | 伴随自启 · 全家桶极速启动器 | `1.2.2` | `ops` (全家桶自启) | `process, filesystem, network` | `57026 B` |
+| `hakimi-autostart-launcher` | 伴随自启 · 全家桶极速启动器 | `1.2.3` | `ops` (全家桶自启) | `process, filesystem, network` | `57614 B` |
 | `hakimi-heart` | 哈基米之心 | `2.0.0` | `daily` (哈基米之心) | `filesystem` | `18904 B` |
 | `hakimi-qq-call` | 哈基米·QQ 语音电话 | `0.2.1` | `channels` (哈基米·QQ 语音电话) | `process, filesystem, network` | `17687 B` |
 | `hakimi-scrapbook` | 猫猫的私藏册 | `0.2.2` | `daily` (私藏册) | `filesystem` | `57242 B` |
