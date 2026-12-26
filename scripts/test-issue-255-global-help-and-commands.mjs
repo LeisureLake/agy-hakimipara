@@ -421,7 +421,9 @@ test('Issue #255 补齐: 定向 onMessage 斜杠转发完整调用 writeExtensio
   const handlerSrc = fs.readFileSync(path.join(process.cwd(), 'src/bridge/incoming-command-and-chat-handler.js'), 'utf8');
   const idx = handlerSrc.indexOf('const onMsgSlash = resolveOnMessagePluginSlash(');
   assert.ok(idx > 0);
-  const slice = handlerSrc.slice(idx, idx + 2400);
+  const end = handlerSrc.indexOf("const msgHook = await extensionManager.runHook('onMessage'", idx);
+  assert.ok(end > idx);
+  const slice = handlerSrc.slice(idx, end);
   assert.match(slice, /onlyPluginIds:\s*\[onMsgSlash\.extensionId\]/);
   assert.match(slice, /writeExtensionHistory\(effectiveTargetedHistory/);
   assert.match(slice, /targetedHook\?\.historyRecords/);

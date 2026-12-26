@@ -800,6 +800,14 @@ function ensureSessionListDelegation(box) {
   });
 
   box.addEventListener('click', async (ev) => {
+    const nav = ev.target?.closest?.('[data-session-page]');
+    if (nav && box.sessionPage) {
+      box.sessionPage.index = Number(nav.dataset.sessionPage);
+      renderUnifiedSessionsTable();
+      box.scrollTop = 0;
+      box.scrollIntoView?.({ block: 'nearest' });
+      return;
+    }
     const showAllBtn = ev.target?.closest?.('#sessEmptyShowAllBtn');
     if (showAllBtn) {
       sessUiFilter = 'all';
@@ -862,6 +870,13 @@ function ensureSessionListDelegation(box) {
   });
 }
 
+function sessionPageWindow(previous, filter, count) {
+  const size = 50;
+  const pages = Math.max(1, Math.ceil(count / size));
+  const index = previous?.filter === filter ? Math.max(0, Math.min(previous.index, pages - 1)) : 0;
+  return { filter, index, pages, start: index * size, end: (index + 1) * size };
+}
+
 function renderUnifiedSessionsTableCore() {
   const box = document.getElementById('sessionList');
   if (!box) return;
@@ -893,6 +908,7 @@ function renderUnifiedSessionsTableCore() {
   });
 
   let nextHtml = '';
+  const page = box.sessionPage = sessionPageWindow(box.sessionPage, JSON.stringify([sessUiKind, sessUiFilter, q]), filtered.length);
   const sfUsers = '<svg class="lg-sf-ico" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M16 21v-2a4 4 0 0 0-4-4H6a4 4 0 0 0-4 4v2"/><circle cx="9" cy="7" r="4"/><path d="M22 21v-2a4 4 0 0 0-3-3.87"/><path d="M16 3.13a4 4 0 0 1 0 7.75"/></svg>';
   const sfLock = '<svg class="lg-sf-ico" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="4" y="11" width="16" height="10" rx="2.5"/><path d="M8 11V7a4 4 0 0 1 8 0v4"/></svg>';
   const sfSearch = '<svg class="lg-sf-ico" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="11" cy="11" r="7"/><path d="m20 20-3.8-3.8"/></svg>';
@@ -916,7 +932,7 @@ function renderUnifiedSessionsTableCore() {
 
   const useGenericAccessHeader = sessUiKind === 'group' ? isBlacklistAccessModeUi('group') : (sessUiKind === 'private' ? isBlacklistAccessModeUi('private') : (isBlacklistAccessModeUi('group') || isBlacklistAccessModeUi('private')));
   let html = `<table><tr><th style="width:68px">${useGenericAccessHeader ? '准入' : '白名单'}</th><th>会话 / 名称</th><th>上下文水位</th><th>唤醒状态</th><th>最近发言</th><th>操作</th></tr>`;
-  for (const x of filtered) {
+  for (const x of filtered.slice(page.start, page.end)) {
     const s = x.session;
     const typeTag = x.isBili
       ? '<span class="pill b">B站</span>'
@@ -1007,7 +1023,12 @@ function renderUnifiedSessionsTableCore() {
       + `<td style="white-space:nowrap">${actionBtns.join(' ')}</td>`
       + '</tr>';
   }
-  const finalTableHtml = html + '</table>';
+  const pager = page.pages <= 1 ? '' : `<nav class="session-pager" aria-label="会话分页">
+    <button type="button" class="small" data-session-page="${page.index - 1}" ${page.index === 0 ? 'disabled' : ''}>上一页</button>
+    <span>第 ${page.index + 1} / ${page.pages} 页 · 共 ${filtered.length} 个会话</span>
+    <button type="button" class="small" data-session-page="${page.index + 1}" ${page.index + 1 === page.pages ? 'disabled' : ''}>下一页</button>
+  </nav>`;
+  const finalTableHtml = html + '</table>' + pager;
   if (__lastUnifiedSessionsHtml !== finalTableHtml) {
     __lastUnifiedSessionsHtml = finalTableHtml;
     box.innerHTML = finalTableHtml;

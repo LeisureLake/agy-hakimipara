@@ -1,3 +1,4 @@
+import { channelMessage } from '../channel-message.js';
 import { notifySessionUnreadAdvancement } from '../routes/http-abort-and-error-helpers.js';
 import { noteSimpleQuestion } from './simple-question-budget.js';
 import { liveReplyInput } from './reply-ticket.js';
@@ -1243,6 +1244,7 @@ export function createIncomingCommandAndChatHandler({
         ? (extSenderCard || extSenderNickname || String(event.user_id))
         : (extSenderNickname || sanitizeDisplayName(event.sender?.card || '') || '私聊');
       const extCtx = {
+        channelMessage: channelMessage(key, plainContent),
         sessionKey: key,
         kind,
         id,
@@ -1391,7 +1393,10 @@ export function createIncomingCommandAndChatHandler({
             });
             incomingObserved = true;
           }
-          const targetedCtx = { ...extCtx, text: onMsgSlash.rewrittenText };
+          const targetedCtx = {
+            ...extCtx, text: onMsgSlash.rewrittenText,
+            channelMessage: channelMessage(key, onMsgSlash.rewrittenText),
+          };
           const targetedHook = await extensionManager.runHook('onMessage', targetedCtx, {
             onlyPluginIds: [onMsgSlash.extensionId],
             skipObservers: true,

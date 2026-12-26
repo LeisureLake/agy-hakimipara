@@ -1,0 +1,51 @@
+/* Discord & Telegram */
+.bot-chat{--ink:#15365d;--muted:#607da1;--blue:#236fe9;--line:#d8e6f8;display:grid;grid-template-rows:auto minmax(0,1fr);grid-template-columns:28% minmax(0,1fr);background:white;color:var(--ink);border:1px solid var(--line);border-radius:18px;overflow:hidden;height:clamp(450px,69vh,820px);margin:18px 0;container-type:inline-size;font:14px/1.55 system-ui}
+.bot-chat *{box-sizing:border-box}
+.bot-chat :is(button,input,select){font:inherit;color:inherit;box-shadow:none;border:0;border-radius:10px;padding:9px 12px;background:#eff5fc;min-width:0}
+.bot-chat button{cursor:pointer}
+.bot-chat header b,.bot-chat .bc-pop b{font-size:17px}
+.bot-chat button.bc-item{box-shadow:none!important}
+.bot-chat button[aria-pressed=true]{background:#e1efff!important;color:#195fc1!important}
+.bot-chat .bc-pop button[data-apply]{background:#236fe9!important;color:white!important}
+.bot-chat [hidden]{display:none!important}
+.bot-chat .bc-pop{z-index:2}
+.bot-chat .bc-pop select{margin:8px 0}
+.bot-chat .bc-pop button{white-space:nowrap}
+.bot-chat .bc-pop .bc-row button[aria-pressed=false]{background:#f3f6fa!important;color:#5b708e!important}
+.bot-chat button:hover,.bot-chat button[aria-pressed=true]{background:#e1efff;color:var(--blue)}
+.bot-chat aside,.bot-chat article{grid-row:1/3;display:grid;grid-template-rows:auto minmax(0,1fr) auto;min-width:0;min-height:0}
+.bot-chat aside{border-right:1px solid var(--line)}
+.bot-chat article{position:relative;background:linear-gradient(155deg,#e0ebf7,#eff5fb)}
+.bot-chat header,.bot-chat footer,.bot-chat .bc-row{display:flex;align-items:center;gap:8px;padding:14px}
+.bot-chat header{height:72px;border-bottom:1px solid var(--line)}
+.bot-chat footer{justify-content:center;border-top:1px solid var(--line);font-size:12px;color:var(--muted);padding:10px}
+.bot-chat :is(header,footer){background:#ffffff40}
+.bot-chat header button{color:var(--blue);font-weight:bold;margin-left:auto}
+.bot-chat small{color:var(--muted);font-size:12px}
+.bot-chat .bc-scroll{overflow:auto;overscroll-behavior:contain;padding:10px}
+.bot-chat .bc-item{display:flex;align-items:center;text-align:left;background:none;width:100%;gap:10px;padding:14px 10px;margin-bottom:4px}
+.bot-chat i{display:grid;place-items:center;flex:none;width:40px;height:40px;border-radius:14px;background:#d5e7ff;color:#265398;font:600 17px system-ui}
+.bot-chat :is(b,small){display:block;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.bot-chat .bc-item span,.bot-chat header input{min-width:0;flex:1}
+.bot-chat time{float:right;font-size:11px;color:var(--muted)}
+.bot-chat .bc-log{padding:20px}
+.bot-chat .bc-log>small{text-align:center;margin:10px}
+.bot-chat .bc-msg{display:flex;align-items:start;gap:10px;margin:14px 0}
+.bot-chat .bc-msg>div{max-width:76%}
+.bot-chat .bc-msg small{margin-bottom:4px}
+.bot-chat .bc-out{flex-direction:row-reverse}
+.bot-chat .bc-out small{text-align:right}
+.bot-chat details{border-radius:4px 16px 16px;padding:12px 16px;background:white;white-space:pre-wrap;overflow-wrap:anywhere;box-shadow:0 2px 6px #1947790d}
+.bot-chat summary{cursor:pointer;list-style:none}
+.bot-chat summary::-webkit-details-marker{display:none}
+.bot-chat details div{border-top:1px solid #92b7e5;margin-top:10px;padding-top:10px;font-size:13px}
+.bot-chat .bc-out details{background:var(--blue);color:white;border-radius:16px 4px 16px 16px}
+.bot-chat .bc-pop{position:absolute;right:12px;top:60px;width:min(395px,96%);max-height:85%;overflow:auto;padding:20px;border-radius:18px;background:white;box-shadow:0 8px 40px #12376133;border:1px solid var(--line)}
+.bot-chat .bc-pop .bc-row{padding:6px 0;justify-content:space-between}
+.bot-chat .bc-pop button{flex:1;color:var(--blue)}
+
+.bot-chat .bc-pop input[type=range]{width:100%;accent-color:var(--blue);padding:0;margin:8px 0}
+.bot-chat .bc-pop output{color:var(--blue)}
+.bot-chat .bc-pop p{padding:10px;background:#f1f6fd;color:var(--muted);border-radius:10px;font-size:12px}
+@container(max-width:660px){.bot-chat aside{grid-column:1/-1;grid-row:1;height:145px}.bot-chat article{grid-column:1/-1;grid-row:2}.bot-chat aside footer,.bot-chat i{display:none}.bot-chat aside .bc-scroll{display:flex;padding:2px}.bot-chat .bc-item{width:160px;flex:none}.bot-chat header{height:60px;padding:8px}.bot-chat .bc-log{padding:8px}.bot-chat .bc-pop{top:38px}}
+.bot-chat .bc-earlier { display:block; margin:0 auto 12px; color:var(--blue); padding:6px 12px; border-radius:12px; }

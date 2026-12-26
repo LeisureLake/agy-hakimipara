@@ -204,13 +204,22 @@ test('async previews match their own bubbles, do not gate replies, and reset on 
 
 test('console shows the matching preview on the left and reply trace on the right', async () => {
   const vm = await import('node:vm');
-  const source = fs.readFileSync(new URL('../public/views/onboarding.js', import.meta.url), 'utf8');
+  const source = fs.readFileSync(new URL('../public/views/bot-chat.js', import.meta.url), 'utf8');
   const rows = [1, 2].map(n => ({ sessionKey: 'ext:bot~discord:1:dm:' + n, sender: 'user' + n,
     time: 0, text: '<img>', prediction: 'preview' + n, answer: 'answer' + n, thinking: 'think' + n }));
   const elements = new Map();
   class Element {
     children = []; dataset = {}; style = {}; value = '';
-    append(child) { this.children.push(child); }
+    append(...children) {
+      for (const child of children) {
+        child.remove();
+        child.parent = this;
+        this.children.push(child);
+      }
+    }
+    remove() {
+      if (this.parent) this.parent.children = this.parent.children.filter(c => c !== this);
+    }
     before() {}
     replaceChildren() { this.children = []; }
     setAttribute(key, value) { this[key] = value; }
@@ -234,6 +243,17 @@ test('console shows the matching preview on the left and reply trace on the righ
   elements.get('input').value = 'user2';
   elements.get('input').oninput();
   assert.equal(elements.get('aside div').children.length, 1);
+  elements.get('input').value = '';
+  rows.splice(0, rows.length, ...Array.from({length: 45}, (_, i) => ({ ...rows[1], answer: 'round' + i })));
+  await vm.runInNewContext('renderBotHistory(panel,"")', context);
+  assert.equal(log.children.length, 61);
+  assert.equal(bubble(3)[0].textContent, 'round25');
+  log.children[0].onclick();
+  assert.equal(log.children.length, 121);
+  log.children[0].onclick();
+  assert.equal(log.children.length, 135);
+  assert.equal(bubble(2)[0].textContent, 'round0');
+  assert.equal(bubble(134)[0].textContent, 'round44');
 });
 
 test('group and member overrides, directed bypass, idle follow-up and daily cap', async t => {
