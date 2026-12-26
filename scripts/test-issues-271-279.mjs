@@ -7,6 +7,7 @@ import vm from 'node:vm';
 import { execFileSync } from 'node:child_process';
 
 import { createConfigAndTokenGuard, formatOwnerLabel } from '../src/bridge/config-and-token-guard.js';
+import { createContactsAndSessionRunner } from '../src/bridge/contacts-and-session-runner.js';
 import { createMemoryV2Routes } from '../src/routes/memory-v2.js';
 import { createAgyDailySchedule } from '../src/agy-daily-schedule.js';
 import { detectModelRefusalOutput, isDefaultInternalSummaryOutput } from '../src/v2-hybrid-speedup.js';
@@ -424,6 +425,10 @@ test('Issue #285: platform 为空时按原始范围筛选，互通档案从匹�
   assert.equal(filter('wechat_groups', 'wechat:private').length, 0);
   assert.equal(filter('qq_groups', 'private').length, 0);
   assert.equal(filter('wechat_friends', 'wechat:group:700000001')[0].userId, linkedIdentity.wechat);
+  assert.equal(filter('dm').length, 0, '通讯录补齐的空私聊卡片没有私聊记忆');
+  profiles[3].hasDm = true;
+  assert.equal(filter('dm')[0].groupId, 'wechat:private');
+  assert.equal(filter('dm', 'private').length, 0);
   panel.state.overview.profiles = profiles.slice(0, 2).map((p) => ({ ...p, userId: '800000001', linkedIdentity: null }));
   assert.equal(filter('all').length, 2, '同号未绑定时保持独立');
   assert.equal(filter('friends')[0].groupId, '123450001');
@@ -455,17 +460,19 @@ test('Issue #285: 双平台同号时，通讯录补齐、隐藏与恢复、群�
   const friends = ['qq', 'wechat'].map((platform) => ({ platform, user_id: uid, nickname: platform }));
   const profiles = ['700000001', 'wechat:700000001'].map((groupId) => ({ groupId, userId: uid, nickname: '私聊' }));
   const dismissedFriendUids = new Set();
+  const groupMap = new Map();
+  const groupPlatformMap = new Map([['qq:700000001', '群A'], ['wechat:700000001', '微信群B']]);
+  let saves = 0;
   const handler = createMemoryV2Routes({
     getCfg: () => ({}), sanitizeDisplayName: (s) => String(s || ''),
     sqliteMemory: {
       getOverview: ({ groupId }) => ({ profiles: groupId ? [] : profiles }),
       getAffectionOverview: () => ({ profiles }),
-      deleteProfile: () => false, upsertProfile: () => true,
+      deleteProfile: () => false, upsertProfile: () => { saves++; return true; },
     },
     getMemContactsCached: async () => ({
-      friends, dismissedFriendUids, friendMap: new Map(), groupMap: new Map(),
+      friends, dismissedFriendUids, friendMap: new Map(), groupMap, groupPlatformMap,
       friendPlatformMap: new Map(friends.map((f) => [f.platform + ':' + uid, f])),
-      groupPlatformMap: new Map([['qq:700000001', '群A'], ['wechat:700000001', '微信群B']]),
     }),
     dismissFriendProfile: (key) => Boolean(dismissedFriendUids.add(key)),
     undismissFriendProfile: (key) => dismissedFriendUids.delete(key),
@@ -481,14 +488,88 @@ test('Issue #285: 双平台同号时，通讯录补齐、隐藏与恢复、群�
     assert.deepEqual(result.profiles.slice(0, 2).map((p) => [p.platform, p.nickname, p.groupName, p.isFriend]),
       [['qq', 'qq', '群A', true], ['wechat', 'wechat', '微信群B', true]]);
   }
+  const { panel } = memoryPanel({});
+  for (const [platform, index] of [['qq', 1], ['wechat', 0]]) {
+    groupMap.set('700000001', '唯一在线群');
+    groupPlatformMap.clear();
+    groupPlatformMap.set(platform + ':700000001', '唯一在线群');
+    const result = await request('overview');
+    assert.equal(result.profiles[index].groupName, '');
+    assert.doesNotMatch(panel.formatMemScopeOption(profiles[index].groupId, result.groupNames), /唯一在线群/);
+    assert.match(panel.formatMemScopeOption(profiles[index].groupId, { '700000001': '旧群' }), /旧群/);
+  }
   const privateIds = async (query = '') => (await request('overview' + query)).profiles.map((p) => p.groupId).filter((g) => g.endsWith('private'));
   assert.deepEqual(await privateIds(), ['private', 'wechat:private']);
   assert.deepEqual(await privateIds('?groupId=wechat:private'), ['wechat:private']);
   const wx = { groupId: 'wechat:private', userId: uid };
   await request('profile-delete', wx);
   assert.deepEqual(await privateIds(), ['private']);
+  assert.equal((await request('profile', { ...wx, autoSave: true, tags: ['过期'] })).ok, false);
+  assert.equal(saves, 0);
+  dismissedFriendUids.add(uid).add('qq:' + uid);
+  await request('profile', { groupId: 'private', userId: uid });
+  assert.deepEqual([...dismissedFriendUids], ['wechat:' + uid]);
   await request('profile', wx);
   assert.deepEqual(await privateIds(), ['private', 'wechat:private']);
+});
+
+test('Issue #285: 私聊星图用绑定的对端账号查询，不借用同号联系人', async () => {
+  const qq = '1234567', wechat = '800000001';
+  const handler = createMemoryV2Routes({
+    getCfg: () => ({}), getMemContactsCached: async () => ({}),
+    resolveLinkedPeer: (uid, platform) => {
+      if (platform === 'qq' && uid === qq) return { peerUid: wechat, peerPlatform: 'wechat' };
+      if (platform === 'wechat' && uid === wechat) return { peerUid: qq, peerPlatform: 'qq' };
+      return null;
+    },
+    sqliteMemory: {
+      getStarMapGraph: () => ({ nodes: ['private', 'wechat:private'].map(groupId => ({ type: 'group', groupId })) }),
+      listProfiles: ({ groupId }) => [qq, wechat].map(userId => ({
+        userId, nickname: (groupId === 'private') === (userId === qq) ? groupId + '本人' : '同号他人',
+      })),
+    },
+  });
+  for (const scope of ['private:' + qq, 'wechat:private:' + wechat]) {
+    let nodes;
+    await handler({ method: 'GET', headers: {} }, null, new URL('http://localhost/api/memory-v2/starmap?scope=' + scope),
+      { sendJson: (r) => { nodes = r.nodes; } });
+    assert.deepEqual(nodes.map(n => n.label.split(' · ').at(-1)), ['private本人', 'wechat:private本人']);
+  }
+});
+
+test('Issue #285: 私聊隐藏写盘失败可重试，快照缺少联系人时仍能隐藏已删除档案', async () => {
+  const mem = { hydrated: true, dismissedFriendUids: new Set(), friendMap: new Map(), friendPlatformMap: new Map() };
+  const ids = { friends: new Set(), groups: new Set() };
+  let snapshot, fail = true;
+  const controls = createContactsAndSessionRunner({
+    memContactsCache: mem, qqEntityIds: ids, wechatEntityIds: ids,
+    atomicWriteJson(_, next) { if (fail) throw new Error('disk full'); snapshot = next; },
+  });
+  let hasRow = true;
+  const handler = createMemoryV2Routes({
+    ...controls, getCfg: () => ({}),
+    sqliteMemory: { deleteProfile() { const prev = hasRow; hasRow = false; return prev; } },
+  });
+  const remove = async () => {
+    let result;
+    await handler({ method: 'POST', headers: {} }, null, new URL('http://localhost/api/memory-v2/profile-delete'), {
+      readBody: async () => ({ groupId: 'wechat:private', userId: '800000001' }), sendJson: r => { result = r; },
+    });
+    return result;
+  };
+  const partial = await remove();
+  assert.equal(partial.deletedRow, true);
+  assert.equal(partial.ok, false);
+  assert.equal(mem.dismissedFriendUids.size, 0);
+  fail = false;
+  mem.friendPlatformMap.set('wechat:800000001', {});
+  assert.equal((await remove()).dismissed, true);
+  assert.deepEqual(snapshot.dismissedFriendUids, ['wechat:800000001']);
+  controls.undismissFriendProfile('wechat:800000001');
+  mem.friendPlatformMap.clear();
+  hasRow = true;
+  assert.equal((await remove()).dismissed, true);
+  assert.deepEqual(snapshot.dismissedFriendUids, ['wechat:800000001']);
 });
 
 test('Issue #287: 自定义非猫猫角色卡在 Sleep/预洗白/高好感/尾锚 Frontmatter/手账与本地兜底日程中无硬编码猫猫污染', async () => {

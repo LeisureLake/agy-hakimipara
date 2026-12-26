@@ -41,11 +41,8 @@ function memoryFriend(contacts, gid, uid, includeVirtual = false) {
   return friend;
 }
 
-function applyPrivateFriendAction(action, gid, uid) {
-  if (!uid || !isPrivateProfile(gid)) return false;
-  // 旧版 QQ 联系人和隐藏记录使用裸号，撞号时仅能使用带平台的索引。
-  if (gid === 'private' && action(uid)) return true;
-  return Boolean(action(contactCompositeKey(profilePlatform(gid), uid)));
+function isDismissedFriend(keys, platform, uid) {
+  return keys?.has(contactCompositeKey(platform, uid)) || (platform === 'qq' && keys?.has(uid));
 }
 
 function memoryGroupNames(contacts) {
@@ -58,7 +55,8 @@ function memoryGroupName(names, gid) {
   if (id === 'wechat:private') return '微信私聊';
   const bare = id.replace(/^wechat:/, '');
   const platform = profilePlatform(id);
-  return names[contactCompositeKey(platform, bare)] || names[`${platform}:group:${bare}`] || names[bare] || '';
+  const scoped = (p) => names[contactCompositeKey(p, bare)] || names[`${p}:group:${bare}`];
+  return scoped(platform) || (!scoped(platform === 'qq' ? 'wechat' : 'qq') && names[bare]) || '';
 }
 
 /**
@@ -87,6 +85,13 @@ export function createMemoryV2Routes(ctx) {
     getRoleName = () => '哈基米',
     log = () => {},
   } = ctx;
+
+  function restorePrivateFriend(gid, uid) {
+    if (!uid || !isPrivateProfile(gid)) return;
+    // 旧快照和同号快照中的两个 QQ 键可以并存，恢复时需同时清除。
+    if (gid === 'private' && /^\d+$/.test(uid)) undismissFriendProfile(uid);
+    undismissFriendProfile(contactCompositeKey(profilePlatform(gid), uid));
+  }
 
   // 进程内记录 /api/memory-v2/flush 的无可用语料跳过状态、瞬时失败退避与轮转游标，避免坏候选长期霸占前 3 槽位饿死其他成员
   const FLUSH_ERROR_BACKOFF_MS = 5 * 60_000;
@@ -709,7 +714,7 @@ export function createMemoryV2Routes(ctx) {
           const gid = platform === 'wechat' ? 'wechat:private' : 'private';
           const key = contactCompositeKey(platform, uid);
           if (!uid || (selected && gid !== selected) || existing.has(key)
-            || dismissedFriendUids?.has(key) || (platform === 'qq' && dismissedFriendUids?.has(uid))) continue;
+            || isDismissedFriend(dismissedFriendUids, platform, uid)) continue;
           existing.add(key);
           enriched.push({
             groupId: gid,
@@ -1031,8 +1036,15 @@ export function createMemoryV2Routes(ctx) {
 
     if (req.method === 'POST' && url.pathname === '/api/memory-v2/profile') {
       const body = await readBody();
-      const targetGroupId = String(body?.groupId || '').trim();
+      const targetGroupId = normalizeProfileGroupId(body?.groupId);
       const targetUserId = String(body?.userId || '').trim();
+      if (body?.autoSave === true && isPrivateProfile(targetGroupId)) {
+        const { dismissedFriendUids } = await getMemContactsCached();
+        if (isDismissedFriend(dismissedFriendUids, profilePlatform(targetGroupId), targetUserId)) {
+          sendJson({ ok: false, error: '该私聊档案已隐藏，请刷新后再编辑' }, 409);
+          return true;
+        }
+      }
       const ok = sqliteMemory.upsertProfile({
         groupId: targetGroupId,
         userId: targetUserId,
@@ -1050,7 +1062,7 @@ export function createMemoryV2Routes(ctx) {
         affinityLocked: body?.affinityLocked,
         affinityNote: body?.affinityNote,
       });
-      if (ok) applyPrivateFriendAction(undismissFriendProfile, targetGroupId, targetUserId);
+      if (ok && body?.autoSave !== true) restorePrivateFriend(targetGroupId, targetUserId);
       sendJson({ ok }, ok ? 200 : 400);
       return true;
     }
@@ -1208,11 +1220,21 @@ export function createMemoryV2Routes(ctx) {
 
     if (req.method === 'POST' && url.pathname === '/api/memory-v2/profile-delete') {
       const body = await readBody();
-      const groupId = String(body?.groupId || '').trim();
+      const groupId = normalizeProfileGroupId(body?.groupId);
       const userId = String(body?.userId || '').trim();
       const deletedRow = sqliteMemory.deleteProfile({ groupId, userId });
       sqliteMemory.markProfileDeleted?.(groupId, userId);
-      const dismissed = applyPrivateFriendAction(dismissFriendProfile, groupId, userId);
+      let dismissed = false;
+      if (isPrivateProfile(groupId) && userId) {
+        try {
+          // 已删除真实档案时，即使通讯录暂时离线也保留平台隐藏键。
+          dismissed = Boolean((groupId === 'private' && /^\d+$/.test(userId) && dismissFriendProfile(userId))
+            || dismissFriendProfile(contactCompositeKey(profilePlatform(groupId), userId), { allowMissing: deletedRow }));
+        } catch {
+          sendJson({ ok: false, deletedRow, dismissed: false, error: '未能保存好友隐藏状态' }, 500, { safeError: true });
+          return true;
+        }
+      }
       sendJson({ ok: Boolean(deletedRow || dismissed), deletedRow, dismissed });
       return true;
     }
@@ -1233,7 +1255,7 @@ export function createMemoryV2Routes(ctx) {
         allowBootstrapPrivate: true,
         llmConsolidate: useSemantic ? (args) => semanticAux.consolidateMemberProfileWithLlm(args) : null,
       });
-      if (res?.ok) applyPrivateFriendAction(undismissFriendProfile, targetGroupId, targetUserId);
+      if (res?.ok) restorePrivateFriend(normalizeProfileGroupId(targetGroupId), targetUserId);
       if (res?.ok && res.factsAdded > 0) {
         embedRecentMemberFacts(targetGroupId, targetUserId, res.addedFacts);
       }
@@ -1486,13 +1508,15 @@ export function createMemoryV2Routes(ctx) {
       }
       const privTargetMatch = /^(?:(qq|wechat):)?private:([^:\s]+)$/i.exec(scope || groupId);
       const privTargetUid = privTargetMatch?.[2] ? String(privTargetMatch[2]).trim() : '';
+      const targetPlatform = privTargetMatch?.[1]?.toLowerCase() || 'qq';
+      const peer = privTargetUid ? ctx.resolveLinkedPeer?.(privTargetUid, targetPlatform) : null;
       const enrichedNodes = (Array.isArray(graph?.nodes) ? graph.nodes : []).map((n) => {
         if (n.type === 'group') {
           if (n.groupId === 'private' || n.groupId === 'wechat:private') {
             const isNodeWc = n.groupId === 'wechat:private';
-            const pName = privTargetUid
-              ? ((isNodeWc ? wxPrivContactMap : privContactMap).get(privTargetUid) || privTargetUid)
-              : '';
+            const platform = profilePlatform(n.groupId);
+            const uid = platform === targetPlatform ? privTargetUid : (peer?.peerPlatform === platform ? peer.peerUid : '');
+            const pName = uid ? ((isNodeWc ? wxPrivContactMap : privContactMap).get(uid) || uid) : '';
             const prefix = isNodeWc ? '🔒 微信私聊猫窝' : '🔒 私聊猫窝';
             return { ...n, label: pName ? `${prefix} · ${pName}` : prefix };
           }

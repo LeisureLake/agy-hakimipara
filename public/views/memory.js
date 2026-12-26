@@ -502,7 +502,7 @@ function getFilteredMemProfiles() {
     if (filter === 'wechat_friends') return wc && (priv || p.isFriend);
     if (filter === 'qq_groups') return gid && !wc && !priv;
     if (filter === 'wechat_groups') return gid && wc && !priv;
-    if (filter === 'dm') return priv || p.hasDm;
+    if (filter === 'dm') return Boolean(p.hasDm);
     return true;
   });
   const baseList = selected ? matching : mergeProfilesByUser(matching, ['friends', 'wechat_friends', 'dm'].includes(filter));
@@ -1240,8 +1240,8 @@ function renderMemDetailPane(overrideProfile = null, fetchDetail = true, preserv
       return;
     }
     const r = await api('/api/memory-v2/profile-delete', 'POST', { groupId: prof.groupId, userId: prof.userId });
-    if (r?.ok) {
-      showConsoleToast('🗑 已删除该群友画像档案');
+    if (r?.ok || r?.deletedRow) {
+      showConsoleToast(r.ok ? '🗑 已删除该群友画像档案' : '⚠️ 档案已删除，但未能保存好友隐藏状态');
       memUiState.selectedKey = '';
       memUiState.memberDetail = null;
       void refreshSqliteMemoryOverview();
@@ -1409,12 +1409,13 @@ function renderMemDetailPane(overrideProfile = null, fetchDetail = true, preserv
 
   const autoSaveProfilePartial = async (patch, toastMsg = '') => {
     const r = await api('/api/memory-v2/profile', 'POST', {
+      autoSave: true,
       groupId: prof.groupId,
       userId: prof.userId,
       ...patch,
     });
     if (!r?.ok) {
-      showConsoleToast('⚠️ 自动保存失败');
+      showConsoleToast(r?.error || '⚠️ 自动保存失败');
       return false;
     }
     Object.assign(prof, patch);
@@ -1875,7 +1876,8 @@ function formatMemScopeOption(gid, names = {}, fallback = '') {
   const wc = gid.startsWith('wechat:');
   const bare = wc ? gid.slice('wechat:'.length) : gid;
   const platform = wc ? 'wechat' : 'qq';
-  const name = names?.[`${platform}:${bare}`] || names?.[`${platform}:group:${bare}`] || names?.[bare] || fallback;
+  const scoped = (p) => names?.[`${p}:${bare}`] || names?.[`${p}:group:${bare}`];
+  const name = scoped(platform) || (!scoped(wc ? 'qq' : 'wechat') && names?.[bare]) || fallback;
   return `[${wc ? '微信群' : 'QQ群'}] ${name ? `${name} (${bare})` : bare}`;
 }
 
