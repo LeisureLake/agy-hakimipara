@@ -354,19 +354,8 @@ export function createSleepConsolidationMethods({
           SELECT id FROM raw_events ORDER BY id DESC LIMIT 1 OFFSET ?
         `).get(keepLimit - 1);
         if (cutoffRow?.id) {
-          let safeCutoffId = Number(cutoffRow.id);
+          const safeCutoffId = Number(cutoffRow.id);
           const hardOverflowLimit = keepLimit * 2;
-          if (total <= hardOverflowLimit) {
-            try {
-              const minWmRow = db.prepareCached(`
-                SELECT MIN(last_event_id) AS min_wm FROM memory_watermarks WHERE last_event_id > 0
-              `).get();
-              const minWmId = Number(minWmRow?.min_wm) || 0;
-              if (minWmId > 0 && minWmId < safeCutoffId) {
-                safeCutoffId = minWmId;
-              }
-            } catch {}
-          }
           if (safeCutoffId > 0) {
             // 按 scope 独立水位线保护 + 私聊 35% 独立保底窗口，避免单群死水游标拖死全库裁剪或水群冲掉私聊
             const dmFloor = Math.max(100, Math.floor(keepLimit * 0.35));
