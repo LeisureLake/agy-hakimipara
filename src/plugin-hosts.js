@@ -9,10 +9,12 @@ export function hostForEntry(name) {
 }
 
 export function createPluginHosts(options) {
-  const createHost = scope => createSandboxedPluginHost(scope === 'shared' ? options : {
-    ...options,
-    sandboxHomeDir: path.join(options.sandboxHomeDir, COMPOSER),
-  });
+  const createHost = scope => createSandboxedPluginHost(scope === 'shared'
+    ? { ...options, ...(options.enforceStrictPermissions === true ? { enforceFsPermission: true } : {}) }
+    : {
+      ...options,
+      sandboxHomeDir: path.join(options.sandboxHomeDir, COMPOSER),
+    });
   let shared = createHost('shared');
   let composer = createHost(COMPOSER);
   let closed = false;

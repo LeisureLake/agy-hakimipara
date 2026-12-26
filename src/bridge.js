@@ -922,6 +922,7 @@ async function main() {
     sleep, randInt, log,
   });
 
+  let stickerVectorIndexRef = null;
   const {
     getStickerSyncedAt, setStickerSyncedAt, scanLocalStickerEntries,
     mergeLocalStickersIntoLibrary, readStickerImageBuffer, stickerEnabled, saveStickerStoreSafe,
@@ -935,7 +936,7 @@ async function main() {
     mediaFetchAllowPorts: MEDIA_FETCH_ALLOW_PORTS,
     getStickerEntries: () => stickerEntries,
     getBotForKey: (k) => getBotForKey(k),
-    setStickerEntries: (list) => { stickerEntries = Array.isArray(list) ? list : []; },
+    setStickerEntries: (list) => { stickerEntries = Array.isArray(list) ? list : []; void stickerVectorIndexRef?.syncMissingStickerEmbeddings?.(stickerEntries, { maxPerRun: 20 })?.catch?.(() => {}); },
     isStickerStoreWritable: () => stickerStoreWritable,
     getBot: () => bot,
     log,
@@ -1259,7 +1260,7 @@ async function main() {
     feedbackFile: FEEDBACK_FILE, toolLogFile: TOOL_LOG_FILE,
     readJsonSafe, atomicWriteJson, createCappedLogger, redactSensitiveText, log,
   });
-  const stickerVectorIndex = createStickerVectorIndex({ stateDir: STATE_DIR, getCfg: () => cfg, semanticAux, log });
+  const stickerVectorIndex = stickerVectorIndexRef = createStickerVectorIndex({ stateDir: STATE_DIR, getCfg: () => cfg, semanticAux, log });
   const {
     appendSocialV2Message, appendSocialV2Poke, evaluateWakeTriggerV2, buildV2TargetTokenHeader,
     compressPrivateSessionSummaryV2, buildWakePromptV2, buildWakeReminderPromptV2,

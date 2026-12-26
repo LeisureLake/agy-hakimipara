@@ -262,6 +262,7 @@ function setConsolePage(page, { updateHash = true, focus = false, target = '' } 
     pageLifecycle.booted.delete(currentConsolePage);
   }
   currentConsolePage = page;
+  if (typeof window !== 'undefined' && window.HakimiStore) window.HakimiStore.set('activePage', page);
   const footerCreditEl = document.getElementById('footerPageCreditLine');
   if (footerCreditEl) {
     const pageCreditText = page === 'ncm'

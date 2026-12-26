@@ -164,6 +164,11 @@ const COMPANION_MODULES = Object.freeze({
       'public/styles/components-sections.css',
     ],
   },
+  'public/styles/liquid-glass.css': {
+    after: [
+      'public/styles/liquid-glass-dark.css',
+    ],
+  },
 });
 
 const origReadFileSync = fs.readFileSync.bind(fs);

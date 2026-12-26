@@ -64,6 +64,31 @@
     }
   }
 
+  function trimIdleDomContainers(maxChildren = 120) {
+    if (typeof document === 'undefined' || !document.getElementById) return 0;
+    const cap = Math.max(20, Number(maxChildren) || 120);
+    let removed = 0;
+    for (const id of ['v2ActList', 'liveLog', 'v2ToolLogList']) {
+      const el = document.getElementById(id);
+      if (!el || !el.children || el.children.length <= cap) continue;
+      while (el.children.length > cap) {
+        el.lastElementChild?.remove?.();
+        removed += 1;
+      }
+    }
+    return removed;
+  }
+
+  if (typeof document !== 'undefined' && typeof document.addEventListener === 'function') {
+    document.addEventListener('visibilitychange', () => {
+      if (document.hidden) trimIdleDomContainers(120);
+    });
+    if (typeof setInterval === 'function') {
+      const timer = setInterval(() => trimIdleDomContainers(150), 10 * 60 * 1000);
+      timer?.unref?.();
+    }
+  }
+
   globalScope.HakimiStore = Object.freeze({
     get,
     set,
@@ -71,6 +96,7 @@
     markDirty,
     isDirty,
     runSingleFlight,
+    trimIdleDomContainers,
     snapshot: () => ({ ...state }),
   });
 })(typeof window !== 'undefined' ? window : globalThis);

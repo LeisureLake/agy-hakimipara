@@ -1290,7 +1290,8 @@ export function createSocialV2MediaRoutes(ctx) {
         const list = formatStickerList(visible, query, count, key, compact
           ? { pack, compact: true, maxChars: 6000, shareCollectedAcrossGroups, vectorScores }
           : { pack, shareCollectedAcrossGroups, vectorScores });
-        sendJson({ ok: true, key, ...list, syncedAt: synced?.syncedAt ?? ctx.stickerSyncedAt, fromCache: synced?.fromCache ?? false });
+        const vectorStats = (!compact && ctx.stickerVectorIndex?.getStats) ? ctx.stickerVectorIndex.getStats(visible) : undefined;
+        sendJson({ ok: true, key, ...list, ...(vectorStats ? { vectorStats } : {}), syncedAt: synced?.syncedAt ?? ctx.stickerSyncedAt, fromCache: synced?.fromCache ?? false });
       } catch (error) {
         sendJson({ ok: false, error: `获取表情列表失败：${error?.message ?? error}` }, 500);
       }
@@ -1331,7 +1332,8 @@ export function createSocialV2MediaRoutes(ctx) {
         const list = formatStickerList(visible, query, count, key, compact
           ? { pack, compact: true, maxChars: 6000, shareCollectedAcrossGroups, vectorScores }
           : { pack, shareCollectedAcrossGroups, vectorScores });
-        sendJson({ ok: true, key, ...list, syncedAt: synced?.syncedAt ?? ctx.stickerSyncedAt, fromCache: synced?.fromCache ?? false });
+        const vectorStats = (!compact && ctx.stickerVectorIndex?.getStats) ? ctx.stickerVectorIndex.getStats(visible) : undefined;
+        sendJson({ ok: true, key, ...list, ...(vectorStats ? { vectorStats } : {}), syncedAt: synced?.syncedAt ?? ctx.stickerSyncedAt, fromCache: synced?.fromCache ?? false });
       } catch (error) {
         sendJson({ ok: false, error: `获取表情列表失败：${error?.message ?? error}` }, 500);
       }

@@ -16,6 +16,8 @@ import fs from 'node:fs';
 import http from 'node:http';
 import os from 'node:os';
 import path from 'node:path';
+import { installSplitSourceTestShim } from './helpers/split-source-test-shim.mjs';
+installSplitSourceTestShim(path.resolve(import.meta.dirname, '..'));
 import { fileURLToPath } from 'node:url';
 
 import { createSnapshotAndNoticesRuntime } from '../src/bridge/social-v2-snapshot-and-notices.js';

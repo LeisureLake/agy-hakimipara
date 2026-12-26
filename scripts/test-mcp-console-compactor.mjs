@@ -115,7 +115,7 @@ test('the single file stays below 3500 KB and synchronously restores all packed 
   };
   compiled[2].runInNewContext({ document, window: {}, atob, TextDecoder });
   const source = name => fs.readFileSync(new URL('../public/styles/' + name, import.meta.url), 'utf8');
-  assert.deepEqual(restored, ['base.css', 'components.css', 'liquid-glass.css'].map(name => css(source(name))));
+  assert.deepEqual(restored, ['base.css', 'components.css', 'components-sections.css', 'liquid-glass.css', 'liquid-glass-dark.css'].map(name => css(source(name))));
   assert.ok(sheets.every(sheet => !sheet.dataset.mcpCss));
   const override = '<style>' + css(source('google-dark.css')) + '</style>';
   assert.ok(bundle.indexOf(override) > scripts[2].index);

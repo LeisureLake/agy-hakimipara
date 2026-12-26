@@ -1031,6 +1031,7 @@ const V2_SELF_SAVING_CONTROL_IDS = new Set([
 ]);
 let __v2ScopedAutoSaveTimer = null;
 function syncV2SaveBar() {
+  if (typeof window !== 'undefined' && window.HakimiStore) window.HakimiStore.markDirty('social-v2', v2Dirty.size > 0);
   const bar = document.getElementById('v2SaveBar');
   const hint = document.getElementById('v2DirtyHint');
   if (!bar) return;

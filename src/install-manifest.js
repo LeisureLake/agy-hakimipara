@@ -212,7 +212,7 @@ export const REQUIRED_RUNTIME_FILES = Object.freeze([
   ['src', 'web-search.js'], ['src', 'whale', 'extension-and-admin-dispatch.js'],
   ['src', 'word-graph.js'], ['public', 'styles', 'base.css'],
   ['public', 'styles', 'bot-chat.css'], ['public', 'styles', 'components.css'], ['public', 'styles', 'components-sections.css'], ['public', 'styles', 'google-dark.css'],
-  ['public', 'styles', 'liquid-glass.css'], ['public', 'views', 'bilibili.js'],
+  ['public', 'styles', 'liquid-glass.css'], ['public', 'styles', 'liquid-glass-dark.css'], ['public', 'views', 'bilibili.js'],
   ['public', 'views', 'douyin.js'], ['public', 'views', 'live.js'],
   ['public', 'views', 'models.js'], ['public', 'views', 'ncm.js'],
   ['public', 'views', 'onboarding-wechat.js'], ['public', 'views', 'onboarding.js'], ['public', 'views', 'onboarding-presets-and-doctor.js'], ['public', 'views', 'store.js'], ['public', 'views', 'bot-chat.js'],

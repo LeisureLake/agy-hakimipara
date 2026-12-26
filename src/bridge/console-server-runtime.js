@@ -1,4 +1,5 @@
 import { verifyExtensionVoiceDeliveryTicket } from '../routes/route-guards.js';
+import { evaluateQuotaBrake } from './quota-brake.js';
 import { classifyExternalSessionRequest } from './external-session-authorization.js';
 import { createDomainContextFacade } from './domain-context-facade.js';
 import { createRoleCoCreateLlmRunner } from '../role-cocreate-and-share.js';
@@ -1818,15 +1819,21 @@ export function startConsoleServerRuntime(deps) {
             });
             return {
               ffmpeg: ffmpegInfo,
-              observability: runtimeMetrics.getSnapshot({
-                silenceJudgeStats: silenceJudge.getStats(),
-                onebot: { ...onebotHealthSnapshot(), mode: cfg.onebot?.mode || 'hybrid' },
-                agy: agyStatus,
-                ffmpeg: ffmpegInfo,
-                sseClients: globalThis.__catActiveLiveSseStreams?.size || 0,
-                sqliteDbPath: path.join(STATE_DIR, 'memory-v2.sqlite'),
-                activeSessions: Object.keys(getState().sessions || {}).length,
-              }),
+              observability: {
+                ...runtimeMetrics.getSnapshot({
+                  silenceJudgeStats: silenceJudge.getStats(),
+                  onebot: { ...onebotHealthSnapshot(), mode: cfg.onebot?.mode || 'hybrid' },
+                  agy: agyStatus,
+                  ffmpeg: ffmpegInfo,
+                  sseClients: globalThis.__catActiveLiveSseStreams?.size || 0,
+                  sqliteDbPath: path.join(STATE_DIR, 'memory-v2.sqlite'),
+                  activeSessions: Object.keys(getState().sessions || {}).length,
+                }),
+                quotaBrake: evaluateQuotaBrake({
+                  stateDir: STATE_DIR,
+                  config: cfg?.socialV2?.wake?.quotaBrake,
+                }),
+              },
             };
           })(),
           bilibili: {

@@ -20,7 +20,15 @@ function formatObsUptime(sec) {
 function renderObservabilityCard(obs) {
   if (!obs || typeof obs !== 'object') return;
   const upEl = document.getElementById('obsUptimeText');
-  if (upEl) upEl.textContent = formatObsUptime(obs.uptimeSec);
+  if (upEl) {
+    const qb = obs.quotaBrake;
+    const baseText = formatObsUptime(obs.uptimeSec);
+    upEl.textContent = (qb && qb.active)
+      ? `${baseText} · ⚠️ 额度保护降档中`
+      : baseText;
+    if (qb && qb.active && qb.reason) upEl.title = `额度自动刹车生效：${qb.reason}`;
+    else upEl.removeAttribute?.('title');
+  }
   const t = obs.turns || {};
   const lat = obs.latency || {};
   const mem = obs.memory || {};

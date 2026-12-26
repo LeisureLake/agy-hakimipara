@@ -153,7 +153,8 @@ const LINE_BUDGET_RULES = [
   { rel: 'public/views/social-v2.js', maxExclusive: 2500 },
   { rel: 'public/views/updater-shared.js', maxExclusive: 2200 },
   { rel: 'public/styles/components.css', maxInclusive: 5500 },
-  { rel: 'public/styles/liquid-glass.css', maxInclusive: 9000 },
+  { rel: 'public/styles/liquid-glass.css', maxInclusive: 4200 },
+  { rel: 'public/styles/liquid-glass-dark.css', maxInclusive: 3200 },
 ];
 
 for (const rule of LINE_BUDGET_RULES) {
@@ -170,14 +171,15 @@ for (const rule of LINE_BUDGET_RULES) {
 }
 console.log(`[check-all]    架构行数护栏通过（${LINE_BUDGET_RULES.length} 个核心巨型文件均在预算内）`);
 
-// 源码文本耦合测试水位护栏（只减不增，防止新增依赖 readFileSync 匹配源码字符串的脆弱测试）
-const MAX_SOURCE_COUPLED_TESTS = 127;
+// 源码文本耦合测试水位护栏（只减不增：精确识别 readFileSync 参数中直接读取 src/ 或 public/ 源码的测试）
+const MAX_SOURCE_COUPLED_TESTS = 70;
 const allTestScripts = fs.readdirSync(path.join(ROOT, 'scripts'))
   .filter((f) => /^test-.*\.mjs$/.test(f));
 let sourceCoupledTestCount = 0;
+const READ_SRC_CALL_RE = /readFileSync\s*\([^)\n]*(?:src\/|public\/|['"]src['"]|['"]public['"])/m;
 for (const fname of allTestScripts) {
   const txt = fs.readFileSync(path.join(ROOT, 'scripts', fname), 'utf8');
-  if (/readFileSync\s*\(/.test(txt) && /(?:src\/|public\/|['"]src['"]|['"]public['"])/.test(txt)) {
+  if (READ_SRC_CALL_RE.test(txt)) {
     sourceCoupledTestCount += 1;
   }
 }

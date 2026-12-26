@@ -86,6 +86,11 @@ test('sticker-vector-index: syncMissingStickerEmbeddings incrementally embeds ne
     const r3 = await idx.syncMissingStickerEmbeddings(entries, { maxPerRun: 10 });
     assert.equal(r3.embedded, 1);
     assert.equal(r3.skipped, 1);
+    const st = idx.getStats(entries);
+    assert.equal(st.enabled, true);
+    assert.equal(st.totalStickers, 2);
+    assert.equal(st.embeddedStickers, 2);
+    assert.equal(st.missingStickers, 0);
   } finally {
     fs.rmSync(tmpDir, { recursive: true, force: true, maxRetries: 5, retryDelay: 50 });
   }

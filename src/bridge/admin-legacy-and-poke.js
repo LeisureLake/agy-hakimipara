@@ -131,6 +131,7 @@ export function createAdminLegacyAndPokeHandlers({
       if (old) {
         bumpSessionEpoch();
         delete state.sessions[key];
+        if (state.sessionSlots && Object.hasOwn(state.sessionSlots, key)) delete state.sessionSlots[key];
         modelAppliedSessions.delete(old);
         delete state.sessionPolicies[key];
         reverse.delete(old);

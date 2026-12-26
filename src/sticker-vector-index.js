@@ -301,10 +301,33 @@ export function createStickerVectorIndex({
     return run;
   }
 
+  function getStats(entries = []) {
+    const cfg = typeof getCfg === 'function' ? getCfg() : {};
+    const activeModel = resolveActiveEmbeddingModel(cfg);
+    if (!activeModel) {
+      return { enabled: false, model: '', totalStickers: Array.isArray(entries) ? entries.length : 0, embeddedStickers: 0, missingStickers: Array.isArray(entries) ? entries.length : 0 };
+    }
+    reloadIndexIfNeeded();
+    const list = Array.isArray(entries) ? entries.filter((e) => e && e.disabled !== true && e.id) : [];
+    const embeddedIds = new Set(loadedModel === activeModel ? loadedEntries.map((x) => x.id) : []);
+    let embeddedStickers = 0;
+    for (const e of list) {
+      if (embeddedIds.has(String(e.id))) embeddedStickers += 1;
+    }
+    return {
+      enabled: true,
+      model: activeModel,
+      totalStickers: list.length,
+      embeddedStickers,
+      missingStickers: Math.max(0, list.length - embeddedStickers),
+    };
+  }
+
   return {
     queryStickerVectorScores,
     getStickerVectorScoresSync,
     syncMissingStickerEmbeddings,
+    getStats,
     clearCache: () => {
       queryVecCache.clear();
       inFlight.clear();
