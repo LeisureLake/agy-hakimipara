@@ -12,6 +12,7 @@
 
 import test from 'node:test';
 import assert from 'node:assert/strict';
+import { assembleConsoleTemplate } from '../src/console-template-assembler.js';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
@@ -641,8 +642,8 @@ test('Dimension 6: Admin & Agent HTTP routes (/api/trpg/docs*, /api/trpg/sheets/
     assert.equal(agentTeam.payload.members.length, 1);
     assert.equal(agentTeam.payload.members[0].sheet.attrs.hp, 11);
 
-    // 5. 控制台 HTML 零彩色位图 Emoji 静态门禁
-    const htmlPartial = fs.readFileSync(path.join(REPO_ROOT, 'public', 'partials', '07-social-engine.html'), 'utf8');
+    // 5. 控制台 HTML 零彩色位图 Emoji 门禁（基于真实组装模板）
+    const htmlPartial = assembleConsoleTemplate(path.join(REPO_ROOT, 'public', 'console.html'));
     const trpgIdx = htmlPartial.indexOf('id="section-v2-trpg"');
     const ttIdx = htmlPartial.indexOf('id="section-v2-tabletop"');
     assert.ok(trpgIdx > 0 && ttIdx > trpgIdx);

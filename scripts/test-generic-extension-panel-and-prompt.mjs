@@ -1,3 +1,4 @@
+import { readConsoleViewSource } from './helpers/console-view-vm.mjs';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import os from 'node:os';
@@ -119,7 +120,7 @@ for (const sandbox of [true, false]) {
 
 // 4. public/views/market.js generic sandboxed iframe panel & postMessage bridge
 {
-  const marketSrc = fs.readFileSync(new URL('../public/views/market.js', import.meta.url), 'utf8');
+  const marketSrc = readConsoleViewSource('market', { includeCompanions: false });
   const listeners = new Map();
   const apiCalls = [];
   const sentMessages = [];

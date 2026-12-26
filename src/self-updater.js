@@ -267,7 +267,7 @@ export function compareVersions(a = '2.0.0', b = '2.0.0') {
   return 0;
 }
 
-const ITEMS_TO_SYNC = [
+export const ITEMS_TO_SYNC = [
   'mcp_config.json',
   'hooks.json',
   'LICENSE',

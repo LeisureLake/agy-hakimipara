@@ -4,6 +4,7 @@
  * 2. 左侧功能栏全项自定义：全部 15 个内置功能项均可自由选择隐藏（含保底至少保留 1 项防空屏）、极简纯聊预设及 normalizeUiSidebar 持久化校验
  */
 import test from 'node:test';
+import { readConsoleViewSource } from './helpers/console-view-vm.mjs';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import path from 'node:path';
@@ -25,7 +26,7 @@ const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const ROOT = path.resolve(__dirname, '..');
 
 function loadSidebarLogic() {
-  const code = fs.readFileSync(path.join(ROOT, 'public', 'views', 'sidebar-nav-logic.js'), 'utf8');
+  const code = readConsoleViewSource('sidebar-nav-logic', { includeCompanions: false });
   const scope = {};
   const fn = new Function('globalThis', 'window', code);
   fn(scope, scope);
@@ -132,7 +133,7 @@ test('Small-Model Hub: silenceJudge supports hybrid, llm-all, and rule-only whil
 
 test('Sidebar All-Item Customizer: all 17 built-in sidebar items match console.html and every single item can be hidden', () => {
   const logic = loadSidebarLogic();
-  const consoleHtml = fs.readFileSync(path.join(ROOT, 'public', 'console.html'), 'utf8');
+  const consoleHtml = assembleConsoleTemplate(path.join(ROOT, 'public', 'console.html'));
 
   // Extract visible built-in nav items from #mainNav (excluding style="display:none" reference item)
   const navMatch = /<nav id="mainNav">([\s\S]*?)<\/nav>/.exec(consoleHtml);
@@ -196,7 +197,7 @@ test('小模型只展示目录返回的 ID，旧选择保留并标记，外部�
   const select = { value: 'off' };
   const window = {};
   const document = {readyState: 'loading', addEventListener() {}, getElementById: id => id === 'smhModelSelect' ? select : null};
-  runInNewContext(fs.readFileSync(new URL('../public/views/small-model-hub.js', import.meta.url), 'utf8'), {window, document});
+  runInNewContext(readConsoleViewSource('small-model-hub', { includeCompanions: false }), {window, document});
   window.updateSmallModelCatalog();
   assert.doesNotMatch(select.innerHTML, /value="agy:/);
   window.smhAgyCatalog = [{id: 'example-high'}, {id: 'example-high'}];

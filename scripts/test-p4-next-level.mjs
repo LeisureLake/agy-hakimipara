@@ -10,6 +10,8 @@ import os from 'node:os';
 import path from 'node:path';
 import test from 'node:test';
 import { SESSION_SLOTS, classifyWakeSlot, createSessionSlotRouter } from '../src/bridge/session-slot-router.js';
+import { assertDomainContextContract, createDomainContextFacade } from '../src/bridge/domain-context-facade.js';
+import { createMediaWakePrewarmer } from '../src/bridge/media-wake-prewarmer.js';
 import { buildSandboxPermissionArgs } from '../src/plugin-host.js';
 import { createStickerVectorIndex } from '../src/sticker-vector-index.js';
 
@@ -143,4 +145,62 @@ test('frontend HakimiStore: state subscribe, dirty flags and single-flight lock 
   assert.equal(await p1, 'ok');
   assert.equal(await p2, undefined);
   assert.equal(runs, 1);
+});
+
+test('domain-context-facade: assertDomainContextContract enforces 7 frozen domains and catches missing keys', () => {
+  const incomplete = createDomainContextFacade({ ROOT: '/tmp', STATE_DIR: '/tmp/s' });
+  assert.throws(() => assertDomainContextContract(incomplete), /\[domain-contract\]/);
+
+  const valid = createDomainContextFacade({
+    ROOT: '/tmp',
+    STATE_DIR: '/tmp/s',
+    getCfg: () => ({}),
+    log: () => {},
+    getState: () => ({ sessions: {} }),
+    ensureSession: async () => 's1',
+    socialV2: { conversations: new Map() },
+    getSocialV2State: () => ({}),
+    saveSocialV2State: () => {},
+    sqliteMemory: {},
+    semanticAux: {},
+    getStickerEntries: () => [],
+    syncStickerLibrary: async () => ({}),
+    getBot: () => null,
+    onebotHealthSnapshot: () => ({}),
+    tokenEq: () => true,
+    agentTokenOk: () => true,
+  }, { verifyContract: true });
+  assert.equal(Object.isFrozen(valid.domains), true);
+  assert.equal(Object.isFrozen(valid.domains.runtime), true);
+});
+
+test('media-wake-prewarmer: single-flight deduplicates concurrent media/forward prewarms under budget', async () => {
+  const warmer = createMediaWakePrewarmer({ concurrency: 3, defaultBudgetMs: 500 });
+  let mediaCalls = 0;
+  let fwdCalls = 0;
+  const unread = [
+    { media: [{ url: 'https://img.example/a.jpg' }, { url: 'https://img.example/b.jpg' }], forwardIds: ['fw-1'] },
+    { media: [{ url: 'https://img.example/a.jpg' }], forwardIds: ['fw-1', 'fw-2'] },
+  ];
+  const r1 = await warmer.prewarmComplexWakeMedia({
+    sessionKey: 'qq:group:1',
+    unreadMessages: unread,
+    warmMediaItem: async () => { mediaCalls += 1; return true; },
+    warmForwardId: async () => { fwdCalls += 1; return true; },
+  });
+  assert.equal(r1.mediaWarmed, 2);
+  assert.equal(r1.forwardsWarmed, 2);
+  assert.equal(mediaCalls, 2);
+  assert.equal(fwdCalls, 2);
+
+  // 已预热条目在后续防抖触发中直接命中 LRU 跳过
+  const r2 = await warmer.prewarmComplexWakeMedia({
+    sessionKey: 'qq:group:1',
+    unreadMessages: unread,
+    warmMediaItem: async () => { mediaCalls += 1; return true; },
+    warmForwardId: async () => { fwdCalls += 1; return true; },
+  });
+  assert.equal(r2.mediaWarmed, 0);
+  assert.equal(r2.forwardsWarmed, 0);
+  assert.equal(mediaCalls, 2);
 });

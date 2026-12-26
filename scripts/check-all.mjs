@@ -152,7 +152,8 @@ const LINE_BUDGET_RULES = [
   { rel: 'public/views/liquid-glass.js', maxExclusive: 2800 },
   { rel: 'public/views/social-v2.js', maxExclusive: 2500 },
   { rel: 'public/views/updater-shared.js', maxExclusive: 2200 },
-  { rel: 'public/styles/components.css', maxInclusive: 5500 },
+  { rel: 'public/styles/components.css', maxInclusive: 3500 },
+  { rel: 'public/styles/components-market-and-views.css', maxInclusive: 2500 },
   { rel: 'public/styles/liquid-glass.css', maxInclusive: 4200 },
   { rel: 'public/styles/liquid-glass-dark.css', maxInclusive: 3200 },
 ];
@@ -172,7 +173,7 @@ for (const rule of LINE_BUDGET_RULES) {
 console.log(`[check-all]    架构行数护栏通过（${LINE_BUDGET_RULES.length} 个核心巨型文件均在预算内）`);
 
 // 源码文本耦合测试水位护栏（只减不增：精确识别 readFileSync 参数中直接读取 src/ 或 public/ 源码的测试）
-const MAX_SOURCE_COUPLED_TESTS = 70;
+const MAX_SOURCE_COUPLED_TESTS = 52;
 const allTestScripts = fs.readdirSync(path.join(ROOT, 'scripts'))
   .filter((f) => /^test-.*\.mjs$/.test(f));
 let sourceCoupledTestCount = 0;

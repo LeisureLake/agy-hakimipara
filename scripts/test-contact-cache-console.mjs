@@ -1,9 +1,9 @@
 import assert from 'node:assert/strict';
-import fs from 'node:fs';
 import test from 'node:test';
 import vm from 'node:vm';
+import { readConsoleViewSource } from './helpers/console-view-vm.mjs';
 
-const source = fs.readFileSync(new URL('../public/views/updater-shared.js', import.meta.url), 'utf8');
+const source = readConsoleViewSource('updater-shared', { includeCompanions: false });
 const start = source.indexOf('const contactCacheViewEpoch =');
 const end = source.indexOf('async function fetchContactsQuietly', start);
 assert.ok(start >= 0 && end > start);

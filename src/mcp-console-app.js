@@ -504,7 +504,7 @@ function inlineConsoleStyles(html) {
   const packed = [];
   const result = html.replace(link, (_match, name) => {
     const cssText = compactCssPreservingStrings(fs.readFileSync(path.join(CODE_ROOT, 'public', 'styles', name), 'utf8'));
-    if (!['base.css', 'components.css', 'components-sections.css', 'liquid-glass.css', 'liquid-glass-dark.css'].includes(name)) {
+    if (!['base.css', 'components.css', 'components-market-and-views.css', 'components-sections.css', 'liquid-glass.css', 'liquid-glass-dark.css'].includes(name)) {
       return '<style>' + cssText.replace(/<\/style/gi, '<\\/style') + '</style>';
     }
     const cssBytes = Buffer.from(cssText, 'utf8');

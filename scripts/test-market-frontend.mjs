@@ -1,11 +1,11 @@
 // node --test scripts/test-market-frontend.mjs
 // 加载实际的商店页面脚本。用可手动完成的请求/时钟模拟 MCP 和 HTTP 延迟，不启动真实插件。
 import assert from 'node:assert/strict';
-import { readFileSync } from 'node:fs';
+import { readConsoleViewSource } from './helpers/console-view-vm.mjs';
 import { test } from 'node:test';
 import vm from 'node:vm';
 
-const source = readFileSync(new URL('../public/views/market.js', import.meta.url), 'utf8') + '\n' + readFileSync(new URL('../public/views/market-publish.js', import.meta.url), 'utf8');
+const source = readConsoleViewSource('market');
 const flush = () => new Promise((resolve) => setImmediate(resolve));
 const list = (id) => ({ ok: true, extensions: [{ id }], list: [{ id }], updatesCount: 1 });
 

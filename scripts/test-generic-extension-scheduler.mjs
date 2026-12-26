@@ -1,5 +1,6 @@
 import { startBridgeTransportLaunchers } from '../src/bridge/bootstrap-fs-and-lock.js';
 import test from 'node:test';
+import { readConsoleViewSource } from './helpers/console-view-vm.mjs';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import os from 'node:os';
@@ -276,7 +277,7 @@ test('admin scheduler routes persist to config.json, preserve market config, blo
 });
 
 test('public/views/market.js renders onTick scheduler toggle only for onTick extensions and persists via API', async () => {
-  const marketSrc = fs.readFileSync(new URL('../public/views/market.js', import.meta.url), 'utf8');
+  const marketSrc = readConsoleViewSource('market', { includeCompanions: false });
   const apiCalls = [];
   const toasts = [];
   let schedBtnHandler = null;

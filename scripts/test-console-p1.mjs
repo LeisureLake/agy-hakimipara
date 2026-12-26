@@ -4,7 +4,8 @@ import vm from 'node:vm';
 import { test } from 'node:test';
 import { channelMessage } from '../src/channel-message.js';
 
-const view = name => fs.readFileSync(new URL('../public/views/' + name + '.js', import.meta.url), 'utf8');
+import { readConsoleViewSource } from './helpers/console-view-vm.mjs';
+const view = name => readConsoleViewSource(name, { includeCompanions: false });
 
 test('pending GETs share transport only inside a credential and mutation boundary', async () => {
   const core = view('core');

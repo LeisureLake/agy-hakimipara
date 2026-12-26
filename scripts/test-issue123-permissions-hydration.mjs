@@ -1,11 +1,11 @@
-import { readFileSync } from 'node:fs';
+import { readConsoleViewSource } from './helpers/console-view-vm.mjs';
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import vm from 'node:vm';
 import { assembleConsoleTemplate } from '../src/console-template-assembler.js';
 
 const html = assembleConsoleTemplate(new URL('../public/console.html', import.meta.url));
-const readView = (name) => readFileSync(new URL(`../public/views/${name}.js`, import.meta.url), 'utf8');
+const readView = (name) => readConsoleViewSource(name, { includeCompanions: false });
 const sliceView = (name, start, end) => {
   const src = readView(name);
   const first = src.indexOf(start);

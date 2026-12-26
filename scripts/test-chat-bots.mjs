@@ -1,4 +1,5 @@
 import test from 'node:test';
+import { readConsoleViewSource } from './helpers/console-view-vm.mjs';
 import assert from 'node:assert/strict';
 import { setImmediate as tick } from 'node:timers/promises';
 import fs from 'node:fs';
@@ -204,7 +205,7 @@ test('async previews match their own bubbles, do not gate replies, and reset on 
 
 test('console shows the matching preview on the left and reply trace on the right', async () => {
   const vm = await import('node:vm');
-  const source = fs.readFileSync(new URL('../public/views/bot-chat.js', import.meta.url), 'utf8');
+  const source = readConsoleViewSource('bot-chat');
   const rows = [1, 2].map(n => ({ sessionKey: 'ext:bot~discord:1:dm:' + n, sender: 'user' + n,
     time: 0, text: '<img>', prediction: 'preview' + n, answer: 'answer' + n, thinking: 'think' + n }));
   const elements = new Map();

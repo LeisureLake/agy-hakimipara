@@ -12,6 +12,7 @@ import { fileURLToPath } from 'node:url';
 import { DatabaseSync } from 'node:sqlite';
 import zlib from 'node:zlib';
 
+import { ITEMS_TO_SYNC as UPDATER_ITEMS_TO_SYNC } from '../src/self-updater.js';
 import {
   ITEMS_TO_SYNC as MANIFEST_ITEMS_TO_SYNC,
   REQUIRED_RUNTIME_FILES,
@@ -68,11 +69,7 @@ test('1. install-manifest 全量覆盖校验：包含 friend-proactive 与全部
     assert.equal(requiredSet.has(srcRel), true, `发现未注册进 REQUIRED_RUNTIME_FILES 的运行期模块: ${srcRel}`);
   }
 
-  const updaterSrc = fs.readFileSync(path.join(ROOT, 'src', 'self-updater.js'), 'utf8');
-  const m = updaterSrc.match(/const\s+ITEMS_TO_SYNC\s*=\s*\[([\s\S]*?)\];/);
-  assert.ok(m, 'self-updater.js 必须保留显式 ITEMS_TO_SYNC 数组字面量');
-  const literalItems = [...m[1].matchAll(/'([^']+)'/g)].map((x) => x[1]);
-  assert.deepEqual(literalItems, [...MANIFEST_ITEMS_TO_SYNC]);
+  assert.deepEqual([...UPDATER_ITEMS_TO_SYNC], [...MANIFEST_ITEMS_TO_SYNC]);
 });
 
 test('2. 扩展市场三模块去环验证：extension-market / extension-publisher / market-remote-import / extension-zip 构成严格 DAG 无环图', () => {

@@ -95,9 +95,9 @@ describe('Issues #65 & #67 (Part 2): Windows spawn ENAMETOOLONG plugin-host-work
       `Expected worker command line < 400 UTF-16 code units, got ${simulatedWindowsCmdLine.length}`,
     );
 
-    const hostSrc = fs.readFileSync(path.join(ROOT, 'src', 'plugin-host.js'), 'utf8');
-    assert.ok(!hostSrc.includes('CHILD_RUNNER_CODE'), 'src/plugin-host.js must not inline CHILD_RUNNER_CODE');
-    assert.ok(!hostSrc.includes("'--input-type=module'"), 'src/plugin-host.js must not spawn node -e inline ESM');
+    assert.equal(PLUGIN_HOST_SPAWN_ARGS.includes('-e'), false, 'src/plugin-host.js must not spawn node -e inline ESM');
+    assert.equal(PLUGIN_HOST_SPAWN_ARGS.includes('--input-type=module'), false, 'src/plugin-host.js must not inline --input-type=module');
+    assert.ok(String(PLUGIN_HOST_SPAWN_ARGS.at(-1) || '').endsWith('plugin-host-worker.mjs'));
 
     const workerMod = await import('../src/plugin-host-worker.mjs');
     assert.equal(typeof workerMod.runObservation, 'function');

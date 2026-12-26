@@ -3,6 +3,7 @@ import { dirname as __shimDir, resolve as __shimResolve } from 'node:path';
 import { installSplitSourceTestShim as __installSplitShim } from './helpers/split-source-test-shim.mjs';
 __installSplitShim(__shimResolve(__shimDir(__shimFileUrl(import.meta.url)), '..'));
 // 动态二维心情状态机与每日 Checkpoint 生活日程引擎单元测试
+import { readConsoleViewSource } from './helpers/console-view-vm.mjs';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import os from 'node:os';
@@ -387,7 +388,7 @@ test('Batch B-2: 按事件分类驱动的主人主动关怀 (6 类情境识别 +
 });
 
 test('Batch C-1: 主动搭话前端面板实时渲染三态作息进度条与主动关怀事件分类轮换轨迹', () => {
-  const socialJs = fs.readFileSync(new URL('../public/views/social-v2.js', import.meta.url), 'utf8');
+  const socialJs = readConsoleViewSource('social-v2');
   const startIdx = socialJs.indexOf('function formatOpRemain(ms)');
   const endIdx = socialJs.indexOf('function hydrateOwnerProactiveForm(sched)');
   assert.ok(startIdx > 0 && endIdx > startIdx, '应能在 social-v2.js 中定位 renderOwnerProactiveLiveCards');

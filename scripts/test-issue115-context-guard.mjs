@@ -1,4 +1,5 @@
 import assert from 'node:assert/strict';
+import { readConsoleViewSource } from './helpers/console-view-vm.mjs';
 import fs from 'node:fs';
 import vm from 'node:vm';
 import { test } from 'node:test';
@@ -64,7 +65,7 @@ test('Issue #115: runtime, sessions API, and console use the same private contex
     },
     esc: String, fmtRelativeTs: () => '', updateRoleEditorWarnings() {}, syncRoleEditorBackdropScroll() {},
   });
-  const ui = fs.readFileSync(new URL('../public/views/sessions.js', import.meta.url), 'utf8');
+  const ui = readConsoleViewSource('sessions');
   vm.runInContext(ui, context);
   vm.runInContext(`
     sessionListCache = payload.sessions;

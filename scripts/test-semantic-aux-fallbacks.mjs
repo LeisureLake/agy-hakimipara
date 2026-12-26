@@ -1,3 +1,4 @@
+import { readConsoleViewSource } from './helpers/console-view-vm.mjs';
 import assert from 'node:assert/strict';
 import fs, { readFileSync } from 'node:fs';
 import os from 'node:os';
@@ -371,7 +372,7 @@ test('小模型面板保留未完成的备用草稿，独立保存任务开关�
       openaiFallbacks: [], openaiFallbacksRevision: revision } };
   };
   const tick = () => new Promise(resolve => setImmediate(resolve));
-  runInNewContext(readFileSync(new URL('../public/views/small-model-hub.js', import.meta.url), 'utf8'),
+  runInNewContext(readConsoleViewSource('small-model-hub'),
     { window, document, api, URL, esc: String, uiConfirm: async () => confirmed });
   await tick();
   elements.smhAddFallback.click();

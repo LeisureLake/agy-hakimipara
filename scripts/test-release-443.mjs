@@ -1,5 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
+import { readConsoleViewSource } from './helpers/console-view-vm.mjs';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
@@ -58,7 +59,7 @@ test('stored Bili credentials cannot override expired login or network errors', 
 });
 
 test('a background account refresh cannot dismiss a QR login', () => {
-  const source = fs.readFileSync('public/views/bilibili.js', 'utf8');
+  const source = readConsoleViewSource('bilibili');
   const stage = { hidden: false };
   const nodes = new Map([['biliQrStage', stage]]);
   const document = { getElementById(id) {

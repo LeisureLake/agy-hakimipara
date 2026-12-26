@@ -4,6 +4,7 @@ import { installSplitSourceTestShim as __installSplitShim } from './helpers/spli
 __installSplitShim(__shimResolve(__shimDir(__shimFileUrl(import.meta.url)), '..'));
 import { assembleConsoleTemplate } from '../src/console-template-assembler.js';
 // 抖音专用浏览器控制、限时自主观看、安全防绕过、日报生成与 MCP 接线离线单测。
+import { readConsoleViewSource } from './helpers/console-view-vm.mjs';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import os from 'node:os';
@@ -420,7 +421,7 @@ function loadStopView(api) {
     api, window: {}, esc: String, showConsoleToast() {}, setTimeout() {}, clearTimeout() {},
     document: { getElementById: id => ui[id], addEventListener() {} },
   };
-  vm.runInNewContext(fs.readFileSync('public/views/douyin.js', 'utf8'), ctx);
+  vm.runInNewContext(readConsoleViewSource('douyin'), ctx);
   return { button, start, feedback, ctx, ui };
 }
 

@@ -1,3 +1,4 @@
+import { readConsoleViewSource } from './helpers/console-view-vm.mjs';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import os from 'node:os';
@@ -620,7 +621,7 @@ test('PR #193 polish: /api/agy/external-models read-only route, reasoning evicti
   assert.ok(fetchedUrls.every((u) => u.endsWith('/models')), 'must only request /models');
 
   // 4) models.js getQuotaFallbackMeta does not throw when globalThis.HakimiReasoning is unavailable
-  const modelsSrc = fs.readFileSync(path.join(REPO_ROOT, 'public', 'views', 'models.js'), 'utf8');
+  const modelsSrc = readConsoleViewSource('models');
   const sandbox = {
     globalThis: {},
     currentBackend: 'agy-cli',

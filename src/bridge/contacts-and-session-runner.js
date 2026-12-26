@@ -944,7 +944,10 @@ export function createContactsAndSessionRunner({
     return 'failed';
   }
 
-  async function ensureSession(key) {
+  async function ensureSession(key, { slot = 'chat' } = {}) {
+    const cleanSlot = (slot === 'verify' || slot === 'work') ? slot : 'chat';
+    const isAuxSlot = cleanSlot !== 'chat';
+    const promiseKey = isAuxSlot ? `${key}@@${cleanSlot}` : key;
     const cfg = getCfg();
     const state = getState();
     const api = getApi();
@@ -953,27 +956,45 @@ export function createContactsAndSessionRunner({
     const epoch = getSessionEpoch();
     const policy = sessionPolicy(key);
     if (!isSessionAllowedInCurrentMode(key)) throw new Error(`当前模式不允许会话 ${key}`);
-    let existing = state.sessions[key];
+    const readSlotId = () => (isAuxSlot ? state.sessionSlots?.[key]?.[cleanSlot] : state.sessions[key]);
+    const dropAuxSlot = () => {
+      const oldAux = state.sessionSlots?.[key]?.[cleanSlot];
+      if (oldAux) {
+        delete state.sessionSlots[key][cleanSlot];
+        reverse.delete(oldAux);
+        saveState();
+      }
+    };
+    let existing = readSlotId();
     if (existing && !BOUND_SESSION_ID_RE.test(String(existing))) {
-      log(`会话 ${key} 的 id 不是执行期绑定形态（${existing}），退役并按新规则重建`);
-      retireSession(key);
-      existing = state.sessions[key];
+      log(`会话 ${key}(${cleanSlot}) 的 id 不是执行期绑定形态（${existing}），退役并按新规则重建`);
+      if (isAuxSlot) dropAuxSlot();
+      else retireSession(key);
+      existing = readSlotId();
     }
     if (existing) {
-      if (!isCurrentSession(key, existing)) {
-        retireSession(key);
+      const validNow = isAuxSlot
+        ? (state.sessionPolicies[key] === policy && isSessionAllowedInCurrentMode(key))
+        : isCurrentSession(key, existing);
+      if (!validNow) {
+        if (isAuxSlot) dropAuxSlot();
+        else retireSession(key);
       } else {
         const applied = await ensureChatModel(existing, key);
         if (applied === 'not-found') {
-          log(`会话 ${key} 在推理引擎侧已不存在，退役本地映射并在本次调用中重建`);
-          retireSession(key);
+          log(`会话 ${key}(${cleanSlot}) 在推理引擎侧已不存在，退役本地映射并在本次调用中重建`);
+          if (isAuxSlot) dropAuxSlot();
+          else retireSession(key);
         } else {
-          if (epoch !== getSessionEpoch() || !isCurrentSession(key, existing)) throw new Error('会话创建期间已重置或权限已变化');
+          const stillValid = isAuxSlot
+            ? (state.sessionSlots?.[key]?.[cleanSlot] === existing && isSessionAllowedInCurrentMode(key))
+            : isCurrentSession(key, existing);
+          if (epoch !== getSessionEpoch() || !stillValid) throw new Error('会话创建期间已重置或权限已变化');
           return existing;
         }
       }
     }
-    if (sessionPromises.has(key)) return sessionPromises.get(key);
+    if (sessionPromises.has(promiseKey)) return sessionPromises.get(promiseKey);
     const promise = (async () => {
       const dir = cfg.sessionCwd ? String(cfg.sessionCwd) : path.join(STATE_DIR, 'agents');
       fs.mkdirSync(dir, { recursive: true });
@@ -994,7 +1015,7 @@ export function createContactsAndSessionRunner({
           }
           const params = { workspaceId: wsValue.workspace.workspaceId };
           if (withPreset && preset) params.agentPreset = preset;
-          const boundSessionId = encodeSelfKey(key);
+          const boundSessionId = encodeSelfKey(isAuxSlot ? `${key}#slot-${cleanSlot}` : key);
           if (boundSessionId) params.sessionId = boundSessionId;
           const value = unwrap(await api.sessions.create(params), 'session.create');
           sessionId = value.sessionId;
@@ -1017,23 +1038,33 @@ export function createContactsAndSessionRunner({
         try { await withTimeout(api.workspace.archiveSession({ sessionId }), DSH_CONTROL_TIMEOUT_MS, 'archiveSession'); } catch {}
         throw new Error('会话创建期间已重置，丢弃新会话');
       }
-      state.sessions[key] = sessionId;
+      if (isAuxSlot) {
+        if (!state.sessionSlots || typeof state.sessionSlots !== 'object') state.sessionSlots = {};
+        if (!state.sessionSlots[key] || typeof state.sessionSlots[key] !== 'object') state.sessionSlots[key] = {};
+        state.sessionSlots[key][cleanSlot] = sessionId;
+      } else {
+        state.sessions[key] = sessionId;
+      }
       state.sessionPolicies[key] = policy;
       reverse.set(sessionId, key);
       saveState();
       await ensureChatModel(sessionId, key);
-      if (epoch !== getSessionEpoch() || !isCurrentSession(key, sessionId)) {
-        if (state.sessions[key] === sessionId) retireSession(key);
+      const stillValidAfter = isAuxSlot
+        ? (state.sessionSlots?.[key]?.[cleanSlot] === sessionId && isSessionAllowedInCurrentMode(key))
+        : isCurrentSession(key, sessionId);
+      if (epoch !== getSessionEpoch() || !stillValidAfter) {
+        if (isAuxSlot) dropAuxSlot();
+        else if (state.sessions[key] === sessionId) retireSession(key);
         throw new Error('会话创建期间已重置或权限已变化');
       }
-      log(`新会话 ${key} -> ${sessionId}（模式 ${modeNow}，preset: ${modePreset(key, modeNow, cfg) ?? '默认'}）`);
+      log(`新会话 ${key}(${cleanSlot}) -> ${sessionId}（模式 ${modeNow}，preset: ${modePreset(key, modeNow, cfg) ?? '默认'}）`);
       return sessionId;
     })();
-    sessionPromises.set(key, promise);
+    sessionPromises.set(promiseKey, promise);
     try {
       return await promise;
     } finally {
-      if (sessionPromises.get(key) === promise) sessionPromises.delete(key);
+      if (sessionPromises.get(promiseKey) === promise) sessionPromises.delete(promiseKey);
     }
   }
 

@@ -122,7 +122,13 @@ export function createEmbeddingSyncMethods({
     let upgraded = 0;
     let failed = 0;
     let lastError = '';
-    for (const r of rows) {
+    const YIELD_BATCH_SIZE = 25;
+    for (let idx = 0; idx < rows.length; idx += 1) {
+      if (idx > 0 && idx % YIELD_BATCH_SIZE === 0) {
+        await new Promise((resolve) => setImmediate(resolve));
+        if (isClosed()) break;
+      }
+      const r = rows[idx];
       try {
         const vec = await embedFn(r.content);
         if (Array.isArray(vec) && vec.length > 0 && upsertFactEmbedding({ factId: r.id, model: cleanModel, vector: vec, expectedContent: r.content })) {

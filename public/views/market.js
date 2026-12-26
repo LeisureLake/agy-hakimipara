@@ -908,7 +908,7 @@ window.renderExtensionCapsulePage = function renderExtensionCapsulePage(extId, {
           ${capsHtml}
         </div>
         <div class="meta u-mt-6">${esc(ext.description || ext.fileName || '')}</div>
-        <div class="meta u-mt-4">${ext.author ? `作者：${esc(ext.author)} · ` : ''}${ext.license ? `协议：${esc(ext.license)} · ` : ''}命中 ${Number(ext.hitCount) || 0} · 异常 ${Number(ext.errorCount) || 0}</div>
+        <div class="meta u-mt-4">${ext.author ? `作者：${esc(ext.author)} · ` : ''}${ext.license ? `协议：${esc(ext.license)} · ` : ''}命中 ${Number(ext.hitCount) || 0} · 异常 ${Number(ext.errorCount) || 0}${ext.hookHealth?.runs ? ` · 钩子均耗 ${Number(ext.hookHealth.avgMs || 0)}ms (峰值 ${Number(ext.hookHealth.maxMs || 0)}ms)` : ''}</div>
       </div>
       <div class="row" style="gap:8px;flex-wrap:wrap;align-items:center">
         <button type="button" class="small" data-ext-cap-market="1">返回插件商店</button>

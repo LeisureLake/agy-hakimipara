@@ -161,6 +161,7 @@ const COMPANION_MODULES = Object.freeze({
   },
   'public/styles/components.css': {
     after: [
+      'public/styles/components-market-and-views.css',
       'public/styles/components-sections.css',
     ],
   },

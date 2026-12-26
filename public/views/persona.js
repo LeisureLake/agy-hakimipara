@@ -307,6 +307,7 @@ let roleEditReqSeq = 0;
 
 async function openRoleForEdit(name, { scrollToEditor = false } = {}) {
   const seq = ++roleEditReqSeq;
+  if (typeof window !== 'undefined' && window.HakimiStore) window.HakimiStore.set('editingRole', String(name || ''));
   setRoleMsg('读取中…');
   try {
     const res = await api('/api/roles/content?name=' + encodeURIComponent(name));
@@ -364,6 +365,10 @@ async function applyActiveRole(name) {
 
 function resetRoleForm() {
   roleEditReqSeq += 1;
+  if (typeof window !== 'undefined' && window.HakimiStore) {
+    window.HakimiStore.set('editingRole', '');
+    window.HakimiStore.markDirty('persona', false);
+  }
   document.getElementById('newRoleName').value = '';
   document.getElementById('newRoleContent').value = '';
   roleEditorState = { mode: 'new', name: '', sha256: '' };
