@@ -275,8 +275,10 @@ export function createSnapshotAndNoticesRuntime({
       const seq = (Number.isSafeInteger(st.lastUnreadSeq) ? st.lastUnreadSeq : 0) + 1;
       st.lastUnreadSeq = seq;
       const replyTime = now + (i + 1) * 10;
+      const replyMsgId = entry.messageId != null && String(entry.messageId) !== '' ? String(entry.messageId) : null;
       st.recentMessages.push({
         seq,
+        ...(replyMsgId ? { messageId: replyMsgId } : {}),
         ...(activeScopeId ? { scopeId: activeScopeId } : {}),
         sender: '我',
         text: summary,

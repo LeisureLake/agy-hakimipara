@@ -5,6 +5,7 @@ import path from 'node:path';
 import { weaveMainMjs } from '../sidecars/pet/lib/interop-weaver.mjs';
 import { executeControlledPokeBackV2 } from '../src/bridge/wake-scheduler-runtime.js';
 import { createSqliteMemoryEngine } from '../src/memory-sqlite.js';
+import { createSnapshotAndNoticesRuntime } from '../src/bridge/social-v2-snapshot-and-notices.js';
 
 let passed = 0;
 async function test(name, fn) {
@@ -138,6 +139,48 @@ await test('3. #296 L0 原始流裁剪按 scope 独立水位线保护，不被�
   } finally {
     try { fs.rmSync(tmpDir, { recursive: true, force: true }); } catch {}
   }
+});
+
+await test('4. 群聊 0-Token 跟风复读写入 recordExtensionHistoryV2 必达通道（含 messageId 且增量唤醒可见）', () => {
+  const st = {
+    lastUnreadSeq: 6,
+    lastReadThroughSeq: 5,
+    lastDeliveredExtSeq: 5,
+    unread: [{ seq: 6, sender: '群友D', userId: '4004', isSelf: false, text: '哈哈你也复读了', plain: '哈哈你也复读了', time: Date.now() }],
+    recentMessages: [
+      { seq: 1, sender: '群友A', userId: '1001', isSelf: false, text: '确实', plain: '确实', time: Date.now() - 5000 },
+      { seq: 2, sender: '群友B', userId: '2002', isSelf: false, text: '确实', plain: '确实', time: Date.now() - 4000 },
+      { seq: 3, sender: '群友C', userId: '3003', isSelf: false, text: '确实', plain: '确实', time: Date.now() - 3000 },
+    ],
+  };
+  const snap = createSnapshotAndNoticesRuntime({
+    getCfg: () => ({ socialV2: { context: { recentLimit: 100 }, memoryV2: { enabled: false } } }),
+    getSocialV2State: () => st,
+    saveSocialV2State: () => {},
+    v2ToolEnabled: () => true,
+    redactKnownTokensOnly: (s) => String(s || ''),
+    isGroupSessionKey: () => true,
+    parsePlatformKey: () => ({ platform: 'qq', kind: 'group', id: '88888' }),
+    getSelfUserId: () => '99999',
+    getSelfDisplayName: () => '哈基米',
+    describeAge: () => '刚刚',
+    compactModelMessage: (m) => m,
+    sanitizeDisplayName: (s) => String(s || ''),
+    notifySessionUnreadAdvancement: () => {},
+  });
+  const wrote = snap.recordExtensionHistoryV2('qq:group:88888', {
+    replies: [{ reply: '确实', historySummary: '[跟风复读] 确实', messageId: 'msg-repeat-77' }],
+  });
+  assert.equal(wrote, 1);
+  const packet = snap.buildWakeSnapshotV2('qq:group:88888', st, {
+    maxRecent: 1,
+    deltaSeenSeqs: new Set([1, 2, 3]),
+    deltaAnchorRecent: 1,
+  });
+  const repeatMsg = packet.recent.find((m) => m.isSelf && m.extensionEvent === true);
+  assert.ok(repeatMsg, '增量续聊时 0-Token 跟风复读必须通过 unseenExt 必达通道出现在模型上下文中');
+  assert.match(repeatMsg.text, /\[跟风复读\] 确实/);
+  assert.equal(repeatMsg.messageId, 'msg-repeat-77');
 });
 
 console.log(`=== 完成：${passed} 项通过 ===`);

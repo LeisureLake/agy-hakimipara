@@ -981,8 +981,20 @@ export function createIncomingCommandAndChatHandler({
         const hit = repeatChain.observe(key, event.user_id, plainContent, cfg.socialV2?.repeatChain, Date.now(), event.message);
         if (hit.shouldRepeat && hit.text) {
           void sendToQQ(key, hit.text, { ai: false, segments: hit.segments })
-            .then(() => {
-              recordSentMessagesV2(key, [hit.text]);
+            .then((sendRes) => {
+              const rawMsgId = sendRes?.message_id ?? sendRes?.data?.message_id ?? sendRes?.messageId ?? null;
+              const repeatMsgId = rawMsgId != null && String(rawMsgId) !== '' ? String(rawMsgId) : null;
+              if (typeof recordExtensionHistoryV2 === 'function') {
+                recordExtensionHistoryV2(key, {
+                  replies: [{
+                    reply: hit.text,
+                    historySummary: `[跟风复读] ${hit.text}`,
+                    ...(repeatMsgId ? { messageId: repeatMsgId } : {}),
+                  }],
+                });
+              } else {
+                recordSentMessagesV2(key, [hit.text]);
+              }
               globalThis.__hakimiDecisionTrace?.record?.({ key, category: 'wake', outcome: 'passed', stage: 'repeat_chain', reason: '0 Token 跟风复读已触发', detail: hit.text });
               appendActivity(`${key} [repeat_chain] 0 Token 跟风复读：${hit.text}`);
               log(`[repeat_chain] ${key} 触发 0 Token 跟风复读: ${hit.text}`);
