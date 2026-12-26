@@ -674,7 +674,7 @@ export function createQzoneClient({
   let cachedCreds = null;
   let cachedCredsAt = 0;
   const browseHistory = stateDir || rootDir ? createQzoneBrowseHistory({
-    stateDir: effectiveStateDir, hasKnownTokenFragment,
+    stateDir: effectiveStateDir, hasKnownTokenFragment, log,
     getSecrets() {
       const cfg = getConfig() || {};
       const manual = cfg.manualCookie ? parseQzoneCookieString(cfg.manualCookie).tokens : [];

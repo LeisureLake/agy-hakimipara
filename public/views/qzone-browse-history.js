@@ -5,7 +5,7 @@
   const root = '/api/qzone/browse-history';
   const list = byId('Runs'), detail = byId('Detail'), clear = byId('Clear');
   const cached = new Map();
-  let runs = [], selectedId = '', jsonView = false, version = 0, clearing = false;
+  let runs = [], selectedId = '', jsonView = false, version = 0, choice = 0, clearing = false;
 
   function el(tag, cls, text) {
     const node = document.createElement(tag);
@@ -40,8 +40,8 @@
 
   function imageGrid(item, index) {
     const runId = selectedId;
-    const size = Math.min(9, item.imageUrls?.length || 0);
-    const count = Math.max(item.imageCount || 0, size);
+    const size = Math.min(9, item.imageIds?.length || 0);
+    const count = Math.max(item.imageCount || 0, item.imageUrls?.length || 0, size);
     const box = el('div', 'qbh-media');
     const fallback = el('span', 'qbh-muted', `🖼️ 配图 ${count} 张`);
     if (!size) return fallback;
@@ -57,7 +57,7 @@
       for (let i = 0; i < size; i++) {
         if (!box.isConnected || clearing) return;
         try {
-          const result = await api(root + '/image?runId=' + encodeURIComponent(runId) + '&item=' + index + '&index=' + i);
+          const result = await api(root + '/image?runId=' + encodeURIComponent(runId) + '&item=' + index + '&imageId=' + encodeURIComponent(item.imageIds[i]));
           if (!box.isConnected || clearing) return;
           if (!result?.ok || !/^data:image\/(?:png|jpeg|gif|webp);base64,[a-z0-9+/]+=*$/i.test(result.image)) {
             fallback.hidden = false;
@@ -181,11 +181,12 @@
     const request = cached.get(id);
     try {
       const result = await request;
-      if (current !== version || selectedId !== id) return;
+      if (current !== version || selectedId !== id || cached.get(id) !== request) return;
       if (!result?.ok || result.run?.runId !== id) throw new Error('invalid history');
       show(result.run);
     } catch {
-      if (cached.get(id) === request) cached.delete(id);
+      if (cached.get(id) !== request) return;
+      cached.delete(id);
       if (current === version && selectedId === id) {
         detail.replaceChildren(el('div', 'qbh-empty', '这轮记录暂时无法读取，请刷新记录。'));
       }
@@ -217,7 +218,10 @@
       const stats = el('span', 'qbh-stats', `看 ${s.inspected} · 赞 ${s.liked} · 评 ${s.commented} · 跳 ${s.skipped} · `);
       stats.append(el('span', s.errors ? 'qbh-bad' : '', '错 ' + s.errors));
       row.append(top, model, stats);
-      row.addEventListener('click', () => void selectRun(run.runId));
+      row.addEventListener('click', () => {
+        choice++;
+        void selectRun(run.runId);
+      });
       list.append(row);
     }
   }
@@ -225,6 +229,7 @@
   async function refresh(preferred, requestId) {
     if (clearing) return;
     const current = ++version;
+    const initialChoice = choice;
     try {
       // 代理断开后只跟踪本次请求的回执，不能用全局运行状态或列表顺序认领另一轮。
       const query = requestId ? '&requestId=' + encodeURIComponent(requestId) : '';
@@ -243,16 +248,18 @@
       cached.clear();
       renderList();
       const target = requestId ? result.receipt?.historyRunId : preferred;
-      if ((requestId || preferred) && !runs.some(run => run.runId === target)) {
+      const keep = choice !== initialChoice && runs.some(run => run.runId === selectedId);
+      const missing = (requestId || preferred) && !runs.some(run => run.runId === target);
+      if (missing) status(requestId ? '本次结果未确认，请稍后查看历史。' : '本次记录已清空或过期。', true);
+      else if (requestId) status('已找到本次试刷记录。');
+      if (missing && !keep) {
         selectedId = '';
         byId('Heading').textContent = '本轮动态';
         detail.replaceChildren(el('div', 'qbh-empty', '请选择要查看的轮次。'));
-        status(requestId ? '本次结果未确认，请稍后查看历史。' : '本次记录已清空或过期。', true);
         return;
       }
-      if (requestId) status('已找到本次试刷记录。');
-      if (runs.length) await selectRun(target || runs[0].runId);
-      return version === current && target;
+      if (runs.length) await selectRun(keep ? selectedId : target || runs[0].runId);
+      return !missing && version === current && target;
     } catch {
       if (version !== current) return;
       runs = [];

@@ -133,10 +133,27 @@ function briefItem({ rawFeed, llm, ...item }) {
   return { ...item, llm: brief };
 }
 
-export function createQzoneBrowseHistory({ stateDir, hasKnownTokenFragment, getSecrets } = {}) {
+export function createQzoneBrowseHistory({ stateDir, hasKnownTokenFragment, getSecrets, log } = {}) {
   const file = path.join(stateDir, 'qzone-browse-history.json');
   let cache;
   let generation = 0;
+
+  // Bridge 已持有单实例锁，历史写入是同步的。只清理原子替换前异常退出留下的普通文件。
+  function removeStaleWrites() {
+    let entries;
+    try { entries = fs.readdirSync(stateDir, { withFileTypes: true }); }
+    catch (err) {
+      if (err.code === 'ENOENT') return;
+      throw err;
+    }
+    for (const entry of entries) {
+      if (!entry.isFile() || !/^qzone-browse-history\.json\.[1-9]\d{0,9}\.[a-f0-9]{12}\.tmp$/.test(entry.name)) continue;
+      try { fs.unlinkSync(path.join(stateDir, entry.name)); }
+      catch (err) { if (err.code !== 'ENOENT') throw err; }
+    }
+  }
+  try { removeStaleWrites(); }
+  catch { log?.('[qzone-browse] 历史临时文件清理失败，清空时将重试'); }
 
   function credentialCheck() {
     const keys = (getSecrets?.() || []).filter(key => typeof key === 'string' && key.length >= 4);
@@ -218,6 +235,7 @@ export function createQzoneBrowseHistory({ stateDir, hasKnownTokenFragment, getS
       return structuredClone(read({ runId }).find(run => run.runId === runId) ?? null);
     },
     clear() {
+      removeStaleWrites();
       write([]);
       generation++;
     },

@@ -1437,7 +1437,11 @@ export function createQzoneBrowseRunner({
         if (history && (run.summary.inspected || run.summary.errors || run.summary.repliedComments || run.commentReplies.length)) {
           run.model = [...run.models].join(' / ');
           const id = history.append(run, generation);
-          if (result && id) result.historyRunId = id;
+          if (id) {
+            if (result) result.historyRunId = id;
+            // 网关可能直接抛错，回执仍需关联已落盘的轮次，保留原异常不变。
+            options.onHistorySaved?.(id);
+          }
         }
       } catch {
         log('[qzone-browse] 历史保存失败，互动结果不受影响');

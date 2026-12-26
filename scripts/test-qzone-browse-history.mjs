@@ -88,6 +88,35 @@ test('命中缓存后按当前凭据重新脱敏，详情、列表和下一次�
   assert.doesNotMatch(JSON.stringify(history.list()), hidden);
 });
 
+test('启动和清空只清理本历史遗留的临时文件，清理失败不得报告清空成功', t => {
+  const stateDir = temp(t);
+  const file = historyFile(stateDir);
+  const tmp = file + '.1234.012345abcdef.tmp';
+  const other = [file + '.bak', file + '.1234.abcdef.tmp', path.join(stateDir, 'qzone-state.json.1234.012345abcdef.tmp')];
+  const directory = file + '.4321.012345abcdef.tmp';
+  fs.mkdirSync(directory);
+  for (const name of [tmp, ...other]) fs.writeFileSync(name, 'fixture');
+  const history = createQzoneBrowseHistory({ stateDir });
+  assert.equal(fs.existsSync(tmp), false);
+  const id = history.append(record(nowMs));
+  fs.writeFileSync(tmp, 'another fixture');
+  const unlink = fs.unlinkSync;
+  const mock = t.mock.method(fs, 'unlinkSync', name => {
+    if (name === tmp) throw Object.assign(new Error('busy'), { code: 'EBUSY' });
+    return unlink(name);
+  });
+  try {
+    assert.throws(() => history.clear(), /busy/);
+    assert.equal(history.detail(id).runId, id);
+    assert.equal(history.generation, 0);
+  } finally { mock.mock.restore(); }
+  history.clear();
+  assert.equal(fs.existsSync(tmp), false);
+  assert.equal(history.list().total, 0);
+  assert.ok(fs.statSync(directory).isDirectory());
+  for (const name of other) assert.equal(fs.readFileSync(name, 'utf8'), 'fixture');
+});
+
 test('损坏历史可恢复，写入出错时不发布尚未落盘的轮次', t => {
   const stateDir = temp(t);
   const file = historyFile(stateDir);
@@ -418,7 +447,7 @@ async function serveQzone(t, f, extra = {}) {
   return `http://127.0.0.1:${server.address().port}/api/qzone`;
 }
 
-test('试刷回执按请求隔离，重复/并发请求不执行，空轮及清空不冒认其他轮次', async t => {
+test('试刷重放复用进行中与已完成的回执，其他并发请求拒绝执行，空轮及清空不冒认其他轮次', async t => {
   const gate = Promise.withResolvers(), started = Promise.withResolvers();
   const f = fixture(t, { respond: () => { started.resolve(); return gate.promise; } });
   const base = await serveQzone(t, f);
@@ -432,12 +461,18 @@ test('试刷回执按请求隔离，重复/并发请求不执行，空轮及清�
   await started.promise;
   try {
     assert.equal((await list(a)).receipt.running, true);
+    const replay = await trigger(a);
+    assert.equal(replay.status, 202);
+    assert.deepEqual(await replay.json(), { ok: true, receipt: { running: true, historyRunId: null } });
     assert.equal((await trigger(b)).status, 409);
     assert.equal((await list(b)).receipt, null);
   } finally { gate.resolve(completion('{"decision":"like"}')); }
   const first = await (await pending).json();
   assert.ok(first.historyRunId);
-  assert.equal((await trigger(a)).status, 409);
+  const replay = await trigger(a);
+  assert.equal(replay.status, 200);
+  assert.deepEqual(await replay.json(), { ok: true, receipt: { running: false, historyRunId: first.historyRunId } });
+  assert.equal(f.history.list().total, 1);
   assert.equal((await (await trigger(b)).json()).inspected, 0);
   const other = f.history.append(record(nowMs + 50));
   const after = await list(a);
@@ -449,7 +484,28 @@ test('试刷回执按请求隔离，重复/并发请求不执行，空轮及清�
   assert.deepEqual(f.sent, ['like']);
 });
 
-test('配图按已存索引取图，限制域名、协议与端口，拒绝私网解析、重定向和非图片', async t => {
+test('网关抛错时仍按回执关联本次错误轮次，原异常继续向上抛出', async t => {
+  const f = fixture(t);
+  const failure = Object.freeze(new Error('fixture-timeout'));
+  f.client.listFriendFeeds = async () => { throw failure; };
+  const handler = createQzoneRoutes({ qzoneClient: f.client, runAutonomousQzoneBrowse: f.run });
+  const requestId = 'c'.repeat(32);
+  let response;
+  const call = (method, path) => handler({ method, headers: {} }, {}, new URL('/api/qzone/' + path, 'http://localhost'), {
+    readBody: async () => ({ action: 'auto_browse_now', requestId }),
+    sendJson(data) { response = data; },
+  });
+  await assert.rejects(call('POST', 'action'), err => err === failure);
+  const failed = f.history.list().runs[0];
+  assert.equal(failed.summary.errors, 1);
+  const other = f.history.append(record(nowMs + 1));
+  await call('GET', 'browse-history?summaryOnly=1&requestId=' + requestId);
+  assert.equal(response.runs[0].runId, other);
+  assert.deepEqual(response.receipt, { running: false, historyRunId: failed.runId });
+  assert.doesNotMatch(JSON.stringify(response), /fixture-timeout/);
+});
+
+test('配图按详情标识取图，限制域名、协议与端口，拒绝私网解析、重定向和非图片', async t => {
   const f = fixture(t);
   const imageUrls = ['https://a.qpic.cn/image', 'https://a.qpic.cn.example/image',
     'http://a.qpic.cn/image', 'https://a.qpic.cn:8080/image', 'https://b.qpic.cn/redirect',
@@ -478,16 +534,42 @@ test('配图按已存索引取图，限制域名、协议与端口，拒绝私�
     return req;
   });
   const base = await serveQzone(t, f, { safeFetchBuffer });
-  const path = base + '/browse-history/image?runId=' + id + '&item=0&index=';
-  const photo = await fetch(path + '0');
+  const detail = await (await fetch(base + '/browse-history/detail?runId=' + id)).json();
+  const { imageIds } = detail.run.items[0];
+  const path = base + '/browse-history/image?runId=' + id + '&item=0&imageId=';
+  const photo = await fetch(path + imageIds[0]);
   assert.equal(photo.headers.get('cache-control'), 'no-store');
   assert.equal((await photo.json()).image, 'data:image/png;base64,' + png.toString('base64'));
-  for (const index of [1, 2, 3, 4, 5, 6, -1, 9, 'length']) assert.equal((await fetch(path + index)).status, 404);
-  assert.equal((await fetch(path + '0', { headers: { 'x-agent-call': '1' } })).status, 403);
+  for (const key of [...imageIds.slice(1), '', '0', 'length', '0'.repeat(64)]) assert.equal((await fetch(path + key)).status, 404);
+  assert.equal((await fetch(path + imageIds[0], { headers: { 'x-agent-call': '1' } })).status, 403);
   assert.deepEqual(calls.map(c => c.path), ['/image', '/redirect', '/invalid']);
   assert.ok(calls.every(c => c.hostname === ip && typeof c.createConnection === 'function' && !c.headers.cookie));
   f.history.clear();
-  assert.equal((await fetch(path + '0')).status, 404);
+  assert.equal((await fetch(path + imageIds[0])).status, 404);
+});
+
+test('详情返回后新增敏感值不会导致配图错位，下载途中被隐藏也不返回图片', async t => {
+  const f = fixture(t);
+  const secrets = [];
+  const history = createQzoneBrowseHistory({ stateDir: f.stateDir, getSecrets: () => secrets });
+  f.client.browseHistory = history;
+  const imageUrls = ['https://a.qpic.cn/first-img', 'https://a.qpic.cn/next-img'];
+  const id = history.append(record(nowMs, [{ ...feed, imageUrls }]));
+  const calls = [];
+  const base = await serveQzone(t, f, { safeFetchBuffer: async src => {
+    calls.push(src);
+    if (calls.length === 2) secrets.push('next-img');
+    return { buffer: fs.readFileSync(new URL('../assets/cat-avatar.png', import.meta.url)) };
+  } });
+  const { run } = await (await fetch(base + '/browse-history/detail?runId=' + id)).json();
+  const [first, next] = run.items[0].imageIds;
+  const photo = base + '/browse-history/image?runId=' + id + '&item=0&imageId=';
+  secrets.push('first-img');
+  assert.equal((await fetch(photo + first)).status, 404);
+  assert.equal(calls.length, 0);
+  assert.equal((await fetch(photo + next)).status, 200);
+  assert.equal((await fetch(photo + next)).status, 404);
+  assert.deepEqual(calls, [imageUrls[1], imageUrls[1]]);
 });
 
 function historyPanel(api) {
@@ -536,6 +618,55 @@ test('面板超时接续只选中本次结果，更新列表时作废旧详情�
     assert.equal(panel.node('Runs').children.some(button => button['aria-pressed'] === 'true'), false);
   }
   assert.equal(details.length, 2);
+});
+
+test('直连重试拿到已有回执时继续跟踪原请求，不误报未启动或巡检零条', async () => {
+  const code = fs.readFileSync(new URL('../public/views/social-v2-addons.js', import.meta.url), 'utf8');
+  const fn = code.slice(code.indexOf('async function runQzoneBrowseNow()'), code.indexOf("\ndocument.getElementById('qzAutoBrowseNowBtn')"));
+  for (const receipt of [{ running: true, historyRunId: null }, { running: false, historyRunId: 'mine' }]) {
+    const button = {}, message = {}, statuses = [];
+    let id, followed;
+    await vm.runInNewContext(fn + '\nrunQzoneBrowseNow()', {
+      document: { getElementById: name => name === 'qzStatusMsg' ? message : button },
+      window: { qzoneBrowseHistoryPanel: { status: text => statuses.push(text) } },
+      crypto,
+      api: async (_, method, body) => { id = body.requestId; return { ok: true, receipt }; },
+      refreshQzoneBrowseHistory: async (_, requestId) => { followed = requestId; return 'mine'; },
+      loadQzoneStatus: async () => {},
+    });
+    assert.match(id, /^[a-f0-9]{32}$/);
+    assert.equal(followed, id);
+    assert.doesNotMatch(statuses.join(' '), /未启动|巡逻 0/);
+    assert.match(message.textContent, /已找到/);
+    assert.equal(button.disabled, false);
+  }
+});
+
+test('刷新等待期间保留新选择，旧详情晚到不覆盖它，已移除轮次回退到首条', async () => {
+  const runs = ['latest', 'older'].map(runId => ({ runId, summary: {}, items: [], commentReplies: [] }));
+  const oldDetail = Promise.withResolvers();
+  let waiting, olderRequests = 0;
+  const panel = historyPanel(async path => {
+    if (!path.includes('/detail')) return waiting ? waiting.promise : { ok: true, runs };
+    const id = new URL(path, 'http://localhost').searchParams.get('runId');
+    if (id === 'older' && ++olderRequests === 1) return oldDetail.promise;
+    return { ok: true, run: { ...runs.find(run => run.runId === id), error: id } };
+  });
+  await panel.refresh();
+  const refresh = async result => {
+    waiting = Promise.withResolvers();
+    const pending = panel.refresh();
+    panel.node('Runs').children[1].click();
+    waiting.resolve({ ok: true, runs: result });
+    await pending;
+  };
+  await refresh(runs);
+  assert.equal(panel.node('Runs').children[1]['aria-pressed'], 'true');
+  oldDetail.resolve({ ok: true, run: { ...runs[1], error: '旧详情' } });
+  await new Promise(resolve => setImmediate(resolve));
+  assert.equal(panel.node('Detail').children[0].children[0].textContent, 'older');
+  await refresh(runs.slice(0, 1));
+  assert.equal(panel.node('Runs').children[0]['aria-pressed'], 'true');
 });
 
 test('清空失败后恢复仍在请求的详情，旧响应不能覆盖重新加载的记录', async () => {

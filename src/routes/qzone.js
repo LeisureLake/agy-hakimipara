@@ -9,6 +9,7 @@
  * - GET /api/qzone/browse-history 与 /detail、POST /clear：控制台查看和清空独立巡检历史
  * - POST /api/qzone/clear-pause  : 解除风控熔断暂停
  */
+import { createHash } from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
 import { refreshClientLsOnebotMcp } from '../client-ls-runner.js';
@@ -17,16 +18,17 @@ import { safeFetchBuffer, looksLikeImageBuffer } from '../safe-fetch.js';
 import { mimeFromBuffer } from '../bridge/media-pipeline.js';
 
 const PHOTO_LIMIT = 1024 * 1024;
+const photoId = src => createHash('sha256').update(src).digest('hex');
 const allowPhotoHost = host => /(?:^|\.)(?:qpic\.cn|photo\.store\.qq\.com|qzone(?:pic|style)\.gtimg\.cn)$/i.test(host);
 
-// 浏览器只提交历史索引，不接受客户端传入的 URL。仅按需从受信图片站直连取图。
+// 详情返回后，重新脱敏可能让配图下标变化。只按标识核对仍可见的 URL，不接受客户端指定地址。
 async function historyPhoto(history, params, fetchImage) {
   const runId = params.get('runId');
   const item = params.get('item');
-  const index = params.get('index');
-  if (!runId || !/^(?:\d|1\d)$/.test(item) || !/^[0-8]$/.test(index)) return null;
+  const imageId = params.get('imageId');
+  if (!runId || !/^(?:\d|1\d)$/.test(item) || !/^[a-f0-9]{64}$/.test(imageId)) return null;
   const generation = history.generation;
-  const src = history.detail(runId)?.items[item]?.imageUrls[index];
+  const src = history.detail(runId)?.items[item]?.imageUrls.find(url => photoId(url) === imageId);
   if (!src) return null;
   const url = new URL(src);
   if (url.protocol !== 'https:' || url.port || !allowPhotoHost(url.hostname)) return null;
@@ -34,7 +36,7 @@ async function historyPhoto(history, params, fetchImage) {
     requireImage: true, httpsOnly: true, allowPorts: [443], allowHostname: allowPhotoHost,
     directOnly: true, followRedirects: false, signal: AbortSignal.timeout(8000),
   });
-  if (generation !== history.generation || history.detail(runId)?.items[item]?.imageUrls[index] !== src
+  if (generation !== history.generation || !history.detail(runId)?.items[item]?.imageUrls.includes(src)
     || !Buffer.isBuffer(buffer)
     || buffer.length > PHOTO_LIMIT || !looksLikeImageBuffer(buffer)) return null;
   return `data:${mimeFromBuffer(buffer)};base64,${buffer.toString('base64')}`;
@@ -191,8 +193,10 @@ export function createQzoneRoutes(ctx) {
         } else if (req.method === 'GET' && url.pathname === historyPath + '/detail') {
           const runId = url.searchParams.get('runId');
           const run = runId && history.detail(runId);
-          if (run) sendJson({ ok: true, run });
-          else sendJson({ ok: false, error: runId ? '记录已清空或过期' : '缺少轮次 ID' }, runId ? 404 : 400, { safeError: true });
+          if (run) {
+            for (const item of run.items) item.imageIds = item.imageUrls.map(photoId);
+            sendJson({ ok: true, run });
+          } else sendJson({ ok: false, error: runId ? '记录已清空或过期' : '缺少轮次 ID' }, runId ? 404 : 400, { safeError: true });
         } else if (req.method === 'GET' && url.pathname === historyPath + '/image') {
           const image = await historyPhoto(history, url.searchParams, ctx.safeFetchBuffer || safeFetchBuffer).catch(() => null);
           if (image) sendJson({ ok: true, image });
@@ -304,8 +308,14 @@ export function createQzoneRoutes(ctx) {
           sendJson({ ok: false, skipped: true, error: '试刷请求标识无效' }, 400, { safeError: true });
           return true;
         }
-        if (id && (receipts.has(id) || browseFn.isRunning?.())) {
-          sendJson({ ok: false, skipped: true, statusCode: 409, error: '请求重复或已有巡检正在进行，本次未启动' }, 409, { safeError: true });
+        // Sidecar 断线直连时会重放同一请求。复用首次回执，不重复执行或误报为其他巡检。
+        if (id && receipts.has(id)) {
+          const receipt = receipts.get(id);
+          sendJson({ ok: true, receipt: { ...receipt } }, receipt.running ? 202 : 200);
+          return true;
+        }
+        if (id && browseFn.isRunning?.()) {
+          sendJson({ ok: false, skipped: true, statusCode: 409, error: '已有巡检正在进行，本次未启动' }, 409, { safeError: true });
           return true;
         }
         const receipt = { running: true, historyRunId: null };
@@ -314,8 +324,11 @@ export function createQzoneRoutes(ctx) {
           receipts.set(id, receipt);
         }
         try {
-          const out = await browseFn({ force: true });
-          receipt.historyRunId = out?.historyRunId || null;
+          const out = await browseFn({
+            force: true,
+            onHistorySaved(runId) { receipt.historyRunId = runId; },
+          });
+          receipt.historyRunId ??= out?.historyRunId || null;
           sendJson(publicResult(action, out), out?.ok ? 200 : (out?.statusCode || 400), { safeError: true });
         } finally {
           receipt.running = false;

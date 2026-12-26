@@ -1472,6 +1472,8 @@ async function runQzoneBrowseNow() {
   try {
     pendingId = Array.from(crypto.getRandomValues(new Uint32Array(4)), n => n.toString(16).padStart(8, '0')).join('');
     const r = await api('/api/qzone/action', 'POST', { action: 'auto_browse_now', requestId: pendingId });
+    // 同一请求直连重试仅返回回执，保留 pendingId 由 finally 接续查询。
+    if (r?.receipt) return;
     selectedId = r?.historyRunId;
     if (r?.ok || r?.skipped || r?.statusCode === 409 || selectedId) pendingId = null;
     if (!r?.ok) throw new Error(r?.error || '试刷好友动态失败');
