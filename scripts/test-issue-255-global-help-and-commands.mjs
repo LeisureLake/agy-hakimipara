@@ -418,7 +418,7 @@ test('Issue #165 彻底绑定回执: 无论单候选还是多用户并发，未�
 });
 
 test('Issue #255 补齐: 定向 onMessage 斜杠转发完整调用 writeExtensionHistory 落库', () => {
-  const handlerSrc = fs.readFileSync(path.join(process.cwd(), 'src/bridge/incoming-command-and-chat-handler.js'), 'utf8');
+  const handlerSrc = fs.readFileSync(path.join(process.cwd(), 'src/bridge/incoming-extensions.js'), 'utf8');
   const idx = handlerSrc.indexOf('const onMsgSlash = resolveOnMessagePluginSlash(');
   assert.ok(idx > 0);
   const end = handlerSrc.indexOf("const msgHook = await extensionManager.runHook('onMessage'", idx);

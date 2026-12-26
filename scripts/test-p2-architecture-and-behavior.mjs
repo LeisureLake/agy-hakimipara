@@ -1,3 +1,6 @@
+import { createPerformanceWindow } from '../src/turn-performance.js';
+import { hookBudgetHealth, recordHookExecution } from '../src/extensions/hook-budget.js';
+import { createIncomingExtensions } from '../src/bridge/incoming-extensions.js';
 /**
  * P2 架构解耦与核心模块纯行为回归测试 (scripts/test-p2-architecture-and-behavior.mjs)
  *
@@ -507,5 +510,54 @@ test('quota-brake activates on low fresh snapshot, ignores stale snapshot and re
     assert.equal(healthy.active, false);
   } finally {
     fs.rmSync(tmpDir, { recursive: true, force: true, maxRetries: 5, retryDelay: 50 });
+  }
+});
+
+test('reply trend compares only complete successful windows and ignores missing timestamps', () => {
+  const window = createPerformanceWindow(80, (v, p) => v[Math.ceil(v.length*p/100)-1]);
+  const record = (ms, status = 'acknowledged') => window.record({receivedAt: 100, ackAt: 100+ms}, status);
+  for (let i=0; i<20; i++) record(300);
+  record(9000, 'failed');
+  window.record({receivedAt: 1}, 'acknowledged');
+  for (let i=0; i<19; i++) record(150);
+  assert.equal(window.snapshot().replyTrend, null);
+  record(150);
+  assert.deepEqual(window.snapshot().replyTrend, {
+    previous: {n:20,p50:300,p95:300}, recent: {n:20,p50:150,p95:150},
+  });
+});
+
+test('per-hook latency retains 128 recent samples, with separate stages and no arbitrary labels', () => {
+  const plugin = {};
+  for (let i=0; i<128; i++) recordHookExecution(plugin, 'onMessage', 500);
+  for (let i=0; i<128; i++) recordHookExecution(plugin, 'onMessage', 2);
+  recordHookExecution(plugin, 'onBeforeWake', 5);
+  recordHookExecution(plugin, 'untrusted', 99);
+  assert.deepEqual(hookBudgetHealth(plugin).stages, [
+    {name:'onMessage',count:128,p50:2,p95:2},
+    {name:'onBeforeWake',count:1,p50:5,p95:5},
+  ]);
+});
+
+test('plugin stage records blocked input immediately and flushes unblocked history once', async () => {
+  for (const blocked of [true, false]) {
+    const history = [];
+    const run = createIncomingExtensions({
+      getCurrentMode: () => 'reserved2', sanitizeDisplayName: String, log() {},
+      recordExtensionHistoryV2: (_, entry) => history.push(entry),
+      extensionManager:{runHook: async () => ({blocked, historyRecords:[{extensionId:'sample', historySummary:'done'}]})},
+    });
+    const result = await run({kind:'private', id:1, key:'qq:private:1', ticket:{}, cfg:{},
+      plainContent:'hello', textContent:'hello', event:{user_id:1}, receivedAt: 10});
+    if (blocked) {
+      assert.equal(result, undefined);
+      assert.equal(history[0].userMessage.plain, 'hello');
+    } else {
+      assert.equal(history.length, 0);
+      result.flushDeferredExtHistory();
+      result.flushDeferredExtHistory();
+      assert.equal(history[0].userMessage, null);
+    }
+    assert.equal(history.length, 1);
   }
 });

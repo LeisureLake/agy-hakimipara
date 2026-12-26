@@ -229,6 +229,22 @@ export function createPerformanceWindow(limit, percentileOfSorted) {
     return { n: samples.length, counts, stages };
   }
 
+  // Compare disjoint windows of successful replies in completion order.
+  function replyTrend() {
+    const values = [];
+    for (let i = rows.length - 1; i >= 0 && values.length < 40; i--) {
+      if (rows[i].status !== 'acknowledged') continue;
+      const total = rows[i].durations.find(([key]) => key === 'endToEndMs');
+      if (total) values.push(total[1]);
+    }
+    if (values.length < 40) return null;
+    const summarizeWindow = sample => {
+      sample.sort((a,b) => a-b);
+      return { n: sample.length, p50: percentileOfSorted(sample, 50), p95: percentileOfSorted(sample, 95) };
+    };
+    return { recent: summarizeWindow(values.slice(0, 20)), previous: summarizeWindow(values.slice(20)) };
+  }
+
   function snapshot() {
     if (cached) return cached;
     const overall = summarize(rows);
@@ -262,7 +278,7 @@ export function createPerformanceWindow(limit, percentileOfSorted) {
       totalTtfbMs: overall.stages.endToEndMs || null,
     };
     cached = {
-      limit, ...overall, groups, slow: rankSlow(rows), cacheLatency,
+      limit, ...overall, groups, replyTrend: replyTrend(), slow: rankSlow(rows), cacheLatency,
       qqFirstReply: summarizeQqFirstReply(rows, percentileOfSorted),
       ttfbBreakdown,
     };

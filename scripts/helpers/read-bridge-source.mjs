@@ -38,6 +38,8 @@ const CANONICAL_BRIDGE_MODULES = [
   'wake-scheduler-runtime.js',
   'wake-prompt-and-scheduler.js',
   'incoming-command-and-chat-handler.js',
+  'incoming-extensions.js',
+  'incoming-tabletop.js',
   'mux-pending-and-notices.js',
   'mux-and-notice-runtime.js',
   'lifecycle-and-whale-wiring.js',

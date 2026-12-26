@@ -860,6 +860,7 @@ export function sanitizeExtensionHistoryText(raw) {
 }
 
 export function formatExtensionRegistryEntry(r, { disabledIds, useSandbox, getConfig, getSecretConfiguredMap }) {
+  const hookHealth = hookBudgetHealth(r);
   return {
     id: r.id,
     name: r.name,
@@ -902,7 +903,7 @@ export function formatExtensionRegistryEntry(r, { disabledIds, useSandbox, getCo
     errorCount: r.errorCount || 0,
     lastError: r.lastError || '',
     ...(r.hooks?.onTick ? { tickHealth: tickHealth(r) } : {}),
-    ...(hookBudgetHealth(r) ? { hookHealth: hookBudgetHealth(r) } : {}),
+    ...(hookHealth ? { hookHealth } : {}),
     hitCount: r.hitCount || 0,
     loadedAt: r.loadedAt || 0,
   };

@@ -245,10 +245,15 @@ test('已安装页按 P95 展示诊断，手动刷新仅读取本地统计', asy
   ];
   const chatDiagnostics = { queued: 4, active: 1, completed: 8, dropped: 2, timeouts: 1, errors: 0,
     stages: [{ name: 'onMessage', count: 11, p50: 0.4, p95: 2.5 }] };
-  ctx.marketState = { list: [], stats: { diagnostics, chatDiagnostics } };
+  const hookDiagnostics = [{ id:'<hook>', hookHealth:{stages:[{ name:'onBeforeWake', count:10, p50:3, p95:77 }],
+    slowCount:3, timeouts:2, slowRetryAt:Date.now()+60000} }];
+  ctx.marketState = { list: [], stats: { diagnostics, chatDiagnostics, hookDiagnostics } };
   const button = {};
   const panelInstalled = { querySelector: selector => selector === '[data-refresh-diagnostics]' ? button : null, querySelectorAll: () => [] };
   ctx.renderMarketInstalledPanel({ panelInstalled });
+  assert.match(panelInstalled.innerHTML, /&lt;hook>/);
+  assert.match(panelInstalled.innerHTML, /唤醒前 3 \/ 77/);
+  assert.match(panelInstalled.innerHTML, /后台冷却剩余/);
   assert.match(panelInstalled.innerHTML, /宿主超时 2/);
   assert.match(panelInstalled.innerHTML, /共享宿主.*编曲工坊.*10.0 MiB · CPU 35 ms/s);
   assert.match(panelInstalled.innerHTML, /消息 0.4 \/ 2.5/);

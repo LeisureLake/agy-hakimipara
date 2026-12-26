@@ -112,7 +112,7 @@ test('Fix 3: 桌宠上游更新器支持 raw -> jsDelivr -> GitHub API Blob 多�
 
 test('Fix 4 & 5: 重型模态反双层玻璃退避（外观浮层实时预览不泛白退化）+ 切页零二次闪屏', () => {
   const lgCss = fs.readFileSync(path.join(ROOT, 'public', 'styles', 'liquid-glass.css'), 'utf8');
-  const routerJs = fs.readFileSync(path.join(ROOT, 'public', 'views', 'router.js'), 'utf8');
+  const routerJs = fs.readFileSync(path.join(ROOT, 'public', 'views', 'navigation-motion.js'), 'utf8');
   const enhJs = fs.readFileSync(path.join(ROOT, 'public', 'views', 'liquid-glass-enhancers.js'), 'utf8');
   const obJs = fs.readFileSync(path.join(ROOT, 'public', 'views', 'onboarding.js'), 'utf8');
 

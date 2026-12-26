@@ -23,6 +23,11 @@ export function hookBudgetHealth(record) {
   const stats = budgetStore.get(record);
   if (!stats) return null;
   return {
+    stages: [...stats.stages].map(([name, values]) => {
+      const sorted = [...values].sort((a,b) => a-b);
+      const pct = p => Math.round(sorted[Math.ceil(p * sorted.length) - 1] * 100) / 100;
+      return { name, count: values.length, p50: pct(0.5), p95: pct(0.95) };
+    }),
     runs: stats.runs,
     avgMs: stats.runs > 0 ? Math.round((stats.totalMs / stats.runs) * 100) / 100 : 0,
     maxMs: Math.round(stats.maxMs * 100) / 100,
@@ -89,6 +94,7 @@ export function recordHookExecution(record, hookName, durationMs, {
   if (!record) return;
   const ms = Number.isFinite(durationMs) && durationMs >= 0 ? durationMs : 0;
   const stats = budgetStore.get(record) || {
+    stages: new Map(),
     runs: 0,
     totalMs: 0,
     maxMs: 0,
@@ -99,6 +105,12 @@ export function recordHookExecution(record, hookName, durationMs, {
     slowRetryAt: 0,
     skippedSlow: 0,
   };
+  if (['onMessage', 'onBeforeWake', 'onAfterReply', 'onTick', 'onMessageSummary'].includes(hookName)) {
+    const samples = stats.stages.get(hookName) || [];
+    if (samples.length >= 128) samples.shift();
+    samples.push(ms);
+    stats.stages.set(hookName, samples);
+  }
   stats.runs += 1;
   stats.totalMs += ms;
   if (ms > stats.maxMs) stats.maxMs = ms;

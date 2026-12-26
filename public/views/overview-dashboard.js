@@ -172,6 +172,14 @@ function renderClientLsSpeedupPanel(cls, socialV2Cfg) {
     setChip('ovChainSummary', total
       ? '全链路耗时 · 首泡确认 P50 / P95 为 ' + total.p50 + ' / ' + total.p95 + ' ms · ' + total.n + ' 条'
       : '全链路耗时 · 暂无完整回执');
+    const trend = perf?.replyTrend;
+    const compare = key => {
+      const diff = Math.round(trend.recent[key] - trend.previous[key]);
+      return trend.previous[key] + ' → ' + trend.recent[key] + ' ms（' + (diff > 0 ? '+' : '') + diff + '）';
+    };
+    setChip('ovReplyTrend', trend
+      ? '首条确认 · 前 20 条 → 最近 20 条 · P50 ' + compare('p50') + ' · P95 ' + compare('p95')
+      : '累计 40 条有完整时间记录的成功回复后显示耗时趋势。');
     setChip('ovChainCounts', [
       ['回合', perf?.n], ['失败', c.failed], ['缺回执', c.missingReceipt], ['静默', c.silent],
       ['预热复用', c.prewarmReused], ['查询向量命中', c.embedCacheHit], ['合并请求', c.embedJoined],

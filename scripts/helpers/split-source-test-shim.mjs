@@ -47,6 +47,9 @@ const COMPANION_MODULES = Object.freeze({
   'src/memory-sqlite.js': {
     after: [
       'src/memory/affection-and-profiles.js',
+      'src/memory/recall-scope.js',
+      'src/memory/lexical-recall.js',
+      'src/memory/hybrid-recall.js',
       'src/memory/self-promises-and-history.js',
       'src/memory/schema-and-migrations.js',
       'src/memory/wiki-dlq-and-relations.js',
@@ -129,6 +132,7 @@ const COMPANION_MODULES = Object.freeze({
   'public/views/router.js': {
     before: [
       'public/views/overview-dashboard.js',
+      'public/views/navigation-motion.js',
     ],
     after: [
       'public/views/console-search.js',

@@ -1221,6 +1221,8 @@ export function createExtensionManager({
       watchRecovering: Boolean(watchRetryTimer),
       sandboxPid: sandboxHost?.getChildPid?.() || 0,
       diagnostics: sandboxHost?.diagnostics() ?? null,
+      hookDiagnostics: items.filter(item => item.hookHealth || item.tickHealth)
+        .map(({ id, hookHealth, tickHealth }) => ({ id, hookHealth, tickHealth })),
       chatDiagnostics: chatDiagnostics(),
     };
   }

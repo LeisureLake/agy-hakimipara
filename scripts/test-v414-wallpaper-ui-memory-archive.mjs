@@ -344,7 +344,7 @@ test('Bug #6: One-line public summary auto-refreshes with latest facts/tags/joke
 });
 
 test('Bug #7: Horizontal sub-tab switches never overlay .lg-tab-pop-exit ghosts or conflicting inner animations', () => {
-  const routerSrc = fs.readFileSync(path.join(ROOT, 'public', 'views', 'router.js'), 'utf8');
+  const routerSrc = fs.readFileSync(path.join(ROOT, 'public', 'views', 'navigation-motion.js'), 'utf8');
   const lgCss = fs.readFileSync(path.join(ROOT, 'public', 'styles', 'liquid-glass.css'), 'utf8');
 
   const fnStart = routerSrc.indexOf('function transitionSubTabPanels(');

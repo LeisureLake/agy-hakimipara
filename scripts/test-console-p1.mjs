@@ -66,3 +66,23 @@ test('leaving a bot page stops polling and fences late reads', async () => {
   assert.equal(refresh.disabled, false);
   assert.equal(panel.request, null);
 });
+
+test('navigation discards stale hydration, keeps warm pages and permits forced refresh', () => {
+  const source = view('router');
+  const queue = [];
+  const create = vm.runInNewContext(source.slice(source.indexOf('function createPageLifecycle()'),
+    source.indexOf('const pageLifecycle =')) + '\ncreatePageLifecycle', {
+    setTimeout: fn => queue.push(fn), clearTimeout() {},
+  });
+  const state = create();
+  const seen = [];
+  state.hydrate('a', true, false, () => seen.push('stale'));
+  state.hydrate('b', true, false, () => seen.push('b'));
+  for (const run of queue.splice(0)) run();
+  state.hydrate('b', true, false, () => seen.push('duplicate'));
+  assert.equal(queue.length, 0);
+  state.hydrate('b', true, true, () => seen.push('forced'));
+  queue.shift()();
+  state.hydrate('a', false, false, () => seen.push('a'));
+  assert.deepEqual(seen, ['b','forced','a']);
+});

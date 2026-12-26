@@ -1755,6 +1755,21 @@ function renderMarketBrowseGrid(sc) {
   patchMarketHtml(sc.browseGridWrap, html);
 }
 
+function renderHookDiagnostics(items) {
+  if (!items?.length) return '';
+  const names = { onMessage:'消息', onBeforeWake:'唤醒前', onAfterReply:'回复后', onTick:'后台任务', onMessageSummary:'消息摘要' };
+  const now = Date.now();
+  const rows = items.map(({id, hookHealth:h, tickHealth:t}) => {
+    const until = Math.max(h?.slowRetryAt || 0, t?.retryAt || 0);
+    const stages = (h?.stages || []).map(s => esc(names[s.name] || '其他') + ' ' + Number(s.p50) + ' / ' + Number(s.p95) + '（' + Number(s.count) + ' 次）');
+    return '<tr><td>' + esc(id) + '</td><td>' + (stages.join('<br>') || '—') + '</td><td>'
+      + (Number(h?.slowCount) || 0) + ' / ' + (Number(h?.timeouts) || 0) + '</td><td>'
+      + (until > now ? '后台冷却剩余 ' + Math.ceil((until-now)/1000) + ' 秒' : '无冷却') + '</td></tr>';
+  });
+  return '<details><summary>逐插件钩子耗时与冷却状态</summary><div style="overflow:auto"><table><thead><tr><th>插件</th><th>最近 128 次内 P50 / P95（ms）</th><th>累计慢调用 / 超时</th><th>刷新时状态</th></tr></thead><tbody>'
+    + rows.join('') + '</tbody></table></div></details>';
+}
+
 function renderPluginDiagnostics(stats) {
   const d = stats?.diagnostics;
   const chat = stats?.chatDiagnostics;
@@ -1815,6 +1830,7 @@ function renderMarketInstalledPanel(sc) {
   syncMarketSectionHeading();
   const htmlParts = [
     renderPluginDiagnostics(marketState.stats),
+    renderHookDiagnostics(marketState.stats?.hookDiagnostics),
     renderExtensionSchedulerCard(),
     `<div class="row" style="justify-content:space-between;align-items:center;gap:8px;flex-wrap:wrap">
       <div class="meta">商店已装：<b>${mktInstalled.length}</b> 个${updatable.length ? `（<b>${updatable.length}</b> 个待更新）` : ''} · 本地自有扩展：<b>${localExts.length}</b> 个</div>

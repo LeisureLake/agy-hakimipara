@@ -1,10 +1,9 @@
+import { createIncomingExtensions } from './incoming-extensions.js';
 import { allowsDirectAt, evaluateSilence } from './wake-policy.js';
 import { createPriorityCommands } from './priority-commands.js';
 import { createMessageIntake } from './message-intake.js';
 import { createIncomingPreprocess, hasOnlyTextSegments } from './incoming-preprocess.js';
 import { createAdminLegacyAndPokeHandlers, isBuiltinAdminSlashCommand } from './admin-legacy-and-poke.js';
-import { channelMessage } from '../channel-message.js';
-import { notifySessionUnreadAdvancement } from '../routes/http-abort-and-error-helpers.js';
 import { noteSimpleQuestion } from './simple-question-budget.js';
 import { liveReplyInput } from './reply-ticket.js';
 import { loadMonitor } from '../load-monitor.js';
@@ -14,12 +13,9 @@ import path from 'node:path';
 import { observeSmartChimeIncoming } from '../group-enhancements.js';
 import { truncateText, truncateTextTail } from '../md-to-plain.js';
 import { isPrivateSessionKey } from '../platform-key.js';
-import { handleTrpgCommand } from '../trpg-dice.js';
-import { formatOwnerLabel } from './config-and-token-guard.js';
+import { createTabletopStage } from './incoming-tabletop.js';
 import {
   handleGlobalHelpCommand,
-  resolveOnMessagePluginSlash,
-  resolveScopedExtensionCommand,
   rewriteUnifiedSlashForBuiltin,
 } from '../command-hub.js';
 import {
@@ -349,6 +345,16 @@ export function createIncomingCommandAndChatHandler({
     }
   }
 
+  const runTabletop = createTabletopStage({
+    trpgStore, sanitizeDisplayName, getBot, convKey, sendToQQ, recordSentMessagesV2, getSelfDisplayName,
+    appendActivity, isGroupMutedNow, appendSocialV2Message, lastSendSucceeded, getSocialV2State,
+    saveSocialV2State, scheduleWakeV2,
+  });
+  const runExtensions = createIncomingExtensions({
+    getSelfUserId, getCurrentMode, getSocialV2State, sanitizeDisplayName, wechatHealth, getSelfDisplayName,
+    extensionManager, redactSensitiveText, recordExtensionHistoryV2, sqliteMemory, ownerContext,
+    recordSentMessagesV2, saveSocialV2State, sendToQQ, appendActivity, log,
+  });
   const handlePriorityCommands = createPriorityCommands({ remoteTaskRunner, joinRequestManager, handleAdminSlashCommand });
 
   async function dispatchIncoming(kind, id, event, cfg, receivedAt, prep, ticket) {
@@ -468,309 +474,12 @@ export function createIncomingCommandAndChatHandler({
       && !/^\/成语(?:加白|移白|白名单)(?:\s|$)/u.test(strippedIdiomText);
     const isBuiltinVideoSlash = cfg.socialV2?.tools?.sendExtractedVideo !== false
       && Boolean(parseDirectVideoExtractCommand(strippedIdiomText));
-    let deferredExtHistoryWriter = null;
-    const flushDeferredExtHistory = () => {
-      if (!deferredExtHistoryWriter) return;
-      const fn = deferredExtHistoryWriter;
-      deferredExtHistoryWriter = null;
-      fn();
-    };
-    const buildIncomingMentions = ({ includeSelf = false } = {}) => {
-      const list = [];
-      if (!Array.isArray(event?.message)) return list;
-      const effSelf = String(event?.self_id ?? getSelfUserId?.() ?? '').trim();
-      const activeMode = getCurrentMode();
-      const stLocal = (activeMode === 'reserved2' && typeof getSocialV2State === 'function') ? getSocialV2State(key) : null;
-      for (const seg of event.message) {
-        if (seg?.type !== 'at') continue;
-        const qq = String(seg.data?.qq ?? '').trim();
-        if (!qq || qq.toLowerCase() === 'all') continue;
-        const isSelf = Boolean(effSelf && qq === effSelf);
-        if (!includeSelf && isSelf) continue;
-        let nm = sanitizeDisplayName(
-          resolvedAtNames?.get(qq)
-          || seg.data?.name
-          || String(seg.data?.text || '').replace(/^@/, '')
-          || '',
-        );
-        if (!nm && isSelf) {
-          const selfNick = incomingChannel === 'wechat'
-            ? (wechatHealth?.nickname || cfg.wechat?.selfName || '')
-            : (typeof getSelfDisplayName === 'function' ? getSelfDisplayName() : '');
-          nm = sanitizeDisplayName(selfNick || '');
-        }
-        if (!nm && stLocal) {
-          for (const pool of [stLocal.recentMessages, stLocal.unread]) {
-            const hit = Array.isArray(pool) ? pool.findLast((m) => m && String(m.userId ?? '') === qq && m.sender) : null;
-            if (hit) { nm = sanitizeDisplayName(String(hit.sender)); break; }
-          }
-        }
-        list.push(includeSelf ? { userId: qq, name: nm, isSelf } : { userId: qq, name: nm });
-      }
-      return list;
-    };
-    if (extensionManager && !isBuiltinIdiomSlash && !isBuiltinVideoSlash) {
-      const extSenderCard = kind === 'group' ? sanitizeDisplayName(event.sender?.card || '') : '';
-      const extSenderNickname = sanitizeDisplayName(event.sender?.nickname || '');
-      const extSenderLabel = kind === 'group'
-        ? (extSenderCard || extSenderNickname || String(event.user_id))
-        : (extSenderNickname || sanitizeDisplayName(event.sender?.card || '') || '私聊');
-      const extCtx = {
-        channelMessage: channelMessage(key, plainContent),
-        sessionKey: key,
-        kind,
-        id,
-        userId: event.user_id,
-        senderName: extSenderLabel,
-        senderCard: extSenderCard,
-        senderNickname: extSenderNickname,
-        mentions: buildIncomingMentions({ includeSelf: true }),
-        isOwner,
-        text: plainContent,
-        rawText: textContent,
-      };
-      const formatExtActivity = (raw, maxLen = 60) => {
-        const text = String(raw ?? '');
-        const redacted = typeof redactSensitiveText === 'function' ? redactSensitiveText(text) : text;
-        return truncateText(redacted.replace(/\s*\r?\n\s*/g, ' ').trim(), maxLen);
-      };
-      const buildExtHistoryUserMessage = () => ({
-        sender: extSenderLabel,
-        userId: event.user_id ?? null,
-        text: textContent,
-        plain: plainContent,
-        quoteTargetIsSelf,
-        isOwner,
-        messageId: event.message_id ?? event.msg_id ?? null,
-        time: receivedAt || Date.now(),
-      });
-      const writeExtensionHistory = (replyItems = [], { includeUserMessage = true } = {}) => {
-        if (getCurrentMode() !== 'reserved2') return;
-        if (typeof recordExtensionHistoryV2 === 'function') {
-          recordExtensionHistoryV2(key, {
-            userMessage: includeUserMessage ? buildExtHistoryUserMessage() : null,
-            replies: replyItems,
-          });
-          return;
-        }
-        if (typeof getSocialV2State !== 'function') return;
-        const stHist = getSocialV2State(key);
-        if (!stHist || !Array.isArray(stHist.recentMessages)) return;
-        const recentLimit = Number(cfg.socialV2?.context?.recentLimit) || 100;
-        if (includeUserMessage && plainContent) {
-          const um = buildExtHistoryUserMessage();
-          const nextSeq = (stHist.lastUnreadSeq || 0) + 1;
-          stHist.lastUnreadSeq = nextSeq;
-          notifySessionUnreadAdvancement(stHist);
-          if (Array.isArray(stHist.unread) && stHist.unread.length === 0) {
-            stHist.lastReadThroughSeq = Math.max(Number(stHist.lastReadThroughSeq) || 0, nextSeq);
-          }
-          stHist.recentMessages.push({
-            seq: nextSeq,
-            ...(um.messageId != null && String(um.messageId) !== '' ? { messageId: String(um.messageId) } : {}),
-            sender: um.sender,
-            userId: um.userId != null ? String(um.userId) : null,
-            text: truncateText(String(um.text || um.plain), 200),
-            plain: truncateText(String(um.plain), 200),
-            tail: truncateText(String(um.plain), 200),
-            quoteTargetIsSelf: Boolean(um.quoteTargetIsSelf),
-            isOwner: Boolean(um.isOwner),
-            ownerLabel: formatOwnerLabel(cfg, { key, userId: um.userId, isOwner: Boolean(um.isOwner) }),
-            isSelf: false,
-            media: [],
-            hasMedia: false,
-            forwardIds: [],
-            hasForward: false,
-            time: um.time,
-          });
-          if (stHist.recentMessages.length > recentLimit) {
-            stHist.recentMessages.splice(0, stHist.recentMessages.length - recentLimit);
-          }
-          if (
-            sqliteMemory
-            && typeof sqliteMemory.recordEvent === 'function'
-            && cfg.socialV2?.memoryV2?.enabled !== false
-            && !ownerContext?.isTargetKey?.(key)
-          ) {
-            const gm = /^(?:(?:qq|wechat):)?group:(\d+)/i.exec(String(key || ''));
-            sqliteMemory.recordEvent({
-              scope: key,
-              groupId: gm ? gm[1] : '',
-              userId: um.userId != null ? String(um.userId) : '',
-              nickname: (um.sender && um.sender !== '私聊') ? um.sender : '',
-              text: truncateText(String(um.plain || um.text), 200),
-              isSelf: false,
-              isDirectToBot: Boolean(um.quoteTargetIsSelf),
-              habitEvidence: false,
-              ts: um.time,
-            });
-          }
-        }
-        const summaries = replyItems
-          .map((item) => truncateText(String(item?.historySummary || item?.reply || '').trim(), 200))
-          .filter(Boolean);
-        if (summaries.length > 0 && typeof recordSentMessagesV2 === 'function') {
-          recordSentMessagesV2(key, summaries);
-        }
-        saveSocialV2State?.({ key });
-      };
-      let targetedExcludedPluginIds = null;
-      let incomingObserved = false;
-      const deferredTargetedHistoryRecords = [];
-      if (plainContent.startsWith('/')) {
-        const scopedExt = resolveScopedExtensionCommand(plainContent, extensionManager);
-        if (scopedExt && typeof extensionManager.runCommand === 'function') {
-          const scopedRes = await extensionManager.runCommand(
-            scopedExt.innerCommand,
-            extCtx,
-            { replySource: ticket.replySource, admitEpoch: ticket.admitEpoch, extensionId: scopedExt.extensionId },
-          );
-          if (scopedRes?.handled) {
-            if (scopedRes.reply) await sendToQQ(key, scopedRes.reply);
-            if (scopedRes.recordToHistory === true) {
-              writeExtensionHistory(
-                [{ extensionId: scopedRes.extensionId || scopedExt.extensionId, reply: scopedRes.reply, historySummary: scopedRes.historySummary }],
-                { includeUserMessage: scopedRes.recordUserMessage !== false },
-              );
-            }
-            const scopedSummary = formatExtActivity(scopedRes.historySummary || scopedRes.reply, 60);
-            appendActivity?.(`${key} [ext:${scopedRes.extensionId || scopedExt.extensionId}] 定向消歧指令：${formatExtActivity(plainContent, 60)}${scopedSummary ? ` -> ${scopedSummary}` : ''}`);
-            return;
-          }
-        }
-        const cmdRes = await extensionManager.runCommand(plainContent, extCtx, { replySource: ticket.replySource, admitEpoch: ticket.admitEpoch });
-        if (cmdRes?.handled) {
-          if (cmdRes.reply) await sendToQQ(key, cmdRes.reply);
-          if (cmdRes.recordToHistory === true) {
-            writeExtensionHistory(
-              [{ extensionId: cmdRes.extensionId, reply: cmdRes.reply, historySummary: cmdRes.historySummary }],
-              { includeUserMessage: cmdRes.recordUserMessage !== false },
-            );
-          }
-          const cmdSummary = formatExtActivity(cmdRes.historySummary || cmdRes.reply, 60);
-          appendActivity?.(`${key} [ext:${cmdRes.extensionId || 'cmd'}] ${extSenderLabel}：${formatExtActivity(plainContent, 60)}${cmdSummary ? ` -> ${cmdSummary}` : ''}`);
-          return;
-        }
-        const onMsgSlash = resolveOnMessagePluginSlash(plainContent, extensionManager);
-        if (onMsgSlash?.mode === 'ambiguous') {
-          await sendToQQ(key, onMsgSlash.reply);
-          return;
-        }
-        if (onMsgSlash?.extensionId && onMsgSlash.rewrittenText) {
-          targetedExcludedPluginIds = [onMsgSlash.extensionId];
-          if (typeof extensionManager.observeIncomingMessage === 'function') {
-            await extensionManager.observeIncomingMessage(extCtx, {
-              replySource: ticket.replySource,
-              admitEpoch: ticket.admitEpoch,
-            });
-            incomingObserved = true;
-          }
-          const targetedCtx = {
-            ...extCtx, text: onMsgSlash.rewrittenText,
-            channelMessage: channelMessage(key, onMsgSlash.rewrittenText),
-          };
-          const targetedHook = await extensionManager.runHook('onMessage', targetedCtx, {
-            onlyPluginIds: [onMsgSlash.extensionId],
-            skipObservers: true,
-            skipIncomingSubscription: true,
-            replySource: ticket.replySource,
-            admitEpoch: ticket.admitEpoch,
-          });
-          const targetedFallbackHistory = [];
-          const targetedReplied = [];
-          if (Array.isArray(targetedHook?.replies)) {
-            for (const r of targetedHook.replies) {
-              if (r?.reply) {
-                await sendToQQ(key, r.reply);
-                targetedReplied.push(r);
-              }
-              if (r?.recordToHistory === true) {
-                targetedFallbackHistory.push({
-                  extensionId: r.extensionId || onMsgSlash.extensionId,
-                  reply: r.reply,
-                  historySummary: r.historySummary,
-                  ...(r.recordUserMessage === false ? { recordUserMessage: false } : {}),
-                });
-              }
-            }
-          }
-          const isTargetedBlocked = Boolean(targetedHook?.blocked || targetedHook?.block);
-          const effectiveTargetedHistory = Array.isArray(targetedHook?.historyRecords) && targetedHook.historyRecords.length > 0
-            ? targetedHook.historyRecords
-            : targetedFallbackHistory;
-          if (isTargetedBlocked) {
-            if (effectiveTargetedHistory.length > 0) {
-              const wantUserMsg = effectiveTargetedHistory.some((r) => r?.recordUserMessage !== false);
-              writeExtensionHistory(effectiveTargetedHistory, { includeUserMessage: wantUserMsg });
-            }
-            const targetedSummary = formatExtActivity(
-              targetedReplied.map((r) => r.historySummary || r.reply).filter(Boolean).join(' / '),
-              60,
-            );
-            appendActivity?.(`${key} [ext:${onMsgSlash.extensionId}] 统一斜杠转 onMessage：${formatExtActivity(plainContent, 60)}${targetedSummary ? ` -> ${targetedSummary}` : ''}`);
-            return;
-          }
-          if (effectiveTargetedHistory.length > 0) {
-            deferredTargetedHistoryRecords.push(...effectiveTargetedHistory);
-          }
-        }
-      }
-      const msgHook = await extensionManager.runHook('onMessage', extCtx, {
-        ...(targetedExcludedPluginIds ? { excludePluginIds: targetedExcludedPluginIds } : {}),
-        ...(incomingObserved ? { skipObservers: true, skipIncomingSubscription: true } : {}),
-        replySource: ticket.replySource,
-        admitEpoch: ticket.admitEpoch,
-      });
-      const fallbackHistoryRecords = [];
-      const repliedEntries = [];
-      if (Array.isArray(msgHook?.replies)) {
-        for (const r of msgHook.replies) {
-          if (r?.reply) {
-            await sendToQQ(key, r.reply);
-            repliedEntries.push(r);
-          }
-          if (r?.recordToHistory === true) {
-            fallbackHistoryRecords.push({ extensionId: r.extensionId, reply: r.reply, historySummary: r.historySummary, ...(r.recordUserMessage === false ? { recordUserMessage: false } : {}) });
-          }
-        }
-      }
-      const isBlockedByExt = Boolean(msgHook?.blocked || msgHook?.block);
-      const effectiveHistoryRecords = [
-        ...deferredTargetedHistoryRecords,
-        ...(Array.isArray(msgHook?.historyRecords) && msgHook.historyRecords.length > 0
-          ? msgHook.historyRecords
-          : fallbackHistoryRecords),
-      ];
-      if (effectiveHistoryRecords.length > 0) {
-        if (isBlockedByExt) {
-          const wantUserMsg = effectiveHistoryRecords.some((r) => r?.recordUserMessage !== false);
-          writeExtensionHistory(effectiveHistoryRecords, { includeUserMessage: wantUserMsg });
-        } else {
-          deferredExtHistoryWriter = () => writeExtensionHistory(effectiveHistoryRecords, { includeUserMessage: false });
-        }
-      }
-      if (isBlockedByExt || repliedEntries.length > 0 || effectiveHistoryRecords.length > 0) {
-        const extIds = [...new Set(
-          [...repliedEntries, ...effectiveHistoryRecords]
-            .map((r) => String(r?.extensionId || '').trim())
-            .filter(Boolean),
-        )];
-        const extTag = extIds.length > 0 ? extIds.join(',') : 'hook';
-        const replySummary = formatExtActivity(
-          effectiveHistoryRecords[0]?.historySummary
-            || effectiveHistoryRecords[0]?.reply
-            || repliedEntries[0]?.historySummary
-            || repliedEntries[0]?.reply
-            || (isBlockedByExt ? '已拦截' : ''),
-          60,
-        );
-        appendActivity?.(`${key} [ext:${extTag}] ${extSenderLabel}：${formatExtActivity(plainContent, 60)}${replySummary ? ` -> ${replySummary}` : ''}`);
-      }
-      if (isBlockedByExt) {
-        log(`[extensions] 消息已被扩展钩子拦截 ${key}`);
-        return;
-      }
-    }
+    const extensionStage = await runExtensions({
+      kind, id, event, cfg, receivedAt, ticket, key, incomingChannel, resolvedAtNames,
+      plainContent, textContent, isOwner, quoteTargetIsSelf, isBuiltinIdiomSlash, isBuiltinVideoSlash,
+    });
+    if (!extensionStage) return;
+    const { flushDeferredExtHistory, buildIncomingMentions } = extensionStage;
     const rewrittenBuiltinSlash = rewriteUnifiedSlashForBuiltin(plainContent, cfg);
     if (plainContent.startsWith('/') && !isOwner && !isBuiltinIdiomSlash && !isBuiltinVideoSlash && !rewrittenBuiltinSlash) {
       flushDeferredExtHistory();
@@ -786,186 +495,17 @@ export function createIncomingCommandAndChatHandler({
     const socialV2 = getSocialV2();
     const selfUserId = getSelfUserId();
 
-    const extractNonSelfMentions = () => buildIncomingMentions({ includeSelf: false });
-
-    const effSelfIdForBot = String(event?.self_id ?? selfUserId ?? '').trim();
-    const explicitAtSelfForBot = Boolean(effSelfIdForBot)
-      && Array.isArray(event?.message)
-      && event.message.some((seg) => seg?.type === 'at' && String(seg?.data?.qq ?? '') === effSelfIdForBot);
-    const senderIsListedBot = Boolean(event?.user_id && trpgStore?.isBotListed?.(key, event.user_id));
-
-    const effectiveBuiltinText = rewrittenBuiltinSlash || plainContent;
-    let trpgCritEvent = null;
-    const canEnterTrpg = !senderIsListedBot
-      && effectiveBuiltinText
-      && (effectiveBuiltinText[0] === '.' || effectiveBuiltinText[0] === '。' || (explicitAtSelfForBot && /(?:^|\s)[.。]\S/.test(effectiveBuiltinText)));
-    if (canEnterTrpg) {
-      const trpgSender = kind === 'group'
-        ? (sanitizeDisplayName(event.sender?.card || event.sender?.nickname) || String(event.user_id))
-        : (sanitizeDisplayName(event.sender?.nickname || event.sender?.card) || String(event.user_id));
-      const trpgMentions = extractNonSelfMentions();
-      const trpgRes = handleTrpgCommand({
-        text: effectiveBuiltinText,
-        sessionKey: key,
-        userId: event.user_id,
-        senderName: trpgSender,
-        store: trpgStore,
-        config: cfg.socialV2?.trpg,
-        mentions: trpgMentions,
-        explicitAtSelf: explicitAtSelfForBot,
-        isOwner,
-      });
-      if (trpgRes.handled) {
-        if (trpgRes.groupCardUpdate && incomingChannel === 'qq') {
-          const gcu = trpgRes.groupCardUpdate;
-          void Promise.resolve(getBot?.()?.setGroupCard?.(Number(gcu.groupId), Number(gcu.userId), gcu.card)).catch(() => {});
-        }
-        if (trpgRes.privateReply && event.user_id) {
-          const privTarget = convKey('private', event.user_id, incomingChannel);
-          if (privTarget === key) {
-            await sendToQQ(key, trpgRes.privateReply, { ai: false }).catch(() => {});
-            if (currentMode === 'reserved2') recordSentMessagesV2(key, [trpgRes.privateReply], { skipTrpgLog: true });
-          } else {
-            if (trpgRes.publicReply) {
-              await sendToQQ(key, trpgRes.publicReply, { ai: false }).catch(() => {});
-              if (currentMode === 'reserved2') recordSentMessagesV2(key, [trpgRes.publicReply], { skipTrpgLog: true });
-            }
-            await sendToQQ(privTarget, trpgRes.privateReply, { ai: false }).catch(() => {});
-          }
-        } else if (trpgRes.publicReply) {
-          await sendToQQ(key, trpgRes.publicReply, { ai: false }).catch(() => {});
-          if (currentMode === 'reserved2') recordSentMessagesV2(key, [trpgRes.publicReply], { skipTrpgLog: true });
-        }
-        if (trpgStore?.logs?.isRecording?.(key) && !/(?:^|\s)[.。]\s*log(?:\s|$)/i.test(plainContent)) {
-          const sheetWho = trpgStore.getSheet?.(key, event.user_id)?.customName || trpgSender;
-          trpgStore.logs.recordLine(key, {
-            sender: sheetWho,
-            userId: event.user_id,
-            text: plainContent,
-            isDice: true,
-            isBot: false,
-            nowMs: receivedAt,
-          });
-          if (trpgRes.publicReply) {
-            trpgStore.logs.recordLine(key, {
-              sender: (typeof getSelfDisplayName === 'function' && getSelfDisplayName()) || '骰娘',
-              userId: selfUserId || 'bot',
-              text: trpgRes.publicReply,
-              isDice: true,
-              isBot: true,
-              nowMs: receivedAt + 1,
-            });
-          }
-        }
-        appendActivity(`${key} [trpg] ${trpgSender} 执行骰娘指令：${plainContent.slice(0, 60)}`);
-        if (currentMode === 'reserved2' && trpgRes.critEvent && cfg.socialV2?.trpg?.personaRoastOnCrit !== false && !socialV2.paused && !isGroupMutedNow(key)) {
-          trpgCritEvent = trpgRes;
-        } else {
-          if (currentMode === 'reserved2') {
-            appendSocialV2Message(key, trpgSender, textContent, plainContent, quoteTargetIsSelf, isOwner, event.message_id ?? event.msg_id ?? null, mediaList, event.user_id ?? null, [], receivedAt, false, quotedMessageId, { kind: 'trpg', skipMemeSuspect: true });
-            flushDeferredExtHistory();
-            if (trpgRes.publicReply) {
-              appendSocialV2Message(key, '骰娘', trpgRes.publicReply, trpgRes.publicReply, false, false, null, [], selfUserId, [], 0, false, null, { kind: 'trpg', skipMemeSuspect: true });
-            }
-          }
-          return;
-        }
-      }
-    }
-
-    if (!senderIsListedBot && !trpgCritEvent && effectiveBuiltinText && trpgStore?.tabletop?.handleIncomingMessage) {
-      const ttSender = kind === 'group'
-        ? (sanitizeDisplayName(event.sender?.card || event.sender?.nickname) || String(event.user_id))
-        : (sanitizeDisplayName(event.sender?.nickname || event.sender?.card) || String(event.user_id));
-      const aiHostAvailable = Boolean(
-        currentMode === 'reserved2'
-        && cfg.socialV2?.tabletop?.aiHost !== false
-        && !socialV2.paused
-        && !(kind === 'group' && isGroupMutedNow(key))
-      );
-      const ttRes = trpgStore.tabletop.handleIncomingMessage({
-        text: effectiveBuiltinText,
-        sessionKey: key,
-        kind,
-        userId: event.user_id,
-        senderName: ttSender,
-        mentions: extractNonSelfMentions(),
-        isOwner,
-        config: cfg.socialV2?.tabletop,
-        aiHostAvailable,
-      });
-      if (ttRes?.handled) {
-        const pubTargetKey = ttRes.targetSessionKey || key;
-        const failedDealTargets = [];
-        if (Array.isArray(ttRes.privateReplies)) {
-          for (const pr of ttRes.privateReplies) {
-            if (!pr?.userId || !pr?.text) continue;
-            const privKey = convKey('private', pr.userId, incomingChannel);
-            let dmDelivered = false;
-            try {
-              const sentRes = await sendToQQ(privKey, pr.text, { ai: false });
-              dmDelivered = sentRes !== false && (typeof lastSendSucceeded === 'function' ? Boolean(lastSendSucceeded(privKey)) : true);
-            } catch {
-              dmDelivered = false;
-            }
-            if (dmDelivered && currentMode === 'reserved2' && privKey === key) {
-              recordSentMessagesV2(key, [pr.text], { skipTrpgLog: true });
-            }
-            if (!dmDelivered && pr.isDealCard && privKey !== pubTargetKey) {
-              failedDealTargets.push(pr.seatNo ? `[#${pr.seatNo} ${pr.name || pr.userId}]` : String(pr.name || pr.userId));
-            }
-          }
-        }
-        if (ttRes.publicReply) {
-          await sendToQQ(pubTargetKey, ttRes.publicReply, { ai: false }).catch(() => {});
-          if (currentMode === 'reserved2') {
-            recordSentMessagesV2(pubTargetKey, [ttRes.publicReply], { skipTrpgLog: true });
-          }
-        }
-        if (failedDealTargets.length > 0) {
-          const fallbackGuide = `⚠️ 检测到 ${failedDealTargets.join('、')} 私聊通道受限（非好友或临时会话拦截），底词未能主动送达！请直接私戳机器人发送「.查词」0-Token 秒领你的专属底词。`;
-          await sendToQQ(pubTargetKey, fallbackGuide, { ai: false }).catch(() => {});
-          if (currentMode === 'reserved2') {
-            recordSentMessagesV2(pubTargetKey, [fallbackGuide], { skipTrpgLog: true });
-          }
-        }
-        appendActivity(`${pubTargetKey} [tabletop] ${ttSender}：${plainContent.slice(0, 60)}`);
-        if (currentMode === 'reserved2') {
-          appendSocialV2Message(key, ttSender, textContent, plainContent, quoteTargetIsSelf, isOwner, event.message_id ?? event.msg_id ?? null, mediaList, event.user_id ?? null, [], receivedAt, false, quotedMessageId, { kind: 'tabletop', skipMemeSuspect: true });
-          flushDeferredExtHistory();
-          if (ttRes.aiHostDirective) {
-            const hostNote = `[海龟汤汤主指令] ${ttRes.aiHostDirective}`;
-            appendSocialV2Message(key, '系统', hostNote, hostNote, false, false, null, [], null, []);
-            const hostSt = getSocialV2State(key);
-            hostSt.bootstrapSent = true;
-            saveSocialV2State({ key });
-            scheduleWakeV2(key, 'tabletop_host');
-          } else if (ttRes.publicReply && pubTargetKey === key) {
-            appendSocialV2Message(key, '桌游裁判', ttRes.publicReply, ttRes.publicReply, false, false, null, [], selfUserId, [], 0, false, null, { kind: 'tabletop', skipMemeSuspect: true });
-          }
-        }
-        return;
-      }
-    }
-
+    const tabletop = await runTabletop({
+      buildIncomingMentions, event, selfUserId, key, rewrittenBuiltinSlash, plainContent, kind, cfg,
+      isOwner, incomingChannel, currentMode, receivedAt, socialV2, textContent, quoteTargetIsSelf,
+      mediaList, quotedMessageId, flushDeferredExtHistory, ticket,
+    });
+    if (!tabletop) return;
     if (ticket.recalled) {
       flushDeferredExtHistory();
       return;
     }
-    if (!trpgCritEvent && trpgStore?.logs?.isRecording?.(key) && plainContent) {
-      const rpSender = trpgStore.getSheet?.(key, event.user_id)?.customName
-        || (kind === 'group'
-          ? (sanitizeDisplayName(event.sender?.card || event.sender?.nickname) || String(event.user_id))
-          : (sanitizeDisplayName(event.sender?.nickname || event.sender?.card) || '私聊'));
-      trpgStore.logs.recordLine(key, {
-        sender: rpSender,
-        userId: event.user_id,
-        text: plainContent,
-        isDice: false,
-        isBot: false,
-        nowMs: receivedAt,
-      });
-    }
+    const { explicitAtSelfForBot, effectiveBuiltinText, trpgCritEvent } = tabletop;
     if (currentMode === 'reserved2') {
       const sender = kind === 'group'
         ? (sanitizeDisplayName(event.sender?.card || event.sender?.nickname) || String(event.user_id))
