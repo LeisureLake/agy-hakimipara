@@ -14,6 +14,7 @@ import {
 } from '../agy-client.js';
 import {
   archiveClientConversationQuietly,
+  discoverClientLanguageServer,
   executeClientLsTurn,
 } from '../client-ls-runner.js';
 import {
@@ -109,12 +110,35 @@ export function createSemanticAndRolloverRuntime({
   globalThis.__hakimiDecisionTrace = decisionTrace;
   globalThis.__hakimiConfigSnapshots = configSnapshots;
 
+  // resolveAgyBinary 在未安装时也会给出候选路径，不能据此判定 CLI 已就绪。
+  function cliAvailable(bin) {
+    try {
+      fs.accessSync(bin, fs.constants.X_OK);
+      return fs.statSync(bin).isFile();
+    } catch { return false; }
+  }
+
   const semanticAux = createSemanticAuxClient({
     getConfig: () => {
       const cfg = getCfg();
       const api = getApi();
       const rawExt = api?.getExternalApiConfig?.({ maskSecret: false }) || cfg?.agy?.externalApi;
       return resolveEffectiveSemanticAuxConfig(cfg, rawExt);
+    },
+    antigravityReadyFn: async ({ force }) => {
+      const cfg = getCfg();
+      const api = getApi();
+      const mode = String(cfg.agy?.backendMode || 'auto').toLowerCase();
+      if (isExternalChatBackendMode(mode)) {
+        return isExternalProviderConfigured(api?.getExternalApiConfig?.({ maskSecret: false }), mode);
+      }
+      if (mode !== 'client-ls' && cliAvailable(resolveAgyBinary(cfg.agy?.binaryPath || '', { dataDir: ROOT }))) return true;
+      if (mode === 'agy-cli') return false;
+      if (mode !== 'client-ls' && api?.getFallbackExternalBackend?.()) return true;
+      if (typeof api?.refreshClientLsStatus === 'function') {
+        return (await api.refreshClientLsStatus({ force }))?.connected === true;
+      }
+      return Boolean(await discoverClientLanguageServer({ force }));
     },
     antigravityChatFn: async ({ model, prompt, timeoutMs }) => {
       const cfg = getCfg();
@@ -184,11 +208,11 @@ export function createSemanticAndRolloverRuntime({
         try {
           return await runClientLs();
         } catch (lsErr) {
-          if (cliBin) {
+          if (cliAvailable(cliBin)) {
             log(`[semantic-aux] 客户端 LS 不可用 (${lsErr?.message ?? lsErr})，自动回退 agy --print 单轮执行`);
             return (await runCliFallback())?.response || '';
           }
-          const fbExt = api.getFallbackExternalBackend?.();
+          const fbExt = api?.getFallbackExternalBackend?.();
           if (fbExt) return (await runExt(fbExt, true))?.response || '';
           throw lsErr;
         }

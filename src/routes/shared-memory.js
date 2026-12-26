@@ -39,15 +39,19 @@ export function createSharedMemoryAndGenericRoutes(ctx) {
 
   return async function handleSharedMemoryAndGenericRoutes(req, _res, url, { readBody, sendJson }) {
     const cfg = getCfg();
+    // 新客户端对 qzone 使用独立路径。旧 Bridge 对该路径返回 404，不能把未知分类当作全量。
+    const qzoneOnly = url.pathname.startsWith('/api/shared-memory/admin/qzone/')
+      || url.pathname.startsWith('/api/shared-memory/desktop/qzone/');
+    const memoryPath = qzoneOnly ? url.pathname.replace('/qzone/', '/') : url.pathname;
 
     if (url.pathname.startsWith('/api/shared-memory/admin/')) {
       if (req.headers['x-agent-token'] || req.headers['x-agent-call'] !== undefined) {
         sendJson({ ok: false, error: '该共享记忆管理接口仅控制台管理员可用' }, 403);
         return true;
       }
-      if (req.method === 'GET' && url.pathname === '/api/shared-memory/admin/list') {
+      if (req.method === 'GET' && memoryPath === '/api/shared-memory/admin/list') {
         const visibility = String(url.searchParams.get('visibility') || 'all');
-        const category = String(url.searchParams.get('category') || 'all');
+        const category = qzoneOnly ? 'qzone' : String(url.searchParams.get('category') || 'all');
         const keyword = String(url.searchParams.get('keyword') || '');
         const limit = Number(url.searchParams.get('limit')) || 100;
         const resList = sharedMemory.query({ canReadOwner: true, visibility, category, keyword, limit });
@@ -67,13 +71,13 @@ export function createSharedMemoryAndGenericRoutes(ctx) {
         sendJson({ ok: true, config: nextSm });
         return true;
       }
-      if (req.method === 'POST' && url.pathname === '/api/shared-memory/admin/upsert') {
+      if (req.method === 'POST' && memoryPath === '/api/shared-memory/admin/upsert') {
         try {
           const body = await readBody();
           const r = sharedMemory.upsert({
             content: body?.content,
             visibility: body?.visibility || 'owner',
-            category: body?.category || 'note',
+            category: qzoneOnly ? 'qzone' : (body?.category || 'note'),
             source: body?.source || 'console',
             pinned: Boolean(body?.pinned),
             canWriteOwner: true,
@@ -101,13 +105,17 @@ export function createSharedMemoryAndGenericRoutes(ctx) {
         sendJson(r, r.ok ? 200 : 404, { safeError: true });
         return true;
       }
-      if (req.method === 'POST' && url.pathname === '/api/shared-memory/admin/clear') {
+      if (req.method === 'POST' && memoryPath === '/api/shared-memory/admin/clear') {
         const body = await readBody();
         if (!body || (!Object.hasOwn(body, 'visibility') && !Object.hasOwn(body, 'category'))) {
           sendJson({ ok: false, error: '请指定共享记忆清空范围' }, 400, { safeError: true });
           return true;
         }
         const { visibility: vis = 'all', category: cat = 'all' } = body;
+        if (qzoneOnly && cat !== 'qzone') {
+          sendJson({ ok: false, error: '清空范围与空间见闻不符' }, 400, { safeError: true });
+          return true;
+        }
         const r = sharedMemory.clear({ visibility: vis, category: cat, canWriteOwner: true });
         if (!r.ok) {
           sendJson(r, 400, { safeError: true });
@@ -133,21 +141,21 @@ export function createSharedMemoryAndGenericRoutes(ctx) {
           return true;
         }
       }
-      if (req.method === 'GET' && url.pathname === '/api/shared-memory/desktop/list') {
+      if (req.method === 'GET' && memoryPath === '/api/shared-memory/desktop/list') {
         const visibility = String(url.searchParams.get('visibility') || 'all');
-        const category = String(url.searchParams.get('category') || 'all');
+        const category = qzoneOnly ? 'qzone' : String(url.searchParams.get('category') || 'all');
         const keyword = String(url.searchParams.get('keyword') || '');
         const limit = Number(url.searchParams.get('limit')) || 50;
         sendJson({ ok: true, ...sharedMemory.query({ canReadOwner: true, visibility, category, keyword, limit }) });
         return true;
       }
-      if (req.method === 'POST' && url.pathname === '/api/shared-memory/desktop/add') {
+      if (req.method === 'POST' && memoryPath === '/api/shared-memory/desktop/add') {
         try {
           const body = await readBody();
           const r = sharedMemory.upsert({
             content: body?.content,
             visibility: body?.visibility || 'owner',
-            category: body?.category || 'note',
+            category: qzoneOnly ? 'qzone' : (body?.category || 'note'),
             source: 'desktop',
             pinned: Boolean(body?.pinned),
             canWriteOwner: true,
@@ -232,6 +240,10 @@ export function createSharedMemoryAndGenericRoutes(ctx) {
           }
           if (ownerContext?.isTargetKey?.(auth.cKey)) {
             sendJson({ ok: false, error: '当前主人私聊已启用 外部角色记忆，已禁用跨端共享记忆写入以避免双写' }, 403);
+            return true;
+          }
+          if (!auth.isOwner && body?.category === 'qzone') {
+            sendJson({ ok: false, error: '普通聊天会话不能写入空间见闻' }, 403);
             return true;
           }
           const r = sharedMemory.upsert({

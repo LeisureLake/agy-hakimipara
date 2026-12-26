@@ -27,6 +27,14 @@ function normalizeCategory(category, source, fallback) {
   return source === 'qzone_plaza' && value === 'group_fun' ? 'qzone' : value;
 }
 
+// 旧 Bridge 会把未知分类保存为 note，且只保留既有字段。仅在磁盘上给空间来源加标记，
+// 读出时还原真实来源。保留旧版的 48 字上限，不截断自定义来源，也不猜测未标记的 note。
+const QZONE_SOURCE_PREFIX = 'qzone:v1:';
+function entryForDisk(entry) {
+  if (entry.category !== 'qzone' || entry.source.length + QZONE_SOURCE_PREFIX.length > 48) return entry;
+  return { ...entry, source: QZONE_SOURCE_PREFIX + entry.source };
+}
+
 export const DEFAULT_SHARED_MEMORY_CONFIG = Object.freeze({
   enabled: true,
   injectOwnerPrivate: true,
@@ -71,7 +79,10 @@ function normalizeEntry(raw) {
   const content = cleanText(raw.content, 360);
   if (!content) return null;
   const visibility = raw.visibility === 'public' ? 'public' : 'owner';
-  const category = normalizeCategory(raw.category, raw.source, 'note');
+  const storedSource = cleanText(raw.source || 'desktop', 48) || 'desktop';
+  const tagged = storedSource.startsWith(QZONE_SOURCE_PREFIX) && ['qzone', 'note'].includes(raw.category);
+  const source = tagged ? storedSource.slice(QZONE_SOURCE_PREFIX.length) : storedSource;
+  const category = tagged ? 'qzone' : normalizeCategory(raw.category, source, 'note');
   const createdAt = Number.isFinite(Number(raw.createdAt)) && Number(raw.createdAt) > 0 ? Number(raw.createdAt) : Date.now();
   const updatedAt = Number.isFinite(Number(raw.updatedAt)) && Number(raw.updatedAt) > 0 ? Number(raw.updatedAt) : createdAt;
   return {
@@ -81,7 +92,7 @@ function normalizeEntry(raw) {
     visibility,
     category,
     content,
-    source: cleanText(raw.source || 'desktop', 48) || 'desktop',
+    source,
     pinned: Boolean(raw.pinned),
     createdAt,
     updatedAt,
@@ -128,7 +139,7 @@ export function createSharedMemoryStore({ filePath, getConfig = () => DEFAULT_SH
     try {
       fs.writeFileSync(
         tmp,
-        `${JSON.stringify({ version: 1, updatedAt: Date.now(), entries }, null, 2)}\n`,
+        `${JSON.stringify({ version: 1, updatedAt: Date.now(), entries: entries.map(entryForDisk) }, null, 2)}\n`,
         { encoding: 'utf8', mode: 0o600 },
       );
       try { fs.chmodSync(tmp, 0o600); } catch {}
@@ -255,6 +266,9 @@ export function createSharedMemoryStore({ filePath, getConfig = () => DEFAULT_SH
     const finalPinned = canWriteOwner ? Boolean(pinned) : false;
     const finalSource = cleanText(source || 'desktop', 48) || 'desktop';
     const finalCat = normalizeCategory(category, finalSource, canWriteOwner ? 'note' : 'group_fun');
+    if (!canWriteOwner && finalCat === 'qzone' && finalSource !== 'qzone_plaza') {
+      throw new Error('普通聊天会话不能写入空间见闻');
+    }
     const now = Date.now();
 
     const list = [...loadAll()];
@@ -330,6 +344,9 @@ export function createSharedMemoryStore({ filePath, getConfig = () => DEFAULT_SH
     const cur = list[idx];
     if (cur.visibility === 'owner' && !canWriteOwner) {
       throw new Error('无权修改主人私密记忆');
+    }
+    if (!canWriteOwner && (cur.category === 'qzone' || patch.category === 'qzone')) {
+      throw new Error('普通聊天会话不能修改空间见闻');
     }
     if (!canWriteOwner && !cfg.allowCatWritePublic) {
       throw new Error('控制台已关闭聊天侧改写公开共享记忆权限');

@@ -4,6 +4,8 @@ import os from 'node:os';
 import path from 'node:path';
 import test from 'node:test';
 import { createQzoneBrowseRunner } from '../src/bridge/companion-and-slow-runtime.js';
+import { createSemanticAndRolloverRuntime } from '../src/bridge/aux-runtime-wiring.js';
+import { registerConfigSnapshotHook } from '../src/bridge/bootstrap-fs-and-lock.js';
 import { createQzoneClient, DEFAULT_QZONE_CONFIG, normalizeQzoneConfig } from '../src/qzone-client.js';
 import { createQzoneRoutes } from '../src/routes/qzone.js';
 import { createSemanticAuxClient } from '../src/semantic-backend.js';
@@ -13,7 +15,7 @@ const feed = { tid: 'post_1', uin: '20001', content: '今天的晚霞很好看' 
 const nextFeed = { ...feed, uin: '20002' };
 const nowMs = Date.UTC(2026, 0, 1, 4); // 北京时间正午
 
-function fixture({ feeds = [feed], qzone = {}, semantic = {}, judge = () => ({ decision: 'like' }), client = {} } = {}) {
+function fixture({ feeds = [feed], qzone = {}, semantic = {}, isChatReady, judge = () => ({ decision: 'like' }), client = {} } = {}) {
   const cfg = {
     qzone: { enabled: true, autoBrowseEnabled: true, commentProbability: 1, ...qzone },
     semanticAux: { enabled: true, backend: 'antigravity', ...semantic },
@@ -32,7 +34,7 @@ function fixture({ feeds = [feed], qzone = {}, semantic = {}, judge = () => ({ d
   };
   const browse = createQzoneBrowseRunner({
     qzoneClient, getCfg: () => cfg, getSocialV2: () => ({ paused: false }),
-    getSemanticAux: () => ({ chatJson: async args => { calls.push(args); return judge(calls.length); } }),
+    getSemanticAux: () => ({ isChatReady, chatJson: async args => { calls.push(args); return judge(calls.length); } }),
     getSelfUserId: () => '10001', readRoleState: () => ({ role: '测试角色' }),
     currentRoleHintV2: () => '甲'.repeat(3499) + '乙丙',
     sharedMemory: { upsert: row => memories.push(row) },
@@ -44,7 +46,7 @@ function fixture({ feeds = [feed], qzone = {}, semantic = {}, judge = () => ({ d
 
 test('默认超时不标已读、不点赞、不写占位见闻，下一轮恢复后先点赞再标记', async () => {
   const f = fixture({ judge(n) {
-    if (n === 1) throw new Error('请求超时');
+    if (n === 1) throw new DOMException('请求超时', 'TimeoutError');
     return { decision: 'like', reason: '值得捧场', sighting: '好友拍到晚霞' };
   } });
   await f.run();
@@ -62,7 +64,9 @@ test('默认超时不标已读、不点赞、不写占位见闻，下一轮恢�
 });
 
 test('同一批次不重复计数，不同好友同 tid 独立重试，第二次失败放弃并清除计数', async () => {
-  const f = fixture({ feeds: [feed, feed, nextFeed], judge() { throw new Error('OpenAI Chat HTTP 429: 私密上游正文'); } });
+  const f = fixture({ feeds: [feed, feed, nextFeed], judge() {
+    throw Object.assign(new Error('私密上游正文'), { status: 429 });
+  } });
   await f.run();
   assert.equal(f.calls.length, 2);
   assert.equal(f.seen.size, 0);
@@ -108,6 +112,86 @@ test('0-Token 与无效后端不会调用模型，手动试刷也不能绕过降
   }
 });
 
+test('真实通道探测区分客户端、CLI 和外部回退，离线不扣重试次数，也不影响独立 OpenAI 通道', async t => {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'qzone-ready-'));
+  const globals = ['__runtimeDbClose', '__hakimiDecisionTrace', '__hakimiConfigSnapshots'].map(key => [key, globalThis[key]]);
+  t.after(() => {
+    registerConfigSnapshotHook('', null);
+    for (const [key, value] of globals) {
+      if (value === undefined) delete globalThis[key];
+      else globalThis[key] = value;
+    }
+    fs.rmSync(root, { recursive: true, force: true });
+  });
+  let connected = false, external = false, probes = 0;
+  const missing = path.join(root, 'not-installed');
+  const cfg = { agy: { backendMode: 'auto', binaryPath: missing }, semanticAux: { enabled: true, backend: 'antigravity' } };
+  const api = {
+    async refreshClientLsStatus() { probes++; return { connected }; },
+    getFallbackExternalBackend: () => external ? 'openai-compat' : '',
+    getExternalApiConfig: () => external ? { openaiBaseUrl: 'http://localhost:9000', openaiModel: 'local' } : {},
+  };
+  const { semanticAux } = createSemanticAndRolloverRuntime({
+    ROOT: root, STATE_DIR: root, getCfg: () => cfg, getApi: () => api, log() {},
+  });
+  const isChatReady = options => semanticAux.isChatReady(options);
+  const f = fixture({ isChatReady, judge(n) {
+    if (n === 1) throw new DOMException('网络超时', 'TimeoutError');
+    return { decision: 'like', reason: '小明失恋了' };
+  } });
+  await f.run();
+  await f.run({ force: true });
+  assert.equal(f.calls.length, 0);
+  assert.deepEqual(f.events, []);
+  assert.equal(f.logs.length, 1);
+  const fallback = fixture({ isChatReady, qzone: { fallbackLikeOnAuxError: true } });
+  await fallback.run();
+  assert.deepEqual(fallback.events, ['like', 'seen']);
+  assert.equal(fallback.calls.length, 0);
+  connected = true;
+  await f.run();
+  assert.deepEqual(f.events, []);
+  connected = false;
+  await f.run();
+  assert.deepEqual(f.events, []);
+  cfg.agy.binaryPath = process.execPath; // 只检查可执行文件存在，不启动进程
+  await f.run();
+  assert.deepEqual(f.events, ['like', 'seen']);
+  assert.doesNotMatch(f.logs.join('\n'), /小明|失恋/);
+  cfg.agy.binaryPath = missing;
+  external = true;
+  assert.equal(await isChatReady(), true);
+  cfg.agy.backendMode = 'client-ls';
+  assert.equal(await isChatReady(), false);
+  cfg.agy.backendMode = 'agy-cli';
+  assert.equal(await isChatReady(), false);
+  cfg.agy.backendMode = 'openai-compat';
+  assert.equal(await isChatReady(), true);
+  external = false;
+  assert.equal(await isChatReady(), false);
+  const before = probes;
+  cfg.agy.backendMode = 'auto';
+  cfg.semanticAux = { enabled: true, backend: 'openai-compatible', openaiBaseUrl: 'https://model.example' };
+  assert.equal(await isChatReady(), true);
+  assert.equal(probes, before);
+});
+
+test('判定期间客户端掉线时不扣重试次数，恢复后仍能正常互动', async () => {
+  let online = true;
+  const f = fixture({ isChatReady: () => online, judge(n) {
+    if (n <= 2) {
+      online = false;
+      throw new Error('通道不可用');
+    }
+    return { decision: 'like' };
+  } });
+  for (let i = 0; i < 3; i++) {
+    online = true;
+    await f.run();
+  }
+  assert.deepEqual(f.events, ['like', 'seen']);
+});
+
 test('开启降级后超时只点赞，点赞失败保留未读，成功后才标记', async () => {
   let attempts = 0;
   const f = fixture({
@@ -150,7 +234,7 @@ test('一级互动与楼中楼共用 3500 字人设，判定包含理由，二�
     qzone: { replyToCommentsEnabled: true },
     judge(n) {
       if (n === 1) return { decision: 'comment', comment: '晚霞真的好美' };
-      if (n === 2) throw new Error('HTTP 502');
+      if (n === 2) throw Object.assign(new Error('上游故障'), { status: 502 });
       return { decision: 'reply', reply: '下次一起去看' };
     },
     client: {
@@ -228,6 +312,74 @@ test('判定期间触发风控，不能消耗第二次重试或转为降级点�
   }
 });
 
+test('判定等待期间收紧互动范围、评论策略或见闻开关，当前轮立即遵守', async () => {
+  for (const [change, events, writes, force] of [
+    [{ recordSightingsToSharedMemory: false }, ['like', 'comment', 'seen'], 0],
+    [{ interactStrategy: 'like_only' }, ['like', 'seen'], 1],
+    [{ commentProbability: 0 }, ['like', 'seen'], 1],
+    [{ autoBrowseEnabled: false }, [], 0],
+    [{ enabled: false }, [], 0, true],
+    [{ friendFilterMode: 'blacklist', friendBlacklist: [feed.uin] }, [], 0, true],
+  ]) {
+    const f = fixture({ judge() {
+      Object.assign(f.cfg.qzone, change);
+      return { decision: 'comment', comment: '真漂亮呀' };
+    } });
+    await f.run({ force });
+    assert.deepEqual(f.events, events, JSON.stringify(change));
+    assert.equal(f.memories.length, writes, JSON.stringify(change));
+  }
+});
+
+test('发出互动后并发熔断，保留已成功的动作计数，恢复时不重复发送', async () => {
+  for (const interrupt of ['like', 'comment']) {
+    const records = [];
+    let pausedReason = '';
+    function send(type) {
+      records.push({ type, tid: feed.tid, targetUin: feed.uin });
+      if (type === interrupt) pausedReason = '风控暂停';
+      return { ok: true };
+    }
+    const f = fixture({
+      judge: () => ({ decision: 'comment', comment: '晚霞很美呀' }),
+      client: {
+        getLedgerSummary: () => ({ interactions: records.length, pausedReason, records: records.slice() }),
+        hasFeedInteraction: (type, tid, uin) => records.some(r => r.type === type && r.tid === tid && r.targetUin === uin),
+        likeFeed: async () => send('like'),
+        commentFeed: async () => send('comment'),
+      },
+    });
+    const first = await f.run();
+    assert.equal(first.paused, true);
+    assert.equal(first.liked, 1);
+    assert.equal(first.commented, Number(interrupt === 'comment'));
+    assert.equal(f.seen.size, 0);
+    assert.equal(f.memories.length, 0);
+    pausedReason = '';
+    const second = await f.run();
+    assert.equal(second.liked, 0);
+    assert.equal(second.commented, Number(interrupt === 'like'));
+    assert.deepEqual(records.map(r => r.type), ['like', 'comment']);
+    assert.equal(f.seen.size, 1);
+    assert.equal(f.memories.length, 1);
+  }
+});
+
+test('拉取楼中楼评论期间触发风控，停止本轮且不再调用模型', async () => {
+  let pausedReason = '';
+  const f = fixture({ feeds: [], qzone: { replyToCommentsEnabled: true }, client: {
+    getLedgerSummary: () => ({ interactions: 0, pausedReason }),
+    getTrackedFeeds: () => [{ tid: 'old_1', hostUin: '10001', isSelfFeed: true }],
+    listFeedComments: async () => {
+      pausedReason = '风控暂停';
+      return { ok: true, comments: [{ uin: '20001', commentId: 'c1', content: '下次一起吗' }] };
+    },
+  } });
+  assert.equal((await f.run()).paused, true);
+  assert.equal(f.calls.length, 0);
+  assert.deepEqual(f.events, []);
+});
+
 test('被屏蔽、已点赞或不记录见闻的动态遵循原有过滤与开关', async () => {
   const f = fixture({
     feeds: [{ ...feed, alreadyLiked: true }, nextFeed],
@@ -239,6 +391,32 @@ test('被屏蔽、已点赞或不记录见闻的动态遵循原有过滤与开�
   assert.equal(f.calls.length, 1);
   assert.equal(f.memories.length, 0);
   assert.doesNotMatch(f.logs.join('\n'), /12345678/);
+});
+
+test('一级评论跟踪已落盘而已读尚未保存时重启，不对同一好友重发评论', async t => {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'qzone-comment-'));
+  t.after(() => fs.rmSync(root, { recursive: true, force: true }));
+  const deps = { stateDir: root, getConfig: () => ({ enabled: true }) };
+  createQzoneClient(deps).trackFeedForReplies({ tid: feed.tid, hostUin: feed.uin, myComment: '好美的晚霞' }, nowMs);
+  const reloaded = createQzoneClient(deps);
+  assert.equal(reloaded.hasSeenFeed(feed.tid, feed.uin, nowMs), false);
+  const f = fixture({
+    feeds: [feed, nextFeed], judge: () => ({ decision: 'comment', comment: '真的很好看' }),
+    client: { hasFeedInteraction: reloaded.hasFeedInteraction },
+  });
+  const result = await f.run();
+  assert.deepEqual(result.actions.map(a => [a.type, a.uin]), [['like', nextFeed.uin], ['comment', nextFeed.uin]]);
+  assert.equal(f.seen.size, 2);
+});
+
+test('巡检停止后，旧回调不能在等待模型结束后发出互动', async () => {
+  let generation = 1;
+  const f = fixture({ judge() { generation++; return { decision: 'like' }; } });
+  await f.run({ isCurrent: () => generation === 1 });
+  assert.deepEqual(f.events, []);
+  assert.equal(f.memories.length, 0);
+  await f.run({ force: true });
+  assert.deepEqual(f.events, ['like', 'seen']);
 });
 
 test('真实客户端、账本和共享记忆在 502 或无效 JSON 后恢复，重载后不重复互动', async t => {
@@ -263,7 +441,7 @@ test('真实客户端、账本和共享记忆在 502 或无效 JSON 后恢复，
     let attempts = 0;
     const aux = createSemanticAuxClient({ getConfig: () => cfg.semanticAux, fetchImpl: async () => {
       attempts++;
-      const content = attempts === 1 ? '上游诊断内容' : JSON.stringify({ decision: 'like', sighting: '傍晚的云很好看' });
+      const content = attempts === 1 ? '503 Service Unavailable timeout 上游诊断内容' : JSON.stringify({ decision: 'like', sighting: '傍晚的云很好看' });
       return Response.json({ choices: [{ message: { content } }] }, { status: attempts === 1 ? status : 200 });
     } });
     const run = () => createQzoneBrowseRunner({
@@ -275,7 +453,7 @@ test('真实客户端、账本和共享记忆在 502 或无效 JSON 后恢复，
     assert.equal(createQzoneClient(deps).hasSeenFeed(feed.tid, feed.uin, nowMs), false);
     assert.equal(fs.existsSync(filePath), false);
     assert.match(logs.join('\n'), status === 502 ? /502/ : /JSON/);
-    assert.doesNotMatch(logs.join('\n'), /上游诊断内容/);
+    assert.doesNotMatch(logs.join('\n'), /上游诊断内容|HTTP 503|请求超时/);
     assert.equal((await run()).liked, 1);
     assert.equal((await run()).inspected, 0);
     assert.equal(attempts, 2);

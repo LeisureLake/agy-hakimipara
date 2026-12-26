@@ -846,6 +846,15 @@ export function createQzoneClient({
     return (Array.isArray(l.trackedFeeds) ? l.trackedFeeds : []).filter((x) => x && (Number(x.trackedAt) || 0) >= cutoff);
   }
 
+  function hasFeedInteraction(type, tid, uin, nowMs = Date.now()) {
+    const ledger = ensureLedgerToday(nowMs);
+    if (ledger.records.some(r => r?.type === type && r.tid === tid && r.targetUin === uin)) return true;
+    // 发送一级评论后先保存跟踪记录，再写互动流水。即使中途重启也不能再次评论。
+    return type === 'comment' && getTrackedFeeds(nowMs).some(
+      r => !r.isSelfFeed && r.tid === tid && r.hostUin === uin && !!r.myComment,
+    );
+  }
+
   function hasRepliedComment(commentId, nowMs = Date.now()) {
     const cleanCid = String(commentId || '').trim();
     if (!cleanCid) return true;
@@ -1665,6 +1674,7 @@ export function createQzoneClient({
     clearLedgerPause,
     getStatusSnapshot,
     hasSeenFeed,
+    hasFeedInteraction,
     markFeedSeen,
     trackFeedForReplies,
     getTrackedFeeds,

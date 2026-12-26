@@ -931,7 +931,7 @@ export async function executeAgyCliPrintTurn({
       killChild();
       if (!settled) {
         settled = true;
-        reject(new Error(`agy --print 单轮执行超时 (${secs}s)`));
+        reject(Object.assign(new Error(`agy --print 单轮执行超时 (${secs}s)`), { timedOut: true }));
       }
     }, safeTimeout + 5000);
     timer.unref?.();

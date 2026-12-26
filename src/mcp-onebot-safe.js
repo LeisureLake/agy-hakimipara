@@ -1933,7 +1933,8 @@ if (!RAW_SELF_KEY_ENV && !BOUND_AGENT_TOKEN_ENV) {
       if (RAW_SELF_KEY_ENV || BOUND_AGENT_TOKEN_ENV) return { content: [{ type: 'text', text: SELF_KEY_DENIAL }], isError: true };
       try {
         const q = new URLSearchParams({ visibility, category, keyword, limit: String(limit) });
-        const data = await agentApi(`/api/shared-memory/desktop/list?${q.toString()}`, {
+        const route = category === 'qzone' ? 'qzone/list' : 'list';
+        const data = await agentApi(`/api/shared-memory/desktop/${route}?${q.toString()}`, {
           headers: desktopOwnerHeaders(),
           timeoutMs: 15000,
         });
@@ -1956,7 +1957,8 @@ if (!RAW_SELF_KEY_ENV && !BOUND_AGENT_TOKEN_ENV) {
     async ({ content, visibility = 'owner', category = 'note', pinned = false }) => {
       if (RAW_SELF_KEY_ENV || BOUND_AGENT_TOKEN_ENV) return { content: [{ type: 'text', text: SELF_KEY_DENIAL }], isError: true };
       try {
-        const data = await agentApi('/api/shared-memory/desktop/add', {
+        const route = category === 'qzone' ? 'qzone/add' : 'add';
+        const data = await agentApi(`/api/shared-memory/desktop/${route}`, {
           method: 'POST',
           headers: desktopOwnerHeaders(),
           body: JSON.stringify({ content, visibility, category, pinned }),
@@ -2023,7 +2025,7 @@ server.tool(
     token: z.string().describe('当前会话令牌'),
     content: z.string().min(1).max(360).describe('简明记录内容（勿包含任何隐私或凭据）'),
     visibility: z.enum(['owner', 'public']).optional().describe('可见层（群聊会话会被服务端强制锁定为 public）'),
-    category: z.enum(SHARED_MEMORY_CATEGORIES).optional().describe('分类'),
+    category: z.enum(SHARED_MEMORY_CATEGORIES.filter(c => c !== 'qzone')).optional().describe('聊天记忆分类'),
   },
   async ({ key, token, content, visibility, category }) => {
     const denied = sharedMemoryKeyGuard(key);

@@ -249,6 +249,57 @@ try {
   assert.equal(reloaded.query({ canReadOwner: true, category: 'qzone' }).totalVisible, 1);
   assert.equal(reloaded.query({ category: 'note' }).totalVisible, 1);
 
+  // 专用路径沿用原权限；就算请求参数被误改也不能扩大清空范围。
+  const isolatedPath = path.join(tmpDir, 'qzone-scopes.json');
+  const scoped = createSharedMemoryStore({ filePath: isolatedPath });
+  const group = 'qq:group:12345';
+  const routes = createSharedMemoryAndGenericRoutes({
+    sharedMemory: scoped, normalizeSharedMemoryConfig, getCfg: () => ({}), log() {}, appendActivity() {},
+    socialV2: { conversations: new Map([[group, { agentToken: 'test' }]]) },
+    canonicalV2Key: k => k, tokenEq: (a, b) => a === b, v2SessionAllowed: () => true,
+    isOwnerPrivateSessionKey: () => false, verifyDesktopOwnerCall: () => false,
+  });
+  async function call(route, body, headers = {}) {
+    let result;
+    await routes({ method: body ? 'POST' : 'GET', headers }, null, new URL(route, 'http://localhost'), {
+      readBody: async () => body, sendJson: (data, status = 200) => { result = { data, status }; },
+    });
+    return result;
+  }
+  const adminSpace = '/api/shared-memory/admin/qzone/';
+  const desktopSpace = '/api/shared-memory/desktop/qzone/';
+  const owner = scoped.upsert({ content: '私人备忘', canWriteOwner: true });
+  const post = scoped.upsert(sighting);
+  const manual = await call(adminSpace + 'upsert', { content: '手动见闻', visibility: 'owner' });
+  assert.equal(manual.data.entry.category, 'qzone');
+  assert.equal((await call(desktopSpace + 'add', { content: '桌面见闻' })).data.entry.category, 'qzone');
+  for (const prefix of [adminSpace, desktopSpace]) {
+    assert.equal((await call(prefix + 'list?category=all')).data.totalVisible, 3);
+    assert.equal((await call(prefix + 'list', null, { 'x-agent-call': '1' })).status, 403);
+  }
+  const spoof = { key: group, content: sighting.content, category: 'qzone', visibility: 'public' };
+  assert.equal((await call('/api/socialV2/shared-memory-add', spoof, { 'x-agent-token': 'test' })).status, 403);
+  assert.throws(() => scoped.upsert({ ...spoof, source: group }), /空间见闻/);
+  assert.throws(() => scoped.updateById(post.entry.id, { content: '篡改' }), /空间见闻/);
+  assert.deepEqual(scoped.query({ category: 'qzone' }).items, [post.entry]);
+  const clearSpace = adminSpace + 'clear';
+  assert.equal((await call(clearSpace, { category: 'all', visibility: 'all' })).status, 400);
+  assert.equal((await call(clearSpace, { category: 'qzone' }, { 'x-agent-token': 'test' })).status, 403);
+  assert.equal(scoped.query({ canReadOwner: true }).totalVisible, 4);
+
+  // 模拟旧 Bridge 读入新账本后又保存。旧枚举把未知分类归为 note，保留原有字段。
+  const beforeRollback = scoped.query({ canReadOwner: true, category: 'qzone' }).items;
+  const rollback = JSON.parse(fs.readFileSync(isolatedPath, 'utf8'));
+  for (const row of rollback.entries) if (row.category === 'qzone') row.category = 'note';
+  const rollbackPath = path.join(tmpDir, 'rollback.json');
+  fs.writeFileSync(rollbackPath, JSON.stringify(rollback));
+  const restored = createSharedMemoryStore({ filePath: rollbackPath });
+  assert.deepEqual(restored.query({ canReadOwner: true, category: 'qzone' }).items, beforeRollback);
+  restored.updateById(manual.data.entry.id, { category: 'note' }, { canWriteOwner: true });
+  assert.equal(createSharedMemoryStore({ filePath: rollbackPath }).query({ canReadOwner: true, category: 'note' }).totalVisible, 2);
+  assert.equal((await call(clearSpace, { category: 'qzone', visibility: 'all' })).data.removedCount, 3);
+  assert.deepEqual(scoped.query({ canReadOwner: true }).items, [owner.entry]);
+
   // 10. 损坏 JSON 文件自动留存 .corrupt.*.bak 备份，绝不静默覆盖丢数据
   const corruptFile = path.join(tmpDir, 'corrupt-mem.json');
   fs.writeFileSync(corruptFile, '{ broken json !!!', 'utf8');

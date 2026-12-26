@@ -18,6 +18,11 @@ const smFilterScopes = {
   qzone: { label: '空间见闻', category: 'qzone' },
 };
 
+// 旧 Bridge 会忽略未知分类，尤其不能把空间清空请求发给旧的通用清空接口。
+function smAdminPath(action, category) {
+  return `/api/shared-memory/admin/${category === 'qzone' ? 'qzone/' : ''}${action}`;
+}
+
 async function refreshSharedMemory({ fillForm = false } = {}) {
   const box = document.getElementById('smEntryList');
   if (!box) return;
@@ -29,7 +34,7 @@ async function refreshSharedMemory({ fillForm = false } = {}) {
     if (visibility) q.set('visibility', visibility);
     if (category) q.set('category', category);
     q.set('limit', '100');
-    const r = await api('/api/shared-memory/admin/list?' + q.toString());
+    const r = await api(smAdminPath('list', category) + '?' + q.toString());
     if (seq !== smListReqSeq || reqFilter !== smCurrentFilter) return;
     if (!r || !r.ok) {
       box.innerHTML = `<span class="meta err">读取失败：${esc(r?.error || '未知错误')}</span>`;
@@ -176,10 +181,11 @@ document.getElementById('smAddBtn')?.addEventListener('click', async function ()
   }
   this.disabled = true;
   try {
-    const r = await api('/api/shared-memory/admin/upsert', 'POST', {
+    const category = document.getElementById('smNewCat').value;
+    const r = await api(smAdminPath('upsert', category), 'POST', {
       content,
       visibility: document.getElementById('smNewVis').value,
-      category: document.getElementById('smNewCat').value,
+      category,
       pinned: document.getElementById('smNewPinned').checked,
       source: 'console',
     });
@@ -220,7 +226,7 @@ document.getElementById('smClearBtn')?.addEventListener('click', async () => {
   if (!Object.hasOwn(smFilterScopes, smCurrentFilter)) return;
   const { label, visibility = 'all', category = 'all' } = smFilterScopes[smCurrentFilter];
   if (!(await uiConfirm(`确定要清空「${label}」跨端共享记忆吗？`))) return;
-  const r = await api('/api/shared-memory/admin/clear', 'POST', { visibility, category });
+  const r = await api(smAdminPath('clear', category), 'POST', { visibility, category });
   if (r.ok) {
     showConsoleToast(`已清空 ${r.removedCount || 0} 条共享记忆`);
     await refreshSharedMemory();
