@@ -241,6 +241,32 @@ function getMcpFrontendTimeoutMs(relPath) {
   return 34_000;
 }
 
+// Share pending reads only. Mutations fence reads on both sides of the write.
+const consoleRead = (() => {
+  const pending = new Map();
+  const eligible = /^api\/(?:status|sessions|extensions|generic\/admin\/(?:discord|telegram)(?:\/history)?)$/;
+  return async (path, method, body, retried, send) => {
+    if ((method || 'GET').toUpperCase() !== 'GET') {
+      pending.clear();
+      try { return await send(); } finally { pending.clear(); }
+    }
+    if (retried || body !== undefined || !eligible.test(path)) return send();
+    const side = window.__CAT_SIDECAR__;
+    const scope = [window.__CAT_MCP_APP__, window.__catMcpApiCall, side, side?.bridgePort,
+      side?.consoleToken || safeStorageGet('consoleToken') || safeStorageGet('qq_bridge_console_token')];
+    const hit = pending.get(path);
+    if (hit && scope.every((v, i) => v === hit.scope[i])) {
+      const value = await hit.promise;
+      if (value == null) return value;
+      return typeof structuredClone === 'function' ? structuredClone(value) : JSON.parse(JSON.stringify(value));
+    }
+    const entry = { scope, promise: send() };
+    pending.set(path, entry);
+    try { return await entry.promise; }
+    finally { if (pending.get(path) === entry) pending.delete(path); }
+  };
+})();
+
 async function api(path, method, body, _retried = 0) {
   if (method && typeof method === 'object' && !Array.isArray(method)) {
     const rawOpts = method;
@@ -255,6 +281,11 @@ async function api(path, method, body, _retried = 0) {
     }
   }
   const relPath = String(path || '').startsWith('/') ? String(path).replace(/^\/+/, '') : String(path || '');
+  const send = () => sendConsoleApi(path, method, body, _retried, relPath);
+  return consoleRead(relPath, method, body, _retried, send);
+}
+
+async function sendConsoleApi(path, method, body, _retried, relPath) {
   // 通道 1：官方 MCP App JSON-RPC 桥接（左侧主栏全屏视图 / Aux Pane MCP 视图，零端口依赖、无视 CSP）
   if (window.__CAT_MCP_APP__ && typeof window.__catMcpApiCall === 'function') {
     const timeoutMs = getMcpFrontendTimeoutMs(relPath);

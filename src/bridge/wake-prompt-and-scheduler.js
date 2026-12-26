@@ -1,3 +1,4 @@
+import { channelMessage } from '../channel-message.js';
 import { createExtensionVoiceDeliveryTicket } from '../routes/route-guards.js';
 import { notifySessionUnreadAdvancement } from '../routes/http-abort-and-error-helpers.js';
 import fs from 'node:fs';
@@ -1179,6 +1180,7 @@ export function createWakePromptAndScheduler(deps) {
       const wakeHook = await extensionManager.runHook('onBeforeWake', {
         sessionKey: key, reason, unreadCount: Array.isArray(st.unread) ? st.unread.length : 0,
         isOwnerSession: ownerWake, recentUserText,
+        channelMessage: recentUserText ? channelMessage(key, recentUserText, 'recent') : null,
         ...(voiceDelivery ? { voiceDelivery } : {}),
       }, { heartSnapshot, replySource });
       if (replySource && typeof wakeHook?.replyDelivery === 'function') {

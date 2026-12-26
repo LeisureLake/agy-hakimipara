@@ -1393,6 +1393,10 @@ function setConsolePage(page, { updateHash = true, focus = false, target = '' } 
       try { n.remove(); } catch {}
     });
   }
+  if (currentConsolePage !== page && (currentConsolePage === 'discord' || currentConsolePage === 'telegram')) {
+    leaveChatBotSettings(currentConsolePage);
+    __bootLoadedPages.delete(currentConsolePage);
+  }
   currentConsolePage = page;
   const footerCreditEl = document.getElementById('footerPageCreditLine');
   if (footerCreditEl) {

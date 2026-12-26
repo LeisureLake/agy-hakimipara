@@ -133,6 +133,7 @@ export function createCompanionAndSlowRuntime({
           const hook = await extensionManager.runHook('onBeforeWake', {
             sessionKey:scope, isOwnerSession:true, reason:payload.proactive ? 'proactive' : 'private',
             unreadCount:text ? 1 : 0, recentUserText:text,
+            channelMessage: payload.channelMessage ?? null,
           }, { heartOnly:true, heartSnapshot:{ ...profile, sleeping, samples:mood ? profile.samples : [],
             mood:mood ? { name:mood.label, v:mood.valence, energy:mood.arousal } : null } });
           if (hook?.skip) return { ok:true, silent:true };

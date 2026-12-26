@@ -1,3 +1,4 @@
+import { channelMessage } from './channel-message.js';
 import { setTimeout as delay } from 'node:timers/promises';
 import { proxyAwareFetch } from './system-proxy.js';
 import { botDownload, botImage, telegramImage } from './bot-images.js';
@@ -372,7 +373,7 @@ export function createChatBots({ reply, predict, archive, stickers, transcribe, 
                 : '请先在小模型中枢启用语义辅助';
             }).catch(() => { row.prediction = '预判失败，未影响正常回复'; }).finally(dirty);
         }
-        const result = await reply({ channelId, threadId: m.thread, isGroup: m.group,
+        const result = await reply({ channelMessage: proactive ? null : channelMessage(sessionKey, row.text), channelId, threadId: m.thread, isGroup: m.group,
           loadImage: !proactive && config.images && m.loadImage
             ? () => m.loadImage(AbortSignal.any([signal, AbortSignal.timeout(15000)])) : null,
           sessionKey: owner ? sessionKey + '~owner~' + owner : sessionKey, owner, row, proactive, senderId: String(m.user), senderName: m.name, text },
