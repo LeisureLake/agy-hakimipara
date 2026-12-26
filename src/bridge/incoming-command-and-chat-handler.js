@@ -1,7 +1,8 @@
 import { createIncomingExtensions } from './incoming-extensions.js';
 import { allowsDirectAt, evaluateSilence } from './wake-policy.js';
 import { createPriorityCommands } from './priority-commands.js';
-import { createMessageIntake } from './message-intake.js';
+import { createMessageIntake, cancelPendingRowsByCorrection } from './message-intake.js';
+import { createBotLoopGuard } from '../group-intelligence.js';
 import { createIncomingPreprocess, hasOnlyTextSegments } from './incoming-preprocess.js';
 import { createAdminLegacyAndPokeHandlers, isBuiltinAdminSlashCommand } from './admin-legacy-and-poke.js';
 import { noteSimpleQuestion } from './simple-question-budget.js';
@@ -356,6 +357,7 @@ export function createIncomingCommandAndChatHandler({
     recordSentMessagesV2, saveSocialV2State, sendToQQ, appendActivity, log,
   });
   const handlePriorityCommands = createPriorityCommands({ remoteTaskRunner, joinRequestManager, handleAdminSlashCommand });
+  const botLoopGuard = createBotLoopGuard();
 
   async function dispatchIncoming(kind, id, event, cfg, receivedAt, prep, ticket) {
     const {
@@ -558,6 +560,10 @@ export function createIncomingCommandAndChatHandler({
         return;
       }
       const st = getSocialV2State(key);
+      if (plainContent && event?.user_id != null && Array.isArray(st?.unread) && st.unread.length > 0) {
+        const cancelledByFix = cancelPendingRowsByCorrection(st.unread, event.user_id, plainContent);
+        if (cancelledByFix > 0) log(`[intake] 收到同发言人明确纠正口令，已取消 ${cancelledByFix} 条未发旧回合 (${key})`);
+      }
 
       if (incomingChannel === 'qq' && cfg.socialV2?.fastPath?.simpleQuestionCompact === true) {
         noteSimpleQuestion(key, st.unread?.at(-1), event, receivedAt, selfUserId);
@@ -1029,8 +1035,23 @@ export function createIncomingCommandAndChatHandler({
             || explicitAtSelfForRepeat
             || Boolean(quoteTargetIsSelf)
             || isDirectedWakeReason(reason);
+          if (!isDirect && kind === 'group') {
+            const loopVerdict = botLoopGuard.evaluateIncoming(key, { userId: event?.user_id, senderName: sender });
+            if (loopVerdict.blocked) {
+              log(`[bot-loop-guard] ${key} 触发多机器人互聊熔断 (${loopVerdict.reason}, count=${loopVerdict.pingPongCount})`);
+              return;
+            }
+          }
+          const mentionedUserIds = Array.isArray(event?.message)
+            ? event.message.filter((seg) => seg?.type === 'at' && seg?.data?.qq != null).map((seg) => String(seg.data.qq))
+            : [];
           const judge = await evaluateSilence({
             cfg, silenceJudge, semanticAux, key, reason, plainContent, recentMessages: st.recentMessages, isDirect,
+            senderId: event?.user_id != null ? String(event.user_id) : '',
+            mentionedUserIds,
+            replyToUserId: prep?.replyTargetUserId != null ? String(prep.replyTargetUserId) : '',
+            selfUserId: String(event?.self_id ?? selfUserId ?? ''),
+            selfNames: [getSelfDisplayName?.()].filter(Boolean),
           });
           if (judge.blocked) {
             globalThis.__hakimiDecisionTrace?.record?.({ key, category: 'wake', outcome: 'blocked', stage: 'silence_judge', reason: `旁路判官拦截（score=${judge.score}）：${judge.reason}`, detail: plainContent.slice(0, 80), actionHint: { label: '调整发言模式与阈值', view: 'social-v2', targetId: 'section-social-v2' } });

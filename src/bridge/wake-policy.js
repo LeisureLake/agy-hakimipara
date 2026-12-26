@@ -1,4 +1,7 @@
-export function evaluateSilence({ cfg, silenceJudge, semanticAux, key, reason, plainContent, recentMessages, isDirect }) {
+export function evaluateSilence({
+  cfg, silenceJudge, semanticAux, key, reason, plainContent, recentMessages, isDirect,
+  senderId = '', mentionedUserIds = [], replyToUserId = '', selfUserId = '', selfNames = [],
+}) {
   const sjDriver = cfg.socialV2?.silenceJudge?.judgeDriver || 'hybrid';
   const useLlmSilence = Boolean(
     sjDriver !== 'rule-only'
@@ -12,6 +15,11 @@ export function evaluateSilence({ cfg, silenceJudge, semanticAux, key, reason, p
     text: plainContent,
     recentMessages,
     isDirect,
+    senderId,
+    mentionedUserIds,
+    replyToUserId,
+    selfUserId,
+    selfNames,
     llmJudge: useLlmSilence ? (args) => semanticAux.judgeSilenceWithLlm(args) : null,
   });
 }

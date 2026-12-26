@@ -238,11 +238,19 @@ export function createSilenceJudge(initialConfig = DEFAULT_SILENCE_JUDGE_CONFIG)
     text = '',
     recentMessages = [],
     isDirect = false,
+    senderId = '',
+    mentionedUserIds = [],
+    replyToUserId = '',
+    selfUserId = '',
+    selfNames = [],
     nowMs = Date.now(),
     llmJudge = null,
     backgroundShadow = false,
   } = {}) {
-    const base = evaluate({ key, reason, text, recentMessages, isDirect, nowMs });
+    const base = evaluate({
+      key, reason, text, recentMessages, isDirect,
+      senderId, mentionedUserIds, replyToUserId, selfUserId, selfNames, nowMs,
+    });
     if (base.bypassed || config.judgeDriver === 'rule-only' || typeof llmJudge !== 'function') {
       return base;
     }

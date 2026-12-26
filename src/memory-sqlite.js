@@ -8,6 +8,8 @@ import { createAffectionSync } from './memory/affection-sync.js';
 import { createVectorRecall } from './memory/vector-recall.js';
 import { memoryTextDigest } from './memory/erasure-guards.js';
 import { createPersonalityGrowth } from './memory/personality-growth.js';
+import { classifyMemoryConfidence } from './memory/memory-v3-intelligence.js';
+import { runSqliteMaintenance } from './runtime-stability.js';
 import { createRecallExplainerMethod } from './memory/recall-explainer.js';
 import { blocksHabitCandidate, createSleepConsolidationMethods, HABIT_CORRECTION_CUE, shortHabitEnding } from './memory/sleep-consolidation.js';
 import { createAffectionAndProfileMethods } from './memory/affection-and-profiles.js';
@@ -966,6 +968,7 @@ export function createSqliteMemoryEngine({
     const cleanIntrinsic = Math.min(5, Math.max(imp, Math.round(Number(intrinsicWeight) || imp)));
     const cleanHooks = buildFactHooks(clean, hooks);
     const cleanQuote = String(quote || '').trim().slice(0, 120);
+    const confEval = classifyMemoryConfidence(clean, cleanQuote);
     const cleanValence = (valence !== undefined && Number.isFinite(Number(valence)))
       ? Math.max(-1, Math.min(1, Number(valence)))
       : inferFactValence(clean);
@@ -977,6 +980,12 @@ export function createSqliteMemoryEngine({
           WHERE scope IN (${compatScopes.map(() => '?').join(', ')}) AND archived = 0
           ORDER BY updated_at DESC LIMIT 150
         `).all(...compatScopes);
+    if (cleanKey && confEval.level === 'joke') {
+      const hasSameKeyConfirmed = existingRows.some((r) => String(r.fact_key || '') === cleanKey && Number(r.superseded_by || 0) === 0);
+      if (hasSameKeyConfirmed) {
+        return { ok: false, reason: 'joke_cannot_override_confirmed' };
+      }
+    }
     const activeOwnerQq = resolveOwnerQq();
     const activeOwnerWx = resolveOwnerWechatId();
     const seedOwner = activeOwnerQq || activeOwnerWx;
@@ -1771,6 +1780,7 @@ export function createSqliteMemoryEngine({
     listWatermarks,
     runSleepConsolidation,
     runSleepConsolidationAsync,
+    runMaintenance: () => (closed ? { ok: false, integrityOk: false, error: 'closed' } : runSqliteMaintenance(db)),
     enqueueDlq,
     listDlq,
     getDlqStats,

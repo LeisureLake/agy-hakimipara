@@ -1,3 +1,4 @@
+import { createMemoryAndLoopMonitor, buildSanitizedDiagnosticBundle } from '../runtime-stability.js';
 import { getSoftErrorSnapshot } from '../runtime-error-telemetry.js';
 /**
  * 用量分析（Token / Prompt Audit）、环境体检 Doctor 与系统版本热更新 HTTP 路由模块 (src/routes/usage-and-system.js)
@@ -253,6 +254,26 @@ export function createUsageAndSystemRoutes(ctx) {
           onebotConnected: typeof isOnebotConnected === 'function' ? Boolean(isOnebotConnected()) : null,
         });
         sendJson(report);
+        return true;
+      }
+      if (req.method === 'GET' && url.pathname === '/api/system/stability-diagnostics') {
+        globalThis.__hakimiStabilityMonitor ??= createMemoryAndLoopMonitor();
+        globalThis.__hakimiStabilityMonitor.sampleNow();
+        const memHealth = globalThis.__hakimiStabilityMonitor.getHealthSummary();
+        const runMaint = url.searchParams.get('maintain') === '1';
+        const sqliteHealth = runMaint && typeof sqliteMemory?.runMaintenance === 'function'
+          ? sqliteMemory.runMaintenance()
+          : null;
+        const bundle = buildSanitizedDiagnosticBundle({
+          version: getLocalVersionInfo?.()?.version || '',
+          memoryHealth: memHealth,
+          sqliteHealth,
+          queueStats: typeof slowWorkerPool?.stats === 'function' ? slowWorkerPool.stats() : null,
+          pluginStats: typeof extensionManager?.getDiagnostics === 'function' ? extensionManager.getDiagnostics() : null,
+          recentErrors: getSoftErrorSnapshot()?.recent || [],
+          redactFn: redactSensitiveText || ((s) => String(s ?? '')),
+        });
+        sendJson({ ok: true, diagnostics: bundle });
         return true;
       }
       if (req.method === 'GET' && url.pathname === '/api/system/runtime-queue') {

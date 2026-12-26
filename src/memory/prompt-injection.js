@@ -7,6 +7,7 @@
  * - enqueueTrace / flushTraces / listRecentRecalls：异步微批落盘最近 300 条召回追踪记录。
  */
 import { computeMemoryDecayFactor, isShortTermStateFact, formatFactByClarity, tokenizeMultilingual } from '../bm25-search.js';
+import { buildProactiveMemoryRecallHint } from './memory-v3-intelligence.js';
 import {
   formatMultiDimAffectionPrompt,
   roundAffectionScore,
@@ -125,6 +126,7 @@ export function createPromptInjectionMethods({
 
   const traces = [];
   let traceTimer;
+  const proactiveRecallCooldowns = new Map();
   function enqueueTrace(row) {
     if (traces.length >= 128) { traces.shift(); metrics.traceDrops++; }
     traces.push(row);
@@ -441,6 +443,37 @@ export function createPromptInjectionMethods({
     for (const bl of buildRoleBondPromptLines({ roleName, scope: sc, userId: isPrivate ? resolvedOwnerUid : cleanSpeaker, isPrivate, ownerInterop, query, onlyRelevant: onlyRelBond, thinShell: promptProfile === 'thin_shell' })) {
       if (bl.startsWith('- [手账小提醒]')) diaryReminderLine = bl;
       else lines.push(bl);
+    }
+    if (lines.length > 0 && Array.isArray(facts) && facts.length > 0) {
+      const lastProactive = proactiveRecallCooldowns.get(sc) || 0;
+      if ((nowMs - lastProactive) >= 12 * 3600_000) {
+        const renderedById = new Map(renderedFacts.map((rf) => [rf.id, String(rf.line || '')]));
+        const clearFacts = facts.filter((r) => {
+          const line = renderedById.get(r.id) || '';
+          const head = String(r.content || '').trim().slice(0, 8);
+          return Boolean(line && head && line.includes(head) && !/隐约|模糊|淡忘|残影/.test(line));
+        });
+        const proactive = buildProactiveMemoryRecallHint({
+          facts: clearFacts.map((r) => ({
+            id: r.id,
+            content: r.content,
+            scope: r.scope,
+            visibility: r.visibility === 'dm' ? 'private' : r.visibility,
+            importance: r.importance,
+            hooks: r.hooks,
+            quote: r.quote,
+            updatedAt: r.updated_at || r.created_at,
+          })),
+          currentScope: sc,
+          isPrivateSession: isPrivate,
+          queryText: query,
+          nowMs,
+        });
+        if (proactive?.hint && proactive.phase === 'future_plan') {
+          lines.push(`- ${proactive.hint}`);
+          proactiveRecallCooldowns.set(sc, nowMs);
+        }
+      }
     }
     if (!lines.length && !diaryReminderLine) return '';
     const header = isPrivate ? '【L1/L2 私聊与跨场景记忆召回】' : '【L1/L2 分层长期记忆召回】';

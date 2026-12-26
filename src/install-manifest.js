@@ -199,7 +199,7 @@ export const REQUIRED_RUNTIME_FILES = Object.freeze([
   ['src', 'routes', 'shared-memory.js'], ['src', 'routes', 'social-v2-core.js'],
   ['src', 'routes', 'social-v2-media.js'], ['src', 'routes', 'soul-market-routes.js'],
   ['src', 'routes', 'trpg.js'], ['src', 'routes', 'usage-and-system.js'],
-  ['src', 'runtime-db.js'], ['src', 'runtime-metrics.js'],
+  ['src', 'runtime-db.js'], ['src', 'runtime-metrics.js'], ['src', 'runtime-stability.js'],
   ['src', 'runtime-paths.js'], ['src', 'safe-fetch.js'],
   ['src', 'semantic-backend.js'], ['src', 'send-limits.js'],
   ['src', 'send-voice-lib.js'], ['src', 'sensitive.js'],
