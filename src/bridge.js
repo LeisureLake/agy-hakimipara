@@ -718,7 +718,7 @@ async function main() {
     learnerSessions, learnerCollectors,
     waitLearnerTurn: (...a) => waitLearnerTurn(...a),
     ensureChatModel: (...a) => ensureChatModel(...a),
-    currentRoleHintV2: (...a) => currentRoleHintV2(...a),
+    currentRoleHintV2: (...a) => currentRoleHintV2(...a), resolveSessionRole: (...a) => resolveSessionRole(...a),
     sharedMemory, refImageStore, runtimeDb, slowWorkerPool, sqliteMemory, readRoleState,
     readRoleContent, readJsonSafe, atomicWriteJson, convKey, canonicalV2Key,
     isSessionAllowedInCurrentMode: (k) => isSessionAllowedInCurrentMode(k),

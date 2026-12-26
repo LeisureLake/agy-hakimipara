@@ -295,7 +295,7 @@ function buildFallbackDaySlots({ dayType, roleName, dateInfo, studioBuckets, spe
     {
       start: '21:30',
       end: '23:59',
-      activity: `${roleName || '猫猫'}的夜猫子冲浪时间：冒泡吐槽、看新梗，困了准备睡觉`,
+      activity: `${roleName || '当前角色'}的夜猫子冲浪时间：冒泡吐槽、看新梗，困了准备睡觉`,
       scene: sceneHome,
       outfit: outfitHome,
       outfitNote: '夜里偏舒适随意',
@@ -312,7 +312,7 @@ function buildFallbackDaySlots({ dayType, roleName, dateInfo, studioBuckets, spe
 export function createAgyDailySchedule({
   rootDir,
   getRoleText = () => '',
-  getRoleName = () => '猫猫',
+  getRoleName = () => '当前角色',
   getStudioItems = () => [],
   chatJsonFn = null,
   atomicWriteJson = defaultAtomicWriteJson,
@@ -533,10 +533,10 @@ export function createAgyDailySchedule({
     const ts = Date.parse(`${dateStr}T12:00:00+08:00`) || Date.now();
     const dateInfo = getBeijingParts(ts);
     const dayType = pickDayType(dateStr);
-    const roleName = cleanText(typeof getRoleName === 'function' ? getRoleName() : '猫猫', 32) || '猫猫';
+    const roleName = cleanText(typeof getRoleName === 'function' ? getRoleName() : '当前角色', 32) || '当前角色';
     const buckets = collectStudioBuckets(cfg.linkImageStudio);
     const slots = alignDaySlotsWithStudio(
-      buildFallbackDaySlots({ dayType, roleName, dateInfo, studioBuckets: buckets, specialRequest: '' }),
+      buildFallbackDaySlots({ dayType, roleName, dateInfo, studioBuckets: buckets, specialRequest: '', fixedBackground: cfg.fixedBackground }),
       buckets,
     );
     return saveDay(dateStr, {
@@ -563,7 +563,7 @@ export function createAgyDailySchedule({
     const ts = Date.parse(`${cleanDate}T12:00:00+08:00`) || Date.now();
     const dateInfo = getBeijingParts(ts);
     const dayType = pickDayType(cleanDate, dayTypeId);
-    const roleName = cleanText(typeof getRoleName === 'function' ? getRoleName() : '猫猫', 32) || '猫猫';
+    const roleName = cleanText(typeof getRoleName === 'function' ? getRoleName() : '当前角色', 32) || '当前角色';
     const roleCardText = cleanText(typeof getRoleText === 'function' ? getRoleText() : '', 1200);
     const buckets = collectStudioBuckets(cfg.linkImageStudio);
 

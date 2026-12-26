@@ -1234,8 +1234,11 @@ export function createWakeSchedulerRuntime({
       ? replay.queuedAt : now;
     const queuedMs = now - firstAt;
     const quietMs = useMerge ? mergeElapsedV2(mergeMessage, Boolean(replay)) : 0;
+    const replayMinWaitMs = (Boolean(replay) && useMerge)
+      ? Math.min(effectiveWaitMs, isPrivWake ? 3500 : 2000)
+      : 0;
     const targetBatchMs = useMerge
-      ? Math.max(0, Math.min(effectiveWaitMs - quietMs, effectiveMaxWaitMs - queuedMs))
+      ? Math.max(replayMinWaitMs, Math.min(effectiveWaitMs - quietMs, effectiveMaxWaitMs - queuedMs))
       : Math.max(0, (isDirectWake ? Math.min(normalBatchMs, directBatchMs) : normalBatchMs) - queuedMs);
 
     if (st.pendingWakeTimer) {

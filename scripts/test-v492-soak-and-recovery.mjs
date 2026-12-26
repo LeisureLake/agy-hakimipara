@@ -4,6 +4,8 @@ import os from 'node:os';
 import path from 'node:path';
 import { runStartupRecoveryAudit } from '../src/startup-recovery.js';
 import { createSqliteMemoryEngine } from '../src/memory-sqlite.js';
+import { createAgyDailySchedule } from '../src/agy-daily-schedule.js';
+import { createSemanticAuxClient } from '../src/semantic-backend.js';
 
 let passed = 0;
 async function test(name, fn) {
@@ -59,6 +61,44 @@ await test('1. 异常重启自恢复：识别宽限期内错过提醒、归档�
     assert.equal(res.interruptedTasks.length, 1);
     assert.deepEqual(interruptedIds, ['t-orphan-1']);
     mem.close();
+  } finally {
+    try { fs.rmSync(tmpDir, { recursive: true, force: true }); } catch {}
+  }
+});
+
+await test('2. #318 日程兜底分支传递 fixedBackground 且默认角色名不硬编码“猫猫”，语义归纳注入反破壁红线', async () => {
+  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'hakimi-318-'));
+  try {
+    const sched = createAgyDailySchedule({
+      rootDir: tmpDir,
+      getRoleName: () => '',
+      getRoleText: () => '',
+    });
+    sched.updateConfig({ enabled: true, fixedBackground: '星际空间站档案馆管理员' });
+    const day = sched.getCurrentSlot(Date.parse('2026-12-27T12:00:00+08:00')).day;
+    const joined = JSON.stringify(day.slots || []);
+    assert.equal(joined.includes('猫猫'), false, '未配置角色名时日程兜底不得硬编码“猫猫”');
+    assert.match(joined, /日常起居空间|日常着装/, '配置 fixedBackground 后 ensureDaySync 兜底应走自定义背景文案');
+
+    const capturedPrompts = [];
+    const sem = createSemanticAuxClient({
+      getConfig: () => ({ enabled: true, backend: 'openai-compatible', openaiBaseUrl: 'http://127.0.0.1:9999/v1', openaiApiKey: 'test', openaiModel: 'm1' }),
+      fetchImpl: async (_url, init) => {
+        const body = JSON.parse(String(init?.body || '{}'));
+        capturedPrompts.push(String(body.messages?.[0]?.content || ''));
+        return {
+          ok: true,
+          async text() {
+            return JSON.stringify({ choices: [{ message: { content: '{"summary":"正常近况","facts":[],"relation":"朋友","aliases":[],"tags":[],"jokes":[],"relations":[]}' } }] });
+          },
+        };
+      },
+    });
+    await sem.consolidateEventsWithLlm({ scope: 'qq:private:1001', roleName: '林晚', events: [{ userId: '1001', nickname: '小王', text: '今天去看展了' }] });
+    await sem.consolidateMemberProfileWithLlm({ groupId: 'private', userId: '1001', nickname: '小王', roleName: '林晚', messages: ['今天去看展了'] });
+    assert.equal(capturedPrompts.length, 2);
+    assert.match(capturedPrompts[0], /反破壁与反元调试红线/);
+    assert.match(capturedPrompts[1], /反破壁与反元调试红线/);
   } finally {
     try { fs.rmSync(tmpDir, { recursive: true, force: true }); } catch {}
   }

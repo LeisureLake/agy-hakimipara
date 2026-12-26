@@ -1009,7 +1009,7 @@ export function createMemoryV2Routes(ctx) {
               groupId: p.groupId,
               userId: p.userId,
               requireLlmEvents: true,
-              llmConsolidate: (args) => semanticAux.consolidateMemberProfileWithLlm(args),
+              llmConsolidate: (args) => semanticAux.consolidateMemberProfileWithLlm({ ...args, roleName: (typeof ctx.resolveSessionRole === 'function' ? ctx.resolveSessionRole(args?.groupId || p.groupId) : '') || (typeof ctx.getSelfDisplayName === 'function' ? ctx.getSelfDisplayName() : '') || '' }),
             });
             if (cr?.insufficientEvents) {
               putBoundedMap(flushNoEventsState, key, { attemptedAt: Date.now(), lastSeenAt: Number(p.lastSeenAt) || 0 });
@@ -1299,7 +1299,7 @@ export function createMemoryV2Routes(ctx) {
         userId: targetUserId,
         forceOverwrite: body?.forceOverwrite === true,
         allowBootstrapPrivate: true,
-        llmConsolidate: useSemantic ? (args) => semanticAux.consolidateMemberProfileWithLlm(args) : null,
+        llmConsolidate: useSemantic ? (args) => semanticAux.consolidateMemberProfileWithLlm({ ...args, roleName: (typeof ctx.resolveSessionRole === 'function' ? ctx.resolveSessionRole(args?.groupId || targetGroupId) : '') || (typeof ctx.getSelfDisplayName === 'function' ? ctx.getSelfDisplayName() : '') || '' }) : null,
       });
       if (res?.ok && res.factsAdded > 0) {
         embedRecentMemberFacts(targetGroupId, targetUserId, res.addedFacts);
@@ -1421,13 +1421,14 @@ export function createMemoryV2Routes(ctx) {
 
     if (req.method === 'POST' && url.pathname === '/api/memory-v2/dlq-replay') {
       const body = await readBody();
+      const resolveRoleFor = (sc = '') => (typeof ctx.resolveSessionRole === 'function' ? ctx.resolveSessionRole(sc) : '') || (typeof ctx.getSelfDisplayName === 'function' ? ctx.getSelfDisplayName() : '') || '';
       const llmScopeFn = typeof semanticAux?.consolidateEventsWithLlm === 'function'
-        ? (args) => semanticAux.consolidateEventsWithLlm(args)
+        ? (args) => semanticAux.consolidateEventsWithLlm({ ...args, roleName: resolveRoleFor(args?.scope) })
         : (typeof semanticAux?.consolidateSleepWithLlm === 'function'
             ? (args) => semanticAux.consolidateSleepWithLlm(args)
             : null);
       const llmMemberFn = typeof semanticAux?.consolidateMemberProfileWithLlm === 'function'
-        ? (args) => semanticAux.consolidateMemberProfileWithLlm(args)
+        ? (args) => semanticAux.consolidateMemberProfileWithLlm({ ...args, roleName: resolveRoleFor(args?.groupId) })
         : null;
       if (body?.all === true) {
         const res = await sqliteMemory.replayAllPendingDlq({

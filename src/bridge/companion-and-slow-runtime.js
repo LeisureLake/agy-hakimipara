@@ -52,6 +52,7 @@ export function createCompanionAndSlowRuntime({
   waitLearnerTurn,
   ensureChatModel,
   currentRoleHintV2,
+  resolveSessionRole = null,
   sharedMemory,
   refImageStore,
   runtimeDb,
