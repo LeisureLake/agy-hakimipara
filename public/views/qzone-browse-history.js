@@ -38,27 +38,46 @@
     return box;
   }
 
-  function imageGrid(item) {
-    const urls = (item.imageUrls || []).filter(src => typeof src === 'string' && /^https?:\/\//i.test(src)).slice(0, 9);
-    const count = Math.max(item.imageCount || 0, urls.length);
+  function imageGrid(item, index) {
+    const runId = selectedId;
+    const size = Math.min(9, item.imageUrls?.length || 0);
+    const count = Math.max(item.imageCount || 0, size);
     const box = el('div', 'qbh-media');
-    const grid = el('div', 'qbh-photos');
     const fallback = el('span', 'qbh-muted', `🖼️ 配图 ${count} 张`);
-    fallback.hidden = count === urls.length;
-    box.append(grid, fallback);
-    for (const [i, url] of urls.entries()) {
-      const image = el('img');
-      image.alt = `动态配图 ${i + 1}`;
-      image.referrerPolicy = 'no-referrer';
-      image.loading = 'lazy';
-      image.decoding = 'async';
-      image.addEventListener('error', () => {
-        image.remove();
-        fallback.hidden = false;
-      }, { once: true });
-      image.src = url;
-      grid.append(image);
-    }
+    if (!size) return fallback;
+    const load = el('button', 'small', `查看配图（${count} 张）`);
+    load.type = 'button';
+    box.append(load);
+    load.addEventListener('click', async () => {
+      load.disabled = true;
+      load.textContent = '正在加载配图…';
+      const grid = el('div', 'qbh-photos');
+      fallback.hidden = count === size;
+      box.append(grid, fallback);
+      for (let i = 0; i < size; i++) {
+        if (!box.isConnected || clearing) return;
+        try {
+          const result = await api(root + '/image?runId=' + encodeURIComponent(runId) + '&item=' + index + '&index=' + i);
+          if (!box.isConnected || clearing) return;
+          if (!result?.ok || !/^data:image\/(?:png|jpeg|gif|webp);base64,[a-z0-9+/]+=*$/i.test(result.image)) {
+            fallback.hidden = false;
+            continue;
+          }
+          const image = el('img');
+          image.alt = `动态配图 ${i + 1}`;
+          image.referrerPolicy = 'no-referrer';
+          image.loading = 'lazy';
+          image.decoding = 'async';
+          image.addEventListener('error', () => {
+            image.remove();
+            fallback.hidden = false;
+          }, { once: true });
+          image.src = result.image;
+          grid.append(image);
+        } catch { fallback.hidden = false; }
+      }
+      load.remove();
+    }, { once: true });
     return box;
   }
 
@@ -101,7 +120,7 @@
     return trace;
   }
 
-  function renderCard(item, isReply = false) {
+  function renderCard(item, isReply = false, index) {
     const card = el('article', 'qbh-card');
     const head = el('div', 'qbh-card-head');
     const author = el('div', 'qbh-author');
@@ -122,7 +141,7 @@
     head.append(badges);
     card.append(head);
     if (item.content) card.append(el('p', 'qbh-text', item.content));
-    if (item.imageCount || item.imageUrls?.length) card.append(imageGrid(item));
+    if (!isReply && (item.imageCount || item.imageUrls?.length)) card.append(imageGrid(item, index));
     card.append(renderTrace(item, isReply));
     return card;
   }
@@ -136,7 +155,7 @@
         commentReplies: run.commentReplies.map(item => item.rawFeed) };
       frag.append(el('pre', 'qbh-json', JSON.stringify(data, null, 2)));
     } else {
-      for (const item of run.items) frag.append(renderCard(item));
+      for (const [index, item] of run.items.entries()) frag.append(renderCard(item, false, index));
       if (run.commentReplies.length) {
         frag.append(el('strong', 'qbh-replies', '楼中楼回复'));
         for (const item of run.commentReplies) frag.append(renderCard(item, true));
@@ -203,35 +222,43 @@
     }
   }
 
-  async function refresh(preferred, follow) {
+  async function refresh(preferred, requestId) {
     if (clearing) return;
     const current = ++version;
     try {
-      // 内嵌代理可能先于多条动态的判定结束。只跟踪原巡检，绝不重发试刷请求。
-      const read = () => api(root + '?limit=30&includeRaw=0&summaryOnly=1');
+      // 代理断开后只跟踪本次请求的回执，不能用全局运行状态或列表顺序认领另一轮。
+      const query = requestId ? '&requestId=' + encodeURIComponent(requestId) : '';
+      const read = () => api(root + '?limit=30&includeRaw=0&summaryOnly=1' + query);
       let result = await read();
-      for (let i = 0; follow && result?.running && i < 120; i++) {
+      for (let i = 0; requestId && result?.receipt?.running && i < 120; i++) {
         if (version !== current) return;
-        status('巡检仍在进行，正在等待最新记录…');
+        status('本次巡检仍在进行，正在等待结果…');
         await new Promise(resolve => setTimeout(resolve, 3000));
         if (version !== current) return;
         result = await read();
-        if (version === current && !result?.running) status('巡检已结束，请查看最新记录。');
       }
       if (version !== current) return;
-      if (follow && result?.running) status('巡检仍在进行，稍后可刷新记录。');
       if (!result?.ok || !Array.isArray(result.runs)) throw new Error('invalid history');
       runs = result.runs;
-      const visible = new Set(runs.map(r => r.runId));
-      for (const key of cached.keys()) if (!visible.has(key)) cached.delete(key);
+      cached.clear();
       renderList();
-      if (runs.length) await selectRun(visible.has(preferred) ? preferred : runs[0].runId);
+      const target = requestId ? result.receipt?.historyRunId : preferred;
+      if ((requestId || preferred) && !runs.some(run => run.runId === target)) {
+        selectedId = '';
+        byId('Heading').textContent = '本轮动态';
+        detail.replaceChildren(el('div', 'qbh-empty', '请选择要查看的轮次。'));
+        status(requestId ? '本次结果未确认，请稍后查看历史。' : '本次记录已清空或过期。', true);
+        return;
+      }
+      if (requestId) status('已找到本次试刷记录。');
+      if (runs.length) await selectRun(target || runs[0].runId);
+      return version === current && target;
     } catch {
       if (version !== current) return;
       runs = [];
       renderList();
       byId('Empty').hidden = true;
-      status('无法读取浏览历史，请稍后刷新。', true);
+      status(requestId ? '本次结果未确认，请稍后查看历史。' : '无法读取浏览历史，请稍后刷新。', true);
     }
   }
 
@@ -257,6 +284,9 @@
       status('已清空浏览历史。');
     } catch {
       status('清空结果未确认，请刷新记录。', true);
+      // 清空前的详情请求已被作废，重新确认远端是否仍保留所选记录。
+      cached.clear();
+      void selectRun(selectedId);
     } finally {
       clearing = false;
       clear.disabled = !runs.length;

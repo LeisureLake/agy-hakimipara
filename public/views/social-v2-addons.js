@@ -1322,8 +1322,8 @@ function renderQzoneSnapshot(data = {}, { fillForm = false } = {}) {
   }
 }
 
-async function refreshQzoneBrowseHistory(selectedId, follow) {
-  return window.qzoneBrowseHistoryPanel?.refresh(selectedId, follow);
+async function refreshQzoneBrowseHistory(selectedId, requestId) {
+  return window.qzoneBrowseHistoryPanel?.refresh(selectedId, requestId);
 }
 
 async function loadQzoneStatus({ fillForm = false, verify = false } = {}) {
@@ -1468,22 +1468,30 @@ async function runQzoneBrowseNow() {
   const panel = window.qzoneBrowseHistoryPanel;
   panel?.status('正在刷空间，等待本轮互动完成…');
   let selectedId;
-  let follow = false;
+  let pendingId;
   try {
-    const r = await api('/api/qzone/action', 'POST', { action: 'auto_browse_now' });
+    pendingId = Array.from(crypto.getRandomValues(new Uint32Array(4)), n => n.toString(16).padStart(8, '0')).join('');
+    const r = await api('/api/qzone/action', 'POST', { action: 'auto_browse_now', requestId: pendingId });
     selectedId = r?.historyRunId;
+    if (r?.ok || r?.skipped || r?.statusCode === 409 || selectedId) pendingId = null;
     if (!r?.ok) throw new Error(r?.error || '试刷好友动态失败');
     const message = `已巡逻 ${r.inspected ?? 0} 条动态（点赞 ${r.liked ?? 0}，评论 ${r.commented ?? 0}）`
       + (r.paused ? '，触发风控，已暂停' : '');
     if (msgEl) { msgEl.textContent = message; msgEl.className = r.paused ? 'meta err' : 'meta ok'; }
     panel?.status(message + (selectedId ? '' : '，本轮未新增历史'), r.paused);
   } catch (err) {
-    if (msgEl) { msgEl.textContent = String(err?.message ?? err); msgEl.className = 'meta err'; }
-    follow = true;
-    panel?.status('试刷未完成，请检查空间开关、凭据及互动配额。', true);
+    const message = pendingId ? '本次结果未确认，请查看围观面板。' : String(err?.message ?? err);
+    if (msgEl) { msgEl.textContent = message; msgEl.className = 'meta err'; }
+    panel?.status(message, true);
   } finally {
     try {
-      await refreshQzoneBrowseHistory(selectedId, follow);
+      if (selectedId || pendingId) {
+        const matched = await refreshQzoneBrowseHistory(selectedId, pendingId);
+        if (pendingId && matched && msgEl) {
+          msgEl.textContent = '已找到本次试刷记录，请查看围观面板。';
+          msgEl.className = 'meta ok';
+        }
+      }
       await loadQzoneStatus({ fillForm: false });
     } finally {
       for (const button of buttons) button.disabled = false;

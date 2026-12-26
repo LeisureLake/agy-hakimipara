@@ -872,7 +872,7 @@ async function requestOnce(url, addresses, limit, binary = false, reqOpts = {}) 
     }
   }
   if (reqOpts?.signal?.aborted) throw new Error('请求已取消');
-  const proxyInfo = detectSystemProxy();
+  const proxyInfo = reqOpts.forceRawDirectSocket ? null : detectSystemProxy();
   if (proxyInfo?.proxyUrl && !shouldBypassProxy(url, proxyInfo.noProxy)) {
     const proxyBudget = Math.max(ATTEMPT_TIMEOUT_MS, Math.min(effectiveTimeoutMs, deadline - Date.now() + ATTEMPT_TIMEOUT_MS));
     const proxyOutcome = await attemptViaSystemProxy(url, proxyInfo.proxyUrl, limit, binary, proxyBudget, proxyBudget);
@@ -926,6 +926,8 @@ export async function safeFetchBuffer(urlString, maxBytes = 8 * 1024 * 1024, opt
   const MAX_REDIRECTS = 5;
   let { url, addresses } = await validateFetchUrl(urlString, opts);
   const reqOpts = {
+    // 对不允许代理重新解析目标的媒体，只使用已校验的公网地址建立连接。
+    ...(opts.directOnly ? { forceRawDirectSocket: true } : {}),
     ...(opts?.timeoutMs !== undefined ? { timeoutMs: opts.timeoutMs } : {}),
     ...(opts?.signal ? { signal: opts.signal } : {}),
     ...(opts?.proxyPeerOpts ? { proxyPeerOpts: opts.proxyPeerOpts } : {}),
@@ -933,6 +935,7 @@ export async function safeFetchBuffer(urlString, maxBytes = 8 * 1024 * 1024, opt
   for (let i = 0; i <= MAX_REDIRECTS; i++) {
     const result = await requestOnce(url, addresses, maxBytes, true, reqOpts);
     if ([301, 302, 303, 307, 308].includes(result.statusCode)) {
+      if (opts.followRedirects === false) throw new Error('此媒体请求不允许重定向');
       if (!result.redirect) throw new Error(`重定向缺少 Location: ${result.statusCode}`);
       const next = new URL(result.redirect, url).toString();
       ({ url, addresses } = await validateFetchUrl(next, opts));

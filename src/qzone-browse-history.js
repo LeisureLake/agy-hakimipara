@@ -43,7 +43,7 @@ const select = (value, allowed, fallback = '') => allowed.includes(value) ? valu
 const object = value => value && typeof value === 'object' && !Array.isArray(value);
 const rows = (value, max) => Array.isArray(value) ? value.slice(0, max).filter(object) : [];
 
-function normalizeRun(run, known) {
+function normalizeRun(run, known, summaryOnly = false) {
   function text(value, max = 200) {
     if (typeof value !== 'string') return '';
     if (sensitive(value, known)) return HIDDEN;
@@ -123,8 +123,8 @@ function normalizeRun(run, known) {
     summary,
     paused: run.paused === true,
     error: text(run.error),
-    items: rows(run.items, MAX_ITEMS).map(row => item(row)),
-    commentReplies: rows(run.commentReplies, MAX_ITEMS).map(row => item(row, true)),
+    items: summaryOnly ? run.items : rows(run.items, MAX_ITEMS).map(row => item(row)),
+    commentReplies: summaryOnly ? run.commentReplies : rows(run.commentReplies, MAX_ITEMS).map(row => item(row, true)),
   };
 }
 
@@ -143,8 +143,7 @@ export function createQzoneBrowseHistory({ stateDir, hasKnownTokenFragment, getS
     return value => hasKnownTokenFragment?.(value) || keys.some(key => value.includes(key));
   }
 
-  function read() {
-    if (cache) return cache;
+  function readDisk(known) {
     let stored;
     try {
       const stat = fs.lstatSync(file);
@@ -155,9 +154,16 @@ export function createQzoneBrowseHistory({ stateDir, hasKnownTokenFragment, getS
     }
     // 凭据校验器或文件系统异常不可当成空历史，否则后续写入会覆盖已有记录。
     const runs = stored?.version === 1 ? rows(stored.runs, MAX_RUNS) : [];
-    const known = credentialCheck();
-    cache = runs.filter(r => typeof r.runId === 'string' && /^qb_\d{1,16}_[a-f0-9]{4,32}$/.test(r.runId))
+    return runs.filter(r => typeof r.runId === 'string' && /^qb_\d{1,16}_[a-f0-9]{4,32}$/.test(r.runId))
       .map(r => normalizeRun(r, known));
+  }
+
+  function read({ runId, limit = MAX_RUNS, summaryOnly = false, known = credentialCheck() } = {}) {
+    // 首次加载后仍可能登记新凭据。每次重新检查即将返回或写盘的字段，
+    // 摘要轮询跳过未返回的动态，避免反复扫描所有模型输出。
+    if (!cache) cache = readDisk(known);
+    else cache = cache.map((run, i) => i < limit && (!runId || run.runId === runId)
+      ? normalizeRun(run, known, summaryOnly) : run);
     return cache;
   }
 
@@ -193,13 +199,14 @@ export function createQzoneBrowseHistory({ stateDir, hasKnownTokenFragment, getS
       if (startedAt !== generation || !hasActivity) return null;
       const ts = count(record.ts) || Date.now();
       const runId = `qb_${ts}_${randomBytes(6).toString('hex')}`;
-      const run = normalizeRun({ ...record, ts, runId }, credentialCheck());
-      write([run, ...read().slice(0, MAX_RUNS - 1)]);
+      const known = credentialCheck();
+      const run = normalizeRun({ ...record, ts, runId }, known);
+      write([run, ...read({ known }).slice(0, MAX_RUNS - 1)]);
       return runId;
     },
     list({ limit = 15, includeRaw = false, summaryOnly = false } = {}) {
-      const all = read();
       const size = Math.max(1, Math.min(MAX_RUNS, Math.floor(Number(limit)) || 15));
+      const all = read({ limit: size, summaryOnly });
       const runs = all.slice(0, size).map(({ items, commentReplies, ...run }) => {
         if (summaryOnly) return run;
         return { ...run, items: includeRaw ? items : items.map(briefItem),
@@ -208,7 +215,7 @@ export function createQzoneBrowseHistory({ stateDir, hasKnownTokenFragment, getS
       return { runs: structuredClone(runs), total: all.length };
     },
     detail(runId) {
-      return structuredClone(read().find(run => run.runId === runId) ?? null);
+      return structuredClone(read({ runId }).find(run => run.runId === runId) ?? null);
     },
     clear() {
       write([]);

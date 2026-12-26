@@ -13,8 +13,36 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { refreshClientLsOnebotMcp } from '../client-ls-runner.js';
 import { maskQzoneConfig, normalizeQzoneConfig } from '../qzone-client.js';
+import { safeFetchBuffer, looksLikeImageBuffer } from '../safe-fetch.js';
+import { mimeFromBuffer } from '../bridge/media-pipeline.js';
+
+const PHOTO_LIMIT = 1024 * 1024;
+const allowPhotoHost = host => /(?:^|\.)(?:qpic\.cn|photo\.store\.qq\.com|qzone(?:pic|style)\.gtimg\.cn)$/i.test(host);
+
+// 浏览器只提交历史索引，不接受客户端传入的 URL。仅按需从受信图片站直连取图。
+async function historyPhoto(history, params, fetchImage) {
+  const runId = params.get('runId');
+  const item = params.get('item');
+  const index = params.get('index');
+  if (!runId || !/^(?:\d|1\d)$/.test(item) || !/^[0-8]$/.test(index)) return null;
+  const generation = history.generation;
+  const src = history.detail(runId)?.items[item]?.imageUrls[index];
+  if (!src) return null;
+  const url = new URL(src);
+  if (url.protocol !== 'https:' || url.port || !allowPhotoHost(url.hostname)) return null;
+  const { buffer } = await fetchImage(src, PHOTO_LIMIT, {
+    requireImage: true, httpsOnly: true, allowPorts: [443], allowHostname: allowPhotoHost,
+    directOnly: true, followRedirects: false, signal: AbortSignal.timeout(8000),
+  });
+  if (generation !== history.generation || history.detail(runId)?.items[item]?.imageUrls[index] !== src
+    || !Buffer.isBuffer(buffer)
+    || buffer.length > PHOTO_LIMIT || !looksLikeImageBuffer(buffer)) return null;
+  return `data:${mimeFromBuffer(buffer)};base64,${buffer.toString('base64')}`;
+}
 
 export function createQzoneRoutes(ctx) {
+  // 只保留手动请求与历史轮次的短期关联，不保留动态、模型输出或整份互动结果。
+  const receipts = new Map();
   return async function handleQzoneRoutes(req, _res, url, { readBody, sendJson }) {
     if (!url?.pathname?.startsWith('/api/qzone/')) {
       return false;
@@ -150,18 +178,28 @@ export function createQzoneRoutes(ctx) {
         if (req.method === 'GET' && url.pathname === historyPath) {
           const { searchParams } = url;
           const browse = ctx.runAutonomousQzoneBrowse || qzoneClient.runAutonomousBrowse;
-          sendJson({ ok: true, running: Boolean(browse?.isRunning?.()), ...history.list({
+          const requestId = searchParams.get('requestId');
+          const listing = history.list({
             limit: searchParams.get('limit') ?? 15,
             includeRaw: searchParams.get('includeRaw') === '1',
             summaryOnly: searchParams.get('summaryOnly') === '1',
-          }) });
+          });
+          sendJson({
+            ok: true, running: Boolean(browse?.isRunning?.()), ...listing,
+            ...(requestId ? { receipt: receipts.get(requestId) ?? null } : {}),
+          });
         } else if (req.method === 'GET' && url.pathname === historyPath + '/detail') {
           const runId = url.searchParams.get('runId');
           const run = runId && history.detail(runId);
           if (run) sendJson({ ok: true, run });
           else sendJson({ ok: false, error: runId ? '记录已清空或过期' : '缺少轮次 ID' }, runId ? 404 : 400, { safeError: true });
+        } else if (req.method === 'GET' && url.pathname === historyPath + '/image') {
+          const image = await historyPhoto(history, url.searchParams, ctx.safeFetchBuffer || safeFetchBuffer).catch(() => null);
+          if (image) sendJson({ ok: true, image });
+          else sendJson({ ok: false, error: '配图不可用' }, 404, { safeError: true });
         } else if (req.method === 'POST' && url.pathname === historyPath + '/clear') {
           history.clear();
+          receipts.clear();
           sendJson({ ok: true });
         } else {
           sendJson({ ok: false, error: '不支持的历史操作' }, 405, { safeError: true });
@@ -261,8 +299,27 @@ export function createQzoneRoutes(ctx) {
           sendJson({ ok: false, error: '自主刷空间互动执行器未就绪' }, 400, { safeError: true });
           return true;
         }
-        const out = await browseFn({ force: true });
-        sendJson(publicResult(action, out), out?.ok ? 200 : (out?.statusCode || 400), { safeError: true });
+        const id = body.requestId;
+        if (id !== undefined && (typeof id !== 'string' || !/^[a-f0-9]{32}$/.test(id))) {
+          sendJson({ ok: false, skipped: true, error: '试刷请求标识无效' }, 400, { safeError: true });
+          return true;
+        }
+        if (id && (receipts.has(id) || browseFn.isRunning?.())) {
+          sendJson({ ok: false, skipped: true, statusCode: 409, error: '请求重复或已有巡检正在进行，本次未启动' }, 409, { safeError: true });
+          return true;
+        }
+        const receipt = { running: true, historyRunId: null };
+        if (id) {
+          if (receipts.size >= 30) receipts.delete(receipts.keys().next().value);
+          receipts.set(id, receipt);
+        }
+        try {
+          const out = await browseFn({ force: true });
+          receipt.historyRunId = out?.historyRunId || null;
+          sendJson(publicResult(action, out), out?.ok ? 200 : (out?.statusCode || 400), { safeError: true });
+        } finally {
+          receipt.running = false;
+        }
         return true;
       }
       const out = await qzoneClient.executeAction({
