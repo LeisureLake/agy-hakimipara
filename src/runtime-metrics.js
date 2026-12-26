@@ -108,6 +108,18 @@ export function createRuntimeMetrics({ maxLatencySamples = 120, startedAt = Date
   let onebotConnectCount = 0;
   let onebotReconnects = 0;
   let lastTurnAt = 0;
+  const optStats = { multiSlotHits: 0, mediaPrewarmHits: 0, mediaPrewarmSavedMs: 0, cotShieldBlocks: 0 };
+
+  function recordOptimizationHit(kind, savedMs = 0) {
+    if (kind === 'multiSlot') optStats.multiSlotHits += 1;
+    else if (kind === 'mediaPrewarm') {
+      optStats.mediaPrewarmHits += 1;
+      const ms = Number(savedMs);
+      if (Number.isFinite(ms) && ms > 0) optStats.mediaPrewarmSavedMs += Math.round(ms);
+    } else if (kind === 'cotShield') {
+      optStats.cotShieldBlocks += 1;
+    }
+  }
 
   const pushSample = (arr, rawVal) => {
     const ms = Number(rawVal);
@@ -364,6 +376,7 @@ export function createRuntimeMetrics({ maxLatencySamples = 120, startedAt = Date
         sseClients: sseCount,
         onebotReconnects,
       },
+      optimizations: { ...optStats },
       modules,
     };
   }
@@ -371,6 +384,7 @@ export function createRuntimeMetrics({ maxLatencySamples = 120, startedAt = Date
   return {
     noteOneBotOpen,
     recordTurnOutcome,
+    recordOptimizationHit,
     recordPerformance: turns.record,
     getSnapshot,
   };

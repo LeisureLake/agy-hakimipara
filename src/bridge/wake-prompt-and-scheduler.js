@@ -36,7 +36,7 @@ import { buildRefImagePromptHint } from '../ref-image-lib.js';
 import { createLorebookManager } from '../lorebook.js';
 import { buildTailPersonaAnchor, evaluateTurnMicroTactic } from '../turn-micro-tactics.js';
 import { boundedTimerDelay, convKey, sanitizeMediaSummary } from './bootstrap-fs-and-lock.js';
-import { WAKE_PRIORITY, wakePriorityV2, isDirectedWakeReason, isTimerWakeReason, buildWakeCrossSessionMemoryBlock, buildOwnerProactiveOrAlarmPromptV2, trimOverBudgetWakePromptV2, createWakeSchedulerRuntime, createWakeTriggerAndDigestHelpers } from './wake-scheduler-runtime.js';
+import { WAKE_PRIORITY, wakePriorityV2, isDirectedWakeReason, isTimerWakeReason, executeControlledPokeBackV2, buildWakeCrossSessionMemoryBlock, buildOwnerProactiveOrAlarmPromptV2, trimOverBudgetWakePromptV2, createWakeSchedulerRuntime, createWakeTriggerAndDigestHelpers } from './wake-scheduler-runtime.js';
 
 export function createWakePromptAndScheduler(deps) {
   const {
@@ -1188,6 +1188,7 @@ export function createWakePromptAndScheduler(deps) {
         replyDelivery = { source: replySource, deliver: wakeHook.replyDelivery };
       }
       if (wakeHook?.skip) {
+        if (reason === 'poke' && wakeHook?.pokeBack === true) await executeControlledPokeBackV2({ key, st, v2ToolEnabled, getBotForKey, saveSocialV2State, log });
         rollbackFactCheckAutoCooldown(key, reason);
         log(`[extensions] 扩展钩子跳过唤醒 ${key}（${reason}）`);
         return;

@@ -151,6 +151,58 @@ export function isTimerWakeReason(reason) {
   return TIMER_WAKE_REASONS.has(String(reason ?? '').split(':')[0]);
 }
 
+const pokeBackCooldownByKey = new Map();
+export async function executeControlledPokeBackV2({
+  key = '',
+  st = null,
+  v2ToolEnabled = null,
+  getBotForKey = null,
+  saveSocialV2State = null,
+  log = () => {},
+} = {}) {
+  if (!key || !st || typeof v2ToolEnabled !== 'function' || !v2ToolEnabled('sendPoke')) return false;
+  const parsed = parsePlatformKey(key);
+  if (!parsed || parsed.kind !== 'group' || !parsed.id) return false;
+  const now = Date.now();
+  if ((now - (pokeBackCooldownByKey.get(key) || 0)) < 10_000) return false;
+  const lastPoke = Array.isArray(st.unread)
+    ? [...st.unread].reverse().find((m) => m && !m.isSelf && m.isPoke && m.userId)
+    : null;
+  if (!lastPoke?.userId) return false;
+  const targetUid = String(lastPoke.userId).trim();
+  if (!targetUid) return false;
+  pokeBackCooldownByKey.set(key, now);
+  try {
+    const activeBot = typeof getBotForKey === 'function' ? getBotForKey(key) : null;
+    if (parsed.platform === 'qq' && activeBot?.send) {
+      await activeBot.send('group_poke', { group_id: Number(parsed.id), user_id: Number(targetUid) });
+    } else if (parsed.platform === 'wechat' && typeof activeBot?.enqueuePatAction === 'function') {
+      await activeBot.enqueuePatAction(parsed.id, targetUid);
+    } else {
+      return false;
+    }
+    const seq = Number(lastPoke.seq) || 0;
+    if (seq > 0) st.unread = st.unread.filter((m) => (Number(m?.seq) || 0) > seq);
+    const label = sanitizeDisplayName(lastPoke.sender || targetUid) || targetUid;
+    if (Array.isArray(st.recentMessages)) {
+      st.recentMessages.push({
+        seq: (Number(st.lastUnreadSeq) || 0) + 1,
+        sender: '我',
+        isSelf: true,
+        text: `[动作] 回戳了 ${label}`,
+        plain: `[动作] 回戳了 ${label}`,
+        time: now,
+      });
+    }
+    saveSocialV2State?.({ key });
+    log(`[extensions] 0-Token 受控回戳成功 ${key} -> ${label}(${targetUid})`);
+    return true;
+  } catch (err) {
+    log(`[extensions] 0-Token 受控回戳失败 ${key}: ${err?.message ?? err}`);
+    return false;
+  }
+}
+
 export function buildWakeCrossSessionMemoryBlock({
   key,
   cfg,

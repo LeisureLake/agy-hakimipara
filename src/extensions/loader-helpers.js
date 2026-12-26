@@ -981,13 +981,14 @@ export async function dispatchExtensionHook({
 }, hookName, ctx, selected, heartSnapshot) {
     let blocked = false;
     let skip = false;
+    let pokeBack = false;
     const replies = [];
     const historyRecords = [];
     const extraPrompts = [];
     const deliveries = [];
     let extraPromptChars = 0;
     const formatHookReturn = () => {
-      if (hookName === 'onBeforeWake') return { blocked, skip, replies, extraPrompts };
+      if (hookName === 'onBeforeWake') return { blocked, skip, ...(pokeBack ? { pokeBack: true } : {}), replies, extraPrompts };
       if (hookName === 'onTick') return { deliveries };
       if (hookName === 'onMessage') return { blocked, skip, replies, historyRecords };
       return { blocked, skip, replies };
@@ -1109,6 +1110,7 @@ export async function dispatchExtensionHook({
             }
             if (out.block === true) blocked = true;
             if (out.skip === true) skip = true;
+            if (hookName === 'onBeforeWake' && out.pokeBack === true) pokeBack = true;
             collectMessageReplyAndHistory(item.pluginId, out);
             collectExtraPrompt(item.pluginId, out.extraPrompt);
           }
@@ -1150,6 +1152,7 @@ export async function dispatchExtensionHook({
           }
           if (res.block === true) blocked = true;
           if (res.skip === true) skip = true;
+          if (hookName === 'onBeforeWake' && res.pokeBack === true) pokeBack = true;
           collectMessageReplyAndHistory(rec.id, res);
           collectExtraPrompt(rec.id, res.extraPrompt);
         }

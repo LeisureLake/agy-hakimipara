@@ -1,3 +1,4 @@
+// @ts-check
 /**
  * 多槽会话路由与 KV 缓存保护器 (src/bridge/session-slot-router.js)
  *

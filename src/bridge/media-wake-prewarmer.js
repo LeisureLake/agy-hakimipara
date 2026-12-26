@@ -1,3 +1,4 @@
+// @ts-check
 /**
  * 复杂消息（多图 / 多层合并转发）唤醒前有界并发预热器 (src/bridge/media-wake-prewarmer.js)
  *

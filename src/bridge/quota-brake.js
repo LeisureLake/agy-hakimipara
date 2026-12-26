@@ -1,3 +1,4 @@
+// @ts-check
 /**
  * 额度自动刹车保护模块 (src/bridge/quota-brake.js)
  *

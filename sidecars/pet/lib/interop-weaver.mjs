@@ -650,26 +650,31 @@ async function handleAdminRequest(reqObj = {}) {
     /const checkUpdates = \(\) => \{ if \(settings\.value\.autoCheckUpdates\) updater\.check\(\{ auto: true \}\); \};/,
     'const checkUpdates = () => { if (!dormant && settings.value.autoCheckUpdates) updater.check({ auto: true }); };',
   );
-  out = out.replace(
-    /pollModel\(\)\.then\(pollQuota\);\s*(if \(settings\.value\.balance\.enabled\) pollBalance\(\);\s*)?monitor\.start\(\);\s*bridge\.start\(\);\s*panel\?\.start\(\)\.then\(port => \{\s*log\(`side pane on 127\.0\.0\.1:\$\{port\}`\);\s*\/\/[^\n]*\s*desktop\.port = port;\s*desktop\.token = panelToken;\s*desktop\.sync\(\);\s*placeHer\(\);\s*\}\)\.catch\(error => log\(`side pane unavailable: \$\{error\.message\}`\)\);\s*\/\/[^\n]*\s*timers\.push\(setInterval\(\(\) => \{[^\n]+\}, 10000\)\);/,
-    `if (!dormant) {
+  const wovenStartupBlock = `if (!dormant) {
   pollModel().then(pollQuota);
   if (settings.value.balance?.enabled && typeof pollBalance === 'function') pollBalance();
   monitor.start();
+}
+if (panel) {
+  panel.start().then(port => {
+    boundPanelPort = port;
+    log(\`side pane on 127.0.0.1:\${port}\${dormant ? ' (dormant: master switch off)' : ''}\`);
+    desktop.port = port;
+    desktop.token = panelToken;
+    if (!dormant) {
+      desktop.sync();
+      placeHer();
+      bridge.start();
+    } else {
+      syncSidecarManifest();
+    }
+  }).catch(error => {
+    log(\`side pane unavailable: \${error.message}\`);
+    if (!dormant) bridge.start();
+  });
+} else if (!dormant) {
   bridge.start();
 }
-panel?.start().then(port => {
-  boundPanelPort = port;
-  log(\`side pane on 127.0.0.1:\${port}\${dormant ? ' (dormant: master switch off)' : ''}\`);
-  desktop.port = port;
-  desktop.token = panelToken;
-  if (!dormant) {
-    desktop.sync();
-    placeHer();
-  } else {
-    syncSidecarManifest();
-  }
-}).catch(error => log(\`side pane unavailable: \${error.message}\`));
 timers.push(setInterval(() => {
   const bridgeMaster = readBridgePetMasterEnabled(bridgeStateDirs);
   if (typeof bridgeMaster === 'boolean' && bridgeMaster !== !dormant) {
@@ -684,8 +689,11 @@ timers.push(setInterval(() => {
   desktop.sync();
   if (desktop.status().installed !== before) placeHer();
   else syncSidecarManifest();
-}, 10000));`,
-  );
+}, 10000));`;
+  const legacyStartRe = /pollModel\(\)\.then\(pollQuota\);\s*(?:if \(settings\.value\.balance\.enabled\) pollBalance\(\);\s*)?monitor\.start\(\);\s*bridge\.start\(\);\s*panel\?\.start\(\)\.then\(port => \{\s*log\(`side pane on 127\.0\.0\.1:\$\{port\}`\);\s*\/\/[^\n]*\s*desktop\.port = port;\s*desktop\.token = panelToken;\s*desktop\.sync\(\);\s*placeHer\(\);\s*\}\)\.catch\(error => log\(`side pane unavailable: \$\{error\.message\}`\)\);\s*(?:\/\/[^\n]*\s*)?timers\.push\(setInterval\(\(\) => \{[^\n]+\}, 10000\)\);/;
+  const v0210StartRe = /pollModel\(\)\.then\(pollQuota\);\s*(?:if \(settings\.value\.balance\.enabled\) pollBalance\(\);\s*)?monitor\.start\(\);\s*if \(panel\) \{\s*panel\.start\(\)\.then\(port => \{\s*log\(`side pane on 127\.0\.0\.1:\$\{port\}`\);\s*(?:\/\/[^\n]*\s*)?desktop\.port = port;\s*desktop\.token = panelToken;\s*desktop\.sync\(\);\s*placeHer\(\);\s*bridge\.start\(\);\s*\}\)\.catch\(error => \{\s*log\(`side pane unavailable: \$\{error\.message\}`\);\s*bridge\.start\(\);\s*\}\);\s*\} else \{\s*bridge\.start\(\);\s*\}\s*(?:\/\/[^\n]*\s*)?timers\.push\(setInterval\(\(\) => \{[^\n]+\}, 10000\)\);/;
+  if (v0210StartRe.test(out)) out = out.replace(v0210StartRe, wovenStartupBlock);
+  else out = out.replace(legacyStartRe, wovenStartupBlock);
   out = out.replace(
     /clearInterval\(keepAlive\);\s*monitor\.stop\(\);/,
     'clearInterval(keepAlive);\n  clearPetSidecarManifest(manifestDirs, process.pid);\n  monitor.stop();',

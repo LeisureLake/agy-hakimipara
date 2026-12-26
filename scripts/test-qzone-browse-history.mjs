@@ -1,3 +1,4 @@
+import { readConsoleViewSource } from './helpers/console-view-vm.mjs';
 import assert from 'node:assert/strict';
 import dns from 'node:dns';
 import { EventEmitter, once } from 'node:events';
@@ -589,7 +590,7 @@ function historyPanel(api) {
     },
   };
   const window = {};
-  vm.runInNewContext(fs.readFileSync(new URL('../public/views/qzone-browse-history.js', import.meta.url), 'utf8'), {
+  vm.runInNewContext(readConsoleViewSource('qzone-browse-history', { includeCompanions: false }), {
     window, document, api, uiConfirm: async () => true, setTimeout: resolve => resolve(),
   });
   return { refresh: window.qzoneBrowseHistoryPanel.refresh, node: name => nodes.get('qzHistory' + name) };
@@ -621,7 +622,7 @@ test('面板超时接续只选中本次结果，更新列表时作废旧详情�
 });
 
 test('直连重试拿到已有回执时继续跟踪原请求，不误报未启动或巡检零条', async () => {
-  const code = fs.readFileSync(new URL('../public/views/social-v2-addons.js', import.meta.url), 'utf8');
+  const code = readConsoleViewSource('social-v2-addons', { includeCompanions: false });
   const fn = code.slice(code.indexOf('async function runQzoneBrowseNow()'), code.indexOf("\ndocument.getElementById('qzAutoBrowseNowBtn')"));
   for (const receipt of [{ running: true, historyRunId: null }, { running: false, historyRunId: 'mine' }]) {
     const button = {}, message = {}, statuses = [];

@@ -44,6 +44,7 @@ export function hagemiPaths(env = process.env, home = homedir()) {
   // Reuse an already-downloaded Electron runtime from standalone hagemi-pet-agy or sandbox cache if present.
   const legacyDesktopRuntimeDir = [...new Set([
     qqCatDataDir ? join(qqCatDataDir, 'state', 'hagemi-pet', 'desktop-runtime') : '',
+    join(appDataDir, 'sidecar_data', 'agy-hakimipara', 'pet', 'data', 'desktop-runtime'),
     join(appDataDir, 'sidecar_data', 'hagemi-pet-agy', 'pet', 'data', 'desktop-runtime'),
     join(home, '.gemini', 'users', 'user1', '.gemini', 'antigravity', 'sidecar_data', 'agy-hakimipara', 'pet', 'data', 'desktop-runtime'),
     join(REPO_ROOT, '.desktop-runtime'),
